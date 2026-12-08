@@ -1,0 +1,134 @@
+# 구현 계약 — 공통 규칙
+
+설계 원문: [ARCHITECTURE.md](../ARCHITECTURE.md)(§3~§7, §9, §11 확정 결정), [SCENARIOS.md](../SCENARIOS.md)(S1~S9, §4). 계획: [PLAN.md](../PLAN.md). 이 폴더의 단계 문서는 구현자가 따를 **공개 이름·시그니처·판정 규칙·필수 테스트**를 정한다. 문서에 없는 내부 함수는 자유롭게 둔다. 이름은 설계서 DTO·메서드를 그대로 쓴다.
+
+| 단계 | 문서 | 범위 |
+| --- | --- | --- |
+| 1 | [stage1-domain.md](stage1-domain.md) | 단위·해시·오류, 곡선·밴드·CoV·QC·특징량, 재료·Lock, 평가·순위·게이트 |
+| 2 | [stage2-mesh.md](stage2-mesh.md) | 시험 정의 플러그인, 지그 프로필, 형상, 정렬 Hexa 메쉬와 검사 |
+| 3 | [stage3-run.md](stage3-run.md) | Registry·bootstrap, 레시피 v1, 컴파일러, LHS, Mock 솔버, RunStore, RunService, worker |
+| 4 | [stage4-publish.md](stage4-publish.md) | LS-DYNA 덱·카드·출력·프로세스 실행기, 승인, 리포트, 카드 발행, 아카이브 |
+| 5 | [stage5-library.md](stage5-library.md) | 물성 라이브러리, MatNexus 오프라인 포트, 설계안 비교(S9) |
+| 6 | [stage6-ui-cli.md](stage6-ui-cli.md) | CLI, PySide6 UI·이벤트 브리지, PyInstaller onefile spec, InnoSetup 초안 |
+
+## 1. 레이어 위치와 import 규칙
+
+패키지 루트 `src/ap_pkg_matfit/`. 규칙은 `tests/unit/test_layering.py`가 검사한다(설계서 §3).
+
+| 위치 | 담는 것 | import 금지 |
+| --- | --- | --- |
+| `domain/` | 값 객체, 순수 계산(NumPy 허용), 시험·재료·최적화 Protocol | application, infrastructure, plugins, ui, bootstrap, PySide6, sqlite3, subprocess (디스크 IO도 금지) |
+| `application/` | 서비스·유스케이스, `ports.py`(포트 Protocol과 포트 경계 DTO), 컴파일러, 파이프라인 | infrastructure, plugins, ui, bootstrap, PySide6, sqlite3, subprocess |
+| `plugins/` | 시험 정의·재료 모델·최적화기 구현 | application, infrastructure, ui, PySide6 |
+| `infrastructure/` | 파일·SQLite·프로세스·솔버 어댑터·렌더러 | ui, plugins, PySide6 |
+| `ui/` | PySide6 화면, 이벤트 브리지 | (규칙 없음, 단 아래 §6 독립성) |
+| `bootstrap.py` | 유일한 조립 지점: 구현 생성·등록 → `App` | — |
+| `cli.py`, `worker.py` | 진입점. `bootstrap.build_app` 결과의 Application 서비스만 호출 | infrastructure·plugins 직접 import 금지 |
+
+Application이 바깥을 부를 때는 `application/ports.py`의 Protocol만 쓴다. Infrastructure는 `application.ports`와 `domain`을 import해 구현한다.
+
+## 2. 단위 (고정: `ton-mm-s-N-MPa`, 설계서 §11-4)
+
+`domain/units.py`의 `REQUIRED_UNIT_SYSTEM`이 유일한 단위계다: **길이 mm, 시간 s, 힘 N, 응력·탄성계수 MPa, 밀도 t/mm³, 질량 t, 에너지 mJ(= N·mm), 속도 mm/s, 강성 N/mm, 충격량 N·s**. 변형률·포아송비는 무차원 `"-"`.
+
+- 다른 단위는 입력 경계(`CurveImporter`, 프로젝트 JSON의 명시 단위) 한 곳에서 `domain.units.convert`로 바꾼다. 그 뒤 모든 DTO는 이 단위만 가진다.
+- 검사 지점 세 곳: 곡선 파서(`CurveSeries.__post_init__`가 축 단위 검사), 메쉬(`MeshSpec.unit_system`), `DeckBuilder`/`MaterialEncoder`(`CardContext.unit_system`). `REQUIRED_UNIT_SYSTEM`과 다르면 `INVALID_INPUT`.
+- 단위 문자열은 `domain/units.py` 상수만 쓴다(`"mm"`, `"s"`, `"N"`, `"MPa"`, `"t/mm^3"`, `"t"`, `"mJ"`, `"mm/s"`, `"N/mm"`, `"N*s"`, `"-"`).
+
+## 3. 값 객체와 직렬화
+
+- 전달 값은 `@dataclass(frozen=True, slots=True)`. 컬렉션 필드는 `tuple`. 매핑은 키 정렬된 `tuple[tuple[str, T], ...]`로 두고 조회 메서드(`get`, `as_dict`)를 제공한다. `dict`/`list` 필드 금지.
+- NumPy 배열 필드는 `eq=False`로 두고 `__post_init__`에서 복사 후 `flags.writeable = False`.
+- 외부 IO 경계는 `typing.Protocol`, 순수 계산은 모듈 함수. 쓰는 곳이 하나뿐인 계산은 클래스·Protocol로 감싸지 않는다.
+- 열거형은 `enum.StrEnum`(값 = 직렬화 문자열).
+- JSON 변환은 `domain/hashing.py`의 `to_jsonable(obj)` 하나만 쓴다: dataclass → 필드 dict, tuple → list, `StrEnum` → 값, `np.ndarray` → `tolist()`, `float('nan')`/`inf` → `None`, `Path` → 오류. 역변환은 각 DTO의 `from_json(data) -> Self` 클래스메서드.
+
+## 4. ID·해시 규칙
+
+| 대상 | 규칙 |
+| --- | --- |
+| 정규 JSON | `canonical_json(obj) -> bytes` = `json.dumps(to_jsonable(obj), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")`. 프로젝트 전체에서 이 함수 하나만 쓴다. |
+| 구조 해시 | `content_hash(obj) -> str` = SHA-256(`canonical_json(obj)`) 소문자 hex 64자. |
+| 파일 해시 | `sha256_bytes(data) -> str`, 파일은 바이트 그대로. `ArtifactRef.sha256`. |
+| 사용자 ID | 레시피·단계·케이스·시편·데이터셋·패키지·스터디·설계안: `^[a-z0-9][a-z0-9_-]{0,63}$` |
+| 플러그인 참조 | `<id>@<version>`, `^[a-z0-9_.]+@[0-9]+$` (예 `bending.3point@1`, `plastic_erosion@1`, `lhs_search@1`, `lsdyna@1`, `mock@1`) |
+| 재료 파라미터 키 | `<material>.<param>`, `^[a-z0-9_]+\.[a-z0-9_]+$` (예 `die.static_e`) |
+| `run_id` | `run-<YYYYMMDDTHHMMSSZ>-<uuid4 hex 6자>` (유일성만 보장, 결과 해시에 넣지 않음) |
+| `candidate_id` | 단계 안 제안 순번 `c<4자리>` (`c0001`) |
+| `job_id` | `<run_id>.<stage_id>.<candidate_id>.<case_id>`. 폴더는 `runs/<run_id>/jobs/<stage_id>.<candidate_id>.<case_id>/attempt-<4자리>/`. S9는 `<study_id>.<variant_id>.<case_id>` |
+| `model_id` | `m-<model fingerprint 앞 12자>` |
+| `lock_id` | `lock-<static_hash 앞 16자>` |
+| `dataset_id` | `ds-<정규화 곡선·메타 content_hash 앞 12자>` |
+| `decision_id` | `dec-<YYYYMMDDTHHMMSSZ>-<content_hash 앞 8자>` |
+| 물성 카드 ID | `mc-<card.k sha256 앞 12자>` |
+
+결과 파일(`stage_result.json`, Lock, 평가)에는 시각·`run_id`를 넣지 않는다. 시각·실행 ID는 매니페스트·이벤트·DB에만 둔다. 그래야 결정적 재실행의 결과 해시가 같다.
+
+## 5. 오류 코드
+
+`domain/errors.py`: `ErrorCode(StrEnum)`, `Issue`, `MatfitError(Exception)`(필드 `code`, `message`, `retryable: bool`, `detail: tuple[tuple[str, str], ...]`, `issues: tuple[Issue, ...]`).
+
+| 코드 | 재시도 | 쓰는 곳 |
+| --- | --- | --- |
+| `INVALID_INPUT` | 아니오 | 곡선·레시피·케이스·파라미터 검증 실패 |
+| `NOT_FOUND` | 아니오 | 미등록 플러그인·프로필·케이스·실행·카드 |
+| `REGISTRY_CONFLICT` | 아니오 | 같은 `id@version` 중복 등록 |
+| `INVALID_STATE` | 아니오 | 상태상 허용되지 않는 요청(완료 실행 재개 등) |
+| `MESH_INVALID` | 아니오 | 메쉬 검사 실패(gap·관통·Jacobian·ID·대칭) |
+| `KEY_OVERLAP` | 아니오 | Lock 정적 키와 Stage 2 탐색 키 겹침 |
+| `LOCK_MISMATCH` | 아니오 | Lock 해시·모델·스키마·단위 불일치, 덱 정적 필드 지문 불일치 |
+| `HASH_MISMATCH` | 아니오 | 아티팩트·결과 해시 불일치 |
+| `CARD_INVALID` | 아니오 | 카드 필드 폭·MID 범위·키워드 오류 |
+| `LICENSE_UNAVAILABLE` | 예 | 라이선스 불가 → `waiting_license`, 프로필 주기 대기 후 최대 N회 재시도 |
+| `SOLVER_TIMEOUT` | 예 | 잡 시간 초과 |
+| `NUMERICAL_FAILURE` | 아니오 | 발산·오류 종료 → 후보 제약 위반 |
+| `OUTPUT_MISSING` | 아니오 | 필수 채널·파일 누락 → 판정 불가 |
+| `GATE_FAILED` | 아니오 | `stop` 게이트 |
+| `APPROVAL_DENIED` | 아니오 | 승인 조건 미충족 |
+| `STALE_WORKER` | 아니오 | 세대 번호 불일치 쓰기 |
+| `OFFLINE_CACHE_MISS` | 아니오 | MatNexus 오프라인 캐시에 카드 없음 |
+| `CANCELLED` | 아니오 | 취소로 중단된 잡/단계 |
+| `INTERNAL` | 아니오 | 분류되지 않은 예외(worker가 기록) |
+
+## 6. 공용 모듈 / 모드별 계획 표 / 독립성
+
+### 6.1 공용 모듈로 둘 계산 (모드 무관, 구현은 하나)
+
+| 계산 | 위치 | 쓰는 모드 |
+| --- | --- | --- |
+| 정규 JSON·해시 | `domain/hashing.py` | 전부 |
+| 보간·밴드·CoV·QC·5대 지표 `MetricSummary`·F–t 특징량·파손 판정 | `domain/curves.py` | 데이터 준비, Stage 1/2, 검증, S9 |
+| 형상·정렬 Hexa 메쉬·검사 | `domain/geometry.py`, `domain/mesh.py` | model_only, Stage 1/2, 검증, S9 |
+| 평가·순위·게이트 | `domain/objectives.py` (`evaluate`, `compare_rank`, `check_gate`) | Stage 1/2, 검증, S9(기준 관측이 있을 때 `evaluate`) |
+| Lock 생성·병합·정적 해시 | `domain/materials.py` | Stage 1 확정, Stage 2, 승인 |
+| 재료 인코더 | 솔버별 `MaterialEncoder` 하나(`lsdyna/material_cards.py`: `*MAT_024`/`*MAT_001` + `*MAT_ADD_EROSION`, Mock은 `mock.py`) | 해석 덱, `MatExporter`, 라이브러리 카드 판독 |
+| 모델 조립 + 평가 실행기 | `application/evaluations.py`의 `ModelBuilder`, `EvaluationRunner` | model_only(`ModelBuilder`+`DeckBuilder`), Stage 1/2·검증(`pipeline.py`), S9(`VirtualTestService`) |
+
+### 6.2 모드별 계획 표
+
+모드 차이는 코드 분기가 아니라 `RunPlan.stages`의 `StagePlan` 행(stage3 문서)으로 표현한다. S9는 `DesignStudySpec`을 같은 형태의 행으로 바꿔 같은 실행기를 쓴다.
+
+| 모드 | 진입 | `StagePlan.kind` | 입력 원천 | 대상(산출) | 재사용 정책 |
+| --- | --- | --- | --- | --- | --- |
+| Stage 1 | `RunService.submit(mode="recipe")` | `fit` | F–δ `ObservationSet`, 기준 `ParameterSet` + 탐색 키 | `results/stage1/`, `locked_material.json` | 모델: fingerprint 일치 재사용. 잡: `job_id`+입력 지문 일치하는 `finished` 재사용 |
+| Stage 2 | 같음 | `fit` + `lock_source` | Lock(내부 단계 출력 또는 `project:` 참조) + 동적 키, F–t `ObservationSet` | `results/stage2/` | 위와 같음 + Lock `static_hash` 일치 필수 |
+| 독립 검증 | 레시피 `validation` | `validate` | 최종 병합 `ParameterSet`, `ComparisonSet` 케이스 | `results/validation/` | 잡 재사용 규칙 같음. 피팅 케이스와 겹치면 컴파일 오류 |
+| model_only | `RunService.submit(mode="model_only")` | `model` | 기준 `ParameterSet` | `models/<model_id>/`(메쉬 요약·기준 덱) | 솔버 잡·최적화 없음 |
+| S9 비교 | `VirtualTestService.run_comparison` | `compare` | `MaterialCardRecord` → 설계안별 `ParameterSet` | `design_studies/<study_id>/results/<variant_id>/` | 재사용 없음(v1), 설계안 실패 격리 |
+
+### 6.3 독립성 (import 금지 대상, stage3에서 `tests/unit/test_module_independence.py`로 검사)
+
+- `application/virtual_test_service.py` ↛ `application/pipeline.py`, 그 반대도 금지. 둘은 `application/evaluations.py`만 공유한다.
+- `plugins/test_types/*` 서로 import 금지. `plugins/materials/*`, `plugins/optimizers/*`도 같은 종류끼리 금지.
+- `infrastructure/solvers/mock.py` ↔ `infrastructure/solvers/lsdyna/*` 상호 import 금지.
+- `ui/*`(단 `ui/__main__.py` 제외) ↛ `bootstrap`, `infrastructure`, `plugins`. `ui/__main__.py`, `cli.py`, `worker.py`만 `bootstrap`을 import한다.
+- `domain/*` 안에서 `objectives.py` ↛ `mesh.py`/`geometry.py` (평가는 메쉬를 모른다).
+
+## 7. 테스트 위치와 결정성
+
+- `tests/unit/` 순수 단위(파일 IO는 `tmp_path`만), `tests/integration/` 임시 프로젝트 + 실제 파일·SQLite + Mock 솔버, `tests/ui/` PySide6 offscreen, `tests/fixtures/` 작은 고정 자료(golden 덱, rcforc/rbdout 샘플, 가짜 솔버 스크립트, 프로젝트 생성 헬퍼).
+- 실행 명령은 저장소 루트에서 `.venv\Scripts\python.exe -m pytest ...`. 각 단계 완료 기준은 해당 단계 명령 + 이전 단계 전체 + `tests/unit/test_layering.py` 통과.
+- **seed 규칙**: 전역 `np.random`·`random` 사용 금지. 난수는 `np.random.default_rng(seed)` 인스턴스만. 단계 seed = `derive_seed(recipe.seed, stage_id)` = `int(sha256(f"{seed}:{stage_id}").hexdigest()[:16], 16) % 2**32` (`domain/hashing.py`). Mock 솔버는 난수 없는 순수 함수. 결과 계산에 현재 시각을 쓰지 않는다. 시각은 `Clock` 포트(`now_utc() -> str`, ISO-8601 `Z`)로 주입한다.
+- 시간 의존 동작(라이선스 대기, 폴링, heartbeat)은 `Clock`과 `sleep: Callable[[float], None]`을 주입받아 테스트에서 가짜 시계로 검증한다. 실제 대기 금지.
+- Python 3.11 x64 고정(설계서 §11-9): 3.12 전용 문법(`type` 별칭문, PEP 695 제네릭) 금지. `typing.Self`, `enum.StrEnum`은 3.11에서 허용.
+- 합성 곡선(`CurveSeries.synthetic=True`)은 `ExecutionProfile.synthetic_allowed=True`인 프로필(테스트·데모)에서만 컴파일을 통과한다.

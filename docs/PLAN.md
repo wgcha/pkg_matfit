@@ -7,6 +7,7 @@
 - 저장소는 비어 있었고 데모 소스(`C:/Users/wangi.cha/...`)는 이 머신에 없다. 따라서 데모 이관이 아니라 설계서의 계약을 새로 구현한다. 데모 TOML 이관기는 샘플이 생길 때 추가한다.
 - 이 머신에는 LS-DYNA·MPI·라이선스가 없다. 모든 실행 경로는 결정적 Mock 솔버로 검증하고, LS-DYNA 어댑터는 덱·카드 텍스트 생성(golden 테스트)과 로컬 프로세스 실행기(가짜 솔버 스크립트로 시험)까지 구현한다. 실해석 인수는 M2 이후 현장 환경에서 한다.
 - 범위는 아키텍처 로드맵 M1 전체와 M2~M4 중 솔버 없이 검증 가능한 부분이다.
+- 이슈 #1 §11의 확정 결정 10가지(2026-12-08 갱신)를 기준으로 한다: Python 3.11 x64, `ton-mm-s-N-MPa` 고정, Stage 1 `*MAT_024`/001 · Stage 2 `*MAT_ADD_EROSION`(인장·압축 분리), 5대 지표, ±3% 동률, 라이선스 대기 재시도, 수동 승인 기본, MatNexus 로컬 등록 우선, 로컬 MPP/SMP, 단일 exe(개발)·InnoSetup(정식).
 
 ## 단계
 
@@ -18,7 +19,7 @@
 | 3 | Application: Registry·bootstrap, 레시피 v1(YAML/JSON+스키마)·`RecipeCompiler`→`RunPlan`, LHS `ask/tell/snapshot/restore`, Mock `SolverProvider`, `RunStore`(SQLite·이벤트 순번·체크포인트), `RunService` submit/resume/cancel/status/events, worker, Stage 1→Lock→Stage 2, 게이트 `stop` | S1, S3.1, S4, S5, S6 | Mock 통합: 결정적 재실행, Lock 정적 필드 고정, Stage 2 게이트 실패 시 승인 카드 없음, 중단 후 재개 시 완료 잡 재사용·중복 제출 없음, 취소 |
 | 4 | LS-DYNA 어댑터(덱 빌더, `*MAT` 인코더, 출력 판독기, 로컬 프로세스 실행기), `ApprovalService`, `ReportRenderer`(HTML 오버레이·CSV), `MatExporter`, 발행 매니페스트, ZIP 아카이브 | S3.3, S7 | 키워드 golden, 카드 MID·필드 폭 검사, manual/preauthorized 승인, 부분/정상 발행 |
 | 5 | `MaterialLibrary`(로컬 카드·승인 물성 등록), `MatNexusClient` 포트+오프라인 캐시 스텁, `VirtualTestService` 설계안 비교 | S9 | 복수 카드 비교 리포트, 실패 설계안 격리 |
-| 6 | CLI 전 명령, PySide6 UI(환경·모델·피팅·자동·리포트 페이지, 이벤트 브리지), PyInstaller onedir spec | S1, S6.5 | CLI 종료 코드 테스트, UI offscreen 스모크 |
+| 6 | CLI 전 명령, PySide6 UI(환경·모델·피팅·자동·리포트 페이지, 이벤트 브리지), PyInstaller 단일 exe spec(개발)·InnoSetup 스크립트 초안(정식) | S1, S6.5 | CLI 종료 코드 테스트, UI offscreen 스모크 |
 
 각 단계는 계약 확정 → 구현 → 검증 순으로 진행하고, 테스트가 통과하면 단계별로 커밋·푸시한다.
 
