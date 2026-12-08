@@ -63,3 +63,15 @@ def test_worker_entry_point_runs_queued_model(project):
     run_id = app.run_service.submit(RunRequest("model_only", project.recipe_path, case_ids=("bend_a_front",)))
     assert worker_main(["--project", str(project.root), "--profile", "mock_test", "--once"]) == 0
     assert app.run_service.status(run_id).status == "succeeded"
+
+
+def test_save_recipe_only_under_recipes(project):
+    ps = project.app().project_service
+    ref = ps.save_recipe("recipes/_fit_static_fit.yaml", "id: x\n한글: 1\n")
+    p = project.root / "recipes" / "_fit_static_fit.yaml"
+    assert p.read_bytes() == "id: x\n한글: 1\n".encode("utf-8") and ref.kind == "recipe"
+    for bad in ("project.json", "recipes/../project.json", "recipes/x.txt", "../recipes/a.yaml", "recipes/",
+                "C:/recipes/a.yaml"):
+        with pytest.raises(MatfitError) as ei:
+            ps.save_recipe(bad, "x")
+        assert ei.value.code == ErrorCode.INVALID_INPUT

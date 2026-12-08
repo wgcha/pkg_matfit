@@ -17,9 +17,13 @@ dependencies = [
 [project.optional-dependencies]
 ui = ["PySide6-Essentials>=6.6", "matplotlib>=3.8"]
 dev = ["pytest>=8"]
+build = ["pyinstaller>=6"]
 
 [project.scripts]
 matfit = "ap_pkg_matfit.cli:main"
+
+[project.gui-scripts]
+matfit-gui = "ap_pkg_matfit.ui.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

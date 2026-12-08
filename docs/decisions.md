@@ -22,3 +22,4 @@
 - 2026-12-08 · 반려·결과 변경 시 material.k는 제거하되 검토 기록은 보존 · 카드는 승인 근거에서 재생성 가능한 파생물.
 - 2026-12-08 · 사전 승인 정책은 실행 스냅샷에 복사·해시 고정, 무효 승인본은 reviews/*.superseded.json으로 보존, 매니페스트 이력은 publish/history · 승인 근거 보존 우선(설계서 §6).
 - 2026-12-08 · S9 설계안 비교는 공용 평가 실행기·인코더 재사용, 덱 MID는 패키지 기준으로 재인코딩 · 카드 간 MID 충돌 방지.
+- 2026-12-08 · worker 단일성은 프로젝트별 `.runtime/worker.sqlite3` 등록부(세대+heartbeat+PID 생존)로 판단, launcher는 분리 프로세스(DETACHED)로 띄우고 UI 내부 스레드는 launcher 없는 조립의 폴백 · 설계서 §7 UI 종료 뒤 worker 지속.

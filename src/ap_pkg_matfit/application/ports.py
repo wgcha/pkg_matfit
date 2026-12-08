@@ -415,6 +415,27 @@ class Claim:
     generation: int
 
 
+class WorkerLauncher(Protocol):
+    """프로젝트용 worker를 UI·CLI와 분리된 프로세스로 띄운다(stage6 §2). 이미 살아 있는 worker가 있으면 아무것도 하지 않는다."""
+
+    def launch(self, project_root: str) -> None: ...
+
+
+class WorkerPresence(Protocol):
+    """프로젝트별 worker 등록부(세대 번호 + heartbeat). WorkerRuntime.loop가 사용한다.
+
+    `register(generation)`: launcher가 예약한 세대로 등록(세대가 이미 바뀌었으면 None),
+    `generation=None`이면 살아 있는 worker가 없을 때만 새 세대를 잡는다(없으면 None, 등록 없이 실행).
+    `beat`: heartbeat 갱신. 세대가 바뀌었으면 False(이 worker는 대체됨 → 다음 실행 전에 종료).
+    """
+
+    def register(self, generation: int | None) -> int | None: ...
+
+    def beat(self, generation: int) -> bool: ...
+
+    def release(self, generation: int) -> None: ...
+
+
 class RunStore(Protocol):
     def create_run(self, run_id: str, plan_hash: str, input_fingerprint: str,
                    parent_run_id: str | None) -> None: ...

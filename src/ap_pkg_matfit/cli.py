@@ -1,0 +1,434 @@
+"""CLI 진입점 (`matfit`). bootstrap.build_app 결과의 Application 서비스만 호출한다 (stage6 §1)."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Mapping, Sequence
+
+from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
+from ap_pkg_matfit.application.events import RunStatus
+from ap_pkg_matfit.application.ports import CardMeta, ImportSpec, MaterialQuery
+from ap_pkg_matfit.application.run_service import RunRequest
+from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
+from ap_pkg_matfit.bootstrap import App, build_app
+from ap_pkg_matfit.domain.curves import BandSpec
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.hashing import to_jsonable
+from ap_pkg_matfit.domain.refs import ArtifactRef
+
+EXIT_CODES: Mapping[ErrorCode, int] = {
+    ErrorCode.INTERNAL: 1,
+    ErrorCode.INVALID_INPUT: 3,
+    ErrorCode.MESH_INVALID: 3,
+    ErrorCode.KEY_OVERLAP: 3,
+    ErrorCode.LOCK_MISMATCH: 3,
+    ErrorCode.HASH_MISMATCH: 3,
+    ErrorCode.CARD_INVALID: 3,
+    ErrorCode.REGISTRY_CONFLICT: 3,
+    ErrorCode.NOT_FOUND: 4,
+    ErrorCode.OFFLINE_CACHE_MISS: 4,
+    ErrorCode.INVALID_STATE: 5,
+    ErrorCode.STALE_WORKER: 5,
+    ErrorCode.APPROVAL_DENIED: 5,
+}
+
+_STATUS_EXIT: Mapping[RunStatus, int] = {
+    RunStatus.SUCCEEDED: 0,
+    RunStatus.COMPLETED_WITH_WARNINGS: 0,
+    RunStatus.GATE_BLOCKED: 6,
+    RunStatus.FAILED: 7,
+    RunStatus.CANCELLED: 7,
+}
+_NON_TERMINAL_EXIT = 8
+
+
+class _Out:
+    """사람이 읽는 출력과 `--json`(한 줄 JSON)을 한 곳에서 처리한다."""
+
+    def __init__(self, as_json: bool) -> None:
+        self.as_json = as_json
+
+    def emit(self, data: object, text: str | Sequence[str] = "") -> None:
+        if self.as_json:
+            print(json.dumps(to_jsonable(data), ensure_ascii=False, separators=(",", ":")))
+        else:
+            lines = [text] if isinstance(text, str) else list(text)
+            for ln in lines:
+                if ln != "":
+                    print(ln)
+
+
+def _issue_lines(issues: Sequence[Issue]) -> list[str]:
+    return [f"{i.path}: {i.message}" for i in issues]
+
+
+def _err(code: ErrorCode | str, message: str, issues: Sequence[Issue] = ()) -> None:
+    print(f"{code}: {message}", file=sys.stderr)
+    for ln in _issue_lines(issues):
+        print(ln, file=sys.stderr)
+
+
+# ------------------------------------------------------------------ 인자 해석 도우미
+
+def _project_root(args: argparse.Namespace) -> Path:
+    return Path(args.project).resolve()
+
+
+def _rel_recipe(root: Path, arg: str) -> str:
+    """CLI 인자(현재 폴더 기준 또는 프로젝트 기준) → 프로젝트 상대 POSIX 경로."""
+    p = Path(arg)
+    for c in ([p] if p.is_absolute() else [Path.cwd() / p, root / p]):
+        try:
+            r = c.resolve()
+            if r.is_file() and r.is_relative_to(root):
+                return PurePosixPath(*r.relative_to(root).parts).as_posix()
+        except OSError:
+            continue
+    if p.is_absolute() or ".." in p.parts:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"레시피는 프로젝트 폴더 안에 있어야 한다: {arg}")
+    return PurePosixPath(*p.parts).as_posix()
+
+
+def _read_json_file(path: str) -> Any:
+    p = Path(path)
+    if not p.is_file():
+        raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {path}")
+    try:
+        return json.loads(p.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"JSON 형식 오류: {path}: {e}") from e
+
+
+def _import_spec(data: object) -> ImportSpec:
+    if not isinstance(data, dict):
+        raise MatfitError(ErrorCode.INVALID_INPUT, "mapping.json은 객체여야 한다")
+    try:
+        return ImportSpec(**data)
+    except TypeError as e:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"mapping.json 항목 오류: {e}") from e
+
+
+def _card_meta(data: object) -> CardMeta:
+    if not isinstance(data, dict):
+        raise MatfitError(ErrorCode.INVALID_INPUT, "meta.json은 객체여야 한다")
+    missing = [k for k in ("name", "model_ref", "materials", "unit_system") if k not in data]
+    if missing or not isinstance(data["materials"], dict):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"meta.json 필수 키 누락 또는 형식 오류: {missing or 'materials'}")
+    return CardMeta(name=str(data["name"]), model_ref=str(data["model_ref"]),
+                    materials=tuple(sorted((str(k), v) for k, v in data["materials"].items())),
+                    unit_system=str(data["unit_system"]), source=data.get("source", "local"),
+                    source_ref=str(data.get("source_ref", "")), notes=str(data.get("notes", "")))
+
+
+def _study_spec(data: object) -> DesignStudySpec:
+    try:
+        d = dict(data)  # type: ignore[call-overload]
+        variants = tuple(DesignVariant(str(v["variant_id"]), tuple(v["card_ids"]), str(v.get("label", "")))
+                         for v in d["variants"])
+        return DesignStudySpec(
+            study_id=d["study_id"], test_id=d["test_id"], case_ids=tuple(d["case_ids"]), package_id=d["package_id"],
+            mesh_id=d["mesh_id"], variants=variants, metrics=tuple(d["metrics"]),
+            objective_id=d.get("objective_id"), profile_id=d.get("profile_id"))
+    except (KeyError, TypeError, ValueError) as e:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"study.json 형식 오류: {e!r}") from e
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+# ------------------------------------------------------------------ 명령 구현 (각각 종료 코드 반환)
+
+def _cmd_project_init(args: argparse.Namespace, out: _Out) -> int:
+    root = _project_root(args)
+    root.mkdir(parents=True, exist_ok=True)
+    m = build_app(root, args.profile).project_service.init_project(args.id, args.name)
+    out.emit({"project_id": m.project_id, "name": m.name, "root": str(root)}, f"프로젝트 생성: {m.project_id} ({root})")
+    return 0
+
+
+def _cmd_data_import(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    spec = _import_spec(_read_json_file(args.mapping))
+    qc_values: list[float] = []
+    if args.qc_values:
+        try:
+            qc_values = [float(v) for v in args.qc_values.split(",") if v.strip()]
+        except ValueError as e:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"--qc-values 형식 오류: {e}") from e
+    obs = app.project_service.import_dataset([Path(f) for f in args.files], spec, args.case, BandSpec(),
+                                             args.qc_group, qc_values)
+    out.emit({"case_id": args.case, "files": len(args.files), "observation": obs},
+             f"데이터 가져오기 완료: 케이스 {args.case}, 파일 {len(args.files)}개")
+    return 0
+
+
+def _cmd_recipe_validate(args: argparse.Namespace, out: _Out) -> int:
+    root = _project_root(args)
+    app = build_app(root, args.profile)
+    issues = [i for i in app.run_service.validate_recipe(_rel_recipe(root, args.recipe), args.profile)]
+    errors = [i for i in issues if i.severity == "error"]
+    if errors:
+        if args.json:
+            out.emit({"valid": False, "issues": issues})
+        missing = all(i.code == ErrorCode.NOT_FOUND and i.path == "recipe" for i in errors)
+        code = ErrorCode.NOT_FOUND if missing else ErrorCode.INVALID_INPUT
+        _err(code, "레시피 검증 실패", issues)
+        return EXIT_CODES[code]
+    out.emit({"valid": True, "issues": issues}, ["레시피 검증 통과"] + _issue_lines(issues))
+    return 0
+
+
+def _cmd_run_submit(args: argparse.Namespace, out: _Out) -> int:
+    root = _project_root(args)
+    app = build_app(root, args.profile)
+    cases = tuple(c for c in (args.cases or "").split(",") if c)
+    req = RunRequest("model_only" if args.model_only else "recipe", _rel_recipe(root, args.recipe),
+                     profile_id=args.profile, case_ids=cases)
+    run_id = app.run_service.submit(req)
+    if args.start_worker:
+        app.run_service.ensure_worker()
+    out.emit({"run_id": str(run_id)}, str(run_id))
+    return 0
+
+
+def _summary_text(s: Any) -> list[str]:
+    planned = "?" if s.planned_count is None else s.planned_count
+    return [f"run_id: {s.run_id}", f"status: {s.status}", f"approval: {s.approval_state}",
+            f"stage: {s.stage_id or '-'}", f"progress: {s.done_count}/{planned}", f"last_seq: {s.last_seq}",
+            f"error_code: {s.error_code or '-'}", f"updated: {s.updated_utc}"]
+
+
+def _cmd_run_status(args: argparse.Namespace, out: _Out) -> int:
+    s = build_app(_project_root(args), args.profile).run_service.status(args.run_id)  # type: ignore[arg-type]
+    out.emit(s, _summary_text(s))
+    return _STATUS_EXIT.get(RunStatus(s.status), _NON_TERMINAL_EXIT)
+
+
+def _cmd_run_events(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    for e in app.run_service.events(args.run_id, args.after):  # type: ignore[arg-type]
+        planned = "?" if e.planned_count is None else e.planned_count
+        out.emit(e, f"{e.seq} {e.time_utc} {e.state} {e.message_code} stage={e.stage_id or '-'} "
+                    f"job={e.job_id or '-'} {e.done_count}/{planned} {e.detail}".rstrip())
+    return 0
+
+
+def _cmd_run_cancel(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    app.run_service.cancel(args.run_id)  # type: ignore[arg-type]
+    out.emit({"run_id": args.run_id, "cancel_requested": True}, f"취소 요청: {args.run_id}")
+    return 0
+
+
+def _cmd_run_resume(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    app.run_service.resume(args.run_id)  # type: ignore[arg-type]
+    out.emit({"run_id": args.run_id, "requeued": True}, f"재개 요청: {args.run_id}")
+    return 0
+
+
+def _cmd_worker(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    if args.once:
+        ran = app.worker.run_once()
+        out.emit({"run_id": None if ran is None else str(ran)},
+                 f"처리 완료: {ran}" if ran else "대기 중인 실행 없음")
+    elif not app.worker.serve(args.poll_interval, args.max_idle, args.generation):
+        out.emit({"run_id": None, "superseded": True}, "다른 worker 세대가 이미 등록되어 종료")
+    return 0
+
+
+def _cmd_approve(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    svc = app.approval_service
+    assert svc is not None
+    h = args.result_hash or svc.frozen_result_hash(args.run_id)  # type: ignore[attr-defined]
+    now = _now()
+    did = make_decision_id(now, {"run_id": args.run_id, "verdict": args.verdict, "reviewer": args.reviewer,
+                                 "reason": args.reason})
+    d = ApprovalDecision(did, args.run_id, "manual", args.verdict, args.reviewer, now, args.reason, h)
+    rec = svc.record(args.run_id, d)  # type: ignore[attr-defined]
+    out.emit(rec, f"승인 기록: {rec.decision_id} ({rec.verdict})")
+    return 0
+
+
+def _cmd_publish(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    svc = app.publish_service
+    assert svc is not None
+    m = svc.publish(args.run_id, archive=args.archive)  # type: ignore[attr-defined]
+    out.emit(m, [f"발행 완료: {m.status_label}"] + [f"  {f.path}" for f in m.files])
+    return 0
+
+
+def _cmd_library_list(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    recs = app.library.list(MaterialQuery(args.model, args.source, args.text or ""))  # type: ignore[union-attr]
+    out.emit(list(recs), [f"{r.card_id}\t{r.model_ref}\t{r.source}\t{r.name}" for r in recs] or ["(카드 없음)"])
+    return 0
+
+
+def _cmd_library_import(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    lib = app.library
+    assert lib is not None
+    if args.from_run:
+        rec = lib.register_approved(args.from_run)  # type: ignore[attr-defined]
+    elif args.folder:
+        rec = lib.import_folder(str(Path(args.folder).resolve()))  # type: ignore[attr-defined]
+    elif args.card:
+        if not args.meta:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "card.k를 가져오려면 --meta meta.json이 필요하다")
+        meta = _card_meta(_read_json_file(args.meta))
+        rec = lib.import_card(ArtifactRef("source", str(Path(args.card).resolve()),  # type: ignore[attr-defined]
+                                          "material_card_source", 1, ""), meta)
+    else:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "card.k --meta, --folder, --from-run 중 하나가 필요하다")
+    out.emit(rec, f"라이브러리 등록: {rec.card_id} ({rec.name})")
+    return 0
+
+
+def _cmd_study_run(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    spec = _study_spec(_read_json_file(args.study))
+    pid = spec.profile_id or args.profile or app.project_service.load().default_profile
+    assert app.profile_catalog is not None
+    profile = app.profile_catalog.execution(pid)
+    svc = app.virtual_test_service
+    assert svc is not None
+    res = svc.run_comparison(spec, profile)  # type: ignore[attr-defined]
+    ok = [v for v in res.variants if v.status == "ok"]
+    out.emit(res, [f"설계안 비교 완료: {spec.study_id}"] + [f"  {v.variant_id}: {v.status}" for v in res.variants])
+    return 0 if ok else 7
+
+
+def _cmd_gui(args: argparse.Namespace, out: _Out) -> int:
+    from ap_pkg_matfit.ui.__main__ import main as gui_main  # PySide6는 선택 의존성이라 지연 import
+
+    argv = ["--project", str(_project_root(args))]
+    if args.profile:
+        argv += ["--profile", args.profile]
+    return gui_main(argv)
+
+
+# ------------------------------------------------------------------ 파서
+
+def _common() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--project", default=argparse.SUPPRESS, help="프로젝트 폴더(기본: 현재 폴더)")
+    p.add_argument("--profile", default=argparse.SUPPRESS, help="실행 프로필 ID")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="기계 판독 JSON 출력")
+    return p
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = _common()
+    parser = argparse.ArgumentParser(prog="matfit", description="AP PKG 가상시험·재료물성 자동 역추정")
+    parser.add_argument("--project", default=".", help="프로젝트 폴더(기본: 현재 폴더)")
+    parser.add_argument("--profile", default=None, help="실행 프로필 ID")
+    parser.add_argument("--json", action="store_true", help="기계 판독 JSON 출력")
+    top = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def leaf(sub: Any, name: str, func: Callable[..., int], help_: str) -> argparse.ArgumentParser:
+        sp = sub.add_parser(name, parents=[common], help=help_)
+        sp.set_defaults(func=func)
+        return sp
+
+    def group(name: str, help_: str) -> Any:
+        g = top.add_parser(name, help=help_)
+        return g.add_subparsers(dest=f"{name}_command", required=True, metavar="SUBCOMMAND")
+
+    sp = leaf(group("project", "프로젝트"), "init", _cmd_project_init, "프로젝트 초기화")
+    sp.add_argument("--id", required=True)
+    sp.add_argument("--name", required=True)
+
+    sp = leaf(group("data", "데이터"), "import", _cmd_data_import, "시험 곡선 가져오기")
+    sp.add_argument("--case", required=True)
+    sp.add_argument("--mapping", required=True, help="ImportSpec JSON")
+    sp.add_argument("--qc-group", default=None)
+    sp.add_argument("--qc-values", default=None, help="쉼표로 구분한 장비 QC 값")
+    sp.add_argument("files", nargs="+")
+
+    sp = leaf(group("recipe", "레시피"), "validate", _cmd_recipe_validate, "레시피 검증")
+    sp.add_argument("recipe")
+
+    run = group("run", "실행")
+    sp = leaf(run, "submit", _cmd_run_submit, "실행 제출")
+    sp.add_argument("recipe")
+    sp.add_argument("--model-only", action="store_true")
+    sp.add_argument("--cases", default=None, help="쉼표로 구분한 케이스 ID")
+    sp.add_argument("--start-worker", action="store_true",
+                    help="제출 뒤 프로젝트 worker 프로세스가 없으면 분리 실행으로 띄운다")
+    sp = leaf(run, "status", _cmd_run_status, "실행 상태")
+    sp.add_argument("run_id")
+    sp = leaf(run, "events", _cmd_run_events, "실행 이벤트")
+    sp.add_argument("run_id")
+    sp.add_argument("--after", type=int, default=0)
+    sp = leaf(run, "cancel", _cmd_run_cancel, "실행 취소")
+    sp.add_argument("run_id")
+    sp = leaf(run, "resume", _cmd_run_resume, "실행 재개")
+    sp.add_argument("run_id")
+
+    sp = leaf(top, "worker", _cmd_worker, "작업자 실행")
+    sp.add_argument("--once", action="store_true")
+    sp.add_argument("--poll-interval", type=float, default=2.0)
+    sp.add_argument("--max-idle", type=float, default=None)
+    sp.add_argument("--generation", type=int, default=None, help=argparse.SUPPRESS)  # launcher 예약 세대(내부용)
+
+    sp = leaf(top, "approve", _cmd_approve, "승인 기록")
+    sp.add_argument("run_id")
+    sp.add_argument("--verdict", required=True, choices=["approved", "held", "rejected"])
+    sp.add_argument("--reviewer", required=True)
+    sp.add_argument("--reason", required=True)
+    sp.add_argument("--result-hash", default=None)
+
+    sp = leaf(top, "publish", _cmd_publish, "리포트·카드 발행")
+    sp.add_argument("run_id")
+    sp.add_argument("--archive", action="store_true")
+
+    lib = group("library", "물성 라이브러리")
+    sp = leaf(lib, "list", _cmd_library_list, "카드 목록")
+    sp.add_argument("--model", default=None)
+    sp.add_argument("--source", default=None)
+    sp.add_argument("--text", default=None)
+    sp = leaf(lib, "import", _cmd_library_import, "카드 가져오기")
+    sp.add_argument("card", nargs="?", default=None)
+    sp.add_argument("--meta", default=None)
+    sp.add_argument("--folder", default=None)
+    sp.add_argument("--from-run", default=None)
+
+    sp = leaf(group("study", "설계안 비교"), "run", _cmd_study_run, "설계안 가상 비교 실행")
+    sp.add_argument("study", help="DesignStudySpec JSON")
+
+    leaf(top, "gui", _cmd_gui, "GUI 실행")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError):
+            pass
+    parser = build_parser()
+    try:
+        args = parser.parse_args(list(argv) if argv is not None else None)
+    except SystemExit as e:
+        return int(e.code) if isinstance(e.code, int) else 2
+    out = _Out(bool(args.json))
+    try:
+        return int(args.func(args, out))
+    except MatfitError as e:
+        _err(e.code, e.message, e.issues)
+        return EXIT_CODES.get(e.code, 1)
+    except Exception as e:  # noqa: BLE001 - 분류되지 않은 예외는 INTERNAL(1)
+        _err(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}")
+        return EXIT_CODES[ErrorCode.INTERNAL]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -10,13 +10,14 @@ from typing import Callable
 
 from ap_pkg_matfit.application.approval_service import ApprovalService
 from ap_pkg_matfit.application.pipeline import RunExecutor
-from ap_pkg_matfit.application.ports import Clock, ExecutionProfile
+from ap_pkg_matfit.application.ports import Clock, ExecutionProfile, ProfileCatalog, WorkerLauncher, WorkerPresence
 from ap_pkg_matfit.application.project_service import ProjectService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog, machine_profile_path
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
@@ -48,6 +49,10 @@ class AppOverrides:
     clock: Clock | None = None
     sleep: Callable[[float], None] | None = None
     mock_options: MockOptions | None = None
+    # 별도 worker 프로세스 launcher. None이면 LocalWorkerLauncher(launch_worker=True일 때).
+    worker_launcher: WorkerLauncher | None = None
+    # False면 launcher를 연결하지 않는다(시험·`--no-worker`): ensure_worker()는 아무것도 하지 않는다.
+    launch_worker: bool = True
 
 
 @dataclass(frozen=True)
@@ -62,6 +67,7 @@ class App:
     library: object | None = None               # 단계 5
     matnexus: object | None = None              # 단계 5
     virtual_test_service: object | None = None  # 단계 5
+    profile_catalog: ProfileCatalog | None = None  # 프로필 조회(설계안 비교의 ExecutionProfile 등)
 
 
 def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, clock: Clock) -> Registry:
@@ -111,8 +117,11 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     store = SqliteRunStore(root / ".runtime" / "runs.sqlite3", clock,
                            lease_s=_default_profile(root, catalog, profile).lease_s)
     projects = ProjectService(files, CsvCurveImporter(files), catalog, registry)
+    local_launcher = LocalWorkerLauncher(root, profile)
+    presence: WorkerPresence = local_launcher.registry  # 프로젝트 worker 등록부(세대·heartbeat)
+    launcher: WorkerLauncher | None = (ov.worker_launcher or local_launcher) if ov.launch_worker else None
     runs = RunService(registry, files, store, catalog, YamlJsonRecipeReader(files), projects, clock,
-                      default_profile=profile, launcher=None, project_root=str(root))
+                      default_profile=profile, launcher=launcher, project_root=str(root))
     approvals = ApprovalService(files, store, registry, catalog, clock)
     encoder = Mat024ErosionEncoder()
     exporter = LsDynaMatExporter(files, lambda ref: registry.get("material", ref),  # type: ignore[arg-type,return-value]
@@ -130,14 +139,14 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                     raise
 
     executor = RunExecutor(registry, files, store, catalog, clock, sleep)
-    worker = WorkerRuntime(store, executor, sleep=sleep, after_run=after_run)
+    worker = WorkerRuntime(store, executor, sleep=sleep, after_run=after_run, presence=presence)
     library = LocalMaterialLibrary(files, registry)
     matnexus = OfflineMatNexusClient(files, library)
     # 프로젝트 매니페스트는 호출 시점에 읽는다(build_app 뒤 케이스·데이터셋이 바뀌어도 최신값 사용)
     studies = VirtualTestService(registry, projects.load, library, catalog, files, HtmlReportRenderer(files),
                                  clock, sleep)
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
-               library=library, matnexus=matnexus, virtual_test_service=studies)
+               library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog)
 
 
 def _no_encoder(ref: str):

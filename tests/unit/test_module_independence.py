@@ -101,3 +101,56 @@ def test_objectives_does_not_know_mesh():
     v = _violations(lambda m: m == "ap_pkg_matfit.domain.objectives",
                     lambda m, n: any(_hits(n, b) for b in banned))
     assert not v, v
+
+
+# ---- 단계 6 개정: UI·CLI는 계산·실행 제어를 직접 하지 않고 공개 서비스 API만 쓴다
+
+_UI_EXEC_BANNED = (
+    "ap_pkg_matfit.application.pipeline", "ap_pkg_matfit.application.evaluations",
+    "ap_pkg_matfit.application.recipe_compiler", "ap_pkg_matfit.application._snapshot",
+    "ap_pkg_matfit.application.registry", "ap_pkg_matfit.worker", "ap_pkg_matfit.domain.objectives",
+    "ap_pkg_matfit.domain.optimization", "ap_pkg_matfit.domain.mesh", "subprocess", "sqlite3", "threading",
+)
+
+
+def test_ui_does_not_import_execution_or_computation_modules():
+    v = _violations(lambda m: m.startswith("ap_pkg_matfit.ui") and m != "ap_pkg_matfit.ui.__main__",
+                    lambda m, n: any(_hits(n, b) for b in _UI_EXEC_BANNED))
+    assert not v, v
+
+
+def _private_access(path: Path) -> list[str]:
+    """`self`/`cls`가 아닌 객체의 비공개 속성(`x._y`) 접근과 getattr 우회를 찾는다."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    out = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and node.attr.startswith("_") and not node.attr.startswith("__")
+                and not (isinstance(node.value, ast.Name) and node.value.id in ("self", "cls"))):
+            out.append(f"{path.name}:{node.lineno} .{node.attr}")
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+                and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                and str(node.args[1].value).startswith("_")):
+            out.append(f"{path.name}:{node.lineno} getattr {node.args[1].value}")
+    return out
+
+
+def test_ui_and_cli_use_only_public_service_attributes():
+    files = [PKG / "cli.py", *sorted((PKG / "ui").rglob("*.py"))]
+    v = [hit for f in files for hit in _private_access(f)]
+    assert not v, v
+
+
+def test_ui_does_not_write_project_files():
+    """UI는 표시용 읽기만 한다(레시피 저장은 ProjectService.save_recipe)."""
+    v = []
+    for f in sorted((PKG / "ui").rglob("*.py")):
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in ("write_text", "write_bytes", "mkdir", "unlink",
+                                                                 "replace", "rename", "rmtree"):
+                if isinstance(node.value, ast.Name) and node.value.id in ("s", "text", "str"):
+                    continue
+                v.append(f"{f.name}:{node.lineno} .{node.attr}")
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "open":
+                v.append(f"{f.name}:{node.lineno} open()")
+    assert not v, v

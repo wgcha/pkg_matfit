@@ -97,3 +97,18 @@ PyInstaller·InnoSetup은 이 환경에 없으므로 빌드는 하지 않고 spe
 .venv\Scripts\python.exe -m pytest tests/ui
 .venv\Scripts\python.exe -m pytest
 ```
+
+## 7. 개정 (단계 6 마무리)
+
+- **WorkerLauncher 구현**: 포트 `WorkerLauncher.launch(project_root)`와 `WorkerPresence`(`register(generation|None) -> int|None`, `beat(generation) -> bool`, `release(generation)`)를 `application/ports.py`에 둔다. 구현은 `infrastructure/execution/local_worker.py`의 `LocalWorkerLauncher`·`WorkerRegistry`.
+  - 등록부: `<project>/.runtime/worker.sqlite3` 단일 행(`generation, pid, state, heartbeat_utc`). 살아 있음 = `state ∈ {starting, running}` ∧ heartbeat가 `stale_s`(기본 15 s) 안 ∧ PID 생존(PID 기록 전 `starting` 예약은 살아 있는 것으로 본다). 예약·등록은 `BEGIN IMMEDIATE`로 직렬화.
+  - `launch`: 살아 있는 worker가 없을 때만 새 세대를 `starting`으로 예약 → 자식 실행 → PID 기록. 시작 실패는 예약을 `failed`로 돌리고 `MatfitError(INTERNAL)`.
+  - 자식 명령: 개발 `python -m ap_pkg_matfit worker --project ROOT --generation N [--profile P]`(`src`를 `PYTHONPATH` 앞에 추가), 패키징 exe(`sys.frozen`) `<exe> worker ...`(+ `PYINSTALLER_RESET_ENVIRONMENT=1`로 onefile 임시 폴더 비공유). Windows `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`(가능하면 `CREATE_BREAKAWAY_FROM_JOB`), POSIX `start_new_session`. stdin 없음, stdout/stderr는 `.runtime/worker.log`(추가 쓰기).
+  - `WorkerRuntime.serve(poll, max_idle, generation)`: 등록 → heartbeat 스레드(2 s) → `loop`. 예약 세대가 이미 바뀌었으면 실행 없이 `False`(CLI는 0 종료, `--json` `{"run_id":null,"superseded":true}`). heartbeat가 대체를 알리면 현재 실행을 마친 뒤 종료. `generation=None`(수동 `matfit worker`)은 살아 있는 worker가 없으면 등록, 있으면 등록 없이 실행(실행 claim은 RunStore 세대로 안전).
+  - `matfit worker`에 내부용 `--generation N`(도움말 숨김), `run submit`에 `--start-worker`(제출 뒤 `ensure_worker`). `python -m ap_pkg_matfit`은 `cli.main`.
+- **bootstrap**: `App.profile_catalog`(공개 필드) 추가. `AppOverrides.worker_launcher`(대체 launcher), `AppOverrides.launch_worker`(기본 True; False면 launcher 미연결 → `ensure_worker()` 무동작). 기본 조립은 `LocalWorkerLauncher`를 연결하고 `WorkerRuntime`에 같은 등록부를 `presence`로 준다. 시험 fixture(`ProjectFixture.app`)는 `launch_worker=False`.
+- **RunService**: `launcher: WorkerLauncher | None`, 공개 속성 `has_worker_launcher: bool`. `ensure_worker()`는 launcher가 없으면 아무것도 하지 않는다.
+- **UI**: `__main__`은 기본으로 launcher를 쓰고(제출·재개 때 페이지가 `ensure_worker`, 프로젝트를 열 때 `queued/running/waiting_license` 실행이 있으면 `ensure_worker`), GUI 내부 worker 스레드는 launcher가 없는 조립에서만 쓰는 폴백. `--no-worker`는 launcher를 연결하지 않는다(worker를 따로 실행). CLI·UI는 서비스의 비공개 속성(`_catalog`, `_launcher` 등)에 접근하지 않는다(`test_module_independence`가 AST로 검사).
+- **수동 피팅 레시피 저장**: `ProjectService.save_recipe(rel, text) -> ArtifactRef`(원자적 쓰기, `recipes/` 아래 `.yaml/.yml/.json`만, `..`·빈 구성요소·드라이브 문자 `INVALID_INPUT`, 내용 검증은 `validate_recipe`). `fit_page`는 이것만 쓴다. `ui/_files.py`는 표시용 읽기 전용.
+- **발행 버튼**: 승인 대기(`approval_state == "pending"`) 중이거나 실행이 `queued/running/waiting_license/interrupted`면 비활성. 승인·보류·반려 결정 뒤, 또는 승인 대상이 아닌(`none`) 종료 실행은 활성.
+- 시험 추가: `tests/integration/test_local_worker.py`(실제 분리 프로세스가 mock 레시피 완료·`ensure_worker` 반복 시 세대 1·프로세스 하나, 등록부 세대/heartbeat 규칙, 분리 플래그, frozen 명령), `tests/ui/test_ui_smoke.py`(페이지 → launcher 요청, 실제 worker로 창 닫은 뒤 완료·새 창 `after_seq` 이어받기, 승인 전 발행 비활성), `tests/integration/test_cli.py`(`--start-worker`, 대체된 세대 0 종료, `python -m ap_pkg_matfit`), `tests/unit/test_module_independence.py`(UI 계산·실행 모듈 import 금지, 비공개 속성 접근 금지, UI 파일 쓰기 금지), `tests/unit/test_packaging_spec.py`(frozen worker 명령 해석, resources datas).

@@ -77,9 +77,11 @@ class ProjectFixture:
     clock: FakeClock
     sleeper: Sleeper
 
-    def app(self, mock_options: MockOptions | None = None, profile: str | None = "mock_test") -> App:
+    def app(self, mock_options: MockOptions | None = None, profile: str | None = "mock_test",
+            launch_worker: bool = False) -> App:
+        """시험 기본은 launcher 미연결(ensure_worker 무동작): 시험이 worker.run_once를 직접 부른다."""
         return build_app(self.root, profile, AppOverrides(clock=self.clock, sleep=self.sleeper,
-                                                          mock_options=mock_options))
+                                                          mock_options=mock_options, launch_worker=launch_worker))
 
 
 def recipe_text(n_cases: int = 2, budgets: tuple[int, int] = (30, 24), validation: bool = True) -> str:

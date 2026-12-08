@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import os
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"   # PySide6 import 전에 설정
+
+import time
+from typing import Callable
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from tests.fixtures.make_project import make_project  # noqa: E402
+
+BUDGETS = (6, 4)
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+@pytest.fixture
+def project(tmp_path):
+    return make_project(tmp_path, budgets=BUDGETS)
+
+
+@pytest.fixture
+def pump(qapp) -> Callable[..., bool]:
+    def _pump(cond: Callable[[], bool], timeout: float = 15.0) -> bool:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            qapp.processEvents()
+            if cond():
+                return True
+            time.sleep(0.01)
+        qapp.processEvents()
+        return cond()
+    return _pump
+
+
+@pytest.fixture
+def make_window(qapp, project):
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    made = []
+
+    def _make(app=None, interval_ms: int = 50):
+        w = MainWindow(app or project.app(), poll_interval_ms=interval_ms)
+        made.append(w)
+        w.show()
+        return w
+
+    yield _make
+    for w in made:
+        w.close()

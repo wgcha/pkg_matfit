@@ -11,7 +11,7 @@ from ap_pkg_matfit.domain.refs import RunId
 
 from ._snapshot import write_snapshot
 from .events import RunEvent, RunStatus
-from .ports import Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary
+from .ports import Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary, WorkerLauncher
 from .project_service import ProjectService
 from .recipe_compiler import RecipeCompiler, RunPlan
 from .registry import Registry
@@ -36,7 +36,7 @@ def _run_id(now_utc: str) -> str:
 class RunService:
     def __init__(self, registry: Registry, files: ProjectFiles, store: RunStore, catalog: ProfileCatalog,
                  recipes: RecipeReader, project_service: ProjectService, clock: Clock,
-                 default_profile: str | None = None, launcher: object | None = None,
+                 default_profile: str | None = None, launcher: WorkerLauncher | None = None,
                  project_root: str = "") -> None:
         self._registry = registry
         self._files = files
@@ -107,6 +107,12 @@ class RunService:
             return e.issues or (Issue(e.code, "recipe", e.message),)
         return ()
 
+    @property
+    def has_worker_launcher(self) -> bool:
+        """별도 worker 프로세스를 띄우는 launcher가 연결돼 있는지(없으면 ensure_worker는 아무것도 하지 않는다)."""
+        return self._launcher is not None
+
     def ensure_worker(self) -> None:
+        """프로젝트 worker 프로세스가 없으면 띄운다(이미 살아 있으면 그대로). launcher가 없으면 아무것도 하지 않는다."""
         if self._launcher is not None:
-            self._launcher.launch(self._root)  # type: ignore[attr-defined]
+            self._launcher.launch(self._root)

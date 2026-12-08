@@ -133,6 +133,19 @@ class ProjectService:
         U.require_unit_system(m.unit_system)
         return m
 
+    # -------------------------------------------------------------- 레시피
+
+    def save_recipe(self, rel: str, text: str) -> ArtifactRef:
+        """레시피 텍스트를 `recipes/` 아래에 원자적으로 저장한다(수동 피팅 UI의 `recipes/_fit_<stage>.yaml` 등).
+
+        내용 검증은 하지 않는다 — 저장 뒤 `RunService.validate_recipe`로 검증한다.
+        """
+        parts = rel.replace("\\", "/").split("/")
+        if (len(parts) < 2 or parts[0] != "recipes" or any(p in ("", ".", "..") for p in parts)
+                or ":" in rel or not parts[-1].lower().endswith((".yaml", ".yml", ".json"))):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"레시피는 recipes/ 아래 .yaml/.yml/.json으로만 저장한다: {rel}")
+        return self._files.write_bytes_atomic("/".join(parts), text.encode("utf-8"), kind="recipe")
+
     # -------------------------------------------------------------- 데이터셋
 
     def import_dataset(self, sources: Sequence[Path], mapping: ImportSpec, case_id: str,

@@ -1,0 +1,236 @@
+"""CLI 통합: 임시 프로젝트(mock_test)로 명령 흐름과 종료 코드 규칙을 확인한다."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from ap_pkg_matfit.cli import EXIT_CODES, build_parser, main
+from ap_pkg_matfit.domain.errors import ErrorCode
+from tests.fixtures.cards import EMC, card_text, write_card_folder
+from tests.fixtures.make_project import write_config_profile
+
+RECIPE = "recipes/standard_2stage.yaml"
+
+
+def run(root, *argv: str) -> int:
+    return main(["--project", str(root), *argv])
+
+
+def submit(project) -> str:
+    return _last(project, "run", "submit", RECIPE)
+
+
+def _last(project, *argv: str) -> str:
+    import io
+    import contextlib
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = run(project.root, *argv)
+    assert code == 0
+    return buf.getvalue().strip().splitlines()[-1]
+
+
+def test_parser_accepts_all_subcommands():
+    p = build_parser()
+    for argv in (["project", "init", "--id", "a", "--name", "n"],
+                 ["data", "import", "--case", "c", "--mapping", "m.json", "--qc-group", "g",
+                  "--qc-values", "1,2", "f.csv"],
+                 ["recipe", "validate", "r.yaml"], ["run", "submit", "r.yaml", "--model-only", "--cases", "a,b"],
+                 ["run", "status", "R"], ["run", "events", "R", "--after", "3"], ["run", "cancel", "R"],
+                 ["run", "resume", "R"], ["worker", "--once", "--poll-interval", "1", "--max-idle", "2"],
+                 ["approve", "R", "--verdict", "approved", "--reviewer", "x", "--reason", "y", "--result-hash", "h"],
+                 ["publish", "R", "--archive"], ["library", "list", "--model", "m", "--source", "s", "--text", "t"],
+                 ["library", "import", "card.k", "--meta", "m.json"], ["library", "import", "--folder", "d"],
+                 ["library", "import", "--from-run", "R"], ["study", "run", "s.json"], ["gui"],
+                 ["--json", "--project", "p", "--profile", "x", "run", "status", "R"],
+                 ["run", "status", "R", "--json", "--project", "p"]):
+        assert p.parse_args(argv).func
+
+
+def test_usage_error_is_2(capsys):
+    assert main(["run", "bogus"]) == 2
+    assert main([]) == 2
+
+
+def test_exit_code_table():
+    assert EXIT_CODES[ErrorCode.INTERNAL] == 1
+    for c in ("INVALID_INPUT", "MESH_INVALID", "KEY_OVERLAP", "LOCK_MISMATCH", "HASH_MISMATCH", "CARD_INVALID",
+              "REGISTRY_CONFLICT"):
+        assert EXIT_CODES[ErrorCode(c)] == 3
+    assert EXIT_CODES[ErrorCode.NOT_FOUND] == EXIT_CODES[ErrorCode.OFFLINE_CACHE_MISS] == 4
+    assert EXIT_CODES[ErrorCode.INVALID_STATE] == EXIT_CODES[ErrorCode.STALE_WORKER] \
+        == EXIT_CODES[ErrorCode.APPROVAL_DENIED] == 5
+
+
+def test_project_init_and_full_flow(project, capsys):
+    # project init (새 폴더)
+    new = project.root.parent / "fresh"
+    assert run(new, "project", "init", "--id", "p1", "--name", "새 프로젝트") == 0
+    assert (new / "project.json").is_file()
+    assert run(new, "project", "init", "--id", "p1", "--name", "x") == 5     # 이미 있음 → INVALID_STATE
+    capsys.readouterr()
+
+    assert run(project.root, "recipe", "validate", RECIPE) == 0
+    rid = submit(project)
+    assert rid.startswith("run-")
+    assert run(project.root, "run", "status", rid) == 8                       # 제출 직후 queued
+    assert run(project.root, "worker", "--once") == 0
+    capsys.readouterr()
+    assert run(project.root, "run", "status", rid) == 0
+    capsys.readouterr()
+    assert run(project.root, "--json", "run", "status", rid) == 0
+    st = json.loads(capsys.readouterr().out.strip())
+    assert st["run_id"] == rid and st["status"] in ("succeeded", "completed_with_warnings")
+
+    assert run(project.root, "--json", "run", "events", rid, "--after", "0") == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == st["last_seq"] and all(json.loads(x)["run_id"] == rid for x in lines)
+    assert run(project.root, "run", "events", rid, "--after", str(st["last_seq"])) == 0
+    assert capsys.readouterr().out.strip() == ""
+
+    assert run(project.root, "run", "resume", rid) == 5                       # 완료 실행 재개
+    assert run(project.root, "publish", rid) == 0                             # 검토용 리포트(미승인)
+    assert not (project.root / "runs" / rid / "publish" / "material.k").exists()
+    assert run(project.root, "approve", rid, "--verdict", "approved", "--reviewer", "eng.kim",
+               "--reason", "검토 완료") == 0
+    assert run(project.root, "publish", rid, "--archive") == 0
+    assert (project.root / "runs" / rid / "publish" / "material.k").is_file()
+    assert run(project.root, "approve", rid, "--verdict", "approved", "--reviewer", "x", "--reason", "y",
+               "--result-hash", "0" * 64) == 3                                # HASH_MISMATCH
+    assert run(project.root, "library", "import", "--from-run", rid) == 0
+    capsys.readouterr()
+    assert run(project.root, "--json", "library", "list") == 0
+    assert len(json.loads(capsys.readouterr().out.strip())) == 1
+
+
+def test_invalid_recipe_is_3_and_missing_is_4(project, capsys):
+    (project.root / "recipes" / "bad.yaml").write_text("schema_version: 1\nid: Bad Id!\n", encoding="utf-8")
+    assert run(project.root, "recipe", "validate", "recipes/bad.yaml") == 3
+    assert run(project.root, "run", "submit", "recipes/bad.yaml") == 3
+    assert run(project.root, "recipe", "validate", "recipes/none.yaml") == 4
+    err = capsys.readouterr().err
+    assert "INVALID_INPUT" in err and "NOT_FOUND" in err
+
+
+def test_unknown_run_is_4(project):
+    for sub in (("status",), ("events",), ("cancel",), ("resume",)):
+        assert run(project.root, "run", *sub, "run-none") == 4
+    assert run(project.root, "approve", "run-none", "--verdict", "held", "--reviewer", "a", "--reason", "b") == 4
+    assert run(project.root, "publish", "run-none") == 4
+
+
+def test_cancelled_status_is_7(project):
+    rid = submit(project)
+    assert run(project.root, "run", "cancel", rid) == 0
+    assert run(project.root, "worker", "--once") == 0
+    assert run(project.root, "run", "status", rid) == 7
+
+
+def test_gate_blocked_is_6(project):
+    write_config_profile(project.root, "gates", "bending_qualification_v1",
+                         {"required_metrics": ["stiffness"], "max_rel_error_pct": -1.0})
+    rid = submit(project)
+    assert run(project.root, "worker", "--once") == 0
+    assert run(project.root, "run", "status", rid) == 6
+
+
+def test_worker_once_without_runs_is_0(project):
+    assert run(project.root, "worker", "--once") == 0
+
+
+def test_model_only_and_case_selection(project):
+    rid = _last(project, "run", "submit", RECIPE, "--model-only", "--cases", "bend_a_front")
+    assert run(project.root, "worker", "--once") == 0
+    assert run(project.root, "run", "status", rid) == 0
+    assert list((project.root / "runs" / rid / "models").iterdir())
+
+
+def test_library_import_folder_card_and_study(project, tmp_path, capsys):
+    folder = write_card_folder(tmp_path / "dl" / "emc1", card_text({**EMC, "emc.static_e": 2.2e4}),
+                               name="emc1", materials={"emc": 1})
+    assert run(project.root, "library", "import", "--folder", str(folder)) == 0
+    assert run(project.root, "library", "import", str(folder / "card.k"), "--meta", str(folder / "meta.json")) == 0
+    assert run(project.root, "library", "import", str(folder / "card.k")) == 3       # --meta 누락
+    capsys.readouterr()
+    assert run(project.root, "--json", "library", "list", "--text", "emc1") == 0
+    recs = json.loads(capsys.readouterr().out.strip())
+    assert len(recs) == 1
+    cid = recs[0]["card_id"]
+
+    study = {"study_id": "cli1", "test_id": "bending.3point@1", "case_ids": ["bend_a_front"],
+             "package_id": "pkg_a", "mesh_id": "aligned_hexa_v1", "metrics": ["stiffness", "max_load"],
+             "variants": [{"variant_id": "v1", "card_ids": [cid]}], "profile_id": "mock_test"}
+    sp = tmp_path / "study.json"
+    sp.write_text(json.dumps(study), encoding="utf-8")
+    assert run(project.root, "study", "run", str(sp)) == 0
+    assert (project.root / "design_studies" / "cli1" / "comparison_report.html").is_file()
+    study["study_id"] = "cli2"
+    study["variants"] = [{"variant_id": "v1", "card_ids": ["mc-000000000000"]}]
+    sp.write_text(json.dumps(study), encoding="utf-8")
+    assert run(project.root, "study", "run", str(sp)) == 7                            # 모든 설계안 실패
+    sp.write_text("{bad", encoding="utf-8")
+    assert run(project.root, "study", "run", str(sp)) == 3
+
+
+def test_data_import_unknown_case_is_4(project, tmp_path):
+    m = tmp_path / "map.json"
+    m.write_text(json.dumps({"x_column": "d", "y_column": "f", "x_unit": "mm", "y_unit": "N",
+                             "x_kind": "displacement"}), encoding="utf-8")
+    f = tmp_path / "a.csv"
+    f.write_text("d,f\n0,0\n1,1\n", encoding="utf-8")
+    assert run(project.root, "data", "import", "--case", "nope", "--mapping", str(m), str(f)) == 4
+    assert run(project.root, "data", "import", "--case", "nope", "--mapping", str(tmp_path / "x.json"), str(f)) == 4
+
+
+def test_internal_error_is_1(project, monkeypatch):
+    import ap_pkg_matfit.cli as cli
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(cli, "build_app", boom)
+    assert run(project.root, "run", "status", "r") == 1
+
+
+def test_worker_with_stale_generation_exits_0_without_running(project, capsys):
+    rid = submit(project)
+    capsys.readouterr()
+    assert run(project.root, "--json", "worker", "--generation", "7", "--poll-interval", "0.01") == 0
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and json.loads(out[0]) == {"run_id": None, "superseded": True}
+    assert run(project.root, "run", "status", rid) == 8
+
+
+def test_run_submit_start_worker_launches_detached_worker(project, capsys):
+    import os
+    import signal
+    import time
+
+    from ap_pkg_matfit.infrastructure.execution.local_worker import WorkerRegistry, pid_alive
+
+    try:
+        assert run(project.root, "--json", "run", "submit", RECIPE, "--start-worker") == 0
+        rid = json.loads(capsys.readouterr().out.strip().splitlines()[-1])["run_id"]
+        end = time.monotonic() + 180
+        code = 8
+        while time.monotonic() < end and code == 8:
+            code = run(project.root, "run", "status", rid)
+            time.sleep(0.5)
+        assert code == 0, (project.root / ".runtime" / "worker.log").read_text(encoding="utf-8", errors="replace")
+        rec = WorkerRegistry(project.root).current()
+        assert rec.generation == 1 and pid_alive(rec.pid) and rec.pid != os.getpid()
+    finally:
+        rec = WorkerRegistry(project.root).current()
+        if rec is not None and rec.pid and pid_alive(rec.pid):
+            os.kill(rec.pid, signal.SIGTERM)
+
+
+def test_python_dash_m_entry_point():
+    import subprocess
+    import sys
+
+    p = subprocess.run([sys.executable, "-m", "ap_pkg_matfit", "worker", "--help"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=60)
+    assert p.returncode == 0 and "--once" in p.stdout
