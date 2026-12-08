@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+from html.parser import HTMLParser
+
+import numpy as np
+
+from ap_pkg_matfit.application.publish_service import CurveOverlay, ReportData, StageReport
+from ap_pkg_matfit.domain.curves import AxisKind, CurveBand, CurveSeries, MetricSummary
+from ap_pkg_matfit.domain.materials import ParameterSet
+from ap_pkg_matfit.domain.objectives import (
+    Evaluation, GateDecision, GateReason, MetricResult, PairOutcome, RankSummary,
+)
+from ap_pkg_matfit.domain.optimization import CandidateEvaluation
+from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
+from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
+from ap_pkg_matfit.infrastructure.reporting.render import METRIC_HEADER, PARAM_HEADER, HtmlReportRenderer
+
+
+def _curve(scale: float, kind=AxisKind.DISPLACEMENT) -> CurveSeries:
+    x = np.linspace(0.0, 1.0, 11)
+    return CurveSeries(x, scale * 40.0 * x, kind, AxisKind.FORCE, "mm" if kind == AxisKind.DISPLACEMENT else "s",
+                       "N", source_sha256=None)
+
+
+def _band() -> CurveBand:
+    x = np.linspace(0.0, 1.0, 11)
+    m = 40.0 * x
+    return CurveBand(x, m, 0.95 * m, 1.05 * m, 0.02 * m, np.full(11, 2.0), 2, AxisKind.DISPLACEMENT, "mm", "N",
+                     "ok", ("a", "b"))
+
+
+def _cand(cid: str, keys: dict, loss: float) -> CandidateEvaluation:
+    evs = tuple(Evaluation(case, (MetricResult("max_load", "N", 40.0, 39.0, 2.5, "challenge_pass"),
+                                  MetricResult("stiffness", "N/mm", 40.0, 38.0, 5.0, "challenge_pass")),
+                           0.99, True, "evaluated", loss) for case in ("case_b", "case_a"))
+    return CandidateEvaluation(cid, "static_fit", ParameterSet.of(keys), ("j1", "j2"), evs, "evaluated", loss)
+
+
+def _data() -> ReportData:
+    c1 = _cand("c0002", {"emc.static_e": 2.0e4, "die.static_e": 1.3e5}, 0.1)
+    c2 = _cand("c0001", {"emc.static_e": 2.1e4, "die.static_e": 1.2e5}, 0.2)
+    ms = MetricSummary(40.0, 40.0, 20.0, 300.0, 1.0, True)
+    gate = GateDecision("static_fit", "bending_qualification_v1", "stop", "passed", (), "h" * 64, True)
+    s1 = StageReport("static_fit", gate, c1, (c1, c2),
+                     (("case_a:observed", ms), ("case_a:simulated", ms)),
+                     (CurveOverlay("case_a", _curve(1.0), _curve(0.98), _band()),
+                      CurveOverlay("case_b", _curve(1.0), None, None)))
+    g2 = GateDecision("impact_fit", "impact_qualification_v1", "stop", "stop",
+                      (GateReason("METRIC_FAIL", "imp_a", "peak_force: 20% > 10%"),), "h" * 64, False)
+    s2 = StageReport("impact_fit", g2, None, (), (), (CurveOverlay("imp_a", _curve(1.0, AxisKind.TIME), None,
+                                                                    None),))
+    rank = RankSummary("drop", 1, 0, 0, 0, "evaluated", (PairOutcome("spec_a", "spec_b", "agree"),))
+    return ReportData("run-x", "partial", "gate_blocked", (s1, s2), (rank,), None,
+                      (ArtifactRef("ds-1", "inputs/normalized/ds-1/meta.json", "dataset_meta", 1, "s" * 64),),
+                      ("gate:impact_fit:stop:METRIC_FAIL:imp_a",),
+                      units=(("die.static_e", "MPa"), ("emc.static_e", "MPa")),
+                      roles=(("die.static_e", "static"), ("emc.static_e", "static")))
+
+
+class _Collect(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[str] = []
+        self.attrs: list[tuple[str, str | None]] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append(tag)
+        self.attrs += attrs
+
+
+def test_html_self_contained_with_svg_per_overlay(tmp_path):
+    data = _data()
+    refs = HtmlReportRenderer(LocalProjectFiles(tmp_path)).render(data, WorkspaceRef("runs/run-x/publish"))
+    assert [r.path.rsplit("/", 1)[-1] for r in refs] == ["report.html", "parameters.csv", "metrics.csv"]
+    text = (tmp_path / "runs/run-x/publish/report.html").read_text(encoding="utf-8")
+    p = _Collect()
+    p.feed(text)
+    p.close()
+    assert "script" not in p.tags and "link" not in p.tags and "img" not in p.tags
+    assert not [v for k, v in p.attrs if k in ("src", "href")]
+    n_overlays = sum(len(s.overlays) for s in data.stages)
+    assert p.tags.count("svg") == n_overlays == 3
+    assert p.tags.count("polygon") == 1 and p.tags.count("polyline") == 4   # 밴드 1, 관측 3 + 해석 1
+    assert "partial" in text and "METRIC_FAIL" in text and "displacement [mm]" in text and "force [N]" in text
+    for name in ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement"):
+        assert name in text
+
+
+def test_csv_headers_and_rows(tmp_path):
+    HtmlReportRenderer(LocalProjectFiles(tmp_path)).render(_data(), WorkspaceRef("out"))
+    params = (tmp_path / "out/parameters.csv").read_bytes().decode("utf-8")
+    assert "\r" not in params
+    lines = params.splitlines()
+    assert lines[0] == PARAM_HEADER and len(lines) == 1 + 2 * 2
+    assert lines[1] == "static_fit,c0001,false,die.static_e,120000.0,MPa,static"   # 후보·키 정렬
+    assert lines[3].startswith("static_fit,c0002,true,die.static_e,")
+    metrics = (tmp_path / "out/metrics.csv").read_text(encoding="utf-8").splitlines()
+    assert metrics[0] == METRIC_HEADER
+    rows = [r.split(",") for r in metrics[1:]]
+    assert all(len(r) == 11 for r in rows)
+    # 후보 2 × 케이스 2 × 지표 2 + 최적 후보 case_a의 5대 지표 중 목적함수 밖 3개(summary)
+    assert len(rows) == 2 * 2 * 2 + 3
+    summary = [r for r in rows if r[8] == "summary"]
+    assert {r[3] for r in summary} == {"failure_energy", "failure_stress", "failure_displacement"}
+    assert all(r[1] == "c0002" and r[2] == "case_a" for r in summary)
+    assert [r[2] for r in rows[:4]] == ["case_a", "case_a", "case_b", "case_b"]

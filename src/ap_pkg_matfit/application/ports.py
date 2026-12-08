@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, Protocol, Sequence
+from typing import TYPE_CHECKING, Literal, Protocol, Sequence
 
 from ap_pkg_matfit.domain.curves import CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode
@@ -23,9 +23,16 @@ from ap_pkg_matfit.domain.tests import OutputRequest, TestSetup
 
 from .events import NewEvent, RunEvent, RunStatus
 
+if TYPE_CHECKING:
+    from .approval_service import ApprovedMaterialSet
+    from .publish_service import ReportData
+
 
 class Clock(Protocol):
     def now_utc(self) -> str: ...
+
+
+DEFAULT_LICENSE_PATTERNS: tuple[str, ...] = (r"(?i)LICENSE.*unavailable", r"(?i)No license")
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +53,8 @@ class ExecutionProfile:
     license_max_retries: int = 10
     lease_s: float = 60.0
     synthetic_allowed: bool = False
+    # 솔버 로그에서 라이선스 부족을 판별하는 정규식(비0 종료일 때 local_process가 사용)
+    license_patterns: tuple[str, ...] = DEFAULT_LICENSE_PATTERNS
 
 
 @dataclass(frozen=True, slots=True)
@@ -425,3 +434,17 @@ class RunStore(Protocol):
     def request_cancel(self, run_id: str) -> RunStatus: ...
 
     def requeue(self, run_id: str) -> None: ...
+
+
+# ---------------------------------------------------------------- 단계 4: 리포트·카드 발행·아카이브
+
+class ReportRenderer(Protocol):
+    def render(self, data: "ReportData", target: WorkspaceRef) -> Sequence[ArtifactRef]: ...
+
+
+class MatExporter(Protocol):
+    def write(self, approved: "ApprovedMaterialSet", ctx: CardContext, target: WorkspaceRef) -> ArtifactRef: ...
+
+
+class Archiver(Protocol):
+    def write(self, run_id: str, target_rel: str) -> ArtifactRef: ...

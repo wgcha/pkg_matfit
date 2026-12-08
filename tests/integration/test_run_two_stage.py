@@ -33,7 +33,8 @@ def test_two_stage_run_locks_static_fields(project):
     assert s1["lock_static_hash"] is None
     events = list(app.run_service.events(run_id, 0))
     assert [e.seq for e in events] == list(range(1, len(events) + 1))
-    codes = [e.message_code for e in events]
+    codes = [e.message_code for e in events
+             if e.message_code not in (MessageCode.REPORT_WRITTEN, MessageCode.PUBLISHED)]  # 단계 4 발행 이벤트 제외
     assert codes[0] == MessageCode.RUN_QUEUED and codes[-1] == MessageCode.RUN_FINISHED
     assert MessageCode.LOCK_WRITTEN in codes and MessageCode.VALIDATION_FINISHED in codes
     for rel in ("results/stage1/stage_result.json", "results/stage1/evaluations.json", "results/stage1/gate.json",

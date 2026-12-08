@@ -49,10 +49,10 @@ def test_check_environment_and_validate_recipe(project):
     app = project.app()
     assert list(app.project_service.check_environment("mock_test")) == []
     issues = app.project_service.check_environment("local_dyna")
-    assert [i.path for i in issues] == ["solver_ref"]  # lsdyna@1은 단계 4에서 등록
+    assert [i.path for i in issues] == ["solver_command"]  # 단계 4: lsdyna@1 등록, 솔버 경로 미설정
     assert list(app.run_service.validate_recipe(project.recipe_path)) == []
     bad = app.run_service.validate_recipe(project.recipe_path, profile_id="local_dyna")
-    assert any(i.code == ErrorCode.NOT_FOUND for i in bad)
+    assert any("합성" in i.message for i in bad)  # 실해석 프로필은 합성 데이터셋 거부
     with pytest.raises(MatfitError) as e:
         app.run_service.status("run-x")
     assert e.value.code == ErrorCode.NOT_FOUND

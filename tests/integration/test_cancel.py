@@ -31,5 +31,8 @@ def test_cancel_while_running_stops_new_submissions(project):
     assert st.status == RunStatus.CANCELLED
     assert len(calls) == 1 and len(submissions(project.root, run_id)) == 1
     codes = [e.message_code for e in app.run_service.events(run_id, 0)]
-    assert codes[-1] == MessageCode.RUN_CANCELLED
+    # 단계 4: 종료 후 부분 리포트 발행 이벤트(REPORT_WRITTEN·PUBLISHED)가 뒤따른다
+    run_codes = [c for c in codes if c not in (MessageCode.REPORT_WRITTEN, MessageCode.PUBLISHED)]
+    assert run_codes[-1] == MessageCode.RUN_CANCELLED
+    assert codes[-1] == MessageCode.PUBLISHED
     assert not (project.root / "runs" / run_id / "results" / "stage1" / "stage_result.json").exists()

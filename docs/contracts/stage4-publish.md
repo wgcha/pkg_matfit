@@ -125,3 +125,17 @@ class PublishService:
 .venv\Scripts\python.exe -m pytest tests/unit/test_lsdyna_deck.py tests/unit/test_material_cards.py tests/unit/test_lsdyna_output.py tests/unit/test_approval_service.py tests/unit/test_report_render.py tests/unit/test_mat_export.py
 .venv\Scripts\python.exe -m pytest tests/unit tests/integration
 ```
+
+## 5. 개정 (stage 4 구현 중 결정)
+
+- `ReportData`에 `units`·`roles` 필드 추가(기본 `()`): `parameters.csv` 단위·role 열용.
+- `approval_service.make_decision_id(time_utc, body)` 보조 함수 공개(결정 ID 생성 규칙 일원화). 결정 순서는 `publish/reviews/index.json`에 유지, 최신 결정이 유효.
+- 사전 승인 정책 파일 위치: `config/profiles/preauthorization/<policy_id>.json` (`allow_warnings` 등).
+- `PublishService.__init__`에 `remove_file`(선택) 추가: 보류·반려 후 재발행 시 이전 `publish/material.k` 제거. 매니페스트 파일은 `{"manifest", "published_utc"}`.
+- `WorkerRuntime(after_run=...)`: 종료 실행에 대해 `evaluate_preauthorization` → `publish` 호출(`INVALID_STATE`는 무시). 취소·실패 실행도 `partial` 리포트를 쓰므로 `REPORT_WRITTEN`·`PUBLISHED` 이벤트가 실행 이벤트 뒤에 붙는다.
+- 머신 프로필: 환경변수 `AP_PKG_MATFIT_MACHINE_PROFILE` JSON(`defaults`, `execution.<id>`, `limits`). 병합 builtin → machine defaults → machine execution → 프로젝트 설정 → 레시피 → 명시 override; `limits`(ncpu, max_parallel_jobs, job_timeout_s, max_attempts, license_max_retries)는 어느 override로도 올릴 수 없는 상한. 내장 `local_dyna`의 `solver_command`는 `[]`(경로는 머신 프로필에서).
+- LS-DYNA 덱: 잡 폴더에 `deck_meta.json`(end_time_s 등, 리더의 조기 종료 판정용). `runs/<R>/jobs/...` 대상은 `model.k`를 `runs/<R>/models/m-<key12>/model.k`에 공유하고 상대 include(78자 초과 시 잡 폴더 복사). rcforc는 master 측 값을 쓴다.
+- `local_process`: 시작 실패(실행 파일 없음) → `FAILED(NOT_FOUND)`. 재개 시 로컬 프로세스 생존 확인은 미구현(기존 재개 규칙 그대로).
+- (독립 검증 반영) `ApprovalService.record`: `mode="preauthorized"` 결정은 레시피 `approval_mode=preauthorized`이고 `policy_id`가 레시피 지정 정책과 같을 때만 받는다(아니면 `APPROVAL_DENIED`); 그 `approved`는 정책 조건(정책 파일 존재·`allow_warnings`)도 다시 검사한다. 수동 `record`로 정책 승인을 위조해 우회할 수 없다.
+- (독립 검증 반영) 리더가 `termination != "normal"`(조기 종료 등)을 돌려주면 `EvaluationRunner`는 그 결과를 평가에 쓰지 않고 `not_evaluated(OUTPUT_MISSING)`로 남긴다(설계서 §4 "조기 종료는 판정 불가").
+- 반려·보류·결과 변경 뒤 재발행에서 `publish/material.k`는 지우지만 `publish/reviews/*`와 `approved_material.json`(승인 근거)은 보존한다. 이전 발행 매니페스트는 덮어쓴다(이력은 `PUBLISHED` 이벤트에만 남음).

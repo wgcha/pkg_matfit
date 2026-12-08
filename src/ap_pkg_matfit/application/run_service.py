@@ -50,9 +50,12 @@ class RunService:
         self._root = project_root
 
     def _profile(self, recipe: RecipeSpec, profile_id: str | None) -> ExecutionProfile:
-        # 요청 > 앱 오버라이드(build_app profile) > 레시피 > 프로젝트 기본
-        pid = profile_id or self._default_profile or recipe.execution_profile \
-            or self._projects.load().default_profile
+        # 설계서 §6: 프로그램 기본(build_app profile) → 프로젝트 기본 → 레시피 → 실행 요청의 명시적 오버라이드.
+        # 머신 프로필 값·안전 한도는 카탈로그가 프로필 해석 때 적용한다.
+        pid = profile_id or recipe.execution_profile or self._projects.load().default_profile \
+            or self._default_profile
+        if not pid:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "실행 프로필이 정해지지 않았다")
         return self._catalog.execution(pid)
 
     def _compile(self, request: RunRequest) -> tuple[RecipeSpec, str, ExecutionProfile, RunPlan]:

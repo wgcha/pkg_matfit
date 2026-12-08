@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import math
+import re
+import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
@@ -235,8 +237,27 @@ class ProjectService:
         for f in ("max_parallel_jobs", "max_attempts", "ncpu"):
             if getattr(p, f) < 1:
                 issues.append(Issue(ErrorCode.INVALID_INPUT, f, "1 이상이어야 한다"))
-        if p.executor == "local_process" and not p.solver_command:
-            issues.append(Issue(ErrorCode.INVALID_INPUT, "solver_command", "로컬 실행기는 solver_command 필요"))
+        if p.executor == "local_process":
+            if not p.solver_command:
+                issues.append(Issue(ErrorCode.INVALID_INPUT, "solver_command",
+                                    "솔버 경로 미설정: 로컬 실행기는 solver_command 필요(머신 프로필에서 지정)"))
+            elif not _executable_exists(p.solver_command[0]):
+                issues.append(Issue(ErrorCode.NOT_FOUND, "solver_command",
+                                    f"솔버 실행 파일 없음: {p.solver_command[0]}"))
         if not math.isfinite(p.job_timeout_s) or p.job_timeout_s <= 0:
             issues.append(Issue(ErrorCode.INVALID_INPUT, "job_timeout_s", "양수여야 한다"))
+        longest_wait = max(p.license_wait_s, p.backoff_s, p.poll_interval_s)
+        if p.lease_s < longest_wait:
+            issues.append(Issue(ErrorCode.INVALID_INPUT, "lease_s",
+                                f"lease_s {p.lease_s} < 최장 대기 주기 {longest_wait} (대기 중 lease 만료)"))
+        for i, pat in enumerate(p.license_patterns):
+            try:
+                re.compile(pat)
+            except re.error as e:
+                issues.append(Issue(ErrorCode.INVALID_INPUT, f"license_patterns[{i}]", f"정규식 오류: {e}"))
         return tuple(issues)
+
+
+def _executable_exists(exe: str) -> bool:
+    """실행 파일 경로가 있거나 PATH에서 찾을 수 있는지."""
+    return Path(exe).is_file() or shutil.which(exe) is not None

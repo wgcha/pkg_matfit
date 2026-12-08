@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import Callable, Sequence
 
-from ap_pkg_matfit.application.events import MessageCode, NewEvent, RunStatus
+from ap_pkg_matfit.application.events import TERMINAL, MessageCode, NewEvent, RunStatus
 from ap_pkg_matfit.application.pipeline import RunExecutor
 from ap_pkg_matfit.application.ports import RunStore, RunUpdate
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -17,11 +17,14 @@ from ap_pkg_matfit.domain.refs import RunId
 
 class WorkerRuntime:
     def __init__(self, store: RunStore, executor: RunExecutor, worker_id: str | None = None,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep,
+                 after_run: Callable[[str], None] | None = None) -> None:
+        """`after_run(run_id)`: 실행이 종료 상태가 된 뒤 호출(사전 승인 평가·검토용 리포트, bootstrap이 조립)."""
         self.store = store
         self.executor = executor
         self.worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
         self._sleep = sleep
+        self._after_run = after_run
 
     def run_once(self) -> RunId | None:
         claim = self.store.claim_next(self.worker_id)
@@ -38,6 +41,8 @@ class WorkerRuntime:
             except MatfitError:
                 pass  # 이미 다른 작업자가 가져간 실행(STALE_WORKER)
             raise
+        if self._after_run is not None and self.store.load(claim.run_id).status in TERMINAL:
+            self._after_run(claim.run_id)
         return RunId(claim.run_id)
 
     def loop(self, poll_interval_s: float = 2.0, max_idle_s: float | None = None,

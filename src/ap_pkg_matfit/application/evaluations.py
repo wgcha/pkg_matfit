@@ -6,6 +6,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Literal, Protocol, Sequence
 
+from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import detect_failure
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import Geometry, PackageSpec, build_geometry
@@ -94,6 +95,12 @@ class JobLedger(Protocol):
                handle: JobHandle | None = None, outcome: EvalOutcome | None = None) -> None: ...
 
 
+def _mid_card_context(solver_ref: str, package: PackageSpec) -> CardContext:
+    """재료 키(층 재료 이름 정렬) → MID 1..n. 해석 덱과 발행 카드가 같은 매핑을 쓴다."""
+    mats = sorted({la.material for la in package.layers})
+    return CardContext(solver_ref, U.REQUIRED_UNIT_SYSTEM, tuple((m, i + 1) for i, m in enumerate(mats)))
+
+
 def simulation_case(req: EvalRequest) -> SimulationCase:
     m = req.model
     return SimulationCase(
@@ -163,6 +170,9 @@ class EvaluationRunner:
     def _read(self, req: EvalRequest, slot: _Slot, mapping) -> SimulationResult:
         raw = RawResultRef(req.job_id, slot.workdir, ())
         result = self._c.reader.read(raw, mapping)
+        if result.termination != "normal":   # 조기 종료 등: 판정 불가(설계서 §4, S4.3) — 평가에 쓰지 않음
+            raise MatfitError(ErrorCode.OUTPUT_MISSING,
+                              f"{req.job_id}: 종료 {result.termination} {','.join(result.quality_flags)} → 판정 불가")
         if result.failure_source != "solver_flag":
             curve = result.curve(req.model.profile.curve)
             if curve is not None:

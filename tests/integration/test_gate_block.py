@@ -25,7 +25,8 @@ def test_stage2_gate_blocks_without_approved_material(project):
     assert not (run / "results/validation").exists()  # 후속 검증 건너뜀
     frozen = json.loads((run / "results/frozen_result.json").read_bytes())
     assert [g["outcome"] for g in frozen["gate_decisions"]] == ["passed", "stop"]
-    assert list(app.run_service.events(run_id, 0))[-1].message_code == MessageCode.RUN_FINISHED
+    assert [e.message_code for e in app.run_service.events(run_id, 0)
+            if e.message_code not in (MessageCode.REPORT_WRITTEN, MessageCode.PUBLISHED)][-1] == MessageCode.RUN_FINISHED
 
 
 def test_stage1_stop_runs_no_stage2_jobs(project):

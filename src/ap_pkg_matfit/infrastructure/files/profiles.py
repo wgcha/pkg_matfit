@@ -28,10 +28,61 @@ def _make(cls, data: dict, path: str):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: {e}") from e
 
 
+MACHINE_PROFILE_ENV = "AP_PKG_MATFIT_MACHINE_PROFILE"
+# 머신 안전 한도(상한)를 걸 수 있는 실행 프로필 필드
+_LIMIT_FIELDS = ("ncpu", "max_parallel_jobs", "job_timeout_s", "max_attempts", "license_max_retries")
+
+
+def machine_profile_path() -> Path | None:
+    """머신 프로필 JSON 경로(환경 변수 `AP_PKG_MATFIT_MACHINE_PROFILE`). 없으면 None."""
+    import os
+
+    p = os.environ.get(MACHINE_PROFILE_ENV)
+    return Path(p) if p else None
+
+
 class FileProfileCatalog:  # ProfileCatalog
-    def __init__(self, project_root: Path, builtin_dir: Path = BUILTIN_PROFILES) -> None:
+    """실행 프로필 값 우선순위(설계서 §6): 프로그램 기본(dataclass 기본값·내장 JSON) → 머신 프로필
+    (`defaults`, `execution.<id>`) → 프로젝트 `config/profiles/execution/<id>.json` → 이후 레시피·실행 요청이
+    프로필 ID를 고른다. 머신 `limits`는 상한이며 어떤 상위 단계도 넘을 수 없다(넘으면 한도로 낮춤).
+
+    머신 프로필 형식: `{"defaults": {필드: 값}, "execution": {"<id>": {필드: 값}}, "limits": {필드: 상한}}`.
+    """
+
+    def __init__(self, project_root: Path, builtin_dir: Path = BUILTIN_PROFILES,
+                 machine_file: Path | None = None) -> None:
         self._root = Path(project_root)
         self._builtin = Path(builtin_dir)
+        self._machine_file = machine_file
+
+    def _machine(self) -> dict:
+        if self._machine_file is None:
+            return {}
+        p = Path(self._machine_file)
+        if not p.is_file():
+            raise MatfitError(ErrorCode.NOT_FOUND, f"머신 프로필 없음: {p}")
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"머신 프로필 JSON 오류: {e}") from e
+        if not isinstance(data, dict) or set(data) - {"defaults", "execution", "limits"}:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "머신 프로필 형식 오류(defaults·execution·limits만 허용)")
+        bad = sorted(set(data.get("limits", {})) - set(_LIMIT_FIELDS))
+        if bad:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"머신 한도로 쓸 수 없는 필드: {bad}")
+        return data
+
+    def _file(self, base: Path, kind: str, pid: str) -> dict | None:
+        p = base / kind / f"{pid}.json"
+        if not p.is_file():
+            return None
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{kind}/{pid}: JSON 오류 {e}") from e
+        if not isinstance(data, dict):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{kind}/{pid}: 객체가 아니다")
+        return data
 
     def _load(self, kind: str, pid: str) -> tuple[dict, str]:
         if not isinstance(pid, str) or not _ID_RE.match(pid):
@@ -49,9 +100,26 @@ class FileProfileCatalog:  # ProfileCatalog
         raise MatfitError(ErrorCode.NOT_FOUND, f"프로필 없음: {kind}/{pid}", detail=(("kind", kind), ("id", pid)))
 
     def execution(self, profile_id: str) -> ExecutionProfile:
-        data, path = self._load("execution", profile_id)
-        data.setdefault("profile_id", profile_id)
+        if not isinstance(profile_id, str) or not _ID_RE.match(profile_id):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"프로필 ID 형식 오류: {profile_id!r}")
+        path = f"execution/{profile_id}"
+        machine = self._machine()
+        builtin = self._file(self._builtin, "execution", profile_id)
+        mine = machine.get("execution", {}).get(profile_id)
+        project = self._file(self._root / "config" / "profiles", "execution", profile_id)
+        if builtin is None and mine is None and project is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"프로필 없음: {path}",
+                              detail=(("kind", "execution"), ("id", profile_id)))
+        data: dict = {}
+        for layer in (builtin, machine.get("defaults"), mine, project):
+            if layer:
+                data.update(layer)
+        data["profile_id"] = profile_id
         p: ExecutionProfile = _make(ExecutionProfile, data, path)
+        for f, limit in sorted(machine.get("limits", {}).items()):   # 머신 안전 한도: 상한
+            cur = getattr(p, f)
+            if cur > limit:
+                p = dataclasses.replace(p, **{f: type(cur)(limit)})
         if not (10.0 <= p.license_wait_s <= 600.0):
             raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 10 ≤ license_wait_s ≤ 600")
         if p.executor not in ("local_process", "in_process"):

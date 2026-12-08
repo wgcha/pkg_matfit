@@ -27,7 +27,7 @@ from ap_pkg_matfit.domain.specimens import ObservationSet
 
 from ._codec import decode
 from ._snapshot import load_plan, run_dir
-from .evaluations import BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder
+from .evaluations import BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context
 from .events import MessageCode, NewEvent, RunStatus
 from .ports import (
     CardContext, CheckpointPointer, Claim, Clock, JobHandle, JobRecord, JobState, ProfileCatalog,
@@ -236,9 +236,7 @@ class RunExecutor:
         return provider.components(plan.profile)  # type: ignore[attr-defined]
 
     def _card_context(self, plan: RunPlan) -> CardContext:
-        mats = sorted({la.material for la in plan.package.layers})
-        return CardContext(plan.profile.solver_ref, U.REQUIRED_UNIT_SYSTEM,
-                           tuple((m, i + 1) for i, m in enumerate(mats)))
+        return _mid_card_context(plan.profile.solver_ref, plan.package)
 
     def _model(self, plan: RunPlan) -> MaterialModel:
         return self._registry.get("material", plan.material_model_ref)  # type: ignore[return-value]

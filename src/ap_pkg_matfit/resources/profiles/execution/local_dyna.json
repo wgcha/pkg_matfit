@@ -2,7 +2,7 @@
   "solver_ref": "lsdyna@1",
   "executor": "local_process",
   "solver_mode": "smp",
-  "solver_command": ["lsdyna.exe", "i={input}", "ncpu={ncpu}", "memory={memory}"],
+  "solver_command": [],
   "ncpu": 4,
   "memory": "200m",
   "max_parallel_jobs": 1,
@@ -13,5 +13,6 @@
   "license_wait_s": 60.0,
   "license_max_retries": 10,
   "lease_s": 120.0,
-  "synthetic_allowed": false
+  "synthetic_allowed": false,
+  "license_patterns": ["(?i)LICENSE.*unavailable", "(?i)No license"]
 }

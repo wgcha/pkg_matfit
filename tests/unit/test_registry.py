@@ -48,13 +48,14 @@ def test_explicit_registration_list(tmp_path):
     assert reg.refs("test") == ("bending.3point@1", "bending.4point@1", "impact.compact@1")
     assert reg.refs("material") == ("plastic_erosion@1",)
     assert reg.refs("optimizer") == ("lhs_search@1",)
-    assert reg.refs("solver") == ("mock@1",)
+    assert reg.refs("solver") == ("lsdyna@1", "mock@1")  # 단계 4: lsdyna@1 등록
 
 
 def test_check_combination(tmp_path):
     reg = _reg(tmp_path)
     assert list(reg.check_combination("mock@1", "bending.3point@1", "plastic_erosion@1")) == []
-    issues = reg.check_combination("lsdyna@1", "bending.3point@1", "plastic_erosion@1")
+    assert list(reg.check_combination("lsdyna@1", "bending.3point@1", "plastic_erosion@1")) == []
+    issues = reg.check_combination("abaqus@1", "bending.3point@1", "plastic_erosion@1")
     assert [i.code for i in issues] == [ErrorCode.NOT_FOUND]
 
     class _Model:
