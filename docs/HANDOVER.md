@@ -1,0 +1,126 @@
+# 이관 안내: 계산 로직 현황과 다듬을 곳
+
+사내로 옮겨 다듬을 사람이 먼저 읽는 문서다. 무엇이 검증됐고 무엇을 아직 믿으면 안 되는지, 어디를 고치면 되는지를 적는다. 기준 시점은 2026-12-08, `main`(PR #3 병합 직후)이다.
+
+관련 문서: 설계 [ARCHITECTURE.md](ARCHITECTURE.md), 시나리오 [SCENARIOS.md](SCENARIOS.md), 계획 [PLAN.md](PLAN.md), 결정 기록 [decisions.md](decisions.md), 단계별 계약 [contracts/](contracts/).
+
+## 1. 한 줄 요약
+
+뼈대(데이터 흐름, 통계·지표, 메쉬, 물성 고정, 재개, 승인·발행)는 테스트와 독립 검토로 확인했다. 역추정의 품질을 좌우하는 두 가지, **최적화기**와 **실제 LS-DYNA 연동**은 아직 약하거나 검증되지 않았다. 지금 나오는 물성값은 설계에 쓰면 안 된다.
+
+## 2. 검증된 부분
+
+단계마다 구현과 별도로 검토자가 코드를 읽고 손계산·장애 주입으로 확인했다. 테스트는 `pytest` 402개다.
+
+| 영역 | 확인한 내용 | 코드 | 테스트 |
+| --- | --- | --- | --- |
+| 곡선 통계 | 공통 구간 보간, 밴드(평균·min·max·표본 표준편차), CoV = 100×s/\|평균\|, 평균≈0·표본<3은 판정 불가 | `domain/curves.py` | `tests/unit/test_curves.py`, `test_cov_qc.py` |
+| 5대 지표 | 강성, 최대하중, 파손에너지(사다리꼴 적분, mJ), 파손응력(3점 3FL/(2bh²), 4점 3F(L−Li)/(2bh²)), 파손변위. 손계산과 일치 | `domain/curves.py` | `test_metric_summary.py` |
+| 충격 특징량 | 충격량 ∫F dt, 상승시간 10–90%, 접촉시간 | `domain/curves.py` | `test_impact_features.py` |
+| 순위 판정 | \|A−B\|/max(A,B) ≤ 0.03이면 동률, 역전·비교 가능 쌍·미판정 구분. 경계값 포함 확인 | `domain/objectives.py` | `test_compare_rank.py` |
+| 게이트 | `stop`/`continue_with_warning`, 필수 지표가 빠지면 통과시키지 않음 | `domain/objectives.py` | `test_gate.py` |
+| 물성 고정(Lock) | 정적 필드 해시, 범위 밖 값 변조 감지, 정적·동적 키 겹침 차단, Stage 2 덱 입력에 같은 값이 들어가는지 재확인 | `domain/materials.py`, `application/evaluations.py` | `test_materials_lock.py`, `tests/integration/test_run_two_stage.py` |
+| 메쉬 | 정렬 Hexa, 접합층 절점 공유, ID 유일, scaled Jacobian > 0, span 대칭, span 중앙 gap 0.01 mm(오차 1e-12 이내), 초기 관통 없음 | `domain/geometry.py`, `domain/mesh.py` | `test_mesh_hexa.py`, `test_mesh_checks.py` |
+| 재개·멱등성 | 제출 직후·tell 직후·체크포인트 기록 후 DB 커밋 전에 강제 중단해도 중복 제출·중복 반영 없음, 결과 바이트 동일 | `application/pipeline.py`, `infrastructure/storage/sqlite_runs.py` | `tests/integration/test_crash_points.py`, `test_determinism.py` |
+| 승인·발행 | 수동 승인 없이는 `material.k` 없음, 결과가 바뀌면 이전 승인 무효, 승인 근거 보존 | `application/approval_service.py`, `publish_service.py` | `tests/integration/test_publish.py` |
+| `*MAT` 카드 | `*MAT_024`/`*MAT_001`, `*MAT_ADD_EROSION`(인장 SIGP1·MXEPS, 압축 MXPRES·MNEPS) 필드 위치와 10자 폭을 매뉴얼 기준으로 확인. 덱과 발행 카드가 같은 인코더 | `infrastructure/solvers/lsdyna/material_cards.py` | `test_material_cards.py`, `test_lsdyna_deck.py` |
+
+## 3. 약한 부분과 다듬는 방법
+
+우선순위 순이다.
+
+### 3.1 최적화기가 단순하다 (효과 가장 큼)
+
+- 현황: `plugins/optimizers/lhs_search.py`는 seed 고정 LHS로 범위 안을 고르게 찍고 그중 최선을 고른다. 찍은 점 주변을 좁혀 가지 않는다. 해석 30회로는 파라미터 정밀도가 낮다.
+- 다듬기: `Optimizer` 계약(`ask/tell/snapshot`, `OptimizerFactory.restore`)은 그대로 두고 새 플러그인을 추가한다. 권장 순서는 (1) 범위 축소 반복(LS-OPT의 Sequential with Domain Reduction과 같은 발상: 배치마다 최선점 주변으로 범위를 줄임), (2) RBF/Kriging 대리모델 후보 제안. 대리모델이 고른 최종 후보는 실제 솔버로 다시 평가한다(설계서 §4).
+- 추가 위치: `plugins/optimizers/<새 파일>.py` + `bootstrap.py` 등록 1줄 + 재개·경계 테스트(`tests/unit/test_lhs_search.py`를 본보기로).
+
+### 3.2 실제 솔버로 검증된 적이 없다
+
+- 현황: 모든 실행 검증은 `infrastructure/solvers/mock.py`(닫힌 형태의 보·스프링 수식)를 상대로 했다. LS-DYNA 쪽은 덱·카드 텍스트 생성과 프로세스 실행기까지만 가짜 솔버 스크립트로 시험했다.
+- 가장 어긋나기 쉬운 곳: `infrastructure/solvers/lsdyna/output.py`. rcforc/rbdout 판독은 합성 fixture 형식 기준이다. 실제 파일의 열 구성, 채널 ID, 부호(rcforc는 master 측 사용), 시간 기준을 실파일로 맞춰야 한다.
+- 그다음 확인할 것: 접촉 초기화(지지 원통 최상점과 시편 하면이 gap 0으로 맞닿아 있음), 굽힘의 준정적 조건(에너지 비·질량 스케일링 기준은 아직 기록만 하고 판정하지 않음), 덱이 실제 솔버에서 오류 없이 도는지.
+- 방법: 결과를 이미 아는 굽힘 1건을 `local_dyna` 프로필로 돌려 수작업 강성·피크와 비교한다. 그다음 충격 1건. 설계서 §9 "LS-DYNA 어댑터 및 실해석 인수" 행이 기준이다.
+
+### 3.3 지표 정의 일부가 임시다
+
+| 항목 | 현재 규칙 | 문제 | 고칠 곳 |
+| --- | --- | --- | --- |
+| 강성 | 0 < F ≤ 0.2·F_max 구간 최소제곱, 원점 (0,0) 강제 포함 | 초기 유격(toe)이 있으면 낮게 나옴(검산 예: 실제 100 → 94.7) | `domain/curves.py`의 강성 계산. 토 보정 또는 원점 제외 |
+| 파손점 | 피크 후 50% 하중 강하 직전의 첫 전역 피크 | 하중이 평탄하게 유지되다 파손되는 곡선에서 변위·에너지가 작게 나옴 | `domain/curves.py`의 `detect_failure` |
+| 에너지 적분 | 곡선 시작점부터 | 곡선이 x>0에서 시작하면 0부터가 아님 | 같은 파일 |
+| 상대오차 분모 | 관측값 | 검증 담당자 확정 필요 | `domain/objectives.py`의 `evaluate` |
+| 동률 허용대 | 0.03 | 확정값(이슈 #1 §11-7) | 변경 불필요 |
+
+### 3.4 시험 모델 단순화
+
+- 소형충격(`plugins/test_types/compact_impact.py`)은 3점 지지에 초기속도 강체 임팩터를 얹은 형태다. 실제 지그와 다르면 플러그인의 `setup`과 지그 프로필을 고친다.
+- 지그 치수(반지름 1.0, span 10.0), gap 허용차 1e-4 mm는 fixture 값이다. 실제 값은 `resources/profiles/`의 지그 프로필 또는 프로젝트의 `config/profiles/`에 둔다. 표준 굽힘 gap 0.01 mm는 코드에서 강제한다.
+- 관통 검사는 절점 기준이다. 지그 위치가 메쉬 꺾임선에서 벗어나게 되면 면–면 검사를 추가한다(`domain/mesh.py`의 `check_mesh`).
+- 낙하 시험은 "검증된 완제품 참조 덱을 받아 평가" 범위이며 덱 입력은 아직 없다. 순위 검증은 프로젝트 케이스의 `comparison_group`으로 묶는다.
+
+### 3.5 운영·실행기
+
+- 로컬 실행기(`infrastructure/execution/local_process.py`)는 `taskkill /T`로 트리를 종료한다. 부모가 먼저 끝난 고아 MPI 자식은 못 잡는다. Windows Job Object 적용이 남았다(설계서 §7).
+- 재개 시 살아 있는 이전 솔버 프로세스의 PID 신원 대조는 하지 않는다.
+- 자동으로 띄운 worker는 기본 idle 종료가 없어 계속 떠 있다(프로젝트당 하나). `matfit worker --max-idle S`로 직접 띄우면 제한할 수 있다.
+- 솔버 로그는 UTF-8로 읽는다. cp949 한글 로그는 깨지지만 라이선스 판별 정규식은 ASCII라 영향이 없다.
+- 취소 요청 확인이 폴링마다 전체 잡을 읽는다. 잡 수천 개 규모에서는 느려진다(`application/pipeline.py`의 `_cancel_requested`).
+
+### 3.6 하지 않은 것
+
+- PyInstaller 단일 exe와 InnoSetup 설치본의 실제 빌드(`packaging/`의 스펙은 정적 검사만).
+- MatNexus API 연동(포트만 있음. 내려받은 `card.k`+`meta.json`을 라이브러리로 임포트하는 경로만 동작).
+- 데모 TOML 레시피 이관기, XLSX 시험 데이터.
+- 전체 재실행용 아카이브(현재 ZIP은 요약 범위).
+
+## 4. 사내 환경에서 실행하기
+
+```powershell
+pymanager exec -V:3.11 -m venv .venv          # Python 3.11 x64 (py -3.11 도 가능)
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,ui]"
+.\.venv\Scripts\python.exe -m pytest          # 약 2분 반
+.\.venv\Scripts\matfit-gui.exe --project D:\proj
+```
+
+LS-DYNA 없이 흐름을 보려면 실행 프로필 `mock_test`를 쓴다. Mock·합성 데이터 결과는 실제 물성이 아니다.
+
+실제 솔버를 쓰려면 머신 프로필 JSON을 만들고 환경변수로 지정한다. 솔버 경로는 머신 프로필에서만 받는다(프로젝트 설정·레시피에 쓰면 오류).
+
+```json
+{
+  "execution": {
+    "local_dyna": {
+      "solver_command": ["C:\\LSDYNA\\ls-dyna_smp_d.exe", "i={input}", "ncpu=4", "memory=200m"]
+    }
+  },
+  "limits": { "max_parallel_jobs": 2 }
+}
+```
+
+```powershell
+$env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
+```
+
+`{input}`은 덱 경로로 바뀐다. MPP는 `solver_command`를 `mpiexec ...` 형태로 쓴다. `limits`는 레시피나 실행 요청으로 높일 수 없는 상한이다. 설정 후 GUI 환경 탭 또는 `check_environment`에서 `local_dyna`가 통과하는지 본다. 라이선스 부족은 `license_patterns` 정규식으로 로그에서 판별해 `license_wait_s` 간격으로 `license_max_retries`회까지 재시도한다(`resources/profiles/execution/local_dyna.json`).
+
+## 5. 코드 읽는 순서
+
+1. `docs/contracts/README.md`: 레이어 규칙, 단위(ton-mm-s-N-MPa), 해시·ID, 오류 코드.
+2. `domain/`: 순수 계산. numpy와 표준 라이브러리만 쓴다. 여기가 "계산 로직"이다.
+3. `application/evaluations.py`와 `pipeline.py`: 후보 → 덱 → 잡 → 판독 → 평가 → tell 한 바퀴. Stage 1, Stage 2, model_only, 설계안 비교(S9)가 같은 실행기를 쓴다.
+4. `infrastructure/solvers/`: `mock.py`와 `lsdyna/`. 같은 `SolverProvider` 계약이다.
+5. `bootstrap.py`: 플러그인·구현 등록이 전부 여기 있다.
+
+레이어 의존 규칙은 `tests/unit/test_layering.py`가 강제한다. `domain`에 파일·프로세스·Qt·SQLite를 들이면 테스트가 실패한다.
+
+기능을 더할 때 바꾸는 곳은 설계서 §5 표와 같다. 새 시험은 `plugins/test_types/`, 새 재료모델은 `plugins/materials/` + 솔버 인코더, 새 최적화기는 `plugins/optimizers/`, 그리고 `bootstrap.py` 등록 1줄이다.
+
+## 6. 확정이 필요한 값 (검증 담당자)
+
+- 상대오차 분모와 시험 조건별 가중.
+- 파손 O/X 기준과 파손점 정의.
+- 강성 구간 정의(토 보정 여부).
+- 지그 실제 치수와 gap 허용차, 메쉬 품질 한도.
+- 5%/10% 기준을 필수 게이트로 쓸지(현재는 프로필 값).
+- LS-DYNA 출력 채널 ID·부호(실해석 인수 때).
