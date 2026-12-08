@@ -1,0 +1,167 @@
+"""패키지 시편 형상과 지그 배치 (단계 2). 좌표: x 길이, y 폭, z 두께(위 +), 단위 mm."""
+from __future__ import annotations
+
+import dataclasses
+import math
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from .curves import FlexureGeometry
+from .errors import ErrorCode, Issue, MatfitError
+from .tests import JigProfile, TestSetup
+
+_MATERIAL_RE = re.compile(r"^[a-z0-9_]+$")
+
+
+@dataclass(frozen=True, slots=True)
+class Layer:
+    name: str
+    thickness_mm: float
+    material: str
+    bonded_to_below: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class PackageSpec:
+    package_id: str
+    length_mm: float
+    width_mm: float
+    layers: tuple[Layer, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RigidCylinder:
+    name: str
+    role: Literal["support", "punch"]
+    center_x: float
+    center_z: float
+    radius: float
+    y_min: float
+    y_max: float
+
+
+@dataclass(frozen=True, slots=True)
+class Geometry:
+    package_id: str
+    test_id: str
+    orientation: str
+    layers: tuple[Layer, ...]
+    layer_z: tuple[float, ...]
+    length_mm: float
+    width_mm: float
+    jigs: tuple[RigidCylinder, ...]
+    initial_gap_mm: float
+    flexure: FlexureGeometry
+    jig: JigProfile                          # 사용한 지그 프로필: 메쉬 분할·검사 허용차의 출처
+
+
+def _pos(x: object) -> bool:
+    return isinstance(x, (int, float)) and math.isfinite(x) and x > 0
+
+
+def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
+    issues: list[Issue] = []
+
+    def bad(path: str, msg: str) -> None:
+        issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
+
+    jig = setup.jig
+    if not _pos(pkg.length_mm):
+        bad("package.length_mm", "길이는 양수여야 한다")
+    if not _pos(pkg.width_mm):
+        bad("package.width_mm", "폭은 양수여야 한다")
+    if not pkg.layers:
+        bad("package.layers", "층이 1개 이상 필요하다")
+    names = [la.name for la in pkg.layers]
+    if len(set(names)) != len(names):
+        bad("package.layers", "층 이름이 중복된다")
+    for i, la in enumerate(pkg.layers):
+        if not _pos(la.thickness_mm):
+            bad(f"package.layers[{i}].thickness_mm", "두께는 양수여야 한다")
+        if not isinstance(la.material, str) or not _MATERIAL_RE.match(la.material):
+            bad(f"package.layers[{i}].material", f"재료 키 형식 오류: {la.material!r}")
+    if setup.orientation not in ("front", "rear"):
+        bad("setup.orientation", f"알 수 없는 배치 방향: {setup.orientation!r}")
+    for f in ("support_radius_mm", "support_span_mm", "punch_radius_mm",
+              "radial_thickness_fraction"):
+        if not _pos(getattr(jig, f)):
+            bad(f"jig.{f}", "양수여야 한다")
+    if not (0 < jig.radial_thickness_fraction < 1):
+        bad("jig.radial_thickness_fraction", "0과 1 사이여야 한다")
+    if jig.arc_divisions < 2 or jig.arc_divisions % 2:
+        bad("jig.arc_divisions", "2 이상 짝수여야 한다")
+    if not (isinstance(jig.initial_gap_mm, (int, float)) and jig.initial_gap_mm >= 0):
+        bad("jig.initial_gap_mm", "0 이상이어야 한다")
+    for f in ("gap_tolerance_mm", "penetration_tolerance_mm", "symmetry_tolerance_mm"):
+        v = getattr(jig, f)
+        if not (isinstance(v, (int, float)) and math.isfinite(v) and v >= 0):
+            bad(f"jig.{f}", "0 이상 유한값이어야 한다")
+    if _pos(pkg.length_mm) and _pos(jig.support_span_mm) and jig.support_span_mm >= pkg.length_mm:
+        bad("jig.support_span_mm", "지지 span은 시편 길이보다 작아야 한다")
+    if jig.kind == "four_point":
+        ls = jig.load_span_mm
+        if not _pos(ls) or not ls < jig.support_span_mm:
+            bad("jig.load_span_mm", "4점 하중 span은 0 < load_span < support_span")
+    return issues
+
+
+def _orient_layers(layers: tuple[Layer, ...], orientation: str) -> tuple[Layer, ...]:
+    """rear: 층 순서를 뒤집고 접합 플래그를 새 순서의 '아래층과의 경계'에 맞게 옮긴다."""
+    if orientation != "rear" or len(layers) < 2:
+        return layers
+    flags = [la.bonded_to_below for la in layers]
+    new_flags = [flags[0], *reversed(flags[1:])]
+    return tuple(dataclasses.replace(la, bonded_to_below=f)
+                 for la, f in zip(reversed(layers), new_flags))
+
+
+def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
+    issues = _validate(pkg, setup)
+    if issues:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "형상 입력이 올바르지 않다", issues=tuple(issues))
+    jig = setup.jig
+    layers = _orient_layers(tuple(pkg.layers), setup.orientation)
+    z = [0.0]
+    for la in layers:
+        z.append(z[-1] + float(la.thickness_mm))
+    total = z[-1]
+
+    jl = jig.jig_length_mm if jig.jig_length_mm > 0 else pkg.width_mm + 2.0
+    y0 = pkg.width_mm / 2.0 - jl / 2.0
+    y1 = pkg.width_mm / 2.0 + jl / 2.0
+    half = jig.support_span_mm / 2.0
+    rs = float(jig.support_radius_mm)
+    rp = float(jig.punch_radius_mm)
+    pz = total + float(jig.initial_gap_mm) + rp
+    jigs = [
+        RigidCylinder("support_left", "support", -half, -rs, rs, y0, y1),
+        RigidCylinder("support_right", "support", half, -rs, rs, y0, y1),
+    ]
+    if jig.kind == "four_point":
+        lh = float(jig.load_span_mm) / 2.0  # type: ignore[arg-type]
+        jigs += [RigidCylinder("punch_left", "punch", -lh, pz, rp, y0, y1),
+                 RigidCylinder("punch_right", "punch", lh, pz, rp, y0, y1)]
+    elif jig.kind == "compact_impact":
+        jigs.append(RigidCylinder("impactor", "punch", 0.0, pz, rp, y0, y1))
+    else:
+        jigs.append(RigidCylinder("punch", "punch", 0.0, pz, rp, y0, y1))
+
+    return Geometry(
+        package_id=pkg.package_id,
+        test_id=setup.test_id,
+        orientation=setup.orientation,
+        layers=layers,
+        layer_z=tuple(z),
+        length_mm=float(pkg.length_mm),
+        width_mm=float(pkg.width_mm),
+        jigs=tuple(jigs),
+        initial_gap_mm=float(jig.initial_gap_mm),
+        flexure=FlexureGeometry(
+            span_mm=float(jig.support_span_mm),
+            width_mm=float(pkg.width_mm),
+            thickness_mm=total,
+            load_span_mm=None if jig.kind != "four_point" else float(jig.load_span_mm),  # type: ignore[arg-type]
+        ),
+        jig=jig,
+    )

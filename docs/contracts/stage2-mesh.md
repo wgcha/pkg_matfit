@@ -175,6 +175,13 @@ class CompactImpact:       test_ref = "impact.compact@1"
 | `tests/unit/test_mesh_hexa.py` | 노드/요소 ID 유일·연속; 모든 scaled Jacobian > 0; 종횡비 ≤ 한도; z 절점 레벨 수 = Σ층 분할 + 1; 접합 경계 절점 공유; 비접합 시 절점 복제와 인터페이스 세트; x=0, ±span/2 절점선 존재; 파트 ID 규칙; 세트 비어 있지 않음; `fingerprint` 결정적 |
 | `tests/unit/test_mesh_checks.py` | span 중앙 gap = 0.01 ± 1e-4 통과; gap 0.012 프로필 불일치 → `mid_span_gap` 실패; 가압 원통을 0.02 mm 내려 관통 → `initial_penetration` 실패; 지지 비대칭 → `span_symmetry` 실패; 요소 절점 순서 뒤집기 → `jacobian_positive` 실패; 노드 ID 중복 배열 → `unique_ids` 실패; 단위계 다름 → `unit_system` 실패; 4점·충격 지그도 gap·관통 통과 |
 
+## 3a. 개정 (2026-12-08, 단계 2 검증)
+
+1. `Geometry`에 마지막 필드 `jig: JigProfile`(사용한 프로필)을 추가한다. `mesh_hexa`는 `geo.jig.arc_divisions`·`radial_thickness_fraction`으로 지그 셸을 만들고(홀수 분할은 `INVALID_INPUT`), `check_mesh`는 `geo.jig`의 `gap_tolerance_mm`·`penetration_tolerance_mm`·`symmetry_tolerance_mm`을 쓴다(모듈 기본값 사용 금지). `build_geometry`는 세 허용차가 음수·비유한이면 `INVALID_INPUT`.
+2. `mid_span_gap`은 실측 gap을 `geo.jig.initial_gap_mm ± geo.jig.gap_tolerance_mm`과 비교한다. `domain/tests.py`에 `STANDARD_BENDING_GAP_MM = 0.01`을 두고, `bending.3point@1`·`bending.4point@1`의 `validate`는 프로필 `initial_gap_mm != 0.01`이면 `INVALID_INPUT` Issue(path `jig_profile_id`)를 낸다. `impact.compact@1`은 강제하지 않는다.
+3. 세 플러그인의 공통 검증(시험 ID, 프로필 존재·종류, gap, 필수 load 키 양수)은 `domain/tests.py`의 `validate_case(case, *, test_ref, profiles, kind, load_keys, required_gap_mm=None, jig_check=None)` 하나로 옮긴다. 4점 load_span 검사는 `jig_check`로 넘긴다. Issue 순서·문구는 이전과 같다. 플러그인 간 import 금지는 유지.
+4. `aspect_ratio`는 `max_aspect_ratio × (1 + 1e-9)`까지 통과(한도와 기하적으로 같은 종횡비의 부동소수 오차 실패 방지).
+
 ## 4. 완료 기준
 
 ```
