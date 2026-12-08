@@ -104,3 +104,17 @@ def test_csv_headers_and_rows(tmp_path):
     assert {r[3] for r in summary} == {"failure_energy", "failure_stress", "failure_displacement"}
     assert all(r[1] == "c0002" and r[2] == "case_a" for r in summary)
     assert [r[2] for r in rows[:4]] == ["case_a", "case_a", "case_b", "case_b"]
+
+
+def test_demo_banner_and_deterministic_bytes(tmp_path):
+    import dataclasses
+
+    r = HtmlReportRenderer(LocalProjectFiles(tmp_path))
+    r.render(_data(), WorkspaceRef("a"))
+    r.render(_data(), WorkspaceRef("b"))
+    a = (tmp_path / "a/report.html").read_bytes()
+    assert a == (tmp_path / "b/report.html").read_bytes()          # 같은 입력 같은 바이트
+    assert "데모 데이터" not in a.decode("utf-8")
+    r.render(dataclasses.replace(_data(), demo=True), WorkspaceRef("c"))
+    c = (tmp_path / "c/report.html").read_text(encoding="utf-8")
+    assert "데모 데이터(Mock/합성) — 실제 물성 아님" in c and 'class="banner"' in c

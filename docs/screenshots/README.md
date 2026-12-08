@@ -5,12 +5,14 @@
 | 시나리오 | 화면 |
 | --- | --- |
 | S1 환경 점검 | ![](S1_env_check.png) |
-| S3 모델·덱 검증(model_only, 메쉬 품질·gap 검사) | ![](S3_model_mesh_check.png) |
+| S3 모델·덱 검증(model_only): 내장 3D 메쉬 뷰어·검사 배지 | ![](S3_model_mesh_check.png) |
+| S3 xz 단면(층·지그·span·gap 치수) | ![](S3_model_section.png) |
 | S4 Stage 1 개별 피팅 설정 | ![](S4_fit_stage1_setup.png) |
 | S4 Stage 1 개별 피팅 완료 | ![](S4_fit_stage1_done.png) |
 | S6 레시피 불러오기·검증 | ![](S6_auto_recipe_validated.png) |
-| S5·S6 2단계 원클릭 실행 완료(이벤트 로그) | ![](S5_S6_auto_two_stage_done.png) |
-| S7 승인 전(발행 버튼 비활성) | ![](S7_report_before_approval.png) |
+| S6 실행 중(플로차트 진행·오버레이·수렴 이력) | ![](S6_auto_running.png) |
+| S5·S6 2단계 원클릭 실행 완료 | ![](S5_S6_auto_two_stage_done.png) |
+| S7 승인 전(KPI 카드·승인 스테퍼, 발행 버튼 비활성) | ![](S7_report_before_approval.png) |
 | S7 승인·발행 완료 | ![](S7_report_approved_published.png) |
 | S7 발행 리포트 HTML | ![](S7_report_html.png) |
 | S9 물성 카드 라이브러리 | ![](S9_library_cards.png) |

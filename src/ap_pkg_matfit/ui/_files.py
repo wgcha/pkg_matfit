@@ -19,6 +19,11 @@ def _run_dir(root: Path, run_id: str) -> Path:
     return Path(root) / "runs" / run_id
 
 
+def run_path(root: Path, run_id: str) -> Path:
+    """실행 폴더 경로(검증된 실행 ID만)."""
+    return _run_dir(root, run_id)
+
+
 @dataclass(frozen=True, slots=True)
 class ReportPaths:
     html: Path | None

@@ -78,6 +78,7 @@ class DesignStudyResult:
     spec_hash: str
     variants: tuple[VariantResult, ...]
     artifacts: tuple[ArtifactRef, ...]
+    demo: bool = False                  # Mock 솔버 프로필로 계산한 비교(리포트 상단 '데모 데이터' 띠)
 
 
 class _VariantFailed(Exception):
@@ -281,8 +282,9 @@ class VirtualTestService:
         for v in spec.variants:
             variants.append(self._run_variant(spec, v, project, profile, package_materials, models, runner, cctx,
                                               objective, curves))
+        demo = str(profile.solver_ref).startswith("mock")
         partial = DesignStudyResult(spec.study_id, spec_hash, tuple(variants),
-                                    (spec_ref, *(c.curve for vr in variants for c in vr.cases if c.curve)))
+                                    (spec_ref, *(c.curve for vr in variants for c in vr.cases if c.curve)), demo)
         rendered = tuple(self._renderer.render_study(partial, curves, WorkspaceRef(base)))
         artifacts = (*partial.artifacts, *rendered)
         manifest = self._files.write_json_atomic(f"{base}/manifest.json", {
@@ -292,7 +294,7 @@ class VirtualTestService:
                           "card_ids": vr.card_ids} for vr in variants],
             "files": sorted(artifacts, key=lambda r: r.path),
         }, kind="study_manifest")
-        return DesignStudyResult(spec.study_id, spec_hash, tuple(variants), (*artifacts, manifest))
+        return DesignStudyResult(spec.study_id, spec_hash, tuple(variants), (*artifacts, manifest), demo)
 
     def _run_variant(self, spec: DesignStudySpec, v: DesignVariant, project: ProjectManifest,
                      profile: ExecutionProfile, package_materials: set[str], models: list[BuiltModel],

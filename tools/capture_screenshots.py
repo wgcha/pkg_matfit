@@ -21,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QFont  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.fixtures.cards import EMC, card_text, write_card_folder  # noqa: E402
@@ -65,7 +64,9 @@ def main() -> int:
     work.mkdir(parents=True)
 
     qapp = QApplication.instance() or QApplication([])
-    qapp.setFont(QFont("Malgun Gothic", 9))
+    from ap_pkg_matfit.ui.theme import apply_theme
+
+    apply_theme(qapp)
     from ap_pkg_matfit.ui.main_window import MainWindow
 
     project = make_project(work, budgets=(12, 8))
@@ -101,7 +102,12 @@ def main() -> int:
     mp.submit_btn.click()
     run_worker().join(120)
     pump(qapp, lambda: mp.table.rowCount() >= 1, 30)
+    pump(qapp, lambda: mp.model_combo.count() >= 1, 30)
+    mp.view_tabs.setCurrentIndex(0)
     snap("S3_model_mesh_check")
+    mp.view_tabs.setCurrentIndex(1)
+    snap("S3_model_section")
+    mp.view_tabs.setCurrentIndex(0)
 
     # S4 개별 피팅(Stage 1 단독)
     win.tabs.setCurrentWidget(win.pages["fit"])
@@ -126,7 +132,26 @@ def main() -> int:
     snap("S6_auto_recipe_validated")
     ap.submit_btn.click()
     rid = ap.panel.run_id
-    run_worker().join(600)
+    # 실행 중간 화면을 잡기 위해 이 실행 동안만 상태 기록을 조금 늦춘다(Mock 솔버는 매우 빠르다).
+    store = app.worker.store
+    orig_commit = store.commit
+
+    def slow_commit(*a, **k):
+        time.sleep(0.08)
+        return orig_commit(*a, **k)
+
+    store.commit = slow_commit
+    t = run_worker()
+
+    def mid_run() -> bool:
+        n = ap.panel.tracker.node("impact_fit")
+        return n is not None and n.state == "running" and (n.done or 0) >= 4
+
+    if pump(qapp, mid_run, 300):
+        settle(qapp, 0.8)
+        snap("S6_auto_running")
+    t.join(600)
+    store.commit = orig_commit
     pump(qapp, lambda: "성공" in ap.panel.status_label.text() or "경고" in ap.panel.status_label.text(), 60)
     snap("S5_S6_auto_two_stage_done")
 
@@ -154,6 +179,7 @@ def main() -> int:
                                    materials={"emc": 1})
         rp.library.import_folder(str(folder))
     rp.tabs.setCurrentWidget(rp.library)
+    rp.library.table.selectAll()          # 카드 여러 장 선택 → 파라미터 비교 패널
     snap("S9_library_cards")
     lib = rp.library.table
     card_ids = [lib.item(r, 0).text() for r in range(lib.rowCount())]

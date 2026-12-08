@@ -1,0 +1,468 @@
+"""그래픽 화면용 데이터: 실행 폴더 산출물을 *표시용으로 읽고* 그림에 맞게 정리한다(Qt 비의존).
+
+계산·실행 제어는 하지 않는다. 읽기만 하며, 파일이 아직 없으면 빈 값으로 돌려준다.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+from ap_pkg_matfit.ui import _files
+
+FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
+METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy": "파괴 에너지",
+             "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위",
+             "peak_force": "최대 충격력", "peak_time": "최대 시각", "impulse": "충격량", "rise_time": "상승 시간",
+             "contact_time": "접촉 시간"}
+DEMO_TEXT = "데모 데이터(Mock/합성) — 실제 물성 아님"
+
+
+def _read_json(p: Path) -> Any:
+    try:
+        return json.loads(p.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def _read_csv(p: Path) -> list[dict[str, str]]:
+    try:
+        return list(csv.DictReader(io.StringIO(p.read_text(encoding="utf-8-sig"))))
+    except OSError:
+        return []
+
+
+def _f(v: object) -> float:
+    try:
+        return float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+# ---------------------------------------------------------------- 계획·데모 판별
+
+def load_plan(root: Path, run_id: str) -> dict[str, Any] | None:
+    d = _read_json(_files.run_path(root, run_id) / "snapshot" / "plan.json")
+    return d.get("plan") if isinstance(d, dict) else None
+
+
+def is_demo(root: Path, run_id: str) -> bool:
+    """Mock 솔버 프로필이거나 관측 데이터가 합성(synthetic)이면 데모 데이터다."""
+    rd = _files.run_path(root, run_id)
+    prof = _read_json(rd / "snapshot" / "execution_profile.json") or {}
+    if str(prof.get("solver_ref", "")).startswith("mock"):
+        return True
+    inputs = _read_json(rd / "snapshot" / "inputs.json") or {}
+    for ob in inputs.get("observations", []):
+        meta = _read_json(Path(root).joinpath(*str(ob.get("path", "")).split("/")))
+        if isinstance(meta, dict) and meta.get("synthetic"):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- 파이프라인 상태
+
+PENDING, RUNNING, DONE, FAILED, BLOCKED, CANCELLED = "pending", "running", "done", "failed", "blocked", "cancelled"
+
+
+@dataclass
+class Node:
+    key: str
+    title: str
+    subtitle: str = ""
+    state: str = PENDING
+    done: int = 0
+    planned: int | None = None
+
+
+def _test_label(test_id: str) -> str:
+    if test_id.startswith("bending"):
+        return "굽힘 F–δ"
+    if test_id.startswith("impact"):
+        return "충격 F–t"
+    return test_id.partition("@")[0]
+
+
+def pipeline_nodes(plan: Mapping[str, Any] | None) -> list[Node]:
+    """환경 → 모델·메쉬 → Stage i(시험) → Lock → … → 검증 → 승인·발행."""
+    nodes = [Node("env", "환경", "프로필·입력"), Node("model", "모델·메쉬", "덱 생성")]
+    stages = (plan or {}).get("stages") or [
+        {"stage_id": "static_fit", "kind": "fit", "test_id": "bending", "lock_output": "static_properties"},
+        {"stage_id": "impact_fit", "kind": "fit", "test_id": "impact"},
+        {"stage_id": "validation", "kind": "validate", "test_id": "impact"}]
+    fit_no = 0
+    if (plan or {}).get("mode") == "model_only":
+        return nodes
+    for st in stages:
+        sid = str(st.get("stage_id"))
+        if st.get("kind") == "validate":
+            nodes.append(Node(sid, "검증", "독립 순위"))
+            continue
+        fit_no += 1
+        nodes.append(Node(sid, f"Stage {fit_no}", _test_label(str(st.get("test_id", "")))))
+        if st.get("lock_output"):
+            nodes.append(Node(f"lock:{sid}", "Lock", str(st.get("lock_output"))))
+    nodes.append(Node("approve", "승인·발행", "검토"))
+    return nodes
+
+
+class PipelineTracker:
+    """실행 이벤트를 받아 플로차트 노드 상태를 갱신한다(이벤트 순서대로 다시 재생 가능)."""
+
+    def __init__(self, plan: Mapping[str, Any] | None = None) -> None:
+        self.nodes = pipeline_nodes(plan)
+        self._by = {n.key: n for n in self.nodes}
+        self.current: str | None = None
+        self._approved = False
+
+    def node(self, key: str) -> Node | None:
+        return self._by.get(key)
+
+    def _finish_before(self, key: str) -> None:
+        for n in self.nodes:
+            if n.key == key:
+                break
+            if n.state in (PENDING, RUNNING):
+                n.state = DONE
+
+    def feed(self, ev: Any) -> None:
+        code = str(ev.message_code)
+        sid = ev.stage_id
+        if code == "RUN_QUEUED":
+            self._by["env"].state = RUNNING
+        elif code == "RUN_STARTED":
+            self._by["env"].state = DONE
+            self._by["model"].state = RUNNING
+            self.current = "model"
+        elif code == "MODEL_WRITTEN":
+            m = self._by["model"]
+            m.state, m.done, m.planned = RUNNING, ev.done_count, ev.planned_count
+        elif code == "STAGE_STARTED" and sid in self._by:
+            self._finish_before(sid)
+            n = self._by[sid]
+            n.state, n.done, n.planned = RUNNING, ev.done_count, ev.planned_count
+            self.current = sid
+        elif sid in self._by and code in ("JOB_FINISHED", "JOB_REUSED", "CHECKPOINT_COMMITTED", "BATCH_PROPOSED",
+                                          "JOB_STARTED", "JOB_FAILED", "VALIDATION_FINISHED"):
+            n = self._by[sid]
+            n.done, n.planned = ev.done_count, ev.planned_count
+            if n.state == PENDING:
+                n.state = RUNNING
+        elif code == "GATE_DECIDED" and sid in self._by:
+            if str(ev.detail) not in ("passed", "pass", "warn", "warning"):
+                self._by[sid].state = BLOCKED
+        elif code == "LOCK_WRITTEN" and sid is not None and f"lock:{sid}" in self._by:
+            self._by[f"lock:{sid}"].state = DONE
+        elif code == "STAGE_FINISHED" and sid in self._by:
+            n = self._by[sid]
+            if n.state != BLOCKED:
+                n.state = DONE
+            if n.planned:
+                n.done = n.planned
+        elif code in ("RUN_FINISHED", "RUN_CANCELLED", "RUN_INTERRUPTED"):
+            st = str(ev.state)
+            if st in ("succeeded", "completed_with_warnings"):
+                for n in self.nodes:
+                    if n.key != "approve" and n.state in (PENDING, RUNNING):
+                        n.state = DONE
+                self._by["approve"].state = RUNNING
+            else:
+                bad = {"gate_blocked": BLOCKED, "cancelled": CANCELLED, "interrupted": CANCELLED}.get(st, FAILED)
+                for n in self.nodes:
+                    if n.state == RUNNING:
+                        n.state = bad
+        elif code == "APPROVAL_RECORDED":
+            self._approved = str(ev.detail).split()[-1:] == ["approved"]
+            self._by["approve"].state = RUNNING
+            self._by["approve"].subtitle = "승인 기록" if self._approved else "결정 기록"
+        elif code == "PUBLISHED":
+            a = self._by["approve"]
+            a.state = DONE if self._approved else RUNNING   # 승인 전 발행은 검토용 리포트뿐
+            a.subtitle = "발행 완료" if self._approved else "검토 대기"
+        elif code == "REPORT_WRITTEN" and self._by["approve"].state == PENDING:
+            self._by["approve"].state = RUNNING
+            self._by["approve"].subtitle = "검토 대기"
+
+
+# ---------------------------------------------------------------- 후보·수렴
+
+@dataclass
+class Candidate:
+    candidate_id: str
+    loss: float
+    params: dict[str, float]
+    job_ids: tuple[str, ...]
+    status: str
+
+
+def plan_stage(plan: Mapping[str, Any] | None, stage_id: str) -> dict[str, Any] | None:
+    return next((s for s in (plan or {}).get("stages", []) if s.get("stage_id") == stage_id), None)
+
+
+def _candidates(items: Sequence[Mapping[str, Any]], stage_id: str) -> list[Candidate]:
+    out = []
+    for c in items:
+        if c.get("stage_id", stage_id) != stage_id:
+            continue
+        vals = (c.get("parameters") or {}).get("values") or []
+        out.append(Candidate(str(c.get("candidate_id")), _f(c.get("loss")), {str(k): _f(v) for k, v in vals},
+                             tuple(c.get("job_ids") or ()), str(c.get("status", ""))))
+    return sorted(out, key=lambda c: c.candidate_id)
+
+
+def stage_candidates(root: Path, run_id: str, stage: Mapping[str, Any]) -> list[Candidate]:
+    """완료 단계는 evaluations.json, 진행 중이면 그 단계의 최신 체크포인트에서 후보 목록을 읽는다."""
+    rd = _files.run_path(root, run_id)
+    sid = str(stage.get("stage_id"))
+    ev = _read_json(rd.joinpath(*str(stage.get("result_dir", "")).split("/")) / "evaluations.json")
+    if isinstance(ev, list):
+        return _candidates(ev, sid)
+    cps = rd / "checkpoints"
+    if not cps.is_dir():
+        return []
+    for p in sorted(cps.glob("*.json"), reverse=True):
+        cp = _read_json(p)
+        if isinstance(cp, dict) and cp.get("stage_id") == sid:
+            return _candidates(cp.get("evaluations") or [], sid)
+    return []
+
+
+def best_of(cands: Sequence[Candidate]) -> Candidate | None:
+    ok = [c for c in cands if np.isfinite(c.loss)]
+    return min(ok, key=lambda c: (c.loss, c.candidate_id)) if ok else None
+
+
+def best_so_far(losses: Sequence[float]) -> list[float]:
+    out, cur = [], float("inf")
+    for v in losses:
+        if np.isfinite(v):
+            cur = min(cur, v)
+        out.append(cur if np.isfinite(cur) else float("nan"))
+    return out
+
+
+@dataclass
+class ParamRow:
+    key: str
+    value: float
+    unit: str
+    lower: float | None
+    upper: float | None
+
+    @property
+    def fraction(self) -> float | None:
+        if self.lower is None or self.upper is None or self.upper <= self.lower:
+            return None
+        return (self.value - self.lower) / (self.upper - self.lower)
+
+    @property
+    def at_bound(self) -> bool:
+        """탐색 범위의 1% 이내로 경계에 붙었는가."""
+        f = self.fraction
+        return f is not None and (f <= 0.01 or f >= 0.99)
+
+
+def param_rows(stage: Mapping[str, Any] | None, best: Candidate | None) -> list[ParamRow]:
+    if best is None:
+        return []
+    s = (stage or {}).get("search") or {}
+    keys = list(s.get("keys") or [])
+    rows = []
+    for k in sorted(best.params):
+        if k in keys:
+            i = keys.index(k)
+            rows.append(ParamRow(k, best.params[k], str((s.get("units") or [""] * len(keys))[i]),
+                                 _f(s["lower"][i]), _f(s["upper"][i])))
+        else:
+            rows.append(ParamRow(k, best.params[k], "", None, None))
+    return rows
+
+
+# ---------------------------------------------------------------- 곡선
+
+@dataclass
+class Observation:
+    case_id: str
+    x_kind: str
+    x_unit: str
+    y_unit: str
+    x: np.ndarray
+    mean: np.ndarray
+    lo: np.ndarray
+    hi: np.ndarray
+    synthetic: bool = False
+
+
+def read_observation(root: Path, meta_rel: str) -> Observation | None:
+    mp = Path(root).joinpath(*meta_rel.split("/"))
+    meta = _read_json(mp)
+    if not isinstance(meta, dict):
+        return None
+    band = _read_csv(mp.parent / "band.csv")
+    if band:
+        x = np.array([_f(r["x"]) for r in band])
+        mean = np.array([_f(r["mean"]) for r in band])
+        lo = np.array([_f(r["min"]) for r in band])
+        hi = np.array([_f(r["max"]) for r in band])
+    else:
+        tgt = _read_csv(mp.parent / "target.csv")
+        if not tgt:
+            return None
+        x = np.array([_f(r["x"]) for r in tgt])
+        mean = np.array([_f(r["y"]) for r in tgt])
+        lo, hi = mean, mean
+    return Observation(str(meta.get("case_id")), str(meta.get("x_kind", "")), str(meta.get("x_unit", "")),
+                       str(meta.get("y_unit", "N")), x, mean, lo, hi, bool(meta.get("synthetic")))
+
+
+def stage_observations(root: Path, stage: Mapping[str, Any] | None) -> dict[str, Observation]:
+    out: dict[str, Observation] = {}
+    for ob in (stage or {}).get("observations") or []:
+        o = read_observation(root, str(ob.get("path", "")))
+        if o is not None:
+            out[o.case_id] = o
+    return out
+
+
+def job_curve(root: Path, run_id: str, job_id: str, x_kind: str = "") -> tuple[np.ndarray, np.ndarray] | None:
+    """잡의 마지막 시도 simulation_result.json에서 x_kind가 맞는 곡선(없으면 첫 곡선)의 (x, y)."""
+    jd = _files.run_path(root, run_id) / "jobs" / job_id
+    if not jd.is_dir():
+        return None
+    for att in sorted(jd.glob("attempt-*"), reverse=True):
+        d = _read_json(att / "simulation_result.json")
+        if isinstance(d, dict) and d.get("curves"):
+            cs = [c for _, c in d["curves"]]
+            c = next((c for c in cs if c.get("x_kind") == x_kind), cs[0])
+            return np.asarray(c.get("x", []), dtype=float), np.asarray(c.get("y", []), dtype=float)
+    return None
+
+
+def case_of_job(job_id: str) -> str:
+    return job_id.rsplit(".", 1)[-1]
+
+
+# ---------------------------------------------------------------- 리포트 KPI
+
+@dataclass
+class Kpi:
+    metric: str
+    unit: str
+    observed: float
+    simulated: float
+    error_pct: float
+
+    @property
+    def level(self) -> str:
+        e = abs(self.error_pct)
+        if not np.isfinite(e):
+            return "neutral"
+        return "success" if e <= 5.0 else ("warning" if e <= 10.0 else "danger")
+
+
+def best_rows(rows: Sequence[Mapping[str, str]]) -> list[Mapping[str, str]]:
+    """metrics.csv 행 중 단계별 최적 후보(평균 |오차| 최소)의 행."""
+    by: dict[tuple[str, str], list[Mapping[str, str]]] = {}
+    for r in rows:
+        by.setdefault((r.get("stage_id", ""), r.get("candidate_id", "")), []).append(r)
+    best: dict[str, tuple[float, str]] = {}
+    for (st, cand), items in by.items():
+        errs = [abs(_f(r.get("rel_error_pct"))) for r in items]
+        errs = [e for e in errs if np.isfinite(e)]
+        score = sum(errs) / len(errs) if errs else float("inf")
+        if st not in best or (score, cand) < best[st]:
+            best[st] = (score, cand)
+    return [r for (st, cand), items in sorted(by.items()) if best.get(st, (0, None))[1] == cand for r in items]
+
+
+def kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
+    sel = best_rows(rows)
+    out = []
+    for m in FIVE_METRICS:
+        rs = [r for r in sel if r.get("metric") == m]
+        if not rs:
+            out.append(Kpi(m, "", float("nan"), float("nan"), float("nan")))
+            continue
+        obs = [_f(r.get("observed")) for r in rs]
+        sim = [_f(r.get("simulated")) for r in rs]
+        err = [abs(_f(r.get("rel_error_pct"))) for r in rs]
+        out.append(Kpi(m, rs[0].get("unit", ""), float(np.nanmean(obs)), float(np.nanmean(sim)),
+                       float(np.nanmax(err)) if np.isfinite(err).any() else float("nan")))
+    return out
+
+
+def best_curves(root: Path, run_id: str, stage: Mapping[str, Any]) -> dict[str, dict[str, tuple[np.ndarray, np.ndarray]]]:
+    """results/stageN/best_curves.csv → {case_id: {source: (x, y)}}."""
+    p = _files.run_path(root, run_id).joinpath(*str(stage.get("result_dir", "")).split("/")) / "best_curves.csv"
+    acc: dict[str, dict[str, tuple[list[float], list[float]]]] = {}
+    for r in _read_csv(p):
+        xs, ys = acc.setdefault(r["case_id"], {}).setdefault(r["source"], ([], []))
+        xs.append(_f(r["x"]))
+        ys.append(_f(r["y"]))
+    return {c: {s: (np.array(x), np.array(y)) for s, (x, y) in d.items()} for c, d in acc.items()}
+
+
+def rank_summary(root: Path, run_id: str) -> list[dict[str, Any]]:
+    d = _read_json(_files.run_path(root, run_id) / "results" / "validation" / "rank_summary.json")
+    return list(d.get("rank_summaries", [])) if isinstance(d, dict) else []
+
+
+# ---------------------------------------------------------------- 설계안 비교
+
+@dataclass
+class StudyData:
+    variants: list[str] = field(default_factory=list)
+    metrics: dict[str, dict[str, float]] = field(default_factory=dict)       # metric -> variant -> 값(첫 케이스)
+    units: dict[str, str] = field(default_factory=dict)
+    curves: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)   # variant -> 첫 케이스 곡선
+    case_id: str = ""
+    x_label: str = ""
+
+
+def read_study(root: Path, study_id: str) -> StudyData:
+    base = Path(root) / "design_studies" / study_id
+    sd = StudyData()
+    rows = _read_csv(base / "metrics_summary.csv")
+    cases = sorted({r["case_id"] for r in rows})
+    sd.case_id = cases[0] if cases else ""
+    for r in rows:
+        if r["variant_id"] not in sd.variants:
+            sd.variants.append(r["variant_id"])
+        if r["case_id"] != sd.case_id or r.get("status") != "ok":
+            continue
+        sd.metrics.setdefault(r["metric"], {})[r["variant_id"]] = _f(r["value"])
+        sd.units[r["metric"]] = r.get("unit", "")
+    acc: dict[str, tuple[list[float], list[float]]] = {}
+    for r in _read_csv(base / "curves_overlay.csv"):
+        if r["case_id"] != sd.case_id:
+            continue
+        xs, ys = acc.setdefault(r["variant_id"], ([], []))
+        xs.append(_f(r["x"]))
+        ys.append(_f(r["y"]))
+        sd.x_label = f"{'변위' if r['curve'] == 'force_displacement' else '시간'} [{r['x_unit']}]"
+    sd.curves = {v: (np.array(x), np.array(y)) for v, (x, y) in acc.items()}
+    return sd
+
+
+# ---------------------------------------------------------------- 환경 체크리스트
+
+ENV_GROUPS = (("solver", "솔버", ("solver_ref", "solver_command", "solver_mode", "executor")),
+              ("mpi", "MPI·병렬", ("ncpu", "max_parallel_jobs", "mpi", "memory")),
+              ("license", "라이선스", ("license",)),
+              ("workdir", "작업 폴더", ("work", "folder", "path", "runs", "inputs", "project_defaults")),
+              ("profile", "프로필", ("profile", "timeout", "lease", "poll", "backoff", "attempt")))
+
+
+def env_groups(issues: Sequence[Any]) -> list[tuple[str, str, list[Any]]]:
+    """점검 문제를 솔버·MPI·라이선스·작업 폴더·프로필 묶음으로 나눈다(맞는 묶음이 없으면 프로필)."""
+    buckets: dict[str, list[Any]] = {k: [] for k, _, _ in ENV_GROUPS}
+    for i in issues:
+        path = str(getattr(i, "path", "")).lower()
+        key = next((k for k, _, words in ENV_GROUPS if any(w in path for w in words)), "profile")
+        buckets[key].append(i)
+    return [(k, title, buckets[k]) for k, title, _ in ENV_GROUPS]

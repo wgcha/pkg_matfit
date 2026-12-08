@@ -1,12 +1,12 @@
 """피팅 페이지: 레시피의 한 단계만 담은 레시피를 recipes/_fit_<stage>.yaml로 저장해 같은 서비스로 제출."""
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
-                               QVBoxLayout, QWidget)
+                               QSplitter, QWidget)
 
 from ap_pkg_matfit.application.run_service import RunRequest
-from ap_pkg_matfit.ui import _files
+from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
 from ap_pkg_matfit.ui.pages.run_panel import RunPanel
@@ -21,7 +21,7 @@ class FitPage(QWidget):
         super().__init__(parent)
         self._app = app
         self._recipe: dict = {}
-        self.picker = RecipePicker(app.project_root)
+        self.picker = RecipePicker(app.project_root, stacked=True)
         self.load_btn = QPushButton("단계 불러오기")
         self.stage_combo = QComboBox()
         try:
@@ -36,24 +36,39 @@ class FitPage(QWidget):
         self.evals_spin.setSpecialValueText("레시피 값")
         self.validate_btn = QPushButton("저장 후 검증")
         self.submit_btn = QPushButton("저장 후 제출")
+        theme.set_role("primary", self.submit_btn)
+        self.cases.setMaximumHeight(130)
+        self.evals_spin.setButtonSymbols(QSpinBox.NoButtons)
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.panel = RunPanel(app.run_service)
+        theme.muted(self.message)
+        self.panel = RunPanel(app.run_service, root=app.project_root, monitor=True)
+        setup, sl = theme.card("개별 단계 피팅", "레시피에서 한 단계만 골라 따로 실행합니다.")
+        sl.addWidget(self.picker)
         form = QFormLayout()
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
         form.addRow("단계", self.stage_combo)
         form.addRow("케이스(비우면 레시피 값)", self.cases)
         form.addRow("재료 키", self.keys_edit)
         form.addRow("최대 평가 횟수", self.evals_spin)
+        sl.addLayout(form)
         row = QHBoxLayout()
         for b in (self.load_btn, self.validate_btn, self.submit_btn):
             row.addWidget(b)
         row.addStretch(1)
-        lay = QVBoxLayout(self)
-        lay.addWidget(self.picker)
-        lay.addLayout(form)
-        lay.addLayout(row)
-        lay.addWidget(self.message)
-        lay.addWidget(self.panel, 1)
+        sl.addLayout(row)
+        sl.addWidget(self.message)
+        sl.addStretch(1)
+        right, rl = theme.card()
+        rl.addWidget(self.panel, 1)
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.addWidget(setup)
+        split.addWidget(right)
+        split.setSizes([360, 940])
+        lay = theme.page_layout(self)
+        lay.addWidget(split, 1)
         self.load_btn.clicked.connect(self.load_stages)
         self.validate_btn.clicked.connect(self.validate)
         self.submit_btn.clicked.connect(self.submit)

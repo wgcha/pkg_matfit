@@ -1,15 +1,93 @@
-"""모델 페이지: 케이스 선택 → model_only 제출, 메쉬 검사 결과 표."""
+"""모델 페이지: 케이스 선택 → model_only 제출, 3D 메쉬 뷰어·xz 단면 그림, 메쉬 검사 결과(배지·표)."""
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+import math
+from typing import Any
+
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget,
+                               QTableWidgetItem, QWidget)
 
 from ap_pkg_matfit.application.run_service import RunRequest
-from ap_pkg_matfit.ui import _files
+from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS, MeshViewer
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
 from ap_pkg_matfit.ui.pages.run_panel import RunPanel
 from ap_pkg_matfit.ui.view_models import describe_error, to_project_relative
+from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
+
+_CHECK_KO = {"unit_system": "단위계", "unique_ids": "ID 중복", "jacobian_positive": "Jacobian > 0",
+             "aspect_ratio": "종횡비", "shared_interface_nodes": "접합 경계 절점", "span_symmetry": "스팬 대칭",
+             "mid_span_gap": "가압 간극", "initial_penetration": "초기 관통", "contact_sets": "접촉 세트"}
+
+
+def draw_section(fig, s: dict[str, Any] | None) -> None:
+    """xz 단면: 층별 색, 지지·가압 원통, span·gap 치수 주석, 메쉬 격자선."""
+    fig.clear()
+    ax = fig.add_subplot(111)
+    if not s:
+        empty_axes(ax, "모델 생성 실행을 선택하면 단면이 표시됩니다.")
+        return
+    from matplotlib.patches import Circle, Rectangle
+
+    pkg = s.get("package") or {}
+    length = float(pkg.get("length_mm", 10.0))
+    zs = [float(z) for z in s.get("layer_z") or [0.0]]
+    layers = list(pkg.get("layers") or [])
+    th = [round(b - a, 9) for a, b in zip(zs, zs[1:])]
+    if [round(float(lay["thickness_mm"]), 9) for lay in reversed(layers)] == th:
+        layers = list(reversed(layers))
+    x0 = -length / 2
+    spec = s.get("mesh_spec") or {}
+    dx = float(spec.get("target_size_x_mm", 0.25))
+    dz_max = float(spec.get("max_size_z_mm", 0.1))
+    nmin = int(spec.get("min_elements_per_layer", 2))
+    for i, (a, b) in enumerate(zip(zs, zs[1:])):
+        name = layers[i]["name"] if i < len(layers) else f"layer{i}"
+        ax.add_patch(Rectangle((x0, a), length, b - a, facecolor=LAYER_COLORS[i % len(LAYER_COLORS)],
+                               edgecolor="#1F2937", linewidth=0.8, alpha=0.9, label=f"층 {name}"))
+        nz = max(nmin, math.ceil((b - a) / dz_max - 1e-9))
+        for k in range(1, nz):
+            z = a + (b - a) * k / nz
+            ax.plot([x0, -x0], [z, z], color="white", linewidth=0.35, alpha=0.8)
+    nx = max(1, round(length / dx))
+    for k in range(1, nx):
+        x = x0 + length * k / nx
+        ax.plot([x, x], [zs[0], zs[-1]], color="white", linewidth=0.35, alpha=0.8)
+    labeled: set[str] = set()
+    for j in s.get("jigs") or []:
+        role = "punch" if j.get("role") == "punch" else "support"
+        lab = "가압 지그" if role == "punch" else "지지 지그"
+        ax.add_patch(Circle((float(j["center_x"]), float(j["center_z"])), float(j["radius"]),
+                            facecolor=JIG_COLORS[role], edgecolor="#374151", linewidth=0.8, alpha=0.9,
+                            label=None if lab in labeled else lab))
+        labeled.add(lab)
+    sup = sorted(float(j["center_x"]) for j in s.get("jigs") or [] if j.get("role") == "support")
+    zb = min([float(j["center_z"]) - float(j["radius"]) for j in s.get("jigs") or []] + [zs[0]]) - 0.35
+    if len(sup) >= 2:
+        ax.annotate("", xy=(sup[0], zb), xytext=(sup[-1], zb),
+                    arrowprops=dict(arrowstyle="<->", color="#374151", linewidth=1.0))
+        ax.text((sup[0] + sup[-1]) / 2, zb - 0.08, f"span {sup[-1] - sup[0]:g} mm", ha="center", va="top",
+                fontsize=8.5, color="#111827")
+    punch = next((j for j in s.get("jigs") or [] if j.get("role") == "punch"), None)
+    if punch is not None:
+        gap = float(punch["center_z"]) - float(punch["radius"]) - zs[-1]
+        px = float(punch["center_x"])
+        ax.annotate(f"gap {gap:.2g} mm", xy=(px, zs[-1] + gap / 2), xytext=(px + 2.2, zs[-1] + 1.3),
+                    fontsize=8.5, color="#92400E",
+                    arrowprops=dict(arrowstyle="->", color="#92400E", linewidth=0.9))
+    ax.text(-x0, zs[-1] + 0.08, f"t = {zs[-1] - zs[0]:g} mm", fontsize=8, color="#374151", va="bottom", ha="right")
+    ax.set_aspect("equal")
+    ax.set_xlim(x0 - 0.8, -x0 + 0.8)
+    top = max([float(j["center_z"]) + float(j["radius"]) for j in s.get("jigs") or []] + [zs[-1]])
+    ax.set_ylim(zb - 0.6, top + 0.3)
+    theme.style_axes(ax, grid_axis="both")
+    ax.set_xlabel("x [mm]")
+    ax.set_ylabel("z [mm]")
+    ax.set_title(f"xz 단면 · {(s.get('case') or {}).get('case_id', '')}")
+    ax.legend(loc="upper left", ncol=2, fontsize=7.5)
 
 
 class ModelPage(QWidget):
@@ -18,35 +96,76 @@ class ModelPage(QWidget):
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._app = app
-        self.picker = RecipePicker(app.project_root)
+        self._summaries: list[dict[str, Any]] = []
+        self._run_id: str | None = None
+        self.picker = RecipePicker(app.project_root, stacked=True)
         try:
             cases = [c.case_id for c in app.project_service.load().cases]
         except Exception:  # noqa: BLE001
             cases = []
         self.cases = case_list(cases)
+        self.cases.setMaximumHeight(110)
         self.submit_btn = QPushButton("모델 생성(model_only)")
+        theme.set_role("primary", self.submit_btn)
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.panel = RunPanel(app.run_service)
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(["모델", "케이스", "노드", "요소", "최소 Jacobian", "최대 종횡비", "검사"])
-        self.table.horizontalHeader().setStretchLastSection(True)
-        top = QHBoxLayout()
-        top.addWidget(self.cases, 1)
-        right = QVBoxLayout()
-        right.addWidget(self.submit_btn)
-        right.addStretch(1)
-        top.addLayout(right)
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("레시피(프로젝트 입력·메쉬 설정 출처)"))
-        lay.addWidget(self.picker)
-        lay.addWidget(QLabel("케이스 선택(비우면 첫 케이스)"))
-        lay.addLayout(top)
-        lay.addWidget(self.message)
-        lay.addWidget(self.panel)
-        lay.addWidget(self.table, 1)
+        theme.muted(self.message)
+        self.panel = RunPanel(app.run_service, root=app.project_root)
+        self.table = theme.Table(["모델", "케이스", "노드", "요소", "최소 Jacobian", "최대 종횡비", "검사"],
+                                 "모델을 생성하면 메쉬 품질이 표시됩니다.")
+        self.model_combo = QComboBox()
+        self.deck_btn = QPushButton("덱 폴더 열기")
+        self.deck_btn.setEnabled(False)
+        self.viewer = MeshViewer()
+        self.section_canvas, self.section_fig = make_canvas(6, 3)
+        draw_section(self.section_fig, None)
+        self.view_tabs = QTabWidget()
+        self.view_tabs.addTab(self.viewer, "3D 메쉬")
+        self.view_tabs.addTab(self.section_canvas, "xz 단면")
+        self.checks_box = QWidget()
+        self.checks_grid = QGridLayout(self.checks_box)
+        self.checks_grid.setContentsMargins(0, 0, 0, 0)
+        self.checks_grid.setHorizontalSpacing(6)
+        self.checks_grid.setVerticalSpacing(6)
+
+        setup, sl = theme.card("모델·메쉬 생성", "레시피의 입력·메쉬 설정으로 케이스별 해석 모델을 만들고 검사합니다.")
+        sl.addWidget(QLabel("레시피(프로젝트 입력·메쉬 설정 출처)"))
+        sl.addWidget(self.picker)
+        sl.addWidget(QLabel("케이스 선택(비우면 첫 케이스)"))
+        sl.addWidget(self.cases)
+        sl.addWidget(self.submit_btn)
+        sl.addWidget(self.message)
+        sl.addWidget(self.panel, 1)
+        view, vl = theme.card(spacing=8)
+        vh = QHBoxLayout()
+        t = QLabel("모델 보기")
+        t.setObjectName("cardTitle")
+        vh.addWidget(t)
+        vh.addStretch(1)
+        vh.addWidget(self.model_combo, 1)
+        vh.addWidget(self.deck_btn)
+        vl.addLayout(vh)
+        vl.addWidget(self.view_tabs, 1)
+        checks, cl = theme.card("메쉬 검사", spacing=8)
+        cl.addWidget(self.checks_box)
+        cl.addWidget(self.table, 1)
+        right = QSplitter(Qt.Vertical)
+        right.setChildrenCollapsible(False)
+        right.addWidget(view)
+        right.addWidget(checks)
+        right.setSizes([520, 260])
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.addWidget(setup)
+        split.addWidget(right)
+        split.setSizes([380, 900])
+        lay = theme.page_layout(self)
+        lay.addWidget(split, 1)
+        self._set_checks(None)
         self.submit_btn.clicked.connect(self.submit)
         self.panel.finished.connect(self._on_finished)
+        self.model_combo.activated.connect(lambda _i: self.show_model(self.model_combo.currentIndex()))
+        self.deck_btn.clicked.connect(self._open_deck)
 
     def submit(self) -> None:
         try:
@@ -69,6 +188,8 @@ class ModelPage(QWidget):
 
     def show_results(self, run_id: str) -> None:
         summaries = _files.read_model_summaries(self._app.project_root, run_id)
+        self._run_id = run_id
+        self._summaries = summaries
         self.table.setRowCount(len(summaries))
         for r, s in enumerate(summaries):
             checks = s.get("checks", [])
@@ -80,3 +201,49 @@ class ModelPage(QWidget):
                     "통과" if not failed else "실패: " + ", ".join(failed))
             for c, v in enumerate(vals):
                 self.table.setItem(r, c, QTableWidgetItem(str(v)))
+        self.model_combo.clear()
+        for s in summaries:
+            self.model_combo.addItem(f"{s.get('case', {}).get('case_id', '')} · {s['model_id']}")
+        self.deck_btn.setEnabled(bool(summaries))
+        if summaries:
+            self.show_model(0)
+
+    def show_model(self, idx: int) -> None:
+        if not (0 <= idx < len(self._summaries)) or self._run_id is None:
+            return
+        s = self._summaries[idx]
+        draw_section(self.section_fig, s)
+        self.section_canvas.draw_idle()
+        self._set_checks(s.get("checks", []))
+        try:
+            self.viewer.set_preview(self._app.run_service.model_preview(self._run_id, s["model_id"]))
+        except Exception as e:  # noqa: BLE001 - 3D 보기는 보조 표시
+            self.viewer.canvas.clear()
+            self.viewer.info.setText(describe_error(e))
+
+    def _set_checks(self, checks: list[dict[str, Any]] | None) -> None:
+        while self.checks_grid.count():
+            w = self.checks_grid.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        if not checks:
+            hint = QLabel("검사 결과 없음")
+            theme.muted(hint)
+            self.checks_grid.addWidget(hint, 0, 0)
+            return
+        for i, c in enumerate(checks):
+            ok = bool(c.get("passed"))
+            lab = QLabel(f"{'✓' if ok else '✕'}  {_CHECK_KO.get(c['name'], c['name'])}")
+            lab.setToolTip(f"{c['name']}: 값 {c.get('value')} · 기준 {c.get('limit')} {c.get('detail', '')}")
+            theme.set_badge(lab, "success" if ok else "danger")
+            self.checks_grid.addWidget(lab, i // 5, i % 5)
+
+    def _open_deck(self) -> None:
+        i = self.model_combo.currentIndex()
+        if self._run_id is None or not (0 <= i < len(self._summaries)):
+            return
+        d = _files.run_path(self._app.project_root, self._run_id) / "models" / self._summaries[i]["model_id"]
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
+
+
+__all__ = ["ModelPage", "draw_section"]

@@ -5,23 +5,31 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton, QWidget)
+                               QPushButton, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.ui import _files
 from ap_pkg_matfit.ui.view_models import to_project_relative
 
 
 class RecipePicker(QWidget):
-    def __init__(self, root: Path, parent: QWidget | None = None) -> None:
+    def __init__(self, root: Path, parent: QWidget | None = None, *, stacked: bool = False) -> None:
         super().__init__(parent)
         self._root = Path(root)
         self.edit = QLineEdit()
         self.edit.setPlaceholderText("recipes/standard_2stage.yaml (프로젝트 기준 경로)")
         self.combo = QComboBox()
         self.browse_btn = QPushButton("찾아보기...")
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.combo)
+        if stacked:   # 좁은 카드: 목록 위, 경로·찾아보기 아래
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            outer.setSpacing(6)
+            outer.addWidget(self.combo)
+            lay = QHBoxLayout()
+            outer.addLayout(lay)
+        else:
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.addWidget(self.combo)
         lay.addWidget(self.edit, 1)
         lay.addWidget(self.browse_btn)
         self.combo.activated.connect(self._pick)

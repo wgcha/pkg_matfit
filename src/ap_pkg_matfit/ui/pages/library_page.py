@@ -3,16 +3,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget,
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSplitter,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.ports import MaterialQuery
-from ap_pkg_matfit.ui import _files
+from ap_pkg_matfit.ui import _files, theme
+from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.view_models import describe_error, parse_study_spec
+from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
 
 class LibraryPanel(QWidget):
@@ -27,16 +29,37 @@ class LibraryPanel(QWidget):
         self.register_btn = QPushButton("승인된 실행 등록")
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["카드 ID", "이름", "모델", "출처", "판독"])
-        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table = theme.Table(["카드 ID", "이름", "모델", "출처", "판독"],
+                                 "라이브러리가 비어 있습니다. 폴더에서 가져오거나 승인된 실행을 등록하세요.")
+        theme.set_role("primary", self.register_btn)
+        theme.muted(self.message)
+        self.detail_title = QLabel("카드를 선택하세요")
+        self.detail_title.setObjectName("cardTitle")
+        self.detail_meta = QLabel("")
+        self.detail_meta.setWordWrap(True)
+        theme.muted(self.detail_meta)
+        self.detail_table = theme.Table(["파라미터", "값"], "판독 가능한 파라미터가 없습니다.")
+        self.detail_canvas, self.detail_fig = make_canvas(3, 2.4)
         row = QHBoxLayout()
         for w in (self.filter_edit, self.refresh_btn, self.import_btn, self.register_btn):
             row.addWidget(w)
-        lay = QVBoxLayout(self)
-        lay.addLayout(row)
-        lay.addWidget(self.message)
-        lay.addWidget(self.table, 1)
+        main, ml = theme.card("물성 카드 라이브러리")
+        ml.addLayout(row)
+        ml.addWidget(self.message)
+        ml.addWidget(self.table, 1)
+        side, sl = theme.card(spacing=8)
+        sl.addWidget(self.detail_title)
+        sl.addWidget(self.detail_meta)
+        sl.addWidget(self.detail_table, 1)
+        sl.addWidget(self.detail_canvas, 1)
+        side.setFixedWidth(360)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 12, 0, 0)
+        lay.setSpacing(12)
+        lay.addWidget(main, 1)
+        lay.addWidget(side)
+        self._records: list = []
+        self.table.itemSelectionChanged.connect(self._show_selected)
         self.refresh_btn.clicked.connect(self.refresh)
         self.import_btn.clicked.connect(self._import_folder)
         self.register_btn.clicked.connect(self.register_run)
@@ -51,12 +74,61 @@ class LibraryPanel(QWidget):
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
             return
+        self._records = recs
         self.table.setRowCount(len(recs))
         for r, rec in enumerate(recs):
             vals = (rec.card_id, rec.name, rec.model_ref, rec.source,
                     "판독 가능" if rec.parameters is not None else "판독 불가")
             for c, v in enumerate(vals):
                 self.table.setItem(r, c, QTableWidgetItem(v))
+
+    def _show_selected(self) -> None:
+        """선택 카드(들)의 파라미터 요약. 여러 장을 고르면 같은 키 값을 막대로 겹쳐 비교한다."""
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        recs = [self._records[r] for r in rows if r < len(self._records)]
+        self.detail_fig.clear()
+        ax = self.detail_fig.add_subplot(111)
+        if not recs:
+            self.detail_title.setText("카드를 선택하세요")
+            self.detail_meta.setText("")
+            self.detail_table.setRowCount(0)
+            empty_axes(ax, "카드를 선택하면 파라미터를 비교합니다.")
+            self.detail_canvas.draw_idle()
+            return
+        rec = recs[0]
+        short = [x.name if len(x.name) <= 16 else x.name[:15] + "…" for x in recs]
+        self.detail_title.setText(rec.name if len(recs) == 1 else f"카드 {len(recs)}장 비교")
+        self.detail_meta.setText(f"{rec.card_id} · {rec.model_ref} · 출처 {rec.source}" if len(recs) == 1
+                                 else " · ".join(x.card_id for x in recs))
+        params = [dict(x.parameters.values) if x.parameters is not None else {} for x in recs]
+        allk = sorted({k for d in params for k in d})
+        self.detail_table.setColumnCount(1 + len(recs))
+        self.detail_table.setHorizontalHeaderLabels(["파라미터", *short])
+        self.detail_table.setRowCount(len(allk))
+        for r, k in enumerate(allk):
+            self.detail_table.setItem(r, 0, QTableWidgetItem(k))
+            for c, d in enumerate(params):
+                self.detail_table.setItem(r, 1 + c, QTableWidgetItem(f"{d[k]:.6g}" if k in d else "-"))
+        keys = sorted({k for x in recs if x.parameters is not None for k, v in x.parameters.values
+                       if k.endswith("_e")})
+        if not keys:
+            empty_axes(ax, "비교할 탄성계수 키가 없습니다.")
+        else:
+            theme.style_axes(ax, grid_axis="x")
+            h = 0.8 / len(recs)
+            for i, x in enumerate(recs):
+                d = dict(x.parameters.values) if x.parameters is not None else {}
+                ax.barh([j + i * h for j in range(len(keys))], [d.get(k, 0.0) for k in keys], height=h,
+                        color=theme.SERIES_COLORS[i % len(theme.SERIES_COLORS)], label=short[i])
+            ax.set_yticks([j + 0.4 - h / 2 for j in range(len(keys))])
+            ax.set_yticklabels(keys)
+            from matplotlib.ticker import FuncFormatter
+
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _p: f"{v / 1000:g}k"))
+            ax.set_xlabel("MPa")
+            ax.set_title("탄성계수 비교")
+            ax.legend(loc="upper right", fontsize=7)
+        self.detail_canvas.draw_idle()
 
     def import_folder(self, folder: str) -> None:
         try:
@@ -99,17 +171,36 @@ class StudyPanel(QWidget):
         self.open_btn.setEnabled(False)
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["설계안", "상태", "오류 코드", "카드"])
-        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table = theme.Table(["설계안", "상태", "오류 코드", "카드"], "비교를 실행하면 설계안별 결과가 표시됩니다.")
+        self.metric_table = theme.Table(["지표", "단위"], "지표 값이 여기에 표시됩니다(최고값 강조).")
+        theme.set_role("primary", self.run_btn)
+        theme.muted(self.message)
+        self.curve_canvas, self.curve_fig = make_canvas(4, 3)
+        self.bar_canvas, self.bar_fig = make_canvas(4, 3)
         row = QHBoxLayout()
         row.addWidget(self.path_edit, 1)
         for b in (self.browse_btn, self.run_btn, self.open_btn):
             row.addWidget(b)
+        top, tl = theme.card("설계안 가상 비교", "같은 시험 조건에서 물성 카드(설계안)별 해석 결과를 겹쳐 봅니다.")
+        tl.addLayout(row)
+        tl.addWidget(self.message)
+        tables, tbl = theme.card(spacing=8)
+        tbl.addWidget(self.table, 2)
+        tbl.addWidget(self.metric_table, 3)
+        charts, cl = theme.card(spacing=8)
+        cl.addWidget(self.curve_canvas, 1)
+        cl.addWidget(self.bar_canvas, 1)
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.addWidget(tables)
+        split.addWidget(charts)
+        split.setSizes([520, 700])
         lay = QVBoxLayout(self)
-        lay.addLayout(row)
-        lay.addWidget(self.message)
-        lay.addWidget(self.table, 1)
+        lay.setContentsMargins(0, 12, 0, 0)
+        lay.setSpacing(12)
+        lay.addWidget(top)
+        lay.addWidget(split, 1)
+        self._draw_study(None)
         self.browse_btn.clicked.connect(self._browse)
         self.run_btn.clicked.connect(self.run_study)
         self.open_btn.clicked.connect(self._open_report)
@@ -150,7 +241,70 @@ class StudyPanel(QWidget):
             for c, val in enumerate((v.variant_id, v.status, ", ".join(v.error_codes), ", ".join(v.card_ids))):
                 self.table.setItem(r, c, QTableWidgetItem(val))
         self.open_btn.setEnabled(_files.study_report_path(self._app.project_root, self._study_id or "") is not None)
+        try:
+            self._draw_study(rd.read_study(Path(self._app.project_root), self._study_id or ""))
+        except Exception as e:  # noqa: BLE001 - 그래프는 보조 표시
+            self.message.setText(describe_error(e))
         self.message.setText(f"비교 완료: {self._study_id}")
+
+    def _draw_study(self, sd: rd.StudyData | None) -> None:
+        """설계안별 곡선 오버레이 + 5대 지표 그룹 막대(최대값 대비 %) + 최고값 강조 표."""
+        self.curve_fig.clear()
+        self.bar_fig.clear()
+        ax = self.curve_fig.add_subplot(111)
+        bx = self.bar_fig.add_subplot(111)
+        if sd is None or not sd.variants:
+            empty_axes(ax, "설계안별 곡선이 여기에 겹쳐 표시됩니다.")
+            empty_axes(bx, "5대 지표 비교 막대가 여기에 표시됩니다.")
+            self.curve_canvas.draw_idle()
+            self.bar_canvas.draw_idle()
+            return
+        colors = {v: theme.SERIES_COLORS[i % len(theme.SERIES_COLORS)] for i, v in enumerate(sd.variants)}
+        theme.style_axes(ax, grid_axis="both")
+        for v, (x, y) in sorted(sd.curves.items()):
+            ax.plot(x, y, color=colors[v], linewidth=2, label=v)
+        ax.set_xlabel(sd.x_label)
+        ax.set_ylabel("하중 [N]")
+        ax.set_title(f"설계안별 곡선 · {sd.case_id}")
+        ax.legend(loc="best")
+        metrics = [m for m in rd.FIVE_METRICS if m in sd.metrics] + sorted(m for m in sd.metrics
+                                                                            if m not in rd.FIVE_METRICS)
+        theme.style_axes(bx, grid_axis="y")
+        n = max(1, len(sd.variants))
+        w = 0.8 / n
+        for i, v in enumerate(sd.variants):
+            vals = []
+            for m in metrics:
+                mx = max((abs(x) for x in sd.metrics[m].values()), default=0.0) or 1.0
+                vals.append(100.0 * sd.metrics[m].get(v, 0.0) / mx)
+            bx.bar([j + i * w for j in range(len(metrics))], vals, width=w, color=colors[v], label=v)
+        bx.set_xticks([j + 0.4 - w / 2 for j in range(len(metrics))])
+        bx.set_xticklabels([rd.METRIC_KO.get(m, m) for m in metrics], fontsize=7.5)
+        bx.set_ylabel("최대값 대비 (%)")
+        bx.set_ylim(0, 128)
+        bx.set_yticks([0, 25, 50, 75, 100])
+        bx.set_title("5대 지표 비교(설계안 중 최대값 = 100%)")
+        bx.legend(loc="upper center", ncol=n)
+        self.curve_canvas.draw_idle()
+        self.bar_canvas.draw_idle()
+        # 지표 표: 행=지표, 열=설계안, 최고값 굵게·강조색
+        self.metric_table.setColumnCount(2 + len(sd.variants))
+        self.metric_table.setHorizontalHeaderLabels(["지표", "단위", *sd.variants])
+        self.metric_table.setRowCount(len(metrics))
+        bold = QFont()
+        bold.setBold(True)
+        for r, m in enumerate(metrics):
+            self.metric_table.setItem(r, 0, QTableWidgetItem(rd.METRIC_KO.get(m, m)))
+            self.metric_table.setItem(r, 1, QTableWidgetItem(sd.units.get(m, "")))
+            vals = sd.metrics[m]
+            top = max(vals.values()) if vals else None
+            for c, v in enumerate(sd.variants):
+                it = QTableWidgetItem(f"{vals[v]:.4g}" if v in vals else "-")
+                if top is not None and vals.get(v) == top:
+                    it.setFont(bold)
+                    it.setForeground(QColor(theme.ACCENT_PRESSED))
+                    it.setBackground(QColor(theme.ACCENT_SOFT))
+                self.metric_table.setItem(r, 2 + c, it)
 
     def _failed(self, exc: object) -> None:
         self.message.setText(describe_error(exc))  # type: ignore[arg-type]

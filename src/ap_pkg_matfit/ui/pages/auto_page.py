@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter, QTableWidgetItem,
+                               QWidget)
 
 from ap_pkg_matfit.application.run_service import RunRequest
-from ap_pkg_matfit.ui import _files
+from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
 from ap_pkg_matfit.ui.pages.run_panel import RunPanel
@@ -23,34 +23,42 @@ class AutoPage(QWidget):
         self.load_btn = QPushButton("불러오기")
         self.validate_btn = QPushButton("검증")
         self.submit_btn = QPushButton("제출")
+        theme.set_role("primary", self.submit_btn)
         self.recipe_view = QPlainTextEdit()
         self.recipe_view.setReadOnly(True)
+        theme.style_code(self.recipe_view, "레시피를 선택하고 [불러오기]를 누르세요.")
         self.validation_label = QLabel("레시피를 불러와 검증하세요.")
         self.validation_label.setWordWrap(True)
-        self.issue_table = QTableWidget(0, 3)
-        self.issue_table.setHorizontalHeaderLabels(["수준", "항목", "내용"])
-        self.issue_table.horizontalHeader().setStretchLastSection(True)
+        self.issue_table = theme.Table(["수준", "항목", "내용"], "검증 문제가 없습니다.")
+        self.issue_table.setMaximumHeight(150)
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.panel = RunPanel(app.run_service)
+        theme.muted(self.message)
+        self.panel = RunPanel(app.run_service, root=app.project_root, monitor=True)
+        top, tl = theme.card("원클릭 자동 실행")
+        top.setToolTip("레시피의 모든 단계(Stage 1 → Lock → Stage 2 → 검증)를 순서대로 실행합니다.")
         row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.picker, 1)
         for b in (self.load_btn, self.validate_btn, self.submit_btn):
             row.addWidget(b)
-        row.addStretch(1)
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.addWidget(QLabel("레시피 내용"))
+        tl.addLayout(row)
+        tl.addWidget(self.message)
+        left, ll = theme.card("레시피")
         ll.addWidget(self.recipe_view, 1)
         ll.addWidget(self.validation_label)
         ll.addWidget(self.issue_table)
+        right, rl = theme.card()
+        rl.addWidget(self.panel, 1)
         split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
         split.addWidget(left)
-        split.addWidget(self.panel)
-        lay = QVBoxLayout(self)
-        lay.addWidget(self.picker)
-        lay.addLayout(row)
-        lay.addWidget(self.message)
+        split.addWidget(right)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        split.setSizes([300, 1000])
+        lay = theme.page_layout(self)
+        lay.addWidget(top)
         lay.addWidget(split, 1)
         self.load_btn.clicked.connect(self.load_recipe)
         self.validate_btn.clicked.connect(self.validate)
@@ -76,6 +84,7 @@ class AutoPage(QWidget):
             return False
         errors = [i for i in issues if i.severity == "error"]
         self.validation_label.setText("검증 통과" if not errors else f"검증 실패: 오류 {len(errors)}건")
+        theme.set_tone(self.validation_label, "success" if not errors else "danger")
         self.issue_table.setRowCount(len(issues))
         for r, i in enumerate(issues):
             for c, v in enumerate((i.severity, i.path, i.message)):

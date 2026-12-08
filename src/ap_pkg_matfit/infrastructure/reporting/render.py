@@ -19,14 +19,42 @@ _FIVE_UNITS = {"stiffness": U.STIFFNESS, "max_load": U.FORCE, "failure_energy": 
 PARAM_HEADER = "stage_id,candidate_id,is_best,key,value,unit,role"
 METRIC_HEADER = ("stage_id,candidate_id,case_id,metric,unit,observed,simulated,rel_error_pct,verdict,r2,"
                  "failure_match")
-_W, _H, _ML, _MR, _MT, _MB = 520, 320, 70, 20, 20, 50
+_W, _H, _ML, _MR, _MT, _MB = 540, 340, 64, 18, 52, 46
+_ACCENT = "#2563EB"
 
-_CSS = """body{font-family:sans-serif;margin:24px;color:#222}table{border-collapse:collapse;margin:8px 0}
-td,th{border:1px solid #bbb;padding:2px 8px;font-size:13px;text-align:right}th{background:#eee}
-td.l,th.l{text-align:left}.status{display:inline-block;padding:4px 12px;font-weight:bold;border-radius:4px}
-.approved{background:#cfc}.review{background:#ffd}.partial{background:#fcc}figure{display:inline-block;margin:8px}
-.obs{stroke:#1f77b4;fill:none;stroke-width:1.5}.sim{stroke:#d62728;fill:none;stroke-width:1.5}
-.band{fill:#1f77b4;fill-opacity:.15;stroke:none}.axis{stroke:#444}.tick{font-size:10px}"""
+_CSS = """*{box-sizing:border-box}
+body{font-family:"Malgun Gothic","Segoe UI","Apple SD Gothic Neo",sans-serif;margin:0;background:#F3F4F6;color:#111827;
+font-size:14px;line-height:1.5}
+.wrap{max-width:1180px;margin:0 auto;padding:24px}
+h1{font-size:22px;margin:0 0 6px}h2{font-size:16px;margin:0 0 12px}h3{font-size:14px;margin:16px 0 8px;color:#374151}
+code{font-family:Consolas,"Malgun Gothic",monospace;font-size:12px;background:#F3F4F6;padding:1px 6px;border-radius:4px}
+.card{background:#fff;border:1px solid #E5E7EB;border-radius:8px;padding:18px 20px;margin:0 0 16px}
+.hero{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;justify-content:space-between}
+.meta{color:#6B7280;font-size:13px}.meta b{color:#111827;font-weight:600}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid}
+.status{display:inline-block;padding:4px 14px;border-radius:999px;font-weight:700;font-size:13px;border:1px solid}
+.approved,.ok,.passed{background:#DCFCE7;color:#166534;border-color:#BBF7D0}
+.review,.warn{background:#FEF3C7;color:#92400E;border-color:#FDE68A}
+.partial,.failed,.stop,.bad{background:#FEE2E2;color:#991B1B;border-color:#FECACA}
+.neutral{background:#F3F4F6;color:#374151;border-color:#E5E7EB}
+.banner{background:#FFF7ED;color:#9A3412;border:1px solid #FDBA74;border-radius:8px;padding:10px 16px;font-weight:700;
+margin:0 0 16px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;font-size:13px}.kv dt{color:#6B7280}.kv dd{margin:0}
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:8px 0 4px}
+.kpi{border:1px solid #E5E7EB;border-radius:8px;padding:10px 12px}.kpi .n{color:#6B7280;font-size:12px;font-weight:600}
+.kpi .v{font-size:18px;font-weight:700}.kpi .o{color:#6B7280;font-size:12px}
+table{border-collapse:separate;border-spacing:0;margin:8px 0;border:1px solid #E5E7EB;border-radius:6px;overflow:hidden}
+td,th{padding:5px 12px;font-size:13px;text-align:right;border-bottom:1px solid #F1F2F4}
+th{background:#F3F4F6;color:#374151;font-weight:700;border-bottom:1px solid #E5E7EB}
+tr:nth-child(odd) td{background:#FAFAFB}tr:last-child td{border-bottom:none}
+td.l,th.l{text-align:left}ul{margin:6px 0;padding-left:20px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(480px,1fr));gap:12px}
+figure{margin:0;border:1px solid #E5E7EB;border-radius:8px;padding:8px;background:#fff}
+figcaption{font-size:12px;color:#6B7280;padding:2px 8px}
+svg text{font-family:"Malgun Gothic","Segoe UI",sans-serif;fill:#374151}
+.obs{stroke:#4B5563;fill:none;stroke-width:2;stroke-dasharray:6 4}.sim{stroke:#2563EB;fill:none;stroke-width:2}
+.band{fill:#9CA3AF;fill-opacity:.28;stroke:none}.axis{stroke:#9CA3AF;stroke-width:1}.grid{stroke:#EEF0F3;stroke-width:1}
+.tick{font-size:10px}.ttl{font-size:13px;font-weight:700}.lg{font-size:11px}.lab{font-size:11px}"""
 
 
 def _num(v: float | None) -> str:
@@ -54,15 +82,42 @@ def _summary(stage: StageReport, case_id: str, side: str) -> MetricSummary | Non
 # ---------------------------------------------------------------- SVG
 
 def _ticks(lo: float, hi: float, n: int = 5) -> list[float]:
-    return [lo + (hi - lo) * i / (n - 1) for i in range(n)]
+    """보기 좋은 눈금(1·2·2.5·5×10^k 간격), 범위 안의 값만."""
+    span = hi - lo
+    if span <= 0:
+        return [lo]
+    raw = span / max(n - 1, 1)
+    mag = 10.0 ** np.floor(np.log10(raw))
+    step = next(m * mag for m in (1.0, 2.0, 2.5, 5.0, 10.0) if m * mag >= raw)
+    first = np.ceil(lo / step - 1e-9) * step
+    out = []
+    k = 0
+    while True:
+        t = first + k * step
+        if t > hi + step * 1e-9:
+            break
+        out.append(float(round(t / step) * step))
+        k += 1
+    return out
+
+
+def _tick_label(t: float) -> str:
+    return "0" if abs(t) < 1e-15 else f"{t:.4g}"
+
+
+_LINE_NAMES = {"obs": "시험(관측 평균)", "sim": "해석(최적 후보)"}
 
 
 def _overlay_svg(ov: CurveOverlay) -> str:
-    return _plot_svg(ov.case_id, [("obs", ov.observed), ("sim", ov.simulated)], ov.band)
+    return _plot_svg(ov.case_id, [("obs", ov.observed), ("sim", ov.simulated)], ov.band, title=ov.case_id)
 
 
-def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band: CurveBand | None) -> str:
-    """공용 오버레이 SVG: 밴드 polygon + 곡선 polyline(클래스별) + 축 눈금·단위. 리포트·설계안 비교가 같이 쓴다."""
+def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band: CurveBand | None,
+              title: str | None = None, names: Mapping[str, str] | None = None) -> str:
+    """공용 오버레이 SVG: 제목·범례·옅은 그리드 + 밴드 polygon + 곡선 polyline(클래스별) + 축 눈금·단위.
+
+    리포트·설계안 비교가 같이 쓴다. 관측은 회색 점선·밴드, 해석은 강조색 실선.
+    """
     xs: list[np.ndarray] = []
     ys: list[np.ndarray] = []
     for _, c in lines:
@@ -82,6 +137,7 @@ def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band:
         x0, x1, y0, y1 = 0.0, 1.0, 0.0, 1.0
     x1 = x1 if x1 > x0 else x0 + 1.0
     y1 = y1 if y1 > y0 else y0 + 1.0
+    y1 = y1 + (y1 - y0) * 0.05
     pw, ph = _W - _ML - _MR, _H - _MT - _MB
 
     def px(x: float) -> float:
@@ -95,23 +151,43 @@ def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band:
 
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{_W}" height="{_H}" viewBox="0 0 {_W} {_H}" '
            f'role="img" aria-label="{_esc(label)}">']
+    bx, by = _ML, _MT + ph
+    xt, yt = _ticks(x0, x1), _ticks(y0, y1)
+    for t in xt:
+        out.append(f'<line class="grid" x1="{px(t):.2f}" y1="{_MT}" x2="{px(t):.2f}" y2="{by}"/>')
+    for t in yt:
+        out.append(f'<line class="grid" x1="{bx}" y1="{py(t):.2f}" x2="{bx + pw}" y2="{py(t):.2f}"/>')
     if band is not None and band.x.size:
         poly = pts(np.concatenate([band.x, band.x[::-1]]), np.concatenate([band.max, band.min[::-1]]))
         out.append(f'<polygon class="band" points="{poly}"/>')
     for cls, c in lines:
         if c is not None:
             out.append(f'<polyline class="{cls}" points="{pts(c.x, c.y)}"/>')
-    bx, by = _ML, _MT + ph
     out.append(f'<line class="axis" x1="{bx}" y1="{by}" x2="{bx + pw}" y2="{by}"/>')
     out.append(f'<line class="axis" x1="{bx}" y1="{_MT}" x2="{bx}" y2="{by}"/>')
-    for t in _ticks(x0, x1):
-        out.append(f'<text class="tick" x="{px(t):.2f}" y="{by + 14}" text-anchor="middle">{t:.4g}</text>')
-    for t in _ticks(y0, y1):
-        out.append(f'<text class="tick" x="{bx - 4}" y="{py(t) + 3:.2f}" text-anchor="end">{t:.4g}</text>')
-    out.append(f'<text x="{bx + pw / 2:.1f}" y="{_H - 8}" text-anchor="middle">{_esc(x_kind)} [{_esc(x_unit)}]'
-               f'</text>')
-    out.append(f'<text x="14" y="{_MT + ph / 2:.1f}" text-anchor="middle" transform="rotate(-90 14 '
+    for t in xt:
+        out.append(f'<text class="tick" x="{px(t):.2f}" y="{by + 15}" text-anchor="middle">{_tick_label(t)}</text>')
+    for t in yt:
+        out.append(f'<text class="tick" x="{bx - 6}" y="{py(t) + 3:.2f}" text-anchor="end">{_tick_label(t)}</text>')
+    out.append(f'<text class="lab" x="{bx + pw / 2:.1f}" y="{_H - 8}" text-anchor="middle">{_esc(x_kind)} '
+               f'[{_esc(x_unit)}]</text>')
+    out.append(f'<text class="lab" x="14" y="{_MT + ph / 2:.1f}" text-anchor="middle" transform="rotate(-90 14 '
                f'{_MT + ph / 2:.1f})">force [{U.FORCE}]</text>')
+    if title:
+        out.append(f'<text class="ttl" x="{bx}" y="18">{_esc(title)}</text>')
+    # 범례(선 견본 + 이름): 관측 밴드·관측·해석 또는 설계안별
+    items: list[tuple[str, str]] = []
+    if band is not None and band.x.size:
+        items.append(("band", "시험 밴드(min–max)"))
+    items += [(cls, (names or _LINE_NAMES).get(cls, cls)) for cls, c in lines if c is not None]
+    lx = float(bx)
+    for cls, name in items:
+        if cls == "band":
+            out.append(f'<rect class="band" x="{lx:.1f}" y="30" width="18" height="10" rx="2"/>')
+        else:
+            out.append(f'<line class="{cls}" x1="{lx:.1f}" y1="35" x2="{lx + 18:.1f}" y2="35"/>')
+        out.append(f'<text class="lg" x="{lx + 23:.1f}" y="39">{_esc(name)}</text>')
+        lx += 23 + sum(11.0 if ord(ch) > 0x2000 else 6.2 for ch in name) + 16
     out.append("</svg>")
     return "".join(out)
 
@@ -174,50 +250,99 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[object]], left: int = 
     return f"<table><tr>{th}</tr>{body}</table>"
 
 
+_STATUS_KO = {"approved": "승인됨", "review": "검토 대기", "partial": "부분 결과"}
+_RUN_KIND = {"succeeded": "ok", "completed_with_warnings": "warn", "gate_blocked": "bad", "failed": "bad",
+             "cancelled": "neutral", "interrupted": "warn"}
+DEMO_TEXT = "데모 데이터(Mock/합성) — 실제 물성 아님"
+_METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy": "파괴 에너지",
+              "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위"}
+
+
+def _head(title: str) -> list[str]:
+    return ["<!DOCTYPE html>", '<html lang="ko"><head><meta charset="utf-8">',
+            f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{_esc(title)}</title>'
+            f"<style>{_CSS}</style></head><body><div class=\"wrap\">"]
+
+
+def _kpis(st: StageReport) -> str:
+    """첫 케이스의 5대 지표: 해석 값, 시험 값, 상대 오차 배지(5%/10% 기준)."""
+    cases = sorted({k.partition(":")[0] for k, _ in st.summaries})
+    for cid in cases:
+        o, s = _summary(st, cid, "observed"), _summary(st, cid, "simulated")
+        if o is None or s is None:
+            continue
+        cards = []
+        for name in FIVE_METRICS:
+            ov, sv = getattr(o, name), getattr(s, name)
+            e = _rel(ov, sv)
+            kind = "neutral" if e is None else ("ok" if e <= 5.0 else ("warn" if e <= 10.0 else "bad"))
+            et = "-" if e is None else f"{e:.1f}%"
+            cards.append(f'<div class="kpi"><div class="n">{_esc(_METRIC_KO[name])} '
+                         f'<span class="badge {kind}">{et}</span></div><div class="v">{_cell(sv)} '
+                         f'<small>{_esc(_FIVE_UNITS[name])}</small></div><div class="o">시험 {_cell(ov)}</div></div>')
+        return f'<h3>5대 지표 · {_esc(cid)}</h3><div class="kpis">' + "".join(cards) + "</div>"
+    return ""
+
+
 def _report_html(data: ReportData) -> str:
-    h: list[str] = ["<!DOCTYPE html>", '<html lang="ko"><head><meta charset="utf-8">',
-                    f"<title>MatFit 리포트 {_esc(data.run_id)}</title><style>{_CSS}</style></head><body>",
-                    f"<h1>재료계수 피팅 리포트</h1><p>실행 <code>{_esc(data.run_id)}</code> · 실행 상태 "
-                    f"<code>{_esc(data.run_status)}</code></p>",
-                    f'<p class="status {data.status_label}">{_esc(data.status_label)}</p>']
+    h = _head(f"MatFit 리포트 {data.run_id}")
+    if data.demo:
+        h.append(f'<div class="banner">⚠ {_esc(DEMO_TEXT)}</div>')
     a = data.approval
+    appr = (f'<dl class="kv"><dt>판정</dt><dd><b>{_esc(a.verdict)}</b></dd><dt>검토자</dt><dd>{_esc(a.reviewer)}</dd>'
+            f'<dt>시각(UTC)</dt><dd>{_esc(a.time_utc)}</dd></dl>') if a is not None else \
+        '<p class="meta">승인 기록 없음(검토 대기)</p>'
+    h.append(f'<section class="card hero"><div><h1>재료계수 피팅 리포트</h1><p class="meta">실행 '
+             f'<code>{_esc(data.run_id)}</code> · 실행 상태 <span class="badge {_RUN_KIND.get(data.run_status, "neutral")}">'
+             f'<code>{_esc(data.run_status)}</code></span></p>'
+             f'<p class="status {data.status_label}">{_esc(data.status_label)}</p> '
+             f'<span class="meta">{_esc(_STATUS_KO.get(data.status_label, ""))}</span></div>'
+             f"<div>{appr}</div></section>")
     if a is not None:
-        h.append("<h2>승인 기록</h2>" + _table(
+        h.append('<section class="card"><h2>승인 기록</h2>' + _table(
             ("항목", "값"), [("decision_id", a.decision_id), ("mode", a.mode), ("verdict", a.verdict),
                             ("reviewer", a.reviewer), ("time_utc", a.time_utc), ("reason", a.reason),
-                            ("result_hash", a.result_hash), ("policy_id", a.policy_id or "-")], left=2))
+                            ("result_hash", a.result_hash), ("policy_id", a.policy_id or "-")], left=2) + "</section>")
     if data.warnings:
-        h.append("<h2>경고</h2><ul>" + "".join(f"<li>{_esc(w)}</li>" for w in data.warnings) + "</ul>")
+        h.append('<section class="card"><h2>경고</h2><ul>' + "".join(f"<li>{_esc(w)}</li>" for w in data.warnings)
+                 + "</ul></section>")
     for st in data.stages:
-        h.append(f"<h2>단계 {_esc(st.stage_id)}</h2>")
+        h.append(f'<section class="card"><h2>단계 {_esc(st.stage_id)}</h2>')
         if st.gate is not None:
-            h.append(f"<p>게이트 <b>{_esc(st.gate.outcome)}</b> (프로필 {_esc(st.gate.profile_id)}, "
-                     f"정책 {_esc(st.gate.policy)})</p>")
+            kind = "passed" if st.gate.outcome == "passed" else "stop"
+            h.append(f'<p>게이트 <span class="badge {kind}"><b>{_esc(st.gate.outcome)}</b></span> '
+                     f'<span class="meta">(프로필 {_esc(st.gate.profile_id)}, 정책 {_esc(st.gate.policy)})</span></p>')
             if st.gate.reasons:
                 h.append("<ul>" + "".join(f"<li>{_esc(r.code)} {_esc(r.case_id)} {_esc(r.detail)}</li>"
                                           for r in st.gate.reasons) + "</ul>")
         else:
-            h.append("<p>게이트 결정 없음(미완료 단계)</p>")
+            h.append('<p class="meta">게이트 결정 없음(미완료 단계)</p>')
         if st.best is not None:
-            h.append(f"<p>최적 후보 <code>{_esc(st.best.candidate_id)}</code> loss {_cell(st.best.loss)}</p>")
+            h.append(f"<p>최적 후보 <code>{_esc(st.best.candidate_id)}</code> loss <b>{_cell(st.best.loss)}</b></p>")
             h.append(_table(("key", "value"), [(k, _cell(v)) for k, v in sorted(st.best.parameters.values)]))
+        h.append(_kpis(st))
         rows = []
         for key, m in st.summaries:
             for name in FIVE_METRICS:
                 rows.append((key, name, _FIVE_UNITS[name], _cell(getattr(m, name))))
         if rows:
             h.append("<h3>5대 지표</h3>" + _table(("case:source", "metric", "unit", "value"), rows, left=3))
-        h.append("".join(f"<figure>{_overlay_svg(ov)}<figcaption>{_esc(ov.case_id)}</figcaption></figure>"
-                         for ov in st.overlays))
+        if st.overlays:
+            h.append('<h3>시험 vs 해석 곡선</h3><div class="figs">' + "".join(
+                f"<figure>{_overlay_svg(ov)}<figcaption>{_esc(ov.case_id)}</figcaption></figure>"
+                for ov in st.overlays) + "</div>")
+        h.append("</section>")
     if data.ranks:
-        h.append("<h2>독립 검증 순위</h2>" + _table(
+        h.append('<section class="card"><h2>독립 검증 순위</h2>' + _table(
             ("set_id", "status", "comparable_pairs", "inversions", "ties", "undetermined"),
             [(r.set_id, r.status, r.comparable_pairs, r.inversions, r.ties, r.undetermined) for r in data.ranks],
             left=2))
         for r in data.ranks:
             h.append(_table(("a", "b", "outcome"), [(p.a, p.b, p.outcome) for p in r.pairs], left=3))
-    h.append("<h2>입력</h2>" + _table(("path", "sha256"), [(r.path, r.sha256) for r in data.inputs], left=2))
-    h.append("</body></html>")
+        h.append("</section>")
+    h.append('<section class="card"><h2>입력</h2>' + _table(("path", "sha256"), [(r.path, r.sha256) for r in data.inputs],
+                                                            left=2) + "</section>")
+    h.append("</div></body></html>")
     return "\n".join(h) + "\n"
 
 
@@ -227,10 +352,10 @@ METRIC_UNITS = {**_FIVE_UNITS, "peak_force": U.FORCE, "peak_time": U.TIME, "impu
                 "rise_time": U.TIME, "contact_time": U.TIME}
 STUDY_METRICS_HEADER = "variant_id,case_id,metric,value,unit,status,error_code"
 STUDY_CURVES_HEADER = "variant_id,case_id,curve,x,y,x_unit,y_unit"
-_VARIANT_COLORS = ("#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b", "#e377c2", "#17becf")
+_VARIANT_COLORS = ("#2563EB", "#F59E0B", "#10B981", "#8B5CF6", "#EF4444", "#0EA5E9", "#64748B", "#EC4899")
 _STUDY_CSS = _CSS + "\n" + "".join(
-    f".v{i}{{stroke:{c};fill:none;stroke-width:1.5}}.sw{i}{{background:{c}}}" for i, c in enumerate(_VARIANT_COLORS)
-) + "\n.sw{display:inline-block;width:12px;height:12px;margin-right:4px}.failed{background:#fcc}.ok{background:#cfc}"
+    f".v{i}{{stroke:{c};fill:none;stroke-width:2}}.sw{i}{{background:{c}}}" for i, c in enumerate(_VARIANT_COLORS)
+) + "\n.sw{display:inline-block;width:12px;height:12px;margin:0 4px 0 10px;border-radius:3px;vertical-align:-1px}"
 
 
 def _curve_name(c: CurveSeries) -> str:
@@ -259,17 +384,23 @@ def _study_curves_csv(curves: Mapping[tuple[str, str], CurveSeries]) -> str:
 
 def _study_html(result: DesignStudyResult, curves: Mapping[tuple[str, str], CurveSeries]) -> str:
     color = {v.variant_id: i % len(_VARIANT_COLORS) for i, v in enumerate(result.variants)}
-    h: list[str] = ["<!DOCTYPE html>", '<html lang="ko"><head><meta charset="utf-8">',
-                    f"<title>설계안 비교 {_esc(result.study_id)}</title><style>{_STUDY_CSS}</style></head><body>",
-                    f"<h1>설계안 가상 비교 리포트</h1><p>스터디 <code>{_esc(result.study_id)}</code> · spec_hash "
-                    f"<code>{_esc(result.spec_hash)}</code></p>"]
-    h.append("<h2>설계안</h2>" + _table(
+    h = _head(f"설계안 비교 {result.study_id}")
+    h[-1] = h[-1].replace(_CSS, _STUDY_CSS)
+    if result.demo:
+        h.append(f'<div class="banner">⚠ {_esc(DEMO_TEXT)}</div>')
+    n_ok = sum(1 for v in result.variants if v.status == "ok")
+    h.append(f'<section class="card hero"><div><h1>설계안 가상 비교 리포트</h1><p class="meta">스터디 '
+             f'<code>{_esc(result.study_id)}</code> · spec_hash <code>{_esc(result.spec_hash)}</code></p></div>'
+             f'<div><dl class="kv"><dt>설계안</dt><dd><b>{len(result.variants)}</b>개</dd><dt>성공</dt>'
+             f'<dd><span class="badge {"ok" if n_ok == len(result.variants) else "warn"}">{n_ok}</span></dd></dl>'
+             f"</div></section>")
+    h.append('<section class="card"><h2>설계안</h2>' + _table(
         ("variant_id", "status", "error_codes", "card_ids"),
         [(v.variant_id, v.status, " ".join(v.error_codes) or "-", " ".join(v.card_ids)) for v in result.variants],
-        left=4))
+        left=4) + "</section>")
     case_ids = sorted({c.case_id for v in result.variants for c in v.cases})
     for cid in case_ids:
-        h.append(f"<h2>케이스 {_esc(cid)}</h2>")
+        h.append(f'<section class="card"><h2>케이스 {_esc(cid)}</h2>')
         rows = []
         for v in result.variants:
             c = next((x for x in v.cases if x.case_id == cid), None)
@@ -280,19 +411,24 @@ def _study_html(result: DesignStudyResult, curves: Mapping[tuple[str, str], Curv
                 continue
             for name, val in c.values:
                 rows.append((v.variant_id, c.status, name, METRIC_UNITS.get(name, ""), _cell(val)))
-        h.append(_table(("variant_id", "status", "metric", "unit", "value"), rows, left=4))
+        lines = [(f"v{color[v.variant_id]}", curves.get((v.variant_id, cid))) for v in result.variants]
+        fig = ""
+        if any(c is not None for _, c in lines):
+            legend = "".join(f'<span class="sw sw{color[v.variant_id]}"></span>{_esc(v.variant_id)}'
+                             for v in result.variants if (v.variant_id, cid) in curves)
+            names = {f"v{color[v.variant_id]}": v.variant_id for v in result.variants}
+            fig = (f"<figure>{_plot_svg(cid, lines, None, title=f'설계안별 곡선 · {cid}', names=names)}"
+                   f"<figcaption>{legend}</figcaption></figure>")
+        h.append('<div class="figs"><div>' + _table(("variant_id", "status", "metric", "unit", "value"), rows, left=4)
+                 + f"</div>{fig}</div>")
         evs = [(v.variant_id, c.evaluation) for v in result.variants for c in v.cases
                if c.case_id == cid and c.evaluation is not None]
         if evs:
             h.append("<h3>기준 관측 대비 평가</h3>" + _table(
                 ("variant_id", "status", "loss", "r2"),
                 [(vid, e.status, _cell(e.loss), _cell(e.r2)) for vid, e in evs], left=2))
-        lines = [(f"v{color[v.variant_id]}", curves.get((v.variant_id, cid))) for v in result.variants]
-        if any(c is not None for _, c in lines):
-            legend = " ".join(f'<span class="sw sw{color[v.variant_id]}"></span>{_esc(v.variant_id)}'
-                              for v in result.variants if (v.variant_id, cid) in curves)
-            h.append(f"<figure>{_plot_svg(cid, lines, None)}<figcaption>{legend}</figcaption></figure>")
-    h.append("</body></html>")
+        h.append("</section>")
+    h.append("</div></body></html>")
     return "\n".join(h) + "\n"
 
 
