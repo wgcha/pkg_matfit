@@ -1,0 +1,109 @@
+"""실행 제출·상태·취소·재개 (UI·CLI 공용 진입점)."""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from typing import Iterable, Literal, Sequence
+
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.refs import RunId
+
+from ._snapshot import write_snapshot
+from .events import RunEvent, RunStatus
+from .ports import Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary
+from .project_service import ProjectService
+from .recipe_compiler import RecipeCompiler, RunPlan
+from .registry import Registry
+
+_RETRYABLE = {str(ErrorCode.LICENSE_UNAVAILABLE), str(ErrorCode.SOLVER_TIMEOUT)}
+
+
+@dataclass(frozen=True, slots=True)
+class RunRequest:
+    mode: Literal["recipe", "model_only"]
+    recipe_path: str
+    profile_id: str | None = None
+    case_ids: tuple[str, ...] = ()
+    parent_run_id: str | None = None
+
+
+def _run_id(now_utc: str) -> str:
+    digits = now_utc[:19].replace("-", "").replace(":", "")
+    return f"run-{digits}Z-{uuid.uuid4().hex[:6]}"
+
+
+class RunService:
+    def __init__(self, registry: Registry, files: ProjectFiles, store: RunStore, catalog: ProfileCatalog,
+                 recipes: RecipeReader, project_service: ProjectService, clock: Clock,
+                 default_profile: str | None = None, launcher: object | None = None,
+                 project_root: str = "") -> None:
+        self._registry = registry
+        self._files = files
+        self._store = store
+        self._catalog = catalog
+        self._recipes = recipes
+        self._projects = project_service
+        self._clock = clock
+        self._default_profile = default_profile
+        self._launcher = launcher
+        self._root = project_root
+
+    def _profile(self, recipe: RecipeSpec, profile_id: str | None) -> ExecutionProfile:
+        # 요청 > 앱 오버라이드(build_app profile) > 레시피 > 프로젝트 기본
+        pid = profile_id or self._default_profile or recipe.execution_profile \
+            or self._projects.load().default_profile
+        return self._catalog.execution(pid)
+
+    def _compile(self, request: RunRequest) -> tuple[RecipeSpec, str, ExecutionProfile, RunPlan]:
+        recipe, sha = self._recipes.read(request.recipe_path)
+        profile = self._profile(recipe, request.profile_id)
+        project = self._projects.load()
+        plan = RecipeCompiler(self._registry, project, self._catalog, self._files).compile(
+            recipe, profile, recipe_sha256=sha, mode=request.mode, case_ids=request.case_ids)
+        return recipe, sha, profile, plan
+
+    def submit(self, request: RunRequest) -> RunId:
+        recipe, sha, profile, plan = self._compile(request)
+        project = self._projects.load()
+        now = self._clock.now_utc()
+        run_id = _run_id(now)
+        write_snapshot(self._files, run_id, recipe=recipe, recipe_sha256=sha, recipe_path=request.recipe_path,
+                       profile=profile, project=project, plan=plan, mode=request.mode,
+                       case_ids=request.case_ids, parent_run_id=request.parent_run_id, created_utc=now)
+        fingerprint = content_hash({"recipe_sha256": sha, "project": project,
+                                    "observations": [r for s in plan.stages for r in s.observations]})
+        self._store.create_run(run_id, plan.plan_hash(), fingerprint, request.parent_run_id)
+        return RunId(run_id)
+
+    def resume(self, run_id: RunId) -> None:
+        st = self._store.load(run_id)
+        if st.status == RunStatus.INTERRUPTED or (
+                st.status == RunStatus.FAILED and st.error_code in _RETRYABLE):
+            self._store.requeue(run_id)
+            return
+        raise MatfitError(ErrorCode.INVALID_STATE, f"재개할 수 없는 상태: {st.status}")
+
+    def cancel(self, run_id: RunId) -> None:
+        self._store.request_cancel(run_id)
+
+    def status(self, run_id: RunId) -> RunSummary:
+        return self._store.summary(run_id)
+
+    def events(self, run_id: RunId, after_seq: int) -> Iterable[RunEvent]:
+        self._store.summary(run_id)  # 없으면 NOT_FOUND
+        return self._store.events(run_id, after_seq)
+
+    def list_runs(self) -> Sequence[RunSummary]:
+        return self._store.list_runs()
+
+    def validate_recipe(self, recipe_path: str, profile_id: str | None = None) -> Sequence[Issue]:
+        try:
+            self._compile(RunRequest("recipe", recipe_path, profile_id))
+        except MatfitError as e:
+            return e.issues or (Issue(e.code, "recipe", e.message),)
+        return ()
+
+    def ensure_worker(self) -> None:
+        if self._launcher is not None:
+            self._launcher.launch(self._root)  # type: ignore[attr-defined]

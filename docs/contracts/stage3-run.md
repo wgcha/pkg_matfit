@@ -400,3 +400,19 @@ heartbeat는 커밋·폴링 때 `store.heartbeat`.
 .venv\Scripts\python.exe -m pytest tests/unit
 .venv\Scripts\python.exe -m pytest tests/integration
 ```
+
+## 5. 개정 (단계 3 검증 반영)
+구현 이탈 중 수용한 것:
+- `RecipeSpec` 계열·`RunStore` DTO(`JobRecord`·`RunUpdate`·`RunState`·`RunSummary`·`Claim`·`CheckpointPointer`)는 `application/ports.py`에 정의하고 `sqlite_runs.py`가 다시 내보낸다(Application이 Infrastructure를 import하지 않게). `RunCheckpoint`는 `application/pipeline.py`.
+- `ValidationProfile`(검증 프로필 DTO)을 `ports.py`에 신설, `ProfileCatalog.validation()`이 돌려준다.
+- `CandidateEvaluation.job_ids`는 `run_id`를 뺀 로컬 ID(`<stage>.<cand>.<case>`) — 실행 간 결과 파일 바이트 동일성을 위해.
+- `MockOptions.crash_after_jobs`는 n건 완료 폴링 뒤 **다음 submit 시작 시점**에 `InjectedCrash`를 던진다. 다른 장애 지점(제출 직후·tell 직후·체크포인트 파일 기록 뒤 DB 커밋 전·Lock 기록 뒤)은 `tests/integration/test_crash_points.py`가 monkeypatch로 주입한다.
+- 프로필 우선순위: 요청 > `build_app(profile)` > 레시피 > 프로젝트 기본(설계 판단 보류 — 아래 위험 참조).
+- 완료 실행(`succeeded`·`completed_with_warnings`)의 `approval_state`는 `pending`, `gate_blocked`는 `none`.
+- DTO 역직렬화는 개별 `from_json` 대신 `application/_codec.decode`(타입 힌트 기반 범용 디코더).
+- `tests/conftest.py`: 기본 pytest 임시 루트에 접근할 수 없으면 `<repo>/.pytest_tmp`를 쓴다.
+
+검증에서 추가한 규칙:
+- 재개 시 잡 시도 번호는 이전 기록에서 이어간다(같은 시도 폴더 재사용 금지). `JobLedger`의 선택적 메서드 `prior(job_id) -> (attempt, state, fingerprint) | None`.
+- 이전 시도가 `starting|running|queued|unknown`(제출 후 장애)이고 지문이 같으면 그 시도 폴더의 출력을 `ResultReader`로 판독해 완료로 채택하고 재제출하지 않는다. 판독할 수 없으면 그 시도를 `unknown`으로 기록하고 새 시도로 제출한다(in_process 기준; `local_process`의 살아 있는 프로세스 신원 대조는 단계 4).
+- `EvaluationRunner`에 넘기는 `sleep`은 대기 뒤 `RunStore.heartbeat(claim)`을 호출한다(세대 불일치면 `STALE_WORKER`로 중단).

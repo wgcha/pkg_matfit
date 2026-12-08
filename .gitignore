@@ -7,3 +7,4 @@ dist/
 .pytest_cache/
 work/scratch/
 *.sqlite3-journal
+.pytest_tmp/

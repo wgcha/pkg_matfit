@@ -1,0 +1,75 @@
+"""프로젝트 폴더 파일 IO: 원자적 쓰기(임시 → fsync → 해시 재확인 → os.replace)와 해시 검증 읽기."""
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from pathlib import Path, PurePosixPath
+
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
+from ap_pkg_matfit.domain.refs import ArtifactRef
+
+
+class LocalProjectFiles:  # ProjectFiles
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+
+    def _abs(self, rel: str) -> Path:
+        p = PurePosixPath(rel)
+        if not rel or "\\" in rel or p.is_absolute() or ".." in p.parts or ":" in rel:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"프로젝트 상대 POSIX 경로가 아니다: {rel!r}")
+        return self.root.joinpath(*p.parts)
+
+    def write_bytes_atomic(self, rel: str, data: bytes, kind: str, format_version: int = 1) -> ArtifactRef:
+        target = self._abs(rel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.parent / f".{target.name}.tmp-{uuid.uuid4().hex}"
+        sha = sha256_bytes(data)
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            if sha256_bytes(tmp.read_bytes()) != sha:
+                raise MatfitError(ErrorCode.HASH_MISMATCH, f"임시 파일 해시 불일치: {rel}")
+            os.replace(tmp, target)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        return ArtifactRef(artifact_id=f"{kind}-{sha[:12]}", path=str(PurePosixPath(rel)), kind=kind,
+                           format_version=format_version, sha256=sha)
+
+    def write_json_atomic(self, rel: str, obj: object, kind: str) -> ArtifactRef:
+        return self.write_bytes_atomic(rel, canonical_json(obj) + b"\n", kind)
+
+    def read_bytes(self, rel: str, expect_sha256: str | None = None) -> bytes:
+        p = self._abs(rel)
+        if not p.is_file():
+            raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {rel}")
+        data = p.read_bytes()
+        if expect_sha256 is not None and sha256_bytes(data) != expect_sha256:
+            raise MatfitError(ErrorCode.HASH_MISMATCH, f"해시 불일치: {rel}",
+                              detail=(("path", rel), ("expected", expect_sha256)))
+        return data
+
+    def read_json(self, rel: str) -> object:
+        try:
+            return json.loads(self.read_bytes(rel))
+        except json.JSONDecodeError as e:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"JSON 형식 오류: {rel}: {e}") from e
+
+    def exists(self, rel: str) -> bool:
+        return self._abs(rel).is_file()
+
+    def append_line(self, rel: str, line: str) -> None:
+        """추가 전용 로그(jsonl). 결과 파일이 아니므로 원자적 교체 대상이 아니다."""
+        p = self._abs(rel)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8", newline="\n") as f:
+            f.write(line.rstrip("\n") + "\n")
+            f.flush()
+            os.fsync(f.fileno())

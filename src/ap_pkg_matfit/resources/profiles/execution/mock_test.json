@@ -1,0 +1,13 @@
+{
+  "solver_ref": "mock@1",
+  "executor": "in_process",
+  "max_parallel_jobs": 2,
+  "job_timeout_s": 60.0,
+  "poll_interval_s": 0.1,
+  "max_attempts": 3,
+  "backoff_s": 1.0,
+  "license_wait_s": 10.0,
+  "license_max_retries": 3,
+  "lease_s": 60.0,
+  "synthetic_allowed": true
+}

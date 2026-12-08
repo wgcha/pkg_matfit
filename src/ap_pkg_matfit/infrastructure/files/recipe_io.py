@@ -1,0 +1,95 @@
+"""레시피 v1 판독: YAML(safe_load)/JSON → jsonschema 검증 → RecipeSpec.
+
+레시피 DTO는 Application이 직접 쓰므로 `application.ports`에 정의하고 여기서 다시 내보낸다.
+"""
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+import jsonschema
+import yaml
+
+from ap_pkg_matfit.application.ports import (
+    GateRef, OptimizerSpec, ProjectFiles, ProjectInputs, PublishSpec, RecipeSpec, StageSpec, ValidationSpec,
+)
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.hashing import sha256_bytes
+
+__all__ = ["OptimizerSpec", "GateRef", "StageSpec", "ProjectInputs", "ValidationSpec", "PublishSpec",
+           "RecipeSpec", "YamlJsonRecipeReader", "load_recipe_text", "SCHEMA_PATH"]
+
+SCHEMA_PATH = Path(__file__).resolve().parents[2] / "resources" / "schemas" / "recipe-v1.schema.json"
+
+
+@lru_cache(maxsize=1)
+def _validator() -> jsonschema.protocols.Validator:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    cls = jsonschema.validators.validator_for(schema)
+    cls.check_schema(schema)
+    return cls(schema)
+
+
+def _invalid(msg: str, issues: tuple[Issue, ...] = ()) -> MatfitError:
+    return MatfitError(ErrorCode.INVALID_INPUT, msg, issues=issues)
+
+
+def load_recipe_text(text: str, fmt: Literal["yaml", "json"]) -> RecipeSpec:
+    try:
+        data = yaml.safe_load(text) if fmt == "yaml" else json.loads(text)
+    except (yaml.YAMLError, json.JSONDecodeError) as e:
+        raise _invalid(f"레시피 구문 오류: {e}") from e
+    if fmt not in ("yaml", "json"):
+        raise _invalid(f"알 수 없는 레시피 형식: {fmt}")
+    errors = sorted(_validator().iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
+    if errors:
+        issues = tuple(Issue(ErrorCode.INVALID_INPUT, "/".join(map(str, e.absolute_path)) or "$", e.message)
+                       for e in errors)
+        raise _invalid(f"레시피 스키마 오류 {len(issues)}건: {issues[0].path}: {issues[0].message}", issues)
+    stages = tuple(StageSpec(
+        id=s["id"], test=s["test"], cases=tuple(s["cases"]), material_keys=tuple(s["material_keys"]),
+        optimizer=OptimizerSpec(s["optimizer"]["id"], int(s["optimizer"]["max_evaluations"]),
+                                s["optimizer"].get("batch_size")),
+        objective=s["objective"], gate=GateRef(s["gate"]["policy"], s["gate"]["profile"]),
+        outputs=tuple(sorted((str(k), str(v)) for k, v in s.get("outputs", {}).items())),
+        lock_from=s.get("lock_from"),
+    ) for s in data["stages"])
+    v = data.get("validation")
+    validation = None if v is None else ValidationSpec(
+        v["profile"], tuple(v["comparison_sets"]), bool(v.get("required_for_release", False)))
+    p = data.get("publish", {})
+    publish = PublishSpec(
+        approval_mode=p.get("approval_mode", "manual"),
+        outputs=tuple(p.get("outputs", ("html", "csv"))),
+        retention_profile=p.get("retention_profile", "keep_all"),
+        preauthorization_policy=p.get("preauthorization_policy"),
+    )
+    pi = data["project_inputs"]
+    return RecipeSpec(
+        schema_version=data["schema_version"], id=data["id"], revision=data["revision"],
+        execution_profile=data["execution_profile"],
+        project_inputs=ProjectInputs(pi["package"], pi["material_model"], pi["mesh"]),
+        stages=stages, seed=int(data.get("seed", 0)), validation=validation, publish=publish,
+    )
+
+
+class YamlJsonRecipeReader:  # RecipeReader
+    def __init__(self, files: ProjectFiles) -> None:
+        self._files = files
+
+    def read(self, rel_path: str) -> tuple[RecipeSpec, str]:
+        data = self._files.read_bytes(rel_path)
+        ext = rel_path.rsplit(".", 1)[-1].lower()
+        if ext in ("yaml", "yml"):
+            fmt: Literal["yaml", "json"] = "yaml"
+        elif ext == "json":
+            fmt = "json"
+        else:
+            raise _invalid(f"레시피 확장자는 .yaml/.yml/.json: {rel_path}")
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError as e:
+            raise _invalid(f"레시피는 UTF-8이어야 한다: {e}") from e
+        return load_recipe_text(text, fmt), sha256_bytes(data)

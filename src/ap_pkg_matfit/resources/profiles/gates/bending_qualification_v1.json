@@ -1,0 +1,7 @@
+{
+  "required_metrics": ["stiffness", "max_load"],
+  "max_rel_error_pct": 10.0,
+  "min_r2": null,
+  "require_failure_match": false,
+  "preapproved_warnings": []
+}
