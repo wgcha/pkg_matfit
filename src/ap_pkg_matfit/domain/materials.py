@@ -1,0 +1,223 @@
+"""재료 파라미터·모델 Protocol·Lock."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Iterable, Literal, Mapping, Protocol, Self, Sequence
+
+from . import units as U
+from .errors import ErrorCode, Issue, MatfitError
+from .hashing import content_hash
+
+if TYPE_CHECKING:
+    from .objectives import GateDecision
+    from .results import StageResult
+
+
+@dataclass(frozen=True, slots=True)
+class ParameterSpec:
+    name: str
+    unit: str
+    lower: float
+    upper: float
+    default: float | None
+    role: Literal["fixed", "static", "dynamic"]
+    optional: bool = False
+    description: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ParameterSet:
+    values: tuple[tuple[str, float], ...]
+
+    @classmethod
+    def of(cls, mapping: Mapping[str, float]) -> "ParameterSet":
+        return cls(tuple(sorted((str(k), float(v)) for k, v in mapping.items())))
+
+    @classmethod
+    def from_json(cls, data: object) -> Self:
+        items = data.items() if isinstance(data, Mapping) else data  # type: ignore[union-attr]
+        return cls.of({k: v for k, v in items})  # type: ignore[misc]
+
+    def get(self, key: str) -> float | None:
+        for k, v in self.values:
+            if k == key:
+                return v
+        return None
+
+    def as_dict(self) -> dict[str, float]:
+        return dict(self.values)
+
+    def subset(self, keys: Iterable[str]) -> "ParameterSet":
+        wanted = set(keys)
+        return ParameterSet(tuple((k, v) for k, v in self.values if k in wanted))
+
+    def merged(self, other: "ParameterSet") -> "ParameterSet":
+        d = self.as_dict()
+        d.update(other.as_dict())
+        return ParameterSet.of(d)
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialProps:
+    material: str
+    fields: tuple[tuple[str, float], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialState:
+    model_id: str
+    schema_version: int
+    unit_system: str
+    materials: tuple[MaterialProps, ...]
+    parameters: ParameterSet
+
+
+class MaterialModel(Protocol):
+    model_ref: str
+    schema_version: int
+
+    def parameters(self) -> Sequence[ParameterSpec]: ...
+
+    def resolve(self, values: ParameterSet) -> MaterialState: ...
+
+
+@dataclass(frozen=True, slots=True)
+class LockedMaterialSet:
+    lock_id: str
+    stage_id: str
+    output_name: str
+    source_result_hash: str
+    gate_outcome: str
+    model_id: str
+    schema_version: int
+    unit_system: str
+    units: tuple[tuple[str, str], ...]
+    keys: tuple[str, ...]
+    values: ParameterSet
+    static_hash: str
+    warnings: tuple[str, ...] = ()
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, object]) -> Self:
+        return cls(
+            lock_id=str(data["lock_id"]), stage_id=str(data["stage_id"]),
+            output_name=str(data["output_name"]),
+            source_result_hash=str(data["source_result_hash"]),
+            gate_outcome=str(data["gate_outcome"]), model_id=str(data["model_id"]),
+            schema_version=int(data["schema_version"]),  # type: ignore[call-overload]
+            unit_system=str(data["unit_system"]),
+            units=tuple((str(k), str(v)) for k, v in data["units"]),  # type: ignore[attr-defined]
+            keys=tuple(str(k) for k in data["keys"]),  # type: ignore[attr-defined]
+            values=ParameterSet.from_json(data["values"]["values"]),  # type: ignore[index]
+            static_hash=str(data["static_hash"]),
+            warnings=tuple(str(w) for w in data.get("warnings", ())),  # type: ignore[attr-defined]
+        )
+
+
+def static_field_hash(
+    values: ParameterSet, keys: Sequence[str], model_id: str,
+    schema_version: int, units: Mapping[str, str],
+) -> str:
+    ks = sorted(set(keys))
+    d = values.as_dict()
+    missing = [k for k in ks if k not in d]
+    if missing:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"정적 키 값 누락: {missing}")
+    missing_u = [k for k in ks if k not in units]
+    if missing_u:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"정적 키 단위 누락: {missing_u}")
+    return content_hash({
+        "model_id": model_id,
+        "schema_version": schema_version,
+        "unit_system": U.REQUIRED_UNIT_SYSTEM,
+        "units": {k: units[k] for k in ks},
+        "values": {k: d[k] for k in ks},
+    })
+
+
+def make_lock(
+    result: "StageResult", decision: "GateDecision", output_name: str,
+    keys: Sequence[str], model: MaterialModel, units: Mapping[str, str],
+) -> LockedMaterialSet:
+    if not decision.lock_allowed:
+        raise MatfitError(ErrorCode.GATE_FAILED, f"게이트 {decision.outcome}: Lock 생성 불가")
+    if decision.stage_id != result.stage_id or decision.result_hash != content_hash(result):
+        raise MatfitError(ErrorCode.LOCK_MISMATCH, "게이트 결정이 이 StageResult의 것이 아니다")
+    if result.best_parameters is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "최적 파라미터가 없다")
+    ks = tuple(sorted(set(keys)))
+    absent = [k for k in ks if result.best_parameters.get(k) is None]
+    if absent:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"best_parameters에 키 누락: {absent}",
+                          issues=tuple(Issue(ErrorCode.INVALID_INPUT, k, "키 누락") for k in absent))
+    values = result.best_parameters.subset(ks)
+    sh = static_field_hash(values, ks, model.model_ref, model.schema_version, units)
+    warnings = tuple(f"{r.code}:{r.case_id}" for r in decision.reasons) \
+        if decision.outcome == "continue_with_warning" else ()
+    return LockedMaterialSet(
+        lock_id="lock-" + sh[:16], stage_id=result.stage_id, output_name=output_name,
+        source_result_hash=content_hash(result), gate_outcome=decision.outcome,
+        model_id=model.model_ref, schema_version=model.schema_version,
+        unit_system=U.REQUIRED_UNIT_SYSTEM,
+        units=tuple((k, units[k]) for k in ks), keys=ks, values=values,
+        static_hash=sh, warnings=warnings,
+    )
+
+
+def verify_lock(
+    lock: LockedMaterialSet, model: MaterialModel, units: Mapping[str, str],
+) -> tuple[Issue, ...]:
+    def bad(path: str, msg: str) -> Issue:
+        return Issue(ErrorCode.LOCK_MISMATCH, path, msg)
+
+    issues: list[Issue] = []
+    if lock.model_id != model.model_ref:
+        issues.append(bad("model_id", f"{lock.model_id} != {model.model_ref}"))
+    if lock.schema_version != model.schema_version:
+        issues.append(bad("schema_version", f"{lock.schema_version} != {model.schema_version}"))
+    if lock.unit_system != U.REQUIRED_UNIT_SYSTEM:
+        issues.append(bad("unit_system", f"{lock.unit_system} != {U.REQUIRED_UNIT_SYSTEM}"))
+    for k, u in lock.units:
+        if units.get(k) != u:
+            issues.append(bad(f"units.{k}", f"{u} != {units.get(k)}"))
+    extra = _extra_value_keys(lock)
+    if extra:
+        issues.append(bad("values", f"keys 밖의 값(해시 미보호): {extra}"))
+    try:
+        recomputed = static_field_hash(lock.values, lock.keys, lock.model_id,
+                                       lock.schema_version, dict(lock.units))
+    except MatfitError as e:
+        issues.append(bad("static_hash", e.message))
+    else:
+        if recomputed != lock.static_hash:
+            issues.append(bad("static_hash", "정적 해시 불일치"))
+    return tuple(issues)
+
+
+def _extra_value_keys(lock: LockedMaterialSet) -> list[str]:
+    """정적 해시는 `keys`의 값만 덮으므로, `values`에 그 밖의 키가 있으면 변조로 본다."""
+    keys = set(lock.keys)
+    return sorted(k for k, _ in lock.values.values if k not in keys)
+
+
+def check_key_overlap(lock: LockedMaterialSet, dynamic_keys: Sequence[str]) -> tuple[Issue, ...]:
+    return tuple(
+        Issue(ErrorCode.KEY_OVERLAP, k, f"Lock 정적 키와 탐색 키 겹침: {k}")
+        for k in sorted(set(lock.keys) & set(dynamic_keys))
+    )
+
+
+def merge_with_lock(
+    baseline: ParameterSet, lock: LockedMaterialSet, candidate: ParameterSet,
+) -> ParameterSet:
+    issues = check_key_overlap(lock, [k for k, _ in candidate.values])
+    if issues:
+        raise MatfitError(ErrorCode.KEY_OVERLAP, "candidate가 Lock 키를 포함", issues=issues)
+    extra = _extra_value_keys(lock)
+    if extra:
+        raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock values에 keys 밖의 값: {extra}")
+    merged = baseline.merged(lock.values).merged(candidate)
+    if static_field_hash(merged, lock.keys, lock.model_id, lock.schema_version,
+                         dict(lock.units)) != lock.static_hash:
+        raise MatfitError(ErrorCode.LOCK_MISMATCH, "병합 결과의 정적 해시가 Lock과 다르다")
+    return merged
