@@ -224,10 +224,20 @@ class ProjectService:
 
     def check_environment(self, profile_id: str) -> Sequence[Issue]:
         issues: list[Issue] = []
+        defaults_rel = "config/project_defaults.json"
+        if self._files.exists(defaults_rel):
+            try:
+                defaults = self._files.read_json(defaults_rel)
+            except MatfitError as e:
+                defaults = None
+                issues.append(Issue(e.code, "project_defaults", e.message))
+            if _has_key(defaults, "solver_command"):   # 머신 경로는 프로젝트 기본에서 받지 않는다
+                issues.append(Issue(ErrorCode.INVALID_INPUT, "project_defaults.solver_command",
+                                    "solver_command(머신 경로)는 머신 프로필에서만 지정한다(프로젝트 기본 지정 불가)"))
         try:
             p = self._catalog.execution(profile_id)
         except MatfitError as e:
-            return (Issue(e.code, "profile", e.message),)
+            return tuple(issues) + (e.issues or (Issue(e.code, "profile", e.message),))
         if p.solver_ref not in self._registry.refs("solver"):
             issues.append(Issue(ErrorCode.NOT_FOUND, "solver_ref", f"등록되지 않은 솔버: {p.solver_ref}"))
         if p.executor not in ("local_process", "in_process"):
@@ -256,6 +266,14 @@ class ProjectService:
             except re.error as e:
                 issues.append(Issue(ErrorCode.INVALID_INPUT, f"license_patterns[{i}]", f"정규식 오류: {e}"))
         return tuple(issues)
+
+
+def _has_key(data: object, key: str) -> bool:
+    if isinstance(data, dict):
+        return key in data or any(_has_key(v, key) for v in data.values())
+    if isinstance(data, list):
+        return any(_has_key(v, key) for v in data)
+    return False
 
 
 def _executable_exists(exe: str) -> bool:

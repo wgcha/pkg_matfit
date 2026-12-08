@@ -22,8 +22,17 @@ FAKE_PROFILE = {"solver_ref": "lsdyna@1", "executor": "local_process",
                 "max_parallel_jobs": 2, "synthetic_allowed": True}
 
 
-def test_model_only_with_lsdyna_profile(project):
-    write_config_profile(project.root, "execution", "fake_dyna", FAKE_PROFILE)
+def _machine(root, monkeypatch, pid: str, prof: dict):
+    """머신 경로(solver_command)는 머신 프로필에서만 받는다(단계 4 후속 4)."""
+    import json
+    path = root.parent / "machine_profile.json"
+    path.write_text(json.dumps({"execution": {pid: prof}}), encoding="utf-8")
+    monkeypatch.setenv("AP_PKG_MATFIT_MACHINE_PROFILE", str(path))
+    return path
+
+
+def test_model_only_with_lsdyna_profile(project, monkeypatch):
+    _machine(project.root, monkeypatch, "fake_dyna", FAKE_PROFILE)
     app = project.app()
     assert list(app.project_service.check_environment("fake_dyna")) == []
     run_id = app.run_service.submit(RunRequest("model_only", project.recipe_path, profile_id="fake_dyna",
@@ -39,10 +48,10 @@ def test_model_only_with_lsdyna_profile(project):
         assert "*MAT_ELASTIC_TITLE" in (m / "material.k").read_text(encoding="utf-8")
 
 
-def test_stage1_one_candidate_with_fake_solver(project):
-    write_config_profile(project.root, "execution", "fake_dyna", FAKE_PROFILE)
+def test_stage1_one_candidate_with_fake_solver(project, monkeypatch):
+    machine = _machine(project.root, monkeypatch, "fake_dyna", FAKE_PROFILE)
     app = project.app()
-    catalog = FileProfileCatalog(project.root)
+    catalog = FileProfileCatalog(project.root, machine_file=machine)
     profile = catalog.execution("fake_dyna")
     files = LocalProjectFiles(project.root)
     manifest = app.project_service.load()
@@ -66,13 +75,13 @@ def test_stage1_one_candidate_with_fake_solver(project):
     assert (project.root / "runs/r1/models").is_dir()   # model.k 공유 폴더
 
 
-def test_early_termination_is_not_evaluated(project):
+def test_early_termination_is_not_evaluated(project, monkeypatch):
     """조기 종료(종료 시각 90% 전) 결과는 평가에 쓰지 않고 판정 불가(not_evaluated, OUTPUT_MISSING)."""
     from ap_pkg_matfit.domain.errors import ErrorCode
     prof = {**FAKE_PROFILE, "solver_command": [sys.executable, FAKE, "i={input}", "--early"]}
-    write_config_profile(project.root, "execution", "fake_early", prof)
+    machine = _machine(project.root, monkeypatch, "fake_early", prof)
     app = project.app()
-    catalog = FileProfileCatalog(project.root)
+    catalog = FileProfileCatalog(project.root, machine_file=machine)
     profile = catalog.execution("fake_early")
     manifest = app.project_service.load()
     comps = app.registry.get("solver", "lsdyna@1").components(profile)
@@ -82,3 +91,37 @@ def test_early_termination_is_not_evaluated(project):
                       card_ctx(), WorkspaceRef("runs/r1/jobs/static_fit.c0001.bend_a_front"))
     (out,) = EvaluationRunner(comps, profile, LocalProjectFiles(project.root), project.clock, time.sleep).run([req])
     assert out.status == "not_evaluated" and out.error_code == ErrorCode.OUTPUT_MISSING and out.result is None
+
+
+def test_solver_command_in_project_profile_is_issue(project):
+    """(단계 4 후속 4) 프로젝트 실행 프로필에 solver_command → Issue(머신 프로필에서만)."""
+    import pytest
+    from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+    write_config_profile(project.root, "execution", "fake_dyna", FAKE_PROFILE)
+    app = project.app()
+    issues = list(app.project_service.check_environment("fake_dyna"))
+    assert [i.path for i in issues] == ["solver_command"] and issues[0].code == ErrorCode.INVALID_INPUT
+    with pytest.raises(MatfitError) as e:
+        app.run_service.submit(RunRequest("model_only", project.recipe_path, profile_id="fake_dyna"))
+    assert e.value.code == ErrorCode.INVALID_INPUT and e.value.issues[0].path == "solver_command"
+    # 나머지 필드만 있는 프로젝트 프로필은 허용(머신 경로 없음 → 환경 점검이 미설정 Issue)
+    write_config_profile(project.root, "execution", "fake_dyna",
+                         {k: v for k, v in FAKE_PROFILE.items() if k != "solver_command"})
+    assert [i.message for i in app.project_service.check_environment("fake_dyna")][0].startswith("솔버 경로 미설정")
+
+
+def test_solver_command_in_project_defaults_or_recipe_is_issue(project):
+    import json
+
+    import pytest
+    from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+    from ap_pkg_matfit.infrastructure.files.recipe_io import load_recipe_text
+    (project.root / "config" / "project_defaults.json").write_text(
+        json.dumps({"execution": {"solver_command": ["C:/LSDYNA/lsdyna.exe"]}}), encoding="utf-8")
+    app = project.app()
+    paths = [i.path for i in app.project_service.check_environment("mock_test")]
+    assert "project_defaults.solver_command" in paths
+    text = (project.root / project.recipe_path).read_text(encoding="utf-8")
+    with pytest.raises(MatfitError) as e:
+        load_recipe_text(text + "solver_command: [C:/LSDYNA/lsdyna.exe]\n", "yaml")
+    assert e.value.code == ErrorCode.INVALID_INPUT and e.value.issues[0].path == "solver_command"

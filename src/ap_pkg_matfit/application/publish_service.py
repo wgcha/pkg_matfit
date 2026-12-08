@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Callable, Literal
 
@@ -31,6 +32,8 @@ from .registry import Registry
 PUBLISH_DIR = "publish"
 MANIFEST = "publish/manifest.json"
 MATERIAL_CARD = "publish/material.k"
+HISTORY_DIR = "publish/history"
+SUPERSEDED_SUFFIX = "approved_material.superseded.json"
 _CARD_OUTPUTS = {"lsdyna_mat": "lsdyna@1"}   # publish.outputs 항목 → 카드 솔버
 
 
@@ -192,6 +195,8 @@ class PublishService:
             self._remove(card_rel)   # 승인 철회(보류·반려) 뒤 이전 발행 카드 제거
         if approved is not None:
             written.append(_ref(self._files, f"{rd}/{APPROVED_FILE}", "approved_material"))  # type: ignore[arg-type]
+        elif self._files.exists(f"{rd}/{APPROVED_FILE}"):
+            self._invalidate_approved(rd)
         if decision is not None:
             written.append(_ref(self._files, f"{rd}/{REVIEWS_DIR}/{decision.decision_id}.json",  # type: ignore[arg-type]
                                 "approval_decision"))
@@ -204,6 +209,7 @@ class PublishService:
             frozen_ref) if r is not None]
         manifest = PublishManifest(run_id, label, tuple(sorted(written, key=lambda r: r.path)),
                                    decision.decision_id if decision else None, result_hash, tuple(parents))
+        self._keep_history(rd)
         self._files.write_json_atomic(f"{rd}/{MANIFEST}", {"manifest": manifest,
                                                          "published_utc": self._clock.now_utc()},
                                       kind="publish_manifest")
@@ -212,6 +218,42 @@ class PublishService:
             ref = self._archiver.write(run_id, f"archives/{run_id}.zip")
             self._commit(run_id, MessageCode.PUBLISHED, f"archive {ref.path} sha256={ref.sha256}", summ)
         return manifest
+
+    def _invalidate_approved(self, rd: str) -> None:
+        """무효가 된 승인 물성(반려·보류·결과 변경)을 승인본으로 오인하지 않게 `publish/approved_material.json`에서
+        치운다: 바이트 그대로 `publish/reviews/<decision_id>.approved_material.superseded.json`으로 옮긴다(근거 보존)."""
+        src = f"{rd}/{APPROVED_FILE}"
+        data = self._files.read_bytes(src)
+        try:
+            did = str(json.loads(data).get("decision_id") or "unknown")
+        except (json.JSONDecodeError, AttributeError):
+            did = "unknown"
+        if not re.match(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$", did) or ".." in did:
+            did = "unknown"   # 파일 이름으로 쓸 수 없는 결정 ID
+        dest = f"{rd}/{REVIEWS_DIR}/{did}.{SUPERSEDED_SUFFIX}"
+        if self._files.exists(dest) and self._files.read_bytes(dest) != data:
+            # 같은 결정 ID의 다른 바이트가 이미 보존돼 있으면 덮어쓰지 않는다(근거 유실 방지)
+            dest = f"{rd}/{REVIEWS_DIR}/{did}.{sha256_bytes(data)[:12]}.{SUPERSEDED_SUFFIX}"
+        if not (self._files.exists(dest) and self._files.read_bytes(dest) == data):
+            self._files.write_bytes_atomic(dest, data, kind="approved_material_superseded")
+        self._files.read_bytes(dest, sha256_bytes(data))   # 보존본 확인 뒤에만 원본 제거(중단 시 둘 다 남음)
+        if self._remove is not None:
+            self._remove(src)
+
+    def _keep_history(self, rd: str) -> None:
+        """이전 발행 매니페스트를 `publish/history/<seq>_manifest.json`으로 보존(덮어쓰기 전)."""
+        cur = f"{rd}/{MANIFEST}"
+        if not self._files.exists(cur):
+            return
+        data = self._files.read_bytes(cur)
+        seq = 1
+        while self._files.exists(f"{rd}/{HISTORY_DIR}/{seq:04d}_manifest.json"):
+            seq += 1
+        last = f"{rd}/{HISTORY_DIR}/{seq - 1:04d}_manifest.json"
+        if seq > 1 and self._files.read_bytes(last) == data:
+            return   # 이미 보존됨(이력 기록 뒤 매니페스트 쓰기 전에 중단된 재실행): 중복 이력 만들지 않음
+        self._files.write_bytes_atomic(f"{rd}/{HISTORY_DIR}/{seq:04d}_manifest.json", data,
+                                       kind="publish_manifest_history")
 
     def _commit(self, run_id: str, code: MessageCode, detail: str, summ) -> None:
         st = self._store.load(run_id)

@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import html
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 
 from ap_pkg_matfit.application.ports import ProjectFiles
 from ap_pkg_matfit.application.publish_service import CurveOverlay, ReportData, StageReport
+from ap_pkg_matfit.application.virtual_test_service import DesignStudyResult
 from ap_pkg_matfit.domain import units as U
-from ap_pkg_matfit.domain.curves import MetricSummary
+from ap_pkg_matfit.domain.curves import AxisKind, CurveBand, CurveSeries, MetricSummary
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 
 FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
@@ -57,17 +58,22 @@ def _ticks(lo: float, hi: float, n: int = 5) -> list[float]:
 
 
 def _overlay_svg(ov: CurveOverlay) -> str:
+    return _plot_svg(ov.case_id, [("obs", ov.observed), ("sim", ov.simulated)], ov.band)
+
+
+def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band: CurveBand | None) -> str:
+    """공용 오버레이 SVG: 밴드 polygon + 곡선 polyline(클래스별) + 축 눈금·단위. 리포트·설계안 비교가 같이 쓴다."""
     xs: list[np.ndarray] = []
     ys: list[np.ndarray] = []
-    for c in (ov.observed, ov.simulated):
+    for _, c in lines:
         if c is not None:
             xs.append(c.x)
             ys.append(c.y)
-    if ov.band is not None and ov.band.x.size:
-        xs.append(ov.band.x)
-        ys += [ov.band.min, ov.band.max]
-    ref = ov.observed or ov.simulated
-    x_unit = ref.x_unit if ref is not None else (ov.band.x_unit if ov.band is not None else "")
+    if band is not None and band.x.size:
+        xs.append(band.x)
+        ys += [band.min, band.max]
+    ref = next((c for _, c in lines if c is not None), None)
+    x_unit = ref.x_unit if ref is not None else (band.x_unit if band is not None else "")
     x_kind = ref.x_kind.value if ref is not None else ""
     if xs:
         x0, x1 = float(min(a.min() for a in xs)), float(max(a.max() for a in xs))
@@ -88,14 +94,13 @@ def _overlay_svg(ov: CurveOverlay) -> str:
         return " ".join(f"{px(a):.2f},{py(b):.2f}" for a, b in zip(x.tolist(), y.tolist()))
 
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{_W}" height="{_H}" viewBox="0 0 {_W} {_H}" '
-           f'role="img" aria-label="{_esc(ov.case_id)}">']
-    if ov.band is not None and ov.band.x.size:
-        poly = pts(np.concatenate([ov.band.x, ov.band.x[::-1]]), np.concatenate([ov.band.max, ov.band.min[::-1]]))
+           f'role="img" aria-label="{_esc(label)}">']
+    if band is not None and band.x.size:
+        poly = pts(np.concatenate([band.x, band.x[::-1]]), np.concatenate([band.max, band.min[::-1]]))
         out.append(f'<polygon class="band" points="{poly}"/>')
-    if ov.observed is not None:
-        out.append(f'<polyline class="obs" points="{pts(ov.observed.x, ov.observed.y)}"/>')
-    if ov.simulated is not None:
-        out.append(f'<polyline class="sim" points="{pts(ov.simulated.x, ov.simulated.y)}"/>')
+    for cls, c in lines:
+        if c is not None:
+            out.append(f'<polyline class="{cls}" points="{pts(c.x, c.y)}"/>')
     bx, by = _ML, _MT + ph
     out.append(f'<line class="axis" x1="{bx}" y1="{by}" x2="{bx + pw}" y2="{by}"/>')
     out.append(f'<line class="axis" x1="{bx}" y1="{_MT}" x2="{bx}" y2="{by}"/>')
@@ -216,6 +221,81 @@ def _report_html(data: ReportData) -> str:
     return "\n".join(h) + "\n"
 
 
+# ---------------------------------------------------------------- S9 설계안 비교
+
+METRIC_UNITS = {**_FIVE_UNITS, "peak_force": U.FORCE, "peak_time": U.TIME, "impulse": U.IMPULSE,
+                "rise_time": U.TIME, "contact_time": U.TIME}
+STUDY_METRICS_HEADER = "variant_id,case_id,metric,value,unit,status,error_code"
+STUDY_CURVES_HEADER = "variant_id,case_id,curve,x,y,x_unit,y_unit"
+_VARIANT_COLORS = ("#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b", "#e377c2", "#17becf")
+_STUDY_CSS = _CSS + "\n" + "".join(
+    f".v{i}{{stroke:{c};fill:none;stroke-width:1.5}}.sw{i}{{background:{c}}}" for i, c in enumerate(_VARIANT_COLORS)
+) + "\n.sw{display:inline-block;width:12px;height:12px;margin-right:4px}.failed{background:#fcc}.ok{background:#cfc}"
+
+
+def _curve_name(c: CurveSeries) -> str:
+    return "force_displacement" if c.x_kind == AxisKind.DISPLACEMENT else "force_time"
+
+
+def _study_metrics_csv(result: DesignStudyResult) -> str:
+    lines = [STUDY_METRICS_HEADER]
+    for v in result.variants:
+        for c in v.cases:
+            for name, val in c.values:
+                lines.append(",".join((v.variant_id, c.case_id, name, _num(val), METRIC_UNITS.get(name, ""),
+                                       c.status, c.error_code or "")))
+    return "\n".join(lines) + "\n"
+
+
+def _study_curves_csv(curves: Mapping[tuple[str, str], CurveSeries]) -> str:
+    lines = [STUDY_CURVES_HEADER]
+    for (vid, cid) in sorted(curves):
+        c = curves[(vid, cid)]
+        name = _curve_name(c)
+        lines += [f"{vid},{cid},{name},{_num(x)},{_num(y)},{c.x_unit},{c.y_unit}"
+                  for x, y in zip(c.x.tolist(), c.y.tolist())]
+    return "\n".join(lines) + "\n"
+
+
+def _study_html(result: DesignStudyResult, curves: Mapping[tuple[str, str], CurveSeries]) -> str:
+    color = {v.variant_id: i % len(_VARIANT_COLORS) for i, v in enumerate(result.variants)}
+    h: list[str] = ["<!DOCTYPE html>", '<html lang="ko"><head><meta charset="utf-8">',
+                    f"<title>설계안 비교 {_esc(result.study_id)}</title><style>{_STUDY_CSS}</style></head><body>",
+                    f"<h1>설계안 가상 비교 리포트</h1><p>스터디 <code>{_esc(result.study_id)}</code> · spec_hash "
+                    f"<code>{_esc(result.spec_hash)}</code></p>"]
+    h.append("<h2>설계안</h2>" + _table(
+        ("variant_id", "status", "error_codes", "card_ids"),
+        [(v.variant_id, v.status, " ".join(v.error_codes) or "-", " ".join(v.card_ids)) for v in result.variants],
+        left=4))
+    case_ids = sorted({c.case_id for v in result.variants for c in v.cases})
+    for cid in case_ids:
+        h.append(f"<h2>케이스 {_esc(cid)}</h2>")
+        rows = []
+        for v in result.variants:
+            c = next((x for x in v.cases if x.case_id == cid), None)
+            if c is None:
+                continue
+            if c.status != "ok":   # 실패 설계안: 오류 코드 행
+                rows.append((v.variant_id, c.status, "error", "", c.error_code or "-"))
+                continue
+            for name, val in c.values:
+                rows.append((v.variant_id, c.status, name, METRIC_UNITS.get(name, ""), _cell(val)))
+        h.append(_table(("variant_id", "status", "metric", "unit", "value"), rows, left=4))
+        evs = [(v.variant_id, c.evaluation) for v in result.variants for c in v.cases
+               if c.case_id == cid and c.evaluation is not None]
+        if evs:
+            h.append("<h3>기준 관측 대비 평가</h3>" + _table(
+                ("variant_id", "status", "loss", "r2"),
+                [(vid, e.status, _cell(e.loss), _cell(e.r2)) for vid, e in evs], left=2))
+        lines = [(f"v{color[v.variant_id]}", curves.get((v.variant_id, cid))) for v in result.variants]
+        if any(c is not None for _, c in lines):
+            legend = " ".join(f'<span class="sw sw{color[v.variant_id]}"></span>{_esc(v.variant_id)}'
+                              for v in result.variants if (v.variant_id, cid) in curves)
+            h.append(f"<figure>{_plot_svg(cid, lines, None)}<figcaption>{legend}</figcaption></figure>")
+    h.append("</body></html>")
+    return "\n".join(h) + "\n"
+
+
 class HtmlReportRenderer:  # ReportRenderer
     def __init__(self, files: ProjectFiles) -> None:
         self._files = files
@@ -228,4 +308,16 @@ class HtmlReportRenderer:  # ReportRenderer
                                            kind="parameters_csv"),
             self._files.write_bytes_atomic(f"{base}/metrics.csv", _metrics_csv(data).encode("utf-8"),
                                            kind="metrics_csv"),
+        ]
+
+    def render_study(self, result: DesignStudyResult, curves: Mapping[tuple[str, str], CurveSeries],
+                     target: WorkspaceRef) -> Sequence[ArtifactRef]:
+        base = target.path
+        return [
+            self._files.write_bytes_atomic(f"{base}/comparison_report.html",
+                                           _study_html(result, curves).encode("utf-8"), kind="study_report"),
+            self._files.write_bytes_atomic(f"{base}/metrics_summary.csv",
+                                           _study_metrics_csv(result).encode("utf-8"), kind="study_metrics_csv"),
+            self._files.write_bytes_atomic(f"{base}/curves_overlay.csv",
+                                           _study_curves_csv(curves).encode("utf-8"), kind="study_curves_csv"),
         ]

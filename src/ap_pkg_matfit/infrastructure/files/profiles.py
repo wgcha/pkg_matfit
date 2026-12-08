@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ap_pkg_matfit.application.ports import ExecutionProfile, ValidationProfile
 from ap_pkg_matfit.domain.curves import FailureRule
-from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.mesh import MeshSpec
 from ap_pkg_matfit.domain.objectives import GatePolicy, MetricSpec, ObjectiveSpec
 
@@ -29,6 +29,7 @@ def _make(cls, data: dict, path: str):
 
 
 MACHINE_PROFILE_ENV = "AP_PKG_MATFIT_MACHINE_PROFILE"
+MACHINE_PATH_FIELD = "solver_command"   # 머신 경로: 머신 프로필·내장 실행 프로필에서만 받는다
 # 머신 안전 한도(상한)를 걸 수 있는 실행 프로필 필드
 _LIMIT_FIELDS = ("ncpu", "max_parallel_jobs", "job_timeout_s", "max_attempts", "license_max_retries")
 
@@ -110,6 +111,12 @@ class FileProfileCatalog:  # ProfileCatalog
         if builtin is None and mine is None and project is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"프로필 없음: {path}",
                               detail=(("kind", "execution"), ("id", profile_id)))
+        if project is not None and MACHINE_PATH_FIELD in project:
+            # 머신 경로는 머신 프로필(또는 내장 실행 프로필)에서만 해석한다(설계서 §6). 프로젝트 설정은 거부.
+            raise MatfitError(ErrorCode.INVALID_INPUT,
+                              f"{path}: 프로젝트 실행 프로필에 {MACHINE_PATH_FIELD} 지정 불가(머신 프로필에서 지정)",
+                              issues=(Issue(ErrorCode.INVALID_INPUT, MACHINE_PATH_FIELD,
+                                            f"config/profiles/{path}.json: 머신 경로는 머신 프로필에서만 지정한다"),))
         data: dict = {}
         for layer in (builtin, machine.get("defaults"), mine, project):
             if layer:

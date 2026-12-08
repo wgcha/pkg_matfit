@@ -15,11 +15,14 @@ from ap_pkg_matfit.application.project_service import ProjectService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.run_service import RunService
+from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog, machine_profile_path
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.files.recipe_io import YamlJsonRecipeReader
+from ap_pkg_matfit.infrastructure.material_sources.local_library import LocalMaterialLibrary
+from ap_pkg_matfit.infrastructure.material_sources.matnexus import OfflineMatNexusClient
 from ap_pkg_matfit.infrastructure.reporting.archive import ZipArchiver
 from ap_pkg_matfit.infrastructure.reporting.mat_export import LsDynaMatExporter
 from ap_pkg_matfit.infrastructure.reporting.render import HtmlReportRenderer
@@ -128,7 +131,13 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
 
     executor = RunExecutor(registry, files, store, catalog, clock, sleep)
     worker = WorkerRuntime(store, executor, sleep=sleep, after_run=after_run)
-    return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher)
+    library = LocalMaterialLibrary(files, registry)
+    matnexus = OfflineMatNexusClient(files, library)
+    # 프로젝트 매니페스트는 호출 시점에 읽는다(build_app 뒤 케이스·데이터셋이 바뀌어도 최신값 사용)
+    studies = VirtualTestService(registry, projects.load, library, catalog, files, HtmlReportRenderer(files),
+                                 clock, sleep)
+    return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
+               library=library, matnexus=matnexus, virtual_test_service=studies)
 
 
 def _no_encoder(ref: str):

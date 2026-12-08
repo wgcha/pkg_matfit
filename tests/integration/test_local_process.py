@@ -97,6 +97,26 @@ def test_license_message_is_license_unavailable(tmp_path):
     assert st.state == JobState.FAILED and st.error_code == ErrorCode.LICENSE_UNAVAILABLE
 
 
+def test_license_message_with_exit0_and_no_outputs_is_license_unavailable(tmp_path):
+    """(단계 4 후속 3) 종료 코드 0이어도 필수 출력(rcforc·rbdout)이 없고 로그가 라이선스 패턴이면 재시도 가능."""
+    ex, spec, wd = _setup(tmp_path, "--license-exit0")
+    st = _wait(ex, ex.submit(spec))
+    assert st.state == JobState.FAILED and st.exit_code == 0 and st.error_code == ErrorCode.LICENSE_UNAVAILABLE
+    from ap_pkg_matfit.domain.errors import MatfitError
+    assert MatfitError(st.error_code, "x").retryable
+    assert json.loads((wd / "done.json").read_text(encoding="utf-8"))["error_code"] == "LICENSE_UNAVAILABLE"
+
+
+def test_exit0_without_outputs_and_no_license_message_is_finished(tmp_path):
+    """라이선스 문구가 없으면 종료 0은 그대로 finished(출력 누락은 리더가 OUTPUT_MISSING으로 판정)."""
+    _, spec, wd = _setup(tmp_path)
+    prof = ExecutionProfile("fake", "lsdyna@1", solver_command=(sys.executable, FAKE, "i={input}", "--license-exit0"),
+                            license_patterns=())
+    ex = LocalProcessExecutor(LocalProjectFiles(tmp_path), prof, FakeClock())
+    st = _wait(ex, ex.submit(spec))
+    assert st.state == JobState.FINISHED and not (wd / "rcforc").exists()
+
+
 def test_cancel_kills_tree(tmp_path):
     ex, spec, wd = _setup(tmp_path, "--child", "--sleep", "60")
     h = ex.submit(spec)

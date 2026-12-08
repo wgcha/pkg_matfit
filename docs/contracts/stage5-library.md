@@ -102,3 +102,20 @@ class VirtualTestService:
 .venv\Scripts\python.exe -m pytest tests/unit/test_local_library.py tests/unit/test_matnexus_offline.py tests/integration/test_design_study.py
 .venv\Scripts\python.exe -m pytest tests/unit tests/integration
 ```
+
+## 5. 개정 (단계 5 구현)
+
+- `VirtualTestService.__init__`의 `project`는 `ProjectManifest` 또는 `Callable[[], ProjectManifest]`도 받는다. `bootstrap`은 `ProjectService.load`를 넘겨 `run_comparison` 호출 시점의 매니페스트를 쓴다(`build_app` 뒤 케이스·데이터셋 변경 반영).
+- 설계안 단위 실패 코드: 카드 없음(라이브러리 미등록) `NOT_FOUND`, `parameters=None` `CARD_INVALID`, 빈 `card_ids`·카드 간 모델 불일치·`check_combination` 불일치·단위계 불일치·**카드 재료가 패키지 층 재료에 없음(호환 불가)** `INVALID_INPUT`, `resolve` 실패는 그 코드. 이 경우 잡을 제출하지 않는다(선택 차단). 예외는 그 설계안만 `failed(INTERNAL)`.
+- `not_evaluated` 케이스(OUTPUT_MISSING·SOLVER_TIMEOUT)는 설계안 상태 계산에서 실패로 센다(`partial`/`failed`).
+- 지표: 결과의 첫 F–δ 곡선 → `metric_summary`(목적함수가 있으면 그 `failure_rule`·`stiffness_fraction`, 없으면 기본), 첫 F–t 곡선 → `impact_features`. 중첩 곡선은 시험 프로필 곡선(`force_displacement`|`force_time`) 하나. `curve.csv` 열 `curve,x,y,x_unit,y_unit`(결과의 모든 곡선).
+- `study_spec.json` = `{"spec", "spec_hash", "execution_profile"}`. `manifest.json` = `{study_id, spec_hash, created_utc, profile_id, solver_ref, variants[{variant_id,status,error_codes,card_ids}], files}`. `DesignStudyResult.artifacts` 마지막이 `manifest.json`.
+- `spec.profile_id`가 있으면 인자 프로필 ID와 같아야 한다(아니면 `INVALID_INPUT`).
+- 라이브러리 카드 판독: 키워드 별칭 `*MAT_024[_TITLE]`·`*MAT_PIECEWISE_LINEAR_PLASTICITY[_TITLE]`·`*MAT_001[_TITLE]`·`*MAT_ELASTIC[_TITLE]`·`*MAT_ADD_EROSION`, 구조 키워드 `*KEYWORD`·`*END`만 허용(그 밖은 `decode_failed`). MID 대조: 카드 MID ⊆ `meta.materials`, 모든 meta 재료에 본체(024/001) 키워드 1개. 판독 기록 `validation_history`: `source_sha256:<원본>`, `decoded: …` 또는 `decode_failed: …`, 단독 `resolve` 실패는 `resolve_warning: …`(기준값과 병합해 쓰는 부분 카드 허용).
+- `import_card(source)`: `source.path`는 프로젝트 상대 또는 절대 경로(내려받은 위치), `source.sha256`이 비어 있지 않으면 대조(`HASH_MISMATCH`). `source_ref` 기본값 = 원본 파일명. `import_folder`의 meta.json 추가 키는 무시.
+- `register_approved`: 최신 결정이 `approved`이고 `approved_material.json`의 `decision_id`·`result_hash`가 최신 결정·현재 `frozen_result.json`과 같을 때만(아니면 `APPROVAL_DENIED`). 카드 바이트는 현재 발행 매니페스트가 같은 결정으로 기록한 `publish/material.k`, 없으면 같은 `Mat024ErosionEncoder`로 재생성(재료 → MID 1..n, 이름순). `materials`는 카드 제목(재료 이름)에서 읽는다.
+- `OfflineMatNexusClient.fetch_card`: `mat_id`·`version`은 `^[A-Za-z0-9_.-]{1,64}$`(`..` 금지) 아니면 `INVALID_INPUT`. 캐시 meta.json의 `source`·`source_ref`는 `matnexus`·`<mat_id>@<version>`으로 덮는다.
+- `ReportRenderer.render_study`가 `comparison_report.html`·`metrics_summary.csv`·`curves_overlay.csv` 셋을 쓴다. SVG는 리포트와 같은 `_plot_svg`(설계안별 색 클래스 `v0..v7`).
+- (단계 5 검증 후속) `import_card`·`import_folder`의 상대 경로는 프로젝트 안만 허용: `..`·드라이브 상대(`C:x`)·빈 경로는 `INVALID_INPUT`. 절대 경로(내려받은 위치)는 그대로 읽어 `library/materials/<card_id>/card.k`로 바이트 복사한다.
+- (단계 5 검증 후속) 설계안 하나에서 예외로 `failed`가 되면 그 설계안의 앞선 케이스 곡선도 `curves_overlay.csv`·리포트 중첩에서 뺀다(설계안이 끝까지 성공했을 때만 반영).
+- (단계 4 §6 보강) 무효 승인 물성 이동: 보존본(`reviews/<decision_id>.approved_material.superseded.json`)을 쓰고 해시를 확인한 뒤에만 원본을 지운다(중단 시 둘 다 남고 재발행이 같은 바이트로 이어서 처리). 같은 이름의 보존본이 다른 바이트면 덮어쓰지 않고 `<decision_id>.<sha256 앞 12자>.approved_material.superseded.json`에 둔다. 파일 이름으로 쓸 수 없는 `decision_id`는 `unknown`. 매니페스트 이력은 직전 이력과 바이트가 같으면 새로 만들지 않는다(재실행 멱등).

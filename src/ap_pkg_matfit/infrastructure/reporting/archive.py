@@ -21,11 +21,34 @@ class ZipArchiver:  # Archiver
     def __init__(self, files: LocalProjectFiles) -> None:
         self._files = files
 
-    def _members(self, run_root: Path) -> list[str]:
+    def _publish_members(self, run_root: Path, run_id: str) -> list[str]:
+        """`publish/`는 발행 매니페스트에 적힌 파일(+매니페스트)만 담는다. 무효본(대체된 승인 물성)·이력은 제외.
+        매니페스트 해시와 디스크 바이트가 다르면 HASH_MISMATCH."""
+        man = run_root / "publish" / "manifest.json"
+        if not man.is_file():
+            return []
+        data = json.loads(man.read_bytes())
+        prefix = f"runs/{run_id}/"
+        out = ["publish/manifest.json"]
+        for f in data["manifest"]["files"]:
+            path = str(f["path"])
+            if not path.startswith(prefix):
+                continue
+            rel = path[len(prefix):]
+            p = run_root.joinpath(*PurePosixPath(rel).parts)
+            if not p.is_file() or sha256_bytes(p.read_bytes()) != f["sha256"]:
+                raise MatfitError(ErrorCode.HASH_MISMATCH, f"발행 매니페스트와 파일이 다르다: {path}")
+            out.append(rel)
+        return out
+
+    def _members(self, run_root: Path, run_id: str = "") -> list[str]:
         out: list[str] = []
         if (run_root / "manifest.json").is_file():
             out.append("manifest.json")
+        out += self._publish_members(run_root, run_id or run_root.name)
         for tree in _TREES:
+            if tree == "publish":
+                continue
             base = run_root / tree
             if base.is_dir():
                 out += [p.relative_to(run_root).as_posix() for p in base.rglob("*")
@@ -45,7 +68,7 @@ class ZipArchiver:  # Archiver
         hashes: dict[str, str] = {}
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for rel in self._members(run_root):
+            for rel in self._members(run_root, run_id):
                 data = run_root.joinpath(*PurePosixPath(rel).parts).read_bytes()
                 hashes[rel] = sha256_bytes(data)
                 info = zipfile.ZipInfo(rel, date_time=_DATE)

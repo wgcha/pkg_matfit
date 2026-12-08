@@ -13,7 +13,7 @@ from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.results import StageResult
 
 from ._codec import decode
-from ._snapshot import load_plan, run_dir
+from ._snapshot import POLICY_DIR, load_plan, run_dir  # noqa: F401  (POLICY_DIR: 기존 공개 이름 유지)
 from .events import MessageCode, NewEvent, RunStatus
 from .ports import Clock, ProfileCatalog, ProjectFiles, RunStore, RunUpdate
 from .recipe_compiler import RunPlan
@@ -23,7 +23,6 @@ FROZEN = "results/frozen_result.json"
 APPROVED_FILE = "publish/approved_material.json"
 REVIEWS_DIR = "publish/reviews"
 REVIEW_INDEX = "publish/reviews/index.json"
-POLICY_DIR = "config/profiles/preauthorization"
 _APPROVABLE = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS)
 
 
@@ -107,14 +106,32 @@ class ApprovalService:
                     reasons.append(f"필수 독립 검증 미판정: {r.set_id}")
         return reasons
 
+    def _snapshot_policy(self, run_id: str, policy_id: str) -> tuple[dict | None, str | None]:
+        """제출 때 실행 스냅샷에 복사·해시 고정한 정책(프로젝트의 현재 정책 파일은 보지 않는다)."""
+        manifest = self._files.read_json(self._path(run_id, "manifest.json"))
+        entry = manifest.get("preauthorization_policy") if isinstance(manifest, dict) else None
+        if not entry:
+            return None, f"사전 승인 정책 스냅샷 없음: {policy_id}"
+        if entry.get("policy_id") != policy_id:
+            return None, f"정책 스냅샷 ID 불일치: {entry.get('policy_id')} != {policy_id}"
+        try:
+            raw = self._files.read_bytes(entry["path"], entry["sha256"])
+            policy = json.loads(raw)
+        except MatfitError as e:
+            return None, f"정책 스냅샷 검증 실패({e.code}): {policy_id}"
+        except json.JSONDecodeError:
+            return None, f"정책 스냅샷 JSON 오류: {policy_id}"
+        if not isinstance(policy, dict):
+            return None, f"정책 스냅샷 형식 오류: {policy_id}"
+        return policy, None
+
     def _policy_denials(self, run_id: str, policy_id: str | None) -> list[str]:
-        """사전 승인 정책 자체의 조건(정책 존재·allow_warnings) 미충족 사유."""
+        """사전 승인 정책 자체의 조건(스냅샷 정책 존재·해시·allow_warnings) 미충족 사유."""
         if not policy_id:
             return ["preauthorization_policy 미지정"]
-        rel = f"{POLICY_DIR}/{policy_id}.json"
-        if not self._files.exists(rel):
-            return [f"사전 승인 정책 프로필 없음: {policy_id}"]
-        policy: dict = self._files.read_json(rel)  # type: ignore[assignment]
+        policy, reason = self._snapshot_policy(run_id, policy_id)
+        if policy is None:
+            return [reason or f"사전 승인 정책 없음: {policy_id}"]
         if not policy.get("allow_warnings", False) and self._store.load(run_id).status != RunStatus.SUCCEEDED:
             return [f"정책 {policy_id}: 경고 동반 완료 불허"]
         return []
@@ -216,7 +233,7 @@ class ApprovalService:
         result_hash = self.frozen_result_hash(run_id)
         policy_id = pub.preauthorization_policy
         reasons = self._policy_denials(run_id, policy_id)
-        if policy_id and self._files.exists(f"{POLICY_DIR}/{policy_id}.json"):
+        if policy_id and self._snapshot_policy(run_id, policy_id)[0] is not None:
             reasons = self._denials(run_id) + reasons
         now = self._clock.now_utc()
         verdict = "held" if reasons else "approved"

@@ -1,7 +1,7 @@
 """가짜 LS-DYNA: `i=main.k`를 읽어 rcforc/rbdout(ASCII 최소 형식)을 만든다. 시험용.
 
 옵션: `--sleep S`(출력 전 대기), `--child`(긴 자식 프로세스 생성, child.pid 기록), `--exit N`(종료 코드),
-`--license-error`(라이선스 불가 메시지 후 종료 1), `--early`(종료 시각 절반에서 멈춤), `--error-term`(오류 종료).
+`--license-error`(라이선스 불가 메시지 후 종료 1), `--license-exit0`(같은 메시지, 출력 없이 종료 0), `--early`(종료 시각 절반에서 멈춤), `--error-term`(오류 종료).
 """
 from __future__ import annotations
 
@@ -59,9 +59,9 @@ def main(argv: list[str]) -> int:
     if "child" in flags:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         (cwd / "child.pid").write_text(str(child.pid), encoding="utf-8")
-    if "license-error" in flags:
+    if "license-error" in flags or "license-exit0" in flags:
         print("*** LICENSE ERROR: feature LS-DYNA unavailable (all licenses in use)", flush=True)
-        return 1
+        return 0 if "license-exit0" in flags else 1
     if opts["sleep"]:
         time.sleep(opts["sleep"])
     d = _deck(cwd / inp)

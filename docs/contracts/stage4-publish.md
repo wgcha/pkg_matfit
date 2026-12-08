@@ -139,3 +139,11 @@ class PublishService:
 - (독립 검증 반영) `ApprovalService.record`: `mode="preauthorized"` 결정은 레시피 `approval_mode=preauthorized`이고 `policy_id`가 레시피 지정 정책과 같을 때만 받는다(아니면 `APPROVAL_DENIED`); 그 `approved`는 정책 조건(정책 파일 존재·`allow_warnings`)도 다시 검사한다. 수동 `record`로 정책 승인을 위조해 우회할 수 없다.
 - (독립 검증 반영) 리더가 `termination != "normal"`(조기 종료 등)을 돌려주면 `EvaluationRunner`는 그 결과를 평가에 쓰지 않고 `not_evaluated(OUTPUT_MISSING)`로 남긴다(설계서 §4 "조기 종료는 판정 불가").
 - 반려·보류·결과 변경 뒤 재발행에서 `publish/material.k`는 지우지만 `publish/reviews/*`와 `approved_material.json`(승인 근거)은 보존한다. 이전 발행 매니페스트는 덮어쓴다(이력은 `PUBLISHED` 이벤트에만 남음).
+
+## 6. 개정 (단계 5 진입 전 검증 후속)
+
+- **사전 승인 정책 스냅샷**: `RunService.submit`이 사전 승인 레시피의 정책 파일(`config/profiles/preauthorization/<id>.json`)을 `runs/<R>/snapshot/preauthorization_policy.json`에 바이트 그대로 복사하고 `manifest.json`의 `preauthorization_policy: {policy_id, path, sha256}`로 해시를 고정한다(정책 없으면 `null`). 승인 평가·`record` 재검사는 스냅샷만 읽는다(해시 불일치·ID 불일치·없음 → `held`/`APPROVAL_DENIED`). 제출 뒤 프로젝트 정책 변경·삭제·생성은 그 실행에 영향 없음.
+- **무효 승인 물성 처리**(§5 마지막 항목 대체): 발행 시 유효한 승인이 없는데(반려·보류·결과 변경) `publish/approved_material.json`이 있으면 바이트 그대로 `publish/reviews/<decision_id>.approved_material.superseded.json`으로 옮기고 원본은 지운다(`remove_file`). 매니페스트를 덮어쓰기 전 이전 것을 `publish/history/<seq:04d>_manifest.json`(1부터)으로 보존한다.
+- **아카이브**: `publish/`는 `publish/manifest.json`과 그 `files`에 적힌 파일만 담는다(해시 대조, 다르면 `HASH_MISMATCH`). 무효본·이력·이전 결정 파일은 제외.
+- **local_process**: 종료 코드 0이어도 덱 `OutputMapping` 채널의 출력 파일(`rcforc`·`rbdout`)이 하나라도 없고 로그가 `license_patterns`에 맞으면 `FAILED(LICENSE_UNAVAILABLE)`(재시도 가능). 라이선스 문구가 없으면 종전대로 `FINISHED`(리더가 `OUTPUT_MISSING`).
+- **머신 경로**: `solver_command`는 내장 실행 프로필·머신 프로필(`defaults`, `execution.<id>`)에서만 받는다. 프로젝트 `config/profiles/execution/<id>.json`에 있으면 `FileProfileCatalog.execution`이 `INVALID_INPUT`(Issue path `solver_command`), `config/project_defaults.json` 어디든 있으면 `check_environment` Issue(`project_defaults.solver_command`), 레시피 어디든 있으면 `load_recipe_text`가 `INVALID_INPUT`(Issue path = 키 경로). `check_environment`는 카탈로그 오류의 `issues`를 그대로 돌려준다.

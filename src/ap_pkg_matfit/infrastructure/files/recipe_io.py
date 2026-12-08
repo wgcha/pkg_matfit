@@ -36,6 +36,24 @@ def _invalid(msg: str, issues: tuple[Issue, ...] = ()) -> MatfitError:
     return MatfitError(ErrorCode.INVALID_INPUT, msg, issues=issues)
 
 
+MACHINE_PATH_MESSAGE = "solver_command(머신 경로)는 머신 프로필·내장 실행 프로필에서만 지정한다"
+
+
+def _machine_path_keys(data: object, path: str = "") -> list[str]:
+    """레시피 어디에든 있는 `solver_command` 키 경로(머신 경로는 레시피에서 받지 않는다)."""
+    out: list[str] = []
+    if isinstance(data, dict):
+        for k, v in data.items():
+            p = f"{path}/{k}" if path else str(k)
+            if k == "solver_command":
+                out.append(p)
+            out += _machine_path_keys(v, p)
+    elif isinstance(data, list):
+        for i, v in enumerate(data):
+            out += _machine_path_keys(v, f"{path}/{i}")
+    return out
+
+
 def load_recipe_text(text: str, fmt: Literal["yaml", "json"]) -> RecipeSpec:
     try:
         data = yaml.safe_load(text) if fmt == "yaml" else json.loads(text)
@@ -43,6 +61,9 @@ def load_recipe_text(text: str, fmt: Literal["yaml", "json"]) -> RecipeSpec:
         raise _invalid(f"레시피 구문 오류: {e}") from e
     if fmt not in ("yaml", "json"):
         raise _invalid(f"알 수 없는 레시피 형식: {fmt}")
+    machine = tuple(Issue(ErrorCode.INVALID_INPUT, p, MACHINE_PATH_MESSAGE) for p in _machine_path_keys(data))
+    if machine:
+        raise _invalid(f"레시피에 머신 경로 지정: {machine[0].path}", machine)
     errors = sorted(_validator().iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
     if errors:
         issues = tuple(Issue(ErrorCode.INVALID_INPUT, "/".join(map(str, e.absolute_path)) or "$", e.message)

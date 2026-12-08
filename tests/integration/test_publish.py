@@ -123,6 +123,8 @@ def test_rejected_removes_card(fx):
     m = app.publish_service.publish(rid)
     assert m.status_label == "review" and not (pub / "material.k").exists()
     assert "approval:rejected" in (pub / "report.html").read_text(encoding="utf-8")
+    assert not (pub / "approved_material.json").exists()     # 반려: 승인본으로 오인되지 않게 치움
+    assert any(p.name.endswith(".approved_material.superseded.json") for p in (pub / "reviews").iterdir())
 
 
 def test_gate_blocked_is_partial_without_card(fx):
@@ -160,5 +162,56 @@ def test_changed_result_invalidates_approval_but_keeps_review_records(fx):
     m = app.publish_service.publish(rid)
     assert m.status_label == "review" and not (pub / "material.k").exists()
     assert m.result_hash == _sha(frozen.read_bytes()) != ok.result_hash
-    assert (pub / "reviews" / f"{ok.decision_id}.json").is_file() and (pub / "approved_material.json").is_file()
-    assert all("material.k" not in f.path for f in m.files)
+    assert (pub / "reviews" / f"{ok.decision_id}.json").is_file()
+    # (단계 4 후속 2) 무효 승인 물성은 승인본 자리에서 치우고 reviews에 대체본으로 보존
+    assert not (pub / "approved_material.json").exists()
+    sup = pub / "reviews" / f"{ok.decision_id}.approved_material.superseded.json"
+    assert json.loads(sup.read_bytes())["decision_id"] == ok.decision_id
+    assert all("material.k" not in f.path and "approved_material" not in f.path for f in m.files)
+    # 이전 발행 매니페스트 이력 보존
+    hist = sorted((pub / "history").iterdir())
+    assert [h.name for h in hist] == ["0001_manifest.json", "0002_manifest.json"]   # worker 발행 → 승인 발행
+    assert json.loads(hist[-1].read_bytes())["manifest"]["status_label"] == "approved"
+    # 아카이브: 발행 매니페스트 기준 파일만(무효본·이력 제외)
+    app.publish_service.publish(rid, archive=True)
+    with zipfile.ZipFile(io.BytesIO((fx.root / "archives" / f"{rid}.zip").read_bytes())) as z:
+        names = set(z.namelist())
+    disk = json.loads((pub / "manifest.json").read_bytes())["manifest"]
+    want = {"publish/manifest.json"} | {f["path"].split("/", 2)[2] for f in disk["files"]}
+    assert {n for n in names if n.startswith("publish/")} == want
+    assert not any("superseded" in n or "history" in n or n.endswith("material.k") for n in names)
+
+
+def test_interrupted_invalidation_and_history_rerun_is_idempotent(fx):
+    """무효 승인 이동·이력 보존이 중간에 끊겨도(보존본만 쓰고 원본 제거 전) 재발행이 근거를 잃지 않고 중복을 만들지 않는다."""
+    app, rid = _run(fx)
+    pub = _pub(fx, rid)
+    ok = app.approval_service.record(rid, decision(app, rid, "approved", fx.clock))
+    app.publish_service.publish(rid)
+    approved = (pub / "approved_material.json").read_bytes()
+    app.approval_service.record(rid, decision(app, rid, "rejected", fx.clock))
+    # 중단 모사: 보존본과 이력만 먼저 쓰였고 원본·매니페스트는 그대로
+    sup = pub / "reviews" / f"{ok.decision_id}.approved_material.superseded.json"
+    sup.write_bytes(approved)
+    n_hist = len(list((pub / "history").iterdir()))
+    (pub / "history" / f"{n_hist + 1:04d}_manifest.json").write_bytes((pub / "manifest.json").read_bytes())
+    app.publish_service.publish(rid)
+    assert sup.read_bytes() == approved and not (pub / "approved_material.json").exists()
+    assert len(list((pub / "history").iterdir())) == n_hist + 1          # 같은 매니페스트 이력 중복 없음
+    assert [p.name for p in (pub / "reviews").glob("*.superseded.json")] == [sup.name]
+
+
+def test_superseded_conflict_keeps_both_copies(fx):
+    """같은 결정 ID의 보존본이 이미 다른 바이트면 덮어쓰지 않고 해시 접미사로 따로 보존한다."""
+    app, rid = _run(fx)
+    pub = _pub(fx, rid)
+    ok = app.approval_service.record(rid, decision(app, rid, "approved", fx.clock))
+    app.publish_service.publish(rid)
+    approved = (pub / "approved_material.json").read_bytes()
+    sup = pub / "reviews" / f"{ok.decision_id}.approved_material.superseded.json"
+    sup.write_bytes(b'{"decision_id": "older"}\n')
+    app.approval_service.record(rid, decision(app, rid, "rejected", fx.clock))
+    app.publish_service.publish(rid)
+    assert sup.read_bytes() == b'{"decision_id": "older"}\n'
+    extra = pub / "reviews" / f"{ok.decision_id}.{_sha(approved)[:12]}.approved_material.superseded.json"
+    assert extra.read_bytes() == approved and not (pub / "approved_material.json").exists()

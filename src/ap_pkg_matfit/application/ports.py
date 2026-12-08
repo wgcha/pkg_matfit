@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Literal, Protocol, Sequence
+from typing import TYPE_CHECKING, Literal, Mapping, Protocol, Sequence
 
 from ap_pkg_matfit.domain.curves import CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode
 from ap_pkg_matfit.domain.geometry import Geometry
 from ap_pkg_matfit.domain.hashing import content_hash
-from ap_pkg_matfit.domain.materials import MaterialState
+from ap_pkg_matfit.domain.materials import MaterialState, ParameterSet
+from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.mesh import MeshResult, MeshSpec
 from ap_pkg_matfit.domain.objectives import GatePolicy, ObjectiveSpec
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
@@ -26,6 +27,7 @@ from .events import NewEvent, RunEvent, RunStatus
 if TYPE_CHECKING:
     from .approval_service import ApprovedMaterialSet
     from .publish_service import ReportData
+    from .virtual_test_service import DesignStudyResult
 
 
 class Clock(Protocol):
@@ -441,6 +443,10 @@ class RunStore(Protocol):
 class ReportRenderer(Protocol):
     def render(self, data: "ReportData", target: WorkspaceRef) -> Sequence[ArtifactRef]: ...
 
+    # 단계 5: 설계안 비교 리포트(comparison_report.html, metrics_summary.csv, curves_overlay.csv)
+    def render_study(self, result: "DesignStudyResult", curves: Mapping[tuple[str, str], CurveSeries],
+                     target: WorkspaceRef) -> Sequence[ArtifactRef]: ...
+
 
 class MatExporter(Protocol):
     def write(self, approved: "ApprovedMaterialSet", ctx: CardContext, target: WorkspaceRef) -> ArtifactRef: ...
@@ -448,3 +454,56 @@ class MatExporter(Protocol):
 
 class Archiver(Protocol):
     def write(self, run_id: str, target_rel: str) -> ArtifactRef: ...
+
+
+# ---------------------------------------------------------------- 단계 5: 물성 라이브러리·MatNexus
+
+CARD_SOURCES = ("stage_result", "local", "matnexus")
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialCardRecord:
+    card_id: str                                   # "mc-" + card.k sha256[:12]
+    name: str
+    model_ref: str                                 # "plastic_erosion@1"
+    source: Literal["stage_result", "local", "matnexus"]
+    source_ref: str                                # run_id/decision_id, 원본 파일명, 또는 "<mat_id>@<version>"
+    unit_system: str                               # == REQUIRED_UNIT_SYSTEM
+    materials: tuple[tuple[str, int], ...]         # 재료 키 → 카드 MID
+    parameters: ParameterSet | None                # 판독 불가 카드는 None
+    card: ArtifactRef                              # library/materials/<card_id>/card.k
+    validation_history: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CardMeta:
+    name: str
+    model_ref: str
+    materials: tuple[tuple[str, int], ...]
+    unit_system: str
+    source: Literal["local", "matnexus"] = "local"
+    source_ref: str = ""
+    notes: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialQuery:
+    model_ref: str | None = None
+    source: str | None = None
+    text: str = ""
+
+
+class MaterialLibrary(Protocol):
+    def list(self, filter: MaterialQuery) -> Sequence[MaterialCardRecord]: ...
+
+    def get(self, card_id: str) -> MaterialCardRecord: ...
+
+    def import_card(self, source: ArtifactRef, meta: CardMeta) -> MaterialCardRecord: ...
+
+    def import_folder(self, folder: str) -> MaterialCardRecord: ...       # card.k + meta.json 한 쌍
+
+    def register_approved(self, run_id: RunId) -> MaterialCardRecord: ...
+
+
+class MatNexusClient(Protocol):
+    def fetch_card(self, mat_id: str, version: str) -> MaterialCardRecord: ...

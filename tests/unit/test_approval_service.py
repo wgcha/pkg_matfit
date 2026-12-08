@@ -131,3 +131,44 @@ def test_manual_recipe_rejects_forged_preauthorized_decision(fx):
     assert e.value.code == ErrorCode.APPROVAL_DENIED
     assert not (fx.root / "runs" / rid / "publish/approved_material.json").exists()
     assert app.run_service.status(rid).approval_state == "pending"
+
+
+def test_preauthorization_uses_policy_snapshot_pinned_at_submit(fx):
+    """(단계 4 후속 1) 정책 파일을 실행 스냅샷에 복사·해시 고정: 제출 뒤 정책을 바꿔도 이 실행 평가에 영향 없음."""
+    from tests.fixtures.approval_helpers import POLICY_ID
+    make_preauthorized(fx, allow_warnings=False)
+    app = fx.app()
+    from ap_pkg_matfit.application.run_service import RunRequest
+    rid = app.run_service.submit(RunRequest("recipe", fx.recipe_path))
+    run = fx.root / "runs" / rid
+    man = json.loads((run / "manifest.json").read_bytes())
+    snap = run / "snapshot" / "preauthorization_policy.json"
+    pol = fx.root / "config" / "profiles" / "preauthorization" / f"{POLICY_ID}.json"
+    assert snap.read_bytes() == pol.read_bytes()
+    import hashlib
+    assert man["preauthorization_policy"]["sha256"] == hashlib.sha256(snap.read_bytes()).hexdigest()
+    pol.unlink()   # 제출 뒤 프로젝트 정책 삭제 → 스냅샷으로 평가되어 여전히 승인
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).approval_state == "approved"
+
+
+def test_tampered_policy_snapshot_is_held(fx):
+    make_preauthorized(fx)
+    app = fx.app()
+    from ap_pkg_matfit.application.run_service import RunRequest
+    rid = app.run_service.submit(RunRequest("recipe", fx.recipe_path))
+    snap = fx.root / "runs" / rid / "snapshot" / "preauthorization_policy.json"
+    snap.write_text(json.dumps({"policy_id": "auto_release_v1", "allow_warnings": True}), encoding="utf-8")
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).approval_state == "held"
+    assert not (fx.root / "runs" / rid / "publish/approved_material.json").exists()
+
+
+def test_policy_created_after_submit_is_not_used(fx):
+    make_preauthorized(fx, with_policy=False)
+    app = fx.app()
+    from ap_pkg_matfit.application.run_service import RunRequest
+    rid = app.run_service.submit(RunRequest("recipe", fx.recipe_path))
+    make_preauthorized(fx)   # 제출 뒤 정책 생성(레시피 문구는 이미 바뀌어 있어 텍스트 변화 없음)
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).approval_state == "held"

@@ -94,6 +94,12 @@ class LocalProcessExecutor:  # JobExecutor
                 texts.append(p.read_bytes().decode("utf-8", errors="replace"))
         return "\n".join(texts)
 
+    def _missing_outputs(self, job: _Job) -> list[str]:
+        """덱 OutputMapping 채널이 요구하는 솔버 출력 파일(rcforc·rbdout 등) 중 잡 폴더에 없는 것."""
+        wd = self._files.root.joinpath(*job.spec.workdir.path.split("/"))
+        need = sorted({c.source for c in job.spec.deck.output_mapping.channels})
+        return [n for n in need if not (wd / n).is_file()]
+
     def _terminate(self, job: _Job) -> bool:
         """트리 종료 후 최대 10 s 종료 확인."""
         proc = job.proc
@@ -152,9 +158,14 @@ class LocalProcessExecutor:  # JobExecutor
                 return self._done(job, JobStatus(JobState.FAILED, job.proc.returncode, ErrorCode.SOLVER_TIMEOUT,
                                                  f"타임아웃 {job.spec.timeout_s} s"))
             return JobStatus(JobState.RUNNING)
-        if code == 0:
-            return self._done(job, JobStatus(JobState.FINISHED, 0))
         self._close(job)
+        if code == 0:
+            missing = self._missing_outputs(job)
+            if missing and any(p.search(self._logs(job)) for p in self._patterns):
+                # 종료 코드 0이어도 필수 출력이 없고 로그가 라이선스 불가면 재시도 가능한 라이선스 대기로 분류
+                return self._done(job, JobStatus(JobState.FAILED, 0, ErrorCode.LICENSE_UNAVAILABLE,
+                                                 f"라이선스 불가(종료 0, 출력 없음: {','.join(missing)})"))
+            return self._done(job, JobStatus(JobState.FINISHED, 0))
         logs = self._logs(job)
         if any(p.search(logs) for p in self._patterns):
             return self._done(job, JobStatus(JobState.FAILED, code, ErrorCode.LICENSE_UNAVAILABLE, "라이선스 불가"))
