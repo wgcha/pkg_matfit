@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ap-pkg-matfit"
+version = "0.1.0"
+description = "AP PKG 가상시험 및 재료물성 자동 역추정 (LS-DYNA 기반)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+    "jsonschema>=4.20",
+]
+
+[project.optional-dependencies]
+ui = ["PySide6-Essentials>=6.6", "matplotlib>=3.8"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+matfit = "ap_pkg_matfit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ap_pkg_matfit = ["resources/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
