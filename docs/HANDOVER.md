@@ -91,7 +91,7 @@ LS-DYNA 없이 흐름을 보려면 실행 프로필 `mock_test`를 쓴다. Mock�
 {
   "execution": {
     "local_dyna": {
-      "solver_command": ["C:\\LSDYNA\\ls-dyna_smp_d.exe", "i={input}", "ncpu=4", "memory=200m"]
+      "solver_command": ["C:\\LSDYNA\\ls-dyna_smp_d.exe", "i={input}", "ncpu={ncpu}", "memory={memory}"]
     }
   },
   "limits": { "max_parallel_jobs": 2 }
@@ -102,7 +102,7 @@ LS-DYNA 없이 흐름을 보려면 실행 프로필 `mock_test`를 쓴다. Mock�
 $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 ```
 
-`{input}`은 덱 경로로 바뀐다. MPP는 `solver_command`를 `mpiexec ...` 형태로 쓴다. `limits`는 레시피나 실행 요청으로 높일 수 없는 상한이다. 설정 후 GUI 환경 탭 또는 `check_environment`에서 `local_dyna`가 통과하는지 본다. 라이선스 부족은 `license_patterns` 정규식으로 로그에서 판별해 `license_wait_s` 간격으로 `license_max_retries`회까지 재시도한다(`resources/profiles/execution/local_dyna.json`).
+`{input}`은 덱 파일, `{ncpu}`·`{memory}`는 프로필 값으로 바뀐다. MPP는 `solver_command`를 `mpiexec ...` 형태로 쓴다. `limits`는 레시피나 실행 요청으로 높일 수 없는 상한이다. 설정 후 GUI 환경 탭 또는 `check_environment`에서 `local_dyna`가 통과하는지 본다. 라이선스 부족은 `license_patterns` 정규식으로 로그에서 판별해 `license_wait_s` 간격으로 `license_max_retries`회까지 재시도한다(`resources/profiles/execution/local_dyna.json`).
 
 ## 5. 코드 읽는 순서
 
