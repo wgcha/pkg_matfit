@@ -1,0 +1,26 @@
+ r b d o u t   f i l e   (최소 ASCII 부분집합 fixture)
+
+ r i g i d   b o d y   m o t i o n   a t  cycle=       0   time=  0.00000E+00
+ rigid body     101
+   coordinates :   -5.0000E+00  1.0000E+00 -1.0000E+00
+   displacements:   0.0000E+00  0.0000E+00  0.0000E+00
+ rigid body     103
+   coordinates :    0.0000E+00  1.0000E+00  1.5100E+00
+   displacements:   0.0000E+00  0.0000E+00  0.0000E+00
+ r i g i d   b o d y   m o t i o n   a t  cycle=     100   time=  2.50000E-03
+ rigid body     101
+   displacements:   0.0000E+00  0.0000E+00  0.0000E+00
+ rigid body     103
+   displacements:
+     0.0000E+00  0.0000E+00 -2.5000E-01
+ r i g i d   b o d y   m o t i o n   a t  cycle=     200   time=  5.00000E-03
+ rigid body     101
+   displacements:   0.0000E+00  0.0000E+00  0.0000E+00
+ rigid body     103
+   displacements:   0.0000E+00  0.0000E+00 -5.0000E-01
+ r i g i d   b o d y   m o t i o n   a t  cycle=     300   time=  7.50000E-03
+ rigid body     103
+   displacements:   0.0000E+00  0.0000E+00 -7.5000E-01
+ r i g i d   b o d y   m o t i o n   a t  cycle=     400   time=  1.00000E-02
+ rigid body     103
+   displacements:   0.0000E+00  0.0000E+00 -1.0000E+00

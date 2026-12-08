@@ -8,7 +8,26 @@ AP PKG 가상시험 및 재료물성 자동 역추정 프로그램. 3점 굽힘 
 ## 개발 환경 (Windows)
 
 ```powershell
-py -3.12 -m venv .venv
+pymanager exec -V:3.11 -m venv .venv   # Python 3.11 x64 고정
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,ui]"
 .\.venv\Scripts\python.exe -m pytest
 ```
+
+## 사용법
+
+설치: `pip install -e ".[ui]"`(GUI 포함) 또는 `pip install -e .`(CLI만). 명령 `matfit`, `matfit-gui`, `python -m ap_pkg_matfit`이 같다.
+
+```powershell
+matfit --project D:\proj project init --id demo --name "Demo"
+matfit --project D:\proj data import --case bend_a_front --mapping mapping.json r01.csv r02.csv
+matfit --project D:\proj recipe validate recipes\standard_2stage.yaml
+matfit --project D:\proj --json run submit recipes\standard_2stage.yaml --start-worker   # {"run_id": ...}
+matfit --project D:\proj run status RUN_ID          # 종료 코드: 0 성공, 6 게이트 차단, 7 실패·취소, 8 진행 중
+matfit --project D:\proj run events RUN_ID --after 0
+matfit --project D:\proj approve RUN_ID --verdict approved --reviewer eng.kim --reason "검토 완료"
+matfit --project D:\proj publish RUN_ID             # 승인 후 publish\material.k
+```
+
+- **GUI**: `matfit-gui --project D:\proj`(또는 `matfit gui`, 패키징 exe는 인자 없이 실행). 제출하면 프로젝트 worker 프로세스를 자동으로 띄운다. `--no-worker`면 띄우지 않는다.
+- **worker**: 실행은 UI·CLI와 분리된 worker 프로세스가 처리하며 UI를 닫아도 계속된다(프로젝트당 하나, `.runtime\worker.sqlite3`·`.runtime\worker.log`). 다시 열면 같은 실행의 이어진 이벤트를 받는다. 직접 실행: `matfit --project D:\proj worker`(`--once`, `--poll-interval S`, `--max-idle S`).
+- 오류는 stderr에 `<ErrorCode>: <message>`, 종료 코드 3 입력 오류·4 없음·5 상태 충돌·1 내부 오류. 자세한 표: [docs/contracts/stage6-ui-cli.md](docs/contracts/stage6-ui-cli.md).

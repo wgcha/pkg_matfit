@@ -1,0 +1,261 @@
+"""리포트·CSV·(승인 시) 재료 카드 발행과 발행 매니페스트. 같은 결과 스냅샷이면 같은 바이트(시각은 매니페스트만)."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Callable, Literal
+
+from ap_pkg_matfit.domain.curves import (
+    AxisKind, CurveBand, CurveSeries, FailureRule, MetricSummary, metric_summary,
+)
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.geometry import build_geometry
+from ap_pkg_matfit.domain.hashing import sha256_bytes
+from ap_pkg_matfit.domain.objectives import GateDecision, RankSummary
+from ap_pkg_matfit.domain.optimization import CandidateEvaluation
+from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
+from ap_pkg_matfit.domain.results import SimulationResult, StageResult
+
+from ._codec import decode
+from ._snapshot import load_plan, run_dir
+from .approval_service import (
+    APPROVED_FILE, FROZEN, REVIEWS_DIR, ApprovalDecision, ApprovedMaterialSet, _latest_decision,
+)
+from .evaluations import _mid_card_context
+from .events import TERMINAL, MessageCode, NewEvent, RunStatus
+from .ports import Archiver, Clock, MatExporter, ProfileCatalog, ProjectFiles, ReportRenderer, RunStore, RunUpdate
+from .project_service import load_observation
+from .recipe_compiler import RunPlan, StagePlan
+from .registry import Registry
+
+PUBLISH_DIR = "publish"
+MANIFEST = "publish/manifest.json"
+MATERIAL_CARD = "publish/material.k"
+HISTORY_DIR = "publish/history"
+SUPERSEDED_SUFFIX = "approved_material.superseded.json"
+_CARD_OUTPUTS = {"lsdyna_mat": "lsdyna@1"}   # publish.outputs 항목 → 카드 솔버
+
+
+@dataclass(frozen=True, slots=True)
+class CurveOverlay:
+    case_id: str
+    observed: CurveSeries | None
+    simulated: CurveSeries | None
+    band: CurveBand | None
+
+
+@dataclass(frozen=True, slots=True)
+class StageReport:
+    stage_id: str
+    gate: GateDecision | None
+    best: CandidateEvaluation | None
+    candidates: tuple[CandidateEvaluation, ...]
+    summaries: tuple[tuple[str, MetricSummary], ...]     # ("<case_id>:observed|simulated", 5대 지표)
+    overlays: tuple[CurveOverlay, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReportData:
+    run_id: str
+    status_label: Literal["approved", "review", "partial"]
+    run_status: str
+    stages: tuple[StageReport, ...]
+    ranks: tuple[RankSummary, ...]
+    approval: ApprovalDecision | None
+    inputs: tuple[ArtifactRef, ...]
+    warnings: tuple[str, ...]
+    units: tuple[tuple[str, str], ...] = ()      # 개정: parameters.csv 단위 열
+    roles: tuple[tuple[str, str], ...] = ()      # 개정: parameters.csv role 열 (fixed|static|dynamic)
+
+
+@dataclass(frozen=True, slots=True)
+class PublishManifest:
+    run_id: str
+    status_label: str
+    files: tuple[ArtifactRef, ...]
+    decision_id: str | None
+    result_hash: str
+    parents: tuple[ArtifactRef, ...]
+
+
+def _ref(files: ProjectFiles, rel: str, kind: str) -> ArtifactRef | None:
+    if not files.exists(rel):
+        return None
+    sha = sha256_bytes(files.read_bytes(rel))
+    return ArtifactRef(f"{kind}-{sha[:12]}", rel, kind, 1, sha)
+
+
+class PublishService:
+    def __init__(self, files: ProjectFiles, store: RunStore, registry: Registry, catalog: ProfileCatalog,
+                 clock: Clock, renderer: ReportRenderer, exporter: MatExporter, archiver: Archiver,
+                 remove_file: Callable[[str], None] | None = None) -> None:
+        self._files = files
+        self._store = store
+        self._registry = registry
+        self._catalog = catalog
+        self._clock = clock
+        self._renderer = renderer
+        self._exporter = exporter
+        self._archiver = archiver
+        self._remove = remove_file
+
+    # -------------------------------------------------------------- 리포트 자료
+
+    def _json(self, rel: str) -> object | None:
+        return self._files.read_json(rel) if self._files.exists(rel) else None
+
+    def _simulated(self, run_id: str, st: StagePlan, cand: str, case_id: str, curve: str,
+                   jobs: dict[str, object]) -> CurveSeries | None:
+        rec = jobs.get(f"{run_id}.{st.stage_id}.{cand}.{case_id}")
+        if rec is None or getattr(rec, "state", None) != "finished" or not getattr(rec, "result_path", None):
+            return None
+        data = self._files.read_bytes(rec.result_path, rec.result_sha256)  # type: ignore[attr-defined]
+        return decode(SimulationResult, json.loads(data)).curve(curve)
+
+    def _stage(self, run_id: str, plan: RunPlan, st: StagePlan, jobs: dict[str, object]) -> StageReport:
+        rd = f"{run_dir(run_id)}/{st.result_dir}"
+        raw = self._json(f"{rd}/stage_result.json")
+        result = decode(StageResult, raw) if raw is not None else None
+        g = self._json(f"{rd}/gate.json")
+        gate = decode(GateDecision, g) if g is not None else None
+        candidates = tuple(sorted(result.candidates, key=lambda c: c.candidate_id)) if result else ()
+        best = next((c for c in candidates if result and c.candidate_id == result.best_candidate_id), None)
+        curve = st.objective.curve if st.objective is not None else "force_displacement"
+        overlays: list[CurveOverlay] = []
+        summaries: list[tuple[str, MetricSummary]] = []
+        for case, ref in zip(st.cases, st.observations):
+            obs = load_observation(self._files, ref.path, ref.sha256)
+            sim = self._simulated(run_id, st, best.candidate_id, case.case_id, curve, jobs) if best else None
+            overlays.append(CurveOverlay(case.case_id, obs.target, sim, obs.band))
+            test = self._registry.get("test", case.test_id)
+            flexure = build_geometry(plan.package, test.setup(case)).flexure  # type: ignore[attr-defined]
+            for label, c in (("observed", obs.target), ("simulated", sim)):
+                if c is not None and c.x_kind == AxisKind.DISPLACEMENT:
+                    rule = st.objective.failure_rule if st.objective else FailureRule()
+                    frac = st.objective.stiffness_fraction if st.objective else 0.2
+                    summaries.append((f"{case.case_id}:{label}", metric_summary(c, flexure, rule, frac)))
+        return StageReport(st.stage_id, gate, best, candidates, tuple(summaries), tuple(overlays))
+
+    # -------------------------------------------------------------- 공개
+
+    def publish(self, run_id: RunId, archive: bool = False) -> PublishManifest:
+        state = self._store.load(run_id)
+        if state.status not in TERMINAL:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"종료되지 않은 실행은 발행할 수 없다: {state.status.value}")
+        plan = load_plan(self._files, self._registry, self._catalog, run_id, state.plan_hash)
+        if plan.mode != "recipe":
+            raise MatfitError(ErrorCode.INVALID_STATE, "model_only 실행은 발행 대상이 아니다")
+        rd = run_dir(run_id)
+        frozen_ref = _ref(self._files, f"{rd}/{FROZEN}", "frozen_result")
+        result_hash = frozen_ref.sha256 if frozen_ref else ""
+        frozen = self._json(f"{rd}/{FROZEN}") or {}
+        decision = _latest_decision(self._files, run_id)
+        approved: ApprovedMaterialSet | None = None
+        if decision is not None and decision.verdict == "approved" and decision.result_hash == result_hash:
+            raw = self._json(f"{rd}/{APPROVED_FILE}")
+            if raw is not None:
+                cand = decode(ApprovedMaterialSet, raw)
+                if cand.decision_id == decision.decision_id and cand.result_hash == result_hash:
+                    approved = cand
+        if approved is not None:
+            label = "approved"
+        elif state.status in (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS):
+            label = "review"
+        else:
+            label = "partial"
+        jobs = {j.job_id: j for j in state.jobs}
+        stages = tuple(self._stage(run_id, plan, st, jobs) for st in plan.stages if st.kind == "fit")
+        ranks = tuple(decode(RankSummary, r) for r in frozen.get("rank_summaries", []))  # type: ignore[union-attr]
+        warnings: list[str] = []
+        for s in stages:
+            if s.gate is not None and s.gate.outcome != "passed":
+                warnings += [f"gate:{s.stage_id}:{s.gate.outcome}:{r.code}:{r.case_id}" for r in s.gate.reasons]
+        if plan.validation_required and (not ranks or any(r.status != "evaluated" for r in ranks)):
+            warnings.append("validation:required_not_evaluated")
+        if decision is not None and decision.verdict != "approved":
+            warnings.append(f"approval:{decision.verdict}:{decision.decision_id}")
+        inputs = sorted({r.path: r for st in plan.stages for r in st.observations}.values(), key=lambda r: r.path)
+        model = self._registry.get("material", plan.material_model_ref)
+        roles = {s.name: s.role for s in model.parameters()}  # type: ignore[attr-defined]
+        data = ReportData(
+            run_id=run_id, status_label=label, run_status=state.status.value,  # type: ignore[arg-type]
+            stages=stages, ranks=ranks, approval=decision, inputs=tuple(inputs), warnings=tuple(warnings),
+            units=plan.units, roles=tuple(sorted((k, roles.get(k.partition(".")[2], "")) for k, _ in plan.units)))
+        target = WorkspaceRef(f"{rd}/{PUBLISH_DIR}")
+        written: list[ArtifactRef] = list(self._renderer.render(data, target))
+        summ = self._store.summary(run_id)
+        self._commit(run_id, MessageCode.REPORT_WRITTEN, label, summ)
+        card_rel = f"{rd}/{MATERIAL_CARD}"
+        card_solver = next((_CARD_OUTPUTS[o] for o in plan.publish.outputs if o in _CARD_OUTPUTS), None)
+        if approved is not None and card_solver is not None:
+            ctx = _mid_card_context(card_solver, plan.package)
+            written.append(self._exporter.write(approved, ctx, target))
+        elif self._files.exists(card_rel) and self._remove is not None:
+            self._remove(card_rel)   # 승인 철회(보류·반려) 뒤 이전 발행 카드 제거
+        if approved is not None:
+            written.append(_ref(self._files, f"{rd}/{APPROVED_FILE}", "approved_material"))  # type: ignore[arg-type]
+        elif self._files.exists(f"{rd}/{APPROVED_FILE}"):
+            self._invalidate_approved(rd)
+        if decision is not None:
+            written.append(_ref(self._files, f"{rd}/{REVIEWS_DIR}/{decision.decision_id}.json",  # type: ignore[arg-type]
+                                "approval_decision"))
+        for ref in written:   # 모든 파일 기록·해시 확인 뒤 매니페스트
+            self._files.read_bytes(ref.path, ref.sha256)
+        parents = [r for r in (
+            _ref(self._files, f"{rd}/manifest.json", "run_manifest"),
+            _ref(self._files, f"{rd}/snapshot/plan.json", "plan"),
+            _ref(self._files, f"{rd}/snapshot/recipe_resolved.json", "recipe_resolved"),
+            frozen_ref) if r is not None]
+        manifest = PublishManifest(run_id, label, tuple(sorted(written, key=lambda r: r.path)),
+                                   decision.decision_id if decision else None, result_hash, tuple(parents))
+        self._keep_history(rd)
+        self._files.write_json_atomic(f"{rd}/{MANIFEST}", {"manifest": manifest,
+                                                         "published_utc": self._clock.now_utc()},
+                                      kind="publish_manifest")
+        self._commit(run_id, MessageCode.PUBLISHED, f"{label} files={len(manifest.files)}", summ)
+        if archive:
+            ref = self._archiver.write(run_id, f"archives/{run_id}.zip")
+            self._commit(run_id, MessageCode.PUBLISHED, f"archive {ref.path} sha256={ref.sha256}", summ)
+        return manifest
+
+    def _invalidate_approved(self, rd: str) -> None:
+        """무효가 된 승인 물성(반려·보류·결과 변경)을 승인본으로 오인하지 않게 `publish/approved_material.json`에서
+        치운다: 바이트 그대로 `publish/reviews/<decision_id>.approved_material.superseded.json`으로 옮긴다(근거 보존)."""
+        src = f"{rd}/{APPROVED_FILE}"
+        data = self._files.read_bytes(src)
+        try:
+            did = str(json.loads(data).get("decision_id") or "unknown")
+        except (json.JSONDecodeError, AttributeError):
+            did = "unknown"
+        if not re.match(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$", did) or ".." in did:
+            did = "unknown"   # 파일 이름으로 쓸 수 없는 결정 ID
+        dest = f"{rd}/{REVIEWS_DIR}/{did}.{SUPERSEDED_SUFFIX}"
+        if self._files.exists(dest) and self._files.read_bytes(dest) != data:
+            # 같은 결정 ID의 다른 바이트가 이미 보존돼 있으면 덮어쓰지 않는다(근거 유실 방지)
+            dest = f"{rd}/{REVIEWS_DIR}/{did}.{sha256_bytes(data)[:12]}.{SUPERSEDED_SUFFIX}"
+        if not (self._files.exists(dest) and self._files.read_bytes(dest) == data):
+            self._files.write_bytes_atomic(dest, data, kind="approved_material_superseded")
+        self._files.read_bytes(dest, sha256_bytes(data))   # 보존본 확인 뒤에만 원본 제거(중단 시 둘 다 남음)
+        if self._remove is not None:
+            self._remove(src)
+
+    def _keep_history(self, rd: str) -> None:
+        """이전 발행 매니페스트를 `publish/history/<seq>_manifest.json`으로 보존(덮어쓰기 전)."""
+        cur = f"{rd}/{MANIFEST}"
+        if not self._files.exists(cur):
+            return
+        data = self._files.read_bytes(cur)
+        seq = 1
+        while self._files.exists(f"{rd}/{HISTORY_DIR}/{seq:04d}_manifest.json"):
+            seq += 1
+        last = f"{rd}/{HISTORY_DIR}/{seq - 1:04d}_manifest.json"
+        if seq > 1 and self._files.read_bytes(last) == data:
+            return   # 이미 보존됨(이력 기록 뒤 매니페스트 쓰기 전에 중단된 재실행): 중복 이력 만들지 않음
+        self._files.write_bytes_atomic(f"{rd}/{HISTORY_DIR}/{seq:04d}_manifest.json", data,
+                                       kind="publish_manifest_history")
+
+    def _commit(self, run_id: str, code: MessageCode, detail: str, summ) -> None:
+        st = self._store.load(run_id)
+        self._store.commit(run_id, RunUpdate(st.generation, events=(
+            NewEvent(None, None, st.status.value, summ.done_count, summ.planned_count, code, detail),)))

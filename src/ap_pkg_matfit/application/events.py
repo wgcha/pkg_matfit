@@ -1,0 +1,70 @@
+"""실행 상태·이벤트 DTO."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+
+class RunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING_LICENSE = "waiting_license"
+    INTERRUPTED = "interrupted"
+    SUCCEEDED = "succeeded"
+    COMPLETED_WITH_WARNINGS = "completed_with_warnings"
+    GATE_BLOCKED = "gate_blocked"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+TERMINAL = frozenset({RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS,
+                      RunStatus.GATE_BLOCKED, RunStatus.FAILED, RunStatus.CANCELLED})
+
+
+class MessageCode(StrEnum):
+    RUN_QUEUED = "RUN_QUEUED"
+    RUN_STARTED = "RUN_STARTED"
+    MODEL_WRITTEN = "MODEL_WRITTEN"
+    STAGE_STARTED = "STAGE_STARTED"
+    BATCH_PROPOSED = "BATCH_PROPOSED"
+    JOB_STARTED = "JOB_STARTED"
+    JOB_REUSED = "JOB_REUSED"
+    JOB_FINISHED = "JOB_FINISHED"
+    JOB_FAILED = "JOB_FAILED"
+    LICENSE_WAIT = "LICENSE_WAIT"
+    CHECKPOINT_COMMITTED = "CHECKPOINT_COMMITTED"
+    GATE_DECIDED = "GATE_DECIDED"
+    LOCK_WRITTEN = "LOCK_WRITTEN"
+    STAGE_FINISHED = "STAGE_FINISHED"
+    VALIDATION_FINISHED = "VALIDATION_FINISHED"
+    RUN_FINISHED = "RUN_FINISHED"
+    RUN_CANCELLED = "RUN_CANCELLED"
+    RUN_INTERRUPTED = "RUN_INTERRUPTED"
+    REPORT_WRITTEN = "REPORT_WRITTEN"
+    APPROVAL_RECORDED = "APPROVAL_RECORDED"
+    PUBLISHED = "PUBLISHED"
+
+
+@dataclass(frozen=True, slots=True)
+class RunEvent:
+    run_id: str
+    seq: int
+    time_utc: str
+    stage_id: str | None
+    job_id: str | None
+    state: str
+    done_count: int
+    planned_count: int | None
+    message_code: MessageCode
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class NewEvent:
+    stage_id: str | None
+    job_id: str | None
+    state: str
+    done_count: int
+    planned_count: int | None
+    message_code: MessageCode
+    detail: str = ""

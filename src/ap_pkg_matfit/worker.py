@@ -1,0 +1,139 @@
+"""작업자 프로세스: 대기 실행을 claim해 RunExecutor로 실행한다. `python -m ap_pkg_matfit.worker --project P`."""
+from __future__ import annotations
+
+import argparse
+import os
+import socket
+import threading
+import time
+import uuid
+from typing import Callable, Sequence
+
+from ap_pkg_matfit.application.events import TERMINAL, MessageCode, NewEvent, RunStatus
+from ap_pkg_matfit.application.pipeline import RunExecutor
+from ap_pkg_matfit.application.ports import RunStore, RunUpdate, WorkerPresence
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.refs import RunId
+
+
+class WorkerRuntime:
+    def __init__(self, store: RunStore, executor: RunExecutor, worker_id: str | None = None,
+                 sleep: Callable[[float], None] = time.sleep,
+                 after_run: Callable[[str], None] | None = None, presence: WorkerPresence | None = None,
+                 beat_interval_s: float = 2.0) -> None:
+        """`after_run(run_id)`: 실행이 종료 상태가 된 뒤 호출(사전 승인 평가·검토용 리포트, bootstrap이 조립).
+        `presence`: 프로젝트 worker 등록부(세대·heartbeat). `serve`가 등록·heartbeat·해제를 맡는다."""
+        self.store = store
+        self.executor = executor
+        self.worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
+        self._sleep = sleep
+        self._after_run = after_run
+        self.presence = presence
+        self._beat_interval_s = beat_interval_s
+
+    def run_once(self) -> RunId | None:
+        claim = self.store.claim_next(self.worker_id)
+        if claim is None:
+            return None
+        try:
+            self.executor.execute(claim)
+        except BaseException as e:
+            try:
+                self.store.commit(claim.run_id, RunUpdate(
+                    claim.generation, status=RunStatus.INTERRUPTED, error_code=str(ErrorCode.INTERNAL),
+                    events=(NewEvent(None, None, RunStatus.INTERRUPTED.value, 0, None,
+                                     MessageCode.RUN_INTERRUPTED, f"{type(e).__name__}: {e}"),)))
+            except MatfitError:
+                pass  # 이미 다른 작업자가 가져간 실행(STALE_WORKER)
+            raise
+        if self._after_run is not None and self.store.load(claim.run_id).status in TERMINAL:
+            self._after_run(claim.run_id)
+        return RunId(claim.run_id)
+
+    def loop(self, poll_interval_s: float = 2.0, max_idle_s: float | None = None,
+             stop: Callable[[], bool] = lambda: False) -> None:
+        idle = 0.0
+        while not stop():
+            try:
+                ran = self.run_once()
+            except Exception:
+                ran = None  # 실행은 interrupted로 기록됨; 다음 실행으로 넘어간다
+                idle = 0.0
+                continue
+            if ran is not None:
+                idle = 0.0
+                continue
+            if max_idle_s is not None and idle >= max_idle_s:
+                return
+            self._sleep(poll_interval_s)
+            idle += poll_interval_s
+
+
+    def serve(self, poll_interval_s: float = 2.0, max_idle_s: float | None = None,
+              generation: int | None = None, stop: Callable[[], bool] = lambda: False) -> bool:
+        """장기 실행 worker: 등록부에 등록하고 heartbeat 스레드를 돌리며 `loop`를 수행한다.
+
+        `generation`은 launcher가 예약한 세대. 그 세대가 이미 바뀌었으면 실행하지 않고 False를 돌려준다.
+        `generation=None`(수동 실행)은 살아 있는 worker가 없을 때만 등록하고, 있으면 등록 없이 실행한다.
+        heartbeat가 세대 변경(대체됨)을 알리면 현재 실행을 마친 뒤 종료한다.
+        """
+        if self.presence is None:
+            self.loop(poll_interval_s, max_idle_s, stop)
+            return True
+        gen = self.presence.register(generation)
+        if gen is None:
+            if generation is not None:
+                return False
+            self.loop(poll_interval_s, max_idle_s, stop)
+            return True
+        done = threading.Event()
+        superseded = threading.Event()
+        presence = self.presence
+
+        def beat() -> None:
+            while not done.wait(self._beat_interval_s):
+                try:
+                    if not presence.beat(gen):
+                        superseded.set()
+                        return
+                except Exception:  # noqa: BLE001 - 일시적 DB 잠금 등: 다음 주기에 재시도
+                    continue
+
+        t = threading.Thread(target=beat, name="matfit-worker-heartbeat", daemon=True)
+        t.start()
+        try:
+            self.loop(poll_interval_s, max_idle_s, lambda: stop() or superseded.is_set())
+        finally:
+            done.set()
+            t.join(timeout=5.0)
+            if not superseded.is_set():
+                try:
+                    presence.release(gen)
+                except Exception:  # noqa: BLE001
+                    pass
+        return True
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="ap_pkg_matfit.worker")
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--profile", default=None)
+    parser.add_argument("--poll-interval", type=float, default=2.0)
+    parser.add_argument("--max-idle", type=float, default=None)
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--generation", type=int, default=None, help="launcher가 예약한 worker 세대(내부용)")
+    args = parser.parse_args(argv)
+    from pathlib import Path
+
+    from ap_pkg_matfit.bootstrap import build_app  # 진입점만 bootstrap을 import한다
+
+    app = build_app(Path(args.project), args.profile)
+    if args.once:
+        app.worker.run_once()
+        return 0
+    app.worker.serve(args.poll_interval, args.max_idle, args.generation)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

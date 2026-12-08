@@ -1,0 +1,9 @@
+{
+  "unit_system": "ton-mm-s-N-MPa",
+  "target_size_x_mm": 0.25,
+  "target_size_y_mm": 0.5,
+  "max_size_z_mm": 0.1,
+  "min_elements_per_layer": 2,
+  "max_aspect_ratio": 20.0,
+  "min_scaled_jacobian": 0.0
+}

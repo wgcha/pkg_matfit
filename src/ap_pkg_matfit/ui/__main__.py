@@ -1,0 +1,90 @@
+"""GUI 진입점: `python -m ap_pkg_matfit.ui` 또는 `matfit gui`. bootstrap을 import하는 UI의 유일한 모듈."""
+from __future__ import annotations
+
+import argparse
+import sys
+import threading
+from pathlib import Path
+from typing import Sequence
+
+from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
+
+
+class _InProcessWorker:
+    """폴백: WorkerLauncher가 연결되지 않은 조립에서만 GUI 프로세스 안의 스레드가 대기 실행을 처리한다.
+
+    기본 조립(build_app)은 LocalWorkerLauncher를 연결하므로 이 경로는 쓰지 않는다(별도 worker 프로세스).
+    """
+
+    def __init__(self, app: App) -> None:
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=lambda: app.worker.loop(0.5, None, self._stop.is_set),
+                                        name="matfit-inproc-worker", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=3.0)
+
+
+_PENDING = ("queued", "running", "waiting_license")
+
+
+def _needs_inprocess_worker(app: App) -> bool:
+    return not app.run_service.has_worker_launcher
+
+
+def _ensure_worker_for_pending(app: App) -> None:
+    """프로젝트를 열 때 처리할 실행이 남아 있으면 worker 프로세스를 확보한다(이미 살아 있으면 그대로)."""
+    try:
+        if any(str(s.status) in _PENDING for s in app.run_service.list_runs()):
+            app.run_service.ensure_worker()
+    except Exception as e:  # noqa: BLE001 - 창은 열고 상태 표시줄로 알린다
+        print(f"worker 시작 확인 실패: {e}", file=sys.stderr)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="matfit-gui", description="AP PKG MatFit GUI")
+    parser.add_argument("--project", default=".")
+    parser.add_argument("--profile", default=None)
+    parser.add_argument("--no-worker", action="store_true",
+                        help="worker를 자동으로 띄우지 않는다(`matfit worker --project P`를 따로 실행)")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    from PySide6.QtWidgets import QApplication
+
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    qapp = QApplication.instance() or QApplication(sys.argv[:1])
+    state: dict[str, object] = {}
+
+    def open_project(path: str) -> None:
+        old = state.get("window")
+        new_app = build_app(Path(path), args.profile, AppOverrides(launch_worker=not args.no_worker))
+        if state.get("worker"):
+            state["worker"].stop()  # type: ignore[attr-defined]
+            state["worker"] = None
+        if not args.no_worker and _needs_inprocess_worker(new_app):
+            w = _InProcessWorker(new_app)
+            w.start()
+            state["worker"] = w
+        elif not args.no_worker:
+            _ensure_worker_for_pending(new_app)
+        win = MainWindow(new_app)
+        win.project_open_requested.connect(open_project)
+        win.show()
+        state["window"] = win
+        if old is not None:
+            old.close()  # type: ignore[attr-defined]
+
+    open_project(args.project)
+    code = qapp.exec()
+    if state.get("worker"):
+        state["worker"].stop()  # type: ignore[attr-defined]
+    return int(code)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

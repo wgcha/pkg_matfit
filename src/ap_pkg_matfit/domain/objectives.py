@@ -1,0 +1,291 @@
+"""평가·순위·게이트 (메쉬를 모른다)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
+
+from . import units as U
+from .curves import (
+    FailureRule, FlexureGeometry, impact_features, metric_summary,
+    feature_value, overlap_range, resample_common,
+)
+from .hashing import content_hash
+from .specimens import ObservationSet
+
+if TYPE_CHECKING:
+    from .results import SimulationResult, StageResult
+
+
+@dataclass(frozen=True, slots=True)
+class MetricSpec:
+    name: str
+    weight: float = 1.0
+    required_pct: float = 10.0
+    challenge_pct: float = 5.0
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectiveSpec:
+    objective_id: str
+    curve: Literal["force_displacement", "force_time"]
+    metrics: tuple[MetricSpec, ...]
+    r2_weight: float = 0.5
+    failure_weight: float = 0.0
+    failure_required: bool = False
+    min_overlap_fraction: float = 0.5
+    stiffness_fraction: float = 0.2
+    failure_rule: FailureRule = FailureRule()
+
+
+@dataclass(frozen=True, slots=True)
+class MetricResult:
+    name: str
+    unit: str
+    observed: float | None
+    simulated: float | None
+    rel_error_pct: float | None
+    verdict: Literal["challenge_pass", "pass", "fail", "not_evaluated"]
+
+
+@dataclass(frozen=True, slots=True)
+class Evaluation:
+    case_id: str
+    metrics: tuple[MetricResult, ...]
+    r2: float | None
+    failure_match: bool | None
+    status: Literal["evaluated", "not_evaluated"]
+    loss: float | None
+    notes: tuple[str, ...] = ()
+
+
+_METRIC_UNITS = {
+    "stiffness": U.STIFFNESS, "max_load": U.FORCE, "failure_energy": U.ENERGY,
+    "failure_stress": U.STRESS, "failure_displacement": U.LENGTH,
+    "peak_force": U.FORCE, "peak_time": U.TIME, "impulse": U.IMPULSE,
+    "rise_time": U.TIME, "contact_time": U.TIME,
+}
+_EPS_OBS = 1e-12
+
+
+def _features(curve, spec: ObjectiveSpec, geom):
+    if spec.curve == "force_displacement":
+        return metric_summary(curve, geom, spec.failure_rule, spec.stiffness_fraction), None
+    return None, impact_features(curve)
+
+
+def _r2(obs, sim, min_fraction: float) -> tuple[float | None, str | None]:
+    rng = overlap_range([obs, sim])
+    extent = float(obs.x[-1] - obs.x[0])
+    if rng is None or (rng[1] - rng[0]) < min_fraction * extent:
+        return None, "insufficient_overlap"
+    _, ys = resample_common([obs, sim], 201, rng)
+    ss_tot = float(((ys[0] - ys[0].mean()) ** 2).sum())
+    if ss_tot == 0.0:
+        return None, "r2_undefined"
+    ss_res = float(((ys[0] - ys[1]) ** 2).sum())
+    return 1.0 - ss_res / ss_tot, None
+
+
+def evaluate(
+    observed: ObservationSet, simulated: "SimulationResult", spec: ObjectiveSpec,
+    geom: FlexureGeometry | None = None,
+) -> Evaluation:
+    sim_curve = simulated.curve(spec.curve)
+    if sim_curve is None:
+        return Evaluation(observed.case_id, (), None, None, "not_evaluated", None, ("OUTPUT_MISSING",))
+    notes: list[str] = []
+    obs_s, obs_i = _features(observed.target, spec, geom)
+    sim_s, sim_i = _features(sim_curve, spec, geom)
+    results: list[MetricResult] = []
+    for m in spec.metrics:
+        o = feature_value(m.name, obs_s, obs_i)
+        s = feature_value(m.name, sim_s, sim_i)
+        unit = _METRIC_UNITS[m.name]
+        if o is None or s is None or abs(o) < _EPS_OBS:
+            results.append(MetricResult(m.name, unit, o, s, None, "not_evaluated"))
+            continue
+        rel = 100.0 * abs(s - o) / abs(o)
+        verdict = "challenge_pass" if rel <= m.challenge_pct + 1e-9 else "pass" if rel <= m.required_pct + 1e-9 else "fail"
+        results.append(MetricResult(m.name, unit, o, s, rel, verdict))  # type: ignore[arg-type]
+    r2, r2_note = _r2(observed.target, sim_curve, spec.min_overlap_fraction)
+    if r2_note:
+        notes.append(r2_note)
+    fmatch = None
+    if observed.failure_observed is not None and simulated.failure is not None:
+        fmatch = observed.failure_observed == simulated.failure
+
+    not_eval = False
+    num = den = 0.0
+    for m, r in zip(spec.metrics, results):
+        if m.weight <= 0:
+            continue
+        if r.rel_error_pct is None:
+            not_eval = True
+            continue
+        num += m.weight * min(r.rel_error_pct / 100.0, 10.0)
+        den += m.weight
+    loss = num / den if den > 0 else 0.0
+    if spec.r2_weight > 0:
+        if r2 is None:
+            not_eval = True
+        else:
+            loss += spec.r2_weight * (1.0 - r2)
+    if spec.failure_required and fmatch is None:
+        not_eval = True
+    if spec.failure_weight > 0:
+        if fmatch is None:
+            notes.append("failure_undetermined")
+        else:
+            loss += spec.failure_weight * (0.0 if fmatch else 1.0)
+    if not_eval:
+        return Evaluation(observed.case_id, tuple(results), r2, fmatch, "not_evaluated", None, tuple(notes))
+    return Evaluation(observed.case_id, tuple(results), r2, fmatch, "evaluated", loss, tuple(notes))
+
+
+# ---------------------------------------------------------------- 순위
+
+@dataclass(frozen=True, slots=True)
+class RankEntry:
+    specimen_id: str
+    observed: float | None
+    simulated: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class ComparisonSet:
+    set_id: str
+    condition_id: str
+    metric: str
+    better: Literal["higher", "lower"]
+    entries: tuple[RankEntry, ...]
+    tie_tolerance: float = 0.03
+
+
+@dataclass(frozen=True, slots=True)
+class PairOutcome:
+    a: str
+    b: str
+    outcome: Literal["agree", "inversion", "tie", "undetermined"]
+
+
+@dataclass(frozen=True, slots=True)
+class RankSummary:
+    set_id: str
+    comparable_pairs: int
+    inversions: int
+    ties: int
+    undetermined: int
+    status: Literal["evaluated", "not_evaluated"]
+    pairs: tuple[PairOutcome, ...]
+
+
+def is_tie(a: float, b: float, tol: float) -> bool:
+    m = max(abs(a), abs(b))
+    if m == 0:
+        return True
+    return abs(a - b) / m <= tol + 1e-12
+
+
+def compare_rank(group: ComparisonSet) -> RankSummary:
+    entries = sorted(group.entries, key=lambda e: e.specimen_id)
+    pairs: list[PairOutcome] = []
+    for i in range(len(entries)):
+        for j in range(i + 1, len(entries)):
+            a, b = entries[i], entries[j]
+            if None in (a.observed, a.simulated, b.observed, b.simulated):
+                outcome = "undetermined"
+            elif is_tie(a.observed, b.observed, group.tie_tolerance) or \
+                    is_tie(a.simulated, b.simulated, group.tie_tolerance):
+                outcome = "tie"
+            elif (a.observed > b.observed) == (a.simulated > b.simulated):
+                outcome = "agree"
+            else:
+                outcome = "inversion"
+            pairs.append(PairOutcome(a.specimen_id, b.specimen_id, outcome))  # type: ignore[arg-type]
+    count = lambda k: sum(1 for p in pairs if p.outcome == k)  # noqa: E731
+    comparable = count("agree") + count("inversion")
+    return RankSummary(
+        set_id=group.set_id, comparable_pairs=comparable, inversions=count("inversion"),
+        ties=count("tie"), undetermined=count("undetermined"),
+        status="evaluated" if comparable else "not_evaluated", pairs=tuple(pairs),
+    )
+
+
+# ---------------------------------------------------------------- 게이트
+
+@dataclass(frozen=True, slots=True)
+class GatePolicy:
+    profile_id: str
+    policy: Literal["stop", "continue_with_warning"]
+    required_metrics: tuple[str, ...] = ()
+    max_rel_error_pct: float = 10.0
+    min_r2: float | None = None
+    require_failure_match: bool = False
+    preapproved_warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class GateReason:
+    code: str
+    case_id: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class GateDecision:
+    stage_id: str
+    profile_id: str
+    policy: str
+    outcome: Literal["passed", "continue_with_warning", "stop"]
+    reasons: tuple[GateReason, ...]
+    result_hash: str
+    lock_allowed: bool
+
+
+def check_gate(result: "StageResult", policy: GatePolicy) -> GateDecision:
+    reasons: list[GateReason] = []
+    if result.best_candidate_id is None or not result.best_evaluations:
+        reasons.append(GateReason("NO_VALID_CANDIDATE", "", f"status={result.status}"))
+    else:
+        for ev in result.best_evaluations:
+            n_before = len(reasons)
+            present = {m.name for m in ev.metrics}
+            for name in policy.required_metrics:
+                if name not in present:  # 요구 지표가 평가에 없으면 통과로 치지 않는다
+                    reasons.append(GateReason("METRIC_NOT_EVALUATED", ev.case_id, f"{name}: 평가 없음"))
+            for m in ev.metrics:
+                if policy.required_metrics and m.name not in policy.required_metrics:
+                    continue
+                if m.verdict == "not_evaluated" or m.rel_error_pct is None:
+                    reasons.append(GateReason("METRIC_NOT_EVALUATED", ev.case_id, m.name))
+                elif m.rel_error_pct > policy.max_rel_error_pct:
+                    reasons.append(GateReason(
+                        "METRIC_FAIL", ev.case_id,
+                        f"{m.name}: {m.rel_error_pct:.3f}% > {policy.max_rel_error_pct}%"))
+            if ev.status == "not_evaluated" and len(reasons) == n_before:
+                reasons.append(GateReason("METRIC_NOT_EVALUATED", ev.case_id, ",".join(ev.notes)))
+            if policy.min_r2 is not None:
+                if ev.r2 is None:
+                    reasons.append(GateReason("R2_NOT_EVALUATED", ev.case_id, ""))
+                elif ev.r2 < policy.min_r2:
+                    reasons.append(GateReason("R2_BELOW", ev.case_id, f"{ev.r2:.4f} < {policy.min_r2}"))
+            if policy.require_failure_match and ev.failure_match is not True:
+                reasons.append(GateReason(
+                    "FAILURE_MISMATCH", ev.case_id,
+                    "undetermined" if ev.failure_match is None else "mismatch"))
+    codes = {r.code for r in reasons}
+    if not reasons:
+        outcome = "passed"
+    elif "NO_VALID_CANDIDATE" in codes or policy.policy == "stop":
+        outcome = "stop"
+    elif codes <= set(policy.preapproved_warnings):
+        outcome = "continue_with_warning"
+    else:
+        outcome = "stop"
+    return GateDecision(
+        stage_id=result.stage_id, profile_id=policy.profile_id, policy=policy.policy,
+        outcome=outcome, reasons=tuple(reasons), result_hash=content_hash(result),  # type: ignore[arg-type]
+        lock_allowed=outcome != "stop",
+    )

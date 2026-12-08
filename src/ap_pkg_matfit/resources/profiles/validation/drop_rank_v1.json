@@ -1,0 +1,5 @@
+{
+  "metric": "peak_force",
+  "better": "higher",
+  "tie_tolerance": 0.03
+}

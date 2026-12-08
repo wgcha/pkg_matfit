@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from ap_pkg_matfit.application.ports import ExecutionProfile, JobSpec, JobState
+from ap_pkg_matfit.domain.errors import ErrorCode
+from ap_pkg_matfit.domain.refs import WorkspaceRef
+from ap_pkg_matfit.infrastructure.execution.local_process import LocalProcessExecutor
+from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.deck import LsDynaDeckBuilder
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
+from tests.fixtures.lsdyna_cases import small_case
+from tests.fixtures.make_project import FakeClock
+
+FAKE = str(Path(__file__).resolve().parents[1] / "fixtures" / "fake_lsdyna.py")
+
+
+def _alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x00100000 | 0x1000, False, pid)   # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            return k32.WaitForSingleObject(h, 0) == 0x102       # WAIT_TIMEOUT → 아직 실행 중
+        finally:
+            k32.CloseHandle(h)
+    try:  # pragma: no cover
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _setup(tmp_path, *flags: str, timeout: float = 60.0):
+    files = LocalProjectFiles(tmp_path)
+    case = small_case()
+    wd = WorkspaceRef("runs/r1/jobs/s.c0001.c1/attempt-0001")
+    deck = LsDynaDeckBuilder(files, Mat024ErosionEncoder()).build(case, case.setup.output_request, wd)
+    prof = ExecutionProfile("fake", "lsdyna@1", solver_command=(sys.executable, FAKE, "i={input}", *flags),
+                            job_timeout_s=timeout)
+    ex = LocalProcessExecutor(files, prof, FakeClock())
+    spec = JobSpec("r1.s.c0001.c1", wd, deck, 1, "", timeout, "fp")
+    return ex, spec, tmp_path.joinpath(*wd.path.split("/"))
+
+
+def _wait(ex, handle, limit: float = 30.0):
+    t0 = time.monotonic()
+    while True:
+        st = ex.poll(handle)
+        if st.state != JobState.RUNNING or time.monotonic() - t0 > limit:
+            return st
+        time.sleep(0.05)
+
+
+def test_normal_finish_writes_done(tmp_path):
+    ex, spec, wd = _setup(tmp_path)
+    h = ex.submit(spec)
+    assert h.pid is not None
+    st = _wait(ex, h)
+    assert st.state == JobState.FINISHED and st.exit_code == 0
+    done = json.loads((wd / "done.json").read_text(encoding="utf-8"))
+    assert done["exit_code"] == 0 and done["pid"] == h.pid and done["state"] == "finished"
+    assert (wd / "rcforc").is_file() and (wd / "rbdout").is_file()
+    assert "fake ls-dyna" in (wd / "solver.stdout.log").read_text(encoding="utf-8")
+
+
+def test_timeout_kills_tree(tmp_path):
+    ex, spec, wd = _setup(tmp_path, "--child", "--sleep", "60", timeout=1.0)
+    h = ex.submit(spec)
+    deadline = time.monotonic() + 15
+    while not (wd / "child.pid").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    child = int((wd / "child.pid").read_text(encoding="utf-8"))
+    assert _alive(child)
+    st = _wait(ex, h)
+    assert st.state == JobState.FAILED and st.error_code == ErrorCode.SOLVER_TIMEOUT
+    time.sleep(0.5)
+    assert not _alive(h.pid) and not _alive(child)
+    assert json.loads((wd / "done.json").read_text(encoding="utf-8"))["error_code"] == "SOLVER_TIMEOUT"
+
+
+def test_nonzero_exit_is_numerical_failure(tmp_path):
+    ex, spec, _ = _setup(tmp_path, "--exit", "3")
+    st = _wait(ex, ex.submit(spec))
+    assert st.state == JobState.FAILED and st.exit_code == 3 and st.error_code == ErrorCode.NUMERICAL_FAILURE
+
+
+def test_license_message_is_license_unavailable(tmp_path):
+    ex, spec, _ = _setup(tmp_path, "--license-error")
+    st = _wait(ex, ex.submit(spec))
+    assert st.state == JobState.FAILED and st.error_code == ErrorCode.LICENSE_UNAVAILABLE
+
+
+def test_license_message_with_exit0_and_no_outputs_is_license_unavailable(tmp_path):
+    """(단계 4 후속 3) 종료 코드 0이어도 필수 출력(rcforc·rbdout)이 없고 로그가 라이선스 패턴이면 재시도 가능."""
+    ex, spec, wd = _setup(tmp_path, "--license-exit0")
+    st = _wait(ex, ex.submit(spec))
+    assert st.state == JobState.FAILED and st.exit_code == 0 and st.error_code == ErrorCode.LICENSE_UNAVAILABLE
+    from ap_pkg_matfit.domain.errors import MatfitError
+    assert MatfitError(st.error_code, "x").retryable
+    assert json.loads((wd / "done.json").read_text(encoding="utf-8"))["error_code"] == "LICENSE_UNAVAILABLE"
+
+
+def test_exit0_without_outputs_and_no_license_message_is_finished(tmp_path):
+    """라이선스 문구가 없으면 종료 0은 그대로 finished(출력 누락은 리더가 OUTPUT_MISSING으로 판정)."""
+    _, spec, wd = _setup(tmp_path)
+    prof = ExecutionProfile("fake", "lsdyna@1", solver_command=(sys.executable, FAKE, "i={input}", "--license-exit0"),
+                            license_patterns=())
+    ex = LocalProcessExecutor(LocalProjectFiles(tmp_path), prof, FakeClock())
+    st = _wait(ex, ex.submit(spec))
+    assert st.state == JobState.FINISHED and not (wd / "rcforc").exists()
+
+
+def test_cancel_kills_tree(tmp_path):
+    ex, spec, wd = _setup(tmp_path, "--child", "--sleep", "60")
+    h = ex.submit(spec)
+    deadline = time.monotonic() + 15
+    while not (wd / "child.pid").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    child = int((wd / "child.pid").read_text(encoding="utf-8"))
+    ex.cancel(h)
+    st = ex.poll(h)
+    assert st.state == JobState.CANCELLED
+    time.sleep(0.5)
+    assert not _alive(h.pid) and not _alive(child)
+
+
+def test_start_failure_is_failed(tmp_path):
+    files = LocalProjectFiles(tmp_path)
+    ex0, spec, _ = _setup(tmp_path)
+    prof = ExecutionProfile("bad", "lsdyna@1", solver_command=(str(tmp_path / "no_such_solver.exe"),))
+    ex = LocalProcessExecutor(files, prof, FakeClock())
+    st = ex.poll(ex.submit(spec))
+    assert st.state == JobState.FAILED and st.error_code == ErrorCode.NOT_FOUND
+
+
+def test_korean_and_space_in_job_path(tmp_path):
+    root = tmp_path / "프로젝트 폴더 A"
+    root.mkdir()
+    ex, spec, wd = _setup(root)
+    st = _wait(ex, ex.submit(spec))
+    assert st.state == JobState.FINISHED, st
+    assert (wd / "rcforc").is_file() and (wd / "done.json").is_file()
+    assert b"input=main.k" in (wd / "solver.stdout.log").read_bytes()   # 콘솔 코드페이지 무관

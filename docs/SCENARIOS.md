@@ -152,7 +152,7 @@ flowchart LR
 | S7.3 발행 | `ApprovedMaterialSet`, `CardContext`, 확정 `ReportData` | `ReportRenderer` 및 `MatExporter` → `MaterialEncoder` | 승인 오버레이·CSV·`material.k`와 `ArtifactRef` | `R/publish/`의 `report.html`, `parameters.csv`, `metrics.csv`, `material.k` | 단위·MID·필드·참조 검증 실패면 발행 실패. 동일 승인 스냅샷으로 재시도 |
 | S7.4 매니페스트·보관 | 발행 파일·승인 결정·부모 해시·입력 스냅샷 | Application 발행 조정 → 파일 저장소·`RunStore` | `RunManifest`와 발행 매니페스트, 선택 ZIP | `R/manifest.json`, `R/publish/manifest.json`, `archives/<run_id>.zip` | 파일과 해시가 맞을 때만 발행 매니페스트 커밋. 미완성 ZIP은 아카이브로 등록하지 않음 |
 
-기본 `manual`은 밤새 검토용 리포트까지 생성한다. `preauthorized`는 사전 승인 범위와 필수 검증을 만족할 때 승인 기록부터 발행까지 진행한다. 순위가 1순위이고 절대오차 5%는 도전목표다. 이 수치를 필수 게이트로 쓸지는 승인된 검증 프로필이 정한다.
+기본 `manual`은 밤새 검토용 리포트까지 생성하며 엔지니어의 수동 검토와 명시적 승인을 거쳐 최종 `material.k`를 발행한다. `preauthorized`는 사전 승인 범위와 필수 검증을 만족할 때 승인 기록부터 발행까지 무인 진행하는 옵션이다. 순위 판단 시 시편 간 차이가 **±3.0% 이내이면 '동률(Tie)'**로 처리하여 계측 불확도 및 수치해석 노이즈로 인한 역전 오판을 방지한다. 순위가 1순위이고 절대오차 5%는 도전목표다. 평가 대상 5대 핵심 지표는 **하중 기울기(강성), 최대 하중, 파손 에너지, 파손 응력, 파손 변위**다. 이 수치를 필수 게이트로 쓸지는 승인된 검증 프로필이 정한다.
 
 ```mermaid
 flowchart LR

@@ -1,0 +1,38 @@
+schema_version: 1
+id: standard_2stage
+revision: 1
+seed: 7
+execution_profile: local_dyna
+project_inputs:
+  package: pkg_a
+  material_model: elastic_erosion@1
+  mesh: aligned_hexa_v1
+stages:
+  - id: static_fit
+    test: bending.3point@1
+    cases: [bend_a_front, bend_a_rear]
+    material_keys: [die.static_e, emc.static_e]
+    optimizer:
+      id: lhs_search@1
+      max_evaluations: 30
+    objective: bending_stiffness_v1
+    gate: {policy: stop, profile: bending_qualification_v1}
+    outputs: {lock: static_properties}
+  - id: impact_fit
+    test: impact.compact@1
+    cases: [impact_a_30, impact_a_44]
+    lock_from: static_fit.static_properties
+    material_keys: [emc.dynamic_e]
+    optimizer:
+      id: lhs_search@1
+      max_evaluations: 24
+    objective: impact_curve_damage_v1
+    gate: {policy: stop, profile: impact_qualification_v1}
+validation:
+  profile: drop_rank_v1
+  comparison_sets: [drop_holdout_a_b]
+  required_for_release: true
+publish:
+  approval_mode: manual
+  outputs: [html, csv, lsdyna_mat]
+  retention_profile: keep_best_and_failed

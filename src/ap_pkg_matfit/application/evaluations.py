@@ -1,0 +1,314 @@
+"""공용 모델 조립·평가 실행기 (README §6.1). Stage 1/2·검증·model_only·S9가 같은 경로를 쓴다."""
+from __future__ import annotations
+
+import dataclasses
+from collections import deque
+from dataclasses import dataclass
+from typing import Callable, Literal, Protocol, Sequence
+
+from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.curves import detect_failure
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import Geometry, PackageSpec, build_geometry
+from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.materials import MaterialState
+from ap_pkg_matfit.domain.mesh import MeshResult, MeshSpec, mesh_hexa
+from ap_pkg_matfit.domain.refs import WorkspaceRef
+from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.tests import MetricProfile, TestDefinition, TestSetup
+
+from .ports import (
+    CardContext, Clock, ExecutionProfile, JobHandle, JobSpec, JobState, ProjectFiles,
+    RawResultRef, SimulationCase, SolverComponents, _cached_mesh_fingerprint,
+)
+from .registry import Registry
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class BuiltModel:
+    model_id: str
+    case: CaseSpec
+    setup: TestSetup
+    geometry: Geometry
+    mesh: MeshResult
+    profile: MetricProfile
+    fingerprint: str
+
+
+class ModelBuilder:
+    def __init__(self, registry: Registry, package: PackageSpec, mesh_spec: MeshSpec) -> None:
+        self._registry = registry
+        self._package = package
+        self._spec = mesh_spec
+        self._cache: dict[str, tuple[Geometry, MeshResult, str]] = {}
+
+    def build(self, case: CaseSpec) -> BuiltModel:
+        test: TestDefinition = self._registry.get("test", case.test_id)  # type: ignore[assignment]
+        issues = tuple(test.validate(case))
+        if issues:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검증 실패", issues=issues)
+        setup = test.setup(case)
+        profile = test.profile(case)
+        key = content_hash({"setup": dataclasses.replace(setup, case_id=""),
+                            "package": self._package, "mesh_spec": self._spec})
+        if key not in self._cache:
+            geo = build_geometry(self._package, setup)
+            mesh = mesh_hexa(geo, self._spec)
+            if not mesh.ok:
+                bad = tuple(Issue(ErrorCode.MESH_INVALID, c.name, f"{c.detail} (한도 {c.limit})")
+                            for c in mesh.checks if not c.passed)
+                raise MatfitError(ErrorCode.MESH_INVALID,
+                                  f"메쉬 검사 실패: {', '.join(i.path for i in bad)}", issues=bad)
+            fp = content_hash({"key": key, "mesh": _cached_mesh_fingerprint(mesh)})
+            self._cache[key] = (geo, mesh, fp)
+        geo, mesh, fp = self._cache[key]
+        return BuiltModel("m-" + fp[:12], case, setup, geo, mesh, profile, fp)
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class EvalRequest:
+    job_id: str
+    model: BuiltModel
+    material: MaterialState
+    card_context: CardContext
+    workspace: WorkspaceRef
+    locked_keys: tuple[str, ...] = ()
+    lock_static_hash: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EvalOutcome:
+    job_id: str
+    status: Literal["finished", "failed", "not_evaluated", "cancelled"]
+    result: SimulationResult | None
+    error_code: ErrorCode | None
+    attempts: int
+    input_fingerprint: str
+    reused: bool = False
+
+
+class JobLedger(Protocol):
+    def reusable(self, job_id: str, fingerprint: str) -> EvalOutcome | None: ...
+
+    def record(self, job_id: str, state: JobState, attempt: int, fingerprint: str,
+               handle: JobHandle | None = None, outcome: EvalOutcome | None = None) -> None: ...
+
+
+def _mid_card_context(solver_ref: str, package: PackageSpec) -> CardContext:
+    """재료 키(층 재료 이름 정렬) → MID 1..n. 해석 덱과 발행 카드가 같은 매핑을 쓴다."""
+    mats = sorted({la.material for la in package.layers})
+    return CardContext(solver_ref, U.REQUIRED_UNIT_SYSTEM, tuple((m, i + 1) for i, m in enumerate(mats)))
+
+
+def simulation_case(req: EvalRequest) -> SimulationCase:
+    m = req.model
+    return SimulationCase(
+        job_id=req.job_id, case=m.case, setup=m.setup, geometry=m.geometry, mesh=m.mesh,
+        material=req.material, card_context=req.card_context,
+        locked_keys=req.locked_keys, lock_static_hash=req.lock_static_hash,
+    )
+
+
+_IN_FLIGHT = (JobState.STARTING, JobState.RUNNING, JobState.QUEUED, JobState.UNKNOWN)
+
+
+@dataclass(slots=True)
+class _Slot:
+    index: int
+    attempt: int
+    handle: JobHandle
+    workdir: WorkspaceRef
+
+
+class EvaluationRunner:
+    def __init__(self, components: SolverComponents, profile: ExecutionProfile, files: ProjectFiles,
+                 clock: Clock, sleep: Callable[[float], None], ledger: JobLedger | None = None,
+                 should_cancel: Callable[[], bool] = lambda: False) -> None:
+        self._c = components
+        self._p = profile
+        self._files = files
+        self._clock = clock
+        self._sleep = sleep
+        self._ledger = ledger
+        self._should_cancel = should_cancel
+
+    # -------------------------------------------------------------- 내부
+
+    def _record(self, req: EvalRequest, state: JobState, attempt: int, fp: str,
+                handle: JobHandle | None = None, outcome: EvalOutcome | None = None) -> None:
+        if self._ledger is not None:
+            self._ledger.record(req.job_id, state, attempt, fp, handle, outcome)
+
+    def _finish(self, req: EvalRequest, fp: str, attempt: int, status: str,
+                result: SimulationResult | None, code: ErrorCode | None,
+                handle: JobHandle | None = None) -> EvalOutcome:
+        out = EvalOutcome(req.job_id, status, result, code, attempt, fp)  # type: ignore[arg-type]
+        state = {"finished": JobState.FINISHED, "cancelled": JobState.CANCELLED}.get(status, JobState.FAILED)
+        self._record(req, state, attempt, fp, handle, out)
+        return out
+
+    def _prior(self, job_id: str) -> tuple[int, JobState, str] | None:
+        """이전 실행(장애 전)의 마지막 시도 (attempt, state, fingerprint). 선택적 ledger 메서드 `prior`."""
+        fn = getattr(self._ledger, "prior", None)
+        return fn(job_id) if fn is not None else None
+
+    def _reconcile(self, req: EvalRequest, fp: str, attempt: int) -> EvalOutcome | None:
+        """제출 기록 후 장애로 상태를 모르는 시도: 시도 폴더의 완료 출력이 판독되면 채택(재제출 없음).
+
+        판독할 수 없으면 그 시도를 `unknown`으로 남기고 None(호출자가 새 시도 폴더로 제출)."""
+        workdir = WorkspaceRef(f"{req.workspace.path}/attempt-{attempt:04d}")
+        try:
+            deck = self._c.deck_builder.build(simulation_case(req), req.model.setup.output_request, workdir)
+            result = self._read(req, _Slot(-1, attempt, JobHandle(req.job_id, None, ""), workdir),
+                                deck.output_mapping)
+        except MatfitError:
+            self._record(req, JobState.UNKNOWN, attempt, fp)
+            return None
+        return self._finish(req, fp, attempt, "finished", result, None)
+
+    def _read(self, req: EvalRequest, slot: _Slot, mapping) -> SimulationResult:
+        raw = RawResultRef(req.job_id, slot.workdir, ())
+        result = self._c.reader.read(raw, mapping)
+        if result.termination != "normal":   # 조기 종료 등: 판정 불가(설계서 §4, S4.3) — 평가에 쓰지 않음
+            raise MatfitError(ErrorCode.OUTPUT_MISSING,
+                              f"{req.job_id}: 종료 {result.termination} {','.join(result.quality_flags)} → 판정 불가")
+        if result.failure_source != "solver_flag":
+            curve = result.curve(req.model.profile.curve)
+            if curve is not None:
+                failed, _ = detect_failure(curve, req.model.profile.failure_rule)
+                result = dataclasses.replace(result, failure=failed,
+                                             failure_source="force_drop" if failed else None)
+        return result
+
+    # -------------------------------------------------------------- 공개
+
+    def run(self, requests: Sequence[EvalRequest]) -> list[EvalOutcome]:
+        n = len(requests)
+        outcomes: list[EvalOutcome | None] = [None] * n
+        fps = [simulation_case(r).input_fingerprint() for r in requests]
+        pending: deque[int] = deque()
+        attempts = [0] * n
+        for i, r in enumerate(requests):
+            reused = self._ledger.reusable(r.job_id, fps[i]) if self._ledger is not None else None
+            if reused is not None:
+                outcomes[i] = dataclasses.replace(reused, reused=True)
+                continue
+            prior = self._prior(r.job_id)
+            if prior is not None:
+                p_attempt, p_state, p_fp = prior
+                attempts[i] = p_attempt  # 재개 후 시도는 새 폴더(attempt+1)
+                if p_fp == fps[i] and p_state in _IN_FLIGHT:
+                    done = self._reconcile(r, fps[i], p_attempt)
+                    if done is not None:
+                        outcomes[i] = done
+                        continue
+            pending.append(i)
+        license_retries = [0] * n
+        mappings: dict[int, object] = {}
+        active: list[_Slot] = []
+        cancelled = False
+        limit = max(1, int(self._p.max_parallel_jobs))
+
+        while pending or active:
+            progressed = False
+            waiting = False
+            for slot in list(active):
+                req = requests[slot.index]
+                i = slot.index
+                status = self._c.executor.poll(slot.handle)
+                if status.state in (JobState.RUNNING, JobState.STARTING, JobState.QUEUED,
+                                    JobState.WAITING_LICENSE):
+                    waiting = True
+                    continue
+                progressed = True
+                active.remove(slot)
+                if status.state == JobState.FINISHED:
+                    try:
+                        result = self._read(req, slot, mappings[i])
+                    except MatfitError as e:
+                        st = "failed" if e.code == ErrorCode.NUMERICAL_FAILURE else "not_evaluated"
+                        outcomes[i] = self._finish(req, fps[i], slot.attempt, st, None, e.code, slot.handle)
+                    else:
+                        outcomes[i] = self._finish(req, fps[i], slot.attempt, "finished", result, None,
+                                                   slot.handle)
+                    continue
+                if status.state == JobState.CANCELLED:
+                    outcomes[i] = self._finish(req, fps[i], slot.attempt, "cancelled", None,
+                                               ErrorCode.CANCELLED, slot.handle)
+                    continue
+                code = status.error_code
+                if code == ErrorCode.LICENSE_UNAVAILABLE:
+                    license_retries[i] += 1
+                    if license_retries[i] > self._p.license_max_retries:
+                        outcomes[i] = self._finish(req, fps[i], slot.attempt, "failed", None, code,
+                                                   slot.handle)
+                    else:
+                        self._record(req, JobState.WAITING_LICENSE, slot.attempt, fps[i], slot.handle)
+                        self._sleep(self._p.license_wait_s)
+                        pending.appendleft(i)
+                elif code == ErrorCode.SOLVER_TIMEOUT:
+                    if attempts[i] < self._p.max_attempts:
+                        self._record(req, JobState.FAILED, slot.attempt, fps[i], slot.handle)
+                        self._sleep(self._p.backoff_s)
+                        pending.appendleft(i)
+                    else:
+                        outcomes[i] = self._finish(req, fps[i], slot.attempt, "not_evaluated", None, code,
+                                                   slot.handle)
+                elif code == ErrorCode.OUTPUT_MISSING:
+                    outcomes[i] = self._finish(req, fps[i], slot.attempt, "not_evaluated", None, code,
+                                               slot.handle)
+                elif code == ErrorCode.NUMERICAL_FAILURE:
+                    outcomes[i] = self._finish(req, fps[i], slot.attempt, "failed", None, code, slot.handle)
+                else:  # UNKNOWN 등: 분류 불가
+                    outcomes[i] = self._finish(req, fps[i], slot.attempt, "failed", None,
+                                               code or ErrorCode.INTERNAL, slot.handle)
+
+            if not cancelled and (pending or active) and self._should_cancel():
+                cancelled = True
+            if cancelled:
+                for slot in active:
+                    self._c.executor.cancel(slot.handle)
+                    outcomes[slot.index] = self._finish(requests[slot.index], fps[slot.index],
+                                                        slot.attempt, "cancelled", None,
+                                                        ErrorCode.CANCELLED, slot.handle)
+                active.clear()
+                while pending:
+                    i = pending.popleft()
+                    outcomes[i] = EvalOutcome(requests[i].job_id, "cancelled", None, ErrorCode.CANCELLED,
+                                              attempts[i], fps[i])
+                break
+
+            while pending and len(active) < limit:
+                if self._should_cancel():
+                    cancelled = True
+                    break
+                i = pending.popleft()
+                req = requests[i]
+                attempts[i] += 1
+                attempt = attempts[i]
+                workdir = WorkspaceRef(f"{req.workspace.path}/attempt-{attempt:04d}")
+                try:
+                    deck = self._c.deck_builder.build(simulation_case(req), req.model.setup.output_request,
+                                                      workdir)
+                except MatfitError as e:
+                    outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code)
+                    progressed = True
+                    continue
+                mappings[i] = deck.output_mapping
+                spec = JobSpec(req.job_id, workdir, deck, self._p.ncpu, self._p.memory,
+                               self._p.job_timeout_s, fps[i])
+                self._record(req, JobState.STARTING, attempt, fps[i])
+                try:
+                    handle = self._c.executor.submit(spec)
+                except MatfitError as e:
+                    outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code)
+                    progressed = True
+                    continue
+                self._record(req, JobState.RUNNING, attempt, fps[i], handle)
+                active.append(_Slot(i, attempt, handle, workdir))
+            if cancelled:
+                continue
+            if waiting and not progressed:
+                self._sleep(self._p.poll_interval_s)
+        return [o for o in outcomes]  # type: ignore[misc]

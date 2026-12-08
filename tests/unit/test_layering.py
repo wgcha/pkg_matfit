@@ -39,12 +39,22 @@ FORBIDDEN = {
 
 def _imports(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    # 상대 import 해석용 현재 패키지 경로 (ap_pkg_matfit.domain ...)
+    pkg_parts = ["ap_pkg_matfit", *path.relative_to(PKG).parent.parts]
     names: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.extend(a.name for a in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            names.append(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0:
+                if node.module:
+                    names.append(node.module)
+                continue
+            base = pkg_parts[: len(pkg_parts) - (node.level - 1)]
+            if node.module:
+                names.append(".".join([*base, node.module]))
+            else:
+                names.extend(".".join([*base, a.name]) for a in node.names)
     return names
 
 

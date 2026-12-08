@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import dataclasses
+import json
+
+import pytest
+import yaml
+
+from ap_pkg_matfit.application.recipe_compiler import RecipeCompiler
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
+from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
+from ap_pkg_matfit.infrastructure.files.recipe_io import load_recipe_text
+from tests.fixtures.make_project import make_project, recipe_text
+
+
+@pytest.fixture(scope="module")
+def proj(tmp_path_factory):
+    fx = make_project(tmp_path_factory.mktemp("compiler"), budgets=(4, 3))
+    app = fx.app()
+    catalog = FileProfileCatalog(fx.root)
+    compiler = RecipeCompiler(app.registry, app.project_service.load(), catalog, LocalProjectFiles(fx.root))
+    return fx, compiler, catalog
+
+
+def _spec(mutate=None):
+    data = yaml.safe_load(recipe_text(budgets=(4, 3)))
+    if mutate:
+        mutate(data)
+    return load_recipe_text(json.dumps(data), "json")
+
+
+def _compile(proj, mutate=None, profile="mock_test", **kw):
+    _, compiler, catalog = proj
+    return compiler.compile(_spec(mutate), catalog.execution(profile), recipe_sha256="0" * 64, **kw)
+
+
+def _fails(proj, mutate, code=ErrorCode.INVALID_INPUT, **kw):
+    with pytest.raises(MatfitError) as e:
+        _compile(proj, mutate, **kw)
+    assert e.value.code == code, e.value.issues
+    assert e.value.issues
+    return e.value
+
+
+def test_compiles_two_stage_plan(proj):
+    plan = _compile(proj)
+    assert [(s.stage_id, s.kind) for s in plan.stages] == [
+        ("static_fit", "fit"), ("impact_fit", "fit"), ("validation", "validate")]
+    s1, s2, _ = plan.stages
+    assert s1.result_dir == "results/stage1" and s1.lock_output == "static_properties"
+    assert s2.lock_source is not None and s2.lock_source.kind == "internal"
+    assert s1.batch_size == plan.profile.max_parallel_jobs
+    assert s1.search.keys == ("die.static_e", "emc.static_e")
+    assert s1.search.lower == (1.0e5, 1.5e4)
+    assert len(s1.observations) == 2 and plan.validation_required
+    assert plan.comparison_sets[0].set_id == "drop_holdout_a_b"
+
+
+def test_plan_hash_deterministic(proj):
+    assert _compile(proj).plan_hash() == _compile(proj).plan_hash()
+    assert _compile(proj).plan_hash() != _compile(proj, lambda d: d.update(seed=8)).plan_hash()
+
+
+def test_unknown_case_and_plugin(proj):
+    _fails(proj, lambda d: d["stages"][0]["cases"].append("nope"))
+    _fails(proj, lambda d: d["project_inputs"].update(material_model="elastic_erosion@1"), ErrorCode.NOT_FOUND)
+    _fails(proj, lambda d: d["stages"][0]["optimizer"].update(id="cmaes@1"), ErrorCode.NOT_FOUND)
+
+
+def test_case_test_mismatch(proj):
+    e = _fails(proj, lambda d: d["stages"][0]["cases"].append("impact_a_30"))
+    assert any("시험" in i.message for i in e.issues)
+
+
+def test_lock_from_must_reference_earlier_stage(proj):
+    def later(d):
+        d["stages"][0]["lock_from"] = "impact_fit.static_properties"
+        d["stages"][1]["outputs"] = {"lock": "static_properties"}
+    _fails(proj, later)
+    _fails(proj, lambda d: d["stages"][1].update(lock_from="static_fit.unknown"))
+
+
+def test_key_overlap(proj):
+    e = _fails(proj, lambda d: d["stages"][1]["material_keys"].append("die.static_e"), ErrorCode.KEY_OVERLAP)
+    assert [i.path for i in e.issues] == ["stages[1].material_keys.die.static_e"]
+
+
+def test_role_mismatch(proj):
+    _fails(proj, lambda d: d["stages"][0]["material_keys"].append("emc.dynamic_e"))
+    _fails(proj, lambda d: d["stages"][0]["material_keys"].append("emc.unknown"))
+
+
+def test_synthetic_rejected_for_non_synthetic_profile(proj, tmp_path):
+    _, compiler, catalog = proj
+    prof = dataclasses.replace(catalog.execution("mock_test"), synthetic_allowed=False)
+    with pytest.raises(MatfitError) as e:
+        compiler.compile(_spec(), prof, recipe_sha256="0" * 64)
+    assert e.value.code == ErrorCode.INVALID_INPUT
+    assert any("합성" in i.message for i in e.value.issues)
+
+
+def test_validation_overlap_with_fit_cases(proj):
+    def overlap(d):
+        d["stages"][1]["cases"] = ["impact_a_30", "drop_a"]
+    e = _fails(proj, overlap)
+    assert any("겹침" in i.message for i in e.issues)
+
+
+def test_model_only_rows(proj):
+    plan = _compile(proj, mode="model_only")
+    assert {s.kind for s in plan.stages} == {"model"}
+    assert [s.cases[0].case_id for s in plan.stages] == ["bend_a_front", "bend_a_rear", "impact_a_30", "impact_a_44"]
+    plan = _compile(proj, mode="model_only", case_ids=("impact_a_44",))
+    assert [(s.stage_id, s.result_dir) for s in plan.stages] == [("model-impact_a_44", "models")]
+    _fails(proj, None, mode="model_only", case_ids=("ghost",))
+
+
+def test_project_lock_missing_or_hash_mismatch(proj):
+    fx = proj[0]
+    def lock_ref(ref):
+        return lambda d: d["stages"][1].update(lock_from=ref)
+    _fails(proj, lock_ref("project:library/none.json#sha256=" + "0" * 64), ErrorCode.NOT_FOUND)
+    p = fx.root / "library" / "lock_x.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{}", encoding="utf-8")
+    _fails(proj, lock_ref("project:library/lock_x.json#sha256=" + "0" * 64), ErrorCode.HASH_MISMATCH)

@@ -1,0 +1,530 @@
+"""Application 포트(Protocol)와 포트 경계 DTO.
+
+레시피 DTO(`RecipeSpec` 계열)와 RunStore DTO(`JobRecord`, `RunUpdate` …)는 Application이 직접 쓰므로
+여기 정의하고 `infrastructure.files.recipe_io`·`infrastructure.storage.sqlite_runs`가 다시 내보낸다.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import TYPE_CHECKING, Literal, Mapping, Protocol, Sequence
+
+from ap_pkg_matfit.domain.curves import CurveSeries
+from ap_pkg_matfit.domain.errors import ErrorCode
+from ap_pkg_matfit.domain.geometry import Geometry
+from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.materials import MaterialState, ParameterSet
+from ap_pkg_matfit.domain.refs import RunId
+from ap_pkg_matfit.domain.mesh import MeshResult, MeshSpec
+from ap_pkg_matfit.domain.objectives import GatePolicy, ObjectiveSpec
+from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
+from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.tests import OutputRequest, TestSetup
+
+from .events import NewEvent, RunEvent, RunStatus
+
+if TYPE_CHECKING:
+    from .approval_service import ApprovedMaterialSet
+    from .publish_service import ReportData
+    from .virtual_test_service import DesignStudyResult
+
+
+class Clock(Protocol):
+    def now_utc(self) -> str: ...
+
+
+DEFAULT_LICENSE_PATTERNS: tuple[str, ...] = (r"(?i)LICENSE.*unavailable", r"(?i)No license")
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionProfile:
+    profile_id: str
+    solver_ref: str                                    # "mock@1" | "lsdyna@1"
+    executor: Literal["local_process", "in_process"] = "local_process"  # 클러스터는 예약, 구현 없음
+    solver_mode: Literal["smp", "mpp"] = "smp"
+    solver_command: tuple[str, ...] = ()               # 자리표시 {input} {ncpu} {memory}
+    ncpu: int = 1
+    memory: str = ""
+    max_parallel_jobs: int = 1
+    job_timeout_s: float = 3600.0
+    poll_interval_s: float = 1.0
+    max_attempts: int = 3
+    backoff_s: float = 30.0
+    license_wait_s: float = 60.0                       # 10 ≤ 값 ≤ 600 (설계서 §11-2)
+    license_max_retries: int = 10
+    lease_s: float = 60.0
+    synthetic_allowed: bool = False
+    # 솔버 로그에서 라이선스 부족을 판별하는 정규식(비0 종료일 때 local_process가 사용)
+    license_patterns: tuple[str, ...] = DEFAULT_LICENSE_PATTERNS
+
+
+@dataclass(frozen=True, slots=True)
+class CardContext:
+    solver_ref: str
+    unit_system: str                                   # == REQUIRED_UNIT_SYSTEM
+    mid_map: tuple[tuple[str, int], ...]               # 재료 키 → MID
+    mid_range: tuple[int, int] = (1, 999)
+    title_prefix: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class CardBundle:
+    model_ref: str
+    encoder_version: str
+    text: str
+    mids: tuple[tuple[str, int], ...]
+    sha256: str
+
+
+class MaterialEncoder(Protocol):
+    model_ref: str
+    encoder_version: str
+
+    def encode(self, state: MaterialState, ctx: CardContext) -> CardBundle: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelMap:
+    channel: str
+    source: str
+    entity_id: int
+    component: str
+    sign: float = 1.0
+    scale: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class OutputMapping:
+    channels: tuple[ChannelMap, ...]
+    curves: tuple[tuple[str, str, str], ...]           # (곡선 이름, x 채널, y 채널); x="time"이면 시간축
+
+
+_MESH_FP: dict[int, tuple[MeshResult, str]] = {}
+
+
+def _cached_mesh_fingerprint(mesh: MeshResult) -> str:
+    """MeshResult.fingerprint() 메모(불변 객체이므로 id로 캐시; 참조를 쥐어 id 재사용을 막는다)."""
+    hit = _MESH_FP.get(id(mesh))
+    if hit is not None and hit[0] is mesh:
+        return hit[1]
+    if len(_MESH_FP) >= 256:
+        _MESH_FP.clear()
+    fp = mesh.fingerprint()
+    _MESH_FP[id(mesh)] = (mesh, fp)
+    return fp
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class SimulationCase:
+    job_id: str
+    case: CaseSpec
+    setup: TestSetup
+    geometry: Geometry
+    mesh: MeshResult
+    material: MaterialState
+    card_context: CardContext
+    locked_keys: tuple[str, ...] = ()
+    lock_static_hash: str | None = None
+
+    def input_fingerprint(self) -> str:
+        return content_hash({
+            "case": self.case, "setup": self.setup, "mesh": _cached_mesh_fingerprint(self.mesh),
+            "material": self.material, "ctx": self.card_context,
+            "lock_static_hash": self.lock_static_hash,
+        })
+
+
+@dataclass(frozen=True, slots=True)
+class DeckRef:
+    main: ArtifactRef
+    includes: tuple[ArtifactRef, ...]
+    output_mapping: OutputMapping
+    fingerprint: str
+
+
+@dataclass(frozen=True, slots=True)
+class JobSpec:
+    job_id: str
+    workdir: WorkspaceRef
+    deck: DeckRef
+    ncpu: int
+    memory: str
+    timeout_s: float
+    input_fingerprint: str
+
+
+@dataclass(frozen=True, slots=True)
+class JobHandle:
+    job_id: str
+    pid: int | None
+    started_utc: str
+    scheduler_id: str | None = None
+
+
+class JobState(StrEnum):
+    QUEUED = "queued"
+    STARTING = "starting"
+    RUNNING = "running"
+    WAITING_LICENSE = "waiting_license"
+    FINISHED = "finished"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class JobStatus:
+    state: JobState
+    exit_code: int | None = None
+    error_code: ErrorCode | None = None
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RawResultRef:
+    job_id: str
+    workdir: WorkspaceRef
+    files: tuple[ArtifactRef, ...]
+
+
+class DeckBuilder(Protocol):
+    def build(self, case: SimulationCase, request: OutputRequest, target: WorkspaceRef) -> DeckRef: ...
+
+
+class JobExecutor(Protocol):
+    def submit(self, spec: JobSpec) -> JobHandle: ...
+
+    def poll(self, handle: JobHandle) -> JobStatus: ...
+
+    def cancel(self, handle: JobHandle) -> None: ...
+
+
+class ResultReader(Protocol):
+    def read(self, raw: RawResultRef, mapping: OutputMapping) -> SimulationResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SolverCapabilities:
+    solver_ref: str
+    tests: tuple[str, ...]
+    material_models: tuple[str, ...]
+    channels: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SolverComponents:
+    deck_builder: DeckBuilder
+    executor: JobExecutor
+    reader: ResultReader
+    encoders: tuple[tuple[str, MaterialEncoder], ...]
+
+
+class SolverProvider(Protocol):
+    solver_ref: str
+
+    def capabilities(self) -> SolverCapabilities: ...
+
+    def components(self, profile: ExecutionProfile) -> SolverComponents: ...
+
+
+class ProjectFiles(Protocol):     # 프로젝트 루트 기준 상대 경로만 받는다
+    def write_bytes_atomic(self, rel: str, data: bytes, kind: str, format_version: int = 1) -> ArtifactRef: ...
+
+    def write_json_atomic(self, rel: str, obj: object, kind: str) -> ArtifactRef: ...
+
+    def read_bytes(self, rel: str, expect_sha256: str | None = None) -> bytes: ...
+
+    def read_json(self, rel: str) -> object: ...
+
+    def exists(self, rel: str) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationProfile:
+    """독립 검증(순위 비교) 프로필: 비교 지표와 우열 방향·동률 허용차."""
+    profile_id: str
+    metric: str
+    better: Literal["higher", "lower"]
+    tie_tolerance: float = 0.03
+
+
+class ProfileCatalog(Protocol):
+    def execution(self, profile_id: str) -> ExecutionProfile: ...
+
+    def objective(self, objective_id: str) -> ObjectiveSpec: ...
+
+    def gate(self, profile_id: str, policy: str) -> GatePolicy: ...
+
+    def mesh(self, mesh_id: str) -> MeshSpec: ...
+
+    def validation(self, profile_id: str) -> ValidationProfile: ...
+
+
+# ---------------------------------------------------------------- 레시피 v1
+
+@dataclass(frozen=True, slots=True)
+class OptimizerSpec:
+    id: str
+    max_evaluations: int
+    batch_size: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GateRef:
+    policy: Literal["stop", "continue_with_warning"]
+    profile: str
+
+
+@dataclass(frozen=True, slots=True)
+class StageSpec:
+    id: str
+    test: str
+    cases: tuple[str, ...]
+    material_keys: tuple[str, ...]
+    optimizer: OptimizerSpec
+    objective: str
+    gate: GateRef
+    outputs: tuple[tuple[str, str], ...] = ()
+    lock_from: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectInputs:
+    package: str
+    material_model: str
+    mesh: str
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationSpec:
+    profile: str
+    comparison_sets: tuple[str, ...]
+    required_for_release: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PublishSpec:
+    approval_mode: Literal["manual", "preauthorized"] = "manual"
+    outputs: tuple[str, ...] = ("html", "csv")
+    retention_profile: str = "keep_all"
+    preauthorization_policy: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeSpec:
+    schema_version: int
+    id: str
+    revision: int
+    execution_profile: str
+    project_inputs: ProjectInputs
+    stages: tuple[StageSpec, ...]
+    seed: int = 0
+    validation: ValidationSpec | None = None
+    publish: PublishSpec = PublishSpec()
+
+
+class RecipeReader(Protocol):
+    def read(self, rel_path: str) -> tuple[RecipeSpec, str]: ...   # (spec, 원본 sha256)
+
+
+@dataclass(frozen=True, slots=True)
+class ImportSpec:
+    x_column: str
+    y_column: str
+    x_unit: str
+    y_unit: str
+    x_kind: str
+    sign_x: float = 1.0
+    sign_y: float = 1.0
+    delimiter: str = ","
+    skip_rows: int = 0
+    replicate_id: str = ""
+
+
+class CurveImporter(Protocol):
+    def read(self, source: ArtifactRef, mapping: ImportSpec) -> CurveSeries: ...
+
+
+# ---------------------------------------------------------------- RunStore
+
+@dataclass(frozen=True, slots=True)
+class JobRecord:
+    job_id: str
+    stage_id: str
+    candidate_id: str | None
+    case_id: str
+    state: JobState
+    attempt: int
+    input_fingerprint: str
+    pid: int | None
+    result_path: str | None
+    result_sha256: str | None
+    error_code: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointPointer:
+    seq: int
+    path: str
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class RunUpdate:
+    expected_generation: int
+    status: RunStatus | None = None
+    jobs: tuple[JobRecord, ...] = ()
+    events: tuple[NewEvent, ...] = ()
+    checkpoint: CheckpointPointer | None = None
+    error_code: str | None = None
+    approval_state: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RunState:
+    run_id: str
+    status: RunStatus
+    plan_hash: str
+    generation: int
+    owner: str | None
+    heartbeat_utc: str | None
+    cancel_requested: bool
+    last_checkpoint: CheckpointPointer | None
+    jobs: tuple[JobRecord, ...]
+    approval_state: str
+    error_code: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RunSummary:
+    run_id: str
+    status: RunStatus
+    approval_state: str
+    stage_id: str | None
+    done_count: int
+    planned_count: int | None
+    last_seq: int
+    error_code: str | None
+    updated_utc: str
+
+
+@dataclass(frozen=True, slots=True)
+class Claim:
+    run_id: str
+    generation: int
+
+
+class WorkerLauncher(Protocol):
+    """프로젝트용 worker를 UI·CLI와 분리된 프로세스로 띄운다(stage6 §2). 이미 살아 있는 worker가 있으면 아무것도 하지 않는다."""
+
+    def launch(self, project_root: str) -> None: ...
+
+
+class WorkerPresence(Protocol):
+    """프로젝트별 worker 등록부(세대 번호 + heartbeat). WorkerRuntime.loop가 사용한다.
+
+    `register(generation)`: launcher가 예약한 세대로 등록(세대가 이미 바뀌었으면 None),
+    `generation=None`이면 살아 있는 worker가 없을 때만 새 세대를 잡는다(없으면 None, 등록 없이 실행).
+    `beat`: heartbeat 갱신. 세대가 바뀌었으면 False(이 worker는 대체됨 → 다음 실행 전에 종료).
+    """
+
+    def register(self, generation: int | None) -> int | None: ...
+
+    def beat(self, generation: int) -> bool: ...
+
+    def release(self, generation: int) -> None: ...
+
+
+class RunStore(Protocol):
+    def create_run(self, run_id: str, plan_hash: str, input_fingerprint: str,
+                   parent_run_id: str | None) -> None: ...
+
+    def claim_next(self, worker_id: str) -> Claim | None: ...
+
+    def heartbeat(self, claim: Claim) -> None: ...
+
+    def commit(self, run_id: str, update: RunUpdate) -> None: ...
+
+    def load(self, run_id: str) -> RunState: ...
+
+    def summary(self, run_id: str) -> RunSummary: ...
+
+    def list_runs(self) -> Sequence[RunSummary]: ...
+
+    def events(self, run_id: str, after_seq: int, limit: int = 1000) -> list[RunEvent]: ...
+
+    def request_cancel(self, run_id: str) -> RunStatus: ...
+
+    def requeue(self, run_id: str) -> None: ...
+
+
+# ---------------------------------------------------------------- 단계 4: 리포트·카드 발행·아카이브
+
+class ReportRenderer(Protocol):
+    def render(self, data: "ReportData", target: WorkspaceRef) -> Sequence[ArtifactRef]: ...
+
+    # 단계 5: 설계안 비교 리포트(comparison_report.html, metrics_summary.csv, curves_overlay.csv)
+    def render_study(self, result: "DesignStudyResult", curves: Mapping[tuple[str, str], CurveSeries],
+                     target: WorkspaceRef) -> Sequence[ArtifactRef]: ...
+
+
+class MatExporter(Protocol):
+    def write(self, approved: "ApprovedMaterialSet", ctx: CardContext, target: WorkspaceRef) -> ArtifactRef: ...
+
+
+class Archiver(Protocol):
+    def write(self, run_id: str, target_rel: str) -> ArtifactRef: ...
+
+
+# ---------------------------------------------------------------- 단계 5: 물성 라이브러리·MatNexus
+
+CARD_SOURCES = ("stage_result", "local", "matnexus")
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialCardRecord:
+    card_id: str                                   # "mc-" + card.k sha256[:12]
+    name: str
+    model_ref: str                                 # "plastic_erosion@1"
+    source: Literal["stage_result", "local", "matnexus"]
+    source_ref: str                                # run_id/decision_id, 원본 파일명, 또는 "<mat_id>@<version>"
+    unit_system: str                               # == REQUIRED_UNIT_SYSTEM
+    materials: tuple[tuple[str, int], ...]         # 재료 키 → 카드 MID
+    parameters: ParameterSet | None                # 판독 불가 카드는 None
+    card: ArtifactRef                              # library/materials/<card_id>/card.k
+    validation_history: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CardMeta:
+    name: str
+    model_ref: str
+    materials: tuple[tuple[str, int], ...]
+    unit_system: str
+    source: Literal["local", "matnexus"] = "local"
+    source_ref: str = ""
+    notes: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialQuery:
+    model_ref: str | None = None
+    source: str | None = None
+    text: str = ""
+
+
+class MaterialLibrary(Protocol):
+    def list(self, filter: MaterialQuery) -> Sequence[MaterialCardRecord]: ...
+
+    def get(self, card_id: str) -> MaterialCardRecord: ...
+
+    def import_card(self, source: ArtifactRef, meta: CardMeta) -> MaterialCardRecord: ...
+
+    def import_folder(self, folder: str) -> MaterialCardRecord: ...       # card.k + meta.json 한 쌍
+
+    def register_approved(self, run_id: RunId) -> MaterialCardRecord: ...
+
+
+class MatNexusClient(Protocol):
+    def fetch_card(self, mat_id: str, version: str) -> MaterialCardRecord: ...

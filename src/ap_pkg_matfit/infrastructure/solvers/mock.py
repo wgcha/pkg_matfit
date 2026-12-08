@@ -1,0 +1,323 @@
+"""결정적 Mock 솔버 `mock@1` (in-process). 난수 없는 순수 응답 모델로 덱·잡·결과 경로를 검증한다."""
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field
+from typing import Callable
+
+import numpy as np
+
+from ap_pkg_matfit.application.ports import (
+    CardBundle, CardContext, ChannelMap, Clock, DeckRef, ExecutionProfile, JobHandle, JobSpec, JobState,
+    JobStatus, OutputMapping, RawResultRef, SimulationCase, SolverCapabilities, SolverComponents,
+    _cached_mesh_fingerprint,
+)
+from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.hashing import canonical_json, content_hash, sha256_bytes, to_jsonable
+from ap_pkg_matfit.domain.materials import MaterialState, static_field_hash
+from ap_pkg_matfit.domain.refs import WorkspaceRef
+from ap_pkg_matfit.domain.results import SimulationResult
+
+from ..files.project_files import LocalProjectFiles
+
+SOLVER_REF = "mock@1"
+MODEL_REF = "plastic_erosion@1"
+_TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1")
+_CHANNELS = ("punch_force", "punch_displacement", "contact_force", "impactor_displacement")
+# plastic_erosion@1 파라미터 단위(인코더가 아는 모델 표) — 덱 정적 필드 지문 재계산용
+_PARAM_UNITS = {
+    "rho": U.DENSITY, "nu": U.DIMENSIONLESS, "static_e": U.STRESS, "sigma_y": U.STRESS, "etan": U.STRESS,
+    "dynamic_e": U.STRESS, "tens_stress": U.STRESS, "tens_strain": U.DIMENSIONLESS,
+    "comp_pressure": U.STRESS, "comp_strain": U.DIMENSIONLESS,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class MockOptions:
+    fail_jobs: tuple[tuple[str, ErrorCode], ...] = ()   # job_id 부분문자열 → 주입 오류
+    license_busy_polls: int = 0                         # 처음 n회 submit을 LICENSE_UNAVAILABLE
+    crash_after_jobs: int | None = None                 # n번째 결과 기록 뒤(다음 submit에서) InjectedCrash
+    on_submit: Callable[[str], None] | None = None      # 테스트 훅(취소 등)
+
+
+class InjectedCrash(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class SimulationResultPayload:
+    case_id: str
+    curves: tuple[tuple[str, str, tuple[float, ...], tuple[float, ...]], ...]   # (이름, x_kind, x, y)
+
+
+# ---------------------------------------------------------------- 응답 모델 (순수)
+
+def _deck_payload(case: SimulationCase) -> dict:
+    static_hash = None
+    if case.locked_keys:
+        params = case.material.parameters
+        units = {k: _PARAM_UNITS[k.partition(".")[2]] for k in case.locked_keys
+                 if k.partition(".")[2] in _PARAM_UNITS}
+        static_hash = static_field_hash(params, case.locked_keys, case.material.model_id,
+                                        case.material.schema_version, units)
+    g = case.geometry
+    return to_jsonable({
+        "solver_ref": SOLVER_REF, "case": case.case, "setup": case.setup,
+        "geometry": {"layers": g.layers, "layer_z": g.layer_z, "length_mm": g.length_mm,
+                     "width_mm": g.width_mm, "flexure": g.flexure},
+        "mesh_fingerprint": _cached_mesh_fingerprint(case.mesh), "material": case.material,
+        "card_context": case.card_context, "locked_keys": case.locked_keys,
+        "lock_static_hash": case.lock_static_hash, "static_hash": static_hash,
+    })  # type: ignore[return-value]
+
+
+def _bending_ei(d: dict) -> float:
+    fields = {m["material"]: dict(m["fields"]) for m in d["material"]["materials"]}
+    b = float(d["geometry"]["width_mm"])
+    z = d["geometry"]["layer_z"]
+    ea = es = 0.0
+    parts = []
+    for i, la in enumerate(d["geometry"]["layers"]):
+        f = fields.get(la["material"])
+        if f is None or "e" not in f:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"층 재료 {la['material']}의 e가 없다")
+        t = float(la["thickness_mm"])
+        zc = 0.5 * (z[i] + z[i + 1])
+        parts.append((f["e"], t, zc))
+        ea += f["e"] * b * t
+        es += f["e"] * b * t * zc
+    zn = es / ea
+    return sum(e * (b * t**3 / 12.0 + b * t * (zc - zn) ** 2) for e, t, zc in parts)
+
+
+def _respond(d: dict) -> SimulationResultPayload:
+    setup = d["setup"]
+    kind = setup["jig"]["kind"]
+    flex = d["geometry"]["flexure"]
+    span = float(flex["span_mm"])
+    h = float(d["geometry"]["layer_z"][-1])
+    b = float(d["geometry"]["width_mm"])
+    ei = _bending_ei(d)
+    if kind == "four_point":
+        a = (span - float(flex["load_span_mm"])) / 2.0
+        k = 48.0 * ei / (span**3 * (3.0 * a / span - 4.0 * a**3 / span**3))
+        lever = span - float(flex["load_span_mm"])
+    else:
+        k = 48.0 * ei / span**3
+        lever = span
+    fields = [dict(m["fields"]) for m in d["material"]["materials"]]
+    strains = [f["mxeps"] for f in fields if f.get("mxeps", 0) > 0]
+    d_fail = min(strains) * span**2 / (6.0 * h) if strains else math.inf
+    load = setup["load"]
+    v = float(load["velocity_mm_s"])
+    if kind != "compact_impact":
+        d_end = v * float(load["end_time_s"])
+        x = np.linspace(0.0, d_end, 101)
+        y = k * x * (1.0 - 0.05 * (x / d_end) ** 2)
+        yielding = [f for f in fields if "sigy" in f]
+        if yielding:
+            f0 = min(yielding, key=lambda f: f["sigy"])
+            fy = f0["sigy"] * 2.0 * b * h**2 / (3.0 * lever)
+            dy = fy / k
+            if dy < d_end:
+                fdy = k * dy * (1.0 - 0.05 * (dy / d_end) ** 2)
+                slope = k * f0.get("etan", 0.0) / f0["e"]
+                y = np.where(x > dy, fdy + slope * (x - dy), y)
+        y = np.where(x > d_fail, 0.0, y)
+        return SimulationResultPayload(d["case"]["case_id"], (
+            ("force_displacement", "displacement", tuple(x.tolist()), tuple(y.tolist())),))
+    m = float(load["impactor_mass_t"])
+    w = math.sqrt(k / m)
+    t = np.linspace(0.0, math.pi / w, 201)
+    force = m * v * w * np.sin(w * t)
+    disp = (v / w) * np.sin(w * t)
+    if v / w > d_fail:
+        t_fail = math.asin(d_fail * w / v) / w
+        force = np.where(t > t_fail, 0.0, force)
+    return SimulationResultPayload(d["case"]["case_id"], (
+        ("force_time", "time", tuple(t.tolist()), tuple(force.tolist())),
+        ("force_displacement", "displacement", tuple(disp[:101].tolist()), tuple(force[:101].tolist())),
+    ))
+
+
+def mock_response(case: SimulationCase) -> SimulationResultPayload:
+    return _respond(_deck_payload(case))
+
+
+def payload_curves(payload: SimulationResultPayload, synthetic: bool = False) -> dict[str, CurveSeries]:
+    out = {}
+    for name, xk, x, y in payload.curves:
+        kind = AxisKind(xk)
+        out[name] = CurveSeries(np.array(x), np.array(y), kind, AxisKind.FORCE,
+                                U.TIME if kind == AxisKind.TIME else U.LENGTH, U.FORCE, source_sha256=None,
+                                synthetic=synthetic, label=name)
+    return out
+
+
+# ---------------------------------------------------------------- 구성 요소
+
+class MockMaterialEncoder:  # MaterialEncoder
+    model_ref = MODEL_REF
+    encoder_version = "mock-json/1"
+
+    def encode(self, state: MaterialState, ctx: CardContext) -> CardBundle:
+        U.require_unit_system(ctx.unit_system)
+        U.require_unit_system(state.unit_system)
+        mids = dict(ctx.mid_map)
+        lo, hi = ctx.mid_range
+        if len(set(mids.values())) != len(mids) or any(not (lo <= v <= hi) for v in mids.values()):
+            raise MatfitError(ErrorCode.CARD_INVALID, "MID 중복 또는 범위 밖")
+        missing = [m.material for m in state.materials if m.material not in mids]
+        if missing:
+            raise MatfitError(ErrorCode.CARD_INVALID, f"MID 매핑 없음: {missing}")
+        text = canonical_json({
+            "model": state.model_id, "schema_version": state.schema_version, "unit_system": state.unit_system,
+            "materials": [{"mid": mids[m.material], "title": ctx.title_prefix + m.material,
+                           "fields": dict(m.fields)} for m in state.materials],
+        }).decode("utf-8")
+        used = tuple(sorted((m.material, mids[m.material]) for m in state.materials))
+        return CardBundle(self.model_ref, self.encoder_version, text, used, sha256_bytes(text.encode("utf-8")))
+
+
+def _mapping(kind: str) -> OutputMapping:
+    if kind == "compact_impact":
+        return OutputMapping(
+            (ChannelMap("contact_force", "mock", 0, "z"), ChannelMap("impactor_displacement", "mock", 0, "z")),
+            (("force_time", "time", "contact_force"),
+             ("force_displacement", "impactor_displacement", "contact_force")))
+    return OutputMapping(
+        (ChannelMap("punch_force", "mock", 0, "z"), ChannelMap("punch_displacement", "mock", 0, "z")),
+        (("force_displacement", "punch_displacement", "punch_force"),))
+
+
+class MockDeckBuilder:  # DeckBuilder
+    def __init__(self, files: LocalProjectFiles, encoder: MockMaterialEncoder) -> None:
+        self._files = files
+        self._encoder = encoder
+
+    def build(self, case: SimulationCase, request, target: WorkspaceRef) -> DeckRef:
+        U.require_unit_system(case.card_context.unit_system)
+        if not case.mesh.ok:
+            raise MatfitError(ErrorCode.MESH_INVALID, "메쉬 검사 실패 모델로 덱을 만들 수 없다")
+        payload = _deck_payload(case)
+        if case.lock_static_hash is not None and payload["static_hash"] != case.lock_static_hash:
+            raise MatfitError(ErrorCode.LOCK_MISMATCH, "덱 정적 필드 지문이 Lock과 다르다")
+        payload["output_request"] = to_jsonable(request)
+        bundle = self._encoder.encode(case.material, case.card_context)
+        mat = self._files.write_json_atomic(f"{target.path}/material.json", bundle, kind="mock_material")
+        main = self._files.write_json_atomic(f"{target.path}/deck.json", payload, kind="mock_deck")
+        return DeckRef(main, (mat,), _mapping(case.setup.jig.kind), content_hash(payload))
+
+
+@dataclass
+class _MockState:
+    submitted: int = 0
+    finished_polls: int = 0
+    busy_left: int = 0
+    crashed: bool = False
+    statuses: dict[str, JobStatus] = field(default_factory=dict)
+
+
+class MockExecutor:  # JobExecutor
+    def __init__(self, files: LocalProjectFiles, options: MockOptions, state: _MockState, clock: Clock | None) -> None:
+        self._files = files
+        self._opt = options
+        self._st = state
+        self._clock = clock
+
+    @staticmethod
+    def _log_path(workdir: str) -> str:
+        parts = workdir.split("/")
+        if len(parts) >= 2 and parts[0] == "runs":
+            return f"runs/{parts[1]}/mock_submissions.jsonl"
+        return "/".join(parts[:-1] + ["mock_submissions.jsonl"]) if len(parts) > 1 else "mock_submissions.jsonl"
+
+    def submit(self, spec: JobSpec) -> JobHandle:
+        if self._opt.on_submit is not None:
+            self._opt.on_submit(spec.job_id)
+        st = self._st
+        if (self._opt.crash_after_jobs is not None and not st.crashed
+                and st.finished_polls >= self._opt.crash_after_jobs):
+            st.crashed = True
+            raise InjectedCrash(f"주입된 중단: {st.finished_polls}건 완료 후")
+        st.submitted += 1
+        sid = f"mock-{st.submitted}"
+        wd = spec.workdir.path
+        self._files.append_line(self._log_path(wd), json.dumps(
+            {"job_id": spec.job_id, "attempt_dir": wd.rsplit("/", 1)[-1]}, sort_keys=True))
+        handle = JobHandle(spec.job_id, None, self._clock.now_utc() if self._clock else "", sid)
+        if st.busy_left > 0:
+            st.busy_left -= 1
+            st.statuses[sid] = JobStatus(JobState.FAILED, None, ErrorCode.LICENSE_UNAVAILABLE, "license busy")
+            return handle
+        injected = next((code for sub, code in self._opt.fail_jobs if sub in spec.job_id), None)
+        if injected in (ErrorCode.NUMERICAL_FAILURE, ErrorCode.SOLVER_TIMEOUT, ErrorCode.LICENSE_UNAVAILABLE):
+            st.statuses[sid] = JobStatus(JobState.FAILED, 1, ErrorCode(injected), "injected")
+            return handle
+        deck = json.loads(self._files.read_bytes(spec.deck.main.path, spec.deck.main.sha256))
+        payload = _respond(deck)
+        curves = {} if injected == ErrorCode.OUTPUT_MISSING else {
+            name: {"x_kind": xk, "x": list(x), "y": list(y)} for name, xk, x, y in payload.curves}
+        self._files.write_json_atomic(f"{wd}/result.json", {"case_id": payload.case_id, "curves": curves},
+                                      kind="mock_result")
+        self._files.write_json_atomic(f"{wd}/done.json", {"exit_code": 0, "job_id": spec.job_id}, kind="done")
+        st.statuses[sid] = JobStatus(JobState.FINISHED, 0)
+        return handle
+
+    def poll(self, handle: JobHandle) -> JobStatus:
+        status = self._st.statuses.get(handle.scheduler_id or "", JobStatus(JobState.UNKNOWN))
+        if status.state == JobState.FINISHED:
+            self._st.finished_polls += 1
+        return status
+
+    def cancel(self, handle: JobHandle) -> None:
+        sid = handle.scheduler_id or ""
+        cur = self._st.statuses.get(sid)
+        if cur is None or cur.state not in (JobState.FINISHED, JobState.FAILED):
+            self._st.statuses[sid] = JobStatus(JobState.CANCELLED, None, ErrorCode.CANCELLED)
+
+
+class MockResultReader:  # ResultReader
+    def __init__(self, files: LocalProjectFiles) -> None:
+        self._files = files
+
+    def read(self, raw: RawResultRef, mapping: OutputMapping) -> SimulationResult:
+        rel = f"{raw.workdir.path}/result.json"
+        if not self._files.exists(rel):
+            raise MatfitError(ErrorCode.OUTPUT_MISSING, f"결과 파일 없음: {rel}")
+        data = json.loads(self._files.read_bytes(rel))
+        curves = []
+        for name, _, _ in mapping.curves:
+            c = data["curves"].get(name)
+            if c is None:
+                raise MatfitError(ErrorCode.OUTPUT_MISSING, f"곡선 누락: {name}")
+            kind = AxisKind(c["x_kind"])
+            curves.append((name, CurveSeries(
+                np.array(c["x"], dtype=float), np.array(c["y"], dtype=float), kind, AxisKind.FORCE,
+                U.TIME if kind == AxisKind.TIME else U.LENGTH, U.FORCE, source_sha256=None, label=name)))
+        return SimulationResult(data["case_id"], tuple(sorted(curves, key=lambda t: t[0])), None, None, "normal")
+
+
+class MockSolverProvider:  # SolverProvider
+    solver_ref = SOLVER_REF
+
+    def __init__(self, files: LocalProjectFiles, options: MockOptions | None = None,
+                 clock: Clock | None = None) -> None:
+        self._files = files
+        self._opt = options or MockOptions()
+        self._state = _MockState(busy_left=self._opt.license_busy_polls)
+        self._clock = clock
+
+    def capabilities(self) -> SolverCapabilities:
+        return SolverCapabilities(SOLVER_REF, _TESTS, (MODEL_REF,), _CHANNELS)
+
+    def components(self, profile: ExecutionProfile) -> SolverComponents:
+        if profile.solver_ref != SOLVER_REF:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"mock@1 프로필이 아니다: {profile.solver_ref}")
+        enc = MockMaterialEncoder()
+        return SolverComponents(MockDeckBuilder(self._files, enc),
+                                MockExecutor(self._files, self._opt, self._state, self._clock),
+                                MockResultReader(self._files), ((MODEL_REF, enc),))
