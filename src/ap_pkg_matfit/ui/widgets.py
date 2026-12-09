@@ -1,0 +1,532 @@
+"""그래픽 위젯: 파이프라인 플로차트, 시험 대 해석 오버레이, 수렴 이력, 파라미터 카드, 스테퍼, KPI 카드 등.
+
+모두 표시 전용이다. 데이터는 `run_data`가 읽어 정리한 값을 받는다.
+"""
+from __future__ import annotations
+
+import math
+import warnings
+from typing import Mapping, Sequence
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout,
+                               QWidget)
+
+from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.run_data import (BLOCKED, CANCELLED, DEMO_TEXT, DONE, FAILED, METRIC_KO, PENDING, RUNNING,
+                                       Candidate, Kpi, Node, Observation, ParamRow, best_so_far)
+
+# 노드 상태 → (테두리, 배경, 글자, 아이콘)
+_NODE_STYLE = {
+    PENDING: ("#D1D5DB", "#FFFFFF", "#6B7280", "○"),
+    RUNNING: (theme.ACCENT, "#EFF6FF", "#1E40AF", "◐"),
+    DONE: ("#16A34A", "#F0FDF4", "#166534", "✓"),
+    FAILED: (theme.DANGER, "#FEF2F2", "#991B1B", "✕"),
+    BLOCKED: ("#D97706", "#FFFBEB", "#92400E", "!"),
+    CANCELLED: ("#9CA3AF", "#F3F4F6", "#4B5563", "■"),
+}
+
+
+def demo_banner() -> QLabel:
+    lab = QLabel(f"⚠  {DEMO_TEXT}")
+    lab.setObjectName("demoBanner")
+    lab.setToolTip("Mock 솔버 또는 합성(synthetic) 관측 데이터로 만든 결과입니다. 실제 재료 물성으로 쓰지 마세요.")
+    lab.setVisible(False)
+    return lab
+
+
+# ---------------------------------------------------------------- 플로차트
+
+class FlowChart(QWidget):
+    """LS-OPT 작업 흐름도처럼 상자-화살표로 단계와 상태(색·아이콘·진행 수)를 그린다."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.nodes: list[Node] = []
+        self.setMinimumHeight(70)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(900, 70)
+
+    def set_nodes(self, nodes: Sequence[Node]) -> None:
+        self.nodes = list(nodes)
+        self.update()
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        n = len(self.nodes)
+        if not n:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        gap = 22.0
+        bw = max(70.0, (w - 8 - gap * (n - 1)) / n)
+        bh = h - 12.0
+        y = 6.0
+        base = QFont(self.font())
+        for i, nd in enumerate(self.nodes):
+            x = 4 + i * (bw + gap)
+            border, bg, fg, icon = _NODE_STYLE.get(nd.state, _NODE_STYLE[PENDING])
+            r = QRectF(x, y, bw, bh)
+            p.setPen(QPen(QColor(border), 2.0 if nd.state == RUNNING else 1.2))
+            p.setBrush(QColor(bg))
+            p.drawRoundedRect(r, 8, 8)
+            # 진행 막대(아래쪽 얇게)
+            if nd.planned and nd.state in (RUNNING, DONE, BLOCKED, FAILED):
+                frac = max(0.0, min(1.0, nd.done / nd.planned))
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#E5E7EB"))
+                p.drawRoundedRect(QRectF(x + 10, y + bh - 7, bw - 20, 3), 1.5, 1.5)
+                p.setBrush(QColor(border))
+                p.drawRoundedRect(QRectF(x + 10, y + bh - 7, (bw - 20) * frac, 3), 1.5, 1.5)
+            # 아이콘 원
+            cx, cy = x + 17, y + 17
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(border))
+            p.drawEllipse(QPointF(cx, cy), 9, 9)
+            f = QFont(base)
+            f.setPointSizeF(8.5)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor("white"))
+            p.drawText(QRectF(cx - 9, cy - 9, 18, 18), Qt.AlignCenter, icon)
+            # 제목·부제·진행 수
+            f.setPointSizeF(9.5)
+            p.setFont(f)
+            p.setPen(QColor(fg))
+            p.drawText(QRectF(x + 31, y + 6, bw - 36, 22), Qt.AlignLeft | Qt.AlignVCenter, nd.title)
+            f2 = QFont(base)
+            f2.setPointSizeF(8)
+            p.setFont(f2)
+            p.setPen(QColor("#6B7280"))
+            sub = nd.subtitle
+            if nd.planned:
+                sub = f"{nd.done}/{nd.planned} · {sub}" if sub else f"{nd.done}/{nd.planned}"
+            p.drawText(QRectF(x + 10, y + 29, bw - 14, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                       p.fontMetrics().elidedText(sub, Qt.ElideRight, int(bw - 16)))
+            # 화살표
+            if i < n - 1:
+                ax0, ax1, ay = x + bw + 3, x + bw + gap - 3, y + bh / 2
+                done = nd.state == DONE
+                col = QColor("#16A34A" if done else "#9CA3AF")
+                p.setPen(QPen(col, 1.6))
+                p.drawLine(QPointF(ax0, ay), QPointF(ax1 - 5, ay))
+                p.setPen(Qt.NoPen)
+                p.setBrush(col)
+                p.drawPolygon(QPolygonF([QPointF(ax1, ay), QPointF(ax1 - 6, ay - 4), QPointF(ax1 - 6, ay + 4)]))
+        p.end()
+
+
+# ---------------------------------------------------------------- matplotlib 공용
+
+# 숨은 탭의 캔버스는 크기가 0이라 constrained layout 경고가 난다(표시되면 다시 그린다).
+warnings.filterwarnings("ignore", message="constrained_layout not applied")
+
+
+def make_canvas(w: float = 5.0, h: float = 3.0):
+    theme.configure_matplotlib()
+    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+    from matplotlib.figure import Figure
+
+    fig = Figure(figsize=(w, h), layout="constrained")
+    canvas = FigureCanvasQTAgg(fig)
+    canvas.setMinimumHeight(140)
+    canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+    return canvas, fig
+
+
+def empty_axes(ax, text: str) -> None:
+    ax.text(0.5, 0.5, text, ha="center", va="center", color=theme.TEXT_FAINT, fontsize=9, transform=ax.transAxes)
+    ax.set_axis_off()
+
+
+_X_LABEL = {"displacement": "변위", "time": "시간"}
+
+
+class OverlayChart(QWidget):
+    """시험 vs 해석 오버레이: 관측 밴드(회색 음영)+평균(점선), 후보 곡선(옅은 선), 최적(굵은 강조색), 선택 후보."""
+
+    def __init__(self, title: str = "시험 vs 해석 오버레이", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.title = title
+        self.case_combo = QComboBox()
+        self.case_combo.setMinimumWidth(120)
+        self.canvas, self.figure = make_canvas()
+        head = QHBoxLayout()
+        self.head = head
+        t = QLabel(title)
+        t.setObjectName("cardTitle")
+        head.addWidget(t)
+        head.addStretch(1)
+        lab = QLabel("케이스")
+        theme.muted(lab)
+        head.addWidget(lab)
+        head.addWidget(self.case_combo)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addLayout(head)
+        lay.addWidget(self.canvas, 1)
+        self.draw(None, {}, None, None)
+
+    def set_cases(self, cases: Sequence[str]) -> None:
+        cur = self.case_combo.currentText()
+        if [self.case_combo.itemText(i) for i in range(self.case_combo.count())] == list(cases):
+            return
+        self.case_combo.blockSignals(True)
+        self.case_combo.clear()
+        self.case_combo.addItems(list(cases))
+        if cur in cases:
+            self.case_combo.setCurrentText(cur)
+        self.case_combo.blockSignals(False)
+
+    def case(self) -> str:
+        return self.case_combo.currentText()
+
+    def draw(self, obs: Observation | None, curves: Mapping[str, tuple[np.ndarray, np.ndarray]],
+             best_id: str | None, selected_id: str | None, empty: str = "곡선 데이터가 아직 없습니다.") -> None:
+        fig = self.figure
+        fig.clear()
+        ax = fig.add_subplot(111)
+        if obs is None and not curves:
+            empty_axes(ax, empty)
+            self.canvas.draw_idle()
+            return
+        theme.style_axes(ax, grid_axis="both")
+        if obs is not None:
+            ax.fill_between(obs.x, obs.lo, obs.hi, color="#9CA3AF", alpha=0.28, linewidth=0, label="시험 밴드(min–max)")
+            ax.plot(obs.x, obs.mean, color="#4B5563", linestyle=(0, (4, 3)), linewidth=1.6, label="시험 평균")
+        first = True
+        for cid, (x, y) in sorted(curves.items()):
+            if cid in (best_id, selected_id):
+                continue
+            ax.plot(x, y, color="#93C5FD", linewidth=0.9, alpha=0.75, label="후보 해석" if first else None)
+            first = False
+        if selected_id and selected_id in curves and selected_id != best_id:
+            x, y = curves[selected_id]
+            ax.plot(x, y, color="#F59E0B", linewidth=2.2, label=f"선택 {selected_id}")
+        if best_id and best_id in curves:
+            x, y = curves[best_id]
+            ax.plot(x, y, color=theme.ACCENT, linewidth=2.4, label=f"최적 {best_id}")
+        if obs is not None:
+            ax.set_xlabel(f"{_X_LABEL.get(obs.x_kind, obs.x_kind)} [{obs.x_unit}]")
+            ax.set_ylabel(f"하중 [{obs.y_unit}]")
+        ax.legend(loc="best")
+        self.canvas.draw_idle()
+
+
+class ConvergenceChart(QWidget):
+    """수렴 이력: 평가 번호 대 loss 점 + best-so-far 계단선. 점을 클릭하면 `candidate_picked`."""
+
+    candidate_picked = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.canvas, self.figure = make_canvas()
+        self._ids: list[str] = []
+        t = QLabel("수렴 이력")
+        t.setObjectName("cardTitle")
+        hint = QLabel("점을 누르면 오버레이에서 그 후보가 강조됩니다")
+        theme.muted(hint)
+        head = QHBoxLayout()
+        head.addWidget(t)
+        head.addStretch(1)
+        head.addWidget(hint)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addLayout(head)
+        lay.addWidget(self.canvas, 1)
+        self.canvas.mpl_connect("pick_event", self._on_pick)
+        self.draw([], None, None)
+
+    def _on_pick(self, event) -> None:
+        idx = getattr(event, "ind", None)
+        if idx is not None and len(idx) and int(idx[0]) < len(self._ids):
+            self.candidate_picked.emit(self._ids[int(idx[0])])
+
+    def draw(self, cands: Sequence[Candidate], best_id: str | None, selected_id: str | None) -> None:
+        fig = self.figure
+        fig.clear()
+        ax = fig.add_subplot(111)
+        self._ids = [c.candidate_id for c in cands]
+        if not cands:
+            empty_axes(ax, "평가가 끝나면 목적함수 이력이 표시됩니다.")
+            self.canvas.draw_idle()
+            return
+        theme.style_axes(ax, grid_axis="both")
+        xs = np.arange(1, len(cands) + 1)
+        ys = np.array([c.loss for c in cands])
+        colors = ["#2563EB" if c.candidate_id == best_id else ("#F59E0B" if c.candidate_id == selected_id
+                                                                 else "#93C5FD") for c in cands]
+        sizes = [70 if c.candidate_id in (best_id, selected_id) else 34 for c in cands]
+        ax.step(xs, best_so_far(ys.tolist()), where="post", color=theme.ACCENT, linewidth=2.0, label="best-so-far")
+        ax.scatter(xs, ys, c=colors, s=sizes, edgecolors="white", linewidths=0.8, zorder=3, picker=6,
+                   label="평가 loss")
+        ax.set_xlabel("평가 번호")
+        ax.set_ylabel("목적함수 (loss)")
+        finite = ys[np.isfinite(ys)]
+        if finite.size and finite.min() > 0 and finite.max() / finite.min() > 30:
+            ax.set_yscale("log")
+        ax.set_xticks(xs if len(xs) <= 16 else xs[:: max(1, len(xs) // 8)])
+        ax.legend(loc="best")
+        self.canvas.draw_idle()
+
+
+# ---------------------------------------------------------------- 파라미터 카드
+
+def _fmt(v: float) -> str:
+    if not math.isfinite(v):
+        return "-"
+    return f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.4g}"
+
+
+class ParamCard(QWidget):
+    """현재 최적 파라미터: 값·단위·탐색 범위 내 위치 미니 바. 경계(1% 이내)에 붙으면 '범위 경계' 배지."""
+
+    ROW_H = 40
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.rows: list[ParamRow] = []
+        self.candidate_id: str | None = None
+        self.title = QLabel("현재 최적 파라미터")
+        self.title.setObjectName("cardTitle")
+        self.cand_label = QLabel("-")
+        theme.muted(self.cand_label)
+        self.boundary_badge = QLabel("범위 경계")
+        theme.set_badge(self.boundary_badge, "warning")
+        self.boundary_badge.setVisible(False)
+        self.boundary_badge.setToolTip("최적값이 탐색 범위 경계의 1% 이내입니다. 범위를 넓혀 다시 확인하세요.")
+        head = QHBoxLayout()
+        head.addWidget(self.title)
+        head.addWidget(self.boundary_badge)
+        head.addStretch(1)
+        head.addWidget(self.cand_label)
+        self._body = _ParamRows(self)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addLayout(head)
+        lay.addWidget(self._body)
+
+    def set_rows(self, rows: Sequence[ParamRow], candidate_id: str | None) -> None:
+        self.rows = list(rows)
+        self.candidate_id = candidate_id
+        self.cand_label.setText(f"후보 {candidate_id}" if candidate_id else "-")
+        self.boundary_badge.setVisible(any(r.at_bound for r in self.rows))
+        self._body.setFixedHeight(max(1, len(self.rows)) * self.ROW_H + 4)
+        self._body.update()
+
+
+class _ParamRows(QWidget):
+    def __init__(self, owner: ParamCard) -> None:
+        super().__init__(owner)
+        self.owner = owner
+        self.setFixedHeight(48)
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        rows = self.owner.rows
+        w = self.width()
+        if not rows:
+            p.setPen(QColor(theme.TEXT_FAINT))
+            p.drawText(self.rect(), Qt.AlignCenter, "아직 평가된 후보가 없습니다.")
+            p.end()
+            return
+        base = QFont(self.font())
+        for i, r in enumerate(rows):
+            y = i * ParamCard.ROW_H + 2
+            f = QFont(base)
+            f.setPointSizeF(9)
+            p.setFont(f)
+            p.setPen(QColor("#374151"))
+            p.drawText(QRectF(0, y, w * 0.5, 18), Qt.AlignLeft | Qt.AlignVCenter, r.key)
+            f.setBold(True)
+            f.setPointSizeF(10)
+            p.setFont(f)
+            p.setPen(QColor(theme.TEXT))
+            p.drawText(QRectF(w * 0.4, y, w * 0.6, 18), Qt.AlignRight | Qt.AlignVCenter,
+                       f"{_fmt(r.value)} {r.unit}".strip())
+            frac = r.fraction
+            by = y + 25
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#E5E7EB"))
+            p.drawRoundedRect(QRectF(0, by, w, 5), 2.5, 2.5)
+            if frac is not None:
+                col = QColor("#D97706" if r.at_bound else theme.ACCENT)
+                p.setBrush(col)
+                p.drawRoundedRect(QRectF(0, by, max(5.0, w * min(max(frac, 0.0), 1.0)), 5), 2.5, 2.5)
+                mx = w * min(max(frac, 0.0), 1.0)
+                p.setBrush(QColor("white"))
+                p.setPen(QPen(col, 2))
+                p.drawEllipse(QPointF(min(max(mx, 6), w - 6), by + 2.5), 5, 5)
+                f2 = QFont(base)
+                f2.setPointSizeF(7.5)
+                p.setFont(f2)
+                p.setPen(QColor(theme.TEXT_FAINT))
+                p.drawText(QRectF(0, by + 6, w / 2, 12), Qt.AlignLeft, _fmt(r.lower or 0.0))
+                p.drawText(QRectF(w / 2, by + 6, w / 2, 12), Qt.AlignRight, _fmt(r.upper or 0.0))
+            else:
+                f2 = QFont(base)
+                f2.setPointSizeF(7.5)
+                p.setFont(f2)
+                p.setPen(QColor(theme.TEXT_FAINT))
+                p.drawText(QRectF(0, by + 6, w, 12), Qt.AlignLeft, "고정값(탐색 범위 없음)")
+        p.end()
+
+
+# ---------------------------------------------------------------- 접이식 패널
+
+class Collapsible(QWidget):
+    def __init__(self, title: str, body: QWidget, expanded: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.body = body
+        self._title = title
+        self.toggle_btn = QToolButton()
+        self.toggle_btn.setObjectName("collapseToggle")
+        self.toggle_btn.setCheckable(True)
+        self.toggle_btn.setChecked(expanded)
+        self.toggle_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.toggle_btn.toggled.connect(self.set_expanded)
+        self.extra = QHBoxLayout()
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.addWidget(self.toggle_btn)
+        head.addStretch(1)
+        head.addLayout(self.extra)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addLayout(head)
+        lay.addWidget(body, 1)
+        self.set_expanded(expanded)
+
+    def set_expanded(self, on: bool) -> None:
+        self.body.setVisible(on)
+        self.toggle_btn.setText(f"{'▾' if on else '▸'}  {self._title}")
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding if on else QSizePolicy.Fixed)
+
+
+# ---------------------------------------------------------------- 스테퍼·KPI
+
+class Stepper(QWidget):
+    """승인 상태 스테퍼: 검토 → 승인 → 발행. state: 각 단계 'done'·'current'·'todo'·'failed'."""
+
+    def __init__(self, steps: Sequence[str] = ("검토", "승인", "발행"), parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.steps = list(steps)
+        self.states = ["todo"] * len(self.steps)
+        self.setFixedHeight(54)
+
+    def set_states(self, states: Sequence[str]) -> None:
+        self.states = list(states)
+        self.update()
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        n = len(self.steps)
+        w = self.width()
+        seg = w / n
+        cy = 16
+        cols = {"done": "#16A34A", "current": theme.ACCENT, "todo": "#D1D5DB", "failed": theme.DANGER,
+                "held": "#D97706"}
+        for i in range(n - 1):
+            x0, x1 = seg * i + seg / 2 + 13, seg * (i + 1) + seg / 2 - 13
+            p.setPen(QPen(QColor("#16A34A" if self.states[i] == "done" else "#E5E7EB"), 2))
+            p.drawLine(QPointF(x0, cy), QPointF(x1, cy))
+        f = QFont(self.font())
+        for i, (name, st) in enumerate(zip(self.steps, self.states)):
+            cx = seg * i + seg / 2
+            col = QColor(cols.get(st, "#D1D5DB"))
+            p.setPen(QPen(col, 2))
+            p.setBrush(col if st in ("done", "current", "failed", "held") else QColor("white"))
+            p.drawEllipse(QPointF(cx, cy), 11, 11)
+            f.setBold(True)
+            f.setPointSizeF(8.5)
+            p.setFont(f)
+            p.setPen(QColor("white") if st != "todo" else QColor("#9CA3AF"))
+            icon = {"done": "✓", "failed": "✕", "held": "‖"}.get(st, str(i + 1))
+            p.drawText(QRectF(cx - 11, cy - 11, 22, 22), Qt.AlignCenter, icon)
+            f.setBold(st == "current")
+            f.setPointSizeF(9)
+            p.setFont(f)
+            p.setPen(QColor(theme.TEXT if st != "todo" else theme.TEXT_MUTED))
+            p.drawText(QRectF(cx - seg / 2, cy + 14, seg, 18), Qt.AlignHCenter | Qt.AlignTop, name)
+        p.end()
+
+
+class KpiCard(QFrame):
+    """지표 카드: 이름, 시험 → 해석 값, 오차 % 배지(5% 이하 녹색·10% 이하 주황·초과 빨강)."""
+
+    def __init__(self, metric: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("kpiCard")
+        self.metric_key = metric
+        self.name = QLabel(METRIC_KO.get(metric, metric))
+        self.name.setObjectName("kpiName")
+        self.value = QLabel("-")
+        self.value.setObjectName("kpiValue")
+        self.sub = QLabel("")
+        theme.muted(self.sub)
+        self.badge = QLabel("-")
+        theme.set_badge(self.badge, "neutral")
+        top = QHBoxLayout()
+        top.addWidget(self.name)
+        top.addStretch(1)
+        top.addWidget(self.badge)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(2)
+        lay.addLayout(top)
+        lay.addWidget(self.value)
+        lay.addWidget(self.sub)
+
+    def set_kpi(self, k: Kpi | None) -> None:
+        if k is None or not math.isfinite(k.simulated):
+            self.value.setText("-")
+            self.sub.setText("데이터 없음")
+            self.badge.setText("-")
+            theme.set_badge(self.badge, "neutral")
+            return
+        self.value.setText(f"{k.simulated:.4g} {k.unit}")
+        self.sub.setText(f"시험 {k.observed:.4g} {k.unit}")
+        self.badge.setText(f"{k.error_pct:.1f}%" if math.isfinite(k.error_pct) else "-")
+        theme.set_badge(self.badge, k.level)
+
+
+def legend_swatches(items: Sequence[tuple[str, str]]) -> QWidget:
+    """작은 색 견본 + 이름 범례."""
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(10)
+    for name, color in items:
+        sw = QLabel()
+        sw.setFixedSize(12, 12)
+        sw.setStyleSheet(f"background:{color};border-radius:3px;")
+        lab = QLabel(name)
+        theme.muted(lab)
+        lay.addWidget(sw)
+        lay.addWidget(lab)
+    lay.addStretch(1)
+    return w
+
+
+def check_icon(ok: bool | None) -> QLabel:
+    lab = QLabel("✓" if ok else ("✕" if ok is False else "–"))
+    lab.setAlignment(Qt.AlignCenter)
+    lab.setFixedSize(26, 26)
+    kind = "success" if ok else ("danger" if ok is False else "neutral")
+    bg, fg, _ = theme.BADGES[kind]
+    lab.setStyleSheet(f"background:{bg};color:{fg};border-radius:13px;font-weight:700;")
+    return lab
+
+
+__all__ = ["FlowChart", "OverlayChart", "ConvergenceChart", "ParamCard", "Collapsible", "Stepper", "KpiCard",
+           "demo_banner", "make_canvas", "empty_axes", "legend_swatches", "check_icon"]

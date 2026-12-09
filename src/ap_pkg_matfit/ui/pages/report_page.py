@@ -3,31 +3,33 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QUrl, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-                               QPushButton, QTabWidget, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
-from ap_pkg_matfit.ui import _files
+from ap_pkg_matfit.ui import _files, theme
+from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.library_page import LibraryPanel, StudyPanel
 from ap_pkg_matfit.ui.view_models import (APPROVAL_LABELS, best_candidate_errors, describe_error, parse_csv,
                                           status_label)
+from ap_pkg_matfit.ui.widgets import KpiCard, OverlayChart, Stepper, demo_banner, empty_axes, make_canvas
 
 _APPROVABLE = ("succeeded", "completed_with_warnings")
+
+
+def _stepper_states(status: str, approval: str, published: bool) -> list[str]:
+    """검토 → 승인 → 발행 단계 상태."""
+    review = "done" if approval in ("approved", "held", "rejected") else (
+        "current" if status in _APPROVABLE else "todo")
+    appr = {"approved": "done", "held": "held", "rejected": "failed"}.get(approval, "todo")
+    pub = "done" if published else ("current" if approval == "approved" else "todo")
+    if approval == "pending" and status in _APPROVABLE:
+        appr = "todo"
+    return [review, appr, pub]
 _NOT_PUBLISHABLE = ("queued", "running", "waiting_license", "interrupted")
-
-
-def _make_canvas():
-    from matplotlib import rcParams
-    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-    from matplotlib.figure import Figure
-
-    rcParams["font.family"] = ["Malgun Gothic", "NanumGothic", "DejaVu Sans"]
-    rcParams["axes.unicode_minus"] = False
-    fig = Figure(figsize=(5, 3), tight_layout=True)
-    return FigureCanvasQTAgg(fig), fig
 
 
 class ReportPage(QWidget):
@@ -37,55 +39,134 @@ class ReportPage(QWidget):
         super().__init__(parent)
         self._app = app
         self.run_id: str | None = None
+        self._plan: dict | None = None
         self.run_combo = QComboBox()
         self.refresh_btn = QPushButton("새로고침")
         self.status_label = QLabel("-")
+        theme.set_badge(self.status_label, "neutral")
         self.path_label = QLabel("-")
-        self.path_label.setWordWrap(True)
+        self.path_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        theme.muted(self.path_label)
         self.open_btn = QPushButton("리포트 열기")
         self.gate_label = QLabel("")
         self.gate_label.setWordWrap(True)
+        self.gate_label.setProperty("note", True)
         self.reviewer_edit = QLineEdit()
+        self.reviewer_edit.setPlaceholderText("예: eng.kim")
         self.reason_edit = QPlainTextEdit()
-        self.reason_edit.setMaximumHeight(60)
+        self.reason_edit.setMaximumHeight(64)
+        self.reason_edit.setPlaceholderText("판단 근거(게이트·검증 결과 등)")
         self.approve_btn = QPushButton("승인")
         self.hold_btn = QPushButton("보류")
         self.reject_btn = QPushButton("반려")
         self.publish_btn = QPushButton("발행")
+        theme.set_role("primary", self.approve_btn, self.publish_btn)
+        theme.set_role("danger", self.reject_btn)
         self.archive_check = QCheckBox("아카이브 포함")
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.canvas, self.figure = _make_canvas()
+        theme.muted(self.message)
+        self.demo_banner = demo_banner()
+        self.stepper = Stepper(("검토", "승인", "발행"))
+        self.kpi_cards = [KpiCard(m) for m in rd.FIVE_METRICS]
+        self.canvas, self.figure = make_canvas(5, 3)
+        self.overlay = OverlayChart("단계별 시험 vs 해석")
+        self.stage_combo = QComboBox()
+        self.stage_combo.setMinimumWidth(110)
+        self.rank_label = QLabel("독립 검증 결과가 아직 없습니다.")
+        self.rank_label.setWordWrap(True)
+        self.rank_badge = QLabel("-")
+        theme.set_badge(self.rank_badge, "neutral")
         self.library = LibraryPanel(app)
         self.study = StudyPanel(app)
 
+        # 오른쪽: 실행·상태, 검토·승인, 순위 검증
+        st_card, sl = theme.card("검토 대상 실행", spacing=8)
         head = QHBoxLayout()
-        head.addWidget(QLabel("실행"))
         head.addWidget(self.run_combo, 1)
         head.addWidget(self.refresh_btn)
+        sl.addLayout(head)
+        srow = QHBoxLayout()
+        srow.addWidget(self.status_label)
+        srow.addStretch(1)
+        srow.addWidget(self.open_btn)
+        sl.addLayout(srow)
+        sl.addWidget(self.stepper)
+        sl.addWidget(self.path_label)
+        ap_card, al = theme.card("검토·승인", spacing=8)
         form = QFormLayout()
-        form.addRow("상태", self.status_label)
-        form.addRow("리포트", self.path_label)
+        form.setVerticalSpacing(8)
         form.addRow("검토자", self.reviewer_edit)
         form.addRow("사유", self.reason_edit)
-        buttons = QHBoxLayout()
-        for b in (self.open_btn, self.approve_btn, self.hold_btn, self.reject_btn, self.publish_btn):
-            buttons.addWidget(b)
-        buttons.addWidget(self.archive_check)
-        buttons.addStretch(1)
+        al.addLayout(form)
+        b1 = QHBoxLayout()
+        for b in (self.approve_btn, self.hold_btn, self.reject_btn):
+            b1.addWidget(b)
+        al.addLayout(b1)
+        b2 = QHBoxLayout()
+        b2.addWidget(self.archive_check)
+        b2.addStretch(1)
+        b2.addWidget(self.publish_btn)
+        al.addLayout(b2)
+        al.addWidget(self.gate_label)
+        al.addWidget(self.message)
+        rk_card, kl = theme.card(spacing=6)
+        rh = QHBoxLayout()
+        rt = QLabel("독립 순위 검증")
+        rt.setObjectName("cardTitle")
+        rh.addWidget(rt)
+        rh.addStretch(1)
+        rh.addWidget(self.rank_badge)
+        kl.addLayout(rh)
+        kl.addWidget(self.rank_label)
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(12)
+        rl.addWidget(st_card)
+        rl.addWidget(ap_card)
+        rl.addWidget(rk_card)
+        rl.addStretch(1)
+        right.setFixedWidth(380)
+
+        # 왼쪽: KPI 행, 그래프
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(12)
+        ll.addWidget(self.demo_banner)
+        kpis = QHBoxLayout()
+        kpis.setSpacing(10)
+        for k in self.kpi_cards:
+            kpis.addWidget(k, 1)
+        ll.addLayout(kpis)
+        ov_card, ol = theme.card(spacing=6)
+        lab = QLabel("단계")
+        theme.muted(lab)
+        self.overlay.head.insertWidget(2, lab)
+        self.overlay.head.insertWidget(3, self.stage_combo)
+        ol.addWidget(self.overlay, 1)
+        er_card, el = theme.card("지표 오차 · 단계별 최적 후보", spacing=6)
+        el.addWidget(self.canvas, 1)
+        charts = QSplitter(Qt.Horizontal)
+        charts.setChildrenCollapsible(False)
+        charts.addWidget(ov_card)
+        charts.addWidget(er_card)
+        charts.setSizes([500, 500])
+        ll.addWidget(charts, 1)
+
         review = QWidget()
-        rl = QVBoxLayout(review)
-        rl.addLayout(head)
-        rl.addLayout(form)
-        rl.addWidget(self.gate_label)
-        rl.addLayout(buttons)
-        rl.addWidget(self.message)
-        rl.addWidget(self.canvas, 1)
+        rvl = QHBoxLayout(review)
+        rvl.setContentsMargins(0, 12, 0, 0)
+        rvl.setSpacing(12)
+        rvl.addWidget(left, 1)
+        rvl.addWidget(right)
         self.tabs = QTabWidget()
         self.tabs.addTab(review, "승인·발행")
         self.tabs.addTab(self.library, "라이브러리")
         self.tabs.addTab(self.study, "설계안 비교")
-        lay = QVBoxLayout(self)
+        lay = theme.page_layout(self)
+        lay.setContentsMargins(16, 8, 16, 16)
         lay.addWidget(self.tabs)
 
         self.refresh_btn.clicked.connect(self.refresh_runs)
@@ -95,6 +176,8 @@ class ReportPage(QWidget):
         self.hold_btn.clicked.connect(lambda: self.decide("held"))
         self.reject_btn.clicked.connect(lambda: self.decide("rejected"))
         self.publish_btn.clicked.connect(self.publish)
+        self.stage_combo.activated.connect(lambda _i: self._draw_overlay())
+        self.overlay.case_combo.activated.connect(lambda _i: self._draw_overlay())
         self.refresh_runs()
 
     # ---- 실행 선택
@@ -137,6 +220,8 @@ class ReportPage(QWidget):
             self.status_label.setText("-")
             self.path_label.setText("-")
             self._set_buttons(None, None)
+            self._plot("")
+            self._draw_overlay()
             return
         try:
             s = self._app.run_service.status(rid)
@@ -144,14 +229,41 @@ class ReportPage(QWidget):
             self.message.setText(describe_error(e))
             return
         paths = _files.report_paths(self._app.project_root, rid)
-        self.status_label.setText(f"{status_label(str(s.status))} · 승인 {APPROVAL_LABELS.get(s.approval_state, s.approval_state)}")
+        self.status_label.setText(f"{status_label(str(s.status))} · {APPROVAL_LABELS.get(s.approval_state, s.approval_state)}")
         self.path_label.setText(str(paths.html) if paths.html else "리포트가 아직 없습니다(실행 종료 후 자동 생성)")
+        self.path_label.setToolTip(self.path_label.text())
         self._set_buttons(str(s.status), s.approval_state, paths.html is not None)
         self.gate_label.setText(
             "" if (s.approval_state == "approved" and paths.material_card is not None) else
             "승인 전에는 물성 카드(material.k)가 발행되지 않습니다. 검토용 리포트만 만들어집니다.")
-        if paths.metrics_csv is not None:
-            self._plot(_files.read_text(paths.metrics_csv))
+        theme.set_badge(self.status_label, theme.status_kind(s.approval_state if s.approval_state != "none"
+                                                             else str(s.status)))
+        self.gate_label.setVisible(bool(self.gate_label.text()))
+        # 발행: 승인 후 물성 카드가 나왔거나, 보류·반려 결정 뒤 발행 매니페스트가 남은 경우
+        published = paths.material_card is not None or (
+            s.approval_state in ("held", "rejected")
+            and (_files.run_path(self._app.project_root, rid) / "publish" / "manifest.json").is_file())
+        self.stepper.set_states(_stepper_states(str(s.status), s.approval_state, published))
+        csv_text = _files.read_text(paths.metrics_csv) if paths.metrics_csv is not None else ""
+        self._plot(csv_text)
+        rows = parse_csv(csv_text) if csv_text else []
+        ks = {k.metric: k for k in rd.kpis(rows)}
+        for card in self.kpi_cards:
+            card.set_kpi(ks.get(card.metric_key))
+        try:
+            self._plan = rd.load_plan(self._app.project_root, rid)
+            self.demo_banner.setVisible(rd.is_demo(self._app.project_root, rid))
+        except Exception:  # noqa: BLE001
+            self._plan = None
+        cur = self.stage_combo.currentText()
+        self.stage_combo.clear()
+        for st in (self._plan or {}).get("stages", []):
+            if st.get("kind") == "fit":
+                self.stage_combo.addItem(str(st.get("stage_id")))
+        if cur:
+            self.stage_combo.setCurrentText(cur)
+        self._draw_overlay()
+        self._show_ranks()
 
     def _set_buttons(self, status: str | None, approval: str | None, has_report: bool = False) -> None:
         can = status in _APPROVABLE
@@ -162,20 +274,71 @@ class ReportPage(QWidget):
         self.open_btn.setEnabled(has_report)
 
     def _plot(self, csv_text: str) -> None:
-        data = best_candidate_errors(parse_csv(csv_text))
+        """단계별 최적 후보의 지표 오차: 가로 막대(라벨 겹침 없음), 5%·10% 기준선."""
+        self.figure.clear()
+        data = best_candidate_errors(parse_csv(csv_text)) if csv_text else []
         ax = self.figure.add_subplot(111)
         if not data:
-            ax.text(0.5, 0.5, "표시할 오차 데이터 없음", ha="center", va="center")
-            ax.set_axis_off()
-        else:
-            labels = [f"{s}\n{lab}" for s, lab, _ in data]
-            ax.bar(range(len(data)), [e for _, _, e in data])
-            ax.set_xticks(range(len(data)))
-            ax.set_xticklabels(labels, rotation=60, ha="right", fontsize=7)
-            ax.set_ylabel("상대 오차 (%)")
-            ax.set_title("단계별 최적 후보의 지표 오차")
-            ax.axhline(0, color="gray", linewidth=0.8)
+            empty_axes(ax, "표시할 오차 데이터 없음")
+            self.canvas.draw_idle()
+            return
+        theme.style_axes(ax, grid_axis="x")
+        stages = sorted({st for st, _, _ in data})
+        labels = [f"{lab.partition(':')[0]} · {lab.partition(':')[2]}" for _, lab, _ in data]
+        colors = [theme.CHART_COLORS[stages.index(st) % len(theme.CHART_COLORS)] for st, _, _ in data]
+        errs = [abs(e) for _, _, e in data]
+        ys = list(range(len(data)))[::-1]
+        ax.barh(ys, errs, color=colors, height=0.62)
+        ax.set_yticks(ys)
+        ax.set_yticklabels(labels, fontsize=7)
+        top = max(errs + [1.0])
+        for y, e in zip(ys, errs):
+            ax.text(e + top * 0.015, y, f"{e:.2f}", va="center", fontsize=6.5, color="#4B5563")
+        for lim, col in ((5.0, "#D97706"), (10.0, theme.DANGER)):
+            if lim <= top * 1.6:
+                ax.axvline(lim, color=col, linewidth=1, linestyle=(0, (3, 3)))
+        ax.set_xlim(0, top * 1.45)
+        ax.set_xlabel("상대 오차 |%|  (점선: 5%·10% 기준)")
+        from matplotlib.patches import Patch
+
+        ax.legend(handles=[Patch(color=theme.CHART_COLORS[i % len(theme.CHART_COLORS)], label=st)
+                           for i, st in enumerate(stages)], loc="lower right")
         self.canvas.draw_idle()
+
+    def _draw_overlay(self) -> None:
+        stage = rd.plan_stage(self._plan, self.stage_combo.currentText()) if self.run_id else None
+        if stage is None or self.run_id is None:
+            self.overlay.set_cases([])
+            self.overlay.draw(None, {}, None, None, "실행을 선택하면 최적 후보 곡선이 표시됩니다.")
+            return
+        root = self._app.project_root
+        try:
+            curves = rd.best_curves(root, self.run_id, stage)
+            obs = rd.stage_observations(root, stage)
+        except Exception:  # noqa: BLE001
+            curves, obs = {}, {}
+        self.overlay.set_cases(sorted(set(curves) | set(obs)))
+        case = self.overlay.case()
+        sim = curves.get(case, {}).get("simulated")
+        self.overlay.draw(obs.get(case), {"후보": sim} if sim is not None else {}, "후보", None,
+                          "단계 결과가 아직 없습니다.")
+
+    def _show_ranks(self) -> None:
+        ranks = rd.rank_summary(self._app.project_root, self.run_id) if self.run_id else []
+        if not ranks:
+            self.rank_label.setText("독립 검증 결과가 아직 없습니다.")
+            self.rank_badge.setText("-")
+            theme.set_badge(self.rank_badge, "neutral")
+            return
+        lines, bad = [], 0
+        for r in ranks:
+            inv = int(r.get("inversions", 0))
+            bad += inv
+            lines.append(f"{r.get('set_id')}: 비교 가능 {r.get('comparable_pairs', 0)}쌍 · 역전 {inv} · "
+                         f"동률 {r.get('ties', 0)} · 미결정 {r.get('undetermined', 0)}")
+        self.rank_label.setText("\n".join(lines))
+        self.rank_badge.setText("순위 일치" if bad == 0 else f"역전 {bad}")
+        theme.set_badge(self.rank_badge, "success" if bad == 0 else "danger")
 
     # ---- 동작
     def open_report(self) -> None:

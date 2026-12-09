@@ -57,7 +57,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from ap_pkg_matfit.ui.main_window import MainWindow
 
+    from ap_pkg_matfit.ui.theme import apply_theme
+
     qapp = QApplication.instance() or QApplication(sys.argv[:1])
+    apply_theme(qapp)
     state: dict[str, object] = {}
 
     def open_project(path: str) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Callable, Literal
+from typing import Callable, Literal, Sequence
 
 from ap_pkg_matfit.domain.curves import (
     AxisKind, CurveBand, CurveSeries, FailureRule, MetricSummary, metric_summary,
@@ -67,6 +67,7 @@ class ReportData:
     warnings: tuple[str, ...]
     units: tuple[tuple[str, str], ...] = ()      # 개정: parameters.csv 단위 열
     roles: tuple[tuple[str, str], ...] = ()      # 개정: parameters.csv role 열 (fixed|static|dynamic)
+    demo: bool = False                           # Mock 솔버 또는 합성 관측 데이터 → 리포트 상단 '데모 데이터' 띠
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +88,19 @@ def _ref(files: ProjectFiles, rel: str, kind: str) -> ArtifactRef | None:
 
 
 class PublishService:
+    def _is_demo(self, solver_ref: str, inputs: Sequence[ArtifactRef]) -> bool:
+        """Mock 솔버이거나 관측 데이터 메타에 synthetic=true가 있으면 데모 데이터."""
+        if solver_ref.startswith("mock"):
+            return True
+        for r in inputs:
+            try:
+                meta = self._files.read_json(r.path)
+            except Exception:  # noqa: BLE001 - 표시 보조 정보
+                continue
+            if isinstance(meta, dict) and meta.get("synthetic"):
+                return True
+        return False
+
     def __init__(self, files: ProjectFiles, store: RunStore, registry: Registry, catalog: ProfileCatalog,
                  clock: Clock, renderer: ReportRenderer, exporter: MatExporter, archiver: Archiver,
                  remove_file: Callable[[str], None] | None = None) -> None:
@@ -181,7 +195,8 @@ class PublishService:
         data = ReportData(
             run_id=run_id, status_label=label, run_status=state.status.value,  # type: ignore[arg-type]
             stages=stages, ranks=ranks, approval=decision, inputs=tuple(inputs), warnings=tuple(warnings),
-            units=plan.units, roles=tuple(sorted((k, roles.get(k.partition(".")[2], "")) for k, _ in plan.units)))
+            units=plan.units, roles=tuple(sorted((k, roles.get(k.partition(".")[2], "")) for k, _ in plan.units)),
+            demo=self._is_demo(plan.profile.solver_ref, inputs))
         target = WorkspaceRef(f"{rd}/{PUBLISH_DIR}")
         written: list[ArtifactRef] = list(self._renderer.render(data, target))
         summ = self._store.summary(run_id)

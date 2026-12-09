@@ -5,11 +5,13 @@ import uuid
 from dataclasses import dataclass
 from typing import Iterable, Literal, Sequence
 
+import numpy as np
+
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.refs import RunId
 
-from ._snapshot import write_snapshot
+from ._snapshot import load_plan, run_dir, write_snapshot
 from .events import RunEvent, RunStatus
 from .ports import Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary, WorkerLauncher
 from .project_service import ProjectService
@@ -31,6 +33,16 @@ class RunRequest:
 def _run_id(now_utc: str) -> str:
     digits = now_utc[:19].replace("-", "").replace(":", "")
     return f"run-{digits}Z-{uuid.uuid4().hex[:6]}"
+
+
+@dataclass(frozen=True, slots=True)
+class ModelPreview:
+    """화면 표시용 메쉬: nodes (N,3), elements (M,8) 노드 행 인덱스, 요소별 part id, (part_id, 이름, 역할, 재료)."""
+    model_id: str
+    nodes: np.ndarray
+    elements: np.ndarray
+    element_part_ids: np.ndarray
+    parts: tuple[tuple[int, str, str, str | None], ...]
 
 
 class RunService:
@@ -99,6 +111,26 @@ class RunService:
 
     def list_runs(self) -> Sequence[RunSummary]:
         return self._store.list_runs()
+
+    def model_preview(self, run_id: RunId, model_id: str) -> "ModelPreview":
+        """읽기 전용 조회: 실행 스냅샷의 계획으로 모델 메쉬를 다시 만들어 표시용 배열을 돌려준다(쓰기 없음)."""
+        from .evaluations import ModelBuilder   # 표시용 조회에서만 필요
+
+        plan_hash = self._files.read_json(f"{run_dir(str(run_id))}/snapshot/plan.json")["plan_hash"]  # type: ignore[index]
+        plan = load_plan(self._files, self._registry, self._catalog, str(run_id), str(plan_hash))
+        builder = ModelBuilder(self._registry, plan.package, plan.mesh)
+        for st in plan.stages:
+            for case in st.cases:
+                built = builder.build(case)
+                if built.model_id != model_id:
+                    continue
+                m = built.mesh
+                order = np.argsort(m.node_ids)
+                idx = order[np.searchsorted(m.node_ids, m.elements, sorter=order)]
+                parts = tuple((p.part_id, p.name, p.role, p.material) for p in m.parts)
+                return ModelPreview(model_id, np.array(m.nodes), idx.astype(np.int64),
+                                    np.array(m.element_part_ids), parts)
+        raise MatfitError(ErrorCode.NOT_FOUND, f"모델 없음: {model_id}")
 
     def validate_recipe(self, recipe_path: str, profile_id: str | None = None) -> Sequence[Issue]:
         try:

@@ -1,47 +1,127 @@
-"""실행 진행 표시와 취소·재개 제어(모델·피팅·자동 페이지 공용). 실행 제어는 RunService로만 한다."""
+"""실행 진행 표시와 취소·재개 제어(모델·피팅·자동 페이지 공용). 실행 제어는 RunService로만 한다.
+
+monitor=True이면 파이프라인 플로차트, 시험 vs 해석 오버레이, 수렴 이력, 현재 최적 파라미터 카드를 함께 보여준다.
+그래프는 실행 폴더 산출물을 표시용으로 읽어 그리며, 이벤트 수신 시 스로틀(400 ms)로 갱신한다.
+"""
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget)
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy,
+                               QSplitter, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.events import RunEvent
 from ap_pkg_matfit.application.ports import RunSummary
 from ap_pkg_matfit.application.run_service import RunService
+from ap_pkg_matfit.ui import run_data as rd
+from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.view_models import describe_error, format_event, format_summary, is_terminal
+from ap_pkg_matfit.ui.widgets import (Collapsible, ConvergenceChart, FlowChart, OverlayChart, ParamCard,
+                                      demo_banner)
+
+_REFRESH_CODES = ("JOB_FINISHED", "JOB_REUSED", "CHECKPOINT_COMMITTED", "STAGE_STARTED", "STAGE_FINISHED",
+                  "GATE_DECIDED", "RUN_FINISHED", "VALIDATION_FINISHED")
 
 
 class RunPanel(QWidget):
     finished = Signal(str, str)        # run_id, status
 
-    def __init__(self, run_service: RunService, parent: QWidget | None = None) -> None:
+    def __init__(self, run_service: RunService, parent: QWidget | None = None, *, root: Path | None = None,
+                 monitor: bool = False) -> None:
         super().__init__(parent)
         self._svc = run_service
+        self._root = Path(root) if root is not None else None
         self.run_id: str | None = None
         self._finished_sent = False
         self.run_label = QLabel("실행 없음")
+        self.run_label.setObjectName("cardTitle")
+        self.run_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.run_label.setMinimumWidth(120)
         self.status_label = QLabel("-")
+        theme.set_badge(self.status_label, "neutral")
         self.progress = QProgressBar()
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        self.demo_banner = demo_banner()
         self.cancel_btn = QPushButton("취소")
         self.resume_btn = QPushButton("재개")
+        theme.set_role("danger", self.cancel_btn)
         self.message_label = QLabel("")
         self.message_label.setWordWrap(True)
+        theme.muted(self.message_label)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(5000)
+        self._hl = theme.style_log(self.log, "실행을 제출하면 이벤트가 여기에 표시됩니다.")
         top = QHBoxLayout()
-        for w in (self.run_label, self.status_label):
-            top.addWidget(w)
-        top.addStretch(1)
+        top.setSpacing(10)
+        top.addWidget(self.run_label, 1)
+        top.addWidget(self.status_label)
+        if monitor:                      # 넓은 화면: 띠를 머리 줄에(세로 공간 절약)
+            top.addWidget(self.demo_banner)
         top.addWidget(self.cancel_btn)
         top.addWidget(self.resume_btn)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
         lay.addLayout(top)
         lay.addWidget(self.progress)
+        if not monitor:
+            lay.addWidget(self.demo_banner)
         lay.addWidget(self.message_label)
-        lay.addWidget(self.log, 1)
+
+        # ---- 그래픽 모니터
+        self.monitor = monitor
+        self._plan: dict | None = None
+        self.tracker = rd.PipelineTracker(None)
+        self.selected: str | None = None
+        self._follow = True
+        self._curve_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._obs_cache: dict[str, dict[str, rd.Observation]] = {}
+        self._cands: list[rd.Candidate] = []
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(400)
+        self._refresh_timer.timeout.connect(self.refresh_graphics)
+        self.flow = FlowChart()
+        self.stage_combo = QComboBox()
+        self.overlay = OverlayChart()
+        self.convergence = ConvergenceChart()
+        self.params = ParamCard()
+        self.log_section = Collapsible("이벤트 로그", self.log, expanded=not monitor)
+        if monitor:
+            self.flow.set_nodes(self.tracker.nodes)
+            lay.addWidget(self.flow)
+            left, ll = theme.card(spacing=6)
+            ll.addWidget(self.overlay, 1)
+            right, rl = theme.card(spacing=8)
+            st_row = QHBoxLayout()
+            lab = QLabel("단계")
+            theme.muted(lab)
+            st_row.addWidget(lab)
+            st_row.addWidget(self.stage_combo, 1)
+            rl.addLayout(st_row)
+            rl.addWidget(self.convergence, 1)
+            rl.addWidget(self.params)
+            split = QSplitter(Qt.Horizontal)
+            split.setChildrenCollapsible(False)
+            split.addWidget(left)
+            split.addWidget(right)
+            split.setStretchFactor(0, 3)
+            split.setStretchFactor(1, 2)
+            lay.addWidget(split, 1)
+            lay.addWidget(self.log_section)
+            self.log.setMinimumHeight(150)
+            self.overlay.case_combo.activated.connect(lambda _i: self._redraw())
+            self.stage_combo.activated.connect(self._stage_chosen)
+            self.convergence.candidate_picked.connect(self.select_candidate)
+        else:
+            for w in (self.flow, self.stage_combo, self.overlay, self.convergence, self.params):
+                w.setVisible(False)
+            lay.addWidget(self.log_section, 1)
         self.cancel_btn.clicked.connect(self.cancel)
         self.resume_btn.clicked.connect(self.resume)
         self._sync_buttons(None)
@@ -54,8 +134,30 @@ class RunPanel(QWidget):
         self.message_label.setText("")
         self.run_label.setText(f"실행 {run_id}" if run_id else "실행 없음")
         self.status_label.setText("제출됨" if run_id else "-")
+        theme.set_badge(self.status_label, "info" if run_id else "neutral")
         self.progress.setRange(0, 0 if run_id else 1)
         self._sync_buttons(None)
+        self._plan = None
+        demo = False
+        if run_id and self._root is not None:
+            try:
+                self._plan = rd.load_plan(self._root, run_id)
+                demo = rd.is_demo(self._root, run_id)
+            except Exception:  # noqa: BLE001 - 표시 보조 정보
+                self._plan = None
+        self.demo_banner.setVisible(demo)
+        self.tracker = rd.PipelineTracker(self._plan)
+        self.selected = None
+        self._follow = True
+        self._curve_cache.clear()
+        self._obs_cache.clear()
+        self._cands = []
+        if self.monitor:
+            self.flow.set_nodes(self.tracker.nodes)
+            self.stage_combo.clear()
+            for st in (self._plan or {}).get("stages", []):
+                self.stage_combo.addItem(str(st.get("stage_id")))
+            self.refresh_graphics()
 
     def _sync_buttons(self, status: str | None) -> None:
         active = self.run_id is not None and (status is None or not is_terminal(status))
@@ -63,14 +165,29 @@ class RunPanel(QWidget):
         self.resume_btn.setEnabled(status in ("interrupted", "failed"))
 
     def on_event(self, ev: RunEvent) -> None:
-        if ev.run_id == self.run_id:
-            self.log.appendPlainText(format_event(ev))
+        if ev.run_id != self.run_id:
+            return
+        self.log.appendPlainText(format_event(ev))
+        if not self.monitor:
+            return
+        self.tracker.feed(ev)
+        self.flow.update()
+        code = str(ev.message_code)
+        st = rd.plan_stage(self._plan, ev.stage_id or "")
+        if code == "STAGE_STARTED" and self._follow and st is not None and st.get("kind") == "fit":
+            i = self.stage_combo.findText(ev.stage_id)
+            if i >= 0 and i != self.stage_combo.currentIndex():
+                self.stage_combo.setCurrentIndex(i)
+                self.selected = None
+        if code in _REFRESH_CODES and not self._refresh_timer.isActive():
+            self._refresh_timer.start()
 
     def on_summary(self, s: RunSummary) -> None:
         if s.run_id != self.run_id:
             return
         st = str(s.status)
         self.status_label.setText(format_summary(s))
+        theme.set_badge(self.status_label, theme.status_kind(st))
         if s.planned_count:
             self.progress.setRange(0, s.planned_count)
             self.progress.setValue(min(s.done_count, s.planned_count))
@@ -84,6 +201,70 @@ class RunPanel(QWidget):
             if not self._finished_sent:
                 self._finished_sent = True
                 self.finished.emit(s.run_id, st)
+
+    # ---- 그래픽
+    def _stage_chosen(self, _idx: int) -> None:
+        self._follow = False
+        self.selected = None
+        self.refresh_graphics()
+
+    def select_candidate(self, cid: str) -> None:
+        """수렴 그래프 점·후보 선택 → 오버레이에서 그 후보 곡선을 강조."""
+        self.selected = None if cid == self.selected else cid
+        self._redraw()
+
+    def _stage(self) -> dict | None:
+        return rd.plan_stage(self._plan, self.stage_combo.currentText())
+
+    def refresh_graphics(self) -> None:
+        if not self.monitor:
+            return
+        stage = self._stage()
+        if self.run_id is None or self._root is None or stage is None:
+            self._cands = []
+            self.overlay.set_cases([])
+            self._redraw()
+            return
+        try:
+            self._cands = rd.stage_candidates(self._root, self.run_id, stage)
+            sid = str(stage.get("stage_id"))
+            if sid not in self._obs_cache:
+                self._obs_cache[sid] = rd.stage_observations(self._root, stage)
+            cases = sorted(self._obs_cache[sid]) or [str(c.get("case_id")) for c in stage.get("cases", [])]
+            self.overlay.set_cases(cases)
+            case = self.overlay.case()
+            ob = self._obs_cache[sid].get(case)
+            kind = ob.x_kind if ob is not None else ""
+            for c in self._cands:
+                for jid in c.job_ids:
+                    if rd.case_of_job(jid) == case and jid not in self._curve_cache:
+                        cur = rd.job_curve(self._root, self.run_id, jid, kind)
+                        if cur is not None:
+                            self._curve_cache[jid] = cur
+        except Exception as e:  # noqa: BLE001 - 그래프는 보조 표시
+            self.message_label.setText(describe_error(e))
+        self._redraw()
+
+    def _redraw(self) -> None:
+        if not self.monitor:
+            return
+        stage = self._stage()
+        sid = str((stage or {}).get("stage_id", ""))
+        case = self.overlay.case()
+        best = rd.best_of(self._cands)
+        curves = {}
+        for c in self._cands:
+            jid = next((j for j in c.job_ids if rd.case_of_job(j) == case), None)
+            if jid and jid in self._curve_cache:
+                curves[c.candidate_id] = self._curve_cache[jid]
+        obs = self._obs_cache.get(sid, {}).get(case)
+        bid = best.candidate_id if best else None
+        self.overlay.draw(obs, curves, bid, self.selected)
+        self.convergence.draw(self._cands if (stage or {}).get("kind") != "validate" else [], bid, self.selected)
+        shown = next((c for c in self._cands if c.candidate_id == self.selected), best)
+        self.params.set_rows(rd.param_rows(stage, shown), shown.candidate_id if shown else None)
+        self.params.title.setText("선택 후보 파라미터" if shown is not None and shown is not best
+                                  else "현재 최적 파라미터")
 
     # ---- 제어 (RunService로만)
     def cancel(self) -> None:

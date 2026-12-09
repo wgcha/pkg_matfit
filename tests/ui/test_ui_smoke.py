@@ -272,12 +272,12 @@ def test_real_worker_process_survives_window_and_reconnects(make_window, project
         assert not win.event_bridge.is_running and pid_alive(rec.pid)
         ok = ("succeeded", "completed_with_warnings")
         assert pump(lambda: str(app.run_service.status(rid).status) in ok, 180.0)
-        total = [e.seq for e in app.run_service.events(rid, 0)]
         win2 = make_window(app)
         got2 = []
         win2.event_bridge.event_received.connect(got2.append)
         win2.attach_run(rid, after_seq=seen)
-        assert pump(lambda: [e.seq for e in got2] == [x for x in total if x > seen], 20.0)
+        # 실행 종료 뒤 worker가 리포트·발행 이벤트를 이어 쓸 수 있으므로 기대 목록은 매번 다시 읽는다.
+        assert pump(lambda: [e.seq for e in got2] == [e.seq for e in app.run_service.events(rid, seen)], 20.0)
         assert WorkerRegistry(project.root).current().generation == 1
     finally:
         import os

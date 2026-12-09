@@ -20,7 +20,10 @@ BUDGETS = (6, 4)
 
 @pytest.fixture(scope="session")
 def qapp():
+    from ap_pkg_matfit.ui.theme import apply_theme
+
     app = QApplication.instance() or QApplication([])
+    apply_theme(app)
     yield app
 
 
