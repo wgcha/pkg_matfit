@@ -287,6 +287,22 @@ class StageSpec:
     gate: GateRef
     outputs: tuple[tuple[str, str], ...] = ()
     lock_from: str | None = None
+    parallel: bool = False
+    lock_confirmation: Literal["auto", "manual"] = "auto"
+
+
+class UserSettings(Protocol):
+    """사용자별 설정(최근 프로젝트 등). 구현: infrastructure.files.user_settings.JsonUserSettings."""
+
+    def recent_projects(self) -> tuple[str, ...]: ...
+
+    def add_recent_project(self, path: str) -> tuple[str, ...]:
+        """맨 앞에 넣고 중복 제거(정규화 경로 대소문자 무시), 최대 10개. 갱신된 목록을 돌려준다."""
+        ...
+
+    def get(self, key: str, default: object = None) -> object: ...
+
+    def set(self, key: str, value: object) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
