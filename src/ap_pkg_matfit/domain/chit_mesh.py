@@ -1,0 +1,649 @@
+"""CHIT 조립 형상의 Hexa 메쉬·ID 배정·검사 (단계 8, Q2). 순수 NumPy, 결정적(같은 입력 → 같은 바이트).
+
+메쉬는 정준 (n, a, b)에서 만들고 마지막에 `rig.to_global`(적절 회전 + 평행이동)로 옮긴다.
+정준 프레임이 오른손계이므로 국소 (a, b, n)도 오른손계다: 요소 절점 1–4 = 낮은 n 면(+n에서 보아
+반시계), 5–8 = 높은 n 면 → Jacobian 양수가 전역에서도 보존된다.
+
+파트 순서: 상자(지지 L·R | 받침판, PCB, 층 layers[0]→끝) 다음 팁. 파트끼리 절점을 공유하지 않는다
+(접촉으로 연결). 패키지 층은 `bonded_to_below`면 절점 공유.
+"""
+from __future__ import annotations
+
+import dataclasses
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from .chit_spec import BoxPart, ChitAssembly, ChitMeshSpec, IdPlan
+from .errors import ErrorCode, MatfitError
+from .geometry import PackageSpec
+from .mesh import (
+    CheckResult,
+    MeshQuality,
+    MeshResult,
+    NodeSet,
+    PartInfo,
+    SegmentSet,
+    aspect_ratios,
+    scaled_jacobians,
+)
+from .rig import IdUse, RigPart, to_global
+
+ID_KINDS: tuple[str, ...] = ("node", "element", "part", "mid", "secid", "set", "contact")
+DEFAULT_ID_BASE: Mapping[str, int] = {
+    "node": 90_000_001, "element": 90_000_001, "part": 9_000_001, "mid": 9_000_001,
+    "secid": 9_000_001, "set": 9_000_001, "contact": 9_001,
+}
+_I8 = 99_999_999
+_I10 = 9_999_999_999
+ID_LIMIT: Mapping[str, int] = {"node": _I8, "element": _I8, "part": _I8, "mid": _I10,
+                               "secid": _I10, "set": _I10, "contact": _I10}
+_RANGE_KINDS = ("node", "element")
+
+# ID 오프셋(계약 Q2 규칙 8, Q4가 같은 값을 쓴다)
+MID_FIXTURE_OFFSET = 100           # 고정구·PCB·팁 MID = mid + 100 + k
+SET_PACKAGE_BOTTOM, SET_TIP_FRONT, SET_TIP_HISTORY = 0, 1, 2
+SET_PART_LIST_OFFSET = 100         # Q4: 생성 *SET_PART_LIST는 set + 100부터
+N_FIXED_CONTACTS = 4               # Q4: k0..k3, 비접합 층 경계마다 1개 더
+
+_AR_REL_TOL = 1e-9
+_PLANE_TOL = 1e-9
+
+# 육면체 면(바깥 법선, 오른손 순서)
+_FACE_LOW_N = (0, 3, 2, 1)
+_FACE_HIGH_N = (4, 5, 6, 7)
+
+
+# ---------------------------------------------------------------- ID
+
+def _overlaps(kind: str, base: int, count: int, uses: Sequence[IdUse]) -> bool:
+    end = base + count - 1
+    for u in uses:
+        if u.count <= 0 and not u.ids:
+            continue
+        if kind in _RANGE_KINDS or not u.ids:
+            if u.lo <= end and u.hi >= base:
+                return True
+        elif any(base <= i <= end for i in u.ids):
+            return True
+    return False
+
+
+def resolve_ids(requested: IdPlan, counts: Mapping[str, int], use: Sequence[IdUse]) -> IdPlan:
+    """요청 기저(0 = 기본 기저)를 rig ID와 겹치지 않게 확정한다. 겹침 판정은 node·element = 범위,
+    그 밖 = 실제 ID 집합(없으면 범위). 겹치면 rig 최대값 위 다음 1,000,000 배수 + 1(contact 1,000).
+    필드 한도(node·element·part i8, 나머지 i10)를 넘으면 MESH_INVALID."""
+    out: dict[str, int] = {}
+    for kind in ID_KINDS:
+        n = int(counts.get(kind, 0))
+        req = int(getattr(requested, kind))
+        if n < 0 or req < 0:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"ID {kind}: 음수 요청/개수 {req}/{n}")
+        base = req if req > 0 else DEFAULT_ID_BASE[kind]
+        uses = [u for u in use if u.kind == kind]
+        if n > 0 and _overlaps(kind, base, n, uses):
+            step = 1_000 if kind == "contact" else 1_000_000
+            top = max(max(u.hi for u in uses), max((max(u.ids) for u in uses if u.ids), default=0))
+            base = (top // step + 1) * step + 1
+        if base + max(n, 1) - 1 > ID_LIMIT[kind]:
+            raise MatfitError(ErrorCode.MESH_INVALID,
+                              f"ID {kind}: 기저 {base} + {n}개가 필드 한도 {ID_LIMIT[kind]}를 넘는다",
+                              detail=(("kind", kind), ("base", str(base)), ("count", str(n))))
+        out[kind] = base
+    return IdPlan(**out)
+
+
+def id_counts(asm: ChitAssembly, n_nodes: int, n_elements: int,
+              n_unbonded: int = 0) -> dict[str, int]:
+    """생성 모델이 쓰는 ID 개수(범위 예약). part = 상자 + 팁, mid = 100 + 비층 파트 수,
+    set = 100 + 파트 수(Q4 part list), contact = 4 + 비접합 층 경계 수, secid = 1."""
+    n_parts = len(asm.boxes) + 1
+    n_nonlayer = sum(1 for b in asm.boxes if b.role != "layer") + 1
+    return {"node": n_nodes, "element": n_elements, "part": n_parts,
+            "mid": MID_FIXTURE_OFFSET + n_nonlayer, "secid": 1,
+            "set": SET_PART_LIST_OFFSET + n_parts, "contact": N_FIXED_CONTACTS + n_unbonded}
+
+
+# ---------------------------------------------------------------- 격자 보조
+
+def _axis(lo: float, hi: float, size: float, breaks: Sequence[float] = (), min_n: int = 1) -> np.ndarray:
+    """[lo, hi] 격자점(breaks를 격자선에 포함). 구간마다 max(1, ceil(길이/size)); 전체 최소 min_n."""
+    pts = sorted({float(lo), float(hi), *(float(b) for b in breaks if lo < b < hi)})
+    total = max(1, math.ceil((hi - lo) / size - 1e-9))
+    if len(pts) == 2 and total < min_n:
+        total = min_n
+    out: list[np.ndarray] = []
+    for a, b in zip(pts[:-1], pts[1:]):
+        n = max(1, math.ceil((b - a) / size - 1e-9))
+        if len(pts) == 2:
+            n = max(n, min_n)
+        seg = np.linspace(a, b, n + 1)
+        seg[0], seg[-1] = a, b
+        out.append(seg if not out else seg[1:])
+    return np.concatenate(out)
+
+
+def _box_block(ns: np.ndarray, as_: np.ndarray, bs: np.ndarray,
+               window: tuple[float, float, float, float] | None
+               ) -> tuple[np.ndarray, np.ndarray]:
+    """구조 격자 상자: (정준 절점 (N,3), hexa (M,8) 지역 인덱스). window 셀은 지우고 고아 절점 제거."""
+    nn, na, nb = len(ns), len(as_), len(bs)
+    N, A, B = np.meshgrid(ns, as_, bs, indexing="ij")
+    pts = np.stack([N.ravel(), A.ravel(), B.ravel()], axis=1)
+
+    def nid(i: np.ndarray, j: np.ndarray, k: np.ndarray) -> np.ndarray:
+        return (i * na + j) * nb + k
+
+    I, J, K = np.meshgrid(np.arange(nn - 1), np.arange(na - 1), np.arange(nb - 1), indexing="ij")
+    I, J, K = I.ravel(), J.ravel(), K.ravel()
+    hexa = np.stack([nid(I, J, K), nid(I, J + 1, K), nid(I, J + 1, K + 1), nid(I, J, K + 1),
+                     nid(I + 1, J, K), nid(I + 1, J + 1, K), nid(I + 1, J + 1, K + 1), nid(I + 1, J, K + 1)],
+                    axis=1)
+    if window is not None:
+        a0, a1, b0, b1 = window
+        ac = (as_[J] + as_[J + 1]) / 2
+        bc = (bs[K] + bs[K + 1]) / 2
+        keep = ~((ac > a0) & (ac < a1) & (bc > b0) & (bc < b1))
+        hexa = hexa[keep]
+        used = np.unique(hexa)
+        remap = np.full(len(pts), -1, dtype=np.int64)
+        remap[used] = np.arange(len(used))
+        pts, hexa = pts[used], remap[hexa]
+    return pts, hexa.astype(np.int64)
+
+
+def _package_block(boxes: Sequence[BoxPart], layer_n: Sequence[float], bonded: Sequence[bool],
+                   spec: ChitMeshSpec) -> tuple[np.ndarray, list[np.ndarray]]:
+    """패키지 층: 공통 a·b 격자, 층마다 n 평면. bonded_to_below면 아래(PCB 쪽) 층의 평면을 공유."""
+    b0 = boxes[0]
+    as_ = _axis(b0.lo[1], b0.hi[1], spec.pkg_size_mm)
+    bs = _axis(b0.lo[2], b0.hi[2], spec.pkg_size_mm)
+    na, nb = len(as_), len(bs)
+    per = na * nb
+    A, B = np.meshgrid(as_, bs, indexing="ij")
+    J, K = np.meshgrid(np.arange(na - 1), np.arange(nb - 1), indexing="ij")
+    J, K = J.ravel(), K.ravel()
+    planes: list[float] = []
+
+    def new_plane(n: float) -> int:
+        planes.append(float(n))
+        return len(planes) - 1
+
+    def nid(p: int, j: np.ndarray, k: np.ndarray) -> np.ndarray:
+        return p * per + j * nb + k
+
+    elems: list[np.ndarray] = []
+    prev_top: int | None = None
+    for k in range(len(boxes)):
+        n0, n1 = float(layer_n[k]), float(layer_n[k + 1])
+        nz = max(spec.min_elements_per_layer, math.ceil(abs(n1 - n0) / spec.pkg_max_size_n_mm - 1e-9))
+        first = prev_top if (prev_top is not None and bonded[k]) else new_plane(n0)
+        vals = np.linspace(n0, n1, nz + 1)
+        vals[-1] = n1
+        pl = [first] + [new_plane(float(v)) for v in vals[1:]]
+        layer_e = []
+        for p, q in zip(pl[:-1], pl[1:]):
+            lo, hi = (p, q) if planes[p] < planes[q] else (q, p)
+            layer_e.append(np.stack([nid(lo, J, K), nid(lo, J + 1, K), nid(lo, J + 1, K + 1), nid(lo, J, K + 1),
+                                     nid(hi, J, K), nid(hi, J + 1, K), nid(hi, J + 1, K + 1), nid(hi, J, K + 1)],
+                                    axis=1))
+        elems.append(np.concatenate(layer_e).astype(np.int64))
+        prev_top = pl[-1]
+    pts = np.empty((len(planes) * per, 3))
+    for p, n in enumerate(planes):
+        blk = pts[p * per:(p + 1) * per]
+        blk[:, 0] = n
+        blk[:, 1] = A.ravel()
+        blk[:, 2] = B.ravel()
+    return pts, elems
+
+
+def _disk(r: float, q: int, m: int, core_fraction: float) -> tuple[np.ndarray, np.ndarray, int]:
+    """원형 단면 butterfly(O-grid): 중심 정사각형(반대각 = core_fraction·r, q×q) + 링 4개(q×m).
+    반환 (점 (K,2) 국소 a·b, 사각형 (F,4) 반시계, 중심 점 인덱스)."""
+    s = core_fraction * r / math.sqrt(2.0)
+    t = np.linspace(-s, s, q + 1)
+    t[0], t[-1], t[q // 2] = -s, s, 0.0
+    X, Y = np.meshgrid(t, t, indexing="xy")             # 행 j(y), 열 i(x)
+    core = np.stack([X.ravel(), Y.ravel()], axis=1)
+
+    def cid(i: int, j: int) -> int:
+        return j * (q + 1) + i
+
+    quads: list[list[int]] = []
+    for j in range(q):
+        for i in range(q):
+            quads.append([cid(i, j), cid(i + 1, j), cid(i + 1, j + 1), cid(i, j + 1)])
+    perim = ([cid(i, 0) for i in range(q)] + [cid(q, j) for j in range(q)]
+             + [cid(q - i, q) for i in range(q)] + [cid(0, q - j) for j in range(q)])
+    npm = 4 * q
+    theta = -0.75 * math.pi + np.arange(npm) * (0.5 * math.pi / q)
+    circ = r * np.stack([np.cos(theta), np.sin(theta)], axis=1)
+    circ[np.abs(circ) < 1e-12 * r] = 0.0
+    sq = core[perim]
+    rings = [sq + (circ - sq) * (k / m) for k in range(1, m + 1)]
+    rings[-1] = circ
+    pts = np.concatenate([core] + rings)
+    n_core = len(core)
+
+    def rid(k: int, p: int) -> int:
+        p %= npm
+        return perim[p] if k == 0 else n_core + (k - 1) * npm + p
+
+    for k in range(m):
+        for p in range(npm):
+            quads.append([rid(k, p), rid(k + 1, p), rid(k + 1, p + 1), rid(k, p + 1)])
+    qa = np.array(quads, dtype=np.int64)
+    # 반시계(+n에서 보아)로 맞춘다
+    P = pts[qa]
+    area = 0.5 * np.sum(P[:, :, 0] * np.roll(P[:, :, 1], -1, axis=1)
+                        - np.roll(P[:, :, 0], -1, axis=1) * P[:, :, 1], axis=1)
+    qa[area < 0] = qa[area < 0][:, ::-1]
+    return pts, qa, cid(q // 2, q // 2)
+
+
+def _tip_block(asm: ChitAssembly, spec: ChitMeshSpec) -> tuple[np.ndarray, np.ndarray, int, np.ndarray]:
+    """팁: (정준 절점, hexa, 뒷면 중심 지역 인덱스, 앞면 사각형(바깥 −n) 지역 인덱스)."""
+    tp = asm.tip
+    r = tp.diameter / 2.0
+    q, m = int(spec.tip_quadrant_divisions), int(spec.tip_radial_divisions)
+    pts2, quads, center = _disk(r, q, m, float(spec.tip_core_fraction))
+    K = len(pts2)
+    rho = np.hypot(pts2[:, 0], pts2[:, 1])
+    if tp.cap_radius is None:
+        sag = np.zeros(K)
+    else:
+        R = float(tp.cap_radius)
+        sag = R - np.sqrt(np.maximum(R * R - rho * rho, 0.0))
+    nz = max(1, math.ceil(tp.length / spec.tip_axial_size_mm - 1e-9))
+    front = tp.apex_n + sag
+    back = tp.apex_n + tp.length
+    layers = []
+    for lv in range(nz + 1):
+        tau = lv / nz
+        n = front + (back - front) * tau if lv < nz else np.full(K, back)
+        layers.append(np.stack([n, tp.center_a + pts2[:, 0], tp.center_b + pts2[:, 1]], axis=1))
+    pts = np.concatenate(layers)
+    hexa = np.concatenate([np.concatenate([quads + lv * K, quads + (lv + 1) * K], axis=1)
+                           for lv in range(nz)]).astype(np.int64)
+    front_faces = quads[:, ::-1].copy()                 # 바깥 법선 −n
+    return pts, hexa, nz * K + center, front_faces
+
+
+def _fix_orientation(pts: np.ndarray, hexa: np.ndarray) -> np.ndarray:
+    """안전장치: 부피가 음수인 요소는 아래·위 면을 바꾼다(정상 생성이면 바뀌는 요소 없음)."""
+    if not len(hexa):
+        return hexa
+    vol = _hex_volumes(pts, hexa)
+    flip = vol < 0
+    if flip.any():
+        hexa = hexa.copy()
+        hexa[flip] = np.concatenate([hexa[flip][:, 4:], hexa[flip][:, :4]], axis=1)
+    return hexa
+
+
+_G = 1.0 / math.sqrt(3.0)
+_SIGN = np.array([[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+                  [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]], dtype=np.float64)
+
+
+def _hex_volumes(nodes: np.ndarray, hexa: np.ndarray) -> np.ndarray:
+    """3선형 육면체 부피(2×2×2 Gauss, 정확). hexa는 nodes 행 인덱스."""
+    X = np.asarray(nodes, dtype=np.float64)[hexa]            # (M,8,3)
+    vol = np.zeros(len(hexa))
+    for gx in (-_G, _G):
+        for gy in (-_G, _G):
+            for gz in (-_G, _G):
+                g = np.array([gx, gy, gz])
+                # dN/dξ (8,3)
+                f = 1.0 + _SIGN * g                          # (8,3)
+                dN = np.empty((8, 3))
+                dN[:, 0] = _SIGN[:, 0] * f[:, 1] * f[:, 2] / 8.0
+                dN[:, 1] = _SIGN[:, 1] * f[:, 0] * f[:, 2] / 8.0
+                dN[:, 2] = _SIGN[:, 2] * f[:, 0] * f[:, 1] / 8.0
+                J = np.einsum("mki,kj->mij", X, dN)          # (M,3,3): J[i,j] = dx_i/dξ_j
+                vol += np.linalg.det(J)
+    return vol
+
+
+def part_volume(mesh: MeshResult, part_id: int) -> float:
+    """파트 체적(mm^3, 3선형 요소 정확 적분). 없는 파트 → 0."""
+    mask = mesh.element_part_ids == int(part_id)
+    if not mask.any():
+        return 0.0
+    order = np.argsort(mesh.node_ids, kind="stable")
+    pos = order[np.searchsorted(mesh.node_ids, mesh.elements[mask], sorter=order)]
+    return float(_hex_volumes(mesh.nodes, pos).sum())
+
+
+# ---------------------------------------------------------------- 메쉬
+
+def _bonded_flags(asm: ChitAssembly, package: PackageSpec | None) -> list[bool]:
+    layer_boxes = [b for b in asm.boxes if b.role == "layer"]
+    if package is None:
+        return [True] * len(layer_boxes)
+    if [la.name for la in package.layers] != [b.name for b in layer_boxes]:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "package 층 이름·순서가 조립 형상 층과 다르다")
+    return [bool(la.bonded_to_below) for la in package.layers]
+
+
+def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Sequence[IdUse],
+              rig_parts: Sequence[RigPart], *, package: PackageSpec | None = None
+              ) -> tuple[MeshResult, IdPlan]:
+    """조립 형상 → (Hexa MeshResult(checks 포함), 확정 IdPlan).
+
+    rig_parts는 **fixed** rig 파트(rig_clearance 대상). package를 주면 층 `bonded_to_below`를 따른다
+    (None이면 모든 층 접합 — ChitAssembly에 접합 플래그가 없어서). ID가 넘치면 MESH_INVALID.
+    """
+    boxes = list(asm.boxes)
+    layer_boxes = [b for b in boxes if b.role == "layer"]
+    other_boxes = [b for b in boxes if b.role != "layer"]
+    if not layer_boxes:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "조립 형상에 패키지 층이 없다")
+    bonded = _bonded_flags(asm, package)
+
+    # 파트 순서: 비층 상자(조립 순서), 층(layers[0]→), 팁
+    blocks: list[tuple[BoxPart | None, np.ndarray, np.ndarray]] = []   # (box, 정준 절점, hexa 지역)
+    part_rows: list[tuple[str, str, str | None]] = []
+    for b in other_boxes:
+        size = spec.pcb_size_mm if b.role == "board" else spec.fixture_size_mm
+        min_n = spec.pcb_min_layers if b.role == "board" else 1
+        win = b.window
+        ns = _axis(b.lo[0], b.hi[0], size, min_n=min_n)
+        as_ = _axis(b.lo[1], b.hi[1], size, () if win is None else (win[0], win[1]))
+        bs = _axis(b.lo[2], b.hi[2], size, () if win is None else (win[2], win[3]))
+        pts, hexa = _box_block(ns, as_, bs, win)
+        blocks.append((b, pts, hexa))
+        part_rows.append((b.name, b.role, b.material))
+
+    pkg_pts, pkg_elems = _package_block(layer_boxes, asm.layer_n, bonded, spec)
+    tip_pts, tip_hexa, tip_center, tip_front = _tip_block(asm, spec)
+
+    # 전역(0-기반) 배열 조립
+    node_blocks: list[np.ndarray] = []
+    elem_blocks: list[np.ndarray] = []
+    part_index: list[np.ndarray] = []      # 요소별 파트 순번(0-기반)
+    off = 0
+    k_part = 0
+    for _b, pts, hexa in blocks:
+        node_blocks.append(pts)
+        elem_blocks.append(_fix_orientation(pts, hexa) + off)
+        part_index.append(np.full(len(hexa), k_part))
+        off += len(pts)
+        k_part += 1
+    pkg_off = off
+    node_blocks.append(pkg_pts)
+    layer_first = k_part
+    for e in pkg_elems:
+        elem_blocks.append(_fix_orientation(pkg_pts, e) + pkg_off)
+        part_index.append(np.full(len(e), k_part))
+        part_rows.append(("", "layer", None))
+        k_part += 1
+    for i, b in enumerate(layer_boxes):
+        part_rows[layer_first + i] = (b.name, "layer", b.material)
+    off += len(pkg_pts)
+    tip_off = off
+    node_blocks.append(tip_pts)
+    elem_blocks.append(_fix_orientation(tip_pts, tip_hexa) + tip_off)
+    part_index.append(np.full(len(tip_hexa), k_part))
+    part_rows.append(("tip", "impactor", "impactor:tip"))
+    tip_k = k_part
+
+    canon = np.concatenate(node_blocks)
+    eidx = np.concatenate(elem_blocks)
+    pidx = np.concatenate(part_index)
+
+    # 패키지 바닥(PCB 쪽) 면: layers[0]에서 n = layer_n[0] 평면의 면, 바깥 법선이 PCB 쪽
+    n_pcb_side = float(asm.layer_n[0])
+    front_side = asm.layer_n[1] > asm.layer_n[0]
+    l0 = eidx[pidx == layer_first]
+    face = l0[:, list(_FACE_LOW_N if front_side else _FACE_HIGH_N)]
+    on = np.all(np.abs(canon[face, 0] - n_pcb_side) <= _PLANE_TOL, axis=1)
+    pkg_bottom = face[on]
+    tip_front_faces = tip_front + tip_off
+
+    n_unbonded = sum(1 for k in range(1, len(bonded)) if not bonded[k])
+    plan = resolve_ids(ids, id_counts(asm, len(canon), len(eidx), n_unbonded), rig_use)
+
+    nodes = to_global(asm.axis, asm.origin, canon)
+    node_ids = np.arange(len(canon), dtype=np.int64) + plan.node
+    elements = eidx + plan.node
+    parts = tuple(PartInfo(plan.part + k, name, role, mat, None)  # type: ignore[arg-type]
+                  for k, (name, role, mat) in enumerate(part_rows))
+    seg_sets = (SegmentSet(plan.set + SET_PACKAGE_BOTTOM, "package_bottom", pkg_bottom + plan.node),
+                SegmentSet(plan.set + SET_TIP_FRONT, "tip_front", tip_front_faces + plan.node))
+    node_sets = (NodeSet(plan.set + SET_TIP_HISTORY, "tip_history",
+                         np.array([tip_off + tip_center + plan.node])),)
+
+    sj = scaled_jacobians(nodes, eidx)
+    ar = aspect_ratios(nodes, eidx)
+    draft = MeshResult(
+        nodes=nodes,
+        node_ids=node_ids,
+        elements=elements,
+        element_ids=np.arange(len(eidx), dtype=np.int64) + plan.element,
+        element_part_ids=pidx + plan.part,
+        parts=parts,
+        segment_sets=seg_sets,
+        node_sets=node_sets,
+        quality=MeshQuality(len(nodes), len(eidx), float(sj.min()), float(ar.max())),
+        checks=(),
+    )
+    ctx = _Ctx(asm=asm, spec=spec, canon=canon, eidx=eidx, pidx=pidx, sj=sj, ar=ar,
+               part_rows=part_rows, layer_first=layer_first, n_layers=len(layer_boxes), tip_k=tip_k,
+               bonded=bonded, plan=plan, rig_use=rig_use, rig_parts=rig_parts, nodes=nodes,
+               counts=id_counts(asm, len(canon), len(eidx), n_unbonded))
+    return dataclasses.replace(draft, checks=_checks(ctx)), plan
+
+
+# ---------------------------------------------------------------- 검사
+
+@dataclass(frozen=True, eq=False, slots=True)
+class _Ctx:
+    asm: ChitAssembly
+    spec: ChitMeshSpec
+    canon: np.ndarray            # 정준 절점
+    nodes: np.ndarray            # 전역 절점
+    eidx: np.ndarray             # 요소(0-기반 절점 인덱스)
+    pidx: np.ndarray             # 요소별 파트 순번
+    sj: np.ndarray
+    ar: np.ndarray
+    part_rows: list[tuple[str, str, str | None]]
+    layer_first: int
+    n_layers: int
+    tip_k: int
+    bonded: list[bool]
+    plan: IdPlan
+    counts: dict[str, int]
+    rig_use: Sequence[IdUse]
+    rig_parts: Sequence[RigPart]
+
+
+def _res(name: str, passed: bool, value: float | None, limit: str, detail: str = "") -> CheckResult:
+    v = None if value is None or not math.isfinite(value) else float(value)
+    return CheckResult(name, bool(passed), v, limit, detail)
+
+
+def _sub_boxes(b: BoxPart) -> list[tuple[np.ndarray, np.ndarray]]:
+    lo, hi = np.array(b.lo, dtype=np.float64), np.array(b.hi, dtype=np.float64)
+    if b.window is None:
+        return [(lo, hi)]
+    a0, a1, b0, b1 = b.window
+    out = []
+    for alo, ahi, blo, bhi in ((lo[1], a0, lo[2], hi[2]), (a1, hi[1], lo[2], hi[2]),
+                               (a0, a1, lo[2], b0), (a0, a1, b1, hi[2])):
+        if ahi > alo and bhi > blo:
+            out.append((np.array([lo[0], alo, blo]), np.array([hi[0], ahi, bhi])))
+    return out
+
+
+def _box_depth(l1: np.ndarray, h1: np.ndarray, l2: np.ndarray, h2: np.ndarray) -> float:
+    return float(np.min(np.minimum(h1, h2) - np.maximum(l1, l2)))
+
+
+def _cyl_depth(asm: ChitAssembly, lo: np.ndarray, hi: np.ndarray) -> float:
+    tp = asm.tip
+    r = tp.diameter / 2.0
+    dn = min(hi[0], tp.apex_n + tp.length) - max(lo[0], tp.apex_n)
+    da = max(lo[1] - tp.center_a, 0.0, tp.center_a - hi[1])
+    db = max(lo[2] - tp.center_b, 0.0, tp.center_b - hi[2])
+    if da == 0.0 and db == 0.0:
+        lat = r + min(tp.center_a - lo[1], hi[1] - tp.center_a, tp.center_b - lo[2], hi[2] - tp.center_b)
+    else:
+        lat = r - math.hypot(da, db)
+    return float(min(dn, lat))
+
+
+def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
+    asm: ChitAssembly = c.asm
+    spec: ChitMeshSpec = c.spec
+    tol = float(spec.gap_tolerance_mm)
+    canon: np.ndarray = c.canon
+    eidx: np.ndarray = c.eidx
+    pidx: np.ndarray = c.pidx
+    rows = c.part_rows
+    out: list[CheckResult] = []
+
+    sj, ar = c.sj, c.ar
+    min_sj = float(sj.min()) if len(sj) else math.nan
+    n_bad = int(np.count_nonzero(~(sj >= spec.min_scaled_jacobian)))
+    out.append(_res("scaled_jacobian", n_bad == 0 and bool(np.all(sj > 0)), min_sj,
+                    f">= {spec.min_scaled_jacobian}", f"bad_elements={n_bad}"))
+    max_ar = float(ar.max()) if len(ar) else math.nan
+    out.append(_res("aspect_ratio", math.isfinite(max_ar) and max_ar <= spec.max_aspect_ratio * (1 + _AR_REL_TOL),
+                    max_ar, f"<= {spec.max_aspect_ratio}"))
+
+    # ID 범위: 한도 안, rig ID와 겹치지 않음
+    plan, counts = c.plan, c.counts
+    bad_ids = []
+    top = 0
+    for kind in ID_KINDS:
+        base, n = int(getattr(plan, kind)), int(counts[kind])
+        end = base + max(n, 1) - 1
+        top = max(top, end)
+        if end > ID_LIMIT[kind]:
+            bad_ids.append(f"{kind}: {end} > {ID_LIMIT[kind]}")
+        if n > 0 and _overlaps(kind, base, n, [u for u in c.rig_use if u.kind == kind]):
+            bad_ids.append(f"{kind}: [{base}, {end}] rig와 겹침")
+    out.append(_res("id_range", not bad_ids, float(len(bad_ids)), "한도 안·rig ID와 겹침 0", ";".join(bad_ids)))
+
+    # 파트별 정준 범위(메쉬 절점)
+    def pnodes(k: int) -> np.ndarray:
+        return canon[np.unique(eidx[pidx == k])]
+
+    ranges = {k: (pnodes(k).min(axis=0), pnodes(k).max(axis=0)) for k in range(len(rows))}
+    fixtures = [k for k in range(len(rows)) if rows[k][1] == "fixture"]
+    pcb_k = next(k for k in range(len(rows)) if rows[k][1] == "board")
+    l0 = c.layer_first
+    layers = list(range(l0, l0 + c.n_layers))
+    front_side = asm.layer_n[1] > asm.layer_n[0]
+
+    # tie_gap
+    gaps: list[tuple[str, float]] = []
+    for k in fixtures:
+        gaps.append((f"{rows[k][0]}–장착면", float(ranges[k][0][0]) - 0.0))
+    fix_top = max(float(ranges[k][1][0]) for k in fixtures) if fixtures else 0.0
+    gaps.append(("pcb–고정구", float(ranges[pcb_k][0][0]) - fix_top))
+    if front_side:
+        gaps.append(("패키지 바닥–pcb", float(ranges[l0][0][0]) - float(ranges[pcb_k][1][0])))
+    else:
+        gaps.append(("패키지 바닥–pcb", float(ranges[pcb_k][0][0]) - float(ranges[l0][1][0])))
+    worst = max(abs(g) for _, g in gaps)
+    out.append(_res("tie_gap", worst <= tol, worst, f"|Δn| <= {tol}",
+                    ";".join(f"{n}={g:.6g}" for n, g in gaps)))
+
+    # tip_gap: 메쉬 실측 vs 조립 설계값
+    tip_k = c.tip_k
+    apex = float(ranges[tip_k][0][0])
+    if asm.target == "package":
+        tgt = max(float(ranges[k][1][0]) for k in layers)
+        tgt_design = max(b.hi[0] for b in asm.boxes if b.role == "layer")
+    else:
+        tgt = float(ranges[pcb_k][1][0])
+        tgt_design = next(b.hi[0] for b in asm.boxes if b.role == "board")
+    g_mesh = apex - tgt
+    g_design = asm.tip.apex_n - float(tgt_design)
+    out.append(_res("tip_gap", abs(g_mesh - g_design) <= tol and g_mesh >= -tol, g_mesh,
+                    f"|gap - {g_design:.6g}| <= {tol}", f"target={asm.target} gap={g_mesh:.6g}"))
+
+    # penetration: 생성 파트끼리(상자: 창 제외 부분 상자, 팁: 원기둥)
+    pen: list[str] = []
+    worst_pen = -math.inf
+    boxes = list(asm.boxes)
+    subs = [_sub_boxes(b) for b in boxes]
+    for i in range(len(boxes)):
+        for j in range(i + 1, len(boxes)):
+            d = max(_box_depth(l1, h1, l2, h2) for l1, h1 in subs[i] for l2, h2 in subs[j])
+            worst_pen = max(worst_pen, d)
+            if d > tol:
+                pen.append(f"{boxes[i].name}/{boxes[j].name}: {d:.6g}")
+        d = max(_cyl_depth(asm, lo, hi) for lo, hi in subs[i])
+        worst_pen = max(worst_pen, d)
+        if d > tol:
+            pen.append(f"{boxes[i].name}/tip: {d:.6g}")
+    out.append(_res("penetration", not pen, max(worst_pen, 0.0), f"겹침 깊이 <= {tol}", ";".join(pen)))
+
+    # rig_clearance: 생성 파트 전역 bbox vs fixed rig 파트 bbox
+    nodes: np.ndarray = c.nodes
+    rig_msgs: list[str] = []
+    worst_rig = -math.inf
+    skipped = []
+    gen = []
+    for k in range(len(rows)):
+        pts = nodes[np.unique(eidx[pidx == k])]
+        gen.append((rows[k][0], pts.min(axis=0), pts.max(axis=0)))
+    for rp in sorted(c.rig_parts, key=lambda p: p.pid):
+        if rp.bbox is None:
+            skipped.append(str(rp.pid))
+            continue
+        rl, rh = np.array(rp.bbox.lo, dtype=np.float64), np.array(rp.bbox.hi, dtype=np.float64)
+        for name, gl, gh in gen:
+            d = _box_depth(gl, gh, rl, rh)
+            worst_rig = max(worst_rig, d)
+            if d > tol:
+                rig_msgs.append(f"{name}/{rp.pid}: {d:.6g}")
+    detail = ";".join(rig_msgs + ([f"bbox 없음 건너뜀: {','.join(skipped)}"] if skipped else []))
+    out.append(_res("rig_clearance", not rig_msgs, None if worst_rig == -math.inf else max(worst_rig, 0.0),
+                    f"겹침 깊이 <= {tol}(장착면 면 접촉 허용)", detail))
+
+    # rear_clearance
+    if front_side:
+        out.append(_res("rear_clearance", True, None, f">= {tol}", "front: 해당 없음"))
+    else:
+        plo = np.array([min(b.lo[0] for b in boxes if b.role == "layer"),
+                        *[min(b.lo[i] for b in boxes if b.role == "layer") for i in (1, 2)]])
+        phi = np.array([max(b.hi[i] for b in boxes if b.role == "layer") for i in (0, 1, 2)])
+        clears: list[tuple[str, float]] = [("장착면", float(plo[0]))]
+        for b in boxes:
+            if b.role != "fixture":
+                continue
+            if b.window is not None:
+                a0, a1, b0, b1 = b.window
+                clears.append((f"{b.name} 창", float(min(plo[1] - a0, a1 - phi[1], plo[2] - b0, b1 - phi[2]))))
+            else:
+                if min(b.hi[0], phi[0]) - max(b.lo[0], plo[0]) <= 0:
+                    continue        # n 범위가 겹치지 않음
+                sep = max(b.lo[1] - phi[1], plo[1] - b.hi[1], b.lo[2] - phi[2], plo[2] - b.hi[2])
+                clears.append((b.name, float(sep)))
+        worst_c = min(v for _, v in clears)
+        out.append(_res("rear_clearance", worst_c >= tol, worst_c, f">= {tol}",
+                        ";".join(f"{n}={v:.6g}" for n, v in clears)))
+
+    # 접합 층 경계 절점 공유
+    bonded = c.bonded
+    bad_if = []
+    for i in range(1, len(layers)):
+        if not bonded[i]:
+            continue
+        n_if = float(asm.layer_n[i])
+        lo_ids = set(np.unique(eidx[pidx == layers[i - 1]]).tolist())
+        up_ids = set(np.unique(eidx[pidx == layers[i]]).tolist())
+        lo_pl = {v for v in lo_ids if abs(canon[v, 0] - n_if) <= _PLANE_TOL}
+        up_pl = {v for v in up_ids if abs(canon[v, 0] - n_if) <= _PLANE_TOL}
+        if not lo_pl or lo_pl != up_pl:
+            bad_if.append(f"{rows[layers[i - 1]][0]}/{rows[layers[i]][0]}")
+    out.append(_res("shared_interface_nodes", not bad_if, float(len(bad_if)), "접합 경계 절점 집합 일치",
+                    ",".join(bad_if)))
+    return tuple(out)

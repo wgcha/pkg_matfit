@@ -1,0 +1,223 @@
+"""단계 8 Q2: CHIT Hexa 메쉬·ID 배정·검사."""
+from __future__ import annotations
+
+import dataclasses
+import math
+
+import numpy as np
+import pytest
+from chit_q2_helpers import fixed_parts, package, rig
+
+from ap_pkg_matfit.domain.chit_geometry import build_assembly, default_spec
+from ap_pkg_matfit.domain.chit_mesh import (
+    DEFAULT_ID_BASE,
+    mesh_chit,
+    part_volume,
+    resolve_ids,
+)
+from ap_pkg_matfit.domain.chit_spec import IdPlan
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.rig import IdUse, to_canonical
+
+CHECKS = ("scaled_jacobian", "aspect_ratio", "id_range", "tie_gap", "tip_gap", "penetration",
+          "rig_clearance", "rear_clearance")
+
+
+def _build(load_type="compression", side="front", axis="-x", pkg=None, ids=IdPlan(), use=(),
+           spec_fn=None, asm_fn=None):
+    parts, cfg = rig(axis)
+    spec = default_spec(parts, cfg, load_type, side)
+    if spec_fn is not None:
+        spec = spec_fn(spec)
+    pkg = pkg or package()
+    fixed = fixed_parts(parts, cfg)
+    asm = build_assembly(cfg, fixed, spec, pkg)
+    if asm_fn is not None:
+        asm = asm_fn(asm)
+    mesh, plan = mesh_chit(asm, spec.mesh, ids, use, fixed, package=pkg)
+    return mesh, plan, asm, spec
+
+
+def _check(mesh, name):
+    return next(c for c in mesh.checks if c.name == name)
+
+
+def _part(mesh, name):
+    return next(p for p in mesh.parts if p.name == name)
+
+
+@pytest.mark.parametrize("axis", ["-x", "+z"])
+@pytest.mark.parametrize("load_type, side", [("compression", "front"), ("compression", "rear"),
+                                             ("bending", "front"), ("bending", "rear")])
+def test_four_conditions_two_axes_ok(load_type, side, axis):
+    mesh, plan, asm, _ = _build(load_type, side, axis)
+    names = [c.name for c in mesh.checks]
+    assert all(n in names for n in CHECKS)
+    assert mesh.ok, [c for c in mesh.checks if not c.passed]
+    assert mesh.quality.min_scaled_jacobian > 0.2
+    assert all(v > 0 for v in (plan.node, plan.element, plan.part, plan.mid, plan.secid, plan.set,
+                               plan.contact))
+    # 축이 달라도 정준 좌표는 같다(적절 회전만 사용)
+    if axis != "-x":
+        ref, _, ref_asm, _ = _build(load_type, side, "-x")
+        a = to_canonical(axis, asm.origin, mesh.nodes)
+        b = to_canonical("-x", ref_asm.origin, ref.nodes)
+        assert np.allclose(a, b, atol=1e-9)
+        assert np.array_equal(mesh.elements, ref.elements)
+
+
+def test_counts_and_sets_default():
+    mesh, plan, asm, _ = _build("compression", "front")
+    assert plan == IdPlan(**DEFAULT_ID_BASE)
+    assert [p.name for p in mesh.parts] == ["bending_jig", "pcb", "die", "emc", "tip"]
+    assert [p.role for p in mesh.parts] == ["fixture", "board", "layer", "layer", "impactor"]
+    assert [p.part_id for p in mesh.parts] == [plan.part + k for k in range(5)]
+    assert mesh.node_ids[0] == plan.node and mesh.element_ids[0] == plan.element
+    sets = {s.name: s for s in mesh.segment_sets}
+    assert sets["package_bottom"].set_id == plan.set and len(sets["package_bottom"].segments) == 56 * 56
+    assert sets["tip_front"].set_id == plan.set + 1 and len(sets["tip_front"].segments) == 16 + 4 * 4 * 3
+    hist = mesh.node_sets[0]
+    assert (hist.name, hist.set_id, len(hist.node_ids)) == ("tip_history", plan.set + 2, 1)
+    i = int(np.searchsorted(mesh.node_ids, hist.node_ids[0]))
+    n, a, b = to_canonical("-x", asm.origin, mesh.nodes[i])
+    assert (n, a, b) == pytest.approx((asm.tip.apex_n + asm.tip.length, asm.tip.center_a, asm.tip.center_b))
+    # 세그먼트 바깥 법선: package_bottom −n(PCB 쪽), tip_front −n
+    for name in ("package_bottom", "tip_front"):
+        seg = sets[name].segments[0]
+        p = to_canonical("-x", asm.origin, mesh.nodes[np.searchsorted(mesh.node_ids, seg)])
+        nrm = np.cross(p[2] - p[0], p[3] - p[1])
+        assert nrm[0] < 0
+
+
+def test_rear_package_bottom_faces_pcb():
+    mesh, _, asm, _ = _build("bending", "rear")
+    seg = next(s for s in mesh.segment_sets if s.name == "package_bottom").segments
+    p = to_canonical("-x", asm.origin, mesh.nodes[np.searchsorted(mesh.node_ids, seg[0])])
+    assert np.allclose(p[:, 0], asm.layer_n[0])
+    assert np.cross(p[2] - p[0], p[3] - p[1])[0] > 0       # PCB(+n) 쪽
+
+
+def test_deterministic_fingerprint():
+    m1, *_ = _build("compression", "rear")
+    m2, *_ = _build("compression", "rear")
+    assert m1.fingerprint() == m2.fingerprint()
+    assert m1.nodes.tobytes() == m2.nodes.tobytes()
+
+
+def _tip_exact(r, L, R):
+    if R is None:
+        return math.pi * r * r * L
+    h = R - math.sqrt(R * R - r * r)
+    cap = math.pi * h * h * (3 * R - h) / 3
+    return math.pi * r * r * L - (math.pi * r * r * h - cap)
+
+
+@pytest.mark.parametrize("cap", [100.0, 200.0, None])
+def test_tip_volume_matches_analytic(cap):
+    def spec_fn(s):
+        return dataclasses.replace(s, tip=dataclasses.replace(s.tip, cap_radius_mm=cap),
+                                   mesh=dataclasses.replace(s.mesh, tip_quadrant_divisions=8))
+    mesh, *_ = _build("compression", "front", spec_fn=spec_fn)
+    vol = part_volume(mesh, _part(mesh, "tip").part_id)
+    exact = _tip_exact(10.0, 60.24, cap)
+    assert abs(vol / exact - 1) < 0.01
+
+
+def test_box_volume_and_window_cells_removed():
+    mesh, _, asm, spec = _build("compression", "rear")
+    plate = next(b for b in asm.boxes if b.name == "bending_jig")
+    a0, a1, b0, b1 = plate.window
+    pid = _part(mesh, "bending_jig").part_id
+    el = mesh.elements[mesh.element_part_ids == pid]
+    cen = to_canonical("-x", asm.origin, mesh.nodes[np.searchsorted(mesh.node_ids, el)].mean(axis=1))
+    inside = (cen[:, 1] > a0) & (cen[:, 1] < a1) & (cen[:, 2] > b0) & (cen[:, 2] < b1)
+    assert not inside.any()
+    p = spec.plate
+    expect = p.thickness_mm * (p.size_a_mm * p.size_b_mm - (a1 - a0) * (b1 - b0))
+    assert part_volume(mesh, pid) == pytest.approx(expect, rel=1e-9)
+    # 창 안에 고아 절점 없음
+    used = np.unique(mesh.elements)
+    assert len(used) == len(mesh.node_ids)
+
+
+def test_unbonded_layer_duplicates_interface_nodes():
+    m_b, *_ = _build("compression", "front", pkg=package(bonded_emc=True))
+    m_u, *_ = _build("compression", "front", pkg=package(bonded_emc=False))
+    assert len(m_u.node_ids) - len(m_b.node_ids) == 57 * 57
+    assert _check(m_b, "shared_interface_nodes").passed and _check(m_u, "shared_interface_nodes").passed
+
+
+def test_id_base_moves_on_overlap():
+    use = (IdUse("node", 1, 95_000_000, 10), IdUse("part", 22, 9_000_003, 3, (22, 9_000_003, 10011)),
+           IdUse("contact", 101, 9_500, 2, (101, 9_003)), IdUse("mid", 1, 9_500_000, 1, (8_000_000,)))
+    mesh, plan, *_ = _build("compression", "front", use=use)
+    assert plan.node == 96_000_001 and plan.element == DEFAULT_ID_BASE["element"]
+    assert plan.part == 10_000_001 and plan.contact == 10_001
+    assert plan.mid == DEFAULT_ID_BASE["mid"]          # 실제 ID 집합(8,000,000)과는 안 겹침
+    assert _check(mesh, "id_range").passed
+    assert mesh.node_ids.min() == 96_000_001
+
+
+def test_id_overflow_mesh_invalid():
+    with pytest.raises(MatfitError) as ei:
+        _build("compression", "front", use=(IdUse("node", 1, 99_990_000, 10),))
+    assert ei.value.code == ErrorCode.MESH_INVALID
+    with pytest.raises(MatfitError) as ei:
+        resolve_ids(IdPlan(element=99_999_990), {"element": 100}, ())
+    assert ei.value.code == ErrorCode.MESH_INVALID
+
+
+def test_resolve_ids_keeps_explicit_and_confirmed():
+    plan = resolve_ids(IdPlan(node=5_000_001), {"node": 10}, (IdUse("node", 1, 100, 100),))
+    assert plan.node == 5_000_001 and plan.part == DEFAULT_ID_BASE["part"]
+    again = resolve_ids(plan, {"node": 10}, (IdUse("node", 1, 100, 100),))
+    assert again == plan
+
+
+def test_package_pushed_into_pcb_fails_penetration():
+    def push(asm):
+        d = -0.05
+        boxes = tuple(dataclasses.replace(b, lo=(b.lo[0] + d, *b.lo[1:]), hi=(b.hi[0] + d, *b.hi[1:]))
+                      if b.role == "layer" else b for b in asm.boxes)
+        return dataclasses.replace(asm, boxes=boxes, layer_n=tuple(v + d for v in asm.layer_n))
+    mesh, *_ = _build("compression", "front", asm_fn=push)
+    pen = _check(mesh, "penetration")
+    assert not pen.passed and pen.value == pytest.approx(0.05)
+    assert not _check(mesh, "tie_gap").passed
+    assert not mesh.ok
+
+
+def test_gap_change_reflected_in_tip_gap():
+    vals = []
+    for gap in (0.01, 0.2):
+        mesh, *_ = _build("bending", "front",
+                          spec_fn=lambda s, g=gap: dataclasses.replace(s, tip=dataclasses.replace(
+                              s.tip, initial_gap_mm=g)))
+        c = _check(mesh, "tip_gap")
+        assert c.passed
+        vals.append(c.value)
+    assert vals == pytest.approx([0.01, 0.2])
+
+
+def test_tip_moved_into_package_fails():
+    def sink(asm):
+        return dataclasses.replace(asm, tip=dataclasses.replace(asm.tip, apex_n=asm.tip.apex_n - 0.2))
+    mesh, *_ = _build("compression", "front", asm_fn=sink)
+    assert not _check(mesh, "penetration").passed
+
+
+def test_rig_clearance_detects_overlap():
+    parts, cfg = rig()
+    spec = default_spec(parts, cfg, "compression", "front")
+    asm = build_assembly(cfg, fixed_parts(parts, cfg), spec, package())
+    # replace 파트(원본 BENDING_JIG)까지 넘기면 겹침
+    mesh, _ = mesh_chit(asm, spec.mesh, IdPlan(), (), parts, package=package())
+    c = _check(mesh, "rig_clearance")
+    assert not c.passed and "6534847" in c.detail
+
+
+def test_rear_clearance_values():
+    mesh, _, asm, spec = _build("compression", "rear")
+    c = _check(mesh, "rear_clearance")
+    assert c.passed and c.value == pytest.approx(spec.plate.pocket_clearance_mm)
+    assert _check(_build("bending", "front")[0], "rear_clearance").value is None

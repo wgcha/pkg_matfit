@@ -14,6 +14,7 @@ from ap_pkg_matfit.application.ports import (
     _cached_mesh_fingerprint,
 )
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, content_hash, sha256_bytes, to_jsonable
@@ -26,7 +27,7 @@ from ..files.project_files import LocalProjectFiles
 
 SOLVER_REF = "mock@1"
 MODEL_REF = "plastic_erosion@1"
-_TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1")
+_TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
 _CHANNELS = ("punch_force", "punch_displacement", "contact_force", "impactor_displacement")
 # plastic_erosion@1 파라미터 단위(인코더가 아는 모델 표) — 덱 정적 필드 지문 재계산용
 _PARAM_UNITS = {
@@ -56,7 +57,25 @@ class SimulationResultPayload:
 
 # ---------------------------------------------------------------- 응답 모델 (순수)
 
-def _deck_payload(case: SimulationCase) -> dict:
+def _deck_payload(case: SimulationCase, recipe: RigRecipe | dict | None = None) -> dict:
+    """덱 payload. `geometry.chit`이 있을 때만 "chit" 키를 더한다(기존 payload 바이트 불변).
+    chit의 `spec`(ChitSpec dict)·`rig_has_mesh`는 시험 레시피에서 온다(없으면 None)."""
+    payload = _base_payload(case)
+    g = case.geometry
+    if g.chit is not None:
+        rec = to_jsonable(recipe) if recipe is not None else {}
+        assert isinstance(rec, dict)
+        if rec and rec.get("recipe_hash") != case.case.test_recipe_hash:
+            raise MatfitError(ErrorCode.HASH_MISMATCH,
+                              f"시험 레시피 해시 불일치: {rec.get('recipe_hash')!r} != {case.case.test_recipe_hash!r}")
+        payload["chit"] = to_jsonable({
+            "asm": g.chit, "recipe_hash": case.case.test_recipe_hash,
+            "rig_has_mesh": rec.get("rig_has_mesh"), "spec": rec.get("chit"),
+        })
+    return payload
+
+
+def _base_payload(case: SimulationCase) -> dict:
     static_hash = None
     if case.locked_keys:
         params = case.material.parameters
@@ -108,6 +127,8 @@ def _impactor_stiffness(setup: dict) -> float | None:
 def _respond(d: dict) -> SimulationResultPayload:
     setup = d["setup"]
     kind = setup["jig"]["kind"]
+    if kind == "chit_impact":
+        return _respond_chit(d)
     flex = d["geometry"]["flexure"]
     span = float(flex["span_mm"])
     h = float(d["geometry"]["layer_z"][-1])
@@ -145,6 +166,11 @@ def _respond(d: dict) -> SimulationResultPayload:
     k_i = _impactor_stiffness(setup)
     if k_i is not None:
         k = 1.0 / (1.0 / k + 1.0 / k_i)
+    return _half_sine(d["case"]["case_id"], k, m, v, d_fail)
+
+
+def _half_sine(case_id: str, k: float, m: float, v: float, d_fail: float) -> SimulationResultPayload:
+    """질량 m·초속 v가 선형 스프링 k에 부딪는 반정현 F–t·F–δ. 변위 d_fail에서 힘 0(파손)."""
     w = math.sqrt(k / m)
     t = np.linspace(0.0, math.pi / w, 201)
     force = m * v * w * np.sin(w * t)
@@ -152,14 +178,98 @@ def _respond(d: dict) -> SimulationResultPayload:
     if v / w > d_fail:
         t_fail = math.asin(d_fail * w / v) / w
         force = np.where(t > t_fail, 0.0, force)
-    return SimulationResultPayload(d["case"]["case_id"], (
+    return SimulationResultPayload(case_id, (
         ("force_time", "time", tuple(t.tolist()), tuple(force.tolist())),
         ("force_displacement", "displacement", tuple(disp[:101].tolist()), tuple(force[:101].tolist())),
     ))
 
 
-def mock_response(case: SimulationCase) -> SimulationResultPayload:
-    return _respond(_deck_payload(case))
+def _tip_elastic(mat: dict | None) -> tuple[float, float] | None:
+    """팁 재질(ImpactorSpec dict) → (E, ν). 강체·None이면 None(순응도 0)."""
+    if not mat or mat.get("material", "rigid") == "rigid":
+        return None
+    e0, nu0 = IMPACTOR_PRESETS.get(mat["material"], (None, None))
+    e = mat.get("e_mpa") if mat.get("e_mpa") is not None else e0
+    nu = mat.get("nu") if mat.get("nu") is not None else nu0
+    if e is None or nu is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"팁 재질 E·ν를 정할 수 없다: {mat!r}")
+    return float(e), float(nu)
+
+
+def _span(box: dict, i: int) -> float:
+    return float(box["hi"][i]) - float(box["lo"][i])
+
+
+def _respond_chit(d: dict) -> SimulationResultPayload:
+    """CHIT 닫힌 식 대리 모델(계약 Q3). 접촉(Hertz형 k_c = 2·E*·a)과 보드(압축 직렬 / 굽힘 48EI/S³)의 직렬 스프링에
+    질량·초속을 주어 반정현 F–t를 만든다. 정준 좌표 (n, a, b) = 상자 lo/hi 인덱스 (0, 1, 2)."""
+    chit = d.get("chit") or {}
+    asm, spec = chit.get("asm"), chit.get("spec")
+    if asm is None or spec is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "chit 조립 형상 또는 시험 레시피 사양(spec)이 덱에 없다")
+    fields = {m["material"]: dict(m["fields"]) for m in d["material"]["materials"]}
+    boxes = asm["boxes"]
+    layers = [b for b in boxes if b["role"] == "layer"]
+    boards = [b for b in boxes if b["role"] == "board"]
+    fixtures = sorted((b for b in boxes if b["role"] == "fixture"),
+                      key=lambda b: float(b["lo"][1]) + float(b["hi"][1]))
+    if not layers or len(boards) != 1 or not fixtures:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "chit 조립에 층·PCB·고정구 상자가 모두 있어야 한다")
+
+    def layer_mat(b: dict) -> tuple[float, float]:
+        f = fields.get(b["material"])
+        if f is None or "e" not in f:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"층 재료 {b['material']}의 e가 없다")
+        return float(f["e"]), float(f.get("pr", 0.3))
+
+    load_type, side = spec["load_type"], spec["side"]
+    pcb_box = boards[0]
+    e_pcb, nu_pcb = float(spec["pcb"]["material"]["e_mpa"]), float(spec["pcb"]["material"]["nu"])
+    t_pcb = _span(pcb_box, 0)
+    # 접촉 강성: 대상면 재료와 팁의 유효 탄성률
+    if side == "front":
+        e_s, nu_s = layer_mat(max(layers, key=lambda b: float(b["hi"][0])))   # 최상층(팁 쪽, n 최대)
+    else:
+        e_s, nu_s = e_pcb, nu_pcb
+    inv_e = (1.0 - nu_s**2) / e_s
+    tip_el = _tip_elastic(spec["tip"]["material"])
+    if tip_el is not None:
+        inv_e += (1.0 - tip_el[1] ** 2) / tip_el[0]
+    tip = asm["tip"]
+    r_tip = float(tip["diameter"]) / 2.0
+    a_c = r_tip if tip["cap_radius"] is None else min(r_tip, math.sqrt(float(tip["cap_radius"]) * 0.01))
+    k_c = 2.0 * a_c / inv_e
+    # 보드 강성
+    h = float(d["geometry"]["layer_z"][-1])
+    strains = [f["mxeps"] for f in fields.values() if f.get("mxeps", 0) > 0]
+    if load_type == "compression":
+        e_plate = float(spec["plate"]["material"]["e_mpa"])
+        comp = t_pcb / e_pcb + _span(fixtures[0], 0) / e_plate
+        if side == "front":
+            area = _span(layers[0], 1) * _span(layers[0], 2)
+            comp += sum(_span(b, 0) / layer_mat(b)[0] for b in layers)
+        else:
+            area = math.pi * a_c**2
+        k_b = area / comp
+        d_fail = min(strains) * h if strains else math.inf
+    else:
+        if len(fixtures) < 2:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "bending chit에는 지지 상자 2개가 필요하다")
+        s_in = float(fixtures[-1]["lo"][1]) - float(fixtures[0]["hi"][1])
+        if not s_in > 0:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"지지 안쪽 간격이 양수가 아니다: {s_in!r}")
+        ei = e_pcb * _span(pcb_box, 2) * t_pcb**3 / 12.0 + _bending_ei(d)
+        k_b = 48.0 * ei / s_in**3
+        d_fail = min(strains) * s_in**2 / (6.0 * h) if strains else math.inf
+    k = 1.0 / (1.0 / k_c + 1.0 / k_b)
+    load = d["setup"]["load"]
+    return _half_sine(d["case"]["case_id"], k, float(load["impactor_mass_t"]), float(load["velocity_mm_s"]),
+                      d_fail)
+
+
+def mock_response(case: SimulationCase, recipe: RigRecipe | dict | None = None) -> SimulationResultPayload:
+    """`impact.chit@1`은 `recipe`(RigRecipe 또는 그 JSON dict)가 있어야 응답을 만든다."""
+    return _respond(_deck_payload(case, recipe))
 
 
 def payload_curves(payload: SimulationResultPayload, synthetic: bool = False) -> dict[str, CurveSeries]:
@@ -199,7 +309,7 @@ class MockMaterialEncoder:  # MaterialEncoder
 
 
 def _mapping(kind: str) -> OutputMapping:
-    if kind == "compact_impact":
+    if kind in ("compact_impact", "chit_impact"):
         return OutputMapping(
             (ChannelMap("contact_force", "mock", 0, "z"), ChannelMap("impactor_displacement", "mock", 0, "z")),
             (("force_time", "time", "contact_force"),
@@ -218,7 +328,7 @@ class MockDeckBuilder:  # DeckBuilder
         U.require_unit_system(case.card_context.unit_system)
         if not case.mesh.ok:
             raise MatfitError(ErrorCode.MESH_INVALID, "메쉬 검사 실패 모델로 덱을 만들 수 없다")
-        payload = _deck_payload(case)
+        payload = _deck_payload(case, self._recipe(case))
         if case.lock_static_hash is not None and payload["static_hash"] != case.lock_static_hash:
             raise MatfitError(ErrorCode.LOCK_MISMATCH, "덱 정적 필드 지문이 Lock과 다르다")
         payload["output_request"] = to_jsonable(request)
@@ -226,6 +336,18 @@ class MockDeckBuilder:  # DeckBuilder
         mat = self._files.write_json_atomic(f"{target.path}/material.json", bundle, kind="mock_material")
         main = self._files.write_json_atomic(f"{target.path}/deck.json", payload, kind="mock_deck")
         return DeckRef(main, (mat,), _mapping(case.setup.jig.kind), content_hash(payload))
+
+    def _recipe(self, case: SimulationCase) -> dict | None:
+        """chit 케이스의 확정 시험 레시피 스냅샷 `test_recipes/<id>/<hash12>/recipe.json`(dict). 그 외 None."""
+        if case.geometry.chit is None:
+            return None
+        rid, rhash = case.case.test_recipe_id, case.case.test_recipe_hash
+        if not rid or not rhash:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "impact.chit@1 케이스에 시험 레시피 고정이 없다")
+        rel = f"test_recipes/{rid}/{rhash[:12]}/recipe.json"
+        if not self._files.exists(rel):
+            raise MatfitError(ErrorCode.NOT_FOUND, f"확정 시험 레시피 없음: {rel}")
+        return json.loads(self._files.read_bytes(rel))
 
 
 @dataclass
