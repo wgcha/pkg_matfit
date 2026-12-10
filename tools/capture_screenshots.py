@@ -202,6 +202,25 @@ def main() -> int:
     mp.edit_tabs.setCurrentIndex(1)
     mp.view_tabs.setCurrentIndex(1)
     snap(mwin, "02b_model_jig_section", 1.0)
+    # 소형 충격: 충격체 반경·재질(Urethane 변형체)을 바꿔 다시 생성하고 충격 모델을 본다
+    je = mp.jig_editor
+    if "punch_radius_mm" in je.spins["impact"]:
+        je.spins["impact"]["punch_radius_mm"].setValue(1.2)
+    je.impactor_combo.setCurrentIndex(max(0, je.impactor_combo.findData("urethane")))
+    if not mp.apply_and_generate():
+        print("충격 모델 적용 실패:", mp.apply_message.text(), mp.message.text())
+    rid = mp.panel.run_id
+    run_worker(mapp).join(180)
+    pump(qapp, lambda: str(mapp.run_service.status(rid).status) in ("succeeded", "failed", "awaiting_approval"), 60)
+    settle(qapp, 1.0)
+    imp = next((i for i in range(mp.model_combo.count()) if mp.model_combo.itemText(i).startswith("impact")), 0)
+    mp.model_combo.setCurrentIndex(imp)
+    mp.show_model(imp)
+    mp.edit_tabs.setCurrentIndex(1)
+    mp.view_tabs.setCurrentIndex(0)
+    snap(mwin, "02c_impact_impactor_3d", 1.0)
+    mp.view_tabs.setCurrentIndex(1)
+    snap(mwin, "02d_impact_section", 1.0)
     mwin.close()
 
     # ------------------------------------------------------------ 01 환경
