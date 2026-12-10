@@ -6,6 +6,14 @@ AP PKG 가상시험 및 재료물성 자동 역추정 프로그램. 3점 굽힘 
 - 이관 안내(검증 현황·다듬을 곳): [docs/HANDOVER.md](docs/HANDOVER.md)
 - 개발 계획: [docs/PLAN.md](docs/PLAN.md), 결정: [docs/decisions.md](docs/decisions.md), 계약: [docs/contracts/](docs/contracts/)
 
+## 설치·실행 (Windows, 원클릭)
+
+1. Python 3.11 x64 이상을 설치한다.
+2. `install.bat`을 더블클릭한다. `.venv`를 만들고 프로그램과 GUI 패키지를 설치한다(다시 실행하면 복구·갱신).
+3. `run_gui.bat`을 더블클릭한다. 설치가 안 돼 있으면 `install.bat`을 먼저 돌린다.
+
+인터넷이 안 되는 PC는 휠 파일을 `wheels` 폴더에 넣어 두면 그 폴더에서만 설치한다. 사내 미러·프록시는 실행 전에 `set PIP_INDEX_URL=...` 또는 `set HTTPS_PROXY=...`.
+
 ## 개발 환경 (Windows)
 
 ```powershell

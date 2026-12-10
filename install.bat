@@ -1,0 +1,66 @@
+@echo off
+rem AP PKG MatFit one-click installer. Double-click, or run from a terminal.
+rem Creates .venv next to this file and installs the program with its GUI packages.
+rem Needs Python 3.11 or newer (x64). Safe to run again: it repairs or updates the install.
+rem Offline / no internet: put the wheel files in a "wheels" folder next to this file.
+rem Behind a proxy: set PIP_INDEX_URL or HTTPS_PROXY before running.
+rem Option: install.bat /nopause   (do not wait for a key at the end)
+setlocal
+cd /d "%~dp0"
+set "NOPAUSE="
+if /i "%~1"=="/nopause" set "NOPAUSE=1"
+set "PY=%~dp0.venv\Scripts\python.exe"
+
+if exist "%PY%" goto have_venv
+echo [1/3] Creating .venv ...
+set "BASEPY="
+py -3.11 -c "import sys" >nul 2>&1 && set "BASEPY=py -3.11"
+if not defined BASEPY py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1 && set "BASEPY=py -3"
+if not defined BASEPY python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1 && set "BASEPY=python"
+if not defined BASEPY (
+  echo [error] Python 3.11 or newer was not found.
+  echo         Install Python 3.11 x64 from python.org ^(tick "Add python.exe to PATH"^) and run this again.
+  goto fail
+)
+%BASEPY% -m venv "%~dp0.venv"
+if errorlevel 1 (
+  echo [error] Could not create .venv.
+  goto fail
+)
+goto install
+
+:have_venv
+echo [1/3] .venv already exists. Reusing it.
+
+:install
+echo [2/3] Installing the program and GUI packages ...
+set "PIPARGS="
+if exist "%~dp0wheels\" (
+  echo        Using local wheel folder: %~dp0wheels
+  set "PIPARGS=--no-index --find-links "%~dp0wheels""
+)
+"%PY%" -m pip install %PIPARGS% -e "%~dp0.[ui]"
+if errorlevel 1 (
+  echo [error] pip install failed.
+  echo         No internet: copy the wheel files into a "wheels" folder next to this file.
+  echo         Proxy or internal mirror: run these first, then run this file again:
+  echo             set PIP_INDEX_URL=http://your-mirror/simple
+  echo             set HTTPS_PROXY=http://proxy:port
+  goto fail
+)
+
+echo [3/3] Checking the install ...
+"%PY%" -c "import ap_pkg_matfit, PySide6, matplotlib, numpy; print('       OK - Python', __import__('sys').version.split()[0])"
+if errorlevel 1 (
+  echo [error] The install check failed.
+  goto fail
+)
+echo.
+echo Done. Start the program with run_gui.bat
+if not defined NOPAUSE pause
+exit /b 0
+
+:fail
+echo.
+if not defined NOPAUSE pause
+exit /b 1
