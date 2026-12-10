@@ -6,8 +6,7 @@ from typing import Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QTabWidget, QToolButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWidget
 
 from ap_pkg_matfit.application.events import MessageCode
 from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
@@ -22,7 +21,6 @@ from ap_pkg_matfit.ui.pages.monitor_page import MonitorPage
 from ap_pkg_matfit.ui.pages.report_page import ReportPage
 from ap_pkg_matfit.ui.pages.stage_page import StagePage
 from ap_pkg_matfit.ui.pages.test_data_page import TestDataPage
-from ap_pkg_matfit.ui.recent_projects import list_entries
 from ap_pkg_matfit.ui.view_models import format_summary, is_terminal
 
 _REFRESH_ON = (MessageCode.REPORT_WRITTEN, MessageCode.PUBLISHED, MessageCode.APPROVAL_RECORDED)
@@ -76,7 +74,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("준비됨")
 
     def _header(self, app: AppLike) -> QFrame:
-        """창 상단 헤더 바: 앱 이름·단위계·최근 프로젝트 메뉴·프로젝트 이름·폴더."""
+        """창 상단 헤더 바: 앱 이름·단위계·프로젝트 이름·폴더."""
         bar = QFrame()
         bar.setObjectName("appHeader")
         lay = QHBoxLayout(bar)
@@ -107,17 +105,6 @@ class MainWindow(QMainWindow):
         theme.set_badge(unit, "info")
         self.unit_label = unit
         lay.addWidget(unit)
-        self.recent_menu = QMenu(self)
-        self.recent_menu.setObjectName("recentMenu")
-        self.recent_menu.aboutToShow.connect(self.rebuild_recent_menu)
-        self.recent_button = QToolButton()
-        self.recent_button.setObjectName("headerRecent")
-        self.recent_button.setText("최근 프로젝트")
-        self.recent_button.setToolTip("고정·최근 프로젝트를 바로 엽니다")
-        self.recent_button.setPopupMode(QToolButton.InstantPopup)
-        self.recent_button.setMenu(self.recent_menu)
-        self.recent_button.setCursor(Qt.PointingHandCursor)
-        lay.addWidget(self.recent_button)
         lay.addSpacing(8)
         right = QVBoxLayout()
         right.setSpacing(0)
@@ -125,28 +112,6 @@ class MainWindow(QMainWindow):
         right.addWidget(path, 0, Qt.AlignRight)
         lay.addLayout(right)
         return bar
-
-    def rebuild_recent_menu(self) -> None:
-        """헤더 '최근 프로젝트' 메뉴: 고정 → 구분선 → 최근. 없는 경로는 비활성, 클릭하면 바로 연다."""
-        menu = self.recent_menu
-        menu.clear()
-        pinned, recent = list_entries(getattr(self.app, "user_settings", None))
-        for group in (pinned, recent):
-            if group is recent and pinned and recent:
-                menu.addSeparator()
-            for e in group:
-                label = f"{'고정 · ' if e.pinned else ''}{e.name}{'' if e.exists else '  (없음)'}   —   {e.path}"
-                act = menu.addAction("&&".join(label.split("&")))   # '&'는 단축키 표시로 해석되지 않게
-                act.setData(e.path)
-                act.setToolTip(e.path)
-                act.setEnabled(e.exists)
-                if e.pinned:
-                    f = act.font()
-                    f.setBold(True)
-                    act.setFont(f)
-                act.triggered.connect(lambda _c=False, p=e.path: self.project_open_requested.emit(p))
-        if not pinned and not recent:
-            menu.addAction("(없음)").setEnabled(False)
 
     # ---- 실행 감시
     def watch_run(self, run_id: str, after_seq: int = 0) -> None:

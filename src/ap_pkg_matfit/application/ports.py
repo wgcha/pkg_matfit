@@ -62,6 +62,62 @@ class ExecutionProfile:
     license_patterns: tuple[str, ...] = DEFAULT_LICENSE_PATTERNS
 
 
+NCPU_ENV = "AP_PKG_MATFIT_NCPU"   # 로컬 실행기가 솔버 프로세스에 넣는 코어 수(배치 파일이 읽는다)
+
+
+def command_target(command: Sequence[str]) -> str:
+    """솔버 명령에서 존재를 확인할 대상: `cmd /c <배치> ...`면 배치 경로, 아니면 첫 요소. 빈 명령은 ""."""
+    cmd = [str(c) for c in command]
+    if not cmd:
+        return ""
+    head = cmd[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if head in ("cmd", "cmd.exe"):
+        for i, part in enumerate(cmd[1:-1], start=1):
+            if part.lower() in ("/c", "/k"):
+                return cmd[i + 1]
+    return cmd[0]
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionProfileInfo:
+    """실행 프로필 목록 항목(환경 탭 표시용). source: builtin(내장) | machine(머신 프로필 등록) | project."""
+    profile_id: str
+    source: Literal["builtin", "machine", "project"]
+    solver_ref: str = ""
+    solver_mode: str = "smp"
+    executor: str = "local_process"
+    solver_command: tuple[str, ...] = ()
+    ncpu: int = 1
+    memory: str = ""
+    max_parallel_jobs: int = 1
+    machine_override: bool = False      # 내장 id에 머신 프로필 덮어쓰기가 있다(초기화로 제거 가능)
+    command_status: Literal["set", "unset", "missing", "none"] = "unset"   # none: 명령이 필요 없음(in_process)
+    error: str = ""                     # 프로필을 읽지 못한 이유(있으면 나머지 값은 비어 있을 수 있다)
+
+
+class ExecutionProfileStore(Protocol):
+    """머신 프로필(사용자별 기본 파일 또는 `AP_PKG_MATFIT_MACHINE_PROFILE`)의 실행 프로필 등록·수정·삭제.
+    구현: infrastructure.files.profiles.FileProfileCatalog."""
+
+    def list_execution_profiles(self) -> tuple[ExecutionProfileInfo, ...]: ...
+
+    def machine_execution_entry(self, profile_id: str) -> Mapping[str, object]:
+        """머신 프로필에 등록된 원본 필드(없으면 빈 dict)."""
+        ...
+
+    def save_machine_execution(self, profile_id: str, fields: Mapping[str, object]) -> None:
+        """`execution.<id>`에 필드를 병합 저장(원자적 쓰기, 다른 키 보존). 내장에 없는 id면 종류별 내장 기본값을 채운다."""
+        ...
+
+    def delete_machine_execution(self, profile_id: str) -> None:
+        """머신 등록(또는 내장 id의 머신 덮어쓰기)을 지운다. 내장만 있는 id는 INVALID_STATE."""
+        ...
+
+    def machine_profile_location(self) -> str:
+        """머신 프로필 파일 경로(없으면 "")."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class CardContext:
     solver_ref: str

@@ -1,4 +1,4 @@
-"""최근·고정 프로젝트: 환경 탭 카드, 헤더 메뉴, 시작 시 자동 열기(설정은 conftest가 임시 파일로 돌린다)."""
+"""최근·고정 프로젝트: 환경 탭 카드, 시작 시 자동 열기(설정은 conftest가 임시 파일로 돌린다)."""
 from __future__ import annotations
 
 import json
@@ -76,32 +76,6 @@ def test_env_card_order_pin_remove_missing(make_window, project, tmp_path):
     assert a not in [r[0] for r in _rows(env)]
     env.recent_prune_btn.click()
     assert [r[0] for r in _rows(env)] == [b] and "1개" in env.recent_message.text()
-
-
-def test_header_menu_opens_project(make_window, project, tmp_path):
-    app = project.app()
-    win = make_window(app)
-    win.rebuild_recent_menu()
-    acts = win.recent_menu.actions()
-    assert len(acts) == 1 and acts[0].text() == "(없음)" and not acts[0].isEnabled()
-    s = app.user_settings
-    a, b = _proj(tmp_path, "a"), _proj(tmp_path, "b")
-    gone = str(tmp_path / "gone")
-    for p in (gone, b, a):
-        s.add_recent_project(p)
-    s.set_project_pinned(b, True)
-    win.rebuild_recent_menu()
-    acts = win.recent_menu.actions()
-    assert [x.isSeparator() for x in acts] == [False, True, False, False]
-    assert [x.data() for x in acts if not x.isSeparator()] == [b, a, gone]
-    assert acts[0].text().startswith("고정 · ") and not acts[3].isEnabled() and acts[2].isEnabled()
-    opened = []
-    win.project_open_requested.connect(opened.append)
-    acts[2].trigger()
-    assert opened == [a]
-    win.recent_menu.aboutToShow.emit()                         # 누를 때마다 다시 만든다
-    assert len(win.recent_menu.actions()) == 4
-    assert win.recent_button.menu() is win.recent_menu
 
 
 def test_startup_project_choice(project, tmp_path):

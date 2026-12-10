@@ -1,0 +1,460 @@
+"""솔버 실행 프로필 목록·등록 대화상자(1. 환경 탭). 저장은 `profile_catalog`(ExecutionProfileStore 포트)로만 한다.
+
+등록 프로필은 이 컴퓨터의 머신 프로필(`%APPDATA%\\ap_pkg_matfit\\machine_profile.json` 또는
+`AP_PKG_MATFIT_MACHINE_PROFILE`)의 `execution.<id>`에 저장된다.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Callable, Mapping, Sequence
+
+from PySide6.QtCore import QRegularExpression, Qt, Signal
+from PySide6.QtGui import QColor, QRegularExpressionValidator
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
+
+from ap_pkg_matfit.application.ports import NCPU_ENV, ExecutionProfileInfo, command_target
+from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.view_models import describe_error
+
+ID_PATTERN = r"[a-z0-9][a-z0-9_]{0,63}"
+SOLVER_FILTER = "솔버 실행 파일 또는 배치 (*.exe *.bat *.cmd);;모든 파일 (*)"
+MPIEXEC_FILTER = "mpiexec (mpiexec*.exe);;실행 파일 (*.exe);;모든 파일 (*)"
+COLUMNS = ("프로필", "종류", "출처", "상태", "명령")
+STATUS_TEXT = {"set": ("명령 설정됨", "success"), "unset": ("미설정", "warning"),
+               "missing": ("파일 없음", "danger"), "none": ("필요 없음", "neutral")}
+
+
+def is_batch(path: str) -> bool:
+    return Path(path).suffix.lower() in (".bat", ".cmd")
+
+
+def build_command(solver: str, mode: str, mpiexec: str = "") -> list[str]:
+    """찾아본 파일로 명령을 만든다. 배치: `cmd /c <bat> i={input}`(코어 수는 AP_PKG_MATFIT_NCPU 환경 변수),
+    SMP exe: `<exe> i={input} ncpu={ncpu} memory={memory}`, MPP exe: `<mpiexec> -localonly -np {ncpu} <exe>
+    i={input} memory={memory}`. 경로에 공백이 있어도 되게 인자 목록으로 돌려준다."""
+    solver = solver.strip()
+    if not solver:
+        return []
+    if is_batch(solver):
+        return ["cmd", "/c", solver, "i={input}"]
+    if mode == "mpp":
+        return [mpiexec.strip() or "mpiexec", "-localonly", "-np", "{ncpu}", solver, "i={input}", "memory={memory}"]
+    return [solver, "i={input}", "ncpu={ncpu}", "memory={memory}"]
+
+
+def _is_mpiexec(part: str) -> bool:
+    return Path(part).name.lower().startswith("mpiexec")
+
+
+def split_command(command: Sequence[str]) -> tuple[str, str]:
+    """기존 명령 → (솔버 exe/배치, mpiexec). 알아볼 수 없으면 (첫 요소, "")."""
+    cmd = [str(c) for c in command]
+    if not cmd:
+        return "", ""
+    target = command_target(cmd)
+    if _is_mpiexec(target):
+        exe = next((c for c in cmd[1:] if c.lower().endswith(".exe")), "")
+        return exe, target
+    return target, ""
+
+
+def kind_text(info: ExecutionProfileInfo) -> str:
+    if info.executor == "in_process" or info.solver_ref.startswith("mock"):
+        return "Mock"
+    return info.solver_mode.upper() if info.solver_mode else "-"
+
+
+def source_text(info: ExecutionProfileInfo) -> str:
+    if info.source == "builtin":
+        return "내장 · 머신 덮어씀" if info.machine_override else "내장"
+    return "등록" if info.source == "machine" else "프로젝트"
+
+
+def command_summary(command: Sequence[str]) -> str:
+    """경로는 파일 이름만 보여 준다(툴팁에 전체)."""
+    out = []
+    for part in command:
+        s = str(part)
+        out.append(Path(s).name if ("\\" in s or "/" in s.lstrip("/")) else s)   # "/c" 같은 스위치는 그대로
+    return " ".join(out)
+
+
+class SolverProfileDialog(QDialog):
+    """실행 프로필 등록·수정. `on_save(id, fields)`가 예외를 내면 대화상자에 표시하고 닫지 않는다."""
+
+    def __init__(self, on_save: Callable[[str, dict], None], parent: QWidget | None = None, *,
+                 profile_id: str = "", values: Mapping[str, object] | None = None, editing: bool = False) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("솔버 실행 프로필 수정" if editing else "솔버 실행 프로필 등록")
+        self.setMinimumWidth(720)
+        self._on_save = on_save
+        self._warned_missing = ""
+        v = dict(values or {})
+        self.id_edit = QLineEdit(profile_id)
+        self.id_edit.setPlaceholderText("예: dyna_r16_mpp (영소문자·숫자·_)")
+        self.id_edit.setValidator(QRegularExpressionValidator(QRegularExpression(ID_PATTERN), self))
+        self.id_edit.setReadOnly(editing)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("SMP (공유 메모리)", "smp")
+        self.mode_combo.addItem("MPP (MPI 병렬)", "mpp")
+        self.solver_edit = QLineEdit()
+        self.solver_edit.setPlaceholderText(r"예: C:\LSDYNA\ls-dyna_smp_d.exe 또는 D:\matfit\run_lsdyna_mpp.bat")
+        self.solver_browse = QPushButton("찾아보기...")
+        self.mpiexec_edit = QLineEdit()
+        self.mpiexec_edit.setPlaceholderText("비우면 PATH의 mpiexec")
+        self.mpiexec_browse = QPushButton("찾아보기...")
+        self.ncpu_spin = QSpinBox()
+        self.ncpu_spin.setRange(1, 256)
+        self.memory_edit = QLineEdit()
+        self.memory_edit.setPlaceholderText("예: 200m")
+        self.jobs_spin = QSpinBox()
+        self.jobs_spin.setRange(1, 256)
+        for sp in (self.ncpu_spin, self.jobs_spin):
+            sp.setMaximumWidth(140)
+        self.memory_edit.setMaximumWidth(140)
+        self.hint_label = QLabel("")
+        self.hint_label.setWordWrap(True)
+        theme.muted(self.hint_label)
+        self.manual_check = QCheckBox("명령 직접 편집(고급)")
+        self.command_edit = QPlainTextEdit()
+        self.command_edit.setFixedHeight(130)
+        theme.style_code(self.command_edit, "한 줄에 인자 하나. 자리표시 {input} {ncpu} {memory}")
+        self.error_label = QLabel("")
+        self.error_label.setWordWrap(True)
+        theme.set_tone(self.error_label, "danger")
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        self.buttons.button(QDialogButtonBox.Save).setText("저장")
+        self.buttons.button(QDialogButtonBox.Cancel).setText("취소")
+        theme.set_role("primary", self.buttons.button(QDialogButtonBox.Save))
+
+        form = QFormLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(8)
+        form.addRow("프로필 ID", self.id_edit)
+        form.addRow("종류", self.mode_combo)
+        srow = QHBoxLayout()
+        srow.addWidget(self.solver_edit, 1)
+        srow.addWidget(self.solver_browse)
+        form.addRow("솔버 실행 파일 또는 배치(.exe/.bat/.cmd)", srow)
+        mrow = QHBoxLayout()
+        mrow.addWidget(self.mpiexec_edit, 1)
+        mrow.addWidget(self.mpiexec_browse)
+        form.addRow("mpiexec (MPP .exe)", mrow)
+        form.addRow("작업당 코어(ncpu)", self.ncpu_spin)
+        form.addRow("메모리(memory)", self.memory_edit)
+        form.addRow("최대 동시 작업 수", self.jobs_spin)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+        lay.addLayout(form)
+        lay.addWidget(self.hint_label)
+        head = QHBoxLayout()
+        cap = QLabel("실행 명령 미리보기")
+        cap.setStyleSheet("font-weight:700;")
+        head.addWidget(cap)
+        head.addStretch(1)
+        head.addWidget(self.manual_check)
+        lay.addLayout(head)
+        lay.addWidget(self.command_edit)
+        lay.addWidget(self.error_label)
+        lay.addWidget(self.buttons)
+
+        # 값 채우기(수정: 기존 명령에서 파일 경로를 되살리고, 자동 생성과 다르면 직접 편집으로 둔다)
+        mode = str(v.get("solver_mode", "smp"))
+        self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(mode)))
+        self.ncpu_spin.setValue(int(v.get("ncpu", 4 if mode == "smp" else 2)))      # type: ignore[arg-type]
+        self.memory_edit.setText(str(v.get("memory", "200m")))
+        self.jobs_spin.setValue(int(v.get("max_parallel_jobs", 1)))                 # type: ignore[arg-type]
+        existing = [str(c) for c in (v.get("solver_command") or ())]                # type: ignore[union-attr]
+        solver, mpi = split_command(existing)
+        self.solver_edit.setText(solver)
+        self.mpiexec_edit.setText(mpi)
+        if existing and existing != build_command(solver, mode, mpi):
+            self.manual_check.setChecked(True)
+            self.command_edit.setPlainText("\n".join(existing))
+
+        self.solver_browse.clicked.connect(self._browse_solver)
+        self.mpiexec_browse.clicked.connect(self._browse_mpiexec)
+        for sig in (self.solver_edit.textChanged, self.mpiexec_edit.textChanged, self.mode_combo.currentIndexChanged):
+            sig.connect(lambda *_a: self._update())
+        self.manual_check.toggled.connect(lambda *_a: self._update())
+        self.buttons.accepted.connect(self.save)
+        self.buttons.rejected.connect(self.reject)
+        self._update()
+
+    # ---------------------------------------------------------------- 상태
+    def mode(self) -> str:
+        return str(self.mode_combo.currentData())
+
+    def auto_command(self) -> list[str]:
+        return build_command(self.solver_edit.text(), self.mode(), self.mpiexec_edit.text())
+
+    def command(self) -> list[str]:
+        if self.manual_check.isChecked():
+            return [ln.strip() for ln in self.command_edit.toPlainText().splitlines() if ln.strip()]
+        return self.auto_command()
+
+    def _update(self) -> None:
+        solver = self.solver_edit.text().strip()
+        batch = is_batch(solver)
+        needs_mpi = self.mode() == "mpp" and bool(solver) and not batch
+        self.mpiexec_edit.setEnabled(needs_mpi)
+        self.mpiexec_browse.setEnabled(needs_mpi)
+        if batch:
+            hint = (f"배치 파일은 cmd /c <배치> i={{input}}으로 실행합니다. 코어 수(ncpu)는 환경 변수 {NCPU_ENV}로 "
+                    "배치에 전달되고, 메모리는 배치 안의 값을 씁니다.")
+        elif needs_mpi:
+            hint = "MPP .exe는 mpiexec -localonly -np {ncpu}로 실행합니다(mpiexec를 비우면 PATH에서 찾습니다)."
+        elif solver:
+            hint = "SMP .exe는 i={input} ncpu={ncpu} memory={memory} 인자로 실행합니다."
+        else:
+            hint = "솔버 실행 파일(.exe) 또는 배치(.bat/.cmd)를 고르면 실행 명령을 자동으로 만듭니다."
+        self.hint_label.setText(hint)
+        manual = self.manual_check.isChecked()
+        self.command_edit.setReadOnly(not manual)
+        if not manual:
+            self.command_edit.setPlainText("\n".join(self.auto_command()))
+        self._warned_missing = ""
+        self.error_label.setText("")
+
+    def _browse_solver(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(self, "솔버 실행 파일 또는 배치", self.solver_edit.text(), SOLVER_FILTER)
+        if f:
+            self.solver_edit.setText(str(Path(f)))
+
+    def _browse_mpiexec(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(self, "mpiexec 선택", self.mpiexec_edit.text(), MPIEXEC_FILTER)
+        if f:
+            self.mpiexec_edit.setText(str(Path(f)))
+
+    def fields(self) -> dict:
+        return {"solver_mode": self.mode(), "solver_command": self.command(), "ncpu": int(self.ncpu_spin.value()),
+                "memory": self.memory_edit.text().strip(), "max_parallel_jobs": int(self.jobs_spin.value())}
+
+    def save(self) -> bool:
+        """저장. 솔버 파일이 없으면 한 번 경고하고, 다시 누르면 그대로 저장한다."""
+        pid = self.id_edit.text().strip()
+        if not re.fullmatch(ID_PATTERN, pid):
+            self.error_label.setText("프로필 ID를 영소문자·숫자·_로 입력하세요(첫 글자는 영소문자·숫자).")
+            return False
+        cmd = self.command()
+        if not cmd:
+            self.error_label.setText("솔버 실행 파일 또는 배치를 고르세요.")
+            return False
+        target = command_target(cmd)
+        missing = [p for p in (target, *([cmd[0]] if _is_mpiexec(cmd[0]) and cmd[0] != target else []))
+                   if ("\\" in p or "/" in p) and not Path(p).is_file()]
+        key = "|".join(missing)
+        if missing and self._warned_missing != key:
+            self._warned_missing = key
+            self.error_label.setText("파일이 없습니다: " + ", ".join(missing) +
+                                     "\n다른 컴퓨터용 경로라면 [저장]을 한 번 더 누르면 그대로 저장합니다.")
+            return False
+        try:
+            self._on_save(pid, self.fields())
+        except Exception as e:  # noqa: BLE001
+            self.error_label.setText(describe_error(e))
+            return False
+        self.accept()
+        return True
+
+
+class SolverProfilePanel(QWidget):
+    """'솔버 실행 프로필' 카드: 목록(이름·종류·출처·상태·명령) + 등록·수정·삭제(초기화)·이 프로필 사용."""
+
+    use_requested = Signal(str)
+    changed = Signal()
+
+    def __init__(self, catalog: object, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._catalog = catalog
+        self.infos: list[ExecutionProfileInfo] = []
+        # 확인 대화상자(시험에서 바꿔 끼운다): 질문 → 예/아니오
+        self.confirm: Callable[[str], bool] = lambda text: QMessageBox.question(
+            self, "솔버 실행 프로필", text) == QMessageBox.Yes
+        self.dialog: SolverProfileDialog | None = None
+        self.table = theme.Table(COLUMNS, "실행 프로필이 없습니다.")
+        self.table.setMinimumHeight(260)
+        self.add_btn = QPushButton("등록...")
+        self.edit_btn = QPushButton("수정...")
+        self.delete_btn = QPushButton("삭제")
+        self.use_btn = QPushButton("이 프로필 사용")
+        theme.set_role("primary", self.add_btn)
+        self.location_label = QLabel("")
+        self.location_label.setWordWrap(True)
+        self.location_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        theme.muted(self.location_label)
+        self.message = QLabel("")
+        self.message.setWordWrap(True)
+        theme.muted(self.message)
+        card, cl = theme.card("솔버 실행 프로필",
+                              "LS-DYNA 실행 방법(실행 파일·배치·코어 수)을 이름을 붙여 등록하고 목록에서 골라 씁니다. "
+                              "내장 프로필은 지울 수 없고, 내장 이름으로 등록한 값은 [초기화]로 되돌립니다.", spacing=8)
+        cl.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        row.addWidget(self.add_btn)
+        row.addWidget(self.edit_btn)
+        row.addWidget(self.delete_btn)
+        row.addStretch(1)
+        row.addWidget(self.use_btn)
+        cl.addLayout(row)
+        cl.addWidget(self.location_label)
+        cl.addWidget(self.message)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(card, 1)
+
+        self.add_btn.clicked.connect(self.register)
+        self.edit_btn.clicked.connect(self.edit_selected)
+        self.delete_btn.clicked.connect(self.delete_selected)
+        self.use_btn.clicked.connect(self._use)
+        self.table.itemSelectionChanged.connect(self._selection_changed)
+        self.table.itemDoubleClicked.connect(lambda _it: self._use())
+        self.refresh()
+
+    # ---------------------------------------------------------------- 목록
+    def available(self) -> bool:
+        return hasattr(self._catalog, "list_execution_profiles")
+
+    def set_catalog(self, catalog: object) -> None:
+        self._catalog = catalog
+        self.refresh()
+
+    def refresh(self, select: str | None = None) -> None:
+        keep = select or self.current_id()
+        self.infos = []
+        if self.available():
+            try:
+                self.infos = list(self._catalog.list_execution_profiles())   # type: ignore[attr-defined]
+            except Exception as e:  # noqa: BLE001
+                self.message.setText(describe_error(e))
+        loc = ""
+        if hasattr(self._catalog, "machine_profile_location"):
+            loc = str(self._catalog.machine_profile_location())               # type: ignore[attr-defined]
+        self.location_label.setText(f"등록 위치(이 컴퓨터의 머신 프로필): {loc}" if loc else
+                                    "머신 프로필 경로가 없어 등록할 수 없습니다.")
+        self.table.setRowCount(len(self.infos))
+        faint = QColor(theme.TEXT_FAINT)
+        for r, info in enumerate(self.infos):
+            if info.error:
+                status, kind = f"오류: {info.error}", "danger"
+            else:
+                status, kind = STATUS_TEXT.get(info.command_status, (info.command_status, "neutral"))
+            cmd = command_summary(info.solver_command) if info.solver_command else (
+                "(Mock: 명령 없음)" if info.command_status == "none" else "(명령 없음)")
+            cells = (info.profile_id, kind_text(info) if not info.error else "-", source_text(info), status, cmd)
+            for c, text in enumerate(cells):
+                it = QTableWidgetItem(text)
+                if c == 0:
+                    it.setData(Qt.UserRole, info.profile_id)
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                if c == 3:
+                    it.setForeground(QColor(theme.BADGES[kind][1]))
+                if c == 4:
+                    it.setToolTip(" ".join(info.solver_command) or text)
+                    if not info.solver_command:
+                        it.setForeground(faint)
+                self.table.setItem(r, c, it)
+        row = next((i for i, info in enumerate(self.infos) if info.profile_id == keep), -1)
+        if row >= 0:
+            self.table.selectRow(row)
+        self._selection_changed()
+
+    def ids(self) -> list[str]:
+        return [i.profile_id for i in self.infos]
+
+    def current(self) -> ExecutionProfileInfo | None:
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        r = rows[0].row()
+        return self.infos[r] if 0 <= r < len(self.infos) else None
+
+    def current_id(self) -> str | None:
+        cur = self.current()
+        return cur.profile_id if cur else None
+
+    def select(self, profile_id: str) -> None:
+        row = next((i for i, info in enumerate(self.infos) if info.profile_id == profile_id), -1)
+        if row >= 0:
+            self.table.selectRow(row)
+
+    def _selection_changed(self) -> None:
+        cur = self.current()
+        can = self.available() and hasattr(self._catalog, "save_machine_execution")
+        self.add_btn.setEnabled(can)
+        self.edit_btn.setEnabled(can and cur is not None and kind_text(cur) != "Mock")
+        self.use_btn.setEnabled(cur is not None)
+        if cur is not None and cur.source == "builtin":
+            self.delete_btn.setText("초기화")
+            self.delete_btn.setEnabled(can and cur.machine_override)
+        else:
+            self.delete_btn.setText("삭제")
+            self.delete_btn.setEnabled(can and cur is not None and cur.source == "machine")
+
+    # ---------------------------------------------------------------- 동작
+    def _save(self, pid: str, fields: dict) -> None:
+        self._catalog.save_machine_execution(pid, fields)                      # type: ignore[attr-defined]
+
+    def open_dialog(self, info: ExecutionProfileInfo | None = None) -> SolverProfileDialog:
+        """등록(info 없음) 또는 수정 대화상자를 만든다(모달 실행은 호출자가)."""
+        if info is None:
+            dlg = SolverProfileDialog(self._save, self)
+        else:
+            values: dict = {"solver_mode": info.solver_mode, "solver_command": list(info.solver_command),
+                            "ncpu": info.ncpu, "memory": info.memory, "max_parallel_jobs": info.max_parallel_jobs}
+            try:
+                values.update(self._catalog.machine_execution_entry(info.profile_id))  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                pass
+            dlg = SolverProfileDialog(self._save, self, profile_id=info.profile_id, values=values, editing=True)
+        self.dialog = dlg
+        return dlg
+
+    def _after_dialog(self, dlg: SolverProfileDialog, verb: str) -> None:
+        pid = dlg.id_edit.text().strip()
+        self.refresh(select=pid)
+        self.message.setText(f"{pid}: {verb}했습니다.")
+        self.changed.emit()
+
+    def register(self) -> None:
+        dlg = self.open_dialog()
+        if dlg.exec() == QDialog.Accepted:
+            self._after_dialog(dlg, "등록")
+
+    def edit_selected(self) -> None:
+        cur = self.current()
+        if cur is None:
+            return
+        dlg = self.open_dialog(cur)
+        if dlg.exec() == QDialog.Accepted:
+            self._after_dialog(dlg, "수정")
+
+    def delete_selected(self) -> bool:
+        cur = self.current()
+        if cur is None:
+            return False
+        reset = cur.source == "builtin"
+        q = (f"내장 프로필 {cur.profile_id}에 등록한 값을 지우고 내장 값으로 되돌릴까요?" if reset else
+             f"등록한 프로필 {cur.profile_id}을(를) 삭제할까요? (솔버 파일은 지우지 않습니다)")
+        if not self.confirm(q):
+            return False
+        try:
+            self._catalog.delete_machine_execution(cur.profile_id)              # type: ignore[attr-defined]
+        except Exception as e:  # noqa: BLE001
+            self.message.setText(describe_error(e))
+            return False
+        self.refresh(select=cur.profile_id if reset else None)
+        self.message.setText(f"{cur.profile_id}: " + ("내장 값으로 초기화했습니다." if reset else "삭제했습니다."))
+        self.changed.emit()
+        return True
+
+    def _use(self) -> None:
+        pid = self.current_id()
+        if pid:
+            self.use_requested.emit(pid)

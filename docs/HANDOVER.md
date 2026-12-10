@@ -86,7 +86,16 @@ pymanager exec -V:3.11 -m venv .venv          # Python 3.11 x64 (py -3.11 도 �
 
 LS-DYNA 없이 흐름을 보려면 실행 프로필 `mock_test`를 쓴다. Mock·합성 데이터 결과는 실제 물성이 아니다.
 
-실제 솔버를 쓰려면 머신 프로필 JSON을 만들고 환경변수로 지정한다. 솔버 경로는 머신 프로필에서만 받는다(프로젝트 설정·레시피에 쓰면 오류).
+실제 솔버 경로는 머신 프로필에서만 받는다(프로젝트 설정·레시피에 쓰면 오류). 보통은 GUI로 등록한다.
+
+- **GUI 등록**: 1. 환경 > 하위 탭 "솔버 실행 프로필"(`ui/pages/solver_profiles.py`). 목록(프로필·종류 SMP/MPP/Mock·출처 내장/등록·상태 명령 설정됨/미설정/파일 없음·명령 요약)과 [등록...]·[수정...]·[삭제](내장 id의 머신 덮어쓰기는 [초기화])·[이 프로필 사용]. 등록 대화상자는 프로필 ID(영소문자·숫자·`_`), 종류, 솔버 .exe/.bat/.cmd, MPP .exe면 mpiexec, 코어·메모리·최대 동시 작업 수를 받고 명령을 자동으로 만든다: 배치 → `cmd /c <bat> i={input}`, SMP exe → `<exe> i={input} ncpu={ncpu} memory={memory}`, MPP exe → `<mpiexec> -localonly -np {ncpu} <exe> i={input} memory={memory}`("명령 직접 편집"으로 한 줄에 인자 하나씩 고칠 수 있음). 파일이 없으면 한 번 경고하고 다시 [저장]하면 그대로 저장. 1번 탭의 실행 프로필 콤보도 이 목록(내장 + 등록 + 프로젝트 전용)으로 채운다.
+- **저장 API**: `ExecutionProfileStore` 포트(`application/ports.py`) = `FileProfileCatalog.list_execution_profiles / save_machine_execution / delete_machine_execution / machine_execution_entry`. `execution.<id>`에 병합 저장(임시 파일 + `os.replace`), `defaults`·`limits`·다른 항목은 보존. 내장에 없는 새 id는 종류에 맞는 내장(`local_dyna`/`local_dyna_mpp`)의 solver_ref·executor·license_patterns 등을 복사해 저장한다.
+- **머신 프로필 위치**: `AP_PKG_MATFIT_MACHINE_PROFILE`(지정했는데 파일이 없으면 오류) → 없으면 `%APPDATA%\ap_pkg_matfit\machine_profile.json`(APPDATA가 없으면 `~/.ap_pkg_matfit/`, 사용자 설정과 같은 폴더; 파일이 없으면 "머신 프로필 없음"). worker 프로세스는 같은 환경을 물려받아 `build_app`에서 같은 규칙으로 같은 파일을 읽는다. 시험은 `tests/conftest.py`가 APPDATA를 임시 폴더로 바꾸고, 캡처 스크립트도 작업 폴더로 돌린다.
+- **코어 수 전달**: 로컬 실행기는 솔버 프로세스 환경에 `AP_PKG_MATFIT_NCPU=<프로필 ncpu>`를 항상 넣는다(기존 환경 상속). 배치는 이 값으로 `-np`를 정한다.
+- **사내 MPP 배치**: `dyna/run_lsdyna_mpp.bat`(ANSYS v252 LS-DYNA R16.1 MPP, Intel MPI, ASCII·CRLF). 인자를 그대로 솔버에 넘기고(`i=main.k`), `-np %AP_PKG_MATFIT_NCPU%`(기본 2), 메모리는 배치 안 `memory=230m` 고정. 내장 `local_dyna_mpp`에 명령이 없으면 카탈로그가 이 배치를 찾아(`bootstrap`이 `default_mpp_batch()` → frozen 실행 파일 옆 `dyna/` 또는 저장소 루트) `["cmd","/c","<배치 절대경로>","i={input}"]`로 쓴다. 못 찾으면 미설정 그대로. 이 PC에서는 LS-DYNA가 없어 실제 실행은 검증하지 않았다.
+- 환경 점검은 `cmd /c <배치>` 형태면 배치 파일 존재를, 아니면 첫 요소(실행 파일 또는 PATH)를 확인한다. 캡처 10a·10b(`MATFIT_CAPTURE_ONLY=solver`), 시험 `tests/unit/test_machine_profile_store.py`, `tests/ui/test_solver_profiles.py`.
+
+JSON으로 직접 쓰는 형식(위 파일 또는 환경 변수로 지정한 파일):
 
 ```json
 {
@@ -109,7 +118,7 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 
 | 탭 | 하는 일 | 서비스 호출 |
 | --- | --- | --- |
-| 1. 환경 | 프로필 선택·환경 점검, 최근 프로젝트(고정 항목 위 + 최근 10개, 이름·경로·없는 경로 회색 "(없음)", 열기·고정/고정 해제·목록에서 제거·없는 경로 정리), 템플릿 3종으로 새 프로젝트. 고급: 작업당 코어·최대 동시 작업 수(프로젝트 덮어쓰기), 적응형 탐색(`adaptive_lhs@1`) 체크·레시피 반영 | `check_environment`, `user_settings`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
+| 1. 환경 | 프로필 선택·환경 점검, 솔버 실행 프로필 등록·수정·삭제(하위 탭), 최근 프로젝트(고정 항목 위 + 최근 10개, 이름·경로·없는 경로 회색 "(없음)", 열기·고정/고정 해제·목록에서 제거·없는 경로 정리), 템플릿 3종으로 새 프로젝트. 고급: 작업당 코어·최대 동시 작업 수(프로젝트 덮어쓰기), 적응형 탐색(`adaptive_lhs@1`) 체크·레시피 반영 | `check_environment`, `user_settings`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
 | 2. PKG·지그 모델 | 길이·폭, 층 1~10(이름·두께·재료 키·재료 모델 자동/MAT_001/MAT_024/+EROSION), 시험 종류별 지그 치수(0 = 프로필 기본), 충격체 재질, 케이스별 속도·질량 → [치수 적용·모델 생성], 3D·xz 단면 | `update_package`, `set_jig_overrides`(종류별 통째 교체), `set_impactor`, `update_case`, `submit(model_only)` |
 | 3. 시험 케이스·데이터 | 케이스 추가·복제·삭제, CSV(CP949/UTF-8, 쉼표·탭·공백) 판독, 열·단위·부호 매핑, 추천 끝점·끝점 스핀박스, 유효 구간 실선·잘린 구간 점선·파손점 미리보기, 등록 시 종료 시간 자동 | `preview_table`, `import_table`, `add_case`/`copy_case`/`delete_case` |
 | 4. 절차(Stage) | Stage 표 편집(시험·케이스·키·평가 횟수·게이트·직렬/병렬·Lock 출력/참조·Lock 확정), Wave 미리보기, 단독 Stage 실행(기존 피팅 화면) | `ui/stage_model.py` → `save_recipe` → `validate_recipe`, `stage_waves` |
@@ -118,7 +127,7 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 
 - 화면 캡처: `.venv\Scripts\python.exe tools\capture_screenshots.py` → `docs/screenshots/current/`(Mock 데모, offscreen).
 - 사용자 설정(최근 프로젝트·고정 프로젝트 `pinned_projects`·적응형 체크)은 `%APPDATA%\ap_pkg_matfit\settings.json`. 시험·캡처는 `AP_PKG_MATFIT_SETTINGS`로 임시 파일을 쓴다.
-- 최근 프로젝트: 표시 도우미는 `ui/recent_projects.py`(카드·헤더 메뉴·자동 열기 공용). 헤더의 [최근 프로젝트] 메뉴(고정 → 구분선 → 최근, 누를 때마다 갱신)에서 한 번 클릭으로 연다. project.json이 없는 폴더는 최근 목록에 기록하지 않는다. `--project`를 생략하면 현재 폴더가 프로젝트면 그것, 아니면 최근 목록에서 project.json이 있는 가장 최근 프로젝트, 없으면 현재 폴더. 캡처 09a·09b(`MATFIT_CAPTURE_ONLY=recent`), 시험 `tests/ui/test_recent_projects.py`. `matfit gui`는 항상 `--project`를 넘기므로 자동 열기는 `run_gui.bat`/`python -m ap_pkg_matfit.ui`에서만 적용된다.
+- 최근 프로젝트: 표시 도우미는 `ui/recent_projects.py`(1번 탭 카드·자동 열기 공용). 상단 헤더 메뉴는 사용자 요청으로 뺐다(카드에서 열기·고정·제거·정리). project.json이 없는 폴더는 최근 목록에 기록하지 않는다. `--project`를 생략하면 현재 폴더가 프로젝트면 그것, 아니면 최근 목록에서 project.json이 있는 가장 최근 프로젝트, 없으면 현재 폴더. 캡처 09a(`MATFIT_CAPTURE_ONLY=recent`), 시험 `tests/ui/test_recent_projects.py`. `matfit gui`는 항상 `--project`를 넘기므로 자동 열기는 `run_gui.bat`/`python -m ap_pkg_matfit.ui`에서만 적용된다.
 - matplotlib 폰트는 설치된 것만(`Malgun Gothic` → `맑은 고딕` → `DejaVu Sans`), 수식 눈금은 DejaVu Sans(U+2212 글리프).
 ### 4.2 CHIT 시험기 화면 (단계 8, 계약 `contracts/stage8-chit.md` Q6)
 

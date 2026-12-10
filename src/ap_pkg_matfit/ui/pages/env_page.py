@@ -1,5 +1,5 @@
 """환경 탭: 프로젝트·프로필 선택·환경 점검, 최근 프로젝트(고정 + 최근 10), 템플릿으로 새 프로젝트,
-고급(작업당 코어 ncpu·최대 동시 작업 수·적응형 탐색·레시피 저장)."""
+솔버 실행 프로필(머신 프로필 등록·수정·삭제, 목록에서 선택), 고급(작업당 코어 ncpu·최대 동시 작업 수·적응형 탐색·레시피 저장)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -16,6 +16,7 @@ from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
+from ap_pkg_matfit.ui.pages.solver_profiles import SolverProfilePanel, kind_text, source_text
 from ap_pkg_matfit.ui.recent_projects import list_entries
 from ap_pkg_matfit.ui.stage_model import ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, StageModel
 from ap_pkg_matfit.ui.view_models import describe_error, dump_recipe, load_recipe_dict, to_project_relative
@@ -37,6 +38,7 @@ class EnvPage(QWidget):
         self._app = app
         self._factory = app_factory
         self._settings = getattr(app, "user_settings", None)
+        self._project_default = ""
         self.path_label = QLabel(str(app.project_root))
         self.project_label = QLabel("-")
         self.profile_combo = QComboBox()
@@ -216,9 +218,18 @@ class EnvPage(QWidget):
         al.addWidget(self.advanced_message)
         al.addStretch(1)
 
+        # ---- 솔버 실행 프로필(머신 프로필 등록·수정·삭제, 목록에서 골라 쓰기)
+        self.solver_profiles = SolverProfilePanel(getattr(app, "profile_catalog", None))
+        solver = QWidget()
+        sl = theme.page_layout(solver)
+        sl.setContentsMargins(0, 8, 0, 0)
+        sl.addWidget(self.solver_profiles, 1)
+
         self.sub_tabs = QTabWidget()
         self.sub_tabs.addTab(basic, "프로젝트·점검")
+        self.sub_tabs.addTab(solver, "솔버 실행 프로필")
         self.sub_tabs.addTab(adv, "고급")
+        self.solver_tab_index, self.advanced_tab_index = 1, 2
         lay = theme.page_layout(self)
         lay.addWidget(self.sub_tabs, 1)
 
@@ -237,28 +248,58 @@ class EnvPage(QWidget):
         self.save_overrides_btn.clicked.connect(self.save_overrides)
         self.adaptive_check.toggled.connect(self._adaptive_toggled)
         self.recipe_save_btn.clicked.connect(self.save_recipe_optimizer)
+        self.solver_profiles.use_requested.connect(self.use_profile)
+        self.solver_profiles.changed.connect(self.refresh_profiles)
         self.refresh()
         self._template_hint()
 
     # ---------------------------------------------------------------- 기본
     def refresh(self) -> None:
-        profiles = list(PROFILES)
         try:
             m = self._app.project_service.load()
             self.project_label.setText(f"{m.name} ({m.project_id})")
-            if m.default_profile and m.default_profile not in profiles:
-                profiles.insert(0, m.default_profile)
+            self._project_default = m.default_profile or ""
             default = m.default_profile or "local_dyna"
         except Exception as e:  # noqa: BLE001
             self.project_label.setText(describe_error(e))
+            self._project_default = ""
             default = "local_dyna"
-        self.profile_combo.blockSignals(True)
-        self.profile_combo.clear()
-        self.profile_combo.addItems(profiles)
-        self.profile_combo.setCurrentText(default)
-        self.profile_combo.blockSignals(False)
+        self.solver_profiles.refresh()
+        self.refresh_profiles(current=default)
         self.refresh_recent()
         self.load_overrides()
+
+    def profile_choices(self) -> list[str]:
+        """콤보 항목: 솔버 실행 프로필 목록(내장 + 머신 등록 + 프로젝트). 목록을 못 읽으면 기본 3개."""
+        ids = self.solver_profiles.ids() or list(PROFILES)
+        if self._project_default and self._project_default not in ids:
+            ids.insert(0, self._project_default)
+        return ids
+
+    def refresh_profiles(self, current: str | None = None) -> None:
+        """실행 프로필 콤보를 목록으로 다시 채운다(현재 선택 유지)."""
+        cur = current if current is not None else self.profile_id()
+        infos = {i.profile_id: i for i in self.solver_profiles.infos}
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        for pid in self.profile_choices():
+            self.profile_combo.addItem(pid)
+            info = infos.get(pid)
+            if info is not None:
+                tip = f"{kind_text(info)} · {source_text(info)}" + (
+                    f"\n{' '.join(info.solver_command)}" if info.solver_command else "")
+                self.profile_combo.setItemData(self.profile_combo.count() - 1, tip, Qt.ToolTipRole)
+        self.profile_combo.setCurrentText(cur)
+        self.profile_combo.blockSignals(False)
+        if current is None:
+            self.load_overrides()
+
+    def use_profile(self, profile_id: str) -> None:
+        """'이 프로필 사용': 실행 프로필 콤보를 바꾸고 프로젝트·점검 탭으로 돌아간다."""
+        self.profile_combo.setCurrentText(profile_id)
+        self.sub_tabs.setCurrentIndex(0)
+        self.result_label.setText(f"실행 프로필 {profile_id}을(를) 골랐습니다. [환경 점검]으로 확인하세요.")
+        theme.set_badge(self.result_label, "info")
 
     def refresh_recent(self, select: str | None = None) -> None:
         """고정 → 최근 순으로 다시 채운다. 항목의 실제 경로는 Qt.UserRole, 고정 여부는 PIN_ROLE, 존재 여부는 EXISTS_ROLE."""

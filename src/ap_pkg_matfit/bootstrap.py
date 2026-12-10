@@ -23,7 +23,9 @@ from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
-from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog, machine_profile_path
+from ap_pkg_matfit.infrastructure.files.profiles import (
+    FileProfileCatalog, batch_command, default_mpp_batch, machine_profile_explicit, machine_profile_path,
+)
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.files.recipe_io import YamlJsonRecipeReader
 from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
@@ -128,7 +130,12 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     clock: Clock = ov.clock or _SystemClock()
     sleep = ov.sleep or time.sleep
     files = LocalProjectFiles(root)
-    catalog = FileProfileCatalog(root, machine_file=machine_profile_path())
+    # 머신 프로필: 환경 변수(없으면 오류) → 사용자별 기본 파일(없으면 '머신 프로필 없음'). worker 프로세스도
+    # 같은 환경을 물려받아 같은 파일을 읽는다. local_dyna_mpp 명령이 비면 저장소 dyna/run_lsdyna_mpp.bat.
+    mpp_bat = default_mpp_batch()
+    catalog = FileProfileCatalog(root, machine_file=machine_profile_path(),
+                                 machine_optional=not machine_profile_explicit(),
+                                 default_mpp_command=batch_command(mpp_bat) if mpp_bat else ())
     registry = build_registry(files, ov.mock_options, clock)
     store = SqliteRunStore(root / ".runtime" / "runs.sqlite3", clock,
                            lease_s=_default_profile(root, catalog, profile).lease_s)

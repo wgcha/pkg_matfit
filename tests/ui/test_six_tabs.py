@@ -243,7 +243,7 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
     env.recent_open_btn.click()
     assert opened == [items[0]]
     # 고급: 프로젝트 실행 설정 저장·적응형 체크
-    env.sub_tabs.setCurrentIndex(1)
+    env.sub_tabs.setCurrentIndex(env.advanced_tab_index)
     env.profile_combo.setCurrentText("mock_test")
     env.jobs_spin.setValue(3)
     env.save_overrides_btn.click()

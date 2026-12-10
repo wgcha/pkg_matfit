@@ -6,6 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
@@ -27,3 +29,11 @@ if "PYTEST_DEBUG_TEMPROOT" not in os.environ and not _default_temproot_usable():
     _tmp = _ROOT / ".pytest_tmp"
     _tmp.mkdir(exist_ok=True)
     os.environ["PYTEST_DEBUG_TEMPROOT"] = str(_tmp)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_machine_profile(tmp_path, monkeypatch):
+    """머신 프로필 기본 위치(%APPDATA%\\ap_pkg_matfit\\machine_profile.json)를 시험마다 임시 폴더로.
+    사용자의 실제 머신 프로필·환경 변수를 읽거나 쓰지 않는다(시험이 직접 setenv하면 그 값이 우선)."""
+    monkeypatch.setenv("APPDATA", str(tmp_path / "_appdata"))
+    monkeypatch.delenv("AP_PKG_MATFIT_MACHINE_PROFILE", raising=False)

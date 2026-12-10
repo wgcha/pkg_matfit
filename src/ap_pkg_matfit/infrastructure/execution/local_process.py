@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import IO, Callable
 
 from ap_pkg_matfit.application.ports import (
-    Clock, ExecutionProfile, JobHandle, JobSpec, JobState, JobStatus,
+    NCPU_ENV, Clock, ExecutionProfile, JobHandle, JobSpec, JobState, JobStatus,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode
 
@@ -130,8 +130,10 @@ class LocalProcessExecutor:  # JobExecutor
         try:
             if not cmd:
                 raise OSError("solver_command가 비어 있다")
+            env = dict(os.environ)                    # 기존 환경 상속 + 코어 수(배치 파일이 읽는다)
+            env[NCPU_ENV] = str(self._profile.ncpu)
             proc = subprocess.Popen(cmd, cwd=str(workdir), stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                                    **kwargs)
+                                    env=env, **kwargs)
         except OSError as e:
             job = _Job(spec, None, self._mono(), now, out, err)
             self._jobs[(spec.job_id, None)] = job

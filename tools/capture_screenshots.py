@@ -16,8 +16,10 @@
       08b 굽힘·후면 초안 생성(시험기 회색 + 생성 파트), 08c 생성 파트 확대·분해 보기 + 메쉬 검사,
       08d 지지 간격·두께 변경 후 재생성, 08e 시험 레시피 확정, 08f 절차 탭 케이스 ↔ 레시피 연결,
       08g 확정 레시피로 물성 최적화 완료(F–t 오버레이·수렴)
-  09  최근·고정 프로젝트: 09a 1번 탭 카드(고정 2·최근 3·없는 경로 1), 09b 헤더 '최근 프로젝트' 메뉴 펼침
-환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만 만든다.
+  09  최근·고정 프로젝트: 09a 1번 탭 카드(고정 2·최근 3·없는 경로 1)
+  10  솔버 실행 프로필: 10a 목록(내장 3 + 등록 2), 10b 등록 대화상자(배치 선택 + 명령 미리보기)
+환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만 만든다.
+머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
 from __future__ import annotations
 
@@ -39,6 +41,8 @@ ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "work" / "scratch" / "screenshot_demo"
 sys.path.insert(0, str(ROOT))
 os.environ["AP_PKG_MATFIT_SETTINGS"] = str(WORK / "user_settings.json")   # 실제 사용자 설정을 건드리지 않음
+os.environ["APPDATA"] = str(WORK / "appdata")      # 머신 프로필 기본 위치도 작업 폴더로(실제 %APPDATA% 미사용)
+os.environ.pop("AP_PKG_MATFIT_MACHINE_PROFILE", None)
 
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
@@ -164,6 +168,10 @@ def main() -> int:
         recent_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "solver":     # 솔버 실행 프로필 장면만
+        solver_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
 
     project = make_project(WORK / "main", budgets=(12, 8))
     app = project.app()
@@ -258,7 +266,7 @@ def main() -> int:
     env.new_id.setText("pkg_d_2027")
     env.new_name.setText("PKG D 신규 패키지")
     snap(win, "01a_env_recent_templates")
-    env.sub_tabs.setCurrentIndex(1)
+    env.sub_tabs.setCurrentIndex(env.advanced_tab_index)
     env.ncpu_spin.setValue(2)
     env.jobs_spin.setValue(4)
     env.save_overrides_btn.click()
@@ -356,16 +364,66 @@ def main() -> int:
     win.close()
     chit_scenes(qapp, out, shots, make_win, run_worker)
     recent_scenes(qapp, out, shots)
+    solver_scenes(qapp, out, shots)
     print("\n".join(shots))
     return 0
 
 
-def recent_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
-    """09 최근·고정 프로젝트: 09a 1번 탭 카드(고정 2 + 최근 3 + 없는 경로 1), 09b 헤더 메뉴 펼침."""
-    import json
-
+def solver_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """10 솔버 실행 프로필: 10a 목록(내장 3 + 등록 2), 10b 등록 대화상자(배치 선택 + 명령 미리보기)."""
     from PySide6.QtCore import QPoint
-    from PySide6.QtGui import QPainter
+    from PySide6.QtGui import QColor, QPainter
+
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    fx = make_project(WORK / "solver_demo", budgets=(6, 4))
+    app = fx.app()
+    cat = app.profile_catalog
+    bat = ROOT / "dyna" / "run_lsdyna_mpp.bat"
+    cat.save_machine_execution("dyna_r16_mpp", {"solver_mode": "mpp", "ncpu": 8, "memory": "", "max_parallel_jobs": 2,
+                                                "solver_command": ["cmd", "/c", str(bat), "i={input}"]})
+    exe = r"C:\Program Files\ANSYS Inc\v252\ansys\bin\winx64\lsdyna_dp.exe"   # 이 PC에는 없음 → '파일 없음'
+    cat.save_machine_execution("dyna_smp_8c", {"solver_mode": "smp", "ncpu": 8, "memory": "400m",
+                                               "solver_command": [exe, "i={input}", "ncpu={ncpu}", "memory={memory}"]})
+    win = MainWindow(app, poll_interval_ms=50)
+    win.resize(*SIZE)
+    win.show()
+    env = win.pages["env"]
+    win.tabs.setCurrentWidget(env)
+    env.refresh()
+    env.sub_tabs.setCurrentIndex(env.solver_tab_index)
+    panel = env.solver_profiles
+    panel.select("dyna_r16_mpp")
+    panel.message.setText("dyna_r16_mpp: 등록했습니다.")
+    settle(qapp, 0.6)
+    win.grab().save(str(out / "10a_solver_profiles_list.png"))
+    shots.append("10a_solver_profiles_list")
+
+    # 10b 등록 대화상자: 대화상자는 창 grab에 안 잡히므로 따로 grab해 창 가운데에 합성한다
+    dlg = panel.open_dialog()
+    dlg.id_edit.setText("dyna_r16_mpp_4c")
+    dlg.mode_combo.setCurrentIndex(dlg.mode_combo.findData("mpp"))
+    dlg.solver_edit.setText(str(bat))
+    dlg.ncpu_spin.setValue(4)
+    dlg.jobs_spin.setValue(2)
+    dlg.show()
+    settle(qapp, 0.6)
+    shot = win.grab()
+    painter = QPainter(shot)
+    painter.fillRect(shot.rect(), QColor(0, 0, 0, 70))       # 모달 대화상자처럼 뒤 창을 어둡게
+    pix = dlg.grab()
+    pos = QPoint(max(0, (shot.width() - pix.width()) // 2), max(0, (shot.height() - pix.height()) // 2))
+    painter.drawPixmap(pos, pix)
+    painter.end()
+    shot.save(str(out / "10b_solver_profile_register_dialog.png"))
+    shots.append("10b_solver_profile_register_dialog")
+    dlg.reject()
+    win.close()
+
+
+def recent_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """09 최근·고정 프로젝트: 09a 1번 탭 카드(고정 2 + 최근 3 + 없는 경로 1)."""
+    import json
 
     from ap_pkg_matfit.ui.main_window import MainWindow
 
@@ -400,25 +458,6 @@ def recent_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     settle(qapp, 0.6)
     win.grab().save(str(out / "09a_recent_projects_card.png"))
     shots.append("09a_recent_projects_card")
-
-    # 09b 헤더 메뉴: 팝업은 창 grab에 안 잡히므로 메뉴를 따로 grab해 버튼 아래에 합성한다
-    btn, menu = win.recent_button, win.recent_menu
-    win.rebuild_recent_menu()
-    menu.popup(btn.mapToGlobal(QPoint(0, btn.height() + 2)))
-    settle(qapp, 0.6)
-    acts = [a for a in menu.actions() if not a.isSeparator() and a.isEnabled()]
-    if acts:
-        menu.setActiveAction(acts[1] if len(acts) > 1 else acts[0])
-        settle(qapp, 0.3)
-    shot = win.grab()
-    pos = btn.mapTo(win, QPoint(0, btn.height() + 2))
-    x = min(pos.x(), max(0, shot.width() - menu.width() - 8))
-    painter = QPainter(shot)
-    painter.drawPixmap(x, pos.y(), menu.grab())
-    painter.end()
-    shot.save(str(out / "09b_recent_projects_header_menu.png"))
-    shots.append("09b_recent_projects_header_menu")
-    menu.hide()
     win.close()
 
 

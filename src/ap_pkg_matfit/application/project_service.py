@@ -25,7 +25,7 @@ from ap_pkg_matfit.domain.tests import JigProfile, apply_jig_overrides, auto_end
 
 from . import curve_table
 from ._codec import decode
-from .ports import CurveImporter, ImportSpec, ProfileCatalog, ProjectFiles
+from .ports import CurveImporter, ImportSpec, ProfileCatalog, ProjectFiles, command_target
 from .registry import Registry
 from .rig_recipes import latest_hash, load_recipe
 
@@ -539,10 +539,12 @@ class ProjectService:
         if p.executor == "local_process":
             if not p.solver_command:
                 issues.append(Issue(ErrorCode.INVALID_INPUT, "solver_command",
-                                    "솔버 경로 미설정: 로컬 실행기는 solver_command 필요(머신 프로필에서 지정)"))
-            elif not _executable_exists(p.solver_command[0]):
-                issues.append(Issue(ErrorCode.NOT_FOUND, "solver_command",
-                                    f"솔버 실행 파일 없음: {p.solver_command[0]}"))
+                                    "솔버 경로 미설정: 1. 환경 > 솔버 실행 프로필에서 등록(머신 프로필)"))
+            else:
+                target = command_target(p.solver_command)     # `cmd /c <배치>`면 배치 파일
+                if not _executable_exists(target):
+                    kind = "배치 파일" if target != p.solver_command[0] else "실행 파일"
+                    issues.append(Issue(ErrorCode.NOT_FOUND, "solver_command", f"솔버 {kind} 없음: {target}"))
         if not math.isfinite(p.job_timeout_s) or p.job_timeout_s <= 0:
             issues.append(Issue(ErrorCode.INVALID_INPUT, "job_timeout_s", "양수여야 한다"))
         longest_wait = max(p.license_wait_s, p.backoff_s, p.poll_interval_s)

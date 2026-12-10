@@ -1,0 +1,113 @@
+"""1. 환경 > 솔버 실행 프로필: 목록·등록 대화상자(명령 자동 생성)·콤보 반영·삭제/초기화."""
+from __future__ import annotations
+
+import json
+
+from ap_pkg_matfit.ui.pages.solver_profiles import build_command, split_command
+
+
+def _env(make_window):
+    win = make_window()
+    env = win.pages["env"]
+    env.sub_tabs.setCurrentIndex(env.solver_tab_index)
+    return win, env, env.solver_profiles
+
+
+def _row(panel, pid: str) -> list[str]:
+    r = panel.ids().index(pid)
+    return [panel.table.item(r, c).text() for c in range(panel.table.columnCount())]
+
+
+def test_build_command_rules():
+    assert build_command(r"D:\dyna\run mpp.bat", "mpp") == ["cmd", "/c", r"D:\dyna\run mpp.bat", "i={input}"]
+    assert build_command(r"C:\LS DYNA\smp.exe", "smp") == [r"C:\LS DYNA\smp.exe", "i={input}", "ncpu={ncpu}",
+                                                           "memory={memory}"]
+    assert build_command(r"C:\x\mpp.exe", "mpp", r"C:\mpi\mpiexec.exe") == [
+        r"C:\mpi\mpiexec.exe", "-localonly", "-np", "{ncpu}", r"C:\x\mpp.exe", "i={input}", "memory={memory}"]
+    assert build_command("", "smp") == []
+    assert split_command(build_command(r"C:\x\mpp.exe", "mpp", r"C:\mpi\mpiexec.exe")) == (r"C:\x\mpp.exe",
+                                                                                          r"C:\mpi\mpiexec.exe")
+
+
+def test_list_shows_builtin_profiles(make_window):
+    _, env, panel = _env(make_window)
+    assert panel.ids()[:3] == ["local_dyna", "local_dyna_mpp", "mock_test"]
+    assert _row(panel, "local_dyna")[1:4] == ["SMP", "내장", "미설정"]
+    mpp = _row(panel, "local_dyna_mpp")
+    assert mpp[1:4] == ["MPP", "내장", "명령 설정됨"] and "run_lsdyna_mpp.bat" in mpp[4]   # 저장소 기본 배치
+    assert _row(panel, "mock_test")[1] == "Mock"
+    assert [env.profile_combo.itemText(i) for i in range(env.profile_combo.count())][:3] == panel.ids()[:3]
+    assert "machine_profile.json" in panel.location_label.text()
+
+
+def test_dialog_generates_commands(make_window, tmp_path):
+    _, _, panel = _env(make_window)
+    dlg = panel.open_dialog()
+    bat = tmp_path / "run lsdyna.bat"
+    dlg.mode_combo.setCurrentIndex(dlg.mode_combo.findData("mpp"))
+    dlg.solver_edit.setText(str(bat))
+    assert dlg.command() == ["cmd", "/c", str(bat), "i={input}"]
+    assert "AP_PKG_MATFIT_NCPU" in dlg.hint_label.text() and not dlg.mpiexec_edit.isEnabled()
+    assert dlg.command_edit.toPlainText().splitlines() == dlg.command() and dlg.command_edit.isReadOnly()
+    dlg.solver_edit.setText(r"C:\LSDYNA\mpp.exe")
+    assert dlg.mpiexec_edit.isEnabled()
+    dlg.mpiexec_edit.setText(r"C:\MPI\mpiexec.exe")
+    assert dlg.command()[:4] == [r"C:\MPI\mpiexec.exe", "-localonly", "-np", "{ncpu}"]
+    dlg.mode_combo.setCurrentIndex(dlg.mode_combo.findData("smp"))
+    assert dlg.command() == [r"C:\LSDYNA\mpp.exe", "i={input}", "ncpu={ncpu}", "memory={memory}"]
+    dlg.manual_check.setChecked(True)                    # 고급: 직접 편집
+    dlg.command_edit.setPlainText("C:/a b/x.exe\ni={input}\n\n")
+    assert dlg.command() == ["C:/a b/x.exe", "i={input}"]
+    dlg.reject()
+
+
+def test_register_edit_delete_and_use(make_window, tmp_path):
+    win, env, panel = _env(make_window)
+    bat = tmp_path / "run_lsdyna_mpp.bat"
+    bat.write_bytes(b"@echo off\r\n")
+    dlg = panel.open_dialog()
+    dlg.id_edit.setText("dyna_r16_mpp")
+    dlg.mode_combo.setCurrentIndex(dlg.mode_combo.findData("mpp"))
+    dlg.solver_edit.setText(str(bat))
+    dlg.ncpu_spin.setValue(16)
+    assert dlg.save(), dlg.error_label.text()
+    panel.refresh(select="dyna_r16_mpp")
+    panel.changed.emit()
+    assert _row(panel, "dyna_r16_mpp")[1:4] == ["MPP", "등록", "명령 설정됨"]
+    assert "dyna_r16_mpp" in [env.profile_combo.itemText(i) for i in range(env.profile_combo.count())]
+    p = env._app.profile_catalog.execution("dyna_r16_mpp")  # noqa: SLF001 - 시험에서 저장 결과 확인
+    assert p.solver_command == ("cmd", "/c", str(bat), "i={input}") and p.ncpu == 16 and p.solver_ref == "lsdyna@1"
+    data = json.loads(open(env._app.profile_catalog.machine_profile_location(), encoding="utf-8").read())  # noqa: SLF001
+    assert data["execution"]["dyna_r16_mpp"]["solver_mode"] == "mpp"
+
+    # 없는 exe: 한 번 경고, 두 번째 저장은 허용
+    dlg = panel.open_dialog()
+    dlg.id_edit.setText("dyna_smp_8c")
+    dlg.solver_edit.setText(str(tmp_path / "missing" / "ls-dyna_smp.exe"))
+    assert not dlg.save() and "파일이 없습니다" in dlg.error_label.text()
+    assert dlg.save()
+    panel.refresh()
+    assert _row(panel, "dyna_smp_8c")[3] == "파일 없음"
+
+    # 수정: 기존 값이 채워진다
+    panel.select("dyna_r16_mpp")
+    dlg = panel.open_dialog(panel.current())
+    assert dlg.id_edit.isReadOnly() and dlg.solver_edit.text() == str(bat) and dlg.ncpu_spin.value() == 16
+    dlg.ncpu_spin.setValue(8)
+    assert dlg.save()
+    assert env._app.profile_catalog.execution("dyna_r16_mpp").ncpu == 8  # noqa: SLF001
+
+    # 이 프로필 사용 → 콤보·프로젝트 탭
+    panel.select("dyna_r16_mpp")
+    panel.use_btn.click()
+    assert env.profile_id() == "dyna_r16_mpp" and env.sub_tabs.currentIndex() == 0
+
+    # 삭제(등록한 것) / 내장은 초기화만
+    panel.confirm = lambda _q: True
+    panel.select("dyna_smp_8c")
+    assert panel.delete_btn.text() == "삭제" and panel.delete_selected()
+    assert "dyna_smp_8c" not in panel.ids()
+    assert "dyna_smp_8c" not in [env.profile_combo.itemText(i) for i in range(env.profile_combo.count())]
+    panel.select("local_dyna")
+    assert panel.delete_btn.text() == "초기화" and not panel.delete_btn.isEnabled()
+    assert win.pages["env"] is env
