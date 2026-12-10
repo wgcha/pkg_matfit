@@ -1,4 +1,10 @@
-"""LS-DYNA 덱 빌더: `model.k`(메쉬·지그·접촉·하중·출력) + `material.k`(공용 인코더) + `main.k`."""
+"""LS-DYNA 덱 빌더: `model.k`(메쉬·지그·접촉·하중·출력) + `material.k`(공용 인코더) + `main.k`.
+
+충격 임팩터가 None·`rigid`면 `*MAT_RIGID` + `*INITIAL_VELOCITY_RIGID_BODY` + rbdout(기존 출력과 바이트 동일).
+그 밖(steel/aluminum/urethane/custom)은 변형체: `*MAT_ELASTIC`(ro = 질량 / 임팩터 체적),
+`*INITIAL_VELOCITY_GENERATION`(파트 기준, vz = −v0), 상단 중심 절점의 `*DATABASE_HISTORY_NODE` +
+`*DATABASE_NODOUT`, Hourglass 제어(`hourglass` 참, None이면 urethane만)는 `*HOURGLASS` hgid 1(ihq 6, qm 0.1).
+"""
 from __future__ import annotations
 
 import dataclasses
@@ -12,13 +18,14 @@ from ap_pkg_matfit.application.ports import (
 )
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
+from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.materials import static_field_hash
 from ap_pkg_matfit.domain.mesh import MeshResult
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
-from ap_pkg_matfit.domain.tests import OutputRequest
+from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS, OutputRequest, TestSetup
 
 from ...files.project_files import LocalProjectFiles
+from . import chit_deck
 from .material_cards import format_field
 
 MAIN_FILE = "main.k"
@@ -27,6 +34,7 @@ MATERIAL_FILE = "material.k"
 META_FILE = "deck_meta.json"
 JIG_MID_BASE = 1001
 STEEL = (7.85e-9, 2.1e5, 0.3)      # RO t/mm^3, E MPa, PR
+HOURGLASS = (1, 6, 0.1)            # hgid, ihq, qm (우레탄 임팩터; 사내 확정 전 임시값)
 _RUN_JOB_RE = re.compile(r"^(runs/[^/]+)/jobs/")
 # plastic_erosion@1 파라미터 단위 — 덱 정적 필드 지문 재계산용 (Mock과 같은 규칙, 상호 import 금지)
 _PARAM_UNITS = {
@@ -67,6 +75,51 @@ def _sampling_dt(request: OutputRequest) -> float:
     raise MatfitError(ErrorCode.INVALID_INPUT, "출력 채널 요청이 없다")
 
 
+def impactor_elastic(setup: TestSetup) -> tuple[float, float, bool] | None:
+    """변형체 임팩터의 (E MPa, ν, hourglass). None·rigid면 None(강체)."""
+    imp = setup.impactor
+    if imp is None or imp.material == "rigid":
+        return None
+    preset = IMPACTOR_PRESETS.get(imp.material)
+    e = imp.e_mpa if imp.e_mpa is not None else (preset[0] if preset else None)
+    nu = imp.nu if imp.nu is not None else (preset[1] if preset else None)
+    if e is None or nu is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"충격체 {imp.material}의 E·ν가 없다")
+    hg = imp.hourglass if imp.hourglass is not None else imp.material == "urethane"
+    return float(e), float(nu), bool(hg)
+
+
+def _part_node_index(mesh: MeshResult, pid: int) -> np.ndarray:
+    """파트 요소가 쓰는 절점의 0-기반 인덱스 (요소 순서 그대로, 중복 포함)."""
+    node_index = {int(n): i for i, n in enumerate(mesh.node_ids.tolist())}
+    sel = mesh.element_part_ids == pid
+    return np.vectorize(node_index.__getitem__)(mesh.elements[sel])
+
+
+def impactor_density(case: SimulationCase) -> float:
+    """임팩터 ro = 질량 / 임팩터 요소 체적(t/mm^3)."""
+    mass = case.setup.load.impactor_mass_t
+    if mass is None or mass <= 0:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "충격 임팩터 질량이 없다")
+    idx = _part_node_index(case.mesh, _Layout(case).jig_pid["impactor"])
+    return float(mass) / float(_hexa_volumes(np.asarray(case.mesh.nodes), idx).sum())
+
+
+def impactor_top_node(case: SimulationCase) -> int:
+    """임팩터 상단 중심 절점 ID: 최고 z 절점 중 (중심 x, 폭 중앙 y)에 가장 가까운 것, 동률은 작은 ID."""
+    mesh = case.mesh
+    lay = _Layout(case)
+    cyl = next(j for j in lay.jigs if j.name == "impactor")
+    idx = np.unique(_part_node_index(mesh, lay.jig_pid["impactor"]))
+    pts = np.asarray(mesh.nodes)[idx]
+    ids = mesh.node_ids[idx]
+    top = pts[:, 2] >= pts[:, 2].max() - 1e-9
+    y_mid = 0.5 * (cyl.y_min + cyl.y_max)
+    dist = np.round(np.abs(pts[:, 0] - cyl.center_x) + np.abs(pts[:, 1] - y_mid), 9)
+    best = min(zip(dist[top].tolist(), ids[top].tolist()))
+    return int(best[1])
+
+
 class _Layout:
     """메쉬 파트·세트·지그 순서에서 덱 ID(PID·MID·접촉 순번)를 정한다."""
 
@@ -88,9 +141,11 @@ def _output_mapping(case: SimulationCase) -> OutputMapping:
     kind = case.setup.jig.kind
     if kind == "compact_impact":
         imp = "impactor"
+        disp = (ChannelMap("impactor_displacement", "rbdout", lay.jig_pid[imp], "z", -1.0)
+                if impactor_elastic(case.setup) is None
+                else ChannelMap("impactor_displacement", "nodout", impactor_top_node(case), "z", -1.0))
         return OutputMapping(
-            (ChannelMap("contact_force", "rcforc", lay.contact_id[imp], "z", -1.0),
-             ChannelMap("impactor_displacement", "rbdout", lay.jig_pid[imp], "z", -1.0)),
+            (ChannelMap("contact_force", "rcforc", lay.contact_id[imp], "z", -1.0), disp),
             (("force_time", "time", "contact_force"),
              ("force_displacement", "impactor_displacement", "contact_force")))
     forces = tuple(ChannelMap("punch_force", "rcforc", lay.contact_id[p], "z", -1.0) for p in lay.punches)
@@ -115,6 +170,7 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
         raise MatfitError(ErrorCode.CARD_INVALID, f"층 재료 MID 매핑 없음: {missing}")
     _check_ids(mesh)
     dt = _sampling_dt(request)
+    elastic = impactor_elastic(setup) if setup.jig.kind == "compact_impact" else None
     end = setup.load.end_time_s
     v = setup.load.velocity_mm_s
     L: list[str] = ["*KEYWORD", "*TITLE",
@@ -125,6 +181,10 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
           _row((0.0, 0.9, 0, 0.0, 0.0, 0, 0, 0))]
     for kw in ("*DATABASE_RCFORC", "*DATABASE_RBDOUT"):
         L += [kw, _hdr(("dt", "binary", "lcur", "ioopt")), _row((dt, 1, 0, 1))]
+    if elastic is not None:
+        L += ["*DATABASE_NODOUT", _hdr(("dt", "binary", "lcur", "ioopt")), _row((dt, 1, 0, 1)),
+              "*DATABASE_HISTORY_NODE", _hdr(tuple(f"id{i}" for i in range(1, 9))),
+              _row((impactor_top_node(case),))]
     # 절점: i8, 3×16, i8, i8
     L += ["*NODE", "$#" + "nid".rjust(6) + "".join(n.rjust(16) for n in ("x", "y", "z")) + "tc".rjust(8)
           + "rc".rjust(8)]
@@ -135,29 +195,34 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
     for eid, pid, conn in zip(mesh.element_ids.tolist(), mesh.element_part_ids.tolist(), mesh.elements.tolist()):
         L.append(_row((int(eid), int(pid), *(int(n) for n in conn)), 8))
     L += ["*SECTION_SOLID", _hdr(("secid", "elform", "aet")), _row((1, 1, 0)), _row((2, 1, 0))]
+    hgid = 0
+    if elastic is not None and elastic[2]:
+        hgid = HOURGLASS[0]
+        L += ["*HOURGLASS", _hdr(("hgid", "ihq", "qm", "ibq", "q1", "q2", "qb", "qw")),
+              _row((HOURGLASS[0], HOURGLASS[1], HOURGLASS[2], 0, 1.5, 0.06, 0.1, 0.1))]
     part_hdr = _hdr(("pid", "secid", "mid", "eosid", "hgid", "grav", "adpopt", "tmid"))
     L.append("*PART")
     for p in lay.layer_parts:
         L += ["$# title", p.name, part_hdr, _row((p.part_id, 1, mids[p.material], 0, 0, 0, 0, 0))]
     for j in lay.jigs:
-        L += ["$# title", j.name, part_hdr, _row((lay.jig_pid[j.name], 2, lay.jig_mid[j.name], 0, 0, 0, 0, 0))]
-    # 강체 지그
-    node_index = {int(n): i for i, n in enumerate(mesh.node_ids.tolist())}
+        hg = hgid if j.name == "impactor" else 0
+        L += ["$# title", j.name, part_hdr, _row((lay.jig_pid[j.name], 2, lay.jig_mid[j.name], 0, hg, 0, 0, 0))]
+    # 강체 지그(변형체 임팩터는 아래 *MAT_ELASTIC)
     L.append("*MAT_RIGID")
     for j in lay.jigs:
         ro, e, pr = STEEL
         if j.name == "impactor":
-            mass = setup.load.impactor_mass_t
-            if mass is None or mass <= 0:
-                raise MatfitError(ErrorCode.INVALID_INPUT, "충격 임팩터 질량이 없다")
-            sel = mesh.element_part_ids == lay.jig_pid[j.name]
-            idx = np.vectorize(node_index.__getitem__)(mesh.elements[sel])
-            ro = float(mass) / float(_hexa_volumes(np.asarray(mesh.nodes), idx).sum())
+            if elastic is not None:
+                continue
+            ro = impactor_density(case)
         con1 = 7.0 if j.role == "support" else 4.0
         L += [f"$# {j.name}", _hdr(("mid", "ro", "e", "pr", "n", "couple", "m", "alias")),
               _row((lay.jig_mid[j.name], ro, e, pr, 0.0, 0.0, 0.0)),
               _hdr(("cmo", "con1", "con2")), _row((1.0, con1, 7.0)),
               _hdr(("lco_a1", "a2", "a3", "v1", "v2", "v3")), _row((0.0, 0.0, 0.0, 0.0, 0.0, 0.0))]
+    if elastic is not None:
+        L += ["*MAT_ELASTIC", "$# impactor", _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),
+              _row((lay.jig_mid["impactor"], impactor_density(case), elastic[0], elastic[1], 0.0, 0.0, 0.0))]
     # 세그먼트 세트(메쉬 ID·이름 그대로)
     for s in mesh.segment_sets:
         L += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
@@ -182,6 +247,13 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
               "$#" + "a1".rjust(18) + "o1".rjust(20), _row((0.0, 1.0), 20), _row((end, 1.0), 20)]
         L += ["*BOUNDARY_PRESCRIBED_MOTION_RIGID", _hdr(("pid", "dof", "vad", "lcid", "sf"))]
         L += [_row((lay.jig_pid[p], 3, 0, 1, -v)) for p in lay.punches]
+    elif elastic is not None:
+        for p in lay.punches:
+            L += ["*INITIAL_VELOCITY_GENERATION",
+                  _hdr(("id", "styp", "omega", "vx", "vy", "vz", "ivatn", "icid")),
+                  _row((lay.jig_pid[p], 2, 0.0, 0.0, 0.0, -v, 0, 0)),
+                  _hdr(("xc", "yc", "zc", "nx", "ny", "nz", "phase", "irigid")),
+                  _row((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0))]
     else:
         L += ["*INITIAL_VELOCITY_RIGID_BODY", _hdr(("pid", "vx", "vy", "vz", "vxr", "vyr", "vzr"))]
         L += [_row((lay.jig_pid[p], 0.0, 0.0, -v, 0.0, 0.0, 0.0)) for p in lay.punches]
@@ -219,6 +291,8 @@ class LsDynaDeckBuilder:  # DeckBuilder
             raise MatfitError(ErrorCode.LOCK_MISMATCH, "덱 정적 필드 지문이 Lock과 다르다")
 
     def build(self, case: SimulationCase, request: OutputRequest, target: WorkspaceRef) -> DeckRef:
+        if case.geometry.chit is not None:   # CHIT(단계 8): rig_fixed + model + case + material 4파일 덱
+            return chit_deck.build(self._files, self._encoder, case, request, target)
         if case.card_context.unit_system != U.REQUIRED_UNIT_SYSTEM:
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"단위계는 {U.REQUIRED_UNIT_SYSTEM}만 허용: {case.card_context.unit_system}")
@@ -250,6 +324,7 @@ class LsDynaDeckBuilder:  # DeckBuilder
         self._files.write_json_atomic(f"{target.path}/{META_FILE}", {
             "end_time_s": case.setup.load.end_time_s, "model": rel, "model_sha256": model_ref.sha256,
             "material_sha256": mat.sha256, "encoder_version": bundle.encoder_version,
-            "test_id": case.setup.test_id}, kind="lsdyna_deck_meta")
+            "test_id": case.setup.test_id, "impactor": to_jsonable(case.setup.impactor)},
+            kind="lsdyna_deck_meta")
         fp = content_hash({"main": main.sha256, "model": model_ref.sha256, "material": mat.sha256})
         return DeckRef(main, (model_ref, mat), _output_mapping(case), fp)

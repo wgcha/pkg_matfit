@@ -19,6 +19,8 @@ class SearchSpace:
     lower: tuple[float, ...]
     upper: tuple[float, ...]
     units: tuple[str, ...]
+    hard_lower: tuple[float, ...] = ()   # 비면 lower와 같음(재료 ParameterSpec 범위; 확장 상한)
+    hard_upper: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

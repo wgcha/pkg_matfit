@@ -92,10 +92,13 @@ def test_format_field_numbers():
 def test_mid_range_and_duplicates_rejected():
     for ctx in ({"mid_map": (("die", 1), ("emc", 1))},
                 {"mid_map": (("die", 1), ("emc", 1000))},
-                {"mid_map": (("die", 1),)}):
+                {"mid_map": (("die", 1), ("emc", 2), ("lid", 3))}):   # 층 재료 lid의 물성이 없다
         with pytest.raises(MatfitError) as e:
             _encode(**ctx)
         assert e.value.code == ErrorCode.CARD_INVALID
+    # 패키지(MID 표)에 없는 재료는 카드에 쓰지 않는다(층을 줄인 뒤 기준값에만 남은 키)
+    only_die = _encode(mid_map=(("die", 1),))
+    assert only_die.mids == (("die", 1),) and "emc" not in only_die.text
     with pytest.raises(MatfitError) as e:
         _encode(unit_system="kg-m-s")
     assert e.value.code == ErrorCode.INVALID_INPUT

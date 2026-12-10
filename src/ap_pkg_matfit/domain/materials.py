@@ -78,7 +78,9 @@ class MaterialModel(Protocol):
 
     def parameters(self) -> Sequence[ParameterSpec]: ...
 
-    def resolve(self, values: ParameterSet) -> MaterialState: ...
+    def resolve(self, values: ParameterSet, modes: tuple[tuple[str, str], ...] = ()) -> MaterialState:
+        """modes: 재료 키 → 모드("elastic"|"plastic"|"plastic_erosion") 정렬 쌍. 빠진 재료는 auto."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)

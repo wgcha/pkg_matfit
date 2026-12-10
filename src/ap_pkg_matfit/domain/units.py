@@ -20,6 +20,8 @@ IMPULSE = "N*s"
 DIMENSIONLESS = "-"
 
 REQUIRED_UNIT_SYSTEM: Final[str] = "ton-mm-s-N-MPa"
+# 화면·리포트 표시 전용 라벨(에너지 mJ 포함). 저장 식별자는 REQUIRED_UNIT_SYSTEM 그대로.
+UNIT_SYSTEM_LABEL: Final[str] = "ton-mm-s-N-MPa-mJ"
 
 # 차원별 {단위: 기준 단위(고정 단위계)로의 배율}
 _TABLE: Final[dict[str, dict[str, float]]] = {

@@ -1,0 +1,237 @@
+"""시험기(rig) 가져오기·역할·인터페이스·미리보기 (단계 8 Q1, 계약 stage8-chit.md §Q1).
+
+저장 배치(프로젝트 루트 기준):
+- `inputs/fixtures/<rig_id>/rig.k`, `inputs/fixtures/<rig_id>/includes/<이름>` — 원본 바이트(불변)
+- `inputs/fixtures/<rig_id>/rig.json` — `{"model": RigModel, "config": RigConfig}`(역할·인터페이스 변경 시 원자 저장)
+- `inputs/fixtures/index.json` — `{"rigs": [rig_id…]}`(정렬). `ProjectFiles`에 목록 조회가 없어 `list()`용으로 둔다.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.refs import ArtifactRef
+from ap_pkg_matfit.domain.rig import (
+    IMPACT_AXES, PART_ROLES, ForceChannelSpec, PartRole, RigConfig, RigInterface, RigMesh, RigModel, RigPart,
+    RigScene, mount_face, suggest_roles,
+)
+from ap_pkg_matfit.domain.rig_surface import boundary_scene
+
+from ._codec import decode
+from .ports import ProjectFiles, RigKeywordIO
+
+FIXTURES_DIR = "inputs/fixtures"
+INDEX_FILE = f"{FIXTURES_DIR}/index.json"
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_INCLUDE_NAME_RE = re.compile(r"^[^/\\:*?\"<>|]+$")
+
+
+def rig_source_path(rig_id: str) -> str:
+    return f"{FIXTURES_DIR}/{rig_id}/rig.k"
+
+
+def rig_json_path(rig_id: str) -> str:
+    return f"{FIXTURES_DIR}/{rig_id}/rig.json"
+
+
+def rig_include_path(rig_id: str, name: str) -> str:
+    return f"{FIXTURES_DIR}/{rig_id}/includes/{name}"
+
+
+def _invalid(msg: str, path: str = "") -> MatfitError:
+    return MatfitError(ErrorCode.INVALID_INPUT, msg, detail=(("path", path),) if path else ())
+
+
+def _check_id(rig_id: str) -> None:
+    if not isinstance(rig_id, str) or not _ID_RE.match(rig_id):
+        raise _invalid(f"rig ID 형식 오류: {rig_id!r}", "rig_id")
+
+
+@dataclass(frozen=True, slots=True)
+class RigRecord:
+    model: RigModel
+    config: RigConfig
+    rig_ref: ArtifactRef
+
+
+def _center(part: RigPart) -> tuple[float, float, float] | None:
+    if part.bbox is None:
+        return None
+    lo, hi = part.bbox.lo, part.bbox.hi
+    return (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2]))
+
+
+def default_interface(model: RigModel, roles: Sequence[tuple[int, PartRole]]) -> RigInterface:
+    """기본 인터페이스(계약 §Q1 import_rig 주석)."""
+    axis = "-x"
+    role = dict(roles)
+    parts = sorted(model.parts, key=lambda p: p.pid)
+    fixed = [p for p in parts if role.get(p.pid) == "fixed"]
+    mount = next((p for p in fixed if p.name.strip().upper() == "POP_BODY"), None)
+    if mount is None:
+        cands = [p for p in fixed if p.bbox is not None]
+        if cands:
+            mount = max(cands, key=lambda p: (mount_face(p, axis), -p.pid))   # type: ignore[arg-type]
+    pcb = next((p for p in parts if role.get(p.pid) == "replace" and p.name.strip().upper().startswith("PCB")
+                and p.bbox is not None), None)
+    center = (_center(pcb) if pcb is not None else None) or (_center(mount) if mount is not None else None)
+    comp = axis[1]
+    sensors = sorted(c.cid for c in model.contacts if "SENSOR" in c.title.upper() and "TIED" in c.keyword.upper())
+    force = (ForceChannelSpec("rig", sensors[0], comp, 1.0) if sensors  # type: ignore[arg-type]
+             else ForceChannelSpec("tip", 0, comp, 1.0))  # type: ignore[arg-type]
+    return RigInterface(axis, mount.pid if mount is not None else 0, center or (0.0, 0.0, 0.0), force)
+
+
+class RigService:
+    def __init__(self, files: ProjectFiles, io: RigKeywordIO) -> None:
+        self._files = files
+        self._io = io
+        self._mesh_cache: dict[str, RigMesh | None] = {}
+
+    # -------------------------------------------------------------- 가져오기·조회
+
+    def import_rig(self, source: Path, rig_id: str, includes: Sequence[Path] = ()) -> RigRecord:
+        _check_id(rig_id)
+        if self._files.exists(rig_json_path(rig_id)) or self._files.exists(rig_source_path(rig_id)):
+            raise _invalid(f"이미 있는 rig ID: {rig_id}", "rig_id")
+        data = _read_file(Path(source))
+        inc: dict[str, bytes] = {}
+        for p in includes:
+            name = Path(p).name
+            if not _INCLUDE_NAME_RE.match(name) or name in (".", ".."):
+                raise _invalid(f"include 파일 이름 오류: {name!r}", "includes")
+            if name in inc:
+                raise _invalid(f"include 파일 이름 중복: {name}", "includes")
+            inc[name] = _read_file(Path(p))
+        result = self._io.read(data, Path(source).name, inc)
+        model = replace(result.model, rig_id=rig_id)
+        roles = suggest_roles(model.parts)
+        config = RigConfig(rig_id, model.sha256, roles, default_interface(model, roles))
+        ref = self._files.write_bytes_atomic(rig_source_path(rig_id), data, kind="rig_source")
+        for name, blob in sorted(inc.items()):
+            self._files.write_bytes_atomic(rig_include_path(rig_id, name), blob, kind="rig_include")
+        self._save(model, config)
+        ids = set(self._index())
+        ids.add(rig_id)
+        self._files.write_json_atomic(INDEX_FILE, {"rigs": sorted(ids)}, kind="rig_index")
+        self._mesh_cache[model.sha256] = result.mesh
+        return RigRecord(model, config, ref)
+
+    def list(self) -> tuple[RigRecord, ...]:
+        out = []
+        for rig_id in self._index():
+            if self._files.exists(rig_json_path(rig_id)):
+                out.append(self.get(rig_id))
+        return tuple(out)
+
+    def get(self, rig_id: str) -> RigRecord:
+        _check_id(rig_id)
+        rel = rig_json_path(rig_id)
+        if not self._files.exists(rel):
+            raise MatfitError(ErrorCode.NOT_FOUND, f"rig 없음: {rig_id}")
+        data = self._files.read_json(rel)
+        if not isinstance(data, Mapping) or "model" not in data or "config" not in data:
+            raise _invalid(f"rig.json 형식 오류: {rig_id}", rel)
+        model: RigModel = decode(RigModel, data["model"])
+        config: RigConfig = decode(RigConfig, data["config"])
+        sha = model.sha256
+        ref = ArtifactRef(f"rig_source-{sha[:12]}", rig_source_path(rig_id), "rig_source", 1, sha)
+        return RigRecord(model, config, ref)
+
+    def source(self, rig_id: str) -> tuple[bytes, dict[str, bytes]]:
+        """원본 rig.k 바이트(sha 검증)와 include {이름: 바이트}. `RigKeywordIO.write_fixed` 입력용."""
+        rec = self.get(rig_id)
+        data = self._files.read_bytes(rig_source_path(rig_id), expect_sha256=rec.model.sha256)
+        inc = {name: self._files.read_bytes(rig_include_path(rig_id, name), expect_sha256=sha)
+               for name, sha in rec.model.includes}
+        return data, inc
+
+    # -------------------------------------------------------------- 역할·인터페이스
+
+    def set_roles(self, rig_id: str, roles: Mapping[int, PartRole]) -> RigRecord:
+        rec = self.get(rig_id)
+        cur = dict(rec.config.roles)
+        for pid, role in roles.items():
+            if not isinstance(pid, int) or pid not in cur:
+                raise _invalid(f"rig에 없는 PID: {pid}", f"roles.{pid}")
+            if role not in PART_ROLES:
+                raise _invalid(f"알 수 없는 역할: {role!r}", f"roles.{pid}")
+            cur[pid] = role
+        mount = rec.config.interface.mount_pid
+        if mount and cur.get(mount) != "fixed":
+            raise _invalid(f"장착 파트 {mount}는 fixed여야 한다", f"roles.{mount}")
+        config = replace(rec.config, roles=tuple(sorted(cur.items())))
+        self._save(rec.model, config)
+        return RigRecord(rec.model, config, rec.rig_ref)
+
+    def set_interface(self, rig_id: str, interface: RigInterface) -> RigRecord:
+        rec = self.get(rig_id)
+        roles = dict(rec.config.roles)
+        if interface.impact_axis not in IMPACT_AXES:
+            raise _invalid(f"알 수 없는 충격 축: {interface.impact_axis!r}", "interface.impact_axis")
+        if interface.mount_pid not in roles:
+            raise _invalid(f"장착 파트가 rig에 없다: {interface.mount_pid}", "interface.mount_pid")
+        if roles[interface.mount_pid] != "fixed":
+            raise _invalid(f"장착 파트 {interface.mount_pid}는 fixed여야 한다", "interface.mount_pid")
+        c = interface.mount_center
+        if len(c) != 3 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in c):
+            raise _invalid("mount_center는 유한한 3성분", "interface.mount_center")
+        f = interface.force
+        if f.contact not in ("rig", "tip"):
+            raise _invalid(f"힘 채널 접촉 종류 오류: {f.contact!r}", "interface.force.contact")
+        if f.contact == "rig" and f.entity_id not in {k.cid for k in rec.model.contacts}:
+            raise _invalid(f"rig에 없는 접촉 cid: {f.entity_id}", "interface.force.entity_id")
+        if f.component not in ("x", "y", "z"):
+            raise _invalid(f"힘 성분 오류: {f.component!r}", "interface.force.component")
+        if not (math.isfinite(f.sign) and f.sign != 0.0):
+            raise _invalid("힘 부호는 0이 아닌 유한값", "interface.force.sign")
+        interface = replace(interface, mount_center=(float(c[0]), float(c[1]), float(c[2])))
+        config = replace(rec.config, interface=interface)
+        self._save(rec.model, config)
+        return RigRecord(rec.model, config, rec.rig_ref)
+
+    # -------------------------------------------------------------- 미리보기
+
+    def scene(self, rig_id: str, roles: tuple[PartRole, ...] = ("fixed",)) -> RigScene:
+        bad = [r for r in roles if r not in PART_ROLES]
+        if bad:
+            raise _invalid(f"알 수 없는 역할: {bad}", "roles")
+        rec = self.get(rig_id)
+        pids = [pid for pid, r in rec.config.roles if r in roles]
+        return boundary_scene(self._mesh(rec), pids, parts=rec.model.parts)
+
+    # -------------------------------------------------------------- 내부
+
+    def _mesh(self, rec: RigRecord) -> RigMesh | None:
+        sha = rec.model.sha256
+        if sha not in self._mesh_cache:
+            if not any(p.bbox_source == "mesh" for p in rec.model.parts):
+                self._mesh_cache[sha] = None
+            else:
+                data, inc = self.source(rec.model.rig_id)
+                self._mesh_cache[sha] = self._io.read(data, rec.model.source_name, inc).mesh
+        return self._mesh_cache[sha]
+
+    def _save(self, model: RigModel, config: RigConfig) -> ArtifactRef:
+        return self._files.write_json_atomic(rig_json_path(model.rig_id), {"model": model, "config": config},
+                                             kind="rig")
+
+    def _index(self) -> list[str]:
+        if not self._files.exists(INDEX_FILE):
+            return []
+        data = self._files.read_json(INDEX_FILE)
+        rigs = data.get("rigs", []) if isinstance(data, Mapping) else []
+        return sorted(str(r) for r in rigs if isinstance(r, str) and _ID_RE.match(r))
+
+
+def _read_file(p: Path) -> bytes:
+    try:
+        return p.read_bytes()
+    except FileNotFoundError:
+        raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {p}") from None
+    except OSError as e:
+        raise _invalid(f"파일 읽기 실패: {p}: {e}") from e

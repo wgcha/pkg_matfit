@@ -102,11 +102,13 @@ class Mat024ErosionEncoder:  # MaterialEncoder
         out_of_range = sorted(k for k, v in mids.items() if not (lo <= v <= hi))
         if out_of_range:
             raise _card_invalid(f"MID 범위 [{lo}, {hi}] 밖: {out_of_range}")
-        missing = [m.material for m in state.materials if m.material not in mids]
+        # 패키지에 없는 재료(예: 층을 줄인 뒤 기준값에만 남은 키)는 카드에 쓰지 않는다.
+        mats = [m for m in state.materials if m.material in mids]
+        missing = sorted(set(mids) - {m.material for m in mats})
         if missing:
-            raise _card_invalid(f"MID 매핑 없음: {missing}")
+            raise _card_invalid(f"층 재료의 물성 없음: {missing}")
         lines = [f"$# matfit {ENCODER_VERSION} model={MODEL_REF} units={U.REQUIRED_UNIT_SYSTEM}"]
-        for m in state.materials:
+        for m in mats:
             f = dict(m.fields)
             for req in ("ro", "e", "pr"):
                 if req not in f:
@@ -138,7 +140,7 @@ class Mat024ErosionEncoder:  # MaterialEncoder
             if len(ln) > 80 or "\t" in ln:
                 raise _card_invalid(f"카드 줄 형식 오류: {ln!r}")
         text = "\n".join(lines) + "\n"
-        used = tuple(sorted((m.material, mids[m.material]) for m in state.materials))
+        used = tuple(sorted((m.material, mids[m.material]) for m in mats))
         return CardBundle(self.model_ref, self.encoder_version, text, used, sha256_bytes(text.encode("utf-8")))
 
 

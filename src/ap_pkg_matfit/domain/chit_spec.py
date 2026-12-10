@@ -1,0 +1,209 @@
+"""CHIT 지그·받침판·PCB·배치·팁·메쉬 사양과 시험 레시피(RigRecipe) DTO, 해시 (단계 8, Q0). IO 없음.
+
+치수는 정준 좌표 (n, a, b) 기준(rig.py·계약 §4). 단위 ton-mm-s-N-MPa.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from .geometry import PackageSpec
+from .hashing import content_hash
+from .mesh import CheckResult
+from .rig import IdUse, ImpactAxis, RigConfig, RigPart, Vec3
+from .specimens import ImpactorSpec
+
+LoadType = Literal["compression", "bending"]
+Side = Literal["front", "rear"]
+
+
+@dataclass(frozen=True, slots=True)
+class ElasticSpec:
+    e_mpa: float
+    nu: float
+    rho: float                          # t/mm^3
+
+
+@dataclass(frozen=True, slots=True)
+class SupportSpec:
+    thickness_mm: float
+    width_mm: float
+    length_mm: float
+    span_mm: float                      # a 방향 중심 간격
+    material: ElasticSpec
+    offset_a_mm: float = 0.0
+    offset_b_mm: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class PlateSpec:
+    thickness_mm: float
+    size_a_mm: float
+    size_b_mm: float
+    material: ElasticSpec
+    offset_a_mm: float = 0.0
+    offset_b_mm: float = 0.0
+    pocket: bool = True                 # rear에서만 의미
+    pocket_clearance_mm: float = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class PcbSpec:
+    thickness_mm: float
+    size_a_mm: float
+    size_b_mm: float
+    material: ElasticSpec
+    offset_a_mm: float = 0.0
+    offset_b_mm: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementSpec:
+    offset_a_mm: float = 0.0
+    offset_b_mm: float = 0.0
+    rotation_deg: Literal[0, 90] = 0
+
+
+@dataclass(frozen=True, slots=True)
+class TipSpec:
+    diameter_mm: float
+    length_mm: float
+    cap_radius_mm: float | None         # None = 평팁
+    material: ImpactorSpec
+    offset_a_mm: float = 0.0
+    offset_b_mm: float = 0.0
+    initial_gap_mm: float = 0.01
+
+
+@dataclass(frozen=True, slots=True)
+class ChitMeshSpec:
+    fixture_size_mm: float = 1.0
+    pcb_size_mm: float = 0.5
+    pcb_min_layers: int = 2
+    pkg_size_mm: float = 0.25
+    pkg_max_size_n_mm: float = 0.1
+    min_elements_per_layer: int = 2
+    tip_quadrant_divisions: int = 4
+    tip_radial_divisions: int = 3
+    tip_axial_size_mm: float = 1.0
+    tip_core_fraction: float = 0.5
+    max_aspect_ratio: float = 20.0
+    min_scaled_jacobian: float = 0.2
+    gap_tolerance_mm: float = 1e-4
+    solid_elform: Literal[1, 2, -1] = 1
+
+
+@dataclass(frozen=True, slots=True)
+class ContactOptions:
+    board: Literal["tied", "automatic"] = "tied"
+    friction: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class IdPlan:
+    """생성 ID 기저. 0 = 자동(요청), 확정 레시피에서는 모든 필드 > 0."""
+    node: int = 0
+    element: int = 0
+    part: int = 0
+    mid: int = 0
+    secid: int = 0
+    set: int = 0
+    contact: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ChitSpec:
+    load_type: LoadType
+    side: Side
+    supports: SupportSpec | None
+    plate: PlateSpec | None
+    pcb: PcbSpec
+    placement: PlacementSpec
+    tip: TipSpec
+    mesh: ChitMeshSpec = ChitMeshSpec()
+    contacts: ContactOptions = ContactOptions()
+    output_dt_s: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RigRecipeDraft:
+    recipe_id: str
+    rig: RigConfig
+    package_id: str
+    chit: ChitSpec
+    ids: IdPlan = IdPlan()
+    note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RigRecipe:
+    recipe_id: str
+    recipe_hash: str
+    rig: RigConfig
+    rig_fixed_sha256: str
+    rig_has_mesh: bool
+    rig_standin: bool
+    rig_parts: tuple[RigPart, ...]          # fixed 파트만(검사·미리보기·Mock)
+    rig_id_use: tuple[IdUse, ...]
+    package: PackageSpec
+    package_geometry_hash: str
+    chit: ChitSpec
+    ids: IdPlan                             # 확정 값, 모든 필드 > 0
+    mesh_fingerprint: str
+    mesh_checks: tuple[CheckResult, ...]
+    model_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class BoxPart:
+    name: str
+    role: Literal["fixture", "board", "layer"]
+    material: str                           # 층 = 재료 키, 그 외 "fixture:<name>"
+    lo: Vec3                                # 정준 (n, a, b)
+    hi: Vec3
+    window: tuple[float, float, float, float] | None = None   # (a0, a1, b0, b1) 관통 창
+
+
+@dataclass(frozen=True, slots=True)
+class TipPart:
+    apex_n: float
+    center_a: float
+    center_b: float
+    diameter: float
+    length: float
+    cap_radius: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class ChitAssembly:
+    axis: ImpactAxis
+    origin: Vec3
+    boxes: tuple[BoxPart, ...]
+    tip: TipPart
+    layer_n: tuple[float, ...]
+    target: Literal["package", "pcb"]
+    mount_pid: int
+
+
+# ---------------------------------------------------------------- 해시 (계약 §1.3)
+
+def package_geometry_hash(pkg: PackageSpec) -> str:
+    """패키지 형상 해시. material_model(재료 모드)은 넣지 않는다 — material.k만 바꾸기 때문."""
+    return content_hash({
+        "length_mm": float(pkg.length_mm),
+        "width_mm": float(pkg.width_mm),
+        "layers": [(la.name, float(la.thickness_mm), la.material, bool(la.bonded_to_below))
+                   for la in pkg.layers],
+    })
+
+
+def recipe_hash(rig: RigConfig, rig_fixed_sha256: str, package_geometry_hash: str,
+                chit: ChitSpec, ids: IdPlan) -> str:
+    """시험 레시피 해시. recipe_id·메쉬 지문·model_sha256·검사·시각은 넣지 않는다(파생값)."""
+    return content_hash({
+        "rig": rig,
+        "rig_fixed_sha256": rig_fixed_sha256,
+        "package_geometry_hash": package_geometry_hash,
+        "chit": chit,
+        "ids": ids,
+    })

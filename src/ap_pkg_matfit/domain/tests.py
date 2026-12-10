@@ -1,14 +1,16 @@
 """시험 정의 DTO와 TestDefinition Protocol (단계 2)."""
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Literal, Protocol
 
 from .curves import FailureRule, FlexureGeometry
-from .errors import ErrorCode, Issue
-from .specimens import CaseSpec
+from .errors import ErrorCode, Issue, MatfitError
+from .specimens import CaseSpec, ImpactorSpec
 
 # 표준 굽힘 프로필의 span 중앙 초기 gap(설계서 §1, 이슈 요구 0.01 mm)
 STANDARD_BENDING_GAP_MM: float = 0.01
@@ -17,7 +19,7 @@ STANDARD_BENDING_GAP_MM: float = 0.01
 @dataclass(frozen=True, slots=True)
 class JigProfile:
     profile_id: str
-    kind: Literal["three_point", "four_point", "compact_impact"]
+    kind: Literal["three_point", "four_point", "compact_impact", "chit_impact"]
     support_radius_mm: float
     support_span_mm: float
     punch_radius_mm: float
@@ -70,6 +72,61 @@ class TestSetup:
     output_request: OutputRequest
     orientation: Literal["front", "rear"]
     flexure: FlexureGeometry | None
+    impactor: ImpactorSpec | None = None
+
+
+# 케이스별로 덮어쓸 수 있는 지그 치수(mm). profile_id·initial_gap_mm·허용차는 제외.
+JIG_OVERRIDABLE: tuple[str, ...] = (
+    "jig_length_mm", "load_span_mm", "punch_radius_mm", "support_radius_mm", "support_span_mm",
+)
+
+# 충격체 재질 프리셋: material → (E MPa, ν). 우레탄 값은 사내 확정 전 임시값.
+IMPACTOR_PRESETS: Mapping[str, tuple[float, float]] = MappingProxyType({
+    "steel": (2.1e5, 0.30),
+    "aluminum": (7.0e4, 0.33),
+    "urethane": (25.0, 0.49),
+})
+
+
+def apply_jig_overrides(
+    jig: JigProfile, overrides: tuple[tuple[str, float], ...],
+) -> tuple[JigProfile, tuple[Issue, ...]]:
+    """허용 키의 양수·유한값만 반영한 지그와 Issue 목록을 돌려준다(문제 있는 키는 반영하지 않는다).
+    profile_id·initial_gap_mm는 바꾸지 않는다. 형상 정합(4점 load_span < span 등)은 호출자 몫."""
+    issues: list[Issue] = []
+    changes: dict[str, float] = {}
+    for key, value in overrides:
+        path = f"jig_overrides.{key}"
+        if key not in JIG_OVERRIDABLE:
+            issues.append(_issue(path, f"덮어쓸 수 없는 지그 키: {key!r}"))
+            continue
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            issues.append(_issue(path, f"양수 유한값이어야 한다: {value!r}"))
+            continue
+        changes[key] = float(value)
+    return (dataclasses.replace(jig, **changes) if changes else jig), tuple(issues)
+
+
+def auto_end_time_s(kind: str, x_first: float, x_last: float,
+                    velocity_mm_s: float, initial_gap_mm: float) -> float:
+    """해석 종료 시간(s). three_point·four_point: x_last / v (x = 변위 mm).
+    compact_impact·chit_impact: (x_last − x_first) + gap / v (x = 시간 s).
+    결과가 양수 유한이 아니면 INVALID_INPUT."""
+    vals = (x_first, x_last, velocity_mm_s, initial_gap_mm)
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in vals):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"종료 시간 입력이 유한값이 아니다: {vals!r}")
+    if velocity_mm_s <= 0:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"속도는 양수여야 한다: {velocity_mm_s!r}")
+    if kind in ("three_point", "four_point"):
+        t = x_last / velocity_mm_s
+    elif kind in ("compact_impact", "chit_impact"):
+        t =(x_last - x_first) + initial_gap_mm / velocity_mm_s
+    else:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 지그 종류: {kind!r}")
+    if not (math.isfinite(t) and t > 0):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"계산한 종료 시간이 양수가 아니다: {t!r}")
+    return float(t)
 
 
 class TestDefinition(Protocol):

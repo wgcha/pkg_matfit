@@ -1,0 +1,363 @@
+"""CHIT 시험기 패널의 화면 값 변환(Qt 비의존): 초안 ↔ 폼 값, 즉시 검사, 파트 표 행, 3D 면 배열, 기본 시점.
+
+폼 값은 평평한 dict(`"supports.thickness_mm"` 같은 키)다. 표시 정밀도로 반올림돼 되돌아온 값은 원래 값을
+유지한다(`apply_values`) — 아무것도 안 바꾼 초안은 해시가 그대로여야 하기 때문이다. 최종 검사는 서비스
+(`RigRecipeService.save_draft`·`generate`)가 한다.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+from ap_pkg_matfit.domain.chit_spec import (ChitMeshSpec, ChitSpec, ElasticSpec, PcbSpec, PlacementSpec, PlateSpec,
+                                            RigRecipeDraft, SupportSpec, TipSpec)
+from ap_pkg_matfit.domain.specimens import ImpactorSpec
+
+ROLE_LABELS: Mapping[str, str] = {"fixed": "고정", "replace": "대체", "drop": "제외"}
+LOAD_LABELS: Mapping[str, str] = {"compression": "압축(받침판)", "bending": "굽힘(지지 L/R)"}
+SIDE_LABELS: Mapping[str, str] = {"front": "전면(패키지 쪽 충격)", "rear": "후면(PCB 쪽 충격)"}
+TIP_MATERIALS: Mapping[str, str] = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane"}
+SOURCE_LABELS: Mapping[str, str] = {"mesh": "메쉬", "header": "주석", "none": "없음"}
+CHECK_LABELS: Mapping[str, str] = {
+    "scaled_jacobian": "scaled Jacobian", "aspect_ratio": "종횡비", "id_range": "ID 범위", "tie_gap": "TIED 간격",
+    "tip_gap": "팁 초기 간격", "penetration": "생성 파트 관통", "rig_clearance": "시험기 간섭",
+    "rear_clearance": "후면 여유", "shared_interface_nodes": "접합 경계 절점",
+}
+RHO_SCALE = 1.0e9          # t/mm³ → g/cm³(표시)
+
+
+@dataclass(frozen=True, slots=True)
+class Field:
+    key: str                # "그룹.필드"
+    label: str
+    lo: float
+    hi: float
+    decimals: int = 3
+    integer: bool = False
+
+
+def _f(key: str, label: str, lo: float = 0.0, hi: float = 1000.0, decimals: int = 3) -> Field:
+    return Field(key, label, lo, hi, decimals)
+
+
+# 그룹 → (제목, 숫자 칸). 선택 칸(load_type·side·rotation·tip.material·plate.pocket)은 패널이 따로 둔다.
+GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
+    ("supports", "지그 지지 L/R [mm]", (
+        _f("supports.thickness_mm", "두께"), _f("supports.width_mm", "폭 a"),
+        _f("supports.length_mm", "길이 b"), _f("supports.span_mm", "간격(중심)"),
+        _f("supports.offset_a_mm", "오프셋 a", -500.0), _f("supports.offset_b_mm", "오프셋 b", -500.0))),
+    ("plate", "받침판 [mm]", (
+        _f("plate.thickness_mm", "두께"), _f("plate.size_a_mm", "크기 a"),
+        _f("plate.size_b_mm", "크기 b"), _f("plate.offset_a_mm", "오프셋 a", -500.0),
+        _f("plate.offset_b_mm", "오프셋 b", -500.0), _f("plate.pocket_clearance_mm", "창 여유"))),
+    ("pcb", "PCB [mm]", (
+        _f("pcb.thickness_mm", "두께"), _f("pcb.size_a_mm", "크기 a"), _f("pcb.size_b_mm", "크기 b"),
+        _f("pcb.offset_a_mm", "오프셋 a", -500.0), _f("pcb.offset_b_mm", "오프셋 b", -500.0),
+        Field("pcb.e_mpa", "E [MPa]", 0.0, 1.0e7, 0), _f("pcb.nu", "ν", 0.0, 0.499),
+        _f("pcb.rho", "ρ [g/cm³]", 0.0, 100.0))),
+    ("placement", "패키지 위치 [mm]", (
+        _f("placement.offset_a_mm", "오프셋 a", -500.0), _f("placement.offset_b_mm", "오프셋 b", -500.0))),
+    ("tip", "충격체 팁 [mm]", (
+        _f("tip.diameter_mm", "지름"), _f("tip.length_mm", "길이"),
+        _f("tip.cap_radius_mm", "곡률 R (0=평팁)", 0.0, 10000.0),
+        _f("tip.initial_gap_mm", "초기 간격", 0.0, 100.0, 4),
+        _f("tip.offset_a_mm", "오프셋 a", -500.0), _f("tip.offset_b_mm", "오프셋 b", -500.0))),
+    ("mesh", "메쉬 크기 [mm]", (
+        _f("mesh.fixture_size_mm", "지그", 0.0, 100.0), _f("mesh.pcb_size_mm", "PCB", 0.0, 100.0),
+        _f("mesh.pkg_size_mm", "패키지", 0.0, 100.0),
+        _f("mesh.pkg_max_size_n_mm", "패키지 n 최대", 0.0, 10.0),
+        _f("mesh.tip_axial_size_mm", "팁 축 방향", 0.0, 100.0),
+        Field("mesh.tip_quadrant_divisions", "팁 사분면 분할", 1, 64, 0, True),
+        Field("mesh.tip_radial_divisions", "팁 반경 분할", 1, 64, 0, True))),
+)
+FIELDS: dict[str, Field] = {f.key: f for _, _, fs in GROUPS for f in fs}
+CHOICE_KEYS = ("load_type", "side", "placement.rotation_deg", "tip.material", "plate.pocket")
+
+_FALLBACK_ELASTIC = ElasticSpec(7.0e4, 0.33, 2.7e-9)
+
+
+def _support(c: ChitSpec) -> SupportSpec:
+    return c.supports or SupportSpec(5.0, 10.0, 60.0, 40.0, _FALLBACK_ELASTIC)
+
+
+def _plate(c: ChitSpec) -> PlateSpec:
+    return c.plate or PlateSpec(5.0, c.pcb.size_a_mm, c.pcb.size_b_mm, _FALLBACK_ELASTIC)
+
+
+def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
+    """초안 → 폼 값(평평한 dict, 표시 단위)."""
+    c = draft.chit
+    s, p = _support(c), _plate(c)
+    v: dict[str, Any] = {"load_type": c.load_type, "side": c.side,
+                         "placement.rotation_deg": int(c.placement.rotation_deg),
+                         "tip.material": c.tip.material.material, "plate.pocket": bool(p.pocket)}
+    for k in ("thickness_mm", "width_mm", "length_mm", "span_mm", "offset_a_mm", "offset_b_mm"):
+        v[f"supports.{k}"] = float(getattr(s, k))
+    for k in ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm", "pocket_clearance_mm"):
+        v[f"plate.{k}"] = float(getattr(p, k))
+    for k in ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm"):
+        v[f"pcb.{k}"] = float(getattr(c.pcb, k))
+    v["pcb.e_mpa"] = float(c.pcb.material.e_mpa)
+    v["pcb.nu"] = float(c.pcb.material.nu)
+    v["pcb.rho"] = float(c.pcb.material.rho) * RHO_SCALE
+    v["placement.offset_a_mm"] = float(c.placement.offset_a_mm)
+    v["placement.offset_b_mm"] = float(c.placement.offset_b_mm)
+    for k in ("diameter_mm", "length_mm", "initial_gap_mm", "offset_a_mm", "offset_b_mm"):
+        v[f"tip.{k}"] = float(getattr(c.tip, k))
+    v["tip.cap_radius_mm"] = float(c.tip.cap_radius_mm or 0.0)
+    m = c.mesh
+    for k in ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm", "pkg_max_size_n_mm", "tip_axial_size_mm"):
+        v[f"mesh.{k}"] = float(getattr(m, k))
+    v["mesh.tip_quadrant_divisions"] = int(m.tip_quadrant_divisions)
+    v["mesh.tip_radial_divisions"] = int(m.tip_radial_divisions)
+    return v
+
+
+def _close(a: Any, b: Any, decimals: int) -> bool:
+    try:
+        return abs(float(a) - float(b)) <= 0.5 * 10.0 ** (-decimals) + 1e-12 * max(1.0, abs(float(b)))
+    except (TypeError, ValueError):
+        return False
+
+
+def _pick(values: Mapping[str, Any], old: Mapping[str, Any], key: str, orig: Any) -> Any:
+    """폼 값이 표시 정밀도 안에서 원래 값과 같으면 원래 값(정확한 float)을 쓴다."""
+    if key not in values:
+        return orig
+    f = FIELDS.get(key)
+    new = values[key]
+    if f is None:
+        return new
+    if _close(new, old[key], f.decimals):
+        return orig
+    return int(round(float(new))) if f.integer else float(new)
+
+
+def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeDraft:
+    """폼 값 → 새 초안. 바꾸지 않은 칸은 원래 값을 그대로 둔다(해시 보존)."""
+    c = draft.chit
+    old = to_values(draft)
+    s, p = _support(c), _plate(c)
+
+    def pk(obj: Any, group: str, names: Sequence[str]) -> dict[str, Any]:
+        return {n: _pick(values, old, f"{group}.{n}", getattr(obj, n)) for n in names}
+
+    supports = replace(s, **pk(s, "supports", ("thickness_mm", "width_mm", "length_mm", "span_mm",
+                                              "offset_a_mm", "offset_b_mm")))
+    plate = replace(p, pocket=bool(values.get("plate.pocket", p.pocket)),
+                    **pk(p, "plate", ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm",
+                                      "pocket_clearance_mm")))
+    pm = c.pcb.material
+    rho = _pick(values, old, "pcb.rho", pm.rho * RHO_SCALE)
+    mat = ElasticSpec(_pick(values, old, "pcb.e_mpa", pm.e_mpa), _pick(values, old, "pcb.nu", pm.nu),
+                      pm.rho if rho == pm.rho * RHO_SCALE else float(rho) / RHO_SCALE)
+    pcb = replace(c.pcb, material=mat if mat != pm else pm,
+                  **pk(c.pcb, "pcb", ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm")))
+    rot = int(values.get("placement.rotation_deg", c.placement.rotation_deg))
+    placement = replace(c.placement, rotation_deg=90 if rot == 90 else 0,  # type: ignore[arg-type]
+                        **pk(c.placement, "placement", ("offset_a_mm", "offset_b_mm")))
+    cap = _pick(values, old, "tip.cap_radius_mm", c.tip.cap_radius_mm or 0.0)
+    tmat = str(values.get("tip.material", c.tip.material.material))
+    tip = replace(c.tip, cap_radius_mm=(c.tip.cap_radius_mm if cap == (c.tip.cap_radius_mm or 0.0)
+                                        else (float(cap) if float(cap) > 0 else None)),
+                  material=c.tip.material if tmat == c.tip.material.material else ImpactorSpec(tmat),  # type: ignore[arg-type]
+                  **pk(c.tip, "tip", ("diameter_mm", "length_mm", "initial_gap_mm", "offset_a_mm", "offset_b_mm")))
+    mesh = replace(c.mesh, **pk(c.mesh, "mesh", ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm",
+                                                "pkg_max_size_n_mm", "tip_axial_size_mm",
+                                                "tip_quadrant_divisions", "tip_radial_divisions")))
+    chit = replace(c, load_type=str(values.get("load_type", c.load_type)),  # type: ignore[arg-type]
+                   side=str(values.get("side", c.side)),  # type: ignore[arg-type]
+                   supports=supports if (c.supports is not None or supports != _support(c)) else None,
+                   plate=plate if (c.plate is not None or plate != _plate(c)) else None,
+                   pcb=pcb, placement=placement, tip=tip, mesh=mesh)
+    return replace(draft, chit=chit)
+
+
+def same_values(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """폼 값 두 벌이 표시 정밀도 안에서 같은가(미확정 변경 표시용)."""
+    for k in set(a) | set(b):
+        if k not in a or k not in b:
+            return False
+        f = FIELDS.get(k)
+        if f is None:
+            if a[k] != b[k]:
+                return False
+        elif not _close(a[k], b[k], f.decimals):
+            return False
+    return True
+
+
+def check_values(values: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """즉시 검사(입력 중 표시용): 치수 양수, 지지 간격 > 폭, 팁 분할. 최종 판정은 서비스."""
+    out: list[tuple[str, str]] = []
+    load = values.get("load_type")
+    need = ["pcb.thickness_mm", "pcb.size_a_mm", "pcb.size_b_mm", "tip.diameter_mm", "tip.length_mm",
+            "mesh.fixture_size_mm", "mesh.pcb_size_mm", "mesh.pkg_size_mm", "mesh.pkg_max_size_n_mm",
+            "mesh.tip_axial_size_mm", "pcb.e_mpa", "pcb.rho"]
+    if load == "bending":
+        need += ["supports.thickness_mm", "supports.width_mm", "supports.length_mm", "supports.span_mm"]
+    else:
+        need += ["plate.thickness_mm", "plate.size_a_mm", "plate.size_b_mm"]
+    for k in need:
+        v = values.get(k)
+        if v is None or not math.isfinite(float(v)) or float(v) <= 0:
+            out.append((k, f"{FIELDS[k].label}은(는) 0보다 커야 합니다"))
+    if load == "bending":
+        if float(values.get("supports.span_mm", 0)) <= float(values.get("supports.width_mm", 0)):
+            out.append(("supports.span_mm", "지지 간격은 지지 폭보다 커야 합니다(두 지지가 겹침)"))
+    if float(values.get("tip.initial_gap_mm", 0)) <= 0:
+        out.append(("tip.initial_gap_mm", "초기 간격은 0보다 커야 합니다"))
+    for k in ("mesh.tip_quadrant_divisions", "mesh.tip_radial_divisions"):
+        if int(values.get(k, 0)) < 1:
+            out.append((k, f"{FIELDS[k].label}은(는) 1 이상"))
+    if int(values.get("mesh.tip_quadrant_divisions", 2)) < 2:
+        out.append(("mesh.tip_quadrant_divisions", "팁 사분면 분할은 2 이상"))
+    return out
+
+
+# ---------------------------------------------------------------- 시험기 표
+
+def bbox_text(part: Any) -> str:
+    bb = part.bbox
+    if bb is None:
+        return "-"
+    d = [hi - lo for lo, hi in zip(bb.lo, bb.hi)]
+    return " × ".join(f"{x:.4g}" for x in d)
+
+
+def part_rows(model: Any, config: Any) -> list[tuple[int, str, int, int, str, str, str]]:
+    """(PID, 이름, 요소 수, 절점 수, bbox 치수, bbox 출처, 역할)."""
+    roles = dict(config.roles)
+    return [(p.pid, p.name.strip(), int(p.n_elements), int(p.n_nodes), bbox_text(p),
+             SOURCE_LABELS.get(p.bbox_source, p.bbox_source), str(roles.get(p.pid, "fixed")))
+            for p in sorted(model.parts, key=lambda q: q.pid)]
+
+
+def recipe_label(recipe_id: str, recipe_hash: str | None) -> str:
+    return f"{recipe_id}@{recipe_hash[:8]}" if recipe_hash else recipe_id
+
+
+def safe_rig_id(stem: str) -> str:
+    """파일 이름 → rig ID 후보(소문자·숫자·_-, 64자)."""
+    out = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "_-")) else "_" for ch in stem.lower())
+    out = out.strip("_-") or "rig"
+    if not out[0].isalnum():
+        out = "r" + out
+    return out[:64]
+
+
+# ---------------------------------------------------------------- 3D 면 배열
+
+_BOX_CORNERS = np.array([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)])
+_BOX_FACES = np.array([(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)])
+
+
+def scene_arrays(scene: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """RigScene → (nodes (K,3), quads (F,4) 행 인덱스, 면별 PID). bbox 상자(`boxes`)는 상자 6면으로 바꾼다."""
+    nodes = [np.asarray(scene.nodes, dtype=float).reshape(-1, 3)]
+    quads = [np.asarray(scene.quads, dtype=np.int64).reshape(-1, 4)]
+    pids = [np.asarray(scene.face_part_ids, dtype=np.int64).reshape(-1)]
+    base = len(nodes[0])
+    for pid, _name, bb in scene.boxes:
+        lo, hi = np.asarray(bb.lo, dtype=float), np.asarray(bb.hi, dtype=float)
+        nodes.append(lo + _BOX_CORNERS * (hi - lo))
+        quads.append(_BOX_FACES + base)
+        pids.append(np.full(6, int(pid), dtype=np.int64))
+        base += 8
+    return np.concatenate(nodes), np.concatenate(quads), np.concatenate(pids)
+
+
+def mesh_arrays(mesh: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple[tuple[int, str, str, str | None], ...]]:
+    """MeshResult → 뷰어 입력(nodes, elements 행 인덱스 (M,8), 요소별 part id, (pid, 이름, 역할, 재료))."""
+    ids = np.asarray(mesh.node_ids)
+    order = np.argsort(ids, kind="stable")
+    idx = order[np.searchsorted(ids, np.asarray(mesh.elements), sorter=order)]
+    parts = tuple((p.part_id, p.name, p.role, p.material) for p in mesh.parts)
+    epids = np.asarray(mesh.element_part_ids)
+    nodes, els = split_part_nodes(np.asarray(mesh.nodes, dtype=float), idx, epids)   # 층마다 외곽면이 보이게
+    return nodes, els, epids, parts
+
+
+def split_part_nodes(nodes: np.ndarray, elements: np.ndarray, element_part_ids: np.ndarray
+                     ) -> tuple[np.ndarray, np.ndarray]:
+    """파트 경계에서 공유된 절점(접합 패키지 층)을 파트마다 복제한다(표시 전용: 분해 보기·파트별 외곽면)."""
+    els = np.asarray(elements, dtype=np.int64).reshape(-1, 8)
+    if not len(els):
+        return np.asarray(nodes, dtype=float).reshape(-1, 3), els
+    _, prank = np.unique(np.asarray(element_part_ids).reshape(-1), return_inverse=True)
+    key = els.reshape(-1) * (int(prank.max()) + 1) + np.repeat(prank.reshape(-1), 8)
+    uniq, inv = np.unique(key, return_inverse=True)
+    src = uniq // (int(prank.max()) + 1)
+    return np.asarray(nodes, dtype=float).reshape(-1, 3)[src], inv.reshape(-1, 8).astype(np.int64)
+
+
+def explode_offsets(nodes: np.ndarray, elements: np.ndarray, element_part_ids: np.ndarray,
+                    impact_dir: Sequence[float], gap: float | None = None, spread: float = 2.0) -> np.ndarray:
+    """분해 보기용 절점 이동량 (N,3): 파트를 n(= −충격 방향) 중심 순서로 정렬해 k·gap씩 n 방향으로 띄우고,
+    면내 중심에서 벗어난 파트(지지 L/R)는 그 거리 × spread만큼 바깥으로 민다(가운데 패키지가 가려지지 않게).
+
+    입력은 `split_part_nodes`로 파트마다 절점을 나눈 배열이어야 한다(절점마다 파트 하나). 표시 전용.
+    """
+    nodes = np.asarray(nodes, dtype=float).reshape(-1, 3)
+    els = np.asarray(elements, dtype=np.int64).reshape(-1, 8)
+    epid = np.asarray(element_part_ids).reshape(-1)
+    e_n = -np.asarray(impact_dir, dtype=float)
+    e_n = e_n / (np.linalg.norm(e_n) or 1.0)
+    out = np.zeros_like(nodes)
+    if not len(els):
+        return out
+    node_part = np.full(len(nodes), -1, dtype=np.int64)
+    node_part[els.reshape(-1)] = np.repeat(epid, 8)
+    n = nodes @ e_n
+    if gap is None:
+        gap = 0.3 * float(np.ptp(nodes[node_part >= 0], axis=0).max())
+    pids = [int(p) for p in np.unique(epid)]
+    centers = {p: round(float(n[node_part == p].mean()), 6) for p in pids}
+    ranks = {c: k for k, c in enumerate(sorted(set(centers.values())))}   # 같은 높이(지지 L/R)는 같은 단
+    used = nodes[node_part >= 0]
+    mid = (used.max(axis=0) + used.min(axis=0)) / 2
+    for p in pids:
+        sel = node_part == p
+        c = nodes[sel].mean(axis=0) - mid
+        lateral = c - (c @ e_n) * e_n           # 중심에서 벗어난 파트(지지 L/R)는 면내 바깥으로 한 번 더
+        out[sel] = ranks[centers[p]] * gap * e_n + lateral * spread
+    return out
+
+
+def rear_view(axis: str) -> tuple[float, float]:
+    """장착면 쪽(충격 반대편 뒤)에서 보는 (yaw, pitch): 후면 패키지·구면 캡이 보인다."""
+    return {"-x": (50.0, 22.0), "+x": (-50.0, 22.0), "-y": (40.0, 22.0), "+y": (-140.0, 22.0),
+            "-z": (-35.0, -25.0), "+z": (-35.0, 25.0)}.get(axis, (50.0, 22.0))
+
+
+_AXIS_VIEWS ={"-x": (-35.0, 20.0), "+x": (35.0, 20.0), "-y": (125.0, 20.0), "+y": (-55.0, 20.0),
+               "-z": (-35.0, 25.0), "+z": (-35.0, -25.0)}
+_AXIS_DIR = {"-x": (-1.0, 0.0, 0.0), "+x": (1.0, 0.0, 0.0), "-y": (0.0, -1.0, 0.0), "+y": (0.0, 1.0, 0.0),
+             "-z": (0.0, 0.0, -1.0), "+z": (0.0, 0.0, 1.0)}
+
+
+def default_view(axis: str) -> tuple[float, float]:
+    """충격 축이 화면에서 가로로 보이고 팁 쪽이 앞에 오는 (yaw, pitch)."""
+    return _AXIS_VIEWS.get(axis, (-35.0, 20.0))
+
+
+def impact_direction(axis: str) -> tuple[float, float, float]:
+    return _AXIS_DIR.get(axis, (-1.0, 0.0, 0.0))
+
+
+def check_summary(quality: Any) -> str:
+    return (f"절점 {int(quality.n_nodes):,} · 요소 {int(quality.n_elements):,} · "
+            f"최소 Jacobian {float(quality.min_scaled_jacobian):.3f} · 최대 종횡비 {float(quality.max_aspect_ratio):.2f}")
+
+
+def unlinked_chit_cases(cases: Sequence[Any]) -> list[str]:
+    return [c.case_id for c in cases if c.test_id == "impact.chit@1" and not (c.test_recipe_id and c.test_recipe_hash)]
+
+
+__all__ = ["GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
+           "CHECK_LABELS", "to_values", "apply_values", "same_values", "check_values", "part_rows", "bbox_text",
+           "recipe_label", "safe_rig_id", "scene_arrays", "mesh_arrays", "default_view", "impact_direction",
+           "check_summary", "unlinked_chit_cases", "explode_offsets", "rear_view"]

@@ -1,4 +1,7 @@
-"""모델 페이지: 케이스 선택 → model_only 제출, 3D 메쉬 뷰어·xz 단면 그림, 메쉬 검사 결과(배지·표)."""
+"""PKG·지그 모델 탭: 패키지 치수·층(1~10, 층별 재료 모델), 시험 종류별 지그 치수·충격체·하중 조건 편집,
+[치수 적용·모델 생성] → model_only 제출, 3D 메쉬 뷰어·xz 단면 그림, 메쉬 검사 결과(배지·표).
+
+편집 값 검사는 `ProjectService.update_package`/`set_jig_overrides`/`set_impactor`/`update_case`가 한다."""
 from __future__ import annotations
 
 import math
@@ -6,14 +9,16 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget,
-                               QTableWidgetItem, QWidget)
+from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QListWidgetItem, QPushButton, QSplitter,
+                               QTabWidget, QTableWidgetItem, QWidget)
 
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS, MeshViewer
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
+from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
+from ap_pkg_matfit.ui.pages.model_editors import JigEditor, PackageEditor
 from ap_pkg_matfit.ui.pages.run_panel import RunPanel
 from ap_pkg_matfit.ui.view_models import describe_error, to_project_relative
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
@@ -128,14 +133,42 @@ class ModelPage(QWidget):
         self.checks_grid.setHorizontalSpacing(6)
         self.checks_grid.setVerticalSpacing(6)
 
-        setup, sl = theme.card("모델·메쉬 생성", "레시피의 입력·메쉬 설정으로 케이스별 해석 모델을 만들고 검사합니다.")
-        sl.addWidget(QLabel("레시피(프로젝트 입력·메쉬 설정 출처)"))
-        sl.addWidget(self.picker)
-        sl.addWidget(QLabel("케이스 선택(비우면 첫 케이스)"))
-        sl.addWidget(self.cases)
-        sl.addWidget(self.submit_btn)
-        sl.addWidget(self.message)
-        sl.addWidget(self.panel, 1)
+        self.package_editor = PackageEditor()
+        self.jig_editor = JigEditor()
+        self.apply_btn = QPushButton("치수 적용·모델 생성")
+        theme.set_role("primary", self.apply_btn)
+        self.apply_message = QLabel("")
+        self.apply_message.setWordWrap(True)
+        theme.muted(self.apply_message)
+        gen = QWidget()
+        gl = theme.page_layout(gen)
+        gl.setContentsMargins(0, 8, 0, 0)
+        gl.addWidget(QLabel("레시피(프로젝트 입력·메쉬 설정 출처)"))
+        gl.addWidget(self.picker)
+        gl.addWidget(QLabel("케이스 선택(비우면 첫 케이스)"))
+        gl.addWidget(self.cases)
+        gl.addWidget(self.submit_btn)
+        gl.addWidget(self.message)
+        gl.addWidget(self.panel, 1)
+        pkg_tab = QWidget()
+        pl = theme.page_layout(pkg_tab)
+        pl.setContentsMargins(0, 8, 0, 0)
+        pl.addWidget(self.package_editor, 1)
+        jig_tab = QWidget()
+        jl = theme.page_layout(jig_tab)
+        jl.setContentsMargins(0, 8, 0, 0)
+        jl.addWidget(self.jig_editor, 1)
+        self.edit_tabs = QTabWidget()
+        self.edit_tabs.addTab(pkg_tab, "PKG 치수·층")
+        self.edit_tabs.addTab(jig_tab, "지그·하중")
+        self.edit_tabs.addTab(gen, "모델 생성·진행")
+        setup, sl = theme.card("PKG·지그 모델", "치수·층·지그를 고친 뒤 [치수 적용·모델 생성]으로 프로젝트에 저장하고 "
+                                              "해석 모델을 만들어 검사합니다.", spacing=8)
+        sl.addWidget(self.edit_tabs, 1)
+        arow = QHBoxLayout()
+        arow.addWidget(self.apply_btn)
+        arow.addWidget(self.apply_message, 1)
+        sl.addLayout(arow)
         view, vl = theme.card(spacing=8)
         vh = QHBoxLayout()
         t = QLabel("모델 보기")
@@ -158,14 +191,55 @@ class ModelPage(QWidget):
         split.setChildrenCollapsible(False)
         split.addWidget(setup)
         split.addWidget(right)
-        split.setSizes([380, 900])
+        split.setSizes([560, 720])
         lay = theme.page_layout(self)
-        lay.addWidget(split, 1)
+        self.chit = ChitPanel(app)
+        self.sub_tabs = QTabWidget()
+        self.sub_tabs.addTab(split, "PKG·지그 모델")
+        self.sub_tabs.addTab(self.chit, "시험기(CHIT)")
+        lay.addWidget(self.sub_tabs, 1)
         self._set_checks(None)
+        if not self.picker.path() and self.picker.combo.count() > 1:
+            self.picker.set_path(self.picker.combo.itemText(1))
+        self.reload_project()
         self.submit_btn.clicked.connect(self.submit)
+        self.apply_btn.clicked.connect(self.apply_and_generate)
         self.panel.finished.connect(self._on_finished)
         self.model_combo.activated.connect(lambda _i: self.show_model(self.model_combo.currentIndex()))
         self.deck_btn.clicked.connect(self._open_deck)
+
+    def reload_project(self) -> None:
+        """프로젝트 매니페스트에서 패키지·지그·케이스 목록을 다시 읽는다(체크 상태 유지)."""
+        try:
+            m = self._app.project_service.load()
+        except Exception as e:  # noqa: BLE001
+            self.apply_message.setText(describe_error(e))
+            return
+        self.package_editor.load(m.packages[0] if m.packages else None)
+        self.jig_editor.load(m.cases)
+        keep = set(checked(self.cases))
+        self.cases.clear()
+        for c in m.cases:
+            it = QListWidgetItem(c.case_id)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if c.case_id in keep else Qt.Unchecked)
+            self.cases.addItem(it)
+
+    def apply_and_generate(self) -> bool:
+        """패키지 → 지그·충격체·하중 저장 후 model_only 제출."""
+        svc = self._app.project_service
+        try:
+            svc.update_package(self.package_editor.package())
+            done = self.jig_editor.apply(svc)
+        except Exception as e:  # noqa: BLE001
+            self.apply_message.setText(describe_error(e))
+            theme.set_tone(self.apply_message, "danger")
+            return False
+        self.reload_project()
+        self.apply_message.setText("적용: 패키지" + (" · " + " · ".join(done) if done else "") + " → 모델 생성 제출")
+        theme.set_tone(self.apply_message, "success")
+        self.submit()
+        return self.panel.run_id is not None
 
     def submit(self) -> None:
         try:

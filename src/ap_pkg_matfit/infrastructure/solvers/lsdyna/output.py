@@ -1,4 +1,10 @@
-"""LS-DYNA ASCII 출력(rcforc·rbdout 최소 부분집합) 판독기."""
+"""LS-DYNA ASCII 출력(rcforc·rbdout·nodout 최소 부분집합) 판독기.
+
+세 형식 모두 합성 fixture(`tests/fixtures/lsdyna/`) 기준이다. 특히 nodout(변형체 임팩터 변위)은 실제 R16
+출력 파일로 검증하지 않았다: 블록 머리의 `at time <t>`와 `<절점 ID> <x-disp> <y-disp> <z-disp> …` 행만 읽는다.
+CHIT(단계 8)은 충격 축이 x·y·z 어느 것이든 될 수 있어 rcforc·nodout의 x·y·z 성분을 모두 읽는다
+(`ChannelMap.component`). `_ID` 접촉의 rcforc 행 번호가 cid인지는 합성 fixture 기준이며 실파일 미검증이다.
+"""
 from __future__ import annotations
 
 import json
@@ -17,6 +23,9 @@ from ...files.project_files import LocalProjectFiles
 _RCFORC_RE = re.compile(r"^\s*(master|slave)\s+(\d+)\s+time\s+(\S+)\s+x\s+(\S+)\s+y\s+(\S+)\s+z\s+(\S+)")
 _TIME_RE = re.compile(r"time\s*=\s*(\S+)")
 _BODY_RE = re.compile(r"rigid body\s+(\d+)")
+_NODOUT_TIME_RE = re.compile(r"at\s+time\s+(\S+?)\s*\)?\s*$")
+_NODOUT_ROW_RE = re.compile(r"^\s*(\d+)\s*([-+]?(?:\d+\.\d*|\.\d+)(?:[eE][-+]?\d+)?.*)$")
+_NUM_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _ERROR_TERM = "E r r o r   t e r m i n a t i o n"
 _COMPONENT = {"x": 1, "y": 2, "z": 3}
 _EARLY_FRACTION = 0.9
@@ -65,6 +74,24 @@ def parse_rbdout(text: str) -> dict[int, np.ndarray]:
                 if t is not None and body is not None:
                     rows.setdefault(body, []).append([t, *want[:3]])
                 want = None
+    return {k: np.array(v, dtype=float) for k, v in rows.items()}
+
+
+def parse_nodout(text: str) -> dict[int, np.ndarray]:
+    """절점 ID → [[t, dx, dy, dz], …]. 숫자가 붙어 나오는 고정 폭(e12.4) 행도 읽는다."""
+    rows: dict[int, list[list[float]]] = {}
+    t: float | None = None
+    for line in text.splitlines():
+        mt = _NODOUT_TIME_RE.search(line)
+        if mt and "time" in line and not _NODOUT_ROW_RE.match(line):
+            t = _float(mt.group(1))
+            continue
+        mr = _NODOUT_ROW_RE.match(line)
+        if mr is None or t is None:
+            continue
+        nums = _NUM_RE.findall(mr.group(2))
+        if len(nums) >= 3:
+            rows.setdefault(int(mr.group(1)), []).append([t, *(_float(x) for x in nums[:3])])
     return {k: np.array(v, dtype=float) for k, v in rows.items()}
 
 
@@ -120,6 +147,8 @@ class LsDynaResultReader:  # ResultReader
                     parsed[ch.source] = parse_rcforc(text)
                 elif ch.source == "rbdout":
                     parsed[ch.source] = parse_rbdout(text)
+                elif ch.source == "nodout":
+                    parsed[ch.source] = parse_nodout(text)
                 else:
                     raise MatfitError(ErrorCode.OUTPUT_MISSING, f"지원하지 않는 출력 원천: {ch.source}")
             data = parsed[ch.source]

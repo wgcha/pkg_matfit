@@ -79,8 +79,9 @@
 ```powershell
 pymanager exec -V:3.11 -m venv .venv          # Python 3.11 x64 (py -3.11 도 가능)
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,ui]"
-.\.venv\Scripts\python.exe -m pytest          # 약 2분 반
+.\.venv\Scripts\python.exe -m pytest          # 약 3~4분
 .\.venv\Scripts\matfit-gui.exe --project D:\proj
+.\run_gui.bat --project D:\proj                # 같은 GUI(저장소 .venv 사용)
 ```
 
 LS-DYNA 없이 흐름을 보려면 실행 프로필 `mock_test`를 쓴다. Mock·합성 데이터 결과는 실제 물성이 아니다.
@@ -103,6 +104,32 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 ```
 
 `{input}`은 덱 파일, `{ncpu}`·`{memory}`는 프로필 값으로 바뀐다. MPP는 `solver_command`를 `mpiexec ...` 형태로 쓴다. `limits`는 레시피나 실행 요청으로 높일 수 없는 상한이다. 설정 후 GUI 환경 탭 또는 `check_environment`에서 `local_dyna`가 통과하는지 본다. 라이선스 부족은 `license_patterns` 정규식으로 로그에서 판별해 `license_wait_s` 간격으로 `license_max_retries`회까지 재시도한다(`resources/profiles/execution/local_dyna.json`).
+
+### 4.1 GUI 6탭 (단계 7)
+
+| 탭 | 하는 일 | 서비스 호출 |
+| --- | --- | --- |
+| 1. 환경 | 프로필 선택·환경 점검, 최근 프로젝트 10개, 템플릿 3종으로 새 프로젝트. 고급: 작업당 코어·최대 동시 작업 수(프로젝트 덮어쓰기), 적응형 탐색(`adaptive_lhs@1`) 체크·레시피 반영 | `check_environment`, `user_settings`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
+| 2. PKG·지그 모델 | 길이·폭, 층 1~10(이름·두께·재료 키·재료 모델 자동/MAT_001/MAT_024/+EROSION), 시험 종류별 지그 치수(0 = 프로필 기본), 충격체 재질, 케이스별 속도·질량 → [치수 적용·모델 생성], 3D·xz 단면 | `update_package`, `set_jig_overrides`(종류별 통째 교체), `set_impactor`, `update_case`, `submit(model_only)` |
+| 3. 시험 케이스·데이터 | 케이스 추가·복제·삭제, CSV(CP949/UTF-8, 쉼표·탭·공백) 판독, 열·단위·부호 매핑, 추천 끝점·끝점 스핀박스, 유효 구간 실선·잘린 구간 점선·파손점 미리보기, 등록 시 종료 시간 자동 | `preview_table`, `import_table`, `add_case`/`copy_case`/`delete_case` |
+| 4. 절차(Stage) | Stage 표 편집(시험·케이스·키·평가 횟수·게이트·직렬/병렬·Lock 출력/참조·Lock 확정), Wave 미리보기, 단독 Stage 실행(기존 피팅 화면) | `ui/stage_model.py` → `save_recipe` → `validate_recipe`, `stage_waves` |
+| 5. 실행·모니터 | 원클릭 제출, 플로차트(같은 Wave는 한 열에 세로로), 오버레이·수렴·최적 파라미터, `awaiting_lock`일 때 [결과 확정 → 다음 Stage] | `stage_table`, `confirm_lock` |
+| 6. 결과·리포트 | 기존 리포트(KPI·오버레이·승인·발행·라이브러리·설계안 비교) | 변경 없음 |
+
+- 화면 캡처: `.venv\Scripts\python.exe tools\capture_screenshots.py` → `docs/screenshots/current/`(Mock 데모, offscreen).
+- 사용자 설정(최근 프로젝트·적응형 체크)은 `%APPDATA%\ap_pkg_matfit\settings.json`. 시험은 `AP_PKG_MATFIT_SETTINGS`로 임시 파일을 쓴다.
+- matplotlib 폰트는 설치된 것만(`Malgun Gothic` → `맑은 고딕` → `DejaVu Sans`), 수식 눈금은 DejaVu Sans(U+2212 글리프).
+### 4.2 CHIT 시험기 화면 (단계 8, 계약 `contracts/stage8-chit.md` Q6)
+
+- 2. PKG·지그 모델 탭 → 하위 탭 "시험기(CHIT)"(`ui/pages/chit_panel.py`, 계산 없는 보조는 `ui/chit_model.py`).
+  - ① 시험기 가져오기·역할: `.k` 가져오기 또는 [대역 시험기 사용](`App.standin_rig`). 파트 표(PID·이름·요소·절점·bbox·출처·역할 콤보: 고정/대체/제외, 바꾸면 즉시 `rigs.set_roles`), 인터페이스(충격 축·장착 파트·중심·하중 측정 → `rigs.set_interface`), 판독 경고, 최신 확정본 `rig_fixed.json`의 제외·삭제 보고. 메쉬 없는 요약본은 "메쉬 없음 — 검토만 가능, 실행 불가" 배지.
+  - ② 지그·PCB·팁: 하중(압축/굽힘)·면(front/rear), 지지 L/R·받침판·PCB·패키지 위치·팁·메쉬 크기 파라미터. 케이스 질량·속도는 기존 케이스 하중 표 그대로.
+  - [형상·메쉬 생성](`rig_recipes.generate`, QThread, 약 0.6 s) → 3D(고정 시험기 회색 = `rigs.scene` 실제 경계면, 메쉬 없으면 bbox 상자 / 생성 파트 색, 범례, 충격 방향 화살표, 시험기 표시·생성 파트만 확대·분해 보기·장착면 쪽 시점), 메쉬 검사 표. [시험 레시피 확정](QThread, 약 1 s) → ③ 확정 목록(해시·시각·조건·연결 케이스). 확정 뒤 값을 바꾸면 "미확정 변경".
+- 4. 절차 탭: chit 케이스가 있으면 "CHIT 케이스 ↔ 시험 레시피" 표(`link_rig_recipe`). 미연결은 "✕ 미연결 — 검증 오류", 최신이 아닌 해시는 "새 확정본 있음".
+- 캡처 08a~08g(`MATFIT_CAPTURE_ONLY=chit`로 CHIT 장면만). 시험: `tests/ui/test_chit_panel.py`, `tests/ui/test_chit_model.py`.
+- 남은 일: 케이스 연결 해제 API가 없어 화면에서도 해제 불가(다른 확정본으로 바꾸기만). 제외·삭제 보고는 확정 전에는 볼 수 없다(미리보기 API 없음). 분해 보기·장착면 쪽 시점은 표시 전용이다.
+
+- 남은 일: 패키지에서 뺀 재료의 baseline 키가 남아 있으면 model_only가 Mock에서 `CARD_INVALID: MID 매핑 없음`(1층 패키지 등). baseline 키를 지우는 API가 없다(`set_baseline`은 병합만). 지그·하중 화면은 종류별로 첫 케이스의 덮어쓰기 값을 보여 주고 적용하면 그 종류 전 케이스를 같은 값으로 바꾼다.
 
 ## 5. 코드 읽는 순서
 

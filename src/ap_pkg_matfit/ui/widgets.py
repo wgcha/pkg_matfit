@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QSizePoli
                                QWidget)
 
 from ap_pkg_matfit.ui import theme
-from ap_pkg_matfit.ui.run_data import (BLOCKED, CANCELLED, DEMO_TEXT, DONE, FAILED, METRIC_KO, PENDING, RUNNING,
+from ap_pkg_matfit.ui.run_data import (AWAITING, BLOCKED, CANCELLED, DEMO_TEXT, DONE, FAILED, METRIC_KO, PENDING, RUNNING,
                                        Candidate, Kpi, Node, Observation, ParamRow, best_so_far)
 
 # 노드 상태 → (테두리, 배경, 글자, 아이콘)
@@ -26,6 +26,7 @@ _NODE_STYLE = {
     FAILED: (theme.DANGER, "#FEF2F2", "#991B1B", "✕"),
     BLOCKED: ("#D97706", "#FFFBEB", "#92400E", "!"),
     CANCELLED: ("#9CA3AF", "#F3F4F6", "#4B5563", "■"),
+    AWAITING: ("#7C3AED", "#F5F3FF", "#5B21B6", "?"),
 }
 
 
@@ -40,7 +41,12 @@ def demo_banner() -> QLabel:
 # ---------------------------------------------------------------- 플로차트
 
 class FlowChart(QWidget):
-    """LS-OPT 작업 흐름도처럼 상자-화살표로 단계와 상태(색·아이콘·진행 수)를 그린다."""
+    """LS-OPT 작업 흐름도처럼 상자-화살표로 단계와 상태(색·아이콘·진행 수)를 그린다.
+
+    `Node.column`이 같은 노드(같은 Wave의 병렬 Stage)는 한 열에 세로로 나란히 그리고 점선 틀로 묶는다.
+    """
+
+    ROW_H = 58.0
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -48,15 +54,90 @@ class FlowChart(QWidget):
         self.setMinimumHeight(70)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
+    def columns(self) -> list[list[Node]]:
+        cols: list[list[Node]] = []
+        keys: list[int] = []
+        for i, nd in enumerate(self.nodes):
+            c = nd.column if nd.column >= 0 else 10_000 + i
+            if keys and keys[-1] == c:
+                cols[-1].append(nd)
+            else:
+                keys.append(c)
+                cols.append([nd])
+        return cols
+
+    def _rows(self) -> int:
+        return max((len(c) for c in self.columns()), default=1)
+
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(900, 70)
+        return QSize(900, self._height())
+
+    def _height(self) -> int:
+        rows = self._rows()
+        return 70 if rows <= 1 else int(12 + rows * self.ROW_H + (rows - 1) * 8 + 14)
 
     def set_nodes(self, nodes: Sequence[Node]) -> None:
         self.nodes = list(nodes)
+        h = self._height()
+        self.setMinimumHeight(h)
+        self.setMaximumHeight(h)
+        self.updateGeometry()
         self.update()
 
+    def _box(self, p: QPainter, nd: Node, r: QRectF, base: QFont) -> None:
+        border, bg, fg, icon = _NODE_STYLE.get(nd.state, _NODE_STYLE[PENDING])
+        x, y, bw, bh = r.x(), r.y(), r.width(), r.height()
+        p.setPen(QPen(QColor(border), 2.0 if nd.state in (RUNNING, AWAITING) else 1.2))
+        p.setBrush(QColor(bg))
+        p.drawRoundedRect(r, 8, 8)
+        if nd.planned and nd.state in (RUNNING, DONE, BLOCKED, FAILED):
+            frac = max(0.0, min(1.0, nd.done / nd.planned))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#E5E7EB"))
+            p.drawRoundedRect(QRectF(x + 10, y + bh - 7, bw - 20, 3), 1.5, 1.5)
+            p.setBrush(QColor(border))
+            p.drawRoundedRect(QRectF(x + 10, y + bh - 7, (bw - 20) * frac, 3), 1.5, 1.5)
+        cx, cy = x + 17, y + 17
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(border))
+        p.drawEllipse(QPointF(cx, cy), 9, 9)
+        f = QFont(base)
+        f.setPointSizeF(8.5)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor("white"))
+        p.drawText(QRectF(cx - 9, cy - 9, 18, 18), Qt.AlignCenter, icon)
+        f.setPointSizeF(9.5)
+        p.setFont(f)
+        p.setPen(QColor(fg))
+        p.drawText(QRectF(x + 31, y + 6, bw - 36, 22), Qt.AlignLeft | Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(nd.title, Qt.ElideRight, int(bw - 36)))
+        f2 = QFont(base)
+        f2.setPointSizeF(8)
+        p.setFont(f2)
+        p.setPen(QColor("#6B7280"))
+        sub = nd.subtitle
+        if nd.planned:
+            sub = f"{nd.done}/{nd.planned} · {sub}" if sub else f"{nd.done}/{nd.planned}"
+        p.drawText(QRectF(x + 10, y + 29, bw - 14, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(sub, Qt.ElideRight, int(bw - 16)))
+
+    def _arrow(self, p: QPainter, x0: float, y0: float, x1: float, y1: float, done: bool) -> None:
+        col = QColor("#16A34A" if done else "#9CA3AF")
+        p.setPen(QPen(col, 1.6))
+        p.setBrush(Qt.NoBrush)
+        if abs(y1 - y0) < 0.5:
+            p.drawLine(QPointF(x0, y0), QPointF(x1 - 5, y1))
+        else:                            # 갈래·합류: 가운데에서 꺾는 선
+            xm = (x0 + x1) / 2
+            p.drawPolyline(QPolygonF([QPointF(x0, y0), QPointF(xm, y0), QPointF(xm, y1), QPointF(x1 - 5, y1)]))
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawPolygon(QPolygonF([QPointF(x1, y1), QPointF(x1 - 6, y1 - 4), QPointF(x1 - 6, y1 + 4)]))
+
     def paintEvent(self, _ev) -> None:  # noqa: N802
-        n = len(self.nodes)
+        cols = self.columns()
+        n = len(cols)
         if not n:
             return
         p = QPainter(self)
@@ -64,59 +145,34 @@ class FlowChart(QWidget):
         w, h = self.width(), self.height()
         gap = 22.0
         bw = max(70.0, (w - 8 - gap * (n - 1)) / n)
-        bh = h - 12.0
-        y = 6.0
+        rows = max(len(c) for c in cols)
+        bh = (h - 12.0) if rows <= 1 else self.ROW_H
         base = QFont(self.font())
-        for i, nd in enumerate(self.nodes):
+        rects: list[list[QRectF]] = []
+        for i, col in enumerate(cols):
             x = 4 + i * (bw + gap)
-            border, bg, fg, icon = _NODE_STYLE.get(nd.state, _NODE_STYLE[PENDING])
-            r = QRectF(x, y, bw, bh)
-            p.setPen(QPen(QColor(border), 2.0 if nd.state == RUNNING else 1.2))
-            p.setBrush(QColor(bg))
-            p.drawRoundedRect(r, 8, 8)
-            # 진행 막대(아래쪽 얇게)
-            if nd.planned and nd.state in (RUNNING, DONE, BLOCKED, FAILED):
-                frac = max(0.0, min(1.0, nd.done / nd.planned))
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor("#E5E7EB"))
-                p.drawRoundedRect(QRectF(x + 10, y + bh - 7, bw - 20, 3), 1.5, 1.5)
-                p.setBrush(QColor(border))
-                p.drawRoundedRect(QRectF(x + 10, y + bh - 7, (bw - 20) * frac, 3), 1.5, 1.5)
-            # 아이콘 원
-            cx, cy = x + 17, y + 17
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(border))
-            p.drawEllipse(QPointF(cx, cy), 9, 9)
-            f = QFont(base)
-            f.setPointSizeF(8.5)
-            f.setBold(True)
-            p.setFont(f)
-            p.setPen(QColor("white"))
-            p.drawText(QRectF(cx - 9, cy - 9, 18, 18), Qt.AlignCenter, icon)
-            # 제목·부제·진행 수
-            f.setPointSizeF(9.5)
-            p.setFont(f)
-            p.setPen(QColor(fg))
-            p.drawText(QRectF(x + 31, y + 6, bw - 36, 22), Qt.AlignLeft | Qt.AlignVCenter, nd.title)
-            f2 = QFont(base)
-            f2.setPointSizeF(8)
-            p.setFont(f2)
-            p.setPen(QColor("#6B7280"))
-            sub = nd.subtitle
-            if nd.planned:
-                sub = f"{nd.done}/{nd.planned} · {sub}" if sub else f"{nd.done}/{nd.planned}"
-            p.drawText(QRectF(x + 10, y + 29, bw - 14, 16), Qt.AlignLeft | Qt.AlignVCenter,
-                       p.fontMetrics().elidedText(sub, Qt.ElideRight, int(bw - 16)))
-            # 화살표
-            if i < n - 1:
-                ax0, ax1, ay = x + bw + 3, x + bw + gap - 3, y + bh / 2
-                done = nd.state == DONE
-                col = QColor("#16A34A" if done else "#9CA3AF")
-                p.setPen(QPen(col, 1.6))
-                p.drawLine(QPointF(ax0, ay), QPointF(ax1 - 5, ay))
-                p.setPen(Qt.NoPen)
-                p.setBrush(col)
-                p.drawPolygon(QPolygonF([QPointF(ax1, ay), QPointF(ax1 - 6, ay - 4), QPointF(ax1 - 6, ay + 4)]))
+            total = len(col) * bh + (len(col) - 1) * 8
+            y0 = (h - total) / 2
+            rs = [QRectF(x, y0 + k * (bh + 8), bw, bh) for k in range(len(col))]
+            rects.append(rs)
+            if len(col) > 1:             # 병렬 Wave 틀
+                frame = QRectF(x - 3, y0 - 5, bw + 6, total + 10)
+                p.setPen(QPen(QColor("#93C5FD"), 1.2, Qt.DashLine))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(frame, 10, 10)
+            for nd, r in zip(col, rs):
+                self._box(p, nd, r, base)
+        for i in range(n - 1):
+            done = all(nd.state == DONE for nd in cols[i])
+            src, dst = rects[i], rects[i + 1]
+            ax0 = src[0].right() + 3
+            ax1 = dst[0].left() - 3
+            if len(src) == 1:
+                for r in dst:
+                    self._arrow(p, ax0, src[0].center().y(), ax1, r.center().y(), done)
+            else:
+                for k, r in enumerate(src):
+                    self._arrow(p, ax0, r.center().y(), ax1, dst[min(k, len(dst) - 1)].center().y(), done)
         p.end()
 
 

@@ -1,0 +1,175 @@
+"""Stage 편집기의 순수 모델(Qt 비의존): 레시피 dict ↔ 편집 행, Wave 미리보기, 즉시 표시용 문제 목록.
+
+최종 판정은 `RunService.validate_recipe`가 한다. Wave 번호는 컴파일러와 같은 `stage_waves`로 계산한다.
+"""
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any, Mapping
+
+from ap_pkg_matfit.application.run_service import stage_waves
+
+DEFAULT_OPTIMIZER = "lhs_search@1"
+ADAPTIVE_OPTIMIZER = "adaptive_lhs@1"
+GATE_POLICIES = ("stop", "continue_with_warning")
+LOCK_MODES = ("auto", "manual")
+
+
+def _keys_text(v: object) -> tuple[str, ...]:
+    if isinstance(v, str):
+        return tuple(k.strip() for k in v.split(",") if k.strip())
+    return tuple(str(k) for k in (v or ()))
+
+
+@dataclass
+class StageRow:
+    """UI 편집용 Stage 값. `raw`는 원본 dict(모르는 키·키 순서 보존용)."""
+    stage_id: str = ""
+    test: str = "bending.3point@1"
+    cases: tuple[str, ...] = ()
+    material_keys: tuple[str, ...] = ()
+    max_evaluations: int = 12
+    optimizer: str = DEFAULT_OPTIMIZER
+    objective: str = "bending_stiffness_v1"
+    gate_policy: str = "stop"
+    gate_profile: str = "bending_qualification_v1"
+    parallel: bool = False
+    lock_output: str = ""
+    lock_from: str = ""
+    lock_confirmation: str = "auto"
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> "StageRow":
+        opt = d.get("optimizer") or {}
+        gate = d.get("gate") or {}
+        outputs = d.get("outputs") or {}
+        return cls(
+            stage_id=str(d.get("id", "")), test=str(d.get("test", "")), cases=_keys_text(d.get("cases")),
+            material_keys=_keys_text(d.get("material_keys")), max_evaluations=int(opt.get("max_evaluations", 1)),
+            optimizer=str(opt.get("id", DEFAULT_OPTIMIZER)), objective=str(d.get("objective", "")),
+            gate_policy=str(gate.get("policy", "stop")), gate_profile=str(gate.get("profile", "")),
+            parallel=bool(d.get("parallel", False)), lock_output=str(outputs.get("lock", "")),
+            lock_from=str(d.get("lock_from", "")), lock_confirmation=str(d.get("lock_confirmation", "auto")),
+            raw=copy.deepcopy(dict(d)))
+
+    def to_dict(self) -> dict[str, Any]:
+        d = copy.deepcopy(self.raw)
+        d["id"] = self.stage_id
+        d["test"] = self.test
+        d["cases"] = list(self.cases)
+        if self.lock_from:
+            d["lock_from"] = self.lock_from
+        else:
+            d.pop("lock_from", None)
+        d["material_keys"] = list(self.material_keys)
+        opt = dict(d.get("optimizer") or {})
+        opt["id"] = self.optimizer
+        opt["max_evaluations"] = int(self.max_evaluations)
+        d["optimizer"] = opt
+        d["objective"] = self.objective
+        d["gate"] = {**dict(d.get("gate") or {}), "policy": self.gate_policy, "profile": self.gate_profile}
+        if self.lock_output:
+            d["outputs"] = {**dict(d.get("outputs") or {}), "lock": self.lock_output}
+        else:
+            d.pop("outputs", None)
+        for key, value, default in (("parallel", self.parallel, False),
+                                    ("lock_confirmation", self.lock_confirmation, "auto")):
+            if value != default or key in self.raw:
+                d[key] = value
+            else:
+                d.pop(key, None)
+        return d
+
+
+class StageModel:
+    def __init__(self, recipe: Mapping[str, Any] | None = None, rows: list[StageRow] | None = None) -> None:
+        self.recipe: dict[str, Any] = copy.deepcopy(dict(recipe or {}))
+        self.rows: list[StageRow] = rows if rows is not None else []
+
+    @classmethod
+    def from_recipe(cls, recipe: Mapping[str, Any]) -> "StageModel":
+        rows = [StageRow.from_dict(s) for s in recipe.get("stages", []) if isinstance(s, Mapping)]
+        return cls(recipe, rows)
+
+    def to_recipe(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in self.recipe.items():
+            out[k] = [r.to_dict() for r in self.rows] if k == "stages" else copy.deepcopy(v)
+        if "stages" not in out:
+            out["stages"] = [r.to_dict() for r in self.rows]
+        return out
+
+    # ---- 편집
+    def add(self, row: StageRow | None = None) -> int:
+        r = row or StageRow(stage_id=self.new_id())
+        self.rows.append(r)
+        return len(self.rows) - 1
+
+    def new_id(self) -> str:
+        ids = {r.stage_id for r in self.rows}
+        n = len(self.rows) + 1
+        while f"stage{n}" in ids:
+            n += 1
+        return f"stage{n}"
+
+    def remove(self, i: int) -> None:
+        del self.rows[i]
+        if self.rows:
+            self.rows[0].parallel = False
+
+    def move(self, i: int, delta: int) -> int:
+        j = i + delta
+        if not (0 <= i < len(self.rows) and 0 <= j < len(self.rows)):
+            return i
+        self.rows[i], self.rows[j] = self.rows[j], self.rows[i]
+        self.rows[0].parallel = False
+        return j
+
+    def set_parallel(self, i: int, value: bool) -> None:
+        if i == 0 and value:
+            raise ValueError("첫 Stage는 병렬로 둘 수 없다(앞 Stage가 없음)")
+        self.rows[i].parallel = bool(value)
+
+    def set_optimizer(self, ref: str) -> None:
+        for r in self.rows:
+            r.optimizer = ref
+
+    # ---- 미리보기·즉시 검사
+    def waves(self) -> tuple[int, ...]:
+        return stage_waves([SimpleNamespace(parallel=r.parallel) for r in self.rows])  # type: ignore[arg-type]
+
+    def issues(self) -> list[tuple[int, str]]:
+        """(행 번호, 메시지). 빈 ID·중복 ID·첫 행 병렬·같은 Wave 키 겹침·같은 Wave Lock 참조·manual인데 Lock 없음."""
+        out: list[tuple[int, str]] = []
+        seen: dict[str, int] = {}
+        waves = self.waves()
+        for i, r in enumerate(self.rows):
+            if not r.stage_id.strip():
+                out.append((i, "Stage ID가 비어 있습니다."))
+            elif r.stage_id in seen:
+                out.append((i, f"Stage ID 중복: {r.stage_id} (행 {seen[r.stage_id] + 1})"))
+            else:
+                seen[r.stage_id] = i
+            if i == 0 and r.parallel:
+                out.append((i, "첫 Stage는 병렬로 둘 수 없습니다."))
+            if r.lock_confirmation == "manual" and not r.lock_output:
+                out.append((i, "Lock 확정 manual은 Lock 출력이 있어야 합니다."))
+            if not r.material_keys:
+                out.append((i, "피팅 키가 없습니다."))
+        for i, r in enumerate(self.rows):
+            for j in range(i):
+                o = self.rows[j]
+                if waves[i] != waves[j]:
+                    continue
+                both = sorted(set(r.material_keys) & set(o.material_keys))
+                if both:
+                    out.append((i, f"같은 Wave의 {o.stage_id}와 피팅 키가 겹칩니다: {', '.join(both)}"))
+                if r.lock_from.split(".")[0] == o.stage_id:
+                    out.append((i, f"같은 Wave의 {o.stage_id} Lock을 참조할 수 없습니다(직렬로 바꾸세요)."))
+        return out
+
+
+__all__ = ["StageRow", "StageModel", "DEFAULT_OPTIMIZER", "ADAPTIVE_OPTIMIZER", "GATE_POLICIES", "LOCK_MODES"]

@@ -1,0 +1,404 @@
+"""CHIT 파라미터 형상: 초기 사양 추출·사양 검사·조립 형상 (단계 8, Q2). 순수 계산, IO 없음.
+
+좌표는 정준 (n, a, b)(계약 stage8-chit.md §4). 원점 = 장착 중심(`RigInterface.mount_center`)을
+장착 기준면(n0 = `mount_face`)에 투영한 점이라 장착면은 n = 0이다. 모든 a·b 오프셋은 이 원점 기준이고,
+패키지 중심 = `PlacementSpec` 오프셋, 팁 축 = 패키지 중심 + `TipSpec` 오프셋.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+
+import numpy as np
+
+from .chit_spec import (
+    BoxPart,
+    ChitAssembly,
+    ChitSpec,
+    ElasticSpec,
+    LoadType,
+    PcbSpec,
+    PlacementSpec,
+    PlateSpec,
+    RigRecipe,
+    Side,
+    SupportSpec,
+    TipPart,
+    TipSpec,
+)
+from .curves import FlexureGeometry
+from .errors import ErrorCode, Issue, MatfitError
+from .geometry import Geometry, PackageSpec, validate_package
+from .rig import (
+    IMPACT_AXES,
+    Bbox,
+    RigConfig,
+    RigMaterial,
+    RigPart,
+    Vec3,
+    frame,
+    mount_face,
+    suggest_roles,
+    to_canonical,
+)
+from .specimens import ImpactorSpec
+from .tests import TestSetup
+
+# 재료 카드가 없을 때 쓰는 알루미늄(E MPa, ν, ρ t/mm^3)
+DEFAULT_ELASTIC = ElasticSpec(7.0e4, 0.33, 2.7e-9)
+DEFAULT_GAP_MM = 0.01
+
+# 파트 이름(모델 안 PartInfo.name·BoxPart.name). 층은 패키지 층 이름을 그대로 쓴다.
+SUPPORT_L, SUPPORT_R, PLATE, PCB, TIP = "jig_support_l", "jig_support_r", "bending_jig", "pcb", "tip"
+
+
+def _r6(v: float) -> float:
+    return float(round(float(v), 6))
+
+
+def _fin(x: object) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _pos(x: object) -> bool:
+    return _fin(x) and x > 0  # type: ignore[operator]
+
+
+# ---------------------------------------------------------------- 정준 좌표 보조
+
+def _mount_part(config: RigConfig, rig_parts: Sequence[RigPart]) -> RigPart:
+    pid = config.interface.mount_pid
+    for p in rig_parts:
+        if p.pid == pid:
+            if p.bbox is None:
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"장착 파트 {pid}에 bbox가 없다")
+            return p
+    raise MatfitError(ErrorCode.INVALID_INPUT, f"장착 파트 {pid}가 rig 파트 목록에 없다")
+
+
+def assembly_origin(config: RigConfig, mount: RigPart) -> Vec3:
+    """원점(전역) = mount_center의 n 성분을 장착 기준면 n0로 바꾼 점. 축 성분만 정확히 바꾼다."""
+    axis = config.interface.impact_axis
+    e_n = frame(axis)[0]
+    i = int(np.argmax(np.abs(e_n)))
+    s = 1.0 if e_n[i] > 0 else -1.0
+    o = [float(v) for v in config.interface.mount_center]
+    o[i] = s * mount_face(mount, axis)
+    return (o[0], o[1], o[2])
+
+
+def canonical_bbox(axis: str, origin: Vec3, bbox: Bbox) -> tuple[np.ndarray, np.ndarray]:
+    """전역 bbox → 정준 (lo, hi). 프레임이 부호 있는 축 순열이라 두 꼭짓점만 바꾸면 된다."""
+    pts = to_canonical(axis, origin, np.array([bbox.lo, bbox.hi], dtype=np.float64))  # type: ignore[arg-type]
+    return pts.min(axis=0), pts.max(axis=0)
+
+
+def package_extent(spec: ChitSpec, pkg: PackageSpec) -> tuple[float, float]:
+    """패키지의 정준 (a 폭, b 폭). rotation 0: 길이→a, 폭→b. 90: 교환."""
+    if spec.placement.rotation_deg == 90:
+        return float(pkg.width_mm), float(pkg.length_mm)
+    return float(pkg.length_mm), float(pkg.width_mm)
+
+
+# ---------------------------------------------------------------- 초기 사양
+
+def default_spec(rig_parts: Sequence[RigPart], config: RigConfig, load_type: LoadType, side: Side,
+                 materials: Sequence[RigMaterial] = ()) -> ChitSpec:
+    """replace 파트 bbox(정준)에서 초기 ChitSpec. 해당 파트가 없으면 고정 기본값(요약본 치수).
+
+    지지: 두께 = n 폭, 폭 = a 폭, 길이 = b 폭, span = a 중심 간격. 받침판 = BENDING_JIG. PCB = PCB*.
+    팁: 지름 = round(max(a폭, b폭), 3), 길이 = n 폭, 캡 반경 100, gap = 팁 n 최솟값 − PCB 앞면 n
+    (≤ 0이면 0.01). 패키지는 팁 축 아래에 놓는다(배치 오프셋 = 팁 중심, 팁 오프셋 0).
+    """
+    axis = config.interface.impact_axis
+    mount = _mount_part(config, rig_parts)
+    origin = assembly_origin(config, mount)
+    roles = dict(config.roles) or dict(suggest_roles(rig_parts))
+    replace = [p for p in sorted(rig_parts, key=lambda q: q.pid)
+               if roles.get(p.pid) == "replace" and p.bbox is not None]
+    mats = {m.mid: m for m in materials}
+
+    def find(prefix: str) -> list[RigPart]:
+        return [p for p in replace if p.name.strip().upper().startswith(prefix)]
+
+    def mat(part: RigPart) -> ElasticSpec:
+        m = mats.get(part.mid)
+        if (m is not None and m.keyword.strip().upper().startswith("*MAT_ELASTIC")
+                and _pos(m.e) and _fin(m.pr) and 0 <= m.pr < 0.5 and _pos(m.ro)):  # type: ignore[operator]
+            return ElasticSpec(float(m.e), float(m.pr), float(m.ro))  # type: ignore[arg-type]
+        return DEFAULT_ELASTIC
+
+    def box(part: RigPart) -> tuple[np.ndarray, np.ndarray]:
+        return canonical_bbox(axis, origin, part.bbox)  # type: ignore[arg-type]
+
+    sups = find("JIG_SUPPORT")
+    if len(sups) >= 2:
+        pair = sorted(sups[:2], key=lambda p: float(box(p)[0][1] + box(p)[1][1]))
+        (l_lo, l_hi), (r_lo, r_hi) = box(pair[0]), box(pair[1])
+        ca_l, ca_r = (l_lo[1] + l_hi[1]) / 2, (r_lo[1] + r_hi[1]) / 2
+        cb = ((l_lo[2] + l_hi[2]) / 2 + (r_lo[2] + r_hi[2]) / 2) / 2
+        supports = SupportSpec(
+            thickness_mm=_r6(l_hi[0] - l_lo[0]), width_mm=_r6(l_hi[1] - l_lo[1]),
+            length_mm=_r6(l_hi[2] - l_lo[2]), span_mm=_r6(ca_r - ca_l), material=mat(pair[0]),
+            offset_a_mm=_r6((ca_l + ca_r) / 2), offset_b_mm=_r6(cb))
+    else:
+        supports = SupportSpec(5.0, 10.0, 60.0, 40.0, DEFAULT_ELASTIC)
+
+    plates = find("BENDING_JIG")
+    if plates:
+        lo, hi = box(plates[0])
+        plate = PlateSpec(thickness_mm=_r6(hi[0] - lo[0]), size_a_mm=_r6(hi[1] - lo[1]),
+                          size_b_mm=_r6(hi[2] - lo[2]), material=mat(plates[0]),
+                          offset_a_mm=_r6((lo[1] + hi[1]) / 2), offset_b_mm=_r6((lo[2] + hi[2]) / 2))
+    else:
+        plate = PlateSpec(7.0, 50.0, 50.0, DEFAULT_ELASTIC)
+
+    pcbs = find("PCB")
+    pcb_front: float | None = None
+    if pcbs:
+        lo, hi = box(pcbs[0])
+        pcb = PcbSpec(thickness_mm=_r6(hi[0] - lo[0]), size_a_mm=_r6(hi[1] - lo[1]),
+                      size_b_mm=_r6(hi[2] - lo[2]), material=mat(pcbs[0]),
+                      offset_a_mm=_r6((lo[1] + hi[1]) / 2), offset_b_mm=_r6((lo[2] + hi[2]) / 2))
+        pcb_front = float(hi[0])
+    else:
+        pcb = PcbSpec(0.8, 50.0, 60.0, DEFAULT_ELASTIC)
+
+    tips = find("TIP")
+    if tips:
+        lo, hi = box(tips[0])
+        gap = DEFAULT_GAP_MM
+        if pcb_front is not None and _r6(lo[0] - pcb_front) > 0:
+            gap = _r6(lo[0] - pcb_front)
+        tip = TipSpec(diameter_mm=float(round(max(hi[1] - lo[1], hi[2] - lo[2]), 3)),
+                      length_mm=_r6(hi[0] - lo[0]), cap_radius_mm=100.0,
+                      material=ImpactorSpec("aluminum"), initial_gap_mm=gap)
+        placement = PlacementSpec(offset_a_mm=_r6((lo[1] + hi[1]) / 2), offset_b_mm=_r6((lo[2] + hi[2]) / 2))
+    else:
+        tip = TipSpec(20.0, 60.0, 100.0, ImpactorSpec("aluminum"))
+        placement = PlacementSpec(offset_a_mm=pcb.offset_a_mm, offset_b_mm=pcb.offset_b_mm)
+
+    return ChitSpec(load_type=load_type, side=side, supports=supports, plate=plate, pcb=pcb,
+                    placement=placement, tip=tip)
+
+
+# ---------------------------------------------------------------- 사양 검사
+
+def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
+    """ChitSpec + 패키지 검사(오류 = INVALID_INPUT, 경로 "chit.<필드>" / "package.<필드>")."""
+    issues: list[Issue] = list(validate_package(pkg))
+
+    def bad(path: str, msg: str) -> None:
+        issues.append(Issue(ErrorCode.INVALID_INPUT, f"chit.{path}", msg))
+
+    def need_pos(obj: object, path: str, fields: Sequence[str]) -> None:
+        for f in fields:
+            if not _pos(getattr(obj, f)):
+                bad(f"{path}.{f}", f"양수 유한값이어야 한다: {getattr(obj, f)!r}")
+
+    def need_fin(obj: object, path: str, fields: Sequence[str]) -> None:
+        for f in fields:
+            if not _fin(getattr(obj, f)):
+                bad(f"{path}.{f}", f"유한값이어야 한다: {getattr(obj, f)!r}")
+
+    def elastic(m: ElasticSpec, path: str) -> None:
+        need_pos(m, path, ("e_mpa", "rho"))
+        if not (_fin(m.nu) and 0 <= m.nu < 0.5):
+            bad(f"{path}.nu", f"0 ≤ ν < 0.5여야 한다: {m.nu!r}")
+
+    if spec.load_type not in ("compression", "bending"):
+        bad("load_type", f"알 수 없는 하중 조건: {spec.load_type!r}")
+    if spec.side not in ("front", "rear"):
+        bad("side", f"알 수 없는 면: {spec.side!r}")
+
+    s, p = spec.supports, spec.plate
+    if s is not None:
+        need_pos(s, "supports", ("thickness_mm", "width_mm", "length_mm", "span_mm"))
+        need_fin(s, "supports", ("offset_a_mm", "offset_b_mm"))
+        elastic(s.material, "supports.material")
+        if _pos(s.span_mm) and _pos(s.width_mm) and s.span_mm <= s.width_mm:
+            bad("supports.span_mm", "span은 지지 폭보다 커야 한다(두 지지가 겹친다)")
+    if p is not None:
+        need_pos(p, "plate", ("thickness_mm", "size_a_mm", "size_b_mm"))
+        need_fin(p, "plate", ("offset_a_mm", "offset_b_mm"))
+        elastic(p.material, "plate.material")
+        if not (_fin(p.pocket_clearance_mm) and p.pocket_clearance_mm >= 0):
+            bad("plate.pocket_clearance_mm", "0 이상이어야 한다")
+    if spec.load_type == "bending" and s is None:
+        bad("supports", "bending에는 지지(supports)가 필요하다")
+    if spec.load_type == "compression" and p is None:
+        bad("plate", "compression에는 받침판(plate)이 필요하다")
+
+    need_pos(spec.pcb, "pcb", ("thickness_mm", "size_a_mm", "size_b_mm"))
+    need_fin(spec.pcb, "pcb", ("offset_a_mm", "offset_b_mm"))
+    elastic(spec.pcb.material, "pcb.material")
+
+    need_fin(spec.placement, "placement", ("offset_a_mm", "offset_b_mm"))
+    if spec.placement.rotation_deg not in (0, 90):
+        bad("placement.rotation_deg", f"0 또는 90이어야 한다: {spec.placement.rotation_deg!r}")
+
+    t = spec.tip
+    need_pos(t, "tip", ("diameter_mm", "length_mm"))
+    need_fin(t, "tip", ("offset_a_mm", "offset_b_mm"))
+    if not (_fin(t.initial_gap_mm) and t.initial_gap_mm >= 0):
+        bad("tip.initial_gap_mm", f"0 이상이어야 한다: {t.initial_gap_mm!r}")
+    if t.cap_radius_mm is not None:
+        if not _pos(t.cap_radius_mm):
+            bad("tip.cap_radius_mm", "양수이거나 None(평팁)이어야 한다")
+        elif _pos(t.diameter_mm) and t.cap_radius_mm < t.diameter_mm / 2:
+            bad("tip.cap_radius_mm", "구면 캡 반경은 팁 반지름 이상이어야 한다")
+
+    m = spec.mesh
+    need_pos(m, "mesh", ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm", "pkg_max_size_n_mm",
+                         "tip_axial_size_mm", "max_aspect_ratio"))
+    for f in ("pcb_min_layers", "min_elements_per_layer", "tip_radial_divisions"):
+        v = getattr(m, f)
+        if not (isinstance(v, int) and not isinstance(v, bool) and v >= 1):
+            bad(f"mesh.{f}", f"1 이상 정수여야 한다: {v!r}")
+    q = m.tip_quadrant_divisions
+    if not (isinstance(q, int) and not isinstance(q, bool) and q >= 2 and q % 2 == 0):
+        bad("mesh.tip_quadrant_divisions", f"2 이상 짝수여야 한다: {q!r}")
+    if not (_fin(m.tip_core_fraction) and 0 < m.tip_core_fraction < 1):
+        bad("mesh.tip_core_fraction", "0과 1 사이여야 한다")
+    if not (_fin(m.min_scaled_jacobian) and -1 <= m.min_scaled_jacobian < 1):
+        bad("mesh.min_scaled_jacobian", "-1 이상 1 미만이어야 한다")
+    if not (_fin(m.gap_tolerance_mm) and m.gap_tolerance_mm >= 0):
+        bad("mesh.gap_tolerance_mm", "0 이상이어야 한다")
+    if m.solid_elform not in (1, 2, -1):
+        bad("mesh.solid_elform", f"1, 2, -1 중 하나여야 한다: {m.solid_elform!r}")
+    if not (_fin(spec.contacts.friction) and spec.contacts.friction >= 0):
+        bad("contacts.friction", "0 이상이어야 한다")
+    if spec.contacts.board not in ("tied", "automatic"):
+        bad("contacts.board", f"알 수 없는 값: {spec.contacts.board!r}")
+    if spec.output_dt_s is not None and not _pos(spec.output_dt_s):
+        bad("output_dt_s", "양수이거나 None이어야 한다")
+
+    if issues:      # 아래 배치 검사는 값이 모두 유효할 때만
+        return tuple(issues)
+
+    tol = float(m.gap_tolerance_mm)
+    H = sum(float(la.thickness_mm) for la in pkg.layers)
+    pa, pb = package_extent(spec, pkg)
+    ca, cb = float(spec.placement.offset_a_mm), float(spec.placement.offset_b_mm)
+    pkg_a = (ca - pa / 2, ca + pa / 2)
+    pkg_b = (cb - pb / 2, cb + pb / 2)
+    pcb = spec.pcb
+    if (pkg_a[0] < pcb.offset_a_mm - pcb.size_a_mm / 2 - tol or pkg_a[1] > pcb.offset_a_mm + pcb.size_a_mm / 2 + tol
+            or pkg_b[0] < pcb.offset_b_mm - pcb.size_b_mm / 2 - tol
+            or pkg_b[1] > pcb.offset_b_mm + pcb.size_b_mm / 2 + tol):
+        bad("placement", "패키지 외곽이 PCB 밖으로 나간다")
+
+    if spec.side == "rear" and spec.load_type == "compression" and p is not None:
+        if not p.pocket:
+            bad("plate.pocket", "rear·compression은 받침판 관통 창이 필요하다(pocket=False면 패키지가 받침판과 겹친다)")
+        else:
+            c = float(p.pocket_clearance_mm)
+            if (pkg_a[0] - c <= p.offset_a_mm - p.size_a_mm / 2 or pkg_a[1] + c >= p.offset_a_mm + p.size_a_mm / 2
+                    or pkg_b[0] - c <= p.offset_b_mm - p.size_b_mm / 2
+                    or pkg_b[1] + c >= p.offset_b_mm + p.size_b_mm / 2):
+                bad("plate.pocket_clearance_mm", "관통 창(패키지 외곽 + clearance)이 받침판 안에 들어가지 않는다")
+        if H > p.thickness_mm - tol:
+            bad("plate.thickness_mm", f"rear·compression: 패키지 높이 {H:.6g} mm가 받침판 두께 − 허용차보다 크다")
+    if spec.side == "rear" and spec.load_type == "bending" and s is not None:
+        if H > s.thickness_mm - tol:
+            bad("supports.thickness_mm",
+                f"rear·bending: 패키지 높이 {H:.6g} mm > 지지 두께 {s.thickness_mm:.6g} − {tol:g}")
+        inner = (s.offset_a_mm - s.span_mm / 2 + s.width_mm / 2, s.offset_a_mm + s.span_mm / 2 - s.width_mm / 2)
+        if pkg_a[0] < inner[0] + tol or pkg_a[1] > inner[1] - tol:
+            bad("placement", "rear·bending: 패키지가 두 지지 사이에 들어가지 않는다")
+    return tuple(issues)
+
+
+# ---------------------------------------------------------------- 조립
+
+def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSpec,
+                   pkg: PackageSpec) -> ChitAssembly:
+    """정준 좌표 조립 형상. 검사 오류 → INVALID_INPUT(issues)."""
+    if config.interface.impact_axis not in IMPACT_AXES:
+        frame(config.interface.impact_axis)          # INVALID_INPUT
+    issues = tuple(i for i in validate_chit(spec, pkg) if i.severity == "error")
+    if issues:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "CHIT 사양이 올바르지 않다", issues=issues)
+    mount = _mount_part(config, rig_parts)
+    origin = assembly_origin(config, mount)
+
+    boxes: list[BoxPart] = []
+    pa, pb = package_extent(spec, pkg)
+    ca, cb = float(spec.placement.offset_a_mm), float(spec.placement.offset_b_mm)
+    if spec.load_type == "compression":
+        p = spec.plate
+        assert p is not None
+        a0, a1 = p.offset_a_mm - p.size_a_mm / 2, p.offset_a_mm + p.size_a_mm / 2
+        b0, b1 = p.offset_b_mm - p.size_b_mm / 2, p.offset_b_mm + p.size_b_mm / 2
+        window = None
+        if spec.side == "rear":
+            c = float(p.pocket_clearance_mm)
+            window = (ca - pa / 2 - c, ca + pa / 2 + c, cb - pb / 2 - c, cb + pb / 2 + c)
+        boxes.append(BoxPart(PLATE, "fixture", f"fixture:{PLATE}", (0.0, a0, b0),
+                             (float(p.thickness_mm), a1, b1), window))
+        base_top = float(p.thickness_mm)
+    else:
+        s = spec.supports
+        assert s is not None
+        t = float(s.thickness_mm)
+        b0, b1 = s.offset_b_mm - s.length_mm / 2, s.offset_b_mm + s.length_mm / 2
+        for name, sgn in ((SUPPORT_L, -1.0), (SUPPORT_R, 1.0)):
+            c = s.offset_a_mm + sgn * s.span_mm / 2
+            boxes.append(BoxPart(name, "fixture", f"fixture:{name}", (0.0, c - s.width_mm / 2, b0),
+                                 (t, c + s.width_mm / 2, b1)))
+        base_top = t
+
+    pcb = spec.pcb
+    pcb_bot, pcb_top = base_top, base_top + float(pcb.thickness_mm)
+    boxes.append(BoxPart(PCB, "board", f"fixture:{PCB}",
+                         (pcb_bot, pcb.offset_a_mm - pcb.size_a_mm / 2, pcb.offset_b_mm - pcb.size_b_mm / 2),
+                         (pcb_top, pcb.offset_a_mm + pcb.size_a_mm / 2, pcb.offset_b_mm + pcb.size_b_mm / 2)))
+
+    z = [0.0]
+    for la in pkg.layers:
+        z.append(z[-1] + float(la.thickness_mm))
+    if spec.side == "front":
+        layer_n = tuple(pcb_top + zz for zz in z)
+        target_n, target = layer_n[-1], "package"
+    else:
+        layer_n = tuple(pcb_bot - zz for zz in z)
+        target_n, target = pcb_top, "pcb"
+    for k, la in enumerate(pkg.layers):
+        n0, n1 = sorted((layer_n[k], layer_n[k + 1]))
+        boxes.append(BoxPart(la.name, "layer", la.material, (n0, ca - pa / 2, cb - pb / 2),
+                             (n1, ca + pa / 2, cb + pb / 2)))
+
+    t = spec.tip
+    tip = TipPart(apex_n=target_n + float(t.initial_gap_mm), center_a=ca + float(t.offset_a_mm),
+                  center_b=cb + float(t.offset_b_mm), diameter=float(t.diameter_mm),
+                  length=float(t.length_mm),
+                  cap_radius=None if t.cap_radius_mm is None else float(t.cap_radius_mm))
+    return ChitAssembly(axis=config.interface.impact_axis, origin=origin, boxes=tuple(boxes), tip=tip,
+                        layer_n=layer_n, target=target, mount_pid=int(mount.pid))  # type: ignore[arg-type]
+
+
+def chit_geometry(recipe: RigRecipe, setup: TestSetup) -> Geometry:
+    """레시피 → Geometry(chit=조립 형상). layers는 패키지 순서 그대로(layers[0] = PCB에 붙는 층)."""
+    spec, pkg = recipe.chit, recipe.package
+    asm = build_assembly(recipe.rig, recipe.rig_parts, spec, pkg)
+    z = [0.0]
+    for la in pkg.layers:
+        z.append(z[-1] + float(la.thickness_mm))
+    if spec.load_type == "bending" and spec.supports is not None:
+        span = float(spec.supports.span_mm - spec.supports.width_mm)
+    else:
+        span = float(spec.pcb.size_a_mm)
+    return Geometry(
+        package_id=pkg.package_id,
+        test_id=setup.test_id,
+        orientation=spec.side,
+        layers=tuple(pkg.layers),
+        layer_z=tuple(z),
+        length_mm=float(pkg.length_mm),
+        width_mm=float(pkg.width_mm),
+        jigs=(),
+        initial_gap_mm=float(spec.tip.initial_gap_mm),
+        flexure=FlexureGeometry(span_mm=span, width_mm=float(pkg.width_mm), thickness_mm=z[-1]),
+        jig=setup.jig,
+        chit=asm,
+    )

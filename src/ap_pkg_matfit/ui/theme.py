@@ -48,7 +48,7 @@ BADGES: Mapping[str, tuple[str, str, str]] = {
 _STATUS_KIND = {
     "succeeded": "success", "approved": "success",
     "completed_with_warnings": "warning", "waiting_license": "warning", "interrupted": "warning", "held": "warning",
-    "pending": "warning",
+    "pending": "warning", "awaiting_lock": "warning",
     "failed": "danger", "gate_blocked": "danger", "rejected": "danger",
     "queued": "info", "running": "info",
     "cancelled": "neutral", "none": "neutral",
@@ -147,11 +147,12 @@ QPushButton[role="danger"]:hover {{ background:#FEF2F2; border-color:{DANGER}; }
 QPushButton[role="danger"]:disabled {{ color:#FCA5A5; border-color:#FEE2E2; background:{SURFACE}; }}
 
 /* 입력 */
-QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit, QListWidget {{
+QLineEdit, QComboBox, QPlainTextEdit, QTextEdit, QListWidget {{
     background:{SURFACE}; border:1px solid {BORDER_STRONG}; border-radius:6px;
     selection-background-color:{ACCENT_SOFT2}; selection-color:{TEXT}; }}
-QLineEdit, QComboBox, QSpinBox {{ padding:5px 8px; min-height:20px; }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus, QListWidget:focus {{ border-color:{ACCENT}; }}
+QLineEdit, QComboBox {{ padding:5px 8px; min-height:20px; }}
+/* QSpinBox·QDoubleSpinBox는 기본 스타일(테두리 QSS를 주면 화살표 버튼이 깨진다) */
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QListWidget:focus {{ border-color:{ACCENT}; }}
 QLineEdit:disabled, QComboBox:disabled {{ background:{BG}; color:{TEXT_FAINT}; }}
 QComboBox::drop-down {{ border:none; width:24px; }}
 QComboBox QAbstractItemView {{ border:1px solid {BORDER_STRONG}; background:{SURFACE};
@@ -443,6 +444,16 @@ def style_axes(ax, *, grid_axis: str = "y") -> None:
 
 
 _MPL_READY = False
+MPL_FONT_CANDIDATES = ("Malgun Gothic", "맑은 고딕", "DejaVu Sans")
+
+
+def mpl_font_families() -> list[str]:
+    """matplotlib에 실제로 등록된 폰트 이름만 후보 순서대로(없는 폰트를 넣으면 findfont 경고가 난다)."""
+    from matplotlib import font_manager
+
+    have = {f.name for f in font_manager.fontManager.ttflist}
+    fams = [f for f in MPL_FONT_CANDIDATES if f in have]
+    return fams or ["DejaVu Sans"]
 
 
 def configure_matplotlib() -> None:
@@ -452,10 +463,10 @@ def configure_matplotlib() -> None:
         return
     from matplotlib import rcParams
 
-    rcParams["font.family"] = ["Malgun Gothic", "NanumGothic", "DejaVu Sans"]
+    rcParams["font.family"] = mpl_font_families()
     rcParams["axes.unicode_minus"] = False
     rcParams["mathtext.fontset"] = "dejavusans"
-    rcParams["mathtext.default"] = "regular"
+    rcParams["mathtext.default"] = "rm"          # 수식(로그 눈금 10^-1 등)은 DejaVu Sans: U+2212 글리프 있음
     rcParams["font.size"] = 8.5
     rcParams["axes.titlesize"] = 9.5
     rcParams["axes.titleweight"] = "bold"

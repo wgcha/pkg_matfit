@@ -1,23 +1,38 @@
-"""환경 페이지: 프로젝트 열기·프로필 선택·환경 점검."""
+"""환경 탭: 프로젝트·프로필 선택·환경 점검, 최근 프로젝트(10), 템플릿으로 새 프로젝트,
+고급(작업당 코어 ncpu·최대 동시 작업 수·적응형 탐색·레시피 저장)."""
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QPushButton,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+from pathlib import Path
+from typing import Callable
 
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QPushButton, QSizePolicy, QSpinBox, QTableWidgetItem, QTabWidget,
+                               QVBoxLayout, QWidget)
+
+from ap_pkg_matfit.application import project_templates
+from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
-from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
-from ap_pkg_matfit.ui.view_models import describe_error
+from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
+from ap_pkg_matfit.ui.stage_model import ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, StageModel
+from ap_pkg_matfit.ui.view_models import describe_error, dump_recipe, load_recipe_dict, to_project_relative
 from ap_pkg_matfit.ui.widgets import check_icon
+
+PROFILES = ("local_dyna", "local_dyna_mpp", "mock_test")
+ADAPTIVE_KEY = "optimizer.adaptive"
 
 
 class EnvPage(QWidget):
     project_open_requested = Signal(str)
+    adaptive_changed = Signal(bool)
 
-    def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
+    def __init__(self, app: AppLike, parent: QWidget | None = None,
+                 app_factory: Callable[[Path], AppLike] | None = None) -> None:
         super().__init__(parent)
         self._app = app
+        self._factory = app_factory
+        self._settings = getattr(app, "user_settings", None)
         self.path_label = QLabel(str(app.project_root))
         self.project_label = QLabel("-")
         self.profile_combo = QComboBox()
@@ -29,7 +44,11 @@ class EnvPage(QWidget):
         theme.set_badge(self.result_label, "neutral")
         self.table = theme.Table(["수준", "코드", "항목", "내용"], "점검에서 발견된 문제가 여기에 표시됩니다.")
         theme.muted(self.path_label)
+        self.path_label.setToolTip(str(app.project_root))
+        self.path_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.project_label.setObjectName("cardTitle")
+
+        # ---- 프로젝트
         proj, pl = theme.card("프로젝트")
         form = QFormLayout()
         form.setHorizontalSpacing(16)
@@ -42,8 +61,57 @@ class EnvPage(QWidget):
         row.addWidget(self.check_btn)
         row.addWidget(self.open_btn)
         row.addStretch(1)
-        row.addWidget(self.result_label)
         pl.addLayout(row)
+        pl.addWidget(self.result_label)
+        pl.addStretch(1)
+
+        # ---- 최근 프로젝트
+        self.recent_list = QListWidget()
+        self.recent_list.setAlternatingRowColors(True)
+        self.recent_open_btn = QPushButton("열기")
+        recent, rl = theme.card("최근 프로젝트", "최근에 연 프로젝트 10개(더블클릭으로 열기)", spacing=6)
+        rl.addWidget(self.recent_list, 1)
+        rrow = QHBoxLayout()
+        rrow.addStretch(1)
+        rrow.addWidget(self.recent_open_btn)
+        rl.addLayout(rrow)
+
+        # ---- 템플릿
+        self.template_combo = QComboBox()
+        for t in project_templates.list_templates():
+            self.template_combo.addItem(t.title, t.template_id)
+            self.template_combo.setItemData(self.template_combo.count() - 1, t.description, Qt.ToolTipRole)
+        self.template_hint = QLabel("")
+        self.template_hint.setWordWrap(True)
+        theme.muted(self.template_hint)
+        self.new_folder = QLineEdit()
+        self.new_folder.setPlaceholderText("새 프로젝트 폴더(비어 있는 폴더)")
+        self.new_browse = QPushButton("...")
+        self.new_id = QLineEdit()
+        self.new_id.setPlaceholderText("project_id (예: pkg_b_2026)")
+        self.new_name = QLineEdit()
+        self.new_name.setPlaceholderText("프로젝트 이름")
+        self.create_btn = QPushButton("템플릿으로 만들고 열기")
+        theme.set_role("primary", self.create_btn)
+        self.template_message = QLabel("")
+        self.template_message.setWordWrap(True)
+        theme.muted(self.template_message)
+        tpl, tl = theme.card("템플릿으로 새 프로젝트", spacing=6)
+        tform = QFormLayout()
+        tform.setVerticalSpacing(6)
+        tform.addRow("템플릿", self.template_combo)
+        frow = QHBoxLayout()
+        frow.addWidget(self.new_folder, 1)
+        frow.addWidget(self.new_browse)
+        tform.addRow("폴더", frow)
+        tform.addRow("ID", self.new_id)
+        tform.addRow("이름", self.new_name)
+        tl.addLayout(tform)
+        tl.addWidget(self.template_hint)
+        tl.addWidget(self.create_btn)
+        tl.addWidget(self.template_message)
+
+        # ---- 점검 항목
         checklist, cl = theme.card("점검 항목", "프로필이 이 컴퓨터에서 실행 가능한지 항목별로 확인합니다.")
         grid = QHBoxLayout()
         grid.setSpacing(10)
@@ -70,28 +138,118 @@ class EnvPage(QWidget):
         cl.addLayout(grid)
         details, dl = theme.card("세부 문제")
         dl.addWidget(self.table, 1)
+
+        basic = QWidget()
+        bl = theme.page_layout(basic)
+        bl.setContentsMargins(0, 8, 0, 0)
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        top.addWidget(proj, 4)
+        top.addWidget(recent, 4)
+        top.addWidget(tpl, 4)
+        bl.addLayout(top)
+        bl.addWidget(checklist)
+        bl.addWidget(details, 1)
+
+        # ---- 고급
+        self.ncpu_spin = QSpinBox()
+        self.ncpu_spin.setRange(1, 256)
+        self.jobs_spin = QSpinBox()
+        self.jobs_spin.setRange(1, 256)
+        for sp in (self.ncpu_spin, self.jobs_spin):
+            sp.setMaximumWidth(160)
+        self.effective_label = QLabel("")
+        theme.muted(self.effective_label)
+        self.save_overrides_btn = QPushButton("프로젝트 실행 설정 저장")
+        theme.set_role("primary", self.save_overrides_btn)
+        self.adaptive_check = QCheckBox("적응형 탐색 사용(adaptive_lhs@1: 라운드마다 탐색 범위 확장·축소)")
+        self.adaptive_check.setChecked(self.adaptive_default())
+        self.recipe_picker = RecipePicker(app.project_root)
+        self.recipe_save_btn = QPushButton("레시피에 최적화기 반영·저장")
+        self.advanced_message = QLabel("")
+        self.advanced_message.setWordWrap(True)
+        theme.muted(self.advanced_message)
+        exe, el = theme.card("실행 프로필 고급", "선택한 실행 프로필에 이 프로젝트 전용 값을 덮어씁니다"
+                                            "(config/profiles/execution/<프로필>.json). 머신 프로필 한도가 우선합니다.")
+        eform = QFormLayout()
+        eform.setHorizontalSpacing(16)
+        eform.setVerticalSpacing(8)
+        eform.addRow("작업당 코어(ncpu)", self.ncpu_spin)
+        eform.addRow("최대 동시 작업 수", self.jobs_spin)
+        el.addLayout(eform)
+        el.addWidget(self.effective_label)
+        erow = QHBoxLayout()
+        erow.addWidget(self.save_overrides_btn)
+        erow.addStretch(1)
+        el.addLayout(erow)
+        opt, ol = theme.card("탐색 방식", "체크하면 Stage 편집기의 새 Stage와 아래 레시피의 모든 Stage가 "
+                                       "adaptive_lhs@1을 씁니다(끄면 lhs_search@1).")
+        ol.addWidget(self.adaptive_check)
+        ol.addWidget(self.recipe_picker)
+        orow = QHBoxLayout()
+        orow.addWidget(self.recipe_save_btn)
+        orow.addStretch(1)
+        ol.addLayout(orow)
+        adv = QWidget()
+        al = theme.page_layout(adv)
+        al.setContentsMargins(0, 8, 0, 0)
+        al.addWidget(exe)
+        al.addWidget(opt)
+        al.addWidget(self.advanced_message)
+        al.addStretch(1)
+
+        self.sub_tabs = QTabWidget()
+        self.sub_tabs.addTab(basic, "프로젝트·점검")
+        self.sub_tabs.addTab(adv, "고급")
         lay = theme.page_layout(self)
-        lay.addWidget(proj)
-        lay.addWidget(checklist)
-        lay.addWidget(details, 1)
+        lay.addWidget(self.sub_tabs, 1)
+
         self.check_btn.clicked.connect(self.check)
         self.open_btn.clicked.connect(self._choose_project)
+        self.recent_list.itemDoubleClicked.connect(lambda it: self.project_open_requested.emit(it.text()))
+        self.recent_open_btn.clicked.connect(self._open_recent)
+        self.new_browse.clicked.connect(self._choose_new_folder)
+        self.create_btn.clicked.connect(self.create_from_template)
+        self.template_combo.currentIndexChanged.connect(self._template_hint)
+        self.profile_combo.currentTextChanged.connect(lambda _t: self.load_overrides())
+        self.save_overrides_btn.clicked.connect(self.save_overrides)
+        self.adaptive_check.toggled.connect(self._adaptive_toggled)
+        self.recipe_save_btn.clicked.connect(self.save_recipe_optimizer)
         self.refresh()
+        self._template_hint()
 
+    # ---------------------------------------------------------------- 기본
     def refresh(self) -> None:
-        profiles = ["mock_test", "local_dyna"]
+        profiles = list(PROFILES)
         try:
             m = self._app.project_service.load()
             self.project_label.setText(f"{m.name} ({m.project_id})")
             if m.default_profile and m.default_profile not in profiles:
                 profiles.insert(0, m.default_profile)
-            default = m.default_profile
+            default = m.default_profile or "local_dyna"
         except Exception as e:  # noqa: BLE001
             self.project_label.setText(describe_error(e))
-            default = profiles[0]
+            default = "local_dyna"
+        self.profile_combo.blockSignals(True)
         self.profile_combo.clear()
         self.profile_combo.addItems(profiles)
         self.profile_combo.setCurrentText(default)
+        self.profile_combo.blockSignals(False)
+        self.refresh_recent()
+        self.load_overrides()
+
+    def refresh_recent(self) -> None:
+        self.recent_list.clear()
+        items: tuple[str, ...] = ()
+        if self._settings is not None:
+            try:
+                items = tuple(self._settings.recent_projects())
+            except Exception:  # noqa: BLE001 - 설정 파일은 보조 정보
+                items = ()
+        self.recent_list.addItems(list(items))
+        if not items:
+            self.recent_list.addItem("(최근 프로젝트 없음)")
+            self.recent_list.item(0).setFlags(Qt.NoItemFlags)
 
     def profile_id(self) -> str:
         return self.profile_combo.currentText().strip()
@@ -132,3 +290,100 @@ class EnvPage(QWidget):
         d = QFileDialog.getExistingDirectory(self, "프로젝트 폴더 선택", str(self._app.project_root))
         if d:
             self.project_open_requested.emit(d)
+
+    def _open_recent(self) -> None:
+        it = self.recent_list.currentItem()
+        if it is not None and self._settings is not None and it.text() in self._settings.recent_projects():
+            self.project_open_requested.emit(it.text())
+
+    # ---------------------------------------------------------------- 템플릿
+    def _template_hint(self, *_a) -> None:  # noqa: ANN002
+        tid = self.template_combo.currentData()
+        t = next((t for t in project_templates.list_templates() if t.template_id == tid), None)
+        if t is not None:
+            self.template_hint.setText(f"{t.description} · 케이스 {len(t.cases)}개 · recipes/{t.template_id}.yaml")
+
+    def _choose_new_folder(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "새 프로젝트 폴더", str(Path(self._app.project_root).parent))
+        if d:
+            self.new_folder.setText(d)
+
+    def create_from_template(self) -> str | None:
+        """새 폴더에 템플릿 프로젝트를 만들고 열기를 요청한다. 만든 폴더 경로를 돌려준다."""
+        if self._factory is None:
+            self.template_message.setText("이 창에서는 새 프로젝트를 만들 수 없습니다(matfit-gui로 실행하세요).")
+            return None
+        folder = self.new_folder.text().strip()
+        pid = self.new_id.text().strip()
+        if not folder or not pid:
+            self.template_message.setText("폴더와 ID를 입력하세요.")
+            return None
+        try:
+            new_app = self._factory(Path(folder))
+            project_templates.create_project(new_app.project_service, str(self.template_combo.currentData()), pid,
+                                             self.new_name.text().strip() or pid, self.profile_id() or "local_dyna")
+        except Exception as e:  # noqa: BLE001
+            self.template_message.setText(describe_error(e))
+            return None
+        self.template_message.setText(f"만들었습니다: {folder}")
+        self.project_open_requested.emit(folder)
+        return folder
+
+    # ---------------------------------------------------------------- 고급
+    def adaptive_default(self) -> bool:
+        if self._settings is None:
+            return False
+        try:
+            return bool(self._settings.get(ADAPTIVE_KEY, False))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def load_overrides(self) -> None:
+        pid = self.profile_id()
+        try:
+            ov = dict(self._app.project_service.execution_overrides(pid))
+        except Exception:  # noqa: BLE001
+            ov = {}
+        eff = None
+        catalog = getattr(self._app, "profile_catalog", None)
+        if catalog is not None:
+            try:
+                eff = catalog.execution(pid)
+            except Exception:  # noqa: BLE001 - 없는 프로필
+                eff = None
+        self.ncpu_spin.setValue(int(ov.get("ncpu", eff.ncpu if eff else 1)))
+        self.jobs_spin.setValue(int(ov.get("max_parallel_jobs", eff.max_parallel_jobs if eff else 1)))
+        self.effective_label.setText(
+            f"{pid}: 적용 값 ncpu {eff.ncpu} · 동시 작업 {eff.max_parallel_jobs} · 솔버 {eff.solver_ref}"
+            + (" (프로젝트 덮어쓰기 있음)" if ov else "") if eff else f"{pid}: 프로필을 찾을 수 없습니다.")
+
+    def save_overrides(self) -> None:
+        pid = self.profile_id()
+        try:
+            self._app.project_service.save_execution_overrides(pid, ncpu=int(self.ncpu_spin.value()),
+                                                               max_parallel_jobs=int(self.jobs_spin.value()))
+        except Exception as e:  # noqa: BLE001
+            self.advanced_message.setText(describe_error(e))
+            return
+        self.advanced_message.setText(f"{pid} 실행 설정을 저장했습니다.")
+        self.load_overrides()
+
+    def _adaptive_toggled(self, on: bool) -> None:
+        if self._settings is not None:
+            try:
+                self._settings.set(ADAPTIVE_KEY, bool(on))
+            except Exception as e:  # noqa: BLE001
+                self.advanced_message.setText(describe_error(e))
+        self.adaptive_changed.emit(bool(on))
+
+    def save_recipe_optimizer(self) -> None:
+        try:
+            rel = to_project_relative(self._app.project_root, self.recipe_picker.path())
+            model = StageModel.from_recipe(load_recipe_dict(_files.read_recipe_text(self._app.project_root, rel)))
+            ref = ADAPTIVE_OPTIMIZER if self.adaptive_check.isChecked() else DEFAULT_OPTIMIZER
+            model.set_optimizer(ref)
+            self._app.project_service.save_recipe(rel, dump_recipe(model.to_recipe()))
+        except Exception as e:  # noqa: BLE001
+            self.advanced_message.setText(describe_error(e))
+            return
+        self.advanced_message.setText(f"{rel}: 모든 Stage 최적화기를 {ref}로 저장했습니다.")

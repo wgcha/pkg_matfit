@@ -6,7 +6,7 @@ import re
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 
@@ -16,18 +16,45 @@ from ap_pkg_matfit.domain.curves import (
     compute_instrument_qc, detect_failure,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec
+from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.refs import ArtifactRef
-from ap_pkg_matfit.domain.specimens import CaseSpec, ObservationSet, Specimen
+from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
+from ap_pkg_matfit.domain.tests import JigProfile, apply_jig_overrides, auto_end_time_s
 
+from . import curve_table
 from ._codec import decode
 from .ports import CurveImporter, ImportSpec, ProfileCatalog, ProjectFiles
 from .registry import Registry
+from .rig_recipes import latest_hash, load_recipe
 
 PROJECT_FILE = "project.json"
 NORMALIZED_DIR = "inputs/normalized"
+EXECUTION_OVERRIDE_DIR = "config/profiles/execution"
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.@-]{0,63}$")
+_PARAM_KEY_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+_STANDARD_GAP_MM = 0.01          # 표준 지그 초기 간극(덮어쓰기 불가)
+_JIG_KINDS = (("3point", "three_point"), ("4point", "four_point"), ("chit", "chit_impact"),
+              ("impact", "compact_impact"))
+_CHIT_TEST_ID = "impact.chit@1"
+
+
+def _invalid(msg: str, path: str = "") -> MatfitError:
+    return MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, path or "project", msg),))
+
+
+def _check_id(value: str, what: str) -> None:
+    if not isinstance(value, str) or not _ID_RE.match(value):
+        raise _invalid(f"{what} ID 형식 오류: {value!r}", what)
+
+
+def _jig_kind(test_id: str) -> str:
+    for token, kind in _JIG_KINDS:
+        if token in test_id:
+            return kind
+    raise _invalid(f"알 수 없는 시험 종류: {test_id!r}", "test_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +134,7 @@ class ProjectService:
         self._importer = importer
         self._catalog = catalog
         self._registry = registry
+        self._chit: tuple[object, object, Path | None] | None = None
 
     # -------------------------------------------------------------- 매니페스트
 
@@ -175,7 +203,8 @@ class ProjectService:
 
     def _register_dataset(self, case_id: str, curves: Sequence[CurveSeries], band_spec: BandSpec,
                           raw_refs: tuple[ArtifactRef, ...] = (),
-                          qc: InstrumentQC | None = None) -> ObservationSet:
+                          qc: InstrumentQC | None = None,
+                          import_meta: Mapping[str, object] | None = None) -> ObservationSet:
         """정규화 곡선을 밴드·타깃으로 정리해 `inputs/normalized/<dataset_id>/`에 등록하고 케이스에 연결."""
         manifest = self.load()
         case = manifest.case(case_id)
@@ -213,6 +242,8 @@ class ProjectService:
             "curves_sha256": sha256_bytes(curves_csv), "band_sha256": sha256_bytes(band_csv),
             "target_sha256": sha256_bytes(target_csv),
         }
+        if import_meta is not None:
+            meta["import"] = to_jsonable(dict(import_meta))
         dataset_id = "ds-" + content_hash(meta)[:12]
         meta["dataset_id"] = dataset_id
         base = f"{NORMALIZED_DIR}/{dataset_id}"
@@ -232,6 +263,251 @@ class ProjectService:
         if case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
             raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 데이터셋 없음")
         return load_observation(self._files, dataset_meta_path(case.dataset_id))
+
+    # -------------------------------------------------------------- 케이스·편집
+
+    def _mutate(self, fn) -> ProjectManifest:
+        """매니페스트를 다시 읽어 `fn(manifest) -> manifest`로 바꾸고 저장한다."""
+        m = fn(self.load())
+        self.save(m)
+        return m
+
+    def add_case(self, case: CaseSpec) -> ProjectManifest:
+        _check_id(case.case_id, "case")
+        _check_id(case.specimen_id, "specimen")
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            if m.case(case.case_id) is not None:
+                raise _invalid(f"이미 있는 케이스: {case.case_id}", "case_id")
+            specimens = m.specimens
+            if not any(s.specimen_id == case.specimen_id for s in specimens):
+                if not m.packages:
+                    raise MatfitError(ErrorCode.NOT_FOUND, "패키지가 없어 시편을 만들 수 없다")
+                specimens = specimens + (Specimen(case.specimen_id, m.packages[0].package_id),)
+            return replace(m, specimens=specimens, cases=m.cases + (case,))
+        return self._mutate(fn)
+
+    def copy_case(self, source_id: str, new_id: str) -> ProjectManifest:
+        _check_id(new_id, "case")
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            src = m.case(source_id)
+            if src is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {source_id}")
+            if m.case(new_id) is not None:
+                raise _invalid(f"이미 있는 케이스: {new_id}", "case_id")
+            return replace(m, cases=m.cases + (replace(src, case_id=new_id),))
+        return self._mutate(fn)
+
+    def delete_case(self, case_id: str) -> ProjectManifest:
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            if m.case(case_id) is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+            return replace(m, cases=tuple(c for c in m.cases if c.case_id != case_id))
+        return self._mutate(fn)
+
+    def update_case(self, case: CaseSpec) -> ProjectManifest:
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            if m.case(case.case_id) is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case.case_id}")
+            return replace(m, cases=tuple(case if c.case_id == case.case_id else c for c in m.cases))
+        return self._mutate(fn)
+
+    def update_package(self, package: PackageSpec) -> ProjectManifest:
+        issues: list[Issue] = list(validate_package(package))
+        try:
+            material_modes(package)
+        except MatfitError as e:
+            issues.extend(e.issues or (Issue(e.code, "package", e.message),))
+        if issues:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "패키지 검증 실패: " + "; ".join(i.message for i in issues),
+                              issues=tuple(issues))
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            if m.package(package.package_id) is None:
+                return replace(m, packages=m.packages + (package,))
+            return replace(m, packages=tuple(package if p.package_id == package.package_id else p
+                                             for p in m.packages))
+        return self._mutate(fn)
+
+    def set_jig_overrides(self, case_ids: Sequence[str], overrides: Mapping[str, float]) -> ProjectManifest:
+        probe = JigProfile("probe", "three_point", 1.0, 1.0, 1.0)
+        pairs = tuple(sorted((str(k), v) for k, v in overrides.items()))
+        _, issues = apply_jig_overrides(probe, pairs)   # type: ignore[arg-type]
+        if issues:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "지그 덮어쓰기 오류: " + "; ".join(i.message for i in issues),
+                              issues=tuple(issues))
+        clean = tuple((k, float(v)) for k, v in pairs)
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            ids = set(case_ids)
+            missing = sorted(ids - {c.case_id for c in m.cases})
+            if missing:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {missing}")
+            return replace(m, cases=tuple(replace(c, jig_overrides=clean) if c.case_id in ids else c
+                                          for c in m.cases))
+        return self._mutate(fn)
+
+    def set_impactor(self, case_ids: Sequence[str], impactor: ImpactorSpec | None) -> ProjectManifest:
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            ids = set(case_ids)
+            missing = sorted(ids - {c.case_id for c in m.cases})
+            if missing:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {missing}")
+            if impactor is not None:
+                bad = [c.case_id for c in m.cases if c.case_id in ids and not c.test_id.startswith("impact.")]
+                if bad:
+                    raise _invalid(f"충격 시험이 아닌 케이스에는 충격체를 지정할 수 없다: {bad}", "impactor")
+            return replace(m, cases=tuple(replace(c, impactor=impactor) if c.case_id in ids else c
+                                          for c in m.cases))
+        return self._mutate(fn)
+
+    def link_rig_recipe(self, case_ids: Sequence[str], recipe_id: str,
+                        recipe_hash: str | None = None) -> ProjectManifest:
+        """확정 시험 레시피(최신 또는 지정 해시)를 chit 케이스에 고정한다. chit 아닌 케이스 → INVALID_INPUT."""
+        h = recipe_hash if recipe_hash is not None else latest_hash(self._files, recipe_id)
+        if h is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"확정된 시험 레시피 없음: {recipe_id}")
+        recipe = load_recipe(self._files, recipe_id, h)      # 없음 NOT_FOUND, 변조 HASH_MISMATCH
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            ids = set(case_ids)
+            if not ids:
+                raise _invalid("케이스가 없다", "case_ids")
+            missing = sorted(ids - {c.case_id for c in m.cases})
+            if missing:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {missing}")
+            bad = sorted(c.case_id for c in m.cases if c.case_id in ids and c.test_id != _CHIT_TEST_ID)
+            if bad:
+                raise _invalid(f"impact.chit@1 케이스가 아니어서 시험 레시피를 연결할 수 없다: {bad}", "case_ids")
+            return replace(m, cases=tuple(
+                replace(c, test_recipe_id=recipe.recipe_id, test_recipe_hash=recipe.recipe_hash)
+                if c.case_id in ids else c for c in m.cases))
+        return self._mutate(fn)
+
+    # -------------------------------------------------------------- CHIT 서비스 연결(bootstrap이 붙인다)
+
+    def attach_chit(self, rigs: object, recipes: object, standin_rig: Path | None) -> None:
+        """템플릿 `chit_impact`가 쓸 RigService·RigRecipeService·대역 rig 경로(bootstrap 조립)."""
+        self._chit = (rigs, recipes, standin_rig)
+
+    def chit_services(self) -> tuple[object, object, Path | None] | None:
+        return self._chit
+
+    def set_baseline(self, values: Mapping[str, float]) -> ProjectManifest:
+        for k, v in values.items():
+            if not _PARAM_KEY_RE.match(str(k)) or isinstance(v, bool) or not math.isfinite(float(v)):
+                raise _invalid(f"기준 파라미터 오류: {k!r}={v!r}", f"baseline.{k}")
+        return self._mutate(lambda m: replace(m, baseline=m.baseline.merged(ParameterSet.of(values))))
+
+    def set_search_bounds(self, bounds: Sequence[tuple[str, float, float]]) -> ProjectManifest:
+        seen: set[str] = set()
+        out: list[tuple[str, float, float]] = []
+        for k, lo, hi in bounds:
+            if not _PARAM_KEY_RE.match(str(k)) or k in seen:
+                raise _invalid(f"탐색 범위 키 오류(형식·중복): {k!r}", f"search_bounds.{k}")
+            if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
+                raise _invalid(f"탐색 범위는 유한하고 하한 < 상한이어야 한다: {k} [{lo}, {hi}]", f"search_bounds.{k}")
+            seen.add(k)
+            out.append((str(k), float(lo), float(hi)))
+        return self._mutate(lambda m: replace(m, search_bounds=tuple(sorted(out))))
+
+    # -------------------------------------------------------------- 실행 프로필 덮어쓰기
+
+    def execution_overrides(self, profile_id: str) -> Mapping[str, object]:
+        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
+            raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "profile_id")
+        rel = f"{EXECUTION_OVERRIDE_DIR}/{profile_id}.json"
+        if not self._files.exists(rel):
+            return {}
+        data = self._files.read_json(rel)
+        if not isinstance(data, dict):
+            raise _invalid(f"{rel}: 객체가 아니다", rel)
+        return dict(data)
+
+    def save_execution_overrides(self, profile_id: str, *, ncpu: int | None = None,
+                                 max_parallel_jobs: int | None = None) -> ArtifactRef:
+        updates = {"ncpu": ncpu, "max_parallel_jobs": max_parallel_jobs}
+        for k, v in updates.items():
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
+                raise _invalid(f"{k}는 1 이상의 정수여야 한다: {v!r}", k)
+        self._catalog.execution(profile_id)     # 없는 프로필이면 NOT_FOUND
+        merged = {k: v for k, v in self.execution_overrides(profile_id).items() if k != "solver_command"}
+        merged.update({k: v for k, v in updates.items() if v is not None})
+        return self._files.write_json_atomic(f"{EXECUTION_OVERRIDE_DIR}/{profile_id}.json", merged,
+                                             kind="execution_profile")
+
+    # -------------------------------------------------------------- 표 데이터 등록
+
+    def preview_table(self, source: Path, mapping: curve_table.TableMapping | None = None,
+                      case_id: str | None = None) -> curve_table.TablePreview:
+        prefer = "displacement"
+        if case_id is not None:
+            case = self.load().case(case_id)
+            if case is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+            if case.test_id.startswith("impact."):
+                prefer = "time"
+        return curve_table.preview(Path(source).read_bytes(), mapping, prefer)
+
+    def import_table(self, sources: Sequence[Path], mapping: curve_table.TableMapping, case_id: str,
+                     end_indices: Sequence[int | None] = (), band: BandSpec = BandSpec(),
+                     update_end_time: bool = True) -> ObservationSet:
+        if self.load().case(case_id) is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        if not sources:
+            raise _invalid("원본 파일이 없다", "sources")
+        curves: list[CurveSeries] = []
+        raw_refs: list[ArtifactRef] = []
+        trims: list[curve_table.TrimInfo] = []
+        encodings: list[str] = []
+        delimiters: list[str] = []
+        for i, src in enumerate(sources):
+            data = Path(src).read_bytes()
+            sha = sha256_bytes(data)
+            sniff = curve_table.sniff_table(data)
+            end = end_indices[i] if i < len(end_indices) else None
+            curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}")
+            ref = self._files.write_bytes_atomic(f"inputs/raw/in-{sha[:12]}/{Path(src).name}", data,
+                                                 kind="raw_curve")
+            raw_refs.append(ref)
+            curves.append(curve)
+            trims.append(trim)
+            encodings.append(sniff.encoding)
+            delimiters.append(sniff.delimiter)
+        info = {
+            "encoding": encodings[0] if len(set(encodings)) == 1 else "mixed",
+            "delimiter": delimiters[0] if len(set(delimiters)) == 1 else "mixed",
+            "mapping": mapping, "trim": trims,
+        }
+        obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), None, import_meta=info)
+        if update_end_time:
+            self.apply_auto_end_time(case_id)
+        return obs
+
+    def apply_auto_end_time(self, case_id: str) -> float:
+        """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다."""
+        case = self.load().case(case_id)
+        if case is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        obs = self.observation(case_id)
+        kind = _jig_kind(case.test_id)
+        want = AxisKind.TIME if kind in ("compact_impact", "chit_impact") else AxisKind.DISPLACEMENT
+        if obs.target.x_kind != want:
+            raise _invalid(f"{case.test_id} 케이스의 관측 x 종류가 {want.value}이 아니다", "dataset")
+        load = dict(case.load)
+        v = load.get("velocity")
+        if v is None:
+            raise _invalid("load.velocity가 없어 종료 시간을 계산할 수 없다", "load.velocity")
+        gap = _STANDARD_GAP_MM
+        if kind == "chit_impact":     # chit: 시험 레시피 팁 초기 간극
+            if not case.test_recipe_id or not case.test_recipe_hash:
+                raise _invalid(f"케이스 {case_id}에 시험 레시피가 연결되지 않았다", "test_recipe")
+            gap = float(load_recipe(self._files, case.test_recipe_id, case.test_recipe_hash).chit.tip.initial_gap_mm)
+        t = auto_end_time_s(kind, float(obs.target.x[0]), float(obs.target.x[-1]), float(v), gap)
+        load["end_time"] = t
+        self.update_case(replace(case, load=tuple(sorted(load.items()))))
+        return t
 
     # -------------------------------------------------------------- 환경
 

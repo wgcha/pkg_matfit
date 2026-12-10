@@ -16,7 +16,7 @@ from .material_cards import MODEL_REF, Mat024ErosionEncoder
 from .output import LsDynaResultReader
 
 SOLVER_REF = "lsdyna@1"
-_TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1")
+_TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
 _CHANNELS = ("punch_force", "punch_displacement", "contact_force", "impactor_displacement")
 
 

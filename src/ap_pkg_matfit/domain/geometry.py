@@ -5,13 +5,20 @@ import dataclasses
 import math
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
 from .tests import JigProfile, TestSetup
 
+if TYPE_CHECKING:   # chit_spec이 이 모듈(PackageSpec)을 import하므로 순환을 피한다
+    from .chit_spec import ChitAssembly
+
 _MATERIAL_RE = re.compile(r"^[a-z0-9_]+$")
+
+MaterialMode = Literal["auto", "elastic", "plastic", "plastic_erosion"]
+MATERIAL_MODES: tuple[str, ...] = ("auto", "elastic", "plastic", "plastic_erosion")
+MAX_LAYERS: int = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +27,7 @@ class Layer:
     thickness_mm: float
     material: str
     bonded_to_below: bool = True
+    material_model: MaterialMode = "auto"
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,25 +62,29 @@ class Geometry:
     initial_gap_mm: float
     flexure: FlexureGeometry
     jig: JigProfile                          # 사용한 지그 프로필: 메쉬 분할·검사 허용차의 출처
+    chit: ChitAssembly | None = None         # impact.chit@1 조립 형상(정준 좌표). 그 외 None
 
 
 def _pos(x: object) -> bool:
     return isinstance(x, (int, float)) and math.isfinite(x) and x > 0
 
 
-def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
+def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
+    """패키지 자체 검사(모두 INVALID_INPUT): 길이·폭 양수, 1 ≤ 층 수 ≤ MAX_LAYERS, 층 이름 중복,
+    두께 양수, 재료 키 형식, 재료 모드 값. 같은 재료의 모드 일치는 `material_modes`가 검사한다."""
     issues: list[Issue] = []
 
     def bad(path: str, msg: str) -> None:
         issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
 
-    jig = setup.jig
     if not _pos(pkg.length_mm):
         bad("package.length_mm", "길이는 양수여야 한다")
     if not _pos(pkg.width_mm):
         bad("package.width_mm", "폭은 양수여야 한다")
     if not pkg.layers:
         bad("package.layers", "층이 1개 이상 필요하다")
+    elif len(pkg.layers) > MAX_LAYERS:
+        bad("package.layers", f"층은 최대 {MAX_LAYERS}개다: {len(pkg.layers)}")
     names = [la.name for la in pkg.layers]
     if len(set(names)) != len(names):
         bad("package.layers", "층 이름이 중복된다")
@@ -81,6 +93,42 @@ def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
             bad(f"package.layers[{i}].thickness_mm", "두께는 양수여야 한다")
         if not isinstance(la.material, str) or not _MATERIAL_RE.match(la.material):
             bad(f"package.layers[{i}].material", f"재료 키 형식 오류: {la.material!r}")
+        if la.material_model not in MATERIAL_MODES:
+            bad(f"package.layers[{i}].material_model", f"알 수 없는 재료 모드: {la.material_model!r}")
+    return tuple(issues)
+
+
+def material_modes(pkg: PackageSpec) -> tuple[tuple[str, MaterialMode], ...]:
+    """재료 키 → 모드(재료 키 정렬, "auto" 재료는 생략). 같은 재료 키의 층끼리 모드가 다르거나
+    모드 값이 잘못되면 INVALID_INPUT(path "package.layers[i].material_model")."""
+    seen: dict[str, tuple[int, str]] = {}
+    issues: list[Issue] = []
+    for i, la in enumerate(pkg.layers):
+        path = f"package.layers[{i}].material_model"
+        if la.material_model not in MATERIAL_MODES:
+            issues.append(Issue(ErrorCode.INVALID_INPUT, path,
+                                f"알 수 없는 재료 모드: {la.material_model!r}"))
+            continue
+        prev = seen.get(la.material)
+        if prev is None:
+            seen[la.material] = (i, la.material_model)
+        elif prev[1] != la.material_model:
+            issues.append(Issue(ErrorCode.INVALID_INPUT, path,
+                                f"재료 {la.material!r}의 모드가 층 {prev[0]}({prev[1]!r})와 다르다: "
+                                f"{la.material_model!r}"))
+    if issues:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "층별 재료 모드가 올바르지 않다", issues=tuple(issues))
+    return tuple((m, mode) for m, (_, mode) in sorted(seen.items())  # type: ignore[misc]
+                 if mode != "auto")
+
+
+def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
+    issues: list[Issue] = list(validate_package(pkg))
+
+    def bad(path: str, msg: str) -> None:
+        issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
+
+    jig = setup.jig
     if setup.orientation not in ("front", "rear"):
         bad("setup.orientation", f"알 수 없는 배치 방향: {setup.orientation!r}")
     for f in ("support_radius_mm", "support_span_mm", "punch_radius_mm",

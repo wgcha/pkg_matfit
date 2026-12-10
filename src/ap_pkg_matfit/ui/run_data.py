@@ -68,6 +68,7 @@ def is_demo(root: Path, run_id: str) -> bool:
 # ---------------------------------------------------------------- 파이프라인 상태
 
 PENDING, RUNNING, DONE, FAILED, BLOCKED, CANCELLED = "pending", "running", "done", "failed", "blocked", "cancelled"
+AWAITING = "awaiting"            # 수동 Lock 확정 대기
 
 
 @dataclass
@@ -78,6 +79,7 @@ class Node:
     state: str = PENDING
     done: int = 0
     planned: int | None = None
+    column: int = -1                 # 플로차트 열(같은 열 = 같은 Wave, 세로로 나란히). -1이면 목록 순서
 
 
 def _test_label(test_id: str) -> str:
@@ -88,26 +90,50 @@ def _test_label(test_id: str) -> str:
     return test_id.partition("@")[0]
 
 
+test_label = _test_label
+
+
 def pipeline_nodes(plan: Mapping[str, Any] | None) -> list[Node]:
-    """환경 → 모델·메쉬 → Stage i(시험) → Lock → … → 검증 → 승인·발행."""
-    nodes = [Node("env", "환경", "프로필·입력"), Node("model", "모델·메쉬", "덱 생성")]
+    """환경 → 모델·메쉬 → Wave별 Stage(같은 Wave는 같은 열) → Lock → … → 검증 → 승인·발행."""
+    nodes = [Node("env", "환경", "프로필·입력", column=0), Node("model", "모델·메쉬", "덱 생성", column=1)]
     stages = (plan or {}).get("stages") or [
         {"stage_id": "static_fit", "kind": "fit", "test_id": "bending", "lock_output": "static_properties"},
         {"stage_id": "impact_fit", "kind": "fit", "test_id": "impact"},
         {"stage_id": "validation", "kind": "validate", "test_id": "impact"}]
-    fit_no = 0
     if (plan or {}).get("mode") == "model_only":
         return nodes
-    for st in stages:
-        sid = str(st.get("stage_id"))
-        if st.get("kind") == "validate":
-            nodes.append(Node(sid, "검증", "독립 순위"))
-            continue
-        fit_no += 1
-        nodes.append(Node(sid, f"Stage {fit_no}", _test_label(str(st.get("test_id", "")))))
-        if st.get("lock_output"):
-            nodes.append(Node(f"lock:{sid}", "Lock", str(st.get("lock_output"))))
-    nodes.append(Node("approve", "승인·발행", "검토"))
+    col = 2
+    fit_no = 0
+    groups: list[list[Mapping[str, Any]]] = []
+    for i, st in enumerate(stages):
+        wave = st.get("wave", i)
+        if groups and st.get("kind") != "validate" and groups[-1][0].get("kind") != "validate" \
+                and groups[-1][0].get("wave", -1) == wave:
+            groups[-1].append(st)
+        else:
+            groups.append([st])
+    for grp in groups:
+        locks: list[Node] = []
+        for st in grp:
+            sid = str(st.get("stage_id"))
+            if st.get("kind") == "validate":
+                nodes.append(Node(sid, "검증", "독립 순위", column=col))
+                continue
+            fit_no += 1
+            sub = _test_label(str(st.get("test_id", "")))
+            if len(grp) > 1:
+                sub = f"{sub} · 병렬"
+            nodes.append(Node(sid, f"Stage {fit_no}", sub, column=col))
+            if st.get("lock_output"):
+                manual = st.get("lock_confirmation") == "manual"
+                locks.append(Node(f"lock:{sid}", "Lock", f"{st.get('lock_output')}{' · 수동 확정' if manual else ''}"))
+        col += 1
+        for n in locks:
+            n.column = col
+            nodes.append(n)
+        if locks:
+            col += 1
+    nodes.append(Node("approve", "승인·발행", "검토", column=col))
     return nodes
 
 
@@ -119,26 +145,34 @@ class PipelineTracker:
         self._by = {n.key: n for n in self.nodes}
         self.current: str | None = None
         self._approved = False
+        self.awaiting: list[str] = []          # Lock 확정 대기 Stage ID(이벤트 순)
 
     def node(self, key: str) -> Node | None:
         return self._by.get(key)
 
     def _finish_before(self, key: str) -> None:
+        """`key` 노드보다 앞 열(같은 Wave는 제외)의 미완료 노드를 완료로 둔다."""
+        target = self._by[key]
         for n in self.nodes:
             if n.key == key:
                 break
-            if n.state in (PENDING, RUNNING):
+            if n.column >= 0 and target.column >= 0 and n.column >= target.column:
+                continue
+            if n.state in (PENDING, RUNNING, AWAITING):
                 n.state = DONE
 
     def feed(self, ev: Any) -> None:
         code = str(ev.message_code)
         sid = ev.stage_id
         if code == "RUN_QUEUED":
-            self._by["env"].state = RUNNING
+            if self._by["env"].state == PENDING:
+                self._by["env"].state = RUNNING
         elif code == "RUN_STARTED":
-            self._by["env"].state = DONE
-            self._by["model"].state = RUNNING
-            self.current = "model"
+            if self._by["env"].state != DONE:
+                self._by["env"].state = DONE
+            if self._by["model"].state != DONE:
+                self._by["model"].state = RUNNING
+                self.current = "model"
         elif code == "MODEL_WRITTEN":
             m = self._by["model"]
             m.state, m.done, m.planned = RUNNING, ev.done_count, ev.planned_count
@@ -158,6 +192,21 @@ class PipelineTracker:
                 self._by[sid].state = BLOCKED
         elif code == "LOCK_WRITTEN" and sid is not None and f"lock:{sid}" in self._by:
             self._by[f"lock:{sid}"].state = DONE
+        elif code == "LOCK_AWAITING" and sid is not None:
+            if sid in self._by and self._by[sid].state in (PENDING, RUNNING):
+                self._by[sid].state = DONE
+            lk = self._by.get(f"lock:{sid}")
+            if lk is not None:
+                lk.state = AWAITING
+            if sid not in self.awaiting:
+                self.awaiting.append(sid)
+        elif code == "LOCK_CONFIRMED" and sid is not None:
+            lk = self._by.get(f"lock:{sid}")
+            if lk is not None:
+                lk.state = DONE
+                lk.subtitle = lk.subtitle.split(" · ")[0] + " · 확정됨"
+            if sid in self.awaiting:
+                self.awaiting.remove(sid)
         elif code == "STAGE_FINISHED" and sid in self._by:
             n = self._by[sid]
             if n.state != BLOCKED:
@@ -166,15 +215,16 @@ class PipelineTracker:
                 n.done = n.planned
         elif code in ("RUN_FINISHED", "RUN_CANCELLED", "RUN_INTERRUPTED"):
             st = str(ev.state)
+            self.awaiting.clear()
             if st in ("succeeded", "completed_with_warnings"):
                 for n in self.nodes:
-                    if n.key != "approve" and n.state in (PENDING, RUNNING):
+                    if n.key != "approve" and n.state in (PENDING, RUNNING, AWAITING):
                         n.state = DONE
                 self._by["approve"].state = RUNNING
             else:
                 bad = {"gate_blocked": BLOCKED, "cancelled": CANCELLED, "interrupted": CANCELLED}.get(st, FAILED)
                 for n in self.nodes:
-                    if n.state == RUNNING:
+                    if n.state in (RUNNING, AWAITING):
                         n.state = bad
         elif code == "APPROVAL_RECORDED":
             self._approved = str(ev.detail).split()[-1:] == ["approved"]

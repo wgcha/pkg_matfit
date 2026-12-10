@@ -15,6 +15,7 @@ class RunStatus(StrEnum):
     GATE_BLOCKED = "gate_blocked"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    AWAITING_LOCK = "awaiting_lock"   # manual Lock 확정 대기(비종료)
 
 
 TERMINAL = frozenset({RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS,
@@ -43,6 +44,8 @@ class MessageCode(StrEnum):
     REPORT_WRITTEN = "REPORT_WRITTEN"
     APPROVAL_RECORDED = "APPROVAL_RECORDED"
     PUBLISHED = "PUBLISHED"
+    LOCK_AWAITING = "LOCK_AWAITING"
+    LOCK_CONFIRMED = "LOCK_CONFIRMED"
 
 
 @dataclass(frozen=True, slots=True)

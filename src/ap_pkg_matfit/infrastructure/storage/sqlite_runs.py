@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS checkpoints(
   PRIMARY KEY(run_id, seq));
 """
 _ACTIVE = (RunStatus.RUNNING.value, RunStatus.WAITING_LICENSE.value)
+# 소유 작업자 없이 머무는 상태: 커밋 때 owner·lease를 비운다(awaiting_lock은 claim_next가 집지 않는다)
+_UNOWNED = TERMINAL | {RunStatus.AWAITING_LOCK}
 
 
 def _parse(ts: str) -> datetime:
@@ -189,7 +191,7 @@ class SqliteRunStore:  # RunStore
                 sets.append("status=?")
                 args.append(update.status.value)
             final = update.status or RunStatus(row["status"])
-            if final in TERMINAL:
+            if final in _UNOWNED:
                 sets += ["owner=NULL", "lease_expires_utc=NULL"]
             elif row["owner"] is not None:  # 소유 작업자의 커밋은 heartbeat를 겸한다
                 sets += ["heartbeat_utc=?", "lease_expires_utc=?"]
@@ -249,7 +251,7 @@ class SqliteRunStore:  # RunStore
         with self._tx() as con:
             row = self._row(con, run_id)
             status = RunStatus(row["status"])
-            if status in (RunStatus.QUEUED, RunStatus.INTERRUPTED):
+            if status in (RunStatus.QUEUED, RunStatus.INTERRUPTED, RunStatus.AWAITING_LOCK):
                 con.execute("UPDATE runs SET status=?, cancel_requested=1, error_code=?, owner=NULL, "
                             "lease_expires_utc=NULL, updated_utc=? WHERE run_id=?",
                             (RunStatus.CANCELLED.value, str(ErrorCode.CANCELLED), now, run_id))

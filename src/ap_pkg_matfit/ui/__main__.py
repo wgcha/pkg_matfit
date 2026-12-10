@@ -75,7 +75,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             state["worker"] = w
         elif not args.no_worker:
             _ensure_worker_for_pending(new_app)
-        win = MainWindow(new_app)
+        if new_app.user_settings is not None:
+            try:
+                new_app.user_settings.add_recent_project(str(new_app.project_root))
+            except Exception as e:  # noqa: BLE001 - 최근 목록은 보조 정보
+                print(f"최근 프로젝트 기록 실패: {e}", file=sys.stderr)
+
+        def factory(root: Path) -> App:
+            """템플릿 새 프로젝트용(worker 없이 프로젝트 파일만 만든다)."""
+            return build_app(Path(root), args.profile, AppOverrides(launch_worker=False))
+
+        win = MainWindow(new_app, app_factory=factory)
         win.project_open_requested.connect(open_project)
         win.show()
         state["window"] = win

@@ -1,0 +1,1013 @@
+"""CHIT 시험기 서브탭("2. PKG·지그 모델" 안)과 절차 탭의 케이스 ↔ 시험 레시피 연결 표.
+
+흐름: 시험기 .k 가져오기(또는 대역 시험기) → 파트 역할(고정/대체/제외)·인터페이스 → 지지/받침판/PCB/패키지 위치/
+팁/메쉬 칸 → [형상·메쉬 생성](3D: 고정 시험기 회색 + 생성 파트 색, 검사) → [시험 레시피 확정](불변 스냅샷).
+
+UI는 `App.rigs`(RigService)·`App.rig_recipes`(RigRecipeService)·`ProjectService.link_rig_recipe`만 부른다.
+폼 ↔ 초안 변환·즉시 검사는 `ui/chit_model.py`(Qt 비의존). 생성(~0.5 s)·확정(model.k 쓰기)·가져오기는
+`BackgroundTask`(QThread)로 돌리고 진행 표시를 띄운다.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Callable
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea,
+                               QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+
+from ap_pkg_matfit.application.rig_recipes import snapshot_dir
+from ap_pkg_matfit.ui import _files, chit_model as cm, theme
+from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui._tasks import BackgroundTask
+from ap_pkg_matfit.ui.mesh_view import ROLE_COLORS, MeshViewer
+from ap_pkg_matfit.ui.view_models import describe_error
+
+STANDIN_ID = "chit_standin"
+PART_COLUMNS = ("PID", "이름", "요소", "절점", "bbox 치수 [mm]", "출처", "역할")
+C_ROLE = len(PART_COLUMNS) - 1
+# 칸 묶음 → 열(지그·위치 | PCB | 팁·메쉬). 지지/받침판은 하중 조건에 맞는 것만 보인다.
+_GROUP_COLUMN = {"supports": 0, "plate": 0, "placement": 0, "pcb": 1, "tip": 2, "mesh": 2}
+
+
+def link_key(recipe_id: str, recipe_hash: str) -> str:
+    """연결 콤보 항목 값(`id|hash`)."""
+    return f"{recipe_id}|{recipe_hash}"
+
+
+def _time_text(ts: float | None) -> str:
+    return _dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else "-"
+
+
+class ChitPanel(QWidget):
+    """시험기(CHIT) 서브탭."""
+    recipe_confirmed = Signal(str, str)        # recipe_id, recipe_hash
+
+    def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._app = app
+        self.rigs = getattr(app, "rigs", None)
+        self.recipes = getattr(app, "rig_recipes", None)
+        self._task: BackgroundTask | None = None
+        self._pending: tuple[str, Callable[[object], None]] = ("", lambda _r: None)
+        self._draft: Any = None                # 현재 초안(RigRecipeDraft)
+        self._preview: Any = None               # 마지막 ChitPreview
+        self._preview_values: dict[str, Any] | None = None
+        self._confirmed: Any = None             # 현재 레시피의 최신 확정(RigRecipe)
+        self._confirmed_values: dict[str, Any] | None = None
+        self._loading = False
+
+        # ---------------------------------------------------------- 시험기
+        self.rig_combo = QComboBox()
+        self.rig_combo.setMinimumWidth(160)
+        self.rig_id_edit = QLineEdit()
+        self.rig_id_edit.setPlaceholderText("새 rig ID(비우면 파일 이름)")
+        self.import_btn = QPushButton("시험기 .k 가져오기…")
+        self.standin_btn = QPushButton("대역 시험기 사용")
+        self.standin_badge = QLabel("대역 시험기")
+        theme.set_badge(self.standin_badge, "info")
+        self.mesh_badge = QLabel("메쉬 없음 — 검토만 가능, 실행 불가")
+        theme.set_badge(self.mesh_badge, "danger")
+        for b in (self.standin_badge, self.mesh_badge):
+            b.setVisible(False)
+        self.rig_info = QLabel("시험기를 가져오세요.")
+        theme.muted(self.rig_info)
+        self.part_table = theme.Table(PART_COLUMNS, "시험기를 가져오면 파트가 표시됩니다.")
+        self.part_table.verticalHeader().setDefaultSectionSize(32)
+        self.axis_combo = QComboBox()
+        for a in ("-x", "+x", "-y", "+y", "-z", "+z"):
+            self.axis_combo.addItem(a, a)
+        self.mount_combo = QComboBox()
+        self.center_spins = [self._dspin(-1.0e5, 1.0e5, 3) for _ in range(3)]
+        self.force_combo = QComboBox()
+        self.iface_btn = QPushButton("인터페이스 저장")
+        self.issue_table = theme.Table(["위치", "내용"], "판독 경고가 없습니다.")
+        self.drop_table = theme.Table(["종류", "ID", "사유"], "시험 레시피를 확정하면 rig_fixed.k 제외·삭제 보고가 표시됩니다.")
+        self.drop_label = QLabel("")
+        theme.muted(self.drop_label)
+        self.drop_label.setWordWrap(True)
+
+        rig_tab = QWidget()
+        rl = QVBoxLayout(rig_tab)
+        rl.setContentsMargins(0, 8, 0, 0)
+        rl.setSpacing(8)
+        r1 = QHBoxLayout()
+        r1.setSpacing(6)
+        r1.addWidget(QLabel("시험기"))
+        r1.addWidget(self.rig_combo, 1)
+        r1.addWidget(self.standin_btn)
+        r1.addWidget(self.import_btn)
+        rl.addLayout(r1)
+        r2 = QHBoxLayout()
+        r2.setSpacing(6)
+        r2.addWidget(self.rig_id_edit, 1)
+        r2.addWidget(self.standin_badge)
+        r2.addWidget(self.mesh_badge)
+        rl.addLayout(r2)
+        rl.addWidget(self.rig_info)
+        iface = QWidget()
+        il = QFormLayout(iface)
+        il.setContentsMargins(4, 8, 4, 4)
+        il.setVerticalSpacing(6)
+        il.addRow("충격 축", self.axis_combo)
+        il.addRow("장착 파트", self.mount_combo)
+        crow = QHBoxLayout()
+        for lab, sp in zip("xyz", self.center_spins):
+            crow.addWidget(QLabel(lab))
+            crow.addWidget(sp, 1)
+        il.addRow("장착 중심 [mm]", crow)
+        il.addRow("힘 채널", self.force_combo)
+        il.addRow("", self.iface_btn)
+        drop = QWidget()
+        dl = QVBoxLayout(drop)
+        dl.setContentsMargins(0, 6, 0, 0)
+        dl.addWidget(self.drop_label)
+        dl.addWidget(self.drop_table, 1)
+        self.rig_sub = QTabWidget()
+        self.rig_sub.addTab(iface, "인터페이스")
+        self.rig_sub.addTab(self.issue_table, "판독 경고")
+        self.rig_sub.addTab(drop, "rig_fixed 제외·삭제")
+        rsplit = QSplitter(Qt.Vertical)
+        rsplit.setChildrenCollapsible(False)
+        rsplit.addWidget(self.part_table)
+        rsplit.addWidget(self.rig_sub)
+        rsplit.setSizes([330, 150])
+        rl.addWidget(rsplit, 1)
+
+        # ---------------------------------------------------------- 지그·PCB·팁
+        self.recipe_combo = QComboBox()
+        self.recipe_combo.setMinimumWidth(170)
+        self.new_id_edit = QLineEdit()
+        self.new_id_edit.setPlaceholderText("새 시험 레시피 ID")
+        self.new_btn = QPushButton("새 초안")
+        self.load_combo = QComboBox()
+        for k, v in cm.LOAD_LABELS.items():
+            self.load_combo.addItem(v, k)
+        self.side_combo = QComboBox()
+        for k, v in cm.SIDE_LABELS.items():
+            self.side_combo.addItem(v, k)
+        self.rot_combo = QComboBox()
+        self.rot_combo.addItem("0°", 0)
+        self.rot_combo.addItem("90°", 90)
+        self.tip_mat_combo = QComboBox()
+        for k, v in cm.TIP_MATERIALS.items():
+            self.tip_mat_combo.addItem(v, k)
+        self.pocket_check = QCheckBox("후면 관통 창")
+        self.spins: dict[str, QDoubleSpinBox | QSpinBox] = {}
+        self.groups: dict[str, QGroupBox] = {}
+        grid = QHBoxLayout()
+        grid.setSpacing(8)
+        cols = [QVBoxLayout() for _ in range(3)]
+        for c in cols:
+            c.setSpacing(8)
+            grid.addLayout(c, 1)
+        for gk, title, fields in cm.GROUPS:
+            box = QGroupBox(title)
+            form = QFormLayout(box)
+            form.setVerticalSpacing(4)
+            form.setHorizontalSpacing(8)
+            for f in fields:
+                sp: QDoubleSpinBox | QSpinBox
+                if f.integer:
+                    sp = QSpinBox()
+                    sp.setRange(int(f.lo), int(f.hi))
+                    sp.setKeyboardTracking(False)
+                else:
+                    sp = self._dspin(f.lo, f.hi, f.decimals)
+                sp.setMaximumWidth(96)
+                sp.valueChanged.connect(self._form_changed)
+                self.spins[f.key] = sp
+                form.addRow(f.label, sp)
+            if gk == "plate":
+                form.addRow("", self.pocket_check)
+            if gk == "placement":
+                form.addRow("회전", self.rot_combo)
+            if gk == "tip":
+                form.addRow("재질", self.tip_mat_combo)
+            self.groups[gk] = box
+            cols[_GROUP_COLUMN[gk]].addWidget(box)
+        for c in cols:
+            c.addStretch(1)
+        for c in (self.load_combo, self.side_combo, self.rot_combo, self.tip_mat_combo):
+            c.currentIndexChanged.connect(self._form_changed)
+        self.pocket_check.toggled.connect(self._form_changed)
+        holder = QWidget()
+        hl = QVBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 4, 0)
+        hl.addLayout(grid)
+        hl.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(holder)
+        self.generate_btn = QPushButton("형상·메쉬 생성")
+        theme.set_role("primary", self.generate_btn)
+        self.confirm_btn = QPushButton("시험 레시피 확정")
+        self.confirm_btn.setEnabled(False)
+        self.state_badge = QLabel("초안 없음")
+        theme.set_badge(self.state_badge, "neutral")
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setMaximumWidth(140)
+        self.progress.setMaximumHeight(14)
+        self.progress.setTextVisible(False)
+        self.progress.setVisible(False)
+        self.message = QLabel("")
+        self.message.setWordWrap(True)
+        theme.muted(self.message)
+
+        spec_tab = QWidget()
+        sl = QVBoxLayout(spec_tab)
+        sl.setContentsMargins(0, 8, 0, 0)
+        sl.setSpacing(8)
+        s1 = QHBoxLayout()
+        s1.setSpacing(6)
+        s1.addWidget(QLabel("시험 레시피"))
+        s1.addWidget(self.recipe_combo, 1)
+        s1.addWidget(self.new_id_edit)
+        s1.addWidget(self.new_btn)
+        sl.addLayout(s1)
+        s2 = QHBoxLayout()
+        s2.setSpacing(6)
+        s2.addWidget(QLabel("하중 조건"))
+        s2.addWidget(self.load_combo, 1)
+        s2.addWidget(self.side_combo, 1)
+        sl.addLayout(s2)
+        sl.addWidget(scroll, 1)
+
+        # ---------------------------------------------------------- 확정 목록
+        self.confirmed_table = theme.Table(["시험 레시피", "해시", "확정 시각", "조건", "연결 케이스"],
+                                           "확정된 시험 레시피가 없습니다.")
+        list_tab = QWidget()
+        ll = QVBoxLayout(list_tab)
+        ll.setContentsMargins(0, 8, 0, 0)
+        hint = QLabel("확정본은 불변 스냅샷입니다(test_recipes/<id>/<hash12>/). 케이스 연결은 '4. 절차' 탭에서 합니다.")
+        hint.setWordWrap(True)
+        theme.muted(hint)
+        ll.addWidget(hint)
+        ll.addWidget(self.confirmed_table, 1)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(rig_tab, "① 시험기 가져오기·역할")
+        self.tabs.addTab(spec_tab, "② 지그·PCB·팁")
+        self.tabs.addTab(list_tab, "③ 확정 목록")
+        setup, setl = theme.card("시험기(CHIT)", "시험기 .k는 고정 · 팁·지그·PCB·패키지만 파라미터 → 생성·검사 → "
+                                              "확정한 시험 레시피 위에서 물성 최적화", spacing=8)
+        setl.addWidget(self.tabs, 1)
+        brow = QHBoxLayout()
+        brow.setSpacing(8)
+        brow.addWidget(self.generate_btn)
+        brow.addWidget(self.confirm_btn)
+        brow.addWidget(self.progress)
+        brow.addWidget(self.state_badge)
+        brow.addStretch(1)
+        setl.addLayout(brow)
+        setl.addWidget(self.message)
+
+        # ---------------------------------------------------------- 3D·검사
+        self.viewer = MeshViewer()
+        self.viewer.canvas.empty_text = "시험기를 고르거나 [형상·메쉬 생성]을 누르면 3D가 표시됩니다."
+        view, vl = theme.card(spacing=8)
+        vh = QHBoxLayout()
+        self.view_title = QLabel("3D 미리보기")
+        self.view_title.setObjectName("cardTitle")
+        vh.addWidget(self.view_title)
+        vh.addStretch(1)
+        vl.addLayout(vh)
+        vl.addWidget(self.viewer, 1)
+        self.check_summary = QLabel("검사 결과 없음")
+        theme.muted(self.check_summary)
+        self.checks_box = QWidget()
+        self.checks_grid = QGridLayout(self.checks_box)
+        self.checks_grid.setContentsMargins(0, 0, 0, 0)
+        self.checks_grid.setHorizontalSpacing(6)
+        self.checks_grid.setVerticalSpacing(6)
+        self.check_table = theme.Table(["항목", "결과", "값", "기준", "상세"], "형상·메쉬를 생성하면 검사 결과가 표시됩니다.")
+        checks, cl = theme.card("메쉬 검사", spacing=6)
+        cl.addWidget(self.check_summary)
+        cl.addWidget(self.checks_box)
+        cl.addWidget(self.check_table, 1)
+        right = QSplitter(Qt.Vertical)
+        right.setChildrenCollapsible(False)
+        right.addWidget(view)
+        right.addWidget(checks)
+        right.setSizes([560, 250])
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.addWidget(setup)
+        split.addWidget(right)
+        split.setSizes([740, 620])
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.addWidget(split, 1)
+
+        self._set_checks(None)
+        self.import_btn.clicked.connect(self._pick_rig_file)
+        self.standin_btn.clicked.connect(self.use_standin)
+        self.rig_combo.activated.connect(lambda _i: self.select_rig(self.rig_combo.currentData()))
+        self.iface_btn.clicked.connect(self.save_interface)
+        self.recipe_combo.activated.connect(lambda _i: self.select_recipe(self.recipe_combo.currentData()))
+        self.new_btn.clicked.connect(lambda: self.new_draft(self.new_id_edit.text().strip()))
+        self.generate_btn.clicked.connect(self.generate)
+        self.confirm_btn.clicked.connect(self.confirm)
+        self.tabs.currentChanged.connect(self._tab_changed)
+        if self.rigs is None or self.recipes is None:
+            for w in (self.import_btn, self.standin_btn, self.generate_btn, self.new_btn):
+                w.setEnabled(False)
+            self.message.setText("이 앱 구성에는 시험기(CHIT) 서비스가 없습니다.")
+            return
+        self.reload()
+
+    # ================================================================ 공통
+    @staticmethod
+    def _dspin(lo: float, hi: float, decimals: int) -> QDoubleSpinBox:
+        sp = QDoubleSpinBox()
+        sp.setRange(lo, hi)
+        sp.setDecimals(decimals)
+        sp.setKeyboardTracking(False)
+        return sp
+
+    @property
+    def busy(self) -> bool:
+        return self._task is not None and self._task.isRunning()
+
+    def wait(self, timeout_ms: int = 60000) -> None:
+        if self._task is not None:
+            self._task.wait(timeout_ms)
+
+    def _run(self, what: str, fn: Callable[[], object], done: Callable[[object], None]) -> bool:
+        """서비스 호출을 QThread에서 실행하고 진행 표시를 띄운다. 이미 실행 중이면 False."""
+        if self.busy:
+            return False
+        self._say(f"{what} 중…", "neutral")
+        self.progress.setVisible(True)
+        for w in (self.generate_btn, self.confirm_btn, self.import_btn, self.standin_btn, self.new_btn):
+            w.setEnabled(False)
+        task = BackgroundTask(fn, self)
+        self._pending = (what, done)
+        # 바운드 메서드로 연결해야 결과 처리가 UI 스레드(큐 연결)에서 돈다
+        task.succeeded.connect(self._task_ok)
+        task.failed.connect(self._task_failed)
+        task.finished.connect(self._task_finished)
+        self._task = task
+        task.start()
+        return True
+
+    def _task_ok(self, result: object) -> None:
+        self._pending[1](result)
+
+    def _task_failed(self, exc: object) -> None:
+        self._say(f"{self._pending[0]} 실패\n{describe_error(exc)}", "danger")  # type: ignore[arg-type]
+
+    def _task_finished(self) -> None:
+        self.progress.setVisible(False)
+        for w in (self.generate_btn, self.import_btn, self.standin_btn, self.new_btn):
+            w.setEnabled(True)
+        self._update_state()
+
+    def _say(self, text: str, tone: str = "neutral") -> None:
+        self.message.setText(text)
+        theme.set_tone(self.message, tone if tone != "neutral" else "")
+
+    def reload(self) -> None:
+        """rig·레시피 목록을 다시 읽는다(선택 유지)."""
+        if self.rigs is None or self.recipes is None:
+            return
+        cur_rig = self.rig_combo.currentData()
+        self.rig_combo.blockSignals(True)
+        self.rig_combo.clear()
+        for rec in self.rigs.list():
+            self.rig_combo.addItem(rec.model.rig_id, rec.model.rig_id)
+        self.rig_combo.blockSignals(False)
+        cur_recipe = self.recipe_combo.currentData()
+        self._reload_recipes()
+        self._reload_confirmed()
+        rig = cur_rig if self.rig_combo.findData(cur_rig) >= 0 else self.rig_combo.itemData(0)
+        if rig:
+            self.select_rig(rig, show=self.tabs.currentIndex() == 0)
+        rid = cur_recipe if self.recipe_combo.findData(cur_recipe) >= 0 else self.recipe_combo.itemData(0)
+        if rid and self._draft is None:
+            self.select_recipe(rid)
+
+    # ================================================================ 시험기
+    def _pick_rig_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "시험기 LS-DYNA 키워드 파일", str(self._app.project_root),
+                                              "LS-DYNA keyword (*.k *.key *.dyn);;모든 파일 (*)")
+        if path:
+            self.import_rig(path, self.rig_id_edit.text().strip() or cm.safe_rig_id(Path(path).stem))
+
+    def import_rig(self, path: str, rig_id: str) -> bool:
+        assert self.rigs is not None
+        rigs = self.rigs
+
+        def done(rec: object) -> None:
+            self.reload()
+            self.select_rig(rec.model.rig_id)  # type: ignore[attr-defined]
+            self.tabs.setCurrentIndex(0)
+            n = len(rec.model.parts)  # type: ignore[attr-defined]
+            self._say(f"가져옴: {rig_id} · 파트 {n}개 · 원본 바이트 보존(sha {rec.model.sha256[:12]})",  # type: ignore[attr-defined]
+                      "success")
+        return self._run("시험기 가져오기", lambda: rigs.import_rig(Path(path), rig_id), done)
+
+    def use_standin(self) -> bool:
+        """내장 대역 시험기(`App.standin_rig`). 이미 가져왔으면 그것을 고른다."""
+        assert self.rigs is not None
+        if any(r.model.rig_id == STANDIN_ID for r in self.rigs.list()):
+            self.select_rig(STANDIN_ID)
+            self.tabs.setCurrentIndex(0)
+            self._say(f"대역 시험기 {STANDIN_ID}(이미 가져옴)", "success")
+            return True
+        return self.import_rig(str(self._app.standin_rig), STANDIN_ID)
+
+    def current_rig(self) -> Any:
+        rid = self.rig_combo.currentData()
+        return self.rigs.get(rid) if (rid and self.rigs is not None) else None
+
+    def select_rig(self, rig_id: str | None, show: bool = True) -> None:
+        if not rig_id or self.rigs is None:
+            return
+        i = self.rig_combo.findData(rig_id)
+        if i >= 0:
+            self.rig_combo.setCurrentIndex(i)
+        try:
+            rec = self.rigs.get(rig_id)
+        except Exception as e:  # noqa: BLE001
+            self._say(describe_error(e), "danger")
+            return
+        m = rec.model
+        self.standin_badge.setVisible(bool(m.standin))
+        self.mesh_badge.setVisible(not m.has_mesh)
+        roles = dict(rec.config.roles)
+        n_rep = sum(1 for r in roles.values() if r == "replace")
+        n_drop = sum(1 for r in roles.values() if r == "drop")
+        self.rig_info.setText(f"{m.source_name} · {m.size_bytes / 1024:,.0f} KB · sha {m.sha256[:12]} · 파트 {len(m.parts)}개 "
+                              f"(대체 {n_rep}, 제외 {n_drop}) · 재료 {len(m.materials)} · 접촉 {len(m.contacts)} · "
+                              f"종료 시간 {m.end_time_s if m.end_time_s is not None else '-'} s")
+        self._fill_parts(rec)
+        self._fill_interface(rec)
+        t = self.issue_table
+        t.setRowCount(len(m.issues))
+        for r, iss in enumerate(m.issues):
+            t.setItem(r, 0, QTableWidgetItem(iss.path))
+            t.setItem(r, 1, QTableWidgetItem(iss.message))
+        self.rig_sub.setTabText(1, f"판독 경고 ({len(m.issues)})")
+        self._fill_drops(rig_id)
+        if show:
+            self.show_rig(rec)
+
+    def _fill_parts(self, rec: Any) -> None:
+        t = self.part_table
+        rows = cm.part_rows(rec.model, rec.config)
+        for r in range(t.rowCount()):                  # 옛 콤보는 지연 삭제라 즉시 숨긴다(잔상 방지)
+            w = t.cellWidget(r, C_ROLE)
+            if w is not None:
+                w.hide()
+                t.removeCellWidget(r, C_ROLE)
+        t.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            for c, v in enumerate(row[:-1]):
+                t.setItem(r, c, QTableWidgetItem(str(v)))
+            combo = QComboBox()
+            for k, lab in cm.ROLE_LABELS.items():
+                combo.addItem(lab, k)
+            combo.setCurrentIndex(max(0, combo.findData(row[-1])))
+            combo.currentIndexChanged.connect(lambda _i, pid=row[0], cb=combo: self._role_picked(pid, cb.currentData()))
+            t.setCellWidget(r, C_ROLE, combo)
+            t.setRowHeight(r, 32)
+        QTimer.singleShot(0, self._part_widths)
+        self._part_widths()
+
+    def _part_widths(self) -> None:
+        hh = self.part_table.horizontalHeader()
+        for c, w in enumerate((82, 130, 62, 62, 150, 56)):
+            hh.resizeSection(c, w)
+
+    def role_combo(self, pid: int) -> QComboBox | None:
+        for r in range(self.part_table.rowCount()):
+            it = self.part_table.item(r, 0)
+            if it is not None and it.text() == str(pid):
+                return self.part_table.cellWidget(r, C_ROLE)  # type: ignore[return-value]
+        return None
+
+    def _role_picked(self, pid: int, role: str) -> None:
+        # set_role이 표(보낸 콤보 포함)를 다시 만들므로 시그널 처리 밖에서 저장한다
+        QTimer.singleShot(0, lambda: self.set_role(pid, role))
+
+    def set_role(self, pid: int, role: str) -> bool:
+        """역할 콤보 변경 → 즉시 저장(`RigService.set_roles`). 오류면 표를 되돌린다."""
+        rec = self.current_rig()
+        if rec is None or self.rigs is None:
+            return False
+        try:
+            rec = self.rigs.set_roles(rec.model.rig_id, {int(pid): role})
+        except Exception as e:  # noqa: BLE001
+            self._say(describe_error(e), "danger")
+            self.select_rig(rec.model.rig_id)
+            return False
+        self._say(f"역할 저장: PID {pid} → {cm.ROLE_LABELS.get(role, role)} "
+                  "(시험 레시피에는 다음 [형상·메쉬 생성]부터 반영)", "success")
+        self.select_rig(rec.model.rig_id, show=True)
+        self._update_state()
+        return True
+
+    def _fill_interface(self, rec: Any) -> None:
+        m, ifc = rec.model, rec.config.interface
+        roles = dict(rec.config.roles)
+        self.axis_combo.setCurrentIndex(max(0, self.axis_combo.findData(ifc.impact_axis)))
+        self.mount_combo.clear()
+        for p in sorted(m.parts, key=lambda q: q.pid):
+            if roles.get(p.pid) == "fixed":
+                self.mount_combo.addItem(f"{p.pid} {p.name.strip()}", p.pid)
+        self.mount_combo.setCurrentIndex(max(0, self.mount_combo.findData(ifc.mount_pid)))
+        for sp, v in zip(self.center_spins, ifc.mount_center):
+            sp.setValue(float(v))
+        self.force_combo.clear()
+        for c in sorted(m.contacts, key=lambda k: k.cid):
+            self.force_combo.addItem(f"rig 접촉 {c.cid} {c.title or c.keyword}", f"rig:{c.cid}")
+        self.force_combo.addItem("팁 접촉(생성)", "tip:0")
+        f = ifc.force
+        key = f"rig:{f.entity_id}" if f.contact == "rig" else "tip:0"
+        self.force_combo.setCurrentIndex(max(0, self.force_combo.findData(key)))
+
+    def save_interface(self) -> bool:
+        rec = self.current_rig()
+        if rec is None or self.rigs is None:
+            return False
+        ifc = rec.config.interface
+        contact, _sep, eid = str(self.force_combo.currentData() or "tip:0").partition(":")
+        axis = str(self.axis_combo.currentData())
+        force = replace(ifc.force, contact=contact, entity_id=int(eid), component=axis[1])
+        new = replace(ifc, impact_axis=axis, mount_pid=int(self.mount_combo.currentData() or 0),
+                      mount_center=tuple(float(s.value()) for s in self.center_spins), force=force)
+        try:
+            self.rigs.set_interface(rec.model.rig_id, new)
+        except Exception as e:  # noqa: BLE001
+            self._say(describe_error(e), "danger")
+            return False
+        self._say("인터페이스 저장(시험 레시피에는 다음 [형상·메쉬 생성]부터 반영)", "success")
+        self._update_state()
+        return True
+
+    def _fill_drops(self, rig_id: str) -> None:
+        """이 rig을 쓰는 최신 확정 시험 레시피의 rig_fixed.json(제외·삭제 보고)."""
+        rows: list[tuple[str, int, str]] = []
+        source = ""
+        if self.recipes is not None:
+            for s in self.recipes.list():
+                if not s.latest_hash:
+                    continue
+                base = snapshot_dir(s.recipe_id, s.latest_hash)
+                rj = _files.read_project_json(self._app.project_root, f"{base}/recipe.json")
+                if not rj or (rj.get("rig") or {}).get("rig_id") != rig_id:
+                    continue
+                rep = _files.read_project_json(self._app.project_root, f"{base}/rig_fixed.json") or {}
+                rows = [tuple(d) for d in rep.get("dropped", [])]  # type: ignore[misc]
+                source = (f"{cm.recipe_label(s.recipe_id, s.latest_hash)} 확정 기준 · 유지 파트 "
+                          f"{len(rep.get('kept_parts', []))}개 · 삭제 {len(rows)}건. 원본 의도와 다를 수 있으니 검토하세요.")
+                break
+        t = self.drop_table
+        t.setRowCount(len(rows))
+        for r, (kind, eid, why) in enumerate(rows):
+            for c, v in enumerate((kind, eid, why)):
+                t.setItem(r, c, QTableWidgetItem(str(v)))
+        self.drop_label.setText(source or "확정본이 없어 보고가 없습니다(확정 때 rig_fixed.k를 쓰며 보고를 남깁니다).")
+        self.rig_sub.setTabText(2, f"rig_fixed 제외·삭제 ({len(rows)})")
+
+    def show_rig(self, rec: Any) -> None:
+        """시험기만 3D: 역할별 색(고정 회색·대체 주황·제외 빨강). 메쉬가 없으면 bbox 상자."""
+        if self.rigs is None:
+            return
+        try:
+            scene = self.rigs.scene(rec.model.rig_id, roles=("fixed", "replace", "drop"))
+        except Exception as e:  # noqa: BLE001 - 보조 표시
+            self.viewer.canvas.clear()
+            self.viewer.info.setText(describe_error(e))
+            return
+        nodes, quads, pids = cm.scene_arrays(scene)
+        roles = dict(rec.config.roles)
+        colors = [ROLE_COLORS.get(roles.get(int(p), "fixed"), ROLE_COLORS["fixed"]) for p in pids]
+        legend = [(f"{cm.ROLE_LABELS[k]} 파트", ROLE_COLORS[k]) for k in ("fixed", "replace", "drop")
+                  if k in roles.values()]
+        kind = "경계면" if len(scene.quads) else "bbox 상자(메쉬 없음)"
+        self.view_title.setText(f"시험기 {rec.model.rig_id} · 파트 역할")
+        self.viewer.set_faces(nodes, quads, colors, legend, label=f"{kind} {len(quads):,}",
+                              home=cm.default_view(rec.config.interface.impact_axis),
+                              impact_dir=cm.impact_direction(rec.config.interface.impact_axis))
+
+    # ================================================================ 시험 레시피 초안
+    def _reload_recipes(self) -> None:
+        assert self.recipes is not None
+        self.recipe_combo.blockSignals(True)
+        self.recipe_combo.clear()
+        for s in self.recipes.list():
+            tag = "확정 " + str(len(s.confirmed)) if s.confirmed else "초안"
+            self.recipe_combo.addItem(f"{s.recipe_id}  ({tag})", s.recipe_id)
+        self.recipe_combo.blockSignals(False)
+        if self._draft is not None:
+            i = self.recipe_combo.findData(self._draft.recipe_id)
+            if i >= 0:
+                self.recipe_combo.setCurrentIndex(i)
+
+    def _reload_confirmed(self) -> None:
+        assert self.recipes is not None
+        try:
+            cases = self._app.project_service.load().cases
+        except Exception:  # noqa: BLE001
+            cases = ()
+        rows = []
+        for s in self.recipes.list():
+            for h in reversed(s.confirmed):
+                base = snapshot_dir(s.recipe_id, h)
+                rj = _files.read_project_json(self._app.project_root, f"{base}/recipe.json") or {}
+                ch = rj.get("chit") or {}
+                cond = f"{cm.LOAD_LABELS.get(ch.get('load_type'), '-')} · {ch.get('side', '-')}"
+                used = [c.case_id for c in cases if c.test_recipe_id == s.recipe_id and c.test_recipe_hash == h]
+                ts = _files.project_file_mtime(self._app.project_root, f"{base}/recipe.json")
+                rows.append((s.recipe_id + (" (최신)" if h == s.latest_hash else ""), h[:12], _time_text(ts), cond,
+                             ", ".join(used) or "-"))
+        t = self.confirmed_table
+        t.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            for c, v in enumerate(row):
+                it = QTableWidgetItem(v)
+                it.setToolTip(v)
+                t.setItem(r, c, it)
+        QTimer.singleShot(0, lambda: [t.horizontalHeader().resizeSection(c, w)
+                                      for c, w in enumerate((160, 104, 146, 150))])
+        self.tabs.setTabText(2, f"③ 확정 목록 ({len(rows)})")
+
+    def new_draft(self, recipe_id: str) -> bool:
+        """현재 rig·하중 조건으로 새 초안(rig 대체 파트 bbox에서 초기 치수) → 저장."""
+        rec = self.current_rig()
+        if self.recipes is None or rec is None:
+            self._say("먼저 시험기를 고르세요.", "warning")
+            return False
+        try:
+            pkgs = self._app.project_service.load().packages
+            if not pkgs:
+                raise ValueError("프로젝트에 패키지가 없습니다")
+            d = self.recipes.new_draft(recipe_id, rec.model.rig_id, pkgs[0].package_id,
+                                       self.load_combo.currentData(), self.side_combo.currentData())
+            self.recipes.save_draft(d)
+        except Exception as e:  # noqa: BLE001
+            self._say(describe_error(e), "danger")
+            return False
+        self._draft = None
+        self._reload_recipes()
+        self.select_recipe(recipe_id)
+        self._say(f"새 초안 {recipe_id}: {rec.model.rig_id}의 대체 파트 치수로 채웠습니다.", "success")
+        return True
+
+    def select_recipe(self, recipe_id: str | None) -> None:
+        if not recipe_id or self.recipes is None:
+            return
+        try:
+            draft = self.recipes.draft(recipe_id)
+        except Exception:  # noqa: BLE001 - 초안이 없으면 최신 확정본에서
+            try:
+                r = self.recipes.confirmed(recipe_id)
+            except Exception as e:  # noqa: BLE001
+                self._say(describe_error(e), "danger")
+                return
+            from ap_pkg_matfit.domain.chit_spec import RigRecipeDraft
+            draft = RigRecipeDraft(r.recipe_id, r.rig, r.package.package_id, r.chit)
+        self._draft = draft
+        i = self.recipe_combo.findData(recipe_id)
+        if i >= 0:
+            self.recipe_combo.setCurrentIndex(i)
+        try:
+            self._confirmed = self.recipes.confirmed(recipe_id)
+        except Exception:  # noqa: BLE001 - 미확정
+            self._confirmed = None
+        self._confirmed_values = (None if self._confirmed is None else
+                                  cm.to_values(replace(draft, chit=self._confirmed.chit)))
+        self._preview = None
+        self._preview_values = None
+        self.set_values(cm.to_values(draft))
+        if self.rig_combo.findData(draft.rig.rig_id) >= 0 and self.rig_combo.currentData() != draft.rig.rig_id:
+            self.select_rig(draft.rig.rig_id, show=False)
+        self._update_state()
+
+    # ---- 폼
+    def set_values(self, values: dict[str, Any]) -> None:
+        self._loading = True
+        try:
+            for k, sp in self.spins.items():
+                if k in values:
+                    sp.setValue(values[k])
+            self.load_combo.setCurrentIndex(max(0, self.load_combo.findData(values.get("load_type"))))
+            self.side_combo.setCurrentIndex(max(0, self.side_combo.findData(values.get("side"))))
+            self.rot_combo.setCurrentIndex(max(0, self.rot_combo.findData(values.get("placement.rotation_deg", 0))))
+            self.tip_mat_combo.setCurrentIndex(max(0, self.tip_mat_combo.findData(values.get("tip.material"))))
+            self.pocket_check.setChecked(bool(values.get("plate.pocket", True)))
+        finally:
+            self._loading = False
+        self._form_changed()
+
+    def values(self) -> dict[str, Any]:
+        v: dict[str, Any] = {k: (int(sp.value()) if isinstance(sp, QSpinBox) else float(sp.value()))
+                             for k, sp in self.spins.items()}
+        v["load_type"] = self.load_combo.currentData()
+        v["side"] = self.side_combo.currentData()
+        v["placement.rotation_deg"] = int(self.rot_combo.currentData() or 0)
+        v["tip.material"] = self.tip_mat_combo.currentData()
+        v["plate.pocket"] = self.pocket_check.isChecked()
+        return v
+
+    def set_value(self, key: str, value: float) -> None:
+        """칸 값 변경(시험·캡처용 공개 진입점)."""
+        self.spins[key].setValue(value)
+
+    def set_load(self, load_type: str, side: str | None = None) -> None:
+        self.load_combo.setCurrentIndex(self.load_combo.findData(load_type))
+        if side is not None:
+            self.side_combo.setCurrentIndex(self.side_combo.findData(side))
+
+    def current_draft(self) -> Any:
+        """폼 값 + 현재 rig 역할·인터페이스(rigs.get(id).config)를 반영한 초안."""
+        if self._draft is None:
+            return None
+        d = cm.apply_values(self._draft, self.values())
+        if self.rigs is not None:
+            try:
+                d = replace(d, rig=self.rigs.get(d.rig.rig_id).config)
+            except Exception:  # noqa: BLE001 - rig 없음은 서비스 검사가 알린다
+                pass
+        return d
+
+    def _form_changed(self, *_a: object) -> None:
+        if self._loading:
+            return
+        load = self.load_combo.currentData()
+        self.groups["supports"].setVisible(load == "bending")
+        self.groups["plate"].setVisible(load == "compression")
+        self.pocket_check.setEnabled(load == "compression" and self.side_combo.currentData() == "rear")
+        problems = cm.check_values(self.values())
+        if problems:
+            self._say("입력 확인: " + " / ".join(m for _k, m in problems[:3]), "warning")
+        self._update_state()
+
+    def _rig_changed_since(self, rig_cfg: Any) -> bool:
+        if self.rigs is None or rig_cfg is None:
+            return False
+        try:
+            return self.rigs.get(rig_cfg.rig_id).config != rig_cfg
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _update_state(self) -> None:
+        """상태 배지(확정됨/미확정 변경/미확정 초안)와 확정 버튼 활성."""
+        if self._draft is None:
+            self.state_badge.setText("초안 없음")
+            theme.set_badge(self.state_badge, "neutral")
+            self.confirm_btn.setEnabled(False)
+            return
+        vals = self.values()
+        if self._confirmed is not None:
+            same = (self._confirmed_values is not None and cm.same_values(vals, self._confirmed_values)
+                    and not self._rig_changed_since(self._confirmed.rig))
+            if same:
+                self.state_badge.setText(f"확정됨 · {self._confirmed.recipe_hash[:12]}")
+                theme.set_badge(self.state_badge, "success")
+            else:
+                self.state_badge.setText("미확정 변경")
+                theme.set_badge(self.state_badge, "warning")
+        else:
+            same = False
+            self.state_badge.setText("미확정 초안")
+            theme.set_badge(self.state_badge, "neutral")
+        fresh = (self._preview is not None and self._preview_values is not None
+                 and cm.same_values(vals, self._preview_values) and not self._rig_changed_since(self._preview.draft.rig))
+        ok = bool(fresh and self._preview.ok and not same)
+        self.confirm_btn.setEnabled(ok and not self.busy)
+        self.confirm_btn.setToolTip("" if ok else ("이미 확정된 값입니다." if same else
+                                                   "검사를 통과한 최신 [형상·메쉬 생성] 결과가 있어야 확정할 수 있습니다."))
+        if ok:
+            theme.set_role("primary", self.confirm_btn)
+        else:
+            theme.set_role("", self.confirm_btn)
+
+    # ---- 생성·확정
+    def generate(self) -> bool:
+        """폼 → 초안 저장 → 형상·메쉬·검사 미리보기(QThread)."""
+        if self.recipes is None:
+            return False
+        d = self.current_draft()
+        if d is None:
+            self._say("시험 레시피를 고르거나 새 초안을 만드세요.", "warning")
+            return False
+        vals = self.values()
+        problems = cm.check_values(vals)
+        if problems:
+            self._say("입력 오류: " + " / ".join(m for _k, m in problems), "danger")
+            return False
+        recipes = self.recipes
+
+        def work() -> object:
+            recipes.save_draft(d)
+            pv = recipes.generate(d)
+            return pv, cm.mesh_arrays(pv.mesh), cm.scene_arrays(pv.rig_scene)
+
+        def done(res: object) -> None:
+            pv, arrays, scene = res  # type: ignore[misc]
+            self._draft = pv.draft
+            self._preview = pv
+            self._preview_values = vals
+            self._show_preview(pv, arrays, scene)
+            n_bad = sum(1 for c in pv.checks if not c.passed)
+            self._say("형상·메쉬 생성 완료 · 검사 " + ("전부 통과 — [시험 레시피 확정] 가능" if pv.ok
+                                                 else f"실패 {n_bad}건 — 값을 고친 뒤 다시 생성하세요"),
+                      "success" if pv.ok else "danger")
+            self._reload_recipes()
+        return self._run("형상·메쉬 생성", work, done)
+
+    def _show_preview(self, pv: Any, arrays: Any, scene: Any) -> None:
+        nodes, els, epids, parts = arrays
+        sn, sq, _sp = scene
+        kind = "경계면" if len(pv.rig_scene.quads) else "bbox 상자"
+        axis = pv.assembly.axis
+        self.view_title.setText(f"{pv.draft.recipe_id} · {cm.LOAD_LABELS[pv.draft.chit.load_type]} · "
+                                f"{pv.draft.chit.side} · 충격 축 {axis}")
+        self.viewer.set_chit(nodes, els, epids, parts, (sn, sq) if len(sq) else None,
+                             label=f"생성 요소 {len(els):,} · 고정 시험기 {kind} {len(sq):,}",
+                             home=cm.default_view(axis), impact_dir=cm.impact_direction(axis),
+                             back=cm.rear_view(axis))
+        self._set_checks(pv.mesh)
+
+    def _set_checks(self, mesh: Any) -> None:
+        while self.checks_grid.count():
+            w = self.checks_grid.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self.check_table.setRowCount(0)
+        if mesh is None:
+            self.check_summary.setText("검사 결과 없음")
+            return
+        self.check_summary.setText(cm.check_summary(mesh.quality))
+        checks = list(mesh.checks)
+        for i, c in enumerate(checks):
+            lab = QLabel(f"{'✓' if c.passed else '✕'}  {cm.CHECK_LABELS.get(c.name, c.name)}")
+            lab.setToolTip(f"{c.name}: 값 {c.value} · 기준 {c.limit} {c.detail}")
+            theme.set_badge(lab, "success" if c.passed else "danger")
+            self.checks_grid.addWidget(lab, i // 5, i % 5)
+        t = self.check_table
+        t.setRowCount(len(checks))
+        for r, c in enumerate(checks):
+            val = "-" if c.value is None else f"{c.value:.4g}"
+            for col, v in enumerate((cm.CHECK_LABELS.get(c.name, c.name), "통과" if c.passed else "실패", val,
+                                     c.limit, c.detail)):
+                it = QTableWidgetItem(v)
+                it.setToolTip(v)
+                t.setItem(r, col, it)
+        QTimer.singleShot(0, self._check_widths)
+
+    def _check_widths(self) -> None:
+        hh = self.check_table.horizontalHeader()
+        for c, w in enumerate((120, 52, 70, 190)):
+            hh.resizeSection(c, w)
+
+    def confirm(self) -> bool:
+        """현재 초안(저장됨)을 불변 스냅샷으로 확정(QThread: rig_fixed.k·model.k 쓰기)."""
+        if self.recipes is None or self._draft is None or not self.confirm_btn.isEnabled():
+            return False
+        recipes, rid = self.recipes, self._draft.recipe_id
+        vals = self.values()
+
+        def done(r: object) -> None:
+            self._confirmed = r
+            self._confirmed_values = vals
+            h = r.recipe_hash  # type: ignore[attr-defined]
+            ts = _files.project_file_mtime(self._app.project_root, f"{snapshot_dir(rid, h)}/recipe.json")
+            self._reload_recipes()
+            self._reload_confirmed()
+            rig = self.rig_combo.currentData()
+            if rig:
+                self._fill_drops(rig)
+            self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {_time_text(ts)} · "
+                      "'4. 절차' 탭에서 케이스에 연결하세요.", "success")
+            self.recipe_confirmed.emit(rid, h)
+        return self._run("시험 레시피 확정(rig_fixed.k·model.k 쓰기)", lambda: recipes.confirm(rid), done)
+
+    def _tab_changed(self, i: int) -> None:
+        if i == 0:
+            rec = self.current_rig()
+            if rec is not None:
+                self.show_rig(rec)
+        elif self._preview is not None and self.view_title.text().startswith("시험기"):
+            pv = self._preview
+            self._show_preview(pv, cm.mesh_arrays(pv.mesh), cm.scene_arrays(pv.rig_scene))
+
+
+class ChitLinkTable(QWidget):
+    """절차 탭: chit 케이스 ↔ 확정 시험 레시피(`id@hash8`) 연결 표. 미연결은 검증 오류로 표시한다."""
+    linked = Signal(str)
+
+    def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._app = app
+        self.recipes = getattr(app, "rig_recipes", None)
+        self._loading = False
+        self.table = theme.Table(["케이스", "방향", "시험 레시피", "상태"], "impact.chit@1 케이스가 없습니다.")
+        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.message = QLabel("")
+        self.message.setWordWrap(True)
+        theme.muted(self.message)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(self.table, 1)
+        lay.addWidget(self.message)
+
+    def chit_cases(self) -> list[Any]:
+        try:
+            return [c for c in self._app.project_service.load().cases if c.test_id == "impact.chit@1"]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def refresh(self) -> None:
+        cases = self.chit_cases()
+        summaries = list(self.recipes.list()) if self.recipes is not None else []
+        latest = {s.recipe_id: s.latest_hash for s in summaries}
+        self._loading = True
+        t = self.table
+        for r in range(t.rowCount()):                  # 옛 셀 위젯은 지연 삭제라 즉시 숨긴다(잔상 방지)
+            for col in (2, 3):
+                w = t.cellWidget(r, col)
+                if w is not None:
+                    w.hide()
+                    t.removeCellWidget(r, col)
+        t.setRowCount(len(cases))
+        for r, c in enumerate(cases):
+            t.setItem(r, 0, QTableWidgetItem(c.case_id))
+            t.setItem(r, 1, QTableWidgetItem(c.orientation))
+            combo = QComboBox()
+            linked = bool(c.test_recipe_id and c.test_recipe_hash)
+            if not linked:
+                combo.addItem("(연결 안 됨)", None)
+            for s in summaries:
+                for h in reversed(s.confirmed):
+                    tag = " · 최신" if h == s.latest_hash else ""
+                    combo.addItem(cm.recipe_label(s.recipe_id, h) + tag, link_key(s.recipe_id, h))
+            if linked:
+                key = link_key(c.test_recipe_id, c.test_recipe_hash)
+                if combo.findData(key) < 0:
+                    combo.addItem(cm.recipe_label(c.test_recipe_id, c.test_recipe_hash) + " (목록에 없음)", key)
+                combo.setCurrentIndex(combo.findData(key))
+            combo.currentIndexChanged.connect(lambda _i, cid=c.case_id, cb=combo: self._picked(cid, cb.currentData()))
+            t.setCellWidget(r, 2, combo)
+            st = QLabel()
+            if not linked:
+                st.setText("✕ 미연결 — 검증 오류")
+                theme.set_badge(st, "danger")
+            elif latest.get(c.test_recipe_id) not in (None, c.test_recipe_hash):
+                st.setText("새 확정본 있음")
+                theme.set_badge(st, "warning")
+            else:
+                st.setText("✓ 연결됨")
+                theme.set_badge(st, "success")
+            cell = QWidget()
+            cl = QHBoxLayout(cell)
+            cl.setContentsMargins(6, 2, 6, 2)
+            cl.addWidget(st)
+            cl.addStretch(1)
+            t.setCellWidget(r, 3, cell)
+            t.setRowHeight(r, 40)
+        hh = t.horizontalHeader()
+        for col, w in ((0, 78), (1, 56), (2, 200)):
+            hh.resizeSection(col, w)
+        self._loading = False
+        bad = cm.unlinked_chit_cases(cases)
+        if bad:
+            self.message.setText(f"미연결 chit 케이스 {len(bad)}개({', '.join(bad)}): 실행 검증에서 오류가 납니다.")
+            theme.set_tone(self.message, "danger")
+        elif cases:
+            self.message.setText("모든 chit 케이스가 확정 시험 레시피에 연결돼 있습니다.")
+            theme.set_tone(self.message, "success")
+
+    def link(self, case_ids: list[str], recipe_id: str, recipe_hash: str | None = None) -> bool:
+        try:
+            self._app.project_service.link_rig_recipe(case_ids, recipe_id, recipe_hash)
+        except Exception as e:  # noqa: BLE001
+            self.message.setText(describe_error(e))
+            theme.set_tone(self.message, "danger")
+            return False
+        self.refresh()
+        self.message.setText(f"연결: {', '.join(case_ids)} → {cm.recipe_label(recipe_id, recipe_hash)}"
+                             if recipe_hash else f"연결: {', '.join(case_ids)} → {recipe_id}(최신 확정본)")
+        theme.set_tone(self.message, "success")
+        for cid in case_ids:
+            self.linked.emit(cid)
+        return True
+
+    def _picked(self, case_id: str, data: object) -> None:
+        if self._loading or not data:
+            return
+        rid, _sep, h = str(data).partition("|")
+        # 보낸 콤보를 refresh가 바꾸므로 시그널 처리 밖에서 연결한다
+        QTimer.singleShot(0, lambda: self.link([case_id], rid, h or None))
+
+
+__all__ = ["ChitPanel", "ChitLinkTable", "STANDIN_ID"]

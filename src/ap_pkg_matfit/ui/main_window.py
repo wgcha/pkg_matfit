@@ -1,41 +1,55 @@
-"""메인 창: 페이지 탭과 EventBridge 연결."""
+"""메인 창: 6탭(환경·PKG·지그 모델·시험 데이터·절차·실행 모니터·결과 리포트)과 EventBridge 연결."""
 from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWidget
 
 from ap_pkg_matfit.application.events import MessageCode
+from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
+from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.event_bridge import EventBridge
 from ap_pkg_matfit.ui.pages.auto_page import AutoPage
 from ap_pkg_matfit.ui.pages.env_page import EnvPage
 from ap_pkg_matfit.ui.pages.fit_page import FitPage
 from ap_pkg_matfit.ui.pages.model_page import ModelPage
+from ap_pkg_matfit.ui.pages.monitor_page import MonitorPage
 from ap_pkg_matfit.ui.pages.report_page import ReportPage
+from ap_pkg_matfit.ui.pages.stage_page import StagePage
+from ap_pkg_matfit.ui.pages.test_data_page import TestDataPage
 from ap_pkg_matfit.ui.view_models import format_summary, is_terminal
 
 _REFRESH_ON = (MessageCode.REPORT_WRITTEN, MessageCode.PUBLISHED, MessageCode.APPROVAL_RECORDED)
+TABS = (("env", "1. 환경"), ("model", "2. PKG·지그 모델"), ("data", "3. 시험 케이스·데이터"),
+        ("stage", "4. 절차(Stage)"), ("monitor", "5. 실행·모니터"), ("report", "6. 결과·리포트"))
 
 
 class MainWindow(QMainWindow):
     project_open_requested = Signal(str)
 
-    def __init__(self, app: AppLike, poll_interval_ms: int = 500) -> None:
+    def __init__(self, app: AppLike, poll_interval_ms: int = 500,
+                 app_factory: Callable[[Path], AppLike] | None = None) -> None:
         super().__init__()
         self.app = app
         self.setWindowTitle(f"AP PKG MatFit - {app.project_root}")
-        self.resize(1100, 760)
+        self.resize(1280, 820)
         self.event_bridge = EventBridge(app.run_service, poll_interval_ms)
+        env = EnvPage(app, app_factory=app_factory)
+        fit, auto = FitPage(app), AutoPage(app)
         self.pages = {
-            "env": EnvPage(app), "model": ModelPage(app), "fit": FitPage(app), "auto": AutoPage(app),
-            "report": ReportPage(app),
+            "env": env, "model": ModelPage(app), "data": TestDataPage(app),
+            "stage": StagePage(app, fit, adaptive_default=env.adaptive_default()),
+            "monitor": MonitorPage(app, auto), "report": ReportPage(app), "fit": fit, "auto": auto,
         }
+        self.tab_keys = tuple(k for k, _ in TABS)
         self.tabs = QTabWidget()
         self.tabs.setObjectName("mainTabs")
         self.tabs.setDocumentMode(True)
-        for key, title in (("env", "환경"), ("model", "모델"), ("fit", "피팅"), ("auto", "자동"),
-                           ("report", "리포트")):
+        for key, title in TABS:
             self.pages[key].setObjectName(f"page_{key}")
             self.tabs.addTab(self.pages[key], title)
         body = QWidget()
@@ -47,9 +61,13 @@ class MainWindow(QMainWindow):
         bl.addWidget(self.tabs, 1)
         self.setCentralWidget(body)
         self._panels = [self.pages[k].panel for k in ("model", "fit", "auto")]
-        for k in ("model", "fit", "auto"):
-            self.pages[k].run_submitted.connect(self.watch_run)
+        for k in ("model", "stage", "monitor"):
+            src = self.pages["monitor"].auto if k == "monitor" else self.pages[k]
+            src.run_submitted.connect(self.watch_run)
         self.pages["env"].project_open_requested.connect(self.project_open_requested)
+        self.pages["env"].adaptive_changed.connect(self.pages["stage"].adaptive_check.setChecked)
+        self.pages["data"].project_changed.connect(self.pages["model"].reload_project)
+        self.pages["model"].chit.recipe_confirmed.connect(lambda *_a: self.pages["stage"].refresh_chit())
         self.event_bridge.event_received.connect(self._on_event)
         self.event_bridge.summary_changed.connect(self._on_summary)
         self.event_bridge.poll_failed.connect(lambda m: self.statusBar().showMessage(f"상태 조회 실패(재시도): {m}", 5000))
@@ -81,6 +99,13 @@ class MainWindow(QMainWindow):
         lay.addWidget(title)
         lay.addWidget(sub)
         lay.addStretch(1)
+        unit = QLabel(f"단위계 {UNIT_SYSTEM_LABEL}")
+        unit.setObjectName("unitBadge")
+        unit.setToolTip("길이 mm · 질량 ton · 시간 s · 힘 N · 응력 MPa · 에너지 mJ")
+        theme.set_badge(unit, "info")
+        self.unit_label = unit
+        lay.addWidget(unit)
+        lay.addSpacing(8)
         right = QVBoxLayout()
         right.setSpacing(0)
         right.addWidget(proj, 0, Qt.AlignRight)
@@ -96,18 +121,20 @@ class MainWindow(QMainWindow):
 
     def attach_run(self, run_id: str, after_seq: int = 0) -> None:
         """UI를 닫았다 다시 연 뒤 같은 실행에 재접속한다(`after_seq` 이후 이벤트부터 수신)."""
-        self.pages["auto"].attach_run(run_id)
+        self.pages["monitor"].attach_run(run_id)
         self.watch_run(run_id, after_seq)
 
     def _on_event(self, ev) -> None:
         for p in self._panels:
             p.on_event(ev)
+        self.pages["monitor"].on_event(ev)
         if ev.message_code in _REFRESH_ON and ev.run_id == self.pages["report"].run_id:
             self.pages["report"].refresh()
 
     def _on_summary(self, s) -> None:
         for p in self._panels:
             p.on_summary(s)
+        self.pages["monitor"].on_summary(s)
         self.statusBar().showMessage(f"{s.run_id}: {format_summary(s)}")
         if is_terminal(str(s.status)):
             self.pages["report"].refresh_runs()

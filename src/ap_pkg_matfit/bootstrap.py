@@ -10,10 +10,14 @@ from typing import Callable
 
 from ap_pkg_matfit.application.approval_service import ApprovalService
 from ap_pkg_matfit.application.pipeline import RunExecutor
-from ap_pkg_matfit.application.ports import Clock, ExecutionProfile, ProfileCatalog, WorkerLauncher, WorkerPresence
+from ap_pkg_matfit.application.ports import (
+    Clock, ExecutionProfile, ProfileCatalog, UserSettings, WorkerLauncher, WorkerPresence,
+)
 from ap_pkg_matfit.application.project_service import ProjectService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
+from ap_pkg_matfit.application.rig_recipes import RigRecipeService
+from ap_pkg_matfit.application.rig_service import RigService
 from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -22,21 +26,28 @@ from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog, machine_profile_path
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.files.recipe_io import YamlJsonRecipeReader
+from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
 from ap_pkg_matfit.infrastructure.material_sources.local_library import LocalMaterialLibrary
 from ap_pkg_matfit.infrastructure.material_sources.matnexus import OfflineMatNexusClient
 from ap_pkg_matfit.infrastructure.reporting.archive import ZipArchiver
 from ap_pkg_matfit.infrastructure.reporting.mat_export import LsDynaMatExporter
 from ap_pkg_matfit.infrastructure.reporting.render import HtmlReportRenderer
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.provider import LsDynaProvider
 from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions, MockSolverProvider
 from ap_pkg_matfit.infrastructure.storage.sqlite_runs import SqliteRunStore
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
+from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhsFactory
 from ap_pkg_matfit.plugins.optimizers.lhs_search import LhsSearchFactory
+from ap_pkg_matfit.plugins.test_types.chit_impact import ChitImpact
 from ap_pkg_matfit.plugins.test_types.compact_impact import CompactImpact
 from ap_pkg_matfit.plugins.test_types.four_point import FourPointBending
 from ap_pkg_matfit.plugins.test_types.three_point import ThreePointBending
 from ap_pkg_matfit.worker import WorkerRuntime
+
+
+STANDIN_RIG = Path(__file__).resolve().parent / "resources" / "rigs" / "chit_standin" / "rig.k"
 
 
 class _SystemClock:
@@ -68,14 +79,19 @@ class App:
     matnexus: object | None = None              # 단계 5
     virtual_test_service: object | None = None  # 단계 5
     profile_catalog: ProfileCatalog | None = None  # 프로필 조회(설계안 비교의 ExecutionProfile 등)
+    user_settings: UserSettings | None = None   # 사용자별 설정(최근 프로젝트 등)
+    rigs: RigService | None = None              # 단계 8: 시험기(rig) 가져오기·역할·인터페이스
+    rig_recipes: RigRecipeService | None = None  # 단계 8: CHIT 시험 레시피 초안·미리보기·확정
+    standin_rig: Path = STANDIN_RIG             # 단계 8: 대역 시험기 rig.k(내장 리소스)
 
 
 def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, clock: Clock) -> Registry:
     reg = Registry()
-    for t in (ThreePointBending(), FourPointBending(), CompactImpact()):
+    for t in (ThreePointBending(), FourPointBending(), CompactImpact(), ChitImpact()):
         reg.register("test", t.test_ref, t)
     reg.register("material", PlasticErosion.model_ref, PlasticErosion())
     reg.register("optimizer", LhsSearchFactory.optimizer_ref, LhsSearchFactory())
+    reg.register("optimizer", AdaptiveLhsFactory.optimizer_ref, AdaptiveLhsFactory())
     reg.register("solver", MockSolverProvider.solver_ref, MockSolverProvider(files, mock_options, clock))
     reg.register("solver", LsDynaProvider.solver_ref, LsDynaProvider(files, clock))
     return reg
@@ -117,6 +133,10 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     store = SqliteRunStore(root / ".runtime" / "runs.sqlite3", clock,
                            lease_s=_default_profile(root, catalog, profile).lease_s)
     projects = ProjectService(files, CsvCurveImporter(files), catalog, registry)
+    rig_io = LsDynaRigIO()
+    rigs = RigService(files, rig_io)
+    rig_recipes = RigRecipeService(files, rigs, rig_io, projects)
+    projects.attach_chit(rigs, rig_recipes, STANDIN_RIG)   # 템플릿 chit_impact용
     local_launcher = LocalWorkerLauncher(root, profile)
     presence: WorkerPresence = local_launcher.registry  # 프로젝트 worker 등록부(세대·heartbeat)
     launcher: WorkerLauncher | None = (ov.worker_launcher or local_launcher) if ov.launch_worker else None
@@ -146,7 +166,9 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     studies = VirtualTestService(registry, projects.load, library, catalog, files, HtmlReportRenderer(files),
                                  clock, sleep)
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
-               library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog)
+               library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
+               user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
+               standin_rig=STANDIN_RIG)
 
 
 def _no_encoder(ref: str):

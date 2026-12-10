@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Mapping, Protocol, Sequence
 
+from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.curves import CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode
 from ap_pkg_matfit.domain.geometry import Geometry
@@ -19,6 +21,7 @@ from ap_pkg_matfit.domain.mesh import MeshResult, MeshSpec
 from ap_pkg_matfit.domain.objectives import GatePolicy, ObjectiveSpec
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.rig import RigConfig, RigMesh, RigModel
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tests import OutputRequest, TestSetup
 
@@ -287,6 +290,22 @@ class StageSpec:
     gate: GateRef
     outputs: tuple[tuple[str, str], ...] = ()
     lock_from: str | None = None
+    parallel: bool = False
+    lock_confirmation: Literal["auto", "manual"] = "auto"
+
+
+class UserSettings(Protocol):
+    """사용자별 설정(최근 프로젝트 등). 구현: infrastructure.files.user_settings.JsonUserSettings."""
+
+    def recent_projects(self) -> tuple[str, ...]: ...
+
+    def add_recent_project(self, path: str) -> tuple[str, ...]:
+        """맨 앞에 넣고 중복 제거(정규화 경로 대소문자 무시), 최대 10개. 갱신된 목록을 돌려준다."""
+        ...
+
+    def get(self, key: str, default: object = None) -> object: ...
+
+    def set(self, key: str, value: object) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -528,3 +547,33 @@ class MaterialLibrary(Protocol):
 
 class MatNexusClient(Protocol):
     def fetch_card(self, mat_id: str, version: str) -> MaterialCardRecord: ...
+
+
+# ---------------------------------------------------------------- 단계 8: CHIT 시험기 키워드 IO
+
+@dataclass(frozen=True, slots=True)
+class RigReadResult:
+    model: RigModel
+    mesh: RigMesh | None
+
+
+@dataclass(frozen=True, slots=True)
+class RigFixedReport:
+    source_sha256: str
+    fixed_sha256: str
+    roles_hash: str
+    kept_parts: tuple[int, ...]
+    dropped: tuple[tuple[str, int, str], ...]      # (종류, ID, 사유) 정렬
+
+
+class RigKeywordIO(Protocol):
+    """LS-DYNA rig 키워드 판독·rig_fixed.k 작성·생성 파트 model.k 작성(구현: infrastructure.solvers.lsdyna)."""
+
+    def read(self, data: bytes, name: str,
+             includes: Mapping[str, bytes] = MappingProxyType({})) -> RigReadResult: ...
+
+    def write_fixed(self, data: bytes, includes: Mapping[str, bytes],
+                    config: RigConfig) -> tuple[bytes, RigFixedReport]: ...
+
+    def write_model(self, recipe: RigRecipe, mesh: MeshResult,
+                    mid_map: tuple[tuple[str, int], ...]) -> bytes: ...

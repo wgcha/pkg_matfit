@@ -1,0 +1,373 @@
+"""절차(Stage) 탭: 레시피의 Stage 편집기(직렬/병렬·피팅 키·평가 횟수·게이트·Lock 확정), Wave 미리보기,
+단독 Stage 실행(기존 `FitPage`).
+
+편집 값은 `ui/stage_model.py`(순수 모델)에 두고, 저장은 `ProjectService.save_recipe`, 최종 판정은
+`RunService.validate_recipe`가 한다. Wave 번호는 컴파일러와 같은 `stage_waves`로 계산한다.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
+
+from ap_pkg_matfit.ui import _files, theme
+from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
+from ap_pkg_matfit.ui.pages.chit_panel import ChitLinkTable
+from ap_pkg_matfit.ui.pages.fit_page import FitPage
+from ap_pkg_matfit.ui.run_data import Node, test_label
+from ap_pkg_matfit.ui.stage_model import (ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, GATE_POLICIES, LOCK_MODES,
+                                          StageModel, StageRow)
+from ap_pkg_matfit.ui.view_models import describe_error, dump_recipe, load_recipe_dict, to_project_relative
+from ap_pkg_matfit.ui.widgets import FlowChart
+
+TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
+# 새 행·시험 변경 때 채우는 표시 기본값(레시피에 그대로 저장되며 사용자가 YAML에서 바꿀 수 있다)
+_TEST_DEFAULTS = {
+    "bending": ("bending_stiffness_v1", "bending_qualification_v1"),
+    "impact": ("impact_curve_damage_v1", "impact_qualification_v1"),
+}
+COLUMNS = ("ID", "시험", "케이스", "피팅 키", "평가 횟수", "게이트", "실행", "Lock 출력", "Lock 참조", "Lock 확정")
+C_ID, C_TEST, C_CASES, C_KEYS, C_EVALS, C_GATE, C_EXEC, C_LOCK, C_FROM, C_CONFIRM = range(len(COLUMNS))
+EXEC_LABELS = ("직렬", "병렬")
+GATE_LABELS = {"stop": "중단", "continue_with_warning": "경고 후 계속"}
+
+
+def _defaults(test: str) -> tuple[str, str]:
+    return _TEST_DEFAULTS["impact" if test.startswith("impact") else "bending"]
+
+
+class StagePage(QWidget):
+    run_submitted = Signal(str)
+
+    def __init__(self, app: AppLike, fit: FitPage | None = None, parent: QWidget | None = None,
+                 adaptive_default: bool = False) -> None:
+        super().__init__(parent)
+        self._app = app
+        self.model = StageModel()
+        self._loading = False
+        self.fit = fit or FitPage(app)
+
+        self.picker = RecipePicker(app.project_root)
+        self.load_btn = QPushButton("불러오기")
+        self.save_path = QLineEdit()
+        self.save_path.setPlaceholderText("저장 경로(비우면 불러온 레시피에 덮어쓰기)")
+        self.save_btn = QPushButton("저장 후 검증")
+        theme.set_role("primary", self.save_btn)
+        self.add_btn = QPushButton("+ Stage 추가")
+        self.remove_btn = QPushButton("삭제")
+        self.up_btn = QPushButton("위로")
+        self.down_btn = QPushButton("아래로")
+        self.adaptive_check = QCheckBox("적응형 탐색(adaptive_lhs@1) 사용")
+        self.adaptive_check.setChecked(adaptive_default)
+        self.table = theme.Table(COLUMNS, "레시피를 불러오면 Stage가 표시됩니다.")
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                   | QAbstractItemView.AnyKeyPressed)
+        self.table.verticalHeader().setDefaultSectionSize(42)
+        self.wave_chart = FlowChart()
+        self.wave_label = QLabel("")
+        theme.muted(self.wave_label)
+        self.issue_table = theme.Table(["행", "내용"], "편집 중 발견된 문제가 없습니다.")
+        self.result_label = QLabel("레시피를 불러와 편집하세요.")
+        self.result_label.setWordWrap(True)
+        self.message = QLabel("")
+        self.message.setWordWrap(True)
+        theme.muted(self.message)
+
+        top, tl = theme.card("Stage 편집기", "행마다 시험·케이스·피팅 키·평가 횟수·게이트를 정하고, 앞 Stage와 같은 "
+                                         "Wave에서 동시에 돌릴 Stage는 실행을 '병렬'로 둡니다. Lock 확정 manual은 "
+                                         "결과를 검토·확정해야 다음 Wave로 넘어갑니다.")
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.picker, 1)
+        row.addWidget(self.load_btn)
+        tl.addLayout(row)
+        tools = QHBoxLayout()
+        tools.setSpacing(6)
+        for b in (self.add_btn, self.remove_btn, self.up_btn, self.down_btn):
+            tools.addWidget(b)
+        tools.addSpacing(12)
+        tools.addWidget(self.adaptive_check)
+        tools.addStretch(1)
+        tools.addWidget(self.save_path, 1)
+        tools.addWidget(self.save_btn)
+        tl.addLayout(tools)
+        tl.addWidget(self.table, 1)
+        tl.addWidget(self.message)
+        wave, wl = theme.card("Wave 미리보기", "같은 열의 Stage는 한 Wave에서 라운드를 맞춰 동시에 평가합니다.",
+                              spacing=6)
+        wl.addWidget(self.wave_chart)
+        wl.addWidget(self.wave_label)
+        issues, il = theme.card("검사", spacing=6)
+        il.addWidget(self.result_label)
+        il.addWidget(self.issue_table, 1)
+        self.chit_links = ChitLinkTable(app)
+        self.chit_card, ccl = theme.card("CHIT 케이스 ↔ 시험 레시피",
+                                         "impact.chit@1 케이스는 확정 시험 레시피(id@hash8)에 연결해야 실행됩니다.",
+                                         spacing=6)
+        ccl.addWidget(self.chit_links, 1)
+        bottom = QSplitter(Qt.Horizontal)
+        bottom.setChildrenCollapsible(False)
+        bottom.addWidget(wave)
+        bottom.addWidget(self.chit_card)
+        bottom.addWidget(issues)
+        bottom.setSizes([520, 470, 420])
+        self.chit_links.linked.connect(lambda _c: self.refresh_chit())
+        editor = QWidget()
+        el = theme.page_layout(editor)
+        el.setContentsMargins(0, 0, 0, 0)
+        split = QSplitter(Qt.Vertical)
+        split.setChildrenCollapsible(False)
+        split.addWidget(top)
+        split.addWidget(bottom)
+        split.setSizes([430, 240])
+        el.addWidget(split, 1)
+        self._vsplit, self._bottom = split, bottom
+        self._chit_sized = False
+
+        self.sub_tabs = QTabWidget()
+        self.sub_tabs.addTab(editor, "Stage 편집기")
+        self.sub_tabs.addTab(self.fit, "단독 Stage 실행")
+        lay = theme.page_layout(self)
+        lay.addWidget(self.sub_tabs, 1)
+
+        self.load_btn.clicked.connect(self.load_recipe)
+        self.save_btn.clicked.connect(self.save_and_validate)
+        self.add_btn.clicked.connect(self.add_stage)
+        self.remove_btn.clicked.connect(self.remove_stage)
+        self.up_btn.clicked.connect(lambda: self.move_stage(-1))
+        self.down_btn.clicked.connect(lambda: self.move_stage(1))
+        self.adaptive_check.toggled.connect(self._adaptive_toggled)
+        self.table.itemChanged.connect(self._item_changed)
+        self.fit.run_submitted.connect(self.run_submitted)
+        self._refresh_preview()
+        self.refresh_chit()
+
+    # ---- CHIT 케이스 ↔ 시험 레시피
+    def refresh_chit(self) -> None:
+        """chit 케이스가 있을 때만 연결 표를 보인다(없으면 기존 화면 그대로)."""
+        self.chit_links.refresh()
+        show = bool(self.chit_links.chit_cases())
+        if show and not self._chit_sized:
+            self._chit_sized = True
+            self._vsplit.setSizes([300, 370])           # 연결 표가 보이게 아래를 넓힌다(chit 프로젝트만)
+            self._bottom.setSizes([380, 560, 400])
+        self.chit_card.setVisible(show)
+
+    def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        super().showEvent(event)
+        self.refresh_chit()
+
+    # ---- 불러오기·저장
+    def _rel(self) -> str:
+        return to_project_relative(self._app.project_root, self.picker.path())
+
+    def load_recipe(self) -> None:
+        try:
+            rel = self._rel()
+            recipe = load_recipe_dict(_files.read_recipe_text(self._app.project_root, rel))
+        except Exception as e:  # noqa: BLE001
+            self.message.setText(describe_error(e))
+            return
+        self.model = StageModel.from_recipe(recipe)
+        self.save_path.setText(rel)
+        if self.adaptive_check.isChecked():
+            self.model.set_optimizer(ADAPTIVE_OPTIMIZER)
+        else:
+            self.adaptive_check.blockSignals(True)
+            self.adaptive_check.setChecked(bool(self.model.rows) and
+                                           all(r.optimizer == ADAPTIVE_OPTIMIZER for r in self.model.rows))
+            self.adaptive_check.blockSignals(False)
+        self.fit.picker.set_path(rel)
+        self.message.setText(f"{rel}: Stage {len(self.model.rows)}개를 불러왔습니다.")
+        self.rebuild_table()
+
+    def target_path(self) -> str:
+        return self.save_path.text().strip() or self._rel()
+
+    def save_and_validate(self) -> bool:
+        self.sync_from_table()
+        try:
+            rel = to_project_relative(self._app.project_root, self.target_path())
+            self._app.project_service.save_recipe(rel, dump_recipe(self.model.to_recipe()))
+            issues = list(self._app.run_service.validate_recipe(rel, None))
+        except Exception as e:  # noqa: BLE001
+            self.result_label.setText(describe_error(e))
+            theme.set_tone(self.result_label, "danger")
+            return False
+        errors = [i for i in issues if i.severity == "error"]
+        self.result_label.setText(f"{rel} 저장 · 검증 통과" if not errors else
+                                  f"{rel} 저장 · 검증 실패: 오류 {len(errors)}건")
+        theme.set_tone(self.result_label, "success" if not errors else "danger")
+        self.issue_table.setRowCount(len(issues))
+        for r, i in enumerate(issues):
+            self.issue_table.setItem(r, 0, QTableWidgetItem(i.path))
+            self.issue_table.setItem(r, 1, QTableWidgetItem(i.message))
+        self.picker.reload()
+        return not errors
+
+    # ---- 편집
+    def add_stage(self) -> None:
+        self.sync_from_table()
+        prev = self.model.rows[-1] if self.model.rows else None
+        test = prev.test if prev else TESTS[0]
+        obj, gate = _defaults(test)
+        row = StageRow(stage_id=self.model.new_id(), test=test, cases=prev.cases if prev else (), material_keys=(),
+                       max_evaluations=prev.max_evaluations if prev else 12,
+                       optimizer=ADAPTIVE_OPTIMIZER if self.adaptive_check.isChecked() else DEFAULT_OPTIMIZER,
+                       objective=obj, gate_profile=gate)
+        i = self.model.add(row)
+        self.rebuild_table()
+        self.table.selectRow(i)
+
+    def _current(self) -> int:
+        return self.table.currentRow()
+
+    def remove_stage(self) -> None:
+        i = self._current()
+        if 0 <= i < len(self.model.rows):
+            self.sync_from_table()
+            self.model.remove(i)
+            self.rebuild_table()
+
+    def move_stage(self, delta: int) -> None:
+        i = self._current()
+        if 0 <= i < len(self.model.rows):
+            self.sync_from_table()
+            j = self.model.move(i, delta)
+            self.rebuild_table()
+            self.table.selectRow(j)
+
+    def set_parallel(self, i: int, value: bool) -> None:
+        """표의 실행 콤보와 같은 동작(시험용 공개 진입점)."""
+        combo = self.table.cellWidget(i, C_EXEC)
+        combo.setCurrentIndex(1 if value else 0)
+
+    def _adaptive_toggled(self, on: bool) -> None:
+        self.sync_from_table()
+        self.model.set_optimizer(ADAPTIVE_OPTIMIZER if on else DEFAULT_OPTIMIZER)
+        self.rebuild_table()
+
+    # ---- 표 ↔ 모델
+    def _combo(self, items, current: str, labels=None) -> QComboBox:  # noqa: ANN001
+        c = QComboBox()
+        for it in items:
+            c.addItem((labels or {}).get(it, it), it)
+        if c.findData(current) < 0:
+            c.addItem(current, current)
+        c.setCurrentIndex(c.findData(current))
+        c.currentIndexChanged.connect(self._widget_changed)
+        return c
+
+    def rebuild_table(self) -> None:
+        self._loading = True
+        t = self.table
+        t.setRowCount(len(self.model.rows))
+        for i, r in enumerate(self.model.rows):
+            for c, v in ((C_ID, r.stage_id), (C_CASES, ", ".join(r.cases)), (C_KEYS, ", ".join(r.material_keys)),
+                         (C_LOCK, r.lock_output), (C_FROM, r.lock_from)):
+                t.setItem(i, c, QTableWidgetItem(v))
+            test = self._combo(TESTS, r.test)
+            test.setToolTip(f"목적함수 {r.objective} · 게이트 프로필 {r.gate_profile} · 최적화기 {r.optimizer}")
+            t.setCellWidget(i, C_TEST, test)
+            spin = QSpinBox()
+            spin.setRange(1, 100000)
+            spin.setValue(int(r.max_evaluations))
+            spin.valueChanged.connect(self._widget_changed)
+            t.setCellWidget(i, C_EVALS, spin)
+            t.setCellWidget(i, C_GATE, self._combo(GATE_POLICIES, r.gate_policy, GATE_LABELS))
+            ex = self._combo(("serial", "parallel"), "parallel" if r.parallel else "serial",
+                             {"serial": EXEC_LABELS[0], "parallel": EXEC_LABELS[1]})
+            if i == 0:
+                ex.model().item(1).setEnabled(False)       # 첫 Stage는 병렬 불가
+            t.setCellWidget(i, C_EXEC, ex)
+            t.setCellWidget(i, C_CONFIRM, self._combo(LOCK_MODES, r.lock_confirmation))
+        for i in range(t.rowCount()):
+            t.setRowHeight(i, 42)
+        self._loading = False
+        self._apply_widths()
+        QTimer.singleShot(0, self._apply_widths)     # 표 자동 맞춤(내용 기준) 뒤에 다시 적용
+        self._refresh_preview()
+
+    def _apply_widths(self) -> None:
+        hh = self.table.horizontalHeader()
+        for c, w in ((C_ID, 115), (C_TEST, 165), (C_CASES, 175), (C_KEYS, 160), (C_EVALS, 90), (C_GATE, 115),
+                     (C_EXEC, 80), (C_LOCK, 135), (C_FROM, 190)):
+            hh.resizeSection(c, w)
+
+    def sync_from_table(self) -> None:
+        t = self.table
+        for i, r in enumerate(self.model.rows):
+            if i >= t.rowCount():
+                break
+
+            def txt(c: int) -> str:
+                it = t.item(i, c)
+                return it.text().strip() if it is not None else ""
+            r.stage_id = txt(C_ID)
+            r.cases = tuple(x.strip() for x in txt(C_CASES).split(",") if x.strip())
+            r.material_keys = tuple(x.strip() for x in txt(C_KEYS).split(",") if x.strip())
+            r.lock_output = txt(C_LOCK)
+            r.lock_from = txt(C_FROM)
+            test = t.cellWidget(i, C_TEST)
+            if test is not None:
+                new = str(test.currentData())
+                if new != r.test and (r.objective, r.gate_profile) == _defaults(r.test):
+                    r.objective, r.gate_profile = _defaults(new)
+                r.test = new
+            spin = t.cellWidget(i, C_EVALS)
+            if spin is not None:
+                r.max_evaluations = int(spin.value())
+            gate = t.cellWidget(i, C_GATE)
+            if gate is not None:
+                r.gate_policy = str(gate.currentData())
+            ex = t.cellWidget(i, C_EXEC)
+            if ex is not None:
+                want = ex.currentData() == "parallel"
+                try:
+                    self.model.set_parallel(i, want)
+                except ValueError as e:
+                    self.message.setText(str(e))
+                    ex.setCurrentIndex(0)
+            cf = t.cellWidget(i, C_CONFIRM)
+            if cf is not None:
+                r.lock_confirmation = str(cf.currentData())
+
+    def _item_changed(self, _item) -> None:  # noqa: ANN001
+        if not self._loading:
+            self.sync_from_table()
+            self._refresh_preview()
+
+    def _widget_changed(self, *_a) -> None:  # noqa: ANN002
+        if not self._loading:
+            self.sync_from_table()
+            self._refresh_preview()
+
+    # ---- 미리보기
+    def _refresh_preview(self) -> None:
+        rows = self.model.rows
+        waves = self.model.waves() if rows else ()
+        nodes: list[Node] = []
+        for i, (r, w) in enumerate(zip(rows, waves)):
+            same = sum(1 for x in waves if x == w) > 1
+            sub = f"{test_label(r.test)} · {r.max_evaluations}회"
+            nodes.append(Node(f"s{i}", f"W{w} · {r.stage_id or '?'}", sub + (" · 병렬" if same else ""),
+                              column=2 * w))
+            if r.lock_output:
+                nodes.append(Node(f"lock{i}", "Lock" + (" (manual)" if r.lock_confirmation == "manual" else ""),
+                                  r.lock_output, column=2 * w + 1))
+        nodes.sort(key=lambda n: n.column)
+        self.wave_chart.set_nodes(nodes)
+        n_w = (max(waves) + 1) if waves else 0
+        self.wave_label.setText(f"Stage {len(rows)}개 · Wave {n_w}개" if rows else "Stage가 없습니다.")
+        problems = self.model.issues()
+        self.table.setToolTip("\n".join(f"행 {i + 1}: {m}" for i, m in problems))
+        if problems:
+            self.message.setText("편집 중 문제: " + " / ".join(f"행 {i + 1} {m}" for i, m in problems[:3]))
+            theme.set_tone(self.message, "warning")
+        elif rows:
+            self.message.setText(f"편집 중 문제 없음 · Wave {n_w}개(최종 판정은 [저장 후 검증])")
+            theme.set_tone(self.message, "success")
+
+
+__all__ = ["StagePage", "COLUMNS", "TESTS"]

@@ -76,6 +76,8 @@ def load_recipe_text(text: str, fmt: Literal["yaml", "json"]) -> RecipeSpec:
         objective=s["objective"], gate=GateRef(s["gate"]["policy"], s["gate"]["profile"]),
         outputs=tuple(sorted((str(k), str(v)) for k, v in s.get("outputs", {}).items())),
         lock_from=s.get("lock_from"),
+        parallel=bool(s.get("parallel", False)),
+        lock_confirmation=s.get("lock_confirmation", "auto"),
     ) for s in data["stages"])
     v = data.get("validation")
     validation = None if v is None else ValidationSpec(

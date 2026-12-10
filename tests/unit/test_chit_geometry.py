@@ -1,0 +1,176 @@
+"""단계 8 Q2: CHIT 초기 사양·사양 검사·조립 형상."""
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+from chit_q2_helpers import fixed_parts, package, rig
+
+from ap_pkg_matfit.domain.chit_geometry import (
+    DEFAULT_ELASTIC,
+    build_assembly,
+    chit_geometry,
+    default_spec,
+    validate_chit,
+)
+from ap_pkg_matfit.domain.chit_spec import ElasticSpec, IdPlan, RigRecipe
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
+from ap_pkg_matfit.domain.rig import RigMaterial
+from ap_pkg_matfit.domain.tests import JigProfile, LoadSpec, OutputRequest, TestSetup
+
+H = 0.5
+
+
+def _asm(load_type, side, pkg=None, **spec_changes):
+    parts, cfg = rig()
+    spec = default_spec(parts, cfg, load_type, side)
+    if spec_changes:
+        spec = dataclasses.replace(spec, **spec_changes)
+    return build_assembly(cfg, fixed_parts(parts, cfg), spec, pkg or package()), spec
+
+
+def _box(asm, name):
+    return next(b for b in asm.boxes if b.name == name)
+
+
+def test_default_spec_from_skeleton():
+    parts, cfg = rig()
+    pcb_mat = RigMaterial(22, "*MAT_ELASTIC", "PCB", 1.9e-9, 4.0e4, 0.28)
+    spec = default_spec(parts, cfg, "compression", "rear", materials=(pcb_mat,))
+    s, p, b, t = spec.supports, spec.plate, spec.pcb, spec.tip
+    assert (s.thickness_mm, s.width_mm, s.length_mm, s.span_mm) == (5.0, 10.0, 60.0, 40.0)
+    assert (s.offset_a_mm, s.offset_b_mm) == (0.0, 5.0)
+    assert (p.thickness_mm, p.size_a_mm) == (7.0, 50.0)
+    assert (b.thickness_mm, b.size_a_mm, b.size_b_mm) == (0.8, 50.0, 60.0)
+    assert (b.offset_a_mm, b.offset_b_mm) == (0.0, 0.0)
+    assert b.material == ElasticSpec(4.0e4, 0.28, 1.9e-9)       # *MAT_ELASTIC 사용
+    assert s.material == DEFAULT_ELASTIC                         # 카드 없음 → Al
+    assert (t.diameter_mm, t.length_mm, t.cap_radius_mm) == (20.0, 60.24, 100.0)
+    assert t.material.material == "aluminum"
+    assert t.initial_gap_mm == pytest.approx(0.09)               # 팁 n 최솟값 − PCB 앞면
+    assert (spec.placement.offset_a_mm, spec.placement.offset_b_mm) == (0.0, 5.01)   # 팁 축 아래
+    assert (spec.load_type, spec.side) == ("compression", "rear")
+    assert validate_chit(spec, package()) == ()
+
+
+def test_origin_is_mount_center_on_mount_face():
+    asm, _ = _asm("compression", "front")
+    assert asm.origin == (-10.01, 40.0, 33.39)
+    assert asm.mount_pid == 10011 and asm.axis == "-x"
+
+
+def test_stack_compression_front():
+    asm, spec = _asm("compression", "front")
+    plate, pcb = _box(asm, "bending_jig"), _box(asm, "pcb")
+    assert (plate.lo[0], plate.hi[0]) == (0.0, 7.0) and plate.window is None
+    assert (pcb.lo[0], pcb.hi[0]) == pytest.approx((7.0, 7.8))
+    assert asm.layer_n == pytest.approx((7.8, 8.0, 8.3))
+    die, emc = _box(asm, "die"), _box(asm, "emc")
+    assert (die.lo[0], die.hi[0], emc.lo[0], emc.hi[0]) == pytest.approx((7.8, 8.0, 8.0, 8.3))
+    assert asm.target == "package"
+    assert asm.tip.apex_n == pytest.approx(8.3 + spec.tip.initial_gap_mm)
+    assert (asm.tip.center_a, asm.tip.center_b) == (0.0, 5.01)
+    assert not any(b.name.startswith("jig_support") for b in asm.boxes)
+
+
+def test_stack_compression_rear_has_window():
+    asm, spec = _asm("compression", "rear")
+    plate = _box(asm, "bending_jig")
+    assert asm.layer_n == pytest.approx((7.0, 6.8, 6.5))          # layers[0]이 PCB 쪽, −n으로 쌓임
+    die = _box(asm, "die")
+    assert (die.lo[0], die.hi[0]) == pytest.approx((6.8, 7.0))
+    c = spec.plate.pocket_clearance_mm
+    assert plate.window == pytest.approx((-7.0 - c, 7.0 + c, 5.01 - 7.0 - c, 5.01 + 7.0 + c))
+    assert asm.target == "pcb"
+    assert asm.tip.apex_n == pytest.approx(7.8 + spec.tip.initial_gap_mm)
+
+
+def test_stack_bending_front_and_rear():
+    asm, spec = _asm("bending", "front")
+    l, r = _box(asm, "jig_support_l"), _box(asm, "jig_support_r")
+    assert (l.lo[0], l.hi[0]) == (0.0, 5.0)
+    assert ((l.lo[1] + l.hi[1]) / 2, (r.lo[1] + r.hi[1]) / 2) == (-20.0, 20.0)
+    assert (_box(asm, "pcb").lo[0], _box(asm, "pcb").hi[0]) == pytest.approx((5.0, 5.8))
+    assert asm.layer_n == pytest.approx((5.8, 6.0, 6.3))
+    assert not any(b.name == "bending_jig" for b in asm.boxes)
+    asm, spec = _asm("bending", "rear")
+    assert asm.layer_n == pytest.approx((5.0, 4.8, 4.5))
+    assert asm.target == "pcb"
+    assert asm.tip.apex_n == pytest.approx(5.8 + spec.tip.initial_gap_mm)
+
+
+def test_rear_bending_package_too_high():
+    tall = PackageSpec("tall", 14.0, 14.0, (Layer("die", 3.0, "die"), Layer("emc", 2.0, "emc")))
+    with pytest.raises(MatfitError) as ei:
+        _asm("bending", "rear", pkg=tall)
+    assert ei.value.code == ErrorCode.INVALID_INPUT
+    assert any(i.path == "chit.supports.thickness_mm" for i in ei.value.issues)
+    _asm("bending", "front", pkg=tall)                             # front는 제약 없음
+
+
+def test_rear_compression_without_pocket_fails():
+    parts, cfg = rig()
+    spec = default_spec(parts, cfg, "compression", "rear")
+    spec = dataclasses.replace(spec, plate=dataclasses.replace(spec.plate, pocket=False))
+    assert any(i.path == "chit.plate.pocket" for i in validate_chit(spec, package()))
+
+
+def test_rotation_90_swaps_a_b():
+    pkg = package(length=14.0, width=10.0)
+    asm0, spec = _asm("compression", "front", pkg=pkg)
+    d0 = _box(asm0, "die")
+    assert (d0.hi[1] - d0.lo[1], d0.hi[2] - d0.lo[2]) == pytest.approx((14.0, 10.0))
+    asm90, _ = _asm("compression", "front", pkg=pkg,
+                    placement=dataclasses.replace(spec.placement, rotation_deg=90))
+    d9 = _box(asm90, "die")
+    assert (d9.hi[1] - d9.lo[1], d9.hi[2] - d9.lo[2]) == pytest.approx((10.0, 14.0))
+
+
+@pytest.mark.parametrize("change, path", [
+    (lambda s: dataclasses.replace(s, pcb=dataclasses.replace(s.pcb, thickness_mm=-0.8)), "chit.pcb.thickness_mm"),
+    (lambda s: dataclasses.replace(s, tip=dataclasses.replace(s.tip, diameter_mm=0.0)), "chit.tip.diameter_mm"),
+    (lambda s: dataclasses.replace(s, supports=dataclasses.replace(s.supports, width_mm=0)), "chit.supports.width_mm"),
+    (lambda s: dataclasses.replace(s, mesh=dataclasses.replace(s.mesh, tip_quadrant_divisions=3)),
+     "chit.mesh.tip_quadrant_divisions"),
+    (lambda s: dataclasses.replace(s, mesh=dataclasses.replace(s.mesh, tip_quadrant_divisions=1)),
+     "chit.mesh.tip_quadrant_divisions"),
+    (lambda s: dataclasses.replace(s, tip=dataclasses.replace(s.tip, cap_radius_mm=5.0)), "chit.tip.cap_radius_mm"),
+    (lambda s: dataclasses.replace(s, tip=dataclasses.replace(s.tip, initial_gap_mm=-0.1)),
+     "chit.tip.initial_gap_mm"),
+    (lambda s: dataclasses.replace(s, plate=None), "chit.plate"),
+])
+def test_validate_chit_errors(change, path):
+    parts, cfg = rig()
+    spec = change(default_spec(parts, cfg, "compression", "front"))
+    issues = validate_chit(spec, package())
+    assert any(i.path == path and i.code == ErrorCode.INVALID_INPUT for i in issues), issues
+    with pytest.raises(MatfitError) as ei:
+        build_assembly(cfg, fixed_parts(parts, cfg), spec, package())
+    assert ei.value.code == ErrorCode.INVALID_INPUT
+
+
+def test_unknown_mount_part():
+    parts, cfg = rig()
+    spec = default_spec(parts, cfg, "compression", "front")
+    cfg2 = dataclasses.replace(cfg, interface=dataclasses.replace(cfg.interface, mount_pid=123))
+    with pytest.raises(MatfitError) as ei:
+        build_assembly(cfg2, parts, spec, package())
+    assert ei.value.code == ErrorCode.INVALID_INPUT
+
+
+def test_chit_geometry():
+    parts, cfg = rig()
+    spec = default_spec(parts, cfg, "bending", "front")
+    pkg = package()
+    recipe = RigRecipe("r1", "0" * 64, cfg, "0" * 64, False, True, tuple(fixed_parts(parts, cfg)), (),
+                       pkg, "0" * 64, spec, IdPlan(), "", (), "")
+    jig = JigProfile("jig.chit@1", "chit_impact", 1.0, 1.0, 1.0, initial_gap_mm=0.0)
+    setup = TestSetup("impact.chit@1", "c1", jig, LoadSpec("initial_velocity", 2500.0, 2.6e-4, 5.6e-6),
+                      OutputRequest(()), "front", None)
+    geo = chit_geometry(recipe, setup)
+    assert geo.chit is not None and geo.chit.target == "package"
+    assert geo.layers == pkg.layers and geo.layer_z == pytest.approx((0.0, 0.2, 0.5))
+    assert geo.flexure.span_mm == 30.0 and geo.flexure.width_mm == 14.0
+    assert geo.flexure.thickness_mm == pytest.approx(0.5)
+    assert geo.initial_gap_mm == pytest.approx(0.09) and geo.jigs == () and geo.jig is jig
