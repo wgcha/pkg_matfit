@@ -1,6 +1,7 @@
 """대역 시험기(stand-in rig) 생성 (단계 8 Q1).
 
-요약본(docs/reference/chit_rig_skeleton.k)의 10파트(PID·이름·SECID·MID·bbox)를 축 정렬 상자 Hexa로 만들고,
+요약본(docs/reference/chit_rig_skeleton.k)의 10파트(PID·이름·SECID·MID·bbox)를 축 정렬 구조 격자 Hexa로 채우되
+bbox가 겹치는 쌍은 한쪽에서 겹침 영역을 빼(홈·포켓, `_cuts`) 어떤 두 파트도 체적이 겹치지 않게 하고,
 요약본의 `*CONTROL_*`·`*DATABASE_*`·`*CONTACT_*`·`*SET_*`·`*CONSTRAINED_NODAL_RIGID_BODY`·`*PART`·`*SECTION_*`·
 `*MAT_*` 블록(요약본 32~677줄)을 바이트 그대로 붙인다. 절점·요소 ID는 1부터(원본 rig과 다름).
 `tools/make_standin_rig.py`가 `resources/rigs/chit_standin/rig.k`를 쓴다.
@@ -9,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-STANDIN_VERSION = 1
+STANDIN_VERSION = 2
 
 # (pid, 이름, secid, mid, x 범위, y 범위, z 범위) — 요약본 머리 표 순서
 SKELETON_PARTS: tuple[tuple[int, str, int, int, tuple[float, float], tuple[float, float], tuple[float, float]], ...] = (
@@ -29,16 +30,69 @@ _TABLE_HEAD = ("$ PID      Part Name       SecID   MatID   Elements   Nodes   Dx
                "   X_Range           Y_Range           Z_Range")
 
 
-def _divisions(name: str, size: float, spans: tuple[float, float, float]) -> tuple[int, int, int]:
-    n = [max(1, math.ceil(s / size - 1e-9)) for s in spans]
-    if name.upper().startswith("PCB"):                 # 얇은 PCB는 두께 방향 2층 이상
-        k = min(range(3), key=lambda i: spans[i])
-        n[k] = max(n[k], 2)
-    return n[0], n[1], n[2]
+Box = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
+_SNAP_MM = 0.05          # 이보다 가까운 격자 경계는 합친다(요약본 bbox의 0.01 mm 어긋남으로 생기는 얇은 조각 방지)
 
 
-def _grid(lo: float, hi: float, n: int) -> list[float]:
-    return [lo + (hi - lo) * i / n for i in range(n + 1)]
+def _box(name: str) -> Box:
+    for _pid, n, _s, _m, xr, yr, zr in SKELETON_PARTS:
+        if n == name:
+            return (xr, yr, zr)
+    raise KeyError(name)
+
+
+def _cuts() -> dict[str, tuple[tuple[Box, tuple[Box, ...]], ...]]:
+    """겹침 제거 규칙: 파트 이름 → ((빼는 상자, 빼지 않는 예외 상자들), ...). 요소 중심으로 판정.
+
+    요약본 bbox끼리 겹치는 쌍마다 한쪽에서 겹침 영역을 뺀다.
+    - STAGE: SENSOR 자리를 충격 반대쪽(−x, STAGE 뒷면)까지 관통하는 포켓으로 뺀다.
+    - SUPPORT: STAGE 자리를 빼서 스테이지가 앉는 턱(홈)을 만든다. 단 STAGE 포켓 통로는 남겨
+      SUPPORT 혀가 센서 뒷면(x = −42.37)까지 받친다(TIE_SENSOR가 SENSOR를 STAGE·SUPPORT에 묶는 것과 맞음).
+    - SENSOR: SENSOR_STEEL 자리를 뺀다(고리 모양). BENDING_JIG: JIG_SUPPORT_L/R 자리를 뺀다(양 끝 턱).
+    """
+    stage, sensor = _box("STAGE"), _box("SENSOR")
+    channel: Box = ((stage[0][0], sensor[0][1]), sensor[1], sensor[2])
+    return {
+        "SUPPORT": ((stage, (channel,)),),
+        "STAGE": ((channel, ()),),
+        "SENSOR": ((_box("SENSOR_STEEL"), ()),),
+        "BENDING_JIG": ((_box("JIG_SUPPORT_L"), ()), (_box("JIG_SUPPORT_R"), ())),
+    }
+
+
+def _inside(c: tuple[float, float, float], b: Box) -> bool:
+    return all(r[0] < v < r[1] for v, r in zip(c, b))
+
+
+def _axis_lines(lo: float, hi: float, extra: list[float], size: float, min_cells: int) -> list[float]:
+    """[lo, hi]의 균등 격자(size 이하)에 절단 경계(extra)를 끼워 넣는다. 경계에 너무 가까운 균등 선은 뺀다."""
+    brk = [lo, hi]
+    for v in sorted(extra):
+        if lo + _SNAP_MM < v < hi - _SNAP_MM and all(abs(v - b) > _SNAP_MM for b in brk):
+            brk.append(v)
+    n = max(min_cells, math.ceil((hi - lo) / size - 1e-9))
+    step = (hi - lo) / n
+    uni = [lo + (hi - lo) * i / n for i in range(1, n)]
+    return sorted(brk + [u for u in uni if all(abs(u - b) > 0.4 * step for b in brk)])
+
+
+def _part_mesh(name: str, box: Box, cuts: tuple[tuple[Box, tuple[Box, ...]], ...], size: float):
+    spans = [r[1] - r[0] for r in box]
+    thin = min(range(3), key=lambda i: spans[i]) if name.upper().startswith("PCB") else -1   # 얇은 PCB 2층 이상
+    axes = []
+    for a in range(3):
+        extra = [v for cb, ex in cuts for b in (cb, *ex) for v in b[a]]
+        axes.append(_axis_lines(box[a][0], box[a][1], extra, size, 2 if a == thin else 1))
+    xs, ys, zs = axes
+    cells = []
+    for k in range(len(zs) - 1):
+        for j in range(len(ys) - 1):
+            for i in range(len(xs) - 1):
+                c = ((xs[i] + xs[i + 1]) / 2, (ys[j] + ys[j + 1]) / 2, (zs[k] + zs[k + 1]) / 2)
+                if any(_inside(c, cb) and not any(_inside(c, e) for e in ex) for cb, ex in cuts):
+                    continue
+                cells.append((i, j, k))
+    return xs, ys, zs, cells
 
 
 def standin_rig_text(element_size_mm: float = 10.0) -> str:
@@ -49,28 +103,23 @@ def standin_rig_text(element_size_mm: float = 10.0) -> str:
     rows: list[str] = []
     nid = 0
     eid = 0
+    cuts = _cuts()
     for pid, name, secid, mid, xr, yr, zr in SKELETON_PARTS:
         spans = (xr[1] - xr[0], yr[1] - yr[0], zr[1] - zr[0])
-        nx, ny, nz = _divisions(name, element_size_mm, spans)
-        xs, ys, zs = _grid(*xr, nx), _grid(*yr, ny), _grid(*zr, nz)
-        base = nid
-        for k in range(nz + 1):
-            for j in range(ny + 1):
-                for i in range(nx + 1):
-                    nid += 1
-                    node_lines.append(f"{nid:8d}{xs[i]:16.6f}{ys[j]:16.6f}{zs[k]:16.6f}")
-
-        def node(i: int, j: int, k: int) -> int:
-            return base + 1 + i + (nx + 1) * (j + (ny + 1) * k)
-
-        for k in range(nz):
-            for j in range(ny):
-                for i in range(nx):
-                    eid += 1
-                    ns = (node(i, j, k), node(i + 1, j, k), node(i + 1, j + 1, k), node(i, j + 1, k),
-                          node(i, j, k + 1), node(i + 1, j, k + 1), node(i + 1, j + 1, k + 1), node(i, j + 1, k + 1))
-                    elem_lines.append(f"{eid:8d}{pid:8d}" + "".join(f"{v:8d}" for v in ns))
-        n_el, n_nd = nx * ny * nz, (nx + 1) * (ny + 1) * (nz + 1)
+        xs, ys, zs, cells = _part_mesh(name, (xr, yr, zr), cuts.get(name, ()), element_size_mm)
+        used = sorted({(i + di, j + dj, k + dk) for i, j, k in cells
+                       for di in (0, 1) for dj in (0, 1) for dk in (0, 1)}, key=lambda t: (t[2], t[1], t[0]))
+        ids: dict[tuple[int, int, int], int] = {}
+        for i, j, k in used:                            # 쓰이는 절점만(고아 절점 없음), z·y·x 순
+            nid += 1
+            ids[(i, j, k)] = nid
+            node_lines.append(f"{nid:8d}{xs[i]:16.6f}{ys[j]:16.6f}{zs[k]:16.6f}")
+        for i, j, k in cells:
+            eid += 1
+            ns = (ids[i, j, k], ids[i + 1, j, k], ids[i + 1, j + 1, k], ids[i, j + 1, k],
+                  ids[i, j, k + 1], ids[i + 1, j, k + 1], ids[i + 1, j + 1, k + 1], ids[i, j + 1, k + 1])
+            elem_lines.append(f"{eid:8d}{pid:8d}" + "".join(f"{v:8d}" for v in ns))
+        n_el, n_nd = len(cells), len(used)
         rows.append(f"$ {pid:<8} {name:<15} {secid:>5} {mid:>7} {n_el:>10} {n_nd:>7} "
                     f"{spans[0]:7.2f} {spans[1]:7.2f} {spans[2]:7.2f}   "
                     f"[{xr[0]:7.2f}, {xr[1]:7.2f}] [{yr[0]:7.2f}, {yr[1]:7.2f}] [{zr[0]:7.2f}, {zr[1]:7.2f}]")
@@ -78,8 +127,10 @@ def standin_rig_text(element_size_mm: float = 10.0) -> str:
         "*KEYWORD",
         f"$ MATFIT STANDIN RIG v{STANDIN_VERSION}",
         "$ Stand-in CHIT rig generated by ap_pkg_matfit (standin_rig.py) from the issue #9 skeleton",
-        "$ (docs/reference/chit_rig_skeleton.k): each of the 10 parts is an axis-aligned hexa box",
-        f"$ (element size {element_size_mm:g} mm, PCB >= 2 layers). Units: ton, mm, s, N, MPa, mJ.",
+        "$ (docs/reference/chit_rig_skeleton.k): each of the 10 parts fills its skeleton bbox with hexa,",
+        "$ minus the regions of overlapping parts (SUPPORT seat for STAGE, STAGE pocket for SENSOR,",
+        "$ SENSOR hole for SENSOR_STEEL, BENDING_JIG notches for JIG_SUPPORT_L/R): no two parts overlap.",
+        f"$ (element size <= {element_size_mm:g} mm, PCB >= 2 layers). Units: ton, mm, s, N, MPa, mJ.",
         "$ NOTE: node and element IDs start at 1 and DIFFER from the original rig (200R_ROOT_R_2.k).",
         "$ *SET_NODE_LIST/*SET_SEGMENT/*CONSTRAINED_NODAL_RIGID_BODY are copied from the skeleton as-is",
         "$ and still reference original node IDs that do not exist in this mesh.",
