@@ -39,6 +39,7 @@ from .ports import (
 from .project_service import load_observation
 from .recipe_compiler import RunPlan, StagePlan
 from .registry import Registry
+from .rig_recipes import CHIT_TEST_ID, card_context_for
 
 
 LOCK_CONFIRM_DIR = "locks"   # 실행 폴더 기준: locks/<stage_id>.confirmed.json (결과 해시에 넣지 않음)
@@ -302,7 +303,7 @@ class RunExecutor:
 
     def _run_models(self, ctx: _Ctx, plan: RunPlan) -> RunStatus:
         comps = self._components(plan)
-        builder = ModelBuilder(self._registry, plan.package, plan.mesh)
+        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map())
         material = self._model(plan).resolve(plan.baseline, plan.material_modes)
         cctx = self._card_context(plan)
         ctx.planned = len(plan.stages)
@@ -321,7 +322,7 @@ class RunExecutor:
                 "flexure": built.geometry.flexure,
             }, kind="model_summary")
             sc = SimulationCase(built.model_id, built.case, built.setup, built.geometry, built.mesh,
-                                material, cctx)
+                                material, card_context_for(cctx, builder.recipe_for(built.case)))
             comps.deck_builder.build(sc, built.setup.output_request, WorkspaceRef(target))
             ctx.done += 1
             ctx.commit(events=(ctx.event(MessageCode.MODEL_WRITTEN, detail=built.model_id),))
@@ -336,7 +337,7 @@ class RunExecutor:
                     plan_hash: str) -> RunStatus:
         comps = self._components(plan)
         model = self._model(plan)
-        builder = ModelBuilder(self._registry, plan.package, plan.mesh)
+        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map())
         ledger = _Ledger(ctx)
         runner = EvaluationRunner(comps, plan.profile, self._files, self._clock, self._heartbeat_sleep(ctx),
                                   ledger, should_cancel=lambda: self._cancel_requested(ctx))
@@ -532,13 +533,17 @@ class RunExecutor:
                   models: dict[str, BuiltModel], model: MaterialModel, cctx: CardContext, ledger: _Ledger,
                   lock: LockedMaterialSet | None) -> list[EvalRequest]:
         material = model.resolve(params, plan.material_modes)
+        recipes = plan.rig_recipe_map()
         out = []
         for case in st.cases:
             local = f"{st.stage_id}.{candidate_id}.{case.case_id}"
             job_id = f"{ctx.run_id}.{local}"
             ws = ctx.path(f"jobs/{local}")
             ledger.register(job_id, st.stage_id, candidate_id, case.case_id, ws)
-            out.append(EvalRequest(job_id, models[case.case_id], material, cctx, WorkspaceRef(ws),
+            # 요청별 카드 컨텍스트: chit 케이스는 시험 레시피 MID 기저(model.k와 같은 매핑)
+            rcp = recipes.get(case.test_recipe_hash or "") if case.test_id == CHIT_TEST_ID else None
+            out.append(EvalRequest(job_id, models[case.case_id], material, card_context_for(cctx, rcp),
+                                   WorkspaceRef(ws),
                                    locked_keys=lock.keys if lock else (),
                                    lock_static_hash=lock.static_hash if lock else None))
         return out

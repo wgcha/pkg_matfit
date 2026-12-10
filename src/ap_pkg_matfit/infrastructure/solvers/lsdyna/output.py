@@ -2,6 +2,8 @@
 
 세 형식 모두 합성 fixture(`tests/fixtures/lsdyna/`) 기준이다. 특히 nodout(변형체 임팩터 변위)은 실제 R16
 출력 파일로 검증하지 않았다: 블록 머리의 `at time <t>`와 `<절점 ID> <x-disp> <y-disp> <z-disp> …` 행만 읽는다.
+CHIT(단계 8)은 충격 축이 x·y·z 어느 것이든 될 수 있어 rcforc·nodout의 x·y·z 성분을 모두 읽는다
+(`ChannelMap.component`). `_ID` 접촉의 rcforc 행 번호가 cid인지는 합성 fixture 기준이며 실파일 미검증이다.
 """
 from __future__ import annotations
 

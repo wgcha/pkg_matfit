@@ -25,6 +25,7 @@ from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS, OutputRequest, TestSetup
 
 from ...files.project_files import LocalProjectFiles
+from . import chit_deck
 from .material_cards import format_field
 
 MAIN_FILE = "main.k"
@@ -290,6 +291,8 @@ class LsDynaDeckBuilder:  # DeckBuilder
             raise MatfitError(ErrorCode.LOCK_MISMATCH, "덱 정적 필드 지문이 Lock과 다르다")
 
     def build(self, case: SimulationCase, request: OutputRequest, target: WorkspaceRef) -> DeckRef:
+        if case.geometry.chit is not None:   # CHIT(단계 8): rig_fixed + model + case + material 4파일 덱
+            return chit_deck.build(self._files, self._encoder, case, request, target)
         if case.card_context.unit_system != U.REQUIRED_UNIT_SYSTEM:
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"단위계는 {U.REQUIRED_UNIT_SYSTEM}만 허용: {case.card_context.unit_system}")

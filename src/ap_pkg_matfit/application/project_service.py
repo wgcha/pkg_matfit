@@ -27,6 +27,7 @@ from . import curve_table
 from ._codec import decode
 from .ports import CurveImporter, ImportSpec, ProfileCatalog, ProjectFiles
 from .registry import Registry
+from .rig_recipes import latest_hash, load_recipe
 
 PROJECT_FILE = "project.json"
 NORMALIZED_DIR = "inputs/normalized"
@@ -35,7 +36,9 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.@-]{0,63}$")
 _PARAM_KEY_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 _STANDARD_GAP_MM = 0.01          # 표준 지그 초기 간극(덮어쓰기 불가)
-_JIG_KINDS = (("3point", "three_point"), ("4point", "four_point"), ("impact", "compact_impact"))
+_JIG_KINDS = (("3point", "three_point"), ("4point", "four_point"), ("chit", "chit_impact"),
+              ("impact", "compact_impact"))
+_CHIT_TEST_ID = "impact.chit@1"
 
 
 def _invalid(msg: str, path: str = "") -> MatfitError:
@@ -131,6 +134,7 @@ class ProjectService:
         self._importer = importer
         self._catalog = catalog
         self._registry = registry
+        self._chit: tuple[object, object, Path | None] | None = None
 
     # -------------------------------------------------------------- 매니페스트
 
@@ -358,6 +362,38 @@ class ProjectService:
                                           for c in m.cases))
         return self._mutate(fn)
 
+    def link_rig_recipe(self, case_ids: Sequence[str], recipe_id: str,
+                        recipe_hash: str | None = None) -> ProjectManifest:
+        """확정 시험 레시피(최신 또는 지정 해시)를 chit 케이스에 고정한다. chit 아닌 케이스 → INVALID_INPUT."""
+        h = recipe_hash if recipe_hash is not None else latest_hash(self._files, recipe_id)
+        if h is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"확정된 시험 레시피 없음: {recipe_id}")
+        recipe = load_recipe(self._files, recipe_id, h)      # 없음 NOT_FOUND, 변조 HASH_MISMATCH
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            ids = set(case_ids)
+            if not ids:
+                raise _invalid("케이스가 없다", "case_ids")
+            missing = sorted(ids - {c.case_id for c in m.cases})
+            if missing:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {missing}")
+            bad = sorted(c.case_id for c in m.cases if c.case_id in ids and c.test_id != _CHIT_TEST_ID)
+            if bad:
+                raise _invalid(f"impact.chit@1 케이스가 아니어서 시험 레시피를 연결할 수 없다: {bad}", "case_ids")
+            return replace(m, cases=tuple(
+                replace(c, test_recipe_id=recipe.recipe_id, test_recipe_hash=recipe.recipe_hash)
+                if c.case_id in ids else c for c in m.cases))
+        return self._mutate(fn)
+
+    # -------------------------------------------------------------- CHIT 서비스 연결(bootstrap이 붙인다)
+
+    def attach_chit(self, rigs: object, recipes: object, standin_rig: Path | None) -> None:
+        """템플릿 `chit_impact`가 쓸 RigService·RigRecipeService·대역 rig 경로(bootstrap 조립)."""
+        self._chit = (rigs, recipes, standin_rig)
+
+    def chit_services(self) -> tuple[object, object, Path | None] | None:
+        return self._chit
+
     def set_baseline(self, values: Mapping[str, float]) -> ProjectManifest:
         for k, v in values.items():
             if not _PARAM_KEY_RE.match(str(k)) or isinstance(v, bool) or not math.isfinite(float(v)):
@@ -456,14 +492,19 @@ class ProjectService:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         obs = self.observation(case_id)
         kind = _jig_kind(case.test_id)
-        want = AxisKind.TIME if kind == "compact_impact" else AxisKind.DISPLACEMENT
+        want = AxisKind.TIME if kind in ("compact_impact", "chit_impact") else AxisKind.DISPLACEMENT
         if obs.target.x_kind != want:
             raise _invalid(f"{case.test_id} 케이스의 관측 x 종류가 {want.value}이 아니다", "dataset")
         load = dict(case.load)
         v = load.get("velocity")
         if v is None:
             raise _invalid("load.velocity가 없어 종료 시간을 계산할 수 없다", "load.velocity")
-        t = auto_end_time_s(kind, float(obs.target.x[0]), float(obs.target.x[-1]), float(v), _STANDARD_GAP_MM)
+        gap = _STANDARD_GAP_MM
+        if kind == "chit_impact":     # chit: 시험 레시피 팁 초기 간극
+            if not case.test_recipe_id or not case.test_recipe_hash:
+                raise _invalid(f"케이스 {case_id}에 시험 레시피가 연결되지 않았다", "test_recipe")
+            gap = float(load_recipe(self._files, case.test_recipe_id, case.test_recipe_hash).chit.tip.initial_gap_mm)
+        t = auto_end_time_s(kind, float(obs.target.x[0]), float(obs.target.x[-1]), float(v), gap)
         load["end_time"] = t
         self.update_case(replace(case, load=tuple(sorted(load.items()))))
         return t

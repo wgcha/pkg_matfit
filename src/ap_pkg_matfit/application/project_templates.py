@@ -1,7 +1,8 @@
-"""프로젝트 템플릿 3종: 표준 2단계, 3점 굽힘, 소형 충격(데이터셋은 없다)."""
+"""프로젝트 템플릿 4종: 표준 2단계, 3점 굽힘, 소형 충격, CHIT 충격(데이터셋은 없다)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
@@ -9,8 +10,10 @@ from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.specimens import CaseSpec, Specimen
 
 from .project_service import ProjectManifest, ProjectService
+from .rig_recipes import RigRecipeService
+from .rig_service import RigService
 
-TEMPLATE_IDS = ("standard_2stage", "bending_3point", "compact_impact")
+TEMPLATE_IDS = ("standard_2stage", "bending_3point", "compact_impact", "chit_impact")
 
 _PACKAGE = PackageSpec("pkg_a", 14.0, 2.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc")))
 _BASELINE = {
@@ -97,10 +100,37 @@ _PUBLISH = """publish:
 """
 
 
-def _recipe(template_id: str, stages: str, profile: str) -> str:
+def _recipe(template_id: str, stages: str, profile: str, package: str = "pkg_a") -> str:
     return (f"schema_version: 1\nid: {template_id}\nrevision: 1\nseed: 7\nexecution_profile: {profile}\n"
-            "project_inputs:\n  package: pkg_a\n  material_model: plastic_erosion@1\n  mesh: aligned_hexa_v1\n"
+            f"project_inputs:\n  package: {package}\n  material_model: plastic_erosion@1\n  mesh: aligned_hexa_v1\n"
             f"stages:\n{stages}{_PUBLISH}")
+
+
+# ---------------------------------------------------------------- CHIT (단계 8 Q5)
+
+CHIT_RIG_ID = "chit_standin"
+CHIT_RECIPE_ID = "chit_rear_comp"
+CHIT_PACKAGE = PackageSpec("pkg_pop", 14.0, 14.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc")))
+CHIT_CASE_IDS = ("chit_25", "chit_32")
+
+
+def _chit_case(cid: str, v_mm_s: float) -> CaseSpec:
+    # 2.5·3.2 m/s → mm/s, 충격체 5.6 g → 5.6e-6 t, 종료 2.6e-4 s. 레시피 고정은 확정 뒤 link_rig_recipe.
+    return CaseSpec(cid, "spec_pop", "impact.chit@1", "jig.chit@1", "rear", None, "fit",  # type: ignore[arg-type]
+                    (("end_time", 2.6e-4), ("mass", 5.6e-6), ("velocity", v_mm_s)))
+
+
+_CHIT_CASES = (_chit_case("chit_25", 2500.0), _chit_case("chit_32", 3200.0))
+_CHIT_STAGE = """  - id: chit_fit
+    test: impact.chit@1
+    cases: [chit_25, chit_32]
+    material_keys: [emc.static_e]
+    optimizer:
+      id: lhs_search@1
+      max_evaluations: 24
+    objective: impact_curve_damage_v1
+    gate: {policy: stop, profile: impact_qualification_v1}
+"""
 
 
 def _build(profile: str) -> tuple[ProjectTemplate, ...]:
@@ -120,6 +150,12 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
             "compact_impact", "소형 충격 피팅", "소형 충격 시험 한 단계(Lock 없음)로 emc.static_e를 탐색한다.",
             _PACKAGE, (spec_a,), _IMPACT_CASES, base, _BOUNDS_IMPACT,
             _recipe("compact_impact", _IMPACT_STAGE_ALONE, profile)),
+        ProjectTemplate(
+            "chit_impact", "CHIT 충격 피팅(대역 시험기)",
+            "대역 시험기(chit_standin)를 가져와 rear·compression 시험 레시피를 확정하고, "
+            "2.5·3.2 m/s 충격 케이스로 emc.static_e를 탐색한다.",
+            CHIT_PACKAGE, (Specimen("spec_pop", "pkg_pop"),), _CHIT_CASES, base, _BOUNDS_IMPACT,
+            _recipe("chit_impact", _CHIT_STAGE, profile, package="pkg_pop")),
     )
 
 
@@ -128,13 +164,31 @@ def list_templates() -> tuple[ProjectTemplate, ...]:
 
 
 def create_project(service: ProjectService, template_id: str, project_id: str, name: str,
-                   profile: str = "local_dyna") -> ProjectManifest:
+                   profile: str = "local_dyna", rig_source: Path | None = None,
+                   rigs: RigService | None = None, recipes: RigRecipeService | None = None) -> ProjectManifest:
+    """`chit_impact`: rig(기본 대역 시험기) 가져오기 → 초안 `chit_rear_comp` 확정 → 케이스 연결까지 한다.
+    `rigs`·`recipes`·`rig_source`를 안 주면 bootstrap이 ProjectService에 붙인 값(`attach_chit`)을 쓴다."""
     tpl = next((t for t in _build(profile) if t.template_id == template_id), None)
     if tpl is None:
         raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 템플릿: {template_id}")
+    if template_id == "chit_impact":
+        attached = service.chit_services() or (None, None, None)
+        rigs = rigs or attached[0]                  # type: ignore[assignment]
+        recipes = recipes or attached[1]            # type: ignore[assignment]
+        rig_source = rig_source or attached[2]
+        if rigs is None or recipes is None or rig_source is None:
+            raise MatfitError(ErrorCode.INVALID_STATE,
+                              "chit_impact 템플릿에는 RigService·RigRecipeService·rig 원본 경로가 필요하다")
     m = service.init_project(project_id, name)
     m = replace(m, packages=(tpl.package,), specimens=tpl.specimens, cases=tpl.cases, baseline=tpl.baseline,
                 search_bounds=tpl.search_bounds, default_profile=profile)
     service.save(m)
     service.save_recipe(f"recipes/{template_id}.yaml", tpl.recipe_yaml)
+    if template_id == "chit_impact":
+        assert rigs is not None and recipes is not None and rig_source is not None
+        rigs.import_rig(Path(rig_source), CHIT_RIG_ID)
+        recipes.save_draft(recipes.new_draft(CHIT_RECIPE_ID, CHIT_RIG_ID, CHIT_PACKAGE.package_id,
+                                             "compression", "rear"))
+        recipe = recipes.confirm(CHIT_RECIPE_ID)
+        m = service.link_rig_recipe(CHIT_CASE_IDS, recipe.recipe_id, recipe.recipe_hash)
     return m

@@ -21,7 +21,9 @@ from ap_pkg_matfit.domain.objectives import Evaluation, ObjectiveSpec, evaluate
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
 
-from .evaluations import BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context
+from .evaluations import (
+    CHIT_TEST_ID, BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
+)
 from .ports import (
     Clock, ExecutionProfile, MaterialLibrary, ProfileCatalog, ProjectFiles, ReportRenderer, SolverComponents,
 )
@@ -140,6 +142,10 @@ class VirtualTestService:
                 bad(f"case_ids.{cid}", f"알 수 없는 케이스: {cid}", ErrorCode.NOT_FOUND)
             elif case.test_id != spec.test_id:
                 bad(f"case_ids.{cid}", f"케이스 시험 {case.test_id} ≠ 스터디 시험 {spec.test_id}")
+            elif case.test_id == CHIT_TEST_ID or case.test_recipe_id is not None:
+                bad(f"case_ids.{cid}", "impact.chit@1 케이스는 설계안 비교(S9) 미지원")
+        if spec.test_id == CHIT_TEST_ID:
+            bad("test_id", "impact.chit@1은 설계안 비교(S9) 미지원")
         if project.package(spec.package_id) is None:
             bad("package_id", f"알 수 없는 패키지: {spec.package_id}", ErrorCode.NOT_FOUND)
         try:

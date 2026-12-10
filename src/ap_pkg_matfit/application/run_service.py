@@ -11,6 +11,8 @@ import numpy as np
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.refs import RunId
+from ap_pkg_matfit.domain.rig import RigScene
+from ap_pkg_matfit.domain.rig_surface import boundary_scene
 
 from ._codec import decode
 from ._snapshot import load_plan, run_dir, write_snapshot
@@ -51,6 +53,7 @@ class ModelPreview:
     elements: np.ndarray
     element_part_ids: np.ndarray
     parts: tuple[tuple[int, str, str, str | None], ...]
+    rig_scene: RigScene | None = None      # chit: 시험 레시피 fixed rig 파트(bbox 상자, 회색 배경용)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +83,7 @@ class RunService:
         self._default_profile = default_profile
         self._launcher = launcher
         self._root = project_root
+        self._last_warnings: tuple[Issue, ...] = ()
 
     def _profile(self, recipe: RecipeSpec, profile_id: str | None) -> ExecutionProfile:
         # 설계서 §6: 프로그램 기본(build_app profile) → 프로젝트 기본 → 레시피 → 실행 요청의 명시적 오버라이드.
@@ -94,8 +98,9 @@ class RunService:
         recipe, sha = self._recipes.read(request.recipe_path)
         profile = self._profile(recipe, request.profile_id)
         project = self._projects.load()
-        plan = RecipeCompiler(self._registry, project, self._catalog, self._files).compile(
-            recipe, profile, recipe_sha256=sha, mode=request.mode, case_ids=request.case_ids)
+        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files)
+        plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode=request.mode, case_ids=request.case_ids)
+        self._last_warnings = compiler.warnings
         return recipe, sha, profile, plan
 
     def submit(self, request: RunRequest) -> RunId:
@@ -193,7 +198,7 @@ class RunService:
 
         plan_hash = self._files.read_json(f"{run_dir(str(run_id))}/snapshot/plan.json")["plan_hash"]  # type: ignore[index]
         plan = load_plan(self._files, self._registry, self._catalog, str(run_id), str(plan_hash))
-        builder = ModelBuilder(self._registry, plan.package, plan.mesh)
+        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map())
         for st in plan.stages:
             for case in st.cases:
                 built = builder.build(case)
@@ -203,16 +208,26 @@ class RunService:
                 order = np.argsort(m.node_ids)
                 idx = order[np.searchsorted(m.node_ids, m.elements, sorter=order)]
                 parts = tuple((p.part_id, p.name, p.role, p.material) for p in m.parts)
+                recipe = builder.recipe_for(case)
+                scene = None
+                if recipe is not None:
+                    scene = boundary_scene(None, [p.pid for p in recipe.rig_parts], parts=recipe.rig_parts)
                 return ModelPreview(model_id, np.array(m.nodes), idx.astype(np.int64),
-                                    np.array(m.element_part_ids), parts)
+                                    np.array(m.element_part_ids), parts, scene)
         raise MatfitError(ErrorCode.NOT_FOUND, f"모델 없음: {model_id}")
 
     def validate_recipe(self, recipe_path: str, profile_id: str | None = None) -> Sequence[Issue]:
+        """컴파일 오류 Issue. 오류가 없으면 경고 Issue(severity "warning", 예 `chit.rig_mesh_missing`)만."""
         try:
             self._compile(RunRequest("recipe", recipe_path, profile_id))
         except MatfitError as e:
             return e.issues or (Issue(e.code, "recipe", e.message),)
-        return ()
+        return tuple(self._last_warnings)
+
+    @property
+    def last_warnings(self) -> tuple[Issue, ...]:
+        """마지막 컴파일(submit·validate_recipe)의 경고."""
+        return tuple(self._last_warnings)
 
     @property
     def has_worker_launcher(self) -> bool:

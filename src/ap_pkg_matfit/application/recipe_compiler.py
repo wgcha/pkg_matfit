@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
+from ap_pkg_matfit.domain.chit_spec import RigRecipe, package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes
 from ap_pkg_matfit.domain.hashing import content_hash, derive_seed, sha256_bytes
@@ -21,6 +22,10 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import ProjectManifest, dataset_meta_path
 from .registry import Registry
+from .rig_recipes import CHIT_TEST_ID, load_recipe
+from .rig_service import rig_json_path
+
+LSDYNA_SOLVER_REF = "lsdyna@1"
 
 VALIDATION_STAGE_ID = "validation"
 # plastic_erosion 모드 검사에 쓰는 침식 파라미터 이름(재료 키 `<mat>.<name>`의 name)
@@ -93,9 +98,13 @@ class RunPlan:
     plugin_refs: tuple[str, ...]
     app_build: str
     material_modes: tuple[tuple[str, str], ...] = ()
+    rig_recipes: tuple[RigRecipe, ...] = ()            # impact.chit@1 케이스의 확정 시험 레시피(recipe_hash 정렬)
 
     def plan_hash(self) -> str:
         return content_hash(self)
+
+    def rig_recipe_map(self) -> dict[str, RigRecipe]:
+        return {r.recipe_hash: r for r in self.rig_recipes}
 
 
 def _single_code(issues: Sequence[Issue]) -> ErrorCode:
@@ -110,14 +119,56 @@ class RecipeCompiler:
         self._project = project
         self._catalog = catalog
         self._files = files
+        self.warnings: tuple[Issue, ...] = ()       # 마지막 compile의 경고(오류 아님)
+
+    def _chit_recipe(self, c: CaseSpec, package: PackageSpec | None, profile: ExecutionProfile,
+                     bad, warn) -> RigRecipe | None:  # noqa: ANN001
+        """impact.chit@1 케이스의 확정 시험 레시피 검사(계약 §Q5-3). 오류 경로 `cases.<id>.test_recipe`."""
+        path = f"cases.{c.case_id}.test_recipe"
+        if not c.test_recipe_id or not c.test_recipe_hash:
+            return None             # 누락·형식은 시험 정의 validate가 보고한다
+        try:
+            r = load_recipe(self._files, c.test_recipe_id, c.test_recipe_hash)
+        except MatfitError as e:
+            code = ErrorCode.NOT_FOUND if e.code == ErrorCode.NOT_FOUND else e.code
+            bad(path, f"케이스 {c.case_id}: 확정 시험 레시피를 쓸 수 없다: {e.message}", code)
+            return None
+        if package is not None and package_geometry_hash(package) != r.package_geometry_hash:
+            bad(path, f"케이스 {c.case_id}: 패키지 {package.package_id} 형상이 시험 레시피 {r.recipe_id} "
+                      f"확정 때와 다르다(레시피 재확정 필요)")
+        if c.orientation != r.chit.side:
+            bad(path, f"케이스 {c.case_id}: orientation {c.orientation} ≠ 시험 레시피 side {r.chit.side}")
+        rel = rig_json_path(r.rig.rig_id)
+        cur = None
+        if self._files.exists(rel):
+            data = self._files.read_json(rel)
+            cur = data.get("model", {}).get("sha256") if isinstance(data, dict) else None
+        if cur != r.rig.rig_sha256:
+            warn("chit.rig_changed", f"케이스 {c.case_id}: 시험 레시피 {r.recipe_id}의 rig 원본 해시가 현재 "
+                                     f"{r.rig.rig_id} rig.json과 다르다(스냅샷으로 진행)")
+        if not r.rig_has_mesh:
+            if profile.solver_ref == LSDYNA_SOLVER_REF:
+                bad(path, f"케이스 {c.case_id}: 시험기 메쉬 없음 — LS-DYNA 실행 불가(rig {r.rig.rig_id})")
+            else:
+                warn("chit.rig_mesh_missing", f"케이스 {c.case_id}: 시험기 메쉬 없음 — {profile.solver_ref}로만 "
+                                              f"진행(LS-DYNA 실행 불가)")
+        return r
 
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe", "model_only"] = "recipe",
                 case_ids: Sequence[str] = ()) -> RunPlan:
         issues: list[Issue] = []
+        warnings: list[Issue] = []
+        rig_recipes: dict[str, RigRecipe] = {}
+        chit_checked: set[str] = set()
 
         def bad(path: str, msg: str, code: ErrorCode = ErrorCode.INVALID_INPUT) -> None:
             issues.append(Issue(code, path, msg))
+
+        def warn(path: str, msg: str) -> None:
+            w = Issue(ErrorCode.INVALID_INPUT, path, msg, "warning")
+            if w not in warnings:
+                warnings.append(w)
 
         def lookup(fn, path: str):  # 카탈로그 조회 오류를 Issue로 모은다
             try:
@@ -185,6 +236,11 @@ class RecipeCompiler:
             if model is not None and profile.solver_ref in reg.refs("solver"):
                 for i in reg.check_combination(profile.solver_ref, c.test_id, pi.material_model):
                     bad(f"{path}.{i.path}", i.message, i.code)
+            if c.test_id == CHIT_TEST_ID and c.case_id not in chit_checked:
+                chit_checked.add(c.case_id)
+                r = self._chit_recipe(c, package, profile, bad, warn)
+                if r is not None:
+                    rig_recipes[r.recipe_hash] = r
 
         def observation_ref(c: CaseSpec, path: str) -> ArtifactRef | None:
             if c.dataset_id is None or not self._files.exists(dataset_meta_path(c.dataset_id)):
@@ -389,9 +445,11 @@ class RecipeCompiler:
                     lock_output=None, lock_source=None, result_dir="models", wave=ci))
             stages = model_rows
 
+        self.warnings = tuple(warnings)
         if issues:
             raise MatfitError(_single_code(issues), f"레시피 {recipe.id} 컴파일 실패 ({len(issues)}건)",
                               issues=tuple(issues))
+        used = {c.test_recipe_hash for st in stages for c in st.cases if c.test_id == CHIT_TEST_ID}
         return RunPlan(
             mode=mode, recipe_id=recipe.id, recipe_revision=recipe.revision, recipe_sha256=recipe_sha256,
             seed=recipe.seed, profile=profile, package=package, mesh=mesh,  # type: ignore[arg-type]
@@ -399,4 +457,5 @@ class RecipeCompiler:
             stages=tuple(stages), comparison_sets=tuple(comparison_sets),
             validation_required=validation_required, publish=recipe.publish,
             plugin_refs=tuple(sorted(plugin_refs)), app_build=APP_BUILD, material_modes=modes,
+            rig_recipes=tuple(rig_recipes[h] for h in sorted(rig_recipes) if h in used),
         )

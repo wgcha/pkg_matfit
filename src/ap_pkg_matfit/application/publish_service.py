@@ -22,12 +22,22 @@ from ._snapshot import load_plan, run_dir
 from .approval_service import (
     APPROVED_FILE, FROZEN, REVIEWS_DIR, ApprovalDecision, ApprovedMaterialSet, _latest_decision,
 )
-from .evaluations import _mid_card_context
+from .evaluations import CHIT_TEST_ID, ModelBuilder, _mid_card_context
 from .events import TERMINAL, MessageCode, NewEvent, RunStatus
 from .ports import Archiver, Clock, MatExporter, ProfileCatalog, ProjectFiles, ReportRenderer, RunStore, RunUpdate
 from .project_service import load_observation
 from .recipe_compiler import RunPlan, StagePlan
 from .registry import Registry
+from .rig_recipes import card_context_for
+
+
+def _card_recipe(plan: RunPlan):  # noqa: ANN202
+    """발행 카드 MID: 피팅 케이스가 모두 같은 시험 레시피의 chit 케이스면 그 레시피 MID 기저, 아니면 None(기본 1..n)."""
+    cases = [c for st in plan.stages if st.kind == "fit" for c in st.cases]
+    hashes = {c.test_recipe_hash for c in cases if c.test_id == CHIT_TEST_ID}
+    if not cases or len(hashes) != 1 or any(c.test_id != CHIT_TEST_ID for c in cases):
+        return None
+    return plan.rig_recipe_map().get(next(iter(hashes)) or "")
 
 PUBLISH_DIR = "publish"
 MANIFEST = "publish/manifest.json"
@@ -88,6 +98,14 @@ def _ref(files: ProjectFiles, rel: str, kind: str) -> ArtifactRef | None:
 
 
 class PublishService:
+    def _builder(self, plan: RunPlan) -> ModelBuilder:
+        """플랜별 ModelBuilder(chit 형상·메쉬 캐시). 발행 1회 동안 재사용."""
+        cached = getattr(self, "_builder_cache", None)
+        if cached is None or cached[0] is not plan:
+            cached = (plan, ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map()))
+            self._builder_cache = cached
+        return cached[1]
+
     def _is_demo(self, solver_ref: str, inputs: Sequence[ArtifactRef]) -> bool:
         """Mock 솔버이거나 관측 데이터 메타에 synthetic=true가 있으면 데모 데이터."""
         if solver_ref.startswith("mock"):
@@ -142,8 +160,11 @@ class PublishService:
             obs = load_observation(self._files, ref.path, ref.sha256)
             sim = self._simulated(run_id, st, best.candidate_id, case.case_id, curve, jobs) if best else None
             overlays.append(CurveOverlay(case.case_id, obs.target, sim, obs.band))
-            test = self._registry.get("test", case.test_id)
-            flexure = build_geometry(plan.package, test.setup(case)).flexure  # type: ignore[attr-defined]
+            if case.test_id == CHIT_TEST_ID:   # chit: 형상은 시험 레시피(ModelBuilder 결과)에서
+                flexure = self._builder(plan).build(case).geometry.flexure
+            else:
+                test = self._registry.get("test", case.test_id)
+                flexure = build_geometry(plan.package, test.setup(case)).flexure  # type: ignore[attr-defined]
             for label, c in (("observed", obs.target), ("simulated", sim)):
                 if c is not None and c.x_kind == AxisKind.DISPLACEMENT:
                     rule = st.objective.failure_rule if st.objective else FailureRule()
@@ -204,7 +225,7 @@ class PublishService:
         card_rel = f"{rd}/{MATERIAL_CARD}"
         card_solver = next((_CARD_OUTPUTS[o] for o in plan.publish.outputs if o in _CARD_OUTPUTS), None)
         if approved is not None and card_solver is not None:
-            ctx = _mid_card_context(card_solver, plan.package)
+            ctx = card_context_for(_mid_card_context(card_solver, plan.package), _card_recipe(plan))
             written.append(self._exporter.write(approved, ctx, target))
         elif self._files.exists(card_rel) and self._remove is not None:
             self._remove(card_rel)   # 승인 철회(보류·반려) 뒤 이전 발행 카드 제거

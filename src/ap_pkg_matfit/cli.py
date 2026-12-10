@@ -313,6 +313,46 @@ def _cmd_study_run(args: argparse.Namespace, out: _Out) -> int:
     return 0 if ok else 7
 
 
+def _cmd_rig_import(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    assert app.rigs is not None
+    rec = app.rigs.import_rig(Path(args.path).resolve(), args.id,
+                              tuple(Path(p).resolve() for p in (args.include or ())))
+    m = rec.model
+    out.emit({"model": m, "config": rec.config},
+             [f"시험기 가져오기: {m.rig_id} ({m.source_name}, 파트 {len(m.parts)}개, "
+              f"메쉬 {'있음' if m.has_mesh else '없음'}{', 대역' if m.standin else ''})"]
+             + [f"  {pid}\t{role}" for pid, role in rec.config.roles])
+    return 0
+
+
+def _cmd_rig_roles(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    assert app.rigs is not None
+    roles: dict[int, str] = {}
+    for item in args.assign:
+        pid, sep, role = item.partition("=")
+        try:
+            if not sep:
+                raise ValueError(item)
+            roles[int(pid)] = role.strip()
+        except ValueError as e:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"역할 지정 형식은 PID=ROLE: {item!r}") from e
+    rec = app.rigs.set_roles(args.id, roles)  # type: ignore[arg-type]
+    out.emit({"config": rec.config}, [f"역할 저장: {args.id}"] + [f"  {p}\t{r}" for p, r in rec.config.roles])
+    return 0
+
+
+def _cmd_recipe_chit_confirm(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    assert app.rig_recipes is not None
+    r = app.rig_recipes.confirm(args.id)
+    out.emit({"recipe_id": r.recipe_id, "recipe_hash": r.recipe_hash, "model_sha256": r.model_sha256,
+              "rig_fixed_sha256": r.rig_fixed_sha256, "rig_has_mesh": r.rig_has_mesh},
+             f"시험 레시피 확정: {r.recipe_id}@{r.recipe_hash[:12]}")
+    return 0
+
+
 def _cmd_gui(args: argparse.Namespace, out: _Out) -> int:
     from ap_pkg_matfit.ui.__main__ import main as gui_main  # PySide6는 선택 의존성이라 지연 import
 
@@ -415,6 +455,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = leaf(group("study", "설계안 비교"), "run", _cmd_study_run, "설계안 가상 비교 실행")
     sp.add_argument("study", help="DesignStudySpec JSON")
+
+    rig = group("rig", "시험기(CHIT rig)")
+    sp = leaf(rig, "import", _cmd_rig_import, "rig .k 가져오기")
+    sp.add_argument("path")
+    sp.add_argument("--id", required=True)
+    sp.add_argument("--include", action="append", default=None, help="*INCLUDE 파일(여러 번)")
+    sp = leaf(rig, "roles", _cmd_rig_roles, "파트 역할 지정(PID=fixed|replace|drop)")
+    sp.add_argument("id")
+    sp.add_argument("assign", nargs="+", metavar="PID=ROLE")
+
+    sp = leaf(group("recipe-chit", "CHIT 시험 레시피"), "confirm", _cmd_recipe_chit_confirm,
+              "저장된 초안을 불변 스냅샷으로 확정")
+    sp.add_argument("id")
 
     leaf(top, "gui", _cmd_gui, "GUI 실행")
     return parser

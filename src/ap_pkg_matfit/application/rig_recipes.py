@@ -1,0 +1,331 @@
+"""CHIT 시험 레시피: 초안 편집·형상/메쉬 미리보기·확정(불변 스냅샷)·로드 (단계 8 Q5, 계약 stage8-chit.md §Q5).
+
+저장 배치(프로젝트 루트 기준):
+- `test_recipes/index.json` — `{"recipes": [recipe_id…]}`(정렬). `ProjectFiles`에 목록 조회가 없어 `list()`용.
+- `test_recipes/<id>/draft.json` — `RigRecipeDraft`(편집 가능)
+- `test_recipes/<id>/confirmed.json` — `{"confirmed": [{"recipe_hash", "recipe_sha256"}…]}`(확정 순서, 끝 = 최신)
+- `test_recipes/<id>/<hash[:12]>/` — `rig_fixed.k`, `rig_fixed.json`, `model.k`, `mesh_summary.json`,
+  `recipe.json`(마지막에 쓴다 = 커밋 표지). 쓰기 1회, 같은 해시 재확정은 쓰지 않는다.
+"""
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
+
+from ap_pkg_matfit.domain.chit_geometry import build_assembly, default_spec, validate_chit
+from ap_pkg_matfit.domain.chit_mesh import mesh_chit
+from ap_pkg_matfit.domain.chit_spec import (
+    ChitAssembly, IdPlan, LoadType, RigRecipe, RigRecipeDraft, Side, package_geometry_hash, recipe_hash,
+)
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import PackageSpec
+from ap_pkg_matfit.domain.hashing import sha256_bytes
+from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
+from ap_pkg_matfit.domain.refs import ArtifactRef
+from ap_pkg_matfit.domain.rig import PART_ROLES, RigPart, RigScene
+
+from ._codec import decode
+from .evaluations import CHIT_TEST_ID, _mid_card_context
+from .ports import CardContext, ProjectFiles, RigKeywordIO
+from .rig_service import RigRecord, RigService
+
+if TYPE_CHECKING:   # project_service가 이 모듈(load_recipe)을 쓰므로 실행 시 import하지 않는다
+    from .project_service import ProjectService
+
+RECIPES_DIR = "test_recipes"
+INDEX_FILE = f"{RECIPES_DIR}/index.json"
+MODEL_SOLVER_REF = "lsdyna@1"           # 확정 model.k의 MID 기준 컨텍스트(재료 키 정렬 → MID)
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def recipe_dir(recipe_id: str) -> str:
+    return f"{RECIPES_DIR}/{recipe_id}"
+
+
+def draft_path(recipe_id: str) -> str:
+    return f"{recipe_dir(recipe_id)}/draft.json"
+
+
+def confirmed_index_path(recipe_id: str) -> str:
+    return f"{recipe_dir(recipe_id)}/confirmed.json"
+
+
+def snapshot_dir(recipe_id: str, recipe_hash_: str) -> str:
+    return f"{recipe_dir(recipe_id)}/{recipe_hash_[:12]}"
+
+
+def _invalid(msg: str, path: str = "recipe", issues: Sequence[Issue] = ()) -> MatfitError:
+    return MatfitError(ErrorCode.INVALID_INPUT, msg,
+                       issues=tuple(issues) or (Issue(ErrorCode.INVALID_INPUT, path, msg),))
+
+
+def _check_id(recipe_id: str) -> None:
+    if not isinstance(recipe_id, str) or not _ID_RE.match(recipe_id):
+        raise _invalid(f"시험 레시피 ID 형식 오류: {recipe_id!r}", "recipe_id")
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class ChitPreview:
+    draft: RigRecipeDraft
+    assembly: ChitAssembly
+    mesh: MeshResult
+    ids: IdPlan
+    checks: tuple[CheckResult, ...]
+    rig_scene: RigScene
+    ok: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeSummary:
+    recipe_id: str
+    confirmed: tuple[str, ...]          # 확정 해시(확정 순서, 끝 = 최신)
+    latest_hash: str | None
+    has_draft: bool
+
+
+# ---------------------------------------------------------------- 모듈 함수 (컴파일러·프로젝트 서비스 공용)
+
+def _confirmed_entries(files: ProjectFiles, recipe_id: str) -> list[dict]:
+    rel = confirmed_index_path(recipe_id)
+    if not files.exists(rel):
+        return []
+    data = files.read_json(rel)
+    rows = data.get("confirmed", []) if isinstance(data, Mapping) else []
+    return [dict(r) for r in rows if isinstance(r, Mapping) and isinstance(r.get("recipe_hash"), str)]
+
+
+def confirmed_hashes(files: ProjectFiles, recipe_id: str) -> tuple[str, ...]:
+    """확정 해시(확정 순서). 없으면 ()."""
+    return tuple(r["recipe_hash"] for r in _confirmed_entries(files, recipe_id))
+
+
+def latest_hash(files: ProjectFiles, recipe_id: str) -> str | None:
+    hs = confirmed_hashes(files, recipe_id)
+    return hs[-1] if hs else None
+
+
+def load_recipe(files: ProjectFiles, recipe_id: str, recipe_hash_: str) -> RigRecipe:
+    """확정 스냅샷 판독 + §1.3-5 검사. 없음 → NOT_FOUND, 재해시·파일 sha 불일치 → HASH_MISMATCH."""
+    _check_id(recipe_id)
+    if not isinstance(recipe_hash_, str) or not _HASH_RE.match(recipe_hash_):
+        raise _invalid(f"시험 레시피 해시 형식 오류: {recipe_hash_!r}", "recipe_hash")
+    base = snapshot_dir(recipe_id, recipe_hash_)
+    rel = f"{base}/recipe.json"
+    if not files.exists(rel):
+        raise MatfitError(ErrorCode.NOT_FOUND, f"확정 시험 레시피 없음: {recipe_id}@{recipe_hash_[:12]}",
+                          detail=(("path", rel),))
+    entry = next((e for e in _confirmed_entries(files, recipe_id) if e["recipe_hash"] == recipe_hash_), None)
+    raw = files.read_bytes(rel, entry.get("recipe_sha256") if entry else None)
+    try:
+        r: RigRecipe = decode(RigRecipe, json.loads(raw))
+    except (MatfitError, ValueError) as e:
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"recipe.json 판독 실패(변조?): {e}") from e
+    again = recipe_hash(r.rig, r.rig_fixed_sha256, r.package_geometry_hash, r.chit, r.ids)
+    if again != recipe_hash_ or r.recipe_hash != recipe_hash_ or r.recipe_id != recipe_id:
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 해시 불일치: {recipe_id}@{recipe_hash_[:12]}")
+    if package_geometry_hash(r.package) != r.package_geometry_hash:
+        raise MatfitError(ErrorCode.HASH_MISMATCH, "시험 레시피 패키지 형상 해시 불일치")
+    files.read_bytes(f"{base}/rig_fixed.k", r.rig_fixed_sha256)       # 불일치 → HASH_MISMATCH
+    if r.model_sha256:
+        files.read_bytes(f"{base}/model.k", r.model_sha256)
+    return r
+
+
+def card_context_for(base: CardContext, recipe: RigRecipe | None) -> CardContext:
+    """None → base. chit → 층 재료 MID = recipe.ids.mid + j(재료 키 정렬), mid_range = (mid, mid+99)."""
+    if recipe is None:
+        return base
+    mid = int(recipe.ids.mid)
+    keys = sorted(k for k, _ in base.mid_map)
+    return replace(base, mid_map=tuple((k, mid + j) for j, k in enumerate(keys)), mid_range=(mid, mid + 99))
+
+
+def base_card_context(solver_ref: str, package: PackageSpec) -> CardContext:
+    return _mid_card_context(solver_ref, package)
+
+
+# ---------------------------------------------------------------- 서비스
+
+class RigRecipeService:
+    def __init__(self, files: ProjectFiles, rigs: RigService, io: RigKeywordIO, projects: "ProjectService") -> None:
+        self._files = files
+        self._rigs = rigs
+        self._io = io
+        self._projects = projects
+
+    # -------------------------------------------------------------- 조회
+
+    def list(self) -> tuple[RecipeSummary, ...]:
+        out = []
+        for rid in self._index():
+            hs = confirmed_hashes(self._files, rid)
+            has_draft = self._files.exists(draft_path(rid))
+            if hs or has_draft:
+                out.append(RecipeSummary(rid, hs, hs[-1] if hs else None, has_draft))
+        return tuple(out)
+
+    def draft(self, recipe_id: str) -> RigRecipeDraft:
+        _check_id(recipe_id)
+        rel = draft_path(recipe_id)
+        if not self._files.exists(rel):
+            raise MatfitError(ErrorCode.NOT_FOUND, f"시험 레시피 초안 없음: {recipe_id}")
+        return decode(RigRecipeDraft, self._files.read_json(rel))  # type: ignore[no-any-return]
+
+    def confirmed(self, recipe_id: str, recipe_hash: str | None = None) -> RigRecipe:  # noqa: A002
+        _check_id(recipe_id)
+        h = recipe_hash if recipe_hash is not None else latest_hash(self._files, recipe_id)
+        if h is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"확정된 시험 레시피 없음: {recipe_id}")
+        return load_recipe(self._files, recipe_id, h)
+
+    # -------------------------------------------------------------- 초안
+
+    def new_draft(self, recipe_id: str, rig_id: str, package_id: str, load_type: LoadType,
+                  side: Side) -> RigRecipeDraft:
+        """rig의 현재 역할·인터페이스와 replace 파트 bbox에서 초기 초안(쓰기 없음, 저장은 save_draft)."""
+        _check_id(recipe_id)
+        if load_type not in ("compression", "bending"):
+            raise _invalid(f"load_type 오류: {load_type!r}", "load_type")
+        if side not in ("front", "rear"):
+            raise _invalid(f"side 오류: {side!r}", "side")
+        rec = self._rigs.get(rig_id)
+        self._package(package_id)
+        chit = default_spec(rec.model.parts, rec.config, load_type, side, rec.model.materials)
+        return RigRecipeDraft(recipe_id, rec.config, package_id, chit)
+
+    def save_draft(self, draft: RigRecipeDraft) -> ArtifactRef:
+        self._check(draft)
+        ref = self._files.write_json_atomic(draft_path(draft.recipe_id), draft, kind="rig_recipe_draft")
+        self._add_index(draft.recipe_id)
+        return ref
+
+    # -------------------------------------------------------------- 미리보기·확정
+
+    def generate(self, draft: RigRecipeDraft) -> ChitPreview:
+        """형상·메쉬·검사 미리보기(쓰기 없음). 사양·역할 오류 → INVALID_INPUT."""
+        rec, pkg = self._check(draft)
+        fixed = _fixed_parts(rec, draft)
+        asm = build_assembly(draft.rig, fixed, draft.chit, pkg)
+        mesh, ids = mesh_chit(asm, draft.chit.mesh, draft.ids, rec.model.id_use, fixed, package=pkg)
+        scene = self._rigs.scene(rec.model.rig_id)
+        return ChitPreview(draft, asm, mesh, ids, mesh.checks, scene, bool(mesh.ok))
+
+    def confirm(self, recipe_id: str) -> RigRecipe:
+        """초안 → 불변 스냅샷. 검사 실패 → MESH_INVALID(issues). 같은 해시 폴더가 있으면 쓰지 않고 그것을 반환."""
+        draft = self.draft(recipe_id)
+        rec, pkg = self._check(draft)
+        data, inc = self._rigs.source(rec.model.rig_id)
+        fixed_bytes, report = self._io.write_fixed(data, inc, draft.rig)
+        preview = self.generate(draft)
+        if not preview.ok:
+            bad = tuple(Issue(ErrorCode.MESH_INVALID, c.name, f"{c.detail} (한도 {c.limit})")
+                        for c in preview.checks if not c.passed)
+            raise MatfitError(ErrorCode.MESH_INVALID,
+                              f"메쉬 검사 실패: {', '.join(i.path for i in bad) or '-'}", issues=bad)
+        fixed_sha = sha256_bytes(fixed_bytes)
+        pgh = package_geometry_hash(pkg)
+        h = recipe_hash(draft.rig, fixed_sha, pgh, draft.chit, preview.ids)
+        base = snapshot_dir(recipe_id, h)
+        if self._files.exists(f"{base}/recipe.json"):
+            return load_recipe(self._files, recipe_id, h)
+        fixed = _fixed_parts(rec, draft)
+        recipe = RigRecipe(
+            recipe_id=recipe_id, recipe_hash=h, rig=draft.rig, rig_fixed_sha256=fixed_sha,
+            rig_has_mesh=bool(rec.model.has_mesh), rig_standin=bool(rec.model.standin),
+            rig_parts=tuple(fixed), rig_id_use=tuple(rec.model.id_use), package=pkg, package_geometry_hash=pgh,
+            chit=draft.chit, ids=preview.ids, mesh_fingerprint=preview.mesh.fingerprint(),
+            mesh_checks=tuple(preview.checks), model_sha256="",
+        )
+        mid_map = card_context_for(base_card_context(MODEL_SOLVER_REF, pkg), recipe).mid_map
+        try:
+            model_bytes: bytes | None = self._io.write_model(recipe, preview.mesh, mid_map)
+        except NotImplementedError:
+            model_bytes = None          # LS-DYNA model.k 작성기(Q4) 없음: Mock 경로는 model.k 없이 동작
+        if model_bytes is not None:
+            recipe = replace(recipe, model_sha256=sha256_bytes(model_bytes))
+        self._files.write_bytes_atomic(f"{base}/rig_fixed.k", fixed_bytes, kind="rig_fixed")
+        self._files.write_json_atomic(f"{base}/rig_fixed.json", report, kind="rig_fixed_report")
+        if model_bytes is not None:
+            self._files.write_bytes_atomic(f"{base}/model.k", model_bytes, kind="chit_model")
+        m = preview.mesh
+        self._files.write_json_atomic(f"{base}/mesh_summary.json", {
+            "fingerprint": recipe.mesh_fingerprint, "quality": m.quality, "checks": m.checks, "parts": m.parts,
+            "ids": preview.ids, "model_written": model_bytes is not None,
+        }, kind="chit_mesh_summary")
+        ref = self._files.write_json_atomic(f"{base}/recipe.json", recipe, kind="rig_recipe")
+        rows = [e for e in _confirmed_entries(self._files, recipe_id) if e["recipe_hash"] != h]
+        rows.append({"recipe_hash": h, "recipe_sha256": ref.sha256})
+        self._files.write_json_atomic(confirmed_index_path(recipe_id), {"confirmed": rows}, kind="rig_recipe_index")
+        self._add_index(recipe_id)
+        return recipe
+
+    # -------------------------------------------------------------- 내부
+
+    def _package(self, package_id: str) -> PackageSpec:
+        pkg = self._projects.load().package(package_id)
+        if pkg is None:
+            raise _invalid(f"알 수 없는 패키지: {package_id}", "package_id")
+        return pkg
+
+    def _check(self, draft: RigRecipeDraft) -> tuple[RigRecord, PackageSpec]:
+        """초안 검사(validate_chit + 역할·rig·패키지). 오류 → INVALID_INPUT(issues)."""
+        _check_id(draft.recipe_id)
+        rec = self._rigs.get(draft.rig.rig_id)
+        issues: list[Issue] = []
+
+        def bad(path: str, msg: str) -> None:
+            issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
+
+        cfg = draft.rig
+        if cfg.rig_sha256 != rec.model.sha256:
+            bad("rig.rig_sha256", "초안의 rig 해시가 가져온 rig 원본과 다르다")
+        pids = sorted(p.pid for p in rec.model.parts)
+        role_pids = [pid for pid, _ in cfg.roles]
+        if sorted(role_pids) != pids or len(set(role_pids)) != len(role_pids):
+            bad("rig.roles", "역할은 rig의 모든 PID를 정확히 한 번씩 가져야 한다")
+        roles = dict(cfg.roles)
+        for pid, role in cfg.roles:
+            if role not in PART_ROLES:
+                bad(f"rig.roles.{pid}", f"알 수 없는 역할: {role!r}")
+        mount = cfg.interface.mount_pid
+        if roles.get(mount) != "fixed":
+            bad("rig.interface.mount_pid", f"장착 파트 {mount}는 rig의 fixed 파트여야 한다")
+        f = cfg.interface.force
+        if f.contact == "rig" and f.entity_id not in {c.cid for c in rec.model.contacts}:
+            bad("rig.interface.force.entity_id", f"rig에 없는 접촉 cid: {f.entity_id}")
+        pkg = self._projects.load().package(draft.package_id)
+        if pkg is None:
+            bad("package_id", f"알 수 없는 패키지: {draft.package_id}")
+        else:
+            issues += [i for i in validate_chit(draft.chit, pkg) if i.severity == "error"]
+        for k in ("node", "element", "part", "mid", "secid", "set", "contact"):
+            v = getattr(draft.ids, k)
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                bad(f"ids.{k}", f"ID 기저는 0(자동) 이상 정수: {v!r}")
+        if issues:
+            raise _invalid(f"시험 레시피 초안 {draft.recipe_id} 검사 실패 ({len(issues)}건): {issues[0].message}",
+                           issues=issues)
+        assert pkg is not None
+        return rec, pkg
+
+    def _index(self) -> list[str]:
+        if not self._files.exists(INDEX_FILE):
+            return []
+        data = self._files.read_json(INDEX_FILE)
+        ids = data.get("recipes", []) if isinstance(data, Mapping) else []
+        return sorted(str(r) for r in ids if isinstance(r, str) and _ID_RE.match(r))
+
+    def _add_index(self, recipe_id: str) -> None:
+        ids = set(self._index())
+        if recipe_id not in ids:
+            ids.add(recipe_id)
+            self._files.write_json_atomic(INDEX_FILE, {"recipes": sorted(ids)}, kind="rig_recipe_index")
+
+
+def _fixed_parts(rec: RigRecord, draft: RigRecipeDraft) -> list[RigPart]:
+    roles = dict(draft.rig.roles)
+    return [p for p in sorted(rec.model.parts, key=lambda q: q.pid) if roles.get(p.pid) == "fixed"]
