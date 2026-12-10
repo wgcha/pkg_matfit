@@ -138,6 +138,13 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 - 4. 절차 탭: chit 케이스가 있으면 "CHIT 케이스 ↔ 시험 레시피" 표(`link_rig_recipe`). 미연결은 "✕ 미연결 — 검증 오류", 최신이 아닌 해시는 "새 확정본 있음".
 - 캡처 08a~08g(`MATFIT_CAPTURE_ONLY=chit`로 CHIT 장면만). 시험: `tests/ui/test_chit_panel.py`, `tests/ui/test_chit_model.py`.
 - 남은 일: 케이스 연결 해제 API가 없어 화면에서도 해제 불가(다른 확정본으로 바꾸기만). 제외·삭제 보고는 확정 전에는 볼 수 없다(미리보기 API 없음). 분해 보기·장착면 쪽 시점은 표시 전용이다.
+- 터미널 점검 스윕 `tools/chit_sweep.py`(GUI 없이 4조건 × 파라미터 변화, 표는 스크립트 안 `PARAMS`):
+  ```powershell
+  .venv\Scripts\python.exe tools\chit_sweep.py --work D:\chit_sweep                     # 형상·메쉬·검사(약 1.5분, 130건)
+  .venv\Scripts\python.exe tools\chit_sweep.py --work D:\chit_sweep --stage deck --quick # + 레시피 확정·LS-DYNA 덱
+  .venv\Scripts\python.exe tools\chit_sweep.py --work D:\chit_sweep --stage run --quick --rig D:\rig\chit.k --profile local_dyna_mpp --timeout-s 1800
+  ```
+  `<work>\<시각>\report.md`(요약·findings, 시험기 경로·치수·재료값 없음 — 이슈에 붙이기용)와 `report.json`(전체). 종료 코드 0 통과 / 1 실패·finding / 2 스크립트 오류. `--conditions comp-front,bend-rear`, 출력이 깨지면 `$env:PYTHONIOENCODING="utf-8"`. 대역 시험기는 판독 경고(없는 절점을 참조하는 세트) 때문에 항상 finding이 있다. deck·run 단계는 케이스당 약 25 MB(확정 스냅샷과 덱의 model.k)를 쓰므로 전체(130건)보다 `--quick`·`--conditions`를 권장. 시험: `tests/integration/test_chit_sweep_tool.py`.
 
 - 남은 일: 패키지에서 뺀 재료의 baseline 키가 남아 있으면 model_only가 Mock에서 `CARD_INVALID: MID 매핑 없음`(1층 패키지 등). baseline 키를 지우는 API가 없다(`set_baseline`은 병합만). 지그·하중 화면은 종류별로 첫 케이스의 덮어쓰기 값을 보여 주고 적용하면 그 종류 전 케이스를 같은 값으로 바꾼다.
 
