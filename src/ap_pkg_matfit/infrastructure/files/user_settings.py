@@ -5,8 +5,11 @@ import json
 import os
 from pathlib import Path
 
+from ap_pkg_matfit.application.project_service import PROJECT_FILE
+
 SETTINGS_ENV = "AP_PKG_MATFIT_SETTINGS"
 RECENT_KEY = "recent_projects"
+PINNED_KEY = "pinned_projects"      # 고정 프로젝트(최근 10개 제한과 무관)
 MAX_RECENT = 10
 
 
@@ -64,6 +67,49 @@ class JsonUserSettings:  # UserSettings
         data[RECENT_KEY] = ([path] + rest)[:MAX_RECENT]
         self._write(data)
         return tuple(data[RECENT_KEY])
+
+    def pinned_projects(self) -> tuple[str, ...]:
+        items = self._read().get(PINNED_KEY, [])
+        return tuple(str(x) for x in items if isinstance(x, str)) if isinstance(items, list) else ()
+
+    def set_project_pinned(self, path: str, pinned: bool) -> tuple[str, ...]:
+        """고정(맨 뒤에 추가, 이미 있으면 그대로) 또는 고정 해제. 갱신된 고정 목록을 돌려준다."""
+        key = _norm(path)
+        cur = list(self.pinned_projects())
+        has = any(_norm(p) == key for p in cur)
+        if pinned and not has:
+            cur.append(path)
+        elif not pinned:
+            cur = [p for p in cur if _norm(p) != key]
+        data = self._read()
+        data[PINNED_KEY] = cur
+        self._write(data)
+        return tuple(cur)
+
+    def remove_recent_project(self, path: str) -> None:
+        """최근·고정 목록 모두에서 뺀다."""
+        key = _norm(path)
+        recent = [p for p in self.recent_projects() if _norm(p) != key]
+        pinned = [p for p in self.pinned_projects() if _norm(p) != key]
+        data = self._read()
+        data[RECENT_KEY] = recent
+        data[PINNED_KEY] = pinned
+        self._write(data)
+
+    def prune_missing_projects(self) -> tuple[str, ...]:
+        """project.json이 없는 경로를 최근·고정 모두에서 지우고, 지운 경로를 돌려준다."""
+        recent, pinned = self.recent_projects(), self.pinned_projects()
+        gone: list[str] = []
+        for p in (*pinned, *recent):
+            if not (Path(p) / PROJECT_FILE).is_file() and all(_norm(g) != _norm(p) for g in gone):
+                gone.append(p)
+        if gone:
+            keys = {_norm(g) for g in gone}
+            data = self._read()
+            data[RECENT_KEY] = [p for p in recent if _norm(p) not in keys]
+            data[PINNED_KEY] = [p for p in pinned if _norm(p) not in keys]
+            self._write(data)
+        return tuple(gone)
 
     def get(self, key: str, default: object = None) -> object:
         return self._read().get(key, default)

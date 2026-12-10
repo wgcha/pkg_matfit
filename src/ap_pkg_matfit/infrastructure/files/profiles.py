@@ -3,10 +3,16 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import re
+import shutil
+import sys
 from pathlib import Path
+from typing import Mapping, Sequence
 
-from ap_pkg_matfit.application.ports import ExecutionProfile, ValidationProfile
+from ap_pkg_matfit.application.ports import (
+    ExecutionProfile, ExecutionProfileInfo, ValidationProfile, command_target,
+)
 from ap_pkg_matfit.domain.curves import FailureRule
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.mesh import MeshSpec
@@ -28,39 +34,88 @@ def _make(cls, data: dict, path: str):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: {e}") from e
 
 
+def _check_execution(p: ExecutionProfile, path: str) -> None:
+    if not (10.0 <= p.license_wait_s <= 600.0):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 10 ≤ license_wait_s ≤ 600")
+    if p.executor not in ("local_process", "in_process"):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 지원하지 않는 실행기 {p.executor}")
+
+
 MACHINE_PROFILE_ENV = "AP_PKG_MATFIT_MACHINE_PROFILE"
+MACHINE_PROFILE_FILE = "machine_profile.json"
 MACHINE_PATH_FIELD = "solver_command"   # 머신 경로: 머신 프로필·내장 실행 프로필에서만 받는다
 # 머신 안전 한도(상한)를 걸 수 있는 실행 프로필 필드
 _LIMIT_FIELDS = ("ncpu", "max_parallel_jobs", "job_timeout_s", "max_attempts", "license_max_retries")
+DEFAULT_MPP_PROFILE = "local_dyna_mpp"   # 명령이 비어 있으면 저장소 dyna/run_lsdyna_mpp.bat을 쓴다
+MPP_BATCH_NAME = "run_lsdyna_mpp.bat"
+_TEMPLATE_BY_MODE = {"smp": "local_dyna", "mpp": "local_dyna_mpp"}   # 내장에 없는 등록 id의 기본값
 
 
-def machine_profile_path() -> Path | None:
-    """머신 프로필 JSON 경로(환경 변수 `AP_PKG_MATFIT_MACHINE_PROFILE`). 없으면 None."""
-    import os
+def default_machine_profile_path() -> Path:
+    """사용자별 기본 머신 프로필: `%APPDATA%\\ap_pkg_matfit\\machine_profile.json`(APPDATA 없으면
+    `~/.ap_pkg_matfit/`). 사용자 설정(`user_settings.default_settings_path`)과 같은 폴더."""
+    appdata = os.environ.get("APPDATA")
+    base = Path(appdata) / "ap_pkg_matfit" if appdata else Path.home() / ".ap_pkg_matfit"
+    return base / MACHINE_PROFILE_FILE
 
+
+def machine_profile_explicit() -> bool:
+    """환경 변수로 머신 프로필을 지정했는가(지정했는데 파일이 없으면 오류, 기본 파일이 없으면 '머신 프로필 없음')."""
+    return bool(os.environ.get(MACHINE_PROFILE_ENV))
+
+
+def machine_profile_path() -> Path:
+    """머신 프로필 JSON 경로: 환경 변수 `AP_PKG_MATFIT_MACHINE_PROFILE` → 사용자별 기본 파일."""
     p = os.environ.get(MACHINE_PROFILE_ENV)
-    return Path(p) if p else None
+    return Path(p) if p else default_machine_profile_path()
 
 
-class FileProfileCatalog:  # ProfileCatalog
+def default_mpp_batch() -> Path | None:
+    """`dyna/run_lsdyna_mpp.bat`: 설치 폴더(frozen 실행 파일 옆) 또는 저장소 루트. 못 찾으면 None."""
+    cands: list[Path] = []
+    if getattr(sys, "frozen", False):
+        cands.append(Path(sys.executable).resolve().parent / "dyna" / MPP_BATCH_NAME)
+    parents = Path(__file__).resolve().parents
+    if len(parents) > 4:                     # <저장소>/src/ap_pkg_matfit/infrastructure/files/profiles.py
+        cands.append(parents[4] / "dyna" / MPP_BATCH_NAME)
+    return next((p for p in cands if p.is_file()), None)
+
+
+def batch_command(bat: Path | str) -> tuple[str, ...]:
+    """배치 파일 실행 명령(코어 수는 실행기가 환경 변수 AP_PKG_MATFIT_NCPU로 넘긴다)."""
+    return ("cmd", "/c", str(bat), "i={input}")
+
+
+def _target_exists(target: str) -> bool:
+    return bool(target) and (Path(target).is_file() or shutil.which(target) is not None)
+
+
+class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
     """실행 프로필 값 우선순위(설계서 §6): 프로그램 기본(dataclass 기본값·내장 JSON) → 머신 프로필
     (`defaults`, `execution.<id>`) → 프로젝트 `config/profiles/execution/<id>.json` → 이후 레시피·실행 요청이
     프로필 ID를 고른다. 머신 `limits`는 상한이며 어떤 상위 단계도 넘을 수 없다(넘으면 한도로 낮춤).
 
     머신 프로필 형식: `{"defaults": {필드: 값}, "execution": {"<id>": {필드: 값}}, "limits": {필드: 상한}}`.
+    `machine_optional`이면 머신 프로필 파일이 없을 때 '머신 프로필 없음'으로 본다(사용자별 기본 파일).
+    `default_mpp_command`는 `local_dyna_mpp`에 명령이 없을 때 쓰는 기본 명령(저장소 MPP 배치).
     """
 
     def __init__(self, project_root: Path, builtin_dir: Path = BUILTIN_PROFILES,
-                 machine_file: Path | None = None) -> None:
+                 machine_file: Path | None = None, machine_optional: bool = False,
+                 default_mpp_command: Sequence[str] = ()) -> None:
         self._root = Path(project_root)
         self._builtin = Path(builtin_dir)
         self._machine_file = machine_file
+        self._machine_optional = machine_optional
+        self._default_mpp = tuple(str(c) for c in default_mpp_command)
 
     def _machine(self) -> dict:
         if self._machine_file is None:
             return {}
         p = Path(self._machine_file)
         if not p.is_file():
+            if self._machine_optional:
+                return {}
             raise MatfitError(ErrorCode.NOT_FOUND, f"머신 프로필 없음: {p}")
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
@@ -122,16 +177,113 @@ class FileProfileCatalog:  # ProfileCatalog
             if layer:
                 data.update(layer)
         data["profile_id"] = profile_id
+        if profile_id == DEFAULT_MPP_PROFILE and not data.get(MACHINE_PATH_FIELD) and self._default_mpp:
+            data[MACHINE_PATH_FIELD] = list(self._default_mpp)
         p: ExecutionProfile = _make(ExecutionProfile, data, path)
         for f, limit in sorted(machine.get("limits", {}).items()):   # 머신 안전 한도: 상한
             cur = getattr(p, f)
             if cur > limit:
                 p = dataclasses.replace(p, **{f: type(cur)(limit)})
-        if not (10.0 <= p.license_wait_s <= 600.0):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 10 ≤ license_wait_s ≤ 600")
-        if p.executor not in ("local_process", "in_process"):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 지원하지 않는 실행기 {p.executor}")
+        _check_execution(p, path)
         return p
+
+    # -------------------------------------------------------------- 머신 프로필 등록(ExecutionProfileStore)
+
+    def _ids(self, base: Path) -> list[str]:
+        d = base / "execution"
+        return sorted(p.stem for p in d.glob("*.json") if _ID_RE.match(p.stem)) if d.is_dir() else []
+
+    def list_execution_profiles(self) -> tuple[ExecutionProfileInfo, ...]:
+        """내장 → 머신 등록 → 프로젝트 전용 순. 읽지 못한 프로필은 error에 이유를 담는다."""
+        builtin = self._ids(self._builtin)
+        try:
+            machine_execs = dict(self._machine().get("execution", {}) or {})
+            machine_err = ""
+        except MatfitError as e:
+            machine_execs, machine_err = {}, e.message
+        project = self._ids(self._root / "config" / "profiles")
+        order: list[tuple[str, str]] = [(i, "builtin") for i in builtin]
+        order += [(i, "machine") for i in sorted(machine_execs) if i not in builtin]
+        seen = {i for i, _ in order}
+        order += [(i, "project") for i in project if i not in seen]
+        out: list[ExecutionProfileInfo] = []
+        for pid, source in order:
+            override = source == "builtin" and pid in machine_execs
+            if machine_err:
+                out.append(ExecutionProfileInfo(pid, source, error=machine_err))  # type: ignore[arg-type]
+                continue
+            try:
+                p = self.execution(pid)
+            except MatfitError as e:
+                out.append(ExecutionProfileInfo(pid, source, machine_override=override,  # type: ignore[arg-type]
+                                                error=e.message))
+                continue
+            if p.executor != "local_process":
+                status = "none"
+            elif not p.solver_command:
+                status = "unset"
+            else:
+                status = "set" if _target_exists(command_target(p.solver_command)) else "missing"
+            out.append(ExecutionProfileInfo(
+                pid, source, solver_ref=p.solver_ref, solver_mode=p.solver_mode,  # type: ignore[arg-type]
+                executor=p.executor, solver_command=p.solver_command, ncpu=p.ncpu, memory=p.memory,
+                max_parallel_jobs=p.max_parallel_jobs, machine_override=override,
+                command_status=status))  # type: ignore[arg-type]
+        return tuple(out)
+
+    def machine_profile_location(self) -> str:
+        return "" if self._machine_file is None else str(self._machine_file)
+
+    def machine_execution_entry(self, profile_id: str) -> Mapping[str, object]:
+        entry = self._machine().get("execution", {}).get(profile_id)
+        return dict(entry) if isinstance(entry, dict) else {}
+
+    def _write_machine(self, data: dict) -> None:
+        if self._machine_file is None:
+            raise MatfitError(ErrorCode.INVALID_STATE, "머신 프로필 경로가 없다")
+        p = Path(self._machine_file)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, p)
+
+    def save_machine_execution(self, profile_id: str, fields: Mapping[str, object]) -> None:
+        if not isinstance(profile_id, str) or not _ID_RE.match(profile_id):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"프로필 ID 형식 오류: {profile_id!r}")
+        if self._machine_file is None:
+            raise MatfitError(ErrorCode.INVALID_STATE, "머신 프로필 경로가 없다")
+        allowed = {f.name for f in dataclasses.fields(ExecutionProfile)} - {"profile_id"}
+        extra = sorted(set(fields) - allowed)
+        if extra:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"실행 프로필에 없는 필드: {extra}")
+        mode = fields.get("solver_mode")
+        if mode is not None and mode not in _TEMPLATE_BY_MODE:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"solver_mode는 smp 또는 mpp: {mode!r}")
+        raw = json.loads(json.dumps(self._machine()))           # 검증된 기존 내용의 사본(다른 키 보존)
+        execs = raw.setdefault("execution", {})
+        builtin = self._file(self._builtin, "execution", profile_id)
+        entry = dict(execs.get(profile_id) or {})
+        if builtin is None and not entry:       # 내장에 없는 새 id: 종류별 내장 값(솔버·실행기·라이선스 등)을 복사
+            template = self._file(self._builtin, "execution", _TEMPLATE_BY_MODE[str(mode or "smp")]) or {}
+            entry = {k: v for k, v in template.items() if k != MACHINE_PATH_FIELD}
+        entry.update({k: list(v) if isinstance(v, tuple) else v for k, v in fields.items()})
+        path = f"execution/{profile_id}"
+        merged = {**(builtin or {}), **(raw.get("defaults") or {}), **entry, "profile_id": profile_id}
+        _check_execution(_make(ExecutionProfile, merged, path), path)
+        execs[profile_id] = entry
+        self._write_machine(raw)
+
+    def delete_machine_execution(self, profile_id: str) -> None:
+        raw = json.loads(json.dumps(self._machine()))
+        execs = raw.get("execution") or {}
+        if profile_id in execs:
+            del execs[profile_id]
+            self._write_machine(raw)
+            return
+        if isinstance(profile_id, str) and _ID_RE.match(profile_id) and \
+                self._file(self._builtin, "execution", profile_id) is not None:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"내장 프로필은 삭제할 수 없다: {profile_id}")
+        raise MatfitError(ErrorCode.NOT_FOUND, f"머신 프로필에 등록되지 않은 프로필: {profile_id}")
 
     def objective(self, objective_id: str) -> ObjectiveSpec:
         data, path = self._load("objectives", objective_id)

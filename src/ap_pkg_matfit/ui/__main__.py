@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Sequence
 
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
+from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
+from ap_pkg_matfit.ui.recent_projects import is_project_dir, startup_project
 
 
 class _InProcessWorker:
@@ -47,7 +49,9 @@ def _ensure_worker_for_pending(app: App) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="matfit-gui", description="AP PKG MatFit GUI")
-    parser.add_argument("--project", default=".")
+    parser.add_argument("--project", default=None,
+                        help="열 프로젝트 폴더. 생략하면 현재 폴더가 프로젝트일 때 현재 폴더, "
+                             "아니면 최근 목록에서 project.json이 있는 가장 최근 프로젝트")
     parser.add_argument("--profile", default=None)
     parser.add_argument("--no-worker", action="store_true",
                         help="worker를 자동으로 띄우지 않는다(`matfit worker --project P`를 따로 실행)")
@@ -75,7 +79,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             state["worker"] = w
         elif not args.no_worker:
             _ensure_worker_for_pending(new_app)
-        if new_app.user_settings is not None:
+        if new_app.user_settings is not None and is_project_dir(new_app.project_root):   # 프로젝트 폴더만 기록
             try:
                 new_app.user_settings.add_recent_project(str(new_app.project_root))
             except Exception as e:  # noqa: BLE001 - 최근 목록은 보조 정보
@@ -92,7 +96,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if old is not None:
             old.close()  # type: ignore[attr-defined]
 
-    open_project(args.project)
+    open_project(startup_project(args.project, JsonUserSettings(default_settings_path()), Path.cwd()))
     code = qapp.exec()
     if state.get("worker"):
         state["worker"].stop()  # type: ignore[attr-defined]

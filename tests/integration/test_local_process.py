@@ -140,6 +140,39 @@ def test_start_failure_is_failed(tmp_path):
     assert st.state == JobState.FAILED and st.error_code == ErrorCode.NOT_FOUND
 
 
+def test_solver_env_has_ncpu_and_inherits(tmp_path, monkeypatch):
+    """솔버 프로세스 환경에 AP_PKG_MATFIT_NCPU=<profile.ncpu>를 넣고 기존 환경은 상속한다."""
+    monkeypatch.setenv("MATFIT_TEST_INHERIT", "kept")
+    _, spec, wd = _setup(tmp_path)
+    probe = tmp_path / "env_probe.py"
+    probe.write_text("import os, sys\nopen('env_seen.txt', 'w').write(os.environ.get('AP_PKG_MATFIT_NCPU', '-') + '|'"
+                     " + os.environ.get('MATFIT_TEST_INHERIT', '-') + '|' + ' '.join(sys.argv[1:]))\n",
+                     encoding="utf-8")
+    prof = ExecutionProfile("probe", "lsdyna@1", solver_command=(sys.executable, str(probe), "i={input}"), ncpu=6,
+                            license_patterns=())
+    ex = LocalProcessExecutor(LocalProjectFiles(tmp_path), prof, FakeClock())
+    st = _wait(ex, ex.submit(spec))
+    assert st.state == JobState.FINISHED, st
+    assert (wd / "env_seen.txt").read_text() == "6|kept|i=main.k"
+
+
+def test_batch_command_gets_ncpu_env(tmp_path):
+    """`cmd /c <배치> i={input}` 형태(사내 MPP 배치와 같은 호출): 배치가 AP_PKG_MATFIT_NCPU와 인자를 받는다."""
+    if sys.platform != "win32":  # pragma: no cover
+        return
+    _, spec, wd = _setup(tmp_path)
+    bat_dir = tmp_path / "solver dir"
+    bat_dir.mkdir()
+    bat = bat_dir / "run fake.bat"
+    bat.write_bytes(b"@echo off\r\necho ncpu=%AP_PKG_MATFIT_NCPU% args=%*> bat_seen.txt\r\nexit /b 0\r\n")
+    prof = ExecutionProfile("bat", "lsdyna@1", solver_command=("cmd", "/c", str(bat), "i={input}"), ncpu=3,
+                            license_patterns=())
+    ex = LocalProcessExecutor(LocalProjectFiles(tmp_path), prof, FakeClock())
+    st = _wait(ex, ex.submit(spec))
+    assert st.state == JobState.FINISHED, st
+    assert (wd / "bat_seen.txt").read_text().strip() == "ncpu=3 args=i=main.k"
+
+
 def test_korean_and_space_in_job_path(tmp_path):
     root = tmp_path / "프로젝트 폴더 A"
     root.mkdir()

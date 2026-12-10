@@ -74,7 +74,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("준비됨")
 
     def _header(self, app: AppLike) -> QFrame:
-        """창 상단 헤더 바: 앱 이름·프로젝트 이름·폴더."""
+        """창 상단 헤더 바: 앱 이름·단위계·프로젝트 이름·폴더."""
         bar = QFrame()
         bar.setObjectName("appHeader")
         lay = QHBoxLayout(bar)

@@ -42,3 +42,55 @@ def test_default_path_env(monkeypatch, tmp_path):
     monkeypatch.delenv("AP_PKG_MATFIT_SETTINGS")
     monkeypatch.setenv("APPDATA", str(tmp_path))
     assert default_settings_path() == tmp_path / "ap_pkg_matfit" / "settings.json"
+
+
+def _proj(root, name):
+    d = root / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "project.json").write_text("{}", encoding="utf-8")
+    return str(d)
+
+
+def test_pinned_survive_recent_limit_and_toggle(tmp_path):
+    s = JsonUserSettings(tmp_path / "s.json")
+    s.add_recent_project("C:/keep")
+    assert s.set_project_pinned("C:/keep", True) == ("C:/keep",)
+    assert s.set_project_pinned("c:\\KEEP", True) == ("C:/keep",)       # 정규화 경로로 중복 없음
+    s.set_project_pinned("C:/b", True)
+    for i in range(12):
+        s.add_recent_project(f"C:/p{i}")
+    assert all(not r.lower().endswith("keep") for r in s.recent_projects())   # 최근에서는 밀려남
+    assert s.pinned_projects() == ("C:/keep", "C:/b")                        # 고정은 유지
+    assert len(s.recent_projects()) == 10
+    assert s.set_project_pinned("C:/KEEP", False) == ("C:/b",)
+    assert JsonUserSettings(tmp_path / "s.json").pinned_projects() == ("C:/b",)
+
+
+def test_remove_and_prune_missing(tmp_path):
+    s = JsonUserSettings(tmp_path / "s.json")
+    a, b = _proj(tmp_path, "a"), _proj(tmp_path, "b")
+    gone1, gone2 = str(tmp_path / "gone1"), str(tmp_path / "gone2")
+    for p in (gone1, a, b, gone2):
+        s.add_recent_project(p)
+    s.set_project_pinned(gone1, True)
+    s.set_project_pinned(a, True)
+    s.remove_recent_project(b.upper())
+    assert all(p != b for p in s.recent_projects())
+    s.remove_recent_project(a)                                  # 최근·고정 모두에서
+    assert a not in s.recent_projects() and a not in s.pinned_projects()
+    s.add_recent_project(a)
+    removed = s.prune_missing_projects()
+    assert set(removed) == {gone1, gone2}
+    assert s.recent_projects() == (a,) and s.pinned_projects() == ()
+    assert s.prune_missing_projects() == ()
+
+
+def test_old_settings_file_without_pinned_key(tmp_path):
+    p = tmp_path / "settings.json"
+    p.write_text('{"recent_projects": ["C:/a", "C:/b"], "optimizer.adaptive": true}', encoding="utf-8")
+    s = JsonUserSettings(p)
+    assert s.pinned_projects() == () and s.recent_projects() == ("C:/a", "C:/b")
+    s.set_project_pinned("C:/b", True)
+    assert s.get("optimizer.adaptive") is True and s.recent_projects() == ("C:/a", "C:/b")
+    p.write_text('{"pinned_projects": "oops"}', encoding="utf-8")   # 형식이 틀린 값은 무시
+    assert s.pinned_projects() == ()
