@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
+from ap_pkg_matfit.ui.pages.chit_panel import ChitLinkTable
 from ap_pkg_matfit.ui.pages.fit_page import FitPage
 from ap_pkg_matfit.ui.run_data import Node, test_label
 from ap_pkg_matfit.ui.stage_model import (ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, GATE_POLICIES, LOCK_MODES,
@@ -20,7 +21,7 @@ from ap_pkg_matfit.ui.stage_model import (ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER,
 from ap_pkg_matfit.ui.view_models import describe_error, dump_recipe, load_recipe_dict, to_project_relative
 from ap_pkg_matfit.ui.widgets import FlowChart
 
-TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1")
+TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
 # 새 행·시험 변경 때 채우는 표시 기본값(레시피에 그대로 저장되며 사용자가 YAML에서 바꿀 수 있다)
 _TEST_DEFAULTS = {
     "bending": ("bending_stiffness_v1", "bending_qualification_v1"),
@@ -100,11 +101,18 @@ class StagePage(QWidget):
         issues, il = theme.card("검사", spacing=6)
         il.addWidget(self.result_label)
         il.addWidget(self.issue_table, 1)
+        self.chit_links = ChitLinkTable(app)
+        self.chit_card, ccl = theme.card("CHIT 케이스 ↔ 시험 레시피",
+                                         "impact.chit@1 케이스는 확정 시험 레시피(id@hash8)에 연결해야 실행됩니다.",
+                                         spacing=6)
+        ccl.addWidget(self.chit_links, 1)
         bottom = QSplitter(Qt.Horizontal)
         bottom.setChildrenCollapsible(False)
         bottom.addWidget(wave)
+        bottom.addWidget(self.chit_card)
         bottom.addWidget(issues)
-        bottom.setSizes([760, 480])
+        bottom.setSizes([520, 470, 420])
+        self.chit_links.linked.connect(lambda _c: self.refresh_chit())
         editor = QWidget()
         el = theme.page_layout(editor)
         el.setContentsMargins(0, 0, 0, 0)
@@ -114,6 +122,8 @@ class StagePage(QWidget):
         split.addWidget(bottom)
         split.setSizes([430, 240])
         el.addWidget(split, 1)
+        self._vsplit, self._bottom = split, bottom
+        self._chit_sized = False
 
         self.sub_tabs = QTabWidget()
         self.sub_tabs.addTab(editor, "Stage 편집기")
@@ -131,6 +141,22 @@ class StagePage(QWidget):
         self.table.itemChanged.connect(self._item_changed)
         self.fit.run_submitted.connect(self.run_submitted)
         self._refresh_preview()
+        self.refresh_chit()
+
+    # ---- CHIT 케이스 ↔ 시험 레시피
+    def refresh_chit(self) -> None:
+        """chit 케이스가 있을 때만 연결 표를 보인다(없으면 기존 화면 그대로)."""
+        self.chit_links.refresh()
+        show = bool(self.chit_links.chit_cases())
+        if show and not self._chit_sized:
+            self._chit_sized = True
+            self._vsplit.setSizes([300, 370])           # 연결 표가 보이게 아래를 넓힌다(chit 프로젝트만)
+            self._bottom.setSizes([380, 560, 400])
+        self.chit_card.setVisible(show)
+
+    def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        super().showEvent(event)
+        self.refresh_chit()
 
     # ---- 불러오기·저장
     def _rel(self) -> str:

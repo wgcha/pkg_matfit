@@ -32,6 +32,8 @@ DEFAULT_TEXT = "기본(프로필)"
 
 
 def kind_of(test_id: str) -> str:
+    if "chit" in test_id:
+        return ""            # CHIT 지그·팁 치수는 시험 레시피(시험기(CHIT) 서브탭)가 소유
     for k in ("3point", "4point", "impact"):
         if k in test_id:
             return k

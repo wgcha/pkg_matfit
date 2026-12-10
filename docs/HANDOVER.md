@@ -119,6 +119,16 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 - 화면 캡처: `.venv\Scripts\python.exe tools\capture_screenshots.py` → `docs/screenshots/current/`(Mock 데모, offscreen).
 - 사용자 설정(최근 프로젝트·적응형 체크)은 `%APPDATA%\ap_pkg_matfit\settings.json`. 시험은 `AP_PKG_MATFIT_SETTINGS`로 임시 파일을 쓴다.
 - matplotlib 폰트는 설치된 것만(`Malgun Gothic` → `맑은 고딕` → `DejaVu Sans`), 수식 눈금은 DejaVu Sans(U+2212 글리프).
+### 4.2 CHIT 시험기 화면 (단계 8, 계약 `contracts/stage8-chit.md` Q6)
+
+- 2. PKG·지그 모델 탭 → 하위 탭 "시험기(CHIT)"(`ui/pages/chit_panel.py`, 계산 없는 보조는 `ui/chit_model.py`).
+  - ① 시험기 가져오기·역할: `.k` 가져오기 또는 [대역 시험기 사용](`App.standin_rig`). 파트 표(PID·이름·요소·절점·bbox·출처·역할 콤보: 고정/대체/제외, 바꾸면 즉시 `rigs.set_roles`), 인터페이스(충격 축·장착 파트·중심·하중 측정 → `rigs.set_interface`), 판독 경고, 최신 확정본 `rig_fixed.json`의 제외·삭제 보고. 메쉬 없는 요약본은 "메쉬 없음 — 검토만 가능, 실행 불가" 배지.
+  - ② 지그·PCB·팁: 하중(압축/굽힘)·면(front/rear), 지지 L/R·받침판·PCB·패키지 위치·팁·메쉬 크기 파라미터. 케이스 질량·속도는 기존 케이스 하중 표 그대로.
+  - [형상·메쉬 생성](`rig_recipes.generate`, QThread, 약 0.6 s) → 3D(고정 시험기 회색 = `rigs.scene` 실제 경계면, 메쉬 없으면 bbox 상자 / 생성 파트 색, 범례, 충격 방향 화살표, 시험기 표시·생성 파트만 확대·분해 보기·장착면 쪽 시점), 메쉬 검사 표. [시험 레시피 확정](QThread, 약 1 s) → ③ 확정 목록(해시·시각·조건·연결 케이스). 확정 뒤 값을 바꾸면 "미확정 변경".
+- 4. 절차 탭: chit 케이스가 있으면 "CHIT 케이스 ↔ 시험 레시피" 표(`link_rig_recipe`). 미연결은 "✕ 미연결 — 검증 오류", 최신이 아닌 해시는 "새 확정본 있음".
+- 캡처 08a~08g(`MATFIT_CAPTURE_ONLY=chit`로 CHIT 장면만). 시험: `tests/ui/test_chit_panel.py`, `tests/ui/test_chit_model.py`.
+- 남은 일: 케이스 연결 해제 API가 없어 화면에서도 해제 불가(다른 확정본으로 바꾸기만). 제외·삭제 보고는 확정 전에는 볼 수 없다(미리보기 API 없음). 분해 보기·장착면 쪽 시점은 표시 전용이다.
+
 - 남은 일: 패키지에서 뺀 재료의 baseline 키가 남아 있으면 model_only가 Mock에서 `CARD_INVALID: MID 매핑 없음`(1층 패키지 등). baseline 키를 지우는 API가 없다(`set_baseline`은 병합만). 지그·하중 화면은 종류별로 첫 케이스의 덮어쓰기 값을 보여 주고 적용하면 그 종류 전 케이스를 같은 값으로 바꾼다.
 
 ## 5. 코드 읽는 순서

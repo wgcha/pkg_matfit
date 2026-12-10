@@ -17,6 +17,7 @@ from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS, MeshViewer
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
+from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor, PackageEditor
 from ap_pkg_matfit.ui.pages.run_panel import RunPanel
 from ap_pkg_matfit.ui.view_models import describe_error, to_project_relative
@@ -192,7 +193,11 @@ class ModelPage(QWidget):
         split.addWidget(right)
         split.setSizes([560, 720])
         lay = theme.page_layout(self)
-        lay.addWidget(split, 1)
+        self.chit = ChitPanel(app)
+        self.sub_tabs = QTabWidget()
+        self.sub_tabs.addTab(split, "PKG·지그 모델")
+        self.sub_tabs.addTab(self.chit, "시험기(CHIT)")
+        lay.addWidget(self.sub_tabs, 1)
         self._set_checks(None)
         if not self.picker.path() and self.picker.combo.count() > 1:
             self.picker.set_path(self.picker.combo.itemText(1))

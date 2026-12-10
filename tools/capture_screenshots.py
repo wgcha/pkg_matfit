@@ -12,6 +12,11 @@
   05  실행·모니터: 수동 Lock 확정 대기, [결과 확정 → 다음 Stage] 활성
   06  실행·모니터: 확정 후 완료, 병렬 Wave 플로차트·오버레이·수렴 그래프
   07  결과·리포트: 시험 vs 해석·KPI·확정 재료 승인·발행 (07b HTML 리포트: 브라우저가 있을 때)
+  08  CHIT(템플릿 chit_impact, 대역 시험기): 08a 시험기 가져오기·파트 역할·rig_fixed 보고, 08a2 요약본(메쉬 없음),
+      08b 굽힘·후면 초안 생성(시험기 회색 + 생성 파트), 08c 생성 파트 확대·분해 보기 + 메쉬 검사,
+      08d 지지 간격·두께 변경 후 재생성, 08e 시험 레시피 확정, 08f 절차 탭 케이스 ↔ 레시피 연결,
+      08g 확정 레시피로 물성 최적화 완료(F–t 오버레이·수렴)
+환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만 만든다.
 """
 from __future__ import annotations
 
@@ -140,6 +145,20 @@ def main() -> int:
 
     apply_theme(qapp)
     shots: list[str] = []
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "chit":       # CHIT 장면만(개발 중 빠른 확인용)
+        def make_chit_win(a) -> MainWindow:  # noqa: ANN001
+            w = MainWindow(a, poll_interval_ms=50)
+            w.resize(*SIZE)
+            w.show()
+            return w
+
+        def run_chit_worker(a) -> threading.Thread:  # noqa: ANN001
+            t = threading.Thread(target=a.worker.run_once, daemon=True)
+            t.start()
+            return t
+        chit_scenes(qapp, out, shots, make_chit_win, run_chit_worker)
+        print("\n".join(shots))
+        return 0
 
     project = make_project(WORK / "main", budgets=(12, 8))
     app = project.app()
@@ -330,8 +349,112 @@ def main() -> int:
         shots.append("07b_report_html")
 
     win.close()
+    chit_scenes(qapp, out, shots, make_win, run_worker)
     print("\n".join(shots))
     return 0
+
+
+def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_worker) -> None:  # noqa: ANN001
+    """08 CHIT: 템플릿 `chit_impact`(대역 시험기, mock_test) 데모 프로젝트."""
+    from tests.fixtures.chit_project import SUMMARY_RIG, make_chit_project, register_truth
+
+    def snap(w, name: str, sec: float = 0.8) -> None:  # noqa: ANN001
+        settle(qapp, sec)
+        w.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    fx = make_chit_project(WORK / "chit_demo", budget=12, datasets=False)
+    capp = fx.app()
+    win = make_win(capp)
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(1)
+    ch = mp.chit
+
+    def wait_task() -> None:
+        pump(qapp, lambda: not ch.busy, 120)
+        settle(qapp, 0.3)
+
+    # 08a 시험기 가져오기·파트 역할 표(대역 시험기) + rig_fixed 제외·삭제 보고
+    ch.tabs.setCurrentIndex(0)
+    ch.use_standin()
+    wait_task()
+    ch.rig_sub.setCurrentIndex(2)
+    snap(win, "08a_chit_rig_import_roles", 1.0)
+    # 08a2 요약본(메쉬 없음) 시험기: 배지 + bbox 상자 + 판독 경고
+    ch.import_rig(str(SUMMARY_RIG), "chit_summary")
+    wait_task()
+    ch.rig_sub.setCurrentIndex(1)
+    snap(win, "08a2_chit_rig_summary_nomesh", 1.0)
+    ch.select_rig("chit_standin")
+    ch.rig_sub.setCurrentIndex(0)
+
+    # 08b 굽힘·후면 새 초안 → 형상·메쉬 생성(전체: 시험기 회색 + 생성 파트 색)
+    ch.tabs.setCurrentIndex(1)
+    ch.set_load("bending", "rear")
+    ch.new_draft("chit_rear_bend")
+    ch.generate()
+    wait_task()
+    snap(win, "08b_chit_params_3d_full", 1.2)
+    # 08c 생성 파트만 확대 + 분해 보기(지지·PCB·패키지 층·구면 캡 팁의 육면체 메쉬) + 메쉬 검사
+    ch.viewer.rig_check.setChecked(False)
+    ch.viewer.focus_check.setChecked(True)
+    ch.viewer.explode_check.setChecked(True)
+    ch.viewer.back_button.click()           # 장착면 쪽: 후면 패키지 층·팁 구면 캡(반투명 PCB 너머)
+    ch.viewer.canvas.zoom = 1.2             # 휠 확대와 같다
+    snap(win, "08c_chit_generated_zoom_checks", 1.2)
+    # 08d 지지 간격 40 → 30 mm, 두께 5 → 3 mm로 바꿔 다시 생성
+    ch.set_value("supports.span_mm", 30.0)
+    ch.set_value("supports.thickness_mm", 3.0)
+    ch.generate()
+    wait_task()
+    ch.viewer.back_button.click()
+    snap(win, "08d_chit_bending_span_thickness_regen", 1.2)
+    # 08e 시험 레시피 확정
+    ch.confirm()
+    wait_task()
+    ch.viewer.explode_check.setChecked(False)
+    ch.viewer.rig_check.setChecked(True)
+    ch.viewer.focus_check.setChecked(False)
+    ch.viewer.view_buttons["등각"].click()   # 기본 시점(충격 축이 보이는 등각): 시험기 앞 지그·팁
+    ch.tabs.setCurrentIndex(2)
+    snap(win, "08e_chit_recipe_confirmed", 1.2)
+
+    # 08f 절차 탭: 케이스에 확정 레시피 연결 + 검증
+    h = capp.rig_recipes.confirmed("chit_rear_bend").recipe_hash
+    st = win.pages["stage"]
+    win.tabs.setCurrentWidget(st)
+    st.picker.set_path("recipes/chit_impact.yaml")
+    st.load_btn.click()
+    settle(qapp, 0.3)
+    links = st.chit_links
+    for r in range(links.table.rowCount()):
+        combo = links.table.cellWidget(r, 2)
+        combo.setCurrentIndex(combo.findData(f"chit_rear_bend|{h}"))
+        settle(qapp, 0.1)
+    register_truth(capp)                    # 연결된 확정 레시피로 Mock 참값 F–t 데이터셋(데모)
+    ok = st.save_and_validate()
+    print("CHIT Stage 검증:", ok, st.result_label.text())
+    st.table.clearSelection()
+    snap(win, "08f_stage_chit_recipe_link", 1.0)
+
+    # 08g 실행·모니터: 확정 레시피 위에서 물성 최적화 완료(F–t 오버레이·수렴)
+    mon, auto = win.pages["monitor"], win.pages["auto"]
+    win.tabs.setCurrentWidget(mon)
+    auto.picker.set_path("recipes/chit_impact.yaml")
+    auto.load_btn.click()
+    auto.submit_btn.click()
+    rid = auto.panel.run_id
+    print("CHIT 실행:", rid, auto.message.text())
+    run_worker(capp).join(600)
+    pump(qapp, lambda: str(capp.run_service.status(rid).status) in ("succeeded", "completed_with_warnings", "failed",
+                                                                      "gate_blocked"), 120)
+    pump(qapp, lambda: auto.panel.tracker.node("approve").state in ("running", "done"), 30)
+    print("CHIT 실행 상태:", capp.run_service.status(rid).status)
+    auto.panel.stage_combo.setCurrentText("chit_fit")
+    auto.panel.refresh_graphics()
+    snap(win, "08g_monitor_chit_fit_done", 1.5)
+    win.close()
 
 
 if __name__ == "__main__":

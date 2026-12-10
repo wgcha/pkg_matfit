@@ -80,6 +80,26 @@ def read_json_file(path: str) -> Any:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"JSON 형식 오류: {path}: {e}") from e
 
 
+def _project_file(root: Path, rel: str) -> Path:
+    if not rel or ".." in rel.split("/") or rel.startswith("/") or "\\" in rel:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"잘못된 프로젝트 상대 경로: {rel!r}")
+    return Path(root).joinpath(*rel.split("/"))
+
+
+def read_project_json(root: Path, rel: str) -> Any | None:
+    """프로젝트 상대 JSON(표시용, 예: 확정 시험 레시피의 rig_fixed.json). 없으면 None."""
+    p = _project_file(root, rel)
+    if not p.is_file():
+        return None
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def project_file_mtime(root: Path, rel: str) -> float | None:
+    """프로젝트 상대 파일의 수정 시각(epoch 초, 표시용). 없으면 None."""
+    p = _project_file(root, rel)
+    return p.stat().st_mtime if p.is_file() else None
+
+
 def study_report_path(root: Path, study_id: str) -> Path | None:
     p = Path(root) / "design_studies" / study_id / "comparison_report.html"
     return p if p.is_file() else None
