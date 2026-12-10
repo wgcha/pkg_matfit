@@ -25,7 +25,8 @@ class LsDynaMatExporter:  # MatExporter
         if approved.unit_system != U.REQUIRED_UNIT_SYSTEM or ctx.unit_system != U.REQUIRED_UNIT_SYSTEM:
             raise MatfitError(ErrorCode.CARD_INVALID,
                               f"단위계 불일치: {approved.unit_system} / {ctx.unit_system} != {U.REQUIRED_UNIT_SYSTEM}")
-        state = self._model_of(approved.model_ref).resolve(approved.parameters)
+        modes = tuple(getattr(approved, "material_modes", ()) or ())   # P4가 추가하는 필드, 없으면 auto
+        state = self._model_of(approved.model_ref).resolve(approved.parameters, modes)
         bundle = self._encoders(approved.model_ref).encode(state, ctx)
         return self._files.write_bytes_atomic(f"{target.path}/{CARD_FILE}", bundle.text.encode("utf-8"),
                                               kind="lsdyna_material_card")

@@ -9,7 +9,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tests import (
     STANDARD_BENDING_GAP_MM, ChannelRequest, JigProfile, LoadSpec, MetricProfile, OutputRequest,
-    TestSetup, validate_case,
+    TestSetup, apply_jig_overrides, validate_case,
 )
 
 JIG_PROFILES: Mapping[str, JigProfile] = MappingProxyType({
@@ -27,18 +27,31 @@ _METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failur
 _SAMPLES = 1000  # 출력 샘플 수: sampling_dt = end_time / _SAMPLES
 
 
+def _jig(case: CaseSpec) -> tuple[JigProfile | None, tuple[Issue, ...]]:
+    """프로필 지그 + 케이스 덮어쓰기. 프로필이 없거나 종류가 다르면 (None, ())."""
+    base = JIG_PROFILES.get(case.jig_profile_id)
+    if base is None or base.kind != _KIND:
+        return None, ()
+    return apply_jig_overrides(base, case.jig_overrides)
+
+
 class ThreePointBending:
     test_ref = "bending.3point@1"
 
     def validate(self, case: CaseSpec) -> Sequence[Issue]:
-        return validate_case(case, test_ref=self.test_ref, profiles=JIG_PROFILES, kind=_KIND,
-                             load_keys=_LOAD_KEYS, required_gap_mm=STANDARD_BENDING_GAP_MM)
+        issues = list(validate_case(case, test_ref=self.test_ref, profiles=JIG_PROFILES, kind=_KIND,
+                                    load_keys=_LOAD_KEYS, required_gap_mm=STANDARD_BENDING_GAP_MM))
+        issues += _jig(case)[1]
+        if case.impactor is not None:
+            issues.append(Issue(ErrorCode.INVALID_INPUT, "impactor", "충격체는 impact.compact@1에서만 쓸 수 있다"))
+        return tuple(issues)
 
     def setup(self, case: CaseSpec) -> TestSetup:
         issues = self.validate(case)
         if issues:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검증 실패", issues=tuple(issues))
-        jig = JIG_PROFILES[case.jig_profile_id]
+        jig = _jig(case)[0]
+        assert jig is not None
         load = dict(case.load)
         end = float(load["end_time"])
         return TestSetup(

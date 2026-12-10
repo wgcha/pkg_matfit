@@ -267,7 +267,9 @@ class LocalMaterialLibrary:  # MaterialLibrary
             materials=materials, parameters=approved.parameters,
             card=ArtifactRef("source", approved_rel, "approved_material", 1, ""),
             validation_history=(f"approved:{approved.decision_id}", f"result_hash:{approved.result_hash}",
-                                *(f"warning:{w}" for w in approved.warnings)))
+                                *(f"warning:{w}" for w in approved.warnings),
+                                *(f"material_mode:{m}={md}"
+                                  for m, md in tuple(getattr(approved, "material_modes", ()) or ()))))
         return self._store(data, record)
 
     def _approved_card(self, rd: str, approved: ApprovedMaterialSet,
@@ -286,7 +288,9 @@ class LocalMaterialLibrary:  # MaterialLibrary
                 raise MatfitError(ErrorCode.NOT_FOUND, f"{approved.model_ref} 카드 인코더가 없다")
             mats = sorted({k.partition(".")[0] for k, _ in approved.parameters.values})
             ctx = CardContext("lsdyna@1", U.REQUIRED_UNIT_SYSTEM, tuple((m, i + 1) for i, m in enumerate(mats)))
-            data = Mat024ErosionEncoder().encode(model.resolve(approved.parameters), ctx).text.encode("utf-8")
+            modes = tuple(getattr(approved, "material_modes", ()) or ())   # 발행 카드와 같은 모드
+            data = Mat024ErosionEncoder().encode(model.resolve(approved.parameters, modes),
+                                                 ctx).text.encode("utf-8")
         cards = decode_cards(data.decode("utf-8"))
         materials = tuple(sorted({(c.title, c.mid) for c in cards if c.keyword in (KW_024, KW_001)}))
         return data, materials

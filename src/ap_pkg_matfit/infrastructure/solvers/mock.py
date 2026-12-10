@@ -20,6 +20,7 @@ from ap_pkg_matfit.domain.hashing import canonical_json, content_hash, sha256_by
 from ap_pkg_matfit.domain.materials import MaterialState, static_field_hash
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS
 
 from ..files.project_files import LocalProjectFiles
 
@@ -93,6 +94,17 @@ def _bending_ei(d: dict) -> float:
     return sum(e * (b * t**3 / 12.0 + b * t * (zc - zn) ** 2) for e, t, zc in parts)
 
 
+def _impactor_stiffness(setup: dict) -> float | None:
+    """변형체 임팩터의 직렬 스프링 k_i = E_imp · R (N/mm, 시험용 대리식). 강체·None이면 None."""
+    imp = setup.get("impactor")
+    if not imp or imp.get("material", "rigid") == "rigid":
+        return None
+    e = imp.get("e_mpa")
+    if e is None:
+        e = IMPACTOR_PRESETS[imp["material"]][0]
+    return float(e) * float(setup["jig"]["punch_radius_mm"])
+
+
 def _respond(d: dict) -> SimulationResultPayload:
     setup = d["setup"]
     kind = setup["jig"]["kind"]
@@ -130,6 +142,9 @@ def _respond(d: dict) -> SimulationResultPayload:
         return SimulationResultPayload(d["case"]["case_id"], (
             ("force_displacement", "displacement", tuple(x.tolist()), tuple(y.tolist())),))
     m = float(load["impactor_mass_t"])
+    k_i = _impactor_stiffness(setup)
+    if k_i is not None:
+        k = 1.0 / (1.0 / k + 1.0 / k_i)
     w = math.sqrt(k / m)
     t = np.linspace(0.0, math.pi / w, 201)
     force = m * v * w * np.sin(w * t)

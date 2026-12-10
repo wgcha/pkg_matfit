@@ -9,7 +9,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tests import (
     STANDARD_BENDING_GAP_MM, ChannelRequest, JigProfile, LoadSpec, MetricProfile, OutputRequest,
-    TestSetup, validate_case,
+    TestSetup, apply_jig_overrides, validate_case,
 )
 
 JIG_PROFILES: Mapping[str, JigProfile] = MappingProxyType({
@@ -25,28 +25,47 @@ _LOAD_KEYS = ("velocity", "end_time")
 _CHANNELS = ("punch_force", "punch_displacement")
 _METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
 _SAMPLES = 1000  # 출력 샘플 수: sampling_dt = end_time / _SAMPLES
+_SPAN_KEYS = ("load_span_mm", "support_span_mm")
 
 
-def _check_load_span(jig: JigProfile) -> list[Issue]:
+def _check_load_span(jig: JigProfile, path: str = "jig_profile_id") -> list[Issue]:
     if jig.load_span_mm is None or not (0 < jig.load_span_mm < jig.support_span_mm):
-        return [Issue(ErrorCode.INVALID_INPUT, "jig_profile_id",
-                      f"4점 하중 span은 0 < load_span < support_span: {jig.load_span_mm!r}")]
+        return [Issue(ErrorCode.INVALID_INPUT, path,
+                      f"4점 하중 span은 0 < load_span < support_span: {jig.load_span_mm!r} / "
+                      f"{jig.support_span_mm!r}")]
     return []
+
+
+def _jig(case: CaseSpec) -> tuple[JigProfile | None, tuple[Issue, ...]]:
+    """프로필 지그 + 케이스 덮어쓰기, 덮어쓴 뒤 load_span < support_span 재검사."""
+    base = JIG_PROFILES.get(case.jig_profile_id)
+    if base is None or base.kind != _KIND:
+        return None, ()
+    jig, issues = apply_jig_overrides(base, case.jig_overrides)
+    touched = [k for k, _ in case.jig_overrides if k in _SPAN_KEYS]
+    if touched and not _check_load_span(base):   # 프로필 자체 오류는 validate_case가 보고한다
+        issues += tuple(_check_load_span(jig, f"jig_overrides.{touched[0]}"))
+    return jig, issues
 
 
 class FourPointBending:
     test_ref = "bending.4point@1"
 
     def validate(self, case: CaseSpec) -> Sequence[Issue]:
-        return validate_case(case, test_ref=self.test_ref, profiles=JIG_PROFILES, kind=_KIND,
-                             load_keys=_LOAD_KEYS, required_gap_mm=STANDARD_BENDING_GAP_MM,
-                             jig_check=_check_load_span)
+        issues = list(validate_case(case, test_ref=self.test_ref, profiles=JIG_PROFILES, kind=_KIND,
+                                    load_keys=_LOAD_KEYS, required_gap_mm=STANDARD_BENDING_GAP_MM,
+                                    jig_check=_check_load_span))
+        issues += _jig(case)[1]
+        if case.impactor is not None:
+            issues.append(Issue(ErrorCode.INVALID_INPUT, "impactor", "충격체는 impact.compact@1에서만 쓸 수 있다"))
+        return tuple(issues)
 
     def setup(self, case: CaseSpec) -> TestSetup:
         issues = self.validate(case)
         if issues:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검증 실패", issues=tuple(issues))
-        jig = JIG_PROFILES[case.jig_profile_id]
+        jig = _jig(case)[0]
+        assert jig is not None
         load = dict(case.load)
         end = float(load["end_time"])
         return TestSetup(

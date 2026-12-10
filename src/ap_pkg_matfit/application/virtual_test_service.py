@@ -14,6 +14,7 @@ from ap_pkg_matfit.domain.curves import (
     metric_summary,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import material_modes
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.materials import MaterialModel, MaterialState
 from ap_pkg_matfit.domain.objectives import Evaluation, ObjectiveSpec, evaluate
@@ -183,7 +184,8 @@ class VirtualTestService:
     # -------------------------------------------------------------- 3. 설계안 파라미터
 
     def _material(self, variant: DesignVariant, project: ProjectManifest, profile: ExecutionProfile,
-                  test_id: str, package_materials: set[str]) -> MaterialState:
+                  test_id: str, package_materials: set[str],
+                  modes: tuple[tuple[str, str], ...] = ()) -> MaterialState:
         if not variant.card_ids:
             raise _VariantFailed(ErrorCode.INVALID_INPUT, "설계안에 카드가 없다")
         records = []
@@ -214,7 +216,7 @@ class VirtualTestService:
             params = params.merged(r.parameters)
         model: MaterialModel = self._registry.get("material", model_ref)  # type: ignore[assignment]
         try:
-            return model.resolve(params)
+            return model.resolve(params, modes)
         except MatfitError as e:
             raise _VariantFailed(e.code, f"resolve 실패: {e.message}") from e
 
@@ -263,12 +265,13 @@ class VirtualTestService:
         spec = design_study
         project = self._manifest()
         objective = self._validate(spec, profile, project)
+        package = project.package(spec.package_id)
+        assert package is not None
+        modes = material_modes(package)   # 층별 재료 모드(오류면 스터디 전체 INVALID_INPUT)
         base = f"{STUDY_DIR}/{spec.study_id}"
         spec_hash = content_hash(spec)
         spec_ref = self._files.write_json_atomic(f"{base}/study_spec.json", {
             "spec": spec, "spec_hash": spec_hash, "execution_profile": profile}, kind="study_spec")
-        package = project.package(spec.package_id)
-        assert package is not None
         # 2. 케이스별 모델(설계안 간 공유). 메쉬 실패는 스터디 전체 MESH_INVALID.
         builder = ModelBuilder(self._registry, package, self._catalog.mesh(spec.mesh_id))
         models = [builder.build(project.case(cid)) for cid in spec.case_ids]  # type: ignore[arg-type]
@@ -281,7 +284,7 @@ class VirtualTestService:
         variants: list[VariantResult] = []
         for v in spec.variants:
             variants.append(self._run_variant(spec, v, project, profile, package_materials, models, runner, cctx,
-                                              objective, curves))
+                                              objective, curves, modes))
         demo = str(profile.solver_ref).startswith("mock")
         partial = DesignStudyResult(spec.study_id, spec_hash, tuple(variants),
                                     (spec_ref, *(c.curve for vr in variants for c in vr.cases if c.curve)), demo)
@@ -299,14 +302,15 @@ class VirtualTestService:
     def _run_variant(self, spec: DesignStudySpec, v: DesignVariant, project: ProjectManifest,
                      profile: ExecutionProfile, package_materials: set[str], models: list[BuiltModel],
                      runner: EvaluationRunner, cctx, objective: ObjectiveSpec | None,
-                     curves: dict[tuple[str, str], CurveSeries]) -> VariantResult:
+                     curves: dict[tuple[str, str], CurveSeries],
+                     modes: tuple[tuple[str, str], ...] = ()) -> VariantResult:
         def failed(code: ErrorCode | str) -> VariantResult:
             cases = tuple(VariantCaseResult(m.case.case_id, "failed", str(code), None, None,
                                             tuple((n, None) for n in spec.metrics), None, None) for m in models)
             return VariantResult(v.variant_id, "failed", (str(code),), v.card_ids, cases)
 
         try:
-            material = self._material(v, project, profile, spec.test_id, package_materials)
+            material = self._material(v, project, profile, spec.test_id, package_materials, modes)
         except _VariantFailed as e:
             return failed(e.code)
         reqs = [EvalRequest(f"{spec.study_id}.{v.variant_id}.{m.case.case_id}", m, material, cctx,
