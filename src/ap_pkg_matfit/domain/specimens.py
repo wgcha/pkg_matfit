@@ -39,6 +39,8 @@ class CaseSpec:
     comparison_group: str = ""
     jig_overrides: tuple[tuple[str, float], ...] = ()   # 키 정렬, tests.JIG_OVERRIDABLE만
     impactor: ImpactorSpec | None = None                # impact.compact@1 전용
+    test_recipe_id: str | None = None                   # impact.chit@1 전용(시험 레시피 고정)
+    test_recipe_hash: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

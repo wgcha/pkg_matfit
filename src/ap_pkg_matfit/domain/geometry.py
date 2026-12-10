@@ -5,11 +5,14 @@ import dataclasses
 import math
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
 from .tests import JigProfile, TestSetup
+
+if TYPE_CHECKING:   # chit_spec이 이 모듈(PackageSpec)을 import하므로 순환을 피한다
+    from .chit_spec import ChitAssembly
 
 _MATERIAL_RE = re.compile(r"^[a-z0-9_]+$")
 
@@ -59,6 +62,7 @@ class Geometry:
     initial_gap_mm: float
     flexure: FlexureGeometry
     jig: JigProfile                          # 사용한 지그 프로필: 메쉬 분할·검사 허용차의 출처
+    chit: ChitAssembly | None = None         # impact.chit@1 조립 형상(정준 좌표). 그 외 None
 
 
 def _pos(x: object) -> bool:

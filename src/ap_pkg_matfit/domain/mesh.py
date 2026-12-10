@@ -43,7 +43,7 @@ class MeshSpec:
 class PartInfo:
     part_id: int
     name: str
-    role: Literal["layer", "jig"]
+    role: Literal["layer", "jig", "fixture", "board", "impactor"]
     material: str | None
     jig_name: str | None
 

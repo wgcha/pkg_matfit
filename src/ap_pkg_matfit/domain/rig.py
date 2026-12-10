@@ -1,0 +1,232 @@
+"""CHIT 시험기(rig) 판독 요약·역할·인터페이스 DTO와 정준 좌표 변환 (단계 8, Q0). IO 없음.
+
+정준 프레임 (e_n, e_a, e_b): e_n = −(충격 방향), 모두 오른손계(행렬식 +1). 계약 stage8-chit.md §4.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+import numpy as np
+
+from .errors import ErrorCode, Issue, MatfitError
+
+Vec3 = tuple[float, float, float]
+
+PartRole = Literal["fixed", "replace", "drop"]
+ImpactAxis = Literal["-x", "+x", "-y", "+y", "-z", "+z"]
+ElementKind = Literal["hex8", "penta6", "tet4", "tet10"]
+
+PART_ROLES: tuple[str, ...] = ("fixed", "replace", "drop")
+IMPACT_AXES: tuple[str, ...] = ("-x", "+x", "-y", "+y", "-z", "+z")
+# RigMesh.kinds(int8) 코드 = 이 튜플의 인덱스
+ELEMENT_KINDS: tuple[str, ...] = ("hex8", "penta6", "tet4", "tet10")
+
+REPLACE_PATTERNS: tuple[str, ...] = (r"^JIG_SUPPORT", r"^BENDING_JIG", r"^PCB", r"^TIP")   # IGNORECASE, 이름 strip 후
+OWNED_KEYWORD_PREFIXES: tuple[str, ...] = ("*CONTROL_TERMINATION", "*DATABASE_", "*TITLE", "*KEYWORD", "*END")
+
+_REPLACE_RE = tuple(re.compile(p, re.IGNORECASE) for p in REPLACE_PATTERNS)
+
+
+@dataclass(frozen=True, slots=True)
+class Bbox:
+    lo: tuple[float, float, float]
+    hi: tuple[float, float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class RigPart:
+    pid: int
+    name: str
+    secid: int
+    mid: int
+    n_elements: int
+    n_nodes: int
+    element_kinds: tuple[ElementKind, ...]
+    bbox: Bbox | None
+    bbox_source: Literal["mesh", "header", "none"]
+
+
+@dataclass(frozen=True, slots=True)
+class RigMaterial:
+    mid: int
+    keyword: str
+    title: str
+    ro: float | None
+    e: float | None
+    pr: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class RigSet:
+    sid: int
+    kind: Literal["part", "node", "segment"]
+    name: str
+    size: int
+    members: tuple[int, ...]            # part 세트만 PID, 그 외 ()
+
+
+@dataclass(frozen=True, slots=True)
+class RigContact:
+    cid: int
+    keyword: str
+    title: str
+    surfa: int
+    surfb: int
+    surfa_type: int
+    surfb_type: int
+
+
+@dataclass(frozen=True, slots=True)
+class IdUse:
+    kind: Literal["node", "element", "part", "mid", "secid", "set", "contact"]
+    lo: int
+    hi: int
+    count: int
+    ids: tuple[int, ...] = ()           # node·element는 범위만(ids 비움)
+
+
+@dataclass(frozen=True, slots=True)
+class RigModel:
+    rig_id: str
+    source_name: str
+    sha256: str
+    size_bytes: int
+    has_mesh: bool
+    standin: bool
+    parts: tuple[RigPart, ...]
+    materials: tuple[RigMaterial, ...]
+    sets: tuple[RigSet, ...]
+    contacts: tuple[RigContact, ...]
+    controls: tuple[str, ...]
+    end_time_s: float | None
+    id_use: tuple[IdUse, ...]
+    includes: tuple[tuple[str, str], ...]
+    issues: tuple[Issue, ...]
+
+
+def _ro(a: object, dtype: type, shape: tuple[int, ...] | None = None) -> np.ndarray:
+    arr = np.array(a, dtype=dtype, copy=True)
+    if shape is not None:
+        arr = arr.reshape(shape)
+    arr.flags.writeable = False
+    return arr
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class RigMesh:
+    """rig 메쉬(읽기 전용 배열). conn(M,10)은 절점 ID, 빈칸 −1. kinds(M,)는 ELEMENT_KINDS 인덱스."""
+    node_ids: np.ndarray
+    nodes: np.ndarray
+    element_ids: np.ndarray
+    element_part_ids: np.ndarray
+    conn: np.ndarray
+    kinds: np.ndarray
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "node_ids", _ro(np.asarray(self.node_ids).reshape(-1), np.int64))
+        object.__setattr__(self, "nodes", _ro(self.nodes, np.float64, (-1, 3)))
+        object.__setattr__(self, "element_ids", _ro(np.asarray(self.element_ids).reshape(-1), np.int64))
+        object.__setattr__(self, "element_part_ids",
+                           _ro(np.asarray(self.element_part_ids).reshape(-1), np.int64))
+        object.__setattr__(self, "conn", _ro(self.conn, np.int64, (-1, 10)))
+        object.__setattr__(self, "kinds", _ro(np.asarray(self.kinds).reshape(-1), np.int8))
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class RigScene:
+    """미리보기 면. quads(F,4)는 nodes 행 인덱스(0부터), 삼각형은 n4 = n3."""
+    nodes: np.ndarray
+    quads: np.ndarray
+    face_part_ids: np.ndarray
+    boxes: tuple[tuple[int, str, Bbox], ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "nodes", _ro(self.nodes, np.float64, (-1, 3)))
+        object.__setattr__(self, "quads", _ro(self.quads, np.int64, (-1, 4)))
+        object.__setattr__(self, "face_part_ids",
+                           _ro(np.asarray(self.face_part_ids).reshape(-1), np.int64))
+
+
+@dataclass(frozen=True, slots=True)
+class ForceChannelSpec:
+    contact: Literal["rig", "tip"] = "rig"
+    entity_id: int = 0                  # rig이면 rig 접촉 cid
+    component: Literal["x", "y", "z"] = "x"
+    sign: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class RigInterface:
+    impact_axis: ImpactAxis = "-x"
+    mount_pid: int = 0
+    mount_center: tuple[float, float, float] = (0.0, 0.0, 0.0)   # 전역, n 성분 무시
+    force: ForceChannelSpec = ForceChannelSpec()
+
+
+@dataclass(frozen=True, slots=True)
+class RigConfig:
+    rig_id: str
+    rig_sha256: str
+    roles: tuple[tuple[int, PartRole], ...]       # PID 정렬, rig의 모든 PID 정확히 1번
+    interface: RigInterface
+
+
+# ---------------------------------------------------------------- 역할
+
+def suggest_roles(parts: Sequence[RigPart]) -> tuple[tuple[int, PartRole], ...]:
+    """이름(strip)이 REPLACE_PATTERNS 중 하나와 맞으면 replace, 나머지 fixed. PID 정렬."""
+    out: list[tuple[int, PartRole]] = []
+    for p in sorted(parts, key=lambda q: q.pid):
+        name = p.name.strip()
+        role: PartRole = "replace" if any(r.match(name) for r in _REPLACE_RE) else "fixed"
+        out.append((int(p.pid), role))
+    return tuple(out)
+
+
+# ---------------------------------------------------------------- 정준 좌표
+
+_FRAMES: dict[str, tuple[Vec3, Vec3, Vec3]] = {
+    "-x": ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+    "+x": ((-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0)),
+    "-y": ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)),
+    "+y": ((0.0, -1.0, 0.0), (0.0, 0.0, 1.0), (-1.0, 0.0, 0.0)),
+    "-z": ((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+    "+z": ((0.0, 0.0, -1.0), (1.0, 0.0, 0.0), (0.0, -1.0, 0.0)),
+}
+
+
+def frame(axis: ImpactAxis) -> tuple[Vec3, Vec3, Vec3]:
+    """(e_n, e_a, e_b). 알 수 없는 축 → INVALID_INPUT."""
+    try:
+        return _FRAMES[axis]
+    except (KeyError, TypeError):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 충격 축: {axis!r}") from None
+
+
+def _rot(axis: ImpactAxis) -> np.ndarray:
+    return np.array(frame(axis), dtype=np.float64)       # 행 = e_n, e_a, e_b
+
+
+def to_global(axis: ImpactAxis, origin: Vec3, nab: np.ndarray) -> np.ndarray:
+    """정준 (n, a, b) → 전역 xyz. 입력 (..., 3)."""
+    arr = np.asarray(nab, dtype=np.float64)
+    return np.asarray(origin, dtype=np.float64) + arr @ _rot(axis)
+
+
+def to_canonical(axis: ImpactAxis, origin: Vec3, xyz: np.ndarray) -> np.ndarray:
+    """전역 xyz → 정준 (n, a, b). 입력 (..., 3)."""
+    arr = np.asarray(xyz, dtype=np.float64)
+    return (arr - np.asarray(origin, dtype=np.float64)) @ _rot(axis).T
+
+
+def mount_face(part: RigPart, axis: ImpactAxis) -> float:
+    """파트 bbox의 n(전역 원점 기준) 최댓값 = 장착 기준면 n0. bbox 없음 → INVALID_INPUT."""
+    if part.bbox is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"파트 {part.pid} bbox 없음: 장착면을 정할 수 없다")
+    e_n = np.array(frame(axis)[0], dtype=np.float64)
+    lo = np.asarray(part.bbox.lo, dtype=np.float64)
+    hi = np.asarray(part.bbox.hi, dtype=np.float64)
+    return float(max(float(lo @ e_n), float(hi @ e_n)))

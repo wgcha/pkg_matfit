@@ -19,7 +19,7 @@ STANDARD_BENDING_GAP_MM: float = 0.01
 @dataclass(frozen=True, slots=True)
 class JigProfile:
     profile_id: str
-    kind: Literal["three_point", "four_point", "compact_impact"]
+    kind: Literal["three_point", "four_point", "compact_impact", "chit_impact"]
     support_radius_mm: float
     support_span_mm: float
     punch_radius_mm: float
@@ -111,7 +111,8 @@ def apply_jig_overrides(
 def auto_end_time_s(kind: str, x_first: float, x_last: float,
                     velocity_mm_s: float, initial_gap_mm: float) -> float:
     """해석 종료 시간(s). three_point·four_point: x_last / v (x = 변위 mm).
-    compact_impact: (x_last − x_first) + gap / v (x = 시간 s). 결과가 양수 유한이 아니면 INVALID_INPUT."""
+    compact_impact·chit_impact: (x_last − x_first) + gap / v (x = 시간 s).
+    결과가 양수 유한이 아니면 INVALID_INPUT."""
     vals = (x_first, x_last, velocity_mm_s, initial_gap_mm)
     if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in vals):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"종료 시간 입력이 유한값이 아니다: {vals!r}")
@@ -119,8 +120,8 @@ def auto_end_time_s(kind: str, x_first: float, x_last: float,
         raise MatfitError(ErrorCode.INVALID_INPUT, f"속도는 양수여야 한다: {velocity_mm_s!r}")
     if kind in ("three_point", "four_point"):
         t = x_last / velocity_mm_s
-    elif kind == "compact_impact":
-        t = (x_last - x_first) + initial_gap_mm / velocity_mm_s
+    elif kind in ("compact_impact", "chit_impact"):
+        t =(x_last - x_first) + initial_gap_mm / velocity_mm_s
     else:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 지그 종류: {kind!r}")
     if not (math.isfinite(t) and t > 0):
