@@ -23,3 +23,9 @@
 - 2026-12-08 · 사전 승인 정책은 실행 스냅샷에 복사·해시 고정, 무효 승인본은 reviews/*.superseded.json으로 보존, 매니페스트 이력은 publish/history · 승인 근거 보존 우선(설계서 §6).
 - 2026-12-08 · S9 설계안 비교는 공용 평가 실행기·인코더 재사용, 덱 MID는 패키지 기준으로 재인코딩 · 카드 간 MID 충돌 방지.
 - 2026-12-08 · worker 단일성은 프로젝트별 `.runtime/worker.sqlite3` 등록부(세대+heartbeat+PID 생존)로 판단, launcher는 분리 프로세스(DETACHED)로 띄우고 UI 내부 스레드는 launcher 없는 조립의 폴백 · 설계서 §7 UI 종료 뒤 worker 지속.
+- 2026-12-10 · GUI 6탭: 기존 `FitPage`는 절차 탭의 "단독 Stage 실행", `AutoPage`는 실행·모니터 탭 안에 두고 `MainWindow.pages["fit"/"auto"]`로 유지 · 기존 UI 테스트·재접속 경로 호환(계약 stage7 P5).
+- 2026-12-10 · 플로차트 병렬 표현은 `Node.column`(같은 Wave = 같은 열) 하나로, 실행 모니터와 Stage 편집기 Wave 미리보기가 같은 `FlowChart`를 쓴다 · 직렬·병렬 분기 없이 계획 표 값으로 그림(계약 §4.1).
+- 2026-12-10 · 지그 치수 칸 0 = 프로필 기본(덮어쓰기 없음), 충격체 강체·기본값은 `impactor=None` · UI가 플러그인 상수를 import하지 않고, 강체 덱 바이트 동일 유지.
+- 2026-12-10 · 템플릿 새 프로젝트는 진입점(`ui/__main__`)이 넘긴 `app_factory`로만 만든다 · UI는 bootstrap을 import하지 않는다(레이어 규칙).
+- 2026-12-10 · QSpinBox·QDoubleSpinBox는 테마 QSS에서 제외(기본 스타일) · 테두리 QSS를 주면 화살표 버튼이 깨짐(캡처 확인).
+- 카드 인코더는 패키지(MID 표)에 없는 재료를 쓰지 않는다. 층을 줄여도 기준값에 남은 키 때문에 모델 생성이 실패하지 않게(1층 시편). 층 재료의 물성이 없으면 CARD_INVALID.

@@ -1,0 +1,299 @@
+"""PKG·지그 모델 탭의 편집 위젯: 패키지 치수·층 표, 시험 종류별 지그 치수·충격체·케이스 하중 조건.
+
+화면 값을 DTO(`PackageSpec`, 지그 덮어쓰기 dict, `ImpactorSpec`, `CaseSpec.load`)로 모아 서비스에 넘긴다.
+값 검사는 서비스(`update_package`·`set_jig_overrides`·`set_impactor`·`update_case`)가 한다.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget)
+
+from ap_pkg_matfit.domain.geometry import MAX_LAYERS, Layer, PackageSpec
+from ap_pkg_matfit.domain.specimens import ImpactorSpec
+from ap_pkg_matfit.ui import theme
+
+MODE_LABELS = {"auto": "자동", "elastic": "탄성 MAT_001", "plastic": "탄소성 MAT_024",
+               "plastic_erosion": "탄소성+EROSION"}
+IMPACTOR_LABELS = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane", "custom": "사용자"}
+# 시험 종류 → (제목, 지그 덮어쓰기 키와 라벨)
+JIG_GROUPS: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {
+    "3point": ("3점 굽힘 지그", (("support_span_mm", "지지 스팬 [mm]"), ("support_radius_mm", "지지 R [mm]"),
+                             ("punch_radius_mm", "가압 R [mm]"), ("jig_length_mm", "지그 길이 [mm]"))),
+    "4point": ("4점 굽힘 지그", (("support_span_mm", "지지 스팬 [mm]"), ("load_span_mm", "가압 스팬 [mm]"),
+                             ("support_radius_mm", "지지 R [mm]"), ("punch_radius_mm", "가압 R [mm]"),
+                             ("jig_length_mm", "지그 길이 [mm]"))),
+    "impact": ("소형 충격 지그·충격체", (("punch_radius_mm", "충격체 반경 R [mm]"),
+                                  ("support_span_mm", "지지 스팬 [mm]"), ("support_radius_mm", "지지 R [mm]"))),
+}
+DEFAULT_TEXT = "기본(프로필)"
+
+
+def kind_of(test_id: str) -> str:
+    for k in ("3point", "4point", "impact"):
+        if k in test_id:
+            return k
+    return ""
+
+
+def _dspin(lo: float, hi: float, decimals: int = 3, special: str | None = None) -> QDoubleSpinBox:
+    sp = QDoubleSpinBox()
+    sp.setRange(lo, hi)
+    sp.setDecimals(decimals)
+    sp.setKeyboardTracking(False)
+    if special:
+        sp.setSpecialValueText(special)
+    return sp
+
+
+class PackageEditor(QWidget):
+    """패키지 길이·폭과 층 표(1~10행: 이름·두께·재료 키·재료 모델)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.package_id = ""
+        self.package_label = QLabel("-")
+        self.package_label.setObjectName("cardTitle")
+        self.length_spin = _dspin(0.1, 1000.0)
+        self.width_spin = _dspin(0.1, 1000.0)
+        self.layers_spin = QSpinBox()
+        self.layers_spin.setRange(1, MAX_LAYERS)
+        for sp in (self.length_spin, self.width_spin, self.layers_spin):
+            sp.setMaximumWidth(180)
+        self.total_label = QLabel("")
+        theme.muted(self.total_label)
+        self.table = theme.Table(["층", "이름", "두께 [mm]", "재료 키", "재료 모델"], "층이 없습니다.")
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                   | QAbstractItemView.AnyKeyPressed)
+        self.table.verticalHeader().setDefaultSectionSize(32)
+        form = QFormLayout()
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(6)
+        form.addRow("패키지", self.package_label)
+        form.addRow("길이 [mm]", self.length_spin)
+        form.addRow("폭 [mm]", self.width_spin)
+        form.addRow("층 수 (1~10)", self.layers_spin)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lay.addLayout(form)
+        hint = QLabel("재료 모델: 자동은 재료 계수로 결정, 탄성은 *MAT_001, 탄소성은 *MAT_024, "
+                      "탄소성+EROSION은 *MAT_024 + *MAT_ADD_EROSION. 같은 재료 키의 층은 같은 모델이어야 합니다.")
+        hint.setWordWrap(True)
+        theme.muted(hint)
+        lay.addWidget(self.table, 1)
+        lay.addWidget(self.total_label)
+        lay.addWidget(hint)
+        self.layers_spin.valueChanged.connect(self.set_layer_count)
+        self.table.itemChanged.connect(lambda _i: self._update_total())
+
+    def load(self, pkg: PackageSpec | None) -> None:
+        if pkg is None:
+            return
+        self.package_id = pkg.package_id
+        self.package_label.setText(pkg.package_id)
+        self.length_spin.setValue(pkg.length_mm)
+        self.width_spin.setValue(pkg.width_mm)
+        self.table.setRowCount(0)
+        for la in pkg.layers:
+            self._append(la)
+        self.layers_spin.blockSignals(True)
+        self.layers_spin.setValue(len(pkg.layers))
+        self.layers_spin.blockSignals(False)
+        self._update_total()
+
+    def _append(self, la: Layer) -> None:
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        no = QTableWidgetItem(str(r + 1))
+        no.setFlags(no.flags() & ~Qt.ItemIsEditable)
+        self.table.setItem(r, 0, no)
+        self.table.setItem(r, 1, QTableWidgetItem(la.name))
+        self.table.setItem(r, 2, QTableWidgetItem(f"{la.thickness_mm:g}"))
+        self.table.setItem(r, 3, QTableWidgetItem(la.material))
+        mode = QComboBox()
+        for k, v in MODE_LABELS.items():
+            mode.addItem(v, k)
+        mode.setCurrentIndex(max(0, mode.findData(la.material_model)))
+        self.table.setCellWidget(r, 4, mode)
+        self.table.setRowHeight(r, 32)
+
+    def set_layer_count(self, n: int) -> None:
+        n = max(1, min(MAX_LAYERS, int(n)))
+        while self.table.rowCount() > n:
+            self.table.removeRow(self.table.rowCount() - 1)
+        while self.table.rowCount() < n:
+            last = self.layers()[-1] if self.table.rowCount() else Layer("layer1", 0.1, "emc")
+            k = self.table.rowCount() + 1
+            self._append(Layer(f"layer{k}", last.thickness_mm, last.material, True, last.material_model))
+        if self.layers_spin.value() != n:
+            self.layers_spin.blockSignals(True)
+            self.layers_spin.setValue(n)
+            self.layers_spin.blockSignals(False)
+        self._update_total()
+
+    def set_mode(self, row: int, mode: str) -> None:
+        combo = self.table.cellWidget(row, 4)
+        combo.setCurrentIndex(combo.findData(mode))
+
+    def set_cell(self, row: int, col: int, text: str) -> None:
+        self.table.item(row, col).setText(text)
+
+    def layers(self) -> list[Layer]:
+        out = []
+        for r in range(self.table.rowCount()):
+            def cell(c: int) -> str:
+                it = self.table.item(r, c)
+                return it.text().strip() if it is not None else ""
+            try:
+                th = float(cell(2))
+            except ValueError:
+                th = float("nan")
+            combo = self.table.cellWidget(r, 4)
+            out.append(Layer(cell(1), th, cell(3), True, str(combo.currentData()) if combo else "auto"))
+        return out
+
+    def package(self) -> PackageSpec:
+        return PackageSpec(self.package_id, float(self.length_spin.value()), float(self.width_spin.value()),
+                           tuple(self.layers()))
+
+    def _update_total(self) -> None:
+        try:
+            t = sum(la.thickness_mm for la in self.layers())
+            self.total_label.setText(f"총 두께 {t:g} mm · 층 {self.table.rowCount()}개")
+        except Exception:  # noqa: BLE001 - 표시 보조
+            self.total_label.setText("")
+
+
+class JigEditor(QWidget):
+    """시험 종류별 지그 치수(덮어쓰기, 0 = 프로필 기본), 충격체 재질, 케이스별 하중 조건(속도·질량)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.cases: list[Any] = []
+        self.spins: dict[str, dict[str, QDoubleSpinBox]] = {}
+        self.groups: dict[str, QGroupBox] = {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        for kind, (title, keys) in JIG_GROUPS.items():
+            box = QGroupBox(title)
+            form = QFormLayout(box)
+            form.setVerticalSpacing(4)
+            self.spins[kind] = {}
+            for key, lab in keys:
+                sp = _dspin(0.0, 1000.0, 3, DEFAULT_TEXT)
+                self.spins[kind][key] = sp
+                form.addRow(lab, sp)
+            if kind == "impact":
+                self.impactor_combo = QComboBox()
+                for k, v in IMPACTOR_LABELS.items():
+                    self.impactor_combo.addItem(v, k)
+                self.e_spin = _dspin(0.0, 1.0e7, 1, "프리셋")
+                self.nu_spin = _dspin(0.0, 0.499, 3, "프리셋")
+                self.hourglass_check = QCheckBox("Hourglass 제어(비우면 Urethane만)")
+                self.hourglass_check.setTristate(True)
+                self.hourglass_check.setCheckState(Qt.PartiallyChecked)
+                form.addRow("충격체 재질", self.impactor_combo)
+                form.addRow("E [MPa]", self.e_spin)
+                form.addRow("ν", self.nu_spin)
+                form.addRow(self.hourglass_check)
+            self.groups[kind] = box
+            top.addWidget(box, 1)
+        lay.addLayout(top)
+        self.load_table = theme.Table(["케이스", "시험", "속도 [mm/s]", "질량 [ton]", "종료 시간 [s]"],
+                                      "케이스가 없습니다.")
+        self.load_table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                        | QAbstractItemView.AnyKeyPressed)
+        hint = QLabel("하중 조건은 케이스별입니다. 종료 시간은 시험 데이터 등록 때 끝점으로 자동 계산됩니다"
+                      "(굽힘 δ_end / v, 충격 시험 시간폭 + gap / v0). 지그 값 0은 프로필 기본값(스팬 10, R 1.0 mm).")
+        hint.setWordWrap(True)
+        theme.muted(hint)
+        lab = QLabel("케이스별 하중 조건")
+        lab.setStyleSheet("font-weight:700;")
+        lay.addWidget(lab)
+        lay.addWidget(self.load_table, 1)
+        lay.addWidget(hint)
+
+    def load(self, cases) -> None:  # noqa: ANN001
+        self.cases = list(cases)
+        for kind, box in self.groups.items():
+            mine = [c for c in self.cases if kind_of(c.test_id) == kind]
+            box.setVisible(bool(mine))
+            ov = dict(mine[0].jig_overrides) if mine else {}
+            for key, sp in self.spins[kind].items():
+                sp.setValue(float(ov.get(key, 0.0)))
+            if kind == "impact":
+                imp = mine[0].impactor if mine else None
+                spec = imp or ImpactorSpec()
+                self.impactor_combo.setCurrentIndex(max(0, self.impactor_combo.findData(spec.material)))
+                self.e_spin.setValue(spec.e_mpa or 0.0)
+                self.nu_spin.setValue(spec.nu or 0.0)
+                self.hourglass_check.setCheckState(
+                    Qt.PartiallyChecked if spec.hourglass is None else (Qt.Checked if spec.hourglass else Qt.Unchecked))
+        t = self.load_table
+        t.setRowCount(len(self.cases))
+        for r, c in enumerate(self.cases):
+            ld = dict(c.load)
+            vals = (c.case_id, c.test_id, f"{ld.get('velocity', '')}", f"{ld['mass']:g}" if "mass" in ld else "",
+                    f"{ld.get('end_time', 0.0):.4g}")
+            for col, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                if col in (0, 1, 4) or (col == 3 and "mass" not in ld):
+                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                t.setItem(r, col, it)
+
+    def overrides(self, kind: str) -> dict[str, float]:
+        return {k: float(sp.value()) for k, sp in self.spins[kind].items() if sp.value() > 0}
+
+    def impactor(self) -> ImpactorSpec | None:
+        mat = str(self.impactor_combo.currentData())
+        st = self.hourglass_check.checkState()
+        hg = None if st == Qt.PartiallyChecked else st == Qt.Checked
+        e = self.e_spin.value() or None
+        nu = self.nu_spin.value() or None
+        if mat == "rigid" and hg is None and e is None and nu is None:
+            return None                   # 강체·기본 = 지정 없음(덱 바이트 동일)
+        return ImpactorSpec(mat, e, nu, hg)  # type: ignore[arg-type]
+
+    def changed_cases(self) -> list[Any]:
+        """표에서 속도·질량을 바꾼 케이스(새 CaseSpec)."""
+        out = []
+        for r, c in enumerate(self.cases):
+            ld = dict(c.load)
+            new = dict(ld)
+            for col, key in ((2, "velocity"), (3, "mass")):
+                it = self.load_table.item(r, col)
+                if it is None or (key not in ld and col == 3):
+                    continue
+                try:
+                    new[key] = float(it.text())
+                except ValueError:
+                    new[key] = float("nan")
+            if new != ld:
+                out.append(replace(c, load=tuple(sorted(new.items()))))
+        return out
+
+    def apply(self, service) -> list[str]:  # noqa: ANN001 - ProjectService
+        """지그 덮어쓰기(종류별 통째 교체) → 충격체 → 하중 조건. 바꾼 내용 요약을 돌려준다."""
+        done: list[str] = []
+        for kind in JIG_GROUPS:
+            ids = [c.case_id for c in self.cases if kind_of(c.test_id) == kind]
+            if not ids:
+                continue
+            ov = self.overrides(kind)
+            service.set_jig_overrides(ids, ov)
+            done.append(f"{JIG_GROUPS[kind][0]} {len(ids)}건" + (f"({', '.join(ov)})" if ov else "(기본)"))
+            if kind == "impact":
+                service.set_impactor(ids, self.impactor())
+        for c in self.changed_cases():
+            service.update_case(c)
+            done.append(f"{c.case_id} 하중")
+        return done
+
+
+__all__ = ["PackageEditor", "JigEditor", "MODE_LABELS", "IMPACTOR_LABELS", "kind_of"]

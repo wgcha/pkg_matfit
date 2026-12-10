@@ -10,7 +10,7 @@ from ap_pkg_matfit.application.events import MessageCode
 from ap_pkg_matfit.application.run_service import RunRequest
 from tests.fixtures.cards import EMC, card_text, write_card_folder
 
-PAGES = ("env", "model", "fit", "auto", "report")
+TABS = ("env", "model", "data", "stage", "monitor", "report")
 
 
 def submit_auto(win, recipe_path: str) -> str:
@@ -31,8 +31,9 @@ def run_worker_thread(app) -> threading.Thread:
 
 def test_window_pages_and_switching(make_window):
     win = make_window()
-    assert win.tabs.count() == 5 and tuple(win.pages) == PAGES
-    for i, key in enumerate(PAGES):
+    assert win.tabs.count() == 6 and win.tab_keys == TABS
+    assert set(win.pages) == set(TABS) | {"fit", "auto"}
+    for i, key in enumerate(win.tab_keys):
         win.tabs.setCurrentIndex(i)
         assert win.tabs.currentWidget() is win.pages[key] and win.pages[key].isVisible()
     assert win.event_bridge is not None

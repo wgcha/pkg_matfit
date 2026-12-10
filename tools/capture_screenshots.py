@@ -1,33 +1,87 @@
-"""사용 시나리오별 주요 화면 캡처 (Mock 솔버, offscreen).
+"""6탭 GUI 핵심 장면 캡처 (Mock 솔버 데모 프로젝트, offscreen).
 
 실행: .venv\\Scripts\\python.exe tools\\capture_screenshots.py [출력 폴더]
-기본 출력: docs/screenshots/. 데모 프로젝트는 work/scratch/screenshot_demo/ 에 만든다.
+기본 출력: docs/screenshots/current/ (docs/screenshots의 다른 파일은 건드리지 않는다).
+데모 프로젝트·사용자 설정은 work/scratch/screenshot_demo/ 에 만든다(매번 새로).
+
+장면
+  01a 환경: 최근 프로젝트·템플릿·환경 점검     01b 환경 > 고급(ncpu·동시 작업·적응형 탐색)
+  02a 모델: 4층 + 층별 재료 모델 + 3D 메쉬     02b 모델: 지그·하중 + xz 단면
+  03  시험 데이터: CP949 CSV(파손 후 변위 역전) 트리밍 미리보기(실선/점선·추천 끝점·파손점)
+  04  절차: 직렬+병렬 Stage 표, Wave 미리보기, 저장 후 검증 통과
+  05  실행·모니터: 수동 Lock 확정 대기, [결과 확정 → 다음 Stage] 활성
+  06  실행·모니터: 확정 후 완료, 병렬 Wave 플로차트·오버레이·수렴 그래프
+  07  결과·리포트: 시험 vs 해석·KPI·확정 재료 승인·발행 (07b HTML 리포트: 브라우저가 있을 때)
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
+
+import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 
 ROOT = Path(__file__).resolve().parents[1]
+WORK = ROOT / "work" / "scratch" / "screenshot_demo"
 sys.path.insert(0, str(ROOT))
+os.environ["AP_PKG_MATFIT_SETTINGS"] = str(WORK / "user_settings.json")   # 실제 사용자 설정을 건드리지 않음
 
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from tests.fixtures.cards import EMC, card_text, write_card_folder  # noqa: E402
 from tests.fixtures.make_project import make_project  # noqa: E402
 
 BROWSERS = (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+SIZE = (1440, 960)
+
+DEMO_RECIPE = """schema_version: 1
+id: demo_wave
+revision: 1
+seed: 7
+execution_profile: mock_test
+project_inputs:
+  package: pkg_a
+  material_model: plastic_erosion@1
+  mesh: aligned_hexa_v1
+stages:
+  - id: static_fit
+    test: bending.3point@1
+    cases: [bend_a_front, bend_a_rear]
+    material_keys: [die.static_e, emc.static_e]
+    optimizer:
+      id: lhs_search@1
+      max_evaluations: 10
+    objective: bending_stiffness_v1
+    gate: {policy: stop, profile: bending_qualification_v1}
+    outputs: {lock: static_properties}
+  - id: impact_fit
+    test: impact.compact@1
+    cases: [impact_a_30, impact_a_44]
+    lock_from: static_fit.static_properties
+    material_keys: [emc.dynamic_e]
+    optimizer:
+      id: lhs_search@1
+      max_evaluations: 8
+    objective: impact_curve_damage_v1
+    gate: {policy: stop, profile: impact_qualification_v1}
+validation:
+  profile: drop_rank_v1
+  comparison_sets: [drop_holdout_a_b]
+  required_for_release: true
+publish:
+  approval_mode: manual
+  outputs: [html, csv, lsdyna_mat]
+  retention_profile: keep_best_and_failed
+"""
 
 
 def pump(qapp: QApplication, cond, timeout: float = 60.0) -> bool:
@@ -41,7 +95,7 @@ def pump(qapp: QApplication, cond, timeout: float = 60.0) -> bool:
     return cond()
 
 
-def settle(qapp: QApplication, sec: float = 0.4) -> None:
+def settle(qapp: QApplication, sec: float = 0.5) -> None:
     pump(qapp, lambda: False, sec)
 
 
@@ -55,149 +109,206 @@ def html_shot(html: Path, png: Path, width: int = 1280, height: int = 1500) -> b
     return png.is_file()
 
 
+def reversal_csv(path: Path) -> None:
+    """CP949 헤더 시험 CSV: 하중 피크 뒤 급강하(파손), 이후 변위가 되돌아가는(역전) 꼬리 + 주석 줄."""
+    n_up, n_back = 240, 30
+    x_up = np.linspace(0.0, 0.32, n_up)
+    y_up = 13.4 * (1 - np.exp(-x_up / 0.09)) * (1 + 0.15 * x_up / 0.32)
+    k = n_up - 14
+    y_up[k:] = y_up[k - 1] * np.linspace(0.95, 0.32, n_up - k)
+    x_back = 0.32 - np.linspace(0.001, 0.05, n_back)
+    y_back = np.linspace(y_up[-1] * 0.9, 0.2, n_back)
+    rng = np.random.default_rng(3)
+    y = np.r_[y_up, y_back] + rng.normal(0, 0.05, n_up + n_back)
+    lines = ["$ 3점 굽힘 시험기 내보내기 (샘플 bend_a_front #3)", "변위(mm),하중(N)"]
+    lines += [f"{a:.5f},{b:.4f}" for a, b in zip(np.r_[x_up, x_back], y)]
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("cp949"))
+
+
 def main() -> int:
-    out = (Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "docs" / "screenshots").resolve()
+    out = (Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "docs" / "screenshots" / "current").resolve()
     out.mkdir(parents=True, exist_ok=True)
-    work = ROOT / "work" / "scratch" / "screenshot_demo"
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir(parents=True)
+    if WORK.exists():
+        shutil.rmtree(WORK)
+    WORK.mkdir(parents=True)
 
     qapp = QApplication.instance() or QApplication([])
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from ap_pkg_matfit.ui.pages.stage_page import C_CONFIRM, C_EXEC, C_FROM, C_KEYS, C_LOCK
     from ap_pkg_matfit.ui.theme import apply_theme
 
     apply_theme(qapp)
-    from ap_pkg_matfit.ui.main_window import MainWindow
-
-    project = make_project(work, budgets=(12, 8))
-    app = project.app()
-    win = MainWindow(app, poll_interval_ms=50)
-    win.resize(1280, 820)
-    win.show()
     shots: list[str] = []
 
-    def snap(name: str) -> None:
-        settle(qapp)
-        win.grab().save(str(out / f"{name}.png"))
+    project = make_project(WORK / "main", budgets=(12, 8))
+    app = project.app()
+    for p in (r"D:\projects\pkg_b_2026", r"D:\projects\pkg_c_qfn", str(WORK / "model_demo" / "proj"),
+              r"\\fileserver\cae\matfit\pkg_a_lot3", str(project.root)):
+        app.user_settings.add_recent_project(p)
+    app.project_service.save_recipe("recipes/demo_wave.yaml", DEMO_RECIPE)
+
+    def make_win(a) -> MainWindow:  # noqa: ANN001
+        w = MainWindow(a, poll_interval_ms=50,
+                       app_factory=lambda r: build_app(r, "mock_test", AppOverrides(launch_worker=False)))
+        w.resize(*SIZE)
+        w.show()
+        return w
+
+    def snap(w: MainWindow, name: str, sec: float = 0.6) -> None:
+        settle(qapp, sec)
+        w.grab().save(str(out / f"{name}.png"))
         shots.append(name)
 
-    def run_worker() -> threading.Thread:
-        t = threading.Thread(target=app.worker.run_once, daemon=True)
+    def run_worker(a) -> threading.Thread:  # noqa: ANN001
+        t = threading.Thread(target=a.worker.run_once, daemon=True)
         t.start()
         return t
 
-    # S1 환경 점검
-    win.tabs.setCurrentWidget(win.pages["env"])
+    # ------------------------------------------------------------ 02 모델(별도 데모 프로젝트: 4층·층별 재료 모델)
+    mproj = make_project(WORK / "model_demo", budgets=(6, 4))
+    mapp = mproj.app()
+    mapp.project_service.set_baseline({"emc.sigma_y": 60.0})
+    mapp.project_service.save_recipe("recipes/model_demo.yaml", DEMO_RECIPE.replace(
+        "material_keys: [die.static_e, emc.static_e]", "material_keys: [emc.static_e]").replace(
+        "id: demo_wave", "id: model_demo"))
+    mwin = make_win(mapp)
+    mwin.tabs.setCurrentWidget(mwin.pages["model"])
+    mp = mwin.pages["model"]
+    ed = mp.package_editor
+    ed.set_layer_count(4)
+    for row, (name, th, mat) in enumerate((("mold_top", "0.25", "emc"), ("die_upper", "0.12", "die"),
+                                           ("die_lower", "0.08", "die"), ("mold_base", "0.15", "emc"))):
+        ed.set_cell(row, 1, name)
+        ed.set_cell(row, 2, th)
+        ed.set_cell(row, 3, mat)
+        ed.set_mode(row, "plastic_erosion" if mat == "emc" else "elastic")
+    mp.jig_editor.spins["3point"]["support_span_mm"].setValue(10.0)
+    mp.jig_editor.spins["3point"]["punch_radius_mm"].setValue(1.5)
+    mp.picker.set_path("recipes/model_demo.yaml")
+    for i in range(mp.cases.count()):
+        mp.cases.item(i).setCheckState(Qt.Checked if mp.cases.item(i).text() in ("bend_a_front", "impact_a_30")
+                                       else Qt.Unchecked)
+    if not mp.apply_and_generate():
+        print("모델 적용 실패:", mp.apply_message.text(), mp.message.text())
+    run_worker(mapp).join(180)
+    pump(qapp, lambda: mp.table.rowCount() >= 1 and mp.viewer.canvas.faces.shape[0] > 0, 60)
+    bend = next((i for i in range(mp.model_combo.count()) if mp.model_combo.itemText(i).startswith("bend")), 0)
+    mp.model_combo.setCurrentIndex(bend)
+    mp.show_model(bend)
+    mp.edit_tabs.setCurrentIndex(0)
+    mp.view_tabs.setCurrentIndex(0)
+    snap(mwin, "02a_model_layers_3d", 1.0)
+    mp.edit_tabs.setCurrentIndex(1)
+    mp.view_tabs.setCurrentIndex(1)
+    snap(mwin, "02b_model_jig_section", 1.0)
+    mwin.close()
+
+    # ------------------------------------------------------------ 01 환경
+    win = make_win(app)
     env = win.pages["env"]
+    win.tabs.setCurrentWidget(env)
     env.profile_combo.setCurrentText("mock_test")
     env.check_btn.click()
-    snap("S1_env_check")
+    env.recent_list.setCurrentRow(0)
+    env.new_folder.setText(r"D:\projects\pkg_d_new")
+    env.new_id.setText("pkg_d_2027")
+    env.new_name.setText("PKG D 신규 패키지")
+    snap(win, "01a_env_recent_templates")
+    env.sub_tabs.setCurrentIndex(1)
+    env.ncpu_spin.setValue(2)
+    env.jobs_spin.setValue(4)
+    env.save_overrides_btn.click()
+    env.adaptive_check.setChecked(True)                       # 적응형 탐색: Stage 편집기에도 반영
+    env.recipe_picker.set_path("recipes/demo_wave.yaml")
+    snap(win, "01b_env_advanced")
+    env.sub_tabs.setCurrentIndex(0)
 
-    # S3 모델·덱 검증 (model_only)
-    win.tabs.setCurrentWidget(win.pages["model"])
-    mp = win.pages["model"]
-    mp.picker.set_path(project.recipe_path)
-    for i in range(mp.cases.count()):
-        mp.cases.item(i).setCheckState(Qt.Checked)
-    mp.submit_btn.click()
-    run_worker().join(120)
-    pump(qapp, lambda: mp.table.rowCount() >= 1, 30)
-    pump(qapp, lambda: mp.model_combo.count() >= 1, 30)
-    mp.view_tabs.setCurrentIndex(0)
-    snap("S3_model_mesh_check")
-    mp.view_tabs.setCurrentIndex(1)
-    snap("S3_model_section")
-    mp.view_tabs.setCurrentIndex(0)
+    # ------------------------------------------------------------ 03 시험 데이터
+    data = win.pages["data"]
+    win.tabs.setCurrentWidget(data)
+    data.new_id.setText("bend_a_front_t3")
+    data.select_case("bend_a_front")
+    data.copy_btn.click()                                     # 복제 케이스에 등록(데모 피팅 데이터는 그대로)
+    csv = WORK / "bend_a_front_t3_cp949.csv"
+    reversal_csv(csv)
+    data.select_case("bend_a_front_t3")
+    data.set_source(str(csv))
+    data.load_preview()
+    data.end_spin.setValue(max(2, data.end_spin.value() - 6))  # 수동 끝점 → 다시 추천 끝점 적용
+    data.apply_recommended()
+    snap(win, "03_test_data_trim_preview", 0.8)
+    data.import_btn.click()
+    data.select_case("bend_a_front_t3")
+    snap(win, "03b_test_data_registered", 0.8)
 
-    # S4 개별 피팅(Stage 1 단독)
-    win.tabs.setCurrentWidget(win.pages["fit"])
-    fp = win.pages["fit"]
-    fp.picker.set_path(project.recipe_path)
-    fp.load_btn.click()
-    fp.stage_combo.setCurrentText("static_fit")
-    fp.evals_spin.setValue(8)
-    snap("S4_fit_stage1_setup")
-    fp.submit_btn.click()
-    run_worker().join(300)
-    pump(qapp, lambda: "성공" in fp.panel.status_label.text() or "경고" in fp.panel.status_label.text()
-         or "차단" in fp.panel.status_label.text(), 30)
-    snap("S4_fit_stage1_done")
+    # ------------------------------------------------------------ 04 절차(Stage)
+    st = win.pages["stage"]
+    win.tabs.setCurrentWidget(st)
+    st.picker.set_path("recipes/demo_wave.yaml")
+    st.load_btn.click()
+    st.table.item(0, C_KEYS).setText("die.static_e")
+    st.table.cellWidget(0, C_CONFIRM).setCurrentIndex(1)      # static_fit: Lock 수동 확정
+    st.table.selectRow(0)
+    st.add_btn.click()                                        # 새 3행 → static_fit과 병렬(같은 Wave)
+    st.move_stage(-1)                                         # 2행으로
+    st.table.item(1, 0).setText("impact_static")
+    st.table.cellWidget(1, 1).setCurrentIndex(st.table.cellWidget(1, 1).findData("impact.compact@1"))
+    from PySide6.QtWidgets import QTableWidgetItem
+    st.table.setItem(1, 2, QTableWidgetItem("impact_a_30, impact_a_44"))
+    st.table.item(1, C_KEYS).setText("emc.static_e")
+    st.table.cellWidget(1, 4).setValue(8)
+    st.set_parallel(1, True)
+    st.table.item(1, C_LOCK).setText("")
+    st.table.item(1, C_FROM).setText("")
+    st.save_path.setText("recipes/demo_wave.yaml")
+    ok = st.save_and_validate()
+    print("Stage 검증:", ok, st.result_label.text())
+    st.table.clearSelection()
+    snap(win, "04_stage_serial_parallel", 0.8)
+    assert st.table.cellWidget(1, C_EXEC).currentData() == "parallel"
 
-    # S6 원클릭 2단계 자동 실행
-    win.tabs.setCurrentWidget(win.pages["auto"])
-    ap = win.pages["auto"]
-    ap.picker.set_path(project.recipe_path)
-    ap.load_btn.click()
-    ap.validate_btn.click()
-    snap("S6_auto_recipe_validated")
-    ap.submit_btn.click()
-    rid = ap.panel.run_id
-    # 실행 중간 화면을 잡기 위해 이 실행 동안만 상태 기록을 조금 늦춘다(Mock 솔버는 매우 빠르다).
-    store = app.worker.store
-    orig_commit = store.commit
+    # ------------------------------------------------------------ 05 실행·모니터: 수동 Lock 대기
+    mon = win.pages["monitor"]
+    auto = win.pages["auto"]
+    win.tabs.setCurrentWidget(mon)
+    auto.picker.set_path("recipes/demo_wave.yaml")
+    auto.load_btn.click()
+    auto.submit_btn.click()
+    rid = auto.panel.run_id
+    print("실행:", rid, auto.message.text())
+    run_worker(app).join(600)
+    pump(qapp, lambda: any(b.isEnabled() for b in mon.confirm_buttons.values()), 60)
+    auto.panel.stage_combo.setCurrentText("static_fit")
+    auto.panel.refresh_graphics()
+    mon.reviewer_edit.setText("eng.kim")
+    mon.note_edit.setText("굽힘 F–δ 기울기·피크 확인, die.static_e 경계 아님")
+    mon.note_edit.setCursorPosition(0)
+    snap(win, "05_monitor_awaiting_lock", 1.0)
 
-    def slow_commit(*a, **k):
-        time.sleep(0.08)
-        return orig_commit(*a, **k)
+    # ------------------------------------------------------------ 06 확정 후 완료
+    btn = mon.confirm_buttons.get("static_fit")
+    if btn is not None:
+        btn.click()
+    run_worker(app).join(600)
+    pump(qapp, lambda: str(app.run_service.status(rid).status) in ("succeeded", "completed_with_warnings"), 120)
+    pump(qapp, lambda: auto.panel.tracker.node("approve").state in ("running", "done"), 30)
+    auto.panel.stage_combo.setCurrentText("impact_fit")
+    auto.panel.refresh_graphics()
+    snap(win, "06_monitor_parallel_wave_done", 1.2)
 
-    store.commit = slow_commit
-    t = run_worker()
-
-    def mid_run() -> bool:
-        n = ap.panel.tracker.node("impact_fit")
-        return n is not None and n.state == "running" and (n.done or 0) >= 4
-
-    if pump(qapp, mid_run, 300):
-        settle(qapp, 0.8)
-        snap("S6_auto_running")
-    t.join(600)
-    store.commit = orig_commit
-    pump(qapp, lambda: "성공" in ap.panel.status_label.text() or "경고" in ap.panel.status_label.text(), 60)
-    snap("S5_S6_auto_two_stage_done")
-
-    # S7 검토·승인·발행
-    win.tabs.setCurrentWidget(win.pages["report"])
+    # ------------------------------------------------------------ 07 결과·리포트
     rp = win.pages["report"]
+    win.tabs.setCurrentWidget(rp)
     pump(qapp, lambda: rp.run_id == rid, 30)
-    snap("S7_report_before_approval")
     rp.reviewer_edit.setText("eng.kim")
-    rp.reason_edit.setPlainText("Stage 1·2 게이트 통과, 독립 순위 검증 확인")
+    rp.reason_edit.setPlainText("Stage 1(수동 확정)·병렬 Wave·Stage 2 게이트 통과, 독립 순위 검증 확인")
     rp.approve_btn.click()
     rp.publish_btn.click()
-    snap("S7_report_approved_published")
-    run_dir = project.root / "runs" / str(rid) / "publish"
-    if html_shot(run_dir / "report.html", out / "S7_report_html.png"):
-        shots.append("S7_report_html")
-    k = run_dir / "material.k"
-    if k.is_file():
-        shutil.copyfile(k, out / "S7_material.k")
-
-    # S9 물성 라이브러리·설계안 비교
-    rp.library.register_btn.click()
-    for name, e in (("emc_soft", 1.6e4), ("emc_stiff", 2.6e4)):
-        folder = write_card_folder(work / "dl" / name, card_text({**EMC, "emc.static_e": e}), name=name,
-                                   materials={"emc": 1})
-        rp.library.import_folder(str(folder))
-    rp.tabs.setCurrentWidget(rp.library)
-    rp.library.table.selectAll()          # 카드 여러 장 선택 → 파라미터 비교 패널
-    snap("S9_library_cards")
-    lib = rp.library.table
-    card_ids = [lib.item(r, 0).text() for r in range(lib.rowCount())]
-    variants = [{"variant_id": f"v{i + 1}", "card_ids": [c]} for i, c in enumerate(card_ids)]
-    study = {"study_id": "design_compare", "test_id": "bending.3point@1", "case_ids": ["bend_a_front"],
-             "package_id": "pkg_a", "mesh_id": "aligned_hexa_v1",
-             "metrics": ["stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement"],
-             "profile_id": "mock_test", "variants": variants}
-    sp = work / "study.json"
-    sp.write_text(json.dumps(study, ensure_ascii=False, indent=2), encoding="utf-8")
-    rp.study.path_edit.setText(str(sp))
-    rp.tabs.setCurrentWidget(rp.study)
-    rp.study.run_btn.click()
-    pump(qapp, lambda: rp.study.table.rowCount() == len(variants), 120)
-    snap("S9_design_study")
-    cmp_html = project.root / "design_studies" / "design_compare" / "comparison_report.html"
-    if html_shot(cmp_html, out / "S9_comparison_report_html.png"):
-        shots.append("S9_comparison_report_html")
+    snap(win, "07_report_approved_published", 1.0)
+    pub = project.root / "runs" / str(rid) / "publish"
+    if html_shot(pub / "report.html", out / "07b_report_html.png"):
+        shots.append("07b_report_html")
 
     win.close()
     print("\n".join(shots))

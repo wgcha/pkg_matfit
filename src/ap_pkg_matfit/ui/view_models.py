@@ -17,7 +17,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 STATUS_LABELS: Mapping[str, str] = {
     "queued": "대기 중", "running": "실행 중", "waiting_license": "라이선스 대기", "interrupted": "중단됨",
     "succeeded": "성공", "completed_with_warnings": "경고와 함께 완료", "gate_blocked": "게이트 차단",
-    "failed": "실패", "cancelled": "취소됨",
+    "failed": "실패", "cancelled": "취소됨", "awaiting_lock": "Lock 확정 대기",
 }
 APPROVAL_LABELS: Mapping[str, str] = {
     "pending": "승인 대기", "none": "해당 없음", "approved": "승인됨", "held": "보류", "rejected": "반려",
@@ -30,6 +30,7 @@ MESSAGE_LABELS: Mapping[str, str] = {
     "STAGE_FINISHED": "단계 완료", "VALIDATION_FINISHED": "검증 완료", "RUN_FINISHED": "실행 종료",
     "RUN_CANCELLED": "실행 취소", "RUN_INTERRUPTED": "실행 중단", "REPORT_WRITTEN": "리포트 작성",
     "APPROVAL_RECORDED": "승인 기록", "PUBLISHED": "발행 완료",
+    "LOCK_AWAITING": "Lock 확정 대기", "LOCK_CONFIRMED": "Lock 확정",
 }
 
 _FALLBACK_ID = "stage"

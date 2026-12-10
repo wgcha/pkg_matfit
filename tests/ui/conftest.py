@@ -27,6 +27,12 @@ def qapp():
     yield app
 
 
+@pytest.fixture(autouse=True)
+def _isolated_user_settings(tmp_path, monkeypatch):
+    """사용자 설정(최근 프로젝트 등)을 시험마다 임시 파일로(실제 %APPDATA% 설정을 건드리지 않음)."""
+    monkeypatch.setenv("AP_PKG_MATFIT_SETTINGS", str(tmp_path / "user_settings.json"))
+
+
 @pytest.fixture
 def project(tmp_path):
     return make_project(tmp_path, budgets=BUDGETS)

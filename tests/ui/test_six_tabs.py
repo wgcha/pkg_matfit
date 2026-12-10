@@ -1,0 +1,285 @@
+"""6탭 GUI(offscreen): 탭 제목·순서, 시험 데이터 트리밍·등록, 층 수 변경 모델 생성, 병렬 Stage 저장·검증,
+수동 Lock 확정 버튼, 최근 프로젝트·템플릿, 단위 표기, 폰트 경고 없음."""
+from __future__ import annotations
+
+import numpy as np
+from PySide6.QtCore import Qt
+
+from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
+from ap_pkg_matfit.ui.pages.monitor_page import CONFIRM_TEXT
+from ap_pkg_matfit.ui.pages.stage_page import C_FROM, C_KEYS
+from tests.fixtures.make_project import make_project
+from tests.ui.conftest import BUDGETS
+from tests.ui.test_ui_smoke import run_worker_thread, submit_auto
+
+TITLES = ("1. 환경", "2. PKG·지그 모델", "3. 시험 케이스·데이터", "4. 절차(Stage)", "5. 실행·모니터", "6. 결과·리포트")
+OK = ("succeeded", "completed_with_warnings")
+
+
+def _no_findfont(recwarn) -> None:
+    assert not [w for w in recwarn if "findfont" in str(w.message)]
+
+
+def _reversal_csv(path, n_up: int = 180, n_back: int = 12) -> int:
+    """CP949 헤더, 변위가 n_up-1에서 꺾여 줄어드는(파손 후 역전) 합성 굽힘 곡선. 추천 끝점을 돌려준다."""
+    x_up = np.linspace(0.0, 0.45, n_up)
+    y_up = 60.0 * x_up / 0.45 * np.exp(-((x_up - 0.40) / 0.25) ** 2 * 0.3)
+    y_up[-8:] = y_up[-9] * np.linspace(0.9, 0.3, 8)               # 피크 뒤 급강하(파손)
+    x_back = 0.45 - np.linspace(0.002, 0.03, n_back)
+    y_back = np.linspace(y_up[-1] * 0.8, 0.5, n_back)
+    lines = ["변위(mm),하중(N)"] + [f"{a:.6f},{b:.6f}" for a, b in zip(np.r_[x_up, x_back], np.r_[y_up, y_back])]
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("cp949"))
+    return n_up - 1
+
+
+def test_six_tabs_titles_order_and_unit_label(make_window, recwarn):
+    win = make_window()
+    assert win.tabs.count() == 6
+    assert tuple(win.tabs.tabText(i) for i in range(6)) == TITLES
+    for i, key in enumerate(win.tab_keys):
+        win.tabs.setCurrentIndex(i)
+        assert win.tabs.currentWidget() is win.pages[key]
+    assert win.unit_label.text().endswith(UNIT_SYSTEM_LABEL) and UNIT_SYSTEM_LABEL == "ton-mm-s-N-MPa-mJ"
+    assert win.pages["stage"].fit is win.pages["fit"] and win.pages["monitor"].auto is win.pages["auto"]
+    _no_findfont(recwarn)
+
+
+def test_data_tab_cp949_trim_preview_and_import(make_window, project, tmp_path, recwarn):
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["data"]
+    win.tabs.setCurrentWidget(page)
+    src = tmp_path / "bend_cp949.csv"
+    rec = _reversal_csv(src)
+    page.select_case("bend_a_front")
+    before = app.project_service.load().case("bend_a_front").dataset_id
+    page.set_source(str(src))
+    assert page.load_preview(), page.message.text()
+    assert "CP949" in page.sniff_label.text() and "쉼표" in page.sniff_label.text()
+    assert page.x_col.currentText() == "변위(mm)" and page.y_col.currentText() == "하중(N)"
+    assert page.end_spin.value() == rec == page.preview.trim.recommended_end_index
+    assert page.end_spin.maximum() == rec
+    ax = page.figure.axes[0]
+    styles = sorted(ln.get_linestyle() for ln in ax.lines)
+    assert len(ax.lines) == 2 and styles == ["-", "--"]
+    solid = next(ln for ln in ax.lines if ln.get_linestyle() == "-")
+    assert len(solid.get_xdata()) == rec + 1
+    page.end_spin.setValue(rec - 20)                           # 끝점을 당기면 실선이 줄고 점선이 는다
+    solid = next(ln for ln in page.figure.axes[0].lines if ln.get_linestyle() == "-")
+    assert len(solid.get_xdata()) == rec - 19
+    page.apply_recommended()
+    assert page.end_spin.value() == rec
+    page.import_btn.click()
+    case = app.project_service.load().case("bend_a_front")
+    assert case.dataset_id and case.dataset_id != before, page.message.text()
+    obs = app.project_service.observation("bend_a_front")
+    assert abs(obs.target.x[-1] - 0.45) < 1e-9 and obs.failure_observed is True   # 역전 전 마지막 점까지
+    assert abs(dict(case.load)["end_time"] - obs.target.x[-1] / dict(case.load)["velocity"]) < 1e-12
+    _no_findfont(recwarn)
+
+
+def test_data_tab_add_copy_delete_case(make_window, project):
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["data"]
+    page.new_id.setText("bend_c_front")
+    page.add_btn.click()
+    assert app.project_service.load().case("bend_c_front") is not None, page.case_message.text()
+    page.new_id.setText("bend_c_rear")
+    page.copy_btn.click()                                      # 선택(방금 추가한 케이스) 복제
+    assert app.project_service.load().case("bend_c_rear") is not None, page.case_message.text()
+    page.delete_btn.click()
+    ids = [c.case_id for c in app.project_service.load().cases]
+    assert "bend_c_rear" not in ids and "bend_c_front" in ids
+    page.new_id.setText("Bad Id!")
+    page.add_btn.click()
+    assert "INVALID_INPUT" in page.case_message.text()
+    assert win.pages["model"].cases.count() == len(ids)        # 모델 탭 케이스 목록도 갱신
+
+
+def test_model_tab_layer_count_apply_and_generate(make_window, project, pump):
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["model"]
+    win.tabs.setCurrentWidget(page)
+    ed = page.package_editor
+    assert ed.layers_spin.value() == 2
+    # 층 수 1: 표가 1행이 되고 [치수 적용·모델 생성]이 1층 패키지를 저장·제출한다
+    ed.layers_spin.setValue(1)
+    assert ed.table.rowCount() == 1
+    one = (project.root / project.recipe_path).read_text(encoding="utf-8")
+    one = one.split("  - id: impact_fit")[0].replace("die.static_e, emc.static_e", "die.static_e")
+    app.project_service.save_recipe("recipes/one_layer.yaml", one.replace("id: standard_2stage", "id: one_layer"))
+    page.picker.set_path("recipes/one_layer.yaml")
+    assert page.apply_and_generate(), page.apply_message.text() + page.message.text()
+    assert [la.name for la in app.project_service.load().packages[0].layers] == ["die"]
+    rid_one = page.panel.run_id
+    # 층 수 3(새 층은 마지막 층 재료를 이어받음) + 층별 재료 모델 + 지그 스팬 → 모델 생성 성공
+    ed.set_layer_count(3)
+    assert [la.material for la in ed.layers()] == ["die", "die", "die"]
+    ed.set_cell(1, 1, "emc")
+    ed.set_cell(1, 3, "emc")
+    ed.set_cell(2, 1, "emc_top")
+    ed.set_cell(2, 3, "emc")
+    ed.set_mode(0, "elastic")
+    page.jig_editor.spins["3point"]["support_span_mm"].setValue(12.0)
+    page.picker.set_path(project.recipe_path)
+    for i in range(page.cases.count()):
+        page.cases.item(i).setCheckState(Qt.Checked if page.cases.item(i).text() == "bend_a_front" else Qt.Unchecked)
+    one_static = (project.root / project.recipe_path).read_text(encoding="utf-8")
+    one_static = one_static.replace("die.static_e, emc.static_e", "emc.static_e")
+    app.project_service.save_recipe("recipes/three_layer.yaml", one_static.replace("id: standard_2stage", "id: three"))
+    page.picker.set_path("recipes/three_layer.yaml")
+    assert page.apply_and_generate(), page.apply_message.text() + page.message.text()
+    m = app.project_service.load()
+    assert [la.material_model for la in m.packages[0].layers] == ["elastic", "auto", "auto"]
+    assert dict(m.case("bend_a_front").jig_overrides) == {"support_span_mm": 12.0}
+    rid = page.panel.run_id
+    run_worker_thread(app).join(60)                            # 먼저 제출한 1층 실행
+    run_worker_thread(app).join(60)
+    assert pump(lambda: str(app.run_service.status(rid).status) in OK + ("failed",), 30.0)
+    assert str(app.run_service.status(rid).status) in OK, app.run_service.status(rid)
+    # 1층 패키지(기준값에 안 쓰는 재료 키가 남아 있어도)의 모델 생성도 성공해야 한다
+    assert str(app.run_service.status(rid_one).status) in OK, app.run_service.status(rid_one)
+    assert pump(lambda: page.table.rowCount() >= 1 and page.viewer.canvas.faces.shape[0] > 0, 15.0)
+
+
+def test_model_tab_rejects_eleven_layers_and_bad_mode_mix(make_window, project):
+    win = make_window(project.app())
+    ed = win.pages["model"].package_editor
+    ed.set_layer_count(10)
+    assert ed.table.rowCount() == 10 and ed.layers_spin.maximum() == 10
+    ed.set_layer_count(11)
+    assert ed.table.rowCount() == 10
+    ed.set_layer_count(3)
+    ed.set_mode(1, "plastic")                                  # 3층(emc)과 같은 재료 키에 다른 모드
+    ed.set_mode(2, "elastic")
+    assert not win.pages["model"].apply_and_generate()
+    assert "INVALID_INPUT" in win.pages["model"].apply_message.text()
+
+
+def test_stage_tab_parallel_save_validates(make_window, project):
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.set_path(project.recipe_path)
+    page.load_btn.click()
+    assert page.table.rowCount() == 2 and page.wave_label.text().endswith("Wave 2개")
+    page.table.item(0, C_KEYS).setText("die.static_e")
+    page.table.item(1, C_KEYS).setText("emc.static_e")
+    page.table.item(1, C_FROM).setText("")
+    page.set_parallel(1, True)
+    assert page.model.waves() == (0, 0) and page.wave_label.text().endswith("Wave 1개")
+    assert [n.column for n in page.wave_chart.nodes][:2] == [0, 0]
+    page.set_parallel(0, True)                                 # 첫 행 병렬은 콤보에서 막힘
+    assert page.model.rows[0].parallel is False
+    page.save_path.setText("recipes/parallel_ui.yaml")
+    assert page.save_and_validate(), page.result_label.text()
+    text = (project.root / "recipes" / "parallel_ui.yaml").read_text(encoding="utf-8")
+    assert "parallel: true" in text and "lock_from" not in text
+    assert not app.run_service.validate_recipe("recipes/parallel_ui.yaml", None) or all(
+        i.severity != "error" for i in app.run_service.validate_recipe("recipes/parallel_ui.yaml", None))
+    page.adaptive_check.setChecked(True)
+    assert {r.optimizer for r in page.model.rows} == {"adaptive_lhs@1"}
+    assert page.save_and_validate(), page.result_label.text()
+
+
+def test_monitor_manual_lock_confirm_then_completes(make_window, tmp_path, pump, recwarn):
+    proj = make_project(tmp_path / "manual", budgets=BUDGETS, lock_confirmation="manual")
+    app = proj.app()
+    win = make_window(app)
+    mon = win.pages["monitor"]
+    win.tabs.setCurrentWidget(mon)
+    rid = submit_auto(win, proj.recipe_path)
+    assert mon.run_id == rid and list(mon.confirm_buttons) == ["static_fit"]
+    btn = mon.confirm_buttons["static_fit"]
+    assert btn.text() == CONFIRM_TEXT and not btn.isEnabled() and mon.lock_card.isVisibleTo(mon)
+    run_worker_thread(app).join(60)
+    assert str(app.run_service.status(rid).status) == "awaiting_lock"
+    assert pump(lambda: btn.isEnabled(), 15.0)
+    assert mon.panel.tracker.node("lock:static_fit").state == "awaiting"
+    mon.reviewer_edit.setText("eng.kim")
+    btn.click()
+    assert not btn.isEnabled() and "확정" in mon.message.text(), mon.message.text()
+    assert str(app.run_service.status(rid).status) == "queued"
+    run_worker_thread(app).join(120)
+    assert pump(lambda: str(app.run_service.status(rid).status) in OK, 30.0)
+    assert pump(lambda: mon.panel.tracker.node("approve").state in ("running", "done"), 15.0)
+    assert mon.panel.tracker.node("lock:static_fit").state == "done" and not btn.isEnabled()
+    _no_findfont(recwarn)
+
+
+def test_parallel_wave_flowchart_columns(make_window, tmp_path, pump):
+    proj = make_project(tmp_path / "par", budgets=BUDGETS, parallel_impact=True)
+    app = proj.app()
+    win = make_window(app)
+    rid = submit_auto(win, proj.recipe_path)
+    panel = win.pages["monitor"].panel
+    cols = panel.flow.columns()
+    assert [n.key for n in cols[2]] == ["static_fit", "impact_fit"]
+    assert panel.flow.minimumHeight() > 70
+    run_worker_thread(app).join(120)
+    assert pump(lambda: str(app.run_service.status(rid).status) in OK, 30.0)
+    assert pump(lambda: all(n.state == "done" for n in panel.tracker.nodes[:-1]), 15.0)
+    rows = app.run_service.stage_table(rid)
+    assert [r.wave for r in rows if r.kind == "fit"] == [0, 0]
+
+
+def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp_path, monkeypatch):
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    app = project.app()
+    for i in range(12):
+        app.user_settings.add_recent_project(str(tmp_path / f"p{i:02d}"))
+    win = make_window(app)
+    env = win.pages["env"]
+    items = [env.recent_list.item(i).text() for i in range(env.recent_list.count())]
+    assert len(items) == 10 and items[0].endswith("p11")
+    opened = []
+    win.project_open_requested.connect(opened.append)
+    env.recent_list.setCurrentRow(0)
+    env.recent_open_btn.click()
+    assert opened == [items[0]]
+    # 고급: 프로젝트 실행 설정 저장·적응형 체크
+    env.sub_tabs.setCurrentIndex(1)
+    env.profile_combo.setCurrentText("mock_test")
+    env.jobs_spin.setValue(3)
+    env.save_overrides_btn.click()
+    assert app.project_service.execution_overrides("mock_test")["max_parallel_jobs"] == 3, \
+        env.advanced_message.text()
+    env.adaptive_check.setChecked(True)
+    assert app.user_settings.get("optimizer.adaptive") is True and win.pages["stage"].adaptive_check.isChecked()
+    env.recipe_picker.set_path(project.recipe_path)
+    env.recipe_save_btn.click()
+    assert "adaptive_lhs@1" in (project.root / project.recipe_path).read_text(encoding="utf-8")
+    # 템플릿으로 새 프로젝트(app_factory가 있는 창에서만)
+    win2 = MainWindow(app, poll_interval_ms=50,
+                      app_factory=lambda p: build_app(p, "mock_test", AppOverrides(launch_worker=False)))
+    try:
+        e2 = win2.pages["env"]
+        got = []
+        win2.project_open_requested.connect(got.append)
+        target = tmp_path / "new_proj"
+        e2.new_folder.setText(str(target))
+        e2.new_id.setText("tpl_demo")
+        e2.template_combo.setCurrentIndex(e2.template_combo.findData("bending_3point"))
+        assert e2.create_from_template() == str(target), e2.template_message.text()
+        assert got == [str(target)] and (target / "project.json").is_file()
+        assert (target / "recipes" / "bending_3point.yaml").is_file()
+    finally:
+        win2.close()
+    assert env.create_from_template() is None and "만들 수 없습니다" in env.template_message.text()
+
+
+def test_mpl_font_family_has_only_installed_fonts():
+    from matplotlib import font_manager, rcParams
+
+    from ap_pkg_matfit.ui import theme
+
+    theme.configure_matplotlib()
+    have = {f.name for f in font_manager.fontManager.ttflist}
+    fams = theme.mpl_font_families()
+    assert fams and all(f in have for f in fams) and "NanumGothic" not in fams
+    assert list(rcParams["font.family"]) == fams
+    assert Qt is not None

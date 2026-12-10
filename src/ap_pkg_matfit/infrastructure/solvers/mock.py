@@ -185,15 +185,16 @@ class MockMaterialEncoder:  # MaterialEncoder
         lo, hi = ctx.mid_range
         if len(set(mids.values())) != len(mids) or any(not (lo <= v <= hi) for v in mids.values()):
             raise MatfitError(ErrorCode.CARD_INVALID, "MID 중복 또는 범위 밖")
-        missing = [m.material for m in state.materials if m.material not in mids]
+        mats = [m for m in state.materials if m.material in mids]   # 패키지에 없는 재료는 쓰지 않는다
+        missing = sorted(set(mids) - {m.material for m in mats})
         if missing:
-            raise MatfitError(ErrorCode.CARD_INVALID, f"MID 매핑 없음: {missing}")
+            raise MatfitError(ErrorCode.CARD_INVALID, f"층 재료의 물성 없음: {missing}")
         text = canonical_json({
             "model": state.model_id, "schema_version": state.schema_version, "unit_system": state.unit_system,
             "materials": [{"mid": mids[m.material], "title": ctx.title_prefix + m.material,
-                           "fields": dict(m.fields)} for m in state.materials],
+                           "fields": dict(m.fields)} for m in mats],
         }).decode("utf-8")
-        used = tuple(sorted((m.material, mids[m.material]) for m in state.materials))
+        used = tuple(sorted((m.material, mids[m.material]) for m in mats))
         return CardBundle(self.model_ref, self.encoder_version, text, used, sha256_bytes(text.encode("utf-8")))
 
 

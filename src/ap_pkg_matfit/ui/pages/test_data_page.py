@@ -1,0 +1,426 @@
+"""시험 케이스·데이터 탭: 케이스 추가·복제·삭제, 시험 CSV 등록(인코딩·구분자 자동 판독, 열·단위·부호 매핑,
+추천 끝점·끝점 스핀박스), 미리보기(유효 구간 실선·잘린 구간 점선·파손점·추천 끝점).
+
+판독·변환·끝점·파손 판정은 `ProjectService.preview_table`/`import_table`(application/curve_table)이 한다.
+이 화면은 그 결과를 보여 주고 사용자가 고른 매핑·끝점을 넘길 뿐이다.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QPushButton, QSpinBox, QSplitter, QTableWidgetItem, QWidget)
+
+from ap_pkg_matfit.application.curve_table import TableMapping
+from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui.view_models import describe_error
+from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
+
+TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1")
+_JIG_BY_TEST = {"bending.3point@1": "jig.3pt.std@1", "bending.4point@1": "jig.4pt.std@1",
+                "impact.compact@1": "jig.impact.std@1"}
+# 새 케이스의 하중 조건 초깃값(화면에서 바꾸고, 종료 시간은 데이터 등록 때 자동 계산된다)
+_LOAD_DEFAULTS = {"bending": (("end_time", 0.015), ("velocity", 100.0)),
+                  "impact": (("end_time", 0.001), ("mass", 1e-5), ("velocity", 1000.0))}
+X_UNITS = {"displacement": ("mm", "um", "m"), "time": ("s", "ms")}
+Y_UNITS = ("N", "kN")
+DELIM_KO = {",": "쉼표", "\t": "탭", "whitespace": "공백"}
+X_KIND_KO = {"displacement": "변위", "time": "시간"}
+VALID_COLOR = "#2563EB"
+CUT_COLOR = "#9CA3AF"
+
+
+def _test_short(test_id: str) -> str:
+    return {"bending.3point@1": "3점 굽힘", "bending.4point@1": "4점 굽힘",
+            "impact.compact@1": "소형 충격"}.get(test_id, test_id)
+
+
+def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int, recommended: int,
+                      failure_index: int | None, x_kind: str = "displacement", title: str = "") -> None:
+    """유효 구간(0..end) 실선, 잘린 구간(end..) 점선, 추천 끝점·파손점 표시. 선(Line2D)은 정확히 2개."""
+    fig.clear()
+    ax = fig.add_subplot(111)
+    if x is None or y is None or len(x) == 0:
+        empty_axes(ax, "CSV 파일을 고르고 [미리보기]를 누르세요.")
+        return
+    n = len(x)
+    end = max(0, min(int(end), n - 1))
+    ax.plot(x[: end + 1], y[: end + 1], "-", color=VALID_COLOR, linewidth=1.8, label=f"유효 구간 0..{end}")
+    ax.plot(x[end:], y[end:], "--", color=CUT_COLOR, linewidth=1.3, label=f"잘린 구간 {end}..{n - 1}")
+    r = max(0, min(int(recommended), n - 1))
+    ax.scatter([x[r]], [y[r]], s=46, marker="D", color="#F59E0B", zorder=5, label=f"추천 끝점 {r}")
+    if failure_index is not None and 0 <= failure_index < n:
+        ax.scatter([x[failure_index]], [y[failure_index]], s=70, marker="x", color="#DC2626", linewidths=2,
+                   zorder=6, label=f"파손(피크) {failure_index}")
+    theme.style_axes(ax, grid_axis="both")
+    unit = "mm" if x_kind == "displacement" else "s"
+    ax.set_xlabel(f"{X_KIND_KO.get(x_kind, x_kind)} [{unit}]")
+    ax.set_ylabel("하중 [N]")
+    if title:
+        ax.set_title(title)
+    ax.legend(loc="best", fontsize=7.5)
+
+
+class TestDataPage(QWidget):
+    project_changed = Signal()
+
+    __test__ = False                  # pytest 수집 대상 아님(이름이 Test로 시작)
+
+    def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._app = app
+        self.preview = None
+        self._mapping_loading = False
+
+        # ---- 케이스
+        self.case_table = theme.Table(["케이스", "시험", "역할", "데이터셋", "종료 시간 [s]"],
+                                      "케이스가 없습니다. [추가]로 만드세요.")
+        self.new_id = QLineEdit()
+        self.new_id.setPlaceholderText("새 케이스 ID (예: bend_b_front)")
+        self.new_test = QComboBox()
+        for t in TESTS:
+            self.new_test.addItem(_test_short(t), t)
+        self.add_btn = QPushButton("추가")
+        self.copy_btn = QPushButton("복제")
+        self.delete_btn = QPushButton("삭제")
+        theme.set_role("danger", self.delete_btn)
+        self.case_message = QLabel("")
+        self.case_message.setWordWrap(True)
+        theme.muted(self.case_message)
+
+        # ---- 데이터 등록
+        self.path_edit = QLineEdit()
+        self.path_edit.setPlaceholderText("시험 CSV/TXT 파일 (CP949·UTF-8, 쉼표·탭·공백 자동 판독)")
+        self.browse_btn = QPushButton("찾아보기...")
+        self.preview_btn = QPushButton("미리보기")
+        self.sniff_label = QLabel("판독 전")
+        theme.set_badge(self.sniff_label, "neutral")
+        self.x_col = QComboBox()
+        self.y_col = QComboBox()
+        self.x_kind = QComboBox()
+        for k in ("displacement", "time"):
+            self.x_kind.addItem(X_KIND_KO[k], k)
+        self.x_unit = QComboBox()
+        self.y_unit = QComboBox()
+        self.y_unit.addItems(Y_UNITS)
+        self.flip_x = QCheckBox("x 부호 반전")
+        self.flip_y = QCheckBox("하중 부호 반전")
+        self.end_spin = QSpinBox()
+        self.end_spin.setRange(0, 0)
+        self.end_spin.setEnabled(False)
+        self.recommend_btn = QPushButton("추천 끝점 적용")
+        self.trim_label = QLabel("")
+        self.trim_label.setWordWrap(True)
+        self.import_btn = QPushButton("끝점까지 등록")
+        theme.set_role("primary", self.import_btn)
+        self.import_btn.setEnabled(False)
+        self.message = QLabel("")
+        self.message.setWordWrap(True)
+        theme.muted(self.message)
+        self.canvas, self.figure = make_canvas(6, 3.4)
+        draw_trim_preview(self.figure, None, None, 0, 0, None)
+
+        cases, cl = theme.card("시험 케이스", "케이스를 고른 뒤 오른쪽에서 시험 데이터를 등록합니다. "
+                                          "종료 시간은 등록 때 데이터 끝점으로 자동 계산됩니다.")
+        cl.addWidget(self.case_table, 1)
+        add_row = QHBoxLayout()
+        add_row.setSpacing(6)
+        add_row.addWidget(self.new_id, 1)
+        add_row.addWidget(self.new_test)
+        cl.addLayout(add_row)
+        btns = QHBoxLayout()
+        for b in (self.add_btn, self.copy_btn, self.delete_btn):
+            btns.addWidget(b)
+        btns.addStretch(1)
+        cl.addLayout(btns)
+        cl.addWidget(self.case_message)
+
+        data, dl = theme.card("시험 데이터 등록", spacing=8)
+        frow = QHBoxLayout()
+        frow.setSpacing(6)
+        frow.addWidget(self.path_edit, 1)
+        frow.addWidget(self.browse_btn)
+        frow.addWidget(self.preview_btn)
+        dl.addLayout(frow)
+        dl.addWidget(self.sniff_label)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        for col, (lab, w) in enumerate((("x 열", self.x_col), ("x 종류", self.x_kind), ("x 단위", self.x_unit))):
+            grid.addWidget(QLabel(lab), 0, 2 * col)
+            grid.addWidget(w, 0, 2 * col + 1)
+        for col, (lab, w) in enumerate((("하중 열", self.y_col), ("하중 단위", self.y_unit))):
+            grid.addWidget(QLabel(lab), 1, 2 * col)
+            grid.addWidget(w, 1, 2 * col + 1)
+        flips = QHBoxLayout()
+        flips.addWidget(self.flip_x)
+        flips.addWidget(self.flip_y)
+        grid.addLayout(flips, 1, 4, 1, 2)
+        for c in (1, 3, 5):
+            grid.setColumnStretch(c, 1)
+        dl.addLayout(grid)
+        end_row = QHBoxLayout()
+        end_row.setSpacing(8)
+        form = QFormLayout()
+        form.addRow("끝점(0 기준, 포함)", self.end_spin)
+        end_row.addLayout(form)
+        end_row.addWidget(self.recommend_btn)
+        end_row.addWidget(self.trim_label, 1)
+        end_row.addWidget(self.import_btn)
+        dl.addLayout(end_row)
+        dl.addWidget(self.canvas, 1)
+        dl.addWidget(self.message)
+
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.addWidget(cases)
+        split.addWidget(data)
+        split.setSizes([430, 850])
+        lay = theme.page_layout(self)
+        lay.addWidget(split, 1)
+
+        self.add_btn.clicked.connect(self.add_case)
+        self.copy_btn.clicked.connect(self.copy_case)
+        self.delete_btn.clicked.connect(self.delete_case)
+        self.browse_btn.clicked.connect(self._browse)
+        self.preview_btn.clicked.connect(lambda: self.load_preview())
+        self.recommend_btn.clicked.connect(self.apply_recommended)
+        self.import_btn.clicked.connect(self.import_selected)
+        self.end_spin.valueChanged.connect(lambda _v: self._redraw())
+        for w in (self.x_col, self.y_col, self.x_unit, self.y_unit):
+            w.activated.connect(lambda _i: self._mapping_changed())
+        self.x_kind.activated.connect(lambda _i: self._kind_changed())
+        for c in (self.flip_x, self.flip_y):
+            c.toggled.connect(lambda _b: self._mapping_changed())
+        self.case_table.itemSelectionChanged.connect(self._case_selected)
+        self.refresh_cases()
+
+    # ---------------------------------------------------------------- 케이스
+    def refresh_cases(self, select: str | None = None) -> None:
+        keep = select or self.case_id()
+        try:
+            cases = self._app.project_service.load().cases
+        except Exception as e:  # noqa: BLE001
+            self.case_message.setText(describe_error(e))
+            cases = ()
+        t = self.case_table
+        t.blockSignals(True)
+        t.setRowCount(len(cases))
+        for r, c in enumerate(cases):
+            end_t = dict(c.load).get("end_time")
+            vals = (c.case_id, _test_short(c.test_id), "피팅" if c.role == "fit" else "검증",
+                    (c.dataset_id or "")[:16] or "없음", "" if end_t is None else f"{end_t:.4g}")
+            for col, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                if col == 0:
+                    it.setData(Qt.UserRole, c.test_id)
+                t.setItem(r, col, it)
+        t.blockSignals(False)
+        row = next((r for r in range(t.rowCount()) if t.item(r, 0).text() == keep), 0 if cases else -1)
+        if row >= 0:
+            t.selectRow(row)
+
+    def case_id(self) -> str | None:
+        r = self.case_table.currentRow()
+        if r < 0 or self.case_table.item(r, 0) is None:
+            return None
+        return self.case_table.item(r, 0).text()
+
+    def select_case(self, case_id: str) -> None:
+        self.refresh_cases(case_id)
+
+    def _case_test(self) -> str:
+        r = self.case_table.currentRow()
+        it = self.case_table.item(r, 0) if r >= 0 else None
+        return str(it.data(Qt.UserRole)) if it is not None else ""
+
+    def _case_selected(self) -> None:
+        if self.path_edit.text().strip():
+            self.load_preview()
+
+    def add_case(self) -> None:
+        cid = self.new_id.text().strip()
+        test = str(self.new_test.currentData())
+        try:
+            m = self._app.project_service.load()
+            spec = m.specimens[0].specimen_id if m.specimens else "spec_a"
+            load = _LOAD_DEFAULTS["impact" if test.startswith("impact") else "bending"]
+            self._app.project_service.add_case(CaseSpec(cid, spec, test, _JIG_BY_TEST[test], "front", None, "fit",
+                                                        load))
+        except Exception as e:  # noqa: BLE001
+            self.case_message.setText(describe_error(e))
+            return
+        self.case_message.setText(f"케이스 {cid}를 추가했습니다.")
+        self.new_id.clear()
+        self.refresh_cases(cid)
+        self.project_changed.emit()
+
+    def copy_case(self) -> None:
+        src = self.case_id()
+        new = self.new_id.text().strip() or (f"{src}_copy" if src else "")
+        if not src:
+            self.case_message.setText("복제할 케이스를 고르세요.")
+            return
+        try:
+            self._app.project_service.copy_case(src, new)
+        except Exception as e:  # noqa: BLE001
+            self.case_message.setText(describe_error(e))
+            return
+        self.case_message.setText(f"{src} → {new} 복제(데이터셋 공유).")
+        self.new_id.clear()
+        self.refresh_cases(new)
+        self.project_changed.emit()
+
+    def delete_case(self) -> None:
+        cid = self.case_id()
+        if not cid:
+            return
+        try:
+            self._app.project_service.delete_case(cid)
+        except Exception as e:  # noqa: BLE001
+            self.case_message.setText(describe_error(e))
+            return
+        self.case_message.setText(f"케이스 {cid}를 삭제했습니다(데이터셋 파일은 남습니다).")
+        self.refresh_cases()
+        self.project_changed.emit()
+
+    # ---------------------------------------------------------------- 데이터
+    def _browse(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "시험 데이터 선택", str(self._app.project_root),
+                                              "표 데이터 (*.csv *.txt *.dat);;모든 파일 (*)")
+        if path:
+            self.path_edit.setText(path)
+            self.load_preview()
+
+    def set_source(self, path: str) -> None:
+        self.path_edit.setText(str(path))
+
+    def mapping(self) -> TableMapping | None:
+        if self.x_col.count() == 0 or self.y_col.count() == 0:
+            return None
+        return TableMapping(self.x_col.currentText(), self.y_col.currentText(), str(self.x_kind.currentData()),
+                            self.x_unit.currentText(), self.y_unit.currentText(),
+                            sign_x=-1.0 if self.flip_x.isChecked() else 1.0,
+                            sign_y=-1.0 if self.flip_y.isChecked() else 1.0)
+
+    def load_preview(self, mapping: TableMapping | None = None) -> bool:
+        src = self.path_edit.text().strip()
+        if not src:
+            self.message.setText("파일을 고르세요.")
+            return False
+        try:
+            pv = self._app.project_service.preview_table(Path(src), mapping, self.case_id())
+        except Exception as e:  # noqa: BLE001
+            self.preview = None
+            self.message.setText(describe_error(e))
+            self.import_btn.setEnabled(False)
+            self._redraw()
+            return False
+        self.preview = pv
+        sn = pv.sniff
+        self.sniff_label.setText(f"인코딩 {sn.encoding.upper()} · 구분자 {DELIM_KO.get(sn.delimiter, sn.delimiter)} · "
+                                 f"{sn.data.shape[0]}행 × {sn.data.shape[1]}열 · 건너뛴 줄 {sn.skipped_lines}"
+                                 + (" · endcurve에서 멈춤" if sn.stopped_at_endcurve else ""))
+        theme.set_badge(self.sniff_label, "info")
+        self._fill_mapping(pv)
+        if pv.trim is not None:
+            self.end_spin.blockSignals(True)
+            self.end_spin.setRange(2, max(2, pv.trim.recommended_end_index))
+            self.end_spin.setValue(pv.trim.recommended_end_index)
+            self.end_spin.blockSignals(False)
+        self.end_spin.setEnabled(pv.trim is not None)
+        self.import_btn.setEnabled(pv.trim is not None and self.case_id() is not None)
+        errs = [i for i in pv.issues if i.severity == "error"]
+        self.message.setText("; ".join(f"{i.path}: {i.message}" for i in pv.issues) if pv.issues else
+                             "판독 완료. 열·단위·부호와 끝점을 확인하고 등록하세요.")
+        theme.set_tone(self.message, "danger" if errs else "")
+        self._redraw()
+        return True
+
+    def _fill_mapping(self, pv) -> None:  # noqa: ANN001
+        self._mapping_loading = True
+        try:
+            header = list(pv.sniff.header)
+            mp = pv.mapping
+            for combo in (self.x_col, self.y_col):
+                combo.clear()
+                combo.addItems(header)
+            if mp is not None:
+                self.x_col.setCurrentText(mp.x_column)
+                self.y_col.setCurrentText(mp.y_column)
+                self.x_kind.setCurrentIndex(self.x_kind.findData(mp.x_kind))
+                self._fill_x_units(mp.x_kind, mp.x_unit)
+                if self.y_unit.findText(mp.y_unit) < 0:
+                    self.y_unit.addItem(mp.y_unit)
+                self.y_unit.setCurrentText(mp.y_unit)
+                self.flip_x.setChecked(mp.sign_x < 0)
+                self.flip_y.setChecked(mp.sign_y < 0)
+            else:
+                self._fill_x_units(str(self.x_kind.currentData()), None)
+        finally:
+            self._mapping_loading = False
+
+    def _fill_x_units(self, kind: str, unit: str | None) -> None:
+        self.x_unit.clear()
+        self.x_unit.addItems(X_UNITS.get(kind, ()))
+        if unit:
+            if self.x_unit.findText(unit) < 0:
+                self.x_unit.addItem(unit)
+            self.x_unit.setCurrentText(unit)
+
+    def _kind_changed(self) -> None:
+        self._fill_x_units(str(self.x_kind.currentData()), None)
+        self._mapping_changed()
+
+    def _mapping_changed(self) -> None:
+        if self._mapping_loading or self.preview is None:
+            return
+        self.load_preview(self.mapping())
+
+    def apply_recommended(self) -> None:
+        if self.preview is not None and self.preview.trim is not None:
+            self.end_spin.setValue(self.preview.trim.recommended_end_index)
+
+    def _redraw(self) -> None:
+        pv = self.preview
+        if pv is None or pv.trim is None:
+            draw_trim_preview(self.figure, None, None, 0, 0, None)
+            self.trim_label.setText("")
+        else:
+            tr = pv.trim
+            end = self.end_spin.value()
+            kind = pv.mapping.x_kind if pv.mapping is not None else "displacement"
+            fail = tr.failure_index if end >= tr.recommended_end_index else None
+            draw_trim_preview(self.figure, pv.x, pv.y, end, tr.recommended_end_index, fail, kind,
+                              f"{Path(self.path_edit.text()).name} · {self.case_id() or ''}")
+            obs = {True: "관측됨", False: "없음", None: "판정 불가"}[tr.failure_observed]
+            self.trim_label.setText(f"원본 {tr.n_raw}점 · 추천 끝점 {tr.recommended_end_index} · 선택 {end} "
+                                    f"(잘림 {tr.n_raw - 1 - end}점) · 파손(추천 끝점 기준) {obs}")
+        self.canvas.draw_idle()
+
+    def import_selected(self) -> None:
+        cid = self.case_id()
+        mp = self.mapping()
+        src = self.path_edit.text().strip()
+        if not (cid and mp and src):
+            self.message.setText("케이스·파일·매핑을 확인하세요.")
+            return
+        try:
+            obs = self._app.project_service.import_table([Path(src)], mp, cid, [self.end_spin.value()])
+            end_t = dict(self._app.project_service.load().case(cid).load).get("end_time")
+        except Exception as e:  # noqa: BLE001
+            self.message.setText(describe_error(e))
+            theme.set_tone(self.message, "danger")
+            return
+        self.message.setText(f"등록 완료: {cid} ← 데이터셋 {obs.dataset_id[:16]} · 파손 관측 "
+                             f"{'예' if obs.failure_observed else '아니오'} · 해석 종료 시간 {end_t:.4g} s")
+        theme.set_tone(self.message, "success")
+        self.refresh_cases(cid)
+        self.project_changed.emit()
+
+
+__all__ = ["TestDataPage", "draw_trim_preview"]
