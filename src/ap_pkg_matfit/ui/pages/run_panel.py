@@ -1,4 +1,4 @@
-"""실행 진행 표시와 취소·재개 제어(모델·피팅·자동 페이지 공용). 실행 제어는 RunService로만 한다.
+"""실행 진행 표시와 취소·이어서 실행(재개) 제어(모델·피팅·자동 페이지 공용). 실행 제어는 RunService로만 한다.
 
 monitor=True이면 파이프라인 플로차트, 시험 vs 해석 오버레이, 수렴 이력, 현재 최적 파라미터 카드를 함께 보여준다.
 그래프는 실행 폴더 산출물을 표시용으로 읽어 그리며, 이벤트 수신 시 스로틀(400 ms)로 갱신한다.
@@ -47,7 +47,8 @@ class RunPanel(QWidget):
         self.progress.setTextVisible(False)
         self.demo_banner = demo_banner()
         self.cancel_btn = QPushButton("취소")
-        self.resume_btn = QPushButton("재개")
+        self.resume_btn = QPushButton("이어서 실행")
+        self.resume_btn.setToolTip("중단·실패한 실행을 마지막 체크포인트부터 이어서 실행합니다.")
         theme.set_role("danger", self.cancel_btn)
         self.message_label = QLabel("")
         self.message_label.setWordWrap(True)
@@ -283,6 +284,6 @@ class RunPanel(QWidget):
             self._svc.resume(self.run_id)  # type: ignore[arg-type]
             self._svc.ensure_worker()
             self._finished_sent = False
-            self.message_label.setText("재개를 요청했습니다.")
+            self.message_label.setText("이어서 실행을 요청했습니다.")
         except Exception as e:  # noqa: BLE001
             self.message_label.setText(describe_error(e))

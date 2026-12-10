@@ -56,6 +56,29 @@ def test_import_table_mount_and_apply(qapp, chit_app, pkg_file):
     w.close()
 
 
+def test_link_mount_placement_saved_automatically(qapp, chit_app, pkg_file, pump):
+    """[적용] 버튼 없이: 표·장착면·배치를 바꾸면 잠시 뒤 자동 저장(연달아 바꾸면 한 번에)."""
+    w = PackageImportPanel(chit_app)
+    w.show()
+    try:
+        assert w.import_file(str(pkg_file), "pkg_auto")
+        assert not hasattr(w, "apply_btn") and not w.pending
+        w.ox_spin.setValue(0.25)
+        w.rot_combo.setCurrentIndex(w.rot_combo.findData(90))
+        w.set_link(31, "ap_die")
+        assert w.pending
+        assert pump(lambda: not w.pending, 5)
+        imp = chit_app.packages.get("pkg_auto").imported
+        assert imp.placement.offset_x_mm == 0.25 and imp.placement.rotation_deg == 90
+        assert {lk.pid: lk for lk in imp.links}[31].material == "ap_die"
+        assert "저장" in w.message.text()
+        w.set_mount("+z")                                        # 다른 패키지로 바꾸기 전 남은 변경은 먼저 저장
+        assert w.pending and w.flush() and not w.pending
+        assert chit_app.packages.get("pkg_auto").imported.mount == "+z"
+    finally:
+        w.close()
+
+
 def test_import_rejects_shell(qapp, chit_app, tmp_path):
     bad = tmp_path / "shell.k"
     bad.write_bytes(synthetic_package_bytes("b").replace(b"*END", b"*ELEMENT_SHELL\n       1      11       1       2       3       4\n*END"))

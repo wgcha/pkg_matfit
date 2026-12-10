@@ -26,11 +26,12 @@ class LibraryPanel(QWidget):
         self.filter_edit.setPlaceholderText("이름·출처 검색")
         self.refresh_btn = QPushButton("검색")
         self.import_btn = QPushButton("폴더에서 가져오기...")
-        self.register_btn = QPushButton("승인된 실행 등록")
+        self.register_btn = QPushButton("승인 결과를 라이브러리에 등록")
+        self.register_btn.setToolTip("'승인·발행' 탭에서 고른 실행의 승인된 물성을 라이브러리 카드로 등록합니다.")
         self.message = QLabel("")
         self.message.setWordWrap(True)
         self.table = theme.Table(["카드 ID", "이름", "모델", "출처", "판독"],
-                                 "라이브러리가 비어 있습니다. 폴더에서 가져오거나 승인된 실행을 등록하세요.")
+                                 "라이브러리가 비어 있습니다. 폴더에서 가져오거나 승인 결과를 등록하세요.")
         theme.set_role("primary", self.register_btn)
         theme.muted(self.message)
         self.detail_title = QLabel("카드를 선택하세요")
@@ -166,7 +167,7 @@ class StudyPanel(QWidget):
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("study.json")
         self.browse_btn = QPushButton("찾아보기...")
-        self.run_btn = QPushButton("비교 실행")
+        self.run_btn = QPushButton("설계안 비교 실행")
         self.open_btn = QPushButton("비교 리포트 열기")
         self.open_btn.setEnabled(False)
         self.message = QLabel("")
@@ -275,7 +276,7 @@ class StudyPanel(QWidget):
         svc = self._app.virtual_test_service
         self._study_id = spec.study_id
         self.run_btn.setEnabled(False)
-        self.message.setText("비교 실행 중...")
+        self.message.setText("설계안 비교 실행 중...")
         self._task = BackgroundTask(lambda: svc.run_comparison(spec, profile), self)
         self._task.succeeded.connect(self._done)
         self._task.failed.connect(self._failed)

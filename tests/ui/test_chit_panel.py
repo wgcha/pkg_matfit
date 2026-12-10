@@ -1,4 +1,5 @@
-"""CHIT GUI(Q6): 시험기 가져오기·역할, 형상·메쉬 생성, 확정, 절차 탭 연결, 요약본 배지."""
+"""CHIT GUI(Q6): 시험기 가져오기·역할·인터페이스 자동 저장, 미리보기 생성, 확정(필요하면 생성·검사부터),
+최적화 계획 탭 연결, 요약본 배지."""
 from __future__ import annotations
 
 import pytest
@@ -65,19 +66,73 @@ def test_generate_and_confirm(panel, chit_app, pump):
     assert ct.rowCount() >= 5
     assert all(ct.item(r, 1).text() == "통과" for r in range(ct.rowCount()))
     assert panel.confirm_btn.isEnabled()
-    # 값을 바꾸면 다시 생성하기 전까지 확정 버튼이 막힌다
+    # 값을 바꿔도 확정할 수 있다: [시험 레시피 확정]이 미리보기(생성·검사)를 먼저 다시 만든 뒤 확정한다
     panel.set_value("supports.span_mm", 30.0)
-    assert not panel.confirm_btn.isEnabled()
-    panel.generate()
-    _idle(panel, pump)
+    assert panel.confirm_btn.isEnabled()
     assert panel.confirm()
-    _idle(panel, pump)
-    s = next(x for x in chit_app.rig_recipes.list() if x.recipe_id == "t_bend")
-    assert len(s.confirmed) == 1
+
+    def confirmed() -> int:
+        return len(next(x for x in chit_app.rig_recipes.list() if x.recipe_id == "t_bend").confirmed)
+    assert pump(lambda: confirmed() == 1 and not panel.busy, 60)
+    pump(lambda: False, 0.05)
+    assert panel._preview_values["supports.span_mm"] == 30.0          # noqa: SLF001 - 새 값으로 생성됨
     assert panel.confirmed_table.rowCount() == n_confirmed + 1
     assert "확정됨" in panel.state_badge.text()
     panel.set_value("supports.thickness_mm", 3.0)
     assert panel.state_badge.text() == "미확정 변경"
+
+
+def test_confirm_without_preview_generates_then_confirms(panel, chit_app, pump):
+    """미리보기 없이 [시험 레시피 확정] → 생성·검사 → 통과면 이어서 확정(한 번 누름)."""
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("compression", "rear")
+    assert panel.new_draft("t_once")
+    assert panel._preview is None and panel.confirm_btn.isEnabled()     # noqa: SLF001
+    panel.confirm_btn.click()
+
+    def confirmed() -> int:
+        return len(next(x for x in chit_app.rig_recipes.list() if x.recipe_id == "t_once").confirmed)
+    assert pump(lambda: confirmed() == 1 and not panel.busy, 60), panel.message.text()
+    pump(lambda: False, 0.05)
+    assert panel.check_table.rowCount() >= 5 and "확정됨" in panel.state_badge.text()
+    assert not panel.confirm_btn.isEnabled()                            # 이미 확정된 값
+    assert not panel.confirm() and "이미 확정" in panel.message.text()
+
+
+def test_confirm_refuses_when_checks_fail(panel, chit_app, pump):
+    """검사 실패면 확정하지 않고 이유를 보인다."""
+    from dataclasses import replace
+
+    class FailingChecks:                 # 첫 검사 항목을 실패로 바꾼 미리보기를 돌려주는 서비스 대역
+        def __init__(self, inner) -> None:  # noqa: ANN001
+            self._inner = inner
+
+        def __getattr__(self, name: str):  # noqa: ANN204
+            return getattr(self._inner, name)
+
+        def generate(self, d):  # noqa: ANN001, ANN201
+            pv = self._inner.generate(d)
+            return replace(pv, checks=(replace(pv.checks[0], passed=False), *pv.checks[1:]), ok=False)
+
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("bending", "rear")
+    assert panel.new_draft("t_fail")
+    panel.recipes = FailingChecks(chit_app.rig_recipes)
+    assert panel.confirm()
+    assert pump(lambda: not panel.busy and "확정하지 않았습니다" in panel.message.text(), 60), panel.message.text()
+    assert not next(x for x in chit_app.rig_recipes.list() if x.recipe_id == "t_fail").confirmed
+
+
+def test_interface_change_is_saved_automatically(panel, chit_app, pump):
+    """인터페이스 칸을 바꾸면 [저장] 없이 잠시 뒤 자동 저장된다."""
+    panel.select_rig(STANDIN_ID)
+    assert not hasattr(panel, "iface_btn")
+    before = chit_app.rigs.get(STANDIN_ID).config.interface.mount_center
+    panel.center_spins[0].setValue(float(before[0]) + 1.5)
+    assert panel.interface_pending
+    want = float(before[0]) + 1.5
+    assert pump(lambda: abs(chit_app.rigs.get(STANDIN_ID).config.interface.mount_center[0] - want) < 1e-6, 5)
+    assert not panel.interface_pending and "인터페이스 저장" in panel.message.text()
 
 
 def test_link_table_sets_case_hash(qapp, chit_app, pump):

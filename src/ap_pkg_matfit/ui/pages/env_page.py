@@ -1,5 +1,6 @@
 """환경 탭: 프로젝트·프로필 선택·환경 점검, 최근 프로젝트(고정 + 최근 10), 템플릿으로 새 프로젝트,
-솔버 실행 프로필(머신 프로필 등록·수정·삭제, 목록에서 선택), 고급(작업당 코어 ncpu·최대 동시 작업 수·적응형 탐색·레시피 저장)."""
+솔버 실행 프로필(머신 프로필 등록·수정·삭제, 목록에서 선택), 고급(작업당 코어 ncpu·최대 동시 작업 수·적응형 탐색,
+[설정 저장] 하나로 실행 설정과 레시피 최적화기를 함께 저장)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -111,7 +112,8 @@ class EnvPage(QWidget):
         self.new_id.setPlaceholderText("project_id (예: pkg_b_2026)")
         self.new_name = QLineEdit()
         self.new_name.setPlaceholderText("프로젝트 이름")
-        self.create_btn = QPushButton("템플릿으로 만들고 열기")
+        self.create_btn = QPushButton("새 프로젝트 만들기")
+        self.create_btn.setToolTip("고른 템플릿으로 새 폴더에 프로젝트를 만들고 엽니다.")
         theme.set_role("primary", self.create_btn)
         self.template_message = QLabel("")
         self.template_message.setWordWrap(True)
@@ -180,12 +182,13 @@ class EnvPage(QWidget):
             sp.setMaximumWidth(160)
         self.effective_label = QLabel("")
         theme.muted(self.effective_label)
-        self.save_overrides_btn = QPushButton("프로젝트 실행 설정 저장")
-        theme.set_role("primary", self.save_overrides_btn)
+        self.save_btn = QPushButton("설정 저장")
+        theme.set_role("primary", self.save_btn)
+        self.save_btn.setToolTip("실행 프로필 값(ncpu·동시 작업 수)을 저장하고, 레시피를 골랐으면 그 레시피의 "
+                                 "모든 Stage 최적화기도 바꿔 저장합니다.")
         self.adaptive_check = QCheckBox("적응형 탐색 사용(adaptive_lhs@1: 라운드마다 탐색 범위 확장·축소)")
         self.adaptive_check.setChecked(self.adaptive_default())
         self.recipe_picker = RecipePicker(app.project_root)
-        self.recipe_save_btn = QPushButton("레시피에 최적화기 반영·저장")
         self.advanced_message = QLabel("")
         self.advanced_message.setWordWrap(True)
         theme.muted(self.advanced_message)
@@ -198,24 +201,20 @@ class EnvPage(QWidget):
         eform.addRow("최대 동시 작업 수", self.jobs_spin)
         el.addLayout(eform)
         el.addWidget(self.effective_label)
-        erow = QHBoxLayout()
-        erow.addWidget(self.save_overrides_btn)
-        erow.addStretch(1)
-        el.addLayout(erow)
-        opt, ol = theme.card("탐색 방식", "체크하면 Stage 편집기의 새 Stage와 아래 레시피의 모든 Stage가 "
-                                       "adaptive_lhs@1을 씁니다(끄면 lhs_search@1).")
+        opt, ol = theme.card("탐색 방식", "체크하면 Stage 편집기의 새 Stage가 adaptive_lhs@1을 씁니다(끄면 "
+                                       "lhs_search@1). 아래에서 레시피를 고르면 [설정 저장] 때 그 레시피의 모든 "
+                                       "Stage에도 반영합니다(비우면 레시피는 그대로).")
         ol.addWidget(self.adaptive_check)
         ol.addWidget(self.recipe_picker)
-        orow = QHBoxLayout()
-        orow.addWidget(self.recipe_save_btn)
-        orow.addStretch(1)
-        ol.addLayout(orow)
+        srow = QHBoxLayout()
+        srow.addWidget(self.save_btn)
+        srow.addWidget(self.advanced_message, 1)
         adv = QWidget()
         al = theme.page_layout(adv)
         al.setContentsMargins(0, 8, 0, 0)
         al.addWidget(exe)
         al.addWidget(opt)
-        al.addWidget(self.advanced_message)
+        al.addLayout(srow)
         al.addStretch(1)
 
         # ---- 솔버 실행 프로필(머신 프로필 등록·수정·삭제, 목록에서 골라 쓰기)
@@ -245,9 +244,8 @@ class EnvPage(QWidget):
         self.create_btn.clicked.connect(self.create_from_template)
         self.template_combo.currentIndexChanged.connect(self._template_hint)
         self.profile_combo.currentTextChanged.connect(lambda _t: self.load_overrides())
-        self.save_overrides_btn.clicked.connect(self.save_overrides)
+        self.save_btn.clicked.connect(self.save_settings)
         self.adaptive_check.toggled.connect(self._adaptive_toggled)
-        self.recipe_save_btn.clicked.connect(self.save_recipe_optimizer)
         self.solver_profiles.use_requested.connect(self.use_profile)
         self.solver_profiles.changed.connect(self.refresh_profiles)
         self.refresh()
@@ -484,16 +482,32 @@ class EnvPage(QWidget):
             f"{pid}: 적용 값 ncpu {eff.ncpu} · 동시 작업 {eff.max_parallel_jobs} · 솔버 {eff.solver_ref}"
             + (" (프로젝트 덮어쓰기 있음)" if ov else "") if eff else f"{pid}: 프로필을 찾을 수 없습니다.")
 
-    def save_overrides(self) -> None:
+    def save_settings(self) -> bool:
+        """[설정 저장]: 실행 프로필 덮어쓰기 저장 + (레시피를 골랐으면) 레시피 최적화기 반영·저장."""
+        done = self.save_overrides()
+        if not done:
+            return False
+        if self.recipe_picker.path():
+            rec = self.save_recipe_optimizer()
+            if rec is None:
+                return False
+            done += " · " + rec
+        self.advanced_message.setText(done)
+        theme.set_tone(self.advanced_message, "success")
+        return True
+
+    def save_overrides(self) -> str:
+        """실행 프로필 덮어쓰기 저장. 성공하면 결과 문구, 실패하면 빈 문자열."""
         pid = self.profile_id()
         try:
             self._app.project_service.save_execution_overrides(pid, ncpu=int(self.ncpu_spin.value()),
                                                                max_parallel_jobs=int(self.jobs_spin.value()))
         except Exception as e:  # noqa: BLE001
             self.advanced_message.setText(describe_error(e))
-            return
-        self.advanced_message.setText(f"{pid} 실행 설정을 저장했습니다.")
+            theme.set_tone(self.advanced_message, "danger")
+            return ""
         self.load_overrides()
+        return f"{pid} 실행 설정을 저장했습니다."
 
     def _adaptive_toggled(self, on: bool) -> None:
         if self._settings is not None:
@@ -503,7 +517,8 @@ class EnvPage(QWidget):
                 self.advanced_message.setText(describe_error(e))
         self.adaptive_changed.emit(bool(on))
 
-    def save_recipe_optimizer(self) -> None:
+    def save_recipe_optimizer(self) -> str | None:
+        """고른 레시피의 모든 Stage 최적화기를 체크 상태대로 바꿔 저장. 결과 문구(실패면 None)."""
         try:
             rel = to_project_relative(self._app.project_root, self.recipe_picker.path())
             model = StageModel.from_recipe(load_recipe_dict(_files.read_recipe_text(self._app.project_root, rel)))
@@ -512,5 +527,6 @@ class EnvPage(QWidget):
             self._app.project_service.save_recipe(rel, dump_recipe(model.to_recipe()))
         except Exception as e:  # noqa: BLE001
             self.advanced_message.setText(describe_error(e))
-            return
-        self.advanced_message.setText(f"{rel}: 모든 Stage 최적화기를 {ref}로 저장했습니다.")
+            theme.set_tone(self.advanced_message, "danger")
+            return None
+        return f"{rel}: 모든 Stage 최적화기를 {ref}로 저장했습니다."

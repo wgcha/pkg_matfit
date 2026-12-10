@@ -46,6 +46,24 @@ def _f(v: object) -> float:
 
 # ---------------------------------------------------------------- 계획·데모 판별
 
+@dataclass(frozen=True)
+class RunBrief:
+    """실행 목록 한 줄용 요약(실행 폴더 manifest.json 표시용 읽기)."""
+    run_id: str
+    mode: str = ""
+    recipe_id: str = ""
+    recipe_path: str = ""
+    created_utc: str = ""
+
+
+def run_brief(root: Path, run_id: str) -> RunBrief:
+    d = _read_json(_files.run_path(root, run_id) / "manifest.json")
+    if not isinstance(d, dict):
+        return RunBrief(run_id)
+    return RunBrief(run_id, str(d.get("mode") or ""), str(d.get("recipe_id") or ""), str(d.get("recipe_path") or ""),
+                    str(d.get("created_utc") or ""))
+
+
 def load_plan(root: Path, run_id: str) -> dict[str, Any] | None:
     d = _read_json(_files.run_path(root, run_id) / "snapshot" / "plan.json")
     return d.get("plan") if isinstance(d, dict) else None

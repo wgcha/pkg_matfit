@@ -1,5 +1,6 @@
 """시험 케이스·데이터 탭: 케이스 추가·복제·삭제, 시험 CSV 등록(인코딩·구분자 자동 판독, 열·단위·부호 매핑,
-추천 끝점·끝점 스핀박스), 미리보기(유효 구간 실선·잘린 구간 점선·파손점·추천 끝점).
+추천 끝점이 기본 끝점·스핀박스/그래프 클릭으로 조정), 파일을 고르면 자동 미리보기(유효 구간 실선·잘린 구간
+점선·파손점·추천 끝점), [데이터 등록].
 
 판독·변환·끝점·파손 판정은 `ProjectService.preview_table`/`import_table`(application/curve_table)이 한다.
 이 화면은 그 결과를 보여 주고 사용자가 고른 매핑·끝점을 넘길 뿐이다.
@@ -45,7 +46,7 @@ def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int,
     fig.clear()
     ax = fig.add_subplot(111)
     if x is None or y is None or len(x) == 0:
-        empty_axes(ax, "CSV 파일을 고르고 [미리보기]를 누르세요.")
+        empty_axes(ax, "CSV 파일을 고르면 미리보기가 표시됩니다.")
         return
     n = len(x)
     end = max(0, min(int(end), n - 1))
@@ -96,7 +97,7 @@ class TestDataPage(QWidget):
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("시험 CSV/TXT 파일 (CP949·UTF-8, 쉼표·탭·공백 자동 판독)")
         self.browse_btn = QPushButton("찾아보기...")
-        self.preview_btn = QPushButton("미리보기")
+        self._shown_path = ""                   # 마지막으로 미리보기를 띄운 파일(같은 경로면 다시 읽지 않음)
         self.sniff_label = QLabel("판독 전")
         theme.set_badge(self.sniff_label, "neutral")
         self.x_col = QComboBox()
@@ -112,10 +113,11 @@ class TestDataPage(QWidget):
         self.end_spin = QSpinBox()
         self.end_spin.setRange(0, 0)
         self.end_spin.setEnabled(False)
-        self.recommend_btn = QPushButton("추천 끝점 적용")
+        self.end_spin.setToolTip("추천 끝점이 기본입니다. 칸에서 바꾸거나 그래프를 클릭해 끝점을 옮길 수 있습니다.")
         self.trim_label = QLabel("")
         self.trim_label.setWordWrap(True)
-        self.import_btn = QPushButton("끝점까지 등록")
+        self.import_btn = QPushButton("데이터 등록")
+        self.import_btn.setToolTip("끝점(기본 = 추천 끝점, 바꿨으면 그 값)까지 잘라 선택 케이스에 등록합니다.")
         theme.set_role("primary", self.import_btn)
         self.import_btn.setEnabled(False)
         self.message = QLabel("")
@@ -144,7 +146,6 @@ class TestDataPage(QWidget):
         frow.setSpacing(6)
         frow.addWidget(self.path_edit, 1)
         frow.addWidget(self.browse_btn)
-        frow.addWidget(self.preview_btn)
         dl.addLayout(frow)
         dl.addWidget(self.sniff_label)
         grid = QGridLayout()
@@ -168,7 +169,6 @@ class TestDataPage(QWidget):
         form = QFormLayout()
         form.addRow("끝점(0 기준, 포함)", self.end_spin)
         end_row.addLayout(form)
-        end_row.addWidget(self.recommend_btn)
         end_row.addWidget(self.trim_label, 1)
         end_row.addWidget(self.import_btn)
         dl.addLayout(end_row)
@@ -187,10 +187,10 @@ class TestDataPage(QWidget):
         self.copy_btn.clicked.connect(self.copy_case)
         self.delete_btn.clicked.connect(self.delete_case)
         self.browse_btn.clicked.connect(self._browse)
-        self.preview_btn.clicked.connect(lambda: self.load_preview())
-        self.recommend_btn.clicked.connect(self.apply_recommended)
+        self.path_edit.editingFinished.connect(self._path_typed)
         self.import_btn.clicked.connect(self.import_selected)
         self.end_spin.valueChanged.connect(lambda _v: self._redraw())
+        self.canvas.mpl_connect("button_press_event", self._canvas_clicked)
         for w in (self.x_col, self.y_col, self.x_unit, self.y_unit):
             w.activated.connect(lambda _i: self._mapping_changed())
         self.x_kind.activated.connect(lambda _i: self._kind_changed())
@@ -293,11 +293,32 @@ class TestDataPage(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "시험 데이터 선택", str(self._app.project_root),
                                               "표 데이터 (*.csv *.txt *.dat);;모든 파일 (*)")
         if path:
-            self.path_edit.setText(path)
+            self.set_source(path)
+
+    def _path_typed(self) -> None:
+        src = self.path_edit.text().strip()
+        if src and src != self._shown_path:
             self.load_preview()
 
-    def set_source(self, path: str) -> None:
+    def set_source(self, path: str) -> bool:
+        """파일 선택 = 미리보기 자동 표시(추천 끝점이 기본 끝점)."""
         self.path_edit.setText(str(path))
+        return self.load_preview()
+
+    def _canvas_clicked(self, event) -> None:  # noqa: ANN001 - matplotlib MouseEvent
+        """그래프 클릭 → 가장 가까운 점(유효 범위 안)으로 끝점을 옮긴다."""
+        pv = self.preview
+        if pv is None or pv.trim is None or event.inaxes is None or event.xdata is None or not self.end_spin.isEnabled():
+            return
+        hi = self.end_spin.maximum()
+        xs = np.asarray(pv.x[: hi + 1], dtype=float)
+        if xs.size == 0:
+            return
+        self.set_end(int(np.argmin(np.abs(xs - float(event.xdata)))))
+
+    def set_end(self, index: int) -> None:
+        """끝점 변경(그래프 클릭·시험용 공개 진입점). 범위 밖이면 가장 가까운 끝으로."""
+        self.end_spin.setValue(max(self.end_spin.minimum(), min(self.end_spin.maximum(), int(index))))
 
     def mapping(self) -> TableMapping | None:
         if self.x_col.count() == 0 or self.y_col.count() == 0:
@@ -312,6 +333,7 @@ class TestDataPage(QWidget):
         if not src:
             self.message.setText("파일을 고르세요.")
             return False
+        self._shown_path = src
         try:
             pv = self._app.project_service.preview_table(Path(src), mapping, self.case_id())
         except Exception as e:  # noqa: BLE001
@@ -336,7 +358,8 @@ class TestDataPage(QWidget):
         self.import_btn.setEnabled(pv.trim is not None and self.case_id() is not None)
         errs = [i for i in pv.issues if i.severity == "error"]
         self.message.setText("; ".join(f"{i.path}: {i.message}" for i in pv.issues) if pv.issues else
-                             "판독 완료. 열·단위·부호와 끝점을 확인하고 등록하세요.")
+                             "판독 완료. 끝점은 추천 끝점이 기본입니다(칸이나 그래프 클릭으로 조정). "
+                             "열·단위·부호를 확인하고 [데이터 등록]을 누르세요.")
         theme.set_tone(self.message, "danger" if errs else "")
         self._redraw()
         return True
@@ -381,10 +404,6 @@ class TestDataPage(QWidget):
             return
         self.load_preview(self.mapping())
 
-    def apply_recommended(self) -> None:
-        if self.preview is not None and self.preview.trim is not None:
-            self.end_spin.setValue(self.preview.trim.recommended_end_index)
-
     def _redraw(self) -> None:
         pv = self.preview
         if pv is None or pv.trim is None:
@@ -416,7 +435,7 @@ class TestDataPage(QWidget):
             self.message.setText(describe_error(e))
             theme.set_tone(self.message, "danger")
             return
-        self.message.setText(f"등록 완료: {cid} ← 데이터셋 {obs.dataset_id[:16]} · 파손 관측 "
+        self.message.setText(f"등록 완료: {cid} ← 데이터셋 {obs.dataset_id[:16]} · 끝점 {self.end_spin.value()} · 파손 관측 "
                              f"{'예' if obs.failure_observed else '아니오'} · 해석 종료 시간 {end_t:.4g} s")
         theme.set_tone(self.message, "success")
         self.refresh_cases(cid)

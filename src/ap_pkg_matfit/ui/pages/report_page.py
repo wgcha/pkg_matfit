@@ -1,4 +1,5 @@
-"""리포트 페이지: 실행 선택, 오버레이 HTML 열기, 승인(승인/보류/반려), 발행, 라이브러리·설계안 비교."""
+"""리포트 페이지: 실행 선택(탭을 열면 자동 갱신), 오버레이 HTML 열기, 승인(승인/보류/반려), 물성 카드 내보내기(발행),
+라이브러리·설계안 비교."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -41,7 +42,7 @@ class ReportPage(QWidget):
         self.run_id: str | None = None
         self._plan: dict | None = None
         self.run_combo = QComboBox()
-        self.refresh_btn = QPushButton("새로고침")
+        self.run_combo.setToolTip("탭을 열 때마다 실행 목록과 상태를 다시 읽습니다.")
         self.status_label = QLabel("-")
         theme.set_badge(self.status_label, "neutral")
         self.path_label = QLabel("-")
@@ -59,7 +60,9 @@ class ReportPage(QWidget):
         self.approve_btn = QPushButton("승인")
         self.hold_btn = QPushButton("보류")
         self.reject_btn = QPushButton("반려")
-        self.publish_btn = QPushButton("발행")
+        self.publish_btn = QPushButton("물성 카드 내보내기")
+        self.publish_btn.setToolTip("승인된 물성으로 LS-DYNA *MAT 카드(material.k)와 리포트를 publish/ 폴더에 씁니다"
+                                    "(보류·반려면 결정 기록만).")
         theme.set_role("primary", self.approve_btn, self.publish_btn)
         theme.set_role("danger", self.reject_btn)
         self.archive_check = QCheckBox("아카이브 포함")
@@ -84,7 +87,6 @@ class ReportPage(QWidget):
         st_card, sl = theme.card("검토 대상 실행", spacing=8)
         head = QHBoxLayout()
         head.addWidget(self.run_combo, 1)
-        head.addWidget(self.refresh_btn)
         sl.addLayout(head)
         srow = QHBoxLayout()
         srow.addWidget(self.status_label)
@@ -169,7 +171,6 @@ class ReportPage(QWidget):
         lay.setContentsMargins(16, 8, 16, 16)
         lay.addWidget(self.tabs)
 
-        self.refresh_btn.clicked.connect(self.refresh_runs)
         self.run_combo.activated.connect(self._combo_changed)
         self.open_btn.clicked.connect(self.open_report)
         self.approve_btn.clicked.connect(lambda: self.decide("approved"))
@@ -178,6 +179,11 @@ class ReportPage(QWidget):
         self.publish_btn.clicked.connect(self.publish)
         self.stage_combo.activated.connect(lambda _i: self._draw_overlay())
         self.overlay.case_combo.activated.connect(lambda _i: self._draw_overlay())
+        self.refresh_runs()
+
+    def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        """탭을 열면 자동 갱신(실행 목록·상태·그래프)."""
+        super().showEvent(event)
         self.refresh_runs()
 
     # ---- 실행 선택
@@ -366,7 +372,7 @@ class ReportPage(QWidget):
                                          "reason": reason})
             dec = svc.record(self.run_id, ApprovalDecision(did, self.run_id, "manual", verdict,  # type: ignore[arg-type]
                                                            reviewer, now, reason, h))
-            self.message.setText(f"결정 기록: {dec.decision_id} ({dec.verdict}). 발행하면 리포트에 반영됩니다.")
+            self.message.setText(f"결정 기록: {dec.decision_id} ({dec.verdict}). [물성 카드 내보내기]하면 리포트에 반영됩니다.")
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
         self.refresh()
@@ -376,7 +382,7 @@ class ReportPage(QWidget):
             return
         try:
             m = self._app.publish_service.publish(self.run_id, archive=self.archive_check.isChecked())
-            self.message.setText(f"발행 완료({m.status_label}): 파일 {len(m.files)}개")
+            self.message.setText(f"물성 카드 내보내기 완료({m.status_label}): 파일 {len(m.files)}개")
             self.published.emit(self.run_id)
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))

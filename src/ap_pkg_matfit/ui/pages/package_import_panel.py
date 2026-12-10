@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel,
                                QLineEdit, QPushButton, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -25,6 +25,7 @@ KEEP_TEXT = "원본 카드 유지"
 MOUNT_COLOR = "#F97316"
 FACE_KO = {"-z": "−z (아래)", "+z": "+z (위)", "-x": "−x", "+x": "+x", "-y": "−y", "+y": "+y"}
 PART_COLORS = CHIT_LAYER_COLORS + ("#14B8A6", "#F59E0B", "#84CC16", "#8B5CF6", "#0EA5E9")
+APPLY_DELAY_MS = 400           # 값 변경 → 자동 적용까지 지연(연달아 바꿀 때 한 번만 저장)
 
 
 class PackageImportPanel(QWidget):
@@ -66,9 +67,14 @@ class PackageImportPanel(QWidget):
             sp.setRange(-1000.0, 1000.0)
             sp.setDecimals(3)
             sp.setKeyboardTracking(False)
+        self.tol_spin.setKeyboardTracking(False)
         for w in (self.mount_combo, self.tol_spin, self.rot_combo, self.ox_spin, self.oy_spin):
             w.setMaximumWidth(220)
-        self.apply_btn = QPushButton("연결·장착면·배치 적용")
+        self._filling = False                  # 화면 채우는 중(자동 적용 안 함)
+        self._apply_timer = QTimer(self)        # 표·장착면·배치 값을 바꾸면 잠시 뒤 자동 적용
+        self._apply_timer.setSingleShot(True)
+        self._apply_timer.setInterval(APPLY_DELAY_MS)
+        self._apply_timer.timeout.connect(self.apply)
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
@@ -96,10 +102,12 @@ class PackageImportPanel(QWidget):
         ll.addWidget(self.summary)
         ll.addWidget(self.table, 1)
         ll.addWidget(mount_box)
-        arow = QHBoxLayout()
-        arow.addWidget(self.apply_btn)
-        arow.addWidget(self.message, 1)
-        ll.addLayout(arow)
+        hint = QLabel("재료 연결·장착면·배치는 바꾸면 바로 저장됩니다([모델 생성] 때도 저장). "
+                      "저장 뒤 시험 레시피는 다시 확정해야 합니다.")
+        hint.setWordWrap(True)
+        theme.muted(hint)
+        ll.addWidget(hint)
+        ll.addWidget(self.message)
         ll.addWidget(self.warnings)
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
@@ -110,10 +118,11 @@ class PackageImportPanel(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(split, 1)
         self.import_btn.clicked.connect(self._pick_file)
-        self.apply_btn.clicked.connect(self.apply)
-        self.pkg_combo.activated.connect(lambda _i: self.show_package(self.pkg_combo.currentData()))
-        self.mount_combo.activated.connect(lambda _i: self._preview_form())
-        self.rot_combo.activated.connect(lambda _i: self._preview_form())
+        self.pkg_combo.activated.connect(lambda _i: self._switch_package(self.pkg_combo.currentData()))
+        for c in (self.mount_combo, self.rot_combo):
+            c.currentIndexChanged.connect(lambda _i: self._form_changed())
+        for sp in (self.tol_spin, self.ox_spin, self.oy_spin):
+            sp.valueChanged.connect(lambda _v: self._form_changed())
         self.reload()
 
     # ---- 목록
@@ -153,13 +162,24 @@ class PackageImportPanel(QWidget):
             return False
         self.package_id = package_id
         self.reload()
-        self._say(f"가져옴: {package_id} — 연결·장착면을 확인하고 [적용]을 누르세요.", "success")
+        self._say(f"가져옴: {package_id} — 재료 연결·장착면을 확인하세요(바꾸면 바로 저장됩니다).", "success")
         if self.on_changed is not None:
             self.on_changed()
         return True
 
     # ---- 표시
+    def _switch_package(self, package_id: str | None) -> None:
+        self.flush()                       # 앞 패키지에 남은 변경을 먼저 저장
+        self.show_package(package_id)
+
     def show_package(self, package_id: str | None) -> None:
+        self._filling = True
+        try:
+            self._show_package(package_id)
+        finally:
+            self._filling = False
+
+    def _show_package(self, package_id: str | None) -> None:
         svc = getattr(self._app, "packages", None)
         if not package_id or svc is None:
             return
@@ -209,6 +229,8 @@ class PackageImportPanel(QWidget):
                 combo.setCurrentIndex(combo.findData(lk.material))
             else:
                 combo.setCurrentIndex(0)
+            combo.currentIndexChanged.connect(lambda _i: self._form_changed())
+            combo.lineEdit().editingFinished.connect(self._form_changed)
             self.table.setCellWidget(r, 5, combo)
         self.mount_combo.clear()
         for f in MOUNT_FACES:
@@ -280,29 +302,54 @@ class PackageImportPanel(QWidget):
 
     def set_mount(self, face: str) -> None:
         self.mount_combo.setCurrentIndex(self.mount_combo.findData(face))
+
+    def _form_changed(self) -> None:
+        """표·장착면·배치 값 변경 → 3D 미리보기 갱신 + 잠시 뒤 자동 적용(연달아 바꾸면 한 번만)."""
+        if self._filling or not self.package_id:
+            return
         self._preview_form()
+        self._apply_timer.start()
+
+    @property
+    def pending(self) -> bool:
+        """자동 적용을 기다리는 변경이 있다."""
+        return self._apply_timer.isActive()
+
+    def flush(self) -> bool:
+        """기다리는 자동 적용을 지금 한다(없으면 아무것도 안 함)."""
+        if self._apply_timer.isActive():
+            return self.apply()
+        return True
 
     def apply(self) -> bool:
+        """연결·장착면·배치를 저장한다(바뀐 것만). 값 변경 때 자동으로, [모델 생성] 때도 불린다."""
+        self._apply_timer.stop()
         if not self.package_id:
             self._say("먼저 패키지 .k를 가져오세요.", "warning")
             return False
         svc = self._app.packages
+        done: list[str] = []
         try:
             pkg = svc.get(self.package_id)
             imp = pkg.imported
             links = self.links()
             if tuple(sorted(links, key=lambda lk: lk.pid)) != imp.links:
                 svc.set_links(self.package_id, links)
+                done.append("재료 연결")
             face, tol = self.mount_combo.currentData(), float(self.tol_spin.value())
             if face != imp.mount or tol != imp.mount_tol_mm:
                 svc.set_mount(self.package_id, face, tol)
+                done.append("장착면")
             if self.placement() != imp.placement:
                 svc.set_placement(self.package_id, self.placement())
+                done.append("배치")
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
             return False
+        if not done:
+            return True
         self.show_package(self.package_id)
-        self._say(f"적용: {self.package_id} (시험 레시피는 다시 확정해야 합니다)", "success")
+        self._say(f"저장: {self.package_id} {'·'.join(done)} (시험 레시피는 다시 확정해야 합니다)", "success")
         return True
 
     def _say(self, text: str, tone: str = "neutral") -> None:

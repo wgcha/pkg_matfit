@@ -1,5 +1,5 @@
 """PKG·지그 모델 탭: 패키지 치수·층(1~10, 층별 재료 모델), 시험 종류별 지그 치수·충격체·하중 조건 편집,
-[치수 적용·모델 생성] → model_only 제출, 3D 메쉬 뷰어·xz 단면 그림, 메쉬 검사 결과(배지·표).
+[모델 생성](고친 치수를 자동 저장한 뒤 model_only 제출), 3D 메쉬 뷰어·xz 단면 그림, 메쉬 검사 결과(배지·표).
 
 편집 값 검사는 `ProjectService.update_package`/`set_jig_overrides`/`set_impactor`/`update_case`가 한다."""
 from __future__ import annotations
@@ -111,8 +111,6 @@ class ModelPage(QWidget):
             cases = []
         self.cases = case_list(cases)
         self.cases.setMaximumHeight(110)
-        self.submit_btn = QPushButton("모델 생성(model_only)")
-        theme.set_role("primary", self.submit_btn)
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
@@ -136,8 +134,10 @@ class ModelPage(QWidget):
 
         self.package_editor = PackageEditor()
         self.jig_editor = JigEditor()
-        self.apply_btn = QPushButton("치수 적용·모델 생성")
-        theme.set_role("primary", self.apply_btn)
+        self.generate_btn = QPushButton("모델 생성")
+        theme.set_role("primary", self.generate_btn)
+        self.generate_btn.setToolTip("고친 치수·층·지그·하중(가져온 패키지면 연결·장착면·배치)을 프로젝트에 저장하고 "
+                                     "해석 모델(model_only)을 만들어 검사합니다.")
         self.apply_message = QLabel("")
         self.apply_message.setWordWrap(True)
         theme.muted(self.apply_message)
@@ -148,7 +148,6 @@ class ModelPage(QWidget):
         gl.addWidget(self.picker)
         gl.addWidget(QLabel("케이스 선택(비우면 첫 케이스)"))
         gl.addWidget(self.cases)
-        gl.addWidget(self.submit_btn)
         gl.addWidget(self.message)
         gl.addWidget(self.panel, 1)
         pkg_tab = QWidget()
@@ -177,11 +176,11 @@ class ModelPage(QWidget):
         self.edit_tabs.addTab(pkg_tab, "PKG 치수·층")
         self.edit_tabs.addTab(jig_tab, "지그·하중")
         self.edit_tabs.addTab(gen, "모델 생성·진행")
-        setup, sl = theme.card("PKG·지그 모델", "치수·층·지그를 고친 뒤 [치수 적용·모델 생성]으로 프로젝트에 저장하고 "
-                                              "해석 모델을 만들어 검사합니다.", spacing=8)
+        setup, sl = theme.card("PKG·지그 모델", "치수·층·지그를 고친 뒤 [모델 생성]을 누르면 고친 값을 프로젝트에 "
+                                              "저장하고 해석 모델을 만들어 검사합니다.", spacing=8)
         sl.addWidget(self.edit_tabs, 1)
         arow = QHBoxLayout()
-        arow.addWidget(self.apply_btn)
+        arow.addWidget(self.generate_btn)
         arow.addWidget(self.apply_message, 1)
         sl.addLayout(arow)
         view, vl = theme.card(spacing=8)
@@ -219,8 +218,7 @@ class ModelPage(QWidget):
         if not self.picker.path() and self.picker.combo.count() > 1:
             self.picker.set_path(self.picker.combo.itemText(1))
         self.reload_project()
-        self.submit_btn.clicked.connect(self.submit)
-        self.apply_btn.clicked.connect(self.apply_and_generate)
+        self.generate_btn.clicked.connect(self.apply_and_generate)
         self.panel.finished.connect(self._on_finished)
         self.model_combo.activated.connect(lambda _i: self.show_model(self.model_combo.currentIndex()))
         self.deck_btn.clicked.connect(self._open_deck)
@@ -251,7 +249,7 @@ class ModelPage(QWidget):
             self.cases.addItem(it)
 
     def apply_and_generate(self) -> bool:
-        """패키지 → 지그·충격체·하중 저장 후 model_only 제출."""
+        """[모델 생성]: 패키지 → 지그·충격체·하중을 자동 저장한 뒤 model_only 제출."""
         svc = self._app.project_service
         try:
             if self.kind_combo.currentData() == "imported":
@@ -265,7 +263,7 @@ class ModelPage(QWidget):
             theme.set_tone(self.apply_message, "danger")
             return False
         self.reload_project()
-        self.apply_message.setText("적용: 패키지" + (" · " + " · ".join(done) if done else "") + " → 모델 생성 제출")
+        self.apply_message.setText("저장: 패키지" + (" · " + " · ".join(done) if done else "") + " → 모델 생성 제출")
         theme.set_tone(self.apply_message, "success")
         self.submit()
         return self.panel.run_id is not None

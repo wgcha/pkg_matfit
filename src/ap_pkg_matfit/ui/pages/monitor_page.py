@@ -1,4 +1,5 @@
-"""실행·모니터 탭: 원클릭 자동 실행(`AutoPage`: 플로차트·오버레이·수렴·최적 파라미터) + 수동 Lock 확정.
+"""실행·진행 상황 탭: 실행 목록에서 고른 실행의 진행(`AutoPage`: 플로차트·오버레이·수렴·최적 파라미터)
++ 수동 Lock 확정.
 
 플로차트는 같은 Wave의 병렬 Stage를 한 열에 세로로 나란히 그린다(`run_data.pipeline_nodes`).
 `awaiting_lock` 상태에서만 대기 Stage마다 [결과 확정 → 다음 Stage] 버튼이 켜진다(`RunService.confirm_lock`).
@@ -72,7 +73,6 @@ class MonitorPage(QWidget):
         lay.setSpacing(0)
         lay.addWidget(self.lock_card)
         lay.addWidget(self.auto, 1)
-        self.auto.run_submitted.connect(self.set_run)
 
     def _say(self, text: str) -> None:
         self.message.setText(text)
@@ -139,6 +139,7 @@ class MonitorPage(QWidget):
             self._sync()
 
     def on_summary(self, s) -> None:  # noqa: ANN001
+        self.auto.update_status(s)
         if s.run_id != self.run_id:
             return
         self.status = str(s.status)

@@ -1,4 +1,4 @@
-"""메인 창: 6탭(환경·PKG·지그 모델·시험 데이터·절차·실행 모니터·결과 리포트)과 EventBridge 연결."""
+"""메인 창: 6탭(환경·PKG·지그 모델·시험 데이터·최적화 계획·실행·진행 상황·결과 리포트)과 EventBridge 연결."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -25,7 +25,7 @@ from ap_pkg_matfit.ui.view_models import format_summary, is_terminal
 
 _REFRESH_ON = (MessageCode.REPORT_WRITTEN, MessageCode.PUBLISHED, MessageCode.APPROVAL_RECORDED)
 TABS = (("env", "1. 환경"), ("model", "2. PKG·지그 모델"), ("data", "3. 시험 케이스·데이터"),
-        ("stage", "4. 절차(Stage)"), ("monitor", "5. 실행·모니터"), ("report", "6. 결과·리포트"))
+        ("stage", "4. 최적화 계획"), ("monitor", "5. 실행·진행 상황"), ("report", "6. 결과·리포트"))
 
 
 class MainWindow(QMainWindow):
@@ -61,9 +61,10 @@ class MainWindow(QMainWindow):
         bl.addWidget(self.tabs, 1)
         self.setCentralWidget(body)
         self._panels = [self.pages[k].panel for k in ("model", "fit", "auto")]
-        for k in ("model", "stage", "monitor"):
-            src = self.pages["monitor"].auto if k == "monitor" else self.pages[k]
-            src.run_submitted.connect(self.watch_run)
+        for k in ("model", "stage"):
+            self.pages[k].run_submitted.connect(self.watch_run)
+        self.pages["stage"].plan_submitted.connect(self.show_run)
+        self.pages["auto"].run_selected.connect(lambda rid: self.attach_run(rid, 0))
         self.pages["env"].project_open_requested.connect(self.project_open_requested)
         self.pages["env"].adaptive_changed.connect(self.pages["stage"].adaptive_check.setChecked)
         self.pages["data"].project_changed.connect(self.pages["model"].reload_project)
@@ -120,9 +121,14 @@ class MainWindow(QMainWindow):
         self.pages["report"].set_run(run_id)
 
     def attach_run(self, run_id: str, after_seq: int = 0) -> None:
-        """UI를 닫았다 다시 연 뒤 같은 실행에 재접속한다(`after_seq` 이후 이벤트부터 수신)."""
+        """실행에 접속한다: UI를 닫았다 다시 연 뒤 재접속(`after_seq` 이후 이벤트부터) 또는 5번 탭 실행 목록 선택(0부터)."""
         self.pages["monitor"].attach_run(run_id)
         self.watch_run(run_id, after_seq)
+
+    def show_run(self, run_id: str) -> None:
+        """'4. 최적화 계획'의 [이 계획으로 실행]으로 제출된 실행 → 5번 탭으로 옮겨 그 실행을 보여 준다."""
+        self.attach_run(run_id, 0)
+        self.tabs.setCurrentWidget(self.pages["monitor"])
 
     def _on_event(self, ev) -> None:
         for p in self._panels:
