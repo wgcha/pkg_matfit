@@ -10,7 +10,9 @@ from typing import Callable
 
 from ap_pkg_matfit.application.approval_service import ApprovalService
 from ap_pkg_matfit.application.pipeline import RunExecutor
-from ap_pkg_matfit.application.ports import Clock, ExecutionProfile, ProfileCatalog, WorkerLauncher, WorkerPresence
+from ap_pkg_matfit.application.ports import (
+    Clock, ExecutionProfile, ProfileCatalog, UserSettings, WorkerLauncher, WorkerPresence,
+)
 from ap_pkg_matfit.application.project_service import ProjectService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
@@ -22,6 +24,7 @@ from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog, machine_profile_path
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.files.recipe_io import YamlJsonRecipeReader
+from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
 from ap_pkg_matfit.infrastructure.material_sources.local_library import LocalMaterialLibrary
 from ap_pkg_matfit.infrastructure.material_sources.matnexus import OfflineMatNexusClient
 from ap_pkg_matfit.infrastructure.reporting.archive import ZipArchiver
@@ -32,6 +35,7 @@ from ap_pkg_matfit.infrastructure.solvers.lsdyna.provider import LsDynaProvider
 from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions, MockSolverProvider
 from ap_pkg_matfit.infrastructure.storage.sqlite_runs import SqliteRunStore
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
+from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhsFactory
 from ap_pkg_matfit.plugins.optimizers.lhs_search import LhsSearchFactory
 from ap_pkg_matfit.plugins.test_types.compact_impact import CompactImpact
 from ap_pkg_matfit.plugins.test_types.four_point import FourPointBending
@@ -68,6 +72,7 @@ class App:
     matnexus: object | None = None              # 단계 5
     virtual_test_service: object | None = None  # 단계 5
     profile_catalog: ProfileCatalog | None = None  # 프로필 조회(설계안 비교의 ExecutionProfile 등)
+    user_settings: UserSettings | None = None   # 사용자별 설정(최근 프로젝트 등)
 
 
 def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, clock: Clock) -> Registry:
@@ -76,6 +81,7 @@ def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, c
         reg.register("test", t.test_ref, t)
     reg.register("material", PlasticErosion.model_ref, PlasticErosion())
     reg.register("optimizer", LhsSearchFactory.optimizer_ref, LhsSearchFactory())
+    reg.register("optimizer", AdaptiveLhsFactory.optimizer_ref, AdaptiveLhsFactory())
     reg.register("solver", MockSolverProvider.solver_ref, MockSolverProvider(files, mock_options, clock))
     reg.register("solver", LsDynaProvider.solver_ref, LsDynaProvider(files, clock))
     return reg
@@ -146,7 +152,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     studies = VirtualTestService(registry, projects.load, library, catalog, files, HtmlReportRenderer(files),
                                  clock, sleep)
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
-               library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog)
+               library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
+               user_settings=JsonUserSettings(default_settings_path()))
 
 
 def _no_encoder(ref: str):

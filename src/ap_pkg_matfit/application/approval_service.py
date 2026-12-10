@@ -51,6 +51,7 @@ class ApprovedMaterialSet:
     lock_ids: tuple[str, ...]
     result_hash: str
     warnings: tuple[str, ...]
+    material_modes: tuple[tuple[str, str], ...] = ()   # 동결 플랜의 층별 재료 모드(발행 카드·라이브러리가 같은 모드)
 
 
 def make_decision_id(time_utc: str, body: object) -> str:
@@ -171,14 +172,16 @@ class ApprovalService:
             if result.best_parameters is None:
                 raise MatfitError(ErrorCode.APPROVAL_DENIED, f"단계 {st.stage_id}에 최적 파라미터가 없다")
             final = final.merged(result.best_parameters)
-        model.resolve(final)  # 범위·조합 검증
+        modes = tuple(plan.material_modes)
+        state = model.resolve(final, modes)  # 범위·조합 검증
         units = dict(plan.units)
         return ApprovedMaterialSet(
             run_id=run_id, decision_id=decision.decision_id, model_ref=plan.material_model_ref,
-            unit_system=model.resolve(final).unit_system, parameters=final,
+            unit_system=state.unit_system, parameters=final,
             units=tuple(sorted((k, units[k]) for k, _ in final.values if k in units)),
             lock_ids=tuple(sorted(lid for lid, _ in locks.values())), result_hash=decision.result_hash,
             warnings=tuple(sorted(set(self._warnings(run_id) + lock_warnings + list(decision.warnings)))),
+            material_modes=modes,
         )
 
     # -------------------------------------------------------------- 기록
@@ -224,12 +227,13 @@ class ApprovalService:
         return decision
 
     def evaluate_preauthorization(self, run_id: RunId) -> ApprovalDecision:
+        # 고정 결과가 없는 실행(실패·취소·계획 변조 등)은 계획을 읽기 전에 대상에서 뺀다
+        if not self._files.exists(self._path(run_id, FROZEN)):
+            raise MatfitError(ErrorCode.INVALID_STATE, "고정 결과가 없는 실행은 사전 승인 평가 대상이 아니다")
         plan = self._plan(run_id)
         pub = plan.publish
         if pub.approval_mode != "preauthorized":
             raise MatfitError(ErrorCode.INVALID_STATE, "레시피 승인 모드가 preauthorized가 아니다(수동 승인)")
-        if not self._files.exists(self._path(run_id, FROZEN)):
-            raise MatfitError(ErrorCode.INVALID_STATE, "고정 결과가 없는 실행은 사전 승인 평가 대상이 아니다")
         result_hash = self.frozen_result_hash(run_id)
         policy_id = pub.preauthorization_policy
         reasons = self._policy_denials(run_id, policy_id)

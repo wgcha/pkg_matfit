@@ -47,7 +47,7 @@ def test_explicit_registration_list(tmp_path):
     reg = _reg(tmp_path)
     assert reg.refs("test") == ("bending.3point@1", "bending.4point@1", "impact.compact@1")
     assert reg.refs("material") == ("plastic_erosion@1",)
-    assert reg.refs("optimizer") == ("lhs_search@1",)
+    assert reg.refs("optimizer") == ("adaptive_lhs@1", "lhs_search@1")  # 단계 7 P4: adaptive_lhs@1 등록
     assert reg.refs("solver") == ("lsdyna@1", "mock@1")  # 단계 4: lsdyna@1 등록
 
 

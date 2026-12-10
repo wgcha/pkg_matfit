@@ -1,6 +1,7 @@
 """실행 제출·상태·취소·재개 (UI·CLI 공용 진입점)."""
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Iterable, Literal, Sequence
@@ -11,12 +12,19 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.refs import RunId
 
+from ._codec import decode
 from ._snapshot import load_plan, run_dir, write_snapshot
-from .events import RunEvent, RunStatus
-from .ports import Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary, WorkerLauncher
+from .events import MessageCode, NewEvent, RunEvent, RunStatus
+from .pipeline import RunCheckpoint, lock_confirmation_path, manual_lock_stages, wave_of_checkpoint
+from .ports import (
+    Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary,
+    RunUpdate, WorkerLauncher,
+)
 from .project_service import ProjectService
-from .recipe_compiler import RecipeCompiler, RunPlan
+from .recipe_compiler import RecipeCompiler, RunPlan, stage_waves
 from .registry import Registry
+
+__all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves"]
 
 _RETRYABLE = {str(ErrorCode.LICENSE_UNAVAILABLE), str(ErrorCode.SOLVER_TIMEOUT)}
 
@@ -43,6 +51,18 @@ class ModelPreview:
     elements: np.ndarray
     element_part_ids: np.ndarray
     parts: tuple[tuple[int, str, str, str | None], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StageRow:
+    """동결 플랜의 Stage 행(UI 플로차트·Wave 표시용)."""
+    stage_id: str
+    index: int
+    wave: int
+    kind: str
+    test_id: str
+    lock_confirmation: str
+    max_evaluations: int
 
 
 class RunService:
@@ -98,6 +118,61 @@ class RunService:
             self._store.requeue(run_id)
             return
         raise MatfitError(ErrorCode.INVALID_STATE, f"재개할 수 없는 상태: {st.status}")
+
+    def _frozen_plan(self, run_id: str) -> RunPlan:
+        return load_plan(self._files, self._registry, self._catalog, run_id, self._store.load(run_id).plan_hash)
+
+    def stage_table(self, run_id: RunId) -> tuple[StageRow, ...]:
+        """제출 때 동결한 계획의 Stage 행(index 순). 실행이 없으면 NOT_FOUND."""
+        plan = self._frozen_plan(str(run_id))
+        return tuple(StageRow(s.stage_id, s.index, s.wave, s.kind, s.test_id, s.lock_confirmation,
+                              s.max_evaluations) for s in plan.stages)
+
+    def confirm_lock(self, run_id: RunId, stage_id: str, reviewer: str, note: str = "") -> RunSummary:
+        """`awaiting_lock` 실행의 manual Stage Lock을 확인한다. 대기 Wave의 manual Stage가 모두 확인되면
+        실행을 다시 큐에 넣는다(세대 번호 증가, 워커가 다음 Wave부터 이어 간다)."""
+        rid = str(run_id)
+        st = self._store.load(rid)
+        if st.status != RunStatus.AWAITING_LOCK:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"Lock 확정 대기 상태가 아니다: {st.status}")
+        if not reviewer or not reviewer.strip():
+            raise MatfitError(ErrorCode.INVALID_INPUT, "검토자가 없다")
+        if st.last_checkpoint is None:
+            raise MatfitError(ErrorCode.INVALID_STATE, "대기 체크포인트가 없다")
+        ptr = st.last_checkpoint
+        cp: RunCheckpoint = decode(RunCheckpoint, json.loads(self._files.read_bytes(ptr.path, ptr.sha256)))
+        plan = self._frozen_plan(rid)
+        wave = wave_of_checkpoint(plan, cp)
+        manual = manual_lock_stages(plan, wave)
+        locks = {o: (lid, sha) for o, lid, sha in cp.locks}
+        target = next((s for s in manual if s.stage_id == stage_id), None)
+        if target is None or f"{target.stage_id}.{target.lock_output}" not in locks:
+            raise MatfitError(ErrorCode.INVALID_INPUT,
+                              f"대기 Wave의 manual Stage가 아니다: {stage_id} "
+                              f"(대상: {', '.join(s.stage_id for s in manual) or '-'})")
+        lock_id, sha = locks[f"{target.stage_id}.{target.lock_output}"]
+        now = self._clock.now_utc()
+        self._files.write_json_atomic(lock_confirmation_path(rid, stage_id), {
+            "stage_id": stage_id, "lock_id": lock_id, "sha256": sha, "reviewer": reviewer, "note": note,
+            "time_utc": now}, kind="lock_confirmation")
+        summ = self._store.summary(rid)
+        self._store.commit(rid, RunUpdate(st.generation, events=(NewEvent(
+            stage_id, None, st.status.value, summ.done_count, summ.planned_count, MessageCode.LOCK_CONFIRMED,
+            f"{lock_id} reviewer={reviewer}"),)))
+
+        def confirmed(s) -> bool:  # noqa: ANN001
+            entry = locks.get(f"{s.stage_id}.{s.lock_output}")
+            if entry is None:
+                return True
+            rel = lock_confirmation_path(rid, s.stage_id)
+            if not self._files.exists(rel):
+                return False
+            data = self._files.read_json(rel)
+            return isinstance(data, dict) and data.get("sha256") == entry[1] and data.get("lock_id") == entry[0]
+
+        if all(confirmed(s) for s in manual):
+            self._store.requeue(rid)
+        return self._store.summary(rid)
 
     def cancel(self, run_id: RunId) -> None:
         self._store.request_cancel(run_id)

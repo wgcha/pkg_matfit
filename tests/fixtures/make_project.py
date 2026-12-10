@@ -84,9 +84,20 @@ class ProjectFixture:
                                                           mock_options=mock_options, launch_worker=launch_worker))
 
 
-def recipe_text(n_cases: int = 2, budgets: tuple[int, int] = (30, 24), validation: bool = True) -> str:
+def recipe_text(n_cases: int = 2, budgets: tuple[int, int] = (30, 24), validation: bool = True, *,
+                parallel_impact: bool = False, lock_confirmation: str = "auto",
+                optimizer: str = "lhs_search@1") -> str:
+    """기본 인자의 출력은 바뀌지 않는다.
+
+    `parallel_impact`: 충격 Stage를 굽힘 Stage와 같은 Wave(`parallel: true`)로 둔다. 같은 Wave 안 Lock 참조·
+    키 겹침이 금지되므로 굽힘은 `die.static_e`, 충격은 `emc.static_e`를 Lock 없이 탐색한다.
+    `lock_confirmation`: 굽힘 Stage(Lock 출력)의 확정 방식. `optimizer`: 두 Stage의 최적화기."""
     bend = ", ".join(["bend_a_front", "bend_a_rear"][:n_cases])
     imp = ", ".join(["impact_a_30", "impact_a_44"][:n_cases])
+    static_keys = "die.static_e" if parallel_impact else "die.static_e, emc.static_e"
+    confirm = f"\n    lock_confirmation: {lock_confirmation}" if lock_confirmation != "auto" else ""
+    impact_head = ("    parallel: true\n    material_keys: [emc.static_e]\n" if parallel_impact else
+                   "    lock_from: static_fit.static_properties\n    material_keys: [emc.dynamic_e]\n")
     text = f"""schema_version: 1
 id: standard_2stage
 revision: 1
@@ -100,20 +111,18 @@ stages:
   - id: static_fit
     test: bending.3point@1
     cases: [{bend}]
-    material_keys: [die.static_e, emc.static_e]
+    material_keys: [{static_keys}]
     optimizer:
-      id: lhs_search@1
+      id: {optimizer}
       max_evaluations: {budgets[0]}
     objective: bending_stiffness_v1
     gate: {{policy: stop, profile: bending_qualification_v1}}
-    outputs: {{lock: static_properties}}
+    outputs: {{lock: static_properties}}{confirm}
   - id: impact_fit
     test: impact.compact@1
     cases: [{imp}]
-    lock_from: static_fit.static_properties
-    material_keys: [emc.dynamic_e]
-    optimizer:
-      id: lhs_search@1
+{impact_head}    optimizer:
+      id: {optimizer}
       max_evaluations: {budgets[1]}
     objective: impact_curve_damage_v1
     gate: {{policy: stop, profile: impact_qualification_v1}}
@@ -143,7 +152,9 @@ def truth_curve(app: App, package: PackageSpec, case: CaseSpec, params: Paramete
 
 
 def make_project(tmp_path: Path, true_params: Mapping[str, float] | None = None, n_cases: int = 2,
-                 budgets: tuple[int, int] = (30, 24), validation: bool = True) -> ProjectFixture:
+                 budgets: tuple[int, int] = (30, 24), validation: bool = True, *,
+                 parallel_impact: bool = False, lock_confirmation: str = "auto",
+                 optimizer: str = "lhs_search@1") -> ProjectFixture:
     truth = dict(TRUE_PARAMS if true_params is None else true_params)
     root = Path(tmp_path) / "proj"
     fx = ProjectFixture(root, RECIPE_PATH, truth, FakeClock(), Sleeper())
@@ -166,7 +177,9 @@ def make_project(tmp_path: Path, true_params: Mapping[str, float] | None = None,
                             synthetic=True, label=f"r{i + 1:02d}") for i, s in enumerate((0.99, 1.01))]
         ps._register_dataset(case.case_id, reps, BandSpec())
     (root / "recipes").mkdir(exist_ok=True)
-    (root / RECIPE_PATH).write_text(recipe_text(n_cases, budgets, validation), encoding="utf-8", newline="\n")
+    (root / RECIPE_PATH).write_text(recipe_text(n_cases, budgets, validation, parallel_impact=parallel_impact,
+                                                lock_confirmation=lock_confirmation, optimizer=optimizer),
+                                    encoding="utf-8", newline="\n")
     return fx
 
 

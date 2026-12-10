@@ -7,7 +7,7 @@ from typing import Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec
+from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes
 from ap_pkg_matfit.domain.hashing import content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, check_key_overlap, verify_lock,
@@ -18,11 +18,23 @@ from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 
-from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec
+from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import ProjectManifest, dataset_meta_path
 from .registry import Registry
 
 VALIDATION_STAGE_ID = "validation"
+# plastic_erosion 모드 검사에 쓰는 침식 파라미터 이름(재료 키 `<mat>.<name>`의 name)
+EROSION_PARAMS = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
+
+
+def stage_waves(stages: Sequence[StageSpec]) -> tuple[int, ...]:
+    """Stage별 Wave 번호(순수): 첫 Stage 0, `parallel`이면 앞 Stage와 같은 Wave, 아니면 +1.
+
+    직렬·병렬 차이는 이 표 하나로만 표현한다(UI Wave 미리보기와 컴파일러가 같이 쓴다)."""
+    out: list[int] = []
+    for i, st in enumerate(stages):
+        out.append(0 if i == 0 else (out[-1] if st.parallel else out[-1] + 1))
+    return tuple(out)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +69,8 @@ class StagePlan:
     lock_source: LockSource | None
     result_dir: str
     reuse: ReusePolicy = ReusePolicy()
+    wave: int = 0
+    lock_confirmation: Literal["auto", "manual"] = "auto"
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -78,6 +92,7 @@ class RunPlan:
     publish: PublishSpec
     plugin_refs: tuple[str, ...]
     app_build: str
+    material_modes: tuple[tuple[str, str], ...] = ()
 
     def plan_hash(self) -> str:
         return content_hash(self)
@@ -130,9 +145,24 @@ class RecipeCompiler:
         specs = {s.name: s for s in model.parameters()} if model else {}
         units = tuple(sorted((f"{m}.{n}", s.unit) for m in materials for n, s in specs.items()))
         bounds = {k: (lo, hi) for k, lo, hi in self._project.search_bounds}
+        modes: tuple[tuple[str, str], ...] = ()
+        if package is not None:
+            try:
+                modes = tuple(material_modes(package))
+            except MatfitError as e:
+                for i in e.issues or (Issue(e.code, "package", e.message),):
+                    bad(i.path, i.message, i.code)
+        mode_of = dict(modes)
+        base_keys = set(self._project.baseline.as_dict())
+        for mat, md in modes:
+            if md in ("plastic", "plastic_erosion") and f"{mat}.sigma_y" not in base_keys:
+                bad(f"baseline.{mat}.sigma_y", f"재료 모드 {md}에는 baseline {mat}.sigma_y가 필요하다")
+            if md == "plastic_erosion" and not any(f"{mat}.{n}" in base_keys for n in EROSION_PARAMS):
+                bad(f"baseline.{mat}", f"재료 모드 plastic_erosion에는 baseline 침식 키가 하나 이상 필요하다: "
+                                       f"{', '.join(EROSION_PARAMS)}")
         if model is not None:
             try:
-                model.resolve(self._project.baseline)
+                model.resolve(self._project.baseline, modes)
             except MatfitError as e:
                 for i in e.issues or (Issue(e.code, "baseline", e.message),):
                     bad(f"baseline.{i.path}", i.message, i.code)
@@ -172,6 +202,7 @@ class RecipeCompiler:
 
         stages: list[StagePlan] = []
         seen: dict[str, int] = {}
+        waves = stage_waves(recipe.stages)
         lock_outputs: dict[str, tuple[int, tuple[str, ...]]] = {}  # "stage.output" → (index, keys)
         fit_case_ids: set[str] = set()
         all_stage_cases: list[str] = []
@@ -217,8 +248,15 @@ class RecipeCompiler:
                             lock = LockedMaterialSet.from_json(json.loads(raw))
                             lock_keys = lock.keys
                             if model is not None:
-                                for i in verify_lock(lock, model, dict(units)):
+                                lock_issues = verify_lock(lock, model, dict(units))
+                                for i in lock_issues:
                                     bad(f"{path}.lock_from.{i.path}", i.message, i.code)
+                                if not lock_issues:
+                                    try:
+                                        model.resolve(self._project.baseline.merged(lock.values), modes)
+                                    except MatfitError as e:
+                                        for i in e.issues or (Issue(e.code, "lock", e.message),):
+                                            bad(f"{path}.lock_from.{i.path}", i.message, i.code)
                         except MatfitError as e:
                             bad(f"{path}.lock_from", e.message, e.code)
                 else:
@@ -236,11 +274,15 @@ class RecipeCompiler:
             want_role = "dynamic" if st.lock_from is not None else "static"
             lower: list[float] = []
             upper: list[float] = []
+            hard_lo: list[float] = []
+            hard_hi: list[float] = []
             kunits: list[str] = []
             if not st.material_keys:
                 bad(f"{path}.material_keys", "탐색 키가 없다")
             for k in st.material_keys:
                 mat, _, name = k.partition(".")
+                if mode_of.get(mat) == "elastic":
+                    bad(f"{path}.material_keys", f"elastic 모드 재료의 키는 탐색할 수 없다: {k}")
                 spec = specs.get(name)
                 if model is not None and (spec is None or mat not in materials):
                     bad(f"{path}.material_keys", f"모델 파라미터가 아니다: {k}")
@@ -252,14 +294,21 @@ class RecipeCompiler:
                 lo, hi = bounds.get(k, (spec.lower, spec.upper))
                 lower.append(float(lo))
                 upper.append(float(hi))
+                hard_lo.append(float(spec.lower))
+                hard_hi.append(float(spec.upper))
                 kunits.append(spec.unit)
-            search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits)) \
+            search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
+                                 tuple(hard_lo), tuple(hard_hi)) \
                 if len(lower) == len(st.material_keys) else None
             objective = lookup(lambda: self._catalog.objective(st.objective), f"{path}.objective")
             gate = lookup(lambda: self._catalog.gate(st.gate.profile, st.gate.policy), f"{path}.gate")
             if gate is not None:
                 gate = replace(gate, policy=st.gate.policy)
             lock_output = dict(st.outputs).get("lock")
+            if st.lock_confirmation not in ("auto", "manual"):
+                bad(f"{path}.lock_confirmation", f"알 수 없는 Lock 확정 방식: {st.lock_confirmation!r}")
+            elif st.lock_confirmation == "manual" and lock_output is None:
+                bad(f"{path}.lock_confirmation", "manual Lock 확정에는 outputs.lock이 필요하다")
             if lock_output is not None:
                 lock_outputs[f"{st.id}.{lock_output}"] = (si, tuple(st.material_keys))
             batch = st.optimizer.batch_size or profile.max_parallel_jobs
@@ -269,7 +318,25 @@ class RecipeCompiler:
                 max_evaluations=st.optimizer.max_evaluations, batch_size=max(1, int(batch)),
                 seed=derive_seed(recipe.seed, st.id), objective=objective, gate=gate,
                 lock_output=lock_output, lock_source=lock_source, result_dir=f"results/stage{si + 1}",
+                wave=waves[si], lock_confirmation=st.lock_confirmation,
             ))
+        # Wave 검사: 같은 Wave 안 Lock 참조·탐색 키 겹침 금지
+        for si, st in enumerate(recipe.stages):
+            path = f"stages[{si}]"
+            if si == 0 and st.parallel:
+                bad(f"{path}.parallel", "첫 Stage는 parallel일 수 없다")
+            if st.lock_from is not None and not st.lock_from.startswith("project:"):
+                src_id = st.lock_from.partition(".")[0]
+                src_i = seen.get(src_id)
+                if src_i is not None and src_i < si and waves[src_i] == waves[si]:
+                    bad(f"{path}.lock_from", f"같은 Wave의 Stage Lock은 참조할 수 없다: {st.lock_from}")
+            for sj in range(si):
+                if waves[sj] != waves[si]:
+                    continue
+                common = sorted(set(recipe.stages[sj].material_keys) & set(st.material_keys))
+                if common:
+                    bad(f"{path}.material_keys",
+                        f"같은 Wave의 Stage {recipe.stages[sj].id}와 탐색 키 겹침: {', '.join(common)}")
 
         # 독립 검증
         comparison_sets: list[ComparisonSet] = []
@@ -303,7 +370,8 @@ class RecipeCompiler:
                     test_id=vcases[0].test_id, cases=tuple(vcases), observations=tuple(vobs),
                     search=None, optimizer_ref=None, max_evaluations=1, batch_size=1,
                     seed=derive_seed(recipe.seed, VALIDATION_STAGE_ID), objective=None, gate=None,
-                    lock_output=None, lock_source=None, result_dir="results/validation"))
+                    lock_output=None, lock_source=None, result_dir="results/validation",
+                    wave=(waves[-1] + 1) if waves else 0))
 
         if mode == "model_only":
             wanted = list(case_ids) if case_ids else list(dict.fromkeys(all_stage_cases))
@@ -318,7 +386,7 @@ class RecipeCompiler:
                     stage_id=f"model-{cid}", index=ci, kind="model", test_id=c.test_id, cases=(c,),
                     observations=(), search=None, optimizer_ref=None, max_evaluations=0, batch_size=1,
                     seed=derive_seed(recipe.seed, f"model-{cid}"), objective=None, gate=None,
-                    lock_output=None, lock_source=None, result_dir="models"))
+                    lock_output=None, lock_source=None, result_dir="models", wave=ci))
             stages = model_rows
 
         if issues:
@@ -330,5 +398,5 @@ class RecipeCompiler:
             material_model_ref=pi.material_model, baseline=self._project.baseline, units=units,
             stages=tuple(stages), comparison_sets=tuple(comparison_sets),
             validation_required=validation_required, publish=recipe.publish,
-            plugin_refs=tuple(sorted(plugin_refs)), app_build=APP_BUILD,
+            plugin_refs=tuple(sorted(plugin_refs)), app_build=APP_BUILD, material_modes=modes,
         )

@@ -87,7 +87,9 @@
             {"pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$"},
             {"pattern": "^project:[^#]+#sha256=[0-9a-f]{64}$"}
           ]
-        }
+        },
+        "parallel": {"type": "boolean", "default": false},
+        "lock_confirmation": {"enum": ["auto", "manual"], "default": "auto"}
       }
     }
   }

@@ -1,15 +1,15 @@
-"""실행 스냅샷 기록·재해석 (내부). 제출 시 기록한 스냅샷에서 같은 RunPlan을 다시 만든다."""
+"""실행 스냅샷 기록·판독 (내부). 제출 때 동결한 RunPlan을 워커가 그대로 읽는다."""
 from __future__ import annotations
 
-from typing import Literal, Sequence
+from typing import Sequence
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.hashing import to_jsonable
+from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 
 from ._codec import decode
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeSpec
 from .project_service import ProjectManifest
-from .recipe_compiler import RecipeCompiler, RunPlan
+from .recipe_compiler import RunPlan
 from .registry import Registry
 
 
@@ -61,16 +61,27 @@ def write_snapshot(files: ProjectFiles, run_id: str, *, recipe: RecipeSpec, reci
 
 def load_plan(files: ProjectFiles, registry: Registry, catalog: ProfileCatalog, run_id: str,
               expect_plan_hash: str) -> RunPlan:
-    base = f"{run_dir(run_id)}/snapshot"
-    manifest = files.read_json(f"{run_dir(run_id)}/manifest.json")
-    rr = files.read_json(f"{base}/recipe_resolved.json")
-    recipe: RecipeSpec = decode(RecipeSpec, rr["recipe"])  # type: ignore[index]
-    profile: ExecutionProfile = decode(ExecutionProfile, files.read_json(f"{base}/execution_profile.json"))
-    project: ProjectManifest = decode(ProjectManifest, files.read_json(f"{base}/inputs.json")["project"])  # type: ignore[index]
-    mode: Literal["recipe", "model_only"] = manifest["mode"]  # type: ignore[index]
-    plan = RecipeCompiler(registry, project, catalog, files).compile(
-        recipe, profile, recipe_sha256=rr["recipe_sha256"], mode=mode,  # type: ignore[index]
-        case_ids=tuple(manifest["case_ids"]))  # type: ignore[index]
-    if plan.plan_hash() != expect_plan_hash:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, "스냅샷에서 다시 만든 계획의 해시가 제출 때와 다르다")
-    return plan
+    """제출 때 동결한 `snapshot/plan.json`의 계획을 그대로 읽는다(재컴파일하지 않는다).
+
+    원본 dict의 `content_hash`가 `expect_plan_hash`와 같아야 한다(다르면 스냅샷 변조 → HASH_MISMATCH).
+    원본 dict로 해시를 재므로 필드가 늘어난 뒤에도 이전 버전에서 제출된 실행이 재개된다.
+    `registry`·`catalog`는 호출 호환을 위해 받는다(계획 판독에는 쓰지 않는다)."""
+    del registry, catalog
+    data = files.read_json(f"{run_dir(run_id)}/snapshot/plan.json")
+    raw = data.get("plan") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        raise MatfitError(ErrorCode.HASH_MISMATCH, "동결 계획(snapshot/plan.json)의 형식이 올바르지 않다")
+    if content_hash(raw) != expect_plan_hash:
+        raise MatfitError(ErrorCode.HASH_MISMATCH, "동결 계획의 해시가 제출 때와 다르다")
+    return decode(RunPlan, _legacy_defaults(raw))  # type: ignore[no-any-return]
+
+
+def _legacy_defaults(raw: dict) -> dict:
+    """Wave 도입 전 계획(`wave` 없음)은 모두 직렬이었다: 빠진 `wave`를 index로 채운다(해시 확인 뒤 사본)."""
+    stages = raw.get("stages")
+    if not isinstance(stages, list) or all(isinstance(s, dict) and "wave" in s for s in stages):
+        return raw
+    out = dict(raw)
+    out["stages"] = [dict(s, wave=s.get("index", 0)) if isinstance(s, dict) and "wave" not in s else s
+                     for s in stages]
+    return out

@@ -42,7 +42,7 @@ _STATUS_EXIT: Mapping[RunStatus, int] = {
     RunStatus.FAILED: 7,
     RunStatus.CANCELLED: 7,
 }
-_NON_TERMINAL_EXIT = 8
+_NON_TERMINAL_EXIT = 8   # queued·running·waiting_license·interrupted·awaiting_lock
 
 
 class _Out:
@@ -231,6 +231,13 @@ def _cmd_run_resume(args: argparse.Namespace, out: _Out) -> int:
     return 0
 
 
+def _cmd_run_confirm_lock(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    s = app.run_service.confirm_lock(args.run_id, args.stage, args.reviewer, args.note)  # type: ignore[arg-type]
+    out.emit(s, [f"Lock 확정: {args.run_id} stage={args.stage}"] + _summary_text(s))
+    return 0
+
+
 def _cmd_worker(args: argparse.Namespace, out: _Out) -> int:
     app = build_app(_project_root(args), args.profile)
     if args.once:
@@ -372,6 +379,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("run_id")
     sp = leaf(run, "resume", _cmd_run_resume, "실행 재개")
     sp.add_argument("run_id")
+    sp = leaf(run, "confirm-lock", _cmd_run_confirm_lock, "manual Lock 확정(awaiting_lock → 다음 Wave)")
+    sp.add_argument("run_id")
+    sp.add_argument("--stage", required=True)
+    sp.add_argument("--reviewer", required=True)
+    sp.add_argument("--note", default="")
 
     sp = leaf(top, "worker", _cmd_worker, "작업자 실행")
     sp.add_argument("--once", action="store_true")

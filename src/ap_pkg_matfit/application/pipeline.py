@@ -1,4 +1,7 @@
-"""Stage 1 → Lock → Stage 2 → 검증 파이프라인 (RunPlan 행을 순서대로 실행)."""
+"""Stage 1 → Lock → Stage 2 → 검증 파이프라인 (RunPlan 행을 Wave 순서대로 실행).
+
+직렬·병렬 차이는 `StagePlan.wave` 표 값뿐이다: 실행기는 "Wave 하나를 라운드 동기로 돈다"는 경로 하나만
+갖고, 직렬 Stage는 Stage 1개짜리 Wave다. manual Lock 확정은 Wave 경계에서 `awaiting_lock`으로 멈춘다."""
 from __future__ import annotations
 
 import json
@@ -38,6 +41,24 @@ from .recipe_compiler import RunPlan, StagePlan
 from .registry import Registry
 
 
+LOCK_CONFIRM_DIR = "locks"   # 실행 폴더 기준: locks/<stage_id>.confirmed.json (결과 해시에 넣지 않음)
+
+
+def lock_confirmation_path(run_id: str, stage_id: str) -> str:
+    return f"{run_dir(run_id)}/{LOCK_CONFIRM_DIR}/{stage_id}.confirmed.json"
+
+
+@dataclass(frozen=True, slots=True)
+class StageCursor:
+    """Wave 안 fit Stage 하나의 진행 상태(체크포인트 행)."""
+    stage_id: str
+    batch: tuple[Candidate, ...]
+    optimizer_state: OptimizerState | None
+    budget_used: int
+    evaluations: tuple[CandidateEvaluation, ...]
+    done: bool
+
+
 @dataclass(frozen=True, slots=True)
 class RunCheckpoint:
     run_id: str
@@ -45,7 +66,7 @@ class RunCheckpoint:
     plan_hash: str
     stage_index: int
     stage_id: str
-    phase: Literal["proposed", "told", "stage_done"]
+    phase: Literal["proposed", "told", "stage_done", "awaiting_lock"]
     batch: tuple[Candidate, ...]
     completed_job_ids: tuple[str, ...]
     optimizer_state: OptimizerState | None
@@ -53,6 +74,27 @@ class RunCheckpoint:
     locks: tuple[tuple[str, str, str], ...]          # (output, lock_id, sha256)
     gate_decisions: tuple[GateDecision, ...]
     evaluations: tuple[CandidateEvaluation, ...]
+    cursors: tuple[StageCursor, ...] = ()            # 그 Wave의 모든 fit Stage(1개 Wave도 1행)
+
+
+def wave_of_checkpoint(plan: RunPlan, cp: RunCheckpoint) -> int:
+    return plan.stages[cp.stage_index].wave
+
+
+def checkpoint_cursors(cp: RunCheckpoint) -> tuple[StageCursor, ...]:
+    """`cursors`가 빈 옛 체크포인트는 최상위 필드로 커서 1개를 만든다."""
+    if cp.cursors:
+        return cp.cursors
+    if cp.optimizer_state is None:      # 검증 행 등 fit이 아닌 단계
+        return ()
+    return (StageCursor(cp.stage_id, cp.batch if cp.phase == "proposed" else (), cp.optimizer_state,
+                        cp.budget_used, cp.evaluations, cp.phase == "stage_done"),)
+
+
+def manual_lock_stages(plan: RunPlan, wave: int) -> tuple[StagePlan, ...]:
+    """그 Wave에서 Lock을 쓰는 manual 확정 fit Stage(index 순)."""
+    return tuple(s for s in plan.stages if s.wave == wave and s.kind == "fit"
+                 and s.lock_confirmation == "manual" and s.lock_output is not None)
 
 
 class _Cancelled(Exception):
@@ -91,7 +133,10 @@ class _Ledger:
         if not rec.result_path or not self._ctx.files.exists(rec.result_path):
             return None
         result = self.result_of(job_id)
-        self._ctx.commit(events=(self._ctx.event(MessageCode.JOB_REUSED, job_id=job_id, state="finished"),))
+        meta = self._meta.get(job_id)
+        self._ctx.commit(events=(self._ctx.event(
+            MessageCode.JOB_REUSED, job_id=job_id, state="finished",
+            **({"stage_id": meta[0]} if meta is not None else {})),))
         return EvalOutcome(job_id, "finished", result, None, rec.attempt, fingerprint, reused=True)
 
     def prior(self, job_id: str) -> tuple[int, JobState, str] | None:
@@ -118,18 +163,19 @@ class _Ledger:
         status = None
         if state == JobState.STARTING:
             events = (ctx.event(MessageCode.JOB_STARTED, job_id=job_id, state=state.value,
-                                detail=f"attempt={attempt}"),)
+                                detail=f"attempt={attempt}", stage_id=stage_id),)
             if ctx.waiting_license:
                 status, ctx.waiting_license = RunStatus.RUNNING, False
         elif state == JobState.WAITING_LICENSE:
             events = (ctx.event(MessageCode.LICENSE_WAIT, job_id=job_id, state=state.value,
-                                detail=f"attempt={attempt}"),)
+                                detail=f"attempt={attempt}", stage_id=stage_id),)
             status, ctx.waiting_license = RunStatus.WAITING_LICENSE, True
         elif state == JobState.FINISHED:
-            events = (ctx.event(MessageCode.JOB_FINISHED, job_id=job_id, state=state.value),)
+            events = (ctx.event(MessageCode.JOB_FINISHED, job_id=job_id, state=state.value, stage_id=stage_id),)
         elif state in (JobState.FAILED, JobState.CANCELLED, JobState.UNKNOWN):
             detail = f"{code or ''} attempt={attempt}" + ("" if outcome is not None else " retry")
-            events = (ctx.event(MessageCode.JOB_FAILED, job_id=job_id, state=state.value, detail=detail),)
+            events = (ctx.event(MessageCode.JOB_FAILED, job_id=job_id, state=state.value, detail=detail,
+                                stage_id=stage_id),)
         ctx.commit(status=status, jobs=(rec,), events=events)
 
 
@@ -211,7 +257,8 @@ class RunExecutor:
         try:
             if plan.mode == "model_only":
                 return self._run_models(ctx, plan)
-            return self._run_recipe(ctx, plan, cp, state.last_checkpoint.seq if state.last_checkpoint else 0)
+            return self._run_recipe(ctx, plan, cp, state.last_checkpoint.seq if state.last_checkpoint else 0,
+                                    state.plan_hash)
         except _Cancelled:
             ctx.stage_id = None
             ctx.commit(status=RunStatus.CANCELLED, error_code=str(ErrorCode.CANCELLED),
@@ -256,7 +303,7 @@ class RunExecutor:
     def _run_models(self, ctx: _Ctx, plan: RunPlan) -> RunStatus:
         comps = self._components(plan)
         builder = ModelBuilder(self._registry, plan.package, plan.mesh)
-        material = self._model(plan).resolve(plan.baseline)
+        material = self._model(plan).resolve(plan.baseline, plan.material_modes)
         cctx = self._card_context(plan)
         ctx.planned = len(plan.stages)
         for st in plan.stages:
@@ -285,7 +332,8 @@ class RunExecutor:
 
     # ================================================================ recipe
 
-    def _run_recipe(self, ctx: _Ctx, plan: RunPlan, cp: RunCheckpoint | None, last_seq: int) -> RunStatus:
+    def _run_recipe(self, ctx: _Ctx, plan: RunPlan, cp: RunCheckpoint | None, last_seq: int,
+                    plan_hash: str) -> RunStatus:
         comps = self._components(plan)
         model = self._model(plan)
         builder = ModelBuilder(self._registry, plan.package, plan.mesh)
@@ -294,35 +342,63 @@ class RunExecutor:
                                   ledger, should_cancel=lambda: self._cancel_requested(ctx))
         cctx = self._card_context(plan)
         units = dict(plan.units)
-        state = _State(seq=last_seq, plan_hash=plan.plan_hash(),
+        # 체크포인트의 계획 해시는 제출 때 기록한 값(옛 실행은 새 필드 없는 원본 dict 해시)
+        state = _State(seq=last_seq, plan_hash=plan_hash,
                        locks={o: (lid, sha) for o, lid, sha in (cp.locks if cp else ())},
                        gates=list(cp.gate_decisions) if cp else [])
-        start = 0
+        # Wave 표: wave 오름차순, 같은 Wave 안은 index 순
+        wave_ids = sorted({s.wave for s in plan.stages})
+        rows = {w: [s for s in plan.stages if s.wave == w] for w in wave_ids}
+        pos = 0
+        resume: tuple[dict[str, StageCursor], str] | None = None
+        boundary = False                       # 재개 지점이 Wave 경계(그 Wave는 끝남)
+        last_cursors: tuple[StageCursor, ...] = ()
         if cp is not None:
-            start = cp.stage_index + 1 if cp.phase == "stage_done" else cp.stage_index
-        # 이미 끝난 단계 결과 읽기
-        for st in plan.stages[:start]:
-            if st.kind == "fit":
-                state.results[st.stage_id] = self._read_stage_result(ctx, st)
-            elif st.kind == "validate":
-                data = self._files.read_json(ctx.path(f"{st.result_dir}/rank_summary.json"))
-                state.ranks = [decode(RankSummary, r) for r in data["rank_summaries"]]  # type: ignore[index]
+            w = wave_of_checkpoint(plan, cp)
+            pos = wave_ids.index(w)
+            cursors = checkpoint_cursors(cp)
+            done_ids = {c.stage_id for c in cursors if c.done}
+            fits = [s for s in rows[w] if s.kind == "fit"]
+            boundary = cp.phase == "awaiting_lock" or (
+                cp.phase == "stage_done" and all(s.stage_id in done_ids for s in fits))
+            last_cursors = cursors
+            if not boundary:
+                resume = ({c.stage_id: c for c in cursors}, cp.phase)
+            # 이미 끝난 단계 결과 읽기
+            for s in plan.stages:
+                if s.wave < w or (s.wave == w and boundary):
+                    self._read_done(ctx, s, state)
+                elif s.wave == w and s.kind == "fit" and s.stage_id in done_ids:
+                    self._read_done(ctx, s, state)
         blocked = any(g.outcome == "stop" for g in state.gates)
-        if not blocked:
-            for st in plan.stages[start:]:
-                resume = cp if (cp is not None and cp.stage_index == st.index and cp.phase != "stage_done") \
-                    else None
-                if st.kind == "fit":
-                    decision = self._run_fit(ctx, plan, st, resume, state, comps, model, builder, ledger,
-                                             runner, cctx, units)
-                    if decision.outcome == "stop":
-                        blocked = True
-                        break
-                elif st.kind == "validate":
-                    self._run_validation(ctx, plan, st, state, model, builder, ledger, runner, cctx)
+        while pos < len(wave_ids) and not blocked:
+            w = wave_ids[pos]
+            if not boundary:
+                fits = [s for s in rows[w] if s.kind == "fit"]
+                if fits:
+                    last_cursors = self._run_wave(ctx, plan, fits, resume, state, model, builder, ledger,
+                                                  runner, cctx, units)
+                for s in rows[w]:
+                    if s.kind == "validate":
+                        self._run_validation(ctx, plan, s, state, model, builder, ledger, runner, cctx)
+                resume = None
+                if any(g.outcome == "stop" for g in state.gates):
+                    blocked = True
+                    break
+            # Wave 경계: 다음 Wave가 있고 manual Lock이 확인되지 않았으면 멈춘다
+            if pos + 1 < len(wave_ids):
+                pending = self._unconfirmed_locks(ctx, plan, w, state)
+                if pending:
+                    already = cp is not None and boundary and cp.phase == "awaiting_lock" \
+                        and wave_of_checkpoint(plan, cp) == w
+                    return self._await_lock(ctx, plan, state, pending, last_cursors, write_checkpoint=not already)
+            boundary = False
+            pos += 1
         # 고정 결과
+        order = {s.stage_id: s.index for s in plan.stages}
         frozen = {
-            "stage_results": [{"stage_id": sid, "sha256": sha} for sid, (_, sha) in state.results.items()],
+            "stage_results": [{"stage_id": sid, "sha256": sha} for sid, (_, sha)
+                              in sorted(state.results.items(), key=lambda kv: order.get(kv[0], 0))],
             "gate_decisions": state.gates,
             "rank_summaries": state.ranks,
             "locks": [{"output": o, "lock_id": lid, "sha256": sha} for o, (lid, sha) in sorted(state.locks.items())],
@@ -341,25 +417,93 @@ class RunExecutor:
                    events=(ctx.event(MessageCode.RUN_FINISHED, state=final.value),))
         return final
 
+    def _read_done(self, ctx: _Ctx, st: StagePlan, state: "_State") -> None:
+        if st.kind == "fit":
+            state.results[st.stage_id] = self._read_stage_result(ctx, st)
+        elif st.kind == "validate":
+            data = self._files.read_json(ctx.path(f"{st.result_dir}/rank_summary.json"))
+            state.ranks = [decode(RankSummary, r) for r in data["rank_summaries"]]  # type: ignore[index]
+
     def _read_stage_result(self, ctx: _Ctx, st: StagePlan) -> tuple[StageResult, str]:
         data = self._files.read_bytes(ctx.path(f"{st.result_dir}/stage_result.json"))
         return decode(StageResult, json.loads(data)), sha256_bytes(data)
 
-    def _checkpoint(self, ctx: _Ctx, plan: RunPlan, state: "_State", st: StagePlan, phase: str,
-                    batch: tuple[Candidate, ...], opt: Optimizer | None, budget: int,
-                    evaluations: list[CandidateEvaluation], completed: tuple[str, ...] = ()) -> None:
+    # ================================================================ manual Lock 확정
+
+    def _unconfirmed_locks(self, ctx: _Ctx, plan: RunPlan, wave: int,
+                           state: "_State") -> list[tuple[StagePlan, str, str]]:
+        """그 Wave의 manual Stage 중 확인 파일(Lock sha 일치)이 없는 것 (stage, lock_id, sha)."""
+        out = []
+        for st in manual_lock_stages(plan, wave):
+            entry = state.locks.get(f"{st.stage_id}.{st.lock_output}")
+            if entry is None:
+                continue
+            lid, sha = entry
+            rel = lock_confirmation_path(ctx.run_id, st.stage_id)
+            ok = False
+            if self._files.exists(rel):
+                try:
+                    data = self._files.read_json(rel)
+                    ok = isinstance(data, dict) and data.get("sha256") == sha and data.get("lock_id") == lid
+                except (MatfitError, ValueError):
+                    ok = False
+            if not ok:
+                out.append((st, lid, sha))
+        return out
+
+    def _await_lock(self, ctx: _Ctx, plan: RunPlan, state: "_State", pending: list[tuple[StagePlan, str, str]],
+                    cursors: tuple[StageCursor, ...], *, write_checkpoint: bool) -> RunStatus:
+        first = pending[0][0]
+        ctx.stage_id = first.stage_id
+        ctx.status = RunStatus.AWAITING_LOCK
+        events: list[NewEvent] = []
+        ptr: CheckpointPointer | None = None
+        if write_checkpoint:
+            focus = next((c for c in cursors if c.stage_id == first.stage_id), None)
+            state.seq += 1
+            cp = RunCheckpoint(
+                run_id=ctx.run_id, seq=state.seq, plan_hash=state.plan_hash, stage_index=first.index,
+                stage_id=first.stage_id, phase="awaiting_lock", batch=(), completed_job_ids=(),
+                optimizer_state=focus.optimizer_state if focus else None,
+                budget_used=focus.budget_used if focus else 0,
+                locks=tuple((o, lid, sha) for o, (lid, sha) in sorted(state.locks.items())),
+                gate_decisions=tuple(state.gates), evaluations=focus.evaluations if focus else (),
+                cursors=cursors)
+            ref = self._files.write_json_atomic(ctx.path(f"checkpoints/{state.seq:06d}.json"), cp, kind="checkpoint")
+            ptr = CheckpointPointer(state.seq, ref.path, ref.sha256)
+            events.append(ctx.event(MessageCode.CHECKPOINT_COMMITTED, detail=f"awaiting_lock seq={state.seq}"))
+        events += [ctx.event(MessageCode.LOCK_AWAITING, detail=lid, stage_id=st.stage_id) for st, lid, _ in pending]
+        ctx.commit(status=RunStatus.AWAITING_LOCK, checkpoint=ptr, events=tuple(events))
+        return RunStatus.AWAITING_LOCK
+
+    # ================================================================ 체크포인트
+
+    def _checkpoint_row(self, ctx: _Ctx, state: "_State", st: StagePlan, phase: str,
+                        batch: tuple[Candidate, ...], opt_state: OptimizerState | None, budget: int,
+                        evaluations: tuple[CandidateEvaluation, ...], cursors: tuple[StageCursor, ...],
+                        completed: tuple[str, ...] = ()) -> None:
         state.seq += 1
         cp = RunCheckpoint(
             run_id=ctx.run_id, seq=state.seq, plan_hash=state.plan_hash, stage_index=st.index,
             stage_id=st.stage_id, phase=phase, batch=batch,  # type: ignore[arg-type]
-            completed_job_ids=completed, optimizer_state=opt.snapshot() if opt is not None else None,
-            budget_used=budget,
+            completed_job_ids=completed, optimizer_state=opt_state, budget_used=budget,
             locks=tuple((o, lid, sha) for o, (lid, sha) in sorted(state.locks.items())),
-            gate_decisions=tuple(state.gates), evaluations=tuple(evaluations),
+            gate_decisions=tuple(state.gates), evaluations=evaluations, cursors=cursors,
         )
         ref = self._files.write_json_atomic(ctx.path(f"checkpoints/{state.seq:06d}.json"), cp, kind="checkpoint")
         ctx.commit(checkpoint=CheckpointPointer(state.seq, ref.path, ref.sha256),
                    events=(ctx.event(MessageCode.CHECKPOINT_COMMITTED, detail=f"{phase} seq={state.seq}"),))
+
+    def _wave_checkpoint(self, ctx: _Ctx, state: "_State", lives: list["_Live"], phase: str,
+                         focus: "_Live | None" = None, completed: tuple[str, ...] = ()) -> None:
+        """Wave 체크포인트: 최상위 필드는 focus(없으면 첫 미완료 Stage, 모두 끝났으면 마지막) 커서 값."""
+        if focus is None:
+            focus = next((lv for lv in lives if not lv.done), lives[-1])
+        ctx.stage_id = focus.st.stage_id
+        cursors = tuple(lv.cursor() for lv in lives)
+        cur = next(c for c in cursors if c.stage_id == focus.st.stage_id)
+        self._checkpoint_row(ctx, state, focus.st, phase, cur.batch, cur.optimizer_state, cur.budget_used,
+                             cur.evaluations, cursors, completed)
 
     def _load_lock(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State",
                    model: MaterialModel, units: dict[str, str]) -> LockedMaterialSet:
@@ -384,10 +528,10 @@ class RunExecutor:
             raise MatfitError(ErrorCode.KEY_OVERLAP, "Lock 키와 탐색 키 겹침", issues=overlap)
         return lock
 
-    def _requests(self, ctx: _Ctx, st: StagePlan, candidate_id: str, params: ParameterSet,
+    def _requests(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, candidate_id: str, params: ParameterSet,
                   models: dict[str, BuiltModel], model: MaterialModel, cctx: CardContext, ledger: _Ledger,
                   lock: LockedMaterialSet | None) -> list[EvalRequest]:
-        material = model.resolve(params)
+        material = model.resolve(params, plan.material_modes)
         out = []
         for case in st.cases:
             local = f"{st.stage_id}.{candidate_id}.{case.case_id}"
@@ -406,86 +550,122 @@ class RunExecutor:
             if o.status == "failed" and o.error_code == ErrorCode.LICENSE_UNAVAILABLE:
                 raise _RunFailed(ErrorCode.LICENSE_UNAVAILABLE, f"라이선스 재시도 초과: {o.job_id}")
 
-    def _run_fit(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, cp: RunCheckpoint | None, state: "_State",
-                 comps: SolverComponents, model: MaterialModel, builder: ModelBuilder, ledger: _Ledger,
-                 runner: EvaluationRunner, cctx: CardContext, units: dict[str, str]) -> GateDecision:
-        assert st.search is not None and st.objective is not None and st.gate is not None
-        ctx.stage_id = st.stage_id
-        ctx.planned = st.max_evaluations
-        factory: OptimizerFactory = self._registry.get("optimizer", st.optimizer_ref)  # type: ignore[assignment,arg-type]
-        lock = self._load_lock(ctx, plan, st, state, model, units) if st.lock_source else None
-        models = {c.case_id: builder.build(c) for c in st.cases}
-        obs: dict[str, ObservationSet] = {
-            c.case_id: load_observation(self._files, ref.path, ref.sha256) for c, ref in zip(st.cases, st.observations)}
-        if cp is None:
-            opt = factory.create(st.search, st.seed, st.max_evaluations, st.stage_id)
-            evaluations: list[CandidateEvaluation] = []
-            budget = 0
-            pending_batch: tuple[Candidate, ...] = ()
-            ctx.done = 0
-            ctx.commit(events=(ctx.event(MessageCode.STAGE_STARTED, detail=st.test_id),))
-        else:
-            assert cp.optimizer_state is not None
-            opt = factory.restore(cp.optimizer_state)
-            evaluations = list(cp.evaluations)
-            budget = cp.budget_used
-            pending_batch = cp.batch if cp.phase == "proposed" else ()
-            ctx.done = budget
-        base = plan.baseline
+    # ================================================================ Wave 실행기 (직렬 = Stage 1개 Wave)
 
-        def merged(c: Candidate) -> ParameterSet:
-            return merge_with_lock(base, lock, c.parameters) if lock else base.merged(c.parameters)
+    def _run_wave(self, ctx: _Ctx, plan: RunPlan, fits: list[StagePlan],
+                  resume: tuple[dict[str, StageCursor], str] | None, state: "_State", model: MaterialModel,
+                  builder: ModelBuilder, ledger: _Ledger, runner: EvaluationRunner, cctx: CardContext,
+                  units: dict[str, str]) -> tuple[StageCursor, ...]:
+        cursors, phase = resume if resume is not None else ({}, "")
+        ctx.planned = sum(s.max_evaluations for s in fits)
+        lives: list[_Live] = []
+        fresh: list[_Live] = []
+        for st in fits:
+            assert st.search is not None and st.objective is not None and st.gate is not None
+            factory: OptimizerFactory = self._registry.get("optimizer", st.optimizer_ref)  # type: ignore[assignment,arg-type]
+            cur = cursors.get(st.stage_id)
+            if cur is not None and cur.done:
+                assert cur.optimizer_state is not None
+                lives.append(_Live(st, factory.restore(cur.optimizer_state), None, {}, {},
+                                   list(cur.evaluations), cur.budget_used, (), True))
+                continue
+            lock = self._load_lock(ctx, plan, st, state, model, units) if st.lock_source else None
+            models = {c.case_id: builder.build(c) for c in st.cases}
+            obs: dict[str, ObservationSet] = {
+                c.case_id: load_observation(self._files, ref.path, ref.sha256)
+                for c, ref in zip(st.cases, st.observations)}
+            if cur is None:
+                lv = _Live(st, factory.create(st.search, st.seed, st.max_evaluations, st.stage_id), lock,
+                           models, obs, [], 0)
+                fresh.append(lv)
+            else:
+                assert cur.optimizer_state is not None
+                lv = _Live(st, factory.restore(cur.optimizer_state), lock, models, obs, list(cur.evaluations),
+                           cur.budget_used, cur.batch if phase == "proposed" else ())
+            lives.append(lv)
+        ctx.done = sum(lv.budget for lv in lives)
+        for lv in fresh:
+            ctx.stage_id = lv.st.stage_id
+            ctx.commit(events=(ctx.event(MessageCode.STAGE_STARTED, detail=f"{lv.st.test_id} wave={lv.st.wave}"),))
+        base = plan.baseline
+        pending = any(lv.batch for lv in lives)
+
+        def merged(lv: _Live, c: Candidate) -> ParameterSet:
+            return merge_with_lock(base, lv.lock, c.parameters) if lv.lock else base.merged(c.parameters)
 
         while True:
-            if pending_batch:
-                batch = pending_batch
-                pending_batch = ()
-            else:
-                if budget >= st.max_evaluations:
+            if not pending:
+                active = [lv for lv in lives if not lv.done and not lv.exhausted
+                          and lv.budget < lv.st.max_evaluations]
+                if not active:
                     break
                 if self._cancel_requested(ctx):
                     raise _Cancelled()
-                batch = tuple(opt.ask(min(st.batch_size, st.max_evaluations - budget)))
-                if not batch:
+                for lv in active:
+                    lv.batch = tuple(lv.opt.ask(min(lv.st.batch_size, lv.st.max_evaluations - lv.budget)))
+                    if not lv.batch:
+                        lv.exhausted = True
+                if not any(lv.batch for lv in lives):
                     break
-                self._checkpoint(ctx, plan, state, st, "proposed", batch, opt, budget, evaluations)
-                ctx.commit(events=(ctx.event(MessageCode.BATCH_PROPOSED,
-                                             detail=",".join(c.candidate_id for c in batch)),))
+                self._wave_checkpoint(ctx, state, lives, "proposed")
+                for lv in lives:
+                    if lv.batch:
+                        ctx.commit(events=(ctx.event(MessageCode.BATCH_PROPOSED, stage_id=lv.st.stage_id,
+                                                     detail=",".join(c.candidate_id for c in lv.batch)),))
+            pending = False
+            # 라운드의 모든 요청을 Stage 순으로 이어 붙여 평가 실행기에 한 번에 넣는다
             reqs: list[EvalRequest] = []
-            spans: list[tuple[Candidate, int, int]] = []
-            for c in batch:
-                r = self._requests(ctx, st, c.candidate_id, merged(c), models, model, cctx, ledger, lock)
-                spans.append((c, len(reqs), len(reqs) + len(r)))
-                reqs.extend(r)
+            spans: list[tuple[_Live, Candidate, int, int]] = []
+            for lv in lives:
+                for c in lv.batch:
+                    r = self._requests(ctx, plan, lv.st, c.candidate_id, merged(lv, c), lv.models, model, cctx,
+                                       ledger, lv.lock)
+                    spans.append((lv, c, len(reqs), len(reqs) + len(r)))
+                    reqs.extend(r)
             outcomes = runner.run(reqs)
             self._check_outcomes(outcomes)
-            batch_evals: list[CandidateEvaluation] = []
-            for c, a, b in spans:
+            told: dict[int, list[CandidateEvaluation]] = {}
+            for lv, c, a, b in spans:
+                st = lv.st
+                assert st.objective is not None
                 evs: list[Evaluation] = []
                 codes: list[str] = []
                 for case, o in zip(st.cases, outcomes[a:b]):
                     if o.status == "finished" and o.result is not None:
-                        evs.append(evaluate(obs[case.case_id], o.result, st.objective,
-                                            models[case.case_id].geometry.flexure))
+                        evs.append(evaluate(lv.obs[case.case_id], o.result, st.objective,
+                                            lv.models[case.case_id].geometry.flexure))
                     else:
                         code = str(o.error_code or ErrorCode.INTERNAL)
                         codes.append(code)
                         evs.append(Evaluation(case.case_id, (), None, None, "not_evaluated", None, (code,)))
                 local_ids = [r.job_id[len(ctx.run_id) + 1:] for r in reqs[a:b]]
-                batch_evals.append(aggregate_candidate(c, local_ids, evs, codes))
-            opt.tell(batch_evals)
-            evaluations.extend(batch_evals)
-            budget += len(batch)
-            ctx.done = budget
-            self._checkpoint(ctx, plan, state, st, "told", batch, opt, budget, evaluations,
-                             completed=tuple(o.job_id for o in outcomes if o.status == "finished"))
-        return self._finish_fit(ctx, plan, st, state, evaluations, budget, model, units, ledger, obs, opt)
+                told.setdefault(id(lv), []).append(aggregate_candidate(c, local_ids, evs, codes))
+            for lv in lives:
+                batch_evals = told.get(id(lv))
+                if not batch_evals:
+                    continue
+                lv.opt.tell(batch_evals)
+                lv.evaluations.extend(batch_evals)
+                lv.budget += len(lv.batch)
+            ctx.done = sum(lv.budget for lv in lives)
+            self._wave_checkpoint(ctx, state, lives, "told",
+                                  completed=tuple(o.job_id for o in outcomes if o.status == "finished"))
+            for lv in lives:
+                lv.batch = ()
+            for lv in lives:   # 예산을 다 쓴(또는 제안이 끝난) Stage는 라운드 끝에 index 순으로 마감
+                if not lv.done and (lv.budget >= lv.st.max_evaluations or lv.exhausted):
+                    self._finish_fit(ctx, plan, lv, lives, state, model, units, ledger)
+        for lv in lives:
+            if not lv.done:
+                self._finish_fit(ctx, plan, lv, lives, state, model, units, ledger)
+        return tuple(lv.cursor() for lv in lives)
 
-    def _finish_fit(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State",
-                    evaluations: list[CandidateEvaluation], budget: int, model: MaterialModel,
-                    units: dict[str, str], ledger: _Ledger, obs: dict[str, ObservationSet],
-                    opt: Optimizer) -> GateDecision:
+    def _finish_fit(self, ctx: _Ctx, plan: RunPlan, lv: "_Live", lives: list["_Live"], state: "_State",
+                    model: MaterialModel, units: dict[str, str], ledger: _Ledger) -> GateDecision:
+        st = lv.st
         assert st.gate is not None and st.objective is not None
+        ctx.stage_id = st.stage_id
+        evaluations, budget, obs = lv.evaluations, lv.budget, lv.obs
         valid = [e for e in evaluations if e.status == "evaluated" and e.loss is not None]
         best = min(valid, key=lambda e: e.loss) if valid else None  # type: ignore[arg-type,return-value]
         result = StageResult(
@@ -522,7 +702,9 @@ class RunExecutor:
             lref = self._files.write_json_atomic(f"{rd}/locked_material.json", lock, kind="locked_material")
             state.locks[f"{st.stage_id}.{st.lock_output}"] = (lock.lock_id, lref.sha256)
             ctx.commit(events=(ctx.event(MessageCode.LOCK_WRITTEN, detail=lock.lock_id),))
-        self._checkpoint(ctx, plan, state, st, "stage_done", (), opt, budget, evaluations)
+        lv.done = True
+        self._wave_checkpoint(ctx, state, lives, "stage_done", focus=lv)
+        ctx.stage_id = st.stage_id
         ctx.commit(events=(ctx.event(MessageCode.STAGE_FINISHED, detail=f"{result.status} gate={decision.outcome}"),))
         return decision
 
@@ -540,7 +722,7 @@ class RunExecutor:
                 if bp is not None:
                     final = final.merged(bp)
         models = {c.case_id: builder.build(c) for c in st.cases}
-        reqs = self._requests(ctx, st, "c0001", final, models, model, cctx, ledger, None)
+        reqs = self._requests(ctx, plan, st, "c0001", final, models, model, cctx, ledger, None)
         outcomes = runner.run(reqs)
         self._check_outcomes(outcomes)
         ctx.done = len(outcomes)
@@ -565,9 +747,28 @@ class RunExecutor:
         self._files.write_json_atomic(ctx.path(f"{st.result_dir}/rank_summary.json"),
                                       {"final_parameters": final, "rank_summaries": ranks},
                                       kind="rank_summary")
-        self._checkpoint(ctx, plan, state, st, "stage_done", (), None, len(outcomes), [])
+        self._checkpoint_row(ctx, state, st, "stage_done", (), None, len(outcomes), (), ())
         ctx.commit(events=(ctx.event(MessageCode.VALIDATION_FINISHED,
                                      detail=",".join(f"{r.set_id}:{r.status}" for r in ranks)),))
+
+
+@dataclass
+class _Live:
+    """Wave 실행 중인 fit Stage 하나의 가변 상태."""
+    st: StagePlan
+    opt: Optimizer
+    lock: LockedMaterialSet | None
+    models: dict[str, BuiltModel]
+    obs: dict[str, ObservationSet]
+    evaluations: list[CandidateEvaluation]
+    budget: int
+    batch: tuple[Candidate, ...] = ()
+    done: bool = False
+    exhausted: bool = False
+
+    def cursor(self) -> StageCursor:
+        return StageCursor(self.st.stage_id, self.batch, self.opt.snapshot(), self.budget,
+                           tuple(self.evaluations), self.done)
 
 
 @dataclass
