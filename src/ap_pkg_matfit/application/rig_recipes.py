@@ -210,7 +210,12 @@ class RigRecipeService:
         rec, pkg = self._check(draft)
         fixed = _fixed_parts(rec, draft)
         asm = build_assembly(draft.rig, fixed, draft.chit, pkg)
-        mesh, ids = mesh_chit(asm, draft.chit.mesh, draft.ids, rec.model.id_use, fixed, package=pkg)
+        if pkg.kind == "imported":          # 단계 9: 가져온 패키지 원본 메쉬
+            from .package_import import load_package_mesh
+            mesh, ids = mesh_chit(asm, draft.chit.mesh, draft.ids, rec.model.id_use, fixed, package=pkg,
+                                  chit=draft.chit, imported_mesh=load_package_mesh(self._files, pkg))
+        else:
+            mesh, ids = mesh_chit(asm, draft.chit.mesh, draft.ids, rec.model.id_use, fixed, package=pkg)
         scene = self._rigs.scene(rec.model.rig_id)
         return ChitPreview(draft, asm, mesh, ids, mesh.checks, scene, bool(mesh.ok))
 
@@ -242,7 +247,12 @@ class RigRecipeService:
         )
         mid_map = card_context_for(base_card_context(MODEL_SOLVER_REF, pkg), recipe).mid_map
         try:
-            model_bytes: bytes | None = self._io.write_model(recipe, preview.mesh, mid_map)
+            if pkg.kind == "imported":
+                from .package_import import load_package_source
+                model_bytes: bytes | None = self._io.write_model(
+                    recipe, preview.mesh, mid_map, package_source=load_package_source(self._files, pkg))  # type: ignore[call-arg]
+            else:
+                model_bytes = self._io.write_model(recipe, preview.mesh, mid_map)
         except NotImplementedError:
             model_bytes = None          # LS-DYNA model.k 작성기(Q4) 없음: Mock 경로는 model.k 없이 동작
         if model_bytes is not None:
@@ -262,6 +272,18 @@ class RigRecipeService:
         self._files.write_json_atomic(confirmed_index_path(recipe_id), {"confirmed": rows}, kind="rig_recipe_index")
         self._add_index(recipe_id)
         return recipe
+
+    def derive_for_package(self, base: RigRecipe, package_id: str) -> RigRecipe:
+        """S9 설계안별 패키지(단계 9 계약 §7): 같은 rig·CHIT 사양으로 다른 패키지 레시피를 확정한다.
+        ID = `<원 레시피 ID[:40]>--<패키지 ID[:20]>`, ID 기저는 자동. 같은 해시면 기존 스냅샷을 돌려준다."""
+        if base.package.package_id == package_id and \
+                package_geometry_hash(self._package(package_id)) == base.package_geometry_hash:
+            return base
+        rid = f"{base.recipe_id[:40]}--{package_id[:20]}"
+        draft = RigRecipeDraft(rid, base.rig, package_id, base.chit,
+                               note=f"S9 파생: {base.recipe_id}@{base.recipe_hash[:12]} → {package_id}")
+        self.save_draft(draft)
+        return self.confirm(rid)
 
     # -------------------------------------------------------------- 내부
 

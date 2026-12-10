@@ -22,6 +22,7 @@ from ._snapshot import load_plan, run_dir
 from .approval_service import (
     APPROVED_FILE, FROZEN, REVIEWS_DIR, ApprovalDecision, ApprovedMaterialSet, _latest_decision,
 )
+from .package_import import package_mesh_loader
 from .evaluations import CHIT_TEST_ID, ModelBuilder, _mid_card_context
 from .events import TERMINAL, MessageCode, NewEvent, RunStatus
 from .ports import Archiver, Clock, MatExporter, ProfileCatalog, ProjectFiles, ReportRenderer, RunStore, RunUpdate
@@ -102,7 +103,8 @@ class PublishService:
         """플랜별 ModelBuilder(chit 형상·메쉬 캐시). 발행 1회 동안 재사용."""
         cached = getattr(self, "_builder_cache", None)
         if cached is None or cached[0] is not plan:
-            cached = (plan, ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map()))
+            cached = (plan, ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map(),
+                                         package_mesh=package_mesh_loader(self._files)))
             self._builder_cache = cached
         return cached[1]
 

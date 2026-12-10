@@ -30,6 +30,7 @@ from ap_pkg_matfit.domain.specimens import ObservationSet
 
 from ._codec import decode
 from ._snapshot import load_plan, run_dir
+from .package_import import package_mesh_loader
 from .evaluations import BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context
 from .events import MessageCode, NewEvent, RunStatus
 from .ports import (
@@ -303,7 +304,8 @@ class RunExecutor:
 
     def _run_models(self, ctx: _Ctx, plan: RunPlan) -> RunStatus:
         comps = self._components(plan)
-        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map())
+        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map(),
+                               package_mesh=package_mesh_loader(self._files))
         material = self._model(plan).resolve(plan.baseline, plan.material_modes)
         cctx = self._card_context(plan)
         ctx.planned = len(plan.stages)
@@ -337,7 +339,8 @@ class RunExecutor:
                     plan_hash: str) -> RunStatus:
         comps = self._components(plan)
         model = self._model(plan)
-        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map())
+        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map(),
+                               package_mesh=package_mesh_loader(self._files))
         ledger = _Ledger(ctx)
         runner = EvaluationRunner(comps, plan.profile, self._files, self._clock, self._heartbeat_sleep(ctx),
                                   ledger, should_cancel=lambda: self._cancel_requested(ctx))

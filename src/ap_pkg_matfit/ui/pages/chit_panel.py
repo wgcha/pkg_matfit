@@ -149,6 +149,8 @@ class ChitPanel(QWidget):
         self.side_combo = QComboBox()
         for k, v in cm.SIDE_LABELS.items():
             self.side_combo.addItem(v, k)
+        self.package_combo = QComboBox()        # 단계 9: 시험 레시피 패키지(적층·가져온 모델)
+        self.package_combo.setToolTip("시험 레시피가 쓰는 패키지. 가져온 모델(.k)은 PKG·지그 모델 탭에서 가져옵니다.")
         self.rot_combo = QComboBox()
         self.rot_combo.addItem("0°", 0)
         self.rot_combo.addItem("90°", 90)
@@ -191,7 +193,7 @@ class ChitPanel(QWidget):
             cols[_GROUP_COLUMN[gk]].addWidget(box)
         for c in cols:
             c.addStretch(1)
-        for c in (self.load_combo, self.side_combo, self.rot_combo, self.tip_mat_combo):
+        for c in (self.load_combo, self.side_combo, self.rot_combo, self.tip_mat_combo, self.package_combo):
             c.currentIndexChanged.connect(self._form_changed)
         self.pocket_check.toggled.connect(self._form_changed)
         holder = QWidget()
@@ -235,6 +237,8 @@ class ChitPanel(QWidget):
         s2.addWidget(QLabel("하중 조건"))
         s2.addWidget(self.load_combo, 1)
         s2.addWidget(self.side_combo, 1)
+        s2.addWidget(QLabel("패키지"))
+        s2.addWidget(self.package_combo, 1)
         sl.addLayout(s2)
         sl.addWidget(scroll, 1)
 
@@ -382,6 +386,7 @@ class ChitPanel(QWidget):
         for rec in self.rigs.list():
             self.rig_combo.addItem(rec.model.rig_id, rec.model.rig_id)
         self.rig_combo.blockSignals(False)
+        self.reload_packages()
         cur_recipe = self.recipe_combo.currentData()
         self._reload_recipes()
         self._reload_confirmed()
@@ -391,6 +396,30 @@ class ChitPanel(QWidget):
         rid = cur_recipe if self.recipe_combo.findData(cur_recipe) >= 0 else self.recipe_combo.itemData(0)
         if rid and self._draft is None:
             self.select_recipe(rid)
+
+    def reload_packages(self) -> None:
+        """프로젝트 패키지 목록(적층·가져온 모델). 선택 유지, 없으면 첫 패키지."""
+        cur = self.package_combo.currentData()
+        try:
+            pkgs = self._app.project_service.load().packages
+        except Exception:  # noqa: BLE001
+            pkgs = ()
+        self.package_combo.blockSignals(True)
+        self.package_combo.clear()
+        for p in pkgs:
+            tag = "가져온 모델" if getattr(p, "kind", "layered") == "imported" else "적층"
+            self.package_combo.addItem(f"{p.package_id} ({tag})", p.package_id)
+        i = self.package_combo.findData(cur)
+        self.package_combo.setCurrentIndex(i if i >= 0 else 0)
+        self.package_combo.blockSignals(False)
+
+    def set_package(self, package_id: str) -> None:
+        i = self.package_combo.findData(package_id)
+        if i < 0:
+            self.reload_packages()
+            i = self.package_combo.findData(package_id)
+        if i >= 0:
+            self.package_combo.setCurrentIndex(i)
 
     # ================================================================ 시험기
     def _pick_rig_file(self) -> None:
@@ -649,7 +678,8 @@ class ChitPanel(QWidget):
             pkgs = self._app.project_service.load().packages
             if not pkgs:
                 raise ValueError("프로젝트에 패키지가 없습니다")
-            d = self.recipes.new_draft(recipe_id, rec.model.rig_id, pkgs[0].package_id,
+            pid = self.package_combo.currentData() or pkgs[0].package_id
+            d = self.recipes.new_draft(recipe_id, rec.model.rig_id, pid,
                                        self.load_combo.currentData(), self.side_combo.currentData())
             self.recipes.save_draft(d)
         except Exception as e:  # noqa: BLE001
@@ -686,6 +716,9 @@ class ChitPanel(QWidget):
                                   cm.to_values(replace(draft, chit=self._confirmed.chit)))
         self._preview = None
         self._preview_values = None
+        self.package_combo.blockSignals(True)
+        self.set_package(draft.package_id)
+        self.package_combo.blockSignals(False)
         self.set_values(cm.to_values(draft))
         if self.rig_combo.findData(draft.rig.rig_id) >= 0 and self.rig_combo.currentData() != draft.rig.rig_id:
             self.select_rig(draft.rig.rig_id, show=False)
@@ -731,6 +764,9 @@ class ChitPanel(QWidget):
         if self._draft is None:
             return None
         d = cm.apply_values(self._draft, self.values())
+        pid = self.package_combo.currentData()
+        if pid and pid != d.package_id:
+            d = replace(d, package_id=pid)
         if self.rigs is not None:
             try:
                 d = replace(d, rig=self.rigs.get(d.rig.rig_id).config)

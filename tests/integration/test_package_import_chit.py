@@ -1,0 +1,219 @@
+"""단계 9: 가져온 패키지 → CHIT 시험 레시피·model.k·Mock 실행 (계약 stage9-package-import.md §3·§4·§6).
+
+합성 모델(tests/fixtures/package_models.py)은 가상 치수·가상 물성이다(실제 제품 치수가 아님). 실제 LS-DYNA 실행 없음.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ap_pkg_matfit.application.events import RunStatus
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.package_import import ImportedPlacement, PartLink
+from tests.fixtures.chit_project import make_chit_project
+from tests.fixtures.make_project import submit_and_run
+from tests.fixtures.package_models import synthetic_package_bytes
+
+GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "lsdyna" / "chit_imported_cards.k"
+FIT_LINKS = {31: "die", 32: "emc"}          # 피팅 대상만 연결, 나머지 keep(원본 카드)
+
+
+@pytest.fixture()
+def chit(tmp_path):
+    return make_chit_project(tmp_path, datasets=False)
+
+
+def _import(app, pid="pkg_imp_a", variant="a", links=FIT_LINKS):
+    pkg = app.packages.import_package(synthetic_package_bytes(variant), pid, name=f"synthetic_{variant}.k")
+    if links is not None:
+        pkg = app.packages.set_links(pid, [PartLink(p.pid, "link", links[p.pid]) if p.pid in links
+                                           else PartLink(p.pid, "keep", "") for p in pkg.imported.parts])
+    return pkg
+
+
+def _confirm(app, rid="imp_rear", pkg="pkg_imp_a", side="rear", load="compression"):
+    svc = app.rig_recipes
+    svc.save_draft(svc.new_draft(rid, "chit_standin", pkg, load, side))
+    return svc.confirm(rid)
+
+
+def _model_k(root, r) -> str:
+    return (root / "test_recipes" / r.recipe_id / r.recipe_hash[:12] / "model.k").read_text(encoding="utf-8")
+
+
+def test_import_stores_source_and_derives_spec(chit):
+    app = chit.app()
+    pkg = _import(app, links=None)
+    imp = pkg.imported
+    assert pkg.kind == "imported" and (pkg.length_mm, pkg.width_mm) == (10.0, 10.0)
+    assert imp.height_mm == pytest.approx(1.35) and imp.mount == imp.mount_auto == "-z"
+    assert [la.material for la in pkg.layers] == sorted(imp.link_keys())
+    base = chit.root / "inputs" / "packages" / "pkg_imp_a" / imp.source_sha256[:12]
+    assert (base / "package.k").read_bytes() == synthetic_package_bytes("a")
+    assert {p.name for p in base.iterdir()} == {"package.k", "mesh.npz", "model.json"}
+    # 다시 열어도 같은 사양(project.json 왕복)
+    assert app.project_service.load().package("pkg_imp_a") == pkg
+    pkg2 = app.packages.set_mount("pkg_imp_a", "+z")
+    assert pkg2.imported.mount == "+z" and pkg2.imported.height_mm == pytest.approx(1.35)
+    pkg3 = app.packages.set_placement("pkg_imp_a", ImportedPlacement(90, 1.0, 0.0))
+    assert pkg3.imported.placement.rotation_deg == 90
+    with pytest.raises(MatfitError) as e:
+        app.packages.set_links("pkg_imp_a", [PartLink(11, "link", "Bad")])
+    assert e.value.code == ErrorCode.INVALID_INPUT
+
+
+def test_recipe_ids_no_collision_and_deterministic(chit, tmp_path):
+    app = chit.app()
+    _import(app)
+    r = _confirm(app)
+    assert all(c.passed for c in r.mesh_checks)
+    names = {c.name for c in r.mesh_checks}
+    assert {"imported_volume", "mount_segments", "id_range", "tie_gap"} <= names
+    text = _model_k(chit.root, r)
+    # 원본 절점 ID 1..은 rig와 겹치므로 생성 대역으로 재번호
+    node_block = text.split("*NODE\n", 1)[1].split("*ELEMENT_SOLID", 1)[0]
+    nids = [int(ln[:8]) for ln in node_block.splitlines()[1:]]
+    assert min(nids) == r.ids.node and len(nids) == len(set(nids))
+    rig_nodes = next(u for u in r.rig_id_use if u.kind == "node")
+    assert min(nids) > rig_nodes.hi
+    # 다른 프로젝트에서 같은 입력 → 같은 model.k
+    other = make_chit_project(tmp_path / "again", datasets=False)
+    app2 = other.app()
+    _import(app2)
+    r2 = _confirm(app2)
+    assert r2.recipe_hash == r.recipe_hash and r2.model_sha256 == r.model_sha256
+
+
+def test_link_and_keep_cards(chit):
+    app = chit.app()
+    _import(app)
+    r = _confirm(app)
+    text = _model_k(chit.root, r)
+    ids = r.ids
+    # link 파트(die, emc) → mid_map MID, 원본 MAT 카드는 옮기지 않는다
+    assert "\ndie\n" not in text.split("$ ---- imported", 1)[1]
+    parts = re.findall(r"\$# title\n(\S+)\n.*\n\s*(\d+)\s+(\d+)\s+(\d+)", text)
+    mid_of = {name: int(mid) for name, _pid, _sec, mid in parts}
+    assert mid_of["AP_DIE"] == ids.mid + 0 and mid_of["EMC_MOLD"] == ids.mid + 1
+    # keep 파트 → 원본 카드(MID만 바꿈), 원본 MID 오름차순 rank
+    keep = sorted(m for n, m in mid_of.items() if n not in ("AP_DIE", "EMC_MOLD", "bending_jig", "pcb", "tip"))
+    assert keep[0] == ids.mid + 200
+    tail = text.split("$ ---- imported package cards", 1)[1]
+    assert tail.count("*MAT_ELASTIC_TITLE") == 5 and tail.count("*MAT_RIGID_TITLE") == 1
+    assert f"{ids.mid + 200:10d}" in tail
+    assert tail.count("*CONTACT_TIED_SURFACE_TO_SURFACE_ID") == 3       # 내부 TIED 3개 재번호
+    assert f"{ids.contact + 4:10d}" in tail
+    # PCB 장착: k2 TIED_OFFSET 세그먼트 세트 = 솔더볼 바닥 9개
+    seg = text.split("$# package_bottom", 1)[1].split("*", 1)[0]
+    assert len([ln for ln in seg.splitlines() if ln and not ln.startswith("$")]) == 1 + 9
+    # golden: 원본에서 옮긴 카드 부분(재번호 규칙 고정)
+    got = "$ ---- imported package cards" + tail
+    assert got == GOLDEN.read_text(encoding="utf-8")
+
+
+def test_recipe_hash_changes_with_package_content_links_placement(chit):
+    app = chit.app()
+    _import(app)
+    h0 = _confirm(app).recipe_hash
+    app.packages.set_placement("pkg_imp_a", ImportedPlacement(0, 0.5, 0.0))
+    h1 = _confirm(app).recipe_hash
+    pkg = app.packages.get("pkg_imp_a")
+    app.packages.set_links("pkg_imp_a", [dataclasses.replace(lk, mode="keep", material="") if lk.pid == 32 else lk
+                                         for lk in pkg.imported.links])
+    h2 = _confirm(app).recipe_hash
+    app.packages.import_package(synthetic_package_bytes("a").replace(b"0.100000", b"0.100001", 1),
+                                "pkg_imp_a", name="a2.k")
+    h3 = _confirm(app).recipe_hash
+    assert len({h0, h1, h2, h3}) == 4
+
+
+def test_imported_rejected_for_bending_cases(chit):
+    app = chit.app()
+    _import(app)
+    text = (chit.root / chit.recipe_path).read_text(encoding="utf-8")
+    assert "package: pkg_pop" in text
+    from ap_pkg_matfit.application import project_templates as pt
+    app.project_service.add_case(pt._bend_case("bend_x", "front"))  # noqa: SLF001
+    rel = "recipes/bend_imp.yaml"
+    (chit.root / rel).write_text(text.replace("package: pkg_pop", "package: pkg_imp_a")
+                                 .replace("test: impact.chit@1", "test: bending.3point@1")
+                                 .replace("cases: [chit_25, chit_32]", "cases: [bend_x]"), encoding="utf-8")
+    issues = app.run_service.validate_recipe(rel, None)
+    assert any(i.path == "package.kind" and i.severity == "error" for i in issues)
+
+
+def test_mock_run_with_imported_package(chit):
+    app = chit.app()
+    _import(app)
+    r = _confirm(app)
+    app.project_service.link_rig_recipe(["chit_25", "chit_32"], r.recipe_id, r.recipe_hash)
+    from tests.fixtures.chit_project import register_truth
+    register_truth(app)
+    text = (chit.root / chit.recipe_path).read_text(encoding="utf-8")
+    (chit.root / chit.recipe_path).write_text(text.replace("package: pkg_pop", "package: pkg_imp_a"),
+                                              encoding="utf-8")
+    errs = [i for i in app.run_service.validate_recipe(chit.recipe_path, None) if i.severity == "error"]
+    assert not errs, errs
+    run_id = submit_and_run(app, chit.recipe_path, mode="model_only")
+    assert app.run_service.status(run_id).status == RunStatus.SUCCEEDED
+    models = [p for p in (chit.root / "runs" / run_id / "models").iterdir() if p.is_dir()]
+    summ = json.loads((models[0] / "model_summary.json").read_bytes())
+    assert all(c["passed"] for c in summ["checks"])
+    run2 = submit_and_run(app, chit.recipe_path)
+    st = app.run_service.status(run2)
+    assert st.status in (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS, RunStatus.GATE_BLOCKED), st
+    decks = [json.loads(p.read_bytes()) for p in sorted((chit.root / "runs" / run2 / "jobs").rglob("deck.json"))]
+    assert decks and all("imported" in d["chit"] for d in decks)
+    parts = decks[0]["chit"]["imported"]["parts"]
+    assert {p["mode"] for p in parts} == {"link", "keep"}
+
+
+def test_cli_package_import_links_place(chit, tmp_path, capsys):
+    from ap_pkg_matfit.cli import main
+    src = tmp_path / "synthetic_b.k"
+    src.write_bytes(synthetic_package_bytes("b"))
+    root = str(chit.root)
+    assert main(["--project", root, "package", "import", str(src), "--id", "pkg_cli"]) == 0
+    assert "pkg_cli" in capsys.readouterr().out
+    assert main(["--project", root, "package", "links", "pkg_cli", "11=keep", "71=lid_cu"]) == 0
+    assert main(["--project", root, "package", "place", "pkg_cli", "--rotation", "90", "--offset-x", "0.5"]) == 0
+    pkg = chit.app().project_service.load().package("pkg_cli")
+    by = {lk.pid: lk for lk in pkg.imported.links}
+    assert by[11].mode == "keep" and by[71].material == "lid_cu"
+    assert pkg.imported.placement == ImportedPlacement(90, 0.5, 0.0)
+    assert main(["--project", root, "package", "links", "pkg_cli", "71=Bad Key"]) != 0
+
+
+def test_mock_stiffness_follows_linked_e(chit):
+    """대리 모델: 연결 재료 E가 크면 피크 힘이 커진다(부피 가중 등가 E)."""
+    from ap_pkg_matfit.application.evaluations import ModelBuilder
+    from ap_pkg_matfit.application.package_import import package_mesh_loader
+    from ap_pkg_matfit.application.ports import SimulationCase
+    from ap_pkg_matfit.application.rig_recipes import base_card_context, card_context_for
+    from ap_pkg_matfit.domain.materials import ParameterSet
+    from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
+    from ap_pkg_matfit.infrastructure.solvers.mock import mock_response, payload_curves
+
+    app = chit.app()
+    pkg = _import(app)
+    r = _confirm(app, side="front")
+    case = dataclasses.replace(app.project_service.load().case("chit_25"), orientation="front",
+                               test_recipe_id=r.recipe_id, test_recipe_hash=r.recipe_hash)
+    b = ModelBuilder(app.registry, pkg, FileProfileCatalog(app.project_root).mesh("aligned_hexa_v1"),
+                     {r.recipe_hash: r}, package_mesh=package_mesh_loader(app.project_service._files))  # noqa: SLF001
+    built = b.build(case)
+    assert built.mesh.ok
+    model = app.registry.get("material", "plastic_erosion@1")
+    ctx = card_context_for(base_card_context("mock@1", pkg), r)
+    peaks = []
+    for e in (1.0e4, 4.0e4):
+        params = app.project_service.load().baseline.merged(ParameterSet.of({"emc.static_e": e}))
+        sc = SimulationCase("t", case, built.setup, built.geometry, built.mesh, model.resolve(params), ctx)
+        c = payload_curves(mock_response(sc, r), synthetic=True)["force_time"]
+        peaks.append(float(np.max(c.y)))
+    assert peaks[1] > peaks[0]

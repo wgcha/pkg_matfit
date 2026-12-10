@@ -10,7 +10,7 @@ from typing import Any
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QListWidgetItem, QPushButton, QSplitter,
-                               QTabWidget, QTableWidgetItem, QWidget)
+                               QStackedWidget, QTabWidget, QTableWidgetItem, QWidget)
 
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.ui import _files, theme
@@ -19,6 +19,7 @@ from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS, MeshViewer
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor, PackageEditor
+from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.run_panel import RunPanel
 from ap_pkg_matfit.ui.view_models import describe_error, to_project_relative
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
@@ -153,7 +154,21 @@ class ModelPage(QWidget):
         pkg_tab = QWidget()
         pl = theme.page_layout(pkg_tab)
         pl.setContentsMargins(0, 8, 0, 0)
-        pl.addWidget(self.package_editor, 1)
+        # 단계 9: 패키지 종류(적층 = 기존 층 편집 / 가져온 모델 = 사내 패키지 .k 가져오기)
+        self.kind_combo = QComboBox()
+        self.kind_combo.addItem("적층(층 두께·재료)", "layered")
+        self.kind_combo.addItem("가져온 모델(패키지 .k)", "imported")
+        self.import_panel = PackageImportPanel(app)
+        self.pkg_stack = QStackedWidget()
+        self.pkg_stack.addWidget(self.package_editor)
+        self.pkg_stack.addWidget(self.import_panel)
+        krow = QHBoxLayout()
+        krow.addWidget(QLabel("패키지 종류"))
+        krow.addWidget(self.kind_combo)
+        krow.addStretch(1)
+        pl.addLayout(krow)
+        pl.addWidget(self.pkg_stack, 1)
+        self.kind_combo.currentIndexChanged.connect(lambda _i: self._kind_changed())
         jig_tab = QWidget()
         jl = theme.page_layout(jig_tab)
         jl.setContentsMargins(0, 8, 0, 0)
@@ -192,8 +207,10 @@ class ModelPage(QWidget):
         split.addWidget(setup)
         split.addWidget(right)
         split.setSizes([560, 720])
+        self._model_view = right
         lay = theme.page_layout(self)
         self.chit = ChitPanel(app)
+        self.import_panel.on_changed = self.chit.reload_packages
         self.sub_tabs = QTabWidget()
         self.sub_tabs.addTab(split, "PKG·지그 모델")
         self.sub_tabs.addTab(self.chit, "시험기(CHIT)")
@@ -208,6 +225,12 @@ class ModelPage(QWidget):
         self.model_combo.activated.connect(lambda _i: self.show_model(self.model_combo.currentIndex()))
         self.deck_btn.clicked.connect(self._open_deck)
 
+    def _kind_changed(self) -> None:
+        """가져온 모델은 CHIT 전용(적층 모델 생성 대상 아님) → 오른쪽 모델 보기를 숨기고 가져오기 패널을 넓게."""
+        imported = self.kind_combo.currentData() == "imported"
+        self.pkg_stack.setCurrentIndex(1 if imported else 0)
+        self._model_view.setVisible(not imported)
+
     def reload_project(self) -> None:
         """프로젝트 매니페스트에서 패키지·지그·케이스 목록을 다시 읽는다(체크 상태 유지)."""
         try:
@@ -215,7 +238,9 @@ class ModelPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.apply_message.setText(describe_error(e))
             return
-        self.package_editor.load(m.packages[0] if m.packages else None)
+        layered = [p for p in m.packages if getattr(p, "kind", "layered") == "layered"]
+        self.package_editor.load(layered[0] if layered else None)
+        self.import_panel.reload()
         self.jig_editor.load(m.cases)
         keep = set(checked(self.cases))
         self.cases.clear()
@@ -229,7 +254,11 @@ class ModelPage(QWidget):
         """패키지 → 지그·충격체·하중 저장 후 model_only 제출."""
         svc = self._app.project_service
         try:
-            svc.update_package(self.package_editor.package())
+            if self.kind_combo.currentData() == "imported":
+                if not self.import_panel.apply():
+                    raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
+            else:
+                svc.update_package(self.package_editor.package())
             done = self.jig_editor.apply(svc)
         except Exception as e:  # noqa: BLE001
             self.apply_message.setText(describe_error(e))

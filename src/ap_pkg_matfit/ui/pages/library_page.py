@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSplitter,
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSplitter,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.ports import MaterialQuery
@@ -171,7 +171,10 @@ class StudyPanel(QWidget):
         self.open_btn.setEnabled(False)
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.table = theme.Table(["설계안", "상태", "오류 코드", "카드"], "비교를 실행하면 설계안별 결과가 표시됩니다.")
+        self.table = theme.Table(["설계안", "상태", "오류 코드", "카드", "패키지"],
+                                 "study.json을 고르면 설계안이 표시됩니다(설계안별 패키지 선택 가능).")
+        self._spec = None                      # 불러온 DesignStudySpec(설계안별 패키지 편집 대상)
+        self.load_btn = QPushButton("불러오기")
         self.metric_table = theme.Table(["지표", "단위"], "지표 값이 여기에 표시됩니다(최고값 강조).")
         theme.set_role("primary", self.run_btn)
         theme.muted(self.message)
@@ -179,9 +182,10 @@ class StudyPanel(QWidget):
         self.bar_canvas, self.bar_fig = make_canvas(4, 3)
         row = QHBoxLayout()
         row.addWidget(self.path_edit, 1)
-        for b in (self.browse_btn, self.run_btn, self.open_btn):
+        for b in (self.browse_btn, self.load_btn, self.run_btn, self.open_btn):
             row.addWidget(b)
-        top, tl = theme.card("설계안 가상 비교", "같은 시험 조건에서 물성 카드(설계안)별 해석 결과를 겹쳐 봅니다.")
+        top, tl = theme.card("설계안 가상 비교", "같은 시험 조건에서 물성 카드·패키지(설계안)별 해석 결과를 겹쳐 봅니다. "
+                                             "패키지 칸에서 설계안마다 다른 패키지(적층·가져온 모델)를 고를 수 있습니다.")
         tl.addLayout(row)
         tl.addWidget(self.message)
         tables, tbl = theme.card(spacing=8)
@@ -202,6 +206,7 @@ class StudyPanel(QWidget):
         lay.addWidget(split, 1)
         self._draw_study(None)
         self.browse_btn.clicked.connect(self._browse)
+        self.load_btn.clicked.connect(self.load_spec)
         self.run_btn.clicked.connect(self.run_study)
         self.open_btn.clicked.connect(self._open_report)
 
@@ -209,12 +214,59 @@ class StudyPanel(QWidget):
         p, _ = QFileDialog.getOpenFileName(self, "설계안 비교 입력", str(self._app.project_root), "JSON (*.json)")
         if p:
             self.path_edit.setText(p)
+            self.load_spec()
+
+    def load_spec(self) -> bool:
+        """study.json → 설계안 표(설계안별 패키지 콤보: 스터디 기본 또는 프로젝트 패키지)."""
+        try:
+            spec = parse_study_spec(_files.read_json_file(self.path_edit.text().strip()))
+            pkgs = self._app.project_service.load().packages
+        except Exception as e:  # noqa: BLE001
+            self.message.setText(describe_error(e))
+            return False
+        self._spec = spec
+        self.table.setRowCount(len(spec.variants))
+        for r, v in enumerate(spec.variants):
+            combo = QComboBox()
+            combo.addItem(f"기본 ({spec.package_id})", None)
+            for p in pkgs:
+                tag = "가져온 모델" if getattr(p, "kind", "layered") == "imported" else "적층"
+                combo.addItem(f"{p.package_id} · {tag}", p.package_id)
+            combo.setCurrentIndex(max(0, combo.findData(v.package_id)) if v.package_id else 0)
+            self.table.setItem(r, 0, QTableWidgetItem(v.variant_id))
+            self.table.setCellWidget(r, 4, combo)
+            for c, val in ((1, "대기"), (2, ""), (3, ", ".join(v.card_ids))):
+                self.table.setItem(r, c, QTableWidgetItem(val))
+        self.message.setText(f"불러옴: {spec.study_id} · 설계안 {len(spec.variants)}개")
+        return True
+
+    def set_variant_package(self, row: int, package_id: str | None) -> None:
+        combo = self.table.cellWidget(row, 4)
+        if combo is not None:
+            combo.setCurrentIndex(max(0, combo.findData(package_id)) if package_id else 0)
+
+    def _edited_spec(self):  # noqa: ANN202
+        """불러온 사양 + 표의 설계안별 패키지 선택."""
+        from dataclasses import replace as with_fields
+        spec = self._spec
+        if spec is None:
+            return None
+        variants = []
+        for r, v in enumerate(spec.variants):
+            combo = self.table.cellWidget(r, 4)
+            pid = combo.currentData() if combo is not None else v.package_id
+            variants.append(with_fields(v, package_id=pid or None))
+        return with_fields(spec, variants=tuple(variants))
 
     def run_study(self) -> None:
         if self._task is not None and self._task.isRunning():
             return
         try:
-            spec = parse_study_spec(_files.read_json_file(self.path_edit.text().strip()))
+            if self._spec is None:          # 표를 거치지 않고 파일 그대로(설계안 패키지 = JSON 값)
+                spec = parse_study_spec(_files.read_json_file(self.path_edit.text().strip()))
+            else:
+                spec = self._edited_spec()
+            self._spec = spec                   # 표의 패키지 선택을 반영한 사양(재실행 때 유지)
             pid = spec.profile_id or self._app.project_service.load().default_profile
             profile = self._app.profile_catalog.execution(pid)
         except Exception as e:  # noqa: BLE001
@@ -236,9 +288,12 @@ class StudyPanel(QWidget):
 
     def _done(self, result: object) -> None:
         variants = result.variants  # type: ignore[attr-defined]
+        base_pkg = self._spec.package_id if self._spec is not None else ""
         self.table.setRowCount(len(variants))
         for r, v in enumerate(variants):
-            for c, val in enumerate((v.variant_id, v.status, ", ".join(v.error_codes), ", ".join(v.card_ids))):
+            self.table.removeCellWidget(r, 4)
+            pkg = getattr(v, "package_id", None) or base_pkg
+            for c, val in enumerate((v.variant_id, v.status, ", ".join(v.error_codes), ", ".join(v.card_ids), pkg)):
                 self.table.setItem(r, c, QTableWidgetItem(val))
         self.open_btn.setEnabled(_files.study_report_path(self._app.project_root, self._study_id or "") is not None)
         try:

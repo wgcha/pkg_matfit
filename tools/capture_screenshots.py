@@ -18,7 +18,9 @@
       08g 확정 레시피로 물성 최적화 완료(F–t 오버레이·수렴)
   09  최근·고정 프로젝트: 09a 1번 탭 카드(고정 2·최근 3·없는 경로 1)
   10  솔버 실행 프로필: 10a 목록(내장 3 + 등록 2), 10b 등록 대화상자(배치 선택 + 명령 미리보기)
-환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만 만든다.
+  11  가져온 패키지(합성 .k, 가상 치수): 11a 파트·재료 연결 + 장착면, 11b CHIT 미리보기, 11c 설계안별 패키지 비교
+환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
+=pkgimport 이면 11 장면만 만든다(11은 이 값일 때만 만든다).
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
 from __future__ import annotations
@@ -166,6 +168,10 @@ def main() -> int:
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "recent":     # 최근·고정 프로젝트 장면만
         recent_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "pkgimport":  # 가져온 패키지(단계 9) 장면만
+        pkgimport_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "solver":     # 솔버 실행 프로필 장면만
@@ -458,6 +464,91 @@ def recent_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     settle(qapp, 0.6)
     win.grab().save(str(out / "09a_recent_projects_card.png"))
     shots.append("09a_recent_projects_card")
+    win.close()
+
+
+def pkgimport_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """11 가져온 패키지(단계 9): 합성 패키지 .k 2종(가상 치수·가상 물성 예시) — 실제 사내 파일이 아니다."""
+    import json
+
+    from ap_pkg_matfit.domain.package_import import PartLink
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from tests.fixtures.cards import EMC, card_text, write_card_folder
+    from tests.fixtures.chit_project import make_chit_project
+    from tests.fixtures.package_models import synthetic_package_bytes
+
+    def snap(w, name: str, sec: float = 0.8) -> None:  # noqa: ANN001
+        settle(qapp, sec)
+        w.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    fx = make_chit_project(WORK / "pkgimport_demo", budget=12, datasets=False)
+    capp = fx.app()
+    src = WORK / "pkgimport_src"
+    src.mkdir(parents=True, exist_ok=True)
+    for var in ("a", "b"):
+        (src / f"synthetic_pkg_{var}.k").write_bytes(synthetic_package_bytes(var))
+    win = MainWindow(capp, poll_interval_ms=50)
+    win.resize(*SIZE)
+    win.show()
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(0)
+    mp.edit_tabs.setCurrentIndex(0)
+    mp.kind_combo.setCurrentIndex(mp.kind_combo.findData("imported"))
+    ip = mp.import_panel
+    ip.import_file(str(src / "synthetic_pkg_b.k"), "pkg_imp_b")
+    ip.import_file(str(src / "synthetic_pkg_a.k"), "pkg_imp_a")
+    ip.set_link(61, None)                   # heat block: 원본 카드 유지
+    ip.apply()
+    # 11a 파트·재료 연결 표 + 장착면(주황) 강조 3D
+    snap(win, "11a_package_import_parts_materials", 1.2)
+
+    # 11b CHIT 미리보기: 가져온 패키지가 PCB 위에(후면 압축)
+    mp.sub_tabs.setCurrentIndex(1)
+    ch = mp.chit
+    ch.select_rig("chit_standin")
+    pump(qapp, lambda: not ch.busy, 120)
+    ch.tabs.setCurrentIndex(1)
+    ch.reload_packages()
+    ch.package_combo.setCurrentIndex(ch.package_combo.findData("pkg_imp_a"))
+    ch.set_load("compression", "rear")
+    ch.new_draft("imp_rear")
+    ch.generate()
+    pump(qapp, lambda: not ch.busy, 180)
+    ch.viewer.rig_check.setChecked(False)
+    ch.viewer.focus_check.setChecked(True)
+    ch.viewer.back_button.click()           # 장착면 쪽: 받침판 창 너머 PCB에 TIED된 가져온 패키지
+    snap(win, "11b_package_imported_in_chit", 1.4)
+    ch.confirm()
+    pump(qapp, lambda: not ch.busy, 120)
+
+    # 11c 설계안 비교: 같은 시험(CHIT 후면 압축)에서 설계안별 패키지 a / b
+    for pid in ("pkg_imp_a", "pkg_imp_b"):
+        pkg = capp.packages.get(pid)
+        capp.packages.set_links(pid, [PartLink(q.pid, "link", {31: "die", 32: "emc"}[q.pid])
+                                      if q.pid in (31, 32) else PartLink(q.pid, "keep", "")
+                                      for q in pkg.imported.parts])
+    r = capp.rig_recipes.confirmed("imp_rear")
+    capp.project_service.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    folder = write_card_folder(WORK / "pkgimport_cards" / "emc", card_text(EMC), name="emc", materials={"emc": 1})
+    card = capp.library.import_folder(str(folder)).card_id
+    study = {"study_id": "pkg_a_vs_b", "test_id": "impact.chit@1", "case_ids": ["chit_25"], "package_id": "pkg_imp_a",
+             "mesh_id": "aligned_hexa_v1", "metrics": ["peak_force", "max_load"], "profile_id": "mock_test",
+             "variants": [{"variant_id": "pkg_a", "card_ids": [card], "label": "합성 패키지 a"},
+                          {"variant_id": "pkg_b", "card_ids": [card], "label": "합성 패키지 b",
+                           "package_id": "pkg_imp_b"}]}
+    sp = WORK / "pkgimport_demo" / "study_pkg.json"
+    sp.write_text(json.dumps(study, ensure_ascii=False), encoding="utf-8")
+    rep = win.pages["report"]
+    win.tabs.setCurrentWidget(rep)
+    rep.tabs.setCurrentWidget(rep.study)
+    rep.study.path_edit.setText(str(sp))
+    rep.study.load_spec()
+    rep.study.run_study()
+    pump(qapp, lambda: rep.study.table.item(1, 1) is not None and rep.study.table.item(1, 1).text() != "대기", 180)
+    rep.study.wait(60000)
+    snap(win, "11c_study_variants_packages", 1.4)
     win.close()
 
 

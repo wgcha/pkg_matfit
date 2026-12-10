@@ -143,13 +143,13 @@ def test_frozen_plan_survives_draft_edit(chit):
     assert {d["chit"]["recipe_hash"] for d in _job_decks(chit.root, run_id)} == {old}
 
 
-def test_virtual_test_rejects_chit(chit):
+def test_virtual_test_accepts_chit(chit):
+    """단계 9부터 S9가 CHIT 케이스를 받는다(레시피 서비스 연결). 없는 카드는 그 설계안만 실패."""
     from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
 
     app = chit.app()
     spec = DesignStudySpec("s1", "impact.chit@1", ("chit_25",), "pkg_pop", "aligned_hexa_v1",
                            (DesignVariant("v1", ("mc-x",), ""),), ("peak_force",))
-    with pytest.raises(MatfitError) as e:
-        app.virtual_test_service.run_comparison(spec, app.profile_catalog.execution("mock_test"))
-    assert e.value.code == ErrorCode.INVALID_INPUT and "S9" in e.value.message + "".join(
-        i.message for i in e.value.issues)
+    res = app.virtual_test_service.run_comparison(spec, app.profile_catalog.execution("mock_test"))
+    assert [v.status for v in res.variants] == ["failed"]
+    assert res.variants[0].error_codes == (str(ErrorCode.NOT_FOUND),)

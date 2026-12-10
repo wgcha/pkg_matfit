@@ -146,6 +146,15 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
   ```
   `<work>\<시각>\report.md`(요약·findings, 시험기 경로·치수·재료값 없음 — 이슈에 붙이기용)와 `report.json`(전체). 종료 코드 0 통과 / 1 실패·finding / 2 스크립트 오류. `--conditions comp-front,bend-rear`, 출력이 깨지면 `$env:PYTHONIOENCODING="utf-8"`. 대역 시험기는 판독 경고(없는 절점을 참조하는 세트) 때문에 항상 finding이 있다. deck·run 단계는 케이스당 약 25 MB(확정 스냅샷과 덱의 model.k)를 쓰므로 전체(130건)보다 `--quick`·`--conditions`를 권장. 시험: `tests/integration/test_chit_sweep_tool.py`.
 
+### 4.3 가져온 패키지 `.k` (단계 9, 계약 `contracts/stage9-package-import.md`)
+
+- 2. PKG·지그 모델 탭 → PKG 치수·층 → "패키지 종류: 가져온 모델(패키지 .k)"(`ui/pages/package_import_panel.py`). [패키지 .k 가져오기] → 요약·판독 경고, 파트 표(원본 재료, 재료 연결 콤보: 최적화 재료 키 또는 "원본 카드 유지"), 장착면(자동 + 6방향, 면적·세그먼트 수), 회전(90°)·오프셋, 3D(장착면 주황). [연결·장착면·배치 적용] 뒤 시험 레시피는 다시 확정해야 한다. 가져온 모델 선택 중에는 오른쪽 모델 보기(적층 모델 생성용)를 숨긴다.
+- 시험기(CHIT) 탭 ② "패키지" 콤보로 새 초안의 패키지를 고른다(적층/가져온 모델). 6. 결과·리포트 > 설계안 비교: study.json [불러오기] 뒤 표의 "패키지" 칸에서 설계안별 패키지 선택(JSON `variants[].package_id`도 가능, 비우면 스터디 값).
+- CLI: `matfit package import PATH --id ID`, `matfit package links ID PID=KEY|PID=keep ...`, `matfit package place ID --mount -z --rotation 90 --offset-x 0.5`.
+- 백엔드: 판독 `infrastructure/solvers/lsdyna/package_reader.py`(SHELL·BEAM·TSHELL·DISCRETE·`*INCLUDE`·tet10 거부), 카드 재번호 `package_writer.py`, 도메인 `domain/package_import.py`(장착면 검출·국소 좌표·재번호 순위), 서비스 `application/package_import.py`(원본은 `inputs/packages/<id>/`에 보관, 해시 = 원본 sha256 + 연결·장착면·배치). 가져온 패키지는 CHIT 전용(3점 굽힘·소형충격은 `INVALID_INPUT`).
+- 검증은 합성 모델(`tests/fixtures/package_models.py`, 가상 치수·가상 물성)과 Mock으로만 했다. Mock은 부피 가중 E·ν의 한 층으로 근사한다. 캡처 11a~11c(`MATFIT_CAPTURE_ONLY=pkgimport`), 시험 `tests/unit/test_package_import_domain.py`, `tests/integration/test_package_import_chit.py`, `tests/integration/test_design_study_packages.py`, `tests/ui/test_package_import_panel.py`.
+- 실제 사내 파일에서 확인할 것: 단위(ton-mm-s 가정, 다르면 판독 경고만), 장착면 자동 검출(솔더볼 끝면이 평면 허용 오차 안에 있는지 — 아니면 허용 오차 지정), 지원하지 않는 접촉 세트 유형(5·6·7은 버리고 경고), `*MAT` 긴 형식·`*PART_COMPOSITE`, eosid/tmid가 있는 파트(현재 `INVALID_INPUT`), 큰 모델의 판독·미리보기 시간(경계면 전부 그림).
+
 - 남은 일: 패키지에서 뺀 재료의 baseline 키가 남아 있으면 model_only가 Mock에서 `CARD_INVALID: MID 매핑 없음`(1층 패키지 등). baseline 키를 지우는 API가 없다(`set_baseline`은 병합만). 지그·하중 화면은 종류별로 첫 케이스의 덮어쓰기 값을 보여 주고 적용하면 그 종류 전 케이스를 같은 값으로 바꾼다.
 
 ## 5. 코드 읽는 순서

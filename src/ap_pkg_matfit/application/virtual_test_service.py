@@ -4,9 +4,10 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import re
 from dataclasses import dataclass
-from typing import Callable, Literal, Mapping
+from typing import TYPE_CHECKING, Callable, Literal, Mapping
 
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import (
@@ -14,8 +15,10 @@ from ap_pkg_matfit.domain.curves import (
     metric_summary,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import material_modes
-from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.geometry import IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes
+from ap_pkg_matfit.domain.rig import RigMesh
+from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 from ap_pkg_matfit.domain.materials import MaterialModel, MaterialState
 from ap_pkg_matfit.domain.objectives import Evaluation, ObjectiveSpec, evaluate
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
@@ -30,6 +33,9 @@ from .ports import (
 from .project_service import ProjectManifest, dataset_meta_path, load_observation
 from .registry import Registry
 
+if TYPE_CHECKING:
+    from .rig_recipes import RigRecipeService
+
 STUDY_DIR = "design_studies"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -39,6 +45,20 @@ class DesignVariant:
     variant_id: str
     card_ids: tuple[str, ...]
     label: str = ""
+    package_id: str | None = None       # 단계 9: 설계안별 패키지(None = 스터디 package_id)
+
+
+def study_spec_hash(spec: "DesignStudySpec") -> str:
+    """스터디 사양 해시. 설계안 package_id가 None이면 키를 빼서 단계 9 이전 사양과 해시가 같다."""
+    return content_hash(_spec_jsonable(spec))
+
+
+def _spec_jsonable(spec: "DesignStudySpec") -> object:
+    data = to_jsonable(spec)
+    assert isinstance(data, dict)
+    data["variants"] = [{k: v for k, v in row.items() if not (k == "package_id" and v is None)}
+                        for row in data["variants"]]
+    return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +93,7 @@ class VariantResult:
     error_codes: tuple[str, ...]
     card_ids: tuple[str, ...]
     cases: tuple[VariantCaseResult, ...]
+    package_id: str | None = None       # 단계 9: 이 설계안이 쓴 패키지
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +103,16 @@ class DesignStudyResult:
     variants: tuple[VariantResult, ...]
     artifacts: tuple[ArtifactRef, ...]
     demo: bool = False                  # Mock 솔버 프로필로 계산한 비교(리포트 상단 '데모 데이터' 띠)
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class _PackageModels:
+    package_id: str
+    models: tuple[BuiltModel, ...]
+    contexts: tuple[object, ...]          # 케이스별 CardContext
+    materials: set[str]
+    modes: tuple[tuple[str, str], ...]
+    error: ErrorCode | None               # 설계안 패키지 모델 실패(그 패키지 설계안 모두 실패)
 
 
 class _VariantFailed(Exception):
@@ -105,7 +136,10 @@ def _curve_csv(result: SimulationResult) -> bytes:
 class VirtualTestService:
     def __init__(self, registry: Registry, project: ProjectManifest | Callable[[], ProjectManifest],
                  library: MaterialLibrary, catalog: ProfileCatalog, files: ProjectFiles, renderer: ReportRenderer,
-                 clock: Clock, sleep: Callable[[float], None]) -> None:
+                 clock: Clock, sleep: Callable[[float], None], recipes: "RigRecipeService | None" = None,
+                 package_mesh: Callable[[PackageSpec], RigMesh] | None = None) -> None:
+        self._recipes = recipes              # 단계 9: CHIT 케이스(설계안별 패키지 레시피 파생)
+        self._package_mesh = package_mesh    # 단계 9: kind=imported 원본 메쉬 로더
         self._registry = registry
         self._project = project
         self._library = library
@@ -142,12 +176,20 @@ class VirtualTestService:
                 bad(f"case_ids.{cid}", f"알 수 없는 케이스: {cid}", ErrorCode.NOT_FOUND)
             elif case.test_id != spec.test_id:
                 bad(f"case_ids.{cid}", f"케이스 시험 {case.test_id} ≠ 스터디 시험 {spec.test_id}")
-            elif case.test_id == CHIT_TEST_ID or case.test_recipe_id is not None:
-                bad(f"case_ids.{cid}", "impact.chit@1 케이스는 설계안 비교(S9) 미지원")
-        if spec.test_id == CHIT_TEST_ID:
-            bad("test_id", "impact.chit@1은 설계안 비교(S9) 미지원")
-        if project.package(spec.package_id) is None:
-            bad("package_id", f"알 수 없는 패키지: {spec.package_id}", ErrorCode.NOT_FOUND)
+            elif (case.test_id == CHIT_TEST_ID or case.test_recipe_id is not None) and self._recipes is None:
+                bad(f"case_ids.{cid}", "impact.chit@1 케이스는 설계안 비교(S9) 미지원(레시피 서비스 없음)")
+            elif case.test_id == CHIT_TEST_ID and not (case.test_recipe_id and case.test_recipe_hash):
+                bad(f"case_ids.{cid}", "impact.chit@1 케이스에 확정 시험 레시피 연결이 없다")
+        if spec.test_id == CHIT_TEST_ID and self._recipes is None:
+            bad("test_id", "impact.chit@1은 설계안 비교(S9) 미지원(레시피 서비스 없음)")
+        pkg_paths = [("package_id", spec.package_id)] + [
+            (f"variants.{v.variant_id}.package_id", v.package_id) for v in spec.variants if v.package_id is not None]
+        for path, pid in pkg_paths:
+            pkg = project.package(pid)
+            if pkg is None:
+                bad(path, f"알 수 없는 패키지: {pid}", ErrorCode.NOT_FOUND)
+            elif pkg.kind != "layered" and spec.test_id not in IMPORTED_TESTS:
+                bad(path, f"패키지 {pid}: {IMPORTED_UNSUPPORTED_MSG}")
         try:
             self._catalog.mesh(spec.mesh_id)
         except MatfitError as e:
@@ -273,24 +315,34 @@ class VirtualTestService:
         objective = self._validate(spec, profile, project)
         package = project.package(spec.package_id)
         assert package is not None
-        modes = material_modes(package)   # 층별 재료 모드(오류면 스터디 전체 INVALID_INPUT)
+        material_modes(package)   # 층별 재료 모드(오류면 스터디 전체 INVALID_INPUT)
         base = f"{STUDY_DIR}/{spec.study_id}"
-        spec_hash = content_hash(spec)
+        spec_hash = study_spec_hash(spec)
         spec_ref = self._files.write_json_atomic(f"{base}/study_spec.json", {
-            "spec": spec, "spec_hash": spec_hash, "execution_profile": profile}, kind="study_spec")
-        # 2. 케이스별 모델(설계안 간 공유). 메쉬 실패는 스터디 전체 MESH_INVALID.
-        builder = ModelBuilder(self._registry, package, self._catalog.mesh(spec.mesh_id))
-        models = [builder.build(project.case(cid)) for cid in spec.case_ids]  # type: ignore[arg-type]
+            "spec": _spec_jsonable(spec), "spec_hash": spec_hash, "execution_profile": profile}, kind="study_spec")
+        # 2. 패키지·케이스별 모델(같은 패키지 설계안끼리 공유). 스터디 패키지의 메쉬 실패는 스터디 전체
+        #    MESH_INVALID, 설계안 패키지(단계 9)의 실패는 그 설계안만 실패.
+        contexts: dict[str, _PackageModels] = {spec.package_id: self._package_models(spec, project, package, profile)}
         provider = self._registry.get("solver", profile.solver_ref)
         comps: SolverComponents = provider.components(profile)  # type: ignore[attr-defined]
         runner = EvaluationRunner(comps, profile, self._files, self._clock, self._sleep, ledger=None)
-        cctx = _mid_card_context(profile.solver_ref, package)
-        package_materials = {la.material for la in package.layers}
         curves: dict[tuple[str, str], CurveSeries] = {}
         variants: list[VariantResult] = []
         for v in spec.variants:
-            variants.append(self._run_variant(spec, v, project, profile, package_materials, models, runner, cctx,
-                                              objective, curves, modes))
+            pid = v.package_id or spec.package_id
+            if pid not in contexts:
+                try:
+                    pkg = project.package(pid)
+                    assert pkg is not None
+                    material_modes(pkg)
+                    contexts[pid] = self._package_models(spec, project, pkg, profile)
+                except MatfitError as e:
+                    contexts[pid] = _PackageModels(pid, (), (), set(), (), e.code)
+                except Exception:  # noqa: BLE001 - 그 설계안만 실패
+                    contexts[pid] = _PackageModels(pid, (), (), set(), (), ErrorCode.INTERNAL)
+            ctx = contexts[pid]
+            vr = self._run_variant(spec, v, project, profile, ctx, runner, objective, curves)
+            variants.append(vr if v.package_id is None else dataclasses.replace(vr, package_id=pid))
         demo = str(profile.solver_ref).startswith("mock")
         partial = DesignStudyResult(spec.study_id, spec_hash, tuple(variants),
                                     (spec_ref, *(c.curve for vr in variants for c in vr.cases if c.curve)), demo)
@@ -300,28 +352,56 @@ class VirtualTestService:
             "study_id": spec.study_id, "spec_hash": spec_hash, "created_utc": self._clock.now_utc(),
             "profile_id": profile.profile_id, "solver_ref": profile.solver_ref,
             "variants": [{"variant_id": vr.variant_id, "status": vr.status, "error_codes": vr.error_codes,
-                          "card_ids": vr.card_ids} for vr in variants],
+                          "card_ids": vr.card_ids, **({"package_id": vr.package_id} if vr.package_id else {})}
+                         for vr in variants],
             "files": sorted(artifacts, key=lambda r: r.path),
         }, kind="study_manifest")
         return DesignStudyResult(spec.study_id, spec_hash, tuple(variants), (*artifacts, manifest), demo)
 
+    def _package_models(self, spec: DesignStudySpec, project: ProjectManifest, package: PackageSpec,
+                        profile: ExecutionProfile) -> "_PackageModels":
+        """한 패키지의 케이스별 모델·카드 컨텍스트. CHIT 케이스는 패키지마다 시험 레시피를 파생·확정한다."""
+        from .rig_recipes import base_card_context, card_context_for
+
+        cases: list[CaseSpec] = [project.case(cid) for cid in spec.case_ids]  # type: ignore[misc]
+        recipes = {}
+        ctxs = []
+        base_ctx = _mid_card_context(profile.solver_ref, package)
+        for i, c in enumerate(cases):
+            if c.test_id == CHIT_TEST_ID and self._recipes is not None:
+                r0 = self._recipes.confirmed(c.test_recipe_id, c.test_recipe_hash)  # type: ignore[arg-type]
+                r = self._recipes.derive_for_package(r0, package.package_id)
+                recipes[r.recipe_hash] = r
+                cases[i] = dataclasses.replace(c, test_recipe_id=r.recipe_id, test_recipe_hash=r.recipe_hash)
+                ctxs.append(card_context_for(base_card_context(profile.solver_ref, package), r))
+            else:
+                ctxs.append(base_ctx)
+        builder = ModelBuilder(self._registry, package, self._catalog.mesh(spec.mesh_id), recipes,
+                               package_mesh=self._package_mesh)
+        models = tuple(builder.build(c) for c in cases)
+        return _PackageModels(package.package_id, models, tuple(ctxs), {la.material for la in package.layers},
+                              tuple(material_modes(package)), None)
+
     def _run_variant(self, spec: DesignStudySpec, v: DesignVariant, project: ProjectManifest,
-                     profile: ExecutionProfile, package_materials: set[str], models: list[BuiltModel],
-                     runner: EvaluationRunner, cctx, objective: ObjectiveSpec | None,
-                     curves: dict[tuple[str, str], CurveSeries],
-                     modes: tuple[tuple[str, str], ...] = ()) -> VariantResult:
+                     profile: ExecutionProfile, pm: "_PackageModels", runner: EvaluationRunner,
+                     objective: ObjectiveSpec | None,
+                     curves: dict[tuple[str, str], CurveSeries]) -> VariantResult:
         def failed(code: ErrorCode | str) -> VariantResult:
-            cases = tuple(VariantCaseResult(m.case.case_id, "failed", str(code), None, None,
-                                            tuple((n, None) for n in spec.metrics), None, None) for m in models)
+            cases = tuple(VariantCaseResult(cid, "failed", str(code), None, None,
+                                            tuple((n, None) for n in spec.metrics), None, None)
+                          for cid in spec.case_ids)
             return VariantResult(v.variant_id, "failed", (str(code),), v.card_ids, cases)
 
+        if pm.error is not None:
+            return failed(pm.error)
+        models, package_materials, modes = pm.models, pm.materials, pm.modes
         try:
             material = self._material(v, project, profile, spec.test_id, package_materials, modes)
         except _VariantFailed as e:
             return failed(e.code)
         reqs = [EvalRequest(f"{spec.study_id}.{v.variant_id}.{m.case.case_id}", m, material, cctx,
                             WorkspaceRef(f"{STUDY_DIR}/{spec.study_id}/results/{v.variant_id}/{m.case.case_id}"))
-                for m in models]
+                for m, cctx in zip(models, pm.contexts)]
         mine: dict[tuple[str, str], CurveSeries] = {}   # 설계안이 끝까지 성공해야 중첩 곡선에 넣는다
         try:   # 한 설계안의 예외가 다른 설계안으로 번지지 않게
             outcomes = runner.run(reqs)

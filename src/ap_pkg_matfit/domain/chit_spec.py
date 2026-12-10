@@ -188,7 +188,15 @@ class ChitAssembly:
 # ---------------------------------------------------------------- 해시 (계약 §1.3)
 
 def package_geometry_hash(pkg: PackageSpec) -> str:
-    """패키지 형상 해시. material_model(재료 모드)은 넣지 않는다 — material.k만 바꾸기 때문."""
+    """패키지 형상 해시. material_model(재료 모드)은 넣지 않는다 — material.k만 바꾸기 때문.
+    imported(단계 9)는 원본 sha·연결·장착면·배치·파생 치수(계약 stage9 §1.3-4). layered 식은 바이트 그대로."""
+    imp = pkg.imported
+    if pkg.kind == "imported" and imp is not None:
+        return content_hash({
+            "kind": "imported", "source_sha256": imp.source_sha256, "links": imp.links, "mount": imp.mount,
+            "mount_tol_mm": float(imp.mount_tol_mm), "placement": imp.placement,
+            "length_mm": float(pkg.length_mm), "width_mm": float(pkg.width_mm), "height_mm": float(imp.height_mm),
+        })
     return content_hash({
         "length_mm": float(pkg.length_mm),
         "width_mm": float(pkg.width_mm),
