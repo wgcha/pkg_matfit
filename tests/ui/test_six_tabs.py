@@ -230,12 +230,13 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
     from ap_pkg_matfit.ui.main_window import MainWindow
 
     app = project.app()
-    for i in range(12):
+    for i in range(11):
         app.user_settings.add_recent_project(str(tmp_path / f"p{i:02d}"))
+    app.user_settings.add_recent_project(str(project.root))
     win = make_window(app)
     env = win.pages["env"]
-    items = [env.recent_list.item(i).text() for i in range(env.recent_list.count())]
-    assert len(items) == 10 and items[0].endswith("p11")
+    items = [env.recent_list.item(i).data(Qt.UserRole) for i in range(env.recent_list.count())]
+    assert len(items) == 10 and items[0] == str(project.root) and items[1].endswith("p10")
     opened = []
     win.project_open_requested.connect(opened.append)
     env.recent_list.setCurrentRow(0)

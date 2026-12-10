@@ -16,7 +16,8 @@
       08b 굽힘·후면 초안 생성(시험기 회색 + 생성 파트), 08c 생성 파트 확대·분해 보기 + 메쉬 검사,
       08d 지지 간격·두께 변경 후 재생성, 08e 시험 레시피 확정, 08f 절차 탭 케이스 ↔ 레시피 연결,
       08g 확정 레시피로 물성 최적화 완료(F–t 오버레이·수렴)
-환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만 만든다.
+  09  최근·고정 프로젝트: 09a 1번 탭 카드(고정 2·최근 3·없는 경로 1), 09b 헤더 '최근 프로젝트' 메뉴 펼침
+환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만 만든다.
 """
 from __future__ import annotations
 
@@ -157,6 +158,10 @@ def main() -> int:
             t.start()
             return t
         chit_scenes(qapp, out, shots, make_chit_win, run_chit_worker)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "recent":     # 최근·고정 프로젝트 장면만
+        recent_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
 
@@ -350,8 +355,71 @@ def main() -> int:
 
     win.close()
     chit_scenes(qapp, out, shots, make_win, run_worker)
+    recent_scenes(qapp, out, shots)
     print("\n".join(shots))
     return 0
+
+
+def recent_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """09 최근·고정 프로젝트: 09a 1번 탭 카드(고정 2 + 최근 3 + 없는 경로 1), 09b 헤더 메뉴 펼침."""
+    import json
+
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QPainter
+
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    fx = make_project(WORK / "recent_demo", budgets=(6, 4))
+    app = fx.app()
+    s = app.user_settings
+    s.set("recent_projects", [])
+    s.set("pinned_projects", [])
+    base = WORK / "recent_projects"
+
+    def proj(folder: str, name: str, pid: str) -> str:
+        d = base / folder
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "project.json").write_text(json.dumps({"name": name, "project_id": pid}, ensure_ascii=False),
+                                        encoding="utf-8")
+        return str(d)
+
+    pinned = [proj("pkg_a_main", "PKG A 양산 기준", "pkg_a_main"), proj("pkg_b_2026", "PKG B 2026 신규", "pkg_b_2026")]
+    recent = [str(fx.root), r"D:\archive\pkg_old_2024",            # 오래된 것부터 기록(목록은 최근 순)
+              proj("pkg_d_lot3", "PKG D Lot3 재검증", "pkg_d_lot3"), proj("pkg_c_qfn", "PKG C QFN 낙하", "pkg_c_qfn")]
+    for p in (*pinned, *recent):
+        s.add_recent_project(p)
+    for p in pinned:
+        s.set_project_pinned(p, True)
+
+    win = MainWindow(app, poll_interval_ms=50)
+    win.resize(*SIZE)
+    win.show()
+    env = win.pages["env"]
+    win.tabs.setCurrentWidget(env)
+    env.refresh_recent(select=pinned[0])
+    settle(qapp, 0.6)
+    win.grab().save(str(out / "09a_recent_projects_card.png"))
+    shots.append("09a_recent_projects_card")
+
+    # 09b 헤더 메뉴: 팝업은 창 grab에 안 잡히므로 메뉴를 따로 grab해 버튼 아래에 합성한다
+    btn, menu = win.recent_button, win.recent_menu
+    win.rebuild_recent_menu()
+    menu.popup(btn.mapToGlobal(QPoint(0, btn.height() + 2)))
+    settle(qapp, 0.6)
+    acts = [a for a in menu.actions() if not a.isSeparator() and a.isEnabled()]
+    if acts:
+        menu.setActiveAction(acts[1] if len(acts) > 1 else acts[0])
+        settle(qapp, 0.3)
+    shot = win.grab()
+    pos = btn.mapTo(win, QPoint(0, btn.height() + 2))
+    x = min(pos.x(), max(0, shot.width() - menu.width() - 8))
+    painter = QPainter(shot)
+    painter.drawPixmap(x, pos.y(), menu.grab())
+    painter.end()
+    shot.save(str(out / "09b_recent_projects_header_menu.png"))
+    shots.append("09b_recent_projects_header_menu")
+    menu.hide()
+    win.close()
 
 
 def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_worker) -> None:  # noqa: ANN001

@@ -109,7 +109,7 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 
 | 탭 | 하는 일 | 서비스 호출 |
 | --- | --- | --- |
-| 1. 환경 | 프로필 선택·환경 점검, 최근 프로젝트 10개, 템플릿 3종으로 새 프로젝트. 고급: 작업당 코어·최대 동시 작업 수(프로젝트 덮어쓰기), 적응형 탐색(`adaptive_lhs@1`) 체크·레시피 반영 | `check_environment`, `user_settings`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
+| 1. 환경 | 프로필 선택·환경 점검, 최근 프로젝트(고정 항목 위 + 최근 10개, 이름·경로·없는 경로 회색 "(없음)", 열기·고정/고정 해제·목록에서 제거·없는 경로 정리), 템플릿 3종으로 새 프로젝트. 고급: 작업당 코어·최대 동시 작업 수(프로젝트 덮어쓰기), 적응형 탐색(`adaptive_lhs@1`) 체크·레시피 반영 | `check_environment`, `user_settings`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
 | 2. PKG·지그 모델 | 길이·폭, 층 1~10(이름·두께·재료 키·재료 모델 자동/MAT_001/MAT_024/+EROSION), 시험 종류별 지그 치수(0 = 프로필 기본), 충격체 재질, 케이스별 속도·질량 → [치수 적용·모델 생성], 3D·xz 단면 | `update_package`, `set_jig_overrides`(종류별 통째 교체), `set_impactor`, `update_case`, `submit(model_only)` |
 | 3. 시험 케이스·데이터 | 케이스 추가·복제·삭제, CSV(CP949/UTF-8, 쉼표·탭·공백) 판독, 열·단위·부호 매핑, 추천 끝점·끝점 스핀박스, 유효 구간 실선·잘린 구간 점선·파손점 미리보기, 등록 시 종료 시간 자동 | `preview_table`, `import_table`, `add_case`/`copy_case`/`delete_case` |
 | 4. 절차(Stage) | Stage 표 편집(시험·케이스·키·평가 횟수·게이트·직렬/병렬·Lock 출력/참조·Lock 확정), Wave 미리보기, 단독 Stage 실행(기존 피팅 화면) | `ui/stage_model.py` → `save_recipe` → `validate_recipe`, `stage_waves` |
@@ -117,7 +117,8 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 | 6. 결과·리포트 | 기존 리포트(KPI·오버레이·승인·발행·라이브러리·설계안 비교) | 변경 없음 |
 
 - 화면 캡처: `.venv\Scripts\python.exe tools\capture_screenshots.py` → `docs/screenshots/current/`(Mock 데모, offscreen).
-- 사용자 설정(최근 프로젝트·적응형 체크)은 `%APPDATA%\ap_pkg_matfit\settings.json`. 시험은 `AP_PKG_MATFIT_SETTINGS`로 임시 파일을 쓴다.
+- 사용자 설정(최근 프로젝트·고정 프로젝트 `pinned_projects`·적응형 체크)은 `%APPDATA%\ap_pkg_matfit\settings.json`. 시험·캡처는 `AP_PKG_MATFIT_SETTINGS`로 임시 파일을 쓴다.
+- 최근 프로젝트: 표시 도우미는 `ui/recent_projects.py`(카드·헤더 메뉴·자동 열기 공용). 헤더의 [최근 프로젝트] 메뉴(고정 → 구분선 → 최근, 누를 때마다 갱신)에서 한 번 클릭으로 연다. project.json이 없는 폴더는 최근 목록에 기록하지 않는다. `--project`를 생략하면 현재 폴더가 프로젝트면 그것, 아니면 최근 목록에서 project.json이 있는 가장 최근 프로젝트, 없으면 현재 폴더. 캡처 09a·09b(`MATFIT_CAPTURE_ONLY=recent`), 시험 `tests/ui/test_recent_projects.py`. `matfit gui`는 항상 `--project`를 넘기므로 자동 열기는 `run_gui.bat`/`python -m ap_pkg_matfit.ui`에서만 적용된다.
 - matplotlib 폰트는 설치된 것만(`Malgun Gothic` → `맑은 고딕` → `DejaVu Sans`), 수식 눈금은 DejaVu Sans(U+2212 글리프).
 ### 4.2 CHIT 시험기 화면 (단계 8, 계약 `contracts/stage8-chit.md` Q6)
 

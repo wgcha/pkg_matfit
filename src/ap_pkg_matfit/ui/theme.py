@@ -105,6 +105,15 @@ QLabel#appMark {{ background:{ACCENT}; color:white; border-radius:6px; font-weig
                   min-width:28px; max-width:28px; min-height:28px; max-height:28px; qproperty-alignment:AlignCenter; }}
 QLabel#appProject {{ font-size:10pt; font-weight:600; color:{TEXT}; }}
 QLabel#appPath {{ color:{TEXT_MUTED}; font-size:9pt; }}
+QToolButton#headerRecent {{ background:{SURFACE}; border:1px solid {BORDER_STRONG}; border-radius:6px;
+                            padding:4px 22px 4px 10px; color:{TEXT}; font-weight:600; }}
+QToolButton#headerRecent:hover {{ background:{ACCENT_SOFT}; border-color:{ACCENT}; color:{ACCENT_PRESSED}; }}
+QToolButton#headerRecent::menu-indicator {{ subcontrol-position:right center; subcontrol-origin:padding; right:6px; }}
+QMenu#recentMenu {{ background:{SURFACE}; border:1px solid {BORDER_STRONG}; padding:4px; }}
+QMenu#recentMenu::item {{ padding:6px 16px; border-radius:4px; color:{TEXT}; }}
+QMenu#recentMenu::item:selected {{ background:{ACCENT_SOFT}; color:{ACCENT_PRESSED}; }}
+QMenu#recentMenu::item:disabled {{ color:{TEXT_FAINT}; }}
+QMenu#recentMenu::separator {{ height:1px; background:{BORDER}; margin:4px 8px; }}
 
 /* 탭(밑줄 강조형) */
 QTabWidget::pane {{ border:none; background:transparent; }}
