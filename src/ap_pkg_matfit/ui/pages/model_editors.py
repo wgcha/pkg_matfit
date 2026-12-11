@@ -293,7 +293,9 @@ class JigEditor(QWidget):
             if kind == "impact":
                 service.set_impactor(ids, self.impactor())
         for c in self.changed_cases():
-            service.update_case(c)
+            # 하중만 바꾼다: 저장된 최신 케이스(지그 덮어쓰기·위치 조건 등)를 기준으로
+            fresh = service.load().case(c.case_id) or c
+            service.update_case(replace(fresh, load=c.load))
             done.append(f"{c.case_id} 하중")
         return done
 

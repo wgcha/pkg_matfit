@@ -448,16 +448,16 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
         msgs.append("지지 지그 없음")
         sym_err.append(math.inf)
     else:
-        sym_err.append(abs(sl + sr))
+        sym_err.append(abs(sl + sr - 2.0 * geo.span_offset_mm))      # 지그는 스팬 이동 중심 기준 대칭
     if len(sp):
         sym_err.append(abs(sp[:, 0].min() + sp[:, 0].max()) / 2.0)
     for name in ("punch", "impactor"):
         v = cx(name)
         if v is not None:
-            sym_err.append(abs(v))
+            sym_err.append(abs(v - geo.span_offset_mm))
     pl, pr = cx("punch_left"), cx("punch_right")
     if pl is not None or pr is not None:
-        sym_err.append(math.inf if pl is None or pr is None else abs(pl + pr))
+        sym_err.append(math.inf if pl is None or pr is None else abs(pl + pr - 2.0 * geo.span_offset_mm))
     worst = max(sym_err) if sym_err else math.inf
     out.append(_res("span_symmetry", worst <= sym_tol, worst, f"<= {sym_tol}", ";".join(msgs)))
 

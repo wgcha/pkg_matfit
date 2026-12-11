@@ -1,10 +1,17 @@
 """시편·케이스·관측 세트."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from .curves import CurveBand, CurveSeries, InstrumentQC
+from .hashing import OMIT_DEFAULT
+
+# 3점굽힘 안착 조건. 굽힘선(지지·가압 롤러 축)이 PKG 폭(W) 방향과 평행(기본, span은 길이 방향)인지
+# 길이(L) 방향과 평행(span은 폭 방향)인지.
+BendLine = Literal["along_width", "along_length"]
+BEND_LINES: tuple[str, ...] = ("along_width", "along_length")
+_OMIT = {OMIT_DEFAULT: True}
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +48,9 @@ class CaseSpec:
     impactor: ImpactorSpec | None = None                # impact.compact@1 전용
     test_recipe_id: str | None = None                   # impact.chit@1 전용(시험 레시피 고정)
     test_recipe_hash: str | None = None
+    # bending.3point@1 안착 조건(기본값이면 저장·해시에서 빠진다: 예전 프로젝트 불변)
+    bend_line: BendLine = field(default="along_width", metadata=_OMIT)
+    span_offset_mm: float = field(default=0.0, metadata=_OMIT)     # 지그(스팬 중심)를 PKG 중심에서 span 방향으로
 
 
 @dataclass(frozen=True, slots=True)
