@@ -268,7 +268,7 @@ class TestDataPage(QWidget):
         self.right_tabs.setCurrentIndex(1)
 
     def _scatter_cases_created(self, first: str) -> None:
-        self.refresh_cases(self.scatter._case or first)
+        self.refresh_cases(self.scatter.case_id or first)
         self.project_changed.emit()
 
     def add_case(self) -> None:
@@ -313,7 +313,8 @@ class TestDataPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.case_message.setText(describe_error(e))
             return
-        self.case_message.setText(f"케이스 {cid}를 삭제했습니다(데이터셋 파일은 남습니다).")
+        self.case_message.setText(f"케이스 {cid}를 삭제했습니다(데이터셋 파일은 남습니다)."
+                                  + self._app.project_service.recipe_refs_note())
         self.refresh_cases()
         self.project_changed.emit()
 

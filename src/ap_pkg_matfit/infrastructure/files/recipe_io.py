@@ -19,7 +19,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 
 __all__ = ["OptimizerSpec", "GateRef", "StageSpec", "ProjectInputs", "ValidationSpec", "PublishSpec",
-           "RecipeSpec", "YamlJsonRecipeReader", "load_recipe_text", "SCHEMA_PATH"]
+           "RecipeSpec", "YamlJsonRecipeReader", "load_recipe_text", "SCHEMA_PATH", "prune_case_refs"]
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "resources" / "schemas" / "recipe-v1.schema.json"
 
@@ -116,3 +116,43 @@ class YamlJsonRecipeReader:  # RecipeReader
         except UnicodeDecodeError as e:
             raise _invalid(f"레시피는 UTF-8이어야 한다: {e}") from e
         return load_recipe_text(text, fmt), sha256_bytes(data)
+
+
+def prune_case_refs(files: ProjectFiles, case_id: str) -> tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]:
+    """케이스 삭제 뒤 `recipes/` 레시피의 단계 `cases`에서 그 케이스를 뺀다(남겨 두면 '알 수 없는 케이스').
+
+    반환 ((레시피 경로, 뺀 단계들, 그래서 케이스가 비게 된 단계들), ...). 해당 없는 파일은 손대지 않는다.
+    다시 쓴 YAML은 주석·서식이 정리된다(내용은 같음). 읽을 수 없는 파일은 건너뛴다.
+    """
+    lister = getattr(files, "list_names", None)
+    if lister is None:
+        return ()
+    out: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+    for rel in lister("recipes", ""):
+        low = rel.lower()
+        fmt = "json" if low.endswith(".json") else "yaml" if low.endswith((".yaml", ".yml")) else None
+        if fmt is None:
+            continue
+        try:
+            text = files.read_bytes(rel).decode("utf-8")
+            data = json.loads(text) if fmt == "json" else yaml.safe_load(text)
+        except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError, MatfitError):
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("stages"), list):
+            continue
+        touched, emptied = [], []
+        for st in data["stages"]:
+            if not isinstance(st, dict) or not isinstance(st.get("cases"), list) or case_id not in st["cases"]:
+                continue
+            st["cases"] = [c for c in st["cases"] if c != case_id]
+            sid = str(st.get("id", "?"))
+            touched.append(sid)
+            if not st["cases"]:
+                emptied.append(sid)
+        if not touched:
+            continue
+        new = (json.dumps(data, ensure_ascii=False, indent=2) + "\n" if fmt == "json"
+               else yaml.safe_dump(data, allow_unicode=True, sort_keys=False, default_flow_style=None))
+        files.write_bytes_atomic(rel, new.encode("utf-8"), kind="recipe")
+        out.append((rel, tuple(touched), tuple(emptied)))
+    return tuple(out)
