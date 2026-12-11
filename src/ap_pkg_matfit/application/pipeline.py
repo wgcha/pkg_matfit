@@ -41,8 +41,10 @@ from .project_service import load_observation
 from .recipe_compiler import RunPlan, StagePlan
 from .registry import Registry
 from .rig_recipes import CHIT_TEST_ID, card_context_for
+from .solver_check import CaseCheck, StageCheck, compare_curves, metric_pairs
 
 
+LSDYNA_CHECK_SUFFIX = "_lsdyna"   # LS-DYNA 검증 잡의 후보 ID 꼬리(GPU 잡과 작업 폴더·잡 ID를 나눈다)
 LOCK_CONFIRM_DIR = "locks"   # 실행 폴더 기준: locks/<stage_id>.confirmed.json (결과 해시에 넣지 않음)
 
 
@@ -398,6 +400,9 @@ class RunExecutor:
                     return self._await_lock(ctx, plan, state, pending, last_cursors, write_checkpoint=not already)
             boundary = False
             pos += 1
+        checks: list[tuple[str, str]] = []
+        if plan.verify_profile is not None and not blocked:
+            checks = self._run_lsdyna_check(ctx, plan, state, model, builder, ledger, cctx, units)
         # 고정 결과
         order = {s.stage_id: s.index for s in plan.stages}
         frozen = {
@@ -408,6 +413,8 @@ class RunExecutor:
             "locks": [{"output": o, "lock_id": lid, "sha256": sha} for o, (lid, sha) in sorted(state.locks.items())],
             "validation_required": plan.validation_required,
         }
+        if checks:   # GPU 최적화의 LS-DYNA 검증(고지 전용, 판정·Lock에 쓰지 않음)
+            frozen["lsdyna_checks"] = [{"stage_id": sid, "sha256": sha} for sid, sha in checks]
         self._files.write_json_atomic(ctx.path("results/frozen_result.json"), frozen, kind="frozen_result")
         ctx.stage_id = None
         if blocked:
@@ -758,6 +765,89 @@ class RunExecutor:
         self._checkpoint_row(ctx, state, st, "stage_done", (), None, len(outcomes), (), ())
         ctx.commit(events=(ctx.event(MessageCode.VALIDATION_FINISHED,
                                      detail=",".join(f"{r.set_id}:{r.status}" for r in ranks)),))
+
+
+    # ================================================================ GPU 확정 카드 LS-DYNA 검증
+
+    def _run_lsdyna_check(self, ctx: _Ctx, plan: RunPlan, state: "_State", model: MaterialModel,
+                          builder: ModelBuilder, ledger: _Ledger, cctx: CardContext,
+                          units: dict[str, str]) -> list[tuple[str, str]]:
+        """fit Stage마다 확정(최적) 후보를 같은 덱으로 LS-DYNA 검증 프로필에서 다시 풀고 GPU 결과와 비교한다.
+        결과는 고지만 한다(재최적화·카드 수정 없음). LS-DYNA 잡이 실패해도 실행은 실패시키지 않는다."""
+        vp = plan.verify_profile
+        assert vp is not None
+        comps = self._registry.get("solver", vp.solver_ref).components(vp)  # type: ignore[attr-defined]
+        runner = EvaluationRunner(comps, vp, self._files, self._clock, self._heartbeat_sleep(ctx),
+                                  ledger, should_cancel=lambda: self._cancel_requested(ctx))
+        targets: list[tuple[StagePlan, str, dict[str, BuiltModel], list[EvalRequest]]] = []
+        for st in sorted(plan.stages, key=lambda s: s.index):
+            res = state.results.get(st.stage_id)
+            if st.kind != "fit" or res is None or res[0].best_candidate_id is None \
+                    or res[0].best_parameters is None:
+                continue
+            best = res[0]
+            lock = self._load_lock(ctx, plan, st, state, model, units) if st.lock_source else None
+            params = merge_with_lock(plan.baseline, lock, best.best_parameters) if lock \
+                else plan.baseline.merged(best.best_parameters)
+            models = {c.case_id: builder.build(c) for c in st.cases}
+            reqs = self._requests(ctx, plan, st, f"{best.best_candidate_id}{LSDYNA_CHECK_SUFFIX}", params, models,
+                                  model, cctx, ledger, lock)
+            targets.append((st, str(best.best_candidate_id), models, reqs))
+        if not targets:
+            return []
+        ctx.stage_id = None
+        ctx.planned = sum(len(r) for *_, r in targets)
+        ctx.done = 0
+        ctx.commit(events=(ctx.event(MessageCode.LSDYNA_CHECK_STARTED,
+                                     detail=f"{vp.profile_id}: " + ",".join(f"{st.stage_id}.{cid}"
+                                                                           for st, cid, _, _ in targets)),))
+        outcomes = runner.run([r for *_, reqs in targets for r in reqs])
+        if any(o.status == "cancelled" for o in outcomes):
+            raise _Cancelled()
+        ctx.done = len(outcomes)
+        out: list[tuple[str, str]] = []
+        pos = 0
+        for st, cid, models, reqs in targets:
+            assert st.objective is not None
+            mine = outcomes[pos:pos + len(reqs)]
+            pos += len(reqs)
+            cases: list[CaseCheck] = []
+            lines = ["case_id,solver,x,y"]
+            for case, o in zip(st.cases, mine):
+                geom = models[case.case_id].geometry.flexure
+                obs = load_observation(self._files, *next((r.path, r.sha256) for c, r in
+                                                         zip(st.cases, st.observations) if c.case_id == case.case_id))
+                gpu = ledger.result_of(f"{ctx.run_id}.{st.stage_id}.{cid}.{case.case_id}")
+                gcurve = gpu.curve(st.objective.curve) if gpu else None
+                dyna = o.result if o.status == "finished" else None
+                dcurve = dyna.curve(st.objective.curve) if dyna else None
+                for name, c in (("gpu", gcurve), ("lsdyna", dcurve)):
+                    if c is not None:
+                        lines += [f"{case.case_id},{name},{_fmt(x)},{_fmt(y)}" for x, y in zip(c.x, c.y)]
+                g_ev = evaluate(obs, gpu, st.objective, geom) if gpu else None
+                d_ev = evaluate(obs, dyna, st.objective, geom) if dyna else None
+                if dcurve is None:
+                    cases.append(CaseCheck(case.case_id, "lsdyna_failed",
+                                           str(o.error_code or ErrorCode.OUTPUT_MISSING),
+                                           g_ev.loss if g_ev else None, None, None, metric_pairs(g_ev, d_ev)))
+                elif gcurve is None:
+                    cases.append(CaseCheck(case.case_id, "gpu_missing", "GPU 결과 없음", None,
+                                           d_ev.loss if d_ev else None, None, metric_pairs(g_ev, d_ev)))
+                else:
+                    cases.append(CaseCheck(case.case_id, "compared", "", g_ev.loss if g_ev else None,
+                                           d_ev.loss if d_ev else None, compare_curves(gcurve, dcurve),
+                                           metric_pairs(g_ev, d_ev)))
+            check = StageCheck(st.stage_id, st.test_id, cid, plan.profile.profile_id, vp.profile_id,
+                               st.objective.curve, tuple(cases))
+            rd = ctx.path(st.result_dir)
+            self._files.write_bytes_atomic(f"{rd}/lsdyna_check_curves.csv", ("\n".join(lines) + "\n").encode("utf-8"),
+                                           kind="lsdyna_check_curves")
+            ref = self._files.write_json_atomic(f"{rd}/lsdyna_check.json", check, kind="lsdyna_check")
+            out.append((st.stage_id, ref.sha256))
+            ctx.stage_id = st.stage_id
+            ctx.commit(events=(ctx.event(MessageCode.LSDYNA_CHECK_FINISHED, detail=check.summary()),))
+        ctx.stage_id = None
+        return out
 
 
 @dataclass

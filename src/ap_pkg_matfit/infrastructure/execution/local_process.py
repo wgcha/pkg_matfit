@@ -21,6 +21,8 @@ STDOUT_LOG = "solver.stdout.log"
 STDERR_LOG = "solver.stderr.log"
 DONE_FILE = "done.json"
 _EXTRA_LOGS = ("messag", "d3hsp")
+GPU_PREFIX = "gpu"                       # GPU Dyna `--out <잡 폴더>/gpu` → gpu_fd.csv·gpu_hist.csv·gpu_meta.json
+GPU_HIST = f"{GPU_PREFIX}_hist.csv"
 _KILL_WAIT_S = 10.0
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -36,14 +38,33 @@ class _Job:
     status: JobStatus | None = None     # 확정된 최종 상태
 
 
-def _command(profile: ExecutionProfile, input_name: str) -> list[str]:
-    subs = {"{input}": input_name, "{ncpu}": str(profile.ncpu), "{memory}": profile.memory}
+def gpu_args(profile: ExecutionProfile, command: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """GPU 프로필 설정에서 오는 인자(`--device`, `--fp64`). 명령에 이미 있으면 다시 붙이지 않는다."""
+    have = {str(c) for c in command}
+    out: list[str] = []
+    if profile.gpu_device and "--device" not in have:
+        out += ["--device", profile.gpu_device]
+    if profile.gpu_precision == "fp64" and "--fp64" not in have:
+        out.append("--fp64")
+    return out
+
+
+def _command(profile: ExecutionProfile, input_name: str, workdir: str = "") -> list[str]:
+    subs = {"{input}": input_name, "{ncpu}": str(profile.ncpu), "{memory}": profile.memory,
+            "{workdir}": workdir, "{out}": os.path.join(workdir, GPU_PREFIX) if workdir else GPU_PREFIX}
     out = []
     for part in profile.solver_command:
         for k, v in subs.items():
             part = part.replace(k, v)
         out.append(part)
+    if profile.solver_mode == "gpu" and out:
+        out += gpu_args(profile, out)
     return out
+
+
+def _last_line(text: str) -> str:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[-1][:200] if lines else ""
 
 
 def _kill_tree(pid: int) -> None:
@@ -97,7 +118,10 @@ class LocalProcessExecutor:  # JobExecutor
     def _missing_outputs(self, job: _Job) -> list[str]:
         """덱 OutputMapping 채널이 요구하는 솔버 출력 파일(rcforc·rbdout 등) 중 잡 폴더에 없는 것."""
         wd = self._files.root.joinpath(*job.spec.workdir.path.split("/"))
-        need = sorted({c.source for c in job.spec.deck.output_mapping.channels})
+        if self._profile.solver_mode == "gpu":
+            need = [GPU_HIST]
+        else:
+            need = sorted({c.source for c in job.spec.deck.output_mapping.channels})
         return [n for n in need if not (wd / n).is_file()]
 
     def _terminate(self, job: _Job) -> bool:
@@ -118,7 +142,7 @@ class LocalProcessExecutor:  # JobExecutor
         workdir = self._files.root.joinpath(*spec.workdir.path.split("/"))
         workdir.mkdir(parents=True, exist_ok=True)
         input_name = spec.deck.main.path.rsplit("/", 1)[-1]
-        cmd = _command(self._profile, input_name)
+        cmd = _command(self._profile, input_name, str(workdir))
         now = self._clock.now_utc()
         out = open(workdir / STDOUT_LOG, "wb")
         err = open(workdir / STDERR_LOG, "wb")
@@ -171,7 +195,11 @@ class LocalProcessExecutor:  # JobExecutor
         logs = self._logs(job)
         if any(p.search(logs) for p in self._patterns):
             return self._done(job, JobStatus(JobState.FAILED, code, ErrorCode.LICENSE_UNAVAILABLE, "라이선스 불가"))
-        return self._done(job, JobStatus(JobState.FAILED, code, ErrorCode.NUMERICAL_FAILURE, f"종료 코드 {code}"))
+        detail = f"종료 코드 {code}"
+        if self._profile.solver_mode == "gpu":       # GPU Dyna는 지원하지 않는 키워드 등을 콘솔 마지막 줄에 남긴다
+            last = _last_line(logs)
+            detail += f": {last}" if last else ""
+        return self._done(job, JobStatus(JobState.FAILED, code, ErrorCode.NUMERICAL_FAILURE, detail))
 
     def cancel(self, handle: JobHandle) -> None:
         job = self._jobs.get((handle.job_id, handle.pid))

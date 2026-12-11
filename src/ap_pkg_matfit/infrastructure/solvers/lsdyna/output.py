@@ -142,30 +142,39 @@ class LsDynaResultReader:  # ResultReader
         tree = self._tree[1]
         return binout_rcforc(tree) if source == "rcforc" else binout_nodout(tree)
 
-    def read(self, raw: RawResultRef, mapping: OutputMapping) -> SimulationResult:
-        base = raw.workdir.path
-        self._tree = None
+    def _parse_source(self, base: str, source: str) -> dict:
+        """출력 원천(rcforc·rbdout·nodout) → {키: [[t, x, y, z], …]}. rcforc 키는 (master|slave, 접촉 ID)."""
+        text = self._text(f"{base}/{source}")
+        if text is None and source in ("rcforc", "nodout"):
+            return self._from_binout(base, source)
+        if text is None:
+            raise MatfitError(ErrorCode.OUTPUT_MISSING, f"출력 파일 없음: {base}/{source}")
+        if source == "rcforc":
+            return parse_rcforc(text)
+        if source == "rbdout":
+            return parse_rbdout(text)
+        if source == "nodout":
+            return parse_nodout(text)
+        raise MatfitError(ErrorCode.OUTPUT_MISSING, f"지원하지 않는 출력 원천: {source}")
+
+    def _check_logs(self, base: str) -> None:
         for log in ("d3hsp", "messag"):
             text = self._text(f"{base}/{log}")
             if text is not None and _ERROR_TERM in text:
                 raise MatfitError(ErrorCode.NUMERICAL_FAILURE, f"솔버 오류 종료({log})")
+
+    def _extra_flags(self, base: str) -> tuple[str, ...]:
+        return ()
+
+    def read(self, raw: RawResultRef, mapping: OutputMapping) -> SimulationResult:
+        base = raw.workdir.path
+        self._tree = None
+        self._check_logs(base)
         parsed: dict[str, dict] = {}
         channels: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
         for ch in mapping.channels:
             if ch.source not in parsed:
-                text = self._text(f"{base}/{ch.source}")
-                if text is None and ch.source in ("rcforc", "nodout"):
-                    parsed[ch.source] = self._from_binout(base, ch.source)
-                elif text is None:
-                    raise MatfitError(ErrorCode.OUTPUT_MISSING, f"출력 파일 없음: {base}/{ch.source}")
-                elif ch.source == "rcforc":
-                    parsed[ch.source] = parse_rcforc(text)
-                elif ch.source == "rbdout":
-                    parsed[ch.source] = parse_rbdout(text)
-                elif ch.source == "nodout":
-                    parsed[ch.source] = parse_nodout(text)
-                else:
-                    raise MatfitError(ErrorCode.OUTPUT_MISSING, f"지원하지 않는 출력 원천: {ch.source}")
+                parsed[ch.source] = self._parse_source(base, ch.source)
             data = parsed[ch.source]
             key = (_SIDE, ch.entity_id) if ch.source == "rcforc" else ch.entity_id
             arr = data.get(key)
@@ -205,6 +214,7 @@ class LsDynaResultReader:  # ResultReader
             end = float(json.loads(meta).get("end_time_s") or 0.0)
             if end > 0 and t_end < _EARLY_FRACTION * end:
                 termination, flags = "error", ("early_termination",)
+        flags = flags + self._extra_flags(base)
         case_id = raw.job_id.rsplit(".", 1)[-1]
         return SimulationResult(case_id, tuple(sorted(curves, key=lambda c: c[0])), None, None,
                                 termination, flags)  # type: ignore[arg-type]

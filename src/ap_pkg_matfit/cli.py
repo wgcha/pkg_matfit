@@ -217,7 +217,8 @@ def _cmd_run_submit(args: argparse.Namespace, out: _Out) -> int:
     app = build_app(root, args.profile)
     cases = tuple(c for c in (args.cases or "").split(",") if c)
     req = RunRequest("model_only" if args.model_only else "recipe", _rel_recipe(root, args.recipe),
-                     profile_id=args.profile, case_ids=cases)
+                     profile_id=args.profile, case_ids=cases,
+                     lsdyna_verify=not getattr(args, "no_lsdyna_verify", False))
     run_id = app.run_service.submit(req)
     if args.start_worker:
         app.run_service.ensure_worker()
@@ -511,6 +512,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--cases", default=None, help="쉼표로 구분한 케이스 ID")
     sp.add_argument("--start-worker", action="store_true",
                     help="제출 뒤 프로젝트 worker 프로세스가 없으면 분리 실행으로 띄운다")
+    sp.add_argument("--no-lsdyna-verify", action="store_true",
+                    help="GPU 프로필 최적화의 확정 카드 LS-DYNA 검증을 생략한다(기본: 포함)")
     sp = leaf(run, "status", _cmd_run_status, "실행 상태")
     sp.add_argument("run_id")
     sp = leaf(run, "events", _cmd_run_events, "실행 이벤트")

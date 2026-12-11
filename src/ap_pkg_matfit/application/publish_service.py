@@ -30,6 +30,7 @@ from .project_service import load_observation
 from .recipe_compiler import RunPlan, StagePlan
 from .registry import Registry
 from .rig_recipes import card_context_for
+from .solver_check import StageCheck
 
 
 def _card_recipe(plan: RunPlan):  # noqa: ANN202
@@ -79,6 +80,7 @@ class ReportData:
     units: tuple[tuple[str, str], ...] = ()      # 개정: parameters.csv 단위 열
     roles: tuple[tuple[str, str], ...] = ()      # 개정: parameters.csv role 열 (fixed|static|dynamic)
     demo: bool = False                           # Mock 솔버 또는 합성 관측 데이터 → 리포트 상단 '데모 데이터' 띠
+    lsdyna_checks: tuple[StageCheck, ...] = ()   # GPU 최적화 확정 카드의 LS-DYNA 검증(고지 전용)
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +109,18 @@ class PublishService:
                                          package_mesh=package_mesh_loader(self._files)))
             self._builder_cache = cached
         return cached[1]
+
+    def _lsdyna_checks(self, run_id: str, plan: RunPlan, frozen: dict) -> tuple[StageCheck, ...]:
+        """고정 결과에 묶인 LS-DYNA 검증 파일(해시 확인)."""
+        dirs = {st.stage_id: st.result_dir for st in plan.stages}
+        out = []
+        for item in frozen.get("lsdyna_checks", []) or []:
+            rd = dirs.get(str(item.get("stage_id")))
+            if rd is None:
+                continue
+            raw = self._files.read_bytes(f"{run_dir(run_id)}/{rd}/lsdyna_check.json", item.get("sha256"))
+            out.append(decode(StageCheck, json.loads(raw)))
+        return tuple(out)
 
     def _is_demo(self, solver_ref: str, inputs: Sequence[ArtifactRef]) -> bool:
         """Mock 솔버이거나 관측 데이터 메타에 synthetic=true가 있으면 데모 데이터."""
@@ -212,6 +226,7 @@ class PublishService:
             warnings.append("validation:required_not_evaluated")
         if decision is not None and decision.verdict != "approved":
             warnings.append(f"approval:{decision.verdict}:{decision.decision_id}")
+        checks = self._lsdyna_checks(run_id, plan, frozen)
         inputs = sorted({r.path: r for st in plan.stages for r in st.observations}.values(), key=lambda r: r.path)
         model = self._registry.get("material", plan.material_model_ref)
         roles = {s.name: s.role for s in model.parameters()}  # type: ignore[attr-defined]
@@ -219,7 +234,7 @@ class PublishService:
             run_id=run_id, status_label=label, run_status=state.status.value,  # type: ignore[arg-type]
             stages=stages, ranks=ranks, approval=decision, inputs=tuple(inputs), warnings=tuple(warnings),
             units=plan.units, roles=tuple(sorted((k, roles.get(k.partition(".")[2], "")) for k, _ in plan.units)),
-            demo=self._is_demo(plan.profile.solver_ref, inputs))
+            demo=self._is_demo(plan.profile.solver_ref, inputs), lsdyna_checks=checks)
         target = WorkspaceRef(f"{rd}/{PUBLISH_DIR}")
         written: list[ArtifactRef] = list(self._renderer.render(data, target))
         summ = self._store.summary(run_id)
