@@ -145,7 +145,8 @@ class RecipeCompiler:
         if self._files.exists(rel):
             data = self._files.read_json(rel)
             cur = data.get("model", {}).get("sha256") if isinstance(data, dict) else None
-        if cur != r.rig.rig_sha256:
+        # 전역 라이브러리 참조 rig는 프로젝트 rig.json이 없다(라이브러리 항목은 덮어쓰지 않으므로 비교 생략)
+        if self._files.exists(rel) and cur != r.rig.rig_sha256:
             warn("chit.rig_changed", f"케이스 {c.case_id}: 시험 레시피 {r.recipe_id}의 rig 원본 해시가 현재 "
                                      f"{r.rig.rig_id} rig.json과 다르다(스냅샷으로 진행)")
         if not r.rig_has_mesh:

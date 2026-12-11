@@ -72,7 +72,7 @@ class ChitPanel(QWidget):
         self.rig_combo.setMinimumWidth(160)
         self.rig_id_edit = QLineEdit()
         self.rig_id_edit.setPlaceholderText("새 rig ID(비우면 파일 이름)")
-        self.import_btn = QPushButton("시험기 .k 가져오기…")
+        self.import_btn = QPushButton("시험기 .k 라이브러리에 등록…")
         self.standin_btn = QPushButton("대역 시험기 사용")
         self.standin_badge = QLabel("대역 시험기")
         theme.set_badge(self.standin_badge, "info")
@@ -462,8 +462,11 @@ class ChitPanel(QWidget):
         cur_rig = self.rig_combo.currentData()
         self.rig_combo.blockSignals(True)
         self.rig_combo.clear()
+        origin = getattr(self.rigs, "origin", None)
+        tag = {"builtin": " (내장)", "library": " (라이브러리)", "project": " (프로젝트)"}
         for rec in self.rigs.list():
-            self.rig_combo.addItem(rec.model.rig_id, rec.model.rig_id)
+            rid = rec.model.rig_id
+            self.rig_combo.addItem(rid + (tag.get(origin(rid), "") if origin else ""), rid)
         self.rig_combo.blockSignals(False)
         self.reload_packages()
         cur_recipe = self.recipe_combo.currentData()

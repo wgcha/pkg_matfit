@@ -18,7 +18,7 @@ from ap_pkg_matfit.application.project_service import ProjectService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.rig_recipes import RigRecipeService
-from ap_pkg_matfit.application.rig_service import RigService
+from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, default_library_root
 from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -51,6 +51,7 @@ from ap_pkg_matfit.plugins.test_types.three_point import ThreePointBending
 from ap_pkg_matfit.worker import WorkerRuntime
 
 
+STANDIN_RIG_ID = "chit_standin"
 STANDIN_RIG = Path(__file__).resolve().parent / "resources" / "rigs" / "chit_standin" / "rig.k"
 
 
@@ -68,6 +69,8 @@ class AppOverrides:
     worker_launcher: WorkerLauncher | None = None
     # False면 launcher를 연결하지 않는다(시험·`--no-worker`): ensure_worker()는 아무것도 하지 않는다.
     launch_worker: bool = True
+    # 시험기·지그 전역 라이브러리 루트. None이면 AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더/library.
+    library_root: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -84,7 +87,8 @@ class App:
     virtual_test_service: object | None = None  # 단계 5
     profile_catalog: ProfileCatalog | None = None  # 프로필 조회(설계안 비교의 ExecutionProfile 등)
     user_settings: UserSettings | None = None   # 사용자별 설정(최근 프로젝트 등)
-    rigs: RigService | None = None              # 단계 8: 시험기(rig) 가져오기·역할·인터페이스
+    rigs: ProjectRigs | None = None             # 단계 8: 시험기(rig) — 프로젝트 복사본 + 전역 라이브러리 참조
+    fixture_library: FixtureLibrary | None = None  # 시험기·지그 전역 라이브러리(프로그램 단위)
     rig_recipes: RigRecipeService | None = None  # 단계 8: CHIT 시험 레시피 초안·미리보기·확정
     standin_rig: Path = STANDIN_RIG             # 단계 8: 대역 시험기 rig.k(내장 리소스)
     packages: PackageImportService | None = None  # 단계 9: 가져온 패키지(kind=imported)
@@ -145,8 +149,19 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                            lease_s=_default_profile(root, catalog, profile).lease_s)
     projects = ProjectService(files, CsvCurveImporter(files), catalog, registry)
     rig_io = LsDynaRigIO()
-    rigs = RigService(files, rig_io)
-    rig_recipes = RigRecipeService(files, rigs, rig_io, projects)
+    # 시험기·지그 전역 라이브러리(프로그램 단위). 프로젝트는 참조만 한다(application/rig_library.py).
+    fixture_library = FixtureLibrary(LocalProjectFiles(ov.library_root or default_library_root(
+        default_settings_path())), rig_io)
+    try:
+        fixture_library.ensure_builtin(STANDIN_RIG_ID, STANDIN_RIG)
+    except (MatfitError, OSError):
+        pass                                   # 내장 항목 갱신 실패는 치명적이지 않다(목록에서 빠질 뿐)
+    rigs = ProjectRigs(files, rig_io, fixture_library)
+    try:
+        rigs.migrate_to_library()              # 예전 프로젝트 복사본 → 라이브러리(복사만, 원본 유지)
+    except (MatfitError, OSError):
+        pass
+    rig_recipes = RigRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
     projects.attach_chit(rigs, rig_recipes, STANDIN_RIG)   # 템플릿 chit_impact용
     local_launcher = LocalWorkerLauncher(root, profile)
     presence: WorkerPresence = local_launcher.registry  # 프로젝트 worker 등록부(세대·heartbeat)
@@ -180,7 +195,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
                library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
-               standin_rig=STANDIN_RIG, packages=packages)
+               standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library)
 
 
 def _no_encoder(ref: str):
