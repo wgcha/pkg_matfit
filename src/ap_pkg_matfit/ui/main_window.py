@@ -68,6 +68,7 @@ class MainWindow(QMainWindow):
         self.pages["env"].project_open_requested.connect(self.project_open_requested)
         self.pages["env"].adaptive_changed.connect(self.pages["stage"].adaptive_check.setChecked)
         self.pages["data"].project_changed.connect(self.pages["model"].reload_project)
+        self.pages["data"].project_changed.connect(self.pages["stage"].cases_changed)
         self.pages["model"].chit.recipe_confirmed.connect(lambda *_a: self.pages["stage"].refresh_chit())
         self.event_bridge.event_received.connect(self._on_event)
         self.event_bridge.summary_changed.connect(self._on_summary)

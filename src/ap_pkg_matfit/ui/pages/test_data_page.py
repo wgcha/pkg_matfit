@@ -313,7 +313,8 @@ class TestDataPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.case_message.setText(describe_error(e))
             return
-        self.case_message.setText(f"케이스 {cid}를 삭제했습니다(데이터셋 파일은 남습니다).")
+        self.case_message.setText(f"케이스 {cid}를 삭제했습니다(데이터셋 파일은 남습니다)."
+                                  + self._app.project_service.recipe_refs_note())
         self.refresh_cases()
         self.project_changed.emit()
 

@@ -402,3 +402,20 @@ def test_bend_conditions_add_edit_fit_flag_and_delete(make_window, project):
     t.confirm = lambda _t: True
     assert t.delete_selected()
     assert app.project_service.load().case(cid) is None
+
+
+def test_delete_case_removes_it_from_stage_cases_column(make_window, project):
+    """3. 시험 데이터에서 케이스를 지우면 4. Stage 케이스 열과 레시피 파일에서도 빠진다."""
+    app = project.app()
+    win = make_window(app)
+    stage = win.pages["stage"]
+    stage.picker.set_path(project.recipe_path)
+    stage.load_recipe()
+    victim = stage.model.rows[0].cases[-1]
+    assert len(stage.model.rows[0].cases) >= 2
+    data = win.pages["data"]
+    data.select_case(victim)
+    data.delete_case()
+    assert all(victim not in r.cases for r in stage.model.rows)
+    assert victim not in (project.root / project.recipe_path).read_text(encoding="utf-8")
+    assert "레시피 단계에서도 뺐습니다" in data.case_message.text()
