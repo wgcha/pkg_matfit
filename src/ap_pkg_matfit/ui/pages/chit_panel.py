@@ -16,15 +16,18 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea,
-                               QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                               QListWidget, QListWidgetItem, QSpinBox, QSplitter, QTableWidgetItem, QTabWidget,
+                               QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.rig_recipes import snapshot_dir
+from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.ui import _files, chit_model as cm, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui._tasks import BackgroundTask
+from ap_pkg_matfit.ui.chit_diagram import ChitDiagram
 from ap_pkg_matfit.ui.mesh_view import ROLE_COLORS, MeshViewer
 from ap_pkg_matfit.ui.view_models import describe_error
 
@@ -225,6 +228,12 @@ class ChitPanel(QWidget):
         self.rig_board_note.setVisible(False)
         hl.addWidget(self.rig_board_note)
         hl.addLayout(grid)
+        self.diagram = ChitDiagram()            # 입력 변수 도식(포커스된 칸 강조)
+        dbox = QGroupBox("변수 도식 — 칸을 누르면 그 값이 빨간 치수선으로 표시됩니다")
+        dl = QVBoxLayout(dbox)
+        dl.setContentsMargins(6, 6, 6, 6)
+        dl.addWidget(self.diagram)
+        hl.addWidget(dbox)
         hl.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -320,11 +329,34 @@ class ChitPanel(QWidget):
         cl.addWidget(self.check_summary)
         cl.addWidget(self.checks_box)
         cl.addWidget(self.check_table, 1)
+        self.check_table.setMinimumHeight(110)
+        self.issue_list = QListWidget()         # 실패 위치(누르면 3D 강조·가이드)
+        self.issue_list.setMaximumHeight(72)
+        self.issue_list.setVisible(False)
+        self.issue_guide = QLabel("")
+        self.issue_guide.setWordWrap(True)
+        self.issue_guide.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.issue_guide.setVisible(False)
+        self.issue_field_btn = QPushButton("고칠 칸으로")
+        self.issue_field_btn.setToolTip("② 탭에서 이 실패를 고칠 입력 칸으로 이동합니다(도식에도 표시).")
+        self.issue_clear_btn = QPushButton("강조 해제")
+        ib = QHBoxLayout()
+        ib.setSpacing(6)
+        ib.addWidget(self.issue_field_btn)
+        ib.addWidget(self.issue_clear_btn)
+        ib.addStretch(1)
+        self.issue_bar = QWidget()
+        self.issue_bar.setLayout(ib)
+        ib.setContentsMargins(0, 0, 0, 0)
+        self.issue_bar.setVisible(False)
+        cl.addWidget(self.issue_list)
+        cl.addWidget(self.issue_guide)
+        cl.addWidget(self.issue_bar)
         right = QSplitter(Qt.Vertical)
         right.setChildrenCollapsible(False)
         right.addWidget(view)
         right.addWidget(checks)
-        right.setSizes([560, 250])
+        right.setSizes([520, 360])
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
         split.addWidget(setup)
@@ -334,6 +366,12 @@ class ChitPanel(QWidget):
         lay.setContentsMargins(0, 8, 0, 0)
         lay.addWidget(split, 1)
 
+        self._issues: list[Any] = []
+        self.issue_list.currentRowChanged.connect(self.select_issue)
+        self.check_table.cellClicked.connect(self._check_clicked)
+        self.issue_field_btn.clicked.connect(self.goto_issue_field)
+        self.issue_clear_btn.clicked.connect(lambda: self.select_issue(-1))
+        QApplication.instance().focusChanged.connect(self._focus_changed)  # type: ignore[union-attr]
         self._set_checks(None)
         self.import_btn.clicked.connect(self._pick_rig_file)
         self.standin_btn.clicked.connect(self.use_standin)
@@ -701,6 +739,8 @@ class ChitPanel(QWidget):
                   if k in roles.values()]
         kind = "경계면" if len(scene.quads) else "bbox 상자(메쉬 없음)"
         self.view_title.setText(f"시험기 {rec.model.rig_id} · 파트 역할")
+        if self._issues:                       # 3D가 시험기 보기로 바뀌면 실패 위치 강조는 맞지 않는다
+            self._set_issues([])
         self.viewer.set_faces(nodes, quads, colors, legend, label=f"{kind} {len(quads):,}",
                               home=cm.default_view(rec.config.interface.impact_axis),
                               impact_dir=cm.impact_direction(rec.config.interface.impact_axis))
@@ -885,6 +925,7 @@ class ChitPanel(QWidget):
         """하중 조건·시험기 PCB 사용 여부에 맞춰 지그·PCB 칸을 보이거나 숨긴다."""
         load = self.load_combo.currentData()
         rig_pcb = self._rig_pcb_hint
+        self.diagram.set_mode(str(load), bool(rig_pcb))
         self.groups["supports"].setVisible(load == "bending" and not rig_pcb)
         self.groups["plate"].setVisible(load == "compression" and not rig_pcb)
         self.groups["pcb"].setVisible(not rig_pcb)
@@ -898,6 +939,7 @@ class ChitPanel(QWidget):
             return
         self._update_tip_mass()
         self._update_visibility()
+        self.diagram.set_values({k: sp.value() for k, sp in self.spins.items()})
         load = self.load_combo.currentData()
         self.pocket_check.setEnabled(load == "compression" and self.side_combo.currentData() == "rear")
         problems = cm.check_values(self.values())
@@ -977,14 +1019,19 @@ class ChitPanel(QWidget):
         def work() -> object:
             recipes.save_draft(d)
             pv = recipes.generate(d)
-            return pv, cm.mesh_arrays(pv.mesh), cm.scene_arrays(pv.rig_scene)
+            m = d.chit.mesh
+            issues = [] if pv.ok else diagnose(pv.checks, pv.assembly, pv.mesh, pv.rig_parts, pv.rig_scene,
+                                               d.chit.load_type, float(m.gap_tolerance_mm),
+                                               float(m.min_scaled_jacobian), float(m.max_aspect_ratio))
+            return pv, cm.mesh_arrays(pv.mesh), cm.scene_arrays(pv.rig_scene), issues
 
         def done(res: object) -> None:
-            pv, arrays, scene = res  # type: ignore[misc]
+            pv, arrays, scene, issues = res  # type: ignore[misc]
             self._draft = pv.draft
             self._preview = pv
             self._preview_values = vals
             self._show_preview(pv, arrays, scene)
+            self._set_issues(issues)
             bad = [cm.CHECK_LABELS.get(c.name, c.name) for c in pv.checks if not c.passed]
             if self._confirm_after and not pv.ok:
                 self._confirm_after = False
@@ -1005,7 +1052,7 @@ class ChitPanel(QWidget):
         axis = pv.assembly.axis
         self.view_title.setText(f"{pv.draft.recipe_id} · {cm.LOAD_LABELS[pv.draft.chit.load_type]} · "
                                 f"{pv.draft.chit.side} · 충격 축 {axis}")
-        self.viewer.set_chit(nodes, els, epids, parts, (sn, sq) if len(sq) else None,
+        self.viewer.set_chit(nodes, els, epids, parts, (sn, sq, _sp) if len(sq) else None,
                              label=f"생성 요소 {len(els):,} · 고정 시험기 {kind} {len(sq):,}",
                              home=cm.default_view(axis), impact_dir=cm.impact_direction(axis),
                              back=cm.rear_view(axis))
@@ -1017,6 +1064,7 @@ class ChitPanel(QWidget):
             if w is not None:
                 w.deleteLater()
         self.check_table.setRowCount(0)
+        self._set_issues([])
         if mesh is None:
             self.check_summary.setText("검사 결과 없음")
             return
@@ -1035,8 +1083,92 @@ class ChitPanel(QWidget):
                                      c.limit, c.detail)):
                 it = QTableWidgetItem(v)
                 it.setToolTip(v)
+                it.setData(Qt.UserRole, c.name)
                 t.setItem(r, col, it)
         QTimer.singleShot(0, self._check_widths)
+
+    # ------------------------------------------------------------ 검사 실패 위치·가이드
+
+    def _set_issues(self, issues: list[Any]) -> None:
+        self._issues = list(issues)
+        self.issue_list.blockSignals(True)
+        self.issue_list.clear()
+        for i in self._issues:
+            amt = "" if i.amount is None else (f" · {i.amount:.3g} mm" if i.check != "scaled_jacobian"
+                                               and i.check != "aspect_ratio" else f" · {int(i.amount)}개")
+            it = QListWidgetItem(f"✕ {cm.CHECK_LABELS.get(i.check, i.check)} · {i.title}{amt}")
+            it.setToolTip(i.guide)
+            self.issue_list.addItem(it)
+        self.issue_list.setCurrentRow(-1)
+        self.issue_list.blockSignals(False)
+        on = bool(self._issues)
+        self.issue_list.setVisible(on)
+        self.issue_guide.setVisible(on)
+        self.issue_bar.setVisible(on)
+        self.issue_guide.setText("실패 위치를 누르면 3D에서 빨갛게 강조하고 수정 방법을 보여 줍니다." if on else "")
+        theme.set_tone(self.issue_guide, "")
+        self.viewer.canvas.set_highlight()
+        if on:
+            self.select_issue(0)
+
+    def select_issue(self, row: int) -> None:
+        """실패 위치 선택 → 3D 강조(영역 상자·관련 파트)·영역 확대, 가이드 표시. -1이면 해제."""
+        cv = self.viewer.canvas
+        if row < 0 or row >= len(self._issues):
+            self.issue_list.blockSignals(True)
+            self.issue_list.setCurrentRow(-1)
+            self.issue_list.blockSignals(False)
+            cv.set_highlight()
+            cv.fit()
+            self.issue_field_btn.setEnabled(False)
+            return
+        if self.issue_list.currentRow() != row:
+            self.issue_list.blockSignals(True)
+            self.issue_list.setCurrentRow(row)
+            self.issue_list.blockSignals(False)
+        i = self._issues[row]
+        boxes = [(i.lo, i.hi)] if i.lo is not None and i.hi is not None else []
+        cv.set_highlight(boxes, i.parts, i.rig_pids)
+        where = ""
+        if i.lo is not None and i.hi is not None:
+            c = [(a + b) / 2 for a, b in zip(i.lo, i.hi)]
+            where = f"\n위치(전역 중심): ({c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}) mm"
+        fields = [f for f in i.fields if f in self.spins and not self.spins[f].isHidden()]
+        flab = ", ".join(cm.field_label(f) for f in fields[:3])
+        self.issue_guide.setText(f"{i.guide}{where}" + (f"\n고칠 칸: {flab}" if flab else ""))
+        theme.set_tone(self.issue_guide, "danger")
+        self.issue_field_btn.setEnabled(bool(fields))
+
+    def _check_clicked(self, row: int, _col: int) -> None:
+        it = self.check_table.item(row, 0)
+        name = it.data(Qt.UserRole) if it is not None else None
+        k = next((n for n, i in enumerate(self._issues) if i.check == name), -1)
+        if k >= 0:
+            self.select_issue(k)
+
+    def goto_issue_field(self) -> bool:
+        row = self.issue_list.currentRow()
+        if row < 0 or row >= len(self._issues):
+            return False
+        key = next((f for f in self._issues[row].fields if f in self.spins and not self.spins[f].isHidden()), None)
+        if key is None:
+            return False
+        self.tabs.setCurrentIndex(1)
+        sp = self.spins[key]
+        sp.setFocus(Qt.OtherFocusReason)
+        sp.selectAll()
+        self.diagram.set_focus_key(key)
+        return True
+
+    def _focus_changed(self, _old: Any, new: Any) -> None:
+        """입력 칸 포커스 → 도식에서 그 변수 강조."""
+        w = new
+        while w is not None and w is not self:
+            for k, sp in self.spins.items():
+                if w is sp:
+                    self.diagram.set_focus_key(k)
+                    return
+            w = w.parentWidget()
 
     def _check_widths(self) -> None:
         hh = self.check_table.horizontalHeader()
