@@ -24,7 +24,8 @@ class LocalProjectFiles:  # ProjectFiles
     def write_bytes_atomic(self, rel: str, data: bytes, kind: str, format_version: int = 1) -> ArtifactRef:
         target = self._abs(rel)
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.parent / f".{target.name}.tmp-{uuid.uuid4().hex}"
+        # 임시 이름은 대상 이름과 무관하게 짧게: Windows MAX_PATH(260) 초과로 os.replace가 실패하지 않도록(이슈 #15)
+        tmp = target.parent / f".tmp-{uuid.uuid4().hex[:12]}"
         sha = sha256_bytes(data)
         try:
             with open(tmp, "wb") as f:
@@ -64,6 +65,13 @@ class LocalProjectFiles:  # ProjectFiles
 
     def exists(self, rel: str) -> bool:
         return self._abs(rel).is_file()
+
+    def list_names(self, rel_dir: str, prefix: str) -> list[str]:
+        """`rel_dir` 바로 아래에서 이름이 `prefix`로 시작하는 파일의 상대 경로(이름순)."""
+        d = self._abs(rel_dir)
+        if not d.is_dir():
+            return []
+        return sorted(f"{rel_dir}/{p.name}" for p in d.iterdir() if p.is_file() and p.name.startswith(prefix))
 
     def append_line(self, rel: str, line: str) -> None:
         """추가 전용 로그(jsonl). 결과 파일이 아니므로 원자적 교체 대상이 아니다."""

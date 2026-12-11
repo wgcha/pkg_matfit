@@ -189,6 +189,42 @@ def test_model_keywords(rb):
     assert sets[ids.set + 100] == [pid["bending_jig"]]
 
 
+def _contact_row(text: str, title: str) -> str:
+    lines = text.splitlines()
+    i = next(k for k, ln in enumerate(lines) if ln.endswith(title))
+    return lines[i + 2]
+
+
+@pytest.mark.parametrize("load_type,side", [("compression", "front"), ("compression", "rear"),
+                                            ("bending", "front"), ("bending", "rear")])
+def test_pcb_fixture_contact_uses_pcb_bottom_segments(load_type, side):
+    """이슈 #15: PCB↔고정구 접촉은 PCB 바닥면 segment set(sstyp 0) ↔ 고정구 part set(mstyp 2)."""
+    b = _recipe(load_type=load_type, side=side)
+    seg = {s.name: s for s in b.mesh.segment_sets}["pcb_bottom"]
+    pcb = next(p for p in b.mesh.parts if p.role == "board")
+    fixtures = [p.part_id for p in b.mesh.parts if p.role == "fixture"]
+    idx = {int(n): k for k, n in enumerate(b.mesh.node_ids)}
+    pts = b.mesh.nodes[[idx[int(n)] for n in np.asarray(seg.segments).ravel()]]
+    pcb_nodes = b.mesh.nodes[[idx[int(n)] for n in np.unique(b.mesh.elements[b.mesh.element_part_ids == pcb.part_id])]]
+    fx_nodes = b.mesh.nodes[[idx[int(n)] for n in np.unique(b.mesh.elements[np.isin(b.mesh.element_part_ids, fixtures)])]]
+    ax = int(np.argmax(np.ptp(pcb_nodes, axis=0) == np.ptp(pcb_nodes, axis=0).min()))   # PCB 두께 축
+    assert np.ptp(pts[:, ax]) == pytest.approx(0.0, abs=1e-9)
+    plane = pts[0, ax]
+    assert plane in (pcb_nodes[:, ax].min(), pcb_nodes[:, ax].max())
+    assert np.isclose(fx_nodes[:, ax], plane).any()            # 고정구 윗면과 같은 평면
+    text = chit_deck.model_text(b.recipe, b.mesh, _mid_map(b.recipe.ids.mid))
+    row = _contact_row(text, "matfit_pcb_fixture")
+    assert int(row[:10]) == seg.set_id and int(row[20:30]) == 0 and int(row[30:40]) == 2
+
+
+def test_legacy_recipe_without_pcb_bottom_keeps_part_set():
+    b = _recipe()
+    mesh = dataclasses.replace(b.mesh, segment_sets=tuple(s for s in b.mesh.segment_sets if s.name != "pcb_bottom"))
+    text = chit_deck.model_text(b.recipe, mesh, _mid_map(b.recipe.ids.mid))
+    row = _contact_row(text, "matfit_pcb_fixture")
+    assert int(row[:10]) == b.recipe.ids.set + 101 and int(row[20:30]) == 2 and "$# pcb_bottom" not in text
+
+
 def test_unbonded_layer_and_automatic_board_contacts():
     b = _recipe(bonded_emc=False, board="automatic")
     text = chit_deck.model_text(b.recipe, b.mesh, _mid_map(b.recipe.ids.mid))
@@ -258,6 +294,26 @@ def test_case_text_velocity_mass_and_material(rb):
     assert int(vel[:10]) == tip.part_id and int(vel[10:20]) == 2
     assert float(vel[30:40]) == -2500.0 and float(vel[40:50]) == 0.0 and float(vel[50:60]) == 0.0
     assert float(_kw_lines(text, "*CONTROL_TERMINATION")[0][:10]) == 2.6e-4
+
+
+def test_free_format_items_fit_20_chars():
+    """이슈 #15: 자유 형식 항목이 21자 이상이면 LS-DYNA가 Error 10459로 거부한다."""
+    ro = 3.048872014576385e-10
+    line = chit_deck._free((9000103, ro, 70000.0, 0.3, 0.0, -1.2345678901234567e-123, 0.0))
+    items = line.split(",")
+    assert all(len(it) <= chit_deck.FREE_ITEM_MAX for it in items), items
+    assert float(items[1]) == pytest.approx(ro, rel=1e-12)
+    assert float(items[5]) == pytest.approx(-1.2345678901234567e-123, rel=1e-11)
+
+
+def test_case_material_line_items_fit_20_chars(rb):
+    for v, m in ((2500.0, 5.6e-6), (1234.5678, 3.048872014576385e-6), (1.0, 1.0 / 3.0 * 1e-5)):
+        c = _case(rb, v=v, m=m)
+        text = chit_deck.case_text(c, rb.recipe, c.setup.output_request)
+        row = _kw_lines(text, "*MAT_ELASTIC")[0]
+        assert all(len(it) <= chit_deck.FREE_ITEM_MAX for it in row.split(",")), row
+        tip = next(p for p in rb.mesh.parts if p.role == "impactor")
+        assert float(row.split(",")[1]) * part_volume(rb.mesh, tip.part_id) == pytest.approx(m, rel=1e-9)
 
 
 def test_rigid_and_urethane_tip():
