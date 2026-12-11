@@ -368,6 +368,20 @@ def test_impact_point_refused_with_rig_board(panel, chit_app, pump):
     assert panel.add_impact_condition(1.0, 0.0) is None
 
 
+def test_new_draft_tip_mesh_is_smooth_and_summary(panel, chit_app, pump):
+    """새 초안은 팁 곡면 매끄러운 메쉬 기본값, 요약 줄에 분할·요소 수·Δt가 보인다."""
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("compression", "front")
+    assert panel.new_draft("t_tip")
+    assert panel.spins["mesh.tip_cap_size_mm"].value() == 1.0
+    assert panel.spins["mesh.tip_front_size_mm"].value() == 0.25
+    txt = panel.tip_mesh_label.text()
+    assert "원주 64" in txt and "팁 요소" in txt and "Δt" in txt
+    panel.set_value("mesh.tip_cap_size_mm", 0.0)
+    panel.set_value("mesh.tip_cap_angle_deg", 0.0)
+    assert "원주 16" in panel.tip_mesh_label.text()
+
+
 def test_rear_compression_groove_generates_and_diagram(panel, chit_app, pump):
     """후면 압축: 받침판 윗면 홈(관통 아님) + 홈 폭 칸·도식, 생성·검사 통과."""
     panel.tabs.setCurrentIndex(1)

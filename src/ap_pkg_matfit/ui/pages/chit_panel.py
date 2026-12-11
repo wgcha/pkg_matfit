@@ -175,6 +175,12 @@ class ChitPanel(QWidget):
         self.tip_mat_combo = QComboBox()
         for k, v in cm.TIP_MATERIALS.items():
             self.tip_mat_combo.addItem(v, k)
+        self.tip_mesh_label = QLabel("-")
+        self.tip_mesh_label.setWordWrap(True)
+        self.tip_mesh_label.setToolTip("팁 곡면(타격면)이 매끄럽도록 원주·반경 분할을 '곡면 요소'·'곡면 각도' 중 "
+                                       "작은 크기에 맞춰 자동으로 늘리고(직접 넣은 분할보다 작아지지 않음), "
+                                       "축 방향은 '앞면 첫 층'에서 1.25배씩 '팁 축 방향' 크기까지 키웁니다. "
+                                       "Δt는 팁 최소 길이 / 팁 재질 파속 추정이며, 모델 전체 Δt는 가장 작은 요소가 정합니다.")
         self.tip_mass_label = QLabel("-")
         self.tip_mass_label.setToolTip("지름·길이·곡률 R로 만든 팁 체적 × 재질 밀도(강체는 Steel 밀도). "
                                        "해석에 쓰는 질량은 케이스의 충격체 질량입니다.")
@@ -212,6 +218,8 @@ class ChitPanel(QWidget):
                 form.addRow("회전", self.rot_combo)
             if gk == "tip":
                 form.addRow("계산 질량", self.tip_mass_label)
+            if gk == "mesh":
+                form.addRow(self.tip_mesh_label)
             self.groups[gk] = box
             cols[_GROUP_COLUMN[gk]].addWidget(box)
         for c in cols:
@@ -1023,6 +1031,7 @@ class ChitPanel(QWidget):
             return
         self._sync_point()
         self._update_tip_mass()
+        self.tip_mesh_label.setText(cm.tip_mesh_summary(self.values()))
         self._update_visibility()
         self.diagram.set_values({**{k: sp.value() for k, sp in self.spins.items()},
                                  "side": self.side_combo.currentData()})

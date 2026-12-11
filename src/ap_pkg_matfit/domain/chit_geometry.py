@@ -14,6 +14,7 @@ import numpy as np
 from .chit_spec import (
     BoxPart,
     ChitAssembly,
+    ChitMeshSpec,
     ChitSpec,
     ElasticSpec,
     LoadType,
@@ -235,6 +236,12 @@ def default_spec(rig_parts: Sequence[RigPart], config: RigConfig, load_type: Loa
                     placement=placement, tip=tip, rig_board_pid=rig_board_pid)
 
 
+# 새 초안의 메쉬 기본값: 팁 곡면이 매끄럽도록(곡면 1 mm·3°, 앞면 첫 층 0.25 mm → 축 2 mm까지 증가).
+# ChitMeshSpec() 기본값(끔)은 예전 레시피 메쉬를 그대로 두기 위한 것이다.
+NEW_DRAFT_MESH = ChitMeshSpec(tip_axial_size_mm=2.0, tip_cap_size_mm=1.0, tip_cap_angle_deg=3.0,
+                              tip_front_size_mm=0.25)
+
+
 # ---------------------------------------------------------------- 사양 검사
 
 def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
@@ -313,6 +320,11 @@ def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     q = m.tip_quadrant_divisions
     if not (isinstance(q, int) and not isinstance(q, bool) and q >= 2 and q % 2 == 0):
         bad("mesh.tip_quadrant_divisions", f"2 이상 짝수여야 한다: {q!r}")
+    for f in ("tip_cap_size_mm", "tip_cap_angle_deg", "tip_front_size_mm"):
+        if not (_fin(getattr(m, f)) and getattr(m, f) >= 0):
+            bad(f"mesh.{f}", "0(끔) 이상이어야 한다")
+    if _fin(m.tip_cap_angle_deg) and m.tip_cap_angle_deg >= 45:
+        bad("mesh.tip_cap_angle_deg", "45° 미만이어야 한다")
     if not (_fin(m.tip_core_fraction) and 0 < m.tip_core_fraction < 1):
         bad("mesh.tip_core_fraction", "0과 1 사이여야 한다")
     if not (_fin(m.min_scaled_jacobian) and -1 <= m.min_scaled_jacobian < 1):

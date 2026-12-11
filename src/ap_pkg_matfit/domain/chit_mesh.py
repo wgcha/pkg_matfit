@@ -259,11 +259,77 @@ def _disk(r: float, q: int, m: int, core_fraction: float) -> tuple[np.ndarray, n
     return pts, qa, cid(q // 2, q // 2)
 
 
+TIP_MAX_DIVISIONS = 96                 # 자동 분할 상한(사분면·반경 각각)
+TIP_GROWTH = 1.25                      # 앞면 첫 층 → 축 방향 크기까지 층 두께 증가비
+
+
+@dataclass(frozen=True, slots=True)
+class TipMeshPlan:
+    """팁 메쉬 계획(메쉬·UI 표시 공용): 실제 분할, 층 경계 τ(0 = 앞면, 1 = 뒷면), 요소 수·최소 길이."""
+    quadrant_divisions: int
+    radial_divisions: int
+    tau: tuple[float, ...]
+    target_size_mm: float | None          # 곡면 목표 크기(크기·각도 중 작은 값), 끄면 None
+    capped: bool                          # 자동 분할이 상한에 걸렸다
+    quads_per_layer: int
+    elements: int
+    min_edge_mm: float                    # 대략값: 앞면 층 두께·곡면 면 내 크기 중 최소
+    rim_facet_deg: float                  # 원주 한 칸 각(360 / 원주 분할)
+    cap_facet_deg: float | None           # 곡면 가장자리 이웃 면 법선 각(평팁 None)
+
+
+def tip_mesh_plan(diameter: float, length: float, cap_radius: float | None, spec: ChitMeshSpec) -> TipMeshPlan:
+    r = float(diameter) / 2.0
+    q, m = int(spec.tip_quadrant_divisions), int(spec.tip_radial_divisions)
+    s = float(spec.tip_core_fraction) * r / math.sqrt(2.0)
+    R = None if not cap_radius else float(cap_radius)
+    targets = []
+    if spec.tip_cap_size_mm > 0:
+        targets.append(float(spec.tip_cap_size_mm))
+    if spec.tip_cap_angle_deg > 0 and R is not None:
+        targets.append(R * math.radians(float(spec.tip_cap_angle_deg)))
+    h = min(targets) if targets else None
+    capped = False
+    if h is not None and h > 0:
+        q_need = max(math.ceil(math.pi * r / (2.0 * h) - 1e-9), math.ceil(2.0 * s / h - 1e-9))
+        q_need += q_need % 2                                  # 중심 절점(이력 절점)이 있으려면 짝수
+        m_need = math.ceil((r - s) / h - 1e-9)
+        capped = q_need > TIP_MAX_DIVISIONS or m_need > TIP_MAX_DIVISIONS
+        q = max(q, min(q_need, TIP_MAX_DIVISIONS))
+        m = max(m, min(m_need, TIP_MAX_DIVISIONS))
+    L = float(length)
+    amax = float(spec.tip_axial_size_mm)
+    if spec.tip_front_size_mm > 0 and spec.tip_front_size_mm < amax:
+        th, t = [], float(spec.tip_front_size_mm)
+        while sum(th) + t < L - 1e-9:
+            th.append(t)
+            t = min(t * TIP_GROWTH, amax)
+        rest = L - sum(th)
+        if th and rest < 0.5 * th[-1]:
+            th[-1] += rest                                    # 너무 얇은 마지막 층은 앞 층에 합친다
+        else:
+            th.append(rest)
+        z = np.concatenate([[0.0], np.cumsum(th)])
+        tau = tuple(float(v) for v in z / z[-1])
+    else:
+        nz = max(1, math.ceil(L / amax - 1e-9))
+        tau = tuple(lv / nz for lv in range(nz + 1))
+    nz = len(tau) - 1
+    qpl = q * q + 4 * q * m
+    inplane = min(math.pi * r / (2.0 * q), 2.0 * s / q, (r - s) / m) if r > 0 else 0.0
+    first = (tau[1] - tau[0]) * L if nz else L
+    cap_deg = None
+    if R is not None and R > 0:
+        cap_deg = math.degrees(max(math.pi * r / (2.0 * q), (r - s) / m) / R)
+    return TipMeshPlan(q, m, tau, h, capped, qpl, qpl * nz, min(inplane, first), 360.0 / (4 * q), cap_deg)
+
+
 def _tip_block(asm: ChitAssembly, spec: ChitMeshSpec) -> tuple[np.ndarray, np.ndarray, int, np.ndarray]:
     """팁: (정준 절점, hexa, 뒷면 중심 지역 인덱스, 앞면 사각형(바깥 −n) 지역 인덱스)."""
     tp = asm.tip
     r = tp.diameter / 2.0
-    q, m = int(spec.tip_quadrant_divisions), int(spec.tip_radial_divisions)
+    plan = tip_mesh_plan(tp.diameter, tp.length, tp.cap_radius, spec)
+    q, m = plan.quadrant_divisions, plan.radial_divisions
     pts2, quads, center = _disk(r, q, m, float(spec.tip_core_fraction))
     K = len(pts2)
     rho = np.hypot(pts2[:, 0], pts2[:, 1])
@@ -272,12 +338,12 @@ def _tip_block(asm: ChitAssembly, spec: ChitMeshSpec) -> tuple[np.ndarray, np.nd
     else:
         R = float(tp.cap_radius)
         sag = R - np.sqrt(np.maximum(R * R - rho * rho, 0.0))
-    nz = max(1, math.ceil(tp.length / spec.tip_axial_size_mm - 1e-9))
+    nz = len(plan.tau) - 1
     front = tp.apex_n + sag
     back = tp.apex_n + tp.length
     layers = []
     for lv in range(nz + 1):
-        tau = lv / nz
+        tau = plan.tau[lv]
         n = front + (back - front) * tau if lv < nz else np.full(K, back)
         layers.append(np.stack([n, tp.center_a + pts2[:, 0], tp.center_b + pts2[:, 1]], axis=1))
     pts = np.concatenate(layers)
