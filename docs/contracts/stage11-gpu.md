@@ -1,4 +1,4 @@
-# 단계 10 — GPU Dyna 실행 프로필·결과 판독·LS-DYNA 검증
+# 단계 11 — GPU Dyna 실행 프로필·결과 판독·LS-DYNA 검증
 
 근거: 이슈 #34(GPU Dyna 사용 설명서, Phase 4 출력 가이드). GPU Dyna는 LS-DYNA 키파일을 그대로 읽어 풀고
 결과를 CSV로 낸다. 같은 덱 빌더(`lsdyna@1`)를 쓰고 실행 명령·판독기만 바꾼다.
