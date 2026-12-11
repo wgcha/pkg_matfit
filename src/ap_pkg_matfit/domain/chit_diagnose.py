@@ -57,7 +57,7 @@ def _field_label(key: str) -> str:
     g, _, f = key.partition(".")
     name = {"offset_a_mm": "오프셋 a", "offset_b_mm": "오프셋 b", "thickness_mm": "두께", "size_a_mm": "크기 a",
             "size_b_mm": "크기 b", "initial_gap_mm": "초기 간격", "diameter_mm": "지름",
-            "pocket_clearance_mm": "창 여유", "span_mm": "간격"}.get(f, f)
+            "pocket_clearance_mm": "창 여유", "groove_width_mm": "홈 폭", "span_mm": "간격"}.get(f, f)
     return f"{_GROUP_LABEL.get(g, g)} {name}"
 
 
@@ -239,10 +239,10 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
         if pk:
             lo = np.min([P.box[p][0] for p in pk], axis=0)
             hi = np.max([P.box[p][1] for p in pk], axis=0)
-            out.append(CheckIssue("rear_clearance", "후면 패키지 ↔ 받침판 창·지지", None, _v3(lo), _v3(hi), sel, (),
-                                  ("plate.pocket_clearance_mm", "plate.offset_a_mm", "plate.offset_b_mm",
+            out.append(CheckIssue("rear_clearance", "후면 패키지 ↔ 받침판 홈·지지", None, _v3(lo), _v3(hi), sel, (),
+                                  ("plate.groove_width_mm", "plate.offset_a_mm", "plate.offset_b_mm",
                                    "supports.span_mm"),
-                                  "후면 패키지가 받침판 창(또는 지지 사이)에 들어가지 않습니다. '받침판 창 여유'나 "
+                                  "후면 패키지가 받침판 홈(또는 지지 사이)에 들어가지 않습니다. '받침판 홈 폭'이나 "
                                   "'지그 지지 간격'을 키우거나, 패키지와 받침판의 오프셋 a·b를 맞추세요."))
 
     if failed & {"scaled_jacobian", "aspect_ratio"} and len(P.eidx):

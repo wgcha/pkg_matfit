@@ -175,7 +175,7 @@ def test_model_keywords(rb):
         assert kw not in kws, kw
     ids = rb.recipe.ids
     cids = [int(m.group(1)) for m in re.finditer(r"^\s*(\d+)matfit_", text, re.M)]
-    assert cids == [ids.contact + k for k in range(4)]
+    assert cids == [ids.contact + k for k in range(5)]          # 고정 4 + 후면 압축 홈 접촉
     # 장착 파트 세트는 rig mount PID, 대상 세트 = 층 + PCB
     sets = {}
     lines = text.splitlines()
@@ -187,6 +187,9 @@ def test_model_keywords(rb):
     assert sets[ids.set + 103] == [10011]
     assert sets[ids.set + 102] == [pid["die"], pid["emc"], pid["pcb"]]
     assert sets[ids.set + 100] == [pid["bending_jig"]]
+    assert sets[ids.set + 104] == [pid["die"], pid["emc"]]       # 홈 접촉: 패키지 층 ↔ 받침판
+    row = _contact_row(text, "matfit_package_groove")
+    assert [int(row[k:k + 10]) for k in range(0, 40, 10)] == [ids.set + 104, ids.set + 100, 2, 2]
 
 
 def _contact_row(text: str, title: str) -> str:
@@ -230,8 +233,8 @@ def test_unbonded_layer_and_automatic_board_contacts():
     text = chit_deck.model_text(b.recipe, b.mesh, _mid_map(b.recipe.ids.mid))
     ids = b.recipe.ids
     cids = [int(m.group(1)) for m in re.finditer(r"^\s*(\d+)matfit_", text, re.M)]
-    assert cids == [ids.contact + k for k in range(5)]
-    assert text.count("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID") == 3
+    assert cids == [ids.contact + k for k in range(6)]
+    assert text.count("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID") == 4
     assert text.count("*CONTACT_TIED_SURFACE_TO_SURFACE_ID") == 1
 
 

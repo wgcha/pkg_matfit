@@ -130,10 +130,13 @@ def test_box_volume_and_window_cells_removed():
     pid = _part(mesh, "bending_jig").part_id
     el = mesh.elements[mesh.element_part_ids == pid]
     cen = to_canonical("-x", asm.origin, mesh.nodes[np.searchsorted(mesh.node_ids, el)].mean(axis=1))
-    inside = (cen[:, 1] > a0) & (cen[:, 1] < a1) & (cen[:, 2] > b0) & (cen[:, 2] < b1)
+    n0 = plate.window_n0
+    inside = (cen[:, 0] > n0) & (cen[:, 1] > a0) & (cen[:, 1] < a1) & (cen[:, 2] > b0) & (cen[:, 2] < b1)
     assert not inside.any()
+    floor = (cen[:, 0] < n0) & (cen[:, 1] > a0) & (cen[:, 1] < a1)
+    assert floor.any()                                  # 홈 바닥은 남는다(관통 아님)
     p = spec.plate
-    expect = p.thickness_mm * (p.size_a_mm * p.size_b_mm - (a1 - a0) * (b1 - b0))
+    expect = p.thickness_mm * p.size_a_mm * p.size_b_mm - (p.thickness_mm - n0) * (a1 - a0) * (b1 - b0)
     assert part_volume(mesh, pid) == pytest.approx(expect, rel=1e-9)
     # 창 안에 고아 절점 없음
     used = np.unique(mesh.elements)
@@ -219,5 +222,8 @@ def test_rig_clearance_detects_overlap():
 def test_rear_clearance_values():
     mesh, _, asm, spec = _build("compression", "rear")
     c = _check(mesh, "rear_clearance")
-    assert c.passed and c.value == pytest.approx(spec.plate.pocket_clearance_mm)
+    # 장착면 = 패키지 바닥 n(6.5), 홈 옆벽 = 홈 반폭 15 − 패키지 반폭 7
+    assert c.passed and c.value == pytest.approx(6.5) and "bending_jig 홈=8" in c.detail
+    assert "홈 바닥" not in c.detail                    # 패키지가 홈 바닥에 면 접촉(겹침 아님)
+    assert _check(mesh, "penetration").passed
     assert _check(_build("bending", "front")[0], "rear_clearance").value is None

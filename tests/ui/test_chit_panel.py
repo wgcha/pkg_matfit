@@ -366,3 +366,20 @@ def test_impact_point_refused_with_rig_board(panel, chit_app, pump):
     assert not panel.point_box.isEnabled()
     assert not panel.apply_impact_point(1.0, 0.0)
     assert panel.add_impact_condition(1.0, 0.0) is None
+
+
+def test_rear_compression_groove_generates_and_diagram(panel, chit_app, pump):
+    """후면 압축: 받침판 윗면 홈(관통 아님) + 홈 폭 칸·도식, 생성·검사 통과."""
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("compression", "rear")
+    assert panel.new_draft("t_rear")
+    assert panel.spins["plate.groove_width_mm"].value() == 30.0
+    panel._focus_changed(None, panel.spins["plate.groove_width_mm"])
+    assert panel.diagram._rear_groove() and panel.diagram.focus_key == "plate.groove_width_mm"  # noqa: SLF001
+    panel.diagram.grab()
+    assert panel.generate()
+    _idle(panel, pump)
+    ct = panel.check_table
+    assert all(ct.item(r, 1).text() == "통과" for r in range(ct.rowCount()))
+    panel.viewer.explode_check.setChecked(True)
+    panel.viewer.canvas.grab()

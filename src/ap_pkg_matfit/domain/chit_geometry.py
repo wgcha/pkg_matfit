@@ -277,6 +277,8 @@ def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
         elastic(p.material, "plate.material")
         if not (_fin(p.pocket_clearance_mm) and p.pocket_clearance_mm >= 0):
             bad("plate.pocket_clearance_mm", "0 이상이어야 한다")
+        if not _pos(p.groove_width_mm):
+            bad("plate.groove_width_mm", "0보다 커야 한다")
     if spec.load_type == "bending" and s is None:
         bad("supports", "bending에는 지지(supports)가 필요하다")
     if spec.load_type == "compression" and p is None:
@@ -349,15 +351,17 @@ def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
 
     if spec.side == "rear" and spec.load_type == "compression" and p is not None:
         if not p.pocket:
-            bad("plate.pocket", "rear·compression은 받침판 관통 창이 필요하다(pocket=False면 패키지가 받침판과 겹친다)")
-        else:
-            c = float(p.pocket_clearance_mm)
-            if (pkg_a[0] - c <= p.offset_a_mm - p.size_a_mm / 2 or pkg_a[1] + c >= p.offset_a_mm + p.size_a_mm / 2
-                    or pkg_b[0] - c <= p.offset_b_mm - p.size_b_mm / 2
-                    or pkg_b[1] + c >= p.offset_b_mm + p.size_b_mm / 2):
-                bad("plate.pocket_clearance_mm", "관통 창(패키지 외곽 + clearance)이 받침판 안에 들어가지 않는다")
+            bad("plate.pocket", "rear·compression은 받침판 홈이 필요하다(pocket=False면 패키지가 받침판과 겹친다)")
+        elif _pos(p.groove_width_mm):
+            g0, g1 = groove_span_a(p, pkg_a)
+            if g0 < p.offset_a_mm - p.size_a_mm / 2 - 1e-9 or g1 > p.offset_a_mm + p.size_a_mm / 2 + 1e-9:
+                bad("plate.groove_width_mm", "홈(패키지 a 중심 ± 폭/2)이 받침판 a 범위를 넘는다")
+            if pkg_a[0] < g0 + tol or pkg_a[1] > g1 - tol:
+                bad("plate.groove_width_mm",
+                    f"홈 폭 {p.groove_width_mm:.6g} mm가 패키지 a 폭 {pkg_a[1] - pkg_a[0]:.6g} mm + 2×허용차보다 좁다")
         if H > p.thickness_mm - tol:
-            bad("plate.thickness_mm", f"rear·compression: 패키지 높이 {H:.6g} mm가 받침판 두께 − 허용차보다 크다")
+            bad("plate.thickness_mm", f"rear·compression: 패키지 높이 {H:.6g} mm(홈 깊이)가 받침판 두께 − 허용차보다 크다"
+                                      "(홈 바닥이 남지 않는다)")
     if spec.side == "rear" and spec.load_type == "bending" and s is not None:
         if H > s.thickness_mm - tol:
             bad("supports.thickness_mm",
@@ -369,6 +373,13 @@ def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
 
 
 # ---------------------------------------------------------------- 조립
+
+def groove_span_a(plate: PlateSpec, pkg_a: tuple[float, float]) -> tuple[float, float]:
+    """후면 압축 받침판 홈의 a 범위: 패키지 a 중심 ± groove_width/2."""
+    c = (float(pkg_a[0]) + float(pkg_a[1])) / 2
+    w = float(plate.groove_width_mm) / 2
+    return c - w, c + w
+
 
 def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSpec,
                    pkg: PackageSpec) -> ChitAssembly:
@@ -408,15 +419,19 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
         assert p is not None
         a0, a1 = p.offset_a_mm - p.size_a_mm / 2, p.offset_a_mm + p.size_a_mm / 2
         b0, b1 = p.offset_b_mm - p.size_b_mm / 2, p.offset_b_mm + p.size_b_mm / 2
-        window = None
-        if spec.side == "rear":
-            c = float(p.pocket_clearance_mm)
-            window = (ca - pa / 2 - c, ca + pa / 2 + c, cb - pb / 2 - c, cb + pb / 2 + c)
+        window, window_n0 = None, None
+        if spec.side == "rear":       # 윗면 홈: a = 패키지 중심 ± 폭/2, b = 받침판 전체, 깊이 = 패키지 높이
             if pkg.kind == "imported":
-                fa0, fa1, fb0, fb1 = package_footprint(spec, pkg)
-                window = (fa0 - c, fa1 + c, fb0 - c, fb1 + c)
+                fa0, fa1, _fb0, _fb1 = package_footprint(spec, pkg)
+                h = package_height(pkg)
+            else:
+                fa0, fa1 = ca - pa / 2, ca + pa / 2
+                h = sum(float(la.thickness_mm) for la in pkg.layers)
+            g0, g1 = groove_span_a(p, (fa0, fa1))
+            window = (g0, g1, b0, b1)
+            window_n0 = float(p.thickness_mm) - h
         boxes.append(BoxPart(PLATE, "fixture", f"fixture:{PLATE}", (0.0, a0, b0),
-                             (float(p.thickness_mm), a1, b1), window))
+                             (float(p.thickness_mm), a1, b1), window, window_n0))
         base_top = float(p.thickness_mm)
     else:
         s = spec.supports
