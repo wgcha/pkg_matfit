@@ -16,9 +16,11 @@ def _fields(state, mat):
 def test_parameter_table_and_roles():
     specs = {s.name: s for s in PlasticErosion().parameters()}
     assert list(specs) == ["rho", "nu", "static_e", "sigma_y", "etan", "dynamic_e", "tens_stress",
-                           "tens_strain", "comp_pressure", "comp_strain"]
-    assert {n for n, s in specs.items() if s.role == "fixed"} == {"rho", "nu"}
-    assert {n for n, s in specs.items() if s.role == "static"} == {"static_e", "sigma_y", "etan"}
+                           "tens_strain", "comp_pressure", "comp_strain", "swift_k", "swift_e0", "swift_n",
+                           "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max"]
+    assert {n for n, s in specs.items() if s.role == "fixed"} == {"rho", "nu", "curve_eps_max"}
+    assert {n for n, s in specs.items() if s.role == "static"} == {
+        "static_e", "sigma_y", "etan", "swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight"}
     assert {n for n, s in specs.items() if s.role == "dynamic"} == {
         "dynamic_e", "tens_stress", "tens_strain", "comp_pressure", "comp_strain"}
     assert {n for n, s in specs.items() if not s.optional} == {"rho", "nu", "static_e"}

@@ -1,6 +1,7 @@
 """재료 모델 `plastic_erosion@1` (설계서 §11-3).
 
-Stage 1 탄소성(`*MAT_024`, `sigma_y` 없으면 탄성 `*MAT_001`), Stage 2 `*MAT_ADD_EROSION` 인장·압축 분리.
+Stage 1 탄소성(`*MAT_024`, `sigma_y`·경화식 계수 없으면 탄성 `*MAT_001`), Stage 2 `*MAT_ADD_EROSION` 인장·압축 분리.
+경화는 이선형(`sigma_y`, `etan`) 또는 경화식 계수(Swift·Hockett-Sherby·가중 조합, `domain.hardening`) 중 하나.
 층별 재료 모드(`resolve(values, modes)`)로 재료마다 elastic/plastic/plastic_erosion을 강제할 수 있다.
 파라미터 키는 `<material>.<name>`이며 `parameters()`는 재료와 무관한 `name` 목록을 돌려준다.
 """
@@ -12,6 +13,7 @@ from collections.abc import Sequence
 
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.hardening import law_fields, law_from_params
 from ap_pkg_matfit.domain.materials import MaterialProps, MaterialState, ParameterSet, ParameterSpec
 
 _KEY_RE = re.compile(r"^([a-z0-9_]+)\.([a-z0-9_]+)$")
@@ -32,6 +34,23 @@ _SPECS: tuple[ParameterSpec, ...] = (
                   description="mxpres"),
     ParameterSpec("comp_strain", U.DIMENSIONLESS, 1e-4, 1.0, None, "dynamic", optional=True,
                   description="mneps = -값"),
+    # 경화식 계수(domain.hardening). HS 초기 항복은 sigma_y.
+    ParameterSpec("swift_k", U.STRESS, 1.0, 1e5, None, "static", optional=True,
+                  description="Swift K: σ = K(ε0+εp)^n"),
+    ParameterSpec("swift_e0", U.DIMENSIONLESS, 1e-6, 1.0, None, "static", optional=True,
+                  description="Swift ε0"),
+    ParameterSpec("swift_n", U.DIMENSIONLESS, 1e-3, 1.0, None, "static", optional=True,
+                  description="Swift n"),
+    ParameterSpec("hs_sat", U.STRESS, 1.0, 1e5, None, "static", optional=True,
+                  description="Hockett-Sherby σs: σ = σs − (σs−σy)exp(−m εp^p)"),
+    ParameterSpec("hs_m", U.DIMENSIONLESS, 1e-3, 1e3, None, "static", optional=True,
+                  description="Hockett-Sherby m"),
+    ParameterSpec("hs_p", U.DIMENSIONLESS, 0.05, 3.0, None, "static", optional=True,
+                  description="Hockett-Sherby p"),
+    ParameterSpec("hs_weight", U.DIMENSIONLESS, 0.0, 1.0, None, "static", optional=True,
+                  description="조합 Swift 몫 α: σ = α·Swift + (1−α)·HS"),
+    ParameterSpec("curve_eps_max", U.DIMENSIONLESS, 0.05, 5.0, None, "fixed", optional=True,
+                  description="경화 곡선 표 끝 소성변형률(기본 1.0)"),
 )
 _BY_NAME = {s.name: s for s in _SPECS}
 # 침식 필드: 파라미터 → (해석 필드, 부호)
@@ -81,9 +100,12 @@ class PlasticErosion:
             for req in ("rho", "nu", "static_e"):
                 if req not in p:
                     bad(f"{mat}.{req}", "필수 파라미터 누락")
-            if mode in ("plastic", "plastic_erosion") and "sigma_y" not in p:
-                bad(f"{mat}.sigma_y", f"재료 모드 {mode}에는 sigma_y가 필요하다")
-            if mode != "elastic" and "etan" in p and "sigma_y" not in p:
+            law, law_errs = law_from_params(p)
+            for name, msg in law_errs:
+                bad(f"{mat}.{name}", msg)
+            if mode in ("plastic", "plastic_erosion") and "sigma_y" not in p and law is None and not law_errs:
+                bad(f"{mat}.sigma_y", f"재료 모드 {mode}에는 sigma_y 또는 경화식 계수가 필요하다")
+            if mode != "elastic" and "etan" in p and "sigma_y" not in p and law is None and not law_errs:
                 bad(f"{mat}.etan", "etan은 sigma_y 없이 줄 수 없다")
             fields: dict[str, float] = {}
             if "rho" in p:
@@ -93,7 +115,12 @@ class PlasticErosion:
             e = p.get("dynamic_e", p.get("static_e"))
             if e is not None:
                 fields["e"] = e
-            if mode != "elastic" and "sigma_y" in p:
+            if mode != "elastic" and law is not None:
+                # sigy·etan은 등가 이선형(근사 솔버용), LS-DYNA 인코더는 hr_* 계수로 곡선 표를 쓴다.
+                fields["sigy"] = law.initial_yield()
+                fields["etan"] = law.equivalent_etan(fields.get("e", p.get("static_e", 1.0)))
+                fields.update(law_fields(law))
+            elif mode != "elastic" and "sigma_y" in p:
                 fields["sigy"] = p["sigma_y"]
                 fields["etan"] = p.get("etan", 0.0)
             if mode in ("auto", "plastic_erosion"):

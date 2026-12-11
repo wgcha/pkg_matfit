@@ -47,6 +47,7 @@ _ALIASES: dict[str, tuple[str, bool]] = {
     "*MAT_ADD_EROSION": (KW_EROSION, False),
 }
 _STRUCTURAL = ("*KEYWORD", "*END")
+_PASSTHROUGH = ("*DEFINE_CURVE",)   # 경화식 곡선 표(LCSS). 판독은 `$# matfit-hr` 계수 줄로 한다.
 
 
 def _normalize_keywords(text: str) -> str:
@@ -59,8 +60,11 @@ def _normalize_keywords(text: str) -> str:
             kw = line.strip().split()[0].upper()
             if kw in _STRUCTURAL:
                 continue
+            if kw in _PASSTHROUGH:
+                out.append(kw)
+                continue
             if kw not in _ALIASES:
-                raise MatfitError(ErrorCode.CARD_INVALID, f"지원하지 않는 키워드 {kw}(*MAT_024/001 + *MAT_ADD_EROSION만)")
+                raise MatfitError(ErrorCode.CARD_INVALID, f"지원하지 않는 키워드 {kw}(*MAT_024/001 + *MAT_ADD_EROSION + *DEFINE_CURVE만)")
             target, titled = _ALIASES[kw]
             out.append(target)
             if not titled and target != KW_EROSION:
