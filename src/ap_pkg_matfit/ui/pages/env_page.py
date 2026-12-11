@@ -17,6 +17,7 @@ from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
+from ap_pkg_matfit.ui.pages.fixture_library_panel import FixtureLibraryPanel
 from ap_pkg_matfit.ui.pages.solver_profiles import SolverProfilePanel, kind_text, source_text
 from ap_pkg_matfit.ui.recent_projects import list_entries
 from ap_pkg_matfit.ui.stage_model import ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, StageModel
@@ -224,11 +225,19 @@ class EnvPage(QWidget):
         sl.setContentsMargins(0, 8, 0, 0)
         sl.addWidget(self.solver_profiles, 1)
 
+        # ---- 시험기·지그 전역 라이브러리(프로그램 단위 등록, 프로젝트는 참조만)
+        self.fixture_library = FixtureLibraryPanel(getattr(app, "fixture_library", None))
+        fixtures = QWidget()
+        fl = theme.page_layout(fixtures)
+        fl.setContentsMargins(0, 8, 0, 0)
+        fl.addWidget(self.fixture_library, 1)
+
         self.sub_tabs = QTabWidget()
         self.sub_tabs.addTab(basic, "프로젝트·점검")
         self.sub_tabs.addTab(solver, "솔버 실행 프로필")
         self.sub_tabs.addTab(adv, "고급")
-        self.solver_tab_index, self.advanced_tab_index = 1, 2
+        self.sub_tabs.addTab(fixtures, "시험기·지그 라이브러리")
+        self.solver_tab_index, self.advanced_tab_index, self.fixture_tab_index = 1, 2, 3
         lay = theme.page_layout(self)
         lay.addWidget(self.sub_tabs, 1)
 

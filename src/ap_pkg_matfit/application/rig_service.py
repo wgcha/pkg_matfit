@@ -97,17 +97,40 @@ def default_interface(model: RigModel, roles: Sequence[tuple[int, PartRole]]) ->
 
 
 class RigService:
-    def __init__(self, files: ProjectFiles, io: RigKeywordIO) -> None:
+    """`base_dir` 아래에 rig를 둔다. 프로젝트는 기본값 `inputs/fixtures`, 전역 라이브러리는 `rigs`·`jigs`."""
+
+    def __init__(self, files: ProjectFiles, io: RigKeywordIO, base_dir: str = FIXTURES_DIR) -> None:
         self._files = files
         self._io = io
+        self._base = base_dir.rstrip("/")
         self._mesh_cache: dict[str, RigMesh | None] = {}
         self._scene_cache: dict[tuple[str, tuple[int, ...]], RigScene] = {}
 
+    # -------------------------------------------------------------- 경로
+
+    def _src(self, rig_id: str) -> str:
+        return f"{self._base}/{rig_id}/rig.k"
+
+    def _json(self, rig_id: str) -> str:
+        return f"{self._base}/{rig_id}/rig.json"
+
+    def _inc(self, rig_id: str, name: str) -> str:
+        return f"{self._base}/{rig_id}/includes/{name}"
+
+    @property
+    def _index_file(self) -> str:
+        return f"{self._base}/index.json"
+
+    def exists(self, rig_id: str) -> bool:
+        return bool(isinstance(rig_id, str) and _ID_RE.match(rig_id) and self._files.exists(self._json(rig_id)))
+
     # -------------------------------------------------------------- 가져오기·조회
 
-    def import_rig(self, source: Path, rig_id: str, includes: Sequence[Path] = ()) -> RigRecord:
+    def import_rig(self, source: Path, rig_id: str, includes: Sequence[Path] = (), *,
+                   overwrite: bool = False) -> RigRecord:
+        """`overwrite`는 프로그램 내장 항목 갱신 전용(사용자 등록은 같은 ID 덮어쓰기 금지)."""
         _check_id(rig_id)
-        if self._files.exists(rig_json_path(rig_id)) or self._files.exists(rig_source_path(rig_id)):
+        if not overwrite and (self._files.exists(self._json(rig_id)) or self._files.exists(self._src(rig_id))):
             raise _invalid(f"이미 있는 rig ID: {rig_id}", "rig_id")
         data = _read_file(Path(source))
         inc: dict[str, bytes] = {}
@@ -122,26 +145,24 @@ class RigService:
         model = replace(result.model, rig_id=rig_id)
         roles = suggest_roles(model.parts)
         config = RigConfig(rig_id, model.sha256, roles, default_interface(model, roles))
-        ref = self._files.write_bytes_atomic(rig_source_path(rig_id), data, kind="rig_source")
+        ref = self._files.write_bytes_atomic(self._src(rig_id), data, kind="rig_source")
         for name, blob in sorted(inc.items()):
-            self._files.write_bytes_atomic(rig_include_path(rig_id, name), blob, kind="rig_include")
+            self._files.write_bytes_atomic(self._inc(rig_id, name), blob, kind="rig_include")
         self._save(model, config)
-        ids = set(self._index())
-        ids.add(rig_id)
-        self._files.write_json_atomic(INDEX_FILE, {"rigs": sorted(ids)}, kind="rig_index")
+        self._add_index(rig_id)
         self._mesh_cache[model.sha256] = result.mesh
         return RigRecord(model, config, ref)
 
     def list(self) -> tuple[RigRecord, ...]:
         out = []
         for rig_id in self._index():
-            if self._files.exists(rig_json_path(rig_id)):
+            if self._files.exists(self._json(rig_id)):
                 out.append(self.get(rig_id))
         return tuple(out)
 
     def get(self, rig_id: str) -> RigRecord:
         _check_id(rig_id)
-        rel = rig_json_path(rig_id)
+        rel = self._json(rig_id)
         if not self._files.exists(rel):
             raise MatfitError(ErrorCode.NOT_FOUND, f"rig 없음: {rig_id}")
         data = self._files.read_json(rel)
@@ -150,14 +171,14 @@ class RigService:
         model: RigModel = decode(RigModel, data["model"])
         config: RigConfig = decode(RigConfig, data["config"])
         sha = model.sha256
-        ref = ArtifactRef(f"rig_source-{sha[:12]}", rig_source_path(rig_id), "rig_source", 1, sha)
+        ref = ArtifactRef(f"rig_source-{sha[:12]}", self._src(rig_id), "rig_source", 1, sha)
         return RigRecord(model, config, ref)
 
     def source(self, rig_id: str) -> tuple[bytes, dict[str, bytes]]:
         """원본 rig.k 바이트(sha 검증)와 include {이름: 바이트}. `RigKeywordIO.write_fixed` 입력용."""
         rec = self.get(rig_id)
-        data = self._files.read_bytes(rig_source_path(rig_id), expect_sha256=rec.model.sha256)
-        inc = {name: self._files.read_bytes(rig_include_path(rig_id, name), expect_sha256=sha)
+        data = self._files.read_bytes(self._src(rig_id), expect_sha256=rec.model.sha256)
+        inc = {name: self._files.read_bytes(self._inc(rig_id, name), expect_sha256=sha)
                for name, sha in rec.model.includes}
         return data, inc
 
@@ -165,55 +186,26 @@ class RigService:
 
     def set_roles(self, rig_id: str, roles: Mapping[int, PartRole]) -> RigRecord:
         rec = self.get(rig_id)
-        cur = dict(rec.config.roles)
-        for pid, role in roles.items():
-            if not isinstance(pid, int) or pid not in cur:
-                raise _invalid(f"rig에 없는 PID: {pid}", f"roles.{pid}")
-            if role not in PART_ROLES:
-                raise _invalid(f"알 수 없는 역할: {role!r}", f"roles.{pid}")
-            cur[pid] = role
-        ifc = rec.config.interface
-        if ifc.mount_pid and cur.get(ifc.mount_pid) != "fixed":
-            # 장착 파트를 대체·제외로 바꾸면 남은 fixed 파트에서 장착 파트를 다시 고른다(PCB는 뒤로)
-            new = pick_mount(rec.model, cur, ifc.impact_axis, exclude_names=("PCB",))
-            ifc = replace(ifc, mount_pid=new.pid if new is not None else 0)
-        config = replace(rec.config, roles=tuple(sorted(cur.items())), interface=ifc)
+        config = apply_roles(rec, roles)
         self._save(rec.model, config)
         return RigRecord(rec.model, config, rec.rig_ref)
 
     def set_interface(self, rig_id: str, interface: RigInterface) -> RigRecord:
         rec = self.get(rig_id)
-        roles = dict(rec.config.roles)
-        if interface.impact_axis not in IMPACT_AXES:
-            raise _invalid(f"알 수 없는 충격 축: {interface.impact_axis!r}", "interface.impact_axis")
-        if interface.mount_pid not in roles:
-            raise _invalid(f"장착 파트가 rig에 없다: {interface.mount_pid}", "interface.mount_pid")
-        if roles[interface.mount_pid] != "fixed":
-            raise _invalid(f"장착 파트 {interface.mount_pid}는 fixed여야 한다", "interface.mount_pid")
-        c = interface.mount_center
-        if len(c) != 3 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in c):
-            raise _invalid("mount_center는 유한한 3성분", "interface.mount_center")
-        f = interface.force
-        if f.contact not in ("rig", "tip"):
-            raise _invalid(f"힘 채널 접촉 종류 오류: {f.contact!r}", "interface.force.contact")
-        if f.contact == "rig" and f.entity_id not in {k.cid for k in rec.model.contacts}:
-            raise _invalid(f"rig에 없는 접촉 cid: {f.entity_id}", "interface.force.entity_id")
-        if f.component not in ("x", "y", "z"):
-            raise _invalid(f"힘 성분 오류: {f.component!r}", "interface.force.component")
-        if not (math.isfinite(f.sign) and f.sign != 0.0):
-            raise _invalid("힘 부호는 0이 아닌 유한값", "interface.force.sign")
-        interface = replace(interface, mount_center=(float(c[0]), float(c[1]), float(c[2])))
-        config = replace(rec.config, interface=interface)
+        config = apply_interface(rec, interface)
         self._save(rec.model, config)
         return RigRecord(rec.model, config, rec.rig_ref)
 
     # -------------------------------------------------------------- 미리보기
 
     def scene(self, rig_id: str, roles: tuple[PartRole, ...] = ("fixed",)) -> RigScene:
+        return self.scene_for(self.get(rig_id), roles)
+
+    def scene_for(self, rec: RigRecord, roles: tuple[PartRole, ...] = ("fixed",)) -> RigScene:
+        """`rec.config.roles` 기준 경계면(프로젝트 덮어쓰기 역할도 그대로 쓴다)."""
         bad = [r for r in roles if r not in PART_ROLES]
         if bad:
             raise _invalid(f"알 수 없는 역할: {bad}", "roles")
-        rec = self.get(rig_id)
         pids = tuple(sorted(pid for pid, r in rec.config.roles if r in roles))
         key = (rec.model.sha256, pids)
         if key not in self._scene_cache:     # 경계면 계산은 큰 시험기에서 수 초: 같은 파트 집합이면 재사용
@@ -221,6 +213,33 @@ class RigService:
                 self._scene_cache.pop(next(iter(self._scene_cache)))
             self._scene_cache[key] = boundary_scene(self._mesh(rec), pids, parts=rec.model.parts)
         return self._scene_cache[key]
+
+    # -------------------------------------------------------------- 복사·삭제(전역 라이브러리용)
+
+    def copy_from(self, other: "RigService", src_id: str, rig_id: str) -> RigRecord:
+        """다른 저장소의 rig를 원본 바이트·모델·설정 그대로 복사(rig_id만 바꾼다). 있는 ID면 오류."""
+        _check_id(rig_id)
+        if self._files.exists(self._json(rig_id)) or self._files.exists(self._src(rig_id)):
+            raise _invalid(f"이미 있는 rig ID: {rig_id}", "rig_id")
+        rec = other.get(src_id)
+        data, inc = other.source(src_id)
+        model = replace(rec.model, rig_id=rig_id)
+        config = replace(rec.config, rig_id=rig_id)
+        ref = self._files.write_bytes_atomic(self._src(rig_id), data, kind="rig_source")
+        for name, blob in sorted(inc.items()):
+            self._files.write_bytes_atomic(self._inc(rig_id, name), blob, kind="rig_include")
+        self._save(model, config)
+        self._add_index(rig_id)
+        return RigRecord(model, config, ref)
+
+    def remove(self, rig_id: str) -> None:
+        """목록에서만 뺀다(파일은 남긴다: 같은 ID로 다시 등록하면 오류 → 덮어쓰기 없음)."""
+        _check_id(rig_id)
+        ids = set(self._index())
+        if rig_id not in ids:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"rig 없음: {rig_id}")
+        ids.discard(rig_id)
+        self._files.write_json_atomic(self._index_file, {"rigs": sorted(ids)}, kind="rig_index")
 
     # -------------------------------------------------------------- 내부
 
@@ -235,15 +254,62 @@ class RigService:
         return self._mesh_cache[sha]
 
     def _save(self, model: RigModel, config: RigConfig) -> ArtifactRef:
-        return self._files.write_json_atomic(rig_json_path(model.rig_id), {"model": model, "config": config},
+        return self._files.write_json_atomic(self._json(model.rig_id), {"model": model, "config": config},
                                              kind="rig")
 
+    def _add_index(self, rig_id: str) -> None:
+        ids = set(self._index())
+        ids.add(rig_id)
+        self._files.write_json_atomic(self._index_file, {"rigs": sorted(ids)}, kind="rig_index")
+
     def _index(self) -> list[str]:
-        if not self._files.exists(INDEX_FILE):
+        if not self._files.exists(self._index_file):
             return []
-        data = self._files.read_json(INDEX_FILE)
+        data = self._files.read_json(self._index_file)
         rigs = data.get("rigs", []) if isinstance(data, Mapping) else []
         return sorted(str(r) for r in rigs if isinstance(r, str) and _ID_RE.match(r))
+
+
+def apply_roles(rec: RigRecord, roles: Mapping[int, PartRole]) -> RigConfig:
+    """역할 변경을 검증해 새 설정을 만든다(쓰기 없음). 장착 파트가 fixed가 아니게 되면 다시 고른다."""
+    cur = dict(rec.config.roles)
+    for pid, role in roles.items():
+        if not isinstance(pid, int) or pid not in cur:
+            raise _invalid(f"rig에 없는 PID: {pid}", f"roles.{pid}")
+        if role not in PART_ROLES:
+            raise _invalid(f"알 수 없는 역할: {role!r}", f"roles.{pid}")
+        cur[pid] = role
+    ifc = rec.config.interface
+    if ifc.mount_pid and cur.get(ifc.mount_pid) != "fixed":
+        # 장착 파트를 대체·제외로 바꾸면 남은 fixed 파트에서 장착 파트를 다시 고른다(PCB는 뒤로)
+        new = pick_mount(rec.model, cur, ifc.impact_axis, exclude_names=("PCB",))
+        ifc = replace(ifc, mount_pid=new.pid if new is not None else 0)
+    return replace(rec.config, roles=tuple(sorted(cur.items())), interface=ifc)
+
+
+def apply_interface(rec: RigRecord, interface: RigInterface) -> RigConfig:
+    """인터페이스 변경을 검증해 새 설정을 만든다(쓰기 없음)."""
+    roles = dict(rec.config.roles)
+    if interface.impact_axis not in IMPACT_AXES:
+        raise _invalid(f"알 수 없는 충격 축: {interface.impact_axis!r}", "interface.impact_axis")
+    if interface.mount_pid not in roles:
+        raise _invalid(f"장착 파트가 rig에 없다: {interface.mount_pid}", "interface.mount_pid")
+    if roles[interface.mount_pid] != "fixed":
+        raise _invalid(f"장착 파트 {interface.mount_pid}는 fixed여야 한다", "interface.mount_pid")
+    c = interface.mount_center
+    if len(c) != 3 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in c):
+        raise _invalid("mount_center는 유한한 3성분", "interface.mount_center")
+    f = interface.force
+    if f.contact not in ("rig", "tip"):
+        raise _invalid(f"힘 채널 접촉 종류 오류: {f.contact!r}", "interface.force.contact")
+    if f.contact == "rig" and f.entity_id not in {k.cid for k in rec.model.contacts}:
+        raise _invalid(f"rig에 없는 접촉 cid: {f.entity_id}", "interface.force.entity_id")
+    if f.component not in ("x", "y", "z"):
+        raise _invalid(f"힘 성분 오류: {f.component!r}", "interface.force.component")
+    if not (math.isfinite(f.sign) and f.sign != 0.0):
+        raise _invalid("힘 부호는 0이 아닌 유한값", "interface.force.sign")
+    interface = replace(interface, mount_center=(float(c[0]), float(c[1]), float(c[2])))
+    return replace(rec.config, interface=interface)
 
 
 def _read_file(p: Path) -> bytes:

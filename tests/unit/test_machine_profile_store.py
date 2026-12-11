@@ -158,7 +158,7 @@ def test_check_environment_reports_missing_batch(tmp_path):
 
     fx = make_project(tmp_path / "p", budgets=(2, 2))
     path = pr.default_machine_profile_path()
-    path.parent.mkdir(parents=True)
+    path.parent.mkdir(parents=True, exist_ok=True)   # 시험기 라이브러리가 같은 폴더를 먼저 만든다
     path.write_text(json.dumps({"execution": {"dyna_bat": {
         "solver_ref": "lsdyna@1", "solver_command": ["cmd", "/c", str(tmp_path / "missing.bat"), "i={input}"]}}}),
         encoding="utf-8")
