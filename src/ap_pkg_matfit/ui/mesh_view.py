@@ -49,6 +49,11 @@ def part_colors(parts: Sequence[tuple[int, str, str, str | None]]) -> dict[int, 
     return out
 
 
+_BOX_CORNERS = np.array([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)],
+                        dtype=float)
+_BOX_EDGES = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
+
+
 class MeshCanvas(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -70,6 +75,15 @@ class MeshCanvas(QWidget):
         self.empty_text = "모델 생성 실행을 선택하면 3D 메쉬가 표시됩니다."
         self.yaw, self.pitch = VIEWS["등각"]
         self.zoom = 1.0
+        self.pan = QPointF(0.0, 0.0)                   # 화면 이동(픽셀)
+        self.center = np.zeros(3)                      # set_faces가 뺀 중심(전역 좌표 → 그림 좌표)
+        self.face_pid = np.zeros(0, dtype=np.int64)    # 면별 생성 파트 ID(배경 0)
+        self.face_rig_pid = np.zeros(0, dtype=np.int64)  # 면별 시험기 PID(생성 0)
+        self.highlight_boxes: list[tuple[np.ndarray, np.ndarray]] = []   # 전역 bbox(강조 영역)
+        self.highlight_pids: set[int] = set()
+        self.highlight_rig: set[int] = set()
+        self.fit_box: tuple[np.ndarray, np.ndarray] | None = None        # 이 영역에 맞춰 확대
+        self._pan_drag = False
         self.paint_count = 0
         self._drag: QPointF | None = None
         self._dragging = False
@@ -81,7 +95,7 @@ class MeshCanvas(QWidget):
     # ---- 데이터
     def set_mesh(self, nodes: np.ndarray, elements: np.ndarray, element_part_ids: np.ndarray,
                  parts: Sequence[tuple[int, str, str, str | None]],
-                 background: tuple[np.ndarray, np.ndarray] | None = None,
+                 background: tuple[np.ndarray, ...] | None = None,
                  background_label: str = "고정 시험기") -> None:
         """hexa 요소의 외곽면 + (선택) 배경 면(nodes (K,3), quads (F,4) 행 인덱스, 회색)."""
         nodes = np.asarray(nodes, dtype=float).reshape(-1, 3)
@@ -106,14 +120,23 @@ class MeshCanvas(QWidget):
         see = np.concatenate([see, np.zeros(len(faces) - len(see), dtype=bool)])
         self.set_faces(nodes, faces, base, legend, bg)
         self.see_through = see
+        fp = np.zeros(len(faces), dtype=np.int64)
+        fp[:len(owner)] = epid[owner]
+        self.face_pid = fp
+        if background is not None and len(background) > 2 and len(background[1]):
+            self.face_rig_pid[len(owner):] = np.asarray(background[2]).reshape(-1)
 
     def set_faces(self, nodes: np.ndarray, faces: np.ndarray, colors: Sequence[str],
                   legend: Sequence[tuple[str, str]], background: np.ndarray | None = None) -> None:
         """면 단위 입력(경계면을 이미 고른 경우): 면별 색, 범례 (이름, 색), 면별 배경 여부."""
         nodes = np.asarray(nodes, dtype=float).reshape(-1, 3)
         center = (nodes.max(axis=0) + nodes.min(axis=0)) / 2 if len(nodes) else np.zeros(3)
+        self.center = np.asarray(center, dtype=float)
         self.nodes = nodes - center
         self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 4)
+        self.face_pid = np.zeros(len(self.faces), dtype=np.int64)
+        self.face_rig_pid = np.zeros(len(self.faces), dtype=np.int64)
+        self.highlight_boxes, self.highlight_pids, self.highlight_rig = [], set(), set()
         self._base = [QColor(c) for c in colors]
         self.legend = list(legend)
         self.background = (np.zeros(len(self.faces), dtype=bool) if background is None
@@ -168,8 +191,33 @@ class MeshCanvas(QWidget):
 
     def reset_view(self) -> None:
         self.yaw, self.pitch = self.home
+        self.fit()
+
+    def fit(self) -> None:
+        """시점은 두고 확대·이동만 초기화(전체 맞춤)."""
         self.zoom = 1.0
+        self.pan = QPointF(0.0, 0.0)
+        self.fit_box = None
         self.update()
+
+    def set_highlight(self, boxes=(), pids=(), rig_pids=(), fit: bool = True) -> None:  # noqa: ANN001
+        """검사 실패 위치 강조: 전역 bbox 상자(빨간 선), 생성 파트·시험기 파트 면(빨간 기운). 비우면 해제."""
+        self.highlight_boxes = [(np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)) for lo, hi in boxes]
+        self.highlight_pids = {int(p) for p in pids}
+        self.highlight_rig = {int(p) for p in rig_pids}
+        if fit and self.highlight_boxes:
+            lo = np.min([b[0] for b in self.highlight_boxes], axis=0)
+            hi = np.max([b[1] for b in self.highlight_boxes], axis=0)
+            self.fit_box = (lo, hi)
+            self.zoom = 1.0
+            self.pan = QPointF(0.0, 0.0)
+        elif not self.highlight_boxes:
+            self.fit_box = None
+        self.update()
+
+    @property
+    def highlighting(self) -> bool:
+        return bool(self.highlight_boxes or self.highlight_pids or self.highlight_rig)
 
     def rotate(self, dyaw: float, dpitch: float) -> None:
         self.yaw += dyaw
@@ -183,6 +231,9 @@ class MeshCanvas(QWidget):
     # ---- 마우스
     def mousePressEvent(self, e) -> None:  # noqa: N802
         self._drag = e.position()
+        # 가운데·오른쪽 버튼 또는 Shift+왼쪽: 이동(팬)
+        self._pan_drag = bool(e.button() in (Qt.MiddleButton, Qt.RightButton)
+                              or e.modifiers() & Qt.ShiftModifier)
 
     def mouseMoveEvent(self, e) -> None:  # noqa: N802
         if self._drag is None:
@@ -191,10 +242,29 @@ class MeshCanvas(QWidget):
         self._drag = e.position()
         self._dragging = True
         self._settle.start()
-        self.rotate(d.x() * 0.5, d.y() * 0.5)
+        if self._pan_drag:
+            self.pan_by(d.x(), d.y())
+        else:
+            self.rotate(d.x() * 0.5, d.y() * 0.5)
+
+    def pan_by(self, dx: float, dy: float) -> None:
+        self.pan = QPointF(self.pan.x() + dx, self.pan.y() + dy)
+        self.update()
+
+    def zoom_at(self, factor: float, pos: QPointF | None = None) -> None:
+        """커서 위치를 고정점으로 확대·축소(pos 없으면 화면 중심)."""
+        new = max(0.2, min(50.0, self.zoom * factor))
+        f = new / self.zoom
+        if pos is not None:
+            cx, cy = self.width() / 2, (self.height() - 24) / 2
+            vx, vy = pos.x() - cx - self.pan.x(), pos.y() - cy - self.pan.y()
+            self.pan = QPointF(self.pan.x() - vx * (f - 1), self.pan.y() - vy * (f - 1))
+        self.zoom = new
+        self.update()
 
     def mouseReleaseEvent(self, _e) -> None:  # noqa: N802
         self._drag = None
+        self._pan_drag = False
         self._end_drag()
 
     def _end_drag(self) -> None:
@@ -203,8 +273,7 @@ class MeshCanvas(QWidget):
             self.update()
 
     def wheelEvent(self, e) -> None:  # noqa: N802
-        self.zoom = max(0.2, min(20.0, self.zoom * (1.15 if e.angleDelta().y() > 0 else 1 / 1.15)))
-        self.update()
+        self.zoom_at(1.15 if e.angleDelta().y() > 0 else 1 / 1.15, e.position())
 
     def mouseDoubleClickEvent(self, _e) -> None:  # noqa: N802
         self.reset_view()
@@ -228,12 +297,23 @@ class MeshCanvas(QWidget):
         pts, depth, shade = project(nodes, faces, rot, 0.0)
         fit = faces[~self.background[idx]] if self.focus and (~self.background[idx]).any() else faces
         used = pts[np.unique(fit)]
+        if self.fit_box is not None:                   # 강조 영역에 맞춤(주변이 보이게 3배)
+            lo, hi = self.fit_box[0] - self.center, self.fit_box[1] - self.center
+            c, half = (lo + hi) / 2, np.maximum((hi - lo) * 1.5, 1e-3)
+            used = ((c + (_BOX_CORNERS * 2 - 1) * half) @ rot.T)[:, [0, 2]]
         w, h = self.width(), self.height()
         ext = np.ptp(used, axis=0)
         scale = 0.86 * min(w / max(ext[0], 1e-9), (h - 30) / max(ext[1], 1e-9)) * self.zoom
         mid = (used.max(axis=0) + used.min(axis=0)) / 2
-        sx = (pts[:, 0] - mid[0]) * scale + w / 2
-        sy = -(pts[:, 1] - mid[1]) * scale + (h - 24) / 2
+        sx = (pts[:, 0] - mid[0]) * scale + w / 2 + self.pan.x()
+        sy = -(pts[:, 1] - mid[1]) * scale + (h - 24) / 2 + self.pan.y()
+        hl = self.highlighting
+        if hl:
+            hot = np.zeros(len(self.faces), dtype=bool)
+            if self.highlight_pids:
+                hot |= np.isin(self.face_pid, list(self.highlight_pids)) & ~self.background
+            if self.highlight_rig:
+                hot |= np.isin(self.face_rig_pid, list(self.highlight_rig)) & self.background
         order = np.argsort(-depth, kind="stable")
         edges = self.show_edges and not self._dragging
         pen = QPen(QColor(30, 41, 59, 90), 0.6) if edges else Qt.NoPen
@@ -253,10 +333,26 @@ class MeshCanvas(QWidget):
             if want is not cur:
                 p.setPen(want)
                 cur = want
-            p.setBrush(QColor(r, g, b, 80 if see else 255))
+            alpha = 80 if see else 255
+            if hl:
+                if hot[k]:
+                    r, g, b = int(0.45 * r + 0.55 * 239), int(0.45 * g + 0.55 * 68), int(0.45 * b + 0.55 * 68)
+                else:
+                    alpha = min(alpha, 70)             # 나머지는 흐리게
+            p.setBrush(QColor(r, g, b, alpha))
             xs, ys = fx[i], fy[i]
             p.drawPolygon(QPolygonF([QPointF(xs[0], ys[0]), QPointF(xs[1], ys[1]),
                                      QPointF(xs[2], ys[2]), QPointF(xs[3], ys[3])]))
+        if self.highlight_boxes:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(220, 38, 38), 2.2))
+            for lo, hi in self.highlight_boxes:
+                lo, hi = lo - self.center, hi - self.center
+                corners = ((lo + _BOX_CORNERS * (hi - lo)) @ rot.T)[:, [0, 2]]
+                cx = (corners[:, 0] - mid[0]) * scale + w / 2 + self.pan.x()
+                cy = -(corners[:, 1] - mid[1]) * scale + (h - 24) / 2 + self.pan.y()
+                for a, b in _BOX_EDGES:
+                    p.drawLine(QPointF(cx[a], cy[a]), QPointF(cx[b], cy[b]))
         self._draw_axes(p, rot)
         self._draw_legend(p)
         p.end()
@@ -342,6 +438,12 @@ class MeshViewer(QWidget):
         bar.addWidget(b)
         self.back_button = b
         self.view_buttons["등각"].setChecked(True)
+        self.fit_button = QToolButton()
+        self.fit_button.setText("맞춤")
+        self.fit_button.setToolTip("확대·이동을 풀고 전체가 보이게 맞춘다(강조 영역 확대도 해제)")
+        self.fit_button.clicked.connect(self.canvas.fit)
+        bar.addSpacing(4)
+        bar.addWidget(self.fit_button)
         bar.addSpacing(8)
         bar.addWidget(self.edges_check)
         self.rig_check = QCheckBox("시험기 표시")
@@ -365,7 +467,7 @@ class MeshViewer(QWidget):
         lay.addLayout(bar)
         lay.addLayout(bar2)
         lay.addWidget(self.canvas, 1)
-        hint = QLabel("드래그: 회전 · 휠: 확대 · 더블클릭: 초기화")
+        hint = QLabel("드래그: 회전 · 오른쪽/가운데 드래그 또는 Shift+드래그: 이동 · 휠: 커서 기준 확대 · 더블클릭: 초기화")
         theme.muted(hint)
         foot = QHBoxLayout()
         foot.addWidget(hint)

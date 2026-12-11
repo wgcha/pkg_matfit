@@ -103,6 +103,15 @@ GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
         Field("mesh.tip_radial_divisions", "팁 반경 분할", 1, 64, 0, True))),
 )
 FIELDS: dict[str, Field] = {f.key: f for _, _, fs in GROUPS for f in fs}
+_GROUP_TITLES: dict[str, str] = {gk: title.split(" [")[0] for gk, title, _ in GROUPS}
+
+
+def field_label(key: str) -> str:
+    """입력 칸 키 → '그룹 칸' 표시 이름(예: 'PCB 오프셋 a')."""
+    f = FIELDS.get(key)
+    return f"{_GROUP_TITLES.get(key.partition('.')[0], '')} {f.label}".strip() if f else key
+
+
 CHOICE_KEYS = ("load_type", "side", "placement.rotation_deg", "tip.material", "plate.pocket")
 
 _FALLBACK_ELASTIC = ElasticSpec(7.0e4, 0.33, 2.7e-9)
@@ -386,7 +395,7 @@ def unlinked_chit_cases(cases: Sequence[Any]) -> list[str]:
     return [c.case_id for c in cases if c.test_id == "impact.chit@1" and not (c.test_recipe_id and c.test_recipe_hash)]
 
 
-__all__ = ["TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
+__all__ = ["field_label", "TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
            "CHECK_LABELS", "to_values", "apply_values", "same_values", "check_values", "part_rows", "bbox_text",
            "recipe_label", "safe_rig_id", "scene_arrays", "mesh_arrays", "default_view", "impact_direction",
            "check_summary", "unlinked_chit_cases", "explode_offsets", "rear_view"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import Qt
 
 from ap_pkg_matfit.ui.pages.chit_panel import STANDIN_ID, ChitLinkTable, ChitPanel
 from tests.fixtures.chit_project import SUMMARY_RIG, make_chit_project
@@ -199,3 +200,129 @@ def test_rig_board_mode_hides_fixture_fields(panel, chit_app, pump):
     assert not panel.rig_board_note.isHidden() and "22" in panel.rig_board_note.text()
     assert panel.generate()
     _idle(panel, pump)
+
+
+def test_generate_without_draft_creates_one(panel, chit_app, pump):
+    panel.use_standin()
+    _idle(panel, pump)
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("compression", "front")
+    panel._draft = None                               # 시험 레시피가 하나도 없는 새 프로젝트와 같은 상태
+    assert panel.current_draft() is None
+    assert panel.generate()
+    _idle(panel, pump)
+    assert panel.recipe_combo.currentData() == "comp_front_01"
+    assert panel.suggest_recipe_id() == "comp_front_02"
+
+
+def test_new_draft_button_with_empty_id_uses_suggestion(panel, chit_app, pump):
+    panel.use_standin()
+    _idle(panel, pump)
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("bending", "rear")
+    panel.new_id_edit.clear()
+    panel.new_btn.click()
+    pump(lambda: False, 0.05)
+    assert panel.recipe_combo.currentData() == "bend_rear_01"
+    assert panel.new_id_edit.text() == ""
+
+
+def test_role_change_hides_fixture_fields_without_draft(panel, chit_app, pump):
+    panel.use_standin()
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(STANDIN_ID)
+    pcb = next(p.pid for p in rec.model.parts if p.name.upper().startswith("PCB"))
+    panel.tabs.setCurrentIndex(1)
+    assert not panel.groups["pcb"].isHidden()
+    assert panel.set_role(pcb, "fixed")
+    assert panel.groups["pcb"].isHidden() and not panel.rig_board_note.isHidden()
+    assert panel.set_role(pcb, "replace")          # 다시 대체로 되돌릴 수 있다
+    assert not panel.groups["pcb"].isHidden() and panel.rig_board_note.isHidden()
+
+
+def test_pcb_mount_can_be_reverted_to_replace(panel, chit_app, pump):
+    from dataclasses import replace
+    panel.use_standin()
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(STANDIN_ID)
+    pcb = next(p.pid for p in rec.model.parts if p.name.upper().startswith("PCB"))
+    assert panel.set_role(pcb, "fixed")
+    rec = chit_app.rigs.get(STANDIN_ID)
+    chit_app.rigs.set_interface(STANDIN_ID, replace(rec.config.interface, mount_pid=pcb))
+    panel.select_rig(STANDIN_ID)
+    assert panel.set_role(pcb, "replace")
+    rec = chit_app.rigs.get(STANDIN_ID)
+    assert dict(rec.config.roles)[pcb] == "replace" and rec.config.interface.mount_pid != pcb
+    assert "장착 파트를" in panel.message.text()
+
+
+def test_role_scene_is_cached(panel, chit_app, pump):
+    panel.use_standin()
+    _idle(panel, pump)
+    a = chit_app.rigs.scene(STANDIN_ID)
+    assert chit_app.rigs.scene(STANDIN_ID) is a      # 역할 바꿀 때마다 경계면을 다시 계산하지 않는다
+
+
+def _rear_rig_board_preview(panel, chit_app, pump):
+    panel.use_standin()
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(STANDIN_ID)
+    chit_app.rigs.set_roles(STANDIN_ID, {p.pid: ("replace" if p.name.upper().startswith("TIP") else "fixed")
+                                         for p in rec.model.parts})
+    panel.select_rig(STANDIN_ID)
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("compression", "rear")
+    assert panel.new_draft("rear_rig")
+    assert panel.generate()
+    _idle(panel, pump)
+
+
+def test_failed_check_lists_locations_and_highlights(panel, chit_app, pump):
+    _rear_rig_board_preview(panel, chit_app, pump)
+    assert panel._issues and not panel.issue_list.isHidden()
+    cv = panel.viewer.canvas
+    assert cv.highlight_boxes and cv.highlight_rig and cv.fit_box is not None      # 첫 위치가 자동 강조
+    assert "mm" in panel.issue_guide.text() and "위치" in panel.issue_guide.text()
+    panel.select_issue(-1)
+    assert not cv.highlighting and cv.fit_box is None
+    row = next(r for r in range(panel.check_table.rowCount())
+               if panel.check_table.item(r, 0).data(Qt.UserRole) == "rig_clearance")
+    panel._check_clicked(row, 0)
+    assert cv.highlighting
+    assert panel.goto_issue_field()
+    assert panel.tabs.currentIndex() == 1 and panel.diagram.focus_key.startswith("placement.")
+
+
+def test_diagram_follows_focused_field(panel, chit_app, pump):
+    panel.tabs.setCurrentIndex(1)
+    sp = panel.spins["pcb.offset_a_mm"]
+    panel._focus_changed(None, sp)
+    assert panel.diagram.focus_key == "pcb.offset_a_mm"
+    from ap_pkg_matfit.ui.chit_diagram import describe
+    assert "a 방향" in describe("pcb.offset_a_mm")
+    panel.diagram.grab()                                   # 그리기 오류 없음
+
+
+def test_viewer_pan_zoom_fit(panel, chit_app, pump):
+    from PySide6.QtCore import QPointF
+    panel.use_standin()
+    _idle(panel, pump)
+    cv = panel.viewer.canvas
+    cv.pan_by(30, -10)
+    cv.zoom_at(2.0, QPointF(10, 10))
+    assert cv.zoom == 2.0 and (cv.pan.x(), cv.pan.y()) != (30, -10)
+    cv.grab()
+    panel.viewer.fit_button.click()
+    assert cv.zoom == 1.0 and cv.pan.x() == 0 and cv.pan.y() == 0
+
+
+def test_drop_suggested_specimen_parts(panel, chit_app, pump):
+    from ap_pkg_matfit.domain.chit_diagnose import CheckIssue
+    panel.use_standin()
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(STANDIN_ID)
+    pid = next(p for p, r in rec.config.roles if r == "fixed" and p != rec.config.interface.mount_pid)
+    panel._set_issues([CheckIssue("rig_clearance", "tip ↔ x", 0.3, None, None, (), (pid,), (), "g", True)])
+    assert not panel.issue_drop_btn.isHidden() and "1개" in panel.issue_drop_btn.text()
+    assert panel.drop_suggested_parts()
+    assert dict(chit_app.rigs.get(STANDIN_ID).config.roles)[pid] == "drop"

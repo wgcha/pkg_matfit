@@ -5,6 +5,8 @@ import dataclasses
 import json
 from pathlib import Path
 
+from dataclasses import replace
+
 import pytest
 
 import ap_pkg_matfit
@@ -73,7 +75,7 @@ def test_import_errors(svc):
 def test_set_roles(svc):
     s, _ = svc
     s.import_rig(STANDIN, "r1")
-    for roles in ({999: "fixed"}, {22: "keep"}, {10011: "replace"}):
+    for roles in ({999: "fixed"}, {22: "keep"}):
         with pytest.raises(MatfitError) as e:
             s.set_roles("r1", roles)
         assert e.value.code == ErrorCode.INVALID_INPUT
@@ -82,6 +84,26 @@ def test_set_roles(svc):
     assert roles[6534850] == "drop" and roles[6534842] == "replace" and roles[22] == "replace"
     assert [p for p, _ in rec.config.roles] == sorted(roles)
     assert s.get("r1").config == rec.config
+
+
+def test_mount_role_change_repicks_mount(svc):
+    """장착 파트를 대체로 되돌려도 막지 않고, 남은 fixed 파트에서 장착 파트를 다시 고른다(PCB는 뒤로)."""
+    s, _ = svc
+    rec = s.import_rig(STANDIN, "r1")
+    names = {p.pid: p.name.strip().upper() for p in rec.model.parts}
+    pcb = next(p for p, n in names.items() if n.startswith("PCB"))
+    rec = s.set_roles("r1", {pcb: "fixed"})
+    rec = s.set_interface("r1", replace(rec.config.interface, mount_pid=pcb))   # PCB가 장착 파트로 저장된 상태
+    rec = s.set_roles("r1", {pcb: "replace"})
+    m = rec.config.interface.mount_pid
+    roles = dict(rec.config.roles)
+    assert roles[pcb] == "replace" and m != pcb and roles[m] == "fixed" and names[m] == "POP_BODY"
+    assert s.get("r1").config == rec.config
+    rec = s.set_roles("r1", {m: "drop"})                # POP_BODY도 빼면 다른 fixed(PCB 아님)로
+    m2 = rec.config.interface.mount_pid
+    assert m2 not in (m, pcb) and dict(rec.config.roles)[m2] == "fixed"
+    s.set_roles("r1", {p: "drop" for p in names})      # fixed가 하나도 없으면 장착 파트 없음
+    assert s.get("r1").config.interface.mount_pid == 0
 
 
 def test_set_interface(svc):

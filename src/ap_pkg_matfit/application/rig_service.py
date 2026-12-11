@@ -65,17 +65,27 @@ def _center(part: RigPart) -> tuple[float, float, float] | None:
     return (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2]))
 
 
+def pick_mount(model: RigModel, roles: Mapping[int, PartRole], axis: str = "-x",
+               exclude_names: tuple[str, ...] = ()) -> RigPart | None:
+    """fixed 파트 중 장착 파트 후보: POP_BODY → (이름 접두 exclude_names 제외) 충격 쪽 맨 앞 → 아무 fixed."""
+    parts = sorted(model.parts, key=lambda p: p.pid)
+    fixed = [p for p in parts if roles.get(p.pid) == "fixed"]
+    mount = next((p for p in fixed if p.name.strip().upper() == "POP_BODY"), None)
+    if mount is None:
+        cands = [p for p in fixed if p.bbox is not None]
+        pref = [p for p in cands if not p.name.strip().upper().startswith(exclude_names)] if exclude_names else []
+        cands = pref or cands
+        if cands:
+            mount = max(cands, key=lambda p: (mount_face(p, axis), -p.pid))   # type: ignore[arg-type]
+    return mount
+
+
 def default_interface(model: RigModel, roles: Sequence[tuple[int, PartRole]]) -> RigInterface:
     """기본 인터페이스(계약 §Q1 import_rig 주석)."""
     axis = "-x"
     role = dict(roles)
     parts = sorted(model.parts, key=lambda p: p.pid)
-    fixed = [p for p in parts if role.get(p.pid) == "fixed"]
-    mount = next((p for p in fixed if p.name.strip().upper() == "POP_BODY"), None)
-    if mount is None:
-        cands = [p for p in fixed if p.bbox is not None]
-        if cands:
-            mount = max(cands, key=lambda p: (mount_face(p, axis), -p.pid))   # type: ignore[arg-type]
+    mount = pick_mount(model, role, axis)
     pcb = next((p for p in parts if role.get(p.pid) == "replace" and p.name.strip().upper().startswith("PCB")
                 and p.bbox is not None), None)
     center = (_center(pcb) if pcb is not None else None) or (_center(mount) if mount is not None else None)
@@ -91,6 +101,7 @@ class RigService:
         self._files = files
         self._io = io
         self._mesh_cache: dict[str, RigMesh | None] = {}
+        self._scene_cache: dict[tuple[str, tuple[int, ...]], RigScene] = {}
 
     # -------------------------------------------------------------- 가져오기·조회
 
@@ -161,10 +172,12 @@ class RigService:
             if role not in PART_ROLES:
                 raise _invalid(f"알 수 없는 역할: {role!r}", f"roles.{pid}")
             cur[pid] = role
-        mount = rec.config.interface.mount_pid
-        if mount and cur.get(mount) != "fixed":
-            raise _invalid(f"장착 파트 {mount}는 fixed여야 한다", f"roles.{mount}")
-        config = replace(rec.config, roles=tuple(sorted(cur.items())))
+        ifc = rec.config.interface
+        if ifc.mount_pid and cur.get(ifc.mount_pid) != "fixed":
+            # 장착 파트를 대체·제외로 바꾸면 남은 fixed 파트에서 장착 파트를 다시 고른다(PCB는 뒤로)
+            new = pick_mount(rec.model, cur, ifc.impact_axis, exclude_names=("PCB",))
+            ifc = replace(ifc, mount_pid=new.pid if new is not None else 0)
+        config = replace(rec.config, roles=tuple(sorted(cur.items())), interface=ifc)
         self._save(rec.model, config)
         return RigRecord(rec.model, config, rec.rig_ref)
 
@@ -201,8 +214,13 @@ class RigService:
         if bad:
             raise _invalid(f"알 수 없는 역할: {bad}", "roles")
         rec = self.get(rig_id)
-        pids = [pid for pid, r in rec.config.roles if r in roles]
-        return boundary_scene(self._mesh(rec), pids, parts=rec.model.parts)
+        pids = tuple(sorted(pid for pid, r in rec.config.roles if r in roles))
+        key = (rec.model.sha256, pids)
+        if key not in self._scene_cache:     # 경계면 계산은 큰 시험기에서 수 초: 같은 파트 집합이면 재사용
+            if len(self._scene_cache) >= 8:
+                self._scene_cache.pop(next(iter(self._scene_cache)))
+            self._scene_cache[key] = boundary_scene(self._mesh(rec), pids, parts=rec.model.parts)
+        return self._scene_cache[key]
 
     # -------------------------------------------------------------- 내부
 
