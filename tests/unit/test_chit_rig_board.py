@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-import ap_pkg_matfit
 from ap_pkg_matfit.application.rig_service import default_interface
 from ap_pkg_matfit.domain.chit_geometry import build_assembly, default_spec
 from ap_pkg_matfit.domain.chit_mesh import mesh_chit
@@ -25,7 +24,7 @@ from ap_pkg_matfit.domain.rig import RigConfig
 from ap_pkg_matfit.infrastructure.solvers.lsdyna import chit_deck
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO, read_rig
 
-STANDIN = Path(ap_pkg_matfit.__file__).parent / "resources" / "rigs" / "chit_standin" / "rig.k"
+STANDIN = Path(__file__).resolve().parents[1] / "fixtures" / "lsdyna" / "chit_rig_skeleton10.k"   # 시험기 안에 PCB가 있는 10파트 덱
 COARSE = ChitMeshSpec(fixture_size_mm=10.0, pcb_size_mm=5.0, pcb_min_layers=2, pkg_size_mm=1.0,
                       pkg_max_size_n_mm=0.15, min_elements_per_layer=1, tip_quadrant_divisions=2,
                       tip_radial_divisions=1, tip_axial_size_mm=20.0)

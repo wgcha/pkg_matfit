@@ -5,13 +5,12 @@ from pathlib import Path
 
 import pytest
 
-import ap_pkg_matfit
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.rig import RigConfig, RigInterface, suggest_roles
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO, read_rig, split_blocks
 
-STANDIN = Path(ap_pkg_matfit.__file__).parent / "resources" / "rigs" / "chit_standin" / "rig.k"
+STANDIN = Path(__file__).resolve().parents[1] / "fixtures" / "lsdyna" / "chit_rig_skeleton10.k"   # 대체·삭제 규칙을 보는 10파트 덱(옛 대역 v2)
 REPLACED = (22, 6534843, 6534844, 6534847, 6534850)
 
 

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.standin_rig import standin_rig_text  # noqa: E402
 
 TARGET = ROOT / "src" / "ap_pkg_matfit" / "resources" / "rigs" / "chit_standin" / "rig.k"
-MAX_BYTES = 300 * 1024
+MAX_BYTES = 1536 * 1024
 
 
 def main(argv: list[str] | None = None) -> int:

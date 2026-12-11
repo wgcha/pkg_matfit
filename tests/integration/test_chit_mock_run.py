@@ -13,7 +13,7 @@ from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
-from tests.fixtures.chit_project import link_summary_rig, make_chit_project
+from tests.fixtures.chit_project import import_full_rig, link_summary_rig, make_chit_project
 from tests.fixtures.make_project import submit_and_run
 
 OK = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS, RunStatus.GATE_BLOCKED)
@@ -160,7 +160,7 @@ def test_rig_board_recipe_confirms_and_runs(chit):
     """지그·PCB를 fixed로 두고 팁만 replace: 시험기 PCB 사용 레시피가 확정되고 Mock 실행이 끝난다(front).
     rear는 대역 시험기 받침판에 창이 없어 패키지가 시험기 지그와 겹친다(rig_clearance 실패)."""
     app = chit.app()
-    rig_id = next(r.model.rig_id for r in app.rigs.list())
+    rig_id = import_full_rig(app)                    # 시험기 안에 PCB·지그·팁이 있는 덱
     rec = app.rigs.get(rig_id)
     roles = {p.pid: ("replace" if p.name.strip().upper().startswith("TIP") else "fixed") for p in rec.model.parts}
     app.rigs.set_roles(rig_id, roles)
