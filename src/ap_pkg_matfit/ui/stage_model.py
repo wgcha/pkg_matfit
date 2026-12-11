@@ -12,7 +12,7 @@ from typing import Any, Mapping
 from ap_pkg_matfit.application.run_service import stage_waves
 
 DEFAULT_OPTIMIZER = "lhs_search@1"
-ADAPTIVE_OPTIMIZER = "adaptive_lhs@1"
+ADAPTIVE_OPTIMIZER = "adaptive_lhs@2"      # @1 레시피도 그대로 실행된다(재현·재개용)
 GATE_POLICIES = ("stop", "continue_with_warning")
 LOCK_MODES = ("auto", "manual")
 
@@ -21,6 +21,15 @@ def _keys_text(v: object) -> tuple[str, ...]:
     if isinstance(v, str):
         return tuple(k.strip() for k in v.split(",") if k.strip())
     return tuple(str(k) for k in (v or ()))
+
+
+DEFAULT_EVALUATIONS = 12
+EVALS_PER_VARIABLE = 10
+
+
+def suggested_evaluations(n_keys: int) -> int:
+    """변수(재료 키) 수에 맞춘 권장 평가 수: max(12, 변수 수 × 10)."""
+    return max(DEFAULT_EVALUATIONS, EVALS_PER_VARIABLE * max(int(n_keys), 0))
 
 
 @dataclass
