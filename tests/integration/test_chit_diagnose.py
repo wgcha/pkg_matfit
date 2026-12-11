@@ -54,3 +54,30 @@ def test_tip_offset_penetration_points_to_tip_offset(app):
     assert {i.check for i in issues} == bad
     for i in issues:
         assert i.guide
+
+
+def test_leftover_specimen_in_tip_path_is_suggested_for_drop(app):
+    """시험기 파일에 고정으로 남은 원래 시험품(얇은 층)을 생성 팁이 두께 전체로 관통 → '제외' 권고(이슈 23)."""
+    from dataclasses import replace as rp
+
+    from ap_pkg_matfit.domain.rig import Bbox, RigPart
+
+    rig_id, _ = _rig(app)
+    d = app.rig_recipes.new_draft("dut", rig_id, "pkg_pop", "compression", "front")
+    pv = app.rig_recipes.generate(d)
+    tip = next(p.part_id for p in pv.mesh.parts if p.role == "impactor")
+    ids = np.asarray(pv.mesh.node_ids)
+    order = np.argsort(ids)
+    eidx = order[np.searchsorted(ids, np.asarray(pv.mesh.elements), sorter=order)]
+    pts = np.asarray(pv.mesh.nodes)[np.unique(eidx[np.asarray(pv.mesh.element_part_ids) == tip])]
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    c = (lo + hi) / 2
+    # 충격 축 -x: n = 전역 x. 팁 n 범위 안의 얇은 층(두께 0.3), a·b는 팁 중심 근처
+    dut_lo = (c[0] - 0.15, c[1] - 2.0, c[2] - 2.0)
+    dut_hi = (c[0] + 0.15, c[1] + 2.0, c[2] + 2.0)
+    dut = RigPart(990001, "ROOT_SPECIMEN_EMC", 1, 1, 1, 8, ("solid",), Bbox(dut_lo, dut_hi), "mesh")
+    checks = tuple(rp(c, passed=False) if c.name == "rig_clearance" else c for c in pv.checks)
+    issues = diagnose(checks, pv.assembly, pv.mesh, (*pv.rig_parts, dut), None, "compression")
+    mine = [i for i in issues if i.rig_pids == (990001,)]
+    assert mine and mine[0].suggest_drop and "제외" in mine[0].guide
+    assert not any(i.suggest_drop for i in issues if i.rig_pids != (990001,))

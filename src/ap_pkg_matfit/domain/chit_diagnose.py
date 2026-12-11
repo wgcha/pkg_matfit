@@ -30,6 +30,7 @@ class CheckIssue:
     rig_pids: tuple[int, ...]        # 강조할 시험기 파트 PID
     fields: tuple[str, ...]          # 고칠 입력 칸 키(chit_model.FIELDS)
     guide: str                       # 수정 가이드(한두 문장)
+    suggest_drop: bool = False       # 시험기 파트가 원래 시험품으로 보임(생성 파트가 두께 전체를 관통) → '제외' 권고
 
 
 def _v3(a: np.ndarray) -> Vec3:
@@ -174,8 +175,17 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
                              "지나지 않습니다(창·홈 안에 들어간 경우). 3D에서 확인하세요. 실제 간섭이면: " + guide)
                 elif n_in > 0:
                     guide = f"시험기 {rp.pid}의 실제 면 {n_in}개가 겹침 영역 안을 지납니다(실제 간섭). " + guide
+                # 생성 팁·패키지·PCB가 시험기 파트를 n 방향 두께 전체로 관통 → 시험기 파일에 남은 원래 시험품일 가능성
+                ext_over = _canon_extent(axis, over)
+                ext_rig = _canon_extent(axis, rh - rl)
+                dut = role in ("impactor", "layer", "board") and bool(ext_over[0] >= ext_rig[0] - max(tol, 1e-6))
+                if dut and n_in != 0:
+                    guide = (f"시험기 {rp.pid} {rp.name.strip()}를 {P.name(pid)}가 두께 전체로 관통합니다. 시험기 파일에 "
+                             "남은 원래 시험품(패키지·메모리 등)이면 이 파트의 역할을 '제외'로 바꾸세요. "
+                             "시험기 부품이면: " + guide)
                 out.append(CheckIssue("rig_clearance", f"{P.name(pid)} ↔ 시험기 {rp.pid} {rp.name.strip()}", d,
-                                      _v3(lo), _v3(hi), (pid,), (int(rp.pid),), fields, guide))
+                                      _v3(lo), _v3(hi), (pid,), (int(rp.pid),), fields, guide,
+                                      suggest_drop=dut and n_in != 0))
 
     if "penetration" in failed:
         # 판정은 창(관통 구멍)·원기둥 팁을 고려한 조립 형상으로 하므로, 쌍은 검사 상세에서 그대로 가져온다

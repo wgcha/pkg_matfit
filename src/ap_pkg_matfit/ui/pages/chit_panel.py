@@ -340,10 +340,15 @@ class ChitPanel(QWidget):
         self.issue_field_btn = QPushButton("고칠 칸으로")
         self.issue_field_btn.setToolTip("② 탭에서 이 실패를 고칠 입력 칸으로 이동합니다(도식에도 표시).")
         self.issue_clear_btn = QPushButton("강조 해제")
+        self.issue_drop_btn = QPushButton("시험품으로 보이는 파트 제외")
+        self.issue_drop_btn.setToolTip("생성 팁·패키지가 두께 전체로 관통하는 시험기 고정 파트(시험기 파일에 남은 원래 "
+                                       "시험품으로 보임)의 역할을 '제외'로 바꿉니다. 역할 표에서 되돌릴 수 있습니다.")
+        theme.set_role("primary", self.issue_drop_btn)
         ib = QHBoxLayout()
         ib.setSpacing(6)
         ib.addWidget(self.issue_field_btn)
         ib.addWidget(self.issue_clear_btn)
+        ib.addWidget(self.issue_drop_btn)
         ib.addStretch(1)
         self.issue_bar = QWidget()
         self.issue_bar.setLayout(ib)
@@ -371,6 +376,7 @@ class ChitPanel(QWidget):
         self.check_table.cellClicked.connect(self._check_clicked)
         self.issue_field_btn.clicked.connect(self.goto_issue_field)
         self.issue_clear_btn.clicked.connect(lambda: self.select_issue(-1))
+        self.issue_drop_btn.clicked.connect(self.drop_suggested_parts)
         QApplication.instance().focusChanged.connect(self._focus_changed)  # type: ignore[union-attr]
         self._set_checks(None)
         self.import_btn.clicked.connect(self._pick_rig_file)
@@ -1102,6 +1108,9 @@ class ChitPanel(QWidget):
         self.issue_list.setCurrentRow(-1)
         self.issue_list.blockSignals(False)
         on = bool(self._issues)
+        n_drop = len(self.suggested_drops())
+        self.issue_drop_btn.setVisible(n_drop > 0)
+        self.issue_drop_btn.setText(f"시험품으로 보이는 파트 {n_drop}개 제외")
         self.issue_list.setVisible(on)
         self.issue_guide.setVisible(on)
         self.issue_bar.setVisible(on)
@@ -1110,6 +1119,26 @@ class ChitPanel(QWidget):
         self.viewer.canvas.set_highlight()
         if on:
             self.select_issue(0)
+
+    def suggested_drops(self) -> list[int]:
+        return sorted({p for i in self._issues if getattr(i, "suggest_drop", False) for p in i.rig_pids})
+
+    def drop_suggested_parts(self) -> bool:
+        """'제외' 권고 시험기 파트를 한 번에 제외(이슈 23: 시험기 파일에 남은 원래 시험품)."""
+        pids = self.suggested_drops()
+        rec = self.current_rig()
+        if not pids or rec is None or self.rigs is None:
+            return False
+        try:
+            self.rigs.set_roles(rec.model.rig_id, {p: "drop" for p in pids})
+        except Exception as e:  # noqa: BLE001
+            self._say(describe_error(e), "danger")
+            return False
+        self.select_rig(rec.model.rig_id, show=True)
+        self._update_state()
+        self._say(f"시험기 파트 {', '.join(map(str, pids))}를 '제외'로 바꿨습니다. [미리보기 생성]을 다시 누르세요 "
+                  "(역할 표에서 되돌릴 수 있음).", "success")
+        return True
 
     def select_issue(self, row: int) -> None:
         """실패 위치 선택 → 3D 강조(영역 상자·관련 파트)·영역 확대, 가이드 표시. -1이면 해제."""

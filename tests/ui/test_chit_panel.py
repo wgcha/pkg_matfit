@@ -314,3 +314,15 @@ def test_viewer_pan_zoom_fit(panel, chit_app, pump):
     cv.grab()
     panel.viewer.fit_button.click()
     assert cv.zoom == 1.0 and cv.pan.x() == 0 and cv.pan.y() == 0
+
+
+def test_drop_suggested_specimen_parts(panel, chit_app, pump):
+    from ap_pkg_matfit.domain.chit_diagnose import CheckIssue
+    panel.use_standin()
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(STANDIN_ID)
+    pid = next(p for p, r in rec.config.roles if r == "fixed" and p != rec.config.interface.mount_pid)
+    panel._set_issues([CheckIssue("rig_clearance", "tip ↔ x", 0.3, None, None, (), (pid,), (), "g", True)])
+    assert not panel.issue_drop_btn.isHidden() and "1개" in panel.issue_drop_btn.text()
+    assert panel.drop_suggested_parts()
+    assert dict(chit_app.rigs.get(STANDIN_ID).config.roles)[pid] == "drop"
