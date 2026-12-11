@@ -18,6 +18,7 @@ from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.refs import ArtifactRef
+from ap_pkg_matfit.domain.scatter import ScatterSpec
 
 EXIT_CODES: Mapping[ErrorCode, int] = {
     ErrorCode.INTERNAL: 1,
@@ -164,6 +165,34 @@ def _cmd_data_import(args: argparse.Namespace, out: _Out) -> int:
                                              args.qc_group, qc_values)
     out.emit({"case_id": args.case, "files": len(args.files), "observation": obs},
              f"데이터 가져오기 완료: 케이스 {args.case}, 파일 {len(args.files)}개")
+    return 0
+
+
+def _cmd_data_scatter(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    try:
+        qs = tuple(float(v) for v in args.quantiles.split(",") if v.strip())
+    except ValueError as e:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"--quantiles 형식 오류: {e}") from e
+    excl = tuple(v.strip() for v in (args.exclude or "").split(",") if v.strip())
+    spec = ScatterSpec(quantiles=qs, family=args.family, exclude=excl)
+    svc = app.scatter
+    if args.make_cases:
+        report, made = svc.make_representative_cases(args.case, spec)
+    else:
+        report, made = svc.analyze(args.case, spec), ()
+    r = report.result
+    best = {f.name: f.best.family for f in r.fits}
+    lines = [f"산포 분석: 케이스 {args.case}, 시편 {len(r.replicates)}개, 저장 {report.rel_dir}"]
+    lines += [f"  {f.name}: {f.best.family}, 평균 {f.mean:.4g}, CoV {f.cov_pct:.2f}%" for f in r.fits]
+    lines += [f"  {rep.curve.label}: " + ", ".join(f"{k}={v:.4g}" for k, v in rep.features)
+              for rep in r.representatives]
+    if made:
+        lines.append("대표 케이스: " + ", ".join(made))
+    out.emit({"case_id": args.case, "analysis_id": report.analysis_id, "dir": report.rel_dir,
+              "n": len(r.replicates), "best": best, "cases": list(made),
+              "representatives": [{"tag": rep.curve.label, **dict(rep.features)} for rep in r.representatives]},
+             "\n".join(lines))
     return 0
 
 
@@ -456,12 +485,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--id", required=True)
     sp.add_argument("--name", required=True)
 
-    sp = leaf(group("data", "데이터"), "import", _cmd_data_import, "시험 곡선 가져오기")
+    data = group("data", "데이터")
+    sp = leaf(data, "import", _cmd_data_import, "시험 곡선 가져오기")
     sp.add_argument("--case", required=True)
     sp.add_argument("--mapping", required=True, help="ImportSpec JSON")
     sp.add_argument("--qc-group", default=None)
     sp.add_argument("--qc-values", default=None, help="쉼표로 구분한 장비 QC 값")
     sp.add_argument("files", nargs="+")
+
+    sp = leaf(data, "scatter", _cmd_data_scatter, "반복 시험 산포 분석(분포 맞춤·분위 대표 커브)")
+    sp.add_argument("--case", required=True)
+    sp.add_argument("--quantiles", default="0.05,0.5,0.95", help="쉼표로 구분한 분위(기본 0.05,0.5,0.95)")
+    sp.add_argument("--family", choices=("normal", "lognormal", "weibull"), default=None,
+                    help="분포 고정(기본: 특징량별 AIC 최소)")
+    sp.add_argument("--exclude", default=None, help="제외할 시편 이름(쉼표 구분)")
+    sp.add_argument("--make-cases", action="store_true", help="분위마다 <case>_pNN 대표 케이스 생성")
 
     sp = leaf(group("recipe", "레시피"), "validate", _cmd_recipe_validate, "레시피 검증")
     sp.add_argument("recipe")
