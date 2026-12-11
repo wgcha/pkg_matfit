@@ -16,7 +16,9 @@ from tests.fixtures.make_project import FakeClock, Sleeper
 def test_template_ids_and_listing():
     tpls = pt.list_templates()
     assert tuple(t.template_id for t in tpls) == pt.TEMPLATE_IDS
-    assert all(t.cases and t.recipe_yaml and t.package.layers for t in tpls)
+    assert all(t.recipe_yaml and t.package.layers for t in tpls)
+    # CHIT 템플릿만 예시 케이스가 없다(사용자가 만든 조건만 케이스)
+    assert [t.template_id for t in tpls if not t.cases] == ["chit_impact"]
 
 
 @pytest.mark.parametrize("template_id", pt.TEMPLATE_IDS)
@@ -24,6 +26,11 @@ def test_create_each_template(tmp_path, template_id):
     root = tmp_path / template_id
     app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
     m = pt.create_project(app.project_service, template_id, "demo", "Demo", profile="mock_test")
+    if template_id == "chit_impact":                       # 케이스가 없어 단계가 비었다 → 사용자가 하나 추가
+        assert m.cases == ()
+        with pytest.raises(MatfitError, match="케이스가 없습니다"):
+            YamlJsonRecipeReader(LocalProjectFiles(root)).read(f"recipes/{template_id}.yaml")
+        m = pt.add_chit_examples(app.project_service)
     assert (root / "project.json").is_file() and (root / "recipes" / f"{template_id}.yaml").is_file()
     loaded = app.project_service.load()
     assert loaded == m and loaded.default_profile == "mock_test"
@@ -56,3 +63,28 @@ def test_mpp_profile_template_loads():
     cat = FileProfileCatalog(Path("."))      # 내장 프로필만 쓴다
     p = cat.execution("local_dyna_mpp")
     assert p.solver_mode == "mpp" and p.ncpu == 2 and p.solver_command == ()
+
+
+def test_chit_template_user_case_joins_stage_and_links(tmp_path):
+    """CHIT 템플릿: 케이스 없음 → 사용자가 추가한 CHIT 케이스만 피팅 단계에 들어가고, 다른 시험 케이스는 안 들어간다."""
+    from dataclasses import replace
+
+    root = tmp_path / "c"
+    app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
+    svc = app.project_service
+    pt.create_project(svc, "chit_impact", "demo", "Demo", profile="mock_test")
+    reader = YamlJsonRecipeReader(LocalProjectFiles(root))
+    mine = replace(pt.CHIT_EXAMPLE_CASES[0], case_id="my_cond")
+    svc.add_case(mine)
+    assert "chit_fit" in svc.recipe_joins_note()
+    assert reader.read("recipes/chit_impact.yaml")[0].stages[0].cases == ("my_cond",)
+    # 검증 역할·다른 시험 케이스는 단계에 넣지 않는다
+    svc.add_case(replace(mine, case_id="my_valid", role="validation"))
+    svc.add_case(replace(mine, case_id="bend_x", test_id="bending.3point@1", jig_profile_id="jig.3pt.std@1"))
+    assert reader.read("recipes/chit_impact.yaml")[0].stages[0].cases == ("my_cond",)
+    # 복제는 기본으로 단계에 넣지 않고(산포 대표 케이스 등), join_stages=True면 넣는다
+    svc.copy_case("my_cond", "my_copy")
+    svc.copy_case("my_cond", "my_cond2", join_stages=True)
+    assert reader.read("recipes/chit_impact.yaml")[0].stages[0].cases == ("my_cond", "my_cond2")
+    m = svc.link_rig_recipe(["my_cond", "my_cond2"], pt.CHIT_RECIPE_ID)
+    assert all(c.test_recipe_id == pt.CHIT_RECIPE_ID for c in m.cases if c.case_id in ("my_cond", "my_cond2"))
