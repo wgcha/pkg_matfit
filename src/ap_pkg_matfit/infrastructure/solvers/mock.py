@@ -222,8 +222,13 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     boards = [b for b in boxes if b["role"] == "board"]
     fixtures = sorted((b for b in boxes if b["role"] == "fixture"),
                       key=lambda b: float(b["lo"][1]) + float(b["hi"][1]))
-    if not layers or len(boards) != 1 or not fixtures:
+    rig_board = asm.get("rig_board")
+    if rig_board is not None and not boards and not fixtures:
+        boards = [rig_board]            # 시험기 PCB·지그 사용: 받침은 강체로 본다
+    elif not layers or len(boards) != 1 or not fixtures:
         raise MatfitError(ErrorCode.INVALID_INPUT, "chit 조립에 층·PCB·고정구 상자가 모두 있어야 한다")
+    if not layers:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "chit 조립에 층 상자가 없다")
 
     imported = chit.get("imported")
     eff: tuple[float, float] | None = None
@@ -275,9 +280,10 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     # 보드 강성
     h = float(d["geometry"]["layer_z"][-1])
     strains = [f["mxeps"] for f in fields.values() if f.get("mxeps", 0) > 0]
-    if load_type == "compression":
-        e_plate = float(spec["plate"]["material"]["e_mpa"])
-        comp = t_pcb / e_pcb + _span(fixtures[0], 0) / e_plate
+    if load_type == "compression" or not fixtures:
+        comp = t_pcb / e_pcb
+        if fixtures:
+            comp += _span(fixtures[0], 0) / float(spec["plate"]["material"]["e_mpa"])
         if side == "front":
             area = _span(layers[0], 1) * _span(layers[0], 2)
             comp += sum(_span(b, 0) / layer_mat(b)[0] for b in layers)

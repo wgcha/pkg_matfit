@@ -64,8 +64,11 @@ def _invalid(msg: str, path: str = "recipe", issues: Sequence[Issue] = ()) -> Ma
 
 
 def _check_id(recipe_id: str) -> None:
-    if not isinstance(recipe_id, str) or not _ID_RE.match(recipe_id):
-        raise _invalid(f"시험 레시피 ID 형식 오류: {recipe_id!r}", "recipe_id")
+    if not isinstance(recipe_id, str) or not recipe_id.strip():
+        raise _invalid("시험 레시피 ID를 입력하세요(예: comp_front_01)", "recipe_id")
+    if not _ID_RE.match(recipe_id):
+        raise _invalid(f"시험 레시피 ID 형식 오류: {recipe_id!r} — 영문 소문자·숫자·_·-만 쓰고, 첫 글자는 소문자나 "
+                       "숫자, 64자 이내(예: comp_front_01)", "recipe_id")
 
 
 @dataclass(frozen=True, eq=False, slots=True)

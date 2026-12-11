@@ -114,9 +114,16 @@ class _Parts:
         self.fixtures = [p for p in self.parts if p.role == "fixture"]
         boards = [p for p in self.parts if p.role == "board"]
         tips = [p for p in self.parts if p.role == "impactor"]
-        if len(boards) != 1 or len(tips) != 1 or not self.fixtures or not self.layers:
+        self.rig_board = int(recipe.chit.rig_board_pid)     # > 0: 시험기 PCB를 그대로 쓴다(생성 지그·PCB 없음)
+        if self.rig_board:
+            ok = not boards and not self.fixtures and len(tips) == 1 and bool(self.layers)
+        else:
+            ok = len(boards) == 1 and len(tips) == 1 and bool(self.fixtures) and bool(self.layers)
+        if not ok:
             raise MatfitError(ErrorCode.INVALID_INPUT, "CHIT 메쉬 파트 구성이 올바르지 않다(고정구·PCB·층·팁)")
-        self.pcb, self.tip = boards[0], tips[0]
+        self.pcb = boards[0] if boards else None
+        self.tip = tips[0]
+        self.pcb_pid = self.rig_board or self.pcb.part_id  # type: ignore[union-attr]
         self.mid = {p.part_id: ids.mid + MID_FIXTURE_OFFSET + k for k, p in enumerate(self.nonlayer)}
         self.pset = {j: ids.set + SET_PART_LIST_OFFSET + j for j in (PSET_FIXTURE, PSET_PCB, PSET_TARGET, PSET_MOUNT)}
         self.cid = {k: ids.contact + k for k in range(N_FIXED_CONTACTS)}
@@ -190,6 +197,49 @@ def _part_list(sid: int, title: str, pids: Sequence[int]) -> list[str]:
     return out
 
 
+def _sets_and_contacts(lay: "_Parts", recipe: RigRecipe, seg_names: tuple[str, ...], *,
+                       use_pcb_bottom: bool) -> list[str]:
+    """파트 세트·세그먼트 세트·이력 절점·생성 접촉. 시험기 PCB를 쓰면(rig_board) 고정구·장착·PCB↔고정구 접촉은
+    만들지 않는다: 시험기 쪽 조립(지그↔PCB 등)은 `rig_fixed.k`의 원본 접촉이 맡는다."""
+    spec = recipe.chit
+    L: list[str] = []
+    if not lay.rig_board:
+        L += _part_list(lay.pset[PSET_FIXTURE], "fixtures", [p.part_id for p in lay.fixtures])
+    L += _part_list(lay.pset[PSET_PCB], "pcb", [lay.pcb_pid])
+    L += _part_list(lay.pset[PSET_TARGET], "tip_target", [p.part_id for p in lay.layers] + [lay.pcb_pid])
+    if not lay.rig_board:
+        L += _part_list(lay.pset[PSET_MOUNT], "rig_mount", [int(recipe.rig.interface.mount_pid)])
+    for name in seg_names:
+        s = lay.sets.get(name)
+        if s is None and name == "pcb_bottom":    # 이슈 #15 이전 레시피·시험기 PCB 사용: 세트 없음
+            continue
+        if s is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"세그먼트 세트 없음: {name}")
+        L += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
+              _row((s.set_id, 0.0, 0.0, 0.0, 0.0)), _hdr(("n1", "n2", "n3", "n4"))]
+        L += [_row(tuple(int(n) for n in seg)) for seg in np.asarray(s.segments).tolist()]
+    L += ["*DATABASE_HISTORY_NODE", _hdr(tuple(f"id{i}" for i in range(1, 9))), _row((lay.tip_node(),))]
+    tied = "*CONTACT_TIED_SURFACE_TO_SURFACE_ID"
+    auto = "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID"
+    fric = float(spec.contacts.friction)
+    if not lay.rig_board:
+        L += _contact(tied, lay.cid[K_MOUNT], "matfit_fixture_mount", lay.pset[PSET_FIXTURE],
+                      lay.pset[PSET_MOUNT], 2, 2)
+        # PCB 쪽은 바닥면 segment set만(part set이면 윗면 절점이 PCB 두께만큼 떨어져 TIED 경고 대량, 이슈 #15)
+        bottom = lay.sets.get("pcb_bottom") if use_pcb_bottom else None
+        ssid, sstyp = (bottom.set_id, 0) if bottom is not None else (lay.pset[PSET_PCB], 2)
+        if spec.contacts.board == "tied":
+            L += _contact(tied, lay.cid[K_BOARD], "matfit_pcb_fixture", ssid, lay.pset[PSET_FIXTURE], sstyp, 2)
+        else:
+            L += _contact(auto, lay.cid[K_BOARD], "matfit_pcb_fixture", ssid, lay.pset[PSET_FIXTURE],
+                          sstyp, 2, fric)
+    L += _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_OFFSET_ID", lay.cid[K_PACKAGE], "matfit_package_pcb",
+                  lay.sets["package_bottom"].set_id, lay.pset[PSET_PCB], 0, 2)
+    L += _contact(auto, lay.cid[K_TIP], "matfit_tip_target", lay.sets["tip_front"].set_id,
+                  lay.pset[PSET_TARGET], 0, 2, fric)
+    return L
+
+
 # ---------------------------------------------------------------- 공개 함수
 
 def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, int], ...],
@@ -231,39 +281,10 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
         m = _fixture_material(recipe, p)
         L += ["*MAT_ELASTIC_TITLE", f"matfit_{p.name}", _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),
               _row((lay.mid[p.part_id], m.rho, m.e_mpa, m.nu, 0.0, 0.0, 0.0))]
-    mount = int(recipe.rig.interface.mount_pid)
-    L += _part_list(lay.pset[PSET_FIXTURE], "fixtures", [p.part_id for p in lay.fixtures])
-    L += _part_list(lay.pset[PSET_PCB], "pcb", [lay.pcb.part_id])
-    L += _part_list(lay.pset[PSET_TARGET], "tip_target", [p.part_id for p in lay.layers] + [lay.pcb.part_id])
-    L += _part_list(lay.pset[PSET_MOUNT], "rig_mount", [mount])
-    for name in ("package_bottom", "tip_front", "pcb_bottom"):
-        s = lay.sets.get(name)
-        if s is None and name == "pcb_bottom":    # 이슈 #15 이전에 확정한 레시피: PCB part set으로 쓴다
-            continue
-        if s is None:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"세그먼트 세트 없음: {name}")
-        L += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
-              _row((s.set_id, 0.0, 0.0, 0.0, 0.0)), _hdr(("n1", "n2", "n3", "n4"))]
-        L += [_row(tuple(int(n) for n in seg)) for seg in np.asarray(s.segments).tolist()]
-    L += ["*DATABASE_HISTORY_NODE", _hdr(tuple(f"id{i}" for i in range(1, 9))), _row((lay.tip_node(),))]
-    tied = "*CONTACT_TIED_SURFACE_TO_SURFACE_ID"
-    auto = "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID"
+    L += _sets_and_contacts(lay, recipe, ("package_bottom", "tip_front", "pcb_bottom"), use_pcb_bottom=True)
     fric = float(spec.contacts.friction)
-    L += _contact(tied, lay.cid[K_MOUNT], "matfit_fixture_mount", lay.pset[PSET_FIXTURE], lay.pset[PSET_MOUNT], 2, 2)
-    # PCB 쪽은 바닥면 segment set만(part set이면 윗면 절점이 PCB 두께만큼 떨어져 TIED 경고가 대량으로 남, 이슈 #15)
-    bottom = lay.sets.get("pcb_bottom")
-    ssid, sstyp = (bottom.set_id, 0) if bottom is not None else (lay.pset[PSET_PCB], 2)
-    if spec.contacts.board == "tied":
-        L += _contact(tied, lay.cid[K_BOARD], "matfit_pcb_fixture", ssid, lay.pset[PSET_FIXTURE], sstyp, 2)
-    else:
-        L += _contact(auto, lay.cid[K_BOARD], "matfit_pcb_fixture", ssid, lay.pset[PSET_FIXTURE],
-                      sstyp, 2, fric)
-    L += _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_OFFSET_ID", lay.cid[K_PACKAGE], "matfit_package_pcb",
-                  lay.sets["package_bottom"].set_id, lay.pset[PSET_PCB], 0, 2)
-    L += _contact(auto, lay.cid[K_TIP], "matfit_tip_target", lay.sets["tip_front"].set_id,
-                  lay.pset[PSET_TARGET], 0, 2, fric)
     for k, (lo, hi) in enumerate(lay.unbonded_pairs()):
-        L += _contact(auto, ids.contact + N_FIXED_CONTACTS + k, f"matfit_layer_{lo.name}_{hi.name}"[:70],
+        L += _contact("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID", ids.contact + N_FIXED_CONTACTS + k, f"matfit_layer_{lo.name}_{hi.name}"[:70],
                       hi.part_id, lo.part_id, 3, 3, fric)
     L.append("*END")
     _check_lines(L, "model.k")
@@ -329,32 +350,7 @@ def _imported_model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tup
         m = _fixture_material(recipe, p)
         G += ["*MAT_ELASTIC_TITLE", f"matfit_{p.name}", _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),
               _row((lay.mid[p.part_id], m.rho, m.e_mpa, m.nu, 0.0, 0.0, 0.0))]
-    mount = int(recipe.rig.interface.mount_pid)
-    G += _part_list(lay.pset[PSET_FIXTURE], "fixtures", [p.part_id for p in lay.fixtures])
-    G += _part_list(lay.pset[PSET_PCB], "pcb", [lay.pcb.part_id])
-    G += _part_list(lay.pset[PSET_TARGET], "tip_target", [p.part_id for p in lay.layers] + [lay.pcb.part_id])
-    G += _part_list(lay.pset[PSET_MOUNT], "rig_mount", [mount])
-    for name in ("package_bottom", "tip_front"):
-        s = lay.sets.get(name)
-        if s is None:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"세그먼트 세트 없음: {name}")
-        G += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
-              _row((s.set_id, 0.0, 0.0, 0.0, 0.0)), _hdr(("n1", "n2", "n3", "n4"))]
-        G += [_row(tuple(int(n) for n in seg)) for seg in np.asarray(s.segments).tolist()]
-    G += ["*DATABASE_HISTORY_NODE", _hdr(tuple(f"id{i}" for i in range(1, 9))), _row((lay.tip_node(),))]
-    tied = "*CONTACT_TIED_SURFACE_TO_SURFACE_ID"
-    auto = "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID"
-    fric = float(spec.contacts.friction)
-    G += _contact(tied, lay.cid[K_MOUNT], "matfit_fixture_mount", lay.pset[PSET_FIXTURE], lay.pset[PSET_MOUNT], 2, 2)
-    if spec.contacts.board == "tied":
-        G += _contact(tied, lay.cid[K_BOARD], "matfit_pcb_fixture", lay.pset[PSET_PCB], lay.pset[PSET_FIXTURE], 2, 2)
-    else:
-        G += _contact(auto, lay.cid[K_BOARD], "matfit_pcb_fixture", lay.pset[PSET_PCB], lay.pset[PSET_FIXTURE],
-                      2, 2, fric)
-    G += _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_OFFSET_ID", lay.cid[K_PACKAGE], "matfit_package_pcb",
-                  lay.sets["package_bottom"].set_id, lay.pset[PSET_PCB], 0, 2)
-    G += _contact(auto, lay.cid[K_TIP], "matfit_tip_target", lay.sets["tip_front"].set_id,
-                  lay.pset[PSET_TARGET], 0, 2, fric)
+    G += _sets_and_contacts(lay, recipe, ("package_bottom", "tip_front"), use_pcb_bottom=False)
     _check_lines(G, "model.k")
     I: list[str] = ["$ ---- imported package cards (renumbered from source) ----"]
     I += cards.sections + cards.hourglass + cards.materials + cards.sets + cards.contacts

@@ -27,6 +27,35 @@ CHECK_LABELS: Mapping[str, str] = {
     "rear_clearance": "후면 여유", "shared_interface_nodes": "접합 경계 절점",
 }
 RHO_SCALE = 1.0e9          # t/mm³ → g/cm³(표시)
+# 팁 재질 밀도 [t/mm³](계산 질량 표시용). 강체는 Steel 밀도로 본다.
+TIP_DENSITY: Mapping[str, float] = {"rigid": 7.85e-9, "steel": 7.85e-9, "aluminum": 2.70e-9, "urethane": 1.20e-9}
+
+
+def tip_volume_mm3(diameter: float, length: float, cap_radius: float) -> float:
+    """팁 체적 [mm³]: 지름 D·길이 L(앞 꼭짓점 → 뒷면) 원기둥에서 구면 캡(R, 0 = 평팁) 바깥 부분을 뺀 값.
+
+    메쉬(`chit_mesh._tip_block`)와 같은 형상: 앞면 n = apex + sag(ρ), sag = R − √(R² − ρ²), 뒷면 n = apex + L.
+    V = πr²L − ∫₀ʳ 2πρ·sag dρ = πr²L − [πRr² − (2π/3)(R³ − (R² − r²)^{3/2})].
+    """
+    r = diameter / 2.0
+    if diameter <= 0 or length <= 0:
+        return 0.0
+    v = math.pi * r * r * length
+    if cap_radius > 0:
+        R = max(cap_radius, r)          # R < r는 검사(check_values)가 막는다
+        h = r * r / (R + math.sqrt(R * R - r * r))      # 가장자리 sag(큰 R에서도 소거 오차 없음)
+        v -= math.pi * r * r * h - math.pi * h * h * (3.0 * R - h) / 3.0
+    return max(v, 0.0)
+
+
+def tip_mass_g(values: Mapping[str, Any]) -> float | None:
+    """폼 값 → 팁 계산 질량 [g]. 재질 밀도를 모르면 None."""
+    rho = TIP_DENSITY.get(str(values.get("tip.material")))
+    if rho is None:
+        return None
+    v = tip_volume_mm3(float(values.get("tip.diameter_mm", 0.0)), float(values.get("tip.length_mm", 0.0)),
+                       float(values.get("tip.cap_radius_mm", 0.0)))
+    return v * rho * 1.0e6          # t → g
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,7 +386,7 @@ def unlinked_chit_cases(cases: Sequence[Any]) -> list[str]:
     return [c.case_id for c in cases if c.test_id == "impact.chit@1" and not (c.test_recipe_id and c.test_recipe_hash)]
 
 
-__all__ = ["GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
+__all__ = ["TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
            "CHECK_LABELS", "to_values", "apply_values", "same_values", "check_values", "part_rows", "bbox_text",
            "recipe_label", "safe_rig_id", "scene_arrays", "mesh_arrays", "default_view", "impact_direction",
            "check_summary", "unlinked_chit_cases", "explode_offsets", "rear_view"]

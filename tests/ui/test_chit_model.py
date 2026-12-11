@@ -61,3 +61,25 @@ def test_preview_arrays(drafts):
     off = cm.explode_offsets(nodes, els, epids, cm.impact_direction("-x"))
     assert off.shape == nodes.shape and np.abs(off).max() > 0
     assert cm.recipe_label("abc", "0123456789abcdef") == "abc@01234567"
+
+
+# ---------------------------------------------------------------- 팁 계산 질량
+
+def test_tip_volume_flat_and_cap():
+    import math
+    assert cm.tip_volume_mm3(10.0, 20.0, 0.0) == pytest.approx(math.pi * 25.0 * 20.0)
+    # 반구(R = r): 원기둥 − (원기둥 r·r − 반구) = πr²L − (πr³ − 2πr³/3)
+    r = 5.0
+    assert cm.tip_volume_mm3(10.0, 20.0, r) == pytest.approx(math.pi * r * r * 20.0 - math.pi * r ** 3 / 3.0)
+    # R이 아주 크면 평팁에 가깝다
+    assert cm.tip_volume_mm3(10.0, 20.0, 1e7) == pytest.approx(cm.tip_volume_mm3(10.0, 20.0, 0.0), rel=1e-6)
+    assert cm.tip_volume_mm3(0.0, 20.0, 0.0) == 0.0
+
+
+def test_tip_mass_uses_material_density():
+    v = {"tip.material": "aluminum", "tip.diameter_mm": 10.0, "tip.length_mm": 20.0, "tip.cap_radius_mm": 0.0}
+    al = cm.tip_mass_g(v)
+    assert al == pytest.approx(cm.tip_volume_mm3(10.0, 20.0, 0.0) * 2.70e-9 * 1e6)
+    assert cm.tip_mass_g({**v, "tip.material": "steel"}) == pytest.approx(al * 7.85 / 2.70)
+    assert cm.tip_mass_g({**v, "tip.material": "rigid"}) == cm.tip_mass_g({**v, "tip.material": "steel"})
+    assert cm.tip_mass_g({**v, "tip.material": "unknown"}) is None

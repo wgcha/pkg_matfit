@@ -170,6 +170,8 @@ class RigKeywordIO(Protocol):
     def write_model(self, recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, int], ...]) -> bytes: ...
 ```
 
+> 시험기 PCB 사용(`ChitSpec.rig_board_pid` > 0): replace PCB가 없고 fixed `PCB*`가 있으면 `default_spec`이 고른다. 지그·PCB를 만들지 않고(`ChitAssembly.rig_board` = 그 파트의 정준 bbox, 메쉬 안 함), 패키지는 그 면에 놓고 `model.k`는 패키지↔시험기 PCB TIED OFFSET과 팁 접촉만 쓴다(k0·k1 생략, 시험기 조립은 `rig_fixed.k` 원본 접촉). 기본값 0은 `recipe_hash`에서 빼서 이전 해시를 유지한다.
+
 `frame`·`to_global`·`to_canonical`·`suggest_roles`·`mount_face`·`package_geometry_hash`·`recipe_hash`는 Q0가 구현한다(순수).
 
 필수 테스트 `tests/unit/test_stage8_dto.py`: 옛 `project.json`(새 필드 없음) decode·기본값; 6개 축의 `frame` 행렬식 +1·직교; `to_global∘to_canonical` 항등(1e-12); `suggest_roles`가 요약본 10파트에서 6534843·6534844·6534847·22·6534850만 replace; `package_geometry_hash`가 `material_model` 변경에 불변·두께 변경에 변함; `auto_end_time_s("chit_impact", 0, 2e-4, 2500, 0.09) == 2e-4 + 3.6e-5`. 완료 명령: `.venv\Scripts\python.exe -m pytest tests/unit/test_stage8_dto.py tests/unit -q`.
