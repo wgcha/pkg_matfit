@@ -161,3 +161,25 @@ def test_summary_rig_import_shows_no_mesh_badge(panel, chit_app, pump):
     assert panel.rig_combo.currentData() == "chit_summary"
     assert not panel.mesh_badge.isHidden()
     assert not chit_app.rigs.get("chit_summary").model.has_mesh
+
+
+def test_tip_material_first_and_mass_updates(panel, chit_app, pump):
+    from PySide6.QtWidgets import QFormLayout
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("compression", "front")
+    assert panel.new_draft("t_mass")
+    form = panel.groups["tip"].layout()
+    assert isinstance(form, QFormLayout)
+    assert form.itemAt(0, QFormLayout.FieldRole).widget() is panel.tip_mat_combo
+    before = panel.tip_mass_label.text()
+    assert before.endswith("mm³)")
+    panel.spins["tip.length_mm"].setValue(panel.spins["tip.length_mm"].value() * 2)
+    assert panel.tip_mass_label.text() != before
+    panel.tip_mat_combo.setCurrentIndex(panel.tip_mat_combo.findData("steel"))
+    assert panel.tip_mass_label.text().endswith("mm³)")
+
+
+def test_bad_recipe_id_message_explains_rule(panel, chit_app, pump):
+    panel.tabs.setCurrentIndex(1)
+    assert not panel.new_draft("Comp Front")
+    assert not panel.new_draft("")

@@ -151,7 +151,8 @@ class ChitPanel(QWidget):
         self.recipe_combo = QComboBox()
         self.recipe_combo.setMinimumWidth(170)
         self.new_id_edit = QLineEdit()
-        self.new_id_edit.setPlaceholderText("새 시험 레시피 ID")
+        self.new_id_edit.setPlaceholderText("새 레시피 ID (예: comp_front_01)")
+        self.new_id_edit.setToolTip("영문 소문자·숫자·_·-만, 첫 글자는 소문자나 숫자, 64자 이내")
         self.new_btn = QPushButton("새 시험 레시피")
         self.new_btn.setToolTip("현재 시험기·하중 조건으로 새 시험 레시피 초안을 만듭니다(대체 파트 치수로 채움).")
         self.load_combo = QComboBox()
@@ -168,6 +169,9 @@ class ChitPanel(QWidget):
         self.tip_mat_combo = QComboBox()
         for k, v in cm.TIP_MATERIALS.items():
             self.tip_mat_combo.addItem(v, k)
+        self.tip_mass_label = QLabel("-")
+        self.tip_mass_label.setToolTip("지름·길이·곡률 R로 만든 팁 체적 × 재질 밀도(강체는 Steel 밀도). "
+                                       "해석에 쓰는 질량은 케이스의 충격체 질량입니다.")
         self.pocket_check = QCheckBox("후면 관통 창")
         self.spins: dict[str, QDoubleSpinBox | QSpinBox] = {}
         self.groups: dict[str, QGroupBox] = {}
@@ -182,6 +186,8 @@ class ChitPanel(QWidget):
             form = QFormLayout(box)
             form.setVerticalSpacing(4)
             form.setHorizontalSpacing(8)
+            if gk == "tip":                  # 재질을 먼저 고른다(밀도 → 계산 질량)
+                form.addRow("재질", self.tip_mat_combo)
             for f in fields:
                 sp: QDoubleSpinBox | QSpinBox
                 if f.integer:
@@ -199,7 +205,7 @@ class ChitPanel(QWidget):
             if gk == "placement":
                 form.addRow("회전", self.rot_combo)
             if gk == "tip":
-                form.addRow("재질", self.tip_mat_combo)
+                form.addRow("계산 질량", self.tip_mass_label)
             self.groups[gk] = box
             cols[_GROUP_COLUMN[gk]].addWidget(box)
         for c in cols:
@@ -834,9 +840,19 @@ class ChitPanel(QWidget):
                 pass
         return d
 
+    def _update_tip_mass(self) -> None:
+        v = self.values()
+        m = cm.tip_mass_g(v)
+        if m is None or m <= 0:
+            self.tip_mass_label.setText("-")
+            return
+        vol = cm.tip_volume_mm3(float(v["tip.diameter_mm"]), float(v["tip.length_mm"]), float(v["tip.cap_radius_mm"]))
+        self.tip_mass_label.setText(f"{m:.2f} g  (체적 {vol:,.0f} mm³)")
+
     def _form_changed(self, *_a: object) -> None:
         if self._loading:
             return
+        self._update_tip_mass()
         load = self.load_combo.currentData()
         self.groups["supports"].setVisible(load == "bending")
         self.groups["plate"].setVisible(load == "compression")
