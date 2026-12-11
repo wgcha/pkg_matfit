@@ -184,7 +184,7 @@ class ChitPanel(QWidget):
         self.tip_mass_label = QLabel("-")
         self.tip_mass_label.setToolTip("지름·길이·곡률 R로 만든 팁 체적 × 재질 밀도(강체는 Steel 밀도). "
                                        "해석에 쓰는 질량은 케이스의 충격체 질량입니다.")
-        self.pocket_check = QCheckBox("후면 관통 창")
+        self.pocket_check = QCheckBox("후면 홈(음각)")
         self.spins: dict[str, QDoubleSpinBox | QSpinBox] = {}
         self.groups: dict[str, QGroupBox] = {}
         grid = QHBoxLayout()
@@ -1033,7 +1033,8 @@ class ChitPanel(QWidget):
         self._update_tip_mass()
         self.tip_mesh_label.setText(cm.tip_mesh_summary(self.values()))
         self._update_visibility()
-        self.diagram.set_values({k: sp.value() for k, sp in self.spins.items()})
+        self.diagram.set_values({**{k: sp.value() for k, sp in self.spins.items()},
+                                 "side": self.side_combo.currentData()})
         load = self.load_combo.currentData()
         self.pocket_check.setEnabled(load == "compression" and self.side_combo.currentData() == "rear")
         problems = cm.check_values(self.values())

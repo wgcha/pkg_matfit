@@ -7,7 +7,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import build_geometry
 from ap_pkg_matfit.domain.mesh import MeshSpec, check_mesh, mesh_hexa
 
-from conftest import make_setup
+from conftest import make_case, make_setup
 
 
 def status(checks):
@@ -159,3 +159,14 @@ def test_aspect_ratio_equal_to_limit_passes(setup3):
     m = mesh_hexa(build_geometry(pkg, setup3), MeshSpec(target_size_x_mm=0.5, target_size_y_mm=1.0))
     assert m.quality.max_aspect_ratio == pytest.approx(20.0)
     assert m.ok, failed(m.checks)
+
+
+@pytest.mark.parametrize("r", [0.5, 0.1, 0.05])
+def test_small_jig_radius_passes(small_pkg, small_spec, r):
+    """작은 지그 R(강체): 지그 요소 종횡비는 검사에서 빼고 시편만 본다."""
+    case = dataclasses.replace(make_case("bending.3point@1"),
+                               jig_overrides=(("punch_radius_mm", r), ("support_radius_mm", r)))
+    from ap_pkg_matfit.plugins.test_types.three_point import ThreePointBending
+    m = mesh_hexa(build_geometry(small_pkg, ThreePointBending().setup(case)), small_spec)
+    assert m.ok, failed(m.checks)
+    assert m.quality.max_aspect_ratio < small_spec.max_aspect_ratio

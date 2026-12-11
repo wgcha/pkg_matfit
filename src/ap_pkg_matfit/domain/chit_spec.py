@@ -43,8 +43,10 @@ class PlateSpec:
     material: ElasticSpec
     offset_a_mm: float = 0.0
     offset_b_mm: float = 0.0
-    pocket: bool = True                 # rear에서만 의미
-    pocket_clearance_mm: float = 0.5
+    pocket: bool = True                 # rear에서만 의미: 윗면 홈(패키지가 들어가는 음각)
+    pocket_clearance_mm: float = 0.5    # 예전 관통 창 여유(홈 방식에서는 쓰지 않음, 저장 호환용)
+    # 홈 a 폭. 홈은 패키지 a 중심에 두고 b 방향 받침판 전체, 깊이 = 패키지 높이(바닥은 받침판으로 남음)
+    groove_width_mm: float = field(default=30.0, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,7 +171,8 @@ class BoxPart:
     material: str                           # 층 = 재료 키, 그 외 "fixture:<name>"
     lo: Vec3                                # 정준 (n, a, b)
     hi: Vec3
-    window: tuple[float, float, float, float] | None = None   # (a0, a1, b0, b1) 관통 창
+    window: tuple[float, float, float, float] | None = None   # (a0, a1, b0, b1) 창
+    window_n0: float | None = None          # 창 바닥 n: None = 관통, 값 = 그 위만 비운 홈(음각)
 
 
 @dataclass(frozen=True, slots=True)

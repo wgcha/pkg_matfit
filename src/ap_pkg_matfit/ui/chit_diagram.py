@@ -30,7 +30,8 @@ DESCRIPTIONS: Mapping[str, str] = {
     "supports.span_mm": "두 지지 블록 중심 사이 a 방향 거리.",
     "plate.thickness_mm": "받침판의 n 방향 두께.",
     "plate.size_a_mm": "받침판의 a 방향 크기.", "plate.size_b_mm": "받침판의 b 방향 크기.",
-    "plate.pocket_clearance_mm": "후면 관통 창을 패키지보다 사방으로 넓히는 여유.",
+    "plate.groove_width_mm": "후면 압축 받침판 홈의 a 방향 폭(충격 축이 -x면 전역 y). 홈은 패키지 중심에 두고 "
+                             "b 방향(전역 z)으로 받침판 끝까지, 깊이는 패키지 높이만큼 판다.",
     "pcb.thickness_mm": "PCB의 n 방향 두께.", "pcb.size_a_mm": "PCB의 a 방향 크기.",
     "pcb.size_b_mm": "PCB의 b 방향 크기.",
     "tip.diameter_mm": "팁 원기둥 지름.", "tip.length_mm": "팁 앞 꼭짓점에서 뒷면까지 n 방향 길이.",
@@ -130,7 +131,8 @@ class ChitDiagram(QWidget):
         right = QRectF(w / 2 + 8, 22, w / 2 - 16, h - 22 - cap)
         p.setPen(INK)
         p.drawText(QRectF(8, 2, w / 2 - 16, 18), Qt.AlignLeft, "위에서 본 면 (a–b, 충격 방향으로 봄)")
-        p.drawText(QRectF(w / 2 + 8, 2, w / 2 - 16, 18), Qt.AlignLeft, "옆 단면 (n–a, 전면 시험)")
+        p.drawText(QRectF(w / 2 + 8, 2, w / 2 - 16, 18), Qt.AlignLeft,
+                   "옆 단면 (n–a, 후면 압축: 받침판 홈)" if self._rear_groove() else "옆 단면 (n–a, 전면 시험)")
         self._top(p, left)
         self._side(p, right)
         # 설명 줄
@@ -140,6 +142,9 @@ class ChitDiagram(QWidget):
         p.drawText(QRectF(8, h - cap + 2, w - 16, cap - 4), Qt.AlignLeft | Qt.TextWordWrap,
                    txt + (f"  (현재 값{self._v(self.focus_key)})" if self._v(self.focus_key) else ""))
         p.end()
+
+    def _rear_groove(self) -> bool:
+        return self.load == "compression" and self.values.get("side") == "rear" and not self.rig_board
 
     def _active_group(self) -> str:
         g = self.focus_key.partition(".")[0]
@@ -184,6 +189,16 @@ class ChitDiagram(QWidget):
         pc = centers["placement"]
         pkg = QRectF(pc.x() - cw * 0.11, pc.y() - ch * 0.10, cw * 0.22, ch * 0.20)
         self._box(p, pkg, COL["pkg"], "패키지")
+        if fixture == "plate" and self._rear_groove():       # 홈: 패키지 a 중심 ± 폭/2, b 방향 받침판 끝까지
+            on = self._is("plate.groove_width_mm")
+            gw = cw * 0.15
+            p.setPen(QPen(ACCENT if on else INK, 2.0 if on else 1.2, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(QRectF(pc.x() - gw, rr.top(), 2 * gw, rr.height()))
+            p.setPen(self._pen(on))
+            p.drawText(QPointF(pc.x() - gw + 3, rr.top() + 13), "홈")
+            self._dim(p, QPointF(pc.x() - gw, rr.top() - 6), QPointF(pc.x() + gw, rr.top() - 6),
+                      "홈 폭" + (self._v("plate.groove_width_mm") if on else ""), on, QPointF(0, -10))
         tc = centers["tip"]
         rad = min(cw, ch) * 0.06
         p.setPen(self._pen(self._is("tip.diameter_mm")))
@@ -242,6 +257,7 @@ class ChitDiagram(QWidget):
         else:
             self._box(p, QRectF(x0 + 6, base - tf, (x1 - x0) - 12, tf), colf, on=self._is("plate.size_a_mm"))
             tkey, lab = "plate.thickness_mm", "받침판 두께"
+        rear = self._rear_groove()
         p.setPen(self._pen(self._is(tkey)))
         p.drawText(QPointF(x1 + 8, base - tf / 2 + 4), lab if not self.rig_board else "시험기 지그")
         # PCB
@@ -254,10 +270,26 @@ class ChitDiagram(QWidget):
         # 패키지
         pk = 1.0 * u
         pw = (x1 - x0) * 0.34
-        pkg_top = pcb_y - pk
-        self._box(p, QRectF(mid - pw / 2, pkg_top, pw, pk), COL["pkg"])
-        p.setPen(INK)
-        p.drawText(QPointF(mid + pw / 2 + 6, pkg_top + pk / 2 + 4), "패키지")
+        if rear:      # 후면 압축: PCB 아래 패키지가 받침판 윗면 홈(깊이 = 패키지 높이)에 들어간다
+            gw = pw * 1.5
+            on = self._is("plate.groove_width_mm")
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(QColor("#FFFFFF")))
+            p.drawRect(QRectF(mid - gw / 2, base - tf, gw, pk))
+            p.setPen(self._pen(on))
+            p.drawLine(QPointF(mid - gw / 2, base - tf), QPointF(mid - gw / 2, base - tf + pk))
+            p.drawLine(QPointF(mid - gw / 2, base - tf + pk), QPointF(mid + gw / 2, base - tf + pk))
+            p.drawLine(QPointF(mid + gw / 2, base - tf + pk), QPointF(mid + gw / 2, base - tf))
+            self._box(p, QRectF(mid - pw / 2, base - tf, pw, pk), COL["pkg"])
+            p.setPen(INK)
+            p.drawText(QRectF(r.left() + 8, base - tf + pk - 14, mid - gw / 2 - r.left() - 12, 14),
+                       Qt.AlignRight | Qt.AlignVCenter, "홈 깊이 = 패키지 높이")
+            pkg_top = pcb_y
+        else:
+            pkg_top = pcb_y - pk
+            self._box(p, QRectF(mid - pw / 2, pkg_top, pw, pk), COL["pkg"])
+            p.setPen(INK)
+            p.drawText(QPointF(mid + pw / 2 + 6, pkg_top + pk / 2 + 4), "패키지")
         # 초기 간격 + 팁
         gap = 0.8 * u
         apex = pkg_top - gap

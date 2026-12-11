@@ -101,9 +101,20 @@ def id_counts(asm: ChitAssembly, n_nodes: int, n_elements: int,
     set = 100 + 파트 수(Q4 part list), contact = 4 + 비접합 층 경계 수, secid = 1."""
     n_parts = len(asm.boxes) + 1
     n_nonlayer = sum(1 for b in asm.boxes if b.role != "layer") + 1
+    g = 1 if has_groove(asm) else 0      # 홈: 층 part list 1개 + 패키지↔받침판 접촉 1개
     return {"node": n_nodes, "element": n_elements, "part": n_parts,
             "mid": MID_FIXTURE_OFFSET + n_nonlayer, "secid": 1,
-            "set": SET_PART_LIST_OFFSET + n_parts, "contact": N_FIXED_CONTACTS + n_unbonded}
+            "set": SET_PART_LIST_OFFSET + max(n_parts, GROOVE_PSET + 1 if g else 0),
+            "contact": N_FIXED_CONTACTS + n_unbonded + g}
+
+
+GROOVE_PSET = 4                         # 홈 접촉용 층 part list = set + 100 + 4
+GROOVE_CONTACT_IMPORTED = 100           # 가져온 패키지: 원본 접촉 하위 대역(100개) 바로 뒤
+
+
+def has_groove(asm: ChitAssembly) -> bool:
+    """후면 압축 받침판 홈(바닥 있는 창)이 있는가: 패키지 바닥이 홈 바닥에 닿으므로 접촉이 필요하다."""
+    return any(b.window is not None and b.window_n0 is not None for b in asm.boxes)
 
 
 # ---------------------------------------------------------------- 격자 보조
@@ -126,9 +137,10 @@ def _axis(lo: float, hi: float, size: float, breaks: Sequence[float] = (), min_n
 
 
 def _box_block(ns: np.ndarray, as_: np.ndarray, bs: np.ndarray,
-               window: tuple[float, float, float, float] | None
+               window: tuple[float, float, float, float] | None, window_n0: float | None = None
                ) -> tuple[np.ndarray, np.ndarray]:
-    """구조 격자 상자: (정준 절점 (N,3), hexa (M,8) 지역 인덱스). window 셀은 지우고 고아 절점 제거."""
+    """구조 격자 상자: (정준 절점 (N,3), hexa (M,8) 지역 인덱스). window 셀은 지우고 고아 절점 제거.
+    window_n0이 있으면 n 중심이 그보다 큰 셀만 지운다(홈, 바닥 유지)."""
     nn, na, nb = len(ns), len(as_), len(bs)
     N, A, B = np.meshgrid(ns, as_, bs, indexing="ij")
     pts = np.stack([N.ravel(), A.ravel(), B.ravel()], axis=1)
@@ -145,7 +157,10 @@ def _box_block(ns: np.ndarray, as_: np.ndarray, bs: np.ndarray,
         a0, a1, b0, b1 = window
         ac = (as_[J] + as_[J + 1]) / 2
         bc = (bs[K] + bs[K + 1]) / 2
-        keep = ~((ac > a0) & (ac < a1) & (bc > b0) & (bc < b1))
+        cut = (ac > a0) & (ac < a1) & (bc > b0) & (bc < b1)
+        if window_n0 is not None:
+            cut &= (ns[I] + ns[I + 1]) / 2 > window_n0
+        keep = ~cut
         hexa = hexa[keep]
         used = np.unique(hexa)
         remap = np.full(len(pts), -1, dtype=np.int64)
@@ -423,10 +438,10 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
         size = spec.pcb_size_mm if b.role == "board" else spec.fixture_size_mm
         min_n = spec.pcb_min_layers if b.role == "board" else 1
         win = b.window
-        ns = _axis(b.lo[0], b.hi[0], size, min_n=min_n)
+        ns = _axis(b.lo[0], b.hi[0], size, () if b.window_n0 is None else (b.window_n0,), min_n=min_n)
         as_ = _axis(b.lo[1], b.hi[1], size, () if win is None else (win[0], win[1]))
         bs = _axis(b.lo[2], b.hi[2], size, () if win is None else (win[2], win[3]))
-        pts, hexa = _box_block(ns, as_, bs, win)
+        pts, hexa = _box_block(ns, as_, bs, win, b.window_n0)
         blocks.append((b, pts, hexa))
         part_rows.append((b.name, b.role, b.material))
 
@@ -529,8 +544,11 @@ IMP_SET_OFFSET = 200
 IMP_RESERVE = {"mid": 400, "secid": 101, "set": 1200, "contact": N_FIXED_CONTACTS + 100}
 
 
-def imported_id_counts(n_nodes: int, n_elements: int, n_parts: int) -> dict[str, int]:
-    return {"node": n_nodes, "element": n_elements, "part": n_parts, **IMP_RESERVE}
+def imported_id_counts(n_nodes: int, n_elements: int, n_parts: int, groove: bool = False) -> dict[str, int]:
+    out = {"node": n_nodes, "element": n_elements, "part": n_parts, **IMP_RESERVE}
+    if groove:
+        out["contact"] = N_FIXED_CONTACTS + GROOVE_CONTACT_IMPORTED + 1
+    return out
 
 
 def _mesh_imported(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Sequence[IdUse],
@@ -576,10 +594,10 @@ def _mesh_imported(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: 
         size = spec.pcb_size_mm if b.role == "board" else spec.fixture_size_mm
         min_n = spec.pcb_min_layers if b.role == "board" else 1
         win = b.window
-        ns = _axis(b.lo[0], b.hi[0], size, min_n=min_n)
+        ns = _axis(b.lo[0], b.hi[0], size, () if b.window_n0 is None else (b.window_n0,), min_n=min_n)
         as_ = _axis(b.lo[1], b.hi[1], size, () if win is None else (win[0], win[1]))
         bs = _axis(b.lo[2], b.hi[2], size, () if win is None else (win[2], win[3]))
-        pts, hexa = _box_block(ns, as_, bs, win)
+        pts, hexa = _box_block(ns, as_, bs, win, b.window_n0)
         node_blocks.append(pts)
         elem_blocks.append(_fix_orientation(pts, hexa) + off)
         part_index.append(np.full(len(hexa), k_part))
@@ -599,7 +617,7 @@ def _mesh_imported(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: 
     pidx = np.concatenate(part_index)
     n_imp_e = len(imp_e)
 
-    plan = resolve_ids(ids, imported_id_counts(len(canon), len(eidx), len(part_rows)), rig_use)
+    plan = resolve_ids(ids, imported_id_counts(len(canon), len(eidx), len(part_rows), has_groove(asm)), rig_use)
     segs, _ = mount_segments(mesh0, imp.mount, imp.mount_tol_mm)
     seg_new = np.searchsorted(ranks.node_ids, segs) + plan.node
     nodes = to_global(asm.axis, asm.origin, canon)
@@ -621,7 +639,7 @@ def _mesh_imported(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: 
     ctx = _Ctx(asm=asm, spec=spec, canon=canon, eidx=eidx, pidx=pidx, sj=sj_all, ar=ar_all,
                part_rows=part_rows, layer_first=0, n_layers=n_imp_parts, tip_k=tip_k,
                bonded=[False] * n_imp_parts, plan=plan, rig_use=rig_use, rig_parts=rig_parts, nodes=nodes,
-               counts=imported_id_counts(len(canon), len(eidx), len(part_rows)))
+               counts=imported_id_counts(len(canon), len(eidx), len(part_rows), has_groove(asm)))
     checks = list(_checks(ctx))
     vol = signed_volumes(canon, eidx[:n_imp_e])
     n_bad = int(np.count_nonzero(~(vol > 0)))
@@ -670,10 +688,15 @@ def _sub_boxes(b: BoxPart) -> list[tuple[np.ndarray, np.ndarray]]:
         return [(lo, hi)]
     a0, a1, b0, b1 = b.window
     out = []
+    n_lo = lo[0]
+    if b.window_n0 is not None:          # 홈: 바닥(창 아래 전체) + 홈 옆 벽
+        n_lo = float(b.window_n0)
+        if n_lo > lo[0]:
+            out.append((lo.copy(), np.array([n_lo, hi[1], hi[2]])))
     for alo, ahi, blo, bhi in ((lo[1], a0, lo[2], hi[2]), (a1, hi[1], lo[2], hi[2]),
                                (a0, a1, lo[2], b0), (a0, a1, b1, hi[2])):
         if ahi > alo and bhi > blo:
-            out.append((np.array([lo[0], alo, blo]), np.array([hi[0], ahi, bhi])))
+            out.append((np.array([n_lo, alo, blo]), np.array([hi[0], ahi, bhi])))
     return out
 
 
@@ -828,7 +851,12 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
                 continue
             if b.window is not None:
                 a0, a1, b0, b1 = b.window
-                clears.append((f"{b.name} 창", float(min(plo[1] - a0, a1 - phi[1], plo[2] - b0, b1 - phi[2]))))
+                lbl = f"{b.name} 창" if b.window_n0 is None else f"{b.name} 홈"
+                clears.append((lbl, float(min(plo[1] - a0, a1 - phi[1], plo[2] - b0, b1 - phi[2]))))
+                if b.window_n0 is not None:
+                    gap = float(plo[0]) - float(b.window_n0)     # 홈 바닥 위 패키지(면 접촉 = 0)
+                    if gap < -tol:
+                        clears.append((f"{b.name} 홈 바닥", gap))
             else:
                 if min(b.hi[0], phi[0]) - max(b.lo[0], plo[0]) <= 0:
                     continue        # n 범위가 겹치지 않음

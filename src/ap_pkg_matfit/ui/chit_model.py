@@ -126,7 +126,7 @@ GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
     ("plate", "받침판 [mm]", (
         _f("plate.thickness_mm", "두께"), _f("plate.size_a_mm", "크기 a"),
         _f("plate.size_b_mm", "크기 b"), _f("plate.offset_a_mm", "오프셋 a", -500.0),
-        _f("plate.offset_b_mm", "오프셋 b", -500.0), _f("plate.pocket_clearance_mm", "창 여유"))),
+        _f("plate.offset_b_mm", "오프셋 b", -500.0), _f("plate.groove_width_mm", "홈 폭 a"))),
     ("pcb", "PCB [mm]", (
         _f("pcb.thickness_mm", "두께"), _f("pcb.size_a_mm", "크기 a"), _f("pcb.size_b_mm", "크기 b"),
         _f("pcb.offset_a_mm", "오프셋 a", -500.0), _f("pcb.offset_b_mm", "오프셋 b", -500.0),
@@ -182,7 +182,7 @@ def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
                          "tip.material": c.tip.material.material, "plate.pocket": bool(p.pocket)}
     for k in ("thickness_mm", "width_mm", "length_mm", "span_mm", "offset_a_mm", "offset_b_mm"):
         v[f"supports.{k}"] = float(getattr(s, k))
-    for k in ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm", "pocket_clearance_mm"):
+    for k in ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm", "groove_width_mm"):
         v[f"plate.{k}"] = float(getattr(p, k))
     for k in ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm"):
         v[f"pcb.{k}"] = float(getattr(c.pcb, k))
@@ -236,7 +236,7 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
                                               "offset_a_mm", "offset_b_mm")))
     plate = replace(p, pocket=bool(values.get("plate.pocket", p.pocket)),
                     **pk(p, "plate", ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm",
-                                      "pocket_clearance_mm")))
+                                      "groove_width_mm")))
     pm = c.pcb.material
     rho = _pick(values, old, "pcb.rho", pm.rho * RHO_SCALE)
     mat = ElasticSpec(_pick(values, old, "pcb.e_mpa", pm.e_mpa), _pick(values, old, "pcb.nu", pm.nu),

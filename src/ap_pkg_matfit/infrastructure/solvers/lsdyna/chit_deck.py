@@ -25,7 +25,8 @@ from ap_pkg_matfit.application.ports import (
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.chit_geometry import PCB, PLATE, SUPPORT_L, SUPPORT_R
 from ap_pkg_matfit.domain.chit_mesh import (
-    MID_FIXTURE_OFFSET, N_FIXED_CONTACTS, SET_PART_LIST_OFFSET, part_volume,
+    GROOVE_CONTACT_IMPORTED, GROOVE_PSET, MID_FIXTURE_OFFSET, N_FIXED_CONTACTS, SET_PART_LIST_OFFSET,
+    part_volume,
 )
 from ap_pkg_matfit.domain.chit_spec import ElasticSpec, RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -240,6 +241,21 @@ def _sets_and_contacts(lay: "_Parts", recipe: RigRecipe, seg_names: tuple[str, .
     return L
 
 
+def _has_groove(recipe: RigRecipe) -> bool:
+    """build_assembly와 같은 조건: 생성 받침판 + 후면 압축이면 받침판에 홈이 있다."""
+    c = recipe.chit
+    return c.rig_board_pid <= 0 and c.load_type == "compression" and c.side == "rear" and c.plate is not None
+
+
+def _groove_contact(lay: "_Parts", recipe: RigRecipe, cid: int) -> list[str]:
+    """후면 압축 받침판 홈: 패키지 층(part list) ↔ 받침판(고정구 part list) 자동 접촉(홈 바닥·옆벽)."""
+    sid = recipe.ids.set + SET_PART_LIST_OFFSET + GROOVE_PSET
+    L = _part_list(sid, "package_layers", [p.part_id for p in lay.layers])
+    L += _contact("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID", cid, "matfit_package_groove", sid,
+                  lay.pset[PSET_FIXTURE], 2, 2, float(recipe.chit.contacts.friction))
+    return L
+
+
 # ---------------------------------------------------------------- 공개 함수
 
 def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, int], ...],
@@ -283,9 +299,12 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
               _row((lay.mid[p.part_id], m.rho, m.e_mpa, m.nu, 0.0, 0.0, 0.0))]
     L += _sets_and_contacts(lay, recipe, ("package_bottom", "tip_front", "pcb_bottom"), use_pcb_bottom=True)
     fric = float(spec.contacts.friction)
-    for k, (lo, hi) in enumerate(lay.unbonded_pairs()):
+    pairs = lay.unbonded_pairs()
+    for k, (lo, hi) in enumerate(pairs):
         L += _contact("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID", ids.contact + N_FIXED_CONTACTS + k, f"matfit_layer_{lo.name}_{hi.name}"[:70],
                       hi.part_id, lo.part_id, 3, 3, fric)
+    if _has_groove(recipe):
+        L += _groove_contact(lay, recipe, ids.contact + N_FIXED_CONTACTS + len(pairs))
     L.append("*END")
     _check_lines(L, "model.k")
     return "\n".join(L) + "\n"
@@ -351,6 +370,8 @@ def _imported_model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tup
         G += ["*MAT_ELASTIC_TITLE", f"matfit_{p.name}", _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),
               _row((lay.mid[p.part_id], m.rho, m.e_mpa, m.nu, 0.0, 0.0, 0.0))]
     G += _sets_and_contacts(lay, recipe, ("package_bottom", "tip_front"), use_pcb_bottom=False)
+    if _has_groove(recipe):
+        G += _groove_contact(lay, recipe, ids.contact + N_FIXED_CONTACTS + GROOVE_CONTACT_IMPORTED)
     _check_lines(G, "model.k")
     I: list[str] = ["$ ---- imported package cards (renumbered from source) ----"]
     I += cards.sections + cards.hourglass + cards.materials + cards.sets + cards.contacts

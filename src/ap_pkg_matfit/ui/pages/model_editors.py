@@ -29,6 +29,7 @@ JIG_GROUPS: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {
                                   ("support_span_mm", "지지 스팬 [mm]"), ("support_radius_mm", "지지 R [mm]"))),
 }
 DEFAULT_TEXT = "기본(프로필)"
+JIG_MATERIAL_LABELS = {"steel": "Steel(탄성)", "aluminum": "Al(탄성)", "rigid": "강체"}
 
 
 def kind_of(test_id: str) -> str:
@@ -191,6 +192,14 @@ class JigEditor(QWidget):
                 sp = _dspin(0.0, 1000.0, 3, DEFAULT_TEXT)
                 self.spins[kind][key] = sp
                 form.addRow(lab, sp)
+            if kind == "3point":
+                self.support_mat_combo = QComboBox()
+                self.punch_mat_combo = QComboBox()
+                for cb in (self.support_mat_combo, self.punch_mat_combo):
+                    for k, v in JIG_MATERIAL_LABELS.items():
+                        cb.addItem(v, k)
+                form.addRow("받침 재질", self.support_mat_combo)
+                form.addRow("압자 재질", self.punch_mat_combo)
             if kind == "impact":
                 self.impactor_combo = QComboBox()
                 for k, v in IMPACTOR_LABELS.items():
@@ -229,6 +238,11 @@ class JigEditor(QWidget):
             ov = dict(mine[0].jig_overrides) if mine else {}
             for key, sp in self.spins[kind].items():
                 sp.setValue(float(ov.get(key, 0.0)))
+            if kind == "3point":
+                sm = mine[0].support_material if mine else "steel"
+                pm = mine[0].punch_material if mine else "steel"
+                self.support_mat_combo.setCurrentIndex(max(0, self.support_mat_combo.findData(sm)))
+                self.punch_mat_combo.setCurrentIndex(max(0, self.punch_mat_combo.findData(pm)))
             if kind == "impact":
                 imp = mine[0].impactor if mine else None
                 spec = imp or ImpactorSpec()
@@ -251,6 +265,9 @@ class JigEditor(QWidget):
 
     def overrides(self, kind: str) -> dict[str, float]:
         return {k: float(sp.value()) for k, sp in self.spins[kind].items() if sp.value() > 0}
+
+    def jig_materials(self) -> tuple[str, str]:
+        return str(self.support_mat_combo.currentData()), str(self.punch_mat_combo.currentData())
 
     def impactor(self) -> ImpactorSpec | None:
         mat = str(self.impactor_combo.currentData())
@@ -292,6 +309,10 @@ class JigEditor(QWidget):
             done.append(f"{JIG_GROUPS[kind][0]} {len(ids)}건" + (f"({', '.join(ov)})" if ov else "(기본)"))
             if kind == "impact":
                 service.set_impactor(ids, self.impactor())
+            if kind == "3point":
+                sm, pm = self.jig_materials()
+                service.set_jig_materials(ids, sm, pm)
+                done.append(f"지그 재질 받침 {JIG_MATERIAL_LABELS[sm]} · 압자 {JIG_MATERIAL_LABELS[pm]}")
         for c in self.changed_cases():
             # 하중만 바꾼다: 저장된 최신 케이스(지그 덮어쓰기·위치 조건 등)를 기준으로
             fresh = service.load().case(c.case_id) or c

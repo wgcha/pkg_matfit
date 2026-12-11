@@ -80,8 +80,11 @@ def test_stack_compression_rear_has_window():
     assert asm.layer_n == pytest.approx((7.0, 6.8, 6.5))          # layers[0]이 PCB 쪽, −n으로 쌓임
     die = _box(asm, "die")
     assert (die.lo[0], die.hi[0]) == pytest.approx((6.8, 7.0))
-    c = spec.plate.pocket_clearance_mm
-    assert plate.window == pytest.approx((-7.0 - c, 7.0 + c, 5.01 - 7.0 - c, 5.01 + 7.0 + c))
+    # 홈: a = 패키지 중심 ± 폭/2(기본 30 mm), b = 받침판 전체, 바닥 n = 받침판 두께 − 패키지 높이
+    w = spec.plate.groove_width_mm / 2
+    assert spec.plate.groove_width_mm == 30.0
+    assert plate.window == pytest.approx((-w, w, plate.lo[2], plate.hi[2]))
+    assert plate.window_n0 == pytest.approx(6.5)
     assert asm.target == "pcb"
     assert asm.tip.apex_n == pytest.approx(7.8 + spec.tip.initial_gap_mm)
 
