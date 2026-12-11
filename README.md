@@ -27,6 +27,8 @@ pymanager exec -V:3.11 -m venv .venv   # Python 3.11 x64 고정
 .\.venv\Scripts\python.exe -m pytest
 ```
 
+`install.bat /dev`도 pytest까지 함께 설치한다(`install.bat /dev /nopause`처럼 옵션을 같이 쓸 수 있다).
+
 ## 사용법
 
 설치: `pip install -e ".[ui]"`(GUI 포함) 또는 `pip install -e .`(CLI만). 명령 `matfit`, `matfit-gui`, `python -m ap_pkg_matfit`이 같다.

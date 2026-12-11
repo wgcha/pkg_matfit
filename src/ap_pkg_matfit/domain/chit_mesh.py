@@ -44,7 +44,7 @@ _RANGE_KINDS = ("node", "element")
 
 # ID 오프셋(계약 Q2 규칙 8, Q4가 같은 값을 쓴다)
 MID_FIXTURE_OFFSET = 100           # 고정구·PCB·팁 MID = mid + 100 + k
-SET_PACKAGE_BOTTOM, SET_TIP_FRONT, SET_TIP_HISTORY = 0, 1, 2
+SET_PACKAGE_BOTTOM, SET_TIP_FRONT, SET_TIP_HISTORY, SET_PCB_BOTTOM = 0, 1, 2, 3
 SET_PART_LIST_OFFSET = 100         # Q4: 생성 *SET_PART_LIST는 set + 100부터
 N_FIXED_CONTACTS = 4               # Q4: k0..k3, 비접합 층 경계마다 1개 더
 
@@ -409,6 +409,12 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
     on = np.all(np.abs(canon[face, 0] - n_pcb_side) <= _PLANE_TOL, axis=1)
     pkg_bottom = face[on]
     tip_front_faces = tip_front + tip_off
+    # PCB 바닥(고정구 쪽) 면: 고정구는 항상 PCB 아래(n 작은 쪽)에 있다. PCB↔고정구 TIED의 slave(이슈 #15)
+    k_board = next(k for k, row in enumerate(part_rows) if row[1] == "board")
+    board_box = blocks[k_board][0]
+    assert board_box is not None
+    bd = eidx[pidx == k_board][:, list(_FACE_LOW_N)]
+    pcb_bottom = bd[np.all(np.abs(canon[bd, 0] - float(board_box.lo[0])) <= _PLANE_TOL, axis=1)]
 
     n_unbonded = sum(1 for k in range(1, len(bonded)) if not bonded[k])
     plan = resolve_ids(ids, id_counts(asm, len(canon), len(eidx), n_unbonded), rig_use)
@@ -419,7 +425,8 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
     parts = tuple(PartInfo(plan.part + k, name, role, mat, None)  # type: ignore[arg-type]
                   for k, (name, role, mat) in enumerate(part_rows))
     seg_sets = (SegmentSet(plan.set + SET_PACKAGE_BOTTOM, "package_bottom", pkg_bottom + plan.node),
-                SegmentSet(plan.set + SET_TIP_FRONT, "tip_front", tip_front_faces + plan.node))
+                SegmentSet(plan.set + SET_TIP_FRONT, "tip_front", tip_front_faces + plan.node),
+                SegmentSet(plan.set + SET_PCB_BOTTOM, "pcb_bottom", pcb_bottom + plan.node))
     node_sets = (NodeSet(plan.set + SET_TIP_HISTORY, "tip_history",
                          np.array([tip_off + tip_center + plan.node])),)
 
