@@ -10,6 +10,7 @@
 | 4 | [stage4-publish.md](stage4-publish.md) | LS-DYNA 덱·카드·출력·프로세스 실행기, 승인, 리포트, 카드 발행, 아카이브 |
 | 5 | [stage5-library.md](stage5-library.md) | 물성 라이브러리, MatNexus 오프라인 포트, 설계안 비교(S9) |
 | 6 | [stage6-ui-cli.md](stage6-ui-cli.md) | CLI, PySide6 UI·이벤트 브리지, PyInstaller onefile spec, InnoSetup 초안 |
+| 10 | [stage10-scatter.md](stage10-scatter.md) | 반복 시험 산포 분석: 특징량 분포 맞춤, 분위 대표 커브, 대표 케이스 |
 
 ## 1. 레이어 위치와 import 규칙
 

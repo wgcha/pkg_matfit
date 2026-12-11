@@ -256,6 +256,38 @@ class ProjectService:
         self.save(replace(manifest, cases=cases))
         return load_observation(self._files, f"{base}/meta.json")
 
+    def register_curves(self, case_id: str, curves: Sequence[CurveSeries], band: BandSpec = BandSpec(),
+                        import_meta: Mapping[str, object] | None = None) -> ObservationSet:
+        """이미 정규화된 곡선(예: 산포 분석 대표 커브)을 원본 파일 없이 케이스 데이터셋으로 등록한다."""
+        if not curves:
+            raise _invalid("곡선이 없다", "curves")
+        return self._register_dataset(case_id, curves, band, (), None, import_meta=import_meta)
+
+    def dataset_curves(self, case_id: str) -> tuple[CurveSeries, ...]:
+        """케이스 데이터셋의 반복 곡선(curves.csv)을 replicate 순서대로 돌려준다."""
+        import json
+
+        case = self.load().case(case_id)
+        if case is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        if case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
+            raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 데이터셋 없음")
+        meta_rel = dataset_meta_path(case.dataset_id)
+        meta = json.loads(self._files.read_bytes(meta_rel))
+        base = meta_rel.rsplit("/", 1)[0]
+        _, rows = _parse_csv(self._files.read_bytes(f"{base}/curves.csv", meta["curves_sha256"]))
+        groups: dict[str, list[tuple[float, float]]] = {}
+        for r in rows:
+            groups.setdefault(r[0], []).append((float(r[1]), float(r[2])))
+        x_kind = AxisKind(meta["x_kind"])
+        out = []
+        for name in meta["replicates"]:
+            pts = np.array(groups.get(name, ()), dtype=float).reshape(-1, 2)
+            out.append(CurveSeries(pts[:, 0], pts[:, 1], x_kind, AxisKind.FORCE, meta["x_unit"], meta["y_unit"],
+                                   source_sha256=meta["curves_sha256"], synthetic=bool(meta["synthetic"]),
+                                   label=name))
+        return tuple(out)
+
     def observation(self, case_id: str) -> ObservationSet:
         case = self.load().case(case_id)
         if case is None:
