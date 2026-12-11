@@ -69,7 +69,7 @@ class StagePage(QWidget):
         self.remove_btn = QPushButton("삭제")
         self.up_btn = QPushButton("위로")
         self.down_btn = QPushButton("아래로")
-        self.adaptive_check = QCheckBox("적응형 탐색(adaptive_lhs@1) 사용")
+        self.adaptive_check = QCheckBox("적응형 탐색(adaptive_lhs@2: 상위 점 기준 축소·기준 충족 시 조기 종료) 사용")
         self.adaptive_check.setChecked(adaptive_default)
         self.table = theme.Table(COLUMNS, "레시피를 불러오면 Stage가 표시됩니다.")
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
@@ -189,7 +189,7 @@ class StagePage(QWidget):
         else:
             self.adaptive_check.blockSignals(True)
             self.adaptive_check.setChecked(bool(self.model.rows) and
-                                           all(r.optimizer == ADAPTIVE_OPTIMIZER for r in self.model.rows))
+                                           all(r.optimizer.startswith("adaptive_lhs@") for r in self.model.rows))
             self.adaptive_check.blockSignals(False)
         self.fit.picker.set_path(rel)
         self.message.setText(f"{rel}: Stage {len(self.model.rows)}개를 불러왔습니다.")

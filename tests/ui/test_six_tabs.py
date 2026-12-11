@@ -228,7 +228,7 @@ def test_stage_tab_parallel_save_validates(make_window, project):
     assert not app.run_service.validate_recipe("recipes/parallel_ui.yaml", None) or all(
         i.severity != "error" for i in app.run_service.validate_recipe("recipes/parallel_ui.yaml", None))
     page.adaptive_check.setChecked(True)
-    assert {r.optimizer for r in page.model.rows} == {"adaptive_lhs@1"}
+    assert {r.optimizer for r in page.model.rows} == {"adaptive_lhs@2"}
     assert page.save_and_validate(), page.result_label.text()
 
 
@@ -297,7 +297,7 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
     env.save_btn.click()                                       # 레시피 미선택: 실행 설정만
     assert app.project_service.execution_overrides("mock_test")["max_parallel_jobs"] == 2, \
         env.advanced_message.text()
-    assert "adaptive_lhs@1" not in (project.root / project.recipe_path).read_text(encoding="utf-8")
+    assert "adaptive_lhs@2" not in (project.root / project.recipe_path).read_text(encoding="utf-8")
     env.jobs_spin.setValue(3)
     env.adaptive_check.setChecked(True)
     assert app.user_settings.get("optimizer.adaptive") is True and win.pages["stage"].adaptive_check.isChecked()
@@ -305,7 +305,7 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
     env.save_btn.click()
     assert app.project_service.execution_overrides("mock_test")["max_parallel_jobs"] == 3, \
         env.advanced_message.text()
-    assert "adaptive_lhs@1" in (project.root / project.recipe_path).read_text(encoding="utf-8")
+    assert "adaptive_lhs@2" in (project.root / project.recipe_path).read_text(encoding="utf-8")
     assert "실행 설정" in env.advanced_message.text() and "최적화기" in env.advanced_message.text()
     # 템플릿으로 새 프로젝트(app_factory가 있는 창에서만)
     win2 = MainWindow(app, poll_interval_ms=50,

@@ -42,6 +42,7 @@ from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions, MockSolverPro
 from ap_pkg_matfit.infrastructure.storage.sqlite_runs import SqliteRunStore
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhsFactory
+from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhs2Factory
 from ap_pkg_matfit.plugins.optimizers.lhs_search import LhsSearchFactory
 from ap_pkg_matfit.plugins.test_types.chit_impact import ChitImpact
 from ap_pkg_matfit.plugins.test_types.compact_impact import CompactImpact
@@ -96,6 +97,7 @@ def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, c
     reg.register("material", PlasticErosion.model_ref, PlasticErosion())
     reg.register("optimizer", LhsSearchFactory.optimizer_ref, LhsSearchFactory())
     reg.register("optimizer", AdaptiveLhsFactory.optimizer_ref, AdaptiveLhsFactory())
+    reg.register("optimizer", AdaptiveLhs2Factory.optimizer_ref, AdaptiveLhs2Factory())
     reg.register("solver", MockSolverProvider.solver_ref, MockSolverProvider(files, mock_options, clock))
     reg.register("solver", LsDynaProvider.solver_ref, LsDynaProvider(files, clock))
     return reg
