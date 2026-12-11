@@ -42,6 +42,10 @@ KW_HARDENING = "$MATFIT_HARDENING"     # 판독 결과의 가상 키워드(주�
 LCSS_BASE = 8_000_000
 HR_TAG = "$# matfit-hr "
 CURVE_FIELD = 20
+# 참조용 식 주석(ASCII, 80자 이내). 카드는 표(LCSS)로만 해석되고 계수는 `$# matfit-hr` 줄에 참조로 남는다.
+_FORMULA = {"swift": "Swift sig = K*(e0+ep)^n",
+            "hs": "Hockett-Sherby sig = ss-(ss-sy)*exp(-m*ep^p)",
+            "swift_hs": "sig = w*Swift + (1-w)*Hockett-Sherby"}
 _EROSION_FIELDS = ("mxpres", "mneps", "sigp1", "mxeps")
 
 
@@ -139,7 +143,8 @@ class Mat024ErosionEncoder:  # MaterialEncoder
                           _header(lay[1]), _line((0.0, 0.0, lcid, 0, 0.0)),
                           _header(lay[2]), _line([0.0] * 8),
                           _header(lay[3]), _line([0.0] * 8)]
-                lines += [f"{HR_TAG}{mid} kind={law.kind}"]
+                lines += [f"$# hardening (reference) mid {mid}: {_FORMULA[law.kind]}",
+                          f"{HR_TAG}{mid} kind={law.kind}"]
                 lines += [f"{HR_TAG}{mid} {FIELD_OF[k]}={v!r}" for k, v in
                           sorted({**law.coefficients(), "curve_eps_max": law.eps_max}.items())]
                 lines += [KW_CURVE, _header(("lcid", "sidr", "sfa", "sfo", "offa", "offo", "dattyp")),

@@ -18,11 +18,11 @@
 ## 3. LS-DYNA 카드 (`Mat024ErosionEncoder`)
 - `*MAT_PIECEWISE_LINEAR_PLASTICITY_TITLE`: SIGY=σ(0), ETAN=0, LCSS = 8,000,000 + MID.
 - `*DEFINE_CURVE` LCID 같은 값, (εp, σ) 50점, 20자 필드.
-- 계수 주석: `$# matfit-hr <mid> kind=<식>`, `$# matfit-hr <mid> hr_<계수>=<값>` — 판독(`decode_cards`)과 라이브러리 가져오기가 이 줄로 계수를 되돌린다. LCSS≠0인데 이 줄이 없으면 CARD_INVALID.
+- 계수는 참조용 주석으로만 싣는다(MAT_024는 계수 입력 없음, 2026-12-11 사용자 결정: 계수 카드 형식 MAT_018/036은 만들지 않음): 식 줄 `$# hardening (reference) mid <mid>: <식>`, 계수 줄 `$# matfit-hr <mid> kind=<식>`, `$# matfit-hr <mid> hr_<계수>=<값>` — 판독(`decode_cards`)과 라이브러리 가져오기가 이 줄로 계수를 되돌린다. LCSS≠0인데 이 줄이 없으면 CARD_INVALID.
 - 경화식이 없으면 카드 바이트는 이전과 같다(인코더 버전 유지).
 
 ## 4. 발행
 `publish/material.k` 옆에 경화식 재료마다 `hardening_<재료>.csv`(`eps_p,sigma_MPa`).
 
 ## 5. 다음(PR B, 미구현)
-계수 카드 선택(Swift → `*MAT_018`, `*MAT_036` HR 옵션 — 쉘 전용이라 사용 방식 확인 중), 곡선 미리보기 GUI, 인장 σ-ε 직접 맞춤 초기값.
+곡선 미리보기 GUI, 인장 σ-ε 직접 맞춤 초기값.

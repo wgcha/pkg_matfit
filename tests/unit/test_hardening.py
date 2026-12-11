@@ -102,7 +102,8 @@ def _curve(text):
 def test_card_lcss_curve_and_roundtrip(extra):
     state = _state(extra)
     text = ENC.encode(state, card_ctx()).text
-    assert all(len(ln) <= 80 for ln in text.splitlines())
+    assert all(len(ln) <= 80 and ln.isascii() for ln in text.splitlines())
+    assert "$# hardening (reference) mid 2:" in text
     lcid, pts = _curve(text)
     assert lcid == LCSS_BASE + 2 and len(pts) == CURVE_POINTS
     law, _ = law_from_params(_strip(extra))
