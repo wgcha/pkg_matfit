@@ -410,11 +410,13 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
     pkg_bottom = face[on]
     tip_front_faces = tip_front + tip_off
     # PCB 바닥(고정구 쪽) 면: 고정구는 항상 PCB 아래(n 작은 쪽)에 있다. PCB↔고정구 TIED의 slave(이슈 #15)
-    k_board = next(k for k, row in enumerate(part_rows) if row[1] == "board")
-    board_box = blocks[k_board][0]
-    assert board_box is not None
-    bd = eidx[pidx == k_board][:, list(_FACE_LOW_N)]
-    pcb_bottom = bd[np.all(np.abs(canon[bd, 0] - float(board_box.lo[0])) <= _PLANE_TOL, axis=1)]
+    k_board = next((k for k, row in enumerate(part_rows) if row[1] == "board"), None)
+    pcb_bottom = None                       # 시험기 PCB를 쓰면 생성 PCB가 없다
+    if k_board is not None:
+        board_box = blocks[k_board][0]
+        assert board_box is not None
+        bd = eidx[pidx == k_board][:, list(_FACE_LOW_N)]
+        pcb_bottom = bd[np.all(np.abs(canon[bd, 0] - float(board_box.lo[0])) <= _PLANE_TOL, axis=1)]
 
     n_unbonded = sum(1 for k in range(1, len(bonded)) if not bonded[k])
     plan = resolve_ids(ids, id_counts(asm, len(canon), len(eidx), n_unbonded), rig_use)
@@ -425,8 +427,9 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
     parts = tuple(PartInfo(plan.part + k, name, role, mat, None)  # type: ignore[arg-type]
                   for k, (name, role, mat) in enumerate(part_rows))
     seg_sets = (SegmentSet(plan.set + SET_PACKAGE_BOTTOM, "package_bottom", pkg_bottom + plan.node),
-                SegmentSet(plan.set + SET_TIP_FRONT, "tip_front", tip_front_faces + plan.node),
-                SegmentSet(plan.set + SET_PCB_BOTTOM, "pcb_bottom", pcb_bottom + plan.node))
+                SegmentSet(plan.set + SET_TIP_FRONT, "tip_front", tip_front_faces + plan.node))
+    if pcb_bottom is not None:
+        seg_sets += (SegmentSet(plan.set + SET_PCB_BOTTOM, "pcb_bottom", pcb_bottom + plan.node),)
     node_sets = (NodeSet(plan.set + SET_TIP_HISTORY, "tip_history",
                          np.array([tip_off + tip_center + plan.node])),)
 
@@ -664,22 +667,28 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
 
     ranges = {k: (pnodes(k).min(axis=0), pnodes(k).max(axis=0)) for k in range(len(rows))}
     fixtures = [k for k in range(len(rows)) if rows[k][1] == "fixture"]
-    pcb_k = next(k for k in range(len(rows)) if rows[k][1] == "board")
+    pcb_k = next((k for k in range(len(rows)) if rows[k][1] == "board"), None)
     l0 = c.layer_first
     layers = list(range(l0, l0 + c.n_layers))
     front_side = asm.layer_n[1] > asm.layer_n[0]
+    if pcb_k is not None:
+        pcb_lo, pcb_hi = float(ranges[pcb_k][0][0]), float(ranges[pcb_k][1][0])
+    else:                                   # 시험기 PCB(메쉬하지 않음): 조립의 정준 bbox
+        assert asm.rig_board is not None
+        pcb_lo, pcb_hi = float(asm.rig_board.lo[0]), float(asm.rig_board.hi[0])
 
     # tie_gap
     gaps: list[tuple[str, float]] = []
     for k in fixtures:
         gaps.append((f"{rows[k][0]}–장착면", float(ranges[k][0][0]) - 0.0))
     fix_top = max(float(ranges[k][1][0]) for k in fixtures) if fixtures else 0.0
-    gaps.append(("pcb–고정구", float(ranges[pcb_k][0][0]) - fix_top))
+    if pcb_k is not None:
+        gaps.append(("pcb–고정구", pcb_lo - fix_top))
     # 패키지 전체(층 합집합)의 PCB 쪽 면. 적층은 layers[0]이 PCB 쪽이라 값이 같다(단계 9에서 일반화).
     if front_side:
-        gaps.append(("패키지 바닥–pcb", min(float(ranges[k][0][0]) for k in layers) - float(ranges[pcb_k][1][0])))
+        gaps.append(("패키지 바닥–pcb", min(float(ranges[k][0][0]) for k in layers) - pcb_hi))
     else:
-        gaps.append(("패키지 바닥–pcb", float(ranges[pcb_k][0][0]) - max(float(ranges[k][1][0]) for k in layers)))
+        gaps.append(("패키지 바닥–pcb", pcb_lo - max(float(ranges[k][1][0]) for k in layers)))
     worst = max(abs(g) for _, g in gaps)
     out.append(_res("tie_gap", worst <= tol, worst, f"|Δn| <= {tol}",
                     ";".join(f"{n}={g:.6g}" for n, g in gaps)))
@@ -691,8 +700,9 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
         tgt = max(float(ranges[k][1][0]) for k in layers)
         tgt_design = max(b.hi[0] for b in asm.boxes if b.role == "layer")
     else:
-        tgt = float(ranges[pcb_k][1][0])
-        tgt_design = next(b.hi[0] for b in asm.boxes if b.role == "board")
+        tgt = pcb_hi
+        tgt_design = next(b.hi[0] for b in (*asm.boxes, *([asm.rig_board] if asm.rig_board else ()))
+                          if b.role == "board")
     g_mesh = apex - tgt
     g_design = asm.tip.apex_n - float(tgt_design)
     out.append(_res("tip_gap", abs(g_mesh - g_design) <= tol and g_mesh >= -tol, g_mesh,
@@ -745,7 +755,8 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
         plo = np.array([min(b.lo[0] for b in boxes if b.role == "layer"),
                         *[min(b.lo[i] for b in boxes if b.role == "layer") for i in (1, 2)]])
         phi = np.array([max(b.hi[i] for b in boxes if b.role == "layer") for i in (0, 1, 2)])
-        clears: list[tuple[str, float]] = [("장착면", float(plo[0]))]
+        # 시험기 PCB를 쓰면 원점(장착면)과 지그가 시험기 쪽이라 rig_clearance가 본다
+        clears: list[tuple[str, float]] = [] if asm.rig_board is not None else [("장착면", float(plo[0]))]
         for b in boxes:
             if b.role != "fixture":
                 continue
@@ -757,9 +768,12 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
                     continue        # n 범위가 겹치지 않음
                 sep = max(b.lo[1] - phi[1], plo[1] - b.hi[1], b.lo[2] - phi[2], plo[2] - b.hi[2])
                 clears.append((b.name, float(sep)))
-        worst_c = min(v for _, v in clears)
-        out.append(_res("rear_clearance", worst_c >= tol, worst_c, f">= {tol}",
-                        ";".join(f"{n}={v:.6g}" for n, v in clears)))
+        if not clears:
+            out.append(_res("rear_clearance", True, None, f">= {tol}", "시험기 지그: rig_clearance로 검사"))
+        else:
+            worst_c = min(v for _, v in clears)
+            out.append(_res("rear_clearance", worst_c >= tol, worst_c, f">= {tol}",
+                            ";".join(f"{n}={v:.6g}" for n, v in clears)))
 
     # 접합 층 경계 절점 공유
     bonded = c.bonded

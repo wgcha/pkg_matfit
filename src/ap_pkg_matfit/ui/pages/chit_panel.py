@@ -216,6 +216,11 @@ class ChitPanel(QWidget):
         holder = QWidget()
         hl = QVBoxLayout(holder)
         hl.setContentsMargins(0, 0, 4, 0)
+        self.rig_board_note = QLabel("")       # 시험기 지그·PCB를 그대로 쓸 때 안내(그때 지그·PCB 칸은 숨긴다)
+        self.rig_board_note.setWordWrap(True)
+        theme.set_badge(self.rig_board_note, "info")
+        self.rig_board_note.setVisible(False)
+        hl.addWidget(self.rig_board_note)
         hl.addLayout(grid)
         hl.addStretch(1)
         scroll = QScrollArea()
@@ -854,8 +859,14 @@ class ChitPanel(QWidget):
             return
         self._update_tip_mass()
         load = self.load_combo.currentData()
-        self.groups["supports"].setVisible(load == "bending")
-        self.groups["plate"].setVisible(load == "compression")
+        rig_pcb = self._draft.chit.rig_board_pid if self._draft is not None else 0
+        self.groups["supports"].setVisible(load == "bending" and not rig_pcb)
+        self.groups["plate"].setVisible(load == "compression" and not rig_pcb)
+        self.groups["pcb"].setVisible(not rig_pcb)
+        self.rig_board_note.setVisible(bool(rig_pcb))
+        if rig_pcb:
+            self.rig_board_note.setText(f"시험기 지그·PCB 사용: PCB 파트 {rig_pcb}에 패키지를 붙이고 팁만 새로 만듭니다. "
+                                        "지그·PCB 조립(TIED 등)은 시험기 원본을 그대로 씁니다.")
         self.pocket_check.setEnabled(load == "compression" and self.side_combo.currentData() == "rear")
         problems = cm.check_values(self.values())
         if problems:

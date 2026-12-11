@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .geometry import PackageSpec
-from .hashing import content_hash
+from .hashing import content_hash, to_jsonable
 from .mesh import CheckResult
 from .rig import IdUse, ImpactAxis, RigConfig, RigPart, Vec3
 from .specimens import ImpactorSpec
@@ -123,6 +123,8 @@ class ChitSpec:
     mesh: ChitMeshSpec = ChitMeshSpec()
     contacts: ContactOptions = ContactOptions()
     output_dt_s: float | None = None
+    # > 0: 시험기의 이 고정 PCB 파트를 그대로 쓴다(지그·PCB를 만들지 않고 패키지를 그 면에 TIED). 0 = 지그·PCB 생성
+    rig_board_pid: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +185,7 @@ class ChitAssembly:
     layer_n: tuple[float, ...]
     target: Literal["package", "pcb"]
     mount_pid: int
+    rig_board: BoxPart | None = None        # 시험기 PCB를 쓸 때 그 정준 bbox(메쉬하지 않음, role "board")
 
 
 # ---------------------------------------------------------------- 해시 (계약 §1.3)
@@ -208,10 +211,13 @@ def package_geometry_hash(pkg: PackageSpec) -> str:
 def recipe_hash(rig: RigConfig, rig_fixed_sha256: str, package_geometry_hash: str,
                 chit: ChitSpec, ids: IdPlan) -> str:
     """시험 레시피 해시. recipe_id·메쉬 지문·model_sha256·검사·시각은 넣지 않는다(파생값)."""
+    chit_d = to_jsonable(chit)
+    if isinstance(chit_d, dict) and chit_d.get("rig_board_pid") == 0:
+        del chit_d["rig_board_pid"]         # 기본값은 해시에서 뺀다: 이전에 확정한 레시피 해시 유지
     return content_hash({
         "rig": rig,
         "rig_fixed_sha256": rig_fixed_sha256,
         "package_geometry_hash": package_geometry_hash,
-        "chit": chit,
+        "chit": chit_d,
         "ids": ids,
     })

@@ -138,6 +138,9 @@ def default_spec(rig_parts: Sequence[RigPart], config: RigConfig, load_type: Loa
                  materials: Sequence[RigMaterial] = ()) -> ChitSpec:
     """replace 파트 bbox(정준)에서 초기 ChitSpec. 해당 파트가 없으면 고정 기본값(요약본 치수).
 
+    replace PCB가 없고 fixed PCB* 파트가 있으면 시험기 지그·PCB를 그대로 쓴다(`rig_board_pid`): PCB 치수·재료는
+    그 파트에서 읽어 참고값으로 채우고, 지그·PCB는 만들지 않는다.
+
     지지: 두께 = n 폭, 폭 = a 폭, 길이 = b 폭, span = a 중심 간격. 받침판 = BENDING_JIG. PCB = PCB*.
     팁: 지름 = round(max(a폭, b폭), 3), 길이 = n 폭, 캡 반경 100, gap = 팁 n 최솟값 − PCB 앞면 n
     (≤ 0이면 0.01). 패키지는 팁 축 아래에 놓는다(배치 오프셋 = 팁 중심, 팁 오프셋 0).
@@ -187,6 +190,12 @@ def default_spec(rig_parts: Sequence[RigPart], config: RigConfig, load_type: Loa
 
     pcbs = find("PCB")
     pcb_front: float | None = None
+    rig_board_pid = 0
+    rig_pcbs = [p for p in sorted(rig_parts, key=lambda q: q.pid)
+                if roles.get(p.pid) == "fixed" and p.bbox is not None and p.name.strip().upper().startswith("PCB")]
+    if not pcbs and rig_pcbs:           # PCB를 고정으로 남김: 시험기 지그·PCB를 그대로 쓴다
+        pcbs = rig_pcbs
+        rig_board_pid = int(rig_pcbs[0].pid)
     if pcbs:
         lo, hi = box(pcbs[0])
         pcb = PcbSpec(thickness_mm=_r6(hi[0] - lo[0]), size_a_mm=_r6(hi[1] - lo[1]),
@@ -210,8 +219,10 @@ def default_spec(rig_parts: Sequence[RigPart], config: RigConfig, load_type: Loa
         tip = TipSpec(20.0, 60.0, 100.0, ImpactorSpec("aluminum"))
         placement = PlacementSpec(offset_a_mm=pcb.offset_a_mm, offset_b_mm=pcb.offset_b_mm)
 
+    if rig_board_pid and not tips:      # 팁도 고정이면 패키지는 시험기 PCB 중심에
+        placement = PlacementSpec(offset_a_mm=pcb.offset_a_mm, offset_b_mm=pcb.offset_b_mm)
     return ChitSpec(load_type=load_type, side=side, supports=supports, plate=plate, pcb=pcb,
-                    placement=placement, tip=tip)
+                    placement=placement, tip=tip, rig_board_pid=rig_board_pid)
 
 
 # ---------------------------------------------------------------- 사양 검사
@@ -318,6 +329,8 @@ def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
         H = package_height(pkg)
         a0, a1, b0, b1 = package_footprint(spec, pkg)
         pkg_a, pkg_b = (a0, a1), (b0, b1)
+    if spec.rig_board_pid > 0:          # 시험기 PCB·지그 사용: 외곽·간섭은 조립(시험기 PCB bbox)·메쉬 검사가 본다
+        return tuple(issues)
     pcb = spec.pcb
     if (pkg_a[0] < pcb.offset_a_mm - pcb.size_a_mm / 2 - tol or pkg_a[1] > pcb.offset_a_mm + pcb.size_a_mm / 2 + tol
             or pkg_b[0] < pcb.offset_b_mm - pcb.size_b_mm / 2 - tol
@@ -361,7 +374,26 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
     boxes: list[BoxPart] = []
     pa, pb = package_extent(spec, pkg)
     ca, cb = float(spec.placement.offset_a_mm), float(spec.placement.offset_b_mm)
-    if spec.load_type == "compression":
+    rig_board: BoxPart | None = None
+    if spec.rig_board_pid > 0:
+        bp = next((q for q in rig_parts if q.pid == spec.rig_board_pid), None)
+        if bp is None or bp.bbox is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT,
+                              f"시험기 PCB 파트 {spec.rig_board_pid}가 고정 파트에 없거나 bbox가 없다",
+                              issues=(Issue(ErrorCode.INVALID_INPUT, "chit.rig_board_pid", "고정 PCB 파트가 아니다"),))
+        blo, bhi = canonical_bbox(config.interface.impact_axis, origin, bp.bbox)
+        rig_board = BoxPart(f"rig_pcb_{bp.pid}", "board", f"rig:{bp.pid}", tuple(float(v) for v in blo),  # type: ignore[arg-type]
+                            tuple(float(v) for v in bhi))  # type: ignore[arg-type]
+        pcb_bot, pcb_top = float(blo[0]), float(bhi[0])
+        if pkg.kind == "imported":
+            fa0, fa1, fb0, fb1 = package_footprint(spec, pkg)
+        else:
+            fa0, fa1, fb0, fb1 = ca - pa / 2, ca + pa / 2, cb - pb / 2, cb + pb / 2
+        tol = float(spec.mesh.gap_tolerance_mm)
+        if fa0 < blo[1] - tol or fa1 > bhi[1] + tol or fb0 < blo[2] - tol or fb1 > bhi[2] + tol:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "패키지 외곽이 시험기 PCB 밖으로 나간다",
+                              issues=(Issue(ErrorCode.INVALID_INPUT, "chit.placement", "패키지가 시험기 PCB 밖"),))
+    elif spec.load_type == "compression":
         p = spec.plate
         assert p is not None
         a0, a1 = p.offset_a_mm - p.size_a_mm / 2, p.offset_a_mm + p.size_a_mm / 2
@@ -387,11 +419,12 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
                                  (t, c + s.width_mm / 2, b1)))
         base_top = t
 
-    pcb = spec.pcb
-    pcb_bot, pcb_top = base_top, base_top + float(pcb.thickness_mm)
-    boxes.append(BoxPart(PCB, "board", f"fixture:{PCB}",
-                         (pcb_bot, pcb.offset_a_mm - pcb.size_a_mm / 2, pcb.offset_b_mm - pcb.size_b_mm / 2),
-                         (pcb_top, pcb.offset_a_mm + pcb.size_a_mm / 2, pcb.offset_b_mm + pcb.size_b_mm / 2)))
+    if rig_board is None:
+        pcb = spec.pcb
+        pcb_bot, pcb_top = base_top, base_top + float(pcb.thickness_mm)
+        boxes.append(BoxPart(PCB, "board", f"fixture:{PCB}",
+                             (pcb_bot, pcb.offset_a_mm - pcb.size_a_mm / 2, pcb.offset_b_mm - pcb.size_b_mm / 2),
+                             (pcb_top, pcb.offset_a_mm + pcb.size_a_mm / 2, pcb.offset_b_mm + pcb.size_b_mm / 2)))
 
     z = [0.0]
     if pkg.kind == "imported":          # 단계 9: 가져온 모델 전체를 외곽 상자 하나로(검사·대리 모델용)
@@ -420,7 +453,8 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
                   length=float(t.length_mm),
                   cap_radius=None if t.cap_radius_mm is None else float(t.cap_radius_mm))
     return ChitAssembly(axis=config.interface.impact_axis, origin=origin, boxes=tuple(boxes), tip=tip,
-                        layer_n=layer_n, target=target, mount_pid=int(mount.pid))  # type: ignore[arg-type]
+                        layer_n=layer_n, target=target, mount_pid=int(mount.pid),  # type: ignore[arg-type]
+                        rig_board=rig_board)
 
 
 def chit_geometry(recipe: RigRecipe, setup: TestSetup) -> Geometry:

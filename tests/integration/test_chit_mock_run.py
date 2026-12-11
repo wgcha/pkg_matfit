@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.application.evaluations import ModelBuilder
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.run_service import RunRequest
@@ -153,3 +154,31 @@ def test_virtual_test_accepts_chit(chit):
     res = app.virtual_test_service.run_comparison(spec, app.profile_catalog.execution("mock_test"))
     assert [v.status for v in res.variants] == ["failed"]
     assert res.variants[0].error_codes == (str(ErrorCode.NOT_FOUND),)
+
+
+def test_rig_board_recipe_confirms_and_runs(chit):
+    """지그·PCB를 fixed로 두고 팁만 replace: 시험기 PCB 사용 레시피가 확정되고 Mock 실행이 끝난다(front).
+    rear는 대역 시험기 받침판에 창이 없어 패키지가 시험기 지그와 겹친다(rig_clearance 실패)."""
+    app = chit.app()
+    rig_id = next(r.model.rig_id for r in app.rigs.list())
+    rec = app.rigs.get(rig_id)
+    roles = {p.pid: ("replace" if p.name.strip().upper().startswith("TIP") else "fixed") for p in rec.model.parts}
+    app.rigs.set_roles(rig_id, roles)
+    rear = app.rig_recipes.new_draft("rig_pcb_rear", rig_id, "pkg_pop", "compression", "rear")
+    prev = app.rig_recipes.generate(rear)
+    assert not prev.ok and [c.name for c in prev.checks if not c.passed] == ["rig_clearance"]
+    d = app.rig_recipes.new_draft("rig_pcb", rig_id, "pkg_pop", "compression", "front")
+    assert d.chit.rig_board_pid > 0
+    app.rig_recipes.save_draft(d)
+    prev = app.rig_recipes.generate(d)
+    assert prev.ok, [c for c in prev.checks if not c.passed]
+    r = app.rig_recipes.confirm("rig_pcb")
+    assert r.chit.rig_board_pid == d.chit.rig_board_pid
+    assert app.rig_recipes.confirmed("rig_pcb").recipe_hash == r.recipe_hash
+    for c in app.project_service.load().cases:      # 템플릿 케이스는 rear: front 레시피에 맞춘다
+        if c.case_id in pt.CHIT_CASE_IDS:
+            app.project_service.update_case(replace(c, orientation="front"))
+    app.project_service.link_rig_recipe(pt.CHIT_CASE_IDS, r.recipe_id, r.recipe_hash)
+    assert not [i for i in _issues(app, chit.recipe_path) if i.severity == "error"]
+    run_id = submit_and_run(app, chit.recipe_path)
+    assert app.run_service.status(run_id).status in OK

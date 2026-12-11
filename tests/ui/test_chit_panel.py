@@ -183,3 +183,19 @@ def test_bad_recipe_id_message_explains_rule(panel, chit_app, pump):
     panel.tabs.setCurrentIndex(1)
     assert not panel.new_draft("Comp Front")
     assert not panel.new_draft("")
+
+
+def test_rig_board_mode_hides_fixture_fields(panel, chit_app, pump):
+    panel.use_standin()
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(STANDIN_ID)
+    chit_app.rigs.set_roles(STANDIN_ID, {p.pid: ("replace" if p.name.upper().startswith("TIP") else "fixed")
+                                         for p in rec.model.parts})
+    panel.select_rig(STANDIN_ID)
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("compression", "front")
+    assert panel.new_draft("rig_pcb")
+    assert panel.groups["pcb"].isHidden() and panel.groups["plate"].isHidden()
+    assert not panel.rig_board_note.isHidden() and "22" in panel.rig_board_note.text()
+    assert panel.generate()
+    _idle(panel, pump)

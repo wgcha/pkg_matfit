@@ -191,3 +191,23 @@ def test_non_chit_curves_unchanged(key):
 def test_tests_tuple_has_chit():
     assert "impact.chit@1" in mock._TESTS
     assert math.isfinite(_peak(_d()))
+
+
+def test_rig_board_mode_uses_rigid_backing():
+    """시험기 PCB 사용: 지그·PCB 상자 없이 rig_board 하나. 받침 강체라 같은 PCB의 생성 받침판보다 강성이 크다."""
+    d = _d("compression", "front")
+    d["material"]["materials"] = [{"material": "die", "fields": {"e": 1.3e5, "pr": 0.28, "mxeps": 0.02}},
+                                  {"material": "emc", "fields": {"e": 2.0e4, "pr": 0.3, "mxeps": 0.05}}]
+    gen_peak = max(_ft(d)[1])
+    rig = copy.deepcopy(d)
+    asm = rig["chit"]["asm"]
+    board = next(b for b in asm["boxes"] if b["role"] == "board")
+    asm["boxes"] = [b for b in asm["boxes"] if b["role"] == "layer"]
+    asm["rig_board"] = board
+    rig["chit"]["spec"]["rig_board_pid"] = 22
+    t, f = _ft(rig)
+    assert max(f) > 0 and max(f) >= gen_peak
+    bad = copy.deepcopy(rig)
+    bad["chit"]["asm"]["rig_board"] = None
+    with pytest.raises(MatfitError):
+        _respond(bad)
