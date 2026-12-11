@@ -68,11 +68,12 @@ def register_truth(app: App, true_params: Mapping[str, float] | None = None) -> 
 
 
 def make_chit_project(tmp_path: Path, *, budget: int = 4, datasets: bool = True) -> ChitProject:
-    """템플릿 `chit_impact`(mock_test) 프로젝트. 탐색 예산을 `budget`으로 줄인다(기본 4)."""
+    """템플릿 `chit_impact`(mock_test) 프로젝트 + 예시 케이스 chit_25·chit_32. 탐색 예산을 `budget`으로 줄인다(기본 4)."""
     root = Path(tmp_path) / "chit"
     fx = ChitProject(root, RECIPE_PATH, FakeClock(), Sleeper())
     app = fx.app()
     pt.create_project(app.project_service, "chit_impact", "chit_demo", "CHIT demo", profile="mock_test")
+    pt.add_chit_examples(app.project_service)       # 템플릿은 케이스를 만들지 않는다(예시 2건을 시험용으로 넣음)
     p = root / RECIPE_PATH
     text = p.read_text(encoding="utf-8").replace("max_evaluations: 24", f"max_evaluations: {budget}")
     p.write_text(text, encoding="utf-8", newline="\n")

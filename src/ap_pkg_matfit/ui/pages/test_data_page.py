@@ -23,12 +23,13 @@ from ap_pkg_matfit.ui.pages.scatter_panel import ScatterPanel
 from ap_pkg_matfit.ui.view_models import describe_error
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
-TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1")
+TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
 _JIG_BY_TEST = {"bending.3point@1": "jig.3pt.std@1", "bending.4point@1": "jig.4pt.std@1",
-                "impact.compact@1": "jig.impact.std@1"}
+                "impact.compact@1": "jig.impact.std@1", "impact.chit@1": "jig.chit@1"}
 # 새 케이스의 하중 조건 초깃값(화면에서 바꾸고, 종료 시간은 데이터 등록 때 자동 계산된다)
 _LOAD_DEFAULTS = {"bending": (("end_time", 0.015), ("velocity", 100.0)),
-                  "impact": (("end_time", 0.001), ("mass", 1e-5), ("velocity", 1000.0))}
+                  "impact": (("end_time", 0.001), ("mass", 1e-5), ("velocity", 1000.0)),
+                  "chit": (("end_time", 2.6e-4), ("mass", 5.6e-6), ("velocity", 2500.0))}
 X_UNITS = {"displacement": ("mm", "um", "m"), "time": ("s", "ms")}
 Y_UNITS = ("N", "kN")
 DELIM_KO = {",": "쉼표", "\t": "탭", "whitespace": "공백"}
@@ -39,7 +40,7 @@ CUT_COLOR = "#9CA3AF"
 
 def _test_short(test_id: str) -> str:
     return {"bending.3point@1": "3점 굽힘", "bending.4point@1": "4점 굽힘",
-            "impact.compact@1": "소형 충격"}.get(test_id, test_id)
+            "impact.compact@1": "소형 충격", "impact.chit@1": "CHIT 충격"}.get(test_id, test_id)
 
 
 def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int, recommended: int,
@@ -277,16 +278,29 @@ class TestDataPage(QWidget):
         try:
             m = self._app.project_service.load()
             spec = m.specimens[0].specimen_id if m.specimens else "spec_a"
-            load = _LOAD_DEFAULTS["impact" if test.startswith("impact") else "bending"]
-            self._app.project_service.add_case(CaseSpec(cid, spec, test, _JIG_BY_TEST[test], "front", None, "fit",
-                                                        load))
+            chit = test == "impact.chit@1"
+            load = _LOAD_DEFAULTS["chit" if chit else "impact" if test.startswith("impact") else "bending"]
+            self._app.project_service.add_case(CaseSpec(cid, spec, test, _JIG_BY_TEST[test],  # type: ignore[arg-type]
+                                                        "rear" if chit else "front", None, "fit", load))
+            note = self._app.project_service.recipe_joins_note()
+            if chit:
+                note += self._link_only_recipe(cid)
         except Exception as e:  # noqa: BLE001
             self.case_message.setText(describe_error(e))
             return
-        self.case_message.setText(f"케이스 {cid}를 추가했습니다.")
+        self.case_message.setText(f"케이스 {cid}를 추가했습니다.{note}")
         self.new_id.clear()
         self.refresh_cases(cid)
         self.project_changed.emit()
+
+    def _link_only_recipe(self, cid: str) -> str:
+        """확정 시험 레시피가 하나뿐이면 새 chit 케이스를 그 최신 확정본에 연결한다(여럿이면 안내만)."""
+        recipes = getattr(self._app, "rig_recipes", None)
+        done = [r for r in (recipes.list() if recipes is not None else ()) if r.latest_hash]
+        if len(done) != 1:
+            return " 소형충격 탭에서 시험 레시피를 연결하세요."
+        self._app.project_service.link_rig_recipe([cid], done[0].recipe_id, done[0].latest_hash)
+        return f" 시험 레시피 {done[0].recipe_id}에 연결했습니다."
 
     def copy_case(self) -> None:
         src = self.case_id()
@@ -295,11 +309,12 @@ class TestDataPage(QWidget):
             self.case_message.setText("복제할 케이스를 고르세요.")
             return
         try:
-            self._app.project_service.copy_case(src, new)
+            self._app.project_service.copy_case(src, new, join_stages=True)
         except Exception as e:  # noqa: BLE001
             self.case_message.setText(describe_error(e))
             return
-        self.case_message.setText(f"{src} → {new} 복제(데이터셋 공유).")
+        note = self._app.project_service.recipe_joins_note()
+        self.case_message.setText(f"{src} → {new} 복제(데이터셋 공유).{note}")
         self.new_id.clear()
         self.refresh_cases(new)
         self.project_changed.emit()

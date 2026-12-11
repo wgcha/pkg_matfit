@@ -152,13 +152,14 @@ class BendConditionTable(QWidget):
         try:
             taken = {c.case_id for c in self._svc.load().cases}
             cid = new_case_id(src.case_id, taken)
-            self._svc.copy_case(src.case_id, cid)
+            self._svc.copy_case(src.case_id, cid, join_stages=True)
             self.load(self._svc.load().cases)
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
             return None
         self.table.selectRow(self.row_of(cid))
-        self._say(f"조건 추가: {cid} — 앞/뒤·굽힘선·스팬 이동을 고르세요.", "success")
+        note = getattr(self._svc, "recipe_joins_note", lambda: "")()
+        self._say(f"조건 추가: {cid} — 앞/뒤·굽힘선·스팬 이동을 고르세요.{note}", "success")
         self.changed.emit()
         return cid
 

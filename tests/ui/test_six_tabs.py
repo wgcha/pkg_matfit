@@ -419,3 +419,28 @@ def test_delete_case_removes_it_from_stage_cases_column(make_window, project):
     assert all(victim not in r.cases for r in stage.model.rows)
     assert victim not in (project.root / project.recipe_path).read_text(encoding="utf-8")
     assert "레시피 단계에서도 뺐습니다" in data.case_message.text()
+
+
+def test_chit_template_has_no_cases_and_added_case_joins_stage(make_window, tmp_path):
+    """CHIT 템플릿은 예시 케이스 없이 만든다. 3탭에서 CHIT 케이스를 추가하면 피팅 단계에 들어가고 확정 레시피에 연결된다."""
+    from ap_pkg_matfit.application import project_templates as pt
+    from tests.fixtures.chit_project import RECIPE_PATH, ChitProject
+    from tests.fixtures.make_project import FakeClock, Sleeper
+
+    fx = ChitProject(tmp_path / "chit_ui", RECIPE_PATH, FakeClock(), Sleeper())
+    app = fx.app()
+    m = pt.create_project(app.project_service, "chit_impact", "chit_demo", "CHIT demo", profile="mock_test")
+    assert m.cases == ()
+    win = make_window(app)
+    data = win.pages["data"]
+    data.new_id.setText("cond_a")
+    data.new_test.setCurrentIndex(data.new_test.findData("impact.chit@1"))
+    data.add_case()
+    msg = data.case_message.text()
+    assert "피팅 단계에도 넣었습니다" in msg and pt.CHIT_RECIPE_ID in msg
+    case = app.project_service.load().case("cond_a")
+    assert case.orientation == "rear" and case.test_recipe_id == pt.CHIT_RECIPE_ID
+    stage = win.pages["stage"]
+    stage.picker.set_path(fx.recipe_path)
+    stage.load_recipe()
+    assert stage.model.rows[0].cases == ("cond_a",) or list(stage.model.rows[0].cases) == ["cond_a"]
