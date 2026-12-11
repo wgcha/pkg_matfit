@@ -326,3 +326,43 @@ def test_drop_suggested_specimen_parts(panel, chit_app, pump):
     assert not panel.issue_drop_btn.isHidden() and "1개" in panel.issue_drop_btn.text()
     assert panel.drop_suggested_parts()
     assert dict(chit_app.rigs.get(STANDIN_ID).config.roles)[pid] == "drop"
+
+
+def test_impact_point_moves_fixture_pcb_package_keeps_tip(panel, chit_app, pump):
+    """소형충격 타점: 시험기·팁 고정, 지그·PCB·패키지를 옮긴다. 조건 추가 = 새 레시피, 생성·검사 통과."""
+    from ap_pkg_matfit.ui import chit_model as cm
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("compression", "front")
+    assert panel.new_draft("t_point")
+    before = panel.values()
+    tip0 = cm.tip_absolute(before)
+    assert panel.apply_impact_point(1.0, -0.5)
+    v = panel.values()
+    assert cm.tip_absolute(v) == pytest.approx(tip0)                  # 팁 축 고정
+    assert cm.impact_point(v) == pytest.approx((1.0, -0.5))
+    for g in ("plate", "pcb", "placement"):                            # 지그·PCB·패키지가 함께 이동
+        assert v[f"{g}.offset_a_mm"] - before[f"{g}.offset_a_mm"] == pytest.approx(-(1.0 - before["tip.offset_a_mm"]))
+    assert (panel.point_a.value(), panel.point_b.value()) == pytest.approx((1.0, -0.5))
+    rid = panel.add_impact_condition(-1.0, 0.5)
+    assert rid == "t_point_t2"
+    d = chit_app.rig_recipes.draft(rid)
+    assert (d.chit.tip.offset_a_mm, d.chit.tip.offset_b_mm) == pytest.approx((-1.0, 0.5))
+    assert cm.tip_absolute(cm.to_values(d)) == pytest.approx(tip0)
+    assert panel.generate()
+    _idle(panel, pump)
+    assert all(panel.check_table.item(r, 1).text() == "통과" for r in range(panel.check_table.rowCount()))
+
+
+def test_impact_point_refused_with_rig_board(panel, chit_app, pump):
+    panel.import_rig(str(FULL_RIG), FULL_RIG_ID)
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(FULL_RIG_ID)
+    chit_app.rigs.set_roles(FULL_RIG_ID, {p.pid: ("replace" if p.name.upper().startswith("TIP") else "fixed")
+                                         for p in rec.model.parts})
+    panel.select_rig(FULL_RIG_ID)
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("compression", "front")
+    assert panel.new_draft("rig_pcb_pt")
+    assert not panel.point_box.isEnabled()
+    assert not panel.apply_impact_point(1.0, 0.0)
+    assert panel.add_impact_condition(1.0, 0.0) is None

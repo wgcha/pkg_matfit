@@ -399,3 +399,35 @@ __all__ = ["field_label", "TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS
            "CHECK_LABELS", "to_values", "apply_values", "same_values", "check_values", "part_rows", "bbox_text",
            "recipe_label", "safe_rig_id", "scene_arrays", "mesh_arrays", "default_view", "impact_direction",
            "check_summary", "unlinked_chit_cases", "explode_offsets", "rear_view"]
+
+
+# ---------------------------------------------------------------- 소형충격 타점 조건
+_MOVING_GROUPS = ("supports", "plate", "pcb", "placement")   # 지그(받침·누름판)·PCB·패키지가 함께 움직인다
+
+
+def impact_point(values: Mapping[str, Any]) -> tuple[float, float]:
+    """타점 = 패키지 중심에서 팁 축까지 (a, b) [mm] = 팁 오프셋."""
+    return float(values.get("tip.offset_a_mm", 0.0)), float(values.get("tip.offset_b_mm", 0.0))
+
+
+def move_impact_point(values: Mapping[str, Any], a: float, b: float) -> dict[str, Any]:
+    """시험기·팁은 고정하고 지그·PCB·패키지를 a·b(충격 축에 수직인 평면)로 옮겨 타점을 (a, b)로 맞춘다.
+
+    팁 절대 위치 = 패키지 배치 + 팁 오프셋이 그대로 남도록, 움직이는 파트 오프셋에서 Δ를 빼고 팁 오프셋을 (a, b)로 둔다."""
+    da = float(a) - float(values.get("tip.offset_a_mm", 0.0))
+    db = float(b) - float(values.get("tip.offset_b_mm", 0.0))
+    out = dict(values)
+    for g in _MOVING_GROUPS:
+        for k, d in (("offset_a_mm", da), ("offset_b_mm", db)):
+            key = f"{g}.{k}"
+            if key in out:
+                out[key] = round(float(out[key]) - d, 6)
+    out["tip.offset_a_mm"] = round(float(a), 6)
+    out["tip.offset_b_mm"] = round(float(b), 6)
+    return out
+
+
+def tip_absolute(values: Mapping[str, Any]) -> tuple[float, float]:
+    """장착 중심 기준 팁 축 위치(시험기에 고정)."""
+    return (float(values.get("placement.offset_a_mm", 0.0)) + float(values.get("tip.offset_a_mm", 0.0)),
+            float(values.get("placement.offset_b_mm", 0.0)) + float(values.get("tip.offset_b_mm", 0.0)))
