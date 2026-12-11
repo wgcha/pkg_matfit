@@ -15,6 +15,7 @@ from ap_pkg_matfit.application.ports import (
     Clock, ExecutionProfile, ProfileCatalog, UserSettings, WorkerLauncher, WorkerPresence,
 )
 from ap_pkg_matfit.application.project_service import ProjectService
+from ap_pkg_matfit.application.scatter_service import ScatterService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.rig_recipes import RigRecipeService
@@ -92,6 +93,7 @@ class App:
     rig_recipes: RigRecipeService | None = None  # 단계 8: CHIT 시험 레시피 초안·미리보기·확정
     standin_rig: Path = STANDIN_RIG             # 단계 8: 대역 시험기 rig.k(내장 리소스)
     packages: PackageImportService | None = None  # 단계 9: 가져온 패키지(kind=imported)
+    scatter: ScatterService | None = None       # 단계 10: 반복 시험 산포 분석·분위 대표 케이스
 
 
 def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, clock: Clock) -> Registry:
@@ -195,7 +197,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
                library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
-               standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library)
+               standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library,
+               scatter=ScatterService(files, projects))
 
 
 def _no_encoder(ref: str):

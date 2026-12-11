@@ -78,7 +78,7 @@ def test_register_new_id_preserves_other_keys_and_works_without_builtin(tmp_path
     cat.save_machine_execution("dyna_smp_8c", {"solver_mode": "smp", "solver_command": ["C:/d/x.exe", "i={input}"]})
     assert cat.execution("dyna_smp_8c").solver_mode == "smp"
     infos = {i.profile_id: i for i in cat.list_execution_profiles()}
-    assert [i.profile_id for i in cat.list_execution_profiles()][:3] == ["local_dyna", "local_dyna_mpp", "mock_test"]
+    assert [i.profile_id for i in cat.list_execution_profiles()][:4] == ["local_dyna", "local_dyna_gpu", "local_dyna_mpp", "mock_test"]
     assert infos["dyna_r16_mpp"].source == "machine" and infos["dyna_r16_mpp"].command_status == "missing"
     assert infos["local_dyna"].source == "builtin" and infos["local_dyna"].machine_override
     assert infos["local_dyna"].command_status == "unset" and infos["mock_test"].command_status == "none"
@@ -104,7 +104,7 @@ def test_register_creates_default_file_and_validates(tmp_path):
     with pytest.raises(MatfitError):
         cat.save_machine_execution("Bad Id", {"solver_mode": "smp"})
     with pytest.raises(MatfitError):
-        cat.save_machine_execution("ok_id", {"solver_mode": "gpu"})
+        cat.save_machine_execution("ok_id", {"solver_mode": "cuda"})
     with pytest.raises(MatfitError):
         cat.save_machine_execution("ok_id", {"no_such_field": 1})
     with pytest.raises(MatfitError):

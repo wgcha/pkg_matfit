@@ -31,6 +31,7 @@ MESSAGE_LABELS: Mapping[str, str] = {
     "RUN_CANCELLED": "실행 취소", "RUN_INTERRUPTED": "실행 중단", "REPORT_WRITTEN": "리포트 작성",
     "APPROVAL_RECORDED": "승인 기록", "PUBLISHED": "발행 완료",
     "LOCK_AWAITING": "Lock 확정 대기", "LOCK_CONFIRMED": "Lock 확정",
+    "LSDYNA_CHECK_STARTED": "LS-DYNA 검증 시작", "LSDYNA_CHECK_FINISHED": "LS-DYNA 검증 (GPU 대비)",
 }
 
 _FALLBACK_ID = "stage"

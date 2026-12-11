@@ -34,10 +34,14 @@ def is_batch(path: str) -> bool:
 def build_command(solver: str, mode: str, mpiexec: str = "") -> list[str]:
     """찾아본 파일로 명령을 만든다. 배치: `cmd /c <bat> i={input}`(코어 수는 AP_PKG_MATFIT_NCPU 환경 변수),
     SMP exe: `<exe> i={input} ncpu={ncpu} memory={memory}`, MPP exe: `<mpiexec> -localonly -np {ncpu} <exe>
-    i={input} memory={memory}`. 경로에 공백이 있어도 되게 인자 목록으로 돌려준다."""
+    i={input} memory={memory}`, GPU: `[cmd /c] <bat> {input} --out {out}`(장치·정밀도 인자는 실행기가 붙인다).
+    경로에 공백이 있어도 되게 인자 목록으로 돌려준다."""
     solver = solver.strip()
     if not solver:
         return []
+    if mode == "gpu":   # GPU Dyna(이슈 #34): <bat> <키파일> --out <잡 폴더>\gpu → gpu_fd/hist/meta 파일
+        head = ["cmd", "/c", solver] if is_batch(solver) else [solver]
+        return head + ["{input}", "--out", "{out}"]
     if is_batch(solver):
         return ["cmd", "/c", solver, "i={input}"]
     if mode == "mpp":
@@ -86,7 +90,8 @@ class SolverProfileDialog(QDialog):
     """실행 프로필 등록·수정. `on_save(id, fields)`가 예외를 내면 대화상자에 표시하고 닫지 않는다."""
 
     def __init__(self, on_save: Callable[[str, dict], None], parent: QWidget | None = None, *,
-                 profile_id: str = "", values: Mapping[str, object] | None = None, editing: bool = False) -> None:
+                 profile_id: str = "", values: Mapping[str, object] | None = None, editing: bool = False,
+                 verify_choices: Sequence[str] = ()) -> None:
         super().__init__(parent)
         self.setWindowTitle("솔버 실행 프로필 수정" if editing else "솔버 실행 프로필 등록")
         self.setMinimumWidth(720)
@@ -100,6 +105,17 @@ class SolverProfileDialog(QDialog):
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("SMP (공유 메모리)", "smp")
         self.mode_combo.addItem("MPP (MPI 병렬)", "mpp")
+        self.mode_combo.addItem("GPU (GPU Dyna)", "gpu")
+        self.device_edit = QLineEdit()
+        self.device_edit.setPlaceholderText("비우면 기본 GPU (예: cuda:1)")
+        self.device_edit.setMaximumWidth(200)
+        self.precision_combo = QComboBox()
+        self.precision_combo.addItem("혼합 정밀도 (기본, 빠름)", "mixed")
+        self.precision_combo.addItem("FP64 (검증용, 느림)", "fp64")
+        self.verify_combo = QComboBox()
+        self.verify_combo.setEditable(True)
+        for vid in verify_choices:
+            self.verify_combo.addItem(vid)
         self.solver_edit = QLineEdit()
         self.solver_edit.setPlaceholderText(r"예: C:\LSDYNA\ls-dyna_smp_d.exe 또는 D:\matfit\run_lsdyna_mpp.bat")
         self.solver_browse = QPushButton("찾아보기...")
@@ -143,9 +159,14 @@ class SolverProfileDialog(QDialog):
         mrow.addWidget(self.mpiexec_edit, 1)
         mrow.addWidget(self.mpiexec_browse)
         form.addRow("mpiexec (MPP .exe)", mrow)
+        self._mpi_row = mrow
         form.addRow("작업당 코어(ncpu)", self.ncpu_spin)
         form.addRow("메모리(memory)", self.memory_edit)
+        form.addRow("GPU 장치(--device)", self.device_edit)
+        form.addRow("GPU 정밀도", self.precision_combo)
+        form.addRow("LS-DYNA 검증 프로필", self.verify_combo)
         form.addRow("최대 동시 작업 수", self.jobs_spin)
+        self._form = form
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(10)
@@ -168,6 +189,9 @@ class SolverProfileDialog(QDialog):
         self.ncpu_spin.setValue(int(v.get("ncpu", 4 if mode == "smp" else 2)))      # type: ignore[arg-type]
         self.memory_edit.setText(str(v.get("memory", "200m")))
         self.jobs_spin.setValue(int(v.get("max_parallel_jobs", 1)))                 # type: ignore[arg-type]
+        self.device_edit.setText(str(v.get("gpu_device", "") or ""))
+        self.precision_combo.setCurrentIndex(max(0, self.precision_combo.findData(str(v.get("gpu_precision", "mixed")))))
+        self.verify_combo.setCurrentText(str(v.get("verify_profile", "") or (verify_choices[0] if verify_choices else "")))
         existing = [str(c) for c in (v.get("solver_command") or ())]                # type: ignore[union-attr]
         solver, mpi = split_command(existing)
         self.solver_edit.setText(solver)
@@ -200,10 +224,19 @@ class SolverProfileDialog(QDialog):
     def _update(self) -> None:
         solver = self.solver_edit.text().strip()
         batch = is_batch(solver)
+        gpu = self.mode() == "gpu"
         needs_mpi = self.mode() == "mpp" and bool(solver) and not batch
         self.mpiexec_edit.setEnabled(needs_mpi)
         self.mpiexec_browse.setEnabled(needs_mpi)
-        if batch:
+        # GPU: ncpu·메모리·mpiexec는 쓰지 않고 장치·정밀도·검증 프로필을 받는다
+        for row, show in ((self._mpi_row, not gpu), (self.ncpu_spin, not gpu), (self.memory_edit, not gpu),
+                          (self.device_edit, gpu), (self.precision_combo, gpu), (self.verify_combo, gpu)):
+            self._form.setRowVisible(row, show)
+        if gpu:
+            hint = ("GPU Dyna는 <배치> {input} --out {out}으로 실행하고 결과(gpu_hist.csv)를 접촉력·강체 변위로 읽습니다. "
+                    "장치·정밀도 인자는 실행 때 붙습니다. 최적화가 끝나면 확정 카드를 'LS-DYNA 검증 프로필'로 다시 풀어 "
+                    "GPU 결과와의 차이를 알려 줍니다(실행 화면에서 끌 수 있음).")
+        elif batch:
             hint = (f"배치 파일은 cmd /c <배치> i={{input}}으로 실행합니다. 코어 수(ncpu)는 환경 변수 {NCPU_ENV}로 "
                     "배치에 전달되고, 메모리는 배치 안의 값을 씁니다.")
         elif needs_mpi:
@@ -231,6 +264,12 @@ class SolverProfileDialog(QDialog):
             self.mpiexec_edit.setText(str(Path(f)))
 
     def fields(self) -> dict:
+        if self.mode() == "gpu":
+            return {"solver_mode": "gpu", "solver_command": self.command(),
+                    "max_parallel_jobs": int(self.jobs_spin.value()),
+                    "gpu_device": self.device_edit.text().strip(),
+                    "gpu_precision": str(self.precision_combo.currentData()),
+                    "verify_profile": self.verify_combo.currentText().strip()}
         return {"solver_mode": self.mode(), "solver_command": self.command(), "ncpu": int(self.ncpu_spin.value()),
                 "memory": self.memory_edit.text().strip(), "max_parallel_jobs": int(self.jobs_spin.value())}
 
@@ -403,16 +442,20 @@ class SolverProfilePanel(QWidget):
 
     def open_dialog(self, info: ExecutionProfileInfo | None = None) -> SolverProfileDialog:
         """등록(info 없음) 또는 수정 대화상자를 만든다(모달 실행은 호출자가)."""
+        choices = [i.profile_id for i in self.infos if not i.error and kind_text(i) in ("SMP", "MPP")]
         if info is None:
-            dlg = SolverProfileDialog(self._save, self)
+            dlg = SolverProfileDialog(self._save, self, verify_choices=choices)
         else:
             values: dict = {"solver_mode": info.solver_mode, "solver_command": list(info.solver_command),
-                            "ncpu": info.ncpu, "memory": info.memory, "max_parallel_jobs": info.max_parallel_jobs}
+                            "ncpu": info.ncpu, "memory": info.memory, "max_parallel_jobs": info.max_parallel_jobs,
+                            "gpu_device": info.gpu_device, "gpu_precision": info.gpu_precision,
+                            "verify_profile": info.verify_profile}
             try:
                 values.update(self._catalog.machine_execution_entry(info.profile_id))  # type: ignore[attr-defined]
             except Exception:  # noqa: BLE001
                 pass
-            dlg = SolverProfileDialog(self._save, self, profile_id=info.profile_id, values=values, editing=True)
+            dlg = SolverProfileDialog(self._save, self, profile_id=info.profile_id, values=values, editing=True,
+                                      verify_choices=choices)
         self.dialog = dlg
         return dlg
 

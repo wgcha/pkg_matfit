@@ -1,4 +1,4 @@
-# 단계 11 — 경화 곡선 계수 최적화 (Swift · Hockett-Sherby · 조합)
+# 단계 12 — 경화 곡선 계수 최적화 (Swift · Hockett-Sherby · 조합)
 
 ## 1. 식 (`domain/hardening.py`)
 | 식 | 응력 | 파라미터(`<재료>.<이름>`) |

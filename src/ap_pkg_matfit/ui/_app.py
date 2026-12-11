@@ -18,3 +18,4 @@ class AppLike(Protocol):
     rigs: Any                   # 단계 8: RigService(시험기 가져오기·역할·인터페이스), 없을 수 있음(None)
     rig_recipes: Any            # 단계 8: RigRecipeService(CHIT 시험 레시피 초안·생성·확정)
     standin_rig: Path           # 단계 8: 내장 대역 시험기 rig.k
+    scatter: Any                # 단계 10: ScatterService(반복 시험 산포 분석), 없을 수 있음(None)

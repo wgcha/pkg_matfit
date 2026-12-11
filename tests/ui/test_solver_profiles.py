@@ -31,7 +31,7 @@ def test_build_command_rules():
 
 def test_list_shows_builtin_profiles(make_window):
     _, env, panel = _env(make_window)
-    assert panel.ids()[:3] == ["local_dyna", "local_dyna_mpp", "mock_test"]
+    assert panel.ids()[:4] == ["local_dyna", "local_dyna_gpu", "local_dyna_mpp", "mock_test"]
     assert _row(panel, "local_dyna")[1:4] == ["SMP", "내장", "미설정"]
     mpp = _row(panel, "local_dyna_mpp")
     assert mpp[1:4] == ["MPP", "내장", "명령 설정됨"] and "run_lsdyna_mpp.bat" in mpp[4]   # 저장소 기본 배치
@@ -111,3 +111,37 @@ def test_register_edit_delete_and_use(make_window, tmp_path):
     panel.select("local_dyna")
     assert panel.delete_btn.text() == "초기화" and not panel.delete_btn.isEnabled()
     assert win.pages["env"] is env
+
+
+def test_gpu_profile_dialog_register_and_edit(make_window, tmp_path):
+    """GPU Dyna: 명령 자동 생성, ncpu·메모리·mpiexec 숨김, 장치·정밀도·LS-DYNA 검증 프로필 저장·되살리기."""
+    _, _, panel = _env(make_window)
+    bat = tmp_path / "gpu_dyna.bat"
+    bat.write_bytes(b"@echo off\r\n")
+    assert build_command(str(bat), "gpu") == ["cmd", "/c", str(bat), "{input}", "--out", "{out}"]
+    dlg = panel.open_dialog()
+    dlg.show()
+    dlg.id_edit.setText("my_gpu")
+    dlg.mode_combo.setCurrentIndex(dlg.mode_combo.findData("gpu"))
+    dlg.solver_edit.setText(str(bat))
+    assert dlg.command() == ["cmd", "/c", str(bat), "{input}", "--out", "{out}"]
+    assert not dlg.ncpu_spin.isVisible() and not dlg.memory_edit.isVisible() and not dlg.mpiexec_edit.isVisible()
+    assert dlg.device_edit.isVisible() and dlg.verify_combo.isVisible()
+    assert "GPU Dyna" in dlg.hint_label.text()
+    choices = [dlg.verify_combo.itemText(i) for i in range(dlg.verify_combo.count())]
+    assert "local_dyna_mpp" in choices and "local_dyna_gpu" not in choices and "mock_test" not in choices
+    dlg.device_edit.setText("cuda:1")
+    dlg.precision_combo.setCurrentIndex(dlg.precision_combo.findData("fp64"))
+    dlg.verify_combo.setCurrentText("local_dyna_mpp")
+    assert dlg.save(), dlg.error_label.text()
+    panel.refresh(select="my_gpu")
+    assert _row(panel, "my_gpu")[1] == "GPU"
+    entry = panel._catalog.machine_execution_entry("my_gpu")
+    assert entry["gpu_device"] == "cuda:1" and entry["gpu_precision"] == "fp64"
+    assert entry["verify_profile"] == "local_dyna_mpp" and entry["solver_mode"] == "gpu"
+    assert entry.get("license_patterns") == []                 # 내장 GPU 값 복사(라이선스 판별 없음)
+    edit = panel.open_dialog(panel.current())
+    assert edit.mode() == "gpu" and edit.device_edit.text() == "cuda:1"
+    assert edit.precision_combo.currentData() == "fp64" and edit.verify_combo.currentText() == "local_dyna_mpp"
+    assert not edit.manual_check.isChecked()
+    edit.reject()
