@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt
 
 from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
 from ap_pkg_matfit.ui.pages.monitor_page import CONFIRM_TEXT
-from ap_pkg_matfit.ui.pages.stage_page import C_FROM, C_KEYS
+from ap_pkg_matfit.ui.pages.stage_page import C_EVALS, C_FROM, C_KEYS
 from tests.fixtures.make_project import make_project
 from tests.ui.conftest import BUDGETS
 from tests.ui.test_ui_smoke import run_worker_thread, submit_auto
@@ -337,3 +337,22 @@ def test_mpl_font_family_has_only_installed_fonts():
     assert fams and all(f in have for f in fams) and "NanumGothic" not in fams
     assert list(rcParams["font.family"]) == fams
     assert Qt is not None
+
+
+def test_stage_evaluations_follow_variable_count(make_window, project):
+    """평가 수를 손대지 않았으면 변수 수 × 10(최소 12)로 따라가고, 직접 바꾼 값은 유지한다."""
+    from ap_pkg_matfit.ui.stage_model import suggested_evaluations
+    assert [suggested_evaluations(n) for n in (0, 1, 2, 3, 5)] == [12, 12, 20, 30, 50]
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.choose(project.recipe_path)
+    spin = page.table.cellWidget(0, C_EVALS)
+    page.table.item(0, C_KEYS).setText("")
+    spin.setValue(12)
+    page.sync_from_table()
+    page.table.item(0, C_KEYS).setText("die.static_e, emc.static_e, pcb.static_e")
+    assert page.model.rows[0].max_evaluations == 30 and spin.value() == 30
+    spin.setValue(45)                                          # 직접 바꾼 값
+    page.table.item(0, C_KEYS).setText("die.static_e")
+    assert page.model.rows[0].max_evaluations == 45

@@ -19,7 +19,7 @@ from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
 from ap_pkg_matfit.ui.pages.chit_panel import ChitLinkTable
 from ap_pkg_matfit.ui.pages.fit_page import FitPage
 from ap_pkg_matfit.ui.run_data import Node, test_label
-from ap_pkg_matfit.ui.stage_model import (ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, GATE_POLICIES, LOCK_MODES,
+from ap_pkg_matfit.ui.stage_model import (suggested_evaluations, ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, GATE_POLICIES, LOCK_MODES,
                                           StageModel, StageRow)
 from ap_pkg_matfit.ui.view_models import describe_error, dump_recipe, load_recipe_dict, to_project_relative
 from ap_pkg_matfit.ui.widgets import FlowChart
@@ -269,7 +269,7 @@ class StagePage(QWidget):
         test = prev.test if prev else TESTS[0]
         obj, gate = _defaults(test)
         row = StageRow(stage_id=self.model.new_id(), test=test, cases=prev.cases if prev else (), material_keys=(),
-                       max_evaluations=prev.max_evaluations if prev else 12,
+                       max_evaluations=suggested_evaluations(0),          # 재료 키를 넣으면 변수 수 × 10으로 따라감
                        optimizer=ADAPTIVE_OPTIMIZER if self.adaptive_check.isChecked() else DEFAULT_OPTIMIZER,
                        objective=obj, gate_profile=gate)
         i = self.model.add(row)
@@ -367,7 +367,18 @@ class StagePage(QWidget):
                 return it.text().strip() if it is not None else ""
             r.stage_id = txt(C_ID)
             r.cases = tuple(x.strip() for x in txt(C_CASES).split(",") if x.strip())
-            r.material_keys = tuple(x.strip() for x in txt(C_KEYS).split(",") if x.strip())
+            keys = tuple(x.strip() for x in txt(C_KEYS).split(",") if x.strip())
+            spin = t.cellWidget(i, C_EVALS)
+            if keys != r.material_keys and spin is not None:
+                # 평가 수를 손대지 않았으면(이전 권장값 그대로) 변수 수에 맞춰 권장값으로 바꾼다
+                if int(spin.value()) == suggested_evaluations(len(r.material_keys)):
+                    spin.blockSignals(True)
+                    spin.setValue(suggested_evaluations(len(keys)))
+                    spin.blockSignals(False)
+            r.material_keys = keys
+            if spin is not None:
+                spin.setToolTip(f"권장: max(12, 변수 {len(keys)}개 × 10) = {suggested_evaluations(len(keys))}회. "
+                                "적응형 LHS는 이 횟수를 1/2 → 1/4 → 1/4 라운드로 나눕니다.")
             r.lock_output = txt(C_LOCK)
             r.lock_from = txt(C_FROM)
             test = t.cellWidget(i, C_TEST)
