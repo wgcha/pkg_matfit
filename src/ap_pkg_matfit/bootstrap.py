@@ -15,6 +15,7 @@ from ap_pkg_matfit.application.ports import (
     Clock, ExecutionProfile, ProfileCatalog, UserSettings, WorkerLauncher, WorkerPresence,
 )
 from ap_pkg_matfit.application.project_service import ProjectService
+from ap_pkg_matfit.application.scatter_service import ScatterService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.rig_recipes import RigRecipeService
@@ -28,7 +29,7 @@ from ap_pkg_matfit.infrastructure.files.profiles import (
     FileProfileCatalog, batch_command, default_mpp_batch, machine_profile_explicit, machine_profile_path,
 )
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
-from ap_pkg_matfit.infrastructure.files.recipe_io import YamlJsonRecipeReader
+from ap_pkg_matfit.infrastructure.files.recipe_io import YamlJsonRecipeReader, prune_case_refs
 from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
 from ap_pkg_matfit.infrastructure.material_sources.local_library import LocalMaterialLibrary
 from ap_pkg_matfit.infrastructure.material_sources.matnexus import OfflineMatNexusClient
@@ -92,6 +93,7 @@ class App:
     rig_recipes: RigRecipeService | None = None  # 단계 8: CHIT 시험 레시피 초안·미리보기·확정
     standin_rig: Path = STANDIN_RIG             # 단계 8: 대역 시험기 rig.k(내장 리소스)
     packages: PackageImportService | None = None  # 단계 9: 가져온 패키지(kind=imported)
+    scatter: ScatterService | None = None       # 단계 10: 반복 시험 산포 분석·분위 대표 케이스
 
 
 def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, clock: Clock) -> Registry:
@@ -163,6 +165,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
         pass
     rig_recipes = RigRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
     projects.attach_chit(rigs, rig_recipes, STANDIN_RIG)   # 템플릿 chit_impact용
+    projects.attach_recipe_pruner(prune_case_refs)          # 케이스 삭제 → 레시피 단계 참조 정리
     local_launcher = LocalWorkerLauncher(root, profile)
     presence: WorkerPresence = local_launcher.registry  # 프로젝트 worker 등록부(세대·heartbeat)
     launcher: WorkerLauncher | None = (ov.worker_launcher or local_launcher) if ov.launch_worker else None
@@ -195,7 +198,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
                library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
-               standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library)
+               standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library,
+               scatter=ScatterService(files, projects))
 
 
 def _no_encoder(ref: str):

@@ -1,6 +1,7 @@
 """시험 케이스·데이터 탭: 케이스 추가·복제·삭제, 시험 CSV 등록(인코딩·구분자 자동 판독, 열·단위·부호 매핑,
 추천 끝점이 기본 끝점·스핀박스/그래프 클릭으로 조정), 파일을 고르면 자동 미리보기(유효 구간 실선·잘린 구간
-점선·파손점·추천 끝점), [데이터 등록].
+점선·파손점·추천 끝점), [데이터 등록]. 여러 파일(동일 조건 반복 시험)은 한 번에 골라 같은 매핑으로 등록하며
+끝점은 파일마다 추천 끝점을 쓴다. 오른쪽 [산포 분석] 탭은 반복 곡선의 분포 맞춤·분위 대표 케이스(scatter_panel).
 
 판독·변환·끝점·파손 판정은 `ProjectService.preview_table`/`import_table`(application/curve_table)이 한다.
 이 화면은 그 결과를 보여 주고 사용자가 고른 매핑·끝점을 넘길 뿐이다.
@@ -12,12 +13,13 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QSpinBox, QSplitter, QTableWidgetItem, QWidget)
+                               QLineEdit, QPushButton, QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
 
 from ap_pkg_matfit.application.curve_table import TableMapping
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui.pages.scatter_panel import ScatterPanel
 from ap_pkg_matfit.ui.view_models import describe_error
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
@@ -97,6 +99,10 @@ class TestDataPage(QWidget):
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("시험 CSV/TXT 파일 (CP949·UTF-8, 쉼표·탭·공백 자동 판독)")
         self.browse_btn = QPushButton("찾아보기...")
+        self.browse_btn.setToolTip("파일을 여러 개 고르면(동일 조건 반복 시험) 한 번에 등록합니다.")
+        self._sources: list[str] = []           # 등록할 파일(첫 파일로 미리보기)
+        self.files_label = QLabel("")
+        theme.muted(self.files_label)
         self._shown_path = ""                   # 마지막으로 미리보기를 띄운 파일(같은 경로면 다시 읽지 않음)
         self.sniff_label = QLabel("판독 전")
         theme.set_badge(self.sniff_label, "neutral")
@@ -147,6 +153,7 @@ class TestDataPage(QWidget):
         frow.addWidget(self.path_edit, 1)
         frow.addWidget(self.browse_btn)
         dl.addLayout(frow)
+        dl.addWidget(self.files_label)
         dl.addWidget(self.sniff_label)
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
@@ -177,8 +184,15 @@ class TestDataPage(QWidget):
 
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
+        self.scatter = ScatterPanel(app)
+        scatter_card, sl = theme.card("산포 분석", "동일 조건 반복 시험의 특징량 분포를 맞추고 하한·중앙·상한 대표 커브를 "
+                                              "만듭니다. 대표 케이스마다 피팅하면 물성카드가 한 장씩 나옵니다.")
+        sl.addWidget(self.scatter, 1)
+        self.right_tabs = QTabWidget()
+        self.right_tabs.addTab(data, "데이터 등록")
+        self.right_tabs.addTab(scatter_card, "산포 분석")
         split.addWidget(cases)
-        split.addWidget(data)
+        split.addWidget(self.right_tabs)
         split.setSizes([430, 850])
         lay = theme.page_layout(self)
         lay.addWidget(split, 1)
@@ -197,6 +211,8 @@ class TestDataPage(QWidget):
         for c in (self.flip_x, self.flip_y):
             c.toggled.connect(lambda _b: self._mapping_changed())
         self.case_table.itemSelectionChanged.connect(self._case_selected)
+        self.right_tabs.currentChanged.connect(lambda _i: self._sync_scatter())
+        self.scatter.cases_created.connect(self._scatter_cases_created)
         self.refresh_cases()
 
     # ---------------------------------------------------------------- 케이스
@@ -241,6 +257,19 @@ class TestDataPage(QWidget):
     def _case_selected(self) -> None:
         if self.path_edit.text().strip():
             self.load_preview()
+        self._sync_scatter()
+
+    def _sync_scatter(self) -> None:
+        """산포 분석 탭이 보일 때만 선택 케이스로 분석(200개 곡선도 탭 전환 때 한 번)."""
+        if self.right_tabs.currentIndex() == 1:
+            self.scatter.set_case(self.case_id())
+
+    def show_scatter(self) -> None:
+        self.right_tabs.setCurrentIndex(1)
+
+    def _scatter_cases_created(self, first: str) -> None:
+        self.refresh_cases(self.scatter.case_id or first)
+        self.project_changed.emit()
 
     def add_case(self) -> None:
         cid = self.new_id.text().strip()
@@ -284,26 +313,39 @@ class TestDataPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.case_message.setText(describe_error(e))
             return
-        self.case_message.setText(f"케이스 {cid}를 삭제했습니다(데이터셋 파일은 남습니다).")
+        self.case_message.setText(f"케이스 {cid}를 삭제했습니다(데이터셋 파일은 남습니다)."
+                                  + self._app.project_service.recipe_refs_note())
         self.refresh_cases()
         self.project_changed.emit()
 
     # ---------------------------------------------------------------- 데이터
     def _browse(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "시험 데이터 선택", str(self._app.project_root),
-                                              "표 데이터 (*.csv *.txt *.dat);;모든 파일 (*)")
-        if path:
-            self.set_source(path)
+        paths, _ = QFileDialog.getOpenFileNames(self, "시험 데이터 선택(여러 개 가능)", str(self._app.project_root),
+                                                "표 데이터 (*.csv *.txt *.dat);;모든 파일 (*)")
+        if paths:
+            self.set_sources(paths)
 
     def _path_typed(self) -> None:
         src = self.path_edit.text().strip()
         if src and src != self._shown_path:
+            self._set_files([src])
             self.load_preview()
 
     def set_source(self, path: str) -> bool:
         """파일 선택 = 미리보기 자동 표시(추천 끝점이 기본 끝점)."""
-        self.path_edit.setText(str(path))
+        return self.set_sources([str(path)])
+
+    def set_sources(self, paths) -> bool:  # noqa: ANN001 - Sequence[str | Path]
+        """여러 파일 선택: 첫 파일로 미리보기, 등록은 전부(파일마다 추천 끝점)."""
+        self._set_files([str(p) for p in sorted(paths, key=lambda p: str(p))])
+        self.path_edit.setText(self._sources[0] if self._sources else "")
         return self.load_preview()
+
+    def _set_files(self, paths: list[str]) -> None:
+        self._sources = paths
+        n = len(paths)
+        self.files_label.setText("" if n <= 1 else
+                                 f"파일 {n}개 선택 · 첫 파일로 미리보기 · 매핑은 모두 같게, 끝점은 파일마다 추천 끝점")
 
     def _canvas_clicked(self, event) -> None:  # noqa: ANN001 - matplotlib MouseEvent
         """그래프 클릭 → 가장 가까운 점(유효 범위 안)으로 끝점을 옮긴다."""
@@ -354,7 +396,7 @@ class TestDataPage(QWidget):
             self.end_spin.setRange(2, max(2, pv.trim.recommended_end_index))
             self.end_spin.setValue(pv.trim.recommended_end_index)
             self.end_spin.blockSignals(False)
-        self.end_spin.setEnabled(pv.trim is not None)
+        self.end_spin.setEnabled(pv.trim is not None and len(self._sources) <= 1)
         self.import_btn.setEnabled(pv.trim is not None and self.case_id() is not None)
         errs = [i for i in pv.issues if i.severity == "error"]
         self.message.setText("; ".join(f"{i.path}: {i.message}" for i in pv.issues) if pv.issues else
@@ -428,15 +470,21 @@ class TestDataPage(QWidget):
         if not (cid and mp and src):
             self.message.setText("케이스·파일·매핑을 확인하세요.")
             return
+        many = len(self._sources) > 1
         try:
-            obs = self._app.project_service.import_table([Path(src)], mp, cid, [self.end_spin.value()])
+            if many:
+                obs = self._app.project_service.import_table([Path(p) for p in self._sources], mp, cid)
+            else:
+                obs = self._app.project_service.import_table([Path(src)], mp, cid, [self.end_spin.value()])
             end_t = dict(self._app.project_service.load().case(cid).load).get("end_time")
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
             theme.set_tone(self.message, "danger")
             return
-        self.message.setText(f"등록 완료: {cid} ← 데이터셋 {obs.dataset_id[:16]} · 끝점 {self.end_spin.value()} · 파손 관측 "
-                             f"{'예' if obs.failure_observed else '아니오'} · 해석 종료 시간 {end_t:.4g} s")
+        ends = f"파일 {len(self._sources)}개(추천 끝점)" if many else f"끝점 {self.end_spin.value()}"
+        self.message.setText(f"등록 완료: {cid} ← 데이터셋 {obs.dataset_id[:16]} · {ends} · 파손 관측 "
+                             f"{'예' if obs.failure_observed else '아니오'} · 해석 종료 시간 {end_t:.4g} s"
+                             + (" · [산포 분석] 탭에서 대표 커브를 만들 수 있습니다." if many else ""))
         theme.set_tone(self.message, "success")
         self.refresh_cases(cid)
         self.project_changed.emit()

@@ -135,6 +135,8 @@ class ProjectService:
         self._catalog = catalog
         self._registry = registry
         self._chit: tuple[object, object, Path | None] | None = None
+        self._prune_recipes: object | None = None      # (files, case_id) → 정리 내역, bootstrap이 붙인다
+        self.last_recipe_refs: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
 
     # -------------------------------------------------------------- 매니페스트
 
@@ -256,6 +258,38 @@ class ProjectService:
         self.save(replace(manifest, cases=cases))
         return load_observation(self._files, f"{base}/meta.json")
 
+    def register_curves(self, case_id: str, curves: Sequence[CurveSeries], band: BandSpec = BandSpec(),
+                        import_meta: Mapping[str, object] | None = None) -> ObservationSet:
+        """이미 정규화된 곡선(예: 산포 분석 대표 커브)을 원본 파일 없이 케이스 데이터셋으로 등록한다."""
+        if not curves:
+            raise _invalid("곡선이 없다", "curves")
+        return self._register_dataset(case_id, curves, band, (), None, import_meta=import_meta)
+
+    def dataset_curves(self, case_id: str) -> tuple[CurveSeries, ...]:
+        """케이스 데이터셋의 반복 곡선(curves.csv)을 replicate 순서대로 돌려준다."""
+        import json
+
+        case = self.load().case(case_id)
+        if case is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        if case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
+            raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 데이터셋 없음")
+        meta_rel = dataset_meta_path(case.dataset_id)
+        meta = json.loads(self._files.read_bytes(meta_rel))
+        base = meta_rel.rsplit("/", 1)[0]
+        _, rows = _parse_csv(self._files.read_bytes(f"{base}/curves.csv", meta["curves_sha256"]))
+        groups: dict[str, list[tuple[float, float]]] = {}
+        for r in rows:
+            groups.setdefault(r[0], []).append((float(r[1]), float(r[2])))
+        x_kind = AxisKind(meta["x_kind"])
+        out = []
+        for name in meta["replicates"]:
+            pts = np.array(groups.get(name, ()), dtype=float).reshape(-1, 2)
+            out.append(CurveSeries(pts[:, 0], pts[:, 1], x_kind, AxisKind.FORCE, meta["x_unit"], meta["y_unit"],
+                                   source_sha256=meta["curves_sha256"], synthetic=bool(meta["synthetic"]),
+                                   label=name))
+        return tuple(out)
+
     def observation(self, case_id: str) -> ObservationSet:
         case = self.load().case(case_id)
         if case is None:
@@ -300,11 +334,28 @@ class ProjectService:
         return self._mutate(fn)
 
     def delete_case(self, case_id: str) -> ProjectManifest:
+        """케이스 삭제. 레시피 단계가 그 케이스를 참조하면 함께 뺀다(내역 = `last_recipe_refs`)."""
         def fn(m: ProjectManifest) -> ProjectManifest:
             if m.case(case_id) is None:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
             return replace(m, cases=tuple(c for c in m.cases if c.case_id != case_id))
-        return self._mutate(fn)
+        m = self._mutate(fn)
+        self.last_recipe_refs = self._prune_recipes(self._files, case_id) if callable(self._prune_recipes) else ()
+        return m
+
+    def attach_recipe_pruner(self, fn: object) -> None:
+        self._prune_recipes = fn
+
+    def recipe_refs_note(self) -> str:
+        """마지막 케이스 삭제가 레시피에서 뺀 내역(화면 안내용, 없으면 빈 문자열)."""
+        if not self.last_recipe_refs:
+            return ""
+        parts = [f"{rel.split('/')[-1]}: {', '.join(st)}" for rel, st, _ in self.last_recipe_refs]
+        empty = [s for _, _, e in self.last_recipe_refs for s in e]
+        note = " 레시피 단계에서도 뺐습니다(" + "; ".join(parts) + ")."
+        if empty:
+            note += f" 단계 {', '.join(empty)}에는 케이스가 없으니 실행 전에 케이스를 넣으세요."
+        return note
 
     def update_case(self, case: CaseSpec) -> ProjectManifest:
         def fn(m: ProjectManifest) -> ProjectManifest:

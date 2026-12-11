@@ -167,7 +167,7 @@ class BendConditionTable(QWidget):
         if not (0 <= r < len(self.cases)) or len(self.cases) <= 1:
             return False
         cid = self.cases[r].case_id
-        if not self.confirm(f"조건(케이스) '{cid}'을(를) 삭제할까요? 이 케이스를 쓰는 Stage에서도 빼야 합니다."):
+        if not self.confirm(f"조건(케이스) '{cid}'을(를) 삭제할까요? 이 케이스를 쓰는 레시피 단계에서도 함께 뺍니다."):
             return False
         try:
             self._svc.delete_case(cid)
@@ -175,7 +175,7 @@ class BendConditionTable(QWidget):
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
             return False
-        self._say(f"삭제: {cid}", "neutral")
+        self._say(f"삭제: {cid}." + getattr(self._svc, "recipe_refs_note", lambda: "")(), "neutral")
         self.changed.emit()
         return True
 

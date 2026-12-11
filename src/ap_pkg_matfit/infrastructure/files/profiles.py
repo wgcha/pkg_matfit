@@ -39,6 +39,12 @@ def _check_execution(p: ExecutionProfile, path: str) -> None:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 10 ≤ license_wait_s ≤ 600")
     if p.executor not in ("local_process", "in_process"):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 지원하지 않는 실행기 {p.executor}")
+    if p.solver_mode not in _TEMPLATE_BY_MODE:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: solver_mode는 smp·mpp·gpu: {p.solver_mode!r}")
+    if p.gpu_precision not in ("mixed", "fp64"):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: gpu_precision은 mixed 또는 fp64: {p.gpu_precision!r}")
+    if p.verify_profile and not _ID_RE.match(p.verify_profile):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: verify_profile 형식 오류: {p.verify_profile!r}")
 
 
 MACHINE_PROFILE_ENV = "AP_PKG_MATFIT_MACHINE_PROFILE"
@@ -48,7 +54,7 @@ MACHINE_PATH_FIELD = "solver_command"   # 머신 경로: 머신 프로필·내�
 _LIMIT_FIELDS = ("ncpu", "max_parallel_jobs", "job_timeout_s", "max_attempts", "license_max_retries")
 DEFAULT_MPP_PROFILE = "local_dyna_mpp"   # 명령이 비어 있으면 저장소 dyna/run_lsdyna_mpp.bat을 쓴다
 MPP_BATCH_NAME = "run_lsdyna_mpp.bat"
-_TEMPLATE_BY_MODE = {"smp": "local_dyna", "mpp": "local_dyna_mpp"}   # 내장에 없는 등록 id의 기본값
+_TEMPLATE_BY_MODE = {"smp": "local_dyna", "mpp": "local_dyna_mpp", "gpu": "local_dyna_gpu"}   # 내장에 없는 등록 id의 기본값
 
 
 def default_machine_profile_path() -> Path:
@@ -228,7 +234,8 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
                 pid, source, solver_ref=p.solver_ref, solver_mode=p.solver_mode,  # type: ignore[arg-type]
                 executor=p.executor, solver_command=p.solver_command, ncpu=p.ncpu, memory=p.memory,
                 max_parallel_jobs=p.max_parallel_jobs, machine_override=override,
-                command_status=status))  # type: ignore[arg-type]
+                command_status=status, gpu_device=p.gpu_device, gpu_precision=p.gpu_precision,  # type: ignore[arg-type]
+                verify_profile=p.verify_profile))
         return tuple(out)
 
     def machine_profile_location(self) -> str:
@@ -258,7 +265,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
             raise MatfitError(ErrorCode.INVALID_INPUT, f"실행 프로필에 없는 필드: {extra}")
         mode = fields.get("solver_mode")
         if mode is not None and mode not in _TEMPLATE_BY_MODE:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"solver_mode는 smp 또는 mpp: {mode!r}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"solver_mode는 smp·mpp·gpu: {mode!r}")
         raw = json.loads(json.dumps(self._machine()))           # 검증된 기존 내용의 사본(다른 키 보존)
         execs = raw.setdefault("execution", {})
         builtin = self._file(self._builtin, "execution", profile_id)

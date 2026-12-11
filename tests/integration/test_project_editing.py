@@ -222,3 +222,21 @@ def test_execution_overrides_reflected_in_catalog_and_machine_limit(project, tmp
     monkeypatch.setenv("AP_PKG_MATFIT_MACHINE_PROFILE", str(machine))
     p = project.app().profile_catalog.execution("mock_test")
     assert (p.ncpu, p.max_parallel_jobs) == (1, 2)
+
+
+def test_delete_case_prunes_recipe_stage_refs(tmp_path):
+    """템플릿 레시피 단계가 참조하는 케이스를 지우면 단계에서도 빠져 '알 수 없는 케이스'가 나지 않는다."""
+    from tests.fixtures.chit_project import make_chit_project
+    fx = make_chit_project(tmp_path, datasets=False)
+    app = fx.app()
+    ps = app.project_service
+    ps.delete_case("chit_32")
+    text = (fx.root / fx.recipe_path).read_text(encoding="utf-8")
+    assert "chit_32" not in text and "chit_25" in text
+    assert ps.last_recipe_refs and ps.last_recipe_refs[0][1] == ("chit_fit",)
+    assert "레시피 단계에서도 뺐습니다" in ps.recipe_refs_note()
+    msgs = [i.message for i in app.run_service.validate_recipe(fx.recipe_path, None)]
+    assert not any("알 수 없는 케이스" in m for m in msgs), msgs
+    # 마지막 케이스까지 지우면 빈 단계를 알려 준다
+    ps.delete_case("chit_25")
+    assert "케이스가 없으니" in ps.recipe_refs_note()

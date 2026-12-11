@@ -63,6 +63,11 @@ class StagePage(QWidget):
         self.run_btn = QPushButton("이 계획으로 실행")
         self.run_btn.setToolTip("저장 → 검증(오류면 멈춤) → 제출 후 '5. 실행·진행 상황' 탭에서 진행을 보여 줍니다.")
         theme.set_role("primary", self.run_btn)
+        self.lsdyna_check = QCheckBox("LS-DYNA 검증 포함")
+        self.lsdyna_check.setChecked(True)
+        self.lsdyna_check.setToolTip("GPU 솔버로 최적화하면 확정 재료카드를 LS-DYNA로 다시 풀어 GPU 결과와의 차이를 "
+                                     "알려 줍니다(재최적화는 하지 않음). GPU 프로필일 때만 보입니다.")
+        self.lsdyna_check.setVisible(False)
         self.verdict = QLabel("레시피 없음")
         theme.set_badge(self.verdict, "neutral")
         self.add_btn = QPushButton("+ Stage 추가")
@@ -94,6 +99,7 @@ class StagePage(QWidget):
         row.addWidget(self.save_path, 1)
         row.addWidget(self.save_btn)
         row.addWidget(self.verdict)
+        row.addWidget(self.lsdyna_check)
         row.addWidget(self.run_btn)
         tl.addLayout(row)
         tools = QHBoxLayout()
@@ -171,6 +177,30 @@ class StagePage(QWidget):
         super().showEvent(event)
         self.refresh_chit()
 
+    def cases_changed(self) -> None:
+        """3. 시험 데이터에서 케이스가 바뀌었다(삭제 등). 저장 안 한 편집이 없으면 레시피를 다시 읽고
+        (삭제 때 파일의 단계 케이스도 정리된다), 편집 중이면 화면 행에서 없는 케이스만 뺀다."""
+        if not self.model.rows:
+            return
+        if not self._dirty and self.save_path.text().strip():
+            try:
+                self.load_recipe()
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            known = {c.case_id for c in self._app.project_service.load().cases}
+        except Exception:  # noqa: BLE001
+            return
+        gone = sorted({c for r in self.model.rows for c in r.cases if c not in known})
+        if not gone:
+            return
+        for r in self.model.rows:
+            r.cases = tuple(c for c in r.cases if c in known)
+        self.rebuild_table()
+        self._mark_dirty()
+        self.message.setText(f"삭제된 케이스를 Stage 케이스 열에서 뺐습니다: {', '.join(gone)} — 저장하세요.")
+
     # ---- 불러오기·저장
     def _rel(self) -> str:
         return to_project_relative(self._app.project_root, self.picker.path())
@@ -202,8 +232,9 @@ class StagePage(QWidget):
 
     def _validate(self, rel: str, what: str) -> bool:
         """`RunService.validate_recipe` 결과를 검사 카드와 버튼 옆 배지에 바로 보인다."""
+        self._update_gpu_option(rel)
         try:
-            issues = list(self._app.run_service.validate_recipe(rel, None))
+            issues = list(self._app.run_service.validate_recipe(rel, None, self.lsdyna_check.isChecked()))
         except Exception as e:  # noqa: BLE001
             self._show_verdict(f"{rel} {what} · {describe_error(e)}", "검증 오류", "danger")
             self.issue_table.setRowCount(0)
@@ -218,6 +249,17 @@ class StagePage(QWidget):
             self.issue_table.setItem(r, 0, QTableWidgetItem(i.path))
             self.issue_table.setItem(r, 1, QTableWidgetItem(i.message))
         return not errors
+
+    def _update_gpu_option(self, rel: str) -> None:
+        """실행 프로필이 GPU일 때만 'LS-DYNA 검증 포함'을 보인다."""
+        gpu = False
+        fn = getattr(self._app.run_service, "profile_for", None)
+        if fn is not None:
+            try:
+                gpu = fn(rel).solver_mode == "gpu"
+            except Exception:  # noqa: BLE001
+                gpu = False
+        self.lsdyna_check.setVisible(gpu)
 
     def _show_verdict(self, text: str, badge: str, tone: str) -> None:
         self.result_label.setText(text)
@@ -251,7 +293,8 @@ class StagePage(QWidget):
             theme.set_tone(self.message, "danger")
             return None
         try:
-            run_id = str(self._app.run_service.submit(RunRequest("recipe", self._saved_rel)))
+            run_id = str(self._app.run_service.submit(RunRequest(
+                "recipe", self._saved_rel, lsdyna_verify=self.lsdyna_check.isChecked())))
             self._app.run_service.ensure_worker()
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
