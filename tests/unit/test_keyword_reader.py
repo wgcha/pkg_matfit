@@ -213,3 +213,60 @@ def test_large_file_reads_in_seconds():
     dt_write = time.perf_counter() - t0
     assert dt_write < 8.0, f"작성 {dt_write:.2f} s"
     assert ("elements", 2, "replace 파트 요소 30000개") in rep.dropped
+
+
+# ---------------------------------------------------------------- *PARAMETER (이슈 #19)
+
+_PARAM_BLOCK = ("*PARAMETER",
+                "$#   prmr1      val1     prmr2      val2     prmr3      val3     prmr4      val4",
+                "R      E_A  111000.0R    RHO_A1.2300E-09I      PID         7",
+                "R     VELO   -1500.0")
+
+
+def _mat(*rows: str) -> tuple[str, ...]:
+    return ("*MAT_ELASTIC", *rows)
+
+
+def test_parameter_refs_resolved_in_material_and_ids():
+    data = _deck(*_PARAM_BLOCK, "*PART", "P1", "      &PID         1         1",
+                 *_mat("         1    &RHO_A      &e_a       0.3"),
+                 "*NODE", f"{1:8d}{'-&VELO':>16}{0.0:16.1f}{0.0:16.1f}")
+    r = read_rig(data, "param.k")
+    assert [p.pid for p in r.model.parts] == [7]
+    m = r.model.materials[0]
+    assert (m.ro, m.e, m.pr) == (pytest.approx(1.23e-9), 111000.0, 0.3)
+    assert not [i for i in r.model.issues if "PARAMETER" in i.message]
+
+
+def test_parameter_comma_format_and_later_definition():
+    data = _deck(*_mat("1,&RO,&E,0.3"), "*PARAMETER", "R RO,2.5e-9,R E,7.0e4", "*PARAMETER_LOCAL", "R,E,8.0e4")
+    m = read_rig(data, "c.k").model.materials[0]
+    assert m.ro == pytest.approx(2.5e-9) and m.e == 8.0e4
+
+
+def test_parameter_expression_leaves_value_empty_with_warning():
+    data = _deck("*PARAMETER_EXPRESSION", "R      E_X 2.0*1.0e5", *_mat("         1   7.8e-09      &E_X       0.3"))
+    r = read_rig(data, "e.k")
+    assert r.model.materials[0].e is None and r.model.materials[0].ro == pytest.approx(7.8e-9)
+    assert any("E_X" in i.message and i.severity == "warning" for i in r.model.issues)
+
+
+@pytest.mark.parametrize("body,needle", [
+    (_mat("         1   &MISSING    1000.0       0.3"), "정의되지 않은"),
+    (("*PARAMETER", "C     NAME      text", *_mat("         1     &NAME    1000.0       0.3")), "문자"),
+    (("*PARAMETER", "R      PID       1.5", "*PART", "P1", "      &PID         1         1"), "정수"),
+    (("*PARAMETER", "R        X      abc"), "값 형식"),
+])
+def test_parameter_errors_are_clear(body, needle):
+    with pytest.raises(MatfitError) as e:
+        read_rig(_deck(*body), "bad.k")
+    assert e.value.code == ErrorCode.INVALID_INPUT and needle in e.value.message
+
+
+def test_parameter_block_kept_in_rig_fixed():
+    data = _deck(*_PARAM_BLOCK, "*PART", "P1", "         1         1         1",
+                 *_mat("         1    &RHO_A      &E_A       0.3"))
+    r = read_rig(data, "keep.k")
+    cfg = RigConfig("r", r.model.sha256, ((1, "fixed"),), RigInterface())
+    fixed, _rep = LsDynaRigIO().write_fixed(data, {}, cfg)
+    assert b"*PARAMETER" in fixed and b"&RHO_A" in fixed
