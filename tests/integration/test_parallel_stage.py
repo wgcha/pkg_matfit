@@ -140,3 +140,16 @@ def test_adaptive_lhs_recipe_runs(tmp_path):
     for rel in ("results/stage1/stage_result.json", "results/stage2/stage_result.json",
                 "results/frozen_result.json"):
         assert _read(fx, run_id, rel) == _read(fx, again, rel)
+
+
+def test_adaptive_lhs2_recipe_runs_deterministically(tmp_path):
+    """adaptive_lhs@2도 파이프라인에서 끝까지 돌고(조기 종료면 예산보다 적게) 재실행 결과가 같다."""
+    fx = make_project(tmp_path, n_cases=1, budgets=(12, 6), optimizer="adaptive_lhs@2")
+    app = fx.app()
+    run_id = submit_and_run(app, fx.recipe_path)
+    assert app.run_service.status(run_id).status == RunStatus.SUCCEEDED
+    result = json.loads(_read(fx, run_id, "results/stage1/stage_result.json"))
+    assert 1 <= result["budget_used"] <= 12 and result["status"] == "completed"
+    again = submit_and_run(app, fx.recipe_path)
+    for rel in ("results/stage1/stage_result.json", "results/frozen_result.json"):
+        assert _read(fx, run_id, rel) == _read(fx, again, rel)

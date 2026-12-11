@@ -12,7 +12,7 @@ from typing import Any, Mapping
 from ap_pkg_matfit.application.run_service import stage_waves
 
 DEFAULT_OPTIMIZER = "lhs_search@1"
-ADAPTIVE_OPTIMIZER = "adaptive_lhs@1"
+ADAPTIVE_OPTIMIZER = "adaptive_lhs@2"      # @1 레시피도 그대로 실행된다(재현·재개용)
 GATE_POLICIES = ("stop", "continue_with_warning")
 LOCK_MODES = ("auto", "manual")
 

@@ -259,3 +259,128 @@ class AdaptiveLhsFactory:
         if content_hash(opt._samples[-1]) != p["samples_hash"]:
             raise MatfitError(ErrorCode.HASH_MISMATCH, "적응 LHS 표본 해시 불일치")
         return opt
+
+
+# ---------------------------------------------------------------- adaptive_lhs@2
+# @1에 수렴 장치 두 가지를 더한다(@1 결과·재개는 그대로 둔다). 같은 것: 예산 라운드 분할(1/2 → 1/4 → 1/4),
+# 라운드별 층화 LHS, log 공간 규칙, 가장자리 10% 확장(최대 2회).
+# 1. 상위 k점 기반 축소: 확장이 아니면, 지금까지 평가된 점 중 손실 상위 k = max(2, ⌈0.2·n⌉)개가 퍼진 범위로
+#    차원마다 새 상자를 정한다. 폭 = clip(1.5 × 상위 k점 범위, 0.25 × 현재 폭, 0.75 × 현재 폭).
+#    손실이 둔감한 변수는 넓게, 민감한 변수는 좁게 남는다. 상자는 최선점을 포함하고 현재 상자 안에 있다.
+# 2. 조기 종료: 라운드가 끝났을 때 (a) 최선 후보의 모든 지표 판정이 통과(pass·challenge_pass)이고
+#    (b) 이번 라운드의 최선 손실 개선이 직전 최선의 2% 미만이면 남은 예산을 쓰지 않고 끝낸다(ask가 빈 목록).
+#    첫 라운드 뒤에는 비교할 직전 값이 없어 멈추지 않는다.
+
+OPTIMIZER_REF_V2 = "adaptive_lhs@2"
+TOP_FRACTION = 0.2
+SPAN_PAD = 1.5
+MIN_WIDTH = 0.25
+MAX_WIDTH = 0.75
+STALL_REL = 0.02
+_PASS = ("pass", "challenge_pass")
+
+
+def _passes(ce: CandidateEvaluation) -> bool:
+    """후보의 모든 케이스·지표 판정이 통과인가(지표가 하나도 없으면 아니다)."""
+    if ce.status != "evaluated" or not ce.evaluations:
+        return False
+    verdicts = [m.verdict for ev in ce.evaluations for m in ev.metrics]
+    return bool(verdicts) and all(v in _PASS for v in verdicts)
+
+
+class AdaptiveLhs2(AdaptiveLhs):
+    def __init__(self, space: SearchSpace, seed: int, budget: int, stage_id: str,
+                 rounds: Sequence[int] | None = None) -> None:
+        super().__init__(space, seed, budget, stage_id, rounds)
+        self._passed: set[str] = set()
+        self._round_best: list[float | None] = []      # 라운드가 끝날 때의 전체 최선 손실
+        self._stopped = False
+
+    def ask(self, limit: int) -> list[Candidate]:
+        if self._stopped:
+            return []
+        return super().ask(limit)
+
+    def tell(self, batch: Sequence[CandidateEvaluation]) -> None:
+        for ce in batch:
+            if _passes(ce):
+                self._passed.add(ce.candidate_id)
+        super().tell(batch)
+
+    def _adapt(self) -> None:
+        bi = self._best_index()
+        best = None if bi is None else self._told[self._cid(bi)]
+        prev = self._round_best[-1] if self._round_best else None
+        self._round_best.append(best)
+        if (bi is not None and prev is not None and best is not None and self._cid(bi) in self._passed
+                and prev - best <= STALL_REL * max(abs(prev), 1e-300)):
+            self._stopped = True
+            self._round += 1
+            self._history.append({"round": self._round - 1, "action": "stop",
+                                  "box_lower": [float(v) for v in self._box_lo],
+                                  "box_upper": [float(v) for v in self._box_hi]})
+            self._samples.append(self._make_samples(self._round))
+            return
+        before_lo, before_hi = self._box_lo.copy(), self._box_hi.copy()
+        super()._adapt()
+        h = self._history[-1]
+        if h["action"] == "zoom":
+            self._topk_zoom(h, before_lo, before_hi)
+
+    def _topk_zoom(self, h: dict[str, object], prev_lo: np.ndarray, prev_hi: np.ndarray) -> None:
+        """@1의 최선점 중심 축소를 상위 k점 범위 기반 차원별 축소로 바꾼다(이번 라운드 표본도 다시 만든다)."""
+        valid = sorted((loss, int(cid[1:]) - 1) for cid, loss in self._told.items() if loss is not None)
+        top = [i for _l, i in valid[:max(2, math.ceil(TOP_FRACTION * len(valid)))]]
+        if len(top) < 2:
+            return                                          # @1 축소 그대로
+        tlo, thi = self._t(prev_lo), self._t(prev_hi)
+        w = thi - tlo
+        pts = np.array([self._t(self._x(i)) for i in top])
+        tb = pts[0]
+        width = np.clip(SPAN_PAD * (pts.max(axis=0) - pts.min(axis=0)), MIN_WIDTH * w, MAX_WIDTH * w)
+        c = (pts.max(axis=0) + pts.min(axis=0)) / 2
+        new_lo, new_hi = c - width / 2, c + width / 2
+        sh = np.minimum(tb - new_lo, 0.0) + np.maximum(tb - new_hi, 0.0)     # 최선점 포함
+        new_lo, new_hi = new_lo + sh, new_hi + sh
+        over_lo = np.maximum(tlo - new_lo, 0.0)                              # 현재 상자 안으로
+        new_lo, new_hi = new_lo + over_lo, new_hi + over_lo
+        over_hi = np.maximum(new_hi - thi, 0.0)
+        new_lo, new_hi = new_lo - over_hi, new_hi - over_hi
+        new_lo, new_hi = np.maximum(new_lo, tlo), np.minimum(new_hi, thi)
+        lo_x, hi_x = self._inv(new_lo), self._inv(new_hi)
+        hard_lo = np.asarray(self._space.hard_lower or self._space.lower, dtype=np.float64)
+        hard_hi = np.asarray(self._space.hard_upper or self._space.upper, dtype=np.float64)
+        lo_x = np.clip(lo_x, hard_lo, hard_hi)
+        hi_x = np.clip(hi_x, lo_x, hard_hi)
+        self._box_lo, self._box_hi = lo_x, hi_x
+        h.update(action="zoom_topk", box_lower=[float(v) for v in lo_x], box_upper=[float(v) for v in hi_x],
+                 top_k=len(top))
+        self._samples[-1] = self._make_samples(self._round)
+
+    @property
+    def stopped(self) -> bool:
+        return self._stopped
+
+    def snapshot(self) -> OptimizerState:
+        base = json.loads(super().snapshot().payload_json)
+        base.update(passed=sorted(self._passed), round_best=list(self._round_best), stopped=self._stopped)
+        return OptimizerState(OPTIMIZER_REF_V2, self._seed, json.dumps(base, sort_keys=True, separators=(",", ":")))
+
+
+class AdaptiveLhs2Factory:
+    optimizer_ref = OPTIMIZER_REF_V2
+
+    def create(self, space: SearchSpace, seed: int, budget: int, stage_id: str) -> AdaptiveLhs2:
+        return AdaptiveLhs2(space, seed, budget, stage_id)
+
+    def restore(self, state: OptimizerState) -> AdaptiveLhs2:
+        if state.optimizer_ref != OPTIMIZER_REF_V2:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"다른 최적화기 상태: {state.optimizer_ref}")
+        p = json.loads(state.payload_json)
+        inner = AdaptiveLhsFactory().restore(OptimizerState(OPTIMIZER_REF, state.seed, state.payload_json))
+        opt = AdaptiveLhs2.__new__(AdaptiveLhs2)
+        opt.__dict__.update(inner.__dict__)
+        opt._passed = set(p.get("passed", ()))
+        opt._round_best = [None if v is None else float(v) for v in p.get("round_best", ())]
+        opt._stopped = bool(p.get("stopped", False))
+        return opt
