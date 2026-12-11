@@ -32,7 +32,9 @@ def _impact(v: float) -> tuple[tuple[str, float], ...]:
 
 
 def _bend_case(cid: str, orientation: str) -> CaseSpec:
-    return CaseSpec(cid, "spec_a", "bending.3point@1", "jig.3pt.std@1", orientation, None, "fit", _BEND)  # type: ignore[arg-type]
+    # 새 프로젝트의 3점굽힘 받침·압자 기본 재질은 steel(탄성). 예전 프로젝트는 저장값(없으면 강체) 그대로
+    return CaseSpec(cid, "spec_a", "bending.3point@1", "jig.3pt.std@1", orientation, None, "fit", _BEND,  # type: ignore[arg-type]
+                    support_material="steel", punch_material="steel")
 
 
 def _impact_case(cid: str, v: float, specimen: str = "spec_a", role: str = "fit", group: str = "") -> CaseSpec:

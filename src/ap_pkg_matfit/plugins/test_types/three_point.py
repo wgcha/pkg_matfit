@@ -61,6 +61,7 @@ class ThreePointBending:
             orientation=case.orientation,
             flexure=FlexureGeometry(span_mm=jig.support_span_mm, width_mm=0.0, thickness_mm=0.0),
             bend_line=case.bend_line, span_offset_mm=float(case.span_offset_mm),
+            support_material=case.support_material, punch_material=case.punch_material,
         )
 
     def profile(self, case: CaseSpec) -> MetricProfile:

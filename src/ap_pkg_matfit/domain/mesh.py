@@ -313,7 +313,7 @@ def mesh_hexa(geo: Geometry, spec: MeshSpec) -> MeshResult:
     jig_surf: list[np.ndarray] = []
     jig_node_idx: list[np.ndarray] = []
     for m, cyl in enumerate(geo.jigs):
-        jn, je, js = _jig_block(cyl, ny, offset, geo.jig.arc_divisions,
+        jn, je, js = _jig_block(cyl, _jig_ny(cyl, ny, geo, spec), offset, geo.jig.arc_divisions,
                                 geo.jig.radial_thickness_fraction)
         node_blocks.append(jn)
         elems.append(je)
@@ -351,7 +351,6 @@ def mesh_hexa(geo: Geometry, spec: MeshSpec) -> MeshResult:
                  for m, cyl in enumerate(geo.jigs)]
 
     sj = scaled_jacobians(nodes, elements_idx)
-    ar = aspect_ratios(nodes, elements_idx)
     draft = MeshResult(
         nodes=nodes,
         node_ids=np.arange(1, len(nodes) + 1),
@@ -361,10 +360,36 @@ def mesh_hexa(geo: Geometry, spec: MeshSpec) -> MeshResult:
         parts=tuple(parts),
         segment_sets=tuple(seg_sets),
         node_sets=tuple(node_sets),
-        quality=MeshQuality(len(nodes), len(elements_idx), float(sj.min()), float(ar.max())),
+        quality=MeshQuality(len(nodes), len(elements_idx), float(sj.min()), 0.0),
         checks=(),
     )
+    ar = aspect_ratios(nodes, elements_idx)[_deformable_mask(draft, geo)]
+    draft = dataclasses.replace(draft, quality=dataclasses.replace(
+        draft.quality, max_aspect_ratio=float(ar.max()) if len(ar) else 0.0))
     return dataclasses.replace(draft, checks=check_mesh(draft, geo, spec))
+
+
+def _jig_elastic(cyl: RigidCylinder, geo: Geometry) -> bool:
+    return cyl.material != "rigid" or (cyl.name == "impactor" and geo.jig.kind == "compact_impact")
+
+
+def _jig_ny(cyl: RigidCylinder, ny: int, geo: Geometry, spec: MeshSpec) -> int:
+    """지그 축(y) 분할 수. 강체는 시편과 같게(예전과 동일). 탄성 지그는 작은 R에서도 종횡비가 한도의 절반 이하가
+    되도록 늘린다(호 길이 πR/n·셸 두께 f·R 중 작은 값 기준)."""
+    if cyl.material == "rigid":
+        return ny
+    n, f = geo.jig.arc_divisions, geo.jig.radial_thickness_fraction
+    small = cyl.radius * min(math.pi / n, f)
+    dy_max = 0.5 * spec.max_aspect_ratio * small
+    return max(ny, math.ceil((cyl.y_max - cyl.y_min) / dy_max - 1e-9))
+
+
+def _deformable_mask(mesh: MeshResult, geo: Geometry) -> np.ndarray:
+    """종횡비를 볼 요소: 시편 층과 탄성 지그(steel·aluminum, 탄성 임팩터 가능성이 있는 소형 충격 임팩터).
+    *MAT_RIGID 지그는 요소 모양이 해에 영향이 없고 작은 R(예: 0.05 mm)에서 종횡비가 커질 수밖에 없어 뺀다."""
+    elastic = {j.name for j in geo.jigs if _jig_elastic(j, geo)}
+    keep = {p.part_id for p in mesh.parts if p.role == "layer" or p.jig_name in elastic}
+    return np.isin(mesh.element_part_ids, list(keep))
 
 
 # ---------------------------------------------------------------- 검사
@@ -404,8 +429,8 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
     if missing == 0 and len(mesh.elements):
         eidx = _index_elements(nodes, mesh.elements, mesh.node_ids)
         sj = scaled_jacobians(nodes, eidx)
-        ar = aspect_ratios(nodes, eidx)
-        min_sj, max_ar = float(sj.min()), float(ar.max())
+        ar = aspect_ratios(nodes, eidx)[_deformable_mask(mesh, geo)]
+        min_sj, max_ar = float(sj.min()), (float(ar.max()) if len(ar) else 0.0)
         n_bad = int(np.count_nonzero(~(sj > spec.min_scaled_jacobian)))
     else:
         min_sj, max_ar, n_bad = float("nan"), float("nan"), -1

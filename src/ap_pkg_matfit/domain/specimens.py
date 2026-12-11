@@ -12,6 +12,9 @@ from .hashing import OMIT_DEFAULT
 BendLine = Literal["along_width", "along_length"]
 BEND_LINES: tuple[str, ...] = ("along_width", "along_length")
 _OMIT = {OMIT_DEFAULT: True}
+# 굽힘 지그(받침 롤러·가압 압자) 재질. rigid = *MAT_RIGID(예전 기본), steel·aluminum = 탄성체
+JigMaterial = Literal["rigid", "steel", "aluminum"]
+JIG_MATERIALS: tuple[str, ...] = ("rigid", "steel", "aluminum")
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +54,8 @@ class CaseSpec:
     # bending.3point@1 안착 조건(기본값이면 저장·해시에서 빠진다: 예전 프로젝트 불변)
     bend_line: BendLine = field(default="along_width", metadata=_OMIT)
     span_offset_mm: float = field(default=0.0, metadata=_OMIT)     # 지그(스팬 중심)를 PKG 중심에서 span 방향으로
+    support_material: JigMaterial = field(default="rigid", metadata=_OMIT)
+    punch_material: JigMaterial = field(default="rigid", metadata=_OMIT)
 
 
 @dataclass(frozen=True, slots=True)

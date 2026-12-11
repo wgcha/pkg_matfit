@@ -74,6 +74,7 @@ class RigidCylinder:
     radius: float
     y_min: float
     y_max: float
+    material: str = field(default="rigid", metadata={OMIT_DEFAULT: True})   # rigid | steel | aluminum
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,9 +245,10 @@ def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
     rs = float(jig.support_radius_mm)
     rp = float(jig.punch_radius_mm)
     pz = total + float(jig.initial_gap_mm) + rp
+    sm, pm = setup.support_material, setup.punch_material
     jigs = [
-        RigidCylinder("support_left", "support", off - half, -rs, rs, y0, y1),
-        RigidCylinder("support_right", "support", off + half, -rs, rs, y0, y1),
+        RigidCylinder("support_left", "support", off - half, -rs, rs, y0, y1, sm),
+        RigidCylinder("support_right", "support", off + half, -rs, rs, y0, y1, sm),
     ]
     if jig.kind == "four_point":
         lh = float(jig.load_span_mm) / 2.0  # type: ignore[arg-type]
@@ -255,7 +257,7 @@ def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
     elif jig.kind == "compact_impact":
         jigs.append(RigidCylinder("impactor", "punch", off, pz, rp, y0, y1))
     else:
-        jigs.append(RigidCylinder("punch", "punch", off, pz, rp, y0, y1))
+        jigs.append(RigidCylinder("punch", "punch", off, pz, rp, y0, y1, pm))
 
     return Geometry(
         package_id=pkg.package_id,
