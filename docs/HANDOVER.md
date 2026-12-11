@@ -118,12 +118,14 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 
 | 탭 | 하는 일 | 서비스 호출 |
 | --- | --- | --- |
-| 1. 환경 | 프로필 선택·환경 점검, 솔버 실행 프로필 등록·수정·삭제(하위 탭), 최근 프로젝트(고정 항목 위 + 최근 10개, 이름·경로·없는 경로 회색 "(없음)", 열기·고정/고정 해제·목록에서 제거·없는 경로 정리), 템플릿 3종으로 새 프로젝트. 고급: 작업당 코어·최대 동시 작업 수(프로젝트 덮어쓰기), 적응형 탐색(`adaptive_lhs@1`) 체크·레시피 반영 | `check_environment`, `user_settings`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
-| 2. PKG·지그 모델 | 길이·폭, 층 1~10(이름·두께·재료 키·재료 모델 자동/MAT_001/MAT_024/+EROSION), 시험 종류별 지그 치수(0 = 프로필 기본), 충격체 재질, 케이스별 속도·질량 → [치수 적용·모델 생성], 3D·xz 단면 | `update_package`, `set_jig_overrides`(종류별 통째 교체), `set_impactor`, `update_case`, `submit(model_only)` |
-| 3. 시험 케이스·데이터 | 케이스 추가·복제·삭제, CSV(CP949/UTF-8, 쉼표·탭·공백) 판독, 열·단위·부호 매핑, 추천 끝점·끝점 스핀박스, 유효 구간 실선·잘린 구간 점선·파손점 미리보기, 등록 시 종료 시간 자동 | `preview_table`, `import_table`, `add_case`/`copy_case`/`delete_case` |
-| 4. 절차(Stage) | Stage 표 편집(시험·케이스·키·평가 횟수·게이트·직렬/병렬·Lock 출력/참조·Lock 확정), Wave 미리보기, 단독 Stage 실행(기존 피팅 화면) | `ui/stage_model.py` → `save_recipe` → `validate_recipe`, `stage_waves` |
-| 5. 실행·모니터 | 원클릭 제출, 플로차트(같은 Wave는 한 열에 세로로), 오버레이·수렴·최적 파라미터, `awaiting_lock`일 때 [결과 확정 → 다음 Stage] | `stage_table`, `confirm_lock` |
-| 6. 결과·리포트 | 기존 리포트(KPI·오버레이·승인·발행·라이브러리·설계안 비교) | 변경 없음 |
+| 1. 환경 | 프로필 선택·환경 점검, 솔버 실행 프로필 등록·수정·삭제(하위 탭), 최근 프로젝트(고정 항목 위 + 최근 10개, 이름·경로·없는 경로 회색 "(없음)", 열기·고정/고정 해제·목록에서 제거·없는 경로 정리), 템플릿 3종으로 [새 프로젝트 만들기]. 고급: 작업당 코어·최대 동시 작업 수(프로젝트 덮어쓰기), 적응형 탐색(`adaptive_lhs@1`) 체크, [설정 저장] 하나로 실행 설정 + (레시피를 골랐으면) 레시피 최적화기 반영 | `check_environment`, `user_settings`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
+| 2. PKG·지그 모델 | 길이·폭, 층 1~10(이름·두께·재료 키·재료 모델 자동/MAT_001/MAT_024/+EROSION), 시험 종류별 지그 치수(0 = 프로필 기본), 충격체 재질, 케이스별 속도·질량 → [모델 생성](고친 치수를 자동 저장한 뒤 model_only 제출), 3D·xz 단면 | `update_package`, `set_jig_overrides`(종류별 통째 교체), `set_impactor`, `update_case`, `submit(model_only)` |
+| 3. 시험 케이스·데이터 | 케이스 추가·복제·삭제, CSV(CP949/UTF-8, 쉼표·탭·공백) 판독(파일을 고르면 자동 미리보기), 열·단위·부호 매핑, 끝점 = 추천 끝점이 기본(스핀박스·그래프 클릭으로 조정), 유효 구간 실선·잘린 구간 점선·파손점, [데이터 등록] 시 종료 시간 자동 | `preview_table`, `import_table`, `add_case`/`copy_case`/`delete_case` |
+| 4. 최적화 계획 | 레시피를 고르면 자동으로 불러와 검증. Stage 표 편집(시험·케이스·키·평가 횟수·게이트·직렬/병렬·Lock 출력/참조·Lock 확정), Wave 미리보기, [저장](저장 + 자동 검증, 결과는 버튼 옆 배지·검사 카드), [이 계획으로 실행](저장 → 검증, 오류면 멈춤 → 제출 → 5번 탭으로 이동해 그 실행 선택), 단독 Stage 실행(기존 피팅 화면) | `ui/stage_model.py` → `save_recipe` → `validate_recipe` → `submit`, `stage_waves` |
+| 5. 실행·진행 상황 | 실행 목록(진행 중·끝난 실행 최신순, 시작 시각·레시피·종류·상태; 고르면 그 실행을 보여 주고 이벤트를 처음부터 이어받음), 플로차트(같은 Wave는 한 열에 세로로), 오버레이·수렴·최적 파라미터, [취소]·[이어서 실행], `awaiting_lock`일 때 [결과 확정 → 다음 Stage] | `list_runs`, `events`, `stage_table`, `confirm_lock`, `resume` |
+| 6. 결과·리포트 | 리포트(KPI·오버레이·승인·[물성 카드 내보내기]=발행·라이브러리 [승인 결과를 라이브러리에 등록]·[설계안 비교 실행]). 탭을 열면 실행 목록·상태 자동 갱신(새로고침 버튼 없음) | 변경 없음 |
+
+- 버튼 정리(2026-12-11): 연달아 누르던 버튼은 하나로, 누를 필요 없던 버튼은 자동으로, 이름은 결과가 보이게. 자동 저장은 값 변경 400 ms 뒤(디바운스) — CHIT 인터페이스(`ChitPanel._interface_changed`), 가져온 패키지 연결·장착면·배치(`PackageImportPanel._form_changed`, [모델 생성] 때도 저장). 4번 탭 레시피 선택은 `RecipePicker.picked`(목록·찾아보기·경로 입력 Enter/포커스 이탈). 메인 창 `StagePage.plan_submitted` → `MainWindow.show_run`, `AutoPage.run_selected` → `attach_run(run_id, 0)`.
 
 - 화면 캡처: `.venv\Scripts\python.exe tools\capture_screenshots.py` → `docs/screenshots/current/`(Mock 데모, offscreen).
 - 사용자 설정(최근 프로젝트·고정 프로젝트 `pinned_projects`·적응형 체크)은 `%APPDATA%\ap_pkg_matfit\settings.json`. 시험·캡처는 `AP_PKG_MATFIT_SETTINGS`로 임시 파일을 쓴다.
@@ -132,10 +134,10 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 ### 4.2 CHIT 시험기 화면 (단계 8, 계약 `contracts/stage8-chit.md` Q6)
 
 - 2. PKG·지그 모델 탭 → 하위 탭 "시험기(CHIT)"(`ui/pages/chit_panel.py`, 계산 없는 보조는 `ui/chit_model.py`).
-  - ① 시험기 가져오기·역할: `.k` 가져오기 또는 [대역 시험기 사용](`App.standin_rig`). 파트 표(PID·이름·요소·절점·bbox·출처·역할 콤보: 고정/대체/제외, 바꾸면 즉시 `rigs.set_roles`), 인터페이스(충격 축·장착 파트·중심·하중 측정 → `rigs.set_interface`), 판독 경고, 최신 확정본 `rig_fixed.json`의 제외·삭제 보고. 메쉬 없는 요약본은 "메쉬 없음 — 검토만 가능, 실행 불가" 배지.
-  - ② 지그·PCB·팁: 하중(압축/굽힘)·면(front/rear), 지지 L/R·받침판·PCB·패키지 위치·팁·메쉬 크기 파라미터. 케이스 질량·속도는 기존 케이스 하중 표 그대로.
-  - [형상·메쉬 생성](`rig_recipes.generate`, QThread, 약 0.6 s) → 3D(고정 시험기 회색 = `rigs.scene` 실제 경계면, 메쉬 없으면 bbox 상자 / 생성 파트 색, 범례, 충격 방향 화살표, 시험기 표시·생성 파트만 확대·분해 보기·장착면 쪽 시점), 메쉬 검사 표. [시험 레시피 확정](QThread, 약 1 s) → ③ 확정 목록(해시·시각·조건·연결 케이스). 확정 뒤 값을 바꾸면 "미확정 변경".
-- 4. 절차 탭: chit 케이스가 있으면 "CHIT 케이스 ↔ 시험 레시피" 표(`link_rig_recipe`). 미연결은 "✕ 미연결 — 검증 오류", 최신이 아닌 해시는 "새 확정본 있음".
+  - ① 시험기 가져오기·역할: `.k` 가져오기 또는 [대역 시험기 사용](`App.standin_rig`). 파트 표(PID·이름·요소·절점·bbox·출처·역할 콤보: 고정/대체/제외, 바꾸면 즉시 `rigs.set_roles`), 인터페이스(충격 축·장착 파트·중심·하중 측정 → 값을 바꾸면 400 ms 뒤 자동 `rigs.set_interface`, 저장 버튼 없음), 판독 경고, 최신 확정본 `rig_fixed.json`의 제외·삭제 보고. 메쉬 없는 요약본은 "메쉬 없음 — 검토만 가능, 실행 불가" 배지.
+  - ② 지그·PCB·팁: [새 시험 레시피](초안), 하중(압축/굽힘)·면(front/rear), 지지 L/R·받침판·PCB·패키지 위치·팁·메쉬 크기 파라미터. 케이스 질량·속도는 기존 케이스 하중 표 그대로.
+  - [미리보기 생성](`rig_recipes.generate`, QThread, 약 0.6 s) → 3D(고정 시험기 회색 = `rigs.scene` 실제 경계면, 메쉬 없으면 bbox 상자 / 생성 파트 색, 범례, 충격 방향 화살표, 시험기 표시·생성 파트만 확대·분해 보기·장착면 쪽 시점), 메쉬 검사 표. [시험 레시피 확정](QThread, 약 1 s): 미리보기가 최신이 아니면 생성·검사부터 하고(같은 QThread 도우미로 연달아), 검사 실패면 확정하지 않고 실패 항목을 보인다 → ③ 확정 목록(해시·시각·조건·연결 케이스). 확정 뒤 값을 바꾸면 "미확정 변경".
+- 4. 최적화 계획 탭: chit 케이스가 있으면 "CHIT 케이스 ↔ 시험 레시피" 표(`link_rig_recipe`). 미연결은 "✕ 미연결 — 검증 오류", 최신이 아닌 해시는 "새 확정본 있음".
 - 캡처 08a~08g(`MATFIT_CAPTURE_ONLY=chit`로 CHIT 장면만). 시험: `tests/ui/test_chit_panel.py`, `tests/ui/test_chit_model.py`.
 - 남은 일: 케이스 연결 해제 API가 없어 화면에서도 해제 불가(다른 확정본으로 바꾸기만). 제외·삭제 보고는 확정 전에는 볼 수 없다(미리보기 API 없음). 분해 보기·장착면 쪽 시점은 표시 전용이다.
 - 터미널 점검 스윕 `tools/chit_sweep.py`(GUI 없이 4조건 × 파라미터 변화, 표는 스크립트 안 `PARAMS`):
@@ -145,6 +147,15 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
   .venv\Scripts\python.exe tools\chit_sweep.py --work D:\chit_sweep --stage run --quick --rig D:\rig\chit.k --profile local_dyna_mpp --timeout-s 1800
   ```
   `<work>\<시각>\report.md`(요약·findings, 시험기 경로·치수·재료값 없음 — 이슈에 붙이기용)와 `report.json`(전체). 종료 코드 0 통과 / 1 실패·finding / 2 스크립트 오류. `--conditions comp-front,bend-rear`, 출력이 깨지면 `$env:PYTHONIOENCODING="utf-8"`. 대역 시험기는 판독 경고(없는 절점을 참조하는 세트) 때문에 항상 finding이 있다. deck·run 단계는 케이스당 약 25 MB(확정 스냅샷과 덱의 model.k)를 쓰므로 전체(130건)보다 `--quick`·`--conditions`를 권장. 시험: `tests/integration/test_chit_sweep_tool.py`.
+
+### 4.3 가져온 패키지 `.k` (단계 9, 계약 `contracts/stage9-package-import.md`)
+
+- 2. PKG·지그 모델 탭 → PKG 치수·층 → "패키지 종류: 가져온 모델(패키지 .k)"(`ui/pages/package_import_panel.py`). [패키지 .k 가져오기] → 요약·판독 경고, 파트 표(원본 재료, 재료 연결 콤보: 최적화 재료 키 또는 "원본 카드 유지"), 장착면(자동 + 6방향, 면적·세그먼트 수), 회전(90°)·오프셋, 3D(장착면 주황). 연결·장착면·배치는 바꾸면 400 ms 뒤 자동 저장(적용 버튼 없음, [모델 생성] 때도 저장), 저장 뒤 시험 레시피는 다시 확정해야 한다. 가져온 모델 선택 중에는 오른쪽 모델 보기(적층 모델 생성용)를 숨긴다.
+- 시험기(CHIT) 탭 ② "패키지" 콤보로 새 초안의 패키지를 고른다(적층/가져온 모델). 6. 결과·리포트 > 설계안 비교: study.json [불러오기] 뒤 표의 "패키지" 칸에서 설계안별 패키지 선택([설계안 비교 실행])(JSON `variants[].package_id`도 가능, 비우면 스터디 값).
+- CLI: `matfit package import PATH --id ID`, `matfit package links ID PID=KEY|PID=keep ...`, `matfit package place ID --mount -z --rotation 90 --offset-x 0.5`.
+- 백엔드: 판독 `infrastructure/solvers/lsdyna/package_reader.py`(SHELL·BEAM·TSHELL·DISCRETE·`*INCLUDE`·tet10 거부), 카드 재번호 `package_writer.py`, 도메인 `domain/package_import.py`(장착면 검출·국소 좌표·재번호 순위), 서비스 `application/package_import.py`(원본은 `inputs/packages/<id>/`에 보관, 해시 = 원본 sha256 + 연결·장착면·배치). 가져온 패키지는 CHIT 전용(3점 굽힘·소형충격은 `INVALID_INPUT`).
+- 검증은 합성 모델(`tests/fixtures/package_models.py`, 가상 치수·가상 물성)과 Mock으로만 했다. Mock은 부피 가중 E·ν의 한 층으로 근사한다. 캡처 11a~11c(`MATFIT_CAPTURE_ONLY=pkgimport`), 시험 `tests/unit/test_package_import_domain.py`, `tests/integration/test_package_import_chit.py`, `tests/integration/test_design_study_packages.py`, `tests/ui/test_package_import_panel.py`.
+- 실제 사내 파일에서 확인할 것: 단위(ton-mm-s 가정, 다르면 판독 경고만), 장착면 자동 검출(솔더볼 끝면이 평면 허용 오차 안에 있는지 — 아니면 허용 오차 지정), 지원하지 않는 접촉 세트 유형(5·6·7은 버리고 경고), `*MAT` 긴 형식·`*PART_COMPOSITE`, eosid/tmid가 있는 파트(현재 `INVALID_INPUT`), 큰 모델의 판독·미리보기 시간(경계면 전부 그림).
 
 - 남은 일: 패키지에서 뺀 재료의 baseline 키가 남아 있으면 model_only가 Mock에서 `CARD_INVALID: MID 매핑 없음`(1층 패키지 등). baseline 키를 지우는 API가 없다(`set_baseline`은 병합만). 지그·하중 화면은 종류별로 첫 케이스의 덮어쓰기 값을 보여 주고 적용하면 그 종류 전 케이스를 같은 값으로 바꾼다.
 

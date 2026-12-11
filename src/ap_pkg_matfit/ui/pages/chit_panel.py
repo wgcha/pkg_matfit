@@ -1,7 +1,8 @@
-"""CHIT 시험기 서브탭("2. PKG·지그 모델" 안)과 절차 탭의 케이스 ↔ 시험 레시피 연결 표.
+"""CHIT 시험기 서브탭("2. PKG·지그 모델" 안)과 최적화 계획 탭의 케이스 ↔ 시험 레시피 연결 표.
 
-흐름: 시험기 .k 가져오기(또는 대역 시험기) → 파트 역할(고정/대체/제외)·인터페이스 → 지지/받침판/PCB/패키지 위치/
-팁/메쉬 칸 → [형상·메쉬 생성](3D: 고정 시험기 회색 + 생성 파트 색, 검사) → [시험 레시피 확정](불변 스냅샷).
+흐름: 시험기 .k 가져오기(또는 대역 시험기) → 파트 역할(고정/대체/제외)·인터페이스(둘 다 바꾸면 바로 저장) →
+[새 시험 레시피] → 지지/받침판/PCB/패키지 위치/팁/메쉬 칸 → [미리보기 생성](3D: 고정 시험기 회색 + 생성 파트 색,
+검사) → [시험 레시피 확정](불변 스냅샷; 미리보기가 최신이 아니면 생성·검사부터 하고, 검사 실패면 확정하지 않음).
 
 UI는 `App.rigs`(RigService)·`App.rig_recipes`(RigRecipeService)·`ProjectService.link_rig_recipe`만 부른다.
 폼 ↔ 초안 변환·즉시 검사는 `ui/chit_model.py`(Qt 비의존). 생성(~0.5 s)·확정(model.k 쓰기)·가져오기는
@@ -31,6 +32,7 @@ PART_COLUMNS = ("PID", "이름", "요소", "절점", "bbox 치수 [mm]", "출처
 C_ROLE = len(PART_COLUMNS) - 1
 # 칸 묶음 → 열(지그·위치 | PCB | 팁·메쉬). 지지/받침판은 하중 조건에 맞는 것만 보인다.
 _GROUP_COLUMN = {"supports": 0, "plate": 0, "placement": 0, "pcb": 1, "tip": 2, "mesh": 2}
+AUTOSAVE_MS = 400              # 인터페이스 값 변경 → 자동 저장까지 지연(연달아 바꿀 때 한 번만 저장)
 
 
 def link_key(recipe_id: str, recipe_hash: str) -> str:
@@ -83,7 +85,15 @@ class ChitPanel(QWidget):
         self.mount_combo = QComboBox()
         self.center_spins = [self._dspin(-1.0e5, 1.0e5, 3) for _ in range(3)]
         self.force_combo = QComboBox()
-        self.iface_btn = QPushButton("인터페이스 저장")
+        self.iface_note = QLabel("값을 바꾸면 바로 저장됩니다.")
+        theme.muted(self.iface_note)
+        self._iface_filling = False
+        self._iface_rig: str | None = None     # 자동 저장을 기다리는 인터페이스의 rig
+        self._iface_timer = QTimer(self)
+        self._iface_timer.setSingleShot(True)
+        self._iface_timer.setInterval(AUTOSAVE_MS)
+        self._iface_timer.timeout.connect(self._flush_interface)
+        self._confirm_after = False             # [시험 레시피 확정]이 먼저 미리보기를 만드는 중
         self.issue_table = theme.Table(["위치", "내용"], "판독 경고가 없습니다.")
         self.drop_table = theme.Table(["종류", "ID", "사유"], "시험 레시피를 확정하면 rig_fixed.k 제외·삭제 보고가 표시됩니다.")
         self.drop_label = QLabel("")
@@ -120,7 +130,7 @@ class ChitPanel(QWidget):
             crow.addWidget(sp, 1)
         il.addRow("장착 중심 [mm]", crow)
         il.addRow("힘 채널", self.force_combo)
-        il.addRow("", self.iface_btn)
+        il.addRow("", self.iface_note)
         drop = QWidget()
         dl = QVBoxLayout(drop)
         dl.setContentsMargins(0, 6, 0, 0)
@@ -142,13 +152,16 @@ class ChitPanel(QWidget):
         self.recipe_combo.setMinimumWidth(170)
         self.new_id_edit = QLineEdit()
         self.new_id_edit.setPlaceholderText("새 시험 레시피 ID")
-        self.new_btn = QPushButton("새 초안")
+        self.new_btn = QPushButton("새 시험 레시피")
+        self.new_btn.setToolTip("현재 시험기·하중 조건으로 새 시험 레시피 초안을 만듭니다(대체 파트 치수로 채움).")
         self.load_combo = QComboBox()
         for k, v in cm.LOAD_LABELS.items():
             self.load_combo.addItem(v, k)
         self.side_combo = QComboBox()
         for k, v in cm.SIDE_LABELS.items():
             self.side_combo.addItem(v, k)
+        self.package_combo = QComboBox()        # 단계 9: 시험 레시피 패키지(적층·가져온 모델)
+        self.package_combo.setToolTip("시험 레시피가 쓰는 패키지. 가져온 모델(.k)은 PKG·지그 모델 탭에서 가져옵니다.")
         self.rot_combo = QComboBox()
         self.rot_combo.addItem("0°", 0)
         self.rot_combo.addItem("90°", 90)
@@ -191,7 +204,7 @@ class ChitPanel(QWidget):
             cols[_GROUP_COLUMN[gk]].addWidget(box)
         for c in cols:
             c.addStretch(1)
-        for c in (self.load_combo, self.side_combo, self.rot_combo, self.tip_mat_combo):
+        for c in (self.load_combo, self.side_combo, self.rot_combo, self.tip_mat_combo, self.package_combo):
             c.currentIndexChanged.connect(self._form_changed)
         self.pocket_check.toggled.connect(self._form_changed)
         holder = QWidget()
@@ -203,9 +216,10 @@ class ChitPanel(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
         scroll.setWidget(holder)
-        self.generate_btn = QPushButton("형상·메쉬 생성")
-        theme.set_role("primary", self.generate_btn)
+        self.generate_btn = QPushButton("미리보기 생성")
+        self.generate_btn.setToolTip("형상·메쉬를 만들어 3D와 메쉬 검사 결과를 봅니다(확정하지 않음).")
         self.confirm_btn = QPushButton("시험 레시피 확정")
+        theme.set_role("primary", self.confirm_btn)
         self.confirm_btn.setEnabled(False)
         self.state_badge = QLabel("초안 없음")
         theme.set_badge(self.state_badge, "neutral")
@@ -235,6 +249,8 @@ class ChitPanel(QWidget):
         s2.addWidget(QLabel("하중 조건"))
         s2.addWidget(self.load_combo, 1)
         s2.addWidget(self.side_combo, 1)
+        s2.addWidget(QLabel("패키지"))
+        s2.addWidget(self.package_combo, 1)
         sl.addLayout(s2)
         sl.addWidget(scroll, 1)
 
@@ -244,7 +260,7 @@ class ChitPanel(QWidget):
         list_tab = QWidget()
         ll = QVBoxLayout(list_tab)
         ll.setContentsMargins(0, 8, 0, 0)
-        hint = QLabel("확정본은 불변 스냅샷입니다(test_recipes/<id>/<hash12>/). 케이스 연결은 '4. 절차' 탭에서 합니다.")
+        hint = QLabel("확정본은 불변 스냅샷입니다(test_recipes/<id>/<hash12>/). 케이스 연결은 '4. 최적화 계획' 탭에서 합니다.")
         hint.setWordWrap(True)
         theme.muted(hint)
         ll.addWidget(hint)
@@ -269,7 +285,7 @@ class ChitPanel(QWidget):
 
         # ---------------------------------------------------------- 3D·검사
         self.viewer = MeshViewer()
-        self.viewer.canvas.empty_text = "시험기를 고르거나 [형상·메쉬 생성]을 누르면 3D가 표시됩니다."
+        self.viewer.canvas.empty_text = "시험기를 고르거나 [미리보기 생성]을 누르면 3D가 표시됩니다."
         view, vl = theme.card(spacing=8)
         vh = QHBoxLayout()
         self.view_title = QLabel("3D 미리보기")
@@ -285,7 +301,7 @@ class ChitPanel(QWidget):
         self.checks_grid.setContentsMargins(0, 0, 0, 0)
         self.checks_grid.setHorizontalSpacing(6)
         self.checks_grid.setVerticalSpacing(6)
-        self.check_table = theme.Table(["항목", "결과", "값", "기준", "상세"], "형상·메쉬를 생성하면 검사 결과가 표시됩니다.")
+        self.check_table = theme.Table(["항목", "결과", "값", "기준", "상세"], "미리보기를 생성하면 검사 결과가 표시됩니다.")
         checks, cl = theme.card("메쉬 검사", spacing=6)
         cl.addWidget(self.check_summary)
         cl.addWidget(self.checks_box)
@@ -308,7 +324,10 @@ class ChitPanel(QWidget):
         self.import_btn.clicked.connect(self._pick_rig_file)
         self.standin_btn.clicked.connect(self.use_standin)
         self.rig_combo.activated.connect(lambda _i: self.select_rig(self.rig_combo.currentData()))
-        self.iface_btn.clicked.connect(self.save_interface)
+        for c in (self.axis_combo, self.mount_combo, self.force_combo):
+            c.currentIndexChanged.connect(lambda _i: self._interface_changed())
+        for sp in self.center_spins:
+            sp.valueChanged.connect(lambda _v: self._interface_changed())
         self.recipe_combo.activated.connect(lambda _i: self.select_recipe(self.recipe_combo.currentData()))
         self.new_btn.clicked.connect(lambda: self.new_draft(self.new_id_edit.text().strip()))
         self.generate_btn.clicked.connect(self.generate)
@@ -360,6 +379,7 @@ class ChitPanel(QWidget):
         self._pending[1](result)
 
     def _task_failed(self, exc: object) -> None:
+        self._confirm_after = False
         self._say(f"{self._pending[0]} 실패\n{describe_error(exc)}", "danger")  # type: ignore[arg-type]
 
     def _task_finished(self) -> None:
@@ -367,6 +387,11 @@ class ChitPanel(QWidget):
         for w in (self.generate_btn, self.import_btn, self.standin_btn, self.new_btn):
             w.setEnabled(True)
         self._update_state()
+        if self._confirm_after:                # [시험 레시피 확정]이 만든 미리보기 → 이어서 확정
+            self._confirm_after = False
+            if self._task is not None:
+                self._task.wait()
+            self._confirm_checked()
 
     def _say(self, text: str, tone: str = "neutral") -> None:
         self.message.setText(text)
@@ -382,6 +407,7 @@ class ChitPanel(QWidget):
         for rec in self.rigs.list():
             self.rig_combo.addItem(rec.model.rig_id, rec.model.rig_id)
         self.rig_combo.blockSignals(False)
+        self.reload_packages()
         cur_recipe = self.recipe_combo.currentData()
         self._reload_recipes()
         self._reload_confirmed()
@@ -391,6 +417,30 @@ class ChitPanel(QWidget):
         rid = cur_recipe if self.recipe_combo.findData(cur_recipe) >= 0 else self.recipe_combo.itemData(0)
         if rid and self._draft is None:
             self.select_recipe(rid)
+
+    def reload_packages(self) -> None:
+        """프로젝트 패키지 목록(적층·가져온 모델). 선택 유지, 없으면 첫 패키지."""
+        cur = self.package_combo.currentData()
+        try:
+            pkgs = self._app.project_service.load().packages
+        except Exception:  # noqa: BLE001
+            pkgs = ()
+        self.package_combo.blockSignals(True)
+        self.package_combo.clear()
+        for p in pkgs:
+            tag = "가져온 모델" if getattr(p, "kind", "layered") == "imported" else "적층"
+            self.package_combo.addItem(f"{p.package_id} ({tag})", p.package_id)
+        i = self.package_combo.findData(cur)
+        self.package_combo.setCurrentIndex(i if i >= 0 else 0)
+        self.package_combo.blockSignals(False)
+
+    def set_package(self, package_id: str) -> None:
+        i = self.package_combo.findData(package_id)
+        if i < 0:
+            self.reload_packages()
+            i = self.package_combo.findData(package_id)
+        if i >= 0:
+            self.package_combo.setCurrentIndex(i)
 
     # ================================================================ 시험기
     def _pick_rig_file(self) -> None:
@@ -429,6 +479,7 @@ class ChitPanel(QWidget):
     def select_rig(self, rig_id: str | None, show: bool = True) -> None:
         if not rig_id or self.rigs is None:
             return
+        self._flush_interface()                # 칸을 다시 채우기 전에 앞 시험기의 변경을 저장
         i = self.rig_combo.findData(rig_id)
         if i >= 0:
             self.rig_combo.setCurrentIndex(i)
@@ -508,12 +559,19 @@ class ChitPanel(QWidget):
             self.select_rig(rec.model.rig_id)
             return False
         self._say(f"역할 저장: PID {pid} → {cm.ROLE_LABELS.get(role, role)} "
-                  "(시험 레시피에는 다음 [형상·메쉬 생성]부터 반영)", "success")
+                  "(시험 레시피에는 다음 미리보기·확정부터 반영)", "success")
         self.select_rig(rec.model.rig_id, show=True)
         self._update_state()
         return True
 
     def _fill_interface(self, rec: Any) -> None:
+        self._iface_filling = True
+        try:
+            self._fill_interface_values(rec)
+        finally:
+            self._iface_filling = False
+
+    def _fill_interface_values(self, rec: Any) -> None:
         m, ifc = rec.model, rec.config.interface
         roles = dict(rec.config.roles)
         self.axis_combo.setCurrentIndex(max(0, self.axis_combo.findData(ifc.impact_axis)))
@@ -532,9 +590,39 @@ class ChitPanel(QWidget):
         key = f"rig:{f.entity_id}" if f.contact == "rig" else "tip:0"
         self.force_combo.setCurrentIndex(max(0, self.force_combo.findData(key)))
 
-    def save_interface(self) -> bool:
-        rec = self.current_rig()
-        if rec is None or self.rigs is None:
+    def _interface_changed(self) -> None:
+        """인터페이스 칸 변경 → 잠시 뒤 자동 저장(연달아 바꾸면 한 번만)."""
+        if self._iface_filling or self.rigs is None:
+            return
+        rid = self.rig_combo.currentData()
+        if not rid:
+            return
+        if self._iface_rig not in (None, rid):
+            self._flush_interface()
+        self._iface_rig = rid
+        self._iface_timer.start()
+
+    @property
+    def interface_pending(self) -> bool:
+        return self._iface_timer.isActive()
+
+    def _flush_interface(self) -> bool:
+        """기다리는 인터페이스 자동 저장을 지금 한다(없으면 아무것도 안 함)."""
+        self._iface_timer.stop()
+        rid, self._iface_rig = self._iface_rig, None
+        if rid is None:
+            return True
+        return self.save_interface(rid)
+
+    def save_interface(self, rig_id: str | None = None) -> bool:
+        """인터페이스 칸 값을 저장(`RigService.set_interface`). 값을 바꾸면 자동으로 불린다."""
+        if self.rigs is None:
+            return False
+        try:
+            rec = self.rigs.get(rig_id) if rig_id else self.current_rig()
+        except Exception:  # noqa: BLE001 - 없는 rig
+            rec = None
+        if rec is None:
             return False
         ifc = rec.config.interface
         contact, _sep, eid = str(self.force_combo.currentData() or "tip:0").partition(":")
@@ -547,7 +635,7 @@ class ChitPanel(QWidget):
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
             return False
-        self._say("인터페이스 저장(시험 레시피에는 다음 [형상·메쉬 생성]부터 반영)", "success")
+        self._say("인터페이스 저장(시험 레시피에는 다음 미리보기·확정부터 반영)", "success")
         self._update_state()
         return True
 
@@ -641,6 +729,7 @@ class ChitPanel(QWidget):
 
     def new_draft(self, recipe_id: str) -> bool:
         """현재 rig·하중 조건으로 새 초안(rig 대체 파트 bbox에서 초기 치수) → 저장."""
+        self._flush_interface()
         rec = self.current_rig()
         if self.recipes is None or rec is None:
             self._say("먼저 시험기를 고르세요.", "warning")
@@ -649,7 +738,8 @@ class ChitPanel(QWidget):
             pkgs = self._app.project_service.load().packages
             if not pkgs:
                 raise ValueError("프로젝트에 패키지가 없습니다")
-            d = self.recipes.new_draft(recipe_id, rec.model.rig_id, pkgs[0].package_id,
+            pid = self.package_combo.currentData() or pkgs[0].package_id
+            d = self.recipes.new_draft(recipe_id, rec.model.rig_id, pid,
                                        self.load_combo.currentData(), self.side_combo.currentData())
             self.recipes.save_draft(d)
         except Exception as e:  # noqa: BLE001
@@ -658,7 +748,7 @@ class ChitPanel(QWidget):
         self._draft = None
         self._reload_recipes()
         self.select_recipe(recipe_id)
-        self._say(f"새 초안 {recipe_id}: {rec.model.rig_id}의 대체 파트 치수로 채웠습니다.", "success")
+        self._say(f"새 시험 레시피 {recipe_id}(초안): {rec.model.rig_id}의 대체 파트 치수로 채웠습니다.", "success")
         return True
 
     def select_recipe(self, recipe_id: str | None) -> None:
@@ -686,6 +776,9 @@ class ChitPanel(QWidget):
                                   cm.to_values(replace(draft, chit=self._confirmed.chit)))
         self._preview = None
         self._preview_values = None
+        self.package_combo.blockSignals(True)
+        self.set_package(draft.package_id)
+        self.package_combo.blockSignals(False)
         self.set_values(cm.to_values(draft))
         if self.rig_combo.findData(draft.rig.rig_id) >= 0 and self.rig_combo.currentData() != draft.rig.rig_id:
             self.select_rig(draft.rig.rig_id, show=False)
@@ -731,6 +824,9 @@ class ChitPanel(QWidget):
         if self._draft is None:
             return None
         d = cm.apply_values(self._draft, self.values())
+        pid = self.package_combo.currentData()
+        if pid and pid != d.package_id:
+            d = replace(d, package_id=pid)
         if self.rigs is not None:
             try:
                 d = replace(d, rig=self.rigs.get(d.rig.rig_id).config)
@@ -779,25 +875,32 @@ class ChitPanel(QWidget):
             same = False
             self.state_badge.setText("미확정 초안")
             theme.set_badge(self.state_badge, "neutral")
-        fresh = (self._preview is not None and self._preview_values is not None
-                 and cm.same_values(vals, self._preview_values) and not self._rig_changed_since(self._preview.draft.rig))
-        ok = bool(fresh and self._preview.ok and not same)
-        self.confirm_btn.setEnabled(ok and not self.busy)
-        self.confirm_btn.setToolTip("" if ok else ("이미 확정된 값입니다." if same else
-                                                   "검사를 통과한 최신 [형상·메쉬 생성] 결과가 있어야 확정할 수 있습니다."))
-        if ok:
-            theme.set_role("primary", self.confirm_btn)
-        else:
-            theme.set_role("", self.confirm_btn)
+        fresh = self._preview_fresh(vals)
+        self.confirm_btn.setEnabled(not same and not self.busy)
+        self.confirm_btn.setToolTip("이미 확정된 값입니다." if same else (
+            "검사를 통과한 미리보기로 확정합니다." if fresh and self._preview.ok else
+            "미리보기가 최신이 아니면 형상·메쉬 생성과 검사부터 하고, 통과하면 확정합니다."))
+
+    def _preview_fresh(self, vals: dict[str, Any]) -> bool:
+        """마지막 미리보기가 지금 폼 값·시험기 설정과 같은가."""
+        return bool(self._preview is not None and self._preview_values is not None
+                    and cm.same_values(vals, self._preview_values)
+                    and not self._rig_changed_since(self._preview.draft.rig))
+
+    def _already_confirmed(self, vals: dict[str, Any]) -> bool:
+        return bool(self._confirmed is not None and self._confirmed_values is not None
+                    and cm.same_values(vals, self._confirmed_values)
+                    and not self._rig_changed_since(self._confirmed.rig))
 
     # ---- 생성·확정
     def generate(self) -> bool:
-        """폼 → 초안 저장 → 형상·메쉬·검사 미리보기(QThread)."""
+        """[미리보기 생성]: 폼 → 초안 저장 → 형상·메쉬·검사 미리보기(QThread)."""
         if self.recipes is None:
             return False
+        self._flush_interface()
         d = self.current_draft()
         if d is None:
-            self._say("시험 레시피를 고르거나 새 초안을 만드세요.", "warning")
+            self._say("시험 레시피를 고르거나 [새 시험 레시피]로 만드세요.", "warning")
             return False
         vals = self.values()
         problems = cm.check_values(vals)
@@ -817,12 +920,18 @@ class ChitPanel(QWidget):
             self._preview = pv
             self._preview_values = vals
             self._show_preview(pv, arrays, scene)
-            n_bad = sum(1 for c in pv.checks if not c.passed)
-            self._say("형상·메쉬 생성 완료 · 검사 " + ("전부 통과 — [시험 레시피 확정] 가능" if pv.ok
-                                                 else f"실패 {n_bad}건 — 값을 고친 뒤 다시 생성하세요"),
-                      "success" if pv.ok else "danger")
+            bad = [cm.CHECK_LABELS.get(c.name, c.name) for c in pv.checks if not c.passed]
+            if self._confirm_after and not pv.ok:
+                self._confirm_after = False
+                self._say(f"확정하지 않았습니다: 메쉬 검사 실패 {len(bad)}건({', '.join(bad)}) — 값을 고친 뒤 "
+                          "다시 확정하세요.", "danger")
+            else:
+                self._say("미리보기 생성 완료 · 검사 " + ("전부 통과 — [시험 레시피 확정] 가능" if pv.ok
+                                                     else f"실패 {len(bad)}건({', '.join(bad)}) — 값을 고친 뒤 "
+                                                          "다시 생성하세요"),
+                          "success" if pv.ok else "danger")
             self._reload_recipes()
-        return self._run("형상·메쉬 생성", work, done)
+        return self._run("미리보기 생성(형상·메쉬·검사)", work, done)
 
     def _show_preview(self, pv: Any, arrays: Any, scene: Any) -> None:
         nodes, els, epids, parts = arrays
@@ -870,8 +979,34 @@ class ChitPanel(QWidget):
             hh.resizeSection(c, w)
 
     def confirm(self) -> bool:
-        """현재 초안(저장됨)을 불변 스냅샷으로 확정(QThread: rig_fixed.k·model.k 쓰기)."""
-        if self.recipes is None or self._draft is None or not self.confirm_btn.isEnabled():
+        """[시험 레시피 확정]: 미리보기가 최신이 아니면 생성·검사부터(QThread) 하고, 통과하면 이어서 확정한다.
+        검사 실패·입력 오류면 확정하지 않고 이유를 보인다. 작업을 시작했으면 True."""
+        if self.recipes is None or self._draft is None or self.busy:
+            return False
+        self._flush_interface()
+        vals = self.values()
+        if self._already_confirmed(vals):
+            self._say("이미 확정된 값입니다(바꾼 값이 없습니다).", "warning")
+            return False
+        if self._preview_fresh(vals):
+            return self._confirm_checked()
+        self._confirm_after = True
+        if not self.generate():
+            self._confirm_after = False
+            return False
+        return True
+
+    def _confirm_checked(self) -> bool:
+        """최신 미리보기의 검사 결과를 보고 확정한다(실패면 이유만 보인다)."""
+        if self.recipes is None or self._draft is None:
+            return False
+        vals = self.values()
+        if not self._preview_fresh(vals):
+            self._say("미리보기가 최신이 아닙니다. 다시 [시험 레시피 확정]을 누르세요.", "warning")
+            return False
+        if not self._preview.ok:
+            bad = [cm.CHECK_LABELS.get(c.name, c.name) for c in self._preview.checks if not c.passed]
+            self._say(f"확정하지 않았습니다: 메쉬 검사 실패 {len(bad)}건({', '.join(bad)}).", "danger")
             return False
         recipes, rid = self.recipes, self._draft.recipe_id
         vals = self.values()
@@ -887,7 +1022,7 @@ class ChitPanel(QWidget):
             if rig:
                 self._fill_drops(rig)
             self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {_time_text(ts)} · "
-                      "'4. 절차' 탭에서 케이스에 연결하세요.", "success")
+                      "'4. 최적화 계획' 탭에서 케이스에 연결하세요.", "success")
             self.recipe_confirmed.emit(rid, h)
         return self._run("시험 레시피 확정(rig_fixed.k·model.k 쓰기)", lambda: recipes.confirm(rid), done)
 
@@ -902,7 +1037,7 @@ class ChitPanel(QWidget):
 
 
 class ChitLinkTable(QWidget):
-    """절차 탭: chit 케이스 ↔ 확정 시험 레시피(`id@hash8`) 연결 표. 미연결은 검증 오류로 표시한다."""
+    """최적화 계획 탭: chit 케이스 ↔ 확정 시험 레시피(`id@hash8`) 연결 표. 미연결은 검증 오류로 표시한다."""
     linked = Signal(str)
 
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:

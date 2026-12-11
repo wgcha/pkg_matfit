@@ -21,7 +21,7 @@ def test_mesh_viewer_loads_model_preview_and_redraws_on_rotate(make_window, proj
     win.tabs.setCurrentWidget(page)
     page.picker.set_path(project.recipe_path)
     page.cases.item(0).setCheckState(Qt.Checked)
-    page.submit_btn.click()
+    page.generate_btn.click()
     run_worker_thread(app)
     assert pump(lambda: page.viewer.canvas.faces.shape[0] > 0, 30.0), page.viewer.info.text()
     pv = app.run_service.model_preview(page.panel.run_id, page._summaries[0]["model_id"])

@@ -649,3 +649,10 @@ class RigKeywordIO(Protocol):
 
     def write_model(self, recipe: RigRecipe, mesh: MeshResult,
                     mid_map: tuple[tuple[str, int], ...]) -> bytes: ...
+    # 단계 9: 가져온 패키지 레시피는 `write_model(..., package_source=원본 .k 바이트)`로 부른다(구현체 선택 인자).
+
+
+class PackageKeywordIO(Protocol):
+    """사내 패키지 상세 `.k` 판독(단계 9, 계약 stage9 §2). 구현: infrastructure.solvers.lsdyna.package_reader."""
+
+    def read_package(self, data: bytes, name: str) -> RigReadResult: ...

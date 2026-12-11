@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .chit_spec import BoxPart, ChitAssembly, ChitMeshSpec, IdPlan
+from .chit_spec import BoxPart, ChitAssembly, ChitMeshSpec, ChitSpec, IdPlan
 from .errors import ErrorCode, MatfitError
 from .geometry import PackageSpec
 from .mesh import (
@@ -29,7 +29,7 @@ from .mesh import (
     aspect_ratios,
     scaled_jacobians,
 )
-from .rig import IdUse, RigPart, to_global
+from .rig import IdUse, RigMesh, RigPart, to_global
 
 ID_KINDS: tuple[str, ...] = ("node", "element", "part", "mid", "secid", "set", "contact")
 DEFAULT_ID_BASE: Mapping[str, int] = {
@@ -330,13 +330,19 @@ def _bonded_flags(asm: ChitAssembly, package: PackageSpec | None) -> list[bool]:
 
 
 def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Sequence[IdUse],
-              rig_parts: Sequence[RigPart], *, package: PackageSpec | None = None
+              rig_parts: Sequence[RigPart], *, package: PackageSpec | None = None,
+              chit: ChitSpec | None = None, imported_mesh: RigMesh | None = None
               ) -> tuple[MeshResult, IdPlan]:
     """조립 형상 → (Hexa MeshResult(checks 포함), 확정 IdPlan).
 
     rig_parts는 **fixed** rig 파트(rig_clearance 대상). package를 주면 층 `bonded_to_below`를 따른다
     (None이면 모든 층 접합 — ChitAssembly에 접합 플래그가 없어서). ID가 넘치면 MESH_INVALID.
+    package.kind == "imported"(단계 9)면 `chit`(배치)와 `imported_mesh`(원본 메쉬)가 필요하다.
     """
+    if package is not None and package.kind == "imported":
+        if chit is None or imported_mesh is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 패키지 메쉬에는 ChitSpec과 원본 메쉬가 필요하다")
+        return _mesh_imported(asm, spec, ids, rig_use, rig_parts, package, chit, imported_mesh)
     boxes = list(asm.boxes)
     layer_boxes = [b for b in boxes if b.role == "layer"]
     other_boxes = [b for b in boxes if b.role != "layer"]
@@ -443,6 +449,122 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
                bonded=bonded, plan=plan, rig_use=rig_use, rig_parts=rig_parts, nodes=nodes,
                counts=id_counts(asm, len(canon), len(eidx), n_unbonded))
     return dataclasses.replace(draft, checks=_checks(ctx)), plan
+
+
+# ---------------------------------------------------------------- 가져온 패키지 (단계 9)
+
+# 계약 stage9 §4: 생성 대역 안 하위 대역(예약 크기). keep MID·hgid·단면·세트·접촉 수가 넘치면 덱 작성이 CARD_INVALID.
+IMP_MID_KEEP_OFFSET = 200
+IMP_HG_OFFSET = 300
+IMP_SET_OFFSET = 200
+IMP_RESERVE = {"mid": 400, "secid": 101, "set": 1200, "contact": N_FIXED_CONTACTS + 100}
+
+
+def imported_id_counts(n_nodes: int, n_elements: int, n_parts: int) -> dict[str, int]:
+    return {"node": n_nodes, "element": n_elements, "part": n_parts, **IMP_RESERVE}
+
+
+def _mesh_imported(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Sequence[IdUse],
+                   rig_parts: Sequence[RigPart], package: PackageSpec, chit: ChitSpec,
+                   mesh0: RigMesh) -> tuple[MeshResult, IdPlan]:
+    """가져온 파트(원본 ID 오름차순 rank) → 생성 상자 → 팁 순서. 계약 stage9 §4·§5."""
+    from .chit_geometry import local_to_canonical
+    from .package_import import auto_tol, imported_ranks, local_frame, mount_segments, signed_volumes
+
+    imp = package.imported
+    assert imp is not None
+    frame = local_frame(mesh0, imp.mount, imp.placement)
+    for name, got, want in (("length_mm", frame.length_mm, package.length_mm),
+                            ("width_mm", frame.width_mm, package.width_mm),
+                            ("height_mm", frame.height_mm, imp.height_mm)):
+        if abs(float(got) - float(want)) > 1e-9 * max(1.0, abs(float(want))):
+            raise MatfitError(ErrorCode.INVALID_INPUT,
+                              f"가져온 패키지 {name}({want:.9g})가 원본 메쉬 배치 결과({got:.9g})와 다르다 — 다시 가져오기")
+    ranks = imported_ranks(mesh0)
+    order = np.argsort(mesh0.node_ids, kind="stable")
+    rows = order[np.searchsorted(mesh0.node_ids[order], ranks.node_ids)]
+    imp_canon = local_to_canonical(chit, package, float(asm.layer_n[0]), frame.apply(mesh0.nodes[rows]))
+    sel = np.flatnonzero(mesh0.kinds != 3)                       # tet10 제외(가져오기에서 거부됨)
+    sel = sel[np.argsort(mesh0.element_ids[sel], kind="stable")]
+    imp_e = np.searchsorted(ranks.node_ids, mesh0.conn[sel][:, :8]).astype(np.int64)
+    imp_p = np.searchsorted(ranks.pids, mesh0.element_part_ids[sel]).astype(np.int64)
+    links = {lk.pid: lk for lk in imp.links}
+    part_rows: list[tuple[str, str, str | None]] = []
+    names = {p.pid: p.name for p in imp.parts}
+    for pid in ranks.pids.tolist():
+        lk = links.get(int(pid))
+        mid = next((p.mid for p in imp.parts if p.pid == pid), 0)
+        mat = lk.material if lk is not None and lk.mode == "link" else f"keep:{mid}"
+        part_rows.append((names.get(int(pid)) or f"part_{pid}", "layer", mat))
+    n_imp_parts = len(part_rows)
+
+    node_blocks: list[np.ndarray] = [imp_canon]
+    elem_blocks: list[np.ndarray] = [imp_e]
+    part_index: list[np.ndarray] = [imp_p]
+    off = len(imp_canon)
+    k_part = n_imp_parts
+    for b in [bx for bx in asm.boxes if bx.role != "layer"]:
+        size = spec.pcb_size_mm if b.role == "board" else spec.fixture_size_mm
+        min_n = spec.pcb_min_layers if b.role == "board" else 1
+        win = b.window
+        ns = _axis(b.lo[0], b.hi[0], size, min_n=min_n)
+        as_ = _axis(b.lo[1], b.hi[1], size, () if win is None else (win[0], win[1]))
+        bs = _axis(b.lo[2], b.hi[2], size, () if win is None else (win[2], win[3]))
+        pts, hexa = _box_block(ns, as_, bs, win)
+        node_blocks.append(pts)
+        elem_blocks.append(_fix_orientation(pts, hexa) + off)
+        part_index.append(np.full(len(hexa), k_part))
+        part_rows.append((b.name, b.role, b.material))
+        off += len(pts)
+        k_part += 1
+    tip_pts, tip_hexa, tip_center, tip_front = _tip_block(asm, spec)
+    tip_off = off
+    node_blocks.append(tip_pts)
+    elem_blocks.append(_fix_orientation(tip_pts, tip_hexa) + tip_off)
+    part_index.append(np.full(len(tip_hexa), k_part))
+    part_rows.append(("tip", "impactor", "impactor:tip"))
+    tip_k = k_part
+
+    canon = np.concatenate(node_blocks)
+    eidx = np.concatenate(elem_blocks)
+    pidx = np.concatenate(part_index)
+    n_imp_e = len(imp_e)
+
+    plan = resolve_ids(ids, imported_id_counts(len(canon), len(eidx), len(part_rows)), rig_use)
+    segs, _ = mount_segments(mesh0, imp.mount, imp.mount_tol_mm)
+    seg_new = np.searchsorted(ranks.node_ids, segs) + plan.node
+    nodes = to_global(asm.axis, asm.origin, canon)
+    gen = np.arange(len(eidx)) >= n_imp_e
+    sj_all = scaled_jacobians(nodes, eidx[gen])
+    ar_all = aspect_ratios(nodes, eidx[gen])
+    parts = tuple(PartInfo(plan.part + k, name, role, mat, None)  # type: ignore[arg-type]
+                  for k, (name, role, mat) in enumerate(part_rows))
+    draft = MeshResult(
+        nodes=nodes, node_ids=np.arange(len(canon), dtype=np.int64) + plan.node, elements=eidx + plan.node,
+        element_ids=np.arange(len(eidx), dtype=np.int64) + plan.element, element_part_ids=pidx + plan.part,
+        parts=parts,
+        segment_sets=(SegmentSet(plan.set + SET_PACKAGE_BOTTOM, "package_bottom", seg_new),
+                      SegmentSet(plan.set + SET_TIP_FRONT, "tip_front", tip_front + tip_off + plan.node)),
+        node_sets=(NodeSet(plan.set + SET_TIP_HISTORY, "tip_history", np.array([tip_off + tip_center + plan.node])),),
+        quality=MeshQuality(len(nodes), len(eidx), float(sj_all.min()), float(ar_all.max())),
+        checks=(),
+    )
+    ctx = _Ctx(asm=asm, spec=spec, canon=canon, eidx=eidx, pidx=pidx, sj=sj_all, ar=ar_all,
+               part_rows=part_rows, layer_first=0, n_layers=n_imp_parts, tip_k=tip_k,
+               bonded=[False] * n_imp_parts, plan=plan, rig_use=rig_use, rig_parts=rig_parts, nodes=nodes,
+               counts=imported_id_counts(len(canon), len(eidx), len(part_rows)))
+    checks = list(_checks(ctx))
+    vol = signed_volumes(canon, eidx[:n_imp_e])
+    n_bad = int(np.count_nonzero(~(vol > 0)))
+    checks.append(_res("imported_volume", n_bad == 0, float(vol.min()) if len(vol) else None, "> 0",
+                       f"bad_elements={n_bad} (가져온 요소, 퇴화 포함)"))
+    tol = max(float(spec.gap_tolerance_mm), float(imp.mount_tol_mm) or auto_tol(mesh0))
+    seg_rows = np.searchsorted(ranks.node_ids, segs)
+    dn = np.abs(canon[seg_rows, 0] - float(asm.layer_n[0])) if len(segs) else np.zeros(0)
+    worst = float(dn.max()) if len(dn) else math.inf
+    checks.append(_res("mount_segments", len(segs) > 0 and worst <= tol, worst, f"세그먼트 ≥ 1, |Δn| <= {tol}",
+                       f"segments={len(segs)} face={imp.mount}"))
+    return dataclasses.replace(draft, checks=tuple(checks)), plan
 
 
 # ---------------------------------------------------------------- 검사
@@ -553,10 +675,11 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
         gaps.append((f"{rows[k][0]}–장착면", float(ranges[k][0][0]) - 0.0))
     fix_top = max(float(ranges[k][1][0]) for k in fixtures) if fixtures else 0.0
     gaps.append(("pcb–고정구", float(ranges[pcb_k][0][0]) - fix_top))
+    # 패키지 전체(층 합집합)의 PCB 쪽 면. 적층은 layers[0]이 PCB 쪽이라 값이 같다(단계 9에서 일반화).
     if front_side:
-        gaps.append(("패키지 바닥–pcb", float(ranges[l0][0][0]) - float(ranges[pcb_k][1][0])))
+        gaps.append(("패키지 바닥–pcb", min(float(ranges[k][0][0]) for k in layers) - float(ranges[pcb_k][1][0])))
     else:
-        gaps.append(("패키지 바닥–pcb", float(ranges[pcb_k][0][0]) - float(ranges[l0][1][0])))
+        gaps.append(("패키지 바닥–pcb", float(ranges[pcb_k][0][0]) - max(float(ranges[k][1][0]) for k in layers)))
     worst = max(abs(g) for _, g in gaps)
     out.append(_res("tie_gap", worst <= tol, worst, f"|Δn| <= {tol}",
                     ";".join(f"{n}={g:.6g}" for n, g in gaps)))

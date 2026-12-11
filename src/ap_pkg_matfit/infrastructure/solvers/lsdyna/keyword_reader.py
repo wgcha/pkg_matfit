@@ -761,13 +761,21 @@ class LsDynaRigIO:  # RigKeywordIO
         return write_fixed(data, includes, config)
 
     def write_model(self, recipe: "RigRecipe", mesh: "MeshResult",
-                    mid_map: tuple[tuple[str, int], ...]) -> bytes:
+                    mid_map: tuple[tuple[str, int], ...], package_source: bytes | None = None) -> bytes:
         try:
             from . import chit_deck  # type: ignore[attr-defined]
         except ImportError as e:
             raise NotImplementedError("chit_deck.model_text 없음(Q4 병합 전)") from e
-        text = chit_deck.model_text(recipe, mesh, mid_map)
+        if package_source is not None:      # 단계 9: 가져온 패키지
+            text = chit_deck.model_text(recipe, mesh, mid_map, package_source=package_source)
+        else:
+            text = chit_deck.model_text(recipe, mesh, mid_map)
         return text if isinstance(text, bytes) else text.encode("utf-8")
+
+    def read_package(self, data: bytes, name: str) -> RigReadResult:
+        """단계 9: 사내 패키지 상세 `.k`(PackageKeywordIO)."""
+        from .package_reader import read_package
+        return read_package(data, name)
 
 
 __all__ = ["LsDynaRigIO", "read_rig", "parse_deck", "RigDeck", "Block", "HEADER_ROW_RE", "STANDIN_MARK"]

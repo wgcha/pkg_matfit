@@ -72,6 +72,15 @@ def _deck_payload(case: SimulationCase, recipe: RigRecipe | dict | None = None) 
             "asm": g.chit, "recipe_hash": case.case.test_recipe_hash,
             "rig_has_mesh": rec.get("rig_has_mesh"), "spec": rec.get("chit"),
         })
+        imp = (rec.get("package") or {}).get("imported") if rec.get("package") else None
+        if imp:     # 단계 9: 가져온 패키지(적층 payload 바이트는 그대로)
+            links = {lk["pid"]: lk for lk in imp["links"]}
+            payload["chit"]["imported"] = to_jsonable({
+                "height_mm": imp["height_mm"],
+                "parts": [{"pid": p["pid"], "volume_mm3": p["volume_mm3"], "mode": links[p["pid"]]["mode"],
+                           "material": links[p["pid"]]["material"], "keep_e": p["keep_e"],
+                           "keep_pr": p["keep_pr"]} for p in imp["parts"]],
+            })
     return payload
 
 
@@ -216,7 +225,31 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     if not layers or len(boards) != 1 or not fixtures:
         raise MatfitError(ErrorCode.INVALID_INPUT, "chit 조립에 층·PCB·고정구 상자가 모두 있어야 한다")
 
+    imported = chit.get("imported")
+    eff: tuple[float, float] | None = None
+    if imported:
+        # 단계 9 대리 모델: 부피 가중 등가 E·ν(link = 후보 재료 e, keep = 원본 E, 없으면 1e4 MPa)
+        num_e = num_nu = vol = 0.0
+        for p in imported["parts"]:
+            v = abs(float(p["volume_mm3"]))
+            if p["mode"] == "link":
+                f = fields.get(p["material"])
+                if f is None or "e" not in f:
+                    raise MatfitError(ErrorCode.INVALID_INPUT, f"연결 재료 {p['material']}의 e가 없다")
+                e_i, nu_i = float(f["e"]), float(f.get("pr", 0.3))
+            else:
+                e_i = float(p["keep_e"]) if p.get("keep_e") else 1.0e4
+                nu_i = float(p["keep_pr"]) if p.get("keep_pr") is not None else 0.3
+            num_e += v * e_i
+            num_nu += v * nu_i
+            vol += v
+        if vol <= 0:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 패키지 부피가 0이다")
+        eff = (num_e / vol, num_nu / vol)
+
     def layer_mat(b: dict) -> tuple[float, float]:
+        if eff is not None:
+            return eff
         f = fields.get(b["material"])
         if f is None or "e" not in f:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"층 재료 {b['material']}의 e가 없다")
@@ -258,7 +291,11 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
         s_in = float(fixtures[-1]["lo"][1]) - float(fixtures[0]["hi"][1])
         if not s_in > 0:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"지지 안쪽 간격이 양수가 아니다: {s_in!r}")
-        ei = e_pcb * _span(pcb_box, 2) * t_pcb**3 / 12.0 + _bending_ei(d)
+        if eff is not None:
+            ei_pkg = eff[0] * float(d["geometry"]["width_mm"]) * h**3 / 12.0
+        else:
+            ei_pkg = _bending_ei(d)
+        ei = e_pcb * _span(pcb_box, 2) * t_pcb**3 / 12.0 + ei_pkg
         k_b = 48.0 * ei / s_in**3
         d_fail = min(strains) * s_in**2 / (6.0 * h) if strains else math.inf
     k = 1.0 / (1.0 / k_c + 1.0 / k_b)

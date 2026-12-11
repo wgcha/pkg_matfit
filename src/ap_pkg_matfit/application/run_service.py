@@ -198,7 +198,9 @@ class RunService:
 
         plan_hash = self._files.read_json(f"{run_dir(str(run_id))}/snapshot/plan.json")["plan_hash"]  # type: ignore[index]
         plan = load_plan(self._files, self._registry, self._catalog, str(run_id), str(plan_hash))
-        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map())
+        from .package_import import package_mesh_loader
+        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map(),
+                               package_mesh=package_mesh_loader(self._files))
         for st in plan.stages:
             for case in st.cases:
                 built = builder.build(case)

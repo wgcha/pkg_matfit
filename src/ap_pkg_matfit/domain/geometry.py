@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal
 
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
+from .package_import import ImportedPackage, PackageKind, validate_imported_config
 from .tests import JigProfile, TestSetup
 
 if TYPE_CHECKING:   # chit_spec이 이 모듈(PackageSpec)을 import하므로 순환을 피한다
@@ -32,11 +33,36 @@ class Layer:
 
 @dataclass(frozen=True, slots=True)
 class PackageSpec:
+    """`kind="layered"`: 층 적층(기존). `kind="imported"`: 가져온 .k 조립(단계 9) — `layers`는 연결 재료 키마다
+    1개인 '재료 슬롯'(두께 합 = 패키지 높이), length/width = 배치 회전 뒤 장착면 투영 bbox(파생값)."""
     package_id: str
     length_mm: float
     width_mm: float
     layers: tuple[Layer, ...]
+    kind: PackageKind = "layered"
+    imported: ImportedPackage | None = None
 
+
+IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1",)
+IMPORTED_UNSUPPORTED_MSG = ("가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 "
+                            "지지·압자 접촉면과 span 검사가 정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
+
+
+def package_height(pkg: PackageSpec) -> float:
+    if pkg.kind == "imported" and pkg.imported is not None:
+        return float(pkg.imported.height_mm)
+    return float(sum(float(la.thickness_mm) for la in pkg.layers))
+
+
+def material_slots(link_keys: tuple[str, ...], height_mm: float,
+                   modes: dict[str, str] | None = None) -> tuple[Layer, ...]:
+    """imported 재료 슬롯: 키 정렬, 두께 = H/n(합 = H), 같은 키의 기존 재료 모드 유지."""
+    keys = sorted(set(link_keys))
+    if not keys:
+        return ()
+    t = float(height_mm) / len(keys) if height_mm > 0 else 1.0
+    modes = modes or {}
+    return tuple(Layer(k, t, k, True, modes.get(k, "auto")) for k in keys)  # type: ignore[arg-type]
 
 @dataclass(frozen=True, slots=True)
 class RigidCylinder:
@@ -95,6 +121,19 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
             bad(f"package.layers[{i}].material", f"재료 키 형식 오류: {la.material!r}")
         if la.material_model not in MATERIAL_MODES:
             bad(f"package.layers[{i}].material_model", f"알 수 없는 재료 모드: {la.material_model!r}")
+    kind = getattr(pkg, "kind", "layered")
+    if kind == "imported":
+        if pkg.imported is None:
+            bad("package.imported", "kind=imported에는 가져온 모델 정보가 필요하다")
+        else:
+            issues.extend(validate_imported_config(pkg.imported, pkg.length_mm, pkg.width_mm))
+            if sorted(la.material for la in pkg.layers) != list(pkg.imported.link_keys()):
+                bad("package.layers", "가져온 패키지의 재료 슬롯이 연결 재료 키와 다르다")
+    elif kind == "layered":
+        if pkg.imported is not None:
+            bad("package.imported", "kind=layered에는 가져온 모델 정보가 없어야 한다")
+    else:
+        bad("package.kind", f"알 수 없는 패키지 종류: {kind!r}")
     return tuple(issues)
 
 
@@ -165,6 +204,9 @@ def _orient_layers(layers: tuple[Layer, ...], orientation: str) -> tuple[Layer, 
 
 
 def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
+    if pkg.kind != "layered":
+        raise MatfitError(ErrorCode.INVALID_INPUT, IMPORTED_UNSUPPORTED_MSG,
+                          issues=(Issue(ErrorCode.INVALID_INPUT, "package.kind", IMPORTED_UNSUPPORTED_MSG),))
     issues = _validate(pkg, setup)
     if issues:
         raise MatfitError(ErrorCode.INVALID_INPUT, "형상 입력이 올바르지 않다", issues=tuple(issues))

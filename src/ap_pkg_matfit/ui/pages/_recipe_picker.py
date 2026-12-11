@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QVBoxLayout, QWidget)
 
@@ -12,9 +12,14 @@ from ap_pkg_matfit.ui.view_models import to_project_relative
 
 
 class RecipePicker(QWidget):
+    """레시피 경로 입력. 사용자가 목록·찾아보기·경로 입력(Enter·포커스 이탈)으로 고르면 `picked`를 보낸다
+    (`set_path`는 코드에서 값만 채우고 보내지 않는다)."""
+    picked = Signal(str)
+
     def __init__(self, root: Path, parent: QWidget | None = None, *, stacked: bool = False) -> None:
         super().__init__(parent)
         self._root = Path(root)
+        self._last_picked = ""
         self.edit = QLineEdit()
         self.edit.setPlaceholderText("recipes/standard_2stage.yaml (프로젝트 기준 경로)")
         self.combo = QComboBox()
@@ -34,6 +39,7 @@ class RecipePicker(QWidget):
         lay.addWidget(self.browse_btn)
         self.combo.activated.connect(self._pick)
         self.browse_btn.clicked.connect(self._browse)
+        self.edit.editingFinished.connect(self._typed)
         self.reload()
 
     def reload(self) -> None:
@@ -43,19 +49,29 @@ class RecipePicker(QWidget):
 
     def _pick(self, idx: int) -> None:
         if idx > 0:
-            self.edit.setText(self.combo.itemText(idx))
+            self.choose(self.combo.itemText(idx))
 
     def _browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "레시피 선택", str(self._root / "recipes"),
                                               "레시피 (*.yaml *.yml *.json)")
         if path:
-            self.edit.setText(to_project_relative(self._root, path))
+            self.choose(to_project_relative(self._root, path))
+
+    def _typed(self) -> None:
+        if self.path() and self.path() != self._last_picked:
+            self.choose(self.path())
 
     def path(self) -> str:
         return self.edit.text().strip()
 
     def set_path(self, rel: str) -> None:
         self.edit.setText(rel)
+        self._last_picked = rel.strip()
+
+    def choose(self, rel: str) -> None:
+        """사용자가 레시피를 고른 것과 같다(값을 채우고 `picked`를 보낸다)."""
+        self.set_path(rel)
+        self.picked.emit(self.path())
 
 
 def case_list(cases: list[str]) -> QListWidget:

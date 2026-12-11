@@ -126,7 +126,8 @@ def _card_meta(data: object) -> CardMeta:
 def _study_spec(data: object) -> DesignStudySpec:
     try:
         d = dict(data)  # type: ignore[call-overload]
-        variants = tuple(DesignVariant(str(v["variant_id"]), tuple(v["card_ids"]), str(v.get("label", "")))
+        variants = tuple(DesignVariant(str(v["variant_id"]), tuple(v["card_ids"]), str(v.get("label", "")),
+                                       None if v.get("package_id") is None else str(v["package_id"]))
                          for v in d["variants"])
         return DesignStudySpec(
             study_id=d["study_id"], test_id=d["test_id"], case_ids=tuple(d["case_ids"]), package_id=d["package_id"],
@@ -353,6 +354,68 @@ def _cmd_recipe_chit_confirm(args: argparse.Namespace, out: _Out) -> int:
     return 0
 
 
+def _package_lines(pkg: Any) -> list[str]:
+    imp = pkg.imported
+    pl = imp.placement
+    lines = [f"패키지 {pkg.package_id}: {imp.source_name} sha {imp.source_sha256[:12]}",
+             f"  치수 {pkg.length_mm:.6g} x {pkg.width_mm:.6g} x {imp.height_mm:.6g} mm, 장착면 {imp.mount}"
+             f"(자동 {imp.mount_auto}), 회전 {pl.rotation_deg}, 오프셋 ({pl.offset_x_mm:g}, {pl.offset_y_mm:g})"]
+    links = {lk.pid: lk for lk in imp.links}
+    for p in imp.parts:
+        lk = links[p.pid]
+        how = f"link {lk.material}" if lk.mode == "link" else f"keep MID {p.mid}"
+        lines.append(f"  {p.pid}\t{p.name}\t요소 {p.n_elements}\t{how}")
+    return lines
+
+
+def _cmd_package_import(args: argparse.Namespace, out: _Out) -> int:
+    app = build_app(_project_root(args), args.profile)
+    assert app.packages is not None
+    pkg = app.packages.import_package(Path(args.path).resolve(), args.id)
+    warns = [i for i in app.packages.model(args.id).issues if i.severity == "warning"]
+    out.emit({"package": pkg, "warnings": warns}, _package_lines(pkg) + _issue_lines(warns))
+    return 0
+
+
+def _cmd_package_links(args: argparse.Namespace, out: _Out) -> int:
+    from ap_pkg_matfit.domain.package_import import PartLink
+    app = build_app(_project_root(args), args.profile)
+    assert app.packages is not None
+    pkg = app.packages.get(args.id)
+    links = {lk.pid: lk for lk in pkg.imported.links}  # type: ignore[union-attr]
+    for item in args.assign:
+        pid, sep, val = item.partition("=")
+        try:
+            if not sep:
+                raise ValueError(item)
+            p = int(pid)
+        except ValueError as e:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"연결 지정 형식은 PID=재료키 또는 PID=keep: {item!r}") from e
+        links[p] = PartLink(p, "keep", "") if val.strip() == "keep" else PartLink(p, "link", val.strip())
+    pkg = app.packages.set_links(args.id, list(links.values()))
+    out.emit({"package": pkg}, _package_lines(pkg))
+    return 0
+
+
+def _cmd_package_place(args: argparse.Namespace, out: _Out) -> int:
+    from ap_pkg_matfit.domain.package_import import ImportedPlacement
+    app = build_app(_project_root(args), args.profile)
+    assert app.packages is not None
+    pkg = app.packages.get(args.id)
+    if args.mount is not None or args.mount_tol is not None:
+        imp = pkg.imported
+        pkg = app.packages.set_mount(args.id, args.mount or imp.mount,  # type: ignore[union-attr]
+                                     imp.mount_tol_mm if args.mount_tol is None else args.mount_tol)  # type: ignore[union-attr]
+    if args.rotation is not None or args.offset_x is not None or args.offset_y is not None:
+        pl = pkg.imported.placement  # type: ignore[union-attr]
+        pkg = app.packages.set_placement(args.id, ImportedPlacement(
+            pl.rotation_deg if args.rotation is None else args.rotation,
+            pl.offset_x_mm if args.offset_x is None else args.offset_x,
+            pl.offset_y_mm if args.offset_y is None else args.offset_y))
+    out.emit({"package": pkg}, _package_lines(pkg))
+    return 0
+
+
 def _cmd_gui(args: argparse.Namespace, out: _Out) -> int:
     from ap_pkg_matfit.ui.__main__ import main as gui_main  # PySide6는 선택 의존성이라 지연 import
 
@@ -468,6 +531,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp = leaf(group("recipe-chit", "CHIT 시험 레시피"), "confirm", _cmd_recipe_chit_confirm,
               "저장된 초안을 불변 스냅샷으로 확정")
     sp.add_argument("id")
+
+    pk = group("package", "가져온 패키지(.k, 단계 9)")
+    sp = leaf(pk, "import", _cmd_package_import, "패키지 상세 .k 가져오기(kind=imported)")
+    sp.add_argument("path")
+    sp.add_argument("--id", required=True)
+    sp = leaf(pk, "links", _cmd_package_links, "파트 재료 연결(PID=재료키 | PID=keep)")
+    sp.add_argument("id")
+    sp.add_argument("assign", nargs="+", metavar="PID=KEY")
+    sp = leaf(pk, "place", _cmd_package_place, "장착면·배치(회전·오프셋)")
+    sp.add_argument("id")
+    sp.add_argument("--mount", default=None, choices=["-z", "+z", "-x", "+x", "-y", "+y"])
+    sp.add_argument("--mount-tol", type=float, default=None)
+    sp.add_argument("--rotation", type=int, default=None, choices=[0, 90, 180, 270])
+    sp.add_argument("--offset-x", type=float, default=None)
+    sp.add_argument("--offset-y", type=float, default=None)
 
     leaf(top, "gui", _cmd_gui, "GUI 실행")
     return parser

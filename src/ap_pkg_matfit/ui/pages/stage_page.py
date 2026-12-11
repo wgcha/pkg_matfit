@@ -1,6 +1,8 @@
-"""절차(Stage) 탭: 레시피의 Stage 편집기(직렬/병렬·피팅 키·평가 횟수·게이트·Lock 확정), Wave 미리보기,
+"""최적화 계획 탭: 레시피의 Stage 편집기(직렬/병렬·피팅 키·평가 횟수·게이트·Lock 확정), Wave 미리보기,
 단독 Stage 실행(기존 `FitPage`).
 
+레시피를 고르면 바로 불러와 검증한다. [저장] = 저장 + 자동 검증(결과는 버튼 옆 배지·검사 카드),
+[이 계획으로 실행] = 저장 → 검증(오류면 멈춤) → `RunService.submit` → `plan_submitted`(메인 창이 5번 탭으로).
 편집 값은 `ui/stage_model.py`(순수 모델)에 두고, 저장은 `ProjectService.save_recipe`, 최종 판정은
 `RunService.validate_recipe`가 한다. Wave 번호는 컴파일러와 같은 `stage_waves`로 계산한다.
 """
@@ -10,6 +12,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
 
+from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
@@ -38,7 +41,8 @@ def _defaults(test: str) -> tuple[str, str]:
 
 
 class StagePage(QWidget):
-    run_submitted = Signal(str)
+    run_submitted = Signal(str)        # 단독 Stage 실행(FitPage) 제출
+    plan_submitted = Signal(str)       # [이 계획으로 실행] 제출 → 5번 탭에서 보여 준다
 
     def __init__(self, app: AppLike, fit: FitPage | None = None, parent: QWidget | None = None,
                  adaptive_default: bool = False) -> None:
@@ -46,14 +50,21 @@ class StagePage(QWidget):
         self._app = app
         self.model = StageModel()
         self._loading = False
+        self._dirty = False                 # 저장 안 된 편집
+        self._saved_rel = ""                # 마지막으로 저장한 레시피 경로
         self.fit = fit or FitPage(app)
 
         self.picker = RecipePicker(app.project_root)
-        self.load_btn = QPushButton("불러오기")
+        self.picker.setToolTip("레시피를 고르면 바로 불러옵니다.")
         self.save_path = QLineEdit()
         self.save_path.setPlaceholderText("저장 경로(비우면 불러온 레시피에 덮어쓰기)")
-        self.save_btn = QPushButton("저장 후 검증")
-        theme.set_role("primary", self.save_btn)
+        self.save_btn = QPushButton("저장")
+        self.save_btn.setToolTip("레시피를 저장하고 바로 검증합니다(결과는 옆과 '검사' 카드에 표시).")
+        self.run_btn = QPushButton("이 계획으로 실행")
+        self.run_btn.setToolTip("저장 → 검증(오류면 멈춤) → 제출 후 '5. 실행·진행 상황' 탭에서 진행을 보여 줍니다.")
+        theme.set_role("primary", self.run_btn)
+        self.verdict = QLabel("레시피 없음")
+        theme.set_badge(self.verdict, "neutral")
         self.add_btn = QPushButton("+ Stage 추가")
         self.remove_btn = QPushButton("삭제")
         self.up_btn = QPushButton("위로")
@@ -68,7 +79,7 @@ class StagePage(QWidget):
         self.wave_label = QLabel("")
         theme.muted(self.wave_label)
         self.issue_table = theme.Table(["행", "내용"], "편집 중 발견된 문제가 없습니다.")
-        self.result_label = QLabel("레시피를 불러와 편집하세요.")
+        self.result_label = QLabel("레시피를 고르면 불러와 검증합니다.")
         self.result_label.setWordWrap(True)
         self.message = QLabel("")
         self.message.setWordWrap(True)
@@ -80,7 +91,10 @@ class StagePage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addWidget(self.picker, 1)
-        row.addWidget(self.load_btn)
+        row.addWidget(self.save_path, 1)
+        row.addWidget(self.save_btn)
+        row.addWidget(self.verdict)
+        row.addWidget(self.run_btn)
         tl.addLayout(row)
         tools = QHBoxLayout()
         tools.setSpacing(6)
@@ -89,8 +103,6 @@ class StagePage(QWidget):
         tools.addSpacing(12)
         tools.addWidget(self.adaptive_check)
         tools.addStretch(1)
-        tools.addWidget(self.save_path, 1)
-        tools.addWidget(self.save_btn)
         tl.addLayout(tools)
         tl.addWidget(self.table, 1)
         tl.addWidget(self.message)
@@ -131,8 +143,9 @@ class StagePage(QWidget):
         lay = theme.page_layout(self)
         lay.addWidget(self.sub_tabs, 1)
 
-        self.load_btn.clicked.connect(self.load_recipe)
+        self.picker.picked.connect(lambda _p: self.load_recipe())
         self.save_btn.clicked.connect(self.save_and_validate)
+        self.run_btn.clicked.connect(self.run_plan)
         self.add_btn.clicked.connect(self.add_stage)
         self.remove_btn.clicked.connect(self.remove_stage)
         self.up_btn.clicked.connect(lambda: self.move_stage(-1))
@@ -181,30 +194,73 @@ class StagePage(QWidget):
         self.fit.picker.set_path(rel)
         self.message.setText(f"{rel}: Stage {len(self.model.rows)}개를 불러왔습니다.")
         self.rebuild_table()
+        self._validate(rel, "불러옴")
+        self._dirty = False
 
     def target_path(self) -> str:
         return self.save_path.text().strip() or self._rel()
 
-    def save_and_validate(self) -> bool:
-        self.sync_from_table()
+    def _validate(self, rel: str, what: str) -> bool:
+        """`RunService.validate_recipe` 결과를 검사 카드와 버튼 옆 배지에 바로 보인다."""
         try:
-            rel = to_project_relative(self._app.project_root, self.target_path())
-            self._app.project_service.save_recipe(rel, dump_recipe(self.model.to_recipe()))
             issues = list(self._app.run_service.validate_recipe(rel, None))
         except Exception as e:  # noqa: BLE001
-            self.result_label.setText(describe_error(e))
-            theme.set_tone(self.result_label, "danger")
+            self._show_verdict(f"{rel} {what} · {describe_error(e)}", "검증 오류", "danger")
+            self.issue_table.setRowCount(0)
             return False
         errors = [i for i in issues if i.severity == "error"]
-        self.result_label.setText(f"{rel} 저장 · 검증 통과" if not errors else
-                                  f"{rel} 저장 · 검증 실패: 오류 {len(errors)}건")
-        theme.set_tone(self.result_label, "success" if not errors else "danger")
+        if errors:
+            self._show_verdict(f"{rel} {what} · 검증 실패: 오류 {len(errors)}건", f"오류 {len(errors)}건", "danger")
+        else:
+            self._show_verdict(f"{rel} {what} · 검증 통과", "검증 통과", "success")
         self.issue_table.setRowCount(len(issues))
         for r, i in enumerate(issues):
             self.issue_table.setItem(r, 0, QTableWidgetItem(i.path))
             self.issue_table.setItem(r, 1, QTableWidgetItem(i.message))
-        self.picker.reload()
         return not errors
+
+    def _show_verdict(self, text: str, badge: str, tone: str) -> None:
+        self.result_label.setText(text)
+        theme.set_tone(self.result_label, tone)
+        self.verdict.setText(badge)
+        self.verdict.setToolTip(text)
+        theme.set_badge(self.verdict, tone)
+
+    def save_and_validate(self) -> bool:
+        """[저장]: 레시피 저장 → 자동 검증(결과는 버튼 옆 배지와 검사 카드)."""
+        self.sync_from_table()
+        try:
+            rel = to_project_relative(self._app.project_root, self.target_path())
+            self._app.project_service.save_recipe(rel, dump_recipe(self.model.to_recipe()))
+        except Exception as e:  # noqa: BLE001
+            self._show_verdict(describe_error(e), "저장 실패", "danger")
+            return False
+        self._dirty = False
+        ok = self._validate(rel, "저장")
+        self.picker.reload()
+        self._saved_rel = rel
+        return ok
+
+    def run_plan(self) -> str | None:
+        """[이 계획으로 실행]: 저장 → 검증(오류면 멈추고 이 탭에 표시) → 제출. 제출한 run_id(실패면 None)."""
+        if not self.model.rows:
+            self._show_verdict("실행할 Stage가 없습니다. 레시피를 고르세요.", "레시피 없음", "warning")
+            return None
+        if not self.save_and_validate():
+            self.message.setText("검증 오류가 있어 실행하지 않았습니다. 아래 '검사'의 문제를 고친 뒤 다시 누르세요.")
+            theme.set_tone(self.message, "danger")
+            return None
+        try:
+            run_id = str(self._app.run_service.submit(RunRequest("recipe", self._saved_rel)))
+            self._app.run_service.ensure_worker()
+        except Exception as e:  # noqa: BLE001
+            self.message.setText(describe_error(e))
+            theme.set_tone(self.message, "danger")
+            return None
+        self.message.setText(f"제출됨: {run_id} ({self._saved_rel}). '5. 실행·진행 상황' 탭에서 진행을 봅니다.")
+        theme.set_tone(self.message, "success")
+        self.plan_submitted.emit(run_id)
+        return run_id
 
     # ---- 편집
     def add_stage(self) -> None:
@@ -219,6 +275,7 @@ class StagePage(QWidget):
         i = self.model.add(row)
         self.rebuild_table()
         self.table.selectRow(i)
+        self._mark_dirty()
 
     def _current(self) -> int:
         return self.table.currentRow()
@@ -229,6 +286,7 @@ class StagePage(QWidget):
             self.sync_from_table()
             self.model.remove(i)
             self.rebuild_table()
+            self._mark_dirty()
 
     def move_stage(self, delta: int) -> None:
         i = self._current()
@@ -237,6 +295,7 @@ class StagePage(QWidget):
             j = self.model.move(i, delta)
             self.rebuild_table()
             self.table.selectRow(j)
+            self._mark_dirty()
 
     def set_parallel(self, i: int, value: bool) -> None:
         """표의 실행 콤보와 같은 동작(시험용 공개 진입점)."""
@@ -247,6 +306,8 @@ class StagePage(QWidget):
         self.sync_from_table()
         self.model.set_optimizer(ADAPTIVE_OPTIMIZER if on else DEFAULT_OPTIMIZER)
         self.rebuild_table()
+        if self.model.rows:
+            self._mark_dirty()
 
     # ---- 표 ↔ 모델
     def _combo(self, items, current: str, labels=None) -> QComboBox:  # noqa: ANN001
@@ -337,11 +398,20 @@ class StagePage(QWidget):
         if not self._loading:
             self.sync_from_table()
             self._refresh_preview()
+            self._mark_dirty()
 
     def _widget_changed(self, *_a) -> None:  # noqa: ANN002
         if not self._loading:
             self.sync_from_table()
             self._refresh_preview()
+            self._mark_dirty()
+
+    def _mark_dirty(self) -> None:
+        """편집 뒤: 버튼 옆 배지를 '저장 안 됨'으로(검증은 [저장]·[이 계획으로 실행] 때 자동)."""
+        self._dirty = True
+        self.verdict.setText("저장 안 된 변경")
+        self.verdict.setToolTip("[저장]하면 바로 검증합니다. [이 계획으로 실행]도 먼저 저장·검증합니다.")
+        theme.set_badge(self.verdict, "warning")
 
     # ---- 미리보기
     def _refresh_preview(self) -> None:
@@ -366,7 +436,7 @@ class StagePage(QWidget):
             self.message.setText("편집 중 문제: " + " / ".join(f"행 {i + 1} {m}" for i, m in problems[:3]))
             theme.set_tone(self.message, "warning")
         elif rows:
-            self.message.setText(f"편집 중 문제 없음 · Wave {n_w}개(최종 판정은 [저장 후 검증])")
+            self.message.setText(f"편집 중 문제 없음 · Wave {n_w}개(최종 판정은 [저장] 때 자동 검증)")
             theme.set_tone(self.message, "success")
 
 

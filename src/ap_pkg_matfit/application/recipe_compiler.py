@@ -8,7 +8,9 @@ from typing import Literal, Sequence
 from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe, package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes
+from ap_pkg_matfit.domain.geometry import (
+    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes,
+)
 from ap_pkg_matfit.domain.hashing import content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, check_key_overlap, verify_lock,
@@ -231,6 +233,8 @@ class RecipeCompiler:
                 bad(path, f"등록되지 않은 시험: {c.test_id}", ErrorCode.NOT_FOUND)
                 return
             plugin_refs.add(c.test_id)
+            if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
+                bad("package.kind", f"케이스 {c.case_id}({c.test_id}): {IMPORTED_UNSUPPORTED_MSG}")
             for i in reg.get("test", c.test_id).validate(c):  # type: ignore[attr-defined]
                 bad(f"{path}.{i.path}", i.message, i.code)
             if model is not None and profile.solver_ref in reg.refs("solver"):

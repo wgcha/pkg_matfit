@@ -19,6 +19,7 @@ from ap_pkg_matfit.domain.materials import MaterialState
 from ap_pkg_matfit.domain.mesh import MeshResult, MeshSpec, mesh_hexa
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.rig import RigMesh
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tests import MetricProfile, TestDefinition, TestSetup
 
@@ -54,11 +55,13 @@ class ModelBuilder:
     """케이스 → (형상, 메쉬). `rig_recipes`(키 recipe_hash)는 `impact.chit@1` 케이스의 확정 시험 레시피."""
 
     def __init__(self, registry: Registry, package: PackageSpec, mesh_spec: MeshSpec,
-                 rig_recipes: Mapping[str, RigRecipe] = MappingProxyType({})) -> None:
+                 rig_recipes: Mapping[str, RigRecipe] = MappingProxyType({}),
+                 package_mesh: Callable[[PackageSpec], RigMesh] | None = None) -> None:
         self._registry = registry
         self._package = package
         self._spec = mesh_spec
         self._recipes = dict(rig_recipes)
+        self._package_mesh = package_mesh     # 단계 9: kind=imported 원본 메쉬 로더
         self._cache: dict[str, tuple[Geometry, MeshResult, str]] = {}
 
     def recipe_for(self, case: CaseSpec) -> RigRecipe | None:
@@ -88,8 +91,13 @@ class ModelBuilder:
             eff = dataclasses.replace(recipe, package=self._package)   # 층 재료 모드는 현재 패키지 값
             geo = chit_geometry(eff, setup)
             assert geo.chit is not None
+            imported_mesh = None
+            if self._package.kind == "imported":
+                if self._package_mesh is None:
+                    raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 패키지 메쉬 로더가 없다(내부 배선 오류)")
+                imported_mesh = self._package_mesh(self._package)
             mesh, _ = mesh_chit(geo.chit, recipe.chit.mesh, recipe.ids, recipe.rig_id_use, recipe.rig_parts,
-                                package=self._package)
+                                package=self._package, chit=recipe.chit, imported_mesh=imported_mesh)
             if not mesh.ok:
                 raise _mesh_invalid(mesh)
             if _cached_mesh_fingerprint(mesh) != recipe.mesh_fingerprint:

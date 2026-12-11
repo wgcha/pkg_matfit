@@ -28,7 +28,7 @@ from .chit_spec import (
 )
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
-from .geometry import Geometry, PackageSpec, validate_package
+from .geometry import Geometry, PackageSpec, package_height, validate_package
 from .rig import (
     IMPACT_AXES,
     Bbox,
@@ -50,6 +50,7 @@ DEFAULT_GAP_MM = 0.01
 
 # 파트 이름(모델 안 PartInfo.name·BoxPart.name). 층은 패키지 층 이름을 그대로 쓴다.
 SUPPORT_L, SUPPORT_R, PLATE, PCB, TIP = "jig_support_l", "jig_support_r", "bending_jig", "pcb", "tip"
+IMPORTED_BOX = "imported_package"      # 단계 9: 가져온 패키지 외곽 상자 이름(조립 형상)
 
 
 def _r6(v: float) -> float:
@@ -98,6 +99,37 @@ def package_extent(spec: ChitSpec, pkg: PackageSpec) -> tuple[float, float]:
     if spec.placement.rotation_deg == 90:
         return float(pkg.width_mm), float(pkg.length_mm)
     return float(pkg.length_mm), float(pkg.width_mm)
+
+
+def _local_offsets(pkg: PackageSpec) -> tuple[float, float]:
+    imp = pkg.imported
+    if pkg.kind == "imported" and imp is not None:
+        return float(imp.placement.offset_x_mm), float(imp.placement.offset_y_mm)
+    return 0.0, 0.0
+
+
+def local_to_canonical(spec: ChitSpec, pkg: PackageSpec, n0: float, xyz: np.ndarray) -> np.ndarray:
+    """패키지 국소 (x, y, z) → 정준 (n, a, b) (계약 stage8 §4 식). n0 = PCB 쪽 장착면 n(layer_n[0]).
+    front: n = n0 + z, b = cb + v / rear: n = n0 − z, b = cb − v. rotation 90은 먼저 z +90°."""
+    p = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+    dx = p[:, 0] - float(pkg.length_mm) / 2.0
+    dy = p[:, 1] - float(pkg.width_mm) / 2.0
+    if spec.placement.rotation_deg == 90:
+        u, v = -dy, dx
+    else:
+        u, v = dx, dy
+    s = 1.0 if spec.side == "front" else -1.0
+    ca, cb = float(spec.placement.offset_a_mm), float(spec.placement.offset_b_mm)
+    return np.stack([float(n0) + s * p[:, 2], ca + u, cb + s * v], axis=1)
+
+
+def package_footprint(spec: ChitSpec, pkg: PackageSpec) -> tuple[float, float, float, float]:
+    """패키지 외곽 (a0, a1, b0, b1). imported는 국소 오프셋 포함(단계 9)."""
+    ox, oy = _local_offsets(pkg)
+    L, W = float(pkg.length_mm), float(pkg.width_mm)
+    corners = np.array([[ox + x, oy + y, 0.0] for x in (0.0, L) for y in (0.0, W)])
+    c = local_to_canonical(spec, pkg, 0.0, corners)
+    return float(c[:, 1].min()), float(c[:, 1].max()), float(c[:, 2].min()), float(c[:, 2].max())
 
 
 # ---------------------------------------------------------------- 초기 사양
@@ -282,6 +314,10 @@ def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     ca, cb = float(spec.placement.offset_a_mm), float(spec.placement.offset_b_mm)
     pkg_a = (ca - pa / 2, ca + pa / 2)
     pkg_b = (cb - pb / 2, cb + pb / 2)
+    if pkg.kind == "imported":          # 단계 9: 국소 오프셋을 반영한 실제 외곽
+        H = package_height(pkg)
+        a0, a1, b0, b1 = package_footprint(spec, pkg)
+        pkg_a, pkg_b = (a0, a1), (b0, b1)
     pcb = spec.pcb
     if (pkg_a[0] < pcb.offset_a_mm - pcb.size_a_mm / 2 - tol or pkg_a[1] > pcb.offset_a_mm + pcb.size_a_mm / 2 + tol
             or pkg_b[0] < pcb.offset_b_mm - pcb.size_b_mm / 2 - tol
@@ -334,6 +370,9 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
         if spec.side == "rear":
             c = float(p.pocket_clearance_mm)
             window = (ca - pa / 2 - c, ca + pa / 2 + c, cb - pb / 2 - c, cb + pb / 2 + c)
+            if pkg.kind == "imported":
+                fa0, fa1, fb0, fb1 = package_footprint(spec, pkg)
+                window = (fa0 - c, fa1 + c, fb0 - c, fb1 + c)
         boxes.append(BoxPart(PLATE, "fixture", f"fixture:{PLATE}", (0.0, a0, b0),
                              (float(p.thickness_mm), a1, b1), window))
         base_top = float(p.thickness_mm)
@@ -355,15 +394,22 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
                          (pcb_top, pcb.offset_a_mm + pcb.size_a_mm / 2, pcb.offset_b_mm + pcb.size_b_mm / 2)))
 
     z = [0.0]
-    for la in pkg.layers:
-        z.append(z[-1] + float(la.thickness_mm))
+    if pkg.kind == "imported":          # 단계 9: 가져온 모델 전체를 외곽 상자 하나로(검사·대리 모델용)
+        z.append(package_height(pkg))
+    else:
+        for la in pkg.layers:
+            z.append(z[-1] + float(la.thickness_mm))
     if spec.side == "front":
         layer_n = tuple(pcb_top + zz for zz in z)
         target_n, target = layer_n[-1], "package"
     else:
         layer_n = tuple(pcb_bot - zz for zz in z)
         target_n, target = pcb_top, "pcb"
-    for k, la in enumerate(pkg.layers):
+    if pkg.kind == "imported":
+        a0, a1, b0, b1 = package_footprint(spec, pkg)
+        n0, n1 = sorted((layer_n[0], layer_n[1]))
+        boxes.append(BoxPart(IMPORTED_BOX, "layer", f"imported:{pkg.package_id}", (n0, a0, b0), (n1, a1, b1)))
+    for k, la in enumerate(pkg.layers if pkg.kind != "imported" else ()):
         n0, n1 = sorted((layer_n[k], layer_n[k + 1]))
         boxes.append(BoxPart(la.name, "layer", la.material, (n0, ca - pa / 2, cb - pb / 2),
                              (n1, ca + pa / 2, cb + pb / 2)))

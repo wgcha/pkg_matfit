@@ -7,6 +7,7 @@ from typing import Mapping
 
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.application.evaluations import ModelBuilder
+from ap_pkg_matfit.application.package_import import package_mesh_loader
 from ap_pkg_matfit.application.ports import SimulationCase
 from ap_pkg_matfit.application.rig_recipes import base_card_context, card_context_for
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
@@ -41,7 +42,8 @@ def chit_truth_curve(app: App, case: CaseSpec, recipe: RigRecipe, params: Parame
     package = m.package(recipe.package.package_id)
     assert package is not None
     mesh_spec = FileProfileCatalog(app.project_root).mesh("aligned_hexa_v1")
-    built = ModelBuilder(app.registry, package, mesh_spec, {recipe.recipe_hash: recipe}).build(case)
+    built = ModelBuilder(app.registry, package, mesh_spec, {recipe.recipe_hash: recipe},
+                         package_mesh=package_mesh_loader(app.project_service._files)).build(case)  # noqa: SLF001
     model = app.registry.get("material", "plastic_erosion@1")
     ctx = card_context_for(base_card_context("mock@1", package), recipe)
     sc = SimulationCase("truth", case, built.setup, built.geometry, built.mesh, model.resolve(params), ctx)  # type: ignore[attr-defined]

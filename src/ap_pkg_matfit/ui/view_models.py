@@ -176,7 +176,8 @@ def best_candidate_errors(rows: Sequence[Mapping[str, str]]) -> list[tuple[str, 
 def parse_study_spec(data: object) -> DesignStudySpec:
     try:
         d = dict(data)  # type: ignore[call-overload]
-        variants = tuple(DesignVariant(str(v["variant_id"]), tuple(v["card_ids"]), str(v.get("label", "")))
+        variants = tuple(DesignVariant(str(v["variant_id"]), tuple(v["card_ids"]), str(v.get("label", "")),
+                                       None if v.get("package_id") is None else str(v["package_id"]))
                          for v in d["variants"])
         return DesignStudySpec(
             study_id=d["study_id"], test_id=d["test_id"], case_ids=tuple(d["case_ids"]), package_id=d["package_id"],

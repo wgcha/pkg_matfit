@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from ap_pkg_matfit.application.approval_service import ApprovalService
+from ap_pkg_matfit.application.package_import import PackageImportService, package_mesh_loader
 from ap_pkg_matfit.application.pipeline import RunExecutor
 from ap_pkg_matfit.application.ports import (
     Clock, ExecutionProfile, ProfileCatalog, UserSettings, WorkerLauncher, WorkerPresence,
@@ -85,6 +86,7 @@ class App:
     rigs: RigService | None = None              # 단계 8: 시험기(rig) 가져오기·역할·인터페이스
     rig_recipes: RigRecipeService | None = None  # 단계 8: CHIT 시험 레시피 초안·미리보기·확정
     standin_rig: Path = STANDIN_RIG             # 단계 8: 대역 시험기 rig.k(내장 리소스)
+    packages: PackageImportService | None = None  # 단계 9: 가져온 패키지(kind=imported)
 
 
 def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, clock: Clock) -> Registry:
@@ -171,11 +173,12 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     matnexus = OfflineMatNexusClient(files, library)
     # 프로젝트 매니페스트는 호출 시점에 읽는다(build_app 뒤 케이스·데이터셋이 바뀌어도 최신값 사용)
     studies = VirtualTestService(registry, projects.load, library, catalog, files, HtmlReportRenderer(files),
-                                 clock, sleep)
+                                 clock, sleep, recipes=rig_recipes, package_mesh=package_mesh_loader(files))
+    packages = PackageImportService(files, rig_io, projects)
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
                library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
-               standin_rig=STANDIN_RIG)
+               standin_rig=STANDIN_RIG, packages=packages)
 
 
 def _no_encoder(ref: str):

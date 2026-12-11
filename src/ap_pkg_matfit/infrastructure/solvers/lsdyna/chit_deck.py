@@ -31,6 +31,7 @@ from ap_pkg_matfit.domain.chit_spec import ElasticSpec, RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.mesh import MeshResult, PartInfo
+from ap_pkg_matfit.domain.package_import import package_source_rel
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.rig import frame
 from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS, OutputRequest
@@ -191,8 +192,14 @@ def _part_list(sid: int, title: str, pids: Sequence[int]) -> list[str]:
 
 # ---------------------------------------------------------------- 공개 함수
 
-def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, int], ...]) -> str:
-    """생성 파트 `model.k`(레시피·MID 매핑에만 의존). 층 MID = mid_map, 고정구·PCB·팁 = mid + 100 + k."""
+def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, int], ...],
+               package_source: bytes | None = None) -> str:
+    """생성 파트 `model.k`(레시피·MID 매핑에만 의존). 층 MID = mid_map, 고정구·PCB·팁 = mid + 100 + k.
+    가져온 패키지(kind=imported, 단계 9)는 원본 바이트(package_source)에서 재번호 카드를 옮긴다."""
+    if recipe.package.kind == "imported":
+        if package_source is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 패키지 model.k에는 원본 .k가 필요하다")
+        return _imported_model_text(recipe, mesh, mid_map, package_source)
     lay = _Parts(recipe, mesh)
     mids = dict(mid_map)
     missing = sorted({str(p.material) for p in lay.layers if p.material not in mids})
@@ -261,6 +268,99 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
     L.append("*END")
     _check_lines(L, "model.k")
     return "\n".join(L) + "\n"
+
+
+def _imported_model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, int], ...],
+                         source: bytes) -> str:
+    """가져온 패키지 `model.k`(계약 stage9 §3·§4). 생성 줄은 80자 검사, 원본에서 옮긴 줄은 원본 형식 그대로."""
+    from .package_writer import imported_cards
+
+    imp = recipe.package.imported
+    assert imp is not None
+    if sha256_bytes(source) != imp.source_sha256:
+        raise MatfitError(ErrorCode.HASH_MISMATCH, "가져온 패키지 원본 sha가 패키지 사양과 다르다")
+    lay = _Parts(recipe, mesh)
+    mids = dict(mid_map)
+    ids, spec = recipe.ids, recipe.chit
+    cards = imported_cards(source, imp.source_name, ids, imp)
+    orig_of = {new: old for old, new in cards.pid_map.items()}
+    links = {lk.pid: lk for lk in imp.links}
+    orig_mid = {p.pid: p.mid for p in imp.parts}
+    if sorted(orig_of) != sorted(p.part_id for p in lay.layers):
+        raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 파트 재번호가 메쉬 파트와 다르다")
+    missing = sorted({lk.material for lk in imp.links if lk.mode == "link" and lk.material not in mids})
+    if missing:
+        raise MatfitError(ErrorCode.CARD_INVALID, f"연결 재료 MID 매핑 없음: {missing}")
+    _check_ids(mesh)
+    secid = ids.secid
+    elastic = tip_elastic(recipe)
+    hgid = lay.tip_mid() if elastic is not None and elastic[2] else 0
+    G: list[str] = []          # 생성 줄(80자 검사)
+    L: list[str] = ["*KEYWORD", "$ matfit chit model: generated parts + imported package (recipe only)",
+                    f"$ imported package {recipe.package.package_id} sha256 {imp.source_sha256[:12]}"]
+    L += ["*NODE", "$#" + "nid".rjust(6) + "".join(n.rjust(16) for n in ("x", "y", "z")) + "tc".rjust(8)
+          + "rc".rjust(8)]
+    for nid, (x, y, z) in zip(mesh.node_ids.tolist(), mesh.nodes.tolist()):
+        L.append(_f(int(nid), 8) + _f(x, 16) + _f(y, 16) + _f(z, 16) + _f(0, 8) + _f(0, 8))
+    L += ["*ELEMENT_SOLID", _hdr(("eid", "pid", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"), 8)]
+    for eid, pid, conn in zip(mesh.element_ids.tolist(), mesh.element_part_ids.tolist(), mesh.elements.tolist()):
+        L.append(_row((int(eid), int(pid), *(int(n) for n in conn)), 8))
+    G += L
+    G += ["*SECTION_SOLID", _hdr(("secid", "elform", "aet")), _row((secid, int(spec.mesh.solid_elform), 0))]
+    part_hdr = _hdr(("pid", "secid", "mid", "eosid", "hgid", "grav", "adpopt", "tmid"))
+    G.append("*PART")
+    for p in lay.parts:
+        if p.role == "layer":
+            old = orig_of[p.part_id]
+            lk = links.get(old)
+            if lk is not None and lk.mode == "link":
+                mid = mids[lk.material]
+            else:
+                mid = cards.keep_mid[orig_mid[old]]
+            G += ["$# title", p.name[:70], part_hdr,
+                  _row((p.part_id, cards.part_secid[old], mid, 0, cards.part_hgid[old], 0, 0, 0))]
+        else:
+            mid = lay.mid[p.part_id]
+            hg = hgid if p.role == "impactor" else 0
+            G += ["$# title", p.name, part_hdr, _row((p.part_id, secid, mid, 0, hg, 0, 0, 0))]
+    for p in lay.nonlayer:
+        if p.role == "impactor":
+            continue
+        m = _fixture_material(recipe, p)
+        G += ["*MAT_ELASTIC_TITLE", f"matfit_{p.name}", _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),
+              _row((lay.mid[p.part_id], m.rho, m.e_mpa, m.nu, 0.0, 0.0, 0.0))]
+    mount = int(recipe.rig.interface.mount_pid)
+    G += _part_list(lay.pset[PSET_FIXTURE], "fixtures", [p.part_id for p in lay.fixtures])
+    G += _part_list(lay.pset[PSET_PCB], "pcb", [lay.pcb.part_id])
+    G += _part_list(lay.pset[PSET_TARGET], "tip_target", [p.part_id for p in lay.layers] + [lay.pcb.part_id])
+    G += _part_list(lay.pset[PSET_MOUNT], "rig_mount", [mount])
+    for name in ("package_bottom", "tip_front"):
+        s = lay.sets.get(name)
+        if s is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"세그먼트 세트 없음: {name}")
+        G += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
+              _row((s.set_id, 0.0, 0.0, 0.0, 0.0)), _hdr(("n1", "n2", "n3", "n4"))]
+        G += [_row(tuple(int(n) for n in seg)) for seg in np.asarray(s.segments).tolist()]
+    G += ["*DATABASE_HISTORY_NODE", _hdr(tuple(f"id{i}" for i in range(1, 9))), _row((lay.tip_node(),))]
+    tied = "*CONTACT_TIED_SURFACE_TO_SURFACE_ID"
+    auto = "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID"
+    fric = float(spec.contacts.friction)
+    G += _contact(tied, lay.cid[K_MOUNT], "matfit_fixture_mount", lay.pset[PSET_FIXTURE], lay.pset[PSET_MOUNT], 2, 2)
+    if spec.contacts.board == "tied":
+        G += _contact(tied, lay.cid[K_BOARD], "matfit_pcb_fixture", lay.pset[PSET_PCB], lay.pset[PSET_FIXTURE], 2, 2)
+    else:
+        G += _contact(auto, lay.cid[K_BOARD], "matfit_pcb_fixture", lay.pset[PSET_PCB], lay.pset[PSET_FIXTURE],
+                      2, 2, fric)
+    G += _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_OFFSET_ID", lay.cid[K_PACKAGE], "matfit_package_pcb",
+                  lay.sets["package_bottom"].set_id, lay.pset[PSET_PCB], 0, 2)
+    G += _contact(auto, lay.cid[K_TIP], "matfit_tip_target", lay.sets["tip_front"].set_id,
+                  lay.pset[PSET_TARGET], 0, 2, fric)
+    _check_lines(G, "model.k")
+    I: list[str] = ["$ ---- imported package cards (renumbered from source) ----"]
+    I += cards.sections + cards.hourglass + cards.materials + cards.sets + cards.contacts
+    for kind, oid, why in cards.dropped:
+        I.append(f"$ dropped {kind} {oid}: {why}"[:80])
+    return "\n".join(G + I + ["*END"]) + "\n"
 
 
 def _sampling_dt(request: OutputRequest) -> float:
@@ -413,7 +513,14 @@ def build(files: LocalProjectFiles, encoder: MaterialEncoder, case: SimulationCa
     if not recipe.rig_has_mesh:
         raise MatfitError(ErrorCode.INVALID_INPUT, "시험기 메쉬 없음 — LS-DYNA 실행 불가",
                           detail=(("recipe_id", recipe.recipe_id), ("rig_id", recipe.rig.rig_id)))
-    model = model_text(recipe, case.mesh, case.card_context.mid_map).encode("utf-8")
+    src = None
+    imp = recipe.package.imported
+    if recipe.package.kind == "imported" and imp is not None:       # 단계 9: 원본은 inputs/packages에 보관
+        rel = package_source_rel(recipe.package.package_id, imp.source_sha256)
+        if not files.exists(rel):
+            raise MatfitError(ErrorCode.NOT_FOUND, f"가져온 패키지 원본 없음: {rel}")
+        src = files.read_bytes(rel, imp.source_sha256)
+    model = model_text(recipe, case.mesh, case.card_context.mid_map, package_source=src).encode("utf-8")
     if sha256_bytes(model) != recipe.model_sha256:
         raise MatfitError(ErrorCode.HASH_MISMATCH, f"model.k sha가 시험 레시피 {recipe.recipe_id}와 다르다")
     rig_rel_src = f"{recipe_dir(recipe.recipe_id, recipe.recipe_hash)}/{RIG_FILE}"

@@ -12,7 +12,7 @@ from tests.fixtures.make_project import make_project
 from tests.ui.conftest import BUDGETS
 from tests.ui.test_ui_smoke import run_worker_thread, submit_auto
 
-TITLES = ("1. 환경", "2. PKG·지그 모델", "3. 시험 케이스·데이터", "4. 절차(Stage)", "5. 실행·모니터", "6. 결과·리포트")
+TITLES = ("1. 환경", "2. PKG·지그 모델", "3. 시험 케이스·데이터", "4. 최적화 계획", "5. 실행·진행 상황", "6. 결과·리포트")
 OK = ("succeeded", "completed_with_warnings")
 
 
@@ -44,6 +44,29 @@ def test_six_tabs_titles_order_and_unit_label(make_window, recwarn):
     _no_findfont(recwarn)
 
 
+def test_button_names_follow_results(make_window):
+    """버튼 이름은 결과가 보이게, 연달아 누르던 버튼은 하나로, 누를 필요 없던 버튼은 없앤다."""
+    win = make_window()
+    p = win.pages
+    assert p["env"].create_btn.text() == "새 프로젝트 만들기" and p["env"].save_btn.text() == "설정 저장"
+    assert not hasattr(p["env"], "save_overrides_btn") and not hasattr(p["env"], "recipe_save_btn")
+    assert p["model"].generate_btn.text() == "모델 생성" and not hasattr(p["model"], "submit_btn")
+    ch = p["model"].chit
+    assert (ch.new_btn.text(), ch.generate_btn.text(), ch.confirm_btn.text()) == (
+        "새 시험 레시피", "미리보기 생성", "시험 레시피 확정")
+    assert not hasattr(ch, "iface_btn") and not hasattr(p["model"].import_panel, "apply_btn")
+    assert not hasattr(p["data"], "preview_btn") and not hasattr(p["data"], "recommend_btn")
+    assert p["data"].import_btn.text() == "데이터 등록"
+    assert (p["stage"].save_btn.text(), p["stage"].run_btn.text()) == ("저장", "이 계획으로 실행")
+    auto = p["auto"]
+    assert not any(hasattr(auto, n) for n in ("picker", "load_btn", "validate_btn", "submit_btn"))
+    assert auto.panel.resume_btn.text() == "이어서 실행" and p["model"].panel.resume_btn.text() == "이어서 실행"
+    rep = p["report"]
+    assert not hasattr(rep, "refresh_btn") and rep.publish_btn.text() == "물성 카드 내보내기"
+    assert rep.library.register_btn.text() == "승인 결과를 라이브러리에 등록"
+    assert rep.study.run_btn.text() == "설계안 비교 실행"
+
+
 def test_data_tab_cp949_trim_preview_and_import(make_window, project, tmp_path, recwarn):
     app = project.app()
     win = make_window(app)
@@ -53,8 +76,8 @@ def test_data_tab_cp949_trim_preview_and_import(make_window, project, tmp_path, 
     rec = _reversal_csv(src)
     page.select_case("bend_a_front")
     before = app.project_service.load().case("bend_a_front").dataset_id
-    page.set_source(str(src))
-    assert page.load_preview(), page.message.text()
+    assert not hasattr(page, "preview_btn") and page.import_btn.text() == "데이터 등록"
+    assert page.set_source(str(src)), page.message.text()     # 파일을 고르면 미리보기 자동 표시
     assert "CP949" in page.sniff_label.text() and "쉼표" in page.sniff_label.text()
     assert page.x_col.currentText() == "변위(mm)" and page.y_col.currentText() == "하중(N)"
     assert page.end_spin.value() == rec == page.preview.trim.recommended_end_index
@@ -67,7 +90,7 @@ def test_data_tab_cp949_trim_preview_and_import(make_window, project, tmp_path, 
     page.end_spin.setValue(rec - 20)                           # 끝점을 당기면 실선이 줄고 점선이 는다
     solid = next(ln for ln in page.figure.axes[0].lines if ln.get_linestyle() == "-")
     assert len(solid.get_xdata()) == rec - 19
-    page.apply_recommended()
+    page.set_end(10 ** 6)                                      # 범위 밖 → 추천 끝점(최대)
     assert page.end_spin.value() == rec
     page.import_btn.click()
     case = app.project_service.load().case("bend_a_front")
@@ -76,6 +99,29 @@ def test_data_tab_cp949_trim_preview_and_import(make_window, project, tmp_path, 
     assert abs(obs.target.x[-1] - 0.45) < 1e-9 and obs.failure_observed is True   # 역전 전 마지막 점까지
     assert abs(dict(case.load)["end_time"] - obs.target.x[-1] / dict(case.load)["velocity"]) < 1e-12
     _no_findfont(recwarn)
+
+
+def test_data_register_respects_user_end_point(make_window, project, tmp_path):
+    """[데이터 등록]: 기본은 추천 끝점, 사용자가 그래프 클릭·칸으로 바꾼 끝점이 있으면 그 값으로 등록."""
+    from types import SimpleNamespace
+
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["data"]
+    win.tabs.setCurrentWidget(page)
+    src = tmp_path / "bend_user_end.csv"
+    rec = _reversal_csv(src)
+    page.select_case("bend_a_front")
+    page.path_edit.setText(str(src))
+    page.path_edit.editingFinished.emit()                      # 경로 입력 → 자동 미리보기
+    assert page.preview is not None and page.end_spin.value() == rec
+    x_pick = float(page.preview.x[rec - 40])
+    page._canvas_clicked(SimpleNamespace(inaxes=page.figure.axes[0], xdata=x_pick))   # noqa: SLF001 - 그래프 클릭
+    assert page.end_spin.value() == rec - 40
+    page.import_btn.click()
+    obs = app.project_service.observation("bend_a_front")
+    assert abs(obs.target.x[-1] - x_pick) < 1e-9, page.message.text()
+    assert "끝점 " + str(rec - 40) in page.message.text()
 
 
 def test_data_tab_add_copy_delete_case(make_window, project):
@@ -104,7 +150,7 @@ def test_model_tab_layer_count_apply_and_generate(make_window, project, pump):
     win.tabs.setCurrentWidget(page)
     ed = page.package_editor
     assert ed.layers_spin.value() == 2
-    # 층 수 1: 표가 1행이 되고 [치수 적용·모델 생성]이 1층 패키지를 저장·제출한다
+    # 층 수 1: 표가 1행이 되고 [모델 생성]이 1층 패키지를 자동 저장·제출한다
     ed.layers_spin.setValue(1)
     assert ed.table.rowCount() == 1
     one = (project.root / project.recipe_path).read_text(encoding="utf-8")
@@ -162,9 +208,9 @@ def test_stage_tab_parallel_save_validates(make_window, project):
     app = project.app()
     win = make_window(app)
     page = win.pages["stage"]
-    page.picker.set_path(project.recipe_path)
-    page.load_btn.click()
+    page.picker.choose(project.recipe_path)                    # 고르면 바로 불러와 검증
     assert page.table.rowCount() == 2 and page.wave_label.text().endswith("Wave 2개")
+    assert page.verdict.text() == "검증 통과" and not hasattr(page, "load_btn") and page.save_btn.text() == "저장"
     page.table.item(0, C_KEYS).setText("die.static_e")
     page.table.item(1, C_KEYS).setText("emc.static_e")
     page.table.item(1, C_FROM).setText("")
@@ -174,7 +220,9 @@ def test_stage_tab_parallel_save_validates(make_window, project):
     page.set_parallel(0, True)                                 # 첫 행 병렬은 콤보에서 막힘
     assert page.model.rows[0].parallel is False
     page.save_path.setText("recipes/parallel_ui.yaml")
-    assert page.save_and_validate(), page.result_label.text()
+    assert page.verdict.text() == "저장 안 된 변경"
+    page.save_btn.click()                                      # 저장 = 저장 + 자동 검증(옆 배지)
+    assert page.verdict.text() == "검증 통과", page.result_label.text()
     text = (project.root / "recipes" / "parallel_ui.yaml").read_text(encoding="utf-8")
     assert "parallel: true" in text and "lock_from" not in text
     assert not app.run_service.validate_recipe("recipes/parallel_ui.yaml", None) or all(
@@ -242,18 +290,23 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
     env.recent_list.setCurrentRow(0)
     env.recent_open_btn.click()
     assert opened == [items[0]]
-    # 고급: 프로젝트 실행 설정 저장·적응형 체크
+    # 고급: [설정 저장] 하나로 실행 설정(+ 레시피를 골랐으면 최적화기)까지 저장
     env.sub_tabs.setCurrentIndex(env.advanced_tab_index)
     env.profile_combo.setCurrentText("mock_test")
-    env.jobs_spin.setValue(3)
-    env.save_overrides_btn.click()
-    assert app.project_service.execution_overrides("mock_test")["max_parallel_jobs"] == 3, \
+    env.jobs_spin.setValue(2)
+    env.save_btn.click()                                       # 레시피 미선택: 실행 설정만
+    assert app.project_service.execution_overrides("mock_test")["max_parallel_jobs"] == 2, \
         env.advanced_message.text()
+    assert "adaptive_lhs@1" not in (project.root / project.recipe_path).read_text(encoding="utf-8")
+    env.jobs_spin.setValue(3)
     env.adaptive_check.setChecked(True)
     assert app.user_settings.get("optimizer.adaptive") is True and win.pages["stage"].adaptive_check.isChecked()
     env.recipe_picker.set_path(project.recipe_path)
-    env.recipe_save_btn.click()
+    env.save_btn.click()
+    assert app.project_service.execution_overrides("mock_test")["max_parallel_jobs"] == 3, \
+        env.advanced_message.text()
     assert "adaptive_lhs@1" in (project.root / project.recipe_path).read_text(encoding="utf-8")
+    assert "실행 설정" in env.advanced_message.text() and "최적화기" in env.advanced_message.text()
     # 템플릿으로 새 프로젝트(app_factory가 있는 창에서만)
     win2 = MainWindow(app, poll_interval_ms=50,
                       app_factory=lambda p: build_app(p, "mock_test", AppOverrides(launch_worker=False)))

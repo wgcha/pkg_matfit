@@ -5,20 +5,22 @@
 데모 프로젝트·사용자 설정은 work/scratch/screenshot_demo/ 에 만든다(매번 새로).
 
 장면
-  01a 환경: 최근 프로젝트·템플릿·환경 점검     01b 환경 > 고급(ncpu·동시 작업·적응형 탐색)
-  02a 모델: 4층 + 층별 재료 모델 + 3D 메쉬     02b 모델: 지그·하중 + xz 단면
-  03  시험 데이터: CP949 CSV(파손 후 변위 역전) 트리밍 미리보기(실선/점선·추천 끝점·파손점)
-  04  절차: 직렬+병렬 Stage 표, Wave 미리보기, 저장 후 검증 통과
-  05  실행·모니터: 수동 Lock 확정 대기, [결과 확정 → 다음 Stage] 활성
-  06  실행·모니터: 확정 후 완료, 병렬 Wave 플로차트·오버레이·수렴 그래프
+  01a 환경: 최근 프로젝트·템플릿(새 프로젝트 만들기)·환경 점검     01b 환경 > 고급(ncpu·동시 작업·적응형 탐색·설정 저장)
+  02a 모델: 4층 + 층별 재료 모델 + 3D 메쉬([모델 생성])     02b 모델: 지그·하중 + xz 단면
+  03  시험 데이터: CP949 CSV(파손 후 변위 역전) 파일을 고르면 자동 미리보기(실선/점선·추천 끝점·파손점)
+  04  최적화 계획: 직렬+병렬 Stage 표, Wave 미리보기, [저장] 뒤 자동 검증 통과(버튼 옆 배지)
+  05  실행·진행 상황: [이 계획으로 실행] 뒤 실행 목록·수동 Lock 확정 대기, [결과 확정 → 다음 Stage] 활성
+  06  실행·진행 상황: 확정 후 완료, 병렬 Wave 플로차트·오버레이·수렴 그래프
   07  결과·리포트: 시험 vs 해석·KPI·확정 재료 승인·발행 (07b HTML 리포트: 브라우저가 있을 때)
   08  CHIT(템플릿 chit_impact, 대역 시험기): 08a 시험기 가져오기·파트 역할·rig_fixed 보고, 08a2 요약본(메쉬 없음),
       08b 굽힘·후면 초안 생성(시험기 회색 + 생성 파트), 08c 생성 파트 확대·분해 보기 + 메쉬 검사,
-      08d 지지 간격·두께 변경 후 재생성, 08e 시험 레시피 확정, 08f 절차 탭 케이스 ↔ 레시피 연결,
+      08d 지지 간격·두께 변경 후 재생성, 08e 시험 레시피 확정, 08f 최적화 계획 탭 케이스 ↔ 레시피 연결,
       08g 확정 레시피로 물성 최적화 완료(F–t 오버레이·수렴)
   09  최근·고정 프로젝트: 09a 1번 탭 카드(고정 2·최근 3·없는 경로 1)
   10  솔버 실행 프로필: 10a 목록(내장 3 + 등록 2), 10b 등록 대화상자(배치 선택 + 명령 미리보기)
-환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만 만든다.
+  11  가져온 패키지(합성 .k, 가상 치수): 11a 파트·재료 연결 + 장착면, 11b CHIT 미리보기, 11c 설계안별 패키지 비교
+환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
+=pkgimport 이면 11 장면만 만든다(11은 이 값일 때만 만든다).
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
 from __future__ import annotations
@@ -168,6 +170,10 @@ def main() -> int:
         recent_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "pkgimport":  # 가져온 패키지(단계 9) 장면만
+        pkgimport_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "solver":     # 솔버 실행 프로필 장면만
         solver_scenes(qapp, out, shots)
         print("\n".join(shots))
@@ -269,9 +275,9 @@ def main() -> int:
     env.sub_tabs.setCurrentIndex(env.advanced_tab_index)
     env.ncpu_spin.setValue(2)
     env.jobs_spin.setValue(4)
-    env.save_overrides_btn.click()
+    env.save_btn.click()                                      # [설정 저장](레시피 미선택: 실행 설정만)
     env.adaptive_check.setChecked(True)                       # 적응형 탐색: Stage 편집기에도 반영
-    env.recipe_picker.set_path("recipes/demo_wave.yaml")
+    env.recipe_picker.set_path("recipes/demo_wave.yaml")      # 화면 표시용(저장은 위에서 끝남)
     snap(win, "01b_env_advanced")
     env.sub_tabs.setCurrentIndex(0)
 
@@ -284,20 +290,16 @@ def main() -> int:
     csv = WORK / "bend_a_front_t3_cp949.csv"
     reversal_csv(csv)
     data.select_case("bend_a_front_t3")
-    data.set_source(str(csv))
-    data.load_preview()
-    data.end_spin.setValue(max(2, data.end_spin.value() - 6))  # 수동 끝점 → 다시 추천 끝점 적용
-    data.apply_recommended()
+    data.set_source(str(csv))                                 # 파일을 고르면 자동 미리보기(끝점 = 추천 끝점)
     snap(win, "03_test_data_trim_preview", 0.8)
     data.import_btn.click()
     data.select_case("bend_a_front_t3")
     snap(win, "03b_test_data_registered", 0.8)
 
-    # ------------------------------------------------------------ 04 절차(Stage)
+    # ------------------------------------------------------------ 04 최적화 계획
     st = win.pages["stage"]
     win.tabs.setCurrentWidget(st)
-    st.picker.set_path("recipes/demo_wave.yaml")
-    st.load_btn.click()
+    st.picker.choose("recipes/demo_wave.yaml")                # 고르면 바로 불러와 검증
     st.table.item(0, C_KEYS).setText("die.static_e")
     st.table.cellWidget(0, C_CONFIRM).setCurrentIndex(1)      # static_fit: Lock 수동 확정
     st.table.selectRow(0)
@@ -313,21 +315,18 @@ def main() -> int:
     st.table.item(1, C_LOCK).setText("")
     st.table.item(1, C_FROM).setText("")
     st.save_path.setText("recipes/demo_wave.yaml")
-    ok = st.save_and_validate()
-    print("Stage 검증:", ok, st.result_label.text())
+    st.save_btn.click()                                       # [저장] = 저장 + 자동 검증
+    print("Stage 검증:", st.verdict.text(), st.result_label.text())
     st.table.clearSelection()
     snap(win, "04_stage_serial_parallel", 0.8)
     assert st.table.cellWidget(1, C_EXEC).currentData() == "parallel"
 
-    # ------------------------------------------------------------ 05 실행·모니터: 수동 Lock 대기
+    # ------------------------------------------------------------ 05 실행·진행 상황: 수동 Lock 대기
     mon = win.pages["monitor"]
     auto = win.pages["auto"]
-    win.tabs.setCurrentWidget(mon)
-    auto.picker.set_path("recipes/demo_wave.yaml")
-    auto.load_btn.click()
-    auto.submit_btn.click()
+    st.run_btn.click()                                        # [이 계획으로 실행] → 5번 탭으로 이동
     rid = auto.panel.run_id
-    print("실행:", rid, auto.message.text())
+    print("실행:", rid, st.message.text(), win.tabs.currentWidget() is mon)
     run_worker(app).join(600)
     pump(qapp, lambda: any(b.isEnabled() for b in mon.confirm_buttons.values()), 60)
     auto.panel.stage_combo.setCurrentText("static_fit")
@@ -461,6 +460,91 @@ def recent_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     win.close()
 
 
+def pkgimport_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """11 가져온 패키지(단계 9): 합성 패키지 .k 2종(가상 치수·가상 물성 예시) — 실제 사내 파일이 아니다."""
+    import json
+
+    from ap_pkg_matfit.domain.package_import import PartLink
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from tests.fixtures.cards import EMC, card_text, write_card_folder
+    from tests.fixtures.chit_project import make_chit_project
+    from tests.fixtures.package_models import synthetic_package_bytes
+
+    def snap(w, name: str, sec: float = 0.8) -> None:  # noqa: ANN001
+        settle(qapp, sec)
+        w.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    fx = make_chit_project(WORK / "pkgimport_demo", budget=12, datasets=False)
+    capp = fx.app()
+    src = WORK / "pkgimport_src"
+    src.mkdir(parents=True, exist_ok=True)
+    for var in ("a", "b"):
+        (src / f"synthetic_pkg_{var}.k").write_bytes(synthetic_package_bytes(var))
+    win = MainWindow(capp, poll_interval_ms=50)
+    win.resize(*SIZE)
+    win.show()
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(0)
+    mp.edit_tabs.setCurrentIndex(0)
+    mp.kind_combo.setCurrentIndex(mp.kind_combo.findData("imported"))
+    ip = mp.import_panel
+    ip.import_file(str(src / "synthetic_pkg_b.k"), "pkg_imp_b")
+    ip.import_file(str(src / "synthetic_pkg_a.k"), "pkg_imp_a")
+    ip.set_link(61, None)                   # heat block: 원본 카드 유지
+    ip.apply()
+    # 11a 파트·재료 연결 표 + 장착면(주황) 강조 3D
+    snap(win, "11a_package_import_parts_materials", 1.2)
+
+    # 11b CHIT 미리보기: 가져온 패키지가 PCB 위에(후면 압축)
+    mp.sub_tabs.setCurrentIndex(1)
+    ch = mp.chit
+    ch.select_rig("chit_standin")
+    pump(qapp, lambda: not ch.busy, 120)
+    ch.tabs.setCurrentIndex(1)
+    ch.reload_packages()
+    ch.package_combo.setCurrentIndex(ch.package_combo.findData("pkg_imp_a"))
+    ch.set_load("compression", "rear")
+    ch.new_draft("imp_rear")
+    ch.generate()
+    pump(qapp, lambda: not ch.busy, 180)
+    ch.viewer.rig_check.setChecked(False)
+    ch.viewer.focus_check.setChecked(True)
+    ch.viewer.back_button.click()           # 장착면 쪽: 받침판 창 너머 PCB에 TIED된 가져온 패키지
+    snap(win, "11b_package_imported_in_chit", 1.4)
+    ch.confirm()
+    pump(qapp, lambda: not ch.busy, 120)
+
+    # 11c 설계안 비교: 같은 시험(CHIT 후면 압축)에서 설계안별 패키지 a / b
+    for pid in ("pkg_imp_a", "pkg_imp_b"):
+        pkg = capp.packages.get(pid)
+        capp.packages.set_links(pid, [PartLink(q.pid, "link", {31: "die", 32: "emc"}[q.pid])
+                                      if q.pid in (31, 32) else PartLink(q.pid, "keep", "")
+                                      for q in pkg.imported.parts])
+    r = capp.rig_recipes.confirmed("imp_rear")
+    capp.project_service.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    folder = write_card_folder(WORK / "pkgimport_cards" / "emc", card_text(EMC), name="emc", materials={"emc": 1})
+    card = capp.library.import_folder(str(folder)).card_id
+    study = {"study_id": "pkg_a_vs_b", "test_id": "impact.chit@1", "case_ids": ["chit_25"], "package_id": "pkg_imp_a",
+             "mesh_id": "aligned_hexa_v1", "metrics": ["peak_force", "max_load"], "profile_id": "mock_test",
+             "variants": [{"variant_id": "pkg_a", "card_ids": [card], "label": "합성 패키지 a"},
+                          {"variant_id": "pkg_b", "card_ids": [card], "label": "합성 패키지 b",
+                           "package_id": "pkg_imp_b"}]}
+    sp = WORK / "pkgimport_demo" / "study_pkg.json"
+    sp.write_text(json.dumps(study, ensure_ascii=False), encoding="utf-8")
+    rep = win.pages["report"]
+    win.tabs.setCurrentWidget(rep)
+    rep.tabs.setCurrentWidget(rep.study)
+    rep.study.path_edit.setText(str(sp))
+    rep.study.load_spec()
+    rep.study.run_study()
+    pump(qapp, lambda: rep.study.table.item(1, 1) is not None and rep.study.table.item(1, 1).text() != "대기", 180)
+    rep.study.wait(60000)
+    snap(win, "11c_study_variants_packages", 1.4)
+    win.close()
+
+
 def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_worker) -> None:  # noqa: ANN001
     """08 CHIT: 템플릿 `chit_impact`(대역 시험기, mock_test) 데모 프로젝트."""
     from tests.fixtures.chit_project import SUMMARY_RIG, make_chit_project, register_truth
@@ -496,7 +580,7 @@ def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_w
     ch.select_rig("chit_standin")
     ch.rig_sub.setCurrentIndex(0)
 
-    # 08b 굽힘·후면 새 초안 → 형상·메쉬 생성(전체: 시험기 회색 + 생성 파트 색)
+    # 08b 굽힘·후면 [새 시험 레시피] → [미리보기 생성](전체: 시험기 회색 + 생성 파트 색)
     ch.tabs.setCurrentIndex(1)
     ch.set_load("bending", "rear")
     ch.new_draft("chit_rear_bend")
@@ -527,12 +611,11 @@ def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_w
     ch.tabs.setCurrentIndex(2)
     snap(win, "08e_chit_recipe_confirmed", 1.2)
 
-    # 08f 절차 탭: 케이스에 확정 레시피 연결 + 검증
+    # 08f 최적화 계획 탭: 케이스에 확정 레시피 연결 + 검증
     h = capp.rig_recipes.confirmed("chit_rear_bend").recipe_hash
     st = win.pages["stage"]
     win.tabs.setCurrentWidget(st)
-    st.picker.set_path("recipes/chit_impact.yaml")
-    st.load_btn.click()
+    st.picker.choose("recipes/chit_impact.yaml")
     settle(qapp, 0.3)
     links = st.chit_links
     for r in range(links.table.rowCount()):
@@ -545,14 +628,11 @@ def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_w
     st.table.clearSelection()
     snap(win, "08f_stage_chit_recipe_link", 1.0)
 
-    # 08g 실행·모니터: 확정 레시피 위에서 물성 최적화 완료(F–t 오버레이·수렴)
-    mon, auto = win.pages["monitor"], win.pages["auto"]
-    win.tabs.setCurrentWidget(mon)
-    auto.picker.set_path("recipes/chit_impact.yaml")
-    auto.load_btn.click()
-    auto.submit_btn.click()
+    # 08g 실행·진행 상황: 확정 레시피 위에서 물성 최적화 완료(F–t 오버레이·수렴)
+    auto = win.pages["auto"]
+    st.run_plan()                                             # [이 계획으로 실행] → 5번 탭
     rid = auto.panel.run_id
-    print("CHIT 실행:", rid, auto.message.text())
+    print("CHIT 실행:", rid, st.message.text())
     run_worker(capp).join(600)
     pump(qapp, lambda: str(capp.run_service.status(rid).status) in ("succeeded", "completed_with_warnings", "failed",
                                                                       "gate_blocked"), 120)

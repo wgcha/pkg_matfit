@@ -1,5 +1,5 @@
 """PKG·지그 모델 탭: 패키지 치수·층(1~10, 층별 재료 모델), 시험 종류별 지그 치수·충격체·하중 조건 편집,
-[치수 적용·모델 생성] → model_only 제출, 3D 메쉬 뷰어·xz 단면 그림, 메쉬 검사 결과(배지·표).
+[모델 생성](고친 치수를 자동 저장한 뒤 model_only 제출), 3D 메쉬 뷰어·xz 단면 그림, 메쉬 검사 결과(배지·표).
 
 편집 값 검사는 `ProjectService.update_package`/`set_jig_overrides`/`set_impactor`/`update_case`가 한다."""
 from __future__ import annotations
@@ -10,7 +10,7 @@ from typing import Any
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QListWidgetItem, QPushButton, QSplitter,
-                               QTabWidget, QTableWidgetItem, QWidget)
+                               QStackedWidget, QTabWidget, QTableWidgetItem, QWidget)
 
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.ui import _files, theme
@@ -19,6 +19,7 @@ from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS, MeshViewer
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor, PackageEditor
+from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.run_panel import RunPanel
 from ap_pkg_matfit.ui.view_models import describe_error, to_project_relative
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
@@ -110,8 +111,6 @@ class ModelPage(QWidget):
             cases = []
         self.cases = case_list(cases)
         self.cases.setMaximumHeight(110)
-        self.submit_btn = QPushButton("모델 생성(model_only)")
-        theme.set_role("primary", self.submit_btn)
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
@@ -135,8 +134,10 @@ class ModelPage(QWidget):
 
         self.package_editor = PackageEditor()
         self.jig_editor = JigEditor()
-        self.apply_btn = QPushButton("치수 적용·모델 생성")
-        theme.set_role("primary", self.apply_btn)
+        self.generate_btn = QPushButton("모델 생성")
+        theme.set_role("primary", self.generate_btn)
+        self.generate_btn.setToolTip("고친 치수·층·지그·하중(가져온 패키지면 연결·장착면·배치)을 프로젝트에 저장하고 "
+                                     "해석 모델(model_only)을 만들어 검사합니다.")
         self.apply_message = QLabel("")
         self.apply_message.setWordWrap(True)
         theme.muted(self.apply_message)
@@ -147,13 +148,26 @@ class ModelPage(QWidget):
         gl.addWidget(self.picker)
         gl.addWidget(QLabel("케이스 선택(비우면 첫 케이스)"))
         gl.addWidget(self.cases)
-        gl.addWidget(self.submit_btn)
         gl.addWidget(self.message)
         gl.addWidget(self.panel, 1)
         pkg_tab = QWidget()
         pl = theme.page_layout(pkg_tab)
         pl.setContentsMargins(0, 8, 0, 0)
-        pl.addWidget(self.package_editor, 1)
+        # 단계 9: 패키지 종류(적층 = 기존 층 편집 / 가져온 모델 = 사내 패키지 .k 가져오기)
+        self.kind_combo = QComboBox()
+        self.kind_combo.addItem("적층(층 두께·재료)", "layered")
+        self.kind_combo.addItem("가져온 모델(패키지 .k)", "imported")
+        self.import_panel = PackageImportPanel(app)
+        self.pkg_stack = QStackedWidget()
+        self.pkg_stack.addWidget(self.package_editor)
+        self.pkg_stack.addWidget(self.import_panel)
+        krow = QHBoxLayout()
+        krow.addWidget(QLabel("패키지 종류"))
+        krow.addWidget(self.kind_combo)
+        krow.addStretch(1)
+        pl.addLayout(krow)
+        pl.addWidget(self.pkg_stack, 1)
+        self.kind_combo.currentIndexChanged.connect(lambda _i: self._kind_changed())
         jig_tab = QWidget()
         jl = theme.page_layout(jig_tab)
         jl.setContentsMargins(0, 8, 0, 0)
@@ -162,11 +176,11 @@ class ModelPage(QWidget):
         self.edit_tabs.addTab(pkg_tab, "PKG 치수·층")
         self.edit_tabs.addTab(jig_tab, "지그·하중")
         self.edit_tabs.addTab(gen, "모델 생성·진행")
-        setup, sl = theme.card("PKG·지그 모델", "치수·층·지그를 고친 뒤 [치수 적용·모델 생성]으로 프로젝트에 저장하고 "
-                                              "해석 모델을 만들어 검사합니다.", spacing=8)
+        setup, sl = theme.card("PKG·지그 모델", "치수·층·지그를 고친 뒤 [모델 생성]을 누르면 고친 값을 프로젝트에 "
+                                              "저장하고 해석 모델을 만들어 검사합니다.", spacing=8)
         sl.addWidget(self.edit_tabs, 1)
         arow = QHBoxLayout()
-        arow.addWidget(self.apply_btn)
+        arow.addWidget(self.generate_btn)
         arow.addWidget(self.apply_message, 1)
         sl.addLayout(arow)
         view, vl = theme.card(spacing=8)
@@ -192,8 +206,10 @@ class ModelPage(QWidget):
         split.addWidget(setup)
         split.addWidget(right)
         split.setSizes([560, 720])
+        self._model_view = right
         lay = theme.page_layout(self)
         self.chit = ChitPanel(app)
+        self.import_panel.on_changed = self.chit.reload_packages
         self.sub_tabs = QTabWidget()
         self.sub_tabs.addTab(split, "PKG·지그 모델")
         self.sub_tabs.addTab(self.chit, "시험기(CHIT)")
@@ -202,11 +218,16 @@ class ModelPage(QWidget):
         if not self.picker.path() and self.picker.combo.count() > 1:
             self.picker.set_path(self.picker.combo.itemText(1))
         self.reload_project()
-        self.submit_btn.clicked.connect(self.submit)
-        self.apply_btn.clicked.connect(self.apply_and_generate)
+        self.generate_btn.clicked.connect(self.apply_and_generate)
         self.panel.finished.connect(self._on_finished)
         self.model_combo.activated.connect(lambda _i: self.show_model(self.model_combo.currentIndex()))
         self.deck_btn.clicked.connect(self._open_deck)
+
+    def _kind_changed(self) -> None:
+        """가져온 모델은 CHIT 전용(적층 모델 생성 대상 아님) → 오른쪽 모델 보기를 숨기고 가져오기 패널을 넓게."""
+        imported = self.kind_combo.currentData() == "imported"
+        self.pkg_stack.setCurrentIndex(1 if imported else 0)
+        self._model_view.setVisible(not imported)
 
     def reload_project(self) -> None:
         """프로젝트 매니페스트에서 패키지·지그·케이스 목록을 다시 읽는다(체크 상태 유지)."""
@@ -215,7 +236,9 @@ class ModelPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.apply_message.setText(describe_error(e))
             return
-        self.package_editor.load(m.packages[0] if m.packages else None)
+        layered = [p for p in m.packages if getattr(p, "kind", "layered") == "layered"]
+        self.package_editor.load(layered[0] if layered else None)
+        self.import_panel.reload()
         self.jig_editor.load(m.cases)
         keep = set(checked(self.cases))
         self.cases.clear()
@@ -226,17 +249,21 @@ class ModelPage(QWidget):
             self.cases.addItem(it)
 
     def apply_and_generate(self) -> bool:
-        """패키지 → 지그·충격체·하중 저장 후 model_only 제출."""
+        """[모델 생성]: 패키지 → 지그·충격체·하중을 자동 저장한 뒤 model_only 제출."""
         svc = self._app.project_service
         try:
-            svc.update_package(self.package_editor.package())
+            if self.kind_combo.currentData() == "imported":
+                if not self.import_panel.apply():
+                    raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
+            else:
+                svc.update_package(self.package_editor.package())
             done = self.jig_editor.apply(svc)
         except Exception as e:  # noqa: BLE001
             self.apply_message.setText(describe_error(e))
             theme.set_tone(self.apply_message, "danger")
             return False
         self.reload_project()
-        self.apply_message.setText("적용: 패키지" + (" · " + " · ".join(done) if done else "") + " → 모델 생성 제출")
+        self.apply_message.setText("저장: 패키지" + (" · " + " · ".join(done) if done else "") + " → 모델 생성 제출")
         theme.set_tone(self.apply_message, "success")
         self.submit()
         return self.panel.run_id is not None

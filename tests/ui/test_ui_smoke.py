@@ -14,12 +14,15 @@ TABS = ("env", "model", "data", "stage", "monitor", "report")
 
 
 def submit_auto(win, recipe_path: str) -> str:
+    """'4. 최적화 계획'에서 레시피를 고르고 [이 계획으로 실행] → 5번 탭으로 옮겨 그 실행을 보여 준다."""
+    st = win.pages["stage"]
+    st.picker.choose(recipe_path)                       # 고르면 바로 불러와 검증
+    assert st.verdict.text() == "검증 통과", st.result_label.text()
+    st.run_btn.click()
     page = win.pages["auto"]
-    page.picker.set_path(recipe_path)
-    page.load_btn.click()
-    page.validate_btn.click()
-    page.submit_btn.click()
-    assert page.panel.run_id, page.message.text()
+    assert page.panel.run_id, st.message.text()
+    assert win.tabs.currentWidget() is win.pages["monitor"]
+    assert win.pages["monitor"].run_id == page.panel.run_id
     return page.panel.run_id
 
 
@@ -51,20 +54,50 @@ def test_env_page_checks_environment(make_window):
     assert env.table.rowCount() >= 1
 
 
-def test_auto_page_load_and_validate(make_window, project):
-    win = make_window()
-    page = win.pages["auto"]
-    page.picker.set_path(project.recipe_path)
-    page.load_btn.click()
-    assert "standard_2stage" in page.recipe_view.toPlainText()
-    page.validate_btn.click()
-    assert page.validation_label.text() == "검증 통과" and page.issue_table.rowCount() == 0
-    (project.root / "recipes" / "bad.yaml").write_text("schema_version: 1\nid: Bad Id!\n", encoding="utf-8")
-    page.picker.set_path("recipes/bad.yaml")
-    page.validate_btn.click()
-    assert "검증 실패" in page.validation_label.text() and page.issue_table.rowCount() > 0
-    page.submit_btn.click()
-    assert page.panel.run_id is None and "검증" in page.message.text()
+def test_plan_run_stops_on_validation_error(make_window, project):
+    """[이 계획으로 실행]: 검증 오류면 제출하지 않고 4번 탭에 머물며 오류를 보인다."""
+    app = project.app()
+    win = make_window(app)
+    st = win.pages["stage"]
+    win.tabs.setCurrentWidget(st)
+    st.picker.choose(project.recipe_path)
+    assert st.table.rowCount() == 2 and st.verdict.text() == "검증 통과" and st.issue_table.rowCount() == 0
+    st.table.item(0, 0).setText("static_fit_x")
+    assert st.verdict.text() == "저장 안 된 변경"
+    bad = (project.root / project.recipe_path).read_text(encoding="utf-8").replace("id: standard_2stage", "id: Bad Id!")
+    (project.root / "recipes" / "bad.yaml").write_text(bad, encoding="utf-8")
+    st.picker.choose("recipes/bad.yaml")
+    assert "오류" in st.verdict.text() and st.issue_table.rowCount() > 0, st.result_label.text()
+    assert st.run_plan() is None
+    assert win.tabs.currentWidget() is st and "검증 오류" in st.message.text()
+    assert list(app.run_service.list_runs()) == [] and win.pages["auto"].panel.run_id is None
+
+
+def test_run_list_select_and_report_tab_auto_refresh(make_window, project, pump):
+    """5번 탭 실행 목록(최신순)에서 고르면 그 실행을 보여 주고 이벤트를 처음부터 이어받는다. 6번 탭은 열면 갱신."""
+    app = project.app()
+    win = make_window(app)
+    first = submit_auto(win, project.recipe_path)
+    other = str(app.run_service.submit(RunRequest("recipe", project.recipe_path)))   # 화면 밖(CLI 등)에서 제출
+    auto = win.pages["auto"]
+    assert other not in auto.run_ids()
+    win.tabs.setCurrentWidget(win.pages["data"])
+    win.tabs.setCurrentWidget(win.pages["monitor"])            # 탭을 열면 목록을 다시 읽는다
+    assert auto.run_ids() == [other, first]
+    assert auto.run_table.item(0, 1).text() == "standard_2stage" and auto.run_table.item(0, 2).text() == "최적화"
+    assert auto.run_table.item(1, 0).isSelected()               # 지금 보고 있는 실행
+    got = []
+    win.event_bridge.event_received.connect(got.append)
+    auto.select_run(other)
+    assert auto.panel.run_id == other and win.pages["monitor"].run_id == other
+    assert win.event_bridge.run_id == other and auto.run_table.item(0, 0).isSelected()
+    assert pump(lambda: [e.seq for e in got if e.run_id == other][:1] == [1], 10.0)   # 0부터 이어받기
+    # 6번 탭: 새로고침 버튼 없이 탭을 열면 실행 목록·상태를 다시 읽는다
+    third = str(app.run_service.submit(RunRequest("recipe", project.recipe_path)))
+    rep = win.pages["report"]
+    assert rep.run_combo.findData(third) < 0
+    win.tabs.setCurrentWidget(rep)
+    assert rep.run_combo.findData(third) >= 0 and not hasattr(rep, "refresh_btn")
 
 
 def test_submit_events_and_completion(make_window, project, pump):
@@ -93,8 +126,9 @@ def test_submit_events_and_completion(make_window, project, pump):
     rep.approve_btn.click()
     assert "결정 기록" in rep.message.text(), rep.message.text()
     assert rep.publish_btn.isEnabled()
+    assert rep.publish_btn.text() == "물성 카드 내보내기"
     rep.publish_btn.click()
-    assert "발행 완료(approved)" in rep.message.text(), rep.message.text()
+    assert "내보내기 완료(approved)" in rep.message.text(), rep.message.text()
     assert (project.root / "runs" / rid / "publish" / "material.k").is_file()
     assert rep.gate_label.text() == ""
     assert rep.library.register_btn.isEnabled()
@@ -170,7 +204,7 @@ def test_model_page_mesh_results(make_window, project, pump):
     page = win.pages["model"]
     page.picker.set_path(project.recipe_path)
     page.cases.item(0).setCheckState(__import__("PySide6.QtCore", fromlist=["Qt"]).Qt.Checked)
-    page.submit_btn.click()
+    page.generate_btn.click()                              # [모델 생성]: 치수 자동 저장 → model_only 제출
     assert page.panel.run_id, page.message.text()
     run_worker_thread(app)
     assert pump(lambda: page.table.rowCount() == 1, 15.0)
