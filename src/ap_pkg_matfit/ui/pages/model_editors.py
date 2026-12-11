@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.domain.geometry import MAX_LAYERS, Layer, PackageSpec
@@ -54,6 +54,8 @@ def _dspin(lo: float, hi: float, decimals: int = 3, special: str | None = None) 
 class PackageEditor(QWidget):
     """패키지 길이·폭과 층 표(1~10행: 이름·두께·재료 키·재료 모델)."""
 
+    layers_changed = Signal()        # 재료 키·재료 모델·층 수가 바뀜(재료 물성 표 갱신용)
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.package_id = ""
@@ -91,6 +93,7 @@ class PackageEditor(QWidget):
         lay.addWidget(hint)
         self.layers_spin.valueChanged.connect(self.set_layer_count)
         self.table.itemChanged.connect(lambda _i: self._update_total())
+        self.table.itemChanged.connect(lambda it: self.layers_changed.emit() if it.column() == 3 else None)
 
     def load(self, pkg: PackageSpec | None) -> None:
         if pkg is None:
@@ -106,6 +109,7 @@ class PackageEditor(QWidget):
         self.layers_spin.setValue(len(pkg.layers))
         self.layers_spin.blockSignals(False)
         self._update_total()
+        self.layers_changed.emit()
 
     def _append(self, la: Layer) -> None:
         r = self.table.rowCount()
@@ -120,6 +124,7 @@ class PackageEditor(QWidget):
         for k, v in MODE_LABELS.items():
             mode.addItem(v, k)
         mode.setCurrentIndex(max(0, mode.findData(la.material_model)))
+        mode.currentIndexChanged.connect(lambda _i: self.layers_changed.emit())
         self.table.setCellWidget(r, 4, mode)
         self.table.setRowHeight(r, 32)
 
@@ -136,6 +141,7 @@ class PackageEditor(QWidget):
             self.layers_spin.setValue(n)
             self.layers_spin.blockSignals(False)
         self._update_total()
+        self.layers_changed.emit()
 
     def set_mode(self, row: int, mode: str) -> None:
         combo = self.table.cellWidget(row, 4)
@@ -157,6 +163,14 @@ class PackageEditor(QWidget):
             combo = self.table.cellWidget(r, 4)
             out.append(Layer(cell(1), th, cell(3), True, str(combo.currentData()) if combo else "auto"))
         return out
+
+    def material_rows(self) -> list[tuple[str, str]]:
+        """(재료 키, 재료 모델) 처음 나온 순서, 중복 없음."""
+        out: dict[str, str] = {}
+        for la in self.layers():
+            if la.material and la.material not in out:
+                out[la.material] = la.material_model
+        return list(out.items())
 
     def package(self) -> PackageSpec:
         return PackageSpec(self.package_id, float(self.length_spin.value()), float(self.width_spin.value()),

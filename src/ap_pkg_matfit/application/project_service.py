@@ -464,6 +464,19 @@ class ProjectService:
     def chit_services(self) -> tuple[object, object, Path | None] | None:
         return self._chit
 
+    def update_baseline(self, values: Mapping[str, float], clear: Sequence[str] = ()) -> ProjectManifest:
+        """기준값 일부를 바꾸고(`values`) 일부 키를 지운다(`clear`, PKG 재료 물성 표에서 비운 선택 값)."""
+        for k, v in values.items():
+            if not _PARAM_KEY_RE.match(str(k)) or isinstance(v, bool) or not math.isfinite(float(v)):
+                raise _invalid(f"기준 파라미터 오류: {k!r}={v!r}", f"baseline.{k}")
+        drop = set(clear) - set(values)
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            d = {k: v for k, v in m.baseline.as_dict().items() if k not in drop}
+            d.update({str(k): float(v) for k, v in values.items()})
+            return replace(m, baseline=ParameterSet.of(d))
+        return self._mutate(fn)
+
     def set_baseline(self, values: Mapping[str, float]) -> ProjectManifest:
         for k, v in values.items():
             if not _PARAM_KEY_RE.match(str(k)) or isinstance(v, bool) or not math.isfinite(float(v)):
