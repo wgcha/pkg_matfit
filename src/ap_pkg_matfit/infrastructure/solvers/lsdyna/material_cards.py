@@ -1,5 +1,8 @@
 """LS-DYNA 재료 카드 인코더 `plastic_erosion@1` → `*MAT_024`/`*MAT_001` + `*MAT_ADD_EROSION`.
 
+경화식 계수(`hr_*` 필드)가 있으면 `*MAT_024` LCSS가 `*DEFINE_CURVE`(유효소성변형률-응력, LCID = LCSS_BASE + MID)를
+가리키고, 계수는 `$# matfit-hr <mid> <이름>=<값>` 주석 줄로 남겨 판독 때 되돌린다.
+
 해석 덱의 `material.k`와 발행 `publish/material.k`는 `Mat024ErosionEncoder.encode` 하나로 만든다(README §6.1).
 """
 from __future__ import annotations
@@ -11,6 +14,7 @@ from typing import Mapping, Sequence
 from ap_pkg_matfit.application.ports import CardBundle, CardContext
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.hardening import DEFAULT_EPS_MAX, FIELD_OF, KIND_CODE, PARAM_OF, law_from_fields
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.materials import MaterialState, ParameterSet
 
@@ -33,6 +37,15 @@ _LAYOUT: dict[str, tuple[tuple[str, ...], ...]] = {
                  ("mnpres", "sigp1", "sigvm", "mxeps", "epssh", "sigth", "impulse", "failtm")),
 }
 _TITLED = {KW_024, KW_001}
+KW_CURVE = "*DEFINE_CURVE"
+KW_HARDENING = "$MATFIT_HARDENING"     # 판독 결과의 가상 키워드(주석 줄에서 읽은 경화식 계수)
+LCSS_BASE = 8_000_000
+HR_TAG = "$# matfit-hr "
+CURVE_FIELD = 20
+# 참조용 식 주석(ASCII, 80자 이내). 카드는 표(LCSS)로만 해석되고 계수는 `$# matfit-hr` 줄에 참조로 남는다.
+_FORMULA = {"swift": "Swift sig = K*(e0+ep)^n",
+            "hs": "Hockett-Sherby sig = ss-(ss-sy)*exp(-m*ep^p)",
+            "swift_hs": "sig = w*Swift + (1-w)*Hockett-Sherby"}
 _EROSION_FIELDS = ("mxpres", "mneps", "sigp1", "mxeps")
 
 
@@ -117,7 +130,29 @@ class Mat024ErosionEncoder:  # MaterialEncoder
             title = ctx.title_prefix + m.material
             if len(title) > 80:
                 raise _card_invalid(f"제목이 80자를 넘는다: {title!r}")
-            if "sigy" in f:
+            try:
+                law = law_from_fields(f)
+            except ValueError as e:
+                raise _card_invalid(f"{m.material}: {e}") from e
+            if law is not None:
+                lcid = LCSS_BASE + mid
+                eps, sig = law.table()
+                lay = _LAYOUT[KW_024]
+                lines += [KW_024, title,
+                          _header(lay[0]), _line((mid, f["ro"], f["e"], f["pr"], float(sig[0]), 0.0, 0.0, 0.0)),
+                          _header(lay[1]), _line((0.0, 0.0, lcid, 0, 0.0)),
+                          _header(lay[2]), _line([0.0] * 8),
+                          _header(lay[3]), _line([0.0] * 8)]
+                lines += [f"$# hardening (reference) mid {mid}: {_FORMULA[law.kind]}",
+                          f"{HR_TAG}{mid} kind={law.kind}"]
+                lines += [f"{HR_TAG}{mid} {FIELD_OF[k]}={v!r}" for k, v in
+                          sorted({**law.coefficients(), "curve_eps_max": law.eps_max}.items())]
+                lines += [KW_CURVE, _header(("lcid", "sidr", "sfa", "sfo", "offa", "offo", "dattyp")),
+                          _line((lcid, 0, 1.0, 1.0, 0.0, 0.0, 0)),
+                          "$#" + "eps_p".rjust(CURVE_FIELD - 2) + "sigma".rjust(CURVE_FIELD)]
+                lines += [format_field(float(a), CURVE_FIELD) + format_field(float(b), CURVE_FIELD)
+                          for a, b in zip(eps, sig)]
+            elif "sigy" in f:
                 lay = _LAYOUT[KW_024]
                 lines += [KW_024, title,
                           _header(lay[0]), _line((mid, f["ro"], f["e"], f["pr"], f["sigy"], f.get("etan", 0.0),
@@ -161,8 +196,12 @@ def _fields(line: str, n: int) -> list[str]:
 def decode_cards(text: str) -> tuple[DecodedCard, ...]:
     """이 인코더가 쓰는 세 키워드를 고정 폭 필드로 판독한다(다른 키워드는 건너뜀)."""
     blocks: list[tuple[str, list[str]]] = []
+    hr: dict[int, dict[str, float]] = {}
     for raw in text.splitlines():
         line = raw.rstrip("\r")
+        if line.startswith(HR_TAG):
+            _read_hr(line, hr)
+            continue
         if not line.strip() or line.startswith("$"):
             continue
         if line.startswith("*"):
@@ -195,7 +234,34 @@ def decode_cards(text: str) -> tuple[DecodedCard, ...]:
                     values.append((name, v))
         assert mid is not None
         out.append(DecodedCard(mid, title, kw, tuple(values)))
+    for mid in sorted(hr):
+        out.append(DecodedCard(mid, "", KW_HARDENING, tuple(sorted(hr[mid].items()))))
     return tuple(out)
+
+
+
+def _read_hr(line: str, hr: dict[int, dict[str, float]]) -> None:
+    """`$# matfit-hr <mid> kind=<식>` / `$# matfit-hr <mid> <hr_필드>=<값>`."""
+    parts = line[len(HR_TAG):].split()
+    if len(parts) != 2 or "=" not in parts[1]:
+        raise _card_invalid(f"경화식 주석 줄 형식 오류: {line!r}")
+    try:
+        mid = int(parts[0])
+    except ValueError as e:
+        raise _card_invalid(f"경화식 주석 줄 MID 오류: {line!r}") from e
+    name, val = parts[1].split("=", 1)
+    d = hr.setdefault(mid, {})
+    if name == "kind":
+        if val not in KIND_CODE:
+            raise _card_invalid(f"알 수 없는 경화식: {val!r}")
+        d["hr_kind"] = KIND_CODE[val]
+        return
+    if name not in PARAM_OF:
+        raise _card_invalid(f"알 수 없는 경화식 계수: {name!r}")
+    try:
+        d[name] = float(val)
+    except ValueError as e:
+        raise _card_invalid(f"경화식 계수가 숫자가 아니다: {line!r}") from e
 
 
 # 해석 필드 → plastic_erosion@1 파라미터 (부호)
@@ -212,6 +278,14 @@ def decoded_to_parameters(cards: Sequence[DecodedCard], mid_to_material: Mapping
         if mat is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"MID {c.mid}의 재료 이름 매핑 없음")
         d = dict(c.values)
+        if c.keyword == KW_HARDENING:
+            try:
+                law = law_from_fields(d)
+            except ValueError as e:
+                raise _card_invalid(f"MID {c.mid}: {e}") from e
+            if law is None:
+                raise _card_invalid(f"MID {c.mid}: 경화식 종류(kind) 줄이 없다")
+            continue
         if c.keyword in (KW_024, KW_001):
             for field, param, sign in _TO_PARAM:
                 values[f"{mat}.{param}"] = sign * d[field]
@@ -222,4 +296,22 @@ def decoded_to_parameters(cards: Sequence[DecodedCard], mid_to_material: Mapping
             for field, param, sign in _EROSION_TO_PARAM:
                 if d.get(field, 0.0) != 0.0:
                     values[f"{mat}.{param}"] = sign * d[field]
+    hr_mids = {c.mid for c in cards if c.keyword == KW_HARDENING}
+    for c in cards:
+        if c.keyword == KW_024 and dict(c.values).get("lcss", 0.0) != 0.0 and c.mid not in hr_mids:
+            raise _card_invalid(f"MID {c.mid}: LCSS 곡선 카드는 matfit 경화식 계수 줄(`{HR_TAG.strip()}`) 없이 "
+                                "판독할 수 없다")
+    # 경화식 계수가 있는 재료: 카드의 sigy·etan(곡선 첫 점·0) 대신 계수로 되돌린다.
+    for c in cards:
+        if c.keyword != KW_HARDENING:
+            continue
+        mat = mid_to_material[c.mid]
+        law = law_from_fields(dict(c.values))
+        assert law is not None
+        values.pop(f"{mat}.etan", None)
+        values.pop(f"{mat}.sigma_y", None)
+        for k, v in law.coefficients().items():
+            values[f"{mat}.{k}"] = v
+        if law.eps_max != DEFAULT_EPS_MAX:
+            values[f"{mat}.curve_eps_max"] = law.eps_max
     return ParameterSet.of(values)

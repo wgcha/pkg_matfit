@@ -211,8 +211,10 @@ class RecipeCompiler:
         mode_of = dict(modes)
         base_keys = set(self._project.baseline.as_dict())
         for mat, md in modes:
-            if md in ("plastic", "plastic_erosion") and f"{mat}.sigma_y" not in base_keys:
-                bad(f"baseline.{mat}.sigma_y", f"재료 모드 {md}에는 baseline {mat}.sigma_y가 필요하다")
+            if (md in ("plastic", "plastic_erosion") and f"{mat}.sigma_y" not in base_keys
+                    and f"{mat}.swift_k" not in base_keys):
+                bad(f"baseline.{mat}.sigma_y",
+                    f"재료 모드 {md}에는 baseline {mat}.sigma_y 또는 경화식 계수(swift_k 등)가 필요하다")
             if md == "plastic_erosion" and not any(f"{mat}.{n}" in base_keys for n in EROSION_PARAMS):
                 bad(f"baseline.{mat}", f"재료 모드 plastic_erosion에는 baseline 침식 키가 하나 이상 필요하다: "
                                        f"{', '.join(EROSION_PARAMS)}")
