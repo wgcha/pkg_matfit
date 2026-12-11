@@ -19,6 +19,7 @@ from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS, MeshViewer
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
+from ap_pkg_matfit.ui.pages.material_table import MaterialTable
 from ap_pkg_matfit.ui.pages.bend_conditions import BendConditionTable
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor, PackageEditor
@@ -175,6 +176,13 @@ class ModelPage(QWidget):
         krow.addStretch(1)
         pl.addLayout(krow)
         pl.addWidget(self.pkg_stack, 1)
+        mat_title = QLabel("재료 물성(기준값)")
+        mat_title.setObjectName("cardTitle")
+        pl.addWidget(mat_title)
+        self.material_table = MaterialTable()
+        self.material_table.setMinimumHeight(150)
+        pl.addWidget(self.material_table)
+        self.package_editor.layers_changed.connect(self.refresh_materials)
         prow = QHBoxLayout()
         prow.addWidget(self.pkg_save_btn)
         prow.addWidget(self.pkg_message, 1)
@@ -234,7 +242,7 @@ class ModelPage(QWidget):
         lay = theme.page_layout(self)
         # 소형충격: 시험기(CHIT) — 라이브러리 시험기 + PKG(PCB TIED) 레시피
         self.chit = ChitPanel(app)
-        self.import_panel.on_changed = self.chit.reload_packages
+        self.import_panel.on_changed = lambda: (self.chit.reload_packages(), self.refresh_materials())
         self.sub_tabs = QTabWidget()
         self.pkg_tab_index = self.sub_tabs.addTab(pkg_page, "PKG")
         self.bend_tab_index = self.sub_tabs.addTab(split, "3점굽힘")
@@ -267,6 +275,7 @@ class ModelPage(QWidget):
     def _kind_changed(self) -> None:
         imported = self.kind_combo.currentData() == "imported"
         self.pkg_stack.setCurrentIndex(1 if imported else 0)
+        self.refresh_materials()
 
     def _apply_package(self) -> None:
         """PKG 탭의 현재 값을 프로젝트에 저장(적층 = 매니페스트 패키지, 가져온 모델 = 연결·장착면·배치)."""
@@ -275,6 +284,10 @@ class ModelPage(QWidget):
                 raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
         else:
             self._app.project_service.update_package(self.package_editor.package())
+        vals, clear, errs = self.material_table.values()
+        if errs:
+            raise ValueError("재료 물성: " + " / ".join(errs[:3]))
+        self._app.project_service.update_baseline(vals, clear)
 
     def save_package(self) -> bool:
         """[PKG 저장]: PKG만 저장하고 소형충격 패키지 목록을 갱신한다."""
@@ -290,6 +303,21 @@ class ModelPage(QWidget):
         theme.set_tone(self.pkg_message, "success")
         return True
 
+    def refresh_materials(self) -> None:
+        """재료 물성 표 행: 적층 = 층 표 재료 키·모델, 가져온 모델 = 연결한 재료 키(모델 자동)."""
+        if not hasattr(self, "material_table"):
+            return
+        if self.kind_combo.currentData() == "imported":
+            keys = sorted({lk.material for lk in self.import_panel.links() if lk.mode == "link" and lk.material})
+            rows = [(k, "auto") for k in keys]
+        else:
+            rows = self.package_editor.material_rows()
+        try:
+            base = self._app.project_service.load().baseline.as_dict()
+        except Exception:  # noqa: BLE001
+            base = {}
+        self.material_table.set_rows(rows, base)
+
     def reload_project(self) -> None:
         """프로젝트 매니페스트에서 패키지·지그·케이스 목록을 다시 읽는다(체크 상태 유지)."""
         try:
@@ -300,6 +328,7 @@ class ModelPage(QWidget):
         layered = [p for p in m.packages if getattr(p, "kind", "layered") == "layered"]
         self.package_editor.load(layered[0] if layered else None)
         self.import_panel.reload()
+        self.refresh_materials()
         self.jig_editor.load(m.cases)
         self.bend_conditions.load(m.cases)
         keep = set(checked(self.cases))
