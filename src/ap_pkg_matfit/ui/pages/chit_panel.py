@@ -227,6 +227,29 @@ class ChitPanel(QWidget):
         theme.set_badge(self.rig_board_note, "info")
         self.rig_board_note.setVisible(False)
         hl.addWidget(self.rig_board_note)
+        # 타점 조건: 시험기·팁 고정, 지그·PCB·패키지를 충격 축에 수직인 평면에서 옮긴다
+        self.point_a = self._dspin(-500.0, 500.0, 3)
+        self.point_b = self._dspin(-500.0, 500.0, 3)
+        for sp in (self.point_a, self.point_b):
+            sp.setMaximumWidth(96)
+        self.point_apply_btn = QPushButton("타점 적용")
+        self.point_apply_btn.setToolTip("시험기와 팁은 그대로 두고 지그·PCB·패키지를 옮겨 팁이 이 위치를 치게 합니다.")
+        self.point_new_btn = QPushButton("이 타점으로 조건 추가")
+        self.point_new_btn.setToolTip("현재 초안을 복사해 새 시험 레시피(조건)를 만들고 타점을 적용합니다. "
+                                      "확정 뒤 4. 최적화 계획에서 케이스와 연결합니다.")
+        self.point_box = QGroupBox("타점 조건 — 패키지 중심에서 팁 축까지 [mm] (충격 축 -x면 a = Y, b = Z)")
+        pbl = QHBoxLayout(self.point_box)
+        pbl.addWidget(QLabel("a"))
+        pbl.addWidget(self.point_a)
+        pbl.addWidget(QLabel("b"))
+        pbl.addWidget(self.point_b)
+        pbl.addWidget(self.point_apply_btn)
+        pbl.addWidget(self.point_new_btn)
+        pbl.addStretch(1)
+        hl.addWidget(self.point_box)
+        self.point_apply_btn.clicked.connect(lambda: self.apply_impact_point(self.point_a.value(), self.point_b.value()))
+        self.point_new_btn.clicked.connect(lambda: self.add_impact_condition(self.point_a.value(),
+                                                                             self.point_b.value()))
         hl.addLayout(grid)
         self.diagram = ChitDiagram()            # 입력 변수 도식(포커스된 칸 강조)
         dbox = QGroupBox("변수 도식 — 칸을 누르면 그 값이 빨간 치수선으로 표시됩니다")
@@ -943,9 +966,62 @@ class ChitPanel(QWidget):
             self.rig_board_note.setText(f"시험기 지그·PCB 사용: PCB 파트 {rig_pcb}에 패키지를 붙이고 팁만 새로 만듭니다. "
                                         "지그·PCB 조립(TIED 등)은 시험기 원본을 그대로 씁니다.")
 
+    # ---- 타점 조건
+    def apply_impact_point(self, a: float, b: float) -> bool:
+        """시험기·팁 고정, 지그·PCB·패키지 이동으로 타점을 (a, b)에 맞춘다(폼만 바꾼다, 저장은 미리보기·확정 때)."""
+        if self._draft is None:
+            self._say("먼저 시험 레시피를 고르거나 만드세요.", "warning")
+            return False
+        if self._rig_pcb_hint:
+            self._say("시험기 지그·PCB를 그대로 쓰는 레시피는 지그·PCB를 옮길 수 없어 타점을 바꿀 수 없습니다. "
+                      "PCB를 '대체'로 바꿔 지그·PCB를 생성하세요.", "warning")
+            return False
+        self.set_values(cm.move_impact_point(self.values(), a, b))
+        ta, tb = cm.tip_absolute(self.values())
+        self._say(f"타점 ({a:g}, {b:g}) mm 적용 — 팁 축은 시험기 기준 ({ta:g}, {tb:g})에 고정, "
+                  "지그·PCB·패키지를 옮겼습니다.", "success")
+        return True
+
+    def add_impact_condition(self, a: float, b: float, recipe_id: str | None = None) -> str | None:
+        """현재 초안을 새 레시피(조건)로 복사하고 타점을 적용·저장한다."""
+        if self._draft is None or self.recipes is None:
+            self._say("먼저 시험 레시피를 고르거나 만드세요.", "warning")
+            return None
+        if self._rig_pcb_hint:
+            self.apply_impact_point(a, b)          # 안내 메시지만(시험기 지그·PCB는 옮길 수 없다)
+            return None
+        taken = {self.recipe_combo.itemData(i) for i in range(self.recipe_combo.count())}
+        base = self._draft.recipe_id[:56]
+        n = 2
+        while f"{base}_t{n}" in taken:
+            n += 1
+        rid = recipe_id or f"{base}_t{n}"
+        try:
+            cur = self.current_draft()
+            moved = cm.apply_values(cur, cm.move_impact_point(cm.to_values(cur), a, b))
+            self.recipes.save_draft(replace(moved, recipe_id=rid))
+        except Exception as e:  # noqa: BLE001
+            self._say(describe_error(e), "danger")
+            return None
+        self._draft = None
+        self._reload_recipes()
+        self.select_recipe(rid)
+        self._say(f"조건 추가: {rid} — 타점 ({a:g}, {b:g}) mm. 미리보기·확정 뒤 4. 최적화 계획에서 케이스와 "
+                  "연결하세요.", "success")
+        return rid
+
+    def _sync_point(self) -> None:
+        a, b = cm.impact_point(self.values())
+        for sp, v in ((self.point_a, a), (self.point_b, b)):
+            sp.blockSignals(True)
+            sp.setValue(v)
+            sp.blockSignals(False)
+        self.point_box.setEnabled(not self._rig_pcb_hint)
+
     def _form_changed(self, *_a: object) -> None:
         if self._loading:
             return
+        self._sync_point()
         self._update_tip_mass()
         self._update_visibility()
         self.diagram.set_values({k: sp.value() for k, sp in self.spins.items()})
