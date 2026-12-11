@@ -268,7 +268,7 @@ class TestDataPage(QWidget):
         self.right_tabs.setCurrentIndex(1)
 
     def _scatter_cases_created(self, first: str) -> None:
-        self.refresh_cases(self.scatter._case or first)
+        self.refresh_cases(self.scatter.case_id or first)
         self.project_changed.emit()
 
     def add_case(self) -> None:

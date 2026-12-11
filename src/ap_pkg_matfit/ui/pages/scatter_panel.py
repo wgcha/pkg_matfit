@@ -144,6 +144,11 @@ class ScatterPanel(QWidget):
         self.make_btn.clicked.connect(self.make_cases)
 
     # ---------------------------------------------------------------- 상태
+    @property
+    def case_id(self) -> str | None:
+        """분석 중인 원본 케이스 ID."""
+        return self._case
+
     def set_case(self, case_id: str | None) -> None:
         self._case = case_id
         self._curves = ()
