@@ -362,6 +362,25 @@ class ProjectService:
                                           for c in m.cases))
         return self._mutate(fn)
 
+    def set_jig_materials(self, case_ids: Sequence[str], support: str, punch: str) -> ProjectManifest:
+        """굽힘 지그 재질(rigid|steel|aluminum). 3점굽힘 케이스에만, 강체가 아니면."""
+        from ap_pkg_matfit.domain.specimens import JIG_MATERIALS
+        for name, v in (("support_material", support), ("punch_material", punch)):
+            if v not in JIG_MATERIALS:
+                raise _invalid(f"알 수 없는 지그 재질: {v!r}", name)
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            ids = set(case_ids)
+            missing = sorted(ids - {c.case_id for c in m.cases})
+            if missing:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {missing}")
+            bad = [c.case_id for c in m.cases if c.case_id in ids and c.test_id != "bending.3point@1"]
+            if bad and (support != "rigid" or punch != "rigid"):
+                raise _invalid(f"3점굽힘이 아닌 케이스에는 탄성 지그를 지정할 수 없다: {bad}", "support_material")
+            return replace(m, cases=tuple(replace(c, support_material=support, punch_material=punch)  # type: ignore[arg-type]
+                                          if c.case_id in ids else c for c in m.cases))
+        return self._mutate(fn)
+
     def link_rig_recipe(self, case_ids: Sequence[str], recipe_id: str,
                         recipe_hash: str | None = None) -> ProjectManifest:
         """확정 시험 레시피(최신 또는 지정 해시)를 chit 케이스에 고정한다. chit 아닌 케이스 → INVALID_INPUT."""

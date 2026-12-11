@@ -120,6 +120,32 @@ def impactor_top_node(case: SimulationCase) -> int:
     return int(best[1])
 
 
+JIG_DENSITY = {"steel": 7.85e-9, "aluminum": 2.7e-9}    # t/mm^3
+JIG_INNER_SET_BASE = 301                                  # 탄성 지그 안쪽 면 절점 세트 ID(301 + 지그 순번)
+
+
+def elastic_jigs(case: SimulationCase) -> list:
+    """탄성(steel·aluminum) 굽힘 지그. 강체 지그·임팩터는 제외."""
+    return [j for j in case.geometry.jigs if j.name != "impactor" and getattr(j, "material", "rigid") != "rigid"]
+
+
+def jig_inner_nodes(case: SimulationCase, name: str) -> np.ndarray:
+    """탄성 지그 셸의 안쪽 면(r = R(1-f)) 절점 ID(정렬). 받침은 이 면을 고정, 압자는 이 면에 속도를 준다."""
+    lay = _Layout(case)
+    cyl = next(j for j in lay.jigs if j.name == name)
+    idx = np.unique(_part_node_index(case.mesh, lay.jig_pid[name]))
+    pts = np.asarray(case.mesh.nodes)[idx]
+    r = np.hypot(pts[:, 0] - cyl.center_x, pts[:, 2] - cyl.center_z)
+    r_in = cyl.radius * (1.0 - case.geometry.jig.radial_thickness_fraction)
+    sel = np.abs(r - r_in) <= 1e-6 * max(cyl.radius, 1.0)
+    return np.sort(case.mesh.node_ids[idx][sel])
+
+
+def punch_track_node(case: SimulationCase) -> int:
+    """탄성 압자 변위 기록 절점: 안쪽 면 절점 중 가장 작은 ID(속도가 그대로 걸린다)."""
+    return int(jig_inner_nodes(case, _Layout(case).punches[0])[0])
+
+
 class _Layout:
     """메쉬 파트·세트·지그 순서에서 덱 ID(PID·MID·접촉 순번)를 정한다."""
 
@@ -149,7 +175,10 @@ def _output_mapping(case: SimulationCase) -> OutputMapping:
             (("force_time", "time", "contact_force"),
              ("force_displacement", "impactor_displacement", "contact_force")))
     forces = tuple(ChannelMap("punch_force", "rcforc", lay.contact_id[p], "z", -1.0) for p in lay.punches)
-    disp = ChannelMap("punch_displacement", "rbdout", lay.jig_pid[lay.punches[0]], "z", -1.0)
+    p0 = next(j for j in lay.jigs if j.name == lay.punches[0])
+    disp = (ChannelMap("punch_displacement", "rbdout", lay.jig_pid[p0.name], "z", -1.0)
+            if getattr(p0, "material", "rigid") == "rigid"
+            else ChannelMap("punch_displacement", "nodout", punch_track_node(case), "z", -1.0))
     return OutputMapping(forces + (disp,), (("force_displacement", "punch_displacement", "punch_force"),))
 
 
@@ -181,10 +210,17 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
           _row((0.0, 0.9, 0, 0.0, 0.0, 0, 0, 0))]
     for kw in ("*DATABASE_RCFORC", "*DATABASE_RBDOUT"):
         L += [kw, _hdr(("dt", "binary", "lcur", "ioopt")), _row((dt, 1, 0, 1))]
+    ejigs = elastic_jigs(case)
+    ejig_names = {j.name for j in ejigs}
+    track = None
     if elastic is not None:
+        track = impactor_top_node(case)
+    elif any(j.role == "punch" for j in ejigs):
+        track = punch_track_node(case)
+    if track is not None:
         L += ["*DATABASE_NODOUT", _hdr(("dt", "binary", "lcur", "ioopt")), _row((dt, 1, 0, 1)),
               "*DATABASE_HISTORY_NODE", _hdr(tuple(f"id{i}" for i in range(1, 9))),
-              _row((impactor_top_node(case),))]
+              _row((track,))]
     # 절점: i8, 3×16, i8, i8
     L += ["*NODE", "$#" + "nid".rjust(6) + "".join(n.rjust(16) for n in ("x", "y", "z")) + "tc".rjust(8)
           + "rc".rjust(8)]
@@ -207,9 +243,11 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
     for j in lay.jigs:
         hg = hgid if j.name == "impactor" else 0
         L += ["$# title", j.name, part_hdr, _row((lay.jig_pid[j.name], 2, lay.jig_mid[j.name], 0, hg, 0, 0, 0))]
-    # 강체 지그(변형체 임팩터는 아래 *MAT_ELASTIC)
+    # 강체 지그(변형체 임팩터·탄성 지그는 아래 *MAT_ELASTIC)
     L.append("*MAT_RIGID")
     for j in lay.jigs:
+        if j.name in ejig_names:
+            continue
         ro, e, pr = STEEL
         if j.name == "impactor":
             if elastic is not None:
@@ -223,6 +261,23 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
     if elastic is not None:
         L += ["*MAT_ELASTIC", "$# impactor", _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),
               _row((lay.jig_mid["impactor"], impactor_density(case), elastic[0], elastic[1], 0.0, 0.0, 0.0))]
+    for j in ejigs:
+        e, pr = IMPACTOR_PRESETS[j.material]
+        L += ["*MAT_ELASTIC", f"$# {j.name} {j.material}", _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),
+              _row((lay.jig_mid[j.name], JIG_DENSITY[j.material], e, pr, 0.0, 0.0, 0.0))]
+    # 탄성 지그 안쪽 면 절점 세트: 받침 = 전 자유도 고정, 압자 = x·y 고정 + z 속도
+    for k, j in enumerate(lay.jigs):
+        if j.name not in ejig_names:
+            continue
+        sid = JIG_INNER_SET_BASE + k
+        ids = jig_inner_nodes(case, j.name).tolist()
+        L += ["*SET_NODE_LIST", f"$# {j.name}_inner", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
+              _row((sid, 0.0, 0.0, 0.0, 0.0)), _hdr(tuple(f"nid{i}" for i in range(1, 9)))]
+        L += [_row(tuple(int(n) for n in ids[i:i + 8])) for i in range(0, len(ids), 8)]
+        fixz = 1 if j.role == "support" else 0
+        L += ["*BOUNDARY_SPC_SET", f"$# {j.name}_inner",
+              _hdr(("nsid", "cid", "dofx", "dofy", "dofz", "dofrx", "dofry", "dofrz")),
+              _row((sid, 0, 1, 1, fixz, 0, 0, 0))]
     # 세그먼트 세트(메쉬 ID·이름 그대로)
     for s in mesh.segment_sets:
         L += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
@@ -245,8 +300,14 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
         L += ["*DEFINE_CURVE", _hdr(("lcid", "sidr", "sfa", "sfo", "offa", "offo", "dattyp")),
               _row((1, 0, 1.0, 1.0, 0.0, 0.0, 0)),
               "$#" + "a1".rjust(18) + "o1".rjust(20), _row((0.0, 1.0), 20), _row((end, 1.0), 20)]
-        L += ["*BOUNDARY_PRESCRIBED_MOTION_RIGID", _hdr(("pid", "dof", "vad", "lcid", "sf"))]
-        L += [_row((lay.jig_pid[p], 3, 0, 1, -v)) for p in lay.punches]
+        rigid_p = [p for p in lay.punches if p not in ejig_names]
+        if rigid_p:
+            L += ["*BOUNDARY_PRESCRIBED_MOTION_RIGID", _hdr(("pid", "dof", "vad", "lcid", "sf"))]
+            L += [_row((lay.jig_pid[p], 3, 0, 1, -v)) for p in rigid_p]
+        el_p = [p for p in lay.punches if p in ejig_names]
+        if el_p:
+            L += ["*BOUNDARY_PRESCRIBED_MOTION_SET", _hdr(("nsid", "dof", "vad", "lcid", "sf"))]
+            L += [_row((JIG_INNER_SET_BASE + [j.name for j in lay.jigs].index(p), 3, 0, 1, -v)) for p in el_p]
     elif elastic is not None:
         for p in lay.punches:
             L += ["*INITIAL_VELOCITY_GENERATION",
