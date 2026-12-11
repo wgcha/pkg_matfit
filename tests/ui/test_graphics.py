@@ -19,6 +19,7 @@ def test_mesh_viewer_loads_model_preview_and_redraws_on_rotate(make_window, proj
     win = make_window(app)
     page = win.pages["model"]
     win.tabs.setCurrentWidget(page)
+    page.sub_tabs.setCurrentIndex(page.bend_tab_index)   # 모델 보기는 3점굽힘 하위 탭에 있다
     page.picker.set_path(project.recipe_path)
     page.cases.item(0).setCheckState(Qt.Checked)
     page.generate_btn.click()

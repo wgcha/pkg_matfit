@@ -12,7 +12,7 @@ from tests.fixtures.make_project import make_project
 from tests.ui.conftest import BUDGETS
 from tests.ui.test_ui_smoke import run_worker_thread, submit_auto
 
-TITLES = ("1. 환경", "2. PKG·지그 모델", "3. 시험 케이스·데이터", "4. 최적화 계획", "5. 실행·진행 상황", "6. 결과·리포트")
+TITLES = ("1. 환경", "2. 모델(PKG·시험)", "3. 시험 케이스·데이터", "4. 최적화 계획", "5. 실행·진행 상황", "6. 결과·리포트")
 OK = ("succeeded", "completed_with_warnings")
 
 
@@ -356,3 +356,24 @@ def test_stage_evaluations_follow_variable_count(make_window, project):
     spin.setValue(45)                                          # 직접 바꾼 값
     page.table.item(0, C_KEYS).setText("die.static_e")
     assert page.model.rows[0].max_evaluations == 45
+
+
+def test_model_tab_split_into_pkg_bend_impact(make_window, project):
+    """2. 모델 = PKG / 3점굽힘 / 소형충격. [PKG 저장]은 PKG만 저장하고, 오류면 저장하지 않는다."""
+    app = project.app()
+    page = make_window(app).pages["model"]
+    tabs = [page.sub_tabs.tabText(i) for i in range(page.sub_tabs.count())]
+    assert tabs == ["PKG", "3점굽힘", "소형충격"]
+    assert page.sub_tabs.widget(page.impact_tab_index) is page.chit
+    page.kind_combo.setCurrentIndex(page.kind_combo.findData("imported"))
+    assert page.pkg_stack.currentWidget() is page.import_panel
+    page.kind_combo.setCurrentIndex(page.kind_combo.findData("layered"))
+    ed = page.package_editor
+    ed.set_layer_count(1)
+    assert page.save_package(), page.pkg_message.text()
+    assert [la.name for la in app.project_service.load().packages[0].layers] == ["die"]
+    ed.set_layer_count(3)
+    ed.set_mode(1, "plastic")
+    ed.set_mode(2, "elastic")
+    assert not page.save_package()
+    assert len(app.project_service.load().packages[0].layers) == 1
