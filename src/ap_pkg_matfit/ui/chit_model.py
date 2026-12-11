@@ -48,6 +48,51 @@ def tip_volume_mm3(diameter: float, length: float, cap_radius: float) -> float:
     return max(v, 0.0)
 
 
+# 팁 재질 (E MPa, ν) — 시간 간격 추정용(IMPACTOR_PRESETS와 같은 값). 강체는 시간 간격에 영향 없음.
+def _tip_elastic(material: str) -> tuple[float, float] | None:
+    from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS
+    pr = IMPACTOR_PRESETS.get(material)
+    return None if material == "rigid" or not pr else (float(pr[0]), float(pr[1]))
+
+
+def tip_mesh_summary(values: Mapping[str, Any]) -> str:
+    """폼 값 → 팁 메쉬 요약 한 줄: 분할·층·요소 수, 곡면 면 각, 최소 길이와 팁 시간 간격 추정."""
+    from dataclasses import replace as _rep
+
+    from ap_pkg_matfit.domain.chit_mesh import tip_mesh_plan
+    from ap_pkg_matfit.domain.chit_spec import ChitMeshSpec
+    try:
+        d, L = float(values["tip.diameter_mm"]), float(values["tip.length_mm"])
+        R = float(values.get("tip.cap_radius_mm", 0.0)) or None
+        spec = _rep(ChitMeshSpec(),
+                    tip_axial_size_mm=float(values["mesh.tip_axial_size_mm"]),
+                    tip_quadrant_divisions=int(values["mesh.tip_quadrant_divisions"]),
+                    tip_radial_divisions=int(values["mesh.tip_radial_divisions"]),
+                    tip_cap_size_mm=float(values.get("mesh.tip_cap_size_mm", 0.0)),
+                    tip_cap_angle_deg=float(values.get("mesh.tip_cap_angle_deg", 0.0)),
+                    tip_front_size_mm=float(values.get("mesh.tip_front_size_mm", 0.0)))
+        if d <= 0 or L <= 0 or spec.tip_axial_size_mm <= 0:
+            return "-"
+        p = tip_mesh_plan(d, L, R, spec)
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return "-"
+    face = f"곡면 이웃 면 각 {p.cap_facet_deg:.2g}°" if p.cap_facet_deg is not None else "평팁"
+    txt = (f"원주 {4 * p.quadrant_divisions} · 반경 {p.radial_divisions} · 층 {len(p.tau) - 1} → "
+           f"팁 요소 {p.elements:,} · {face} · 최소 길이 ≈ {p.min_edge_mm:.3g} mm")
+    mat = str(values.get("tip.material", ""))
+    el = _tip_elastic(mat)
+    rho = TIP_DENSITY.get(mat)
+    if el is None or rho is None:
+        txt += " · 강체: 시간 간격 영향 없음"
+    else:
+        e, nu = el
+        c = math.sqrt(e * (1 - nu) / ((1 + nu) * (1 - 2 * nu) * rho))      # mm/s
+        txt += f" · 팁 Δt ≈ {p.min_edge_mm / c:.2e} s"
+    if p.capped:
+        txt += " · 분할 상한 도달(목표보다 거칠다)"
+    return txt
+
+
 def tip_mass_g(values: Mapping[str, Any]) -> float | None:
     """폼 값 → 팁 계산 질량 [g]. 재질 밀도를 모르면 None."""
     rho = TIP_DENSITY.get(str(values.get("tip.material")))
@@ -100,7 +145,10 @@ GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
         _f("mesh.pkg_max_size_n_mm", "패키지 n 최대", 0.0, 10.0),
         _f("mesh.tip_axial_size_mm", "팁 축 방향", 0.0, 100.0),
         Field("mesh.tip_quadrant_divisions", "팁 사분면 분할", 1, 64, 0, True),
-        Field("mesh.tip_radial_divisions", "팁 반경 분할", 1, 64, 0, True))),
+        Field("mesh.tip_radial_divisions", "팁 반경 분할", 1, 64, 0, True),
+        _f("mesh.tip_cap_size_mm", "팁 곡면 요소 (0=끔)", 0.0, 100.0),
+        Field("mesh.tip_cap_angle_deg", "팁 곡면 각도 [°] (0=끔)", 0.0, 44.0, 2),
+        _f("mesh.tip_front_size_mm", "팁 앞면 첫 층 (0=끔)", 0.0, 100.0))),
 )
 FIELDS: dict[str, Field] = {f.key: f for _, _, fs in GROUPS for f in fs}
 _GROUP_TITLES: dict[str, str] = {gk: title.split(" [")[0] for gk, title, _ in GROUPS}
@@ -147,7 +195,8 @@ def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
         v[f"tip.{k}"] = float(getattr(c.tip, k))
     v["tip.cap_radius_mm"] = float(c.tip.cap_radius_mm or 0.0)
     m = c.mesh
-    for k in ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm", "pkg_max_size_n_mm", "tip_axial_size_mm"):
+    for k in ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm", "pkg_max_size_n_mm", "tip_axial_size_mm",
+              "tip_cap_size_mm", "tip_cap_angle_deg", "tip_front_size_mm"):
         v[f"mesh.{k}"] = float(getattr(m, k))
     v["mesh.tip_quadrant_divisions"] = int(m.tip_quadrant_divisions)
     v["mesh.tip_radial_divisions"] = int(m.tip_radial_divisions)
@@ -205,7 +254,8 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
                   **pk(c.tip, "tip", ("diameter_mm", "length_mm", "initial_gap_mm", "offset_a_mm", "offset_b_mm")))
     mesh = replace(c.mesh, **pk(c.mesh, "mesh", ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm",
                                                 "pkg_max_size_n_mm", "tip_axial_size_mm",
-                                                "tip_quadrant_divisions", "tip_radial_divisions")))
+                                                "tip_quadrant_divisions", "tip_radial_divisions",
+                                                "tip_cap_size_mm", "tip_cap_angle_deg", "tip_front_size_mm")))
     chit = replace(c, load_type=str(values.get("load_type", c.load_type)),  # type: ignore[arg-type]
                    side=str(values.get("side", c.side)),  # type: ignore[arg-type]
                    supports=supports if (c.supports is not None or supports != _support(c)) else None,

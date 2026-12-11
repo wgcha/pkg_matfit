@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from ap_pkg_matfit.domain.chit_geometry import build_assembly, default_spec, validate_chit
+from ap_pkg_matfit.domain.chit_geometry import NEW_DRAFT_MESH, build_assembly, default_spec, validate_chit
 from ap_pkg_matfit.domain.chit_mesh import mesh_chit
 from ap_pkg_matfit.domain.chit_spec import (
     ChitAssembly, IdPlan, LoadType, RigRecipe, RigRecipeDraft, Side, package_geometry_hash, recipe_hash,
@@ -199,6 +199,7 @@ class RigRecipeService:
         rec = self._rigs.get(rig_id)
         self._package(package_id)
         chit = default_spec(rec.model.parts, rec.config, load_type, side, rec.model.materials)
+        chit = replace(chit, mesh=NEW_DRAFT_MESH)       # 새 초안: 팁 곡면 매끄러운 메쉬 기본값
         return RigRecipeDraft(recipe_id, rec.config, package_id, chit)
 
     def save_draft(self, draft: RigRecipeDraft) -> ArtifactRef:

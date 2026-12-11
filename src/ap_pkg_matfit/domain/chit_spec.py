@@ -4,11 +4,11 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from .geometry import PackageSpec
-from .hashing import content_hash, to_jsonable
+from .hashing import OMIT_DEFAULT, content_hash, to_jsonable
 from .mesh import CheckResult
 from .rig import IdUse, ImpactAxis, RigConfig, RigPart, Vec3
 from .specimens import ImpactorSpec
@@ -87,6 +87,12 @@ class ChitMeshSpec:
     tip_radial_divisions: int = 3
     tip_axial_size_mm: float = 1.0
     tip_core_fraction: float = 0.5
+    # 팁 곡면(타격면) 매끄러움(0 = 끔, 기본값은 저장·해시에서 생략 → 예전 레시피 메쉬 그대로).
+    # 곡면 목표 요소 크기·각도 허용치(이웃 면 법선 각)로 원주·반경 분할을 자동으로 늘리고,
+    # 앞면 첫 층 두께에서 축 방향 요소 크기까지 1.25배씩 키운다.
+    tip_cap_size_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
+    tip_cap_angle_deg: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
+    tip_front_size_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
     max_aspect_ratio: float = 20.0
     min_scaled_jacobian: float = 0.2
     gap_tolerance_mm: float = 1e-4
