@@ -19,6 +19,7 @@ from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS, MeshViewer
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
+from ap_pkg_matfit.ui.pages.bend_conditions import BendConditionTable
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor, PackageEditor
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
@@ -189,7 +190,14 @@ class ModelPage(QWidget):
         jl = theme.page_layout(jig_tab)
         jl.setContentsMargins(0, 8, 0, 0)
         jl.addWidget(self.jig_editor, 1)
+        self.bend_conditions = BendConditionTable(app.project_service)
+        cond_tab = QWidget()
+        ctl = theme.page_layout(cond_tab)
+        ctl.setContentsMargins(0, 8, 0, 0)
+        ctl.addWidget(self.bend_conditions, 1)
+        self.bend_conditions.changed.connect(self._conditions_changed)
         self.edit_tabs = QTabWidget()
+        self.edit_tabs.addTab(cond_tab, "위치 조건")
         self.edit_tabs.addTab(jig_tab, "지그·하중")
         self.edit_tabs.addTab(gen, "모델 생성·진행")
         setup, sl = theme.card("3점굽힘 모델", "지그·하중을 고친 뒤 [모델 생성]을 누르면 PKG와 함께 프로젝트에 "
@@ -241,6 +249,21 @@ class ModelPage(QWidget):
         self.model_combo.activated.connect(lambda _i: self.show_model(self.model_combo.currentIndex()))
         self.deck_btn.clicked.connect(self._open_deck)
 
+    def _conditions_changed(self) -> None:
+        """조건 추가·삭제·변경 → 케이스 목록(모델 생성 대상)과 지그 편집기를 다시 읽는다."""
+        try:
+            m = self._app.project_service.load()
+        except Exception:  # noqa: BLE001
+            return
+        self.jig_editor.load(m.cases)
+        keep = set(checked(self.cases))
+        self.cases.clear()
+        for c in m.cases:
+            it = QListWidgetItem(c.case_id)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if c.case_id in keep else Qt.Unchecked)
+            self.cases.addItem(it)
+
     def _kind_changed(self) -> None:
         imported = self.kind_combo.currentData() == "imported"
         self.pkg_stack.setCurrentIndex(1 if imported else 0)
@@ -278,6 +301,7 @@ class ModelPage(QWidget):
         self.package_editor.load(layered[0] if layered else None)
         self.import_panel.reload()
         self.jig_editor.load(m.cases)
+        self.bend_conditions.load(m.cases)
         keep = set(checked(self.cases))
         self.cases.clear()
         for c in m.cases:

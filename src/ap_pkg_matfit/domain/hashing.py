@@ -13,6 +13,9 @@ import numpy as np
 from .errors import ErrorCode, MatfitError
 
 
+OMIT_DEFAULT = "omit_default"
+
+
 def to_jsonable(obj: object) -> object:
     if obj is None or isinstance(obj, (bool, str)) and not isinstance(obj, Enum):
         return obj
@@ -29,7 +32,9 @@ def to_jsonable(obj: object) -> object:
     if isinstance(obj, float):
         return obj + 0.0 if math.isfinite(obj) else None  # -0.0 → 0.0 (해시 안정)
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return {f.name: to_jsonable(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
+        # OMIT_DEFAULT 필드는 기본값이면 빼서, 필드를 새로 더해도 예전 저장 파일·해시가 그대로이게 한다
+        return {f.name: to_jsonable(getattr(obj, f.name)) for f in dataclasses.fields(obj)
+                if not (f.metadata.get(OMIT_DEFAULT) and getattr(obj, f.name) == f.default)}
     if isinstance(obj, (list, tuple)):
         return [to_jsonable(v) for v in obj]
     if isinstance(obj, dict):

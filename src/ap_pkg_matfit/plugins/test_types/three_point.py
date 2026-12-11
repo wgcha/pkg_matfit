@@ -60,6 +60,7 @@ class ThreePointBending:
             output_request=OutputRequest(tuple(ChannelRequest(n, end / _SAMPLES) for n in _CHANNELS)),
             orientation=case.orientation,
             flexure=FlexureGeometry(span_mm=jig.support_span_mm, width_mm=0.0, thickness_mm=0.0),
+            bend_line=case.bend_line, span_offset_mm=float(case.span_offset_mm),
         )
 
     def profile(self, case: CaseSpec) -> MetricProfile:

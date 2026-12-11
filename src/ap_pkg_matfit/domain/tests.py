@@ -4,13 +4,14 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal, Protocol
 
 from .curves import FailureRule, FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
-from .specimens import CaseSpec, ImpactorSpec
+from .hashing import OMIT_DEFAULT
+from .specimens import BEND_LINES, BendLine, CaseSpec, ImpactorSpec
 
 # 표준 굽힘 프로필의 span 중앙 초기 gap(설계서 §1, 이슈 요구 0.01 mm)
 STANDARD_BENDING_GAP_MM: float = 0.01
@@ -73,6 +74,8 @@ class TestSetup:
     orientation: Literal["front", "rear"]
     flexure: FlexureGeometry | None
     impactor: ImpactorSpec | None = None
+    bend_line: BendLine = field(default="along_width", metadata={OMIT_DEFAULT: True})
+    span_offset_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
 
 # 케이스별로 덮어쓸 수 있는 지그 치수(mm). profile_id·initial_gap_mm·허용차는 제외.
@@ -172,6 +175,13 @@ def validate_case(
                                  f"{jig.initial_gap_mm!r}"))
         if jig_check is not None:
             issues.extend(jig_check(jig))
+    if case.bend_line not in BEND_LINES:
+        issues.append(_issue("bend_line", f"알 수 없는 굽힘선: {case.bend_line!r}"))
+    off = case.span_offset_mm
+    if isinstance(off, bool) or not isinstance(off, (int, float)) or not math.isfinite(off):
+        issues.append(_issue("span_offset_mm", f"유한한 값이어야 한다: {off!r}"))
+    if test_ref != "bending.3point@1" and (case.bend_line != "along_width" or off != 0.0):
+        issues.append(_issue("bend_line", "굽힘선·스팬 이동은 bending.3point@1 케이스에서만 쓸 수 있다"))
     load = dict(case.load)
     for key in load_keys:
         v = load.get(key)

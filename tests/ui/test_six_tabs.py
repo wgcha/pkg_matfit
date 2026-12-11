@@ -377,3 +377,28 @@ def test_model_tab_split_into_pkg_bend_impact(make_window, project):
     ed.set_mode(2, "elastic")
     assert not page.save_package()
     assert len(app.project_service.load().packages[0].layers) == 1
+
+
+def test_bend_conditions_add_edit_fit_flag_and_delete(make_window, project):
+    """3점굽힘 > 위치 조건: 조건 추가(케이스 복사) → 앞/뒤·굽힘선·스팬 이동·피팅 기준 저장 → 삭제."""
+    app = project.app()
+    page = make_window(app).pages["model"]
+    t = page.bend_conditions
+    base = [c.case_id for c in app.project_service.load().cases if c.test_id == "bending.3point@1"]
+    assert base and [c.case_id for c in t.cases] == base
+    t.table.selectRow(0)
+    cid = t.add_condition()
+    assert cid and cid in [c.case_id for c in app.project_service.load().cases]
+    assert page.cases.findItems(cid, Qt.MatchExactly)               # 모델 생성 케이스 목록도 갱신
+    t.set_row(cid, side="rear", offset=1.0, fit=False)
+    c = app.project_service.load().case(cid)
+    assert (c.orientation, c.span_offset_mm, c.role) == ("rear", 1.0, "validation")
+    t.set_row(cid, line="along_length")
+    assert app.project_service.load().case(cid).bend_line == "along_length"
+    # 지그·하중 적용이 위치 조건을 되돌리지 않는다
+    page.jig_editor.apply(app.project_service)
+    assert app.project_service.load().case(cid).bend_line == "along_length"
+    t.table.selectRow(t.row_of(cid))
+    t.confirm = lambda _t: True
+    assert t.delete_selected()
+    assert app.project_service.load().case(cid) is None

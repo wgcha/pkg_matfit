@@ -4,11 +4,12 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
+from .hashing import OMIT_DEFAULT
 from .package_import import ImportedPackage, PackageKind, validate_imported_config
 from .tests import JigProfile, TestSetup
 
@@ -89,6 +90,9 @@ class Geometry:
     flexure: FlexureGeometry
     jig: JigProfile                          # 사용한 지그 프로필: 메쉬 분할·검사 허용차의 출처
     chit: ChitAssembly | None = None         # impact.chit@1 조립 형상(정준 좌표). 그 외 None
+    # 3점굽힘 안착: along_length면 length_mm·width_mm가 PKG 폭·길이(span 방향이 x). 지그 x = span_offset_mm 기준
+    bend_line: str = field(default="along_width", metadata={OMIT_DEFAULT: True})
+    span_offset_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
 
 def _pos(x: object) -> bool:
@@ -184,8 +188,19 @@ def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
         v = getattr(jig, f)
         if not (isinstance(v, (int, float)) and math.isfinite(v) and v >= 0):
             bad(f"jig.{f}", "0 이상 유한값이어야 한다")
-    if _pos(pkg.length_mm) and _pos(jig.support_span_mm) and jig.support_span_mm >= pkg.length_mm:
-        bad("jig.support_span_mm", "지지 span은 시편 길이보다 작아야 한다")
+    span_len = pkg.width_mm if setup.bend_line == "along_length" else pkg.length_mm
+    if setup.bend_line not in ("along_width", "along_length"):
+        bad("setup.bend_line", f"알 수 없는 굽힘선: {setup.bend_line!r}")
+    off = setup.span_offset_mm
+    if not (isinstance(off, (int, float)) and math.isfinite(off)):
+        bad("setup.span_offset_mm", "유한한 값이어야 한다")
+        off = 0.0
+    if _pos(span_len) and _pos(jig.support_span_mm):
+        if jig.support_span_mm >= span_len:
+            bad("jig.support_span_mm", "지지 span은 시편의 span 방향 길이보다 작아야 한다")
+        elif jig.support_span_mm / 2.0 + abs(off) >= span_len / 2.0:
+            bad("setup.span_offset_mm", f"스팬 이동 {off:g} mm면 지지 지그가 시편 밖으로 나간다 "
+                                        f"(|이동| < {(span_len - jig.support_span_mm) / 2.0:g} mm)")
     if jig.kind == "four_point":
         ls = jig.load_span_mm
         if not _pos(ls) or not ls < jig.support_span_mm:
@@ -217,25 +232,30 @@ def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
         z.append(z[-1] + float(la.thickness_mm))
     total = z[-1]
 
-    jl = jig.jig_length_mm if jig.jig_length_mm > 0 else pkg.width_mm + 2.0
-    y0 = pkg.width_mm / 2.0 - jl / 2.0
-    y1 = pkg.width_mm / 2.0 + jl / 2.0
+    # 굽힘선이 길이 방향이면 span 방향(x)이 PKG 폭이 된다(형상은 x = span 방향, y = 굽힘선 방향 그대로)
+    along_length = setup.bend_line == "along_length"
+    length = float(pkg.width_mm if along_length else pkg.length_mm)
+    width = float(pkg.length_mm if along_length else pkg.width_mm)
+    off = float(setup.span_offset_mm)
+    jl = jig.jig_length_mm if jig.jig_length_mm > 0 else width + 2.0
+    y0 = width / 2.0 - jl / 2.0
+    y1 = width / 2.0 + jl / 2.0
     half = jig.support_span_mm / 2.0
     rs = float(jig.support_radius_mm)
     rp = float(jig.punch_radius_mm)
     pz = total + float(jig.initial_gap_mm) + rp
     jigs = [
-        RigidCylinder("support_left", "support", -half, -rs, rs, y0, y1),
-        RigidCylinder("support_right", "support", half, -rs, rs, y0, y1),
+        RigidCylinder("support_left", "support", off - half, -rs, rs, y0, y1),
+        RigidCylinder("support_right", "support", off + half, -rs, rs, y0, y1),
     ]
     if jig.kind == "four_point":
         lh = float(jig.load_span_mm) / 2.0  # type: ignore[arg-type]
-        jigs += [RigidCylinder("punch_left", "punch", -lh, pz, rp, y0, y1),
-                 RigidCylinder("punch_right", "punch", lh, pz, rp, y0, y1)]
+        jigs += [RigidCylinder("punch_left", "punch", off - lh, pz, rp, y0, y1),
+                 RigidCylinder("punch_right", "punch", off + lh, pz, rp, y0, y1)]
     elif jig.kind == "compact_impact":
-        jigs.append(RigidCylinder("impactor", "punch", 0.0, pz, rp, y0, y1))
+        jigs.append(RigidCylinder("impactor", "punch", off, pz, rp, y0, y1))
     else:
-        jigs.append(RigidCylinder("punch", "punch", 0.0, pz, rp, y0, y1))
+        jigs.append(RigidCylinder("punch", "punch", off, pz, rp, y0, y1))
 
     return Geometry(
         package_id=pkg.package_id,
@@ -243,15 +263,17 @@ def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
         orientation=setup.orientation,
         layers=layers,
         layer_z=tuple(z),
-        length_mm=float(pkg.length_mm),
-        width_mm=float(pkg.width_mm),
+        length_mm=length,
+        width_mm=width,
         jigs=tuple(jigs),
         initial_gap_mm=float(jig.initial_gap_mm),
         flexure=FlexureGeometry(
             span_mm=float(jig.support_span_mm),
-            width_mm=float(pkg.width_mm),
+            width_mm=width,
             thickness_mm=total,
             load_span_mm=None if jig.kind != "four_point" else float(jig.load_span_mm),  # type: ignore[arg-type]
         ),
         jig=jig,
+        bend_line=setup.bend_line,
+        span_offset_mm=off,
     )

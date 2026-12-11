@@ -84,7 +84,7 @@ def test_new_field_defaults():
     pi = PartInfo(1, "tip", "impactor", None, None)
     assert pi.role == "impactor"
     assert "chit" in {f.name for f in dataclasses.fields(Geometry)}
-    assert dataclasses.fields(Geometry)[-1].default is None
+    assert next(f for f in dataclasses.fields(Geometry) if f.name == "chit").default is None
 
 
 def test_rig_recipe_roundtrip_decode():
