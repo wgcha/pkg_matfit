@@ -1,4 +1,4 @@
-"""CHIT 시험기 서브탭("2. PKG·지그 모델" 안)과 최적화 계획 탭의 케이스 ↔ 시험 레시피 연결 표.
+"""소형충격(CHIT) 서브탭("2. 모델" 안)과 최적화 계획 탭의 케이스 ↔ 시험 레시피 연결 표.
 
 흐름: 시험기 .k 가져오기(또는 대역 시험기) → 파트 역할(고정/대체/제외)·인터페이스(둘 다 바꾸면 바로 저장) →
 [새 시험 레시피] → 지지/받침판/PCB/패키지 위치/팁/메쉬 칸 → [미리보기 생성](3D: 고정 시험기 회색 + 생성 파트 색,
@@ -168,7 +168,7 @@ class ChitPanel(QWidget):
         for k, v in cm.SIDE_LABELS.items():
             self.side_combo.addItem(v, k)
         self.package_combo = QComboBox()        # 단계 9: 시험 레시피 패키지(적층·가져온 모델)
-        self.package_combo.setToolTip("시험 레시피가 쓰는 패키지. 가져온 모델(.k)은 PKG·지그 모델 탭에서 가져옵니다.")
+        self.package_combo.setToolTip("시험 레시피가 쓰는 패키지. 가져온 모델(.k)은 2. 모델 > PKG 탭에서 만듭니다.")
         self.rot_combo = QComboBox()
         self.rot_combo.addItem("0°", 0)
         self.rot_combo.addItem("90°", 90)
@@ -293,7 +293,7 @@ class ChitPanel(QWidget):
         self.tabs.addTab(rig_tab, "① 시험기 가져오기·역할")
         self.tabs.addTab(spec_tab, "② 지그·PCB·팁")
         self.tabs.addTab(list_tab, "③ 확정 목록")
-        setup, setl = theme.card("시험기(CHIT)", "시험기 .k는 고정 · 팁·지그·PCB·패키지만 파라미터 → 생성·검사 → "
+        setup, setl = theme.card("소형충격(CHIT)", "시험기 .k는 고정 · 팁·지그·PCB·패키지만 파라미터 → 생성·검사 → "
                                               "확정한 시험 레시피 위에서 물성 최적화", spacing=8)
         setl.addWidget(self.tabs, 1)
         brow = QHBoxLayout()

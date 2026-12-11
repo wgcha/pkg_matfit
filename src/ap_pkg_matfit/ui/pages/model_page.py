@@ -1,4 +1,6 @@
-"""PKG·지그 모델 탭: 패키지 치수·층(1~10, 층별 재료 모델), 시험 종류별 지그 치수·충격체·하중 조건 편집,
+"""2. 모델 탭: 하위 탭 PKG(파라미터 적층 또는 상세 .k 가져오기) / 3점굽힘 / 소형충격(CHIT).
+
+3점굽힘: 시험 종류별 지그 치수·충격체·하중 조건 편집,
 [모델 생성](고친 치수를 자동 저장한 뒤 model_only 제출), 3D 메쉬 뷰어·xz 단면 그림, 메쉬 검사 결과(배지·표).
 
 편집 값 검사는 `ProjectService.update_package`/`set_jig_overrides`/`set_impactor`/`update_case`가 한다."""
@@ -150,34 +152,48 @@ class ModelPage(QWidget):
         gl.addWidget(self.cases)
         gl.addWidget(self.message)
         gl.addWidget(self.panel, 1)
-        pkg_tab = QWidget()
-        pl = theme.page_layout(pkg_tab)
-        pl.setContentsMargins(0, 8, 0, 0)
-        # 단계 9: 패키지 종류(적층 = 기존 층 편집 / 가져온 모델 = 사내 패키지 .k 가져오기)
+        # ---- 2단계 하위 탭: PKG / 3점굽힘 / 소형충격. PKG는 한 번 만들어 두 시험이 같이 쓴다.
+        # PKG: 파라미터 적층(층 두께·재료) 또는 상세 .k 가져오기 중 택1
         self.kind_combo = QComboBox()
-        self.kind_combo.addItem("적층(층 두께·재료)", "layered")
-        self.kind_combo.addItem("가져온 모델(패키지 .k)", "imported")
+        self.kind_combo.addItem("파라미터 적층(층 두께·재료)", "layered")
+        self.kind_combo.addItem("상세 모델 가져오기(패키지 .k)", "imported")
         self.import_panel = PackageImportPanel(app)
         self.pkg_stack = QStackedWidget()
         self.pkg_stack.addWidget(self.package_editor)
         self.pkg_stack.addWidget(self.import_panel)
+        self.pkg_save_btn = QPushButton("PKG 저장")
+        theme.set_role("primary", self.pkg_save_btn)
+        self.pkg_message = QLabel("")
+        self.pkg_message.setWordWrap(True)
+        theme.muted(self.pkg_message)
+        pkg_card, pl = theme.card("PKG", "파라미터로 층을 쌓거나 상세 패키지 .k를 가져옵니다. 저장한 PKG는 "
+                                         "3점굽힘과 소형충격에서 조건별로 안착해 씁니다.", spacing=8)
         krow = QHBoxLayout()
-        krow.addWidget(QLabel("패키지 종류"))
+        krow.addWidget(QLabel("만드는 방법"))
         krow.addWidget(self.kind_combo)
         krow.addStretch(1)
         pl.addLayout(krow)
         pl.addWidget(self.pkg_stack, 1)
+        prow = QHBoxLayout()
+        prow.addWidget(self.pkg_save_btn)
+        prow.addWidget(self.pkg_message, 1)
+        pl.addLayout(prow)
+        pkg_page = QWidget()
+        ppl = theme.page_layout(pkg_page)
+        ppl.addWidget(pkg_card, 1)
         self.kind_combo.currentIndexChanged.connect(lambda _i: self._kind_changed())
+        self.pkg_save_btn.clicked.connect(self.save_package)
+
+        # 3점굽힘: 지그·하중 + 모델 생성(가운데) / 모델 보기·메쉬 검사(오른쪽)
         jig_tab = QWidget()
         jl = theme.page_layout(jig_tab)
         jl.setContentsMargins(0, 8, 0, 0)
         jl.addWidget(self.jig_editor, 1)
         self.edit_tabs = QTabWidget()
-        self.edit_tabs.addTab(pkg_tab, "PKG 치수·층")
         self.edit_tabs.addTab(jig_tab, "지그·하중")
         self.edit_tabs.addTab(gen, "모델 생성·진행")
-        setup, sl = theme.card("PKG·지그 모델", "치수·층·지그를 고친 뒤 [모델 생성]을 누르면 고친 값을 프로젝트에 "
-                                              "저장하고 해석 모델을 만들어 검사합니다.", spacing=8)
+        setup, sl = theme.card("3점굽힘 모델", "지그·하중을 고친 뒤 [모델 생성]을 누르면 PKG와 함께 프로젝트에 "
+                                            "저장하고 해석 모델을 만들어 검사합니다.", spacing=8)
         sl.addWidget(self.edit_tabs, 1)
         arow = QHBoxLayout()
         arow.addWidget(self.generate_btn)
@@ -208,11 +224,13 @@ class ModelPage(QWidget):
         split.setSizes([560, 720])
         self._model_view = right
         lay = theme.page_layout(self)
+        # 소형충격: 시험기(CHIT) — 라이브러리 시험기 + PKG(PCB TIED) 레시피
         self.chit = ChitPanel(app)
         self.import_panel.on_changed = self.chit.reload_packages
         self.sub_tabs = QTabWidget()
-        self.sub_tabs.addTab(split, "PKG·지그 모델")
-        self.sub_tabs.addTab(self.chit, "시험기(CHIT)")
+        self.pkg_tab_index = self.sub_tabs.addTab(pkg_page, "PKG")
+        self.bend_tab_index = self.sub_tabs.addTab(split, "3점굽힘")
+        self.impact_tab_index = self.sub_tabs.addTab(self.chit, "소형충격")
         lay.addWidget(self.sub_tabs, 1)
         self._set_checks(None)
         if not self.picker.path() and self.picker.combo.count() > 1:
@@ -224,10 +242,30 @@ class ModelPage(QWidget):
         self.deck_btn.clicked.connect(self._open_deck)
 
     def _kind_changed(self) -> None:
-        """가져온 모델은 CHIT 전용(적층 모델 생성 대상 아님) → 오른쪽 모델 보기를 숨기고 가져오기 패널을 넓게."""
         imported = self.kind_combo.currentData() == "imported"
         self.pkg_stack.setCurrentIndex(1 if imported else 0)
-        self._model_view.setVisible(not imported)
+
+    def _apply_package(self) -> None:
+        """PKG 탭의 현재 값을 프로젝트에 저장(적층 = 매니페스트 패키지, 가져온 모델 = 연결·장착면·배치)."""
+        if self.kind_combo.currentData() == "imported":
+            if not self.import_panel.apply():
+                raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
+        else:
+            self._app.project_service.update_package(self.package_editor.package())
+
+    def save_package(self) -> bool:
+        """[PKG 저장]: PKG만 저장하고 소형충격 패키지 목록을 갱신한다."""
+        try:
+            self._apply_package()
+        except Exception as e:  # noqa: BLE001
+            self.pkg_message.setText(describe_error(e))
+            theme.set_tone(self.pkg_message, "danger")
+            return False
+        self.reload_project()
+        self.chit.reload_packages()
+        self.pkg_message.setText("PKG 저장됨 — 3점굽힘·소형충격에서 씁니다.")
+        theme.set_tone(self.pkg_message, "success")
+        return True
 
     def reload_project(self) -> None:
         """프로젝트 매니페스트에서 패키지·지그·케이스 목록을 다시 읽는다(체크 상태 유지)."""
@@ -252,11 +290,7 @@ class ModelPage(QWidget):
         """[모델 생성]: 패키지 → 지그·충격체·하중을 자동 저장한 뒤 model_only 제출."""
         svc = self._app.project_service
         try:
-            if self.kind_combo.currentData() == "imported":
-                if not self.import_panel.apply():
-                    raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
-            else:
-                svc.update_package(self.package_editor.package())
+            self._apply_package()
             done = self.jig_editor.apply(svc)
         except Exception as e:  # noqa: BLE001
             self.apply_message.setText(describe_error(e))

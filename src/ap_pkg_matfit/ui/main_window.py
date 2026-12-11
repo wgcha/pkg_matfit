@@ -1,4 +1,4 @@
-"""메인 창: 6탭(환경·PKG·지그 모델·시험 데이터·최적화 계획·실행·진행 상황·결과 리포트)과 EventBridge 연결."""
+"""메인 창: 6탭(환경·모델(PKG·3점굽힘·소형충격)·시험 데이터·최적화 계획·실행·진행 상황·결과 리포트)과 EventBridge 연결."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -24,7 +24,7 @@ from ap_pkg_matfit.ui.pages.test_data_page import TestDataPage
 from ap_pkg_matfit.ui.view_models import format_summary, is_terminal
 
 _REFRESH_ON = (MessageCode.REPORT_WRITTEN, MessageCode.PUBLISHED, MessageCode.APPROVAL_RECORDED)
-TABS = (("env", "1. 환경"), ("model", "2. PKG·지그 모델"), ("data", "3. 시험 케이스·데이터"),
+TABS = (("env", "1. 환경"), ("model", "2. 모델(PKG·시험)"), ("data", "3. 시험 케이스·데이터"),
         ("stage", "4. 최적화 계획"), ("monitor", "5. 실행·진행 상황"), ("report", "6. 결과·리포트"))
 
 

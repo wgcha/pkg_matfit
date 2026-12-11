@@ -119,7 +119,7 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 | 탭 | 하는 일 | 서비스 호출 |
 | --- | --- | --- |
 | 1. 환경 | 프로필 선택·환경 점검, 솔버 실행 프로필 등록·수정·삭제(하위 탭), 최근 프로젝트(고정 항목 위 + 최근 10개, 이름·경로·없는 경로 회색 "(없음)", 열기·고정/고정 해제·목록에서 제거·없는 경로 정리), 템플릿 3종으로 [새 프로젝트 만들기]. 고급: 작업당 코어·최대 동시 작업 수(프로젝트 덮어쓰기), 적응형 탐색(`adaptive_lhs@1`) 체크, [설정 저장] 하나로 실행 설정 + (레시피를 골랐으면) 레시피 최적화기 반영 | `check_environment`, `user_settings`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
-| 2. PKG·지그 모델 | 길이·폭, 층 1~10(이름·두께·재료 키·재료 모델 자동/MAT_001/MAT_024/+EROSION), 시험 종류별 지그 치수(0 = 프로필 기본), 충격체 재질, 케이스별 속도·질량 → [모델 생성](고친 치수를 자동 저장한 뒤 model_only 제출), 3D·xz 단면 | `update_package`, `set_jig_overrides`(종류별 통째 교체), `set_impactor`, `update_case`, `submit(model_only)` |
+| 2. 모델(PKG / 3점굽힘 / 소형충격) | 길이·폭, 층 1~10(이름·두께·재료 키·재료 모델 자동/MAT_001/MAT_024/+EROSION), 시험 종류별 지그 치수(0 = 프로필 기본), 충격체 재질, 케이스별 속도·질량 → [모델 생성](고친 치수를 자동 저장한 뒤 model_only 제출), 3D·xz 단면 | `update_package`, `set_jig_overrides`(종류별 통째 교체), `set_impactor`, `update_case`, `submit(model_only)` |
 | 3. 시험 케이스·데이터 | 케이스 추가·복제·삭제, CSV(CP949/UTF-8, 쉼표·탭·공백) 판독(파일을 고르면 자동 미리보기), 열·단위·부호 매핑, 끝점 = 추천 끝점이 기본(스핀박스·그래프 클릭으로 조정), 유효 구간 실선·잘린 구간 점선·파손점, [데이터 등록] 시 종료 시간 자동 | `preview_table`, `import_table`, `add_case`/`copy_case`/`delete_case` |
 | 4. 최적화 계획 | 레시피를 고르면 자동으로 불러와 검증. Stage 표 편집(시험·케이스·키·평가 횟수·게이트·직렬/병렬·Lock 출력/참조·Lock 확정), Wave 미리보기, [저장](저장 + 자동 검증, 결과는 버튼 옆 배지·검사 카드), [이 계획으로 실행](저장 → 검증, 오류면 멈춤 → 제출 → 5번 탭으로 이동해 그 실행 선택), 단독 Stage 실행(기존 피팅 화면) | `ui/stage_model.py` → `save_recipe` → `validate_recipe` → `submit`, `stage_waves` |
 | 5. 실행·진행 상황 | 실행 목록(진행 중·끝난 실행 최신순, 시작 시각·레시피·종류·상태; 고르면 그 실행을 보여 주고 이벤트를 처음부터 이어받음), 플로차트(같은 Wave는 한 열에 세로로), 오버레이·수렴·최적 파라미터, [취소]·[이어서 실행], `awaiting_lock`일 때 [결과 확정 → 다음 Stage] | `list_runs`, `events`, `stage_table`, `confirm_lock`, `resume` |
@@ -133,7 +133,7 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 - matplotlib 폰트는 설치된 것만(`Malgun Gothic` → `맑은 고딕` → `DejaVu Sans`), 수식 눈금은 DejaVu Sans(U+2212 글리프).
 ### 4.2 CHIT 시험기 화면 (단계 8, 계약 `contracts/stage8-chit.md` Q6)
 
-- 2. PKG·지그 모델 탭 → 하위 탭 "시험기(CHIT)"(`ui/pages/chit_panel.py`, 계산 없는 보조는 `ui/chit_model.py`).
+- 2. 모델 탭 → 하위 탭 "소형충격"(CHIT)(`ui/pages/chit_panel.py`, 계산 없는 보조는 `ui/chit_model.py`).
   - ① 시험기 가져오기·역할: `.k` 가져오기 또는 [대역 시험기 사용](`App.standin_rig`). 파트 표(PID·이름·요소·절점·bbox·출처·역할 콤보: 고정/대체/제외, 바꾸면 즉시 `rigs.set_roles`), 인터페이스(충격 축·장착 파트·중심·하중 측정 → 값을 바꾸면 400 ms 뒤 자동 `rigs.set_interface`, 저장 버튼 없음), 판독 경고, 최신 확정본 `rig_fixed.json`의 제외·삭제 보고. 메쉬 없는 요약본은 "메쉬 없음 — 검토만 가능, 실행 불가" 배지.
   - ② 지그·PCB·팁: [새 시험 레시피](초안), 하중(압축/굽힘)·면(front/rear), 지지 L/R·받침판·PCB·패키지 위치·팁·메쉬 크기 파라미터. 케이스 질량·속도는 기존 케이스 하중 표 그대로.
   - [미리보기 생성](`rig_recipes.generate`, QThread, 약 0.6 s) → 3D(고정 시험기 회색 = `rigs.scene` 실제 경계면, 메쉬 없으면 bbox 상자 / 생성 파트 색, 범례, 충격 방향 화살표, 시험기 표시·생성 파트만 확대·분해 보기·장착면 쪽 시점), 메쉬 검사 표. [시험 레시피 확정](QThread, 약 1 s): 미리보기가 최신이 아니면 생성·검사부터 하고(같은 QThread 도우미로 연달아), 검사 실패면 확정하지 않고 실패 항목을 보인다 → ③ 확정 목록(해시·시각·조건·연결 케이스). 확정 뒤 값을 바꾸면 "미확정 변경".
@@ -150,7 +150,7 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 
 ### 4.3 가져온 패키지 `.k` (단계 9, 계약 `contracts/stage9-package-import.md`)
 
-- 2. PKG·지그 모델 탭 → PKG 치수·층 → "패키지 종류: 가져온 모델(패키지 .k)"(`ui/pages/package_import_panel.py`). [패키지 .k 가져오기] → 요약·판독 경고, 파트 표(원본 재료, 재료 연결 콤보: 최적화 재료 키 또는 "원본 카드 유지"), 장착면(자동 + 6방향, 면적·세그먼트 수), 회전(90°)·오프셋, 3D(장착면 주황). 연결·장착면·배치는 바꾸면 400 ms 뒤 자동 저장(적용 버튼 없음, [모델 생성] 때도 저장), 저장 뒤 시험 레시피는 다시 확정해야 한다. 가져온 모델 선택 중에는 오른쪽 모델 보기(적층 모델 생성용)를 숨긴다.
+- 2. 모델 탭 → PKG → "만드는 방법: 상세 모델 가져오기(패키지 .k)"(`ui/pages/package_import_panel.py`). [패키지 .k 가져오기] → 요약·판독 경고, 파트 표(원본 재료, 재료 연결 콤보: 최적화 재료 키 또는 "원본 카드 유지"), 장착면(자동 + 6방향, 면적·세그먼트 수), 회전(90°)·오프셋, 3D(장착면 주황). 연결·장착면·배치는 바꾸면 400 ms 뒤 자동 저장(적용 버튼 없음, [모델 생성] 때도 저장), 저장 뒤 시험 레시피는 다시 확정해야 한다. [PKG 저장]으로 PKG만 저장할 수 있다.
 - 시험기(CHIT) 탭 ② "패키지" 콤보로 새 초안의 패키지를 고른다(적층/가져온 모델). 6. 결과·리포트 > 설계안 비교: study.json [불러오기] 뒤 표의 "패키지" 칸에서 설계안별 패키지 선택([설계안 비교 실행])(JSON `variants[].package_id`도 가능, 비우면 스터디 값).
 - CLI: `matfit package import PATH --id ID`, `matfit package links ID PID=KEY|PID=keep ...`, `matfit package place ID --mount -z --rotation 90 --offset-x 0.5`.
 - 백엔드: 판독 `infrastructure/solvers/lsdyna/package_reader.py`(SHELL·BEAM·TSHELL·DISCRETE·`*INCLUDE`·tet10 거부), 카드 재번호 `package_writer.py`, 도메인 `domain/package_import.py`(장착면 검출·국소 좌표·재번호 순위), 서비스 `application/package_import.py`(원본은 `inputs/packages/<id>/`에 보관, 해시 = 원본 sha256 + 연결·장착면·배치). 가져온 패키지는 CHIT 전용(3점 굽힘·소형충격은 `INVALID_INPUT`).
