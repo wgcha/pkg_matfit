@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
@@ -11,7 +11,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
     IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes,
 )
-from ap_pkg_matfit.domain.hashing import content_hash, derive_seed, sha256_bytes
+from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, check_key_overlap, verify_lock,
 )
@@ -101,6 +101,8 @@ class RunPlan:
     app_build: str
     material_modes: tuple[tuple[str, str], ...] = ()
     rig_recipes: tuple[RigRecipe, ...] = ()            # impact.chit@1 케이스의 확정 시험 레시피(recipe_hash 정렬)
+    # GPU 프로필 최적화의 확정 카드 LS-DYNA 검증 프로필(없으면 검증 안 함). 기본값이면 해시에서 빠진다.
+    verify_profile: ExecutionProfile | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
     def plan_hash(self) -> str:
         return content_hash(self)

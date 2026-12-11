@@ -1,0 +1,20 @@
+{
+  "solver_ref": "lsdyna@1",
+  "executor": "local_process",
+  "solver_mode": "gpu",
+  "solver_command": [],
+  "ncpu": 1,
+  "memory": "",
+  "max_parallel_jobs": 1,
+  "job_timeout_s": 3600.0,
+  "poll_interval_s": 2.0,
+  "max_attempts": 2,
+  "backoff_s": 10.0,
+  "license_wait_s": 10.0,
+  "license_max_retries": 0,
+  "lease_s": 120.0,
+  "synthetic_allowed": false,
+  "license_patterns": [],
+  "gpu_precision": "mixed",
+  "verify_profile": "local_dyna_mpp"
+}

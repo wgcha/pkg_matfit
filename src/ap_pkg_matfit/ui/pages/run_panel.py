@@ -22,7 +22,7 @@ from ap_pkg_matfit.ui.widgets import (Collapsible, ConvergenceChart, FlowChart, 
                                       demo_banner)
 
 _REFRESH_CODES = ("JOB_FINISHED", "JOB_REUSED", "CHECKPOINT_COMMITTED", "STAGE_STARTED", "STAGE_FINISHED",
-                  "GATE_DECIDED", "RUN_FINISHED", "VALIDATION_FINISHED")
+                  "GATE_DECIDED", "RUN_FINISHED", "VALIDATION_FINISHED", "LSDYNA_CHECK_FINISHED")
 
 
 class RunPanel(QWidget):

@@ -61,6 +61,10 @@ def _num(v: float | None) -> str:
     return "" if v is None else repr(float(v))
 
 
+def _pct(v: float | None) -> str:
+    return "-" if v is None else f"{float(v):+.2f}%"
+
+
 def _cell(v: float | None) -> str:
     return "-" if v is None else f"{float(v):.6g}"
 
@@ -340,6 +344,24 @@ def _report_html(data: ReportData) -> str:
         for r in data.ranks:
             h.append(_table(("a", "b", "outcome"), [(p.a, p.b, p.outcome) for p in r.pairs], left=3))
         h.append("</section>")
+    if data.lsdyna_checks:
+        rows = []
+        for chk in data.lsdyna_checks:
+            for c in chk.cases:
+                d = c.diff
+                verdicts = ", ".join(f"{_METRIC_KO.get(m.name, m.name)} {m.gpu_verdict}→{m.lsdyna_verdict}"
+                                     for m in c.metrics)
+                rows.append((chk.stage_id, chk.candidate_id, c.case_id, c.status,
+                             _pct(d.nrmse_pct if d else None), _pct(d.peak_diff_pct if d else None),
+                             _pct(d.area_diff_pct if d else None), _cell(c.gpu_loss), _cell(c.lsdyna_loss),
+                             verdicts or c.detail or "-"))
+        first = data.lsdyna_checks[0]
+        h.append('<section class="card"><h2>LS-DYNA 검증 (GPU 대비)</h2>'
+                 f'<p class="meta">GPU 프로필 {_esc(first.gpu_profile)}로 정한 재료카드를 LS-DYNA 프로필 '
+                 f'{_esc(first.lsdyna_profile)}로 같은 덱에서 다시 풀어 비교했습니다. {_esc(first.note)} '
+                 '차이는 GPU 곡선 기준(NRMSE = RMS 차이 / GPU 최대값).</p>' + _table(
+                     ("단계", "후보", "케이스", "상태", "NRMSE", "최대값 차", "면적 차", "손실 GPU", "손실 LS-DYNA",
+                      "지표 판정 GPU→LS-DYNA"), rows, left=4) + "</section>")
     h.append('<section class="card"><h2>입력</h2>' + _table(("path", "sha256"), [(r.path, r.sha256) for r in data.inputs],
                                                             left=2) + "</section>")
     h.append("</div></body></html>")

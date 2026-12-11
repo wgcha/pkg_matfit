@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Mapping, Protocol, Sequence
@@ -14,7 +14,7 @@ from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.curves import CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode
 from ap_pkg_matfit.domain.geometry import Geometry
-from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash
 from ap_pkg_matfit.domain.materials import MaterialState, ParameterSet
 from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.mesh import MeshResult, MeshSpec
@@ -45,8 +45,8 @@ class ExecutionProfile:
     profile_id: str
     solver_ref: str                                    # "mock@1" | "lsdyna@1"
     executor: Literal["local_process", "in_process"] = "local_process"  # 클러스터는 예약, 구현 없음
-    solver_mode: Literal["smp", "mpp"] = "smp"
-    solver_command: tuple[str, ...] = ()               # 자리표시 {input} {ncpu} {memory}
+    solver_mode: Literal["smp", "mpp", "gpu"] = "smp"
+    solver_command: tuple[str, ...] = ()               # 자리표시 {input} {ncpu} {memory} {workdir} {device}
     ncpu: int = 1
     memory: str = ""
     max_parallel_jobs: int = 1
@@ -60,6 +60,10 @@ class ExecutionProfile:
     synthetic_allowed: bool = False
     # 솔버 로그에서 라이선스 부족을 판별하는 정규식(비0 종료일 때 local_process가 사용)
     license_patterns: tuple[str, ...] = DEFAULT_LICENSE_PATTERNS
+    # GPU Dyna(solver_mode="gpu", 이슈 #34). 기본값이면 JSON·해시에서 빠진다(예전 프로필·계획 해시 불변).
+    gpu_device: str = field(default="", metadata={OMIT_DEFAULT: True})          # 예: cuda:1 (비우면 솔버 기본)
+    gpu_precision: Literal["mixed", "fp64"] = field(default="mixed", metadata={OMIT_DEFAULT: True})
+    verify_profile: str = field(default="", metadata={OMIT_DEFAULT: True})      # GPU 최적화 확정 카드 LS-DYNA 검증용 프로필 ID
 
 
 NCPU_ENV = "AP_PKG_MATFIT_NCPU"   # 로컬 실행기가 솔버 프로세스에 넣는 코어 수(배치 파일이 읽는다)
@@ -93,6 +97,9 @@ class ExecutionProfileInfo:
     machine_override: bool = False      # 내장 id에 머신 프로필 덮어쓰기가 있다(초기화로 제거 가능)
     command_status: Literal["set", "unset", "missing", "none"] = "unset"   # none: 명령이 필요 없음(in_process)
     error: str = ""                     # 프로필을 읽지 못한 이유(있으면 나머지 값은 비어 있을 수 있다)
+    gpu_device: str = ""
+    gpu_precision: str = "mixed"
+    verify_profile: str = ""
 
 
 class ExecutionProfileStore(Protocol):

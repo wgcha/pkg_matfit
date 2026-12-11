@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Literal, Sequence
 
 import numpy as np
@@ -38,6 +38,8 @@ class RunRequest:
     profile_id: str | None = None
     case_ids: tuple[str, ...] = ()
     parent_run_id: str | None = None
+    # GPU 프로필로 최적화하면 확정 카드를 LS-DYNA로 검증해 차이를 고지한다(기본 포함, False면 생략)
+    lsdyna_verify: bool = True
 
 
 def _run_id(now_utc: str) -> str:
@@ -101,7 +103,25 @@ class RunService:
         compiler = RecipeCompiler(self._registry, project, self._catalog, self._files)
         plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode=request.mode, case_ids=request.case_ids)
         self._last_warnings = compiler.warnings
+        verify = self._verify_profile(profile, request)
+        if verify is not None:
+            plan = replace(plan, verify_profile=verify)
         return recipe, sha, profile, plan
+
+    def _verify_profile(self, profile: ExecutionProfile, request: RunRequest) -> ExecutionProfile | None:
+        """GPU 프로필 최적화(recipe)면 확정 카드 LS-DYNA 검증 프로필을 해석한다. 미포함 선택·CPU 프로필이면 None."""
+        if request.mode != "recipe" or profile.solver_mode != "gpu" or not request.lsdyna_verify:
+            return None
+        vid = profile.verify_profile
+        if not vid:
+            raise MatfitError(ErrorCode.INVALID_INPUT,
+                              f"GPU 프로필 {profile.profile_id}에 LS-DYNA 검증 프로필이 없다: 프로필에서 지정하거나 "
+                              "'LS-DYNA 검증 포함'을 끄세요")
+        verify = self._catalog.execution(vid)
+        if verify.solver_mode == "gpu" or verify.solver_ref != profile.solver_ref:
+            raise MatfitError(ErrorCode.INVALID_INPUT,
+                              f"LS-DYNA 검증 프로필 {vid}는 {profile.solver_ref} CPU(SMP·MPP) 프로필이어야 한다")
+        return verify
 
     def submit(self, request: RunRequest) -> RunId:
         recipe, sha, profile, plan = self._compile(request)
@@ -218,10 +238,16 @@ class RunService:
                                     np.array(m.element_part_ids), parts, scene)
         raise MatfitError(ErrorCode.NOT_FOUND, f"모델 없음: {model_id}")
 
-    def validate_recipe(self, recipe_path: str, profile_id: str | None = None) -> Sequence[Issue]:
+    def profile_for(self, recipe_path: str, profile_id: str | None = None) -> ExecutionProfile:
+        """이 레시피를 실행할 때 쓰일 실행 프로필(실행 요청 → 레시피 → 프로젝트 기본 → 프로그램 기본)."""
+        recipe, _ = self._recipes.read(recipe_path)
+        return self._profile(recipe, profile_id)
+
+    def validate_recipe(self, recipe_path: str, profile_id: str | None = None,
+                        lsdyna_verify: bool = True) -> Sequence[Issue]:
         """컴파일 오류 Issue. 오류가 없으면 경고 Issue(severity "warning", 예 `chit.rig_mesh_missing`)만."""
         try:
-            self._compile(RunRequest("recipe", recipe_path, profile_id))
+            self._compile(RunRequest("recipe", recipe_path, profile_id, lsdyna_verify=lsdyna_verify))
         except MatfitError as e:
             return e.issues or (Issue(e.code, "recipe", e.message),)
         return tuple(self._last_warnings)

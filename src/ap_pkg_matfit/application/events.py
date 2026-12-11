@@ -46,6 +46,8 @@ class MessageCode(StrEnum):
     PUBLISHED = "PUBLISHED"
     LOCK_AWAITING = "LOCK_AWAITING"
     LOCK_CONFIRMED = "LOCK_CONFIRMED"
+    LSDYNA_CHECK_STARTED = "LSDYNA_CHECK_STARTED"      # GPU 최적화 확정 카드 LS-DYNA 검증 시작
+    LSDYNA_CHECK_FINISHED = "LSDYNA_CHECK_FINISHED"    # 검증 끝: detail = GPU 대비 차이 한 줄(고지 전용)
 
 
 @dataclass(frozen=True, slots=True)
