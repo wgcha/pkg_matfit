@@ -3,6 +3,8 @@
 - 블록 분할: `*` 줄 = 키워드(대문자, 첫 토큰), 다음 키워드 전까지 데이터. `$` 줄은 주석(블록에 보존).
   원본 줄 바이트·줄끝은 블록에 그대로 둔다(작성기 `rig_writer`가 이 블록을 그대로 다시 쓴다).
 - 필드: 줄에 `,`가 있으면 쉼표 자유 형식, 아니면 고정폭(기본 10, `*NODE` = i8+3×e16, `*ELEMENT_SOLID` = i8).
+- `*PARAMETER`(R·I·C)를 먼저 모아 필드의 `&이름`·`-&이름`을 값으로 바꾼다(이슈 #19). `*PARAMETER_EXPRESSION`은
+  계산하지 않는다: 실수 필드는 빈 값(None)과 경고, 정수 필드는 `INVALID_INPUT`. 원본 블록은 그대로 보존한다.
 - `*NODE`·`*ELEMENT_SOLID`는 NumPy 고정폭 일괄 변환(9 MB·16만 줄이 수 초 안). 변환 실패 줄만 파이썬으로
   다시 읽어 줄 번호를 detail에 담아 `INVALID_INPUT`.
 - `RigMesh.conn`은 LS-DYNA 슬롯 패턴을 유지한다: hex8 n1..n8, penta6 n1 n2 n3 n4 n5 n5 n6 n6, tet4
@@ -10,8 +12,10 @@
 """
 from __future__ import annotations
 
+import contextlib
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -160,9 +164,46 @@ def fields(ln: bytes, widths: tuple[int, ...] | int, n: int = 8) -> list[str]:
     return out
 
 
+# 판독 중인 덱의 *PARAMETER 표: 대문자 이름 → 값(EXPRESSION 등 계산하지 않은 것은 None)
+_PARAMS: ContextVar[Mapping[str, float | int | str | None]] = ContextVar("lsdyna_params", default=MappingProxyType({}))
+_PARAM_TYPES = {"R": float, "I": int, "C": str}
+
+
+@contextlib.contextmanager
+def params_scope(params: Mapping[str, float | int | str | None]) -> Iterator[None]:
+    token = _PARAMS.set(params)
+    try:
+        yield
+    finally:
+        _PARAMS.reset(token)
+
+
+def _param_ref(s: str, src: str, line: int) -> tuple[bool, float | int | str | None]:
+    """`&이름`·`-&이름`이면 (True, 값). 정의되지 않은 이름은 INVALID_INPUT."""
+    neg = s.startswith("-&")
+    if not (neg or s.startswith("&")):
+        return False, None
+    name = s[2:] if neg else s[1:]
+    table = _PARAMS.get()
+    key = name.strip().upper()
+    if key not in table:
+        raise invalid(f"정의되지 않은 *PARAMETER 참조 {s!r}", src, line, field=s)
+    v = table[key]
+    if isinstance(v, str):
+        raise invalid(f"문자 *PARAMETER를 숫자 필드에 썼다 {s!r}", src, line, field=s)
+    if v is None:
+        return True, None
+    return True, -v if neg else v
+
+
 def to_int(s: str, src: str, line: int) -> int:
     if not s:
         return 0
+    ref, pv = _param_ref(s, src, line)
+    if ref:
+        if pv is None or float(pv) != int(pv):
+            raise invalid(f"정수 필드의 *PARAMETER 값을 정할 수 없다 {s!r}", src, line, field=s)
+        return int(pv)
     try:
         return int(s)
     except ValueError:
@@ -179,6 +220,9 @@ def to_int(s: str, src: str, line: int) -> int:
 def to_float(s: str, src: str, line: int) -> float | None:
     if not s:
         return None
+    ref, pv = _param_ref(s, src, line)
+    if ref:
+        return None if pv is None else float(pv)
     try:
         return float(s)
     except ValueError:
@@ -305,6 +349,7 @@ class RigDeck:
     elem_chunks: list[ElemChunk] = field(default_factory=list)
     unparsed_parts: set[int] = field(default_factory=set)       # 옵션 미해석 *PART_* 블록
     issues: list[Issue] = field(default_factory=list)
+    params: dict[str, float | int | str | None] = field(default_factory=dict)   # *PARAMETER 표(이슈 #19)
 
     def warn(self, path: str, msg: str) -> None:
         self.issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg, "warning"))
@@ -581,9 +626,79 @@ def _parse_header_comments(deck: RigDeck, b: Block) -> None:
             deck.header[int(g[0])] = (int(g[4]), int(g[5]), Bbox((x0, y0, z0), (x1, y1, z1)))
 
 
+def _parse_param_value(typ: str, raw: str, src: str, line: int) -> float | int | str:
+    if typ == "C":
+        return raw
+    try:
+        v = float(raw)
+    except ValueError:
+        raise invalid(f"*PARAMETER 값 형식 오류 {raw!r}", src, line, field=raw) from None
+    if typ == "I":
+        if not np.isfinite(v) or v != int(v):
+            raise invalid(f"*PARAMETER 정수 값 형식 오류 {raw!r}", src, line, field=raw)
+        return int(v)
+    return v
+
+
+def _param_pairs(ln: bytes) -> list[tuple[str, str]]:
+    """한 줄의 (PRMR, VAL) 쌍. 고정폭은 10+10자 4쌍, 쉼표 형식은 `R NAME,VAL` 또는 `R,NAME,VAL`."""
+    s = _text(ln)
+    if "," in s:
+        toks = [t.strip() for t in s.split(",") if t.strip()]
+        out: list[tuple[str, str]] = []
+        k = 0
+        while k + 1 < len(toks):
+            if toks[k].upper() in _PARAM_TYPES and k + 2 < len(toks):     # `R,NAME,VAL`
+                out.append((toks[k] + " " + toks[k + 1], toks[k + 2]))
+                k += 3
+            else:                                                          # `R NAME,VAL`
+                out.append((toks[k], toks[k + 1]))
+                k += 2
+        return out
+    return [(s[p:p + 10], s[p + 10:p + 20]) for p in range(0, 80, 20) if s[p:p + 20].strip()]
+
+
+def collect_params(blocks: list[Block], deck: RigDeck | None = None) -> dict[str, float | int | str | None]:
+    """`*PARAMETER[_LOCAL…]`·`*PARAMETER_EXPRESSION` → 표. 뒤 정의가 앞을 덮는다."""
+    table: dict[str, float | int | str | None] = {}
+    for b in blocks:
+        kw = b.keyword
+        if not kw.startswith("*PARAMETER") or kw.startswith("*PARAMETER_DUPLICATION") \
+                or kw.startswith("*PARAMETER_TYPE"):
+            continue
+        expr = kw.startswith("*PARAMETER_EXPRESSION")
+        for i in b.data_idx(skip_blank=True):
+            line = b.lineno(i)
+            pairs = [(_text(b.lines[i])[:10], "")] if expr else _param_pairs(b.lines[i])
+            for prmr, raw in pairs:
+                p = prmr.strip()
+                if not p:
+                    continue
+                typ, nm = p[0].upper(), p[1:].strip().upper()
+                if typ not in _PARAM_TYPES:     # 형식 글자가 없으면 실수(R)로 본다
+                    typ, nm = "R", p.upper()
+                if not nm:
+                    raise invalid(f"*PARAMETER 이름 없음 {prmr!r}", b.src, line)
+                if expr:
+                    table[nm] = None
+                    if deck is not None:
+                        deck.warn(f"parameters.{nm}", f"{kw} {nm}은 계산하지 않는다: 참조한 실수 값은 비워 둔다 "
+                                  f"({b.src}:{line})")
+                else:
+                    table[nm] = _parse_param_value(typ, raw.strip(), b.src, line)
+    return table
+
+
 def parse_deck(data: bytes, name: str, includes: Mapping[str, bytes]) -> RigDeck:
     blocks, used = load_blocks(data, name, includes)
     deck = RigDeck(blocks, used)
+    deck.params = collect_params(blocks, deck)
+    with params_scope(deck.params):
+        _parse_blocks(deck, blocks)
+    return deck
+
+
+def _parse_blocks(deck: RigDeck, blocks: list[Block]) -> None:
     for bi, b in enumerate(blocks):
         kw = b.keyword
         if kw in ("", "*KEYWORD", "*COMMENT") or kw.startswith("*TITLE"):
@@ -615,7 +730,6 @@ def parse_deck(data: bytes, name: str, includes: Mapping[str, bytes]) -> RigDeck
                     deck.end_time = to_float(_field(fields(b.lines[d[0]], 10), 0), b.src, b.lineno(d[0]))
         elif kw.startswith("*INCLUDE"):
             deck.warn(f"keywords.{kw}", f"{kw} 미지원(보존만) ({b.src}:{b.line0})")
-    return deck
 
 
 # ---------------------------------------------------------------- 요약 조립
