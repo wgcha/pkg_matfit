@@ -147,6 +147,15 @@ def test_suggest_roles_skeleton():
     assert {r for pid, r in roles if pid not in replace} == {"fixed"}
 
 
+def test_suggest_roles_drops_package_parts():
+    """이슈 #15: 전체 모델 파일의 패키지 파트가 fixed로 남지 않는다(장착 몸체 POP_BODY는 fixed 유지)."""
+    extra = tuple(RigPart(pid, name, 2, 5, 0, 0, (), None, "none")
+                  for pid, name in ((901, "PKG_DIE"), (902, " emc_mold "), (903, "Package"), (904, "SOLDER_BALL")))
+    roles = dict(suggest_roles(_parts() + extra))
+    assert all(roles[pid] == "drop" for pid in (901, 902, 903, 904))
+    assert roles[10011] == "fixed" and roles[22] == "replace"
+
+
 def test_suggest_roles_strips_and_ignores_case():
     p = RigPart(1, "  pcb_main ", 1, 1, 0, 0, (), None, "none")
     assert suggest_roles([p]) == ((1, "replace"),)

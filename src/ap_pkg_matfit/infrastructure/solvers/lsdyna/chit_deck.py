@@ -3,7 +3,7 @@
 - `model.k`는 시험 레시피와 MID 매핑에만 의존한다(케이스 v0·질량·종료 시간, 후보 재료와 무관 → 잡끼리 공유).
   생성 파트의 절점·요소·단면·파트·고정구/PCB `*MAT_ELASTIC_TITLE`·파트 세트·세그먼트 세트·이력 절점·접촉.
 - `case.k`는 종료 시간·ASCII 출력·팁 재료(ro = 질량 / 팁 메쉬 체적)·Hourglass·초기속도.
-- 접촉 ID(cid = ids.contact + k): k0 고정구 ↔ 장착 파트(TIED), k1 PCB ↔ 고정구(`ContactOptions.board`),
+- 접촉 ID(cid = ids.contact + k): k0 고정구 ↔ 장착 파트(TIED), k1 PCB 바닥 segment set ↔ 고정구(`ContactOptions.board`),
   k2 패키지 바닥 ↔ PCB(TIED OFFSET), k3 팁 앞면 ↔ 대상(패키지 층 + PCB, AUTOMATIC), k4~ 비접합 층 경계.
 - 파트 세트(sid = ids.set + 100 + j): j0 고정구, j1 PCB, j2 대상(층 + PCB), j3 장착 rig 파트.
 
@@ -67,9 +67,30 @@ def _hdr(names, width: int = 10) -> str:
     return "$#" + names[0].rjust(width - 2) + "".join(n.rjust(width) for n in names[1:])
 
 
+FREE_ITEM_MAX = 20   # LS-DYNA 쉼표 자유 형식 한 항목의 최대 글자 수(넘으면 Error 10459, 이슈 #15)
+
+
+def _free_item(v) -> str:
+    if isinstance(v, int):
+        s = str(int(v))
+    else:
+        x = float(v)
+        s = repr(x)
+        p = 14
+        while len(s) > FREE_ITEM_MAX:          # %.13e = 부호 포함 20자, 상대 오차 ~1e-13
+            p -= 1
+            s = f"{x:.{p}e}"
+    if len(s) > FREE_ITEM_MAX:
+        raise MatfitError(ErrorCode.CARD_INVALID, f"자유 형식 항목이 {FREE_ITEM_MAX}자를 넘는다: {s!r}")
+    return s
+
+
 def _free(values) -> str:
-    """쉼표 자유 형식 카드 줄(고정폭 10자로는 질량 상대 1e-9를 지킬 수 없는 팁 밀도 카드에만 쓴다)."""
-    return ",".join(str(int(v)) if isinstance(v, int) else repr(float(v)) for v in values)
+    """쉼표 자유 형식 카드 줄(고정폭 10자로는 질량 상대 1e-9를 지킬 수 없는 팁 밀도 카드에만 쓴다).
+
+    항목마다 20자 이하(LS-DYNA 자유 형식 한도). 키워드 줄에는 쉼표를 붙이지 않는다(`*MAT_ELASTIC,`는 거부됨).
+    """
+    return ",".join(_free_item(v) for v in values)
 
 
 def _check_lines(lines: Sequence[str], what: str) -> None:
@@ -208,8 +229,10 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
     L += _part_list(lay.pset[PSET_PCB], "pcb", [lay.pcb.part_id])
     L += _part_list(lay.pset[PSET_TARGET], "tip_target", [p.part_id for p in lay.layers] + [lay.pcb.part_id])
     L += _part_list(lay.pset[PSET_MOUNT], "rig_mount", [mount])
-    for name in ("package_bottom", "tip_front"):
+    for name in ("package_bottom", "tip_front", "pcb_bottom"):
         s = lay.sets.get(name)
+        if s is None and name == "pcb_bottom":    # 이슈 #15 이전에 확정한 레시피: PCB part set으로 쓴다
+            continue
         if s is None:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"세그먼트 세트 없음: {name}")
         L += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
@@ -220,11 +243,14 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
     auto = "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID"
     fric = float(spec.contacts.friction)
     L += _contact(tied, lay.cid[K_MOUNT], "matfit_fixture_mount", lay.pset[PSET_FIXTURE], lay.pset[PSET_MOUNT], 2, 2)
+    # PCB 쪽은 바닥면 segment set만(part set이면 윗면 절점이 PCB 두께만큼 떨어져 TIED 경고가 대량으로 남, 이슈 #15)
+    bottom = lay.sets.get("pcb_bottom")
+    ssid, sstyp = (bottom.set_id, 0) if bottom is not None else (lay.pset[PSET_PCB], 2)
     if spec.contacts.board == "tied":
-        L += _contact(tied, lay.cid[K_BOARD], "matfit_pcb_fixture", lay.pset[PSET_PCB], lay.pset[PSET_FIXTURE], 2, 2)
+        L += _contact(tied, lay.cid[K_BOARD], "matfit_pcb_fixture", ssid, lay.pset[PSET_FIXTURE], sstyp, 2)
     else:
-        L += _contact(auto, lay.cid[K_BOARD], "matfit_pcb_fixture", lay.pset[PSET_PCB], lay.pset[PSET_FIXTURE],
-                      2, 2, fric)
+        L += _contact(auto, lay.cid[K_BOARD], "matfit_pcb_fixture", ssid, lay.pset[PSET_FIXTURE],
+                      sstyp, 2, fric)
     L += _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_OFFSET_ID", lay.cid[K_PACKAGE], "matfit_package_pcb",
                   lay.sets["package_bottom"].set_id, lay.pset[PSET_PCB], 0, 2)
     L += _contact(auto, lay.cid[K_TIP], "matfit_tip_target", lay.sets["tip_front"].set_id,

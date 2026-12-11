@@ -68,7 +68,8 @@ class RigInterface: impact_axis: ImpactAxis = "-x"; mount_pid: int = 0
                    mount_center: tuple[float, float, float] = (0.0, 0.0, 0.0)   # 전역, n 성분 무시
                    force: ForceChannelSpec = ForceChannelSpec()
 class RigConfig:   rig_id: str; rig_sha256: str; roles: tuple[tuple[int, PartRole], ...]; interface: RigInterface
-def suggest_roles(parts: Sequence[RigPart]) -> tuple[tuple[int, PartRole], ...]   # 패턴 일치 replace, 나머지 fixed
+DROP_PATTERNS = (r"^PKG", r"^PACKAGE", r"^DIE", r"^EMC", r"^MOLD", r"^SUBSTRATE", r"^SOLDER", r"^UNDERFILL", r"^CHIP")  # 패키지(이슈 #15)
+def suggest_roles(parts: Sequence[RigPart]) -> tuple[tuple[int, PartRole], ...]   # REPLACE 일치 replace, DROP 일치 drop, 나머지 fixed
 def frame(axis: ImpactAxis) -> tuple[Vec3, Vec3, Vec3]                              # (e_n, e_a, e_b), §4 표
 def to_global(axis: ImpactAxis, origin: Vec3, nab: np.ndarray) -> np.ndarray
 def to_canonical(axis: ImpactAxis, origin: Vec3, xyz: np.ndarray) -> np.ndarray

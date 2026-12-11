@@ -4,11 +4,16 @@ rem Creates .venv next to this file and installs the program with its GUI packag
 rem Needs Python 3.11 or newer (x64). Safe to run again: it repairs or updates the install.
 rem Offline / no internet: put the wheel files in a "wheels" folder next to this file.
 rem Behind a proxy: set PIP_INDEX_URL or HTTPS_PROXY before running.
-rem Option: install.bat /nopause   (do not wait for a key at the end)
+rem Options: install.bat /nopause   (do not wait for a key at the end)
+rem          install.bat /dev       (also install pytest, to run the test suite)
 setlocal
 cd /d "%~dp0"
 set "NOPAUSE="
-if /i "%~1"=="/nopause" set "NOPAUSE=1"
+set "EXTRAS=ui"
+for %%A in (%*) do (
+  if /i "%%~A"=="/nopause" set "NOPAUSE=1"
+  if /i "%%~A"=="/dev" set "EXTRAS=ui,dev"
+)
 set "PY=%~dp0.venv\Scripts\python.exe"
 
 if exist "%PY%" goto have_venv
@@ -39,7 +44,7 @@ if exist "%~dp0wheels\" (
   echo        Using local wheel folder: %~dp0wheels
   set "PIPARGS=--no-index --find-links "%~dp0wheels""
 )
-"%PY%" -m pip install %PIPARGS% -e "%~dp0.[ui]"
+"%PY%" -m pip install %PIPARGS% -e "%~dp0.[%EXTRAS%]"
 if errorlevel 1 (
   echo [error] pip install failed.
   echo         No internet: copy the wheel files into a "wheels" folder next to this file.

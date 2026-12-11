@@ -1,4 +1,4 @@
-"""LS-DYNA ASCII 출력(rcforc·rbdout·nodout 최소 부분집합) 판독기.
+"""LS-DYNA ASCII 출력(rcforc·rbdout·nodout 최소 부분집합) 판독기. ASCII가 없으면 MPP `binout*`에서 rcforc·nodout을 읽는다.
 
 세 형식 모두 합성 fixture(`tests/fixtures/lsdyna/`) 기준이다. 특히 nodout(변형체 임팩터 변위)은 실제 R16
 출력 파일로 검증하지 않았다: 블록 머리의 `at time <t>`와 `<절점 ID> <x-disp> <y-disp> <z-disp> …` 행만 읽는다.
@@ -19,6 +19,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.results import SimulationResult
 
 from ...files.project_files import LocalProjectFiles
+from .lsda import binout_nodout, binout_rcforc, read_lsda
 
 _RCFORC_RE = re.compile(r"^\s*(master|slave)\s+(\d+)\s+time\s+(\S+)\s+x\s+(\S+)\s+y\s+(\S+)\s+z\s+(\S+)")
 _TIME_RE = re.compile(r"time\s*=\s*(\S+)")
@@ -124,14 +125,26 @@ def _increasing(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 class LsDynaResultReader:  # ResultReader
     def __init__(self, files: LocalProjectFiles) -> None:
         self._files = files
+        self._tree: tuple[str, dict] | None = None
 
     def _text(self, rel: str) -> str | None:
         if not self._files.exists(rel):
             return None
         return self._files.read_bytes(rel).decode("utf-8", errors="replace")
 
+    def _from_binout(self, base: str, source: str) -> dict:
+        """ASCII 파일이 없으면 MPP `binout*`(LSDA)에서 읽는다(이슈 #15)."""
+        if self._tree is None or self._tree[0] != base:
+            names = [n for n in self._files.list_names(base, "binout") if not n.endswith((".tmp", ".lock"))]
+            if not names:
+                raise MatfitError(ErrorCode.OUTPUT_MISSING, f"출력 파일 없음: {base}/{source} (binout도 없음)")
+            self._tree = (base, read_lsda(self._files.read_bytes(n) for n in names))
+        tree = self._tree[1]
+        return binout_rcforc(tree) if source == "rcforc" else binout_nodout(tree)
+
     def read(self, raw: RawResultRef, mapping: OutputMapping) -> SimulationResult:
         base = raw.workdir.path
+        self._tree = None
         for log in ("d3hsp", "messag"):
             text = self._text(f"{base}/{log}")
             if text is not None and _ERROR_TERM in text:
@@ -141,9 +154,11 @@ class LsDynaResultReader:  # ResultReader
         for ch in mapping.channels:
             if ch.source not in parsed:
                 text = self._text(f"{base}/{ch.source}")
-                if text is None:
+                if text is None and ch.source in ("rcforc", "nodout"):
+                    parsed[ch.source] = self._from_binout(base, ch.source)
+                elif text is None:
                     raise MatfitError(ErrorCode.OUTPUT_MISSING, f"출력 파일 없음: {base}/{ch.source}")
-                if ch.source == "rcforc":
+                elif ch.source == "rcforc":
                     parsed[ch.source] = parse_rcforc(text)
                 elif ch.source == "rbdout":
                     parsed[ch.source] = parse_rbdout(text)

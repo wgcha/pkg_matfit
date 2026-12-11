@@ -27,7 +27,12 @@ ELEMENT_KINDS: tuple[str, ...] = ("hex8", "penta6", "tet4", "tet10")
 REPLACE_PATTERNS: tuple[str, ...] = (r"^JIG_SUPPORT", r"^BENDING_JIG", r"^PCB", r"^TIP")   # IGNORECASE, 이름 strip 후
 OWNED_KEYWORD_PREFIXES: tuple[str, ...] = ("*CONTROL_TERMINATION", "*DATABASE_", "*TITLE", "*KEYWORD", "*END")
 
+# 시편 패키지 파트(프로그램이 새로 만든다): 치수 유도에 쓰지 않도록 replace가 아니라 drop(이슈 #15)
+DROP_PATTERNS: tuple[str, ...] = (r"^PKG", r"^PACKAGE", r"^DIE", r"^EMC", r"^MOLD", r"^SUBSTRATE", r"^SOLDER",
+                                  r"^UNDERFILL", r"^CHIP")
+
 _REPLACE_RE = tuple(re.compile(p, re.IGNORECASE) for p in REPLACE_PATTERNS)
+_DROP_RE = tuple(re.compile(p, re.IGNORECASE) for p in DROP_PATTERNS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,11 +182,12 @@ class RigConfig:
 # ---------------------------------------------------------------- 역할
 
 def suggest_roles(parts: Sequence[RigPart]) -> tuple[tuple[int, PartRole], ...]:
-    """이름(strip)이 REPLACE_PATTERNS 중 하나와 맞으면 replace, 나머지 fixed. PID 정렬."""
+    """이름(strip)이 REPLACE_PATTERNS와 맞으면 replace, DROP_PATTERNS(패키지)와 맞으면 drop, 나머지 fixed. PID 정렬."""
     out: list[tuple[int, PartRole]] = []
     for p in sorted(parts, key=lambda q: q.pid):
         name = p.name.strip()
-        role: PartRole = "replace" if any(r.match(name) for r in _REPLACE_RE) else "fixed"
+        role: PartRole = ("replace" if any(r.match(name) for r in _REPLACE_RE)
+                          else "drop" if any(r.match(name) for r in _DROP_RE) else "fixed")
         out.append((int(p.pid), role))
     return tuple(out)
 
