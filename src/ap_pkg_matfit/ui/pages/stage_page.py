@@ -171,6 +171,30 @@ class StagePage(QWidget):
         super().showEvent(event)
         self.refresh_chit()
 
+    def cases_changed(self) -> None:
+        """3. 시험 데이터에서 케이스가 바뀌었다(삭제 등). 저장 안 한 편집이 없으면 레시피를 다시 읽고
+        (삭제 때 파일의 단계 케이스도 정리된다), 편집 중이면 화면 행에서 없는 케이스만 뺀다."""
+        if not self.model.rows:
+            return
+        if not self._dirty and self.save_path.text().strip():
+            try:
+                self.load_recipe()
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            known = {c.case_id for c in self._app.project_service.load().cases}
+        except Exception:  # noqa: BLE001
+            return
+        gone = sorted({c for r in self.model.rows for c in r.cases if c not in known})
+        if not gone:
+            return
+        for r in self.model.rows:
+            r.cases = tuple(c for c in r.cases if c in known)
+        self.rebuild_table()
+        self._mark_dirty()
+        self.message.setText(f"삭제된 케이스를 Stage 케이스 열에서 뺐습니다: {', '.join(gone)} — 저장하세요.")
+
     # ---- 불러오기·저장
     def _rel(self) -> str:
         return to_project_relative(self._app.project_root, self.picker.path())
