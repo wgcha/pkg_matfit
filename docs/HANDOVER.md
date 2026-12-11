@@ -146,7 +146,7 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
   .venv\Scripts\python.exe tools\chit_sweep.py --work D:\chit_sweep --stage deck --quick # + 레시피 확정·LS-DYNA 덱
   .venv\Scripts\python.exe tools\chit_sweep.py --work D:\chit_sweep --stage run --quick --rig D:\rig\chit.k --profile local_dyna_mpp --timeout-s 1800
   ```
-  `<work>\<시각>\report.md`(요약·findings, 시험기 경로·치수·재료값 없음 — 이슈에 붙이기용)와 `report.json`(전체). 종료 코드 0 통과 / 1 실패·finding / 2 스크립트 오류. `--conditions comp-front,bend-rear`, 출력이 깨지면 `$env:PYTHONIOENCODING="utf-8"`. 대역 시험기는 판독 경고(없는 절점을 참조하는 세트) 때문에 항상 finding이 있다. deck·run 단계는 케이스당 약 25 MB(확정 스냅샷과 덱의 model.k)를 쓰므로 전체(130건)보다 `--quick`·`--conditions`를 권장. 시험: `tests/integration/test_chit_sweep_tool.py`.
+  `<work>\<시각>\report.md`(요약·findings, 시험기 경로·치수·재료값 없음 — 이슈에 붙이기용)와 `report.json`(전체). 종료 코드 0 통과 / 1 실패·finding / 2 스크립트 오류. `--conditions comp-front,bend-rear`, 출력이 깨지면 `$env:PYTHONIOENCODING="utf-8"`. 대역 시험기(v3, CHIT 표준 5파트)는 판독 경고가 없다. deck·run 단계는 케이스당 약 25 MB(확정 스냅샷과 덱의 model.k)를 쓰므로 전체(130건)보다 `--quick`·`--conditions`를 권장. 시험: `tests/integration/test_chit_sweep_tool.py`.
 
 ### 4.3 가져온 패키지 `.k` (단계 9, 계약 `contracts/stage9-package-import.md`)
 

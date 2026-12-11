@@ -20,6 +20,7 @@ from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRig
 ROOT = Path(__file__).resolve().parents[2]
 SKELETON = ROOT / "docs" / "reference" / "chit_rig_skeleton.k"
 STANDIN = Path(ap_pkg_matfit.__file__).parent / "resources" / "rigs" / "chit_standin" / "rig.k"
+FULL_RIG = Path(__file__).resolve().parents[1] / "fixtures" / "lsdyna" / "chit_rig_skeleton10.k"
 FIXED = {10007, 10011, 6534840, 6534842, 6534845}
 
 
@@ -42,7 +43,7 @@ def test_import_preserves_source_and_writes_rig_json(svc):
     assert rec.model.rig_id == "chit_standin" and rec.config.rig_sha256 == rec.model.sha256
     assert s.get("chit_standin") == rec
     assert [r.model.rig_id for r in s.list()] == ["chit_standin"]
-    assert dict(rec.config.roles)[22] == "replace" and dict(rec.config.roles)[10011] == "fixed"
+    assert dict(rec.config.roles) == {p.pid: "fixed" for p in rec.model.parts}      # CHIT 표준 5파트는 모두 고정
     data, inc = s.source("chit_standin")
     assert data == raw and inc == {}
 
@@ -52,7 +53,7 @@ def test_default_interface(svc):
     itf = s.import_rig(STANDIN, "r1").config.interface
     assert itf.impact_axis == "-x" and itf.mount_pid == 10011
     assert itf.force == ForceChannelSpec("rig", 109, "x", 1.0)
-    assert itf.mount_center == pytest.approx((-2.61, 40.0, 33.39))       # PCB_BLR bbox 중심
+    assert itf.mount_center == pytest.approx((-16.26, 40.00273, 38.39727))   # PCB가 없으면 POP_BODY bbox 중심
 
 
 def test_import_errors(svc):
@@ -75,13 +76,13 @@ def test_import_errors(svc):
 def test_set_roles(svc):
     s, _ = svc
     s.import_rig(STANDIN, "r1")
-    for roles in ({999: "fixed"}, {22: "keep"}):
+    for roles in ({999: "fixed"}, {10011: "keep"}):
         with pytest.raises(MatfitError) as e:
             s.set_roles("r1", roles)
         assert e.value.code == ErrorCode.INVALID_INPUT
-    rec = s.set_roles("r1", {6534850: "drop", 6534842: "replace"})
+    rec = s.set_roles("r1", {6534845: "drop", 6534842: "replace"})
     roles = dict(rec.config.roles)
-    assert roles[6534850] == "drop" and roles[6534842] == "replace" and roles[22] == "replace"
+    assert roles[6534845] == "drop" and roles[6534842] == "replace" and roles[10011] == "fixed"
     assert [p for p, _ in rec.config.roles] == sorted(roles)
     assert s.get("r1").config == rec.config
 
@@ -89,7 +90,7 @@ def test_set_roles(svc):
 def test_mount_role_change_repicks_mount(svc):
     """장착 파트를 대체로 되돌려도 막지 않고, 남은 fixed 파트에서 장착 파트를 다시 고른다(PCB는 뒤로)."""
     s, _ = svc
-    rec = s.import_rig(STANDIN, "r1")
+    rec = s.import_rig(FULL_RIG, "r1")              # 시험기 안에 PCB가 있는 덱
     names = {p.pid: p.name.strip().upper() for p in rec.model.parts}
     pcb = next(p for p, n in names.items() if n.startswith("PCB"))
     rec = s.set_roles("r1", {pcb: "fixed"})

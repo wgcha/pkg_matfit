@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
-from tests.fixtures.chit_project import make_chit_project
+from tests.fixtures.chit_project import import_full_rig, make_chit_project
 
 
 @pytest.fixture
@@ -29,7 +29,8 @@ def test_passing_preview_has_no_issues(app):
 
 
 def test_rig_clearance_issue_has_location_parts_and_guide(app):
-    rig_id, rec = _rig(app)
+    rig_id = import_full_rig(app)                    # 시험기 안에 PCB·지그·팁이 있는 덱
+    rec = app.rigs.get(rig_id)
     roles = {p.pid: ("replace" if p.name.strip().upper().startswith("TIP") else "fixed") for p in rec.model.parts}
     app.rigs.set_roles(rig_id, roles)
     d = app.rig_recipes.new_draft("rear_rig", rig_id, "pkg_pop", "compression", "rear")

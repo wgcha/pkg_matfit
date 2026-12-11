@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtCore import Qt
 
 from ap_pkg_matfit.ui.pages.chit_panel import STANDIN_ID, ChitLinkTable, ChitPanel
-from tests.fixtures.chit_project import SUMMARY_RIG, make_chit_project
+from tests.fixtures.chit_project import FULL_RIG, FULL_RIG_ID, SUMMARY_RIG, make_chit_project
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def test_standin_import_shows_parts_and_default_roles(panel, chit_app, pump):
     _idle(panel, pump)
     assert panel.rig_combo.currentData() == STANDIN_ID
     t = panel.part_table
-    assert t.rowCount() == 10
+    assert t.rowCount() == 5                  # CHIT 표준 5파트
     roles = dict(chit_app.rigs.get(STANDIN_ID).config.roles)
     for r in range(t.rowCount()):
         pid = int(t.item(r, 0).text())
@@ -187,12 +187,12 @@ def test_bad_recipe_id_message_explains_rule(panel, chit_app, pump):
 
 
 def test_rig_board_mode_hides_fixture_fields(panel, chit_app, pump):
-    panel.use_standin()
+    panel.import_rig(str(FULL_RIG), FULL_RIG_ID)
     _idle(panel, pump)
-    rec = chit_app.rigs.get(STANDIN_ID)
-    chit_app.rigs.set_roles(STANDIN_ID, {p.pid: ("replace" if p.name.upper().startswith("TIP") else "fixed")
+    rec = chit_app.rigs.get(FULL_RIG_ID)
+    chit_app.rigs.set_roles(FULL_RIG_ID, {p.pid: ("replace" if p.name.upper().startswith("TIP") else "fixed")
                                          for p in rec.model.parts})
-    panel.select_rig(STANDIN_ID)
+    panel.select_rig(FULL_RIG_ID)
     panel.tabs.setCurrentIndex(1)
     panel.set_load("compression", "front")
     assert panel.new_draft("rig_pcb")
@@ -228,9 +228,9 @@ def test_new_draft_button_with_empty_id_uses_suggestion(panel, chit_app, pump):
 
 
 def test_role_change_hides_fixture_fields_without_draft(panel, chit_app, pump):
-    panel.use_standin()
+    panel.import_rig(str(FULL_RIG), FULL_RIG_ID)
     _idle(panel, pump)
-    rec = chit_app.rigs.get(STANDIN_ID)
+    rec = chit_app.rigs.get(FULL_RIG_ID)
     pcb = next(p.pid for p in rec.model.parts if p.name.upper().startswith("PCB"))
     panel.tabs.setCurrentIndex(1)
     assert not panel.groups["pcb"].isHidden()
@@ -242,16 +242,16 @@ def test_role_change_hides_fixture_fields_without_draft(panel, chit_app, pump):
 
 def test_pcb_mount_can_be_reverted_to_replace(panel, chit_app, pump):
     from dataclasses import replace
-    panel.use_standin()
+    panel.import_rig(str(FULL_RIG), FULL_RIG_ID)
     _idle(panel, pump)
-    rec = chit_app.rigs.get(STANDIN_ID)
+    rec = chit_app.rigs.get(FULL_RIG_ID)
     pcb = next(p.pid for p in rec.model.parts if p.name.upper().startswith("PCB"))
     assert panel.set_role(pcb, "fixed")
-    rec = chit_app.rigs.get(STANDIN_ID)
-    chit_app.rigs.set_interface(STANDIN_ID, replace(rec.config.interface, mount_pid=pcb))
-    panel.select_rig(STANDIN_ID)
+    rec = chit_app.rigs.get(FULL_RIG_ID)
+    chit_app.rigs.set_interface(FULL_RIG_ID, replace(rec.config.interface, mount_pid=pcb))
+    panel.select_rig(FULL_RIG_ID)
     assert panel.set_role(pcb, "replace")
-    rec = chit_app.rigs.get(STANDIN_ID)
+    rec = chit_app.rigs.get(FULL_RIG_ID)
     assert dict(rec.config.roles)[pcb] == "replace" and rec.config.interface.mount_pid != pcb
     assert "장착 파트를" in panel.message.text()
 
@@ -264,12 +264,12 @@ def test_role_scene_is_cached(panel, chit_app, pump):
 
 
 def _rear_rig_board_preview(panel, chit_app, pump):
-    panel.use_standin()
+    panel.import_rig(str(FULL_RIG), FULL_RIG_ID)
     _idle(panel, pump)
-    rec = chit_app.rigs.get(STANDIN_ID)
-    chit_app.rigs.set_roles(STANDIN_ID, {p.pid: ("replace" if p.name.upper().startswith("TIP") else "fixed")
+    rec = chit_app.rigs.get(FULL_RIG_ID)
+    chit_app.rigs.set_roles(FULL_RIG_ID, {p.pid: ("replace" if p.name.upper().startswith("TIP") else "fixed")
                                          for p in rec.model.parts})
-    panel.select_rig(STANDIN_ID)
+    panel.select_rig(FULL_RIG_ID)
     panel.tabs.setCurrentIndex(1)
     panel.set_load("compression", "rear")
     assert panel.new_draft("rear_rig")

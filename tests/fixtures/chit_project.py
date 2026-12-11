@@ -93,3 +93,15 @@ def link_summary_rig(app: App, recipe_id: str = "chit_sum") -> RigRecipe:
 
 __all__ = ["ChitProject", "make_chit_project", "register_truth", "chit_truth_curve", "link_summary_rig",
            "RECIPE_PATH", "TRUE_PARAMS", "SUMMARY_RIG", "replace"]
+
+
+# 시험기 파일 안에 PCB·지그·팁이 함께 있는 경우(시험기 PCB 사용, 남은 시험품 진단 등)를 시험하는 10파트 덱.
+# 내장 대역 시험기(v3)는 CHIT 표준 5파트뿐이라, 옛 대역 시험기 v2(이슈 #9 요약본 형상)를 픽스처로 둔다.
+FULL_RIG = Path(__file__).resolve().parent / "lsdyna" / "chit_rig_skeleton10.k"
+FULL_RIG_ID = "chit_full"
+
+
+def import_full_rig(app: App) -> str:
+    assert app.rigs is not None
+    app.rigs.import_rig(FULL_RIG, FULL_RIG_ID)
+    return FULL_RIG_ID
