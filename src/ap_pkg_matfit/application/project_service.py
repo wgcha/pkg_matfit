@@ -135,6 +135,8 @@ class ProjectService:
         self._catalog = catalog
         self._registry = registry
         self._chit: tuple[object, object, Path | None] | None = None
+        self._prune_recipes: object | None = None      # (files, case_id) → 정리 내역, bootstrap이 붙인다
+        self.last_recipe_refs: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
 
     # -------------------------------------------------------------- 매니페스트
 
@@ -300,11 +302,28 @@ class ProjectService:
         return self._mutate(fn)
 
     def delete_case(self, case_id: str) -> ProjectManifest:
+        """케이스 삭제. 레시피 단계가 그 케이스를 참조하면 함께 뺀다(내역 = `last_recipe_refs`)."""
         def fn(m: ProjectManifest) -> ProjectManifest:
             if m.case(case_id) is None:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
             return replace(m, cases=tuple(c for c in m.cases if c.case_id != case_id))
-        return self._mutate(fn)
+        m = self._mutate(fn)
+        self.last_recipe_refs = self._prune_recipes(self._files, case_id) if callable(self._prune_recipes) else ()
+        return m
+
+    def attach_recipe_pruner(self, fn: object) -> None:
+        self._prune_recipes = fn
+
+    def recipe_refs_note(self) -> str:
+        """마지막 케이스 삭제가 레시피에서 뺀 내역(화면 안내용, 없으면 빈 문자열)."""
+        if not self.last_recipe_refs:
+            return ""
+        parts = [f"{rel.split('/')[-1]}: {', '.join(st)}" for rel, st, _ in self.last_recipe_refs]
+        empty = [s for _, _, e in self.last_recipe_refs for s in e]
+        note = " 레시피 단계에서도 뺐습니다(" + "; ".join(parts) + ")."
+        if empty:
+            note += f" 단계 {', '.join(empty)}에는 케이스가 없으니 실행 전에 케이스를 넣으세요."
+        return note
 
     def update_case(self, case: CaseSpec) -> ProjectManifest:
         def fn(m: ProjectManifest) -> ProjectManifest:
