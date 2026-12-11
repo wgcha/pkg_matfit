@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
                                QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.rig_recipes import snapshot_dir
+from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.ui import _files, chit_model as cm, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui._tasks import BackgroundTask
@@ -56,6 +57,7 @@ class ChitPanel(QWidget):
         self._task: BackgroundTask | None = None
         self._pending: tuple[str, Callable[[object], None]] = ("", lambda _r: None)
         self._draft: Any = None                # 현재 초안(RigRecipeDraft)
+        self._rig_pcb_hint = 0                 # 현재 시험기 역할에서 쓸 시험기 PCB(0 = 지그·PCB 생성)
         self._preview: Any = None               # 마지막 ChitPreview
         self._preview_values: dict[str, Any] | None = None
         self._confirmed: Any = None             # 현재 레시피의 최신 확정(RigRecipe)
@@ -151,7 +153,8 @@ class ChitPanel(QWidget):
         self.recipe_combo = QComboBox()
         self.recipe_combo.setMinimumWidth(170)
         self.new_id_edit = QLineEdit()
-        self.new_id_edit.setPlaceholderText("새 레시피 ID (예: comp_front_01)")
+        self.new_id_edit.setPlaceholderText("새 레시피 ID (비우면 자동)")
+        self.new_id_edit.setMinimumWidth(170)
         self.new_id_edit.setToolTip("영문 소문자·숫자·_·-만, 첫 글자는 소문자나 숫자, 64자 이내")
         self.new_btn = QPushButton("새 시험 레시피")
         self.new_btn.setToolTip("현재 시험기·하중 조건으로 새 시험 레시피 초안을 만듭니다(대체 파트 치수로 채움).")
@@ -340,7 +343,7 @@ class ChitPanel(QWidget):
         for sp in self.center_spins:
             sp.valueChanged.connect(lambda _v: self._interface_changed())
         self.recipe_combo.activated.connect(lambda _i: self.select_recipe(self.recipe_combo.currentData()))
-        self.new_btn.clicked.connect(lambda: self.new_draft(self.new_id_edit.text().strip()))
+        self.new_btn.clicked.connect(lambda: self.new_draft(self.new_id_edit.text().strip() or self.suggest_recipe_id()))
         self.generate_btn.clicked.connect(self.generate)
         self.confirm_btn.clicked.connect(self.confirm)
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -508,6 +511,7 @@ class ChitPanel(QWidget):
         self.rig_info.setText(f"{m.source_name} · {m.size_bytes / 1024:,.0f} KB · sha {m.sha256[:12]} · 파트 {len(m.parts)}개 "
                               f"(대체 {n_rep}, 제외 {n_drop}) · 재료 {len(m.materials)} · 접촉 {len(m.contacts)} · "
                               f"종료 시간 {m.end_time_s if m.end_time_s is not None else '-'} s")
+        self._rig_pcb_hint = rig_board_candidate(m.parts, roles)
         self._fill_parts(rec)
         self._fill_interface(rec)
         t = self.issue_table
@@ -517,6 +521,7 @@ class ChitPanel(QWidget):
             t.setItem(r, 1, QTableWidgetItem(iss.message))
         self.rig_sub.setTabText(1, f"판독 경고 ({len(m.issues)})")
         self._fill_drops(rig_id)
+        self._update_visibility()
         if show:
             self.show_rig(rec)
 
@@ -563,14 +568,18 @@ class ChitPanel(QWidget):
         rec = self.current_rig()
         if rec is None or self.rigs is None:
             return False
+        old_mount = rec.config.interface.mount_pid
         try:
             rec = self.rigs.set_roles(rec.model.rig_id, {int(pid): role})
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
             self.select_rig(rec.model.rig_id)
             return False
-        self._say(f"역할 저장: PID {pid} → {cm.ROLE_LABELS.get(role, role)} "
-                  "(시험 레시피에는 다음 미리보기·확정부터 반영)", "success")
+        new_mount = rec.config.interface.mount_pid
+        moved = (f" 장착 파트를 {old_mount} → {new_mount or '없음'}(으)로 바꿨습니다."
+                 if new_mount != old_mount else "")
+        self._say(f"역할 저장: PID {pid} → {cm.ROLE_LABELS.get(role, role)}.{moved} "
+                  "(시험 레시피에는 다음 미리보기·확정부터 반영)", "success" if new_mount else "warning")
         self.select_rig(rec.model.rig_id, show=True)
         self._update_state()
         return True
@@ -738,6 +747,16 @@ class ChitPanel(QWidget):
                                       for c, w in enumerate((160, 104, 146, 150))])
         self.tabs.setTabText(2, f"③ 확정 목록 ({len(rows)})")
 
+    def suggest_recipe_id(self) -> str:
+        """하중 조건으로 비어 있는 레시피 ID(예: comp_front_01)."""
+        load = "comp" if self.load_combo.currentData() == "compression" else "bend"
+        side = str(self.side_combo.currentData() or "front")
+        taken = {self.recipe_combo.itemData(i) for i in range(self.recipe_combo.count())}
+        n = 1
+        while f"{load}_{side}_{n:02d}" in taken:
+            n += 1
+        return f"{load}_{side}_{n:02d}"
+
     def new_draft(self, recipe_id: str) -> bool:
         """현재 rig·하중 조건으로 새 초안(rig 대체 파트 bbox에서 초기 치수) → 저장."""
         self._flush_interface()
@@ -759,7 +778,10 @@ class ChitPanel(QWidget):
         self._draft = None
         self._reload_recipes()
         self.select_recipe(recipe_id)
-        self._say(f"새 시험 레시피 {recipe_id}(초안): {rec.model.rig_id}의 대체 파트 치수로 채웠습니다.", "success")
+        self.new_id_edit.clear()
+        how = ("시험기 지그·PCB를 그대로 씁니다" if self._rig_pcb_hint
+               else f"{rec.model.rig_id}의 대체 파트 치수로 채웠습니다")
+        self._say(f"새 시험 레시피 {recipe_id}(초안): {how}.", "success")
         return True
 
     def select_recipe(self, recipe_id: str | None) -> None:
@@ -840,9 +862,14 @@ class ChitPanel(QWidget):
             d = replace(d, package_id=pid)
         if self.rigs is not None:
             try:
-                d = replace(d, rig=self.rigs.get(d.rig.rig_id).config)
+                rec = self.rigs.get(d.rig.rig_id)
             except Exception:  # noqa: BLE001 - rig 없음은 서비스 검사가 알린다
-                pass
+                rec = None
+            if rec is not None:
+                d = replace(d, rig=rec.config)
+                board = rig_board_candidate(rec.model.parts, rec.config.roles)
+                if board != d.chit.rig_board_pid:   # 역할을 바꾸면 시험기 PCB 사용 여부도 따라간다
+                    d = replace(d, chit=replace(d.chit, rig_board_pid=board))
         return d
 
     def _update_tip_mass(self) -> None:
@@ -854,12 +881,10 @@ class ChitPanel(QWidget):
         vol = cm.tip_volume_mm3(float(v["tip.diameter_mm"]), float(v["tip.length_mm"]), float(v["tip.cap_radius_mm"]))
         self.tip_mass_label.setText(f"{m:.2f} g  (체적 {vol:,.0f} mm³)")
 
-    def _form_changed(self, *_a: object) -> None:
-        if self._loading:
-            return
-        self._update_tip_mass()
+    def _update_visibility(self) -> None:
+        """하중 조건·시험기 PCB 사용 여부에 맞춰 지그·PCB 칸을 보이거나 숨긴다."""
         load = self.load_combo.currentData()
-        rig_pcb = self._draft.chit.rig_board_pid if self._draft is not None else 0
+        rig_pcb = self._rig_pcb_hint
         self.groups["supports"].setVisible(load == "bending" and not rig_pcb)
         self.groups["plate"].setVisible(load == "compression" and not rig_pcb)
         self.groups["pcb"].setVisible(not rig_pcb)
@@ -867,6 +892,13 @@ class ChitPanel(QWidget):
         if rig_pcb:
             self.rig_board_note.setText(f"시험기 지그·PCB 사용: PCB 파트 {rig_pcb}에 패키지를 붙이고 팁만 새로 만듭니다. "
                                         "지그·PCB 조립(TIED 등)은 시험기 원본을 그대로 씁니다.")
+
+    def _form_changed(self, *_a: object) -> None:
+        if self._loading:
+            return
+        self._update_tip_mass()
+        self._update_visibility()
+        load = self.load_combo.currentData()
         self.pocket_check.setEnabled(load == "compression" and self.side_combo.currentData() == "rear")
         problems = cm.check_values(self.values())
         if problems:
@@ -926,9 +958,15 @@ class ChitPanel(QWidget):
             return False
         self._flush_interface()
         d = self.current_draft()
-        if d is None:
-            self._say("시험 레시피를 고르거나 [새 시험 레시피]로 만드세요.", "warning")
-            return False
+        if d is None:                         # 레시피가 없으면 하중 조건으로 초안을 만들고 이어서 생성
+            if self.current_rig() is None:
+                self._say("먼저 시험기를 가져오거나 고르세요.", "warning")
+                return False
+            if not self.new_draft(self.suggest_recipe_id()):
+                return False
+            d = self.current_draft()
+            if d is None:
+                return False
         vals = self.values()
         problems = cm.check_values(vals)
         if problems:

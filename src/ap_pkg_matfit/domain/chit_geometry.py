@@ -134,6 +134,19 @@ def package_footprint(spec: ChitSpec, pkg: PackageSpec) -> tuple[float, float, f
 
 # ---------------------------------------------------------------- 초기 사양
 
+def rig_board_candidate(rig_parts: Sequence[RigPart], roles: dict[int, str] | Sequence[tuple[int, str]]) -> int:
+    """시험기 PCB 사용 여부: replace `PCB*`가 없고 fixed `PCB*`(bbox 있음)가 있으면 그 PID(가장 작은 것), 아니면 0."""
+    role = dict(roles)
+
+    def pcb(p: RigPart) -> bool:
+        return p.name.strip().upper().startswith("PCB") and p.bbox is not None
+
+    if any(pcb(p) and role.get(p.pid) == "replace" for p in rig_parts):
+        return 0
+    fixed = sorted(p.pid for p in rig_parts if pcb(p) and role.get(p.pid) == "fixed")
+    return int(fixed[0]) if fixed else 0
+
+
 def default_spec(rig_parts: Sequence[RigPart], config: RigConfig, load_type: LoadType, side: Side,
                  materials: Sequence[RigMaterial] = ()) -> ChitSpec:
     """replace 파트 bbox(정준)에서 초기 ChitSpec. 해당 파트가 없으면 고정 기본값(요약본 치수).
@@ -190,12 +203,9 @@ def default_spec(rig_parts: Sequence[RigPart], config: RigConfig, load_type: Loa
 
     pcbs = find("PCB")
     pcb_front: float | None = None
-    rig_board_pid = 0
-    rig_pcbs = [p for p in sorted(rig_parts, key=lambda q: q.pid)
-                if roles.get(p.pid) == "fixed" and p.bbox is not None and p.name.strip().upper().startswith("PCB")]
-    if not pcbs and rig_pcbs:           # PCB를 고정으로 남김: 시험기 지그·PCB를 그대로 쓴다
-        pcbs = rig_pcbs
-        rig_board_pid = int(rig_pcbs[0].pid)
+    rig_board_pid = rig_board_candidate(rig_parts, roles)
+    if rig_board_pid:                   # PCB를 고정으로 남김: 시험기 지그·PCB를 그대로 쓴다
+        pcbs = [p for p in rig_parts if p.pid == rig_board_pid]
     if pcbs:
         lo, hi = box(pcbs[0])
         pcb = PcbSpec(thickness_mm=_r6(hi[0] - lo[0]), size_a_mm=_r6(hi[1] - lo[1]),

@@ -199,3 +199,64 @@ def test_rig_board_mode_hides_fixture_fields(panel, chit_app, pump):
     assert not panel.rig_board_note.isHidden() and "22" in panel.rig_board_note.text()
     assert panel.generate()
     _idle(panel, pump)
+
+
+def test_generate_without_draft_creates_one(panel, chit_app, pump):
+    panel.use_standin()
+    _idle(panel, pump)
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("compression", "front")
+    panel._draft = None                               # 시험 레시피가 하나도 없는 새 프로젝트와 같은 상태
+    assert panel.current_draft() is None
+    assert panel.generate()
+    _idle(panel, pump)
+    assert panel.recipe_combo.currentData() == "comp_front_01"
+    assert panel.suggest_recipe_id() == "comp_front_02"
+
+
+def test_new_draft_button_with_empty_id_uses_suggestion(panel, chit_app, pump):
+    panel.use_standin()
+    _idle(panel, pump)
+    panel.tabs.setCurrentIndex(1)
+    panel.set_load("bending", "rear")
+    panel.new_id_edit.clear()
+    panel.new_btn.click()
+    pump(lambda: False, 0.05)
+    assert panel.recipe_combo.currentData() == "bend_rear_01"
+    assert panel.new_id_edit.text() == ""
+
+
+def test_role_change_hides_fixture_fields_without_draft(panel, chit_app, pump):
+    panel.use_standin()
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(STANDIN_ID)
+    pcb = next(p.pid for p in rec.model.parts if p.name.upper().startswith("PCB"))
+    panel.tabs.setCurrentIndex(1)
+    assert not panel.groups["pcb"].isHidden()
+    assert panel.set_role(pcb, "fixed")
+    assert panel.groups["pcb"].isHidden() and not panel.rig_board_note.isHidden()
+    assert panel.set_role(pcb, "replace")          # 다시 대체로 되돌릴 수 있다
+    assert not panel.groups["pcb"].isHidden() and panel.rig_board_note.isHidden()
+
+
+def test_pcb_mount_can_be_reverted_to_replace(panel, chit_app, pump):
+    from dataclasses import replace
+    panel.use_standin()
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(STANDIN_ID)
+    pcb = next(p.pid for p in rec.model.parts if p.name.upper().startswith("PCB"))
+    assert panel.set_role(pcb, "fixed")
+    rec = chit_app.rigs.get(STANDIN_ID)
+    chit_app.rigs.set_interface(STANDIN_ID, replace(rec.config.interface, mount_pid=pcb))
+    panel.select_rig(STANDIN_ID)
+    assert panel.set_role(pcb, "replace")
+    rec = chit_app.rigs.get(STANDIN_ID)
+    assert dict(rec.config.roles)[pcb] == "replace" and rec.config.interface.mount_pid != pcb
+    assert "장착 파트를" in panel.message.text()
+
+
+def test_role_scene_is_cached(panel, chit_app, pump):
+    panel.use_standin()
+    _idle(panel, pump)
+    a = chit_app.rigs.scene(STANDIN_ID)
+    assert chit_app.rigs.scene(STANDIN_ID) is a      # 역할 바꿀 때마다 경계면을 다시 계산하지 않는다
