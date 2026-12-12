@@ -289,34 +289,38 @@ def test_case_text_velocity_mass_and_material(rb):
     kws = _keywords(text)
     assert kws == ["*KEYWORD", "*CONTROL_TERMINATION", "*DATABASE_RCFORC", "*DATABASE_NODOUT",
                    "*DATABASE_GLSTAT", "*MAT_ELASTIC", "*INITIAL_VELOCITY_GENERATION", "*END"]
-    mid, ro = _kw_lines(text, "*MAT_ELASTIC")[0].split(",")[:2]
+    row = _kw_lines(text, "*MAT_ELASTIC")[0]
+    mid, ro = row[:10], row[10:20]
     tip = next(p for p in rb.mesh.parts if p.role == "impactor")
     assert int(mid) == rb.recipe.ids.mid + 100 + 2          # 받침판, PCB 다음 팁
-    assert float(ro) * part_volume(rb.mesh, tip.part_id) == pytest.approx(5.6e-6, rel=1e-9)
+    assert float(ro) * part_volume(rb.mesh, tip.part_id) == pytest.approx(5.6e-6, rel=1e-4)
     vel = _kw_lines(text, "*INITIAL_VELOCITY_GENERATION")[0]
     assert int(vel[:10]) == tip.part_id and int(vel[10:20]) == 2
     assert float(vel[30:40]) == -2500.0 and float(vel[40:50]) == 0.0 and float(vel[50:60]) == 0.0
     assert float(_kw_lines(text, "*CONTROL_TERMINATION")[0][:10]) == 2.6e-4
 
 
-def test_free_format_items_fit_20_chars():
-    """이슈 #15: 자유 형식 항목이 21자 이상이면 LS-DYNA가 Error 10459로 거부한다."""
-    ro = 3.048872014576385e-10
-    line = chit_deck._free((9000103, ro, 70000.0, 0.3, 0.0, -1.2345678901234567e-123, 0.0))
-    items = line.split(",")
-    assert all(len(it) <= chit_deck.FREE_ITEM_MAX for it in items), items
-    assert float(items[1]) == pytest.approx(ro, rel=1e-12)
-    assert float(items[5]) == pytest.approx(-1.2345678901234567e-123, rel=1e-11)
-
-
-def test_case_material_line_items_fit_20_chars(rb):
+def test_case_material_line_fixed_width_10(rb):
+    """이슈 #15·#43: 쉼표 형식이라도 숫자는 10자 칸을 넘으면 Error 10459. 팁 재료 카드는 10자 고정폭으로 쓴다."""
     for v, m in ((2500.0, 5.6e-6), (1234.5678, 3.048872014576385e-6), (1.0, 1.0 / 3.0 * 1e-5)):
         c = _case(rb, v=v, m=m)
         text = chit_deck.case_text(c, rb.recipe, c.setup.output_request)
         row = _kw_lines(text, "*MAT_ELASTIC")[0]
-        assert all(len(it) <= chit_deck.FREE_ITEM_MAX for it in row.split(",")), row
+        assert "," not in row and len(row) == 70, row
+        items = [row[i:i + 10] for i in range(0, 70, 10)]
+        assert all(it.strip() and " " not in it.strip() for it in items), row
         tip = next(p for p in rb.mesh.parts if p.role == "impactor")
-        assert float(row.split(",")[1]) * part_volume(rb.mesh, tip.part_id) == pytest.approx(m, rel=1e-9)
+        assert float(items[1]) * part_volume(rb.mesh, tip.part_id) == pytest.approx(m, rel=1e-4)
+
+
+def test_rigid_tip_material_line_fixed_width_10():
+    rig = _recipe(tip=ImpactorSpec("rigid"))
+    c = _case(rig, m=5.6e-6)
+    text = chit_deck.case_text(c, rig.recipe, c.setup.output_request)
+    row = _kw_lines(text, "*MAT_RIGID")[0]
+    assert "," not in row and len(row) == 70, row
+    tip = next(p for p in rig.mesh.parts if p.role == "impactor")
+    assert float(row[10:20]) * part_volume(rig.mesh, tip.part_id) == pytest.approx(5.6e-6, rel=1e-4)
 
 
 def test_rigid_and_urethane_tip():

@@ -69,32 +69,6 @@ def _hdr(names, width: int = 10) -> str:
     return "$#" + names[0].rjust(width - 2) + "".join(n.rjust(width) for n in names[1:])
 
 
-FREE_ITEM_MAX = 20   # LS-DYNA 쉼표 자유 형식 한 항목의 최대 글자 수(넘으면 Error 10459, 이슈 #15)
-
-
-def _free_item(v) -> str:
-    if isinstance(v, int):
-        s = str(int(v))
-    else:
-        x = float(v)
-        s = repr(x)
-        p = 14
-        while len(s) > FREE_ITEM_MAX:          # %.13e = 부호 포함 20자, 상대 오차 ~1e-13
-            p -= 1
-            s = f"{x:.{p}e}"
-    if len(s) > FREE_ITEM_MAX:
-        raise MatfitError(ErrorCode.CARD_INVALID, f"자유 형식 항목이 {FREE_ITEM_MAX}자를 넘는다: {s!r}")
-    return s
-
-
-def _free(values) -> str:
-    """쉼표 자유 형식 카드 줄(고정폭 10자로는 질량 상대 1e-9를 지킬 수 없는 팁 밀도 카드에만 쓴다).
-
-    항목마다 20자 이하(LS-DYNA 자유 형식 한도). 키워드 줄에는 쉼표를 붙이지 않는다(`*MAT_ELASTIC,`는 거부됨).
-    """
-    return ",".join(_free_item(v) for v in values)
-
-
 def _check_lines(lines: Sequence[str], what: str) -> None:
     for ln in lines:
         if len(ln) > 80 or "\t" in ln:
@@ -424,17 +398,17 @@ def case_text(case: SimulationCase, recipe: RigRecipe, request: OutputRequest) -
     if elastic is None:
         e, pr = STEEL[1], STEEL[2]
         con1 = _CON1[recipe.rig.interface.impact_axis[1]]
-        L += ["*MAT_RIGID", "$# tip (ro = mass / tip volume, free format)",
+        L += ["*MAT_RIGID", "$# tip (ro = mass / tip volume)",
               _hdr(("mid", "ro", "e", "pr", "n", "couple", "m", "alias")),
-              _free((mid, ro, e, pr, 0.0, 0.0, 0.0)),
+              _row((mid, ro, e, pr, 0.0, 0.0, 0.0)),
               _hdr(("cmo", "con1", "con2")), _row((1.0, con1, 7.0)),
               _hdr(("lco_a1", "a2", "a3", "v1", "v2", "v3")), _row((0.0, 0.0, 0.0, 0.0, 0.0, 0.0))]
         L += ["*INITIAL_VELOCITY_RIGID_BODY", _hdr(("pid", "vx", "vy", "vz", "vxr", "vyr", "vzr")),
               _row((pid, vx, vy, vz, 0.0, 0.0, 0.0))]
     else:
-        L += ["*MAT_ELASTIC", "$# tip (ro = mass / tip volume, free format)",
+        L += ["*MAT_ELASTIC", "$# tip (ro = mass / tip volume)",
               _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),
-              _free((mid, ro, elastic[0], elastic[1], 0.0, 0.0, 0.0))]
+              _row((mid, ro, elastic[0], elastic[1], 0.0, 0.0, 0.0))]
         if elastic[2]:
             L += ["*HOURGLASS", _hdr(("hgid", "ihq", "qm", "ibq", "q1", "q2", "qb", "qw")),
                   _row((mid, HOURGLASS[0], HOURGLASS[1], 0, 1.5, 0.06, 0.1, 0.1))]

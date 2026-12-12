@@ -292,7 +292,7 @@ def build(files, encoder, case: SimulationCase, request: OutputRequest, target: 
 5. `model_text` sha ≠ `recipe.model_sha256` → `HASH_MISMATCH`. rig 메쉬 없음 → `INVALID_INPUT`("시험기 메쉬 없음 — LS-DYNA 실행 불가"). `deck_meta.json`에 `recipe_id`·`recipe_hash`·`rig_fixed_sha256` 추가.
 6. `provider.py`: `_TESTS`에 `impact.chit@1`. `output.py`: rcforc·nodout의 `x`·`y` 성분 판독(합성 fixture 기준, 실파일 미검증 문구 유지). `keyword_reader.LsDynaRigIO.write_model`이 `model_text`를 부른다.
 
-필수 테스트 `tests/unit/test_lsdyna_chit_deck.py`(대역 rig + Q2 메쉬로 만든 `RigRecipe` fixture): include 순서; 모든 줄 ≤ 80자; 생성 ID가 rig 판독 ID와 겹치지 않음; 두 케이스(v0·질량 다름)·두 후보에서 `model.k` 바이트 동일, `case.k`만 다름; 팁 ro×V = 질량(상대 1e-9); material.k MID = mid 기저부터; rcforc 매핑 cid 109·성분 x; `model.k` 변조 레시피 → `HASH_MISMATCH`; 메쉬 없는 rig → `INVALID_INPUT`; 기존 `test_lsdyna_deck*.py` 무수정 통과.
+필수 테스트 `tests/unit/test_lsdyna_chit_deck.py`(대역 rig + Q2 메쉬로 만든 `RigRecipe` fixture): include 순서; 모든 줄 ≤ 80자; 생성 ID가 rig 판독 ID와 겹치지 않음; 두 케이스(v0·질량 다름)·두 후보에서 `model.k` 바이트 동일, `case.k`만 다름; 팁 ro×V = 질량(카드에 찍힌 10자 ro 기준 상대 1e-4); material.k MID = mid 기저부터; rcforc 매핑 cid 109·성분 x; `model.k` 변조 레시피 → `HASH_MISMATCH`; 메쉬 없는 rig → `INVALID_INPUT`; 기존 `test_lsdyna_deck*.py` 무수정 통과.
 
 완료 명령: `.venv\Scripts\python.exe -m pytest tests/unit/test_lsdyna_chit_deck.py tests/unit/test_lsdyna_deck.py tests/unit/test_lsdyna_deck_impactor.py -q` + 전체.
 

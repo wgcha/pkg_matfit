@@ -13,9 +13,9 @@ $#      dt    binary      lcur     ioopt
 $#      dt    binary      lcur     ioopt
     2.6e-7         1         0         1
 *MAT_ELASTIC
-$# tip (ro = mass / tip volume, free format)
+$# tip (ro = mass / tip volume)
 $#     mid        ro         e        pr        da        db         k
-9000103,3.3151460659266e-10,70000.0,0.33,0.0,0.0,0.0
+   90001033.3151e-10   70000.0      0.33       0.0       0.0       0.0
 *INITIAL_VELOCITY_GENERATION
 $#      id      styp     omega        vx        vy        vz     ivatn      icid
    9000005         2       0.0   -2500.0       0.0       0.0         0         0
