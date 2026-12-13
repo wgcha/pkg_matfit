@@ -19,7 +19,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 
 __all__ = ["OptimizerSpec", "GateRef", "StageSpec", "ProjectInputs", "ValidationSpec", "PublishSpec",
-           "RecipeSpec", "YamlJsonRecipeReader", "load_recipe_text", "SCHEMA_PATH", "prune_case_refs"]
+           "RecipeSpec", "YamlJsonRecipeReader", "load_recipe_text", "SCHEMA_PATH", "join_case_refs", "prune_case_refs"]
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "resources" / "schemas" / "recipe-v1.schema.json"
 
@@ -54,6 +54,14 @@ def _machine_path_keys(data: object, path: str = "") -> list[str]:
     return out
 
 
+def _empty_stages(data: object) -> list[tuple[int, str]]:
+    """`cases`가 빈 목록인 단계 (순번, id). 새 템플릿·케이스 삭제 뒤에 생길 수 있다."""
+    if not isinstance(data, dict) or not isinstance(data.get("stages"), list):
+        return []
+    return [(i, str(st.get("id", i))) for i, st in enumerate(data["stages"])
+            if isinstance(st, dict) and st.get("cases") == []]
+
+
 def load_recipe_text(text: str, fmt: Literal["yaml", "json"]) -> RecipeSpec:
     try:
         data = yaml.safe_load(text) if fmt == "yaml" else json.loads(text)
@@ -64,6 +72,12 @@ def load_recipe_text(text: str, fmt: Literal["yaml", "json"]) -> RecipeSpec:
     machine = tuple(Issue(ErrorCode.INVALID_INPUT, p, MACHINE_PATH_MESSAGE) for p in _machine_path_keys(data))
     if machine:
         raise _invalid(f"레시피에 머신 경로 지정: {machine[0].path}", machine)
+    empty = _empty_stages(data)
+    if empty:
+        issues = tuple(Issue(ErrorCode.INVALID_INPUT, f"stages/{i}/cases", f"단계 {sid}에 케이스가 없다")
+                       for i, sid in empty)
+        raise _invalid(f"단계 {', '.join(sid for _, sid in empty)}에 케이스가 없습니다. "
+                       "3. 시험 데이터에서 케이스를 추가하거나 4. 단계 표의 케이스 열에 넣으세요.", issues)
     errors = sorted(_validator().iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
     if errors:
         issues = tuple(Issue(ErrorCode.INVALID_INPUT, "/".join(map(str, e.absolute_path)) or "$", e.message)
@@ -118,16 +132,12 @@ class YamlJsonRecipeReader:  # RecipeReader
         return load_recipe_text(text, fmt), sha256_bytes(data)
 
 
-def prune_case_refs(files: ProjectFiles, case_id: str) -> tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]:
-    """케이스 삭제 뒤 `recipes/` 레시피의 단계 `cases`에서 그 케이스를 뺀다(남겨 두면 '알 수 없는 케이스').
-
-    반환 ((레시피 경로, 뺀 단계들, 그래서 케이스가 비게 된 단계들), ...). 해당 없는 파일은 손대지 않는다.
-    다시 쓴 YAML은 주석·서식이 정리된다(내용은 같음). 읽을 수 없는 파일은 건너뛴다.
-    """
+def _rewrite_recipes(files: ProjectFiles, edit: object) -> list[tuple[str, list[str], list[str]]]:
+    """`recipes/`의 YAML·JSON 레시피마다 `edit(stages) -> (바꾼 단계, 빈 단계)`를 적용하고 바뀐 파일만 다시 쓴다."""
     lister = getattr(files, "list_names", None)
     if lister is None:
-        return ()
-    out: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+        return []
+    out: list[tuple[str, list[str], list[str]]] = []
     for rel in lister("recipes", ""):
         low = rel.lower()
         fmt = "json" if low.endswith(".json") else "yaml" if low.endswith((".yaml", ".yml")) else None
@@ -140,8 +150,41 @@ def prune_case_refs(files: ProjectFiles, case_id: str) -> tuple[tuple[str, tuple
             continue
         if not isinstance(data, dict) or not isinstance(data.get("stages"), list):
             continue
+        touched, emptied = edit(data["stages"])  # type: ignore[operator]
+        if not touched:
+            continue
+        new = (json.dumps(data, ensure_ascii=False, indent=2) + "\n" if fmt == "json"
+               else yaml.safe_dump(data, allow_unicode=True, sort_keys=False, default_flow_style=None))
+        files.write_bytes_atomic(rel, new.encode("utf-8"), kind="recipe")
+        out.append((rel, touched, emptied))
+    return out
+
+
+def join_case_refs(files: ProjectFiles, case_id: str, test_id: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """사용자가 만든 피팅 케이스를 같은 시험(`test`)의 레시피 단계 `cases` 끝에 넣는다.
+
+    반환 ((레시피 경로, 넣은 단계들), ...). 이미 있거나 시험이 다른 단계는 손대지 않는다.
+    """
+    def edit(stages: list) -> tuple[list[str], list[str]]:
+        touched = []
+        for st in stages:
+            if (isinstance(st, dict) and st.get("test") == test_id and isinstance(st.get("cases", []), list)
+                    and case_id not in st.get("cases", [])):
+                st["cases"] = list(st.get("cases", [])) + [case_id]
+                touched.append(str(st.get("id", "?")))
+        return touched, []
+    return tuple((rel, tuple(t)) for rel, t, _ in _rewrite_recipes(files, edit))
+
+
+def prune_case_refs(files: ProjectFiles, case_id: str) -> tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]:
+    """케이스 삭제 뒤 `recipes/` 레시피의 단계 `cases`에서 그 케이스를 뺀다(남겨 두면 '알 수 없는 케이스').
+
+    반환 ((레시피 경로, 뺀 단계들, 그래서 케이스가 비게 된 단계들), ...). 해당 없는 파일은 손대지 않는다.
+    다시 쓴 YAML은 주석·서식이 정리된다(내용은 같음). 읽을 수 없는 파일은 건너뛴다.
+    """
+    def edit(stages: list) -> tuple[list[str], list[str]]:
         touched, emptied = [], []
-        for st in data["stages"]:
+        for st in stages:
             if not isinstance(st, dict) or not isinstance(st.get("cases"), list) or case_id not in st["cases"]:
                 continue
             st["cases"] = [c for c in st["cases"] if c != case_id]
@@ -149,10 +192,5 @@ def prune_case_refs(files: ProjectFiles, case_id: str) -> tuple[tuple[str, tuple
             touched.append(sid)
             if not st["cases"]:
                 emptied.append(sid)
-        if not touched:
-            continue
-        new = (json.dumps(data, ensure_ascii=False, indent=2) + "\n" if fmt == "json"
-               else yaml.safe_dump(data, allow_unicode=True, sort_keys=False, default_flow_style=None))
-        files.write_bytes_atomic(rel, new.encode("utf-8"), kind="recipe")
-        out.append((rel, tuple(touched), tuple(emptied)))
-    return tuple(out)
+        return touched, emptied
+    return tuple((rel, tuple(t), tuple(e)) for rel, t, e in _rewrite_recipes(files, edit))

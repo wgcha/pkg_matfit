@@ -29,7 +29,7 @@ from ap_pkg_matfit.infrastructure.files.profiles import (
     FileProfileCatalog, batch_command, default_mpp_batch, machine_profile_explicit, machine_profile_path,
 )
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
-from ap_pkg_matfit.infrastructure.files.recipe_io import YamlJsonRecipeReader, prune_case_refs
+from ap_pkg_matfit.infrastructure.files.recipe_io import YamlJsonRecipeReader, join_case_refs, prune_case_refs
 from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
 from ap_pkg_matfit.infrastructure.material_sources.local_library import LocalMaterialLibrary
 from ap_pkg_matfit.infrastructure.material_sources.matnexus import OfflineMatNexusClient
@@ -166,6 +166,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     rig_recipes = RigRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
     projects.attach_chit(rigs, rig_recipes, STANDIN_RIG)   # 템플릿 chit_impact용
     projects.attach_recipe_pruner(prune_case_refs)          # 케이스 삭제 → 레시피 단계 참조 정리
+    projects.attach_recipe_joiner(join_case_refs)           # 케이스 추가 → 같은 시험의 피팅 단계에 넣기
     local_launcher = LocalWorkerLauncher(root, profile)
     presence: WorkerPresence = local_launcher.registry  # 프로젝트 worker 등록부(세대·heartbeat)
     launcher: WorkerLauncher | None = (ov.worker_launcher or local_launcher) if ov.launch_worker else None

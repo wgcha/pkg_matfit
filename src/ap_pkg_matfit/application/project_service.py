@@ -137,6 +137,8 @@ class ProjectService:
         self._chit: tuple[object, object, Path | None] | None = None
         self._prune_recipes: object | None = None      # (files, case_id) → 정리 내역, bootstrap이 붙인다
         self.last_recipe_refs: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
+        self._join_recipes: object | None = None       # (files, case_id, test_id) → 넣은 내역, bootstrap이 붙인다
+        self.last_recipe_joins: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     # -------------------------------------------------------------- 매니페스트
 
@@ -306,7 +308,9 @@ class ProjectService:
         self.save(m)
         return m
 
-    def add_case(self, case: CaseSpec) -> ProjectManifest:
+    def add_case(self, case: CaseSpec, join_stages: bool = True) -> ProjectManifest:
+        """케이스 추가. 피팅 케이스는 같은 시험의 레시피 단계 `cases`에도 넣는다(`join_stages`, 내역 =
+        `last_recipe_joins`)."""
         _check_id(case.case_id, "case")
         _check_id(case.specimen_id, "specimen")
 
@@ -319,9 +323,26 @@ class ProjectService:
                     raise MatfitError(ErrorCode.NOT_FOUND, "패키지가 없어 시편을 만들 수 없다")
                 specimens = specimens + (Specimen(case.specimen_id, m.packages[0].package_id),)
             return replace(m, specimens=specimens, cases=m.cases + (case,))
-        return self._mutate(fn)
+        m = self._mutate(fn)
+        self._join(case, join_stages)
+        return m
 
-    def copy_case(self, source_id: str, new_id: str) -> ProjectManifest:
+    def _join(self, case: CaseSpec, join_stages: bool) -> None:
+        ok = join_stages and case.role == "fit" and callable(self._join_recipes)
+        self.last_recipe_joins = self._join_recipes(self._files, case.case_id, case.test_id) if ok else ()  # type: ignore[misc]
+
+    def attach_recipe_joiner(self, fn: object) -> None:
+        self._join_recipes = fn
+
+    def recipe_joins_note(self) -> str:
+        """마지막 케이스 추가·복제가 레시피 단계에 넣은 내역(화면 안내용, 없으면 빈 문자열)."""
+        if not self.last_recipe_joins:
+            return ""
+        parts = [f"{rel.split('/')[-1]}: {', '.join(st)}" for rel, st in self.last_recipe_joins]
+        return " 피팅 단계에도 넣었습니다(" + "; ".join(parts) + ")."
+
+    def copy_case(self, source_id: str, new_id: str, join_stages: bool = False) -> ProjectManifest:
+        """케이스 복제(데이터셋 공유). `join_stages`면 피팅 케이스를 같은 시험의 레시피 단계에도 넣는다."""
         _check_id(new_id, "case")
 
         def fn(m: ProjectManifest) -> ProjectManifest:
@@ -331,7 +352,11 @@ class ProjectService:
             if m.case(new_id) is not None:
                 raise _invalid(f"이미 있는 케이스: {new_id}", "case_id")
             return replace(m, cases=m.cases + (replace(src, case_id=new_id),))
-        return self._mutate(fn)
+        m = self._mutate(fn)
+        new = m.case(new_id)
+        if new is not None:
+            self._join(new, join_stages)
+        return m
 
     def delete_case(self, case_id: str) -> ProjectManifest:
         """케이스 삭제. 레시피 단계가 그 케이스를 참조하면 함께 뺀다(내역 = `last_recipe_refs`)."""

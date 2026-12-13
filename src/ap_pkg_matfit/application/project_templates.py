@@ -113,6 +113,8 @@ def _recipe(template_id: str, stages: str, profile: str, package: str = "pkg_a")
 CHIT_RIG_ID = "chit_standin"
 CHIT_RECIPE_ID = "chit_rear_comp"
 CHIT_PACKAGE = PackageSpec("pkg_pop", 14.0, 14.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc")))
+# 예시 케이스(2.5·3.2 m/s). 템플릿은 만들지 않는다(12-11 결정: 사용자가 만든 조건만 케이스).
+# 시험·데모용으로 `add_chit_examples`가 넣는다.
 CHIT_CASE_IDS = ("chit_25", "chit_32")
 
 
@@ -122,10 +124,11 @@ def _chit_case(cid: str, v_mm_s: float) -> CaseSpec:
                     (("end_time", 2.6e-4), ("mass", 5.6e-6), ("velocity", v_mm_s)))
 
 
-_CHIT_CASES = (_chit_case("chit_25", 2500.0), _chit_case("chit_32", 3200.0))
+CHIT_EXAMPLE_CASES = (_chit_case("chit_25", 2500.0), _chit_case("chit_32", 3200.0))
+# 단계 케이스는 비워 두고, 3. 시험 데이터에서 CHIT 케이스를 추가하면 자동으로 들어간다(join_case_refs).
 _CHIT_STAGE = """  - id: chit_fit
     test: impact.chit@1
-    cases: [chit_25, chit_32]
+    cases: []
     material_keys: [emc.static_e]
     optimizer:
       id: lhs_search@1
@@ -154,9 +157,9 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
             _recipe("compact_impact", _IMPACT_STAGE_ALONE, profile)),
         ProjectTemplate(
             "chit_impact", "CHIT 충격 피팅(대역 시험기)",
-            "대역 시험기(chit_standin)를 가져와 rear·compression 시험 레시피를 확정하고, "
-            "2.5·3.2 m/s 충격 케이스로 emc.static_e를 탐색한다.",
-            CHIT_PACKAGE, (Specimen("spec_pop", "pkg_pop"),), _CHIT_CASES, base, _BOUNDS_IMPACT,
+            "대역 시험기(chit_standin)를 가져와 rear·compression 시험 레시피를 확정한다. 케이스는 만들지 않으며, "
+            "3. 시험 데이터에서 추가한 CHIT 케이스로 emc.static_e를 탐색한다.",
+            CHIT_PACKAGE, (Specimen("spec_pop", "pkg_pop"),), (), base, _BOUNDS_IMPACT,
             _recipe("chit_impact", _CHIT_STAGE, profile, package="pkg_pop")),
     )
 
@@ -168,7 +171,7 @@ def list_templates() -> tuple[ProjectTemplate, ...]:
 def create_project(service: ProjectService, template_id: str, project_id: str, name: str,
                    profile: str = "local_dyna", rig_source: Path | None = None,
                    rigs: RigService | None = None, recipes: RigRecipeService | None = None) -> ProjectManifest:
-    """`chit_impact`: rig(기본 대역 시험기) 가져오기 → 초안 `chit_rear_comp` 확정 → 케이스 연결까지 한다.
+    """`chit_impact`: rig(기본 대역 시험기) 가져오기 → 초안 `chit_rear_comp` 확정까지 한다(케이스 없음).
     `rigs`·`recipes`·`rig_source`를 안 주면 bootstrap이 ProjectService에 붙인 값(`attach_chit`)을 쓴다."""
     tpl = next((t for t in _build(profile) if t.template_id == template_id), None)
     if tpl is None:
@@ -191,6 +194,13 @@ def create_project(service: ProjectService, template_id: str, project_id: str, n
         rigs.import_rig(Path(rig_source), CHIT_RIG_ID)
         recipes.save_draft(recipes.new_draft(CHIT_RECIPE_ID, CHIT_RIG_ID, CHIT_PACKAGE.package_id,
                                              "compression", "rear"))
-        recipe = recipes.confirm(CHIT_RECIPE_ID)
-        m = service.link_rig_recipe(CHIT_CASE_IDS, recipe.recipe_id, recipe.recipe_hash)
+        recipes.confirm(CHIT_RECIPE_ID)
+        m = service.load()
     return m
+
+
+def add_chit_examples(service: ProjectService) -> ProjectManifest:
+    """예시 케이스 chit_25·chit_32를 넣고(피팅 단계에도 들어간다) 확정 레시피 `chit_rear_comp`에 연결한다."""
+    for case in CHIT_EXAMPLE_CASES:
+        service.add_case(case)
+    return service.link_rig_recipe(CHIT_CASE_IDS, CHIT_RECIPE_ID)
