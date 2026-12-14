@@ -54,9 +54,11 @@ class PackageSpec:   # 기존 +
   - `BlockGeom`: name, index, on_block, x0, x1, y0, y1, 층(배치 방향 적용, 아래→위), layer_z(절대 z).
   - 블록 경로에서 `Geometry.layers`·`layer_z`는 **블록 1(바닥 블록)의 층·경계**로 둔다(길이 = 층 수 + 1 규칙 유지). 나머지는 `blocks`로만 본다.
   - `length_mm`·`width_mm`·span 검사·스팬 이동 검사는 블록 1 외곽 기준이다(지금 그대로).
-- **가압 지그 높이**: 각 가압 원통의 중심 z = (그 x에서 [x − R, x + R]와 겹치는 블록들 윗면의 최댓값) + initial_gap + R.
-  - 4점굽힘에서 두 가압선 높이가 다르면 INVALID_INPUT("4점 가압선 아래 높이가 다르다")이다.
-  - 전면에서 가압선 [x − R, x + R] 안에 블록 엣지가 있으면 severity="warning" Issue("가압선이 블록 모서리에 걸린다")를 낸다(검사 실패는 아님).
+- **가압 지그 높이**(보완 12-14): 가압 원호와 시편 윗면의 **실제 최소 간격**이 initial_gap이 되게 둔다.
+  - 중심 z = max_b( top_b + √(R² − d_b²) ) + initial_gap. b = x 범위(닫힌 구간)가 [x − R, x + R]와 겹치는 블록, d_b = x에서 블록 b의 x 범위까지 거리(x를 덮으면 0).
+  - x를 덮는 블록이 가장 높으면 top + R + gap이라 지금 식과 같다.
+  - 4점굽힘에서 두 가압 원통의 중심 z가 1e-6 mm보다 다르면 INVALID_INPUT("4점 가압선 아래 높이가 다르다")이다.
+  - 전면에서 블록 엣지가 **열린 구간** (x − R, x + R) 안에 있으면 severity="warning" Issue("가압선이 블록 모서리에 걸린다")를 낸다(검사 실패는 아님). 엣지가 정확히 x ± R이면 경고하지 않는다.
 - **지지 지그 높이**: 지지 원통 윗점 z = 그 지지선 위 시편 밑면 높이다.
   - 전면은 블록 1 밑면 z = 0이므로 지금과 같다.
   - 후면은 블록 1 밑면(이 경우 위 블록들 사이) 높이다.
@@ -74,6 +76,7 @@ class PackageSpec:   # 기존 +
 - **파트**: 층 파트 ID = 평탄 층 순서 1..N(≤ 40)이고, 이름 = 층 이름이다. 지그는 지금처럼 101+m이다.
 - **접촉 면 세트**
   - 전면: `specimen_top` = 위로 드러난 모든 윗면(블록 윗면에서 그 위에 놓인 블록 평면을 뺀 부분) + 블록 1이 아닌 블록의 옆면(±x, ±y 바깥 법선). `specimen_bottom` = 블록 1 밑면.
+  - (보완 12-14) 조각 규칙으로 자식 엣지 선을 넣지 않아 일부만 덮인 요소면은 `specimen_top`에 **남긴다**(보수적: 드러난 부분의 접촉을 잃지 않음). 완전히 덮인 요소면만 뺀다.
   - 후면: 위아래를 바꿔 같은 규칙을 쓴다.
 - 탄성 지그 축 분할 `_jig_ny`의 기준 ny = **블록 1의 y 분할 수**로 둔다(작은 R 수정 PR 32 동작 유지).
 
@@ -81,7 +84,7 @@ class PackageSpec:   # 기존 +
 지금 항목 이름은 그대로 두고, 블록에 맞게 판정한다.
 - `shared_interface_nodes`: 블록 안 접합 층끼리만 본다.
 - `initial_penetration`: 시편 전체 bbox 대신 **블록별 상자**로 본다. 지그 절점이 어느 블록 상자 내부에 있으면 실패다.
-- `mid_span_gap`: 지금 알고리즘(가압 최저점 x 선의 시편 최고점)을 그대로 쓴다.
+- `mid_span_gap`(보완 12-14): 블록 없는 경로는 지금 알고리즘 그대로다. 블록 경로는 가압 원통마다 |x_n − x| < R인 시편 윗면 절점의 연직 간격 zc − √(R² − (x_n − x)²) − z_n의 최솟값을 initial_gap과 비교한다(허용 오차는 지금과 같음).
 - `contact_sets`: 필수 세트에 tied 세트를 더한다.
 - 새 항목 `tied_interface`: slave 절점 100%가 master 평면 위(|z − z_if| ≤ 1e-9)이고 놓이는 블록 평면 범위 안이어야 한다. 한 절점이 두 slave 세트에 들어가면 실패다.
 - 새 항목 `min_inplane_size`: 시편 x·y 요소 폭 최솟값 ≥ 0.1 × 해당 target이어야 한다. 실패 문구는 "블록 엣지와 지그 선이 가까워 얇은 요소 — dx 또는 스팬 이동을 조정"이다.
@@ -93,6 +96,7 @@ class PackageSpec:   # 기존 +
   - 그 **뒤에** 블록마다 `*CONTACT_TIED_SURFACE_TO_SURFACE`(ssid = tied slave, msid = tied master, sstyp = mstyp = 0)를 둔다. TIED는 항상 지그 접촉 뒤에 온다.
 - `infrastructure/solvers/mock.py`
   - 블록이 있으면 굽힘 EI는 가압선(x = 가압 원통 x, 4점은 중앙) 단면으로 계산한다. 그 선을 지나는 블록들의 층 사각형(폭 = 블록 y폭, z 범위, E)을 변환단면 중립축으로 계산한다.
+  - (보완 12-14) 단면에 드는 블록은 x 범위의 열린 구간으로 판정하고, EI = ( EI(x − ε) + EI(x + ε) ) / 2, ε = 1e-6 mm로 둔다. 가압선이 형제 블록 경계에 있어도 폭을 두 번 세지 않는다.
   - 블록이 없으면 지금 함수 그대로 쓴다.
 - 컴파일(`application/recipe_compiler.py`): 굽힘 케이스의 PKG에 블록이 2개 이상이면 경고 "블록 적층 PKG: 보 이론 굽힘 응력(3FL/2bh²)은 근사 — 하중-변위로 비교 권장"을 낸다.
 - 소형충격: `chit_geometry.validate_chit`·`build_assembly`는 블록 PKG를 INVALID_INPUT으로 거절한다("블록 적층 PKG는 소형충격에서 아직 지원하지 않는다(다음 단계)"). PR B에서 푼다.
@@ -109,7 +113,8 @@ class PackageSpec:   # 기존 +
 4. **메쉬**: 2블록과 나란히 3블록(전면·후면)에서 다음을 확인한다.
    - Jacobian > 0, 종횡비 통과.
    - `tied_interface` 통과, 블록 사이 공유 절점 0.
-   - 드러난 윗면 면적이 해석값과 같다.
+   - 드러난 윗면 면적이 해석값과 같다(자식 엣지 선이 모두 들어간 경우). 조각 규칙으로 선을 뺀 경우 해석값 이상, 해석값 + 부분 덮임 요소면 면적 이하다.
+   - (보완 12-14) 전면 가압선이 블록 모서리에 걸리는 경우(엣지가 (x − R, x + R) 안, 엣지 = x ± R 둘 다)에 메쉬를 실제로 만들어 `check_mesh`가 모두 통과하고 실제 원호 최소 간격 = initial_gap임을 확인한다(along_width·along_length, 2블록 탑·3블록 나란히).
    - 조각 요소 규칙: 엣지가 0.03 mm 차이일 때 그 선을 넣지 않는다.
    - 작은 R(0.05, steel) 블록 경로도 통과한다.
 5. **퇴화 비교**: 블록 2 = 블록 1과 같은 크기·dx = dy = 0(2+3층)과 1블록 5층 PKG를 비교한다.
@@ -122,3 +127,6 @@ class PackageSpec:   # 기존 +
 8. 전체 스위트: `pytest tests/unit`, `pytest tests/integration`(**따로 실행** — conftest 이름 충돌)을 돌린다.
    - main e9ca58c에서 이미 실패하는 6건은 그대로 두고, 다른 실패는 0이어야 한다.
    - 기존 실패 6건: test_local_library `C:outside.k`, test_mock_chit compact_impact·compact_urethane, test_user_settings pinned, test_local_process timeout·cancel.
+
+## 8. 보완 이력
+- 12-14 검증 1차: 가압 높이를 원호 실제 간격 기준으로, `mid_span_gap` 블록 경로 판정, 모서리 경고 열린 구간, 부분 덮임 요소면 유지, Mock 단면 x ± ε 평균. TIED 세그먼트 세트 ID 301+는 탄성 지그 노드 세트 ID와 번호가 겹치지만 세트 종류가 달라 유지한다(키워드 매뉴얼: 세트 ID는 종류별로 유일).
