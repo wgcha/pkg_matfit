@@ -486,3 +486,27 @@ def test_data_tab_shows_registered_then_append_or_replace(make_window, project, 
 
     page.select_case("bend_new")                               # 다른 케이스로 가도 등록한 파일이 겹쳐 남지 않는다
     assert page.view_mode == "empty" and page.preview is None
+
+
+def test_stage_marks_keys_missing_from_pkg(make_window, project):
+    """PKG 재료 키를 바꾸면 4번 탭이 남은 탐색 키를 빨갛게 표시하고 경고한다(계획 파일은 그대로)."""
+    from dataclasses import replace
+
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.choose(project.recipe_path)
+    assert page.keys_warn.isHidden()
+    page.table.item(0, C_KEYS).setText("die.static_e")
+    assert page.keys_warn.isHidden()
+    page.table.item(0, C_KEYS).setText("mold.static_e")       # PKG에 없는 재료 키
+    assert not page.keys_warn.isHidden() and "mold.static_e" in page.keys_warn.text()
+    assert page.table.item(0, C_KEYS).toolTip().startswith("PKG에 없는")
+    ps = app.project_service
+    pkg = ps.load().packages[0]
+    mats = {la.material for la in pkg.layers}
+    assert "die" in mats
+    ps.update_package(replace(pkg, layers=tuple(replace(la, material="mold") if la.material == "die" else la
+                                                for la in pkg.layers)))
+    page.table.item(0, C_KEYS).setText("die.static_e")         # 이번엔 die가 PKG에 없음
+    assert not page.keys_warn.isHidden() and "die.static_e" in page.keys_warn.text()
