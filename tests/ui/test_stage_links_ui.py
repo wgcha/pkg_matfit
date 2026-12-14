@@ -175,7 +175,7 @@ def test_env_profile_reaches_plan_profile_combo_and_run(make_window, project):
     env, page = win.pages["env"], win.pages["stage"]
     page.picker.choose(project.recipe_path)
     assert page.profile_combo.currentData() == "mock_test"
-    assert "1. 환경 기본" in page.profile_combo.currentText()
+    assert "(기본)" in page.profile_combo.currentText()
     env.profile_combo.setCurrentText("local_dyna")
     assert env.set_project_profile()
     assert app.project_service.load().default_profile == "local_dyna"

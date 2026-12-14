@@ -68,7 +68,7 @@ class StagePage(QWidget):
         self.profile_combo = QComboBox()
         self.profile_combo.setToolTip("이 계획을 실행할 실행 프로필(레시피 execution_profile). 1. 환경에서 고른 프로필이 "
                                       "기본입니다.")
-        self.profile_combo.setMinimumWidth(130)
+        self.profile_combo.setMinimumWidth(170)
         self.lsdyna_check = QCheckBox("LS-DYNA 검증 포함")
         self.lsdyna_check.setChecked(True)
         self.lsdyna_check.setToolTip("GPU 솔버로 최적화하면 확정 재료카드를 LS-DYNA로 다시 풀어 GPU 결과와의 차이를 "
@@ -445,7 +445,7 @@ class StagePage(QWidget):
         c.blockSignals(True)
         c.clear()
         for pid in ids:
-            c.addItem(f"{pid} (1. 환경 기본)" if pid == default else pid, pid)
+            c.addItem(f"{pid} (기본)" if pid == default else pid, pid)
         c.setCurrentIndex(max(0, c.findData(cur)))
         c.blockSignals(False)
         self._profile_tip()
