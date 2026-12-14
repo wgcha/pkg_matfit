@@ -83,16 +83,19 @@ def test_data_tab_cp949_trim_preview_and_import(make_window, project, tmp_path, 
     assert page.end_spin.value() == rec == page.preview.trim.recommended_end_index
     assert page.end_spin.maximum() == rec
     ax = page.figure.axes[0]
-    styles = sorted(ln.get_linestyle() for ln in ax.lines)
-    assert len(ax.lines) == 2 and styles == ["-", "--"]
-    solid = next(ln for ln in ax.lines if ln.get_linestyle() == "-")
-    assert len(solid.get_xdata()) == rec + 1
-    page.end_spin.setValue(rec - 20)                           # 끝점을 당기면 실선이 줄고 점선이 는다
-    solid = next(ln for ln in page.figure.axes[0].lines if ln.get_linestyle() == "-")
-    assert len(solid.get_xdata()) == rec - 19
+    n_reg = len(app.project_service.dataset_curves("bend_a_front"))
+    styles = sorted(ln.get_linestyle() for ln in ax.lines)      # 등록 곡선 회색 실선 + 미리보기 파선·점선
+    assert styles == sorted(["-"] * n_reg + ["--", ":"])
+    assert "미리보기 · 미등록" in page.view_badge.text() and page.import_btn.text() == "이 케이스에 추가"
+    valid = next(ln for ln in ax.lines if ln.get_linestyle() == "--")
+    assert len(valid.get_xdata()) == rec + 1
+    page.end_spin.setValue(rec - 20)                           # 끝점을 당기면 유효(파선)가 줄고 잘린 구간이 는다
+    valid = next(ln for ln in page.figure.axes[0].lines if ln.get_linestyle() == "--")
+    assert len(valid.get_xdata()) == rec - 19
     page.set_end(10 ** 6)                                      # 범위 밖 → 추천 끝점(최대)
     assert page.end_spin.value() == rec
-    page.import_btn.click()
+    page._confirm_replace = lambda *_a: True                   # noqa: SLF001 - 교체 확인 창 대신
+    page.replace_btn.click()
     case = app.project_service.load().case("bend_a_front")
     assert case.dataset_id and case.dataset_id != before, page.message.text()
     obs = app.project_service.observation("bend_a_front")
@@ -118,7 +121,8 @@ def test_data_register_respects_user_end_point(make_window, project, tmp_path):
     x_pick = float(page.preview.x[rec - 40])
     page._canvas_clicked(SimpleNamespace(inaxes=page.figure.axes[0], xdata=x_pick))   # noqa: SLF001 - 그래프 클릭
     assert page.end_spin.value() == rec - 40
-    page.import_btn.click()
+    page._confirm_replace = lambda *_a: True                   # noqa: SLF001 - 교체 확인 창 대신
+    page.replace_btn.click()
     obs = app.project_service.observation("bend_a_front")
     assert abs(obs.target.x[-1] - x_pick) < 1e-9, page.message.text()
     assert "끝점 " + str(rec - 40) in page.message.text()
@@ -444,3 +448,41 @@ def test_chit_template_has_no_cases_and_added_case_joins_stage(make_window, tmp_
     stage.picker.set_path(fx.recipe_path)
     stage.load_recipe()
     assert stage.model.rows[0].cases == ("cond_a",) or list(stage.model.rows[0].cases) == ["cond_a"]
+
+
+def test_data_tab_shows_registered_then_append_or_replace(make_window, project, tmp_path):
+    """케이스 클릭 = 등록 곡선 표시(등록됨 배지). 새 파일은 겹쳐 미리보기(미등록), 기본 등록은 추가, 교체는 확인."""
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["data"]
+    win.tabs.setCurrentWidget(page)
+    page.new_id.setText("bend_new")
+    page.add_btn.click()
+    page.select_case("bend_new")
+    assert page.view_mode == "empty" and page.view_badge.text().startswith("미등록")
+
+    page.select_case("bend_a_front")                           # 등록된 케이스 클릭 → 곡선이 그려진다
+    n0 = len(app.project_service.dataset_curves("bend_a_front"))
+    assert page.view_mode == "registered" and n0 >= 1
+    assert page.view_badge.text().startswith("등록됨") and f"곡선 {n0}개" in page.view_badge.text()
+    assert len(page.figure.axes[0].lines) >= 1 and not page.import_btn.isEnabled()
+
+    src = tmp_path / "more.csv"
+    _reversal_csv(src)
+    assert page.set_source(str(src)), page.message.text()
+    assert page.view_mode == "preview" and not page.replace_btn.isHidden()
+    assert page.import_btn.text() == "이 케이스에 추가"
+    page.import_btn.click()                                    # 기본 = 추가
+    assert len(app.project_service.dataset_curves("bend_a_front")) == n0 + 1, page.message.text()
+    assert page.view_mode == "registered" and page.path_edit.text() == "" and "추가" in page.message.text()
+
+    page.set_source(str(src))
+    page._confirm_replace = lambda *_a: False                  # noqa: SLF001 - 취소하면 그대로
+    page.replace_btn.click()
+    assert len(app.project_service.dataset_curves("bend_a_front")) == n0 + 1
+    page._confirm_replace = lambda *_a: True                   # noqa: SLF001
+    page.replace_btn.click()
+    assert len(app.project_service.dataset_curves("bend_a_front")) == 1, page.message.text()
+
+    page.select_case("bend_new")                               # 다른 케이스로 가도 등록한 파일이 겹쳐 남지 않는다
+    assert page.view_mode == "empty" and page.preview is None

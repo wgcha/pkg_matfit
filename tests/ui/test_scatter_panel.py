@@ -33,7 +33,8 @@ def test_multi_file_import_scatter_and_make_cases(make_window, project, tmp_path
     page.select_case("bend_a_front")
     assert page.set_sources(_files(tmp_path)), page.message.text()
     assert "파일 25개" in page.files_label.text() and not page.end_spin.isEnabled()
-    page.import_btn.click()
+    page._confirm_replace = lambda *_a: True                   # noqa: SLF001 - 데모 데이터를 교체
+    page.replace_btn.click()
     assert len(app.project_service.dataset_curves("bend_a_front")) == 25, page.message.text()
 
     page.show_scatter()
