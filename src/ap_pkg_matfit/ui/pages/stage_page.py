@@ -19,6 +19,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
+from ap_pkg_matfit.ui.pages.recipe_steps import stale_cases
 from ap_pkg_matfit.ui.pages.stage_pick import StagePickDialog
 from ap_pkg_matfit.ui.pages.fit_page import FitPage
 from ap_pkg_matfit.ui.run_data import Node, test_label
@@ -201,12 +202,7 @@ class StagePage(QWidget):
             cases = [c for c in ps.load().cases if c.test_id == r.test]
         except Exception:  # noqa: BLE001
             cases = []
-        stale: set[str] = set()
-        for svc in (getattr(self._app, "rig_recipes", None), getattr(self._app, "bend_recipes", None)):
-            try:
-                stale |= set(svc.stale_cases()) if svc is not None else set()
-            except Exception:  # noqa: BLE001
-                pass
+        stale = stale_cases(self._app)          # 4번 ⚠ 재확정 필요: 등록된 모든 시험 레시피 연결
         role = "dynamic" if r.lock_from else "static"
         try:
             options = tuple(ps.fit_key_options(role, self.recipe_package()))

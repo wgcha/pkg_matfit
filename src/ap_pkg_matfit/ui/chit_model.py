@@ -12,9 +12,12 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.domain.chit_spec import (ChitMeshSpec, ChitSpec, ElasticSpec, PcbSpec, PlacementSpec, PlateSpec,
                                             RigRecipeDraft, SupportSpec, TipSpec)
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
+
+RIG_LINK_KIND = "rig"      # 이 패널이 다루는 시험 레시피 연결 종류(TestKind.recipe_link)
 
 ROLE_LABELS: Mapping[str, str] = {"fixed": "고정", "replace": "대체", "drop": "제외"}
 LOAD_LABELS: Mapping[str, str] = {"compression": "압축(받침판)", "bending": "굽힘(지지 L/R)"}
@@ -459,14 +462,21 @@ def check_summary(quality: Any) -> str:
             f"최소 Jacobian {float(quality.min_scaled_jacobian):.3f} · 최대 종횡비 {float(quality.max_aspect_ratio):.2f}")
 
 
+def chit_cases(cases: Sequence[Any]) -> list[Any]:
+    """시험기(CHIT) 레시피 연결 시험(TestKind.recipe_link == "rig")의 케이스."""
+    link = RECIPE_LINKS.require(RIG_LINK_KIND)
+    return [c for c in cases if link.handles(c)]
+
+
 def unlinked_chit_cases(cases: Sequence[Any]) -> list[str]:
-    return [c.case_id for c in cases if c.test_id == "impact.chit@1" and not (c.test_recipe_id and c.test_recipe_hash)]
+    link = RECIPE_LINKS.require(RIG_LINK_KIND)
+    return [c.case_id for c in chit_cases(cases) if link.linked(c) is None]
 
 
 __all__ = ["field_label", "TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
            "CHECK_LABELS", "to_values", "apply_values", "same_values", "check_values", "part_rows", "bbox_text",
            "recipe_label", "safe_rig_id", "scene_arrays", "mesh_arrays", "default_view", "impact_direction",
-           "check_summary", "unlinked_chit_cases", "explode_offsets", "rear_view"]
+           "check_summary", "chit_cases", "unlinked_chit_cases", "explode_offsets", "rear_view", "RIG_LINK_KIND"]
 
 
 # ---------------------------------------------------------------- 소형충격 타점 조건
