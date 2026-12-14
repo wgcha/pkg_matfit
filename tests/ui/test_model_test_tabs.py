@@ -60,3 +60,21 @@ def test_old_project_without_field_keeps_its_tests(tmp_path, make_window, projec
     assert "enabled_tests" not in raw
     page = make_window(app).pages["model"]
     assert set(_visible(page)) >= {"PKG"} and len(_visible(page)) >= 2
+
+
+def test_jig_default_hint_comes_from_profile(project):
+    """지그 0 = 프로필 기본값 안내: 시험 종류 설명서 칸 + 시험 플러그인 기본 지그 프로필 값(시험마다 다름)."""
+    from ap_pkg_matfit.ui.pages.model_editors import JIG_ZERO_HINT, jig_default_hint, jig_groups
+
+    ps = project.app().project_service
+    assert ps.jig_defaults("bending.3point@1") == {"support_span_mm": 10.0, "support_radius_mm": 1.0,
+                                                   "punch_radius_mm": 1.0}
+    assert ps.jig_defaults("impact.chit@1") == {} and ps.jig_defaults("no.such@1") == {}
+    groups = jig_groups(lambda t: t == "bending.3point@1")
+    assert jig_default_hint(groups, ps.jig_defaults) == \
+        "지그 값 0은 프로필 기본값(지지 스팬 10 mm · 지지 R 1 mm · 가압 R 1 mm)입니다."
+    impact = jig_groups(lambda t: t == "impact.compact@1")
+    text = jig_default_hint(impact, ps.jig_defaults)
+    want = ps.jig_defaults("impact.compact@1")
+    assert all(f"{v:g}" in text for v in want.values()) and "지지 스팬" in text and "충격체 반경 R" in text
+    assert jig_default_hint(groups, None) == JIG_ZERO_HINT

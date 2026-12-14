@@ -157,6 +157,21 @@ class RecipeLink:
         """새 케이스를 바로 연결할 수 있으면 연결한다. 화면 안내에 덧붙일 글(없으면 "")."""
         return ""
 
+    # -------------------------------------------------------------- 2단계 확정 목록(두 시험 같은 표)
+
+    def snapshot_file(self, recipe_id: str, recipe_hash: str) -> str | None:
+        """확정 스냅샷의 표지 파일(프로젝트 상대 경로). 확정 목록의 '확정 시각' = 이 파일의 수정 시각. None = 모름."""
+        return None
+
+    def summary(self, files: "ProjectFiles", recipe_id: str, recipe_hash: str, service: object | None = None) -> str:
+        """확정 목록 '조건' 칸 한 줄(예: 굽힘 "2개(전면·후면)", 시험기 "압축 · 후면"). 기본은 확정 서비스가 돌려준
+        스냅샷의 조건 수("N개"), 모르면 "-". 어댑터는 표시용이라 표지 파일만 가볍게 읽는다."""
+        try:
+            n = len(service.confirmed(recipe_id, recipe_hash).conditions)  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001 - 표시는 보조
+            return "-"
+        return f"{n}개"
+
 
 class RecipeLinkCatalog:
     """연결 종류 → 어댑터. 같은 어댑터 재등록은 무시, 같은 종류에 다른 어댑터는 REGISTRY_CONFLICT.
@@ -239,6 +254,76 @@ def builds_model(case: CaseSpec | str) -> bool:
     return link is not None and link.builds_model
 
 
+SIDE_NAMES = {"front": "전면", "rear": "후면"}       # 케이스 방향(orientation)·레시피 side 표시 이름
+
+
+def side_name(side: str | None) -> str:
+    """'front' → '전면', 'rear' → '후면'(모르는 값은 그대로)."""
+    return SIDE_NAMES.get(str(side), str(side))
+
+
+@dataclass(frozen=True, slots=True)
+class LinkTarget:
+    """이번 확정으로 연결될 케이스 후보 하나(2단계 확정 목록 탭의 체크 목록 한 줄)."""
+    case_id: str
+    current: str | None         # 지금 연결 'id@hash8'(없으면 None)
+    default: bool               # 기본 체크(공통 규칙)
+    note: str                   # 상태 글(화면 표시)
+
+
+def link_targets(link: RecipeLink, cases: Iterable[CaseSpec], recipe_id: str,
+                 candidates: Iterable[str]) -> tuple[LinkTarget, ...]:
+    """이번 확정으로 연결될 케이스(모든 시험 같은 규칙). 후보 = 이 레시피가 적용되는 이 시험의 케이스(굽힘: 레시피에
+    넣을 조건 케이스, 시험기(CHIT): 같은 방향 케이스 — 패널이 정해 넘긴다). 기본 체크 = 후보 중 미연결이거나 같은
+    레시피 ID의 확정본(새 확정 전이라 모두 예전 확정본)에 연결된 케이스. 다른 레시피에 연결된 케이스는 체크하지 않고
+    보이기만 한다(사용자가 체크하면 옮긴다). 확정하면 체크한 케이스만 연결한다. 매니페스트 순서."""
+    want = set(candidates)
+    out: list[LinkTarget] = []
+    for c in cases:
+        if c.case_id not in want or not link.handles(c):
+            continue
+        pair = link.linked(c)
+        if pair is None:
+            out.append(LinkTarget(c.case_id, None, True, "미연결"))
+            continue
+        cur = f"{pair[0]}@{pair[1][:8]}"
+        if pair[0] == recipe_id:
+            out.append(LinkTarget(c.case_id, cur, True, f"{cur} → 새 확정본"))
+        else:
+            out.append(LinkTarget(c.case_id, cur, False, f"다른 레시피 {cur}에 연결됨(체크하면 옮김)"))
+    return tuple(out)
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmedRow:
+    """2단계 확정 목록 표 한 행(두 시험 같은 열: 시험 레시피 / 해시 / 확정 시각 / 조건 / 연결 케이스)."""
+    recipe_id: str
+    recipe_hash: str
+    latest: bool                    # 그 레시피의 최신 확정본
+    snapshot_file: str | None       # 확정 시각을 읽을 표지 파일(프로젝트 상대)
+    summary: str                    # 조건 한 줄(`RecipeLink.summary`)
+    cases: tuple[str, ...]          # 이 확정본에 연결된 케이스
+
+
+def confirmed_rows(link: RecipeLink, files: "ProjectFiles | None", service: object | None,
+                   cases: Iterable[CaseSpec]) -> tuple[ConfirmedRow, ...]:
+    """확정 서비스 `list()`의 확정본(레시피마다 최신부터) → 확정 목록 행. 조건 글은 어댑터(`summary`)가 정한다."""
+    if service is None:
+        return ()
+    cases = tuple(cases)
+    out: list[ConfirmedRow] = []
+    for s in service.list():  # type: ignore[attr-defined]
+        for h in reversed(tuple(s.confirmed)):
+            try:
+                text = link.summary(files, s.recipe_id, h, service)  # type: ignore[arg-type]
+            except Exception:  # noqa: BLE001 - 표시는 보조
+                text = "-"
+            used = tuple(c.case_id for c in cases if link.handles(c) and link.fields(c) == (s.recipe_id, h))
+            out.append(ConfirmedRow(s.recipe_id, h, h == s.latest_hash, link.snapshot_file(s.recipe_id, h), text,
+                                    used))
+    return tuple(out)
+
+
 def case_card_context(base: "CardContext", case: CaseSpec, snapshots: Mapping[str, Any]) -> "CardContext":
     """케이스 카드 컨텍스트: 모델을 스냅샷에서 만드는 연결이면 그 스냅샷 기준(`RecipeLink.card_context`), 아니면 base.
     `snapshots` = recipe_hash → 스냅샷(`RunPlan.link_snapshots`)."""
@@ -317,6 +402,16 @@ class RecipeLinkService:
         link = link_for(case) if case is not None else None
         return link.autolink_new_case(env, self._projects, case_id) if link is not None else ""
 
+    def confirmed_rows(self, kind: str) -> tuple[ConfirmedRow, ...]:
+        """2단계 확정 목록 표(그 연결 종류의 확정 서비스가 없으면 빈 표)."""
+        return confirmed_rows(RECIPE_LINKS.require(kind), self._files, self.service(kind), self._projects.load().cases)
+
+    def link_targets(self, kind: str, recipe_id: str, candidates: Iterable[str]) -> tuple[LinkTarget, ...]:
+        """이번 확정으로 연결될 케이스 후보와 기본 체크(공통 규칙 `link_targets`)."""
+        return link_targets(RECIPE_LINKS.require(kind), self._projects.load().cases, recipe_id, candidates)
+
 
 __all__ = ["RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
-           "link_kind", "link_for", "link_of_kind", "builds_model", "case_card_context", "shared_card_context"]
+           "ConfirmedRow", "LinkTarget", "SIDE_NAMES", "confirmed_rows", "link_kind", "link_for", "link_of_kind",
+           "link_targets", "side_name",
+           "builds_model", "case_card_context", "shared_card_context"]

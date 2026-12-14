@@ -102,6 +102,7 @@ class ModelPage(QWidget):
         self.material_table = MaterialTable()
         self.material_table.setMinimumHeight(150)
         pl.addWidget(self.material_table)
+        self.material_table.edited.connect(lambda: self._pkg_edited())   # 기준값·탐색 범위 편집도 PKG 미저장
         self.package_editor.layers_changed.connect(self.refresh_materials)
         self.package_editor.layers_changed.connect(lambda: self._pkg_edited())
         self.package_editor.table.itemChanged.connect(lambda _it: self._pkg_edited())
@@ -187,21 +188,24 @@ class ModelPage(QWidget):
 
     # ---- 단계 표시줄 ① PKG(모든 시험 패널 공통)
     def _pkg_step(self) -> tuple[str, ...]:
-        """PKG 탭 편집값이 저장본과 같은가(적층만 비교, 가져온 모델은 바꾸면 바로 저장된다)."""
+        """PKG 탭 편집값이 저장본과 같은가(적층 형상 비교 + 재료 물성·탐색 범위 편집, 가져온 모델은 바꾸면 바로
+        저장된다)."""
         try:
             m = self._app.project_service.load()
         except Exception:  # noqa: BLE001
             return TODO, "PKG 탭에서 저장"
         if not m.packages:
             return TODO, "PKG 탭에서 저장"
+        if self.material_table.dirty:
+            return REDO, "미저장", "재료 물성·탐색 범위 편집을 PKG 탭에서 [PKG 저장]"
         if self.kind_combo.currentData() == "imported":
             return DONE, "저장됨"
         layered = [p for p in m.packages if getattr(p, "kind", "layered") == "layered"]
         try:
             same = bool(layered) and _same_geometry(self.package_editor.package(), layered[0])
-        except Exception:  # noqa: BLE001 - 칸이 비었거나 숫자가 아니면 '저장 안 됨'
+        except Exception:  # noqa: BLE001 - 칸이 비었거나 숫자가 아니면 '미저장'
             same = False
-        return (DONE, "저장됨") if same else (REDO, "저장 안 됨", "PKG 탭에서 [PKG 저장]")
+        return (DONE, "저장됨") if same else (REDO, "미저장", "PKG 탭에서 [PKG 저장]")
 
     def refresh_steps(self) -> None:
         if hasattr(self, "test_panels"):
@@ -232,6 +236,7 @@ class ModelPage(QWidget):
         keep = {k: b for k, b in ps.load().manual_bounds().items() if k.partition(".")[0] not in shown}
         keep.update(bounds)
         ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())])
+        self.material_table.mark_saved()
         self._pkg_dirty = False
 
     def save_package(self) -> bool:
@@ -278,7 +283,7 @@ class ModelPage(QWidget):
             say(self.pkg_message, describe_error(e), "danger")
             return
         layered = [p for p in m.packages if getattr(p, "kind", "layered") == "layered"]
-        if self._pkg_dirty:                  # [PKG 저장] 전 편집은 덮어쓰지 않는다(단계 ① '저장 안 됨' 유지)
+        if self._pkg_dirty:                  # [PKG 저장] 전 편집은 덮어쓰지 않는다(단계 ① '미저장' 유지)
             say(self.pkg_message, "⚠ PKG 편집이 아직 저장되지 않았습니다 — 화면 값을 그대로 둡니다. [PKG 저장]을 누르세요.",
                 "warning")
         else:

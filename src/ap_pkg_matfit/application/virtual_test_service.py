@@ -166,7 +166,7 @@ class VirtualTestService:
         def bad(path: str, msg: str, code: ErrorCode = ErrorCode.INVALID_INPUT) -> None:
             issues.append(Issue(code, path, msg))
 
-        if not isinstance(spec.study_id, str) or not _ID_RE.match(spec.study_id):
+        if not isinstance(spec.study_id, str) or not _ID_RE.fullmatch(spec.study_id):
             bad("study_id", f"ID 형식 오류: {spec.study_id!r}")
         if spec.test_id not in self._registry.refs("test"):
             bad("test_id", f"등록되지 않은 시험: {spec.test_id}", ErrorCode.NOT_FOUND)
@@ -211,7 +211,7 @@ class VirtualTestService:
             bad("variants", "설계안이 없다")
         seen: set[str] = set()
         for v in spec.variants:
-            if not isinstance(v.variant_id, str) or not _ID_RE.match(v.variant_id):
+            if not isinstance(v.variant_id, str) or not _ID_RE.fullmatch(v.variant_id):
                 bad(f"variants.{v.variant_id}", f"ID 형식 오류: {v.variant_id!r}")
             if v.variant_id in seen:
                 bad(f"variants.{v.variant_id}", f"variant_id 중복: {v.variant_id}")

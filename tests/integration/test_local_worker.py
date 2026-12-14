@@ -87,7 +87,10 @@ def _age(reg: WorkerRegistry, seconds: float) -> None:
 
 
 def test_registry_reserve_is_exclusive_until_stale(tmp_path):
-    reg = WorkerRegistry(tmp_path, stale_s=5.0)
+    # 코드 지문은 고정한다: 기본값(디스크 패키지 파일의 크기·수정 시각)을 쓰면 시험 도중 소스 파일이 저장·체크아웃되기만
+    # 해도 "업데이트된 코드"로 보여 reserve()가 새 세대를, beat()가 False를 돌려준다(이 시험의 주제가 아니다 —
+    # 코드 교체는 아래 이슈 63 시험들이 지문을 주입해 따로 본다).
+    reg = WorkerRegistry(tmp_path, stale_s=5.0, code_id="v1", disk_code_id=lambda: "v1")
     g1 = reg.reserve()
     assert g1 == 1 and reg.reserve() is None              # 시작 중 예약도 살아 있는 것으로 본다
     assert reg.register(g1) == g1 and reg.live().pid == os.getpid()

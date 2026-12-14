@@ -170,7 +170,7 @@ class LocalMaterialLibrary:  # MaterialLibrary
     # -------------------------------------------------------------- 공개
 
     def get(self, card_id: str) -> MaterialCardRecord:
-        if not isinstance(card_id, str) or not _ID_RE.match(card_id):
+        if not isinstance(card_id, str) or not _ID_RE.fullmatch(card_id):
             raise MatfitError(ErrorCode.NOT_FOUND, f"카드 ID 형식이 아니다: {card_id!r}")
         rel = f"{self._dir(card_id)}/{META_FILE}"
         if not self._files.exists(rel):
@@ -183,7 +183,7 @@ class LocalMaterialLibrary:  # MaterialLibrary
         out: list[MaterialCardRecord] = []
         if base.is_dir():
             for d in sorted(base.iterdir()):
-                if not (d.is_dir() and _ID_RE.match(d.name) and (d / META_FILE).is_file()):
+                if not (d.is_dir() and _ID_RE.fullmatch(d.name) and (d / META_FILE).is_file()):
                     continue
                 rec = self.get(d.name)
                 if filter.model_ref is not None and rec.model_ref != filter.model_ref:

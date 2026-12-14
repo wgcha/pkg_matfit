@@ -32,8 +32,8 @@ _SPAN_KEYS = ("load_span_mm", "support_span_mm")
 def _check_load_span(jig: JigProfile, path: str = "jig_profile_id") -> list[Issue]:
     if jig.load_span_mm is None or not (0 < jig.load_span_mm < jig.support_span_mm):
         return [Issue(ErrorCode.INVALID_INPUT, path,
-                      f"4점 하중 span은 0 < load_span < support_span: {jig.load_span_mm!r} / "
-                      f"{jig.support_span_mm!r}")]
+                      f"4점 하중 스팬은 0보다 크고 지지 스팬보다 작아야 한다: 하중 스팬 {jig.load_span_mm!r} / "
+                      f"지지 스팬 {jig.support_span_mm!r}")]
     return []
 
 
@@ -52,6 +52,7 @@ def _jig(case: CaseSpec) -> tuple[JigProfile | None, tuple[Issue, ...]]:
 class FourPointBending:
     kind = FOUR_POINT  # 시험 종류 설명서(domain/test_kinds.py)
     test_ref = FOUR_POINT.test_id
+    jig_profiles = JIG_PROFILES  # 지그 프로필(0 = 프로필 기본값 안내 등 표시용 읽기)
 
     def validate(self, case: CaseSpec) -> Sequence[Issue]:
         issues = list(validate_case(case, test_ref=self.test_ref, profiles=JIG_PROFILES, kind=_KIND,

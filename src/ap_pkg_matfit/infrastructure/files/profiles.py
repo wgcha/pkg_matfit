@@ -43,7 +43,7 @@ def _check_execution(p: ExecutionProfile, path: str) -> None:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: solver_mode는 smp·mpp·gpu: {p.solver_mode!r}")
     if p.gpu_precision not in ("mixed", "fp64"):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: gpu_precision은 mixed 또는 fp64: {p.gpu_precision!r}")
-    if p.verify_profile and not _ID_RE.match(p.verify_profile):
+    if p.verify_profile and not _ID_RE.fullmatch(p.verify_profile):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: verify_profile 형식 오류: {p.verify_profile!r}")
 
 
@@ -147,7 +147,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
         return data
 
     def _load(self, kind: str, pid: str) -> tuple[dict, str]:
-        if not isinstance(pid, str) or not _ID_RE.match(pid):
+        if not isinstance(pid, str) or not _ID_RE.fullmatch(pid):
             raise MatfitError(ErrorCode.INVALID_INPUT, f"프로필 ID 형식 오류: {pid!r}")
         for base in (self._root / "config" / "profiles", self._builtin):
             p = base / kind / f"{pid}.json"
@@ -162,7 +162,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
         raise MatfitError(ErrorCode.NOT_FOUND, f"프로필 없음: {kind}/{pid}", detail=(("kind", kind), ("id", pid)))
 
     def execution(self, profile_id: str) -> ExecutionProfile:
-        if not isinstance(profile_id, str) or not _ID_RE.match(profile_id):
+        if not isinstance(profile_id, str) or not _ID_RE.fullmatch(profile_id):
             raise MatfitError(ErrorCode.INVALID_INPUT, f"프로필 ID 형식 오류: {profile_id!r}")
         path = f"execution/{profile_id}"
         machine = self._machine()
@@ -197,7 +197,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
 
     def _ids(self, base: Path) -> list[str]:
         d = base / "execution"
-        return sorted(p.stem for p in d.glob("*.json") if _ID_RE.match(p.stem)) if d.is_dir() else []
+        return sorted(p.stem for p in d.glob("*.json") if _ID_RE.fullmatch(p.stem)) if d.is_dir() else []
 
     def list_execution_profiles(self) -> tuple[ExecutionProfileInfo, ...]:
         """내장 → 머신 등록 → 프로젝트 전용 순. 읽지 못한 프로필은 error에 이유를 담는다."""
@@ -255,7 +255,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
         os.replace(tmp, p)
 
     def save_machine_execution(self, profile_id: str, fields: Mapping[str, object]) -> None:
-        if not isinstance(profile_id, str) or not _ID_RE.match(profile_id):
+        if not isinstance(profile_id, str) or not _ID_RE.fullmatch(profile_id):
             raise MatfitError(ErrorCode.INVALID_INPUT, f"프로필 ID 형식 오류: {profile_id!r}")
         if self._machine_file is None:
             raise MatfitError(ErrorCode.INVALID_STATE, "머신 프로필 경로가 없다")
@@ -287,7 +287,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
             del execs[profile_id]
             self._write_machine(raw)
             return
-        if isinstance(profile_id, str) and _ID_RE.match(profile_id) and \
+        if isinstance(profile_id, str) and _ID_RE.fullmatch(profile_id) and \
                 self._file(self._builtin, "execution", profile_id) is not None:
             raise MatfitError(ErrorCode.INVALID_STATE, f"내장 프로필은 삭제할 수 없다: {profile_id}")
         raise MatfitError(ErrorCode.NOT_FOUND, f"머신 프로필에 등록되지 않은 프로필: {profile_id}")

@@ -144,6 +144,8 @@ def test_link_table_sets_case_hash(qapp, chit_app, pump):
     w.show()
     w.refresh()
     assert w.table.rowCount() == len(w.chit_cases()) == 2
+    sides = {"front": "전면", "rear": "후면"}
+    assert [w.table.item(r_, 1).text() for r_ in range(2)] == [sides[c.orientation] for c in w.chit_cases()]
     for row in range(w.table.rowCount()):
         combo = w.table.cellWidget(row, 2)
         i = combo.findData(f"t_link|{r.recipe_hash}")
@@ -445,3 +447,80 @@ def test_value_change_after_confirm_shows_reconfirm(panel, chit_app, pump):
     assert panel.confirm_btn.isEnabled()
     assert not panel.notice.isHidden() and "시험기 변수" in panel.notice.text()
     assert panel.steps.states[1:] == [REDO, REDO] and f"{r.recipe_id}@" in panel.steps.text()
+
+
+def test_delete_condition_sits_with_add_and_respects_links(panel, chit_app, pump):
+    """[조건 삭제]: 위치 조건 탭 [조건 추가] 옆, 3점굽힘과 같은 확인창(아니요면 그대로). 미확정 초안은 지우고,
+    케이스가 연결된 확정 레시피는 사유(연결 케이스)와 함께 거절한다."""
+    from ap_pkg_matfit.application import project_templates as pt
+
+    panel.reload()
+    panel.show_tab("conditions")
+    pump(lambda: False, 0.05)
+    new, delete = panel.point_new_btn, panel.point_del_btn
+    assert delete.text() == "조건 삭제" and delete.isVisible()
+    assert delete.parentWidget() is new.parentWidget() and delete.y() == new.y() and delete.x() > new.x()
+    asked: list[str] = []
+
+    def answer(yes: bool):
+        def f(text: str) -> bool:
+            asked.append(text)
+            return yes
+        return f
+
+    linked = next(s.recipe_id for s in chit_app.rig_recipes.list()
+                  if set(chit_app.rig_recipes.linked_cases(s.recipe_id)) == set(pt.CHIT_CASE_IDS))
+    panel.select_recipe(linked)
+    panel.confirm_delete = answer(False)                       # 아니요 → 아무것도 하지 않음
+    assert not panel.delete_condition() and asked and linked in asked[-1] and "되돌릴 수 없습니다" in asked[-1]
+    assert "레시피 폴더에 있는 다른 파일도 함께 지워" in asked[-1]
+    assert linked in [s.recipe_id for s in chit_app.rig_recipes.list()]
+    panel.confirm_delete = answer(True)                        # 예 → 서비스가 거절(연결 케이스를 사유에)
+    assert not panel.delete_condition()
+    msg = panel.message.text()
+    assert "삭제하지 않았습니다" in msg and all(c in msg for c in pt.CHIT_CASE_IDS), msg
+    assert linked in [s.recipe_id for s in chit_app.rig_recipes.list()]
+    panel.set_load("compression", "front")
+    assert panel.new_draft("t_gone")
+    assert panel.delete_condition() and "미확정 초안" in asked[-1]
+    assert "t_gone" not in [s.recipe_id for s in chit_app.rig_recipes.list()]
+    assert panel.recipe_combo.findData("t_gone") < 0 and "삭제: t_gone" in panel.message.text()
+    assert panel._draft is not None and panel._draft.recipe_id != "t_gone"       # noqa: SLF001 - 남은 조건을 고름
+
+
+def test_confirm_links_only_checked_cases(panel, chit_app, pump):
+    """확정 목록 탭 "이번 확정으로 연결될 케이스": 같은 방향 케이스 중 미연결·같은 레시피 옛 확정본 → 기본 체크.
+    체크를 푼 케이스는 확정해도 옛 확정본에 그대로 남는다(공통 규칙, 3점굽힘과 같음)."""
+    from ap_pkg_matfit.application import project_templates as pt
+    from ap_pkg_matfit.ui.pages.recipe_confirm import CONFIRM_COLUMNS, TARGETS_TITLE
+    from tests.fixtures.chit_project import link_summary_rig
+
+    a, b = pt.CHIT_CASE_IDS
+    r = link_summary_rig(chit_app)
+    panel.reload()
+    panel.select_recipe(r.recipe_id)
+    cl = panel.confirm_list
+    assert cl.targets_title.text() == TARGETS_TITLE
+    assert [(t.case_id, t.default) for t in cl.targets_list()] == [(a, True), (b, True)]
+    assert cl.checked_targets() == [a, b] and f"{r.recipe_id}@" in cl.targets.item(0).text()
+    t = panel.confirmed_table
+    assert tuple(t.horizontalHeaderItem(c).text() for c in range(t.columnCount())) == CONFIRM_COLUMNS
+    row = next(i for i in range(t.rowCount()) if t.item(i, 0).text().startswith(r.recipe_id))
+    assert t.item(row, 3).text() == "압축 · 후면" and t.item(row, 4).text() == f"{a}, {b}"
+    key = next(k for k in panel.spins if k.startswith("tip."))
+    panel.set_value(key, panel.spins[key].value() + 0.5)
+    assert cl.set_target(b, False) and cl.checked_targets() == [a]
+    cl.refresh()                                                  # 다시 그려도(같은 레시피) 사용자 체크 유지
+    assert cl.checked_targets() == [a]
+    assert panel.confirm()
+    assert pump(lambda: len(next(x for x in chit_app.rig_recipes.list() if x.recipe_id == r.recipe_id).confirmed) == 2
+                and not panel.busy, 60)
+    pump(lambda: False, 0.05)
+    ps = chit_app.project_service
+    new = chit_app.rig_recipes.confirmed(r.recipe_id)
+    assert new.recipe_hash != r.recipe_hash
+    assert ps.load().case(a).test_recipe_hash == new.recipe_hash
+    assert ps.load().case(b).test_recipe_hash == r.recipe_hash          # 체크를 푼 케이스는 그대로
+    msg = panel.message.text()
+    assert f"케이스 {a}에 연결했습니다" in msg and f"체크하지 않은 {b}" in msg, msg
+    assert cl.checked_targets() == [a, b]                               # 확정 뒤 기본 규칙으로 다시

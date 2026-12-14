@@ -25,7 +25,7 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 
 from ._codec import decode
 from .ports import ProjectFiles
-from .recipe_links import CompileScope, LinkEnv, RecipeLink
+from .recipe_links import CompileScope, LinkEnv, RecipeLink, side_name
 from .registry import Registry
 
 # 다단 블록 PKG(블록 2개 이상) 굽힘 케이스 경고(단계 16 §6)
@@ -135,7 +135,7 @@ def _invalid(msg: str, path: str = "bend_recipe") -> MatfitError:
 def check_id(recipe_id: str) -> None:
     if not isinstance(recipe_id, str) or not recipe_id.strip():
         raise _invalid("시험 레시피 ID를 입력하세요(예: bend_front_01)", "recipe_id")
-    if not _ID_RE.match(recipe_id):
+    if not _ID_RE.fullmatch(recipe_id):
         raise _invalid(f"시험 레시피 ID 형식 오류: {recipe_id!r} — 영문 소문자·숫자·_·-만 쓰고, 첫 글자는 소문자나 "
                        "숫자, 64자 이내(예: bend_front_01)", "recipe_id")
 
@@ -161,7 +161,7 @@ def latest_hash(files: ProjectFiles, recipe_id: str) -> str | None:
 def load_bend_recipe(files: ProjectFiles, recipe_id: str, recipe_hash: str) -> BendRecipe:
     """확정 스냅샷 판독. 없음 → NOT_FOUND, 재해시·파일 sha 불일치 → HASH_MISMATCH."""
     check_id(recipe_id)
-    if not isinstance(recipe_hash, str) or not _HASH_RE.match(recipe_hash):
+    if not isinstance(recipe_hash, str) or not _HASH_RE.fullmatch(recipe_hash):
         raise _invalid(f"시험 레시피 해시 형식 오류: {recipe_hash!r}", "recipe_hash")
     rel = snapshot_path(recipe_id, recipe_hash)
     if not files.exists(rel):
@@ -210,6 +210,18 @@ class BendRecipeLink(RecipeLink):
 
     def load(self, files: ProjectFiles, recipe_id: str, recipe_hash: str) -> BendRecipe:
         return load_bend_recipe(files, recipe_id, recipe_hash)
+
+    def snapshot_file(self, recipe_id: str, recipe_hash: str) -> str:
+        return snapshot_path(recipe_id, recipe_hash)
+
+    def summary(self, files: ProjectFiles, recipe_id: str, recipe_hash: str, service: object | None = None) -> str:
+        """조건 수와 방향(예: "2개(전면·후면)"). 읽지 못하면 "-"."""
+        try:
+            r = load_bend_recipe(files, recipe_id, recipe_hash)
+        except MatfitError:
+            return "-"
+        sides = [side_name(s) for s in ("front", "rear") if any(c.orientation == s for c in r.conditions)]
+        return f"{len(r.conditions)}개" + (f"({'·'.join(sides)})" if sides else "")
 
     def stale(self, env: LinkEnv) -> dict[str, str]:
         """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(메쉬 설정은 컴파일 검사가 본다)."""

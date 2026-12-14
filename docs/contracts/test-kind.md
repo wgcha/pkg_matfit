@@ -80,10 +80,32 @@
 | `build_model`, `card_context`, `preview_scene` | 스냅샷으로 형상·메쉬 조립, 재료 카드 MID 기저, 모델 미리보기 장면 |
 | `initial_gap`, `for_package` | 종료 시간 공식의 초기 간극(None = 지그 표준), S9 설계안별 패키지 스냅샷 파생 |
 | `new_case_orientation`, `autolink_new_case` | 3번 새 케이스 기본 방향, 확정본이 하나면 바로 연결 |
+| `snapshot_file`, `summary` | 2단계 확정 목록 한 줄: 확정 시각을 읽을 스냅샷 파일(None = '-'), 조건 글(기본 "n개", 굽힘 "2개(전면·후면)", 시험기 "압축 · 후면") |
+
+확정 대상(두 시험 같은 규칙, `link_targets(link, cases, recipe_id, candidates)` → `LinkTarget(case_id, current, default,
+note)`): 후보는 그 레시피가 적용되는 케이스(굽힘 = 레시피 조건 케이스, 시험기 = 같은 방향 케이스 — 화면이 넘긴다) 중
+어댑터가 다루는 케이스다(굽힘 레시피 조건 = 미리보기 대상 + 조건이 바뀐 연결 케이스 중 같은 레시피 ID에 연결된 케이스 —
+다른 레시피에 연결된 케이스는 그 레시피를 다시 확정할 때 들어간다). 기본 체크 = 미연결이거나 같은 레시피 ID의
+확정본(옛 해시)에 연결된 케이스, 다른 레시피에 연결된 케이스는 체크하지 않은 채 보인다(체크하면 옮김). 확정하면 체크한 케이스만 연결한다
+(`ProjectService.link_recipe`: 종료 시간 직접 입력 유지, 시험기는 `RigRecipeService.link_confirmed`가 다른 방향 케이스를
+INVALID_INPUT으로 거절 — 방향을 몰래 바꾸지 않는다, `last_unmatched` 안내 유지). 확정 목록 행은
+`confirmed_rows(link, files, service, cases)` → `ConfirmedRow(recipe_id, recipe_hash, latest, snapshot_file, summary,
+cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
+
+시험 레시피 삭제(시험기 `RigRecipeService.delete(recipe_id)`, 2단계 [조건 삭제]): 미확정 초안은 바로, 확정본은 그 레시피
+(어느 해시든)에 연결된 케이스가 없을 때만 지운다 — 있으면 INVALID_INPUT, 사유에 연결 케이스 목록. 끝나지 않았거나
+이어서 실행할 수 있는(재시도 가능 오류로 실패) 실행의 동결 계획(`RunPlan.rig_recipes`)이 그 레시피의 확정 스냅샷을 쓰면
+지우지 않는다 — worker가 실행 중에 스냅샷 파일을 읽기 때문(INVALID_INPUT, 사유에 실행 id 목록,
+`RunService.runs_using_snapshot(plan_field, recipe_id)`, bootstrap이 `RigRecipeService.attach_run_usage`로 붙인다). 지우는 것은
+`test_recipes/<id>/` 폴더 하나와 목록(`index.json`)의 그 ID뿐이고, `ProjectFiles.remove_dir(rel, within)`가 실제 경로가
+`within` 바로 아래의 같은 이름 폴더인지(링크·Windows 연결 지점·`..` 거부, 링크 판별을 놓쳐도 실제 경로로 다시 확인)
+확인한 뒤에만 지운다. 거절 사유에는 내부 저장 경로 대신 레시피 ID(@해시)를 쓰고, [조건 삭제] 확인창은 그 레시피
+폴더의 다른 파일도 함께 지워진다고 알린다.
 
 `LinkEnv(files, registry, project, services)`의 `services`는 연결 종류 → 그 종류의 확정 서비스(bootstrap이
 `RecipeLinkService`에 붙인다: `"rig"` → `RigRecipeService`, `"bend"` → `BendRecipeService`). 화면은
-`App.recipe_links`(`RecipeLinkService`)의 `stale`·`new_case_orientation`·`autolink_new_case`만 부른다.
+`App.recipe_links`(`RecipeLinkService`)의 `stale`·`new_case_orientation`·`autolink_new_case`·`confirmed_rows`·
+`link_targets`만 부른다.
 기본 어댑터: `bend_recipes.BEND_LINK`(모델은 manifest 조건, 스냅샷은 고정·검증), `rig_recipes.RIG_LINK`(모델 = 스냅샷).
 `RigRecipeService.stale_cases`·`BendRecipeService.stale`·`link_rig_recipe`·`link_bend_recipe`는 어댑터를 부르는 얇은 층이다.
 
@@ -120,17 +142,26 @@
 - 강조 버튼 = 단계 표시줄의 다음 단계(② 미완 → [미리보기], ③ 미완 → [시험 레시피 확정], 꺼진 버튼은 강조 안 함).
 - 공통 글·모양: 빈 화면 `empty_text`("[미리보기]를 누르면 …가 표시됩니다."), 방향 `side_label`("전면 / 후면" + 설명),
   삭제 확인 `ask`(예/아니오, 기본 아니오), 숫자 칸 폭 `FIELD_WIDTH`, 단위는 묶음 제목 "[mm]", 하중 탭
-  `load_tab_widgets`(`CaseLoadTable` + [하중 저장]). 영문 용어는 한국어 뒤 괄호(예: 스팬(span), 야코비안(Jacobian)).
+  `load_tab_widgets`(`CaseLoadTable` + [하중 저장]). 영문 용어는 한국어 뒤 괄호(예: 스팬(span), 야코비안(Jacobian)),
+  방향 값은 전면/후면으로(`SIDE_NAMES`). 화면 안내에 내부 저장 경로(`test_recipes/…` 등)를 쓰지 않는다.
+- 확정 목록 탭 `recipe_confirm.RecipeConfirmList`(두 시험 같은 위젯): 열 `CONFIRM_COLUMNS` = 시험 레시피 / 해시 / 확정 시각 /
+  조건 / 연결 케이스(조건 글 = 어댑터 `summary`) + "이번 확정으로 연결될 케이스" 체크 목록(§5 확정 대상 규칙; 같은
+  레시피 ID를 고른 동안은 사용자 체크 유지). [시험 레시피 확정]은 체크한 케이스만 연결한다.
+- 위치 조건 탭 버튼 줄: [조건 추가]·[조건 삭제](확인창 `ask("위치 조건 삭제", …)`). 소형충격의 조건 = 시험 레시피라
+  삭제는 §5 삭제 규칙을 따른다.
+- 설명·지그 안내는 설명서에서: 공용 지그 패널 설명은 `placement` 시험이 있을 때만 "위치 조건"을 말하고
+  (`jig_panel.panel_description`), "지그 값 0 = 프로필 기본값" 안내 값은 그 시험의 기본 지그 프로필
+  (`TestKind.default_jig`, 시험 플러그인 `jig_profiles`, `ProjectService.jig_defaults`)에서 온다. 값을 모르면 일반 문구.
 
 시험이 채우는 칸: `add_tab(key, widget)`. 채운 칸만 공통 순서 `TAB_ORDER`, 이름은 `TAB_LABELS`.
 
 | 키 | 탭 | 3점굽힘(`JigTestPanel`) | 소형충격(`ChitPanel`) |
 | --- | --- | --- | --- |
 | `rig` | 시험기 | – | 시험기 .k·변수 |
-| `conditions` | 위치 조건 | 굽힘선·스팬 이동 표(`placement` 시험만), [조건 추가]·[조건 삭제] | 하중 조건·방향·타점 a·b, [조건 추가] |
+| `conditions` | 위치 조건 | 굽힘선·스팬 이동 표(`placement` 시험만), [조건 추가]·[조건 삭제] | 하중 조건·방향·타점 a·b, [조건 추가]·[조건 삭제] |
 | `jig` | 지그·치수 | `JigEditor`(설명서 `jig_title`·`jig_fields`) | 지그·팁 치수 |
 | `loads` | 케이스별 하중 | `CaseLoadTable` + [하중 저장] | 같음 |
-| `confirmed` | 확정 목록 | `RecipeConfirmPanel`(연결 = `recipe_link`) | 확정 레시피 목록 |
+| `confirmed` | 확정 목록 | `RecipeConfirmPanel`(= `RecipeConfirmList` + 확정 흐름, 연결 = `recipe_link`) | `RecipeConfirmList`(연결 `rig`) |
 
 페이지와 주고받는 것(틀의 기본 구현 = 할 일 없음): `reload_project`, `packages_changed`, `package_saved() → 재확정 대상`,
 `refresh_steps`, `unsaved`, `run_panels()`; 신호 `recipe_confirmed(id, hash)`, `pkg_tab_requested`, `run_submitted(run_id)`.

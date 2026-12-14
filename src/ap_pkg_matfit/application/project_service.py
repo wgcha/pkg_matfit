@@ -98,7 +98,7 @@ def _invalid(msg: str, path: str = "") -> MatfitError:
 
 
 def _check_id(value: str, what: str) -> None:
-    if not isinstance(value, str) or not _ID_RE.match(value):
+    if not isinstance(value, str) or not _ID_RE.fullmatch(value):
         raise _invalid(f"{what} ID 형식 오류: {value!r}", what)
 
 
@@ -613,7 +613,9 @@ class ProjectService:
                     recipe_hash: str | None = None) -> ProjectManifest:
         """확정 시험 레시피(최신 또는 지정 해시)를 그 연결 종류(`TestKind.recipe_link`)의 케이스에 고정한다.
         recipe_id None이면 연결을 푼다. 다른 연결 종류의 케이스 → INVALID_INPUT. 연결 때 케이스에 하는 일
-        (예: CHIT 방향 맞춤)은 어댑터(`RecipeLink.link_case`)가 정한다."""
+        (예: CHIT 방향 맞춤)은 어댑터(`RecipeLink.link_case`)가 정한다. `last_end_time_kept`는 이 호출의 결과로 새로
+        정한다(종료 시간을 다시 계산하지 않는 연결·실패한 호출은 빈 값 — 앞선 연결의 케이스가 남지 않게)."""
+        self.last_end_time_kept = ()
         link = RECIPE_LINKS.require(kind)
         snapshot = None
         if recipe_id is not None:
@@ -755,6 +757,24 @@ class ProjectService:
                                         spec.description, k in base, sr, why, kb.source))  # type: ignore[attr-defined]
         return tuple(out)
 
+    def jig_defaults(self, test_id: str) -> dict[str, float]:
+        """공용 지그 편집기 칸(TestKind.jig_fields)의 프로필 기본값 {덮어쓰기 키: 값}: 그 시험의 기본 지그 프로필
+        (TestKind.default_jig, 시험 플러그인 `jig_profiles`)에서 0보다 큰 값만. 모르면 빈 dict(안내는 일반 문구)."""
+        kind = TEST_KINDS.get(test_id)
+        if kind is None or not kind.jig_fields:
+            return {}
+        try:
+            plugin = self._registry.get("test", test_id)
+        except MatfitError:
+            return {}
+        profile = dict(getattr(plugin, "jig_profiles", {}) or {}).get(kind.default_jig)
+        out: dict[str, float] = {}
+        for key, _label in kind.jig_fields:
+            v = getattr(profile, key, None)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                out[key] = float(v)
+        return out
+
     def material_specs(self) -> dict[str, "ParameterSpec"]:
         """등록된 재료 모델 파라미터 {이름: ParameterSpec}(같은 이름은 먼저 등록된 모델 것)."""
         specs: dict[str, ParameterSpec] = {}
@@ -788,7 +808,7 @@ class ProjectService:
         레시피 `execution_profile`이 프로젝트 기본보다 앞서므로, 예전 기본(또는 빈 값)을 적어 둔 프로젝트 레시피도
         새 기본으로 고친다(템플릿 레시피 등, 4번 계획을 열지 않아도 실행에 반영). 다른 프로필을 고른 레시피는 그대로.
         고친 레시피 = `last_profile_retargets`."""
-        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
+        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.fullmatch(profile_id):
             raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "default_profile")
         self._catalog.execution(profile_id)
         old = self.load().default_profile or ""
@@ -803,7 +823,7 @@ class ProjectService:
         self._retarget_profiles = fn
 
     def execution_overrides(self, profile_id: str) -> Mapping[str, object]:
-        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
+        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.fullmatch(profile_id):
             raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "profile_id")
         rel = f"{EXECUTION_OVERRIDE_DIR}/{profile_id}.json"
         if not self._files.exists(rel):

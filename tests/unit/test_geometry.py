@@ -70,6 +70,17 @@ def test_invalid_four_point_load_span(small_pkg):
     assert e.value.code == ErrorCode.INVALID_INPUT
 
 
+def test_span_messages_are_korean(small_pkg, setup3):
+    """화면에 그대로 나가는 형상 검사 문구에 영문 'span'이 없다(스팬)."""
+    s4 = make_setup("bending.4point@1")
+    for bad in (dataclasses.replace(setup3, jig=dataclasses.replace(setup3.jig, support_span_mm=1000.0)),
+                dataclasses.replace(s4, jig=dataclasses.replace(s4.jig, load_span_mm=10.0))):
+        with pytest.raises(MatfitError) as e:
+            build_geometry(small_pkg, bad)
+        msgs = [i.message for i in e.value.issues]
+        assert any("스팬" in m for m in msgs) and not any("span" in m for m in msgs), msgs
+
+
 def test_geometry_carries_jig_profile(small_pkg, setup3):
     g = build_geometry(small_pkg, setup3)
     assert g.jig is setup3.jig

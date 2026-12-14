@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QLabel, QSplitter, QTableWidgetItem, QVBoxLayout,
                                QWidget)
@@ -97,10 +97,18 @@ def _shown_default(mode: str, param: str) -> bool:
 
 
 class MaterialTable(QWidget):
-    """재료 키 × 물성 표. `set_rows`로 채우고 `values()`로 (저장할 값, 지울 키, 오류)를 얻는다."""
+    """재료 키 × 물성 표. `set_rows`로 채우고 `values()`로 (저장할 값, 지울 키, 오류)를 얻는다.
+    사용자가 기준값·탐색 범위를 고치면 `edited`를 보내고, [PKG 저장](`mark_saved`) 전까지 다시 읽어도 그 편집을 지킨다."""
+    edited = Signal()                   # 사용자가 기준값이나 탐색 범위를 고쳤다(PKG 미저장)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        # 편집 중인 칸의 표를 신호 안에서 다시 만들지 않게 범위 표 갱신은 다음 이벤트 루프로 미룬다. 자식 타이머라 표와 함께
+        # 지워진다(QTimer.singleShot(0, self, 함수)는 그 전에 self가 지워지면 PySide가 함수를 놓지 않아 객체가 남는다).
+        self._bounds_timer = QTimer(self)
+        self._bounds_timer.setSingleShot(True)
+        self._bounds_timer.setInterval(0)
+        self._bounds_timer.timeout.connect(self.refresh_bounds)
         self.table = theme.Table(["재료 키", "모델", *(h for _p, h, _s in COLUMNS)], "패키지 재료가 없습니다.")
         self.table.verticalHeader().setDefaultSectionSize(30)
         # theme.Table은 읽기 전용·행 선택이 기본이다: 칸 단위로 고치게 연다(두 번 누르기·F2·바로 입력)
@@ -155,6 +163,8 @@ class MaterialTable(QWidget):
         self._loading = False
         self._specs: dict[str, ParameterSpec] = {}
         self._manual: dict[str, tuple[float, float]] = {}
+        self._user_bounds: dict[str, tuple[float, float] | None] = {}   # 저장 전 범위 편집(None = 자동으로 되돌림)
+        self._dirty = False
         self._bound_keys: list[str] = []
         self._derived: dict[str, str] = {}
         self.table.itemChanged.connect(self._edited)
@@ -167,9 +177,29 @@ class MaterialTable(QWidget):
     # ---- 채우기
     def set_bounds_context(self, specs: Mapping[str, ParameterSpec],
                            manual: Mapping[str, tuple[float, float]]) -> None:
-        """재료 모델 파라미터(범위 규칙·한계)와 프로젝트의 사용자 지정 범위. `set_rows` 전에 부른다."""
+        """재료 모델 파라미터(범위 규칙·한계)와 프로젝트의 사용자 지정 범위. `set_rows` 전에 부른다.
+        아직 저장하지 않은 범위 편집은 저장본 위에 다시 얹는다(다시 읽어도 잃지 않는다)."""
         self._specs = dict(specs)
         self._manual = {k: (float(lo), float(hi)) for k, (lo, hi) in manual.items()}
+        for k, b in self._user_bounds.items():
+            if b is None:
+                self._manual.pop(k, None)
+            else:
+                self._manual[k] = b
+
+    @property
+    def dirty(self) -> bool:
+        """[PKG 저장] 뒤 기준값·탐색 범위를 고쳤다."""
+        return self._dirty
+
+    def mark_saved(self) -> None:
+        """[PKG 저장] 뒤: 지금 값이 저장본이다(저장 전 범위 편집 기록을 비운다)."""
+        self._user_bounds.clear()
+        self._dirty = False
+
+    def _user_edit(self) -> None:
+        self._dirty = True
+        self.edited.emit()
 
     def set_rows(self, rows: Sequence[tuple[str, str]], baseline: Mapping[str, float]) -> None:
         """rows: (재료 키, 모델). 표에서 이미 고친 값은 유지하고, 새 행·새로 쓰는 칸만 기준값 → 기본값으로 채운다."""
@@ -231,6 +261,7 @@ class MaterialTable(QWidget):
         finally:
             self._loading = False
         self.refresh_bounds()                           # 초기값을 고치면 자동 범위가 따라 바뀐다(다른 표라 바로 갱신)
+        self._user_edit()
 
     def _current_text(self) -> dict[tuple[str, str], tuple[str, bool]]:
         out: dict[tuple[str, str], tuple[str, bool]] = {}
@@ -372,16 +403,19 @@ class MaterialTable(QWidget):
         hi_t = self.bounds.item(r, 3).text().strip()
         if not lo_t and not hi_t:
             self._manual.pop(key, None)                    # 두 칸을 비우면 자동
+            self._user_bounds[key] = None
         else:
             cur = self.key_bounds().get(key)
             try:
                 lo = float(lo_t) if lo_t else (cur[1].lower if cur else float("nan"))
                 hi = float(hi_t) if hi_t else (cur[1].upper if cur else float("nan"))
             except ValueError:
-                QTimer.singleShot(0, self, self.refresh_bounds)   # 편집 중인 칸의 표를 신호 안에서 다시 만들지 않는다
+                self._bounds_timer.start()
                 return
             self._manual[key] = (lo, hi)
-        QTimer.singleShot(0, self, self.refresh_bounds)   # 편집 중인 칸의 표를 신호 안에서 다시 만들지 않는다
+            self._user_bounds[key] = (lo, hi)
+        self._user_edit()
+        self._bounds_timer.start()
 
     def set_bound(self, key: str, lower: str, upper: str) -> None:
         """테스트·자동화용: 하한·상한 칸 입력(빈 문자열 둘 = 자동으로)."""

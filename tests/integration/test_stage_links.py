@@ -321,6 +321,27 @@ def test_chit_relink_keeps_user_set_end_time(tmp_path):
         ps.set_end_time("chit_25", -1.0)
 
 
+def test_last_end_time_kept_is_reset_by_each_link(tmp_path):
+    """`last_end_time_kept`는 마지막 연결 호출의 결과다: 종료 시간을 다시 계산하지 않는 굽힘 연결이나 실패한 호출 뒤에
+    앞선 CHIT 연결의 케이스가 남으면 굽힘 확정 안내에 CHIT 케이스가 "직접 정한 종료 시간"으로 나온다."""
+    fx, app = _chit(tmp_path)
+    ps = app.project_service
+    ps.set_end_time("chit_25", 5.0e-4)
+    r = app.rig_recipes.confirmed("chit_rear_comp")
+    ps.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    assert ps.last_end_time_kept == ("chit_25",)
+    with pytest.raises(MatfitError):
+        ps.link_recipe("bend", ["chit_25"], None)            # 굽힘 케이스가 아니어서 거절
+    assert ps.last_end_time_kept == ()
+    bend = make_project(tmp_path / "bend", budgets=(2, 2))
+    app2 = bend.app()
+    ps2 = app2.project_service
+    r2 = app2.bend_recipes.confirm("bend_std", bend.recipe_path, ("bend_a_front",))
+    ps2.last_end_time_kept = ("chit_25",)                    # 같은 세션의 앞선 CHIT 연결 결과
+    ps2.link_bend_recipe(["bend_a_front"], "bend_std", r2.recipe_hash)
+    assert ps2.last_end_time_kept == ()
+
+
 def test_end_time_manual_flag_is_omitted_by_default(tmp_path):
     from ap_pkg_matfit.domain.hashing import to_jsonable
 
@@ -342,7 +363,7 @@ def test_bend_geometry_invalid_is_compile_error_and_reported_on_save(tmp_path):
     ps = app.project_service
     assert ps.case_geometry_issues("bend_a_front") == ()
     ps.update_case(replace(ps.load().case("bend_a_front"), bend_line="along_length"))  # span > PKG 폭
-    assert any("span" in i.message for i in ps.case_geometry_issues("bend_a_front"))
+    assert any("스팬" in i.message for i in ps.case_geometry_issues("bend_a_front"))
     errs = [i for i in app.run_service.validate_recipe(fx.recipe_path) if i.severity == "error"]
     assert any("bend_a_front" in i.message and ".geometry." in i.path for i in errs), errs
 

@@ -77,7 +77,7 @@ class TestKindCatalog:
     def register(self, kind: TestKind) -> None:
         if not isinstance(kind, TestKind):
             raise MatfitError(ErrorCode.INVALID_INPUT, f"TestKind가 아니다: {kind!r}")
-        if not _ID_RE.match(kind.test_id):
+        if not _ID_RE.fullmatch(kind.test_id):
             raise MatfitError(ErrorCode.INVALID_INPUT, f"시험 ID 형식 오류: {kind.test_id!r}")
         old = self._kinds.get(kind.test_id)
         if old is not None and old != kind:
