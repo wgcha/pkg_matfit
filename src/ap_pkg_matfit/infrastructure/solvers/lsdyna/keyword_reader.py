@@ -26,7 +26,7 @@ from ap_pkg_matfit.application.ports import RigFixedReport, RigReadResult
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.rig import (
-    ELEMENT_KINDS, Bbox, IdUse, RigConfig, RigContact, RigMaterial, RigMesh, RigModel, RigPart, RigSet,
+    ELEMENT_KINDS, Bbox, IdUse, RigConfig, RigContact, RigCrossSection, RigMaterial, RigMesh, RigModel, RigPart, RigSet,
 )
 
 if TYPE_CHECKING:
@@ -350,6 +350,7 @@ class RigDeck:
     unparsed_parts: set[int] = field(default_factory=set)       # 옵션 미해석 *PART_* 블록
     issues: list[Issue] = field(default_factory=list)
     params: dict[str, float | int | str | None] = field(default_factory=dict)   # *PARAMETER 표(이슈 #19)
+    cross_sections: list[RigCrossSection] = field(default_factory=list)
 
     def warn(self, path: str, msg: str) -> None:
         self.issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg, "warning"))
@@ -516,6 +517,31 @@ def _parse_contact(deck: RigDeck, bi: int, b: Block) -> None:
     ln = b.lineno(data[k])
     sa, sb, ta, tb = (to_int(_field(fs, j), b.src, ln) for j in range(4))
     deck.contacts.append(ContactRec(cid, kw, title, sa, sb, ta, tb, bi))
+
+
+def _parse_cross_section(deck: RigDeck, b: Block) -> None:
+    """`*DATABASE_CROSS_SECTION_PLANE(_ID)`: 단면 평면(정보용). 판독 실패는 경고로만 남긴다."""
+    data = b.data_idx(skip_blank=True)
+    k, csid, title = 0, 0, ""
+    if "_ID" in b.keyword:
+        if not data:
+            return
+        s = _text(b.lines[data[0]])
+        if "," in s:
+            fs = [f.strip() for f in s.split(",")]
+            csid, title = to_int(_field(fs, 0), b.src, b.lineno(data[0])), _field(fs, 1)
+        else:
+            csid, title = to_int(s[:10].strip(), b.src, b.lineno(data[0])), s[10:80].strip()
+        k = 1
+    if k + 1 >= len(data):
+        deck.warn(f"cross_sections.{csid}", f"{b.keyword} 카드 부족 ({b.src}:{b.line0})")
+        return
+    c1, c2 = fields(b.lines[data[k]], 10), fields(b.lines[data[k + 1]], 10)
+    l1, l2 = b.lineno(data[k]), b.lineno(data[k + 1])
+    psid = to_int(_field(c1, 0), b.src, l1)
+    vals = [to_float(_field(c1, j), b.src, l1) for j in range(1, 7)] + \
+           [to_float(_field(c2, j), b.src, l2) for j in range(3)]
+    deck.cross_sections.append(RigCrossSection(csid, title, psid, tuple(0.0 if v is None else v for v in vals)))
 
 
 def _parse_cnrb(deck: RigDeck, bi: int, b: Block) -> None:
@@ -721,6 +747,8 @@ def _parse_blocks(deck: RigDeck, blocks: list[Block]) -> None:
             _parse_contact(deck, bi, b)
         elif kw.startswith("*CONSTRAINED_NODAL_RIGID_BODY"):
             _parse_cnrb(deck, bi, b)
+        elif kw in ("*DATABASE_CROSS_SECTION_PLANE", "*DATABASE_CROSS_SECTION_PLANE_ID"):
+            _parse_cross_section(deck, b)
         elif kw.startswith("*CONTROL_"):
             if kw not in deck.controls:
                 deck.controls.append(kw)
@@ -850,7 +878,7 @@ def build_model(deck: RigDeck, data: bytes, name: str) -> RigReadResult:
         standin=deck.standin, parts=tuple(parts),
         materials=tuple(deck.materials[k] for k in sorted(deck.materials)), sets=sets, contacts=contacts,
         controls=tuple(deck.controls), end_time_s=deck.end_time, id_use=id_use, includes=deck.includes,
-        issues=tuple(deck.issues),
+        issues=tuple(deck.issues), cross_sections=tuple(deck.cross_sections),
     )
     mesh = None
     if node_ids.size or eids.size:

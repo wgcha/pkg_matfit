@@ -324,6 +324,8 @@ class RigRecipeService:
         f = cfg.interface.force
         if f.contact == "rig" and f.entity_id not in {c.cid for c in rec.model.contacts}:
             bad("rig.interface.force.entity_id", f"rig에 없는 접촉 cid: {f.entity_id}")
+        if f.contact == "section" and roles.get(f.entity_id) != "fixed":
+            bad("rig.interface.force.entity_id", f"단면 센서 파트 {f.entity_id}는 rig의 fixed 파트여야 한다")
         pkg = self._projects.load().package(draft.package_id)
         if pkg is None:
             bad("package_id", f"알 수 없는 패키지: {draft.package_id}")

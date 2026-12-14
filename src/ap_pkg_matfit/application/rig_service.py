@@ -80,6 +80,31 @@ def pick_mount(model: RigModel, roles: Mapping[int, PartRole], axis: str = "-x",
     return mount
 
 
+_NOT_SENSOR = ("STEEL", "SCREW", "BOLT")
+
+
+def sensor_part(model: RigModel, roles: Mapping[int, PartRole]) -> RigPart | None:
+    """하중 센서 파트: fixed 중 이름이 SENSOR인 것, 없으면 SENSOR를 포함하고 STEEL·SCREW·BOLT가 없는 첫 PID."""
+    fixed = [p for p in sorted(model.parts, key=lambda q: q.pid) if roles.get(p.pid) == "fixed"]
+    exact = [p for p in fixed if p.name.strip().upper() == "SENSOR"]
+    if exact:
+        return exact[0]
+    return next((p for p in fixed if "SENSOR" in p.name.upper()
+                 and not any(w in p.name.upper() for w in _NOT_SENSOR)), None)
+
+
+def section_force(model: RigModel, pid: int, component: str, sign: float = 1.0) -> ForceChannelSpec:
+    """센서 파트 pid 단면력 채널. 평면은 그 파트를 담는 rig 원본 단면(csid 최소)에서, 없으면 비워 둔다
+    (덱이 센서 bbox 중심·충격 축 법선으로 정한다). 단면 파트 세트는 덱이 센서 파트 하나로 새로 만든다."""
+    psets = {s.sid: s.members for s in model.sets if s.kind == "part"}
+    plane: tuple[float, ...] = ()
+    for cs in sorted(model.cross_sections, key=lambda c: c.csid):
+        if (cs.psid == 0 or pid in psets.get(cs.psid, ())) and len(cs.plane) == 9:
+            plane = tuple(float(v) for v in cs.plane)
+            break
+    return ForceChannelSpec("section", int(pid), component, float(sign), plane)  # type: ignore[arg-type]
+
+
 def default_interface(model: RigModel, roles: Sequence[tuple[int, PartRole]]) -> RigInterface:
     """기본 인터페이스(계약 §Q1 import_rig 주석)."""
     axis = "-x"
@@ -90,9 +115,14 @@ def default_interface(model: RigModel, roles: Sequence[tuple[int, PartRole]]) ->
                 and p.bbox is not None), None)
     center = (_center(pcb) if pcb is not None else None) or (_center(mount) if mount is not None else None)
     comp = axis[1]
+    sensor = sensor_part(model, role)
     sensors = sorted(c.cid for c in model.contacts if "SENSOR" in c.title.upper() and "TIED" in c.keyword.upper())
-    force = (ForceChannelSpec("rig", sensors[0], comp, 1.0) if sensors  # type: ignore[arg-type]
-             else ForceChannelSpec("tip", 0, comp, 1.0))  # type: ignore[arg-type]
+    if sensor is not None:          # 센서 파트만 자른 단면력(secforc): 앞뒤 구조물 TIED 접촉력이 섞이지 않는다
+        force = section_force(model, sensor.pid, comp)  # type: ignore[arg-type]
+    elif sensors:
+        force = ForceChannelSpec("rig", sensors[0], comp, 1.0)  # type: ignore[arg-type]
+    else:
+        force = ForceChannelSpec("tip", 0, comp, 1.0)  # type: ignore[arg-type]
     return RigInterface(axis, mount.pid if mount is not None else 0, center or (0.0, 0.0, 0.0), force)
 
 
@@ -284,6 +314,12 @@ def apply_roles(rec: RigRecord, roles: Mapping[int, PartRole]) -> RigConfig:
         # 장착 파트를 대체·제외로 바꾸면 남은 fixed 파트에서 장착 파트를 다시 고른다(PCB는 뒤로)
         new = pick_mount(rec.model, cur, ifc.impact_axis, exclude_names=("PCB",))
         ifc = replace(ifc, mount_pid=new.pid if new is not None else 0)
+    f = ifc.force
+    if f.contact == "section" and cur.get(f.entity_id) != "fixed":
+        # 단면 센서 파트를 대체·제외로 바꾸면 남은 fixed에서 센서를 다시 고르고, 없으면 팁 접촉력으로
+        sensor = sensor_part(rec.model, cur)
+        ifc = replace(ifc, force=(section_force(rec.model, sensor.pid, f.component, f.sign) if sensor is not None
+                                  else ForceChannelSpec("tip", 0, f.component, f.sign)))
     return replace(rec.config, roles=tuple(sorted(cur.items())), interface=ifc)
 
 
@@ -300,10 +336,14 @@ def apply_interface(rec: RigRecord, interface: RigInterface) -> RigConfig:
     if len(c) != 3 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in c):
         raise _invalid("mount_center는 유한한 3성분", "interface.mount_center")
     f = interface.force
-    if f.contact not in ("rig", "tip"):
+    if f.contact not in ("rig", "tip", "section"):
         raise _invalid(f"힘 채널 접촉 종류 오류: {f.contact!r}", "interface.force.contact")
     if f.contact == "rig" and f.entity_id not in {k.cid for k in rec.model.contacts}:
         raise _invalid(f"rig에 없는 접촉 cid: {f.entity_id}", "interface.force.entity_id")
+    if f.contact == "section" and roles.get(f.entity_id) != "fixed":
+        raise _invalid(f"단면 센서 파트 {f.entity_id}는 rig의 fixed 파트여야 한다", "interface.force.entity_id")
+    if f.section_plane and (len(f.section_plane) != 9 or not all(math.isfinite(float(v)) for v in f.section_plane)):
+        raise _invalid("단면 평면은 유한한 9성분", "interface.force.section_plane")
     if f.component not in ("x", "y", "z"):
         raise _invalid(f"힘 성분 오류: {f.component!r}", "interface.force.component")
     if not (math.isfinite(f.sign) and f.sign != 0.0):

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
                                QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.rig_recipes import snapshot_dir
+from ap_pkg_matfit.application.rig_service import section_force
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.ui import _files, chit_model as cm, theme
@@ -681,11 +682,15 @@ class ChitPanel(QWidget):
         for sp, v in zip(self.center_spins, ifc.mount_center):
             sp.setValue(float(v))
         self.force_combo.clear()
+        for p in sorted(m.parts, key=lambda q: q.pid):     # 센서 파트만 자른 단면력(secforc)
+            if roles.get(p.pid) == "fixed" and ("SENSOR" in p.name.upper() or
+                                                (ifc.force.contact == "section" and ifc.force.entity_id == p.pid)):
+                self.force_combo.addItem(f"센서 단면 {p.pid} {p.name.strip()}", f"section:{p.pid}")
         for c in sorted(m.contacts, key=lambda k: k.cid):
             self.force_combo.addItem(f"rig 접촉 {c.cid} {c.title or c.keyword}", f"rig:{c.cid}")
         self.force_combo.addItem("팁 접촉(생성)", "tip:0")
         f = ifc.force
-        key = f"rig:{f.entity_id}" if f.contact == "rig" else "tip:0"
+        key = f"{f.contact}:{f.entity_id}" if f.contact in ("rig", "section") else "tip:0"
         self.force_combo.setCurrentIndex(max(0, self.force_combo.findData(key)))
 
     def _interface_changed(self) -> None:
@@ -725,7 +730,11 @@ class ChitPanel(QWidget):
         ifc = rec.config.interface
         contact, _sep, eid = str(self.force_combo.currentData() or "tip:0").partition(":")
         axis = str(self.axis_combo.currentData())
-        force = replace(ifc.force, contact=contact, entity_id=int(eid), component=axis[1])
+        if contact == "section" and (ifc.force.contact, ifc.force.entity_id) != ("section", int(eid)):
+            force = section_force(rec.model, int(eid), axis[1], ifc.force.sign)   # 평면은 rig 원본 단면에서
+        else:
+            force = replace(ifc.force, contact=contact, entity_id=int(eid), component=axis[1],
+                            section_plane=ifc.force.section_plane if contact == "section" else ())
         new = replace(ifc, impact_axis=axis, mount_pid=int(self.mount_combo.currentData() or 0),
                       mount_center=tuple(float(s.value()) for s in self.center_spins), force=force)
         try:

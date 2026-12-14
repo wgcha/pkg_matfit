@@ -6,6 +6,9 @@
 - 접촉 ID(cid = ids.contact + k): k0 고정구 ↔ 장착 파트(TIED), k1 PCB 바닥 segment set ↔ 고정구(`ContactOptions.board`),
   k2 패키지 바닥 ↔ PCB(TIED OFFSET), k3 팁 앞면 ↔ 대상(패키지 층 + PCB, AUTOMATIC), k4~ 비접합 층 경계.
 - 파트 세트(sid = ids.set + 100 + j): j0 고정구, j1 PCB, j2 대상(층 + PCB), j3 장착 rig 파트.
+- 하중 채널이 센서 단면(`ForceChannelSpec.contact == "section"`)이면 model.k에 센서 파트 하나만 담은 파트 세트
+  (sid = ids.set + `SET_SECTION_PARTS`)와 `*DATABASE_CROSS_SECTION_PLANE_ID`(csid `SECTION_CSID`)를, case.k에
+  `*DATABASE_SECFORC`를 넣는다. 시험기 원본 단면은 `*DATABASE_`라 rig_fixed.k에서 빠지므로 세트 범위가 겹치지 않는다.
 
 실제 LS-DYNA로 실행 검증하지 않았다(계약 §5): `_ID` 접촉의 rcforc 행이 cid로 나오는지, TIED 센서 접촉 힘
 부호, 세그먼트 세트 ↔ 파트 세트 TIED_OFFSET 동작은 실파일 1건으로 확정해야 한다.
@@ -51,6 +54,8 @@ STEEL = (7.85e-9, 2.1e5, 0.3)          # 강체 팁 E·ν(ro는 질량으로 정
 HOURGLASS = (6, 0.1)                   # ihq, qm (stage7 변형체 임팩터와 같은 값)
 # 파트 세트 순번(ids.set + SET_PART_LIST_OFFSET + j)
 PSET_FIXTURE, PSET_PCB, PSET_TARGET, PSET_MOUNT = 0, 1, 2, 3
+SET_SECTION_PARTS = 4                  # 센서 단면 파트 세트 = ids.set + 4(예약 범위 안, 세그먼트 세트 0~3 다음)
+SECTION_CSID = 1                       # 생성 단면 ID(= secforc ids)
 # 접촉 순번(ids.contact + k)
 K_MOUNT, K_BOARD, K_PACKAGE, K_TIP = 0, 1, 2, 3
 _RUN_JOB_RE = re.compile(r"^(runs/[^/]+)/jobs/")
@@ -193,6 +198,7 @@ def _sets_and_contacts(lay: "_Parts", recipe: RigRecipe, seg_names: tuple[str, .
         L += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
               _row((s.set_id, 0.0, 0.0, 0.0, 0.0)), _hdr(("n1", "n2", "n3", "n4"))]
         L += [_row(tuple(int(n) for n in seg)) for seg in np.asarray(s.segments).tolist()]
+    L += _sensor_section(recipe)
     L += ["*DATABASE_HISTORY_NODE", _hdr(tuple(f"id{i}" for i in range(1, 9))), _row((lay.tip_node(),))]
     tied = "*CONTACT_TIED_SURFACE_TO_SURFACE_ID"
     auto = "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID"
@@ -212,6 +218,49 @@ def _sets_and_contacts(lay: "_Parts", recipe: RigRecipe, seg_names: tuple[str, .
                   lay.sets["package_bottom"].set_id, lay.pset[PSET_PCB], 0, 2)
     L += _contact(auto, lay.cid[K_TIP], "matfit_tip_target", lay.sets["tip_front"].set_id,
                   lay.pset[PSET_TARGET], 0, 2, fric)
+    return L
+
+
+def section_plane(recipe: RigRecipe) -> tuple[float, ...]:
+    """센서 단면 평면 9성분(xct..zct, xch..zch, xhev..zhev). 레시피 값이 없으면 센서 bbox 중심을 지나고
+    법선 e_n(충격 반대 방향), 가장자리 방향 e_a인 평면."""
+    force = recipe.rig.interface.force
+    if force.section_plane:
+        return tuple(float(v) for v in force.section_plane)
+    part = next((p for p in recipe.rig_parts if p.pid == force.entity_id), None)
+    if part is None or part.bbox is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"단면 센서 파트 {force.entity_id}가 시험기 고정 파트에 없다(bbox 없음)")
+    lo, hi = np.asarray(part.bbox.lo, dtype=float), np.asarray(part.bbox.hi, dtype=float)
+    c = 0.5 * (lo + hi)
+    e_n, e_a, _ = (np.asarray(v, dtype=float) for v in frame(recipe.rig.interface.impact_axis))
+    return tuple(float(v) + 0.0 for v in (*c, *(c + e_n), *(c + e_a)))
+
+
+def section_sign(recipe: RigRecipe) -> float:
+    """secforc 성분 → 하중 채널 부호. 단면 힘은 인장 양(+)으로 보고(실파일 미검증), 압축 하중이 양(+)이 되게
+    법선의 해당 성분 부호를 뒤집는다: 부호 = force.sign × (−sign(n_c))."""
+    force = recipe.rig.interface.force
+    p = section_plane(recipe)
+    n = np.asarray(p[3:6]) - np.asarray(p[0:3])
+    nc = float(n["xyz".index(force.component)])
+    if abs(nc) <= 1e-12 * max(1.0, float(np.linalg.norm(n))):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"단면 법선에 힘 성분 {force.component}가 없다")
+    return float(force.sign) * (-1.0 if nc > 0 else 1.0)
+
+
+def _sensor_section(recipe: RigRecipe) -> list[str]:
+    """센서 파트 하나만 담은 파트 세트 + 단면 평면(하중 채널이 section일 때만)."""
+    force = recipe.rig.interface.force
+    if force.contact != "section":
+        return []
+    if force.entity_id not in {p.pid for p in recipe.rig_parts}:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"단면 센서 파트 {force.entity_id}가 시험기 고정 파트에 없다")
+    sid = recipe.ids.set + SET_SECTION_PARTS
+    p = section_plane(recipe)
+    L = _part_list(sid, "sensor_section", [int(force.entity_id)])
+    L += ["*DATABASE_CROSS_SECTION_PLANE_ID", "$#    csid  title", _f(SECTION_CSID) + "matfit_sensor_section",
+          _hdr(("psid", "xct", "yct", "zct", "xch", "ych", "zch")), _row((sid, *p[0:6])),
+          _hdr(("xhev", "yhev", "zhev", "lenl", "lenm", "id", "itype")), _row((*p[6:9], 0.0, 0.0, 0, 0))]
     return L
 
 
@@ -395,6 +444,8 @@ def case_text(case: SimulationCase, recipe: RigRecipe, request: OutputRequest) -
           _row((end, 0, 0.0, 0.0, 0.0))]
     for kw in ("*DATABASE_RCFORC", "*DATABASE_NODOUT", "*DATABASE_GLSTAT"):
         L += [kw, _hdr(("dt", "binary", "lcur", "ioopt")), _row((dt, 1, 0, 1))]
+    if recipe.rig.interface.force.contact == "section":     # binout에서 읽는다(binary 3 = ASCII + binout)
+        L += ["*DATABASE_SECFORC", _hdr(("dt", "binary", "lcur", "ioopt")), _row((dt, 3, 0, 1))]
     if elastic is None:
         e, pr = STEEL[1], STEEL[2]
         con1 = _CON1[recipe.rig.interface.impact_axis[1]]
@@ -422,15 +473,20 @@ def case_text(case: SimulationCase, recipe: RigRecipe, request: OutputRequest) -
 
 
 def output_mapping(case: SimulationCase, recipe: RigRecipe) -> OutputMapping:
-    """contact_force = rcforc(rig 센서 cid 또는 k3 팁 접촉), impactor_displacement = nodout tip_history."""
+    """contact_force = rcforc(rig 센서 cid 또는 k3 팁 접촉) 또는 secforc(센서 단면),
+    impactor_displacement = nodout tip_history."""
     lay = _Parts(recipe, case.mesh)
     iface = recipe.rig.interface
     force = iface.force
-    cid = int(force.entity_id) if force.contact == "rig" else lay.cid[K_TIP]
+    if force.contact == "section":
+        fch = ChannelMap("contact_force", "secforc", SECTION_CSID, force.component, section_sign(recipe))
+    else:
+        cid = int(force.entity_id) if force.contact == "rig" else lay.cid[K_TIP]
+        fch = ChannelMap("contact_force", "rcforc", cid, force.component, float(force.sign))
     axis = iface.impact_axis
     sign = -1.0 if axis.startswith("-") else 1.0
     return OutputMapping(
-        (ChannelMap("contact_force", "rcforc", cid, force.component, float(force.sign)),
+        (fch,
          ChannelMap("impactor_displacement", "nodout", lay.tip_node(), axis[1], sign)),
         (("force_time", "time", "contact_force"),
          ("force_displacement", "impactor_displacement", "contact_force")))

@@ -62,7 +62,8 @@ class RigModel:    rig_id: str; source_name: str; sha256: str; size_bytes: int; 
 @dataclass(frozen=True, eq=False, slots=True)
 class RigMesh:     node_ids; nodes(N,3); element_ids; element_part_ids; conn(M,10, 빈칸 −1); kinds(M,) int8
 class RigScene:    nodes(K,3); quads(F,4)(삼각형은 n4=n3); face_part_ids(F,); boxes: tuple[tuple[int, str, Bbox], ...]
-class ForceChannelSpec: contact: Literal["rig", "tip"] = "rig"; entity_id: int = 0   # rig이면 rig 접촉 cid
+class ForceChannelSpec: contact: Literal["rig", "tip", "section"] = "rig"; entity_id: int = 0   # rig이면 rig 접촉 cid, section이면 센서 PID
+    # section_plane: tuple[float, ...] = ()  (OMIT_DEFAULT, 9성분 xct..zhev; 비면 센서 bbox 중심·법선 e_n)
                    component: Literal["x", "y", "z"] = "x"; sign: float = 1.0
 class RigInterface: impact_axis: ImpactAxis = "-x"; mount_pid: int = 0
                    mount_center: tuple[float, float, float] = (0.0, 0.0, 0.0)   # 전역, n 성분 무시
@@ -288,7 +289,10 @@ def build(files, encoder, case: SimulationCase, request: OutputRequest, target: 
 1. `main.k` = `*KEYWORD`, `*INCLUDE` rig_fixed.k, model.k, case.k, material.k 순, `*END`. 잡 폴더면 rig_fixed.k는 `runs/<run>/models/rig-<sha12>/`(없을 때만 복사, sha 확인), model.k는 `runs/<run>/models/m-<key12>/`(기존 공유 규칙). 아니면 대상 폴더에 둔다.
 2. `model.k`(레시피만 의존; 케이스·후보 무관): `*NODE`, `*ELEMENT_SOLID`, `*SECTION_SOLID`(secid, `solid_elform`), `*PART`(층 = mid_map, 고정구·PCB·팁 = mid+100+k), 고정구·PCB `*MAT_ELASTIC_TITLE`, 생성 `*SET_PART_LIST`(set+100부터), `*SET_SEGMENT`(package_bottom, tip_front), `*DATABASE_HISTORY_NODE`(tip_history), 접촉 `_ID`(cid = contact+k): k0 `TIED_SURFACE_TO_SURFACE`(지지/받침판 ↔ mount 파트 세트), k1 PCB ↔ 지지/받침판(`board` 선택: TIED 또는 `AUTOMATIC_SURFACE_TO_SURFACE`), k2 `TIED_SURFACE_TO_SURFACE_OFFSET`(package_bottom ↔ PCB), k3 `AUTOMATIC_SURFACE_TO_SURFACE`(tip_front ↔ 대상 파트 세트: 패키지 층 + PCB), k4~ 비접합 층 사이 AUTOMATIC. 80자·탭 검사.
 3. `case.k`: `*CONTROL_TERMINATION`(end_time), `*DATABASE_RCFORC`·`*DATABASE_NODOUT`·`*DATABASE_GLSTAT`(dt = `output_dt_s` 또는 요청 dt), 팁 재료(강체 `*MAT_RIGID` ro = m/V, E·ν = 강; 변형체 `*MAT_ELASTIC` ro = m/V, hourglass 규칙은 stage7과 같음 → `*HOURGLASS`), 초기속도(강체 `*INITIAL_VELOCITY_RIGID_BODY`, 변형체 `*INITIAL_VELOCITY_GENERATION` styp 2), 속도 벡터 = v0 × 충격 방향 단위벡터.
-4. 출력 매핑: `contact_force` = `ChannelMap("contact_force", "rcforc", cid, force.component, force.sign)`(cid = rig cid 또는 k3), `impactor_displacement` = nodout tip_history, 성분 = 충격 축, 부호 = 충격 방향이 음이면 −1. 곡선 이름은 `impact.compact@1`과 같다.
+4. 출력 매핑: `contact_force` = `ChannelMap("contact_force", "rcforc", cid, force.component, force.sign)`(cid = rig cid 또는 k3).
+   `force.contact == "section"`(이슈 #24, 2026-12-14부터 기본)이면 model.k에 센서 파트 하나만 담은 `*SET_PART_LIST`(sid = ids.set + 4)와
+   `*DATABASE_CROSS_SECTION_PLANE_ID`(csid 1, 평면 = 시험기 원본 단면 또는 센서 bbox 중심·법선 e_n), case.k에 `*DATABASE_SECFORC`(binary 3)를 넣고
+   `ChannelMap("contact_force", "secforc", 1, component, force.sign × (−sign(n_c)))`로 binout `/secforc`를 읽는다(단면력 인장 양 가정 → 압축 하중 양, 실파일 미검증). `impactor_displacement` = nodout tip_history, 성분 = 충격 축, 부호 = 충격 방향이 음이면 −1. 곡선 이름은 `impact.compact@1`과 같다.
 5. `model_text` sha ≠ `recipe.model_sha256` → `HASH_MISMATCH`. rig 메쉬 없음 → `INVALID_INPUT`("시험기 메쉬 없음 — LS-DYNA 실행 불가"). `deck_meta.json`에 `recipe_id`·`recipe_hash`·`rig_fixed_sha256` 추가.
 6. `provider.py`: `_TESTS`에 `impact.chit@1`. `output.py`: rcforc·nodout의 `x`·`y` 성분 판독(합성 fixture 기준, 실파일 미검증 문구 유지). `keyword_reader.LsDynaRigIO.write_model`이 `model_text`를 부른다.
 
@@ -387,6 +391,7 @@ UI는 `App` 서비스만 호출한다(기존 독립성 규칙). 새 파일 `ui/p
 | 시험 조건 형상 | compression = 받침판만, bending = 지지만, rear·compression = 관통 창으로 정함. 원본은 BENDING_JIG와 지지가 같은 공간에 겹쳐 TIED(111) — 실제 지그 형상(포켓·홈)을 모름 | 사내 도면 확인 후 `PlateSpec`에 홈 형상 추가 |
 | 질량 → 밀도 | 질량을 팁 밀도로 맞추므로 실제 길이가 다른 충격체의 파동 전파와 다름 | 질량별 팁 길이 레시피를 따로 확정하는 운용 권장 |
 | rcforc ID·부호 | `_ID` 접촉의 rcforc가 cid로 나오는지, TIED 센서 접촉 힘 부호 | 실파일 1건으로 `ForceChannelSpec` 확정 |
+| secforc 부호·변수명 | binout `/secforc` ids·x_force 이름, 단면력 부호(인장 양 가정) | 실파일 1건으로 확인 |
 | rig_fixed 정리 | 제외 파트 참조 접촉·세트 삭제가 원본 의도(예 391 패키지 TIED)와 다를 수 있음 | `RigFixedReport.dropped`를 GUI에 표시, 검토 후 확정 |
 | 간섭 검사 | rig 파트와의 간섭은 bbox 기준(보수적이지 않음: 오목 형상 rig 파트 안쪽 겹침을 놓침) | rig 메쉬가 있으면 절점 포함 검사로 강화(후속) |
 | 제어 카드 | rig의 `*CONTROL_*`(Hourglass ihq 5 등)를 생성 파트에도 적용 | 생성 파트 elform·hourglass를 실해석으로 확인 |

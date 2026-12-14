@@ -52,7 +52,10 @@ def test_default_interface(svc):
     s, _ = svc
     itf = s.import_rig(STANDIN, "r1").config.interface
     assert itf.impact_axis == "-x" and itf.mount_pid == 10011
-    assert itf.force == ForceChannelSpec("rig", 109, "x", 1.0)
+    # 하중 = SENSOR 파트만 자른 단면력(평면은 시험기 원본 *DATABASE_CROSS_SECTION_PLANE_ID 1, 이슈 #24)
+    assert itf.force == ForceChannelSpec("section", 6534840, "x", 1.0,
+                                         (-37.13, 39.9987, 40.2672, -36.13, 39.9987, 40.2672,
+                                          -37.13, 41.9987, 43.2672))
     assert itf.mount_center == pytest.approx((-16.26, 40.00273, 38.39727))   # PCB가 없으면 POP_BODY bbox 중심
 
 
@@ -128,7 +131,8 @@ def test_skeleton_has_no_mesh_and_box_scene(svc):
     s, _ = svc
     rec = s.import_rig(SKELETON, "skeleton")
     assert rec.model.has_mesh is False
-    assert rec.config.interface.mount_pid == 10011 and rec.config.interface.force.entity_id == 109
+    assert rec.config.interface.mount_pid == 10011
+    assert rec.config.interface.force == ForceChannelSpec("section", 6534840, "x", 1.0)   # 원본 단면 없음 → 평면 비움
     sc = s.scene("skeleton")
     assert sc.quads.shape == (0, 4)
     assert {pid for pid, _, _ in sc.boxes} == FIXED
