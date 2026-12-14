@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field, replace
 from typing import Literal, Sequence
 
@@ -18,6 +19,7 @@ from ap_pkg_matfit.domain.materials import (
 from ap_pkg_matfit.domain.mesh import MeshSpec
 from ap_pkg_matfit.domain.objectives import ComparisonSet, GatePolicy, ObjectiveSpec, RankEntry
 from ap_pkg_matfit.domain.optimization import SearchSpace
+from ap_pkg_matfit.domain.search_bounds import check_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 
@@ -245,7 +247,6 @@ class RecipeCompiler:
         materials = sorted({la.material for la in package.layers}) if package else []
         specs = {s.name: s for s in model.parameters()} if model else {}
         units = tuple(sorted((f"{m}.{n}", s.unit) for m in materials for n, s in specs.items()))
-        bounds = {k: (lo, hi) for k, lo, hi in self._project.search_bounds}
         modes: tuple[tuple[str, str], ...] = ()
         if package is not None:
             try:
@@ -409,6 +410,10 @@ class RecipeCompiler:
             hard_lo: list[float] = []
             hard_hi: list[float] = []
             kunits: list[str] = []
+            initial: list[float] = []
+            logs: list[bool] = []
+            sources: list[str] = []
+            kinds: list[str] = []
             if not st.material_keys:
                 bad(f"{path}.material_keys", "탐색 키가 없다")
             for k in st.material_keys:
@@ -423,9 +428,18 @@ class RecipeCompiler:
                     continue
                 if k not in lock_keys and spec.role != want_role:
                     bad(f"{path}.material_keys", f"{k} role {spec.role} != 단계 role {want_role}")
-                lo, hi = bounds.get(k, (spec.lower, spec.upper))
+                kb = self._project.key_bounds(k, spec)
+                for msg in check_bounds(k, spec, kb):
+                    bad(f"{path}.material_keys", msg)
+                lo, hi = kb.lower, kb.upper
                 lower.append(float(lo))
                 upper.append(float(hi))
+                x0 = kb.initial if kb.initial is not None else (
+                    math.sqrt(lo * hi) if kb.log and lo > 0 else (lo + hi) / 2)
+                initial.append(float(min(max(x0, lo), hi)))
+                logs.append(kb.log)
+                sources.append(kb.source)
+                kinds.append(spec.scale_kind)
                 hard_lo.append(float(spec.lower))
                 hard_hi.append(float(spec.upper))
                 kunits.append(spec.unit)
@@ -437,7 +451,8 @@ class RecipeCompiler:
                                                 probe).items():
                     bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
-                                 tuple(hard_lo), tuple(hard_hi)) \
+                                 tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources),
+                                 tuple(kinds) if any(kinds) else ()) \
                 if len(lower) == len(st.material_keys) else None
             objective = lookup(lambda: self._catalog.objective(st.objective), f"{path}.objective")
             gate = lookup(lambda: self._catalog.gate(st.gate.profile, st.gate.policy), f"{path}.gate")

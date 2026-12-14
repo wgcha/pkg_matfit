@@ -83,7 +83,7 @@ class StagePage(QWidget):
         self.pick_btn = QPushButton("케이스·피팅 키 고르기")
         self.pick_btn.setToolTip("선택한 Stage의 케이스(3단계)와 피팅 키(PKG 재료 × 재료 모델 파라미터)를 체크로 고릅니다. "
                                  "표의 케이스·피팅 키 칸을 두 번 눌러도 열립니다.")
-        self.adaptive_check = QCheckBox("적응형 탐색(adaptive_lhs@2: 상위 점 기준 축소·기준 충족 시 조기 종료) 사용")
+        self.adaptive_check = QCheckBox("적응형 탐색(adaptive_lhs@3: 초기점 재중심·가장자리 패닝·조기 종료) 사용")
         self.adaptive_check.setChecked(adaptive_default)
         self.table = theme.Table(COLUMNS, "레시피를 불러오면 Stage가 표시됩니다.")
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
