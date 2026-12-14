@@ -23,6 +23,8 @@ class ParameterSpec:
     role: Literal["fixed", "static", "dynamic"]
     optional: bool = False
     description: str = ""
+    bound_rule: Literal["ratio", "fraction"] = "ratio"   # 초기값 기준 자동 탐색 범위 규칙(domain.search_bounds)
+    initial_from: str = ""   # 값이 없을 때 모델이 대신 쓰는 같은 재료의 파라미터(예: dynamic_e ← static_e) = 초기값
 
 
 @dataclass(frozen=True, slots=True)

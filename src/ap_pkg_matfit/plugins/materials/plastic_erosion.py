@@ -25,7 +25,7 @@ _SPECS: tuple[ParameterSpec, ...] = (
     ParameterSpec("sigma_y", U.STRESS, 1.0, 1e4, None, "static", optional=True, description="sigy"),
     ParameterSpec("etan", U.STRESS, 0.0, 1e5, None, "static", optional=True, description="etan"),
     ParameterSpec("dynamic_e", U.STRESS, 1e2, 5e5, None, "dynamic", optional=True,
-                  description="e 대체"),
+                  description="e 대체", initial_from="static_e"),
     ParameterSpec("tens_stress", U.STRESS, 1.0, 1e4, None, "dynamic", optional=True,
                   description="sigp1"),
     ParameterSpec("tens_strain", U.DIMENSIONLESS, 1e-4, 1.0, None, "dynamic", optional=True,
@@ -48,7 +48,7 @@ _SPECS: tuple[ParameterSpec, ...] = (
     ParameterSpec("hs_p", U.DIMENSIONLESS, 0.05, 3.0, None, "static", optional=True,
                   description="Hockett-Sherby p"),
     ParameterSpec("hs_weight", U.DIMENSIONLESS, 0.0, 1.0, None, "static", optional=True,
-                  description="조합 Swift 몫 α: σ = α·Swift + (1−α)·HS"),
+                  description="조합 Swift 몫 α: σ = α·Swift + (1−α)·HS", bound_rule="fraction"),
     ParameterSpec("curve_eps_max", U.DIMENSIONLESS, 0.05, 5.0, None, "fixed", optional=True,
                   description="경화 곡선 표 끝 소성변형률(기본 1.0)"),
 )

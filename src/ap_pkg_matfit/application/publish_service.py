@@ -13,7 +13,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import build_geometry
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.objectives import GateDecision, RankSummary
-from ap_pkg_matfit.domain.optimization import CandidateEvaluation
+from ap_pkg_matfit.domain.optimization import CandidateEvaluation, SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult, StageResult
 
@@ -65,6 +65,7 @@ class StageReport:
     candidates: tuple[CandidateEvaluation, ...]
     summaries: tuple[tuple[str, MetricSummary], ...]     # ("<case_id>:observed|simulated", 5대 지표)
     overlays: tuple[CurveOverlay, ...]
+    search: SearchSpace | None = None                     # 탐색 범위(초기값·하한·상한·출처, 동결 계획에서)
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +187,7 @@ class PublishService:
                     rule = st.objective.failure_rule if st.objective else FailureRule()
                     frac = st.objective.stiffness_fraction if st.objective else 0.2
                     summaries.append((f"{case.case_id}:{label}", metric_summary(c, flexure, rule, frac)))
-        return StageReport(st.stage_id, gate, best, candidates, tuple(summaries), tuple(overlays))
+        return StageReport(st.stage_id, gate, best, candidates, tuple(summaries), tuple(overlays), st.search)
 
     # -------------------------------------------------------------- 공개
 

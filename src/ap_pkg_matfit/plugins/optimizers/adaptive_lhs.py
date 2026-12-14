@@ -2,6 +2,8 @@
 
 규칙(계약 stage7-current P3)
 - 차원별 좌표: 원래 `lower > 0`이고 `upper/lower ≥ 10`이면 log10 공간, 아니면 선형. 표본·판정·이동·축소는 이 공간에서 한다.
+  공간에 `log_scale`이 있으면(초기값 기준 자동 범위, stage14) 그 차원 플래그를 쓴다.
+- 공간에 `initial`이 있으면 첫 라운드 첫 후보(c0001)는 초기값 점이다(stage14).
 - 라운드 r 표본: `default_rng([seed, r])`로 현재 상자에서 n_r개 층화 LHS. 후보 ID·index는 라운드를 넘어 연속.
 - 라운드의 모든 후보가 tell되면(마지막 라운드 제외) 적응한다. 전체 최선(손실 최소, 동률은 index 작은 것)의
   정규화 좌표가 가장자리 10% 안이고 확장 횟수 < 2면 그 차원만 그 방향으로 폭의 절반 이동 후 hard 경계로 자른다.
@@ -19,7 +21,8 @@ import numpy as np
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 from ap_pkg_matfit.domain.materials import ParameterSet
-from ap_pkg_matfit.domain.optimization import Candidate, CandidateEvaluation, OptimizerState, SearchSpace
+from ap_pkg_matfit.domain.optimization import (Candidate, CandidateEvaluation, OptimizerState, SearchSpace,
+                                                 with_initial)
 
 OPTIMIZER_REF = "adaptive_lhs@1"
 EDGE_FRACTION = 0.1
@@ -67,7 +70,7 @@ class AdaptiveLhs:
         if not self._rounds or any(n < 1 for n in self._rounds) or sum(self._rounds) != self._budget:
             raise MatfitError(ErrorCode.INVALID_INPUT, "라운드 분할 오류")
         self._starts = tuple(int(s) for s in np.cumsum((0,) + self._rounds[:-1]))
-        self._log = (lo > 0) & (hi >= LOG_RATIO_MIN * lo)
+        self._log = np.asarray(space.log_mask(), dtype=bool)
         self._hard_t = (self._t(hlo), self._t(hhi))
         self._round = 0
         self._box_lo = lo
@@ -104,7 +107,8 @@ class AdaptiveLhs:
         for j in range(d):
             u = (rng.permutation(n) + rng.random(n)) / n
             out[:, j] = tlo[j] + u * (thi[j] - tlo[j])
-        return np.clip(self._inv(out), self._box_lo, self._box_hi)
+        out = np.clip(self._inv(out), self._box_lo, self._box_hi)
+        return with_initial(self._space, out) if r == 0 else out
 
     def _round_end(self) -> int:
         return self._starts[self._round] + self._rounds[self._round]
@@ -233,10 +237,7 @@ class AdaptiveLhsFactory:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"다른 최적화기 상태: {state.optimizer_ref}")
         p = json.loads(state.payload_json)
         s = p["space"]
-        space = SearchSpace(tuple(s["keys"]), tuple(float(v) for v in s["lower"]),
-                            tuple(float(v) for v in s["upper"]), tuple(s["units"]),
-                            tuple(float(v) for v in s.get("hard_lower", ())),
-                            tuple(float(v) for v in s.get("hard_upper", ())))
+        space = SearchSpace.from_jsonable(s)
         opt = AdaptiveLhs(space, state.seed, int(p["budget"]), str(p["stage_id"]),
                           rounds=[int(n) for n in p["rounds"]])
         history = [dict(h) for h in p["history"]]
