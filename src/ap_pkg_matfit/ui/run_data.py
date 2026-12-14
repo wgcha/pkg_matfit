@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files
 
 FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
@@ -101,11 +102,9 @@ class Node:
 
 
 def _test_label(test_id: str) -> str:
-    if test_id.startswith("bending"):
-        return "굽힘 F–δ"
-    if test_id.startswith("impact"):
-        return "충격 F–t"
-    return test_id.partition("@")[0]
+    """Stage 부제: 시험(또는 같은 계열)의 곡선 이름(TestKind.curve_label), 모르면 ID 앞부분."""
+    k = TEST_KINDS.match(test_id)
+    return k.curve_label if k is not None else test_id.partition("@")[0]
 
 
 test_label = _test_label

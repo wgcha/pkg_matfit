@@ -14,32 +14,31 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleS
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import MAX_LAYERS, Layer, PackageSpec
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 
 MODE_LABELS = {"auto": "자동", "elastic": "탄성 MAT_001", "plastic": "탄소성 MAT_024",
                "plastic_erosion": "탄소성+EROSION"}
 IMPACTOR_LABELS = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane", "custom": "사용자"}
-# 시험 종류 → (제목, 지그 덮어쓰기 키와 라벨)
-JIG_GROUPS: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {
-    "3point": ("3점 굽힘 지그", (("support_span_mm", "지지 스팬 [mm]"), ("support_radius_mm", "지지 R [mm]"),
-                             ("punch_radius_mm", "가압 R [mm]"), ("jig_length_mm", "지그 길이 [mm]"))),
-    "4point": ("4점 굽힘 지그", (("support_span_mm", "지지 스팬 [mm]"), ("load_span_mm", "가압 스팬 [mm]"),
-                             ("support_radius_mm", "지지 R [mm]"), ("punch_radius_mm", "가압 R [mm]"),
-                             ("jig_length_mm", "지그 길이 [mm]"))),
-    "impact": ("소형 충격 지그·충격체", (("punch_radius_mm", "충격체 반경 R [mm]"),
-                                  ("support_span_mm", "지지 스팬 [mm]"), ("support_radius_mm", "지지 R [mm]"))),
-}
 DEFAULT_TEXT = "기본(프로필)"
 JIG_MATERIAL_LABELS = {"steel": "Steel(탄성)", "aluminum": "Al(탄성)", "rigid": "강체"}
 
 
+def jig_groups() -> dict[str, tuple[str, tuple[tuple[str, str], ...]]]:
+    """공용 지그 편집기 묶음: 시험 ID → (제목, 지그 덮어쓰기 키와 라벨). 시험 종류 설명서(TestKind)의
+    `input_panel == "jig"`이고 지그 칸이 있는 시험만(CHIT 지그·팁 치수는 시험 레시피가 소유)."""
+    return {k.test_id: (k.jig_title, k.jig_fields) for k in TEST_KINDS.all()
+            if k.input_panel == "jig" and k.jig_fields}
+
+
 def kind_of(test_id: str) -> str:
-    if "chit" in test_id:
-        return ""            # CHIT 지그·팁 치수는 시험 레시피(시험기(CHIT) 서브탭)가 소유
-    for k in ("3point", "4point", "impact"):
-        if k in test_id:
-            return k
-    return ""
+    """케이스가 속한 공용 지그 편집기 묶음 키(시험 ID), 없으면 ""."""
+    return test_id if test_id in jig_groups() else ""
+
+
+def _uses_jig_editor(case: Any) -> bool:
+    """케이스 하중을 공용 지그·하중 편집기가 보이는가(전용 패널이 가진 시험은 제외)."""
+    return TEST_KINDS.input_panel(case.test_id) == "jig"
 
 
 def _dspin(lo: float, hi: float, decimals: int = 3, special: str | None = None) -> QDoubleSpinBox:
@@ -307,7 +306,9 @@ class CaseLoadTable(QWidget):
 
 
 class JigEditor(QWidget):
-    """시험 종류별 지그 치수(덮어쓰기, 0 = 프로필 기본), 충격체 재질, 케이스별 하중 조건(속도·질량)."""
+    """시험 종류별 지그 치수(덮어쓰기, 0 = 프로필 기본), 충격체 재질, 케이스별 하중 조건(속도·질량).
+    묶음·칸은 시험 종류 설명서(TestKind.jig_title·jig_fields)에서 만든다. 지그 재질 칸은 `elastic_jig`,
+    충격체 칸은 `impactor`인 첫 시험 묶음에 둔다."""
     edited = Signal()                # 사용자가 칸을 고침(load 중에는 내지 않음)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -319,9 +320,25 @@ class JigEditor(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
+        self.jig_groups = jig_groups()
+        self.support_mat_combo = QComboBox()
+        self.punch_mat_combo = QComboBox()
+        for cb in (self.support_mat_combo, self.punch_mat_combo):
+            for k, v in JIG_MATERIAL_LABELS.items():
+                cb.addItem(v, k)
+        self.impactor_combo = QComboBox()
+        for k, v in IMPACTOR_LABELS.items():
+            self.impactor_combo.addItem(v, k)
+        self.e_spin = _dspin(0.0, 1.0e7, 1, "프리셋")
+        self.nu_spin = _dspin(0.0, 0.499, 3, "프리셋")
+        self.hourglass_check = QCheckBox("Hourglass 제어(비우면 Urethane만)")
+        self.hourglass_check.setTristate(True)
+        self.hourglass_check.setCheckState(Qt.PartiallyChecked)
+        self._material_group = self._first_group("elastic_jig")
+        self._impactor_group = self._first_group("impactor")
         top = QHBoxLayout()
         top.setSpacing(8)
-        for kind, (title, keys) in JIG_GROUPS.items():
+        for kind, (title, keys) in self.jig_groups.items():
             box = QGroupBox(title)
             form = QFormLayout(box)
             form.setVerticalSpacing(4)
@@ -330,23 +347,10 @@ class JigEditor(QWidget):
                 sp = _dspin(0.0, 1000.0, 3, DEFAULT_TEXT)
                 self.spins[kind][key] = sp
                 form.addRow(lab, sp)
-            if kind == "3point":
-                self.support_mat_combo = QComboBox()
-                self.punch_mat_combo = QComboBox()
-                for cb in (self.support_mat_combo, self.punch_mat_combo):
-                    for k, v in JIG_MATERIAL_LABELS.items():
-                        cb.addItem(v, k)
+            if kind == self._material_group:
                 form.addRow("받침 재질", self.support_mat_combo)
                 form.addRow("압자 재질", self.punch_mat_combo)
-            if kind == "impact":
-                self.impactor_combo = QComboBox()
-                for k, v in IMPACTOR_LABELS.items():
-                    self.impactor_combo.addItem(v, k)
-                self.e_spin = _dspin(0.0, 1.0e7, 1, "프리셋")
-                self.nu_spin = _dspin(0.0, 0.499, 3, "프리셋")
-                self.hourglass_check = QCheckBox("Hourglass 제어(비우면 Urethane만)")
-                self.hourglass_check.setTristate(True)
-                self.hourglass_check.setCheckState(Qt.PartiallyChecked)
+            if kind == self._impactor_group:
                 form.addRow("충격체 재질", self.impactor_combo)
                 form.addRow("E [MPa]", self.e_spin)
                 form.addRow("ν", self.nu_spin)
@@ -354,7 +358,7 @@ class JigEditor(QWidget):
             self.groups[kind] = box
             top.addWidget(box, 1)
         lay.addLayout(top)
-        self.loads = CaseLoadTable(lambda c: "chit" not in c.test_id)   # CHIT 하중은 소형충격 탭이 소유
+        self.loads = CaseLoadTable(_uses_jig_editor)   # 전용 패널 시험(CHIT)의 하중은 그 패널이 소유
         self.load_table = self.loads.table
         hint = QLabel("지그 값 0은 프로필 기본값(스팬 10, R 1.0 mm).")
         hint.setWordWrap(True)
@@ -375,6 +379,9 @@ class JigEditor(QWidget):
         self.hourglass_check.stateChanged.connect(emit)
         self.loads.edited.connect(emit)
 
+    def _first_group(self, flag: str) -> str:
+        return next((tid for tid in self.jig_groups if getattr(TEST_KINDS.get(tid), flag, False)), "")
+
     def _emit_edited(self, *_a: object) -> None:
         if not self._loading:
             self.edited.emit()
@@ -389,17 +396,17 @@ class JigEditor(QWidget):
     def _load(self, cases) -> None:  # noqa: ANN001
         self.cases = list(cases)
         for kind, box in self.groups.items():
-            mine = [c for c in self.cases if kind_of(c.test_id) == kind]
+            mine = [c for c in self.cases if c.test_id == kind]
             box.setVisible(bool(mine))
             ov = dict(mine[0].jig_overrides) if mine else {}
             for key, sp in self.spins[kind].items():
                 sp.setValue(float(ov.get(key, 0.0)))
-            if kind == "3point":
+            if kind == self._material_group:
                 sm = mine[0].support_material if mine else "steel"
                 pm = mine[0].punch_material if mine else "steel"
                 self.support_mat_combo.setCurrentIndex(max(0, self.support_mat_combo.findData(sm)))
                 self.punch_mat_combo.setCurrentIndex(max(0, self.punch_mat_combo.findData(pm)))
-            if kind == "impact":
+            if kind == self._impactor_group:
                 imp = mine[0].impactor if mine else None
                 spec = imp or ImpactorSpec()
                 self.impactor_combo.setCurrentIndex(max(0, self.impactor_combo.findData(spec.material)))
@@ -431,16 +438,16 @@ class JigEditor(QWidget):
     def apply(self, service) -> list[str]:  # noqa: ANN001 - ProjectService
         """지그 덮어쓰기(종류별 통째 교체) → 충격체 → 하중 조건. 바꾼 내용 요약을 돌려준다."""
         done: list[str] = []
-        for kind in JIG_GROUPS:
-            ids = [c.case_id for c in self.cases if kind_of(c.test_id) == kind]
+        for kind, (title, _keys) in self.jig_groups.items():
+            ids = [c.case_id for c in self.cases if c.test_id == kind]
             if not ids:
                 continue
             ov = self.overrides(kind)
             service.set_jig_overrides(ids, ov)
-            done.append(f"{JIG_GROUPS[kind][0]} {len(ids)}건" + (f"({', '.join(ov)})" if ov else "(기본)"))
-            if kind == "impact":
+            done.append(f"{title} {len(ids)}건" + (f"({', '.join(ov)})" if ov else "(기본)"))
+            if kind == self._impactor_group:
                 service.set_impactor(ids, self.impactor())
-            if kind == "3point":
+            if kind == self._material_group:
                 sm, pm = self.jig_materials()
                 service.set_jig_materials(ids, sm, pm)
                 done.append(f"지그 재질 받침 {JIG_MATERIAL_LABELS[sm]} · 압자 {JIG_MATERIAL_LABELS[pm]}")
@@ -448,4 +455,4 @@ class JigEditor(QWidget):
         return done
 
 
-__all__ = ["PackageEditor", "JigEditor", "CaseLoadTable", "MODE_LABELS", "IMPACTOR_LABELS", "kind_of"]
+__all__ = ["PackageEditor", "JigEditor", "CaseLoadTable", "MODE_LABELS", "IMPACTOR_LABELS", "jig_groups", "kind_of"]

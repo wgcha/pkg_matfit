@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, Q
 
 from ap_pkg_matfit.application.curve_table import TableMapping
 from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitLinkTable
@@ -26,13 +27,8 @@ from ap_pkg_matfit.ui.pages.scatter_panel import ScatterPanel
 from ap_pkg_matfit.ui.view_models import describe_error
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
-TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
-_JIG_BY_TEST = {"bending.3point@1": "jig.3pt.std@1", "bending.4point@1": "jig.4pt.std@1",
-                "impact.compact@1": "jig.impact.std@1", "impact.chit@1": "jig.chit@1"}
-# 새 케이스의 하중 조건 초깃값(화면에서 바꾸고, 종료 시간은 데이터 등록 때 자동 계산된다)
-_LOAD_DEFAULTS = {"bending": (("end_time", 0.015), ("velocity", 100.0)),
-                  "impact": (("end_time", 0.001), ("mass", 1e-5), ("velocity", 1000.0)),
-                  "chit": (("end_time", 2.6e-4), ("mass", 5.6e-6), ("velocity", 2500.0))}
+# 시험 목록·표시 이름·새 케이스 지그·하중 초깃값은 시험 종류 설명서(TEST_KINDS)에서 읽는다
+# (하중은 화면에서 바꾸고, 종료 시간은 데이터 등록 때 자동 계산된다).
 X_UNITS = {"displacement": ("mm", "um", "m"), "time": ("s", "ms")}
 Y_UNITS = ("N", "kN")
 DELIM_KO = {",": "쉼표", "\t": "탭", "whitespace": "공백"}
@@ -46,8 +42,8 @@ MAX_REG_CURVES = 200
 
 
 def _test_short(test_id: str) -> str:
-    return {"bending.3point@1": "3점 굽힘", "bending.4point@1": "4점 굽힘",
-            "impact.compact@1": "소형 충격", "impact.chit@1": "CHIT 충격"}.get(test_id, test_id)
+    k = TEST_KINDS.get(test_id)
+    return k.label if k is not None else test_id
 
 
 def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int, recommended: int,
@@ -128,8 +124,8 @@ class TestDataPage(QWidget):
         self.new_id = QLineEdit()
         self.new_id.setPlaceholderText("새 케이스 ID (예: bend_b_front)")
         self.new_test = QComboBox()
-        for t in TESTS:
-            self.new_test.addItem(_test_short(t), t)
+        for k in TEST_KINDS.all():
+            self.new_test.addItem(k.label, k.test_id)
         self.add_btn = QPushButton("추가")
         self.copy_btn = QPushButton("복제")
         self.delete_btn = QPushButton("삭제")
@@ -402,11 +398,11 @@ class TestDataPage(QWidget):
         try:
             m = self._app.project_service.load()
             spec = m.specimens[0].specimen_id if m.specimens else "spec_a"
-            chit = test == "impact.chit@1"
-            load = _LOAD_DEFAULTS["chit" if chit else "impact" if test.startswith("impact") else "bending"]
+            kind = TEST_KINDS.require(test)
+            chit = kind.recipe_link == "rig"     # 시험기 레시피 연결 시험(CHIT): 방향·레시피 자동 연결
             side = self._chit_default_side() if chit else "front"
-            self._app.project_service.add_case(CaseSpec(cid, spec, test, _JIG_BY_TEST[test],  # type: ignore[arg-type]
-                                                        side, None, "fit", load))
+            self._app.project_service.add_case(CaseSpec(cid, spec, test, kind.default_jig,  # type: ignore[arg-type]
+                                                        side, None, "fit", kind.load_defaults))
             note = self._app.project_service.recipe_joins_note()
             if chit:
                 note += self._link_only_recipe(cid)

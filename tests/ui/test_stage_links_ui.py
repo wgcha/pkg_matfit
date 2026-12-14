@@ -198,7 +198,7 @@ def test_bend_unsaved_jig_edits_survive_reload_triggers(make_window, project):
     win = make_window(app)
     mp = win.pages["model"]
     ps = app.project_service
-    spin = mp.jig_editor.spins["3point"]["support_span_mm"]
+    spin = mp.jig_editor.spins["bending.3point@1"]["support_span_mm"]
     spin.setValue(9.0)
     assert mp.unsaved and mp.bend_steps.states[1] == REDO and "미저장" in mp.bend_steps.text()
     # 위치 조건 변경(다시 읽기) → 편집을 먼저 저장하고 화면 값 유지

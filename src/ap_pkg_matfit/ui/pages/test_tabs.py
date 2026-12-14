@@ -1,7 +1,8 @@
 """2. 모델 하위 탭을 프로젝트에 든 시험에 맞춰 보인다(없는 시험 탭은 숨김) + 탭 줄 끝 [+ 시험].
 
 템플릿은 출발점일 뿐이다: 안 쓰는 시험 탭은 숨기고, 필요하면 [+ 시험]으로 켠다(케이스·레시피는 만들지 않는다).
-탭 인덱스는 그대로 두고 보이기만 바꾼다(다른 코드의 `*_tab_index`가 그대로 맞다)."""
+탭 인덱스는 그대로 두고 보이기만 바꾼다(다른 코드의 `*_tab_index`가 그대로 맞다).
+메뉴 이름은 시험 종류 설명서(TestKind.model_tab_label), 예전 시험(legacy)만 쓰는 탭은 메뉴에 내지 않는다."""
 from __future__ import annotations
 
 from typing import Mapping
@@ -9,7 +10,7 @@ from typing import Mapping
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMenu, QTabWidget, QToolButton
 
-from ap_pkg_matfit.application.project_service import MODEL_TESTS
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 
 class TestTabs:
@@ -40,9 +41,11 @@ class TestTabs:
         if not self._tabs.isTabVisible(cur):
             self._tabs.setCurrentIndex(0)
         self.menu.clear()
+        labels = dict(TEST_KINDS.model_tabs(include_legacy=True))
+        offer = dict(TEST_KINDS.model_tabs())              # 새로 켤 수 있는 탭(예전 시험만 쓰는 탭 제외)
         for key in self._index:
-            if key not in shown:
-                act = self.menu.addAction(MODEL_TESTS[key][0])
+            if key not in shown and key in offer:
+                act = self.menu.addAction(labels.get(key, key))
                 act.triggered.connect(lambda _c=False, k=key: self.enable(k))
         self.button.setVisible(bool(self.menu.actions()))
         return shown

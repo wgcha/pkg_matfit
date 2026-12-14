@@ -172,7 +172,7 @@ def test_model_tab_layer_count_apply_and_generate(make_window, project, pump):
     ed.set_cell(2, 1, "emc_top")
     ed.set_cell(2, 3, "emc")
     ed.set_mode(0, "elastic")
-    page.jig_editor.spins["3point"]["support_span_mm"].setValue(12.0)
+    page.jig_editor.spins["bending.3point@1"]["support_span_mm"].setValue(12.0)
     page.picker.set_path(project.recipe_path)
     for i in range(page.cases.count()):
         page.cases.item(i).setCheckState(Qt.Checked if page.cases.item(i).text() == "bend_a_front" else Qt.Unchecked)

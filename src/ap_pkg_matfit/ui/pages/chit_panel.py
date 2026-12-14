@@ -26,6 +26,7 @@ from ap_pkg_matfit.application.rig_service import section_force
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, chit_model as cm, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui._tasks import BackgroundTask
@@ -335,7 +336,7 @@ class ChitPanel(QWidget):
         ll.addWidget(self.confirmed_table, 1)
 
         # ---------------------------------------------------------- 케이스별 하중 조건(팁 초기 속도·질량)
-        self.loads = CaseLoadTable(lambda c: "chit" in c.test_id)
+        self.loads = CaseLoadTable(lambda c: TEST_KINDS.input_panel(c.test_id) == "chit")   # 이 패널이 가진 시험(TestKind)
         self.load_save_btn = QPushButton("하중 저장")
         self.load_save_btn.setEnabled(False)
         self.load_message = QLabel("")
