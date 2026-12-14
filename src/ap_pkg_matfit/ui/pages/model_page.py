@@ -157,6 +157,9 @@ class ModelPage(QWidget):
                                      "해석 모델(model_only)을 만들어 검사합니다. 확정은 [시험 레시피 확정]에서 합니다.")
         self._bend_confirm_after = False       # [시험 레시피 확정]이 미리보기를 먼저 돌리는 중
         self._bend_preview_failed = False
+        self._jig_dirty = False                # 지그·하중 편집이 아직 프로젝트에 저장되지 않음
+        self._pkg_dirty = False                # PKG 칸 편집이 아직 [PKG 저장]되지 않음
+        self._pkg_loading = False
         self.apply_message = QLabel("")
         self.apply_message.setWordWrap(True)
         theme.muted(self.apply_message)
@@ -198,10 +201,10 @@ class ModelPage(QWidget):
         self.material_table.setMinimumHeight(150)
         pl.addWidget(self.material_table)
         self.package_editor.layers_changed.connect(self.refresh_materials)
-        self.package_editor.layers_changed.connect(lambda: self.refresh_steps())
-        self.package_editor.table.itemChanged.connect(lambda _it: self.refresh_steps())
+        self.package_editor.layers_changed.connect(lambda: self._pkg_edited())
+        self.package_editor.table.itemChanged.connect(lambda _it: self._pkg_edited())
         for sp in (self.package_editor.length_spin, self.package_editor.width_spin):
-            sp.valueChanged.connect(lambda _v: self.refresh_steps())
+            sp.valueChanged.connect(lambda _v: self._pkg_edited())
         prow = QHBoxLayout()
         prow.addWidget(self.pkg_save_btn)
         prow.addWidget(self.pkg_message, 1)
@@ -300,7 +303,8 @@ class ModelPage(QWidget):
             m = self._app.project_service.load()
         except Exception:  # noqa: BLE001
             return
-        self.jig_editor.load(m.cases)
+        if self.flush_jig_edits("조건 변경"):
+            self.jig_editor.load(self._app.project_service.load().cases)
         keep = set(checked(self.cases))
         self.cases.clear()
         for c in m.cases:
@@ -310,6 +314,34 @@ class ModelPage(QWidget):
             self.cases.addItem(it)
         self.bend_recipe.refresh_stale()
         self.refresh_steps()
+
+    # ---- 저장 안 된 편집(다시 읽기 전에 지그·하중은 자동 저장, PKG는 화면 값 유지)
+    def _pkg_edited(self) -> None:
+        if not self._pkg_loading:
+            self._pkg_dirty = True
+        self.refresh_steps()
+
+    @property
+    def unsaved(self) -> bool:
+        return self._jig_dirty or self._pkg_dirty
+
+    def flush_jig_edits(self, why: str) -> bool:
+        """저장 안 된 지그·하중 편집을 먼저 저장한다. 저장했거나 편집이 없으면 True(다시 읽어도 됨),
+        값이 잘못돼 저장하지 못하면 화면 값을 그대로 두고 경고한 뒤 False."""
+        if not self._jig_dirty:
+            return True
+        try:
+            done = self.jig_editor.apply(self._app.project_service)
+        except Exception as e:  # noqa: BLE001
+            self.apply_message.setText(f"⚠ {why}: 지그·하중 편집을 저장하지 못해 화면 값을 그대로 둡니다 — "
+                                       f"{describe_error(e)}. 값을 고친 뒤 [미리보기]로 저장하세요.")
+            theme.set_tone(self.apply_message, "danger")
+            return False
+        self._jig_dirty = False
+        self.apply_message.setText(f"{why}: 저장 안 된 지그·하중 편집을 먼저 저장했습니다"
+                                   + (f"({' · '.join(done)})" if done else "") + ".")
+        theme.set_tone(self.apply_message, "warning")
+        return True
 
     # ---- 단계 표시줄(① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정)
     def _pkg_step(self) -> tuple[str, ...]:
@@ -342,6 +374,8 @@ class ModelPage(QWidget):
         redo = bool(stale) or (br.dirty and bool(linked))
         if br.ready and not br.dirty:
             st.set(1, DONE, "통과")
+        elif self._jig_dirty:
+            st.set(1, REDO, "미저장", "지그·하중 편집이 아직 저장되지 않았습니다([미리보기] 때 저장)")
         elif self._bend_preview_failed and not br.dirty:
             st.set(1, REDO, "검사 실패", "값을 고친 뒤 다시 [미리보기]")
         elif redo:
@@ -368,6 +402,7 @@ class ModelPage(QWidget):
             self.bend_recipe.confirm_btn.setFocus()
 
     def _jig_edited(self) -> None:
+        self._jig_dirty = True
         self.bend_recipe.set_ready(False)
         self.bend_recipe.set_dirty(True)
         self.refresh_steps()
@@ -402,6 +437,7 @@ class ModelPage(QWidget):
         if errs:
             raise ValueError("재료 물성: " + " / ".join(errs[:3]))
         self._app.project_service.update_baseline(vals, clear)
+        self._pkg_dirty = False
 
     def save_package(self) -> bool:
         """[PKG 저장]: PKG만 저장하고 소형충격 패키지 목록을 갱신한다."""
@@ -446,11 +482,23 @@ class ModelPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.apply_message.setText(describe_error(e))
             return
+        jig_ok = self.flush_jig_edits("다시 읽기")
+        if jig_ok:
+            m = self._app.project_service.load()
         layered = [p for p in m.packages if getattr(p, "kind", "layered") == "layered"]
-        self.package_editor.load(layered[0] if layered else None)
+        if self._pkg_dirty:                  # [PKG 저장] 전 편집은 덮어쓰지 않는다(단계 ① '저장 안 됨' 유지)
+            self.pkg_message.setText("⚠ PKG 편집이 아직 저장되지 않았습니다 — 화면 값을 그대로 둡니다. [PKG 저장]을 누르세요.")
+            theme.set_tone(self.pkg_message, "warning")
+        else:
+            self._pkg_loading = True
+            try:
+                self.package_editor.load(layered[0] if layered else None)
+            finally:
+                self._pkg_loading = False
         self.import_panel.reload()
         self.refresh_materials()
-        self.jig_editor.load(m.cases)
+        if jig_ok:
+            self.jig_editor.load(m.cases)
         self.bend_conditions.load(m.cases)
         keep = set(checked(self.cases))
         self.cases.clear()
@@ -477,6 +525,7 @@ class ModelPage(QWidget):
             self.apply_message.setText(describe_error(e))
             theme.set_tone(self.apply_message, "danger")
             return False
+        self._jig_dirty = False
         self.reload_project()
         self.bend_recipe.set_dirty(False)
         self.apply_message.setText("저장: 패키지" + (" · " + " · ".join(done) if done else "") + " → 미리보기 제출")

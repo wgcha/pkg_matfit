@@ -187,3 +187,45 @@ def test_env_profile_reaches_plan_profile_combo_and_run(make_window, project):
     assert page.save_and_validate(), page.result_label.text()
     assert app.run_service.profile_for(project.recipe_path).profile_id == "mock_test"
     assert "ncpu" in page.profile_combo.toolTip()
+
+
+# ---------------------------------------------------------------- 6. 굽힘 저장 안 된 편집 보존
+
+def test_bend_unsaved_jig_edits_survive_reload_triggers(make_window, project):
+    from ap_pkg_matfit.ui.pages.recipe_steps import REDO
+
+    app = project.app()
+    win = make_window(app)
+    mp = win.pages["model"]
+    ps = app.project_service
+    spin = mp.jig_editor.spins["3point"]["support_span_mm"]
+    spin.setValue(9.0)
+    assert mp.unsaved and mp.bend_steps.states[1] == REDO and "미저장" in mp.bend_steps.text()
+    # 위치 조건 변경(다시 읽기) → 편집을 먼저 저장하고 화면 값 유지
+    mp.bend_conditions.set_row("bend_a_front", offset=0.5)
+    assert dict(ps.load().case("bend_a_front").jig_overrides).get("support_span_mm") == 9.0
+    assert ps.load().case("bend_a_front").span_offset_mm == 0.5          # 조건 변경도 남는다
+    assert spin.value() == 9.0 and not mp.unsaved
+    # 3단계 데이터 등록 등으로 다시 읽기 → 하중 편집도 먼저 저장
+    mp.jig_editor.loads.set_cell("bend_a_rear", "velocity", "55")
+    win.pages["data"].project_changed.emit()
+    assert dict(ps.load().case("bend_a_rear").load)["velocity"] == 55.0
+    # 잘못된 값이면 저장하지 않고 화면 값을 그대로 두고 경고
+    mp.jig_editor.loads.set_cell("bend_a_rear", "velocity", "abc")
+    mp.reload_project()
+    assert "저장하지 못해" in mp.apply_message.text()
+    r = next(i for i, c in enumerate(mp.jig_editor.loads.cases) if c.case_id == "bend_a_rear")
+    assert mp.jig_editor.load_table.item(r, 2).text() == "abc" and mp.unsaved
+
+
+def test_unsaved_pkg_edits_kept_on_reload(make_window, project):
+    app = project.app()
+    win = make_window(app)
+    mp = win.pages["model"]
+    saved = app.project_service.load().packages[0].length_mm
+    mp.package_editor.length_spin.setValue(saved + 1.0)
+    win.pages["data"].project_changed.emit()
+    assert mp.package_editor.length_spin.value() == saved + 1.0
+    assert "PKG 편집이 아직 저장되지 않았습니다" in mp.pkg_message.text()
+    assert app.project_service.load().packages[0].length_mm == saved
+    assert mp.save_package() and not mp.unsaved
