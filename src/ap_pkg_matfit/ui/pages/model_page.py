@@ -423,7 +423,8 @@ class ModelPage(QWidget):
     def _jig_edited(self) -> None:
         self._jig_dirty = True
         self.bend_recipe.set_ready(False)
-        self.bend_recipe.set_dirty(True)
+        # 하중(속도·질량)은 시험 레시피와 무관 → 지그 치수·재질을 고쳤을 때만 재확정 안내
+        self.bend_recipe.set_dirty(self.jig_editor.bend_jig_edited)
         self.refresh_steps()
 
     def confirm_bend(self) -> bool:

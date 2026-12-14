@@ -236,6 +236,9 @@ class ProjectService:
         self.last_recipe_refs: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
         self._join_recipes: object | None = None       # (files, case_id, test_id) → 넣은 내역, bootstrap이 붙인다
         self.last_recipe_joins: tuple[tuple[str, tuple[str, ...]], ...] = ()
+        self._retarget_profiles: object | None = None  # (files, old, new) → 바꾼 레시피 경로, bootstrap이 붙인다
+        self.last_end_time_kept: tuple[str, ...] = ()   # 마지막 시험 레시피 연결에서 직접 정한 종료 시간을 지킨 케이스
+        self.last_profile_retargets: tuple[str, ...] = ()
 
     # -------------------------------------------------------------- 매니페스트
 
@@ -608,14 +611,19 @@ class ProjectService:
                         orientation=recipe.chit.side)
                 if c.case_id in ids else c for c in m.cases))
         m = self._mutate(fn)
-        # 데이터가 있으면 새 레시피 팁 간극으로 종료 시간을 다시 계산한다(속도가 없는 등 계산할 수 없으면 그대로)
+        # 데이터가 있으면 새 레시피 팁 간극으로 종료 시간을 다시 계산한다(속도가 없는 등 계산할 수 없으면 그대로).
+        # 사용자가 직접 정한 종료 시간(end_time_manual)은 그대로 둔다(`last_end_time_kept`).
+        kept: list[str] = []
         for cid in case_ids:
             c = m.case(cid)
-            if c is not None and c.dataset_id is not None:
+            if c is not None and c.end_time_manual:
+                kept.append(cid)
+            elif c is not None and c.dataset_id is not None:
                 try:
                     self.apply_auto_end_time(cid)
                 except MatfitError:
                     pass
+        self.last_end_time_kept = tuple(kept)
         return self.load()
 
     def link_bend_recipe(self, case_ids: Sequence[str], recipe_id: str | None,
@@ -761,12 +769,24 @@ class ProjectService:
     # -------------------------------------------------------------- 실행 프로필 덮어쓰기
 
     def set_default_profile(self, profile_id: str) -> ProjectManifest:
-        """프로젝트 기본 실행 프로필(1. 환경에서 고른 것). 없는 프로필이면 NOT_FOUND."""
+        """프로젝트 기본 실행 프로필(1. 환경에서 고른 것). 없는 프로필이면 NOT_FOUND.
+
+        레시피 `execution_profile`이 프로젝트 기본보다 앞서므로, 예전 기본(또는 빈 값)을 적어 둔 프로젝트 레시피도
+        새 기본으로 고친다(템플릿 레시피 등, 4번 계획을 열지 않아도 실행에 반영). 다른 프로필을 고른 레시피는 그대로.
+        고친 레시피 = `last_profile_retargets`."""
         if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
             raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "default_profile")
         self._catalog.execution(profile_id)
-        return self._mutate(lambda m: m if m.default_profile == profile_id
-                            else replace(m, default_profile=profile_id))
+        old = self.load().default_profile or ""
+        m = self._mutate(lambda m: m if m.default_profile == profile_id
+                         else replace(m, default_profile=profile_id))
+        self.last_profile_retargets = ()
+        if old != profile_id and callable(self._retarget_profiles):
+            self.last_profile_retargets = tuple(self._retarget_profiles(self._files, old, profile_id))
+        return m
+
+    def attach_profile_retargeter(self, fn: object) -> None:
+        self._retarget_profiles = fn
 
     def execution_overrides(self, profile_id: str) -> Mapping[str, object]:
         if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
@@ -873,11 +893,35 @@ class ProjectService:
         info = dict(info, appended_to=case.dataset_id, previous_import=meta.get("import"))
         return old + renamed, refs, info
 
-    def apply_auto_end_time(self, case_id: str) -> float:
-        """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다."""
+    def set_end_time(self, case_id: str, end_time: float | None) -> ProjectManifest:
+        """종료 시간을 직접 정한다(`end_time_manual`: 데이터 등록·하중 저장·레시피 연결 때 다시 계산하지 않음).
+        None이면 자동으로 돌린다(데이터가 있으면 바로 다시 계산, 계산할 수 없으면 값은 그대로)."""
         case = self.load().case(case_id)
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        if end_time is None:
+            m = self.update_case(replace(case, end_time_manual=False))
+            if case.dataset_id is not None:
+                try:
+                    self.apply_auto_end_time(case_id)
+                except MatfitError:
+                    pass
+                m = self.load()
+            return m
+        t = float(end_time)
+        if not (math.isfinite(t) and t > 0):
+            raise _invalid(f"{case_id}: 종료 시간은 0보다 큰 숫자여야 한다: {end_time!r}", "load.end_time")
+        load = {**dict(case.load), "end_time": t}
+        return self.update_case(replace(case, load=tuple(sorted(load.items())), end_time_manual=True))
+
+    def apply_auto_end_time(self, case_id: str) -> float:
+        """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다.
+        사용자가 직접 정한 종료 시간(`end_time_manual`)이면 바꾸지 않고 그 값을 돌려준다(`set_end_time(.., None)`로 자동)."""
+        case = self.load().case(case_id)
+        if case is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        if case.end_time_manual and "end_time" in dict(case.load):
+            return float(dict(case.load)["end_time"])
         obs = self.observation(case_id)
         test_kind = _test_kind(case.test_id)
         kind = test_kind.jig_kind

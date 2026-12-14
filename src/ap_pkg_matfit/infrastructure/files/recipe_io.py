@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -19,7 +20,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 
 __all__ = ["OptimizerSpec", "GateRef", "StageSpec", "ProjectInputs", "ValidationSpec", "PublishSpec",
-           "RecipeSpec", "YamlJsonRecipeReader", "load_recipe_text", "SCHEMA_PATH", "join_case_refs", "prune_case_refs"]
+           "RecipeSpec", "YamlJsonRecipeReader", "load_recipe_text", "SCHEMA_PATH", "join_case_refs", "prune_case_refs", "retarget_profile_refs"]
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "resources" / "schemas" / "recipe-v1.schema.json"
 
@@ -194,3 +195,54 @@ def prune_case_refs(files: ProjectFiles, case_id: str) -> tuple[tuple[str, tuple
                 emptied.append(sid)
         return touched, emptied
     return tuple((rel, tuple(t), tuple(e)) for rel, t, e in _rewrite_recipes(files, edit))
+
+
+_PROFILE_LINE_RE = re.compile(r"^execution_profile:[ \t]*(['\"]?)([A-Za-z0-9_.@-]*)\1[ \t]*(#.*)?$", re.M)
+
+
+def retarget_profile_refs(files: ProjectFiles, old: str, new: str) -> tuple[str, ...]:
+    """프로젝트 기본 실행 프로필을 `old` → `new`로 바꿀 때 `recipes/` 레시피의 `execution_profile`도 따라가게 한다.
+
+    예전 기본과 같거나 비어 있는 레시피만 바꾼다(템플릿이 기본 프로필을 적어 둔 경우). 사용자가 따로 고른 다른
+    프로필은 그대로 둔다. YAML은 그 한 줄만 고쳐 주석·서식을 지킨다. 반환 = 바꾼 레시피 경로.
+    """
+    lister = getattr(files, "list_names", None)
+    if lister is None or not new:
+        return ()
+    follow = {old or "", ""}
+    out: list[str] = []
+    for rel in lister("recipes", ""):
+        low = rel.lower()
+        fmt = "json" if low.endswith(".json") else "yaml" if low.endswith((".yaml", ".yml")) else None
+        if fmt is None:
+            continue
+        try:
+            text = files.read_bytes(rel).decode("utf-8")
+            data = json.loads(text) if fmt == "json" else yaml.safe_load(text)
+        except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError, MatfitError):
+            continue
+        if not isinstance(data, dict) or "stages" not in data:
+            continue
+        cur = data.get("execution_profile")
+        if (cur or "") not in follow or cur == new:
+            continue
+        data["execution_profile"] = new
+        if fmt == "json":
+            body = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        else:
+            m = list(_PROFILE_LINE_RE.finditer(text))
+            body = ""
+            if len(m) == 1:
+                g = m[0]
+                line = f"execution_profile: {new}" + (f" {g.group(3)}" if g.group(3) else "")
+                body = text[:g.start()] + line + text[g.end():]
+                try:
+                    if yaml.safe_load(body) != data:
+                        body = ""
+                except yaml.YAMLError:
+                    body = ""
+            if not body:
+                body = yaml.safe_dump(data, allow_unicode=True, sort_keys=False, default_flow_style=None)
+        files.write_bytes_atomic(rel, body.encode("utf-8"), kind="recipe")
+        out.append(rel)
+    return tuple(out)
