@@ -119,7 +119,7 @@ _CHIT_STAGE_LOCKED = """  - id: chit_fit
     objective: impact_curve_damage_v1
     gate: {policy: stop, profile: impact_qualification_v1}
 """
-# CHIT 시험기·레시피가 필요한 템플릿(대역 시험기 가져오기 → chit_rear_comp 확정)
+# CHIT 시험기·레시피가 필요한 템플릿(표준 소형 충격 시험기 가져오기 → chit_rear_comp 확정)
 _CHIT_TEMPLATES = ("standard_2stage", "chit_impact")
 
 
@@ -129,8 +129,8 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
     return (
         ProjectTemplate(
             "standard_2stage", "표준 2단계(정적 굽힘 → CHIT 충격)",
-            "정적 굽힘으로 정적 물성을 Lock한 뒤 CHIT 충격 곡선으로 동적 물성을 피팅한다. 대역 시험기 레시피를 "
-            "확정해 두며, CHIT 케이스는 3. 시험 데이터에서 추가한다.",
+            "정적 굽힘으로 정적 물성을 Lock한 뒤 CHIT 충격 곡선으로 동적 물성을 피팅한다. 표준 소형 충격 시험 "
+            "레시피를 확정해 두며, CHIT 케이스는 3. 시험 데이터에서 추가한다.",
             CHIT_PACKAGE, (spec_pop,), _BEND_CASES_POP, base, _BOUNDS_ALL,
             _recipe("standard_2stage", _STATIC_STAGE_TMPL.replace("@CASES@", "bend_pop_front, bend_pop_rear")
                     + _CHIT_STAGE_LOCKED, profile, package="pkg_pop")),
@@ -139,8 +139,8 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
             _PACKAGE, (spec_a,), _BEND_CASES, base, _BOUNDS_STATIC,
             _recipe("bending_3point", _STATIC_STAGE, profile)),
         ProjectTemplate(
-            "chit_impact", "CHIT 충격 피팅(대역 시험기)",
-            "대역 시험기(chit_standin)를 가져와 rear·compression 시험 레시피를 확정한다. 케이스는 만들지 않으며, "
+            "chit_impact", "CHIT 충격 피팅(표준 소형 충격)",
+            "표준 소형 충격 시험기(chit_standin)를 가져와 rear·compression 시험 레시피를 확정한다. 케이스는 만들지 않으며, "
             "3. 시험 데이터에서 추가한 CHIT 케이스로 emc.static_e를 탐색한다.",
             CHIT_PACKAGE, (spec_pop,), (), base, _BOUNDS_IMPACT,
             _recipe("chit_impact", _CHIT_STAGE, profile, package="pkg_pop")),
@@ -154,7 +154,7 @@ def list_templates() -> tuple[ProjectTemplate, ...]:
 def create_project(service: ProjectService, template_id: str, project_id: str, name: str,
                    profile: str = "local_dyna", rig_source: Path | None = None,
                    rigs: RigService | None = None, recipes: RigRecipeService | None = None) -> ProjectManifest:
-    """`chit_impact`·`standard_2stage`: rig(기본 대역 시험기) 가져오기 → 초안 `chit_rear_comp` 확정까지 한다
+    """`chit_impact`·`standard_2stage`: rig(표준 소형 충격 시험기) 가져오기 → 초안 `chit_rear_comp` 확정까지 한다
     (CHIT 케이스 없음).
     `rigs`·`recipes`·`rig_source`를 안 주면 bootstrap이 ProjectService에 붙인 값(`attach_chit`)을 쓴다."""
     tpl = next((t for t in _build(profile) if t.template_id == template_id), None)
