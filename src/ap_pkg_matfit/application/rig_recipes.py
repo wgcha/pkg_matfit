@@ -75,7 +75,7 @@ def _invalid(msg: str, path: str = "recipe", issues: Sequence[Issue] = ()) -> Ma
 def _check_id(recipe_id: str) -> None:
     if not isinstance(recipe_id, str) or not recipe_id.strip():
         raise _invalid("시험 레시피 ID를 입력하세요(예: comp_front_01)", "recipe_id")
-    if not _ID_RE.match(recipe_id):
+    if not _ID_RE.fullmatch(recipe_id):
         raise _invalid(f"시험 레시피 ID 형식 오류: {recipe_id!r} — 영문 소문자·숫자·_·-만 쓰고, 첫 글자는 소문자나 "
                        "숫자, 64자 이내(예: comp_front_01)", "recipe_id")
 
@@ -124,7 +124,7 @@ def latest_hash(files: ProjectFiles, recipe_id: str) -> str | None:
 def load_recipe(files: ProjectFiles, recipe_id: str, recipe_hash_: str) -> RigRecipe:
     """확정 스냅샷 판독 + §1.3-5 검사. 없음 → NOT_FOUND, 재해시·파일 sha 불일치 → HASH_MISMATCH."""
     _check_id(recipe_id)
-    if not isinstance(recipe_hash_, str) or not _HASH_RE.match(recipe_hash_):
+    if not isinstance(recipe_hash_, str) or not _HASH_RE.fullmatch(recipe_hash_):
         raise _invalid(f"시험 레시피 해시 형식 오류: {recipe_hash_!r}", "recipe_hash")
     base = snapshot_dir(recipe_id, recipe_hash_)
     rel = f"{base}/recipe.json"
@@ -442,7 +442,14 @@ class RigRecipeService:
             raise _invalid(f"시험 레시피 {recipe_id}를 쓰는 끝나지 않은 실행이 있어 삭제할 수 없다: {', '.join(runs)} — "
                            "'5. 실행·진행 상황'에서 그 실행이 끝나거나 취소된 뒤 지운다(실패했어도 이어서 실행할 수 있는 "
                            "실행은 이 레시피가 필요하다)", "recipe_id")
-        self._files.remove_dir(recipe_dir(recipe_id), RECIPES_DIR)
+        try:
+            self._files.remove_dir(recipe_dir(recipe_id), RECIPES_DIR)
+        except MatfitError as e:    # 사유에 내부 저장 경로 대신 레시피 ID(@최신 해시)
+            if e.code != ErrorCode.INVALID_INPUT:
+                raise
+            label = f"{recipe_id}@{summary.latest_hash[:8]}" if summary and summary.latest_hash else recipe_id
+            raise _invalid(f"시험 레시피 {label}의 폴더가 링크(바로 가기·연결 지점)이거나 프로젝트의 시험 레시피 폴더 "
+                           "밖을 가리켜 지우지 않았다(아무것도 지우지 않음)", "recipe_id") from e
         ids = set(self._index())
         if recipe_id in ids:
             ids.discard(recipe_id)
@@ -686,7 +693,7 @@ class RigRecipeService:
             return []
         data = self._files.read_json(INDEX_FILE)
         ids = data.get("recipes", []) if isinstance(data, Mapping) else []
-        return sorted(str(r) for r in ids if isinstance(r, str) and _ID_RE.match(r))
+        return sorted(str(r) for r in ids if isinstance(r, str) and _ID_RE.fullmatch(r))
 
     def _add_index(self, recipe_id: str) -> None:
         ids = set(self._index())

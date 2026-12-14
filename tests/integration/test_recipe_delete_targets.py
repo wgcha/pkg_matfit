@@ -164,6 +164,21 @@ def test_delete_never_follows_a_link_out_of_the_recipes_folder(tmp_path):
         rr.delete("t_link")
     assert err.value.code == ErrorCode.INVALID_INPUT
     assert (outside / "keep.txt").is_file() and folder.is_symlink()
+    msg = err.value.message                                   # 화면 사유: 내부 저장 경로 대신 레시피 ID
+    assert "t_link" in msg and "test_recipes" not in msg and str(tmp_path) not in msg, msg
+
+
+def test_recipe_id_with_trailing_newline_is_a_format_error(tmp_path):
+    """ID 형식 검사는 문자열 전체를 본다(`$`가 끝 줄바꿈 앞에서도 맞아 "r1\n"이 통과하던 것)."""
+    app, rr, _ps = _chit(tmp_path)
+    _draft(rr, "r1")
+    r0 = rr.confirmed("chit_rear_comp")
+    for call in (lambda: rr.delete("r1\n"), lambda: rr.draft("r1\n"),
+                 lambda: rr.new_draft("r2\n", r0.rig.rig_id, r0.package.package_id, "compression", "rear")):
+        with pytest.raises(MatfitError) as e:
+            call()
+        assert e.value.code == ErrorCode.INVALID_INPUT and "형식 오류" in e.value.message
+    assert "r1" in _index(app)
 
 
 def test_remove_dir_stays_inside_the_named_folder(tmp_path):

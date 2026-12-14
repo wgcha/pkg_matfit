@@ -1078,7 +1078,8 @@ class ChitPanel(TestPanelFrame):
         summary = next((x for x in self.recipes.list() if x.recipe_id == rid), None)
         n = len(summary.confirmed) if summary is not None else 0
         what = f"초안과 확정본 {n}개를 함께 지웁니다" if n else "미확정 초안을 지웁니다"
-        if not self.confirm_delete(f"조건(시험 레시피) '{rid}'을(를) 삭제할까요? {what}. 되돌릴 수 없습니다."):
+        if not self.confirm_delete(f"조건(시험 레시피) '{rid}'을(를) 삭제할까요? {what}. 이 레시피 폴더에 있는 다른 "
+                                   "파일도 함께 지워지며, 되돌릴 수 없습니다."):
             return False
         try:
             self.recipes.delete(rid)

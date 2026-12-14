@@ -98,7 +98,7 @@ def _invalid(msg: str, path: str = "") -> MatfitError:
 
 
 def _check_id(value: str, what: str) -> None:
-    if not isinstance(value, str) or not _ID_RE.match(value):
+    if not isinstance(value, str) or not _ID_RE.fullmatch(value):
         raise _invalid(f"{what} ID 형식 오류: {value!r}", what)
 
 
@@ -803,7 +803,7 @@ class ProjectService:
         레시피 `execution_profile`이 프로젝트 기본보다 앞서므로, 예전 기본(또는 빈 값)을 적어 둔 프로젝트 레시피도
         새 기본으로 고친다(템플릿 레시피 등, 4번 계획을 열지 않아도 실행에 반영). 다른 프로필을 고른 레시피는 그대로.
         고친 레시피 = `last_profile_retargets`."""
-        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
+        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.fullmatch(profile_id):
             raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "default_profile")
         self._catalog.execution(profile_id)
         old = self.load().default_profile or ""
@@ -818,7 +818,7 @@ class ProjectService:
         self._retarget_profiles = fn
 
     def execution_overrides(self, profile_id: str) -> Mapping[str, object]:
-        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
+        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.fullmatch(profile_id):
             raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "profile_id")
         rel = f"{EXECUTION_OVERRIDE_DIR}/{profile_id}.json"
         if not self._files.exists(rel):

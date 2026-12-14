@@ -473,6 +473,7 @@ def test_delete_condition_sits_with_add_and_respects_links(panel, chit_app, pump
     panel.select_recipe(linked)
     panel.confirm_delete = answer(False)                       # 아니요 → 아무것도 하지 않음
     assert not panel.delete_condition() and asked and linked in asked[-1] and "되돌릴 수 없습니다" in asked[-1]
+    assert "레시피 폴더에 있는 다른 파일도 함께 지워" in asked[-1]
     assert linked in [s.recipe_id for s in chit_app.rig_recipes.list()]
     panel.confirm_delete = answer(True)                        # 예 → 서비스가 거절(연결 케이스를 사유에)
     assert not panel.delete_condition()

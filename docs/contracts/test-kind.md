@@ -99,7 +99,8 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 `RunService.runs_using_snapshot(plan_field, recipe_id)`, bootstrap이 `RigRecipeService.attach_run_usage`로 붙인다). 지우는 것은
 `test_recipes/<id>/` 폴더 하나와 목록(`index.json`)의 그 ID뿐이고, `ProjectFiles.remove_dir(rel, within)`가 실제 경로가
 `within` 바로 아래의 같은 이름 폴더인지(링크·Windows 연결 지점·`..` 거부, 링크 판별을 놓쳐도 실제 경로로 다시 확인)
-확인한 뒤에만 지운다.
+확인한 뒤에만 지운다. 거절 사유에는 내부 저장 경로 대신 레시피 ID(@해시)를 쓰고, [조건 삭제] 확인창은 그 레시피
+폴더의 다른 파일도 함께 지워진다고 알린다.
 
 `LinkEnv(files, registry, project, services)`의 `services`는 연결 종류 → 그 종류의 확정 서비스(bootstrap이
 `RecipeLinkService`에 붙인다: `"rig"` → `RigRecipeService`, `"bend"` → `BendRecipeService`). 화면은

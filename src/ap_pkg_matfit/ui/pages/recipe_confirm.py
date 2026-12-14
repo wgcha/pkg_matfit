@@ -287,7 +287,7 @@ class RecipeConfirmPanel(RecipeConfirmList):
     def new_recipe(self, recipe_id: str | None = None) -> str | None:
         """[새 시험 레시피]: 콤보에 새 ID를 더하고 고른다(지금 조건으로 확정하면 이 이름으로 남는다)."""
         rid = (recipe_id or "").strip() or self.suggest_id()
-        if not _ID_RE.match(rid):
+        if not _ID_RE.fullmatch(rid):
             self._say(f"레시피 ID 형식 오류: {rid!r} — 영문 소문자·숫자·_·-만, 첫 글자는 소문자나 숫자.", "danger")
             return None
         if rid not in self.recipe_ids() and rid not in self._new_ids:

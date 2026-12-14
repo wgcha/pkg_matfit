@@ -132,7 +132,7 @@ def _invalid(msg: str, path: str = "bend_recipe") -> MatfitError:
 def check_id(recipe_id: str) -> None:
     if not isinstance(recipe_id, str) or not recipe_id.strip():
         raise _invalid("시험 레시피 ID를 입력하세요(예: bend_front_01)", "recipe_id")
-    if not _ID_RE.match(recipe_id):
+    if not _ID_RE.fullmatch(recipe_id):
         raise _invalid(f"시험 레시피 ID 형식 오류: {recipe_id!r} — 영문 소문자·숫자·_·-만 쓰고, 첫 글자는 소문자나 "
                        "숫자, 64자 이내(예: bend_front_01)", "recipe_id")
 
@@ -158,7 +158,7 @@ def latest_hash(files: ProjectFiles, recipe_id: str) -> str | None:
 def load_bend_recipe(files: ProjectFiles, recipe_id: str, recipe_hash: str) -> BendRecipe:
     """확정 스냅샷 판독. 없음 → NOT_FOUND, 재해시·파일 sha 불일치 → HASH_MISMATCH."""
     check_id(recipe_id)
-    if not isinstance(recipe_hash, str) or not _HASH_RE.match(recipe_hash):
+    if not isinstance(recipe_hash, str) or not _HASH_RE.fullmatch(recipe_hash):
         raise _invalid(f"시험 레시피 해시 형식 오류: {recipe_hash!r}", "recipe_hash")
     rel = snapshot_path(recipe_id, recipe_hash)
     if not files.exists(rel):
