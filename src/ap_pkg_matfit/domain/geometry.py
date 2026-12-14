@@ -21,6 +21,13 @@ _MATERIAL_RE = re.compile(r"^[a-z0-9_]+$")
 MaterialMode = Literal["auto", "elastic", "plastic", "plastic_erosion"]
 MATERIAL_MODES: tuple[str, ...] = ("auto", "elastic", "plastic", "plastic_erosion")
 MAX_LAYERS: int = 10
+# 다단 블록(단계 16): 블록 수·PKG 전체 층 수 한도, 블록 이름 형식, 평면 비교 허용차
+MAX_BLOCKS: int = 4
+MAX_TOTAL_LAYERS: int = 40
+_BLOCK_NAME_RE = re.compile(r"^[a-z0-9_]{1,32}$")
+_BLOCK_TOL = 1e-9
+_PUNCH_Z_TOL = 1e-6          # 4점 두 가압 원통 중심 z 차이 한도(mm)
+BLOCK_BEND_TESTS_MSG = "블록 적층 PKG는 3점·4점굽힘에서만 지원한다"
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,18 +37,33 @@ class Layer:
     material: str
     bonded_to_below: bool = True
     material_model: MaterialMode = "auto"
+    # 소속 블록 인덱스(PackageSpec.blocks). 블록이 없는 PKG는 0. 블록 사이는 TIED, 블록 안은 bonded_to_below 규칙
+    block: int = field(default=0, metadata={OMIT_DEFAULT: True})
+
+
+@dataclass(frozen=True, slots=True)
+class Block:
+    """다단 블록(복합재) 한 개. 위치·치수는 PKG 좌표(x 길이, y 폭)."""
+    name: str                 # PKG 안에서 유일, ^[a-z0-9_]+$
+    length_mm: float          # PKG x(길이) 방향
+    width_mm: float           # PKG y(폭) 방향
+    on_block: int = -1        # 놓이는 블록 인덱스. blocks[0]만 -1(바닥 기준), 나머지는 0 ≤ on_block < 자기 인덱스
+    offset_x_mm: float = 0.0  # 놓이는 블록 중심 → 이 블록 중심(PKG x)
+    offset_y_mm: float = 0.0  # (PKG y)
 
 
 @dataclass(frozen=True, slots=True)
 class PackageSpec:
     """`kind="layered"`: 층 적층(기존). `kind="imported"`: 가져온 .k 조립(단계 9) — `layers`는 연결 재료 키마다
-    1개인 '재료 슬롯'(두께 합 = 패키지 높이), length/width = 배치 회전 뒤 장착면 투영 bbox(파생값)."""
+    1개인 '재료 슬롯'(두께 합 = 패키지 높이), length/width = 배치 회전 뒤 장착면 투영 bbox(파생값).
+    `blocks`(단계 16)가 있으면 다단 블록 PKG: `blocks[0]` = PKG 외곽(length/width), `layers`는 블록 순서로 평탄화."""
     package_id: str
     length_mm: float
     width_mm: float
     layers: tuple[Layer, ...]
     kind: PackageKind = "layered"
     imported: ImportedPackage | None = None
+    blocks: tuple[Block, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
 
 IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1",)
@@ -52,7 +74,51 @@ IMPORTED_UNSUPPORTED_MSG = ("가져온 패키지(kind=imported)는 impact.chit@1
 def package_height(pkg: PackageSpec) -> float:
     if pkg.kind == "imported" and pkg.imported is not None:
         return float(pkg.imported.height_mm)
+    if getattr(pkg, "blocks", ()):
+        return max(top for _, top in block_z_ranges(pkg))
     return float(sum(float(la.thickness_mm) for la in pkg.layers))
+
+
+# ---------------------------------------------------------------- 다단 블록 배치(PKG 좌표, 단계 16)
+
+def block_layer_indices(pkg: PackageSpec) -> tuple[tuple[int, ...], ...]:
+    """블록별 평탄 층 인덱스(블록 순서, 블록 안 아래→위). 블록이 없으면 층 전체 한 묶음."""
+    if not pkg.blocks:
+        return (tuple(range(len(pkg.layers))),)
+    out: list[list[int]] = [[] for _ in pkg.blocks]
+    for i, la in enumerate(pkg.layers):
+        if isinstance(la.block, int) and 0 <= la.block < len(out):
+            out[la.block].append(i)
+    return tuple(tuple(x) for x in out)
+
+
+def _parent(pkg: PackageSpec, k: int) -> int | None:
+    p = pkg.blocks[k].on_block
+    return p if k > 0 and isinstance(p, int) and 0 <= p < k else None
+
+
+def block_z_ranges(pkg: PackageSpec) -> tuple[tuple[float, float], ...]:
+    """블록별 (밑면 z, 윗면 z), 전면 기준. 블록 밑면 = 놓이는 블록 윗면, 바닥 블록 밑면 = 0."""
+    groups = block_layer_indices(pkg)
+    out: list[tuple[float, float]] = []
+    for k, idx in enumerate(groups):
+        p = _parent(pkg, k) if pkg.blocks else None
+        z0 = out[p][1] if p is not None else 0.0
+        z = z0
+        for i in idx:
+            z = z + float(pkg.layers[i].thickness_mm)
+        out.append((z0, z))
+    return tuple(out)
+
+
+def block_centers(pkg: PackageSpec) -> tuple[tuple[float, float], ...]:
+    """블록 중심(PKG 좌표, PKG 중심 기준) = 누적 오프셋."""
+    out: list[tuple[float, float]] = []
+    for k, b in enumerate(pkg.blocks):
+        p = _parent(pkg, k)
+        base = out[p] if p is not None else (0.0, 0.0)
+        out.append((base[0] + float(b.offset_x_mm), base[1] + float(b.offset_y_mm)) if k > 0 else (0.0, 0.0))
+    return tuple(out)
 
 
 def material_slots(link_keys: tuple[str, ...], height_mm: float,
@@ -78,6 +144,21 @@ class RigidCylinder:
 
 
 @dataclass(frozen=True, slots=True)
+class BlockGeom:
+    """굽힘 좌표의 블록 한 개(배치 방향 적용). x = span 방향(중심 0), y = 0~폭, z = 두께(위 +)."""
+    name: str
+    index: int
+    on_block: int
+    x0: float
+    x1: float
+    y0: float
+    y1: float
+    layers: tuple[Layer, ...]                # 배치 방향 적용, 아래→위
+    layer_z: tuple[float, ...]               # 층 경계 절대 z (len = 층 수 + 1)
+    part_ids: tuple[int, ...] = ()           # layers와 같은 순서의 층 파트 ID(= 평탄 층 순서 1..N)
+
+
+@dataclass(frozen=True, slots=True)
 class Geometry:
     package_id: str
     test_id: str
@@ -94,6 +175,8 @@ class Geometry:
     # 3점굽힘 안착: along_length면 length_mm·width_mm가 PKG 폭·길이(span 방향이 x). 지그 x = span_offset_mm 기준
     bend_line: str = field(default="along_width", metadata={OMIT_DEFAULT: True})
     span_offset_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
+    # 다단 블록(단계 16). 있으면 layers·layer_z는 블록 1(바닥 블록)의 층·경계이고 나머지 블록은 여기로만 본다
+    blocks: tuple[BlockGeom, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
 
 def _pos(x: object) -> bool:
@@ -112,9 +195,10 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
         bad("package.length_mm", "길이는 양수여야 한다")
     if not _pos(pkg.width_mm):
         bad("package.width_mm", "폭은 양수여야 한다")
+    blocks = getattr(pkg, "blocks", ())
     if not pkg.layers:
         bad("package.layers", "층이 1개 이상 필요하다")
-    elif len(pkg.layers) > MAX_LAYERS:
+    elif len(pkg.layers) > MAX_LAYERS and not blocks:
         bad("package.layers", f"층은 최대 {MAX_LAYERS}개다: {len(pkg.layers)}")
     names = [la.name for la in pkg.layers]
     if len(set(names)) != len(names):
@@ -139,7 +223,123 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
             bad("package.imported", "kind=layered에는 가져온 모델 정보가 없어야 한다")
     else:
         bad("package.kind", f"알 수 없는 패키지 종류: {kind!r}")
+    if blocks:
+        if kind == "imported":
+            bad("package.blocks", "가져온 패키지(kind=imported)에는 블록을 둘 수 없다")
+        _validate_blocks(pkg, bad)
+    else:
+        for i, la in enumerate(pkg.layers):
+            if getattr(la, "block", 0) != 0:
+                bad(f"package.layers[{i}].block", f"블록이 없는 PKG의 층 block은 0이어야 한다: {la.block!r}")
     return tuple(issues)
+
+
+def _mm(v: float) -> str:
+    """메시지용 mm 값: 소수 셋째 자리까지, 끝 0 제거(최소 한 자리), 음수는 '−'."""
+    t = f"{float(v) + 0.0:.3f}".rstrip("0")
+    return (t + "0" if t.endswith(".") else t).replace("-", "−")
+
+
+def _excess_mm(v: float) -> str:
+    """넘친 양(양수) 메시지용: 소수 셋째 자리에서 0이 되는 작은 넘침은 '<0.001'로 보인다."""
+    t = _mm(v)
+    return "<0.001" if t == "0.0" else t
+
+
+def _validate_blocks(pkg: PackageSpec, bad) -> None:  # noqa: ANN001
+    """블록 규칙(계약 stage16 §2). 모두 INVALID_INPUT, 경로 `package.blocks[i].<필드>`."""
+    blocks = pkg.blocks
+    n = len(blocks)
+    if n > MAX_BLOCKS:
+        bad("package.blocks", f"블록은 1~{MAX_BLOCKS}개다: {n}")
+    names = [b.name for b in blocks]
+    if len(set(names)) != len(names):
+        bad("package.blocks", "블록 이름이 중복된다")
+    sized: list[bool] = []
+    for i, b in enumerate(blocks):
+        p = f"package.blocks[{i}]"
+        if not isinstance(b.name, str) or not _BLOCK_NAME_RE.match(b.name):
+            bad(f"{p}.name", f"블록 이름 형식 오류(소문자·숫자·_, 1~32자): {b.name!r}")
+        ok = True
+        for f, what in (("length_mm", "길이"), ("width_mm", "폭")):
+            if not _pos(getattr(b, f)):
+                bad(f"{p}.{f}", f"블록 {what}는 양수여야 한다")
+                ok = False
+        for f in ("offset_x_mm", "offset_y_mm"):
+            v = getattr(b, f)
+            if not (isinstance(v, (int, float)) and math.isfinite(v)):
+                bad(f"{p}.{f}", "유한한 값이어야 한다")
+                ok = False
+        if i == 0:
+            if b.on_block != -1:
+                bad(f"{p}.on_block", f"첫 블록(바닥)은 on_block = -1이어야 한다: {b.on_block!r}")
+            for f in ("offset_x_mm", "offset_y_mm"):
+                if ok and getattr(b, f) != 0:
+                    bad(f"{p}.{f}", "첫 블록(바닥)의 오프셋은 0이어야 한다")
+            if ok and _pos(pkg.length_mm) and abs(b.length_mm - pkg.length_mm) > _BLOCK_TOL:
+                bad(f"{p}.length_mm", f"첫 블록 길이 {_mm(b.length_mm)} mm는 PKG 길이 {_mm(pkg.length_mm)} mm와 "
+                                      f"같아야 한다")
+            if ok and _pos(pkg.width_mm) and abs(b.width_mm - pkg.width_mm) > _BLOCK_TOL:
+                bad(f"{p}.width_mm", f"첫 블록 폭 {_mm(b.width_mm)} mm는 PKG 폭 {_mm(pkg.width_mm)} mm와 같아야 한다")
+        elif not (isinstance(b.on_block, int) and not isinstance(b.on_block, bool) and 0 <= b.on_block < i):
+            bad(f"{p}.on_block", f"on_block은 0 이상 {i} 미만이어야 한다: {b.on_block!r}")
+            ok = False
+        sized.append(ok)
+    for i, b in enumerate(blocks[1:], start=1):
+        if not sized[i] or not sized[b.on_block]:
+            continue
+        p = f"package.blocks[{i}]"
+        par = blocks[b.on_block]
+        fits = True
+        for f, what, off, axis in (("length_mm", "길이", "offset_x_mm", "dx"), ("width_mm", "폭", "offset_y_mm", "dy")):
+            size, psize = float(getattr(b, f)), float(getattr(par, f))
+            if size > psize + _BLOCK_TOL:
+                bad(f"{p}.{f}", f"블록 {b.name} {what} {_mm(size)} mm가 놓이는 블록 {par.name} {what} "
+                                f"{_mm(psize)} mm보다 크다")
+                fits = False
+                continue
+            lim = (psize - size) / 2.0
+            d = float(getattr(b, off))
+            if abs(d) > lim + _BLOCK_TOL:
+                bad(f"{p}.{off}", f"블록 {b.name} {axis} {_mm(d)} mm: 놓이는 블록 {par.name} 엣지를 "
+                                  f"{_excess_mm(abs(d) - lim)} mm 넘는다 — 허용 {_mm(-lim)} ~ {_mm(lim)} mm")
+                fits = False
+        sized[i] = sized[i] and fits
+    # 같은 블록 위 형제끼리 평면 내부 겹침(변 맞닿음 허용)
+    centers = block_centers(pkg)
+    for j in range(1, n):
+        for i in range(1, j):
+            a, b = blocks[i], blocks[j]
+            if a.on_block != b.on_block or not (sized[i] and sized[j]):
+                continue
+            ox = min(centers[i][0] + a.length_mm / 2, centers[j][0] + b.length_mm / 2) \
+                - max(centers[i][0] - a.length_mm / 2, centers[j][0] - b.length_mm / 2)
+            oy = min(centers[i][1] + a.width_mm / 2, centers[j][1] + b.width_mm / 2) \
+                - max(centers[i][1] - a.width_mm / 2, centers[j][1] - b.width_mm / 2)
+            if ox > _BLOCK_TOL and oy > _BLOCK_TOL:
+                bad(f"package.blocks[{j}]", f"블록 {b.name}와 {a.name}가 같은 블록 {blocks[b.on_block].name} 위에서 "
+                                           f"겹친다({_mm(ox)} × {_mm(oy)} mm, 변 맞닿음만 허용)")
+    # 층: 소속 범위, 블록 순서 연속, 블록마다 1~MAX_LAYERS, 전체 ≤ MAX_TOTAL_LAYERS
+    prev = 0
+    in_order = True
+    for i, la in enumerate(pkg.layers):
+        blk = getattr(la, "block", 0)
+        if not (isinstance(blk, int) and not isinstance(blk, bool) and 0 <= blk < n):
+            bad(f"package.layers[{i}].block", f"층 {la.name}의 블록 인덱스가 범위(0~{n - 1}) 밖이다: {blk!r}")
+            in_order = False
+            continue
+        if blk < prev:
+            in_order = False
+        prev = blk
+    if not in_order:
+        bad("package.layers", "층은 블록 순서(블록 0의 층 → 블록 1의 층 …)로 이어져야 한다")
+    for k, idx in enumerate(block_layer_indices(pkg)):
+        if not idx:
+            bad(f"package.blocks[{k}]", f"블록 {blocks[k].name}에 층이 없다")
+        elif len(idx) > MAX_LAYERS:
+            bad(f"package.blocks[{k}]", f"블록 {blocks[k].name}의 층은 최대 {MAX_LAYERS}개다: {len(idx)}")
+    if len(pkg.layers) > MAX_TOTAL_LAYERS:
+        bad("package.layers", f"PKG 전체 층은 최대 {MAX_TOTAL_LAYERS}개다: {len(pkg.layers)}")
 
 
 def material_modes(pkg: PackageSpec) -> tuple[tuple[str, MaterialMode], ...]:
@@ -206,6 +406,8 @@ def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
         ls = jig.load_span_mm
         if not _pos(ls) or not ls < jig.support_span_mm:
             bad("jig.load_span_mm", "4점 하중 span은 0 < load_span < support_span")
+    if getattr(pkg, "blocks", ()) and not issues:
+        issues.extend(i for i in _block_layout(pkg, setup)[1] if i.severity == "error")
     return issues
 
 
@@ -215,6 +417,14 @@ def validate_setup(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
         return []
     own = set(validate_package(pkg))
     return [i for i in _validate(pkg, setup) if i not in own]
+
+
+def setup_warnings(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
+    """검사 실패가 아닌 형상 경고(severity="warning"). 블록 PKG 전면에서 가압선 열린 구간 (x − R, x + R) 안에
+    블록 엣지가 있으면 경고한다(엣지 = x ± R은 경고 없음). 블록이 없거나 형상 오류가 있으면 빈 목록."""
+    if pkg.kind != "layered" or not getattr(pkg, "blocks", ()) or _validate(pkg, setup):
+        return []
+    return [i for i in _block_layout(pkg, setup)[1] if i.severity == "warning"]
 
 
 def _orient_layers(layers: tuple[Layer, ...], orientation: str) -> tuple[Layer, ...]:
@@ -227,6 +437,130 @@ def _orient_layers(layers: tuple[Layer, ...], orientation: str) -> tuple[Layer, 
                  for la, f in zip(reversed(layers), new_flags))
 
 
+def _block_layout(pkg: PackageSpec, setup: TestSetup
+                  ) -> tuple[tuple[BlockGeom, ...], list[Issue], tuple[RigidCylinder, ...], float]:
+    """블록 PKG의 굽힘 좌표 배치(계약 stage16 §3): (블록들, 오류·경고, 지그, 총 높이 H).
+    PKG·지그 치수 검사를 통과한 입력에서만 부른다."""
+    issues: list[Issue] = []
+    jig = setup.jig
+    if jig.kind not in ("three_point", "four_point"):
+        issues.append(Issue(ErrorCode.INVALID_INPUT, "package.blocks",
+                            f"{BLOCK_BEND_TESTS_MSG}: {setup.test_id}"))
+    along_length = setup.bend_line == "along_length"
+    rear = setup.orientation == "rear"
+    length = float(pkg.width_mm if along_length else pkg.length_mm)
+    width = float(pkg.length_mm if along_length else pkg.width_mm)
+    groups = block_layer_indices(pkg)
+    zr = block_z_ranges(pkg)
+    total = max(top for _, top in zr)
+    centers = block_centers(pkg)
+    blocks: list[BlockGeom] = []
+    for k, b in enumerate(pkg.blocks):
+        cx, cy = centers[k]
+        if k == 0:
+            sx, sy, xc, yc = length, width, 0.0, width / 2.0
+        elif along_length:
+            sx, sy, xc, yc = float(b.width_mm), float(b.length_mm), cy, width / 2.0 + cx
+        else:
+            sx, sy, xc, yc = float(b.length_mm), float(b.width_mm), cx, width / 2.0 + cy
+        x0, x1, y0, y1 = xc - sx / 2.0, xc + sx / 2.0, yc - sy / 2.0, yc + sy / 2.0
+        layers = tuple(pkg.layers[i] for i in groups[k])
+        z = [zr[k][0]]
+        for la in layers:
+            z.append(z[-1] + float(la.thickness_mm))
+        pids = tuple(i + 1 for i in groups[k])
+        if rear:   # span 축(x) 기준 180° 회전: y → 폭 − y, z → H − z, 블록 안 층 순서·접합 플래그는 _orient_layers
+            y0, y1 = width - y1, width - y0
+            z = [total - v for v in reversed(z)]
+            layers = _orient_layers(layers, "rear")
+            pids = tuple(reversed(pids))
+        blocks.append(BlockGeom(b.name, k, int(b.on_block), x0, x1, y0, y1, layers, tuple(z), pids))
+
+    off = float(setup.span_offset_mm)
+    jl = jig.jig_length_mm if jig.jig_length_mm > 0 else width + 2.0
+    jy0 = width / 2.0 - jl / 2.0
+    jy1 = width / 2.0 + jl / 2.0
+    half = jig.support_span_mm / 2.0
+    rs = float(jig.support_radius_mm)
+    rp = float(jig.punch_radius_mm)
+    gap = float(jig.initial_gap_mm)
+    tol = _BLOCK_TOL
+
+    def punch_z(x: float) -> float:
+        """가압 원통 중심 z(보완 12-14): 원호와 시편 윗면의 실제 최소 연직 간격 = gap.
+        max_b(top_b + √(R² − d_b²)) + gap, b = x 범위(닫힌 구간)가 [x − R, x + R]와 겹치는 블록,
+        d_b = x에서 블록 b의 x 범위까지 거리(덮으면 0). 덮는 블록은 지금 식(top + gap + R) 그대로 더한다.
+        후면은 바닥 블록(맨 위, 전 길이)이 최댓값을 정한다."""
+        best = -math.inf
+        for bg in blocks:
+            if bg.x0 <= x + rp + tol and bg.x1 >= x - rp - tol:
+                d = max(0.0, bg.x0 - x, x - bg.x1)
+                top = bg.layer_z[-1]
+                best = max(best, top + gap + rp if d == 0.0 else top + math.sqrt(max(0.0, rp * rp - d * d)) + gap)
+        return best
+
+    # 지지: 윗점 = 블록 1 밑면(전면 0, 후면 = 위 블록들 사이 높이). 후면은 위 블록이 지지선에 걸리면 안 된다
+    zs = blocks[0].layer_z[0] - rs
+    for xs in (off - half, off + half) if rear else ():
+        for bg in blocks[1:]:
+            if bg.x0 <= xs + rs + tol and bg.x1 >= xs - rs - tol:
+                issues.append(Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{bg.index}]",
+                                    f"블록 {bg.name}이 지지선 x={xs:g}에 걸린다 — dx 또는 span 조정"))
+    sm, pm = setup.support_material, setup.punch_material
+    jigs = [RigidCylinder("support_left", "support", off - half, zs, rs, jy0, jy1, sm),
+            RigidCylinder("support_right", "support", off + half, zs, rs, jy0, jy1, sm)]
+    if jig.kind == "four_point":
+        lh = float(jig.load_span_mm) / 2.0  # type: ignore[arg-type]
+        zl, zr_ = punch_z(off - lh), punch_z(off + lh)
+        if abs(zl - zr_) > _PUNCH_Z_TOL:
+            issues.append(Issue(ErrorCode.INVALID_INPUT, "package.blocks",
+                                f"4점 가압선 아래 높이가 다르다(x={off - lh:g}: {_mm(zl - gap - rp)} mm, "
+                                f"x={off + lh:g}: {_mm(zr_ - gap - rp)} mm, 차이 {abs(zl - zr_):.2g} mm) — 블록 배치 또는 하중 span 조정"))
+        jigs += [RigidCylinder("punch_left", "punch", off - lh, zl, rp, jy0, jy1),
+                 RigidCylinder("punch_right", "punch", off + lh, zr_, rp, jy0, jy1)]
+    else:
+        jigs.append(RigidCylinder("punch", "punch", off, punch_z(off), rp, jy0, jy1, pm))
+    if not rear:   # 가압선 열린 구간 (x − R, x + R) 안 블록 엣지: 경고(검사 실패 아님). 엣지 = x ± R은 경고 없음
+        for cyl in jigs:
+            if cyl.role != "punch":
+                continue
+            for bg in blocks:
+                edges = [e for e in (bg.x0, bg.x1) if cyl.center_x - rp + tol < e < cyl.center_x + rp - tol]
+                if edges:
+                    issues.append(Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{bg.index}]",
+                                        f"가압선이 블록 모서리에 걸린다: {cyl.name} x={cyl.center_x:g} ± R {rp:g} mm "
+                                        f"안에 블록 {bg.name} 엣지 x={edges[0]:g}", "warning"))
+    return tuple(blocks), issues, tuple(jigs), total
+
+
+def _build_block_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
+    jig = setup.jig
+    blocks, _, jigs, total = _block_layout(pkg, setup)
+    width = float(pkg.length_mm if setup.bend_line == "along_length" else pkg.width_mm)
+    length = float(pkg.width_mm if setup.bend_line == "along_length" else pkg.length_mm)
+    return Geometry(
+        package_id=pkg.package_id,
+        test_id=setup.test_id,
+        orientation=setup.orientation,
+        layers=blocks[0].layers,
+        layer_z=blocks[0].layer_z,
+        length_mm=length,
+        width_mm=width,
+        jigs=jigs,
+        initial_gap_mm=float(jig.initial_gap_mm),
+        flexure=FlexureGeometry(
+            span_mm=float(jig.support_span_mm),
+            width_mm=width,
+            thickness_mm=total,
+            load_span_mm=None if jig.kind != "four_point" else float(jig.load_span_mm),  # type: ignore[arg-type]
+        ),
+        jig=jig,
+        bend_line=setup.bend_line,
+        span_offset_mm=float(setup.span_offset_mm),
+        blocks=blocks,
+    )
+
+
 def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
     if pkg.kind != "layered":
         raise MatfitError(ErrorCode.INVALID_INPUT, IMPORTED_UNSUPPORTED_MSG,
@@ -234,6 +568,8 @@ def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
     issues = _validate(pkg, setup)
     if issues:
         raise MatfitError(ErrorCode.INVALID_INPUT, "형상 입력이 올바르지 않다", issues=tuple(issues))
+    if getattr(pkg, "blocks", ()):
+        return _build_block_geometry(pkg, setup)
     jig = setup.jig
     layers = _orient_layers(tuple(pkg.layers), setup.orientation)
     z = [0.0]
