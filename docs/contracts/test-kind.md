@@ -23,7 +23,7 @@
 | `jig_title`, `jig_fields` | 공용 지그 편집기 묶음 제목·덮어쓰기 칸 | `JigEditor` |
 | `placement`, `elastic_jig`, `impactor` | 굽힘선·스팬 이동 / 지그 탄성 재질 / 충격체 칸 허용 | `validate_case`, `set_jig_materials`, `JigEditor` |
 | `legacy` | 예전 프로젝트용(읽기·실행 그대로, 새 프로젝트·템플릿·[+ 시험]에서 숨김) | `model_tabs()`, 템플릿 검사 |
-| `recipe_link` | 시험 레시피 연결 종류 `"bend"`/`"rig"`/None(자리표시) | 3번 레시피 상태 열, 새 CHIT 케이스 |
+| `recipe_link` | 시험 레시피 연결 종류 `"bend"`/`"rig"`/None — `RECIPE_LINKS`의 어댑터를 고른다(§5) | 컴파일러·평가·발행·S9·연결·3번 상태 열·4번 ⚠ |
 
 카탈로그 `TEST_KINDS`(등록 순서 = 화면 순서, 첫 설명서 = 기본 시험): `ids()`, `all()`, `get`/`require`, `match`(정확히 → 같은 계열),
 `resolve`(match → 기본 시험), `by_jig_kind`, `model_tabs(include_legacy)`, `model_tab_of`, `input_panel`. 같은 설명서 재등록은 무시,
@@ -51,9 +51,53 @@
 
 ## 4. 아직 시험 ID로 분기하는 곳(다음 단계)
 
-- 시험 레시피 연결(`recipe_link` 자리표시를 쓸 단계): `application/virtual_test_service.py`·`evaluations.py`·`publish_service.py`·
-  `rig_recipes.py`·`recipe_compiler.py`의 `CHIT_TEST_ID`·`BEND_TESTS`, `project_service.link_rig_recipe`·`link_bend_recipe`·
-  `apply_auto_end_time`의 CHIT 팁 간극, `domain/tests.validate_case`의 굽힘 레시피 검사, `ui/chit_model.py`·`bend_recipe_panel.py`.
 - 가져온 패키지 지원 시험 `domain/geometry.IMPORTED_TESTS`.
-- 모델 탭 패널 연결(`model_page.py`의 `panels`·`bend_tab_index`/`impact_tab_index`), CHIT·굽힘 전용 패널 안의 시험 ID.
+- 모델 탭 패널 연결(`model_page.py`의 `panels`·`bend_tab_index`/`impact_tab_index`), CHIT·굽힘 전용 패널 안의 시험 ID
+  (전용 패널은 자기 연결 종류 `"bend"`·`"rig"`를 직접 쓴다).
+- 솔버 덱·Mock 응답의 CHIT 스냅샷 판독(`infrastructure/solvers/lsdyna/chit_deck.py`·`mock.py`의 `test_recipes/`·
+  `test_recipe_hash`): 덱 작성기는 시험마다 따로 만든다(§3).
 - 템플릿(`application/project_templates.py`)은 시험별 내용이라 그대로 둔다(legacy 시험을 쓰지 않는지만 시험이 확인).
+
+## 5. 시험 레시피 연결(RecipeLink)
+
+위치: `src/ap_pkg_matfit/application/recipe_links.py`. 흐름은 시험과 무관하다: 2단계 확정 → 불변 스냅샷(ID + 해시) →
+3단계 케이스 연결 → 확정 뒤 조건이 바뀌면 재확정 안내 → 컴파일러가 연결·해시 검사 → (스냅샷이 모델을 정하면)
+평가·S9·발행이 스냅샷으로 형상을 다시 만든다. `TestKind.recipe_link`가 등록부 `RECIPE_LINKS`의 어댑터를 고르고,
+컴파일러·`ModelBuilder`·파이프라인 카드 컨텍스트·발행·설계안 비교(S9)·`ProjectService.link_recipe`·종료 시간 간극·
+3번 레시피 상태 열·4번 고르기 창 ⚠·새 케이스 기본 방향·자동 연결은 시험 ID 분기 없이 어댑터를 부른다.
+
+| 멤버 | 뜻(기본값) |
+| --- | --- |
+| `kind`, `label`, `case_label` | 연결 종류(= `recipe_link`), 메시지 이름(“굽힘 시험 레시피”), 연결 가능한 케이스 이름 |
+| `id_field`, `hash_field` | 케이스 저장 칸(굽힘 `bend_recipe_*`, 시험기 `test_recipe_*`) |
+| `builds_model`, `plan_field` | 모델을 스냅샷에서 만드는가(False), 그 스냅샷을 싣는 `RunPlan` 칸(`"rig_recipes"`) |
+| `recompute_end_time` | 연결하면 데이터 있는 케이스의 종료 시간 재계산(False) |
+| `handles(case)`, `fields`, `linked`, `with_link`, `link_case` | 케이스 칸 읽기·쓰기, 연결 때 케이스에 하는 일(시험기: 방향 = 레시피 side) |
+| `status(case, stale)` | 3·4번 상태 글 `✓ id@hash8`/`⚠ 재확정 필요 id@hash8`/`미연결` |
+| `latest_hash`, `load` | 확정 스냅샷 판독(없음 NOT_FOUND, 변조 HASH_MISMATCH) |
+| `stale(env)` | 재확정이 필요한 연결 케이스 → 사유(PKG 형상, 지그·위치, 시험기 설정, 예전 하중 포함 해시 호환 포함) |
+| `check_compile(scope, case, path)` | 컴파일 오류·경고(`scope.bad`/`warn`), `builds_model`이면 플랜에 실을 스냅샷 |
+| `build_model`, `card_context`, `preview_scene` | 스냅샷으로 형상·메쉬 조립, 재료 카드 MID 기저, 모델 미리보기 장면 |
+| `initial_gap`, `for_package` | 종료 시간 공식의 초기 간극(None = 지그 표준), S9 설계안별 패키지 스냅샷 파생 |
+| `new_case_orientation`, `autolink_new_case` | 3번 새 케이스 기본 방향, 확정본이 하나면 바로 연결 |
+
+`LinkEnv(files, registry, project, services)`의 `services`는 연결 종류 → 그 종류의 확정 서비스(bootstrap이
+`RecipeLinkService`에 붙인다: `"rig"` → `RigRecipeService`, `"bend"` → `BendRecipeService`). 화면은
+`App.recipe_links`(`RecipeLinkService`)의 `stale`·`new_case_orientation`·`autolink_new_case`만 부른다.
+기본 어댑터: `bend_recipes.BEND_LINK`(모델은 manifest 조건, 스냅샷은 고정·검증), `rig_recipes.RIG_LINK`(모델 = 스냅샷).
+`RigRecipeService.stale_cases`·`BendRecipeService.stale`·`link_rig_recipe`·`link_bend_recipe`는 어댑터를 부르는 얇은 층이다.
+
+새 시험이 레시피 연결을 쓰려면:
+
+1. 어댑터: `RecipeLink`를 이어 받아 `kind`·칸 이름·`latest_hash`·`load`·`stale`·`check_compile`을 정한다
+   (스냅샷이 모델을 정하면 `builds_model`·`plan_field`·`build_model`·`card_context`도). `RECIPE_LINKS.register`.
+2. 설명서 `TestKind.recipe_link`에 그 `kind`. 확정 서비스가 있으면 bootstrap에서 `links.attach(kind, 서비스)`.
+3. 여기까지로 3번 상태 열·4번 ⚠·컴파일 검사·`link_recipe`가 따라온다
+   (`tests/ui/test_recipe_link_ui.py`가 가짜 `probe` 연결로 확인). 확정 버튼·목록 같은 2단계 화면은 전용 패널이 만든다.
+
+제약: 케이스 저장 칸은 종류마다 그대로다(디스크 스키마 불변, 예전 프로젝트·계획 해시 불변:
+`tests/integration/test_recipe_link_parity.py`가 템플릿 3종의 `plan_hash`·재확정·상태 글을 공통화 전 값과 비교).
+`builds_model` 연결의 `plan_field`는 `RunPlan`에 있는 칸이어야 한다(새 칸은 `OMIT_DEFAULT`로 예전 해시 유지).
+
+후속(이 단계 범위 밖): `bend_recipe_*`·`test_recipe_*`를 공통 칸(예: `recipe_link: {kind, id, hash}`)으로 합치기 —
+`project.json` 이관(읽기 호환·저장 형식 버전)과 `RunPlan.rig_recipes`의 일반화가 필요하다.
