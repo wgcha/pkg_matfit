@@ -44,6 +44,8 @@ def test_recenter_runs_end_to_end_and_reports_events(tmp_path):
     notes = [e for e in app.run_service.events(run_id, 0) if e.message_code == MessageCode.SEARCH_SHIFTED]
     assert notes and notes[0].stage_id == "static_fit" and "범위 이동 1단계" in notes[0].detail
     assert any(e.stage_id == "impact_fit" for e in notes)
+    html = (fx.root / "runs" / run_id / "publish" / "report.html").read_text(encoding="utf-8")
+    assert "탐색 범위 이동" in html and "범위 이동 1단계" in html                     # 리포트 단계 카드
     again = submit_and_run(app, fx.recipe_path)
     for rel in FILES:
         assert _read(fx, run_id, rel) == _read(fx, again, rel), rel
