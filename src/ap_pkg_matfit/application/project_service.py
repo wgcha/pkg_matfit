@@ -382,6 +382,19 @@ class ProjectService:
                                    label=name))
         return tuple(out)
 
+    def dataset_shared_from(self, case_id: str) -> str | None:
+        """케이스 데이터셋이 다른 케이스에 등록된 것(케이스 복제로 공유)이면 그 케이스 ID, 아니면 None."""
+        import json
+
+        case = self.load().case(case_id)
+        if case is None or case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
+            return None
+        try:
+            owner = json.loads(self._files.read_bytes(dataset_meta_path(case.dataset_id))).get("case_id")
+        except (MatfitError, ValueError, AttributeError):
+            return None
+        return str(owner) if owner and owner != case_id else None
+
     def observation(self, case_id: str) -> ObservationSet:
         case = self.load().case(case_id)
         if case is None:
@@ -778,7 +791,8 @@ class ProjectService:
                      end_indices: Sequence[int | None] = (), band: BandSpec = BandSpec(),
                      update_end_time: bool = True, append: bool = False) -> ObservationSet:
         """시험 표 파일을 케이스 데이터셋으로 등록한다. append=True면 기존 반복 곡선 뒤에 덧붙인 새 데이터셋을,
-        False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다)."""
+        False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다).
+        복제로 다른 케이스의 데이터셋을 공유 중인 케이스는 append여도 새 파일만으로 된 데이터셋을 만든다."""
         if self.load().case(case_id) is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if not sources:
@@ -806,8 +820,9 @@ class ProjectService:
             "delimiter": delimiters[0] if len(set(delimiters)) == 1 else "mixed",
             "mapping": mapping, "trim": trims,
         }
-        if append:
+        if append and self.dataset_shared_from(case_id) is None:
             curves, raw_refs, info = self._appended(case_id, curves, raw_refs, info)
+        # 복제 케이스가 원본 데이터셋을 공유 중이면 덧붙이지 않고 이 케이스용 새 데이터셋을 만든다(원본과 분리)
         obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), None, import_meta=info)
         if update_end_time:
             self.apply_auto_end_time(case_id)

@@ -102,3 +102,23 @@ def test_bend_condition_save_reports_geometry_problem(qapp, project):
     t.set_row("bend_a_front", line="along_width")
     assert t.message.text() == "저장: bend_a_front"
     t.close()
+
+
+# ---------------------------------------------------------------- 13. 원본 데이터 공유 표시
+
+def test_shared_dataset_badge_in_case_and_condition_tables(make_window, project):
+    app = project.app()
+    app.project_service.copy_case("bend_a_front", "bend_a_front_p2")
+    win = make_window(app)
+    page = win.pages["data"]
+    page.refresh_cases()
+    t = page.case_table
+    row = next(r for r in range(t.rowCount()) if t.item(r, 0).text() == "bend_a_front_p2")
+    assert "원본 데이터 공유" in t.item(row, 3).text() and "bend_a_front" in t.item(row, 3).text()
+    orig = next(r for r in range(t.rowCount()) if t.item(r, 0).text() == "bend_a_front")
+    assert "공유" not in t.item(orig, 3).text()
+    cond = win.pages["model"].bend_conditions
+    cond.load(app.project_service.load().cases)
+    r = cond.row_of("bend_a_front_p2")
+    assert "원본 데이터 공유" in cond.table.item(r, 0).text()
+    assert cond.table.item(r, 0).data(0x0100) == "bend_a_front_p2"

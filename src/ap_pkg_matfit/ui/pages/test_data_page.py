@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
 
@@ -287,13 +288,19 @@ class TestDataPage(QWidget):
         t.setRowCount(len(cases))
         for r, c in enumerate(cases):
             end_t = dict(c.load).get("end_time")
+            owner = self.shared_from(c.case_id)
+            data = f"원본 데이터 공유({owner})" if owner else (c.dataset_id or "")[:16] or "없음"
             vals = (c.case_id, _test_short(c.test_id), "피팅" if c.role == "fit" else "검증",
-                    (c.dataset_id or "")[:16] or "없음", "" if end_t is None else f"{end_t:.4g}",
+                    data, "" if end_t is None else f"{end_t:.4g}",
                     recipe_status(c, stale))
             for col, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if col == 0:
                     it.setData(Qt.UserRole, c.test_id)
+                if col == 3 and owner:
+                    it.setToolTip(f"{owner}의 시험 데이터({c.dataset_id})를 그대로 씁니다(케이스 복제). 이 케이스에 "
+                                  "데이터를 등록하면 원본과 분리된 새 데이터셋을 만듭니다.")
+                    it.setForeground(QColor("#b26a00"))
                 t.setItem(r, col, it)
         t.blockSignals(False)
         hh = t.horizontalHeader()
@@ -306,6 +313,14 @@ class TestDataPage(QWidget):
         row = next((r for r in range(t.rowCount()) if t.item(r, 0).text() == keep), 0 if cases else -1)
         if row >= 0:
             t.selectRow(row)
+
+    def shared_from(self, case_id: str) -> str | None:
+        """복제로 다른 케이스 데이터셋을 공유 중이면 원본 케이스 ID."""
+        fn = getattr(self._app.project_service, "dataset_shared_from", None)
+        try:
+            return fn(case_id) if fn is not None else None
+        except Exception:  # noqa: BLE001 - 표시는 보조
+            return None
 
     def _stale_cases(self) -> set[str]:
         out: set[str] = set()
@@ -638,6 +653,9 @@ class TestDataPage(QWidget):
             append = bool(self._registered)
         n_old = len(self._registered)
         cid = self.case_id()
+        owner = self.shared_from(cid) if cid else None
+        if owner:                  # 원본 데이터 공유 중: 덧붙이지 않고 이 케이스용 새 데이터셋(서비스도 같은 규칙)
+            append, n_old = False, 0
         mp = self.mapping()
         src = self.path_edit.text().strip()
         if not (cid and mp and src):
@@ -658,7 +676,8 @@ class TestDataPage(QWidget):
             return
         ends = f"파일 {len(self._sources)}개(추천 끝점)" if many else f"끝점 {self.end_spin.value()}"
         how = (f"추가(기존 {n_old}개 + 새 {len(self._sources) if many else 1}개)" if append and n_old else
-               f"교체(기존 {n_old}개)" if n_old else "등록")
+               f"교체(기존 {n_old}개)" if n_old else
+               f"새 데이터셋 등록({owner}와 공유하던 데이터에서 분리)" if owner else "등록")
         self.message.setText(f"{how} 완료: {cid} ← 데이터셋 {obs.dataset_id[:16]} · {ends} · 파손 관측 "
                              f"{'예' if obs.failure_observed else '아니오'} · 해석 종료 시간 {end_t:.4g} s"
                              + (" · [산포 분석] 탭에서 대표 커브를 만들 수 있습니다." if many else ""))

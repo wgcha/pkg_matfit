@@ -68,9 +68,17 @@ class BendConditionTable(QWidget):
         self.cases = [c for c in cases if c.test_id == THREE_POINT]
         self._filling = True
         self.table.setRowCount(len(self.cases))
+        shared = getattr(self._svc, "dataset_shared_from", None)
         for r, c in enumerate(self.cases):
-            it = QTableWidgetItem(c.case_id)
+            try:
+                owner = shared(c.case_id) if shared is not None else None
+            except Exception:  # noqa: BLE001 - 표시는 보조
+                owner = None
+            it = QTableWidgetItem(f"{c.case_id} · 원본 데이터 공유" if owner else c.case_id)
             it.setData(Qt.UserRole, c.case_id)
+            if owner:
+                it.setToolTip(f"{owner}의 시험 데이터를 그대로 씁니다. 3. 시험 케이스·데이터에서 이 조건의 데이터를 "
+                              "등록하면 원본과 분리됩니다.")
             self.table.setItem(r, 0, it)
             side = QComboBox()
             for k, v in SIDE_LABELS.items():

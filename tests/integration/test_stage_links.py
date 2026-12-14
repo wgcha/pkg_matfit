@@ -297,3 +297,25 @@ def test_representative_tag_needs_scatter_source(tmp_path):
     assert representative_tag("bend_a_front_p05", ids, app.scatter.source_of) == "p05"
     assert representative_tag("bend_a_front_p10", ids, app.scatter.source_of) is None
     assert representative_tag("bend_a_front_p10", ids) == "p10"          # 이름만 보면 대표로 보인다
+
+
+# ---------------------------------------------------------------- 13. 복제 케이스의 원본 데이터 공유
+
+def test_copied_case_shares_data_until_own_data_registered(tmp_path):
+    from ap_pkg_matfit.application import curve_table as ct
+
+    fx = make_project(tmp_path, budgets=(2, 2))
+    ps = fx.app().project_service
+    orig = ps.load().case("bend_a_front").dataset_id
+    n_orig = len(ps.dataset_curves("bend_a_front"))
+    ps.copy_case("bend_a_front", "bend_a_front_p2")
+    assert ps.dataset_shared_from("bend_a_front_p2") == "bend_a_front"
+    assert ps.dataset_shared_from("bend_a_front") is None
+    x = [0.01 * i for i in range(40)]
+    src = tmp_path / "own.csv"
+    src.write_text("disp,load\n" + "".join(f"{a},{1000.0 * a}\n" for a in x), encoding="utf-8")
+    mp = ct.TableMapping("disp", "load", "displacement", "mm", "N")
+    obs = ps.import_table([src], mp, "bend_a_front_p2", end_indices=(39,), update_end_time=False, append=True)
+    assert len(ps.dataset_curves("bend_a_front_p2")) == 1             # 원본 곡선에 덧붙이지 않았다
+    assert ps.dataset_shared_from("bend_a_front_p2") is None and obs.dataset_id != orig
+    assert ps.load().case("bend_a_front").dataset_id == orig and len(ps.dataset_curves("bend_a_front")) == n_orig
