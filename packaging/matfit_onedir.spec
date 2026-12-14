@@ -30,6 +30,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="AP_PKG_MatFit",
+    icon=str(SRC / "ap_pkg_matfit" / "resources" / "icons" / "matfit.ico"),
     debug=False,
     strip=False,
     upx=False,

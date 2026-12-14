@@ -22,6 +22,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+SetupIconFile=..\src\ap_pkg_matfit\resources\icons\matfit.ico
+UninstallDisplayIcon={app}\{#MyAppExe}
 ; SignTool=... (서명은 범위 밖)
 
 [Languages]

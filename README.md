@@ -10,7 +10,7 @@ AP PKG 가상시험 및 재료물성 자동 역추정 프로그램. 3점 굽힘 
 
 1. Python 3.11 x64 이상을 설치한다.
 2. `install.bat`을 더블클릭한다. `.venv`를 만들고 프로그램과 GUI 패키지를 설치한다(다시 실행하면 복구·갱신).
-3. `run_gui.bat`을 더블클릭한다. 설치가 안 돼 있으면 `install.bat`을 먼저 돌린다.
+3. 설치 폴더와 바탕화면에 생긴 **AP PKG MatFit** 바로가기를 더블클릭한다(앱 아이콘, 콘솔 창 없음, 오류는 `%APPDATA%\ap_pkg_matfit\gui.log`). 콘솔 출력을 보려면 `run_gui.bat`을 쓴다(설치가 안 돼 있으면 `install.bat`을 먼저 돌린다). 바탕화면 바로가기가 필요 없으면 `install.bat /nodesktop`.
    `--project`를 주지 않으면 현재 폴더가 프로젝트가 아닐 때 가장 최근에 연 프로젝트가 열린다. 다른 프로젝트는 1번 탭 "최근 프로젝트" 카드(고정 가능)에서 연다.
 4. LS-DYNA 실행 방법은 1번 탭 > "솔버 실행 프로필"에서 [등록...]으로 실행 파일·배치를 골라 이름을 붙여 저장하고 목록에서 고른다(이 PC의 `%APPDATA%\ap_pkg_matfit\machine_profile.json`). 내장 `local_dyna_mpp`는 저장소의 `dyna\run_lsdyna_mpp.bat`(사내 R16.1 MPP 배치)을 기본으로 쓴다.
 

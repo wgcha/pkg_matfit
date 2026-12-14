@@ -8,3 +8,6 @@ dist/
 work/scratch/
 *.sqlite3-journal
 .pytest_tmp/
+
+# install.bat이 만드는 실행 바로가기
+/AP PKG MatFit.lnk

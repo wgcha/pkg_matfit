@@ -6,18 +6,21 @@ rem Offline / no internet: put the wheel files in a "wheels" folder next to this
 rem Behind a proxy: set PIP_INDEX_URL or HTTPS_PROXY before running.
 rem Options: install.bat /nopause   (do not wait for a key at the end)
 rem          install.bat /dev       (also install pytest, to run the test suite)
+rem          install.bat /nodesktop (shortcut only in this folder, not on the desktop)
 setlocal
 cd /d "%~dp0"
 set "NOPAUSE="
+set "NODESKTOP="
 set "EXTRAS=ui"
 for %%A in (%*) do (
   if /i "%%~A"=="/nopause" set "NOPAUSE=1"
   if /i "%%~A"=="/dev" set "EXTRAS=ui,dev"
+  if /i "%%~A"=="/nodesktop" set "NODESKTOP=-NoDesktop"
 )
 set "PY=%~dp0.venv\Scripts\python.exe"
 
 if exist "%PY%" goto have_venv
-echo [1/3] Creating .venv ...
+echo [1/4] Creating .venv ...
 set "BASEPY="
 py -3.11 -c "import sys" >nul 2>&1 && set "BASEPY=py -3.11"
 if not defined BASEPY py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1 && set "BASEPY=py -3"
@@ -35,10 +38,10 @@ if errorlevel 1 (
 goto install
 
 :have_venv
-echo [1/3] .venv already exists. Reusing it.
+echo [1/4] .venv already exists. Reusing it.
 
 :install
-echo [2/3] Installing the program and GUI packages ...
+echo [2/4] Installing the program and GUI packages ...
 set "PIPARGS="
 if exist "%~dp0wheels\" (
   echo        Using local wheel folder: %~dp0wheels
@@ -54,14 +57,17 @@ if errorlevel 1 (
   goto fail
 )
 
-echo [3/3] Checking the install ...
+echo [3/4] Checking the install ...
 "%PY%" -c "import ap_pkg_matfit, PySide6, matplotlib, numpy; print('       OK - Python', __import__('sys').version.split()[0])"
 if errorlevel 1 (
   echo [error] The install check failed.
   goto fail
 )
+echo [4/4] Creating the "AP PKG MatFit" shortcut (app icon, no console window) ...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\create_shortcut.ps1" -Root "%~dp0." %NODESKTOP%
+if errorlevel 1 echo [warn] Could not create the shortcut. run_gui.bat still works.
 echo.
-echo Done. Start the program with run_gui.bat
+echo Done. Start the program with the "AP PKG MatFit" shortcut, or run_gui.bat
 if not defined NOPAUSE pause
 exit /b 0
 
