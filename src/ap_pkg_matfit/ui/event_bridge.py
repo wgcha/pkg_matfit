@@ -77,6 +77,10 @@ class EventBridge(QObject):
         self._poller = _Poller(run_service, interval_ms)
         self._poller.moveToThread(self._thread)
         self._thread.started.connect(self._poller.setup)
+        # 스레드가 끝나기 직전(그 스레드 안에서) 타이머를 멈추고 poller를 지운다: stop()의 큐 호출 shutdown이 quit보다
+        # 늦게 처리되면 끝난 스레드에 살아 있는 타이머가 남아, 나중에 다른 스레드에서 지울 때 Qt가 경고한다.
+        self._thread.finished.connect(self._poller.shutdown)
+        self._thread.finished.connect(self._poller.deleteLater)
         self._poller.event_received.connect(self._on_event)
         self._poller.summary_changed.connect(self._on_summary)
         self._poller.poll_failed.connect(self._on_failed)

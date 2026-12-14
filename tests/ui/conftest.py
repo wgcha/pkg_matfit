@@ -65,5 +65,12 @@ def make_window(qapp, project):
         return w
 
     yield _make
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+
     for w in made:
-        w.close()
+        if shiboken6.isValid(w):
+            w.close()
+    # 닫힌 창은 지연 삭제(WA_DeleteOnClose)된다. 앱은 이벤트 루프가 처리하지만 시험에는 exec 루프가 없어 여기서
+    # 처리한다 — 안 하면 닫힌 창(페이지·그래프·타이머)이 숨은 채 다음 시험까지 남아 그리기를 계속한다.
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

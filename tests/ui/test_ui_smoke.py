@@ -199,6 +199,26 @@ def test_close_stops_threads(make_window):
     assert not win.event_bridge.is_running
 
 
+def test_closed_window_is_destroyed_and_leaves_no_live_timer(qapp, make_window, project, pump):
+    """닫은 창은 지워진다(WA_DeleteOnClose, UI 스레드의 지연 삭제): 프로젝트를 바꿀 때 옛 창의 그래프·타이머가 숨은 채
+    남아 다시 그리면 새 창의 이벤트 루프가 멈칫한다(이벤트 루프 응답 시험이 전체 실행에서만 가끔 실패한 원인).
+    상태 조회 스레드의 타이머도 그 스레드 안에서 멈추고 지운다(다른 스레드에서 지울 때 Qt 경고 없음)."""
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt
+
+    win = make_window(project.app())
+    rid = submit_auto(win, project.recipe_path)
+    run_worker_thread(app := win.app)
+    assert pump(lambda: app.run_service.status(rid).status.value in ("succeeded", "completed_with_warnings"), 20.0)
+    poller = win.event_bridge._poller                                   # noqa: SLF001
+    assert win.testAttribute(Qt.WA_DeleteOnClose) and shiboken6.isValid(poller)
+    chart = win.pages["monitor"].panel.overlay
+    win.close()
+    assert not shiboken6.isValid(poller)                                # 스레드가 끝나며 함께 지움
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)      # 앱에서는 이벤트 루프가 하는 일
+    assert not shiboken6.isValid(win) and not shiboken6.isValid(chart)
+
+
 def test_model_page_mesh_results(make_window, project, pump):
     app = project.app()
     win = make_window(app)

@@ -95,11 +95,13 @@ class RunPanel(QWidget):
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(400)
         self._refresh_timer.timeout.connect(self.refresh_graphics)
-        self.flow = FlowChart()
-        self.stage_combo = QComboBox()
-        self.overlay = OverlayChart()
-        self.convergence = ConvergenceChart()
-        self.params = ParamCard()
+        # 그래픽 위젯은 이 패널을 부모로 만든다: 모니터가 아닌 패널(숨김)에서도 부모 없는 최상위 창으로 남지 않고 패널과
+        # 함께 지워진다(부모가 없으면 창을 닫은 뒤에도 남아 대기 중이던 그래프 그리기를 다음 화면에서 처리했다).
+        self.flow = FlowChart(self)
+        self.stage_combo = QComboBox(self)
+        self.overlay = OverlayChart(parent=self)
+        self.convergence = ConvergenceChart(self)
+        self.params = ParamCard(self)
         self.log_section = Collapsible("이벤트 로그", self.log, expanded=not monitor)
         if monitor:
             self.flow.set_nodes(self.tracker.nodes)

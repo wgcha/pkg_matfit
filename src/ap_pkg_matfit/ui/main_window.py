@@ -34,6 +34,9 @@ class MainWindow(QMainWindow):
     def __init__(self, app: AppLike, poll_interval_ms: int = 500,
                  app_factory: Callable[[Path], AppLike] | None = None) -> None:
         super().__init__()
+        # 닫으면 창을 지운다(지연 삭제, UI 스레드): 프로젝트를 바꿔 새 창을 열 때 옛 창의 페이지·그래프·타이머가
+        # 숨은 채 남아 계속 다시 그리거나, 나중에 가비지 수집이 다른 스레드에서 Qt 객체를 지우지 않게 한다.
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.app = app
         self.setWindowTitle(f"AP PKG MatFit - {app.project_root}")
         self.resize(1280, 820)
@@ -152,5 +155,11 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def shutdown(self) -> None:
+        """닫기 전 정리: 상태 조회 스레드를 멈추고, 창과 함께 지워질 배경 작업(설계안 비교·시험 패널 생성/확정)이
+        끝나기를 기다린다(실행 중인 QThread를 지우지 않게)."""
         self.event_bridge.stop()
         self.pages["report"].study.wait()
+        for panel in getattr(self.pages["model"], "test_panels", {}).values():
+            wait = getattr(panel, "wait", None)
+            if callable(wait):
+                wait()
