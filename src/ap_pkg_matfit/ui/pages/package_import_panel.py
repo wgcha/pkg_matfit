@@ -102,7 +102,7 @@ class PackageImportPanel(QWidget):
         ll.addWidget(self.summary)
         ll.addWidget(self.table, 1)
         ll.addWidget(mount_box)
-        hint = QLabel("재료 연결·장착면·배치는 바꾸면 바로 저장됩니다([모델 생성] 때도 저장). "
+        hint = QLabel("재료 연결·장착면·배치는 바꾸면 바로 저장됩니다([미리보기] 때도 저장). "
                       "저장 뒤 시험 레시피는 다시 확정해야 합니다.")
         hint.setWordWrap(True)
         theme.muted(hint)
@@ -322,7 +322,7 @@ class PackageImportPanel(QWidget):
         return True
 
     def apply(self) -> bool:
-        """연결·장착면·배치를 저장한다(바뀐 것만). 값 변경 때 자동으로, [모델 생성] 때도 불린다."""
+        """연결·장착면·배치를 저장한다(바뀐 것만). 값 변경 때 자동으로, [미리보기] 때도 불린다."""
         self._apply_timer.stop()
         if not self.package_id:
             self._say("먼저 패키지 .k를 가져오세요.", "warning")

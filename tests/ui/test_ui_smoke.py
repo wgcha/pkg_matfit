@@ -344,3 +344,56 @@ def test_bend_recipe_confirm_after_model_generate(make_window, project, pump):
     assert br.table.rowCount() == 1 and br.table.item(0, 3).text() == "bend_a_front"
     page._conditions_changed()
     assert not br.confirm_btn.isEnabled()
+
+
+def test_pkg_save_reenables_bend_confirm(make_window, project, pump):
+    """확정 뒤 PKG 형상 변경 [PKG 저장] → 3점굽힘 안내 띠·단계 ②③ ⚠ + [시험 레시피 확정] 활성 →
+    누르면 [미리보기]·검사부터 돌리고 통과하면 확정·새 확정본 연결."""
+    from dataclasses import replace
+
+    from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
+
+    app = project.app()
+    ps = app.project_service
+    r = app.bend_recipes.confirm("bend_std", project.recipe_path, ("bend_a_front",))
+    ps.link_bend_recipe(("bend_a_front",), "bend_std", r.recipe_hash)
+    win = make_window(app)
+    page = win.pages["model"]
+    page.picker.set_path(project.recipe_path)
+    br, st = page.bend_recipe, page.bend_steps
+    assert not br.confirm_btn.isEnabled() and br.stale_label.isHidden()
+    assert st.states == [DONE, DONE, DONE] and "bend_std@" in st.text()
+    ed = page.package_editor
+    pkg = ed.package()
+    la = pkg.layers[0]
+    ed.load(replace(pkg, layers=(replace(la, thickness_mm=la.thickness_mm * 1.5),) + pkg.layers[1:]))
+    page.refresh_steps()
+    assert st.states[0] == REDO                                   # 저장 안 된 PKG
+    assert page.save_package(), page.pkg_message.text()
+    assert "다시" in page.pkg_message.text()
+    assert not br.stale_label.isHidden() and "bend_a_front" in br.stale_label.text()
+    assert br.confirm_btn.isEnabled()
+    assert st.states == [DONE, REDO, REDO] and "재확정 필요" in st.text()
+    assert page.confirm_bend()                                    # 미리보기부터
+    run_worker_thread(app)
+    assert pump(lambda: ps.load().case("bend_a_front").bend_recipe_hash != r.recipe_hash, 20.0), page.apply_message.text()
+    assert br.stale_label.isHidden()
+    assert st.states == [DONE, DONE, DONE]
+
+
+def test_jig_edit_after_confirm_needs_reconfirm(make_window, project, pump):
+    """확정 뒤 지그 값을 고치면(저장 전이라도) 안내 띠·③ ⚠ 재확정 필요·확정 버튼 활성."""
+    from ap_pkg_matfit.ui.pages.recipe_steps import REDO
+
+    app = project.app()
+    r = app.bend_recipes.confirm("bend_std", project.recipe_path, ("bend_a_front",))
+    app.project_service.link_bend_recipe(("bend_a_front",), "bend_std", r.recipe_hash)
+    win = make_window(app)
+    page = win.pages["model"]
+    br = page.bend_recipe
+    assert not br.confirm_btn.isEnabled()
+    sp = next(iter(page.jig_editor.spins["3point"].values()))
+    sp.setValue(sp.value() + 1.0)
+    assert br.confirm_btn.isEnabled() and not br.stale_label.isHidden()
+    assert page.bend_steps.states[1:] == [REDO, REDO]
+    assert "bend_std@" in page.bend_steps.text()

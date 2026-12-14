@@ -72,7 +72,7 @@ class MeshCanvas(QWidget):
         self.see_through = np.zeros(0, dtype=bool)     # 분해 보기에서 반투명으로 그릴 면(PCB: 뒤 파트가 보이게)
         self.home = VIEWS["등각"]
         self.impact_dir: np.ndarray | None = None     # 충격 방향(축 표시 옆 화살표)
-        self.empty_text = "모델 생성 실행을 선택하면 3D 메쉬가 표시됩니다."
+        self.empty_text = "[미리보기]를 실행하면 3D 메쉬가 표시됩니다."
         self.yaw, self.pitch = VIEWS["등각"]
         self.zoom = 1.0
         self.pan = QPointF(0.0, 0.0)                   # 화면 이동(픽셀)

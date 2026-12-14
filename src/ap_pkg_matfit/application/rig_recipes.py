@@ -278,6 +278,41 @@ class RigRecipeService:
         self._add_index(recipe_id)
         return recipe
 
+    def package_changed(self, recipe: RigRecipe) -> bool:
+        """확정 레시피의 패키지 형상이 지금 프로젝트 PKG와 다른가(패키지가 없어졌어도 True)."""
+        pkg = self._projects.load().package(recipe.package.package_id)
+        return pkg is None or package_geometry_hash(pkg) != recipe.package_geometry_hash
+
+    def stale_cases(self, recipe_id: str | None = None) -> tuple[str, ...]:
+        """PKG 형상이 확정 때와 달라진 시험 레시피에 연결된 chit 케이스(recipe_id를 주면 그 레시피만)."""
+        m = self._projects.load()
+        out: list[str] = []
+        for c in m.cases:
+            if c.test_id != CHIT_TEST_ID or not (c.test_recipe_id and c.test_recipe_hash):
+                continue
+            if recipe_id is not None and c.test_recipe_id != recipe_id:
+                continue
+            try:
+                r = load_recipe(self._files, c.test_recipe_id, c.test_recipe_hash)
+            except MatfitError:
+                continue                    # 없음·변조는 컴파일 검사가 따로 알린다
+            pkg = m.package(r.package.package_id)
+            if pkg is not None and package_geometry_hash(pkg) != r.package_geometry_hash:
+                out.append(c.case_id)
+        return tuple(out)
+
+    def relink_to(self, recipe: RigRecipe) -> tuple[str, ...]:
+        """재확정한 레시피로, 같은 레시피 ID의 옛 확정본에 연결된 케이스를 옮긴다(방향 = side인 케이스만).
+        새 확정본이 지금 PKG와 다르면 옮기지 않는다. 옛 스냅샷은 그대로(불변)."""
+        if self.package_changed(recipe):
+            return ()
+        ids = [c.case_id for c in self._projects.load().cases
+               if c.test_id == CHIT_TEST_ID and c.test_recipe_id == recipe.recipe_id
+               and c.test_recipe_hash != recipe.recipe_hash and c.orientation == recipe.chit.side]
+        if ids:
+            self._projects.link_rig_recipe(ids, recipe.recipe_id, recipe.recipe_hash)
+        return tuple(ids)
+
     def derive_for_package(self, base: RigRecipe, package_id: str) -> RigRecipe:
         """S9 설계안별 패키지(단계 9 계약 §7): 같은 rig·CHIT 사양으로 다른 패키지 레시피를 확정한다.
         ID = `<원 레시피 ID[:40]>--<패키지 ID[:20]>`, ID 기저는 자동. 같은 해시면 기존 스냅샷을 돌려준다."""

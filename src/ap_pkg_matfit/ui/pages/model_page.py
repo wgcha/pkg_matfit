@@ -1,7 +1,8 @@
 """2. 모델 탭: 하위 탭 PKG(파라미터 적층 또는 상세 .k 가져오기) / 3점굽힘 / 소형충격(CHIT).
 
 3점굽힘: 시험 종류별 지그 치수·충격체·하중 조건 편집,
-[모델 생성](고친 치수를 자동 저장한 뒤 model_only 제출), 3D 메쉬 뷰어·xz 단면 그림, 메쉬 검사 결과(배지·표).
+[미리보기](고친 치수를 자동 저장한 뒤 model_only 제출 → 메쉬·검사) → [시험 레시피 확정].
+두 시험 탭 위 단계 표시줄: ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정, 3D 메쉬 뷰어·xz 단면 그림, 메쉬 검사 결과(배지·표).
 
 편집 값 검사는 `ProjectService.update_package`/`set_jig_overrides`/`set_impactor`/`update_case`가 한다."""
 from __future__ import annotations
@@ -22,6 +23,7 @@ from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, check
 from ap_pkg_matfit.ui.pages.material_table import MaterialTable
 from ap_pkg_matfit.ui.pages.bend_conditions import BendConditionTable
 from ap_pkg_matfit.ui.pages.bend_recipe_panel import BendRecipePanel
+from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO, RecipeSteps
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor, PackageEditor
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
@@ -40,7 +42,7 @@ def draw_section(fig, s: dict[str, Any] | None) -> None:
     fig.clear()
     ax = fig.add_subplot(111)
     if not s:
-        empty_axes(ax, "모델 생성 실행을 선택하면 단면이 표시됩니다.")
+        empty_axes(ax, "[미리보기]를 실행하면 단면이 표시됩니다.")
         return
     from matplotlib.patches import Circle, Rectangle
 
@@ -102,6 +104,15 @@ def draw_section(fig, s: dict[str, Any] | None) -> None:
     ax.legend(loc="upper left", ncol=2, fontsize=7.5)
 
 
+def _same_geometry(a: Any, b: Any) -> bool:
+    """편집기 PKG와 저장본 형상이 같은가(표 표시 자릿수 차이는 무시: 상대 1e-6)."""
+    def close(x: float, y: float) -> bool:
+        return math.isclose(float(x), float(y), rel_tol=1e-6, abs_tol=1e-9)
+    return (close(a.length_mm, b.length_mm) and close(a.width_mm, b.width_mm) and len(a.layers) == len(b.layers)
+            and all(la.name == lb.name and la.material == lb.material and close(la.thickness_mm, lb.thickness_mm)
+                    for la, lb in zip(a.layers, b.layers)))
+
+
 class ModelPage(QWidget):
     run_submitted = Signal(str)
 
@@ -140,10 +151,12 @@ class ModelPage(QWidget):
 
         self.package_editor = PackageEditor()
         self.jig_editor = JigEditor()
-        self.generate_btn = QPushButton("모델 생성")
+        self.generate_btn = QPushButton("미리보기")
         theme.set_role("primary", self.generate_btn)
         self.generate_btn.setToolTip("고친 치수·층·지그·하중(가져온 패키지면 연결·장착면·배치)을 프로젝트에 저장하고 "
-                                     "해석 모델(model_only)을 만들어 검사합니다.")
+                                     "해석 모델(model_only)을 만들어 검사합니다. 확정은 [시험 레시피 확정]에서 합니다.")
+        self._bend_confirm_after = False       # [시험 레시피 확정]이 미리보기를 먼저 돌리는 중
+        self._bend_preview_failed = False
         self.apply_message = QLabel("")
         self.apply_message.setWordWrap(True)
         theme.muted(self.apply_message)
@@ -185,6 +198,9 @@ class ModelPage(QWidget):
         self.material_table.setMinimumHeight(150)
         pl.addWidget(self.material_table)
         self.package_editor.layers_changed.connect(self.refresh_materials)
+        self.package_editor.table.itemChanged.connect(lambda _it: self.refresh_steps())
+        for sp in (self.package_editor.length_spin, self.package_editor.width_spin):
+            sp.valueChanged.connect(lambda _v: self.refresh_steps())
         prow = QHBoxLayout()
         prow.addWidget(self.pkg_save_btn)
         prow.addWidget(self.pkg_message, 1)
@@ -209,13 +225,21 @@ class ModelPage(QWidget):
         self.edit_tabs = QTabWidget()
         self.edit_tabs.addTab(cond_tab, "위치 조건")
         self.edit_tabs.addTab(jig_tab, "지그·하중")
-        self.edit_tabs.addTab(gen, "모델 생성·진행")
+        self.edit_tabs.addTab(gen, "미리보기·진행")
         self.bend_recipe = BendRecipePanel(app, lambda: to_project_relative(app.project_root, self.picker.path()),
                                            lambda: checked(self.cases))
         self.edit_tabs.addTab(self.bend_recipe, "시험 레시피")
-        setup, sl = theme.card("3점굽힘 모델", "지그·하중을 고친 뒤 [모델 생성]을 누르면 PKG와 함께 프로젝트에 "
-                                            "저장하고 해석 모델을 만들어 검사합니다.", spacing=8)
+        setup, sl = theme.card("3점굽힘 모델", "지그·하중을 고친 뒤 [미리보기]를 누르면 PKG와 함께 프로젝트에 "
+                                            "저장하고 해석 모델을 만들어 검사합니다. 통과하면 [시험 레시피 확정].",
+                               spacing=8)
+        self.bend_steps = RecipeSteps()
+        self.bend_steps.clicked.connect(self._bend_step_clicked)
+        sl.insertWidget(0, self.bend_steps)
+        self.bend_recipe.on_confirm_click = self.confirm_bend
+        self.jig_editor.edited.connect(self._jig_edited)
+        self.bend_recipe.confirmed.connect(lambda *_a: self.refresh_steps())
         sl.addWidget(self.edit_tabs, 1)
+        sl.addWidget(self.bend_recipe.stale_label)
         arow = QHBoxLayout()
         arow.addWidget(self.generate_btn)
         arow.addWidget(self.bend_recipe.confirm_btn)
@@ -248,6 +272,8 @@ class ModelPage(QWidget):
         lay = theme.page_layout(self)
         # 소형충격: 시험기(CHIT) — 라이브러리 시험기 + PKG(PCB TIED) 레시피
         self.chit = ChitPanel(app)
+        self.chit.pkg_tab_requested.connect(lambda: self.sub_tabs.setCurrentIndex(self.pkg_tab_index))
+        self.chit.steps.clicked.connect(lambda _i: self.refresh_steps())
         self.import_panel.on_changed = lambda: (self.chit.reload_packages(), self.refresh_materials())
         self.sub_tabs = QTabWidget()
         self.pkg_tab_index = self.sub_tabs.addTab(pkg_page, "PKG")
@@ -268,7 +294,7 @@ class ModelPage(QWidget):
 
     def _conditions_changed(self) -> None:
         """조건 추가·삭제·변경 → 케이스 목록(모델 생성 대상)과 지그 편집기를 다시 읽는다."""
-        self.bend_recipe.set_ready(False)      # 조건이 바뀌면 [모델 생성]부터 다시
+        self.bend_recipe.set_ready(False)      # 조건이 바뀌면 [미리보기]부터 다시
         try:
             m = self._app.project_service.load()
         except Exception:  # noqa: BLE001
@@ -281,6 +307,83 @@ class ModelPage(QWidget):
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if c.case_id in keep else Qt.Unchecked)
             self.cases.addItem(it)
+        self.bend_recipe.refresh_stale()
+        self.refresh_steps()
+
+    # ---- 단계 표시줄(① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정)
+    def _pkg_step(self) -> tuple[str, ...]:
+        """PKG 탭 편집값이 저장본과 같은가(적층만 비교, 가져온 모델은 바꾸면 바로 저장된다)."""
+        try:
+            m = self._app.project_service.load()
+        except Exception:  # noqa: BLE001
+            return TODO, "PKG 탭에서 저장"
+        if not m.packages:
+            return TODO, "PKG 탭에서 저장"
+        if self.kind_combo.currentData() == "imported":
+            return DONE, "저장됨"
+        layered = [p for p in m.packages if getattr(p, "kind", "layered") == "layered"]
+        try:
+            same = bool(layered) and _same_geometry(self.package_editor.package(), layered[0])
+        except Exception:  # noqa: BLE001 - 칸이 비었거나 숫자가 아니면 '저장 안 됨'
+            same = False
+        return (DONE, "저장됨") if same else (REDO, "저장 안 됨", "PKG 탭에서 [PKG 저장]")
+
+    def refresh_steps(self) -> None:
+        if not hasattr(self, "bend_steps"):
+            return
+        pkg = self._pkg_step()
+        st = self.bend_steps
+        st.set(0, *pkg)
+        br = self.bend_recipe
+        stale = br.stale()
+        linked = br.linked()
+        old = ", ".join(sorted(set(linked.values())))
+        redo = bool(stale) or (br.dirty and bool(linked))
+        if br.ready and not br.dirty:
+            st.set(1, DONE, "통과")
+        elif self._bend_preview_failed and not br.dirty:
+            st.set(1, REDO, "검사 실패", "값을 고친 뒤 다시 [미리보기]")
+        elif redo:
+            st.set(1, REDO, "변경됨·다시 필요")
+        elif linked:
+            st.set(1, DONE, "통과(확정 때)")
+        else:
+            st.set(1, TODO, "[미리보기]")
+        if redo:
+            st.set(2, REDO, "재확정 필요", f"예전 레시피: {old}")
+        elif linked:
+            st.set(2, DONE, f"확정됨 {old}")
+        else:
+            st.set(2, TODO, "미확정")
+        if hasattr(self, "chit") and pkg[0] == REDO:
+            self.chit.steps.set(0, *pkg)
+
+    def _bend_step_clicked(self, step: int) -> None:
+        if step == 0:
+            self.sub_tabs.setCurrentIndex(self.pkg_tab_index)
+        elif step == 1:
+            self.generate_btn.setFocus()
+        else:
+            self.bend_recipe.confirm_btn.setFocus()
+
+    def _jig_edited(self) -> None:
+        self.bend_recipe.set_ready(False)
+        self.bend_recipe.set_dirty(True)
+        self.refresh_steps()
+
+    def confirm_bend(self) -> bool:
+        """[시험 레시피 확정](3점굽힘): 미리보기가 최신·통과면 바로 확정, 아니면 미리보기부터 돌리고 통과하면 확정."""
+        br = self.bend_recipe
+        if br.ready and not br.dirty:
+            ok = br.confirm()
+            self.refresh_steps()
+            return ok
+        self._bend_confirm_after = True
+        if not self.apply_and_generate():
+            self._bend_confirm_after = False
+            return False
+        self.apply_message.setText("미리보기·검사부터 합니다 — 통과하면 이어서 확정합니다.")
+        return True
 
     def _kind_changed(self) -> None:
         imported = self.kind_combo.currentData() == "imported"
@@ -309,8 +412,15 @@ class ModelPage(QWidget):
             return False
         self.reload_project()
         self.chit.reload_packages()
-        self.pkg_message.setText("PKG 저장됨 — 3점굽힘·소형충격에서 씁니다.")
-        theme.set_tone(self.pkg_message, "success")
+        stale = list(self.bend_recipe.refresh_stale()) + list(self.chit.refresh_pkg_state())
+        if stale:
+            self.pkg_message.setText(
+                "PKG 저장됨 — 확정된 시험 레시피와 형상이 달라졌습니다. 3점굽힘: [시험 레시피 확정]을 다시, "
+                "소형충격: [미리보기]으로 새 PKG를 확인한 뒤 [시험 레시피 확정]을 다시 누르세요.")
+            theme.set_tone(self.pkg_message, "warning")
+        else:
+            self.pkg_message.setText("PKG 저장됨 — 3점굽힘·소형충격에서 씁니다.")
+            theme.set_tone(self.pkg_message, "success")
         return True
 
     def refresh_materials(self) -> None:
@@ -350,6 +460,9 @@ class ModelPage(QWidget):
             self.cases.addItem(it)
         if hasattr(self, "test_tabs"):
             self.test_tabs.sync()
+        if hasattr(self, "bend_recipe"):
+            self.bend_recipe.refresh_stale()
+            self.refresh_steps()
 
     def apply_and_generate(self) -> bool:
         """[모델 생성]: 패키지 → 지그·충격체·하중을 자동 저장한 뒤 model_only 제출."""
@@ -362,7 +475,8 @@ class ModelPage(QWidget):
             theme.set_tone(self.apply_message, "danger")
             return False
         self.reload_project()
-        self.apply_message.setText("저장: 패키지" + (" · " + " · ".join(done) if done else "") + " → 모델 생성 제출")
+        self.bend_recipe.set_dirty(False)
+        self.apply_message.setText("저장: 패키지" + (" · " + " · ".join(done) if done else "") + " → 미리보기 제출")
         theme.set_tone(self.apply_message, "success")
         self.submit()
         return self.panel.run_id is not None
@@ -385,9 +499,21 @@ class ModelPage(QWidget):
     def _on_finished(self, run_id: str, status: str) -> None:
         self.show_results(run_id)
         passed = bool(self._summaries) and all(c.get("passed") for s in self._summaries for c in s.get("checks", []))
-        self.bend_recipe.set_ready(status == "succeeded" and passed)
+        ok = status == "succeeded" and passed
+        self.bend_recipe.set_ready(ok)
+        self._bend_preview_failed = not ok
         if status != "succeeded":
-            self.message.setText(f"모델 생성이 {status}로 끝났습니다. 아래 이벤트 로그를 확인하세요.")
+            self.message.setText(f"미리보기가 {status}로 끝났습니다. 아래 이벤트 로그를 확인하세요.")
+        if self._bend_confirm_after:          # [시험 레시피 확정]이 돌린 미리보기 → 통과하면 이어서 확정
+            self._bend_confirm_after = False
+            if ok:
+                done = self.bend_recipe.confirm()
+                self.apply_message.setText(self.bend_recipe.message.text())
+                theme.set_tone(self.apply_message, "success" if done else "danger")
+            else:
+                self.apply_message.setText("확정하지 않았습니다: 미리보기·메쉬 검사를 통과하지 못했습니다. 값을 고친 뒤 다시.")
+                theme.set_tone(self.apply_message, "danger")
+        self.refresh_steps()
 
     def show_results(self, run_id: str) -> None:
         summaries = _files.read_model_summaries(self._app.project_root, run_id)

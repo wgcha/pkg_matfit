@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
 
@@ -89,6 +90,10 @@ class StagePage(QWidget):
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
+        self.keys_warn = QLabel("")           # PKG에 없는 탐색 키(재료 키 이름이 바뀐 경우) 경고
+        self.keys_warn.setWordWrap(True)
+        theme.set_tone(self.keys_warn, "danger")
+        self.keys_warn.setVisible(False)
 
         top, tl = theme.card("Stage 편집기", "행마다 시험·케이스·피팅 키·평가 횟수·게이트를 정하고, 앞 Stage와 같은 "
                                          "Wave에서 동시에 돌릴 Stage는 실행을 '병렬'로 둡니다. Lock 확정 manual은 "
@@ -111,6 +116,7 @@ class StagePage(QWidget):
         tools.addStretch(1)
         tl.addLayout(tools)
         tl.addWidget(self.table, 1)
+        tl.addWidget(self.keys_warn)
         tl.addWidget(self.message)
         wave, wl = theme.card("Wave 미리보기", "같은 열의 Stage는 한 Wave에서 라운드를 맞춰 동시에 평가합니다.",
                               spacing=6)
@@ -176,6 +182,59 @@ class StagePage(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
         super().showEvent(event)
         self.refresh_chit()
+        self.mark_unknown_keys()
+
+    # ---- PKG에 없는 탐색 키
+    def _pkg_materials(self) -> set[str] | None:
+        """프로젝트 PKG의 재료 키(적층 층 재료 + 가져온 모델 연결 재료). 읽지 못하면 None(검사 생략)."""
+        try:
+            pkgs = self._app.project_service.load().packages
+        except Exception:  # noqa: BLE001
+            return None
+        out: set[str] = set()
+        for p in pkgs:
+            out |= {la.material for la in p.layers if la.material}
+            imp = getattr(p, "imported", None)
+            if imp is not None:
+                out |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
+        return out
+
+    def unknown_keys(self) -> dict[int, list[str]]:
+        """행 → PKG에 없는 재료 키로 시작하는 탐색 키(예: mold가 emc로 바뀐 뒤 남은 mold.sigma_y)."""
+        mats = self._pkg_materials()
+        if not mats:
+            return {}
+        out: dict[int, list[str]] = {}
+        for i, r in enumerate(self.model.rows):
+            bad = [k for k in r.material_keys if k.partition(".")[0] not in mats]
+            if bad:
+                out[i] = bad
+        return out
+
+    def mark_unknown_keys(self) -> None:
+        """탐색 키 칸을 빨갛게 + 경고 문구. 계획 파일은 고치지 않는다(사용자가 직접 고친다)."""
+        bad = self.unknown_keys()
+        was = self._loading
+        self._loading = True
+        try:
+            for i in range(self.table.rowCount()):
+                it = self.table.item(i, C_KEYS)
+                if it is None:
+                    continue
+                if i in bad:
+                    it.setForeground(QColor("#c62828"))
+                    it.setToolTip("PKG에 없는 재료 키: " + ", ".join(bad[i]))
+                else:
+                    it.setData(Qt.ForegroundRole, None)
+                    it.setToolTip("")
+        finally:
+            self._loading = was
+        if bad:
+            mats = ", ".join(sorted(self._pkg_materials() or ()))
+            rows = "; ".join(f"{self.model.rows[i].stage_id}: {', '.join(ks)}" for i, ks in bad.items())
+            self.keys_warn.setText(f"⚠ PKG에 없는 탐색 키 — {rows}. 2. 모델 PKG의 재료 키가 바뀌었을 수 있습니다"
+                                   f"(지금 재료 키: {mats}). 탐색 키 칸을 고친 뒤 [저장]하세요. 그대로면 실행 전 검증에서 막힙니다.")
+        self.keys_warn.setVisible(bool(bad))
 
     def cases_changed(self) -> None:
         """3. 시험 데이터에서 케이스가 바뀌었다(삭제 등). 저장 안 한 편집이 없으면 레시피를 다시 읽고
@@ -392,6 +451,7 @@ class StagePage(QWidget):
         self._apply_widths()
         QTimer.singleShot(0, self._apply_widths)     # 표 자동 맞춤(내용 기준) 뒤에 다시 적용
         self._refresh_preview()
+        self.mark_unknown_keys()
 
     def _apply_widths(self) -> None:
         hh = self.table.horizontalHeader()
@@ -453,6 +513,7 @@ class StagePage(QWidget):
             self.sync_from_table()
             self._refresh_preview()
             self._mark_dirty()
+            self.mark_unknown_keys()
 
     def _widget_changed(self, *_a) -> None:  # noqa: ANN002
         if not self._loading:

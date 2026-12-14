@@ -397,3 +397,51 @@ def test_rear_compression_groove_generates_and_diagram(panel, chit_app, pump):
     assert all(ct.item(r, 1).text() == "통과" for r in range(ct.rowCount()))
     panel.viewer.explode_check.setChecked(True)
     panel.viewer.canvas.grab()
+
+
+def test_pkg_change_reenables_confirm_and_relinks(panel, chit_app, pump):
+    """PKG 형상 변경 → 배지 'PKG 변경'·안내 띠·확정 버튼 활성·미리보기 다시 만들기 → 재확정이 케이스를 옮긴다."""
+    from dataclasses import replace
+
+    from ap_pkg_matfit.application import project_templates as pt
+    from tests.fixtures.chit_project import link_summary_rig
+
+    r = link_summary_rig(chit_app)
+    panel.reload()
+    panel.select_recipe(r.recipe_id)
+    assert panel.generate()
+    _idle(panel, pump)
+    assert not panel.confirm_btn.isEnabled() and panel.pkg_notice.isHidden()
+    ps = chit_app.project_service
+    pkg = ps.load().package(r.package.package_id)
+    la = pkg.layers[0]
+    ps.update_package(replace(pkg, layers=(replace(la, thickness_mm=la.thickness_mm * 1.5),) + pkg.layers[1:]))
+    stale = panel.refresh_pkg_state()
+    assert set(pt.CHIT_CASE_IDS) <= set(stale)
+    assert "PKG 변경" in panel.state_badge.text()
+    assert panel.confirm_btn.isEnabled()
+    assert not panel.pkg_notice.isHidden() and "이전 PKG" in panel.pkg_notice.text()
+    assert panel.confirm()                       # 미리보기가 옛 PKG → 새로 만든 뒤 확정
+    assert pump(lambda: len(next(x for x in chit_app.rig_recipes.list() if x.recipe_id == r.recipe_id).confirmed) == 2
+                and not panel.busy, 60)
+    pump(lambda: False, 0.05)
+    assert panel.pkg_notice.isHidden(), panel.pkg_notice.text()
+    assert "확정됨" in panel.state_badge.text()
+    assert chit_app.rig_recipes.stale_cases() == ()
+    assert "옮겼습니다" in panel.message.text()
+
+
+def test_value_change_after_confirm_shows_reconfirm(panel, chit_app, pump):
+    """확정 뒤 시험기 변수(팁 길이 등)를 고치면 안내 띠·단계 ②③ ⚠·확정 버튼 활성."""
+    from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
+    from tests.fixtures.chit_project import link_summary_rig
+
+    r = link_summary_rig(chit_app)
+    panel.reload()
+    panel.select_recipe(r.recipe_id)
+    assert panel.steps.states == [DONE, DONE, DONE] and not panel.confirm_btn.isEnabled()
+    key = next(k for k in panel.spins if k.startswith("tip."))
+    panel.set_value(key, panel.spins[key].value() + 0.5)
+    assert panel.confirm_btn.isEnabled()
+    assert not panel.pkg_notice.isHidden() and "시험기 변수" in panel.pkg_notice.text()
+    assert panel.steps.states[1:] == [REDO, REDO] and f"{r.recipe_id}@" in panel.steps.text()
