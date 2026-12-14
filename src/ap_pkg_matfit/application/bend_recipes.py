@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import validate_setup
+from ap_pkg_matfit.domain.geometry import setup_warnings, validate_setup
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.specimens import CaseSpec
 
@@ -27,6 +27,9 @@ from ._codec import decode
 from .ports import ProjectFiles
 from .recipe_links import CompileScope, LinkEnv, RecipeLink, side_name
 from .registry import Registry
+
+# 다단 블록 PKG(블록 2개 이상) 굽힘 케이스 경고(단계 16 §6)
+BLOCK_BEND_WARNING = "블록 적층 PKG: 보 이론 굽힘 응력(3FL/2bh²)은 근사 — 하중-변위로 비교 권장"
 
 if TYPE_CHECKING:
     from ap_pkg_matfit.domain.geometry import PackageSpec
@@ -252,6 +255,10 @@ class BendRecipeLink(RecipeLink):
             if setup is not None:
                 for i in validate_setup(package, setup):
                     bad(f"{path}.geometry.{i.path}", f"케이스 {c.case_id}: {i.message}", i.code)
+                for i in setup_warnings(package, setup):
+                    warn(f"{path}.geometry.{i.path}", f"케이스 {c.case_id}: {i.message}")
+            if len(package.blocks) >= 2:
+                warn("package.blocks", BLOCK_BEND_WARNING)
         rpath = f"cases.{c.case_id}.bend_recipe"
         pair = self.linked(c)
         if pair is None:

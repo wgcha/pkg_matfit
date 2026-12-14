@@ -8,10 +8,11 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
+from ap_pkg_matfit.domain.chit_geometry import BLOCK_CHIT_UNSUPPORTED_MSG
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes,
+    BLOCK_BEND_TESTS_MSG, IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.materials import (
@@ -27,6 +28,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts
+from .bend_recipes import BLOCK_BEND_WARNING  # noqa: F401 - 예전 경로(recipe_compiler.BLOCK_BEND_WARNING) 유지
 from .recipe_links import RECIPE_LINKS, CompileScope, LinkEnv, link_for
 from .registry import Registry
 
@@ -240,6 +242,10 @@ class RecipeCompiler:
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
             if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
                 bad("package.kind", f"케이스 {c.case_id}({c.test_id}): {IMPORTED_UNSUPPORTED_MSG}")
+            if package is not None and package.blocks and (link is None or link.kind != "bend"):
+                # 다단 블록 PKG는 굽힘(연결 종류 bend)만 지원: 시험기 레시피(rig, CHIT)는 전용 문구, 그 밖은 굽힘 전용 안내
+                why = BLOCK_CHIT_UNSUPPORTED_MSG if link is not None and link.kind == "rig" else BLOCK_BEND_TESTS_MSG
+                bad("package.blocks", f"케이스 {c.case_id}({c.test_id}): {why}")
             for i in reg.get("test", c.test_id).validate(c):  # type: ignore[attr-defined]
                 bad(f"{path}.{i.path}", i.message, i.code)
             if model is not None and profile.solver_ref in reg.refs("solver"):

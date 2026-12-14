@@ -209,6 +209,15 @@ def package_geometry_hash(pkg: PackageSpec) -> str:
             "mount_tol_mm": float(imp.mount_tol_mm), "placement": imp.placement,
             "length_mm": float(pkg.length_mm), "width_mm": float(pkg.width_mm), "height_mm": float(imp.height_mm),
         })
+    if pkg.blocks:   # 다단 블록(단계 16): 같은 dict + 블록, 층 튜플에 블록 인덱스. 블록이 없으면 아래 식 그대로
+        return content_hash({
+            "length_mm": float(pkg.length_mm),
+            "width_mm": float(pkg.width_mm),
+            "layers": [(la.name, float(la.thickness_mm), la.material, bool(la.bonded_to_below), int(la.block))
+                       for la in pkg.layers],
+            "blocks": [(b.name, float(b.length_mm), float(b.width_mm), int(b.on_block), float(b.offset_x_mm),
+                        float(b.offset_y_mm)) for b in pkg.blocks],
+        })
     return content_hash({
         "length_mm": float(pkg.length_mm),
         "width_mm": float(pkg.width_mm),

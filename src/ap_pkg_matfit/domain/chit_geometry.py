@@ -244,9 +244,19 @@ NEW_DRAFT_MESH = ChitMeshSpec(tip_axial_size_mm=2.0, tip_cap_size_mm=1.0, tip_ca
 
 # ---------------------------------------------------------------- 사양 검사
 
+# 다단 블록 PKG(단계 16 PR A)는 소형충격에서 거절한다(PR B에서 푼다)
+BLOCK_CHIT_UNSUPPORTED_MSG = "블록 적층 PKG는 소형충격에서 아직 지원하지 않는다(다음 단계)"
+
+
+def _block_rejection() -> Issue:
+    return Issue(ErrorCode.INVALID_INPUT, "package.blocks", BLOCK_CHIT_UNSUPPORTED_MSG)
+
+
 def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     """ChitSpec + 패키지 검사(오류 = INVALID_INPUT, 경로 "chit.<필드>" / "package.<필드>")."""
     issues: list[Issue] = list(validate_package(pkg))
+    if getattr(pkg, "blocks", ()):
+        issues.append(_block_rejection())
 
     def bad(path: str, msg: str) -> None:
         issues.append(Issue(ErrorCode.INVALID_INPUT, f"chit.{path}", msg))
@@ -396,6 +406,8 @@ def groove_span_a(plate: PlateSpec, pkg_a: tuple[float, float]) -> tuple[float, 
 def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSpec,
                    pkg: PackageSpec) -> ChitAssembly:
     """정준 좌표 조립 형상. 검사 오류 → INVALID_INPUT(issues)."""
+    if getattr(pkg, "blocks", ()):
+        raise MatfitError(ErrorCode.INVALID_INPUT, BLOCK_CHIT_UNSUPPORTED_MSG, issues=(_block_rejection(),))
     if config.interface.impact_axis not in IMPACT_AXES:
         frame(config.interface.impact_axis)          # INVALID_INPUT
     issues = tuple(i for i in validate_chit(spec, pkg) if i.severity == "error")
