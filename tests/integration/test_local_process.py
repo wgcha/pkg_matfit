@@ -181,3 +181,53 @@ def test_korean_and_space_in_job_path(tmp_path):
     assert st.state == JobState.FINISHED, st
     assert (wd / "rcforc").is_file() and (wd / "done.json").is_file()
     assert b"input=main.k" in (wd / "solver.stdout.log").read_bytes()   # 콘솔 코드페이지 무관
+
+
+# ---- Windows 콘솔 창 숨김: 작업 실행 때 검은 창이 뜨지 않게
+
+def test_windows_solver_and_taskkill_run_without_console_window(tmp_path, monkeypatch):
+    """Windows 분기(어느 OS에서나 검사): 솔버는 창 없는 콘솔 + 새 그룹, 트리 종료(taskkill)도 창 없이."""
+    from ap_pkg_matfit.infrastructure.execution import local_process as lp
+    from ap_pkg_matfit.infrastructure.execution import win_console as wc
+    popens, runs = [], []
+
+    class FakePopen:
+        def __init__(self, cmd, **kw):
+            popens.append(kw)
+            self.pid = 4321
+            self.returncode = None
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            self.returncode = 1
+            return 1
+
+    monkeypatch.setattr(lp, "_IS_WINDOWS", True)
+    monkeypatch.setattr(lp.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(lp.subprocess, "run", lambda cmd, **kw: runs.append((cmd, kw)))
+    ex, spec, wd = _setup(tmp_path)
+    h = ex.submit(spec)
+    flags = popens[0]["creationflags"]
+    assert flags & wc.CREATE_NO_WINDOW and flags & wc.CREATE_NEW_PROCESS_GROUP and not flags & wc.DETACHED_PROCESS
+    assert "start_new_session" not in popens[0]
+    assert popens[0]["stdout"].name.endswith("solver.stdout.log")    # 출력은 여전히 잡 폴더 로그로
+    ex.cancel(h)
+    assert ex.poll(h).state == JobState.CANCELLED
+    (cmd, kw), = runs
+    assert cmd[:3] == ["taskkill", "/PID", "4321"] and "/T" in cmd and kw["creationflags"] & wc.CREATE_NO_WINDOW
+
+
+def test_solver_and_its_children_have_no_visible_console(tmp_path):
+    """실제 Windows: 솔버 자식과 그 손자(배치 → 솔버, MPI 런처 → 랭크 흉내)에게 보이는 콘솔 창이 없다."""
+    if sys.platform != "win32":  # pragma: no cover
+        return
+    _, spec, wd = _setup(tmp_path)
+    probe = str(Path(__file__).resolve().parents[1] / "fixtures" / "console_probe.py")
+    prof = ExecutionProfile("probe", "lsdyna@1", solver_command=(sys.executable, probe, "console.txt"),
+                            license_patterns=())
+    ex = LocalProcessExecutor(LocalProjectFiles(tmp_path), prof, FakeClock())
+    st = _wait(ex, ex.submit(spec), limit=60)
+    assert st.state == JobState.FINISHED, st
+    assert (wd / "console.txt").read_text(encoding="utf-8") == "0,0"

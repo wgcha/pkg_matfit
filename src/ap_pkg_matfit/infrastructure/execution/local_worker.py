@@ -3,8 +3,10 @@
 등록부는 `<project>/.runtime/worker.sqlite3`의 단일 행이다. 살아 있음 = 상태가 starting/running이고
 heartbeat가 `stale_s` 안이며(PID를 알면) 그 프로세스가 실제로 살아 있음. 예약·등록은 `BEGIN IMMEDIATE`로 직렬화한다.
 자식 명령: 개발 환경은 `python -m ap_pkg_matfit worker --project ROOT --generation N`,
-PyInstaller exe(`sys.frozen`)는 `<exe> worker ...`(같은 exe의 하위명령). Windows에서는 DETACHED_PROCESS |
-CREATE_NEW_PROCESS_GROUP(가능하면 CREATE_BREAKAWAY_FROM_JOB)로 띄워 UI 종료 뒤에도 남는다.
+PyInstaller exe(`sys.frozen`)는 `<exe> worker ...`(같은 exe의 하위명령). Windows에서는 CREATE_NO_WINDOW |
+CREATE_NEW_PROCESS_GROUP(가능하면 CREATE_BREAKAWAY_FROM_JOB)로 띄워 UI 종료 뒤에도 남고 콘솔 창이 뜨지 않는다
+(자기 전용의 창 없는 콘솔이라 UI 콘솔이 닫혀도 영향 없음. DETACHED_PROCESS는 venv 런처 때문에 창이 떠서 안 씀:
+`win_console` 참고).
 
 코드 버전(이슈 63): worker는 UI 종료 뒤에도 남으므로, 코드를 업데이트해도 옛 코드를 메모리에 든 worker가
 새 레시피(예: 새 최적화기 ref)를 가져가 "등록되지 않은 ..."으로 실패할 수 있다. 그래서
@@ -28,12 +30,15 @@ from typing import Iterator, Sequence
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
+from .win_console import CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, no_window
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS worker(
   id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL, pid INTEGER, state TEXT NOT NULL,
   heartbeat_utc TEXT NOT NULL, started_utc TEXT NOT NULL, code_id TEXT);
 """
 _LIVE_STATES = ("starting", "running")
+_IS_WINDOWS = os.name == "nt"
 
 
 def _now() -> datetime:
@@ -271,10 +276,10 @@ def _spawn(cmd: Sequence[str], cwd: Path, log_path: Path) -> int:
     with open(log_path, "ab") as log:
         kwargs: dict = dict(cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True,
                             env=_child_env())
-        if os.name == "nt":
-            base = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        if _IS_WINDOWS:
+            base = no_window(CREATE_NEW_PROCESS_GROUP)   # 창 없는 콘솔: worker·솔버 어디에도 검은 창이 안 뜬다
             try:  # 부모가 Job Object 안에 있어도(터미널·IDE) UI 종료와 함께 죽지 않게
-                p = subprocess.Popen(list(cmd), creationflags=base | subprocess.CREATE_BREAKAWAY_FROM_JOB, **kwargs)
+                p = subprocess.Popen(list(cmd), creationflags=base | CREATE_BREAKAWAY_FROM_JOB, **kwargs)
             except OSError:
                 p = subprocess.Popen(list(cmd), creationflags=base, **kwargs)
         else:
