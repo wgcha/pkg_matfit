@@ -66,3 +66,39 @@ def test_new_chit_case_defaults_to_confirmed_recipe_side(qapp, tmp_path):
         assert c is not None and c.orientation == "front" and c.test_recipe_id == "chit_front_comp"
     finally:
         win.close()
+
+
+# ---------------------------------------------------------------- 1·14. 4번 자동 채움·고르기 창 표시
+
+def test_stage_autofill_skips_validation_and_representative_cases(make_window, project):
+    app = project.app()
+    ps = app.project_service
+    ps.copy_case("impact_a_30", "impact_a_30_p50")
+    ps.register_curves("impact_a_30_p50", ps.dataset_curves("impact_a_30")[:1],
+                       import_meta={"scatter": {"source_case": "impact_a_30", "quantile": 0.5}})
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.choose(project.recipe_path)
+    assert set(page.cases_for("impact.compact@1")) == {"impact_a_30", "impact_a_44"}   # drop_a·b(검증)·p50 제외
+    combo = page.table.cellWidget(0, 1)
+    combo.setCurrentIndex(combo.findData("impact.compact@1"))
+    assert set(page.model.rows[0].cases) == {"impact_a_30", "impact_a_44"}
+    dlg = page.picker_dialog(0)
+    texts = {dlg.case_list.item(i).data(0x0100): dlg.case_list.item(i).text() for i in range(dlg.case_list.count())}
+    assert "대표(p50)" in texts["impact_a_30_p50"] and "검증" in texts["drop_a"]
+    dlg.close()
+
+
+# ---------------------------------------------------------------- 12. 위치 조건 저장 때 형상 문제 알림
+
+def test_bend_condition_save_reports_geometry_problem(qapp, project):
+    from ap_pkg_matfit.ui.pages.bend_conditions import BendConditionTable
+
+    app = project.app()
+    t = BendConditionTable(app.project_service)
+    t.load(app.project_service.load().cases)
+    t.set_row("bend_a_front", line="along_length")
+    assert "모델을 만들 수 없습니다" in t.message.text() and "span" in t.message.text()
+    t.set_row("bend_a_front", line="along_width")
+    assert t.message.text() == "저장: bend_a_front"
+    t.close()

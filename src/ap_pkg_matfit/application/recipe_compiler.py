@@ -9,7 +9,7 @@ from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe, package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes,
+    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes, validate_setup,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.materials import (
@@ -294,6 +294,14 @@ class RecipeCompiler:
                     bad(f"{path}.{i.path}", i.message, i.code)
             if c.test_id in BEND_TESTS and c.case_id not in bend_checked:
                 bend_checked.add(c.case_id)
+                if package is not None:     # 형상(지그·span·스팬 이동)이 PKG에 맞는지: 실행 전에 막는다
+                    try:
+                        setup = reg.get("test", c.test_id).setup(c)  # type: ignore[attr-defined]
+                    except MatfitError:
+                        setup = None        # 시험 정의 validate가 이미 보고했다
+                    if setup is not None:
+                        for i in validate_setup(package, setup):
+                            bad(f"{path}.geometry.{i.path}", f"케이스 {c.case_id}: {i.message}", i.code)
                 self._bend_recipe(c, package, mesh, mode, bad, warn)
             if c.test_id == CHIT_TEST_ID and c.case_id not in chit_checked:
                 chit_checked.add(c.case_id)

@@ -16,7 +16,7 @@ from ap_pkg_matfit.domain.curves import (
     compute_instrument_qc, detect_failure,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package
+from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package, validate_setup
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.refs import ArtifactRef
@@ -478,6 +478,21 @@ class ProjectService:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case.case_id}")
             return replace(m, cases=tuple(case if c.case_id == case.case_id else c for c in m.cases))
         return self._mutate(fn)
+
+    def case_geometry_issues(self, case_id: str) -> tuple[Issue, ...]:
+        """케이스 시험 설정(지그·span·스팬 이동)이 그 PKG에 맞는지 메쉬 없이 검사한다(저장 때 바로 알림용).
+        PKG = 케이스 시편의 패키지(없으면 첫 패키지)."""
+        m = self.load()
+        c = m.case(case_id)
+        if c is None or not m.packages:
+            return ()
+        sp = next((s for s in m.specimens if s.specimen_id == c.specimen_id), None)
+        pkg = (m.package(sp.package_id) if sp is not None else None) or m.packages[0]
+        try:
+            setup = self._registry.get("test", c.test_id).setup(c)  # type: ignore[attr-defined]
+        except MatfitError as e:
+            return tuple(e.issues) or (Issue(e.code, "case", e.message),)
+        return tuple(validate_setup(pkg, setup))
 
     def update_package(self, package: PackageSpec) -> ProjectManifest:
         issues: list[Issue] = list(validate_package(package))

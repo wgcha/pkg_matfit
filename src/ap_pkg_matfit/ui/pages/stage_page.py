@@ -178,8 +178,9 @@ class StagePage(QWidget):
         except Exception:  # noqa: BLE001
             return ()
         ids = [c.case_id for c in cases]
+        src = getattr(getattr(self._app, "scatter", None), "source_of", None)
         return tuple(c.case_id for c in cases
-                     if c.test_id == test and c.role == "fit" and representative_tag(c.case_id, ids) is None)
+                     if c.test_id == test and c.role == "fit" and representative_tag(c.case_id, ids, src) is None)
 
     def _cell_double_clicked(self, row: int, col: int) -> None:
         if col in (C_CASES, C_KEYS):
@@ -207,7 +208,9 @@ class StagePage(QWidget):
             options = tuple(ps.fit_key_options(role, self.recipe_package()))
         except Exception:  # noqa: BLE001
             options = ()
-        return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self)
+        src = getattr(getattr(self._app, "scatter", None), "source_of", None)
+        return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self,
+                               source_of=src)
 
     def open_picker(self, row: int) -> bool:
         dlg = self.picker_dialog(row)

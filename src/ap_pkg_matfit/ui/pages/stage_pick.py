@@ -44,7 +44,7 @@ def _checked(w: QListWidget) -> tuple[str, ...]:
 class StagePickDialog(QDialog):
     def __init__(self, stage_id: str, test: str, cases: Sequence[Any], stale: set[str], options: Sequence[Any],
                  picked_cases: Sequence[str], picked_keys: Sequence[str], role: str,
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, source_of: Any = None) -> None:
         super().__init__(parent)
         self._test = test
         self._options = tuple(options)
@@ -59,7 +59,7 @@ class StagePickDialog(QDialog):
             data = "데이터 ✓" if c.dataset_id else "데이터 없음"
             rec = recipe_status(c, stale)
             role_ko = "피팅" if c.role == "fit" else "검증"
-            tag = representative_tag(c.case_id, known)
+            tag = representative_tag(c.case_id, known, source_of)
             rep = f"  ·  대표({tag})" if tag else ""
             tip = f"시험 {c.test_id}" + (" · 산포 분석 대표 케이스(원본과 함께 넣으면 같은 시험을 겹쳐 맞춥니다)"
                                          if tag else "") + (" · 검증 역할: 피팅 Stage에 넣으면 경고가 납니다"

@@ -546,7 +546,9 @@ def test_stage_test_change_fills_cases(make_window, project):
     page.picker.choose(project.recipe_path)
     combo = page.table.cellWidget(0, 1)
     combo.setCurrentIndex(combo.findData("impact.compact@1"))
-    want = {c.case_id for c in app.project_service.load().cases if c.test_id == "impact.compact@1"}
+    # 자동 채움은 피팅 역할 케이스만(검증 역할 drop_a·drop_b는 직접 골라야 들어간다)
+    want = {c.case_id for c in app.project_service.load().cases
+            if c.test_id == "impact.compact@1" and c.role == "fit"}
     assert set(page.model.rows[0].cases) == want and want
 
 

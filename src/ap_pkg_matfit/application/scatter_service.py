@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 import numpy as np
 
@@ -55,11 +55,20 @@ def representative_case_id(case_id: str, q: float) -> str:
 _REP_RE = re.compile(r"^(.+)_(p\d{2}(?:_\d+)?)$")
 
 
-def representative_tag(case_id: str, case_ids: "Iterable[str]") -> str | None:
-    """산포 대표 케이스(`<원본>_pNN`, 원본 케이스가 있을 때)면 분위 태그('p05'), 아니면 None."""
+def representative_tag(case_id: str, case_ids: Iterable[str],
+                       source_of: Callable[[str], str | None] | None = None) -> str | None:
+    """산포 대표 케이스(`<원본>_pNN`, 원본 케이스가 있을 때)면 분위 태그('p05'), 아니면 None.
+    `source_of`(보통 `ScatterService.source_of`)를 주면 데이터셋의 산포 출처까지 맞아야 대표로 본다
+    (굽힘 위치 조건 복사본 `_p10` 같은 이름과 구분)."""
     m = _REP_RE.match(case_id)
     if m is None or m.group(1) not in set(case_ids):
         return None
+    if source_of is not None:
+        try:
+            if source_of(case_id) != m.group(1):
+                return None
+        except MatfitError:
+            return None
     return m.group(2)
 
 

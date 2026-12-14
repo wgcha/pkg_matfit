@@ -265,3 +265,35 @@ def test_chit_autolink_takes_unlinked_case_of_side_without_recipe(tmp_path):
     moved = app.rig_recipes.autolink(r0)                     # front 확정 레시피가 없으니 rear 레시피에 연결
     assert set(moved) == set(pt.CHIT_CASE_IDS)
     assert {ps.load().case(cid).orientation for cid in moved} == {"rear"}
+
+
+# ---------------------------------------------------------------- 12. 굽힘 형상 검사는 실행 전에
+
+def test_bend_geometry_invalid_is_compile_error_and_reported_on_save(tmp_path):
+    fx = make_project(tmp_path, budgets=(2, 2))
+    app = fx.app()
+    ps = app.project_service
+    assert ps.case_geometry_issues("bend_a_front") == ()
+    ps.update_case(replace(ps.load().case("bend_a_front"), bend_line="along_length"))  # span > PKG 폭
+    assert any("span" in i.message for i in ps.case_geometry_issues("bend_a_front"))
+    errs = [i for i in app.run_service.validate_recipe(fx.recipe_path) if i.severity == "error"]
+    assert any("bend_a_front" in i.message and ".geometry." in i.path for i in errs), errs
+
+
+# ---------------------------------------------------------------- 14. 산포 대표 케이스 구분
+
+def test_representative_tag_needs_scatter_source(tmp_path):
+    from ap_pkg_matfit.application.scatter_service import representative_tag
+
+    fx = make_project(tmp_path, budgets=(2, 2))
+    app = fx.app()
+    ps = app.project_service
+    ps.copy_case("bend_a_front", "bend_a_front_p05")
+    ps.copy_case("bend_a_front", "bend_a_front_p10")      # 굽힘 위치 조건 복사본 같은 이름(산포 출처 없음)
+    curves = ps.dataset_curves("bend_a_front")
+    ps.register_curves("bend_a_front_p05", curves[:1],
+                       import_meta={"scatter": {"source_case": "bend_a_front", "quantile": 0.05}})
+    ids = [c.case_id for c in ps.load().cases]
+    assert representative_tag("bend_a_front_p05", ids, app.scatter.source_of) == "p05"
+    assert representative_tag("bend_a_front_p10", ids, app.scatter.source_of) is None
+    assert representative_tag("bend_a_front_p10", ids) == "p10"          # 이름만 보면 대표로 보인다

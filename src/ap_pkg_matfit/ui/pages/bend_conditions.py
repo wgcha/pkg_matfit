@@ -135,9 +135,23 @@ class BendConditionTable(QWidget):
             self._say(describe_error(e), "danger")
             return False
         self.cases[r] = new
-        self._say(f"저장: {case_id}", "success")
+        geo = self.geometry_problems(case_id)
+        if geo:
+            self._say(f"저장: {case_id} — ⚠ 이 조건으로는 모델을 만들 수 없습니다: {geo}", "danger")
+        else:
+            self._say(f"저장: {case_id}", "success")
         self.changed.emit()
         return True
+
+    def geometry_problems(self, case_id: str) -> str:
+        """조건의 형상 문제(스팬이 시편보다 길다 등) 한 줄, 없으면 빈 문자열."""
+        fn = getattr(self._svc, "case_geometry_issues", None)
+        if fn is None:
+            return ""
+        try:
+            return " / ".join(i.message for i in fn(case_id))
+        except Exception:  # noqa: BLE001 - 보조 표시
+            return ""
 
     # ---------------------------------------------------------------- 추가·삭제
     def _selected(self) -> Any:
