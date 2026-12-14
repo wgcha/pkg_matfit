@@ -108,14 +108,22 @@ def _base_payload(case: SimulationCase) -> dict:
     })  # type: ignore[return-value]
 
 
+_SECTION_EPS = 1e-6   # 블록 단면 EI: 가압선 x ± ε 두 단면의 평균(형제 블록 경계에서 폭을 두 번 세지 않음)
+
+
 def _block_section_ei(d: dict) -> float:
     """다단 블록 EI: 가압선(x = section_x, 4점은 중앙) 단면을 지나는 블록들의 층 사각형(폭 = 블록 y폭, z 범위, E)으로
-    변환단면 중립축을 잡아 계산한다(계약 stage16 §6)."""
-    fields = {m["material"]: dict(m["fields"]) for m in d["material"]["materials"]}
+    변환단면 중립축을 잡아 계산한다(계약 stage16 §6). 블록 소속은 x 범위의 열린 구간으로 보고,
+    EI = (EI(x − ε) + EI(x + ε)) / 2, ε = 1e-6 mm(보완 12-14)."""
     x = float(d["geometry"]["section_x"])
+    return 0.5 * (_block_ei_at(d, x - _SECTION_EPS) + _block_ei_at(d, x + _SECTION_EPS))
+
+
+def _block_ei_at(d: dict, x: float) -> float:
+    fields = {m["material"]: dict(m["fields"]) for m in d["material"]["materials"]}
     parts = []
     for b in d["geometry"]["blocks"]:
-        if not float(b["x0"]) - 1e-9 <= x <= float(b["x1"]) + 1e-9:
+        if not float(b["x0"]) < x < float(b["x1"]):
             continue
         w = float(b["y1"]) - float(b["y0"])
         z = b["layer_z"]

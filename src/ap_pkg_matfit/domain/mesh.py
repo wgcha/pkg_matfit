@@ -708,7 +708,11 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
     # span 중앙 gap
     gaps, gap_msgs = [], []
     top_z = sp[:, 2].max() if len(sp) else math.nan
-    for cyl in geo.jigs:
+    if geo.blocks:              # 블록 경로(보완 12-14): 원호와 시편 윗면 절점의 실제 최소 연직 간격
+        block_gaps, block_msgs = _block_arc_gaps(mesh, geo, idx, jig_pts, target_gap)
+        gaps.extend(block_gaps)
+        gap_msgs.extend(block_msgs)
+    for cyl in () if geo.blocks else geo.jigs:
         if cyl.role != "punch":
             continue
         pts = jig_pts.get(cyl.name)
@@ -783,6 +787,40 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
         out.append(_check_tied(mesh, geo, idx, sets))
         out.append(_check_inplane(mesh, geo, spec, idx))
     return tuple(out)
+
+
+def _block_arc_gaps(mesh: MeshResult, geo: Geometry, idx: dict[int, int], jig_pts: dict[str | None, np.ndarray],
+                    target_gap: float) -> tuple[list[float], list[str]]:
+    """블록 경로 mid_span_gap(계약 stage16 §5 보완 12-14): 가압 원통마다 시편 윗면(`specimen_top`) 절점의
+    연직 간격 zc − √(R² − (x_n − x)²) − z_n의 최솟값. 원통 x·zc는 메쉬의 최저 지그 절점(x, zc − R)에서 읽는다.
+    |x_n − x| = R인 절점(원호 끝, 간격 = zc − z_n)도 넣는다: 형상의 닫힌 구간 규칙(d_b = R인 블록)과 맞춘다."""
+    gaps: list[float] = []
+    msgs: list[str] = []
+    top = next((s for s in mesh.segment_sets if s.name == "specimen_top"), None)
+    rows = [] if top is None else [idx[i] for i in np.unique(top.segments).tolist() if i in idx]
+    tp = mesh.nodes[rows] if rows else np.zeros((0, 3))
+    for cyl in geo.jigs:
+        if cyl.role != "punch":
+            continue
+        pts = jig_pts.get(cyl.name)
+        if pts is None or not len(pts):
+            gaps.append(math.inf)
+            msgs.append(f"{cyl.name}: 절점 없음")
+            continue
+        low = pts[np.argmin(pts[:, 2])]
+        r = float(cyl.radius)
+        x, zc = float(low[0]), float(low[2]) + r
+        dx = tp[:, 0] - x
+        near = tp[np.abs(dx) <= r + _X_MATCH_TOL]
+        if not len(near):
+            gaps.append(math.inf)
+            msgs.append(f"{cyl.name}: x={x:.6g} ± R {r:.6g}에 시편 윗면 절점 없음")
+            continue
+        arc = np.sqrt(np.maximum(0.0, r * r - (near[:, 0] - x) ** 2))
+        g = float((zc - arc - near[:, 2]).min())
+        gaps.append(abs(g - target_gap))
+        msgs.append(f"{cyl.name}: gap={g:.6g}")
+    return gaps, msgs
 
 
 def _block_bonded_mismatch(mesh: MeshResult, geo: Geometry, idx: dict[int, int]) -> list[str]:

@@ -26,6 +26,7 @@ MAX_BLOCKS: int = 4
 MAX_TOTAL_LAYERS: int = 40
 _BLOCK_NAME_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 _BLOCK_TOL = 1e-9
+_PUNCH_Z_TOL = 1e-6          # 4점 두 가압 원통 중심 z 차이 한도(mm)
 BLOCK_BEND_TESTS_MSG = "블록 적층 PKG는 3점·4점굽힘에서만 지원한다"
 
 
@@ -239,6 +240,12 @@ def _mm(v: float) -> str:
     return (t + "0" if t.endswith(".") else t).replace("-", "−")
 
 
+def _excess_mm(v: float) -> str:
+    """넘친 양(양수) 메시지용: 소수 셋째 자리에서 0이 되는 작은 넘침은 '<0.001'로 보인다."""
+    t = _mm(v)
+    return "<0.001" if t == "0.0" else t
+
+
 def _validate_blocks(pkg: PackageSpec, bad) -> None:  # noqa: ANN001
     """블록 규칙(계약 stage16 §2). 모두 INVALID_INPUT, 경로 `package.blocks[i].<필드>`."""
     blocks = pkg.blocks
@@ -266,8 +273,9 @@ def _validate_blocks(pkg: PackageSpec, bad) -> None:  # noqa: ANN001
         if i == 0:
             if b.on_block != -1:
                 bad(f"{p}.on_block", f"첫 블록(바닥)은 on_block = -1이어야 한다: {b.on_block!r}")
-            if ok and (b.offset_x_mm != 0 or b.offset_y_mm != 0):
-                bad(f"{p}.offset_x_mm", "첫 블록(바닥)의 오프셋은 0이어야 한다")
+            for f in ("offset_x_mm", "offset_y_mm"):
+                if ok and getattr(b, f) != 0:
+                    bad(f"{p}.{f}", "첫 블록(바닥)의 오프셋은 0이어야 한다")
             if ok and _pos(pkg.length_mm) and abs(b.length_mm - pkg.length_mm) > _BLOCK_TOL:
                 bad(f"{p}.length_mm", f"첫 블록 길이 {_mm(b.length_mm)} mm는 PKG 길이 {_mm(pkg.length_mm)} mm와 "
                                       f"같아야 한다")
@@ -294,7 +302,7 @@ def _validate_blocks(pkg: PackageSpec, bad) -> None:  # noqa: ANN001
             d = float(getattr(b, off))
             if abs(d) > lim + _BLOCK_TOL:
                 bad(f"{p}.{off}", f"블록 {b.name} {axis} {_mm(d)} mm: 놓이는 블록 {par.name} 엣지를 "
-                                  f"{_mm(abs(d) - lim)} mm 넘는다 — 허용 {_mm(-lim)} ~ {_mm(lim)} mm")
+                                  f"{_excess_mm(abs(d) - lim)} mm 넘는다 — 허용 {_mm(-lim)} ~ {_mm(lim)} mm")
                 fits = False
         sized[i] = sized[i] and fits
     # 같은 블록 위 형제끼리 평면 내부 겹침(변 맞닿음 허용)
@@ -412,8 +420,8 @@ def validate_setup(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
 
 
 def setup_warnings(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
-    """검사 실패가 아닌 형상 경고(severity="warning"). 블록 PKG 전면에서 가압선 [x − R, x + R] 안에 블록 엣지가
-    있으면 경고한다. 블록이 없거나 형상 오류가 있으면 빈 목록."""
+    """검사 실패가 아닌 형상 경고(severity="warning"). 블록 PKG 전면에서 가압선 열린 구간 (x − R, x + R) 안에
+    블록 엣지가 있으면 경고한다(엣지 = x ± R은 경고 없음). 블록이 없거나 형상 오류가 있으면 빈 목록."""
     if pkg.kind != "layered" or not getattr(pkg, "blocks", ()) or _validate(pkg, setup):
         return []
     return [i for i in _block_layout(pkg, setup)[1] if i.severity == "warning"]
@@ -479,8 +487,17 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
     tol = _BLOCK_TOL
 
     def punch_z(x: float) -> float:
-        tops = [bg.layer_z[-1] for bg in blocks if bg.x0 <= x + rp + tol and bg.x1 >= x - rp - tol]
-        return max(tops) + gap + rp
+        """가압 원통 중심 z(보완 12-14): 원호와 시편 윗면의 실제 최소 연직 간격 = gap.
+        max_b(top_b + √(R² − d_b²)) + gap, b = x 범위(닫힌 구간)가 [x − R, x + R]와 겹치는 블록,
+        d_b = x에서 블록 b의 x 범위까지 거리(덮으면 0). 덮는 블록은 지금 식(top + gap + R) 그대로 더한다.
+        후면은 바닥 블록(맨 위, 전 길이)이 최댓값을 정한다."""
+        best = -math.inf
+        for bg in blocks:
+            if bg.x0 <= x + rp + tol and bg.x1 >= x - rp - tol:
+                d = max(0.0, bg.x0 - x, x - bg.x1)
+                top = bg.layer_z[-1]
+                best = max(best, top + gap + rp if d == 0.0 else top + math.sqrt(max(0.0, rp * rp - d * d)) + gap)
+        return best
 
     # 지지: 윗점 = 블록 1 밑면(전면 0, 후면 = 위 블록들 사이 높이). 후면은 위 블록이 지지선에 걸리면 안 된다
     zs = blocks[0].layer_z[0] - rs
@@ -495,7 +512,7 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
     if jig.kind == "four_point":
         lh = float(jig.load_span_mm) / 2.0  # type: ignore[arg-type]
         zl, zr_ = punch_z(off - lh), punch_z(off + lh)
-        if abs(zl - zr_) > tol:
+        if abs(zl - zr_) > _PUNCH_Z_TOL:
             issues.append(Issue(ErrorCode.INVALID_INPUT, "package.blocks",
                                 f"4점 가압선 아래 높이가 다르다(x={off - lh:g}: {_mm(zl - gap - rp)} mm, "
                                 f"x={off + lh:g}: {_mm(zr_ - gap - rp)} mm) — 블록 배치 또는 하중 span 조정"))
@@ -503,12 +520,12 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
                  RigidCylinder("punch_right", "punch", off + lh, zr_, rp, jy0, jy1)]
     else:
         jigs.append(RigidCylinder("punch", "punch", off, punch_z(off), rp, jy0, jy1, pm))
-    if not rear:   # 가압선 [x − R, x + R] 안 블록 엣지: 경고(검사 실패 아님)
+    if not rear:   # 가압선 열린 구간 (x − R, x + R) 안 블록 엣지: 경고(검사 실패 아님). 엣지 = x ± R은 경고 없음
         for cyl in jigs:
             if cyl.role != "punch":
                 continue
             for bg in blocks:
-                edges = [e for e in (bg.x0, bg.x1) if cyl.center_x - rp - tol <= e <= cyl.center_x + rp + tol]
+                edges = [e for e in (bg.x0, bg.x1) if cyl.center_x - rp + tol < e < cyl.center_x + rp - tol]
                 if edges:
                     issues.append(Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{bg.index}]",
                                         f"가압선이 블록 모서리에 걸린다: {cyl.name} x={cyl.center_x:g} ± R {rp:g} mm "

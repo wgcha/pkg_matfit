@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 
 import numpy as np
 import pytest
@@ -110,6 +111,17 @@ def test_overflow_message_has_excess_and_range():
     assert j.path == "package.blocks[1].offset_y_mm" and "0.5 mm 넘는다" in j.message and "−4.0 ~ 4.0" in j.message
 
 
+def test_tiny_overflow_is_visible_in_message():
+    # 한도 + 1e-6 mm: 소수 셋째 자리 반올림으로 "0.0 mm 넘는다"가 되지 않는다
+    (i,) = validate_package(pkg2(dx=4.0 + 1e-6, dy=0.0))
+    assert i.path == "package.blocks[1].offset_x_mm"
+    assert i.message == "블록 top dx 4.0 mm: 놓이는 블록 base 엣지를 <0.001 mm 넘는다 — 허용 −4.0 ~ 4.0 mm"
+    (j,) = validate_package(pkg2(dx=0.0, dy=-(4.0 + 1e-6)))
+    assert j.path == "package.blocks[1].offset_y_mm" and "<0.001 mm 넘는다" in j.message
+    (k,) = validate_package(pkg2(dx=4.0015, dy=0.0))
+    assert "엣지를 0.002 mm 넘는다" in k.message                       # 보이는 넘침은 그대로 소수 셋째 자리
+
+
 def test_size_larger_than_support_block():
     issues = validate_package(pkg2(top=(15.0, 4.0), dx=0.0))
     assert paths(issues) == ["package.blocks[1].length_mm"]
@@ -136,6 +148,10 @@ def test_first_block_rules_and_on_block_range():
     bad0 = dataclasses.replace(p, blocks=(Block("base", 13.0, 12.0, 0, 1.0, 0.0), p.blocks[1]))
     got = paths(validate_package(bad0))
     assert {"package.blocks[0].on_block", "package.blocks[0].offset_x_mm", "package.blocks[0].length_mm"} <= set(got)
+    only_y = dataclasses.replace(p, blocks=(Block("base", 14.0, 12.0, -1, 0.0, 1.0), p.blocks[1]))
+    assert paths(validate_package(only_y)) == ["package.blocks[0].offset_y_mm"]   # 넘친 필드 경로 그대로
+    both = dataclasses.replace(p, blocks=(Block("base", 14.0, 12.0, -1, 0.5, 1.0), p.blocks[1]))
+    assert paths(validate_package(both)) == ["package.blocks[0].offset_x_mm", "package.blocks[0].offset_y_mm"]
     self_ref = dataclasses.replace(p, blocks=(p.blocks[0], dataclasses.replace(p.blocks[1], on_block=1)))
     assert paths(validate_package(self_ref)) == ["package.blocks[1].on_block"]
 
@@ -213,11 +229,13 @@ def test_two_block_coordinates_and_jig_heights(ori, line):
 
 
 def test_punch_height_uses_blocks_within_radius():
-    # top이 가압선 [−1, 1]에서 떨어져 있으면 바닥 블록 윗면 기준
-    g = build_geometry(pkg2(dx=-3.0, top=(4.0, 4.0)), setup())         # top x ∈ [−5, −1]: x−R = −1에 닿음
-    assert next(j for j in g.jigs if j.role == "punch").center_z == pytest.approx(0.5 + 1.01)
-    g = build_geometry(pkg2(dx=-3.5, top=(4.0, 4.0)), setup())         # [−5.5, −1.5]
-    assert next(j for j in g.jigs if j.role == "punch").center_z == pytest.approx(0.2 + 1.01)
+    # 중심 z = max_b(top_b + √(R² − d_b²)) + gap(보완 12-14). R = 1, gap = 0.01, 가압선 x = 0, 바닥 윗면 0.2, top 0.5
+    def pz(p: PackageSpec) -> float:
+        return next(j for j in build_geometry(p, setup()).jigs if j.role == "punch").center_z
+    assert pz(pkg2(dx=-3.0, top=(4.0, 4.0))) == pytest.approx(0.2 + 1.01)   # top x ∈ [−5, −1]: d = R → 0.5 < 1.2
+    assert pz(pkg2(dx=-3.5, top=(4.0, 4.0))) == pytest.approx(0.2 + 1.01)   # [−5.5, −1.5]: 창 밖
+    assert pz(pkg2(dx=-2.5, top=(4.0, 4.0))) == pytest.approx(0.5 + math.sqrt(0.75) + 0.01)   # [−4.5, −0.5]
+    assert pz(pkg2(dx=-2.0, top=(4.0, 4.0))) == pytest.approx(0.5 + 1.01)   # [−4, 0]: x를 덮는다
 
 
 def test_rear_support_line_step_rejected():
@@ -240,13 +258,14 @@ def test_four_point_unequal_heights_rejected():
 
 
 def test_front_punch_over_block_edge_is_warning_only():
-    p = pkg2(dx=2.0, top=(3.0, 4.0))                                    # top x ∈ [0.5, 3.5]: 엣지 0.5 ∈ [−1, 1]
+    p = pkg2(dx=2.0, top=(3.0, 4.0))                                    # top x ∈ [0.5, 3.5]: 엣지 0.5 ∈ (−1, 1)
     (w,) = setup_warnings(p, setup())
     assert w.severity == "warning" and w.message.startswith("가압선이 블록 모서리에 걸린다")
     assert w.path == "package.blocks[1]"
     assert validate_setup(p, setup()) == []
     assert build_geometry(p, setup())                                   # 검사 실패 아님
     assert setup_warnings(pkg2(), setup()) == []
+    assert setup_warnings(pkg2(dx=-3.0, top=(4.0, 4.0)), setup()) == []      # 엣지 = x − R: 열린 구간 밖
     assert validate_setup(p, setup(orientation="rear")) == []
     assert setup_warnings(p, setup(orientation="rear")) == []           # 후면은 경고 없음
 
@@ -321,6 +340,124 @@ def test_block_mesh_along_length_and_four_point(line):
     assert m4.ok, [c for c in m4.checks if not c.passed]
 
 
+def _bend_block(line: str, name: str, x0: float, x1: float, y_off: float, y_size: float, on: int = 0) -> Block:
+    """굽힘 좌표 x 범위 [x0, x1], y 중심 오프셋으로 블록을 만든다(along_length는 PKG x·y가 굽힘 y·x)."""
+    sx, xc = x1 - x0, (x0 + x1) / 2.0
+    if line == "along_width":
+        return Block(name, sx, y_size, on, xc, y_off)
+    return Block(name, y_size, sx, on, y_off, xc)
+
+
+def _tower(line: str, x0: float, x1: float) -> PackageSpec:
+    """2블록 탑: 바닥(윗면 0.2) 위 top(die 0.1 + emc 0.2, 윗면 0.5)이 굽힘 x ∈ [x0, x1]."""
+    return PackageSpec("pkg_t", 14.0, 12.0,
+                       (Layer("sub", 0.2, "die"), Layer("top_die", 0.1, "die", block=1),
+                        Layer("top_emc", 0.2, "emc", block=1)),
+                       blocks=(Block("base", 14.0, 12.0), _bend_block(line, "top", x0, x1, 1.0, 4.0)))
+
+
+def _side_by_side(line: str, a: tuple[float, float], b: tuple[float, float]) -> PackageSpec:
+    """바닥 위 나란히 3블록: a(윗면 0.5)·b(0.45)는 같은 띠, c(0.3)는 다른 띠에서 가압선을 덮는다."""
+    return PackageSpec("pkg_s", 14.0, 12.0, (
+        Layer("sub", 0.2, "die"), Layer("a_die", 0.1, "die", block=1), Layer("a_emc", 0.2, "emc", block=1),
+        Layer("b_emc", 0.25, "emc", block=2), Layer("c_die", 0.1, "die", block=3)),
+        blocks=(Block("base", 14.0, 12.0), _bend_block(line, "a", *a, -3.0, 4.0),
+                _bend_block(line, "b", *b, -3.0, 4.0), _bend_block(line, "c", -3.0, 3.0, 3.0, 4.0)))
+
+
+def _arc_clearances(m, g) -> list[tuple[float, float]]:
+    """가압 원통마다 (메쉬 시편 절점 기준, 해석 윤곽 기준) 원호와 시편의 실제 최소 연직 간격.
+    해석 윤곽: 굽힘 x에서 그 x를 덮는(닫힌 구간) 블록 윗면의 최댓값. 블록 윗면 조각마다 최솟값은 x 또는 엣지에서 나온다."""
+    sn = m.nodes[np.unique(m.elements[m.element_part_ids < 100]) - 1]
+    out = []
+    for cyl in (j for j in g.jigs if j.role == "punch"):
+        x, zc, r = cyl.center_x, cyl.center_z, cyl.radius
+        near = sn[np.abs(sn[:, 0] - x) <= r + 1e-9]
+        mesh_gap = float((zc - np.sqrt(np.maximum(0.0, r * r - (near[:, 0] - x) ** 2)) - near[:, 2]).min())
+        xs = np.concatenate([np.linspace(x - r, x + r, 2001), [x],
+                             [e for b in g.blocks for e in (b.x0, b.x1) if x - r <= e <= x + r]])
+        h = np.array([max(b.layer_z[-1] for b in g.blocks if b.x0 <= v <= b.x1) for v in xs])
+        true_gap = float((zc - np.sqrt(np.maximum(0.0, r * r - (xs - x) ** 2)) - h).min())
+        out.append((mesh_gap, true_gap))
+    return out
+
+
+_EDGE_CASES = {
+    # 이름: (PKG, 전면 경고 블록 이름) — 가압선 x = 0, R = 1
+    "tower_edge_inside": (lambda ln: _tower(ln, 0.5, 3.5), ["top"]),        # 엣지 0.5 ∈ (−1, 1), x를 안 덮음
+    "tower_edge_at_plus_r": (lambda ln: _tower(ln, 1.0, 3.5), []),          # 엣지 = x + R
+    "tower_edge_at_minus_r": (lambda ln: _tower(ln, -3.5, -1.0), []),       # 엣지 = x − R
+    "side_edges_inside": (lambda ln: _side_by_side(ln, (-3.5, -0.6), (0.5, 3.5)), ["a", "b"]),
+    "side_edges_at_r": (lambda ln: _side_by_side(ln, (-3.5, -1.0), (1.0, 3.5)), []),
+}
+
+
+@pytest.mark.parametrize("ori", ["front", "rear"])
+@pytest.mark.parametrize("line", ["along_width", "along_length"])
+@pytest.mark.parametrize("case", list(_EDGE_CASES))
+def test_punch_over_block_edge_mesh_passes_with_true_gap(case, line, ori):
+    """가압선이 블록 모서리에 걸려도(엣지가 (x − R, x + R) 안, 엣지 = x ± R) 메쉬 검사가 모두 통과하고
+    원호와 시편의 실제 최소 간격 = initial_gap이다(보완 12-14)."""
+    make, warn = _EDGE_CASES[case]
+    p, s = make(line), setup(orientation=ori, bend_line=line)
+    g = build_geometry(p, s)
+    m = mesh_hexa(g, SPEC)
+    assert m.ok, [c for c in m.checks if not c.passed]
+    gap = g.initial_gap_mm
+    assert _check(m, "mid_span_gap").value <= 1e-9
+    for mesh_gap, true_gap in _arc_clearances(m, g):
+        assert abs(mesh_gap - gap) <= 1e-9 and abs(true_gap - gap) <= 1e-9
+    got = [w.path for w in setup_warnings(p, s)]
+    names = [b.name for b in p.blocks]
+    assert got == ([f"package.blocks[{names.index(n)}]" for n in warn] if ori == "front" else [])
+
+
+def test_block_dominating_at_exactly_x_plus_r_counts_in_gap():
+    # R = 0.25: top 엣지 = x + R이고 top 윗면(0.5)이 바닥 + R(0.45)보다 높다 → 중심 z = 0.5 + gap,
+    # 최소 간격은 원호 끝(x + R)의 top 모서리에서 난다(형상의 닫힌 구간 규칙과 같은 경계)
+    s = setup(jig_overrides=(("punch_radius_mm", 0.25),))
+    p = _tower("along_width", 0.25, 3.5)
+    g = build_geometry(p, s)
+    assert next(j for j in g.jigs if j.role == "punch").center_z == pytest.approx(0.5 + 0.01)
+    assert setup_warnings(p, s) == []
+    m = mesh_hexa(g, SPEC)
+    assert m.ok, [c for c in m.checks if not c.passed]
+    ((mesh_gap, true_gap),) = _arc_clearances(m, g)
+    assert mesh_gap == pytest.approx(0.01, abs=1e-9) and true_gap == pytest.approx(0.01, abs=1e-9)
+
+
+@pytest.mark.parametrize("ori", ["front", "rear"])
+def test_four_point_punches_over_block_edges(ori):
+    line = "along_width"                                                # 4점굽힘은 굽힘선 기본값만 쓴다
+    s = setup("bending.4point@1", orientation=ori)                     # 가압선 x = ±2.5, R = 1
+    p = _tower(line, -1.9, 1.9)                                         # 두 엣지가 각 창 안, d = 0.6으로 같다
+    g = build_geometry(p, s)
+    zl, zr = [j.center_z for j in g.jigs if j.role == "punch"]
+    assert zl == pytest.approx(0.5 + (1.0 if ori == "rear" else 0.8) + 0.01) and zr == pytest.approx(zl)
+    m = mesh_hexa(g, SPEC)
+    assert m.ok, [c for c in m.checks if not c.passed]
+    for mesh_gap, true_gap in _arc_clearances(m, g):
+        assert abs(mesh_gap - 0.01) <= 1e-9 and abs(true_gap - 0.01) <= 1e-9
+    uneven = _tower(line, -1.9, 2.0)                                    # d = 0.6 / 0.5: 중심 z 차이 ≈ 0.066 mm
+    if ori == "rear":                                                   # 후면은 바닥 블록이 가압선을 향해 높이가 같다
+        assert build_geometry(uneven, s)
+        return
+    with pytest.raises(MatfitError) as e:
+        build_geometry(uneven, s)
+    assert e.value.code == ErrorCode.INVALID_INPUT
+    assert any(i.message.startswith("4점 가압선 아래 높이가 다르다") for i in e.value.issues)
+
+
+def test_four_point_height_tolerance_is_1e6():
+    s = setup("bending.4point@1")
+    g = build_geometry(_tower("along_width", -1.9, 1.9 + 4e-7), s)     # 중심 z 차이 ≈ 3e-7 mm: 허용
+    zl, zr = [j.center_z for j in g.jigs if j.role == "punch"]
+    assert 1e-7 < abs(zl - zr) < 1e-6
+    with pytest.raises(MatfitError) as e:                               # ≈ 3e-6 mm: INVALID
+        build_geometry(_tower("along_width", -1.9, 1.9 + 4e-6), s)
+    assert any(i.message.startswith("4점 가압선 아래 높이가 다르다") for i in e.value.issues)
+
+
 def test_sliver_edge_line_not_inserted():
     near = PackageSpec("s", 14.0, 4.0, (Layer("lo", 0.2, "die"), Layer("hi", 0.2, "emc", block=1)),
                        blocks=(Block("base", 14.0, 4.0), Block("top", 13.94, 3.0, 0)))   # 엣지 ±6.97: 바닥 엣지와 0.03
@@ -333,6 +470,23 @@ def test_sliver_edge_line_not_inserted():
     assert np.diff(base_x).min() >= 0.5 * SPEC.target_size_x_mm - 1e-9
     base_y = _lines(m, 1, 1)
     assert 0.5 in base_y and 3.5 in base_y                               # 0.5 mm(= 0.5 × target_y)는 넣는다
+    # 선을 뺀 경우 일부만 덮인 바닥 윗면 요소면은 specimen_top에 남는다(보완 12-14):
+    # 해석값 ≤ 드러난 윗면 면적 ≤ 해석값 + 부분 덮임 요소면 면적
+    top = g.blocks[1]
+    q = m.nodes[next(x for x in m.segment_sets if x.name == "specimen_top").segments - 1]
+    up = np.cross(q[:, 2] - q[:, 0], q[:, 3] - q[:, 1])[:, 2] > 0
+    on_base = up & np.all(np.abs(q[:, :, 2] - g.blocks[0].layer_z[-1]) <= 1e-9, axis=1)
+    fx0, fx1, fy0, fy1 = q[:, :, 0].min(1), q[:, :, 0].max(1), q[:, :, 1].min(1), q[:, :, 1].max(1)
+    overlap = ((np.minimum(fx1, top.x1) - np.maximum(fx0, top.x0) > 1e-9)
+               & (np.minimum(fy1, top.y1) - np.maximum(fy0, top.y0) > 1e-9))
+    partial = on_base & overlap
+    assert partial.any()                                                # 완전히 덮인 면은 빠지고 부분 덮임만 남음
+    assert not (partial & (fx0 >= top.x0 - 1e-9) & (fx1 <= top.x1 + 1e-9)
+                & (fy0 >= top.y0 - 1e-9) & (fy1 <= top.y1 + 1e-9)).any()
+    partial_area = float(((fx1 - fx0) * (fy1 - fy0))[partial].sum())
+    analytic = 14.0 * 4.0
+    area = _area(m, "specimen_top", 1)
+    assert analytic < area <= analytic + partial_area + 1e-9
     far = dataclasses.replace(near, blocks=(near.blocks[0], Block("top", 13.0, 3.0, 0)))
     mf = mesh_hexa(build_geometry(far, setup()), SPEC)
     fx = _lines(mf, 1, 0)
@@ -466,6 +620,33 @@ def test_mock_block_ei_at_punch_section():
     # 4점은 중앙 단면
     d4 = _deck_payload(_sim_case(pkg2(), setup("bending.4point@1")))
     assert d4["geometry"]["section_x"] == 0.0
+
+
+def _section_ei(rects) -> float:
+    ea = sum(e * w * (z1 - z0) for e, w, z0, z1 in rects)
+    zn = sum(e * w * (z1 - z0) * (z0 + z1) / 2 for e, w, z0, z1 in rects) / ea
+    return sum(e * (w * (z1 - z0) ** 3 / 12 + w * (z1 - z0) * ((z0 + z1) / 2 - zn) ** 2) for e, w, z0, z1 in rects)
+
+
+def test_mock_block_ei_siblings_touching_at_punch_line_not_doubled():
+    from ap_pkg_matfit.infrastructure.solvers.mock import _bending_ei, _deck_payload
+    from tests.fixtures.lsdyna_cases import BASE
+    e_die, e_emc = BASE["die.static_e"], BASE["emc.static_e"]
+    s = setup()
+    # pkg3: a x ∈ [−3, 0], b x ∈ [0, 3]가 가압선 x = 0에서 맞닿음, c x ∈ [−3, 3]
+    d = _deck_payload(_sim_case(pkg3(), s))
+    assert d["geometry"]["section_x"] == 0.0
+    base = [(e_die, 12.0, 0.0, 0.2)]
+    a = [(e_die, 4.0, 0.2, 0.3), (e_emc, 4.0, 0.3, 0.45)]
+    b = [(e_emc, 4.0, 0.2, 0.4)]
+    c = [(e_die, 4.0, 0.2, 0.3), (e_emc, 4.0, 0.3, 0.5)]
+    want = (_section_ei(base + a + c) + _section_ei(base + b + c)) / 2.0      # EI(x − ε)·EI(x + ε) 평균
+    got = _bending_ei(d)
+    assert got == pytest.approx(want, rel=1e-12)
+    assert got != pytest.approx(_section_ei(base + a + b + c), rel=1e-3)      # a·b 폭을 같은 띠에 두 번 세지 않음
+    # 가압선이 블록 하나 안을 지나면 x ± ε 두 단면이 같아 값이 그대로다
+    assert _bending_ei(_deck_payload(_sim_case(pkg2(), s))) == pytest.approx(
+        _section_ei([(e_die, 12.0, 0.0, 0.2), (e_die, 4.0, 0.2, 0.3), (e_emc, 4.0, 0.3, 0.5)]), rel=1e-12)
 
 
 def test_no_block_payload_has_no_block_keys():
