@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Sequence
 
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
+from ap_pkg_matfit.infrastructure.files.gui_log import redirect_missing_stdio
 from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
 from ap_pkg_matfit.ui.recent_projects import is_project_dir, startup_project
 
@@ -48,6 +49,7 @@ def _ensure_worker_for_pending(app: App) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    redirect_missing_stdio()   # pythonw(바로가기 실행): 오류를 gui.log로
     parser = argparse.ArgumentParser(prog="matfit-gui", description="AP PKG MatFit GUI")
     parser.add_argument("--project", default=None,
                         help="열 프로젝트 폴더. 생략하면 현재 폴더가 프로젝트일 때 현재 폴더, "
@@ -62,8 +64,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     from ap_pkg_matfit.ui.main_window import MainWindow
 
     from ap_pkg_matfit.ui.theme import apply_theme
+    from ap_pkg_matfit.ui.app_icon import app_icon, set_windows_app_id
 
+    set_windows_app_id()   # QApplication 전에: 작업 표시줄이 python 대신 앱 아이콘으로 묶이게
     qapp = QApplication.instance() or QApplication(sys.argv[:1])
+    qapp.setWindowIcon(app_icon())
     apply_theme(qapp)
     state: dict[str, object] = {}
 
