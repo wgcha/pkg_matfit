@@ -68,3 +68,25 @@ def test_extra_columns_toggle(make_window, tmp_path) -> None:  # noqa: ANN001
     assert not mt.table.isColumnHidden(col)
     mt.extra_check.setChecked(False)
     assert mt.table.isColumnHidden(col)
+
+
+def test_material_cell_editable_by_typing(make_window, tmp_path, pump) -> None:  # noqa: ANN001
+    """실제 입력 경로: 칸을 고르고 숫자를 치면 편집기가 열리고 값이 바뀐다(읽기 전용 표 회귀 방지)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QAbstractItemView
+
+    from ap_pkg_matfit.ui.pages.material_table import PARAMS
+    _app, page = _page(make_window, tmp_path)
+    mt = page.material_table
+    t = mt.table
+    col = 2 + PARAMS.index("static_e")
+    t.setFocus()
+    t.setCurrentCell(0, col)
+    QTest.keyClick(t, Qt.Key_1)                          # 첫 키로 편집기가 열린다
+    assert t.state() == QAbstractItemView.EditingState
+    QTest.keyClicks(t.focusWidget(), "2345")
+    QTest.keyClick(t.focusWidget(), Qt.Key_Return)
+    pump(lambda: False, 0.1)
+    assert t.item(0, col).text() == "12345"
+    assert not mt.is_default(t.item(0, 0).text(), "static_e")
