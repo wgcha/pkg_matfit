@@ -67,6 +67,7 @@ class MainWindow(QMainWindow):
         self.pages["auto"].run_selected.connect(lambda rid: self.attach_run(rid, 0))
         self.pages["env"].project_open_requested.connect(self.project_open_requested)
         self.pages["env"].adaptive_changed.connect(self.pages["stage"].adaptive_check.setChecked)
+        self.pages["env"].profile_changed.connect(self.pages["stage"].project_profile_changed)
         self.pages["data"].project_changed.connect(self.pages["model"].reload_project)
         self.pages["data"].project_changed.connect(self.pages["stage"].cases_changed)
         self.pages["model"].chit.recipe_confirmed.connect(lambda *_a: self.pages["data"].refresh_cases())

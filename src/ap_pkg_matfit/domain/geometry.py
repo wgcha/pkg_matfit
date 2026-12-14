@@ -209,6 +209,14 @@ def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
     return issues
 
 
+def validate_setup(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
+    """메쉬 없이 시험 설정이 이 PKG에 맞는지만 검사한다(지그 치수·span·스팬 이동 등). PKG 자체 문제는 뺀다."""
+    if pkg.kind != "layered":
+        return []
+    own = set(validate_package(pkg))
+    return [i for i in _validate(pkg, setup) if i not in own]
+
+
 def _orient_layers(layers: tuple[Layer, ...], orientation: str) -> tuple[Layer, ...]:
     """rear: 층 순서를 뒤집고 접합 플래그를 새 순서의 '아래층과의 경계'에 맞게 옮긴다."""
     if orientation != "rear" or len(layers) < 2:

@@ -15,7 +15,7 @@ from ap_pkg_matfit.domain.curves import (
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.domain.materials import (
-    LockedMaterialSet, MaterialModel, ParameterSet, check_key_overlap, make_lock, merge_with_lock,
+    LockedMaterialSet, MaterialModel, MaterialState, ParameterSet, check_key_overlap, make_lock, merge_with_lock,
     verify_lock,
 )
 from ap_pkg_matfit.domain.objectives import (
@@ -31,14 +31,15 @@ from ap_pkg_matfit.domain.specimens import ObservationSet
 from ._codec import decode
 from ._snapshot import load_plan, run_dir
 from .package_import import package_mesh_loader
-from .evaluations import BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context
+from .evaluations import (BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
+                          material_rate)
 from .events import MessageCode, NewEvent, RunStatus
 from .ports import (
     CardContext, CheckpointPointer, Claim, Clock, JobHandle, JobRecord, JobState, ProfileCatalog,
     ProjectFiles, RunStore, RunUpdate, SimulationCase, SolverComponents, _cached_mesh_fingerprint,
 )
 from .project_service import load_observation
-from .recipe_compiler import RunPlan, StagePlan
+from .recipe_compiler import RunPlan, StagePlan, in_comparison_set, rank_label
 from .registry import Registry
 from .rig_recipes import CHIT_TEST_ID, card_context_for
 from .solver_check import CaseCheck, StageCheck, compare_curves, metric_pairs
@@ -308,7 +309,7 @@ class RunExecutor:
         comps = self._components(plan)
         builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map(),
                                package_mesh=package_mesh_loader(self._files))
-        material = self._model(plan).resolve(plan.baseline, plan.material_modes)
+        mat_model = self._model(plan)
         cctx = self._card_context(plan)
         ctx.planned = len(plan.stages)
         for st in plan.stages:
@@ -325,6 +326,7 @@ class RunExecutor:
                 "parts": mesh.parts, "layer_z": built.geometry.layer_z, "jigs": built.geometry.jigs,
                 "flexure": built.geometry.flexure,
             }, kind="model_summary")
+            material = mat_model.resolve(plan.baseline, plan.material_modes, material_rate(built.case.test_id))
             sc = SimulationCase(built.model_id, built.case, built.setup, built.geometry, built.mesh,
                                 material, card_context_for(cctx, builder.recipe_for(built.case)))
             comps.deck_builder.build(sc, built.setup.output_request, WorkspaceRef(target))
@@ -542,7 +544,7 @@ class RunExecutor:
     def _requests(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, candidate_id: str, params: ParameterSet,
                   models: dict[str, BuiltModel], model: MaterialModel, cctx: CardContext, ledger: _Ledger,
                   lock: LockedMaterialSet | None) -> list[EvalRequest]:
-        material = model.resolve(params, plan.material_modes)
+        by_rate: dict[str, MaterialState] = {}     # 시험 속도별(정적 static_e·동적 dynamic_e) 한 번씩 해석
         recipes = plan.rig_recipe_map()
         out = []
         for case in st.cases:
@@ -552,7 +554,10 @@ class RunExecutor:
             ledger.register(job_id, st.stage_id, candidate_id, case.case_id, ws)
             # 요청별 카드 컨텍스트: chit 케이스는 시험 레시피 MID 기저(model.k와 같은 매핑)
             rcp = recipes.get(case.test_recipe_hash or "") if case.test_id == CHIT_TEST_ID else None
-            out.append(EvalRequest(job_id, models[case.case_id], material, card_context_for(cctx, rcp),
+            rate = material_rate(case.test_id)
+            if rate not in by_rate:
+                by_rate[rate] = model.resolve(params, plan.material_modes, rate)
+            out.append(EvalRequest(job_id, models[case.case_id], by_rate[rate], card_context_for(cctx, rcp),
                                    WorkspaceRef(ws),
                                    locked_keys=lock.keys if lock else (),
                                    lock_static_hash=lock.static_hash if lock else None))
@@ -755,13 +760,13 @@ class RunExecutor:
         for cs in plan.comparison_sets:
             entries = []
             for c, o in by_case.values():
-                if c.comparison_group != cs.set_id:
+                if not in_comparison_set(c, cs.set_id):
                     continue
                 geom = models[c.case_id].geometry.flexure
                 curve_name = models[c.case_id].profile.curve
                 observed = _metric_of(obs[c.case_id].target, cs.metric, geom)
                 sim = o.result.curve(curve_name) if (o.status == "finished" and o.result) else None
-                entries.append(RankEntry(c.specimen_id, observed, _metric_of(sim, cs.metric, geom)))
+                entries.append(RankEntry(rank_label(c, cs.set_id), observed, _metric_of(sim, cs.metric, geom)))
             group = ComparisonSet(cs.set_id, cs.condition_id, cs.metric, cs.better, tuple(entries),
                                   cs.tie_tolerance)
             ranks.append(compare_rank(group))

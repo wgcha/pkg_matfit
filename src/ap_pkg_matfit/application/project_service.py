@@ -16,7 +16,7 @@ from ap_pkg_matfit.domain.curves import (
     compute_instrument_qc, detect_failure,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package
+from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package, validate_setup
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.materials import ParameterSet, ParameterSpec
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, key_bounds
@@ -40,6 +40,59 @@ _STANDARD_GAP_MM = 0.01          # 표준 지그 초기 간극(덮어쓰기 불�
 _JIG_KINDS = (("3point", "three_point"), ("4point", "four_point"), ("chit", "chit_impact"),
               ("impact", "compact_impact"))
 _CHIT_TEST_ID = "impact.chit@1"
+# plastic_erosion 침식 파라미터 이름(재료 키 `<mat>.<name>`의 name). plastic 모드 재료에서는 카드에 쓰이지 않는다.
+EROSION_PARAMS = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
+
+
+_SWIFT = ("swift_k", "swift_e0", "swift_n")
+_HS = ("hs_sat", "hs_m", "hs_p")
+
+
+def law_key_conflict(name: str, mat: str, baseline: Mapping[str, float], mode: str) -> str:
+    """후보 목록용 규칙 검사(키 하나): 기준값의 경화식 계수·재료 모드와 함께 쓸 수 없는 키면 이유, 아니면 "".
+    (여러 키 조합 판정은 컴파일러가 `fit_key_conflicts`로 한다.)"""
+    if mode == "plastic" and name in EROSION_PARAMS:
+        return "plastic 모드 재료는 침식 키가 카드에 쓰이지 않음(PKG 재료 모드를 plastic_erosion으로)"
+    sw = any(f"{mat}.{n}" in baseline for n in _SWIFT)
+    hs = any(f"{mat}.{n}" in baseline for n in _HS)
+    if name == "etan" and (sw or hs):
+        return "경화식 계수가 있는 재료는 etan을 쓸 수 없음(이선형 또는 경화 곡선 중 하나)"
+    if name == "sigma_y" and sw and not hs:
+        return "Swift 경화식 재료의 초기 항복은 K·ε0^n이라 sigma_y를 탐색할 수 없음"
+    return ""
+
+
+def fit_key_conflicts(model: object, baseline: ParameterSet, modes: Mapping[str, str], keys: Sequence[str],
+                      probe: Mapping[str, float]) -> dict[str, str]:
+    """탐색해도 소용없거나 실행에서 실패할 피팅 키 → 이유. 탐색 범위 계산과 무관한 판정 전용 검사다.
+
+    - plastic 모드 재료의 침식 키: 카드에 쓰이지 않는다(규칙 검사).
+    - 기준값에 후보 값(`probe`: 기준값 또는 범위 가운데)을 넣어 재료 모델로 한 번 해석해, 그 키 자체가 원인인
+      오류(예: 경화식 재료의 sigma_y·etan)가 나면 그 메시지. 기준값만으로도 나는 오류는 키 탓으로 보지 않는다.
+      `probe`에는 `keys` 밖의 함께 탐색할 키 값을 넣어도 된다(판정은 `keys`만)."""
+    out: dict[str, str] = {}
+    for k in keys:
+        mat, _, name = k.partition(".")
+        if modes.get(mat) == "plastic" and name in EROSION_PARAMS:
+            out[k] = "plastic 모드 재료는 침식 키가 카드에 쓰이지 않음(PKG 재료 모드를 plastic_erosion으로)"
+    rest = [k for k in keys if k not in out and k in probe]
+    resolve = getattr(model, "resolve", None)
+    if resolve is None or not rest:
+        return out
+    mode_pairs = tuple(sorted(modes.items()))
+
+    def paths(values: ParameterSet) -> dict[str, str]:
+        try:
+            resolve(values, mode_pairs)
+        except MatfitError as e:
+            return {i.path: i.message for i in e.issues}
+        return {}
+    base = paths(baseline)
+    got = paths(baseline.merged(ParameterSet.of({k: float(v) for k, v in probe.items()})))
+    for k in rest:
+        if k in got and k not in base:
+            out[k] = got[k]
+    return out
 
 
 def _invalid(msg: str, path: str = "") -> MatfitError:
@@ -194,6 +247,9 @@ class ProjectService:
         self.last_recipe_refs: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
         self._join_recipes: object | None = None       # (files, case_id, test_id) → 넣은 내역, bootstrap이 붙인다
         self.last_recipe_joins: tuple[tuple[str, tuple[str, ...]], ...] = ()
+        self._retarget_profiles: object | None = None  # (files, old, new) → 바꾼 레시피 경로, bootstrap이 붙인다
+        self.last_end_time_kept: tuple[str, ...] = ()   # 마지막 시험 레시피 연결에서 직접 정한 종료 시간을 지킨 케이스
+        self.last_profile_retargets: tuple[str, ...] = ()
 
     # -------------------------------------------------------------- 매니페스트
 
@@ -347,6 +403,19 @@ class ProjectService:
                                    label=name))
         return tuple(out)
 
+    def dataset_shared_from(self, case_id: str) -> str | None:
+        """케이스 데이터셋이 다른 케이스에 등록된 것(케이스 복제로 공유)이면 그 케이스 ID, 아니면 None."""
+        import json
+
+        case = self.load().case(case_id)
+        if case is None or case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
+            return None
+        try:
+            owner = json.loads(self._files.read_bytes(dataset_meta_path(case.dataset_id))).get("case_id")
+        except (MatfitError, ValueError, AttributeError):
+            return None
+        return str(owner) if owner and owner != case_id else None
+
     def observation(self, case_id: str) -> ObservationSet:
         case = self.load().case(case_id)
         if case is None:
@@ -444,6 +513,21 @@ class ProjectService:
             return replace(m, cases=tuple(case if c.case_id == case.case_id else c for c in m.cases))
         return self._mutate(fn)
 
+    def case_geometry_issues(self, case_id: str) -> tuple[Issue, ...]:
+        """케이스 시험 설정(지그·span·스팬 이동)이 그 PKG에 맞는지 메쉬 없이 검사한다(저장 때 바로 알림용).
+        PKG = 케이스 시편의 패키지(없으면 첫 패키지)."""
+        m = self.load()
+        c = m.case(case_id)
+        if c is None or not m.packages:
+            return ()
+        sp = next((s for s in m.specimens if s.specimen_id == c.specimen_id), None)
+        pkg = (m.package(sp.package_id) if sp is not None else None) or m.packages[0]
+        try:
+            setup = self._registry.get("test", c.test_id).setup(c)  # type: ignore[attr-defined]
+        except MatfitError as e:
+            return tuple(e.issues) or (Issue(e.code, "case", e.message),)
+        return tuple(validate_setup(pkg, setup))
+
     def update_package(self, package: PackageSpec) -> ProjectManifest:
         issues: list[Issue] = list(validate_package(package))
         try:
@@ -530,10 +614,26 @@ class ProjectService:
             bad = sorted(c.case_id for c in m.cases if c.case_id in ids and c.test_id != _CHIT_TEST_ID)
             if bad:
                 raise _invalid(f"impact.chit@1 케이스가 아니어서 시험 레시피를 연결할 수 없다: {bad}", "case_ids")
+            # 연결하면 케이스 방향(orientation)을 레시피 side로 맞춘다(방향이 다르면 컴파일에서 막히므로)
             return replace(m, cases=tuple(
-                replace(c, test_recipe_id=recipe.recipe_id, test_recipe_hash=recipe.recipe_hash)
+                replace(c, test_recipe_id=recipe.recipe_id, test_recipe_hash=recipe.recipe_hash,
+                        orientation=recipe.chit.side)
                 if c.case_id in ids else c for c in m.cases))
-        return self._mutate(fn)
+        m = self._mutate(fn)
+        # 데이터가 있으면 새 레시피 팁 간극으로 종료 시간을 다시 계산한다(속도가 없는 등 계산할 수 없으면 그대로).
+        # 사용자가 직접 정한 종료 시간(end_time_manual)은 그대로 둔다(`last_end_time_kept`).
+        kept: list[str] = []
+        for cid in case_ids:
+            c = m.case(cid)
+            if c is not None and c.end_time_manual:
+                kept.append(cid)
+            elif c is not None and c.dataset_id is not None:
+                try:
+                    self.apply_auto_end_time(cid)
+                except MatfitError:
+                    pass
+        self.last_end_time_kept = tuple(kept)
+        return self.load()
 
     def link_bend_recipe(self, case_ids: Sequence[str], recipe_id: str | None,
                          recipe_hash: str | None = None) -> ProjectManifest:
@@ -612,15 +712,19 @@ class ProjectService:
                 raise _invalid(f"기준 파라미터 오류: {k!r}={v!r}", f"baseline.{k}")
         return self._mutate(lambda m: replace(m, baseline=m.baseline.merged(ParameterSet.of(values))))
 
-    def fit_key_options(self, role: str) -> tuple["FitKeyOption", ...]:
+    def fit_key_options(self, role: str, package_id: str | None = None) -> tuple["FitKeyOption", ...]:
         """4번 피팅 키 목록: 시험 조합과 무관하게 항상 PKG 재료(적층 층·가져온 모델 연결) × 재료 모델의 모든 파라미터.
         재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic)에서 탐색할 수 없는 키는 빼지 않고
-        `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드). 범위 = 탐색 범위 또는 모델 한계."""
+        `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 범위 = 탐색 범위 또는
+        모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의 재료만 후보로 낸다(다른 PKG 재료는 숨김)."""
         m = self.load()
         specs = self.material_specs()
         mats: set[str] = set()
         modes: dict[str, str] = {}
-        for p in m.packages:
+        pkgs = m.packages
+        if package_id is not None and m.package(package_id) is not None:
+            pkgs = (m.package(package_id),)  # type: ignore[assignment]
+        for p in pkgs:
             mats |= {la.material for la in p.layers if la.material}
             imp = getattr(p, "imported", None)
             if imp is not None:
@@ -644,6 +748,8 @@ class ProjectService:
                     why = f"{stage_ko.get(sr, sr)}에서 탐색"
                 else:
                     why = ""
+                if not why:
+                    why = law_key_conflict(name, mat, base, modes.get(mat, "auto"))
                 kb = m.key_bounds(k, spec)  # type: ignore[arg-type]
                 out.append(FitKeyOption(k, spec.unit, kb.lower, kb.upper,  # type: ignore[attr-defined]
                                         spec.description, k in base, sr, why, kb.source))  # type: ignore[attr-defined]
@@ -675,6 +781,26 @@ class ProjectService:
         return self._mutate(lambda m: replace(m, search_bounds=tuple(sorted(out)), bounds_auto=True))
 
     # -------------------------------------------------------------- 실행 프로필 덮어쓰기
+
+    def set_default_profile(self, profile_id: str) -> ProjectManifest:
+        """프로젝트 기본 실행 프로필(1. 환경에서 고른 것). 없는 프로필이면 NOT_FOUND.
+
+        레시피 `execution_profile`이 프로젝트 기본보다 앞서므로, 예전 기본(또는 빈 값)을 적어 둔 프로젝트 레시피도
+        새 기본으로 고친다(템플릿 레시피 등, 4번 계획을 열지 않아도 실행에 반영). 다른 프로필을 고른 레시피는 그대로.
+        고친 레시피 = `last_profile_retargets`."""
+        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
+            raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "default_profile")
+        self._catalog.execution(profile_id)
+        old = self.load().default_profile or ""
+        m = self._mutate(lambda m: m if m.default_profile == profile_id
+                         else replace(m, default_profile=profile_id))
+        self.last_profile_retargets = ()
+        if old != profile_id and callable(self._retarget_profiles):
+            self.last_profile_retargets = tuple(self._retarget_profiles(self._files, old, profile_id))
+        return m
+
+    def attach_profile_retargeter(self, fn: object) -> None:
+        self._retarget_profiles = fn
 
     def execution_overrides(self, profile_id: str) -> Mapping[str, object]:
         if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
@@ -716,7 +842,8 @@ class ProjectService:
                      end_indices: Sequence[int | None] = (), band: BandSpec = BandSpec(),
                      update_end_time: bool = True, append: bool = False) -> ObservationSet:
         """시험 표 파일을 케이스 데이터셋으로 등록한다. append=True면 기존 반복 곡선 뒤에 덧붙인 새 데이터셋을,
-        False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다)."""
+        False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다).
+        복제로 다른 케이스의 데이터셋을 공유 중인 케이스는 append여도 새 파일만으로 된 데이터셋을 만든다."""
         if self.load().case(case_id) is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if not sources:
@@ -744,8 +871,9 @@ class ProjectService:
             "delimiter": delimiters[0] if len(set(delimiters)) == 1 else "mixed",
             "mapping": mapping, "trim": trims,
         }
-        if append:
+        if append and self.dataset_shared_from(case_id) is None:
             curves, raw_refs, info = self._appended(case_id, curves, raw_refs, info)
+        # 복제 케이스가 원본 데이터셋을 공유 중이면 덧붙이지 않고 이 케이스용 새 데이터셋을 만든다(원본과 분리)
         obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), None, import_meta=info)
         if update_end_time:
             self.apply_auto_end_time(case_id)
@@ -778,11 +906,35 @@ class ProjectService:
         info = dict(info, appended_to=case.dataset_id, previous_import=meta.get("import"))
         return old + renamed, refs, info
 
-    def apply_auto_end_time(self, case_id: str) -> float:
-        """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다."""
+    def set_end_time(self, case_id: str, end_time: float | None) -> ProjectManifest:
+        """종료 시간을 직접 정한다(`end_time_manual`: 데이터 등록·하중 저장·레시피 연결 때 다시 계산하지 않음).
+        None이면 자동으로 돌린다(데이터가 있으면 바로 다시 계산, 계산할 수 없으면 값은 그대로)."""
         case = self.load().case(case_id)
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        if end_time is None:
+            m = self.update_case(replace(case, end_time_manual=False))
+            if case.dataset_id is not None:
+                try:
+                    self.apply_auto_end_time(case_id)
+                except MatfitError:
+                    pass
+                m = self.load()
+            return m
+        t = float(end_time)
+        if not (math.isfinite(t) and t > 0):
+            raise _invalid(f"{case_id}: 종료 시간은 0보다 큰 숫자여야 한다: {end_time!r}", "load.end_time")
+        load = {**dict(case.load), "end_time": t}
+        return self.update_case(replace(case, load=tuple(sorted(load.items())), end_time_manual=True))
+
+    def apply_auto_end_time(self, case_id: str) -> float:
+        """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다.
+        사용자가 직접 정한 종료 시간(`end_time_manual`)이면 바꾸지 않고 그 값을 돌려준다(`set_end_time(.., None)`로 자동)."""
+        case = self.load().case(case_id)
+        if case is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        if case.end_time_manual and "end_time" in dict(case.load):
+            return float(dict(case.load)["end_time"])
         obs = self.observation(case_id)
         kind = _jig_kind(case.test_id)
         want = AxisKind.TIME if kind in ("compact_impact", "chit_impact") else AxisKind.DISPLACEMENT

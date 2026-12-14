@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
                                QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
 
 from ap_pkg_matfit.application.run_service import RunRequest
+from ap_pkg_matfit.application.scatter_service import representative_tag
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
@@ -64,6 +65,10 @@ class StagePage(QWidget):
         self.run_btn = QPushButton("이 계획으로 실행")
         self.run_btn.setToolTip("저장 → 검증(오류면 멈춤) → 제출 후 '5. 실행·진행 상황' 탭에서 진행을 보여 줍니다.")
         theme.set_role("primary", self.run_btn)
+        self.profile_combo = QComboBox()
+        self.profile_combo.setToolTip("이 계획을 실행할 실행 프로필(레시피 execution_profile). 1. 환경에서 고른 프로필이 "
+                                      "기본입니다.")
+        self.profile_combo.setMinimumWidth(170)
         self.lsdyna_check = QCheckBox("LS-DYNA 검증 포함")
         self.lsdyna_check.setChecked(True)
         self.lsdyna_check.setToolTip("GPU 솔버로 최적화하면 확정 재료카드를 LS-DYNA로 다시 풀어 GPU 결과와의 차이를 "
@@ -107,6 +112,7 @@ class StagePage(QWidget):
         row.addWidget(self.save_path, 1)
         row.addWidget(self.save_btn)
         row.addWidget(self.verdict)
+        row.addWidget(self.profile_combo)
         row.addWidget(self.lsdyna_check)
         row.addWidget(self.run_btn)
         tl.addLayout(row)
@@ -158,6 +164,7 @@ class StagePage(QWidget):
         self.up_btn.clicked.connect(lambda: self.move_stage(-1))
         self.down_btn.clicked.connect(lambda: self.move_stage(1))
         self.adaptive_check.toggled.connect(self._adaptive_toggled)
+        self.profile_combo.currentIndexChanged.connect(self._profile_picked)
         self.table.itemChanged.connect(self._item_changed)
         self.fit.run_submitted.connect(self.run_submitted)
         self.table.cellDoubleClicked.connect(self._cell_double_clicked)
@@ -170,11 +177,16 @@ class StagePage(QWidget):
 
     # ---- 케이스·피팅 키 고르기(직접 입력 대신 체크)
     def cases_for(self, test: str) -> tuple[str, ...]:
-        """그 시험의 프로젝트 케이스(3단계에서 만든 것)."""
+        """새 Stage·시험 변경 때 자동으로 채울 케이스: 그 시험의 피팅 역할 케이스(3단계). 검증 역할 케이스와
+        산포 대표 케이스(`<케이스>_pNN`)는 넣지 않는다(필요하면 [케이스·피팅 키 고르기]로 직접 고른다)."""
         try:
-            return tuple(c.case_id for c in self._app.project_service.load().cases if c.test_id == test)
+            cases = self._app.project_service.load().cases
         except Exception:  # noqa: BLE001
             return ()
+        ids = [c.case_id for c in cases]
+        src = getattr(getattr(self._app, "scatter", None), "source_of", None)
+        return tuple(c.case_id for c in cases
+                     if c.test_id == test and c.role == "fit" and representative_tag(c.case_id, ids, src) is None)
 
     def _cell_double_clicked(self, row: int, col: int) -> None:
         if col in (C_CASES, C_KEYS):
@@ -199,10 +211,12 @@ class StagePage(QWidget):
                 pass
         role = "dynamic" if r.lock_from else "static"
         try:
-            options = tuple(ps.fit_key_options(role))
+            options = tuple(ps.fit_key_options(role, self.recipe_package()))
         except Exception:  # noqa: BLE001
             options = ()
-        return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self)
+        src = getattr(getattr(self._app, "scatter", None), "source_of", None)
+        return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self,
+                               source_of=src)
 
     def open_picker(self, row: int) -> bool:
         dlg = self.picker_dialog(row)
@@ -228,6 +242,12 @@ class StagePage(QWidget):
         self.mark_unknown_keys()
         return True
 
+    def recipe_package(self) -> str | None:
+        """레시피 project_inputs.package(피팅 키 후보를 그 PKG 재료로 한정). 없으면 None(모든 PKG)."""
+        pi = self.model.recipe.get("project_inputs") if isinstance(self.model.recipe, dict) else None
+        pkg = pi.get("package") if isinstance(pi, dict) else None
+        return str(pkg) if pkg else None
+
     # ---- PKG에 없는 탐색 키
     def _pkg_materials(self) -> set[str] | None:
         """프로젝트 PKG의 재료 키(적층 층 재료 + 가져온 모델 연결 재료). 읽지 못하면 None(검사 생략)."""
@@ -236,7 +256,10 @@ class StagePage(QWidget):
         except Exception:  # noqa: BLE001
             return None
         out: set[str] = set()
+        want = self.recipe_package()
         for p in pkgs:
+            if want is not None and p.package_id != want and any(x.package_id == want for x in pkgs):
+                continue
             out |= {la.material for la in p.layers if la.material}
             imp = getattr(p, "imported", None)
             if imp is not None:
@@ -245,32 +268,33 @@ class StagePage(QWidget):
 
     def key_problems(self) -> dict[int, dict[str, str]]:
         """행 → {탐색 키: 이유}: 지금 PKG 재료 × 재료 모델 파라미터에 없거나 이 Stage에서 탐색할 수 없는 키.
-        Lock 다음 단계는 Lock 참조 Stage의 키(고정돼 넘어오는 값)도 허용한다(컴파일 검사와 같은 규칙)."""
+        Lock 참조 Stage의 키(고정돼 넘어오는 값)는 다시 탐색할 수 없다(컴파일러 KEY_OVERLAP과 같은 규칙)."""
         cache: dict[str, dict[str, object]] = {}
 
         def opts(role: str) -> dict[str, object]:
             if role not in cache:
                 try:
-                    cache[role] = {o.key: o for o in self._app.project_service.fit_key_options(role)}
+                    cache[role] = {o.key: o for o in self._app.project_service.fit_key_options(
+                        role, self.recipe_package())}
                 except Exception:  # noqa: BLE001 - 검사는 보조 표시
                     cache[role] = {}
             return cache[role]
 
-        by_id = {r.stage_id: r for r in self.model.rows}
         out: dict[int, dict[str, str]] = {}
         for i, r in enumerate(self.model.rows):
             role = "dynamic" if r.lock_from else "static"
             o = opts(role)
             if not o:
                 continue
-            src = by_id.get(r.lock_from.partition(".")[0]) if r.lock_from else None
-            locked = set(src.material_keys) if src is not None else set()
+            locked = set(self.locked_keys(i))   # 앞 Stage 피팅 키 또는 project: Lock 파일의 keys
             bad: dict[str, str] = {}
             for k in r.material_keys:
                 spec = o.get(k)
-                if spec is None:
+                if k in locked:            # 컴파일러 KEY_OVERLAP과 같은 규칙: Lock으로 받은 키는 다시 탐색할 수 없다
+                    bad[k] = f"Lock {r.lock_from}으로 고정된 키(탐색 불가)"
+                elif spec is None:
                     bad[k] = "PKG 재료·재료 모델에 없음"
-                elif not spec.enabled and k not in locked:  # type: ignore[attr-defined]
+                elif not spec.enabled:  # type: ignore[attr-defined]
                     bad[k] = spec.reason  # type: ignore[attr-defined]
             if bad:
                 out[i] = bad
@@ -351,6 +375,7 @@ class StagePage(QWidget):
                                            all(r.optimizer.startswith("adaptive_lhs@") for r in self.model.rows))
             self.adaptive_check.blockSignals(False)
         self.fit.picker.set_path(rel)
+        self.fill_profiles()
         self.message.setText(f"{rel}: Stage {len(self.model.rows)}개를 불러왔습니다.")
         self.rebuild_table()
         self._validate(rel, "불러옴")
@@ -389,6 +414,83 @@ class StagePage(QWidget):
             except Exception:  # noqa: BLE001
                 gpu = False
         self.lsdyna_check.setVisible(gpu)
+
+    # ---- 실행 프로필(레시피 execution_profile)
+    def _project_default(self) -> str:
+        try:
+            return str(self._app.project_service.load().default_profile or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def profile_ids(self) -> list[str]:
+        """고를 수 있는 실행 프로필(내장·머신 등록·프로젝트)."""
+        cat = getattr(self._app, "profile_catalog", None)
+        try:
+            ids = [i.profile_id for i in cat.list_execution_profiles()] if cat is not None else []
+        except Exception:  # noqa: BLE001
+            ids = []
+        return ids
+
+    def fill_profiles(self) -> None:
+        """프로필 콤보를 채우고 레시피 값(없으면 프로젝트 기본 = 1. 환경 선택)을 고른다."""
+        cur = str(self.model.recipe.get("execution_profile") or "") or self._project_default()
+        default = self._project_default()
+        ids = self.profile_ids()
+        for extra in (default, cur):
+            if extra and extra not in ids:
+                ids.insert(0, extra)
+        c = self.profile_combo
+        c.blockSignals(True)
+        c.clear()
+        for pid in ids:
+            c.addItem(f"{pid} (기본)" if pid == default else pid, pid)
+        c.setCurrentIndex(max(0, c.findData(cur)))
+        c.blockSignals(False)
+        self._profile_tip()
+
+    def _profile_tip(self) -> None:
+        pid = str(self.profile_combo.currentData() or "")
+        tip = "이 계획을 실행할 실행 프로필(레시피 execution_profile). 1. 환경에서 고른 프로필이 기본입니다."
+        cat = getattr(self._app, "profile_catalog", None)
+        try:
+            p = cat.execution(pid) if cat is not None and pid else None
+        except Exception:  # noqa: BLE001
+            p = None
+        if p is not None:   # ncpu·동시 작업은 이 프로필 기준(1. 환경 고급 설정의 덮어쓰기 포함)
+            tip += f"\n{pid}: 솔버 {p.solver_ref} · ncpu {p.ncpu} · 동시 작업 {p.max_parallel_jobs}"
+        self.profile_combo.setToolTip(tip)
+        self.lsdyna_check.setVisible(bool(p is not None and p.solver_mode == "gpu"))
+
+    def _profile_picked(self, _i: int = 0) -> None:
+        pid = str(self.profile_combo.currentData() or "")
+        if not pid or not self.model.rows:
+            return
+        if self.model.recipe.get("execution_profile") != pid:
+            self.model.recipe["execution_profile"] = pid
+            self._mark_dirty()
+        self._profile_tip()
+
+    def set_profile(self, profile_id: str) -> bool:
+        """프로필 콤보 선택(시험·캡처용 공개 진입점)."""
+        i = self.profile_combo.findData(profile_id)
+        if i < 0:
+            return False
+        self.profile_combo.setCurrentIndex(i)
+        return True
+
+    def project_profile_changed(self, old: str, new: str) -> None:
+        """1. 환경에서 프로젝트 기본 프로필을 바꿨다: 이 계획이 예전 기본을 쓰고 있었으면 새 기본으로 따라간다.
+        저장된 레시피 파일은 `set_default_profile`이 이미 고쳤으니 편집이 없으면 다시 읽고, 편집 중이면 화면 값만
+        바꿔 저장 안 된 변경으로 표시한다([이 계획으로 실행]이 저장한 뒤 실행한다)."""
+        follow = bool(self.model.rows) and self.model.recipe.get("execution_profile") in (old, "", None)
+        if follow and new and not self._dirty and self.save_path.text().strip():
+            # 서비스가 파일의 execution_profile도 새 기본으로 고쳤다 → 편집이 없으면 그대로 다시 읽는다
+            self.load_recipe()
+            if self.model.recipe.get("execution_profile") == new:
+                return
+        self.fill_profiles()
+        if follow and new:
+            self.set_profile(new)
 
     def _show_verdict(self, text: str, badge: str, tone: str) -> None:
         self.result_label.setText(text)
@@ -498,7 +600,7 @@ class StagePage(QWidget):
         t.setRowCount(len(self.model.rows))
         for i, r in enumerate(self.model.rows):
             for c, v in ((C_ID, r.stage_id), (C_CASES, ", ".join(r.cases)), (C_KEYS, ", ".join(r.material_keys)),
-                         (C_LOCK, r.lock_output), (C_FROM, r.lock_from)):
+                         (C_LOCK, r.lock_output)):
                 it = QTableWidgetItem(v)
                 if c in (C_CASES, C_KEYS):            # 직접 입력 대신 [케이스·피팅 키 고르기]
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
@@ -519,6 +621,7 @@ class StagePage(QWidget):
                 ex.model().item(1).setEnabled(False)       # 첫 Stage는 병렬 불가
             t.setCellWidget(i, C_EXEC, ex)
             t.setCellWidget(i, C_CONFIRM, self._combo(LOCK_MODES, r.lock_confirmation))
+            t.setCellWidget(i, C_FROM, self._lock_combo(i, r.lock_from))
         for i in range(t.rowCount()):
             t.setRowHeight(i, 42)
         self._loading = False
@@ -557,7 +660,8 @@ class StagePage(QWidget):
                 spin.setToolTip(f"권장: max(12, 변수 {len(keys)}개 × 10) = {suggested_evaluations(len(keys))}회. "
                                 "적응형 LHS는 이 횟수를 1/2 → 1/4 → 1/4 라운드로 나눕니다.")
             r.lock_output = txt(C_LOCK)
-            r.lock_from = txt(C_FROM)
+            fw = t.cellWidget(i, C_FROM)
+            r.lock_from = str(fw.currentData() or "") if fw is not None else txt(C_FROM)
             test = t.cellWidget(i, C_TEST)
             if test is not None:
                 new = str(test.currentData())
@@ -592,6 +696,7 @@ class StagePage(QWidget):
     def _item_changed(self, _item) -> None:  # noqa: ANN001
         if not self._loading:
             self.sync_from_table()
+            self._refresh_lock_combos()
             self._refresh_preview()
             self._mark_dirty()
             self.mark_unknown_keys()
@@ -599,8 +704,113 @@ class StagePage(QWidget):
     def _widget_changed(self, *_a) -> None:  # noqa: ANN002
         if not self._loading:
             self.sync_from_table()
+            self._refresh_lock_combos()
             self._refresh_preview()
             self._mark_dirty()
+            self.mark_unknown_keys()
+
+    # ---- Lock 참조(앞 Stage의 Lock 출력 중에서 고른다)
+    def lock_choices(self, i: int) -> list[str]:
+        """행 i가 참조할 수 있는 Lock: 앞 Stage들의 `<Stage ID>.<Lock 출력>`."""
+        return [f"{r.stage_id}.{r.lock_output}" for r in self.model.rows[:i] if r.stage_id and r.lock_output]
+
+    def _lock_combo(self, i: int, current: str) -> QComboBox:
+        c = QComboBox()
+        c.addItem("없음", "")
+        for ref in self.lock_choices(i):
+            c.addItem(ref, ref)
+        if current and c.findData(current) < 0:          # project: 참조 등 목록 밖 값은 그대로 보존
+            c.addItem(f"{current} (앞 Stage 아님)", current)
+        c.setCurrentIndex(max(0, c.findData(current)))
+        c.setToolTip(self.lock_tooltip(i, current))
+        c.currentIndexChanged.connect(self._widget_changed)
+        return c
+
+    def _refresh_lock_combos(self) -> None:
+        """Stage ID·Lock 출력·순서가 바뀌면 Lock 참조 목록을 다시 채운다(고른 값 유지)."""
+        was = self._loading
+        self._loading = True
+        try:
+            for i, r in enumerate(self.model.rows):
+                old = self.table.cellWidget(i, C_FROM)
+                want = ["", *self.lock_choices(i)]
+                have = [old.itemData(k) for k in range(old.count())] if isinstance(old, QComboBox) else None
+                if have is not None and have[:len(want)] == want:
+                    old.setToolTip(self.lock_tooltip(i, r.lock_from))
+                    continue
+                self.table.setCellWidget(i, C_FROM, self._lock_combo(i, r.lock_from))
+        finally:
+            self._loading = was
+
+    def locked_keys(self, i: int) -> tuple[str, ...]:
+        """행 i의 Lock 참조가 고정해 넘기는 키: 앞 Stage의 피팅 키, `project:` Lock 파일이면 그 파일의 keys
+        (컴파일러 KEY_OVERLAP이 보는 키와 같다)."""
+        r = self.model.rows[i]
+        if r.lock_from.startswith("project:"):
+            lock = self._project_lock(r.lock_from)
+            return tuple(lock.keys) if lock is not None else ()
+        src = next((x for x in self.model.rows[:i] if r.lock_from and f"{x.stage_id}.{x.lock_output}" == r.lock_from),
+                   None)
+        return tuple(src.material_keys) if src is not None else ()
+
+    def _project_lock(self, ref: str):  # noqa: ANN202 - LockedMaterialSet | None
+        """`project:<경로>#sha256=…` Lock 파일. 없거나 읽지 못하면 None(해시 검사는 컴파일러가 한다)."""
+        import json
+        from pathlib import Path
+
+        from ap_pkg_matfit.domain.materials import LockedMaterialSet
+
+        f = Path(self._app.project_root) / ref[len("project:"):].partition("#")[0]
+        try:
+            return LockedMaterialSet.from_json(json.loads(f.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001 - 표시·화면 검사는 보조
+            return None
+
+    def _lock_values(self, ref: str) -> dict[str, float]:
+        """참조 Lock의 확정 값(있으면): project: 파일 또는 마지막 실행의 그 Stage locked_material.json."""
+        import json
+        from pathlib import Path
+
+        from ap_pkg_matfit.domain.materials import LockedMaterialSet
+
+        if ref.startswith("project:"):
+            lock = self._project_lock(ref)
+            return {k: v for k, v in lock.values.as_dict().items() if k in lock.keys} if lock is not None else {}
+        files: list[Path] = []
+        sid = ref.partition(".")[0]
+        idx = next((k for k, x in enumerate(self.model.rows) if x.stage_id == sid), None)
+        runs = Path(self._app.project_root) / "runs"
+        if idx is not None and runs.is_dir():
+            files = sorted(runs.glob(f"*/results/stage{idx + 1}/locked_material.json"), reverse=True)
+        for f in files:
+            try:
+                lock = LockedMaterialSet.from_json(json.loads(f.read_text(encoding="utf-8")))
+            except Exception:  # noqa: BLE001 - 표시는 보조
+                continue
+            if f"{lock.stage_id}.{lock.output_name}" == ref:
+                return {k: v for k, v in lock.values.as_dict().items() if k in lock.keys}
+        return {}
+
+    def lock_tooltip(self, i: int, ref: str) -> str:
+        if not ref:
+            return "앞 Stage의 Lock 출력을 고르면 그 피팅 키를 확정 값으로 고정해 받습니다(이 Stage에서는 탐색하지 않음)."
+        keys = self.locked_keys(i) if i < len(self.model.rows) else ()
+        vals = self._lock_values(ref)
+        if vals:
+            body = ", ".join(f"{k} = {v:.6g}" for k, v in sorted(vals.items()))
+            return f"Lock {ref} 고정 값(읽기 전용, 마지막 확정): {body}"
+        if keys:
+            return f"Lock {ref} 고정 키(읽기 전용): {', '.join(keys)} — 값은 실행에서 앞 Stage가 확정합니다."
+        return f"Lock {ref}"
+
+    def set_lock_from(self, i: int, ref: str) -> bool:
+        """Lock 참조 콤보 선택(시험·캡처용 공개 진입점). 목록에 없으면 False."""
+        c = self.table.cellWidget(i, C_FROM)
+        k = c.findData(ref) if isinstance(c, QComboBox) else -1
+        if k < 0:
+            return False
+        c.setCurrentIndex(k)
+        return True
 
     def _mark_dirty(self) -> None:
         """편집 뒤: 버튼 옆 배지를 '저장 안 됨'으로(검증은 [저장]·[이 계획으로 실행] 때 자동)."""

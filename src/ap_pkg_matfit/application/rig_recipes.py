@@ -25,7 +25,7 @@ from ap_pkg_matfit.domain.geometry import PackageSpec
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
 from ap_pkg_matfit.domain.refs import ArtifactRef
-from ap_pkg_matfit.domain.rig import PART_ROLES, RigPart, RigScene
+from ap_pkg_matfit.domain.rig import PART_ROLES, RigConfig, RigPart, RigScene
 
 from ._codec import decode
 from .evaluations import CHIT_TEST_ID, _mid_card_context
@@ -139,6 +139,24 @@ def load_recipe(files: ProjectFiles, recipe_id: str, recipe_hash_: str) -> RigRe
     return r
 
 
+def rig_config_change(cur: "RigConfig | None", old: "RigConfig") -> str | None:
+    """지금 시험기 설정(하중 채널·충격 축·장착 파트·파트 역할)이 확정 스냅샷(`old`)과 다르면 사유, 같거나
+    비교할 수 없으면 None. rig 원본(.k)이 바뀐 경우는 컴파일러가 따로 경고하므로 여기서는 보지 않는다."""
+    if cur is None or cur.rig_sha256 != old.rig_sha256:
+        return None
+    diffs = []
+    if cur.interface.force != old.interface.force:
+        diffs.append("하중 채널")
+    if cur.interface.impact_axis != old.interface.impact_axis:
+        diffs.append("충격 축")
+    if cur.interface.mount_pid != old.interface.mount_pid or \
+            tuple(cur.interface.mount_center) != tuple(old.interface.mount_center):
+        diffs.append("장착 파트")
+    if tuple(cur.roles) != tuple(old.roles):
+        diffs.append("파트 역할")
+    return f"시험기 설정({'·'.join(diffs)})이 확정 때와 다르다" if diffs else None
+
+
 def card_context_for(base: CardContext, recipe: RigRecipe | None) -> CardContext:
     """None → base. chit → 층 재료 MID = recipe.ids.mid + j(재료 키 정렬), mid_range = (mid, mid+99)."""
     if recipe is None:
@@ -160,6 +178,7 @@ class RigRecipeService:
         self._rigs = rigs
         self._io = io
         self._projects = projects
+        self.last_unmatched: tuple[str, ...] = ()   # 마지막 autolink: 방향 맞는 확정 레시피가 없어 남긴 미연결 케이스
 
     # -------------------------------------------------------------- 조회
 
@@ -283,8 +302,20 @@ class RigRecipeService:
         pkg = self._projects.load().package(recipe.package.package_id)
         return pkg is None or package_geometry_hash(pkg) != recipe.package_geometry_hash
 
+    def current_rig_config(self, rig_id: str) -> RigConfig | None:
+        """지금 시험기 설정(프로젝트 복사본 또는 라이브러리 + 프로젝트 덮어쓰기). 없으면 None."""
+        try:
+            return self._rigs.get(rig_id).config
+        except (MatfitError, AttributeError):
+            return None
+
+    def rig_change(self, recipe: RigRecipe) -> str | None:
+        """확정 뒤 시험기 설정이 바뀌었으면 사유(`rig_config_change`)."""
+        return rig_config_change(self.current_rig_config(recipe.rig.rig_id), recipe.rig)
+
     def stale_cases(self, recipe_id: str | None = None) -> tuple[str, ...]:
-        """PKG 형상이 확정 때와 달라진 시험 레시피에 연결된 chit 케이스(recipe_id를 주면 그 레시피만)."""
+        """PKG 형상이나 시험기 설정(하중 채널·충격 축·장착 파트·역할)이 확정 때와 달라진 시험 레시피에 연결된 chit
+        케이스(recipe_id를 주면 그 레시피만)."""
         m = self._projects.load()
         out: list[str] = []
         for c in m.cases:
@@ -299,19 +330,38 @@ class RigRecipeService:
             pkg = m.package(r.package.package_id)
             if pkg is not None and package_geometry_hash(pkg) != r.package_geometry_hash:
                 out.append(c.case_id)
+            elif self.rig_change(r) is not None:
+                out.append(c.case_id)
         return tuple(out)
+
+    def confirmed_sides(self) -> set[str]:
+        """확정본이 있는 시험 레시피들의 방향(side) 집합(최신 확정본 기준)."""
+        out: set[str] = set()
+        for s in self.list():
+            if s.latest_hash:
+                try:
+                    out.add(load_recipe(self._files, s.recipe_id, s.latest_hash).chit.side)
+                except MatfitError:
+                    continue
+        return out
 
     def autolink(self, recipe: RigRecipe) -> tuple[str, ...]:
         """확정한 레시피를 같은 방향(orientation = side)의 chit 케이스에 연결한다: 미연결 케이스, 같은 레시피 ID의
         옛 확정본에 연결된 케이스, PKG가 바뀌어 맞지 않는 확정본에 연결된 케이스. 다른 유효 레시피 연결은 건드리지 않는다.
+        방향이 다른 미연결 케이스는 방향을 몰래 바꾸지 않고 그대로 둔다 — 그 방향에 확정 레시피가 없으면
+        `last_unmatched`에 남긴다(화면 안내: 그 방향 레시피를 확정하거나 3단계에서 연결).
         새 확정본이 지금 PKG와 다르면 아무것도 하지 않는다. 옛 스냅샷은 그대로(불변)."""
+        self.last_unmatched = ()
         if self.package_changed(recipe):
             return ()
         stale = set(self.stale_cases())
-        ids = [c.case_id for c in self._projects.load().cases
-               if c.test_id == CHIT_TEST_ID and c.orientation == recipe.chit.side
-               and c.test_recipe_hash != recipe.recipe_hash
+        sides = self.confirmed_sides()
+        cases = [c for c in self._projects.load().cases if c.test_id == CHIT_TEST_ID]
+        ids = [c.case_id for c in cases
+               if c.test_recipe_hash != recipe.recipe_hash and c.orientation == recipe.chit.side
                and (not c.test_recipe_id or c.test_recipe_id == recipe.recipe_id or c.case_id in stale)]
+        self.last_unmatched = tuple(c.case_id for c in cases
+                                    if not c.test_recipe_id and c.orientation not in sides)
         if ids:
             self._projects.link_rig_recipe(ids, recipe.recipe_id, recipe.recipe_hash)
         return tuple(ids)

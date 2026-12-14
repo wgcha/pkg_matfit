@@ -10,7 +10,7 @@ from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe, package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes,
+    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes, validate_setup,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.materials import (
@@ -24,18 +24,33 @@ from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
-from .project_service import ProjectManifest, dataset_meta_path
+from .project_service import EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts
 from .registry import Registry
 from .bend_recipes import BEND_TESTS, load_bend_recipe
 from .bend_recipes import mismatch as bend_mismatch
-from .rig_recipes import CHIT_TEST_ID, load_recipe
+from .rig_recipes import CHIT_TEST_ID, load_recipe, rig_config_change
 from .rig_service import rig_json_path
 
 LSDYNA_SOLVER_REF = "lsdyna@1"
 
 VALIDATION_STAGE_ID = "validation"
-# plastic_erosion 모드 검사에 쓰는 침식 파라미터 이름(재료 키 `<mat>.<name>`의 name)
-EROSION_PARAMS = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
+# 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`)
+ROLE_SET_PREFIX = "role."
+# 역할 기반 검증의 비교 지표(시험 종류별): 굽힘 최대 하중, 충격 최대 힘. 높을수록 우세, 동률 허용 3 %.
+_ROLE_METRIC = {"bending": "max_load", "impact": "peak_force"}
+
+
+def in_comparison_set(case: CaseSpec, set_id: str) -> bool:
+    """케이스가 비교 세트에 드는가: `role.<test_id>` 세트는 그 시험의 검증 역할 케이스, 그 밖은 comparison_group."""
+    if set_id.startswith(ROLE_SET_PREFIX):
+        return case.role == "validation" and case.test_id == set_id[len(ROLE_SET_PREFIX):]
+    return case.comparison_group == set_id
+
+
+def rank_label(case: CaseSpec, set_id: str) -> str:
+    """순위 비교 항목 이름(`RankEntry.specimen_id`): `role.<test_id>` 세트는 케이스 ID(3단계가 케이스를 한 시편에
+    모아 두면 시편 ID로는 'spec_a vs spec_a'가 된다), 그 밖(comparison_group 세트)은 시편 ID."""
+    return case.case_id if set_id.startswith(ROLE_SET_PREFIX) else case.specimen_id
 
 
 def stage_waves(stages: Sequence[StageSpec]) -> tuple[int, ...]:
@@ -122,7 +137,9 @@ def _single_code(issues: Sequence[Issue]) -> ErrorCode:
 
 class RecipeCompiler:
     def __init__(self, registry: Registry, project: ProjectManifest, catalog: ProfileCatalog,
-                 files: ProjectFiles) -> None:
+                 files: ProjectFiles, rig_config=None) -> None:  # noqa: ANN001
+        # rig_config: rig_id → 지금 시험기 설정(RigConfig | None). 있으면 확정 뒤 시험기 설정 변경을 오류로 본다.
+        self._rig_config = rig_config
         self._reg = registry
         self._project = project
         self._catalog = catalog
@@ -144,6 +161,9 @@ class RecipeCompiler:
         if package is not None and package_geometry_hash(package) != r.package_geometry_hash:
             bad(path, f"케이스 {c.case_id}: 패키지 {package.package_id} 형상이 시험 레시피 {r.recipe_id} "
                       f"확정 때와 다르다(레시피 재확정 필요)")
+        why = rig_config_change(self._rig_config(r.rig.rig_id), r.rig) if self._rig_config else None
+        if why is not None:
+            bad(path, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 재확정 필요")
         if c.orientation != r.chit.side:
             bad(path, f"케이스 {c.case_id}: orientation {c.orientation} ≠ 시험 레시피 side {r.chit.side}")
         rel = rig_json_path(r.rig.rig_id)
@@ -264,6 +284,14 @@ class RecipeCompiler:
                 bad(path, f"등록되지 않은 시험: {c.test_id}", ErrorCode.NOT_FOUND)
                 return
             plugin_refs.add(c.test_id)
+            # 시편 패키지 ≠ 레시피 패키지: 경고만 한다. 3단계는 새 케이스 시편을 첫 PKG로 자동 지정하고 설계안별
+            # PKG 레시피가 같은 케이스를 다른 PKG로 돌리므로 오류로 막으면 정상 흐름이 막힌다. chit 케이스는 시험
+            # 레시피의 PKG 형상 검사(_chit_recipe)가 따로 막는다.
+            spec_pkg = next((s.package_id for s in self._project.specimens if s.specimen_id == c.specimen_id), None)
+            if package is not None and spec_pkg is not None and spec_pkg != package.package_id \
+                    and c.test_id != CHIT_TEST_ID:
+                warn(path, f"케이스 {c.case_id}의 시편 {c.specimen_id}는 패키지 {spec_pkg} — 레시피 패키지 "
+                           f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
             if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
                 bad("package.kind", f"케이스 {c.case_id}({c.test_id}): {IMPORTED_UNSUPPORTED_MSG}")
             for i in reg.get("test", c.test_id).validate(c):  # type: ignore[attr-defined]
@@ -273,6 +301,14 @@ class RecipeCompiler:
                     bad(f"{path}.{i.path}", i.message, i.code)
             if c.test_id in BEND_TESTS and c.case_id not in bend_checked:
                 bend_checked.add(c.case_id)
+                if package is not None:     # 형상(지그·span·스팬 이동)이 PKG에 맞는지: 실행 전에 막는다
+                    try:
+                        setup = reg.get("test", c.test_id).setup(c)  # type: ignore[attr-defined]
+                    except MatfitError:
+                        setup = None        # 시험 정의 validate가 이미 보고했다
+                    if setup is not None:
+                        for i in validate_setup(package, setup):
+                            bad(f"{path}.geometry.{i.path}", f"케이스 {c.case_id}: {i.message}", i.code)
                 self._bend_recipe(c, package, mesh, mode, bad, warn)
             if c.test_id == CHIT_TEST_ID and c.case_id not in chit_checked:
                 chit_checked.add(c.case_id)
@@ -321,6 +357,9 @@ class RecipeCompiler:
                 cases.append(c)
                 all_stage_cases.append(cid)
                 fit_case_ids.add(cid)
+                if c.role == "validation" and mode == "recipe":
+                    warn(f"{path}.cases[{ci}]", f"케이스 {cid}는 검증 역할인데 피팅 Stage {st.id}에 들어 있어 피팅에 "
+                                                f"쓰인다(3단계에서 역할을 피팅으로 바꾸거나 Stage에서 빼세요)")
                 check_case(c, f"{path}.cases[{ci}]", st.test)
                 if mode == "recipe":
                     ref = observation_ref(c, f"{path}.cases[{ci}]")
@@ -404,6 +443,13 @@ class RecipeCompiler:
                 hard_lo.append(float(spec.lower))
                 hard_hi.append(float(spec.upper))
                 kunits.append(spec.unit)
+            if model is not None and len(lower) == len(st.material_keys):
+                base_d = self._project.baseline.as_dict()
+                probe = {k: base_d.get(k, (lo_ + hi_) / 2.0)
+                         for k, lo_, hi_ in zip(st.material_keys, lower, upper)}
+                for k, why in fit_key_conflicts(model, self._project.baseline, mode_of, st.material_keys,
+                                                probe).items():
+                    bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
                                  tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources),
                                  tuple(kinds) if any(kinds) else ()) \
@@ -472,6 +518,43 @@ class RecipeCompiler:
                         set_id=set_id, condition_id=set_id, metric=vp.metric, better=vp.better,
                         entries=tuple(RankEntry(c.specimen_id, None, None) for c in members),
                         tie_tolerance=vp.tie_tolerance))
+            if vcases:
+                stages.append(StagePlan(
+                    stage_id=VALIDATION_STAGE_ID, index=len(stages), kind="validate",
+                    test_id=vcases[0].test_id, cases=tuple(vcases), observations=tuple(vobs),
+                    search=None, optimizer_ref=None, max_evaluations=1, batch_size=1,
+                    seed=derive_seed(recipe.seed, VALIDATION_STAGE_ID), objective=None, gate=None,
+                    lock_output=None, lock_source=None, result_dir="results/validation",
+                    wave=(waves[-1] + 1) if waves else 0))
+
+        elif mode == "recipe":
+            # 레시피에 validation이 없으면 케이스 역할로 검증 단계를 만든다: 피팅 Stage 시험의 검증 역할 케이스(피팅
+            # Stage에 들지 않은 것)를 최종(최적·Lock) 파라미터로 한 번씩 풀어 시험 종류별 지표로 순위를 비교한다.
+            fit_tests = list(dict.fromkeys(st.test for st in recipe.stages))
+            vcases = []
+            vobs = []
+            for c in self._project.cases:
+                if c.role != "validation" or c.test_id not in fit_tests or c.case_id in fit_case_ids:
+                    continue
+                vpath = f"validation.{c.case_id}"
+                before = len(issues)
+                check_case(c, vpath, None)
+                ref = observation_ref(c, vpath)
+                if len(issues) > before:          # 검증 케이스 문제는 피팅 실행을 막지 않는다: 경고로 돌리고 뺀다
+                    why = "; ".join(i.message for i in issues[before:])
+                    del issues[before:]
+                    warn(vpath, f"검증 케이스 {c.case_id}는 검증 단계에서 뺐다: {why}")
+                    continue
+                vcases.append(c)
+                vobs.append(ref)
+            for test in fit_tests:
+                members = [c for c in vcases if c.test_id == test]
+                if not members:
+                    continue
+                kind = "impact" if test.startswith("impact") else "bending"
+                comparison_sets.append(ComparisonSet(
+                    set_id=f"{ROLE_SET_PREFIX}{test}", condition_id=test, metric=_ROLE_METRIC[kind], better="higher",
+                    entries=tuple(RankEntry(c.case_id, None, None) for c in members), tie_tolerance=0.03))
             if vcases:
                 stages.append(StagePlan(
                     stage_id=VALIDATION_STAGE_ID, index=len(stages), kind="validate",
