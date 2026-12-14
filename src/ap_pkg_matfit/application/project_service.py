@@ -751,6 +751,14 @@ class ProjectService:
 
     # -------------------------------------------------------------- 실행 프로필 덮어쓰기
 
+    def set_default_profile(self, profile_id: str) -> ProjectManifest:
+        """프로젝트 기본 실행 프로필(1. 환경에서 고른 것). 없는 프로필이면 NOT_FOUND."""
+        if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
+            raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "default_profile")
+        self._catalog.execution(profile_id)
+        return self._mutate(lambda m: m if m.default_profile == profile_id
+                            else replace(m, default_profile=profile_id))
+
     def execution_overrides(self, profile_id: str) -> Mapping[str, object]:
         if not isinstance(profile_id, str) or not _PROFILE_ID_RE.match(profile_id):
             raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "profile_id")

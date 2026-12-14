@@ -65,6 +65,10 @@ class StagePage(QWidget):
         self.run_btn = QPushButton("이 계획으로 실행")
         self.run_btn.setToolTip("저장 → 검증(오류면 멈춤) → 제출 후 '5. 실행·진행 상황' 탭에서 진행을 보여 줍니다.")
         theme.set_role("primary", self.run_btn)
+        self.profile_combo = QComboBox()
+        self.profile_combo.setToolTip("이 계획을 실행할 실행 프로필(레시피 execution_profile). 1. 환경에서 고른 프로필이 "
+                                      "기본입니다.")
+        self.profile_combo.setMinimumWidth(130)
         self.lsdyna_check = QCheckBox("LS-DYNA 검증 포함")
         self.lsdyna_check.setChecked(True)
         self.lsdyna_check.setToolTip("GPU 솔버로 최적화하면 확정 재료카드를 LS-DYNA로 다시 풀어 GPU 결과와의 차이를 "
@@ -108,6 +112,7 @@ class StagePage(QWidget):
         row.addWidget(self.save_path, 1)
         row.addWidget(self.save_btn)
         row.addWidget(self.verdict)
+        row.addWidget(self.profile_combo)
         row.addWidget(self.lsdyna_check)
         row.addWidget(self.run_btn)
         tl.addLayout(row)
@@ -159,6 +164,7 @@ class StagePage(QWidget):
         self.up_btn.clicked.connect(lambda: self.move_stage(-1))
         self.down_btn.clicked.connect(lambda: self.move_stage(1))
         self.adaptive_check.toggled.connect(self._adaptive_toggled)
+        self.profile_combo.currentIndexChanged.connect(self._profile_picked)
         self.table.itemChanged.connect(self._item_changed)
         self.fit.run_submitted.connect(self.run_submitted)
         self.table.cellDoubleClicked.connect(self._cell_double_clicked)
@@ -371,6 +377,7 @@ class StagePage(QWidget):
                                            all(r.optimizer.startswith("adaptive_lhs@") for r in self.model.rows))
             self.adaptive_check.blockSignals(False)
         self.fit.picker.set_path(rel)
+        self.fill_profiles()
         self.message.setText(f"{rel}: Stage {len(self.model.rows)}개를 불러왔습니다.")
         self.rebuild_table()
         self._validate(rel, "불러옴")
@@ -409,6 +416,77 @@ class StagePage(QWidget):
             except Exception:  # noqa: BLE001
                 gpu = False
         self.lsdyna_check.setVisible(gpu)
+
+    # ---- 실행 프로필(레시피 execution_profile)
+    def _project_default(self) -> str:
+        try:
+            return str(self._app.project_service.load().default_profile or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def profile_ids(self) -> list[str]:
+        """고를 수 있는 실행 프로필(내장·머신 등록·프로젝트)."""
+        cat = getattr(self._app, "profile_catalog", None)
+        try:
+            ids = [i.profile_id for i in cat.list_execution_profiles()] if cat is not None else []
+        except Exception:  # noqa: BLE001
+            ids = []
+        return ids
+
+    def fill_profiles(self) -> None:
+        """프로필 콤보를 채우고 레시피 값(없으면 프로젝트 기본 = 1. 환경 선택)을 고른다."""
+        cur = str(self.model.recipe.get("execution_profile") or "") or self._project_default()
+        default = self._project_default()
+        ids = self.profile_ids()
+        for extra in (default, cur):
+            if extra and extra not in ids:
+                ids.insert(0, extra)
+        c = self.profile_combo
+        c.blockSignals(True)
+        c.clear()
+        for pid in ids:
+            c.addItem(f"{pid} (1. 환경 기본)" if pid == default else pid, pid)
+        c.setCurrentIndex(max(0, c.findData(cur)))
+        c.blockSignals(False)
+        self._profile_tip()
+
+    def _profile_tip(self) -> None:
+        pid = str(self.profile_combo.currentData() or "")
+        tip = "이 계획을 실행할 실행 프로필(레시피 execution_profile). 1. 환경에서 고른 프로필이 기본입니다."
+        cat = getattr(self._app, "profile_catalog", None)
+        try:
+            p = cat.execution(pid) if cat is not None and pid else None
+        except Exception:  # noqa: BLE001
+            p = None
+        if p is not None:   # ncpu·동시 작업은 이 프로필 기준(1. 환경 고급 설정의 덮어쓰기 포함)
+            tip += f"\n{pid}: 솔버 {p.solver_ref} · ncpu {p.ncpu} · 동시 작업 {p.max_parallel_jobs}"
+        self.profile_combo.setToolTip(tip)
+        self.lsdyna_check.setVisible(bool(p is not None and p.solver_mode == "gpu"))
+
+    def _profile_picked(self, _i: int = 0) -> None:
+        pid = str(self.profile_combo.currentData() or "")
+        if not pid or not self.model.rows:
+            return
+        if self.model.recipe.get("execution_profile") != pid:
+            self.model.recipe["execution_profile"] = pid
+            self._mark_dirty()
+        self._profile_tip()
+
+    def set_profile(self, profile_id: str) -> bool:
+        """프로필 콤보 선택(시험·캡처용 공개 진입점)."""
+        i = self.profile_combo.findData(profile_id)
+        if i < 0:
+            return False
+        self.profile_combo.setCurrentIndex(i)
+        return True
+
+    def project_profile_changed(self, old: str, new: str) -> None:
+        """1. 환경에서 프로젝트 기본 프로필을 바꿨다: 이 계획이 예전 기본을 쓰고 있었으면 새 기본으로 따라간다
+        (저장 안 된 변경으로 표시, [이 계획으로 실행]이 저장한 뒤 실행한다)."""
+        follow = bool(self.model.rows) and self.model.recipe.get("execution_profile") in (old, "", None)
+        self.fill_profiles()
+        if follow and new:
+            self.set_profile(new)
 
     def _show_verdict(self, text: str, badge: str, tone: str) -> None:
         self.result_label.setText(text)

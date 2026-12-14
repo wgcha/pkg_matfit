@@ -33,6 +33,7 @@ EXISTS_ROLE = Qt.UserRole + 2    # 최근 목록 항목: project.json 존재 여
 class EnvPage(QWidget):
     project_open_requested = Signal(str)
     adaptive_changed = Signal(bool)
+    profile_changed = Signal(str, str)     # (예전 프로젝트 기본, 새 프로젝트 기본) — 4번 계획 프로필이 따라간다
 
     def __init__(self, app: AppLike, parent: QWidget | None = None,
                  app_factory: Callable[[Path], AppLike] | None = None) -> None:
@@ -253,6 +254,7 @@ class EnvPage(QWidget):
         self.create_btn.clicked.connect(self.create_from_template)
         self.template_combo.currentIndexChanged.connect(self._template_hint)
         self.profile_combo.currentTextChanged.connect(lambda _t: self.load_overrides())
+        self.profile_combo.activated.connect(lambda _i: self.set_project_profile())
         self.save_btn.clicked.connect(self.save_settings)
         self.adaptive_check.toggled.connect(self._adaptive_toggled)
         self.solver_profiles.use_requested.connect(self.use_profile)
@@ -301,9 +303,26 @@ class EnvPage(QWidget):
         if current is None:
             self.load_overrides()
 
+    def set_project_profile(self) -> bool:
+        """고른 실행 프로필을 프로젝트 기본(default_profile)으로 저장한다. 4번 계획 프로필이 이 값을 따라간다."""
+        pid = self.profile_id()
+        old = self._project_default
+        if not pid or pid == old:
+            return False
+        try:
+            self._app.project_service.set_default_profile(pid)
+        except Exception as e:  # noqa: BLE001
+            self.result_label.setText(describe_error(e))
+            theme.set_badge(self.result_label, "danger")
+            return False
+        self._project_default = pid
+        self.profile_changed.emit(old, pid)
+        return True
+
     def use_profile(self, profile_id: str) -> None:
         """'이 프로필 사용': 실행 프로필 콤보를 바꾸고 프로젝트·점검 탭으로 돌아간다."""
         self.profile_combo.setCurrentText(profile_id)
+        self.set_project_profile()
         self.sub_tabs.setCurrentIndex(0)
         self.result_label.setText(f"실행 프로필 {profile_id}을(를) 골랐습니다. [환경 점검]으로 확인하세요.")
         theme.set_badge(self.result_label, "info")

@@ -165,3 +165,25 @@ def test_lock_reference_combo_shows_locked_keys_and_matches_compiler(make_window
     page.picker.choose(project.recipe_path)
     tip = page.table.cellWidget(1, C_FROM).toolTip()
     assert "고정 값" in tip and "die.static_e =" in tip, tip
+
+
+# ---------------------------------------------------------------- 2. 1. 환경 프로필 → 4번 계획 → 실행
+
+def test_env_profile_reaches_plan_profile_combo_and_run(make_window, project):
+    app = project.app()
+    win = make_window(app)
+    env, page = win.pages["env"], win.pages["stage"]
+    page.picker.choose(project.recipe_path)
+    assert page.profile_combo.currentData() == "mock_test"
+    assert "1. 환경 기본" in page.profile_combo.currentText()
+    env.profile_combo.setCurrentText("local_dyna")
+    assert env.set_project_profile()
+    assert app.project_service.load().default_profile == "local_dyna"
+    assert page.profile_combo.currentData() == "local_dyna"            # 예전 기본을 쓰던 계획은 따라간다
+    assert page.verdict.text() == "저장 안 된 변경"
+    page.save_and_validate()
+    assert app.run_service.profile_for(project.recipe_path).profile_id == "local_dyna"
+    assert page.set_profile("mock_test")                                 # 계획에서 직접 고르면 그 값으로 실행
+    assert page.save_and_validate(), page.result_label.text()
+    assert app.run_service.profile_for(project.recipe_path).profile_id == "mock_test"
+    assert "ncpu" in page.profile_combo.toolTip()
