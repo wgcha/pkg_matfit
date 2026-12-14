@@ -187,7 +187,7 @@ class EnvPage(QWidget):
         theme.set_role("primary", self.save_btn)
         self.save_btn.setToolTip("실행 프로필 값(ncpu·동시 작업 수)을 저장하고, 레시피를 골랐으면 그 레시피의 "
                                  "모든 Stage 최적화기도 바꿔 저장합니다.")
-        self.adaptive_check = QCheckBox("적응형 탐색 사용(adaptive_lhs@1: 라운드마다 탐색 범위 확장·축소)")
+        self.adaptive_check = QCheckBox("적응형 탐색 사용(adaptive_lhs@2: 상위 점 기준 축소·기준 충족 시 조기 종료, 기본 켬)")
         self.adaptive_check.setChecked(self.adaptive_default())
         self.recipe_picker = RecipePicker(app.project_root)
         self.advanced_message = QLabel("")
@@ -465,12 +465,13 @@ class EnvPage(QWidget):
 
     # ---------------------------------------------------------------- 고급
     def adaptive_default(self) -> bool:
+        """적응형 탐색 기본값: 켬(사용자가 끈 적이 있으면 그 설정)."""
         if self._settings is None:
-            return False
+            return True
         try:
-            return bool(self._settings.get(ADAPTIVE_KEY, False))
+            return bool(self._settings.get(ADAPTIVE_KEY, True))
         except Exception:  # noqa: BLE001
-            return False
+            return True
 
     def load_overrides(self) -> None:
         pid = self.profile_id()

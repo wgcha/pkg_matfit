@@ -265,13 +265,14 @@ def test_parallel_wave_flowchart_columns(make_window, tmp_path, pump):
     proj = make_project(tmp_path / "par", budgets=BUDGETS, parallel_impact=True)
     app = proj.app()
     win = make_window(app)
+    win.pages["stage"].adaptive_check.setChecked(False)   # 흐름도 열 검사: 고정 예산 LHS(적응형 조기 종료 배제)
     rid = submit_auto(win, proj.recipe_path)
     panel = win.pages["monitor"].panel
     cols = panel.flow.columns()
     assert [n.key for n in cols[2]] == ["static_fit", "impact_fit"]
     assert panel.flow.minimumHeight() > 70
     run_worker_thread(app).join(120)
-    assert pump(lambda: str(app.run_service.status(rid).status) in OK, 30.0)
+    assert pump(lambda: str(app.run_service.status(rid).status) in OK, 30.0), str(app.run_service.status(rid))
     assert pump(lambda: all(n.state == "done" for n in panel.tracker.nodes[:-1]), 15.0)
     rows = app.run_service.stage_table(rid)
     assert [r.wave for r in rows if r.kind == "fit"] == [0, 0]
@@ -303,6 +304,9 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
         env.advanced_message.text()
     assert "adaptive_lhs@2" not in (project.root / project.recipe_path).read_text(encoding="utf-8")
     env.jobs_spin.setValue(3)
+    assert env.adaptive_check.isChecked() and win.pages["stage"].adaptive_check.isChecked()   # 기본 켬
+    env.adaptive_check.setChecked(False)
+    assert app.user_settings.get("optimizer.adaptive") is False and not win.pages["stage"].adaptive_check.isChecked()
     env.adaptive_check.setChecked(True)
     assert app.user_settings.get("optimizer.adaptive") is True and win.pages["stage"].adaptive_check.isChecked()
     env.recipe_picker.set_path(project.recipe_path)
