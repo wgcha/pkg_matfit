@@ -12,6 +12,7 @@ from .curves import FailureRule, FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
 from .hashing import OMIT_DEFAULT
 from .specimens import BEND_LINES, JIG_MATERIALS, BendLine, CaseSpec, ImpactorSpec, JigMaterial
+from .test_kinds import TEST_KINDS
 
 # 표준 굽힘 프로필의 span 중앙 초기 gap(설계서 §1, 이슈 요구 0.01 mm)
 STANDARD_BENDING_GAP_MM: float = 0.01
@@ -20,7 +21,7 @@ STANDARD_BENDING_GAP_MM: float = 0.01
 @dataclass(frozen=True, slots=True)
 class JigProfile:
     profile_id: str
-    kind: Literal["three_point", "four_point", "compact_impact", "chit_impact"]
+    kind: str                       # 등록된 TestKind.jig_kind(three_point·four_point·compact_impact·chit_impact …)
     support_radius_mm: float
     support_span_mm: float
     punch_radius_mm: float
@@ -115,20 +116,18 @@ def apply_jig_overrides(
 
 def auto_end_time_s(kind: str, x_first: float, x_last: float,
                     velocity_mm_s: float, initial_gap_mm: float) -> float:
-    """해석 종료 시간(s). three_point·four_point: x_last / v (x = 변위 mm).
-    compact_impact·chit_impact: (x_last − x_first) + gap / v (x = 시간 s).
-    결과가 양수 유한이 아니면 INVALID_INPUT."""
+    """해석 종료 시간(s). 공식은 지그 종류(`kind`)의 TestKind.end_time:
+    준정적(three_point·four_point) x_last / v (x = 변위 mm), 충격(compact_impact·chit_impact)
+    (x_last − x_first) + gap / v (x = 시간 s). 결과가 양수 유한이 아니면 INVALID_INPUT."""
     vals = (x_first, x_last, velocity_mm_s, initial_gap_mm)
     if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in vals):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"종료 시간 입력이 유한값이 아니다: {vals!r}")
     if velocity_mm_s <= 0:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"속도는 양수여야 한다: {velocity_mm_s!r}")
-    if kind in ("three_point", "four_point"):
-        t = x_last / velocity_mm_s
-    elif kind in ("compact_impact", "chit_impact"):
-        t =(x_last - x_first) + initial_gap_mm / velocity_mm_s
-    else:
+    test_kind = TEST_KINDS.by_jig_kind(kind)
+    if test_kind is None:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 지그 종류: {kind!r}")
+    t = test_kind.end_time(x_first, x_last, velocity_mm_s, initial_gap_mm)
     if not (math.isfinite(t) and t > 0):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"계산한 종료 시간이 양수가 아니다: {t!r}")
     return float(t)
@@ -148,6 +147,12 @@ class TestDefinition(Protocol):
 
 def _issue(path: str, msg: str) -> Issue:
     return Issue(ErrorCode.INVALID_INPUT, path, msg)
+
+
+def _only_in(flag: str, what: str) -> str:
+    """메시지 `<what> <허용 시험 ID들> 케이스에서만 쓸 수 있다`(허용 시험은 TestKind 플래그로 고른다)."""
+    ids = "·".join(k.test_id for k in TEST_KINDS.all() if getattr(k, flag))
+    return f"{what} {ids} 케이스에서만 쓸 수 있다" if ids else f"{what} 쓸 수 있는 시험이 없다"
 
 
 def validate_case(
@@ -182,14 +187,15 @@ def validate_case(
     off = case.span_offset_mm
     if isinstance(off, bool) or not isinstance(off, (int, float)) or not math.isfinite(off):
         issues.append(_issue("span_offset_mm", f"유한한 값이어야 한다: {off!r}"))
-    if test_ref != "bending.3point@1" and (case.bend_line != "along_width" or off != 0.0):
-        issues.append(_issue("bend_line", "굽힘선·스팬 이동은 bending.3point@1 케이스에서만 쓸 수 있다"))
+    test_kind = TEST_KINDS.get(test_ref)
+    if not (test_kind and test_kind.placement) and (case.bend_line != "along_width" or off != 0.0):
+        issues.append(_issue("bend_line", _only_in("placement", "굽힘선·스팬 이동은")))
     for f in ("support_material", "punch_material"):
         v = getattr(case, f)
         if v not in JIG_MATERIALS:
             issues.append(_issue(f, f"알 수 없는 지그 재질: {v!r}"))
-        elif v != "rigid" and test_ref != "bending.3point@1":
-            issues.append(_issue(f, "지그 탄성 재질은 bending.3point@1 케이스에서만 쓸 수 있다"))
+        elif v != "rigid" and not (test_kind and test_kind.elastic_jig):
+            issues.append(_issue(f, _only_in("elastic_jig", "지그 탄성 재질은")))
     rid, rh = case.bend_recipe_id, case.bend_recipe_hash
     if (rid is None) != (rh is None):
         issues.append(_issue("bend_recipe", "굽힘 시험 레시피 ID와 해시는 함께 지정해야 한다"))

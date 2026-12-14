@@ -12,6 +12,7 @@ from types import MappingProxyType
 from ap_pkg_matfit.domain.curves import FailureRule
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.test_kinds import CHIT_IMPACT
 from ap_pkg_matfit.domain.tests import (
     ChannelRequest, JigProfile, LoadSpec, MetricProfile, OutputRequest, TestSetup, validate_case,
 )
@@ -21,7 +22,7 @@ JIG_PROFILES: Mapping[str, JigProfile] = MappingProxyType({
     "jig.chit@1": JigProfile("jig.chit@1", "chit_impact", 1.0, 1.0, 1.0, initial_gap_mm=0.0),
 })
 
-_KIND = "chit_impact"
+_KIND = CHIT_IMPACT.jig_kind
 _LOAD_KEYS = ("velocity", "mass", "end_time")
 _CHANNELS = ("contact_force", "impactor_displacement")
 _METRICS = ("peak_force", "impulse", "rise_time", "contact_time",
@@ -54,7 +55,8 @@ def _recipe_issues(case: CaseSpec) -> list[Issue]:
 
 
 class ChitImpact:
-    test_ref = "impact.chit@1"
+    kind = CHIT_IMPACT  # 시험 종류 설명서(domain/test_kinds.py)
+    test_ref = CHIT_IMPACT.test_id
 
     def validate(self, case: CaseSpec) -> Sequence[Issue]:
         issues = list(validate_case(case, test_ref=self.test_ref, profiles=JIG_PROFILES, kind=_KIND,

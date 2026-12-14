@@ -7,6 +7,7 @@ from types import MappingProxyType
 from ap_pkg_matfit.domain.curves import FailureRule, FlexureGeometry
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.test_kinds import THREE_POINT
 from ap_pkg_matfit.domain.tests import (
     STANDARD_BENDING_GAP_MM, ChannelRequest, JigProfile, LoadSpec, MetricProfile, OutputRequest,
     TestSetup, apply_jig_overrides, validate_case,
@@ -20,7 +21,7 @@ JIG_PROFILES: Mapping[str, JigProfile] = MappingProxyType({
     ),
 })
 
-_KIND = "three_point"
+_KIND = THREE_POINT.jig_kind
 _LOAD_KEYS = ("velocity", "end_time")
 _CHANNELS = ("punch_force", "punch_displacement")
 _METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
@@ -36,7 +37,8 @@ def _jig(case: CaseSpec) -> tuple[JigProfile | None, tuple[Issue, ...]]:
 
 
 class ThreePointBending:
-    test_ref = "bending.3point@1"
+    kind = THREE_POINT  # 시험 종류 설명서(domain/test_kinds.py)
+    test_ref = THREE_POINT.test_id
 
     def validate(self, case: CaseSpec) -> Sequence[Issue]:
         issues = list(validate_case(case, test_ref=self.test_ref, profiles=JIG_PROFILES, kind=_KIND,
