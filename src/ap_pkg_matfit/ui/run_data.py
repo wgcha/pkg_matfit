@@ -286,19 +286,78 @@ def _candidates(items: Sequence[Mapping[str, Any]], stage_id: str) -> list[Candi
 
 def stage_candidates(root: Path, run_id: str, stage: Mapping[str, Any]) -> list[Candidate]:
     """완료 단계는 evaluations.json, 진행 중이면 그 단계의 최신 체크포인트에서 후보 목록을 읽는다."""
+    return stage_live(root, run_id, stage).cands
+
+
+@dataclass
+class StageLive:
+    """실행 중 단계 현황: 반영된 후보(`cands`), 지금 평가 중인 후보(`pending`, 아직 loss 없음),
+    최적화기의 현재 탐색 상자(`box`: 키 → (하한, 상한), 적응형 탐색만), 쓴 평가 수·예산."""
+    cands: list[Candidate] = field(default_factory=list)
+    pending: list[Candidate] = field(default_factory=list)
+    box: dict[str, tuple[float, float]] = field(default_factory=dict)
+    used: int = 0
+    budget: int = 0
+
+
+def _box_of(state: Any) -> dict[str, tuple[float, float]]:
+    """최적화기 스냅샷의 현재 탐색 상자(adaptive_lhs `box_lower`·`box_upper`). 없으면 빈 dict."""
+    try:
+        p = json.loads(state["payload_json"]) if isinstance(state, dict) else None
+        keys = (p.get("space") or {}).get("keys") or []
+        lo, hi = p["box_lower"], p["box_upper"]
+        return {str(k): (float(a), float(b)) for k, a, b in zip(keys, lo, hi)}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return {}
+
+
+def stage_live(root: Path, run_id: str, stage: Mapping[str, Any]) -> StageLive:
+    """단계 현황. 완료 단계는 evaluations.json. 진행 중이면 최신 체크포인트의 그 단계 커서(Wave 체크포인트의
+    `cursors`, 없으면 최상위 필드)에서 반영된 후보·제안됐지만 아직 반영 안 된 후보(평가 중)·탐색 상자를 읽는다.
+    한 라운드 안에서 먼저 끝난 잡의 곡선은 평가 중 후보의 job_ids로 찾는다(`job_curve`)."""
     rd = _files.run_path(root, run_id)
     sid = str(stage.get("stage_id"))
+    mx = _f(stage.get("max_evaluations"))
+    budget = int(mx) if math.isfinite(mx) else 0
     ev = _read_json(rd.joinpath(*str(stage.get("result_dir", "")).split("/")) / "evaluations.json")
     if isinstance(ev, list):
-        return _candidates(ev, sid)
+        cands = _candidates(ev, sid)
+        return StageLive(cands, [], {}, len(cands), budget)
     cps = rd / "checkpoints"
     if not cps.is_dir():
-        return []
+        return StageLive(budget=budget)
     for p in sorted(cps.glob("*.json"), reverse=True):
         cp = _read_json(p)
-        if isinstance(cp, dict) and cp.get("stage_id") == sid:
-            return _candidates(cp.get("evaluations") or [], sid)
-    return []
+        if not isinstance(cp, dict):
+            continue
+        cursors = [c for c in cp.get("cursors") or [] if isinstance(c, dict)]
+        cur = next((c for c in cursors if c.get("stage_id") == sid), None)
+        if cur is None and cp.get("stage_id") == sid:
+            cur = cp                                     # 예전 체크포인트(커서 없음): 최상위 필드
+        if cur is None:
+            if cursors:                                  # 최신 Wave에 없고 결과도 없음 = 아직 시작 전
+                return StageLive(budget=budget)
+            continue
+        cands = _candidates(cur.get("evaluations") or [], sid)
+        told = {c.candidate_id for c in cands}
+        batch = [c for c in _candidates(cur.get("batch") or [], sid) if c.candidate_id not in told]
+        # 라운드 안에서 케이스가 다 끝난 후보: 파이프라인이 후보마다 live/<stage>.json에 남긴 평가(표시용)
+        live = _read_json(rd / "live" / f"{sid}.json")
+        ids = {c.candidate_id for c in batch}
+        done = [c for c in _candidates(live if isinstance(live, list) else [], sid) if c.candidate_id in ids]
+        cands = sorted(cands + done, key=lambda c: c.candidate_id)
+        finished = {c.candidate_id for c in done}
+        pending = [Candidate(c.candidate_id, float("nan"), c.params, _pending_jobs(sid, c.candidate_id, stage),
+                             "running") for c in batch if c.candidate_id not in finished]
+        used = int(_f(cur.get("budget_used"))) if math.isfinite(_f(cur.get("budget_used"))) else len(told)
+        return StageLive(cands, pending, _box_of(cur.get("optimizer_state")), used + len(done), budget)
+    return StageLive(budget=budget)
+
+
+def _pending_jobs(stage_id: str, candidate_id: str, stage: Mapping[str, Any]) -> tuple[str, ...]:
+    """평가 중 후보의 잡 id(실행 폴더 jobs/ 아래 이름): `<stage>.<candidate>.<case>`(파이프라인 `_requests`와 같음)."""
+    return tuple(f"{stage_id}.{candidate_id}.{c.get('case_id')}" for c in stage.get("cases") or []
+                 if isinstance(c, Mapping) and c.get("case_id"))
 
 
 def best_of(cands: Sequence[Candidate]) -> Candidate | None:
@@ -322,38 +381,53 @@ class ParamRow:
     unit: str
     lower: float | None
     upper: float | None
+    box: tuple[float, float] | None = None          # 최적화기의 현재 탐색 상자(적응형 탐색, 실행 중)
+    pending: tuple[float, ...] = ()                 # 지금 평가 중인 후보들의 값
+    evaluating: bool = False                        # value가 최적값이 아니라 평가 중 후보 값(아직 반영된 후보 없음)
+
+    def frac(self, v: float) -> float | None:
+        if self.lower is None or self.upper is None or not self.upper > self.lower or not math.isfinite(v):
+            return None
+        return (v - self.lower) / (self.upper - self.lower)
 
     @property
     def fraction(self) -> float | None:
-        if self.lower is None or self.upper is None or self.upper <= self.lower:
-            return None
-        return (self.value - self.lower) / (self.upper - self.lower)
+        return self.frac(self.value)
 
     @property
     def at_bound(self) -> bool:
-        """탐색 범위의 1% 이내로 경계에 붙었는가."""
+        """탐색 범위의 1% 이내로 경계에 붙었는가(평가 중 값은 판정하지 않음)."""
         f = self.fraction
-        return f is not None and (f <= 0.01 or f >= 0.99)
+        return not self.evaluating and f is not None and (f <= 0.01 or f >= 0.99)
 
 
 def param_rows(stage: Mapping[str, Any] | None, best: Candidate | None,
-               explored: Sequence[Candidate] = ()) -> list[ParamRow]:
-    """범위 = 계획 탐색 범위 ∪ 실제로 평가한 점(적응형 탐색이 상자를 옮기면 계획 범위 밖도 탐색한다, stage15)."""
-    if best is None:
+               explored: Sequence[Candidate] = (), *, box: Mapping[str, tuple[float, float]] | None = None,
+               pending: Sequence[Candidate] = ()) -> list[ParamRow]:
+    """범위 = 계획 탐색 범위 ∪ 현재 탐색 상자 ∪ 실제로 평가한 점·평가 중인 점(적응형 탐색이 상자를 옮기면 계획 범위
+    밖도 탐색한다, stage15). 반영된 후보가 아직 없으면 평가 중 첫 후보의 값을 보여 준다(`evaluating`)."""
+    shown = best if best is not None else (pending[0] if pending else None)
+    if shown is None:
         return []
     s = (stage or {}).get("search") or {}
     keys = list(s.get("keys") or [])
+    units = list(s.get("units") or [])
+    box = box or {}
     rows = []
-    for k in sorted(best.params):
+    for k in sorted(shown.params):
+        pv = tuple(c.params[k] for c in pending if k in c.params and math.isfinite(c.params[k]))
         if k in keys:
             i = keys.index(k)
             lo, hi = _f(s["lower"][i]), _f(s["upper"][i])
-            vals = [c.params[k] for c in explored if k in c.params and math.isfinite(c.params[k])]
-            if vals and lo is not None and hi is not None:
+            b = box.get(k)
+            vals = [c.params[k] for c in (*explored, *pending) if k in c.params and math.isfinite(c.params[k])]
+            vals += [v for v in (b or ()) if math.isfinite(v)]
+            if vals and math.isfinite(lo) and math.isfinite(hi):
                 lo, hi = min(lo, *vals), max(hi, *vals)
-            rows.append(ParamRow(k, best.params[k], str((s.get("units") or [""] * len(keys))[i]), lo, hi))
+            rows.append(ParamRow(k, shown.params[k], str(units[i]) if i < len(units) else "", lo, hi, b, pv,
+                                 best is None))
         else:
-            rows.append(ParamRow(k, best.params[k], "", None, None))
+            rows.append(ParamRow(k, shown.params[k], "", None, None, None, pv, best is None))
     return rows
 
 

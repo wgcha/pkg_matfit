@@ -102,3 +102,74 @@ def test_param_bounds_include_explored_points_outside_plan_box():
     rows = param_rows(PLAN["stages"][0], cands[1], cands)
     assert rows[0].upper == 90000.0 and not rows[0].at_bound
     assert param_rows(PLAN["stages"][0], cands[2], cands)[0].at_bound      # 평가한 가장 끝 = 경계
+
+
+# ---------------------------------------------------------------- 실행 중 단계 현황(후보 단위 갱신)
+
+def _ce(cid, loss, value, stage="static_fit"):
+    return {"candidate_id": cid, "stage_id": stage, "loss": loss, "status": "evaluated",
+            "parameters": {"values": [["emc.static_e", value]]}, "job_ids": [f"{stage}.{cid}.bend_a"]}
+
+
+def _cand(cid, value, stage="static_fit"):
+    return {"candidate_id": cid, "stage_id": stage, "parameters": {"values": [["emc.static_e", value]]}}
+
+
+def _write(path, obj):
+    import json
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj), encoding="utf-8")
+
+
+STAGE = {"stage_id": "static_fit", "kind": "fit", "max_evaluations": 8, "result_dir": "results/stage1",
+         "cases": [{"case_id": "bend_a"}, {"case_id": "bend_b"}],
+         "search": {"keys": ["emc.static_e"], "lower": [15000.0], "upper": [25000.0], "units": ["MPa"]}}
+
+
+def test_stage_live_reads_round_in_progress_from_cursor_and_live_file(tmp_path):
+    """라운드 진행 중: 반영된 후보 + 케이스가 다 끝난 후보(live 파일) + 해석 중 후보, 현재 탐색 상자, 진행 수."""
+    import json
+
+    from ap_pkg_matfit.ui.run_data import stage_live
+    rd = tmp_path / "runs" / "r1"
+    state = {"optimizer_ref": "adaptive_lhs@3", "seed": 1, "payload_json": json.dumps(
+        {"space": {"keys": ["emc.static_e"]}, "box_lower": [30000.0], "box_upper": [60000.0]})}
+    _write(rd / "checkpoints" / "000004.json", {
+        "stage_id": "static_fit", "phase": "proposed", "cursors": [{
+            "stage_id": "static_fit", "budget_used": 2, "optimizer_state": state,
+            "evaluations": [_ce("c0001", 0.5, 20000.0), _ce("c0002", 0.2, 45000.0)],
+            "batch": [_cand("c0003", 40000.0), _cand("c0004", 52000.0)]}]})
+    _write(rd / "checkpoints" / "000003.json", {"stage_id": "static_fit", "cursors": [{"stage_id": "static_fit"}]})
+    _write(rd / "live" / "static_fit.json", [_ce("c0001", 0.5, 20000.0), _ce("c0003", 0.1, 40000.0)])  # c0001 = 지난 라운드
+    live = stage_live(tmp_path, "r1", STAGE)
+    assert [c.candidate_id for c in live.cands] == ["c0001", "c0002", "c0003"]
+    assert best_of(live.cands).candidate_id == "c0003"                     # 라운드 끝 전에 수렴·최적 갱신
+    assert [c.candidate_id for c in live.pending] == ["c0004"]
+    assert live.pending[0].job_ids == ("static_fit.c0004.bend_a", "static_fit.c0004.bend_b")
+    assert live.box == {"emc.static_e": (30000.0, 60000.0)} and (live.used, live.budget) == (3, 8)
+    rows = param_rows(STAGE, best_of(live.cands), live.cands, box=live.box, pending=live.pending)
+    r = rows[0]
+    assert (r.lower, r.upper, r.box, r.pending) == (15000.0, 60000.0, (30000.0, 60000.0), (52000.0,))
+    assert not r.evaluating and not r.at_bound
+
+
+def test_stage_live_first_evaluation_shows_running_candidate(tmp_path):
+    """첫 해석 중(반영된 후보 없음): 파라미터 카드는 해석 중 후보 값을 보여 준다(경계 배지 없음)."""
+    from ap_pkg_matfit.ui.run_data import stage_live
+    rd = tmp_path / "runs" / "r1"
+    _write(rd / "checkpoints" / "000001.json", {"stage_id": "static_fit", "stage_index": 0, "budget_used": 0,
+                                                "evaluations": [], "batch": [_cand("c0001", 25000.0)]})  # 예전 형식
+    live = stage_live(tmp_path, "r1", STAGE)
+    assert live.cands == [] and [c.candidate_id for c in live.pending] == ["c0001"]
+    rows = param_rows(STAGE, best_of(live.cands), live.cands, pending=live.pending)
+    assert rows[0].evaluating and rows[0].value == 25000.0 and not rows[0].at_bound
+
+
+def test_stage_live_finished_and_not_started_stages(tmp_path):
+    from ap_pkg_matfit.ui.run_data import stage_live
+    rd = tmp_path / "runs" / "r1"
+    _write(rd / "checkpoints" / "000009.json", {"stage_id": "impact_fit", "cursors": [{"stage_id": "impact_fit"}]})
+    assert stage_live(tmp_path, "r1", STAGE).cands == []                    # 최신 Wave에 없음 = 시작 전
+    _write(rd / "results" / "stage1" / "evaluations.json", [_ce("c0001", 0.4, 21000.0)])
+    live = stage_live(tmp_path, "r1", STAGE)
+    assert [c.candidate_id for c in live.cands] == ["c0001"] and not live.pending and live.used == 1
