@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import MAX_LAYERS, Layer, PackageSpec
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.ui import theme
@@ -184,6 +185,95 @@ class PackageEditor(QWidget):
             self.total_label.setText("")
 
 
+class CaseLoadTable(QWidget):
+    """케이스별 하중 조건 표(속도·질량 편집, 종료 시간은 읽기 전용). `keep`으로 보일 케이스를 고른다."""
+    edited = Signal()
+
+    def __init__(self, keep: Callable[[Any], bool] = lambda _c: True, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._keep = keep
+        self._loading = False
+        self.cases: list[Any] = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.table = theme.Table(["케이스", "시험", "속도 [mm/s]", "질량 [ton]", "종료 시간 [s]"], "케이스가 없습니다.")
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                   | QAbstractItemView.AnyKeyPressed)
+        hint = QLabel("속도·질량은 케이스별 하중 조건입니다(시험 레시피와 무관, 재확정 불필요). 종료 시간은 시험 데이터가 "
+                      "있으면 저장할 때 끝점으로 다시 계산합니다(굽힘 δ_end / v, 충격 시험 시간폭 + gap / v0).")
+        hint.setWordWrap(True)
+        theme.muted(hint)
+        lay.addWidget(self.table, 1)
+        lay.addWidget(hint)
+        self.table.itemChanged.connect(self._item_changed)
+
+    def _item_changed(self, *_a: object) -> None:
+        if not self._loading:
+            self.edited.emit()
+
+    def load(self, cases) -> None:  # noqa: ANN001
+        self._loading = True
+        try:
+            self.cases = [c for c in cases if self._keep(c)]
+            t = self.table
+            t.setRowCount(len(self.cases))
+            for r, c in enumerate(self.cases):
+                ld = dict(c.load)
+                vals = (c.case_id, c.test_id, f"{ld['velocity']:g}" if "velocity" in ld else "",
+                        f"{ld['mass']:g}" if "mass" in ld else "", f"{ld.get('end_time', 0.0):.4g}")
+                for col, v in enumerate(vals):
+                    it = QTableWidgetItem(v)
+                    if col in (0, 1, 4) or (col == 3 and "mass" not in ld):
+                        it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                    t.setItem(r, col, it)
+        finally:
+            self._loading = False
+
+    def set_cell(self, case_id: str, key: str, text: str) -> None:
+        col = {"velocity": 2, "mass": 3}[key]
+        for r, c in enumerate(self.cases):
+            if c.case_id == case_id:
+                self.table.item(r, col).setText(text)
+
+    def changed_cases(self) -> list[Any]:
+        """표에서 속도·질량을 바꾼 케이스(새 CaseSpec)."""
+        out = []
+        for r, c in enumerate(self.cases):
+            ld = dict(c.load)
+            new = dict(ld)
+            for col, key in ((2, "velocity"), (3, "mass")):
+                it = self.table.item(r, col)
+                if it is None or (key not in ld and col == 3):
+                    continue
+                try:
+                    new[key] = float(it.text())
+                except ValueError:
+                    new[key] = float("nan")
+            if new != ld:
+                out.append(replace(c, load=tuple(sorted(new.items()))))
+        return out
+
+    def apply(self, service) -> list[str]:  # noqa: ANN001 - ProjectService
+        """바뀐 하중만 저장(저장된 최신 케이스 기준). 시험 데이터가 있으면 종료 시간을 다시 계산한다."""
+        done: list[str] = []
+        for c in self.changed_cases():
+            ld = dict(c.load)
+            if not ld.get("velocity", 0.0) > 0 or ("mass" in ld and not ld["mass"] > 0):
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"{c.case_id}: 속도·질량은 0보다 큰 숫자여야 합니다.")
+            fresh = service.load().case(c.case_id) or c
+            service.update_case(replace(fresh, load=c.load))
+            note = f"{c.case_id} 하중"
+            if fresh.dataset_id:
+                try:
+                    service.apply_auto_end_time(c.case_id)
+                    note += "(종료 시간 재계산)"
+                except MatfitError:
+                    pass                  # 레시피 미연결 등: 종료 시간은 그대로
+            done.append(note)
+        return done
+
+
 class JigEditor(QWidget):
     """시험 종류별 지그 치수(덮어쓰기, 0 = 프로필 기본), 충격체 재질, 케이스별 하중 조건(속도·질량)."""
     edited = Signal()                # 사용자가 칸을 고침(load 중에는 내지 않음)
@@ -232,18 +322,15 @@ class JigEditor(QWidget):
             self.groups[kind] = box
             top.addWidget(box, 1)
         lay.addLayout(top)
-        self.load_table = theme.Table(["케이스", "시험", "속도 [mm/s]", "질량 [ton]", "종료 시간 [s]"],
-                                      "케이스가 없습니다.")
-        self.load_table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
-                                        | QAbstractItemView.AnyKeyPressed)
-        hint = QLabel("하중 조건은 케이스별입니다. 종료 시간은 시험 데이터 등록 때 끝점으로 자동 계산됩니다"
-                      "(굽힘 δ_end / v, 충격 시험 시간폭 + gap / v0). 지그 값 0은 프로필 기본값(스팬 10, R 1.0 mm).")
+        self.loads = CaseLoadTable(lambda c: "chit" not in c.test_id)   # CHIT 하중은 소형충격 탭이 소유
+        self.load_table = self.loads.table
+        hint = QLabel("지그 값 0은 프로필 기본값(스팬 10, R 1.0 mm).")
         hint.setWordWrap(True)
         theme.muted(hint)
         lab = QLabel("케이스별 하중 조건")
         lab.setStyleSheet("font-weight:700;")
         lay.addWidget(lab)
-        lay.addWidget(self.load_table, 1)
+        lay.addWidget(self.loads, 1)
         lay.addWidget(hint)
         emit = self._emit_edited
         for group in self.spins.values():
@@ -254,7 +341,7 @@ class JigEditor(QWidget):
         for sp in (self.e_spin, self.nu_spin):
             sp.valueChanged.connect(emit)
         self.hourglass_check.stateChanged.connect(emit)
-        self.load_table.itemChanged.connect(emit)
+        self.loads.edited.connect(emit)
 
     def _emit_edited(self, *_a: object) -> None:
         if not self._loading:
@@ -288,17 +375,7 @@ class JigEditor(QWidget):
                 self.nu_spin.setValue(spec.nu or 0.0)
                 self.hourglass_check.setCheckState(
                     Qt.PartiallyChecked if spec.hourglass is None else (Qt.Checked if spec.hourglass else Qt.Unchecked))
-        t = self.load_table
-        t.setRowCount(len(self.cases))
-        for r, c in enumerate(self.cases):
-            ld = dict(c.load)
-            vals = (c.case_id, c.test_id, f"{ld.get('velocity', '')}", f"{ld['mass']:g}" if "mass" in ld else "",
-                    f"{ld.get('end_time', 0.0):.4g}")
-            for col, v in enumerate(vals):
-                it = QTableWidgetItem(v)
-                if col in (0, 1, 4) or (col == 3 and "mass" not in ld):
-                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-                t.setItem(r, col, it)
+        self.loads.load(self.cases)
 
     def overrides(self, kind: str) -> dict[str, float]:
         return {k: float(sp.value()) for k, sp in self.spins[kind].items() if sp.value() > 0}
@@ -317,22 +394,7 @@ class JigEditor(QWidget):
         return ImpactorSpec(mat, e, nu, hg)  # type: ignore[arg-type]
 
     def changed_cases(self) -> list[Any]:
-        """표에서 속도·질량을 바꾼 케이스(새 CaseSpec)."""
-        out = []
-        for r, c in enumerate(self.cases):
-            ld = dict(c.load)
-            new = dict(ld)
-            for col, key in ((2, "velocity"), (3, "mass")):
-                it = self.load_table.item(r, col)
-                if it is None or (key not in ld and col == 3):
-                    continue
-                try:
-                    new[key] = float(it.text())
-                except ValueError:
-                    new[key] = float("nan")
-            if new != ld:
-                out.append(replace(c, load=tuple(sorted(new.items()))))
-        return out
+        return self.loads.changed_cases()
 
     def apply(self, service) -> list[str]:  # noqa: ANN001 - ProjectService
         """지그 덮어쓰기(종류별 통째 교체) → 충격체 → 하중 조건. 바꾼 내용 요약을 돌려준다."""
@@ -350,12 +412,8 @@ class JigEditor(QWidget):
                 sm, pm = self.jig_materials()
                 service.set_jig_materials(ids, sm, pm)
                 done.append(f"지그 재질 받침 {JIG_MATERIAL_LABELS[sm]} · 압자 {JIG_MATERIAL_LABELS[pm]}")
-        for c in self.changed_cases():
-            # 하중만 바꾼다: 저장된 최신 케이스(지그 덮어쓰기·위치 조건 등)를 기준으로
-            fresh = service.load().case(c.case_id) or c
-            service.update_case(replace(fresh, load=c.load))
-            done.append(f"{c.case_id} 하중")
+        done.extend(self.loads.apply(service))
         return done
 
 
-__all__ = ["PackageEditor", "JigEditor", "MODE_LABELS", "IMPACTOR_LABELS", "kind_of"]
+__all__ = ["PackageEditor", "JigEditor", "CaseLoadTable", "MODE_LABELS", "IMPACTOR_LABELS", "kind_of"]

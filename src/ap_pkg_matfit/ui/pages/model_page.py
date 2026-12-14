@@ -460,6 +460,8 @@ class ModelPage(QWidget):
             self.cases.addItem(it)
         if hasattr(self, "test_tabs"):
             self.test_tabs.sync()
+        if hasattr(self, "chit"):
+            self.chit.reload_loads()
         if hasattr(self, "bend_recipe"):
             self.bend_recipe.refresh_stale()
             self.refresh_steps()
