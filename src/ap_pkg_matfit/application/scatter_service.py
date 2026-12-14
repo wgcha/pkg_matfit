@@ -52,12 +52,13 @@ def representative_case_id(case_id: str, q: float) -> str:
     return f"{case_id}_{quantile_tag(q)}"
 
 
-_REP_RE = re.compile(r"^(.+)_(p\d{2}(?:_\d+)?)$")
+# quantile_tag 모양: p05·p50·p100, 소수 분위 p2_5·p0_5·p97_5
+_REP_RE = re.compile(r"^(.+)_(p\d+(?:_\d+)?)$")
 
 
 def representative_tag(case_id: str, case_ids: Iterable[str],
                        source_of: Callable[[str], str | None] | None = None) -> str | None:
-    """산포 대표 케이스(`<원본>_pNN`, 원본 케이스가 있을 때)면 분위 태그('p05'), 아니면 None.
+    """산포 대표 케이스(`<원본>_pNN`, 원본 케이스가 있을 때)면 분위 태그('p05', 'p2_5', 'p100'), 아니면 None.
     `source_of`(보통 `ScatterService.source_of`)를 주면 데이터셋의 산포 출처까지 맞아야 대표로 본다
     (굽힘 위치 조건 복사본 `_p10` 같은 이름과 구분)."""
     m = _REP_RE.match(case_id)

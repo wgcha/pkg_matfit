@@ -280,15 +280,13 @@ class StagePage(QWidget):
                     cache[role] = {}
             return cache[role]
 
-        by_id = {r.stage_id: r for r in self.model.rows}
         out: dict[int, dict[str, str]] = {}
         for i, r in enumerate(self.model.rows):
             role = "dynamic" if r.lock_from else "static"
             o = opts(role)
             if not o:
                 continue
-            src = by_id.get(r.lock_from.partition(".")[0]) if r.lock_from else None
-            locked = set(src.material_keys) if src is not None else set()
+            locked = set(self.locked_keys(i))   # 앞 Stage 피팅 키 또는 project: Lock 파일의 keys
             bad: dict[str, str] = {}
             for k in r.material_keys:
                 spec = o.get(k)
@@ -481,9 +479,15 @@ class StagePage(QWidget):
         return True
 
     def project_profile_changed(self, old: str, new: str) -> None:
-        """1. 환경에서 프로젝트 기본 프로필을 바꿨다: 이 계획이 예전 기본을 쓰고 있었으면 새 기본으로 따라간다
-        (저장 안 된 변경으로 표시, [이 계획으로 실행]이 저장한 뒤 실행한다)."""
+        """1. 환경에서 프로젝트 기본 프로필을 바꿨다: 이 계획이 예전 기본을 쓰고 있었으면 새 기본으로 따라간다.
+        저장된 레시피 파일은 `set_default_profile`이 이미 고쳤으니 편집이 없으면 다시 읽고, 편집 중이면 화면 값만
+        바꿔 저장 안 된 변경으로 표시한다([이 계획으로 실행]이 저장한 뒤 실행한다)."""
         follow = bool(self.model.rows) and self.model.recipe.get("execution_profile") in (old, "", None)
+        if follow and new and not self._dirty and self.save_path.text().strip():
+            # 서비스가 파일의 execution_profile도 새 기본으로 고쳤다 → 편집이 없으면 그대로 다시 읽는다
+            self.load_recipe()
+            if self.model.recipe.get("execution_profile") == new:
+                return
         self.fill_profiles()
         if follow and new:
             self.set_profile(new)
@@ -739,11 +743,28 @@ class StagePage(QWidget):
             self._loading = was
 
     def locked_keys(self, i: int) -> tuple[str, ...]:
-        """행 i의 Lock 참조가 고정해 넘기는 키(앞 Stage의 피팅 키)."""
+        """행 i의 Lock 참조가 고정해 넘기는 키: 앞 Stage의 피팅 키, `project:` Lock 파일이면 그 파일의 keys
+        (컴파일러 KEY_OVERLAP이 보는 키와 같다)."""
         r = self.model.rows[i]
+        if r.lock_from.startswith("project:"):
+            lock = self._project_lock(r.lock_from)
+            return tuple(lock.keys) if lock is not None else ()
         src = next((x for x in self.model.rows[:i] if r.lock_from and f"{x.stage_id}.{x.lock_output}" == r.lock_from),
                    None)
         return tuple(src.material_keys) if src is not None else ()
+
+    def _project_lock(self, ref: str):  # noqa: ANN202 - LockedMaterialSet | None
+        """`project:<경로>#sha256=…` Lock 파일. 없거나 읽지 못하면 None(해시 검사는 컴파일러가 한다)."""
+        import json
+        from pathlib import Path
+
+        from ap_pkg_matfit.domain.materials import LockedMaterialSet
+
+        f = Path(self._app.project_root) / ref[len("project:"):].partition("#")[0]
+        try:
+            return LockedMaterialSet.from_json(json.loads(f.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001 - 표시·화면 검사는 보조
+            return None
 
     def _lock_values(self, ref: str) -> dict[str, float]:
         """참조 Lock의 확정 값(있으면): project: 파일 또는 마지막 실행의 그 Stage locked_material.json."""
@@ -752,22 +773,21 @@ class StagePage(QWidget):
 
         from ap_pkg_matfit.domain.materials import LockedMaterialSet
 
-        root = Path(self._app.project_root)
-        files: list[Path] = []
         if ref.startswith("project:"):
-            files = [root / ref[len("project:"):].partition("#")[0]]
-        else:
-            sid = ref.partition(".")[0]
-            idx = next((k for k, x in enumerate(self.model.rows) if x.stage_id == sid), None)
-            runs = root / "runs"
-            if idx is not None and runs.is_dir():
-                files = sorted(runs.glob(f"*/results/stage{idx + 1}/locked_material.json"), reverse=True)
+            lock = self._project_lock(ref)
+            return {k: v for k, v in lock.values.as_dict().items() if k in lock.keys} if lock is not None else {}
+        files: list[Path] = []
+        sid = ref.partition(".")[0]
+        idx = next((k for k, x in enumerate(self.model.rows) if x.stage_id == sid), None)
+        runs = Path(self._app.project_root) / "runs"
+        if idx is not None and runs.is_dir():
+            files = sorted(runs.glob(f"*/results/stage{idx + 1}/locked_material.json"), reverse=True)
         for f in files:
             try:
                 lock = LockedMaterialSet.from_json(json.loads(f.read_text(encoding="utf-8")))
             except Exception:  # noqa: BLE001 - 표시는 보조
                 continue
-            if ref.startswith("project:") or f"{lock.stage_id}.{lock.output_name}" == ref:
+            if f"{lock.stage_id}.{lock.output_name}" == ref:
                 return {k: v for k, v in lock.values.as_dict().items() if k in lock.keys}
         return {}
 

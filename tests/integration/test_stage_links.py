@@ -117,6 +117,23 @@ def test_role_validation_cases_get_validation_stage_without_recipe_block(tmp_pat
     assert rank["rank_summaries"][0]["status"] == "evaluated"      # 두 시편 순위 비교됨
 
 
+def test_role_validation_rank_pairs_are_labelled_by_case_on_one_specimen(tmp_path):
+    from ap_pkg_matfit.application.run_service import RunRequest
+
+    fx = make_project(tmp_path, n_cases=1, budgets=(2, 2), validation=False)
+    app = fx.app()
+    ps = app.project_service
+    m = ps.load()                                     # 3단계 기본: 모든 케이스가 첫 시편에
+    ps.save(replace(m, cases=tuple(replace(c, specimen_id=m.cases[0].specimen_id) for c in m.cases)))
+    plan = app.run_service._compile(RunRequest("recipe", fx.recipe_path))[3]   # noqa: SLF001
+    assert [[e.specimen_id for e in cs.entries] for cs in plan.comparison_sets] == [["drop_a", "drop_b"]]
+    rid = submit_and_run(app, fx.recipe_path)
+    rank = json.loads((fx.root / "runs" / rid / "results/validation/rank_summary.json").read_text(encoding="utf-8"))
+    pairs = rank["rank_summaries"][0]["pairs"]
+    assert [(p["a"], p["b"]) for p in pairs] == [("drop_a", "drop_b")]          # 'spec_a vs spec_a'가 아니다
+    assert rank["rank_summaries"][0]["status"] == "evaluated"
+
+
 def test_validation_case_in_fit_stage_warns_and_is_not_revalidated(tmp_path):
     from ap_pkg_matfit.application.run_service import RunRequest
 
@@ -253,7 +270,7 @@ def test_chit_front_recipe_link_sets_orientation_and_end_time(tmp_path):
     assert errs == [], errs
 
 
-def test_chit_autolink_takes_unlinked_case_of_side_without_recipe(tmp_path):
+def test_chit_autolink_leaves_other_side_case_unlinked_and_reports(tmp_path):
     from ap_pkg_matfit.application import project_templates as pt
 
     fx, app = _chit(tmp_path, datasets=False)
@@ -262,9 +279,59 @@ def test_chit_autolink_takes_unlinked_case_of_side_without_recipe(tmp_path):
     m = ps.load()     # 모든 chit 케이스를 미연결 + front로(3단계에서 front로 만든 경우)
     ps.save(replace(m, cases=tuple(replace(c, test_recipe_id=None, test_recipe_hash=None, orientation="front")
                                    if c.case_id in pt.CHIT_CASE_IDS else c for c in m.cases)))
-    moved = app.rig_recipes.autolink(r0)                     # front 확정 레시피가 없으니 rear 레시피에 연결
-    assert set(moved) == set(pt.CHIT_CASE_IDS)
-    assert {ps.load().case(cid).orientation for cid in moved} == {"rear"}
+    moved = app.rig_recipes.autolink(r0)                     # front 확정 레시피가 없어도 rear로 몰래 바꾸지 않는다
+    assert moved == ()
+    assert set(app.rig_recipes.last_unmatched) == set(pt.CHIT_CASE_IDS)
+    for cid in pt.CHIT_CASE_IDS:
+        c = ps.load().case(cid)
+        assert c.orientation == "front" and c.test_recipe_id is None
+    # front 레시피를 확정하면 그 케이스들이 연결되고 남은 미연결은 없다
+    d = app.rig_recipes.new_draft("chit_front_comp", r0.rig.rig_id, r0.package.package_id, "compression", "front")
+    app.rig_recipes.save_draft(d)
+    r = app.rig_recipes.confirm("chit_front_comp")
+    assert set(app.rig_recipes.autolink(r)) == set(pt.CHIT_CASE_IDS)
+    assert app.rig_recipes.last_unmatched == ()
+    assert {ps.load().case(cid).orientation for cid in pt.CHIT_CASE_IDS} == {"front"}
+
+
+def test_chit_relink_keeps_user_set_end_time(tmp_path):
+    fx, app = _chit(tmp_path)
+    ps = app.project_service
+    auto = dict(ps.load().case("chit_25").load)["end_time"]
+    ps.set_end_time("chit_25", 5.0e-4)                       # 사용자가 직접 정한 종료 시간
+    assert ps.load().case("chit_25").end_time_manual
+    # 팁 간극을 바꿔 같은 레시피를 다시 확정(새 해시) → autolink가 다시 연결해도 직접 정한 값은 그대로
+    draft = app.rig_recipes.draft("chit_rear_comp")
+    tip = draft.chit.tip
+    app.rig_recipes.save_draft(replace(draft, chit=replace(draft.chit, tip=replace(
+        tip, initial_gap_mm=tip.initial_gap_mm * 2))))
+    r1 = app.rig_recipes.confirm("chit_rear_comp")
+    assert {"chit_25", "chit_32"} <= set(app.rig_recipes.autolink(r1))
+    c25, c32 = ps.load().case("chit_25"), ps.load().case("chit_32")
+    assert c25.test_recipe_hash == r1.recipe_hash and dict(c25.load)["end_time"] == 5.0e-4
+    assert ps.last_end_time_kept == ("chit_25",)
+    assert c32.test_recipe_hash == r1.recipe_hash and not c32.end_time_manual
+    # 데이터 등록 등 자동 계산 호출도 직접 정한 값을 바꾸지 않는다
+    assert ps.apply_auto_end_time("chit_25") == 5.0e-4
+    # 비우면 자동으로 돌아가 새 간극으로 다시 계산
+    ps.set_end_time("chit_25", None)
+    c25 = ps.load().case("chit_25")
+    assert not c25.end_time_manual and dict(c25.load)["end_time"] not in (5.0e-4, auto)
+    with pytest.raises(MatfitError):
+        ps.set_end_time("chit_25", -1.0)
+
+
+def test_end_time_manual_flag_is_omitted_by_default(tmp_path):
+    from ap_pkg_matfit.domain.hashing import to_jsonable
+
+    fx = make_project(tmp_path, budgets=(2, 2))
+    ps = fx.app().project_service
+    raw = json.loads((fx.root / "project.json").read_text(encoding="utf-8"))
+    assert all("end_time_manual" not in c for c in raw["cases"])          # 예전 프로젝트·해시 불변
+    assert "end_time_manual" not in to_jsonable(ps.load().case("bend_a_front"))
+    ps.set_end_time("bend_a_front", 0.02)
+    raw = json.loads((fx.root / "project.json").read_text(encoding="utf-8"))
+    assert next(c for c in raw["cases"] if c["case_id"] == "bend_a_front")["end_time_manual"] is True
 
 
 # ---------------------------------------------------------------- 12. 굽힘 형상 검사는 실행 전에
@@ -299,6 +366,32 @@ def test_representative_tag_needs_scatter_source(tmp_path):
     assert representative_tag("bend_a_front_p10", ids) == "p10"          # 이름만 보면 대표로 보인다
 
 
+def test_representative_tag_accepts_fractional_and_full_quantiles(tmp_path):
+    from ap_pkg_matfit.application.scatter_service import representative_case_id, representative_tag
+
+    fx = make_project(tmp_path, budgets=(2, 2))
+    app = fx.app()
+    ps = app.project_service
+    curves = ps.dataset_curves("bend_a_front")
+    for q in (0.025, 0.005, 1.0, 0.975):
+        cid = representative_case_id("bend_a_front", q)
+        ps.copy_case("bend_a_front", cid)
+        ps.register_curves(cid, curves[:1], import_meta={"scatter": {"source_case": "bend_a_front", "quantile": q}})
+    ps.copy_case("bend_a_front", "bend_a_front_p2_5x")                   # 태그 모양이 아님
+    ps.copy_case("bend_a_front", "bend_a_front_p0_5_copy")
+    ids = [c.case_id for c in ps.load().cases]
+    src = app.scatter.source_of
+    assert [representative_tag(f"bend_a_front_{t}", ids, src) for t in ("p2_5", "p0_5", "p100", "p97_5")] == \
+        ["p2_5", "p0_5", "p100", "p97_5"]
+    assert representative_tag("bend_a_front_p2_5x", ids, src) is None
+    assert representative_tag("bend_a_front_p0_5_copy", ids, src) is None
+    # 이름은 대표 모양이지만 산포 출처가 없는 복사본(굽힘 위치 조건 복사)은 대표가 아니다
+    ps.copy_case("bend_a_front", "bend_a_front_p1_5")
+    ids = [c.case_id for c in ps.load().cases]
+    assert representative_tag("bend_a_front_p1_5", ids) == "p1_5"
+    assert representative_tag("bend_a_front_p1_5", ids, src) is None
+
+
 # ---------------------------------------------------------------- 13. 복제 케이스의 원본 데이터 공유
 
 def test_copied_case_shares_data_until_own_data_registered(tmp_path):
@@ -319,3 +412,82 @@ def test_copied_case_shares_data_until_own_data_registered(tmp_path):
     assert len(ps.dataset_curves("bend_a_front_p2")) == 1             # 원본 곡선에 덧붙이지 않았다
     assert ps.dataset_shared_from("bend_a_front_p2") is None and obs.dataset_id != orig
     assert ps.load().case("bend_a_front").dataset_id == orig and len(ps.dataset_curves("bend_a_front")) == n_orig
+
+
+# ---------------------------------------------------------------- 2. 1. 환경 기본 프로필 → 템플릿 레시피(4번을 열지 않아도)
+
+def test_default_profile_reaches_template_recipes_without_plan(tmp_path):
+    from ap_pkg_matfit.application import project_templates as pt
+    from ap_pkg_matfit.application.run_service import RunRequest
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+    from tests.fixtures.make_project import FakeClock, Sleeper
+
+    root = tmp_path / "t"
+    app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
+    pt.create_project(app.project_service, "bending_3point", "demo", "Demo", profile="mock_test")
+    rel = "recipes/bending_3point.yaml"
+    before = (root / rel).read_text(encoding="utf-8")
+    pinned = before.replace("execution_profile: mock_test", "execution_profile: local_dyna_mpp  # 직접 고름")
+    (root / "recipes" / "pinned.yaml").write_text(pinned, encoding="utf-8")
+    assert app.run_service.profile_for(rel).profile_id == "mock_test"     # 레시피 값이 프로젝트 기본보다 앞선다
+
+    app.project_service.set_default_profile("local_dyna")
+    assert app.project_service.load().default_profile == "local_dyna"
+    assert app.project_service.last_profile_retargets == (rel,)
+    assert app.run_service.profile_for(rel).profile_id == "local_dyna"
+    assert app.run_service._compile(RunRequest("model_only", rel))[2].profile_id == "local_dyna"  # noqa: SLF001
+    after = (root / rel).read_text(encoding="utf-8")
+    assert after == before.replace("execution_profile: mock_test", "execution_profile: local_dyna")  # 한 줄만
+    assert app.run_service.profile_for("recipes/pinned.yaml").profile_id == "local_dyna_mpp"         # 직접 고른 값 유지
+    assert "# 직접 고름" in (root / "recipes" / "pinned.yaml").read_text(encoding="utf-8")
+
+    # 되돌리면 다시 따라간다(같은 값이면 아무것도 고치지 않음)
+    app.project_service.set_default_profile("mock_test")
+    assert app.run_service.profile_for(rel).profile_id == "mock_test"
+    app.project_service.set_default_profile("mock_test")
+    assert app.project_service.last_profile_retargets == ()
+
+
+def test_retarget_profile_refs_handles_quoted_empty_and_json(tmp_path):
+    from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
+    from ap_pkg_matfit.infrastructure.files.recipe_io import retarget_profile_refs
+
+    (tmp_path / "recipes").mkdir()
+    (tmp_path / "recipes" / "a.yaml").write_text("id: a\nexecution_profile: 'old'  # 템플릿\nstages: []\n",
+                                                 encoding="utf-8")
+    (tmp_path / "recipes" / "b.yaml").write_text('id: b\nexecution_profile: ""\nstages: []\n', encoding="utf-8")
+    (tmp_path / "recipes" / "c.json").write_text('{"id": "c", "execution_profile": "old", "stages": []}',
+                                                 encoding="utf-8")
+    (tmp_path / "recipes" / "d.yaml").write_text("id: d\nexecution_profile: other\nstages: []\n", encoding="utf-8")
+    done = retarget_profile_refs(LocalProjectFiles(tmp_path), "old", "new")
+    assert done == ("recipes/a.yaml", "recipes/b.yaml", "recipes/c.json")
+    assert (tmp_path / "recipes" / "a.yaml").read_text(encoding="utf-8") == \
+        "id: a\nexecution_profile: new # 템플릿\nstages: []\n"
+    assert "execution_profile: new" in (tmp_path / "recipes" / "b.yaml").read_text(encoding="utf-8")
+    assert json.loads((tmp_path / "recipes" / "c.json").read_text(encoding="utf-8"))["execution_profile"] == "new"
+    assert "execution_profile: other" in (tmp_path / "recipes" / "d.yaml").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- 5. 설계 스터디 굽힘도 static_e
+
+def test_design_study_bending_uses_static_e_even_with_dynamic_e(tmp_path):
+    from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
+    from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
+    from tests.fixtures.cards import EMC, card_text, write_card_folder
+
+    fx = make_project(tmp_path / "p", budgets=(2, 2))
+    app = fx.app()
+    app.project_service.update_baseline({"emc.dynamic_e": 3.5e4})    # 동적 E가 있어도 굽힘 카드 static_e를 써야 한다
+    cards = {}
+    for vid, e in (("v1", 1.5e4), ("v2", 3.0e4)):
+        folder = write_card_folder(tmp_path / "dl" / vid, card_text({**EMC, "emc.static_e": e}), name=vid,
+                                   materials={"emc": 1})
+        cards[vid] = app.library.import_folder(str(folder)).card_id
+    spec = DesignStudySpec(study_id="rate", test_id="bending.3point@1", case_ids=("bend_a_front",),
+                           package_id="pkg_a", mesh_id="aligned_hexa_v1",
+                           variants=tuple(DesignVariant(v, (c,)) for v, c in cards.items()),
+                           metrics=("stiffness",), objective_id="bending_stiffness_v1", profile_id="mock_test")
+    res = app.virtual_test_service.run_comparison(spec, FileProfileCatalog(fx.root).execution("mock_test"))
+    assert [v.status for v in res.variants] == ["ok", "ok"]
+    s1, s2 = (dict(v.cases[0].values)["stiffness"] for v in res.variants)
+    assert s1 < s2                                                       # 카드 E 순서 = 강성 순서(동적 E 하나로 같아지지 않음)

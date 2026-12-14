@@ -31,14 +31,15 @@ from ap_pkg_matfit.domain.specimens import ObservationSet
 from ._codec import decode
 from ._snapshot import load_plan, run_dir
 from .package_import import package_mesh_loader
-from .evaluations import BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context
+from .evaluations import (BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
+                          material_rate)
 from .events import MessageCode, NewEvent, RunStatus
 from .ports import (
     CardContext, CheckpointPointer, Claim, Clock, JobHandle, JobRecord, JobState, ProfileCatalog,
     ProjectFiles, RunStore, RunUpdate, SimulationCase, SolverComponents, _cached_mesh_fingerprint,
 )
 from .project_service import load_observation
-from .recipe_compiler import RunPlan, StagePlan, in_comparison_set
+from .recipe_compiler import RunPlan, StagePlan, in_comparison_set, rank_label
 from .registry import Registry
 from .rig_recipes import CHIT_TEST_ID, card_context_for
 from .solver_check import CaseCheck, StageCheck, compare_curves, metric_pairs
@@ -212,11 +213,6 @@ class _Ctx:
 
     def path(self, rel: str) -> str:
         return f"{run_dir(self.run_id)}/{rel}"
-
-
-def material_rate(test_id: str) -> str:
-    """시험 → 재료 속도 구분: 충격 시험은 "dynamic"(dynamic_e), 그 밖(굽힘 등 준정적)은 "static"(static_e)."""
-    return "dynamic" if test_id.startswith("impact.") else "static"
 
 
 def _fmt(v: float) -> str:
@@ -763,7 +759,7 @@ class RunExecutor:
                 curve_name = models[c.case_id].profile.curve
                 observed = _metric_of(obs[c.case_id].target, cs.metric, geom)
                 sim = o.result.curve(curve_name) if (o.status == "finished" and o.result) else None
-                entries.append(RankEntry(c.specimen_id, observed, _metric_of(sim, cs.metric, geom)))
+                entries.append(RankEntry(rank_label(c, cs.set_id), observed, _metric_of(sim, cs.metric, geom)))
             group = ComparisonSet(cs.set_id, cs.condition_id, cs.metric, cs.better, tuple(entries),
                                   cs.tie_tolerance)
             ranks.append(compare_rank(group))

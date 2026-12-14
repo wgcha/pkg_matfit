@@ -178,6 +178,7 @@ class RigRecipeService:
         self._rigs = rigs
         self._io = io
         self._projects = projects
+        self.last_unmatched: tuple[str, ...] = ()   # 마지막 autolink: 방향 맞는 확정 레시피가 없어 남긴 미연결 케이스
 
     # -------------------------------------------------------------- 조회
 
@@ -345,20 +346,22 @@ class RigRecipeService:
         return out
 
     def autolink(self, recipe: RigRecipe) -> tuple[str, ...]:
-        """확정한 레시피를 같은 방향(orientation = side)의 chit 케이스에 연결한다(방향에 맞는 확정 레시피가 아직 없는
-        미연결 케이스도 연결하고 방향을 레시피 side로 바꾼다): 미연결 케이스, 같은 레시피 ID의
+        """확정한 레시피를 같은 방향(orientation = side)의 chit 케이스에 연결한다: 미연결 케이스, 같은 레시피 ID의
         옛 확정본에 연결된 케이스, PKG가 바뀌어 맞지 않는 확정본에 연결된 케이스. 다른 유효 레시피 연결은 건드리지 않는다.
+        방향이 다른 미연결 케이스는 방향을 몰래 바꾸지 않고 그대로 둔다 — 그 방향에 확정 레시피가 없으면
+        `last_unmatched`에 남긴다(화면 안내: 그 방향 레시피를 확정하거나 3단계에서 연결).
         새 확정본이 지금 PKG와 다르면 아무것도 하지 않는다. 옛 스냅샷은 그대로(불변)."""
+        self.last_unmatched = ()
         if self.package_changed(recipe):
             return ()
         stale = set(self.stale_cases())
         sides = self.confirmed_sides()
-        ids = [c.case_id for c in self._projects.load().cases
-               if c.test_id == CHIT_TEST_ID and c.test_recipe_hash != recipe.recipe_hash
-               and ((c.orientation == recipe.chit.side
-                     and (not c.test_recipe_id or c.test_recipe_id == recipe.recipe_id or c.case_id in stale))
-                    # 방향에 맞는 확정 레시피가 없는 미연결 케이스도 연결한다(연결하면 방향이 레시피 side로 바뀜)
-                    or (not c.test_recipe_id and c.orientation not in sides))]
+        cases = [c for c in self._projects.load().cases if c.test_id == CHIT_TEST_ID]
+        ids = [c.case_id for c in cases
+               if c.test_recipe_hash != recipe.recipe_hash and c.orientation == recipe.chit.side
+               and (not c.test_recipe_id or c.test_recipe_id == recipe.recipe_id or c.case_id in stale)]
+        self.last_unmatched = tuple(c.case_id for c in cases
+                                    if not c.test_recipe_id and c.orientation not in sides)
         if ids:
             self._projects.link_rig_recipe(ids, recipe.recipe_id, recipe.recipe_hash)
         return tuple(ids)

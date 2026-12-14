@@ -159,6 +159,12 @@ class JobLedger(Protocol):
                handle: JobHandle | None = None, outcome: EvalOutcome | None = None) -> None: ...
 
 
+def material_rate(test_id: str) -> str:
+    """시험 → 재료 속도 구분: 충격 시험은 "dynamic"(dynamic_e), 그 밖(굽힘 등 준정적)은 "static"(static_e).
+    최적화 파이프라인과 설계 스터디가 같이 쓴다."""
+    return "dynamic" if test_id.startswith("impact.") else "static"
+
+
 def _mid_card_context(solver_ref: str, package: PackageSpec) -> CardContext:
     """재료 키(층 재료 이름 정렬) → MID 1..n. 해석 덱과 발행 카드가 같은 매핑을 쓴다."""
     mats = sorted({la.material for la in package.layers})

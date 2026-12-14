@@ -103,6 +103,24 @@ def tip_mass_g(values: Mapping[str, Any]) -> float | None:
     return v * rho * 1.0e6          # t → g
 
 
+def recipe_tip_mass_g(chit: ChitSpec) -> float | None:
+    """확정 레시피 팁의 계산 질량 [g](폼 `tip_mass_g`와 같은 식). 재질 밀도를 모르면 None."""
+    tip = chit.tip
+    return tip_mass_g({"tip.material": tip.material.material, "tip.diameter_mm": tip.diameter_mm,
+                       "tip.length_mm": tip.length_mm, "tip.cap_radius_mm": tip.cap_radius_mm or 0.0})
+
+
+MASS_MISMATCH_TOL = 0.10
+
+
+def mass_mismatch(case_mass_ton: float, tip_mass_g_: float | None, tol: float = MASS_MISMATCH_TOL) -> float | None:
+    """케이스 충격체 질량[ton]이 팁 계산 질량[g]과 tol(상대) 넘게 다르면 (케이스 − 계산) / 계산, 아니면 None."""
+    if tip_mass_g_ is None or not tip_mass_g_ > 0 or not case_mass_ton > 0:
+        return None
+    diff = (case_mass_ton * 1.0e6 - tip_mass_g_) / tip_mass_g_
+    return diff if abs(diff) > tol else None
+
+
 @dataclass(frozen=True, slots=True)
 class Field:
     key: str                # "그룹.필드"

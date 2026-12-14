@@ -45,6 +45,12 @@ def in_comparison_set(case: CaseSpec, set_id: str) -> bool:
     return case.comparison_group == set_id
 
 
+def rank_label(case: CaseSpec, set_id: str) -> str:
+    """순위 비교 항목 이름(`RankEntry.specimen_id`): `role.<test_id>` 세트는 케이스 ID(3단계가 케이스를 한 시편에
+    모아 두면 시편 ID로는 'spec_a vs spec_a'가 된다), 그 밖(comparison_group 세트)은 시편 ID."""
+    return case.case_id if set_id.startswith(ROLE_SET_PREFIX) else case.specimen_id
+
+
 def stage_waves(stages: Sequence[StageSpec]) -> tuple[int, ...]:
     """Stage별 Wave 번호(순수): 첫 Stage 0, `parallel`이면 앞 Stage와 같은 Wave, 아니면 +1.
 
@@ -533,7 +539,7 @@ class RecipeCompiler:
                 kind = "impact" if test.startswith("impact") else "bending"
                 comparison_sets.append(ComparisonSet(
                     set_id=f"{ROLE_SET_PREFIX}{test}", condition_id=test, metric=_ROLE_METRIC[kind], better="higher",
-                    entries=tuple(RankEntry(c.specimen_id, None, None) for c in members), tie_tolerance=0.03))
+                    entries=tuple(RankEntry(c.case_id, None, None) for c in members), tie_tolerance=0.03))
             if vcases:
                 stages.append(StagePlan(
                     stage_id=VALIDATION_STAGE_ID, index=len(stages), kind="validate",

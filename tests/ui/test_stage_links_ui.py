@@ -180,13 +180,32 @@ def test_env_profile_reaches_plan_profile_combo_and_run(make_window, project):
     assert env.set_project_profile()
     assert app.project_service.load().default_profile == "local_dyna"
     assert page.profile_combo.currentData() == "local_dyna"            # 예전 기본을 쓰던 계획은 따라간다
-    assert page.verdict.text() == "저장 안 된 변경"
-    page.save_and_validate()
+    assert page.verdict.text() != "저장 안 된 변경"                      # 파일도 이미 새 기본 → 다시 읽음
     assert app.run_service.profile_for(project.recipe_path).profile_id == "local_dyna"
-    assert page.set_profile("mock_test")                                 # 계획에서 직접 고르면 그 값으로 실행
-    assert page.save_and_validate(), page.result_label.text()
+    # 편집 중인 계획: 화면 값도 따라가고 저장 안 된 변경으로 남는다(파일은 서비스가 이미 고침)
+    page._mark_dirty()                                                   # noqa: SLF001
+    env.profile_combo.setCurrentText("mock_test")
+    assert env.set_project_profile()
+    assert page.profile_combo.currentData() == "mock_test" and page.verdict.text() == "저장 안 된 변경"
     assert app.run_service.profile_for(project.recipe_path).profile_id == "mock_test"
+    assert page.save_and_validate(), page.result_label.text()
+    # 계획에서 직접 고른 다른 프로필은 1. 환경 변경을 따라가지 않는다
+    assert page.set_profile("local_dyna_mpp")
+    page.save_and_validate()
+    env.profile_combo.setCurrentText("local_dyna")
+    assert env.set_project_profile()
+    assert app.run_service.profile_for(project.recipe_path).profile_id == "local_dyna_mpp"
+    assert page.profile_combo.currentData() == "local_dyna_mpp"
     assert "ncpu" in page.profile_combo.toolTip()
+
+
+def test_env_profile_reaches_recipe_without_opening_plan(make_window, project):
+    app = project.app()
+    win = make_window(app)
+    env = win.pages["env"]
+    env.profile_combo.setCurrentText("local_dyna")
+    assert env.set_project_profile()
+    assert app.run_service.profile_for(project.recipe_path).profile_id == "local_dyna"
 
 
 # ---------------------------------------------------------------- 6. 굽힘 저장 안 된 편집 보존
@@ -229,3 +248,183 @@ def test_unsaved_pkg_edits_kept_on_reload(make_window, project):
     assert "PKG 편집이 아직 저장되지 않았습니다" in mp.pkg_message.text()
     assert app.project_service.load().packages[0].length_mm == saved
     assert mp.save_package() and not mp.unsaved
+
+
+# ---------------------------------------------------------------- 6. 편집 중 조건 삭제 → 미리보기
+
+def test_bend_unsaved_jig_edits_survive_condition_delete_then_preview(make_window, project):
+    app = project.app()
+    ps = app.project_service
+    win = make_window(app)
+    mp = win.pages["model"]
+    spin = mp.jig_editor.spins["3point"]["support_span_mm"]
+    spin.setValue(9.0)
+    mp.jig_editor.loads.set_cell("bend_a_front", "velocity", "44")
+    cond = mp.bend_conditions
+    cond.confirm = lambda *_a: True
+    cond.load(ps.load().cases)
+    cond.table.setCurrentCell(cond.row_of("bend_a_rear"), 0)
+    assert cond.delete_selected()                        # 2단계에서 조건(케이스) 삭제 → 다시 읽기
+    assert ps.load().case("bend_a_rear") is None
+    assert "저장하지 못해" not in mp.apply_message.text(), mp.apply_message.text()
+    assert not mp.unsaved and spin.value() == 9.0
+    front = ps.load().case("bend_a_front")
+    assert dict(front.jig_overrides)["support_span_mm"] == 9.0 and dict(front.load)["velocity"] == 44.0
+    assert "bend_a_rear" not in [c.case_id for c in mp.jig_editor.cases]
+    spin.setValue(9.5)
+    assert mp.apply_and_generate(), mp.apply_message.text()  # [미리보기]도 막히지 않는다
+    assert dict(ps.load().case("bend_a_front").jig_overrides)["support_span_mm"] == 9.5
+
+
+def test_bend_unsaved_jig_edits_survive_case_delete_in_data_step(make_window, project):
+    app = project.app()
+    ps = app.project_service
+    win = make_window(app)
+    mp, data = win.pages["model"], win.pages["data"]
+    mp.jig_editor.spins["3point"]["support_span_mm"].setValue(9.0)
+    ps.delete_case("bend_a_rear")                        # 3단계 [삭제]: 서비스에서 지운 뒤 project_changed
+    data.project_changed.emit()
+    assert "저장하지 못해" not in mp.apply_message.text(), mp.apply_message.text()
+    assert dict(ps.load().case("bend_a_front").jig_overrides)["support_span_mm"] == 9.0
+    assert mp.apply_and_generate(), mp.apply_message.text()
+
+
+def test_jig_editor_not_found_keeps_values_and_reloads_case_list(qapp, project):
+    from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+    from ap_pkg_matfit.ui.pages.model_editors import JigEditor
+
+    app = project.app()
+    ps = app.project_service
+    ed = JigEditor()
+    ed.load(ps.load().cases)
+    ed.spins["3point"]["support_span_mm"].setValue(9.0)
+    ed.loads.set_cell("bend_a_front", "velocity", "44")
+    real = ps.set_jig_overrides
+    calls = []
+
+    def flaky(ids, ov):                                  # 저장 직전에 케이스가 사라진 경우(경쟁)
+        calls.append(list(ids))
+        if len(calls) == 1:
+            ps.delete_case("bend_a_rear")
+            raise MatfitError(ErrorCode.NOT_FOUND, "알 수 없는 케이스: ['bend_a_rear']")
+        return real(ids, ov)
+
+    ps.set_jig_overrides = flaky
+    try:
+        with pytest.raises(MatfitError):
+            ed.apply(ps)
+        assert [c.case_id for c in ed.cases] == [c.case_id for c in ps.load().cases]   # 목록만 다시 읽음
+        assert ed.spins["3point"]["support_span_mm"].value() == 9.0                     # 화면 값은 그대로
+        r = next(i for i, c in enumerate(ed.loads.cases) if c.case_id == "bend_a_front")
+        assert ed.load_table.item(r, 2).text() == "44"
+        ed.apply(ps)                                     # 다음 저장은 된다
+    finally:
+        ps.set_jig_overrides = real
+        ed.close()
+    front = ps.load().case("bend_a_front")
+    assert dict(front.jig_overrides)["support_span_mm"] == 9.0 and dict(front.load)["velocity"] == 44.0
+
+
+# ---------------------------------------------------------------- 7. 굽힘 하중만 고치면 재확정 안내 없음
+
+def test_bend_load_edit_does_not_show_reconfirm_banner(make_window, project):
+    from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
+
+    app = project.app()
+    bends = ("bend_a_front", "bend_a_rear")
+    r = app.bend_recipes.confirm("bend_std", project.recipe_path, bends)
+    app.project_service.link_bend_recipe(bends, "bend_std", r.recipe_hash)
+    win = make_window(app)
+    mp = win.pages["model"]
+    mp.reload_project()
+    br = mp.bend_recipe
+    assert br.stale_label.isHidden()
+    mp.jig_editor.loads.set_cell("bend_a_front", "velocity", "55")      # 하중만 고침
+    assert mp.unsaved and br.stale_label.isHidden() and not br.dirty
+    assert mp.bend_steps.states[2] == DONE
+    assert mp.flush_jig_edits("시험")
+    assert app.bend_recipes.stale() == {} and br.stale_label.isHidden()
+    mp.jig_editor.spins["3point"]["support_span_mm"].setValue(9.0)      # 지그 치수는 재확정 대상
+    assert br.dirty and not br.stale_label.isHidden() and mp.bend_steps.states[2] == REDO
+
+
+# ---------------------------------------------------------------- 10. project: Lock 파일 참조도 같은 키 검사
+
+def test_project_lock_reference_keys_match_compiler(make_window, project):
+    import hashlib
+    import shutil
+
+    from ap_pkg_matfit.ui.pages.stage_page import C_KEYS
+    from tests.fixtures.make_project import submit_and_run
+
+    app = project.app()
+    rid = submit_and_run(app, project.recipe_path)
+    src = project.root / "runs" / rid / "results" / "stage1" / "locked_material.json"
+    (project.root / "locks").mkdir()
+    shutil.copyfile(src, project.root / "locks" / "static.json")
+    sha = hashlib.sha256((project.root / "locks" / "static.json").read_bytes()).hexdigest()
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.choose(project.recipe_path)
+    page.model.rows[1].lock_from = f"project:locks/static.json#sha256={sha}"
+    page.rebuild_table()
+    assert page.locked_keys(1) == ("die.static_e", "emc.static_e")      # 파일의 keys
+    page.table.item(1, C_KEYS).setText("emc.dynamic_e, emc.static_e")
+    assert "Lock" in page.key_problems().get(1, {}).get("emc.static_e", "")
+    page.save_path.setText("recipes/project_lock.yaml")
+    assert not page.save_and_validate()
+    issues = app.run_service.validate_recipe("recipes/project_lock.yaml", None)
+    assert any(i.code == "KEY_OVERLAP" and "emc.static_e" in i.path for i in issues), issues
+    page.table.item(1, C_KEYS).setText("emc.dynamic_e")
+    assert 1 not in page.key_problems()
+    page.save_and_validate()
+    issues = app.run_service.validate_recipe("recipes/project_lock.yaml", None)
+    assert not any(i.code == "KEY_OVERLAP" for i in issues), issues
+    assert "고정 값" in page.lock_tooltip(1, page.model.rows[1].lock_from)
+
+
+# ---------------------------------------------------------------- 3. CHIT 하중 표: 종료 시간 직접 입력·질량 경고
+
+def test_chit_load_table_manual_end_time_and_mass_warning(qapp, tmp_path):
+    from ap_pkg_matfit.ui import chit_model as cm
+    from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
+
+    app = make_chit_project(tmp_path).app()
+    ps = app.project_service
+    panel = ChitPanel(app)
+    panel.show()
+    loads = panel.loads
+
+    def row(cid):
+        return next(i for i, c in enumerate(loads.cases) if c.case_id == cid)
+
+    try:
+        panel.reload_loads()
+        auto = dict(ps.load().case("chit_25").load)["end_time"]
+        loads.set_cell("chit_25", "end_time", "0.0005")
+        assert panel.load_save_btn.isEnabled()
+        assert panel.save_loads(), panel.load_message.text()
+        c = ps.load().case("chit_25")
+        assert c.end_time_manual and dict(c.load)["end_time"] == 5.0e-4
+        assert loads.table.item(row("chit_25"), 4).toolTip() == loads.END_TIP_MANUAL
+        loads.set_cell("chit_25", "velocity", "2600")              # 속도를 바꿔도 직접 정한 종료 시간은 그대로
+        assert panel.save_loads()
+        assert dict(ps.load().case("chit_25").load)["end_time"] == 5.0e-4
+        loads.set_cell("chit_25", "end_time", "")                  # 비우면 자동으로 다시 계산
+        assert panel.save_loads()
+        c = ps.load().case("chit_25")
+        assert not c.end_time_manual and dict(c.load)["end_time"] not in (5.0e-4, auto)
+        # 팁 계산 질량과 10 % 넘게 다르면 질량 칸·메시지에 경고
+        tip = cm.recipe_tip_mass_g(app.rig_recipes.confirmed(c.test_recipe_id, c.test_recipe_hash).chit)
+        assert tip and tip > 0
+        loads.set_cell("chit_25", "mass", f"{tip * 2e-6:.6g}")
+        assert panel.save_loads()
+        assert "chit_25(+100%)" in panel.load_message.text(), panel.load_message.text()
+        assert "팁 계산 질량" in loads.table.item(row("chit_25"), 3).toolTip()
+        loads.set_cell("chit_25", "mass", f"{tip * 1.05e-6:.6g}")
+        assert panel.save_loads()
+        assert "chit_25(" not in panel.load_message.text()
+        assert "팁 계산 질량" not in loads.table.item(row("chit_25"), 3).toolTip()
+    finally:
+        panel.wait()
+        panel.close()
