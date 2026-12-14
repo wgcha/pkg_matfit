@@ -1,0 +1,611 @@
+{
+ "platform": "linux",
+ "templates": {
+  "bending_3point": {
+   "bend": {
+    "after_load": {
+     "stale": {
+      "bend": {},
+      "rig": []
+     },
+     "status": {
+      "bend_a_front": "✓ bend_std@2f83c58a",
+      "bend_a_rear": "✓ bend_std@2f83c58a"
+     }
+    },
+    "bend_hash": "2f83c58a4ddb0d79720ce557b198dbad340d25412a466f816395ce568ea9165a",
+    "legacy": {
+     "hash": "d6662bf6699b754424af5fa4c792141f2a7f79e5dacea3553cbb48b0d2de1fc8",
+     "stale": {
+      "bend": {},
+      "rig": []
+     },
+     "status": {
+      "bend_a_front": "✓ bend_legacy@d6662bf6",
+      "bend_a_rear": "✓ bend_std@2f83c58a"
+     }
+    },
+    "unknown_case": "NOT_FOUND: 알 수 없는 케이스: ['no_such_case']",
+    "unlinked": {
+     "issues": [
+      [
+       "warning",
+       "bend.recipe_unlinked",
+       "케이스 bend_a_rear: 확정 시험 레시피에 연결되지 않았다(3점굽힘 탭에서 [시험 레시피 확정] 후 연결 권장)"
+      ]
+     ],
+     "status": {
+      "bend_a_front": "✓ bend_std@2f83c58a",
+      "bend_a_rear": "미연결"
+     }
+    }
+   },
+   "initial": {
+    "stale": {
+     "bend": {},
+     "rig": []
+    },
+    "status": {
+     "bend_a_front": "미연결",
+     "bend_a_rear": "미연결"
+    }
+   },
+   "linked": {
+    "issues": [],
+    "model_only": {
+     "links": [
+      [
+       "bend_a_front",
+       null,
+       "2f83c58a4ddb0d79720ce557b198dbad340d25412a466f816395ce568ea9165a",
+       "front"
+      ],
+      [
+       "bend_a_rear",
+       null,
+       "2f83c58a4ddb0d79720ce557b198dbad340d25412a466f816395ce568ea9165a",
+       "rear"
+      ]
+     ],
+     "plan_digest": "5277c299def3349c67f6ec6fa76b420f993f564dc5803a97f1e960ced66c898a",
+     "plan_hash": "5277c299def3349c67f6ec6fa76b420f993f564dc5803a97f1e960ced66c898a",
+     "rig_recipes": []
+    },
+    "recipe": {
+     "links": [
+      [
+       "bend_a_front",
+       null,
+       "2f83c58a4ddb0d79720ce557b198dbad340d25412a466f816395ce568ea9165a",
+       "front"
+      ],
+      [
+       "bend_a_rear",
+       null,
+       "2f83c58a4ddb0d79720ce557b198dbad340d25412a466f816395ce568ea9165a",
+       "rear"
+      ]
+     ],
+     "plan_digest": "c67494d7e387944809147469535d32267724fd455a1dab4c7bc3ce2407900e30",
+     "plan_hash": "c67494d7e387944809147469535d32267724fd455a1dab4c7bc3ce2407900e30",
+     "rig_recipes": []
+    },
+    "stale": {
+     "bend": {},
+     "rig": []
+    },
+    "status": {
+     "bend_a_front": "✓ bend_std@2f83c58a",
+     "bend_a_rear": "✓ bend_std@2f83c58a"
+    }
+   },
+   "mutations": {
+    "jig": {
+     "issues": [
+      [
+       "error",
+       "cases.bend_a_front.bend_recipe",
+       "케이스 bend_a_front: 지그·위치 조건이 확정 때와 다르다 — 시험 레시피 bend_std@2f83c58a 다시 확정 필요"
+      ]
+     ],
+     "stale": {
+      "bend": {
+       "bend_a_front": "지그·위치 조건이 확정 때와 다르다"
+      },
+      "rig": []
+     },
+     "status": {
+      "bend_a_front": "⚠ 재확정 필요 bend_std@2f83c58a",
+      "bend_a_rear": "✓ bend_std@2f83c58a"
+     }
+    },
+    "pkg": {
+     "issues": [
+      [
+       "error",
+       "cases.bend_a_front.bend_recipe",
+       "케이스 bend_a_front: 패키지 pkg_a 형상이 확정 때와 다르다 — 시험 레시피 bend_std@2f83c58a 다시 확정 필요"
+      ],
+      [
+       "error",
+       "cases.bend_a_rear.bend_recipe",
+       "케이스 bend_a_rear: 패키지 pkg_a 형상이 확정 때와 다르다 — 시험 레시피 bend_std@2f83c58a 다시 확정 필요"
+      ]
+     ],
+     "stale": {
+      "bend": {
+       "bend_a_front": "패키지 pkg_a 형상이 확정 때와 다르다",
+       "bend_a_rear": "패키지 pkg_a 형상이 확정 때와 다르다"
+      },
+      "rig": []
+     },
+     "status": {
+      "bend_a_front": "⚠ 재확정 필요 bend_std@2f83c58a",
+      "bend_a_rear": "⚠ 재확정 필요 bend_std@2f83c58a"
+     }
+    }
+   }
+  },
+  "chit_impact": {
+   "front": {
+    "end_time": 0.000254,
+    "hash": "f1b36bae2dde9a0bb1570387e3f613fd60db74eab284e47278f596fcd2efeda7",
+    "orientation": "front",
+    "recipe": {
+     "links": [
+      [
+       "chit_25",
+       "f1b36bae2dde9a0bb1570387e3f613fd60db74eab284e47278f596fcd2efeda7",
+       null,
+       "front"
+      ],
+      [
+       "chit_32",
+       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+       null,
+       "rear"
+      ]
+     ],
+     "plan_digest": "a2da4eea3d69b693af64071def96aec108657664637741a983011bbe4762bc10",
+     "plan_hash": "2b0182f954914dc820ab748ee28d75c6564277dd21bdc370179e82b87fc0560d",
+     "rig_recipes": [
+      "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+      "f1b36bae2dde9a0bb1570387e3f613fd60db74eab284e47278f596fcd2efeda7"
+     ]
+    },
+    "status": {
+     "chit_25": "✓ chit_front_comp@f1b36bae",
+     "chit_32": "✓ chit_rear_comp@4c7e7e96"
+    }
+   },
+   "initial": {
+    "stale": {
+     "bend": {},
+     "rig": []
+    },
+    "status": {
+     "chit_25": "✓ chit_rear_comp@4c7e7e96",
+     "chit_32": "✓ chit_rear_comp@4c7e7e96"
+    }
+   },
+   "linked": {
+    "issues": [],
+    "model_only": {
+     "links": [
+      [
+       "chit_25",
+       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+       null,
+       "rear"
+      ],
+      [
+       "chit_32",
+       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+       null,
+       "rear"
+      ]
+     ],
+     "plan_digest": "bc5dee0c55a7ee6a71b7f979145034eaf984191393436d08da6a925932320aae",
+     "plan_hash": "c27cfc65ddc99d2e24c0826295aa825aceae6091e9e8e9a80317617d1ebb23f5",
+     "rig_recipes": [
+      "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
+     ]
+    },
+    "recipe": {
+     "links": [
+      [
+       "chit_25",
+       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+       null,
+       "rear"
+      ],
+      [
+       "chit_32",
+       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+       null,
+       "rear"
+      ]
+     ],
+     "plan_digest": "3990ac8774ee0c7145eca131d0a544b1bac0804d495f33b1d34466a48200dc8c",
+     "plan_hash": "e0a52c745a52e4f2abd62aed7eeceadac996b20ed4b7e063d17bb7274da49804",
+     "rig_recipes": [
+      "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
+     ]
+    },
+    "stale": {
+     "bend": {},
+     "rig": []
+    },
+    "status": {
+     "chit_25": "✓ chit_rear_comp@4c7e7e96",
+     "chit_32": "✓ chit_rear_comp@4c7e7e96"
+    }
+   },
+   "mutations": {
+    "end_time": 0.000254,
+    "missing_in_plan": "NOT_FOUND: 케이스 chit_25의 시험 레시피가 플랜에 없다: chit_rear_comp@4c7e7e96ce52",
+    "no_rig_recipe": "NOT_FOUND: 확정된 시험 레시피 없음: nope",
+    "pkg": {
+     "issues": [
+      [
+       "error",
+       "cases.chit_25.test_recipe",
+       "케이스 chit_25: 패키지 pkg_pop 형상이 시험 레시피 chit_rear_comp 확정 때와 다르다(레시피 재확정 필요)"
+      ],
+      [
+       "error",
+       "cases.chit_32.test_recipe",
+       "케이스 chit_32: 패키지 pkg_pop 형상이 시험 레시피 chit_rear_comp 확정 때와 다르다(레시피 재확정 필요)"
+      ]
+     ],
+     "stale": {
+      "bend": {},
+      "rig": [
+       "chit_25",
+       "chit_32"
+      ]
+     },
+     "status": {
+      "chit_25": "⚠ 재확정 필요 chit_rear_comp@4c7e7e96",
+      "chit_32": "⚠ 재확정 필요 chit_rear_comp@4c7e7e96"
+     }
+    },
+    "rig": {
+     "issues": [
+      [
+       "error",
+       "cases.chit_25.test_recipe",
+       "케이스 chit_25: 시험기 설정(하중 채널)이 확정 때와 다르다 — 시험 레시피 chit_rear_comp 재확정 필요"
+      ],
+      [
+       "error",
+       "cases.chit_32.test_recipe",
+       "케이스 chit_32: 시험기 설정(하중 채널)이 확정 때와 다르다 — 시험 레시피 chit_rear_comp 재확정 필요"
+      ]
+     ],
+     "stale": {
+      "bend": {},
+      "rig": [
+       "chit_25",
+       "chit_32"
+      ]
+     },
+     "status": {
+      "chit_25": "⚠ 재확정 필요 chit_rear_comp@4c7e7e96",
+      "chit_32": "⚠ 재확정 필요 chit_rear_comp@4c7e7e96"
+     }
+    },
+    "rig_restored": {
+     "bend": {},
+     "rig": []
+    },
+    "study_linked": [],
+    "study_unlinked": [
+     [
+      "case_ids.chit_25",
+      "impact.chit@1 케이스에 확정 시험 레시피 연결이 없다"
+     ]
+    ],
+    "unlinked_status": {
+     "chit_25": "미연결",
+     "chit_32": "✓ chit_rear_comp@4c7e7e96"
+    },
+    "wrong_kind_rig": "NOT_FOUND: 알 수 없는 케이스: ['x']"
+   }
+  },
+  "standard_2stage": {
+   "bend": {
+    "after_load": {
+     "stale": {
+      "bend": {},
+      "rig": []
+     },
+     "status": {
+      "bend_pop_front": "✓ bend_std@de89bf23",
+      "bend_pop_rear": "✓ bend_std@de89bf23",
+      "chit_25": "✓ chit_rear_comp@4c7e7e96",
+      "chit_32": "✓ chit_rear_comp@4c7e7e96"
+     }
+    },
+    "bend_hash": "de89bf23572c8faf4600fdd2d76503e028c5496c1b493e2068c48a3a9c1b16e9",
+    "legacy": {
+     "hash": "3f857c01104adab6fc525a9ad27d4f7b7d9320447ded2de65d323a4d3d75eab6",
+     "stale": {
+      "bend": {},
+      "rig": []
+     },
+     "status": {
+      "bend_pop_front": "✓ bend_legacy@3f857c01",
+      "bend_pop_rear": "✓ bend_std@de89bf23",
+      "chit_25": "✓ chit_rear_comp@4c7e7e96",
+      "chit_32": "✓ chit_rear_comp@4c7e7e96"
+     }
+    },
+    "unknown_case": "NOT_FOUND: 알 수 없는 케이스: ['no_such_case']",
+    "unlinked": {
+     "issues": [
+      [
+       "warning",
+       "bend.recipe_unlinked",
+       "케이스 bend_pop_rear: 확정 시험 레시피에 연결되지 않았다(3점굽힘 탭에서 [시험 레시피 확정] 후 연결 권장)"
+      ]
+     ],
+     "status": {
+      "bend_pop_front": "✓ bend_std@de89bf23",
+      "bend_pop_rear": "미연결",
+      "chit_25": "✓ chit_rear_comp@4c7e7e96",
+      "chit_32": "✓ chit_rear_comp@4c7e7e96"
+     }
+    }
+   },
+   "front": {
+    "end_time": 0.000254,
+    "hash": "f1b36bae2dde9a0bb1570387e3f613fd60db74eab284e47278f596fcd2efeda7",
+    "orientation": "front",
+    "recipe": {
+     "links": [
+      [
+       "bend_pop_front",
+       null,
+       "de89bf23572c8faf4600fdd2d76503e028c5496c1b493e2068c48a3a9c1b16e9",
+       "front"
+      ],
+      [
+       "bend_pop_rear",
+       null,
+       "de89bf23572c8faf4600fdd2d76503e028c5496c1b493e2068c48a3a9c1b16e9",
+       "rear"
+      ],
+      [
+       "chit_25",
+       "f1b36bae2dde9a0bb1570387e3f613fd60db74eab284e47278f596fcd2efeda7",
+       null,
+       "front"
+      ],
+      [
+       "chit_32",
+       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+       null,
+       "rear"
+      ]
+     ],
+     "plan_digest": "0906300558b4aa5ccbf114779ce5042aad0fafd41b57d4923f308713f13a8347",
+     "plan_hash": "fc148608ca4df45a728d3cc4a7e7b2627a44f9aaaea01b5133dbf9bb94fc39b3",
+     "rig_recipes": [
+      "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+      "f1b36bae2dde9a0bb1570387e3f613fd60db74eab284e47278f596fcd2efeda7"
+     ]
+    },
+    "status": {
+     "bend_pop_front": "✓ bend_std@de89bf23",
+     "bend_pop_rear": "✓ bend_std@de89bf23",
+     "chit_25": "✓ chit_front_comp@f1b36bae",
+     "chit_32": "✓ chit_rear_comp@4c7e7e96"
+    }
+   },
+   "initial": {
+    "stale": {
+     "bend": {},
+     "rig": []
+    },
+    "status": {
+     "bend_pop_front": "미연결",
+     "bend_pop_rear": "미연결",
+     "chit_25": "✓ chit_rear_comp@4c7e7e96",
+     "chit_32": "✓ chit_rear_comp@4c7e7e96"
+    }
+   },
+   "linked": {
+    "issues": [],
+    "model_only": {
+     "links": [
+      [
+       "bend_pop_front",
+       null,
+       "de89bf23572c8faf4600fdd2d76503e028c5496c1b493e2068c48a3a9c1b16e9",
+       "front"
+      ],
+      [
+       "bend_pop_rear",
+       null,
+       "de89bf23572c8faf4600fdd2d76503e028c5496c1b493e2068c48a3a9c1b16e9",
+       "rear"
+      ],
+      [
+       "chit_25",
+       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+       null,
+       "rear"
+      ],
+      [
+       "chit_32",
+       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+       null,
+       "rear"
+      ]
+     ],
+     "plan_digest": "2b3ef5f00e0dd752862a4d29357b60937fde86efbb2c905e1cee8808c2ed65bb",
+     "plan_hash": "d552d82f48f6430bcf08a718c840e2392973c52ae43fa9cab570e5d23a985cff",
+     "rig_recipes": [
+      "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
+     ]
+    },
+    "recipe": {
+     "links": [
+      [
+       "bend_pop_front",
+       null,
+       "de89bf23572c8faf4600fdd2d76503e028c5496c1b493e2068c48a3a9c1b16e9",
+       "front"
+      ],
+      [
+       "bend_pop_rear",
+       null,
+       "de89bf23572c8faf4600fdd2d76503e028c5496c1b493e2068c48a3a9c1b16e9",
+       "rear"
+      ],
+      [
+       "chit_25",
+       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+       null,
+       "rear"
+      ],
+      [
+       "chit_32",
+       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
+       null,
+       "rear"
+      ]
+     ],
+     "plan_digest": "529c1e0ca246637a27cd39f908db915abfc19097db689f185376cc37f247bb1a",
+     "plan_hash": "49ffb19c612d2f2e50bf5336b0ee132a825735a32b944c18ee99f32bdd4ba774",
+     "rig_recipes": [
+      "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
+     ]
+    },
+    "stale": {
+     "bend": {},
+     "rig": []
+    },
+    "status": {
+     "bend_pop_front": "✓ bend_std@de89bf23",
+     "bend_pop_rear": "✓ bend_std@de89bf23",
+     "chit_25": "✓ chit_rear_comp@4c7e7e96",
+     "chit_32": "✓ chit_rear_comp@4c7e7e96"
+    }
+   },
+   "mutations": {
+    "end_time": 0.000254,
+    "jig": {
+     "issues": [
+      [
+       "error",
+       "cases.bend_pop_front.bend_recipe",
+       "케이스 bend_pop_front: 지그·위치 조건이 확정 때와 다르다 — 시험 레시피 bend_std@de89bf23 다시 확정 필요"
+      ]
+     ],
+     "stale": {
+      "bend": {
+       "bend_pop_front": "지그·위치 조건이 확정 때와 다르다"
+      },
+      "rig": []
+     },
+     "status": {
+      "bend_pop_front": "⚠ 재확정 필요 bend_std@de89bf23",
+      "bend_pop_rear": "✓ bend_std@de89bf23",
+      "chit_25": "✓ chit_rear_comp@4c7e7e96",
+      "chit_32": "✓ chit_rear_comp@4c7e7e96"
+     }
+    },
+    "missing_in_plan": "NOT_FOUND: 케이스 chit_25의 시험 레시피가 플랜에 없다: chit_rear_comp@4c7e7e96ce52",
+    "no_rig_recipe": "NOT_FOUND: 확정된 시험 레시피 없음: nope",
+    "pkg": {
+     "issues": [
+      [
+       "error",
+       "cases.bend_pop_front.bend_recipe",
+       "케이스 bend_pop_front: 패키지 pkg_pop 형상이 확정 때와 다르다 — 시험 레시피 bend_std@de89bf23 다시 확정 필요"
+      ],
+      [
+       "error",
+       "cases.bend_pop_rear.bend_recipe",
+       "케이스 bend_pop_rear: 패키지 pkg_pop 형상이 확정 때와 다르다 — 시험 레시피 bend_std@de89bf23 다시 확정 필요"
+      ],
+      [
+       "error",
+       "cases.chit_25.test_recipe",
+       "케이스 chit_25: 패키지 pkg_pop 형상이 시험 레시피 chit_rear_comp 확정 때와 다르다(레시피 재확정 필요)"
+      ],
+      [
+       "error",
+       "cases.chit_32.test_recipe",
+       "케이스 chit_32: 패키지 pkg_pop 형상이 시험 레시피 chit_rear_comp 확정 때와 다르다(레시피 재확정 필요)"
+      ]
+     ],
+     "stale": {
+      "bend": {
+       "bend_pop_front": "패키지 pkg_pop 형상이 확정 때와 다르다",
+       "bend_pop_rear": "패키지 pkg_pop 형상이 확정 때와 다르다"
+      },
+      "rig": [
+       "chit_25",
+       "chit_32"
+      ]
+     },
+     "status": {
+      "bend_pop_front": "⚠ 재확정 필요 bend_std@de89bf23",
+      "bend_pop_rear": "⚠ 재확정 필요 bend_std@de89bf23",
+      "chit_25": "⚠ 재확정 필요 chit_rear_comp@4c7e7e96",
+      "chit_32": "⚠ 재확정 필요 chit_rear_comp@4c7e7e96"
+     }
+    },
+    "rig": {
+     "issues": [
+      [
+       "error",
+       "cases.chit_25.test_recipe",
+       "케이스 chit_25: 시험기 설정(하중 채널)이 확정 때와 다르다 — 시험 레시피 chit_rear_comp 재확정 필요"
+      ],
+      [
+       "error",
+       "cases.chit_32.test_recipe",
+       "케이스 chit_32: 시험기 설정(하중 채널)이 확정 때와 다르다 — 시험 레시피 chit_rear_comp 재확정 필요"
+      ]
+     ],
+     "stale": {
+      "bend": {},
+      "rig": [
+       "chit_25",
+       "chit_32"
+      ]
+     },
+     "status": {
+      "bend_pop_front": "✓ bend_std@de89bf23",
+      "bend_pop_rear": "✓ bend_std@de89bf23",
+      "chit_25": "⚠ 재확정 필요 chit_rear_comp@4c7e7e96",
+      "chit_32": "⚠ 재확정 필요 chit_rear_comp@4c7e7e96"
+     }
+    },
+    "rig_restored": {
+     "bend": {},
+     "rig": []
+    },
+    "study_linked": [],
+    "study_unlinked": [
+     [
+      "case_ids.chit_25",
+      "impact.chit@1 케이스에 확정 시험 레시피 연결이 없다"
+     ]
+    ],
+    "unlinked_status": {
+     "bend_pop_front": "✓ bend_std@de89bf23",
+     "bend_pop_rear": "✓ bend_std@de89bf23",
+     "chit_25": "미연결",
+     "chit_32": "✓ chit_rear_comp@4c7e7e96"
+    },
+    "wrong_kind_bend": "INVALID_INPUT: 굽힘 케이스가 아니어서 굽힘 시험 레시피를 연결할 수 없다: ['chit_25']",
+    "wrong_kind_rig": "INVALID_INPUT: impact.chit@1 케이스가 아니어서 시험 레시피를 연결할 수 없다: ['bend_pop_front']"
+   }
+  }
+ }
+}
