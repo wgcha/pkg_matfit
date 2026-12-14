@@ -243,7 +243,9 @@ class OverlayChart(QWidget):
         return self.case_combo.currentText()
 
     def draw(self, obs: Observation | None, curves: Mapping[str, tuple[np.ndarray, np.ndarray]],
-             best_id: str | None, selected_id: str | None, empty: str = "곡선 데이터가 아직 없습니다.") -> None:
+             best_id: str | None, selected_id: str | None, empty: str = "곡선 데이터가 아직 없습니다.",
+             running: Sequence[str] = ()) -> None:
+        """`running`: 아직 loss가 없는(다른 케이스 해석 중인) 후보 id. 끝난 케이스 곡선을 보라 점선으로 먼저 그린다."""
         fig = self.figure
         fig.clear()
         ax = fig.add_subplot(111)
@@ -255,9 +257,14 @@ class OverlayChart(QWidget):
         if obs is not None:
             ax.fill_between(obs.x, obs.lo, obs.hi, color="#9CA3AF", alpha=0.28, linewidth=0, label="시험 밴드(min–max)")
             ax.plot(obs.x, obs.mean, color="#4B5563", linestyle=(0, (4, 3)), linewidth=1.6, label="시험 평균")
-        first = True
+        first = first_run = True
         for cid, (x, y) in sorted(curves.items()):
             if cid in (best_id, selected_id):
+                continue
+            if cid in running:
+                ax.plot(x, y, color="#7C3AED", linewidth=1.3, linestyle=(0, (5, 2)),
+                        label="해석 중 후보(끝난 케이스)" if first_run else None)
+                first_run = False
                 continue
             ax.plot(x, y, color="#93C5FD", linewidth=0.9, alpha=0.75, label="후보 해석" if first else None)
             first = False
@@ -310,7 +317,7 @@ class ConvergenceChart(QWidget):
         ax = fig.add_subplot(111)
         self._ids = [c.candidate_id for c in cands]
         if not cands:
-            empty_axes(ax, "평가가 끝나면 목적함수 이력이 표시됩니다.")
+            empty_axes(ax, "후보 평가가 끝나면\n목적함수 이력이 표시됩니다.")
             self.canvas.draw_idle()
             return
         theme.style_axes(ax, grid_axis="both")
@@ -341,7 +348,10 @@ def _fmt(v: float) -> str:
 
 
 class ParamCard(QWidget):
-    """현재 최적 파라미터: 값·단위·탐색 범위 내 위치 미니 바. 경계(1% 이내)에 붙으면 '범위 경계' 배지."""
+    """현재 최적 파라미터: 값·단위·탐색 범위 내 위치 미니 바. 경계(1% 이내)에 붙으면 '범위 경계' 배지.
+
+    실행 중이면 최적화기의 현재 탐색 상자를 바 위 옅은 띠로, 지금 해석 중인 후보 값을 보라 눈금으로 함께 그린다.
+    반영된 후보가 아직 없으면(첫 해석 중) 해석 중 후보 값을 보여 준다."""
 
     ROW_H = 40
 
@@ -356,8 +366,11 @@ class ParamCard(QWidget):
         self.boundary_badge = QLabel("범위 경계")
         theme.set_badge(self.boundary_badge, "warning")
         self.boundary_badge.setVisible(False)
-        self.boundary_badge.setToolTip("최적값이 탐색한 범위(계획 범위 + 실제 평가점) 경계의 1% 이내입니다. "
+        self.boundary_badge.setToolTip("최적값이 탐색한 범위(계획 범위 + 현재 탐색 상자 + 실제 평가점) 경계의 1% 이내입니다. "
                                        "범위를 넓혀 다시 확인하세요.")
+        self.progress_label = QLabel("")
+        theme.muted(self.progress_label)
+        self.progress_label.setVisible(False)
         head = QHBoxLayout()
         head.addWidget(self.title)
         head.addWidget(self.boundary_badge)
@@ -368,6 +381,7 @@ class ParamCard(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         lay.addLayout(head)
+        lay.addWidget(self.progress_label)
         lay.addWidget(self._body)
 
     def set_rows(self, rows: Sequence[ParamRow], candidate_id: str | None) -> None:
@@ -377,6 +391,17 @@ class ParamCard(QWidget):
         self.boundary_badge.setVisible(any(r.at_bound for r in self.rows))
         self._body.setFixedHeight(max(1, len(self.rows)) * self.ROW_H + 4)
         self._body.update()
+
+    def set_progress(self, used: int, budget: int, running: Sequence[str]) -> None:
+        """진행 줄: 평가 n/N회 · 해석 중 후보. 실행이 없으면 숨긴다."""
+        parts = []
+        if budget:
+            parts.append(f"평가 {used}/{budget}회")
+        if running:
+            ids = list(running)
+            parts.append("해석 중 " + (", ".join(ids) if len(ids) <= 3 else f"{ids[0]}–{ids[-1]} ({len(ids)}개)"))
+        self.progress_label.setText(" · ".join(parts))
+        self.progress_label.setVisible(bool(parts))
 
 
 class _ParamRows(QWidget):
@@ -396,6 +421,7 @@ class _ParamRows(QWidget):
             p.end()
             return
         base = QFont(self.font())
+        run_col = QColor("#7C3AED")
         for i, r in enumerate(rows):
             y = i * ParamCard.ROW_H + 2
             f = QFont(base)
@@ -406,18 +432,32 @@ class _ParamRows(QWidget):
             f.setBold(True)
             f.setPointSizeF(10)
             p.setFont(f)
-            p.setPen(QColor(theme.TEXT))
+            p.setPen(run_col if r.evaluating else QColor(theme.TEXT))
+            text = f"{_fmt(r.value)} {r.unit}".strip()
             p.drawText(QRectF(w * 0.4, y, w * 0.6, 18), Qt.AlignRight | Qt.AlignVCenter,
-                       f"{_fmt(r.value)} {r.unit}".strip())
+                       f"해석 중 {text}" if r.evaluating else text)
             frac = r.fraction
             by = y + 25
             p.setPen(Qt.NoPen)
             p.setBrush(QColor("#E5E7EB"))
             p.drawRoundedRect(QRectF(0, by, w, 5), 2.5, 2.5)
             if frac is not None:
-                col = QColor("#D97706" if r.at_bound else theme.ACCENT)
-                p.setBrush(col)
-                p.drawRoundedRect(QRectF(0, by, max(5.0, w * min(max(frac, 0.0), 1.0)), 5), 2.5, 2.5)
+                if r.box is not None:                       # 현재 탐색 상자(옅은 띠)
+                    fa, fb = r.frac(r.box[0]), r.frac(r.box[1])
+                    a = min(max(fa if fa is not None else 0.0, 0.0), 1.0)
+                    b = min(max(fb if fb is not None else 1.0, 0.0), 1.0)
+                    p.setBrush(QColor("#BFDBFE"))
+                    p.drawRoundedRect(QRectF(w * a, by - 1, max(3.0, w * (b - a)), 7), 3, 3)
+                col = run_col if r.evaluating else QColor("#D97706" if r.at_bound else theme.ACCENT)
+                if not r.evaluating:
+                    p.setBrush(col)
+                    p.drawRoundedRect(QRectF(0, by, max(5.0, w * min(max(frac, 0.0), 1.0)), 5), 2.5, 2.5)
+                p.setPen(QPen(run_col, 2))
+                for v in r.pending:                          # 해석 중 후보 값(보라 눈금)
+                    pf = r.frac(v)
+                    if pf is not None:
+                        px = min(max(w * min(max(pf, 0.0), 1.0), 2), w - 2)
+                        p.drawLine(QPointF(px, by - 4), QPointF(px, by + 9))
                 mx = w * min(max(frac, 0.0), 1.0)
                 p.setBrush(QColor("white"))
                 p.setPen(QPen(col, 2))

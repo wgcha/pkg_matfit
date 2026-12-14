@@ -21,8 +21,11 @@ from ap_pkg_matfit.ui.view_models import describe_error, format_event, format_su
 from ap_pkg_matfit.ui.widgets import (Collapsible, ConvergenceChart, FlowChart, OverlayChart, ParamCard,
                                       demo_banner)
 
-_REFRESH_CODES = ("JOB_FINISHED", "JOB_REUSED", "CHECKPOINT_COMMITTED", "STAGE_STARTED", "STAGE_FINISHED",
-                  "GATE_DECIDED", "RUN_FINISHED", "VALIDATION_FINISHED", "LSDYNA_CHECK_FINISHED")
+# 잡이 끝날 때마다 다시 읽는다: 파이프라인이 후보의 케이스가 다 끝나면 live/<stage>.json에 평가를 바로 남기므로
+# 수렴 이력·곡선·파라미터가 라운드 끝(tell)을 기다리지 않고 후보마다 갱신된다.
+_REFRESH_CODES = ("JOB_FINISHED", "JOB_FAILED", "JOB_REUSED", "CHECKPOINT_COMMITTED", "BATCH_PROPOSED",
+                  "STAGE_STARTED", "STAGE_FINISHED", "GATE_DECIDED", "RUN_FINISHED", "VALIDATION_FINISHED",
+                  "LSDYNA_CHECK_FINISHED")
 
 
 class RunPanel(QWidget):
@@ -91,6 +94,7 @@ class RunPanel(QWidget):
         self._curve_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self._obs_cache: dict[str, dict[str, rd.Observation]] = {}
         self._cands: list[rd.Candidate] = []
+        self._live = rd.StageLive()
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(400)
@@ -164,6 +168,7 @@ class RunPanel(QWidget):
         self._curve_cache.clear()
         self._obs_cache.clear()
         self._cands = []
+        self._live = rd.StageLive()
         if self.monitor:
             self.flow.set_nodes(self.tracker.nodes)
             self.stage_combo.clear()
@@ -239,11 +244,13 @@ class RunPanel(QWidget):
         stage = self._stage()
         if self.run_id is None or self._root is None or stage is None:
             self._cands = []
+            self._live = rd.StageLive()
             self.overlay.set_cases([])
             self._redraw()
             return
         try:
-            self._cands = rd.stage_candidates(self._root, self.run_id, stage)
+            self._live = rd.stage_live(self._root, self.run_id, stage)
+            self._cands = self._live.cands
             sid = str(stage.get("stage_id"))
             if sid not in self._obs_cache:
                 self._obs_cache[sid] = rd.stage_observations(self._root, stage)
@@ -252,7 +259,7 @@ class RunPanel(QWidget):
             case = self.overlay.case()
             ob = self._obs_cache[sid].get(case)
             kind = ob.x_kind if ob is not None else ""
-            for c in self._cands:
+            for c in (*self._cands, *self._live.pending):     # 해석 중 후보도 끝난 케이스 곡선은 바로 읽는다
                 for jid in c.job_ids:
                     if rd.case_of_job(jid) == case and jid not in self._curve_cache:
                         cur = rd.job_curve(self._root, self.run_id, jid, kind)
@@ -269,19 +276,24 @@ class RunPanel(QWidget):
         sid = str((stage or {}).get("stage_id", ""))
         case = self.overlay.case()
         best = rd.best_of(self._cands)
+        live = self._live
         curves = {}
-        for c in self._cands:
+        for c in (*self._cands, *live.pending):
             jid = next((j for j in c.job_ids if rd.case_of_job(j) == case), None)
             if jid and jid in self._curve_cache:
                 curves[c.candidate_id] = self._curve_cache[jid]
+        running = [c.candidate_id for c in live.pending]
         obs = self._obs_cache.get(sid, {}).get(case)
         bid = best.candidate_id if best else None
-        self.overlay.draw(obs, curves, bid, self.selected)
+        self.overlay.draw(obs, curves, bid, self.selected, running=running)
         self.convergence.draw(self._cands if (stage or {}).get("kind") != "validate" else [], bid, self.selected)
         shown = next((c for c in self._cands if c.candidate_id == self.selected), best)
-        self.params.set_rows(rd.param_rows(stage, shown, self._cands), shown.candidate_id if shown else None)
+        self.params.set_rows(rd.param_rows(stage, shown, self._cands, box=live.box, pending=live.pending),
+                             shown.candidate_id if shown else (running[0] if running else None))
+        self.params.set_progress(live.used, live.budget if (stage or {}).get("kind") == "fit" else 0, running)
         self.params.title.setText("선택 후보 파라미터" if shown is not None and shown is not best
-                                  else "현재 최적 파라미터")
+                                  else "현재 최적 파라미터" if shown is not None
+                                  else "해석 중 파라미터" if running else "현재 최적 파라미터")
 
     # ---- 제어 (RunService로만)
     def cancel(self) -> None:
