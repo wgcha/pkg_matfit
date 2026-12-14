@@ -1,0 +1,779 @@
+{
+ "_comment": "stage16 §7.1 변경 전 골든(main e9ca58c). tests/fixtures/legacy_bend.py로 만든다.",
+ "_environment": {
+  "machine": "x86_64",
+  "numpy": "2.5.3",
+  "system": "Linux"
+ },
+ "decks": {
+  "3pt_R0.05_aluminum_front_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.518156119|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "252dae58018130576c9e58bf1c3a3cc632dd281ca2bcfdc9d5d80d7f49872bc4",
+   "mesh_rounded": "0a6fa7967f6819b88192408501a356998153ee4585f8e73f93be03b69e4cd722",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "06bf683124a44acba2c69897056332007c359d670ac500240e76d89692a0e135",
+   "output_mapping": "fe4d12feeb4e65f02480450d7f447d57c253c0d9931aafbde5e88f085a3e550c"
+  },
+  "3pt_R0.05_aluminum_front_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.485328787|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "45d8a884540f9ab6085dd0a0c01d8b91eabade30ae9a17dd6b470f8fa12e0989",
+   "mesh_rounded": "0b93bf4e5c5831c99d7a0b6109b307ee23314a907184faa92376e0b5cd3e15a7",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "700831cd95ae9321e64ab4c818013545c3935f7aa6ee8b02feda4ab72e555970",
+   "output_mapping": "501d6de30bd678227b65b7661c9498f83743ddd4f611da12ad6a50ac5f6b7e0d"
+  },
+  "3pt_R0.05_aluminum_rear_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.518156119|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "821093c727f4c08e37c0a6112102e86a3c343037d516fa4a421d9862b1237f1a",
+   "mesh_rounded": "76bc3764dbb297692c43a7b683d1c96339939026d6e89d4e28f8f56ba8e29590",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "f491bc45f185a52c01d35b679688dafce894b11f31ce1d4877cf186f5e70ba38",
+   "output_mapping": "fe4d12feeb4e65f02480450d7f447d57c253c0d9931aafbde5e88f085a3e550c"
+  },
+  "3pt_R0.05_aluminum_rear_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.485328787|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "6daa5ee80dca006439da11f5bda66eec8fb43f31ed0fa360de0193c0e00bd0bc",
+   "mesh_rounded": "473cb805c3e12615c5c682120cfdc142147daa68ab7036c148b33ae3eb2b814e",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "4f81b166257b7b11ff6722992c7ae4a9bbf30135583356f72af4fd958e2fbdd6",
+   "output_mapping": "501d6de30bd678227b65b7661c9498f83743ddd4f611da12ad6a50ac5f6b7e0d"
+  },
+  "3pt_R0.05_rigid_front_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "9e999b54d636b3468bf00a05372ae94c1a33b6e59d7c01c757f55d2866f66bc5",
+   "mesh_rounded": "e451650087356048d69fd78e3be264ca11fd3e3acc42b026c05fc1236a9f8cee",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "9452a0fd59ea28c106b4c7f49e076466947980cf3957773f45fa69bf51b33003",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_R0.05_rigid_front_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "d6a51493b9724f26eb25e8b442083680456ea4df09e3f2d89f4e83d926eef995",
+   "mesh_rounded": "66588379996fc9fbca6773f2b8fe55bf13485e785aa06844b5730d19d30676f7",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "04a80b491381ff298ebb4054ee3e8d299f06178499b0982ca61ef683a9b14f19",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_R0.05_rigid_rear_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "2d4a2bc5ae68ae3e0f66d22b27be5da7a5b3f0883c89c819d1081738c1133dd2",
+   "mesh_rounded": "8020f20214f087e4948b3e99037dc3f5754381ac2cfce6ff7582109169408808",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "6b82374fca17b73bd3f4b3ed0821ba1412d52e4ad5631c9ee34881cb8687f95a",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_R0.05_rigid_rear_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "66d10f19e2d8af1d4fe4d3a55f1d74dcfcf9c69c76e738cd819d31e3f6db1d92",
+   "mesh_rounded": "d5bdf214e0026a22bfe2eaa34efac1662bd501c167c3a3cea785938c2d68a3ea",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "446b8b0f726876d22126fc2074ae3562e6ba17f82d8067972747d9f2dab867cf",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_R0.05_steel_front_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.518156119|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "252dae58018130576c9e58bf1c3a3cc632dd281ca2bcfdc9d5d80d7f49872bc4",
+   "mesh_rounded": "0a6fa7967f6819b88192408501a356998153ee4585f8e73f93be03b69e4cd722",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "19011ddf427136070d6ee4bc49f9a08cfe2405d0ccbf2efff8a6f3f58dcd547b",
+   "output_mapping": "fe4d12feeb4e65f02480450d7f447d57c253c0d9931aafbde5e88f085a3e550c"
+  },
+  "3pt_R0.05_steel_front_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.485328787|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "45d8a884540f9ab6085dd0a0c01d8b91eabade30ae9a17dd6b470f8fa12e0989",
+   "mesh_rounded": "0b93bf4e5c5831c99d7a0b6109b307ee23314a907184faa92376e0b5cd3e15a7",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "9590b7754ccca9c14b2ed159d0d7658cbaaa5818dbc48c07f26210df5014d824",
+   "output_mapping": "501d6de30bd678227b65b7661c9498f83743ddd4f611da12ad6a50ac5f6b7e0d"
+  },
+  "3pt_R0.05_steel_rear_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.518156119|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "821093c727f4c08e37c0a6112102e86a3c343037d516fa4a421d9862b1237f1a",
+   "mesh_rounded": "76bc3764dbb297692c43a7b683d1c96339939026d6e89d4e28f8f56ba8e29590",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "976954b02c98a91539bcbf183836e487444a28e9e0598d8e7fb7f53c51c0955f",
+   "output_mapping": "fe4d12feeb4e65f02480450d7f447d57c253c0d9931aafbde5e88f085a3e550c"
+  },
+  "3pt_R0.05_steel_rear_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.485328787|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "6daa5ee80dca006439da11f5bda66eec8fb43f31ed0fa360de0193c0e00bd0bc",
+   "mesh_rounded": "473cb805c3e12615c5c682120cfdc142147daa68ab7036c148b33ae3eb2b814e",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "7883989e72443bc64b9237e44ed389a8e73d448a7b433154d74dbf97263126c1",
+   "output_mapping": "501d6de30bd678227b65b7661c9498f83743ddd4f611da12ad6a50ac5f6b7e0d"
+  },
+  "3pt_R0.1_aluminum_front_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.441825899|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "8a7d390934ac9a4784e0940e956ef5e5e02985a96b1f50694f7d39704d0471e8",
+   "mesh_rounded": "a5db4589f2d37d255a8789325ec2d331fc03c22eaae7ef52984ca33dab25dce4",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "f8bef07a983197ae6f68c66ff2a559a569af1861ace805d5602d659a90712233",
+   "output_mapping": "fcf42dbacc1b440c7f39d668d5c416e139246384093b90a74756031654750eca"
+  },
+  "3pt_R0.1_aluminum_front_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.398625115|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "26bebf6f0a21d9621ad1e9900eb4f235b700dba056e96bee71289e341ddcff83",
+   "mesh_rounded": "80cef2ddc3431a20eb6fee8b0059f7775ce61c9ce83e86ef0ac05465ab25771d",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "87a5d985c8bd6faae0fdbcc68d6e0f7c140eff29606a4b102b57991a9c37a4a6",
+   "output_mapping": "95768ece256f9366f4dd8844616c603fe0bbf988ea5647a1e4e7cb1f41aa844e"
+  },
+  "3pt_R0.1_aluminum_rear_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.441825899|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "c14e2f33cc289d88fa801fec9d50427aea8e6037fb89b4fca55ca99f7ede2c15",
+   "mesh_rounded": "0b92ec27a856a230b4c35e5980fac9e8c0ea777ef666c782d623b09a3c571c0b",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "95eeebbc5607c5eb87eda717c4a7243cdd29800b9325d028aa24820483007703",
+   "output_mapping": "fcf42dbacc1b440c7f39d668d5c416e139246384093b90a74756031654750eca"
+  },
+  "3pt_R0.1_aluminum_rear_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.398625115|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "a44f60ab3995744f3e4a208806154110d059acdaa7e0d5a9a98a83e9e76bcf46",
+   "mesh_rounded": "f93420cd97f72674290d53de448af0e84397412d60f6f5f8e79f472421a34c2f",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "ffe80c94b285a5cb6a9e937ee5af2d54bf095d5f05a51798baede83f478d35b3",
+   "output_mapping": "95768ece256f9366f4dd8844616c603fe0bbf988ea5647a1e4e7cb1f41aa844e"
+  },
+  "3pt_R0.1_rigid_front_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "6e5b90119d212c802cc307a7356551a271779be9bf7f2c3ccffa7d68cea6a12f",
+   "mesh_rounded": "2dc75922a208effd00b07f9ed2d7059756fbf97f784fe07648ff7bd3d7697e07",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "47631078396fc20a1e6c820dd3cb70cffcf7da4caad48121d28d2dc47c91c1b5",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_R0.1_rigid_front_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "7153f86df5f0488b39aaae4b074358de3031d3faff911e3299ba1f84b52e653b",
+   "mesh_rounded": "641166a6b9e65ed8f572890d1e3c2cad347f5f427ced45a604de65e75c34cdec",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "ca1cfe7eb424b3a338a7efc72963e79cf08b7fe3ee1598d875f855b7cda75e85",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_R0.1_rigid_rear_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "fc69f1aa017ef14d3cd812721dad861c82e4e3fa112fd2c10858ae682e7e4f4e",
+   "mesh_rounded": "071dbeb50f656d877878458aa27262c3e3eabc31044082a3fd6587122cd6bc02",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "32b4500c554bed8036d62cb534c7b633b0a5ef7d71d2cc1ae644a28f8ae1be01",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_R0.1_rigid_rear_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "64f422ae46622129e329bfd904cb6e06b531ec3854704fbdaa6f871eba3a041d",
+   "mesh_rounded": "d0248839bd00beffef73fae8af8ea8257d89412c2825670e3e44a8b1a2fb2536",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "1a63e34ddccd5fd3a82dc01a9c3f6b986fc26d2e0491e72b163f16073a44f986",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_R0.1_steel_front_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.441825899|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "8a7d390934ac9a4784e0940e956ef5e5e02985a96b1f50694f7d39704d0471e8",
+   "mesh_rounded": "a5db4589f2d37d255a8789325ec2d331fc03c22eaae7ef52984ca33dab25dce4",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "e9035ffc3086be2a9a40bf8500535e7cd826a6eb7ce93d41a8c8e1523108954c",
+   "output_mapping": "fcf42dbacc1b440c7f39d668d5c416e139246384093b90a74756031654750eca"
+  },
+  "3pt_R0.1_steel_front_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.398625115|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "26bebf6f0a21d9621ad1e9900eb4f235b700dba056e96bee71289e341ddcff83",
+   "mesh_rounded": "80cef2ddc3431a20eb6fee8b0059f7775ce61c9ce83e86ef0ac05465ab25771d",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "3d9bf468dbe3cc86cd4fddbfaa1bb577b476bb4d96e757eaed440cf7c7bc339b",
+   "output_mapping": "95768ece256f9366f4dd8844616c603fe0bbf988ea5647a1e4e7cb1f41aa844e"
+  },
+  "3pt_R0.1_steel_rear_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.441825899|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "c14e2f33cc289d88fa801fec9d50427aea8e6037fb89b4fca55ca99f7ede2c15",
+   "mesh_rounded": "0b92ec27a856a230b4c35e5980fac9e8c0ea777ef666c782d623b09a3c571c0b",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "9f27a710434dc22db3e19612023519831060b72dbeae80efb8b1624bd8e78778",
+   "output_mapping": "fcf42dbacc1b440c7f39d668d5c416e139246384093b90a74756031654750eca"
+  },
+  "3pt_R0.1_steel_rear_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.398625115|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "a44f60ab3995744f3e4a208806154110d059acdaa7e0d5a9a98a83e9e76bcf46",
+   "mesh_rounded": "f93420cd97f72674290d53de448af0e84397412d60f6f5f8e79f472421a34c2f",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "d3de20ef82a2a5f14c78402535124789784347e7eb43e76c8c42c796e9656e6a",
+   "output_mapping": "95768ece256f9366f4dd8844616c603fe0bbf988ea5647a1e4e7cb1f41aa844e"
+  },
+  "3pt_Rdef_aluminum_front_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "0b63d484eadbacd25dae3a4a8f02b37eca10c12b4bc43b5b37721e1987868f55",
+   "mesh_rounded": "0698ec6be7a46619f795bfe002b5b510fd95e89d14719afcb4b4839869ddcabb",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "0b9d379fab2cde8b0212d613ac7437a8311709a54fa70955e29d1ca1440b5698",
+   "output_mapping": "f3a051407b3566181acabd3475f9e911855e29fb8594fba559132ed90a4b5d9c"
+  },
+  "3pt_Rdef_aluminum_front_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "35c9dd12f2d336e7f3cdbd44ba3aa9b9aa517e523120449611881109ea09b7d8",
+   "mesh_rounded": "490a7d7b64fab115f7d142703c3fd18e30d30ab623b334272207c40a2fea5616",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "9b1a0542e59fea0aa9c1129077df344f0c697b2429bc1592bbb50ef0ca015fa3",
+   "output_mapping": "da2d2bc2f185687178dd15785f104e68c14cb21b228d3ce455d00dad5904f452"
+  },
+  "3pt_Rdef_aluminum_rear_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "3908dff098b56336b120771c90a841d04bfa5c5048a97ff495721010d8261c6a",
+   "mesh_rounded": "232e48acae6ca08546fd17d0efe563233491e897a27e2ec0713695a0232469c6",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "2cc957401bb8c4de0d158bef8d41aef654e1c3e9b155c90f448aacd26c6a0ab9",
+   "output_mapping": "f3a051407b3566181acabd3475f9e911855e29fb8594fba559132ed90a4b5d9c"
+  },
+  "3pt_Rdef_aluminum_rear_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "7168b7246eb2f4a5d8d1b707316b9e44bebda011fdb2245bd22d7e3946b1eccb",
+   "mesh_rounded": "b5c0272599efdfc4b82cab5561634bef7ad35115375cf4b3554a9be980c16754",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "f623b04fd0e868cedb16487cabe9247138f107baa5676f556356c7f6676b400b",
+   "output_mapping": "da2d2bc2f185687178dd15785f104e68c14cb21b228d3ce455d00dad5904f452"
+  },
+  "3pt_Rdef_rigid_front_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "0b63d484eadbacd25dae3a4a8f02b37eca10c12b4bc43b5b37721e1987868f55",
+   "mesh_rounded": "0698ec6be7a46619f795bfe002b5b510fd95e89d14719afcb4b4839869ddcabb",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "6e7a255068288abeffbd47527050c7cb76ca5eaf6007e1fcd547f64996b5e2f1",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_Rdef_rigid_front_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "35c9dd12f2d336e7f3cdbd44ba3aa9b9aa517e523120449611881109ea09b7d8",
+   "mesh_rounded": "490a7d7b64fab115f7d142703c3fd18e30d30ab623b334272207c40a2fea5616",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "1136f6fd1cfa2dfef1027969f674bf09842a5c749990b0d7ea2e4c036da93924",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_Rdef_rigid_rear_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "3908dff098b56336b120771c90a841d04bfa5c5048a97ff495721010d8261c6a",
+   "mesh_rounded": "232e48acae6ca08546fd17d0efe563233491e897a27e2ec0713695a0232469c6",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "8429d21614ee451917eb999cd5dc94fd46b919ac2341658619236bb02972a7dc",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_Rdef_rigid_rear_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "7168b7246eb2f4a5d8d1b707316b9e44bebda011fdb2245bd22d7e3946b1eccb",
+   "mesh_rounded": "b5c0272599efdfc4b82cab5561634bef7ad35115375cf4b3554a9be980c16754",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "5c4c12a2f5c15cc14326a2748f6b764a6970d7183193cc650a623331a6e7884b",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_Rdef_steel_front_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "0b63d484eadbacd25dae3a4a8f02b37eca10c12b4bc43b5b37721e1987868f55",
+   "mesh_rounded": "0698ec6be7a46619f795bfe002b5b510fd95e89d14719afcb4b4839869ddcabb",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "b3ac6fc2a34d78ca3e9059b200f1c30f163899dbb3cfc71dee85661078656e7f",
+   "output_mapping": "f3a051407b3566181acabd3475f9e911855e29fb8594fba559132ed90a4b5d9c"
+  },
+  "3pt_Rdef_steel_front_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "35c9dd12f2d336e7f3cdbd44ba3aa9b9aa517e523120449611881109ea09b7d8",
+   "mesh_rounded": "490a7d7b64fab115f7d142703c3fd18e30d30ab623b334272207c40a2fea5616",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "90e27f0d5b8c8c573564cc882ccb7d66562a61ca93feb34ba043d83781bb23be",
+   "output_mapping": "da2d2bc2f185687178dd15785f104e68c14cb21b228d3ce455d00dad5904f452"
+  },
+  "3pt_Rdef_steel_rear_along_length": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "3908dff098b56336b120771c90a841d04bfa5c5048a97ff495721010d8261c6a",
+   "mesh_rounded": "232e48acae6ca08546fd17d0efe563233491e897a27e2ec0713695a0232469c6",
+   "mock_curves": "049f4d5dd045606f714b4fe2cae8929056200dcdbe08d78ecf7efa4c6f7e9c2f",
+   "model_k_sha256": "59f2cb00f89e244fead67e6e2e66fbf69aeed44eace8854d88f366d189cd7888",
+   "output_mapping": "f3a051407b3566181acabd3475f9e911855e29fb8594fba559132ed90a4b5d9c"
+  },
+  "3pt_Rdef_steel_rear_along_width": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "7168b7246eb2f4a5d8d1b707316b9e44bebda011fdb2245bd22d7e3946b1eccb",
+   "mesh_rounded": "b5c0272599efdfc4b82cab5561634bef7ad35115375cf4b3554a9be980c16754",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "f3e706c1e43f8c7042479ab679923408d29661ffdb84680b95d09ce744de4be9",
+   "output_mapping": "da2d2bc2f185687178dd15785f104e68c14cb21b228d3ce455d00dad5904f452"
+  },
+  "3pt_offset_steel_rear": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|12.398625115|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "0d575aa703d67d9b3287bde48b1bd4a826251ea4d5546e22b5b9710bea30e5db",
+   "mesh_rounded": "55920f42387bc01ad5839cc549f698121986c276c3e89e7ef2677a901ec9bd11",
+   "mock_curves": "7f941a9d4357a465170ee5ff113c46823c7be84016ec786fae69a13ed266b327",
+   "model_k_sha256": "318110d66f837a845a941272a699da82038f318ea134f774934b125acf366dc1",
+   "output_mapping": "95768ece256f9366f4dd8844616c603fe0bbf988ea5647a1e4e7cb1f41aa844e"
+  },
+  "3pt_small_default_front": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "5782fde9c96ee1e1bf5281f484a4d747156cc6850810b49ab05111fde4e9e2d1",
+   "mesh_rounded": "99ff7744935c59f35c8f7d8cd128723b4619dfb0be1fa292593022024d4274e2",
+   "mock_curves": "62ce7f7bd4f522c106c705076dd6bdaac2329a0ff12d04d1963b62757ca07773",
+   "model_k_sha256": "fbc2e9ad0fec3d4cdd2f3dc205918a3f930d6a67815616edd1b72132d0373819",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_unbonded3_front": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|16.666666667|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "92e6a2e67eb83799f4ffc0f0623e54f844baecbab265f80db4ab3e2cb13cd621",
+   "mesh_rounded": "db9b7b5deb3fdf97d49cbf8017698683d0575e42ac5290e42bd819c7c8089736",
+   "mock_curves": "34f5d1a458215c4d7c6cce66e984c2bd12689b30aa2a3f616d7de9ec9d02626c",
+   "model_k_sha256": "7e9568f096ec4388ad67235839ee59b2c7ce38c7d2d882200622531187ff2187",
+   "output_mapping": "6bfd52fbf7b080b3d7eac3d1610a7a7318a72e5412725421bd7b8bd51c18ef0a"
+  },
+  "3pt_unbonded3_rear_alu": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|16.666666667|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "8e450e7b0fb3a98be7aaa10c993eb4259926f34b60dcd7221ce736e844b715e5",
+   "mesh_rounded": "de48a955d6efb82694e36eb13d3ef0ea52c9fa6b8db107aeac5bf1f0b6c99384",
+   "mock_curves": "34f5d1a458215c4d7c6cce66e984c2bd12689b30aa2a3f616d7de9ec9d02626c",
+   "model_k_sha256": "c72eb0886f1f9d5df1cac234a128746c2a489f2fb35f6af4b316210c3ac4a4af",
+   "output_mapping": "2988944b5c3a0811145794553fac5f32b880e5b488e9ea3a35854978eb4f1b02"
+  },
+  "4pt_default_front": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch_left: gap=0.01;punch_right: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "5c198f914b3064f948647cd103b2726527847ce5807df9254a4c7e5628ee8877",
+   "mesh_rounded": "5bc925523c1e51f4e706eb32f473029ac861ea48498a1fb1f0638ca325dfa708",
+   "mock_curves": "5fcc11d1ac04844f919952e4c69d3730140ce2b888767b75570cc23781078605",
+   "model_k_sha256": "aada2db92d53999db8176df00515b9207e6444d307c24aa1db420d605738169c",
+   "output_mapping": "eb29af4cc751bf8a05ac3ae8828b945e01319fe636b9072adc45e68620c735a5"
+  },
+  "4pt_default_rear_small": {
+   "checks": [
+    "unit_system|True|None|ton-mm-s-N-MPa|unit_system=ton-mm-s-N-MPa",
+    "unique_ids|True|0.0|중복 0, 미존재 참조 0|nodes_unique=True elements_unique=True missing_refs=0",
+    "jacobian_positive|True|0.995184727|> 0.0|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|",
+    "span_symmetry|True|0.0|<= 1e-06|",
+    "mid_span_gap|True|0.0||gap - 0.01| <= 0.0001|punch_left: gap=0.01;punch_right: gap=0.01",
+    "initial_penetration|True|0.0|>= -1e-06|",
+    "contact_sets|True|0.0|필수 세트 비어 있지 않음|"
+   ],
+   "mesh_fingerprint": "40ae49c6deb2ec8b7efb73849ee15d26f28040bbd5bdf27bda6bd77c55e2f342",
+   "mesh_rounded": "5be9f234ba4c7736bf4872113bed886a43c8170ab45b9bd917469424673f07e8",
+   "mock_curves": "6edc2f4d16021b485151d1d346d58200e3f2c86e8b7fad6c250ef2627d89bdcb",
+   "model_k_sha256": "f07bf2f06fbd15e0081f0d63348a4ec7e22677713ac3f05529a6a42ba5fd0cae",
+   "output_mapping": "eb29af4cc751bf8a05ac3ae8828b945e01319fe636b9072adc45e68620c735a5"
+  }
+ },
+ "packages": {
+  "content_hash.small": "a98e9db22beeda817d8f79be962241cb8e591dbf8243aefae7c3566138cae3a6",
+  "content_hash.unbonded3": "a40767a4e2aea75defc3f2adcbab1d3e00430e753385813f5dc9c37d161f7916",
+  "content_hash.wide": "64e90050359d38e1db4bf295f4ef142a50ed8bc97c604938396695413bc37df3",
+  "geometry_hash.chit_package": "5eb4328bbb82da52636d74d60b14cade6bfb8ca3a6a31ffd406d25c7112b340c",
+  "geometry_hash.small": "669f24b3260df113acb932a48bf51ead0433178a8381b0a61f37bb6c2f5558f7",
+  "geometry_hash.template.bending_3point": "669f24b3260df113acb932a48bf51ead0433178a8381b0a61f37bb6c2f5558f7",
+  "geometry_hash.template.chit_impact": "5eb4328bbb82da52636d74d60b14cade6bfb8ca3a6a31ffd406d25c7112b340c",
+  "geometry_hash.template.standard_2stage": "5eb4328bbb82da52636d74d60b14cade6bfb8ca3a6a31ffd406d25c7112b340c",
+  "geometry_hash.unbonded3": "6ad6122accdad0a5400c26433259550aa809a533fba3cfa1bc49e3a23d5176c7",
+  "geometry_hash.wide": "69c52a2f46c61f5e7239822af6982eb66abf616319626d78d865d4a20ab11107"
+ },
+ "project_json_sha256": "6793fb2d883e3f6363633c5c8e338df18bc02bae01c12101d49dbba0a3bc3996"
+}
