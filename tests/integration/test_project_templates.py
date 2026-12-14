@@ -26,8 +26,8 @@ def test_create_each_template(tmp_path, template_id):
     root = tmp_path / template_id
     app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
     m = pt.create_project(app.project_service, template_id, "demo", "Demo", profile="mock_test")
-    if template_id == "chit_impact":                       # 케이스가 없어 단계가 비었다 → 사용자가 하나 추가
-        assert m.cases == ()
+    if template_id in ("chit_impact", "standard_2stage"):  # CHIT 케이스가 없어 단계가 비었다 → 사용자가 추가
+        assert not any(c.test_id == "impact.chit@1" for c in m.cases)
         with pytest.raises(MatfitError, match="케이스가 없습니다"):
             YamlJsonRecipeReader(LocalProjectFiles(root)).read(f"recipes/{template_id}.yaml")
         m = pt.add_chit_examples(app.project_service)
@@ -35,6 +35,7 @@ def test_create_each_template(tmp_path, template_id):
     loaded = app.project_service.load()
     assert loaded == m and loaded.default_profile == "mock_test"
     assert all(c.dataset_id is None for c in loaded.cases)
+    assert not any(c.test_id == "impact.compact@1" for c in loaded.cases)   # 12-14: 간이 소형 충격은 템플릿에서 뺐다
     assert json.loads((root / "project.json").read_bytes())["project_id"] == "demo"
     recipe = YamlJsonRecipeReader(LocalProjectFiles(root)).read(f"recipes/{template_id}.yaml")[0]
     assert recipe.id == template_id and recipe.execution_profile == "mock_test"
@@ -42,6 +43,20 @@ def test_create_each_template(tmp_path, template_id):
     # 레시피 단계가 가리키는 케이스는 프로젝트에 모두 있다
     ids = {c.case_id for c in loaded.cases}
     assert all(set(s.cases) <= ids for s in recipe.stages)
+
+
+def test_standard_2stage_locks_static_into_chit(tmp_path):
+    """표준 2단계: 정적 굽힘 Lock → CHIT. 굽힘·CHIT가 같은 패키지(pkg_pop)를 쓰고 CHIT 레시피가 확정돼 있다."""
+    root = tmp_path / "s"
+    app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
+    m = pt.create_project(app.project_service, "standard_2stage", "demo", "Demo", profile="mock_test")
+    assert [p.package_id for p in m.packages] == ["pkg_pop"] and {s.package_id for s in m.specimens} == {"pkg_pop"}
+    pt.add_chit_examples(app.project_service)
+    recipe = YamlJsonRecipeReader(LocalProjectFiles(root)).read("recipes/standard_2stage.yaml")[0]
+    static, chit = recipe.stages
+    assert static.test == "bending.3point@1" and chit.test == "impact.chit@1"
+    assert chit.lock_from == "static_fit.static_properties" and chit.cases == pt.CHIT_CASE_IDS
+    assert "compact" not in " ".join(t.title + t.description for t in pt.list_templates())
 
 
 def test_default_profile_and_unknown_template(tmp_path):

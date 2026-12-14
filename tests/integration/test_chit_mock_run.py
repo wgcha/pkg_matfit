@@ -182,3 +182,34 @@ def test_rig_board_recipe_confirms_and_runs(chit):
     assert not [i for i in _issues(app, chit.recipe_path) if i.severity == "error"]
     run_id = submit_and_run(app, chit.recipe_path)
     assert app.run_service.status(run_id).status in OK
+
+
+def test_standard_2stage_template_mock_run(tmp_path):
+    """12-14: 표준 2단계 = 정적 굽힘(pkg_pop) Lock → CHIT. 두 단계 모두 Mock으로 끝까지 돈다."""
+    from ap_pkg_matfit.domain.curves import BandSpec, CurveSeries
+    from ap_pkg_matfit.domain.materials import ParameterSet
+    from tests.fixtures.chit_project import ChitProject, register_truth
+    from tests.fixtures.make_project import FakeClock, Sleeper, truth_curve
+
+    root = tmp_path / "s"
+    fx = ChitProject(root, "recipes/standard_2stage.yaml", FakeClock(), Sleeper())
+    app = fx.app()
+    pt.create_project(app.project_service, "standard_2stage", "d", "D", profile="mock_test")
+    pt.add_chit_examples(app.project_service)
+    p = root / fx.recipe_path
+    p.write_text(p.read_text("utf-8").replace("max_evaluations: 30", "max_evaluations: 4")
+                 .replace("max_evaluations: 24", "max_evaluations: 4"), "utf-8", newline="\n")
+    register_truth(app)
+    m = app.project_service.load()
+    params = m.baseline.merged(ParameterSet.of({"die.static_e": 1.35e5, "emc.static_e": 2.1e4}))
+    for c in m.cases:
+        if c.test_id.startswith("bending"):
+            t = truth_curve(app, m.package("pkg_pop"), c, params)
+            reps = [CurveSeries(t.x, t.y * s, t.x_kind, t.y_kind, t.x_unit, t.y_unit, source_sha256=None,
+                                synthetic=True, label=f"r{i + 1:02d}") for i, s in enumerate((0.99, 1.01))]
+            app.project_service._register_dataset(c.case_id, reps, BandSpec())  # noqa: SLF001 - 시험 보조
+    assert not [i for i in _issues(app, fx.recipe_path) if i.severity == "error"]
+    run_id = submit_and_run(app, fx.recipe_path)
+    assert app.run_service.status(run_id).status in OK
+    for k in (1, 2):
+        assert (root / "runs" / run_id / f"results/stage{k}/stage_result.json").is_file()
