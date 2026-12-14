@@ -341,10 +341,16 @@ def test_bend_recipe_confirm_after_model_generate(make_window, project, pump):
     page.generate_btn.click()
     run_worker_thread(app)
     assert pump(lambda: br.confirm_btn.isEnabled(), 15.0), br.confirm_btn.toolTip()
+    # 확정 전: '이번 확정으로 연결될 케이스' = 미리보기 대상(레시피 조건) 중 미연결 → 기본 체크
+    assert [t.case_id for t in br.targets_list()] == ["bend_a_front"] and br.checked_targets() == ["bend_a_front"]
     assert br.confirm(), br.message.text()
     case = app.project_service.load().case("bend_a_front")
     assert case.bend_recipe_id == "bend_std" and case.bend_recipe_hash
-    assert br.table.rowCount() == 1 and br.table.item(0, 3).text() == "bend_a_front"
+    # 확정 목록 열(두 시험 같음): 시험 레시피 / 해시 / 확정 시각 / 조건 / 연결 케이스
+    assert [br.table.horizontalHeaderItem(c).text() for c in range(br.table.columnCount())] == \
+        ["시험 레시피", "해시", "확정 시각", "조건", "연결 케이스"]
+    assert br.table.rowCount() == 1 and br.table.item(0, 4).text() == "bend_a_front"
+    assert br.table.item(0, 3).text() == "1개(전면)" and br.table.item(0, 2).text() != "-"
     page._conditions_changed()
     assert not br.confirm_btn.isEnabled()
 
@@ -403,3 +409,30 @@ def test_jig_edit_after_confirm_needs_reconfirm(make_window, project, pump):
     assert page.steps.states[1:] == [REDO, REDO]
     assert "bend_std@" in page.steps.text()
     assert page.state_badge.text() == "미확정 변경"
+
+
+def test_bend_confirm_links_only_checked_cases(make_window, project, pump):
+    """3점굽힘 확정 목록 "이번 확정으로 연결될 케이스"(소형충격과 같은 규칙): 체크를 푼 조건 케이스는 레시피 조건에는
+    들어가도 연결하지 않는다."""
+    from PySide6.QtCore import Qt
+
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["model"].bend
+    br = page.recipe
+    page.picker.set_path(project.recipe_path)
+    for i in range(page.cases.count()):
+        page.cases.item(i).setCheckState(Qt.Checked)
+    page.generate_btn.click()
+    run_worker_thread(app)
+    assert pump(lambda: br.confirm_btn.isEnabled(), 20.0), br.confirm_btn.toolTip()
+    assert [t.case_id for t in br.targets_list()] == ["bend_a_front", "bend_a_rear"]
+    assert br.set_target("bend_a_rear", False) and br.checked_targets() == ["bend_a_front"]
+    assert br.confirm(), br.message.text()
+    ps = app.project_service
+    r = app.bend_recipes.confirmed("bend_std")
+    assert {c.case_id for c in r.conditions} == {"bend_a_front", "bend_a_rear"}
+    assert ps.load().case("bend_a_front").bend_recipe_hash == r.recipe_hash
+    assert ps.load().case("bend_a_rear").bend_recipe_id is None
+    assert "체크하지 않은 bend_a_rear" in br.message.text()
+    assert br.table.item(0, 3).text() == "2개(전면·후면)" and br.table.item(0, 4).text() == "bend_a_front"

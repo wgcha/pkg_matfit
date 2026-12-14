@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import uuid
 from pathlib import Path, PurePosixPath
 
@@ -65,6 +66,21 @@ class LocalProjectFiles:  # ProjectFiles
 
     def exists(self, rel: str) -> bool:
         return self._abs(rel).is_file()
+
+    def remove_dir(self, rel_dir: str, within: str) -> bool:
+        """폴더 `rel_dir`과 그 안의 파일을 지운다. 실제 경로(링크 해석)가 프로젝트 폴더 `within`의 하위 폴더가
+        아니면(그 폴더 자신·밖·링크) 아무것도 지우지 않고 INVALID_INPUT. 없으면 False."""
+        base = self._abs(within).resolve()
+        root = self.root.resolve()
+        target = self._abs(rel_dir)
+        if not (target.exists() or target.is_symlink()):
+            return False
+        real = target.resolve()
+        if (root not in base.parents or target.is_symlink() or not target.is_dir() or real == base
+                or base not in real.parents):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{within} 안의 폴더가 아니어서 지우지 않는다: {rel_dir}")
+        shutil.rmtree(real)
+        return True
 
     def list_names(self, rel_dir: str, prefix: str) -> list[str]:
         """`rel_dir` 바로 아래에서 이름이 `prefix`로 시작하는 파일의 상대 경로(이름순)."""

@@ -14,7 +14,6 @@ UI는 `App.rigs`(RigService)·`App.rig_recipes`(RigRecipeService)·`ProjectServi
 """
 from __future__ import annotations
 
-import datetime as _dt
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
@@ -29,6 +28,7 @@ from ap_pkg_matfit.application.rig_service import section_force
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
+from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, chit_model as cm, theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -36,9 +36,10 @@ from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.chit_diagram import ChitDiagram
 from ap_pkg_matfit.ui.mesh_view import ROLE_COLORS
 from ap_pkg_matfit.ui.pages.model_editors import CaseLoadTable
+from ap_pkg_matfit.ui.pages.recipe_confirm import RecipeConfirmList, time_text
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
-from ap_pkg_matfit.ui.pages.test_panel import (FIELD_WIDTH, CheckRow, PanelContext, TestPanelFrame, fmt_value,
-                                               load_tab_widgets, pkg_step_or_todo, say, stale_notice)
+from ap_pkg_matfit.ui.pages.test_panel import (FIELD_WIDTH, SIDE_NAMES, CheckRow, PanelContext, TestPanelFrame, ask,
+                                               fmt_value, load_tab_widgets, pkg_step_or_todo, say, stale_notice)
 from ap_pkg_matfit.ui.view_models import describe_error
 
 STANDIN_ID = "chit_standin"
@@ -55,10 +56,6 @@ DROP_TAB = "고정 파일(rig_fixed) 제외·삭제"
 def link_key(recipe_id: str, recipe_hash: str) -> str:
     """연결 콤보 항목 값(`id|hash`)."""
     return f"{recipe_id}|{recipe_hash}"
-
-
-def _time_text(ts: float | None) -> str:
-    return _dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else "-"
 
 
 class ChitPanel(TestPanelFrame):
@@ -204,7 +201,11 @@ class ChitPanel(TestPanelFrame):
         self.point_apply_btn.setToolTip("시험기와 팁은 그대로 두고 지그·PCB·패키지를 옮겨 팁이 이 위치를 치게 합니다.")
         self.point_new_btn = QPushButton("조건 추가")
         self.point_new_btn.setToolTip("현재 초안을 복사해 새 시험 레시피(조건)를 만들고 위 타점을 적용합니다. "
-                                      "확정하면 같은 방향의 케이스에 자동으로 연결합니다.")
+                                      "확정할 때 확정 목록 탭에서 체크한 같은 방향 케이스에 연결합니다.")
+        self.point_del_btn = QPushButton("조건 삭제")
+        self.point_del_btn.setToolTip("고른 시험 레시피(조건)를 지웁니다: 미확정 초안은 바로, 확정본은 연결된 케이스가 "
+                                      "없을 때만 지웁니다.")
+        self.confirm_delete: Callable[[str], bool] = lambda text: ask(self, "위치 조건 삭제", text)
         cond_tab = QWidget()
         cdl = QVBoxLayout(cond_tab)
         cdl.setContentsMargins(0, 8, 0, 0)
@@ -229,13 +230,15 @@ class ChitPanel(TestPanelFrame):
         pbl.addStretch(1)
         cdl.addWidget(self.point_box)
         cdl.addStretch(1)
-        crow2 = QHBoxLayout()                   # 조건 버튼 줄(3점굽힘 위치 조건과 같은 자리)
+        crow2 = QHBoxLayout()                   # 조건 버튼 줄(3점굽힘 위치 조건과 같은 자리·같은 이름)
         crow2.addWidget(self.point_new_btn)
+        crow2.addWidget(self.point_del_btn)
         crow2.addStretch(1)
         cdl.addLayout(crow2)
         self.point_apply_btn.clicked.connect(lambda: self.apply_impact_point(self.point_a.value(), self.point_b.value()))
         self.point_new_btn.clicked.connect(lambda: self.add_impact_condition(self.point_a.value(),
                                                                              self.point_b.value()))
+        self.point_del_btn.clicked.connect(lambda: self.delete_condition())
 
         # ---------------------------------------------------------- 지그·치수: 패키지·지그·PCB·팁·메쉬
         self.spins: dict[str, QDoubleSpinBox | QSpinBox] = {}
@@ -305,18 +308,15 @@ class ChitPanel(TestPanelFrame):
         self.generate_btn.setToolTip("형상·메쉬를 만들어 3D와 메쉬 검사 결과를 봅니다(확정하지 않음).")
         self.steps.clicked.connect(self._step_clicked)
 
-        # ---------------------------------------------------------- 확정 목록
-        self.confirmed_table = theme.Table(["시험 레시피", "해시", "확정 시각", "조건", "연결 케이스"],
-                                           "확정된 시험 레시피가 없습니다.")
-        list_tab = QWidget()
-        ll = QVBoxLayout(list_tab)
-        ll.setContentsMargins(0, 8, 0, 0)
-        hint = QLabel("확정본은 불변 스냅샷입니다(test_recipes/<id>/<hash12>/). 확정하면 같은 방향 케이스에 자동으로 "
-                      "연결합니다. 연결을 바꾸려면 '3. 시험 케이스·데이터'에서 합니다.")
-        hint.setWordWrap(True)
-        theme.muted(hint)
-        ll.addWidget(self.confirmed_table, 1)
-        ll.addWidget(hint)
+        # ---------------------------------------------------------- 확정 목록(공통: 표 + 이번 확정으로 연결될 케이스)
+        self.confirm_list = RecipeConfirmList(app, cm.RIG_LINK_KIND, self,
+                                              lambda: self._draft.recipe_id if self._draft is not None else "",
+                                              self.link_candidates)
+        self.confirm_list.empty_reason = lambda: (
+            f"같은 방향({SIDE_NAMES.get(str(self.side_combo.currentData()), '-')}) 케이스가 없습니다 — 확정은 할 수 "
+            "있고, '3. 시험 케이스·데이터'에서 케이스를 만들거나 방향을 바꾼 뒤 연결합니다.")
+        self.confirmed_table = self.confirm_list.table
+        list_tab = self.confirm_list
 
         # ---------------------------------------------------------- 케이스별 하중(팁 초기 속도·질량)
         self.loads = CaseLoadTable(lambda c: TEST_KINDS.input_panel(c.test_id) == "chit")   # 이 패널이 가진 시험(TestKind)
@@ -864,32 +864,17 @@ class ChitPanel(TestPanelFrame):
                 self.recipe_combo.setCurrentIndex(i)
 
     def _reload_confirmed(self) -> None:
-        assert self.recipes is not None
+        """확정 목록 탭(공통 표·연결될 케이스)."""
+        self.confirm_list.refresh()
+
+    def link_candidates(self) -> tuple[str, ...]:
+        """이번 확정으로 연결될 케이스 후보: 지금 방향(전면/후면)과 같은 방향의 CHIT 케이스."""
+        if self.recipes is None or self._draft is None:
+            return ()
         try:
-            cases = self._app.project_service.load().cases
-        except Exception:  # noqa: BLE001
-            cases = ()
-        rows = []
-        for s in self.recipes.list():
-            for h in reversed(s.confirmed):
-                base = snapshot_dir(s.recipe_id, h)
-                rj = _files.read_project_json(self._app.project_root, f"{base}/recipe.json") or {}
-                ch = rj.get("chit") or {}
-                cond = f"{cm.LOAD_LABELS.get(ch.get('load_type'), '-')} · {ch.get('side', '-')}"
-                used = [c.case_id for c in cases if c.test_recipe_id == s.recipe_id and c.test_recipe_hash == h]
-                ts = _files.project_file_mtime(self._app.project_root, f"{base}/recipe.json")
-                rows.append((s.recipe_id + (" (최신)" if h == s.latest_hash else ""), h[:12], _time_text(ts), cond,
-                             ", ".join(used) or "-"))
-        t = self.confirmed_table
-        t.setRowCount(len(rows))
-        for r, row in enumerate(rows):
-            for c, v in enumerate(row):
-                it = QTableWidgetItem(v)
-                it.setToolTip(v)
-                t.setItem(r, c, it)
-        QTimer.singleShot(0, lambda: [t.horizontalHeader().resizeSection(c, w)
-                                      for c, w in enumerate((160, 104, 146, 150))])
-        self.set_tab_count("confirmed", len(rows))
+            return tuple(self.recipes.link_candidates(str(self.side_combo.currentData())))
+        except Exception:  # noqa: BLE001 - 표시는 보조
+            return ()
 
     def suggest_recipe_id(self) -> str:
         """하중 조건으로 비어 있는 레시피 ID(예: comp_front_01)."""
@@ -1083,6 +1068,42 @@ class ChitPanel(TestPanelFrame):
                   "이 조건의 케이스를 만들어 연결하세요.", "success")
         return rid
 
+    def delete_condition(self) -> bool:
+        """[조건 삭제]: 고른 시험 레시피(조건)를 지운다(확인창: 예/아니요, 기본 아니요). 미확정 초안은 바로, 확정본은
+        연결된 케이스가 없을 때만(서비스 `RigRecipeService.delete`가 판단·거절 사유)."""
+        if self.recipes is None or self._draft is None or self.busy:
+            self._say("지울 시험 레시피(조건)를 고르세요.", "warning")
+            return False
+        rid = self._draft.recipe_id
+        summary = next((x for x in self.recipes.list() if x.recipe_id == rid), None)
+        n = len(summary.confirmed) if summary is not None else 0
+        what = f"초안과 확정본 {n}개를 함께 지웁니다" if n else "미확정 초안을 지웁니다"
+        if not self.confirm_delete(f"조건(시험 레시피) '{rid}'을(를) 삭제할까요? {what}. 되돌릴 수 없습니다."):
+            return False
+        try:
+            self.recipes.delete(rid)
+        except Exception as e:  # noqa: BLE001 - 연결된 케이스가 있으면 서비스가 거절한다(사유에 케이스 목록)
+            why = e.message if isinstance(e, MatfitError) else describe_error(e)
+            self._say(f"삭제하지 않았습니다: {why}", "danger")
+            return False
+        self._draft = None
+        self._confirmed = None
+        self._confirmed_values = None
+        self._preview = None
+        self._preview_values = None
+        self._set_deck()
+        self._set_checks(None)
+        self._reload_recipes()
+        self._reload_confirmed()
+        nxt = self.recipe_combo.itemData(0)
+        if nxt:
+            self.select_recipe(nxt)
+        else:
+            self.viewer.canvas.clear()
+            self._update_state()
+        self._say(f"삭제: {rid}" + (f"(확정본 {n}개 포함)" if n else "(미확정 초안)") + ".", "neutral")
+        return True
+
     def _sync_point(self) -> None:
         a, b = cm.impact_point(self.values())
         for sp, v in ((self.point_a, a), (self.point_b, b)):
@@ -1116,7 +1137,11 @@ class ChitPanel(TestPanelFrame):
             return True
 
     def _update_state(self) -> None:
-        """상태 배지(확정됨/미확정 변경/재확정 필요/미확정 초안/초안 없음)와 확정 버튼 활성."""
+        """상태 배지(확정됨/미확정 변경/재확정 필요/미확정 초안/초안 없음), 확정·조건 삭제 버튼 활성, 연결될 케이스."""
+        if hasattr(self, "confirm_list"):
+            self.confirm_list.refresh_targets()     # 방향(전면/후면)을 바꾸면 연결 후보도 바뀐다
+        if hasattr(self, "point_del_btn"):
+            self.point_del_btn.setEnabled(self._draft is not None and self.recipes is not None and not self.busy)
         if self._draft is None:
             self.state_badge.show_state("none")
             self.confirm_btn.setEnabled(False)
@@ -1453,27 +1478,34 @@ class ChitPanel(TestPanelFrame):
             return False
         recipes, rid = self.recipes, self._draft.recipe_id
         vals = self.values()
+        self.confirm_list.refresh_targets()
+        targets = self.confirm_list.checked_targets()   # 확정 목록 탭에서 체크한 케이스만 연결(공통 규칙)
 
         def done(r: object) -> None:
             link_err = ""
             try:
-                moved = recipes.autolink(r)   # 같은 방향 미연결·옛 확정본·PKG 불일치 케이스를 새 확정본에 연결
+                moved = recipes.link_confirmed(r, targets)
             except Exception as e:  # noqa: BLE001 - 연결은 '3. 시험 케이스·데이터' 탭에서도 할 수 있다
                 moved = ()
                 link_err = describe_error(e)
+            skipped = [t.case_id for t in self.confirm_list.targets_list() if t.case_id not in targets]
             self._confirmed = r
             self._set_deck()
             self._confirmed_values = vals
             h = r.recipe_hash  # type: ignore[attr-defined]
             ts = _files.project_file_mtime(self._app.project_root, f"{snapshot_dir(rid, h)}/recipe.json")
             self._reload_recipes()
+            self.confirm_list.reset_targets()
             self._reload_confirmed()
             rig = self.rig_combo.currentData()
             if rig:
                 self._fill_drops(rig)
-            link = (f"케이스 자동 연결 실패: {link_err} — '3. 시험 케이스·데이터'에서 연결하세요." if link_err else
+            link = (f"케이스 연결 실패: {link_err} — '3. 시험 케이스·데이터'에서 연결하세요." if link_err else
                     f"케이스 {', '.join(moved)}에 연결했습니다." if moved else
-                    "연결할 같은 방향 케이스가 없습니다('3. 시험 케이스·데이터'에서 케이스를 만들거나 연결).")
+                    "새로 연결한 케이스가 없습니다('3. 시험 케이스·데이터'에서 케이스를 만들거나 연결)."
+                    if not targets else "체크한 케이스는 이미 이 확정본에 연결돼 있습니다.")
+            if skipped and not link_err:
+                link += f" 체크하지 않은 {', '.join(skipped)}는 연결을 그대로 두었습니다."
             kept = tuple(getattr(self._app.project_service, "last_end_time_kept", ())) if moved else ()
             if kept:
                 link += f" 직접 정한 종료 시간은 그대로 두었습니다({', '.join(kept)})."
@@ -1482,7 +1514,7 @@ class ChitPanel(TestPanelFrame):
                 link += (f" 방향이 다른 미연결 케이스 {', '.join(unmatched)}는 그 방향 확정 레시피가 없어 연결하지 "
                          "않았습니다 — 그 방향 레시피를 확정하거나 '3. 시험 케이스·데이터'에서 방향을 바꿔 연결하세요.")
             self.reload_packages()
-            self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {_time_text(ts)} · {link}",
+            self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {time_text(ts)} · {link}",
                       "warning" if link_err or unmatched else "success")
             self.recipe_confirmed.emit(rid, h)
         return self._run("시험 레시피 확정(rig_fixed.k·model.k 쓰기)", lambda: recipes.confirm(rid), done)

@@ -36,13 +36,14 @@ from ap_pkg_matfit.domain.tests import MetricProfile, TestSetup
 from ._codec import decode
 from .evaluations import BuiltModel, ModelBuilder, _mid_card_context, mesh_invalid
 from .ports import CardContext, ProjectFiles, RigKeywordIO, _cached_mesh_fingerprint
-from .recipe_links import CompileScope, LinkEnv, RecipeLink
+from .recipe_links import CompileScope, LinkEnv, LinkTarget, RecipeLink, link_targets, side_name
 from .rig_service import RigRecord, RigService, rig_json_path
 
 if TYPE_CHECKING:   # project_service가 이 모듈을 실행 시 쓰지 않게(연결은 recipe_links 경유)
     from .project_service import ProjectService
 
 RECIPES_DIR = "test_recipes"
+LOAD_NAMES = {"compression": "압축", "bending": "굽힘"}     # 하중 조건 표시 이름(확정 목록 '조건' 칸)
 INDEX_FILE = f"{RECIPES_DIR}/index.json"
 MODEL_SOLVER_REF = "lsdyna@1"           # 확정 model.k의 MID 기준 컨텍스트(재료 키 정렬 → MID)
 LSDYNA_SOLVER_REF = "lsdyna@1"          # 시험기 메쉬가 없으면 이 솔버로는 실행할 수 없다
@@ -204,6 +205,21 @@ class RigRecipeLink(RecipeLink):
     def load(self, files: ProjectFiles, recipe_id: str, recipe_hash: str) -> RigRecipe:
         return load_recipe(files, recipe_id, recipe_hash)
 
+    def snapshot_file(self, recipe_id: str, recipe_hash: str) -> str:
+        return f"{snapshot_dir(recipe_id, recipe_hash)}/recipe.json"
+
+    def summary(self, files: ProjectFiles, recipe_id: str, recipe_hash: str, service: object | None = None) -> str:
+        """하중 조건과 방향(예: "압축 · 후면"). 표지 파일(recipe.json)만 읽는다(해시 검사는 연결·컴파일이 한다)."""
+        try:
+            data = files.read_json(self.snapshot_file(recipe_id, recipe_hash))
+        except MatfitError:
+            return "-"
+        chit = data.get("chit") if isinstance(data, Mapping) else None
+        if not isinstance(chit, Mapping):
+            return "-"
+        load = chit.get("load_type")
+        return f"{LOAD_NAMES.get(str(load), str(load))} · {side_name(chit.get('side'))}"
+
     @staticmethod
     def rig_config(env: LinkEnv, rig_id: str) -> RigConfig | None:
         """지금 시험기 설정(확정 서비스 `current_rig_config`). 서비스가 없으면 None(비교 생략)."""
@@ -364,7 +380,7 @@ class RigRecipeService:
         self._rigs = rigs
         self._io = io
         self._projects = projects
-        self.last_unmatched: tuple[str, ...] = ()   # 마지막 autolink: 방향 맞는 확정 레시피가 없어 남긴 미연결 케이스
+        self.last_unmatched: tuple[str, ...] = ()   # 마지막 연결(link_confirmed): 그 방향 확정 레시피가 없어 남은 미연결 케이스
 
     # -------------------------------------------------------------- 조회
 
@@ -390,6 +406,34 @@ class RigRecipeService:
         if h is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"확정된 시험 레시피 없음: {recipe_id}")
         return load_recipe(self._files, recipe_id, h)
+
+    def linked_cases(self, recipe_id: str) -> tuple[str, ...]:
+        """이 시험 레시피(어느 확정본이든)에 연결된 케이스(매니페스트 순서)."""
+        return tuple(c.case_id for c in self._projects.load().cases
+                     if RIG_LINK.handles(c) and RIG_LINK.fields(c)[0] == recipe_id)
+
+    # -------------------------------------------------------------- 삭제
+
+    def delete(self, recipe_id: str) -> RecipeSummary:
+        """시험 레시피(CHIT 조건 하나) 삭제: 그 레시피 폴더(`test_recipes/<id>/`: 초안·확정 목록·스냅샷)만 지우고
+        목록에서 뺀다. 미확정 초안은 바로 지우고, 확정본이 있어도 연결된 케이스가 없으면 지운다. 연결된 케이스가
+        있으면(어느 확정본이든) 지우지 않고 INVALID_INPUT(사유에 케이스 목록). 지울 폴더의 실제 경로가 프로젝트
+        `test_recipes/` 폴더 안인지 확인한 뒤 지운다(밖이면 INVALID_INPUT, 아무것도 지우지 않음). 없으면 NOT_FOUND.
+        반환 = 지우기 전 요약(확정본 수·초안 여부)."""
+        _check_id(recipe_id)
+        summary = next((s for s in self.list() if s.recipe_id == recipe_id), None)
+        if summary is None and recipe_id not in self._index():
+            raise MatfitError(ErrorCode.NOT_FOUND, f"시험 레시피 없음: {recipe_id}")
+        linked = self.linked_cases(recipe_id)
+        if linked:
+            raise _invalid(f"시험 레시피 {recipe_id}에 연결된 케이스가 있어 삭제할 수 없다: {', '.join(linked)} — "
+                           "'3. 시험 케이스·데이터'에서 그 케이스를 다른 시험 레시피에 연결한 뒤 지운다", "recipe_id")
+        self._files.remove_dir(recipe_dir(recipe_id), RECIPES_DIR)
+        ids = set(self._index())
+        if recipe_id in ids:
+            ids.discard(recipe_id)
+            self._files.write_json_atomic(INDEX_FILE, {"recipes": sorted(ids)}, kind="rig_recipe_index")
+        return summary or RecipeSummary(recipe_id, (), None, False)
 
     # -------------------------------------------------------------- 초안
 
@@ -519,26 +563,46 @@ class RigRecipeService:
                     continue
         return out
 
-    def autolink(self, recipe: RigRecipe) -> tuple[str, ...]:
-        """확정한 레시피를 같은 방향(orientation = side)의 chit 케이스에 연결한다: 미연결 케이스, 같은 레시피 ID의
-        옛 확정본에 연결된 케이스, PKG가 바뀌어 맞지 않는 확정본에 연결된 케이스. 다른 유효 레시피 연결은 건드리지 않는다.
-        방향이 다른 미연결 케이스는 방향을 몰래 바꾸지 않고 그대로 둔다 — 그 방향에 확정 레시피가 없으면
-        `last_unmatched`에 남긴다(화면 안내: 그 방향 레시피를 확정하거나 3단계에서 연결).
-        새 확정본이 지금 PKG와 다르면 아무것도 하지 않는다. 옛 스냅샷은 그대로(불변)."""
+    def link_candidates(self, side: str) -> tuple[str, ...]:
+        """이 방향(side) 시험 레시피를 연결할 수 있는 chit 케이스: 같은 방향(orientation) 케이스(매니페스트 순서).
+        방향이 다른 케이스는 넣지 않는다(연결하면서 방향을 몰래 바꾸지 않는다)."""
+        return tuple(c.case_id for c in self._projects.load().cases if RIG_LINK.handles(c) and c.orientation == side)
+
+    def link_targets(self, recipe_id: str, side: str) -> tuple[LinkTarget, ...]:
+        """이번 확정으로 연결될 케이스 후보와 기본 체크(공통 규칙 `recipe_links.link_targets`, 후보 = 같은 방향)."""
+        return link_targets(RIG_LINK, self._projects.load().cases, recipe_id, self.link_candidates(side))
+
+    def link_confirmed(self, recipe: RigRecipe, case_ids: Sequence[str]) -> tuple[str, ...]:
+        """확정한 레시피를 고른 케이스에만 연결한다(2단계 확정 목록 탭에서 체크한 케이스). 이미 그 확정본에 연결된
+        케이스는 건너뛰고, 실제로 연결한 케이스를 돌려준다. 방향이 다른 케이스는 연결하지 않는다(INVALID_INPUT —
+        방향을 몰래 바꾸지 않는다). 직접 정한 종료 시간은 연결 서비스가 지킨다(`last_end_time_kept`).
+        끝나면 `last_unmatched` = 그 방향 확정 레시피가 없어 미연결로 남은 케이스(화면 안내: 그 방향 레시피를 확정하거나
+        3단계에서 연결). 새 확정본이 지금 PKG와 다르면 아무것도 하지 않는다. 옛 스냅샷은 그대로(불변)."""
         self.last_unmatched = ()
         if self.package_changed(recipe):
             return ()
-        stale = set(self.stale_cases())
-        sides = self.confirmed_sides()
-        cases = [c for c in self._projects.load().cases if RIG_LINK.handles(c)]
-        ids = [c.case_id for c in cases
-               if c.test_recipe_hash != recipe.recipe_hash and c.orientation == recipe.chit.side
-               and (not c.test_recipe_id or c.test_recipe_id == recipe.recipe_id or c.case_id in stale)]
-        self.last_unmatched = tuple(c.case_id for c in cases
-                                    if not c.test_recipe_id and c.orientation not in sides)
+        cases = {c.case_id: c for c in self._projects.load().cases if RIG_LINK.handles(c)}
+        other = [cid for cid in case_ids if cid in cases and cases[cid].orientation != recipe.chit.side]
+        if other:
+            raise _invalid(f"방향(orientation)이 시험 레시피 {recipe.recipe_id}({side_name(recipe.chit.side)})와 다른 "
+                           f"케이스는 연결하지 않는다: {', '.join(other)}", "case_ids")
+        ids = [cid for cid in dict.fromkeys(case_ids)
+               if cid not in cases or RIG_LINK.linked(cases[cid]) != (recipe.recipe_id, recipe.recipe_hash)]
         if ids:
             self._projects.link_rig_recipe(ids, recipe.recipe_id, recipe.recipe_hash)
+        sides = self.confirmed_sides()
+        self.last_unmatched = tuple(c.case_id for c in self._projects.load().cases
+                                    if RIG_LINK.handles(c) and RIG_LINK.linked(c) is None and c.orientation not in sides)
         return tuple(ids)
+
+    def autolink(self, recipe: RigRecipe) -> tuple[str, ...]:
+        """공통 규칙의 기본 체크 그대로 연결한다(화면에서 체크를 바꾸지 않은 경우와 같다): 같은 방향 케이스 중
+        미연결이거나 같은 레시피 ID의 확정본에 연결된 케이스. 다른 레시피 연결은 건드리지 않는다(`link_confirmed`)."""
+        if self.package_changed(recipe):
+            self.last_unmatched = ()
+            return ()
+        targets = self.link_targets(recipe.recipe_id, recipe.chit.side)
+        return self.link_confirmed(recipe, [t.case_id for t in targets if t.default])
 
     def derive_for_package(self, base: RigRecipe, package_id: str) -> RigRecipe:
         """S9 설계안별 패키지(단계 9 계약 §7): 같은 rig·CHIT 사양으로 다른 패키지 레시피를 확정한다.

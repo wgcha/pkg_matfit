@@ -1,30 +1,47 @@
-"""공용 지그 시험의 시험 레시피 확정(2. 모델 > 3점굽힘 등, 단계 13): 확정 목록 탭 + 확정·재확정 상태.
+"""2단계 시험 레시피 확정 목록(두 시험 공통)과 공용 지그 시험의 확정 흐름(2. 모델 > 3점굽힘 등, 단계 13).
 
-연결 종류(`TestKind.recipe_link`, 굽힘 = "bend")의 어댑터(`RECIPE_LINKS`)와 그 확정 서비스
+`RecipeConfirmList` = '확정 목록' 탭(3점굽힘·소형충격 같은 모양·같은 규칙):
+- 확정한 시험 레시피 표: 시험 레시피 / 해시 / 확정 시각 / 조건 / 연결 케이스(`CONFIRM_COLUMNS`). 조건 글은 연결
+  어댑터가 정한다(`RecipeLink.summary`: 굽힘 "2개(전면·후면)", 소형충격 "압축 · 후면").
+- "이번 확정으로 연결될 케이스" 체크 목록(`recipe_links.link_targets`): 후보 = 이 레시피가 적용되는 이 시험의
+  케이스(굽힘: 레시피에 넣을 조건 케이스, 소형충격: 같은 방향 케이스 — 패널이 넘긴다), 기본 체크 = 그중 미연결이거나
+  같은 레시피 ID의 확정본에 연결된 케이스. 다른 레시피에 연결된 케이스는 체크하지 않은 채 보인다. 사용자가 체크를
+  바꿀 수 있고, [시험 레시피 확정]은 체크한 케이스만 연결한다.
+
+`RecipeConfirmPanel` = 공용 지그 시험(설명서 `input_panel == "jig"`)의 확정 흐름: 위 목록 + 확정 버튼 상태·재확정
+안내. 연결 종류(`TestKind.recipe_link`, 굽힘 = "bend")의 어댑터(`RECIPE_LINKS`)와 그 확정 서비스
 (`App.recipe_links.service(kind)`, 굽힘 = `BendRecipeService`)만 부른다 — 시험 ID로 분기하지 않는다.
 버튼·안내 띠·메시지·레시피 콤보는 2단계 공통 틀(`TestPanelFrame`)의 것을 쓴다.
 
 [미리보기]가 성공하고 메쉬 검사를 모두 통과하면 [시험 레시피 확정]이 켜진다. 확정 뒤 PKG 형상이나 지그·위치
 조건이 달라지면 안내 띠(`frame.notice`, 문구 틀 `stale_notice`)가 뜨고 버튼이 바로 켜진다 — 누르면 패널이
-미리보기·검사부터 다시 한 뒤 확정한다(`on_confirm_click`). 확정하면 체크한 케이스 조건을
-불변 스냅샷(`bend_recipes/<id>/<hash12>/`)으로 남기고 그 케이스들에 바로 연결한다. 조건을 고치면 다시 꺼진다.
+미리보기·검사부터 다시 한 뒤 확정한다(`on_confirm_click`). 확정하면 미리보기 대상 케이스(+ 조건이 바뀐 연결
+케이스)의 조건을 불변 스냅샷으로 남기고, 확정 목록 탭에서 체크한 케이스에 연결한다. 조건을 고치면 다시 꺼진다.
 확정 뒤 조건이 바뀐 채 최적화를 실행하면 컴파일 검사가 막는다(다시 확정).
 """
 from __future__ import annotations
 
+import datetime as _dt
 import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QTableWidgetItem, QVBoxLayout, QWidget
 
-from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
-from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS, LinkTarget, confirmed_rows, link_targets
+from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui.pages.test_panel import stale_notice
 from ap_pkg_matfit.ui.view_models import describe_error
 
 NOT_READY = "[미리보기]가 성공하고 메쉬 검사를 모두 통과하면 확정할 수 있습니다."
+CONFIRM_COLUMNS = ("시험 레시피", "해시", "확정 시각", "조건", "연결 케이스")
+_CONFIRM_WIDTHS = (150, 104, 146, 130)
+TARGETS_TITLE = "이번 확정으로 연결될 케이스"
+TARGETS_RULE = ("기본 체크: 미연결이거나 같은 레시피의 예전 확정본에 연결된 케이스. 체크를 풀면 연결하지 않고, "
+                "다른 레시피에 연결된 케이스를 체크하면 새 확정본으로 옮깁니다.")
+LIST_HINT = ("확정본은 바꿀 수 없는 스냅샷입니다. [시험 레시피 확정]은 위에서 체크한 케이스만 새 확정본에 연결합니다. "
+             "연결은 '3. 시험 케이스·데이터'에서도 바꿀 수 있습니다.")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
@@ -35,20 +52,186 @@ def confirm_service(app: Any, kind: str) -> Any:
     return svc if svc is not None else getattr(app, f"{kind}_recipes", None)
 
 
-class RecipeConfirmPanel(QWidget):
-    """확정 목록 표(이 위젯, '확정 목록' 탭) + 확정 버튼 상태·재확정 안내(공통 틀의 위젯)."""
+def time_text(ts: float | None) -> str:
+    """확정 시각 표시(없으면 '-')."""
+    return _dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else "-"
+
+
+class RecipeConfirmList(QWidget):
+    """'확정 목록' 탭(두 시험 같은 모양): 확정 레시피 표 + "이번 확정으로 연결될 케이스" 체크 목록 + 안내.
+    `recipe_id()` = 지금 확정할 레시피 ID, `candidates()` = 그 레시피가 적용되는 케이스(패널이 정한다)."""
+
+    def __init__(self, app: Any, kind: str, frame: Any, recipe_id: Callable[[], str],
+                 candidates: Callable[[], Sequence[str]], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._app = app
+        self._frame = frame
+        self._current_id = recipe_id
+        self._candidates = candidates
+        self.link = RECIPE_LINKS.require(kind)     # 시험 레시피 연결(TestKind.recipe_link)
+        self.svc = confirm_service(app, kind)
+        self._targets: tuple[LinkTarget, ...] = ()
+        self._targets_for: str | None = None        # 체크 목록을 만든 레시피 ID(바뀌면 사용자 체크를 버린다)
+        self._overrides: dict[str, bool] = {}       # 사용자가 바꾼 체크(케이스 → 체크)
+        self._filling = False
+        self.table = theme.Table(CONFIRM_COLUMNS, "확정된 시험 레시피가 없습니다.")
+        self.targets_title = QLabel(TARGETS_TITLE)
+        self.targets_title.setObjectName("cardTitle")
+        self.targets = QListWidget()
+        self.targets.setMaximumHeight(118)
+        self.targets.setToolTip(TARGETS_RULE)
+        self.targets_note = QLabel("")
+        self.targets_note.setWordWrap(True)
+        theme.muted(self.targets_note)
+        self.hint = QLabel(LIST_HINT)
+        self.hint.setWordWrap(True)
+        theme.muted(self.hint)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(self.table, 1)
+        lay.addWidget(self.targets_title)
+        lay.addWidget(self.targets)
+        lay.addWidget(self.targets_note)
+        lay.addWidget(self.hint)
+        self.targets.itemChanged.connect(self._toggled)
+
+    # ---------------------------------------------------------------- 확정 레시피 표
+    def _cases(self) -> tuple[Any, ...]:
+        try:
+            return tuple(self._app.project_service.load().cases)
+        except Exception:  # noqa: BLE001
+            return ()
+
+    def rows(self) -> tuple[Any, ...]:
+        links = getattr(self._app, "recipe_links", None)
+        try:
+            if links is not None and links.service(self.link.kind) is not None:
+                return tuple(links.confirmed_rows(self.link.kind))
+            return confirmed_rows(self.link, None, self.svc, self._cases())
+        except Exception:  # noqa: BLE001 - 표시는 보조
+            return ()
+
+    def refresh(self) -> None:
+        """표·체크 목록을 다시 채운다(탭 이름 뒤 개수도)."""
+        root = self._app.project_root
+        rows = []
+        for r in self.rows():
+            try:
+                ts = _files.project_file_mtime(root, r.snapshot_file) if r.snapshot_file else None
+            except Exception:  # noqa: BLE001
+                ts = None
+            rows.append((r.recipe_id + (" · 최신" if r.latest else ""), r.recipe_hash[:12], time_text(ts), r.summary,
+                         ", ".join(r.cases) or "-"))
+        t = self.table
+        t.setRowCount(len(rows))
+        for i, vals in enumerate(rows):
+            for c, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                it.setToolTip(v)
+                t.setItem(i, c, it)
+        QTimer.singleShot(0, self, self._widths)
+        self._frame.set_tab_count("confirmed", len(rows))
+        self.refresh_targets()
+
+    def _widths(self) -> None:
+        hh = self.table.horizontalHeader()
+        for c, w in enumerate(_CONFIRM_WIDTHS):
+            hh.resizeSection(c, w)
+
+    # ---------------------------------------------------------------- 이번 확정으로 연결될 케이스
+    def refresh_targets(self) -> tuple[LinkTarget, ...]:
+        """후보·기본 체크를 다시 계산한다(같은 레시피면 사용자가 바꾼 체크는 지킨다)."""
+        rid = self._current_id() or ""
+        if rid != self._targets_for:
+            self._overrides.clear()
+            self._targets_for = rid
+        try:
+            cand = tuple(self._candidates())
+        except Exception:  # noqa: BLE001
+            cand = ()
+        self._targets = link_targets(self.link, self._cases(), rid, cand) if rid else ()
+        self._filling = True
+        try:
+            self.targets.clear()
+            for t in self._targets:
+                it = QListWidgetItem(f"{t.case_id} — {t.note}")
+                it.setData(Qt.UserRole, t.case_id)
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if self._overrides.get(t.case_id, t.default) else Qt.Unchecked)
+                self.targets.addItem(it)
+        finally:
+            self._filling = False
+        self._note()
+        return self._targets
+
+    def _toggled(self, it: QListWidgetItem) -> None:
+        if self._filling:
+            return
+        cid = str(it.data(Qt.UserRole))
+        on = it.checkState() == Qt.Checked
+        default = next((t.default for t in self._targets if t.case_id == cid), on)
+        if on == default:
+            self._overrides.pop(cid, None)
+        else:
+            self._overrides[cid] = on
+        self._note()
+
+    def _note(self) -> None:
+        if not self._targets:
+            self.targets_note.setText(f"연결할 {self.link.case_label}가 없습니다. " + self.empty_reason())
+            return
+        n = len(self.checked_targets())
+        self.targets_note.setText(f"{len(self._targets)}개 중 {n}개 연결 — {TARGETS_RULE}")
+
+    def empty_reason(self) -> str:
+        """후보가 없을 때 안내(패널이 바꿀 수 있다)."""
+        return "확정은 할 수 있고, 연결은 '3. 시험 케이스·데이터'에서 합니다."
+
+    def targets_list(self) -> tuple[LinkTarget, ...]:
+        return self._targets
+
+    def checked_targets(self) -> list[str]:
+        """체크한 케이스(목록 순서) = 확정하면 연결할 케이스."""
+        return [str(self.targets.item(i).data(Qt.UserRole)) for i in range(self.targets.count())
+                if self.targets.item(i).checkState() == Qt.Checked]
+
+    def set_target(self, case_id: str, on: bool) -> bool:
+        """체크 바꾸기(시험·캡처용 공개 진입점). 목록에 없으면 False."""
+        for i in range(self.targets.count()):
+            it = self.targets.item(i)
+            if it.data(Qt.UserRole) == case_id:
+                it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+                return True
+        return False
+
+    def reset_targets(self) -> None:
+        """확정 뒤: 사용자 체크를 버리고 기본 규칙으로 다시."""
+        self._overrides.clear()
+        self.refresh_targets()
+
+    def link_message(self, linked: Sequence[str]) -> str:
+        """확정 뒤 연결 결과 한 줄(체크를 풀어 연결하지 않은 후보도 알린다)."""
+        skipped = [t.case_id for t in self._targets if t.case_id not in set(linked)]
+        text = (f"케이스 {', '.join(linked)}에 연결했습니다." if linked else
+                "연결한 케이스가 없습니다('3. 시험 케이스·데이터'에서 연결할 수 있습니다).")
+        if skipped:
+            text += f" 체크하지 않은 {', '.join(skipped)}는 연결을 그대로 두었습니다."
+        return text
+
+
+class RecipeConfirmPanel(RecipeConfirmList):
+    """공용 지그 시험의 확정 흐름: 확정 목록(이 위젯, '확정 목록' 탭) + 확정 버튼 상태·재확정 안내(공통 틀의 위젯).
+    `condition_ids()` = 미리보기 대상 케이스(레시피에 넣을 조건). 연결 후보 = 그 조건 케이스 + 조건이 바뀐 연결 케이스."""
     confirmed = Signal(str, str)        # recipe_id, recipe_hash
 
     def __init__(self, app: Any, kind: str, frame: Any, recipe_path: Callable[[], str],
                  case_ids: Callable[[], Sequence[str]], parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._app = app
-        self._frame = frame
-        self._recipe_path = recipe_path
+        super().__init__(app, kind, frame, lambda: self.recipe_id(), lambda: self.condition_ids(), parent)
         self._case_ids = case_ids
-        self.link = RECIPE_LINKS.require(kind)     # 시험 레시피 연결(TestKind.recipe_link)
-        self.svc = confirm_service(app, kind)
         self.default_id = f"{kind}_std"
+        self._stale: dict[str, str] = {}
+        self._recipe_path = recipe_path
         self.confirm_btn = frame.confirm_btn
         self.notice = frame.notice
         self.message = frame.message
@@ -57,20 +240,12 @@ class RecipeConfirmPanel(QWidget):
         self._new_ids: list[str] = []      # [새 시험 레시피]로 만든, 아직 확정 안 한 ID
         self._ready = False
         self._dirty = False                 # 확정 뒤 지그 칸을 고쳤지만 아직 저장·미리보기 전
-        self._stale: dict[str, str] = {}
-        self.table = theme.Table(["시험 레시피", "해시", "조건 수", "연결 케이스"], "확정된 시험 레시피가 없습니다.")
-        hint = QLabel(f"확정본은 불변 스냅샷입니다. 확정하면 체크한 {self.link.case_label}에 바로 연결합니다. 확정 뒤 "
-                      "지그·위치 조건을 바꾸면 최적화 실행 전에 다시 확정해야 합니다.")
-        hint.setWordWrap(True)
-        theme.muted(hint)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 8, 0, 0)
-        lay.setSpacing(6)
-        lay.addWidget(self.table, 1)
-        lay.addWidget(hint)
         self.set_ready(False)
         self.refresh()
         self.refresh_stale()
+
+    def empty_reason(self) -> str:
+        return "확정 대상은 아래 '미리보기 대상·진행 로그'에서 체크한 케이스입니다."
 
     # ---------------------------------------------------------------- 레시피 ID(공통 틀 맨 위 콤보)
     def recipe_id(self) -> str:
@@ -99,6 +274,7 @@ class RecipeConfirmPanel(QWidget):
             cur = used[0] if used else combo.itemData(0)
         combo.setCurrentIndex(max(0, combo.findData(cur)))
         combo.blockSignals(False)
+        self.refresh_targets()
 
     def suggest_id(self) -> str:
         taken = set(self.recipe_ids()) | set(self._new_ids)
@@ -129,7 +305,8 @@ class RecipeConfirmPanel(QWidget):
         if redo and not self._ready:
             tip = "확정 뒤 값이 바뀌어 다시 확정합니다(미리보기·검사를 먼저 하고, 통과하면 확정·연결)."
         else:
-            tip = f"체크한 {self.link.case_label} 조건을 불변 스냅샷으로 확정하고 연결합니다." if ok else reason
+            tip = (f"미리보기 대상 {self.link.case_label} 조건을 불변 스냅샷으로 확정하고, 확정 목록 탭에서 체크한 "
+                   "케이스에 연결합니다." if ok else reason)
         self.confirm_btn.setToolTip(tip)
 
     def set_dirty(self, dirty: bool) -> None:
@@ -147,12 +324,8 @@ class RecipeConfirmPanel(QWidget):
 
     def linked(self) -> dict[str, str]:
         """연결된 케이스 → 'id@hash8'."""
-        try:
-            cases = self._app.project_service.load().cases
-        except Exception:  # noqa: BLE001
-            return {}
         out: dict[str, str] = {}
-        for c in cases:
+        for c in self._cases():
             pair = self.link.linked(c) if self.link.handles(c) else None
             if pair is not None:
                 out[c.case_id] = f"{pair[0]}@{pair[1][:8]}"
@@ -167,7 +340,7 @@ class RecipeConfirmPanel(QWidget):
         return dict(self._stale)
 
     def refresh_stale(self) -> tuple[str, ...]:
-        """확정 때와 PKG·지그·위치 조건이 달라진 연결 케이스 → 안내 띠·확정 버튼."""
+        """확정 때와 PKG·지그·위치 조건이 달라진 연결 케이스 → 안내 띠·확정 버튼·연결 후보."""
         try:
             self._stale = dict(self.svc.stale()) if self.svc is not None else {}
         except Exception:  # noqa: BLE001 - 안내는 보조 표시
@@ -180,35 +353,47 @@ class RecipeConfirmPanel(QWidget):
         else:
             self._frame.show_notice([])
         self.set_ready(self._ready)
+        self.refresh_targets()
         return tuple(self._stale)
 
     def confirm_case_ids(self) -> list[str]:
-        try:
-            cases = {c.case_id: c for c in self._app.project_service.load().cases}
-        except Exception:  # noqa: BLE001
-            return []
+        """미리보기 대상으로 체크한 이 연결의 케이스."""
+        cases = {c.case_id: c for c in self._cases()}
         return [cid for cid in self._case_ids() if cid in cases and self.link.handles(cases[cid])]
+
+    def condition_ids(self) -> list[str]:
+        """레시피에 넣을 조건 케이스 = 미리보기 대상 + 조건이 바뀐 연결 케이스(함께 다시 확정). 연결 후보도 이것."""
+        ids = self.confirm_case_ids()
+        return ids + [c for c in self._stale if c not in ids]
 
     def confirm(self) -> bool:
         if self.svc is None:
             return False
-        ids = self.confirm_case_ids()
-        ids += [c for c in self._stale if c not in ids]      # 바뀐 연결 케이스도 함께 다시 확정
+        ids = self.condition_ids()
         rid = self.recipe_id()
+        self.refresh_targets()
+        targets = self.checked_targets()
+        kept: tuple[str, ...] = ()
         try:
             r = self.svc.confirm(rid, self._recipe_path(), ids)
-            self._app.project_service.link_recipe(self.link.kind, [c.case_id for c in r.conditions], r.recipe_id,
-                                                  r.recipe_hash)
+            if targets:
+                ps = self._app.project_service
+                ps.link_recipe(self.link.kind, targets, r.recipe_id, r.recipe_hash)
+                kept = tuple(getattr(ps, "last_end_time_kept", ()))
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
             return False
         if rid in self._new_ids:
             self._new_ids.remove(rid)
+        note = self.link_message(targets)
+        if kept:
+            note += f" 직접 정한 종료 시간은 그대로 두었습니다({', '.join(kept)})."
+        self._overrides.clear()
         self.refresh()
         self.refresh_ids(select=rid)
         self._dirty = False
         self.refresh_stale()
-        self._say(f"확정·연결: {r.recipe_id}@{r.recipe_hash[:8]} → {', '.join(c.case_id for c in r.conditions)}",
+        self._say(f"확정: {r.recipe_id}@{r.recipe_hash[:8]}(조건 {', '.join(c.case_id for c in r.conditions)}) · {note}",
                   "success")
         self.confirmed.emit(r.recipe_id, r.recipe_hash)
         return True
@@ -216,27 +401,6 @@ class RecipeConfirmPanel(QWidget):
     def _say(self, text: str, tone: str) -> None:
         self._frame.say(text, tone)
 
-    def refresh(self) -> None:
-        rows: list[tuple[str, str, str, str]] = []
-        if self.svc is not None:
-            try:
-                cases = self._app.project_service.load().cases
-            except Exception:  # noqa: BLE001
-                cases = ()
-            for s in self.svc.list():
-                for h in reversed(s.confirmed):
-                    try:
-                        n = len(self.svc.confirmed(s.recipe_id, h).conditions)
-                    except Exception:  # noqa: BLE001
-                        n = 0
-                    used = [c.case_id for c in cases if self.link.fields(c) == (s.recipe_id, h)]
-                    tag = " · 최신" if h == s.latest_hash else ""
-                    rows.append((s.recipe_id + tag, h[:8], str(n), ", ".join(used) or "-"))
-        self.table.setRowCount(len(rows))
-        for r, vals in enumerate(rows):
-            for c, v in enumerate(vals):
-                self.table.setItem(r, c, QTableWidgetItem(v))
-        self._frame.set_tab_count("confirmed", len(rows))
 
-
-__all__ = ["NOT_READY", "RecipeConfirmPanel", "confirm_service"]
+__all__ = ["CONFIRM_COLUMNS", "NOT_READY", "TARGETS_TITLE", "RecipeConfirmList", "RecipeConfirmPanel",
+           "confirm_service", "time_text"]

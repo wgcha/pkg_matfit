@@ -193,9 +193,10 @@ class JigTestPanel(TestPanelFrame):
             self.recipe.refresh_ids()
             self.recipe.on_confirm_click = self.confirm
             self.recipe.confirmed.connect(lambda rid, h: (self.refresh_steps(), self.recipe_confirmed.emit(rid, h)))
+            self.cases.itemChanged.connect(lambda _it: self.recipe.refresh_targets())   # 미리보기 대상 = 연결 후보
             self.new_btn.setToolTip("새 레시피 ID를 만듭니다. 지금 위치 조건·지그로 확정하면 이 이름으로 남습니다.")
             self.new_btn.clicked.connect(lambda: self._new_recipe())
-            self.recipe_combo.activated.connect(lambda _i: self.refresh_steps())
+            self.recipe_combo.activated.connect(lambda _i: (self.recipe.refresh_targets(), self.refresh_steps()))
         else:
             for w in (self.recipe_combo, self.new_id_edit, self.new_btn):
                 w.setEnabled(False)

@@ -305,6 +305,11 @@ class ProjectFiles(Protocol):     # 프로젝트 루트 기준 상대 경로만 
 
     def exists(self, rel: str) -> bool: ...
 
+    def remove_dir(self, rel_dir: str, within: str) -> bool:
+        """폴더 `rel_dir`을 지운다. 실제 경로가 `within`의 하위 폴더가 아니면 INVALID_INPUT(아무것도 지우지 않음),
+        없으면 False. 시험 레시피 삭제처럼 자기 폴더만 지우는 곳에서 쓴다."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class ValidationProfile:

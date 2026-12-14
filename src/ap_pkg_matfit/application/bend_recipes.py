@@ -25,7 +25,7 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 
 from ._codec import decode
 from .ports import ProjectFiles
-from .recipe_links import CompileScope, LinkEnv, RecipeLink
+from .recipe_links import CompileScope, LinkEnv, RecipeLink, side_name
 from .registry import Registry
 
 if TYPE_CHECKING:
@@ -207,6 +207,18 @@ class BendRecipeLink(RecipeLink):
 
     def load(self, files: ProjectFiles, recipe_id: str, recipe_hash: str) -> BendRecipe:
         return load_bend_recipe(files, recipe_id, recipe_hash)
+
+    def snapshot_file(self, recipe_id: str, recipe_hash: str) -> str:
+        return snapshot_path(recipe_id, recipe_hash)
+
+    def summary(self, files: ProjectFiles, recipe_id: str, recipe_hash: str, service: object | None = None) -> str:
+        """조건 수와 방향(예: "2개(전면·후면)"). 읽지 못하면 "-"."""
+        try:
+            r = load_bend_recipe(files, recipe_id, recipe_hash)
+        except MatfitError:
+            return "-"
+        sides = [side_name(s) for s in ("front", "rear") if any(c.orientation == s for c in r.conditions)]
+        return f"{len(r.conditions)}개" + (f"({'·'.join(sides)})" if sides else "")
 
     def stale(self, env: LinkEnv) -> dict[str, str]:
         """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(메쉬 설정은 컴파일 검사가 본다)."""
