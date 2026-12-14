@@ -196,10 +196,11 @@ def validate_case(
             issues.append(_issue(f, f"알 수 없는 지그 재질: {v!r}"))
         elif v != "rigid" and not (test_kind and test_kind.elastic_jig):
             issues.append(_issue(f, _only_in("elastic_jig", "지그 탄성 재질은")))
+    # 굽힘 시험 레시피 칸(bend_recipe_*)은 굽힘 레시피 연결 시험(TestKind.recipe_link == "bend")의 것
     rid, rh = case.bend_recipe_id, case.bend_recipe_hash
     if (rid is None) != (rh is None):
         issues.append(_issue("bend_recipe", "굽힘 시험 레시피 ID와 해시는 함께 지정해야 한다"))
-    elif rid is not None and not test_ref.startswith("bending."):
+    elif rid is not None and getattr(test_kind, "recipe_link", None) != "bend":
         issues.append(_issue("bend_recipe", "굽힘 시험 레시피는 bending.* 케이스에서만 쓸 수 있다"))
     load = dict(case.load)
     for key in load_keys:

@@ -71,6 +71,7 @@ def _impactor_issues(imp: ImpactorSpec | None) -> list[Issue]:
 class CompactImpact:
     kind = COMPACT_IMPACT  # 시험 종류 설명서(domain/test_kinds.py)
     test_ref = COMPACT_IMPACT.test_id
+    jig_profiles = JIG_PROFILES  # 지그 프로필(0 = 프로필 기본값 안내 등 표시용 읽기)
 
     def validate(self, case: CaseSpec) -> Sequence[Issue]:
         issues = list(validate_case(case, test_ref=self.test_ref, profiles=JIG_PROFILES, kind=_KIND,

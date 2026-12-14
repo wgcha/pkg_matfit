@@ -75,6 +75,22 @@ def format_issue(i: Issue) -> str:
     return f"[{i.severity}] {i.path}: {i.message}"
 
 
+def quality_text(n_nodes: Any, n_elements: Any, min_sj: Any, max_ar: Any) -> str:
+    """메쉬 품질 한 줄(2단계 메쉬 검사 요약 줄, 시험 공통)."""
+    def num(v: Any, f: str) -> str:
+        try:
+            return format(float(v), f)
+        except (TypeError, ValueError):
+            return "-"
+    def count(v: Any) -> str:
+        try:
+            return f"{int(v):,}"
+        except (TypeError, ValueError):
+            return "-"
+    return (f"절점 {count(n_nodes)} · 요소 {count(n_elements)} · 최소 야코비안(Jacobian) {num(min_sj, '.3f')} · "
+            f"최대 종횡비 {num(max_ar, '.2f')}")
+
+
 def describe_error(exc: BaseException) -> str:
     if isinstance(exc, MatfitError):
         lines = [f"{exc.code}: {exc.message}"] + [f"  {i.path}: {i.message}" for i in exc.issues]

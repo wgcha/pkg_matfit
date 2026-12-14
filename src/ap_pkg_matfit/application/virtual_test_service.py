@@ -7,7 +7,7 @@ from __future__ import annotations
 import dataclasses
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, Literal, Mapping
+from typing import Callable, Literal, Mapping
 
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import (
@@ -25,17 +25,14 @@ from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
 
 from .evaluations import (
-    CHIT_TEST_ID, BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
-    material_rate,
+    BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context, material_rate,
 )
 from .ports import (
     Clock, ExecutionProfile, MaterialLibrary, ProfileCatalog, ProjectFiles, ReportRenderer, SolverComponents,
 )
 from .project_service import ProjectManifest, dataset_meta_path, load_observation
+from .recipe_links import RECIPE_LINKS, RecipeLink, link_for
 from .registry import Registry
-
-if TYPE_CHECKING:
-    from .rig_recipes import RigRecipeService
 
 STUDY_DIR = "design_studies"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -137,9 +134,11 @@ def _curve_csv(result: SimulationResult) -> bytes:
 class VirtualTestService:
     def __init__(self, registry: Registry, project: ProjectManifest | Callable[[], ProjectManifest],
                  library: MaterialLibrary, catalog: ProfileCatalog, files: ProjectFiles, renderer: ReportRenderer,
-                 clock: Clock, sleep: Callable[[float], None], recipes: "RigRecipeService | None" = None,
+                 clock: Clock, sleep: Callable[[float], None], links: object | None = None,
                  package_mesh: Callable[[PackageSpec], RigMesh] | None = None) -> None:
-        self._recipes = recipes              # 단계 9: CHIT 케이스(설계안별 패키지 레시피 파생)
+        # links: RecipeLinkService. 모델을 시험 레시피 스냅샷에서 만드는 연결(예: CHIT)의 확정 서비스로
+        # 설계안별 패키지 레시피를 파생한다(단계 9). 서비스가 없으면 그런 케이스는 S9 미지원.
+        self._links = links
         self._package_mesh = package_mesh    # 단계 9: kind=imported 원본 메쉬 로더
         self._registry = registry
         self._project = project
@@ -149,6 +148,10 @@ class VirtualTestService:
         self._renderer = renderer
         self._clock = clock
         self._sleep = sleep
+
+    def _link_service(self, link: RecipeLink) -> object | None:
+        fn = getattr(self._links, "service", None)
+        return fn(link.kind) if fn is not None else None
 
     def _manifest(self) -> ProjectManifest:
         p = self._project
@@ -163,7 +166,7 @@ class VirtualTestService:
         def bad(path: str, msg: str, code: ErrorCode = ErrorCode.INVALID_INPUT) -> None:
             issues.append(Issue(code, path, msg))
 
-        if not isinstance(spec.study_id, str) or not _ID_RE.match(spec.study_id):
+        if not isinstance(spec.study_id, str) or not _ID_RE.fullmatch(spec.study_id):
             bad("study_id", f"ID 형식 오류: {spec.study_id!r}")
         if spec.test_id not in self._registry.refs("test"):
             bad("test_id", f"등록되지 않은 시험: {spec.test_id}", ErrorCode.NOT_FOUND)
@@ -177,12 +180,14 @@ class VirtualTestService:
                 bad(f"case_ids.{cid}", f"알 수 없는 케이스: {cid}", ErrorCode.NOT_FOUND)
             elif case.test_id != spec.test_id:
                 bad(f"case_ids.{cid}", f"케이스 시험 {case.test_id} ≠ 스터디 시험 {spec.test_id}")
-            elif (case.test_id == CHIT_TEST_ID or case.test_recipe_id is not None) and self._recipes is None:
-                bad(f"case_ids.{cid}", "impact.chit@1 케이스는 설계안 비교(S9) 미지원(레시피 서비스 없음)")
-            elif case.test_id == CHIT_TEST_ID and not (case.test_recipe_id and case.test_recipe_hash):
-                bad(f"case_ids.{cid}", "impact.chit@1 케이스에 확정 시험 레시피 연결이 없다")
-        if spec.test_id == CHIT_TEST_ID and self._recipes is None:
-            bad("test_id", "impact.chit@1은 설계안 비교(S9) 미지원(레시피 서비스 없음)")
+            elif any((lk.handles(case) or lk.fields(case)[0] is not None) and self._link_service(lk) is None
+                     for lk in RECIPE_LINKS.all() if lk.builds_model):
+                bad(f"case_ids.{cid}", f"{case.test_id} 케이스는 설계안 비교(S9) 미지원(레시피 서비스 없음)")
+            elif (own := link_for(case)) is not None and own.builds_model and own.linked(case) is None:
+                bad(f"case_ids.{cid}", f"{case.test_id} 케이스에 확정 {own.label} 연결이 없다")
+        spec_link = link_for(spec.test_id)
+        if spec_link is not None and spec_link.builds_model and self._link_service(spec_link) is None:
+            bad("test_id", f"{spec.test_id}은 설계안 비교(S9) 미지원(레시피 서비스 없음)")
         pkg_paths = [("package_id", spec.package_id)] + [
             (f"variants.{v.variant_id}.package_id", v.package_id) for v in spec.variants if v.package_id is not None]
         for path, pid in pkg_paths:
@@ -206,7 +211,7 @@ class VirtualTestService:
             bad("variants", "설계안이 없다")
         seen: set[str] = set()
         for v in spec.variants:
-            if not isinstance(v.variant_id, str) or not _ID_RE.match(v.variant_id):
+            if not isinstance(v.variant_id, str) or not _ID_RE.fullmatch(v.variant_id):
                 bad(f"variants.{v.variant_id}", f"ID 형식 오류: {v.variant_id!r}")
             if v.variant_id in seen:
                 bad(f"variants.{v.variant_id}", f"variant_id 중복: {v.variant_id}")
@@ -361,20 +366,19 @@ class VirtualTestService:
 
     def _package_models(self, spec: DesignStudySpec, project: ProjectManifest, package: PackageSpec,
                         profile: ExecutionProfile) -> "_PackageModels":
-        """한 패키지의 케이스별 모델·카드 컨텍스트. CHIT 케이스는 패키지마다 시험 레시피를 파생·확정한다."""
-        from .rig_recipes import base_card_context, card_context_for
-
+        """한 패키지의 케이스별 모델·카드 컨텍스트. 스냅샷 연결 케이스(예: CHIT)는 패키지마다 시험 레시피를
+        파생·확정한다(`RecipeLink.for_package`)."""
         cases: list[CaseSpec] = [project.case(cid) for cid in spec.case_ids]  # type: ignore[misc]
         recipes = {}
         ctxs = []
         base_ctx = _mid_card_context(profile.solver_ref, package)
         for i, c in enumerate(cases):
-            if c.test_id == CHIT_TEST_ID and self._recipes is not None:
-                r0 = self._recipes.confirmed(c.test_recipe_id, c.test_recipe_hash)  # type: ignore[arg-type]
-                r = self._recipes.derive_for_package(r0, package.package_id)
+            link = link_for(c)
+            svc = self._link_service(link) if link is not None and link.builds_model else None
+            if link is not None and svc is not None:
+                cases[i], r = link.for_package(svc, c, package.package_id)
                 recipes[r.recipe_hash] = r
-                cases[i] = dataclasses.replace(c, test_recipe_id=r.recipe_id, test_recipe_hash=r.recipe_hash)
-                ctxs.append(card_context_for(base_card_context(profile.solver_ref, package), r))
+                ctxs.append(link.card_context(base_ctx, r))
             else:
                 ctxs.append(base_ctx)
         builder = ModelBuilder(self._registry, package, self._catalog.mesh(spec.mesh_id), recipes,

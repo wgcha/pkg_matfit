@@ -150,12 +150,38 @@ class StageModel:
     def waves(self) -> tuple[int, ...]:
         return stage_waves([SimpleNamespace(parallel=r.parallel) for r in self.rows])  # type: ignore[arg-type]
 
+    def lock_order_issues(self) -> dict[int, str]:
+        """Lock 참조가 앞 Stage의 Lock 출력이 아닌 행 → 사유. 컴파일러와 같은 규칙: `project:` 파일 참조가 아니면
+        `<앞 Stage ID>.<outputs.lock>` 중 하나여야 한다(recipe_compiler '선행 단계의 outputs.lock이 아니다')."""
+        out: dict[int, str] = {}
+        for i, r in enumerate(self.rows):
+            ref = r.lock_from
+            if not ref or ref.startswith("project:"):
+                continue
+            before = {f"{x.stage_id}.{x.lock_output}" for x in self.rows[:i] if x.stage_id and x.lock_output}
+            if ref in before:
+                continue
+            later = next((j for j, x in enumerate(self.rows) if j >= i and x.lock_output
+                          and f"{x.stage_id}.{x.lock_output}" == ref), None)
+            if later == i:
+                out[i] = f"Lock 참조 {ref}는 이 Stage 자신의 Lock 출력입니다 — 앞 Stage의 Lock만 받을 수 있습니다."
+            elif later is not None:
+                out[i] = (f"Lock 참조 {ref}는 뒤(행 {later + 1})의 Stage입니다 — 앞 Stage의 Lock만 받을 수 있습니다"
+                          "(순서를 바꾸거나 참조를 고르세요).")
+            else:
+                out[i] = f"Lock 참조 {ref}는 앞 Stage의 Lock 출력이 아닙니다(Stage ID·Lock 출력 이름을 확인하세요)."
+        return out
+
     def issues(self) -> list[tuple[int, str]]:
-        """(행 번호, 메시지). 빈 ID·중복 ID·첫 행 병렬·같은 Wave 키 겹침·같은 Wave Lock 참조·manual인데 Lock 없음."""
+        """(행 번호, 메시지). 빈 ID·중복 ID·첫 행 병렬·Lock 참조 순서·같은 Wave 키 겹침·같은 Wave Lock 참조·manual인데
+        Lock 없음."""
         out: list[tuple[int, str]] = []
         seen: dict[str, int] = {}
         waves = self.waves()
+        lock_order = self.lock_order_issues()
         for i, r in enumerate(self.rows):
+            if i in lock_order:
+                out.append((i, lock_order[i]))
             if not r.stage_id.strip():
                 out.append((i, "Stage ID가 비어 있습니다."))
             elif r.stage_id in seen:

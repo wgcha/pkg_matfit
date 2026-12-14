@@ -29,7 +29,7 @@
   - apex_n = max_b( top_b − sag(d_b) ) + gap. b = 팁 원판(닫힌 범위, d_b ≤ r + 1e-9)에 드는 블록, d_b = 팁 축에서 블록 평면 사각형까지 거리(축을 덮으면 0).
   - sag(ρ) = R − √(R² − ρ²)이고 평팁이면 0이다. 축 아래 블록이 가장 높으면 top + gap이라 지금 식과 같다.
 - **전면 타점 한도(가정, 사용자 확인 전)**: 블록 PKG 전면에서는 팁 축이 블록 0 평면(= PKG 외곽, 닫힌 범위) 안이어야 한다. 위반은 INVALID_INPUT(경로 `chit.tip.offset_a_mm` / `offset_b_mm`, "블록 PKG 전면 타점은 PKG 외곽 안이어야 한다"). PCB가 꼭짓점 높이를 정하는 경우를 없애려는 것이다. 후면과 블록 없는 경로는 지금처럼 한도가 없다.
-- **경고**: apex 최대 항 블록의 d_b > 0이면 severity="warning" "팁이 블록 <name> 모서리에 먼저 닿는다". 새 순수 함수 `chit_warnings(spec, pkg)`가 만들고 컴파일러 CHIT 레시피 경로가 경고로 넘긴다.
+- **경고**: apex 최대 항 블록의 d_b > 0이면 severity="warning" "팁이 블록 <name> 모서리에 먼저 닿는다". 새 순수 함수 `chit_warnings(spec, pkg)`가 만들고 컴파일러 CHIT 레시피 연결 검사(`rig_recipes.RigRecipeLink.check_compile`, 경로 `cases.<id>.test_recipe.<issue path>`)가 경고로 넘긴다.
 - **후면 높이**: H = `package_height(pkg)`(최대 윗면). `validate_chit`·`build_assembly`에서 층 두께 합을 쓰는 곳을 `pkg.blocks`일 때만 package_height로 바꾼다.
   - 홈 깊이 = plate_t − H(사용자 결정 12-14: 홈 깊이 = 총 높이). 가장 높은 블록의 바깥면만 홈 바닥에 닿고 나머지 블록은 떠 있다.
   - 홈 폭·위치와 홈 폭 검사는 블록 0 기준 그대로다(위 블록은 블록 0 평면 안이라 항상 홈 안).

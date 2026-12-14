@@ -22,7 +22,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitLinkTable
-from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status
+from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status, stale_cases
 from ap_pkg_matfit.ui.pages.scatter_panel import ScatterPanel
 from ap_pkg_matfit.ui.view_models import describe_error
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
@@ -279,7 +279,7 @@ class TestDataPage(QWidget):
             self.case_message.setText(describe_error(e))
             cases = ()
         t = self.case_table
-        stale = self._stale_cases()
+        stale = stale_cases(self._app)
         t.blockSignals(True)
         t.setRowCount(len(cases))
         for r, c in enumerate(cases):
@@ -317,15 +317,6 @@ class TestDataPage(QWidget):
             return fn(case_id) if fn is not None else None
         except Exception:  # noqa: BLE001 - 표시는 보조
             return None
-
-    def _stale_cases(self) -> set[str]:
-        out: set[str] = set()
-        for svc in (getattr(self._app, "rig_recipes", None), getattr(self._app, "bend_recipes", None)):
-            try:
-                out |= set(svc.stale_cases()) if svc is not None else set()
-            except Exception:  # noqa: BLE001 - 상태 표시는 보조
-                pass
-        return out
 
     def case_id(self) -> str | None:
         r = self.case_table.currentRow()
@@ -399,13 +390,13 @@ class TestDataPage(QWidget):
             m = self._app.project_service.load()
             spec = m.specimens[0].specimen_id if m.specimens else "spec_a"
             kind = TEST_KINDS.require(test)
-            chit = kind.recipe_link == "rig"     # 시험기 레시피 연결 시험(CHIT): 방향·레시피 자동 연결
-            side = self._chit_default_side() if chit else "front"
+            side = self._default_side(test)     # 시험 레시피 연결이 정하는 기본 방향(예: CHIT 확정 레시피 방향)
             self._app.project_service.add_case(CaseSpec(cid, spec, test, kind.default_jig,  # type: ignore[arg-type]
                                                         side, None, "fit", kind.load_defaults))
             note = self._app.project_service.recipe_joins_note()
-            if chit:
-                note += self._link_only_recipe(cid)
+            links = getattr(self._app, "recipe_links", None)
+            if links is not None:               # 확정 레시피가 하나뿐이면 바로 연결(연결 종류가 정한다)
+                note += links.autolink_new_case(cid)
         except Exception as e:  # noqa: BLE001
             self.case_message.setText(describe_error(e))
             return
@@ -414,23 +405,14 @@ class TestDataPage(QWidget):
         self.refresh_cases(cid)
         self.project_changed.emit()
 
-    def _chit_default_side(self) -> str:
-        """새 chit 케이스 방향: 프로젝트의 확정 CHIT 레시피 방향이 하나로 정해지면 그 방향, 아니면 rear."""
-        recipes = getattr(self._app, "rig_recipes", None)
+    def _default_side(self, test_id: str) -> str:
+        """새 케이스 방향: 시험 레시피 연결이 정한다(예: CHIT는 확정 레시피 방향이 하나면 그 방향, 아니면 rear).
+        연결이 없거나 조회가 실패하면 front."""
+        links = getattr(self._app, "recipe_links", None)
         try:
-            sides = recipes.confirmed_sides() if recipes is not None else set()
+            return links.new_case_orientation(test_id) if links is not None else "front"
         except Exception:  # noqa: BLE001 - 기본값으로 진행
-            sides = set()
-        return next(iter(sides)) if len(sides) == 1 else "rear"
-
-    def _link_only_recipe(self, cid: str) -> str:
-        """확정 시험 레시피가 하나뿐이면 새 chit 케이스를 그 최신 확정본에 연결한다(여럿이면 안내만)."""
-        recipes = getattr(self._app, "rig_recipes", None)
-        done = [r for r in (recipes.list() if recipes is not None else ()) if r.latest_hash]
-        if len(done) != 1:
-            return " 소형충격 탭에서 시험 레시피를 연결하세요."
-        self._app.project_service.link_rig_recipe([cid], done[0].recipe_id, done[0].latest_hash)
-        return f" 시험 레시피 {done[0].recipe_id}에 연결했습니다."
+            return "front"
 
     def copy_case(self) -> None:
         src = self.case_id()

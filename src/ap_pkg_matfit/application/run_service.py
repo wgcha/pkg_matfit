@@ -12,11 +12,10 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.rig import RigScene
-from ap_pkg_matfit.domain.rig_surface import boundary_scene
 
 from ._codec import decode
 from ._snapshot import load_plan, run_dir, write_snapshot
-from .events import MessageCode, NewEvent, RunEvent, RunStatus
+from .events import TERMINAL, MessageCode, NewEvent, RunEvent, RunStatus
 from .pipeline import RunCheckpoint, lock_confirmation_path, manual_lock_stages, wave_of_checkpoint
 from .ports import (
     Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary,
@@ -29,6 +28,12 @@ from .registry import Registry
 __all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves"]
 
 _RETRYABLE = {str(ErrorCode.LICENSE_UNAVAILABLE), str(ErrorCode.SOLVER_TIMEOUT)}
+
+
+def _unfinished(s: RunSummary) -> bool:
+    """끝나지 않았거나(대기·실행 중·라이선스 대기·중단·Lock 확정 대기) 이어서 실행할 수 있는(`resume`이 받는 실패) 실행."""
+    status = RunStatus(str(s.status))
+    return status not in TERMINAL or (status == RunStatus.FAILED and s.error_code in _RETRYABLE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +79,9 @@ class RunService:
     def __init__(self, registry: Registry, files: ProjectFiles, store: RunStore, catalog: ProfileCatalog,
                  recipes: RecipeReader, project_service: ProjectService, clock: Clock,
                  default_profile: str | None = None, launcher: WorkerLauncher | None = None,
-                 project_root: str = "") -> None:
+                 project_root: str = "", links: object | None = None) -> None:
+        # links: RecipeLinkService(연결 종류 → 확정 서비스). 컴파일러의 시험 레시피 연결 검사가 쓴다.
+        self._links = links
         self._registry = registry
         self._files = files
         self._store = store
@@ -100,10 +107,8 @@ class RunService:
         recipe, sha = self._recipes.read(request.recipe_path)
         profile = self._profile(recipe, request.profile_id)
         project = self._projects.load()
-        chit = self._projects.chit_services() if hasattr(self._projects, "chit_services") else None
-        recipes_svc = chit[1] if chit else None
-        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files,
-                                  getattr(recipes_svc, "current_rig_config", None))
+        services = getattr(self._links, "services", None) or {}
+        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services)
         plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode=request.mode, case_ids=request.case_ids)
         self._last_warnings = compiler.warnings
         verify = self._verify_profile(profile, request)
@@ -219,6 +224,22 @@ class RunService:
     def list_runs(self) -> Sequence[RunSummary]:
         return self._store.list_runs()
 
+    def runs_using_snapshot(self, plan_field: str, recipe_id: str) -> tuple[str, ...]:
+        """끝나지 않았거나 이어서 실행할 수 있는 실행 가운데, 동결 계획의 `plan_field`(시험 레시피 연결의 스냅샷 칸, 예:
+        `rig_recipes`)에 `recipe_id`의 확정 스냅샷이 실린 실행 id(제출 순). 그런 실행은 worker가 실행 중에 그 레시피
+        폴더의 스냅샷 파일을 읽는다(레시피를 지우면 NOT_FOUND로 실패). 동결 계획을 읽지 못하는 실행은 건너뛴다."""
+        out = []
+        for s in self.list_runs():
+            if not _unfinished(s):
+                continue
+            try:
+                plan = self._frozen_plan(s.run_id)
+            except MatfitError:
+                continue
+            if any(getattr(r, "recipe_id", None) == recipe_id for r in getattr(plan, plan_field, ())):
+                out.append(s.run_id)
+        return tuple(out)
+
     def model_preview(self, run_id: RunId, model_id: str) -> "ModelPreview":
         """읽기 전용 조회: 실행 스냅샷의 계획으로 모델 메쉬를 다시 만들어 표시용 배열을 돌려준다(쓰기 없음)."""
         from .evaluations import ModelBuilder   # 표시용 조회에서만 필요
@@ -226,7 +247,8 @@ class RunService:
         plan_hash = self._files.read_json(f"{run_dir(str(run_id))}/snapshot/plan.json")["plan_hash"]  # type: ignore[index]
         plan = load_plan(self._files, self._registry, self._catalog, str(run_id), str(plan_hash))
         from .package_import import package_mesh_loader
-        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map(),
+        from .recipe_links import link_for
+        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.link_snapshots(),
                                package_mesh=package_mesh_loader(self._files))
         for st in plan.stages:
             for case in st.cases:
@@ -237,10 +259,9 @@ class RunService:
                 order = np.argsort(m.node_ids)
                 idx = order[np.searchsorted(m.node_ids, m.elements, sorter=order)]
                 parts = tuple((p.part_id, p.name, p.role, p.material) for p in m.parts)
-                recipe = builder.recipe_for(case)
-                scene = None
-                if recipe is not None:
-                    scene = boundary_scene(None, [p.pid for p in recipe.rig_parts], parts=recipe.rig_parts)
+                snapshot = builder.snapshot_for(case)
+                link = link_for(case)
+                scene = link.preview_scene(snapshot) if snapshot is not None and link is not None else None
                 return ModelPreview(model_id, np.array(m.nodes), idx.astype(np.int64),
                                     np.array(m.element_part_ids), parts, scene)
         raise MatfitError(ErrorCode.NOT_FOUND, f"모델 없음: {model_id}")

@@ -47,7 +47,7 @@ def _invalid(msg: str, path: str = "") -> MatfitError:
 
 
 def _check_id(rig_id: str) -> None:
-    if not isinstance(rig_id, str) or not _ID_RE.match(rig_id):
+    if not isinstance(rig_id, str) or not _ID_RE.fullmatch(rig_id):
         raise _invalid(f"rig ID 형식 오류: {rig_id!r}", "rig_id")
 
 
@@ -152,7 +152,7 @@ class RigService:
         return f"{self._base}/index.json"
 
     def exists(self, rig_id: str) -> bool:
-        return bool(isinstance(rig_id, str) and _ID_RE.match(rig_id) and self._files.exists(self._json(rig_id)))
+        return bool(isinstance(rig_id, str) and _ID_RE.fullmatch(rig_id) and self._files.exists(self._json(rig_id)))
 
     # -------------------------------------------------------------- 가져오기·조회
 
@@ -297,7 +297,7 @@ class RigService:
             return []
         data = self._files.read_json(self._index_file)
         rigs = data.get("rigs", []) if isinstance(data, Mapping) else []
-        return sorted(str(r) for r in rigs if isinstance(r, str) and _ID_RE.match(r))
+        return sorted(str(r) for r in rigs if isinstance(r, str) and _ID_RE.fullmatch(r))
 
 
 def apply_roles(rec: RigRecord, roles: Mapping[int, PartRole]) -> RigConfig:

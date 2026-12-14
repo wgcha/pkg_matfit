@@ -68,7 +68,7 @@ class PackageSpec:
 
 IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1",)
 IMPORTED_UNSUPPORTED_MSG = ("가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 "
-                            "지지·압자 접촉면과 span 검사가 정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
+                            "지지·압자 접촉면과 스팬 검사가 정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
 
 
 def package_height(pkg: PackageSpec) -> float:
@@ -398,14 +398,14 @@ def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
         off = 0.0
     if _pos(span_len) and _pos(jig.support_span_mm):
         if jig.support_span_mm >= span_len:
-            bad("jig.support_span_mm", "지지 span은 시편의 span 방향 길이보다 작아야 한다")
+            bad("jig.support_span_mm", "지지 스팬은 시편의 스팬 방향 길이보다 작아야 한다")
         elif jig.support_span_mm / 2.0 + abs(off) >= span_len / 2.0:
             bad("setup.span_offset_mm", f"스팬 이동 {off:g} mm면 지지 지그가 시편 밖으로 나간다 "
                                         f"(|이동| < {(span_len - jig.support_span_mm) / 2.0:g} mm)")
     if jig.kind == "four_point":
         ls = jig.load_span_mm
         if not _pos(ls) or not ls < jig.support_span_mm:
-            bad("jig.load_span_mm", "4점 하중 span은 0 < load_span < support_span")
+            bad("jig.load_span_mm", "4점 하중 스팬은 0보다 크고 지지 스팬보다 작아야 한다")
     if getattr(pkg, "blocks", ()) and not issues:
         issues.extend(i for i in _block_layout(pkg, setup)[1] if i.severity == "error")
     return issues
@@ -505,7 +505,7 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
         for bg in blocks[1:]:
             if bg.x0 <= xs + rs + tol and bg.x1 >= xs - rs - tol:
                 issues.append(Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{bg.index}]",
-                                    f"블록 {bg.name}이 지지선 x={xs:g}에 걸린다 — dx 또는 span 조정"))
+                                    f"블록 {bg.name}이 지지선 x={xs:g}에 걸린다 — dx 또는 스팬 조정"))
     sm, pm = setup.support_material, setup.punch_material
     jigs = [RigidCylinder("support_left", "support", off - half, zs, rs, jy0, jy1, sm),
             RigidCylinder("support_right", "support", off + half, zs, rs, jy0, jy1, sm)]
@@ -515,7 +515,7 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
         if abs(zl - zr_) > _PUNCH_Z_TOL:
             issues.append(Issue(ErrorCode.INVALID_INPUT, "package.blocks",
                                 f"4점 가압선 아래 높이가 다르다(x={off - lh:g}: {_mm(zl - gap - rp)} mm, "
-                                f"x={off + lh:g}: {_mm(zr_ - gap - rp)} mm, 차이 {abs(zl - zr_):.2g} mm) — 블록 배치 또는 하중 span 조정"))
+                                f"x={off + lh:g}: {_mm(zr_ - gap - rp)} mm, 차이 {abs(zl - zr_):.2g} mm) — 블록 배치 또는 하중 스팬 조정"))
         jigs += [RigidCylinder("punch_left", "punch", off - lh, zl, rp, jy0, jy1),
                  RigidCylinder("punch_right", "punch", off + lh, zr_, rp, jy0, jy1)]
     else:

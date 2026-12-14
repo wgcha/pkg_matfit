@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
@@ -17,6 +17,7 @@ from ap_pkg_matfit.domain.geometry import MAX_LAYERS, Layer, PackageSpec
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH
 
 MODE_LABELS = {"auto": "자동", "elastic": "탄성 MAT_001", "plastic": "탄소성 MAT_024",
                "plastic_erosion": "탄소성+EROSION"}
@@ -25,11 +26,12 @@ DEFAULT_TEXT = "기본(프로필)"
 JIG_MATERIAL_LABELS = {"steel": "Steel(탄성)", "aluminum": "Al(탄성)", "rigid": "강체"}
 
 
-def jig_groups() -> dict[str, tuple[str, tuple[tuple[str, str], ...]]]:
+def jig_groups(owns: Callable[[str], bool] | None = None) -> dict[str, tuple[str, tuple[tuple[str, str], ...]]]:
     """공용 지그 편집기 묶음: 시험 ID → (제목, 지그 덮어쓰기 키와 라벨). 시험 종류 설명서(TestKind)의
-    `input_panel == "jig"`이고 지그 칸이 있는 시험만(CHIT 지그·팁 치수는 시험 레시피가 소유)."""
+    `input_panel == "jig"`이고 지그 칸이 있는 시험만(CHIT 지그·팁 치수는 시험 레시피가 소유).
+    `owns`를 주면 그 편집기가 가진 시험만(2단계 시험 탭마다 편집기 하나)."""
     return {k.test_id: (k.jig_title, k.jig_fields) for k in TEST_KINDS.all()
-            if k.input_panel == "jig" and k.jig_fields}
+            if k.input_panel == "jig" and k.jig_fields and (owns is None or owns(k.test_id))}
 
 
 def kind_of(test_id: str) -> str:
@@ -37,9 +39,45 @@ def kind_of(test_id: str) -> str:
     return test_id if test_id in jig_groups() else ""
 
 
-def _uses_jig_editor(case: Any) -> bool:
-    """케이스 하중을 공용 지그·하중 편집기가 보이는가(전용 패널이 가진 시험은 제외)."""
-    return TEST_KINDS.input_panel(case.test_id) == "jig"
+_ZERO = "지그 값 0은 프로필 기본값"
+JIG_ZERO_HINT = f"{_ZERO}입니다."
+
+
+def jig_default_hint(groups: Mapping[str, tuple[str, tuple[tuple[str, str], ...]]],
+                     defaults: Callable[[str], Mapping[str, float]] | None) -> str:
+    """'0 = 프로필 기본값' 안내: 묶음(시험)마다 기본 지그 프로필 값(시험 종류 설명서·플러그인 프로필에서)을 붙인다.
+    값을 모르면 일반 문구만(다른 시험에 굽힘 값을 보이지 않는다)."""
+    parts: list[str] = []
+    for test_id, (title, fields) in groups.items():
+        try:
+            vals = dict(defaults(test_id)) if defaults is not None else {}
+        except Exception:  # noqa: BLE001 - 안내는 보조 표시
+            vals = {}
+        items = []
+        for key, label in fields:
+            if key not in vals:
+                continue
+            name, _, unit = label.partition(" [")
+            items.append(f"{name} {vals[key]:g}" + (f" {unit.rstrip(']')}" if unit else ""))
+        if items:
+            parts.append((f"{title}: " if len(groups) > 1 else "") + " · ".join(items))
+    return f"{_ZERO}({' / '.join(parts)})입니다." if parts else JIG_ZERO_HINT
+
+
+def _uses_jig_editor(test_id: str) -> bool:
+    """케이스 지그·하중을 공용 지그·하중 편집기가 보이는가(전용 패널이 가진 시험은 제외)."""
+    return TEST_KINDS.input_panel(test_id) == "jig"
+
+
+UNIT_MM = " [mm]"
+
+
+def unit_title(title: str, labels: Any) -> tuple[str, list[str]]:
+    """묶음 제목에 단위를 한 번만: 칸 라벨이 모두 ' [mm]'로 끝나면 제목 뒤로 옮긴다(두 시험 같은 칸 모양)."""
+    labels = list(labels)
+    if labels and all(lab.endswith(UNIT_MM) for lab in labels):
+        return title + UNIT_MM, [lab[: -len(UNIT_MM)] for lab in labels]
+    return title, labels
 
 
 def _dspin(lo: float, hi: float, decimals: int = 3, special: str | None = None) -> QDoubleSpinBox:
@@ -384,11 +422,15 @@ class CaseLoadTable(QWidget):
 class JigEditor(QWidget):
     """시험 종류별 지그 치수(덮어쓰기, 0 = 프로필 기본), 충격체 재질, 케이스별 하중 조건(속도·질량).
     묶음·칸은 시험 종류 설명서(TestKind.jig_title·jig_fields)에서 만든다. 지그 재질 칸은 `elastic_jig`,
-    충격체 칸은 `impactor`인 첫 시험 묶음에 둔다."""
+    충격체 칸은 `impactor`인 첫 시험 묶음에 둔다. `owns`(시험 ID → bool)는 이 편집기가 가진 시험(기본 = 공용
+    편집기 시험 전부). 하중 표(`loads`)는 이 위젯 밖 '케이스별 하중' 탭에 놓는다(공통 틀)."""
     edited = Signal()                # 사용자가 칸을 고침(load 중에는 내지 않음)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, owns: Callable[[str], bool] | None = None,
+                 defaults: Callable[[str], Mapping[str, float]] | None = None) -> None:
         super().__init__(parent)
+        self._owns = owns or _uses_jig_editor
+        self._defaults = defaults            # 시험 ID → 프로필 기본값(예: ProjectService.jig_defaults)
         self._loading = False
         self._touched: set[str] = set()  # load 뒤 고친 지그 종류(하중 표 편집은 넣지 않는다)
         self.cases: list[Any] = []
@@ -397,7 +439,7 @@ class JigEditor(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
-        self.jig_groups = jig_groups()
+        self.jig_groups = jig_groups(self._owns)
         self.support_mat_combo = QComboBox()
         self.punch_mat_combo = QComboBox()
         for cb in (self.support_mat_combo, self.punch_mat_combo):
@@ -408,7 +450,7 @@ class JigEditor(QWidget):
             self.impactor_combo.addItem(v, k)
         self.e_spin = _dspin(0.0, 1.0e7, 1, "프리셋")
         self.nu_spin = _dspin(0.0, 0.499, 3, "프리셋")
-        self.hourglass_check = QCheckBox("Hourglass 제어(비우면 Urethane만)")
+        self.hourglass_check = QCheckBox("아워글래스(Hourglass) 제어(비우면 Urethane만)")
         self.hourglass_check.setTristate(True)
         self.hourglass_check.setCheckState(Qt.PartiallyChecked)
         self._material_group = self._first_group("elastic_jig")
@@ -416,12 +458,15 @@ class JigEditor(QWidget):
         top = QHBoxLayout()
         top.setSpacing(8)
         for kind, (title, keys) in self.jig_groups.items():
-            box = QGroupBox(title)
+            gtitle, labels = unit_title(title, [lab for _k, lab in keys])
+            box = QGroupBox(gtitle)
             form = QFormLayout(box)
             form.setVerticalSpacing(4)
+            form.setHorizontalSpacing(8)
             self.spins[kind] = {}
-            for key, lab in keys:
+            for (key, _lab), lab in zip(keys, labels):
                 sp = _dspin(0.0, 1000.0, 3, DEFAULT_TEXT)
+                sp.setFixedWidth(FIELD_WIDTH)
                 self.spins[kind][key] = sp
                 form.addRow(lab, sp)
             if kind == self._material_group:
@@ -434,17 +479,17 @@ class JigEditor(QWidget):
                 form.addRow(self.hourglass_check)
             self.groups[kind] = box
             top.addWidget(box, 1)
+        for sp in (self.e_spin, self.nu_spin):
+            sp.setFixedWidth(FIELD_WIDTH)
         lay.addLayout(top)
-        self.loads = CaseLoadTable(_uses_jig_editor)   # 전용 패널 시험(CHIT)의 하중은 그 패널이 소유
+        # 하중 표: 이 편집기 시험의 케이스만(전용 패널 시험(CHIT)의 하중은 그 패널이 소유). 놓는 자리는 패널이 정한다.
+        self.loads = CaseLoadTable(lambda c: self._owns(c.test_id))
         self.load_table = self.loads.table
-        hint = QLabel("지그 값 0은 프로필 기본값(스팬 10, R 1.0 mm).")
-        hint.setWordWrap(True)
-        theme.muted(hint)
-        lab = QLabel("케이스별 하중 조건")
-        lab.setStyleSheet("font-weight:700;")
-        lay.addWidget(lab)
-        lay.addWidget(self.loads, 1)
-        lay.addWidget(hint)
+        self.hint = QLabel(jig_default_hint(self.jig_groups, self._defaults))
+        self.hint.setWordWrap(True)
+        theme.muted(self.hint)
+        lay.addWidget(self.hint)
+        lay.addStretch(1)
         def emit(kind: str) -> Callable[..., None]:
             return lambda *_a: self._emit_edited(kind)
         for kind, group in self.spins.items():
@@ -468,10 +513,20 @@ class JigEditor(QWidget):
             self.edited.emit()
 
     @property
+    def jig_touched(self) -> bool:
+        """load 뒤 지그 치수·재질·충격체 칸을 고쳤다(하중 표 편집은 아니다)."""
+        return bool(self._touched)
+
+    def jig_edited_for(self, link_kind: str | None) -> bool:
+        """load 뒤 그 시험 레시피 연결(TestKind.recipe_link) 시험의 지그 칸을 고쳤다(재확정 대상)."""
+        return link_kind is not None and any(getattr(TEST_KINDS.get(k), "recipe_link", None) == link_kind
+                                             for k in self._touched)
+
+    @property
     def bend_jig_edited(self) -> bool:
         """load 뒤 굽힘 지그 치수·재질을 고쳤다(굽힘 시험 레시피 재확정 대상: TestKind.recipe_link == "bend").
         하중(속도·질량·종료 시간)만 고친 것은 아니다."""
-        return any(getattr(TEST_KINDS.get(k), "recipe_link", None) == "bend" for k in self._touched)
+        return self.jig_edited_for("bend")
 
     def load(self, cases) -> None:  # noqa: ANN001
         self._loading = True
@@ -570,4 +625,5 @@ class JigEditor(QWidget):
         return done
 
 
-__all__ = ["PackageEditor", "JigEditor", "CaseLoadTable", "MODE_LABELS", "IMPACTOR_LABELS", "jig_groups", "kind_of"]
+__all__ = ["PackageEditor", "JigEditor", "CaseLoadTable", "MODE_LABELS", "IMPACTOR_LABELS", "JIG_ZERO_HINT", "jig_groups",
+           "jig_default_hint", "kind_of"]

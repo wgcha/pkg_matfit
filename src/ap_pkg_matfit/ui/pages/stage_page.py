@@ -19,6 +19,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
+from ap_pkg_matfit.ui.pages.recipe_steps import stale_cases
 from ap_pkg_matfit.ui.pages.stage_pick import StagePickDialog
 from ap_pkg_matfit.ui.pages.fit_page import FitPage
 from ap_pkg_matfit.ui.run_data import Node, test_label
@@ -30,6 +31,8 @@ from ap_pkg_matfit.ui.widgets import FlowChart
 COLUMNS = ("ID", "시험", "케이스", "피팅 키", "평가 횟수", "게이트", "실행", "Lock 출력", "Lock 참조", "Lock 확정")
 C_ID, C_TEST, C_CASES, C_KEYS, C_EVALS, C_GATE, C_EXEC, C_LOCK, C_FROM, C_CONFIRM = range(len(COLUMNS))
 EXEC_LABELS = ("직렬", "병렬")
+BAD_ROW_BG = QColor("#fdecea")          # Lock 참조 순서 오류 행 바탕
+BAD_FG = "#c62828"
 GATE_LABELS = {"stop": "중단", "continue_with_warning": "경고 후 계속"}
 
 
@@ -201,12 +204,7 @@ class StagePage(QWidget):
             cases = [c for c in ps.load().cases if c.test_id == r.test]
         except Exception:  # noqa: BLE001
             cases = []
-        stale: set[str] = set()
-        for svc in (getattr(self._app, "rig_recipes", None), getattr(self._app, "bend_recipes", None)):
-            try:
-                stale |= set(svc.stale_cases()) if svc is not None else set()
-            except Exception:  # noqa: BLE001
-                pass
+        stale = stale_cases(self._app)          # 4번 ⚠ 재확정 필요: 등록된 모든 시험 레시피 연결
         role = "dynamic" if r.lock_from else "static"
         try:
             options = tuple(ps.fit_key_options(role, self.recipe_package()))
@@ -801,6 +799,42 @@ class StagePage(QWidget):
             return f"Lock {ref} 고정 키(읽기 전용): {', '.join(keys)} — 값은 실행에서 앞 Stage가 확정합니다."
         return f"Lock {ref}"
 
+    def lock_problems(self) -> dict[int, str]:
+        """Lock 참조가 앞 Stage의 Lock 출력이 아닌 행 → 사유(컴파일러와 같은 규칙, `StageModel.lock_order_issues`)."""
+        return self.model.lock_order_issues()
+
+    def mark_lock_rows(self) -> dict[int, str]:
+        """Lock 참조 순서 오류 행을 바로 빨갛게(행 바탕·Lock 참조 칸) + 사유 툴팁. 위로/아래로 옮겨 순서가 어긋나면
+        그 자리에서 보인다. 계획 파일은 고치지 않는다(사용자가 순서나 참조를 바꾼다)."""
+        bad = self.lock_problems()
+        was = self._loading
+        self._loading = True
+        try:
+            for i in range(self.table.rowCount()):
+                why = bad.get(i, "")
+                for c in range(self.table.columnCount()):
+                    it = self.table.item(i, c)
+                    if it is not None:
+                        it.setData(Qt.BackgroundRole, BAD_ROW_BG if why else None)
+                idc = self.table.item(i, C_ID)
+                if idc is not None:
+                    idc.setToolTip(why)
+                combo = self.table.cellWidget(i, C_FROM)
+                if combo is None:
+                    continue
+                had = bool(combo.property("lockProblem"))
+                combo.setProperty("lockProblem", why)
+                if why:
+                    combo.setStyleSheet(f"QComboBox {{ color: {BAD_FG}; border: 1px solid {BAD_FG}; "
+                                        "background: #fdecea; }")
+                    combo.setToolTip(why)
+                elif had:
+                    combo.setStyleSheet("")
+                    combo.setToolTip(self.lock_tooltip(i, self.model.rows[i].lock_from))
+        finally:
+            self._loading = was
+        return bad
+
     def set_lock_from(self, i: int, ref: str) -> bool:
         """Lock 참조 콤보 선택(시험·캡처용 공개 진입점). 목록에 없으면 False."""
         c = self.table.cellWidget(i, C_FROM)
@@ -836,6 +870,7 @@ class StagePage(QWidget):
         self.wave_label.setText(f"Stage {len(rows)}개 · Wave {n_w}개" if rows else "Stage가 없습니다.")
         problems = self.model.issues()
         self.table.setToolTip("\n".join(f"행 {i + 1}: {m}" for i, m in problems))
+        self.mark_lock_rows()
         if problems:
             self.message.setText("편집 중 문제: " + " / ".join(f"행 {i + 1} {m}" for i, m in problems[:3]))
             theme.set_tone(self.message, "warning")

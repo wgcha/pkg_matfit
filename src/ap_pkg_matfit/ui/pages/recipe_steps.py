@@ -1,20 +1,22 @@
 """2. 모델 > 3점굽힘·소형충격 위 단계 표시줄: ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정.
 
 단계마다 상태 배지(✓ 완료 / ○ 아직 / ⚠ 다시 해야 함)와 짧은 글. 배지를 누르면 `clicked(step)`(0·1·2)을 낸다
-(페이지가 PKG 탭으로 옮기거나 해당 버튼에 초점을 준다). 상태 계산은 페이지가 하고 여기는 표시만 한다.
+(페이지가 PKG 탭으로 옮기거나 해당 버튼에 초점을 준다). 상태 계산은 패널이 하고 여기는 표시만 한다. 상태가 바뀌면
+`changed`를 낸다(공통 틀이 다음 단계 버튼 하나만 파랗게 칠한다: `test_panel.TestPanelFrame.sync_primary`).
 """
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
+from ap_pkg_matfit.application.recipe_links import link_of_kind
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 
 DONE, TODO, REDO = "done", "todo", "redo"
 _MARK = {DONE: "✓", TODO: "○", REDO: "⚠"}
 _BADGE = {DONE: "success", TODO: "neutral", REDO: "warning"}
-TITLES = ("① PKG", "② 미리보기·검사", "③ 레시피 확정")
+TITLES = ("① PKG", "② 미리보기·검사", "③ 시험 레시피 확정")
 
 
 class _Step(QLabel):
@@ -27,6 +29,7 @@ class _Step(QLabel):
 
 class RecipeSteps(QWidget):
     clicked = Signal(int)
+    changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -56,29 +59,31 @@ class RecipeSteps(QWidget):
         s.setText(f"{_MARK[state]} {TITLES[step]}" + (f": {text}" if text else ""))
         s.setToolTip(" · ".join(x for x in (text, detail) if x))
         theme.set_badge(s, _BADGE[state])
+        self.changed.emit()
 
     def text(self) -> str:
         """배지 글 + 툴팁(시험·캡처용)."""
         return "  →  ".join(f"{s.text()} [{s.toolTip()}]" for s in self.steps)
 
 
-
-
-
 def recipe_status(case, stale: set[str] | frozenset[str] = frozenset()) -> str:  # noqa: ANN001 - CaseSpec
-    """케이스의 확정 시험 레시피 상태 한 줄: '✓ id@hash8' / '⚠ 재확정 필요 id@hash8' / '미연결' / '-'(레시피 없는 시험)."""
-    kind = TEST_KINDS.match(case.test_id)
-    link = kind.recipe_link if kind is not None else None    # 시험 레시피 연결 종류(TestKind)
-    if link == "rig":
-        rid, h = case.test_recipe_id, case.test_recipe_hash
-    elif link == "bend":
-        rid, h = case.bend_recipe_id, case.bend_recipe_hash
-    else:
-        return "-"
-    if not (rid and h):
-        return "미연결"
-    label = f"{rid}@{h[:8]}"
-    return f"⚠ 재확정 필요 {label}" if case.case_id in stale else f"✓ {label}"
+    """케이스의 확정 시험 레시피 상태 한 줄: '✓ id@hash8' / '⚠ 재확정 필요 id@hash8' / '미연결' / '-'(레시피 없는 시험).
+    연결 종류(TestKind.recipe_link)의 어댑터가 자기 칸을 읽는다(`RecipeLink.status`)."""
+    link = link_of_kind(TEST_KINDS.match(case.test_id))
+    return link.status(case, stale) if link is not None else "-"
 
 
-__all__ = ["RecipeSteps", "DONE", "TODO", "REDO", "recipe_status"]
+def stale_cases(app) -> set[str]:  # noqa: ANN001 - AppLike
+    """재확정이 필요한 케이스(등록된 모든 시험 레시피 연결, `App.recipe_links`). 3번 상태 열·4번 고르기 창의 ⚠.
+    한 연결의 조회가 실패해도 나머지는 보인다(상태 표시는 보조)."""
+    links = getattr(app, "recipe_links", None)
+    out: set[str] = set()
+    for kind in (links.kinds() if links is not None else ()):
+        try:
+            out |= set(links.stale_cases(kind))
+        except Exception:  # noqa: BLE001 - 상태 표시는 보조
+            pass
+    return out
+
+
+__all__ = ["RecipeSteps", "DONE", "TODO", "REDO", "recipe_status", "stale_cases"]

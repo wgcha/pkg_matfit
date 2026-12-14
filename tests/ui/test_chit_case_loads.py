@@ -1,4 +1,4 @@
-"""소형충격 탭 '케이스별 하중 조건': CHIT 케이스 팁 초기 속도·질량을 GUI에서 고친다(3점굽힘 탭은 굽힘 케이스만)."""
+"""소형충격 탭 '케이스별 하중': CHIT 케이스 팁 초기 속도·질량을 GUI에서 고친다(3점굽힘 탭은 굽힘 케이스만)."""
 from __future__ import annotations
 
 from tests.fixtures.chit_project import make_chit_project
@@ -15,8 +15,9 @@ def test_chit_tab_lists_chit_cases_only(make_window, tmp_path) -> None:  # noqa:
     chit_ids = [c.case_id for c in app.project_service.load().cases if "chit" in c.test_id]
     assert chit_ids
     assert [c.case_id for c in page.chit.loads.cases] == chit_ids
-    assert page.jig_editor.loads.cases == []          # 숨은 3점굽힘 탭에 CHIT 하중이 있으면 안 된다
-    assert page.chit.tabs.tabText(page.chit.load_tab_index) == "케이스별 하중 조건"
+    assert page.bend.jig_editor.loads.cases == []          # 숨은 3점굽힘 탭에 CHIT 하중이 있으면 안 된다
+    assert page.chit.tabs.tabText(page.chit.tab_index("loads")) == "케이스별 하중"
+    assert page.bend.tabs.tabText(page.bend.tab_index("loads")) == "케이스별 하중"     # 두 시험 같은 자리·이름
 
 
 def test_edit_velocity_and_save(make_window, tmp_path) -> None:  # noqa: ANN001

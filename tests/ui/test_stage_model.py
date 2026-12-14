@@ -84,6 +84,24 @@ def test_issues_flag_duplicates_overlap_same_wave_lock_and_manual_without_lock()
     assert any(i == 0 and "비어" in t for i, t in m.issues())
 
 
+def test_lock_order_issue_matches_compiler_rule():
+    """Lock 참조는 앞 Stage의 `<ID>.<Lock 출력>`이어야 한다(컴파일러 '선행 단계의 outputs.lock이 아니다'와 같은 규칙)."""
+    m = StageModel.from_recipe(_recipe())
+    ref = m.rows[1].lock_from
+    assert ref and m.lock_order_issues() == {}
+    m.move(1, -1)                                  # 받는 Stage가 앞으로 → 뒤 Stage 참조
+    assert list(m.lock_order_issues()) == [0] and "뒤(행 2)" in m.lock_order_issues()[0]
+    assert (0, m.lock_order_issues()[0]) in m.issues()
+    m.move(0, 1)
+    assert m.lock_order_issues() == {}
+    m.rows[1].lock_from = "nowhere.lock"           # 없는 Stage
+    assert "앞 Stage의 Lock 출력이 아닙니다" in m.lock_order_issues()[1]
+    m.rows[1].lock_from = f"{m.rows[1].stage_id}.x"
+    m.rows[1].lock_output = "x"                     # 자기 자신
+    assert "자신" in m.lock_order_issues()[1]
+    m.rows[1].lock_from = "project:locks/a.json#sha256=0"
+    assert m.lock_order_issues() == {}             # project: 파일 참조는 컴파일러가 파일로 검사
+
 def test_new_row_ids_are_unique():
     m = StageModel()
     a, b = m.add(), m.add()

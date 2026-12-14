@@ -243,7 +243,7 @@ def test_rear_support_line_step_rejected():
         build_geometry(pkg2(dx=3.0), setup(orientation="rear"))        # top x ∈ [0, 6] ∩ [4, 6]
     (i,) = e.value.issues
     assert e.value.code == ErrorCode.INVALID_INPUT and i.path == "package.blocks[1]"
-    assert i.message == "블록 top이 지지선 x=5에 걸린다 — dx 또는 span 조정"
+    assert i.message == "블록 top이 지지선 x=5에 걸린다 — dx 또는 스팬 조정"
     assert build_geometry(pkg2(dx=3.0), setup(orientation="front"))     # 전면은 지지가 바닥 블록 밑
     assert paths(validate_setup(pkg2(dx=3.0), setup(orientation="rear"))) == ["package.blocks[1]"]
 

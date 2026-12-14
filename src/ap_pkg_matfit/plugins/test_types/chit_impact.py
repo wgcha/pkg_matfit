@@ -41,11 +41,11 @@ def _recipe_issues(case: CaseSpec) -> list[Issue]:
     rid, rhash = case.test_recipe_id, case.test_recipe_hash
     if rid is None:
         bad("test_recipe_id", "시험 레시피 ID 누락")
-    elif not (isinstance(rid, str) and _ID_RE.match(rid)):
+    elif not (isinstance(rid, str) and _ID_RE.fullmatch(rid)):
         bad("test_recipe_id", f"시험 레시피 ID 형식 오류: {rid!r}")
     if rhash is None:
         bad("test_recipe_hash", "시험 레시피 해시 누락")
-    elif not (isinstance(rhash, str) and _HASH_RE.match(rhash)):
+    elif not (isinstance(rhash, str) and _HASH_RE.fullmatch(rhash)):
         bad("test_recipe_hash", f"시험 레시피 해시는 64자 소문자 hex여야 한다: {rhash!r}")
     if case.impactor is not None:
         bad("impactor", "impact.chit@1의 충격체 재질은 시험 레시피(팁)가 정한다")
@@ -57,6 +57,7 @@ def _recipe_issues(case: CaseSpec) -> list[Issue]:
 class ChitImpact:
     kind = CHIT_IMPACT  # 시험 종류 설명서(domain/test_kinds.py)
     test_ref = CHIT_IMPACT.test_id
+    jig_profiles = JIG_PROFILES  # 지그 프로필(0 = 프로필 기본값 안내 등 표시용 읽기)
 
     def validate(self, case: CaseSpec) -> Sequence[Issue]:
         issues = list(validate_case(case, test_ref=self.test_ref, profiles=JIG_PROFILES, kind=_KIND,

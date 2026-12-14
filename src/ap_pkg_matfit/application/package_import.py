@@ -141,7 +141,7 @@ class PackageImportService:
 
     def import_package(self, source: Path | bytes, package_id: str, name: str | None = None) -> PackageSpec:
         """원본 보관 + 판독 요약 저장 + 패키지 등록(같은 ID면 교체; 같은 PID 연결·배치는 유지)."""
-        if not isinstance(package_id, str) or not _ID_RE.match(package_id):
+        if not isinstance(package_id, str) or not _ID_RE.fullmatch(package_id):
             raise MatfitError(ErrorCode.INVALID_INPUT, f"패키지 ID 형식 오류: {package_id!r}",
                               issues=(Issue(ErrorCode.INVALID_INPUT, "package_id", "형식 오류"),))
         if isinstance(source, (bytes, bytearray)):

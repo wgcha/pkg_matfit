@@ -1,7 +1,8 @@
-"""3점굽힘 위치 조건 표(2. 모델 > 3점굽힘 > 위치 조건).
+"""위치 조건 표(2. 모델 > 3점굽힘 > 위치 조건): 굽힘선·스팬 이동을 허용하는 시험(`TestKind.placement`)의 케이스.
 
-조건 하나 = 케이스 하나(`CaseSpec`): 앞/뒤(orientation), 굽힘선(bend_line), 스팬 좌우 이동(span_offset_mm),
+조건 하나 = 케이스 하나(`CaseSpec`): 전면/후면(orientation), 굽힘선(bend_line), 스팬 좌우 이동(span_offset_mm),
 피팅 기준(role = fit, 해제하면 validation). 바꾸면 바로 `update_case`로 저장한다. 기본은 모든 조건이 피팅 기준.
+버튼 이름·자리·삭제 확인창은 2단계 공통 틀과 같다([조건 추가]/[조건 삭제], `test_panel.ask`).
 """
 from __future__ import annotations
 
@@ -9,16 +10,23 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.pages.test_panel import ask, say, side_label
 from ap_pkg_matfit.ui.view_models import describe_error
 
-THREE_POINT = "bending.3point@1"
-COLUMNS = ("케이스", "앞/뒤", "굽힘선", "스팬 이동 [mm]", "피팅 기준")
-SIDE_LABELS = {"front": "앞", "rear": "뒤"}
-LINE_LABELS = {"along_width": "폭(W) 방향 — span이 길이 방향", "along_length": "길이(L) 방향 — span이 폭 방향"}
+COLUMNS = ("케이스", "전면/후면", "굽힘선", "스팬 이동 [mm]", "피팅 기준")
+SIDE_LABELS = {k: side_label(k, "가압") for k in ("front", "rear")}
+LINE_LABELS = {"along_width": "폭(W) 방향 — 스팬(span)이 길이 방향",
+               "along_length": "길이(L) 방향 — 스팬(span)이 폭 방향"}
+
+
+def has_placement(case: Any) -> bool:
+    """굽힘선·스팬 이동을 쓰는 시험(TestKind.placement)의 케이스인가."""
+    return bool(getattr(TEST_KINDS.get(case.test_id), "placement", False))
 
 
 def new_case_id(base: str, taken: set[str]) -> str:
@@ -32,22 +40,24 @@ def new_case_id(base: str, taken: set[str]) -> str:
 class BendConditionTable(QWidget):
     changed = Signal()
 
-    def __init__(self, service: Any, parent: QWidget | None = None) -> None:
+    def __init__(self, service: Any, parent: QWidget | None = None,
+                 keep: Callable[[Any], bool] = has_placement) -> None:
         super().__init__(parent)
         self._svc = service
+        self._keep = keep
         self.cases: list[Any] = []
         self._filling = False
-        self.confirm: Callable[[str], bool] = lambda text: QMessageBox.question(
-            self, "3점굽힘 위치 조건", text) == QMessageBox.Yes
-        self.table = theme.Table(COLUMNS, "3점굽힘 케이스가 없습니다. 3. 시험 케이스·데이터 탭에서 추가하세요.")
-        self.add_btn = QPushButton("조건 추가(선택 케이스 복사)")
+        self.confirm: Callable[[str], bool] = lambda text: ask(self, "위치 조건 삭제", text)
+        self.table = theme.Table(COLUMNS, "위치 조건(케이스)이 없습니다. 3. 시험 케이스·데이터 탭에서 추가하세요.")
+        self.add_btn = QPushButton("조건 추가")
+        self.add_btn.setToolTip("고른 조건(케이스)을 복사해 새 조건을 만듭니다. 시험 데이터는 원본과 함께 씁니다.")
         self.delete_btn = QPushButton("조건 삭제")
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
-        hint = QLabel("조건마다 케이스 하나가 만들어집니다. 피팅 기준을 모두 켜면 한 번에 피팅하고, 일부만 켜면 "
-                      "그 조건만 피팅하고 나머지는 검증에 씁니다. 복사한 조건의 시험 데이터는 3. 시험 케이스·데이터 "
-                      "탭에서 바꾸세요.")
+        hint = QLabel("조건 하나 = 케이스 하나입니다. 전면은 패키지 쪽을, 후면은 PCB 쪽을 누릅니다. 피팅 기준을 모두 "
+                      "켜면 한 번에 피팅하고, 일부만 켜면 그 조건만 피팅하고 나머지는 검증에 씁니다. 복사한 조건의 시험 "
+                      "데이터는 3. 시험 케이스·데이터 탭에서 바꿉니다.")
         hint.setWordWrap(True)
         theme.muted(hint)
         lay = QVBoxLayout(self)
@@ -65,7 +75,7 @@ class BendConditionTable(QWidget):
 
     # ---------------------------------------------------------------- 표
     def load(self, cases: Any) -> None:
-        self.cases = [c for c in cases if c.test_id == THREE_POINT]
+        self.cases = [c for c in cases if self._keep(c)]
         self._filling = True
         self.table.setRowCount(len(self.cases))
         shared = getattr(self._svc, "dataset_shared_from", None)
@@ -169,7 +179,7 @@ class BendConditionTable(QWidget):
     def add_condition(self) -> str | None:
         src = self._selected()
         if src is None:
-            self._say("복사할 3점굽힘 케이스가 없습니다.", "danger")
+            self._say("복사할 조건(케이스)이 없습니다.", "danger")
             return None
         try:
             taken = {c.case_id for c in self._svc.load().cases}
@@ -181,7 +191,7 @@ class BendConditionTable(QWidget):
             return None
         self.table.selectRow(self.row_of(cid))
         note = getattr(self._svc, "recipe_joins_note", lambda: "")()
-        self._say(f"조건 추가: {cid} — 앞/뒤·굽힘선·스팬 이동을 고르세요.{note}", "success")
+        self._say(f"조건 추가: {cid} — 전면/후면·굽힘선·스팬 이동을 고르세요.{note}", "success")
         self.changed.emit()
         return cid
 
@@ -203,5 +213,4 @@ class BendConditionTable(QWidget):
         return True
 
     def _say(self, text: str, tone: str) -> None:
-        self.message.setText(text)
-        theme.set_tone(self.message, tone)
+        say(self.message, text, tone)
