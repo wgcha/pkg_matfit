@@ -296,6 +296,18 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
               _row((0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0)),
               _hdr(("sfs", "sfm", "sst", "mst", "sfst", "sfmt", "fsf", "vsf")),
               _row((1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0))]
+    # 다단 블록 사이 TIED(단계 16): 항상 지그 접촉 뒤 — rcforc 지그 접촉 순번·출력 매핑 불변
+    for b in geo.blocks[1:]:
+        slave, master = lay.sets.get(f"tied_{b.name}_slave"), lay.sets.get(f"tied_{b.name}_master")
+        if slave is None or master is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"TIED 세트 없음: 블록 {b.name}")
+        L += ["*CONTACT_TIED_SURFACE_TO_SURFACE", f"$# tied {b.name}",
+              _hdr(("ssid", "msid", "sstyp", "mstyp", "sboxid", "mboxid", "spr", "mpr")),
+              _row((slave.set_id, master.set_id, 0, 0, 0, 0, 0, 0)),
+              _hdr(("fs", "fd", "dc", "vc", "vdc", "penchk", "bt", "dt")),
+              _row((0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0)),
+              _hdr(("sfs", "sfm", "sst", "mst", "sfst", "sfmt", "fsf", "vsf")),
+              _row((1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0))]
     if setup.load.kind == "prescribed_velocity":
         L += ["*DEFINE_CURVE", _hdr(("lcid", "sidr", "sfa", "sfo", "offa", "offo", "dattyp")),
               _row((1, 0, 1.0, 1.0, 0.0, 0.0, 0)),

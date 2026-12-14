@@ -545,7 +545,12 @@ class ProjectService:
                               issues=tuple(issues))
 
         def fn(m: ProjectManifest) -> ProjectManifest:
-            if m.package(package.package_id) is None:
+            old = m.package(package.package_id)
+            if old is not None and old.blocks and not package.blocks:
+                # 다단 블록 PKG는 아직 PKG 화면에서 편집하지 않는다(단계 16 PR A): 블록 정보가 사라지지 않게 막는다
+                raise _invalid(f"블록 적층 PKG {package.package_id}는 블록 정보 없이 저장할 수 없다(블록 "
+                               f"{len(old.blocks)}개가 사라진다) — 블록 편집은 project.json에서 한다", "package.blocks")
+            if old is None:
                 return replace(m, packages=m.packages + (package,))
             return replace(m, packages=tuple(package if p.package_id == package.package_id else p
                                              for p in m.packages))
