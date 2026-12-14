@@ -515,7 +515,7 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
         if abs(zl - zr_) > _PUNCH_Z_TOL:
             issues.append(Issue(ErrorCode.INVALID_INPUT, "package.blocks",
                                 f"4점 가압선 아래 높이가 다르다(x={off - lh:g}: {_mm(zl - gap - rp)} mm, "
-                                f"x={off + lh:g}: {_mm(zr_ - gap - rp)} mm) — 블록 배치 또는 하중 span 조정"))
+                                f"x={off + lh:g}: {_mm(zr_ - gap - rp)} mm, 차이 {abs(zl - zr_):.2g} mm) — 블록 배치 또는 하중 span 조정"))
         jigs += [RigidCylinder("punch_left", "punch", off - lh, zl, rp, jy0, jy1),
                  RigidCylinder("punch_right", "punch", off + lh, zr_, rp, jy0, jy1)]
     else:
