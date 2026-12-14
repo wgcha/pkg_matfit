@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
 
 from .errors import ErrorCode, Issue, MatfitError
+from .hashing import OMIT_DEFAULT
 
 Vec3 = tuple[float, float, float]
 
@@ -85,6 +86,16 @@ class RigContact:
 
 
 @dataclass(frozen=True, slots=True)
+class RigCrossSection:
+    """rig 원본의 `*DATABASE_CROSS_SECTION_PLANE(_ID)`(정보용: rig_fixed.k에서는 `*DATABASE_`가 빠진다).
+    plane = (xct, yct, zct, xch, ych, zch, xhev, yhev, zhev). psid 0 = 모든 파트."""
+    csid: int
+    title: str
+    psid: int
+    plane: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class IdUse:
     kind: Literal["node", "element", "part", "mid", "secid", "set", "contact"]
     lo: int
@@ -110,6 +121,7 @@ class RigModel:
     id_use: tuple[IdUse, ...]
     includes: tuple[tuple[str, str], ...]
     issues: tuple[Issue, ...]
+    cross_sections: tuple[RigCrossSection, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
 
 def _ro(a: object, dtype: type, shape: tuple[int, ...] | None = None) -> np.ndarray:
@@ -157,10 +169,15 @@ class RigScene:
 
 @dataclass(frozen=True, slots=True)
 class ForceChannelSpec:
-    contact: Literal["rig", "tip"] = "rig"
-    entity_id: int = 0                  # rig이면 rig 접촉 cid
+    """하중 채널. rig = rig 접촉 cid의 rcforc, tip = 생성 팁 접촉 rcforc,
+    section = 센서 파트 1개(entity_id = PID)만 담은 단면의 secforc(model.k가 단면·파트 세트를 만든다).
+    section_plane = (xct, yct, zct, xch, ych, zch, xhev, yhev, zhev)(rig 원본 단면에서 가져옴),
+    비면 센서 bbox 중심을 지나고 법선이 충격 축인 평면."""
+    contact: Literal["rig", "tip", "section"] = "rig"
+    entity_id: int = 0                  # rig이면 rig 접촉 cid, section이면 센서 PID
     component: Literal["x", "y", "z"] = "x"
     sign: float = 1.0
+    section_plane: tuple[float, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)

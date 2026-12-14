@@ -1,4 +1,5 @@
 """LS-DYNA ASCII 출력(rcforc·rbdout·nodout 최소 부분집합) 판독기. ASCII가 없으면 MPP `binout*`에서 rcforc·nodout을 읽는다.
+secforc(센서 단면력)는 항상 `binout*`에서 읽는다(덱이 binary 3으로 요청).
 
 세 형식 모두 합성 fixture(`tests/fixtures/lsdyna/`) 기준이다. 특히 nodout(변형체 임팩터 변위)은 실제 R16
 출력 파일로 검증하지 않았다: 블록 머리의 `at time <t>`와 `<절점 ID> <x-disp> <y-disp> <z-disp> …` 행만 읽는다.
@@ -19,7 +20,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.results import SimulationResult
 
 from ...files.project_files import LocalProjectFiles
-from .lsda import binout_nodout, binout_rcforc, read_lsda
+from .lsda import binout_nodout, binout_rcforc, binout_secforc, read_lsda
 
 _RCFORC_RE = re.compile(r"^\s*(master|slave)\s+(\d+)\s+time\s+(\S+)\s+x\s+(\S+)\s+y\s+(\S+)\s+z\s+(\S+)")
 _TIME_RE = re.compile(r"time\s*=\s*(\S+)")
@@ -140,10 +141,14 @@ class LsDynaResultReader:  # ResultReader
                 raise MatfitError(ErrorCode.OUTPUT_MISSING, f"출력 파일 없음: {base}/{source} (binout도 없음)")
             self._tree = (base, read_lsda(self._files.read_bytes(n) for n in names))
         tree = self._tree[1]
+        if source == "secforc":
+            return binout_secforc(tree)
         return binout_rcforc(tree) if source == "rcforc" else binout_nodout(tree)
 
     def _parse_source(self, base: str, source: str) -> dict:
         """출력 원천(rcforc·rbdout·nodout) → {키: [[t, x, y, z], …]}. rcforc 키는 (master|slave, 접촉 ID)."""
+        if source == "secforc":
+            return self._from_binout(base, source)
         text = self._text(f"{base}/{source}")
         if text is None and source in ("rcforc", "nodout"):
             return self._from_binout(base, source)

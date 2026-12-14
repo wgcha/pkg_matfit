@@ -1,4 +1,4 @@
-"""단계 8 Q5 (G2 병합 뒤): 확정 스냅샷 → LS-DYNA 잡 덱(rig_fixed·model 공유) → 가짜 솔버 → rcforc·nodout 판독.
+"""단계 8 Q5 (G2 병합 뒤): 확정 스냅샷 → LS-DYNA 잡 덱(rig_fixed·model 공유) → 가짜 솔버 → secforc(binout)·nodout 판독.
 
 Q4(`lsdyna/chit_deck.py`)가 없으면 건너뛴다. 가짜 실행기는 `tests/fixtures/fake_lsdyna.py`가 chit 덱
 (rig_fixed.k가 첫 include, nodout 필요)을 모르므로 이 파일이 tmp에 쓰는 작은 chit 전용 스크립트를 쓴다.
@@ -24,6 +24,8 @@ from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog  # no
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles  # noqa: E402
 from tests.fixtures.chit_project import make_chit_project  # noqa: E402
 
+LSDA_WRITER = Path(__file__).resolve().parents[1] / "fixtures" / "lsda_writer.py"
+
 _FAKE_CHIT = r'''
 import sys
 from pathlib import Path
@@ -43,7 +45,7 @@ def main(argv):
     cwd = Path.cwd()
     main_lines = (cwd / inp).read_text(encoding="utf-8").splitlines()
     incs = [main_lines[i + 1].strip() for i, ln in enumerate(main_lines) if ln.strip() == "*INCLUDE"]
-    end, cids, nodes = None, [], []
+    end, cids, nodes, csids = None, [], [], []
     for inc in incs:
         lines = (cwd / inc).read_text(encoding="utf-8").splitlines()
         for i, ln in enumerate(lines):
@@ -54,6 +56,8 @@ def main(argv):
                 cids.append(int(data_lines(lines, i)[0][:10]))
             elif kw == "*DATABASE_HISTORY_NODE":
                 nodes.append(int(data_lines(lines, i)[0][:10]))
+            elif kw == "*DATABASE_CROSS_SECTION_PLANE_ID":
+                csids.append(int(data_lines(lines, i)[0][:10]))
     times = [end * k / 20 for k in range(21)]
     rc, no = [], [" n o d a l   p r i n t   o u t   (fake chit)"]
     for t in times:
@@ -66,6 +70,14 @@ def main(argv):
         for n in nodes:
             no.append(f"{n:10d} {d:11.4E} {d:11.4E} {d:11.4E}")
     (cwd / "rcforc").write_text(" r c f o r c   file\n" + "\n".join(rc) + "\n", encoding="utf-8")
+    if csids:   # 센서 단면력: binout secforc(법선 +x 단면, 압축이면 x 힘 음수로 둔다)
+        sec = {"/secforc/metadata/ids": csids}
+        for k, t in enumerate(times, 1):
+            f = 100.0 * t / end
+            d = f"/secforc/d{k:06d}/"
+            sec.update({d + "time": [t], d + "x_force": [-f] * len(csids), d + "y_force": [0.0] * len(csids),
+                        d + "z_force": [0.0] * len(csids)})
+        (cwd / "binout0000").write_bytes(lsda_bytes(sec))
     (cwd / "nodout").write_text("\n".join(no) + "\n", encoding="utf-8")
     term = "N o r m a l    t e r m i n a t i o n"
     (cwd / "d3hsp").write_text(f" fake d3hsp\n {term}\n", encoding="utf-8")
@@ -80,7 +92,7 @@ raise SystemExit(main(sys.argv[1:]))
 def env(tmp_path, monkeypatch):
     fx = make_chit_project(tmp_path, datasets=False)
     script = tmp_path / "fake_chit_dyna.py"
-    script.write_text(_FAKE_CHIT, encoding="utf-8")
+    script.write_text(LSDA_WRITER.read_text(encoding="utf-8") + _FAKE_CHIT, encoding="utf-8")
     prof = {"solver_ref": "lsdyna@1", "executor": "local_process",
             "solver_command": [sys.executable, str(script), "i={input}"], "poll_interval_s": 0.05,
             "job_timeout_s": 120.0, "license_wait_s": 10.0, "backoff_s": 1.0, "lease_s": 60.0,
@@ -129,7 +141,9 @@ def test_job_decks_share_model_and_rig_and_read_outputs(env):
     assert inc[0][:2] == inc[1][:2] and inc[0][2:] == ["case.k", "material.k"]
     shared_model = next(p for p in models.iterdir() if p.name.startswith("m-")) / "model.k"
     assert sha256_bytes(shared_model.read_bytes()) == recipe.model_sha256
-    # rcforc·nodout 판독
+    # 센서 단면 secforc(binout)·nodout 판독: 기본 인터페이스 = 센서 단면
+    assert recipe.rig.interface.force.contact == "section"
+    assert "*DATABASE_CROSS_SECTION_PLANE_ID" in shared_model.read_text(encoding="utf-8")
     for o in outcomes:
         ft = o.result.curve("force_time")
         assert ft is not None and ft.x_unit == "s" and np.isclose(ft.y.max(), 100.0)

@@ -28,7 +28,7 @@ from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.refs import WorkspaceRef
-from ap_pkg_matfit.domain.rig import RigConfig, suggest_roles
+from ap_pkg_matfit.domain.rig import ForceChannelSpec, RigConfig, suggest_roles
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.solvers.lsdyna import chit_deck
@@ -67,8 +67,13 @@ class Bundle:
     rig_model: object       # 원본 rig RigModel
 
 
+# 센서 단면 전환(이슈 #24) 이전 레시피의 하중 채널: 기존 프로젝트 덱이 바이트 그대로인지 golden으로 지킨다.
+LEGACY_FORCE = ForceChannelSpec("rig", 109, "x", 1.0)
+
+
 def _recipe(load_type="compression", side="rear", tip=ImpactorSpec("aluminum"), bonded_emc=True,
-            board="tied", has_mesh=True, axis_force=None) -> Bundle:
+            board="tied", has_mesh=True, axis_force=LEGACY_FORCE) -> Bundle:
+    """axis_force None → 현재 기본 인터페이스(센서 단면)."""
     data = STANDIN.read_bytes()
     src = read_rig(data, "rig.k").model
     roles = suggest_roles(src.parts)

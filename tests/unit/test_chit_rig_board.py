@@ -95,7 +95,7 @@ def test_deck_ties_package_to_rig_pcb_only():
     mid_map = tuple((k, ids.mid + j) for j, k in enumerate(sorted({"die", "emc"})))
     text = chit_deck.model_text(recipe, mesh, mid_map)
     titles = re.findall(r"^\s*\d+(matfit_\w+)", text, re.M)
-    assert titles == ["matfit_package_pcb", "matfit_tip_target"]
+    assert titles == ["matfit_sensor_section", "matfit_package_pcb", "matfit_tip_target"]
     assert "*MAT_ELASTIC_TITLE" not in text and "pcb_bottom" not in text
     lines = text.splitlines()
     sets = {}

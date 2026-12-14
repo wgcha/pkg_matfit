@@ -11,6 +11,7 @@ LSDA 구조(LSTC `lsda.py`와 같은 해석):
 - 기호표 안의 CD는 절대(`/rcforc/d000001`) 또는 상대(`../d000002`) 경로다.
 
 rcforc: `/rcforc/metadata/ids`·`side`(0=slave, 그 외=master), `/rcforc/dNNNNNN/time`·`x_force`·`y_force`·`z_force`.
+secforc: `/secforc/metadata/ids`(단면 ID), `/secforc/dNNNNNN/time`·`x_force`·`y_force`·`z_force`(실파일 미검증).
 nodout: `/nodout/metadata/ids`, `/nodout/dNNNNNN/time`·`x_displacement`·`y_displacement`·`z_displacement`.
 실파일(R16 MPP) 1건으로 rcforc `ids`에 센서·생성 접촉 ID가 들어 있는 것은 확인되었다(이슈 #15 검토). 힘 부호와
 nodout 변수 이름은 실파일로 다시 확인해야 한다.
@@ -148,6 +149,17 @@ def binout_rcforc(tree: dict[str, np.ndarray]) -> dict[tuple[str, int], np.ndarr
         raise _bad("rcforc ids와 힘 배열 길이가 다르다")
     return {("master" if s else "slave", int(i)): np.column_stack((t, fx[:, j], fy[:, j], fz[:, j]))
             for j, (i, s) in enumerate(zip(ids.tolist(), side.tolist()))}
+
+
+def binout_secforc(tree: dict[str, np.ndarray]) -> dict[int, np.ndarray]:
+    """단면 ID → [[t, fx, fy, fz], …]."""
+    ids = tree.get("/secforc/metadata/ids")
+    if ids is None:
+        raise _bad("secforc 메타데이터(ids)가 없다")
+    t, (fx, fy, fz) = _history(tree, "secforc", ("x_force", "y_force", "z_force"))
+    if fx.shape[1] != ids.size:
+        raise _bad("secforc ids와 힘 배열 길이가 다르다")
+    return {int(i): np.column_stack((t, fx[:, j], fy[:, j], fz[:, j])) for j, i in enumerate(ids.tolist())}
 
 
 def binout_nodout(tree: dict[str, np.ndarray]) -> dict[int, np.ndarray]:
