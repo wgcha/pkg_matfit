@@ -1,7 +1,8 @@
 """2. 모델 > 3점굽힘·소형충격 위 단계 표시줄: ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정.
 
 단계마다 상태 배지(✓ 완료 / ○ 아직 / ⚠ 다시 해야 함)와 짧은 글. 배지를 누르면 `clicked(step)`(0·1·2)을 낸다
-(페이지가 PKG 탭으로 옮기거나 해당 버튼에 초점을 준다). 상태 계산은 페이지가 하고 여기는 표시만 한다.
+(페이지가 PKG 탭으로 옮기거나 해당 버튼에 초점을 준다). 상태 계산은 패널이 하고 여기는 표시만 한다. 상태가 바뀌면
+`changed`를 낸다(공통 틀이 다음 단계 버튼 하나만 파랗게 칠한다: `test_panel.TestPanelFrame.sync_primary`).
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from ap_pkg_matfit.ui import theme
 DONE, TODO, REDO = "done", "todo", "redo"
 _MARK = {DONE: "✓", TODO: "○", REDO: "⚠"}
 _BADGE = {DONE: "success", TODO: "neutral", REDO: "warning"}
-TITLES = ("① PKG", "② 미리보기·검사", "③ 레시피 확정")
+TITLES = ("① PKG", "② 미리보기·검사", "③ 시험 레시피 확정")
 
 
 class _Step(QLabel):
@@ -28,6 +29,7 @@ class _Step(QLabel):
 
 class RecipeSteps(QWidget):
     clicked = Signal(int)
+    changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -57,13 +59,11 @@ class RecipeSteps(QWidget):
         s.setText(f"{_MARK[state]} {TITLES[step]}" + (f": {text}" if text else ""))
         s.setToolTip(" · ".join(x for x in (text, detail) if x))
         theme.set_badge(s, _BADGE[state])
+        self.changed.emit()
 
     def text(self) -> str:
         """배지 글 + 툴팁(시험·캡처용)."""
         return "  →  ".join(f"{s.text()} [{s.toolTip()}]" for s in self.steps)
-
-
-
 
 
 def recipe_status(case, stale: set[str] | frozenset[str] = frozenset()) -> str:  # noqa: ANN001 - CaseSpec

@@ -1,0 +1,453 @@
+"""2단계 시험 패널 공통 틀(`TestPanelFrame`): 3점굽힘·소형충격·새 시험 탭이 같은 자리·이름·순서·문구로 보이게 한다.
+
+왼쪽 카드(위에서 아래로)
+  머리글: 제목(TestKind 탭 이름) + 한 문장 설명
+  단계 표시줄: ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정(`RecipeSteps`)
+  시험 레시피 줄: 콤보 + 새 ID 칸 + [새 시험 레시피]
+  하위 탭(채운 칸만, 이 순서 `TAB_ORDER`): 시험기 → 위치 조건 → 지그·치수 → 케이스별 하중 → 확정 목록
+  재확정 안내 띠(`notice`, 문구 틀 `stale_notice`)
+  버튼 줄: [미리보기] [시험 레시피 확정] 진행 막대 · 상태 배지(`StatusBadge`)
+  메시지(`say`: 성공·경고·오류 색) · 진행 로그(접힘, 있는 시험만)
+오른쪽: "3D 미리보기"(3D / 보조 보기 탭, [덱 폴더 열기]) + "메쉬 검사"(항목/결과/값/기준/상세, 요약 줄, 실패 행 강조,
+  실패 위치 목록·안내·[고칠 칸으로]).
+
+파란(주) 버튼은 단계 표시줄의 다음 단계 하나다: ②가 끝나지 않았으면 [미리보기], ②가 끝나고 ③이 남았으면
+[시험 레시피 확정], 다 끝났으면 없다(꺼진 버튼은 강조하지 않는다). 두 시험 같은 규칙.
+
+시험별 패널은 이 틀을 이어 받아 슬롯만 채운다: `add_tab(key, 위젯)`, `set_side_view(위젯, 이름)`, `set_log(위젯)`,
+`add_issue_button(버튼)`, 그리고 상태 계산 결과를 `steps`·`state_badge`·`notice`·`show_checks`·`say`로 보인다.
+2. 모델 페이지와 주고받는 것(`PanelContext`·`reload_project`·`package_saved`·`refresh_steps`·`unsaved`·
+`run_panels`)은 docs/contracts/test-kind.md §6.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QProgressBar,
+                               QPushButton, QSizePolicy, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+
+from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.mesh_view import MeshViewer
+from ap_pkg_matfit.ui.pages.recipe_steps import DONE, TODO, RecipeSteps
+from ap_pkg_matfit.ui.widgets import Collapsible
+
+TAB_ORDER = ("rig", "conditions", "jig", "loads", "confirmed")
+TAB_LABELS = {"rig": "시험기", "conditions": "위치 조건", "jig": "지그·치수", "loads": "케이스별 하중",
+              "confirmed": "확정 목록"}
+FIELD_WIDTH = 104            # 숫자 칸 고정 폭(두 시험 같게, 단위는 묶음 제목 "[mm]")
+LEFT_MIN_WIDTH = 560         # 왼쪽 카드 최소 폭(두 시험 같게)
+SPLIT_SIZES = (680, 700)     # 왼쪽·오른쪽 폭 비율(창 크기를 바꿔도 유지, 사용자가 끌면 그 폭)
+SIDE_NAMES = {"front": "전면", "rear": "후면"}
+CHECK_COLUMNS = ("항목", "결과", "값", "기준", "상세")
+_CHECK_WIDTHS = (170, 52, 90, 150)
+_FAIL_BG, _FAIL_FG = "#FEE2E2", "#B91C1C"
+BADGES = {"confirmed": ("확정됨", "success"), "changed": ("미확정 변경", "warning"), "redo": ("재확정 필요", "warning"),
+          "draft": ("미확정 초안", "neutral"), "unsaved": ("미저장", "warning"), "none": ("초안 없음", "neutral")}
+
+
+def empty_text(subject: str) -> str:
+    """빈 상태 문구(두 시험 같게): 주어(조사 포함, 예: '3D 모델이')를 넣어 '[미리보기]를 누르면 …가 표시됩니다.'"""
+    return f"[미리보기]를 누르면 {subject} 표시됩니다."
+
+
+def say(label: QLabel, text: str, tone: str = "neutral") -> None:
+    """메시지 한 줄을 상태색으로 보인다(success·warning·danger, neutral = 기본색). 두 시험 같은 도우미."""
+    label.setText(text)
+    theme.set_tone(label, "" if tone == "neutral" else tone)
+
+
+def side_label(side: str, action: str) -> str:
+    """전면·후면 표기(두 시험 같게): '전면(패키지 쪽 가압)', '후면(PCB 쪽 충격)'."""
+    return f"{SIDE_NAMES.get(side, side)}({'패키지' if side == 'front' else 'PCB'} 쪽 {action})"
+
+
+def stale_notice(what: str, old: str = "", cases: Sequence[str] = (), why: Sequence[str] = ()) -> str:
+    """재확정 안내 띠 문구 틀(두 시험 같게). what = 바뀐 것(PKG, 시험기 변수, 지그·위치 조건 …)."""
+    who = f"(케이스 {', '.join(cases)})" if cases else ""
+    reason = f" — {'; '.join(why)}" if why else ""
+    prev = f" 예전 레시피: {old}." if old else ""
+    return (f"⚠ {what} 변경으로 시험 레시피를 다시 확정해야 합니다{who}{reason}.{prev} [미리보기]로 확인한 뒤 "
+            "[시험 레시피 확정]을 누르세요(바로 눌러도 미리보기·검사부터 합니다). 다시 확정하기 전에는 최적화 실행이 막힙니다.")
+
+
+def ask(parent: QWidget, title: str, text: str) -> bool:
+    """되돌리기 어려운 동작(삭제 등) 확인창. 두 시험 같은 동작: [예]/[아니요], 기본은 [아니요]."""
+    return QMessageBox.question(parent, title, text, QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No) == QMessageBox.Yes
+
+
+@dataclass(frozen=True)
+class CheckRow:
+    """메쉬 검사 표 한 행(항목/결과/값/기준/상세). name = 검사 키(실패 위치·고칠 칸 찾기용)."""
+    name: str
+    label: str
+    passed: bool
+    value: str = "-"
+    limit: str = ""
+    detail: str = ""
+
+
+def fmt_value(v: Any) -> str:
+    """검사 값 표시(없으면 '-')."""
+    if v is None:
+        return "-"
+    try:
+        return f"{float(v):.4g}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+@dataclass
+class PanelContext:
+    """2. 모델 페이지가 시험 패널에 주는 것(패널은 PKG 탭을 직접 만지지 않는다)."""
+    app: Any
+    tab: str = ""                                   # 모델 하위 탭 키(TestKind.model_tab)
+    label: str = ""                                 # 탭 이름 = 머리글 제목
+    kinds: tuple[Any, ...] = ()                     # 이 탭의 시험 설명서(TestKind, 등록 순서)
+    owns: Callable[[str], bool] | None = None       # 공용 지그 패널이 지그·하중을 가진 시험 ID(None = kinds)
+    pkg_step: Callable[[], tuple[str, ...]] | None = None    # ① PKG 단계 상태(PKG 탭 편집값 vs 저장본)
+    apply_package: Callable[[], None] = lambda: None          # [미리보기] 전에 PKG 탭 값을 저장(실패면 예외)
+    reload_project: Callable[[], None] | None = None          # 페이지 전체 다시 읽기(None = 이 패널만)
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+class StatusBadge(QLabel):
+    """시험 레시피 상태 배지(두 시험 같은 글·색): 확정됨 · hash / 미확정 변경 / 재확정 필요 / 미확정 초안 / 미저장 /
+    초안 없음. 상태 계산은 패널이 하고(RecipeLink 상태·화면 값 비교) 여기는 표시만 한다."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.state = ""
+        self.show_state("none")
+
+    def show_state(self, state: str, detail: str = "") -> None:
+        text, kind = BADGES[state]
+        self.state = state
+        self.setText(f"{text} · {detail}" if detail else text)
+        theme.set_badge(self, kind)
+
+
+class TestPanelFrame(QWidget):
+    """2단계 시험 패널 공통 틀. 시험별 패널(굽힘 등 공용 지그 패널, 소형충격 CHIT 패널)이 이어 받는다."""
+    __test__ = False                                    # pytest 수집 대상 아님
+
+    recipe_confirmed = Signal(str, str)                 # recipe_id, recipe_hash
+    pkg_tab_requested = Signal()                        # 단계 표시줄 ① PKG를 누름
+    run_submitted = Signal(str)                         # 미리보기 실행을 제출함(실행 감시용)
+
+    def __init__(self, title: str, description: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._tab_keys: list[str] = []
+        self._deck_dir: Path | None = None
+        # ---------------------------------------------------------- 왼쪽: 머리글·단계·레시피 줄·하위 탭·버튼
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("cardTitle")
+        self.description = QLabel(description)
+        self.description.setObjectName("cardHint")
+        self.description.setWordWrap(True)
+        self.steps = RecipeSteps()                       # ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정
+        self.recipe_combo = QComboBox()
+        self.recipe_combo.setMinimumWidth(170)
+        self.new_id_edit = QLineEdit()
+        self.new_id_edit.setPlaceholderText("새 레시피 ID (비우면 자동)")
+        self.new_id_edit.setMinimumWidth(150)
+        self.new_id_edit.setToolTip("영문 소문자·숫자·_·-만, 첫 글자는 소문자나 숫자, 64자 이내")
+        self.new_btn = QPushButton("새 시험 레시피")
+        self.tabs = QTabWidget()
+        self.notice = QLabel("")                         # 재확정 안내 띠(PKG·지그·위치·시험기 변경)
+        self.notice.setWordWrap(True)
+        theme.set_tone(self.notice, "warning")
+        self.notice.setVisible(False)
+        self.generate_btn = QPushButton("미리보기")
+        self.confirm_btn = QPushButton("시험 레시피 확정")
+        self.confirm_btn.setEnabled(False)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setMaximumWidth(140)
+        self.progress.setMaximumHeight(14)
+        self.progress.setTextVisible(False)
+        self.progress.setVisible(False)
+        self.state_badge = StatusBadge()
+        self.message = QLabel("")
+        self.message.setWordWrap(True)
+        theme.muted(self.message)
+        self.log_section: Collapsible | None = None
+
+        setup, sl = theme.card(spacing=8)
+        setup.setMinimumWidth(LEFT_MIN_WIDTH)
+        sl.addWidget(self.title_label)
+        sl.addWidget(self.description)
+        sl.addWidget(self.steps)
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        top.addWidget(QLabel("시험 레시피"))
+        top.addWidget(self.recipe_combo, 1)
+        top.addWidget(self.new_id_edit)
+        top.addWidget(self.new_btn)
+        sl.addLayout(top)
+        sl.addWidget(self.tabs, 1)
+        sl.addWidget(self.notice)
+        brow = QHBoxLayout()
+        brow.setSpacing(8)
+        brow.addWidget(self.generate_btn)
+        brow.addWidget(self.confirm_btn)
+        brow.addWidget(self.progress)
+        brow.addWidget(self.state_badge)
+        brow.addStretch(1)
+        sl.addLayout(brow)
+        sl.addWidget(self.message)
+        self._log_holder = QVBoxLayout()
+        self._log_holder.setContentsMargins(0, 0, 0, 0)
+        sl.addLayout(self._log_holder)
+
+        # ---------------------------------------------------------- 오른쪽: 3D 미리보기·메쉬 검사
+        self.viewer = MeshViewer()
+        self.viewer.canvas.empty_text = empty_text("3D 모델이")
+        self.view_title = QLabel("")                    # 지금 3D에 보이는 것(케이스·레시피·시험기)
+        self.view_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # 긴 글이 오른쪽 폭을 넓히지 않게
+        theme.muted(self.view_title)
+        self.model_combo = QComboBox()                  # 미리보기 모델이 여럿일 때만 보인다
+        self.model_combo.setVisible(False)
+        self.model_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.model_combo.setMinimumContentsLength(22)
+        self.deck_btn = QPushButton("덱 폴더 열기")
+        self.deck_btn.setEnabled(False)
+        self.deck_btn.setToolTip("지금 보이는 모델의 해석 입력(.k) 폴더를 엽니다.")
+        self.view_tabs = QTabWidget()
+        self.view_tabs.addTab(self.viewer, "3D")
+        view, vl = theme.card(spacing=8)
+        vh = QHBoxLayout()
+        vt = QLabel("3D 미리보기")
+        vt.setObjectName("cardTitle")
+        vh.addWidget(vt)
+        vh.addWidget(self.view_title, 1)
+        vh.addWidget(self.model_combo)
+        vh.addWidget(self.deck_btn)
+        vl.addLayout(vh)
+        vl.addWidget(self.view_tabs, 1)
+        self.check_summary = QLabel("검사 결과 없음")
+        self.check_summary.setWordWrap(True)
+        theme.muted(self.check_summary)
+        self.check_table = theme.Table(CHECK_COLUMNS, empty_text("검사 결과가"))
+        self.check_table.setMinimumHeight(110)
+        self.issue_list = QListWidget()                 # 실패 위치(누르면 강조·안내)
+        self.issue_list.setMaximumHeight(72)
+        self.issue_guide = QLabel("")
+        self.issue_guide.setWordWrap(True)
+        self.issue_guide.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.issue_field_btn = QPushButton("고칠 칸으로")
+        self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸으로 이동합니다.")
+        self.issue_clear_btn = QPushButton("강조 해제")
+        self._issue_row = QHBoxLayout()
+        self._issue_row.setContentsMargins(0, 0, 0, 0)
+        self._issue_row.setSpacing(6)
+        self._issue_row.addWidget(self.issue_field_btn)
+        self._issue_row.addWidget(self.issue_clear_btn)
+        self._issue_row.addStretch(1)
+        self.issue_bar = QWidget()
+        self.issue_bar.setLayout(self._issue_row)
+        for w in (self.issue_list, self.issue_guide, self.issue_bar):
+            w.setVisible(False)
+        checks, cl = theme.card("메쉬 검사", spacing=6)
+        cl.addWidget(self.check_summary)
+        cl.addWidget(self.check_table, 1)
+        cl.addWidget(self.issue_list)
+        cl.addWidget(self.issue_guide)
+        cl.addWidget(self.issue_bar)
+        right = QSplitter(Qt.Vertical)
+        right.setChildrenCollapsible(False)
+        right.addWidget(view)
+        right.addWidget(checks)
+        right.setSizes([520, 360])
+        self.split = QSplitter(Qt.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(setup)
+        self.split.addWidget(right)
+        self.split.setSizes(list(SPLIT_SIZES))
+        self._user_split = False                        # 사용자가 가운데 경계를 끌면 그 폭을 지킨다
+        self.split.splitterMoved.connect(lambda *_a: setattr(self, "_user_split", True))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.addWidget(self.split, 1)
+
+        self.deck_btn.clicked.connect(self._open_deck)
+        self.steps.changed.connect(self.sync_primary)
+        for b in (self.generate_btn, self.confirm_btn):
+            b.installEventFilter(self)
+        self.sync_primary()
+
+    # ================================================================ 슬롯
+    def add_tab(self, key: str, widget: QWidget, label: str | None = None) -> int:
+        """하위 탭 칸을 채운다. 공통 순서(`TAB_ORDER`) 자리에 끼우고 이름은 공통 이름(`TAB_LABELS`)."""
+        rank = TAB_ORDER.index(key)
+        pos = sum(1 for k in self._tab_keys if TAB_ORDER.index(k) < rank)
+        self._tab_keys.insert(pos, key)
+        return self.tabs.insertTab(pos, widget, label or TAB_LABELS[key])
+
+    def tab_index(self, key: str) -> int:
+        """하위 탭 칸의 위치(없으면 -1)."""
+        return self._tab_keys.index(key) if key in self._tab_keys else -1
+
+    def tab_keys(self) -> tuple[str, ...]:
+        return tuple(self._tab_keys)
+
+    def show_tab(self, key: str) -> None:
+        i = self.tab_index(key)
+        if i >= 0:
+            self.tabs.setCurrentIndex(i)
+
+    def set_tab_count(self, key: str, n: int) -> None:
+        """탭 이름 뒤에 개수(예: '확정 목록 (2)')."""
+        i = self.tab_index(key)
+        if i >= 0:
+            self.tabs.setTabText(i, f"{TAB_LABELS[key]} ({n})")
+
+    def set_side_view(self, widget: QWidget, label: str) -> int:
+        """3D 옆 보조 보기 탭(굽힘 '단면', 소형충격 '변수 도식')."""
+        return self.view_tabs.addTab(widget, label)
+
+    def set_log(self, widget: QWidget, title: str = "진행 로그") -> Collapsible:
+        """버튼 줄 아래 접힌 진행 로그(미리보기 실행 이벤트 등)."""
+        self.log_section = Collapsible(title, widget, expanded=False)
+        self._log_holder.addWidget(self.log_section)
+        return self.log_section
+
+    def add_issue_button(self, button: QPushButton) -> None:
+        """실패 위치 줄에 시험 전용 버튼을 더한다([고칠 칸으로]·[강조 해제] 뒤)."""
+        self._issue_row.insertWidget(self._issue_row.count() - 1, button)
+
+    # ================================================================ 표시 도우미
+    def say(self, text: str, tone: str = "neutral") -> None:
+        say(self.message, text, tone)
+
+    def set_busy(self, on: bool) -> None:
+        self.progress.setVisible(bool(on))
+
+    def show_notice(self, parts: Sequence[str]) -> None:
+        """재확정 안내 띠(비우면 숨김)."""
+        self.notice.setText(" ".join(p for p in parts if p))
+        self.notice.setVisible(any(parts))
+
+    def set_deck_dir(self, path: Path | None) -> None:
+        """[덱 폴더 열기]가 열 폴더(없으면 꺼짐)."""
+        self._deck_dir = Path(path) if path is not None else None
+        self.deck_btn.setEnabled(self._deck_dir is not None)
+
+    def _open_deck(self) -> None:
+        if self._deck_dir is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._deck_dir)))
+
+    def show_checks(self, summary: str | None, rows: Sequence[CheckRow]) -> None:
+        """메쉬 검사 표(항목/결과/값/기준/상세)와 요약 줄. 실패 행은 빨간 바탕. summary None = 결과 없음."""
+        t = self.check_table
+        t.setRowCount(len(rows))
+        for r, c in enumerate(rows):
+            for col, v in enumerate((c.label, "통과" if c.passed else "실패", c.value, c.limit, c.detail)):
+                it = QTableWidgetItem(str(v))
+                it.setToolTip(str(v))
+                it.setData(Qt.UserRole, c.name)
+                if not c.passed:
+                    it.setBackground(QColor(_FAIL_BG))
+                    it.setForeground(QColor(_FAIL_FG))
+                t.setItem(r, col, it)
+        bad = sum(1 for c in rows if not c.passed)
+        if summary is None and not rows:
+            self.check_summary.setText("검사 결과 없음")
+            theme.set_tone(self.check_summary, "")
+        else:
+            head = (f"검사 {len(rows)}개 전부 통과" if not bad else f"검사 실패 {bad}건 / {len(rows)}개")
+            say(self.check_summary, head + (f" · {summary}" if summary else ""), "danger" if bad else "success")
+        QTimer.singleShot(0, self._check_widths)
+
+    def _check_widths(self) -> None:
+        hh = self.check_table.horizontalHeader()
+        for c, w in enumerate(_CHECK_WIDTHS):
+            hh.resizeSection(c, w)
+
+    def show_issue_widgets(self, on: bool) -> None:
+        for w in (self.issue_list, self.issue_guide, self.issue_bar):
+            w.setVisible(bool(on))
+
+    # ================================================================ 주 버튼(다음 단계 하나만 파랗게)
+    def sync_primary(self) -> None:
+        st = self.steps.states
+        nxt = self.generate_btn if st[1] != DONE else self.confirm_btn if st[2] != DONE else None
+        for b in (self.generate_btn, self.confirm_btn):
+            role = "primary" if (b is nxt and b.isEnabled()) else "secondary"
+            if b.property("role") != role:
+                theme.set_role(role, b)
+
+    def resizeEvent(self, event: QEvent) -> None:
+        """왼쪽·오른쪽 폭을 두 시험 같은 비율(`SPLIT_SIZES`)로 — 칸 내용(크기 힌트)에 따라 달라지지 않게."""
+        super().resizeEvent(event)
+        total = sum(self.split.sizes())
+        if not self._user_split and total > 0:
+            left = round(total * SPLIT_SIZES[0] / sum(SPLIT_SIZES))
+            self.split.setSizes([left, total - left])
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.EnabledChange and obj in (self.generate_btn, self.confirm_btn):
+            self.sync_primary()
+        return super().eventFilter(obj, event)
+
+    # ================================================================ 2. 모델 페이지와 주고받기(기본 = 할 일 없음)
+    def reload_project(self) -> None:
+        """프로젝트를 다시 읽는다(편집 중 값은 먼저 저장하거나 지키는 것은 패널 몫)."""
+
+    def packages_changed(self) -> None:
+        """PKG 목록이 바뀌었다(가져온 모델 연결 등)."""
+
+    def package_saved(self) -> tuple[str, ...]:
+        """[PKG 저장] 뒤: 재확정이 필요한 대상(케이스·레시피)."""
+        return ()
+
+    def refresh_steps(self) -> None:
+        """단계 표시줄·배지를 다시 계산한다(① PKG는 `PanelContext.pkg_step`)."""
+
+    @property
+    def unsaved(self) -> bool:
+        """아직 프로젝트에 저장되지 않은 편집이 있다."""
+        return False
+
+    def run_panels(self) -> list[Any]:
+        """이 패널의 실행 진행 위젯(RunPanel, 실행 이벤트를 받는다)."""
+        return []
+
+
+def load_tab_widgets(loads: QWidget) -> tuple[QWidget, QPushButton, QLabel]:
+    """'케이스별 하중' 탭(두 시험 같은 모양): 하중 표(`CaseLoadTable`) + [하중 저장] + 메시지 줄."""
+    tab = QWidget()
+    lay = QVBoxLayout(tab)
+    lay.setContentsMargins(0, 8, 0, 0)
+    lay.addWidget(loads, 1)
+    save = QPushButton("하중 저장")
+    save.setEnabled(False)
+    save.setToolTip("바꾼 속도·질량·종료 시간만 케이스에 저장합니다(시험 레시피와 무관, 재확정 불필요).")
+    msg = QLabel("")
+    msg.setWordWrap(True)
+    theme.muted(msg)
+    row = QHBoxLayout()
+    row.addWidget(save)
+    row.addWidget(msg, 1)
+    lay.addLayout(row)
+    return tab, save, msg
+
+
+def pkg_step_or_todo(ctx: PanelContext | None) -> tuple[str, ...] | None:
+    """페이지가 준 ① PKG 상태(없으면 None)."""
+    if ctx is None or ctx.pkg_step is None:
+        return None
+    try:
+        return ctx.pkg_step()
+    except Exception:  # noqa: BLE001 - 단계 표시는 보조
+        return (TODO, "PKG 탭에서 저장")
+
+
+__all__ = ["BADGES", "FIELD_WIDTH", "LEFT_MIN_WIDTH", "SIDE_NAMES", "TAB_LABELS", "TAB_ORDER", "CheckRow",
+           "PanelContext", "StatusBadge", "TestPanelFrame", "ask", "empty_text", "fmt_value", "load_tab_widgets",
+           "pkg_step_or_todo", "say", "side_label", "stale_notice"]
