@@ -104,3 +104,15 @@ def test_monitor_shows_search_shift_line_per_stage(make_window, project):
     assert "탐색 범위" in panel.log.toPlainText()
     panel.set_run("r2")
     assert not panel.search_label.isVisibleTo(panel) and panel.search_label.text() == ""
+
+
+def test_window_fits_small_screen_and_tabs_map_to_pages(make_window, project, qapp):
+    """탭 페이지가 스크롤 영역 안에 있어 창을 노트북 화면(1280×720)보다 작게 줄일 수 있다. 탭 API는 페이지 기준."""
+    win = make_window(project.app())
+    assert win.minimumSizeHint().height() <= 720 and win.minimumSizeHint().width() <= 1280
+    win.resize(1280, 700)
+    qapp.processEvents()
+    assert win.height() <= 720
+    mon = win.pages["monitor"]
+    win.tabs.setCurrentWidget(mon)
+    assert win.tabs.currentWidget() is mon and win.tabs.widget(win.tabs.indexOf(mon)) is mon

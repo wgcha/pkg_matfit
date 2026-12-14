@@ -9,7 +9,8 @@ from typing import Callable
 import shiboken6
 from PySide6.QtCore import QCoreApplication, QEvent, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMainWindow, QScrollArea, QTabWidget, QVBoxLayout,
+                               QWidget)
 
 from ap_pkg_matfit.application.events import MessageCode
 from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
@@ -49,6 +50,40 @@ def wait_deferred_windows() -> None:
                 t.wait()
 
 
+class PageTabs(QTabWidget):
+    """탭 페이지를 스크롤 영역에 넣는다. 페이지 최소 크기가 화면보다 커도 창을 화면에 맞게 줄일 수 있고(노트북 화면에서
+    5번 탭 오른쪽 아래 파라미터 카드 등이 화면 밖으로 밀리지 않음), 넘치는 부분만 스크롤한다.
+    `setCurrentWidget`·`currentWidget`·`indexOf`·`widget`은 스크롤 영역이 아니라 페이지 기준으로 그대로 쓴다."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._outer: dict[QWidget, QScrollArea] = {}
+
+    def add_page(self, page: QWidget, title: str) -> int:
+        sa = QScrollArea()
+        sa.setObjectName("pageScroll")
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.NoFrame)
+        sa.setWidget(page)
+        self._outer[page] = sa
+        return self.addTab(sa, title)
+
+    def _inner(self, w: QWidget | None) -> QWidget | None:
+        return w.widget() if isinstance(w, QScrollArea) and w.widget() in self._outer else w
+
+    def setCurrentWidget(self, w: QWidget) -> None:  # noqa: N802 (Qt 이름)
+        super().setCurrentWidget(self._outer.get(w, w))
+
+    def currentWidget(self) -> QWidget | None:  # noqa: N802
+        return self._inner(super().currentWidget())
+
+    def indexOf(self, w: QWidget) -> int:  # noqa: N802
+        return super().indexOf(self._outer.get(w, w))
+
+    def widget(self, i: int) -> QWidget | None:
+        return self._inner(super().widget(i))
+
+
 class MainWindow(QMainWindow):
     project_open_requested = Signal(str)
 
@@ -73,12 +108,12 @@ class MainWindow(QMainWindow):
             "monitor": MonitorPage(app, auto), "report": ReportPage(app), "fit": fit, "auto": auto,
         }
         self.tab_keys = tuple(k for k, _ in TABS)
-        self.tabs = QTabWidget()
+        self.tabs = PageTabs()
         self.tabs.setObjectName("mainTabs")
         self.tabs.setDocumentMode(True)
         for key, title in TABS:
             self.pages[key].setObjectName(f"page_{key}")
-            self.tabs.addTab(self.pages[key], title)
+            self.tabs.add_page(self.pages[key], title)
         body = QWidget()
         body.setObjectName("appBody")
         bl = QVBoxLayout(body)
