@@ -219,6 +219,30 @@ def test_closed_window_is_destroyed_and_leaves_no_live_timer(qapp, make_window, 
     assert not shiboken6.isValid(win) and not shiboken6.isValid(chart)
 
 
+def test_closed_window_releases_its_python_objects(qapp, project):
+    """지운 창의 파이썬 객체(페이지·그래프·앱 서비스)도 풀린다. 상태 조회 브리지가 창의 자식이 아니면 창을 지운 뒤에도 브리지가
+    남고, 거기 연결된 람다(창을 잡음)를 C++ 연결이 쥐고 있어 GC가 순환을 끊지 못한다 — 프로젝트를 바꿀 때마다 닫은 창의 객체가
+    수만 개씩 쌓여 전체 GC가 1초를 넘게 길어졌다(이벤트 루프 응답 시험이 전체 실행에서만 실패한 원인)."""
+    import gc
+    import weakref
+
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    win = MainWindow(project.app(), poll_interval_ms=50)
+    win.show()
+    qapp.processEvents()
+    refs = [weakref.ref(o) for o in (win, win.event_bridge, win.pages["monitor"].panel.overlay.figure)]
+    win.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert not shiboken6.isValid(win)
+    del win
+    gc.collect()
+    assert [r() for r in refs] == [None, None, None]
+
+
 class _JobOwner(QObject):
     """패널 흉내: 배경 작업(QThread)을 자식으로 갖고, 끝난 작업의 결과 처리(UI 스레드, 큐 연결)가 다음 작업을 이어 시작한다
     (소형충격 [시험 레시피 확정]의 미리보기 → 확정)."""

@@ -75,6 +75,12 @@ class RecipeConfirmList(QWidget):
         self._overrides: dict[str, bool] = {}       # 사용자가 바꾼 체크(케이스 → 체크)
         self._filling = False
         self.table = theme.Table(CONFIRM_COLUMNS, "확정된 시험 레시피가 없습니다.")
+        # 표를 다 채운 뒤(다음 이벤트 루프) 열 폭을 맞춘다. 자식 타이머라 목록과 함께 지워진다 — QTimer.singleShot(0, self,
+        # 함수)는 그 전에 self가 지워지면 PySide가 함수를 놓지 않아 목록(과 그것이 잡은 창의 파이썬 객체)이 끝까지 남는다.
+        self._widths_timer = QTimer(self)
+        self._widths_timer.setSingleShot(True)
+        self._widths_timer.setInterval(0)
+        self._widths_timer.timeout.connect(self._widths)
         self.targets_title = QLabel(TARGETS_TITLE)
         self.targets_title.setObjectName("cardTitle")
         self.targets = QListWidget()
@@ -130,7 +136,7 @@ class RecipeConfirmList(QWidget):
                 it = QTableWidgetItem(v)
                 it.setToolTip(v)
                 t.setItem(i, c, it)
-        QTimer.singleShot(0, self, self._widths)
+        self._widths_timer.start()
         self._frame.set_tab_count("confirmed", len(rows))
         self.refresh_targets()
 

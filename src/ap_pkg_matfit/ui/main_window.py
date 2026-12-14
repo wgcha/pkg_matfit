@@ -99,7 +99,10 @@ class MainWindow(QMainWindow):
         self.app = app
         self.setWindowTitle(f"AP PKG MatFit - {app.project_root}")
         self.resize(1280, 820)
-        self.event_bridge = EventBridge(app.run_service, poll_interval_ms)
+        # 상태 조회 브리지는 창의 자식: 창과 함께 지워진다. 부모가 없으면 창을 지운 뒤에도 브리지가 남고, 거기 연결된
+        # 람다(창을 잡음)를 C++ 연결이 쥐고 있어 파이썬 GC가 순환을 끊지 못한다 — 닫은 창마다 페이지·그래프·앱 서비스의
+        # 파이썬 객체(수만 개)가 프로세스 끝까지 남아 전체 GC가 점점 길어진다(이벤트 루프가 1초 넘게 멈춤).
+        self.event_bridge = EventBridge(app.run_service, poll_interval_ms, self)
         env = EnvPage(app, app_factory=app_factory)
         fit, auto = FitPage(app), AutoPage(app)
         self.pages = {

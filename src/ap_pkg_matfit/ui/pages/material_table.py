@@ -103,6 +103,12 @@ class MaterialTable(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        # 편집 중인 칸의 표를 신호 안에서 다시 만들지 않게 범위 표 갱신은 다음 이벤트 루프로 미룬다. 자식 타이머라 표와 함께
+        # 지워진다(QTimer.singleShot(0, self, 함수)는 그 전에 self가 지워지면 PySide가 함수를 놓지 않아 객체가 남는다).
+        self._bounds_timer = QTimer(self)
+        self._bounds_timer.setSingleShot(True)
+        self._bounds_timer.setInterval(0)
+        self._bounds_timer.timeout.connect(self.refresh_bounds)
         self.table = theme.Table(["재료 키", "모델", *(h for _p, h, _s in COLUMNS)], "패키지 재료가 없습니다.")
         self.table.verticalHeader().setDefaultSectionSize(30)
         # theme.Table은 읽기 전용·행 선택이 기본이다: 칸 단위로 고치게 연다(두 번 누르기·F2·바로 입력)
@@ -404,12 +410,12 @@ class MaterialTable(QWidget):
                 lo = float(lo_t) if lo_t else (cur[1].lower if cur else float("nan"))
                 hi = float(hi_t) if hi_t else (cur[1].upper if cur else float("nan"))
             except ValueError:
-                QTimer.singleShot(0, self, self.refresh_bounds)   # 편집 중인 칸의 표를 신호 안에서 다시 만들지 않는다
+                self._bounds_timer.start()
                 return
             self._manual[key] = (lo, hi)
             self._user_bounds[key] = (lo, hi)
         self._user_edit()
-        QTimer.singleShot(0, self, self.refresh_bounds)   # 편집 중인 칸의 표를 신호 안에서 다시 만들지 않는다
+        self._bounds_timer.start()
 
     def set_bound(self, key: str, lower: str, upper: str) -> None:
         """테스트·자동화용: 하한·상한 칸 입력(빈 문자열 둘 = 자동으로)."""

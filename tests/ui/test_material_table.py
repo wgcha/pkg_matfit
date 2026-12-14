@@ -124,3 +124,26 @@ def test_unsaved_bounds_edit_marks_pkg_dirty_and_survives_reload(make_window, pr
     assert mt.key_bounds()[key][1].source == "auto" and mp.unsaved
     assert ps.load().manual_bounds()[key] == (1.1e5, 1.5e5)
     assert mp.save_package() and key not in ps.load().manual_bounds() and not mt.dirty
+
+
+def test_deleted_table_is_released_before_deferred_bounds_refresh(qapp, project):
+    """범위 칸을 고친 뒤 미룬 범위 표 갱신(다음 이벤트 루프)이 돌기 전에 표가 지워져도 표의 파이썬 객체가 남지 않는다
+    (표의 자식 타이머로 미룬다). QTimer.singleShot(0, self, 함수)는 그 전에 self가 지워지면 PySide가 함수를 놓지 않아
+    표(와 그것을 가진 창의 객체)가 끝까지 남았다 — UI 시험 동안 쌓여 전체 GC가 1초를 넘게 길어졌다."""
+    import gc
+    import weakref
+
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    t = MaterialTable()
+    t.set_bounds_context(project.app().project_service.material_specs(), {})
+    t.set_rows([("emc", "plastic")], {})
+    key = next(iter(t.key_bounds()))
+    t.set_bound(key, "1000", "5000")                    # 미룬 갱신이 걸린다
+    ref = weakref.ref(t)
+    t.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    del t
+    qapp.processEvents()
+    gc.collect()
+    assert ref() is None

@@ -68,8 +68,8 @@ class EventBridge(QObject):
     _watch_requested = Signal(str, int)
     _shutdown_requested = Signal()
 
-    def __init__(self, run_service: RunService, interval_ms: int = 500) -> None:
-        super().__init__()
+    def __init__(self, run_service: RunService, interval_ms: int = 500, parent: QObject | None = None) -> None:
+        super().__init__(parent)
         self._run_id: str | None = None
         self._last_seq = 0
         self._stopped = False
