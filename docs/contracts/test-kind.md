@@ -92,7 +92,10 @@ INVALID_INPUT으로 거절 — 방향을 몰래 바꾸지 않는다, `last_unmat
 cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 
 시험 레시피 삭제(시험기 `RigRecipeService.delete(recipe_id)`, 2단계 [조건 삭제]): 미확정 초안은 바로, 확정본은 그 레시피
-(어느 해시든)에 연결된 케이스가 없을 때만 지운다 — 있으면 INVALID_INPUT, 사유에 연결 케이스 목록. 지우는 것은
+(어느 해시든)에 연결된 케이스가 없을 때만 지운다 — 있으면 INVALID_INPUT, 사유에 연결 케이스 목록. 끝나지 않았거나
+이어서 실행할 수 있는(재시도 가능 오류로 실패) 실행의 동결 계획(`RunPlan.rig_recipes`)이 그 레시피의 확정 스냅샷을 쓰면
+지우지 않는다 — worker가 실행 중에 스냅샷 파일을 읽기 때문(INVALID_INPUT, 사유에 실행 id 목록,
+`RunService.runs_using_snapshot(plan_field, recipe_id)`, bootstrap이 `RigRecipeService.attach_run_usage`로 붙인다). 지우는 것은
 `test_recipes/<id>/` 폴더 하나와 목록(`index.json`)의 그 ID뿐이고, `ProjectFiles.remove_dir(rel, within)`가 실제 경로가
 `within` 안의 하위 폴더인지(링크·`..` 거부) 확인한 뒤에만 지운다.
 

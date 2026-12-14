@@ -15,7 +15,7 @@ from ap_pkg_matfit.domain.rig import RigScene
 
 from ._codec import decode
 from ._snapshot import load_plan, run_dir, write_snapshot
-from .events import MessageCode, NewEvent, RunEvent, RunStatus
+from .events import TERMINAL, MessageCode, NewEvent, RunEvent, RunStatus
 from .pipeline import RunCheckpoint, lock_confirmation_path, manual_lock_stages, wave_of_checkpoint
 from .ports import (
     Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary,
@@ -28,6 +28,12 @@ from .registry import Registry
 __all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves"]
 
 _RETRYABLE = {str(ErrorCode.LICENSE_UNAVAILABLE), str(ErrorCode.SOLVER_TIMEOUT)}
+
+
+def _unfinished(s: RunSummary) -> bool:
+    """끝나지 않았거나(대기·실행 중·라이선스 대기·중단·Lock 확정 대기) 이어서 실행할 수 있는(`resume`이 받는 실패) 실행."""
+    status = RunStatus(str(s.status))
+    return status not in TERMINAL or (status == RunStatus.FAILED and s.error_code in _RETRYABLE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +223,22 @@ class RunService:
 
     def list_runs(self) -> Sequence[RunSummary]:
         return self._store.list_runs()
+
+    def runs_using_snapshot(self, plan_field: str, recipe_id: str) -> tuple[str, ...]:
+        """끝나지 않았거나 이어서 실행할 수 있는 실행 가운데, 동결 계획의 `plan_field`(시험 레시피 연결의 스냅샷 칸, 예:
+        `rig_recipes`)에 `recipe_id`의 확정 스냅샷이 실린 실행 id(제출 순). 그런 실행은 worker가 실행 중에 그 레시피
+        폴더의 스냅샷 파일을 읽는다(레시피를 지우면 NOT_FOUND로 실패). 동결 계획을 읽지 못하는 실행은 건너뛴다."""
+        out = []
+        for s in self.list_runs():
+            if not _unfinished(s):
+                continue
+            try:
+                plan = self._frozen_plan(s.run_id)
+            except MatfitError:
+                continue
+            if any(getattr(r, "recipe_id", None) == recipe_id for r in getattr(plan, plan_field, ())):
+                out.append(s.run_id)
+        return tuple(out)
 
     def model_preview(self, run_id: RunId, model_id: str) -> "ModelPreview":
         """읽기 전용 조회: 실행 스냅샷의 계획으로 모델 메쉬를 다시 만들어 표시용 배열을 돌려준다(쓰기 없음)."""

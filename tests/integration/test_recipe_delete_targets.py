@@ -85,6 +85,70 @@ def test_delete_confirmed_recipe_only_when_no_case_links_it(tmp_path):
     assert not (app.project_root / "test_recipes" / "chit_rear_comp").exists()
 
 
+def test_delete_refuses_recipe_used_by_unfinished_run(tmp_path):
+    """케이스 연결을 옮겼어도 끝나지 않은(이어서 실행할 수 있는) 실행의 동결 계획이 그 확정 스냅샷을 쓰면 지우지 않는다:
+    worker가 실행 중에 스냅샷 파일(recipe.json·rig_fixed.k)을 읽어, 지우면 그 실행이 NOT_FOUND로 실패한다.
+    끝난 실행(성공·취소·재시도할 수 없는 실패)은 막지 않는다. 사유에 실행 id."""
+    import sqlite3
+
+    from ap_pkg_matfit.application.events import RunStatus
+    from ap_pkg_matfit.application.run_service import RunRequest
+
+    fx = make_chit_project(tmp_path)
+    app = fx.app()
+    rr, ps, runs = app.rig_recipes, app.project_service, app.run_service
+    done = runs.submit(RunRequest("recipe", fx.recipe_path))
+    assert app.worker.run_once() == done
+    queued = runs.submit(RunRequest("recipe", fx.recipe_path))
+    r2 = rr.confirm(_draft(rr, "alt_rear"))
+    ps.link_rig_recipe(list(pt.CHIT_CASE_IDS), r2.recipe_id, r2.recipe_hash)     # 케이스 연결은 다른 레시피로
+    assert rr.linked_cases("chit_rear_comp") == ()
+    assert runs.runs_using_snapshot("rig_recipes", "chit_rear_comp") == (queued,)
+    assert runs.runs_using_snapshot("rig_recipes", "alt_rear") == ()
+    old = rr.confirmed("chit_rear_comp")
+    snap = app.project_root / RIG_LINK.snapshot_file(old.recipe_id, old.recipe_hash)
+
+    def refused() -> str:
+        with pytest.raises(MatfitError) as e:
+            rr.delete("chit_rear_comp")
+        assert e.value.code == ErrorCode.INVALID_INPUT and snap.is_file()
+        return e.value.message
+
+    msg = refused()
+    assert queued in msg and done not in msg, msg
+    # 재시도할 수 있는 실패(이어서 실행 가능)도 막고, 그렇지 않은 실패는 막지 않는다
+    con = sqlite3.connect(app.project_root / ".runtime" / "runs.sqlite3")
+    with con:
+        con.execute("UPDATE runs SET status=?, error_code=? WHERE run_id=?",
+                    (RunStatus.FAILED.value, str(ErrorCode.SOLVER_TIMEOUT), queued))
+    assert queued in refused()
+    with con:
+        con.execute("UPDATE runs SET error_code=? WHERE run_id=?", (str(ErrorCode.MESH_INVALID), queued))
+    con.close()
+    assert runs.runs_using_snapshot("rig_recipes", "chit_rear_comp") == ()
+    assert rr.delete("chit_rear_comp").confirmed and not snap.exists()
+
+
+def test_delete_refusal_for_unfinished_run_clears_when_run_ends(tmp_path):
+    """대기 실행이 그 레시피를 쓰는 동안은 지우지 않고, 그 실행이 끝나면(스냅샷을 그대로 읽어 성공) 지울 수 있다."""
+    from ap_pkg_matfit.application.events import TERMINAL
+    from ap_pkg_matfit.application.run_service import RunRequest
+
+    fx = make_chit_project(tmp_path)
+    app = fx.app()
+    rr, ps, runs = app.rig_recipes, app.project_service, app.run_service
+    rid = runs.submit(RunRequest("recipe", fx.recipe_path))
+    r2 = rr.confirm(_draft(rr, "alt_rear"))
+    ps.link_rig_recipe(list(pt.CHIT_CASE_IDS), r2.recipe_id, r2.recipe_hash)
+    with pytest.raises(MatfitError):
+        rr.delete("chit_rear_comp")
+    assert app.worker.run_once() == rid
+    st = runs.status(rid)
+    assert st.status in TERMINAL and st.error_code != str(ErrorCode.NOT_FOUND), st
+    assert all("NOT_FOUND" not in (e.detail or "") for e in runs.events(rid, 0))
+    assert rr.delete("chit_rear_comp").confirmed
+
+
 def test_delete_never_follows_a_link_out_of_the_recipes_folder(tmp_path):
     app, rr, _ps = _chit(tmp_path)
     outside = tmp_path / "outside"

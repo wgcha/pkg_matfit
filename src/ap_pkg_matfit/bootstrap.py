@@ -193,6 +193,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     launcher: WorkerLauncher | None = (ov.worker_launcher or local_launcher) if ov.launch_worker else None
     runs = RunService(registry, files, store, catalog, YamlJsonRecipeReader(files), projects, clock,
                       default_profile=profile, launcher=launcher, project_root=str(root), links=links)
+    # 시험 레시피 삭제 거절: 끝나지 않은 실행의 동결 계획이 그 확정 스냅샷을 쓰면(worker가 실행 중에 읽는다)
+    rig_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(RIG_LINK.plan_field), rid))
     bend_recipes = BendRecipeService(files, registry, runs, projects)
     links.attach(BEND_LINK.kind, bend_recipes)
     approvals = ApprovalService(files, store, registry, catalog, clock)

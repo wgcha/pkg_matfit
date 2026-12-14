@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -383,6 +383,11 @@ class RigRecipeService:
         self._io = io
         self._projects = projects
         self.last_unmatched: tuple[str, ...] = ()   # 마지막 연결(link_confirmed): 그 방향 확정 레시피가 없어 남은 미연결 케이스
+        self._run_usage: Callable[[str], Sequence[str]] | None = None
+
+    def attach_run_usage(self, runs_using: Callable[[str], Sequence[str]]) -> None:
+        """레시피 id → 그 확정 스냅샷을 쓰는 끝나지 않은(이어서 실행할 수 있는) 실행 id(삭제 거절에 쓴다)."""
+        self._run_usage = runs_using
 
     # -------------------------------------------------------------- 조회
 
@@ -419,8 +424,10 @@ class RigRecipeService:
     def delete(self, recipe_id: str) -> RecipeSummary:
         """시험 레시피(CHIT 조건 하나) 삭제: 그 레시피 폴더(`test_recipes/<id>/`: 초안·확정 목록·스냅샷)만 지우고
         목록에서 뺀다. 미확정 초안은 바로 지우고, 확정본이 있어도 연결된 케이스가 없으면 지운다. 연결된 케이스가
-        있으면(어느 확정본이든) 지우지 않고 INVALID_INPUT(사유에 케이스 목록). 지울 폴더의 실제 경로가 프로젝트
-        `test_recipes/` 폴더 안인지 확인한 뒤 지운다(밖이면 INVALID_INPUT, 아무것도 지우지 않음). 없으면 NOT_FOUND.
+        있으면(어느 확정본이든) 지우지 않고 INVALID_INPUT(사유에 케이스 목록). 끝나지 않은(이어서 실행할 수 있는)
+        실행의 동결 계획이 이 레시피의 확정 스냅샷을 쓰면 지우지 않고 INVALID_INPUT(사유에 실행 목록) — worker가
+        실행 중에 스냅샷 파일(recipe.json·rig_fixed.k)을 읽는다. 지울 폴더의 실제 경로가 프로젝트 `test_recipes/`
+        폴더 안인지 확인한 뒤 지운다(밖·링크면 INVALID_INPUT, 아무것도 지우지 않음). 없으면 NOT_FOUND.
         반환 = 지우기 전 요약(확정본 수·초안 여부)."""
         _check_id(recipe_id)
         summary = next((s for s in self.list() if s.recipe_id == recipe_id), None)
@@ -430,6 +437,11 @@ class RigRecipeService:
         if linked:
             raise _invalid(f"시험 레시피 {recipe_id}에 연결된 케이스가 있어 삭제할 수 없다: {', '.join(linked)} — "
                            "'3. 시험 케이스·데이터'에서 그 케이스를 다른 시험 레시피에 연결한 뒤 지운다", "recipe_id")
+        runs = tuple(self._run_usage(recipe_id)) if self._run_usage is not None else ()
+        if runs:
+            raise _invalid(f"시험 레시피 {recipe_id}를 쓰는 끝나지 않은 실행이 있어 삭제할 수 없다: {', '.join(runs)} — "
+                           "'5. 실행·진행 상황'에서 그 실행이 끝나거나 취소된 뒤 지운다(실패했어도 이어서 실행할 수 있는 "
+                           "실행은 이 레시피가 필요하다)", "recipe_id")
         self._files.remove_dir(recipe_dir(recipe_id), RECIPES_DIR)
         ids = set(self._index())
         if recipe_id in ids:
