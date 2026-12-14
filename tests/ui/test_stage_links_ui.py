@@ -217,7 +217,7 @@ def test_bend_unsaved_jig_edits_survive_reload_triggers(make_window, project):
     win = make_window(app)
     mp = win.pages["model"]
     ps = app.project_service
-    spin = mp.jig_editor.spins["3point"]["support_span_mm"]
+    spin = mp.jig_editor.spins["bending.3point@1"]["support_span_mm"]
     spin.setValue(9.0)
     assert mp.unsaved and mp.bend_steps.states[1] == REDO and "미저장" in mp.bend_steps.text()
     # 위치 조건 변경(다시 읽기) → 편집을 먼저 저장하고 화면 값 유지
@@ -257,7 +257,7 @@ def test_bend_unsaved_jig_edits_survive_condition_delete_then_preview(make_windo
     ps = app.project_service
     win = make_window(app)
     mp = win.pages["model"]
-    spin = mp.jig_editor.spins["3point"]["support_span_mm"]
+    spin = mp.jig_editor.spins["bending.3point@1"]["support_span_mm"]
     spin.setValue(9.0)
     mp.jig_editor.loads.set_cell("bend_a_front", "velocity", "44")
     cond = mp.bend_conditions
@@ -281,7 +281,7 @@ def test_bend_unsaved_jig_edits_survive_case_delete_in_data_step(make_window, pr
     ps = app.project_service
     win = make_window(app)
     mp, data = win.pages["model"], win.pages["data"]
-    mp.jig_editor.spins["3point"]["support_span_mm"].setValue(9.0)
+    mp.jig_editor.spins["bending.3point@1"]["support_span_mm"].setValue(9.0)
     ps.delete_case("bend_a_rear")                        # 3단계 [삭제]: 서비스에서 지운 뒤 project_changed
     data.project_changed.emit()
     assert "저장하지 못해" not in mp.apply_message.text(), mp.apply_message.text()
@@ -297,7 +297,7 @@ def test_jig_editor_not_found_keeps_values_and_reloads_case_list(qapp, project):
     ps = app.project_service
     ed = JigEditor()
     ed.load(ps.load().cases)
-    ed.spins["3point"]["support_span_mm"].setValue(9.0)
+    ed.spins["bending.3point@1"]["support_span_mm"].setValue(9.0)
     ed.loads.set_cell("bend_a_front", "velocity", "44")
     real = ps.set_jig_overrides
     calls = []
@@ -314,7 +314,7 @@ def test_jig_editor_not_found_keeps_values_and_reloads_case_list(qapp, project):
         with pytest.raises(MatfitError):
             ed.apply(ps)
         assert [c.case_id for c in ed.cases] == [c.case_id for c in ps.load().cases]   # 목록만 다시 읽음
-        assert ed.spins["3point"]["support_span_mm"].value() == 9.0                     # 화면 값은 그대로
+        assert ed.spins["bending.3point@1"]["support_span_mm"].value() == 9.0                     # 화면 값은 그대로
         r = next(i for i, c in enumerate(ed.loads.cases) if c.case_id == "bend_a_front")
         assert ed.load_table.item(r, 2).text() == "44"
         ed.apply(ps)                                     # 다음 저장은 된다
@@ -344,7 +344,7 @@ def test_bend_load_edit_does_not_show_reconfirm_banner(make_window, project):
     assert mp.bend_steps.states[2] == DONE
     assert mp.flush_jig_edits("시험")
     assert app.bend_recipes.stale() == {} and br.stale_label.isHidden()
-    mp.jig_editor.spins["3point"]["support_span_mm"].setValue(9.0)      # 지그 치수는 재확정 대상
+    mp.jig_editor.spins["bending.3point@1"]["support_span_mm"].setValue(9.0)      # 지그 치수는 재확정 대상
     assert br.dirty and not br.stale_label.isHidden() and mp.bend_steps.states[2] == REDO
 
 

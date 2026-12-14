@@ -22,6 +22,7 @@ from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.search_bounds import check_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts
@@ -36,8 +37,7 @@ LSDYNA_SOLVER_REF = "lsdyna@1"
 VALIDATION_STAGE_ID = "validation"
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`)
 ROLE_SET_PREFIX = "role."
-# 역할 기반 검증의 비교 지표(시험 종류별): 굽힘 최대 하중, 충격 최대 힘. 높을수록 우세, 동률 허용 3 %.
-_ROLE_METRIC = {"bending": "max_load", "impact": "peak_force"}
+# 역할 기반 검증의 비교 지표는 시험 종류별(TestKind.role_metric: 굽힘 최대 하중, 충격 최대 힘). 높을수록 우세, 동률 허용 3 %.
 
 
 def in_comparison_set(case: CaseSpec, set_id: str) -> bool:
@@ -551,9 +551,9 @@ class RecipeCompiler:
                 members = [c for c in vcases if c.test_id == test]
                 if not members:
                     continue
-                kind = "impact" if test.startswith("impact") else "bending"
                 comparison_sets.append(ComparisonSet(
-                    set_id=f"{ROLE_SET_PREFIX}{test}", condition_id=test, metric=_ROLE_METRIC[kind], better="higher",
+                    set_id=f"{ROLE_SET_PREFIX}{test}", condition_id=test, metric=TEST_KINDS.resolve(test).role_metric,
+                    better="higher",
                     entries=tuple(RankEntry(c.case_id, None, None) for c in members), tie_tolerance=0.03))
             if vcases:
                 stages.append(StagePlan(

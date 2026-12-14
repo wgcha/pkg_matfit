@@ -392,7 +392,7 @@ def test_jig_edit_after_confirm_needs_reconfirm(make_window, project, pump):
     page = win.pages["model"]
     br = page.bend_recipe
     assert not br.confirm_btn.isEnabled()
-    sp = next(iter(page.jig_editor.spins["3point"].values()))
+    sp = next(iter(page.jig_editor.spins["bending.3point@1"].values()))
     sp.setValue(sp.value() + 1.0)
     assert br.confirm_btn.isEnabled() and not br.stale_label.isHidden()
     assert page.bend_steps.states[1:] == [REDO, REDO]

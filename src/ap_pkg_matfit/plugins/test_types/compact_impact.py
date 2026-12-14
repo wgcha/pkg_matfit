@@ -12,6 +12,7 @@ from types import MappingProxyType
 from ap_pkg_matfit.domain.curves import FailureRule, FlexureGeometry
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec
+from ap_pkg_matfit.domain.test_kinds import COMPACT_IMPACT
 from ap_pkg_matfit.domain.tests import (
     ChannelRequest, JigProfile, LoadSpec, MetricProfile, OutputRequest,
     TestSetup, apply_jig_overrides, validate_case,
@@ -25,7 +26,7 @@ JIG_PROFILES: Mapping[str, JigProfile] = MappingProxyType({
     ),
 })
 
-_KIND = "compact_impact"
+_KIND = COMPACT_IMPACT.jig_kind
 _LOAD_KEYS = ("velocity", "mass", "end_time")
 _CHANNELS = ("contact_force", "impactor_displacement")
 _METRICS = ("peak_force", "impulse", "rise_time", "contact_time",
@@ -68,7 +69,8 @@ def _impactor_issues(imp: ImpactorSpec | None) -> list[Issue]:
 
 
 class CompactImpact:
-    test_ref = "impact.compact@1"
+    kind = COMPACT_IMPACT  # 시험 종류 설명서(domain/test_kinds.py)
+    test_ref = COMPACT_IMPACT.test_id
 
     def validate(self, case: CaseSpec) -> Sequence[Issue]:
         issues = list(validate_case(case, test_ref=self.test_ref, profiles=JIG_PROFILES, kind=_KIND,

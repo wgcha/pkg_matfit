@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLis
                                QStackedWidget, QTabWidget, QTableWidgetItem, QWidget)
 
 from ap_pkg_matfit.application.run_service import RunRequest
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS, MeshViewer
@@ -35,6 +36,19 @@ from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 _CHECK_KO = {"unit_system": "단위계", "unique_ids": "ID 중복", "jacobian_positive": "Jacobian > 0",
              "aspect_ratio": "종횡비", "shared_interface_nodes": "접합 경계 절점", "span_symmetry": "스팬 대칭",
              "mid_span_gap": "가압 간극", "initial_penetration": "초기 관통", "contact_sets": "접촉 세트"}
+
+
+def _pending_panel(label: str) -> QWidget:
+    """전용 입력 화면이 아직 없는 시험의 2. 모델 하위 탭 자리."""
+    w = QWidget()
+    lay = theme.page_layout(w)
+    msg = QLabel(f"{label} 시험의 모델 입력 화면은 아직 없습니다. 케이스·하중 조건은 '3. 시험 케이스·데이터'에서 "
+                 "편집합니다.")
+    msg.setWordWrap(True)
+    theme.muted(msg)
+    lay.addWidget(msg)
+    lay.addStretch(1)
+    return w
 
 
 def draw_section(fig, s: dict[str, Any] | None) -> None:
@@ -281,11 +295,16 @@ class ModelPage(QWidget):
         self.import_panel.on_changed = lambda: (self.chit.reload_packages(), self.refresh_materials())
         self.sub_tabs = QTabWidget()
         self.pkg_tab_index = self.sub_tabs.addTab(pkg_page, "PKG")
-        self.bend_tab_index = self.sub_tabs.addTab(split, "3점굽힘")
-        self.impact_tab_index = self.sub_tabs.addTab(self.chit, "소형충격")
+        # 시험 탭 목록·이름 = 시험 종류 설명서(TEST_KINDS.model_tabs). 탭 내용은 키별 패널, 전용 패널이 아직 없는
+        # 시험은 안내 자리 탭(케이스·하중은 3번 탭에서 편집).
+        panels: dict[str, QWidget] = {"bending": split, "impact": self.chit}
+        tab_index: dict[str, int] = {}
+        for key, label in TEST_KINDS.model_tabs(include_legacy=True):
+            tab_index[key] = self.sub_tabs.addTab(panels.get(key) or _pending_panel(label), label)
+        self.bend_tab_index = tab_index["bending"]
+        self.impact_tab_index = tab_index["impact"]
         # 프로젝트에 든 시험 탭만 보이고, 없는 시험은 탭 줄 끝 [+ 시험]으로 켠다(reload_project가 맞춘다)
-        self.test_tabs = TestTabs(self.sub_tabs, app.project_service,
-                                  {"bending": self.bend_tab_index, "impact": self.impact_tab_index})
+        self.test_tabs = TestTabs(self.sub_tabs, app.project_service, tab_index)
         lay.addWidget(self.sub_tabs, 1)
         self._set_checks(None)
         if not self.picker.path() and self.picker.combo.count() > 1:

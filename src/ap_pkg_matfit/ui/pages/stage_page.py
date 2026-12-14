@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.scatter_service import representative_tag
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
@@ -26,12 +27,6 @@ from ap_pkg_matfit.ui.stage_model import (suggested_evaluations, ADAPTIVE_OPTIMI
 from ap_pkg_matfit.ui.view_models import describe_error, dump_recipe, load_recipe_dict, to_project_relative
 from ap_pkg_matfit.ui.widgets import FlowChart
 
-TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
-# 새 행·시험 변경 때 채우는 표시 기본값(레시피에 그대로 저장되며 사용자가 YAML에서 바꿀 수 있다)
-_TEST_DEFAULTS = {
-    "bending": ("bending_stiffness_v1", "bending_qualification_v1"),
-    "impact": ("impact_curve_damage_v1", "impact_qualification_v1"),
-}
 COLUMNS = ("ID", "시험", "케이스", "피팅 키", "평가 횟수", "게이트", "실행", "Lock 출력", "Lock 참조", "Lock 확정")
 C_ID, C_TEST, C_CASES, C_KEYS, C_EVALS, C_GATE, C_EXEC, C_LOCK, C_FROM, C_CONFIRM = range(len(COLUMNS))
 EXEC_LABELS = ("직렬", "병렬")
@@ -39,7 +34,10 @@ GATE_LABELS = {"stop": "중단", "continue_with_warning": "경고 후 계속"}
 
 
 def _defaults(test: str) -> tuple[str, str]:
-    return _TEST_DEFAULTS["impact" if test.startswith("impact") else "bending"]
+    """새 행·시험 변경 때 채우는 (목적함수, 게이트 프로필) 표시 기본값(TestKind). 레시피에 그대로 저장되며
+    사용자가 YAML에서 바꿀 수 있다."""
+    k = TEST_KINDS.resolve(test)
+    return k.objective, k.gate_profile
 
 
 class StagePage(QWidget):
@@ -540,7 +538,7 @@ class StagePage(QWidget):
     def add_stage(self) -> None:
         self.sync_from_table()
         prev = self.model.rows[-1] if self.model.rows else None
-        test = prev.test if prev else TESTS[0]
+        test = prev.test if prev else TEST_KINDS.ids()[0]
         obj, gate = _defaults(test)
         row = StageRow(stage_id=self.model.new_id(), test=test, cases=self.cases_for(test), material_keys=(),
                        max_evaluations=suggested_evaluations(0),          # 재료 키를 넣으면 변수 수 × 10으로 따라감
@@ -606,7 +604,7 @@ class StagePage(QWidget):
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                     it.setToolTip("두 번 누르면 체크로 고릅니다.")
                 t.setItem(i, c, it)
-            test = self._combo(TESTS, r.test)
+            test = self._combo(TEST_KINDS.ids(), r.test)       # 시험 목록 = 등록된 시험 종류
             test.setToolTip(f"목적함수 {r.objective} · 게이트 프로필 {r.gate_profile} · 최적화기 {r.optimizer}")
             t.setCellWidget(i, C_TEST, test)
             spin = QSpinBox()
@@ -846,4 +844,4 @@ class StagePage(QWidget):
             theme.set_tone(self.message, "success")
 
 
-__all__ = ["StagePage", "COLUMNS", "TESTS"]
+__all__ = ["StagePage", "COLUMNS"]
