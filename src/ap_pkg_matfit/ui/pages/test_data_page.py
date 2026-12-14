@@ -389,8 +389,9 @@ class TestDataPage(QWidget):
             spec = m.specimens[0].specimen_id if m.specimens else "spec_a"
             chit = test == "impact.chit@1"
             load = _LOAD_DEFAULTS["chit" if chit else "impact" if test.startswith("impact") else "bending"]
+            side = self._chit_default_side() if chit else "front"
             self._app.project_service.add_case(CaseSpec(cid, spec, test, _JIG_BY_TEST[test],  # type: ignore[arg-type]
-                                                        "rear" if chit else "front", None, "fit", load))
+                                                        side, None, "fit", load))
             note = self._app.project_service.recipe_joins_note()
             if chit:
                 note += self._link_only_recipe(cid)
@@ -401,6 +402,15 @@ class TestDataPage(QWidget):
         self.new_id.clear()
         self.refresh_cases(cid)
         self.project_changed.emit()
+
+    def _chit_default_side(self) -> str:
+        """새 chit 케이스 방향: 프로젝트의 확정 CHIT 레시피 방향이 하나로 정해지면 그 방향, 아니면 rear."""
+        recipes = getattr(self._app, "rig_recipes", None)
+        try:
+            sides = recipes.confirmed_sides() if recipes is not None else set()
+        except Exception:  # noqa: BLE001 - 기본값으로 진행
+            sides = set()
+        return next(iter(sides)) if len(sides) == 1 else "rear"
 
     def _link_only_recipe(self, cid: str) -> str:
         """확정 시험 레시피가 하나뿐이면 새 chit 케이스를 그 최신 확정본에 연결한다(여럿이면 안내만)."""

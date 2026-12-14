@@ -1165,6 +1165,7 @@ class ChitPanel(QWidget):
         pkg_stale = self._confirmed_pkg_stale()
         if self._confirmed is not None:
             same = (self._confirmed_values is not None and cm.same_values(vals, self._confirmed_values)
+                    and self._package_is(self._confirmed.package.package_id)
                     and not self._rig_changed_since(self._confirmed.rig))
             if same and pkg_stale:
                 same = False
@@ -1245,7 +1246,7 @@ class ChitPanel(QWidget):
                 cases = {}
             which = [f"{cid} → {cases[cid].test_recipe_id}@{(cases[cid].test_recipe_hash or '')[:8]}"
                      if cid in cases else cid for cid in self._stale_cases]
-            parts.append(f"⚠ PKG가 바뀌어 확정본과 맞지 않는 케이스: {', '.join(which)} — 위 '시험 레시피'에서 "
+            parts.append(f"⚠ PKG나 시험기 설정이 바뀌어 확정본과 맞지 않는 케이스: {', '.join(which)} — 위 '시험 레시피'에서 "
                          "그 레시피를 골라 [미리보기] → [시험 레시피 확정]을 하세요.")
         if self._preview_pkg_stale():
             parts.append("지금 3D 미리보기는 이전 PKG로 만든 것입니다 — [미리보기]를 누르면 새 PKG로 다시 만듭니다.")
@@ -1262,12 +1263,19 @@ class ChitPanel(QWidget):
         """마지막 미리보기가 지금 폼 값·시험기 설정·PKG 형상과 같은가."""
         return bool(self._preview is not None and self._preview_values is not None
                     and cm.same_values(vals, self._preview_values)
+                    and self._package_is(self._preview.draft.package_id)
                     and not self._rig_changed_since(self._preview.draft.rig)
                     and not self._preview_pkg_stale())
+
+    def _package_is(self, package_id: str) -> bool:
+        """패키지 콤보가 그 패키지인가(콤보만 바꿔도 '미확정 변경'으로 보고 재확정할 수 있게)."""
+        cur = self.package_combo.currentData()
+        return not cur or cur == package_id
 
     def _already_confirmed(self, vals: dict[str, Any]) -> bool:
         return bool(self._confirmed is not None and self._confirmed_values is not None
                     and cm.same_values(vals, self._confirmed_values)
+                    and self._package_is(self._confirmed.package.package_id)
                     and not self._rig_changed_since(self._confirmed.rig)
                     and not self._confirmed_pkg_stale())
 
@@ -1512,10 +1520,12 @@ class ChitPanel(QWidget):
         vals = self.values()
 
         def done(r: object) -> None:
+            link_err = ""
             try:
                 moved = recipes.autolink(r)   # 같은 방향 미연결·옛 확정본·PKG 불일치 케이스를 새 확정본에 연결
-            except Exception:  # noqa: BLE001 - 연결은 '3. 시험 케이스·데이터' 탭에서도 할 수 있다
+            except Exception as e:  # noqa: BLE001 - 연결은 '3. 시험 케이스·데이터' 탭에서도 할 수 있다
                 moved = ()
+                link_err = describe_error(e)
             self._confirmed = r
             self._confirmed_values = vals
             h = r.recipe_hash  # type: ignore[attr-defined]
@@ -1525,10 +1535,12 @@ class ChitPanel(QWidget):
             rig = self.rig_combo.currentData()
             if rig:
                 self._fill_drops(rig)
-            link = (f"케이스 {', '.join(moved)}에 연결했습니다." if moved else
+            link = (f"케이스 자동 연결 실패: {link_err} — '3. 시험 케이스·데이터'에서 연결하세요." if link_err else
+                    f"케이스 {', '.join(moved)}에 연결했습니다." if moved else
                     "연결할 같은 방향 케이스가 없습니다('3. 시험 케이스·데이터'에서 케이스를 만들거나 연결).")
             self.reload_packages()
-            self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {_time_text(ts)} · {link}", "success")
+            self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {_time_text(ts)} · {link}",
+                      "warning" if link_err else "success")
             self.recipe_confirmed.emit(rid, h)
         return self._run("시험 레시피 확정(rig_fixed.k·model.k 쓰기)", lambda: recipes.confirm(rid), done)
 

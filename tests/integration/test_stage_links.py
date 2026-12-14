@@ -163,14 +163,14 @@ def test_fit_key_candidates_limited_to_recipe_package(tmp_path):
     assert "cu.static_e" in allk and "cu.static_e" not in mine and "emc.static_e" in mine
 
 
-def test_case_of_other_package_is_compile_error(tmp_path):
+def test_case_of_other_package_is_flagged(tmp_path):
     fx = make_project(tmp_path, budgets=(2, 2))
     app = fx.app()
     _two_packages(app)
     ps = app.project_service
     ps.update_case(replace(ps.load().case("bend_a_rear"), specimen_id="spec_b2"))
-    errs = [i for i in app.run_service.validate_recipe(fx.recipe_path) if i.severity == "error"]
-    assert any("bend_a_rear" in i.message and "pkg_b" in i.message for i in errs), errs
+    ws = [i for i in app.run_service.validate_recipe(fx.recipe_path) if i.severity == "warning"]
+    assert any("bend_a_rear" in i.message and "pkg_b" in i.message for i in ws), ws
 
 
 # ---------------------------------------------------------------- 9. 실행에서 실패하거나 효과 없는 피팅 키
@@ -209,3 +209,59 @@ def test_plastic_mode_erosion_key_grayed_and_compile_error(tmp_path):
     _set_stage_keys(app, fx, "material_keys: [emc.dynamic_e]", "material_keys: [emc.dynamic_e, emc.tens_strain]")
     errs = [i for i in app.run_service.validate_recipe(fx.recipe_path) if i.severity == "error"]
     assert any("emc.tens_strain" in i.message for i in errs), errs
+
+
+# ---------------------------------------------------------------- 3·4. CHIT 방향·시험기 설정
+
+def _chit(tmp_path, datasets=True):
+    from tests.fixtures.chit_project import make_chit_project
+
+    fx = make_chit_project(tmp_path, datasets=datasets)
+    return fx, fx.app()
+
+
+def test_chit_rig_interface_change_after_confirm_is_stale_and_compile_error(tmp_path):
+    fx, app = _chit(tmp_path)
+    c = next(c for c in app.project_service.load().cases if c.test_id == "impact.chit@1")
+    r = app.rig_recipes.confirmed(c.test_recipe_id)
+    assert app.rig_recipes.stale_cases() == ()
+    rec = app.rigs.get(r.rig.rig_id)
+    force = replace(rec.config.interface.force, contact="tip", entity_id=0, section_plane=())
+    app.rigs.set_interface(rec.model.rig_id, replace(rec.config.interface, force=force))
+    assert c.case_id in app.rig_recipes.stale_cases()
+    errs = [i for i in app.run_service.validate_recipe(fx.recipe_path, None, False) if i.severity == "error"]
+    assert any("시험기 설정" in i.message and "하중 채널" in i.message for i in errs), errs
+    app.rigs.set_interface(rec.model.rig_id, rec.config.interface)       # 되돌리면 다시 유효
+    assert app.rig_recipes.stale_cases() == ()
+
+
+def test_chit_front_recipe_link_sets_orientation_and_end_time(tmp_path):
+    fx, app = _chit(tmp_path)
+    ps = app.project_service
+    r0 = app.rig_recipes.confirmed("chit_rear_comp")
+    d = app.rig_recipes.new_draft("chit_front_comp", r0.rig.rig_id, r0.package.package_id, "compression", "front")
+    app.rig_recipes.save_draft(d)
+    r = app.rig_recipes.confirm("chit_front_comp")
+    ps.update_case(replace(ps.load().case("chit_25"),
+                           load=tuple(sorted({**dict(ps.load().case("chit_25").load), "end_time": 1.0}.items()))))
+    ps.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    c = ps.load().case("chit_25")
+    assert c.orientation == "front"
+    assert dict(c.load)["end_time"] != 1.0                   # 데이터가 있으면 새 레시피 간극으로 다시 계산
+    errs = [i for i in app.run_service.validate_recipe(fx.recipe_path, None, False)
+            if i.severity == "error" and "chit_25" in i.path]
+    assert errs == [], errs
+
+
+def test_chit_autolink_takes_unlinked_case_of_side_without_recipe(tmp_path):
+    from ap_pkg_matfit.application import project_templates as pt
+
+    fx, app = _chit(tmp_path, datasets=False)
+    ps = app.project_service
+    r0 = app.rig_recipes.confirmed("chit_rear_comp")
+    m = ps.load()     # 모든 chit 케이스를 미연결 + front로(3단계에서 front로 만든 경우)
+    ps.save(replace(m, cases=tuple(replace(c, test_recipe_id=None, test_recipe_hash=None, orientation="front")
+                                   if c.case_id in pt.CHIT_CASE_IDS else c for c in m.cases)))
+    moved = app.rig_recipes.autolink(r0)                     # front 확정 레시피가 없으니 rear 레시피에 연결
+    assert set(moved) == set(pt.CHIT_CASE_IDS)
+    assert {ps.load().case(cid).orientation for cid in moved} == {"rear"}

@@ -26,7 +26,7 @@ from .project_service import EROSION_PARAMS, ProjectManifest, dataset_meta_path,
 from .registry import Registry
 from .bend_recipes import BEND_TESTS, load_bend_recipe
 from .bend_recipes import mismatch as bend_mismatch
-from .rig_recipes import CHIT_TEST_ID, load_recipe
+from .rig_recipes import CHIT_TEST_ID, load_recipe, rig_config_change
 from .rig_service import rig_json_path
 
 LSDYNA_SOLVER_REF = "lsdyna@1"
@@ -129,7 +129,9 @@ def _single_code(issues: Sequence[Issue]) -> ErrorCode:
 
 class RecipeCompiler:
     def __init__(self, registry: Registry, project: ProjectManifest, catalog: ProfileCatalog,
-                 files: ProjectFiles) -> None:
+                 files: ProjectFiles, rig_config=None) -> None:  # noqa: ANN001
+        # rig_config: rig_id → 지금 시험기 설정(RigConfig | None). 있으면 확정 뒤 시험기 설정 변경을 오류로 본다.
+        self._rig_config = rig_config
         self._reg = registry
         self._project = project
         self._catalog = catalog
@@ -151,6 +153,9 @@ class RecipeCompiler:
         if package is not None and package_geometry_hash(package) != r.package_geometry_hash:
             bad(path, f"케이스 {c.case_id}: 패키지 {package.package_id} 형상이 시험 레시피 {r.recipe_id} "
                       f"확정 때와 다르다(레시피 재확정 필요)")
+        why = rig_config_change(self._rig_config(r.rig.rig_id), r.rig) if self._rig_config else None
+        if why is not None:
+            bad(path, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 재확정 필요")
         if c.orientation != r.chit.side:
             bad(path, f"케이스 {c.case_id}: orientation {c.orientation} ≠ 시험 레시피 side {r.chit.side}")
         rel = rig_json_path(r.rig.rig_id)
@@ -272,10 +277,14 @@ class RecipeCompiler:
                 bad(path, f"등록되지 않은 시험: {c.test_id}", ErrorCode.NOT_FOUND)
                 return
             plugin_refs.add(c.test_id)
+            # 시편 패키지 ≠ 레시피 패키지: 경고만 한다. 3단계는 새 케이스 시편을 첫 PKG로 자동 지정하고 설계안별
+            # PKG 레시피가 같은 케이스를 다른 PKG로 돌리므로 오류로 막으면 정상 흐름이 막힌다. chit 케이스는 시험
+            # 레시피의 PKG 형상 검사(_chit_recipe)가 따로 막는다.
             spec_pkg = next((s.package_id for s in self._project.specimens if s.specimen_id == c.specimen_id), None)
-            if package is not None and spec_pkg is not None and spec_pkg != package.package_id:
-                bad(path, f"케이스 {c.case_id}의 시편 {c.specimen_id}는 패키지 {spec_pkg} — 레시피 패키지 "
-                          f"{package.package_id}와 다르다(다른 PKG 케이스는 그 PKG 레시피에서 쓴다)")
+            if package is not None and spec_pkg is not None and spec_pkg != package.package_id \
+                    and c.test_id != CHIT_TEST_ID:
+                warn(path, f"케이스 {c.case_id}의 시편 {c.specimen_id}는 패키지 {spec_pkg} — 레시피 패키지 "
+                           f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
             if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
                 bad("package.kind", f"케이스 {c.case_id}({c.test_id}): {IMPORTED_UNSUPPORTED_MSG}")
             for i in reg.get("test", c.test_id).validate(c):  # type: ignore[attr-defined]

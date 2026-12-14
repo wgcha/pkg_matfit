@@ -565,10 +565,21 @@ class ProjectService:
             bad = sorted(c.case_id for c in m.cases if c.case_id in ids and c.test_id != _CHIT_TEST_ID)
             if bad:
                 raise _invalid(f"impact.chit@1 케이스가 아니어서 시험 레시피를 연결할 수 없다: {bad}", "case_ids")
+            # 연결하면 케이스 방향(orientation)을 레시피 side로 맞춘다(방향이 다르면 컴파일에서 막히므로)
             return replace(m, cases=tuple(
-                replace(c, test_recipe_id=recipe.recipe_id, test_recipe_hash=recipe.recipe_hash)
+                replace(c, test_recipe_id=recipe.recipe_id, test_recipe_hash=recipe.recipe_hash,
+                        orientation=recipe.chit.side)
                 if c.case_id in ids else c for c in m.cases))
-        return self._mutate(fn)
+        m = self._mutate(fn)
+        # 데이터가 있으면 새 레시피 팁 간극으로 종료 시간을 다시 계산한다(속도가 없는 등 계산할 수 없으면 그대로)
+        for cid in case_ids:
+            c = m.case(cid)
+            if c is not None and c.dataset_id is not None:
+                try:
+                    self.apply_auto_end_time(cid)
+                except MatfitError:
+                    pass
+        return self.load()
 
     def link_bend_recipe(self, case_ids: Sequence[str], recipe_id: str | None,
                          recipe_hash: str | None = None) -> ProjectManifest:
