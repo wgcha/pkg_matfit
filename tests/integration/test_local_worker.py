@@ -176,3 +176,71 @@ def test_spawn_failure_is_reported_and_reservation_released(monkeypatch, tmp_pat
         LocalWorkerLauncher(tmp_path).launch(str(tmp_path))
     assert ei.value.code == ErrorCode.INTERNAL
     assert WorkerRegistry(tmp_path).live() is None
+
+
+# ---- 코드 버전(이슈 63): 업데이트 전 worker가 새 레시피를 가져가지 않게
+
+def test_registry_replaces_live_worker_with_other_code(tmp_path):
+    disk = {"id": "new"}
+    old = WorkerRegistry(tmp_path, code_id="old", disk_code_id=lambda: disk["id"])   # 업데이트 전 worker
+    g1 = old.register(None)
+    assert g1 == 1 and old.live().code_id == "old"
+    assert not old.beat(g1)                               # 디스크 코드가 바뀜 → 물러남(새 실행 안 가져감)
+    ui = WorkerRegistry(tmp_path, code_id="new", disk_code_id=lambda: disk["id"])
+    g2 = ui.reserve()                                     # 살아 있어도 코드가 다르면 새 세대 예약
+    assert g2 == 2 and not old.beat(g1)
+    new = WorkerRegistry(tmp_path, code_id="new", disk_code_id=lambda: disk["id"])
+    assert new.register(g2) == g2 and new.beat(g2)
+    assert ui.reserve() is None                           # 같은 코드 worker는 그대로 둔다
+
+
+def test_registry_old_ui_does_not_churn_new_worker(tmp_path):
+    """UI는 옛 코드로 떠 있어도(재시작 전) 디스크 코드 기준으로 비교하므로 새 worker를 계속 교체하지 않는다."""
+    w = WorkerRegistry(tmp_path, code_id="new", disk_code_id=lambda: "new")
+    g = w.register(None)
+    ui_old = WorkerRegistry(tmp_path, code_id="old", disk_code_id=lambda: "new")
+    assert ui_old.reserve() is None and w.beat(g)
+
+
+def test_registry_migrates_table_without_code_id(tmp_path):
+    import sqlite3
+    db = tmp_path / ".runtime" / "worker.sqlite3"
+    db.parent.mkdir(parents=True)
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE worker(id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL, pid INTEGER, "
+                "state TEXT NOT NULL, heartbeat_utc TEXT NOT NULL, started_utc TEXT NOT NULL)")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    con.execute("INSERT INTO worker VALUES (1, 4, ?, 'running', ?, ?)", (os.getpid(), now, now))
+    con.commit()
+    con.close()
+    reg = WorkerRegistry(tmp_path, code_id="x", disk_code_id=lambda: "x")
+    assert reg.current().code_id is None
+    assert reg.reserve() == 5                             # 지문 없는 옛 worker는 교체 대상
+
+
+def test_worker_serve_stops_claiming_when_code_changes(project):
+    """serve 중 디스크 코드가 바뀌면 heartbeat가 대체를 알려 대기 실행을 가져가지 않고 끝난다."""
+    app = build_app(project.root, "mock_test", AppOverrides(launch_worker=False))
+    disk = {"id": app.worker.presence.code_id}
+    reg = WorkerRegistry(project.root, disk_code_id=lambda: disk["id"])
+    app.worker.presence = reg
+    app.worker._beat_interval_s = 0.01
+    disk["id"] = "updated"
+    rid = None
+
+    def stop() -> bool:
+        nonlocal rid
+        if rid is None:
+            time.sleep(0.1)                               # heartbeat가 코드 변경을 알릴 시간
+            rid = app.run_service.submit(RunRequest("recipe", project.recipe_path))
+        return False
+
+    assert app.worker.serve(0.01, 1.0, stop=stop) is True
+    assert str(app.run_service.status(rid).status) == "queued"
+
+
+def test_current_code_id_tracks_package_files(monkeypatch):
+    a = lw.current_code_id()
+    assert a == lw.current_code_id() and a != "unknown"
+    monkeypatch.setattr(lw.sys, "frozen", True, raising=False)
+    assert lw.current_code_id() != a
