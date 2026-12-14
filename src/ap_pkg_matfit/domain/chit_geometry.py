@@ -14,6 +14,7 @@ import numpy as np
 from .chit_spec import (
     BoxPart,
     ChitAssembly,
+    ChitBlock,
     ChitMeshSpec,
     ChitSpec,
     ElasticSpec,
@@ -29,7 +30,15 @@ from .chit_spec import (
 )
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
-from .geometry import Geometry, PackageSpec, package_height, validate_package
+from .geometry import (
+    Geometry,
+    PackageSpec,
+    block_centers,
+    block_layer_indices,
+    block_z_ranges,
+    package_height,
+    validate_package,
+)
 from .rig import (
     IMPACT_AXES,
     Bbox,
@@ -244,19 +253,14 @@ NEW_DRAFT_MESH = ChitMeshSpec(tip_axial_size_mm=2.0, tip_cap_size_mm=1.0, tip_ca
 
 # ---------------------------------------------------------------- 사양 검사
 
-# 다단 블록 PKG(단계 16 PR A)는 소형충격에서 거절한다(PR B에서 푼다)
-BLOCK_CHIT_UNSUPPORTED_MSG = "블록 적층 PKG는 소형충격에서 아직 지원하지 않는다(다음 단계)"
-
-
-def _block_rejection() -> Issue:
-    return Issue(ErrorCode.INVALID_INPUT, "package.blocks", BLOCK_CHIT_UNSUPPORTED_MSG)
+# 다단 블록 PKG(단계 16 PR B). 전면 타점 한도는 가정(사용자 확인 전): PCB가 꼭짓점 높이를 정하는 경우를 없앤다
+BLOCK_TIP_OUTSIDE_MSG = "블록 PKG 전면 타점은 PKG 외곽 안이어야 한다"
+_TIP_TOL = 1e-9                         # 팁 원판·타점 한도의 닫힌 범위 허용차(mm)
 
 
 def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     """ChitSpec + 패키지 검사(오류 = INVALID_INPUT, 경로 "chit.<필드>" / "package.<필드>")."""
     issues: list[Issue] = list(validate_package(pkg))
-    if getattr(pkg, "blocks", ()):
-        issues.append(_block_rejection())
 
     def bad(path: str, msg: str) -> None:
         issues.append(Issue(ErrorCode.INVALID_INPUT, f"chit.{path}", msg))
@@ -363,6 +367,13 @@ def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
         H = package_height(pkg)
         a0, a1, b0, b1 = package_footprint(spec, pkg)
         pkg_a, pkg_b = (a0, a1), (b0, b1)
+    if pkg.blocks:                      # 다단 블록(단계 16 PR B): 높이 = 최대 윗면, 외곽 = 블록 0(지금 식 그대로)
+        H = package_height(pkg)
+        if spec.side == "front":        # 전면 타점 한도(가정): 팁 축이 블록 0 평면(닫힌 범위) 안
+            for f, half in (("offset_a_mm", pa / 2), ("offset_b_mm", pb / 2)):
+                v = float(getattr(t, f))
+                if abs(v) > half + _TIP_TOL:
+                    bad(f"tip.{f}", f"{BLOCK_TIP_OUTSIDE_MSG}: {f} {v:.6g} mm, 허용 −{half:.6g} ~ {half:.6g} mm")
     if spec.rig_board_pid > 0:          # 시험기 PCB·지그 사용: 외곽·간섭은 조립(시험기 PCB bbox)·메쉬 검사가 본다
         return tuple(issues)
     pcb = spec.pcb
@@ -406,8 +417,6 @@ def groove_span_a(plate: PlateSpec, pkg_a: tuple[float, float]) -> tuple[float, 
 def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSpec,
                    pkg: PackageSpec) -> ChitAssembly:
     """정준 좌표 조립 형상. 검사 오류 → INVALID_INPUT(issues)."""
-    if getattr(pkg, "blocks", ()):
-        raise MatfitError(ErrorCode.INVALID_INPUT, BLOCK_CHIT_UNSUPPORTED_MSG, issues=(_block_rejection(),))
     if config.interface.impact_axis not in IMPACT_AXES:
         frame(config.interface.impact_axis)          # INVALID_INPUT
     issues = tuple(i for i in validate_chit(spec, pkg) if i.severity == "error")
@@ -448,6 +457,9 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
             if pkg.kind == "imported":
                 fa0, fa1, _fb0, _fb1 = package_footprint(spec, pkg)
                 h = package_height(pkg)
+            elif pkg.blocks:          # 블록: 홈 폭·위치는 블록 0, 깊이 = 최대 윗면(가장 높은 블록만 홈 바닥에 닿음)
+                fa0, fa1 = ca - pa / 2, ca + pa / 2
+                h = package_height(pkg)
             else:
                 fa0, fa1 = ca - pa / 2, ca + pa / 2
                 h = sum(float(la.thickness_mm) for la in pkg.layers)
@@ -475,6 +487,9 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
                              (pcb_bot, pcb.offset_a_mm - pcb.size_a_mm / 2, pcb.offset_b_mm - pcb.size_b_mm / 2),
                              (pcb_top, pcb.offset_a_mm + pcb.size_a_mm / 2, pcb.offset_b_mm + pcb.size_b_mm / 2)))
 
+    t = spec.tip
+    if pkg.blocks:                      # 다단 블록(단계 16 PR B)
+        return _block_assembly(config, spec, pkg, origin, mount, boxes, rig_board, pcb_bot, pcb_top)
     z = [0.0]
     if pkg.kind == "imported":          # 단계 9: 가져온 모델 전체를 외곽 상자 하나로(검사·대리 모델용)
         z.append(package_height(pkg))
@@ -496,7 +511,6 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
         boxes.append(BoxPart(la.name, "layer", la.material, (n0, ca - pa / 2, cb - pb / 2),
                              (n1, ca + pa / 2, cb + pb / 2)))
 
-    t = spec.tip
     tip = TipPart(apex_n=target_n + float(t.initial_gap_mm), center_a=ca + float(t.offset_a_mm),
                   center_b=cb + float(t.offset_b_mm), diameter=float(t.diameter_mm),
                   length=float(t.length_mm),
@@ -506,13 +520,131 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
                         rig_board=rig_board)
 
 
+# ---------------------------------------------------------------- 다단 블록 PKG (단계 16 PR B)
+
+def tip_sag(rho: float, cap_radius: float | None) -> float:
+    """팁 곡면의 축 거리 ρ에서 꼭짓점 대비 높이 R − √(R² − ρ²). 평팁(None)은 0."""
+    if cap_radius is None:
+        return 0.0
+    R = float(cap_radius)
+    return R - math.sqrt(max(0.0, R * R - float(rho) ** 2))
+
+
+def _rect_distance(a0: float, a1: float, b0: float, b1: float, ta: float, tb: float) -> float:
+    """팁 축 (ta, tb)에서 평면 사각형까지 거리(축을 덮으면 0)."""
+    return math.hypot(max(a0 - ta, 0.0, ta - a1), max(b0 - tb, 0.0, tb - b1))
+
+
+def apex_terms(blocks: Sequence[ChitBlock], center_a: float, center_b: float, diameter: float,
+               cap_radius: float | None) -> tuple[tuple[int, float, float], ...]:
+    """전면 팁 꼭짓점 식의 항(계약 stage16b §2): 팁 원판(닫힌 범위, d_b ≤ r + 1e-9)에 드는 블록마다
+    (블록 인덱스, top_b − sag(d_b), d_b). top_b = 블록 바깥면 n, d_b = 팁 축에서 블록 평면 사각형까지 거리."""
+    r = float(diameter) / 2.0
+    out: list[tuple[int, float, float]] = []
+    for b in blocks:
+        d = _rect_distance(b.a0, b.a1, b.b0, b.b1, float(center_a), float(center_b))
+        if d <= r + _TIP_TOL:
+            out.append((b.index, max(b.layer_n) - tip_sag(d, cap_radius), d))
+    return tuple(out)
+
+
+def contact_block(terms: Sequence[tuple[int, float, float]]) -> tuple[int, float, float] | None:
+    """꼭짓점 높이를 정하는(apex 최대 항) 블록 항. 동률이면 작은 인덱스. 항이 없으면 None."""
+    best: tuple[int, float, float] | None = None
+    for term in sorted(terms):
+        if best is None or term[1] > best[1]:
+            best = term
+    return best
+
+
+def _chit_blocks(spec: ChitSpec, pkg: PackageSpec, n_face: float) -> tuple[ChitBlock, ...]:
+    """블록 PKG → 정준 블록(계약 stage16b §2). n_face = PCB 쪽 장착면 n(전면 PCB 윗면, 후면 PCB 밑면).
+    블록 0은 지금 식(ca ± pa/2, cb ± pb/2), 블록 k는 (u, v) = (cx, cy)(rotation 90이면 (−cy, cx), 길이·폭 교환),
+    a = ca + u ± 반폭, b = cb + s·v ± 반폭. n = n_face + s·z(전면 s = +1 팁 쪽으로 쌓임, 후면 s = −1 매달림)."""
+    s = 1.0 if spec.side == "front" else -1.0
+    rot = spec.placement.rotation_deg == 90
+    ca, cb = float(spec.placement.offset_a_mm), float(spec.placement.offset_b_mm)
+    pa, pb = package_extent(spec, pkg)
+    groups = block_layer_indices(pkg)
+    zr = block_z_ranges(pkg)
+    centers = block_centers(pkg)
+    out: list[ChitBlock] = []
+    for k, blk in enumerate(pkg.blocks):
+        if k == 0:
+            u, v, ha, hb = 0.0, 0.0, pa / 2, pb / 2
+        else:
+            cx, cy = centers[k]
+            L, W = float(blk.length_mm), float(blk.width_mm)
+            u, v, ha, hb = (-cy, cx, W / 2, L / 2) if rot else (cx, cy, L / 2, W / 2)
+        z = [zr[k][0]]
+        for i in groups[k]:
+            z.append(z[-1] + float(pkg.layers[i].thickness_mm))
+        out.append(ChitBlock(blk.name, k, int(blk.on_block), ca + u - ha, ca + u + ha, cb + s * v - hb,
+                             cb + s * v + hb, int(groups[k][0]), tuple(float(n_face) + s * zz for zz in z)))
+    return tuple(out)
+
+
+def _block_assembly(config: RigConfig, spec: ChitSpec, pkg: PackageSpec, origin: Vec3, mount: RigPart,
+                    boxes: list[BoxPart], rig_board: BoxPart | None, pcb_bot: float, pcb_top: float) -> ChitAssembly:
+    """블록 PKG 조립(계약 stage16b §2): 층 상자는 평탄 층 순서, asm.layer_n = 블록 0 경계.
+    전면 팁 꼭짓점 = max_b(top_b − sag(d_b)) + gap(PR A 굽힘 원호 간격 규칙), 후면은 PCB 윗면 + gap 그대로."""
+    front = spec.side == "front"
+    blocks = _chit_blocks(spec, pkg, pcb_top if front else pcb_bot)
+    for b in blocks:
+        for j in range(len(b.layer_n) - 1):
+            la = pkg.layers[b.first_layer + j]
+            n0, n1 = sorted((b.layer_n[j], b.layer_n[j + 1]))
+            boxes.append(BoxPart(la.name, "layer", la.material, (n0, b.a0, b.b0), (n1, b.a1, b.b1)))
+    t = spec.tip
+    ta = float(spec.placement.offset_a_mm) + float(t.offset_a_mm)
+    tb = float(spec.placement.offset_b_mm) + float(t.offset_b_mm)
+    cap = None if t.cap_radius_mm is None else float(t.cap_radius_mm)
+    if front:
+        best = contact_block(apex_terms(blocks, ta, tb, float(t.diameter_mm), cap))
+        if best is None:        # 타점 한도(validate_chit)가 막으므로 내부 오류
+            raise MatfitError(ErrorCode.INVALID_INPUT, BLOCK_TIP_OUTSIDE_MSG)
+        target_n, target = best[1], "package"
+    else:
+        target_n, target = pcb_top, "pcb"
+    tip = TipPart(apex_n=target_n + float(t.initial_gap_mm), center_a=ta, center_b=tb,
+                  diameter=float(t.diameter_mm), length=float(t.length_mm), cap_radius=cap)
+    return ChitAssembly(axis=config.interface.impact_axis, origin=origin, boxes=tuple(boxes), tip=tip,
+                        layer_n=blocks[0].layer_n, target=target, mount_pid=int(mount.pid),  # type: ignore[arg-type]
+                        rig_board=rig_board, blocks=blocks)
+
+
+def chit_warnings(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
+    """검사 실패가 아닌 CHIT 형상 경고(severity="warning"). 블록 PKG 전면에서 팁 꼭짓점 높이를 정하는 블록(apex
+    최대 항)이 팁 축을 덮지 않으면(d_b > 0) 팁이 그 블록 모서리에 먼저 닿는다. 블록이 없거나 후면이거나 사양
+    오류가 있으면 ()."""
+    if pkg.kind != "layered" or not getattr(pkg, "blocks", ()) or spec.side != "front":
+        return ()
+    if any(i.severity == "error" for i in validate_chit(spec, pkg)):
+        return ()
+    t = spec.tip
+    blocks = _chit_blocks(spec, pkg, 0.0)
+    ta = float(spec.placement.offset_a_mm) + float(t.offset_a_mm)
+    tb = float(spec.placement.offset_b_mm) + float(t.offset_b_mm)
+    best = contact_block(apex_terms(blocks, ta, tb, float(t.diameter_mm), t.cap_radius_mm))
+    if best is None or best[2] <= _TIP_TOL:
+        return ()
+    name = blocks[best[0]].name
+    return (Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{best[0]}]",
+                  f"팁이 블록 {name} 모서리에 먼저 닿는다(팁 축에서 {best[2]:.6g} mm) — 타점 또는 블록 dx·dy 확인",
+                  "warning"),)
+
+
 def chit_geometry(recipe: RigRecipe, setup: TestSetup) -> Geometry:
     """레시피 → Geometry(chit=조립 형상). layers는 패키지 순서 그대로(layers[0] = PCB에 붙는 층)."""
     spec, pkg = recipe.chit, recipe.package
     asm = build_assembly(recipe.rig, recipe.rig_parts, spec, pkg)
     z = [0.0]
-    for la in pkg.layers:
+    layers = tuple(pkg.layers)
+    if pkg.blocks:      # 블록: layers·layer_z = 블록 0, 굽힘 두께 = 최대 윗면. 블록 정보는 geo.chit.blocks에만 둔다
+        layers = tuple(pkg.layers[i] for i in block_layer_indices(pkg)[0])
+    for la in layers:
         z.append(z[-1] + float(la.thickness_mm))
+    thickness = package_height(pkg) if pkg.blocks else z[-1]
     if spec.load_type == "bending" and spec.supports is not None:
         span = float(spec.supports.span_mm - spec.supports.width_mm)
     else:
@@ -521,13 +653,13 @@ def chit_geometry(recipe: RigRecipe, setup: TestSetup) -> Geometry:
         package_id=pkg.package_id,
         test_id=setup.test_id,
         orientation=spec.side,
-        layers=tuple(pkg.layers),
+        layers=layers,
         layer_z=tuple(z),
         length_mm=float(pkg.length_mm),
         width_mm=float(pkg.width_mm),
         jigs=(),
         initial_gap_mm=float(spec.tip.initial_gap_mm),
-        flexure=FlexureGeometry(span_mm=span, width_mm=float(pkg.width_mm), thickness_mm=z[-1]),
+        flexure=FlexureGeometry(span_mm=span, width_mm=float(pkg.width_mm), thickness_mm=thickness),
         jig=setup.jig,
         chit=asm,
     )

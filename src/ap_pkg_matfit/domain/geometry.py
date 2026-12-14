@@ -27,7 +27,7 @@ MAX_TOTAL_LAYERS: int = 40
 _BLOCK_NAME_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 _BLOCK_TOL = 1e-9
 _PUNCH_Z_TOL = 1e-6          # 4점 두 가압 원통 중심 z 차이 한도(mm)
-BLOCK_BEND_TESTS_MSG = "블록 적층 PKG는 3점·4점굽힘에서만 지원한다"
+BLOCK_BEND_TESTS_MSG = "블록 PKG는 3점·4점굽힘과 CHIT 충격에서만 지원한다"     # 간이 충격 등 그 밖 시험 거절
 
 
 @dataclass(frozen=True, slots=True)

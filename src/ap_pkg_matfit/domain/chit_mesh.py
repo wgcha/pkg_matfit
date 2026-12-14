@@ -16,9 +16,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .chit_spec import BoxPart, ChitAssembly, ChitMeshSpec, ChitSpec, IdPlan
+from .chit_geometry import apex_terms, contact_block, tip_sag
+from .chit_spec import BoxPart, ChitAssembly, ChitBlock, ChitMeshSpec, ChitSpec, IdPlan
 from .errors import ErrorCode, MatfitError
-from .geometry import PackageSpec
+from .geometry import BlockGeom, PackageSpec
 from .mesh import (
     CheckResult,
     MeshQuality,
@@ -26,6 +27,10 @@ from .mesh import (
     NodeSet,
     PartInfo,
     SegmentSet,
+    _block_axis,
+    _check_inplane,
+    _check_tied,
+    _overlaps as _face_overlaps,
     aspect_ratios,
     scaled_jacobians,
 )
@@ -47,6 +52,9 @@ MID_FIXTURE_OFFSET = 100           # 고정구·PCB·팁 MID = mid + 100 + k
 SET_PACKAGE_BOTTOM, SET_TIP_FRONT, SET_TIP_HISTORY, SET_PCB_BOTTOM = 0, 1, 2, 3
 SET_PART_LIST_OFFSET = 100         # Q4: 생성 *SET_PART_LIST는 set + 100부터
 N_FIXED_CONTACTS = 4               # Q4: k0..k3, 비접합 층 경계마다 1개 더
+# 다단 블록 TIED 세그먼트 세트(단계 16 PR B): 블록 k(≥1) slave = set + 10 + 2(k − 1), master = +1 (k ≤ 3 → +10..+15)
+SET_BLOCK_TIED_OFFSET = 10
+CHIT_INPLANE_HINT = "블록 엣지와 팁 축 선이 가까워 얇은 요소 — 타점 또는 블록 dx·dy 조정"
 
 _AR_REL_TOL = 1e-9
 _PLANE_TOL = 1e-9
@@ -98,14 +106,14 @@ def resolve_ids(requested: IdPlan, counts: Mapping[str, int], use: Sequence[IdUs
 def id_counts(asm: ChitAssembly, n_nodes: int, n_elements: int,
               n_unbonded: int = 0) -> dict[str, int]:
     """생성 모델이 쓰는 ID 개수(범위 예약). part = 상자 + 팁, mid = 100 + 비층 파트 수,
-    set = 100 + 파트 수(Q4 part list), contact = 4 + 비접합 층 경계 수, secid = 1."""
+    set = 100 + 파트 수(Q4 part list), contact = 4 + 비접합 층 경계 수 + 홈 + 블록 TIED(블록 수 − 1), secid = 1."""
     n_parts = len(asm.boxes) + 1
     n_nonlayer = sum(1 for b in asm.boxes if b.role != "layer") + 1
     g = 1 if has_groove(asm) else 0      # 홈: 층 part list 1개 + 패키지↔받침판 접촉 1개
     return {"node": n_nodes, "element": n_elements, "part": n_parts,
             "mid": MID_FIXTURE_OFFSET + n_nonlayer, "secid": 1,
             "set": SET_PART_LIST_OFFSET + max(n_parts, GROOVE_PSET + 1 if g else 0),
-            "contact": N_FIXED_CONTACTS + n_unbonded + g}
+            "contact": N_FIXED_CONTACTS + n_unbonded + g + max(len(asm.blocks) - 1, 0)}
 
 
 GROOVE_PSET = 4                         # 홈 접촉용 층 part list = set + 100 + 4
@@ -170,11 +178,16 @@ def _box_block(ns: np.ndarray, as_: np.ndarray, bs: np.ndarray,
 
 
 def _package_block(boxes: Sequence[BoxPart], layer_n: Sequence[float], bonded: Sequence[bool],
-                   spec: ChitMeshSpec) -> tuple[np.ndarray, list[np.ndarray]]:
-    """패키지 층: 공통 a·b 격자, 층마다 n 평면. bonded_to_below면 아래(PCB 쪽) 층의 평면을 공유."""
+                   spec: ChitMeshSpec, axes: tuple[np.ndarray, np.ndarray] | None = None
+                   ) -> tuple[np.ndarray, list[np.ndarray]]:
+    """패키지 층: 공통 a·b 격자, 층마다 n 평면. bonded_to_below면 아래(PCB 쪽) 층의 평면을 공유.
+    axes(a·b 격자)를 주면 그것을 쓴다(블록 PKG: 블록마다 따로 부른다). None이면 첫 상자 범위의 균일 격자."""
     b0 = boxes[0]
-    as_ = _axis(b0.lo[1], b0.hi[1], spec.pkg_size_mm)
-    bs = _axis(b0.lo[2], b0.hi[2], spec.pkg_size_mm)
+    if axes is None:
+        as_ = _axis(b0.lo[1], b0.hi[1], spec.pkg_size_mm)
+        bs = _axis(b0.lo[2], b0.hi[2], spec.pkg_size_mm)
+    else:
+        as_, bs = axes
     na, nb = len(as_), len(bs)
     per = na * nb
     A, B = np.meshgrid(as_, bs, indexing="ij")
@@ -213,6 +226,76 @@ def _package_block(boxes: Sequence[BoxPart], layer_n: Sequence[float], bonded: S
         blk[:, 1] = A.ravel()
         blk[:, 2] = B.ravel()
     return pts, elems
+
+
+def _layer_groups(asm: ChitAssembly) -> list[range]:
+    """블록별 평탄 층 인덱스 범위(블록 순서). 블록이 없으면 빈 목록."""
+    return [range(b.first_layer, b.first_layer + len(b.layer_n) - 1) for b in asm.blocks]
+
+
+def _tip_in_disk(asm: ChitAssembly, b: ChitBlock) -> bool:
+    return any(k == b.index for k, _, _ in apex_terms((b,), asm.tip.center_a, asm.tip.center_b, asm.tip.diameter,
+                                                      asm.tip.cap_radius))
+
+
+def _block_axes(asm: ChitAssembly, spec: ChitMeshSpec) -> list[tuple[np.ndarray, np.ndarray]]:
+    """블록별 a·b 격자(계약 stage16b §3, PR A `_block_axis`): 후보 = 부모·자식 블록 엣지(조각 규칙 0.5 × target),
+    필수 = 전면에서 팁 원판에 드는 블록의 팁 축 선(블록마다 팁 축 최근접점이 절점 → tip_gap 정확)."""
+    front = asm.layer_n[1] > asm.layer_n[0]
+    out = []
+    for b in asm.blocks:
+        nbrs = [c for c in asm.blocks if c.on_block == b.index or c.index == b.on_block]
+        must = front and _tip_in_disk(asm, b)
+        as_ = _block_axis(b.a0, b.a1, [asm.tip.center_a] if must else [], [e for c in nbrs for e in (c.a0, c.a1)],
+                          spec.pkg_size_mm)
+        bs = _block_axis(b.b0, b.b1, [asm.tip.center_b] if must else [], [e for c in nbrs for e in (c.b0, c.b1)],
+                         spec.pkg_size_mm)
+        out.append((as_, bs))
+    return out
+
+
+def _block_package(asm: ChitAssembly, layer_boxes: Sequence[BoxPart], bonded: Sequence[bool],
+                   spec: ChitMeshSpec) -> tuple[np.ndarray, list[np.ndarray]]:
+    """블록 PKG 층: 블록마다 따로 `_package_block`(블록 사이 절점 공유 없음, 블록 첫 층 bonded_to_below 무시).
+    반환은 `_package_block`과 같은 꼴(절점 전체, 평탄 층 순서의 층별 요소)."""
+    pts_all: list[np.ndarray] = []
+    elems: list[np.ndarray] = []
+    off = 0
+    for b, rng, axes in zip(asm.blocks, _layer_groups(asm), _block_axes(asm, spec)):
+        pts, el = _package_block([layer_boxes[i] for i in rng], b.layer_n, [bonded[i] for i in rng], spec, axes)
+        pts_all.append(pts)
+        elems += [e + off for e in el]
+        off += len(pts)
+    return np.concatenate(pts_all), elems
+
+
+def _block_geoms(asm: ChitAssembly, part_base: int) -> list[BlockGeom]:
+    """CHIT 블록 → PR A 검사용 BlockGeom(x = a, y = b, z = n, layer_z = PCB 쪽부터). part_ids = 메쉬 파트 ID."""
+    return [BlockGeom(b.name, b.index, b.on_block, b.a0, b.a1, b.b0, b.b1, (), tuple(b.layer_n),
+                      tuple(part_base + i for i in rng)) for b, rng in zip(asm.blocks, _layer_groups(asm))]
+
+
+def _block_tied_sets(asm: ChitAssembly, canon: np.ndarray, eidx: np.ndarray, pidx: np.ndarray,
+                     layer_first: int) -> list[tuple[str, np.ndarray, np.ndarray]]:
+    """블록 TIED 면(계약 stage16b §3): (블록 이름, slave 면, master 면), 0-기반 절점 인덱스, 블록 인덱스 순.
+    slave = 자식 첫 층의 PCB 쪽 면(전면 낮은 n, 후면 높은 n), master = 부모 끝 층 바깥면 중 자식 평면과
+    양의 면적으로 겹치는 면(PR A `_overlaps`를 (a, b)에)."""
+    front = asm.layer_n[1] > asm.layer_n[0]
+    groups = _layer_groups(asm)
+    geoms = _block_geoms(asm, 0)
+    out = []
+    for c in asm.blocks[1:]:
+        par = asm.blocks[c.on_block]
+        n_if = float(c.layer_n[0])
+        child = eidx[pidx == layer_first + groups[c.index][0]]
+        parent = eidx[pidx == layer_first + groups[par.index][-1]]
+        sf = child[:, list(_FACE_LOW_N if front else _FACE_HIGH_N)]
+        mf = parent[:, list(_FACE_HIGH_N if front else _FACE_LOW_N)]
+        sf = sf[np.all(np.abs(canon[sf, 0] - n_if) <= _PLANE_TOL, axis=1)]
+        mf = mf[np.all(np.abs(canon[mf, 0] - n_if) <= _PLANE_TOL, axis=1)]
+        mf = mf[_face_overlaps(canon[:, 1:], mf, geoms[c.index])]
+        out.append((c.name, sf, mf))
+    return out
 
 
 def _disk(r: float, q: int, m: int, core_fraction: float) -> tuple[np.ndarray, np.ndarray, int]:
@@ -445,7 +528,10 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
         blocks.append((b, pts, hexa))
         part_rows.append((b.name, b.role, b.material))
 
-    pkg_pts, pkg_elems = _package_block(layer_boxes, asm.layer_n, bonded, spec)
+    if asm.blocks:          # 다단 블록(단계 16 PR B): 블록마다 따로 격자, 블록 사이는 TIED
+        pkg_pts, pkg_elems = _block_package(asm, layer_boxes, bonded, spec)
+    else:
+        pkg_pts, pkg_elems = _package_block(layer_boxes, asm.layer_n, bonded, spec)
     tip_pts, tip_hexa, tip_center, tip_front = _tip_block(asm, spec)
 
     # 전역(0-기반) 배열 조립
@@ -499,7 +585,10 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
         bd = eidx[pidx == k_board][:, list(_FACE_LOW_N)]
         pcb_bottom = bd[np.all(np.abs(canon[bd, 0] - float(board_box.lo[0])) <= _PLANE_TOL, axis=1)]
 
-    n_unbonded = sum(1 for k in range(1, len(bonded)) if not bonded[k])
+    if asm.blocks:          # 같은 블록 안 경계만 센다(블록 첫 층의 bonded_to_below는 무시)
+        n_unbonded = sum(1 for rng in _layer_groups(asm) for k in rng[1:] if not bonded[k])
+    else:
+        n_unbonded = sum(1 for k in range(1, len(bonded)) if not bonded[k])
     plan = resolve_ids(ids, id_counts(asm, len(canon), len(eidx), n_unbonded), rig_use)
 
     nodes = to_global(asm.axis, asm.origin, canon)
@@ -511,6 +600,11 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
                 SegmentSet(plan.set + SET_TIP_FRONT, "tip_front", tip_front_faces + plan.node))
     if pcb_bottom is not None:
         seg_sets += (SegmentSet(plan.set + SET_PCB_BOTTOM, "pcb_bottom", pcb_bottom + plan.node),)
+    if asm.blocks:
+        for k, (name, slave, master) in enumerate(_block_tied_sets(asm, canon, eidx, pidx, layer_first)):
+            sid = plan.set + SET_BLOCK_TIED_OFFSET + 2 * k
+            seg_sets += (SegmentSet(sid, f"tied_{name}_slave", slave + plan.node),
+                         SegmentSet(sid + 1, f"tied_{name}_master", master + plan.node))
     node_sets = (NodeSet(plan.set + SET_TIP_HISTORY, "tip_history",
                          np.array([tip_off + tip_center + plan.node])),)
 
@@ -531,7 +625,7 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
     ctx = _Ctx(asm=asm, spec=spec, canon=canon, eidx=eidx, pidx=pidx, sj=sj, ar=ar,
                part_rows=part_rows, layer_first=layer_first, n_layers=len(layer_boxes), tip_k=tip_k,
                bonded=bonded, plan=plan, rig_use=rig_use, rig_parts=rig_parts, nodes=nodes,
-               counts=id_counts(asm, len(canon), len(eidx), n_unbonded))
+               counts=id_counts(asm, len(canon), len(eidx), n_unbonded), draft=draft)
     return dataclasses.replace(draft, checks=_checks(ctx)), plan
 
 
@@ -675,6 +769,7 @@ class _Ctx:
     counts: dict[str, int]
     rig_use: Sequence[IdUse]
     rig_parts: Sequence[RigPart]
+    draft: MeshResult | None = None      # 검사 전 메쉬(블록 PKG의 TIED·면 내 크기 검사용)
 
 
 def _res(name: str, passed: bool, value: float | None, limit: str, detail: str = "") -> CheckResult:
@@ -704,12 +799,17 @@ def _box_depth(l1: np.ndarray, h1: np.ndarray, l2: np.ndarray, h2: np.ndarray) -
     return float(np.min(np.minimum(h1, h2) - np.maximum(l1, l2)))
 
 
-def _cyl_depth(asm: ChitAssembly, lo: np.ndarray, hi: np.ndarray) -> float:
+def _cyl_depth(asm: ChitAssembly, lo: np.ndarray, hi: np.ndarray, curved: bool = False) -> float:
+    """팁 원기둥 ↔ 상자 겹침 깊이. curved면 상자 최근접점(축 거리 d ≤ r)의 팁 곡면 높이 apex + sag(d)를 팁 앞면으로
+    본다(블록 PKG 층 상자, 계약 stage16b §5). 평팁이면 같은 값."""
     tp = asm.tip
     r = tp.diameter / 2.0
-    dn = min(hi[0], tp.apex_n + tp.length) - max(lo[0], tp.apex_n)
     da = max(lo[1] - tp.center_a, 0.0, tp.center_a - hi[1])
     db = max(lo[2] - tp.center_b, 0.0, tp.center_b - hi[2])
+    front = tp.apex_n
+    if curved and math.hypot(da, db) <= r:
+        front = tp.apex_n + tip_sag(math.hypot(da, db), tp.cap_radius)
+    dn = min(hi[0], tp.apex_n + tp.length) - max(lo[0], front)
     if da == 0.0 and db == 0.0:
         lat = r + min(tp.center_a - lo[1], hi[1] - tp.center_a, tp.center_b - lo[2], hi[2] - tp.center_b)
     else:
@@ -794,6 +894,8 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
                           if b.role == "board")
     g_mesh = apex - tgt
     g_design = asm.tip.apex_n - float(tgt_design)
+    if asm.blocks and asm.target == "package":
+        g_mesh, g_design = _block_tip_gap(c, apex, layers)
     out.append(_res("tip_gap", abs(g_mesh - g_design) <= tol and g_mesh >= -tol, g_mesh,
                     f"|gap - {g_design:.6g}| <= {tol}", f"target={asm.target} gap={g_mesh:.6g}"))
 
@@ -808,7 +910,8 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
             worst_pen = max(worst_pen, d)
             if d > tol:
                 pen.append(f"{boxes[i].name}/{boxes[j].name}: {d:.6g}")
-        d = max(_cyl_depth(asm, lo, hi) for lo, hi in subs[i])
+        curved = bool(asm.blocks) and boxes[i].role == "layer"
+        d = max(_cyl_depth(asm, lo, hi, curved) for lo, hi in subs[i])
         worst_pen = max(worst_pen, d)
         if d > tol:
             pen.append(f"{boxes[i].name}/tip: {d:.6g}")
@@ -869,13 +972,18 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
             out.append(_res("rear_clearance", worst_c >= tol, worst_c, f">= {tol}",
                             ";".join(f"{n}={v:.6g}" for n, v in clears)))
 
-    # 접합 층 경계 절점 공유
+    # 접합 층 경계 절점 공유(블록 PKG는 블록 안 경계만: (평탄 층 인덱스, 경계 n))
     bonded = c.bonded
     bad_if = []
-    for i in range(1, len(layers)):
+    if asm.blocks:
+        bounds = [(k, float(b.layer_n[j])) for b, rng in zip(asm.blocks, _layer_groups(asm))
+                  for j, k in enumerate(rng) if j > 0]
+    else:
+        bounds = [(i, None) for i in range(1, len(layers))]
+    for i, n_blk in bounds:
         if not bonded[i]:
             continue
-        n_if = float(asm.layer_n[i])
+        n_if = float(asm.layer_n[i]) if n_blk is None else n_blk
         lo_ids = set(np.unique(eidx[pidx == layers[i - 1]]).tolist())
         up_ids = set(np.unique(eidx[pidx == layers[i]]).tolist())
         lo_pl = {v for v in lo_ids if abs(canon[v, 0] - n_if) <= _PLANE_TOL}
@@ -884,4 +992,29 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
             bad_if.append(f"{rows[layers[i - 1]][0]}/{rows[layers[i]][0]}")
     out.append(_res("shared_interface_nodes", not bad_if, float(len(bad_if)), "접합 경계 절점 집합 일치",
                     ",".join(bad_if)))
+    if asm.blocks and c.draft is not None:      # 블록 경로에만 있는 항목(블록 없는 결과 목록은 그대로)
+        abn = dataclasses.replace(c.draft, nodes=canon[:, [1, 2, 0]])     # PR A 검사 좌표: x = a, y = b, z = n
+        idx = {int(v): k for k, v in enumerate(abn.node_ids.tolist())}
+        sets = {s.name: s for s in abn.segment_sets}
+        out.append(_check_tied(abn, None, idx, sets, blocks=_block_geoms(asm, c.plan.part + l0), rear=False))
+        out.append(_check_inplane(abn, None, None, idx, targets=(spec.pkg_size_mm, spec.pkg_size_mm),
+                                  hint=CHIT_INPLANE_HINT))
     return tuple(out)
+
+
+def _block_tip_gap(c: _Ctx, apex: float, layers: Sequence[int]) -> tuple[float, float]:
+    """블록 PKG 전면 tip_gap(계약 stage16b §5): 층 절점 중 팁 축 거리 ρ ≤ r + 1e-9인 절점의 apex_mesh + sag(ρ) − n
+    최솟값(메쉬)과 설계 gap(꼭짓점 − apex 최대 항)."""
+    tp = c.asm.tip
+    pts = c.canon[np.unique(c.eidx[np.isin(c.pidx, list(layers))])]
+    rho = np.hypot(pts[:, 1] - tp.center_a, pts[:, 2] - tp.center_b)
+    near = rho <= tp.diameter / 2.0 + 1e-9
+    if tp.cap_radius is None:
+        sag = np.zeros(len(rho))
+    else:
+        R = float(tp.cap_radius)
+        sag = R - np.sqrt(np.maximum(R * R - rho * rho, 0.0))
+    g_mesh = float((apex + sag[near] - pts[near, 0]).min()) if near.any() else math.inf
+    best = contact_block(apex_terms(c.asm.blocks, tp.center_a, tp.center_b, tp.diameter, tp.cap_radius))
+    g_design = tp.apex_n - best[1] if best is not None else math.inf
+    return g_mesh, g_design

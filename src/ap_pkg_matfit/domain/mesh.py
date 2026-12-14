@@ -5,6 +5,7 @@ import bisect
 import dataclasses
 import hashlib
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -841,16 +842,18 @@ def _block_node_ids(mesh: MeshResult, bg: BlockGeom) -> set[int]:
     return set(np.unique(mesh.elements[mask]).tolist())
 
 
-def _check_tied(mesh: MeshResult, geo: Geometry, idx: dict[int, int], sets: dict[str, SegmentSet]
-                ) -> CheckResult:
+def _check_tied(mesh: MeshResult, geo: Geometry | None, idx: dict[int, int], sets: dict[str, SegmentSet], *,
+                blocks: Sequence[BlockGeom] | None = None, rear: bool | None = None) -> CheckResult:
     """TIED 경계: slave 절점 100%가 master 평면(|z − z_if| ≤ 1e-9) 위·놓이는 블록 평면 안, master 절점도 그 평면 위,
-    한 절점이 두 slave 세트에 들지 않음, 블록 사이 공유 절점 0."""
-    rear = geo.orientation == "rear"
+    한 절점이 두 slave 세트에 들지 않음, 블록 사이 공유 절점 0.
+    blocks·rear를 주면 geo 대신 그것을 쓴다(CHIT 정준 좌표: x = a, y = b, z = n, layer_z = PCB 쪽부터라 rear=False)."""
+    blocks = geo.blocks if blocks is None else blocks  # type: ignore[union-attr]
+    rear = geo.orientation == "rear" if rear is None else rear  # type: ignore[union-attr]
     msgs: list[str] = []
     n_bad = 0
     seen: dict[int, str] = {}
-    for c in geo.blocks[1:]:
-        par = geo.blocks[c.on_block]
+    for c in blocks[1:]:
+        par = blocks[c.on_block]
         slave, master = sets.get(f"tied_{c.name}_slave"), sets.get(f"tied_{c.name}_master")
         if slave is None or master is None or not len(slave.segments) or not len(master.segments):
             msgs.append(f"{c.name}: TIED 세트 없음")
@@ -878,7 +881,7 @@ def _check_tied(mesh: MeshResult, geo: Geometry, idx: dict[int, int], sets: dict
         seen.update({i: c.name for i in s_ids})
     owner: dict[int, str] = {}
     shared = 0
-    for bg in geo.blocks:
+    for bg in blocks:
         for i in _block_node_ids(mesh, bg):
             if i in owner:
                 shared += 1
@@ -891,8 +894,16 @@ def _check_tied(mesh: MeshResult, geo: Geometry, idx: dict[int, int], sets: dict
                 ";".join(msgs))
 
 
-def _check_inplane(mesh: MeshResult, geo: Geometry, spec: MeshSpec, idx: dict[int, int]) -> CheckResult:
-    """시편 요소의 x·y 폭 최솟값 ≥ 0.1 × target(블록 엣지·지그 선이 가까워 생기는 얇은 요소)."""
+_INPLANE_HINT = "블록 엣지와 지그 선이 가까워 얇은 요소 — dx 또는 스팬 이동을 조정"
+
+
+def _check_inplane(mesh: MeshResult, geo: Geometry | None, spec: MeshSpec | None, idx: dict[int, int], *,
+                   targets: tuple[float, float] | None = None, hint: str = _INPLANE_HINT) -> CheckResult:
+    """시편 요소의 x·y 폭 최솟값 ≥ 0.1 × target(블록 엣지·지그 선이 가까워 생기는 얇은 요소).
+    targets·hint를 주면 spec의 target·지그 문구 대신 쓴다(CHIT: x = a, y = b)."""
+    if targets is None:
+        targets = (spec.target_size_x_mm, spec.target_size_y_mm)  # type: ignore[union-attr]
+    tx, ty = targets
     layer_pids = [p.part_id for p in mesh.parts if p.role == "layer"]
     mask = np.isin(mesh.element_part_ids, layer_pids)
     if not mask.any() or np.count_nonzero(~np.isin(mesh.elements[mask], mesh.node_ids)):
@@ -900,11 +911,11 @@ def _check_inplane(mesh: MeshResult, geo: Geometry, spec: MeshSpec, idx: dict[in
     xyz = mesh.nodes[_index_elements(mesh.nodes, mesh.elements[mask], mesh.node_ids)]
     dx = float((xyz[:, :, 0].max(axis=1) - xyz[:, :, 0].min(axis=1)).min())
     dy = float((xyz[:, :, 1].max(axis=1) - xyz[:, :, 1].min(axis=1)).min())
-    rx, ry = dx / spec.target_size_x_mm, dy / spec.target_size_y_mm
+    rx, ry = dx / tx, dy / ty
     ok = rx >= MIN_INPLANE_FRACTION - 1e-9 and ry >= MIN_INPLANE_FRACTION - 1e-9
     detail = f"x 최소 {dx:.4g} mm, y 최소 {dy:.4g} mm"
     if not ok:
-        detail = f"블록 엣지와 지그 선이 가까워 얇은 요소 — dx 또는 스팬 이동을 조정 ({detail})"
+        detail = f"{hint} ({detail})"
     return _res("min_inplane_size", ok, min(rx, ry), f">= {MIN_INPLANE_FRACTION} × target", detail)
 
 

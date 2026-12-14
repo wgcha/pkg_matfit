@@ -14,7 +14,8 @@ from ap_pkg_matfit.application.ports import (
     _cached_mesh_fingerprint,
 )
 from ap_pkg_matfit.domain import units as U
-from ap_pkg_matfit.domain.chit_spec import RigRecipe
+from ap_pkg_matfit.domain.chit_geometry import apex_terms, contact_block
+from ap_pkg_matfit.domain.chit_spec import ChitBlock, RigRecipe
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, content_hash, sha256_bytes, to_jsonable
@@ -250,6 +251,30 @@ def _span(box: dict, i: int) -> float:
     return float(box["hi"][i]) - float(box["lo"][i])
 
 
+def _chit_blocks(asm: dict) -> list[ChitBlock]:
+    return [ChitBlock(b["name"], int(b["index"]), int(b["on_block"]), float(b["a0"]), float(b["a1"]), float(b["b0"]),
+                      float(b["b1"]), int(b["first_layer"]), tuple(float(v) for v in b["layer_n"]))
+            for b in asm.get("blocks") or ()]
+
+
+def _chit_block_ei(d: dict, blocks: list[ChitBlock], layers: list[dict], center_a: float) -> float:
+    """블록 PKG CHIT 굽힘 PKG EI(계약 stage16b §6): 팁 축 a 단면, PR A `_block_ei_at`(열린 구간)으로
+    EI = (EI(a − ε) + EI(a + ε)) / 2. 정준 (a, b, n)을 PR A 굽힘 좌표 (x, y, z)로 넘긴다. 블록이 없는 쪽 단면은 0."""
+    geo = []
+    for b in blocks:
+        n = list(b.layer_n)
+        mats = [{"material": layers[b.first_layer + j]["material"]} for j in range(len(n) - 1)]
+        if n[-1] < n[0]:            # 후면: n이 바깥쪽으로 줄어든다 → 아래→위 순으로 뒤집는다
+            n, mats = n[::-1], mats[::-1]
+        geo.append({"x0": b.a0, "x1": b.a1, "y0": b.b0, "y1": b.b1, "layer_z": n, "layers": mats})
+    dd = {"material": d["material"], "geometry": {"blocks": geo}}
+
+    def at(x: float) -> float:
+        return _block_ei_at(dd, x) if any(g["x0"] < x < g["x1"] for g in geo) else 0.0
+
+    return 0.5 * (at(center_a - _SECTION_EPS) + at(center_a + _SECTION_EPS))
+
+
 def _respond_chit(d: dict) -> SimulationResultPayload:
     """CHIT 닫힌 식 대리 모델(계약 Q3). 접촉(Hertz형 k_c = 2·E*·a)과 보드(압축 직렬 / 굽힘 48EI/S³)의 직렬 스프링에
     질량·초속을 주어 반정현 F–t를 만든다. 정준 좌표 (n, a, b) = 상자 lo/hi 인덱스 (0, 1, 2)."""
@@ -305,8 +330,21 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     pcb_box = boards[0]
     e_pcb, nu_pcb = float(spec["pcb"]["material"]["e_mpa"]), float(spec["pcb"]["material"]["nu"])
     t_pcb = _span(pcb_box, 0)
+    tip = asm["tip"]
+    blocks = _chit_blocks(asm)          # 다단 블록(단계 16 PR B). 없으면 아래 식 그대로
+    path: list[int] = []                # 전면 하중 경로: 접촉 블록 c → on_block → … → 0
+    if blocks and side == "front":
+        best = contact_block(apex_terms(blocks, float(tip["center_a"]), float(tip["center_b"]),
+                                        float(tip["diameter"]), tip["cap_radius"]))
+        k = best[0] if best is not None else 0
+        while k >= 0:
+            path.append(k)
+            k = blocks[k].on_block
     # 접촉 강성: 대상면 재료와 팁의 유효 탄성률
-    if side == "front":
+    if side == "front" and blocks:
+        c = blocks[path[0]]
+        e_s, nu_s = layer_mat(layers[c.first_layer + len(c.layer_n) - 2])       # 접촉 블록의 끝 층(팁 쪽)
+    elif side == "front":
         e_s, nu_s = layer_mat(max(layers, key=lambda b: float(b["hi"][0])))   # 최상층(팁 쪽, n 최대)
     else:
         e_s, nu_s = e_pcb, nu_pcb
@@ -314,23 +352,34 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     tip_el = _tip_elastic(spec["tip"]["material"])
     if tip_el is not None:
         inv_e += (1.0 - tip_el[1] ** 2) / tip_el[0]
-    tip = asm["tip"]
     r_tip = float(tip["diameter"]) / 2.0
     a_c = r_tip if tip["cap_radius"] is None else min(r_tip, math.sqrt(float(tip["cap_radius"]) * 0.01))
     k_c = 2.0 * a_c / inv_e
     # 보드 강성
     h = float(d["geometry"]["layer_z"][-1])
+    if blocks:                          # 파손 변위 높이 = 블록 중 최대 두께
+        h = max(abs(b.layer_n[-1] - b.layer_n[0]) for b in blocks)
     strains = [f["mxeps"] for f in fields.values() if f.get("mxeps", 0) > 0]
     if load_type == "compression" or not fixtures:
         comp = t_pcb / e_pcb
         if fixtures:
             comp += _span(fixtures[0], 0) / float(spec["plate"]["material"]["e_mpa"])
-        if side == "front":
-            area = _span(layers[0], 1) * _span(layers[0], 2)
-            comp += sum(_span(b, 0) / layer_mat(b)[0] for b in layers)
+        if side == "front" and blocks:  # PCB·고정구 항(블록 0 면적) + 경로 블록 층들의 직렬 t/(E·A_b)
+            a0 = (blocks[0].a1 - blocks[0].a0) * (blocks[0].b1 - blocks[0].b0)
+            flex = comp / a0
+            for k in path:
+                b = blocks[k]
+                ab = (b.a1 - b.a0) * (b.b1 - b.b0)
+                flex += sum(_span(layers[i], 0) / (layer_mat(layers[i])[0] * ab)
+                            for i in range(b.first_layer, b.first_layer + len(b.layer_n) - 1))
+            k_b = 1.0 / flex
         else:
-            area = math.pi * a_c**2
-        k_b = area / comp
+            if side == "front":
+                area = _span(layers[0], 1) * _span(layers[0], 2)
+                comp += sum(_span(b, 0) / layer_mat(b)[0] for b in layers)
+            else:
+                area = math.pi * a_c**2
+            k_b = area / comp
         d_fail = min(strains) * h if strains else math.inf
     else:
         if len(fixtures) < 2:
@@ -340,6 +389,8 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"지지 안쪽 간격이 양수가 아니다: {s_in!r}")
         if eff is not None:
             ei_pkg = eff[0] * float(d["geometry"]["width_mm"]) * h**3 / 12.0
+        elif blocks:                    # 팁 축 a 단면(열린 구간, a ± ε 평균)
+            ei_pkg = _chit_block_ei(d, blocks, layers, float(tip["center_a"]))
         else:
             ei_pkg = _bending_ei(d)
         ei = e_pcb * _span(pcb_box, 2) * t_pcb**3 / 12.0 + ei_pkg

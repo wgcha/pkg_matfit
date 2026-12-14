@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
-from ap_pkg_matfit.domain.chit_geometry import BLOCK_CHIT_UNSUPPORTED_MSG
+from ap_pkg_matfit.domain.chit_geometry import chit_warnings
 from ap_pkg_matfit.domain.chit_spec import RigRecipe, package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
@@ -170,6 +170,8 @@ class RecipeCompiler:
             bad(path, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 재확정 필요")
         if c.orientation != r.chit.side:
             bad(path, f"케이스 {c.case_id}: orientation {c.orientation} ≠ 시험 레시피 side {r.chit.side}")
+        for i in chit_warnings(r.chit, r.package):      # 블록 PKG 전면: 팁이 블록 모서리에 먼저 닿음(단계 16 PR B)
+            warn(f"{path}.{i.path}", f"케이스 {c.case_id}: {i.message}")
         rel = rig_json_path(r.rig.rig_id)
         cur = None
         if self._files.exists(rel):
@@ -298,9 +300,8 @@ class RecipeCompiler:
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
             if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
                 bad("package.kind", f"케이스 {c.case_id}({c.test_id}): {IMPORTED_UNSUPPORTED_MSG}")
-            if package is not None and package.blocks and c.test_id not in BEND_TESTS:
-                why = BLOCK_CHIT_UNSUPPORTED_MSG if c.test_id == CHIT_TEST_ID else BLOCK_BEND_TESTS_MSG
-                bad("package.blocks", f"케이스 {c.case_id}({c.test_id}): {why}")
+            if package is not None and package.blocks and c.test_id not in BEND_TESTS and c.test_id != CHIT_TEST_ID:
+                bad("package.blocks", f"케이스 {c.case_id}({c.test_id}): {BLOCK_BEND_TESTS_MSG}")
             for i in reg.get("test", c.test_id).validate(c):  # type: ignore[attr-defined]
                 bad(f"{path}.{i.path}", i.message, i.code)
             if model is not None and profile.solver_ref in reg.refs("solver"):
