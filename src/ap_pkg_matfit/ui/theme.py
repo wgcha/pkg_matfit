@@ -109,6 +109,7 @@ QLabel#appPath {{ color:{TEXT_MUTED}; font-size:9pt; }}
 /* 탭(밑줄 강조형) */
 QTabWidget::pane {{ border:none; background:transparent; }}
 QTabWidget#mainTabs::pane {{ border-top:1px solid {BORDER}; }}
+QScrollArea#pageScroll, QScrollArea#pageScroll > QWidget > QWidget {{ background:transparent; }}
 QTabWidget::tab-bar {{ left:12px; }}
 QTabBar {{ background:transparent; qproperty-drawBase:0; }}
 QTabBar::tab {{ background:transparent; color:{TEXT_MUTED}; padding:9px 18px; margin-right:2px;
