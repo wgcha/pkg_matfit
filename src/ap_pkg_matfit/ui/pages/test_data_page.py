@@ -19,6 +19,8 @@ from ap_pkg_matfit.application.curve_table import TableMapping
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui.pages.chit_panel import ChitLinkTable
+from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status
 from ap_pkg_matfit.ui.pages.scatter_panel import ScatterPanel
 from ap_pkg_matfit.ui.view_models import describe_error
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
@@ -120,7 +122,7 @@ class TestDataPage(QWidget):
         self._registered: tuple = ()
 
         # ---- 케이스
-        self.case_table = theme.Table(["케이스", "시험", "역할", "데이터셋", "종료 시간 [s]"],
+        self.case_table = theme.Table(["케이스", "시험", "역할", "데이터셋", "종료 시간 [s]", "시험 레시피"],
                                       "케이스가 없습니다. [추가]로 만드세요.")
         self.new_id = QLineEdit()
         self.new_id.setPlaceholderText("새 케이스 ID (예: bend_b_front)")
@@ -191,6 +193,14 @@ class TestDataPage(QWidget):
         btns.addStretch(1)
         cl.addLayout(btns)
         cl.addWidget(self.case_message)
+        # CHIT 케이스 ↔ 확정 시험 레시피(2단계 확정이 같은 방향 케이스에 자동 연결, 바꿀 때만 여기서)
+        self.chit_links = ChitLinkTable(app)
+        self.chit_links.setMinimumHeight(120)
+        self.chit_title = QLabel("CHIT 케이스 ↔ 시험 레시피(바꿀 때만)")
+        self.chit_title.setStyleSheet("font-weight:700;")
+        cl.addWidget(self.chit_title)
+        cl.addWidget(self.chit_links)
+        self.chit_links.linked.connect(lambda _c: self.refresh_cases())
 
         data, dl = theme.card("시험 데이터 등록", spacing=8)
         frow = QHBoxLayout()
@@ -272,21 +282,39 @@ class TestDataPage(QWidget):
             self.case_message.setText(describe_error(e))
             cases = ()
         t = self.case_table
+        stale = self._stale_cases()
         t.blockSignals(True)
         t.setRowCount(len(cases))
         for r, c in enumerate(cases):
             end_t = dict(c.load).get("end_time")
             vals = (c.case_id, _test_short(c.test_id), "피팅" if c.role == "fit" else "검증",
-                    (c.dataset_id or "")[:16] or "없음", "" if end_t is None else f"{end_t:.4g}")
+                    (c.dataset_id or "")[:16] or "없음", "" if end_t is None else f"{end_t:.4g}",
+                    recipe_status(c, stale))
             for col, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if col == 0:
                     it.setData(Qt.UserRole, c.test_id)
                 t.setItem(r, col, it)
         t.blockSignals(False)
+        hh = t.horizontalHeader()
+        for col, w in ((0, 110), (1, 70), (2, 48), (3, 96), (4, 78), (5, 170)):
+            hh.resizeSection(col, w)
+        self.chit_links.refresh()
+        show = bool(self.chit_links.chit_cases())
+        self.chit_links.setVisible(show)
+        self.chit_title.setVisible(show)
         row = next((r for r in range(t.rowCount()) if t.item(r, 0).text() == keep), 0 if cases else -1)
         if row >= 0:
             t.selectRow(row)
+
+    def _stale_cases(self) -> set[str]:
+        out: set[str] = set()
+        for svc in (getattr(self._app, "rig_recipes", None), getattr(self._app, "bend_recipes", None)):
+            try:
+                out |= set(svc.stale_cases()) if svc is not None else set()
+            except Exception:  # noqa: BLE001 - 상태 표시는 보조
+                pass
+        return out
 
     def case_id(self) -> str | None:
         r = self.case_table.currentRow()

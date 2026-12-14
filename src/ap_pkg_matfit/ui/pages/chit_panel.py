@@ -251,7 +251,7 @@ class ChitPanel(QWidget):
         self.point_apply_btn.setToolTip("시험기와 팁은 그대로 두고 지그·PCB·패키지를 옮겨 팁이 이 위치를 치게 합니다.")
         self.point_new_btn = QPushButton("이 타점으로 조건 추가")
         self.point_new_btn.setToolTip("현재 초안을 복사해 새 시험 레시피(조건)를 만들고 타점을 적용합니다. "
-                                      "확정 뒤 4. 최적화 계획에서 케이스와 연결합니다.")
+                                      "확정하면 같은 방향의 케이스에 자동으로 연결합니다.")
         self.point_box = QGroupBox("타점 조건 — 패키지 중심에서 팁 축까지 [mm] (충격 축 -x면 a = Y, b = Z)")
         pbl = QHBoxLayout(self.point_box)
         pbl.addWidget(QLabel("a"))
@@ -327,7 +327,7 @@ class ChitPanel(QWidget):
         list_tab = QWidget()
         ll = QVBoxLayout(list_tab)
         ll.setContentsMargins(0, 8, 0, 0)
-        hint = QLabel("확정본은 불변 스냅샷입니다(test_recipes/<id>/<hash12>/). 케이스 연결은 '4. 최적화 계획' 탭에서 합니다.")
+        hint = QLabel("확정본은 불변 스냅샷입니다(test_recipes/<id>/<hash12>/). 확정하면 같은 방향 케이스에 자동 연결, 바꾸려면 '3. 시험 케이스·데이터'에서.")
         hint.setWordWrap(True)
         theme.muted(hint)
         ll.addWidget(hint)
@@ -354,7 +354,7 @@ class ChitPanel(QWidget):
 
         # ---------------------------------------------------------- 3D·검사
         self.viewer = MeshViewer()
-        self.viewer.canvas.empty_text = "시험기를 고르거나 [미리보기]을 누르면 3D가 표시됩니다."
+        self.viewer.canvas.empty_text = "시험기를 고르거나 [미리보기]를 누르면 3D가 표시됩니다."
         view, vl = theme.card(spacing=8)
         vh = QHBoxLayout()
         self.view_title = QLabel("3D 미리보기")
@@ -1074,8 +1074,8 @@ class ChitPanel(QWidget):
         self._draft = None
         self._reload_recipes()
         self.select_recipe(rid)
-        self._say(f"조건 추가: {rid} — 타점 ({a:g}, {b:g}) mm. 미리보기·확정 뒤 4. 최적화 계획에서 케이스와 "
-                  "연결하세요.", "success")
+        self._say(f"조건 추가: {rid} — 타점 ({a:g}, {b:g}) mm. 미리보기·확정 뒤 '3. 시험 케이스·데이터'에서 "
+                  "이 조건의 케이스를 만들어 연결하세요.", "success")
         return rid
 
     def _sync_point(self) -> None:
@@ -1190,16 +1190,22 @@ class ChitPanel(QWidget):
         if changed:
             parts.append(f"⚠ 시험기 변수가 확정 때와 달라 시험 레시피를 다시 확정해야 합니다"
                          f"(예전 레시피: {self._confirmed.recipe_id}@{self._confirmed.recipe_hash[:8]}). "
-                         "[미리보기]으로 확인한 뒤 [시험 레시피 확정]을 누르세요.")
+                         "[미리보기]로 확인한 뒤 [시험 레시피 확정]을 누르세요.")
         if pkg_stale:
             parts.append(f"⚠ PKG가 시험 레시피 {self._confirmed.recipe_id} 확정 때와 다릅니다. "
-                         "[미리보기]으로 새 PKG를 확인하고 [시험 레시피 확정]을 다시 누르세요"
+                         "[미리보기]로 새 PKG를 확인하고 [시험 레시피 확정]을 다시 누르세요"
                          "(그 전에는 최적화 실행이 막힙니다).")
         elif self._stale_cases:
-            parts.append(f"⚠ PKG가 바뀌어 확정본과 맞지 않는 케이스: {', '.join(self._stale_cases)} — "
-                         "해당 시험 레시피를 골라 다시 확정하세요.")
+            try:
+                cases = {c.case_id: c for c in self._app.project_service.load().cases}
+            except Exception:  # noqa: BLE001
+                cases = {}
+            which = [f"{cid} → {cases[cid].test_recipe_id}@{(cases[cid].test_recipe_hash or '')[:8]}"
+                     if cid in cases else cid for cid in self._stale_cases]
+            parts.append(f"⚠ PKG가 바뀌어 확정본과 맞지 않는 케이스: {', '.join(which)} — 위 '시험 레시피'에서 "
+                         "그 레시피를 골라 [미리보기] → [시험 레시피 확정]을 하세요.")
         if self._preview_pkg_stale():
-            parts.append("지금 3D 미리보기는 이전 PKG로 만든 것입니다 — [미리보기]을 누르면 새 PKG로 다시 만듭니다.")
+            parts.append("지금 3D 미리보기는 이전 PKG로 만든 것입니다 — [미리보기]를 누르면 새 PKG로 다시 만듭니다.")
         if (pkg_stale or changed) and self._confirmed is not None:
             linked = self._linked_cases(self._confirmed.recipe_id)
             if linked:
@@ -1361,7 +1367,7 @@ class ChitPanel(QWidget):
             return False
         self.select_rig(rec.model.rig_id, show=True)
         self._update_state()
-        self._say(f"시험기 파트 {', '.join(map(str, pids))}를 '제외'로 바꿨습니다. [미리보기]을 다시 누르세요 "
+        self._say(f"시험기 파트 {', '.join(map(str, pids))}를 '제외'로 바꿨습니다. [미리보기]를 다시 누르세요 "
                   "(역할 표에서 되돌릴 수 있음).", "success")
         return True
 
@@ -1464,8 +1470,8 @@ class ChitPanel(QWidget):
 
         def done(r: object) -> None:
             try:
-                moved = recipes.relink_to(r)   # 재확정: 옛 확정본에 연결된 케이스를 새 확정본으로 옮긴다
-            except Exception:  # noqa: BLE001 - 연결은 '4. 최적화 계획' 탭에서도 할 수 있다
+                moved = recipes.autolink(r)   # 같은 방향 미연결·옛 확정본·PKG 불일치 케이스를 새 확정본에 연결
+            except Exception:  # noqa: BLE001 - 연결은 '3. 시험 케이스·데이터' 탭에서도 할 수 있다
                 moved = ()
             self._confirmed = r
             self._confirmed_values = vals
@@ -1476,8 +1482,8 @@ class ChitPanel(QWidget):
             rig = self.rig_combo.currentData()
             if rig:
                 self._fill_drops(rig)
-            link = (f"케이스 {', '.join(moved)}를 새 확정본으로 옮겼습니다." if moved else
-                    "'4. 최적화 계획' 탭에서 케이스에 연결하세요.")
+            link = (f"케이스 {', '.join(moved)}에 연결했습니다." if moved else
+                    "연결할 같은 방향 케이스가 없습니다('3. 시험 케이스·데이터'에서 케이스를 만들거나 연결).")
             self.reload_packages()
             self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {_time_text(ts)} · {link}", "success")
             self.recipe_confirmed.emit(rid, h)

@@ -17,7 +17,7 @@ from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
-from ap_pkg_matfit.ui.pages.chit_panel import ChitLinkTable
+from ap_pkg_matfit.ui.pages.stage_pick import StagePickDialog
 from ap_pkg_matfit.ui.pages.fit_page import FitPage
 from ap_pkg_matfit.ui.run_data import Node, test_label
 from ap_pkg_matfit.ui.stage_model import (suggested_evaluations, ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, GATE_POLICIES, LOCK_MODES,
@@ -75,6 +75,9 @@ class StagePage(QWidget):
         self.remove_btn = QPushButton("삭제")
         self.up_btn = QPushButton("위로")
         self.down_btn = QPushButton("아래로")
+        self.pick_btn = QPushButton("케이스·피팅 키 고르기")
+        self.pick_btn.setToolTip("선택한 Stage의 케이스(3단계)와 피팅 키(PKG 재료 × 재료 모델 파라미터)를 체크로 고릅니다. "
+                                 "표의 케이스·피팅 키 칸을 두 번 눌러도 열립니다.")
         self.adaptive_check = QCheckBox("적응형 탐색(adaptive_lhs@2: 상위 점 기준 축소·기준 충족 시 조기 종료) 사용")
         self.adaptive_check.setChecked(adaptive_default)
         self.table = theme.Table(COLUMNS, "레시피를 불러오면 Stage가 표시됩니다.")
@@ -109,7 +112,7 @@ class StagePage(QWidget):
         tl.addLayout(row)
         tools = QHBoxLayout()
         tools.setSpacing(6)
-        for b in (self.add_btn, self.remove_btn, self.up_btn, self.down_btn):
+        for b in (self.add_btn, self.remove_btn, self.up_btn, self.down_btn, self.pick_btn):
             tools.addWidget(b)
         tools.addSpacing(12)
         tools.addWidget(self.adaptive_check)
@@ -125,18 +128,11 @@ class StagePage(QWidget):
         issues, il = theme.card("검사", spacing=6)
         il.addWidget(self.result_label)
         il.addWidget(self.issue_table, 1)
-        self.chit_links = ChitLinkTable(app)
-        self.chit_card, ccl = theme.card("CHIT 케이스 ↔ 시험 레시피",
-                                         "impact.chit@1 케이스는 확정 시험 레시피(id@hash8)에 연결해야 실행됩니다.",
-                                         spacing=6)
-        ccl.addWidget(self.chit_links, 1)
         bottom = QSplitter(Qt.Horizontal)
         bottom.setChildrenCollapsible(False)
         bottom.addWidget(wave)
-        bottom.addWidget(self.chit_card)
         bottom.addWidget(issues)
-        bottom.setSizes([520, 470, 420])
-        self.chit_links.linked.connect(lambda _c: self.refresh_chit())
+        bottom.setSizes([620, 520])
         editor = QWidget()
         el = theme.page_layout(editor)
         el.setContentsMargins(0, 0, 0, 0)
@@ -147,7 +143,6 @@ class StagePage(QWidget):
         split.setSizes([430, 240])
         el.addWidget(split, 1)
         self._vsplit, self._bottom = split, bottom
-        self._chit_sized = False
 
         self.sub_tabs = QTabWidget()
         self.sub_tabs.addTab(editor, "Stage 편집기")
@@ -165,24 +160,73 @@ class StagePage(QWidget):
         self.adaptive_check.toggled.connect(self._adaptive_toggled)
         self.table.itemChanged.connect(self._item_changed)
         self.fit.run_submitted.connect(self.run_submitted)
+        self.table.cellDoubleClicked.connect(self._cell_double_clicked)
+        self.pick_btn.clicked.connect(lambda: self.open_picker(self._current()))
         self._refresh_preview()
-        self.refresh_chit()
-
-    # ---- CHIT 케이스 ↔ 시험 레시피
-    def refresh_chit(self) -> None:
-        """chit 케이스가 있을 때만 연결 표를 보인다(없으면 기존 화면 그대로)."""
-        self.chit_links.refresh()
-        show = bool(self.chit_links.chit_cases())
-        if show and not self._chit_sized:
-            self._chit_sized = True
-            self._vsplit.setSizes([300, 370])           # 연결 표가 보이게 아래를 넓힌다(chit 프로젝트만)
-            self._bottom.setSizes([380, 560, 400])
-        self.chit_card.setVisible(show)
 
     def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
         super().showEvent(event)
-        self.refresh_chit()
         self.mark_unknown_keys()
+
+    # ---- 케이스·피팅 키 고르기(직접 입력 대신 체크)
+    def cases_for(self, test: str) -> tuple[str, ...]:
+        """그 시험의 프로젝트 케이스(3단계에서 만든 것)."""
+        try:
+            return tuple(c.case_id for c in self._app.project_service.load().cases if c.test_id == test)
+        except Exception:  # noqa: BLE001
+            return ()
+
+    def _cell_double_clicked(self, row: int, col: int) -> None:
+        if col in (C_CASES, C_KEYS):
+            self.open_picker(row)
+
+    def picker_dialog(self, row: int) -> StagePickDialog | None:
+        """행의 케이스·피팅 키 체크 창(시험·데이터·레시피 상태 + PKG 재료 모델 파라미터)."""
+        if not (0 <= row < len(self.model.rows)):
+            return None
+        self.sync_from_table()
+        r = self.model.rows[row]
+        ps = self._app.project_service
+        try:
+            cases = [c for c in ps.load().cases if c.test_id == r.test]
+        except Exception:  # noqa: BLE001
+            cases = []
+        stale: set[str] = set()
+        for svc in (getattr(self._app, "rig_recipes", None), getattr(self._app, "bend_recipes", None)):
+            try:
+                stale |= set(svc.stale_cases()) if svc is not None else set()
+            except Exception:  # noqa: BLE001
+                pass
+        role = "dynamic" if r.lock_from else "static"
+        try:
+            options = tuple(ps.fit_key_options(role))
+        except Exception:  # noqa: BLE001
+            options = ()
+        return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self)
+
+    def open_picker(self, row: int) -> bool:
+        dlg = self.picker_dialog(row)
+        if dlg is None:
+            self.message.setText("Stage 행을 고르세요.")
+            return False
+        if dlg.exec() != StagePickDialog.Accepted:
+            return False
+        return self.apply_pick(row, dlg.checked_cases(), dlg.checked_keys())
+
+    def apply_pick(self, row: int, cases: tuple[str, ...], keys: tuple[str, ...]) -> bool:
+        """체크 결과를 행에 넣는다(평가 횟수 권장값 따라감은 sync_from_table이 한다)."""
+        t = self.table
+        self._loading = True
+        try:
+            t.item(row, C_CASES).setText(", ".join(cases))
+            t.item(row, C_KEYS).setText(", ".join(keys))
+        finally:
+            self._loading = False
+        self.sync_from_table()
+        self._refresh_preview()
+        self._mark_dirty()
+        self.mark_unknown_keys()
+        return True
 
     # ---- PKG에 없는 탐색 키
     def _pkg_materials(self) -> set[str] | None:
@@ -199,21 +243,45 @@ class StagePage(QWidget):
                 out |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
         return out
 
-    def unknown_keys(self) -> dict[int, list[str]]:
-        """행 → PKG에 없는 재료 키로 시작하는 탐색 키(예: mold가 emc로 바뀐 뒤 남은 mold.sigma_y)."""
-        mats = self._pkg_materials()
-        if not mats:
-            return {}
-        out: dict[int, list[str]] = {}
+    def key_problems(self) -> dict[int, dict[str, str]]:
+        """행 → {탐색 키: 이유}: 지금 PKG 재료 × 재료 모델 파라미터에 없거나 이 Stage에서 탐색할 수 없는 키.
+        Lock 다음 단계는 Lock 참조 Stage의 키(고정돼 넘어오는 값)도 허용한다(컴파일 검사와 같은 규칙)."""
+        cache: dict[str, dict[str, object]] = {}
+
+        def opts(role: str) -> dict[str, object]:
+            if role not in cache:
+                try:
+                    cache[role] = {o.key: o for o in self._app.project_service.fit_key_options(role)}
+                except Exception:  # noqa: BLE001 - 검사는 보조 표시
+                    cache[role] = {}
+            return cache[role]
+
+        by_id = {r.stage_id: r for r in self.model.rows}
+        out: dict[int, dict[str, str]] = {}
         for i, r in enumerate(self.model.rows):
-            bad = [k for k in r.material_keys if k.partition(".")[0] not in mats]
+            role = "dynamic" if r.lock_from else "static"
+            o = opts(role)
+            if not o:
+                continue
+            src = by_id.get(r.lock_from.partition(".")[0]) if r.lock_from else None
+            locked = set(src.material_keys) if src is not None else set()
+            bad: dict[str, str] = {}
+            for k in r.material_keys:
+                spec = o.get(k)
+                if spec is None:
+                    bad[k] = "PKG 재료·재료 모델에 없음"
+                elif not spec.enabled and k not in locked:  # type: ignore[attr-defined]
+                    bad[k] = spec.reason  # type: ignore[attr-defined]
             if bad:
                 out[i] = bad
         return out
 
+    def unknown_keys(self) -> dict[int, list[str]]:
+        return {i: list(d) for i, d in self.key_problems().items()}
+
     def mark_unknown_keys(self) -> None:
-        """탐색 키 칸을 빨갛게 + 경고 문구. 계획 파일은 고치지 않는다(사용자가 직접 고친다)."""
-        bad = self.unknown_keys()
+        """탐색 키 칸을 빨갛게 + 경고 문구. 계획 파일은 고치지 않는다(사용자가 [케이스·피팅 키 고르기]로 고친다)."""
+        bad = self.key_problems()
         was = self._loading
         self._loading = True
         try:
@@ -223,7 +291,7 @@ class StagePage(QWidget):
                     continue
                 if i in bad:
                     it.setForeground(QColor("#c62828"))
-                    it.setToolTip("PKG에 없는 재료 키: " + ", ".join(bad[i]))
+                    it.setToolTip(" / ".join(f"{k}: {why}" for k, why in bad[i].items()))
                 else:
                     it.setData(Qt.ForegroundRole, None)
                     it.setToolTip("")
@@ -231,9 +299,11 @@ class StagePage(QWidget):
             self._loading = was
         if bad:
             mats = ", ".join(sorted(self._pkg_materials() or ()))
-            rows = "; ".join(f"{self.model.rows[i].stage_id}: {', '.join(ks)}" for i, ks in bad.items())
-            self.keys_warn.setText(f"⚠ PKG에 없는 탐색 키 — {rows}. 2. 모델 PKG의 재료 키가 바뀌었을 수 있습니다"
-                                   f"(지금 재료 키: {mats}). 탐색 키 칸을 고친 뒤 [저장]하세요. 그대로면 실행 전 검증에서 막힙니다.")
+            rows = "; ".join(f"{self.model.rows[i].stage_id}: " + ", ".join(f"{k}({why})" for k, why in d.items())
+                             for i, d in bad.items())
+            self.keys_warn.setText(f"⚠ 지금 PKG 재료 모델로 탐색할 수 없는 피팅 키 — {rows}. PKG의 재료 키·재료 모델이 "
+                                   f"바뀌었을 수 있습니다(지금 재료 키: {mats}). [케이스·피팅 키 고르기]로 고친 뒤 [저장]하세요. "
+                                   "그대로면 실행 전 검증에서 막힙니다.")
         self.keys_warn.setVisible(bool(bad))
 
     def cases_changed(self) -> None:
@@ -370,7 +440,7 @@ class StagePage(QWidget):
         prev = self.model.rows[-1] if self.model.rows else None
         test = prev.test if prev else TESTS[0]
         obj, gate = _defaults(test)
-        row = StageRow(stage_id=self.model.new_id(), test=test, cases=prev.cases if prev else (), material_keys=(),
+        row = StageRow(stage_id=self.model.new_id(), test=test, cases=self.cases_for(test), material_keys=(),
                        max_evaluations=suggested_evaluations(0),          # 재료 키를 넣으면 변수 수 × 10으로 따라감
                        optimizer=ADAPTIVE_OPTIMIZER if self.adaptive_check.isChecked() else DEFAULT_OPTIMIZER,
                        objective=obj, gate_profile=gate)
@@ -429,7 +499,11 @@ class StagePage(QWidget):
         for i, r in enumerate(self.model.rows):
             for c, v in ((C_ID, r.stage_id), (C_CASES, ", ".join(r.cases)), (C_KEYS, ", ".join(r.material_keys)),
                          (C_LOCK, r.lock_output), (C_FROM, r.lock_from)):
-                t.setItem(i, c, QTableWidgetItem(v))
+                it = QTableWidgetItem(v)
+                if c in (C_CASES, C_KEYS):            # 직접 입력 대신 [케이스·피팅 키 고르기]
+                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                    it.setToolTip("두 번 누르면 체크로 고릅니다.")
+                t.setItem(i, c, it)
             test = self._combo(TESTS, r.test)
             test.setToolTip(f"목적함수 {r.objective} · 게이트 프로필 {r.gate_profile} · 최적화기 {r.optimizer}")
             t.setCellWidget(i, C_TEST, test)
@@ -489,6 +563,13 @@ class StagePage(QWidget):
                 new = str(test.currentData())
                 if new != r.test and (r.objective, r.gate_profile) == _defaults(r.test):
                     r.objective, r.gate_profile = _defaults(new)
+                if new != r.test:                      # 시험을 바꾸면 그 시험의 케이스로 자동 채움
+                    r.cases = self.cases_for(new)
+                    it = t.item(i, C_CASES)
+                    if it is not None:
+                        was, self._loading = self._loading, True
+                        it.setText(", ".join(r.cases))
+                        self._loading = was
                 r.test = new
             spin = t.cellWidget(i, C_EVALS)
             if spin is not None:

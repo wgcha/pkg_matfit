@@ -416,7 +416,7 @@ class ModelPage(QWidget):
         if stale:
             self.pkg_message.setText(
                 "PKG 저장됨 — 확정된 시험 레시피와 형상이 달라졌습니다. 3점굽힘: [시험 레시피 확정]을 다시, "
-                "소형충격: [미리보기]으로 새 PKG를 확인한 뒤 [시험 레시피 확정]을 다시 누르세요.")
+                "소형충격: [미리보기]로 새 PKG를 확인한 뒤 [시험 레시피 확정]을 다시 누르세요.")
             theme.set_tone(self.pkg_message, "warning")
         else:
             self.pkg_message.setText("PKG 저장됨 — 3점굽힘·소형충격에서 씁니다.")
