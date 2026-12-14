@@ -36,7 +36,7 @@ src/ap_pkg_matfit/
 │   └── objectives.py        # 5대 KPI 오차, R² 곡선 일치도, 가중합 손실함수(Loss)
 ├── application/             # [유스케이스 오케스트레이션]
 │   ├── project_service.py   # 프로젝트 생성/로드, 케이스 추가/복제/삭제, 데이터셋 관리
-│   ├── project_templates.py # 표준 템플릿(standard_2stage, bending_3point, compact_impact)
+│   ├── project_templates.py # 표준 템플릿(standard_2stage, bending_3point, chit_impact)
 │   ├── recipe_compiler.py   # 레시피 YAML → 실행 계획(RunPlan, StagePlan) 컴파일
 │   ├── run_service.py       # 실행 제출, 워커 제어, 상태 모니터링, 수동 Lock 확정(confirm_lock)
 │   ├── pipeline.py          # 실행 파이프라인 (Stage Wave 스케줄링, 잡 제출, 게이트 평가)
