@@ -189,7 +189,7 @@ def test_non_chit_curves_unchanged(key):
 
 
 def test_tests_tuple_has_chit():
-    assert "impact.chit@1" in mock._TESTS
+    assert "impact.chit@1" in mock.MockSolverProvider(None).capabilities().tests  # type: ignore[arg-type]
     assert math.isfinite(_peak(_d()))
 
 

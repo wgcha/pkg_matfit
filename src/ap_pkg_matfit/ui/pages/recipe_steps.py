@@ -8,6 +8,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 
 DONE, TODO, REDO = "done", "todo", "redo"
@@ -66,9 +67,11 @@ class RecipeSteps(QWidget):
 
 def recipe_status(case, stale: set[str] | frozenset[str] = frozenset()) -> str:  # noqa: ANN001 - CaseSpec
     """케이스의 확정 시험 레시피 상태 한 줄: '✓ id@hash8' / '⚠ 재확정 필요 id@hash8' / '미연결' / '-'(레시피 없는 시험)."""
-    if case.test_id == "impact.chit@1":
+    kind = TEST_KINDS.match(case.test_id)
+    link = kind.recipe_link if kind is not None else None    # 시험 레시피 연결 종류(TestKind)
+    if link == "rig":
         rid, h = case.test_recipe_id, case.test_recipe_hash
-    elif case.test_id.startswith("bending."):
+    elif link == "bend":
         rid, h = case.bend_recipe_id, case.bend_recipe_hash
     else:
         return "-"

@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt
 
 from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
 from ap_pkg_matfit.ui.pages.monitor_page import CONFIRM_TEXT
-from ap_pkg_matfit.ui.pages.stage_page import C_EVALS, C_FROM, C_KEYS
+from ap_pkg_matfit.ui.pages.stage_page import C_EVALS, C_KEYS
 from tests.fixtures.make_project import make_project
 from tests.ui.conftest import BUDGETS
 from tests.ui.test_ui_smoke import run_worker_thread, submit_auto
@@ -172,7 +172,7 @@ def test_model_tab_layer_count_apply_and_generate(make_window, project, pump):
     ed.set_cell(2, 1, "emc_top")
     ed.set_cell(2, 3, "emc")
     ed.set_mode(0, "elastic")
-    page.jig_editor.spins["3point"]["support_span_mm"].setValue(12.0)
+    page.jig_editor.spins["bending.3point@1"]["support_span_mm"].setValue(12.0)
     page.picker.set_path(project.recipe_path)
     for i in range(page.cases.count()):
         page.cases.item(i).setCheckState(Qt.Checked if page.cases.item(i).text() == "bend_a_front" else Qt.Unchecked)
@@ -217,7 +217,7 @@ def test_stage_tab_parallel_save_validates(make_window, project):
     assert page.verdict.text() == "검증 통과" and not hasattr(page, "load_btn") and page.save_btn.text() == "저장"
     page.table.item(0, C_KEYS).setText("die.static_e")
     page.table.item(1, C_KEYS).setText("emc.static_e")
-    page.table.item(1, C_FROM).setText("")
+    assert page.set_lock_from(1, "")
     page.set_parallel(1, True)
     assert page.model.waves() == (0, 0) and page.wave_label.text().endswith("Wave 1개")
     assert [n.column for n in page.wave_chart.nodes][:2] == [0, 0]
@@ -546,7 +546,9 @@ def test_stage_test_change_fills_cases(make_window, project):
     page.picker.choose(project.recipe_path)
     combo = page.table.cellWidget(0, 1)
     combo.setCurrentIndex(combo.findData("impact.compact@1"))
-    want = {c.case_id for c in app.project_service.load().cases if c.test_id == "impact.compact@1"}
+    # 자동 채움은 피팅 역할 케이스만(검증 역할 drop_a·drop_b는 직접 골라야 들어간다)
+    want = {c.case_id for c in app.project_service.load().cases
+            if c.test_id == "impact.compact@1" and c.role == "fit"}
     assert set(page.model.rows[0].cases) == want and want
 
 

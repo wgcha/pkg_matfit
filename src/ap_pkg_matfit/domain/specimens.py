@@ -59,6 +59,9 @@ class CaseSpec:
     # 굽힘(3점·4점) 확정 시험 레시피 고정(단계 13). 기본 None이면 저장·해시에서 빠진다(예전 프로젝트 불변)
     bend_recipe_id: str | None = field(default=None, metadata=_OMIT)
     bend_recipe_hash: str | None = field(default=None, metadata=_OMIT)
+    # 종료 시간(load.end_time)을 사용자가 직접 정했다: 데이터 등록·하중 저장·레시피 연결 때 자동 재계산하지 않는다.
+    # 기본 False면 저장·해시에서 빠진다(예전 프로젝트 불변)
+    end_time_manual: bool = field(default=False, metadata=_OMIT)
 
 
 @dataclass(frozen=True, slots=True)

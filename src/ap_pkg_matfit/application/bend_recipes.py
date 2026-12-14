@@ -72,9 +72,40 @@ def bend_recipe_hash(package_geometry_hash_: str, mesh_spec_hash: str, setup_has
 
 
 def setup_hash(registry: Registry, case: CaseSpec) -> str:
-    """케이스 → 시험 설정(TestSetup, case_id 비움) 해시. 지그·하중·안착 조건·재질이 같으면 같다."""
+    """케이스 → 시험 설정(TestSetup) 해시. 지그·안착 조건·재질이 같으면 같다.
+
+    하중(속도·종료 시간)과 그에 따라 정해지는 출력 간격은 넣지 않는다: 케이스별 하중 조건이라 바꿔도 재확정이
+    필요 없다(CHIT와 같은 규칙, 2. 모델 하중 탭 안내와 일치)."""
+    from ap_pkg_matfit.domain.tests import ChannelRequest, LoadSpec, OutputRequest
+
+    setup = registry.get("test", case.test_id).setup(case)  # type: ignore[attr-defined]
+    neutral = dataclasses.replace(
+        setup, case_id="", load=LoadSpec(setup.load.kind, 0.0, 0.0, None),
+        output_request=OutputRequest(tuple(ChannelRequest(ch.name, 0.0) for ch in setup.output_request.channels)))
+    return content_hash(neutral)
+
+
+def legacy_setup_hash(registry: Registry, case: CaseSpec) -> str:
+    """하중을 넣던 예전 설정 해시. 예전에 확정한 레시피를 하중만 바뀐 경우에도 유효로 보기 위한 호환 검사용."""
     setup = registry.get("test", case.test_id).setup(case)  # type: ignore[attr-defined]
     return content_hash(dataclasses.replace(setup, case_id=""))
+
+
+def _setup_matches(registry: Registry, recipe: "BendRecipe", case: CaseSpec) -> bool:
+    """케이스 설정이 확정 조건 중 하나와 같은가(하중 제외). 예전 해시(하중 포함)로 확정한 조건은
+    그 조건의 하중을 케이스에 넣어 예전 방식으로 다시 계산해 비교한다."""
+    stored = {c.setup_hash for c in recipe.conditions}
+    if setup_hash(registry, case) in stored:
+        return True
+    for cond in recipe.conditions:
+        if cond.test_id != case.test_id:
+            continue
+        try:
+            if legacy_setup_hash(registry, dataclasses.replace(case, load=tuple(cond.load))) == cond.setup_hash:
+                return True
+        except MatfitError:
+            continue
+    return False
 
 
 def mesh_spec_hash(mesh: "MeshSpec") -> str:
@@ -152,11 +183,11 @@ def mismatch(registry: Registry, recipe: BendRecipe, case: CaseSpec, package: "P
     if mesh is not None and mesh_spec_hash(mesh) != recipe.mesh_spec_hash:
         return "메쉬 설정이 확정 때와 다르다"
     try:
-        h = setup_hash(registry, case)
+        same = _setup_matches(registry, recipe, case)
     except MatfitError as e:
         return e.message
-    if h not in {c.setup_hash for c in recipe.conditions}:
-        return "지그·하중·위치 조건이 확정 때와 다르다"
+    if not same:
+        return "지그·위치 조건이 확정 때와 다르다"
     return None
 
 
@@ -176,7 +207,7 @@ class BendRecipeService:
         self._projects = projects
 
     def stale(self) -> dict[str, str]:
-        """확정 때와 PKG 형상이나 지그·하중·위치 조건이 달라진 굽힘 케이스 → 사유(다시 확정 필요)."""
+        """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(다시 확정 필요)."""
         if self._projects is None:
             return {}
         m = self._projects.load()

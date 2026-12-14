@@ -26,6 +26,7 @@ from ap_pkg_matfit.domain.results import SimulationResult
 
 from .evaluations import (
     CHIT_TEST_ID, BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
+    material_rate,
 )
 from .ports import (
     Clock, ExecutionProfile, MaterialLibrary, ProfileCatalog, ProjectFiles, ReportRenderer, SolverComponents,
@@ -264,7 +265,7 @@ class VirtualTestService:
             params = params.merged(r.parameters)
         model: MaterialModel = self._registry.get("material", model_ref)  # type: ignore[assignment]
         try:
-            return model.resolve(params, modes)
+            return model.resolve(params, modes, material_rate(test_id))   # 굽힘 = static_e, 충격 = dynamic_e
         except MatfitError as e:
             raise _VariantFailed(e.code, f"resolve 실패: {e.message}") from e
 

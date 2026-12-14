@@ -9,6 +9,7 @@ from ap_pkg_matfit.application.ports import (
     Clock, ExecutionProfile, SolverCapabilities, SolverComponents,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ...execution.local_process import LocalProcessExecutor
 from ...files.project_files import LocalProjectFiles
@@ -18,7 +19,6 @@ from .material_cards import MODEL_REF, Mat024ErosionEncoder
 from .output import LsDynaResultReader
 
 SOLVER_REF = "lsdyna@1"
-_TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
 _CHANNELS = ("punch_force", "punch_displacement", "contact_force", "impactor_displacement")
 
 
@@ -30,7 +30,8 @@ class LsDynaProvider:  # SolverProvider
         self._clock = clock
 
     def capabilities(self) -> SolverCapabilities:
-        return SolverCapabilities(SOLVER_REF, _TESTS, (MODEL_REF,), _CHANNELS)
+        # 지원 시험 = 등록된 시험 종류 전체(domain/test_kinds.py, 예전 시험 포함)
+        return SolverCapabilities(SOLVER_REF, TEST_KINDS.ids(), (MODEL_REF,), _CHANNELS)
 
     def components(self, profile: ExecutionProfile) -> SolverComponents:
         if profile.solver_ref != SOLVER_REF:

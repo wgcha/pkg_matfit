@@ -70,8 +70,9 @@ def test_old_snapshot_without_new_fields_still_loads(tmp_path):
     for st in plan["stages"]:
         st.pop("wave")
         st.pop("lock_confirmation")
-        st["search"].pop("hard_lower")
-        st["search"].pop("hard_upper")
+        if st["search"] is not None:          # 검증 단계(역할 기반)는 탐색 공간이 없다
+            st["search"].pop("hard_lower")
+            st["search"].pop("hard_upper")
     data["plan_hash"] = content_hash(plan)
     p.write_text(json.dumps(data), encoding="utf-8")
     store = app.worker.store

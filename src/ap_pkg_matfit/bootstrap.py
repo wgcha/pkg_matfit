@@ -24,13 +24,15 @@ from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, d
 from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
 from ap_pkg_matfit.infrastructure.files.profiles import (
     FileProfileCatalog, batch_command, default_mpp_batch, machine_profile_explicit, machine_profile_path,
 )
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
-from ap_pkg_matfit.infrastructure.files.recipe_io import YamlJsonRecipeReader, join_case_refs, prune_case_refs
+from ap_pkg_matfit.infrastructure.files.recipe_io import (YamlJsonRecipeReader, join_case_refs, prune_case_refs,
+                                                         retarget_profile_refs)
 from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
 from ap_pkg_matfit.infrastructure.material_sources.local_library import LocalMaterialLibrary
 from ap_pkg_matfit.infrastructure.material_sources.matnexus import OfflineMatNexusClient
@@ -99,10 +101,20 @@ class App:
     bend_recipes: BendRecipeService | None = None  # 단계 13: 굽힘 시험 레시피 확정
 
 
+def _register_test(reg: Registry, test: object) -> None:
+    """시험 플러그인과 그 설명서(TestKind)를 함께 등록한다. 설명서가 화면 목록·기본값·솔버 지원 목록을 정한다."""
+    kind = getattr(test, "kind", None)
+    ref = getattr(test, "test_ref", None)
+    if kind is None or kind.test_id != ref:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"시험 플러그인 {ref!r}의 설명서(kind)가 없거나 ID가 다르다")
+    TEST_KINDS.register(kind)            # 이미 같은 설명서가 있으면 그대로
+    reg.register("test", ref, test)
+
+
 def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, clock: Clock) -> Registry:
     reg = Registry()
     for t in (ThreePointBending(), FourPointBending(), CompactImpact(), ChitImpact()):
-        reg.register("test", t.test_ref, t)
+        _register_test(reg, t)
     reg.register("material", PlasticErosion.model_ref, PlasticErosion())
     reg.register("optimizer", LhsSearchFactory.optimizer_ref, LhsSearchFactory())
     reg.register("optimizer", AdaptiveLhsFactory.optimizer_ref, AdaptiveLhsFactory())
@@ -171,6 +183,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     projects.attach_chit(rigs, rig_recipes, STANDIN_RIG)   # 템플릿 chit_impact용
     projects.attach_recipe_pruner(prune_case_refs)          # 케이스 삭제 → 레시피 단계 참조 정리
     projects.attach_recipe_joiner(join_case_refs)           # 케이스 추가 → 같은 시험의 피팅 단계에 넣기
+    projects.attach_profile_retargeter(retarget_profile_refs)  # 기본 프로필 변경 → 예전 기본을 쓰던 레시피도
     local_launcher = LocalWorkerLauncher(root, profile)
     presence: WorkerPresence = local_launcher.registry  # 프로젝트 worker 등록부(세대·heartbeat)
     launcher: WorkerLauncher | None = (ov.worker_launcher or local_launcher) if ov.launch_worker else None

@@ -21,13 +21,13 @@ from ap_pkg_matfit.domain.hashing import canonical_json, content_hash, sha256_by
 from ap_pkg_matfit.domain.materials import MaterialState, static_field_hash
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS
 
 from ..files.project_files import LocalProjectFiles
 
 SOLVER_REF = "mock@1"
 MODEL_REF = "plastic_erosion@1"
-_TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
 _CHANNELS = ("punch_force", "punch_displacement", "contact_force", "impactor_displacement")
 # plastic_erosion@1 파라미터 단위(인코더가 아는 모델 표) — 덱 정적 필드 지문 재계산용
 _PARAM_UNITS = {
@@ -493,7 +493,8 @@ class MockSolverProvider:  # SolverProvider
         self._clock = clock
 
     def capabilities(self) -> SolverCapabilities:
-        return SolverCapabilities(SOLVER_REF, _TESTS, (MODEL_REF,), _CHANNELS)
+        # 지원 시험 = 등록된 시험 종류 전체(domain/test_kinds.py, 예전 시험 포함)
+        return SolverCapabilities(SOLVER_REF, TEST_KINDS.ids(), (MODEL_REF,), _CHANNELS)
 
     def components(self, profile: ExecutionProfile) -> SolverComponents:
         if profile.solver_ref != SOLVER_REF:

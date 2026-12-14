@@ -100,7 +100,10 @@ class RunService:
         recipe, sha = self._recipes.read(request.recipe_path)
         profile = self._profile(recipe, request.profile_id)
         project = self._projects.load()
-        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files)
+        chit = self._projects.chit_services() if hasattr(self._projects, "chit_services") else None
+        recipes_svc = chit[1] if chit else None
+        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files,
+                                  getattr(recipes_svc, "current_rig_config", None))
         plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode=request.mode, case_ids=request.case_ids)
         self._last_warnings = compiler.warnings
         verify = self._verify_profile(profile, request)

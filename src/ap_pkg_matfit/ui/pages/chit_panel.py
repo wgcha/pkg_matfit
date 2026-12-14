@@ -26,6 +26,7 @@ from ap_pkg_matfit.application.rig_service import section_force
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, chit_model as cm, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui._tasks import BackgroundTask
@@ -335,7 +336,7 @@ class ChitPanel(QWidget):
         ll.addWidget(self.confirmed_table, 1)
 
         # ---------------------------------------------------------- 케이스별 하중 조건(팁 초기 속도·질량)
-        self.loads = CaseLoadTable(lambda c: "chit" in c.test_id)
+        self.loads = CaseLoadTable(lambda c: TEST_KINDS.input_panel(c.test_id) == "chit")   # 이 패널이 가진 시험(TestKind)
         self.load_save_btn = QPushButton("하중 저장")
         self.load_save_btn.setEnabled(False)
         self.load_message = QLabel("")
@@ -546,26 +547,59 @@ class ChitPanel(QWidget):
         if rid and self._draft is None:
             self.select_recipe(rid)
 
-    def reload_loads(self) -> None:
-        """CHIT 케이스 하중 표를 프로젝트에서 다시 읽는다(고치던 값은 버린다)."""
+    def reload_loads(self) -> list[str]:
+        """CHIT 케이스 하중 표를 프로젝트에서 다시 읽는다(고치던 값은 버린다). 반환 = 질량 경고(`mass_warnings`)."""
         try:
             cases = self._app.project_service.load().cases
         except Exception:  # noqa: BLE001
             cases = ()
         self.loads.load(cases)
         self.load_save_btn.setEnabled(False)
+        warn = self.mass_warnings()
+        if warn:
+            self.load_message.setText(self._mass_text(warn))
+            theme.set_tone(self.load_message, "warning")
+        return warn
+
+    def mass_warnings(self) -> list[str]:
+        """연결된 확정 레시피 팁의 계산 질량과 10 % 넘게 다른 케이스 질량 칸에 안내를 단다. 반환 = 'id(+25%)'."""
+        out: list[str] = []
+        if self.recipes is None:
+            return out
+        for c in self.loads.cases:
+            mass = dict(c.load).get("mass")
+            if mass is None or not (c.test_recipe_id and c.test_recipe_hash):
+                continue
+            try:
+                tip = cm.recipe_tip_mass_g(self.recipes.confirmed(c.test_recipe_id, c.test_recipe_hash).chit)
+            except Exception:  # noqa: BLE001 - 안내는 보조
+                continue
+            diff = cm.mass_mismatch(float(mass), tip)
+            if diff is None or tip is None:
+                continue
+            self.loads.mark_cell(c.case_id, "mass", f"팁 계산 질량 {tip:.2f} g과 {diff:+.0%} 다릅니다(케이스 "
+                                 f"{float(mass) * 1e6:.2f} g). 해석에는 케이스 질량을 씁니다 — 실제 충격체 질량인지 "
+                                 "확인하세요.", "#b26a00")
+            out.append(f"{c.case_id}({diff:+.0%})")
+        return out
+
+    @staticmethod
+    def _mass_text(warn: list[str]) -> str:
+        return (f"⚠ 충격체 질량이 연결된 레시피 팁의 계산 질량과 10 % 넘게 다릅니다: {', '.join(warn)} — "
+                "해석에는 케이스 질량을 씁니다.")
 
     def save_loads(self) -> bool:
-        """[하중 저장]: 바꾼 속도·질량만 케이스에 저장(시험 레시피와 무관해 재확정 불필요)."""
+        """[하중 저장]: 바꾼 속도·질량·종료 시간만 케이스에 저장(시험 레시피와 무관해 재확정 불필요)."""
         try:
             done = self.loads.apply(self._app.project_service)
         except Exception as e:  # noqa: BLE001
             self.load_message.setText(describe_error(e))
             theme.set_tone(self.load_message, "danger")
             return False
-        self.reload_loads()
-        self.load_message.setText("저장: " + " · ".join(done) if done else "바뀐 값이 없습니다.")
-        theme.set_tone(self.load_message, "success" if done else "neutral")
+        warn = self.reload_loads()
+        text = "저장: " + " · ".join(done) if done else "바뀐 값이 없습니다."
+        self.load_message.setText(text + (" " + self._mass_text(warn) if warn else ""))
+        theme.set_tone(self.load_message, "warning" if warn else "success" if done else "neutral")
         return bool(done)
 
     def reload_packages(self) -> None:
@@ -1165,6 +1199,7 @@ class ChitPanel(QWidget):
         pkg_stale = self._confirmed_pkg_stale()
         if self._confirmed is not None:
             same = (self._confirmed_values is not None and cm.same_values(vals, self._confirmed_values)
+                    and self._package_is(self._confirmed.package.package_id)
                     and not self._rig_changed_since(self._confirmed.rig))
             if same and pkg_stale:
                 same = False
@@ -1245,7 +1280,7 @@ class ChitPanel(QWidget):
                 cases = {}
             which = [f"{cid} → {cases[cid].test_recipe_id}@{(cases[cid].test_recipe_hash or '')[:8]}"
                      if cid in cases else cid for cid in self._stale_cases]
-            parts.append(f"⚠ PKG가 바뀌어 확정본과 맞지 않는 케이스: {', '.join(which)} — 위 '시험 레시피'에서 "
+            parts.append(f"⚠ PKG나 시험기 설정이 바뀌어 확정본과 맞지 않는 케이스: {', '.join(which)} — 위 '시험 레시피'에서 "
                          "그 레시피를 골라 [미리보기] → [시험 레시피 확정]을 하세요.")
         if self._preview_pkg_stale():
             parts.append("지금 3D 미리보기는 이전 PKG로 만든 것입니다 — [미리보기]를 누르면 새 PKG로 다시 만듭니다.")
@@ -1262,12 +1297,19 @@ class ChitPanel(QWidget):
         """마지막 미리보기가 지금 폼 값·시험기 설정·PKG 형상과 같은가."""
         return bool(self._preview is not None and self._preview_values is not None
                     and cm.same_values(vals, self._preview_values)
+                    and self._package_is(self._preview.draft.package_id)
                     and not self._rig_changed_since(self._preview.draft.rig)
                     and not self._preview_pkg_stale())
+
+    def _package_is(self, package_id: str) -> bool:
+        """패키지 콤보가 그 패키지인가(콤보만 바꿔도 '미확정 변경'으로 보고 재확정할 수 있게)."""
+        cur = self.package_combo.currentData()
+        return not cur or cur == package_id
 
     def _already_confirmed(self, vals: dict[str, Any]) -> bool:
         return bool(self._confirmed is not None and self._confirmed_values is not None
                     and cm.same_values(vals, self._confirmed_values)
+                    and self._package_is(self._confirmed.package.package_id)
                     and not self._rig_changed_since(self._confirmed.rig)
                     and not self._confirmed_pkg_stale())
 
@@ -1512,10 +1554,12 @@ class ChitPanel(QWidget):
         vals = self.values()
 
         def done(r: object) -> None:
+            link_err = ""
             try:
                 moved = recipes.autolink(r)   # 같은 방향 미연결·옛 확정본·PKG 불일치 케이스를 새 확정본에 연결
-            except Exception:  # noqa: BLE001 - 연결은 '3. 시험 케이스·데이터' 탭에서도 할 수 있다
+            except Exception as e:  # noqa: BLE001 - 연결은 '3. 시험 케이스·데이터' 탭에서도 할 수 있다
                 moved = ()
+                link_err = describe_error(e)
             self._confirmed = r
             self._confirmed_values = vals
             h = r.recipe_hash  # type: ignore[attr-defined]
@@ -1525,10 +1569,19 @@ class ChitPanel(QWidget):
             rig = self.rig_combo.currentData()
             if rig:
                 self._fill_drops(rig)
-            link = (f"케이스 {', '.join(moved)}에 연결했습니다." if moved else
+            link = (f"케이스 자동 연결 실패: {link_err} — '3. 시험 케이스·데이터'에서 연결하세요." if link_err else
+                    f"케이스 {', '.join(moved)}에 연결했습니다." if moved else
                     "연결할 같은 방향 케이스가 없습니다('3. 시험 케이스·데이터'에서 케이스를 만들거나 연결).")
+            kept = tuple(getattr(self._app.project_service, "last_end_time_kept", ())) if moved else ()
+            if kept:
+                link += f" 직접 정한 종료 시간은 그대로 두었습니다({', '.join(kept)})."
+            unmatched = tuple(getattr(recipes, "last_unmatched", ()))
+            if unmatched:
+                link += (f" 방향이 다른 미연결 케이스 {', '.join(unmatched)}는 그 방향 확정 레시피가 없어 연결하지 "
+                         "않았습니다 — 그 방향 레시피를 확정하거나 '3. 시험 케이스·데이터'에서 방향을 바꿔 연결하세요.")
             self.reload_packages()
-            self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {_time_text(ts)} · {link}", "success")
+            self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {_time_text(ts)} · {link}",
+                      "warning" if link_err or unmatched else "success")
             self.recipe_confirmed.emit(rid, h)
         return self._run("시험 레시피 확정(rig_fixed.k·model.k 쓰기)", lambda: recipes.confirm(rid), done)
 
