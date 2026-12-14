@@ -25,6 +25,7 @@ from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor, PackageEditor
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.run_panel import RunPanel
+from ap_pkg_matfit.ui.pages.test_tabs import TestTabs
 from ap_pkg_matfit.ui.view_models import describe_error, to_project_relative
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
@@ -247,6 +248,9 @@ class ModelPage(QWidget):
         self.pkg_tab_index = self.sub_tabs.addTab(pkg_page, "PKG")
         self.bend_tab_index = self.sub_tabs.addTab(split, "3점굽힘")
         self.impact_tab_index = self.sub_tabs.addTab(self.chit, "소형충격")
+        # 프로젝트에 든 시험 탭만 보이고, 없는 시험은 탭 줄 끝 [+ 시험]으로 켠다(reload_project가 맞춘다)
+        self.test_tabs = TestTabs(self.sub_tabs, app.project_service,
+                                  {"bending": self.bend_tab_index, "impact": self.impact_tab_index})
         lay.addWidget(self.sub_tabs, 1)
         self._set_checks(None)
         if not self.picker.path() and self.picker.combo.count() > 1:
@@ -338,6 +342,8 @@ class ModelPage(QWidget):
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if c.case_id in keep else Qt.Unchecked)
             self.cases.addItem(it)
+        if hasattr(self, "test_tabs"):
+            self.test_tabs.sync()
 
     def apply_and_generate(self) -> bool:
         """[모델 생성]: 패키지 → 지그·충격체·하중을 자동 저장한 뒤 model_only 제출."""

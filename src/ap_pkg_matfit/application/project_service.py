@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import re
 import shutil
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -17,7 +17,7 @@ from ap_pkg_matfit.domain.curves import (
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package
-from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
+from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
@@ -69,12 +69,32 @@ class ProjectManifest:
     baseline: ParameterSet
     search_bounds: tuple[tuple[str, float, float], ...]
     default_profile: str
+    # [+ 시험]으로 켠 2. 모델 하위 탭(MODEL_TESTS 키). 케이스·레시피에서 읽히는 시험은 따로 저장하지 않는다.
+    enabled_tests: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     def case(self, case_id: str) -> CaseSpec | None:
         return next((c for c in self.cases if c.case_id == case_id), None)
 
     def package(self, package_id: str) -> PackageSpec | None:
         return next((p for p in self.packages if p.package_id == package_id), None)
+
+
+# ---------------------------------------------------------------- 2. 모델 하위 탭 = 프로젝트에 든 시험
+
+# 키 → (표시 이름, test_id 접두). 소형충격 탭 = CHIT(impact.chit@1, 예전 impact.compact@1 포함)
+MODEL_TESTS: dict[str, tuple[str, str]] = {"bending": ("3점굽힘", "bending."), "impact": ("소형충격", "impact.")}
+_RECIPE_TEST_RE = re.compile(r"^\s*test:\s*['\"]?([A-Za-z0-9_.@-]+)", re.M)
+
+
+def infer_tests(m: ProjectManifest, recipe_texts: Sequence[str] = ()) -> tuple[str, ...]:
+    """프로젝트에 든 시험(MODEL_TESTS 키, 정의 순서) = 케이스 test_id ∪ 레시피 단계 test ∪ `enabled_tests`.
+    아무것도 없으면(빈·알 수 없는 프로젝트) 전부 — 탭이 사라져 막히지 않게 한다."""
+    ids = [c.test_id for c in m.cases]
+    for t in recipe_texts:
+        ids += _RECIPE_TEST_RE.findall(t)
+    found = {k for k, (_n, pre) in MODEL_TESTS.items() if any(i.startswith(pre) for i in ids)}
+    found |= set(m.enabled_tests) & set(MODEL_TESTS)
+    return tuple(k for k in MODEL_TESTS if k in found) if found else tuple(MODEL_TESTS)
 
 
 # ---------------------------------------------------------------- 정규화 데이터셋 IO (내부)
@@ -488,6 +508,27 @@ class ProjectService:
 
     def chit_services(self) -> tuple[object, object, Path | None] | None:
         return self._chit
+
+    def project_tests(self) -> tuple[str, ...]:
+        """2. 모델에 보일 시험 탭(`infer_tests`). 레시피는 `recipes/*.yaml`(`_`로 시작하는 임시 파일 제외)."""
+        m = self.load()
+        root = getattr(self._files, "root", None)
+        texts: list[str] = []
+        if root is not None and (Path(root) / "recipes").is_dir():
+            for p in sorted((Path(root) / "recipes").glob("*.yaml")):
+                if not p.name.startswith("_"):
+                    try:
+                        texts.append(p.read_text(encoding="utf-8"))
+                    except OSError:
+                        pass
+        return infer_tests(m, texts)
+
+    def enable_test(self, key: str) -> ProjectManifest:
+        """[+ 시험]: 시험 탭을 켠다(케이스·레시피는 만들지 않는다)."""
+        if key not in MODEL_TESTS:
+            raise _invalid(f"알 수 없는 시험: {key!r}", "enabled_tests")
+        return self._mutate(lambda m: m if key in m.enabled_tests
+                            else replace(m, enabled_tests=tuple(sorted({*m.enabled_tests, key}))))
 
     def update_baseline(self, values: Mapping[str, float], clear: Sequence[str] = ()) -> ProjectManifest:
         """기준값 일부를 바꾸고(`values`) 일부 키를 지운다(`clear`, PKG 재료 물성 표에서 비운 선택 값)."""
