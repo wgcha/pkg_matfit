@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Callable, Literal
+from typing import Callable, Literal, Sequence
 
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import (
@@ -120,6 +120,15 @@ class _Ledger:
         self._ctx = ctx
         self._records: dict[str, JobRecord] = {j.job_id: j for j in ctx.store.load(ctx.run_id).jobs}
         self._meta: dict[str, tuple[str, str | None, str, str]] = {}  # job_id → (stage, cand, case, ws)
+        # 잡 최종 결과 훅(표시용 후보 단위 기록, `_LiveBoard`). 실행 결과·체크포인트에는 영향 없음.
+        self.on_outcome: Callable[[EvalOutcome], None] | None = None
+
+    def _notify(self, outcome: EvalOutcome) -> None:
+        if self.on_outcome is not None:
+            try:
+                self.on_outcome(outcome)
+            except Exception:  # noqa: BLE001 - 표시용 기록 실패가 실행을 멈추면 안 된다
+                pass
 
     def register(self, job_id: str, stage_id: str, candidate_id: str | None, case_id: str, ws: str) -> None:
         self._meta[job_id] = (stage_id, candidate_id, case_id, ws)
@@ -142,7 +151,9 @@ class _Ledger:
         self._ctx.commit(events=(self._ctx.event(
             MessageCode.JOB_REUSED, job_id=job_id, state="finished",
             **({"stage_id": meta[0]} if meta is not None else {})),))
-        return EvalOutcome(job_id, "finished", result, None, rec.attempt, fingerprint, reused=True)
+        out = EvalOutcome(job_id, "finished", result, None, rec.attempt, fingerprint, reused=True)
+        self._notify(out)
+        return out
 
     def prior(self, job_id: str) -> tuple[int, JobState, str] | None:
         """장애 전 기록된 마지막 시도 (attempt, state, fingerprint) — 재개 시 시도 번호 연속·조정용."""
@@ -182,6 +193,8 @@ class _Ledger:
             events = (ctx.event(MessageCode.JOB_FAILED, job_id=job_id, state=state.value, detail=detail,
                                 stage_id=stage_id),)
         ctx.commit(status=status, jobs=(rec,), events=events)
+        if outcome is not None:
+            self._notify(outcome)
 
 
 class _Ctx:
@@ -642,24 +655,16 @@ class RunExecutor:
                                        ledger, lv.lock)
                     spans.append((lv, c, len(reqs), len(reqs) + len(r)))
                     reqs.extend(r)
-            outcomes = runner.run(reqs)
+            board = _LiveBoard(self._files, ctx, reqs, spans, self._candidate_eval)
+            ledger.on_outcome = board.add
+            try:
+                outcomes = runner.run(reqs)
+            finally:
+                ledger.on_outcome = None
             self._check_outcomes(outcomes)
             told: dict[int, list[CandidateEvaluation]] = {}
             for lv, c, a, b in spans:
-                st = lv.st
-                assert st.objective is not None
-                evs: list[Evaluation] = []
-                codes: list[str] = []
-                for case, o in zip(st.cases, outcomes[a:b]):
-                    if o.status == "finished" and o.result is not None:
-                        evs.append(evaluate(lv.obs[case.case_id], o.result, st.objective,
-                                            lv.models[case.case_id].geometry.flexure))
-                    else:
-                        code = str(o.error_code or ErrorCode.INTERNAL)
-                        codes.append(code)
-                        evs.append(Evaluation(case.case_id, (), None, None, "not_evaluated", None, (code,)))
-                local_ids = [r.job_id[len(ctx.run_id) + 1:] for r in reqs[a:b]]
-                told.setdefault(id(lv), []).append(aggregate_candidate(c, local_ids, evs, codes))
+                told.setdefault(id(lv), []).append(self._candidate_eval(ctx, lv, c, reqs[a:b], outcomes[a:b]))
             notes: list[tuple[str, str]] = []
             for lv in lives:
                 batch_evals = told.get(id(lv))
@@ -686,6 +691,25 @@ class RunExecutor:
             if not lv.done:
                 self._finish_fit(ctx, plan, lv, lives, state, model, units, ledger)
         return tuple(lv.cursor() for lv in lives)
+
+    @staticmethod
+    def _candidate_eval(ctx: _Ctx, lv: "_Live", c: Candidate, reqs: Sequence[EvalRequest],
+                        outcomes: Sequence[EvalOutcome]) -> CandidateEvaluation:
+        """후보 하나의 케이스별 결과 → 평가(라운드 끝 tell과 표시용 후보 단위 기록이 같은 계산을 쓴다)."""
+        st = lv.st
+        assert st.objective is not None
+        evs: list[Evaluation] = []
+        codes: list[str] = []
+        for case, o in zip(st.cases, outcomes):
+            if o.status == "finished" and o.result is not None:
+                evs.append(evaluate(lv.obs[case.case_id], o.result, st.objective,
+                                    lv.models[case.case_id].geometry.flexure))
+            else:
+                code = str(o.error_code or ErrorCode.INTERNAL)
+                codes.append(code)
+                evs.append(Evaluation(case.case_id, (), None, None, "not_evaluated", None, (code,)))
+        local_ids = [r.job_id[len(ctx.run_id) + 1:] for r in reqs]
+        return aggregate_candidate(c, local_ids, evs, codes)
 
     def _finish_fit(self, ctx: _Ctx, plan: RunPlan, lv: "_Live", lives: list["_Live"], state: "_State",
                     model: MaterialModel, units: dict[str, str], ledger: _Ledger) -> GateDecision:
@@ -879,6 +903,39 @@ class _Live:
     def cursor(self) -> StageCursor:
         return StageCursor(self.st.stage_id, self.batch, self.opt.snapshot(), self.budget,
                            tuple(self.evaluations), self.done)
+
+
+class _LiveBoard:
+    """라운드 안에서 후보의 케이스 잡이 모두 끝나면 그 후보의 평가를 `live/<stage>.json`에 바로 기록한다(표시용).
+
+    모니터가 라운드 끝(tell)을 기다리지 않고 수렴 이력·곡선·파라미터를 후보마다 갱신하게 한다. 최적화기·체크포인트·
+    결과 파일은 읽지 않으므로 재개·결과 바이트에 영향이 없다. 라운드마다 새로 쓰며, 모니터는 그 라운드에 제안됐지만
+    아직 반영 안 된 후보만 이 파일에서 읽는다."""
+
+    def __init__(self, files: ProjectFiles, ctx: _Ctx, reqs: Sequence[EvalRequest],
+                 spans: Sequence[tuple["_Live", Candidate, int, int]],
+                 evaluate_one: Callable[..., CandidateEvaluation]) -> None:
+        self._files, self._ctx, self._reqs, self._spans, self._eval = files, ctx, reqs, spans, evaluate_one
+        self._span_of = {reqs[j].job_id: k for k, (_, _, a, b) in enumerate(spans) for j in range(a, b)}
+        self._got: dict[str, EvalOutcome] = {}
+        self._done: set[int] = set()
+        self._by_stage: dict[str, list[CandidateEvaluation]] = {}
+
+    def add(self, outcome: EvalOutcome) -> None:
+        k = self._span_of.get(outcome.job_id)
+        if k is None or k in self._done:
+            return
+        self._got[outcome.job_id] = outcome
+        lv, c, a, b = self._spans[k]
+        reqs = self._reqs[a:b]
+        if not all(r.job_id in self._got for r in reqs):
+            return
+        self._done.add(k)
+        ce = self._eval(self._ctx, lv, c, reqs, [self._got[r.job_id] for r in reqs])
+        rows = self._by_stage.setdefault(lv.st.stage_id, [])
+        rows.append(ce)
+        self._files.write_json_atomic(self._ctx.path(f"live/{lv.st.stage_id}.json"), list(rows), kind="evaluations")
+        self._ctx.done += 1          # 진행 표시(이벤트 done_count)도 후보마다. 라운드 끝에 반영 수로 다시 맞춘다.
 
 
 @dataclass
