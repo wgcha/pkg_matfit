@@ -66,8 +66,10 @@ class PlasticErosion:
     def parameters(self) -> Sequence[ParameterSpec]:
         return _SPECS
 
-    def resolve(self, values: ParameterSet, modes: tuple[tuple[str, str], ...] = ()) -> MaterialState:
+    def resolve(self, values: ParameterSet, modes: tuple[tuple[str, str], ...] = (),
+                rate: str = "dynamic") -> MaterialState:
         """modes: 재료 키 → 모드(`geometry.material_modes`). 빠진 재료·"auto"는 지금 규칙(`sigma_y` 유무).
+        rate: "static"(굽힘 등 준정적 시험)이면 탄성계수 e = static_e, "dynamic"(충격)이면 dynamic_e(없으면 static_e).
         elastic: `ro, pr, e`만(→ `*MAT_001`). plastic: `sigma_y` 필수, 침식 필드 제거(→ `*MAT_024`).
         plastic_erosion: `sigma_y` 필수, 침식 필드 유지. `parameters`는 입력 그대로(Lock 해시 불변)."""
         issues: list[Issue] = []
@@ -112,7 +114,7 @@ class PlasticErosion:
                 fields["ro"] = p["rho"]
             if "nu" in p:
                 fields["pr"] = p["nu"]
-            e = p.get("dynamic_e", p.get("static_e"))
+            e = p.get("static_e") if rate == "static" else p.get("dynamic_e", p.get("static_e"))
             if e is not None:
                 fields["e"] = e
             if mode != "elastic" and law is not None:

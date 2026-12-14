@@ -78,8 +78,10 @@ class MaterialModel(Protocol):
 
     def parameters(self) -> Sequence[ParameterSpec]: ...
 
-    def resolve(self, values: ParameterSet, modes: tuple[tuple[str, str], ...] = ()) -> MaterialState:
-        """modes: 재료 키 → 모드("elastic"|"plastic"|"plastic_erosion") 정렬 쌍. 빠진 재료는 auto."""
+    def resolve(self, values: ParameterSet, modes: tuple[tuple[str, str], ...] = (),
+                rate: str = "dynamic") -> MaterialState:
+        """modes: 재료 키 → 모드("elastic"|"plastic"|"plastic_erosion") 정렬 쌍. 빠진 재료는 auto.
+        rate: 시험 속도 구분("static" 준정적 | "dynamic" 충격). 속도별 물성(예: 탄성계수)을 고른다."""
         ...
 
 
