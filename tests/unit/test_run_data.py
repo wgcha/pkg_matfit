@@ -92,3 +92,13 @@ def test_model_only_run_finishes_without_approval_node():
     for code in ("REPORT_WRITTEN", "APPROVAL_RECORDED", "PUBLISHED"):
         t.feed(_ev(code, detail="dec-1 manual approved"))
     assert all(n.state == DONE for n in t.nodes)
+
+
+def test_param_bounds_include_explored_points_outside_plan_box():
+    """적응형 탐색이 상자를 옮겨 계획 범위 밖을 탐색했으면 범위 = 계획 ∪ 평가점(경계 배지 오판 방지, stage15)."""
+    cands = [Candidate("c0001", 0.3, {"emc.static_e": 20000.0}, (), "evaluated"),
+             Candidate("c0002", 0.1, {"emc.static_e": 50000.0}, (), "evaluated"),
+             Candidate("c0003", 0.2, {"emc.static_e": 90000.0}, (), "evaluated")]
+    rows = param_rows(PLAN["stages"][0], cands[1], cands)
+    assert rows[0].upper == 90000.0 and not rows[0].at_bound
+    assert param_rows(PLAN["stages"][0], cands[2], cands)[0].at_bound      # 평가한 가장 끝 = 경계

@@ -374,6 +374,7 @@ class RecipeCompiler:
             initial: list[float] = []
             logs: list[bool] = []
             sources: list[str] = []
+            kinds: list[str] = []
             if not st.material_keys:
                 bad(f"{path}.material_keys", "탐색 키가 없다")
             for k in st.material_keys:
@@ -399,11 +400,13 @@ class RecipeCompiler:
                 initial.append(float(min(max(x0, lo), hi)))
                 logs.append(kb.log)
                 sources.append(kb.source)
+                kinds.append(spec.scale_kind)
                 hard_lo.append(float(spec.lower))
                 hard_hi.append(float(spec.upper))
                 kunits.append(spec.unit)
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
-                                 tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources)) \
+                                 tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources),
+                                 tuple(kinds) if any(kinds) else ()) \
                 if len(lower) == len(st.material_keys) else None
             objective = lookup(lambda: self._catalog.objective(st.objective), f"{path}.objective")
             gate = lookup(lambda: self._catalog.gate(st.gate.profile, st.gate.policy), f"{path}.gate")

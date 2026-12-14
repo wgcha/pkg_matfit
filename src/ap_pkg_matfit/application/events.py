@@ -48,6 +48,7 @@ class MessageCode(StrEnum):
     LOCK_CONFIRMED = "LOCK_CONFIRMED"
     LSDYNA_CHECK_STARTED = "LSDYNA_CHECK_STARTED"      # GPU 최적화 확정 카드 LS-DYNA 검증 시작
     LSDYNA_CHECK_FINISHED = "LSDYNA_CHECK_FINISHED"    # 검증 끝: detail = GPU 대비 차이 한 줄(고지 전용)
+    SEARCH_SHIFTED = "SEARCH_SHIFTED"                  # 탐색 범위 이동·유지·멈춤·제안 한 줄(adaptive_lhs@3, stage15)
 
 
 @dataclass(frozen=True, slots=True)

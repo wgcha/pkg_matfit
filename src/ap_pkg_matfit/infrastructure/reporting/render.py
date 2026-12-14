@@ -336,6 +336,9 @@ def _report_html(data: ReportData) -> str:
             h.append('<p class="meta">게이트 결정 없음(미완료 단계)</p>')
         if st.search is not None:
             h.append("<h3>탐색 범위</h3>" + _search_table(st.search))
+        if st.search_notes:
+            h.append("<h3>탐색 범위 이동</h3><ul>" + "".join(f"<li>{_esc(n)}</li>" for n in st.search_notes)
+                     + "</ul>")
         if st.best is not None:
             h.append(f"<p>최적 후보 <code>{_esc(st.best.candidate_id)}</code> loss <b>{_cell(st.best.loss)}</b></p>")
             h.append(_table(("key", "value"), [(k, _cell(v)) for k, v in sorted(st.best.parameters.values)]))

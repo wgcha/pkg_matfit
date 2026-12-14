@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -335,7 +336,9 @@ class ParamRow:
         return f is not None and (f <= 0.01 or f >= 0.99)
 
 
-def param_rows(stage: Mapping[str, Any] | None, best: Candidate | None) -> list[ParamRow]:
+def param_rows(stage: Mapping[str, Any] | None, best: Candidate | None,
+               explored: Sequence[Candidate] = ()) -> list[ParamRow]:
+    """범위 = 계획 탐색 범위 ∪ 실제로 평가한 점(적응형 탐색이 상자를 옮기면 계획 범위 밖도 탐색한다, stage15)."""
     if best is None:
         return []
     s = (stage or {}).get("search") or {}
@@ -344,8 +347,11 @@ def param_rows(stage: Mapping[str, Any] | None, best: Candidate | None) -> list[
     for k in sorted(best.params):
         if k in keys:
             i = keys.index(k)
-            rows.append(ParamRow(k, best.params[k], str((s.get("units") or [""] * len(keys))[i]),
-                                 _f(s["lower"][i]), _f(s["upper"][i])))
+            lo, hi = _f(s["lower"][i]), _f(s["upper"][i])
+            vals = [c.params[k] for c in explored if k in c.params and math.isfinite(c.params[k])]
+            if vals and lo is not None and hi is not None:
+                lo, hi = min(lo, *vals), max(hi, *vals)
+            rows.append(ParamRow(k, best.params[k], str((s.get("units") or [""] * len(keys))[i]), lo, hi))
         else:
             rows.append(ParamRow(k, best.params[k], "", None, None))
     return rows

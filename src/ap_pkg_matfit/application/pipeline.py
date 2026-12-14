@@ -655,16 +655,23 @@ class RunExecutor:
                         evs.append(Evaluation(case.case_id, (), None, None, "not_evaluated", None, (code,)))
                 local_ids = [r.job_id[len(ctx.run_id) + 1:] for r in reqs[a:b]]
                 told.setdefault(id(lv), []).append(aggregate_candidate(c, local_ids, evs, codes))
+            notes: list[tuple[str, str]] = []
             for lv in lives:
                 batch_evals = told.get(id(lv))
                 if not batch_evals:
                     continue
                 lv.opt.tell(batch_evals)
+                take = getattr(lv.opt, "take_notes", None)     # 탐색 범위 이동 기록(adaptive_lhs@3, stage15)
+                if callable(take):
+                    notes += [(lv.st.stage_id, str(n)) for n in take()]
                 lv.evaluations.extend(batch_evals)
                 lv.budget += len(lv.batch)
             ctx.done = sum(lv.budget for lv in lives)
             self._wave_checkpoint(ctx, state, lives, "told",
                                   completed=tuple(o.job_id for o in outcomes if o.status == "finished"))
+            if notes:
+                ctx.commit(events=tuple(ctx.event(MessageCode.SEARCH_SHIFTED, stage_id=sid, detail=n)
+                                        for sid, n in notes))
             for lv in lives:
                 lv.batch = ()
             for lv in lives:   # 예산을 다 쓴(또는 제안이 끝난) Stage는 라운드 끝에 index 순으로 마감

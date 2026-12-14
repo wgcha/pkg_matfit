@@ -187,7 +187,7 @@ class EnvPage(QWidget):
         theme.set_role("primary", self.save_btn)
         self.save_btn.setToolTip("실행 프로필 값(ncpu·동시 작업 수)을 저장하고, 레시피를 골랐으면 그 레시피의 "
                                  "모든 Stage 최적화기도 바꿔 저장합니다.")
-        self.adaptive_check = QCheckBox("적응형 탐색 사용(adaptive_lhs@2: 상위 점 기준 축소·기준 충족 시 조기 종료, 기본 켬)")
+        self.adaptive_check = QCheckBox("적응형 탐색 사용(adaptive_lhs@3: 초기점 재중심·가장자리 패닝·조기 종료, 기본 켬)")
         self.adaptive_check.setChecked(self.adaptive_default())
         self.recipe_picker = RecipePicker(app.project_root)
         self.advanced_message = QLabel("")
@@ -202,7 +202,7 @@ class EnvPage(QWidget):
         eform.addRow("최대 동시 작업 수", self.jobs_spin)
         el.addLayout(eform)
         el.addWidget(self.effective_label)
-        opt, ol = theme.card("탐색 방식", "체크하면 Stage 편집기의 새 Stage가 adaptive_lhs@1을 씁니다(끄면 "
+        opt, ol = theme.card("탐색 방식", "체크하면 Stage 편집기의 새 Stage가 adaptive_lhs@3을 씁니다(끄면 "
                                        "lhs_search@1). 아래에서 레시피를 고르면 [설정 저장] 때 그 레시피의 모든 "
                                        "Stage에도 반영합니다(비우면 레시피는 그대로).")
         ol.addWidget(self.adaptive_check)
