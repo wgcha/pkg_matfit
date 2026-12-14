@@ -222,7 +222,8 @@ class RecipeConfirmList(QWidget):
 
 class RecipeConfirmPanel(RecipeConfirmList):
     """공용 지그 시험의 확정 흐름: 확정 목록(이 위젯, '확정 목록' 탭) + 확정 버튼 상태·재확정 안내(공통 틀의 위젯).
-    `condition_ids()` = 미리보기 대상 케이스(레시피에 넣을 조건). 연결 후보 = 그 조건 케이스 + 조건이 바뀐 연결 케이스."""
+    `condition_ids()` = 미리보기 대상 케이스(레시피에 넣을 조건). 연결 후보 = 그 조건 케이스 + 조건이 바뀐 연결 케이스 중
+    같은 레시피 ID에 연결된 케이스."""
     confirmed = Signal(str, str)        # recipe_id, recipe_hash
 
     def __init__(self, app: Any, kind: str, frame: Any, recipe_path: Callable[[], str],
@@ -362,9 +363,17 @@ class RecipeConfirmPanel(RecipeConfirmList):
         return [cid for cid in self._case_ids() if cid in cases and self.link.handles(cases[cid])]
 
     def condition_ids(self) -> list[str]:
-        """레시피에 넣을 조건 케이스 = 미리보기 대상 + 조건이 바뀐 연결 케이스(함께 다시 확정). 연결 후보도 이것."""
+        """레시피에 넣을 조건 케이스 = 미리보기 대상 + 조건이 바뀐 연결 케이스 중 이 레시피 ID(옛 확정본 포함)에 연결된
+        케이스(함께 다시 확정). 연결 후보도 이것. 다른 레시피에 연결된 케이스는 넣지 않는다 — 그 레시피를 다시 확정할 때
+        들어간다(넣으면 이 레시피 조건에만 들어가고 연결은 그대로라 재확정 안내가 다시 뜬다)."""
         ids = self.confirm_case_ids()
-        return ids + [c for c in self._stale if c not in ids]
+        rid = self.recipe_id()
+        cases = {c.case_id: c for c in self._cases()}
+
+        def same_recipe(cid: str) -> bool:
+            c = cases.get(cid)
+            return c is not None and self.link.fields(c)[0] in (None, "", rid)
+        return ids + [c for c in self._stale if c not in ids and same_recipe(c)]
 
     def confirm(self) -> bool:
         if self.svc is None:

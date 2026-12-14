@@ -84,8 +84,9 @@
 
 확정 대상(두 시험 같은 규칙, `link_targets(link, cases, recipe_id, candidates)` → `LinkTarget(case_id, current, default,
 note)`): 후보는 그 레시피가 적용되는 케이스(굽힘 = 레시피 조건 케이스, 시험기 = 같은 방향 케이스 — 화면이 넘긴다) 중
-어댑터가 다루는 케이스다. 기본 체크 = 미연결이거나 같은 레시피 ID의 확정본(옛 해시)에 연결된 케이스, 다른 레시피에
-연결된 케이스는 체크하지 않은 채 보인다(체크하면 옮김). 확정하면 체크한 케이스만 연결한다
+어댑터가 다루는 케이스다(굽힘 레시피 조건 = 미리보기 대상 + 조건이 바뀐 연결 케이스 중 같은 레시피 ID에 연결된 케이스 —
+다른 레시피에 연결된 케이스는 그 레시피를 다시 확정할 때 들어간다). 기본 체크 = 미연결이거나 같은 레시피 ID의
+확정본(옛 해시)에 연결된 케이스, 다른 레시피에 연결된 케이스는 체크하지 않은 채 보인다(체크하면 옮김). 확정하면 체크한 케이스만 연결한다
 (`ProjectService.link_recipe`: 종료 시간 직접 입력 유지, 시험기는 `RigRecipeService.link_confirmed`가 다른 방향 케이스를
 INVALID_INPUT으로 거절 — 방향을 몰래 바꾸지 않는다, `last_unmatched` 안내 유지). 확정 목록 행은
 `confirmed_rows(link, files, service, cases)` → `ConfirmedRow(recipe_id, recipe_hash, latest, snapshot_file, summary,

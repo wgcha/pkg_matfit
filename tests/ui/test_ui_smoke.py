@@ -553,6 +553,44 @@ def test_jig_edit_after_confirm_needs_reconfirm(make_window, project, pump):
     assert page.state_badge.text() == "미확정 변경"
 
 
+def test_bend_reconfirm_takes_stale_cases_of_the_same_recipe_only(make_window, project):
+    """PKG를 바꿔 두 굽힘 레시피의 연결 케이스가 모두 재확정 대상일 때, 한 레시피를 다시 확정하면 조건에는 미리보기 대상과
+    그 레시피 ID에 연결된 케이스만 넣는다. 다른 레시피에 연결된 케이스를 넣으면 (기본 체크가 아니라) 연결은 그대로여서
+    재확정 안내가 계속 뜬다 — 그 케이스는 자기 레시피를 다시 확정할 때 함께 들어가고, 그러면 안내가 사라진다."""
+    from dataclasses import replace
+
+    from PySide6.QtCore import Qt
+
+    front, rear = "bend_a_front", "bend_a_rear"
+    app = project.app()
+    svc, ps = app.bend_recipes, app.project_service
+    r = svc.confirm("bend_std", project.recipe_path, (front,))
+    ps.link_bend_recipe([front], "bend_std", r.recipe_hash)
+    o = svc.confirm("bend_other", project.recipe_path, (rear,))
+    ps.link_bend_recipe([rear], "bend_other", o.recipe_hash)
+    pkg = ps.load().packages[0]
+    la = pkg.layers[0]
+    ps.update_package(replace(pkg, layers=(replace(la, thickness_mm=la.thickness_mm * 1.5),) + pkg.layers[1:]))
+    win = make_window(app)
+    page = win.pages["model"].bend
+    br = page.recipe
+    page.picker.set_path(project.recipe_path)
+    for i in range(page.cases.count()):                 # 미리보기 대상: 없음
+        page.cases.item(i).setCheckState(Qt.Unchecked)
+    br.refresh_ids(select="bend_std")
+    assert set(br.refresh_stale()) == {front, rear}
+    assert br.condition_ids() == [front]                # bend_other에 연결된 rear는 넣지 않는다
+    assert [(t.case_id, t.default) for t in br.targets_list()] == [(front, True)]
+    assert br.confirm(), br.message.text()
+    assert [c.case_id for c in svc.confirmed("bend_std").conditions] == [front]
+    assert set(br.refresh_stale()) == {rear} and not br.notice.isHidden()      # rear는 bend_other의 몫
+    br.refresh_ids(select="bend_other")
+    assert br.condition_ids() == [rear]
+    assert br.confirm(), br.message.text()
+    assert br.refresh_stale() == () and br.notice.isHidden()
+    assert ps.load().case(rear).bend_recipe_id == "bend_other"
+
+
 def test_bend_confirm_links_only_checked_cases(make_window, project, pump):
     """3점굽힘 확정 목록 "이번 확정으로 연결될 케이스"(소형충격과 같은 규칙): 체크를 푼 조건 케이스는 레시피 조건에는
     들어가도 연결하지 않는다."""
