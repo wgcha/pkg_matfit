@@ -31,6 +31,7 @@ from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.chit_diagram import ChitDiagram
 from ap_pkg_matfit.ui.mesh_view import ROLE_COLORS, MeshViewer
+from ap_pkg_matfit.ui.pages.model_editors import CaseLoadTable
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO, RecipeSteps
 from ap_pkg_matfit.ui.view_models import describe_error
 
@@ -333,10 +334,29 @@ class ChitPanel(QWidget):
         ll.addWidget(hint)
         ll.addWidget(self.confirmed_table, 1)
 
+        # ---------------------------------------------------------- 케이스별 하중 조건(팁 초기 속도·질량)
+        self.loads = CaseLoadTable(lambda c: "chit" in c.test_id)
+        self.load_save_btn = QPushButton("하중 저장")
+        self.load_save_btn.setEnabled(False)
+        self.load_message = QLabel("")
+        self.load_message.setWordWrap(True)
+        theme.muted(self.load_message)
+        load_tab = QWidget()
+        ldl = QVBoxLayout(load_tab)
+        ldl.setContentsMargins(0, 8, 0, 0)
+        ldl.addWidget(self.loads, 1)
+        lrow = QHBoxLayout()
+        lrow.addWidget(self.load_save_btn)
+        lrow.addWidget(self.load_message, 1)
+        ldl.addLayout(lrow)
+        self.loads.edited.connect(lambda: self.load_save_btn.setEnabled(bool(self.loads.changed_cases())))
+        self.load_save_btn.clicked.connect(self.save_loads)
+
         self.tabs = QTabWidget()
         self.tabs.addTab(rig_tab, "① 시험기 가져오기·역할")
         self.tabs.addTab(spec_tab, "② 지그·PCB·팁")
         self.tabs.addTab(list_tab, "③ 확정 목록")
+        self.load_tab_index = self.tabs.addTab(load_tab, "케이스별 하중 조건")
         setup, setl = theme.card("소형충격(CHIT)", "시험기 .k는 고정 · 팁·지그·PCB·패키지만 파라미터 → 생성·검사 → "
                                               "확정한 시험 레시피 위에서 물성 최적화", spacing=8)
         setl.insertWidget(0, self.steps)
@@ -515,6 +535,7 @@ class ChitPanel(QWidget):
             self.rig_combo.addItem(rid + (tag.get(origin(rid), "") if origin else ""), rid)
         self.rig_combo.blockSignals(False)
         self.reload_packages()
+        self.reload_loads()
         cur_recipe = self.recipe_combo.currentData()
         self._reload_recipes()
         self._reload_confirmed()
@@ -524,6 +545,28 @@ class ChitPanel(QWidget):
         rid = cur_recipe if self.recipe_combo.findData(cur_recipe) >= 0 else self.recipe_combo.itemData(0)
         if rid and self._draft is None:
             self.select_recipe(rid)
+
+    def reload_loads(self) -> None:
+        """CHIT 케이스 하중 표를 프로젝트에서 다시 읽는다(고치던 값은 버린다)."""
+        try:
+            cases = self._app.project_service.load().cases
+        except Exception:  # noqa: BLE001
+            cases = ()
+        self.loads.load(cases)
+        self.load_save_btn.setEnabled(False)
+
+    def save_loads(self) -> bool:
+        """[하중 저장]: 바꾼 속도·질량만 케이스에 저장(시험 레시피와 무관해 재확정 불필요)."""
+        try:
+            done = self.loads.apply(self._app.project_service)
+        except Exception as e:  # noqa: BLE001
+            self.load_message.setText(describe_error(e))
+            theme.set_tone(self.load_message, "danger")
+            return False
+        self.reload_loads()
+        self.load_message.setText("저장: " + " · ".join(done) if done else "바뀐 값이 없습니다.")
+        theme.set_tone(self.load_message, "success" if done else "neutral")
+        return bool(done)
 
     def reload_packages(self) -> None:
         """프로젝트 패키지 목록(적층·가져온 모델). 선택 유지, 없으면 첫 패키지."""
