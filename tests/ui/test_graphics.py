@@ -17,9 +17,10 @@ def _not_blank(widget) -> bool:
 def test_mesh_viewer_loads_model_preview_and_redraws_on_rotate(make_window, project, pump, qapp):
     app = project.app()
     win = make_window(app)
-    page = win.pages["model"]
-    win.tabs.setCurrentWidget(page)
-    page.sub_tabs.setCurrentIndex(page.bend_tab_index)   # 모델 보기는 3점굽힘 하위 탭에 있다
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)       # 3D 미리보기는 3점굽힘 하위 탭(공통 틀 오른쪽)에 있다
+    page = mp.bend
     page.picker.set_path(project.recipe_path)
     page.cases.item(0).setCheckState(Qt.Checked)
     page.generate_btn.click()
@@ -39,7 +40,7 @@ def test_mesh_viewer_loads_model_preview_and_redraws_on_rotate(make_window, proj
         assert (canvas.yaw, canvas.pitch) != (None, None)
     page.viewer.edges_check.setChecked(False)
     assert not canvas.show_edges
-    page.view_tabs.setCurrentIndex(1)               # xz 단면
+    page.view_tabs.setCurrentIndex(1)               # 단면(xz)
     assert page.section_fig.axes
 
 

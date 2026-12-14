@@ -202,14 +202,17 @@ def test_close_stops_threads(make_window):
 def test_model_page_mesh_results(make_window, project, pump):
     app = project.app()
     win = make_window(app)
-    page = win.pages["model"]
+    page = win.pages["model"].bend
     page.picker.set_path(project.recipe_path)
     page.cases.item(0).setCheckState(__import__("PySide6.QtCore", fromlist=["Qt"]).Qt.Checked)
-    page.generate_btn.click()                              # [모델 생성]: 치수 자동 저장 → model_only 제출
+    page.generate_btn.click()                              # [미리보기]: 치수 자동 저장 → model_only 제출
     assert page.panel.run_id, page.message.text()
     run_worker_thread(app)
-    assert pump(lambda: page.table.rowCount() == 1, 15.0)
-    assert page.table.item(0, 1).text() == "bend_a_front" and page.table.item(0, 6).text() == "통과"
+    assert pump(lambda: page.model_combo.count() == 1, 15.0)
+    assert " bend_a_front · " in page.model_combo.itemText(0)
+    t = page.check_table                                   # 공통 검사 표: 항목/결과/값/기준/상세
+    assert t.rowCount() >= 5 and all(t.item(r, 1).text() == "통과" for r in range(t.rowCount()))
+    assert page.check_summary.text().startswith(f"검사 {t.rowCount()}개 전부 통과")
 
 
 def test_fit_page_saves_single_stage_recipe(make_window, project, pump):
@@ -325,13 +328,13 @@ def test_real_worker_process_survives_window_and_reconnects(make_window, project
 
 
 def test_bend_recipe_confirm_after_model_generate(make_window, project, pump):
-    """단계 13: [모델 생성] 성공·검사 통과 → [시험 레시피 확정] 활성 → 확정·연결 → 조건 변경 시 다시 비활성."""
+    """단계 13: [미리보기] 성공·검사 통과 → [시험 레시피 확정] 활성 → 확정·연결 → 조건 변경 시 다시 비활성."""
     from PySide6.QtCore import Qt
 
     app = project.app()
     win = make_window(app)
-    page = win.pages["model"]
-    br = page.bend_recipe
+    page = win.pages["model"].bend
+    br = page.recipe
     assert not br.confirm_btn.isEnabled()
     page.picker.set_path(project.recipe_path)
     page.cases.item(0).setCheckState(Qt.Checked)
@@ -358,26 +361,28 @@ def test_pkg_save_reenables_bend_confirm(make_window, project, pump):
     r = app.bend_recipes.confirm("bend_std", project.recipe_path, ("bend_a_front",))
     ps.link_bend_recipe(("bend_a_front",), "bend_std", r.recipe_hash)
     win = make_window(app)
-    page = win.pages["model"]
+    mp = win.pages["model"]
+    page = mp.bend
     page.picker.set_path(project.recipe_path)
-    br, st = page.bend_recipe, page.bend_steps
-    assert not br.confirm_btn.isEnabled() and br.stale_label.isHidden()
+    br, st = page.recipe, page.steps
+    assert not br.confirm_btn.isEnabled() and page.notice.isHidden()
     assert st.states == [DONE, DONE, DONE] and "bend_std@" in st.text()
-    ed = page.package_editor
+    ed = mp.package_editor
     pkg = ed.package()
     la = pkg.layers[0]
     ed.load(replace(pkg, layers=(replace(la, thickness_mm=la.thickness_mm * 1.5),) + pkg.layers[1:]))
-    page.refresh_steps()
+    mp.refresh_steps()
     assert st.states[0] == REDO                                   # 저장 안 된 PKG
-    assert page.save_package(), page.pkg_message.text()
-    assert "다시" in page.pkg_message.text()
-    assert not br.stale_label.isHidden() and "bend_a_front" in br.stale_label.text()
+    assert mp.save_package(), mp.pkg_message.text()
+    assert "다시" in mp.pkg_message.text()
+    assert not page.notice.isHidden() and "bend_a_front" in page.notice.text()
     assert br.confirm_btn.isEnabled()
     assert st.states == [DONE, REDO, REDO] and "재확정 필요" in st.text()
-    assert page.confirm_bend()                                    # 미리보기부터
+    assert page.state_badge.text() == "재확정 필요"
+    assert page.confirm()                                         # 미리보기부터
     run_worker_thread(app)
-    assert pump(lambda: ps.load().case("bend_a_front").bend_recipe_hash != r.recipe_hash, 20.0), page.apply_message.text()
-    assert br.stale_label.isHidden()
+    assert pump(lambda: ps.load().case("bend_a_front").bend_recipe_hash != r.recipe_hash, 20.0), page.message.text()
+    assert page.notice.isHidden()
     assert st.states == [DONE, DONE, DONE]
 
 
@@ -389,11 +394,12 @@ def test_jig_edit_after_confirm_needs_reconfirm(make_window, project, pump):
     r = app.bend_recipes.confirm("bend_std", project.recipe_path, ("bend_a_front",))
     app.project_service.link_bend_recipe(("bend_a_front",), "bend_std", r.recipe_hash)
     win = make_window(app)
-    page = win.pages["model"]
-    br = page.bend_recipe
+    page = win.pages["model"].bend
+    br = page.recipe
     assert not br.confirm_btn.isEnabled()
     sp = next(iter(page.jig_editor.spins["bending.3point@1"].values()))
     sp.setValue(sp.value() + 1.0)
-    assert br.confirm_btn.isEnabled() and not br.stale_label.isHidden()
-    assert page.bend_steps.states[1:] == [REDO, REDO]
-    assert "bend_std@" in page.bend_steps.text()
+    assert br.confirm_btn.isEnabled() and not page.notice.isHidden()
+    assert page.steps.states[1:] == [REDO, REDO]
+    assert "bend_std@" in page.steps.text()
+    assert page.state_badge.text() == "미확정 변경"
