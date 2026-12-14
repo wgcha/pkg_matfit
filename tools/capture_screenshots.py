@@ -292,7 +292,7 @@ def main() -> int:
     data.select_case("bend_a_front_t3")
     data.set_source(str(csv))                                 # 파일을 고르면 자동 미리보기(끝점 = 추천 끝점)
     snap(win, "03_test_data_trim_preview", 0.8)
-    data.import_btn.click()
+    data.import_selected(append=False)                        # 복제 케이스의 데모 데이터를 새 파일로 교체
     data.select_case("bend_a_front_t3")
     snap(win, "03b_test_data_registered", 0.8)
 

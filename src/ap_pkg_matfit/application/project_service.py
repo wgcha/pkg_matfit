@@ -560,7 +560,9 @@ class ProjectService:
 
     def import_table(self, sources: Sequence[Path], mapping: curve_table.TableMapping, case_id: str,
                      end_indices: Sequence[int | None] = (), band: BandSpec = BandSpec(),
-                     update_end_time: bool = True) -> ObservationSet:
+                     update_end_time: bool = True, append: bool = False) -> ObservationSet:
+        """시험 표 파일을 케이스 데이터셋으로 등록한다. append=True면 기존 반복 곡선 뒤에 덧붙인 새 데이터셋을,
+        False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다)."""
         if self.load().case(case_id) is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if not sources:
@@ -575,7 +577,7 @@ class ProjectService:
             sha = sha256_bytes(data)
             sniff = curve_table.sniff_table(data)
             end = end_indices[i] if i < len(end_indices) else None
-            curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}")
+            curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}")  # append면 아래서 재명명
             ref = self._files.write_bytes_atomic(f"inputs/raw/in-{sha[:12]}/{Path(src).name}", data,
                                                  kind="raw_curve")
             raw_refs.append(ref)
@@ -583,15 +585,44 @@ class ProjectService:
             trims.append(trim)
             encodings.append(sniff.encoding)
             delimiters.append(sniff.delimiter)
-        info = {
+        info: dict[str, object] = {
             "encoding": encodings[0] if len(set(encodings)) == 1 else "mixed",
             "delimiter": delimiters[0] if len(set(delimiters)) == 1 else "mixed",
             "mapping": mapping, "trim": trims,
         }
+        if append:
+            curves, raw_refs, info = self._appended(case_id, curves, raw_refs, info)
         obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), None, import_meta=info)
         if update_end_time:
             self.apply_auto_end_time(case_id)
         return obs
+
+    def _appended(self, case_id: str, new: list[CurveSeries], new_refs: list[ArtifactRef],
+                  info: dict[str, object]) -> tuple[list[CurveSeries], list[ArtifactRef], dict[str, object]]:
+        """기존 데이터셋 곡선 + 새 곡선(replicate r{n+1}..로 재명명). 데이터셋이 없으면 새 곡선만."""
+        import json
+
+        case = self.load().case(case_id)
+        if case is None or case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
+            return new, new_refs, info
+        meta = json.loads(self._files.read_bytes(dataset_meta_path(case.dataset_id)))
+        old = list(self.dataset_curves(case_id))
+        hashes = list(meta.get("source_hashes", ()))
+        if len(hashes) == len(old):          # 밴드 출처 해시는 정렬 집합이라 순서 대응은 필요 없다
+            old = [replace(c, source_sha256=h) for c, h in zip(old, hashes)]
+        if old and (old[0].x_kind, old[0].x_unit) != (new[0].x_kind, new[0].x_unit):
+            raise _invalid(f"기존 데이터({old[0].x_kind.value}, {old[0].x_unit})와 x 종류·단위가 다르다", "mapping")
+        taken = {c.label for c in old}
+        k = len(old)
+        renamed = []
+        for c in new:
+            k += 1
+            while f"r{k:02d}" in taken:
+                k += 1
+            renamed.append(replace(c, label=f"r{k:02d}"))
+        refs = [ArtifactRef.from_json(r) for r in meta.get("raw") or ()] + list(new_refs)
+        info = dict(info, appended_to=case.dataset_id, previous_import=meta.get("import"))
+        return old + renamed, refs, info
 
     def apply_auto_end_time(self, case_id: str) -> float:
         """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다."""
