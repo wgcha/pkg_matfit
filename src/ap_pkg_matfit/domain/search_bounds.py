@@ -6,7 +6,9 @@
 - `ratio` 계수(E·σ·K·n·ε0·m·p 등): 초기값 × [1/AUTO_RATIO, AUTO_RATIO] = ×0.5~×2, log 눈금(출처 "auto").
   초기값 ≤ 0(예: Etan 0)은 비율을 쓸 수 없어 모델 범위로 둔다.
 - `fraction` 계수(0~1 몫, 예: Swift 몫 α): 초기값 ± FRACTION_HALF_WIDTH, 선형 눈금(출처 "auto").
-- 자동 범위는 모델 하드 범위(물리 한계, 예: ν ≤ 0.49)로 자른다.
+- 자동 범위는 유효 한계로 자른다. 유효 한계 = 모델 하드 범위(물리 한계, 예: ν ≤ 0.49) ∩ 사용자 절대 한계(stage17).
+- 절대 한계(`limit`, 한쪽만 줄 수 있음)는 최적화기가 상자를 옮기거나 넓혀도 절대 넘지 않는 선이다(SearchSpace.hard_*).
+  초기값이 없고 절대 한계가 있으면 범위 = 유효 한계(출처 "limit").
 """
 from __future__ import annotations
 
@@ -19,7 +21,10 @@ AUTO_RATIO = 2.0
 FRACTION_HALF_WIDTH = 0.3
 LEGACY_LOG_RATIO = 10.0       # 예전 규칙: lower > 0이고 upper/lower ≥ 10이면 log 눈금
 
-SOURCE_KO = {"auto": "자동", "manual": "사용자 지정", "model": "모델 범위"}
+SOURCE_KO = {"auto": "자동", "manual": "사용자 지정", "model": "모델 범위", "limit": "절대 한계"}
+
+Limit = tuple[float | None, float | None]     # 사용자 절대 (하한, 상한), None = 그쪽 한계 없음(모델 한계)
+NO_LIMIT: Limit = (None, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,8 +32,46 @@ class KeyBounds:
     lower: float
     upper: float
     initial: float | None
-    source: str                 # auto | manual | model
+    source: str                 # auto | manual | model | limit
     log: bool
+    # 유효 한계 = 모델 하드 범위 ∩ 사용자 절대 한계(stage17). 최적화기 SearchSpace.hard_*. key_bounds가 채운다.
+    hard_lower: float = -math.inf
+    hard_upper: float = math.inf
+    limit: Limit = NO_LIMIT     # 사용자 절대 한계(그대로)
+
+    @property
+    def limited(self) -> bool:
+        """사용자 절대 한계가 있다(한쪽이라도)."""
+        return self.limit != NO_LIMIT
+
+
+def norm_limit(limit: "Limit | None") -> Limit:
+    if limit is None:
+        return NO_LIMIT
+    lo, hi = limit
+    return (None if lo is None else float(lo), None if hi is None else float(hi))
+
+
+def effective_limits(spec: ParameterSpec, limit: "Limit | None" = None) -> tuple[float, float]:
+    """유효 한계 (하한, 상한) = 모델 하드 범위 ∩ 절대 한계. 겹치지 않거나 뒤집히면 모델 범위(오류는 check_bounds)."""
+    lo_l, hi_l = norm_limit(limit)
+    lo = float(spec.lower) if lo_l is None or not math.isfinite(lo_l) else max(float(spec.lower), lo_l)
+    hi = float(spec.upper) if hi_l is None or not math.isfinite(hi_l) else min(float(spec.upper), hi_l)
+    if not lo < hi:
+        return float(spec.lower), float(spec.upper)
+    return lo, hi
+
+
+def limit_side(spec: ParameterSpec, b: KeyBounds) -> str:
+    """사용자 절대 한계가 모델 한계를 실제로 좁힌 쪽: "" | "lower" | "upper" | "both"(SearchSpace.limited)."""
+    lo = b.limited and b.limit[0] is not None and b.hard_lower > spec.lower
+    hi = b.limited and b.limit[1] is not None and b.hard_upper < spec.upper
+    return "both" if lo and hi else "lower" if lo else "upper" if hi else ""
+
+
+def limit_text(limit: Limit) -> str:
+    lo, hi = limit
+    return f"{'-' if lo is None else f'{lo:g}'} ~ {'-' if hi is None else f'{hi:g}'}"
 
 
 def legacy_log(lower: float, upper: float) -> bool:
@@ -40,13 +83,15 @@ def auto_rule_text(spec: ParameterSpec) -> str:
 
 
 def key_bounds(spec: ParameterSpec, initial: float | None,
-               manual: tuple[float, float] | None = None) -> KeyBounds:
-    """한 계수의 탐색 범위."""
+               manual: tuple[float, float] | None = None, limit: "Limit | None" = None) -> KeyBounds:
+    """한 계수의 탐색 범위. `limit`: 사용자 절대 한계(유효 한계로 자르고 최적화기 hard 경계가 된다)."""
+    lim = norm_limit(limit)
+    hlo, hhi = effective_limits(spec, lim)
+    extra = {"hard_lower": hlo, "hard_upper": hhi, "limit": lim}
     if manual is not None:
         lo, hi = float(manual[0]), float(manual[1])
-        return KeyBounds(lo, hi, initial, "manual", legacy_log(lo, hi))
-    hlo, hhi = float(spec.lower), float(spec.upper)
-    model = KeyBounds(hlo, hhi, initial, "model", legacy_log(hlo, hhi))
+        return KeyBounds(lo, hi, initial, "manual", legacy_log(lo, hi), **extra)
+    model = KeyBounds(hlo, hhi, initial, "limit" if lim != NO_LIMIT else "model", legacy_log(hlo, hhi), **extra)
     if initial is None or not math.isfinite(initial):
         return model
     x0 = float(initial)
@@ -58,18 +103,37 @@ def key_bounds(spec: ParameterSpec, initial: float | None,
         lo, hi, log = max(hlo, x0 / AUTO_RATIO), min(hhi, x0 * AUTO_RATIO), True
     if not lo < hi:
         return model
-    return KeyBounds(lo, hi, x0, "auto", log and lo > 0)
+    return KeyBounds(lo, hi, x0, "auto", log and lo > 0, **extra)
+
+
+def check_limit(key: str, spec: ParameterSpec, limit: "Limit | None") -> list[str]:
+    """절대 한계 오류(빈 목록 = 정상): 유한, 하한 < 상한, 모델 한계와 겹침."""
+    lo, hi = norm_limit(limit)
+    if lo is None and hi is None:
+        return []
+    if any(v is not None and not math.isfinite(v) for v in (lo, hi)):
+        return [f"{key}: 절대 한계는 유한한 수여야 합니다 [{limit_text((lo, hi))}]"]
+    if lo is not None and hi is not None and not lo < hi:
+        return [f"{key}: 절대 한계는 하한 < 상한이어야 합니다 [{limit_text((lo, hi))}]"]
+    if (lo is not None and lo >= spec.upper) or (hi is not None and hi <= spec.lower):
+        return [f"{key}: 절대 한계 [{limit_text((lo, hi))}]가 재료 모델 한계 [{spec.lower:g}, {spec.upper:g}]와 "
+                "겹치지 않습니다"]
+    return []
 
 
 def check_bounds(key: str, spec: ParameterSpec, b: KeyBounds) -> list[str]:
-    """범위 오류(빈 목록 = 정상): 하한 < 상한, 모델 하드 범위 안, 초기값이 범위 안."""
-    out = []
+    """범위 오류(빈 목록 = 정상): 절대 한계 형식, 하한 < 상한, 모델 하드 범위·절대 한계 안, 초기값이 한계·범위 안."""
+    out = check_limit(key, spec, b.limit)
     if not (math.isfinite(b.lower) and math.isfinite(b.upper) and b.lower < b.upper):
         out.append(f"{key}: 탐색 범위는 하한 < 상한이어야 합니다 [{b.lower:g}, {b.upper:g}]")
         return out
     if b.lower < spec.lower or b.upper > spec.upper:
         out.append(f"{key}: 탐색 범위 [{b.lower:g}, {b.upper:g}]가 재료 모델 한계 [{spec.lower:g}, {spec.upper:g}]를 "
                    "벗어납니다")
-    if b.initial is not None and not b.lower <= b.initial <= b.upper:
+    elif b.limited and not out and (b.lower < b.hard_lower or b.upper > b.hard_upper):
+        out.append(f"{key}: 탐색 범위 [{b.lower:g}, {b.upper:g}]가 절대 한계 [{limit_text(b.limit)}]를 벗어납니다")
+    if b.initial is not None and b.limited and not out and not b.hard_lower <= b.initial <= b.hard_upper:
+        out.append(f"{key}: 초기값 {b.initial:g}이 절대 한계 [{limit_text(b.limit)}] 밖입니다")
+    elif b.initial is not None and not b.lower <= b.initial <= b.upper:
         out.append(f"{key}: 초기값 {b.initial:g}이 탐색 범위 [{b.lower:g}, {b.upper:g}] 밖입니다")
     return out

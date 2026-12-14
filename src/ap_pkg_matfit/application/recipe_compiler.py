@@ -21,7 +21,7 @@ from ap_pkg_matfit.domain.materials import (
 from ap_pkg_matfit.domain.mesh import MeshSpec
 from ap_pkg_matfit.domain.objectives import ComparisonSet, GatePolicy, ObjectiveSpec, RankEntry
 from ap_pkg_matfit.domain.optimization import SearchSpace
-from ap_pkg_matfit.domain.search_bounds import check_bounds
+from ap_pkg_matfit.domain.search_bounds import check_bounds, limit_side
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -356,6 +356,7 @@ class RecipeCompiler:
             logs: list[bool] = []
             sources: list[str] = []
             kinds: list[str] = []
+            limited: list[str] = []
             if not st.material_keys:
                 bad(f"{path}.material_keys", "탐색 키가 없다")
             for k in st.material_keys:
@@ -382,8 +383,10 @@ class RecipeCompiler:
                 logs.append(kb.log)
                 sources.append(kb.source)
                 kinds.append(spec.scale_kind)
-                hard_lo.append(float(spec.lower))
-                hard_hi.append(float(spec.upper))
+                # 최적화기가 상자를 옮겨도 넘지 않는 선 = 유효 한계(모델 ∩ 사용자 절대 한계, stage17)
+                hard_lo.append(max(float(spec.lower), float(kb.hard_lower)))
+                hard_hi.append(min(float(spec.upper), float(kb.hard_upper)))
+                limited.append(limit_side(spec, kb))
                 kunits.append(spec.unit)
             if model is not None and len(lower) == len(st.material_keys):
                 base_d = self._project.baseline.as_dict()
@@ -394,7 +397,7 @@ class RecipeCompiler:
                     bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
                                  tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources),
-                                 tuple(kinds) if any(kinds) else ()) \
+                                 tuple(kinds) if any(kinds) else (), tuple(limited) if any(limited) else ()) \
                 if len(lower) == len(st.material_keys) else None
             objective = lookup(lambda: self._catalog.objective(st.objective), f"{path}.objective")
             gate = lookup(lambda: self._catalog.gate(st.gate.profile, st.gate.policy), f"{path}.gate")

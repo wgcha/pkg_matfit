@@ -147,3 +147,59 @@ def test_deleted_table_is_released_before_deferred_bounds_refresh(qapp, project)
     qapp.processEvents()
     gc.collect()
     assert ref() is None
+
+
+def test_limits_edit_save_reload_and_clear(make_window, project, pump):
+    """절대 하한·상한 칸(stage17): 한쪽만 넣어도 되고, 자동 범위가 한계로 잘리며, [PKG 저장]·다시 읽기에 남고, 비우면 지운다."""
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([])                                    # 자동 범위(초기값 ×0.5~×2)
+    win = make_window(app)
+    mp = win.pages["model"]
+    mt = mp.material_table
+    key = "emc.static_e"
+    e0 = float(mt.cell_text("emc", "static_e"))
+    cap = e0 * 1.5
+    mt.set_limit(key, "", f"{cap:g}")
+    pump(lambda: mt.key_bounds()[key][1].limited)
+    b = mt.key_bounds()[key][1]
+    assert b.limit == (None, cap) and b.upper == pytest.approx(cap) and b.source == "auto"
+    assert mt.dirty and mp.unsaved
+    mp.reload_project()                                         # 저장 전 다시 읽어도 편집을 지킨다
+    assert mt.key_bounds()[key][1].limit == (None, cap)
+    assert mp.save_package(), mp.pkg_message.text()
+    assert ps.load().limits() == {key: (None, cap)} and not mt.dirty
+    mp.reload_project()
+    assert mt.key_bounds()[key][1].limit == (None, cap)
+    mt.set_limit(key, "", "")
+    pump(lambda: not mt.key_bounds()[key][1].limited)
+    assert mp.save_package() and ps.load().limits() == {}
+
+
+def test_initial_outside_limit_blocks_save(make_window, project, pump):
+    app = project.app()
+    app.project_service.set_search_bounds([])
+    win = make_window(app)
+    mp = win.pages["model"]
+    mt = mp.material_table
+    key = "emc.static_e"
+    e0 = float(mt.cell_text("emc", "static_e"))
+    mt.set_limit(key, "", f"{e0 * 0.8:g}")
+    pump(lambda: mt.key_bounds()[key][1].limited)
+    assert not mp.save_package()
+    assert "절대 한계" in mp.pkg_message.text() and "초기값" in mp.pkg_message.text()
+    assert app.project_service.load().limits() == {}
+
+
+def test_manual_range_outside_limit_blocks_save(make_window, project, pump):
+    """사용자 지정 범위가 절대 한계를 벗어나면 저장하지 않는다."""
+    app = project.app()
+    win = make_window(app)
+    mp = win.pages["model"]
+    mt = mp.material_table
+    key = "emc.static_e"
+    lo, hi = app.project_service.load().manual_bounds()[key]
+    mt.set_limit(key, "", f"{(lo + hi) / 2:g}")
+    pump(lambda: mt.key_bounds()[key][1].limited)
+    assert not mp.save_package()
+    assert "절대 한계" in mp.pkg_message.text() and "벗어납니다" in mp.pkg_message.text()

@@ -298,7 +298,16 @@ def _search_table(sp: SearchSpace) -> str:
     log = sp.log_mask()
     rows = [(k, u, _cell(x0), _cell(lo), _cell(hi), SOURCE_KO.get(s, s or "-"), "log" if lg else "선형")
             for k, u, x0, lo, hi, s, lg in zip(sp.keys, sp.units, init, sp.lower, sp.upper, src, log)]
-    return _table(("key", "unit", "초기값", "하한", "상한", "출처", "눈금"), rows, left=2)
+    lim_lo, lim_hi = sp.limit_sides()
+    if not (any(lim_lo) or any(lim_hi)):
+        return _table(("key", "unit", "초기값", "하한", "상한", "출처", "눈금"), rows, left=2)
+    # 사용자 절대 한계(stage17): 최적화기가 범위를 옮겨도 넘지 않은 선
+    hl = sp.hard_lower or sp.lower
+    hh = sp.hard_upper or sp.upper
+    lims = [f"{_cell(a) if la else '-'} ~ {_cell(b) if lb else '-'}" if la or lb else "-"
+            for a, b, la, lb in zip(hl, hh, lim_lo, lim_hi)]
+    rows = [(*r, lt) for r, lt in zip(rows, lims)]
+    return _table(("key", "unit", "초기값", "하한", "상한", "출처", "눈금", "절대 한계"), rows, left=2)
 
 
 def _report_html(data: ReportData) -> str:

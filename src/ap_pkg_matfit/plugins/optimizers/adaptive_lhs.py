@@ -420,6 +420,7 @@ GAMMA_PAN = 1.0
 GAMMA_OSC = 0.6
 ETA = 0.6
 EDGE_D = 1.0 - 2.0 * EDGE_FRACTION
+LIMIT_TOUCH = 0.01          # 최선점이 절대 한계에서 (현재 상자 폭 × 1%) 안이면 "붙음"(변환 좌표)
 
 
 class AdaptiveLhs3(AdaptiveLhs2):
@@ -499,7 +500,7 @@ class AdaptiveLhs3(AdaptiveLhs2):
         hlo, hhi = self._hard_t
         return plan_shift(sp.keys, sp.kinds, [bool(v) for v in self._log], mv, point_t, self._t(self._box_lo),
                           self._t(self._box_hi), hlo, hhi, errors, slopes=self._slopes, step=step,
-                          check_stop=check_stop)
+                          check_stop=check_stop, limited=sp.limit_sides())
 
     def _initial_notes(self, ce: CandidateEvaluation) -> None:
         """재중심을 쓰지 않을 때(자동 범위 없음·예산 < 8): 초기점 결과로 제안·경고만 낸다(상자는 그대로)."""
@@ -561,7 +562,7 @@ class AdaptiveLhs3(AdaptiveLhs2):
             self._start_doe(j.verdict)
             return
         plan = self._plan(point_t, errors, step=self._steps + 1, check_stop=False)
-        self._notes.extend(n for n in plan.notes if n.startswith(("범위 이동", "물리 한계")))
+        self._notes.extend(n for n in plan.notes if n.startswith(("범위 이동", "물리 한계", "절대 한계")))
         if plan.action != "move":
             self._start_doe("accept")
             return
@@ -613,10 +614,29 @@ class AdaptiveLhs3(AdaptiveLhs2):
 
     def _move(self) -> None:
         bi = self._best_index()
+        if bi is not None:
+            self._limit_note(self._t(self._x(bi)))
         if bi is not None and self._pan(self._t(self._x(bi))):
             return
         super()._move()
         self._round_boxes.append((self._box_lo.copy(), self._box_hi.copy()))
+
+    def _limit_note(self, tb: np.ndarray) -> None:
+        """라운드 끝 최선점이 사용자 절대 한계(stage17)에 붙어 있으면 기록한다(그 방향으로는 더 옮기지 않는다)."""
+        lim_lo, lim_hi = (np.asarray(m, dtype=bool) for m in self._space.limit_sides())
+        if not (lim_lo.any() or lim_hi.any()):
+            return
+        hlo, hhi = self._hard_t
+        tol = LIMIT_TOUCH * (self._t(self._box_hi) - self._t(self._box_lo))
+        with np.errstate(invalid="ignore"):
+            at_lo = lim_lo & np.isfinite(hlo) & (tb - hlo <= tol)
+            at_hi = lim_hi & np.isfinite(hhi) & (hhi - tb <= tol)
+        if not (at_lo | at_hi).any():
+            return
+        keys = ", ".join(f"{k} {'상한' if h else '하한'}" for k, lo_, h in zip(self._space.keys, at_lo, at_hi)
+                         if lo_ or h)
+        self._notes.append(f"절대 한계에 붙음: {keys} — 그 방향으로는 더 옮기지 않습니다. 최선점이 계속 붙어 있으면 "
+                           "한계 값이 맞는지 확인하세요")
 
     def _pan(self, tb: np.ndarray) -> bool:
         tlo, thi = self._t(self._box_lo), self._t(self._box_hi)

@@ -19,7 +19,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package, validate_setup
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.materials import ParameterSet, ParameterSpec
-from ap_pkg_matfit.domain.search_bounds import KeyBounds, key_bounds
+from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
@@ -150,19 +150,27 @@ class ProjectManifest:
     # True = `search_bounds`는 사용자가 고친 탐색 범위(나머지 키는 초기값 기준 자동, stage14).
     # False = 예전 프로젝트: `search_bounds`는 템플릿 고정 범위였으므로 무시하고 자동 범위를 쓴다([PKG 저장] 때 비운다).
     bounds_auto: bool = field(default=False, metadata={OMIT_DEFAULT: True})
+    # 사용자 절대 한계(stage17): (키, 하한|None, 상한|None). 최적화기가 범위를 옮겨도 넘지 않는 선. 비면 모델 한계만.
+    search_limits: tuple[tuple[str, float | None, float | None], ...] = field(
+        default=(), metadata={OMIT_DEFAULT: True})
 
     def manual_bounds(self) -> dict[str, tuple[float, float]]:
         """사용자 지정 탐색 범위 {키: (하한, 상한)}. 예전 프로젝트(템플릿 고정 범위)는 비어 있다."""
         return {k: (lo, hi) for k, lo, hi in self.search_bounds} if self.bounds_auto else {}
 
+    def limits(self) -> dict[str, Limit]:
+        """사용자 절대 한계 {키: (하한|None, 상한|None)}."""
+        return {k: (lo, hi) for k, lo, hi in self.search_limits}
+
     def key_bounds(self, key: str, spec: "ParameterSpec") -> KeyBounds:
-        """한 계수의 실제 탐색 범위: 사용자 지정 > 초기값(기준값) 기준 자동 > 모델 범위.
+        """한 계수의 실제 탐색 범위: 사용자 지정 > 초기값(기준값) 기준 자동 > 모델 범위(절대 한계가 있으면 유효 한계).
         초기값 = 기준값, 없으면 모델이 대신 쓰는 값(`initial_from`, 예: 동적 E ← 정적 E), 그것도 없으면 모델 기본값."""
         base = self.baseline.as_dict()
         x0 = base.get(key)
         if x0 is None and spec.initial_from:
             x0 = base.get(f"{key.partition('.')[0]}.{spec.initial_from}")
-        return key_bounds(spec, spec.default if x0 is None else x0, self.manual_bounds().get(key))
+        return key_bounds(spec, spec.default if x0 is None else x0, self.manual_bounds().get(key),
+                          self.limits().get(key))
 
     def case(self, case_id: str) -> CaseSpec | None:
         return next((c for c in self.cases if c.case_id == case_id), None)
@@ -799,6 +807,23 @@ class ProjectService:
             seen.add(k)
             out.append((str(k), float(lo), float(hi)))
         return self._mutate(lambda m: replace(m, search_bounds=tuple(sorted(out)), bounds_auto=True))
+
+    def set_search_limits(self, limits: Sequence[tuple[str, float | None, float | None]]) -> ProjectManifest:
+        """사용자 절대 한계 전체를 바꾼다(빠진 키 = 모델 한계만). 한쪽만 줄 수 있다(None). 모델 한계와의 관계·초기값은
+        실행 전 컴파일 검사(check_bounds)가 본다."""
+        seen: set[str] = set()
+        out: list[tuple[str, float | None, float | None]] = []
+        for k, lo, hi in limits:
+            if not _PARAM_KEY_RE.match(str(k)) or k in seen:
+                raise _invalid(f"절대 한계 키 오류(형식·중복): {k!r}", f"search_limits.{k}")
+            if lo is None and hi is None:
+                continue
+            if any(v is not None and not math.isfinite(v) for v in (lo, hi)) or (
+                    lo is not None and hi is not None and not lo < hi):
+                raise _invalid(f"절대 한계는 유한하고 하한 < 상한이어야 한다: {k} [{lo}, {hi}]", f"search_limits.{k}")
+            seen.add(k)
+            out.append((str(k), None if lo is None else float(lo), None if hi is None else float(hi)))
+        return self._mutate(lambda m: replace(m, search_limits=tuple(sorted(out, key=lambda t: t[0]))))
 
     # -------------------------------------------------------------- 실행 프로필 덮어쓰기
 
