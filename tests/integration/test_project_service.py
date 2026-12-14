@@ -50,7 +50,8 @@ def test_check_environment_and_validate_recipe(project):
     assert list(app.project_service.check_environment("mock_test")) == []
     issues = app.project_service.check_environment("local_dyna")
     assert [i.path for i in issues] == ["solver_command"]  # 단계 4: lsdyna@1 등록, 솔버 경로 미설정
-    assert list(app.run_service.validate_recipe(project.recipe_path)) == []
+    # 오류 없음. 굽힘 시험 레시피 미연결은 경고만(단계 13)
+    assert {i.path for i in app.run_service.validate_recipe(project.recipe_path)} <= {"bend.recipe_unlinked"}
     bad = app.run_service.validate_recipe(project.recipe_path, profile_id="local_dyna")
     assert any("합성" in i.message for i in bad)  # 실해석 프로필은 합성 데이터셋 거부
     with pytest.raises(MatfitError) as e:

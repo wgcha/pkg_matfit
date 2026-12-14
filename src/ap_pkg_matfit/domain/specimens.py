@@ -56,6 +56,9 @@ class CaseSpec:
     span_offset_mm: float = field(default=0.0, metadata=_OMIT)     # 지그(스팬 중심)를 PKG 중심에서 span 방향으로
     support_material: JigMaterial = field(default="rigid", metadata=_OMIT)
     punch_material: JigMaterial = field(default="rigid", metadata=_OMIT)
+    # 굽힘(3점·4점) 확정 시험 레시피 고정(단계 13). 기본 None이면 저장·해시에서 빠진다(예전 프로젝트 불변)
+    bend_recipe_id: str | None = field(default=None, metadata=_OMIT)
+    bend_recipe_hash: str | None = field(default=None, metadata=_OMIT)
 
 
 @dataclass(frozen=True, slots=True)

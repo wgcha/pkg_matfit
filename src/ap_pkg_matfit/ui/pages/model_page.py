@@ -21,6 +21,7 @@ from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS, MeshViewer
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
 from ap_pkg_matfit.ui.pages.material_table import MaterialTable
 from ap_pkg_matfit.ui.pages.bend_conditions import BendConditionTable
+from ap_pkg_matfit.ui.pages.bend_recipe_panel import BendRecipePanel
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor, PackageEditor
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
@@ -208,11 +209,15 @@ class ModelPage(QWidget):
         self.edit_tabs.addTab(cond_tab, "위치 조건")
         self.edit_tabs.addTab(jig_tab, "지그·하중")
         self.edit_tabs.addTab(gen, "모델 생성·진행")
+        self.bend_recipe = BendRecipePanel(app, lambda: to_project_relative(app.project_root, self.picker.path()),
+                                           lambda: checked(self.cases))
+        self.edit_tabs.addTab(self.bend_recipe, "시험 레시피")
         setup, sl = theme.card("3점굽힘 모델", "지그·하중을 고친 뒤 [모델 생성]을 누르면 PKG와 함께 프로젝트에 "
                                             "저장하고 해석 모델을 만들어 검사합니다.", spacing=8)
         sl.addWidget(self.edit_tabs, 1)
         arow = QHBoxLayout()
         arow.addWidget(self.generate_btn)
+        arow.addWidget(self.bend_recipe.confirm_btn)
         arow.addWidget(self.apply_message, 1)
         sl.addLayout(arow)
         view, vl = theme.card(spacing=8)
@@ -259,6 +264,7 @@ class ModelPage(QWidget):
 
     def _conditions_changed(self) -> None:
         """조건 추가·삭제·변경 → 케이스 목록(모델 생성 대상)과 지그 편집기를 다시 읽는다."""
+        self.bend_recipe.set_ready(False)      # 조건이 바뀌면 [모델 생성]부터 다시
         try:
             m = self._app.project_service.load()
         except Exception:  # noqa: BLE001
@@ -365,12 +371,15 @@ class ModelPage(QWidget):
             self.message.setText(describe_error(e))
             return
         self.message.setText(f"제출됨: {run_id}")
+        self.bend_recipe.set_ready(False)
         self.table.setRowCount(0)
         self.panel.set_run(run_id)
         self.run_submitted.emit(run_id)
 
     def _on_finished(self, run_id: str, status: str) -> None:
         self.show_results(run_id)
+        passed = bool(self._summaries) and all(c.get("passed") for s in self._summaries for c in s.get("checks", []))
+        self.bend_recipe.set_ready(status == "succeeded" and passed)
         if status != "succeeded":
             self.message.setText(f"모델 생성이 {status}로 끝났습니다. 아래 이벤트 로그를 확인하세요.")
 

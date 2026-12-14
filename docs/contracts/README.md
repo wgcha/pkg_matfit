@@ -13,6 +13,7 @@
 | 10 | [stage10-scatter.md](stage10-scatter.md) | 반복 시험 산포 분석: 특징량 분포 맞춤, 분위 대표 커브, 대표 케이스 |
 | 11 | [stage11-gpu.md](stage11-gpu.md) | GPU Dyna 실행 프로필, CSV 결과 판독, 확정 카드 LS-DYNA 검증 |
 | 12 | [stage12-hardening.md](stage12-hardening.md) | 경화 곡선 계수(Swift·HS·조합) 최적화, MAT_024 LCSS 곡선 카드·CSV |
+| 13 | [stage13-bend-recipe.md](stage13-bend-recipe.md) | 굽힘(3점·4점) 시험 레시피 확정(불변 스냅샷·케이스 연결·조건 변경 검사) |
 
 ## 1. 레이어 위치와 import 규칙
 

@@ -61,7 +61,8 @@ def test_plan_run_stops_on_validation_error(make_window, project):
     st = win.pages["stage"]
     win.tabs.setCurrentWidget(st)
     st.picker.choose(project.recipe_path)
-    assert st.table.rowCount() == 2 and st.verdict.text() == "검증 통과" and st.issue_table.rowCount() == 0
+    # 굽힘 시험 레시피 미연결 경고 2건(단계 13)은 검증 통과
+    assert st.table.rowCount() == 2 and st.verdict.text() == "검증 통과" and st.issue_table.rowCount() == 2
     st.table.item(0, 0).setText("static_fit_x")
     assert st.verdict.text() == "저장 안 된 변경"
     bad = (project.root / project.recipe_path).read_text(encoding="utf-8").replace("id: standard_2stage", "id: Bad Id!")
@@ -321,3 +322,25 @@ def test_real_worker_process_survives_window_and_reconnects(make_window, project
         rec = WorkerRegistry(project.root).current()
         if rec is not None and rec.pid and pid_alive(rec.pid):
             os.kill(rec.pid, signal.SIGTERM)
+
+
+def test_bend_recipe_confirm_after_model_generate(make_window, project, pump):
+    """단계 13: [모델 생성] 성공·검사 통과 → [시험 레시피 확정] 활성 → 확정·연결 → 조건 변경 시 다시 비활성."""
+    from PySide6.QtCore import Qt
+
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["model"]
+    br = page.bend_recipe
+    assert not br.confirm_btn.isEnabled()
+    page.picker.set_path(project.recipe_path)
+    page.cases.item(0).setCheckState(Qt.Checked)
+    page.generate_btn.click()
+    run_worker_thread(app)
+    assert pump(lambda: br.confirm_btn.isEnabled(), 15.0), br.confirm_btn.toolTip()
+    assert br.confirm(), br.message.text()
+    case = app.project_service.load().case("bend_a_front")
+    assert case.bend_recipe_id == "bend_std" and case.bend_recipe_hash
+    assert br.table.rowCount() == 1 and br.table.item(0, 3).text() == "bend_a_front"
+    page._conditions_changed()
+    assert not br.confirm_btn.isEnabled()

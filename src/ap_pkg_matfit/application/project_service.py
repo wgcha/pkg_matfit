@@ -480,6 +480,34 @@ class ProjectService:
                 if c.case_id in ids else c for c in m.cases))
         return self._mutate(fn)
 
+    def link_bend_recipe(self, case_ids: Sequence[str], recipe_id: str | None,
+                         recipe_hash: str | None = None) -> ProjectManifest:
+        """확정 굽힘 시험 레시피(최신 또는 지정 해시)를 bending.* 케이스에 고정한다(단계 13).
+        recipe_id None이면 연결을 푼다. 굽힘 아닌 케이스 → INVALID_INPUT."""
+        from .bend_recipes import BEND_TESTS, latest_hash as bend_latest, load_bend_recipe
+
+        rid: str | None = None
+        h: str | None = None
+        if recipe_id is not None:
+            h = recipe_hash if recipe_hash is not None else bend_latest(self._files, recipe_id)
+            if h is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"확정된 굽힘 시험 레시피 없음: {recipe_id}")
+            rid = load_bend_recipe(self._files, recipe_id, h).recipe_id   # 없음 NOT_FOUND, 변조 HASH_MISMATCH
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            ids = set(case_ids)
+            if not ids:
+                raise _invalid("케이스가 없다", "case_ids")
+            missing = sorted(ids - {c.case_id for c in m.cases})
+            if missing:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {missing}")
+            bad = sorted(c.case_id for c in m.cases if c.case_id in ids and c.test_id not in BEND_TESTS)
+            if bad:
+                raise _invalid(f"굽힘 케이스가 아니어서 굽힘 시험 레시피를 연결할 수 없다: {bad}", "case_ids")
+            return replace(m, cases=tuple(
+                replace(c, bend_recipe_id=rid, bend_recipe_hash=h) if c.case_id in ids else c for c in m.cases))
+        return self._mutate(fn)
+
     # -------------------------------------------------------------- CHIT 서비스 연결(bootstrap이 붙인다)
 
     def attach_chit(self, rigs: object, recipes: object, standin_rig: Path | None) -> None:

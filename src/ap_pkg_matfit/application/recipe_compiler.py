@@ -24,6 +24,8 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import ProjectManifest, dataset_meta_path
 from .registry import Registry
+from .bend_recipes import BEND_TESTS, load_bend_recipe
+from .bend_recipes import mismatch as bend_mismatch
 from .rig_recipes import CHIT_TEST_ID, load_recipe
 from .rig_service import rig_json_path
 
@@ -159,6 +161,28 @@ class RecipeCompiler:
                                               f"진행(LS-DYNA 실행 불가)")
         return r
 
+    def _bend_recipe(self, c: CaseSpec, package: PackageSpec | None, mesh, mode: str,  # noqa: ANN001
+                     bad, warn) -> None:  # noqa: ANN001
+        """bending.* 케이스의 확정 굽힘 시험 레시피 검사(단계 13). 연결이 없으면 최적화(recipe)에서 경고만 낸다."""
+        path = f"cases.{c.case_id}.bend_recipe"
+        if not c.bend_recipe_id or not c.bend_recipe_hash:
+            if mode == "recipe":
+                warn("bend.recipe_unlinked", f"케이스 {c.case_id}: 확정 시험 레시피에 연결되지 않았다"
+                                             f"(3점굽힘 탭에서 [시험 레시피 확정] 후 연결 권장)")
+            return
+        try:
+            r = load_bend_recipe(self._files, c.bend_recipe_id, c.bend_recipe_hash)
+        except MatfitError as e:
+            bad(path, f"케이스 {c.case_id}: 확정 굽힘 시험 레시피를 쓸 수 없다: {e.message}", e.code)
+            return
+        why = bend_mismatch(self._reg, r, c, package, mesh)
+        if why is not None:
+            msg = f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id}@{r.recipe_hash[:8]} 다시 확정 필요"
+            if mode == "recipe":
+                bad(path, msg)
+            else:                   # [모델 생성]은 조건을 고친 뒤 다시 확정하기 전 단계라 막지 않는다
+                warn("bend.recipe_changed", msg)
+
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe", "model_only"] = "recipe",
                 case_ids: Sequence[str] = ()) -> RunPlan:
@@ -166,6 +190,7 @@ class RecipeCompiler:
         warnings: list[Issue] = []
         rig_recipes: dict[str, RigRecipe] = {}
         chit_checked: set[str] = set()
+        bend_checked: set[str] = set()
 
         def bad(path: str, msg: str, code: ErrorCode = ErrorCode.INVALID_INPUT) -> None:
             issues.append(Issue(code, path, msg))
@@ -245,6 +270,9 @@ class RecipeCompiler:
             if model is not None and profile.solver_ref in reg.refs("solver"):
                 for i in reg.check_combination(profile.solver_ref, c.test_id, pi.material_model):
                     bad(f"{path}.{i.path}", i.message, i.code)
+            if c.test_id in BEND_TESTS and c.case_id not in bend_checked:
+                bend_checked.add(c.case_id)
+                self._bend_recipe(c, package, mesh, mode, bad, warn)
             if c.test_id == CHIT_TEST_ID and c.case_id not in chit_checked:
                 chit_checked.add(c.case_id)
                 r = self._chit_recipe(c, package, profile, bad, warn)

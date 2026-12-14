@@ -18,6 +18,7 @@ from ap_pkg_matfit.application.project_service import ProjectService
 from ap_pkg_matfit.application.scatter_service import ScatterService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
+from ap_pkg_matfit.application.bend_recipes import BendRecipeService
 from ap_pkg_matfit.application.rig_recipes import RigRecipeService
 from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, default_library_root
 from ap_pkg_matfit.application.run_service import RunService
@@ -94,6 +95,7 @@ class App:
     standin_rig: Path = STANDIN_RIG             # 단계 8: 대역 시험기 rig.k(내장 리소스)
     packages: PackageImportService | None = None  # 단계 9: 가져온 패키지(kind=imported)
     scatter: ScatterService | None = None       # 단계 10: 반복 시험 산포 분석·분위 대표 케이스
+    bend_recipes: BendRecipeService | None = None  # 단계 13: 굽힘 시험 레시피 확정
 
 
 def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, clock: Clock) -> Registry:
@@ -200,7 +202,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
                standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library,
-               scatter=ScatterService(files, projects))
+               scatter=ScatterService(files, projects), bend_recipes=BendRecipeService(files, registry, runs))
 
 
 def _no_encoder(ref: str):

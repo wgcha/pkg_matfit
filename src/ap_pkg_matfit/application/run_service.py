@@ -108,6 +108,10 @@ class RunService:
             plan = replace(plan, verify_profile=verify)
         return recipe, sha, profile, plan
 
+    def compile_models(self, recipe_path: str, case_ids: Sequence[str]) -> RunPlan:
+        """제출 없이 model_only 계획만 컴파일한다(굽힘 시험 레시피 확정이 같은 패키지·메쉬·케이스 검사를 쓰도록)."""
+        return self._compile(RunRequest("model_only", recipe_path, case_ids=tuple(case_ids)))[3]
+
     def _verify_profile(self, profile: ExecutionProfile, request: RunRequest) -> ExecutionProfile | None:
         """GPU 프로필 최적화(recipe)면 확정 카드 LS-DYNA 검증 프로필을 해석한다. 미포함 선택·CPU 프로필이면 None."""
         if request.mode != "recipe" or profile.solver_mode != "gpu" or not request.lsdyna_verify:
