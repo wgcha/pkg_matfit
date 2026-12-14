@@ -1,6 +1,7 @@
 """정렬 Hexa 메쉬 생성과 검사 (단계 2). 모든 시험 종류가 같은 함수를 쓴다."""
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import hashlib
 import math
@@ -10,7 +11,7 @@ from typing import Literal
 import numpy as np
 
 from .errors import ErrorCode, MatfitError
-from .geometry import Geometry, RigidCylinder
+from .geometry import BlockGeom, Geometry, RigidCylinder
 from .hashing import canonical_json
 from .units import REQUIRED_UNIT_SYSTEM
 
@@ -258,6 +259,8 @@ def _fix_segments(all_nodes: np.ndarray, segs: np.ndarray, outward: np.ndarray) 
 
 def mesh_hexa(geo: Geometry, spec: MeshSpec) -> MeshResult:
     _validate_spec(spec)
+    if geo.blocks:
+        return _mesh_hexa_blocks(geo, spec)
     xs = _axis(_breaks(geo), spec.target_size_x_mm)
     ny = max(1, math.ceil(geo.width_mm / spec.target_size_y_mm - 1e-9))
     ys = np.linspace(0.0, geo.width_mm, ny + 1)
@@ -369,6 +372,219 @@ def mesh_hexa(geo: Geometry, spec: MeshSpec) -> MeshResult:
     return dataclasses.replace(draft, checks=check_mesh(draft, geo, spec))
 
 
+# ---------------------------------------------------------------- 다단 블록 메쉬 (단계 16 §4)
+
+TIED_SET_BASE = 301          # 블록 TIED 세그먼트 세트: 블록 k(≥1)마다 slave 301+2(k−1), master 302+2(k−1)
+_SLIVER_FRACTION = 0.5       # 이웃 블록 엣지 선은 모든 새 구간이 0.5 × target 이상일 때만 넣는다
+MIN_INPLANE_FRACTION = 0.1   # min_inplane_size: 시편 x·y 요소 폭 ≥ 0.1 × target
+_FACE_TOL = 1e-9
+
+
+def _block_axis(lo: float, hi: float, mandatory, candidates, target: float) -> np.ndarray:  # noqa: ANN001
+    """블록 한 축의 절점선: [lo, hi] + 안쪽의 필수 선(전부) + 이웃 블록 엣지 중 조각을 만들지 않는 것."""
+    pts = sorted([lo, hi] + [float(p) for p in mandatory if lo < p < hi])
+    br = [pts[0]]
+    for p in pts[1:]:
+        if p - br[-1] > 1e-12:
+            br.append(p)
+    for e in sorted({float(c) for c in candidates if lo < c < hi}):
+        pos = bisect.bisect_left(br, e)
+        left, right = br[pos - 1], br[pos]
+        if e - left <= 1e-12 or right - e <= 1e-12:
+            continue                                   # 이미 있는 선(공유 격자선)
+        need = _SLIVER_FRACTION * target - 1e-9
+        if e - left >= need and right - e >= need:
+            br.insert(pos, e)
+    return _axis(np.array(br), target)
+
+
+def _face_rects(nodes: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, ...]:
+    p = nodes[faces]
+    return p[:, :, 0].min(axis=1), p[:, :, 0].max(axis=1), p[:, :, 1].min(axis=1), p[:, :, 1].max(axis=1)
+
+
+def _covered(nodes: np.ndarray, faces: np.ndarray, blocks: list[BlockGeom]) -> np.ndarray:
+    """면 사각형이 블록 평면 하나 안에 모두 들어가는가(덮인 면)."""
+    x0, x1, y0, y1 = _face_rects(nodes, faces)
+    out = np.zeros(len(faces), dtype=bool)
+    for b in blocks:
+        out |= ((x0 >= b.x0 - _FACE_TOL) & (x1 <= b.x1 + _FACE_TOL)
+                & (y0 >= b.y0 - _FACE_TOL) & (y1 <= b.y1 + _FACE_TOL))
+    return out
+
+
+def _overlaps(nodes: np.ndarray, faces: np.ndarray, b: BlockGeom) -> np.ndarray:
+    """면 사각형이 블록 평면과 양의 면적으로 겹치는가."""
+    x0, x1, y0, y1 = _face_rects(nodes, faces)
+    return ((np.minimum(x1, b.x1) - np.maximum(x0, b.x0) > _FACE_TOL)
+            & (np.minimum(y1, b.y1) - np.maximum(y0, b.y0) > _FACE_TOL))
+
+
+def _oriented(nodes: np.ndarray, faces: np.ndarray, normal: tuple[float, float, float]) -> np.ndarray:
+    if not len(faces):
+        return faces.reshape(-1, 4)
+    return _fix_segments(nodes, faces, np.tile(np.array(normal, dtype=float), (len(faces), 1)))
+
+
+def _mesh_hexa_blocks(geo: Geometry, spec: MeshSpec) -> MeshResult:
+    """블록마다 따로 격자를 만들고(블록 사이 절점 공유 없음) TIED 세트로 잇는다(계약 stage16 §4)."""
+    tx, ty = spec.target_size_x_mm, spec.target_size_y_mm
+    must_x = [0.0] + [j.center_x for j in geo.jigs]
+    rear = geo.orientation == "rear"
+    elems: list[np.ndarray] = []
+    part_of: list[np.ndarray] = []
+    node_blocks: list[np.ndarray] = []
+    bottoms: list[np.ndarray] = []      # 블록 밑면(첫 층 첫 요소층 하면, 법선 −z)
+    tops: list[np.ndarray] = []         # 블록 윗면(끝 층 끝 요소층 상면, 법선 +z)
+    sides: list[list[tuple[np.ndarray, tuple[float, float, float]]]] = []
+    iface_sets: list[tuple[str, str, np.ndarray, np.ndarray]] = []
+    offset = 0
+    ny_ref = 1
+    for bg in geo.blocks:
+        nbrs = [c for c in geo.blocks if c.on_block == bg.index or c.index == bg.on_block]
+        xs = _block_axis(bg.x0, bg.x1, must_x, [e for c in nbrs for e in (c.x0, c.x1)], tx)
+        ys = _block_axis(bg.y0, bg.y1, (), [e for c in nbrs for e in (c.y0, c.y1)], ty)
+        nx, ny = len(xs) - 1, len(ys) - 1
+        if bg.index == 0:
+            ny_ref = ny
+        per_plane = (nx + 1) * (ny + 1)
+        gx, gy = np.meshgrid(xs, ys)
+        planes_z: list[float] = []
+
+        def new_plane(z: float) -> int:
+            planes_z.append(z)
+            return len(planes_z) - 1
+
+        def nid(p: int, i: np.ndarray, j: np.ndarray, _o=offset, _pp=per_plane, _nx=nx) -> np.ndarray:
+            return _o + p * _pp + j * (_nx + 1) + i
+
+        ii, jj = np.meshgrid(np.arange(nx), np.arange(ny))
+        ii, jj = ii.ravel(), jj.ravel()
+        layer_bottom: list[np.ndarray] = []
+        layer_top: list[np.ndarray] = []
+        blk_sides: list[tuple[np.ndarray, tuple[float, float, float]]] = []
+        prev_top: int | None = None
+        for k, la in enumerate(bg.layers):
+            z0, z1 = bg.layer_z[k], bg.layer_z[k + 1]
+            nz = max(spec.min_elements_per_layer, math.ceil((z1 - z0) / spec.max_size_z_mm - 1e-9))
+            bottom = prev_top if (prev_top is not None and k > 0 and la.bonded_to_below) else new_plane(z0)
+            zs = np.linspace(z0, z1, nz + 1)
+            pl = [bottom] + [new_plane(float(z)) for z in zs[1:]]
+            sub = []
+            for a, b in zip(pl[:-1], pl[1:]):
+                e = np.stack([nid(a, ii, jj), nid(a, ii + 1, jj), nid(a, ii + 1, jj + 1), nid(a, ii, jj + 1),
+                              nid(b, ii, jj), nid(b, ii + 1, jj), nid(b, ii + 1, jj + 1), nid(b, ii, jj + 1)],
+                             axis=1)
+                sub.append(e)
+                blk_sides += [(e[ii == 0][:, [0, 4, 7, 3]], (-1.0, 0.0, 0.0)),
+                              (e[ii == nx - 1][:, [1, 2, 6, 5]], (1.0, 0.0, 0.0)),
+                              (e[jj == 0][:, [0, 1, 5, 4]], (0.0, -1.0, 0.0)),
+                              (e[jj == ny - 1][:, [3, 7, 6, 2]], (0.0, 1.0, 0.0))]
+            layer_bottom.append(sub[0][:, [0, 3, 2, 1]])
+            layer_top.append(sub[-1][:, [4, 5, 6, 7]])
+            le = np.concatenate(sub)
+            elems.append(le)
+            part_of.append(np.full(len(le), bg.part_ids[k]))
+            prev_top = pl[-1]
+        for k in range(1, len(bg.layers)):
+            if not bg.layers[k].bonded_to_below:
+                iface_sets.append((bg.layers[k - 1].name, bg.layers[k].name, layer_top[k - 1], layer_bottom[k]))
+        blk = np.empty((len(planes_z) * per_plane, 3))
+        for p, z in enumerate(planes_z):
+            v = blk[p * per_plane:(p + 1) * per_plane]
+            v[:, 0] = gx.ravel()
+            v[:, 1] = gy.ravel()
+            v[:, 2] = z
+        node_blocks.append(blk)
+        bottoms.append(layer_bottom[0])
+        tops.append(layer_top[-1])
+        sides.append(blk_sides)
+        offset += len(blk)
+
+    jig_surf: list[np.ndarray] = []
+    jig_node_idx: list[np.ndarray] = []
+    for m, cyl in enumerate(geo.jigs):
+        jn, je, js = _jig_block(cyl, _jig_ny(cyl, ny_ref, geo, spec), offset, geo.jig.arc_divisions,
+                                geo.jig.radial_thickness_fraction)
+        node_blocks.append(jn)
+        elems.append(je)
+        part_of.append(np.full(len(je), 101 + m))
+        jig_surf.append(js)
+        jig_node_idx.append(np.arange(offset, offset + len(jn)))
+        offset += len(jn)
+
+    nodes = np.concatenate(node_blocks)
+    elements_idx = _fix_orientation(nodes, np.concatenate(elems))
+    part_ids = np.concatenate(part_of)
+    for m, cyl in enumerate(geo.jigs):
+        cen = nodes[jig_surf[m]].mean(axis=1)
+        outward = cen - np.array([cyl.center_x, 0.0, cyl.center_z])
+        outward[:, 1] = 0.0
+        jig_surf[m] = _fix_segments(nodes, jig_surf[m], outward)
+
+    layer_info = {pid: la for bg in geo.blocks for pid, la in zip(bg.part_ids, bg.layers)}
+    parts = [PartInfo(pid, layer_info[pid].name, "layer", layer_info[pid].material, None)
+             for pid in sorted(layer_info)]
+    parts += [PartInfo(101 + m, cyl.name, "jig", None, cyl.name) for m, cyl in enumerate(geo.jigs)]
+
+    # 접촉 면: 전면은 드러난 윗면(위에 놓인 블록 평면 제외) + 블록 1이 아닌 블록의 옆면 / 블록 1 밑면.
+    # 후면은 위아래를 바꾼다(위 블록이 아래로 매달린다).
+    # 드러난 면 법선: 전면 +z(윗면), 후면 −z(밑면)
+    exposed_faces, contact_side = (bottoms, -1.0) if rear else (tops, 1.0)
+    exposed: list[np.ndarray] = []
+    for bg in geo.blocks:
+        children = [c for c in geo.blocks if c.on_block == bg.index and c.index > 0]
+        f = exposed_faces[bg.index]
+        if children:
+            f = f[~_covered(nodes, f, children)]
+        exposed.append(_oriented(nodes, f, (0.0, 0.0, contact_side)))
+    for bg in geo.blocks[1:]:
+        exposed += [_oriented(nodes, f, n) for f, n in sides[bg.index] if len(f)]
+    exposed_set = np.concatenate(exposed)
+    flat_set = _oriented(nodes, tops[0] if rear else bottoms[0], (0.0, 0.0, -contact_side))
+    top_set, bottom_set = (flat_set, exposed_set) if rear else (exposed_set, flat_set)
+    seg_sets = [SegmentSet(1, "specimen_top", top_set + 1), SegmentSet(2, "specimen_bottom", bottom_set + 1)]
+    seg_sets += [SegmentSet(11 + m, f"{cyl.name}_surface", jig_surf[m] + 1)
+                 for m, cyl in enumerate(geo.jigs)]
+    sid = 51
+    for lo, upn, lower, upper in iface_sets:
+        seg_sets.append(SegmentSet(sid, f"interface_{lo}_{upn}_lower", lower + 1))
+        seg_sets.append(SegmentSet(sid + 1, f"interface_{lo}_{upn}_upper", upper + 1))
+        sid += 2
+    # TIED: slave = 위 블록의 놓이는 쪽 면, master = 놓이는 블록의 맞닿는 면 중 위 블록 평면과 겹치는 면
+    for n, c in enumerate(geo.blocks[1:]):
+        par = geo.blocks[c.on_block]
+        if rear:     # 매달린 블록의 윗면(+z) ↔ 놓이는 블록 밑면(−z)
+            slave, master, sn = tops[c.index], bottoms[par.index], 1.0
+        else:        # 위 블록 밑면(−z) ↔ 놓이는 블록 윗면(+z)
+            slave, master, sn = bottoms[c.index], tops[par.index], -1.0
+        master = master[_overlaps(nodes, master, c)]
+        seg_sets.append(SegmentSet(TIED_SET_BASE + 2 * n, f"tied_{c.name}_slave",
+                                   _oriented(nodes, slave, (0.0, 0.0, sn)) + 1))
+        seg_sets.append(SegmentSet(TIED_SET_BASE + 2 * n + 1, f"tied_{c.name}_master",
+                                   _oriented(nodes, master, (0.0, 0.0, -sn)) + 1))
+    node_sets = [NodeSet(101 + m, f"{cyl.name}_nodes", jig_node_idx[m] + 1)
+                 for m, cyl in enumerate(geo.jigs)]
+
+    sj = scaled_jacobians(nodes, elements_idx)
+    draft = MeshResult(
+        nodes=nodes,
+        node_ids=np.arange(1, len(nodes) + 1),
+        elements=elements_idx + 1,
+        element_ids=np.arange(1, len(elements_idx) + 1),
+        element_part_ids=part_ids,
+        parts=tuple(parts),
+        segment_sets=tuple(seg_sets),
+        node_sets=tuple(node_sets),
+        quality=MeshQuality(len(nodes), len(elements_idx), float(sj.min()), 0.0),
+        checks=(),
+    )
+    ar = aspect_ratios(nodes, elements_idx)[_deformable_mask(draft, geo)]
+    draft = dataclasses.replace(draft, quality=dataclasses.replace(
+        draft.quality, max_aspect_ratio=float(ar.max()) if len(ar) else 0.0))
+    return dataclasses.replace(draft, checks=check_mesh(draft, geo, spec))
+
+
 def _jig_elastic(cyl: RigidCylinder, geo: Geometry) -> bool:
     return cyl.material != "rigid" or (cyl.name == "impactor" and geo.jig.kind == "compact_impact")
 
@@ -444,15 +660,18 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
     layer_parts.sort(key=lambda p: p.part_id)
     # 접합 경계 절점 공유
     bad_if = []
-    for k in range(1, len(geo.layers)):
-        if not geo.layers[k].bonded_to_below or k >= len(layer_parts):
-            continue
-        lo = layer_parts[k - 1].part_id
-        up = layer_parts[k].part_id
-        lo_top = set(_plane_ids(mesh, lo, geo.layer_z[k], idx))
-        up_bot = set(_plane_ids(mesh, up, geo.layer_z[k], idx))
-        if not lo_top or lo_top != up_bot:
-            bad_if.append(f"{geo.layers[k - 1].name}/{geo.layers[k].name}")
+    if geo.blocks:              # 블록 안 접합 층끼리만(블록 사이는 TIED)
+        bad_if = _block_bonded_mismatch(mesh, geo, idx)
+    else:
+        for k in range(1, len(geo.layers)):
+            if not geo.layers[k].bonded_to_below or k >= len(layer_parts):
+                continue
+            lo = layer_parts[k - 1].part_id
+            up = layer_parts[k].part_id
+            lo_top = set(_plane_ids(mesh, lo, geo.layer_z[k], idx))
+            up_bot = set(_plane_ids(mesh, up, geo.layer_z[k], idx))
+            if not lo_top or lo_top != up_bot:
+                bad_if.append(f"{geo.layers[k - 1].name}/{geo.layers[k].name}")
     out.append(_res("shared_interface_nodes", not bad_if, float(len(bad_if)), "접합 경계 절점 집합 일치",
                     ",".join(bad_if)))
 
@@ -523,7 +742,22 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
             min_margin = min(min_margin, margin)
             if margin < -pen_tol:
                 pen_msgs.append(f"{cyl.name}: 시편 절점 축 거리 부족 {margin:.3g}")
-    if len(sp):
+    if len(sp) and geo.blocks:  # 블록별 상자: 지그 절점이 어느 블록 상자 내부에 있으면 실패
+        for bg in geo.blocks:
+            bidx = _part_nodes(mesh, set(bg.part_ids), idx)
+            if not len(bidx):
+                pen_msgs.append(f"블록 {bg.name}: 절점 없음")
+                continue
+            bp = nodes[bidx]
+            x0, x1 = bp[:, 0].min(), bp[:, 0].max()
+            y0, y1 = bp[:, 1].min(), bp[:, 1].max()
+            z0, z1 = bp[:, 2].min(), bp[:, 2].max()
+            for name, pts in jig_pts.items():
+                inside = ((pts[:, 2] > z0 + pen_tol) & (pts[:, 2] < z1 - pen_tol)
+                          & (pts[:, 0] > x0) & (pts[:, 0] < x1) & (pts[:, 1] >= y0) & (pts[:, 1] <= y1))
+                if inside.any():
+                    pen_msgs.append(f"{name}: 블록 {bg.name} 내부 지그 절점 {int(inside.sum())}개")
+    elif len(sp):
         x0, x1 = sp[:, 0].min(), sp[:, 0].max()
         y0, y1 = sp[:, 1].min(), sp[:, 1].max()
         z0, z1 = sp[:, 2].min(), sp[:, 2].max()
@@ -541,10 +775,99 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
     # 접촉 세트
     sets = {s.name: s for s in mesh.segment_sets}
     need = ["specimen_top", "specimen_bottom"] + [f"{c.name}_surface" for c in geo.jigs]
+    need += [f"tied_{b.name}_{r}" for b in geo.blocks[1:] for r in ("slave", "master")]
     empty = [n for n in need if n not in sets or len(sets[n].segments) == 0]
     out.append(_res("contact_sets", not empty, float(len(empty)), "필수 세트 비어 있지 않음",
                     ",".join(empty)))
+    if geo.blocks:              # 블록 경로에만 있는 항목(블록 없는 결과 목록은 그대로)
+        out.append(_check_tied(mesh, geo, idx, sets))
+        out.append(_check_inplane(mesh, geo, spec, idx))
     return tuple(out)
+
+
+def _block_bonded_mismatch(mesh: MeshResult, geo: Geometry, idx: dict[int, int]) -> list[str]:
+    bad: list[str] = []
+    for bg in geo.blocks:
+        for k in range(1, len(bg.layers)):
+            if not bg.layers[k].bonded_to_below:
+                continue
+            lo_top = set(_plane_ids(mesh, bg.part_ids[k - 1], bg.layer_z[k], idx))
+            up_bot = set(_plane_ids(mesh, bg.part_ids[k], bg.layer_z[k], idx))
+            if not lo_top or lo_top != up_bot:
+                bad.append(f"{bg.layers[k - 1].name}/{bg.layers[k].name}")
+    return bad
+
+
+def _block_node_ids(mesh: MeshResult, bg: BlockGeom) -> set[int]:
+    mask = np.isin(mesh.element_part_ids, list(bg.part_ids))
+    return set(np.unique(mesh.elements[mask]).tolist())
+
+
+def _check_tied(mesh: MeshResult, geo: Geometry, idx: dict[int, int], sets: dict[str, SegmentSet]
+                ) -> CheckResult:
+    """TIED 경계: slave 절점 100%가 master 평면(|z − z_if| ≤ 1e-9) 위·놓이는 블록 평면 안, master 절점도 그 평면 위,
+    한 절점이 두 slave 세트에 들지 않음, 블록 사이 공유 절점 0."""
+    rear = geo.orientation == "rear"
+    msgs: list[str] = []
+    n_bad = 0
+    seen: dict[int, str] = {}
+    for c in geo.blocks[1:]:
+        par = geo.blocks[c.on_block]
+        slave, master = sets.get(f"tied_{c.name}_slave"), sets.get(f"tied_{c.name}_master")
+        if slave is None or master is None or not len(slave.segments) or not len(master.segments):
+            msgs.append(f"{c.name}: TIED 세트 없음")
+            n_bad += 1
+            continue
+        z_if = c.layer_z[-1] if rear else c.layer_z[0]
+        s_ids = np.unique(slave.segments).tolist()
+        sp = mesh.nodes[[idx[i] for i in s_ids if i in idx]]
+        off = ((np.abs(sp[:, 2] - z_if) > _FACE_TOL)
+               | (sp[:, 0] < par.x0 - _FACE_TOL) | (sp[:, 0] > par.x1 + _FACE_TOL)
+               | (sp[:, 1] < par.y0 - _FACE_TOL) | (sp[:, 1] > par.y1 + _FACE_TOL))
+        missing = len(s_ids) - len(sp)
+        if off.any() or missing:
+            msgs.append(f"{c.name}: master 평면·놓이는 블록 {par.name} 밖 slave 절점 {int(off.sum()) + missing}개")
+            n_bad += int(off.sum()) + missing
+        mp = mesh.nodes[[idx[i] for i in np.unique(master.segments).tolist() if i in idx]]
+        m_off = int(np.count_nonzero(np.abs(mp[:, 2] - z_if) > _FACE_TOL))
+        if m_off:
+            msgs.append(f"{c.name}: master 평면 밖 절점 {m_off}개")
+            n_bad += m_off
+        dup = [i for i in s_ids if i in seen]
+        if dup:
+            msgs.append(f"{c.name}: 다른 slave 세트({seen[dup[0]]})와 겹친 절점 {len(dup)}개")
+            n_bad += len(dup)
+        seen.update({i: c.name for i in s_ids})
+    owner: dict[int, str] = {}
+    shared = 0
+    for bg in geo.blocks:
+        for i in _block_node_ids(mesh, bg):
+            if i in owner:
+                shared += 1
+            owner[i] = bg.name
+    if shared:
+        msgs.append(f"블록 사이 공유 절점 {shared}개")
+        n_bad += shared
+    return _res("tied_interface", n_bad == 0, float(n_bad),
+                "slave 절점 100% master 평면 위·놓이는 블록 안, 두 slave 세트 중복 0, 블록 사이 공유 절점 0",
+                ";".join(msgs))
+
+
+def _check_inplane(mesh: MeshResult, geo: Geometry, spec: MeshSpec, idx: dict[int, int]) -> CheckResult:
+    """시편 요소의 x·y 폭 최솟값 ≥ 0.1 × target(블록 엣지·지그 선이 가까워 생기는 얇은 요소)."""
+    layer_pids = [p.part_id for p in mesh.parts if p.role == "layer"]
+    mask = np.isin(mesh.element_part_ids, layer_pids)
+    if not mask.any() or np.count_nonzero(~np.isin(mesh.elements[mask], mesh.node_ids)):
+        return _res("min_inplane_size", False, None, f">= {MIN_INPLANE_FRACTION} × target", "시편 요소 없음")
+    xyz = mesh.nodes[_index_elements(mesh.nodes, mesh.elements[mask], mesh.node_ids)]
+    dx = float((xyz[:, :, 0].max(axis=1) - xyz[:, :, 0].min(axis=1)).min())
+    dy = float((xyz[:, :, 1].max(axis=1) - xyz[:, :, 1].min(axis=1)).min())
+    rx, ry = dx / spec.target_size_x_mm, dy / spec.target_size_y_mm
+    ok = rx >= MIN_INPLANE_FRACTION - 1e-9 and ry >= MIN_INPLANE_FRACTION - 1e-9
+    detail = f"x 최소 {dx:.4g} mm, y 최소 {dy:.4g} mm"
+    if not ok:
+        detail = f"블록 엣지와 지그 선이 가까워 얇은 요소 — dx 또는 스팬 이동을 조정 ({detail})"
+    return _res("min_inplane_size", ok, min(rx, ry), f">= {MIN_INPLANE_FRACTION} × target", detail)
 
 
 def _plane_ids(mesh: MeshResult, part_id: int, z: float, pos: dict[int, int]) -> list[int]:

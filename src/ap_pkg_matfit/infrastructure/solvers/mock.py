@@ -93,17 +93,48 @@ def _base_payload(case: SimulationCase) -> dict:
         static_hash = static_field_hash(params, case.locked_keys, case.material.model_id,
                                         case.material.schema_version, units)
     g = case.geometry
+    geo_d: dict = {"layers": g.layers, "layer_z": g.layer_z, "length_mm": g.length_mm,
+                   "width_mm": g.width_mm, "flexure": g.flexure}
+    if g.blocks:   # 다단 블록(단계 16): 블록 없는 payload 바이트는 그대로
+        punches = [j.center_x for j in g.jigs if j.role == "punch"]
+        geo_d["blocks"] = g.blocks
+        geo_d["section_x"] = sum(punches) / len(punches) if punches else float(g.span_offset_mm)
     return to_jsonable({
         "solver_ref": SOLVER_REF, "case": case.case, "setup": case.setup,
-        "geometry": {"layers": g.layers, "layer_z": g.layer_z, "length_mm": g.length_mm,
-                     "width_mm": g.width_mm, "flexure": g.flexure},
+        "geometry": geo_d,
         "mesh_fingerprint": _cached_mesh_fingerprint(case.mesh), "material": case.material,
         "card_context": case.card_context, "locked_keys": case.locked_keys,
         "lock_static_hash": case.lock_static_hash, "static_hash": static_hash,
     })  # type: ignore[return-value]
 
 
+def _block_section_ei(d: dict) -> float:
+    """다단 블록 EI: 가압선(x = section_x, 4점은 중앙) 단면을 지나는 블록들의 층 사각형(폭 = 블록 y폭, z 범위, E)으로
+    변환단면 중립축을 잡아 계산한다(계약 stage16 §6)."""
+    fields = {m["material"]: dict(m["fields"]) for m in d["material"]["materials"]}
+    x = float(d["geometry"]["section_x"])
+    parts = []
+    for b in d["geometry"]["blocks"]:
+        if not float(b["x0"]) - 1e-9 <= x <= float(b["x1"]) + 1e-9:
+            continue
+        w = float(b["y1"]) - float(b["y0"])
+        z = b["layer_z"]
+        for i, la in enumerate(b["layers"]):
+            f = fields.get(la["material"])
+            if f is None or "e" not in f:
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"층 재료 {la['material']}의 e가 없다")
+            t = float(z[i + 1]) - float(z[i])
+            parts.append((float(f["e"]), w, t, 0.5 * (float(z[i]) + float(z[i + 1]))))
+    if not parts:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"가압선 x={x:g}을 지나는 블록이 없다")
+    ea = sum(e * w * t for e, w, t, _ in parts)
+    zn = sum(e * w * t * zc for e, w, t, zc in parts) / ea
+    return sum(e * (w * t**3 / 12.0 + w * t * (zc - zn) ** 2) for e, w, t, zc in parts)
+
+
 def _bending_ei(d: dict) -> float:
+    if "blocks" in d["geometry"]:
+        return _block_section_ei(d)
     fields = {m["material"]: dict(m["fields"]) for m in d["material"]["materials"]}
     b = float(d["geometry"]["width_mm"])
     z = d["geometry"]["layer_z"]
@@ -141,6 +172,8 @@ def _respond(d: dict) -> SimulationResultPayload:
     flex = d["geometry"]["flexure"]
     span = float(flex["span_mm"])
     h = float(d["geometry"]["layer_z"][-1])
+    if "blocks" in d["geometry"]:       # 블록 PKG: layer_z는 블록 1 경계라 총 높이는 flexure 두께
+        h = float(flex["thickness_mm"])
     b = float(d["geometry"]["width_mm"])
     ei = _bending_ei(d)
     if kind == "four_point":

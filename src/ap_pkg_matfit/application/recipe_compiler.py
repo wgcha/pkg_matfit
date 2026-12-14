@@ -7,10 +7,12 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
+from ap_pkg_matfit.domain.chit_geometry import BLOCK_CHIT_UNSUPPORTED_MSG
 from ap_pkg_matfit.domain.chit_spec import RigRecipe, package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes, validate_setup,
+    BLOCK_BEND_TESTS_MSG, IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes, setup_warnings,
+    validate_setup,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.materials import (
@@ -35,6 +37,8 @@ from .rig_service import rig_json_path
 LSDYNA_SOLVER_REF = "lsdyna@1"
 
 VALIDATION_STAGE_ID = "validation"
+# 다단 블록 PKG(블록 2개 이상) 굽힘 케이스 경고(단계 16 §6)
+BLOCK_BEND_WARNING = "블록 적층 PKG: 보 이론 굽힘 응력(3FL/2bh²)은 근사 — 하중-변위로 비교 권장"
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`)
 ROLE_SET_PREFIX = "role."
 # 역할 기반 검증의 비교 지표는 시험 종류별(TestKind.role_metric: 굽힘 최대 하중, 충격 최대 힘). 높을수록 우세, 동률 허용 3 %.
@@ -294,6 +298,9 @@ class RecipeCompiler:
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
             if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
                 bad("package.kind", f"케이스 {c.case_id}({c.test_id}): {IMPORTED_UNSUPPORTED_MSG}")
+            if package is not None and package.blocks and c.test_id not in BEND_TESTS:
+                why = BLOCK_CHIT_UNSUPPORTED_MSG if c.test_id == CHIT_TEST_ID else BLOCK_BEND_TESTS_MSG
+                bad("package.blocks", f"케이스 {c.case_id}({c.test_id}): {why}")
             for i in reg.get("test", c.test_id).validate(c):  # type: ignore[attr-defined]
                 bad(f"{path}.{i.path}", i.message, i.code)
             if model is not None and profile.solver_ref in reg.refs("solver"):
@@ -309,6 +316,10 @@ class RecipeCompiler:
                     if setup is not None:
                         for i in validate_setup(package, setup):
                             bad(f"{path}.geometry.{i.path}", f"케이스 {c.case_id}: {i.message}", i.code)
+                        for i in setup_warnings(package, setup):
+                            warn(f"{path}.geometry.{i.path}", f"케이스 {c.case_id}: {i.message}")
+                    if len(package.blocks) >= 2:
+                        warn("package.blocks", BLOCK_BEND_WARNING)
                 self._bend_recipe(c, package, mesh, mode, bad, warn)
             if c.test_id == CHIT_TEST_ID and c.case_id not in chit_checked:
                 chit_checked.add(c.case_id)
