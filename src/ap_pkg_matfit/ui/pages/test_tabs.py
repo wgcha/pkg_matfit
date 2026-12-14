@@ -1,0 +1,54 @@
+"""2. 모델 하위 탭을 프로젝트에 든 시험에 맞춰 보인다(없는 시험 탭은 숨김) + 탭 줄 끝 [+ 시험].
+
+템플릿은 출발점일 뿐이다: 안 쓰는 시험 탭은 숨기고, 필요하면 [+ 시험]으로 켠다(케이스·레시피는 만들지 않는다).
+탭 인덱스는 그대로 두고 보이기만 바꾼다(다른 코드의 `*_tab_index`가 그대로 맞다)."""
+from __future__ import annotations
+
+from typing import Mapping
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QMenu, QTabWidget, QToolButton
+
+from ap_pkg_matfit.application.project_service import MODEL_TESTS
+
+
+class TestTabs:
+    __test__ = False                                    # pytest 수집 대상 아님
+
+    def __init__(self, tabs: QTabWidget, service: object, index: Mapping[str, int]) -> None:
+        self._tabs, self._svc, self._index = tabs, service, dict(index)
+        self.button = QToolButton()
+        self.button.setText("+ 시험")
+        self.button.setToolTip("이 프로젝트에 시험 추가(탭 표시)")
+        self.button.setPopupMode(QToolButton.InstantPopup)
+        self.button.setAutoRaise(True)
+        self.menu = QMenu(self.button)
+        self.button.setMenu(self.menu)
+        tabs.setCornerWidget(self.button, Qt.TopRightCorner)
+        self.shown: tuple[str, ...] = tuple(self._index)
+
+    def sync(self) -> tuple[str, ...]:
+        """프로젝트 시험에 맞춰 탭을 보이고/숨기고, [+ 시험] 메뉴에 없는 시험만 둔다."""
+        try:
+            shown = tuple(self._svc.project_tests())      # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — 읽기 실패면 전부 보인다
+            shown = tuple(self._index)
+        self.shown = shown
+        cur = self._tabs.currentIndex()
+        for key, i in self._index.items():
+            self._tabs.setTabVisible(i, key in shown)
+        if not self._tabs.isTabVisible(cur):
+            self._tabs.setCurrentIndex(0)
+        self.menu.clear()
+        for key in self._index:
+            if key not in shown:
+                act = self.menu.addAction(MODEL_TESTS[key][0])
+                act.triggered.connect(lambda _c=False, k=key: self.enable(k))
+        self.button.setVisible(bool(self.menu.actions()))
+        return shown
+
+    def enable(self, key: str) -> None:
+        """[+ 시험] → 시험 켜기(매니페스트 `enabled_tests`) → 탭 표시·전환."""
+        self._svc.enable_test(key)                        # type: ignore[attr-defined]
+        self.sync()
+        self._tabs.setCurrentIndex(self._index[key])
