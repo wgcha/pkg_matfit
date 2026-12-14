@@ -383,6 +383,44 @@ def test_project_lock_reference_keys_match_compiler(make_window, project):
     assert "고정 값" in page.lock_tooltip(1, page.model.rows[1].lock_from)
 
 
+
+def test_lock_order_marks_row_red_like_compiler(make_window, project):
+    """4단계: 행을 옮겨 Lock 참조가 앞 Stage가 아니게 되면 그 행을 바로 빨갛게 + 사유. 판정은 컴파일러와 같다
+    (`stages[i].lock_from` '선행 단계의 outputs.lock이 아니다')."""
+    from PySide6.QtCore import Qt
+
+    from ap_pkg_matfit.ui.pages.stage_page import BAD_FG, BAD_ROW_BG, C_FROM, C_ID
+
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.choose(project.recipe_path)
+    ref = page.model.rows[1].lock_from
+    assert ref and page.lock_problems() == {}
+    page.table.selectRow(1)
+    page.move_stage(-1)                                              # Lock을 받는 Stage를 위로
+    assert page.model.rows[0].lock_from == ref
+    bad = page.lock_problems()
+    assert list(bad) == [0] and ref in bad[0] and "뒤(행 2)" in bad[0]
+    assert page.table.item(0, C_ID).background().color() == BAD_ROW_BG and page.table.item(0, C_ID).toolTip() == bad[0]
+    combo = page.table.cellWidget(0, C_FROM)
+    assert combo.currentData() == ref and combo.toolTip() == bad[0] and BAD_FG in combo.styleSheet()
+    assert page.table.item(1, C_ID).background().style() == Qt.NoBrush
+    assert "뒤(행 2)" in page.message.text()
+    page.save_path.setText("recipes/lock_order.yaml")
+    assert not page.save_and_validate()
+    issues = app.run_service.validate_recipe("recipes/lock_order.yaml", None)
+    compiler = {int(i.path.partition("[")[2].partition("]")[0]) for i in issues
+                if i.severity == "error" and i.path.endswith("].lock_from") and "선행 단계" in i.message}
+    assert compiler == set(bad), issues
+    page.table.selectRow(0)
+    page.move_stage(1)                                               # 순서를 되돌리면 바로 풀린다
+    assert page.lock_problems() == {}
+    assert page.table.item(1, C_ID).background().style() == Qt.NoBrush
+    assert page.table.cellWidget(1, C_FROM).styleSheet() == ""
+    assert page.save_and_validate()
+
+
 # ---------------------------------------------------------------- 3. CHIT 하중 표: 종료 시간 직접 입력·질량 경고
 
 def test_chit_load_table_manual_end_time_and_mass_warning(qapp, tmp_path):
