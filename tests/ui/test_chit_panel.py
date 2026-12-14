@@ -428,7 +428,7 @@ def test_pkg_change_reenables_confirm_and_relinks(panel, chit_app, pump):
     assert panel.pkg_notice.isHidden(), panel.pkg_notice.text()
     assert "확정됨" in panel.state_badge.text()
     assert chit_app.rig_recipes.stale_cases() == ()
-    assert "옮겼습니다" in panel.message.text()
+    assert "연결했습니다" in panel.message.text()
 
 
 def test_value_change_after_confirm_shows_reconfirm(panel, chit_app, pump):

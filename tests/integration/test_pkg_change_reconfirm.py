@@ -49,10 +49,10 @@ def test_chit_stale_and_relink(tmp_path):
     assert rr.stale_cases() == () and not rr.package_changed(r)
     _thicker(app)
     assert set(rr.stale_cases()) == set(pt.CHIT_CASE_IDS) and rr.package_changed(r)
-    assert rr.relink_to(r) == ()                       # 옛 확정본으로는 옮기지 않는다
+    assert rr.autolink(r) == ()                       # 옛 확정본으로는 옮기지 않는다
     r2 = rr.confirm(r.recipe_id)
     assert r2.recipe_hash != r.recipe_hash and not rr.package_changed(r2)
-    assert set(rr.relink_to(r2)) == set(pt.CHIT_CASE_IDS)
+    assert set(rr.autolink(r2)) == set(pt.CHIT_CASE_IDS)
     assert rr.stale_cases() == ()
     for c in app.project_service.load().cases:
         if c.case_id in pt.CHIT_CASE_IDS:
@@ -83,4 +83,4 @@ def test_chit_value_change_reconfirm_relinks(tmp_path):
     rr.save_draft(replace(d, chit=replace(d.chit, tip=replace(tip, length_mm=tip.length_mm + 1.0))))
     r2 = rr.confirm(r.recipe_id)
     assert r2.recipe_hash != r.recipe_hash
-    assert set(rr.relink_to(r2)) == set(pt.CHIT_CASE_IDS)
+    assert set(rr.autolink(r2)) == set(pt.CHIT_CASE_IDS)

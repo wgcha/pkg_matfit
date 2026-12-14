@@ -58,6 +58,23 @@ def _jig_kind(test_id: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class FitKeyOption:
+    """4번 피팅 키 후보 한 개."""
+    key: str                # <재료>.<파라미터>
+    unit: str
+    lower: float
+    upper: float
+    description: str
+    has_baseline: bool      # PKG 재료 물성 표에 기준값이 있다
+    role: str = "static"    # 재료 모델 파라미터 role(fixed|static|dynamic)
+    reason: str = ""        # 이 단계에서 탐색할 수 없는 이유(빈 문자열 = 탐색 가능)
+
+    @property
+    def enabled(self) -> bool:
+        return not self.reason
+
+
+@dataclass(frozen=True, slots=True)
 class ProjectManifest:
     schema_version: int
     project_id: str
@@ -576,6 +593,51 @@ class ProjectService:
             if not _PARAM_KEY_RE.match(str(k)) or isinstance(v, bool) or not math.isfinite(float(v)):
                 raise _invalid(f"기준 파라미터 오류: {k!r}={v!r}", f"baseline.{k}")
         return self._mutate(lambda m: replace(m, baseline=m.baseline.merged(ParameterSet.of(values))))
+
+    def fit_key_options(self, role: str) -> tuple["FitKeyOption", ...]:
+        """4번 피팅 키 목록: 시험 조합과 무관하게 항상 PKG 재료(적층 층·가져온 모델 연결) × 재료 모델의 모든 파라미터.
+        재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic)에서 탐색할 수 없는 키는 빼지 않고
+        `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드). 범위 = 탐색 범위 또는 모델 한계."""
+        m = self.load()
+        specs: dict[str, object] = {}
+        for ref in self._registry.refs("material"):
+            try:
+                model = self._registry.get("material", ref)
+            except MatfitError:
+                continue
+            for spec in model.parameters():  # type: ignore[attr-defined]
+                specs.setdefault(spec.name, spec)
+        mats: set[str] = set()
+        modes: dict[str, str] = {}
+        for p in m.packages:
+            mats |= {la.material for la in p.layers if la.material}
+            imp = getattr(p, "imported", None)
+            if imp is not None:
+                mats |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
+            try:
+                modes.update(dict(material_modes(p)))
+            except MatfitError:
+                continue
+        bounds = {k: (lo, hi) for k, lo, hi in m.search_bounds}
+        base = m.baseline.as_dict()
+        out = []
+        stage_ko = {"static": "정적 1단계", "dynamic": "Lock 다음 동적 단계"}
+        for mat in sorted(mats):
+            for name, spec in specs.items():
+                k = f"{mat}.{name}"
+                sr = spec.role  # type: ignore[attr-defined]
+                if modes.get(mat) == "elastic":
+                    why = "탄성 모드 재료는 탐색 불가(PKG에서 재료 모델을 탄소성으로)"
+                elif sr == "fixed":
+                    why = "고정 물성(기준값으로만 씀)"
+                elif sr != role:
+                    why = f"{stage_ko.get(sr, sr)}에서 탐색"
+                else:
+                    why = ""
+                lo, hi = bounds.get(k, (spec.lower, spec.upper))  # type: ignore[attr-defined]
+                out.append(FitKeyOption(k, spec.unit, float(lo), float(hi),  # type: ignore[attr-defined]
+                                        spec.description, k in base, sr, why))  # type: ignore[attr-defined]
+        return tuple(out)
 
     def set_search_bounds(self, bounds: Sequence[tuple[str, float, float]]) -> ProjectManifest:
         seen: set[str] = set()

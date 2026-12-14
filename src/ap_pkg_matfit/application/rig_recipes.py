@@ -301,14 +301,17 @@ class RigRecipeService:
                 out.append(c.case_id)
         return tuple(out)
 
-    def relink_to(self, recipe: RigRecipe) -> tuple[str, ...]:
-        """재확정한 레시피로, 같은 레시피 ID의 옛 확정본에 연결된 케이스를 옮긴다(방향 = side인 케이스만).
-        새 확정본이 지금 PKG와 다르면 옮기지 않는다. 옛 스냅샷은 그대로(불변)."""
+    def autolink(self, recipe: RigRecipe) -> tuple[str, ...]:
+        """확정한 레시피를 같은 방향(orientation = side)의 chit 케이스에 연결한다: 미연결 케이스, 같은 레시피 ID의
+        옛 확정본에 연결된 케이스, PKG가 바뀌어 맞지 않는 확정본에 연결된 케이스. 다른 유효 레시피 연결은 건드리지 않는다.
+        새 확정본이 지금 PKG와 다르면 아무것도 하지 않는다. 옛 스냅샷은 그대로(불변)."""
         if self.package_changed(recipe):
             return ()
+        stale = set(self.stale_cases())
         ids = [c.case_id for c in self._projects.load().cases
-               if c.test_id == CHIT_TEST_ID and c.test_recipe_id == recipe.recipe_id
-               and c.test_recipe_hash != recipe.recipe_hash and c.orientation == recipe.chit.side]
+               if c.test_id == CHIT_TEST_ID and c.orientation == recipe.chit.side
+               and c.test_recipe_hash != recipe.recipe_hash
+               and (not c.test_recipe_id or c.test_recipe_id == recipe.recipe_id or c.case_id in stale)]
         if ids:
             self._projects.link_rig_recipe(ids, recipe.recipe_id, recipe.recipe_hash)
         return tuple(ids)

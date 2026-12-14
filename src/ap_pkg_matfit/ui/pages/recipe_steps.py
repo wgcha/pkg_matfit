@@ -61,4 +61,21 @@ class RecipeSteps(QWidget):
         return "  →  ".join(f"{s.text()} [{s.toolTip()}]" for s in self.steps)
 
 
-__all__ = ["RecipeSteps", "DONE", "TODO", "REDO"]
+
+
+
+def recipe_status(case, stale: set[str] | frozenset[str] = frozenset()) -> str:  # noqa: ANN001 - CaseSpec
+    """케이스의 확정 시험 레시피 상태 한 줄: '✓ id@hash8' / '⚠ 재확정 필요 id@hash8' / '미연결' / '-'(레시피 없는 시험)."""
+    if case.test_id == "impact.chit@1":
+        rid, h = case.test_recipe_id, case.test_recipe_hash
+    elif case.test_id.startswith("bending."):
+        rid, h = case.bend_recipe_id, case.bend_recipe_hash
+    else:
+        return "-"
+    if not (rid and h):
+        return "미연결"
+    label = f"{rid}@{h[:8]}"
+    return f"⚠ 재확정 필요 {label}" if case.case_id in stale else f"✓ {label}"
+
+
+__all__ = ["RecipeSteps", "DONE", "TODO", "REDO", "recipe_status"]

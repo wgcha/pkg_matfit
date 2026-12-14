@@ -501,7 +501,7 @@ def test_stage_marks_keys_missing_from_pkg(make_window, project):
     assert page.keys_warn.isHidden()
     page.table.item(0, C_KEYS).setText("mold.static_e")       # PKG에 없는 재료 키
     assert not page.keys_warn.isHidden() and "mold.static_e" in page.keys_warn.text()
-    assert page.table.item(0, C_KEYS).toolTip().startswith("PKG에 없는")
+    assert "PKG" in page.table.item(0, C_KEYS).toolTip()
     ps = app.project_service
     pkg = ps.load().packages[0]
     mats = {la.material for la in pkg.layers}
@@ -510,3 +510,50 @@ def test_stage_marks_keys_missing_from_pkg(make_window, project):
                                                 for la in pkg.layers)))
     page.table.item(0, C_KEYS).setText("die.static_e")         # 이번엔 die가 PKG에 없음
     assert not page.keys_warn.isHidden() and "die.static_e" in page.keys_warn.text()
+
+
+def test_stage_pick_dialog_lists_all_model_keys_and_cases(make_window, project):
+    """케이스·피팅 키 체크 창: 시험의 케이스(데이터·레시피 상태), PKG 재료 × 재료 모델 전체 키, 시험 맞춤 제안·경고."""
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.choose(project.recipe_path)
+    dlg = page.picker_dialog(0)
+    r = page.model.rows[0]
+    assert set(dlg.case_ids()) >= set(r.cases)
+    keys = dlg.keys()
+    assert {"emc.static_e", "emc.sigma_y", "emc.dynamic_e", "die.static_e"} <= set(keys)
+    assert set(dlg.checked_keys()) == set(r.material_keys)            # 이미 고른 키 유지
+    assert dlg.warn.isHidden()
+    assert dlg.set_checked("keys", "emc.sigma_y", True)
+    assert not dlg.warn.isHidden() and "emc.sigma_y" in dlg.warn.text()
+    dlg.apply_suggestion()
+    assert "emc.static_e" in dlg.checked_keys() and "emc.dynamic_e" not in dlg.checked_keys()
+    assert page.apply_pick(0, dlg.checked_cases(), dlg.checked_keys())
+    assert set(page.model.rows[0].material_keys) == set(dlg.checked_keys())
+    assert page.verdict.text() == "저장 안 된 변경"
+    dlg.close()
+
+
+def test_stage_test_change_fills_cases(make_window, project):
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.choose(project.recipe_path)
+    combo = page.table.cellWidget(0, 1)
+    combo.setCurrentIndex(combo.findData("impact.compact@1"))
+    want = {c.case_id for c in app.project_service.load().cases if c.test_id == "impact.compact@1"}
+    assert set(page.model.rows[0].cases) == want and want
+
+
+def test_data_page_shows_recipe_status(make_window, project):
+    app = project.app()
+    r = app.bend_recipes.confirm("bend_std", project.recipe_path, ("bend_a_front",))
+    app.project_service.link_bend_recipe(("bend_a_front",), "bend_std", r.recipe_hash)
+    win = make_window(app)
+    page = win.pages["data"]
+    page.refresh_cases()
+    t = page.case_table
+    col = {t.item(i, 0).text(): t.item(i, 5).text() for i in range(t.rowCount())}
+    assert col["bend_a_front"].startswith("✓ bend_std@") and col["bend_a_rear"] == "미연결"
+    assert page.chit_links.isHidden()                                 # chit 케이스 없음
