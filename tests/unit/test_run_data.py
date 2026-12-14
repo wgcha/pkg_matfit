@@ -80,3 +80,15 @@ def test_env_groups_bucket_issues():
            SimpleNamespace(path="license_wait_s", severity="error", message="y")]
     g = {k: items for k, _, items in env_groups(iss)}
     assert len(g["solver"]) == 1 and len(g["license"]) == 1 and not g["workdir"]
+
+
+def test_model_only_run_finishes_without_approval_node():
+    """이슈 #34: model_only 계획에는 승인 노드가 없다 → 성공 종료·승인·발행 이벤트가 KeyError 없이 지나가야 한다."""
+    t = PipelineTracker({"mode": "model_only", "stages": PLAN["stages"]})
+    assert [n.key for n in t.nodes] == ["env", "model"] and t.node("approve") is None
+    t.feed(_ev("RUN_STARTED"))
+    t.feed(_ev("MODEL_WRITTEN", detail="m1"))
+    t.feed(_ev("RUN_FINISHED", state="succeeded"))
+    for code in ("REPORT_WRITTEN", "APPROVAL_RECORDED", "PUBLISHED"):
+        t.feed(_ev(code, detail="dec-1 manual approved"))
+    assert all(n.state == DONE for n in t.nodes)

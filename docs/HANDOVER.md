@@ -54,6 +54,7 @@
 
 ### 3.4 시험 모델 단순화
 
+- 프로젝트 템플릿(`application/project_templates.py`)은 표준 2단계(정적 굽힘 Lock → CHIT, 패키지 `pkg_pop` 공용), 3점 굽힘, CHIT 세 가지다. 간이 소형충격(`impact.compact@1`) 템플릿은 2026-12-14 사용자 요청으로 뺐고, 시험 유형은 예전 프로젝트 호환용으로 남겼다.
 - 소형충격(`plugins/test_types/compact_impact.py`)은 3점 지지에 초기속도 강체 임팩터를 얹은 형태다. 실제 지그와 다르면 플러그인의 `setup`과 지그 프로필을 고친다.
 - 지그 치수(반지름 1.0, span 10.0), gap 허용차 1e-4 mm는 fixture 값이다. 실제 값은 `resources/profiles/`의 지그 프로필 또는 프로젝트의 `config/profiles/`에 둔다. 표준 굽힘 gap 0.01 mm는 코드에서 강제한다.
 - 관통 검사는 절점 기준이다. 지그 위치가 메쉬 꺾임선에서 벗어나게 되면 면–면 검사를 추가한다(`domain/mesh.py`의 `check_mesh`).

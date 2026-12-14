@@ -238,23 +238,23 @@ class PipelineTracker:
                 for n in self.nodes:
                     if n.key != "approve" and n.state in (PENDING, RUNNING, AWAITING):
                         n.state = DONE
-                self._by["approve"].state = RUNNING
+                if (a := self._by.get("approve")) is not None:   # model_only 계획에는 승인 노드가 없다
+                    a.state = RUNNING
             else:
                 bad = {"gate_blocked": BLOCKED, "cancelled": CANCELLED, "interrupted": CANCELLED}.get(st, FAILED)
                 for n in self.nodes:
                     if n.state in (RUNNING, AWAITING):
                         n.state = bad
-        elif code == "APPROVAL_RECORDED":
+        elif code == "APPROVAL_RECORDED" and (a := self._by.get("approve")) is not None:
             self._approved = str(ev.detail).split()[-1:] == ["approved"]
-            self._by["approve"].state = RUNNING
-            self._by["approve"].subtitle = "승인 기록" if self._approved else "결정 기록"
-        elif code == "PUBLISHED":
-            a = self._by["approve"]
+            a.state = RUNNING
+            a.subtitle = "승인 기록" if self._approved else "결정 기록"
+        elif code == "PUBLISHED" and (a := self._by.get("approve")) is not None:
             a.state = DONE if self._approved else RUNNING   # 승인 전 발행은 검토용 리포트뿐
             a.subtitle = "발행 완료" if self._approved else "검토 대기"
-        elif code == "REPORT_WRITTEN" and self._by["approve"].state == PENDING:
-            self._by["approve"].state = RUNNING
-            self._by["approve"].subtitle = "검토 대기"
+        elif code == "REPORT_WRITTEN" and (a := self._by.get("approve")) is not None and a.state == PENDING:
+            a.state = RUNNING
+            a.subtitle = "검토 대기"
 
 
 # ---------------------------------------------------------------- 후보·수렴
