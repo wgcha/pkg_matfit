@@ -468,10 +468,10 @@ class MeshViewer(QWidget):
         lay.addLayout(bar2)
         lay.addWidget(self.canvas, 1)
         hint = QLabel("드래그: 회전 · 오른쪽/가운데 드래그 또는 Shift+드래그: 이동 · 휠: 커서 기준 확대 · 더블클릭: 초기화")
+        hint.setWordWrap(True)              # 긴 안내가 뷰어(오른쪽 카드) 최소 폭을 넓히지 않게
         theme.muted(hint)
         foot = QHBoxLayout()
-        foot.addWidget(hint)
-        foot.addStretch(1)
+        foot.addWidget(hint, 1)
         foot.addWidget(self.info)
         lay.addLayout(foot)
 

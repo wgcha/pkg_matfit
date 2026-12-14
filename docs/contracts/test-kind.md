@@ -19,7 +19,7 @@
 | `fit_keys` | 기본 체크 제안 `(항상, 기준값이 있으면)` | 4번 피팅 키 창 |
 | `objective`, `gate_profile` | 4번 새 Stage 기본 | 4번 Stage 표 |
 | `role_metric` | 역할 기반 검증 비교 지표 | 컴파일러 `role.<test_id>` 세트 |
-| `input_panel` | 2단계 입력 화면: `"jig"` = 공용 지그·하중 편집기, 그 밖 = 전용 패널(`"chit"`) | 하중 표 필터 |
+| `input_panel` | 2단계 시험 탭 패널: `"jig"` = 공용 지그 패널(`JigTestPanel`), 그 밖 = 전용 패널(`"chit"`) — 둘 다 공통 틀(§6) | `PANEL_FACTORIES`, 하중 표 필터 |
 | `jig_title`, `jig_fields` | 공용 지그 편집기 묶음 제목·덮어쓰기 칸 | `JigEditor` |
 | `placement`, `elastic_jig`, `impactor` | 굽힘선·스팬 이동 / 지그 탄성 재질 / 충격체 칸 허용 | `validate_case`, `set_jig_materials`, `JigEditor` |
 | `legacy` | 예전 프로젝트용(읽기·실행 그대로, 새 프로젝트·템플릿·[+ 시험]에서 숨김) | `model_tabs()`, 템플릿 검사 |
@@ -38,7 +38,7 @@
 2. `plugins/test_types/<이름>.py`: 플러그인(`kind = <설명서>`, `test_ref = kind.test_id`, 지그 프로필, 검증·셋업·지표).
 3. `bootstrap.build_registry`: 플러그인을 시험 튜플에 더한다.
 
-여기까지로 3번 목록·4번 콤보·[+ 시험]·모델 하위 탭(전용 패널 전에는 안내 자리 탭)·솔버 지원 목록·종료 시간·기본값이 따라온다
+여기까지로 3번 목록·4번 콤보·[+ 시험]·모델 하위 탭(`input_panel="jig"`면 공통 틀 전체, §6)·솔버 지원 목록·종료 시간·기본값이 따라온다
 (`tests/ui/test_test_kinds_ui.py`가 가짜 `tension.uniaxial@1`로 확인).
 
 ## 3. 시험마다 꼭 따로 만들어야 하는 것
@@ -47,13 +47,13 @@
 - 덱 작성기: `infrastructure/solvers/lsdyna/deck.py`(지그 종류 분기), Mock 응답 `infrastructure/solvers/mock.py`(`_respond`).
 - 출력 매핑: `deck.py`·`mock.py`의 채널 매핑(`_output_mapping`/`_mapping`).
 - 지표: 플러그인 `profile()`의 곡선·지표.
-- 2단계 입력 패널: 공용 지그 편집기로 모자라면 전용 패널과 모델 탭 연결(`ui/pages/model_page.py`의 `panels`).
+- 2단계 입력 패널: 공용 지그 패널로 모자라면 공통 틀을 이어 받은 전용 패널 + `model_page.PANEL_FACTORIES` 한 줄(§6).
 
 ## 4. 아직 시험 ID로 분기하는 곳(다음 단계)
 
 - 가져온 패키지 지원 시험 `domain/geometry.IMPORTED_TESTS`.
-- 모델 탭 패널 연결(`model_page.py`의 `panels`·`bend_tab_index`/`impact_tab_index`), CHIT·굽힘 전용 패널 안의 시험 ID
-  (전용 패널은 자기 연결 종류 `"bend"`·`"rig"`를 직접 쓴다).
+- CHIT 전용 패널(`chit_panel.py`) 안의 시험기 흐름(연결 종류 `"rig"`를 직접 쓴다). 모델 탭 패널은 `input_panel` →
+  `PANEL_FACTORIES`로 만들고, `ModelPage.bend`/`chit`/`bend_tab_index`/`impact_tab_index`는 기본 탭 별칭으로만 남았다.
 - 솔버 덱·Mock 응답의 CHIT 스냅샷 판독(`infrastructure/solvers/lsdyna/chit_deck.py`·`mock.py`의 `test_recipes/`·
   `test_recipe_hash`): 덱 작성기는 시험마다 따로 만든다(§3).
 - 템플릿(`application/project_templates.py`)은 시험별 내용이라 그대로 둔다(legacy 시험을 쓰지 않는지만 시험이 확인).
@@ -93,7 +93,8 @@
    (스냅샷이 모델을 정하면 `builds_model`·`plan_field`·`build_model`·`card_context`도). `RECIPE_LINKS.register`.
 2. 설명서 `TestKind.recipe_link`에 그 `kind`. 확정 서비스가 있으면 bootstrap에서 `links.attach(kind, 서비스)`.
 3. 여기까지로 3번 상태 열·4번 ⚠·컴파일 검사·`link_recipe`가 따라온다
-   (`tests/ui/test_recipe_link_ui.py`가 가짜 `probe` 연결로 확인). 확정 버튼·목록 같은 2단계 화면은 전용 패널이 만든다.
+   (`tests/ui/test_recipe_link_ui.py`가 가짜 `probe` 연결로 확인). 공용 지그 시험이면 2단계 확정 화면([시험 레시피 확정]·
+   확정 목록·재확정 안내)도 공통 확정 패널(`RecipeConfirmPanel`)이 확정 서비스를 불러 만든다(§6).
 
 제약: 케이스 저장 칸은 종류마다 그대로다(디스크 스키마 불변, 예전 프로젝트·계획 해시 불변:
 `tests/integration/test_recipe_link_parity.py`가 템플릿 3종의 `plan_hash`·재확정·상태 글을 공통화 전 값과 비교).
@@ -101,3 +102,49 @@
 
 후속(이 단계 범위 밖): `bend_recipe_*`·`test_recipe_*`를 공통 칸(예: `recipe_link: {kind, id, hash}`)으로 합치기 —
 `project.json` 이관(읽기 호환·저장 형식 버전)과 `RunPlan.rig_recipes`의 일반화가 필요하다.
+
+## 6. 2단계 패널 틀(TestPanelFrame)
+
+위치: `src/ap_pkg_matfit/ui/pages/test_panel.py`. 2. 모델의 시험 탭 패널은 모두 이 틀을 이어 받는다(3점굽힘 =
+`jig_panel.JigTestPanel`, 소형충격 = `chit_panel.ChitPanel`). 시험마다 다른 프로그램처럼 보이지 않게 모양·순서·글은 틀이
+정하고, 시험은 칸 내용과 [미리보기]·[시험 레시피 확정] 뒤의 흐름만 채운다.
+
+틀이 정하는 것:
+
+- 왼쪽 카드(최소 폭 `LEFT_MIN_WIDTH`): 제목·설명 → 단계 표시줄 `RecipeSteps`(① PKG → ② 미리보기·검사 → ③ 시험 레시피
+  확정) → 시험 레시피 줄(콤보·새 ID·[새 시험 레시피]) → 하위 탭 → 재확정 안내 띠(`notice`, 문구 틀 `stale_notice`) →
+  버튼 줄 [미리보기] [시험 레시피 확정] · 진행 막대 · 상태 배지 `StatusBadge`(확정됨 · hash / 미확정 변경 / 재확정 필요 /
+  미확정 초안 / 미저장 / 초안 없음) → 메시지(`say`) → 진행 로그(접힘, `set_log`, 있는 시험만).
+- 오른쪽: 3D 미리보기(`viewer`, 보조 보기 탭 `set_side_view`, 모델 콤보, [덱 폴더 열기]) + 메쉬 검사
+  (`show_checks(요약, [CheckRow])`, 실패 행 빨강, 실패 위치 목록·[고칠 칸으로]·[강조 해제]).
+- 강조 버튼 = 단계 표시줄의 다음 단계(② 미완 → [미리보기], ③ 미완 → [시험 레시피 확정], 꺼진 버튼은 강조 안 함).
+- 공통 글·모양: 빈 화면 `empty_text`("[미리보기]를 누르면 …가 표시됩니다."), 방향 `side_label`("전면 / 후면" + 설명),
+  삭제 확인 `ask`(예/아니오, 기본 아니오), 숫자 칸 폭 `FIELD_WIDTH`, 단위는 묶음 제목 "[mm]", 하중 탭
+  `load_tab_widgets`(`CaseLoadTable` + [하중 저장]). 영문 용어는 한국어 뒤 괄호(예: 스팬(span), 야코비안(Jacobian)).
+
+시험이 채우는 칸: `add_tab(key, widget)`. 채운 칸만 공통 순서 `TAB_ORDER`, 이름은 `TAB_LABELS`.
+
+| 키 | 탭 | 3점굽힘(`JigTestPanel`) | 소형충격(`ChitPanel`) |
+| --- | --- | --- | --- |
+| `rig` | 시험기 | – | 시험기 .k·변수 |
+| `conditions` | 위치 조건 | 굽힘선·스팬 이동 표(`placement` 시험만), [조건 추가]·[조건 삭제] | 하중 조건·방향·타점 a·b, [조건 추가] |
+| `jig` | 지그·치수 | `JigEditor`(설명서 `jig_title`·`jig_fields`) | 지그·팁 치수 |
+| `loads` | 케이스별 하중 | `CaseLoadTable` + [하중 저장] | 같음 |
+| `confirmed` | 확정 목록 | `RecipeConfirmPanel`(연결 = `recipe_link`) | 확정 레시피 목록 |
+
+페이지와 주고받는 것(틀의 기본 구현 = 할 일 없음): `reload_project`, `packages_changed`, `package_saved() → 재확정 대상`,
+`refresh_steps`, `unsaved`, `run_panels()`; 신호 `recipe_confirmed(id, hash)`, `pkg_tab_requested`, `run_submitted(run_id)`.
+페이지는 `PanelContext(app, tab, label, kinds, owns, pkg_step, apply_package, reload_project)`를 준다(① PKG 상태,
+[미리보기] 전 PKG 저장). 탭 → 패널 = `model_page.PANEL_FACTORIES[input_panel]`(탭 시험 중 "jig"가 아닌 값이 있으면 그것,
+없는 값이면 안내 자리 탭). 자기 탭이 전용 패널인 공용 지그 시험(legacy `impact.compact@1`)과 모르는 시험의 지그·하중은
+첫 공용 지그 탭이 가진다(예전과 같다).
+
+새 시험이 칸을 채우는 법:
+
+1. 공용 지그 시험(`input_panel="jig"`, 인장·압축 등): 설명서에 `jig_title`·`jig_fields`(필요하면 `placement`). 레시피
+   연결을 쓰면 `recipe_link` + 어댑터(§5) + 확정 서비스(`RecipeLinkService.attach(kind, 서비스)`; 서비스는 `list()`·
+   `confirmed(id, hash)`·`stale()`·`confirm(id, recipe_path, case_ids)`). 이것으로 새 탭에 틀 전체(단계·버튼·배지·지그·
+   하중·확정 목록·3D·검사)가 나온다 — `model_page.py` 수정 없음. 3D·검사 내용은 그 시험의 형상·메쉬·덱 작성기(§3)가
+   만든다. `tests/ui/test_test_panel.py`가 가짜 `tension.uniaxial@1` + 가짜 연결로 확인한다.
+2. 전용 패널이 필요하면 `TestPanelFrame`을 이어 받아 `add_tab`으로 칸을 채우고 [미리보기]·[시험 레시피 확정]에 자기 흐름을
+   이은 뒤 `PANEL_FACTORIES`에 한 줄, 설명서 `input_panel`에 그 키.

@@ -117,7 +117,7 @@ def test_shared_dataset_badge_in_case_and_condition_tables(make_window, project)
     assert "원본 데이터 공유" in t.item(row, 3).text() and "bend_a_front" in t.item(row, 3).text()
     orig = next(r for r in range(t.rowCount()) if t.item(r, 0).text() == "bend_a_front")
     assert "공유" not in t.item(orig, 3).text()
-    cond = win.pages["model"].bend_conditions
+    cond = win.pages["model"].bend.conditions
     cond.load(app.project_service.load().cases)
     r = cond.row_of("bend_a_front_p2")
     assert "원본 데이터 공유" in cond.table.item(r, 0).text()
@@ -217,24 +217,24 @@ def test_bend_unsaved_jig_edits_survive_reload_triggers(make_window, project):
     win = make_window(app)
     mp = win.pages["model"]
     ps = app.project_service
-    spin = mp.jig_editor.spins["bending.3point@1"]["support_span_mm"]
+    spin = mp.bend.jig_editor.spins["bending.3point@1"]["support_span_mm"]
     spin.setValue(9.0)
-    assert mp.unsaved and mp.bend_steps.states[1] == REDO and "미저장" in mp.bend_steps.text()
+    assert mp.unsaved and mp.bend.steps.states[1] == REDO and "미저장" in mp.bend.steps.text()
     # 위치 조건 변경(다시 읽기) → 편집을 먼저 저장하고 화면 값 유지
-    mp.bend_conditions.set_row("bend_a_front", offset=0.5)
+    mp.bend.conditions.set_row("bend_a_front", offset=0.5)
     assert dict(ps.load().case("bend_a_front").jig_overrides).get("support_span_mm") == 9.0
     assert ps.load().case("bend_a_front").span_offset_mm == 0.5          # 조건 변경도 남는다
     assert spin.value() == 9.0 and not mp.unsaved
     # 3단계 데이터 등록 등으로 다시 읽기 → 하중 편집도 먼저 저장
-    mp.jig_editor.loads.set_cell("bend_a_rear", "velocity", "55")
+    mp.bend.jig_editor.loads.set_cell("bend_a_rear", "velocity", "55")
     win.pages["data"].project_changed.emit()
     assert dict(ps.load().case("bend_a_rear").load)["velocity"] == 55.0
     # 잘못된 값이면 저장하지 않고 화면 값을 그대로 두고 경고
-    mp.jig_editor.loads.set_cell("bend_a_rear", "velocity", "abc")
+    mp.bend.jig_editor.loads.set_cell("bend_a_rear", "velocity", "abc")
     mp.reload_project()
-    assert "저장하지 못해" in mp.apply_message.text()
-    r = next(i for i, c in enumerate(mp.jig_editor.loads.cases) if c.case_id == "bend_a_rear")
-    assert mp.jig_editor.load_table.item(r, 2).text() == "abc" and mp.unsaved
+    assert "저장하지 못해" in mp.bend.message.text()
+    r = next(i for i, c in enumerate(mp.bend.jig_editor.loads.cases) if c.case_id == "bend_a_rear")
+    assert mp.bend.jig_editor.load_table.item(r, 2).text() == "abc" and mp.unsaved
 
 
 def test_unsaved_pkg_edits_kept_on_reload(make_window, project):
@@ -257,22 +257,22 @@ def test_bend_unsaved_jig_edits_survive_condition_delete_then_preview(make_windo
     ps = app.project_service
     win = make_window(app)
     mp = win.pages["model"]
-    spin = mp.jig_editor.spins["bending.3point@1"]["support_span_mm"]
+    spin = mp.bend.jig_editor.spins["bending.3point@1"]["support_span_mm"]
     spin.setValue(9.0)
-    mp.jig_editor.loads.set_cell("bend_a_front", "velocity", "44")
-    cond = mp.bend_conditions
+    mp.bend.jig_editor.loads.set_cell("bend_a_front", "velocity", "44")
+    cond = mp.bend.conditions
     cond.confirm = lambda *_a: True
     cond.load(ps.load().cases)
     cond.table.setCurrentCell(cond.row_of("bend_a_rear"), 0)
     assert cond.delete_selected()                        # 2단계에서 조건(케이스) 삭제 → 다시 읽기
     assert ps.load().case("bend_a_rear") is None
-    assert "저장하지 못해" not in mp.apply_message.text(), mp.apply_message.text()
+    assert "저장하지 못해" not in mp.bend.message.text(), mp.bend.message.text()
     assert not mp.unsaved and spin.value() == 9.0
     front = ps.load().case("bend_a_front")
     assert dict(front.jig_overrides)["support_span_mm"] == 9.0 and dict(front.load)["velocity"] == 44.0
-    assert "bend_a_rear" not in [c.case_id for c in mp.jig_editor.cases]
+    assert "bend_a_rear" not in [c.case_id for c in mp.bend.jig_editor.cases]
     spin.setValue(9.5)
-    assert mp.apply_and_generate(), mp.apply_message.text()  # [미리보기]도 막히지 않는다
+    assert mp.bend.apply_and_generate(), mp.bend.message.text()  # [미리보기]도 막히지 않는다
     assert dict(ps.load().case("bend_a_front").jig_overrides)["support_span_mm"] == 9.5
 
 
@@ -281,12 +281,12 @@ def test_bend_unsaved_jig_edits_survive_case_delete_in_data_step(make_window, pr
     ps = app.project_service
     win = make_window(app)
     mp, data = win.pages["model"], win.pages["data"]
-    mp.jig_editor.spins["bending.3point@1"]["support_span_mm"].setValue(9.0)
+    mp.bend.jig_editor.spins["bending.3point@1"]["support_span_mm"].setValue(9.0)
     ps.delete_case("bend_a_rear")                        # 3단계 [삭제]: 서비스에서 지운 뒤 project_changed
     data.project_changed.emit()
-    assert "저장하지 못해" not in mp.apply_message.text(), mp.apply_message.text()
+    assert "저장하지 못해" not in mp.bend.message.text(), mp.bend.message.text()
     assert dict(ps.load().case("bend_a_front").jig_overrides)["support_span_mm"] == 9.0
-    assert mp.apply_and_generate(), mp.apply_message.text()
+    assert mp.bend.apply_and_generate(), mp.bend.message.text()
 
 
 def test_jig_editor_not_found_keeps_values_and_reloads_case_list(qapp, project):
@@ -337,15 +337,15 @@ def test_bend_load_edit_does_not_show_reconfirm_banner(make_window, project):
     win = make_window(app)
     mp = win.pages["model"]
     mp.reload_project()
-    br = mp.bend_recipe
-    assert br.stale_label.isHidden()
-    mp.jig_editor.loads.set_cell("bend_a_front", "velocity", "55")      # 하중만 고침
-    assert mp.unsaved and br.stale_label.isHidden() and not br.dirty
-    assert mp.bend_steps.states[2] == DONE
-    assert mp.flush_jig_edits("시험")
-    assert app.bend_recipes.stale() == {} and br.stale_label.isHidden()
-    mp.jig_editor.spins["bending.3point@1"]["support_span_mm"].setValue(9.0)      # 지그 치수는 재확정 대상
-    assert br.dirty and not br.stale_label.isHidden() and mp.bend_steps.states[2] == REDO
+    br = mp.bend.recipe
+    assert mp.bend.notice.isHidden()
+    mp.bend.jig_editor.loads.set_cell("bend_a_front", "velocity", "55")      # 하중만 고침
+    assert mp.unsaved and mp.bend.notice.isHidden() and not br.dirty
+    assert mp.bend.steps.states[2] == DONE
+    assert mp.bend.flush_jig_edits("시험")
+    assert app.bend_recipes.stale() == {} and mp.bend.notice.isHidden()
+    mp.bend.jig_editor.spins["bending.3point@1"]["support_span_mm"].setValue(9.0)      # 지그 치수는 재확정 대상
+    assert br.dirty and not mp.bend.notice.isHidden() and mp.bend.steps.states[2] == REDO
 
 
 # ---------------------------------------------------------------- 10. project: Lock 파일 참조도 같은 키 검사

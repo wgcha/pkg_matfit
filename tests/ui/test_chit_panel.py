@@ -54,7 +54,7 @@ def test_role_combo_change_is_saved(panel, chit_app, pump):
 
 
 def test_generate_and_confirm(panel, chit_app, pump):
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("bending", "rear")
     assert panel.new_draft("t_bend")
     n_confirmed = panel.confirmed_table.rowCount()
@@ -85,7 +85,7 @@ def test_generate_and_confirm(panel, chit_app, pump):
 
 def test_confirm_without_preview_generates_then_confirms(panel, chit_app, pump):
     """미리보기 없이 [시험 레시피 확정] → 생성·검사 → 통과면 이어서 확정(한 번 누름)."""
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("compression", "rear")
     assert panel.new_draft("t_once")
     assert panel._preview is None and panel.confirm_btn.isEnabled()     # noqa: SLF001
@@ -115,7 +115,7 @@ def test_confirm_refuses_when_checks_fail(panel, chit_app, pump):
             pv = self._inner.generate(d)
             return replace(pv, checks=(replace(pv.checks[0], passed=False), *pv.checks[1:]), ok=False)
 
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("bending", "rear")
     assert panel.new_draft("t_fail")
     panel.recipes = FailingChecks(chit_app.rig_recipes)
@@ -166,7 +166,7 @@ def test_summary_rig_import_shows_no_mesh_badge(panel, chit_app, pump):
 
 def test_tip_material_first_and_mass_updates(panel, chit_app, pump):
     from PySide6.QtWidgets import QFormLayout
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("compression", "front")
     assert panel.new_draft("t_mass")
     form = panel.groups["tip"].layout()
@@ -181,7 +181,7 @@ def test_tip_material_first_and_mass_updates(panel, chit_app, pump):
 
 
 def test_bad_recipe_id_message_explains_rule(panel, chit_app, pump):
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     assert not panel.new_draft("Comp Front")
     assert not panel.new_draft("")
 
@@ -193,7 +193,7 @@ def test_rig_board_mode_hides_fixture_fields(panel, chit_app, pump):
     chit_app.rigs.set_roles(FULL_RIG_ID, {p.pid: ("replace" if p.name.upper().startswith("TIP") else "fixed")
                                          for p in rec.model.parts})
     panel.select_rig(FULL_RIG_ID)
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("compression", "front")
     assert panel.new_draft("rig_pcb")
     assert panel.groups["pcb"].isHidden() and panel.groups["plate"].isHidden()
@@ -205,7 +205,7 @@ def test_rig_board_mode_hides_fixture_fields(panel, chit_app, pump):
 def test_generate_without_draft_creates_one(panel, chit_app, pump):
     panel.use_standin()
     _idle(panel, pump)
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("compression", "front")
     panel._draft = None                               # 시험 레시피가 하나도 없는 새 프로젝트와 같은 상태
     assert panel.current_draft() is None
@@ -218,7 +218,7 @@ def test_generate_without_draft_creates_one(panel, chit_app, pump):
 def test_new_draft_button_with_empty_id_uses_suggestion(panel, chit_app, pump):
     panel.use_standin()
     _idle(panel, pump)
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("bending", "rear")
     panel.new_id_edit.clear()
     panel.new_btn.click()
@@ -232,7 +232,7 @@ def test_role_change_hides_fixture_fields_without_draft(panel, chit_app, pump):
     _idle(panel, pump)
     rec = chit_app.rigs.get(FULL_RIG_ID)
     pcb = next(p.pid for p in rec.model.parts if p.name.upper().startswith("PCB"))
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     assert not panel.groups["pcb"].isHidden()
     assert panel.set_role(pcb, "fixed")
     assert panel.groups["pcb"].isHidden() and not panel.rig_board_note.isHidden()
@@ -270,7 +270,7 @@ def _rear_rig_board_preview(panel, chit_app, pump):
     chit_app.rigs.set_roles(FULL_RIG_ID, {p.pid: ("replace" if p.name.upper().startswith("TIP") else "fixed")
                                          for p in rec.model.parts})
     panel.select_rig(FULL_RIG_ID)
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("compression", "rear")
     assert panel.new_draft("rear_rig")
     assert panel.generate()
@@ -290,11 +290,11 @@ def test_failed_check_lists_locations_and_highlights(panel, chit_app, pump):
     panel._check_clicked(row, 0)
     assert cv.highlighting
     assert panel.goto_issue_field()
-    assert panel.tabs.currentIndex() == 1 and panel.diagram.focus_key.startswith("placement.")
+    assert panel.tabs.currentIndex() == panel.tab_index("jig") and panel.diagram.focus_key.startswith("placement.")
 
 
 def test_diagram_follows_focused_field(panel, chit_app, pump):
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     sp = panel.spins["pcb.offset_a_mm"]
     panel._focus_changed(None, sp)
     assert panel.diagram.focus_key == "pcb.offset_a_mm"
@@ -331,7 +331,7 @@ def test_drop_suggested_specimen_parts(panel, chit_app, pump):
 def test_impact_point_moves_fixture_pcb_package_keeps_tip(panel, chit_app, pump):
     """소형충격 타점: 시험기·팁 고정, 지그·PCB·패키지를 옮긴다. 조건 추가 = 새 레시피, 생성·검사 통과."""
     from ap_pkg_matfit.ui import chit_model as cm
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("compression", "front")
     assert panel.new_draft("t_point")
     before = panel.values()
@@ -360,7 +360,7 @@ def test_impact_point_refused_with_rig_board(panel, chit_app, pump):
     chit_app.rigs.set_roles(FULL_RIG_ID, {p.pid: ("replace" if p.name.upper().startswith("TIP") else "fixed")
                                          for p in rec.model.parts})
     panel.select_rig(FULL_RIG_ID)
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("compression", "front")
     assert panel.new_draft("rig_pcb_pt")
     assert not panel.point_box.isEnabled()
@@ -370,7 +370,7 @@ def test_impact_point_refused_with_rig_board(panel, chit_app, pump):
 
 def test_new_draft_tip_mesh_is_smooth_and_summary(panel, chit_app, pump):
     """새 초안은 팁 곡면 매끄러운 메쉬 기본값, 요약 줄에 분할·요소 수·Δt가 보인다."""
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("compression", "front")
     assert panel.new_draft("t_tip")
     assert panel.spins["mesh.tip_cap_size_mm"].value() == 1.0
@@ -384,7 +384,7 @@ def test_new_draft_tip_mesh_is_smooth_and_summary(panel, chit_app, pump):
 
 def test_rear_compression_groove_generates_and_diagram(panel, chit_app, pump):
     """후면 압축: 받침판 윗면 홈(관통 아님) + 홈 폭 칸·도식, 생성·검사 통과."""
-    panel.tabs.setCurrentIndex(1)
+    panel.show_tab("jig")
     panel.set_load("compression", "rear")
     assert panel.new_draft("t_rear")
     assert panel.spins["plate.groove_width_mm"].value() == 30.0
@@ -411,7 +411,7 @@ def test_pkg_change_reenables_confirm_and_relinks(panel, chit_app, pump):
     panel.select_recipe(r.recipe_id)
     assert panel.generate()
     _idle(panel, pump)
-    assert not panel.confirm_btn.isEnabled() and panel.pkg_notice.isHidden()
+    assert not panel.confirm_btn.isEnabled() and panel.notice.isHidden()
     ps = chit_app.project_service
     pkg = ps.load().package(r.package.package_id)
     la = pkg.layers[0]
@@ -420,12 +420,12 @@ def test_pkg_change_reenables_confirm_and_relinks(panel, chit_app, pump):
     assert set(pt.CHIT_CASE_IDS) <= set(stale)
     assert "PKG 변경" in panel.state_badge.text()
     assert panel.confirm_btn.isEnabled()
-    assert not panel.pkg_notice.isHidden() and "이전 PKG" in panel.pkg_notice.text()
+    assert not panel.notice.isHidden() and "이전 PKG" in panel.notice.text()
     assert panel.confirm()                       # 미리보기가 옛 PKG → 새로 만든 뒤 확정
     assert pump(lambda: len(next(x for x in chit_app.rig_recipes.list() if x.recipe_id == r.recipe_id).confirmed) == 2
                 and not panel.busy, 60)
     pump(lambda: False, 0.05)
-    assert panel.pkg_notice.isHidden(), panel.pkg_notice.text()
+    assert panel.notice.isHidden(), panel.notice.text()
     assert "확정됨" in panel.state_badge.text()
     assert chit_app.rig_recipes.stale_cases() == ()
     assert "연결했습니다" in panel.message.text()
@@ -443,5 +443,5 @@ def test_value_change_after_confirm_shows_reconfirm(panel, chit_app, pump):
     key = next(k for k in panel.spins if k.startswith("tip."))
     panel.set_value(key, panel.spins[key].value() + 0.5)
     assert panel.confirm_btn.isEnabled()
-    assert not panel.pkg_notice.isHidden() and "시험기 변수" in panel.pkg_notice.text()
+    assert not panel.notice.isHidden() and "시험기 변수" in panel.notice.text()
     assert panel.steps.states[1:] == [REDO, REDO] and f"{r.recipe_id}@" in panel.steps.text()

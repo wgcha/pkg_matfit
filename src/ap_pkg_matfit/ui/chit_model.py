@@ -16,6 +16,7 @@ from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.domain.chit_spec import (ChitMeshSpec, ChitSpec, ElasticSpec, PcbSpec, PlacementSpec, PlateSpec,
                                             RigRecipeDraft, SupportSpec, TipSpec)
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
+from ap_pkg_matfit.ui.view_models import quality_text
 
 RIG_LINK_KIND = "rig"      # 이 패널이 다루는 시험 레시피 연결 종류(TestKind.recipe_link)
 
@@ -25,7 +26,7 @@ SIDE_LABELS: Mapping[str, str] = {"front": "전면(패키지 쪽 충격)", "rear
 TIP_MATERIALS: Mapping[str, str] = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane"}
 SOURCE_LABELS: Mapping[str, str] = {"mesh": "메쉬", "header": "주석", "none": "없음"}
 CHECK_LABELS: Mapping[str, str] = {
-    "scaled_jacobian": "scaled Jacobian", "aspect_ratio": "종횡비", "id_range": "ID 범위", "tie_gap": "TIED 간격",
+    "scaled_jacobian": "야코비안(scaled Jacobian)", "aspect_ratio": "종횡비", "id_range": "ID 범위", "tie_gap": "TIED 간격",
     "tip_gap": "팁 초기 간격", "penetration": "생성 파트 관통", "rig_clearance": "시험기 간섭",
     "rear_clearance": "후면 여유", "shared_interface_nodes": "접합 경계 절점",
 }
@@ -458,8 +459,7 @@ def impact_direction(axis: str) -> tuple[float, float, float]:
 
 
 def check_summary(quality: Any) -> str:
-    return (f"절점 {int(quality.n_nodes):,} · 요소 {int(quality.n_elements):,} · "
-            f"최소 Jacobian {float(quality.min_scaled_jacobian):.3f} · 최대 종횡비 {float(quality.max_aspect_ratio):.2f}")
+    return quality_text(quality.n_nodes, quality.n_elements, quality.min_scaled_jacobian, quality.max_aspect_ratio)
 
 
 def chit_cases(cases: Sequence[Any]) -> list[Any]:

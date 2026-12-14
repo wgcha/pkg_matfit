@@ -95,7 +95,7 @@ class MainWindow(QMainWindow):
         bl.addWidget(self._header(app))
         bl.addWidget(self.tabs, 1)
         self.setCentralWidget(body)
-        self._panels = [self.pages[k].panel for k in ("model", "fit", "auto")]
+        self._panels = [*self.pages["model"].run_panels(), *(self.pages[k].panel for k in ("fit", "auto"))]
         for k in ("model", "stage"):
             self.pages[k].run_submitted.connect(self.watch_run)
         self.pages["stage"].plan_submitted.connect(self.show_run)
@@ -105,8 +105,7 @@ class MainWindow(QMainWindow):
         self.pages["env"].profile_changed.connect(self.pages["stage"].project_profile_changed)
         self.pages["data"].project_changed.connect(self.pages["model"].reload_project)
         self.pages["data"].project_changed.connect(self.pages["stage"].cases_changed)
-        self.pages["model"].chit.recipe_confirmed.connect(lambda *_a: self.pages["data"].refresh_cases())
-        self.pages["model"].bend_recipe.confirmed.connect(lambda *_a: self.pages["data"].refresh_cases())
+        self.pages["model"].recipe_confirmed.connect(lambda *_a: self.pages["data"].refresh_cases())
         self.event_bridge.event_received.connect(self._on_event)
         self.event_bridge.summary_changed.connect(self._on_summary)
         self.event_bridge.poll_failed.connect(lambda m: self.statusBar().showMessage(f"상태 조회 실패(재시도): {m}", 5000))

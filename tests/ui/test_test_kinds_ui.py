@@ -53,11 +53,12 @@ def test_screens_show_same_lists_as_before(make_window):
     model = win.pages["model"]
     assert [model.sub_tabs.tabText(i) for i in range(model.sub_tabs.count())] == ["PKG", "3점굽힘", "소형충격"]
     assert (model.bend_tab_index, model.impact_tab_index) == (1, 2)
-    assert [b.title() for b in model.jig_editor.groups.values()] == OLD_GROUP_TITLES
+    # 묶음 제목 = 예전 제목 + 단위(칸마다 [mm] 대신 묶음 제목에 한 번, 2단계 공통 칸 모양)
+    assert [b.title() for b in model.bend.jig_editor.groups.values()] == [t + " [mm]" for t in OLD_GROUP_TITLES]
     # 하중 표: 공용 편집기 = CHIT 외 전부, 소형충격(CHIT) 패널 = CHIT만(예전 "chit" in/not in 필터)
     cases = [CaseSpec(f"c{i}", "s", t, "j", "front", None, "fit", (("velocity", 1.0),))  # type: ignore[arg-type]
              for i, t in enumerate(OLD_TESTS)]
-    assert [c.test_id for c in cases if model.jig_editor.loads._keep(c)] == [t for t in OLD_TESTS if "chit" not in t]
+    assert [c.test_id for c in cases if model.bend.jig_editor.loads._keep(c)] == [t for t in OLD_TESTS if "chit" not in t]
     assert [c.test_id for c in cases if model.chit.loads._keep(c)] == ["impact.chit@1"]
 
 
@@ -87,7 +88,7 @@ def test_new_kind_appears_without_touching_screens(tension, make_window, project
     assert _items(win.pages["data"].new_test)[-1] == ("단축 인장", "tension.uniaxial@1")
     # 4번 시험 콤보
     assert _stage_tests(win) == [*OLD_TESTS, "tension.uniaxial@1"]
-    # 2번 모델 하위 탭(전용 패널이 없으니 안내 자리 탭) — 프로젝트에 없으니 숨김, [+ 시험] 메뉴에 나온다
+    # 2번 모델 하위 탭(input_panel "jig" → 공용 지그 패널, 공통 틀) — 프로젝트에 없으니 숨김, [+ 시험] 메뉴에 나온다
     model = win.pages["model"]
     i = model.test_tabs._index["tension"]
     assert model.sub_tabs.tabText(i) == "인장" and not model.sub_tabs.isTabVisible(i)
@@ -95,7 +96,7 @@ def test_new_kind_appears_without_touching_screens(tension, make_window, project
     assert "인장" in acts
     acts["인장"].trigger()
     assert model.sub_tabs.isTabVisible(i) and "tension" in app.project_service.load().enabled_tests
-    assert "tension.uniaxial@1" not in model.jig_editor.groups       # 설명서에 지그 칸이 없으면 묶음도 없다
+    assert "tension.uniaxial@1" not in model.bend.jig_editor.groups  # 3점굽힘 편집기에는 없다(자기 탭이 가진다)
     # 솔버 지원 목록·종료 시간 공식
     for ref in ("mock@1", "lsdyna@1"):
         assert "tension.uniaxial@1" in app.registry.get("solver", ref).capabilities().tests

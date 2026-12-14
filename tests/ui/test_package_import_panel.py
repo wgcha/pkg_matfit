@@ -103,7 +103,7 @@ def test_chit_panel_previews_imported_package(qapp, chit_app, pkg_file, pump):
     p.resize(1400, 820)
     p.show()
     try:
-        p.tabs.setCurrentIndex(1)
+        p.show_tab("jig")
         p.select_rig(STANDIN_ID, show=False)
         p.reload_packages()
         p.package_combo.setCurrentIndex(p.package_combo.findData("pkg_imp_a"))
