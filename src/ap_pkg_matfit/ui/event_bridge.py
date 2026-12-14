@@ -101,6 +101,10 @@ class EventBridge(QObject):
     def is_running(self) -> bool:
         return self._thread.isRunning()
 
+    @property
+    def poll_thread(self) -> QThread:
+        return self._thread
+
     def watch(self, run_id: str, after_seq: int = 0) -> None:
         if self._stopped:
             return

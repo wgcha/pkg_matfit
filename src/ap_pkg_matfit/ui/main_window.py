@@ -1,10 +1,13 @@
 """메인 창: 6탭(환경·모델(PKG·3점굽힘·소형충격)·시험 데이터·최적화 계획·실행·진행 상황·결과 리포트)과 EventBridge 연결."""
 from __future__ import annotations
 
+import atexit
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt, Signal
+import shiboken6
+from PySide6.QtCore import QCoreApplication, QEvent, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWidget
 
@@ -27,6 +30,24 @@ _REFRESH_ON = (MessageCode.REPORT_WRITTEN, MessageCode.PUBLISHED, MessageCode.AP
 TABS = (("env", "1. 환경"), ("model", "2. 모델(PKG·시험)"), ("data", "3. 시험 케이스·데이터"),
         ("stage", "4. 최적화 계획"), ("monitor", "5. 실행·진행 상황"), ("report", "6. 결과·리포트"))
 
+# 닫혔지만 배경 작업(QThread)이 아직 돌고 있어 삭제를 미룬 창. 참조를 붙잡아 두어(파이썬이 먼저 지우지 않게) 작업이
+# 모두 끝나면 UI 스레드에서 지우고(deleteLater), 실제로 지워질 때(destroyed) 놓는다.
+_DEFERRED: dict[int, "MainWindow"] = {}
+
+
+def _forget_deferred(key: int, *_destroyed: object) -> None:
+    _DEFERRED.pop(key, None)
+
+
+@atexit.register
+def wait_deferred_windows() -> None:
+    """프로세스 종료 직전: 삭제를 미룬 창의 배경 작업이 끝나기를 기다린다. 이벤트 루프가 끝난 뒤 종료 정리에서 실행 중인
+    QThread가 지워지면 Qt가 프로세스를 중단한다("QThread: Destroyed while thread is still running")."""
+    for w in list(_DEFERRED.values()):
+        if shiboken6.isValid(w):
+            for t in w.background_threads():
+                t.wait()
+
 
 class MainWindow(QMainWindow):
     project_open_requested = Signal(str)
@@ -37,6 +58,9 @@ class MainWindow(QMainWindow):
         # 닫으면 창을 지운다(지연 삭제, UI 스레드): 프로젝트를 바꿔 새 창을 열 때 옛 창의 페이지·그래프·타이머가
         # 숨은 채 남아 계속 다시 그리거나, 나중에 가비지 수집이 다른 스레드에서 Qt 객체를 지우지 않게 한다.
         self.setAttribute(Qt.WA_DeleteOnClose)
+        self._release_timer = QTimer(self)      # 삭제를 미룬 뒤 배경 작업이 끝났는지 보는 타이머(UI 스레드)
+        self._release_timer.setInterval(300)
+        self._release_timer.timeout.connect(self._release_when_idle)
         self.app = app
         self.setWindowTitle(f"AP PKG MatFit - {app.project_root}")
         self.resize(1280, 820)
@@ -155,11 +179,40 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def shutdown(self) -> None:
-        """닫기 전 정리: 상태 조회 스레드를 멈추고, 창과 함께 지워질 배경 작업(설계안 비교·시험 패널 생성/확정)이
-        끝나기를 기다린다(실행 중인 QThread를 지우지 않게)."""
+        """닫기 전 정리: 상태 조회 스레드를 멈춘다. 배경 작업(설계안 비교·시험 패널 생성/확정 등 페이지의 QThread)이 아직
+        돌고 있으면 창 삭제를 작업이 모두 끝날 때까지 미룬다 — 실행 중인 QThread를 창과 함께 지우면 Qt가 프로세스를
+        중단한다. 기다리느라 UI를 막지 않고, 작업 결과 처리(예: 확정 뒤 케이스 연결)는 숨은 창에서 그대로 마친다."""
         self.event_bridge.stop()
-        self.pages["report"].study.wait()
-        for panel in getattr(self.pages["model"], "test_panels", {}).values():
-            wait = getattr(panel, "wait", None)
-            if callable(wait):
-                wait()
+        self._settle_threads()
+        if self.background_threads():
+            self.setAttribute(Qt.WA_DeleteOnClose, False)      # closeEvent 뒤 Qt의 지연 삭제를 막는다
+            if id(self) not in _DEFERRED:
+                _DEFERRED[id(self)] = self
+                self.destroyed.connect(partial(_forget_deferred, id(self)))
+            self._release_timer.start()
+
+    def background_threads(self) -> list[QThread]:
+        """아직 실행 중인 이 창의 스레드: 페이지·패널의 배경 작업과 상태 조회 스레드."""
+        threads = [t for t in self.findChildren(QThread) if t.isRunning()]
+        if self.event_bridge.is_running:
+            threads.append(self.event_bridge.poll_thread)
+        return threads
+
+    def _settle_threads(self) -> None:
+        """막 끝난 배경 작업의 결과 처리(그 작업과 작업을 가진 패널로 큐에 쌓인 호출)를 지금 처리한다. 결과 처리가 새 작업을
+        이어 시작할 수 있어(미리보기 → 확정) 그것까지 보고 창 삭제를 정한다 — 삭제 뒤에 시작되면 실행 중인 채 지워진다."""
+        seen: set[int] = set()
+        while done := [t for t in self.findChildren(QThread) if id(t) not in seen and not t.isRunning()]:
+            for t in done:          # 처리하다 새로 시작돼 곧바로 끝난 작업도 다음 바퀴에서 본다
+                seen.add(id(t))
+                t.wait()    # isRunning이 False여도 아직 finished를 내보내는 중일 수 있다(그 사이 큐 호출이 쌓인다)
+                for receiver in (t, t.parent()):
+                    if receiver is not None:
+                        QCoreApplication.sendPostedEvents(receiver, QEvent.MetaCall)
+
+    def _release_when_idle(self) -> None:
+        """(삭제를 미룬 창) 배경 작업이 모두 끝났으면 창을 지운다(UI 스레드의 지연 삭제)."""
+        self._settle_threads()
+        if not self.background_threads():
+            self._release_timer.stop()
+            self.deleteLater()

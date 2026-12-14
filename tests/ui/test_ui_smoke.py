@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import time
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject, QTimer, Slot
 
 from ap_pkg_matfit.application.events import MessageCode
 from ap_pkg_matfit.application.run_service import RunRequest
@@ -217,6 +217,128 @@ def test_closed_window_is_destroyed_and_leaves_no_live_timer(qapp, make_window, 
     assert not shiboken6.isValid(poller)                                # 스레드가 끝나며 함께 지움
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)      # 앱에서는 이벤트 루프가 하는 일
     assert not shiboken6.isValid(win) and not shiboken6.isValid(chart)
+
+
+class _JobOwner(QObject):
+    """패널 흉내: 배경 작업(QThread)을 자식으로 갖고, 끝난 작업의 결과 처리(UI 스레드, 큐 연결)가 다음 작업을 이어 시작한다
+    (소형충격 [시험 레시피 확정]의 미리보기 → 확정)."""
+
+    def __init__(self, parent, *gates: threading.Event) -> None:
+        super().__init__(parent)
+        self.gates = list(gates)
+        self.tasks: list = []
+
+    def start(self) -> None:
+        from ap_pkg_matfit.ui._tasks import BackgroundTask
+
+        gate = self.gates[len(self.tasks)]
+        t = BackgroundTask(lambda: gate.wait(30), self)
+        self.tasks.append(t)
+        if len(self.tasks) < len(self.gates):
+            t.finished.connect(self.start_next)
+        t.start()
+
+    @Slot()
+    def start_next(self) -> None:
+        self.start()
+
+    def release_all(self) -> None:
+        import shiboken6
+
+        for g in self.gates:
+            g.set()
+        for t in self.tasks:
+            if shiboken6.isValid(t):
+                t.wait(10000)
+
+
+def _deferred_delete_done(win) -> bool:
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)      # 앱에서는 이벤트 루프가 하는 일
+    return not shiboken6.isValid(win)
+
+
+def test_project_switch_while_background_job_runs_defers_window_delete(qapp, make_window, project, pump):
+    """프로젝트를 바꿔 옛 창을 닫을 때 배경 작업(설계안 비교·시험 패널 생성/확정)이 오래 돌고 있으면 창 삭제를 작업이 끝날
+    때까지 미룬다: 실행 중인 QThread를 창과 함께 지우면 Qt가 프로세스를 중단한다("Destroyed while thread is still
+    running"). 닫기는 기다리지 않고 바로 돌아오고, 끝난 작업의 결과 처리가 새 작업을 이어 시작하면 그것도 기다린 뒤,
+    모두 끝나면 창이 지워진다(닫은 창이 남지 않게)."""
+    from ap_pkg_matfit.ui import main_window as mw
+
+    old = make_window(project.app())
+    owner = _JobOwner(old.pages["report"].study, threading.Event(), threading.Event())
+    owner.start()
+    try:
+        new = make_window(project.app())                               # 프로젝트 전환: 새 창을 열고 옛 창을 닫는다
+        t0 = time.monotonic()
+        old.close()
+        assert time.monotonic() - t0 < 5.0                              # 작업을 기다리느라 UI를 막지 않는다
+        assert not _deferred_delete_done(old) and owner.tasks[0].isRunning()
+        assert id(old) in mw._DEFERRED and not old.event_bridge.is_running  # noqa: SLF001 - 상태 조회는 멈췄다
+        owner.gates[0].set()
+        assert pump(lambda: len(owner.tasks) == 2 and owner.tasks[1].isRunning(), 10.0)
+        assert not _deferred_delete_done(old)                           # 이어 시작한 작업도 기다린다
+        owner.gates[1].set()
+        assert pump(lambda: _deferred_delete_done(old), 10.0)
+        assert id(old) not in mw._DEFERRED and not _deferred_delete_done(new)  # noqa: SLF001
+    finally:
+        owner.release_all()
+
+
+def test_close_handles_finished_job_result_before_deleting(qapp, make_window, project, pump):
+    """작업이 막 끝나 결과 처리가 아직 큐에 있을 때 창을 닫아도, 그 처리가 이어 시작하는 작업까지 보고 삭제를 정한다
+    (결과 처리가 삭제 뒤에 돌아 새 작업을 시작하면 실행 중인 채 지워진다)."""
+    old = make_window(project.app())
+    owner = _JobOwner(old.pages["report"].study, threading.Event(), threading.Event())
+    owner.start()
+    try:
+        owner.gates[0].set()
+        assert owner.tasks[0].wait(10000) and len(owner.tasks) == 1   # 끝났지만 결과 처리(다음 작업 시작)는 큐에 있다
+        old.close()
+        assert len(owner.tasks) == 2 and owner.tasks[1].isRunning()
+        assert not _deferred_delete_done(old)
+        owner.gates[1].set()
+        assert pump(lambda: _deferred_delete_done(old), 10.0)
+    finally:
+        owner.release_all()
+
+
+def test_app_exit_while_background_job_runs_exits_cleanly(tmp_path):
+    """마지막 창을 닫아 앱이 끝날 때 배경 작업이 아직 돌고 있어도 프로세스가 중단되지 않는다(종료 정리 전에 기다린다)."""
+    import os
+    import subprocess
+    import sys
+    import textwrap
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    script = tmp_path / "exit_probe.py"
+    script.write_text(textwrap.dedent(f"""
+        import time
+        from pathlib import Path
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+        qapp = QApplication([])
+        from ap_pkg_matfit.ui.main_window import MainWindow
+        from ap_pkg_matfit.ui._tasks import BackgroundTask
+        from tests.fixtures.make_project import make_project
+        win = MainWindow(make_project(Path({str(tmp_path / "p")!r}), budgets=(6, 4)).app(), poll_interval_ms=50)
+        win.show()
+        study = win.pages["report"].study
+        study._task = BackgroundTask(lambda: time.sleep(1.5), study)
+        study._task.start()
+        QTimer.singleShot(50, win.close)
+        qapp.exec()
+        print("loop done", study._task.isRunning(), flush=True)
+    """), encoding="utf-8")
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen",
+               PYTHONPATH=os.pathsep.join([str(root / "src"), str(root), os.environ.get("PYTHONPATH", "")]))
+    r = subprocess.run([sys.executable, str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "loop done True" in r.stdout                                 # 루프가 끝날 때 작업은 아직 돌고 있었다
+    assert "Destroyed while thread" not in r.stderr
 
 
 def test_model_page_mesh_results(make_window, project, pump):
