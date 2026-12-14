@@ -21,6 +21,7 @@ from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_byte
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.domain.tests import JigProfile, apply_jig_overrides, auto_end_time_s
 
 from . import curve_table
@@ -36,8 +37,6 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.@-]{0,63}$")
 _PARAM_KEY_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 _STANDARD_GAP_MM = 0.01          # 표준 지그 초기 간극(덮어쓰기 불가)
-_JIG_KINDS = (("3point", "three_point"), ("4point", "four_point"), ("chit", "chit_impact"),
-              ("impact", "compact_impact"))
 _CHIT_TEST_ID = "impact.chit@1"
 # plastic_erosion 침식 파라미터 이름(재료 키 `<mat>.<name>`의 name). plastic 모드 재료에서는 카드에 쓰이지 않는다.
 EROSION_PARAMS = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
@@ -103,11 +102,17 @@ def _check_id(value: str, what: str) -> None:
         raise _invalid(f"{what} ID 형식 오류: {value!r}", what)
 
 
-def _jig_kind(test_id: str) -> str:
-    for token, kind in _JIG_KINDS:
-        if token in test_id:
-            return kind
-    raise _invalid(f"알 수 없는 시험 종류: {test_id!r}", "test_id")
+def _test_kind(test_id: str) -> TestKind:
+    k = TEST_KINDS.get(test_id)
+    if k is None:
+        raise _invalid(f"알 수 없는 시험 종류: {test_id!r}", "test_id")
+    return k
+
+
+def _is_dynamic(test_id: str) -> bool:
+    """충격(동적) 시험인가(같은 계열의 설명서로 판단)."""
+    k = TEST_KINDS.match(test_id)
+    return k is not None and k.rate == "dynamic"
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +144,7 @@ class ProjectManifest:
     baseline: ParameterSet
     search_bounds: tuple[tuple[str, float, float], ...]
     default_profile: str
-    # [+ 시험]으로 켠 2. 모델 하위 탭(MODEL_TESTS 키). 케이스·레시피에서 읽히는 시험은 따로 저장하지 않는다.
+    # [+ 시험]으로 켠 2. 모델 하위 탭(TestKind.model_tab 키). 케이스·레시피에서 읽히는 시험은 따로 저장하지 않는다.
     enabled_tests: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     def case(self, case_id: str) -> CaseSpec | None:
@@ -151,20 +156,22 @@ class ProjectManifest:
 
 # ---------------------------------------------------------------- 2. 모델 하위 탭 = 프로젝트에 든 시험
 
-# 키 → (표시 이름, test_id 접두). 소형충격 탭 = CHIT(impact.chit@1, 예전 impact.compact@1 포함)
-MODEL_TESTS: dict[str, tuple[str, str]] = {"bending": ("3점굽힘", "bending."), "impact": ("소형충격", "impact.")}
+# 탭 키·이름과 시험 → 탭 대응은 시험 종류 설명서(TEST_KINDS)가 정한다(예: 소형충격 탭 = CHIT + 예전 소형 충격).
 _RECIPE_TEST_RE = re.compile(r"^\s*test:\s*['\"]?([A-Za-z0-9_.@-]+)", re.M)
 
 
 def infer_tests(m: ProjectManifest, recipe_texts: Sequence[str] = ()) -> tuple[str, ...]:
-    """프로젝트에 든 시험(MODEL_TESTS 키, 정의 순서) = 케이스 test_id ∪ 레시피 단계 test ∪ `enabled_tests`.
-    아무것도 없으면(빈·알 수 없는 프로젝트) 전부 — 탭이 사라져 막히지 않게 한다."""
+    """프로젝트에 든 시험(2. 모델 하위 탭 키, 등록 순서) = 케이스 test_id ∪ 레시피 단계 test ∪ `enabled_tests`.
+    아무것도 없으면(빈·알 수 없는 프로젝트) 전부(예전 시험만 쓰는 탭은 빼고) — 탭이 사라져 막히지 않게 한다."""
     ids = [c.test_id for c in m.cases]
     for t in recipe_texts:
         ids += _RECIPE_TEST_RE.findall(t)
-    found = {k for k, (_n, pre) in MODEL_TESTS.items() if any(i.startswith(pre) for i in ids)}
-    found |= set(m.enabled_tests) & set(MODEL_TESTS)
-    return tuple(k for k in MODEL_TESTS if k in found) if found else tuple(MODEL_TESTS)
+    tabs = tuple(key for key, _label in TEST_KINDS.model_tabs(include_legacy=True))
+    found = {TEST_KINDS.model_tab_of(i) for i in ids} - {None}
+    found |= set(m.enabled_tests) & set(tabs)
+    if not found:
+        return tuple(key for key, _label in TEST_KINDS.model_tabs())
+    return tuple(k for k in tabs if k in found)
 
 
 # ---------------------------------------------------------------- 정규화 데이터셋 IO (내부)
@@ -549,7 +556,7 @@ class ProjectService:
             if missing:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {missing}")
             if impactor is not None:
-                bad = [c.case_id for c in m.cases if c.case_id in ids and not c.test_id.startswith("impact.")]
+                bad = [c.case_id for c in m.cases if c.case_id in ids and not _is_dynamic(c.test_id)]
                 if bad:
                     raise _invalid(f"충격 시험이 아닌 케이스에는 충격체를 지정할 수 없다: {bad}", "impactor")
             return replace(m, cases=tuple(replace(c, impactor=impactor) if c.case_id in ids else c
@@ -557,7 +564,7 @@ class ProjectService:
         return self._mutate(fn)
 
     def set_jig_materials(self, case_ids: Sequence[str], support: str, punch: str) -> ProjectManifest:
-        """굽힘 지그 재질(rigid|steel|aluminum). 3점굽힘 케이스에만, 강체가 아니면."""
+        """굽힘 지그 재질(rigid|steel|aluminum). 강체가 아니면 탄성 지그를 허용하는 시험(TestKind.elastic_jig) 케이스에만."""
         from ap_pkg_matfit.domain.specimens import JIG_MATERIALS
         for name, v in (("support_material", support), ("punch_material", punch)):
             if v not in JIG_MATERIALS:
@@ -568,9 +575,11 @@ class ProjectService:
             missing = sorted(ids - {c.case_id for c in m.cases})
             if missing:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {missing}")
-            bad = [c.case_id for c in m.cases if c.case_id in ids and c.test_id != "bending.3point@1"]
+            bad = [c.case_id for c in m.cases
+                   if c.case_id in ids and not getattr(TEST_KINDS.get(c.test_id), "elastic_jig", False)]
             if bad and (support != "rigid" or punch != "rigid"):
-                raise _invalid(f"3점굽힘이 아닌 케이스에는 탄성 지그를 지정할 수 없다: {bad}", "support_material")
+                allowed = "·".join(k.label for k in TEST_KINDS.all() if k.elastic_jig)
+                raise _invalid(f"{allowed}이 아닌 케이스에는 탄성 지그를 지정할 수 없다: {bad}", "support_material")
             return replace(m, cases=tuple(replace(c, support_material=support, punch_material=punch)  # type: ignore[arg-type]
                                           if c.case_id in ids else c for c in m.cases))
         return self._mutate(fn)
@@ -662,7 +671,7 @@ class ProjectService:
 
     def enable_test(self, key: str) -> ProjectManifest:
         """[+ 시험]: 시험 탭을 켠다(케이스·레시피는 만들지 않는다)."""
-        if key not in MODEL_TESTS:
+        if key not in dict(TEST_KINDS.model_tabs(include_legacy=True)):
             raise _invalid(f"알 수 없는 시험: {key!r}", "enabled_tests")
         return self._mutate(lambda m: m if key in m.enabled_tests
                             else replace(m, enabled_tests=tuple(sorted({*m.enabled_tests, key}))))
@@ -791,8 +800,9 @@ class ProjectService:
             case = self.load().case(case_id)
             if case is None:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
-            if case.test_id.startswith("impact."):
-                prefer = "time"
+            k = TEST_KINDS.match(case.test_id)
+            if k is not None:
+                prefer = k.x_axis
         return curve_table.preview(Path(source).read_bytes(), mapping, prefer)
 
     def import_table(self, sources: Sequence[Path], mapping: curve_table.TableMapping, case_id: str,
@@ -869,8 +879,9 @@ class ProjectService:
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         obs = self.observation(case_id)
-        kind = _jig_kind(case.test_id)
-        want = AxisKind.TIME if kind in ("compact_impact", "chit_impact") else AxisKind.DISPLACEMENT
+        test_kind = _test_kind(case.test_id)
+        kind = test_kind.jig_kind
+        want = AxisKind(test_kind.x_axis)
         if obs.target.x_kind != want:
             raise _invalid(f"{case.test_id} 케이스의 관측 x 종류가 {want.value}이 아니다", "dataset")
         load = dict(case.load)

@@ -27,6 +27,7 @@ from ap_pkg_matfit.domain.optimization import (
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult, StageResult
 from ap_pkg_matfit.domain.specimens import ObservationSet
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ._codec import decode
 from ._snapshot import load_plan, run_dir
@@ -215,8 +216,10 @@ class _Ctx:
 
 
 def material_rate(test_id: str) -> str:
-    """시험 → 재료 속도 구분: 충격 시험은 "dynamic"(dynamic_e), 그 밖(굽힘 등 준정적)은 "static"(static_e)."""
-    return "dynamic" if test_id.startswith("impact.") else "static"
+    """시험 → 재료 속도 구분(TestKind.rate): 충격 시험은 "dynamic"(dynamic_e), 그 밖(굽힘 등 준정적)은 "static"(static_e).
+    모르는 시험은 "static"."""
+    k = TEST_KINDS.match(test_id)
+    return k.rate if k is not None else "static"
 
 
 def _fmt(v: float) -> str:

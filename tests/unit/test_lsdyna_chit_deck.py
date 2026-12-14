@@ -36,7 +36,7 @@ from ap_pkg_matfit.infrastructure.solvers.lsdyna.deck import LsDynaDeckBuilder
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO, read_rig
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.output import parse_nodout, parse_rcforc
-from ap_pkg_matfit.infrastructure.solvers.lsdyna.provider import _TESTS
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.provider import LsDynaProvider
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 from ap_pkg_matfit.plugins.test_types.chit_impact import ChitImpact
 
@@ -411,7 +411,7 @@ def test_model_text_deterministic(rb):
 
 
 def test_provider_lists_chit():
-    assert "impact.chit@1" in _TESTS
+    assert "impact.chit@1" in LsDynaProvider(None, None).capabilities().tests  # type: ignore[arg-type]
 
 
 def test_output_reads_x_component():
