@@ -53,6 +53,13 @@ class RunPanel(QWidget):
         self.message_label = QLabel("")
         self.message_label.setWordWrap(True)
         theme.muted(self.message_label)
+        # 탐색 범위 이동 기록(adaptive_lhs@3, stage15): 단계별 최근 3개를 한 줄로. 전체는 이벤트 로그.
+        self.search_label = QLabel("")
+        self.search_label.setWordWrap(True)
+        self.search_label.setVisible(False)
+        self.search_label.setToolTip("초기점 해석으로 탐색 범위를 옮기거나 유지·멈춘 기록(단계별 최근 3개). "
+                                     "전체 기록은 이벤트 로그에 있습니다.")
+        self._search_notes: dict[str, list[str]] = {}
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(5000)
@@ -73,6 +80,7 @@ class RunPanel(QWidget):
         if not monitor:
             lay.addWidget(self.demo_banner)
         lay.addWidget(self.message_label)
+        lay.addWidget(self.search_label)
 
         # ---- 그래픽 모니터
         self.monitor = monitor
@@ -133,6 +141,9 @@ class RunPanel(QWidget):
         self._finished_sent = False
         self.log.clear()
         self.message_label.setText("")
+        self._search_notes.clear()
+        self.search_label.setText("")
+        self.search_label.setVisible(False)
         self.run_label.setText(f"실행 {run_id}" if run_id else "실행 없음")
         self.status_label.setText("제출됨" if run_id else "-")
         theme.set_badge(self.status_label, "info" if run_id else "neutral")
@@ -169,6 +180,11 @@ class RunPanel(QWidget):
         if ev.run_id != self.run_id:
             return
         self.log.appendPlainText(format_event(ev))
+        if str(ev.message_code) == "SEARCH_SHIFTED":
+            self._search_notes.setdefault(ev.stage_id or "", []).append(ev.detail)
+            self.search_label.setText("\n".join(
+                f"탐색 범위 · {sid or '-'}: " + " → ".join(ns[-3:]) for sid, ns in self._search_notes.items()))
+            self.search_label.setVisible(True)
         if not self.monitor:
             return
         self.tracker.feed(ev)
@@ -263,7 +279,7 @@ class RunPanel(QWidget):
         self.overlay.draw(obs, curves, bid, self.selected)
         self.convergence.draw(self._cands if (stage or {}).get("kind") != "validate" else [], bid, self.selected)
         shown = next((c for c in self._cands if c.candidate_id == self.selected), best)
-        self.params.set_rows(rd.param_rows(stage, shown), shown.candidate_id if shown else None)
+        self.params.set_rows(rd.param_rows(stage, shown, self._cands), shown.candidate_id if shown else None)
         self.params.title.setText("선택 후보 파라미터" if shown is not None and shown is not best
                                   else "현재 최적 파라미터")
 

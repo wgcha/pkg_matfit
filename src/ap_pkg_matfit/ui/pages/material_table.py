@@ -4,16 +4,22 @@
 - 프로젝트 기준값이 있으면 그 값을, 없으면 기본값(재료 키 이름으로 고른 일반 물성)을 채워 보여 준다.
   기본값 칸은 기울임·흐린 글씨이고, [PKG 저장] 때 기준값으로 저장된다.
 - 재료 모델에 안 쓰는 칸은 잠근다(탄성: σy 이후, 탄소성: 침식 키). 필수 칸이 비면 저장하지 않는다.
+- 아래 탐색 범위 표: 탐색할 수 있는 계수(고정 물성 제외)마다 초기값·하한·상한. 초기값을 고치면 범위가 바로 따라
+  바뀐다(자동: ×0.5~×2, Swift 몫 α ±0.3, 모델 한계로 자름). 하한·상한을 고치면 "사용자 지정"으로 고정되고,
+  두 칸을 비우면 자동으로 돌아간다. [PKG 저장] 때 사용자 지정 범위만 저장된다(stage14).
 """
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont
-from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QLabel, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QLabel, QSplitter, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from ap_pkg_matfit.domain.hardening import law_from_params
+from ap_pkg_matfit.domain.materials import ParameterSpec
+from ap_pkg_matfit.domain.search_bounds import SOURCE_KO, KeyBounds, auto_rule_text, check_bounds, key_bounds
 from ap_pkg_matfit.ui import theme
 
 RHO_SCALE = 1.0e9          # t/mm³ ↔ g/cm³(표시)
@@ -54,6 +60,11 @@ _DEFAULTS: tuple[tuple[str, Mapping[str, float]], ...] = (
                    "tens_strain": 0.03}),
 )
 _FALLBACK = {"rho": 2.0e-9, "nu": 0.3, "static_e": 1.0e4, "sigma_y": 100.0, "etan": 100.0, "tens_strain": 0.05}
+
+
+def _head(param: str) -> str:
+    """열 머리글에서 단위를 뺀 이름(예: "E", "Swift K")."""
+    return next(h for p, h, _s in COLUMNS if p == param).split(" [")[0]
 
 
 def default_props(material: str) -> Mapping[str, float]:
@@ -105,21 +116,61 @@ class MaterialTable(QWidget):
         self.extra_check.toggled.connect(self._show_extra)
         self.note.setWordWrap(True)
         theme.muted(self.note)
+        # 물성 표(왼쪽) | 탐색 범위 표(오른쪽): 세로 공간이 좁아 나란히 둔다. 범위 규칙은 제목 한 줄 + 툴팁.
+        self.bounds_title = QLabel("탐색 범위 — 자동: 초기값 ×0.5~×2 · 하한·상한을 고치면 사용자 지정 · 둘 다 비우면 자동")
+        self.bounds = theme.Table(["계수", "초기값", "하한", "상한", "범위"], "탐색할 계수가 없습니다(초기값을 넣으세요).")
+        self.bounds.setSelectionBehavior(QAbstractItemView.SelectItems)
+        self.bounds.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                    | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
+        tip = ("최적화 스터디는 첫 후보로 초기값을 평가하고 이 범위를 탐색합니다. 자동 = 초기값 ×0.5~×2(log 눈금), "
+               "Swift 몫 α는 ±0.3, 재료 모델 한계 안으로 자름. 동적 E가 비면 정적 E에서 탐색합니다. 하한·상한을 고치면 "
+               "사용자 지정(굵게)으로 고정되고, 두 칸을 비우면 자동으로 돌아갑니다. [PKG 저장] 때 저장됩니다.")
+        self.bounds_title.setToolTip(tip)
+        self.bounds.setToolTip(tip)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(6)
+        ll.addWidget(self.extra_check)
+        ll.addWidget(self.table, 1)
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(6)
+        rl.addWidget(self.bounds_title)
+        rl.addWidget(self.bounds, 1)
+        self.split = QSplitter(Qt.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(left)
+        self.split.addWidget(right)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 2)
+        self.split.setSizes([600, 400])                # 물성 표 : 탐색 범위 표 = 3 : 2(사용자가 끌어 바꿀 수 있다)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
-        lay.addWidget(self.extra_check)
-        lay.addWidget(self.table, 1)
+        lay.addWidget(self.split, 1)
         lay.addWidget(self.note)
         self._rows: list[tuple[str, str]] = []
         self._loading = False
+        self._specs: dict[str, ParameterSpec] = {}
+        self._manual: dict[str, tuple[float, float]] = {}
+        self._bound_keys: list[str] = []
+        self._derived: dict[str, str] = {}
         self.table.itemChanged.connect(self._edited)
+        self.bounds.itemChanged.connect(self._bound_edited)
 
     def _show_extra(self, on: bool) -> None:
         for p in EXTRA:
             self.table.setColumnHidden(2 + PARAMS.index(p), not on)
 
     # ---- 채우기
+    def set_bounds_context(self, specs: Mapping[str, ParameterSpec],
+                           manual: Mapping[str, tuple[float, float]]) -> None:
+        """재료 모델 파라미터(범위 규칙·한계)와 프로젝트의 사용자 지정 범위. `set_rows` 전에 부른다."""
+        self._specs = dict(specs)
+        self._manual = {k: (float(lo), float(hi)) for k, (lo, hi) in manual.items()}
+
     def set_rows(self, rows: Sequence[tuple[str, str]], baseline: Mapping[str, float]) -> None:
         """rows: (재료 키, 모델). 표에서 이미 고친 값은 유지하고, 새 행·새로 쓰는 칸만 기준값 → 기본값으로 채운다."""
         prev = self._current_text()
@@ -155,6 +206,7 @@ class MaterialTable(QWidget):
                     self.table.setItem(r, 2 + k, it)
         finally:
             self._loading = False
+        self.refresh_bounds()
 
     @staticmethod
     def _mark_default(it: QTableWidgetItem) -> None:
@@ -178,6 +230,7 @@ class MaterialTable(QWidget):
             it.setToolTip("")
         finally:
             self._loading = False
+        self.refresh_bounds()                           # 초기값을 고치면 자동 범위가 따라 바뀐다(다른 표라 바로 갱신)
 
     def _current_text(self) -> dict[tuple[str, str], tuple[str, bool]]:
         out: dict[tuple[str, str], tuple[str, bool]] = {}
@@ -240,3 +293,107 @@ class MaterialTable(QWidget):
             if mode == "plastic_erosion" and not has_erosion:
                 errs.append(f"{mat}: 탄소성+EROSION에는 파단 값(인장·압축) 중 하나 이상이 필요합니다")
         return vals, clear, errs
+
+    # ---- 탐색 범위
+    def _initial(self, r: int, p: str) -> float | None:
+        it = self.table.item(r, 2 + PARAMS.index(p))
+        text = it.text().strip() if it is not None and it.flags() & Qt.ItemIsEnabled else ""
+        try:
+            return float(text) if text else None
+        except ValueError:
+            return None
+
+    def key_bounds(self) -> dict[str, tuple[ParameterSpec, KeyBounds]]:
+        """표의 현재 초기값으로 계산한 탐색 범위 {키: (spec, 범위)}: 탐색 가능한 계수(고정 물성 제외)이고 초기값이 있는
+        칸. 빈 칸이어도 모델이 대신 쓰는 값이 있으면(동적 E ← 정적 E) 그 값을 초기값으로 넣는다."""
+        out: dict[str, tuple[ParameterSpec, KeyBounds]] = {}
+        self._derived: dict[str, str] = {}
+        for r, (mat, mode) in enumerate(self._rows):
+            if mode == "elastic":
+                continue                                   # 탄성 모드 재료는 탐색하지 않는다
+            for p in PARAMS:
+                spec = self._specs.get(p)
+                if spec is None or spec.role == "fixed" or not applicable(mode, p):
+                    continue
+                key = f"{mat}.{p}"
+                x0 = self._initial(r, p)
+                if x0 is None and spec.initial_from in PARAMS:
+                    x0 = self._initial(r, spec.initial_from)
+                    if x0 is not None:
+                        self._derived[key] = _head(spec.initial_from)
+                if x0 is None:
+                    continue
+                out[key] = (spec, key_bounds(spec, x0, self._manual.get(key)))
+        return out
+
+    def refresh_bounds(self) -> None:
+        kb = self.key_bounds()
+        self._loading = True
+        try:
+            self.bounds.setRowCount(0)
+            self._bound_keys = list(kb)
+            for r, (key, (spec, b)) in enumerate(kb.items()):
+                self.bounds.insertRow(r)
+                mat, _, p = key.partition(".")
+                unit = next(h for q, h, _s in COLUMNS if q == p).partition(" [")[2].rstrip("]")
+                x0 = "-" if b.initial is None else f"{b.initial:g}"
+                if key in self._derived:
+                    x0 += f" (= {self._derived[key]})"
+                cells = (f"{mat} {_head(p)}" + (f" [{unit}]" if unit else ""), x0, f"{b.lower:g}", f"{b.upper:g}",
+                         SOURCE_KO[b.source] + (f" {auto_rule_text(spec)}" if b.source == "auto" else ""))
+                errs = check_bounds(key, spec, b)
+                for c, text in enumerate(cells):
+                    it = QTableWidgetItem(text)
+                    if c not in (2, 3):
+                        it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                    if c in (1, 2, 3):
+                        it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    if b.source == "manual" and c in (2, 3, 4):
+                        f = QFont(it.font())
+                        f.setBold(True)
+                        it.setFont(f)
+                    if errs:
+                        it.setForeground(QBrush(QColor("#B42318")))
+                        it.setToolTip(" / ".join(errs))
+                    elif c == 1 and key in self._derived:
+                        it.setToolTip(f"값이 비어 있어 모델이 {self._derived[key]} 값을 씁니다. 이 값에서 탐색합니다.")
+                    elif c in (2, 3):
+                        it.setToolTip(f"모델 한계 {spec.lower:g} ~ {spec.upper:g}. 고치면 사용자 지정, 두 칸을 비우면 자동.")
+                    self.bounds.setItem(r, c, it)
+        finally:
+            self._loading = False
+
+    def _bound_edited(self, it: QTableWidgetItem) -> None:
+        if self._loading or it.column() not in (2, 3) or it.row() >= len(self._bound_keys):
+            return
+        r = it.row()
+        key = self._bound_keys[r]
+        lo_t = self.bounds.item(r, 2).text().strip()
+        hi_t = self.bounds.item(r, 3).text().strip()
+        if not lo_t and not hi_t:
+            self._manual.pop(key, None)                    # 두 칸을 비우면 자동
+        else:
+            cur = self.key_bounds().get(key)
+            try:
+                lo = float(lo_t) if lo_t else (cur[1].lower if cur else float("nan"))
+                hi = float(hi_t) if hi_t else (cur[1].upper if cur else float("nan"))
+            except ValueError:
+                QTimer.singleShot(0, self, self.refresh_bounds)   # 편집 중인 칸의 표를 신호 안에서 다시 만들지 않는다
+                return
+            self._manual[key] = (lo, hi)
+        QTimer.singleShot(0, self, self.refresh_bounds)   # 편집 중인 칸의 표를 신호 안에서 다시 만들지 않는다
+
+    def set_bound(self, key: str, lower: str, upper: str) -> None:
+        """테스트·자동화용: 하한·상한 칸 입력(빈 문자열 둘 = 자동으로)."""
+        r = self._bound_keys.index(key)
+        self.bounds.item(r, 2).setText(lower)
+        self.bounds.item(r, 3).setText(upper)
+
+    def manual_bounds(self) -> tuple[dict[str, tuple[float, float]], list[str]]:
+        """(저장할 사용자 지정 범위 {키: (하한, 상한)}, 오류). 표에 없는 키(값을 비운 계수)는 버린다."""
+        kb = self.key_bounds()
+        errs = [f"{k}{e}" for k, (spec, b) in kb.items() if b.source == "manual" for e in check_bounds("", spec, b)]
+        return {k: (b.lower, b.upper) for k, (_s, b) in kb.items() if b.source == "manual"}, errs
+
+    def materials(self) -> list[str]:
+        return [m for m, _md in self._rows]

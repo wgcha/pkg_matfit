@@ -11,7 +11,9 @@ from ap_pkg_matfit.application.publish_service import CurveOverlay, ReportData, 
 from ap_pkg_matfit.application.virtual_test_service import DesignStudyResult
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import AxisKind, CurveBand, CurveSeries, MetricSummary
+from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
+from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 
 FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
 _FIVE_UNITS = {"stiffness": U.STIFFNESS, "max_load": U.FORCE, "failure_energy": U.ENERGY,
@@ -288,6 +290,17 @@ def _kpis(st: StageReport) -> str:
     return ""
 
 
+def _search_table(sp: SearchSpace) -> str:
+    """키별 초기값·하한·상한·출처·눈금(동결 계획의 탐색 공간). 예전 계획은 초기값·출처가 없다(-)."""
+    n = len(sp.keys)
+    init = sp.initial if len(sp.initial) == n else (None,) * n
+    src = sp.sources if len(sp.sources) == n else ("",) * n
+    log = sp.log_mask()
+    rows = [(k, u, _cell(x0), _cell(lo), _cell(hi), SOURCE_KO.get(s, s or "-"), "log" if lg else "선형")
+            for k, u, x0, lo, hi, s, lg in zip(sp.keys, sp.units, init, sp.lower, sp.upper, src, log)]
+    return _table(("key", "unit", "초기값", "하한", "상한", "출처", "눈금"), rows, left=2)
+
+
 def _report_html(data: ReportData) -> str:
     h = _head(f"MatFit 리포트 {data.run_id}")
     if data.demo:
@@ -321,6 +334,11 @@ def _report_html(data: ReportData) -> str:
                                           for r in st.gate.reasons) + "</ul>")
         else:
             h.append('<p class="meta">게이트 결정 없음(미완료 단계)</p>')
+        if st.search is not None:
+            h.append("<h3>탐색 범위</h3>" + _search_table(st.search))
+        if st.search_notes:
+            h.append("<h3>탐색 범위 이동</h3><ul>" + "".join(f"<li>{_esc(n)}</li>" for n in st.search_notes)
+                     + "</ul>")
         if st.best is not None:
             h.append(f"<p>최적 후보 <code>{_esc(st.best.candidate_id)}</code> loss <b>{_cell(st.best.loss)}</b></p>")
             h.append(_table(("key", "value"), [(k, _cell(v)) for k, v in sorted(st.best.parameters.values)]))

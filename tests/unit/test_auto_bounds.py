@@ -1,0 +1,84 @@
+"""stage14: 초기값 기준 자동 탐색 범위 규칙과 최적화기 초기점."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from ap_pkg_matfit.domain.optimization import CandidateEvaluation, SearchSpace
+from ap_pkg_matfit.domain.search_bounds import check_bounds, key_bounds
+from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
+from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhs2Factory, AdaptiveLhsFactory
+from ap_pkg_matfit.plugins.optimizers.lhs_search import LhsSearchFactory
+
+SPECS = {s.name: s for s in PlasticErosion().parameters()}
+
+
+def test_ratio_rule_log_and_clipped():
+    b = key_bounds(SPECS["static_e"], 2.0e4)
+    assert (b.lower, b.upper, b.source, b.log) == (1.0e4, 4.0e4, "auto", True)
+    hi = key_bounds(SPECS["static_e"], 4.0e5)                 # 모델 한계 5e5로 자름
+    assert hi.upper == SPECS["static_e"].upper and hi.lower == 2.0e5
+    n = key_bounds(SPECS["swift_n"], 0.8)
+    assert n.lower == pytest.approx(0.4) and n.upper == SPECS["swift_n"].upper
+
+
+def test_fraction_rule_for_alpha():
+    b = key_bounds(SPECS["hs_weight"], 0.9)
+    assert (b.lower, b.upper, b.log) == (pytest.approx(0.6), 1.0, False)
+
+
+def test_no_initial_or_zero_falls_back_to_model_range():
+    for spec, x0 in ((SPECS["etan"], 0.0), (SPECS["sigma_y"], None)):
+        b = key_bounds(spec, x0)
+        assert (b.lower, b.upper, b.source) == (spec.lower, spec.upper, "model")
+
+
+def test_manual_wins_and_initial_outside_is_error():
+    b = key_bounds(SPECS["static_e"], 2.0e4, (1.0e3, 5.0e3))
+    assert (b.lower, b.upper, b.source) == (1.0e3, 5.0e3, "manual")
+    assert any("초기값" in e for e in check_bounds("emc.static_e", SPECS["static_e"], b))
+    assert not check_bounds("emc.static_e", SPECS["static_e"], key_bounds(SPECS["static_e"], 2.0e4))
+    over = key_bounds(SPECS["static_e"], 2.0e4, (1.0e4, 1.0e6))
+    assert any("한계" in e for e in check_bounds("k", SPECS["static_e"], over))
+
+
+SPACE0 = SearchSpace(("a.e", "a.w"), (1.0e4, 0.6), (4.0e4, 1.0), ("MPa", "1"), (1e2, 0.0), (5e5, 1.0),
+                     initial=(2.0e4, 0.9), log_scale=(True, False), sources=("auto", "auto"))
+
+
+def _ce(c, loss=1.0):
+    return CandidateEvaluation(c.candidate_id, c.stage_id, c.parameters, (), (), "evaluated", loss)
+
+
+@pytest.mark.parametrize("factory", [LhsSearchFactory(), AdaptiveLhsFactory(), AdaptiveLhs2Factory()])
+def test_first_candidate_is_initial_and_restore_identical(factory):
+    opt = factory.create(SPACE0, 7, 8, "s1")
+    first = opt.ask(3)
+    assert first[0].parameters.as_dict() == {"a.e": 2.0e4, "a.w": 0.9}
+    for c in first[1:]:
+        p = c.parameters.as_dict()
+        assert 1.0e4 <= p["a.e"] <= 4.0e4 and 0.6 <= p["a.w"] <= 1.0
+    opt.tell([_ce(c) for c in first])
+    st = opt.snapshot()
+    assert json.loads(st.payload_json)["space"]["initial"] == [2.0e4, 0.9]
+    again = factory.restore(st)
+    assert [c.parameters for c in again.ask(8)] == [c.parameters for c in opt.ask(8)]
+
+
+def test_log_scale_centres_box_on_initial():
+    """log 눈금 ×0.5~×2 상자: 표본의 log 평균이 초기값 근처(선형이면 1.25배 쪽으로 치우친다)."""
+    sp = SearchSpace(("a.e",), (1.0e4,), (4.0e4,), ("MPa",), initial=(2.0e4,), log_scale=(True,))
+    xs = [c.parameters.as_dict()["a.e"] for c in LhsSearchFactory().create(sp, 3, 400, "s").ask(400)]
+    assert 10 ** np.mean(np.log10(xs)) == pytest.approx(2.0e4, rel=0.02)
+
+
+def test_old_space_without_new_fields_unchanged():
+    old = SearchSpace(("a.x",), (1.0,), (100.0,), ("-",))
+    raw = json.loads(LhsSearchFactory().create(old, 1, 4, "s").snapshot().payload_json)["space"]
+    assert "initial" not in raw and "log_scale" not in raw
+    xs = [c.parameters.as_dict()["a.x"] for c in LhsSearchFactory().create(old, 1, 4, "s").ask(4)]
+    rng = np.random.default_rng(1)
+    u = (rng.permutation(4) + rng.random(4)) / 4
+    assert xs == list(1.0 + u * 99.0)                     # lhs_search@1: 선형 그대로(비트 동일)

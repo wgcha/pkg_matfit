@@ -456,7 +456,16 @@ class ModelPage(QWidget):
         vals, clear, errs = self.material_table.values()
         if errs:
             raise ValueError("재료 물성: " + " / ".join(errs[:3]))
-        self._app.project_service.update_baseline(vals, clear)
+        bounds, berrs = self.material_table.manual_bounds()
+        if berrs:
+            raise ValueError("탐색 범위: " + " / ".join(berrs[:3]))
+        ps = self._app.project_service
+        ps.update_baseline(vals, clear)
+        # 사용자 지정 범위: 이 표의 재료는 표 기준으로 바꾸고, 다른 재료(다른 패키지)의 지정은 그대로 둔다
+        shown = set(self.material_table.materials())
+        keep = {k: b for k, b in ps.load().manual_bounds().items() if k.partition(".")[0] not in shown}
+        keep.update(bounds)
+        ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())])
         self._pkg_dirty = False
 
     def save_package(self) -> bool:
@@ -464,7 +473,8 @@ class ModelPage(QWidget):
         try:
             self._apply_package()
         except Exception as e:  # noqa: BLE001
-            self.pkg_message.setText(describe_error(e))
+            # 표 입력 오류(ValueError)는 내용만 보여 준다("INTERNAL: ValueError:" 접두 없이)
+            self.pkg_message.setText(str(e) if type(e) is ValueError else describe_error(e))
             theme.set_tone(self.pkg_message, "danger")
             return False
         self.reload_project()
@@ -490,7 +500,9 @@ class ModelPage(QWidget):
         else:
             rows = self.package_editor.material_rows()
         try:
-            base = self._app.project_service.load().baseline.as_dict()
+            m = self._app.project_service.load()
+            base = m.baseline.as_dict()
+            self.material_table.set_bounds_context(self._app.project_service.material_specs(), m.manual_bounds())
         except Exception:  # noqa: BLE001
             base = {}
         self.material_table.set_rows(rows, base)

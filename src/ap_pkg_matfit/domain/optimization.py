@@ -1,10 +1,13 @@
 """최적화 DTO·Protocol·후보 손실 집계."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol, Sequence
 
+import numpy as np
+
 from .errors import ErrorCode
+from .hashing import OMIT_DEFAULT
 from .materials import ParameterSet
 
 if TYPE_CHECKING:
@@ -21,6 +24,37 @@ class SearchSpace:
     units: tuple[str, ...]
     hard_lower: tuple[float, ...] = ()   # 비면 lower와 같음(재료 ParameterSpec 범위; 확장 상한)
     hard_upper: tuple[float, ...] = ()
+    # 초기값 기준 탐색(stage14). 비면 예전 동작(초기점 없음·예전 log 규칙). 기본값이면 JSON·해시에서 빠진다.
+    initial: tuple[float, ...] = field(default=(), metadata={OMIT_DEFAULT: True})    # 첫 후보 = 초기값 점
+    log_scale: tuple[bool, ...] = field(default=(), metadata={OMIT_DEFAULT: True})   # 차원별 log 눈금
+    sources: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})      # auto|manual|model(기록용)
+    # 물리 스케일 재중심(stage15) 변수 종류(ParameterSpec.scale_kind). 비면 재중심 안 함.
+    kinds: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+
+    @classmethod
+    def from_jsonable(cls, s: dict) -> "SearchSpace":
+        """최적화기 상태(snapshot)의 `space`를 되읽는다(예전 상태에는 새 필드가 없다)."""
+        return cls(tuple(s["keys"]), tuple(float(v) for v in s["lower"]), tuple(float(v) for v in s["upper"]),
+                   tuple(s["units"]), tuple(float(v) for v in s.get("hard_lower", ())),
+                   tuple(float(v) for v in s.get("hard_upper", ())),
+                   tuple(float(v) for v in s.get("initial", ())), tuple(bool(v) for v in s.get("log_scale", ())),
+                   tuple(str(v) for v in s.get("sources", ())), tuple(str(v) for v in s.get("kinds", ())))
+
+    def log_mask(self) -> tuple[bool, ...]:
+        """차원별 log 눈금: `log_scale`이 있으면 그것(하한 > 0일 때만), 없으면 예전 규칙(하한 > 0, 상한/하한 ≥ 10)."""
+        if len(self.log_scale) == len(self.keys):
+            return tuple(bool(f) and lo > 0 for f, lo in zip(self.log_scale, self.lower))
+        return tuple(lo > 0 and hi >= 10.0 * lo for lo, hi in zip(self.lower, self.upper))
+
+
+def with_initial(space: SearchSpace, samples: "np.ndarray") -> "np.ndarray":
+    """`space.initial`이 있으면 첫 표본을 초기값 점으로 바꾼다(초기값을 반드시 평가). 없으면 그대로."""
+    if len(space.initial) != len(space.keys) or len(samples) == 0:
+        return samples
+    out = samples.copy()
+    out[0] = np.clip(np.asarray(space.initial, dtype=np.float64),
+                     np.asarray(space.lower, dtype=np.float64), np.asarray(space.upper, dtype=np.float64))
+    return out
 
 
 @dataclass(frozen=True, slots=True)
