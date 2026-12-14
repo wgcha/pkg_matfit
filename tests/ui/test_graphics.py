@@ -77,3 +77,29 @@ def test_auto_monitor_flowchart_convergence_and_pick(make_window, project, pump)
     rep = win.pages["report"]
     assert pump(lambda: rep.run_id == rid and rep.kpi_cards[0].value.text() != "-", 15.0)
     assert rep.demo_banner.isVisibleTo(rep) and rep.stepper.states[0] == "current"
+
+
+def test_monitor_shows_search_shift_line_per_stage(make_window, project):
+    """adaptive_lhs@3 탐색 범위 이동 기록(SEARCH_SHIFTED)은 단계별 최근 한 줄로 보이고, 새 실행이면 지운다."""
+    from ap_pkg_matfit.application.events import MessageCode, RunEvent
+
+    win = make_window(project.app())
+    panel = win.pages["auto"].panel
+    panel.set_run("r1")
+    assert not panel.search_label.isVisibleTo(panel)
+
+    def ev(seq, stage, detail):
+        return RunEvent("r1", seq, "", stage, None, "running", 1, 10, MessageCode.SEARCH_SHIFTED, detail)
+
+    panel.on_event(ev(1, "static_fit", "범위 이동 1단계: die.static_e ×2.5 (강성 비 2.5) — 새 중심 확인 평가"))
+    panel.on_event(ev(2, "static_fit", "범위 이동 채택(ρ 1.00): 실측 지수 강성 1"))
+    panel.on_event(ev(3, "impact_fit", "범위 유지: 초기점 예측 최적이 상자 안쪽 절반 안(최대 충격력 비 1.02)"))
+    text = panel.search_label.text()
+    assert panel.search_label.isVisibleTo(panel)
+    assert "static_fit: 범위 이동 1단계" in text and "→ 범위 이동 채택" in text and "impact_fit: 범위 유지" in text
+    for i in range(3):
+        panel.on_event(ev(4 + i, "static_fit", f"DOE {i + 1}라운드 끝"))
+    assert "1단계" not in panel.search_label.text()                      # 단계별 최근 3개만
+    assert "탐색 범위" in panel.log.toPlainText()
+    panel.set_run("r2")
+    assert not panel.search_label.isVisibleTo(panel) and panel.search_label.text() == ""

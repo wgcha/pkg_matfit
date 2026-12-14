@@ -28,6 +28,8 @@ class SearchSpace:
     initial: tuple[float, ...] = field(default=(), metadata={OMIT_DEFAULT: True})    # 첫 후보 = 초기값 점
     log_scale: tuple[bool, ...] = field(default=(), metadata={OMIT_DEFAULT: True})   # 차원별 log 눈금
     sources: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})      # auto|manual|model(기록용)
+    # 물리 스케일 재중심(stage15) 변수 종류(ParameterSpec.scale_kind). 비면 재중심 안 함.
+    kinds: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     @classmethod
     def from_jsonable(cls, s: dict) -> "SearchSpace":
@@ -36,7 +38,7 @@ class SearchSpace:
                    tuple(s["units"]), tuple(float(v) for v in s.get("hard_lower", ())),
                    tuple(float(v) for v in s.get("hard_upper", ())),
                    tuple(float(v) for v in s.get("initial", ())), tuple(bool(v) for v in s.get("log_scale", ())),
-                   tuple(str(v) for v in s.get("sources", ())))
+                   tuple(str(v) for v in s.get("sources", ())), tuple(str(v) for v in s.get("kinds", ())))
 
     def log_mask(self) -> tuple[bool, ...]:
         """차원별 log 눈금: `log_scale`이 있으면 그것(하한 > 0일 때만), 없으면 예전 규칙(하한 > 0, 상한/하한 ≥ 10)."""
