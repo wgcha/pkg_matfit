@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt
 
 from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
 from ap_pkg_matfit.ui.pages.monitor_page import CONFIRM_TEXT
-from ap_pkg_matfit.ui.pages.stage_page import C_EVALS, C_FROM, C_KEYS
+from ap_pkg_matfit.ui.pages.stage_page import C_EVALS, C_KEYS
 from tests.fixtures.make_project import make_project
 from tests.ui.conftest import BUDGETS
 from tests.ui.test_ui_smoke import run_worker_thread, submit_auto
@@ -217,7 +217,7 @@ def test_stage_tab_parallel_save_validates(make_window, project):
     assert page.verdict.text() == "검증 통과" and not hasattr(page, "load_btn") and page.save_btn.text() == "저장"
     page.table.item(0, C_KEYS).setText("die.static_e")
     page.table.item(1, C_KEYS).setText("emc.static_e")
-    page.table.item(1, C_FROM).setText("")
+    assert page.set_lock_from(1, "")
     page.set_parallel(1, True)
     assert page.model.waves() == (0, 0) and page.wave_label.text().endswith("Wave 1개")
     assert [n.column for n in page.wave_chart.nodes][:2] == [0, 0]

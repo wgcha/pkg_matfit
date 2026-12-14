@@ -122,3 +122,46 @@ def test_shared_dataset_badge_in_case_and_condition_tables(make_window, project)
     r = cond.row_of("bend_a_front_p2")
     assert "원본 데이터 공유" in cond.table.item(r, 0).text()
     assert cond.table.item(r, 0).data(0x0100) == "bend_a_front_p2"
+
+
+# ---------------------------------------------------------------- 10. Lock 참조 콤보·고정 키 표시·규칙 일치
+
+def test_lock_reference_combo_shows_locked_keys_and_matches_compiler(make_window, project):
+    from PySide6.QtWidgets import QComboBox
+
+    from ap_pkg_matfit.ui.pages.stage_page import C_FROM, C_KEYS
+    from tests.fixtures.make_project import submit_and_run
+
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.choose(project.recipe_path)
+    combo = page.table.cellWidget(1, C_FROM)
+    assert isinstance(combo, QComboBox)
+    assert [combo.itemData(k) for k in range(combo.count())] == ["", "static_fit.static_properties"]
+    assert combo.currentData() == "static_fit.static_properties"
+    assert page.locked_keys(1) == ("die.static_e", "emc.static_e")
+    assert "die.static_e" in combo.toolTip() and "emc.static_e" in combo.toolTip()
+    first = page.table.cellWidget(0, C_FROM)
+    assert [first.itemData(k) for k in range(first.count())] == [""]          # 첫 Stage는 참조할 Lock 없음
+    # Lock으로 받은 키를 다시 탐색하면: 화면 검사와 컴파일러가 같은 판정(오류)
+    page.table.item(1, C_KEYS).setText("emc.dynamic_e, emc.static_e")
+    assert "emc.static_e" in page.key_problems().get(1, {})
+    assert "Lock" in page.key_problems()[1]["emc.static_e"]
+    page.save_path.setText("recipes/lock_overlap.yaml")
+    assert not page.save_and_validate()
+    issues = app.run_service.validate_recipe("recipes/lock_overlap.yaml", None)
+    assert any(i.severity == "error" and "emc.static_e" in (i.path + i.message) for i in issues), issues
+    # Lock 출력 이름을 바꾸면 참조 목록이 따라간다
+    page.table.item(1, C_KEYS).setText("emc.dynamic_e")
+    page.table.item(0, 7).setText("props")
+    combo = page.table.cellWidget(1, C_FROM)
+    assert "static_fit.props" in [combo.itemData(k) for k in range(combo.count())]
+    assert page.set_lock_from(1, "static_fit.props") and page.model.rows[1].lock_from == "static_fit.props"
+    # 실행 뒤에는 확정 값이 툴팁에 보인다
+    page.table.item(0, 7).setText("static_properties")
+    assert page.set_lock_from(1, "static_fit.static_properties")
+    submit_and_run(app, project.recipe_path)
+    page.picker.choose(project.recipe_path)
+    tip = page.table.cellWidget(1, C_FROM).toolTip()
+    assert "고정 값" in tip and "die.static_e =" in tip, tip

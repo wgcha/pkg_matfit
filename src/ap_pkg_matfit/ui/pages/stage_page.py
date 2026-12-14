@@ -262,7 +262,7 @@ class StagePage(QWidget):
 
     def key_problems(self) -> dict[int, dict[str, str]]:
         """행 → {탐색 키: 이유}: 지금 PKG 재료 × 재료 모델 파라미터에 없거나 이 Stage에서 탐색할 수 없는 키.
-        Lock 다음 단계는 Lock 참조 Stage의 키(고정돼 넘어오는 값)도 허용한다(컴파일 검사와 같은 규칙)."""
+        Lock 참조 Stage의 키(고정돼 넘어오는 값)는 다시 탐색할 수 없다(컴파일러 KEY_OVERLAP과 같은 규칙)."""
         cache: dict[str, dict[str, object]] = {}
 
         def opts(role: str) -> dict[str, object]:
@@ -286,9 +286,11 @@ class StagePage(QWidget):
             bad: dict[str, str] = {}
             for k in r.material_keys:
                 spec = o.get(k)
-                if spec is None:
+                if k in locked:            # 컴파일러 KEY_OVERLAP과 같은 규칙: Lock으로 받은 키는 다시 탐색할 수 없다
+                    bad[k] = f"Lock {r.lock_from}으로 고정된 키(탐색 불가)"
+                elif spec is None:
                     bad[k] = "PKG 재료·재료 모델에 없음"
-                elif not spec.enabled and k not in locked:  # type: ignore[attr-defined]
+                elif not spec.enabled:  # type: ignore[attr-defined]
                     bad[k] = spec.reason  # type: ignore[attr-defined]
             if bad:
                 out[i] = bad
@@ -516,7 +518,7 @@ class StagePage(QWidget):
         t.setRowCount(len(self.model.rows))
         for i, r in enumerate(self.model.rows):
             for c, v in ((C_ID, r.stage_id), (C_CASES, ", ".join(r.cases)), (C_KEYS, ", ".join(r.material_keys)),
-                         (C_LOCK, r.lock_output), (C_FROM, r.lock_from)):
+                         (C_LOCK, r.lock_output)):
                 it = QTableWidgetItem(v)
                 if c in (C_CASES, C_KEYS):            # 직접 입력 대신 [케이스·피팅 키 고르기]
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
@@ -537,6 +539,7 @@ class StagePage(QWidget):
                 ex.model().item(1).setEnabled(False)       # 첫 Stage는 병렬 불가
             t.setCellWidget(i, C_EXEC, ex)
             t.setCellWidget(i, C_CONFIRM, self._combo(LOCK_MODES, r.lock_confirmation))
+            t.setCellWidget(i, C_FROM, self._lock_combo(i, r.lock_from))
         for i in range(t.rowCount()):
             t.setRowHeight(i, 42)
         self._loading = False
@@ -575,7 +578,8 @@ class StagePage(QWidget):
                 spin.setToolTip(f"권장: max(12, 변수 {len(keys)}개 × 10) = {suggested_evaluations(len(keys))}회. "
                                 "적응형 LHS는 이 횟수를 1/2 → 1/4 → 1/4 라운드로 나눕니다.")
             r.lock_output = txt(C_LOCK)
-            r.lock_from = txt(C_FROM)
+            fw = t.cellWidget(i, C_FROM)
+            r.lock_from = str(fw.currentData() or "") if fw is not None else txt(C_FROM)
             test = t.cellWidget(i, C_TEST)
             if test is not None:
                 new = str(test.currentData())
@@ -610,6 +614,7 @@ class StagePage(QWidget):
     def _item_changed(self, _item) -> None:  # noqa: ANN001
         if not self._loading:
             self.sync_from_table()
+            self._refresh_lock_combos()
             self._refresh_preview()
             self._mark_dirty()
             self.mark_unknown_keys()
@@ -617,8 +622,97 @@ class StagePage(QWidget):
     def _widget_changed(self, *_a) -> None:  # noqa: ANN002
         if not self._loading:
             self.sync_from_table()
+            self._refresh_lock_combos()
             self._refresh_preview()
             self._mark_dirty()
+            self.mark_unknown_keys()
+
+    # ---- Lock 참조(앞 Stage의 Lock 출력 중에서 고른다)
+    def lock_choices(self, i: int) -> list[str]:
+        """행 i가 참조할 수 있는 Lock: 앞 Stage들의 `<Stage ID>.<Lock 출력>`."""
+        return [f"{r.stage_id}.{r.lock_output}" for r in self.model.rows[:i] if r.stage_id and r.lock_output]
+
+    def _lock_combo(self, i: int, current: str) -> QComboBox:
+        c = QComboBox()
+        c.addItem("없음", "")
+        for ref in self.lock_choices(i):
+            c.addItem(ref, ref)
+        if current and c.findData(current) < 0:          # project: 참조 등 목록 밖 값은 그대로 보존
+            c.addItem(f"{current} (앞 Stage 아님)", current)
+        c.setCurrentIndex(max(0, c.findData(current)))
+        c.setToolTip(self.lock_tooltip(i, current))
+        c.currentIndexChanged.connect(self._widget_changed)
+        return c
+
+    def _refresh_lock_combos(self) -> None:
+        """Stage ID·Lock 출력·순서가 바뀌면 Lock 참조 목록을 다시 채운다(고른 값 유지)."""
+        was = self._loading
+        self._loading = True
+        try:
+            for i, r in enumerate(self.model.rows):
+                old = self.table.cellWidget(i, C_FROM)
+                want = ["", *self.lock_choices(i)]
+                have = [old.itemData(k) for k in range(old.count())] if isinstance(old, QComboBox) else None
+                if have is not None and have[:len(want)] == want:
+                    old.setToolTip(self.lock_tooltip(i, r.lock_from))
+                    continue
+                self.table.setCellWidget(i, C_FROM, self._lock_combo(i, r.lock_from))
+        finally:
+            self._loading = was
+
+    def locked_keys(self, i: int) -> tuple[str, ...]:
+        """행 i의 Lock 참조가 고정해 넘기는 키(앞 Stage의 피팅 키)."""
+        r = self.model.rows[i]
+        src = next((x for x in self.model.rows[:i] if r.lock_from and f"{x.stage_id}.{x.lock_output}" == r.lock_from),
+                   None)
+        return tuple(src.material_keys) if src is not None else ()
+
+    def _lock_values(self, ref: str) -> dict[str, float]:
+        """참조 Lock의 확정 값(있으면): project: 파일 또는 마지막 실행의 그 Stage locked_material.json."""
+        import json
+        from pathlib import Path
+
+        from ap_pkg_matfit.domain.materials import LockedMaterialSet
+
+        root = Path(self._app.project_root)
+        files: list[Path] = []
+        if ref.startswith("project:"):
+            files = [root / ref[len("project:"):].partition("#")[0]]
+        else:
+            sid = ref.partition(".")[0]
+            idx = next((k for k, x in enumerate(self.model.rows) if x.stage_id == sid), None)
+            runs = root / "runs"
+            if idx is not None and runs.is_dir():
+                files = sorted(runs.glob(f"*/results/stage{idx + 1}/locked_material.json"), reverse=True)
+        for f in files:
+            try:
+                lock = LockedMaterialSet.from_json(json.loads(f.read_text(encoding="utf-8")))
+            except Exception:  # noqa: BLE001 - 표시는 보조
+                continue
+            if ref.startswith("project:") or f"{lock.stage_id}.{lock.output_name}" == ref:
+                return {k: v for k, v in lock.values.as_dict().items() if k in lock.keys}
+        return {}
+
+    def lock_tooltip(self, i: int, ref: str) -> str:
+        if not ref:
+            return "앞 Stage의 Lock 출력을 고르면 그 피팅 키를 확정 값으로 고정해 받습니다(이 Stage에서는 탐색하지 않음)."
+        keys = self.locked_keys(i) if i < len(self.model.rows) else ()
+        vals = self._lock_values(ref)
+        if vals:
+            body = ", ".join(f"{k} = {v:.6g}" for k, v in sorted(vals.items()))
+            return f"Lock {ref} 고정 값(읽기 전용, 마지막 확정): {body}"
+        if keys:
+            return f"Lock {ref} 고정 키(읽기 전용): {', '.join(keys)} — 값은 실행에서 앞 Stage가 확정합니다."
+        return f"Lock {ref}"
+
+    def set_lock_from(self, i: int, ref: str) -> bool:
+        """Lock 참조 콤보 선택(시험·캡처용 공개 진입점). 목록에 없으면 False."""
+        c = self.table.cellWidget(i, C_FROM)
+        k = c.findData(ref) if isinstance(c, QComboBox) else -1
+        if k < 0:
+            return False
+        c.setCurrentIndex(k)
+        return True
 
     def _mark_dirty(self) -> None:
         """편집 뒤: 버튼 옆 배지를 '저장 안 됨'으로(검증은 [저장]·[이 계획으로 실행] 때 자동)."""
