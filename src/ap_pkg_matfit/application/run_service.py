@@ -12,7 +12,6 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.rig import RigScene
-from ap_pkg_matfit.domain.rig_surface import boundary_scene
 
 from ._codec import decode
 from ._snapshot import load_plan, run_dir, write_snapshot
@@ -74,7 +73,9 @@ class RunService:
     def __init__(self, registry: Registry, files: ProjectFiles, store: RunStore, catalog: ProfileCatalog,
                  recipes: RecipeReader, project_service: ProjectService, clock: Clock,
                  default_profile: str | None = None, launcher: WorkerLauncher | None = None,
-                 project_root: str = "") -> None:
+                 project_root: str = "", links: object | None = None) -> None:
+        # links: RecipeLinkService(연결 종류 → 확정 서비스). 컴파일러의 시험 레시피 연결 검사가 쓴다.
+        self._links = links
         self._registry = registry
         self._files = files
         self._store = store
@@ -100,10 +101,8 @@ class RunService:
         recipe, sha = self._recipes.read(request.recipe_path)
         profile = self._profile(recipe, request.profile_id)
         project = self._projects.load()
-        chit = self._projects.chit_services() if hasattr(self._projects, "chit_services") else None
-        recipes_svc = chit[1] if chit else None
-        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files,
-                                  getattr(recipes_svc, "current_rig_config", None))
+        services = getattr(self._links, "services", None) or {}
+        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services)
         plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode=request.mode, case_ids=request.case_ids)
         self._last_warnings = compiler.warnings
         verify = self._verify_profile(profile, request)
@@ -226,7 +225,8 @@ class RunService:
         plan_hash = self._files.read_json(f"{run_dir(str(run_id))}/snapshot/plan.json")["plan_hash"]  # type: ignore[index]
         plan = load_plan(self._files, self._registry, self._catalog, str(run_id), str(plan_hash))
         from .package_import import package_mesh_loader
-        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.rig_recipe_map(),
+        from .recipe_links import link_for
+        builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.link_snapshots(),
                                package_mesh=package_mesh_loader(self._files))
         for st in plan.stages:
             for case in st.cases:
@@ -237,10 +237,9 @@ class RunService:
                 order = np.argsort(m.node_ids)
                 idx = order[np.searchsorted(m.node_ids, m.elements, sorter=order)]
                 parts = tuple((p.part_id, p.name, p.role, p.material) for p in m.parts)
-                recipe = builder.recipe_for(case)
-                scene = None
-                if recipe is not None:
-                    scene = boundary_scene(None, [p.pid for p in recipe.rig_parts], parts=recipe.rig_parts)
+                snapshot = builder.snapshot_for(case)
+                link = link_for(case)
+                scene = link.preview_scene(snapshot) if snapshot is not None and link is not None else None
                 return ModelPreview(model_id, np.array(m.nodes), idx.astype(np.int64),
                                     np.array(m.element_part_ids), parts, scene)
         raise MatfitError(ErrorCode.NOT_FOUND, f"모델 없음: {model_id}")

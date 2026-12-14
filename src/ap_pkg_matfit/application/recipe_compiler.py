@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
-from ap_pkg_matfit.domain.chit_spec import RigRecipe, package_geometry_hash
+from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes, validate_setup,
+    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.materials import (
@@ -24,13 +25,8 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts
+from .recipe_links import RECIPE_LINKS, CompileScope, LinkEnv, link_for
 from .registry import Registry
-from .bend_recipes import BEND_TESTS, load_bend_recipe
-from .bend_recipes import mismatch as bend_mismatch
-from .rig_recipes import CHIT_TEST_ID, load_recipe, rig_config_change
-from .rig_service import rig_json_path
-
-LSDYNA_SOLVER_REF = "lsdyna@1"
 
 VALIDATION_STAGE_ID = "validation"
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`)
@@ -117,15 +113,20 @@ class RunPlan:
     plugin_refs: tuple[str, ...]
     app_build: str
     material_modes: tuple[tuple[str, str], ...] = ()
-    rig_recipes: tuple[RigRecipe, ...] = ()            # impact.chit@1 케이스의 확정 시험 레시피(recipe_hash 정렬)
+    rig_recipes: tuple[RigRecipe, ...] = ()            # 시험기 레시피 연결("rig") 케이스의 확정 스냅샷(recipe_hash 정렬)
     # GPU 프로필 최적화의 확정 카드 LS-DYNA 검증 프로필(없으면 검증 안 함). 기본값이면 해시에서 빠진다.
     verify_profile: ExecutionProfile | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
     def plan_hash(self) -> str:
         return content_hash(self)
 
-    def rig_recipe_map(self) -> dict[str, RigRecipe]:
-        return {r.recipe_hash: r for r in self.rig_recipes}
+    def link_snapshots(self) -> dict[str, Any]:
+        """모델을 스냅샷에서 만드는 시험 레시피 연결(`RecipeLink.plan_field`)의 확정 스냅샷, 키 recipe_hash."""
+        out: dict[str, Any] = {}
+        for link in RECIPE_LINKS.all():
+            if link.plan_field:
+                out.update((r.recipe_hash, r) for r in getattr(self, link.plan_field, ()))
+        return out
 
 
 def _single_code(issues: Sequence[Issue]) -> ErrorCode:
@@ -135,82 +136,23 @@ def _single_code(issues: Sequence[Issue]) -> ErrorCode:
 
 class RecipeCompiler:
     def __init__(self, registry: Registry, project: ProjectManifest, catalog: ProfileCatalog,
-                 files: ProjectFiles, rig_config=None) -> None:  # noqa: ANN001
-        # rig_config: rig_id → 지금 시험기 설정(RigConfig | None). 있으면 확정 뒤 시험기 설정 변경을 오류로 본다.
-        self._rig_config = rig_config
+                 files: ProjectFiles, link_services: Mapping[str, object] | None = None) -> None:
+        # link_services: 시험 레시피 연결 종류 → 확정 서비스(예: "rig" → RigRecipeService). 있으면 연결 검사가
+        # 서비스 상태(예: 확정 뒤 시험기 설정 변경)도 오류로 본다(`RecipeLink.check_compile`).
+        self._link_services = dict(link_services or {})
         self._reg = registry
         self._project = project
         self._catalog = catalog
         self._files = files
         self.warnings: tuple[Issue, ...] = ()       # 마지막 compile의 경고(오류 아님)
 
-    def _chit_recipe(self, c: CaseSpec, package: PackageSpec | None, profile: ExecutionProfile,
-                     bad, warn) -> RigRecipe | None:  # noqa: ANN001
-        """impact.chit@1 케이스의 확정 시험 레시피 검사(계약 §Q5-3). 오류 경로 `cases.<id>.test_recipe`."""
-        path = f"cases.{c.case_id}.test_recipe"
-        if not c.test_recipe_id or not c.test_recipe_hash:
-            return None             # 누락·형식은 시험 정의 validate가 보고한다
-        try:
-            r = load_recipe(self._files, c.test_recipe_id, c.test_recipe_hash)
-        except MatfitError as e:
-            code = ErrorCode.NOT_FOUND if e.code == ErrorCode.NOT_FOUND else e.code
-            bad(path, f"케이스 {c.case_id}: 확정 시험 레시피를 쓸 수 없다: {e.message}", code)
-            return None
-        if package is not None and package_geometry_hash(package) != r.package_geometry_hash:
-            bad(path, f"케이스 {c.case_id}: 패키지 {package.package_id} 형상이 시험 레시피 {r.recipe_id} "
-                      f"확정 때와 다르다(레시피 재확정 필요)")
-        why = rig_config_change(self._rig_config(r.rig.rig_id), r.rig) if self._rig_config else None
-        if why is not None:
-            bad(path, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 재확정 필요")
-        if c.orientation != r.chit.side:
-            bad(path, f"케이스 {c.case_id}: orientation {c.orientation} ≠ 시험 레시피 side {r.chit.side}")
-        rel = rig_json_path(r.rig.rig_id)
-        cur = None
-        if self._files.exists(rel):
-            data = self._files.read_json(rel)
-            cur = data.get("model", {}).get("sha256") if isinstance(data, dict) else None
-        # 전역 라이브러리 참조 rig는 프로젝트 rig.json이 없다(라이브러리 항목은 덮어쓰지 않으므로 비교 생략)
-        if self._files.exists(rel) and cur != r.rig.rig_sha256:
-            warn("chit.rig_changed", f"케이스 {c.case_id}: 시험 레시피 {r.recipe_id}의 rig 원본 해시가 현재 "
-                                     f"{r.rig.rig_id} rig.json과 다르다(스냅샷으로 진행)")
-        if not r.rig_has_mesh:
-            if profile.solver_ref == LSDYNA_SOLVER_REF:
-                bad(path, f"케이스 {c.case_id}: 시험기 메쉬 없음 — LS-DYNA 실행 불가(rig {r.rig.rig_id})")
-            else:
-                warn("chit.rig_mesh_missing", f"케이스 {c.case_id}: 시험기 메쉬 없음 — {profile.solver_ref}로만 "
-                                              f"진행(LS-DYNA 실행 불가)")
-        return r
-
-    def _bend_recipe(self, c: CaseSpec, package: PackageSpec | None, mesh, mode: str,  # noqa: ANN001
-                     bad, warn) -> None:  # noqa: ANN001
-        """bending.* 케이스의 확정 굽힘 시험 레시피 검사(단계 13). 연결이 없으면 최적화(recipe)에서 경고만 낸다."""
-        path = f"cases.{c.case_id}.bend_recipe"
-        if not c.bend_recipe_id or not c.bend_recipe_hash:
-            if mode == "recipe":
-                warn("bend.recipe_unlinked", f"케이스 {c.case_id}: 확정 시험 레시피에 연결되지 않았다"
-                                             f"(3점굽힘 탭에서 [시험 레시피 확정] 후 연결 권장)")
-            return
-        try:
-            r = load_bend_recipe(self._files, c.bend_recipe_id, c.bend_recipe_hash)
-        except MatfitError as e:
-            bad(path, f"케이스 {c.case_id}: 확정 굽힘 시험 레시피를 쓸 수 없다: {e.message}", e.code)
-            return
-        why = bend_mismatch(self._reg, r, c, package, mesh)
-        if why is not None:
-            msg = f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id}@{r.recipe_hash[:8]} 다시 확정 필요"
-            if mode == "recipe":
-                bad(path, msg)
-            else:                   # [모델 생성]은 조건을 고친 뒤 다시 확정하기 전 단계라 막지 않는다
-                warn("bend.recipe_changed", msg)
-
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe", "model_only"] = "recipe",
                 case_ids: Sequence[str] = ()) -> RunPlan:
         issues: list[Issue] = []
         warnings: list[Issue] = []
-        rig_recipes: dict[str, RigRecipe] = {}
-        chit_checked: set[str] = set()
-        bend_checked: set[str] = set()
+        link_snaps: dict[str, dict[str, Any]] = {}     # 연결 종류 → recipe_hash → 플랜에 실을 스냅샷
+        link_checked: set[str] = set()
 
         def bad(path: str, msg: str, code: ErrorCode = ErrorCode.INVALID_INPUT) -> None:
             issues.append(Issue(code, path, msg))
@@ -270,6 +212,9 @@ class RecipeCompiler:
                 for i in e.issues or (Issue(e.code, "baseline", e.message),):
                     bad(f"baseline.{i.path}", i.message, i.code)
 
+        scope = CompileScope(LinkEnv(self._files, reg, self._project, self._link_services), package, mesh, profile,
+                             mode, bad, warn)
+
         def resolve_case(cid: str, path: str) -> CaseSpec | None:
             c = self._project.case(cid)
             if c is None:
@@ -283,12 +228,13 @@ class RecipeCompiler:
                 bad(path, f"등록되지 않은 시험: {c.test_id}", ErrorCode.NOT_FOUND)
                 return
             plugin_refs.add(c.test_id)
+            link = link_for(c)
             # 시편 패키지 ≠ 레시피 패키지: 경고만 한다. 3단계는 새 케이스 시편을 첫 PKG로 자동 지정하고 설계안별
-            # PKG 레시피가 같은 케이스를 다른 PKG로 돌리므로 오류로 막으면 정상 흐름이 막힌다. chit 케이스는 시험
-            # 레시피의 PKG 형상 검사(_chit_recipe)가 따로 막는다.
+            # PKG 레시피가 같은 케이스를 다른 PKG로 돌리므로 오류로 막으면 정상 흐름이 막힌다. 모델을 시험 레시피
+            # 스냅샷에서 만드는 케이스(예: chit)는 그 연결의 PKG 형상 검사(check_compile)가 따로 막는다.
             spec_pkg = next((s.package_id for s in self._project.specimens if s.specimen_id == c.specimen_id), None)
             if package is not None and spec_pkg is not None and spec_pkg != package.package_id \
-                    and c.test_id != CHIT_TEST_ID:
+                    and not (link is not None and link.builds_model):
                 warn(path, f"케이스 {c.case_id}의 시편 {c.specimen_id}는 패키지 {spec_pkg} — 레시피 패키지 "
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
             if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
@@ -298,22 +244,12 @@ class RecipeCompiler:
             if model is not None and profile.solver_ref in reg.refs("solver"):
                 for i in reg.check_combination(profile.solver_ref, c.test_id, pi.material_model):
                     bad(f"{path}.{i.path}", i.message, i.code)
-            if c.test_id in BEND_TESTS and c.case_id not in bend_checked:
-                bend_checked.add(c.case_id)
-                if package is not None:     # 형상(지그·span·스팬 이동)이 PKG에 맞는지: 실행 전에 막는다
-                    try:
-                        setup = reg.get("test", c.test_id).setup(c)  # type: ignore[attr-defined]
-                    except MatfitError:
-                        setup = None        # 시험 정의 validate가 이미 보고했다
-                    if setup is not None:
-                        for i in validate_setup(package, setup):
-                            bad(f"{path}.geometry.{i.path}", f"케이스 {c.case_id}: {i.message}", i.code)
-                self._bend_recipe(c, package, mesh, mode, bad, warn)
-            if c.test_id == CHIT_TEST_ID and c.case_id not in chit_checked:
-                chit_checked.add(c.case_id)
-                r = self._chit_recipe(c, package, profile, bad, warn)
-                if r is not None:
-                    rig_recipes[r.recipe_hash] = r
+            if link is not None and c.case_id not in link_checked:
+                # 시험 레시피 연결 검사(연결 종류별 어댑터: 굽힘 형상·레시피, 시험기 레시피·메쉬 등)
+                link_checked.add(c.case_id)
+                snap = link.check_compile(scope, c, path)
+                if snap is not None and link.plan_field:
+                    link_snaps.setdefault(link.kind, {})[snap.recipe_hash] = snap
 
         def observation_ref(c: CaseSpec, path: str) -> ArtifactRef | None:
             if c.dataset_id is None or not self._files.exists(dataset_meta_path(c.dataset_id)):
@@ -569,7 +505,12 @@ class RecipeCompiler:
         if issues:
             raise MatfitError(_single_code(issues), f"레시피 {recipe.id} 컴파일 실패 ({len(issues)}건)",
                               issues=tuple(issues))
-        used = {c.test_recipe_hash for st in stages for c in st.cases if c.test_id == CHIT_TEST_ID}
+        snapshots: dict[str, tuple[Any, ...]] = {}       # RunPlan 칸 → 쓰는 케이스의 스냅샷(recipe_hash 정렬)
+        for link in RECIPE_LINKS.all():
+            if link.plan_field:
+                snaps = link_snaps.get(link.kind, {})
+                used = {link.fields(c)[1] for st in stages for c in st.cases if link.handles(c)}
+                snapshots[link.plan_field] = tuple(snaps[h] for h in sorted(snaps) if h in used)
         return RunPlan(
             mode=mode, recipe_id=recipe.id, recipe_revision=recipe.revision, recipe_sha256=recipe_sha256,
             seed=recipe.seed, profile=profile, package=package, mesh=mesh,  # type: ignore[arg-type]
@@ -577,5 +518,5 @@ class RecipeCompiler:
             stages=tuple(stages), comparison_sets=tuple(comparison_sets),
             validation_required=validation_required, publish=recipe.publish,
             plugin_refs=tuple(sorted(plugin_refs)), app_build=APP_BUILD, material_modes=modes,
-            rig_recipes=tuple(rig_recipes[h] for h in sorted(rig_recipes) if h in used),
+            **snapshots,  # type: ignore[arg-type]
         )

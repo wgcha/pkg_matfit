@@ -19,11 +19,13 @@ from typing import TYPE_CHECKING
 
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import validate_setup
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.specimens import CaseSpec
 
 from ._codec import decode
 from .ports import ProjectFiles
+from .recipe_links import CompileScope, LinkEnv, RecipeLink
 from .registry import Registry
 
 if TYPE_CHECKING:
@@ -35,7 +37,6 @@ if TYPE_CHECKING:
 
 BEND_RECIPES_DIR = "bend_recipes"
 INDEX_FILE = f"{BEND_RECIPES_DIR}/index.json"
-BEND_TESTS = ("bending.3point@1", "bending.4point@1")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -191,6 +192,79 @@ def mismatch(registry: Registry, recipe: BendRecipe, case: CaseSpec, package: "P
     return None
 
 
+class BendRecipeLink(RecipeLink):
+    """굽힘 시험 레시피 연결(TestKind.recipe_link == "bend"). 케이스 칸 `bend_recipe_id`·`bend_recipe_hash`.
+    모델은 manifest 조건으로 만들고 스냅샷은 고정·검증만 한다(`builds_model` 아님)."""
+
+    kind = "bend"
+    label = "굽힘 시험 레시피"
+    case_label = "굽힘 케이스"
+    id_field = "bend_recipe_id"
+    hash_field = "bend_recipe_hash"
+
+    def latest_hash(self, files: ProjectFiles, recipe_id: str) -> str | None:
+        return latest_hash(files, recipe_id)
+
+    def load(self, files: ProjectFiles, recipe_id: str, recipe_hash: str) -> BendRecipe:
+        return load_bend_recipe(files, recipe_id, recipe_hash)
+
+    def stale(self, env: LinkEnv) -> dict[str, str]:
+        """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(메쉬 설정은 컴파일 검사가 본다)."""
+        assert env.registry is not None
+        m = env.project
+        out: dict[str, str] = {}
+        for c in m.cases:
+            pair = self.linked(c)
+            if not self.handles(c) or pair is None:
+                continue
+            try:
+                r = load_bend_recipe(env.files, *pair)
+            except MatfitError:
+                continue                    # 없음·변조는 컴파일 검사가 따로 알린다
+            why = mismatch(env.registry, r, c, m.package(r.package_id), None)
+            if why is not None:
+                out[c.case_id] = why
+        return out
+
+    def check_compile(self, scope: CompileScope, case: CaseSpec, path: str) -> None:
+        """형상(지그·span·스팬 이동)이 PKG에 맞는지 실행 전에 막고, 확정 굽힘 시험 레시피를 검사한다(단계 13).
+        연결이 없으면 최적화(recipe)에서 경고만 낸다. 오류 경로 `cases.<id>.bend_recipe`."""
+        reg = scope.env.registry
+        assert reg is not None
+        c, package, bad, warn = case, scope.package, scope.bad, scope.warn
+        if package is not None:
+            try:
+                setup = reg.get("test", c.test_id).setup(c)  # type: ignore[attr-defined]
+            except MatfitError:
+                setup = None        # 시험 정의 validate가 이미 보고했다
+            if setup is not None:
+                for i in validate_setup(package, setup):
+                    bad(f"{path}.geometry.{i.path}", f"케이스 {c.case_id}: {i.message}", i.code)
+        rpath = f"cases.{c.case_id}.bend_recipe"
+        pair = self.linked(c)
+        if pair is None:
+            if scope.mode == "recipe":
+                warn("bend.recipe_unlinked", f"케이스 {c.case_id}: 확정 시험 레시피에 연결되지 않았다"
+                                             f"(3점굽힘 탭에서 [시험 레시피 확정] 후 연결 권장)")
+            return None
+        try:
+            r = load_bend_recipe(scope.env.files, *pair)
+        except MatfitError as e:
+            bad(rpath, f"케이스 {c.case_id}: 확정 굽힘 시험 레시피를 쓸 수 없다: {e.message}", e.code)
+            return None
+        why = mismatch(reg, r, c, package, scope.mesh)
+        if why is not None:
+            msg = f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id}@{r.recipe_hash[:8]} 다시 확정 필요"
+            if scope.mode == "recipe":
+                bad(rpath, msg)
+            else:                   # [모델 생성]은 조건을 고친 뒤 다시 확정하기 전 단계라 막지 않는다
+                warn("bend.recipe_changed", msg)
+        return None
+
+
+BEND_LINK = BendRecipeLink()
+
+
 @dataclass(frozen=True, slots=True)
 class BendRecipeSummary:
     recipe_id: str
@@ -207,22 +281,10 @@ class BendRecipeService:
         self._projects = projects
 
     def stale(self) -> dict[str, str]:
-        """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(다시 확정 필요)."""
+        """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(다시 확정 필요, `BendRecipeLink.stale`)."""
         if self._projects is None:
             return {}
-        m = self._projects.load()
-        out: dict[str, str] = {}
-        for c in m.cases:
-            if c.test_id not in BEND_TESTS or not (c.bend_recipe_id and c.bend_recipe_hash):
-                continue
-            try:
-                r = load_bend_recipe(self._files, c.bend_recipe_id, c.bend_recipe_hash)
-            except MatfitError:
-                continue                    # 없음·변조는 컴파일 검사가 따로 알린다
-            why = mismatch(self._registry, r, c, m.package(r.package_id), None)   # 메쉬 설정은 컴파일 검사가 본다
-            if why is not None:
-                out[c.case_id] = why
-        return out
+        return BEND_LINK.stale(LinkEnv(self._files, self._registry, self._projects.load(), {BEND_LINK.kind: self}))
 
     def stale_cases(self) -> tuple[str, ...]:
         return tuple(self.stale())
@@ -252,7 +314,7 @@ class BendRecipeService:
             raise _invalid("확정할 굽힘 케이스를 하나 이상 고르세요", "case_ids")
         plan = self._runs.compile_models(recipe_path, case_ids)
         cases = [c for st in plan.stages for c in st.cases]
-        bad = sorted(c.case_id for c in cases if c.test_id not in BEND_TESTS)
+        bad = sorted(c.case_id for c in cases if not BEND_LINK.handles(c))
         if bad:
             raise _invalid(f"굽힘 케이스가 아니어서 굽힘 시험 레시피로 확정할 수 없다: {bad}", "case_ids")
         builder = ModelBuilder(self._registry, plan.package, plan.mesh,

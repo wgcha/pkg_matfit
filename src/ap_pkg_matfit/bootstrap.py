@@ -18,8 +18,9 @@ from ap_pkg_matfit.application.project_service import ProjectService
 from ap_pkg_matfit.application.scatter_service import ScatterService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
-from ap_pkg_matfit.application.bend_recipes import BendRecipeService
-from ap_pkg_matfit.application.rig_recipes import RigRecipeService
+from ap_pkg_matfit.application.bend_recipes import BEND_LINK, BendRecipeService
+from ap_pkg_matfit.application.recipe_links import RecipeLinkService
+from ap_pkg_matfit.application.rig_recipes import RIG_LINK, RigRecipeService
 from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, default_library_root
 from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
@@ -98,6 +99,7 @@ class App:
     packages: PackageImportService | None = None  # 단계 9: 가져온 패키지(kind=imported)
     scatter: ScatterService | None = None       # 단계 10: 반복 시험 산포 분석·분위 대표 케이스
     bend_recipes: BendRecipeService | None = None  # 단계 13: 굽힘 시험 레시피 확정
+    recipe_links: RecipeLinkService | None = None  # 시험 레시피 연결 공통 조회(재확정 상태·새 케이스 연결)
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -179,6 +181,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
         pass
     rig_recipes = RigRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
     projects.attach_chit(rigs, rig_recipes, STANDIN_RIG)   # 템플릿 chit_impact용
+    # 시험 레시피 연결 종류 → 확정 서비스(컴파일 검사·S9 파생·재확정 상태가 쓴다)
+    links = RecipeLinkService(files, registry, projects, {RIG_LINK.kind: rig_recipes})
     projects.attach_recipe_pruner(prune_case_refs)          # 케이스 삭제 → 레시피 단계 참조 정리
     projects.attach_recipe_joiner(join_case_refs)           # 케이스 추가 → 같은 시험의 피팅 단계에 넣기
     projects.attach_profile_retargeter(retarget_profile_refs)  # 기본 프로필 변경 → 예전 기본을 쓰던 레시피도
@@ -186,7 +190,9 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     presence: WorkerPresence = local_launcher.registry  # 프로젝트 worker 등록부(세대·heartbeat)
     launcher: WorkerLauncher | None = (ov.worker_launcher or local_launcher) if ov.launch_worker else None
     runs = RunService(registry, files, store, catalog, YamlJsonRecipeReader(files), projects, clock,
-                      default_profile=profile, launcher=launcher, project_root=str(root))
+                      default_profile=profile, launcher=launcher, project_root=str(root), links=links)
+    bend_recipes = BendRecipeService(files, registry, runs, projects)
+    links.attach(BEND_LINK.kind, bend_recipes)
     approvals = ApprovalService(files, store, registry, catalog, clock)
     encoder = Mat024ErosionEncoder()
     exporter = LsDynaMatExporter(files, lambda ref: registry.get("material", ref),  # type: ignore[arg-type,return-value]
@@ -209,13 +215,13 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     matnexus = OfflineMatNexusClient(files, library)
     # 프로젝트 매니페스트는 호출 시점에 읽는다(build_app 뒤 케이스·데이터셋이 바뀌어도 최신값 사용)
     studies = VirtualTestService(registry, projects.load, library, catalog, files, HtmlReportRenderer(files),
-                                 clock, sleep, recipes=rig_recipes, package_mesh=package_mesh_loader(files))
+                                 clock, sleep, links=links, package_mesh=package_mesh_loader(files))
     packages = PackageImportService(files, rig_io, projects)
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
                library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
                standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library,
-               scatter=ScatterService(files, projects), bend_recipes=BendRecipeService(files, registry, runs, projects))
+               scatter=ScatterService(files, projects), bend_recipes=bend_recipes, recipe_links=links)
 
 
 def _no_encoder(ref: str):

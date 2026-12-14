@@ -57,7 +57,7 @@ class TestKind:
     elastic_jig: bool = False                         # 지그 탄성 재질(support/punch_material) 허용
     impactor: bool = False                            # 충격체 재질 편집 칸
     legacy: bool = False                              # 예전 프로젝트용: 읽기·실행은 그대로, 새 프로젝트·[+ 시험]에서 숨김
-    recipe_link: str | None = None                    # 시험 레시피 연결 종류("bend"|"rig"). 자리표시: 연결 분기는 아직 서비스에 있다
+    recipe_link: str | None = None                    # 시험 레시피 연결 종류("bend"|"rig"): application/recipe_links 어댑터
 
     @property
     def family(self) -> str:
