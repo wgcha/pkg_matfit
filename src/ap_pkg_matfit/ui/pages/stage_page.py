@@ -46,7 +46,7 @@ class StagePage(QWidget):
     plan_submitted = Signal(str)       # [이 계획으로 실행] 제출 → 5번 탭에서 보여 준다
 
     def __init__(self, app: AppLike, fit: FitPage | None = None, parent: QWidget | None = None,
-                 adaptive_default: bool = False) -> None:
+                 adaptive_default: bool = True) -> None:
         super().__init__(parent)
         self._app = app
         self.model = StageModel()
