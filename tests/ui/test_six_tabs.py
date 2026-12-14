@@ -50,10 +50,10 @@ def test_button_names_follow_results(make_window):
     p = win.pages
     assert p["env"].create_btn.text() == "새 프로젝트 만들기" and p["env"].save_btn.text() == "설정 저장"
     assert not hasattr(p["env"], "save_overrides_btn") and not hasattr(p["env"], "recipe_save_btn")
-    assert p["model"].generate_btn.text() == "모델 생성" and not hasattr(p["model"], "submit_btn")
+    assert p["model"].generate_btn.text() == "미리보기" and not hasattr(p["model"], "submit_btn")
     ch = p["model"].chit
     assert (ch.new_btn.text(), ch.generate_btn.text(), ch.confirm_btn.text()) == (
-        "새 시험 레시피", "미리보기 생성", "시험 레시피 확정")
+        "새 시험 레시피", "미리보기", "시험 레시피 확정")
     assert not hasattr(ch, "iface_btn") and not hasattr(p["model"].import_panel, "apply_btn")
     assert not hasattr(p["data"], "preview_btn") and not hasattr(p["data"], "recommend_btn")
     assert p["data"].import_btn.text() == "데이터 등록"

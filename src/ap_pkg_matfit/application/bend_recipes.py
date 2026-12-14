@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from ap_pkg_matfit.domain.geometry import PackageSpec
     from ap_pkg_matfit.domain.mesh import MeshSpec
 
+    from .project_service import ProjectService
     from .run_service import RunService
 
 BEND_RECIPES_DIR = "bend_recipes"
@@ -167,10 +168,33 @@ class BendRecipeSummary:
 
 
 class BendRecipeService:
-    def __init__(self, files: ProjectFiles, registry: Registry, runs: "RunService") -> None:
+    def __init__(self, files: ProjectFiles, registry: Registry, runs: "RunService",
+                 projects: "ProjectService | None" = None) -> None:
         self._files = files
         self._registry = registry
         self._runs = runs
+        self._projects = projects
+
+    def stale(self) -> dict[str, str]:
+        """확정 때와 PKG 형상이나 지그·하중·위치 조건이 달라진 굽힘 케이스 → 사유(다시 확정 필요)."""
+        if self._projects is None:
+            return {}
+        m = self._projects.load()
+        out: dict[str, str] = {}
+        for c in m.cases:
+            if c.test_id not in BEND_TESTS or not (c.bend_recipe_id and c.bend_recipe_hash):
+                continue
+            try:
+                r = load_bend_recipe(self._files, c.bend_recipe_id, c.bend_recipe_hash)
+            except MatfitError:
+                continue                    # 없음·변조는 컴파일 검사가 따로 알린다
+            why = mismatch(self._registry, r, c, m.package(r.package_id), None)   # 메쉬 설정은 컴파일 검사가 본다
+            if why is not None:
+                out[c.case_id] = why
+        return out
+
+    def stale_cases(self) -> tuple[str, ...]:
+        return tuple(self.stale())
 
     def list(self) -> tuple[BendRecipeSummary, ...]:
         out = []

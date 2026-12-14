@@ -1,7 +1,7 @@
 """소형충격(CHIT) 서브탭("2. 모델" 안)과 최적화 계획 탭의 케이스 ↔ 시험 레시피 연결 표.
 
 흐름: 시험기 .k 가져오기(또는 대역 시험기) → 파트 역할(고정/대체/제외)·인터페이스(둘 다 바꾸면 바로 저장) →
-[새 시험 레시피] → 지지/받침판/PCB/패키지 위치/팁/메쉬 칸 → [미리보기 생성](3D: 고정 시험기 회색 + 생성 파트 색,
+[새 시험 레시피] → 지지/받침판/PCB/패키지 위치/팁/메쉬 칸 → [미리보기](3D: 고정 시험기 회색 + 생성 파트 색,
 검사) → [시험 레시피 확정](불변 스냅샷; 미리보기가 최신이 아니면 생성·검사부터 하고, 검사 실패면 확정하지 않음).
 
 UI는 `App.rigs`(RigService)·`App.rig_recipes`(RigRecipeService)·`ProjectService.link_rig_recipe`만 부른다.
@@ -25,11 +25,13 @@ from ap_pkg_matfit.application.rig_recipes import snapshot_dir
 from ap_pkg_matfit.application.rig_service import section_force
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
+from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.ui import _files, chit_model as cm, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.chit_diagram import ChitDiagram
 from ap_pkg_matfit.ui.mesh_view import ROLE_COLORS, MeshViewer
+from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO, RecipeSteps
 from ap_pkg_matfit.ui.view_models import describe_error
 
 STANDIN_ID = "chit_standin"
@@ -52,6 +54,7 @@ def _time_text(ts: float | None) -> str:
 class ChitPanel(QWidget):
     """시험기(CHIT) 서브탭."""
     recipe_confirmed = Signal(str, str)        # recipe_id, recipe_hash
+    pkg_tab_requested = Signal()                # 단계 표시줄 ① PKG를 누름
 
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -66,6 +69,9 @@ class ChitPanel(QWidget):
         self._preview_values: dict[str, Any] | None = None
         self._confirmed: Any = None             # 현재 레시피의 최신 확정(RigRecipe)
         self._confirmed_values: dict[str, Any] | None = None
+        self._pkg_hashes: dict[str, str] = {}   # 지금 프로젝트 PKG 형상 해시(reload_packages가 채움)
+        self._preview_pkg: str | None = None    # 미리보기를 만들 때의 PKG 형상 해시
+        self._stale_cases: tuple[str, ...] = ()  # PKG가 바뀐 확정본에 연결된 chit 케이스
         self._loading = False
 
         # ---------------------------------------------------------- 시험기
@@ -271,7 +277,7 @@ class ChitPanel(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
         scroll.setWidget(holder)
-        self.generate_btn = QPushButton("미리보기 생성")
+        self.generate_btn = QPushButton("미리보기")
         self.generate_btn.setToolTip("형상·메쉬를 만들어 3D와 메쉬 검사 결과를 봅니다(확정하지 않음).")
         self.confirm_btn = QPushButton("시험 레시피 확정")
         theme.set_role("primary", self.confirm_btn)
@@ -287,6 +293,12 @@ class ChitPanel(QWidget):
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
+        self.pkg_notice = QLabel("")            # PKG 변경 안내 띠(확정본·미리보기가 지금 PKG와 다를 때)
+        self.pkg_notice.setWordWrap(True)
+        theme.set_tone(self.pkg_notice, "warning")
+        self.pkg_notice.setVisible(False)
+        self.steps = RecipeSteps()              # ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정
+        self.steps.clicked.connect(self._step_clicked)
 
         spec_tab = QWidget()
         sl = QVBoxLayout(spec_tab)
@@ -327,6 +339,7 @@ class ChitPanel(QWidget):
         self.tabs.addTab(list_tab, "③ 확정 목록")
         setup, setl = theme.card("소형충격(CHIT)", "시험기 .k는 고정 · 팁·지그·PCB·패키지만 파라미터 → 생성·검사 → "
                                               "확정한 시험 레시피 위에서 물성 최적화", spacing=8)
+        setl.insertWidget(0, self.steps)
         setl.addWidget(self.tabs, 1)
         brow = QHBoxLayout()
         brow.setSpacing(8)
@@ -335,12 +348,13 @@ class ChitPanel(QWidget):
         brow.addWidget(self.progress)
         brow.addWidget(self.state_badge)
         brow.addStretch(1)
+        setl.addWidget(self.pkg_notice)
         setl.addLayout(brow)
         setl.addWidget(self.message)
 
         # ---------------------------------------------------------- 3D·검사
         self.viewer = MeshViewer()
-        self.viewer.canvas.empty_text = "시험기를 고르거나 [미리보기 생성]을 누르면 3D가 표시됩니다."
+        self.viewer.canvas.empty_text = "시험기를 고르거나 [미리보기]을 누르면 3D가 표시됩니다."
         view, vl = theme.card(spacing=8)
         vh = QHBoxLayout()
         self.view_title = QLabel("3D 미리보기")
@@ -518,6 +532,12 @@ class ChitPanel(QWidget):
             pkgs = self._app.project_service.load().packages
         except Exception:  # noqa: BLE001
             pkgs = ()
+        self._pkg_hashes = {}
+        for p in pkgs:
+            try:
+                self._pkg_hashes[p.package_id] = package_geometry_hash(p)
+            except Exception:  # noqa: BLE001 - 해시 못 내면 비교에서 '다름'
+                pass
         self.package_combo.blockSignals(True)
         self.package_combo.clear()
         for p in pkgs:
@@ -526,6 +546,37 @@ class ChitPanel(QWidget):
         i = self.package_combo.findData(cur)
         self.package_combo.setCurrentIndex(i if i >= 0 else 0)
         self.package_combo.blockSignals(False)
+        try:
+            self._stale_cases = tuple(self.recipes.stale_cases()) if self.recipes is not None else ()
+        except Exception:  # noqa: BLE001 - 안내는 보조 표시
+            self._stale_cases = ()
+        if hasattr(self, "state_badge"):
+            self._update_state()
+
+    def refresh_pkg_state(self) -> tuple[str, ...]:
+        """[PKG 저장] 뒤: PKG 해시를 다시 읽고 상태·안내 띠를 갱신. 재확정이 필요한 대상(케이스·레시피)을 돌려준다."""
+        self.reload_packages()
+        out = list(self._stale_cases)
+        if self._confirmed_pkg_stale():
+            out.append(f"레시피 {self._confirmed.recipe_id}")
+        if self._preview_pkg_stale():
+            self._say("PKG가 바뀌었습니다 — [미리보기]를 누르면 새 PKG로 다시 만듭니다.", "warning")
+        return tuple(out)
+
+    def _confirmed_pkg_stale(self) -> bool:
+        """현재 레시피의 최신 확정본이 지금 PKG 형상과 다른가."""
+        c = self._confirmed
+        return bool(c is not None and self._pkg_hashes.get(c.package.package_id) != c.package_geometry_hash)
+
+    def _linked_cases(self, recipe_id: str) -> list[str]:
+        try:
+            return [c.case_id for c in self._app.project_service.load().cases if c.test_recipe_id == recipe_id]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _preview_pkg_stale(self) -> bool:
+        pv = self._preview
+        return bool(pv is not None and self._preview_pkg != self._pkg_hashes.get(pv.draft.package_id))
 
     def set_package(self, package_id: str) -> None:
         i = self.package_combo.findData(package_id)
@@ -1065,12 +1116,18 @@ class ChitPanel(QWidget):
             self.state_badge.setText("초안 없음")
             theme.set_badge(self.state_badge, "neutral")
             self.confirm_btn.setEnabled(False)
+            self._update_steps(False, False)
             return
         vals = self.values()
+        pkg_stale = self._confirmed_pkg_stale()
         if self._confirmed is not None:
             same = (self._confirmed_values is not None and cm.same_values(vals, self._confirmed_values)
                     and not self._rig_changed_since(self._confirmed.rig))
-            if same:
+            if same and pkg_stale:
+                same = False
+                self.state_badge.setText("PKG 변경 · 재확정 필요")
+                theme.set_badge(self.state_badge, "warning")
+            elif same:
                 self.state_badge.setText(f"확정됨 · {self._confirmed.recipe_hash[:12]}")
                 theme.set_badge(self.state_badge, "success")
             else:
@@ -1081,25 +1138,93 @@ class ChitPanel(QWidget):
             self.state_badge.setText("미확정 초안")
             theme.set_badge(self.state_badge, "neutral")
         fresh = self._preview_fresh(vals)
+        self._update_pkg_notice(pkg_stale, changed=self._confirmed is not None and not same and not pkg_stale)
+        self._update_steps(same, fresh)
         self.confirm_btn.setEnabled(not same and not self.busy)
         self.confirm_btn.setToolTip("이미 확정된 값입니다." if same else (
             "검사를 통과한 미리보기로 확정합니다." if fresh and self._preview.ok else
             "미리보기가 최신이 아니면 형상·메쉬 생성과 검사부터 하고, 통과하면 확정합니다."))
 
+    def _update_steps(self, same: bool, fresh: bool) -> None:
+        """단계 표시줄 ①PKG ②미리보기·검사 ③확정(PKG 저장 여부 ①은 2. 모델 페이지가 덮어쓴다)."""
+        st = self.steps
+        pid = (self._draft.package_id if self._draft is not None else self.package_combo.currentData()) or ""
+        if pid in self._pkg_hashes:
+            st.set(0, DONE, "저장됨", pid)
+        else:
+            st.set(0, TODO, "PKG 탭에서 저장")
+        c = self._confirmed
+        old = f"{c.recipe_id}@{c.recipe_hash[:8]}" if c is not None else ""
+        if self._draft is None:
+            st.set(1, TODO, "레시피 고르기")
+        elif fresh and self._preview.ok:
+            st.set(1, DONE, "통과")
+        elif fresh:
+            bad = sum(1 for k in self._preview.checks if not k.passed)
+            st.set(1, REDO, f"검사 실패 {bad}건", "값을 고친 뒤 다시 [미리보기]")
+        elif same:
+            st.set(1, DONE, "통과(확정 때)")
+        elif self._preview is not None or c is not None:
+            st.set(1, REDO, "변경됨·다시 필요")
+        else:
+            st.set(1, TODO, "[미리보기]")
+        if same:
+            st.set(2, DONE, f"확정됨 {old}")
+        elif c is not None:
+            st.set(2, REDO, "재확정 필요", f"예전 레시피: {old}")
+        else:
+            st.set(2, TODO, "미확정")
+
+    def _step_clicked(self, step: int) -> None:
+        if step == 1:
+            self.tabs.setCurrentIndex(1)
+            self.generate_btn.setFocus()
+        elif step == 2:
+            self.confirm_btn.setFocus()
+        else:
+            self.pkg_tab_requested.emit()
+
+    def _update_pkg_notice(self, pkg_stale: bool, changed: bool = False) -> None:
+        """PKG·시험기 변수 변경 안내 띠 + [미리보기] 강조."""
+        parts: list[str] = []
+        if changed:
+            parts.append(f"⚠ 시험기 변수가 확정 때와 달라 시험 레시피를 다시 확정해야 합니다"
+                         f"(예전 레시피: {self._confirmed.recipe_id}@{self._confirmed.recipe_hash[:8]}). "
+                         "[미리보기]으로 확인한 뒤 [시험 레시피 확정]을 누르세요.")
+        if pkg_stale:
+            parts.append(f"⚠ PKG가 시험 레시피 {self._confirmed.recipe_id} 확정 때와 다릅니다. "
+                         "[미리보기]으로 새 PKG를 확인하고 [시험 레시피 확정]을 다시 누르세요"
+                         "(그 전에는 최적화 실행이 막힙니다).")
+        elif self._stale_cases:
+            parts.append(f"⚠ PKG가 바뀌어 확정본과 맞지 않는 케이스: {', '.join(self._stale_cases)} — "
+                         "해당 시험 레시피를 골라 다시 확정하세요.")
+        if self._preview_pkg_stale():
+            parts.append("지금 3D 미리보기는 이전 PKG로 만든 것입니다 — [미리보기]을 누르면 새 PKG로 다시 만듭니다.")
+        if (pkg_stale or changed) and self._confirmed is not None:
+            linked = self._linked_cases(self._confirmed.recipe_id)
+            if linked:
+                parts.append(f"다시 확정하면 연결된 케이스({', '.join(linked)})는 새 확정본으로 옮겨집니다.")
+        self.pkg_notice.setText(" ".join(parts))
+        self.pkg_notice.setVisible(bool(parts))
+        theme.set_role("primary" if (pkg_stale or changed or self._preview_pkg_stale()) else "secondary",
+                       self.generate_btn)
+
     def _preview_fresh(self, vals: dict[str, Any]) -> bool:
-        """마지막 미리보기가 지금 폼 값·시험기 설정과 같은가."""
+        """마지막 미리보기가 지금 폼 값·시험기 설정·PKG 형상과 같은가."""
         return bool(self._preview is not None and self._preview_values is not None
                     and cm.same_values(vals, self._preview_values)
-                    and not self._rig_changed_since(self._preview.draft.rig))
+                    and not self._rig_changed_since(self._preview.draft.rig)
+                    and not self._preview_pkg_stale())
 
     def _already_confirmed(self, vals: dict[str, Any]) -> bool:
         return bool(self._confirmed is not None and self._confirmed_values is not None
                     and cm.same_values(vals, self._confirmed_values)
-                    and not self._rig_changed_since(self._confirmed.rig))
+                    and not self._rig_changed_since(self._confirmed.rig)
+                    and not self._confirmed_pkg_stale())
 
     # ---- 생성·확정
     def generate(self) -> bool:
-        """[미리보기 생성]: 폼 → 초안 저장 → 형상·메쉬·검사 미리보기(QThread)."""
+        """[미리보기]: 폼 → 초안 저장 → 형상·메쉬·검사 미리보기(QThread)."""
         if self.recipes is None:
             return False
         self._flush_interface()
@@ -1119,6 +1244,7 @@ class ChitPanel(QWidget):
             self._say("입력 오류: " + " / ".join(m for _k, m in problems), "danger")
             return False
         recipes = self.recipes
+        pkg_hash = self._pkg_hashes.get(d.package_id)
 
         def work() -> object:
             recipes.save_draft(d)
@@ -1134,6 +1260,7 @@ class ChitPanel(QWidget):
             self._draft = pv.draft
             self._preview = pv
             self._preview_values = vals
+            self._preview_pkg = pkg_hash
             self._show_preview(pv, arrays, scene)
             self._set_issues(issues)
             bad = [cm.CHECK_LABELS.get(c.name, c.name) for c in pv.checks if not c.passed]
@@ -1142,7 +1269,7 @@ class ChitPanel(QWidget):
                 self._say(f"확정하지 않았습니다: 메쉬 검사 실패 {len(bad)}건({', '.join(bad)}) — 값을 고친 뒤 "
                           "다시 확정하세요.", "danger")
             else:
-                self._say("미리보기 생성 완료 · 검사 " + ("전부 통과 — [시험 레시피 확정] 가능" if pv.ok
+                self._say("미리보기 완료 · 검사 " + ("전부 통과 — [시험 레시피 확정] 가능" if pv.ok
                                                      else f"실패 {len(bad)}건({', '.join(bad)}) — 값을 고친 뒤 "
                                                           "다시 생성하세요"),
                           "success" if pv.ok else "danger")
@@ -1234,7 +1361,7 @@ class ChitPanel(QWidget):
             return False
         self.select_rig(rec.model.rig_id, show=True)
         self._update_state()
-        self._say(f"시험기 파트 {', '.join(map(str, pids))}를 '제외'로 바꿨습니다. [미리보기 생성]을 다시 누르세요 "
+        self._say(f"시험기 파트 {', '.join(map(str, pids))}를 '제외'로 바꿨습니다. [미리보기]을 다시 누르세요 "
                   "(역할 표에서 되돌릴 수 있음).", "success")
         return True
 
@@ -1336,6 +1463,10 @@ class ChitPanel(QWidget):
         vals = self.values()
 
         def done(r: object) -> None:
+            try:
+                moved = recipes.relink_to(r)   # 재확정: 옛 확정본에 연결된 케이스를 새 확정본으로 옮긴다
+            except Exception:  # noqa: BLE001 - 연결은 '4. 최적화 계획' 탭에서도 할 수 있다
+                moved = ()
             self._confirmed = r
             self._confirmed_values = vals
             h = r.recipe_hash  # type: ignore[attr-defined]
@@ -1345,8 +1476,10 @@ class ChitPanel(QWidget):
             rig = self.rig_combo.currentData()
             if rig:
                 self._fill_drops(rig)
-            self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {_time_text(ts)} · "
-                      "'4. 최적화 계획' 탭에서 케이스에 연결하세요.", "success")
+            link = (f"케이스 {', '.join(moved)}를 새 확정본으로 옮겼습니다." if moved else
+                    "'4. 최적화 계획' 탭에서 케이스에 연결하세요.")
+            self.reload_packages()
+            self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {_time_text(ts)} · {link}", "success")
             self.recipe_confirmed.emit(rid, h)
         return self._run("시험 레시피 확정(rig_fixed.k·model.k 쓰기)", lambda: recipes.confirm(rid), done)
 

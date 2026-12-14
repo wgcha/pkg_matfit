@@ -202,7 +202,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
                standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library,
-               scatter=ScatterService(files, projects), bend_recipes=BendRecipeService(files, registry, runs))
+               scatter=ScatterService(files, projects), bend_recipes=BendRecipeService(files, registry, runs, projects))
 
 
 def _no_encoder(ref: str):

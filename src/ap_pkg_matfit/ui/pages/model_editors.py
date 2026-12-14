@@ -186,9 +186,11 @@ class PackageEditor(QWidget):
 
 class JigEditor(QWidget):
     """시험 종류별 지그 치수(덮어쓰기, 0 = 프로필 기본), 충격체 재질, 케이스별 하중 조건(속도·질량)."""
+    edited = Signal()                # 사용자가 칸을 고침(load 중에는 내지 않음)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._loading = False
         self.cases: list[Any] = []
         self.spins: dict[str, dict[str, QDoubleSpinBox]] = {}
         self.groups: dict[str, QGroupBox] = {}
@@ -243,8 +245,29 @@ class JigEditor(QWidget):
         lay.addWidget(lab)
         lay.addWidget(self.load_table, 1)
         lay.addWidget(hint)
+        emit = self._emit_edited
+        for group in self.spins.values():
+            for sp in group.values():
+                sp.valueChanged.connect(emit)
+        for cb in (self.support_mat_combo, self.punch_mat_combo, self.impactor_combo):
+            cb.currentIndexChanged.connect(emit)
+        for sp in (self.e_spin, self.nu_spin):
+            sp.valueChanged.connect(emit)
+        self.hourglass_check.stateChanged.connect(emit)
+        self.load_table.itemChanged.connect(emit)
+
+    def _emit_edited(self, *_a: object) -> None:
+        if not self._loading:
+            self.edited.emit()
 
     def load(self, cases) -> None:  # noqa: ANN001
+        self._loading = True
+        try:
+            self._load(cases)
+        finally:
+            self._loading = False
+
+    def _load(self, cases) -> None:  # noqa: ANN001
         self.cases = list(cases)
         for kind, box in self.groups.items():
             mine = [c for c in self.cases if kind_of(c.test_id) == kind]
