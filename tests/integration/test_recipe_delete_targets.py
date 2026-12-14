@@ -181,6 +181,35 @@ def test_remove_dir_stays_inside_the_named_folder(tmp_path):
     assert not (tmp_path / "test_recipes" / "a").exists() and (tmp_path / "test_recipes").is_dir()
 
 
+def test_remove_dir_checks_real_path_even_if_link_detection_misses(tmp_path, monkeypatch):
+    """링크 판별을 놓쳐도(Python 3.11의 `is_symlink()`는 Windows 연결 지점을 링크로 보지 않는다) 실제 경로가 `within`
+    바로 아래의 같은 이름이 아니면 지우지 않는다 — 이웃 레시피 폴더를 가리키는 연결 지점을 따라가 그 폴더를 지우지 않게.
+    리눅스에서는 심볼릭 링크로 흉내 낸다."""
+    from ap_pkg_matfit.infrastructure.files import project_files as pf
+
+    files = LocalProjectFiles(tmp_path)
+    rec = tmp_path / "test_recipes"
+    victim, deep, outside = rec / "t_victim", rec / "deep" / "t_deep", tmp_path / "outside"
+    for d in (victim, deep, outside):
+        d.mkdir(parents=True)
+        (d / "keep.json").write_text("{}", encoding="utf-8")
+    links = {"t_sib": victim, "t_deep": deep, "t_out": outside}   # 이웃(이름 다름)·더 깊은 곳(같은 이름)·밖
+    try:
+        for name, dest in links.items():
+            os.symlink(dest, rec / name, target_is_directory=True)
+    except (OSError, NotImplementedError) as e:          # 링크를 만들 권한이 없는 환경
+        pytest.skip(f"심볼릭 링크를 만들 수 없음: {e}")
+    assert all(pf._is_link(rec / name) for name in links)          # noqa: SLF001
+    monkeypatch.setattr(pf, "_is_link", lambda _p: False)           # 링크 판별을 놓친 경우
+    for name in links:
+        with pytest.raises(MatfitError) as e:
+            files.remove_dir(f"test_recipes/{name}", "test_recipes")
+        assert e.value.code == ErrorCode.INVALID_INPUT
+    assert all((d / "keep.json").is_file() for d in (victim, deep, outside))
+    assert files.remove_dir("test_recipes/t_victim", "test_recipes") is True     # 일반 폴더는 지운다
+    assert not victim.exists() and (deep / "keep.json").is_file()
+
+
 # ---------------------------------------------------------------- 2. 확정 대상 공통 규칙
 
 def test_chit_targets_default_rule_and_link_exactly_checked(tmp_path):

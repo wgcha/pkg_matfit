@@ -4,12 +4,37 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import uuid
 from pathlib import Path, PurePosixPath
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.domain.refs import ArtifactRef
+
+
+# Windows 재분석 태그: 연결 지점(junction)·심볼릭 링크(stat 모듈의 IO_REPARSE_TAG_* 상수는 Windows에만 있다)
+_LINK_REPARSE_TAGS = (getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+                      getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C))
+
+
+def _is_link(p: Path) -> bool:
+    """심볼릭 링크 또는 Windows 연결 지점(junction)인가. Python 3.11의 `is_symlink()`는 junction을 링크로 보지 않아
+    `os.path.isjunction`(3.12+)과, Windows에서는 lstat의 재분석 지점 속성·태그로도 확인한다(클라우드 동기화 자리
+    표시자처럼 링크가 아닌 재분석 지점은 링크로 보지 않는다 — 그런 경우도 `remove_dir`의 실제 경로 검사가 막는다)."""
+    if p.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None and isjunction(p):
+        return True
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    if not getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:   # Windows에만 있는 값
+        return False
+    tag = getattr(st, "st_reparse_tag", None)
+    return tag is None or tag in _LINK_REPARSE_TAGS
 
 
 class LocalProjectFiles:  # ProjectFiles
@@ -68,16 +93,18 @@ class LocalProjectFiles:  # ProjectFiles
         return self._abs(rel).is_file()
 
     def remove_dir(self, rel_dir: str, within: str) -> bool:
-        """폴더 `rel_dir`과 그 안의 파일을 지운다. 실제 경로(링크 해석)가 프로젝트 폴더 `within`의 하위 폴더가
-        아니면(그 폴더 자신·밖·링크) 아무것도 지우지 않고 INVALID_INPUT. 없으면 False."""
+        """폴더 `rel_dir`과 그 안의 파일을 지운다. `rel_dir`이 프로젝트 폴더 `within` 바로 아래의 일반 폴더가 아니면
+        (그 폴더 자신·밖·더 깊은 곳·링크/연결 지점) 아무것도 지우지 않고 INVALID_INPUT. 실제 경로(링크 해석)도
+        `within`의 실제 경로 바로 아래의 같은 이름이어야 한다 — 링크 판별을 놓쳐도(예: Python 3.11의 Windows
+        연결 지점) 다른 폴더(이웃 레시피 등)를 지우지 않게. 없으면 False."""
         base = self._abs(within).resolve()
         root = self.root.resolve()
         target = self._abs(rel_dir)
         if not (target.exists() or target.is_symlink()):
             return False
         real = target.resolve()
-        if (root not in base.parents or target.is_symlink() or not target.is_dir() or real == base
-                or base not in real.parents):
+        if (root not in base.parents or _is_link(target) or not target.is_dir() or real == base
+                or real.parent != base or real.name != target.name):
             raise MatfitError(ErrorCode.INVALID_INPUT, f"{within} 안의 폴더가 아니어서 지우지 않는다: {rel_dir}")
         shutil.rmtree(real)
         return True
