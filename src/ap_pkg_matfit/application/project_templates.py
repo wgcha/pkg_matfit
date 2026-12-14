@@ -23,9 +23,10 @@ _BASELINE = {
     "die.rho": 2.33e-9, "die.nu": 0.28, "die.static_e": 1.3e5,
     "emc.rho": 2.0e-9, "emc.nu": 0.3, "emc.static_e": 2.0e4, "emc.tens_strain": 0.03,
 }
-_BOUNDS_ALL = (("die.static_e", 1.0e5, 1.6e5), ("emc.dynamic_e", 2.0e4, 4.0e4), ("emc.static_e", 1.5e4, 2.5e4))
-_BOUNDS_STATIC = (("die.static_e", 1.0e5, 1.6e5), ("emc.static_e", 1.5e4, 2.5e4))
-_BOUNDS_IMPACT = (("emc.static_e", 1.5e4, 2.5e4),)
+# 탐색 범위는 템플릿에 고정하지 않는다: 초기값(기준값) 기준 자동, 사용자가 PKG 재료 표에서 고친 것만 저장(stage14)
+_BOUNDS_ALL: tuple[tuple[str, float, float], ...] = ()
+_BOUNDS_STATIC = _BOUNDS_ALL
+_BOUNDS_IMPACT = _BOUNDS_ALL
 
 _BEND = (("end_time", 0.015), ("velocity", 100.0))
 
@@ -170,7 +171,7 @@ def create_project(service: ProjectService, template_id: str, project_id: str, n
                               f"{template_id} 템플릿에는 RigService·RigRecipeService·rig 원본 경로가 필요하다")
     m = service.init_project(project_id, name)
     m = replace(m, packages=(tpl.package,), specimens=tpl.specimens, cases=tpl.cases, baseline=tpl.baseline,
-                search_bounds=tpl.search_bounds, default_profile=profile)
+                search_bounds=tpl.search_bounds, default_profile=profile, bounds_auto=True)
     service.save(m)
     service.save_recipe(f"recipes/{template_id}.yaml", tpl.recipe_yaml)
     if template_id in _CHIT_TEMPLATES:

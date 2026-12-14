@@ -1,6 +1,7 @@
 """리포트·CSV·(승인 시) 재료 카드 발행과 발행 매니페스트. 같은 결과 스냅샷이면 같은 바이트(시각은 매니페스트만)."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import build_geometry
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.objectives import GateDecision, RankSummary
-from ap_pkg_matfit.domain.optimization import CandidateEvaluation
+from ap_pkg_matfit.domain.optimization import CandidateEvaluation, SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult, StageResult
 
@@ -63,6 +64,8 @@ class StageReport:
     candidates: tuple[CandidateEvaluation, ...]
     summaries: tuple[tuple[str, MetricSummary], ...]     # ("<case_id>:observed|simulated", 5대 지표)
     overlays: tuple[CurveOverlay, ...]
+    search: SearchSpace | None = None                     # 탐색 범위(초기값·하한·상한·출처, 동결 계획에서)
+    search_notes: tuple[str, ...] = ()                    # 탐색 범위 이동 기록(SEARCH_SHIFTED, stage15)
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +187,7 @@ class PublishService:
                     rule = st.objective.failure_rule if st.objective else FailureRule()
                     frac = st.objective.stiffness_fraction if st.objective else 0.2
                     summaries.append((f"{case.case_id}:{label}", metric_summary(c, flexure, rule, frac)))
-        return StageReport(st.stage_id, gate, best, candidates, tuple(summaries), tuple(overlays))
+        return StageReport(st.stage_id, gate, best, candidates, tuple(summaries), tuple(overlays), st.search)
 
     # -------------------------------------------------------------- 공개
 
@@ -214,7 +217,13 @@ class PublishService:
         else:
             label = "partial"
         jobs = {j.job_id: j for j in state.jobs}
-        stages = tuple(self._stage(run_id, plan, st, jobs) for st in plan.stages if st.kind == "fit")
+        notes: dict[str, list[str]] = {}
+        for ev in self._store.events(run_id, 0, 100000):
+            if ev.message_code == MessageCode.SEARCH_SHIFTED and ev.stage_id:
+                notes.setdefault(ev.stage_id, []).append(ev.detail)
+        stages = tuple(dataclasses.replace(self._stage(run_id, plan, st, jobs),
+                                           search_notes=tuple(notes.get(st.stage_id, ())))
+                       for st in plan.stages if st.kind == "fit")
         ranks = tuple(decode(RankSummary, r) for r in frozen.get("rank_summaries", []))  # type: ignore[union-attr]
         warnings: list[str] = []
         for s in stages:

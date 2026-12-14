@@ -18,7 +18,8 @@ from ap_pkg_matfit.domain.curves import (
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package, validate_setup
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
-from ap_pkg_matfit.domain.materials import ParameterSet
+from ap_pkg_matfit.domain.materials import ParameterSet, ParameterSpec
+from ap_pkg_matfit.domain.search_bounds import KeyBounds, key_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
@@ -125,6 +126,7 @@ class FitKeyOption:
     has_baseline: bool      # PKG 재료 물성 표에 기준값이 있다
     role: str = "static"    # 재료 모델 파라미터 role(fixed|static|dynamic)
     reason: str = ""        # 이 단계에서 탐색할 수 없는 이유(빈 문자열 = 탐색 가능)
+    bounds_source: str = "model"   # 범위 출처 auto(초기값 기준)|manual(사용자 지정)|model(모델 한계)
 
     @property
     def enabled(self) -> bool:
@@ -145,6 +147,22 @@ class ProjectManifest:
     default_profile: str
     # [+ 시험]으로 켠 2. 모델 하위 탭(TestKind.model_tab 키). 케이스·레시피에서 읽히는 시험은 따로 저장하지 않는다.
     enabled_tests: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # True = `search_bounds`는 사용자가 고친 탐색 범위(나머지 키는 초기값 기준 자동, stage14).
+    # False = 예전 프로젝트: `search_bounds`는 템플릿 고정 범위였으므로 무시하고 자동 범위를 쓴다([PKG 저장] 때 비운다).
+    bounds_auto: bool = field(default=False, metadata={OMIT_DEFAULT: True})
+
+    def manual_bounds(self) -> dict[str, tuple[float, float]]:
+        """사용자 지정 탐색 범위 {키: (하한, 상한)}. 예전 프로젝트(템플릿 고정 범위)는 비어 있다."""
+        return {k: (lo, hi) for k, lo, hi in self.search_bounds} if self.bounds_auto else {}
+
+    def key_bounds(self, key: str, spec: "ParameterSpec") -> KeyBounds:
+        """한 계수의 실제 탐색 범위: 사용자 지정 > 초기값(기준값) 기준 자동 > 모델 범위.
+        초기값 = 기준값, 없으면 모델이 대신 쓰는 값(`initial_from`, 예: 동적 E ← 정적 E), 그것도 없으면 모델 기본값."""
+        base = self.baseline.as_dict()
+        x0 = base.get(key)
+        if x0 is None and spec.initial_from:
+            x0 = base.get(f"{key.partition('.')[0]}.{spec.initial_from}")
+        return key_bounds(spec, spec.default if x0 is None else x0, self.manual_bounds().get(key))
 
     def case(self, case_id: str) -> CaseSpec | None:
         return next((c for c in self.cases if c.case_id == case_id), None)
@@ -245,7 +263,7 @@ class ProjectService:
         if self._files.exists(PROJECT_FILE):
             raise MatfitError(ErrorCode.INVALID_STATE, "이미 프로젝트가 있다")
         m = ProjectManifest(1, project_id, name, U.REQUIRED_UNIT_SYSTEM, (), (), (),
-                            ParameterSet(()), (), "local_dyna")
+                            ParameterSet(()), (), "local_dyna", bounds_auto=True)
         for d in ("config", "recipes", "inputs", "library", ".runtime"):
             self._files.write_bytes_atomic(f"{d}/.keep", b"", kind="placeholder")
         self._files.write_json_atomic("config/project_defaults.json", {}, kind="project_defaults")
@@ -695,14 +713,7 @@ class ProjectService:
         `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 범위 = 탐색 범위 또는
         모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의 재료만 후보로 낸다(다른 PKG 재료는 숨김)."""
         m = self.load()
-        specs: dict[str, object] = {}
-        for ref in self._registry.refs("material"):
-            try:
-                model = self._registry.get("material", ref)
-            except MatfitError:
-                continue
-            for spec in model.parameters():  # type: ignore[attr-defined]
-                specs.setdefault(spec.name, spec)
+        specs = self.material_specs()
         mats: set[str] = set()
         modes: dict[str, str] = {}
         pkgs = m.packages
@@ -717,7 +728,6 @@ class ProjectService:
                 modes.update(dict(material_modes(p)))
             except MatfitError:
                 continue
-        bounds = {k: (lo, hi) for k, lo, hi in m.search_bounds}
         base = m.baseline.as_dict()
         out = []
         stage_ko = {"static": "정적 1단계", "dynamic": "Lock 다음 동적 단계"}
@@ -733,14 +743,27 @@ class ProjectService:
                     why = f"{stage_ko.get(sr, sr)}에서 탐색"
                 else:
                     why = ""
-                lo, hi = bounds.get(k, (spec.lower, spec.upper))  # type: ignore[attr-defined]
                 if not why:
                     why = law_key_conflict(name, mat, base, modes.get(mat, "auto"))
-                out.append(FitKeyOption(k, spec.unit, float(lo), float(hi),  # type: ignore[attr-defined]
-                                        spec.description, k in base, sr, why))  # type: ignore[attr-defined]
+                kb = m.key_bounds(k, spec)  # type: ignore[arg-type]
+                out.append(FitKeyOption(k, spec.unit, kb.lower, kb.upper,  # type: ignore[attr-defined]
+                                        spec.description, k in base, sr, why, kb.source))  # type: ignore[attr-defined]
         return tuple(out)
 
+    def material_specs(self) -> dict[str, "ParameterSpec"]:
+        """등록된 재료 모델 파라미터 {이름: ParameterSpec}(같은 이름은 먼저 등록된 모델 것)."""
+        specs: dict[str, ParameterSpec] = {}
+        for ref in self._registry.refs("material"):
+            try:
+                model = self._registry.get("material", ref)
+            except MatfitError:
+                continue
+            for spec in model.parameters():  # type: ignore[attr-defined]
+                specs.setdefault(spec.name, spec)
+        return specs
+
     def set_search_bounds(self, bounds: Sequence[tuple[str, float, float]]) -> ProjectManifest:
+        """사용자 지정 탐색 범위 전체를 바꾼다(빠진 키 = 초기값 기준 자동). 예전 프로젝트의 템플릿 고정 범위는 버린다."""
         seen: set[str] = set()
         out: list[tuple[str, float, float]] = []
         for k, lo, hi in bounds:
@@ -750,7 +773,7 @@ class ProjectService:
                 raise _invalid(f"탐색 범위는 유한하고 하한 < 상한이어야 한다: {k} [{lo}, {hi}]", f"search_bounds.{k}")
             seen.add(k)
             out.append((str(k), float(lo), float(hi)))
-        return self._mutate(lambda m: replace(m, search_bounds=tuple(sorted(out))))
+        return self._mutate(lambda m: replace(m, search_bounds=tuple(sorted(out)), bounds_auto=True))
 
     # -------------------------------------------------------------- 실행 프로필 덮어쓰기
 

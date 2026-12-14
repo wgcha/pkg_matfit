@@ -3,11 +3,20 @@
 등록부는 `<project>/.runtime/worker.sqlite3`의 단일 행이다. 살아 있음 = 상태가 starting/running이고
 heartbeat가 `stale_s` 안이며(PID를 알면) 그 프로세스가 실제로 살아 있음. 예약·등록은 `BEGIN IMMEDIATE`로 직렬화한다.
 자식 명령: 개발 환경은 `python -m ap_pkg_matfit worker --project ROOT --generation N`,
-PyInstaller exe(`sys.frozen`)는 `<exe> worker ...`(같은 exe의 하위명령). Windows에서는 DETACHED_PROCESS |
-CREATE_NEW_PROCESS_GROUP(가능하면 CREATE_BREAKAWAY_FROM_JOB)로 띄워 UI 종료 뒤에도 남는다.
+PyInstaller exe(`sys.frozen`)는 `<exe> worker ...`(같은 exe의 하위명령). Windows에서는 CREATE_NO_WINDOW |
+CREATE_NEW_PROCESS_GROUP(가능하면 CREATE_BREAKAWAY_FROM_JOB)로 띄워 UI 종료 뒤에도 남고 콘솔 창이 뜨지 않는다
+(자기 전용의 창 없는 콘솔이라 UI 콘솔이 닫혀도 영향 없음. DETACHED_PROCESS는 venv 런처 때문에 창이 떠서 안 씀:
+`win_console` 참고).
+
+코드 버전(이슈 63): worker는 UI 종료 뒤에도 남으므로, 코드를 업데이트해도 옛 코드를 메모리에 든 worker가
+새 레시피(예: 새 최적화기 ref)를 가져가 "등록되지 않은 ..."으로 실패할 수 있다. 그래서
+- worker는 시작 시점의 코드 지문(`code_id`)을 등록부에 적고, heartbeat마다 디스크 코드가 바뀌었는지 보고
+  바뀌었으면 대체된 것으로 보고 새 실행을 가져가지 않는다(진행 중 실행은 끝낸다).
+- launcher는 살아 있는 worker의 `code_id`가 자기와 다르면 새 세대를 예약해 새 worker로 교체한다.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import subprocess
@@ -21,12 +30,15 @@ from typing import Iterator, Sequence
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
+from .win_console import CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, no_window
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS worker(
   id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL, pid INTEGER, state TEXT NOT NULL,
-  heartbeat_utc TEXT NOT NULL, started_utc TEXT NOT NULL);
+  heartbeat_utc TEXT NOT NULL, started_utc TEXT NOT NULL, code_id TEXT);
 """
 _LIVE_STATES = ("starting", "running")
+_IS_WINDOWS = os.name == "nt"
 
 
 def _now() -> datetime:
@@ -39,6 +51,28 @@ def _iso(dt: datetime) -> str:
 
 def _parse(ts: str) -> datetime:
     return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+
+
+def current_code_id() -> str:
+    """지금 디스크에 있는 프로그램 코드의 지문. exe면 exe 파일, 아니면 패키지 폴더 파일들의 (경로, 크기, 수정 시각)."""
+    h = hashlib.sha256()
+    try:
+        if getattr(sys, "frozen", False):
+            st = Path(sys.executable).stat()
+            h.update(f"exe|{st.st_size}|{st.st_mtime_ns}".encode())
+        else:
+            pkg = Path(__file__).resolve().parents[2]  # .../ap_pkg_matfit
+            for f in sorted(pkg.rglob("*")):
+                if "__pycache__" in f.parts or not f.is_file():
+                    continue
+                st = f.stat()
+                h.update(f"{f.relative_to(pkg).as_posix()}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+    except OSError:
+        return "unknown"
+    return h.hexdigest()[:16]
+
+
+LOADED_CODE_ID = current_code_id()  # 이 프로세스가 import한(메모리에 든) 코드의 지문
 
 
 def pid_alive(pid: int | None) -> bool:
@@ -80,14 +114,19 @@ class WorkerRecord:
     state: str
     heartbeat_utc: str
     started_utc: str
+    code_id: str | None = None
 
 
 class WorkerRegistry:
     """프로젝트당 worker 하나를 보장하는 등록부(WorkerPresence 구현)."""
 
-    def __init__(self, project_root: Path, stale_s: float = 15.0) -> None:
+    def __init__(self, project_root: Path, stale_s: float = 15.0, code_id: str | None = None,
+                 disk_code_id=current_code_id) -> None:
+        """`code_id`: 이 프로세스의 코드 지문(기본 LOADED_CODE_ID). `disk_code_id`: 디스크 코드 지문 계산(시험용 교체)."""
         self.db_path = Path(project_root) / ".runtime" / "worker.sqlite3"
         self.stale_s = float(stale_s)
+        self.code_id = code_id or LOADED_CODE_ID
+        self._disk_code_id = disk_code_id
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -97,6 +136,8 @@ class WorkerRegistry:
         try:
             con.execute("PRAGMA busy_timeout=30000")
             con.executescript(_SCHEMA)
+            if "code_id" not in {r["name"] for r in con.execute("PRAGMA table_info(worker)")}:
+                con.execute("ALTER TABLE worker ADD COLUMN code_id TEXT")  # 이슈 63 이전 등록부
             con.execute("BEGIN IMMEDIATE")
             try:
                 yield con
@@ -111,7 +152,8 @@ class WorkerRegistry:
     def _record(row: sqlite3.Row | None) -> WorkerRecord | None:
         if row is None:
             return None
-        return WorkerRecord(row["generation"], row["pid"], row["state"], row["heartbeat_utc"], row["started_utc"])
+        return WorkerRecord(row["generation"], row["pid"], row["state"], row["heartbeat_utc"], row["started_utc"],
+                            row["code_id"])
 
     def _is_alive(self, rec: WorkerRecord | None, now: datetime) -> bool:
         if rec is None or rec.state not in _LIVE_STATES:
@@ -126,10 +168,10 @@ class WorkerRegistry:
         return self._record(con.execute("SELECT * FROM worker WHERE id=1").fetchone())
 
     def _take(self, con: sqlite3.Connection, prev: WorkerRecord | None, pid: int | None, state: str,
-              now: datetime) -> int:
+              now: datetime, code_id: str | None = None) -> int:
         gen = (prev.generation if prev else 0) + 1
-        con.execute("INSERT OR REPLACE INTO worker(id, generation, pid, state, heartbeat_utc, started_utc) "
-                    "VALUES (1, ?, ?, ?, ?, ?)", (gen, pid, state, _iso(now), _iso(now)))
+        con.execute("INSERT OR REPLACE INTO worker(id, generation, pid, state, heartbeat_utc, started_utc, code_id) "
+                    "VALUES (1, ?, ?, ?, ?, ?, ?)", (gen, pid, state, _iso(now), _iso(now), code_id))
         return gen
 
     # ---- 조회
@@ -145,11 +187,16 @@ class WorkerRegistry:
 
     # ---- launcher 쪽
     def reserve(self) -> int | None:
-        """살아 있는 worker가 없으면 새 세대를 `starting`으로 예약해 돌려준다(있으면 None)."""
+        """살아 있는 같은 코드의 worker가 없으면 새 세대를 `starting`으로 예약해 돌려준다(있으면 None).
+
+        살아 있어도 그 worker의 코드 지문이 지금 디스크 코드와 다르면(업데이트 전 worker) 새 세대를 예약한다:
+        새 worker는 디스크 코드로 뜨고, 옛 worker는 다음 heartbeat에서 대체됐음을 알고 진행 중 실행만 마친 뒤
+        종료한다. 시작 중 예약(PID·지문 기록 전)은 그대로 둔다."""
+        disk = self._disk_code_id()
         with self._tx() as con:
             rec = self._row(con)
             now = _now()
-            if self._is_alive(rec, now):
+            if self._is_alive(rec, now) and (rec.state == "starting" or rec.code_id == disk):
                 return None
             return self._take(con, rec, None, "starting", now)
 
@@ -170,13 +217,21 @@ class WorkerRegistry:
             if generation is not None:
                 if rec is None or rec.generation != generation or rec.state not in _LIVE_STATES:
                     return None
-                con.execute("UPDATE worker SET pid=?, state='running', heartbeat_utc=? WHERE id=1", (pid, _iso(now)))
+                con.execute("UPDATE worker SET pid=?, state='running', heartbeat_utc=?, code_id=? WHERE id=1",
+                            (pid, _iso(now), self.code_id))
                 return generation
             if self._is_alive(rec, now):
                 return None
-            return self._take(con, rec, pid, "running", now)
+            return self._take(con, rec, pid, "running", now, self.code_id)
+
+    def code_changed(self) -> bool:
+        """디스크의 코드가 이 프로세스가 import한 코드와 다른지(업데이트됨 → 이 worker는 물러나야 한다)."""
+        return self._disk_code_id() != self.code_id
 
     def beat(self, generation: int) -> bool:
+        """heartbeat. 세대가 바뀌었거나 디스크 코드가 바뀌었으면 False(대체됨 → 새 실행을 가져가지 않고 종료)."""
+        if self.code_changed():
+            return False
         with self._tx() as con:
             cur = con.execute("UPDATE worker SET heartbeat_utc=? WHERE id=1 AND generation=? AND pid=?",
                               (_iso(_now()), generation, os.getpid()))
@@ -221,10 +276,10 @@ def _spawn(cmd: Sequence[str], cwd: Path, log_path: Path) -> int:
     with open(log_path, "ab") as log:
         kwargs: dict = dict(cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True,
                             env=_child_env())
-        if os.name == "nt":
-            base = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        if _IS_WINDOWS:
+            base = no_window(CREATE_NEW_PROCESS_GROUP)   # 창 없는 콘솔: worker·솔버 어디에도 검은 창이 안 뜬다
             try:  # 부모가 Job Object 안에 있어도(터미널·IDE) UI 종료와 함께 죽지 않게
-                p = subprocess.Popen(list(cmd), creationflags=base | subprocess.CREATE_BREAKAWAY_FROM_JOB, **kwargs)
+                p = subprocess.Popen(list(cmd), creationflags=base | CREATE_BREAKAWAY_FROM_JOB, **kwargs)
             except OSError:
                 p = subprocess.Popen(list(cmd), creationflags=base, **kwargs)
         else:

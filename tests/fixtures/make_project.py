@@ -166,6 +166,7 @@ def make_project(tmp_path: Path, true_params: Mapping[str, float] | None = None,
         schema_version=1, project_id=m.project_id, name=m.name, unit_system=U.REQUIRED_UNIT_SYSTEM,
         packages=(package,), specimens=(Specimen("spec_a", "pkg_a"), Specimen("spec_b", "pkg_a")),
         cases=CASES, baseline=ParameterSet.of(BASELINE), search_bounds=SEARCH_BOUNDS, default_profile="mock_test",
+        bounds_auto=True,   # 고정 범위 = 사용자 지정(stage14). 예전 프로젝트 이관은 test_search_bounds에서
     )
     ps.save(manifest)
     base = ParameterSet.of(BASELINE)

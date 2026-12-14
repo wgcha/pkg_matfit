@@ -1,4 +1,7 @@
-"""로컬 프로세스 실행기: 잡 폴더를 cwd로 솔버 자식 프로세스를 띄우고 폴링·타임아웃·트리 종료를 한다."""
+"""로컬 프로세스 실행기: 잡 폴더를 cwd로 솔버 자식 프로세스를 띄우고 폴링·타임아웃·트리 종료를 한다.
+
+Windows에서는 솔버·taskkill 모두 콘솔 창 없이 띄운다(`win_console`). 솔버 출력은 잡 폴더의 로그 파일로 간다.
+"""
 from __future__ import annotations
 
 import os
@@ -16,6 +19,7 @@ from ap_pkg_matfit.application.ports import (
 from ap_pkg_matfit.domain.errors import ErrorCode
 
 from ..files.project_files import LocalProjectFiles
+from .win_console import CREATE_NEW_PROCESS_GROUP, no_window
 
 STDOUT_LOG = "solver.stdout.log"
 STDERR_LOG = "solver.stderr.log"
@@ -70,7 +74,8 @@ def _last_line(text: str) -> str:
 def _kill_tree(pid: int) -> None:
     """프로세스 트리 강제 종료 (Windows: taskkill /T /F, POSIX: 프로세스 그룹 SIGKILL)."""
     if _IS_WINDOWS:
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False,
+                       creationflags=no_window())
     else:  # pragma: no cover - Windows 대상
         try:
             os.killpg(os.getpgid(pid), signal.SIGKILL)
@@ -148,7 +153,7 @@ class LocalProcessExecutor:  # JobExecutor
         err = open(workdir / STDERR_LOG, "wb")
         kwargs: dict = {}
         if _IS_WINDOWS:
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            kwargs["creationflags"] = no_window(CREATE_NEW_PROCESS_GROUP)   # 검은 콘솔 창 없이(손자도 상속)
         else:  # pragma: no cover
             kwargs["start_new_session"] = True
         try:

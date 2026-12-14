@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, Q
                                QPushButton, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.scatter_service import representative_tag
+from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.fit_keys import identifiability_warning, suggest_keys, warnings_for
 from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status
@@ -75,6 +76,7 @@ class StagePickDialog(QDialog):
         def label(o: Any) -> str:
             w = identifiability_warning(test, o.key)
             return (f"{'⚠ ' if w else ''}{o.key}  [{o.unit}]  {o.lower:g} ~ {o.upper:g}"
+                    + f" ({SOURCE_KO.get(getattr(o, 'bounds_source', ''), '범위')})"
                     + ("" if o.has_baseline else "  · 기준값 없음"))
 
         def tip(o: Any) -> str:

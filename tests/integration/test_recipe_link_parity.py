@@ -1,6 +1,9 @@
 """시험 레시피 연결 공통화(RecipeLink) 전후 동일성: 템플릿 3종(3점 굽힘, 표준 2단계, CHIT)의 컴파일 계획 해시,
 레시피 해시, 재확정(stale) 결과·사유, 3·4번 레시피 상태 글, 컴파일 오류·경고, 연결 오류 글, 종료 시간이
-공통화 전(부모 커밋 8578713)에서 잰 값(`tests/fixtures/recipe_link_parity.json`)과 같다.
+공통화 전(부모 브랜치 refactor/test-kind, 지금은 main 병합분 포함 ac86df2)에서 잰 값
+(`tests/fixtures/recipe_link_parity.json`)과 같다. 처음 값은 8578713에서 쟀고, main의 탐색 범위 자동(stage14: 계획
+SearchSpace에 초기값·log·출처·kinds 기록, 템플릿 고정 범위 제거)이 들어와 recipe 모드 plan_hash·plan_digest만
+바뀌어 ac86df2(공통화 전 코드)에서 다시 쟀다. 나머지 값(레시피 해시·연결·stale·상태 글·오류·종료 시간)은 그대로다.
 
 관측은 공통화 전에도 있던 공개 경로(`ProjectService.link_*`, `BendRecipeService.stale`, `RigRecipeService.stale_cases`,
 `RunService.validate_recipe`·`_compile`, `recipe_status`)만 쓴다. 기대값 파일은 `python -m tests.integration.

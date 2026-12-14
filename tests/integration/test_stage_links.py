@@ -103,7 +103,7 @@ def test_bend_recipe_confirmed_with_legacy_hash_stays_valid(tmp_path, monkeypatc
 def test_role_validation_cases_get_validation_stage_without_recipe_block(tmp_path):
     from ap_pkg_matfit.application.run_service import RunRequest
 
-    fx = make_project(tmp_path, n_cases=1, budgets=(2, 2), validation=False)
+    fx = make_project(tmp_path, n_cases=1, budgets=(4, 3), validation=False)
     app = fx.app()
     plan = app.run_service._compile(RunRequest("recipe", fx.recipe_path))[3]
     v = [s for s in plan.stages if s.kind == "validate"]
@@ -120,7 +120,7 @@ def test_role_validation_cases_get_validation_stage_without_recipe_block(tmp_pat
 def test_role_validation_rank_pairs_are_labelled_by_case_on_one_specimen(tmp_path):
     from ap_pkg_matfit.application.run_service import RunRequest
 
-    fx = make_project(tmp_path, n_cases=1, budgets=(2, 2), validation=False)
+    fx = make_project(tmp_path, n_cases=1, budgets=(4, 3), validation=False)
     app = fx.app()
     ps = app.project_service
     m = ps.load()                                     # 3단계 기본: 모든 케이스가 첫 시편에

@@ -356,7 +356,8 @@ class ParamCard(QWidget):
         self.boundary_badge = QLabel("범위 경계")
         theme.set_badge(self.boundary_badge, "warning")
         self.boundary_badge.setVisible(False)
-        self.boundary_badge.setToolTip("최적값이 탐색 범위 경계의 1% 이내입니다. 범위를 넓혀 다시 확인하세요.")
+        self.boundary_badge.setToolTip("최적값이 탐색한 범위(계획 범위 + 실제 평가점) 경계의 1% 이내입니다. "
+                                       "범위를 넓혀 다시 확인하세요.")
         head = QHBoxLayout()
         head.addWidget(self.title)
         head.addWidget(self.boundary_badge)

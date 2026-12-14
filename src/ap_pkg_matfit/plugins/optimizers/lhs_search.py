@@ -9,7 +9,8 @@ import numpy as np
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 from ap_pkg_matfit.domain.materials import ParameterSet
-from ap_pkg_matfit.domain.optimization import Candidate, CandidateEvaluation, OptimizerState, SearchSpace
+from ap_pkg_matfit.domain.optimization import (Candidate, CandidateEvaluation, OptimizerState, SearchSpace,
+                                                 with_initial)
 
 OPTIMIZER_REF = "lhs_search@1"
 
@@ -25,11 +26,18 @@ def _samples(space: SearchSpace, seed: int, budget: int) -> np.ndarray:
     if not (np.isfinite(lo).all() and np.isfinite(hi).all() and (hi >= lo).all()):
         raise MatfitError(ErrorCode.INVALID_INPUT, "탐색 경계 오류")
     rng = np.random.default_rng(seed)
+    # lhs_search@1은 원래 선형이었다: log 눈금은 log_scale을 준 새 계획에서만
+    log = np.asarray(space.log_mask() if space.log_scale else (False,) * d, dtype=bool)
+    tlo = np.where(log, np.log10(np.where(log, lo, 1.0)), lo)
+    thi = np.where(log, np.log10(np.where(log, hi, 1.0)), hi)
     out = np.empty((budget, d))
     for j in range(d):
         u = (rng.permutation(budget) + rng.random(budget)) / budget
-        out[:, j] = lo[j] + u * (hi[j] - lo[j])
-    return out
+        out[:, j] = tlo[j] + u * (thi[j] - tlo[j])
+    if log.any():                                     # 예전(선형) 공간은 비트 동일하게 둔다
+        out[:, log] = np.power(10.0, out[:, log])
+        out = np.clip(out, lo, hi)
+    return with_initial(space, out)
 
 
 class LhsSearch:
@@ -87,8 +95,7 @@ class LhsSearchFactory:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"다른 최적화기 상태: {state.optimizer_ref}")
         p = json.loads(state.payload_json)
         s = p["space"]
-        space = SearchSpace(tuple(s["keys"]), tuple(float(v) for v in s["lower"]),
-                            tuple(float(v) for v in s["upper"]), tuple(s["units"]))
+        space = SearchSpace.from_jsonable(s)
         opt = LhsSearch(space, state.seed, int(p["budget"]), str(p["stage_id"]),
                         int(p["next_index"]), [str(t) for t in p["told"]])
         if opt._hash != p["samples_hash"]:

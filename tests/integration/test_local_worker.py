@@ -6,6 +6,7 @@ import signal
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -13,10 +14,12 @@ from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.infrastructure.execution import local_worker as lw
+from ap_pkg_matfit.infrastructure.execution import win_console as wc
 from ap_pkg_matfit.infrastructure.execution.local_worker import (LocalWorkerLauncher, WorkerRegistry, pid_alive,
                                                                   worker_command)
 
 TERMINAL_OK = ("succeeded", "completed_with_warnings")
+PROBE = str(Path(__file__).resolve().parents[1] / "fixtures" / "console_probe.py")
 
 
 def kill_worker(root) -> None:
@@ -144,7 +147,7 @@ def test_worker_command_dev_and_frozen(monkeypatch, tmp_path):
     assert lw._child_env()["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
 
 
-def test_spawn_uses_detached_flags_on_windows(monkeypatch, tmp_path):
+def test_spawn_flags(monkeypatch, tmp_path):
     calls = []
 
     class FakePopen:
@@ -160,11 +163,48 @@ def test_spawn_uses_detached_flags_on_windows(monkeypatch, tmp_path):
     kw = calls[0]
     assert kw["stdin"] is lw.subprocess.DEVNULL and kw["close_fds"]
     if os.name == "nt":
-        flags = kw["creationflags"]
-        assert flags & lw.subprocess.DETACHED_PROCESS and flags & lw.subprocess.CREATE_NEW_PROCESS_GROUP
+        _assert_hidden_worker_flags(kw["creationflags"])
     else:
         assert kw["start_new_session"]
     assert WorkerRegistry(tmp_path).current().pid == os.getpid()
+
+
+def _assert_hidden_worker_flags(flags: int) -> None:
+    assert flags & wc.CREATE_NO_WINDOW and flags & wc.CREATE_NEW_PROCESS_GROUP
+    assert not flags & wc.DETACHED_PROCESS            # DETACHED면 venv 런처가 띄운 진짜 worker에 콘솔 창이 뜬다
+
+
+def test_spawn_on_windows_hides_console_and_falls_back_without_breakaway(monkeypatch, tmp_path):
+    """Windows 분기(어느 OS에서나 검사): 창 없는 콘솔 + 새 그룹 + Job 이탈, 이탈이 거부되면 이탈만 빼고 다시."""
+    calls = []
+
+    class FakePopen:
+        def __init__(self, cmd, **kw):
+            calls.append(kw)
+            if kw["creationflags"] & wc.CREATE_BREAKAWAY_FROM_JOB:
+                raise OSError("access denied")            # 이탈이 막힌 Job 안의 부모
+            self.pid = 4321
+
+    monkeypatch.setattr(lw, "_IS_WINDOWS", True)
+    monkeypatch.setattr(lw.subprocess, "Popen", FakePopen)
+    assert lw._spawn(["worker"], tmp_path, tmp_path / "w.log") == 4321
+    assert len(calls) == 2
+    assert calls[0]["creationflags"] & wc.CREATE_BREAKAWAY_FROM_JOB
+    assert not calls[1]["creationflags"] & wc.CREATE_BREAKAWAY_FROM_JOB
+    for kw in calls:
+        _assert_hidden_worker_flags(kw["creationflags"])
+        assert "start_new_session" not in kw
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 콘솔 창 확인")
+def test_spawned_worker_and_its_children_have_no_visible_console(tmp_path):
+    """실제 Windows: venv python.exe(런처)로 띄운 자식과 그 손자에게 보이는 콘솔 창이 없다(검은 창 회귀 방지)."""
+    out = tmp_path / "probe.txt"
+    lw._spawn([sys.executable, PROBE, str(out)], tmp_path, tmp_path / "w.log")
+    deadline = time.monotonic() + 60
+    while not out.is_file() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert out.read_text(encoding="utf-8") == "0,0"
 
 
 def test_spawn_failure_is_reported_and_reservation_released(monkeypatch, tmp_path):
@@ -176,3 +216,71 @@ def test_spawn_failure_is_reported_and_reservation_released(monkeypatch, tmp_pat
         LocalWorkerLauncher(tmp_path).launch(str(tmp_path))
     assert ei.value.code == ErrorCode.INTERNAL
     assert WorkerRegistry(tmp_path).live() is None
+
+
+# ---- 코드 버전(이슈 63): 업데이트 전 worker가 새 레시피를 가져가지 않게
+
+def test_registry_replaces_live_worker_with_other_code(tmp_path):
+    disk = {"id": "new"}
+    old = WorkerRegistry(tmp_path, code_id="old", disk_code_id=lambda: disk["id"])   # 업데이트 전 worker
+    g1 = old.register(None)
+    assert g1 == 1 and old.live().code_id == "old"
+    assert not old.beat(g1)                               # 디스크 코드가 바뀜 → 물러남(새 실행 안 가져감)
+    ui = WorkerRegistry(tmp_path, code_id="new", disk_code_id=lambda: disk["id"])
+    g2 = ui.reserve()                                     # 살아 있어도 코드가 다르면 새 세대 예약
+    assert g2 == 2 and not old.beat(g1)
+    new = WorkerRegistry(tmp_path, code_id="new", disk_code_id=lambda: disk["id"])
+    assert new.register(g2) == g2 and new.beat(g2)
+    assert ui.reserve() is None                           # 같은 코드 worker는 그대로 둔다
+
+
+def test_registry_old_ui_does_not_churn_new_worker(tmp_path):
+    """UI는 옛 코드로 떠 있어도(재시작 전) 디스크 코드 기준으로 비교하므로 새 worker를 계속 교체하지 않는다."""
+    w = WorkerRegistry(tmp_path, code_id="new", disk_code_id=lambda: "new")
+    g = w.register(None)
+    ui_old = WorkerRegistry(tmp_path, code_id="old", disk_code_id=lambda: "new")
+    assert ui_old.reserve() is None and w.beat(g)
+
+
+def test_registry_migrates_table_without_code_id(tmp_path):
+    import sqlite3
+    db = tmp_path / ".runtime" / "worker.sqlite3"
+    db.parent.mkdir(parents=True)
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE worker(id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL, pid INTEGER, "
+                "state TEXT NOT NULL, heartbeat_utc TEXT NOT NULL, started_utc TEXT NOT NULL)")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    con.execute("INSERT INTO worker VALUES (1, 4, ?, 'running', ?, ?)", (os.getpid(), now, now))
+    con.commit()
+    con.close()
+    reg = WorkerRegistry(tmp_path, code_id="x", disk_code_id=lambda: "x")
+    assert reg.current().code_id is None
+    assert reg.reserve() == 5                             # 지문 없는 옛 worker는 교체 대상
+
+
+def test_worker_serve_stops_claiming_when_code_changes(project):
+    """serve 중 디스크 코드가 바뀌면 heartbeat가 대체를 알려 대기 실행을 가져가지 않고 끝난다."""
+    app = build_app(project.root, "mock_test", AppOverrides(launch_worker=False))
+    disk = {"id": app.worker.presence.code_id}
+    reg = WorkerRegistry(project.root, disk_code_id=lambda: disk["id"])
+    app.worker.presence = reg
+    app.worker._beat_interval_s = 0.01
+    disk["id"] = "updated"
+    rid = None
+
+    def stop() -> bool:
+        nonlocal rid
+        if rid is None:
+            time.sleep(0.1)                               # heartbeat가 코드 변경을 알릴 시간
+            rid = app.run_service.submit(RunRequest("recipe", project.recipe_path))
+        return False
+
+    assert app.worker.serve(0.01, 1.0, stop=stop) is True
+    assert str(app.run_service.status(rid).status) == "queued"
+
+
+def test_current_code_id_tracks_package_files(monkeypatch):
+    a = lw.current_code_id()
+    assert a == lw.current_code_id() and a != "unknown"
+    monkeypatch.setattr(lw.sys, "frozen", True, raising=False)
+    assert lw.current_code_id() != a
