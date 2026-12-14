@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
@@ -37,6 +37,31 @@ def jig_groups(owns: Callable[[str], bool] | None = None) -> dict[str, tuple[str
 def kind_of(test_id: str) -> str:
     """케이스가 속한 공용 지그 편집기 묶음 키(시험 ID), 없으면 ""."""
     return test_id if test_id in jig_groups() else ""
+
+
+_ZERO = "지그 값 0은 프로필 기본값"
+JIG_ZERO_HINT = f"{_ZERO}입니다."
+
+
+def jig_default_hint(groups: Mapping[str, tuple[str, tuple[tuple[str, str], ...]]],
+                     defaults: Callable[[str], Mapping[str, float]] | None) -> str:
+    """'0 = 프로필 기본값' 안내: 묶음(시험)마다 기본 지그 프로필 값(시험 종류 설명서·플러그인 프로필에서)을 붙인다.
+    값을 모르면 일반 문구만(다른 시험에 굽힘 값을 보이지 않는다)."""
+    parts: list[str] = []
+    for test_id, (title, fields) in groups.items():
+        try:
+            vals = dict(defaults(test_id)) if defaults is not None else {}
+        except Exception:  # noqa: BLE001 - 안내는 보조 표시
+            vals = {}
+        items = []
+        for key, label in fields:
+            if key not in vals:
+                continue
+            name, _, unit = label.partition(" [")
+            items.append(f"{name} {vals[key]:g}" + (f" {unit.rstrip(']')}" if unit else ""))
+        if items:
+            parts.append((f"{title}: " if len(groups) > 1 else "") + " · ".join(items))
+    return f"{_ZERO}({' / '.join(parts)})입니다." if parts else JIG_ZERO_HINT
 
 
 def _uses_jig_editor(test_id: str) -> bool:
@@ -401,9 +426,11 @@ class JigEditor(QWidget):
     편집기 시험 전부). 하중 표(`loads`)는 이 위젯 밖 '케이스별 하중' 탭에 놓는다(공통 틀)."""
     edited = Signal()                # 사용자가 칸을 고침(load 중에는 내지 않음)
 
-    def __init__(self, parent: QWidget | None = None, owns: Callable[[str], bool] | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, owns: Callable[[str], bool] | None = None,
+                 defaults: Callable[[str], Mapping[str, float]] | None = None) -> None:
         super().__init__(parent)
         self._owns = owns or _uses_jig_editor
+        self._defaults = defaults            # 시험 ID → 프로필 기본값(예: ProjectService.jig_defaults)
         self._loading = False
         self._touched: set[str] = set()  # load 뒤 고친 지그 종류(하중 표 편집은 넣지 않는다)
         self.cases: list[Any] = []
@@ -458,10 +485,10 @@ class JigEditor(QWidget):
         # 하중 표: 이 편집기 시험의 케이스만(전용 패널 시험(CHIT)의 하중은 그 패널이 소유). 놓는 자리는 패널이 정한다.
         self.loads = CaseLoadTable(lambda c: self._owns(c.test_id))
         self.load_table = self.loads.table
-        hint = QLabel("지그 값 0은 프로필 기본값(스팬 10, R 1.0 mm)입니다.")
-        hint.setWordWrap(True)
-        theme.muted(hint)
-        lay.addWidget(hint)
+        self.hint = QLabel(jig_default_hint(self.jig_groups, self._defaults))
+        self.hint.setWordWrap(True)
+        theme.muted(self.hint)
+        lay.addWidget(self.hint)
         lay.addStretch(1)
         def emit(kind: str) -> Callable[..., None]:
             return lambda *_a: self._emit_edited(kind)
@@ -598,4 +625,5 @@ class JigEditor(QWidget):
         return done
 
 
-__all__ = ["PackageEditor", "JigEditor", "CaseLoadTable", "MODE_LABELS", "IMPACTOR_LABELS", "jig_groups", "kind_of"]
+__all__ = ["PackageEditor", "JigEditor", "CaseLoadTable", "MODE_LABELS", "IMPACTOR_LABELS", "JIG_ZERO_HINT", "jig_groups",
+           "jig_default_hint", "kind_of"]

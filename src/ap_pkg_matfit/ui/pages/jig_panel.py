@@ -31,8 +31,11 @@ from ap_pkg_matfit.ui.pages.test_panel import (CheckRow, PanelContext, TestPanel
 from ap_pkg_matfit.ui.view_models import describe_error, quality_text, to_project_relative
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
-DESCRIPTION = ("위치 조건·지그·하중을 정하고 [미리보기]로 PKG와 함께 해석 모델을 만들어 검사한 뒤 "
-               "[시험 레시피 확정]으로 고정합니다.")
+def panel_description(kinds: Any) -> str:
+    """패널 설명(시험 종류 설명서에서): 위치 조건은 굽힘선·스팬 이동을 쓰는 시험(TestKind.placement)일 때만 적는다."""
+    what = "위치 조건·지그·하중" if any(k.placement for k in kinds) else "지그·하중"
+    return (f"{what}을 정하고 [미리보기]로 PKG와 함께 해석 모델을 만들어 검사한 뒤 "
+            "[시험 레시피 확정]으로 고정합니다.")
 CHECK_LABELS = {"unit_system": "단위계", "unique_ids": "ID 중복", "jacobian_positive": "야코비안 > 0(Jacobian)",
                 "aspect_ratio": "종횡비", "shared_interface_nodes": "접합 경계 절점", "span_symmetry": "스팬 대칭",
                 "mid_span_gap": "가압 간극", "initial_penetration": "초기 관통", "contact_sets": "접촉 세트"}
@@ -124,7 +127,7 @@ class JigTestPanel(TestPanelFrame):
     """공용 지그 시험 탭(3점굽힘 등). `PanelContext.kinds`의 시험, `owns`가 가리키는 시험의 지그·하중을 편집한다."""
 
     def __init__(self, ctx: PanelContext, parent: QWidget | None = None) -> None:
-        super().__init__(ctx.label or "시험", DESCRIPTION, parent)
+        super().__init__(ctx.label or "시험", panel_description(ctx.kinds), parent)
         app = ctx.app
         self._app = app
         self._ctx = ctx
@@ -159,7 +162,7 @@ class JigTestPanel(TestPanelFrame):
             self.picker.set_path(self.picker.combo.itemText(1))
 
         # ---------------------------------------------------------- 칸: 위치 조건·지그·치수·케이스별 하중·확정 목록
-        self.jig_editor = JigEditor(owns=self._owns)
+        self.jig_editor = JigEditor(owns=self._owns, defaults=getattr(app.project_service, "jig_defaults", None))
         self.conditions: BendConditionTable | None = None
         if any(k.placement for k in ctx.kinds):
             self.conditions = BendConditionTable(app.project_service,
@@ -592,4 +595,4 @@ class JigTestPanel(TestPanelFrame):
         return False
 
 
-__all__ = ["CHECK_LABELS", "FIXES", "JigTestPanel", "draw_section"]
+__all__ = ["CHECK_LABELS", "FIXES", "JigTestPanel", "draw_section", "panel_description"]

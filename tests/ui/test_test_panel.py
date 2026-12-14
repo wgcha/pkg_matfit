@@ -12,6 +12,8 @@ from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS, RecipeLink
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind, end_time_by_displacement
 from ap_pkg_matfit.ui.pages.jig_panel import JigTestPanel
+from ap_pkg_matfit.ui.pages.model_editors import JIG_ZERO_HINT
+from ap_pkg_matfit.ui.pages.recipe_confirm import CONFIRM_COLUMNS, TARGETS_TITLE, RecipeConfirmList
 from ap_pkg_matfit.ui.pages.recipe_steps import TITLES
 from ap_pkg_matfit.ui.pages.test_panel import TAB_ORDER, StatusBadge, TestPanelFrame
 
@@ -119,6 +121,17 @@ def test_bend_and_impact_share_one_frame(make_window):
     assert _tabs(chit) == ["시험기", "위치 조건", "지그·치수", "케이스별 하중", "확정 목록"]
     assert bend.load_save_btn.text() == chit.load_save_btn.text() == "하중 저장"
     assert bend.conditions.add_btn.text() == chit.point_new_btn.text() == "조건 추가"
+    assert bend.conditions.delete_btn.text() == chit.point_del_btn.text() == "조건 삭제"
+    # 확정 목록: 같은 열 + "이번 확정으로 연결될 케이스" 체크 목록(공통 위젯)
+    for p in (bend, chit):
+        lst = p.recipe if p is bend else p.confirm_list
+        t = lst.table
+        assert tuple(t.horizontalHeaderItem(c).text() for c in range(t.columnCount())) == CONFIRM_COLUMNS
+        assert isinstance(lst, RecipeConfirmList) and lst.targets_title.text() == TARGETS_TITLE
+        assert "test_recipes" not in lst.hint.text() and "/" not in lst.hint.text()
+    # 설명·지그 안내는 시험 종류 설명서·지그 프로필에서: 굽힘 = 위치 조건 + 3점 프로필 기본값
+    assert "위치 조건" in bend.description.text()
+    assert "지지 스팬 10 mm" in bend.jig_editor.hint.text()
     # 강조 버튼 = 단계 표시줄의 다음 단계(꺼진 버튼은 강조하지 않는다)
     for p in (bend, chit):
         st = p.steps.states
@@ -143,6 +156,9 @@ def test_new_jig_kind_gets_full_frame_without_touching_model_page(tension, proje
     # 칸: 위치 조건 없음(placement 아님) → 지그·치수, 케이스별 하중, 확정 목록
     assert _tabs(panel) == ["지그·치수", "케이스별 하중", "확정 목록"]
     assert [b.title() for b in panel.jig_editor.groups.values()] == ["인장 그립 [mm]"]
+    # 설명·지그 안내에 굽힘 문구·값이 없다(위치 조건 없음, 프로필 값을 모르면 일반 문구)
+    assert "위치 조건" not in panel.description.text() and panel.description.text().startswith("지그·하중")
+    assert panel.jig_editor.hint.text() == JIG_ZERO_HINT and "스팬" not in panel.jig_editor.hint.text()
     assert _loads(panel) == ["ten_a"] and "ten_a" not in _loads(model.bend)
     # 확정 흐름(공통 확정 패널 + 어댑터): 초안 → 확정됨 · hash, 케이스 연결, 데이터 탭에 알림
     assert panel.recipe_combo.itemText(0) == "tension_std  (미확정)"

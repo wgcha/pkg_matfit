@@ -98,7 +98,8 @@ def test_bend_condition_save_reports_geometry_problem(qapp, project):
     t = BendConditionTable(app.project_service)
     t.load(app.project_service.load().cases)
     t.set_row("bend_a_front", line="along_length")
-    assert "모델을 만들 수 없습니다" in t.message.text() and "span" in t.message.text()
+    msg = t.message.text()
+    assert "모델을 만들 수 없습니다" in msg and "지지 스팬" in msg and "span" not in msg     # 화면 문구는 한국어
     t.set_row("bend_a_front", line="along_width")
     assert t.message.text() == "저장: bend_a_front"
     t.close()

@@ -750,6 +750,24 @@ class ProjectService:
                                         spec.description, k in base, sr, why, kb.source))  # type: ignore[attr-defined]
         return tuple(out)
 
+    def jig_defaults(self, test_id: str) -> dict[str, float]:
+        """공용 지그 편집기 칸(TestKind.jig_fields)의 프로필 기본값 {덮어쓰기 키: 값}: 그 시험의 기본 지그 프로필
+        (TestKind.default_jig, 시험 플러그인 `jig_profiles`)에서 0보다 큰 값만. 모르면 빈 dict(안내는 일반 문구)."""
+        kind = TEST_KINDS.get(test_id)
+        if kind is None or not kind.jig_fields:
+            return {}
+        try:
+            plugin = self._registry.get("test", test_id)
+        except MatfitError:
+            return {}
+        profile = dict(getattr(plugin, "jig_profiles", {}) or {}).get(kind.default_jig)
+        out: dict[str, float] = {}
+        for key, _label in kind.jig_fields:
+            v = getattr(profile, key, None)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                out[key] = float(v)
+        return out
+
     def material_specs(self) -> dict[str, "ParameterSpec"]:
         """등록된 재료 모델 파라미터 {이름: ParameterSpec}(같은 이름은 먼저 등록된 모델 것)."""
         specs: dict[str, ParameterSpec] = {}

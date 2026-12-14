@@ -78,6 +78,8 @@ def test_four_point_load_span_recheck():
         _, case = _case("bending.4point@1", ov)
         paths = _paths(plugin, case)
         assert len(paths) == 1 and paths[0].startswith("jig_overrides."), (ov, paths)
+        msg = " ".join(i.message for i in plugin.validate(case))
+        assert "하중 스팬" in msg and "span" not in msg, msg            # 화면 문구는 한국어(스팬)
     _, ok = _case("bending.4point@1", [("load_span_mm", 3.0), ("support_span_mm", 6.0)])
     assert _paths(plugin, ok) == []
 

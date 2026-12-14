@@ -271,7 +271,8 @@ class RigRecipeLink(RecipeLink):
         if why is not None:
             bad(rpath, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 재확정 필요")
         if c.orientation != r.chit.side:
-            bad(rpath, f"케이스 {c.case_id}: orientation {c.orientation} ≠ 시험 레시피 side {r.chit.side}")
+            bad(rpath, f"케이스 {c.case_id}: 방향(orientation) {side_name(c.orientation)} ≠ 시험 레시피 "
+                       f"{r.recipe_id} 방향(side) {side_name(r.chit.side)}")
         rel = rig_json_path(r.rig.rig_id)
         cur = None
         if files.exists(rel):
@@ -300,7 +301,8 @@ class RigRecipeLink(RecipeLink):
                               f"케이스 {case.case_id}: 패키지 형상이 시험 레시피 확정 때와 다르다(재확정 필요)")
         if case.orientation != recipe.chit.side:
             raise MatfitError(ErrorCode.INVALID_INPUT,
-                              f"케이스 {case.case_id}: orientation {case.orientation} ≠ 레시피 side {recipe.chit.side}")
+                              f"케이스 {case.case_id}: 방향(orientation) {side_name(case.orientation)} ≠ 시험 "
+                              f"레시피 방향(side) {side_name(recipe.chit.side)}")
         # 모델은 레시피만 의존(v0·질량·종료 시간 무관) → 같은 레시피 케이스는 같은 model_id
         key = content_hash({"chit_recipe": recipe.recipe_hash, "test_id": setup.test_id, "jig": setup.jig,
                             "package": package})
@@ -442,9 +444,9 @@ class RigRecipeService:
         """rig의 현재 역할·인터페이스와 replace 파트 bbox에서 초기 초안(쓰기 없음, 저장은 save_draft)."""
         _check_id(recipe_id)
         if load_type not in ("compression", "bending"):
-            raise _invalid(f"load_type 오류: {load_type!r}", "load_type")
+            raise _invalid(f"하중 종류(load_type) 오류: {load_type!r}", "load_type")
         if side not in ("front", "rear"):
-            raise _invalid(f"side 오류: {side!r}", "side")
+            raise _invalid(f"방향(side) 오류: {side!r}", "side")
         rec = self._rigs.get(rig_id)
         self._package(package_id)
         chit = default_spec(rec.model.parts, rec.config, load_type, side, rec.model.materials)

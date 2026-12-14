@@ -342,7 +342,7 @@ def test_bend_geometry_invalid_is_compile_error_and_reported_on_save(tmp_path):
     ps = app.project_service
     assert ps.case_geometry_issues("bend_a_front") == ()
     ps.update_case(replace(ps.load().case("bend_a_front"), bend_line="along_length"))  # span > PKG 폭
-    assert any("span" in i.message for i in ps.case_geometry_issues("bend_a_front"))
+    assert any("스팬" in i.message for i in ps.case_geometry_issues("bend_a_front"))
     errs = [i for i in app.run_service.validate_recipe(fx.recipe_path) if i.severity == "error"]
     assert any("bend_a_front" in i.message and ".geometry." in i.path for i in errs), errs
 

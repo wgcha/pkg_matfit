@@ -46,7 +46,7 @@ class PackageSpec:
 
 IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1",)
 IMPORTED_UNSUPPORTED_MSG = ("가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 "
-                            "지지·압자 접촉면과 span 검사가 정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
+                            "지지·압자 접촉면과 스팬 검사가 정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
 
 
 def package_height(pkg: PackageSpec) -> float:
@@ -198,14 +198,14 @@ def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
         off = 0.0
     if _pos(span_len) and _pos(jig.support_span_mm):
         if jig.support_span_mm >= span_len:
-            bad("jig.support_span_mm", "지지 span은 시편의 span 방향 길이보다 작아야 한다")
+            bad("jig.support_span_mm", "지지 스팬은 시편의 스팬 방향 길이보다 작아야 한다")
         elif jig.support_span_mm / 2.0 + abs(off) >= span_len / 2.0:
             bad("setup.span_offset_mm", f"스팬 이동 {off:g} mm면 지지 지그가 시편 밖으로 나간다 "
                                         f"(|이동| < {(span_len - jig.support_span_mm) / 2.0:g} mm)")
     if jig.kind == "four_point":
         ls = jig.load_span_mm
         if not _pos(ls) or not ls < jig.support_span_mm:
-            bad("jig.load_span_mm", "4점 하중 span은 0 < load_span < support_span")
+            bad("jig.load_span_mm", "4점 하중 스팬은 0보다 크고 지지 스팬보다 작아야 한다")
     return issues
 
 

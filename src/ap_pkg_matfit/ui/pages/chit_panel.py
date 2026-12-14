@@ -1570,7 +1570,7 @@ class ChitLinkTable(QWidget):
         t.setRowCount(len(cases))
         for r, c in enumerate(cases):
             t.setItem(r, 0, QTableWidgetItem(c.case_id))
-            t.setItem(r, 1, QTableWidgetItem(c.orientation))
+            t.setItem(r, 1, QTableWidgetItem(SIDE_NAMES.get(c.orientation, c.orientation)))   # 전면/후면
             combo = QComboBox()
             linked = bool(c.test_recipe_id and c.test_recipe_hash)
             if not linked:

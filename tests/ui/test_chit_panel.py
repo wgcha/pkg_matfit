@@ -144,6 +144,8 @@ def test_link_table_sets_case_hash(qapp, chit_app, pump):
     w.show()
     w.refresh()
     assert w.table.rowCount() == len(w.chit_cases()) == 2
+    sides = {"front": "전면", "rear": "후면"}
+    assert [w.table.item(r_, 1).text() for r_ in range(2)] == [sides[c.orientation] for c in w.chit_cases()]
     for row in range(w.table.rowCount()):
         combo = w.table.cellWidget(row, 2)
         i = combo.findData(f"t_link|{r.recipe_hash}")
