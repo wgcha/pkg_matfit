@@ -5,12 +5,9 @@ import dataclasses
 from collections import deque
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Callable, Literal, Mapping, Protocol, Sequence
+from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 
 from ap_pkg_matfit.domain import units as U
-from ap_pkg_matfit.domain.chit_geometry import chit_geometry
-from ap_pkg_matfit.domain.chit_mesh import mesh_chit
-from ap_pkg_matfit.domain.chit_spec import RigRecipe, package_geometry_hash
 from ap_pkg_matfit.domain.curves import detect_failure
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import Geometry, PackageSpec, build_geometry
@@ -28,6 +25,7 @@ from .ports import (
     CardContext, Clock, ExecutionProfile, JobHandle, JobSpec, JobState, ProjectFiles,
     RawResultRef, SimulationCase, SolverComponents, _cached_mesh_fingerprint,
 )
+from .recipe_links import link_for
 from .registry import Registry
 
 
@@ -42,72 +40,59 @@ class BuiltModel:
     fingerprint: str
 
 
-CHIT_TEST_ID = "impact.chit@1"
-CHIT_JIG_KIND = "chit_impact"
-
-
-def _mesh_invalid(mesh: MeshResult) -> MatfitError:
+def mesh_invalid(mesh: MeshResult) -> MatfitError:
     bad = tuple(Issue(ErrorCode.MESH_INVALID, c.name, f"{c.detail} (한도 {c.limit})")
                 for c in mesh.checks if not c.passed)
     return MatfitError(ErrorCode.MESH_INVALID, f"메쉬 검사 실패: {', '.join(i.path for i in bad)}", issues=bad)
 
 
 class ModelBuilder:
-    """케이스 → (형상, 메쉬). `rig_recipes`(키 recipe_hash)는 `impact.chit@1` 케이스의 확정 시험 레시피."""
+    """케이스 → (형상, 메쉬). `recipes`(키 recipe_hash)는 모델을 확정 스냅샷에서 만드는 시험 레시피 연결
+    (`RecipeLink.builds_model`, 예: CHIT 시험기 레시피)의 스냅샷이다. 그런 케이스는 연결 어댑터가 조립한다."""
 
     def __init__(self, registry: Registry, package: PackageSpec, mesh_spec: MeshSpec,
-                 rig_recipes: Mapping[str, RigRecipe] = MappingProxyType({}),
+                 recipes: Mapping[str, Any] = MappingProxyType({}),
                  package_mesh: Callable[[PackageSpec], RigMesh] | None = None) -> None:
         self._registry = registry
         self._package = package
         self._spec = mesh_spec
-        self._recipes = dict(rig_recipes)
+        self._recipes = dict(recipes)
         self._package_mesh = package_mesh     # 단계 9: kind=imported 원본 메쉬 로더
         self._cache: dict[str, tuple[Geometry, MeshResult, str]] = {}
 
-    def recipe_for(self, case: CaseSpec) -> RigRecipe | None:
-        """chit 케이스의 레시피(없으면 NOT_FOUND). 다른 시험은 None."""
-        if case.test_id != CHIT_TEST_ID:
+    @property
+    def package(self) -> PackageSpec:
+        return self._package
+
+    @property
+    def package_mesh(self) -> Callable[[PackageSpec], RigMesh] | None:
+        return self._package_mesh
+
+    def cached(self, key: str, make: Callable[[], tuple[Geometry, MeshResult, str]]
+               ) -> tuple[Geometry, MeshResult, str]:
+        """(형상, 메쉬, 지문)을 키로 한 번만 만든다(연결 어댑터 조립 경로도 같은 캐시)."""
+        if key not in self._cache:
+            self._cache[key] = make()
+        return self._cache[key]
+
+    def snapshot_for(self, case: CaseSpec) -> Any | None:
+        """모델을 스냅샷에서 만드는 연결 케이스의 확정 스냅샷(플랜에 없으면 NOT_FOUND). 다른 시험은 None."""
+        link = link_for(case)
+        if link is None or not link.builds_model:
             return None
-        r = self._recipes.get(case.test_recipe_hash or "")
-        if r is None or r.recipe_id != case.test_recipe_id:
+        rid, h = link.fields(case)
+        r = self._recipes.get(h or "")
+        if r is None or r.recipe_id != rid:
             raise MatfitError(ErrorCode.NOT_FOUND,
-                              f"케이스 {case.case_id}의 시험 레시피가 플랜에 없다: "
-                              f"{case.test_recipe_id}@{(case.test_recipe_hash or '')[:12]}")
+                              f"케이스 {case.case_id}의 {link.label}가 플랜에 없다: {rid}@{(h or '')[:12]}")
         return r
 
-    def _build_chit(self, case: CaseSpec, setup: TestSetup, profile: MetricProfile) -> BuiltModel:
-        recipe = self.recipe_for(case)
-        assert recipe is not None
-        if package_geometry_hash(self._package) != recipe.package_geometry_hash:
-            raise MatfitError(ErrorCode.INVALID_INPUT,
-                              f"케이스 {case.case_id}: 패키지 형상이 시험 레시피 확정 때와 다르다(재확정 필요)")
-        if case.orientation != recipe.chit.side:
-            raise MatfitError(ErrorCode.INVALID_INPUT,
-                              f"케이스 {case.case_id}: orientation {case.orientation} ≠ 레시피 side {recipe.chit.side}")
-        # 모델은 레시피만 의존(v0·질량·종료 시간 무관) → 같은 레시피 케이스는 같은 model_id
-        key = content_hash({"chit_recipe": recipe.recipe_hash, "test_id": setup.test_id, "jig": setup.jig,
-                            "package": self._package})
-        if key not in self._cache:
-            eff = dataclasses.replace(recipe, package=self._package)   # 층 재료 모드는 현재 패키지 값
-            geo = chit_geometry(eff, setup)
-            assert geo.chit is not None
-            imported_mesh = None
-            if self._package.kind == "imported":
-                if self._package_mesh is None:
-                    raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 패키지 메쉬 로더가 없다(내부 배선 오류)")
-                imported_mesh = self._package_mesh(self._package)
-            mesh, _ = mesh_chit(geo.chit, recipe.chit.mesh, recipe.ids, recipe.rig_id_use, recipe.rig_parts,
-                                package=self._package, chit=recipe.chit, imported_mesh=imported_mesh)
-            if not mesh.ok:
-                raise _mesh_invalid(mesh)
-            if _cached_mesh_fingerprint(mesh) != recipe.mesh_fingerprint:
-                raise MatfitError(ErrorCode.HASH_MISMATCH,
-                                  f"시험 레시피 {recipe.recipe_id} 메쉬 지문이 확정 값과 다르다")
-            fp = content_hash({"key": key, "mesh": recipe.mesh_fingerprint})
-            self._cache[key] = (geo, mesh, fp)
-        geo, mesh, fp = self._cache[key]
-        return BuiltModel("m-" + fp[:12], case, setup, geo, mesh, profile, fp)
+    def card_context(self, base: CardContext, case: CaseSpec) -> CardContext:
+        """케이스 카드 컨텍스트: 스냅샷 연결이면 그 스냅샷 기준(`RecipeLink.card_context`), 아니면 base."""
+        link = link_for(case)
+        if link is None or not link.builds_model:
+            return base
+        return link.card_context(base, self.snapshot_for(case))
 
     def build(self, case: CaseSpec) -> BuiltModel:
         test: TestDefinition = self._registry.get("test", case.test_id)  # type: ignore[assignment]
@@ -116,18 +101,20 @@ class ModelBuilder:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검증 실패", issues=issues)
         setup = test.setup(case)
         profile = test.profile(case)
-        if setup.jig.kind == CHIT_JIG_KIND:
-            return self._build_chit(case, setup, profile)
+        link = link_for(case)
+        if link is not None and link.builds_model:
+            return link.build_model(self, case, setup, profile)
         key = content_hash({"setup": dataclasses.replace(setup, case_id=""),
                             "package": self._package, "mesh_spec": self._spec})
-        if key not in self._cache:
+
+        def make() -> tuple[Geometry, MeshResult, str]:
             geo = build_geometry(self._package, setup)
             mesh = mesh_hexa(geo, self._spec)
             if not mesh.ok:
-                raise _mesh_invalid(mesh)
-            fp = content_hash({"key": key, "mesh": _cached_mesh_fingerprint(mesh)})
-            self._cache[key] = (geo, mesh, fp)
-        geo, mesh, fp = self._cache[key]
+                raise mesh_invalid(mesh)
+            return geo, mesh, content_hash({"key": key, "mesh": _cached_mesh_fingerprint(mesh)})
+
+        geo, mesh, fp = self.cached(key, make)
         return BuiltModel("m-" + fp[:12], case, setup, geo, mesh, profile, fp)
 
 

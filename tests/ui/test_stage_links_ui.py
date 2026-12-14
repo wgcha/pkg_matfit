@@ -54,11 +54,11 @@ def test_new_chit_case_defaults_to_confirmed_recipe_side(qapp, tmp_path):
     win = MainWindow(app, poll_interval_ms=50)
     try:
         page = win.pages["data"]
-        assert page._chit_default_side() == "rear"            # noqa: SLF001 - 두 방향이 다 있으면 기본 rear
+        assert page._default_side("impact.chit@1") == "rear"            # noqa: SLF001 - 두 방향이 다 있으면 기본 rear
         # rear 레시피 확정본을 지우면(front만 남음) 기본은 front
         idx = app.project_service._files.root / "test_recipes" / "chit_rear_comp" / "confirmed.json"  # noqa: SLF001
         idx.write_text('{"confirmed": []}', encoding="utf-8")
-        assert page._chit_default_side() == "front"           # noqa: SLF001
+        assert page._default_side("impact.chit@1") == "front"           # noqa: SLF001
         page.new_id.setText("chit_new")
         page.new_test.setCurrentIndex(page.new_test.findData("impact.chit@1"))
         page.add_case()

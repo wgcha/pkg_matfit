@@ -14,7 +14,7 @@ from typing import Any
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidgetItem, QVBoxLayout, QWidget
 
-from ap_pkg_matfit.application.bend_recipes import BEND_TESTS
+from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.view_models import describe_error
 
@@ -33,6 +33,7 @@ class BendRecipePanel(QWidget):
         self._recipe_path = recipe_path
         self._case_ids = case_ids
         self.svc = getattr(app, "bend_recipes", None)
+        self.link = RECIPE_LINKS.require("bend")     # 굽힘 시험 레시피 연결(TestKind.recipe_link == "bend")
         self.id_edit = QLineEdit(DEFAULT_ID)
         self.id_edit.setPlaceholderText("레시피 ID(예: bend_front_01)")
         self.id_edit.setMaximumWidth(160)
@@ -100,8 +101,12 @@ class BendRecipePanel(QWidget):
             cases = self._app.project_service.load().cases
         except Exception:  # noqa: BLE001
             return {}
-        return {c.case_id: f"{c.bend_recipe_id}@{c.bend_recipe_hash[:8]}" for c in cases
-                if c.test_id in BEND_TESTS and c.bend_recipe_id and c.bend_recipe_hash}
+        out: dict[str, str] = {}
+        for c in cases:
+            pair = self.link.linked(c) if self.link.handles(c) else None
+            if pair is not None:
+                out[c.case_id] = f"{pair[0]}@{pair[1][:8]}"
+        return out
 
     def stale(self) -> dict[str, str]:
         return dict(self._stale)
@@ -131,7 +136,7 @@ class BendRecipePanel(QWidget):
             cases = {c.case_id: c for c in self._app.project_service.load().cases}
         except Exception:  # noqa: BLE001
             return []
-        return [cid for cid in self._case_ids() if cid in cases and cases[cid].test_id in BEND_TESTS]
+        return [cid for cid in self._case_ids() if cid in cases and self.link.handles(cases[cid])]
 
     def confirm(self) -> bool:
         if self.svc is None:
@@ -167,7 +172,7 @@ class BendRecipePanel(QWidget):
                         n = len(self.svc.confirmed(s.recipe_id, h).conditions)
                     except Exception:  # noqa: BLE001
                         n = 0
-                    used = [c.case_id for c in cases if c.bend_recipe_id == s.recipe_id and c.bend_recipe_hash == h]
+                    used = [c.case_id for c in cases if self.link.fields(c) == (s.recipe_id, h)]
                     tag = " · 최신" if h == s.latest_hash else ""
                     rows.append((s.recipe_id + tag, h[:8], str(n), ", ".join(used) or "-"))
         self.table.setRowCount(len(rows))

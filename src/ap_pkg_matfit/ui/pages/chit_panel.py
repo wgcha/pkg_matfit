@@ -1617,7 +1617,7 @@ class ChitLinkTable(QWidget):
 
     def chit_cases(self) -> list[Any]:
         try:
-            return [c for c in self._app.project_service.load().cases if c.test_id == "impact.chit@1"]
+            return cm.chit_cases(self._app.project_service.load().cases)
         except Exception:  # noqa: BLE001
             return []
 
