@@ -39,6 +39,59 @@ _STANDARD_GAP_MM = 0.01          # 표준 지그 초기 간극(덮어쓰기 불�
 _JIG_KINDS = (("3point", "three_point"), ("4point", "four_point"), ("chit", "chit_impact"),
               ("impact", "compact_impact"))
 _CHIT_TEST_ID = "impact.chit@1"
+# plastic_erosion 침식 파라미터 이름(재료 키 `<mat>.<name>`의 name). plastic 모드 재료에서는 카드에 쓰이지 않는다.
+EROSION_PARAMS = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
+
+
+_SWIFT = ("swift_k", "swift_e0", "swift_n")
+_HS = ("hs_sat", "hs_m", "hs_p")
+
+
+def law_key_conflict(name: str, mat: str, baseline: Mapping[str, float], mode: str) -> str:
+    """후보 목록용 규칙 검사(키 하나): 기준값의 경화식 계수·재료 모드와 함께 쓸 수 없는 키면 이유, 아니면 "".
+    (여러 키 조합 판정은 컴파일러가 `fit_key_conflicts`로 한다.)"""
+    if mode == "plastic" and name in EROSION_PARAMS:
+        return "plastic 모드 재료는 침식 키가 카드에 쓰이지 않음(PKG 재료 모드를 plastic_erosion으로)"
+    sw = any(f"{mat}.{n}" in baseline for n in _SWIFT)
+    hs = any(f"{mat}.{n}" in baseline for n in _HS)
+    if name == "etan" and (sw or hs):
+        return "경화식 계수가 있는 재료는 etan을 쓸 수 없음(이선형 또는 경화 곡선 중 하나)"
+    if name == "sigma_y" and sw and not hs:
+        return "Swift 경화식 재료의 초기 항복은 K·ε0^n이라 sigma_y를 탐색할 수 없음"
+    return ""
+
+
+def fit_key_conflicts(model: object, baseline: ParameterSet, modes: Mapping[str, str], keys: Sequence[str],
+                      probe: Mapping[str, float]) -> dict[str, str]:
+    """탐색해도 소용없거나 실행에서 실패할 피팅 키 → 이유. 탐색 범위 계산과 무관한 판정 전용 검사다.
+
+    - plastic 모드 재료의 침식 키: 카드에 쓰이지 않는다(규칙 검사).
+    - 기준값에 후보 값(`probe`: 기준값 또는 범위 가운데)을 넣어 재료 모델로 한 번 해석해, 그 키 자체가 원인인
+      오류(예: 경화식 재료의 sigma_y·etan)가 나면 그 메시지. 기준값만으로도 나는 오류는 키 탓으로 보지 않는다.
+      `probe`에는 `keys` 밖의 함께 탐색할 키 값을 넣어도 된다(판정은 `keys`만)."""
+    out: dict[str, str] = {}
+    for k in keys:
+        mat, _, name = k.partition(".")
+        if modes.get(mat) == "plastic" and name in EROSION_PARAMS:
+            out[k] = "plastic 모드 재료는 침식 키가 카드에 쓰이지 않음(PKG 재료 모드를 plastic_erosion으로)"
+    rest = [k for k in keys if k not in out and k in probe]
+    resolve = getattr(model, "resolve", None)
+    if resolve is None or not rest:
+        return out
+    mode_pairs = tuple(sorted(modes.items()))
+
+    def paths(values: ParameterSet) -> dict[str, str]:
+        try:
+            resolve(values, mode_pairs)
+        except MatfitError as e:
+            return {i.path: i.message for i in e.issues}
+        return {}
+    base = paths(baseline)
+    got = paths(baseline.merged(ParameterSet.of({k: float(v) for k, v in probe.items()})))
+    for k in rest:
+        if k in got and k not in base:
+            out[k] = got[k]
+    return out
 
 
 def _invalid(msg: str, path: str = "") -> MatfitError:
@@ -594,10 +647,11 @@ class ProjectService:
                 raise _invalid(f"기준 파라미터 오류: {k!r}={v!r}", f"baseline.{k}")
         return self._mutate(lambda m: replace(m, baseline=m.baseline.merged(ParameterSet.of(values))))
 
-    def fit_key_options(self, role: str) -> tuple["FitKeyOption", ...]:
+    def fit_key_options(self, role: str, package_id: str | None = None) -> tuple["FitKeyOption", ...]:
         """4번 피팅 키 목록: 시험 조합과 무관하게 항상 PKG 재료(적층 층·가져온 모델 연결) × 재료 모델의 모든 파라미터.
         재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic)에서 탐색할 수 없는 키는 빼지 않고
-        `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드). 범위 = 탐색 범위 또는 모델 한계."""
+        `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 범위 = 탐색 범위 또는
+        모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의 재료만 후보로 낸다(다른 PKG 재료는 숨김)."""
         m = self.load()
         specs: dict[str, object] = {}
         for ref in self._registry.refs("material"):
@@ -609,7 +663,10 @@ class ProjectService:
                 specs.setdefault(spec.name, spec)
         mats: set[str] = set()
         modes: dict[str, str] = {}
-        for p in m.packages:
+        pkgs = m.packages
+        if package_id is not None and m.package(package_id) is not None:
+            pkgs = (m.package(package_id),)  # type: ignore[assignment]
+        for p in pkgs:
             mats |= {la.material for la in p.layers if la.material}
             imp = getattr(p, "imported", None)
             if imp is not None:
@@ -635,6 +692,8 @@ class ProjectService:
                 else:
                     why = ""
                 lo, hi = bounds.get(k, (spec.lower, spec.upper))  # type: ignore[attr-defined]
+                if not why:
+                    why = law_key_conflict(name, mat, base, modes.get(mat, "auto"))
                 out.append(FitKeyOption(k, spec.unit, float(lo), float(hi),  # type: ignore[attr-defined]
                                         spec.description, k in base, sr, why))  # type: ignore[attr-defined]
         return tuple(out)

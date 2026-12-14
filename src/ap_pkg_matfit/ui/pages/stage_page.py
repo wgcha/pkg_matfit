@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
                                QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
 
 from ap_pkg_matfit.application.run_service import RunRequest
+from ap_pkg_matfit.application.scatter_service import representative_tag
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
@@ -170,11 +171,15 @@ class StagePage(QWidget):
 
     # ---- 케이스·피팅 키 고르기(직접 입력 대신 체크)
     def cases_for(self, test: str) -> tuple[str, ...]:
-        """그 시험의 프로젝트 케이스(3단계에서 만든 것)."""
+        """새 Stage·시험 변경 때 자동으로 채울 케이스: 그 시험의 피팅 역할 케이스(3단계). 검증 역할 케이스와
+        산포 대표 케이스(`<케이스>_pNN`)는 넣지 않는다(필요하면 [케이스·피팅 키 고르기]로 직접 고른다)."""
         try:
-            return tuple(c.case_id for c in self._app.project_service.load().cases if c.test_id == test)
+            cases = self._app.project_service.load().cases
         except Exception:  # noqa: BLE001
             return ()
+        ids = [c.case_id for c in cases]
+        return tuple(c.case_id for c in cases
+                     if c.test_id == test and c.role == "fit" and representative_tag(c.case_id, ids) is None)
 
     def _cell_double_clicked(self, row: int, col: int) -> None:
         if col in (C_CASES, C_KEYS):
@@ -199,7 +204,7 @@ class StagePage(QWidget):
                 pass
         role = "dynamic" if r.lock_from else "static"
         try:
-            options = tuple(ps.fit_key_options(role))
+            options = tuple(ps.fit_key_options(role, self.recipe_package()))
         except Exception:  # noqa: BLE001
             options = ()
         return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self)
@@ -228,6 +233,12 @@ class StagePage(QWidget):
         self.mark_unknown_keys()
         return True
 
+    def recipe_package(self) -> str | None:
+        """레시피 project_inputs.package(피팅 키 후보를 그 PKG 재료로 한정). 없으면 None(모든 PKG)."""
+        pi = self.model.recipe.get("project_inputs") if isinstance(self.model.recipe, dict) else None
+        pkg = pi.get("package") if isinstance(pi, dict) else None
+        return str(pkg) if pkg else None
+
     # ---- PKG에 없는 탐색 키
     def _pkg_materials(self) -> set[str] | None:
         """프로젝트 PKG의 재료 키(적층 층 재료 + 가져온 모델 연결 재료). 읽지 못하면 None(검사 생략)."""
@@ -236,7 +247,10 @@ class StagePage(QWidget):
         except Exception:  # noqa: BLE001
             return None
         out: set[str] = set()
+        want = self.recipe_package()
         for p in pkgs:
+            if want is not None and p.package_id != want and any(x.package_id == want for x in pkgs):
+                continue
             out |= {la.material for la in p.layers if la.material}
             imp = getattr(p, "imported", None)
             if imp is not None:
@@ -251,7 +265,8 @@ class StagePage(QWidget):
         def opts(role: str) -> dict[str, object]:
             if role not in cache:
                 try:
-                    cache[role] = {o.key: o for o in self._app.project_service.fit_key_options(role)}
+                    cache[role] = {o.key: o for o in self._app.project_service.fit_key_options(
+                        role, self.recipe_package())}
                 except Exception:  # noqa: BLE001 - 검사는 보조 표시
                     cache[role] = {}
             return cache[role]

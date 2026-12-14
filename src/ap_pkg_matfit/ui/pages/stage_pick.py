@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QPushButton, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.application.scatter_service import representative_tag
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.fit_keys import identifiability_warning, suggest_keys, warnings_for
 from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status
@@ -58,8 +59,13 @@ class StagePickDialog(QDialog):
             data = "데이터 ✓" if c.dataset_id else "데이터 없음"
             rec = recipe_status(c, stale)
             role_ko = "피팅" if c.role == "fit" else "검증"
-            rows.append((c.case_id, f"{c.case_id}  ·  {role_ko}  ·  {data}  ·  레시피 {rec}",
-                         c.case_id in picked_cases, f"시험 {c.test_id}"))
+            tag = representative_tag(c.case_id, known)
+            rep = f"  ·  대표({tag})" if tag else ""
+            tip = f"시험 {c.test_id}" + (" · 산포 분석 대표 케이스(원본과 함께 넣으면 같은 시험을 겹쳐 맞춥니다)"
+                                         if tag else "") + (" · 검증 역할: 피팅 Stage에 넣으면 경고가 납니다"
+                                                            if c.role != "fit" else "")
+            rows.append((c.case_id, f"{c.case_id}  ·  {role_ko}{rep}  ·  {data}  ·  레시피 {rec}",
+                         c.case_id in picked_cases, tip))
         rows += [(cid, f"{cid}  ·  ⚠ 이 시험의 케이스가 아님(3단계에서 삭제·변경됨)", True, "")
                  for cid in picked_cases if cid not in known]
         self.case_list = _check_list(rows)

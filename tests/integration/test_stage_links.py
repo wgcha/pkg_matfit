@@ -96,3 +96,116 @@ def test_bend_recipe_confirmed_with_legacy_hash_stays_valid(tmp_path, monkeypatc
     assert _bend_errors(app, fx) == []
     app.project_service.set_jig_overrides(["bend_a_rear"], {"support_span_mm": 9.0})
     assert "bend_a_rear" in app.bend_recipes.stale()
+
+
+# ---------------------------------------------------------------- 1. 케이스 역할(피팅/검증)
+
+def test_role_validation_cases_get_validation_stage_without_recipe_block(tmp_path):
+    from ap_pkg_matfit.application.run_service import RunRequest
+
+    fx = make_project(tmp_path, n_cases=1, budgets=(2, 2), validation=False)
+    app = fx.app()
+    plan = app.run_service._compile(RunRequest("recipe", fx.recipe_path))[3]
+    v = [s for s in plan.stages if s.kind == "validate"]
+    assert len(v) == 1 and {c.case_id for c in v[0].cases} == {"drop_a", "drop_b"}
+    assert [cs.set_id for cs in plan.comparison_sets] == ["role.impact.compact@1"]
+    assert plan.validation_required is False
+    rid = submit_and_run(app, fx.recipe_path)
+    assert str(app.run_service.status(rid).status) in ("succeeded", "completed_with_warnings")
+    rank = json.loads((fx.root / "runs" / rid / "results/validation/rank_summary.json").read_text(encoding="utf-8"))
+    assert rank["rank_summaries"][0]["set_id"] == "role.impact.compact@1"
+    assert rank["rank_summaries"][0]["status"] == "evaluated"      # 두 시편 순위 비교됨
+
+
+def test_validation_case_in_fit_stage_warns_and_is_not_revalidated(tmp_path):
+    from ap_pkg_matfit.application.run_service import RunRequest
+
+    fx = make_project(tmp_path, n_cases=1, budgets=(2, 2), validation=False)
+    app = fx.app()
+    ps = app.project_service
+    ps.update_case(replace(ps.load().case("bend_a_front"), role="validation"))
+    issues = app.run_service.validate_recipe(fx.recipe_path)
+    w = [i for i in issues if i.severity == "warning" and "bend_a_front" in i.message and "검증 역할" in i.message]
+    assert w, issues
+    plan = app.run_service._compile(RunRequest("recipe", fx.recipe_path))[3]
+    v = next(s for s in plan.stages if s.kind == "validate")
+    assert "bend_a_front" not in {c.case_id for c in v.cases}     # 피팅에 쓴 케이스는 검증에 다시 넣지 않는다
+
+
+def test_validation_case_without_data_is_dropped_with_warning(tmp_path):
+    fx = make_project(tmp_path, n_cases=1, budgets=(2, 2), validation=False)
+    app = fx.app()
+    ps = app.project_service
+    ps.update_case(replace(ps.load().case("drop_b"), dataset_id=None))
+    issues = app.run_service.validate_recipe(fx.recipe_path)
+    assert not [i for i in issues if i.severity == "error"], issues
+    assert any(i.severity == "warning" and "drop_b" in i.message for i in issues)
+
+
+# ---------------------------------------------------------------- 8. PKG 여러 개
+
+def _two_packages(app):
+    from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
+    from ap_pkg_matfit.domain.specimens import Specimen
+
+    ps = app.project_service
+    ps.update_package(PackageSpec("pkg_b", 14.0, 2.0, (Layer("die", 0.2, "die"), Layer("cu", 0.1, "cu"))))
+    m = ps.load()
+    ps.save(replace(m, specimens=m.specimens + (Specimen("spec_b2", "pkg_b"),)))
+
+
+def test_fit_key_candidates_limited_to_recipe_package(tmp_path):
+    fx = make_project(tmp_path, budgets=(2, 2))
+    app = fx.app()
+    _two_packages(app)
+    allk = {o.key for o in app.project_service.fit_key_options("static")}
+    mine = {o.key for o in app.project_service.fit_key_options("static", "pkg_a")}
+    assert "cu.static_e" in allk and "cu.static_e" not in mine and "emc.static_e" in mine
+
+
+def test_case_of_other_package_is_compile_error(tmp_path):
+    fx = make_project(tmp_path, budgets=(2, 2))
+    app = fx.app()
+    _two_packages(app)
+    ps = app.project_service
+    ps.update_case(replace(ps.load().case("bend_a_rear"), specimen_id="spec_b2"))
+    errs = [i for i in app.run_service.validate_recipe(fx.recipe_path) if i.severity == "error"]
+    assert any("bend_a_rear" in i.message and "pkg_b" in i.message for i in errs), errs
+
+
+# ---------------------------------------------------------------- 9. 실행에서 실패하거나 효과 없는 피팅 키
+
+def _set_stage_keys(app, fx, old: str, new: str) -> None:
+    text = (fx.root / fx.recipe_path).read_text(encoding="utf-8")
+    assert old in text
+    app.project_service.save_recipe(fx.recipe_path, text.replace(old, new))
+
+
+def test_hardening_material_sigma_y_key_grayed_and_compile_error(tmp_path):
+    fx = make_project(tmp_path, budgets=(2, 2))
+    app = fx.app()
+    app.project_service.update_baseline({"emc.swift_k": 300.0, "emc.swift_e0": 0.01, "emc.swift_n": 0.2})
+    o = {x.key: x for x in app.project_service.fit_key_options("static")}
+    assert not o["emc.sigma_y"].enabled and "Swift" in o["emc.sigma_y"].reason
+    assert not o["emc.etan"].enabled
+    assert o["die.sigma_y"].enabled and o["emc.static_e"].enabled
+    _set_stage_keys(app, fx, "material_keys: [die.static_e, emc.static_e]",
+                    "material_keys: [die.static_e, emc.static_e, emc.sigma_y]")
+    errs = [i for i in app.run_service.validate_recipe(fx.recipe_path) if i.severity == "error"]
+    assert any("emc.sigma_y" in i.message for i in errs), errs
+
+
+def test_plastic_mode_erosion_key_grayed_and_compile_error(tmp_path):
+    fx = make_project(tmp_path, budgets=(2, 2))
+    app = fx.app()
+    ps = app.project_service
+    ps.update_baseline({"emc.sigma_y": 500.0})
+    pkg = ps.load().packages[0]
+    ps.update_package(replace(pkg, layers=tuple(replace(la, material_model="plastic") if la.material == "emc" else la
+                                                for la in pkg.layers)))
+    o = {x.key: x for x in ps.fit_key_options("dynamic")}
+    assert not o["emc.tens_strain"].enabled and "plastic" in o["emc.tens_strain"].reason
+    assert o["emc.dynamic_e"].enabled
+    _set_stage_keys(app, fx, "material_keys: [emc.dynamic_e]", "material_keys: [emc.dynamic_e, emc.tens_strain]")
+    errs = [i for i in app.run_service.validate_recipe(fx.recipe_path) if i.severity == "error"]
+    assert any("emc.tens_strain" in i.message for i in errs), errs

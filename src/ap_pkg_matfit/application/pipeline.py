@@ -38,7 +38,7 @@ from .ports import (
     ProjectFiles, RunStore, RunUpdate, SimulationCase, SolverComponents, _cached_mesh_fingerprint,
 )
 from .project_service import load_observation
-from .recipe_compiler import RunPlan, StagePlan
+from .recipe_compiler import RunPlan, StagePlan, in_comparison_set
 from .registry import Registry
 from .rig_recipes import CHIT_TEST_ID, card_context_for
 from .solver_check import CaseCheck, StageCheck, compare_curves, metric_pairs
@@ -757,7 +757,7 @@ class RunExecutor:
         for cs in plan.comparison_sets:
             entries = []
             for c, o in by_case.values():
-                if c.comparison_group != cs.set_id:
+                if not in_comparison_set(c, cs.set_id):
                     continue
                 geom = models[c.case_id].geometry.flexure
                 curve_name = models[c.case_id].profile.curve

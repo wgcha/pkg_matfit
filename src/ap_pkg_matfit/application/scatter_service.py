@@ -6,8 +6,9 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Iterable, Sequence
 
 import numpy as np
 
@@ -49,6 +50,17 @@ class ScatterReport:
 
 def representative_case_id(case_id: str, q: float) -> str:
     return f"{case_id}_{quantile_tag(q)}"
+
+
+_REP_RE = re.compile(r"^(.+)_(p\d{2}(?:_\d+)?)$")
+
+
+def representative_tag(case_id: str, case_ids: "Iterable[str]") -> str | None:
+    """산포 대표 케이스(`<원본>_pNN`, 원본 케이스가 있을 때)면 분위 태그('p05'), 아니면 None."""
+    m = _REP_RE.match(case_id)
+    if m is None or m.group(1) not in set(case_ids):
+        return None
+    return m.group(2)
 
 
 def stats_json(case_id: str, dataset_id: str, spec: ScatterSpec, r: ScatterResult) -> dict:
