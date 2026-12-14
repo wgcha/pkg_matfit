@@ -608,7 +608,9 @@ class ProjectService:
                     recipe_hash: str | None = None) -> ProjectManifest:
         """확정 시험 레시피(최신 또는 지정 해시)를 그 연결 종류(`TestKind.recipe_link`)의 케이스에 고정한다.
         recipe_id None이면 연결을 푼다. 다른 연결 종류의 케이스 → INVALID_INPUT. 연결 때 케이스에 하는 일
-        (예: CHIT 방향 맞춤)은 어댑터(`RecipeLink.link_case`)가 정한다."""
+        (예: CHIT 방향 맞춤)은 어댑터(`RecipeLink.link_case`)가 정한다. `last_end_time_kept`는 이 호출의 결과로 새로
+        정한다(종료 시간을 다시 계산하지 않는 연결·실패한 호출은 빈 값 — 앞선 연결의 케이스가 남지 않게)."""
+        self.last_end_time_kept = ()
         link = RECIPE_LINKS.require(kind)
         snapshot = None
         if recipe_id is not None:
