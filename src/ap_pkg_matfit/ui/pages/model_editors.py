@@ -9,7 +9,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import MAX_LAYERS, Layer, PackageSpec
@@ -89,6 +89,19 @@ class PackageEditor(QWidget):
                       "탄소성+EROSION은 *MAT_024 + *MAT_ADD_EROSION. 같은 재료 키의 층은 같은 모델이어야 합니다.")
         hint.setWordWrap(True)
         theme.muted(hint)
+        self.up_btn = QPushButton("▲ 위로")
+        self.down_btn = QPushButton("▼ 아래로")
+        for b in (self.up_btn, self.down_btn):
+            b.setToolTip("고른 층을 표에서 한 칸 옮깁니다(층 1 = PCB에 붙는 맨 아래 층). 순서가 바뀌면 형상이 바뀌어 저장 뒤 시험 레시피를 "
+                         "다시 확정해야 합니다.")
+        self.up_btn.clicked.connect(lambda: self.move_layer(self.table.currentRow(), -1))
+        self.down_btn.clicked.connect(lambda: self.move_layer(self.table.currentRow(), +1))
+        mrow = QHBoxLayout()
+        mrow.addWidget(QLabel("층 순서"))
+        mrow.addWidget(self.up_btn)
+        mrow.addWidget(self.down_btn)
+        mrow.addStretch(1)
+        lay.addLayout(mrow)
         lay.addWidget(self.table, 1)
         lay.addWidget(self.total_label)
         lay.addWidget(hint)
@@ -143,6 +156,25 @@ class PackageEditor(QWidget):
             self.layers_spin.blockSignals(False)
         self._update_total()
         self.layers_changed.emit()
+
+    def move_layer(self, row: int, delta: int) -> bool:
+        """층 `row`를 `delta`(-1 = 표에서 위, +1 = 아래)만큼 옮긴다. 이름·두께·재료·모델이 함께 옮겨진다."""
+        layers = self.layers()
+        dst = row + delta
+        if not (0 <= row < len(layers) and 0 <= dst < len(layers)):
+            return False
+        layers[row], layers[dst] = layers[dst], layers[row]
+        self.table.blockSignals(True)
+        try:
+            self.table.setRowCount(0)
+            for la in layers:
+                self._append(la)
+        finally:
+            self.table.blockSignals(False)
+        self.table.setCurrentCell(dst, 1)
+        self._update_total()
+        self.layers_changed.emit()
+        return True
 
     def set_mode(self, row: int, mode: str) -> None:
         combo = self.table.cellWidget(row, 4)

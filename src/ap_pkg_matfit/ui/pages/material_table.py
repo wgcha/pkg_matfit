@@ -11,8 +11,9 @@ from collections.abc import Mapping, Sequence
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QFont
-from PySide6.QtWidgets import QLabel, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QLabel, QTableWidgetItem, QVBoxLayout, QWidget
 
+from ap_pkg_matfit.domain.hardening import law_from_params
 from ap_pkg_matfit.ui import theme
 
 RHO_SCALE = 1.0e9          # t/mm³ ↔ g/cm³(표시)
@@ -23,9 +24,16 @@ COLUMNS: tuple[tuple[str, str, float], ...] = (
     ("sigma_y", "σy [MPa]", 1.0), ("etan", "Etan [MPa]", 1.0),
     ("tens_stress", "인장 파단응력 [MPa]", 1.0), ("tens_strain", "인장 파단변형률", 1.0),
     ("comp_pressure", "압축 파단압력 [MPa]", 1.0), ("comp_strain", "압축 파단변형률", 1.0),
+    # 경화식·동적 계수(선택). 비우면 쓰지 않는다. [경화식·동적 계수 열] 체크로 숨길 수 있다.
+    ("dynamic_e", "동적 E [MPa]", 1.0),
+    ("swift_k", "Swift K [MPa]", 1.0), ("swift_e0", "Swift ε0", 1.0), ("swift_n", "Swift n", 1.0),
+    ("hs_sat", "HS σs [MPa]", 1.0), ("hs_m", "HS m", 1.0), ("hs_p", "HS p", 1.0),
+    ("hs_weight", "Swift 몫 α", 1.0), ("curve_eps_max", "곡선 끝 εp", 1.0),
 )
 PARAMS = tuple(p for p, _h, _s in COLUMNS)
 EROSION = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
+HARDENING = ("swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max")
+EXTRA = ("dynamic_e", *HARDENING)          # 접을 수 있는 열
 MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+EROSION"}
 
 # 일반 물성 기본값(교과서 수준 대표값, 사용자가 확인·수정하는 출발점). 재료 키 앞부분으로 고른다.
@@ -59,14 +67,16 @@ def default_props(material: str) -> Mapping[str, float]:
 def applicable(mode: str, param: str) -> bool:
     """이 재료 모델이 쓰는 칸인가."""
     if mode == "elastic":
-        return param in ("rho", "nu", "static_e")
+        return param in ("rho", "nu", "static_e", "dynamic_e")
     if mode == "plastic":
         return param not in EROSION
     return True
 
 
-def required(mode: str, param: str) -> bool:
-    return param in ("rho", "nu", "static_e") or (mode in ("plastic", "plastic_erosion") and param == "sigma_y")
+def required(mode: str, param: str, swift_only: bool = False) -> bool:
+    """필수 칸. Swift만 쓰면 초기 항복이 K·ε0^n이라 σy는 필수가 아니다(비워야 한다)."""
+    return param in ("rho", "nu", "static_e") or (mode in ("plastic", "plastic_erosion") and param == "sigma_y"
+                                                   and not swift_only)
 
 
 def _shown_default(mode: str, param: str) -> bool:
@@ -82,18 +92,28 @@ class MaterialTable(QWidget):
         super().__init__(parent)
         self.table = theme.Table(["재료 키", "모델", *(h for _p, h, _s in COLUMNS)], "패키지 재료가 없습니다.")
         self.table.verticalHeader().setDefaultSectionSize(30)
-        self.note = QLabel("기울임 흐린 값은 기본값입니다. 확인하고 고친 뒤 [PKG 저장]을 누르면 기준값으로 저장됩니다. "
-                           "회색 칸은 고른 재료 모델이 쓰지 않는 값이고, 빈 칸은 쓰지 않습니다.")
+        self.note = QLabel("칸을 두 번 눌러 초기값(기준값)을 고치고 [PKG 저장]을 누르면 저장됩니다. 최적화는 이 값에서 "
+                           "출발하며 시험 레시피 재확정은 필요 없습니다. 기울임 흐린 값은 기본값, 회색 칸은 고른 재료 "
+                           "모델이 쓰지 않는 값, 빈 칸은 쓰지 않습니다. 경화식은 Swift(K·ε0·n), HS(σs·m·p, 초기 항복 σy) "
+                           "또는 둘 다(+α)를 주고 Etan은 비웁니다.")
+        self.extra_check = QCheckBox("경화식·동적 계수 열 보기")
+        self.extra_check.setChecked(True)
+        self.extra_check.toggled.connect(self._show_extra)
         self.note.setWordWrap(True)
         theme.muted(self.note)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
+        lay.addWidget(self.extra_check)
         lay.addWidget(self.table, 1)
         lay.addWidget(self.note)
         self._rows: list[tuple[str, str]] = []
         self._loading = False
         self.table.itemChanged.connect(self._edited)
+
+    def _show_extra(self, on: bool) -> None:
+        for p in EXTRA:
+            self.table.setColumnHidden(2 + PARAMS.index(p), not on)
 
     # ---- 채우기
     def set_rows(self, rows: Sequence[tuple[str, str]], baseline: Mapping[str, float]) -> None:
@@ -184,6 +204,11 @@ class MaterialTable(QWidget):
         errs: list[str] = []
         for r, (mat, mode) in enumerate(self._rows):
             has_erosion = False
+            filled = {p for k, (p, _h, _s) in enumerate(COLUMNS)
+                      if self.table.item(r, 2 + k) is not None and self.table.item(r, 2 + k).text().strip()
+                      and applicable(mode, p)}
+            swift_only = {"swift_k", "swift_e0", "swift_n"} <= filled and not filled & {"hs_sat", "hs_m", "hs_p"}
+            row: dict[str, float] = {}
             for k, (p, h, scale) in enumerate(COLUMNS):
                 key = f"{mat}.{p}"
                 it = self.table.item(r, 2 + k)
@@ -191,7 +216,7 @@ class MaterialTable(QWidget):
                 if not applicable(mode, p):
                     continue            # 이 모델이 안 쓰는 값: 기준값에 있으면 그대로 둔다(모델을 바꿔도 보존)
                 if not text:
-                    if required(mode, p):
+                    if required(mode, p, swift_only):
                         errs.append(f"{mat} {h.split(' [')[0]}: 필수 값이 비었습니다")
                     else:
                         clear.append(key)
@@ -202,7 +227,12 @@ class MaterialTable(QWidget):
                     errs.append(f"{mat} {h.split(' [')[0]}: 숫자가 아닙니다({text})")
                     continue
                 vals[key] = v
+                row[p] = v
                 has_erosion = has_erosion or p in EROSION
+            if mode in ("plastic", "plastic_erosion", "auto") and set(row) & set(HARDENING):
+                law_in = {p: v for p, v in row.items() if p in (*HARDENING, "sigma_y", "etan")}
+                for _name, msg in law_from_params(law_in)[1]:
+                    errs.append(f"{mat} 경화식: {msg}")
             if mode == "plastic_erosion" and not has_erosion:
                 errs.append(f"{mat}: 탄소성+EROSION에는 파단 값(인장·압축) 중 하나 이상이 필요합니다")
         return vals, clear, errs

@@ -198,6 +198,7 @@ class ModelPage(QWidget):
         self.material_table.setMinimumHeight(150)
         pl.addWidget(self.material_table)
         self.package_editor.layers_changed.connect(self.refresh_materials)
+        self.package_editor.layers_changed.connect(lambda: self.refresh_steps())
         self.package_editor.table.itemChanged.connect(lambda _it: self.refresh_steps())
         for sp in (self.package_editor.length_spin, self.package_editor.width_spin):
             sp.valueChanged.connect(lambda _v: self.refresh_steps())
