@@ -484,6 +484,41 @@ class PackageEditor(QWidget):
             changed = changed or other
         return changed
 
+    def material_modes(self, material: str) -> tuple[str, ...]:
+        """재료 키가 `material`인 층들의 재료 모델(`layers()` 순서, 블록 모드면 모든 블록). 값 카드 [적용] 전 모드 기억용."""
+        return tuple(la.material_model for la in self.layers() if la.material == material)
+
+    def restore_material_modes(self, material: str, modes: tuple[str, ...]) -> bool:
+        """`material_modes`로 기억한 모드로 되돌린다(그 재료의 k번째 층 = modes[k]). 그 재료 층 수가 바뀌었거나 모드가
+        하나뿐이면 첫 모드로 전부(`set_material_mode`). 바뀐 층이 있으면 True."""
+        if not modes:
+            return False
+        if len(set(modes)) == 1 or len(modes) != len(self.material_modes(material)):
+            return self.set_material_mode(material, modes[0])
+        todo = iter(modes)
+        changed = other = False
+        for k in range(len(self._block_layers) if self.block_mode else 1):
+            if self.block_mode and k != self._sel:
+                ls = self._block_layers[k]
+                new = [replace(la, material_model=next(todo)) if la.material == material else la for la in ls]
+                if new != ls:
+                    self._block_layers[k] = new
+                    other = True
+                continue
+            for r in range(self.table.rowCount()):
+                it = self.table.item(r, 3)
+                if it is None or it.text().strip() != material:
+                    continue
+                mode = next(todo)
+                combo = self.table.cellWidget(r, 4)
+                if combo is not None and combo.currentData() != mode and combo.findData(mode) >= 0:
+                    self.set_mode(r, mode)
+                    changed = True
+        if other:
+            self.layers_changed.emit()
+            self._emit_edited()
+        return changed or other
+
     def set_card_notes(self, notes: Mapping[str, str]) -> None:
         """재료 키 → 재료 모델 칸 툴팁(재료카드 연결: 카드가 모델을 정함). 층 모델 값은 바꾸지 않는다."""
         self._card_notes = dict(notes)

@@ -20,8 +20,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea,
                                QSplitter, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.application.material_card_library import card_curves
+from ap_pkg_matfit.application.material_card_library import LIBRARY_DAMAGED, card_curves
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.view_models import describe_error
 
@@ -165,6 +166,32 @@ def _say(label: QLabel, text: str, tone: str = "neutral") -> None:
 
 def _error_text(e: BaseException) -> str:
     return describe_error(e).splitlines()[0]
+
+
+CARD_MISSING = "라이브러리에 없습니다(1. 환경 › 재료카드 라이브러리에서 다시 가져오세요)"
+CARD_DAMAGED = "라이브러리의 카드 파일이 손상됐습니다(1. 환경 › 재료카드 라이브러리에서 다시 가져오세요)"
+
+
+def card_problem(e: BaseException) -> str:
+    """카드 적용 실패의 짧은 한국어 이유(오류 코드·카드 ID 없이). 모르는 실패는 서비스 문구 첫 줄."""
+    if not isinstance(e, MatfitError):
+        return f"적용하지 못했습니다({e})"
+    if e.code == ErrorCode.NOT_FOUND:
+        return CARD_MISSING
+    if e.code == ErrorCode.HASH_MISMATCH or LIBRARY_DAMAGED in e.message:
+        return CARD_DAMAGED
+    if "단위계" in e.message:
+        return f"카드 단위계가 이 프로그램 단위계({U.REQUIRED_UNIT_SYSTEM})와 다릅니다"
+    if "PKG에 없는 재료 키" in e.message:
+        return "저장한 PKG에 이 재료 키가 없습니다"
+    if "연결되지 않았다" in e.message:
+        return "재료카드 라이브러리가 연결되지 않았습니다"
+    return f"적용하지 못했습니다({e.message.splitlines()[0]})"
+
+
+def card_fail_text(material: str, card: CardInfo, e: BaseException) -> str:
+    """[PKG 저장]의 카드 적용 실패 문구: 재료 키 · 카드 이름(모르면 ID) · 이유."""
+    return f"{material}: 재료카드 {card.name or card.card_id} — {card_problem(e)}. [PKG 저장]을 멈췄습니다."
 
 
 # ---------------------------------------------------------------- 가져오기 창(§9.2)

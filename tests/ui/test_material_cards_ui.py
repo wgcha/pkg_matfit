@@ -393,9 +393,154 @@ def test_save_stops_when_card_apply_fails(make_window, project, tmp_path):
     before = ps.load().baseline
     shutil.rmtree(Path(app.material_cards._files.root) / "materials" / card.card_id)  # noqa: SLF001
     assert not mp.save_package()
-    assert "재료카드 없음" in mp.pkg_message.text()
+    msg = mp.pkg_message.text()
+    assert msg.startswith("die: 재료카드 elastic_a — 라이브러리에 없습니다")           # 카드 이름 + 짧은 이유
+    assert "NOT_FOUND" not in msg and card.card_id not in msg                     # 오류 코드·ID 없이
     assert ps.load().material_cards == () and ps.load().baseline == before and mp.unsaved
     assert mt.card_text("die") == "elastic_a · 값"                       # 표의 적용은 남는다(다시 고르면 됨)
+
+
+def test_save_prevalidates_all_cards_then_unlink(make_window, project, tmp_path):
+    """두 재료에 적용 → 뒤 재료(emc) 카드 폴더가 사라짐 → [PKG 저장]: 쓰기 전에 모든 카드를 검사해 앞 재료(die)의 연결·
+    기준값도 쓰지 않는다(die.nu 편집도 표에 남음). 둘 다 [직접 입력으로] 돌리고 저장하면 연결이 하나도 없다."""
+    import shutil
+    from pathlib import Path
+
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([])
+    (a,) = app.material_cards.commit(_src(tmp_path, ELASTIC_A, "a.k"))
+    (c,) = app.material_cards.commit(_src(tmp_path, ERODING_C, "c.k"))
+    _win, mp, mt = _model(make_window, app)
+    before = ps.load()
+    mp.apply_card("die", CardInfo.from_entry(a))                         # 정렬상 먼저 쓰는 재료
+    mp.apply_card("emc", CardInfo.from_entry(c))
+    mt.set_value("die", "nu", "0.2468")                                  # 적용 뒤 사용자 편집
+    shutil.rmtree(Path(app.material_cards._files.root) / "materials" / c.card_id)  # noqa: SLF001
+    assert not mp.save_package()
+    msg = mp.pkg_message.text()
+    assert msg.startswith("emc: 재료카드 eroding_c — 라이브러리에 없습니다") and "NOT_FOUND" not in msg
+    m = ps.load()
+    assert m.material_cards == () and m.baseline == before.baseline       # die 연결·기준값도 쓰지 않음
+    assert mt.cell_text("die", "nu") == "0.2468" and mt.card_text("die") == "elastic_a · 값 · 수정됨"
+    mp.apply_card("die", None)
+    mp.apply_card("emc", None)
+    assert mt.card_text("die") == "직접 입력" and mt.card_text("emc") == "직접 입력" and mt.link_changes() == {}
+    assert mp.save_package(), mp.pkg_message.text()
+    assert ps.load().material_cards == () and "material_cards" not in ps_json(project)
+    assert mt.card_text("die") == "직접 입력" and mt.card_text("emc") == "직접 입력"
+
+
+def test_link_write_failure_midway_resyncs_saved_cards(make_window, project, tmp_path, monkeypatch):
+    """검사를 지나고도 쓰는 도중 실패하면(앞 재료 die 연결은 이미 씀) 표의 저장 상태를 프로젝트에서 다시 읽는다:
+    그 뒤 die를 [직접 입력으로] 돌려 저장하면 manifest에서 die 연결이 빠진다(표와 같음)."""
+    from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([])
+    (a,) = app.material_cards.commit(_src(tmp_path, ELASTIC_A, "a.k"))
+    (c,) = app.material_cards.commit(_src(tmp_path, ERODING_C, "c.k"))
+    _win, mp, mt = _model(make_window, app)
+    mp.apply_card("die", CardInfo.from_entry(a))
+    mp.apply_card("emc", CardInfo.from_entry(c))
+    mt.set_value("die", "nu", "0.2468")
+    real = ps.apply_material_card
+
+    def flaky(material: str, card_id: str):  # noqa: ANN202
+        if material == "emc":
+            raise MatfitError(ErrorCode.INVALID_STATE, "디스크 쓰기 실패(시험)")
+        return real(material, card_id)
+
+    monkeypatch.setattr(ps, "apply_material_card", flaky)
+    assert not mp.save_package()
+    msg = mp.pkg_message.text()
+    assert msg.startswith("emc: 재료카드 eroding_c — 적용하지 못했습니다(디스크 쓰기 실패(시험))")
+    assert "INVALID_STATE" not in msg
+    assert [lk.material for lk in ps.load().material_cards] == ["die"]   # 앞 연결은 이미 씀
+    assert mt.cell_text("die", "nu") == "0.2468" and mp.unsaved          # 편집은 남는다
+    assert set(mt.link_changes()) == {"die", "emc"}                        # 다시 저장하면 같은 변경(적용은 멱등)
+    mp.apply_card("die", None)
+    mp.apply_card("emc", None)
+    assert mt.link_changes() == {"die": None}                              # 이미 쓴 die 연결을 푸는 변경
+    monkeypatch.undo()
+    assert mp.save_package(), mp.pkg_message.text()
+    assert ps.load().material_cards == () and mt.card_text("die") == "직접 입력"
+    assert mt.card_text("emc") == "직접 입력" and "material_cards" not in ps_json(project)
+
+
+def test_released_pending_card_restores_layer_modes(make_window, project, tmp_path):
+    """저장 전 적용한 값 카드를 [직접 입력으로] 풀면 층 표 재료 모델이 첫 [적용] 전 모드로 돌아간다(다른 카드로 바꿔
+    끼워도 되돌릴 곳은 첫 모드). 저장한 뒤 연결을 풀면 층 모드는 그대로(카드 mode)."""
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([])
+    (a,) = app.material_cards.commit(_src(tmp_path, ELASTIC_A, "a.k"))
+    (c,) = app.material_cards.commit(_src(tmp_path, ERODING_C, "c.k"))
+    (raw,) = app.material_cards.commit(_src(tmp_path, CURVE_E, "e.k"))
+    _win, mp, mt = _model(make_window, app)
+    ed = mp.package_editor
+    m0 = ed.material_modes("emc")
+    assert m0 and set(m0) != {"plastic_erosion"} and set(m0) != {"elastic"}
+    mp.apply_card("emc", CardInfo.from_entry(c))
+    assert set(ed.material_modes("emc")) == {"plastic_erosion"}
+    mp.apply_card("emc", CardInfo.from_entry(a))                          # 바꿔 끼움
+    mp.apply_card("emc", CardInfo.from_entry(raw))                        # 원본 카드는 층 모드를 안 바꿈
+    assert set(ed.material_modes("emc")) == {"elastic"}
+    mp.apply_card("emc", None)
+    assert ed.material_modes("emc") == m0 and mt.link_changes() == {}
+    assert mt.card_text("emc") == "직접 입력"
+    # 저장한 연결을 풀면 층 모드는 그대로
+    mp.apply_card("emc", CardInfo.from_entry(c))
+    assert mp.save_package(), mp.pkg_message.text()
+    mp.apply_card("emc", None)
+    assert set(ed.material_modes("emc")) == {"plastic_erosion"} and mt.link_changes() == {"emc": None}
+
+
+def test_restore_material_modes_per_layer(qapp):
+    """층마다 다른 모드(블록 모드 포함)는 층별로 되돌린다. 층 수가 바뀌면 첫 모드로 전부."""
+    ed = PackageEditor()
+    ed.load(PackageSpec("pkg_a", 14.0, 4.0, (
+        Layer("sub", 0.2, "die"), Layer("emc1", 0.2, "emc", material_model="plastic"),
+        Layer("top_emc", 0.2, "emc", material_model="elastic", block=1)),
+        blocks=(Block("base", 14.0, 4.0), Block("top", 6.0, 2.0, 0, 0.5, 0.5))))
+    before = ed.material_modes("emc")
+    assert before == ("plastic", "elastic")
+    assert ed.set_material_mode("emc", "plastic_erosion")
+    assert ed.restore_material_modes("emc", before)
+    assert [la.material_model for la in ed.layers()] == ["auto", "plastic", "elastic"]
+    assert not ed.restore_material_modes("emc", before)                   # 이미 같음
+    assert ed.restore_material_modes("emc", ("auto",))                     # 층 수 다름 → 첫 모드로 전부
+    assert ed.material_modes("emc") == ("auto", "auto")
+
+
+def test_library_rename_updates_pkg_table_names(make_window, project, tmp_path, pump):
+    """1. 환경에서 카드 이름을 바꾸면 PKG 표의 카드 이름이 바로 바뀐다(저장된 연결·저장 전 적용 둘 다). 저장 전 값·
+    적용·미저장 상태는 그대로, 다시 읽어도 라이브러리 이름."""
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([])
+    (a,) = app.material_cards.commit(_src(tmp_path, ELASTIC_A, "a.k"))
+    (c,) = app.material_cards.commit(_src(tmp_path, ERODING_C, "c.k"))
+    ps.apply_material_card("die", a.card_id)                              # 저장된 연결
+    win, mp, mt = _model(make_window, app)
+    mp.apply_card("emc", CardInfo.from_entry(c))                          # 저장 전 적용
+    mt.set_value("die", "nu", "0.2468")
+    env = win.pages["env"]
+    panel = env.material_cards
+    win.tabs.setCurrentWidget(env)
+    env.sub_tabs.setCurrentIndex(env.cards_tab_index)
+    assert panel.select(a.card_id)
+    _type_line(pump, panel.name_edit, "die_card_v2")
+    assert panel.select(c.card_id)
+    _type_line(pump, panel.name_edit, "emc_card_v2")
+    assert mt.card_text("die") == "die_card_v2 · 값 · 수정됨" and mt.card_text("emc") == "emc_card_v2 · 값"
+    assert mt.card_button("die").text() == "die_card_v2 ▸" and mt.card_button("emc").text() == "emc_card_v2 ▸"
+    assert mt.cell_text("die", "nu") == "0.2468" and float(mt.cell_text("emc", "static_e")) == 15000.0
+    assert mt.dirty and mp.unsaved and set(mt.link_changes()) == {"emc"}
+    assert ps.load().card_link("emc") is None                             # 저장하지 않았다
+    mp.refresh_materials()                                                 # 다시 읽어도(층 변경 등) 라이브러리 이름
+    assert mt.card_text("die").startswith("die_card_v2 · 값") and mt.card_text("emc") == "emc_card_v2 · 값"
 
 
 def test_pick_dialog_lists_visible_cards_and_search_no_import(project, tmp_path):

@@ -786,6 +786,27 @@ class ProjectService:
         """재료 키에 카드를 적용한다: 전역 라이브러리에서 프로젝트 사본(`inputs/material_cards/<card_id>/`)을 만들고
         (이미 있으면 sha 확인), 링크를 넣고, 그 재료의 기준값 `<material>.*`를 전부 지운 뒤 값 카드면 카드 값을 넣는다
         (원본 카드는 비운다). 탐색 범위·절대 한계 설정은 남긴다. edited=False."""
+        entry, data, meta = self._card_for_apply(material, card_id)
+        self._copy_card(entry, data, meta)
+        link = MaterialCardLink(material, card_id, entry.sha256, entry.kind,
+                                "card" if entry.kind == "raw" else str(entry.mode))
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            d = {k: v for k, v in m.baseline.as_dict().items() if k.partition(".")[0] != material}
+            if entry.kind == "value":
+                d.update({f"{material}.{k}": float(v) for k, v in entry.values})
+            links = sorted([lk for lk in m.material_cards if lk.material != material] + [link],
+                           key=lambda lk: lk.material)
+            return replace(m, baseline=ParameterSet.of(d), material_cards=tuple(links))
+        return self._mutate(fn)
+
+    def check_material_card(self, material: str, card_id: str) -> CardEntry:
+        """`apply_material_card`가 쓰기 전에 하는 검사만 한다(아무것도 쓰지 않음): 재료 키·카드 ID 형식, 라이브러리 연결,
+        저장된 PKG에 재료 키, 라이브러리 카드(card.k sha·다시 판독), 단위계, 재료 모델 파라미터. 통과하면 라이브러리 항목.
+        여러 연결을 한꺼번에 바꿀 때(화면 [PKG 저장]) 모두 먼저 검사해 중간에 멈추지 않게 한다."""
+        return self._card_for_apply(material, card_id)[0]
+
+    def _card_for_apply(self, material: str, card_id: str) -> tuple[CardEntry, bytes, bytes]:
         check_material_key(material)
         check_card_id(card_id)
         if self._cards is None:
@@ -802,18 +823,7 @@ class ProjectService:
             raise MatfitError(ErrorCode.INVALID_STATE,
                               f"{LIBRARY_DAMAGED}: 다시 가져오기 ({card_id}: 재료 모델에 없는 파라미터 {unknown})",
                               issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{card_id}", LIBRARY_DAMAGED),))
-        self._copy_card(entry, data, meta)
-        link = MaterialCardLink(material, card_id, entry.sha256, entry.kind,
-                                "card" if entry.kind == "raw" else str(entry.mode))
-
-        def fn(m: ProjectManifest) -> ProjectManifest:
-            d = {k: v for k, v in m.baseline.as_dict().items() if k.partition(".")[0] != material}
-            if entry.kind == "value":
-                d.update({f"{material}.{k}": float(v) for k, v in entry.values})
-            links = sorted([lk for lk in m.material_cards if lk.material != material] + [link],
-                           key=lambda lk: lk.material)
-            return replace(m, baseline=ParameterSet.of(d), material_cards=tuple(links))
-        return self._mutate(fn)
+        return entry, data, meta
 
     def clear_material_card(self, material: str) -> ProjectManifest:
         """연결만 뺀다(기준값 유지: 값 카드는 그대로 편집 가능, 원본 카드는 빈 값이라 사용자가 입력). 연결이 없으면 그대로."""

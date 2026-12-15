@@ -142,6 +142,8 @@ class MainWindow(QMainWindow):
                                                            self.pages["stage"].cases_changed()))
         # 재료카드 관리는 1. 환경 한 곳: 2단계 카드 고르기 창 [라이브러리 열기] → 그 하위 탭(PKG 편집은 그대로)
         self.pages["model"].card_library_requested.connect(self.open_card_library)
+        # 라이브러리에서 이름·숨김·가져오기가 바뀜 → PKG 재료 표의 카드 이름만 다시 읽음(저장 전 편집 그대로)
+        self.pages["env"].material_cards.changed.connect(self.pages["model"].refresh_card_names)
         self.event_bridge.event_received.connect(self._on_event)
         self.event_bridge.summary_changed.connect(self._on_summary)
         self.event_bridge.poll_failed.connect(lambda m: self.statusBar().showMessage(f"상태 조회 실패(재시도): {m}", 5000))

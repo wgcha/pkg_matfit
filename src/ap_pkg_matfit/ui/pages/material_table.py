@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 from PySide6.QtCore import QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
@@ -86,6 +87,11 @@ class _FullCellDelegate(theme.NumericDelegate):
     def updateEditorGeometry(self, editor: QWidget, option: QStyleOptionViewItem,  # noqa: N802 (Qt 이름)
                              index: QModelIndex) -> None:
         editor.setGeometry(option.rect)
+
+
+def _raw_tip(card: CardInfo) -> str:
+    return (f"{card.name}: 덱에 원본 카드(MID·곡선 ID만 바꿈)가 들어가고 최적화에서는 고정 재료입니다. "
+            "값을 넣으려면 재료카드 칸 → [직접 입력으로].")
 
 
 def _head(param: str) -> str:
@@ -289,6 +295,34 @@ class MaterialTable(QWidget):
         return {m: c for m, c in self._pending_cards.items()
                 if m in mats and (c is not None or m in self._saved_cards)}
 
+    def card_ids(self) -> set[str]:
+        """표가 아는 카드(저장된 연결 + 저장 전 [적용])의 card_id."""
+        return {c.card_id for c in (*self._saved_cards.values(), *self._pending_cards.values()) if c is not None}
+
+    def rename_cards(self, names: Mapping[str, str]) -> bool:
+        """라이브러리에서 이름이 바뀐 카드 {card_id: 새 이름}: 카드 요약 이름과 재료카드 칸 글만 바꾼다(값·저장 전 적용·
+        편집·미저장 상태는 그대로). 바뀐 것이 있으면 True."""
+        def renamed(c: CardInfo | None) -> CardInfo | None:
+            new = names.get(c.card_id) if c is not None else None
+            return replace(c, name=new) if c is not None and new and new != c.name else c
+        changed = False
+        for cards in (self._saved_cards, self._pending_cards):
+            for mat, card in list(cards.items()):
+                new = renamed(card)
+                if new is not card:
+                    cards[mat] = new
+                    changed = True
+        if not changed:
+            return False
+        for r, (mat, mode) in enumerate(self._rows):
+            self._card_cell(r, mat)
+            card = self.card_of(mat)
+            if mode == RAW_MODE and card is not None:
+                self.table.item(r, 2).setToolTip(_raw_tip(card))
+        self._update_card_marks()
+        self._fit_card_column()
+        return True
+
     def card_text(self, material: str) -> str:
         """재료카드 칸 글(시험·자동화용): "직접 입력" 또는 "<이름> · 값|원본" (+ " · 수정됨")."""
         card = self.card_of(material)
@@ -477,8 +511,7 @@ class MaterialTable(QWidget):
             self.table.setItem(r, 2 + k, it)
         first = self.table.item(r, 2)
         first.setText(f"카드 원본 사용 · {short_keyword(card.keyword)} (값 칸 잠금)")
-        first.setToolTip(f"{card.name}: 덱에 원본 카드(MID·곡선 ID만 바꿈)가 들어가고 최적화에서는 고정 재료입니다. "
-                         "값을 넣으려면 재료카드 칸 → [직접 입력으로].")
+        first.setToolTip(_raw_tip(card))
         self.table.setSpan(r, 2, 1, len(COLUMNS))
 
     @staticmethod
