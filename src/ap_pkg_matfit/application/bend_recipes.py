@@ -393,7 +393,7 @@ class BendRecipeLink(RecipeLink):
         rpath = f"cases.{c.case_id}.bend_recipe"
         pair = self.linked(c)
         if pair is None:
-            if scope.mode == "recipe":
+            if scope.mode != "model_only":
                 warn("bend.recipe_unlinked", f"케이스 {c.case_id}: 확정 시험 레시피에 연결되지 않았다"
                                              f"(3점굽힘 탭에서 [시험 레시피 확정] 후 연결 권장)")
             return None
@@ -410,7 +410,7 @@ class BendRecipeLink(RecipeLink):
                 if r.method_id:     # 조합 확정본: 계획 PKG ≠ 조합 PKG는 조합 검사(check_combo_compile)가 한 번만 알린다
                     return None
                 msg = plan_package_message(c.case_id, r.recipe_id, r.package_id, package.package_id)   # 이슈 76
-            if scope.mode == "recipe":
+            if scope.mode != "model_only":      # 최적화(recipe)·가상검증(verify)은 막는다
                 bad(rpath, msg)
             else:                   # [모델 생성]은 조건을 고친 뒤 다시 확정하기 전 단계라 막지 않는다
                 warn("bend.recipe_changed", msg)

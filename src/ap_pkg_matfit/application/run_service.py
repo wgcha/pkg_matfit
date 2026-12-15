@@ -17,7 +17,7 @@ from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.rig import RigScene
 
 from ._codec import decode
-from ._snapshot import load_plan, run_dir, write_snapshot
+from ._snapshot import load_any_plan, load_plan, run_dir, run_mode, write_snapshot
 from .events import TERMINAL, MessageCode, NewEvent, RunEvent, RunStatus
 from .pipeline import RunCheckpoint, lock_confirmation_path, manual_lock_stages, wave_of_checkpoint
 from .ports import (
@@ -27,6 +27,7 @@ from .ports import (
 from .project_service import ProjectService
 from .recipe_compiler import Continuation, RecipeCompiler, RunPlan, StagePlan, stage_waves
 from .registry import Registry
+from .verify_plan import VerifyPlan
 
 __all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves", "ContinueStage", "ContinuePreview"]
 
@@ -130,6 +131,11 @@ class RunService:
         return self._catalog.execution(pid)
 
     def _compile(self, request: RunRequest) -> tuple[RecipeSpec, str, ExecutionProfile, RunPlan]:
+        # 최적화·모델 생성만 받는다. 가상검증은 VerifyService.submit(단계 19) — verify RunPlan을 저장하면 worker가 못 읽는다
+        if request.mode not in ("recipe", "model_only"):
+            raise MatfitError(ErrorCode.INVALID_INPUT,
+                              f"알 수 없는 실행 모드: {request.mode!r} (recipe·model_only, 가상검증은 VerifyService)",
+                              issues=(Issue(ErrorCode.INVALID_INPUT, "mode", "recipe·model_only만"),))
         recipe, sha = self._recipes.read(request.recipe_path)
         profile = self._profile(recipe, request.profile_id)
         project = self._projects.load()
@@ -176,6 +182,14 @@ class RunService:
 
     def resume(self, run_id: RunId) -> None:
         st = self._store.load(run_id)
+        if self.run_mode(run_id) == "verify":       # 가상검증(단계 19 §4.5): 실패·취소·미실행 칸만 다시 푼다
+            if st.status in (RunStatus.INTERRUPTED, RunStatus.FAILED, RunStatus.CANCELLED,
+                             RunStatus.COMPLETED_WITH_WARNINGS):
+                self._store.requeue(run_id)
+                return
+            if st.status == RunStatus.SUCCEEDED:
+                raise MatfitError(ErrorCode.INVALID_STATE, "다시 풀 칸이 없다")
+            raise MatfitError(ErrorCode.INVALID_STATE, f"재개할 수 없는 상태: {st.status}")
         if st.status == RunStatus.INTERRUPTED or (
                 st.status == RunStatus.FAILED and st.error_code in _RETRYABLE):
             self._store.requeue(run_id)
@@ -185,8 +199,15 @@ class RunService:
     def _frozen_plan(self, run_id: str) -> RunPlan:
         return load_plan(self._files, self._registry, self._catalog, run_id, self._store.load(run_id).plan_hash)
 
+    def run_mode(self, run_id: RunId) -> str:
+        """실행 종류(`manifest.json`의 mode: recipe·model_only·verify). 못 읽으면 ""."""
+        return run_mode(self._files, str(run_id))
+
     def stage_table(self, run_id: RunId) -> tuple[StageRow, ...]:
-        """제출 때 동결한 계획의 Stage 행(index 순). 실행이 없으면 NOT_FOUND."""
+        """제출 때 동결한 계획의 Stage 행(index 순). 실행이 없으면 NOT_FOUND. 가상검증 실행은 ()."""
+        if self.run_mode(run_id) == "verify":
+            self._store.load(str(run_id))       # 없으면 NOT_FOUND
+            return ()
         plan = self._frozen_plan(str(run_id))
         return tuple(StageRow(s.stage_id, s.index, s.wave, s.kind, s.test_id, s.lock_confirmation,
                               s.max_evaluations) for s in plan.stages)
@@ -392,7 +413,7 @@ class RunService:
             if not _unfinished(s):
                 continue
             try:
-                plan = self._frozen_plan(s.run_id)
+                plan: RunPlan | VerifyPlan = load_any_plan(self._files, s.run_id, self._store.load(s.run_id).plan_hash)
             except MatfitError:
                 continue
             if any(getattr(r, "recipe_id", None) == recipe_id for r in getattr(plan, plan_field, ())):

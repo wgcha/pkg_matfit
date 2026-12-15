@@ -538,6 +538,10 @@ class RecipeLinkService:
                         out.append(ComboStatus(k, m, p, f"{m}{COMBO_SEP}{p}", "미확정", e.message, None, ()))
         return tuple(out)
 
+    def combo_status(self, kind: str, method_id: str, package_id: str) -> ComboStatus:
+        """조합 (방법 m, PKG p) 상태 한 칸(그 종류 확정 서비스의 `combo_status`, 쓰기 없음). 서비스가 없으면 NOT_FOUND."""
+        return self._combo_source(kind).combo_status(method_id, package_id)  # type: ignore[no-any-return]
+
     def set_applies_to(self, kind: str, method_id: str, package_ids: Sequence[str]) -> tuple[str, ...]:
         """방법의 적용 PKG 바꾸기(서비스 `set_applies_to`: 빼는 PKG에 케이스가 있으면 INVALID_INPUT)."""
         return tuple(self._combo_source(kind).set_applies_to(method_id, package_ids))

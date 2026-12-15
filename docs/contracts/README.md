@@ -24,6 +24,7 @@
 | 18 | [stage18-material-cards.md](stage18-material-cards.md) | 재료카드 라이브러리(전역): .k 분해 가져오기·값/원본 카드 판정, PKG 재료 적용(키 값 교체), 원본 카드 덱(MID·곡선 ID 바꿈), CLI |
 | 18 B | [stage18-recipe-combos.md](stage18-recipe-combos.md) | 시험 레시피(방법)·PKG 분리, N:M 조합 확정·상태·자동 연결(D1), 마찰(D2), v1→v2 변환(D3) |
 | 18 E | [stage18e-recipe-split-ui.md](stage18e-recipe-split-ui.md) | 분리 화면(E): PKG 고르기·복사(E0), 방법 줄·적용 PKG·조합 현황 탭, 조건·PKG 하중 표, 3단계 조합 상태·4단계 PKG 거름 |
+| 19 | [stage19-virtual-verify.md](stage19-virtual-verify.md) | 가상검증 백엔드(V1): 설계안(PKG + 재료 키별 카드 바꿔 끼우기) × 케이스, 확정 조합 칸만 실행·제외 사유, 실행 모드 verify(같은 RunService·분리 worker·실패 칸만 재개), 결과 파일·조회 API |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 
 ## 1. 레이어 위치와 import 규칙
@@ -70,7 +71,7 @@ Application이 바깥을 부를 때는 `application/ports.py`의 Protocol만 쓴
 | 재료 파라미터 키 | `<material>.<param>`, `^[a-z0-9_]+\.[a-z0-9_]+$` (예 `die.static_e`) |
 | `run_id` | `run-<YYYYMMDDTHHMMSSZ>-<uuid4 hex 6자>` (유일성만 보장, 결과 해시에 넣지 않음) |
 | `candidate_id` | 단계 안 제안 순번 `c<4자리>` (`c0001`) |
-| `job_id` | `<run_id>.<stage_id>.<candidate_id>.<case_id>`. 폴더는 `runs/<run_id>/jobs/<stage_id>.<candidate_id>.<case_id>/attempt-<4자리>/`. S9는 `<study_id>.<variant_id>.<case_id>` |
+| `job_id` | `<run_id>.<stage_id>.<candidate_id>.<case_id>`. 폴더는 `runs/<run_id>/jobs/<stage_id>.<candidate_id>.<case_id>/attempt-<4자리>/`. S9는 `<study_id>.<variant_id>.<case_id>`. 가상검증(verify, 단계 19)은 `<run_id>.<variant_id>.<case_id>`, 폴더 `runs/<run_id>/jobs/<variant_id>.<case_id>/attempt-<4자리>/`, 잡 행 `stage_id = variant_id`·`candidate_id = None` |
 | `model_id` | `m-<model fingerprint 앞 12자>` |
 | `lock_id` | `lock-<static_hash 앞 16자>` |
 | `dataset_id` | `ds-<정규화 곡선·메타 content_hash 앞 12자>` |
@@ -130,10 +131,12 @@ Application이 바깥을 부를 때는 `application/ports.py`의 Protocol만 쓴
 | 독립 검증 | 레시피 `validation` | `validate` | 최종 병합 `ParameterSet`, `ComparisonSet` 케이스 | `results/validation/` | 잡 재사용 규칙 같음. 피팅 케이스와 겹치면 컴파일 오류 |
 | model_only | `RunService.submit(mode="model_only")` | `model` | 기준 `ParameterSet` | `models/<model_id>/`(메쉬 요약·기준 덱) | 솔버 잡·최적화 없음 |
 | S9 비교 | `VirtualTestService.run_comparison` | `compare` | `MaterialCardRecord` → 설계안별 `ParameterSet` | `design_studies/<study_id>/results/<variant_id>/` | 재사용 없음(v1), 설계안 실패 격리 |
+| 가상검증(verify) | `VerifyService.submit`(단계 19) | 없음(`VerifyPlan.cells`: 설계안 × 케이스 칸) | 설계안별 기준값 + 재료카드(PKG 기본 + 덮어쓰기), 확정 조합, 시험 데이터(있으면) | `runs/<run_id>/verify/`(칸·곡선·`result.json`·`metrics.csv`) | 잡: `job_id`+입력 지문 일치하는 `finished` 재사용(재개 = 실패·취소·미실행 칸만), 칸 실패 격리, 승인·발행 없음 |
 
 ### 6.3 독립성 (import 금지 대상, stage3에서 `tests/unit/test_module_independence.py`로 검사)
 
 - `application/virtual_test_service.py` ↛ `application/pipeline.py`, 그 반대도 금지. 둘은 `application/evaluations.py`만 공유한다.
+- `application/verify_plan.py`·`verify_run.py`·`verify_service.py` ↛ `application/virtual_test_service.py`·`application/pipeline.py`. `pipeline.py`는 그중 `verify_run.py`만 import한다. `virtual_test_service.py` ↛ `verify_*`(단계 19).
 - `plugins/test_types/*` 서로 import 금지. `plugins/materials/*`, `plugins/optimizers/*`도 같은 종류끼리 금지.
 - `infrastructure/solvers/mock.py` ↔ `infrastructure/solvers/lsdyna/*` 상호 import 금지.
 - `ui/*`(단 `ui/__main__.py` 제외) ↛ `bootstrap`, `infrastructure`, `plugins`. `ui/__main__.py`, `cli.py`, `worker.py`만 `bootstrap`을 import한다.

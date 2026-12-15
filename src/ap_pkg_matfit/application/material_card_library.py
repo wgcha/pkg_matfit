@@ -29,7 +29,9 @@ from typing import Literal
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
-from ap_pkg_matfit.domain.material_cards import VALUE_MODES, check_card_id, check_card_name, safe_card_name
+from ap_pkg_matfit.domain.material_cards import (
+    CARD_MODE, VALUE_MODES, MaterialCardLink, check_card_id, check_card_name, safe_card_name,
+)
 from ap_pkg_matfit.domain.materials import MaterialModel, ParameterSet, RawMaterialCard
 
 from .ports import Clock, MaterialCardReader, ParsedMaterialCard, ProjectFiles
@@ -406,6 +408,97 @@ def card_id_of(text: str) -> str:
     return "mc-" + sha256_bytes(text.encode("utf-8"))[:12]
 
 
+# ---------------------------------------------------------------- 적용 규칙(메모리) — 가상검증 설계안(단계 19 §2.1)
+
+def apply_card_values(baseline: ParameterSet, material: str, entry: CardEntry) -> ParameterSet:
+    """재료 키에 카드를 적용한 기준값(`ProjectService.apply_material_card`와 같은 규칙, 쓰기 없음): 그 키의 `<material>.*`를
+    전부 지우고 값 카드면 카드 values를 `<material>.<param>`으로 넣는다(원본 카드는 비운다)."""
+    d = {k: v for k, v in baseline.as_dict().items() if k.partition(".")[0] != material}
+    if entry.kind == "value":
+        d.update({f"{material}.{k}": float(v) for k, v in entry.values})
+    return ParameterSet.of(d)
+
+
+def card_link(material: str, entry: CardEntry) -> MaterialCardLink:
+    """재료 키 → 카드 연결(`apply_material_card`가 넣는 것과 같다, edited=False). mode = 값 카드 mode | 원본 "card"."""
+    return MaterialCardLink(material, entry.card_id, entry.sha256, entry.kind,
+                            CARD_MODE if entry.kind == "raw" else str(entry.mode))
+
+
+def copy_project_card(files: ProjectFiles, library: "MaterialCardLibrary | None", card_id: str) -> CardEntry:
+    """프로젝트 사본(`inputs/material_cards/<card_id>/`)을 만들거나 손상만 고친다(가상검증 제출, 단계 19 §2.3) →
+    사본 card.json 항목(컴파일이 읽는 것).
+
+    라이브러리에 그 카드가 있으면 `card_files`(sha·다시 판독)와 단위계를 확인한다. 사본이 온전하면(`read_project_card`:
+    card.k sha = 라이브러리 sha, card.json 판독·ID·sha 일치) **아무것도 쓰지 않는다** — 라이브러리에서 이름·메모·숨김을
+    바꿨어도 사본 card.json을 다시 쓰지 않는다. 사본 card.json은 최적화 계획이 해시하는 값(원본 카드 이름 등)이라 가상검증
+    제출이 최적화 계획·덱을 바꾸면 안 되기 때문이다. 이름 변경은 2. 모델 › PKG에서 그 카드를 다시 적용할 때
+    (`ProjectService.apply_material_card`, 사용자 명시 동작) 사본에 들어간다.
+    사본이 없거나 손상이면 고친다: `card.k`는 없거나 sha가 다를 때만, `card.json`은 없거나 읽을 수 없거나 ID·sha가 다를
+    때만 라이브러리 바이트로 쓴다. 라이브러리에 없거나 연결되지 않았으면 있는 사본을 그대로 쓴다(사본 card.json의 sha로
+    `read_project_card`). 둘 다 없으면 NOT_FOUND(라이브러리 없음이면 INVALID_STATE)."""
+    check_card_id(card_id)
+    got = library_card(library, card_id)
+    if got is None:
+        return project_card(files, card_id, library is not None)[0]
+    entry, data, meta = got
+    try:
+        return read_project_card(files, card_id, entry.sha256)[0]       # 온전한 사본: 그대로
+    except MatfitError:
+        pass
+    rel = card_rel(card_id, CARD_FILE, PROJECT_CARDS_DIR)
+    if not (files.exists(rel) and sha256_bytes(files.read_bytes(rel)) == entry.sha256):
+        files.write_bytes_atomic(rel, data, kind="material_card_copy")
+    meta_rel = card_rel(card_id, META_FILE, PROJECT_CARDS_DIR)
+    if not _meta_ok(files, meta_rel, card_id, entry.sha256):
+        files.write_bytes_atomic(meta_rel, meta, kind="material_card_copy_meta")
+    return read_project_card(files, card_id, entry.sha256)[0]
+
+
+def _meta_ok(files: ProjectFiles, meta_rel: str, card_id: str, sha256: str) -> bool:
+    """사본 card.json이 있고 판독되며 ID·sha가 맞는가(`read_project_card`의 card.json 검사와 같다)."""
+    if not files.exists(meta_rel):
+        return False
+    try:
+        e = CardEntry.from_json(files.read_json(meta_rel))
+    except (MatfitError, ValueError):
+        return False
+    return e.card_id == card_id and e.sha256 == sha256
+
+
+def library_card(library: "MaterialCardLibrary | None", card_id: str) -> tuple[CardEntry, bytes, bytes] | None:
+    """라이브러리 카드 (항목, card.k, card.json): sha·다시 판독(`card_files`) + 단위계 확인. 라이브러리가 없거나 그 카드가
+    없으면 None, 손상·단위계 불일치는 INVALID_STATE / INVALID_INPUT."""
+    if library is None:
+        return None
+    try:
+        entry, data, meta = library.card_files(card_id)
+    except MatfitError as e:
+        if e.code == ErrorCode.NOT_FOUND:
+            return None
+        raise
+    if entry.unit_system != U.REQUIRED_UNIT_SYSTEM:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"재료카드 {entry.name}({card_id}) 단위계 불일치: {entry.unit_system}",
+                          issues=(Issue(ErrorCode.INVALID_INPUT, f"materials.{card_id}", "단위계 불일치"),))
+    return entry, data, meta
+
+
+def project_card(files: ProjectFiles, card_id: str, library_attached: bool = True) -> tuple[CardEntry, str]:
+    """프로젝트 사본만 읽는다(사본 card.json의 sha로 `read_project_card`). 사본이 없으면 NOT_FOUND(라이브러리가
+    연결되지 않았으면 INVALID_STATE "재료카드 라이브러리가 연결되지 않았다"), 손상이면 INVALID_STATE."""
+    meta_rel = card_rel(card_id, META_FILE, PROJECT_CARDS_DIR)
+    if not files.exists(meta_rel):
+        if not library_attached:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"재료카드 라이브러리가 연결되지 않았다(카드 {card_id} 사본도 없음)")
+        raise MatfitError(ErrorCode.NOT_FOUND, f"재료카드 없음: {card_id}(라이브러리·프로젝트 사본 모두)")
+    try:
+        sha = CardEntry.from_json(files.read_json(meta_rel)).sha256
+    except (MatfitError, ValueError) as e:
+        why = e.message if isinstance(e, MatfitError) else str(e)
+        raise MatfitError(ErrorCode.INVALID_STATE, f"재료카드 사본 손상: 다시 적용 ({card_id}: {why})") from e
+    return read_project_card(files, card_id, sha)
+
+
 @dataclass(frozen=True, slots=True)
 class CardCurve:
     """`card.k` 안 곡선·표 블록 하나(화면 표시용: 함께 보관한 곡선/표·첫 곡선 미리보기).
@@ -478,5 +571,6 @@ def _default_name(c: ParsedMaterialCard) -> str:
 
 
 __all__ = ["MaterialCardLibrary", "CardEntry", "ImportCandidate", "CardCurve", "read_project_card", "card_rel",
-           "card_id_of", "card_curves", "values_match", "judged_differences", "CARDS_DIR", "PROJECT_CARDS_DIR",
-           "CARD_FILE", "META_FILE", "LIBRARY_DAMAGED"]
+           "card_id_of", "card_curves", "values_match", "judged_differences", "apply_card_values", "card_link",
+           "copy_project_card", "library_card", "project_card", "CARDS_DIR", "PROJECT_CARDS_DIR", "CARD_FILE",
+           "META_FILE", "LIBRARY_DAMAGED"]
