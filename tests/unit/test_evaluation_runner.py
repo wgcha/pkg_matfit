@@ -75,12 +75,14 @@ def test_license_retries_exceeded_fails(tmp_path, model):
 def test_output_missing_not_evaluated(tmp_path, model):
     (out,), _, _, _ = _run(tmp_path, model, MockOptions(fail_jobs=(("c0001", ErrorCode.OUTPUT_MISSING),)))
     assert out.status == "not_evaluated" and out.error_code == ErrorCode.OUTPUT_MISSING
+    assert out.detail.startswith("곡선 누락")                       # 판독기 사유가 결과에 남는다
 
 
 def test_numerical_failure_and_timeout(tmp_path, model):
     outs, sleeper, _, _ = _run(tmp_path, model, MockOptions(fail_jobs=(
         ("c0001", ErrorCode.NUMERICAL_FAILURE), ("c0002", ErrorCode.SOLVER_TIMEOUT))), n=3)
     assert [o.status for o in outs] == ["failed", "not_evaluated", "finished"]
+    assert outs[0].detail == "injected" and outs[2].detail == ""     # 실행기 실패 사유
     assert outs[1].error_code == ErrorCode.SOLVER_TIMEOUT and outs[1].attempts == PROFILE.max_attempts
     assert sleeper.calls == [PROFILE.backoff_s]
 

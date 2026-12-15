@@ -1,6 +1,7 @@
 """GPU Dyna 프로필(이슈 #34): 실행 명령·CSV 결과 판독·확정 카드 LS-DYNA 검증."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 import time
@@ -37,7 +38,7 @@ def _machine(root, monkeypatch, profiles: dict) -> Path:
     return path
 
 
-def _run_one(project, machine, pid: str, case: str = "bend_a_front"):
+def _run_one(project, machine, pid: str, case: str = "bend_a_front", **spec_kw):
     app = project.app()
     catalog = FileProfileCatalog(project.root, machine_file=machine)
     profile = catalog.execution(pid)
@@ -45,7 +46,8 @@ def _run_one(project, machine, pid: str, case: str = "bend_a_front"):
     comps = app.registry.get("solver", "lsdyna@1").components(profile)
     builder = ModelBuilder(app.registry, manifest.packages[0], catalog.mesh("aligned_hexa_v1"))
     material = app.registry.get("material", "plastic_erosion@1").resolve(ParameterSet.of(BASELINE))
-    req = EvalRequest(f"r1.static_fit.c0001.{case}", builder.build(manifest.case(case)), material, card_ctx(),
+    spec = dataclasses.replace(manifest.case(case), **spec_kw) if spec_kw else manifest.case(case)
+    req = EvalRequest(f"r1.static_fit.c0001.{case}", builder.build(spec), material, card_ctx(),
                       WorkspaceRef(f"runs/r1/jobs/static_fit.c0001.{case}"))
     (out,) = EvaluationRunner(comps, profile, LocalProjectFiles(project.root), project.clock, time.sleep).run([req])
     return out, project.root / f"runs/r1/jobs/static_fit.c0001.{case}/attempt-0001"
@@ -64,6 +66,26 @@ def test_gpu_profile_runs_and_reads_csv(project, monkeypatch):
     for name in ("gpu_hist.csv", "gpu_fd.csv", "gpu_meta.json", "done.json"):
         assert (wd / name).is_file(), name
     assert not (wd / "rcforc").exists()
+
+
+def test_gpu_elastic_punch_displacement_from_prescribed_node_set(project, monkeypatch):
+    """탄성(Steel) 받침·압자: 압자 변위 채널은 nodout(안쪽 면 절점) → GPU `pm<k>_set<sid>_dof3_disp` 열."""
+    machine = _machine(project.root, monkeypatch, {"fake_gpu": GPU})
+    out, wd = _run_one(project, machine, "fake_gpu", support_material="steel", punch_material="steel")
+    assert out.status == "finished", out
+    head = (wd / "gpu_hist.csv").read_text(encoding="utf-8").splitlines()[0].split(",")
+    assert any(h.startswith("pm1_set") and h.endswith("_dof3_disp") for h in head)
+    assert not any(h.startswith("rb") for h in head)                # 강체 없음
+    fd = out.result.curve("force_displacement")
+    assert fd.x[-1] > 0 and np.allclose(fd.y, 50.0 * fd.x)          # −z 처방 변위 → 부호 −1 → 양의 변위
+
+
+def test_gpu_elastic_punch_without_prescribed_columns_reports_reason(project, monkeypatch):
+    machine = _machine(project.root, monkeypatch, {"fake_gpu": {**GPU, "solver_command":
+                                                               GPU["solver_command"] + ["--no-pm"]}})
+    out, _ = _run_one(project, machine, "fake_gpu", support_material="steel", punch_material="steel")
+    assert out.status == "not_evaluated" and out.error_code == ErrorCode.OUTPUT_MISSING
+    assert "punch_displacement" in out.detail and "pm<k>_set<sid>_dof<d>_disp" in out.detail
 
 
 def test_gpu_impact_and_overflow_flag(project, monkeypatch):
