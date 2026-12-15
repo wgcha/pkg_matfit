@@ -75,3 +75,15 @@
 4. 방법 mesh_id ≠ 계획 mesh → 컴파일 오류(기본 둘 다 aligned_hexa_v1).
 5. 1280 폭에서 하중 표 7열·큰 행렬 스크롤.
 6. recipe_links.py·project_service.py에서 D3와 충돌 → E 먼저, D3가 그 위.
+
+## 9. 구현 메모(E0+E1)
+- 굽힘 방법 화면은 jig_panel.py 모드 대신 새 `ui/pages/method_panel.py`(`MethodTestPanel`)로 나눴다. `PANEL_FACTORIES["jig"] = jig_test_panel`: 연결 서비스에 조합 API(`preview_combo`·`combo_status`)가 있으면 방법 화면, 없으면 예전 `JigTestPanel`(시험용 인장 등, recipe_confirm.py는 E3까지 이것과 CHIT이 쓴다).
+- 굽힘 탭이 함께 가진 recipe_link 없는 시험(소형 충격 compact)은 지그·치수 탭 아래 "예전 시험(케이스 단위 지그)" 묶음(JigEditor)으로 남는다(그런 케이스가 있을 때만 보임).
+- 위치 조건 표 저장은 저장본에 조건만 바꿔 쓴다(지그 폼 미저장 편집은 그대로, 배지 "미저장" 유지). 저장 뒤 적용 PKG에 맞지 않는 형상 오류(`applies_to.<p>.conditions.<k>.geometry`)는 조건 표 메시지에 첫 사유를 바로 보인다.
+- ② "통과 a/n"은 이번 세션 미리보기 통과 + 이미 확정된 조합(확정 때 백엔드가 검사함)을 센다.
+- 미리보기 실패 칸: MESH_INVALID는 실패 검사 항목, 그 밖의 입력 오류(지지 스팬 등)는 첫 issue 사유. 오른쪽 경고 = 그 PKG의 method_issues 경고 + 블록 PKG(2개 이상) 보 이론 근사 경고.
+- 새 방법 ID 기본값 `<연결 종류>_std`(있으면 `_2`…), 굽힘 복사 기본 `<m>_2`…(`_tN`은 CHIT `copy_method`).
+- [PKG 복사]는 적층 PKG만, PKG 탭에 미저장 편집이 있으면 거절(복사는 저장본 기준). 가져온 모델 PKG는 고르기만 된다.
+- 하중 표 머리글은 두 줄(예: "속도\n[mm/s]")이고 케이스·조건·PKG 열에 폭 상한(`FitTable`)을 둬 1280×720에서 가로 스크롤이 없다(§8-5). 긴 값은 콤보 목록·툴팁으로 본다.
+- CHIT 탭은 E2 전까지 예전 단계 이름·"확정 목록" 탭·초안 흐름을 그대로 둔다. 굽힘 피팅 기준(역할) 칸은 조건 표에서 빠졌고 3단계 역할 콤보는 E3.
+- 예전 굽힘 레시피(초안·확정 목록) UI 테스트는 지우고 `tests/ui/test_recipe_split_ui.py`로 옮겼다.

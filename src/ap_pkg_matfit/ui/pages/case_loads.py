@@ -27,11 +27,19 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.tests import DT2MS_KEY
 from ap_pkg_matfit.ui import theme
-from ap_pkg_matfit.ui.pages.test_panel import ask
+from ap_pkg_matfit.ui.pages.test_panel import FitTable, ask
 
 G_PER_TON = 1.0e6                 # 질량 칸은 g으로 보이고 받는다. 케이스·덱에는 ton(해석 단위계)으로 저장
 COLUMNS = ("케이스", "시험", "속도 [mm/s]", "질량 [g]", "종료 시간 [s]", "Time step [s]")
 COL = {"velocity": 2, "mass": 3, "end_time": 4, DT2MS_KEY: 5}
+# 방법·조합 화면(단계 18 E): 조건(m:key)·PKG 콤보 칸(바꾸면 바로 `assign_case`)
+COMBO_COLUMNS = ("케이스", "조건", "PKG", "속도 [mm/s]", "질량 [g]", "종료 시간 [s]", "Time step [s]")
+COMBO_COL = {"velocity": 3, "mass": 4, "end_time": 5, DT2MS_KEY: 6}
+C_COND, C_PKG = 1, 2
+# 표 머리글(7열을 1280 폭 왼쪽 카드에 가로 스크롤 없이: 숫자 열은 두 줄) · 열 폭 상한(칸 콤보 열)
+COMBO_HEADS = ("케이스", "조건", "PKG", "속도\n[mm/s]", "질량\n[g]", "종료\n시간 [s]", "Time\nstep [s]")
+COMBO_CAPS = {0: 100, C_COND: 96, C_PKG: 72}
+NO_CONDITION = "-"
 BULK_KEYS = (("velocity", "속도 [mm/s]"), ("mass", "질량 [g]"), ("end_time", "종료 시간 [s]"),
              (DT2MS_KEY, "Time step [s]"))
 TIMESTEP_TIP = ("Time step(DT2MS, *CONTROL_TIMESTEP) [s]. 음수면 mass scaling: 시간 간격이 |값|×TSSFAC보다 작은 요소에만 "
@@ -77,12 +85,22 @@ class CaseLoadTable(QWidget):
     END_TIP_AUTO = "자동: 시험 데이터 끝점으로 계산합니다. 값을 넣으면 그 값으로 고정합니다."
     END_TIP_MANUAL = "직접 정한 값(데이터 등록·레시피 연결 때 다시 계산하지 않음). 칸을 비우면 자동으로 돌아갑니다."
 
-    def __init__(self, keep: Callable[[Any], bool] = lambda _c: True, parent: QWidget | None = None) -> None:
+    assigned = Signal(str)               # 조건·PKG 칸을 바꿔 케이스를 저장함(방법 화면, 인자 = 케이스 ID)
+
+    def __init__(self, keep: Callable[[Any], bool] = lambda _c: True, parent: QWidget | None = None,
+                 combo: bool = False) -> None:
         super().__init__(parent)
         self._keep = keep
         self._loading = False
         self._app: Any = None
         self._tests: tuple[str, ...] = ()
+        self.combo = combo                   # 방법·조합 화면(조건·PKG 칸)
+        self.col = dict(COMBO_COL if combo else COL)
+        self._kind = ""                      # 방법 화면: 연결 종류(굽힘 "bend")
+        self._conditions: Callable[[], list[tuple[str, str]]] = lambda: []      # (조건 ID, 글)
+        self._packages: Callable[[str], tuple[str, ...]] = lambda _cond: ()     # 조건 ID → 그 방법 적용 PKG
+        self._default_condition: Callable[[], str | None] = lambda: None
+        self._spec_pkg: dict[str, str] = {}
         self.cases: list[Any] = []
         self._shown: list[dict[int, str]] = []        # 행마다 불러온 글(종료 시간·Time step 변경 판정)
         self.confirm: Callable[[str], bool] = lambda text: ask(self, "하중(케이스) 삭제", text)
@@ -93,6 +111,14 @@ class CaseLoadTable(QWidget):
         self.new_id = QLineEdit()
         self.new_id.setPlaceholderText("새 케이스 ID (비우면 자동)")
         self.new_test = QComboBox()
+        self.new_cond = QComboBox()              # 방법 화면: 새 케이스 조건(기본 = 지금 방법 첫 조건)
+        self.new_cond.setToolTip("새 하중 케이스의 위치 조건(시험 레시피:조건)")
+        self.new_pkg = QComboBox()               # 방법 화면: 새 케이스 PKG(그 방법의 적용 PKG)
+        self.new_pkg.setToolTip("새 하중 케이스의 PKG(조건의 시험 레시피가 적용된 PKG)")
+        for w in (self.new_cond, self.new_pkg):
+            w.setVisible(combo)
+            w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            w.setMinimumContentsLength(9)
         self.add_btn = QPushButton("하중 추가")
         self.add_btn.setToolTip("고른 행의 케이스(위치 조건·시험 레시피 연결)를 복사해 새 하중 케이스를 만듭니다. 시험 데이터는 "
                                 "비어 있으니 3. 시험 케이스·데이터에서 할당하세요. 표가 비었으면 기본 하중으로 만듭니다.")
@@ -104,15 +130,21 @@ class CaseLoadTable(QWidget):
         er.setSpacing(6)
         er.addWidget(self.new_id, 1)
         er.addWidget(self.new_test)
+        er.addWidget(self.new_cond)
+        er.addWidget(self.new_pkg)
         er.addWidget(self.add_btn)
         er.addWidget(self.delete_btn)
         self.edit_row.setVisible(False)
         # ---- 표
-        self.table = theme.Table(list(COLUMNS), "케이스가 없습니다. [하중 추가]로 만드세요.")
+        if combo:      # 방법 화면은 7열: 두 줄 머리글 + 열 폭 상한(1280 폭 왼쪽 카드에 가로 스크롤 없이)
+            self.table = FitTable(list(COMBO_HEADS), "케이스가 없습니다. [하중 추가]로 만드세요.")
+            self.table.set_caps(COMBO_CAPS)
+        else:
+            self.table = theme.Table(list(COLUMNS), "케이스가 없습니다. [하중 추가]로 만드세요.")
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed)
-        head = self.table.horizontalHeaderItem(COL[DT2MS_KEY])
+        head = self.table.horizontalHeaderItem(self.col[DT2MS_KEY])
         if head is not None:
             head.setToolTip(TIMESTEP_TIP)
         # ---- 일괄 편집
@@ -144,6 +176,7 @@ class CaseLoadTable(QWidget):
         self.add_btn.clicked.connect(lambda: self.add_load_case())
         self.delete_btn.clicked.connect(lambda: self.delete_selected())
         self.bulk_btn.clicked.connect(lambda: self.bulk_apply())
+        self.new_cond.currentIndexChanged.connect(lambda _i: self._fill_new_pkg())
 
     # ---------------------------------------------------------------- 연결
     def attach(self, app: Any, tests: tuple[str, ...]) -> None:
@@ -154,8 +187,42 @@ class CaseLoadTable(QWidget):
         for tid in self._tests:
             k = TEST_KINDS.get(tid)
             self.new_test.addItem(k.label if k is not None else tid, tid)
-        self.new_test.setVisible(len(self._tests) > 1)
+        self.new_test.setVisible(len(self._tests) > 1 and not self.combo)
         self.edit_row.setVisible(bool(self._tests))
+
+    def attach_combo(self, kind: str, conditions: Callable[[], list[tuple[str, str]]],
+                     packages: Callable[[str], tuple[str, ...]], default_condition: Callable[[], str | None]) -> None:
+        """방법 화면: 조건 목록(이 탭 모든 방법의 `m:key`), 조건 → 적용 PKG, 기본 조건(지금 방법 첫 조건)."""
+        self._kind = kind
+        self._conditions, self._packages, self._default_condition = conditions, packages, default_condition
+        self.refresh_new_row()
+
+    def refresh_new_row(self) -> None:
+        """추가 줄의 [조건 ▾]·[PKG ▾]를 다시 채운다(기본 = 지금 방법 첫 조건)."""
+        if not self.combo:
+            return
+        keep = self.new_cond.currentData()
+        want = self._default_condition()
+        self.new_cond.blockSignals(True)
+        self.new_cond.clear()
+        for cid, text in self._conditions():
+            self.new_cond.addItem(text, cid)
+        i = self.new_cond.findData(want) if want else -1
+        if i < 0 and keep:
+            i = self.new_cond.findData(keep)
+        self.new_cond.setCurrentIndex(max(i, 0) if self.new_cond.count() else -1)
+        self.new_cond.blockSignals(False)
+        self._fill_new_pkg()
+
+    def _fill_new_pkg(self) -> None:
+        keep = self.new_pkg.currentData()
+        cond = self.new_cond.currentData()
+        self.new_pkg.clear()
+        for p in (self._packages(cond) if cond else ()):
+            self.new_pkg.addItem(p, p)
+        i = self.new_pkg.findData(keep)
+        if i >= 0:
+            self.new_pkg.setCurrentIndex(i)
 
     def _item_changed(self, *_a: object) -> None:
         if not self._loading:
@@ -163,6 +230,8 @@ class CaseLoadTable(QWidget):
 
     def load(self, cases) -> None:  # noqa: ANN001
         self._loading = True
+        if self.combo:
+            self._read_specimens()
         try:
             self.cases = [c for c in cases if self._keep(c)]
             self._shown = []
@@ -173,34 +242,131 @@ class CaseLoadTable(QWidget):
                 end = f"{ld.get('end_time', 0.0):.4g}"
                 ts = _fmt(ld[DT2MS_KEY]) if DT2MS_KEY in ld else ""
                 mass = _fmt(ld["mass"] * G_PER_TON) if "mass" in ld else ""
-                self._shown.append({COL["end_time"]: end, COL[DT2MS_KEY]: ts, COL["mass"]: mass})
-                vals = (c.case_id, c.test_id, _fmt(ld["velocity"]) if "velocity" in ld else "", mass, end, ts)
+                self._shown.append({self.col["end_time"]: end, self.col[DT2MS_KEY]: ts, self.col["mass"]: mass})
+                vel = _fmt(ld["velocity"]) if "velocity" in ld else ""
+                vals = ((c.case_id, "", "", vel, mass, end, ts)          # 조건·PKG = 칸 콤보(글은 콤보가 보인다)
+                        if self.combo else (c.case_id, c.test_id, vel, mass, end, ts))
                 ts_ok = _timestep_editable(c.test_id)
+                fixed = (0, C_COND, C_PKG) if self.combo else (0, 1)
                 for col, v in enumerate(vals):
                     it = QTableWidgetItem(v)
-                    if col in (0, 1) or (col == COL["mass"] and "mass" not in ld) \
-                            or (col == COL[DT2MS_KEY] and not ts_ok):
+                    if col in fixed or (col == self.col["mass"] and "mass" not in ld) \
+                            or (col == self.col[DT2MS_KEY] and not ts_ok):
                         it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-                    if col == COL["end_time"]:
+                    if col == self.col["end_time"]:
                         manual = bool(getattr(c, "end_time_manual", False))
                         it.setToolTip(self.END_TIP_MANUAL if manual else self.END_TIP_AUTO)
                         font = it.font()
                         font.setBold(manual)
                         it.setFont(font)
-                    if col == COL[DT2MS_KEY]:
+                    if col == self.col[DT2MS_KEY]:
                         it.setToolTip(TIMESTEP_TIP if ts_ok else TIMESTEP_OFF_TIP)
-                    if col == COL["mass"] and "mass" in ld:
+                    if col == self.col["mass"] and "mass" in ld:
                         it.setToolTip(MASS_TIP)
                     t.setItem(r, col, it)
+                if self.combo:
+                    self._combo_cells(r, c)
         finally:
             self._loading = False
         self.delete_btn.setEnabled(bool(self.cases))
+        self.refresh_new_row()
+
+    # ---------------------------------------------------------------- 방법 화면: 조건·PKG 칸
+    def _case_package(self, case: Any) -> str | None:
+        return self._spec_pkg.get(case.specimen_id)
+
+    def _read_specimens(self) -> None:
+        """시편 → PKG(조건·PKG 칸, load마다 한 번 읽는다)."""
+        try:
+            m = self._app.project_service.load() if self._app is not None else None
+        except Exception:  # noqa: BLE001 - 표시는 보조
+            m = None
+        self._spec_pkg = {sp.specimen_id: sp.package_id for sp in m.specimens} if m is not None else {}
+
+    def _linkable(self, case: Any) -> bool:
+        k = TEST_KINDS.get(case.test_id)
+        return bool(self._kind) and k is not None and k.recipe_link == self._kind
+
+    def _combo_cells(self, r: int, case: Any) -> None:
+        """조건 칸 = 이 탭 모든 방법의 `m:key` 콤보, PKG 칸 = 그 조건 방법의 적용 PKG 콤보. 바꾸면 바로 `assign_case`."""
+        cond = QComboBox()
+        pkg = QComboBox()
+        for w, n in ((cond, 8), (pkg, 5)):
+            w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            w.setMinimumContentsLength(n)
+        conds = self._conditions() if self._linkable(case) else []
+        if not case.condition_id or case.condition_id not in [cid for cid, _t in conds]:
+            cond.addItem(case.condition_id or NO_CONDITION, case.condition_id)
+        for cid, text in conds:
+            cond.addItem(text, cid)
+        cond.setCurrentIndex(max(cond.findData(case.condition_id), 0))
+        cur_p = self._case_package(case)
+        self._fill_pkg_combo(pkg, case.condition_id, cur_p)
+        ok = self._linkable(case) and bool(conds)
+        cond.setEnabled(ok)
+        pkg.setEnabled(ok and bool(case.condition_id))
+        tip = ("조건(시험 레시피:조건)을 바꾸면 그 조건 값을 이 케이스에 쓰고, 확정된 조합이면 바로 연결합니다." if ok else
+               "이 시험은 시험 레시피 조건을 쓰지 않습니다.")
+        cond.setToolTip(tip)
+        pkg.setToolTip("PKG를 바꾸면 그 PKG 시편으로 옮기고, 확정된 조합이면 바로 연결합니다." if ok else tip)
+        self.table.setCellWidget(r, C_COND, cond)
+        self.table.setCellWidget(r, C_PKG, pkg)
+        cid = case.case_id
+        cond.currentIndexChanged.connect(lambda _i, cid=cid: self._cell_changed(cid, C_COND))
+        pkg.currentIndexChanged.connect(lambda _i, cid=cid: self._cell_changed(cid, C_PKG))
+
+    def _fill_pkg_combo(self, combo: QComboBox, condition_id: str | None, current: str | None) -> None:
+        combo.blockSignals(True)
+        combo.clear()
+        pkgs = tuple(self._packages(condition_id)) if condition_id else ()
+        for p in pkgs:
+            combo.addItem(p, p)
+        if current and current not in pkgs:
+            combo.insertItem(0, f"{current} (적용 안 함)", current)
+        i = combo.findData(current)
+        combo.setCurrentIndex(i if i >= 0 else (0 if combo.count() else -1))
+        combo.blockSignals(False)
+
+    def _cell_changed(self, case_id: str, col: int) -> None:
+        if self._loading or self._app is None:
+            return
+        r = next((i for i, c in enumerate(self.cases) if c.case_id == case_id), -1)
+        if r < 0:
+            return
+        cond_w = self.table.cellWidget(r, C_COND)
+        pkg_w = self.table.cellWidget(r, C_PKG)
+        cond = cond_w.currentData() if cond_w is not None else None
+        if not cond:
+            return
+        p = pkg_w.currentData() if pkg_w is not None else None
+        pkgs = tuple(self._packages(cond))
+        if col == C_COND or p not in pkgs:      # 조건을 바꾸면 그 방법 적용 PKG 중 지금 PKG(없으면 첫 PKG)
+            p = p if p in pkgs else (pkgs[0] if pkgs else None)
+        if p is None:
+            self.notice.emit(f"조건 {cond}의 시험 레시피에 적용 PKG가 없습니다 — 적용 PKG 탭에서 켜세요.", "danger")
+            self._reload_keep_typed()
+            return
+        from ap_pkg_matfit.ui.view_models import describe_error
+        try:
+            note = self._app.recipe_links.assign_case(case_id, cond, p)
+        except Exception as e:  # noqa: BLE001
+            self.notice.emit(describe_error(e), "danger")
+            self._reload_keep_typed()
+            return
+        self._reload_keep_typed()
+        self.notice.emit(f"{case_id}: 조건 {cond} · PKG {p}" + (f" — {note}" if note else ""),
+                         "warning" if "미확정" in note or "재확정" in note else "success")
+        self.assigned.emit(case_id)
+
+    def _reload_keep_typed(self) -> None:
+        if self._app is not None:
+            self.sync_cases(self._app.project_service.load().cases)
 
     def sync_cases(self, cases) -> None:  # noqa: ANN001
         """케이스 목록만 다시 맞춘다(조건 삭제 뒤 등). 남은 케이스에 입력해 둔 하중 글자는 그대로 둔다."""
         typed: dict[str, dict[int, str]] = {}
         for r, c in enumerate(self.cases):
-            for col in COL.values():
+            for col in self.col.values():
                 it = self.table.item(r, col)
                 if it is not None:
                     typed.setdefault(c.case_id, {})[col] = it.text()
@@ -217,7 +383,7 @@ class CaseLoadTable(QWidget):
 
     def mark_cell(self, case_id: str, key: str, tooltip: str, color: str | None = None) -> None:
         """칸에 안내(툴팁·글자색)를 단다. 편집 신호는 내지 않는다."""
-        col = COL[key]
+        col = self.col[key]
         self._loading = True
         try:
             for r, c in enumerate(self.cases):
@@ -230,7 +396,7 @@ class CaseLoadTable(QWidget):
             self._loading = False
 
     def set_cell(self, case_id: str, key: str, text: str) -> None:
-        col = COL[key]
+        col = self.col[key]
         for r, c in enumerate(self.cases):
             if c.case_id == case_id:
                 self.table.item(r, col).setText(text)
@@ -250,22 +416,22 @@ class CaseLoadTable(QWidget):
         for r, c in enumerate(self.cases):
             ld = dict(c.load)
             new = dict(ld)
-            it = self.table.item(r, COL["velocity"])
+            it = self.table.item(r, self.col["velocity"])
             if it is not None:
                 new["velocity"] = _num(it.text())
-            text = self._changed_text(r, COL["mass"])      # g → ton. 안 고친 칸은 저장값 그대로(단위 변환 반올림 없음)
+            text = self._changed_text(r, self.col["mass"])      # g → ton. 안 고친 칸은 저장값 그대로(단위 변환 반올림 없음)
             if text is not None and "mass" in ld:
                 new["mass"] = _num(text) / G_PER_TON
             was = bool(getattr(c, "end_time_manual", False))
             manual = was
-            text = self._changed_text(r, COL["end_time"])
+            text = self._changed_text(r, self.col["end_time"])
             if text is not None:
                 if not text:
                     manual = False
                 else:
                     manual = True
                     new["end_time"] = _num(text)
-            text = self._changed_text(r, COL[DT2MS_KEY])
+            text = self._changed_text(r, self.col[DT2MS_KEY])
             if text is not None:
                 if text:
                     new[DT2MS_KEY] = _num(text)
@@ -333,7 +499,7 @@ class CaseLoadTable(QWidget):
             except ValueError:
                 self.notice.emit(f"일괄 편집 값이 숫자가 아닙니다: {text!r}", "danger")
                 return 0
-        col = COL[key]
+        col = self.col[key]
         rows = self.selected_rows() or list(range(len(self.cases)))
         n = 0
         for r in rows:
@@ -373,6 +539,8 @@ class CaseLoadTable(QWidget):
 
     def add_load_case(self) -> str | None:
         """[하중 추가]: 새 케이스 ID(비우면 자동)로 케이스를 만든다. 반환 = 새 케이스 ID(실패면 None)."""
+        if self.combo and self._app is not None:
+            return self._add_combo_case()
         if self._app is None or not self._tests:
             return None
         from ap_pkg_matfit.ui.view_models import describe_error
@@ -416,6 +584,52 @@ class CaseLoadTable(QWidget):
         self.cases_changed.emit(cid)
         return cid
 
+    def _add_combo_case(self) -> str | None:
+        """방법 화면 [하중 추가]: 고른 행이 있으면 그 하중을 복사(데이터·연결 비움)한 뒤 조건·PKG를 적용(`assign_case`),
+        없으면 조건의 새 케이스(`case_for_condition`, 시편 = `specimen_for(PKG)`) → 추가 → 자동 연결(`autolink_new_case`):
+        확정된 조합이면 바로 연결, 아니면 "조합 m--p 미확정 — [시험 레시피 확정]" 안내."""
+        from ap_pkg_matfit.application.recipe_links import link_for
+        from ap_pkg_matfit.ui.view_models import describe_error
+        cond = self.new_cond.currentData()
+        p = self.new_pkg.currentData()
+        if not cond or not p:
+            self.notice.emit("조건과 PKG를 고르세요(조건이 없으면 시험 레시피부터 만드세요).", "danger")
+            return None
+        if not self._flush():
+            return None
+        svc = self._app.project_service
+        links = self._app.recipe_links
+        rows = self.selected_rows()
+        src = self.cases[rows[0]] if rows else None
+        key = cond.partition(":")[2] or cond
+        try:
+            taken = {c.case_id for c in svc.load().cases}
+            if src is not None and self._linkable(src):
+                cid = self.new_id.text().strip() or next_case_id(src.case_id, taken)
+                link = link_for(src)
+                case = replace(src, case_id=cid, dataset_id=None)
+                if link is not None:
+                    case = link.with_link(case, None, None)
+                svc.add_case(case, join_stages=True)
+                note = links.assign_case(cid, cond, p)
+            else:
+                stem = f"{key}_{p}"[:56]
+                cid = self.new_id.text().strip() or (stem if stem not in taken else next_case_id(stem, taken))
+                case = links.case_for_condition(self._kind, cond, cid, svc.specimen_for(p))
+                svc.add_case(case, join_stages=True)
+                note = links.autolink_new_case(cid).strip()
+        except Exception as e:  # noqa: BLE001
+            self.notice.emit(describe_error(e), "danger")
+            return None
+        self.new_id.clear()
+        self.sync_cases(svc.load().cases)
+        self.select_case(cid)
+        self.notice.emit(f"하중 추가: {cid}(조건 {cond} · PKG {p})" + (f" — {note}" if note else "") +
+                         ". 시험 데이터는 3. 시험 케이스·데이터에서 할당하세요.",
+                         "warning" if "미확정" in note or "재확정" in note else "success")
+        self.cases_changed.emit(cid)
+        return cid
+
     def delete_selected(self) -> list[str]:
         """[하중 삭제]: 고른 행의 케이스를 지운다(확인창). 반환 = 지운 케이스 ID."""
         if self._app is None:
@@ -450,4 +664,5 @@ class CaseLoadTable(QWidget):
         return done
 
 
-__all__ = ["CaseLoadTable", "COLUMNS", "COL", "BULK_KEYS", "TIMESTEP_TIP", "next_case_id"]
+__all__ = ["CaseLoadTable", "COLUMNS", "COL", "COMBO_CAPS", "COMBO_COLUMNS", "COMBO_COL", "COMBO_HEADS", "C_COND", "C_PKG", "BULK_KEYS",
+           "NO_CONDITION", "TIMESTEP_TIP", "next_case_id"]

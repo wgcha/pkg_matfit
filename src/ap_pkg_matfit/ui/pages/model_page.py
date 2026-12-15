@@ -11,18 +11,20 @@ PKG 편집 값 검사는 `ProjectService.update_package`가 한다."""
 from __future__ import annotations
 
 import math
+import re
+from dataclasses import replace
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPushButton, QSplitter, QStackedWidget, QTabWidget,
-                               QWidget)
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSplitter,
+                               QStackedWidget, QTabWidget, QWidget)
 
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
-from ap_pkg_matfit.ui.pages.jig_panel import JigTestPanel
 from ap_pkg_matfit.ui.pages.material_table import MaterialTable
+from ap_pkg_matfit.ui.pages.method_panel import jig_test_panel
 from ap_pkg_matfit.ui.pages.model_editors import PackageEditor, issue_summary
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
@@ -32,10 +34,29 @@ from ap_pkg_matfit.ui.pkg_preview import PkgPreview
 from ap_pkg_matfit.ui.view_models import describe_error
 
 # 2단계 입력 화면 종류(TestKind.input_panel) → 시험 탭 패널. 새 전용 패널을 만들면 여기 한 줄을 더한다.
+# "jig" = 시험 레시피 연결이 조합 API를 가지면(굽힘) 방법·조합 화면(`MethodTestPanel`), 아니면 공용 지그 패널.
 PANEL_FACTORIES: dict[str, Callable[[PanelContext], QWidget]] = {
-    "jig": JigTestPanel,
+    "jig": jig_test_panel,
     "chit": lambda ctx: ChitPanel(ctx.app, ctx),
 }
+
+
+PKG_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PKG_ID_MAX = 21                 # 새 PKG ID 최대 글자 수(조합 ID 규칙, ProjectService.update_package와 같다)
+PKG_ID_TIP = f"영문 소문자·숫자·_·-, 첫 글자는 소문자나 숫자, {PKG_ID_MAX}자 이내"
+
+
+def check_package_id(package_id: str, taken: set[str]) -> str:
+    """[PKG 복사] 새 ID 검사: 형식·길이·중복. 문제가 없으면 "", 있으면 안내 글."""
+    if not package_id:
+        return "새 PKG ID를 입력하세요(예: pkg_b)."
+    if not PKG_ID_RE.fullmatch(package_id):
+        return f"PKG ID 형식 오류: {package_id!r} — {PKG_ID_TIP}"
+    if len(package_id) > PKG_ID_MAX:
+        return f"PKG ID는 {PKG_ID_MAX}자 이내여야 합니다({len(package_id)}자)."
+    if package_id in taken:
+        return f"이미 있는 PKG ID입니다: {package_id}"
+    return ""
 
 
 def _pending_panel(label: str) -> QWidget:
@@ -132,6 +153,18 @@ class ModelPage(QWidget):
         self._pkg_loading = False
         self._issue_msg = False                # PKG 메시지 줄이 실시간 검사 문구를 보이는 중
         # ---- PKG: 파라미터 적층(층 두께·재료) 또는 상세 .k 가져오기 중 택1. 한 번 만들어 모든 시험이 같이 쓴다.
+        # ---- PKG 고르기·복사(단계 18 E0): 프로젝트 PKG 전부 중 하나를 편집기에 연다
+        self._pkg_id: str | None = None        # 편집기에 연 PKG(없으면 첫 적층 PKG)
+        self.pkg_combo = QComboBox()
+        self.pkg_combo.setToolTip("편집할 PKG(프로젝트 PKG 전부). 저장 안 한 편집이 있으면 먼저 묻습니다.")
+        self.pkg_combo.setMinimumWidth(150)
+        self.pkg_new_id = QLineEdit()
+        self.pkg_new_id.setPlaceholderText("새 PKG ID")
+        self.pkg_new_id.setToolTip(PKG_ID_TIP)
+        self.pkg_new_id.setMaximumWidth(160)
+        self.pkg_copy_btn = QPushButton("PKG 복사")
+        self.pkg_copy_btn.setToolTip("지금 PKG(저장본)를 새 ID로 복사해 저장합니다(적층 PKG만).")
+        self.confirm_switch: Callable[[str], str] = self._ask_switch   # 미저장 PKG 전환 → "save"/"discard"/"cancel"
         self.kind_combo = QComboBox()
         self.kind_combo.addItem("파라미터 적층(층 두께·재료)", "layered")
         self.kind_combo.addItem("상세 모델 가져오기(패키지 .k)", "imported")
@@ -148,6 +181,13 @@ class ModelPage(QWidget):
         pkg_card, pl = theme.card("PKG", "파라미터로 층을 쌓거나 상세 패키지 .k를 가져옵니다. 저장한 PKG는 "
                                          f"{'·'.join(label for _k, label in tabs)}에서 조건별로 안착해 씁니다.",
                                   spacing=8)
+        srow = QHBoxLayout()
+        srow.setSpacing(6)
+        srow.addWidget(QLabel("PKG"))
+        srow.addWidget(self.pkg_combo, 1)
+        srow.addWidget(self.pkg_new_id)
+        srow.addWidget(self.pkg_copy_btn)
+        pl.addLayout(srow)
         krow = QHBoxLayout()
         krow.addWidget(QLabel("만드는 방법"))
         krow.addWidget(self.kind_combo)
@@ -185,6 +225,8 @@ class ModelPage(QWidget):
         ppl.addWidget(self.pkg_split, 1)
         self.kind_combo.currentIndexChanged.connect(lambda _i: self._kind_changed())
         self.pkg_save_btn.clicked.connect(self.save_package)
+        self.pkg_combo.activated.connect(lambda _i: self.select_package(self.pkg_combo.currentData()))
+        self.pkg_copy_btn.clicked.connect(lambda: self.copy_package())
 
         # ---- 시험 탭: 목록·이름·내용 = 시험 종류 설명서(TEST_KINDS). 공용 지그 시험인데 자기 탭이 전용 패널인
         # 시험(예전 소형충격 impact.compact@1)과 모르는 시험의 지그·하중은 첫 공용 지그 탭이 가진다(예전과 같다).
@@ -214,7 +256,8 @@ class ModelPage(QWidget):
                 widget.cases_changed.connect(self.cases_changed)
                 widget.run_submitted.connect(self.run_submitted)
             self.tab_index[key] = self.sub_tabs.addTab(widget, label)
-        self.import_panel.on_changed = lambda: (self._each("packages_changed"), self.refresh_materials())
+        self.import_panel.on_changed = lambda: (self._each("packages_changed"), self.refresh_materials(),
+                                                self._fill_pkg_combo())
         # 프로젝트에 든 시험 탭만 보이고, 없는 시험은 탭 줄 끝 [+ 시험]으로 켠다(reload_project가 맞춘다)
         self.test_tabs = TestTabs(self.sub_tabs, app.project_service, self.tab_index)
         lay = theme.page_layout(self)
@@ -310,9 +353,9 @@ class ModelPage(QWidget):
             return REDO, "미저장", "재료 물성·탐색 범위 편집을 PKG 탭에서 [PKG 저장]"
         if self.kind_combo.currentData() == "imported":
             return DONE, "저장됨"
-        layered = [p for p in m.packages if getattr(p, "kind", "layered") == "layered"]
+        saved = m.package(self.package_editor.package_id) if self.package_editor.package_id else None
         try:
-            same = bool(layered) and _same_geometry(self.package_editor.package(), layered[0])
+            same = saved is not None and _same_geometry(self.package_editor.package(), saved)
         except Exception:  # noqa: BLE001 - 칸이 비었거나 숫자가 아니면 '미저장'
             same = False
         return (DONE, "저장됨") if same else (REDO, "미저장", "PKG 탭에서 [PKG 저장]")
@@ -378,6 +421,114 @@ class ModelPage(QWidget):
             say(self.pkg_message, f"PKG 저장됨 — {'·'.join(shown) or '시험 탭'}에서 씁니다.", "success")
         return True
 
+    # ---- PKG 고르기·복사(단계 18 E0)
+    def _fill_pkg_combo(self, packages: Any = None) -> None:
+        """[PKG ▾]: 프로젝트 PKG 전부(가져온 모델은 표시), 지금 연 PKG를 고른다."""
+        if packages is None:
+            try:
+                packages = self._app.project_service.load().packages
+            except Exception:  # noqa: BLE001
+                return
+        cb = self.pkg_combo
+        cb.blockSignals(True)
+        cb.clear()
+        for p in packages:
+            imported = getattr(p, "kind", "layered") != "layered"
+            cb.addItem(f"{p.package_id} · 가져온 모델" if imported else p.package_id, p.package_id)
+        i = cb.findData(self._pkg_id)
+        cb.setCurrentIndex(i if i >= 0 else (0 if cb.count() else -1))
+        cb.blockSignals(False)
+
+    def _ask_switch(self, package_id: str) -> str:
+        box = QMessageBox(QMessageBox.Question, "PKG 전환",
+                          f"PKG {self.package_editor.package_id or ''} 편집이 저장되지 않았습니다. 저장하고 {package_id}(으)로 "
+                          "바꿀까요?", QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, self)
+        box.setDefaultButton(QMessageBox.Cancel)
+        ans = box.exec()
+        return {QMessageBox.Save: "save", QMessageBox.Discard: "discard"}.get(ans, "cancel")
+
+    def select_package(self, package_id: str | None) -> bool:
+        """[PKG ▾]: 편집기에 그 PKG를 연다. 미저장 편집이 있으면 저장/버림/취소를 묻는다(취소·저장 실패면 그대로)."""
+        if not package_id or package_id == self._pkg_id:
+            self._fill_pkg_combo()
+            return False
+        if self.unsaved_package():
+            ans = self.confirm_switch(package_id)
+            if ans == "save":
+                if not self.save_package():
+                    self._fill_pkg_combo()
+                    return False
+            elif ans == "discard":
+                self._pkg_dirty = False
+                self.material_table.mark_saved()
+            else:
+                self._fill_pkg_combo()
+                return False
+        try:
+            pkg = self._app.project_service.load().package(package_id)
+        except Exception as e:  # noqa: BLE001
+            say(self.pkg_message, describe_error(e), "danger")
+            return False
+        if pkg is None:
+            self._fill_pkg_combo()
+            return False
+        self._pkg_id = package_id
+        if getattr(pkg, "kind", "layered") == "layered":
+            self._pkg_loading = True
+            try:
+                self.package_editor.load(pkg)
+                self.kind_combo.setCurrentIndex(self.kind_combo.findData("layered"))
+            finally:
+                self._pkg_loading = False
+            self._pkg_dirty = bool(self.package_editor.load_changed)
+        else:
+            self.kind_combo.setCurrentIndex(self.kind_combo.findData("imported"))
+            self.import_panel.show_package(package_id)
+        self._fill_pkg_combo()
+        self.refresh_materials()
+        self._update_preview()
+        self.refresh_steps()
+        say(self.pkg_message, f"PKG {package_id}을(를) 열었습니다.", "neutral")
+        return True
+
+    def unsaved_package(self) -> bool:
+        """PKG 탭에 저장 안 한 편집이 있다(층·크기·재료 물성)."""
+        return self._pkg_dirty or bool(getattr(self.material_table, "dirty", False))
+
+    def copy_package(self) -> str | None:
+        """[PKG 복사]: 지금 적층 PKG(저장본)를 새 ID로 복사해 저장하고 그 PKG를 연다. 미저장 편집이 있으면 먼저 저장하라고
+        안내한다(복사는 저장본 기준)."""
+        new = self.pkg_new_id.text().strip()
+        try:
+            m = self._app.project_service.load()
+        except Exception as e:  # noqa: BLE001
+            say(self.pkg_message, describe_error(e), "danger")
+            return None
+        src = m.package(self._pkg_id) if self._pkg_id else None
+        if src is None:
+            say(self.pkg_message, "복사할 PKG가 없습니다 — 먼저 PKG를 저장하세요.", "danger")
+            return None
+        if getattr(src, "kind", "layered") != "layered":
+            say(self.pkg_message, "가져온 모델 PKG는 복사할 수 없습니다(적층 PKG만).", "danger")
+            return None
+        if self.unsaved_package():
+            say(self.pkg_message, f"PKG {src.package_id} 편집을 먼저 [PKG 저장]하세요(복사는 저장본 기준).", "danger")
+            return None
+        why = check_package_id(new, {p.package_id for p in m.packages})
+        if why:
+            say(self.pkg_message, why, "danger")
+            return None
+        try:
+            self._app.project_service.update_package(replace(src, package_id=new))
+        except Exception as e:  # noqa: BLE001
+            say(self.pkg_message, describe_error(e), "danger")
+            return None
+        self.pkg_new_id.clear()
+        self._pkg_id = new
+        self.reload_project()
+        say(self.pkg_message, f"PKG 복사: {src.package_id} → {new}(저장됨). 시험 탭 '적용 PKG'에서 켜세요.", "success")
+        return new
+
     def refresh_materials(self) -> None:
         """재료 물성 표 행: 적층 = 층 표 재료 키·모델, 가져온 모델 = 연결한 재료 키(모델 자동)."""
         if not hasattr(self, "material_table"):
@@ -404,13 +555,18 @@ class ModelPage(QWidget):
             say(self.pkg_message, describe_error(e), "danger")
             return
         layered = [p for p in m.packages if getattr(p, "kind", "layered") == "layered"]
+        ids = [p.package_id for p in m.packages]
+        if self._pkg_id not in ids:          # 고른 PKG가 없으면 첫 적층 PKG(없으면 첫 PKG)
+            self._pkg_id = layered[0].package_id if layered else (ids[0] if ids else None)
+        self._fill_pkg_combo(m.packages)
+        pick = m.package(self._pkg_id) if self._pkg_id else None
         if self._pkg_dirty:                  # [PKG 저장] 전 편집은 덮어쓰지 않는다(단계 ① '미저장' 유지)
             say(self.pkg_message, "⚠ PKG 편집이 아직 저장되지 않았습니다 — 화면 값을 그대로 둡니다. [PKG 저장]을 누르세요.",
                 "warning")
-        else:
+        elif pick is None or getattr(pick, "kind", "layered") == "layered":
             self._pkg_loading = True
             try:
-                self.package_editor.load(layered[0] if layered else None)
+                self.package_editor.load(pick)
             finally:
                 self._pkg_loading = False
             if self.package_editor.load_changed:   # 블록 1개 PKG = 1블록으로 읽음 → 저장하면 blocks 키가 빠진다

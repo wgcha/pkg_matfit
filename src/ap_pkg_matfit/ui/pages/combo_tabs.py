@@ -1,0 +1,328 @@
+"""2단계 시험 탭의 '적용 PKG'·'조합 현황' 탭(단계 18 E, 계약 stage18e-recipe-split-ui.md §2).
+
+`AppliesTable` — 행 = 프로젝트 PKG. 열 = ☑ | PKG | 구성 | 미리보기·검사 | 조합 상태 | 케이스 수. ☑(Space·클릭)를 바꾸면 바로
+`set_applies`(패널: `RecipeLinkService.set_applies_to`)를 부르고, 거절되면 체크를 되돌리고 사유를 보인다. 방법 검사
+(`method_issues`)의 `applies_to.<p>` 오류는 그 행을 빨간 글로. 행을 고르면 `package_selected(p)`(오른쪽 3D·검사가 그 조합).
+
+`ComboMatrix` — 행 PKG × 열 이 탭의 방법. 칸 = 확정(녹) / 재확정 필요(주황) / 미확정(회) / —(적용 안 함), 툴팁 = 사유·해시
+8자리·케이스, 고른 칸 사유는 표 아래 한 줄. 편집 없음, 여러 칸 선택. Enter·더블클릭 = `open_cell(방법, PKG)`.
+[선택 조합 확정]·[모두 확정](적용 칸 중 확정 아닌 것) → `confirm_requested([(방법, PKG) …])`.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
+
+from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.pages.test_panel import say
+from ap_pkg_matfit.ui.view_models import describe_error
+
+APPLIES_COLUMNS = ("적용", "PKG", "구성", "미리보기·검사", "조합 상태", "케이스 수")
+A_ON, A_PKG, A_KIND, A_PREVIEW, A_STATE, A_CASES = range(6)
+APPLIES_HINT = ("☑ = 이 시험 레시피를 그 PKG에 적용(바꾸면 바로 저장). 케이스가 있는 PKG는 뺄 수 없습니다. 행을 고르면 오른쪽에 "
+                "그 조합의 미리보기가 보입니다.")
+STATE_COLORS = {"확정": ("#DCFCE7", theme.SUCCESS), "재확정 필요": ("#FEF3C7", theme.WARNING),
+                "미확정": ("#F3F4F6", theme.TEXT_MUTED)}
+NOT_APPLIED = "—"
+MATRIX_HINT = "칸을 고르고 Enter(또는 더블클릭)하면 그 시험 레시피의 적용 PKG 행으로 갑니다. 여러 칸을 골라 확정할 수 있습니다."
+
+
+def package_makeup(pkg: Any) -> str:
+    """구성 칸: '적층 n층' / '블록 n' / '가져온 모델'."""
+    if getattr(pkg, "kind", "layered") != "layered":
+        return "가져온 모델"
+    blocks = getattr(pkg, "blocks", ()) or ()
+    if len(blocks) >= 2:
+        return f"블록 {len(blocks)}"
+    return f"적층 {len(pkg.layers)}층"
+
+
+def state_text(st: Any) -> str:
+    """조합 상태 칸 글: '확정 1a2b3c4d' / '재확정 필요' / '미확정'."""
+    if st is None:
+        return ""
+    if st.state == "확정" and st.recipe_hash:
+        return f"확정 {st.recipe_hash[:8]}"
+    return str(st.state)
+
+
+def state_tip(st: Any) -> str:
+    parts = [st.combo_id, str(st.state)]
+    if st.reason:
+        parts.append(st.reason)
+    if st.recipe_hash:
+        parts.append(f"해시 {st.recipe_hash[:8]}")
+    parts.append(f"케이스 {', '.join(st.cases)}" if st.cases else "케이스 없음")
+    return " · ".join(parts)
+
+
+class _SpaceToggle(QObject):
+    """표에서 Space = 고른 행의 ☑ 칸을 바꾼다(지금 칸이 다른 열이어도)."""
+
+    def __init__(self, table: Any, col: int) -> None:
+        super().__init__(table)
+        self._table, self._col = table, col
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802 (Qt 이름)
+        if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Space:     # type: ignore[attr-defined]
+            r = self._table.currentRow()
+            it = self._table.item(r, self._col) if r >= 0 else None
+            if it is not None and it.flags() & Qt.ItemIsUserCheckable and it.flags() & Qt.ItemIsEnabled:
+                it.setCheckState(Qt.Unchecked if it.checkState() == Qt.Checked else Qt.Checked)
+                return True
+        return False
+
+
+class AppliesTable(QWidget):
+    """적용 PKG 탭. `set_applies`(새 목록 → 저장한 목록, 거절이면 예외)는 패널이 붙인다."""
+    package_selected = Signal(str)
+    changed = Signal()                       # 적용 PKG를 저장함
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.set_applies: Callable[[list[str]], Sequence[str]] | None = None
+        self.packages: list[str] = []
+        self.applies: list[str] = []
+        self._filling = False
+        self.table = theme.Table(APPLIES_COLUMNS, "프로젝트에 PKG가 없습니다. PKG 탭에서 만드세요.")
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)    # 글 칸은 읽기, ☑만 Space·클릭으로
+        self._space = _SpaceToggle(self.table, A_ON)
+        self.table.installEventFilter(self._space)
+        self.message = QLabel("")
+        self.message.setWordWrap(True)
+        theme.muted(self.message)
+        hint = QLabel(APPLIES_HINT)
+        hint.setWordWrap(True)
+        theme.muted(hint)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.addWidget(hint)
+        lay.addWidget(self.table, 1)
+        lay.addWidget(self.message)
+        self.table.itemChanged.connect(self._item_changed)
+        self.table.currentCellChanged.connect(lambda r, *_a: self._row_changed(r))
+
+    def load(self, packages: Sequence[Any], applies: Sequence[str], statuses: Mapping[str, Any],
+             previews: Mapping[str, str], errors: Mapping[str, Sequence[str]], cases: Mapping[str, Sequence[str]],
+             enabled: bool = True) -> None:
+        """packages = 프로젝트 PKG(순서대로), statuses = PKG → ComboStatus(적용한 것만), previews = PKG → 미리보기 글,
+        errors = PKG → 방법 검사 오류 글, cases = PKG → 그 조합 케이스."""
+        keep = self.current_package()
+        self.packages = [p.package_id for p in packages]
+        self.applies = list(applies)
+        self._filling = True
+        try:
+            t = self.table
+            t.setRowCount(len(self.packages))
+            for r, pkg in enumerate(packages):
+                p = pkg.package_id
+                on = p in self.applies
+                st = statuses.get(p) if on else None
+                errs = list(errors.get(p, ())) if on else []
+                chk = QTableWidgetItem("")
+                chk.setFlags((Qt.ItemIsUserCheckable | Qt.ItemIsSelectable | Qt.ItemIsEnabled) if enabled
+                             else Qt.ItemIsSelectable)
+                chk.setCheckState(Qt.Checked if on else Qt.Unchecked)
+                chk.setData(Qt.UserRole, p)
+                chk.setToolTip("Space로 켜고 끕니다.")
+                ids = tuple(cases.get(p, ())) if on else ()
+                vals = (p, package_makeup(pkg), previews.get(p, "") if on else "",
+                        state_text(st) if on else NOT_APPLIED, str(len(ids)) if on else "")
+                t.setItem(r, A_ON, chk)
+                for col, v in zip((A_PKG, A_KIND, A_PREVIEW, A_STATE, A_CASES), vals):
+                    it = QTableWidgetItem(v)
+                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                    t.setItem(r, col, it)
+                if st is not None:
+                    fg = STATE_COLORS.get(st.state, ("", ""))[1]
+                    it = t.item(r, A_STATE)
+                    it.setToolTip(state_tip(st))
+                    if fg:
+                        it.setForeground(QColor(fg))
+                t.item(r, A_CASES).setToolTip(", ".join(ids) if ids else "")
+                if errs:
+                    for col in range(len(APPLIES_COLUMNS)):
+                        t.item(r, col).setForeground(QColor(theme.FAIL_FG))
+                    t.item(r, A_PKG).setToolTip("\n".join(errs))
+                    t.item(r, A_PREVIEW).setToolTip("\n".join(errs))
+        finally:
+            self._filling = False
+        if keep in self.packages:
+            self.select_package(keep)
+
+    def current_package(self) -> str | None:
+        r = self.table.currentRow()
+        return self.packages[r] if 0 <= r < len(self.packages) else None
+
+    def select_package(self, package_id: str) -> None:
+        if package_id in self.packages:
+            r = self.packages.index(package_id)
+            self.table.setCurrentCell(r, A_PKG)
+            self.table.selectRow(r)
+
+    def set_checked(self, package_id: str, on: bool) -> None:
+        """시험·캡처용: 행의 ☑을 바꾼다(바꾸면 저장된다)."""
+        r = self.packages.index(package_id)
+        self.table.item(r, A_ON).setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def _row_changed(self, r: int) -> None:
+        if 0 <= r < len(self.packages) and not self._filling:
+            self.package_selected.emit(self.packages[r])
+
+    def _item_changed(self, it: QTableWidgetItem) -> None:
+        if self._filling or it.column() != A_ON:
+            return
+        p = it.data(Qt.UserRole)
+        on = it.checkState() == Qt.Checked
+        if on == (p in self.applies):
+            return
+        new = [x for x in self.applies if x != p]
+        if on:      # 프로젝트 PKG 순서 자리에 끼운다(프로젝트에 없는 것은 뒤에 그대로)
+            rank = {x: i for i, x in enumerate(self.packages)}
+            new = sorted([*new, p], key=lambda x: rank.get(x, len(rank)))
+        try:
+            if self.set_applies is None:
+                raise RuntimeError("적용 PKG를 저장할 곳이 없습니다")
+            saved = list(self.set_applies(new))
+        except Exception as e:  # noqa: BLE001
+            self._filling = True
+            try:
+                it.setCheckState(Qt.Unchecked if on else Qt.Checked)
+            finally:
+                self._filling = False
+            say(self.message, describe_error(e), "danger")
+            return
+        self.applies = saved
+        say(self.message, f"적용 PKG 저장: {', '.join(saved) or '없음'}", "success")
+        self.changed.emit()
+
+
+class ComboMatrix(QWidget):
+    """조합 현황 탭(행 PKG × 열 방법, 편집 없음, 여러 칸 선택)."""
+    open_cell = Signal(str, str)                         # 방법 ID, PKG ID
+    confirm_requested = Signal(list)                     # [(방법 ID, PKG ID) …]
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.packages: list[str] = []
+        self.methods: list[str] = []
+        self._cells: dict[tuple[int, int], Any] = {}
+        self.table = theme.Table(("PKG",), "시험 레시피가 없습니다.")
+        self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)        # 편집 없음(보기·고르기만)
+        self.reason = QLabel("")
+        self.reason.setWordWrap(True)
+        self.reason.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        theme.muted(self.reason)
+        self.confirm_sel_btn = QPushButton("선택 조합 확정")
+        self.confirm_sel_btn.setToolTip("고른 칸(적용한 조합) 중 확정이 아닌 것을 확정합니다.")
+        self.confirm_all_btn = QPushButton("모두 확정")
+        self.confirm_all_btn.setToolTip("이 탭의 모든 시험 레시피 × 적용 PKG 중 확정이 아닌 조합을 확정합니다.")
+        hint = QLabel(MATRIX_HINT)
+        hint.setWordWrap(True)
+        theme.muted(hint)
+        row = QHBoxLayout()
+        row.addWidget(self.confirm_sel_btn)
+        row.addWidget(self.confirm_all_btn)
+        row.addStretch(1)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.addWidget(hint)
+        lay.addWidget(self.table, 1)
+        lay.addWidget(self.reason)
+        lay.addLayout(row)
+        self.table.activated.connect(self._activated)
+        self.table.itemSelectionChanged.connect(self._selection_changed)
+        self.confirm_sel_btn.clicked.connect(lambda: self._request(self.selected_cells()))
+        self.confirm_all_btn.clicked.connect(lambda: self._request(self.all_cells()))
+
+    def load(self, packages: Sequence[str], methods: Sequence[str], statuses: Sequence[Any]) -> None:
+        self.packages, self.methods = list(packages), list(methods)
+        by = {(s.method_id, s.package_id): s for s in statuses if s.package_id}
+        t = self.table
+        t.clear()
+        t.setColumnCount(1 + len(self.methods))
+        t.setHorizontalHeaderLabels(["PKG", *self.methods])
+        t.setRowCount(len(self.packages))
+        self._cells = {}
+        for r, p in enumerate(self.packages):
+            head = QTableWidgetItem(p)
+            head.setFlags(Qt.ItemIsEnabled)
+            t.setItem(r, 0, head)
+            for c, m in enumerate(self.methods, start=1):
+                st = by.get((m, p))
+                it = QTableWidgetItem(st.state if st is not None else NOT_APPLIED)
+                it.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
+                if st is not None:
+                    bg, fg = STATE_COLORS.get(st.state, ("", ""))
+                    if bg:
+                        it.setBackground(QColor(bg))
+                        it.setForeground(QColor(fg))
+                    it.setToolTip(state_tip(st))
+                    self._cells[(r, c)] = st
+                else:
+                    it.setToolTip(f"{m}은(는) {p}에 적용하지 않습니다.")
+                t.setItem(r, c, it)
+        self._selection_changed()
+
+    def sync_buttons(self) -> None:
+        """[선택 조합 확정]·[모두 확정]: 확정할 칸이 있을 때만(배경 작업이 끝난 뒤에도 다시 맞춘다)."""
+        self.confirm_sel_btn.setEnabled(bool(self.selected_cells()))
+        self.confirm_all_btn.setEnabled(bool(self.all_cells()))
+
+    def cell(self, method_id: str, package_id: str) -> Any:
+        """(방법, PKG) 칸의 ComboStatus(적용 안 함이면 None)."""
+        try:
+            key = (self.packages.index(package_id), self.methods.index(method_id) + 1)
+        except ValueError:
+            return None
+        return self._cells.get(key)
+
+    def select_cell(self, method_id: str, package_id: str) -> None:
+        if package_id in self.packages and method_id in self.methods:
+            self.table.setCurrentCell(self.packages.index(package_id), self.methods.index(method_id) + 1)
+
+    def selected_cells(self) -> list[tuple[str, str]]:
+        """고른 칸 중 적용한 조합(확정 아닌 것), (방법, PKG)."""
+        out = []
+        for ix in self.table.selectedIndexes():
+            st = self._cells.get((ix.row(), ix.column()))
+            if st is not None and st.state != "확정":
+                out.append((st.method_id, st.package_id))
+        return list(dict.fromkeys(out))
+
+    def all_cells(self) -> list[tuple[str, str]]:
+        return [(st.method_id, st.package_id) for (_r, _c), st in sorted(self._cells.items()) if st.state != "확정"]
+
+    def _activated(self, index: Any) -> None:
+        st = self._cells.get((index.row(), index.column()))
+        if st is not None:
+            self.open_cell.emit(st.method_id, st.package_id)
+        elif index.column() >= 1 and 0 <= index.row() < len(self.packages):
+            self.open_cell.emit(self.methods[index.column() - 1], self.packages[index.row()])
+
+    def _selection_changed(self) -> None:
+        ix = self.table.currentIndex()
+        st = self._cells.get((ix.row(), ix.column())) if ix.isValid() else None
+        if st is None:
+            self.reason.setText("칸을 고르면 사유가 보입니다.")
+        else:
+            why = st.reason or ("확정본과 지금 조건이 같습니다" if st.state == "확정" else "아직 확정하지 않았습니다")
+            h = f" · 해시 {st.recipe_hash[:8]}" if st.recipe_hash else ""
+            self.reason.setText(f"{st.combo_id}: {st.state} — {why}{h}")
+        self.sync_buttons()
+
+    def _request(self, cells: list[tuple[str, str]]) -> None:
+        if cells:
+            self.confirm_requested.emit(cells)
+
+
+__all__ = ["APPLIES_COLUMNS", "A_CASES", "A_KIND", "A_ON", "A_PKG", "A_PREVIEW", "A_STATE", "AppliesTable",
+           "ComboMatrix", "NOT_APPLIED", "STATE_COLORS", "package_makeup", "state_text", "state_tip"]

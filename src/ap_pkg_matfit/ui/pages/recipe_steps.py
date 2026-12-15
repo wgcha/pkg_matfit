@@ -1,4 +1,5 @@
-"""2. 모델 > 3점굽힘·소형충격 위 단계 표시줄: ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정.
+"""2. 모델 > 3점굽힘·소형충격 위 단계 표시줄: ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정(CHIT),
+방법·조합 화면(굽힘, 단계 18 E)은 ① 시험 조건 → ② 적용 PKG 검사 → ③ 조합 확정(`COMBO_TITLES`).
 
 단계마다 상태 배지(✓ 완료 / ○ 아직 / ⚠ 다시 해야 함)와 짧은 글. 배지를 누르면 `clicked(step)`(0·1·2)을 낸다
 (페이지가 PKG 탭으로 옮기거나 해당 버튼에 초점을 준다). 상태 계산은 패널이 하고 여기는 표시만 한다. 상태가 바뀌면
@@ -17,6 +18,7 @@ DONE, TODO, REDO = "done", "todo", "redo"
 _MARK = {DONE: "✓", TODO: "○", REDO: "⚠"}
 _BADGE = {DONE: "success", TODO: "neutral", REDO: "warning"}
 TITLES = ("① PKG", "② 미리보기·검사", "③ 시험 레시피 확정")
+COMBO_TITLES = ("① 시험 조건", "② 적용 PKG 검사", "③ 조합 확정")      # 방법·조합 화면(단계 18 E, 굽힘)
 
 
 class _Step(QLabel):
@@ -31,8 +33,9 @@ class RecipeSteps(QWidget):
     clicked = Signal(int)
     changed = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, titles: tuple[str, str, str] = TITLES) -> None:
         super().__init__(parent)
+        self.titles = tuple(titles)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -56,7 +59,7 @@ class RecipeSteps(QWidget):
         """text = 배지에 보일 짧은 상태, detail = 툴팁에만(예: 예전 레시피 id@hash)."""
         self.states[step] = state
         s = self.steps[step]
-        s.setText(f"{_MARK[state]} {TITLES[step]}" + (f": {text}" if text else ""))
+        s.setText(f"{_MARK[state]} {self.titles[step]}" + (f": {text}" if text else ""))
         s.setToolTip(" · ".join(x for x in (text, detail) if x))
         theme.set_badge(s, _BADGE[state])
         self.changed.emit()
@@ -86,4 +89,4 @@ def stale_cases(app) -> set[str]:  # noqa: ANN001 - AppLike
     return out
 
 
-__all__ = ["RecipeSteps", "DONE", "TODO", "REDO", "recipe_status", "stale_cases"]
+__all__ = ["COMBO_TITLES", "RecipeSteps", "DONE", "TODO", "REDO", "TITLES", "recipe_status", "stale_cases"]

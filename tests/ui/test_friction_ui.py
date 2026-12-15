@@ -162,15 +162,14 @@ def test_stepping_down_never_goes_negative(qapp):
 
 # ---------------------------------------------------------------- 굽힘: 지그·치수 탭 키 입력 → 저장 → 다시 읽기 + 재확정
 
-def test_bend_friction_keys_save_reload_and_reconfirm(make_window, project):
-    from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
+def _combo_bend(make_window, tmp_path, confirm: bool = True):
+    """방법만으로 만든 굽힘 프로젝트(bend_std × pkg_a·pkg_b, 확정) → 2. 모델 > 3점굽힘 > 지그·치수 탭(1280×720)."""
+    from tests.fixtures.combo_project import make_combo_project
 
-    app = project.app()
-    ps = app.project_service
-    bends = ("bend_a_front", "bend_a_rear")
-    r = app.bend_recipes.confirm("bend_std", project.recipe_path, bends)
-    ps.link_bend_recipe(bends, "bend_std", r.recipe_hash)
-    before = (project.root / "project.json").read_bytes()
+    app = make_combo_project(tmp_path, rig=False).app()
+    if confirm:
+        res = app.recipe_links.confirm_combos("bend", "bend_std", ["pkg_a", "pkg_b"])
+        assert all(r.error is None for r in res)
     win = make_window(app)
     win.resize(1280, 720)
     mp = win.pages["model"]
@@ -179,27 +178,42 @@ def test_bend_friction_keys_save_reload_and_reconfirm(make_window, project):
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
     bend = mp.bend
     bend.show_tab("jig")
-    box = bend.jig_editor.friction[BEND]
+    return app, win, mp, bend
+
+
+def test_bend_friction_keys_save_reload_and_reconfirm(make_window, tmp_path):
+    """굽힘 마찰은 시험 레시피(방법) 값: 지그·치수 탭 키 입력 → 미저장 → 저장(방법 + 조건 케이스 사본) → 조합 재확정 필요."""
+    from ap_pkg_matfit.application.bend_recipes import method_path
+    from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
+
+    app, _win, mp, bend = _combo_bend(make_window, tmp_path)
+    links = app.recipe_links
+    path = app.project_root / method_path("bend_std")
+    before = path.read_bytes()
+    box = bend.method_editor.friction
     assert box.isVisible() and box.title() == "지그↔시편 마찰"
     assert bend.steps.states[2] == DONE and bend.notice.isHidden()
-    assert bend.flush_jig_edits("시험")                         # 편집 없음: 저장도 없음(기본 마찰 = 파일 그대로)
-    assert (project.root / "project.json").read_bytes() == before
+    assert bend.flush("시험")                                     # 편집 없음: 저장도 없음(방법 파일 그대로)
+    assert path.read_bytes() == before
 
     _type(box.fs_spin, "0.2")
-    assert bend.recipe.dirty and not bend.notice.isHidden() and bend.steps.states[2] == REDO
+    assert bend.unsaved and bend.state_badge.state == "unsaved" and bend.steps.states[0] == REDO
     assert not box.dc_spin.isEnabled()
     _type(box.fd_spin, "0.15")
     assert box.dc_spin.isEnabled() and "DC = 0" in _msg(box)
     _type(box.dc_spin, "0.002")
     assert box.message.isHidden()
-    assert bend.flush_jig_edits("시험")
-    for cid in bends:
-        c = ps.load().case(cid)
+    assert bend.flush("시험")
+    m = links.service("bend").method("bend_std")
+    assert (m.friction_static, m.friction_dynamic, m.friction_decay) == (0.2, 0.15, 0.002)
+    for cid in ("bend_a_front", "bend_a_rear"):                   # 조건 케이스 사본(B1)
+        c = app.project_service.load().case(cid)
         assert (c.friction_static, c.friction_dynamic, c.friction_decay) == (0.2, 0.15, 0.002)
-    assert set(app.bend_recipes.stale()) >= set(bends)            # 마찰은 시험 레시피 값 → 확정본과 달라짐
 
     mp.reload_project()                                            # 다시 읽기: 저장 값이 칸에 그대로
-    box = bend.jig_editor.friction[BEND]
+    assert {s.state for s in links.combo_table("bend")} == {"재확정 필요"}
+    assert bend.steps.states[2] == REDO and not bend.notice.isHidden()
+    box = bend.method_editor.friction
     assert box.values() == (0.2, 0.15, 0.002) and box.dc_spin.isEnabled()
 
 
@@ -248,21 +262,14 @@ def test_chit_friction_keys_save_reload_and_reconfirm(qapp, tmp_path, pump):
 
 # ---------------------------------------------------------------- 배치: 굽힘 칸 왼쪽 끝 맞춤, 소형충격 가로 넘침 ≤ main
 
-def test_bend_friction_fields_align_with_jig_fields_and_reachable(make_window, project):
+def test_bend_friction_fields_align_with_jig_fields_and_reachable(make_window, tmp_path):
     from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QScrollArea
 
-    win = make_window(project.app())
-    win.resize(1280, 720)
-    mp = win.pages["model"]
-    win.tabs.setCurrentWidget(mp)
-    mp.reload_project()
-    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
-    bend = mp.bend
-    bend.show_tab("jig")
+    _app, win, _mp, bend = _combo_bend(make_window, tmp_path, confirm=False)
     QTest.qWait(50)
-    ed = bend.jig_editor
-    box = ed.friction[BEND]
+    ed = bend.method_editor
+    box = ed.friction
     jig_spins = list(ed.spins[BEND].values())
     x = {sp.mapTo(win, QPoint(0, 0)).x() for sp in jig_spins}
     x |= {sp.mapTo(win, QPoint(0, 0)).x() for sp in (box.fs_spin, box.fd_spin, box.dc_spin)}
@@ -311,54 +318,48 @@ def test_chit_jig_tab_overflow_not_wider_than_main(make_window, tmp_path, pump):
 
 # ---------------------------------------------------------------- μd = μs 저장 = 비움(해시·재확정 그대로), 마찰은 고쳤을 때만 저장
 
-def test_bend_mu_d_equal_mu_s_and_friction_saved_only_when_edited(make_window, project):
+def test_bend_mu_d_equal_mu_s_and_friction_saved_only_when_edited(make_window, tmp_path):
+    """지그 칸만 고치면 마찰은 읽은 값 그대로 저장, μd에 μs와 같은 값을 적으면 비움으로 저장(해시·확정 그대로)."""
     import json
+    from dataclasses import replace
 
-    from ap_pkg_matfit.application.bend_recipes import setup_hash
-    from ap_pkg_matfit.ui.pages.recipe_steps import DONE
+    from ap_pkg_matfit.application.bend_recipes import method_path
+    from tests.fixtures.combo_project import make_combo_project
 
-    app = project.app()
-    ps = app.project_service
-    bends = ("bend_a_front", "bend_a_rear")
-    ps.set_friction(["bend_a_front"], 0.2, None, 0.0)
-    ps.set_friction(["bend_a_rear"], 0.3, 0.1, 0.01)              # 케이스마다 다른 마찰(API)
-    r = app.bend_recipes.confirm("bend_std", project.recipe_path, bends)
-    ps.link_bend_recipe(bends, "bend_std", r.recipe_hash)
-    h0 = {c: setup_hash(app.registry, ps.load().case(c)) for c in bends}
+    app = make_combo_project(tmp_path, rig=False).app()
+    links = app.recipe_links
+    m0 = links.service("bend").method("bend_std")
+    links.save_method("bend", replace(m0, friction_static=0.2))
+    assert all(r.error is None for r in links.confirm_combos("bend", "bend_std", ["pkg_a", "pkg_b"]))
     win = make_window(app)
     win.resize(1280, 720)
     mp = win.pages["model"]
     win.tabs.setCurrentWidget(mp)
-    mp.reload_project()
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
     bend = mp.bend
     bend.show_tab("jig")
-    ed = bend.jig_editor
-    box = ed.friction[BEND]
-    assert box.values() == (0.2, None, 0.0)                         # 첫 케이스 값
+    ed = bend.method_editor
+    box = ed.friction
+    assert box.values() == (0.2, None, 0.0)
     first = next(iter(ed.spins[BEND].values()))
-    _type(first, "9")                                              # 지그 칸만 고침: 마찰은 저장하지 않는다
-    assert bend.flush_jig_edits("시험")
-    fr = {c: (x.friction_static, x.friction_dynamic, x.friction_decay)
-          for c in bends for x in [ps.load().case(c)]}
-    assert fr == {"bend_a_front": (0.2, None, 0.0), "bend_a_rear": (0.3, 0.1, 0.01)}
+    _type(first, "9")                                              # 지그 칸만 고침: 마찰은 읽은 값 그대로
+    assert bend.flush("시험")
+    m = links.service("bend").method("bend_std")
+    assert (m.friction_static, m.friction_dynamic, m.friction_decay) == (0.2, None, 0.0)
     _type(first, "0")                                              # 지그 칸 되돌림(기본)
-    assert bend.flush_jig_edits("시험")
+    assert bend.flush("시험")
 
     mp.reload_project()
-    box = bend.jig_editor.friction[BEND]
+    box = bend.method_editor.friction
     _type(box.fd_spin, "0.2")                                       # μd에 μs와 같은 값 → 비움으로 저장
     assert box.values() == (0.2, None, 0.0)
-    assert bend.flush_jig_edits("시험")
-    raw = json.loads((project.root / "project.json").read_text(encoding="utf-8"))
-    rows = {c["case_id"]: c for c in raw["cases"]}
-    assert all("friction_dynamic" not in rows[c] for c in bends)
-    front = ps.load().case("bend_a_front")
-    assert setup_hash(app.registry, front) == h0["bend_a_front"]   # μd = μs: 해시 그대로(그 케이스 확정 유지)
-    assert "bend_a_front" not in app.bend_recipes.stale() and "bend_a_rear" in app.bend_recipes.stale()
+    assert bend.flush("시험")
+    raw = json.loads((app.project_root / method_path("bend_std")).read_text(encoding="utf-8"))
+    assert "friction_dynamic" not in raw and raw["friction_static"] == 0.2
     mp.reload_project()
-    assert bend.jig_editor.friction[BEND].fd_spin.text() == SAME_TEXT
-    assert bend.steps.states[0] == DONE
+    assert {s.state for s in links.combo_table("bend")} == {"확정"}  # μd = μs: 해시 그대로(확정 유지)
+    assert bend.method_editor.friction.fd_spin.text() == SAME_TEXT
+    assert not bend.unsaved and bend.state_badge.state == "combo_done"
 
 
 def test_chit_mu_d_equal_mu_s_keeps_confirmed(qapp, tmp_path, pump):

@@ -99,7 +99,7 @@ def test_unsaved_bounds_edit_marks_pkg_dirty_and_survives_reload(make_window, pr
     win = make_window(app)
     mp = win.pages["model"]
     mt = mp.material_table
-    st = mp.bend.steps
+    st = mp.chit.steps                         # ① PKG 단계(굽힘 방법 화면은 ② 'PKG 미저장')
     saved = ps.load().manual_bounds()
     key = "die.static_e"
     assert saved.get(key) != (1.1e5, 1.5e5)

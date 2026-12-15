@@ -34,15 +34,16 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QGroupBox, QHBoxLayout, 
                                QTabWidget, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.mesh_view import MeshViewer
+from ap_pkg_matfit.ui.pages.recipe_steps import DONE, TITLES, TODO, RecipeSteps
 from ap_pkg_matfit.ui.variable_diagram import MIN_HEIGHT as DIAGRAM_MIN_HEIGHT
 from ap_pkg_matfit.ui.variable_diagram import VariableDiagram
-from ap_pkg_matfit.ui.pages.recipe_steps import DONE, TODO, RecipeSteps
 from ap_pkg_matfit.ui.widgets import Collapsible
 
-TAB_ORDER = ("rig", "conditions", "jig", "loads", "confirmed")
+TAB_ORDER = ("rig", "conditions", "jig", "loads", "applies", "matrix", "confirmed")
 TAB_LABELS = {"rig": "시험기", "conditions": "위치 조건", "jig": "지그·치수", "loads": "케이스별 하중",
-              "confirmed": "확정 목록"}
+              "applies": "적용 PKG", "matrix": "조합 현황", "confirmed": "확정 목록"}
 DIAGRAM_TABS = ("conditions", "jig")          # 변수 도식이 보이는 하위 탭
 DIAGRAM_TITLE = "변수 도식 — 칸을 누르면 그 값이 빨간 치수선으로 표시됩니다"
 TABS_MIN_HEIGHT = 150       # 도식이 보일 때 하위 탭 최소 높이
@@ -54,7 +55,10 @@ SIDE_NAMES = {"front": "전면", "rear": "후면"}
 CHECK_COLUMNS = ("항목", "결과", "값", "기준", "상세")
 _CHECK_WIDTHS = (170, 52, 90, 150)
 BADGES = {"confirmed": ("확정됨", "success"), "changed": ("미확정 변경", "warning"), "redo": ("재확정 필요", "warning"),
-          "draft": ("미확정 초안", "neutral"), "unsaved": ("미저장", "warning"), "none": ("초안 없음", "neutral")}
+          "draft": ("미확정 초안", "neutral"), "unsaved": ("미저장", "warning"), "none": ("초안 없음", "neutral"),
+          # 방법·조합 화면(단계 18 E): 확정됨 k/n · 미확정 · 시험 레시피 없음
+          "combo_done": ("확정됨", "success"), "combo_part": ("확정됨", "neutral"), "combo_none": ("미확정", "neutral"),
+          "no_method": ("시험 레시피 없음", "neutral")}
 
 
 def empty_text(subject: str) -> str:
@@ -148,17 +152,20 @@ class TestPanelFrame(QWidget):
     run_submitted = Signal(str)                         # 미리보기 실행을 제출함(실행 감시용)
     cases_changed = Signal()                            # 케이스를 추가·삭제함(3·4단계 목록 갱신용)
 
-    def __init__(self, title: str, description: str, parent: QWidget | None = None) -> None:
+    def __init__(self, title: str, description: str, parent: QWidget | None = None,
+                 titles: tuple[str, str, str] = TITLES) -> None:
         super().__init__(parent)
         self._tab_keys: list[str] = []
         self._deck_dir: Path | None = None
+        self._bg: BackgroundTask | None = None           # `run_task` 배경 작업
+        self._bg_pending: tuple[str, Callable[[Any], None], list[QWidget]] | None = None
         # ---------------------------------------------------------- 왼쪽: 머리글·단계·레시피 줄·하위 탭·버튼
         self.title_label = QLabel(title)
         self.title_label.setObjectName("cardTitle")
         self.description = QLabel(description)
         self.description.setObjectName("cardHint")
         self.description.setWordWrap(True)
-        self.steps = RecipeSteps()                       # ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정
+        self.steps = RecipeSteps(titles=titles)          # ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정(시험별 이름)
         self.recipe_combo = QComboBox()
         self.recipe_combo.setMinimumWidth(170)
         self.new_id_edit = QLineEdit()
@@ -166,6 +173,10 @@ class TestPanelFrame(QWidget):
         self.new_id_edit.setMinimumWidth(150)
         self.new_id_edit.setToolTip("영문 소문자·숫자·_·-만, 첫 글자는 소문자나 숫자, 64자 이내")
         self.new_btn = QPushButton("새 시험 레시피")
+        self.copy_btn = QPushButton("복사")              # 방법 화면만 보인다(`show_method_buttons`)
+        self.delete_btn = QPushButton("삭제")
+        for b in (self.copy_btn, self.delete_btn):
+            b.setVisible(False)
         self.tabs = QTabWidget()
         self.diagram: VariableDiagram | None = None     # 변수 도식(`set_diagram`)
         self.diagram_box: QGroupBox | None = None
@@ -203,6 +214,8 @@ class TestPanelFrame(QWidget):
         top.addWidget(self.recipe_combo, 1)
         top.addWidget(self.new_id_edit)
         top.addWidget(self.new_btn)
+        top.addWidget(self.copy_btn)
+        top.addWidget(self.delete_btn)
         sl.addLayout(top)
         sl.addWidget(self.tab_split, 1)
         sl.addWidget(self.notice)
@@ -458,6 +471,60 @@ class TestPanelFrame(QWidget):
         for w in (self.issue_list, self.issue_guide, self.issue_bar):
             w.setVisible(bool(on))
 
+    def show_method_buttons(self) -> None:
+        """시험 레시피 줄을 방법 화면 모양으로: [방법 ▾] [새 ID] [새로 만들기] [복사] [삭제](단계 18 E)."""
+        self.new_btn.setText("새로 만들기")
+        self.new_id_edit.setPlaceholderText("새 ID")
+        self.recipe_combo.setMinimumWidth(150)
+        self.new_id_edit.setMinimumWidth(96)
+        for b in (self.copy_btn, self.delete_btn):
+            b.setVisible(True)
+
+    # ================================================================ 배경 작업(공통 run_task)
+    def task_busy(self) -> bool:
+        """`run_task` 작업이 돌고 있거나 끝난 뒤 결과 처리(UI 스레드)가 아직 남았다."""
+        return self._bg_pending is not None or (self._bg is not None and self._bg.isRunning())
+
+    def run_task(self, what: str, fn: Callable[[], Any], done: Callable[[Any], None],
+                 buttons: Sequence[QWidget] = ()) -> bool:
+        """서비스 호출 `fn`을 배경 스레드에서 돌리고(진행 막대, [미리보기]·[시험 레시피 확정]·`buttons`는 끈다) 끝나면 UI
+        스레드에서 `done(결과)`. 실패면 메시지 줄에 오류. 이미 작업 중이면 False."""
+        if self.task_busy():
+            return False
+        self.say(f"{what} 중…")
+        self.set_busy(True)
+        off = [w for w in (self.generate_btn, self.confirm_btn, *buttons) if w.isEnabled()]
+        for w in off:
+            w.setEnabled(False)
+        task = BackgroundTask(fn, self)
+        self._bg_pending = (what, done, off)
+        # 바운드 메서드로 연결해야 결과 처리가 UI 스레드(큐 연결)에서 돈다
+        task.succeeded.connect(self._bg_ok)
+        task.failed.connect(self._bg_failed)
+        task.finished.connect(self._bg_finished)
+        self._bg = task
+        task.start()
+        return True
+
+    def _bg_ok(self, result: object) -> None:
+        if self._bg_pending is not None:
+            self._bg_pending[1](result)
+
+    def _bg_failed(self, exc: object) -> None:
+        from ap_pkg_matfit.ui.view_models import describe_error
+        what = self._bg_pending[0] if self._bg_pending is not None else "작업"
+        self.say(f"{what} 실패 — {describe_error(exc)}", "danger")  # type: ignore[arg-type]
+
+    def _bg_finished(self) -> None:
+        self.set_busy(False)
+        pending, self._bg_pending = self._bg_pending, None
+        for w in (pending[2] if pending is not None else ()):
+            w.setEnabled(True)
+        self.task_finished()
+
+    def task_finished(self) -> None:
+        """`run_task`가 끝난 뒤(버튼을 다시 켠 뒤) 패널이 상태를 다시 맞춘다."""
+
     # ================================================================ 주 버튼(다음 단계 하나만 파랗게)
     def sync_primary(self) -> None:
         st = self.steps.states
@@ -506,6 +573,39 @@ class TestPanelFrame(QWidget):
         return []
 
 
+class FitTable(theme.Table):
+    """테마 표 + 열 폭 상한(`caps` = {열: 최대 폭}): 칸 위젯(콤보) 열이 왼쪽 카드 폭(1280 창)을 넘겨 가로 스크롤이 생기지
+    않게 한다. 긴 글은 콤보 목록·툴팁으로 본다. 나머지는 테마 표와 같은 내용 맞춤(마지막 열 stretch)."""
+    caps: dict[int, int] = {}
+
+    def set_caps(self, caps: dict[int, int]) -> None:
+        self.caps = dict(caps)
+        self._fit_columns()
+
+    def _schedule_fit(self, *_args: object) -> None:
+        if not self._fit_pending:        # 표가 먼저 지워지면 예약도 버린다(문맥 객체 = 표)
+            self._fit_pending = True
+            QTimer.singleShot(0, self, self._fit_columns)
+
+    def _fit_columns(self) -> None:
+        self._fit_pending = False
+        n = self.columnCount()
+        hh = self.horizontalHeader()
+        for c in range(max(n - 1, 0)):
+            self.resizeColumnToContents(c)
+            w = min(max(hh.sectionSize(c) + 12, 72), 360)
+            hh.resizeSection(c, min(w, self.caps.get(c, w)))
+        if n and self.caps:          # 늘린 마지막 열이 기본 폭(100)에 걸려 가로 스크롤이 생기지 않게 남은 폭으로
+            rest = self.viewport().width() - sum(hh.sectionSize(c) for c in range(n - 1))
+            if 0 < rest < hh.sectionSize(n - 1):
+                hh.resizeSection(n - 1, max(rest, hh.minimumSectionSize()))
+
+    def resizeEvent(self, event: QEvent) -> None:  # noqa: N802 (Qt 이름)
+        super().resizeEvent(event)
+        if self.caps:
+            self._schedule_fit()
+
+
 def load_tab_widgets(loads: QWidget) -> tuple[QWidget, QPushButton, QLabel]:
     """'케이스별 하중' 탭(두 시험 같은 모양): 하중 표(`CaseLoadTable`: [하중 추가]·[하중 삭제]·일괄 편집) +
     [하중 저장] + 메시지 줄(표의 안내 `notice`도 여기 보인다)."""
@@ -539,6 +639,6 @@ def pkg_step_or_todo(ctx: PanelContext | None) -> tuple[str, ...] | None:
         return (TODO, "PKG 탭에서 저장")
 
 
-__all__ = ["BADGES", "DIAGRAM_TABS", "DIAGRAM_TITLE", "FIELD_WIDTH", "LEFT_MIN_WIDTH", "SIDE_NAMES", "TAB_LABELS", "TAB_ORDER", "CheckRow",
+__all__ = ["BADGES", "DIAGRAM_TABS", "DIAGRAM_TITLE", "FIELD_WIDTH", "FitTable", "LEFT_MIN_WIDTH", "SIDE_NAMES", "TAB_LABELS", "TAB_ORDER", "CheckRow",
            "PanelContext", "StatusBadge", "TestPanelFrame", "ask", "empty_text", "fmt_value", "load_tab_widgets",
            "pkg_step_or_todo", "say", "side_label", "stale_notice"]

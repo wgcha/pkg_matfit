@@ -366,19 +366,18 @@ def test_app_exit_while_background_job_runs_exits_cleanly(tmp_path):
 
 
 def test_model_page_mesh_results(make_window, project, pump):
+    """3점굽힘 [미리보기] = 시험 레시피 × 적용 PKG의 조건마다 메쉬·검사(덱·실행 없음, 배경 작업)."""
     app = project.app()
     win = make_window(app)
     page = win.pages["model"].bend
-    page.picker.set_path(project.recipe_path)
-    page.cases.item(0).setCheckState(__import__("PySide6.QtCore", fromlist=["Qt"]).Qt.Checked)
-    page.generate_btn.click()                              # [미리보기]: 치수 자동 저장 → model_only 제출
-    assert page.panel.run_id, page.message.text()
-    run_worker_thread(app)
-    assert pump(lambda: page.model_combo.count() == 1, 15.0)
-    assert " bend_a_front · " in page.model_combo.itemText(0)
+    assert page.new_method() == "bend_std"
+    page.generate_btn.click()                              # [미리보기]: PKG·폼 저장 → preview_combo
+    assert pump(lambda: not page.task_busy(), 60.0), page.message.text()
+    assert page.model_combo.count() == 1 and page.model_combo.itemText(0) == "✓ front"
     t = page.check_table                                   # 공통 검사 표: 항목/결과/값/기준/상세
     assert t.rowCount() >= 5 and all(t.item(r, 1).text() == "통과" for r in range(t.rowCount()))
     assert page.check_summary.text().startswith(f"검사 {t.rowCount()}개 전부 통과")
+    assert list(app.run_service.list_runs()) == []           # 굽힘 미리보기는 실행을 만들지 않는다
 
 
 def test_fit_page_saves_single_stage_recipe(make_window, project, pump):
@@ -493,150 +492,4 @@ def test_real_worker_process_survives_window_and_reconnects(make_window, project
             os.kill(rec.pid, signal.SIGTERM)
 
 
-def test_bend_recipe_confirm_after_model_generate(make_window, project, pump):
-    """단계 13: [미리보기] 성공·검사 통과 → [시험 레시피 확정] 활성 → 확정·연결 → 조건 변경 시 다시 비활성."""
-    from PySide6.QtCore import Qt
-
-    app = project.app()
-    win = make_window(app)
-    page = win.pages["model"].bend
-    br = page.recipe
-    assert not br.confirm_btn.isEnabled()
-    page.picker.set_path(project.recipe_path)
-    page.cases.item(0).setCheckState(Qt.Checked)
-    page.generate_btn.click()
-    run_worker_thread(app)
-    assert pump(lambda: br.confirm_btn.isEnabled(), 15.0), br.confirm_btn.toolTip()
-    # 확정 전: '이번 확정으로 연결될 케이스' = 미리보기 대상(레시피 조건) 중 미연결 → 기본 체크
-    assert [t.case_id for t in br.targets_list()] == ["bend_a_front"] and br.checked_targets() == ["bend_a_front"]
-    assert br.confirm(), br.message.text()
-    case = app.project_service.load().case("bend_a_front")
-    assert case.bend_recipe_id == "bend_std" and case.bend_recipe_hash
-    # 확정 목록 열(두 시험 같음): 시험 레시피 / 해시 / 확정 시각 / 조건 / 연결 케이스
-    assert [br.table.horizontalHeaderItem(c).text() for c in range(br.table.columnCount())] == \
-        ["시험 레시피", "해시", "확정 시각", "조건", "연결 케이스"]
-    assert br.table.rowCount() == 1 and br.table.item(0, 4).text() == "bend_a_front"
-    assert br.table.item(0, 3).text() == "1개(전면)" and br.table.item(0, 2).text() != "-"
-    page._conditions_changed()
-    assert not br.confirm_btn.isEnabled()
-
-
-def test_pkg_save_reenables_bend_confirm(make_window, project, pump):
-    """확정 뒤 PKG 형상 변경 [PKG 저장] → 3점굽힘 안내 띠·단계 ②③ ⚠ + [시험 레시피 확정] 활성 →
-    누르면 [미리보기]·검사부터 돌리고 통과하면 확정·새 확정본 연결."""
-    from dataclasses import replace
-
-    from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
-
-    app = project.app()
-    ps = app.project_service
-    r = app.bend_recipes.confirm("bend_std", project.recipe_path, ("bend_a_front",))
-    ps.link_bend_recipe(("bend_a_front",), "bend_std", r.recipe_hash)
-    win = make_window(app)
-    mp = win.pages["model"]
-    page = mp.bend
-    page.picker.set_path(project.recipe_path)
-    br, st = page.recipe, page.steps
-    assert not br.confirm_btn.isEnabled() and page.notice.isHidden()
-    assert st.states == [DONE, DONE, DONE] and "bend_std@" in st.text()
-    ed = mp.package_editor
-    pkg = ed.package()
-    la = pkg.layers[0]
-    ed.load(replace(pkg, layers=(replace(la, thickness_mm=la.thickness_mm * 1.5),) + pkg.layers[1:]))
-    mp.refresh_steps()
-    assert st.states[0] == REDO                                   # 저장 안 된 PKG
-    assert mp.save_package(), mp.pkg_message.text()
-    assert "다시" in mp.pkg_message.text()
-    assert not page.notice.isHidden() and "bend_a_front" in page.notice.text()
-    assert br.confirm_btn.isEnabled()
-    assert st.states == [DONE, REDO, REDO] and "재확정 필요" in st.text()
-    assert page.state_badge.text() == "재확정 필요"
-    assert page.confirm()                                         # 미리보기부터
-    run_worker_thread(app)
-    assert pump(lambda: ps.load().case("bend_a_front").bend_recipe_hash != r.recipe_hash, 20.0), page.message.text()
-    assert page.notice.isHidden()
-    assert st.states == [DONE, DONE, DONE]
-
-
-def test_jig_edit_after_confirm_needs_reconfirm(make_window, project, pump):
-    """확정 뒤 지그 값을 고치면(저장 전이라도) 안내 띠·③ ⚠ 재확정 필요·확정 버튼 활성."""
-    from ap_pkg_matfit.ui.pages.recipe_steps import REDO
-
-    app = project.app()
-    r = app.bend_recipes.confirm("bend_std", project.recipe_path, ("bend_a_front",))
-    app.project_service.link_bend_recipe(("bend_a_front",), "bend_std", r.recipe_hash)
-    win = make_window(app)
-    page = win.pages["model"].bend
-    br = page.recipe
-    assert not br.confirm_btn.isEnabled()
-    sp = next(iter(page.jig_editor.spins["bending.3point@1"].values()))
-    sp.setValue(sp.value() + 1.0)
-    assert br.confirm_btn.isEnabled() and not page.notice.isHidden()
-    assert page.steps.states[1:] == [REDO, REDO]
-    assert "bend_std@" in page.steps.text()
-    assert page.state_badge.text() == "미확정 변경"
-
-
-def test_bend_reconfirm_takes_stale_cases_of_the_same_recipe_only(make_window, project):
-    """PKG를 바꿔 두 굽힘 레시피의 연결 케이스가 모두 재확정 대상일 때, 한 레시피를 다시 확정하면 조건에는 미리보기 대상과
-    그 레시피 ID에 연결된 케이스만 넣는다. 다른 레시피에 연결된 케이스를 넣으면 (기본 체크가 아니라) 연결은 그대로여서
-    재확정 안내가 계속 뜬다 — 그 케이스는 자기 레시피를 다시 확정할 때 함께 들어가고, 그러면 안내가 사라진다."""
-    from dataclasses import replace
-
-    from PySide6.QtCore import Qt
-
-    front, rear = "bend_a_front", "bend_a_rear"
-    app = project.app()
-    svc, ps = app.bend_recipes, app.project_service
-    r = svc.confirm("bend_std", project.recipe_path, (front,))
-    ps.link_bend_recipe([front], "bend_std", r.recipe_hash)
-    o = svc.confirm("bend_other", project.recipe_path, (rear,))
-    ps.link_bend_recipe([rear], "bend_other", o.recipe_hash)
-    pkg = ps.load().packages[0]
-    la = pkg.layers[0]
-    ps.update_package(replace(pkg, layers=(replace(la, thickness_mm=la.thickness_mm * 1.5),) + pkg.layers[1:]))
-    win = make_window(app)
-    page = win.pages["model"].bend
-    br = page.recipe
-    page.picker.set_path(project.recipe_path)
-    for i in range(page.cases.count()):                 # 미리보기 대상: 없음
-        page.cases.item(i).setCheckState(Qt.Unchecked)
-    br.refresh_ids(select="bend_std")
-    assert set(br.refresh_stale()) == {front, rear}
-    assert br.condition_ids() == [front]                # bend_other에 연결된 rear는 넣지 않는다
-    assert [(t.case_id, t.default) for t in br.targets_list()] == [(front, True)]
-    assert br.confirm(), br.message.text()
-    assert [c.case_id for c in svc.confirmed("bend_std").conditions] == [front]
-    assert set(br.refresh_stale()) == {rear} and not br.notice.isHidden()      # rear는 bend_other의 몫
-    br.refresh_ids(select="bend_other")
-    assert br.condition_ids() == [rear]
-    assert br.confirm(), br.message.text()
-    assert br.refresh_stale() == () and br.notice.isHidden()
-    assert ps.load().case(rear).bend_recipe_id == "bend_other"
-
-
-def test_bend_confirm_links_only_checked_cases(make_window, project, pump):
-    """3점굽힘 확정 목록 "이번 확정으로 연결될 케이스"(소형충격과 같은 규칙): 체크를 푼 조건 케이스는 레시피 조건에는
-    들어가도 연결하지 않는다."""
-    from PySide6.QtCore import Qt
-
-    app = project.app()
-    win = make_window(app)
-    page = win.pages["model"].bend
-    br = page.recipe
-    page.picker.set_path(project.recipe_path)
-    for i in range(page.cases.count()):
-        page.cases.item(i).setCheckState(Qt.Checked)
-    page.generate_btn.click()
-    run_worker_thread(app)
-    assert pump(lambda: br.confirm_btn.isEnabled(), 20.0), br.confirm_btn.toolTip()
-    assert [t.case_id for t in br.targets_list()] == ["bend_a_front", "bend_a_rear"]
-    assert br.set_target("bend_a_rear", False) and br.checked_targets() == ["bend_a_front"]
-    assert br.confirm(), br.message.text()
-    ps = app.project_service
-    r = app.bend_recipes.confirmed("bend_std")
-    assert {c.case_id for c in r.conditions} == {"bend_a_front", "bend_a_rear"}
-    assert ps.load().case("bend_a_front").bend_recipe_hash == r.recipe_hash
-    assert ps.load().case("bend_a_rear").bend_recipe_id is None
-    assert "체크하지 않은 bend_a_rear" in br.message.text()
-    assert br.table.item(0, 3).text() == "2개(전면·후면)" and br.table.item(0, 4).text() == "bend_a_front"
+# 굽힘 시험 레시피(방법)·조합 확정 흐름은 tests/ui/test_recipe_split_ui.py(단계 18 E)

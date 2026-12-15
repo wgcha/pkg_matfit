@@ -19,7 +19,6 @@ from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer,
                                            material_modes, package_height, validate_package)
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
-from ap_pkg_matfit.domain.tests import friction_allowed
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.friction_box import FrictionBox, align_form_labels
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH
@@ -1038,7 +1037,6 @@ class JigEditor(QWidget):
         self._defaults = defaults            # 시험 ID → 프로필 기본값(예: ProjectService.jig_defaults)
         self._loading = False
         self._touched: set[str] = set()  # load 뒤 고친 지그 종류(하중 표 편집은 넣지 않는다)
-        self._friction_touched: set[str] = set()   # load 뒤 마찰 칸을 고친 시험(그 시험만 마찰을 저장한다)
         self.cases: list[Any] = []
         self.spins: dict[str, dict[str, QDoubleSpinBox]] = {}
         self.groups: dict[str, QGroupBox] = {}
@@ -1063,8 +1061,6 @@ class JigEditor(QWidget):
         self._impactor_group = self._first_group("impactor")
         top = QHBoxLayout()
         top.setSpacing(8)
-        self.friction: dict[str, FrictionBox] = {}     # 지그↔시편 마찰 묶음(굽힘 3점·4점, 단계 18 D2) — 지그 묶음 아래
-        self._columns: dict[str, QWidget] = {}         # 마찰 묶음이 있는 시험의 세로 칸(지그 묶음 + 마찰 묶음)
         for kind, (title, keys) in self.jig_groups.items():
             gtitle, labels = unit_title(title, [lab for _k, lab in keys])
             box = QGroupBox(gtitle)
@@ -1086,23 +1082,9 @@ class JigEditor(QWidget):
                 form.addRow("ν", self.nu_spin)
                 form.addRow(self.hourglass_check)
             self.groups[kind] = box
-            if friction_allowed(kind):
-                # 지그 묶음 + 마찰 묶음 세로 칸(위젯으로 감싸 숨기면 자리도 비운다: 보이는 시험 칸이 폭을 다 쓴다)
-                colw = QWidget()
-                col = QVBoxLayout(colw)
-                col.setContentsMargins(0, 0, 0, 0)
-                col.setSpacing(8)
-                col.addWidget(box)
-                self.friction[kind] = FrictionBox()
-                col.addWidget(self.friction[kind])
-                col.addStretch(1)
-                self._columns[kind] = colw
-                top.addWidget(colw, 1)
-            else:
-                top.addWidget(box, 1)
+            top.addWidget(box, 1)
         for sp in (self.e_spin, self.nu_spin):
             sp.setFixedWidth(FIELD_WIDTH)
-        self._align_friction_labels()
         lay.addLayout(top)
         # 하중 표: 이 편집기 시험의 케이스만(전용 패널 시험(CHIT)의 하중은 그 패널이 소유). 놓는 자리는 패널이 정한다.
         self.loads = CaseLoadTable(lambda c: self._owns(c.test_id))
@@ -1117,14 +1099,6 @@ class JigEditor(QWidget):
         for kind, group in self.spins.items():
             for sp in group.values():
                 sp.valueChanged.connect(emit(kind))
-        def friction_edited(kind: str) -> Callable[..., None]:
-            def on_edit(*_a: object) -> None:
-                if not self._loading:
-                    self._friction_touched.add(kind)
-                self._emit_edited(kind)
-            return on_edit
-        for kind, fbox in self.friction.items():
-            fbox.edited.connect(friction_edited(kind))
         for cb in (self.support_mat_combo, self.punch_mat_combo):
             cb.currentIndexChanged.connect(emit(self._material_group))
         self.impactor_combo.currentIndexChanged.connect(emit(self._impactor_group))
@@ -1135,22 +1109,6 @@ class JigEditor(QWidget):
 
     def _first_group(self, flag: str) -> str:
         return next((tid for tid in self.jig_groups if getattr(TEST_KINDS.get(tid), flag, False)), "")
-
-    def _align_friction_labels(self) -> None:
-        """마찰 묶음 칸의 왼쪽 끝을 바로 위 지그 묶음 칸과 맞춘다(두 묶음 이름 글 폭을 같게, 32a)."""
-        for kind, fbox in self.friction.items():
-            form = self.groups[kind].layout()
-            labels = []
-            if isinstance(form, QFormLayout):
-                for r in range(form.rowCount()):
-                    item = form.itemAt(r, QFormLayout.LabelRole)
-                    if item is not None and isinstance(item.widget(), QLabel):
-                        labels.append(item.widget())
-            align_form_labels(labels + fbox.labels())
-
-    def showEvent(self, event) -> None:  # noqa: ANN001, N802 (Qt 이름)
-        self._align_friction_labels()       # 글꼴·테마가 만든 뒤 바뀌었어도 다시 맞춘다
-        super().showEvent(event)
 
     def _emit_edited(self, kind: str = "") -> None:
         if not self._loading:
@@ -1184,7 +1142,6 @@ class JigEditor(QWidget):
     def _load(self, cases) -> None:  # noqa: ANN001
         self.cases = list(cases)
         self._touched.clear()
-        self._friction_touched.clear()
         for kind, box in self.groups.items():
             mine = [c for c in self.cases if c.test_id == kind]
             box.setVisible(bool(mine))
@@ -1196,12 +1153,6 @@ class JigEditor(QWidget):
                 pm = mine[0].punch_material if mine else "steel"
                 self.support_mat_combo.setCurrentIndex(max(0, self.support_mat_combo.findData(sm)))
                 self.punch_mat_combo.setCurrentIndex(max(0, self.punch_mat_combo.findData(pm)))
-            if kind in self.friction:
-                self._columns[kind].setVisible(bool(mine))
-                self.friction[kind].setVisible(bool(mine))
-                c0 = mine[0] if mine else None
-                self.friction[kind].set_values(c0.friction_static if c0 else 0.0,
-                                               c0.friction_dynamic if c0 else None, c0.friction_decay if c0 else 0.0)
             if kind == self._impactor_group:
                 imp = mine[0].impactor if mine else None
                 spec = imp or ImpactorSpec()
@@ -1239,9 +1190,6 @@ class JigEditor(QWidget):
             self.cases = list(cases)
             for kind, box in self.groups.items():
                 box.setVisible(any(c.test_id == kind for c in self.cases))
-                if kind in self.friction:
-                    self._columns[kind].setVisible(not box.isHidden())
-                    self.friction[kind].setVisible(not box.isHidden())
             self.loads.sync_cases(self.cases)
         finally:
             self._loading = False
@@ -1277,19 +1225,194 @@ class JigEditor(QWidget):
                 sm, pm = self.jig_materials()
                 service.set_jig_materials(ids, sm, pm)
                 done.append(f"지그 재질 받침 {JIG_MATERIAL_LABELS[sm]} · 압자 {JIG_MATERIAL_LABELS[pm]}")
-            if kind in self.friction and kind in self._friction_touched:
-                # 마찰은 그 칸을 고쳤을 때만 저장(다른 지그 칸 저장이 케이스·방법마다 다른 마찰을 첫 케이스 값으로 덮지 않게)
-                fs, fd, dc = self.friction[kind].values()
-                service.set_friction(ids, fs, fd, dc)
-                done.append(f"마찰 μs {fs:g}" + (f" · μd {fd:g} · DC {dc:g}" if fd is not None else ""))
-                methods = tuple(getattr(service, "last_friction_methods", ()) or ())
-                if methods:
-                    done.append(f"마찰 → 시험 레시피(방법) {', '.join(methods)}에도 저장")
-                warns = getattr(service, "last_friction_warnings", ()) or ()
-                done.extend(f"⚠ {m}" for m in dict.fromkeys(i.message for i in warns))
         done.extend(self.loads.apply(service))
         return done
 
 
-__all__ = ["PackageEditor", "JigEditor", "CaseLoadTable", "MODE_LABELS", "IMPACTOR_LABELS", "JIG_ZERO_HINT", "jig_groups",
+class BendMethodEditor(QWidget):
+    """굽힘 시험 레시피(방법) 지그·치수(단계 18 E): 시험(3점/4점, 그 방법 케이스가 없을 때만 바꿈), 지그 칸(덮어쓰기,
+    0 = 프로필 기본, 묶음은 `jig_groups` 그대로), 받침·압자 재질(`elastic_jig` 시험), 지그↔시편 마찰(`FrictionBox` →
+    `BendMethod.friction_*`), 메쉬 설정(읽기 전용). 칸을 고치면 `edited`; 저장은 패널이 한다([미리보기]·[시험 레시피 확정]·
+    방법 전환·다시 읽기 때 `method()`를 저장). 손대지 않은 칸은 읽은 값(정확한 float)을 그대로 돌려준다(해시 그대로)."""
+    edited = Signal()
+
+    def __init__(self, tests: tuple[str, ...], parent: QWidget | None = None,
+                 defaults: Callable[[str], Mapping[str, float]] | None = None) -> None:
+        super().__init__(parent)
+        self._method: Any = None
+        self._loading = False
+        self._dirty = False
+        self.tests = tuple(tests)
+        self.test_combo = QComboBox()
+        for tid in self.tests:
+            k = TEST_KINDS.get(tid)
+            self.test_combo.addItem(k.label if k is not None else tid, tid)
+        self.mesh_label = QLabel("")
+        theme.muted(self.mesh_label)
+        self.mesh_label.setToolTip("메쉬 설정(mesh_id)은 시험 레시피에 고정입니다(실행 계획의 메쉬와 같아야 합니다).")
+        self.jig_groups = jig_groups(lambda t: t in self.tests)
+        self.spins: dict[str, dict[str, QDoubleSpinBox]] = {}
+        self.groups: dict[str, QGroupBox] = {}
+        self.support_mat_combo = QComboBox()
+        self.punch_mat_combo = QComboBox()
+        for cb in (self.support_mat_combo, self.punch_mat_combo):
+            for k, v in JIG_MATERIAL_LABELS.items():
+                cb.addItem(v, k)
+        self._material_group = next((t for t in self.jig_groups if getattr(TEST_KINDS.get(t), "elastic_jig", False)), "")
+        jig_col = QVBoxLayout()
+        jig_col.setContentsMargins(0, 0, 0, 0)
+        labels: list[QLabel] = []
+        for tid, (title, keys) in self.jig_groups.items():
+            gtitle, labs = unit_title(title, [lab for _k, lab in keys])
+            box = QGroupBox(gtitle)
+            form = QFormLayout(box)
+            form.setVerticalSpacing(4)
+            form.setHorizontalSpacing(8)
+            self.spins[tid] = {}
+            for (key, _lab), lab in zip(keys, labs):
+                sp = _dspin(0.0, 1000.0, 3, DEFAULT_TEXT)
+                sp.setFixedWidth(FIELD_WIDTH)
+                self.spins[tid][key] = sp
+                form.addRow(lab, sp)
+            if tid == self._material_group:
+                form.addRow("받침 재질", self.support_mat_combo)
+                form.addRow("압자 재질", self.punch_mat_combo)
+            for r in range(form.rowCount()):
+                item = form.itemAt(r, QFormLayout.LabelRole)
+                if item is not None and isinstance(item.widget(), QLabel):
+                    labels.append(item.widget())
+            self.groups[tid] = box
+            jig_col.addWidget(box)
+        self.friction = FrictionBox()                   # 지그 묶음 아래 같은 열(칸 왼쪽 끝을 맞춘다)
+        align_form_labels(labels + self.friction.labels())
+        jig_col.addWidget(self.friction)
+        self.warn_label = QLabel("")
+        self.warn_label.setWordWrap(True)
+        theme.set_tone(self.warn_label, "warning")
+        self.warn_label.setVisible(False)
+        self.hint = QLabel(jig_default_hint(self.jig_groups, defaults))
+        self.hint.setWordWrap(True)
+        theme.muted(self.hint)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        head.addWidget(QLabel("시험"))
+        head.addWidget(self.test_combo)
+        head.addWidget(self.mesh_label, 1)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lay.addLayout(head)
+        lay.addWidget(self.warn_label)
+        lay.addLayout(jig_col)
+        lay.addWidget(self.hint)
+        lay.addStretch(1)
+        for group in self.spins.values():
+            for sp in group.values():
+                sp.valueChanged.connect(lambda *_a: self._changed())
+        for cb in (self.support_mat_combo, self.punch_mat_combo):
+            cb.currentIndexChanged.connect(lambda *_a: self._changed())
+        self.friction.edited.connect(self._changed)
+        self.test_combo.currentIndexChanged.connect(lambda *_a: self._test_changed())
+        self.load(None)
+
+    # ---------------------------------------------------------------- 값
+    @property
+    def dirty(self) -> bool:
+        """load 뒤 칸을 고쳤다(아직 저장 안 함)."""
+        return self._dirty
+
+    def current_test(self) -> str:
+        return str(self.test_combo.currentData() or (self.tests[0] if self.tests else ""))
+
+    def load(self, method: Any, has_cases: bool = False) -> None:
+        """방법 값을 칸에 채운다(`edited` 없음). method None이면 칸을 끈다."""
+        self._loading = True
+        try:
+            self._method = method
+            self._dirty = False
+            on = method is not None
+            for w in (self.test_combo, self.support_mat_combo, self.punch_mat_combo, self.friction):
+                w.setEnabled(on)
+            if not on:
+                self.mesh_label.setText("")
+                self.warn_label.setVisible(False)
+                self._show_group(self.current_test())
+                for group in self.spins.values():
+                    for sp in group.values():
+                        sp.setEnabled(False)
+                return
+            i = self.test_combo.findData(method.test_id)
+            if i >= 0:
+                self.test_combo.setCurrentIndex(i)
+            self.test_combo.setEnabled(not has_cases)
+            self.test_combo.setToolTip("이 시험 레시피를 쓰는 케이스가 있어 시험을 바꿀 수 없습니다." if has_cases else
+                                       "3점·4점 굽힘(케이스가 없을 때만 바꿉니다).")
+            ov = dict(method.jig_overrides)
+            for tid, group in self.spins.items():
+                for key, sp in group.items():
+                    sp.setEnabled(True)
+                    sp.setValue(float(ov.get(key, 0.0)) if tid == method.test_id else 0.0)
+            for cb, v in ((self.support_mat_combo, method.support_material),
+                          (self.punch_mat_combo, method.punch_material)):
+                cb.setCurrentIndex(max(0, cb.findData(v)))
+            self.friction.set_values(method.friction_static, method.friction_dynamic, method.friction_decay)
+            self.mesh_label.setText(f"메쉬 설정: {method.mesh_id}")
+            own = [c.key for c in method.conditions if any(
+                getattr(c, f) is not None for f in ("jig_profile_id", "jig_overrides", "support_material",
+                                                    "punch_material", "friction_static", "friction_dynamic",
+                                                    "friction_decay"))]
+            self.warn_label.setText(f"⚠ 조건 {', '.join(own)}에 v1에서 옮긴 별도 지그·마찰 값이 있습니다(이 칸보다 우선)."
+                                    if own else "")
+            self.warn_label.setVisible(bool(own))
+            self._show_group(method.test_id)
+        finally:
+            self._loading = False
+
+    def method(self) -> Any:
+        """화면 값을 쓴 방법(손대지 않았으면 읽은 방법 그대로). 읽은 방법이 없으면 None."""
+        m = self._method
+        if m is None or not self._dirty:
+            return m
+        tid = self.current_test()
+        same = tid == m.test_id
+        kind = TEST_KINDS.get(tid)
+        old = dict(m.jig_overrides) if same else {}
+        ov: dict[str, float] = {}
+        for key, sp in self.spins.get(tid, {}).items():
+            v = float(sp.value())
+            if v <= 0:
+                continue
+            o = old.get(key)
+            ov[key] = float(o) if o is not None and abs(float(o) - v) <= 5e-4 else v
+        if tid == self._material_group:
+            sm, pm = str(self.support_mat_combo.currentData()), str(self.punch_mat_combo.currentData())
+        else:
+            sm, pm = (m.support_material, m.punch_material) if same else ("rigid", "rigid")
+        fs, fd, dc = self.friction.values()
+        return replace(m, test_id=tid, jig_profile_id=m.jig_profile_id if same or kind is None else kind.default_jig,
+                       jig_overrides=tuple(sorted(ov.items())), support_material=sm, punch_material=pm,
+                       friction_static=fs, friction_dynamic=fd, friction_decay=dc)
+
+    def mark_saved(self, method: Any) -> None:
+        """저장한 방법을 기준으로(칸은 그대로) 미저장 표시를 지운다."""
+        self._method = method
+        self._dirty = False
+
+    # ---------------------------------------------------------------- 내부
+    def _show_group(self, tid: str) -> None:
+        for t, box in self.groups.items():
+            box.setVisible(t == tid)
+
+    def _test_changed(self) -> None:
+        self._show_group(self.current_test())
+        self._changed()
+
+    def _changed(self, *_a: object) -> None:
+        if self._loading or self._method is None:
+            return
+        self._dirty = True
+        self.edited.emit()
+
+
+__all__ = ["PackageEditor", "JigEditor", "BendMethodEditor", "CaseLoadTable", "MODE_LABELS", "IMPACTOR_LABELS", "JIG_ZERO_HINT", "jig_groups",
            "jig_default_hint", "kind_of"]

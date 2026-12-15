@@ -399,29 +399,28 @@ def test_draw_section_block_path_and_labels(qapp):
 # ================================================================ 11. Mock 블록 굽힘 미리보기·CHIT 블록 생성
 
 def test_bend_block_preview_rows_and_warning(make_window, tmp_path, pump):
-    from tests.ui.test_ui_smoke import run_worker_thread
-
+    """블록 PKG 굽힘 미리보기(시험 레시피 × PKG, 메쉬·검사만): 검사 행에 블록 검사, 경고 줄에 보 이론 근사."""
     app = _bend_app(tmp_path, BEND_BLOCKS)
     win, mp, _ed = _model(make_window, app)
     bend = mp.bend
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
-    assert bend.apply_and_generate(), bend.message.text()
+    assert bend.new_method(), bend.message.text()
     assert BLOCK_BEND_WARNING in bend.warn_label.text() and bend.warn_label.isVisibleTo(bend)
-    run_worker_thread(app)
-    assert pump(lambda: bool(bend._summaries), 120), bend.message.text()          # noqa: SLF001
+    assert bend.apply_and_generate(), bend.message.text()
+    assert pump(lambda: not bend.task_busy(), 120), bend.message.text()
     _settle(pump)
     rows = [bend.check_table.item(r, 0).text() for r in range(bend.check_table.rowCount())]
     assert "블록 TIED 면" in rows and "면내 최소 요소 폭" in rows
-    assert "blocks" in bend._summaries[0]                                          # noqa: SLF001
-    assert bend.warn_label.isVisibleTo(bend)
-    assert bend.submit() is not None                                    # 새 제출: 경고는 그 컴파일 것으로 다시
-    assert BLOCK_BEND_WARNING in bend.warn_label.text()
+    assert "blocks" in bend._shown[0].summary                                      # noqa: SLF001
+    assert bend.warn_label.isVisibleTo(bend) and BLOCK_BEND_WARNING in bend.warn_label.text()
 
 
 def test_bend_preview_without_blocks_has_no_warning(make_window, tmp_path, pump):
     app = _bend_app(tmp_path)
     _win, mp, _ed = _model(make_window, app)
+    assert mp.bend.new_method(), mp.bend.message.text()
     assert mp.bend.apply_and_generate(), mp.bend.message.text()
+    assert pump(lambda: not mp.bend.task_busy(), 120)
     assert not mp.bend.warn_label.isVisibleTo(mp.bend) and mp.bend.warn_label.text() == ""
 
 
