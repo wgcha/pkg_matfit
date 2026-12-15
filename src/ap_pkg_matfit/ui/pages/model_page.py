@@ -43,8 +43,7 @@ def _pending_panel(label: str) -> QWidget:
     """입력 화면(패널 만들기)이 아직 없는 시험의 2. 모델 하위 탭 자리."""
     w = QWidget()
     lay = theme.page_layout(w)
-    msg = QLabel(f"{label} 시험의 모델 입력 화면은 아직 없습니다. 케이스·하중 조건은 '3. 시험 케이스·데이터'에서 "
-                 "편집합니다.")
+    msg = QLabel(f"{label} 시험의 모델 입력 화면은 아직 없습니다.")
     msg.setWordWrap(True)
     theme.muted(msg)
     lay.addWidget(msg)
@@ -122,6 +121,7 @@ class _PkgSplitter(QSplitter):
 class ModelPage(QWidget):
     run_submitted = Signal(str)
     recipe_confirmed = Signal(str, str)       # 어느 시험 패널이든 시험 레시피를 확정함
+    cases_changed = Signal()                  # 어느 시험 패널이든 케이스(하중)를 추가·삭제함 → 3·4단계 목록 갱신
 
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -215,6 +215,7 @@ class ModelPage(QWidget):
                 self.test_panels[key] = widget
                 widget.pkg_tab_requested.connect(lambda: self.sub_tabs.setCurrentIndex(self.pkg_tab_index))
                 widget.recipe_confirmed.connect(self.recipe_confirmed)
+                widget.cases_changed.connect(self.cases_changed)
                 widget.run_submitted.connect(self.run_submitted)
             self.tab_index[key] = self.sub_tabs.addTab(widget, label)
         self.import_panel.on_changed = lambda: (self._each("packages_changed"), self.refresh_materials())

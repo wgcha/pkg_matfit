@@ -48,7 +48,10 @@ def _stage_tests(win) -> list[str]:  # noqa: ANN001
 
 def test_screens_show_same_lists_as_before(make_window):
     win = make_window()
-    assert _items(win.pages["data"].new_test) == [(OLD_TEST_SHORT[t], t) for t in OLD_TESTS]
+    model = win.pages["model"]
+    # 새 케이스 시험 = 탭의 시험(예전 시험 제외): 3점굽힘 탭 [하중 추가] 콤보 = 3점·4점, 소형충격 = CHIT(콤보 숨김)
+    assert [d for _t, d in _items(model.bend.jig_editor.loads.new_test)] == ["bending.3point@1", "bending.4point@1"]
+    assert [d for _t, d in _items(model.chit.loads.new_test)] == ["impact.chit@1"]
     assert _stage_tests(win) == list(OLD_TESTS)
     model = win.pages["model"]
     assert [model.sub_tabs.tabText(i) for i in range(model.sub_tabs.count())] == ["PKG", "3점굽힘", "소형충격"]
@@ -84,8 +87,6 @@ def test_recipe_status_same_as_before():
 def test_new_kind_appears_without_touching_screens(tension, make_window, project):
     app = project.app()
     win = make_window(app)
-    # 3번 시험 목록(케이스 추가 콤보)
-    assert _items(win.pages["data"].new_test)[-1] == ("단축 인장", "tension.uniaxial@1")
     # 4번 시험 콤보
     assert _stage_tests(win) == [*OLD_TESTS, "tension.uniaxial@1"]
     # 2번 모델 하위 탭(input_panel "jig" → 공용 지그 패널, 공통 틀) — 프로젝트에 없으니 숨김, [+ 시험] 메뉴에 나온다
@@ -97,6 +98,9 @@ def test_new_kind_appears_without_touching_screens(tension, make_window, project
     acts["인장"].trigger()
     assert model.sub_tabs.isTabVisible(i) and "tension" in app.project_service.load().enabled_tests
     assert "tension.uniaxial@1" not in model.bend.jig_editor.groups  # 3점굽힘 편집기에는 없다(자기 탭이 가진다)
+    # 케이스(하중) 추가는 그 시험 탭의 케이스별 하중에서(공용 지그 패널)
+    loads = model.test_panels["tension"].jig_editor.loads
+    assert [loads.new_test.itemData(i) for i in range(loads.new_test.count())] == ["tension.uniaxial@1"]
     # 솔버 지원 목록·종료 시간 공식
     for ref in ("mock@1", "lsdyna@1"):
         assert "tension.uniaxial@1" in app.registry.get("solver", ref).capabilities().tests

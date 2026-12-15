@@ -129,28 +129,6 @@ def test_data_register_respects_user_end_point(make_window, project, tmp_path):
     assert "끝점 " + str(rec - 40) in page.message.text()
 
 
-def test_data_tab_add_copy_delete_case(make_window, project):
-    app = project.app()
-    win = make_window(app)
-    page = win.pages["data"]
-    page.new_id.setText("bend_c_front")
-    page.add_btn.click()
-    assert app.project_service.load().case("bend_c_front") is not None, page.case_message.text()
-    page.new_id.setText("bend_c_rear")
-    page.copy_btn.click()                                      # 선택(방금 추가한 케이스) 복제
-    assert app.project_service.load().case("bend_c_rear") is not None, page.case_message.text()
-    page.delete_btn.click()
-    ids = [c.case_id for c in app.project_service.load().cases]
-    assert "bend_c_rear" not in ids and "bend_c_front" in ids
-    page.new_id.setText("Bad Id!")
-    page.add_btn.click()
-    assert "INVALID_INPUT" in page.case_message.text()
-    from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
-    bend = win.pages["model"].bend                             # 모델 탭(3점굽힘) 미리보기 대상 목록도 갱신
-    jig = [c.case_id for c in app.project_service.load().cases if TEST_KINDS.input_panel(c.test_id) == "jig"]
-    assert [bend.cases.item(i).text() for i in range(bend.cases.count())] == jig and "bend_c_front" in jig
-
-
 def test_model_tab_layer_count_apply_and_generate(make_window, project, pump):
     app = project.app()
     win = make_window(app)
@@ -418,56 +396,15 @@ def test_bend_conditions_add_edit_fit_flag_and_delete(make_window, project):
     assert app.project_service.load().case(cid) is None
 
 
-def test_delete_case_removes_it_from_stage_cases_column(make_window, project):
-    """3. 시험 데이터에서 케이스를 지우면 4. Stage 케이스 열과 레시피 파일에서도 빠진다."""
-    app = project.app()
-    win = make_window(app)
-    stage = win.pages["stage"]
-    stage.picker.set_path(project.recipe_path)
-    stage.load_recipe()
-    victim = stage.model.rows[0].cases[-1]
-    assert len(stage.model.rows[0].cases) >= 2
-    data = win.pages["data"]
-    data.select_case(victim)
-    data.delete_case()
-    assert all(victim not in r.cases for r in stage.model.rows)
-    assert victim not in (project.root / project.recipe_path).read_text(encoding="utf-8")
-    assert "레시피 단계에서도 뺐습니다" in data.case_message.text()
-
-
-def test_chit_template_has_no_cases_and_added_case_joins_stage(make_window, tmp_path):
-    """CHIT 템플릿은 예시 케이스 없이 만든다. 3탭에서 CHIT 케이스를 추가하면 피팅 단계에 들어가고 확정 레시피에 연결된다."""
-    from ap_pkg_matfit.application import project_templates as pt
-    from tests.fixtures.chit_project import RECIPE_PATH, ChitProject
-    from tests.fixtures.make_project import FakeClock, Sleeper
-
-    fx = ChitProject(tmp_path / "chit_ui", RECIPE_PATH, FakeClock(), Sleeper())
-    app = fx.app()
-    m = pt.create_project(app.project_service, "chit_impact", "chit_demo", "CHIT demo", profile="mock_test")
-    assert m.cases == ()
-    win = make_window(app)
-    data = win.pages["data"]
-    data.new_id.setText("cond_a")
-    data.new_test.setCurrentIndex(data.new_test.findData("impact.chit@1"))
-    data.add_case()
-    msg = data.case_message.text()
-    assert "피팅 단계에도 넣었습니다" in msg and pt.CHIT_RECIPE_ID in msg
-    case = app.project_service.load().case("cond_a")
-    assert case.orientation == "rear" and case.test_recipe_id == pt.CHIT_RECIPE_ID
-    stage = win.pages["stage"]
-    stage.picker.set_path(fx.recipe_path)
-    stage.load_recipe()
-    assert stage.model.rows[0].cases == ("cond_a",) or list(stage.model.rows[0].cases) == ["cond_a"]
-
-
 def test_data_tab_shows_registered_then_append_or_replace(make_window, project, tmp_path):
     """케이스 클릭 = 등록 곡선 표시(등록됨 배지). 새 파일은 겹쳐 미리보기(미등록), 기본 등록은 추가, 교체는 확인."""
     app = project.app()
     win = make_window(app)
     page = win.pages["data"]
     win.tabs.setCurrentWidget(page)
-    page.new_id.setText("bend_new")
-    page.add_btn.click()
+    loads = win.pages["model"].bend.jig_editor.loads            # 케이스(하중)는 2단계 케이스별 하중에서 만든다
+    loads.new_id.setText("bend_new")
+    assert loads.add_load_case() == "bend_new"
     page.select_case("bend_new")
     assert page.view_mode == "empty" and page.view_badge.text().startswith("미등록")
 

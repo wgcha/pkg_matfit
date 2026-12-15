@@ -10,7 +10,7 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import FOUR_POINT
 from ap_pkg_matfit.domain.tests import (
     STANDARD_BENDING_GAP_MM, ChannelRequest, JigProfile, LoadSpec, MetricProfile, OutputRequest,
-    TestSetup, apply_jig_overrides, validate_case,
+    TestSetup, apply_jig_overrides, load_dt2ms, validate_case,
 )
 
 JIG_PROFILES: Mapping[str, JigProfile] = MappingProxyType({
@@ -73,7 +73,7 @@ class FourPointBending:
         end = float(load["end_time"])
         return TestSetup(
             test_id=self.test_ref, case_id=case.case_id, jig=jig,
-            load=LoadSpec("prescribed_velocity", float(load["velocity"]), end),
+            load=LoadSpec("prescribed_velocity", float(load["velocity"]), end, dt2ms_s=load_dt2ms(load)),
             output_request=OutputRequest(tuple(ChannelRequest(n, end / _SAMPLES) for n in _CHANNELS)),
             orientation=case.orientation,
             flexure=FlexureGeometry(span_mm=jig.support_span_mm, width_mm=0.0, thickness_mm=0.0,
