@@ -155,6 +155,7 @@ def test_new_jig_kind_gets_full_frame_without_touching_model_page(tension, proje
     assert panel.title_label.text() == "인장"
     # 칸: 위치 조건 없음(placement 아님) → 지그·치수, 케이스별 하중, 확정 목록
     assert _tabs(panel) == ["지그·치수", "케이스별 하중", "확정 목록"]
+    assert panel.diagram is None and panel.diagram_box is None    # 굽힘 지그가 아니면 변수 도식 칸도 없다
     assert [b.title() for b in panel.jig_editor.groups.values()] == ["인장 그립 [mm]"]
     # 설명·지그 안내에 굽힘 문구·값이 없다(위치 조건 없음, 프로필 값을 모르면 일반 문구)
     assert "위치 조건" not in panel.description.text() and panel.description.text().startswith("지그·하중")

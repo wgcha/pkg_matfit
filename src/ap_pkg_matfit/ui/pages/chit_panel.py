@@ -2,7 +2,8 @@
 
 화면은 2단계 공통 틀(`test_panel.TestPanelFrame`: 단계 표시줄·시험 레시피 줄·하위 탭 순서·버튼·배지·3D·메쉬 검사)
 위에 소형충격 칸만 채운다: 시험기(가져오기·파트 역할·인터페이스) → 위치 조건(하중 조건·전면/후면·타점, [조건 추가])
-→ 지그·치수(패키지·받침판/지지·PCB·팁·메쉬) → 케이스별 하중 → 확정 목록, 3D 옆 보조 보기 = 변수 도식.
+→ 지그·치수(패키지·받침판/지지·PCB·팁·메쉬) → 케이스별 하중 → 확정 목록. 위치 조건·지그·치수 탭 아래 = 변수 도식
+(공통 틀 `set_diagram`, 칸을 누르면 그 변수를 빨간 치수선으로).
 
 흐름: 시험기 .k 가져오기(또는 대역 시험기) → 파트 역할(고정/대체/제외)·인터페이스(둘 다 바꾸면 바로 저장) →
 [새 시험 레시피] → 위치 조건·지그·치수 칸 → [미리보기](3D: 고정 시험기 회색 + 생성 파트 색,
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QPushButton, QScrollArea, QSpinBox,
                                QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
@@ -331,17 +332,11 @@ class ChitPanel(TestPanelFrame):
         self.add_tab("confirmed", list_tab)
         self.load_tab_index = self.tab_index("loads")
 
-        # ---------------------------------------------------------- 3D 옆 변수 도식·검사 실패 위치
-        self.diagram = ChitDiagram()            # 입력 변수 도식(포커스된 칸 강조)
-        dview = QWidget()
-        dvl = QVBoxLayout(dview)
-        dvl.setContentsMargins(6, 6, 6, 6)
-        dhint = QLabel("지그·치수 칸을 누르면 그 값이 빨간 치수선으로 표시됩니다.")
-        theme.muted(dhint)
-        dvl.addWidget(dhint)
-        dvl.addWidget(self.diagram, 1)
-        self.diagram_view = dview
-        self.set_side_view(dview, "변수 도식")
+        # ---------------------------------------------------------- 변수 도식(위치 조건·지그·치수 탭 아래)·검사 실패 위치
+        self.diagram: ChitDiagram = ChitDiagram()   # 입력 변수 도식(포커스된 칸 강조)
+        self._diagram_widgets: dict[int, str] = {id(self.point_a): "point.a", id(self.point_b): "point.b",
+                                                 id(self.load_combo): "load", id(self.side_combo): "side"}
+        self.set_diagram(self.diagram)
         self.issue_field_btn.setToolTip("지그·치수 탭에서 이 실패를 고칠 입력 칸으로 이동합니다(변수 도식에도 표시).")
         self.issue_drop_btn = QPushButton("시험품으로 보이는 파트 제외")
         self.issue_drop_btn.setToolTip("생성 팁·패키지가 두께 전체로 관통하는 시험기 고정 파트(시험기 파일에 남은 원래 "
@@ -354,7 +349,6 @@ class ChitPanel(TestPanelFrame):
         self.issue_field_btn.clicked.connect(self.goto_issue_field)
         self.issue_clear_btn.clicked.connect(lambda: self.select_issue(-1))
         self.issue_drop_btn.clicked.connect(self.drop_suggested_parts)
-        QApplication.instance().focusChanged.connect(self._focus_changed)  # type: ignore[union-attr]
         self._set_checks(None)
         self.import_btn.clicked.connect(self._pick_rig_file)
         self.standin_btn.clicked.connect(self.use_standin)
@@ -1121,7 +1115,8 @@ class ChitPanel(TestPanelFrame):
         self.tip_mesh_label.setText(cm.tip_mesh_summary(self.values()))
         self._update_visibility()
         self.diagram.set_values({**{k: sp.value() for k, sp in self.spins.items()},
-                                 "side": self.side_combo.currentData()})
+                                 "side": self.side_combo.currentData(),
+                                 "point.a": self.point_a.value(), "point.b": self.point_b.value()})
         load = self.load_combo.currentData()
         self.pocket_check.setEnabled(load == "compression" and self.side_combo.currentData() == "rear")
         problems = cm.check_values(self.values())
@@ -1436,16 +1431,12 @@ class ChitPanel(TestPanelFrame):
         self.diagram.set_focus_key(key)
         return True
 
-    def _focus_changed(self, _old: Any, new: Any) -> None:
-        """입력 칸 포커스 → 3D 옆 '변수 도식'으로 바꿔 그 변수를 강조한다."""
-        w = new
-        while w is not None and w is not self:
-            for k, sp in self.spins.items():
-                if w is sp:
-                    self.diagram.set_focus_key(k)
-                    self.view_tabs.setCurrentWidget(self.diagram_view)
-                    return
-            w = w.parentWidget()
+    def diagram_key(self, widget: QWidget) -> str | None:
+        """입력 칸 → 변수 도식 키: 지그·치수 칸(`spins`), 위치 조건의 하중 조건·방향·타점 a·b."""
+        for k, sp in self.spins.items():
+            if widget is sp:
+                return k
+        return self._diagram_widgets.get(id(widget))
 
     def confirm(self) -> bool:
         """[시험 레시피 확정]: 미리보기가 최신이 아니면 생성·검사부터(QThread) 하고, 통과하면 이어서 확정한다.
