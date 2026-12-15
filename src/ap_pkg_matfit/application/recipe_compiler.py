@@ -21,7 +21,7 @@ from ap_pkg_matfit.domain.materials import (
 from ap_pkg_matfit.domain.mesh import MeshSpec
 from ap_pkg_matfit.domain.objectives import ComparisonSet, GatePolicy, ObjectiveSpec, RankEntry
 from ap_pkg_matfit.domain.optimization import SearchSpace
-from ap_pkg_matfit.domain.search_bounds import check_bounds
+from ap_pkg_matfit.domain.search_bounds import check_bounds, limit_side
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -98,6 +98,23 @@ class StagePlan:
     lock_confirmation: Literal["auto", "manual"] = "auto"
 
 
+@dataclass(frozen=True, slots=True)
+class Continuation:
+    """추가 탐색 실행(stage17 B): 이전 실행의 한 fit Stage를 새 범위로 이어서 탐색한다.
+
+    `carried` Stage(앞 Wave 전부 + 같은 Wave의 다른 Stage)는 다시 풀지 않고 이전 실행 결과·Lock을 그대로 가져온다
+    (실행 시작 때 결과 파일을 이 실행 폴더로 복사). `stage_id`의 첫 후보(c0001) = 이전 최선 후보이고, 해석 입력이 같으면
+    이전 해석 결과를 재사용한다."""
+    parent_run_id: str
+    stage_id: str
+    parent_candidate_id: str
+    carried: tuple[tuple[str, str], ...]      # (stage_id, 이전 실행의 result_dir)
+    notes: tuple[str, ...] = ()               # 새 범위 판정(모니터·리포트 "탐색 범위")
+
+    def carried_ids(self) -> frozenset[str]:
+        return frozenset(sid for sid, _d in self.carried)
+
+
 @dataclass(frozen=True, eq=False, slots=True)
 class RunPlan:
     mode: Literal["recipe", "model_only"]
@@ -121,6 +138,8 @@ class RunPlan:
     rig_recipes: tuple[RigRecipe, ...] = ()            # 시험기 레시피 연결("rig") 케이스의 확정 스냅샷(recipe_hash 정렬)
     # GPU 프로필 최적화의 확정 카드 LS-DYNA 검증 프로필(없으면 검증 안 함). 기본값이면 해시에서 빠진다.
     verify_profile: ExecutionProfile | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    # 추가 탐색 실행(stage17 B). 기본값이면 해시에서 빠진다.
+    continuation: Continuation | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
     def plan_hash(self) -> str:
         return content_hash(self)
@@ -132,6 +151,10 @@ class RunPlan:
             if link.plan_field:
                 out.update((r.recipe_hash, r) for r in getattr(self, link.plan_field, ()))
         return out
+
+    def carried_ids(self) -> frozenset[str]:
+        """추가 탐색 실행에서 이전 실행 결과를 그대로 쓰는 Stage(없으면 빈 집합)."""
+        return self.continuation.carried_ids() if self.continuation is not None else frozenset()
 
 
 def _single_code(issues: Sequence[Issue]) -> ErrorCode:
@@ -360,6 +383,7 @@ class RecipeCompiler:
             logs: list[bool] = []
             sources: list[str] = []
             kinds: list[str] = []
+            limited: list[str] = []
             if not st.material_keys:
                 bad(f"{path}.material_keys", "탐색 키가 없다")
             for k in st.material_keys:
@@ -386,8 +410,10 @@ class RecipeCompiler:
                 logs.append(kb.log)
                 sources.append(kb.source)
                 kinds.append(spec.scale_kind)
-                hard_lo.append(float(spec.lower))
-                hard_hi.append(float(spec.upper))
+                # 최적화기가 상자를 옮겨도 넘지 않는 선 = 유효 한계(모델 ∩ 사용자 절대 한계, stage17)
+                hard_lo.append(max(float(spec.lower), float(kb.hard_lower)))
+                hard_hi.append(min(float(spec.upper), float(kb.hard_upper)))
+                limited.append(limit_side(spec, kb))
                 kunits.append(spec.unit)
             if model is not None and len(lower) == len(st.material_keys):
                 base_d = self._project.baseline.as_dict()
@@ -398,7 +424,7 @@ class RecipeCompiler:
                     bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
                                  tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources),
-                                 tuple(kinds) if any(kinds) else ()) \
+                                 tuple(kinds) if any(kinds) else (), tuple(limited) if any(limited) else ()) \
                 if len(lower) == len(st.material_keys) else None
             objective = lookup(lambda: self._catalog.objective(st.objective), f"{path}.objective")
             gate = lookup(lambda: self._catalog.gate(st.gate.profile, st.gate.policy), f"{path}.gate")
