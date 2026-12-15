@@ -15,6 +15,7 @@ import numpy as np
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.domain.chit_spec import (ChitMeshSpec, ChitSpec, ElasticSpec, PcbSpec, PlacementSpec, PlateSpec,
                                             RigRecipeDraft, SupportSpec, TipSpec)
+from ap_pkg_matfit.domain.friction import normalize_friction
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.ui.view_models import quality_text
 
@@ -295,7 +296,9 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
         new_fd = values["contacts.friction_dynamic"]
         fd = (None if new_fd is None else
               fd if fd is not None and _close(new_fd, old["contacts.friction_dynamic"], 3) else float(new_fd))
-    contacts = replace(co, friction=_pick(values, old, "contacts.friction", co.friction), friction_dynamic=fd,
+    fs = _pick(values, old, "contacts.friction", co.friction)
+    _fs, fd, _dc = normalize_friction(fs, fd, co.friction_decay)            # μd = μs → 비움(저장 경로와 같은 규칙)
+    contacts = replace(co, friction=fs, friction_dynamic=fd,
                        friction_decay=_pick(values, old, "contacts.friction_decay", co.friction_decay))
     chit = replace(c, load_type=str(values.get("load_type", c.load_type)),  # type: ignore[arg-type]
                    side=str(values.get("side", c.side)),  # type: ignore[arg-type]

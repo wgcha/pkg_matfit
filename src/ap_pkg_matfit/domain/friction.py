@@ -58,9 +58,17 @@ def friction_fields(fs: float, fd: float | None, dc: float) -> tuple[float, floa
     return float(fs), float(fs if fd is None else fd), float(dc)
 
 
+def normalize_friction(fs: float, fd: float | None, dc: float) -> tuple[float, float | None, float]:
+    """저장 값 정규화: 동적 μd가 정적 μs와 같으면 None(= μs, 저장·해시에서 빠진다). 덱 "fs fd dc" 칸은 그대로다
+    (μd None → μs). 같은 값을 μd에 적어도 해시가 바뀌거나 재확정이 필요해지지 않게 저장 경로가 모두 부른다."""
+    if fd is not None and _num(fd) and _num(fs) and float(fd) == float(fs):
+        return fs, None, dc
+    return fs, fd, dc
+
+
 def is_default(fs: float, fd: float | None, dc: float) -> bool:
     """기본 마찰(μs 0 · μd None · DC 0)인가."""
     return fs == 0.0 and fd is None and dc == 0.0
 
 
-__all__ = ["DEFAULT_FRICTION", "friction_issues", "friction_fields", "is_default"]
+__all__ = ["DEFAULT_FRICTION", "friction_issues", "friction_fields", "normalize_friction", "is_default"]

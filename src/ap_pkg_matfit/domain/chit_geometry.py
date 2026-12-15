@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Sequence
 
@@ -30,7 +31,7 @@ from .chit_spec import (
 )
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
-from .friction import friction_issues
+from .friction import friction_issues, normalize_friction
 from .geometry import (
     Geometry,
     PackageSpec,
@@ -267,6 +268,14 @@ def friction_issues_of(spec: ChitSpec) -> tuple[Issue, ...]:
     """CHIT 접촉 마찰(정적 μs = `contacts.friction`, 동적 μd, 감쇠 DC) 검사 오류·경고(단계 18 D2, path FRICTION_PATH)."""
     c = spec.contacts
     return friction_issues(c.friction, c.friction_dynamic, c.friction_decay, FRICTION_PATH)
+
+
+def normalized_friction(spec: ChitSpec) -> ChitSpec:
+    """저장 경로 정규화(단계 18 D2): 동적 μd가 정적 μs와 같으면 None(= μs). 같은 값을 적어도 해시는 그대로다."""
+    c = spec.contacts
+    _fs, fd, _dc = normalize_friction(c.friction, c.friction_dynamic, c.friction_decay)
+    return spec if fd == c.friction_dynamic else dataclasses.replace(
+        spec, contacts=dataclasses.replace(c, friction_dynamic=fd))
 
 
 def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:

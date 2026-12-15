@@ -839,6 +839,7 @@ def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
 def friction_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     """32 지그↔시편 마찰(단계 18 D2): 두 시험의 지그·치수 탭 마찰 묶음(1280×720, Mock 데모 프로젝트).
     예시 값 μs 0.2 · μd 0.15 · DC 0 → DC 칸이 켜지고 칸 아래 'DC = 0이라 μd를 쓰지 않는다' 경고."""
+    from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QScrollArea
 
     from ap_pkg_matfit.application import project_templates as pt
@@ -867,16 +868,21 @@ def friction_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
         mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
         return mp
 
-    def example(box) -> None:  # noqa: ANN001 - FrictionBox
+    def example(box, above=None) -> None:  # noqa: ANN001 - FrictionBox, above = 위에 함께 보일 칸(왼쪽 끝 맞춤 확인)
         box.fs_spin.setValue(0.2)
         box.fd_spin.setValue(0.15)
         settle(qapp, 0.3)
         sc = box.parentWidget()
         while sc is not None and not isinstance(sc, QScrollArea):   # 지그·치수 탭 스크롤을 마찰 묶음까지
             sc = sc.parentWidget()
-        if sc is not None:                                          # 묶음 제목부터 보이게(뷰보다 크면 위 맞춤)
-            sc.ensureWidgetVisible(box, 8, 8)
-            sc.verticalScrollBar().setValue(box.mapTo(sc.widget(), box.rect().topLeft()).y() - 4)
+        if sc is not None:      # 묶음 제목부터 보이게(뷰보다 크면 위 맞춤). above가 있으면 묶음이 잘리지 않는 만큼 위로
+            holder = sc.widget()
+            top = box.mapTo(holder, QPoint(0, 0)).y() - 4
+            if above is not None:
+                bottom = box.mapTo(holder, QPoint(0, box.height())).y() + 4
+                top = min(top, max(above.mapTo(holder, QPoint(0, 0)).y() - 6, bottom - sc.viewport().height()))
+            sc.horizontalScrollBar().setValue(0)
+            sc.verticalScrollBar().setValue(top)
 
     # 32a 3점굽힘 지그·치수 탭: 지그 치수 묶음 아래 마찰 묶음(μd ≠ μs·DC 0 경고) + 재확정 안내
     bapp = build_app(WORK / "friction_bend", "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(),
@@ -887,11 +893,12 @@ def friction_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
     bend = mp.bend
     bend.show_tab("jig")
-    example(bend.jig_editor.friction["bending.3point@1"])
+    ed = bend.jig_editor
+    example(ed.friction["bending.3point@1"], above=list(ed.spins["bending.3point@1"].values())[-1])
     snap(win, "32a_bend_friction", 1.0)
     win.close()
 
-    # 32b 소형충격 지그·치수 탭: PCB 묶음 아래 마찰 묶음(같은 예시 값)
+    # 32b 소형충격 지그·치수 탭: 세 열(지그·PCB·팁·메쉬) 아래 전체 폭 마찰 묶음(같은 예시 값)
     fx = make_chit_project(WORK / "friction_chit", budget=6, datasets=False)
     win = window(fx.app())
     mp = pkg_page(win)

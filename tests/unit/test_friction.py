@@ -296,3 +296,22 @@ def test_validate_chit_friction_errors_and_warnings():
     # 경고만으로는 조립을 막지 않는다
     s2 = dataclasses.replace(spec, contacts=ContactOptions(friction=0.3, friction_dynamic=0.2))
     build_assembly(b.recipe.rig, b.recipe.rig_parts, s2, pkg)
+
+
+def test_normalize_mu_d_equal_mu_s_to_empty():
+    """저장 경로 정규화: μd = μs → None(덱 칸은 같다), 다르면·비움·NaN은 그대로."""
+    from ap_pkg_matfit.domain.chit_geometry import normalized_friction
+    from ap_pkg_matfit.domain.friction import normalize_friction
+
+    assert normalize_friction(0.2, 0.2, 0.01) == (0.2, None, 0.01)
+    assert normalize_friction(0.0, 0.0, 0.0) == (0.0, None, 0.0)
+    assert normalize_friction(0.2, 0.15, 0.0) == (0.2, 0.15, 0.0)
+    assert normalize_friction(0.2, None, 0.0) == (0.2, None, 0.0)
+    nan = normalize_friction(NAN, NAN, 0.0)
+    assert nan[1] is not None                                   # NaN ≠ NaN: 그대로 두고 검사가 거절한다
+    assert friction_fields(0.2, 0.2, 0.01) == friction_fields(*normalize_friction(0.2, 0.2, 0.01))
+    spec = LC.bundle(LC.deck_configs()["compression_front_alu_cap"]).recipe.chit
+    same = dataclasses.replace(spec, contacts=ContactOptions(friction=0.3, friction_dynamic=0.3))
+    assert normalized_friction(same).contacts == ContactOptions(friction=0.3)
+    other = dataclasses.replace(spec, contacts=ContactOptions(friction=0.3, friction_dynamic=0.2))
+    assert normalized_friction(other) is other

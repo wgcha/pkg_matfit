@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
-                               QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QPushButton, QScrollArea, QSpinBox,
-                               QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QPushButton, QScrollArea,
+                               QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.rig_recipes import snapshot_dir
 from ap_pkg_matfit.application.rig_service import section_force
@@ -245,12 +245,14 @@ class ChitPanel(TestPanelFrame):
         # ---------------------------------------------------------- 지그·치수: 패키지·지그·PCB·팁·메쉬
         self.spins: dict[str, QDoubleSpinBox | QSpinBox] = {}
         self.groups: dict[str, QGroupBox] = {}
-        grid = QHBoxLayout()
-        grid.setSpacing(8)
+        grid = QGridLayout()                    # 1행: 세 열(지그·PCB·팁·메쉬), 2행: 마찰 묶음(앞 두 열 폭)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
         cols = [QVBoxLayout() for _ in range(3)]
-        for c in cols:
+        for i, c in enumerate(cols):
             c.setSpacing(8)
-            grid.addLayout(c, 1)
+            grid.addLayout(c, 0, i)
+            grid.setColumnStretch(i, 1)
         for gk, title, fields in cm.GROUPS:
             box = QGroupBox(title)
             form = QFormLayout(box)
@@ -280,10 +282,12 @@ class ChitPanel(TestPanelFrame):
                 form.addRow(self.tip_mesh_label)
             self.groups[gk] = box
             cols[_GROUP_COLUMN[gk]].addWidget(box)
-        # 지그↔시편 마찰(단계 18 D2, 초안 chit.contacts): 팁↔대상·비접합 층·후면 홈·PCB↔고정구(automatic) 접촉
+        # 지그↔시편 마찰(단계 18 D2, 초안 chit.contacts): 팁↔대상·비접합 층·후면 홈·PCB↔고정구(automatic) 접촉.
+        # 세 열 아래, 앞 두 열 폭 묶음: 열 안에 두면 그 열이 넓어져 1280×720에서 팁 칸이 가로로 더 밀려나고, 세 열 전체
+        # 폭이면 가로 넘침(main부터 있음) 속으로 칸 아래 글 끝이 숨는다
         self.friction = FrictionBox()
         self.friction.edited.connect(self._form_changed)
-        cols[1].addWidget(self.friction)
+        grid.addWidget(self.friction, 1, 0, 1, 2)
         for c in cols:
             c.addStretch(1)
         for c in (self.load_combo, self.side_combo, self.rot_combo, self.tip_mat_combo, self.package_combo):
@@ -307,6 +311,7 @@ class ChitPanel(TestPanelFrame):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
         scroll.setWidget(holder)
+        self.jig_scroll = scroll                # 지그·치수 탭 스크롤(화면 시험이 가로 넘침을 잰다)
         spec_tab = QWidget()
         sl = QVBoxLayout(spec_tab)
         sl.setContentsMargins(0, 8, 0, 0)
@@ -992,7 +997,7 @@ class ChitPanel(TestPanelFrame):
         v["placement.rotation_deg"] = int(self.rot_combo.currentData() or 0)
         v["tip.material"] = self.tip_mat_combo.currentData()
         v["plate.pocket"] = self.pocket_check.isChecked()
-        v.update(zip(cm.FRICTION_KEYS, self.friction.shown()))     # 마찰(표시 값, 원래 값 보존은 apply_values)
+        v.update(zip(cm.FRICTION_KEYS, self.friction.values()))    # 마찰(손대지 않은 칸은 원래 값, μd = μs → 비움)
         return v
 
     def set_value(self, key: str, value: float) -> None:
