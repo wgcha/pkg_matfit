@@ -64,6 +64,7 @@
 - **자동 연결**: `sync_cases`는 condition 방법이 m이고 시편 PKG가 p이며 미연결이거나 같은 조합에 연결된 케이스에 조건 사본을 쓴다(굽힘만). `autolink_combo`는 그 케이스 중 굽힘은 setup_hash ∈ 확정본, CHIT는 condition = m인 것을 `project_service.link_recipe`로 연결한다. 다른 조합에 연결된 케이스는 건드리지 않는다.
 - `set_applies_to`: PKG 존재·ID 규칙 검사, 중복 제거·순서 유지. 빼는 PKG에 그 조합에 연결된 케이스나 그 조건의 케이스가 있으면 INVALID_INPUT(케이스 목록). 해시·확정본은 그대로.
 - **컴파일러**: 연결 ID가 조합이면 조합 PKG ≠ 계획 PKG 또는 ≠ 시편 PKG → 오류(path `cases.<id>.bend_recipe|test_recipe`). condition_id의 조합 ≠ 연결된 조합 → 오류 `cases.<id>.condition_id`. 조합이 아니거나 미연결이면 지금 경고 그대로.
+  계획 PKG ≠ 조합 PKG는 조합 검사(`check_combo_compile`)만 한 번 알린다(연결 검사의 이슈 76 `plan_package_message`는 조합 확정본이면 내지 않는다): 시편 PKG = 계획 PKG면 "이 PKG의 조합(`<m>--<계획 PKG>`)에 연결하세요"(시편 오류는 따로 내지 않음), 아니면 `plan_package_message`(계획 PKG를 조합 PKG로 — 4번 계획 PKG는 연결 케이스의 확정 PKG를 따른다, test-kind §5).
 - 오류 코드: INVALID_INPUT, NOT_FOUND, MESH_INVALID, HASH_MISMATCH, INVALID_STATE. (D3에서 MIGRATION_REQUIRED 추가.)
 
 ## 4. v1→v2 변환(D3, 요약 — D3 착수 때 상세 계약)

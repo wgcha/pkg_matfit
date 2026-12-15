@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.chit_geometry import (
-    NEW_DRAFT_MESH, build_assembly, chit_geometry, default_spec, rig_board_candidate, validate_chit,
+    NEW_DRAFT_MESH, build_assembly, chit_geometry, chit_warnings, default_spec, rig_board_candidate, validate_chit,
 )
 from ap_pkg_matfit.domain.chit_mesh import mesh_chit
 from ap_pkg_matfit.domain.chit_spec import (
@@ -46,7 +46,9 @@ from .recipe_combos import (
     index_methods, index_payload, method_cases, method_changed_reason, method_folder_error, orphan_adopted_message,
     orphan_method_error, pkg_changed_reason, snapshot_method_ids, split_combo, sync_targets, write_index_methods,
 )
-from .recipe_links import CompileScope, LinkEnv, LinkTarget, RecipeLink, link_targets, side_name
+from .recipe_links import (
+    CompileScope, LinkEnv, LinkTarget, RecipeLink, link_targets, plan_package_message, side_name,
+)
 from .rig_service import RigRecord, RigService, rig_json_path
 
 if TYPE_CHECKING:   # project_service가 이 모듈을 실행 시 쓰지 않게(연결은 recipe_links 경유)
@@ -234,6 +236,9 @@ class RigRecipeLink(RecipeLink):
     def load(self, files: ProjectFiles, recipe_id: str, recipe_hash: str) -> RigRecipe:
         return load_recipe(files, recipe_id, recipe_hash)
 
+    def package_of(self, snapshot: Any) -> str | None:
+        return snapshot.package.package_id if snapshot is not None else None
+
     def snapshot_file(self, recipe_id: str, recipe_hash: str) -> str:
         return f"{snapshot_dir(recipe_id, recipe_hash)}/recipe.json"
 
@@ -294,14 +299,20 @@ class RigRecipeLink(RecipeLink):
             bad(rpath, f"케이스 {c.case_id}: 확정 시험 레시피를 쓸 수 없다: {e.message}", code)
             return None
         if package is not None and package_geometry_hash(package) != r.package_geometry_hash:
-            bad(rpath, f"케이스 {c.case_id}: 패키지 {package.package_id} 형상이 시험 레시피 {r.recipe_id} "
-                       f"확정 때와 다르다(레시피 재확정 필요)")
+            if r.package.package_id != package.package_id:     # 다른 PKG를 가리킨다(이슈 76): 재확정이 아니다
+                if not r.method_id:     # 조합 확정본은 조합 검사(check_combo_compile)가 한 번만 알린다(단계 18)
+                    bad(rpath, plan_package_message(c.case_id, r.recipe_id, r.package.package_id, package.package_id))
+            else:
+                bad(rpath, f"케이스 {c.case_id}: 패키지 {package.package_id} 형상이 시험 레시피 {r.recipe_id} "
+                           f"확정 때와 다르다(레시피 재확정 필요)")
         why = rig_config_change(self.rig_config(scope.env, r.rig.rig_id), r.rig)   # 서비스 없으면 None
         if why is not None:
             bad(rpath, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 재확정 필요")
         if c.orientation != r.chit.side:
             bad(rpath, f"케이스 {c.case_id}: 방향(orientation) {side_name(c.orientation)} ≠ 시험 레시피 "
                        f"{r.recipe_id} 방향(side) {side_name(r.chit.side)}")
+        for i in chit_warnings(r.chit, r.package):      # 블록 PKG 전면: 팁이 블록 모서리에 먼저 닿음(단계 16 PR B)
+            warn(f"{rpath}.{i.path}", f"케이스 {c.case_id}: {i.message}")
         rel = rig_json_path(r.rig.rig_id)
         cur = None
         if files.exists(rel):

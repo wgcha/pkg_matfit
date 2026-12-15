@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -243,20 +244,27 @@ def test_compiler_combo_checks(env):
     ra, rb = bend.confirmed(f"bend_m--{A}"), bend.confirmed(f"bend_m--{B}")
     for cid, spec, cond in (("k_plan", "spec_b", "bend_m:front"), ("k_spec", "spec_b", "bend_m:front"),
                             ("k_cond", "spec_pop", "bend_m:front"), ("k_ok", "spec_pop", "bend_m:front"),
-                            ("k_free", "spec_b", None)):
+                            ("k_free", "spec_b", None), ("k_relink", "spec_pop", "bend_m:front")):
         _add(app, CaseSpec(cid, spec, "bending.3point@1", "jig.3pt.std@1", "front", None, "fit", BEND,
                            condition_id=cond))
         _dataset(app, cid)
-    ps.link_recipe("bend", ["k_plan"], rb.recipe_id, rb.recipe_hash)       # 조합 PKG B ≠ 계획 PKG A
+    ps.link_recipe("bend", ["k_plan"], rb.recipe_id, rb.recipe_hash)       # 조합 PKG B ≠ 계획 PKG A(시편 B)
+    ps.link_recipe("bend", ["k_relink"], rb.recipe_id, rb.recipe_hash)     # 조합 PKG B ≠ 계획·시편 PKG A
     ps.link_recipe("bend", ["k_spec", "k_ok"], ra.recipe_id, ra.recipe_hash)   # k_spec: 시편 PKG B ≠ 조합 PKG A
     ps.link_recipe("bend", ["k_cond"], f"bend_m2--{A}")                     # 조건 방법 bend_m ≠ 조합 bend_m2
     rel = "recipes/combo_check.yaml"
-    ps.save_recipe(rel, _RECIPE.replace("@CASES@", "k_plan, k_spec, k_cond, k_ok, k_free"))
+    ps.save_recipe(rel, _RECIPE.replace("@CASES@", "k_plan, k_spec, k_cond, k_ok, k_free, k_relink"))
     issues = app.run_service.validate_recipe(rel)
     errs = {(i.path, i.message) for i in issues if i.severity == "error"}
     paths = {p for p, _ in errs}
-    assert any(p == "cases.k_plan.bend_recipe" and f"조합 bend_m--{B}의 PKG {B} ≠ 레시피 PKG {A}" in msg
-               for p, msg in errs)
+    # 계획 PKG ≠ 조합 PKG는 오류 하나(연결 검사의 이슈 76 안내와 겹치지 않음): 시편이 조합 PKG면 계획 PKG를 바꾸라고
+    plan = [i.message for i in issues if i.severity == "error" and i.path == "cases.k_plan.bend_recipe"]
+    assert len(plan) == 1 and f"시험 레시피 bend_m--{B}는 패키지 {B}로 확정" in plan[0], plan
+    assert f"계획 패키지를 {B}로 바꾸세요" in plan[0] and "다시 확정" not in plan[0] and "연결하세요" not in plan[0]
+    # 시편이 계획 PKG면 그 PKG의 조합에 연결하라고(시편 오류를 따로 내지 않음)
+    relink = [i.message for i in issues if i.severity == "error" and i.path == "cases.k_relink.bend_recipe"]
+    assert len(relink) == 1 and f"≠ 계획·시편 spec_pop의 PKG {A}" in relink[0], relink
+    assert f"이 PKG의 조합(bend_m--{A})에 연결하세요" in relink[0] and "계획 패키지를" not in relink[0]
     assert any(p == "cases.k_spec.bend_recipe" and f"≠ 시편 spec_b의 PKG {B}" in msg for p, msg in errs)
     assert any(p == "cases.k_cond.condition_id" and f"≠ 연결된 조합 bend_m2--{A}" in msg for p, msg in errs)
     assert not any(p.startswith("cases.k_ok.") for p in paths)
@@ -270,6 +278,44 @@ def test_compiler_combo_checks(env):
     assert any(p == "bend.recipe_unlinked" for p, _ in free)
     assert any(p == "stages[0].cases[1]" and f"패키지 {B}" in m for p, m in free)   # 시편 PKG ≠ 레시피 PKG 경고
     assert not any("k_ok" in i.message for i in issues)
+
+
+def test_compiler_combo_plan_package_follows_combo_chit(env):
+    """PR 78(이슈 76) × 조합(CHIT): 조합 연결 케이스의 계획 PKG ≠ 조합 PKG는 `.test_recipe` 오류 하나(연결 검사의
+    '계획 PKG를 바꾸라'와 조합 검사의 '다른 조합에 연결하라'가 겹치거나 엇갈리지 않음).
+    4번 계획 PKG는 조합 PKG를 따른다."""
+    fx, app = env
+    links, ps = app.recipe_links, app.project_service
+    _add(app, links.case_for_condition("rig", "chit_m", "c_b", "spec_b"))
+    _add(app, links.case_for_condition("rig", "chit_m", "c_a", "spec_pop"))
+    assert [r.error for r in links.confirm_combos("rig", "chit_m", [A, B])] == [None, None]
+    m = ps.load()
+    assert (m.case("c_b").test_recipe_id, m.case("c_a").test_recipe_id) == (f"chit_m--{B}", f"chit_m--{A}")
+    assert links.plan_package(["c_b"]).package_id == B             # 계획 PKG는 조합 PKG를 따른다(이슈 76)
+    text = (fx.root / fx.recipe_path).read_text(encoding="utf-8")
+    assert f"package: {A}" in text
+    rel = "recipes/combo_plan.yaml"
+
+    def errors(cases: str, plan: str = A) -> list[tuple[str, str]]:
+        ps.save_recipe(rel, re.sub(r"cases: \[[^\]]*\]", f"cases: [{cases}]", text)
+                       .replace(f"package: {A}", f"package: {plan}"))
+        return [(i.path, i.message) for i in app.run_service.validate_recipe(rel)
+                if i.severity == "error" and i.path.startswith(("cases.c_a.", "cases.c_b."))]
+
+    # 시편·조합 PKG B, 계획 PKG A → 계획 PKG를 B로 바꾸라는 오류 하나
+    [(path, msg)] = errors("c_b")
+    assert path == "cases.c_b.test_recipe"
+    assert f"시험 레시피 chit_m--{B}는 패키지 {B}로 확정" in msg and f"계획 패키지를 {B}로 바꾸세요" in msg
+    assert "재확정" not in msg and "연결하세요" not in msg
+    assert errors("c_b", plan=B) == []                               # 계획 PKG를 맞추면 통과
+    # 시편·계획 PKG A인데 조합 B에 연결 → 그 PKG의 조합에 연결하라는 오류 하나(+ 조건 조합 불일치)
+    rb = app.rig_recipes.confirmed(f"chit_m--{B}")
+    ps.link_rig_recipe(["c_a"], rb.recipe_id, rb.recipe_hash)
+    errs = errors("c_a")
+    recipe = [msg for p, msg in errs if p == "cases.c_a.test_recipe"]
+    assert len(recipe) == 1 and f"≠ 계획·시편 spec_pop의 PKG {A}" in recipe[0], errs
+    assert f"이 PKG의 조합(chit_m--{A})에 연결하세요" in recipe[0] and "계획 패키지를" not in recipe[0]
+    assert {p for p, _ in errs} == {"cases.c_a.test_recipe", "cases.c_a.condition_id"}
 
 
 # ---------------------------------------------------------------- 6. S9·적용 PKG·삭제

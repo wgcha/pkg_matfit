@@ -19,7 +19,9 @@ if TYPE_CHECKING:   # chit_spec이 이 모듈(PackageSpec)을 import하므로 �
 _MATERIAL_RE = re.compile(r"^[a-z0-9_]+$")
 
 MaterialMode = Literal["auto", "elastic", "plastic", "plastic_erosion"]
-MATERIAL_MODES: tuple[str, ...] = ("auto", "elastic", "plastic", "plastic_erosion")
+# 층 입력으로 받는 모드. 유효 모드(`material_cards.effective_material_modes`)에는 원본 재료카드 "card"가 더 있다(단계 18).
+LAYER_MATERIAL_MODES: tuple[str, ...] = ("auto", "elastic", "plastic", "plastic_erosion")
+MATERIAL_MODES: tuple[str, ...] = (*LAYER_MATERIAL_MODES, "card")
 MAX_LAYERS: int = 10
 # 다단 블록(단계 16): 블록 수·PKG 전체 층 수 한도, 블록 이름 형식, 평면 비교 허용차
 MAX_BLOCKS: int = 4
@@ -27,7 +29,7 @@ MAX_TOTAL_LAYERS: int = 40
 _BLOCK_NAME_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 _BLOCK_TOL = 1e-9
 _PUNCH_Z_TOL = 1e-6          # 4점 두 가압 원통 중심 z 차이 한도(mm)
-BLOCK_BEND_TESTS_MSG = "블록 적층 PKG는 3점·4점굽힘에서만 지원한다"
+BLOCK_BEND_TESTS_MSG = "블록 PKG는 3점·4점굽힘과 CHIT 충격에서만 지원한다"     # 간이 충격 등 그 밖 시험 거절
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,7 +210,7 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
             bad(f"package.layers[{i}].thickness_mm", "두께는 양수여야 한다")
         if not isinstance(la.material, str) or not _MATERIAL_RE.match(la.material):
             bad(f"package.layers[{i}].material", f"재료 키 형식 오류: {la.material!r}")
-        if la.material_model not in MATERIAL_MODES:
+        if la.material_model not in LAYER_MATERIAL_MODES:
             bad(f"package.layers[{i}].material_model", f"알 수 없는 재료 모드: {la.material_model!r}")
     kind = getattr(pkg, "kind", "layered")
     if kind == "imported":
@@ -349,7 +351,7 @@ def material_modes(pkg: PackageSpec) -> tuple[tuple[str, MaterialMode], ...]:
     issues: list[Issue] = []
     for i, la in enumerate(pkg.layers):
         path = f"package.layers[{i}].material_model"
-        if la.material_model not in MATERIAL_MODES:
+        if la.material_model not in LAYER_MATERIAL_MODES:
             issues.append(Issue(ErrorCode.INVALID_INPUT, path,
                                 f"알 수 없는 재료 모드: {la.material_model!r}"))
             continue

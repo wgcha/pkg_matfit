@@ -656,20 +656,16 @@ def test_no_block_payload_has_no_block_keys():
     assert set(d["geometry"]) == {"layers", "layer_z", "length_mm", "width_mm", "flexure"}
 
 
-# ---------------------------------------------------------------- §6 소형충격 거절
+# ---------------------------------------------------------------- §6 소형충격: PR B에서 허용(stage16b §8-6)
 
-def test_chit_rejects_block_packages():
+def test_chit_accepts_block_packages():
     from chit_q2_helpers import fixed_parts, rig
 
-    from ap_pkg_matfit.domain.chit_geometry import (
-        BLOCK_CHIT_UNSUPPORTED_MSG, build_assembly, default_spec, validate_chit,
-    )
+    from ap_pkg_matfit.domain.chit_geometry import build_assembly, default_spec, validate_chit
     parts, cfg = rig()
     spec = default_spec(parts, cfg, "compression", "rear")
     p = PackageSpec("pk", 14.0, 14.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc", block=1)),
                     blocks=(Block("base", 14.0, 14.0), Block("top", 6.0, 6.0, 0)))
-    issues = validate_chit(spec, p)
-    assert any(i.path == "package.blocks" and i.message == BLOCK_CHIT_UNSUPPORTED_MSG for i in issues)
-    with pytest.raises(MatfitError) as e:
-        build_assembly(cfg, fixed_parts(parts, cfg), spec, p)
-    assert e.value.code == ErrorCode.INVALID_INPUT and e.value.message == BLOCK_CHIT_UNSUPPORTED_MSG
+    assert validate_chit(spec, p) == ()
+    asm = build_assembly(cfg, fixed_parts(parts, cfg), spec, p)
+    assert [b.name for b in asm.blocks] == ["base", "top"]

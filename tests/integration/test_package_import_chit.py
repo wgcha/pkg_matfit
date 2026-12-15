@@ -217,3 +217,90 @@ def test_mock_stiffness_follows_linked_e(chit):
         c = payload_curves(mock_response(sc, r), synthetic=True)["force_time"]
         peaks.append(float(np.max(c.y)))
     assert peaks[1] > peaks[0]
+
+
+# ---------------------------------------------------------------- 두께 방향이 z가 아닌 모델(후면 압축 홈)
+
+def test_x_normal_model_gets_thickness_mount_and_rear_groove(chit):
+    """충격 축 x 시험기 모델에서 잘라 온 것처럼 두께 방향이 x인 .k: 장착면 자동 = 두께 축(솔더볼 쪽 −x),
+    배치 뒤 외곽 10 × 10 × 1.35 → 후면 압축 홈(깊이 = 높이)이 받침판 안에 생기고 확정된다.
+    예전 규칙(−z 우선)은 옆면을 장착면으로 잡아 높이 10 mm → '받침판 두께보다 크다'로 막혔다."""
+    app = chit.app()
+    pkg = app.packages.import_package(synthetic_package_bytes("a", bottom_face="-x"), "pkg_imp_x", name="x.k")
+    imp = pkg.imported
+    assert imp.mount == imp.mount_auto == "-x"
+    assert (pkg.length_mm, pkg.width_mm, imp.height_mm) == pytest.approx((10.0, 10.0, 1.35))
+    r = _confirm(app, rid="imp_rear_x", pkg="pkg_imp_x")
+    assert all(c.passed for c in r.mesh_checks)
+
+
+def test_side_mounted_package_error_points_to_mount_face(chit):
+    """예전에 옆면으로 잡힌 채 저장된 패키지: 오류가 두께 값·필요 두께와 함께 PKG 탭 장착면을 가리킨다.
+    다시 가져오면(자동이었던 장착면만) 새 판정으로 바뀌고, 사용자가 고른 장착면은 유지된다."""
+    app = chit.app()
+    data = synthetic_package_bytes("a", bottom_face="-x")
+    pkg = app.packages.import_package(data, "pkg_side", name="x.k")
+    side = app.packages.set_mount("pkg_side", "-z")              # 옆면(예전 자동 판정 재현)
+    app.project_service.update_package(dataclasses.replace(
+        side, imported=dataclasses.replace(side.imported, mount_auto="-z")))
+    assert app.project_service.load().package("pkg_side").imported.height_mm == pytest.approx(10.0)
+    svc = app.rig_recipes
+    with pytest.raises(MatfitError) as e:
+        svc.generate(svc.new_draft("imp_side", "chit_standin", "pkg_side", "compression", "rear"))
+    msg = next(i.message for i in e.value.issues if i.path == "chit.plate.thickness_mm")
+    assert "받침판 두께 7 mm" in msg and "10.0001 mm보다 크게" in msg
+    assert "장착면이 옆면" in msg and "PKG 탭" in msg
+    again = app.packages.import_package(data, "pkg_side", name="x.k")
+    assert again.imported.mount == "-x" and again.imported.height_mm == pytest.approx(1.35)
+    app.packages.set_mount("pkg_side", "+x")                     # 사용자가 고른 면은 다시 가져와도 유지
+    assert app.packages.import_package(data, "pkg_side", name="x.k").imported.mount == "+x"
+    assert pkg.imported.mount == "-x"
+
+
+# ---------------------------------------------------------------- 이슈 76: 계획 PKG ≠ 레시피 확정 PKG
+
+def _recipe_errors(app, rel):
+    return [i for i in app.run_service.validate_recipe(rel, None)
+            if i.severity == "error" and i.path.endswith(".test_recipe")]
+
+
+def test_plan_package_differs_from_recipe_package_issue76(chit):
+    """가져온 PKG로 시험 레시피를 확정·연결했는데 계획(project_inputs.package)은 템플릿 PKG(pkg_pop) 그대로면
+    '형상이 달라졌다(재확정)'가 아니라 '다른 PKG로 확정됐다 — 계획 PKG를 바꾸라'로 막는다. 2단계 재확정 표시는 없다."""
+    app = chit.app()
+    _import(app)
+    r = _confirm(app)
+    app.project_service.link_rig_recipe(["chit_25", "chit_32"], r.recipe_id, r.recipe_hash)
+    assert app.recipe_links.stale_cases("rig") == ()                  # 2단계: 레시피 자기 PKG와 비교 → 문제 없음
+    errs = _recipe_errors(app, chit.recipe_path)
+    assert [i.path for i in errs] == ["cases.chit_25.test_recipe", "cases.chit_32.test_recipe"]
+    for i in errs:
+        assert "pkg_imp_a로 확정" in i.message and "pkg_pop" in i.message and "재확정" not in i.message
+    pick = app.recipe_links.plan_package(["chit_25", "chit_32"])
+    assert pick.package_id == "pkg_imp_a" and not pick.conflict
+    assert dict(pick.cases) == {"pkg_imp_a": ("chit_25", "chit_32")}
+    # 계획 PKG를 맞추면 통과
+    text = (chit.root / chit.recipe_path).read_text(encoding="utf-8")
+    (chit.root / chit.recipe_path).write_text(text.replace("package: pkg_pop", "package: pkg_imp_a"),
+                                             encoding="utf-8", newline="\n")
+    assert _recipe_errors(app, chit.recipe_path) == []
+    # 같은 PKG의 형상이 확정 뒤 바뀐 경우는 예전처럼 재확정 안내
+    app.packages.set_placement("pkg_imp_a", ImportedPlacement(0, 0.5, 0.0))
+    errs = _recipe_errors(app, chit.recipe_path)
+    assert errs and all("형상이 시험 레시피 imp_rear 확정 때와 다르다(레시피 재확정 필요)" in i.message for i in errs)
+
+
+def test_plan_package_conflict_and_unlinked(chit):
+    """Stage 케이스가 서로 다른 PKG로 확정한 레시피에 연결되면 conflict(맞출 PKG 없음). 고른 케이스만 본다."""
+    app = chit.app()
+    _import(app)
+    r = _confirm(app)
+    rp = _confirm(app, rid="pop_rear", pkg="pkg_pop")
+    app.project_service.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    app.project_service.link_rig_recipe(["chit_32"], rp.recipe_id, rp.recipe_hash)
+    pick = app.recipe_links.plan_package(["chit_25", "chit_32"])
+    assert pick.conflict and pick.package_id is None
+    assert dict(pick.cases) == {"pkg_imp_a": ("chit_25",), "pkg_pop": ("chit_32",)}
+    assert app.recipe_links.plan_package(["chit_25"]).package_id == "pkg_imp_a"
+    assert app.recipe_links.plan_package(["chit_32"]).package_id == "pkg_pop"
+    assert app.recipe_links.plan_package([]).package_id is None       # 연결 케이스 없음: 맞추지 않는다

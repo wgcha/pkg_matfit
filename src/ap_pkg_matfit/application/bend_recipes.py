@@ -38,7 +38,7 @@ from .recipe_combos import (
     method_changed_reason, method_folder_error, orphan_adopted_message, pkg_changed_reason, snapshot_method_ids,
     split_combo, sync_targets, write_index_methods,
 )
-from .recipe_links import CompileScope, LinkEnv, RecipeLink, side_name
+from .recipe_links import CompileScope, LinkEnv, RecipeLink, plan_package_message, side_name
 from .registry import Registry
 
 # 다단 블록 PKG(블록 2개 이상) 굽힘 케이스 경고(단계 16 §6)
@@ -377,6 +377,11 @@ class BendRecipeLink(RecipeLink):
         why = mismatch(reg, r, c, package, scope.mesh)
         if why is not None:
             msg = f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id}@{r.recipe_hash[:8]} 다시 확정 필요"
+            if package is not None and r.package_id != package.package_id \
+                    and package_geometry_hash(package) != r.package_geometry_hash:
+                if r.method_id:     # 조합 확정본: 계획 PKG ≠ 조합 PKG는 조합 검사(check_combo_compile)가 한 번만 알린다
+                    return None
+                msg = plan_package_message(c.case_id, r.recipe_id, r.package_id, package.package_id)   # 이슈 76
             if scope.mode == "recipe":
                 bad(rpath, msg)
             else:                   # [모델 생성]은 조건을 고친 뒤 다시 확정하기 전 단계라 막지 않는다

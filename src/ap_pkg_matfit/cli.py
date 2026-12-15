@@ -13,7 +13,8 @@ from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.ports import CardMeta, ImportSpec, MaterialQuery
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
-from ap_pkg_matfit.bootstrap import App, build_app
+from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app, build_material_cards
+from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import to_jsonable
@@ -446,6 +447,102 @@ def _cmd_package_place(args: argparse.Namespace, out: _Out) -> int:
     return 0
 
 
+# ------------------------------------------------------------------ 재료카드(단계 18)
+
+def _card_library(args: argparse.Namespace) -> Any:
+    lib = getattr(args, "library", None)
+    return build_material_cards(Path(lib).resolve() if lib else None)
+
+
+def _picks(items: Sequence[str]) -> dict[int, str]:
+    out: dict[int, str] = {}
+    for item in items:
+        mid, _, name = item.partition("=")
+        try:
+            out[int(mid.strip())] = name.strip()
+        except ValueError as e:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"--pick 형식은 MID 또는 MID=이름: {item!r}") from e
+    return out
+
+
+def _entry_line(e: Any) -> str:
+    flag = " (숨김)" if e.hidden else ""
+    return f"{e.card_id}\t{e.kind}\t{e.mode or '-'}\t{e.keyword}\tMID {e.source_mid}\t{e.name}{flag}"
+
+
+def _cmd_cards_import(args: argparse.Namespace, out: _Out) -> int:
+    lib = _card_library(args)
+    path = Path(args.path).resolve()
+    if args.dry_run:
+        cands = lib.preview(path, args.unit_system)
+        lines = []
+        for c in cands:
+            have = f" (이미 있음 {c.existing_card_id})" if c.existing_card_id else ""
+            lines.append(f"MID {c.source_mid}\t{c.status}\t{c.keyword}\t{c.title or '-'}\t{c.default_name}"
+                         f"\t{c.card_id or '-'}{have}")
+            lines += [f"  묶음: {b}" for b in c.bundle] + [f"  이유: {r}" for r in c.reasons]
+        out.emit(list(cands), lines or ["(재료 없음)"])
+        return 0
+    entries = lib.commit(path, args.unit_system, _picks(args.pick) if args.pick else None)
+    out.emit([e.as_json() for e in entries],
+             [f"재료카드 등록: {len(entries)}개"] + [_entry_line(e) for e in entries])
+    return 0
+
+
+def _cmd_cards_list(args: argparse.Namespace, out: _Out) -> int:
+    entries = _card_library(args).list(include_hidden=args.all)
+    out.emit([e.as_json() for e in entries], [_entry_line(e) for e in entries] or ["(카드 없음)"])
+    return 0
+
+
+def _cmd_cards_show(args: argparse.Namespace, out: _Out) -> int:
+    lib = _card_library(args)
+    e = lib.get(args.card_id)
+    text = lib.card_text(args.card_id)
+    lines = [_entry_line(e), f"원본 파일: {e.source_file}", f"단위계: {e.unit_system}",
+             f"가져온 시각: {e.imported_utc}"]
+    lines += [f"  값 {k} = {v:.10g}" for k, v in e.values] + [f"  추정 {k} = {v:.6g}" for k, v in e.hint]
+    lines += [f"  곡선·표: {list(e.curves)}"] if e.curves else []
+    lines += [f"  이유: {r}" for r in e.reasons] + ([f"메모: {e.notes}"] if e.notes else []) + ["", text.rstrip("\n")]
+    out.emit({"card": e.as_json(), "card_k": text}, lines)
+    return 0
+
+
+def _cmd_cards_rename(args: argparse.Namespace, out: _Out) -> int:
+    e = _card_library(args).rename(args.card_id, args.name)
+    out.emit(e.as_json(), f"이름 변경: {e.card_id} → {e.name}")
+    return 0
+
+
+def _cmd_cards_hide(args: argparse.Namespace, out: _Out) -> int:
+    e = _card_library(args).hide(args.card_id)
+    out.emit(e.as_json(), f"목록에서 뺌: {e.card_id} ({e.name})")
+    return 0
+
+
+def _material_app(args: argparse.Namespace) -> App:
+    lib = getattr(args, "library", None)
+    return build_app(_project_root(args), args.profile,
+                     AppOverrides(library_root=Path(lib).resolve() if lib else None))
+
+
+def _cmd_material_apply(args: argparse.Namespace, out: _Out) -> int:
+    ps = _material_app(args).project_service
+    m = ps.apply_material_card(args.material, args.card_id)
+    lk = m.card_link(args.material)
+    vals = sorted((k, v) for k, v in m.baseline.values if k.partition(".")[0] == args.material)
+    out.emit({"link": lk, "baseline": dict(vals)},
+             [f"재료카드 적용: {args.material} ← {args.card_id} ({lk.kind if lk else '-'})"]
+             + [f"  {k} = {v:.10g}" for k, v in vals])
+    return 0
+
+
+def _cmd_material_unlink(args: argparse.Namespace, out: _Out) -> int:
+    _material_app(args).project_service.clear_material_card(args.material)
+    out.emit({"material": args.material, "unlinked": True}, f"재료카드 연결 해제: {args.material}")
+    return 0
+
+
 def _cmd_gui(args: argparse.Namespace, out: _Out) -> int:
     from ap_pkg_matfit.ui.__main__ import main as gui_main  # PySide6는 선택 의존성이라 지연 import
 
@@ -587,6 +684,38 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--rotation", type=int, default=None, choices=[0, 90, 180, 270])
     sp.add_argument("--offset-x", type=float, default=None)
     sp.add_argument("--offset-y", type=float, default=None)
+
+    cards = group("cards", "재료카드 라이브러리(전역, 단계 18)")
+
+    def card_leaf(name: str, func: Callable[..., int], help_: str) -> argparse.ArgumentParser:
+        sp = leaf(cards, name, func, help_)
+        sp.add_argument("--library", default=None, help="전역 라이브러리 루트(기본: AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더)")
+        return sp
+
+    sp = card_leaf("import", _cmd_cards_import, ".k 파일을 재료마다 카드로 가져오기(--dry-run = 미리보기)")
+    sp.add_argument("path")
+    sp.add_argument("--unit-system", default=U.REQUIRED_UNIT_SYSTEM)
+    sp.add_argument("--pick", action="append", default=None, metavar="MID[=이름]",
+                    help="등록할 MID(여러 번). 없으면 등록 가능한 것 전부")
+    sp.add_argument("--dry-run", action="store_true")
+    sp = card_leaf("list", _cmd_cards_list, "카드 목록")
+    sp.add_argument("--all", action="store_true", help="숨긴 카드도")
+    sp = card_leaf("show", _cmd_cards_show, "카드 내용")
+    sp.add_argument("card_id")
+    sp = card_leaf("rename", _cmd_cards_rename, "카드 이름 바꾸기")
+    sp.add_argument("card_id")
+    sp.add_argument("name")
+    sp = card_leaf("hide", _cmd_cards_hide, "카드를 목록에서 빼기(삭제)")
+    sp.add_argument("card_id")
+
+    mat = group("material", "PKG 재료 ↔ 재료카드")
+    sp = leaf(mat, "apply", _cmd_material_apply, "재료 키에 카드 적용(그 재료 기준값을 카드 값으로 교체)")
+    sp.add_argument("material")
+    sp.add_argument("card_id")
+    sp.add_argument("--library", default=None)
+    sp = leaf(mat, "unlink", _cmd_material_unlink, "재료 키의 카드 연결 해제(기준값 유지)")
+    sp.add_argument("material")
+    sp.add_argument("--library", default=None)
 
     leaf(top, "gui", _cmd_gui, "GUI 실행")
     return parser

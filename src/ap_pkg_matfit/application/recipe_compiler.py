@@ -8,15 +8,15 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
-from ap_pkg_matfit.domain.chit_geometry import BLOCK_CHIT_UNSUPPORTED_MSG
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    BLOCK_BEND_TESTS_MSG, IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes,
+    BLOCK_BEND_TESTS_MSG, IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
+from ap_pkg_matfit.domain.material_cards import effective_material_modes
 from ap_pkg_matfit.domain.materials import (
-    LockedMaterialSet, MaterialModel, ParameterSet, check_key_overlap, verify_lock,
+    LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
 )
 from ap_pkg_matfit.domain.mesh import MeshSpec
 from ap_pkg_matfit.domain.objectives import ComparisonSet, GatePolicy, ObjectiveSpec, RankEntry
@@ -26,6 +26,7 @@ from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
+from .material_card_library import read_project_card
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts
 from .bend_recipes import BLOCK_BEND_WARNING  # noqa: F401 - 예전 경로(recipe_compiler.BLOCK_BEND_WARNING) 유지
@@ -34,6 +35,8 @@ from .recipe_links import RECIPE_LINKS, CompileScope, LinkEnv, link_for
 from .registry import Registry
 
 VALIDATION_STAGE_ID = "validation"
+# 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
+BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`)
 ROLE_SET_PREFIX = "role."
 # 역할 기반 검증의 비교 지표는 시험 종류별(TestKind.role_metric: 굽힘 최대 하중, 충격 최대 힘). 높을수록 우세, 동률 허용 3 %.
@@ -140,6 +143,8 @@ class RunPlan:
     verify_profile: ExecutionProfile | None = field(default=None, metadata={OMIT_DEFAULT: True})
     # 추가 탐색 실행(stage17 B). 기본값이면 해시에서 빠진다.
     continuation: Continuation | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    # 원본 재료카드(단계 18): 컴파일 때 프로젝트 사본을 읽어 넣는다(재료 키 정렬). 비면 해시에서 빠진다.
+    raw_cards: tuple[RawMaterialCard, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     def plan_hash(self) -> str:
         return content_hash(self)
@@ -218,11 +223,29 @@ class RecipeCompiler:
         modes: tuple[tuple[str, str], ...] = ()
         if package is not None:
             try:
-                modes = tuple(material_modes(package))
+                modes = tuple(effective_material_modes(package, self._project.material_cards))
             except MatfitError as e:
                 for i in e.issues or (Issue(e.code, "package", e.message),):
                     bad(i.path, i.message, i.code)
         mode_of = dict(modes)
+        # 재료카드(단계 18): 프로젝트 사본 확인, 원본 카드는 계획에 싣는다. 원본 카드 재료 → 카드 이름(탐색 금지 안내)
+        raw_cards: list[RawMaterialCard] = []
+        raw_names: dict[str, str] = {}
+        for lk in self._project.material_cards:
+            if lk.material not in materials:
+                continue
+            try:
+                entry, text = read_project_card(self._files, lk.card_id, lk.sha256)
+            except MatfitError as e:
+                bad(f"material_cards.{lk.material}", e.message, e.code)
+                continue
+            if lk.kind == "raw":
+                raw_cards.append(entry.raw_card(lk.material, text))
+                raw_names[lk.material] = entry.name
+
+        def raw_key(k: str) -> str:
+            name = raw_names.get(k.partition(".")[0])
+            return "" if name is None else f"{k}: 원본 카드 고정({name}) — 탐색·Lock 키로 쓸 수 없다(연결 해제 후 입력)"
         base_keys = set(self._project.baseline.as_dict())
         for mat, md in modes:
             if (md in ("plastic", "plastic_erosion") and f"{mat}.sigma_y" not in base_keys
@@ -268,10 +291,9 @@ class RecipeCompiler:
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
             if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
                 bad("package.kind", f"케이스 {c.case_id}({c.test_id}): {IMPORTED_UNSUPPORTED_MSG}")
-            if package is not None and package.blocks and (link is None or link.kind != "bend"):
-                # 다단 블록 PKG는 굽힘(연결 종류 bend)만 지원: 시험기 레시피(rig, CHIT)는 전용 문구, 그 밖은 굽힘 전용 안내
-                why = BLOCK_CHIT_UNSUPPORTED_MSG if link is not None and link.kind == "rig" else BLOCK_BEND_TESTS_MSG
-                bad("package.blocks", f"케이스 {c.case_id}({c.test_id}): {why}")
+            if package is not None and package.blocks and (link is None or link.kind not in BLOCK_LINK_KINDS):
+                # 다단 블록 PKG는 굽힘(연결 종류 bend)과 CHIT(rig)만 지원(단계 16 PR B): 그 밖(간이 충격 등)은 거절
+                bad("package.blocks", f"케이스 {c.case_id}({c.test_id}): {BLOCK_BEND_TESTS_MSG}")
             for i in reg.get("test", c.test_id).validate(c):  # type: ignore[attr-defined]
                 bad(f"{path}.{i.path}", i.message, i.code)
             if model is not None and profile.solver_ref in reg.refs("solver"):
@@ -349,6 +371,9 @@ class RecipeCompiler:
                             raw = self._files.read_bytes(rel, sha)
                             lock = LockedMaterialSet.from_json(json.loads(raw))
                             lock_keys = lock.keys
+                            for k in lock_keys:
+                                if raw_key(k):
+                                    bad(f"{path}.lock_from", raw_key(k))
                             if model is not None:
                                 lock_issues = verify_lock(lock, model, dict(units))
                                 for i in lock_issues:
@@ -388,6 +413,9 @@ class RecipeCompiler:
                 bad(f"{path}.material_keys", "탐색 키가 없다")
             for k in st.material_keys:
                 mat, _, name = k.partition(".")
+                if raw_key(k):
+                    bad(f"{path}.material_keys", raw_key(k))
+                    continue
                 if mode_of.get(mat) == "elastic":
                     bad(f"{path}.material_keys", f"elastic 모드 재료의 키는 탐색할 수 없다: {k}")
                 spec = specs.get(name)
@@ -569,5 +597,6 @@ class RecipeCompiler:
             stages=tuple(stages), comparison_sets=tuple(comparison_sets),
             validation_required=validation_required, publish=recipe.publish,
             plugin_refs=tuple(sorted(plugin_refs)), app_build=APP_BUILD, material_modes=modes,
+            raw_cards=tuple(sorted(raw_cards, key=lambda c: c.material)),
             **snapshots,  # type: ignore[arg-type]
         )

@@ -363,18 +363,26 @@ def linked_combo(files: "ProjectFiles", link: "RecipeLink", case: CaseSpec) -> t
 def check_combo_compile(scope: "CompileScope", link: "RecipeLink", case: CaseSpec,
                         combo: tuple[str, str, str] | None, spec_pkg: str | None) -> None:
     """조합 연결 케이스: 조합 PKG ≠ 계획 PKG 또는 ≠ 시편 PKG → 오류(path `cases.<id>.bend_recipe|test_recipe`),
-    condition_id의 조합 ≠ 연결된 조합 → 오류(`cases.<id>.condition_id`). 조합이 아니거나 미연결이면 아무것도 하지 않는다."""
+    condition_id의 조합 ≠ 연결된 조합 → 오류(`cases.<id>.condition_id`). 조합이 아니거나 미연결이면 아무것도 하지 않는다.
+    계획 PKG ≠ 조합 PKG는 여기서만 알린다(연결 검사 `check_compile`은 조합 확정본이면 이슈 76 안내를 내지 않는다):
+    시편 PKG도 계획 PKG와 같으면 연결이 틀렸으니 그 PKG의 조합에 연결하라고, 아니면 계획 PKG를 조합 PKG로 바꾸라고
+    (이슈 76 `plan_package_message`: 4번 계획 PKG는 연결 케이스의 확정 PKG를 따른다) 한 번만 알린다."""
+    from .recipe_links import plan_package_message    # recipe_links가 이 모듈을 import한다(순환 피함)
+
     if combo is None:
         return
     rid, m, p = combo
     cid = case.case_id
     field = link.id_field[:-3] if link.id_field.endswith("_id") else link.id_field
     rpath = f"cases.{cid}.{field}"
-    package = scope.package
-    if package is not None and package.package_id != p:
-        scope.bad(rpath, f"케이스 {cid}: 조합 {rid}의 PKG {p} ≠ 레시피 PKG {package.package_id} — "
-                         f"이 PKG의 조합({m}{COMBO_SEP}{package.package_id})에 연결하세요")
-    if spec_pkg is not None and spec_pkg != p:
+    plan = scope.package.package_id if scope.package is not None else None
+    if plan is not None and plan != p:
+        if spec_pkg == plan:        # 계획·시편은 같은 PKG인데 다른 PKG의 조합에 연결했다
+            scope.bad(rpath, f"케이스 {cid}: 조합 {rid}의 PKG {p} ≠ 계획·시편 {case.specimen_id}의 PKG {plan} — "
+                             f"이 PKG의 조합({m}{COMBO_SEP}{plan})에 연결하세요")
+        else:                       # 계획 PKG가 조합 PKG를 따르지 않았다(이슈 76)
+            scope.bad(rpath, plan_package_message(cid, rid, p, plan))
+    if spec_pkg is not None and spec_pkg != p and spec_pkg != plan:
         scope.bad(rpath, f"케이스 {cid}: 조합 {rid}의 PKG {p} ≠ 시편 {case.specimen_id}의 PKG {spec_pkg}")
     if case.condition_id:
         mine = f"{condition_method(case.condition_id)}{COMBO_SEP}{spec_pkg}" if spec_pkg is not None else None

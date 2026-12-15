@@ -79,6 +79,7 @@
 | `check_compile(scope, case, path)` | 컴파일 오류·경고(`scope.bad`/`warn`), `builds_model`이면 플랜에 실을 스냅샷 |
 | `build_model`, `card_context`, `preview_scene` | 스냅샷으로 형상·메쉬 조립, 재료 카드 MID 기저, 모델 미리보기 장면 |
 | `initial_gap`, `for_package` | 종료 시간 공식의 초기 간극(None = 지그 표준), S9 설계안별 패키지 스냅샷 파생 |
+| `package_of(snapshot)` | 스냅샷이 쓴 패키지 ID(기본 `snapshot.package_id`, 시험기 `snapshot.package.package_id`) — 4번 계획 PKG 맞춤 |
 | `new_case_orientation`, `autolink_new_case` | 3번 새 케이스 기본 방향, 확정본이 하나면 바로 연결 |
 | `snapshot_file`, `summary` | 2단계 확정 목록 한 줄: 확정 시각을 읽을 스냅샷 파일(None = '-'), 조건 글(기본 "n개", 굽힘 "2개(전면·후면)", 시험기 "압축 · 후면") |
 
@@ -105,7 +106,16 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 `LinkEnv(files, registry, project, services)`의 `services`는 연결 종류 → 그 종류의 확정 서비스(bootstrap이
 `RecipeLinkService`에 붙인다: `"rig"` → `RigRecipeService`, `"bend"` → `BendRecipeService`). 화면은
 `App.recipe_links`(`RecipeLinkService`)의 `stale`·`new_case_orientation`·`autolink_new_case`·`confirmed_rows`·
-`link_targets`만 부른다.
+`link_targets`·`plan_package`만 부른다.
+
+계획 PKG(이슈 76): 시험 레시피는 2단계에서 고른 PKG(예: 가져온 모델)로 확정되고, 계획(`project_inputs.package`)은 PKG
+하나를 쓴다. `plan_package(env, case_ids)` → `PlanPackage(package_id, cases)`: 케이스에 연결된 확정 스냅샷의 PKG ID별
+케이스(없음·변조 스냅샷과 미연결 케이스는 뺌). PKG가 하나이고 프로젝트에 있으면 `package_id`, 둘 이상이면 `conflict`.
+4번 화면은 레시피를 불러올 때(바뀌면 바로 저장)·케이스를 고를 때·저장할 때 계획 PKG를 그 PKG로 맞추고, 충돌이면 바꾸지
+않고 경고한다. 컴파일 검사는 계획 PKG와 스냅샷 PKG의 ID가 다르고 형상 해시도 다르면 '재확정'이 아니라
+`plan_package_message`(“시험 레시피 R은 패키지 A로 확정됐는데 이 계획의 패키지는 B — 계획 패키지를 A로 바꾸세요”)로
+막는다(같은 ID의 형상 변경은 예전처럼 재확정 안내). 조합 확정본(단계 18, `method_id` 있음)은 이 안내를 연결 검사가 아니라
+조합 검사(`check_combo_compile`)가 한 번만 낸다(stage18-recipe-combos §컴파일러).
 기본 어댑터: `bend_recipes.BEND_LINK`(모델은 manifest 조건, 스냅샷은 고정·검증), `rig_recipes.RIG_LINK`(모델 = 스냅샷).
 `RigRecipeService.stale_cases`·`BendRecipeService.stale`·`link_rig_recipe`·`link_bend_recipe`는 어댑터를 부르는 얇은 층이다.
 

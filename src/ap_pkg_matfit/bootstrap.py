@@ -19,6 +19,7 @@ from ap_pkg_matfit.application.scatter_service import ScatterService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.bend_recipes import BEND_LINK, BendRecipeService
+from ap_pkg_matfit.application.material_card_library import MaterialCardLibrary
 from ap_pkg_matfit.application.recipe_links import RecipeLinkService
 from ap_pkg_matfit.application.rig_recipes import RIG_LINK, RigRecipeService
 from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, default_library_root
@@ -40,6 +41,7 @@ from ap_pkg_matfit.infrastructure.material_sources.matnexus import OfflineMatNex
 from ap_pkg_matfit.infrastructure.reporting.archive import ZipArchiver
 from ap_pkg_matfit.infrastructure.reporting.mat_export import LsDynaMatExporter
 from ap_pkg_matfit.infrastructure.reporting.render import HtmlReportRenderer
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.card_reader import LsDynaMaterialCardReader
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.provider import LsDynaProvider
@@ -75,7 +77,7 @@ class AppOverrides:
     worker_launcher: WorkerLauncher | None = None
     # False면 launcher를 연결하지 않는다(시험·`--no-worker`): ensure_worker()는 아무것도 하지 않는다.
     launch_worker: bool = True
-    # 시험기·지그 전역 라이브러리 루트. None이면 AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더/library.
+    # 시험기·지그·재료카드 전역 라이브러리 루트. None이면 AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더/library.
     library_root: Path | None = None
 
 
@@ -101,6 +103,7 @@ class App:
     scatter: ScatterService | None = None       # 단계 10: 반복 시험 산포 분석·분위 대표 케이스
     bend_recipes: BendRecipeService | None = None  # 단계 13: 굽힘 시험 레시피 확정
     recipe_links: RecipeLinkService | None = None  # 시험 레시피 연결 공통 조회(재확정 상태·새 케이스 연결)
+    material_cards: MaterialCardLibrary | None = None  # 단계 18: 재료카드 전역 라이브러리(시험기 라이브러리와 같은 루트)
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -170,8 +173,12 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     projects = ProjectService(files, CsvCurveImporter(files), catalog, registry)
     rig_io = LsDynaRigIO()
     # 시험기·지그 전역 라이브러리(프로그램 단위). 프로젝트는 참조만 한다(application/rig_library.py).
-    fixture_library = FixtureLibrary(LocalProjectFiles(ov.library_root or default_library_root(
-        default_settings_path())), rig_io)
+    library_files = LocalProjectFiles(ov.library_root or default_library_root(default_settings_path()))
+    fixture_library = FixtureLibrary(library_files, rig_io)
+    # 재료카드 전역 라이브러리(같은 루트의 materials/). 적용한 카드는 프로젝트 사본을 쓴다(단계 18).
+    material_cards = MaterialCardLibrary(library_files, LsDynaMaterialCardReader(), clock,
+                                         registry.get("material", PlasticErosion.model_ref))  # type: ignore[arg-type]
+    projects.attach_material_cards(material_cards)
     try:
         fixture_library.ensure_builtin(STANDIN_RIG_ID, STANDIN_RIG)
     except (MatfitError, OSError):
@@ -225,7 +232,16 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
                standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library,
-               scatter=ScatterService(files, projects), bend_recipes=bend_recipes, recipe_links=links)
+               scatter=ScatterService(files, projects), bend_recipes=bend_recipes, recipe_links=links,
+               material_cards=material_cards)
+
+
+def build_material_cards(library_root: Path | None = None, clock: Clock | None = None) -> MaterialCardLibrary:
+    """프로젝트 없이 재료카드 전역 라이브러리만 조립한다(`matfit cards …`). 루트: 인자 → AP_PKG_MATFIT_LIBRARY →
+    사용자 설정 폴더/library."""
+    root = Path(library_root) if library_root is not None else default_library_root(default_settings_path())
+    return MaterialCardLibrary(LocalProjectFiles(root), LsDynaMaterialCardReader(), clock or _SystemClock(),
+                               PlasticErosion())
 
 
 def _no_encoder(ref: str):

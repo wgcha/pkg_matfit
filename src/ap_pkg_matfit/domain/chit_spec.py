@@ -200,15 +200,31 @@ class TipPart:
 
 
 @dataclass(frozen=True, slots=True)
+class ChitBlock:
+    """다단 블록 PKG(단계 16 PR B)의 블록 한 개, 정준 좌표. 층 상자는 `ChitAssembly.boxes`의 평탄 층 순서 그대로다."""
+    name: str
+    index: int
+    on_block: int                           # 놓이는 블록 인덱스(블록 0은 −1)
+    a0: float
+    a1: float
+    b0: float
+    b1: float
+    first_layer: int                        # 이 블록 첫 층의 평탄 층 인덱스(PackageSpec.layers)
+    layer_n: tuple[float, ...]              # 층 경계 n: PCB 쪽부터 바깥쪽 순(len = 블록 층 수 + 1)
+
+
+@dataclass(frozen=True, slots=True)
 class ChitAssembly:
     axis: ImpactAxis
     origin: Vec3
     boxes: tuple[BoxPart, ...]
     tip: TipPart
-    layer_n: tuple[float, ...]
+    layer_n: tuple[float, ...]              # 블록 PKG는 블록 0의 경계
     target: Literal["package", "pcb"]
     mount_pid: int
     rig_board: BoxPart | None = None        # 시험기 PCB를 쓸 때 그 정준 bbox(메쉬하지 않음, role "board")
+    # 다단 블록 PKG(단계 16 PR B). 블록이 없으면 ()이고 저장·해시에서 빠진다
+    blocks: tuple[ChitBlock, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
 
 # ---------------------------------------------------------------- 해시 (계약 §1.3)

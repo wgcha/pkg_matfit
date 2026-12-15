@@ -233,6 +233,8 @@ class PublishService:
             warnings.append("validation:required_not_evaluated")
         if decision is not None and decision.verdict != "approved":
             warnings.append(f"approval:{decision.verdict}:{decision.decision_id}")
+        # 원본 재료카드 재료(단계 18)는 고정 재료라 피팅 결과가 아니므로 발행 카드에서 뺀다
+        warnings += [f"raw_card:{c.material}:{c.card_id}:발행 카드에서 제외(원본 카드 고정 재료)" for c in plan.raw_cards]
         checks = self._lsdyna_checks(run_id, plan, frozen)
         inputs = sorted({r.path: r for st in plan.stages for r in st.observations}.values(), key=lambda r: r.path)
         model = self._registry.get("material", plan.material_model_ref)

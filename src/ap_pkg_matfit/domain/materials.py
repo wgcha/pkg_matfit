@@ -1,12 +1,12 @@
 """재료 파라미터·모델 Protocol·Lock."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Iterable, Literal, Mapping, Protocol, Self, Sequence
 
 from . import units as U
 from .errors import ErrorCode, Issue, MatfitError
-from .hashing import content_hash
+from .hashing import OMIT_DEFAULT, content_hash
 
 if TYPE_CHECKING:
     from .objectives import GateDecision
@@ -67,12 +67,43 @@ class MaterialProps:
 
 
 @dataclass(frozen=True, slots=True)
+class RawMaterialCard:
+    """원본 재료카드(단계 18): 파라미터로 못 바꾸지만 덱에 그대로 넣는 카드. 덱에 넣을 때 MID와 곡선·표 ID만 바꾼다.
+    `text` = 프로젝트 사본 `card.k`(정규화 묶음 텍스트), `curves` = 원본 곡선·표 ID(원래 순서, j = 1..),
+    `hint` = (이름, 값) 정렬 쌍(ro·e·pr, 모르면 빈 값; 표시·Mock용), `name` = 적용 때의 카드 이름(덱 주석·안내)."""
+    material: str
+    card_id: str
+    sha256: str
+    base_keyword: str
+    text: str
+    curves: tuple[int, ...]
+    hint: tuple[tuple[str, float], ...]
+    name: str = ""
+
+    def hint_value(self, key: str) -> float | None:
+        return dict(self.hint).get(key)
+
+
+@dataclass(frozen=True, slots=True)
 class MaterialState:
     model_id: str
     schema_version: int
     unit_system: str
     materials: tuple[MaterialProps, ...]
     parameters: ParameterSet
+    # 원본 카드 재료(단계 18). 비어 있으면 JSON·해시에서 빠진다(예전 상태·덱 바이트 불변).
+    raw_cards: tuple[RawMaterialCard, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+
+
+def with_raw_cards(state: MaterialState, cards: Sequence[RawMaterialCard]) -> MaterialState:
+    """재료 상태에 원본 카드를 붙인다(재료 키 정렬). 해석·미리보기(model_only)·검증 Stage가 같이 쓴다.
+    카드가 없으면 상태를 그대로 돌려준다(해시·덱 바이트 불변). 파라미터 재료와 같은 키면 INVALID_INPUT."""
+    if not cards:
+        return state
+    dup = sorted({c.material for c in cards} & {m.material for m in state.materials})
+    if dup:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"원본 카드 재료가 파라미터 재료와 겹친다: {dup}")
+    return replace(state, raw_cards=tuple(sorted(cards, key=lambda c: c.material)))
 
 
 class MaterialModel(Protocol):
