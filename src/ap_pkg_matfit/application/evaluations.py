@@ -138,6 +138,7 @@ class EvalOutcome:
     attempts: int
     input_fingerprint: str
     reused: bool = False
+    detail: str = ""          # 실패 사유 한 줄(판독기·실행기 메시지). 표시 전용
 
 
 class JobLedger(Protocol):
@@ -201,8 +202,8 @@ class EvaluationRunner:
 
     def _finish(self, req: EvalRequest, fp: str, attempt: int, status: str,
                 result: SimulationResult | None, code: ErrorCode | None,
-                handle: JobHandle | None = None) -> EvalOutcome:
-        out = EvalOutcome(req.job_id, status, result, code, attempt, fp)  # type: ignore[arg-type]
+                handle: JobHandle | None = None, detail: str = "") -> EvalOutcome:
+        out = EvalOutcome(req.job_id, status, result, code, attempt, fp, detail=detail)  # type: ignore[arg-type]
         state = {"finished": JobState.FINISHED, "cancelled": JobState.CANCELLED}.get(status, JobState.FAILED)
         self._record(req, state, attempt, fp, handle, out)
         return out
@@ -287,7 +288,8 @@ class EvaluationRunner:
                         result = self._read(req, slot, mappings[i])
                     except MatfitError as e:
                         st = "failed" if e.code == ErrorCode.NUMERICAL_FAILURE else "not_evaluated"
-                        outcomes[i] = self._finish(req, fps[i], slot.attempt, st, None, e.code, slot.handle)
+                        outcomes[i] = self._finish(req, fps[i], slot.attempt, st, None, e.code, slot.handle,
+                                                   e.message)
                     else:
                         outcomes[i] = self._finish(req, fps[i], slot.attempt, "finished", result, None,
                                                    slot.handle)
@@ -316,12 +318,13 @@ class EvaluationRunner:
                                                    slot.handle)
                 elif code == ErrorCode.OUTPUT_MISSING:
                     outcomes[i] = self._finish(req, fps[i], slot.attempt, "not_evaluated", None, code,
-                                               slot.handle)
+                                               slot.handle, status.detail)
                 elif code == ErrorCode.NUMERICAL_FAILURE:
-                    outcomes[i] = self._finish(req, fps[i], slot.attempt, "failed", None, code, slot.handle)
+                    outcomes[i] = self._finish(req, fps[i], slot.attempt, "failed", None, code, slot.handle,
+                                               status.detail)
                 else:  # UNKNOWN 등: 분류 불가
                     outcomes[i] = self._finish(req, fps[i], slot.attempt, "failed", None,
-                                               code or ErrorCode.INTERNAL, slot.handle)
+                                               code or ErrorCode.INTERNAL, slot.handle, status.detail)
 
             if not cancelled and (pending or active) and self._should_cancel():
                 cancelled = True

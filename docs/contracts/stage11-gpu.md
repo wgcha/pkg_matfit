@@ -18,9 +18,16 @@ GPU가 비0으로 끝나면 콘솔 마지막 줄(지원하지 않는 키워드 �
 
 ## 2. 결과 판독 (`gpu_hist.csv`)
 - rcforc 접촉 i ↔ `c<i>_fx/fy/fz`(슬레이브 쪽 합력). `(master, i) = −c<i>`, `(slave, i) = +c<i>`. i = 덱의 접촉 순번.
-- rbdout 강체 pid ↔ `rb<pid>_dx/dy/dz`. nodout(변형체 절점 변위)은 없음 → `OUTPUT_MISSING`.
+- rbdout 강체 pid ↔ `rb<pid>_dx/dy/dz`.
+- nodout 절점 ↔ `pm<k>_set<sid>_dof<d>_disp`(`*BOUNDARY_PRESCRIBED_MOTION_SET` 절점 세트 sid의 d 방향 변위, d = 1·2·3
+  → x·y·z, LS-DYNA 부호 그대로). 세트 절점은 잡 덱(`main.k`와 `*INCLUDE`, 공유 `model.k` 포함)의 `*SET_NODE_LIST`에서
+  읽고, 세트의 모든 절점이 그 변위를 갖는다. 탄성(Steel·Al) 압자의 변위 기록 절점(안쪽 면 = 처방 세트 `301 + 지그 순번`)이
+  여기에 해당한다. 세트 밖 절점·처방되지 않은 방향 → `OUTPUT_MISSING`(채널·절점·방향을 사유에 적음).
 - `gpu_meta.json`의 `candidate_overflow > 0` → 품질 플래그 `gpu_candidate_overflow`(판정에는 쓰지 않음).
-- 미검증: c<i> 번호·부호 규약은 설명서 기준. 첫 LS-DYNA 검증 결과로 확인한다.
+- 확인(2026-12-15, 이슈 #34 실파일): 3점굽힘 탄성 지그 덱에서 c3 = 압자 접촉(지그 순번 3), 압자 하중 = c3_fz(슬레이브),
+  압자 변위 = −pm 변위가 `gpu_fd.csv`의 `punch_force_N`·`punch_disp_mm`과 같다.
+- 판독·실행 실패 사유(`MatfitError.message`·`JobStatus.detail`)는 `EvalOutcome.detail` → `JOB_FAILED` 이벤트 detail
+  (`<코드> attempt=<n>: <사유>`)로 화면에 보인다.
 
 ## 3. 확정 카드 LS-DYNA 검증
 - `RunRequest.lsdyna_verify`(기본 True, GUI "LS-DYNA 검증 포함", CLI `--no-lsdyna-verify`). recipe 실행이고
