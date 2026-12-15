@@ -505,6 +505,9 @@ class ModelPage(QWidget):
             self._fill_pkg_combo()
             return False
         self._pkg_id = package_id
+        # 앞 PKG에서 저장 전 [적용]한 재료카드의 '첫 모드' 기록은 그 PKG 층의 것이다: 버리거나 저장했으니 비운다(남기면
+        # 새 PKG에서 카드를 풀 때 앞 PKG 층 모드로 되돌린다)
+        self._modes_before_card.clear()
         if getattr(pkg, "kind", "layered") == "layered":
             self._pkg_loading = True
             try:
