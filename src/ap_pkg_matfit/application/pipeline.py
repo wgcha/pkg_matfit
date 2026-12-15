@@ -122,6 +122,14 @@ class _Ledger:
         self._meta: dict[str, tuple[str, str | None, str, str]] = {}  # job_id → (stage, cand, case, ws)
         # 잡 최종 결과 훅(표시용 후보 단위 기록, `_LiveBoard`). 실행 결과·체크포인트에는 영향 없음.
         self.on_outcome: Callable[[EvalOutcome], None] | None = None
+        # 추가 탐색(stage17 B): 이 실행 잡 id → 이전 실행 잡 id. 해석 입력 지문이 같으면 이전 결과를 가져온다.
+        self._parent_jobs: dict[str, str] = {}
+        self._parent_run: str | None = None
+        self._parent_records: dict[str, JobRecord] | None = None
+
+    def reuse_parent(self, parent_run_id: str, jobs: dict[str, str]) -> None:
+        self._parent_run = parent_run_id
+        self._parent_jobs.update(jobs)
 
     def _notify(self, outcome: EvalOutcome) -> None:
         if self.on_outcome is not None:
@@ -142,6 +150,8 @@ class _Ledger:
 
     def reusable(self, job_id: str, fingerprint: str) -> EvalOutcome | None:
         rec = self._records.get(job_id)
+        if rec is None and job_id in self._parent_jobs:
+            return self._from_parent(job_id, fingerprint)
         if rec is None or rec.state != JobState.FINISHED or rec.input_fingerprint != fingerprint:
             return None
         if not rec.result_path or not self._ctx.files.exists(rec.result_path):
@@ -153,6 +163,31 @@ class _Ledger:
             **({"stage_id": meta[0]} if meta is not None else {})),))
         out = EvalOutcome(job_id, "finished", result, None, rec.attempt, fingerprint, reused=True)
         self._notify(out)
+        return out
+
+    def _from_parent(self, job_id: str, fingerprint: str) -> EvalOutcome | None:
+        """이전 실행의 같은 후보 잡이 끝났고 해석 입력 지문이 같으면 그 결과를 이 실행 잡 결과로 기록한다(해석 안 함)."""
+        assert self._parent_run is not None
+        if self._parent_records is None:
+            try:
+                self._parent_records = {j.job_id: j for j in self._ctx.store.load(self._parent_run).jobs}
+            except MatfitError:
+                self._parent_records = {}
+        prec = self._parent_records.get(self._parent_jobs[job_id])
+        if (prec is None or prec.state != JobState.FINISHED or prec.input_fingerprint != fingerprint
+                or not prec.result_path or not self._ctx.files.exists(prec.result_path)):
+            return None
+        try:
+            data = self._ctx.files.read_bytes(prec.result_path, prec.result_sha256)
+            result = decode(SimulationResult, json.loads(data))
+        except MatfitError:
+            return None
+        out = EvalOutcome(job_id, "finished", result, None, 1, fingerprint, reused=True)
+        meta = self._meta.get(job_id)
+        self._ctx.commit(events=(self._ctx.event(
+            MessageCode.JOB_REUSED, job_id=job_id, state="finished", detail=f"이전 실행 {prec.job_id}",
+            **({"stage_id": meta[0]} if meta is not None else {})),))
+        self.record(job_id, JobState.FINISHED, 1, fingerprint, outcome=out)
         return out
 
     def prior(self, job_id: str) -> tuple[int, JobState, str] | None:
@@ -359,6 +394,12 @@ class RunExecutor:
         builder = ModelBuilder(self._registry, plan.package, plan.mesh, plan.link_snapshots(),
                                package_mesh=package_mesh_loader(self._files))
         ledger = _Ledger(ctx)
+        cont = plan.continuation
+        if cont is not None:
+            tst = next(s for s in plan.stages if s.stage_id == cont.stage_id)
+            ledger.reuse_parent(cont.parent_run_id, {
+                f"{ctx.run_id}.{tst.stage_id}.c0001.{c.case_id}":
+                    f"{cont.parent_run_id}.{tst.stage_id}.{cont.parent_candidate_id}.{c.case_id}" for c in tst.cases})
         runner = EvaluationRunner(comps, plan.profile, self._files, self._clock, self._heartbeat_sleep(ctx),
                                   ledger, should_cancel=lambda: self._cancel_requested(ctx))
         cctx = self._card_context(plan)
@@ -374,12 +415,15 @@ class RunExecutor:
         resume: tuple[dict[str, StageCursor], str] | None = None
         boundary = False                       # 재개 지점이 Wave 경계(그 Wave는 끝남)
         last_cursors: tuple[StageCursor, ...] = ()
+        carried = plan.carried_ids()
+        if cp is None and plan.continuation is not None:
+            pos = self._carry_in(ctx, plan, state, wave_ids)
         if cp is not None:
             w = wave_of_checkpoint(plan, cp)
             pos = wave_ids.index(w)
             cursors = checkpoint_cursors(cp)
             done_ids = {c.stage_id for c in cursors if c.done}
-            fits = [s for s in rows[w] if s.kind == "fit"]
+            fits = [s for s in rows[w] if s.kind == "fit" and s.stage_id not in carried]
             boundary = cp.phase == "awaiting_lock" or (
                 cp.phase == "stage_done" and all(s.stage_id in done_ids for s in fits))
             last_cursors = cursors
@@ -387,7 +431,7 @@ class RunExecutor:
                 resume = ({c.stage_id: c for c in cursors}, cp.phase)
             # 이미 끝난 단계 결과 읽기
             for s in plan.stages:
-                if s.wave < w or (s.wave == w and boundary):
+                if s.wave < w or (s.wave == w and boundary) or s.stage_id in carried:
                     self._read_done(ctx, s, state)
                 elif s.wave == w and s.kind == "fit" and s.stage_id in done_ids:
                     self._read_done(ctx, s, state)
@@ -395,12 +439,12 @@ class RunExecutor:
         while pos < len(wave_ids) and not blocked:
             w = wave_ids[pos]
             if not boundary:
-                fits = [s for s in rows[w] if s.kind == "fit"]
+                fits = [s for s in rows[w] if s.kind == "fit" and s.stage_id not in carried]
                 if fits:
                     last_cursors = self._run_wave(ctx, plan, fits, resume, state, model, builder, ledger,
                                                   runner, cctx, units)
                 for s in rows[w]:
-                    if s.kind == "validate":
+                    if s.kind == "validate" and s.stage_id not in carried:
                         self._run_validation(ctx, plan, s, state, model, builder, ledger, runner, cctx)
                 resume = None
                 if any(g.outcome == "stop" for g in state.gates):
@@ -442,6 +486,48 @@ class RunExecutor:
                    approval_state="none" if blocked else "pending",
                    events=(ctx.event(MessageCode.RUN_FINISHED, state=final.value),))
         return final
+
+    _CARRY_FILES = ("stage_result.json", "evaluations.json", "gate.json", "best_curves.csv", "locked_material.json",
+                    "rank_summary.json", "lsdyna_check.json")
+
+    def _carry_in(self, ctx: _Ctx, plan: RunPlan, state: "_State", wave_ids: list[int]) -> int:
+        """추가 탐색 실행 시작(stage17 B): 가져올 Stage의 이전 실행 결과·게이트·Lock(·확인 기록)을 이 실행 폴더로 복사하고
+        상태에 넣는다. 반환 = 시작할 Wave 위치(추가 탐색 Stage의 Wave). 같은 내용으로 다시 복사해도 결과는 같다."""
+        cont = plan.continuation
+        assert cont is not None
+        parent = cont.parent_run_id
+        src_dir = dict(cont.carried)
+        for st in sorted(plan.stages, key=lambda s: s.index):
+            if st.stage_id not in src_dir:
+                continue
+            ctx.stage_id = st.stage_id
+            src = f"runs/{parent}/{src_dir[st.stage_id]}"
+            for name in self._CARRY_FILES:
+                if self._files.exists(f"{src}/{name}"):
+                    self._files.write_bytes_atomic(ctx.path(f"{st.result_dir}/{name}"),
+                                                   self._files.read_bytes(f"{src}/{name}"), kind="carried_result")
+            conf = lock_confirmation_path(parent, st.stage_id)
+            if self._files.exists(conf):
+                self._files.write_bytes_atomic(lock_confirmation_path(ctx.run_id, st.stage_id),
+                                               self._files.read_bytes(conf), kind="lock_confirmation")
+            events = [ctx.event(MessageCode.STAGE_STARTED, detail=f"이전 실행 {parent}에서 가져옴")]
+            self._read_done(ctx, st, state)
+            if st.kind == "fit":
+                gate = decode(GateDecision, self._files.read_json(ctx.path(f"{st.result_dir}/gate.json")))
+                state.gates.append(gate)
+                events.append(ctx.event(MessageCode.GATE_DECIDED, detail=gate.outcome))
+                lock_rel = ctx.path(f"{st.result_dir}/locked_material.json")
+                if st.lock_output is not None and self._files.exists(lock_rel):
+                    raw = self._files.read_bytes(lock_rel)
+                    lock = LockedMaterialSet.from_json(json.loads(raw))
+                    state.locks[f"{st.stage_id}.{st.lock_output}"] = (lock.lock_id, sha256_bytes(raw))
+                    events.append(ctx.event(MessageCode.LOCK_WRITTEN, detail=lock.lock_id))
+                events.append(ctx.event(MessageCode.STAGE_FINISHED,
+                                        detail=f"carried gate={gate.outcome} (이전 실행 {parent})"))
+            ctx.commit(events=tuple(events))
+        ctx.stage_id = None
+        target = next(s for s in plan.stages if s.stage_id == cont.stage_id)
+        return wave_ids.index(target.wave)
 
     def _read_done(self, ctx: _Ctx, st: StagePlan, state: "_State") -> None:
         if st.kind == "fit":
@@ -617,9 +703,15 @@ class RunExecutor:
                            cur.budget_used, cur.batch if phase == "proposed" else ())
             lives.append(lv)
         ctx.done = sum(lv.budget for lv in lives)
+        cont = plan.continuation
         for lv in fresh:
             ctx.stage_id = lv.st.stage_id
             ctx.commit(events=(ctx.event(MessageCode.STAGE_STARTED, detail=f"{lv.st.test_id} wave={lv.st.wave}"),))
+            if cont is not None and lv.st.stage_id == cont.stage_id and cont.notes:
+                # 추가 탐색(stage17 B): 새 범위 판정을 모니터·리포트 "탐색 범위"에 남긴다
+                head = f"추가 탐색: 이전 실행 {cont.parent_run_id}의 최선 후보 {cont.parent_candidate_id}에서 시작"
+                ctx.commit(events=tuple(ctx.event(MessageCode.SEARCH_SHIFTED, detail=n)
+                                        for n in (head, *cont.notes)))
         base = plan.baseline
         pending = any(lv.batch for lv in lives)
 
