@@ -44,6 +44,7 @@ EXECUTION_OVERRIDE_DIR = "config/profiles/execution"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.@-]{0,63}$")
 _PARAM_KEY_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+MAX_NEW_PACKAGE_ID = 21           # 새 PKG ID 최대 글자 수(조합 ID 규칙, 단계 17). 기존 PKG는 그대로
 _STANDARD_GAP_MM = 0.01          # 표준 지그 초기 간극(덮어쓰기 불가)
 # plastic_erosion 침식 파라미터 이름(재료 키 `<mat>.<name>`의 name). plastic 모드 재료에서는 카드에 쓰이지 않는다.
 EROSION_PARAMS = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
@@ -579,7 +580,10 @@ class ProjectService:
             return tuple(e.issues) or (Issue(e.code, "case", e.message),)
         return tuple(validate_setup(pkg, setup))
 
-    def update_package(self, package: PackageSpec) -> ProjectManifest:
+    def update_package(self, package: PackageSpec, *, allow_drop_blocks: bool = False) -> ProjectManifest:
+        """PKG 저장(같은 ID면 교체). 블록 PKG를 블록 없이 덮는 것은 기본 거절이고 PKG 탭 편집기만
+        `allow_drop_blocks=True`로 허용한다(블록 수를 1로 줄인 뒤 저장, 단계 16 PR C). 새 PKG ID는
+        `MAX_NEW_PACKAGE_ID`자 이하(조합 ID 규칙, 단계 17) — 이미 있는 PKG는 그대로 허용."""
         issues: list[Issue] = list(validate_package(package))
         try:
             material_modes(package)
@@ -591,10 +595,14 @@ class ProjectService:
 
         def fn(m: ProjectManifest) -> ProjectManifest:
             old = m.package(package.package_id)
-            if old is not None and old.blocks and not package.blocks:
-                # 다단 블록 PKG는 아직 PKG 화면에서 편집하지 않는다(단계 16 PR A): 블록 정보가 사라지지 않게 막는다
+            if old is not None and old.blocks and not package.blocks and not allow_drop_blocks:
+                # 블록 정보가 몰래 사라지지 않게 막는다(블록을 지우는 것은 PKG 탭 편집기의 블록 수 1 저장만)
                 raise _invalid(f"블록 적층 PKG {package.package_id}는 블록 정보 없이 저장할 수 없다(블록 "
-                               f"{len(old.blocks)}개가 사라진다) — 블록 편집은 project.json에서 한다", "package.blocks")
+                               f"{len(old.blocks)}개가 사라진다) — PKG 탭에서 복합재(블록) 수를 1로 줄여 저장한다",
+                               "package.blocks")
+            if old is None and len(package.package_id) > MAX_NEW_PACKAGE_ID:
+                raise _invalid(f"새 PKG ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 이하여야 한다"
+                               f"({len(package.package_id)}자) — 조합 ID 규칙", "package.package_id")
             if old is None:
                 return replace(m, packages=m.packages + (package,))
             return replace(m, packages=tuple(package if p.package_id == package.package_id else p

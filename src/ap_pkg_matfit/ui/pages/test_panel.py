@@ -53,7 +53,6 @@ SPLIT_SIZES = (680, 700)     # 왼쪽·오른쪽 폭 비율(창 크기를 바꿔
 SIDE_NAMES = {"front": "전면", "rear": "후면"}
 CHECK_COLUMNS = ("항목", "결과", "값", "기준", "상세")
 _CHECK_WIDTHS = (170, 52, 90, 150)
-_FAIL_BG, _FAIL_FG = "#FEE2E2", "#B91C1C"
 BADGES = {"confirmed": ("확정됨", "success"), "changed": ("미확정 변경", "warning"), "redo": ("재확정 필요", "warning"),
           "draft": ("미확정 초안", "neutral"), "unsaved": ("미저장", "warning"), "none": ("초안 없음", "neutral")}
 
@@ -248,6 +247,11 @@ class TestPanelFrame(QWidget):
         self.check_summary = QLabel("검사 결과 없음")
         self.check_summary.setWordWrap(True)
         theme.muted(self.check_summary)
+        self.warn_label = QLabel("")                   # 검사 실패가 아닌 형상 경고(블록 PKG 등), 없으면 숨김
+        self.warn_label.setWordWrap(True)
+        self.warn_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        theme.set_tone(self.warn_label, "warning")
+        self.warn_label.setVisible(False)
         self.check_table = theme.Table(CHECK_COLUMNS, empty_text("검사 결과가"))
         self.check_table.setMinimumHeight(110)
         self.issue_list = QListWidget()                 # 실패 위치(누르면 강조·안내)
@@ -270,6 +274,7 @@ class TestPanelFrame(QWidget):
             w.setVisible(False)
         checks, cl = theme.card("메쉬 검사", spacing=6)
         cl.addWidget(self.check_summary)
+        cl.addWidget(self.warn_label)
         cl.addWidget(self.check_table, 1)
         cl.addWidget(self.issue_list)
         cl.addWidget(self.issue_guide)
@@ -426,8 +431,8 @@ class TestPanelFrame(QWidget):
                 it.setToolTip(str(v))
                 it.setData(Qt.UserRole, c.name)
                 if not c.passed:
-                    it.setBackground(QColor(_FAIL_BG))
-                    it.setForeground(QColor(_FAIL_FG))
+                    it.setBackground(QColor(theme.FAIL_BG))
+                    it.setForeground(QColor(theme.FAIL_FG))
                 t.setItem(r, col, it)
         bad = sum(1 for c in rows if not c.passed)
         if summary is None and not rows:
@@ -437,6 +442,12 @@ class TestPanelFrame(QWidget):
             head = (f"검사 {len(rows)}개 전부 통과" if not bad else f"검사 실패 {bad}건 / {len(rows)}개")
             say(self.check_summary, head + (f" · {summary}" if summary else ""), "danger" if bad else "success")
         QTimer.singleShot(0, self._check_widths)
+
+    def show_warnings(self, msgs: Sequence[str]) -> None:
+        """메쉬 검사 카드의 경고 줄(검사 실패는 아님: 보 이론 근사, 가압선·팁이 블록 모서리에 걸림 등). 빈 목록이면 숨김."""
+        uniq = list(dict.fromkeys(str(m) for m in msgs if m))
+        self.warn_label.setText("\n".join(f"⚠ {m}" for m in uniq))
+        self.warn_label.setVisible(bool(uniq))
 
     def _check_widths(self) -> None:
         hh = self.check_table.horizontalHeader()

@@ -369,13 +369,16 @@ class RunExecutor:
             built = builder.build(st.cases[0])
             target = ctx.path(f"{st.result_dir}/{built.model_id}")
             mesh = built.mesh
-            self._files.write_json_atomic(f"{target}/model_summary.json", {
+            summary = {
                 "model_id": built.model_id, "fingerprint": built.fingerprint, "case": built.case,
                 "setup": built.setup, "package": plan.package, "mesh_spec": plan.mesh,
                 "mesh_fingerprint": _cached_mesh_fingerprint(mesh), "quality": mesh.quality, "checks": mesh.checks,
                 "parts": mesh.parts, "layer_z": built.geometry.layer_z, "jigs": built.geometry.jigs,
                 "flexure": built.geometry.flexure,
-            }, kind="model_summary")
+            }
+            if built.geometry.blocks:     # 블록 굽힘 형상(단계 16 PR C 단면 그림용). 블록이 없으면 예전 요약 바이트 그대로
+                summary["blocks"] = built.geometry.blocks
+            self._files.write_json_atomic(f"{target}/model_summary.json", summary, kind="model_summary")
             material = with_raw_cards(mat_model.resolve(plan.baseline, plan.material_modes,
                                                         material_rate(built.case.test_id)), plan.raw_cards)
             sc = SimulationCase(built.model_id, built.case, built.setup, built.geometry, built.mesh,

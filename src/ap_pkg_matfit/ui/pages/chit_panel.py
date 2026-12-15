@@ -1301,6 +1301,7 @@ class ChitPanel(TestPanelFrame):
             return False
         recipes = self.recipes
         pkg_hash = self._pkg_hashes.get(d.package_id)
+        self.show_warnings([])                # 새 미리보기 때 지난 경고를 지운다
 
         def work() -> object:
             recipes.save_draft(d)
@@ -1319,6 +1320,7 @@ class ChitPanel(TestPanelFrame):
             self._preview_pkg = pkg_hash
             self._show_preview(pv, arrays, scene)
             self._set_issues(issues)
+            self.show_warnings([i.message for i in getattr(pv, "warnings", ())])   # 블록 모서리 먼저 닿음(chit_warnings)
             bad = [cm.CHECK_LABELS.get(c.name, c.name) for c in pv.checks if not c.passed]
             if self._confirm_after and not pv.ok:
                 self._confirm_after = False
@@ -1350,6 +1352,7 @@ class ChitPanel(TestPanelFrame):
         """메쉬 검사(공통 표 항목/결과/값/기준/상세, 실패 행 강조). 실패 위치 목록은 비운다."""
         self._set_issues([])
         if mesh is None:
+            self.show_warnings([])
             self.show_checks(None, ())
             return
         self.show_checks(cm.check_summary(mesh.quality),

@@ -30,6 +30,7 @@ from .material_card_library import read_project_card
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts
 from .bend_recipes import BLOCK_BEND_WARNING  # noqa: F401 - 예전 경로(recipe_compiler.BLOCK_BEND_WARNING) 유지
+from .recipe_combos import check_combo_compile, linked_combo
 from .recipe_links import RECIPE_LINKS, CompileScope, LinkEnv, link_for
 from .registry import Registry
 
@@ -278,12 +279,14 @@ class RecipeCompiler:
                 return
             plugin_refs.add(c.test_id)
             link = link_for(c)
+            combo = linked_combo(self._files, link, c) if link is not None else None   # 조합 연결(단계 18)
             # 시편 패키지 ≠ 레시피 패키지: 경고만 한다. 3단계는 새 케이스 시편을 첫 PKG로 자동 지정하고 설계안별
             # PKG 레시피가 같은 케이스를 다른 PKG로 돌리므로 오류로 막으면 정상 흐름이 막힌다. 모델을 시험 레시피
             # 스냅샷에서 만드는 케이스(예: chit)는 그 연결의 PKG 형상 검사(check_compile)가 따로 막는다.
+            # 조합(<방법>--<PKG>)에 연결된 케이스는 조합 검사가 오류로 막는다(check_combo_compile).
             spec_pkg = next((s.package_id for s in self._project.specimens if s.specimen_id == c.specimen_id), None)
             if package is not None and spec_pkg is not None and spec_pkg != package.package_id \
-                    and not (link is not None and link.builds_model):
+                    and not (link is not None and link.builds_model) and combo is None:
                 warn(path, f"케이스 {c.case_id}의 시편 {c.specimen_id}는 패키지 {spec_pkg} — 레시피 패키지 "
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
             if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
@@ -302,6 +305,7 @@ class RecipeCompiler:
                 snap = link.check_compile(scope, c, path)
                 if snap is not None and link.plan_field:
                     link_snaps.setdefault(link.kind, {})[snap.recipe_hash] = snap
+                check_combo_compile(scope, link, c, combo, spec_pkg)   # 조합 PKG·조건 일치(단계 18)
 
         def observation_ref(c: CaseSpec, path: str) -> ArtifactRef | None:
             if c.dataset_id is None or not self._files.exists(dataset_meta_path(c.dataset_id)):

@@ -29,6 +29,7 @@ CHECK_LABELS: Mapping[str, str] = {
     "scaled_jacobian": "야코비안(scaled Jacobian)", "aspect_ratio": "종횡비", "id_range": "ID 범위", "tie_gap": "TIED 간격",
     "tip_gap": "팁 초기 간격", "penetration": "생성 파트 관통", "rig_clearance": "시험기 간섭",
     "rear_clearance": "후면 여유", "shared_interface_nodes": "접합 경계 절점",
+    "tied_interface": "블록 TIED 면", "min_inplane_size": "면내 최소 요소 폭",
 }
 RHO_SCALE = 1.0e9          # t/mm³ → g/cm³(표시)
 # 팁 재질 밀도 [t/mm³](계산 질량 표시용). 강체는 Steel 밀도로 본다.

@@ -13,8 +13,9 @@ from __future__ import annotations
 import math
 from typing import Any, Callable
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QTabWidget, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPushButton, QSplitter, QStackedWidget, QTabWidget,
+                               QWidget)
 
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.ui import theme
@@ -22,11 +23,12 @@ from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.jig_panel import JigTestPanel
 from ap_pkg_matfit.ui.pages.material_table import MaterialTable
-from ap_pkg_matfit.ui.pages.model_editors import PackageEditor
+from ap_pkg_matfit.ui.pages.model_editors import PackageEditor, issue_summary
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from ap_pkg_matfit.ui.pages.test_panel import PanelContext, say
 from ap_pkg_matfit.ui.pages.test_tabs import TestTabs
+from ap_pkg_matfit.ui.pkg_preview import PkgPreview
 from ap_pkg_matfit.ui.view_models import describe_error
 
 # 2단계 입력 화면 종류(TestKind.input_panel) → 시험 탭 패널. 새 전용 패널을 만들면 여기 한 줄을 더한다.
@@ -54,12 +56,65 @@ def panel_kind(kinds: tuple[TestKind, ...]) -> str:
 
 
 def _same_geometry(a: Any, b: Any) -> bool:
-    """편집기 PKG와 저장본 형상이 같은가(표 표시 자릿수 차이는 무시: 상대 1e-6)."""
+    """편집기 PKG와 저장본 형상이 같은가(표 표시 자릿수 차이는 무시: 상대 1e-6). 블록(이름·크기·놓이는 곳·dx·dy)과
+    층의 소속 블록(Layer.block)도 본다."""
     def close(x: float, y: float) -> bool:
         return math.isclose(float(x), float(y), rel_tol=1e-6, abs_tol=1e-9)
+    ab, bb = getattr(a, "blocks", ()), getattr(b, "blocks", ())
     return (close(a.length_mm, b.length_mm) and close(a.width_mm, b.width_mm) and len(a.layers) == len(b.layers)
             and all(la.name == lb.name and la.material == lb.material and close(la.thickness_mm, lb.thickness_mm)
-                    for la, lb in zip(a.layers, b.layers)))
+                    and getattr(la, "block", 0) == getattr(lb, "block", 0)
+                    for la, lb in zip(a.layers, b.layers))
+            and len(ab) == len(bb)
+            and all(x.name == y.name and x.on_block == y.on_block and close(x.length_mm, y.length_mm)
+                    and close(x.width_mm, y.width_mm) and close(x.offset_x_mm, y.offset_x_mm)
+                    and close(x.offset_y_mm, y.offset_y_mm) for x, y in zip(ab, bb)))
+
+
+class _PkgSplitter(QSplitter):
+    """QSplitter는 heightForWidth를 부모 레이아웃에 전하지 않는다: 스크롤 페이지가 줄바꿈 글의 선호 높이를 몰라 PKG 칸을
+    최소 높이로 눌러 버린다(층 표가 1줄로). 보이는 칸들을 지금 나눔 비율의 폭으로 잰 heightForWidth 중 최대를 낸다 —
+    1블록(미리보기 숨김)이면 PKG 카드 하나의 값이라 예전 화면 높이 그대로다.
+
+    왼쪽 몫(`LEFT_SHARE`): 미리보기가 처음 보일 때 `fit_share`를 켜면 크기가 바뀔 때마다(첫 배치 포함) Qt가 나눈 뒤
+    왼쪽을 그 몫으로 다시 맞춘다 — 배치 전 setSizes는 첫 배치에서 칸 최소·선호 폭에 따라 흐트러진다(블록 표가 좁아져
+    가로 스크롤). 사용자가 나눔 막대를 끌면 끈다(그 폭 유지)."""
+
+    LEFT_SHARE = 0.6
+
+    def __init__(self, orientation: Qt.Orientation) -> None:
+        super().__init__(orientation)
+        self.fit_share = False
+        self.splitterMoved.connect(lambda *_a: setattr(self, "fit_share", False))
+
+    def fit(self) -> None:
+        """두 칸이 다 보이면 왼쪽 `LEFT_SHARE`·오른쪽 나머지로 나눈다(아직 배치 전이면 지금 폭 기준)."""
+        if self.count() != 2 or self.widget(1).isHidden():
+            return
+        total = sum(self.sizes()) or self.width()
+        left = round(total * self.LEFT_SHARE)
+        self.setSizes([left, total - left])
+
+    def resizeEvent(self, e) -> None:  # noqa: ANN001, N802 (Qt 이름)
+        super().resizeEvent(e)
+        if self.fit_share:
+            self.fit()
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 (Qt 이름)
+        return True
+
+    def heightForWidth(self, w: int) -> int:  # noqa: N802 (Qt 이름)
+        items = [(self.widget(i), s) for i, s in enumerate(self.sizes()) if not self.widget(i).isHidden()]
+        if not items:
+            return super().heightForWidth(w)
+        total = sum(s for _w, s in items) or len(items)
+        avail = max(w - self.handleWidth() * (len(items) - 1), 1)
+        h = 0
+        for wid, s in items:
+            ww = max(round(avail * ((s or 1) / total)), wid.minimumSizeHint().width())
+            h = max(h, wid.heightForWidth(ww) if wid.hasHeightForWidth() else wid.sizeHint().height(),
+                    wid.minimumSizeHint().height())
+        return h
 
 
 class ModelPage(QWidget):
@@ -71,8 +126,11 @@ class ModelPage(QWidget):
         super().__init__(parent)
         self._app = app
         self.package_editor = PackageEditor()
+        self.pkg_preview = PkgPreview()        # 블록 모드(복합재 2개 이상)에서만 보이는 오른쪽 미리보기·배치 검사
+        self.pkg_preview.setVisible(False)
         self._pkg_dirty = False                # PKG 칸 편집이 아직 [PKG 저장]되지 않음
         self._pkg_loading = False
+        self._issue_msg = False                # PKG 메시지 줄이 실시간 검사 문구를 보이는 중
         # ---- PKG: 파라미터 적층(층 두께·재료) 또는 상세 .k 가져오기 중 택1. 한 번 만들어 모든 시험이 같이 쓴다.
         self.kind_combo = QComboBox()
         self.kind_combo.addItem("파라미터 적층(층 두께·재료)", "layered")
@@ -108,13 +166,23 @@ class ModelPage(QWidget):
         self.package_editor.table.itemChanged.connect(lambda _it: self._pkg_edited())
         for sp in (self.package_editor.length_spin, self.package_editor.width_spin):
             sp.valueChanged.connect(lambda _v: self._pkg_edited())
+        self.package_editor.edited.connect(lambda: self._pkg_edited())
+        self.package_editor.issues_changed.connect(self._pkg_issues_changed)
+        self.package_editor.block_selected.connect(lambda _k: self._update_preview())
+        self.pkg_preview.block_clicked.connect(self.package_editor.select_block)
         prow = QHBoxLayout()
         prow.addWidget(self.pkg_save_btn)
         prow.addWidget(self.pkg_message, 1)
         pl.addLayout(prow)
         pkg_page = QWidget()
         ppl = theme.page_layout(pkg_page)
-        ppl.addWidget(pkg_card, 1)
+        self.pkg_split = _PkgSplitter(Qt.Horizontal)   # 왼쪽 편집, 오른쪽 미리보기(블록 모드만)
+        self.pkg_split.setChildrenCollapsible(False)
+        self.pkg_split.addWidget(pkg_card)
+        self.pkg_split.addWidget(self.pkg_preview)
+        self.pkg_split.setStretchFactor(0, 3)
+        self.pkg_split.setStretchFactor(1, 2)
+        ppl.addWidget(self.pkg_split, 1)
         self.kind_combo.currentIndexChanged.connect(lambda _i: self._kind_changed())
         self.pkg_save_btn.clicked.connect(self.save_package)
 
@@ -182,6 +250,45 @@ class ModelPage(QWidget):
         if not self._pkg_loading:
             self._pkg_dirty = True
         self.refresh_steps()
+        self._update_preview()
+
+    def _blocks_on(self) -> bool:
+        return self.kind_combo.currentData() != "imported" and self.package_editor.block_mode
+
+    def _update_preview(self) -> None:
+        """블록 모드면 오른쪽 미리보기(150 ms 모아 다시 그림)·배치 검사 칩을 지금 편집값으로, 아니면 숨긴다."""
+        if not hasattr(self, "pkg_preview"):
+            return
+        on = self._blocks_on()
+        was = self.pkg_preview.isVisibleTo(self)
+        self.pkg_preview.setVisible(on)
+        # 블록 모드: 왼쪽 칸이 좁아진다 — 숨은 가져오기 화면 폭이 왼쪽 최소 폭을 넓히지 않게(탐색 범위 제목은
+        # 표 쪽에서 늘 줄바꿈: 1블록 화면도 그대로 둔다)
+        self.pkg_stack.setMinimumWidth(460 if on else 0)
+        if not on:
+            return
+        if not was:                       # 처음 보일 때 왼쪽 60 %(첫 배치 뒤에도 다시 맞춤, 사용자가 끌면 그 폭)
+            self.pkg_split.fit_share = True
+            self.pkg_split.fit()
+        ed = self.package_editor
+        try:
+            pkg = ed.package()
+        except Exception:  # noqa: BLE001 - 미리보기는 보조 표시
+            pkg = None
+        self.pkg_preview.set_package(pkg, ed.selected_block, ed.issues, "unsaved" if self._pkg_dirty else "saved")
+
+    def _pkg_issues_changed(self) -> None:
+        """실시간 검사(블록 모드): 오류가 있으면 [PKG 저장]을 끄고 첫 문구 + " 외 N건". 1블록 모드는 늘 켜짐."""
+        issues = self.package_editor.issues if self._blocks_on() else ()
+        self.pkg_save_btn.setEnabled(not issues)
+        if issues:
+            say(self.pkg_message, issue_summary(issues), "danger")
+            self._issue_msg = True
+        elif self._issue_msg:
+            say(self.pkg_message, "", "neutral")
+            self._issue_msg = False
+        self.refresh_steps()
+        self._update_preview()
 
     @property
     def unsaved(self) -> bool:
@@ -197,6 +304,8 @@ class ModelPage(QWidget):
             return TODO, "PKG 탭에서 저장"
         if not m.packages:
             return TODO, "PKG 탭에서 저장"
+        if self._blocks_on() and self.package_editor.issues:
+            return REDO, "입력 오류", self.package_editor.issues[0].message
         if self.material_table.dirty:
             return REDO, "미저장", "재료 물성·탐색 범위 편집을 PKG 탭에서 [PKG 저장]"
         if self.kind_combo.currentData() == "imported":
@@ -216,14 +325,15 @@ class ModelPage(QWidget):
         imported = self.kind_combo.currentData() == "imported"
         self.pkg_stack.setCurrentIndex(1 if imported else 0)
         self.refresh_materials()
+        self._pkg_issues_changed()
 
     def _apply_package(self) -> None:
         """PKG 탭의 현재 값을 프로젝트에 저장(적층 = 매니페스트 패키지, 가져온 모델 = 연결·장착면·배치)."""
         if self.kind_combo.currentData() == "imported":
             if not self.import_panel.apply():
                 raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
-        else:
-            self._app.project_service.update_package(self.package_editor.package())
+        else:      # 블록 수를 1로 줄인 저장은 블록 정보를 지운다(편집기만 허용)
+            self._app.project_service.update_package(self.package_editor.package(), allow_drop_blocks=True)
         vals, clear, errs = self.material_table.values()
         if errs:
             raise ValueError("재료 물성: " + " / ".join(errs[:3]))
@@ -247,7 +357,10 @@ class ModelPage(QWidget):
         self._pkg_dirty = False
 
     def save_package(self) -> bool:
-        """[PKG 저장]: PKG만 저장하고 시험 패널에 알린다(재확정이 필요한 시험이면 안내)."""
+        """[PKG 저장]: PKG만 저장하고 시험 패널에 알린다(재확정이 필요한 시험이면 안내). 블록 모드에서 실시간 검사
+        오류가 있으면 저장하지 않는다(False)."""
+        if self._blocks_on() and self.package_editor.check_now():
+            return False
         try:
             self._apply_package()
         except Exception as e:  # noqa: BLE001
@@ -300,8 +413,13 @@ class ModelPage(QWidget):
                 self.package_editor.load(layered[0] if layered else None)
             finally:
                 self._pkg_loading = False
+            if self.package_editor.load_changed:   # 블록 1개 PKG = 1블록으로 읽음 → 저장하면 blocks 키가 빠진다
+                self._pkg_dirty = True
+                say(self.pkg_message, "블록이 1개인 PKG를 1블록으로 읽었습니다 — [PKG 저장]하면 블록 정보 없이 저장합니다.",
+                    "warning")
         self.import_panel.reload()
         self.refresh_materials()
+        self._update_preview()
         if not hasattr(self, "test_tabs"):
             return
         self._each("reload_project")

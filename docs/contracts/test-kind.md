@@ -115,7 +115,8 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 4번 화면은 레시피를 불러올 때(바뀌면 바로 저장)·케이스를 고를 때·저장할 때 계획 PKG를 그 PKG로 맞추고, 충돌이면 바꾸지
 않고 경고한다. 컴파일 검사는 계획 PKG와 스냅샷 PKG의 ID가 다르고 형상 해시도 다르면 '재확정'이 아니라
 `plan_package_message`(“시험 레시피 R은 패키지 A로 확정됐는데 이 계획의 패키지는 B — 계획 패키지를 A로 바꾸세요”)로
-막는다(같은 ID의 형상 변경은 예전처럼 재확정 안내).
+막는다(같은 ID의 형상 변경은 예전처럼 재확정 안내). 조합 확정본(단계 18, `method_id` 있음)은 이 안내를 연결 검사가 아니라
+조합 검사(`check_combo_compile`)가 한 번만 낸다(stage18-recipe-combos §컴파일러).
 기본 어댑터: `bend_recipes.BEND_LINK`(모델은 manifest 조건, 스냅샷은 고정·검증), `rig_recipes.RIG_LINK`(모델 = 스냅샷).
 `RigRecipeService.stale_cases`·`BendRecipeService.stale`·`link_rig_recipe`·`link_bend_recipe`는 어댑터를 부르는 얇은 층이다.
 
