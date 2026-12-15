@@ -8,21 +8,23 @@
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QModelIndex, QSize, Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QSplitter,
+                               QStyleOptionViewItem, QTableWidgetItem, QTabWidget, QWidget)
 
 from ap_pkg_matfit.application.curve_table import TableMapping
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
-from ap_pkg_matfit.ui.pages.chit_panel import ChitLinkTable
-from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status, stale_cases
+from ap_pkg_matfit.ui.pages.recipe_steps import case_status, combo_target, needs_confirm, stale_cases
 from ap_pkg_matfit.ui.pages.scatter_panel import ScatterPanel
+from ap_pkg_matfit.ui.pages.test_panel import FitTable
 from ap_pkg_matfit.ui.view_models import describe_error
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
@@ -105,10 +107,72 @@ def draw_registered(fig, curves, title: str = "", message: str = "") -> None:
 
 
 CASES_EMPTY = "케이스가 없습니다. 2. 모델 > 시험 탭 > 케이스별 하중에서 [하중 추가]로 만드세요."
+CASE_COLUMNS = ("케이스", "시험", "역할", "데이터셋", "종료 시간 [s]", "시험 레시피")
+CASE_HEADS = ("케이스", "시험", "역할", "데이터셋", "종료\n시간 [s]", "시험 레시피")    # 머리글(좁은 열은 두 줄)
+C_CASE, C_TEST, C_ROLE, C_DATA, C_END, C_RECIPE = range(len(CASE_COLUMNS))
+# 1280 창에서 가로 스크롤 없음(긴 상태 글은 툴팁과 표 아래 상태 줄). 산포 분석 탭(넓은 오른쪽)에서도 상태 열이 남는다.
+CASE_CAPS = {C_CASE: 110, C_TEST: 82, C_ROLE: 56, C_DATA: 80, C_END: 70}
+ROLES = (("fit", "피팅"), ("validation", "검증"))
+ROLE_TIP = ("피팅 = 4. 최적화 계획 Stage가 맞추는 케이스, 검증 = 맞춘 물성을 확인만 하는 케이스. 칸을 더블클릭하거나 F2로 "
+            "고르면 바로 저장합니다.")
+JUMP_TEXT = "2단계에서 확정"
+SPLIT = (660, 590)           # 왼쪽 케이스 표·오른쪽 데이터 등록 폭(산포 분석 탭은 오른쪽 최소 폭만큼 넓어진다)
+
+
+class _RoleDelegate(theme.NumericDelegate):
+    """역할 칸 편집기 = 피팅/검증 콤보(F2·더블클릭, 화살표로 고르고 Enter). 다른 칸은 테마 표 그대로."""
+
+    def createEditor(self, parent: QWidget, option: QStyleOptionViewItem, index: QModelIndex) -> QWidget:  # noqa: N802
+        if index.column() != C_ROLE:
+            return super().createEditor(parent, option, index)
+        cb = QComboBox(parent)
+        for key, label in ROLES:
+            cb.addItem(label, key)
+        return cb
+
+    def setEditorData(self, editor: QWidget, index: QModelIndex) -> None:  # noqa: N802
+        if index.column() == C_ROLE and isinstance(editor, QComboBox):
+            editor.setCurrentIndex(max(editor.findData(index.data(Qt.UserRole)), 0))
+            return
+        super().setEditorData(editor, index)
+
+    def setModelData(self, editor: QWidget, model, index: QModelIndex) -> None:  # noqa: N802, ANN001
+        if index.column() == C_ROLE and isinstance(editor, QComboBox):
+            model.setData(index, editor.currentData(), Qt.UserRole)
+            model.setData(index, editor.currentText(), Qt.DisplayRole)
+            return
+        super().setModelData(editor, model, index)
+
+    def updateEditorGeometry(self, editor: QWidget, option: QStyleOptionViewItem,  # noqa: N802
+                             index: QModelIndex) -> None:
+        if index.column() == C_ROLE:
+            editor.setGeometry(option.rect)          # 칸 전체(글 여백 안쪽이면 콤보가 잘린다)
+            return
+        super().updateEditorGeometry(editor, option, index)
+
+
+class _CurrentPageTabs(QTabWidget):
+    """오른쪽 탭: 최소 폭 = 지금 탭 페이지의 최소 폭. 숨은 산포 분석 탭의 넓은 최소 폭이 데이터 등록 때 왼쪽 케이스 표를
+    좁히지 않게 한다(탭을 바꾸면 나눔이 그 탭의 최소 폭을 다시 지킨다)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.currentChanged.connect(lambda _i: self.updateGeometry())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt 이름)
+        base = super().minimumSizeHint()
+        page = self.currentWidget()
+        if page is None:
+            return base
+        widest = max((self.widget(i).minimumSizeHint().width() for i in range(self.count())), default=0)
+        frame = max(base.width() - widest, 0)
+        return QSize(max(page.minimumSizeHint().width() + frame, self.tabBar().minimumSizeHint().width()),
+                     base.height())
 
 
 class TestDataPage(QWidget):
     project_changed = Signal()
+    combo_requested = Signal(str, str, str)     # [2단계에서 확정]: 시험 ID, 시험 레시피(방법) ID, PKG ID
 
     __test__ = False                  # pytest 수집 대상 아님(이름이 Test로 시작)
 
@@ -122,8 +186,23 @@ class TestDataPage(QWidget):
 
         # ---- 케이스
         # 케이스(하중 조건) 추가·삭제는 2. 모델 > 시험 탭 > 케이스별 하중에서 한다. 여기는 그 목록에 데이터를 할당한다.
-        self.case_table = theme.Table(["케이스", "시험", "역할", "데이터셋", "종료 시간 [s]", "시험 레시피"],
-                                      CASES_EMPTY)
+        self.case_table = FitTable(CASE_HEADS, CASES_EMPTY)
+        # 역할 칸만 편집(피팅/검증 콤보: F2·더블클릭·고른 칸 클릭), 다른 칸은 읽기(항목 플래그)
+        self.case_table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                        | QAbstractItemView.SelectedClicked)
+        self.case_table.setItemDelegate(_RoleDelegate(self.case_table))
+        self.case_table.set_caps(CASE_CAPS)
+        self._filling = False
+        self._status: dict[str, str] = {}                       # 케이스 → 시험 레시피 상태 글(case_status)
+        self._cases: dict[str, object] = {}                     # 케이스 → CaseSpec(표에 보인 것)
+        self._target: tuple[str, str, str] | None = None        # 고른 케이스의 (시험, 방법, PKG): [2단계에서 확정]
+        # 고른 케이스의 시험 레시피 상태(긴 조합 ID도 다 보이게) + 미확정·재확정 필요면 [2단계에서 확정]
+        self.status_label = QLabel("")
+        self.status_label.setWordWrap(True)
+        self.status_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.jump_btn = QPushButton(JUMP_TEXT)
+        self.jump_btn.setToolTip("2. 모델 › 그 시험 탭 › 조합 현황에서 이 케이스의 조합(시험 레시피 × PKG) 칸을 고릅니다.")
+        self.jump_btn.setVisible(False)
         self.case_message = QLabel("")
         self.case_message.setWordWrap(True)
         theme.muted(self.case_message)
@@ -174,15 +253,12 @@ class TestDataPage(QWidget):
                                           "오른쪽에서 시험 데이터를 등록(할당)합니다. 종료 시간은 등록 때 데이터 끝점으로 "
                                           "자동 계산됩니다.")
         cl.addWidget(self.case_table, 1)
+        srow = QHBoxLayout()
+        srow.setSpacing(8)
+        srow.addWidget(self.status_label, 1)
+        srow.addWidget(self.jump_btn, 0, Qt.AlignTop)
+        cl.addLayout(srow)
         cl.addWidget(self.case_message)
-        # CHIT 케이스 ↔ 확정 시험 레시피(2단계 확정이 같은 방향 케이스에 자동 연결, 바꿀 때만 여기서)
-        self.chit_links = ChitLinkTable(app)
-        self.chit_links.setMinimumHeight(120)
-        self.chit_title = QLabel("CHIT 케이스 ↔ 시험 레시피(바꿀 때만)")
-        self.chit_title.setStyleSheet("font-weight:700;")
-        cl.addWidget(self.chit_title)
-        cl.addWidget(self.chit_links)
-        self.chit_links.linked.connect(lambda _c: self.refresh_cases())
 
         data, dl = theme.card("시험 데이터 등록", spacing=8)
         frow = QHBoxLayout()
@@ -202,6 +278,7 @@ class TestDataPage(QWidget):
             grid.addWidget(QLabel(lab), 1, 2 * col)
             grid.addWidget(w, 1, 2 * col + 1)
         flips = QHBoxLayout()
+        flips.setSpacing(12)
         flips.addWidget(self.flip_x)
         flips.addWidget(self.flip_y)
         grid.addLayout(flips, 1, 4, 1, 2)
@@ -227,12 +304,12 @@ class TestDataPage(QWidget):
         scatter_card, sl = theme.card("산포 분석", "동일 조건 반복 시험의 특징량 분포를 맞추고 하한·중앙·상한 대표 커브를 "
                                               "만듭니다. 대표 케이스마다 피팅하면 물성카드가 한 장씩 나옵니다.")
         sl.addWidget(self.scatter, 1)
-        self.right_tabs = QTabWidget()
+        self.right_tabs = _CurrentPageTabs()
         self.right_tabs.addTab(data, "데이터 등록")
         self.right_tabs.addTab(scatter_card, "산포 분석")
         split.addWidget(cases)
         split.addWidget(self.right_tabs)
-        split.setSizes([430, 850])
+        split.setSizes(list(SPLIT))
         lay = theme.page_layout(self)
         lay.addWidget(split, 1)
 
@@ -248,12 +325,15 @@ class TestDataPage(QWidget):
         for c in (self.flip_x, self.flip_y):
             c.toggled.connect(lambda _b: self._mapping_changed())
         self.case_table.itemSelectionChanged.connect(self._case_selected)
+        self.case_table.itemChanged.connect(self._item_changed)
+        self.jump_btn.clicked.connect(self.request_confirm)
         self.right_tabs.currentChanged.connect(lambda _i: self._sync_scatter())
         self.scatter.cases_created.connect(self._scatter_cases_created)
         self.refresh_cases()
 
     # ---------------------------------------------------------------- 케이스
     def refresh_cases(self, select: str | None = None) -> None:
+        """케이스 표: 케이스 | 시험 | 역할(피팅/검증 콤보) | 데이터셋 | 종료 시간 | 시험 레시피 상태(`case_status`)."""
         keep = select or self.case_id()
         try:
             cases = self._app.project_service.load().cases
@@ -261,36 +341,119 @@ class TestDataPage(QWidget):
             self.case_message.setText(describe_error(e))
             cases = ()
         t = self.case_table
-        stale = stale_cases(self._app)
+        stale = stale_cases(self._app)          # 연결 케이스 ⚠(등록된 모든 연결)
+        self._status = {c.case_id: case_status(self._app, c, stale) for c in cases}
+        self._cases = {c.case_id: c for c in cases}
         t.blockSignals(True)
+        self._filling = True
         t.setRowCount(len(cases))
         for r, c in enumerate(cases):
             end_t = dict(c.load).get("end_time")
             owner = self.shared_from(c.case_id)
             data = f"원본 데이터 공유({owner})" if owner else (c.dataset_id or "")[:16] or "없음"
+            status = self._status[c.case_id]
             vals = (c.case_id, _test_short(c.test_id), "피팅" if c.role == "fit" else "검증",
-                    data, "" if end_t is None else f"{end_t:.4g}",
-                    recipe_status(c, stale))
+                    data, "" if end_t is None else f"{end_t:.4g}", status)
             for col, v in enumerate(vals):
                 it = QTableWidgetItem(v)
-                if col == 0:
+                if col == C_ROLE:
+                    it.setData(Qt.UserRole, c.role)
+                    it.setToolTip(ROLE_TIP)
+                else:
+                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                if col == C_CASE:
                     it.setData(Qt.UserRole, c.test_id)
-                if col == 3 and owner:
+                if col in (C_CASE, C_RECIPE):
+                    it.setToolTip(v)
+                if col == C_DATA and owner:
                     it.setToolTip(f"{owner}의 시험 데이터({c.dataset_id})를 그대로 씁니다(케이스 복제). 이 케이스에 "
                                   "데이터를 등록하면 원본과 분리된 새 데이터셋을 만듭니다.")
                     it.setForeground(QColor("#b26a00"))
+                if col == C_RECIPE and needs_confirm(status):
+                    it.setForeground(QColor(theme.WARNING))
                 t.setItem(r, col, it)
+        self._filling = False
         t.blockSignals(False)
-        hh = t.horizontalHeader()
-        for col, w in ((0, 110), (1, 70), (2, 48), (3, 96), (4, 78), (5, 170)):
-            hh.resizeSection(col, w)
-        self.chit_links.refresh()
-        show = bool(self.chit_links.chit_cases())
-        self.chit_links.setVisible(show)
-        self.chit_title.setVisible(show)
         row = next((r for r in range(t.rowCount()) if t.item(r, 0).text() == keep), 0 if cases else -1)
         if row >= 0:
             t.selectRow(row)
+        self._show_status()
+
+    def _item_changed(self, it: QTableWidgetItem) -> None:
+        """역할 칸 편집(콤보 → Enter) → 저장."""
+        if self._filling or it.column() != C_ROLE:
+            return
+        cid_item = self.case_table.item(it.row(), C_CASE)
+        role = it.data(Qt.UserRole)
+        case = self._cases.get(cid_item.text()) if cid_item is not None else None
+        if case is not None and role and role != getattr(case, "role", None):
+            self.set_role(case.case_id, str(role))
+
+    def set_role(self, case_id: str, role: str) -> bool:
+        """역할 콤보 → 케이스 역할 저장(피팅/검증). 실패하면 콤보를 저장값으로 되돌린다."""
+        ps = self._app.project_service
+        try:
+            case = ps.load().case(case_id)
+            if case is None:
+                raise ValueError(f"알 수 없는 케이스: {case_id}")
+            if case.role != role:
+                ps.update_case(replace(case, role=role))
+        except Exception as e:  # noqa: BLE001
+            self.case_message.setText(describe_error(e))
+            theme.set_tone(self.case_message, "danger")
+            self.refresh_cases(case_id)
+            return False
+        self.case_message.setText(f"{case_id} 역할: {dict(ROLES).get(role, role)}(저장함)")
+        theme.set_tone(self.case_message, "success")
+        self._cases[case_id] = ps.load().case(case_id)
+        it = self.case_table.item(self._row_of(case_id), C_ROLE)
+        if it is not None:
+            self._filling = True
+            try:
+                it.setText(dict(ROLES).get(role, role))
+                it.setData(Qt.UserRole, role)
+            finally:
+                self._filling = False
+        self.project_changed.emit()
+        return True
+
+    def _row_of(self, case_id: str) -> int:
+        t = self.case_table
+        return next((r for r in range(t.rowCount()) if t.item(r, 0) is not None and t.item(r, 0).text() == case_id), -1)
+
+    def status_text(self, case_id: str) -> str:
+        """시험 레시피 열 글(시험·캡처용)."""
+        return self._status.get(case_id, "")
+
+    def _show_status(self) -> None:
+        """고른 케이스의 시험 레시피 상태 줄 + 미확정·재확정 필요면 [2단계에서 확정]."""
+        cid = self.case_id()
+        status = self._status.get(cid or "", "")
+        case = self._cases.get(cid or "")
+        target = combo_target(self._app, case) if case is not None and needs_confirm(status) else None
+        self._target = (case.test_id, *target) if target is not None and case is not None else None
+        if not cid:
+            self.status_label.setText("")
+        else:
+            again = "다시 " if status.startswith("⚠") else ""
+            more = (f" — 2. 모델 › 조합 현황에서 {target[0]}--{target[1]}을(를) {again}확정하면 이 케이스가 연결됩니다."
+                    if target is not None else "")
+            self.status_label.setText(f"{cid}: 시험 레시피 {status or '-'}{more}")
+            theme.set_tone(self.status_label, "warning" if needs_confirm(status) else "")
+        self.jump_btn.setVisible(self._target is not None)
+
+    def request_confirm(self) -> bool:
+        """[2단계에서 확정]: 고른 케이스의 조합 칸으로(창이 2. 모델 › 그 시험 탭 › 조합 현황으로 옮긴다)."""
+        if self._target is None:
+            return False
+        self.combo_requested.emit(*self._target)
+        return True
+
+    def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        """탭을 열 때 시험 레시피 상태를 다시(2단계에서 PKG·시험 레시피를 고친 뒤 ⚠·미확정이 바로 보이게)."""
+        super().showEvent(event)
+        if self._cases:
+            self.refresh_cases()
 
     def shared_from(self, case_id: str) -> str | None:
         """복제로 다른 케이스 데이터셋을 공유 중이면 원본 케이스 ID."""
@@ -317,6 +480,7 @@ class TestDataPage(QWidget):
     def _case_selected(self) -> None:
         """케이스 클릭: 등록된 데이터가 있으면 그것을, 없으면 고른 파일 미리보기(미등록)를 보여 준다."""
         cid = self.case_id()
+        self._show_status()
         self.show_registered(cid)
         if self.path_edit.text().strip():       # 아직 등록 안 한 파일이 있으면 그 미리보기(등록 곡선 위에 겹침)
             self.load_preview()

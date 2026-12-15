@@ -237,6 +237,7 @@ class TestPanelFrame(QWidget):
         self.viewer.canvas.empty_text = empty_text("3D 모델이")
         self.view_title = QLabel("")                    # 지금 3D에 보이는 것(케이스·레시피·시험기)
         self.view_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # 긴 글이 오른쪽 폭을 넓히지 않게
+        self.view_title.setWordWrap(True)                # 좁으면 잘리지 않고 다음 줄로
         theme.muted(self.view_title)
         self.model_combo = QComboBox()                  # 미리보기 모델이 여럿일 때만 보인다
         self.model_combo.setVisible(False)
@@ -476,7 +477,8 @@ class TestPanelFrame(QWidget):
         self.new_btn.setText("새로 만들기")
         self.new_id_edit.setPlaceholderText("새 ID")
         self.recipe_combo.setMinimumWidth(150)
-        self.new_id_edit.setMinimumWidth(96)
+        self.new_id_edit.setMinimumWidth(80)
+        self.new_id_edit.setMaximumWidth(96)                # 남는 폭은 [방법 ▾](글 "bend_std · 확정 2/3"이 잘리지 않게)
         for b in (self.copy_btn, self.delete_btn):
             b.setVisible(True)
 
@@ -573,10 +575,32 @@ class TestPanelFrame(QWidget):
         return []
 
 
+class _CellDelegate(theme.NumericDelegate):
+    """칸 위젯(`setCellWidget` 콤보·숫자 칸)은 칸 전체에 놓는다(테마 칸 여백만큼 줄어 좁은 열에서 글이 잘리지 않게)."""
+
+    def updateEditorGeometry(self, editor: QWidget, option: Any, index: Any) -> None:  # noqa: N802 (Qt 이름)
+        view = self.parent()
+        if view is not None and view.indexWidget(index) is editor:
+            editor.setGeometry(option.rect)
+        else:
+            super().updateEditorGeometry(editor, option, index)
+
+
+# 칸 위젯은 행 높이(30) 안에 들어가게 작은 여백(테마 입력 칸 여백·최소 높이는 표 밖 입력 칸용)
+CELL_QSS = ("QComboBox, QAbstractSpinBox { padding: 1px 4px; min-height: 0px; } "
+            "QComboBox::drop-down { width: 16px; }")
+
+
 class FitTable(theme.Table):
     """테마 표 + 열 폭 상한(`caps` = {열: 최대 폭}): 칸 위젯(콤보) 열이 왼쪽 카드 폭(1280 창)을 넘겨 가로 스크롤이 생기지
-    않게 한다. 긴 글은 콤보 목록·툴팁으로 본다. 나머지는 테마 표와 같은 내용 맞춤(마지막 열 stretch)."""
+    않게 한다. 긴 글은 콤보 목록·툴팁으로 본다. 나머지는 테마 표와 같은 내용 맞춤(마지막 열 stretch). 칸 위젯은 칸 전체·
+    작은 여백(`CELL_QSS`)."""
     caps: dict[int, int] = {}
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.setItemDelegate(_CellDelegate(self))
+        self.setStyleSheet(CELL_QSS)
 
     def set_caps(self, caps: dict[int, int]) -> None:
         self.caps = dict(caps)

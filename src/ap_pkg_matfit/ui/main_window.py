@@ -137,6 +137,8 @@ class MainWindow(QMainWindow):
         self.pages["data"].project_changed.connect(self.pages["model"].reload_project)
         self.pages["data"].project_changed.connect(self.pages["stage"].cases_changed)
         self.pages["model"].recipe_confirmed.connect(lambda *_a: self.pages["data"].refresh_cases())
+        # 3단계 [2단계에서 확정] → 2. 모델 › 그 시험 탭 › 조합 현황의 그 칸(단계 18 E3)
+        self.pages["data"].combo_requested.connect(self.show_combo)
         # 2단계 케이스별 하중에서 케이스를 추가·삭제 → 3단계 목록(데이터 할당)·4단계 계획 케이스
         self.pages["model"].cases_changed.connect(lambda: (self.pages["data"].refresh_cases(),
                                                            self.pages["stage"].cases_changed()))
@@ -209,6 +211,12 @@ class MainWindow(QMainWindow):
         """'4. 최적화 계획'의 [이 계획으로 실행]으로 제출된 실행 → 5번 탭으로 옮겨 그 실행을 보여 준다."""
         self.attach_run(run_id, 0)
         self.tabs.setCurrentWidget(self.pages["monitor"])
+
+    def show_combo(self, test_id: str, method_id: str, package_id: str) -> bool:
+        """3단계 [2단계에서 확정]: 2. 모델로 옮겨 그 시험 탭의 조합 현황에서 (방법, PKG) 칸을 고른다."""
+        model = self.pages["model"]
+        self.tabs.setCurrentWidget(model)
+        return model.show_combo(test_id, method_id, package_id)
 
     def open_card_library(self) -> None:
         """1. 환경 › 재료카드 라이브러리로 간다. 페이지를 다시 만들지 않아 다른 탭의 저장 전 편집은 남는다."""

@@ -19,11 +19,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButt
                                QWidget)
 
 from ap_pkg_matfit.ui import theme
-from ap_pkg_matfit.ui.pages.test_panel import say
+from ap_pkg_matfit.ui.pages.test_panel import FitTable, say
 from ap_pkg_matfit.ui.view_models import describe_error
 
 APPLIES_COLUMNS = ("적용", "PKG", "구성", "미리보기·검사", "조합 상태", "케이스 수")
 A_ON, A_PKG, A_KIND, A_PREVIEW, A_STATE, A_CASES = range(6)
+APPLIES_CAPS = {A_ON: 52, A_PKG: 120, A_PREVIEW: 180}   # 긴 실패 사유는 툴팁으로(1280×720 가로 스크롤 없음)
 APPLIES_HINT = ("☑ = 이 시험 레시피를 그 PKG에 적용(바꾸면 바로 저장). 케이스가 있는 PKG는 뺄 수 없습니다. 행을 고르면 오른쪽에 "
                 "그 조합의 미리보기가 보입니다.")
 STATE_COLORS = {"확정": ("#DCFCE7", theme.SUCCESS), "재확정 필요": ("#FEF3C7", theme.WARNING),
@@ -89,7 +90,8 @@ class AppliesTable(QWidget):
         self.packages: list[str] = []
         self.applies: list[str] = []
         self._filling = False
-        self.table = theme.Table(APPLIES_COLUMNS, "프로젝트에 PKG가 없습니다. PKG 탭에서 만드세요.")
+        self.table = FitTable(APPLIES_COLUMNS, "프로젝트에 PKG가 없습니다. PKG 탭에서 만드세요.")
+        self.table.set_caps(APPLIES_CAPS)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)    # 글 칸은 읽기, ☑만 Space·클릭으로
         self._space = _SpaceToggle(self.table, A_ON)
@@ -146,11 +148,12 @@ class AppliesTable(QWidget):
                     if fg:
                         it.setForeground(QColor(fg))
                 t.item(r, A_CASES).setToolTip(", ".join(ids) if ids else "")
+                t.item(r, A_PREVIEW).setToolTip(vals[2])
                 if errs:
                     for col in range(len(APPLIES_COLUMNS)):
                         t.item(r, col).setForeground(QColor(theme.FAIL_FG))
                     t.item(r, A_PKG).setToolTip("\n".join(errs))
-                    t.item(r, A_PREVIEW).setToolTip("\n".join(errs))
+                    t.item(r, A_PREVIEW).setToolTip("\n".join([vals[2], *errs] if vals[2] else errs))
         finally:
             self._filling = False
         if keep in self.packages:

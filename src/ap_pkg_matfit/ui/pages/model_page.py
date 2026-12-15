@@ -688,5 +688,26 @@ class ModelPage(QWidget):
         self.test_tabs.sync()
         self.refresh_steps()
 
+    def show_combo(self, test_id: str, method_id: str, package_id: str) -> bool:
+        """3단계 [2단계에서 확정](단계 18 E3): 그 시험의 탭 → 조합 현황 → (방법, PKG) 칸을 고르고 표에 초점. 조합 화면이
+        없는 시험이면 False. 패널은 방법·조합을 다시 읽는다(폼 미저장 편집은 화면에 그대로)."""
+        k = TEST_KINDS.get(test_id)
+        key = k.model_tab if k is not None else None
+        panel = self.test_panels.get(key) if key else None
+        matrix = getattr(panel, "matrix", None)
+        if panel is None or matrix is None:
+            return False
+        refresh = getattr(panel, "packages_changed", None)
+        if callable(refresh):
+            refresh()
+        i = self.tab_index[key]
+        if not self.sub_tabs.isTabVisible(i):
+            self.sub_tabs.setTabVisible(i, True)
+        self.sub_tabs.setCurrentIndex(i)
+        panel.show_tab("matrix")
+        matrix.select_cell(method_id, package_id)
+        matrix.table.setFocus(Qt.OtherFocusReason)
+        return True
+
 
 __all__ = ["ModelPage", "PANEL_FACTORIES", "panel_kind"]

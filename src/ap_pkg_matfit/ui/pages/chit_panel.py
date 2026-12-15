@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QPushButton, QScrollArea,
                                QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
@@ -46,7 +46,7 @@ from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable
 from ap_pkg_matfit.ui.pages.combo_tabs import AppliesTable, ComboMatrix
 from ap_pkg_matfit.ui.pages.friction_box import FrictionBox
 from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, REDO
-from ap_pkg_matfit.ui.pages.test_panel import (FIELD_WIDTH, SIDE_NAMES, CheckRow, PanelContext, TestPanelFrame, ask,
+from ap_pkg_matfit.ui.pages.test_panel import (FIELD_WIDTH, CheckRow, PanelContext, TestPanelFrame, ask,
                                                fmt_value, load_tab_widgets, pkg_step_or_todo, say)
 from ap_pkg_matfit.ui.view_models import describe_error
 
@@ -61,11 +61,6 @@ DESCRIPTION = ("시험기 .k는 그대로 두고 팁·지그·PCB 위치(시험 
                "[시험 레시피 확정]으로 조합을 확정합니다.")
 ID_TIP = "영문 소문자·숫자·_·-, 40자 이내, '--'·앞뒤 '-' 금지(비우면 자동)"
 DROP_TAB = "고정 파일(rig_fixed) 제외·삭제"
-
-
-def link_key(recipe_id: str, recipe_hash: str) -> str:
-    """연결 콤보 항목 값(`id|hash`)."""
-    return f"{recipe_id}|{recipe_hash}"
 
 
 @dataclass(frozen=True)
@@ -1640,115 +1635,5 @@ class ChitPanel(TestPanelFrame):
         return self._diagram_widgets.get(id(widget))
 
 
-class ChitLinkTable(QWidget):
-    """최적화 계획 탭: chit 케이스 ↔ 확정 시험 레시피(`id@hash8`) 연결 표. 미연결은 검증 오류로 표시한다.
-    (3단계가 아직 쓴다 — 단계 18 E3에서 3단계 카드와 함께 지운다.)"""
-    linked = Signal(str)
-
-    def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._app = app
-        self.recipes = getattr(app, "rig_recipes", None)
-        self._loading = False
-        self.table = theme.Table(["케이스", "방향", "시험 레시피", "상태"], "impact.chit@1 케이스가 없습니다.")
-        self.table.verticalHeader().setDefaultSectionSize(40)
-        self.message = QLabel("")
-        self.message.setWordWrap(True)
-        theme.muted(self.message)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
-        lay.addWidget(self.table, 1)
-        lay.addWidget(self.message)
-
-    def chit_cases(self) -> list[Any]:
-        try:
-            return cm.chit_cases(self._app.project_service.load().cases)
-        except Exception:  # noqa: BLE001
-            return []
-
-    def refresh(self) -> None:
-        cases = self.chit_cases()
-        summaries = list(self.recipes.list()) if self.recipes is not None else []
-        latest = {s.recipe_id: s.latest_hash for s in summaries}
-        self._loading = True
-        t = self.table
-        for r in range(t.rowCount()):                  # 옛 셀 위젯은 지연 삭제라 즉시 숨긴다(잔상 방지)
-            for col in (2, 3):
-                w = t.cellWidget(r, col)
-                if w is not None:
-                    w.hide()
-                    t.removeCellWidget(r, col)
-        t.setRowCount(len(cases))
-        for r, c in enumerate(cases):
-            t.setItem(r, 0, QTableWidgetItem(c.case_id))
-            t.setItem(r, 1, QTableWidgetItem(SIDE_NAMES.get(c.orientation, c.orientation)))   # 전면/후면
-            combo = QComboBox()
-            linked = bool(c.test_recipe_id and c.test_recipe_hash)
-            if not linked:
-                combo.addItem("(연결 안 됨)", None)
-            for s in summaries:
-                for h in reversed(s.confirmed):
-                    tag = " · 최신" if h == s.latest_hash else ""
-                    combo.addItem(cm.recipe_label(s.recipe_id, h) + tag, link_key(s.recipe_id, h))
-            if linked:
-                key = link_key(c.test_recipe_id, c.test_recipe_hash)
-                if combo.findData(key) < 0:
-                    combo.addItem(cm.recipe_label(c.test_recipe_id, c.test_recipe_hash) + " (목록에 없음)", key)
-                combo.setCurrentIndex(combo.findData(key))
-            combo.currentIndexChanged.connect(lambda _i, cid=c.case_id, cb=combo: self._picked(cid, cb.currentData()))
-            t.setCellWidget(r, 2, combo)
-            st = QLabel()
-            if not linked:
-                st.setText("✕ 미연결 — 검증 오류")
-                theme.set_badge(st, "danger")
-            elif latest.get(c.test_recipe_id) not in (None, c.test_recipe_hash):
-                st.setText("새 확정본 있음")
-                theme.set_badge(st, "warning")
-            else:
-                st.setText("✓ 연결됨")
-                theme.set_badge(st, "success")
-            cell = QWidget()
-            cl = QHBoxLayout(cell)
-            cl.setContentsMargins(6, 2, 6, 2)
-            cl.addWidget(st)
-            cl.addStretch(1)
-            t.setCellWidget(r, 3, cell)
-            t.setRowHeight(r, 40)
-        hh = t.horizontalHeader()
-        for col, w in ((0, 78), (1, 56), (2, 200)):
-            hh.resizeSection(col, w)
-        self._loading = False
-        bad = cm.unlinked_chit_cases(cases)
-        if bad:
-            self.message.setText(f"미연결 chit 케이스 {len(bad)}개({', '.join(bad)}): 실행 검증에서 오류가 납니다.")
-            theme.set_tone(self.message, "danger")
-        elif cases:
-            self.message.setText("모든 chit 케이스가 확정 시험 레시피에 연결돼 있습니다.")
-            theme.set_tone(self.message, "success")
-
-    def link(self, case_ids: list[str], recipe_id: str, recipe_hash: str | None = None) -> bool:
-        try:
-            self._app.project_service.link_rig_recipe(case_ids, recipe_id, recipe_hash)
-        except Exception as e:  # noqa: BLE001
-            self.message.setText(describe_error(e))
-            theme.set_tone(self.message, "danger")
-            return False
-        self.refresh()
-        self.message.setText(f"연결: {', '.join(case_ids)} → {cm.recipe_label(recipe_id, recipe_hash)}"
-                             if recipe_hash else f"연결: {', '.join(case_ids)} → {recipe_id}(최신 확정본)")
-        theme.set_tone(self.message, "success")
-        for cid in case_ids:
-            self.linked.emit(cid)
-        return True
-
-    def _picked(self, case_id: str, data: object) -> None:
-        if self._loading or not data:
-            return
-        rid, _sep, h = str(data).partition("|")
-        # 보낸 콤보를 refresh가 바꾸므로 시그널 처리 밖에서 연결한다
-        QTimer.singleShot(0, lambda: self.link([case_id], rid, h or None))
-
-
-__all__ = ["ChitPanel", "ChitLinkTable", "STANDIN_ID"]
+__all__ = ["ChitPanel", "STANDIN_ID"]
 

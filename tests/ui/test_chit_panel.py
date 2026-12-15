@@ -15,7 +15,7 @@ from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.ui import chit_model as cm
 from ap_pkg_matfit.ui.pages.case_loads import C_COND, C_PKG
-from ap_pkg_matfit.ui.pages.chit_panel import STANDIN_ID, ChitLinkTable, ChitPanel
+from ap_pkg_matfit.ui.pages.chit_panel import STANDIN_ID, ChitPanel
 from ap_pkg_matfit.ui.pages.combo_tabs import A_ON, A_PKG, A_PREVIEW, A_STATE
 from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, DONE, REDO
 from tests.fixtures.chit_project import FULL_RIG, FULL_RIG_ID, SUMMARY_RIG, make_chit_project
@@ -144,29 +144,6 @@ def test_interface_change_is_saved_automatically(panel, chit_app, pump):
     want = float(before[0]) + 1.5
     assert pump(lambda: abs(chit_app.rigs.get(STANDIN_ID).config.interface.mount_center[0] - want) < 1e-6, 5)
     assert not panel.interface_pending and "인터페이스 저장" in panel.message.text()
-
-
-def test_link_table_sets_case_hash(qapp, chit_app, pump):
-    """3단계 연결 표(E3에서 지움): 예전 확정 레시피에 케이스를 연결한다."""
-    d = chit_app.rig_recipes.new_draft("t_link", STANDIN_ID, "pkg_pop", "compression", "rear")
-    chit_app.rig_recipes.save_draft(d)
-    r = chit_app.rig_recipes.confirm("t_link")
-    w = ChitLinkTable(chit_app)
-    w.show()
-    w.refresh()
-    assert w.table.rowCount() == len(w.chit_cases()) == 2
-    sides = {"front": "전면", "rear": "후면"}
-    assert [w.table.item(r_, 1).text() for r_ in range(2)] == [sides[c.orientation] for c in w.chit_cases()]
-    for row in range(w.table.rowCount()):
-        combo = w.table.cellWidget(row, 2)
-        i = combo.findData(f"t_link|{r.recipe_hash}")
-        assert i >= 0
-        combo.setCurrentIndex(i)
-        pump(lambda: False, 0.05)
-    assert pump(lambda: all(c.test_recipe_id == "t_link" and c.test_recipe_hash == r.recipe_hash
-                            for c in w.chit_cases()))
-    assert "연결" in w.message.text()
-    w.close()
 
 
 def test_summary_rig_import_shows_no_mesh_badge(panel, chit_app, pump):
