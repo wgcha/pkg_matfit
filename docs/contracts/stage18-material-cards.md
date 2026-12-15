@@ -68,3 +68,15 @@
 8. S9 병합 고침 회귀 테스트(기준값 dynamic_e가 있을 때 충격 설계안이 카드 E를 씀).
 9. 경로 안전: card_id·이름에 `..`/구분자 → 거부, 라이브러리 루트 밖 쓰기 없음.
 10. 층 규칙: `tests/unit/test_layering.py` 통과(domain에 IO 없음).
+
+## 8. 구현 메모
+계약이 비었거나 모호한 곳은 안전한 쪽으로 정했다(L1 구현).
+- `MaterialCardLink`에 `mode`(value = 카드 mode, raw = `"card"`)를 더했다: domain의 `effective_material_modes`가 IO 없이 유효 모드를 내도록. `RawMaterialCard`에는 `name`(덱 주석 줄·Mock 오류 문구용)을 더했다.
+- 값 카드는 판독·왕복 검사 뒤 재료 모델 `resolve`(범위·조합 검사)도 통과해야 한다. 못 하면 raw("재료 모델 범위·조합 밖"). 001 + 값 있는 ADD_EROSION은 raw(탄성 모드에 침식 없음), 024 + 전부 0인 ADD_EROSION은 `plastic`.
+- ADD_EROSION의 NUMFIP·NCS는 0/빈 칸/1(기본값, 인코더가 1.0을 씀)이면 버리는 칸으로 보지 않는다. 같은 MID의 다른 `*MAT_ADD_*`, ADD_EROSION 2개 이상은 rejected.
+- 곡선·표는 명시적 `*DEFINE_CURVE(_TITLE)`·`*DEFINE_TABLE(_TITLE)`만 지원(그 밖 `*DEFINE_*` 참조는 rejected). 표 곡선 칸이 모두 비면 표 뒤에 이어지는 곡선을 표의 곡선으로 본다. 곡선·표가 99개를 넘으면 rejected(ID 규칙 j ≤ 99).
+- `card.k` 정규화: UTF-8 → CP949 → Latin-1 순으로 읽고, CRLF/CR → LF, 줄 끝 공백 제거, 블록 안 빈 줄(데이터 카드)은 보존. 덱에 쓸 때 `$# matfit-hr` 줄도 버린다(옛 MID 기준).
+- 덱 곡선·표 ID 전체 유일 검사는 원본 카드가 있는 덱에서만 한다(예전 덱 바이트·동작 불변): `material.k` 안 중복 + 굽힘 `model.k`, CHIT `rig_fixed.k`·`model.k`·`case.k`와 겹침.
+- 다시 가져온 카드가 숨김이면 다시 보이게 한다(이름·메모 유지). 적용할 때 프로젝트 사본 `card.json`은 매번 새로 쓰고(표시 필드), `card.k`는 sha가 다를 때만 쓴다. 적용 대상 재료 키는 어느 PKG 층(가져온 모델 연결 포함)에 있어야 하고, 해제는 연결이 없어도 오류 아님(멱등).
+- S9는 이번에 병합만 고쳤다(§5). S9의 재료 모드는 아직 `material_modes`(카드 연결 무시) — V1에서 정한다.
+- 이슈 #75 본문은 삭제돼(HTTP 410) 읽지 못했다. 형식은 이 계약 §2 설명대로 합성 카드로 시험한다.
