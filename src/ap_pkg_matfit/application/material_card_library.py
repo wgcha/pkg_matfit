@@ -372,6 +372,11 @@ class MaterialCardLibrary:
     def rename(self, card_id: str, name: str) -> CardEntry:
         return self._save(_replace(self.get(card_id), name=check_card_name(name)))
 
+    def set_name(self, card_id: str, name: str) -> CardEntry:
+        """`rename`과 같다(`set_notes`와 짝). 화면은 이 이름을 쓴다 — UI의 `.rename`은 파일 쓰기 검사에 걸린다
+        (tests/unit/test_module_independence.py)."""
+        return self.rename(card_id, name)
+
     def set_notes(self, card_id: str, notes: str) -> CardEntry:
         if not isinstance(notes, str) or len(notes) > 2000:
             raise MatfitError(ErrorCode.INVALID_INPUT, "메모는 2000자 이하 문자열")
@@ -401,6 +406,54 @@ def card_id_of(text: str) -> str:
     return "mc-" + sha256_bytes(text.encode("utf-8"))[:12]
 
 
+@dataclass(frozen=True, slots=True)
+class CardCurve:
+    """`card.k` 안 곡선·표 블록 하나(화면 표시용: 함께 보관한 곡선/표·첫 곡선 미리보기).
+    keyword = `*DEFINE_CURVE` | `*DEFINE_TABLE`(_TITLE 뗀 것). points = 곡선이면 (가로, 세로) 원본 값(SFA·SFO·OFFA·OFFO
+    적용 전), 표면 (값, 곡선 ID)."""
+    keyword: str
+    curve_id: int
+    points: tuple[tuple[float, float], ...]
+
+
+def _num_field(text: str) -> float:
+    s = text.strip()
+    return float(s) if s else 0.0
+
+
+def card_curves(text: str) -> tuple[CardCurve, ...]:
+    """정규화 카드 텍스트 → 곡선·표 블록(원래 순서). 첫 데이터 줄 = ID 줄(10자 고정 칸 또는 쉼표), 다음 줄 = 점(20자 고정
+    칸 2개 또는 쉼표). `$` 주석·빈 줄은 건너뛰고, 읽히지 않는 블록·줄은 뺀다(표시 전용, 판정은 가져오기 판독기가 한다)."""
+    out: list[CardCurve] = []
+    blocks: list[tuple[str, list[str]]] = []
+    for line in text.splitlines():
+        if line.startswith("*"):
+            blocks.append((line.strip().upper(), []))
+        elif blocks and line.strip() and not line.startswith("$"):
+            blocks[-1][1].append(line)
+    for kw, lines in blocks:
+        base = kw[:-len("_TITLE")] if kw.endswith("_TITLE") else kw
+        if base not in ("*DEFINE_CURVE", "*DEFINE_TABLE"):
+            continue
+        data = lines[1:] if kw.endswith("_TITLE") else lines
+        if not data:
+            continue
+        head = data[0]
+        try:
+            cid = int(_num_field(head.split(",")[0] if "," in head else head[:10]))
+        except ValueError:
+            continue
+        pts: list[tuple[float, float]] = []
+        for ln in data[1:]:
+            parts = ln.split(",")[:2] if "," in ln else [ln[:20], ln[20:40]]
+            try:
+                pts.append((_num_field(parts[0]), _num_field(parts[1] if len(parts) > 1 else "")))
+            except ValueError:
+                continue
+        out.append(CardCurve(base, cid, tuple(pts)))
+    return tuple(out)
+
+
 def _is_card_id(name: str) -> bool:
     try:
         check_card_id(name)
@@ -424,6 +477,6 @@ def _default_name(c: ParsedMaterialCard) -> str:
     return safe_card_name(c.title, fallback)
 
 
-__all__ = ["MaterialCardLibrary", "CardEntry", "ImportCandidate", "read_project_card", "card_rel", "card_id_of",
-           "values_match", "judged_differences", "CARDS_DIR", "PROJECT_CARDS_DIR", "CARD_FILE", "META_FILE",
-           "LIBRARY_DAMAGED"]
+__all__ = ["MaterialCardLibrary", "CardEntry", "ImportCandidate", "CardCurve", "read_project_card", "card_rel",
+           "card_id_of", "card_curves", "values_match", "judged_differences", "CARDS_DIR", "PROJECT_CARDS_DIR",
+           "CARD_FILE", "META_FILE", "LIBRARY_DAMAGED"]

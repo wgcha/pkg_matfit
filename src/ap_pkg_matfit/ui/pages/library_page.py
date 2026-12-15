@@ -44,7 +44,11 @@ class LibraryPanel(QWidget):
         row = QHBoxLayout()
         for w in (self.filter_edit, self.refresh_btn, self.import_btn, self.register_btn):
             row.addWidget(w)
-        main, ml = theme.card("물성 카드 라이브러리")
+        main, ml = theme.card("설계안 비교 카드(이 프로젝트)")
+        # 단계 18 L2 §9.4: 전역 재료카드 라이브러리(1번 탭)와 이름이 겹치지 않게 한 줄 안내
+        self.pointer = QLabel("전역 재료카드 라이브러리는 1. 환경 › 재료카드 라이브러리")
+        theme.muted(self.pointer)
+        ml.addWidget(self.pointer)
         ml.addLayout(row)
         ml.addWidget(self.message)
         ml.addWidget(self.table, 1)
