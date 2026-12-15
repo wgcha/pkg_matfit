@@ -3,7 +3,8 @@
 
 칸(채울 것이 있는 것만): 위치 조건(굽힘선·스팬 이동을 쓰는 시험, `TestKind.placement`) → 지그·치수
 (`TestKind.jig_fields`, `JigEditor`) → 케이스별 하중(`CaseLoadTable` + [하중 저장]) → 확정 목록
-(`RecipeConfirmPanel`, 연결 종류 = `TestKind.recipe_link`). 3D 옆 보조 보기 = 단면(xz).
+(`RecipeConfirmPanel`, 연결 종류 = `TestKind.recipe_link`). 3D 옆 보조 보기 = 단면(xz). 굽힘 지그(3점·4점)면
+위치 조건·지그·치수 탭 아래에 변수 도식(`BendDiagram`, 공통 틀 `set_diagram`: 칸을 누르면 그 변수를 빨간 치수선으로).
 [미리보기] = PKG·지그·하중을 자동 저장 → model_only 실행(미리보기 대상·진행 로그는 버튼 아래 접힘) → 메쉬·검사.
 [시험 레시피 확정] = 미리보기가 최신·통과면 바로, 아니면 미리보기부터 돌리고 통과하면 확정.
 
@@ -18,10 +19,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget
 
 from ap_pkg_matfit.application.run_service import RunRequest
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
+from ap_pkg_matfit.ui.bend_diagram import BendDiagram
 from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
-from ap_pkg_matfit.ui.pages.bend_conditions import BendConditionTable, has_placement
+from ap_pkg_matfit.ui.pages.bend_conditions import CELL_KEYS, BendConditionTable, has_placement
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor
 from ap_pkg_matfit.ui.pages.recipe_confirm import RecipeConfirmPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
@@ -36,6 +39,7 @@ def panel_description(kinds: Any) -> str:
     what = "위치 조건·지그·하중" if any(k.placement for k in kinds) else "지그·하중"
     return (f"{what}을 정하고 [미리보기]로 PKG와 함께 해석 모델을 만들어 검사한 뒤 "
             "[시험 레시피 확정]으로 고정합니다.")
+BEND_JIGS = ("three_point", "four_point")     # 변수 도식(`BendDiagram`)이 있는 지그 종류(TestKind.jig_kind)
 CHECK_LABELS = {"unit_system": "단위계", "unique_ids": "ID 중복", "jacobian_positive": "야코비안 > 0(Jacobian)",
                 "aspect_ratio": "종횡비", "shared_interface_nodes": "접합 경계 절점", "span_symmetry": "스팬 대칭",
                 "mid_span_gap": "가압 간극", "initial_penetration": "초기 관통", "contact_sets": "접촉 세트"}
@@ -216,6 +220,18 @@ class JigTestPanel(TestPanelFrame):
         self.issue_clear_btn.setVisible(False)          # 굽힘 미리보기는 3D 위치 강조가 없다
         self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(위치 조건·지그·치수 또는 PKG 탭)으로 이동합니다.")
 
+        # ---------------------------------------------------------- 변수 도식(굽힘 지그만, 위치 조건·지그·치수 탭 아래)
+        self._jig_defaults = getattr(app.project_service, "jig_defaults", None)
+        self._bend_ids = tuple(k.test_id for k in ctx.kinds if k.jig_kind in BEND_JIGS)
+        self._diagram_test: str | None = None          # 마지막으로 누른 지그 칸의 시험(3점·4점)
+        self._diagram_row = 0                          # 마지막으로 누른 위치 조건 행
+        if self._bend_ids:
+            self.set_diagram(BendDiagram())
+            self.jig_editor.edited.connect(self._refresh_diagram)
+            if self.conditions is not None:
+                self.conditions.changed.connect(self._refresh_diagram)
+                self.conditions.table.currentCellChanged.connect(lambda r, *_a: self._diagram_at_row(r))
+
         self.steps.clicked.connect(self._step_clicked)
         self.jig_editor.edited.connect(self._jig_edited)
         self.generate_btn.clicked.connect(self.apply_and_generate)
@@ -259,6 +275,7 @@ class JigTestPanel(TestPanelFrame):
             self.recipe.refresh_ids()
             self.recipe.refresh_stale()
         self.refresh_steps()
+        self._refresh_diagram()
 
     def package_saved(self) -> tuple[str, ...]:
         stale = self.recipe.refresh_stale() if self.recipe is not None else ()
@@ -298,6 +315,62 @@ class JigTestPanel(TestPanelFrame):
         if self.recipe is not None:
             self.recipe.refresh_stale()
         self.refresh_steps()
+
+    # ---- 변수 도식
+    def diagram_key(self, widget: QWidget) -> str | None:
+        """입력 칸 → 변수 도식 키: 굽힘 지그 칸(지지 스팬·R 등), 위치 조건 행의 전면/후면·굽힘선·스팬 이동.
+        누른 칸의 시험(3점·4점)·조건 행으로 도식 값도 바꾼다."""
+        for tid, group in self.jig_editor.spins.items():
+            for key, sp in group.items():
+                if widget is sp:
+                    if tid not in self._bend_ids:
+                        return None
+                    self._diagram_test = tid
+                    self._refresh_diagram()
+                    return key
+        if self.conditions is not None:
+            r, c = self.conditions.cell_of(widget)
+            if r >= 0:
+                self._diagram_at_row(r)
+                return CELL_KEYS[c]
+        return None
+
+    def _diagram_at_row(self, row: int) -> None:
+        if row >= 0:
+            self._diagram_row = row
+            self._refresh_diagram()
+
+    def _diagram_kind(self) -> str:
+        """도식에 보일 굽힘 시험: 마지막으로 누른 지그 칸의 시험, 없으면 케이스가 있는(보이는) 첫 굽힘 지그."""
+        if self._diagram_test in self._bend_ids:
+            return self._diagram_test  # type: ignore[return-value]
+        groups = self.jig_editor.groups
+        return next((t for t in self._bend_ids if t in groups and not groups[t].isHidden()), self._bend_ids[0])
+
+    def _refresh_diagram(self) -> None:
+        """변수 도식 값: 지그 칸(0 = 프로필 기본값이면 그 값), 고른 위치 조건 행(전면/후면·굽힘선·스팬 이동)."""
+        if self.diagram is None or not self._bend_ids:
+            return
+        tid = self._diagram_kind()
+        kind = TEST_KINDS.get(tid)
+        try:
+            dflt = dict(self._jig_defaults(tid)) if self._jig_defaults is not None else {}
+        except Exception:  # noqa: BLE001 - 도식은 보조 표시
+            dflt = {}
+        vals: dict[str, Any] = {"kind": kind.jig_kind if kind is not None else "three_point"}
+        used: list[str] = []
+        for key, sp in self.jig_editor.spins.get(tid, {}).items():
+            v = float(sp.value())
+            if v <= 0 and key in dflt:
+                v = float(dflt[key])
+                used.append(key)
+            vals[key] = v if v > 0 else None
+        vals["defaults"] = tuple(used)
+        if self.conditions is not None:
+            row = self.conditions.row_values(self._diagram_row) or self.conditions.row_values(0)
+            if row:
+                vals.update({k: row[k] for k in ("orientation", "bend_line", "span_offset_mm")})
+        self.diagram.set_values(vals)
 
     def flush_jig_edits(self, why: str) -> bool:
         """저장 안 된 지그·하중 편집을 먼저 저장한다. 저장했거나 편집이 없으면 True(다시 읽어도 됨),
