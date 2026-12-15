@@ -18,6 +18,7 @@
 | 15 | [stage15-recenter.md](stage15-recenter.md) | adaptive_lhs@3: 초기점 지표비로 DOE 전 재중심(확인 평가·ρ 판정·5배 멈춤), SRSM 패닝·진동 감쇠, 모니터 "탐색 범위" |
 | 16 | [stage16-blocks.md](stage16-blocks.md) | 다단 블록(복합재) PKG: 데이터·검사·해시, 3점·4점굽힘 블록 형상·메쉬·TIED·덱(PR A) |
 | 16b | [stage16b-chit-blocks.md](stage16b-chit-blocks.md) | 다단 블록 PKG 소형충격(CHIT): 조립·팁 간격·후면 홈 깊이·블록 TIED·덱·Mock(PR B) |
+| 16c | [stage16c-pkg-ui.md](stage16c-pkg-ui.md) | 다단 블록 PKG 화면: PKG 탭 블록 표·층 표·실시간 검사·미리보기, 시험 패널 블록 단면·검사 라벨·경고(PR C) |
 | 17 | [stage17-search-limits.md](stage17-search-limits.md) | 사용자 절대 한계(탐색 상·하한 제약): 유효 한계 = 모델 ∩ 사용자, 모든 최적화기 hard 경계, PKG 표 절대 하한·상한 칸 |
 | 17 B | [stage17-continue.md](stage17-continue.md) | 추가 탐색: 끝난 실행의 최선점 중심 새 범위(가장자리 이동·안쪽 좁힘·한계 막힘), 앞 Stage 결과·Lock 가져옴, c0001 이전 평가 재사용, 모니터 [추가 탐색…] |
 | 18 B | [stage18-recipe-combos.md](stage18-recipe-combos.md) | 시험 레시피(방법)·PKG 분리, N:M 조합 확정·상태·자동 연결(D1), 마찰(D2), v1→v2 변환(D3) |
