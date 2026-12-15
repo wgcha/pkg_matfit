@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.chit_geometry import (
-    NEW_DRAFT_MESH, build_assembly, chit_geometry, default_spec, validate_chit,
+    NEW_DRAFT_MESH, build_assembly, chit_geometry, chit_warnings, default_spec, validate_chit,
 )
 from ap_pkg_matfit.domain.chit_mesh import mesh_chit
 from ap_pkg_matfit.domain.chit_spec import (
@@ -281,6 +281,8 @@ class RigRecipeLink(RecipeLink):
         if c.orientation != r.chit.side:
             bad(rpath, f"케이스 {c.case_id}: 방향(orientation) {side_name(c.orientation)} ≠ 시험 레시피 "
                        f"{r.recipe_id} 방향(side) {side_name(r.chit.side)}")
+        for i in chit_warnings(r.chit, r.package):      # 블록 PKG 전면: 팁이 블록 모서리에 먼저 닿음(단계 16 PR B)
+            warn(f"{rpath}.{i.path}", f"케이스 {c.case_id}: {i.message}")
         rel = rig_json_path(r.rig.rig_id)
         cur = None
         if files.exists(rel):

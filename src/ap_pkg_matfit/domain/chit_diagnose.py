@@ -262,12 +262,43 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
                                   f"품질이 나쁜 요소 {len(bad)}개. 얇은 방향(층 두께 등)에 비해 요소가 크면 종횡비가 "
                                   "커집니다. 해당 파트의 메쉬 크기를 줄이세요(팁은 사분면·반경 분할도 확인)."))
 
+    if "tied_interface" in failed:        # 블록 PKG만(계약 stage16b §5)
+        c = next(c for c in checks if c.name == "tied_interface")
+        pk = P.by_role("layer")
+        t_lo = _v3(np.min([P.box[p][0] for p in pk], axis=0)) if pk else None
+        t_hi = _v3(np.max([P.box[p][1] for p in pk], axis=0)) if pk else None
+        out.append(CheckIssue("tied_interface", "블록 TIED 면(위 블록 밑면 ↔ 놓이는 블록 윗면)", c.value, t_lo, t_hi,
+                              tuple(pk), (), (),
+                              "위 블록 밑면 절점이 놓이는 블록 윗면(평면·범위) 밖이거나 블록끼리 절점을 공유합니다"
+                              f"(상세: {c.detail or '-'}). PKG 탭에서 그 블록의 dx·dy·크기를 놓이는 블록 평면 안으로 "
+                              "맞추세요."))
+
+    if "min_inplane_size" in failed:      # 블록 PKG만: 블록 엣지와 팁 축 선이 가까운 얇은 요소
+        c = next(c for c in checks if c.name == "min_inplane_size")
+        mask = np.isin(P.epid, P.by_role("layer"))
+        m_lo: Vec3 | None = None
+        m_hi: Vec3 | None = None
+        pids: tuple[int, ...] = ()
+        if mask.any():
+            cn = P.nodes[P.eidx[mask]] @ np.asarray(frame(axis), dtype=np.float64).T     # (요소, 절점, 정준 n·a·b)
+            w = np.minimum(np.ptp(cn[..., 1], axis=1), np.ptp(cn[..., 2], axis=1))
+            sel = np.flatnonzero(mask)[w <= w.min() * (1.0 + 1e-6) + 1e-12]           # 가장 얇은 요소
+            pts = P.nodes[np.unique(P.eidx[sel])]
+            m_lo, m_hi = _v3(pts.min(axis=0)), _v3(pts.max(axis=0))
+            pids = tuple(sorted({int(p) for p in P.epid[sel]}))
+        out.append(CheckIssue("min_inplane_size", "얇은 패키지 요소(a·b 폭)", c.value, m_lo, m_hi, pids, (),
+                              ("tip.offset_a_mm", "tip.offset_b_mm", "mesh.pkg_size_mm"),
+                              "블록 엣지와 팁 축 선이 가까워 a·b 폭이 얇은 요소가 생겼습니다. '충격체 팁 오프셋 a·b'로 "
+                              "팁 축을 블록 엣지에서 패키지 메쉬 크기의 0.1배 이상 떼거나, PKG 탭에서 블록 dx·dy를 "
+                              f"조정하세요(상세: {c.detail or '-'})."))
+
     if "id_range" in failed:
         out.append(CheckIssue("id_range", "ID 범위", None, None, None, (), (), (),
                               "생성 ID가 한도를 넘거나 시험기 ID와 겹칩니다. 상세 칸의 종류(node·element 등)를 보고 "
                               "레시피의 ID 시작값을 시험기 최대 ID보다 크게 두세요."))
     for name in sorted(failed - {"rig_clearance", "penetration", "tip_gap", "tie_gap", "rear_clearance",
-                                  "scaled_jacobian", "aspect_ratio", "id_range"}):
+                                  "scaled_jacobian", "aspect_ratio", "id_range", "tied_interface",
+                                  "min_inplane_size"}):
         c = next(c for c in checks if c.name == name)
         out.append(CheckIssue(name, name, c.value, None, None, (), (), (),
                               f"기준 {c.limit}. 상세: {c.detail or '-'}"))

@@ -1,0 +1,1245 @@
+{
+ "_comment": "stage16b §1 변경 전 골든(main 0e3afe5). tests/fixtures/legacy_chit.py로 만든다.",
+ "_environment": {
+  "machine": "x86_64",
+  "numpy": "2.5.3",
+  "system": "Linux"
+ },
+ "decks": {
+  "bending_front_alu_cap": {
+   "assembly_hash": "1d61c5ceceeb7299517b79a29bacde9ff3bd5f74541ff9fbb117557b1fadc75a",
+   "case_k_sha256": "0f9e4b0e18873699a913033072103f34fe784041e68ad7f0be82cc5903f9b64d",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|12.5|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "a40857949d7d0e5baff5e3ae1d1c3a9e21fdab749284d4d697647284960147a0",
+   "mesh_rounded": "8c948cd67cc00bbaf5b40b0ced715e05f50fbe7d428283eb0fbe3d4d2f6475ce",
+   "mock_curves": "65fc3762805f3ea0cadd34b4a221c2c66b4d6065b0e92b3d106b3404c52cee70",
+   "model_k_sha256": "be85e22c963240d0850cbe8039e9651f4a2562705091d485b56ca44e45572ca7",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000786,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "95991e495fb45b032f29c435b97f9b432350611683f322ce7b8b5acb2ab1364d",
+   "validate_chit": []
+  },
+  "bending_front_automatic_f01": {
+   "assembly_hash": "1d61c5ceceeb7299517b79a29bacde9ff3bd5f74541ff9fbb117557b1fadc75a",
+   "case_k_sha256": "0f9e4b0e18873699a913033072103f34fe784041e68ad7f0be82cc5903f9b64d",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|12.5|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "a40857949d7d0e5baff5e3ae1d1c3a9e21fdab749284d4d697647284960147a0",
+   "mesh_rounded": "8c948cd67cc00bbaf5b40b0ced715e05f50fbe7d428283eb0fbe3d4d2f6475ce",
+   "mock_curves": "65fc3762805f3ea0cadd34b4a221c2c66b4d6065b0e92b3d106b3404c52cee70",
+   "model_k_sha256": "21c144b549523b461a5e34222093162ad81e09cd7e634b09004fc5155134487e",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000786,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "e0a892e62480123599dcdbc2de68ec0693da3d0a85f8e9943953a7dc4c97e1ff",
+   "validate_chit": []
+  },
+  "bending_front_rigid_flat": {
+   "assembly_hash": "d12f3151982a003883ae421e1076a6a0832eec80ffe83061ba7498ddd3c09f43",
+   "case_k_sha256": "f4fcadfb4c7b2fa7105fa66e93137d0cd436faf125258c844c4a08d33a966785",
+   "checks": [
+    "scaled_jacobian|True|0.707106781|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|12.5|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "12f407aa0e1f13d122ea90559d9216712666de4352e77af3554a9c42bab2236d",
+   "mesh_rounded": "0cd4be96e866896fbbc7b7eb3f326f3a28ecdf17d5539dcef2e4a0c788637fda",
+   "mock_curves": "cf263afe768a38ce904b33cdd167fc749e05ddc4a52f2cf690dcfa49c927745f",
+   "model_k_sha256": "ed8f303fedba0f7bfe430ba8e98391bd43ad6f9594a40cd0455e33477f1b081d",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000786,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "aabcfb1bcaf57ca4b22b4ea93d5e739292943489bc2b671f2f78ff564cf79e92",
+   "validate_chit": []
+  },
+  "bending_rear_alu_cap": {
+   "assembly_hash": "1e8853b06fc63819872f9bc06b7d41d19e328927eef09727249ec81ee90dd50d",
+   "case_k_sha256": "0f9e4b0e18873699a913033072103f34fe784041e68ad7f0be82cc5903f9b64d",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|12.5|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|4.5|>= 0.0001|장착면=4.5;jig_support_l=12;jig_support_r=12",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "129aeccb5a133d355a71bff0bfa8d7752ed00a0eda36e64e6a48136e5b3b9a71",
+   "mesh_rounded": "443972cde360e671d27c05a2a310bcdbca6584689b56cbcda8962d1e6a50cdb8",
+   "mock_curves": "678f368b79b6ae34cb605dfd4dbaee65cc4e3551bdb200126f1922262a7ee9d1",
+   "model_k_sha256": "d7526a678d742bc59a20a3604610590c763680bc61366abadf1a8b8895af9861",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000786,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "d9423cc936a40fe06b73da38fd7e83f6369c62bcea9fb89ec532f3cf9cf70716",
+   "validate_chit": []
+  },
+  "bending_rear_rigid_flat": {
+   "assembly_hash": "908cf6d80e0ac732a79ef69499cce59599997cb0d462575cbd599be525d3d682",
+   "case_k_sha256": "f4fcadfb4c7b2fa7105fa66e93137d0cd436faf125258c844c4a08d33a966785",
+   "checks": [
+    "scaled_jacobian|True|0.707106781|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|12.5|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|4.5|>= 0.0001|장착면=4.5;jig_support_l=12;jig_support_r=12",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "03645112cd3f2600f004d0f07916cedb7c23e0268affabfb73569c9062bbc8f8",
+   "mesh_rounded": "480b61cbf1ab1b1641039679cbfc33ed6f9caa8e93026f272e11529c6919a686",
+   "mock_curves": "d548ec90e218b5b2a3d6ba2be62f0cbef03802dabb548c8698e0d81fecda84c6",
+   "model_k_sha256": "732f04530cc09a207a3baacfb3f1a2db07a0fcbae553fb1cf6098b8365e0e0f3",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000786,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "f06abea07bceaebe0778bb5972beff91ef4b75d5e717d337f67e80cdb3208ae5",
+   "validate_chit": []
+  },
+  "bending_rear_section": {
+   "assembly_hash": "1e8853b06fc63819872f9bc06b7d41d19e328927eef09727249ec81ee90dd50d",
+   "case_k_sha256": "132269854059a6dd19ddfc907176588ce99bfab8ce7582727ca4617d92bf324b",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|12.5|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|4.5|>= 0.0001|장착면=4.5;jig_support_l=12;jig_support_r=12",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "129aeccb5a133d355a71bff0bfa8d7752ed00a0eda36e64e6a48136e5b3b9a71",
+   "mesh_rounded": "443972cde360e671d27c05a2a310bcdbca6584689b56cbcda8962d1e6a50cdb8",
+   "mock_curves": "678f368b79b6ae34cb605dfd4dbaee65cc4e3551bdb200126f1922262a7ee9d1",
+   "model_k_sha256": "576fbaa5b21cf63c1efc2ce9ca111ef383e49fbb01764dd3c946ddf4cdc39d7e",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 1,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "secforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000786,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "ff79d786c5f3fd59e79cb4be31d21712a1976e4d1c363f3b7045a13a358b686b",
+   "validate_chit": []
+  },
+  "compression_front_alu_cap": {
+   "assembly_hash": "6c3fc0089aee1ed8514a686c5ac22497f8d19b9a0faebead91adc3dd43fb8179",
+   "case_k_sha256": "e130aaf3ea3c60a371e9e56a986b388600972d45b4791cd04b45ebdfba4d275e",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|12.5|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "6ab322912a424e8e577878c46bc0489f6dd7386578e3e8e1825a45e507130053",
+   "mesh_rounded": "5c2c7360b8047714170d18e92cabce7f4b15002d626924661a4d835bb31acdc8",
+   "mock_curves": "4666581c352e2017520360d780ee3202d04dc4fde795e8c0a3bcdf3c6e8b774b",
+   "model_k_sha256": "543f4af2112fb1ea3505016cb306aa7bcded789bccb3f1bd097d1944f3e351ba",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000802,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "60dbe1e83c5d66cb382a6035acddd87c0efdbe7be751c88ca27f384d185896d4",
+   "validate_chit": []
+  },
+  "compression_front_new_draft_mesh": {
+   "assembly_hash": "6c3fc0089aee1ed8514a686c5ac22497f8d19b9a0faebead91adc3dd43fb8179",
+   "case_k_sha256": "f8372c2c90fa519dd5ad53a979efa4e8dccda2d7514447aaf8f6154f2080e3b5",
+   "checks": [
+    "scaled_jacobian|True|0.705702915|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|4.525483391|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "a6df3b7e7c8f272da20a003eaa0c88a1a14805d5d273781f50b60e65536b2ded",
+   "mesh_rounded": "08c25d7b53fac4d14ac1c228d9bb61dae4cd4da7ed944073a4937c5ddd49316a",
+   "mock_curves": "4666581c352e2017520360d780ee3202d04dc4fde795e8c0a3bcdf3c6e8b774b",
+   "model_k_sha256": "bf13bb91c086b8d01e5c4e2f41e957fddfc04d312339c387cb08b136c2aa0e10",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90087898,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "46c4828a520fdecc0315b96978bebf999dbe093bb5eca87d4a74de95cfd1ef89",
+   "validate_chit": []
+  },
+  "compression_front_rigid_flat": {
+   "assembly_hash": "2da65d76582562a8cafc81b2281ac9d5c9382876465c52908cde8945d0f2d742",
+   "case_k_sha256": "68d691536a48c52e06df756fea57888535a5ec5debbd9bcdf7c0eab1e2174c0e",
+   "checks": [
+    "scaled_jacobian|True|0.707106781|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|12.5|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "070823566ecc6cf298ce406c6d9bd263d4d2223334b523949e3ce12921fef690",
+   "mesh_rounded": "787cf586ee18b8a91975c2e67c69e6cb9c78d08f57e3728ee837c68e424f3191",
+   "mock_curves": "3c84164927cecbf78ee2bdbf2c5d830ada8d158e5666b29cd8fed95779783659",
+   "model_k_sha256": "bf94c176659da3e6a5bcabdefa844ed55269c0d0404417dedfdde6ece7bbe691",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000802,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "551140f8a54421d8c271fe19db69a7235d84aba9b13808a2a1a83b0a02722f34",
+   "validate_chit": []
+  },
+  "compression_front_rot90_offsets": {
+   "assembly_hash": "7c7bd2199d27854ec7368ca750bacca714769426e9bc89a4389776bca1bbae44",
+   "case_k_sha256": "e130aaf3ea3c60a371e9e56a986b388600972d45b4791cd04b45ebdfba4d275e",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|12.5|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "73dc81e7b0cfee7afdcc92375e78b551421f3a7e21a8700849010f0e1c48141f",
+   "mesh_rounded": "1d0d6c569574a41d28a69eae22c635d99a2f91c64d5ebf2c048bc69ef20a757e",
+   "mock_curves": "890e59a215989882e0248a193fb2ae0035125c8a17557155a3b9fb8a7fbb5207",
+   "model_k_sha256": "205ce637b924bea052fe4b6d90448c96bba4db3b3b0a6d9dc6535ad0d550bc1c",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000827,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "ba785f16d28714ae837b1209ef62c87b0aa0f84d4739fe2d89574b2dcfe428ee",
+   "recipe_hash": "8fc0bc5b76dd47185575da4481ba23fc1460835e5609cd4cfaac579083a7756c",
+   "validate_chit": []
+  },
+  "compression_front_urethane": {
+   "assembly_hash": "6c3fc0089aee1ed8514a686c5ac22497f8d19b9a0faebead91adc3dd43fb8179",
+   "case_k_sha256": "927d75ddba14c64be8662fd8534f7112440b9c0bcb5639e9c39c7c8b0075fece",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|12.5|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "6ab322912a424e8e577878c46bc0489f6dd7386578e3e8e1825a45e507130053",
+   "mesh_rounded": "5c2c7360b8047714170d18e92cabce7f4b15002d626924661a4d835bb31acdc8",
+   "mock_curves": "49a8e69ec987ab6213522c08fc7fa0cd2ec9feadd43b7de835aa702bab697f73",
+   "model_k_sha256": "53770fe9b633d5595949f6639db652bb8bdde516ed71b42fdeb33ea529f7c121",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000802,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "167b8f36f8e1fbd7b6bdceb456b72f2928df60e4c151fe16c8bf5e3b4b957df1",
+   "validate_chit": []
+  },
+  "compression_rear_alu_cap": {
+   "assembly_hash": "a39ee7ead84f05ddb5eeecf572fd4ffa4c1717d681d519ffec98495db3738fb2",
+   "case_k_sha256": "e130aaf3ea3c60a371e9e56a986b388600972d45b4791cd04b45ebdfba4d275e",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|20.0|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|6.5|>= 0.0001|장착면=6.5;bending_jig 홈=12",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "9cc6622bee7f9371aa7104dc3e5e7c11c7344742272773678c6a80f4ce783ad8",
+   "mesh_rounded": "6b06a0a88f2e74e19b667cca2a3678354aff3ead69f099398cd909b094ddec0a",
+   "mock_curves": "00042ce21f83d59a931dcdebabb08bb0bbdcf93222258ca2bf0f9633871538a2",
+   "model_k_sha256": "3c5df30d9de8787ebac237b6b69f896c611cb186424a33d483a308a725a85327",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000826,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "8d49bb5fea225073e717f45404fb4c5fe6af46e3d28a4beba7ae16fc2ee27dae",
+   "validate_chit": []
+  },
+  "compression_rear_rigid_flat": {
+   "assembly_hash": "229f71e9bae9fe488b884334b5c58c66307b3b8f1ad23b2e6e16e4e7998d8974",
+   "case_k_sha256": "68d691536a48c52e06df756fea57888535a5ec5debbd9bcdf7c0eab1e2174c0e",
+   "checks": [
+    "scaled_jacobian|True|0.707106781|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|20.0|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|6.5|>= 0.0001|장착면=6.5;bending_jig 홈=12",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "26b8d7bffb9a08aa78fdc286647265e45f3be89a491217567624851ce91ecab0",
+   "mesh_rounded": "818858868e8ab10e0905dd071206411905384514ea635ec924fa4ff8c3f9aced",
+   "mock_curves": "ad486dea2e96301b1299e258aeffa8bc8a5f4f85edfb0383ef16203d8317f2f5",
+   "model_k_sha256": "02431205b764cd4954947d40f12995aee58d833eeb5a66fe1e49ad620432522f",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000826,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "2b6d1741a4448501beec91efe40b13aa84cbe143d28d8962419a773c63732102",
+   "validate_chit": []
+  },
+  "compression_rear_unbonded3": {
+   "assembly_hash": "78202aec1202cd4c977141640b20d4d927e34b5fce74a019f95cb66013bbdf98",
+   "case_k_sha256": "0140c43ff446542f292e193161def40139192cd08e0118426ef1f97066670a0a",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|16.129032258|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|6.38|>= 0.0001|장착면=6.38;bending_jig 홈=12",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "8e7dfee8e3516d7a3b019918d64d99b761f307ec5c481ed048fd355abf5514b3",
+   "mesh_rounded": "6772a698a278c1f71d183bd8d2d8751813a9691df7f39b283af59d8313420cce",
+   "mock_curves": "00042ce21f83d59a931dcdebabb08bb0bbdcf93222258ca2bf0f9633871538a2",
+   "model_k_sha256": "256946163e5bb5a4476a63acb76f343d90b36061264813531149fb3c1227d286",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 109,
+      "scale": 1.0,
+      "sign": 1.0,
+      "source": "rcforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000924,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "bc95620234b66e75faddf54b9043711dc2a1553ee85d221e03018221546b235c",
+   "recipe_hash": "00aceb3975d34a28cc2a035fa4a0e2b0889d28f84005db2cd24725aa3383a4ad",
+   "validate_chit": []
+  },
+  "rig_board_front": {
+   "assembly_hash": "806bc7b04751d39b4e248800b5d3eb665a402882640e9307fb43d49241a1ddc8",
+   "case_k_sha256": "b6723e9221ecffa283b200990fe0b58fde4f467796587aae1bae57a31fd12197",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "bbeefb2d117a74dd33ce13e09b316ca92363cd6a816b3d7a998f4297fc86c99e",
+   "mesh_rounded": "4c9f2990a3d341463ae00cdce7f810963a0f9af3f02e43fbf55c6ed65455e4e0",
+   "mock_curves": "2a632de992c49f03f45b9ab8f503722ab6398c9a32ad170cb2d7179e0874eb98",
+   "model_k_sha256": "2118a5b1b0f20f0a0b63e6468061fb880e09be8524827fdc8185a7c91f80bd87",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 1,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "secforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000318,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "fd2606bcaa671012c4ab934a4f13f1ff82a41589cee530644f99cf74f2bec950",
+   "validate_chit": []
+  },
+  "rig_board_rear": {
+   "assembly_hash": "1a7ef20d152ccd3d4df9585158949edf68cf7a17aea01c79bb5111e3ebd5f8fe",
+   "case_k_sha256": "b6723e9221ecffa283b200990fe0b58fde4f467796587aae1bae57a31fd12197",
+   "checks": [
+    "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|10.0|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=pcb gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|False|0.3|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|die/6534847: 0.2;emc/6534847: 0.3",
+    "rear_clearance|True|None|>= 0.0001|시험기 지그: rig_clearance로 검사",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "4f1b9b2530131fc2a811fa79926388753a98e188ee5156eb69dce7d3ff393413",
+   "mesh_rounded": "5f561afc500e4708a699cec63b38355907e45483b8a56f63aa3fe15329d94dca",
+   "mock_curves": "4c47d99d7b68251d52d5e0871bb78e38d9f39f855e218d906d35cef00b419552",
+   "model_k_sha256": "f900e4a1214a9d69f41d0f431e5b5c2d25817c8c757656c7309252ac3d2f8f42",
+   "output_mapping": {
+    "channels": [
+     {
+      "channel": "contact_force",
+      "component": "x",
+      "entity_id": 1,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "secforc"
+     },
+     {
+      "channel": "impactor_displacement",
+      "component": "x",
+      "entity_id": 90000318,
+      "scale": 1.0,
+      "sign": -1.0,
+      "source": "nodout"
+     }
+    ],
+    "curves": [
+     [
+      "force_time",
+      "time",
+      "contact_force"
+     ],
+     [
+      "force_displacement",
+      "impactor_displacement",
+      "contact_force"
+     ]
+    ]
+   },
+   "package_geometry_hash": "29f10d055be826ee7fd47bbf593cbee4778ddb921e20a19cb3b62b9d9c827c29",
+   "recipe_hash": "355760564ca692dfc30689d5d2c695703cbf89b3af1ee712aa78f7b7b4c95c2f",
+   "validate_chit": []
+  }
+ },
+ "meshes": {
+  "bending_front_mx": {
+   "assembly_hash": "fc191c6dd4aecb073494599baed968dd5e8657b33ab015eb40520f48afd2bb97",
+   "checks": [
+    "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|3.98418477|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "83b4014e067ac8d7b6f12547b50bf58caf5f105e19a1a0a4f198c1ca3be2c371",
+   "mesh_rounded": "4bda6c5eb555783305df4299a969fb01e06d975ed6e44ccf8c5d154c7e47187e"
+  },
+  "bending_front_pz": {
+   "assembly_hash": "ca85bf14c8ff8aaf24622cab9e8d943b7e813340d2a30efdb6784565c22ef3ba",
+   "checks": [
+    "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|3.98418477|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "fbcaf9d0e0b9ff7dcfc5de0b1ed4544d2f123c6fff2a5c7333c06c25703bb025",
+   "mesh_rounded": "6e6f7b7e4512456ac7de17b2535d85e87c5da3b6cac9d9641fc9b038c4339b43"
+  },
+  "bending_rear_mx": {
+   "assembly_hash": "577f7817b2aaa8de7bda669b739f542103768a83c1012b7a339325c7100f13c0",
+   "checks": [
+    "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|3.98418477|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=pcb gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|4.5|>= 0.0001|장착면=4.5;jig_support_l=8;jig_support_r=8",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "18d57003ec29ed6d6b5a8b2f13f7f2633b1c0b3c8414f72e30707ed0db750ae9",
+   "mesh_rounded": "2b78da76e22faec903b6a0be7f1a1f94461ef2a1994fd7d5e7d04f89a9e3c7b1"
+  },
+  "bending_rear_pz": {
+   "assembly_hash": "ebf29c43e359f14f98cfdf1b3356c4c96c4037685a7fe160e299d986435df5b6",
+   "checks": [
+    "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|3.98418477|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=pcb gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|4.5|>= 0.0001|장착면=4.5;jig_support_l=8;jig_support_r=8",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "53cfd0b72eb0e7f9c53215af2b5d084030052846c7f809009f1aaa987f2e186d",
+   "mesh_rounded": "5fdd7856078c015d7b4ee1c1ddf9b893710ca2aa6e238cf881effc77aceab17d"
+  },
+  "compression_front_mx": {
+   "assembly_hash": "893831b5f8a57f21c8612f01bf8c493d0d11476efdd2825a03ccdf3bd4fd48f0",
+   "checks": [
+    "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|3.98418477|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "920769afe5222220e836a1a4b01a1609158fa44c13ed27ba42a5ed8af2553439",
+   "mesh_rounded": "994b4e7d63e2fcf3aa6410108ad531005c0eabfe659fee2102e45b73e43e25e4"
+  },
+  "compression_front_mx_id_overlap": {
+   "assembly_hash": "893831b5f8a57f21c8612f01bf8c493d0d11476efdd2825a03ccdf3bd4fd48f0",
+   "checks": [
+    "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|3.98418477|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 10001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 96000001,
+    "part": 10000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "7c12bcdf3e743eb832614c67225cb94945f2fd68f20387fb284061f7a9f0b6ec",
+   "mesh_rounded": "c53cdf7cdbb0e9841039d4dc37dbbfe5c8311850cf83e337bd497ff71d64bdbb"
+  },
+  "compression_front_pz": {
+   "assembly_hash": "95bc203ecf899dd19e0bcb63d86a176898d80ef7287fb7fd3a3c2b2cf3cb1cf4",
+   "checks": [
+    "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|3.98418477|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|None|>= 0.0001|front: 해당 없음",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "25af12824d2cc7eeaf5533ef23cec91bcea1ad822a8d68ad1b6aa3a6ce656a76",
+   "mesh_rounded": "1950a0fe629348bc0d359cfce5f94c59e36ed29f4b4f77b8936d20d31359a3f7"
+  },
+  "compression_rear_mx": {
+   "assembly_hash": "a5566c19737a4791d01e51ad5bf745c792c215d57b3d4be787b6d3f9b494e784",
+   "checks": [
+    "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|3.98418477|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=pcb gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|6.5|>= 0.0001|장착면=6.5;bending_jig 홈=8",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "b14cb877d4ab52aef20d987b000350ff66962deb94655e46bdf4260a4cd1ffbc",
+   "mesh_rounded": "3371fad7afafe6d1ed3148b4e75ef27bb078fc197eb469c50996df3452960b15"
+  },
+  "compression_rear_pz": {
+   "assembly_hash": "0cbfb119e438b07bad427652530308d75e466ab16cd7b4bb32e8596a4d51dfff",
+   "checks": [
+    "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
+    "aspect_ratio|True|3.98418477|<= 20.0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
+    "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
+    "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=pcb gap=0.09",
+    "penetration|True|0.0|겹침 깊이 <= 0.0001|",
+    "rig_clearance|True|0.0|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|",
+    "rear_clearance|True|6.5|>= 0.0001|장착면=6.5;bending_jig 홈=8",
+    "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
+   ],
+   "ids": {
+    "contact": 9001,
+    "element": 90000001,
+    "mid": 9000001,
+    "node": 90000001,
+    "part": 9000001,
+    "secid": 9000001,
+    "set": 9000001
+   },
+   "mesh_fingerprint": "59404095c8b1c086d45aabe3c922019e64dc1427b49a72e689de1ecbd439523b",
+   "mesh_rounded": "da1893a12da86fd54d9831484da0f8e42f46eecb8f4c73a2d590fa20cc37a9c9"
+  }
+ }
+}

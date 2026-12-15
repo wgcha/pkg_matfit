@@ -4,7 +4,8 @@
   생성 파트의 절점·요소·단면·파트·고정구/PCB `*MAT_ELASTIC_TITLE`·파트 세트·세그먼트 세트·이력 절점·접촉.
 - `case.k`는 종료 시간·ASCII 출력·팁 재료(ro = 질량 / 팁 메쉬 체적)·Hourglass·초기속도.
 - 접촉 ID(cid = ids.contact + k): k0 고정구 ↔ 장착 파트(TIED), k1 PCB 바닥 segment set ↔ 고정구(`ContactOptions.board`),
-  k2 패키지 바닥 ↔ PCB(TIED OFFSET), k3 팁 앞면 ↔ 대상(패키지 층 + PCB, AUTOMATIC), k4~ 비접합 층 경계.
+  k2 패키지 바닥 ↔ PCB(TIED OFFSET), k3 팁 앞면 ↔ 대상(패키지 층 + PCB, AUTOMATIC), k4~ 비접합 층 경계(같은 블록
+  안), 그 뒤 후면 압축 홈, 그 뒤 다단 블록 TIED(블록 인덱스 순, 단계 16 PR B).
 - 파트 세트(sid = ids.set + 100 + j): j0 고정구, j1 PCB, j2 대상(층 + PCB), j3 장착 rig 파트.
 - 하중 채널이 센서 단면(`ForceChannelSpec.contact == "section"`)이면 model.k에 센서 파트 하나만 담은 파트 세트
   (sid = ids.set + `SET_SECTION_PARTS`)와 `*DATABASE_CROSS_SECTION_PLANE_ID`(csid `SECTION_CSID`)를, case.k에
@@ -124,7 +125,7 @@ class _Parts:
         if [la.name for la in layers] != [p.name for p in self.layers]:
             raise MatfitError(ErrorCode.INVALID_INPUT, "레시피 패키지 층과 메쉬 층 이름·순서가 다르다")
         return [(self.layers[i - 1], self.layers[i]) for i in range(1, len(layers))
-                if not layers[i].bonded_to_below]
+                if not layers[i].bonded_to_below and layers[i].block == layers[i - 1].block]
 
 
 def _fixture_material(recipe: RigRecipe, part: PartInfo) -> ElasticSpec:
@@ -264,6 +265,25 @@ def _sensor_section(recipe: RigRecipe) -> list[str]:
     return L
 
 
+def _block_tied(lay: "_Parts", recipe: RigRecipe, cid0: int) -> list[str]:
+    """다단 블록 TIED(계약 stage16b §4): 블록 인덱스 순으로 slave·master `*SET_SEGMENT`와
+    `*CONTACT_TIED_SURFACE_TO_SURFACE_ID`(제목 matfit_block_<name>, sstyp = mstyp = 0, 마찰 0). cid = cid0 + (k − 1)."""
+    L: list[str] = []
+    for k, blk in enumerate(recipe.package.blocks[1:]):
+        ids = []
+        for role in ("slave", "master"):
+            s = lay.sets.get(f"tied_{blk.name}_{role}")
+            if s is None or not len(s.segments):
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"블록 {blk.name} TIED 세그먼트 세트({role})가 메쉬에 없다")
+            L += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
+                  _row((s.set_id, 0.0, 0.0, 0.0, 0.0)), _hdr(("n1", "n2", "n3", "n4"))]
+            L += [_row(tuple(int(n) for n in seg)) for seg in np.asarray(s.segments).tolist()]
+            ids.append(s.set_id)
+        L += _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_ID", cid0 + k, f"matfit_block_{blk.name}",
+                      ids[0], ids[1], 0, 0)
+    return L
+
+
 def _has_groove(recipe: RigRecipe) -> bool:
     """build_assembly와 같은 조건: 생성 받침판 + 후면 압축이면 받침판에 홈이 있다."""
     c = recipe.chit
@@ -328,6 +348,8 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
                       hi.part_id, lo.part_id, 3, 3, fric)
     if _has_groove(recipe):
         L += _groove_contact(lay, recipe, ids.contact + N_FIXED_CONTACTS + len(pairs))
+    if recipe.package.blocks:       # 다단 블록: 홈 접촉 뒤, *END 앞
+        L += _block_tied(lay, recipe, ids.contact + N_FIXED_CONTACTS + len(pairs) + int(_has_groove(recipe)))
     L.append("*END")
     _check_lines(L, "model.k")
     return "\n".join(L) + "\n"

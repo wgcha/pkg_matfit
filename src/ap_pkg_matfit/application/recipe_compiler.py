@@ -8,7 +8,6 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
-from ap_pkg_matfit.domain.chit_geometry import BLOCK_CHIT_UNSUPPORTED_MSG
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
@@ -33,6 +32,8 @@ from .recipe_links import RECIPE_LINKS, CompileScope, LinkEnv, link_for
 from .registry import Registry
 
 VALIDATION_STAGE_ID = "validation"
+# 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
+BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`)
 ROLE_SET_PREFIX = "role."
 # 역할 기반 검증의 비교 지표는 시험 종류별(TestKind.role_metric: 굽힘 최대 하중, 충격 최대 힘). 높을수록 우세, 동률 허용 3 %.
@@ -265,10 +266,9 @@ class RecipeCompiler:
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
             if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
                 bad("package.kind", f"케이스 {c.case_id}({c.test_id}): {IMPORTED_UNSUPPORTED_MSG}")
-            if package is not None and package.blocks and (link is None or link.kind != "bend"):
-                # 다단 블록 PKG는 굽힘(연결 종류 bend)만 지원: 시험기 레시피(rig, CHIT)는 전용 문구, 그 밖은 굽힘 전용 안내
-                why = BLOCK_CHIT_UNSUPPORTED_MSG if link is not None and link.kind == "rig" else BLOCK_BEND_TESTS_MSG
-                bad("package.blocks", f"케이스 {c.case_id}({c.test_id}): {why}")
+            if package is not None and package.blocks and (link is None or link.kind not in BLOCK_LINK_KINDS):
+                # 다단 블록 PKG는 굽힘(연결 종류 bend)과 CHIT(rig)만 지원(단계 16 PR B): 그 밖(간이 충격 등)은 거절
+                bad("package.blocks", f"케이스 {c.case_id}({c.test_id}): {BLOCK_BEND_TESTS_MSG}")
             for i in reg.get("test", c.test_id).validate(c):  # type: ignore[attr-defined]
                 bad(f"{path}.{i.path}", i.message, i.code)
             if model is not None and profile.solver_ref in reg.refs("solver"):
