@@ -139,6 +139,11 @@ class RecipeLink:
         """모델 미리보기에 함께 그릴 시험기·지그 장면(예: 시험기 fixed 파트 외곽). 기본 없음."""
         return None
 
+    def package_of(self, snapshot: Any) -> str | None:
+        """확정 스냅샷이 쓴 패키지 ID(모르면 None). 4번 계획 PKG를 연결 케이스의 확정 PKG로 맞출 때 쓴다(이슈 76)."""
+        pid = getattr(snapshot, "package_id", None)
+        return str(pid) if pid else None
+
     def initial_gap(self, files: "ProjectFiles", case: CaseSpec) -> float | None:
         """종료 시간 공식의 초기 간극 [mm]. None = 지그 표준 간극."""
         return None
@@ -269,6 +274,50 @@ class LinkTarget:
     current: str | None         # 지금 연결 'id@hash8'(없으면 None)
     default: bool               # 기본 체크(공통 규칙)
     note: str                   # 상태 글(화면 표시)
+
+
+def plan_package_message(case_id: str, recipe_id: str, recipe_package: str, plan_package: str) -> str:
+    """계획 패키지(project_inputs.package)와 시험 레시피 확정 패키지의 ID가 다를 때 컴파일 오류 글(이슈 76).
+    형상이 바뀐 것이 아니라 다른 PKG를 가리키므로 '재확정'이 아니라 계획 패키지를 바꾸라고 안내한다."""
+    return (f"케이스 {case_id}: 시험 레시피 {recipe_id}는 패키지 {recipe_package}로 확정됐는데 이 계획의 패키지"
+            f"(project_inputs.package)는 {plan_package}다 — 계획 패키지를 {recipe_package}로 바꾸세요"
+            f"(4. 해석 계획에서 불러오거나 저장하면 자동으로 맞춰진다)")
+
+
+@dataclass(frozen=True, slots=True)
+class PlanPackage:
+    """계획(4번)이 쓸 패키지: Stage 케이스에 연결된 확정 시험 레시피의 PKG(이슈 76).
+    `cases` = PKG ID → 그 PKG로 확정한 레시피에 연결된 케이스(매니페스트 순서). 연결이 없는 케이스는 빠진다."""
+    package_id: str | None              # 연결 PKG가 하나이고 프로젝트에 있으면 그 ID, 아니면 None(맞추지 않음)
+    cases: Mapping[str, tuple[str, ...]]
+
+    @property
+    def conflict(self) -> bool:
+        """연결 케이스들이 서로 다른 PKG로 확정됐다(한 계획은 PKG 하나만 쓴다)."""
+        return len(self.cases) > 1
+
+
+def plan_package(env: LinkEnv, case_ids: Iterable[str]) -> PlanPackage:
+    """케이스에 연결된 확정 시험 레시피의 PKG. 없음·변조 스냅샷은 빼고(컴파일 검사가 따로 알린다) 모은다."""
+    want = set(case_ids)
+    by: dict[str, list[str]] = {}
+    for c in env.project.cases:
+        if c.case_id not in want:
+            continue
+        link = link_for(c)
+        pair = link.linked(c) if link is not None else None
+        if link is None or pair is None:
+            continue
+        try:
+            pid = link.package_of(link.load(env.files, *pair))
+        except MatfitError:
+            continue
+        if pid:
+            by.setdefault(pid, []).append(c.case_id)
+    only = next(iter(by)) if len(by) == 1 else None
+    if only is not None and env.project.package(only) is None:
+        only = None                     # 확정 뒤 PKG를 지웠다: 맞출 곳이 없다(컴파일 검사가 알린다)
+    return PlanPackage(only, MappingProxyType({k: tuple(v) for k, v in by.items()}))
 
 
 def link_targets(link: RecipeLink, cases: Iterable[CaseSpec], recipe_id: str,
@@ -402,6 +451,10 @@ class RecipeLinkService:
         link = link_for(case) if case is not None else None
         return link.autolink_new_case(env, self._projects, case_id) if link is not None else ""
 
+    def plan_package(self, case_ids: Iterable[str]) -> PlanPackage:
+        """4번 계획 PKG: 케이스에 연결된 확정 시험 레시피의 PKG(`plan_package`)."""
+        return plan_package(self.env(), case_ids)
+
     def confirmed_rows(self, kind: str) -> tuple[ConfirmedRow, ...]:
         """2단계 확정 목록 표(그 연결 종류의 확정 서비스가 없으면 빈 표)."""
         return confirmed_rows(RECIPE_LINKS.require(kind), self._files, self.service(kind), self._projects.load().cases)
@@ -412,6 +465,6 @@ class RecipeLinkService:
 
 
 __all__ = ["RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
-           "ConfirmedRow", "LinkTarget", "SIDE_NAMES", "confirmed_rows", "link_kind", "link_for", "link_of_kind",
-           "link_targets", "side_name",
+           "ConfirmedRow", "LinkTarget", "PlanPackage", "SIDE_NAMES", "confirmed_rows", "link_kind", "link_for",
+           "link_of_kind", "link_targets", "plan_package", "plan_package_message", "side_name",
            "builds_model", "case_card_context", "shared_card_context"]

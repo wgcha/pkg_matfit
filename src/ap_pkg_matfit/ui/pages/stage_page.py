@@ -233,9 +233,12 @@ class StagePage(QWidget):
         finally:
             self._loading = False
         self.sync_from_table()
+        note = self.sync_package()
         self._refresh_preview()
         self._mark_dirty()
         self.mark_unknown_keys()
+        if note:
+            self.message.setText(note + " — 저장하면 반영됩니다.")
         return True
 
     def recipe_package(self) -> str | None:
@@ -243,6 +246,28 @@ class StagePage(QWidget):
         pi = self.model.recipe.get("project_inputs") if isinstance(self.model.recipe, dict) else None
         pkg = pi.get("package") if isinstance(pi, dict) else None
         return str(pkg) if pkg else None
+
+    def sync_package(self) -> str:
+        """계획 PKG(project_inputs.package)를 Stage 케이스에 연결된 확정 시험 레시피의 PKG로 맞춘다(이슈 76).
+        시험 레시피는 2. 모델에서 고른 PKG(예: 가져온 모델)로 확정되는데 계획 PKG는 템플릿의 첫 PKG로 남아 있으면
+        컴파일이 형상 불일치로 막는다. 바꿨으면 안내 글, 연결 PKG가 서로 다르면 경고 글(바꾸지 않음), 아니면 ""."""
+        pi = self.model.recipe.get("project_inputs")
+        fn = getattr(getattr(self._app, "recipe_links", None), "plan_package", None)
+        if not isinstance(pi, dict) or fn is None:
+            return ""
+        try:
+            pick = fn(tuple(c for r in self.model.rows for c in r.cases))
+        except Exception:  # noqa: BLE001 - 보조 동작: 실패하면 컴파일 검사가 알린다
+            return ""
+        if pick.conflict:
+            used = ", ".join(f"{pid}({', '.join(cs)})" for pid, cs in pick.cases.items())
+            return (f"⚠ Stage 케이스의 시험 레시피 PKG가 서로 다릅니다: {used}. 한 계획은 PKG 하나만 씁니다 — "
+                    f"같은 PKG로 확정한 케이스만 고르세요.")
+        old = pi.get("package")
+        if pick.package_id is None or pick.package_id == old:
+            return ""
+        pi["package"] = pick.package_id
+        return f"계획 PKG를 시험 레시피 확정 PKG {pick.package_id}로 맞췄습니다(이전 {old})"
 
     # ---- PKG에 없는 탐색 키
     def _pkg_materials(self) -> set[str] | None:
@@ -372,8 +397,14 @@ class StagePage(QWidget):
             self.adaptive_check.blockSignals(False)
         self.fit.picker.set_path(rel)
         self.fill_profiles()
-        self.message.setText(f"{rel}: Stage {len(self.model.rows)}개를 불러왔습니다.")
+        note = self.sync_package()        # 계획 PKG를 연결 레시피 PKG로(이슈 76)
         self.rebuild_table()
+        loaded = f"{rel}: Stage {len(self.model.rows)}개를 불러왔습니다."
+        if note and not note.startswith("⚠"):
+            self.save_and_validate()      # 맞춘 PKG를 파일에도 바로 써서 검증이 그 PKG를 본다
+            self.message.setText(f"{loaded} {note} — 저장했습니다.")
+            return
+        self.message.setText(f"{loaded} {note}" if note else loaded)
         self._validate(rel, "불러옴")
         self._dirty = False
 
@@ -496,8 +527,11 @@ class StagePage(QWidget):
         theme.set_badge(self.verdict, tone)
 
     def save_and_validate(self) -> bool:
-        """[저장]: 레시피 저장 → 자동 검증(결과는 버튼 옆 배지와 검사 카드)."""
+        """[저장]: 레시피 저장 → 자동 검증(결과는 버튼 옆 배지와 검사 카드). 계획 PKG는 연결 레시피 PKG로 맞춘다."""
         self.sync_from_table()
+        note = self.sync_package()
+        if note:
+            self.message.setText(note)
         try:
             rel = to_project_relative(self._app.project_root, self.target_path())
             self._app.project_service.save_recipe(rel, dump_recipe(self.model.to_recipe()))
