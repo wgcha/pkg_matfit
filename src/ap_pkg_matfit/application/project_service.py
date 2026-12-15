@@ -7,7 +7,7 @@ import shutil
 import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -519,6 +519,15 @@ class ProjectService:
         ok = join_stages and case.role == "fit" and callable(self._join_recipes)
         self.last_recipe_joins = self._join_recipes(self._files, case.case_id, case.test_id) if ok else ()  # type: ignore[misc]
 
+    def join_stages(self, case_id: str) -> str:
+        """저장된 케이스를 같은 시험의 레시피 단계에 넣는다(`add_case(join_stages=False)`로 먼저 추가한 뒤, 조건 적용 등이
+        끝나고 넣을 때 — 되돌릴 때 레시피 파일을 다시 쓰지 않게). 반환 = 안내 글(`recipe_joins_note`)."""
+        case = self.load().case(case_id)
+        if case is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        self._join(case, True)
+        return self.recipe_joins_note()
+
     def attach_recipe_joiner(self, fn: object) -> None:
         self._join_recipes = fn
 
@@ -592,6 +601,20 @@ class ProjectService:
             return replace(mm, specimens=mm.specimens + (Specimen(sid, package_id),))
         self._mutate(fn)
         return sid
+
+    def drop_unused_specimens(self, specimen_ids: Iterable[str]) -> tuple[str, ...]:
+        """주어진 시편 중 어느 케이스도 쓰지 않는 것을 지운다(`specimen_for`로 만든 뒤 케이스 추가를 되돌릴 때). 지울 것이
+        없으면 저장하지 않는다. 반환 = 지운 시편."""
+        ids = set(specimen_ids)
+        if not ids:
+            return ()
+        with self._lock:
+            m = self.load()
+            used = {c.specimen_id for c in m.cases}
+            drop = tuple(s.specimen_id for s in m.specimens if s.specimen_id in ids and s.specimen_id not in used)
+            if drop:
+                self.save(replace(m, specimens=tuple(s for s in m.specimens if s.specimen_id not in drop)))
+        return drop
 
     def update_case(self, case: CaseSpec) -> ProjectManifest:
         def fn(m: ProjectManifest) -> ProjectManifest:

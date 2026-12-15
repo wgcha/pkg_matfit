@@ -43,7 +43,7 @@ from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.chit_diagram import ChitDiagram
 from ap_pkg_matfit.ui.mesh_view import ROLE_COLORS
 from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable
-from ap_pkg_matfit.ui.pages.combo_tabs import AppliesTable, ComboMatrix
+from ap_pkg_matfit.ui.pages.combo_tabs import AppliesTable, ComboLinkState, ComboMatrix
 from ap_pkg_matfit.ui.pages.friction_box import FrictionBox
 from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, REDO
 from ap_pkg_matfit.ui.pages.test_panel import (FIELD_WIDTH, CheckRow, PanelContext, TestPanelFrame, ask,
@@ -61,6 +61,8 @@ DESCRIPTION = ("시험기 .k는 그대로 두고 팁·지그·PCB 위치(시험 
                "[시험 레시피 확정]으로 조합을 확정합니다.")
 ID_TIP = "영문 소문자·숫자·_·-, 40자 이내, '--'·앞뒤 '-' 금지(비우면 자동)"
 DROP_TAB = "고정 파일(rig_fixed) 제외·삭제"
+CONFIRM_TIP = ("이 시험 레시피의 적용 PKG 중 확정이 아닌 조합을 확정합니다(검사는 확정 때도 합니다). 확정본에 model.k·"
+               "rig_fixed.k를 씁니다. 확정인데 연결 안 된 케이스가 있으면 확정본에 연결합니다.")
 
 
 @dataclass(frozen=True)
@@ -75,7 +77,7 @@ class ComboPreview:
     issues: tuple[Any, ...] = ()
 
 
-class ChitPanel(TestPanelFrame):
+class ChitPanel(ComboLinkState, TestPanelFrame):
     """소형충격(CHIT) 서브탭: 공통 틀(`TestPanelFrame`)을 시험기·위치 조건(타점)·지그·PCB·팁·하중·적용 PKG·조합 현황으로
     채운다(방법·조합 화면)."""
 
@@ -98,6 +100,7 @@ class ChitPanel(TestPanelFrame):
         self._statuses: tuple[Any, ...] = ()           # 이 연결 종류의 조합 표(combo_table)
         self._issues_by: tuple[Any, ...] = ()          # 지금 방법 method_issues
         self._cases: tuple[Any, ...] = ()
+        self.init_link_state()                         # 확정인데 연결 안 된 케이스(`ComboLinkState`)
         self._packages: tuple[Any, ...] = ()
         self._previews: dict[tuple[str, str], ComboPreview] = {}
         self._shown_pkg: str | None = None
@@ -363,8 +366,7 @@ class ChitPanel(TestPanelFrame):
                                                  id(self.load_combo): "load", id(self.side_combo): "side"}
         self.set_diagram(self.diagram)
         self.generate_btn.setToolTip("PKG·폼 편집을 저장하고 적용 PKG마다 형상·메쉬를 만들어 검사합니다(확정하지 않음).")
-        self.confirm_btn.setToolTip("이 시험 레시피의 적용 PKG 중 확정이 아닌 조합을 확정합니다(검사는 확정 때도 합니다). "
-                                    "확정본에 model.k·rig_fixed.k를 씁니다.")
+        self.confirm_btn.setToolTip(CONFIRM_TIP)
         self.deck_btn.setToolTip("고른 조합의 최신 확정본 폴더(model.k·rig_fixed.k)를 엽니다.")
         self.issue_field_btn.setToolTip("지그·치수 탭에서 이 실패를 고칠 입력 칸으로 이동합니다(변수 도식에도 표시).")
         self.issue_drop_btn = QPushButton("시험품으로 보이는 파트 제외")
@@ -447,9 +449,13 @@ class ChitPanel(TestPanelFrame):
         return self._methods.get(self._method_id or "")
 
     def _read(self) -> None:
-        """방법·조합 표·케이스·PKG를 다시 읽는다(화면은 `_show`)."""
+        """방법·조합 표·케이스·PKG를 다시 읽는다(화면은 `_show`). 처음 읽을 때 한 번 확정 조합의 연결 안 된 케이스를
+        잇는다(`ComboLinkState.recover_links`)."""
         if self.svc is None or self.links is None:
             return
+        recovered = self.recover_links(self.links, KIND)
+        if recovered:
+            self._say(recovered, "warning")
         methods: dict[str, Any] = {}
         try:
             ids = self.svc.methods()
@@ -468,6 +474,7 @@ class ChitPanel(TestPanelFrame):
             self._statuses = tuple(self.links.combo_table(KIND))
         except Exception:  # noqa: BLE001 - 표시는 보조
             self._statuses = ()
+        self.read_unlinked(self.links, self._statuses)
         try:
             m = self._app.project_service.load()
             self._cases = tuple(m.cases)
@@ -526,7 +533,7 @@ class ChitPanel(TestPanelFrame):
         self._loads_touched = self._loads_touched and bool(self.loads.changed_cases())
         self.load_save_btn.setEnabled(self._loads_touched)
         self._fill_applies()
-        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses)
+        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses, self._unlinked)
         on = m is not None
         for w in (self.copy_btn, self.delete_btn):
             w.setEnabled(on and not self.busy)
@@ -582,7 +589,7 @@ class ChitPanel(TestPanelFrame):
         self.loads.sync_cases(self._cases)
         self.mass_warnings()
         self._fill_applies()
-        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses)
+        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses, self._unlinked)
         self._set_deck()
         self.refresh_steps()
 
@@ -1293,19 +1300,23 @@ class ChitPanel(TestPanelFrame):
         keys = {p: km.change_key(cur, pkgs.get(p)) for p in applies} if cur is not None else {}
         previews = {p: e.summary for (mid, p), e in self._previews.items() if mid == self._method_id}
         dirty = self.unsaved
+        loose = {p: v for p, v in self.pending_links(mine).items() if p in applies}
         steps = km.combo_steps(method_id=self._method_id, dirty=dirty, issues=self._issues_by,
                                pkg_dirty=self._pkg_dirty(), applies=applies, previews=previews, keys=keys,
-                               statuses=mine)
+                               statuses=mine, unlinked=loose)
         for i, s in enumerate(steps):
             self.steps.set(i, s.state, s.text, s.detail)
         badge, detail = km.combo_badge(method_id=self._method_id, dirty=dirty, applies=applies, statuses=mine)
         self.state_badge.show_state(badge, detail)
         rig_note = [f"⚠ {i.message}" for i in self._issues_by if i.severity == "warning" and str(i.path) == "rig"]
-        self.show_notice([km.redo_notice([mine[p] for p in applies if p in mine]), *rig_note])
+        self.show_notice([km.redo_notice([mine[p] for p in applies if p in mine]),
+                          km.unlinked_notice({mine[p].combo_id: v for p, v in loose.items()}), *rig_note])
         todo = [p for p in applies if getattr(mine.get(p), "state", "") != "확정"]
         busy = self.busy
         self.generate_btn.setEnabled(m is not None and bool(applies) and not busy)
-        self.confirm_btn.setEnabled(m is not None and bool(todo) and not busy)
+        self.confirm_btn.setEnabled(m is not None and bool(todo or loose) and not busy)
+        self.confirm_btn.setToolTip(CONFIRM_TIP + (f" {km.relink_hint(sum(map(len, loose.values())))}합니다."
+                                                   if loose and not todo else ""))
         self.point_new_btn.setEnabled(m is not None and not busy)
         self.sync_primary()
 
@@ -1446,18 +1457,21 @@ class ChitPanel(TestPanelFrame):
             return False
         m = self.method()
         mine = self._mine()
-        todo = [p for p in m.applies_to if getattr(mine.get(p), "state", "") != "확정"]
+        loose = self.pending_links(mine)
+        todo = [p for p in m.applies_to if getattr(mine.get(p), "state", "") != "확정" or p in loose]
         if not todo:
             self._say("이 시험 레시피의 적용 PKG 조합은 모두 확정됐습니다.", "success")
             return False
         return self.confirm_cells([(m.method_id, p) for p in todo], prepared=True)
 
     def confirm_cells(self, cells: Sequence[tuple[str, str]], prepared: bool = False) -> bool:
-        """조합 현황 [선택 조합 확정]·[모두 확정]·[시험 레시피 확정]: 방법별로 `confirm_combos`(배경 작업)."""
+        """조합 현황 [선택 조합 확정]·[모두 확정]·[시험 레시피 확정]: 방법별로 `confirm_combos`(배경 작업). 이미 확정인
+        칸(연결 안 된 케이스가 남음)은 스냅샷 없이 연결만(`relink_combos`, UI 스레드)."""
         if self.busy or not cells or self.links is None:
             return False
         if not prepared and not self._prepare("확정"):
             return False
+        cells, relink = km.split_confirm(cells, self._statuses)
         groups: dict[str, list[str]] = {}
         for mid, p in cells:
             groups.setdefault(mid, []).append(p)
@@ -1467,16 +1481,13 @@ class ChitPanel(TestPanelFrame):
             return [r for mid, ps in groups.items() for r in links.confirm_snapshots(KIND, mid, ps)]
 
         def done(results: list[Any]) -> None:
-            results = list(links.link_combos(KIND, results))   # UI 스레드: 자동 연결(project.json)
-            lines, ok = [], 0
+            # UI 스레드: 자동 연결(project.json) + 이미 확정인 칸의 연결
+            results = [*links.link_combos(KIND, results), *(links.relink_combos(KIND, relink) if relink else ())]
+            self.linked_pass(results)
+            lines, ok = km.confirm_lines(results, relinked=relink)
             for r in results:
                 if r.error is None:
-                    ok += 1
-                    h = getattr(r.snapshot, "recipe_hash", "")
-                    lines.append(f"✓ {r.combo_id} 확정 {h[:8]}" + (f" · 연결 {', '.join(r.linked)}" if r.linked else ""))
-                    self.recipe_confirmed.emit(r.combo_id, h)
-                else:
-                    lines.append(f"✕ {r.combo_id}: {r.error.message}")
+                    self.recipe_confirmed.emit(r.combo_id, getattr(r.snapshot, "recipe_hash", ""))
             self._read()
             self._show(form=False)
             rig = self.rig_combo.currentData()
@@ -1484,6 +1495,9 @@ class ChitPanel(TestPanelFrame):
                 self._fill_drops(rig)
             self._say("\n".join(lines), "success" if ok == len(results) else ("warning" if ok else "danger"))
 
+        if not groups:                      # 연결만: 스냅샷을 쓰지 않아 배경 작업 없이
+            done([])
+            return True
         return self.run_task("확정(rig_fixed.k·model.k 쓰기)", work, done,
                              buttons=(self.new_btn, self.copy_btn, self.delete_btn, self.point_new_btn,
                                       self.import_btn, self.standin_btn, self.matrix.confirm_sel_btn,

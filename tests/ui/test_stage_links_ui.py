@@ -417,7 +417,8 @@ def test_chit_load_table_manual_end_time_and_mass_warning(qapp, tmp_path):
         assert panel.save_loads(), panel.load_message.text()
         c = ps.load().case("chit_25")
         assert c.end_time_manual and dict(c.load)["end_time"] == 5.0e-4
-        assert loads.table.item(row("chit_25"), loads.col["end_time"]).toolTip() == loads.END_TIP_MANUAL
+        tip = loads.table.item(row("chit_25"), loads.col["end_time"]).toolTip()
+        assert tip.startswith("0.0005 s") and tip.endswith(loads.END_TIP_MANUAL)      # 값 + 직접 정한 값 안내
         loads.set_cell("chit_25", "velocity", "2600")              # 속도를 바꿔도 직접 정한 종료 시간은 그대로
         assert panel.save_loads()
         assert dict(ps.load().case("chit_25").load)["end_time"] == 5.0e-4

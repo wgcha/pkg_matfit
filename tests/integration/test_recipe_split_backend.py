@@ -172,6 +172,49 @@ def test_confirm_snapshots_write_no_project_then_link_combos_links(combo):
     assert links.link_combos("bend", bad) == bad
 
 
+def test_unlinked_cases_and_relink_combos_finish_interrupted_confirm(combo):
+    """확정 1단계(스냅샷)만 남은 조합(2단계 전에 프로세스가 끝남): `unlinked_cases`가 찾고 `relink_combos`가 스냅샷을 쓰지
+    않고 연결만 한다. 확정이 아닌 조합은 오류 결과."""
+    _fx, app = combo
+    links = app.recipe_links
+    assert links.unlinked_cases(links.combo_table("bend")) == {}               # 미확정 조합은 세지 않는다
+    links.confirm_snapshots("bend", "bend_std", ["pkg_a", "pkg_b"])
+    assert links.unlinked_cases(links.combo_table("bend")) == {"bend_std--pkg_a": ("bend_a_front", "bend_a_rear")}
+    snaps = sorted(p.name for p in (app.project_root / "recipes").rglob("*") if p.is_file())
+    done = links.relink_combos("bend", ["bend_std--pkg_a"])
+    assert [(r.combo_id, r.error, r.linked) for r in done] == [
+        ("bend_std--pkg_a", None, ("bend_a_front", "bend_a_rear"))]
+    assert sorted(p.name for p in (app.project_root / "recipes").rglob("*") if p.is_file()) == snaps
+    assert links.unlinked_cases(links.combo_table("bend")) == {}
+    assert _case(app, "bend_a_front").bend_recipe_hash == done[0].snapshot.recipe_hash
+    thicker(app, "pkg_b")                                                       # pkg_b 재확정 필요
+    bad = links.relink_combos("bend", ["bend_std--pkg_b", "not-a-combo"])
+    assert [r.error.code for r in bad] == [ErrorCode.INVALID_STATE, ErrorCode.INVALID_INPUT]
+
+
+def test_join_stages_and_drop_unused_specimens(combo):
+    """[하중 추가] 되돌리기용: 케이스를 단계에 나중에 넣고(`join_stages`), 새로 만든 빈 시편을 지운다(쓰는 케이스가 있거나
+    지울 것이 없으면 그대로 — 저장도 하지 않음)."""
+    _fx, app = combo
+    ps = app.project_service
+    ps.update_package(PackageSpec("pkg_c", 14.0, 2.0, (Layer("die", 0.2, "die"), Layer("emc", 0.5, "emc"))))
+    project = app.project_root / "project.json"
+    before = project.read_bytes()
+    sid = ps.specimen_for("pkg_c")
+    assert ps.drop_unused_specimens({sid, "spec_a"}) == (sid,)                  # spec_a는 케이스가 쓴다
+    assert project.read_bytes() == before
+    assert ps.drop_unused_specimens({"spec_a"}) == () and project.read_bytes() == before
+    ps.add_case(replace(_case(app, "bend_a_front"), case_id="late_join", bend_recipe_id=None, bend_recipe_hash=None),
+                join_stages=False)
+    recipe = (app.project_root / "recipes" / "combo_bend.yaml").read_text(encoding="utf-8")
+    assert "late_join" not in recipe
+    assert "static_fit" in ps.join_stages("late_join")
+    assert "late_join" in (app.project_root / "recipes" / "combo_bend.yaml").read_text(encoding="utf-8")
+    with pytest.raises(MatfitError) as e:
+        ps.join_stages("no_such_case")
+    assert e.value.code == ErrorCode.NOT_FOUND
+
+
 def test_mutate_waits_for_other_thread_read_modify_save(combo):
     """`_mutate`는 읽기-바꾸기-저장을 잠금 안에서: 다른 스레드의 쓰기가 끝나기 전 매니페스트로 덮어쓰지 않는다."""
     _fx, app = combo

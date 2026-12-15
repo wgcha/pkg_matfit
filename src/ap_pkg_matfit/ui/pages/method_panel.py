@@ -33,7 +33,7 @@ from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.bend_diagram import BendDiagram
 from ap_pkg_matfit.ui.pages.bend_conditions import CELL_KEYS, MethodConditionTable
 from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable, condition_text
-from ap_pkg_matfit.ui.pages.combo_tabs import AppliesTable, ComboMatrix
+from ap_pkg_matfit.ui.pages.combo_tabs import AppliesTable, ComboLinkState, ComboMatrix
 from ap_pkg_matfit.ui.pages.jig_panel import BEND_JIGS, CHECK_LABELS, FIXES, JigTestPanel, draw_section
 from ap_pkg_matfit.ui.pages.model_editors import BendMethodEditor, JigEditor
 from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, REDO
@@ -45,6 +45,8 @@ from ap_pkg_matfit.ui.widgets import make_canvas
 DESCRIPTION = ("시험 레시피(시험 방법)의 위치 조건·지그를 정하고 적용 PKG를 고른 뒤 [미리보기]로 조합마다 메쉬를 검사하고 "
                "[시험 레시피 확정]으로 조합을 확정합니다.")
 ID_TIP = "영문 소문자·숫자·_·-, 40자 이내, '--'·앞뒤 '-' 금지(비우면 자동)"
+CONFIRM_TIP = ("이 시험 레시피의 적용 PKG 중 확정이 아닌 조합을 확정합니다(검사는 확정 때도 합니다). 확정인데 연결 안 된 "
+               "케이스가 있으면 확정본에 연결합니다.")
 LEGACY_TITLE = "예전 시험(케이스 단위 지그)"
 
 
@@ -76,7 +78,7 @@ def jig_test_panel(ctx: PanelContext) -> QWidget:
     return MethodTestPanel(ctx) if combo_capable(ctx.app, link) else JigTestPanel(ctx)
 
 
-class MethodTestPanel(TestPanelFrame):
+class MethodTestPanel(ComboLinkState, TestPanelFrame):
     """방법·조합 시험 탭(굽힘). `PanelContext.kinds` 중 연결 종류가 같은 시험이 방법의 시험 후보다."""
 
     def __init__(self, ctx: PanelContext, parent: QWidget | None = None) -> None:
@@ -103,6 +105,7 @@ class MethodTestPanel(TestPanelFrame):
         self._diagram_test: str | None = None
         self._diagram_row = 0
         self._loads_touched = False                    # 하중 표를 고침(아직 [하중 저장] 안 함)
+        self.init_link_state()                         # 확정인데 연결 안 된 케이스(`ComboLinkState`)
         self.confirm_delete = lambda text: ask(self, "시험 레시피 삭제", text)
 
         # ---------------------------------------------------------- 시험 레시피 줄
@@ -173,7 +176,7 @@ class MethodTestPanel(TestPanelFrame):
         self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(위치 조건·지그·치수 또는 PKG 탭)으로 이동합니다.")
         self.generate_btn.setToolTip("PKG·지그 편집을 저장하고 적용 PKG × 조건마다 메쉬를 만들어 검사합니다(덱은 만들지 "
                                      "않습니다).")
-        self.confirm_btn.setToolTip("이 시험 레시피의 적용 PKG 중 확정이 아닌 조합을 확정합니다(검사는 확정 때도 합니다).")
+        self.confirm_btn.setToolTip(CONFIRM_TIP)
 
         # ---------------------------------------------------------- 변수 도식(굽힘 지그)
         self._bend_ids = tuple(t for t in self.tests if getattr(TEST_KINDS.get(t), "jig_kind", "") in BEND_JIGS)
@@ -219,7 +222,11 @@ class MethodTestPanel(TestPanelFrame):
         return self._methods.get(self._method_id or "")
 
     def _read(self) -> None:
-        """방법·조합 표·케이스·PKG를 다시 읽는다(화면은 `_show`)."""
+        """방법·조합 표·케이스·PKG를 다시 읽는다(화면은 `_show`). 처음 읽을 때 한 번 확정 조합의 연결 안 된 케이스를
+        잇는다(`ComboLinkState.recover_links`)."""
+        recovered = self.recover_links(self._app.recipe_links, self.link_kind)
+        if recovered:
+            self.say(recovered, "warning")
         methods: dict[str, Any] = {}
         try:
             ids = self.svc.methods()
@@ -238,6 +245,7 @@ class MethodTestPanel(TestPanelFrame):
             self._statuses = tuple(self._app.recipe_links.combo_table(self.link_kind))
         except Exception:  # noqa: BLE001 - 표시는 보조
             self._statuses = ()
+        self.read_unlinked(self._app.recipe_links, self._statuses)
         try:
             m = self._app.project_service.load()
             self._cases = tuple(m.cases)
@@ -296,7 +304,7 @@ class MethodTestPanel(TestPanelFrame):
         self._loads_touched = self._loads_touched and bool(self.loads.changed_cases())
         self.load_save_btn.setEnabled(self._loads_touched)
         self._fill_applies()
-        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses)
+        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses, self._unlinked)
         for w in (self.copy_btn, self.delete_btn):
             w.setEnabled(on and not self.task_busy())      # 작업 중에는 끈 채로(끝나면 `task_finished`가 켠다)
         self.show_package(self._shown_pkg if self._shown_pkg in (m.applies_to if on else ()) else
@@ -462,7 +470,7 @@ class MethodTestPanel(TestPanelFrame):
         self._fill_methods()
         self.loads.sync_cases(self._cases)
         self._fill_applies()
-        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses)
+        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses, self._unlinked)
         self.refresh_steps()
 
     def _cases_changed(self, added: bool) -> None:
@@ -471,7 +479,7 @@ class MethodTestPanel(TestPanelFrame):
         self.conditions.load(self.method(), self._cases_by_key(self._method_id))
         self._fill_methods()
         self._fill_applies()
-        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses)
+        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses, self._unlinked)
         self.refresh_steps()
         if added:
             self.cases_changed.emit()
@@ -593,18 +601,22 @@ class MethodTestPanel(TestPanelFrame):
             keys = {p: cm.change_key(cur, pkgs.get(p)) for p in applies}
         previews = {p: pv for (mid, p), pv in self._previews.items() if mid == self._method_id}
         dirty = self.unsaved
+        loose = {p: v for p, v in self.pending_links(mine).items() if p in applies}
         steps = cm.combo_steps(method_id=self._method_id, dirty=dirty, issues=self._issues_by,
                                pkg_dirty=self._pkg_dirty(), applies=applies, previews=previews, keys=keys,
-                               statuses=mine)
+                               statuses=mine, unlinked=loose)
         for i, s in enumerate(steps):
             self.steps.set(i, s.state, s.text, s.detail)
         badge, detail = cm.combo_badge(method_id=self._method_id, dirty=dirty, applies=applies, statuses=mine)
         self.state_badge.show_state(badge, detail)
-        self.show_notice([cm.redo_notice([mine[p] for p in applies if p in mine])])
+        self.show_notice([cm.redo_notice([mine[p] for p in applies if p in mine]),
+                          cm.unlinked_notice({mine[p].combo_id: v for p, v in loose.items()})])
         todo = [p for p in applies if getattr(mine.get(p), "state", "") != "확정"]
         busy = self.task_busy()
         self.generate_btn.setEnabled(m is not None and bool(applies) and not busy)
-        self.confirm_btn.setEnabled(m is not None and bool(todo) and not busy)
+        self.confirm_btn.setEnabled(m is not None and bool(todo or loose) and not busy)
+        self.confirm_btn.setToolTip(CONFIRM_TIP + (f" {cm.relink_hint(sum(map(len, loose.values())))}합니다."
+                                                   if loose and not todo else ""))
         self.sync_primary()
 
     def task_finished(self) -> None:
@@ -847,18 +859,21 @@ class MethodTestPanel(TestPanelFrame):
             return False
         m = self.method()
         mine = self._mine()
-        todo = [p for p in m.applies_to if getattr(mine.get(p), "state", "") != "확정"]
+        loose = self.pending_links(mine)
+        todo = [p for p in m.applies_to if getattr(mine.get(p), "state", "") != "확정" or p in loose]
         if not todo:
             self.say("이 시험 레시피의 적용 PKG 조합은 모두 확정됐습니다.", "success")
             return False
         return self.confirm_cells([(m.method_id, p) for p in todo], prepared=True)
 
     def confirm_cells(self, cells: Sequence[tuple[str, str]], prepared: bool = False) -> bool:
-        """조합 현황 [선택 조합 확정]·[모두 확정]: 방법별로 `confirm_combos`(배경 작업)."""
+        """조합 현황 [선택 조합 확정]·[모두 확정]: 방법별로 `confirm_combos`(배경 작업). 이미 확정인 칸(연결 안 된 케이스가
+        남음)은 스냅샷 없이 연결만(`relink_combos`, UI 스레드)."""
         if self.task_busy() or not cells:
             return False
         if not prepared and not self._prepare("확정"):
             return False
+        cells, relink = cm.split_confirm(cells, self._statuses)
         groups: dict[str, list[str]] = {}
         for mid, p in cells:
             groups.setdefault(mid, []).append(p)
@@ -869,20 +884,20 @@ class MethodTestPanel(TestPanelFrame):
             return [r for mid, ps in groups.items() for r in links.confirm_snapshots(kind, mid, ps)]
 
         def done(results: list[Any]) -> None:
-            results = list(links.link_combos(kind, results))   # UI 스레드: 케이스 조건 사본·자동 연결(project.json)
-            lines, ok = [], 0
+            # UI 스레드: 케이스 조건 사본·자동 연결(project.json) + 이미 확정인 칸의 연결
+            results = [*links.link_combos(kind, results), *(links.relink_combos(kind, relink) if relink else ())]
+            self.linked_pass(results)
+            lines, ok = cm.confirm_lines(results, relinked=relink)
             for r in results:
                 if r.error is None:
-                    ok += 1
-                    h = getattr(r.snapshot, "recipe_hash", "")
-                    lines.append(f"✓ {r.combo_id} 확정 {h[:8]}" + (f" · 연결 {', '.join(r.linked)}" if r.linked else ""))
-                    self.recipe_confirmed.emit(r.combo_id, h)
-                else:
-                    lines.append(f"✕ {r.combo_id}: {r.error.message}")
+                    self.recipe_confirmed.emit(r.combo_id, getattr(r.snapshot, "recipe_hash", ""))
             self._read()
             self._show(form=False)
             self.say("\n".join(lines), "success" if ok == len(results) else ("warning" if ok else "danger"))
 
+        if not groups:                      # 연결만: 스냅샷을 쓰지 않아 배경 작업 없이
+            done([])
+            return True
         return self.run_task("확정", work, done, buttons=(self.new_btn, self.copy_btn, self.delete_btn,
                                                          self.matrix.confirm_sel_btn, self.matrix.confirm_all_btn))
 

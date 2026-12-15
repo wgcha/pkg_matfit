@@ -667,6 +667,11 @@ class CellCombo(ElideCombo):
             self.pending = False
             self.committed.emit()
 
+    def discard(self) -> None:
+        """옮겨 둔 값을 정할 것이 없다고 적는다(`committed` 없이 — 표가 직접 저장할 때: `CaseLoadTable.commit_pending`)."""
+        self._settle.stop()
+        self.pending = False
+
     def keyPressEvent(self, event: Any) -> None:  # noqa: N802 (Qt 이름)
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.pending:
             self.commit()
@@ -721,6 +726,17 @@ class FitTable(theme.Table):
             hh.resizeSection(c, min(w, self.caps.get(c, w)))
         if n and self.caps:          # 늘린 마지막 열이 기본 폭(100)에 걸려 가로 스크롤이 생기지 않게 남은 폭으로
             rest = self.viewport().width() - sum(hh.sectionSize(c) for c in range(n - 1))
+            short = hh.sectionSizeHint(n - 1) - rest
+            if rest > 0 and short > 0:   # 마지막 열 머리글이 잘리면: 내용·머리글보다 넓은 열(여유)에서 덜어낸다
+                slack = {c: hh.sectionSize(c) - max(self.sizeHintForColumn(c), hh.sectionSizeHint(c))
+                         for c in range(n - 1)}
+                for c in sorted(slack, key=lambda c: -slack[c]):
+                    take = min(short, slack[c])
+                    if take <= 0:
+                        break
+                    hh.resizeSection(c, hh.sectionSize(c) - take)
+                    short -= take
+                rest = self.viewport().width() - sum(hh.sectionSize(c) for c in range(n - 1))
             if 0 < rest < hh.sectionSize(n - 1):
                 hh.resizeSection(n - 1, max(rest, hh.minimumSectionSize()))
 

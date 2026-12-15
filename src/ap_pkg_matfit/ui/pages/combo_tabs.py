@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -18,6 +19,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
+from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.test_panel import FitTable, say
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -27,6 +29,7 @@ A_ON, A_PKG, A_KIND, A_PREVIEW, A_STATE, A_CASES = range(6)
 APPLIES_CAPS = {A_ON: 52, A_PKG: 120, A_PREVIEW: 180}   # 긴 실패 사유는 툴팁으로(1280×720 가로 스크롤 없음)
 APPLIES_HINT = ("☑ = 이 시험 레시피를 그 PKG에 적용(바꾸면 바로 저장). 케이스가 있는 PKG는 뺄 수 없습니다. 행을 고르면 오른쪽에 "
                 "그 조합의 미리보기가 보입니다.")
+_log = logging.getLogger(__name__)
 STATE_COLORS = {"확정": ("#DCFCE7", theme.SUCCESS), "재확정 필요": ("#FEF3C7", theme.WARNING),
                 "미확정": ("#F3F4F6", theme.TEXT_MUTED)}
 NOT_APPLIED = "—"
@@ -216,6 +219,7 @@ class ComboMatrix(QWidget):
         self.packages: list[str] = []
         self.methods: list[str] = []
         self._cells: dict[tuple[int, int], Any] = {}
+        self._unlinked: dict[str, tuple[str, ...]] = {}     # 조합 ID → 확정인데 연결 안 된 케이스
         self.table = theme.Table(("PKG",), "시험 레시피가 없습니다.")
         self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -225,9 +229,11 @@ class ComboMatrix(QWidget):
         self.reason.setTextInteractionFlags(Qt.TextSelectableByMouse)
         theme.muted(self.reason)
         self.confirm_sel_btn = QPushButton("선택 조합 확정")
-        self.confirm_sel_btn.setToolTip("고른 칸(적용한 조합) 중 확정이 아닌 것을 확정합니다.")
+        self.confirm_sel_btn.setToolTip("고른 칸(적용한 조합) 중 확정이 아닌 것을 확정합니다(확정인데 연결 안 된 케이스가 "
+                                        "있으면 연결합니다).")
         self.confirm_all_btn = QPushButton("모두 확정")
-        self.confirm_all_btn.setToolTip("이 탭의 모든 시험 레시피 × 적용 PKG 중 확정이 아닌 조합을 확정합니다.")
+        self.confirm_all_btn.setToolTip("이 탭의 모든 시험 레시피 × 적용 PKG 중 확정이 아닌 조합을 확정합니다(확정인데 연결 안 된 "
+                                        "케이스가 있으면 연결합니다).")
         hint = QLabel(MATRIX_HINT)
         hint.setWordWrap(True)
         theme.muted(hint)
@@ -246,8 +252,11 @@ class ComboMatrix(QWidget):
         self.confirm_sel_btn.clicked.connect(lambda: self._request(self.selected_cells()))
         self.confirm_all_btn.clicked.connect(lambda: self._request(self.all_cells()))
 
-    def load(self, packages: Sequence[str], methods: Sequence[str], statuses: Sequence[Any]) -> None:
+    def load(self, packages: Sequence[str], methods: Sequence[str], statuses: Sequence[Any],
+             unlinked: Mapping[str, Sequence[str]] | None = None) -> None:
+        """`unlinked` = 조합 ID → 확정인데 연결 안 된 케이스(그 칸은 "확정 · 미연결 n", 확정 버튼으로 연결)."""
         self.packages, self.methods = list(packages), list(methods)
+        self._unlinked = {k: tuple(v) for k, v in (unlinked or {}).items() if v}
         by = {(s.method_id, s.package_id): s for s in statuses if s.package_id}
         t = self.table
         t.clear()
@@ -261,19 +270,29 @@ class ComboMatrix(QWidget):
             t.setItem(r, 0, head)
             for c, m in enumerate(self.methods, start=1):
                 st = by.get((m, p))
-                it = QTableWidgetItem(st.state if st is not None else NOT_APPLIED)
+                loose = self._loose(st)
+                it = QTableWidgetItem(NOT_APPLIED if st is None else
+                                      f"확정 · 미연결 {len(loose)}" if loose else st.state)
                 it.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
                 if st is not None:
-                    bg, fg = STATE_COLORS.get(st.state, ("", ""))
+                    bg, fg = STATE_COLORS.get("재확정 필요" if loose else st.state, ("", ""))
                     if bg:
                         it.setBackground(QColor(bg))
                         it.setForeground(QColor(fg))
-                    it.setToolTip(state_tip(st))
+                    it.setToolTip(state_tip(st) + (f" · 연결 안 된 케이스 {', '.join(loose)}" if loose else ""))
                     self._cells[(r, c)] = st
                 else:
                     it.setToolTip(f"{m}은(는) {p}에 적용하지 않습니다.")
                 t.setItem(r, c, it)
         self._selection_changed()
+
+    def _loose(self, st: Any) -> tuple[str, ...]:
+        """확정 칸의 연결 안 된 케이스(그 밖은 ())."""
+        return self._unlinked.get(st.combo_id, ()) if st is not None and st.state == "확정" else ()
+
+    def _todo(self, st: Any) -> bool:
+        """확정 버튼이 할 일이 있는 칸: 확정이 아니거나, 확정인데 연결 안 된 케이스가 있다."""
+        return st is not None and (st.state != "확정" or bool(self._loose(st)))
 
     def sync_buttons(self) -> None:
         """[선택 조합 확정]·[모두 확정]: 확정할 칸이 있을 때만(배경 작업이 끝난 뒤에도 다시 맞춘다)."""
@@ -293,16 +312,16 @@ class ComboMatrix(QWidget):
             self.table.setCurrentCell(self.packages.index(package_id), self.methods.index(method_id) + 1)
 
     def selected_cells(self) -> list[tuple[str, str]]:
-        """고른 칸 중 적용한 조합(확정 아닌 것), (방법, PKG)."""
+        """고른 칸 중 적용한 조합(확정 아닌 것, 확정인데 연결 안 된 케이스가 있는 것), (방법, PKG)."""
         out = []
         for ix in self.table.selectedIndexes():
             st = self._cells.get((ix.row(), ix.column()))
-            if st is not None and st.state != "확정":
+            if self._todo(st):
                 out.append((st.method_id, st.package_id))
         return list(dict.fromkeys(out))
 
     def all_cells(self) -> list[tuple[str, str]]:
-        return [(st.method_id, st.package_id) for (_r, _c), st in sorted(self._cells.items()) if st.state != "확정"]
+        return [(st.method_id, st.package_id) for (_r, _c), st in sorted(self._cells.items()) if self._todo(st)]
 
     def _activated(self, index: Any) -> None:
         st = self._cells.get((index.row(), index.column()))
@@ -319,6 +338,9 @@ class ComboMatrix(QWidget):
         else:
             why = st.reason or ("확정본과 지금 조건이 같습니다" if st.state == "확정" else "아직 확정하지 않았습니다")
             h = f" · 해시 {st.recipe_hash[:8]}" if st.recipe_hash else ""
+            loose = self._loose(st)
+            if loose:
+                h += f" · 연결 안 된 케이스 {', '.join(loose)} — [선택 조합 확정]으로 연결"
             self.reason.setText(f"{st.combo_id}: {st.state} — {why}{h}")
         self.sync_buttons()
 
@@ -327,5 +349,64 @@ class ComboMatrix(QWidget):
             self.confirm_requested.emit(cells)
 
 
+class ComboLinkState:
+    """방법·조합 패널(굽힘·CHIT) 공통: 확정 조합인데 그 확정본에 연결 안 된 케이스(`RecipeLinkService.unlinked_cases`)를
+    세고 잇는다. 확정 2단계(케이스 연결, project.json)는 배경 작업이 끝난 뒤 UI 스레드에서 돌아, 그 전에 프로세스가 끝나면
+    (강제 종료 등) 스냅샷만 남는다 — 패널을 처음 읽을 때 한 번 자동으로 잇고(`recover_links`, 작업 중이면 건너뜀), 그래도
+    남으면 [시험 레시피 확정]·[선택 조합 확정]·[모두 확정]이 잇는다(`RecipeLinkService.relink_combos`). 잇기를 해 봤는데
+    남은 케이스(케이스 조건이 확정본과 다름)는 같은 확정본에서는 다시 세지 않는다(버튼이 할 일 없이 켜져 있지 않게)."""
+
+    def init_link_state(self) -> None:
+        self._unlinked: dict[str, tuple[str, ...]] = {}       # 조합 ID → 확정인데 연결 안 된 케이스(셀 것만)
+        self._link_tried: set[tuple[str, str, str]] = set()  # (조합 ID, 확정 해시, 케이스): 잇기를 해 봤는데 남음
+        self._link_pass: set[str] = set()                    # 방금 잇기를 한 조합(다음 `read_unlinked`가 남은 것을 적는다)
+        self._links_checked = False
+
+    def read_unlinked(self, links: Any, statuses: Sequence[Any]) -> dict[str, tuple[str, ...]]:
+        """조합 표를 다시 읽은 뒤: 연결 안 된 케이스를 센다(방금 잇기를 한 조합에 남은 케이스는 해 본 것으로 적고 뺀다)."""
+        try:
+            raw = links.unlinked_cases(statuses)
+        except Exception:  # noqa: BLE001 - 표시는 보조
+            _log.exception("연결 안 된 케이스를 셀 수 없음")
+            raw = {}
+        h = {s.combo_id: s.recipe_hash or "" for s in statuses}
+        for rid in self._link_pass:
+            self._link_tried |= {(rid, h.get(rid, ""), c) for c in raw.get(rid, ())}
+        self._link_pass = set()
+        out = {rid: tuple(c for c in ids if (rid, h.get(rid, ""), c) not in self._link_tried)
+               for rid, ids in raw.items()}
+        self._unlinked = {rid: ids for rid, ids in out.items() if ids}
+        return self._unlinked
+
+    def linked_pass(self, results: Sequence[Any]) -> None:
+        """확정 2단계(`link_combos`·`relink_combos`)를 마친 조합을 적는다(성공한 것만)."""
+        self._link_pass |= {r.combo_id for r in results if r.error is None}
+
+    def recover_links(self, links: Any, kind: str) -> str:
+        """패널을 처음 읽을 때 한 번: 확정 조합에 연결 안 된 케이스가 있으면 잇는다(UI 스레드, 작업 중이면 건너뜀).
+        반환 = 안내 글(한 것이 없으면 "")."""
+        if self._links_checked:
+            return ""
+        self._links_checked = True
+        if self.task_busy():  # type: ignore[attr-defined]
+            return ""
+        try:
+            pending = links.unlinked_cases(links.combo_table(kind))
+            if not pending:
+                return ""
+            results = links.relink_combos(kind, list(pending))
+        except Exception:  # noqa: BLE001 - 다시 읽기는 막지 않는다(버튼으로 이을 수 있다)
+            _log.exception("확정 조합 케이스 연결 복구 실패")
+            return ""
+        self.linked_pass(results)
+        lines, _ok = cm.confirm_lines(results, relinked=list(pending))
+        return "확정 조합에 연결 안 된 케이스가 있어 이었습니다(확정을 마치기 전에 앱이 닫힘 등):\n" + "\n".join(lines)
+
+    def pending_links(self, statuses: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+        """PKG → 확정인데 연결 안 된 케이스(`statuses` = PKG → ComboStatus, 이 방법 행)."""
+        return {p: self._unlinked[st.combo_id] for p, st in statuses.items()
+                if st.state == "확정" and self._unlinked.get(st.combo_id)}
+
+
 __all__ = ["APPLIES_COLUMNS", "A_CASES", "A_KIND", "A_ON", "A_PKG", "A_PREVIEW", "A_STATE", "AppliesTable",
-           "ComboMatrix", "NOT_APPLIED", "STATE_COLORS", "package_makeup", "state_text", "state_tip"]
+           "ComboLinkState", "ComboMatrix", "NOT_APPLIED", "STATE_COLORS", "package_makeup", "state_text", "state_tip"]

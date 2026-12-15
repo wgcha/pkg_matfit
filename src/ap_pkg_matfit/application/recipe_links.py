@@ -24,6 +24,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
 from .recipe_combos import (
     COMBO_SEP, ComboResult, ComboStatus, case_combo, combo_id, condition_method, specimen_package, split_combo,
+    sync_targets,
 )
 
 ASSIGN_LINKED = "조합 {rid}에 연결했습니다."
@@ -585,6 +586,43 @@ class RecipeLinkService:
                 continue
             out.append(ComboResult(r.combo_id, r.snapshot, None, linked))
         return tuple(out)
+
+    def unlinked_cases(self, statuses: Iterable[ComboStatus]) -> dict[str, tuple[str, ...]]:
+        """확정 조합인데 그 확정본에 아직 연결되지 않은 조건 케이스(조합 ID → 케이스 ID, 매니페스트 순서). 확정 2단계
+        (`link_combos`)가 돌기 전에 앱이 닫혔거나 그 단계가 실패하면 남는다(스냅샷은 있고 케이스는 미연결·옛 해시).
+        대상은 확정 2단계와 같다(`sync_targets`: 미연결이거나 같은 조합에 연결된 케이스). 쓰기 없음."""
+        done = [s for s in statuses if s.state == "확정" and s.recipe_hash and s.package_id]
+        if not done:
+            return {}
+        project = self._projects.load()
+        out: dict[str, tuple[str, ...]] = {}
+        for s in done:
+            link = RECIPE_LINKS.get(s.kind)
+            if link is None:
+                continue
+            ids = tuple(c.case_id for c in sync_targets(link, project, s.method_id, s.package_id)
+                        if link.linked(c) != (s.combo_id, s.recipe_hash))
+            if ids:
+                out[s.combo_id] = ids
+        return out
+
+    def relink_combos(self, kind: str, combo_ids: Iterable[str]) -> tuple[ComboResult, ...]:
+        """이미 확정인 조합의 확정본을 다시 읽어 확정 2단계(`link_combos`)만 한다 — 스냅샷은 쓰지 않는다(UI 스레드용,
+        `unlinked_cases`를 잇는다). 확정이 아니게 된 조합은 오류 결과(INVALID_STATE)."""
+        svc = self._combo_source(kind)
+        out: list[ComboResult] = []
+        for rid in dict.fromkeys(combo_ids):
+            try:
+                parts = split_combo(rid)
+                if parts is None:
+                    raise MatfitError(ErrorCode.INVALID_INPUT, f"조합 ID가 아니다: {rid}")
+                st = svc.combo_status(*parts)
+                if st.state != "확정" or not st.recipe_hash:
+                    raise MatfitError(ErrorCode.INVALID_STATE, f"조합 {rid}은(는) {st.state} — [시험 레시피 확정]으로 확정하세요")
+                out.append(ComboResult(rid, svc.confirmed(rid, st.recipe_hash), None, ()))
+            except Exception as e:  # noqa: BLE001 - 한 조합의 예외가 다른 조합으로 번지지 않게
+                out.append(ComboResult(rid, None, self._combo_error(rid, e), ()))
+        return self.link_combos(kind, out)
 
     @staticmethod
     def _combo_error(rid: str, e: Exception) -> Issue:

@@ -120,9 +120,11 @@ def _structure_errors(issues: Sequence[Issue]) -> list[Issue]:
 
 def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], pkg_dirty: bool,
                 applies: Sequence[str], previews: Mapping[str, PackagePreview], keys: Mapping[str, str],
-                statuses: Mapping[str, Any]) -> tuple[Step, Step, Step]:
+                statuses: Mapping[str, Any],
+                unlinked: Mapping[str, Sequence[str]] | None = None) -> tuple[Step, Step, Step]:
     """① 시험 조건 ② 적용 PKG 검사 ③ 조합 확정. `statuses` = PKG → ComboStatus(이 방법 행), `keys` = PKG → 지금
-    `change_key`. 확정된 조합은 ②에서 통과로 센다(확정 때 검사함)."""
+    `change_key`. 확정된 조합은 ②에서 통과로 센다(확정 때 검사함). `unlinked` = PKG → 확정인데 아직 연결 안 된 케이스
+    (있으면 ③은 다 확정이어도 할 일: "확정 n/n · 미연결 u")."""
     if not method_id:
         none = Step(TODO, "시험 레시피 없음")
         return none, Step(TODO, ""), Step(TODO, "")
@@ -156,11 +158,63 @@ def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], 
             for p in applies if getattr(statuses.get(p), "state", "") != "확정"]
     redo = any(getattr(statuses.get(p), "state", "") == "재확정 필요" for p in applies)
     text = f"확정 {k}/{n}" + (f" ({', '.join(rest)})" if rest else "")
-    if n and k == n:
+    u = sum(len(v) for p, v in (unlinked or {}).items() if p in applies
+            and getattr(statuses.get(p), "state", "") == "확정")
+    if n and k == n and u:
+        s3 = Step(TODO, f"{text} · 미연결 {u}", relink_hint(u))
+    elif n and k == n:
         s3 = Step(DONE, text)
     else:
         s3 = Step(REDO if redo else TODO, text)
     return s1, s2, s3
+
+
+def relink_hint(n: int) -> str:
+    """확정 조합인데 연결 안 된 케이스가 있을 때의 안내(단계 표시줄 툴팁·[시험 레시피 확정] 툴팁)."""
+    return f"연결 안 된 케이스 {n}개 — [시험 레시피 확정]으로 연결"
+
+
+def unlinked_notice(unlinked: Mapping[str, Sequence[str]]) -> str:
+    """안내 띠: 확정 조합에 연결 안 된 케이스(조합 ID → 케이스, 없으면 ""). 확정 2단계(케이스 연결)가 끝나기 전에
+    앱이 닫혔을 때 등."""
+    parts = [f"{rid}: {', '.join(ids)}" for rid, ids in unlinked.items() if ids]
+    if not parts:
+        return ""
+    n = sum(len(ids) for ids in unlinked.values())
+    return f"⚠ {relink_hint(n)}하세요(" + "; ".join(parts) + ")."
+
+
+def split_confirm(cells: Sequence[tuple[str, str]],
+                  statuses: Sequence[Any]) -> tuple[list[tuple[str, str]], list[str]]:
+    """확정 요청 칸 → (스냅샷을 만들 칸 = 확정이 아닌 (방법, PKG), 연결만 할 조합 ID = 이미 확정인 칸)."""
+    by = {(s.method_id, s.package_id): s for s in statuses if s.package_id}
+    todo: list[tuple[str, str]] = []
+    relink: list[str] = []
+    for mid, p in dict.fromkeys(cells):
+        st = by.get((mid, p))
+        if st is not None and st.state == "확정":
+            relink.append(st.combo_id)
+        else:
+            todo.append((mid, p))
+    return todo, relink
+
+
+def confirm_lines(results: Sequence[Any], relinked: Sequence[str] = ()) -> tuple[list[str], int]:
+    """확정 결과(ComboResult) 줄과 성공 수. `relinked` = 이미 확정이라 연결만 한 조합(줄 "✓ m--p 연결 …")."""
+    lines, ok = [], 0
+    again = set(relinked)
+    for r in results:
+        if r.error is not None:
+            lines.append(f"✕ {r.combo_id}: {r.error.message}")
+            continue
+        ok += 1
+        h = getattr(r.snapshot, "recipe_hash", "") or ""
+        if r.combo_id in again:
+            lines.append(f"✓ {r.combo_id} 확정 {h[:8]} · " + (f"연결 {', '.join(r.linked)}" if r.linked else
+                                                               "새로 연결한 케이스 없음"))
+        else:
+            lines.append(f"✓ {r.combo_id} 확정 {h[:8]}" + (f" · 연결 {', '.join(r.linked)}" if r.linked else ""))
+    return lines, ok
 
 
 def combo_badge(*, method_id: str | None, dirty: bool, applies: Sequence[str],
@@ -238,5 +292,6 @@ def preview_arrays(built: Any) -> Any:
 
 
 __all__ = ["CheckLine", "ConditionPreview", "DEFAULT_MESH_ID", "DONE", "PackagePreview", "REDO", "STEP_TITLES", "Step", "TODO",
-           "built_summary", "change_key", "check_lines", "combo_badge", "combo_steps", "error_lines", "method_key",
-           "method_label", "preview_arrays", "preview_text", "redo_notice"]
+           "built_summary", "change_key", "check_lines", "combo_badge", "combo_steps", "confirm_lines", "error_lines",
+           "method_key", "method_label", "preview_arrays", "preview_text", "redo_notice", "relink_hint",
+           "split_confirm", "unlinked_notice"]

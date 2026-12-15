@@ -42,12 +42,22 @@ def _forget_deferred(key: int, *_destroyed: object) -> None:
 
 @atexit.register
 def wait_deferred_windows() -> None:
-    """프로세스 종료 직전: 삭제를 미룬 창의 배경 작업이 끝나기를 기다린다. 이벤트 루프가 끝난 뒤 종료 정리에서 실행 중인
-    QThread가 지워지면 Qt가 프로세스를 중단한다("QThread: Destroyed while thread is still running")."""
+    """이벤트 루프가 끝난 뒤(`ui.__main__`이 `exec()` 다음에 부르고, 프로세스 끝(atexit)에 한 번 더): 삭제를 미룬 창의
+    배경 작업이 끝나기를 기다리고 그 결과 처리(작업·패널로 큐에 쌓인 호출 — 확정 뒤 케이스 연결 `link_combos` 등)를 지금
+    처리한다. 마지막 창을 닫으면 이벤트 루프가 끝나 결과 처리가 돌 곳이 없다: 그대로 두면 확정 스냅샷만 쓰이고 케이스는
+    미연결로 남는다. 결과 처리가 새 작업을 이어 시작하면 그것도 기다린다. 실행 중인 QThread가 종료 정리에서 지워지면 Qt가
+    프로세스를 중단하므로("QThread: Destroyed while thread is still running") 작업은 끝까지 기다린다. 앱 객체가 이미
+    없으면(종료 정리 뒤) 기다리기만 한다."""
+    settle = QCoreApplication.instance() is not None
     for w in list(_DEFERRED.values()):
-        if shiboken6.isValid(w):
+        while shiboken6.isValid(w):
             for t in w.background_threads():
                 t.wait()
+            if not settle:
+                break
+            w.settle_threads()     # 끝난 작업의 결과 처리(새 작업을 시작할 수 있다 → 다시 기다린다)
+            if not w.background_threads():
+                break
 
 
 class PageTabs(QTabWidget):
@@ -246,9 +256,10 @@ class MainWindow(QMainWindow):
     def shutdown(self) -> None:
         """닫기 전 정리: 상태 조회 스레드를 멈춘다. 배경 작업(설계안 비교·시험 패널 생성/확정 등 페이지의 QThread)이 아직
         돌고 있으면 창 삭제를 작업이 모두 끝날 때까지 미룬다 — 실행 중인 QThread를 창과 함께 지우면 Qt가 프로세스를
-        중단한다. 기다리느라 UI를 막지 않고, 작업 결과 처리(예: 확정 뒤 케이스 연결)는 숨은 창에서 그대로 마친다."""
+        중단한다. 기다리느라 UI를 막지 않고, 작업 결과 처리(예: 확정 뒤 케이스 연결)는 숨은 창에서 그대로 마친다: 다른 창이
+        남아 있으면(프로젝트 전환) 이벤트 루프가, 마지막 창이라 루프가 끝나면 `wait_deferred_windows`가 처리한다."""
         self.event_bridge.stop()
-        self._settle_threads()
+        self.settle_threads()
         if self.background_threads():
             self.setAttribute(Qt.WA_DeleteOnClose, False)      # closeEvent 뒤 Qt의 지연 삭제를 막는다
             if id(self) not in _DEFERRED:
@@ -263,7 +274,7 @@ class MainWindow(QMainWindow):
             threads.append(self.event_bridge.poll_thread)
         return threads
 
-    def _settle_threads(self) -> None:
+    def settle_threads(self) -> None:
         """막 끝난 배경 작업의 결과 처리(그 작업과 작업을 가진 패널로 큐에 쌓인 호출)를 지금 처리한다. 결과 처리가 새 작업을
         이어 시작할 수 있어(미리보기 → 확정) 그것까지 보고 창 삭제를 정한다 — 삭제 뒤에 시작되면 실행 중인 채 지워진다."""
         seen: set[int] = set()
@@ -277,7 +288,7 @@ class MainWindow(QMainWindow):
 
     def _release_when_idle(self) -> None:
         """(삭제를 미룬 창) 배경 작업이 모두 끝났으면 창을 지운다(UI 스레드의 지연 삭제)."""
-        self._settle_threads()
+        self.settle_threads()
         if not self.background_threads():
             self._release_timer.stop()
             self.deleteLater()

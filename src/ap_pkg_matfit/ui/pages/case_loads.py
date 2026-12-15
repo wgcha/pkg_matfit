@@ -20,7 +20,7 @@ import re
 from dataclasses import replace
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -42,7 +42,8 @@ C_COND, C_PKG = 1, 2
 # 표 머리글(7열을 1280 폭 왼쪽 카드에 가로 스크롤 없이: 숫자 열은 두 줄) · 열 폭 상한(칸 콤보 열, 숫자 열은 두 줄 머리글
 # 폭까지 좁혀 조건 칸("front · bend_std")·케이스 칸을 넓힌다. 긴 케이스 ID는 툴팁)
 COMBO_HEADS = ("케이스", "조건", "PKG", "속도\n[mm/s]", "질량\n[g]", "종료\n시간 [s]", "Time\nstep [s]")
-COMBO_CAPS = {0: 104, C_COND: 128, C_PKG: 72, 3: 68, 4: 56, 5: 68}
+# 종료 시간 상한은 CHIT 값("0.00026")까지(값은 툴팁에도). 마지막 열(Time step) 머리글이 모자라면 FitTable이 여유 있는 열에서 덜어낸다
+COMBO_CAPS = {0: 104, C_COND: 128, C_PKG: 72, 3: 68, 4: 56, 5: 84}
 NO_CONDITION = "-"
 BULK_KEYS = (("velocity", "속도 [mm/s]"), ("mass", "질량 [g]"), ("end_time", "종료 시간 [s]"),
              (DT2MS_KEY, "Time step [s]"))
@@ -238,13 +239,31 @@ class CaseLoadTable(QWidget):
         if i >= 0:
             self.new_pkg.setCurrentIndex(i)
 
-    def _item_changed(self, *_a: object) -> None:
-        if not self._loading:
-            self.edited.emit()
+    def _end_tip(self, text: str, manual: bool) -> str:
+        """종료 시간 칸 툴팁: 값(좁은 열에서 잘려도 보이게) + 자동·직접 안내."""
+        return (f"{text} s — " if text else "") + (self.END_TIP_MANUAL if manual else self.END_TIP_AUTO)
+
+    def _item_changed(self, it: object = None) -> None:
+        if self._loading:
+            return
+        if isinstance(it, QTableWidgetItem) and it.column() == self.col["end_time"]:
+            r, text = it.row(), it.text().strip()       # 고친 값도 툴팁에(새로 넣은 값 = 직접 정한 값)
+            was = r < len(self.cases) and bool(getattr(self.cases[r], "end_time_manual", False))
+            shown = self._shown[r].get(it.column(), "") if r < len(self._shown) else None
+            self._loading = True
+            try:
+                it.setToolTip(self._end_tip(text, bool(text) and (was or text != shown)))
+            finally:
+                self._loading = False
+        self.edited.emit()
 
     def load(self, cases) -> None:  # noqa: ANN001
         """표를 케이스로 채운다. 방법 화면의 조건·PKG 칸 콤보는 있던 것을 다시 쓰고 내용만 바꾼다(초점·열린 목록 유지),
-        칸 콤보에 초점이 있었으면 같은 케이스의 같은 칸으로 초점을 옮긴다(행이 밀렸을 때)."""
+        칸 콤보에 초점이 있었으면 같은 케이스의 같은 칸으로 초점을 옮긴다(행이 밀렸을 때). 키·휠로 옮겨 두고 아직 정하지
+        않은 칸은 먼저 정한다(`commit_pending`: 다시 채우면 칸이 저장값으로 돌아가 옮긴 값을 잃는다) — 그때 저장했으면
+        넘겨받은 목록 대신 저장본을 읽어 채운다."""
+        if self.commit_pending() and self._app is not None:
+            cases = self._app.project_service.load().cases
         self._loading = True
         focus = self._focused_cell() if self.combo else None
         if self.combo:
@@ -272,7 +291,7 @@ class CaseLoadTable(QWidget):
                         it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                     if col == self.col["end_time"]:
                         manual = bool(getattr(c, "end_time_manual", False))
-                        it.setToolTip(self.END_TIP_MANUAL if manual else self.END_TIP_AUTO)
+                        it.setToolTip(self._end_tip(end, manual))
                         font = it.font()
                         font.setBold(manual)
                         it.setFont(font)
@@ -376,40 +395,72 @@ class CaseLoadTable(QWidget):
         combo.setCurrentIndex(i if i >= 0 else (0 if combo.count() else -1))
         combo.blockSignals(False)
 
+    def commit_pending(self) -> list[str]:
+        """키·휠로 옮겨 두고 아직 정하지 않은 칸 콤보(`CellCombo.pending`, 멈춤 `SETTLE_MS` 전)를 지금 정한다: 표를 다시
+        채우기 전(`load`)·표가 숨을 때(창 닫기·탭 전환, `hideEvent`). 표는 다시 채우지 않고(부른 쪽이 채운다) 바뀜 알림
+        (`assigned`)은 지금 하던 일이 끝난 뒤에 낸다. 반환 = 저장한 케이스 ID."""
+        if not self.combo or self._loading or self._app is None:
+            return []
+        done: list[str] = []
+        for r in range(self.table.rowCount()):
+            for col in (C_COND, C_PKG):
+                w = self.table.cellWidget(r, col)
+                if isinstance(w, CellCombo) and w.pending:
+                    w.discard()
+                    if self._assign(w.case_id, col):
+                        done.append(w.case_id)
+        for cid in dict.fromkeys(done):
+            QTimer.singleShot(0, self, lambda cid=cid: self.assigned.emit(cid))
+        return done
+
+    def hideEvent(self, event: Any) -> None:  # noqa: N802 (Qt 이름)
+        self.commit_pending()            # 창 닫기·탭 전환: 멈춤(1초)을 기다리지 않고 옮긴 칸을 정한다
+        super().hideEvent(event)
+
     def _cell_changed(self, case_id: str, col: int) -> None:
-        """칸 콤보 값을 정함(`CellCombo.committed`) → `assign_case`(조건·PKG가 저장값과 같으면 아무것도 하지 않음)."""
+        """칸 콤보 값을 정함(`CellCombo.committed`) → `assign_case`(조건·PKG가 저장값과 같으면 아무것도 하지 않음) →
+        표 다시 채우기·`assigned`."""
         if self._loading or self._app is None:
             return
+        if self._assign(case_id, col, reload=True):
+            self.assigned.emit(case_id)
+
+    def _assign(self, case_id: str, col: int, reload: bool = False) -> bool:
+        """(케이스, 칸)의 조건·PKG 칸 값으로 `assign_case`. 저장했으면 True(안내 줄도). `reload`면 표를 저장본으로 다시
+        채운다(실패·되돌림 때도)."""
         r = next((i for i, c in enumerate(self.cases) if c.case_id == case_id), -1)
         if r < 0:
-            return
+            return False
         cond_w = self.table.cellWidget(r, C_COND)
         pkg_w = self.table.cellWidget(r, C_PKG)
         cond = cond_w.currentData() if cond_w is not None else None
         if not cond:
-            return
+            return False
         p = pkg_w.currentData() if pkg_w is not None else None
         case = self.cases[r]
         if cond == case.condition_id and p == self._case_package(case):
-            return                               # 고른 값이 저장값 그대로(목록에서 같은 항목을 다시 고름 등)
+            return False                         # 고른 값이 저장값 그대로(목록에서 같은 항목을 다시 고름 등)
         pkgs = tuple(self._packages(cond))
         if col == C_COND or p not in pkgs:      # 조건을 바꾸면 그 방법 적용 PKG 중 지금 PKG(없으면 첫 PKG)
             p = p if p in pkgs else (pkgs[0] if pkgs else None)
         if p is None:
             self.notice.emit(f"조건 {cond}의 시험 레시피에 적용 PKG가 없습니다 — 적용 PKG 탭에서 켜세요.", "danger")
-            self._reload_keep_typed()
-            return
+            if reload:
+                self._reload_keep_typed()
+            return False
         from ap_pkg_matfit.ui.view_models import describe_error
         try:
             note = self._app.recipe_links.assign_case(case_id, cond, p)
         except Exception as e:  # noqa: BLE001
             self.notice.emit(describe_error(e), "danger")
+            if reload:
+                self._reload_keep_typed()
+            return False
+        if reload:
             self._reload_keep_typed()
-            return
-        self._reload_keep_typed()
         self.notice.emit(f"{case_id}: 조건 {condition_text(cond)} · PKG {p}" + (f" — {note}" if note else ""),
                          "warning" if "미확정" in note or "재확정" in note else "success")
-        self.assigned.emit(case_id)
+        return True
 
     def _reload_keep_typed(self) -> None:
         if self._app is not None:
@@ -656,20 +707,24 @@ class CaseLoadTable(QWidget):
         src = self.cases[rows[0]] if rows else None
         key = cond.partition(":")[2] or cond
         added = ""                                       # 추가한 뒤 실패해도 남는 케이스(조건 새 케이스: 연결만 못 함)
+        copied = ""                                      # 조건·PKG를 아직 못 쓴 복사본(실패하면 지운다)
+        specs: set[str] | None = None                    # 추가 전 시편(되돌릴 때 새로 생긴 빈 시편을 지운다)
         try:
-            taken = {c.case_id for c in svc.load().cases}
+            m0 = svc.load()
+            taken = {c.case_id for c in m0.cases}
+            specs = {sp.specimen_id for sp in m0.specimens}
             if src is not None and self._linkable(src):
                 cid = self.new_id.text().strip() or next_case_id(src.case_id, taken)
                 link = link_for(src)
                 case = replace(src, case_id=cid, dataset_id=None)
                 if link is not None:
                     case = link.with_link(case, None, None)
-                svc.add_case(case, join_stages=True)
-                try:
-                    note = links.assign_case(cid, cond, p)
-                except Exception:
-                    self._discard_case(svc, cid)         # 옛 조건·PKG 그대로인 복사본을 남기지 않는다
-                    raise
+                # 레시피 단계에는 조건·PKG를 쓴 뒤에 넣는다(되돌릴 때 레시피 파일을 다시 쓰지 않게)
+                svc.add_case(case, join_stages=False)
+                copied = cid
+                note = links.assign_case(cid, cond, p)
+                copied = ""
+                note = self._join_stages(svc, cid, note)
             else:
                 stem = f"{key}_{p}"[:56]
                 cid = self.new_id.text().strip() or (stem if stem not in taken else next_case_id(stem, taken))
@@ -679,6 +734,7 @@ class CaseLoadTable(QWidget):
                 note = links.autolink_new_case(cid).strip()
         except Exception as e:  # noqa: BLE001
             if not added:
+                self._undo_add(svc, copied, specs)       # 옛 조건·PKG 그대로인 복사본·새 빈 시편을 남기지 않는다
                 self.notice.emit(f"하중을 추가하지 않았습니다 — {describe_error(e)}", "danger")
                 return None
             note = f"자동 연결 못 함: {describe_error(e)}"     # 케이스는 조건 케이스로 남는다(미연결)
@@ -692,11 +748,25 @@ class CaseLoadTable(QWidget):
         return cid
 
     @staticmethod
-    def _discard_case(svc: Any, case_id: str) -> None:
-        """[하중 추가] 복사본에 조건·PKG를 쓰지 못했을 때: 그 복사본을 지운다(레시피 단계에 넣은 것도 함께 뺀다)."""
+    def _join_stages(svc: Any, case_id: str, note: str) -> str:
+        """[하중 추가] 복사본에 조건·PKG를 쓴 뒤: 같은 시험의 레시피 단계에 넣는다(못 넣어도 케이스는 남기고 안내)."""
         try:
-            svc.delete_case(case_id)
-        except Exception:  # noqa: BLE001 - 지우기도 실패하면 원래 오류를 알린다
+            joined = svc.join_stages(case_id).strip()
+        except Exception as e:  # noqa: BLE001
+            from ap_pkg_matfit.ui.view_models import describe_error
+            joined = f"레시피 단계에 넣지 못함: {describe_error(e)}"
+        return " ".join(x for x in (note, joined) if x)
+
+    @staticmethod
+    def _undo_add(svc: Any, case_id: str, specimens: set[str] | None) -> None:
+        """[하중 추가]가 실패했을 때: 조건·PKG를 쓰지 못한 복사본을 지우고(레시피 단계에는 아직 넣지 않았다), 이번에 새로
+        생겨 아무 케이스도 쓰지 않는 시편(`specimen_for`)을 지운다 — project.json·레시피 파일이 추가 전과 같게."""
+        try:
+            if case_id and svc.load().case(case_id) is not None:
+                svc.delete_case(case_id)
+            if specimens is not None:
+                svc.drop_unused_specimens({sp.specimen_id for sp in svc.load().specimens} - specimens)
+        except Exception:  # noqa: BLE001 - 되돌리기도 실패하면 원래 오류를 알린다
             _log.exception("하중 추가 되돌리기 실패: %s", case_id)
 
     def delete_selected(self) -> list[str]:
