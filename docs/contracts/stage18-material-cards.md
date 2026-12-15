@@ -1,0 +1,70 @@
+# 단계 18 — 재료카드 라이브러리(전역)·PKG 재료 적용·원본 카드 덱 (L1, 백엔드)
+
+설계 초안: project-files `contracts/material-library-verify-draft.md`(목업 40a~40f). 이 PR(L1)은 **백엔드 + CLI**만 한다. 화면(1번 라이브러리 탭, PKG 재료 표 '재료카드' 칸)은 L2, 가상검증 실행 모드는 V1에서 한다(레시피 분리 PR C·D·E 뒤). 이슈 #75(JH1 카드 형식) 반영.
+
+## 0. 용어
+- **재료카드**: 재료 1개(MID 1개)의 LS-DYNA 키워드 묶음. `*MAT_…` 블록 1개 + 같은 MID의 `*MAT_ADD_EROSION` + 그 재료가 참조하는 `*DEFINE_CURVE`/`*DEFINE_CURVE_TITLE`/`*DEFINE_TABLE`(+표가 참조하는 곡선).
+- **값 카드(value)**: 판독해서 이 프로그램의 재료 모델(`plastic_erosion@1`) 파라미터로 **손실 없이** 바꿀 수 있는 카드.
+- **원본 카드(raw)**: 파라미터로는 못 바꾸지만 덱에 그대로 넣을 수 있는 카드. 덱에 넣을 때 MID와 곡선·표 ID만 바꾼다.
+- **가져올 수 없음(rejected)**: 이유를 붙여 가져오기 목록에 보이되 등록하지 않는다.
+
+## 1. 저장 위치·형식
+- 전역 루트 = 시험기·지그 라이브러리와 같은 루트(`rig_library.default_library_root`, 환경 변수 `AP_PKG_MATFIT_LIBRARY`). 그 아래 `materials/<card_id>/card.k` + `card.json`.
+- 프로젝트 사본: 적용할 때 `inputs/material_cards/<card_id>/card.k` + `card.json`으로 복사한다(바이트 동일). 실행·검사는 **사본만** 읽는다(라이브러리에서 지워도 재현 가능). 기존 프로젝트 라이브러리 `library/materials/`(S9·승인 결과 등록)는 건드리지 않는다.
+- `card.k` = 정규화한 묶음 텍스트(UTF-8, 줄끝 LF, 블록 순서: MAT → ADD_EROSION → 곡선/표 원래 순서, `*KEYWORD`/`*END` 없음). 원본 `$` 주석 줄은 보존한다.
+- `card_id` = `"mc-" + sha256(card.k 바이트)[:12]`. 같은 내용을 다시 가져오면 같은 항목(멱등, 이름·메모는 기존 유지). 내용은 불변이고 이름·메모·숨김만 바꾼다(`card.json`만 다시 쓴다). 삭제 = `hidden: true`(목록에서만 뺌).
+- `card.json`(정렬 키, 해시 밖 표시 필드 포함):
+  `{schema: 1, card_id, sha256, name, notes, hidden, kind: "value"|"raw", keyword(정규화 대문자, _TITLE 포함 원문), base_keyword(_TITLE 뗀 것), source_file(파일 이름만), source_mid, unit_system, imported_utc, mode: "elastic"|"plastic"|"plastic_erosion"|null(raw), values: {파라미터: 값}(value만, 재료 키 접두사 없음), hint: {ro?, e?, pr?}(raw 표시·Mock용, 모르면 빈 객체), curves: [원본 곡선·표 ID 순서], reasons: [판정 근거 문자열]}`.
+- 경로는 라이브러리 루트 밖으로 나가지 않는다(`..`·절대 경로 거부). 쓰기는 원자적(임시 파일 → 이름 바꾸기).
+
+## 2. 가져오기(.k 분해·판정)
+- 입력: `.k` 파일 1개 + 단위계(기본 `ton-mm-s-N-MPa`). 단위계가 `U.REQUIRED_UNIT_SYSTEM`과 다르면 전체 거부(이유 표시). `*INCLUDE`는 따라가지 않는다(참조 곡선이 파일 안에 없으면 그 재료는 rejected).
+- 파싱은 `infrastructure/solvers/lsdyna/keyword_reader.py`(`split_blocks`·`fields`·`_hm_name`)를 재사용한다: **10자 고정 칸(칸 사이 공백 없음 허용 — #75: `   70012341.0000E-09`)**, 쉼표 자유 형식, 빈 칸 = 기본값, 끝이 잘린 마지막 줄, `$HMNAME`/`$HWCOLOR` 주석, 7자리 이상 MID. 긴 형식(키워드 끝 `+`, `long=`)·`&` 파라미터 참조는 rejected("지원 안 함: 긴 형식/파라미터 참조").
+- 미리보기 → 확정 2단계: `preview(path, unit_system) -> tuple[ImportCandidate, ...]`(MID·키워드·제목(없으면 `$HMNAME` 이름)·묶는 것·판정·이유·기본 이름·이미 있음 card_id), `commit(path, unit_system, picks: {source_mid: name}) -> tuple[CardEntry, ...]`. 같은 파일에서 고른 MID만 등록한다.
+- 판정 규칙(위에서부터 첫 일치):
+  1. rejected: `*MAT_RIGID`/`*MAT_020`, `*MAT_ADD_*` 단독(대상 MAT 없음), 참조 곡선·표가 파일에 없음, 곡선 칸 위치를 모르는 키워드가 곡선/표를 참조할 가능성(파일 안에 그 MAT이 차지하지 않은 `*DEFINE_CURVE*`/`*DEFINE_TABLE*`이 있으면 거부, 이유 "곡선 칸 위치를 모르는 키워드"), `*MAT_ADD_EROSION` 3번째 카드 이후 사용, 숫자 판독 실패.
+  2. value: 기존 판독기(`decode_cards`·`decoded_to_parameters`) 대상(`*MAT_001`/`ELASTIC`, `*MAT_024`/`PIECEWISE_LINEAR_PLASTICITY`(+_TITLE), `*MAT_ADD_EROSION` 1·2번째 카드, 자체 경화식 `$# matfit-hr` 줄)이고 **판독기가 버리는 칸이 모두 0/빈 칸**일 때만: MAT_024의 FAIL·TDEL·C·P·LCSR·VP·EPS1~8·ES1~8, LCSS(경화식 줄 없으면), MAT_001의 DA·DB·K, ADD_EROSION의 매핑 안 되는 칸(EXCL·NUMFIP·NCS·VOLEPS·EFFEPS·EPSSH·SIGTH·IMPULSE·FAILTM·SIGVM·MNPRES 등). 그리고 **왕복 검사**: 판독 값 → `Mat024ErosionEncoder`로 씀 → 다시 판독 = 같은 값(상대 1e-9). 하나라도 어긋나면 raw로 내린다(정보 손실 방지, 이유에 칸 이름).
+  3. raw: 곡선·표 칸 위치를 아는 키워드(최소 `*MAT_024` 계열: LCSS·LCSR, LCSS가 표면 표 + 표의 곡선) 또는 곡선을 참조하지 않는 키워드(최소 `*MAT_002`/`ORTHOTROPIC_ELASTIC`, `*MAT_241`/`JOHNSON_HOLMQUIST_JH1`(#75), 그 밖 `*MAT_*`는 규칙 1의 곡선 조건에 걸리지 않으면 raw, 이유에 "곡선 참조 없음으로 가정"). 곡선 칸 위치 표는 `RAW_CURVE_FIELDS: {base_keyword: ((카드 순번, 칸 순번), …)}` 한곳에 둔다.
+- mode(value): 001 → `elastic`, 024 → `plastic`, 024+ADD_EROSION → `plastic_erosion`.
+- hint(raw): 첫 카드 배치가 (MID, RO, E, PR)인 키워드는 그대로, `*MAT_002`는 RO·EA·PRBA, JH1은 RO·G·K1에서 E = 9KG/(3K+G), ν = (3K−2G)/(2(3K+G)). 모르면 빈 객체.
+
+## 3. PKG 재료에 적용(ProjectService)
+- `ProjectManifest.material_cards: tuple[MaterialCardLink, ...] = ()`(OMIT_DEFAULT, 재료 키 정렬). `MaterialCardLink(material, card_id, sha256, kind, edited: bool = False(OMIT_DEFAULT))`. 비어 있으면 manifest JSON·해시 바이트 불변(예전 프로젝트 그대로, 테스트로 고정).
+- `apply_material_card(material, card_id)`: 전역 라이브러리에서 읽어 프로젝트 사본을 만들고(이미 있으면 sha 확인), 링크를 넣는다. **그 재료 키의 기준값 `<material>.*`(동적 E·침식·경화식 포함)를 전부 지우고**(탐색 범위·절대 한계 설정은 남긴다), value면 카드 values를 `<material>.<param>`으로 넣는다. raw면 기준값을 비운다. edited=False.
+- `clear_material_card(material)`: 링크만 뺀다(기준값 유지 → value는 그대로 편집 가능, raw는 빈 값이라 사용자가 입력).
+- 재료 모드: `effective_material_modes(package, material_cards)`(domain)가 링크된 키를 카드 mode(raw는 `"card"`)로 덮는다. PKG 층의 `material_model` 값은 바꾸지 않는다. 지금 `material_modes(pkg)`를 부르는 곳 중 **해석·검사·피팅 키·컴파일**에 쓰이는 곳은 이 함수로 바꾼다. `MATERIAL_MODES`에 `"card"`를 더하되 층 입력값으로는 받지 않는다(층 검사 그대로).
+- `update_baseline`/`set_baseline`: value 링크 키의 값이 카드 값과 달라지면 edited=True, 같게 되돌리면 False. raw 링크 키에 값을 쓰면 INVALID_INPUT("원본 카드 적용 재료: 값 편집 불가, 연결 해제 후 입력").
+- `fit_key_options`: raw 링크 키의 모든 파라미터 `reason = "원본 카드 고정(<카드 이름>)"`. value 링크 키는 지금 규칙 그대로(초기값 = 카드 값).
+- 컴파일러(`recipe_compiler`): 피팅·Lock 키에 raw 링크 재료가 있으면 INVALID_INPUT(이유 위와 같음). 프로젝트 사본이 없거나 sha가 다르면 INVALID_STATE("재료카드 사본 손상: 다시 적용").
+
+## 4. 원본 카드를 해석에 넣기
+- `RunPlan.raw_cards: tuple[RawMaterialCard, ...] = ()`(OMIT_DEFAULT) — 컴파일 때 프로젝트 사본을 읽어 넣는다(계획 해시에 포함). `RawMaterialCard(material, card_id, sha256, base_keyword, text, curves, hint)`.
+- 재료 모델 `resolve`: mode `"card"` 재료는 건너뛴다(파라미터 요구 없음, 결과 materials에 없음). `MaterialState.raw_cards: tuple[RawMaterialCard, ...] = ()`(OMIT_DEFAULT)에 붙인다(붙이는 도우미 하나, 해석·미리보기·검증 Stage가 같이 씀). 비어 있으면 해시·덱 바이트 불변.
+- `Mat024ErosionEncoder.encode`: 파라미터 재료를 지금처럼 쓴 뒤 raw 카드를 쓴다. raw 재료도 "층 재료의 물성 없음" 검사에서 있는 것으로 센다. 바꾸는 것:
+  - MAT 첫 카드 MID 칸 → `ctx.mid_map[material]`, ADD_EROSION MID 칸도 같이.
+  - 곡선·표 ID → `RAW_CURVE_BASE(8_100_000) + MID*100 + j`(j = 1.., 원본 순서) — MAT의 곡선 칸, `*DEFINE_CURVE*` LCID, `*DEFINE_TABLE` TBID와 표가 가리키는 곡선. MID ≤ 999라 지금 LCSS 곡선(8_000_000+MID)과 안 겹친다. 덱 전체(굽힘·CHIT, 시험기 .k 포함)에서 곡선·표 ID가 겹치면 CARD_INVALID로 멈춘다.
+  - `_TITLE` 키워드 제목 줄 → `ctx.title_prefix + material`(값 카드와 같은 규칙). `$HM`/`$HW` 주석 줄은 버리고(옛 MID), 블록 앞에 `$# matfit raw card <card_id> <이름> (원본 MID n)` 한 줄을 쓴다. 다른 `$` 주석은 유지.
+  - 칸 바꾸기는 원본 형식을 지킨다: 고정 칸이면 그 10자 칸만 오른쪽 정렬로 바꾸고, 쉼표 형식이면 그 칸만 바꾼다. 다른 칸 바이트는 그대로.
+- Mock 솔버/인코더: raw 재료는 `hint.e`(없으면 INVALID_INPUT "원본 카드 <이름>: Mock용 E 없음")로 계산한다.
+- 승인·발행(`mat_export`)·라이브러리 등록(`register_approved`)은 이번 범위에서 raw 재료를 빼고 쓴다(경고 문구). 고정 재료라 피팅 결과가 아님.
+
+## 5. S9(설계안 비교) 고침
+- `VirtualTestService._material`: 카드 값을 합치기 전에 그 카드의 재료 키 `<material>.*` 기준값을 지운다(지금은 병합이라 동적 E·침식이 남음 — 충격에서 카드 E 대신 기준값 동적 E가 쓰이던 문제). 나머지 S9 동작은 V1에서 바꾼다.
+
+## 6. CLI
+- `matfit cards import <file.k> [--unit-system U] [--pick MID[=이름] ...] [--dry-run]` — `--dry-run`이면 미리보기 표만, `--pick` 없으면 등록 가능한 것 전부.
+- `matfit cards list [--all]`, `matfit cards show <card_id>`, `matfit cards rename <card_id> <이름>`, `matfit cards hide <card_id>`.
+- `matfit material apply <재료 키> <card_id>`, `matfit material unlink <재료 키>`.
+- 전역 루트는 `--library` 옵션 또는 환경 변수(테스트는 임시 폴더).
+
+## 7. 필수 테스트(합성 카드만 — 사내 값·이슈 #75 값 복사 금지, 구조만 따라 함)
+1. 분해·판정: 한 파일에 value(001, 024 이선형, 024+EROSION, 자체 경화식), raw(024 LCSS 곡선, 024 LCSS→표+곡선 2개, MAT_002, JH1 #75 형식: 제목 없음·`$HMNAME`·칸 붙음·빈 칸·잘린 끝 줄·7자리 MID), rejected(RIGID, 곡선 없는 LCSS 참조, 모르는 키워드 + 남는 곡선, 긴 형식) → 판정·이유·묶음.
+2. 버리는 칸이 있는 024(FAIL≠0, LCSR≠0, C·P≠0)·001(DA≠0)은 raw로 내려가고 이유에 칸 이름.
+3. 멱등: 같은 파일 두 번 → 같은 card_id, 이름 유지. CRLF 파일 = LF 파일 같은 card_id.
+4. 적용: value 적용 → `<key>.*` 교체(기존 dynamic_e·침식 키 삭제), edited 토글, 연결 해제. raw 적용 → 기준값 비움, 값 쓰기 거부, fit_key_options reason, 컴파일러 거부.
+5. 예전 프로젝트: material_cards 없을 때 manifest·계획 JSON 바이트와 해시 불변(기존 골든/fixture), MaterialState·RunPlan 해시 불변.
+6. 덱: raw 카드 적용 PKG로 굽힘·CHIT 덱 생성 → MID·곡선 ID 바뀜, 고정 칸·쉼표 형식 보존, 곡선 ID 전체 유일, 제목·주석 규칙. LS-DYNA 덱 판독기(`keyword_reader`)로 다시 읽어 MID 확인.
+7. Mock 끝-끝: raw 재료 1개 + value 재료 피팅(다른 키) 실행 성공, raw 재료 키 피팅 계획은 거부.
+8. S9 병합 고침 회귀 테스트(기준값 dynamic_e가 있을 때 충격 설계안이 카드 E를 씀).
+9. 경로 안전: card_id·이름에 `..`/구분자 → 거부, 라이브러리 루트 밖 쓰기 없음.
+10. 층 규칙: `tests/unit/test_layering.py` 통과(domain에 IO 없음).
