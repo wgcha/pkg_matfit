@@ -134,7 +134,9 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 틀이 정하는 것:
 
 - 왼쪽 카드(최소 폭 `LEFT_MIN_WIDTH`): 제목·설명 → 단계 표시줄 `RecipeSteps`(① PKG → ② 미리보기·검사 → ③ 시험 레시피
-  확정) → 시험 레시피 줄(콤보·새 ID·[새 시험 레시피]) → 하위 탭 → 재확정 안내 띠(`notice`, 문구 틀 `stale_notice`) →
+  확정) → 시험 레시피 줄(콤보·새 ID·[새 시험 레시피]) → 하위 탭 → 변수 도식(`set_diagram`, 위치 조건·지그·치수 탭일 때만
+  탭 아래, 제목 `DIAGRAM_TITLE`, 칸 포커스 → 시험별 `diagram_key(위젯)`이 돌려준 칸을 빨간 치수선으로; 그림은
+  `variable_diagram.VariableDiagram`을 이은 `BendDiagram`·`ChitDiagram`) → 재확정 안내 띠(`notice`, 문구 틀 `stale_notice`) →
   버튼 줄 [미리보기] [시험 레시피 확정] · 진행 막대 · 상태 배지 `StatusBadge`(확정됨 · hash / 미확정 변경 / 재확정 필요 /
   미확정 초안 / 미저장 / 초안 없음) → 메시지(`say`) → 진행 로그(접힘, `set_log`, 있는 시험만).
 - 오른쪽: 3D 미리보기(`viewer`, 보조 보기 탭 `set_side_view`, 모델 콤보, [덱 폴더 열기]) + 메쉬 검사

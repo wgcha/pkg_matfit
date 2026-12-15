@@ -5,6 +5,7 @@
   단계 표시줄: ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정(`RecipeSteps`)
   시험 레시피 줄: 콤보 + 새 ID 칸 + [새 시험 레시피]
   하위 탭(채운 칸만, 이 순서 `TAB_ORDER`): 시험기 → 위치 조건 → 지그·치수 → 케이스별 하중 → 확정 목록
+  변수 도식(`set_diagram`, 위치 조건·지그·치수 탭일 때만 탭 아래에, 칸을 누르면 그 변수를 빨간 치수선으로)
   재확정 안내 띠(`notice`, 문구 틀 `stale_notice`)
   버튼 줄: [미리보기] [시험 레시피 확정] 진행 막대 · 상태 배지(`StatusBadge`)
   메시지(`say`: 성공·경고·오류 색) · 진행 로그(접힘, 있는 시험만)
@@ -14,8 +15,8 @@
 파란(주) 버튼은 단계 표시줄의 다음 단계 하나다: ②가 끝나지 않았으면 [미리보기], ②가 끝나고 ③이 남았으면
 [시험 레시피 확정], 다 끝났으면 없다(꺼진 버튼은 강조하지 않는다). 두 시험 같은 규칙.
 
-시험별 패널은 이 틀을 이어 받아 슬롯만 채운다: `add_tab(key, 위젯)`, `set_side_view(위젯, 이름)`, `set_log(위젯)`,
-`add_issue_button(버튼)`, 그리고 상태 계산 결과를 `steps`·`state_badge`·`notice`·`show_checks`·`say`로 보인다.
+시험별 패널은 이 틀을 이어 받아 슬롯만 채운다: `add_tab(key, 위젯)`, `set_diagram(도식)`·`diagram_key(위젯)`,
+`set_side_view(위젯, 이름)`, `set_log(위젯)`, `add_issue_button(버튼)`, 그리고 상태 계산 결과를 `steps`·`state_badge`·`notice`·`show_checks`·`say`로 보인다.
 2. 모델 페이지와 주고받는 것(`PanelContext`·`reload_project`·`package_saved`·`refresh_steps`·`unsaved`·
 `run_panels`)은 docs/contracts/test-kind.md §6.
 """
@@ -28,17 +29,24 @@ from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QProgressBar,
-                               QPushButton, QSizePolicy, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QComboBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSplitter, QTableWidgetItem,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.mesh_view import MeshViewer
+from ap_pkg_matfit.ui.variable_diagram import MIN_HEIGHT as DIAGRAM_MIN_HEIGHT
+from ap_pkg_matfit.ui.variable_diagram import VariableDiagram
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, TODO, RecipeSteps
 from ap_pkg_matfit.ui.widgets import Collapsible
 
 TAB_ORDER = ("rig", "conditions", "jig", "loads", "confirmed")
 TAB_LABELS = {"rig": "시험기", "conditions": "위치 조건", "jig": "지그·치수", "loads": "케이스별 하중",
               "confirmed": "확정 목록"}
+DIAGRAM_TABS = ("conditions", "jig")          # 변수 도식이 보이는 하위 탭
+DIAGRAM_TITLE = "변수 도식 — 칸을 누르면 그 값이 빨간 치수선으로 표시됩니다"
+TABS_MIN_HEIGHT = 150       # 도식이 보일 때 하위 탭 최소 높이
+DIAGRAM_HEIGHT = 290         # 변수 도식 기본 높이(왼쪽 카드가 낮으면 45%까지 줄인다, 사용자가 끌면 그 높이)
 FIELD_WIDTH = 104            # 숫자 칸 고정 폭(두 시험 같게, 단위는 묶음 제목 "[mm]")
 LEFT_MIN_WIDTH = 560         # 왼쪽 카드 최소 폭(두 시험 같게)
 SPLIT_SIZES = (680, 700)     # 왼쪽·오른쪽 폭 비율(창 크기를 바꿔도 유지, 사용자가 끌면 그 폭)
@@ -159,6 +167,12 @@ class TestPanelFrame(QWidget):
         self.new_id_edit.setToolTip("영문 소문자·숫자·_·-만, 첫 글자는 소문자나 숫자, 64자 이내")
         self.new_btn = QPushButton("새 시험 레시피")
         self.tabs = QTabWidget()
+        self.diagram: VariableDiagram | None = None     # 변수 도식(`set_diagram`)
+        self.diagram_box: QGroupBox | None = None
+        self.tab_split = QSplitter(Qt.Vertical)          # 하위 탭 | 변수 도식(위치 조건·지그·치수 탭일 때)
+        self.tab_split.setChildrenCollapsible(False)
+        self.tab_split.addWidget(self.tabs)
+        self._user_diagram_split = False
         self.notice = QLabel("")                         # 재확정 안내 띠(PKG·지그·위치·시험기 변경)
         self.notice.setWordWrap(True)
         theme.set_tone(self.notice, "warning")
@@ -190,7 +204,7 @@ class TestPanelFrame(QWidget):
         top.addWidget(self.new_id_edit)
         top.addWidget(self.new_btn)
         sl.addLayout(top)
-        sl.addWidget(self.tabs, 1)
+        sl.addWidget(self.tab_split, 1)
         sl.addWidget(self.notice)
         brow = QHBoxLayout()
         brow.setSpacing(8)
@@ -308,8 +322,67 @@ class TestPanelFrame(QWidget):
             self.tabs.setTabText(i, f"{TAB_LABELS[key]} ({n})")
 
     def set_side_view(self, widget: QWidget, label: str) -> int:
-        """3D 옆 보조 보기 탭(굽힘 '단면', 소형충격 '변수 도식')."""
+        """3D 옆 보조 보기 탭(굽힘 '단면')."""
         return self.view_tabs.addTab(widget, label)
+
+    def set_diagram(self, diagram: VariableDiagram) -> None:
+        """변수 도식(두 시험 같은 자리·제목): '위치 조건'·'지그·치수' 탭일 때 하위 탭 아래에 보인다. 입력 칸에
+        포커스가 가면 `diagram_key`(시험별)가 돌려준 칸을 도식에서 강조한다. 탭과 도식 사이 경계는 끌어 바꾼다."""
+        self.diagram = diagram
+        box = QGroupBox(DIAGRAM_TITLE)
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(6, 6, 6, 6)
+        bl.addWidget(diagram, 1)
+        box.setMinimumHeight(DIAGRAM_MIN_HEIGHT + 30)
+        self.diagram_box = box
+        # 도식이 보이는 탭(위치 조건·지그·치수)은 스크롤·표라 낮아도 된다: 다른 탭(시험기 등)의 최소 높이가 도식
+        # 아래로 페이지를 밀어 내지 않게 하위 탭 최소 높이를 낮춘다(도식이 없는 탭에서는 탭이 전체 높이를 쓴다)
+        self.tabs.setMinimumHeight(TABS_MIN_HEIGHT)
+        self.tab_split.addWidget(box)
+        self.tab_split.setStretchFactor(0, 1)
+        self.tab_split.setStretchFactor(1, 0)
+        self.tab_split.splitterMoved.connect(lambda *_a: setattr(self, "_user_diagram_split", True))
+        self.tabs.currentChanged.connect(lambda _i: self._sync_diagram())
+        self.tab_split.installEventFilter(self)                 # 높이가 바뀌면 도식 기본 높이를 다시 맞춘다
+        QApplication.instance().focusChanged.connect(self._focus_changed)  # type: ignore[union-attr]
+        self._sync_diagram()
+
+    def diagram_key(self, widget: QWidget) -> str | None:
+        """입력 위젯 → 변수 도식에서 강조할 칸 키(시험별 패널이 채운다, 없으면 None)."""
+        return None
+
+    def _focus_changed(self, _old: Any, new: Any) -> None:
+        """입력 칸 포커스 → 변수 도식에서 그 변수를 강조한다(스핀 상자 안 글칸이면 부모를 거슬러 찾는다)."""
+        if self.diagram is None:
+            return
+        w = new
+        while w is not None and w is not self:
+            key = self.diagram_key(w)
+            if key:
+                self.diagram.set_focus_key(key)
+                return
+            w = w.parentWidget()
+
+    def _sync_diagram(self) -> None:
+        """변수 도식은 위치 조건·지그·치수 탭에서만 보인다."""
+        if self.diagram_box is None:
+            return
+        keys = self.tab_keys()
+        i = self.tabs.currentIndex()
+        on = 0 <= i < len(keys) and keys[i] in DIAGRAM_TABS
+        self.diagram_box.setVisible(on)
+        if on:
+            self._fit_diagram()
+
+    def _fit_diagram(self) -> None:
+        """도식 기본 높이: `DIAGRAM_HEIGHT`, 카드가 낮으면(노트북 화면) 탭·도식 합의 45%(최소 도식 최소 높이)."""
+        if self._user_diagram_split or self.diagram_box is None or not self.diagram_box.isVisible():
+            return
+        total = sum(self.tab_split.sizes())
+        if total <= 0:
+            return
+        d = int(max(self.diagram_box.minimumHeight(), min(DIAGRAM_HEIGHT, total * 0.45)))
+        self.tab_split.setSizes([total - d, d])
 
     def set_log(self, widget: QWidget, title: str = "진행 로그") -> Collapsible:
         """버튼 줄 아래 접힌 진행 로그(미리보기 실행 이벤트 등)."""
@@ -393,6 +466,8 @@ class TestPanelFrame(QWidget):
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.EnabledChange and obj in (self.generate_btn, self.confirm_btn):
             self.sync_primary()
+        elif event.type() == QEvent.Resize and obj is self.tab_split:
+            self._fit_diagram()
         return super().eventFilter(obj, event)
 
     # ================================================================ 2. 모델 페이지와 주고받기(기본 = 할 일 없음)
@@ -448,6 +523,6 @@ def pkg_step_or_todo(ctx: PanelContext | None) -> tuple[str, ...] | None:
         return (TODO, "PKG 탭에서 저장")
 
 
-__all__ = ["BADGES", "FIELD_WIDTH", "LEFT_MIN_WIDTH", "SIDE_NAMES", "TAB_LABELS", "TAB_ORDER", "CheckRow",
+__all__ = ["BADGES", "DIAGRAM_TABS", "DIAGRAM_TITLE", "FIELD_WIDTH", "LEFT_MIN_WIDTH", "SIDE_NAMES", "TAB_LABELS", "TAB_ORDER", "CheckRow",
            "PanelContext", "StatusBadge", "TestPanelFrame", "ask", "empty_text", "fmt_value", "load_tab_widgets",
            "pkg_step_or_todo", "say", "side_label", "stale_notice"]
