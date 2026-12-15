@@ -70,7 +70,7 @@ Application이 바깥을 부를 때는 `application/ports.py`의 Protocol만 쓴
 | 재료 파라미터 키 | `<material>.<param>`, `^[a-z0-9_]+\.[a-z0-9_]+$` (예 `die.static_e`) |
 | `run_id` | `run-<YYYYMMDDTHHMMSSZ>-<uuid4 hex 6자>` (유일성만 보장, 결과 해시에 넣지 않음) |
 | `candidate_id` | 단계 안 제안 순번 `c<4자리>` (`c0001`) |
-| `job_id` | `<run_id>.<stage_id>.<candidate_id>.<case_id>`. 폴더는 `runs/<run_id>/jobs/<stage_id>.<candidate_id>.<case_id>/attempt-<4자리>/`. S9는 `<study_id>.<variant_id>.<case_id>` |
+| `job_id` | `<run_id>.<stage_id>.<candidate_id>.<case_id>`. 폴더는 `runs/<run_id>/jobs/<stage_id>.<candidate_id>.<case_id>/attempt-<4자리>/`. S9는 `<study_id>.<variant_id>.<case_id>`. 가상검증(verify, 단계 19)은 `<run_id>.<variant_id>.<case_id>`, 폴더 `runs/<run_id>/jobs/<variant_id>.<case_id>/attempt-<4자리>/`, 잡 행 `stage_id = variant_id`·`candidate_id = None` |
 | `model_id` | `m-<model fingerprint 앞 12자>` |
 | `lock_id` | `lock-<static_hash 앞 16자>` |
 | `dataset_id` | `ds-<정규화 곡선·메타 content_hash 앞 12자>` |
@@ -130,10 +130,12 @@ Application이 바깥을 부를 때는 `application/ports.py`의 Protocol만 쓴
 | 독립 검증 | 레시피 `validation` | `validate` | 최종 병합 `ParameterSet`, `ComparisonSet` 케이스 | `results/validation/` | 잡 재사용 규칙 같음. 피팅 케이스와 겹치면 컴파일 오류 |
 | model_only | `RunService.submit(mode="model_only")` | `model` | 기준 `ParameterSet` | `models/<model_id>/`(메쉬 요약·기준 덱) | 솔버 잡·최적화 없음 |
 | S9 비교 | `VirtualTestService.run_comparison` | `compare` | `MaterialCardRecord` → 설계안별 `ParameterSet` | `design_studies/<study_id>/results/<variant_id>/` | 재사용 없음(v1), 설계안 실패 격리 |
+| 가상검증(verify) | `VerifyService.submit`(단계 19) | 없음(`VerifyPlan.cells`: 설계안 × 케이스 칸) | 설계안별 기준값 + 재료카드(PKG 기본 + 덮어쓰기), 확정 조합, 시험 데이터(있으면) | `runs/<run_id>/verify/`(칸·곡선·`result.json`·`metrics.csv`) | 잡: `job_id`+입력 지문 일치하는 `finished` 재사용(재개 = 실패·취소·미실행 칸만), 칸 실패 격리, 승인·발행 없음 |
 
 ### 6.3 독립성 (import 금지 대상, stage3에서 `tests/unit/test_module_independence.py`로 검사)
 
 - `application/virtual_test_service.py` ↛ `application/pipeline.py`, 그 반대도 금지. 둘은 `application/evaluations.py`만 공유한다.
+- `application/verify_plan.py`·`verify_run.py`·`verify_service.py` ↛ `application/virtual_test_service.py`·`application/pipeline.py`. `pipeline.py`는 그중 `verify_run.py`만 import한다. `virtual_test_service.py` ↛ `verify_*`(단계 19).
 - `plugins/test_types/*` 서로 import 금지. `plugins/materials/*`, `plugins/optimizers/*`도 같은 종류끼리 금지.
 - `infrastructure/solvers/mock.py` ↔ `infrastructure/solvers/lsdyna/*` 상호 import 금지.
 - `ui/*`(단 `ui/__main__.py` 제외) ↛ `bootstrap`, `infrastructure`, `plugins`. `ui/__main__.py`, `cli.py`, `worker.py`만 `bootstrap`을 import한다.

@@ -329,10 +329,10 @@ dataset_id: str|None = None, note: str = "", curve_file: str|None = None, curve_
   - V1이 대신하는 것: 손으로 쓰는 study.json, 화면 스레드 실행(RunStore·재개 없음), 프로젝트 `library/materials` 카드 원천, 스터디당 시험 1종·메쉬 1개, `design_studies/<id>/` 결과 폴더.
 - 그 밖에 하지 않는 것: 여러 이름 붙은 스터디, 설계안별 "직접 입력" 값 덮어쓰기, verify 칸 모델 미리보기, GPU 프로필 LS-DYNA 교차 검증, 최적화 잡 결과 재사용, 파라미터 스윕.
 
-### 8.2 미결(결과가 달라지는 것, 권장 기본값으로 구현)
-1. "기본" 재료 = 프로젝트 **기준값**(2단계에서 고친 "수정됨" 값 포함, 최적화 출발점과 같음) — 카드 원래 값이 아님. 카드 원래 값을 보려면 같은 카드를 덮어쓰기로 고른 설계안을 둔다.
-2. 지표 정의(초기 강성 구간·파손 판정) = 시험 종류의 목적함수 프로필 값(`bending_stiffness_v1` 등, 최적화와 같음). S9처럼 0.2·기본 FailureRule로 고정하지 않는다.
-3. 조건 없는 예전(v1식) 연결 케이스 = 연결된 확정본의 PKG와 같은 설계안에서만 실행하고 다른 PKG는 제외. D3(v1→v2 변환) 뒤에는 이 경우가 없어진다.
+### 8.2 결정(결과가 달라지는 것 — 권장 기본값으로 확정, V1 구현)
+1. 결정: "기본" 재료 = 프로젝트 **기준값**(2단계에서 고친 "수정됨" 값 포함, 최적화 출발점과 같음) — 카드 원래 값이 아님. 카드 원래 값을 보려면 같은 카드를 덮어쓰기로 고른 설계안을 둔다.
+2. 결정: 지표 정의(초기 강성 구간·파손 판정) = 시험 종류의 목적함수 프로필 값(`bending_stiffness_v1` 등, 최적화와 같음). S9처럼 0.2·기본 FailureRule로 고정하지 않는다.
+3. 결정: 조건 없는 예전(v1식) 연결 케이스 = 연결된 확정본의 PKG와 같은 설계안에서만 실행하고 다른 PKG는 제외. D3(v1→v2 변환) 뒤에는 이 경우가 없어진다.
 
 ## 9. 파일·PR 메모
 - 새 파일:
@@ -353,3 +353,26 @@ dataset_id: str|None = None, note: str = "", curve_file: str|None = None, curve_
   - `docs/contracts/README.md`(§4 job_id 행, §6.2 모드 표 행, §6.3 독립성).
 - `project_service.py`·`cli.py`·`ui/`·`virtual_test_service.py`는 고치지 않는다.
 - 권장 순서: domain/verify → 카드 도우미 → 컴파일러 모드 → verify_plan(미리보기) → 스냅샷·제출 → pipeline 실행 → 결과·조회 → RunService 호환 → 바이트 불변 시험.
+
+## 10. § 보완(V1 구현에서 정한 것 — 코드 기준)
+- 독립성: `pipeline.py`는 verify 모듈 중 `verify_run`만 import한다(`VerifyPlan`은 `verify_run`이 다시 내보낸다). `run_service.py`·`_snapshot.py`는 `verify_plan`을 import한다(계획 판독).
+- 미리보기:
+  - 예전 연결 칸(§3.2)의 `combo_state`는 "예전 연결"이다.
+  - 실행 칸의 note(합성 데이터·장비 QC 실패)는 `PreviewCell.warnings` 끝에 붙는다.
+  - 구조 오류가 있으면 cells뿐 아니라 variants·cases도 빈 값이다.
+- `check`는 메쉬(`catalog.mesh(study.mesh_id)`)·프로필의 솔버 등록도 본다. 알 수 없는 PKG·케이스·재료 모델·메쉬·프로필은 NOT_FOUND Issue, 그 밖은 INVALID_INPUT Issue다.
+- `save_study`·`submit`은 `normalized`(label 앞뒤 공백 제거, 덮어쓰기 재료 키 정렬)한 설정을 저장·해시한다.
+- 제출 때 사본 복사(§2.3)가 실패한 카드는 그 오류를 설계안 제외 사유(code `card`)로 남기고 제출은 계속한다. 제출 컴파일의 카드 판독기는 프로젝트 사본만 읽는다(`card_reader=None`과 같은 동작).
+- 칸 결과:
+  - 이번 실행에서 제출되지 않고 취소된 칸(시도 0)은 `not_run`, 제출 뒤 취소된 칸은 `cancelled`다.
+  - 실패 `detail`에서 `runs/<run_id>/`와 run_id를 뺀다(결과 바이트 결정성).
+  - 지표를 계산할 수 없는 값(예: 강성 구간 점 부족)은 None이고 note가 없다. note는 계산 오류(MatfitError)일 때만 붙는다.
+  - `demo` = 솔버가 `mock*`이거나 비교한 시험 데이터 중 합성 데이터가 있음.
+- 격자(`grid`):
+  - 제외 칸의 `error_code`는 제외 code(`combo` 등)이고 실패 칸은 솔버 오류 코드다.
+  - 끝나지 않은 실행에서 다시 도는 잡 행(starting·running·queued·unknown·waiting_license)은 예전 칸 결과 파일보다 먼저 본다(재개 중 표시).
+  - 칸 결과 파일은 ok·failed일 때만 쓴다. 잡 행이 finished인데 파일이 없으면 ok다.
+  - `VerifyGrid.done`은 ok·failed 칸 수다. `runs()`의 done은 RunStore 진행 수(최대 planned)다.
+- 실행: `STAGE_STARTED`는 실행 칸이 있는 설계안마다 평가 전에 한 번에 낸다(한 번의 `EvaluationRunner.run`). 모두 실패한 실행의 `RUN_FINISHED` detail도 "ok a/n · 실패 b · 제외 e"다.
+- `runs_using_snapshot`의 "끝나지 않은 실행"은 최적화와 같은 규칙이다(종료가 아니거나 재시도 가능 실패). 끝난 verify 실행 뒤 확정본을 지우고 재개하면 §6 예외 2대로 그 칸이 실패한다.
+- §7-5 "hint.e 없는 원본 카드"는 곡선 참조 없는 모르는 키워드 합성 카드로 시험한다(`*MAT_ORTHOTROPIC_ELASTIC`은 판독기가 EA를 hint e로 넣는다).
