@@ -154,3 +154,17 @@ def test_ui_does_not_write_project_files():
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "open":
                 v.append(f"{f.name}:{node.lineno} open()")
     assert not v, v
+
+
+def test_verify_modules_independent():
+    """단계 19 V1: verify_plan·verify_run·verify_service ↛ virtual_test_service·pipeline(pipeline → verify_run만 허용),
+    virtual_test_service ↛ verify_*."""
+    app = "ap_pkg_matfit.application"
+    verify = (f"{app}.verify_plan", f"{app}.verify_run", f"{app}.verify_service")
+    banned = (f"{app}.virtual_test_service", f"{app}.pipeline")
+    v = _violations(lambda m: m in verify, lambda m, n: any(_hits(n, b) for b in banned))
+    v += _violations(lambda m: m == f"{app}.virtual_test_service",
+                     lambda m, n: any(_hits(n, x) for x in verify))
+    v += _violations(lambda m: m == f"{app}.pipeline",
+                     lambda m, n: any(_hits(n, x) for x in (f"{app}.verify_plan", f"{app}.verify_service")))
+    assert not v, v
