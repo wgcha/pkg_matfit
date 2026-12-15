@@ -23,6 +23,7 @@ def _deck(main: Path) -> dict:
     end = None
     contacts = 0
     movers: list[int] = []
+    pm_sets: list[tuple[int, int]] = []     # (*BOUNDARY_PRESCRIBED_MOTION_SET nsid, dof)
     kw = None
     for ln in data:
         if ln.startswith("*"):
@@ -36,7 +37,9 @@ def _deck(main: Path) -> dict:
             end = float(ln[:10])
         elif kw in ("*BOUNDARY_PRESCRIBED_MOTION_RIGID", "*INITIAL_VELOCITY_RIGID_BODY"):
             movers.append(int(ln[:10]))
-    return {"end": end, "contacts": contacts, "movers": movers}
+        elif kw == "*BOUNDARY_PRESCRIBED_MOTION_SET":
+            pm_sets.append((int(ln[:10]), int(ln[10:20])))
+    return {"end": end, "contacts": contacts, "movers": movers, "pm_sets": pm_sets}
 
 
 def main(argv: list[str]) -> int:

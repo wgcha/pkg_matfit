@@ -2,7 +2,9 @@
 `_fd.csv`·`_meta.json`을 만든다. 시험용.
 
 힘은 가짜 LS-DYNA(fake_lsdyna.py)와 같은 강성에 `--scale F`를 곱한다(GPU·LS-DYNA 차이 흉내).
+강체 펀치는 `rb<pid>_d*`, 처방 운동 절점 세트(탄성 압자)는 `pm<k>_set<sid>_dof<d>_disp` 열로 변위를 낸다.
 `--unsupported KW`: "지원하지 않는 키워드" 메시지 후 종료 2. `--overflow`: meta의 candidate_overflow=3.
+`--no-pm`: 처방 운동 절점 세트 열을 내지 않는다(예전 GPU 출력 흉내).
 받은 인자는 `gpu_args.json`에 남긴다.
 """
 from __future__ import annotations
@@ -49,6 +51,9 @@ def main(argv: list[str]) -> int:
     cols = ["time_s", "cycle", "dt_s", "KE_mJ"]
     for pid in d["movers"]:
         cols += [f"rb{pid}_dx", f"rb{pid}_dy", f"rb{pid}_dz"]
+    pm_sets = [] if "no-pm" in flags else d["pm_sets"]
+    for k, (sid, dof) in enumerate(pm_sets, 1):
+        cols += [f"pm{k}_set{sid}_dof{dof}_disp"]
     for cid in range(1, d["contacts"] + 1):
         cols += [f"c{cid}_fx", f"c{cid}_fy", f"c{cid}_fz", f"c{cid}_CE"]
     rows = [",".join(cols)]
@@ -60,6 +65,7 @@ def main(argv: list[str]) -> int:
         vals = [t, k * 10, 1e-7, 0.0]
         for _ in d["movers"]:
             vals += [0.0, 0.0, -disp]
+        vals += [-disp for _ in pm_sets]  # 처방 방향(−z) 변위
         for _ in range(d["contacts"]):
             vals += [0.0, 0.0, f, 0.0]          # 슬레이브 쪽 합력(+z), master = −슬레이브
         rows.append(",".join(f"{v:.8g}" for v in vals))

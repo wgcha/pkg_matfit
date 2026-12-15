@@ -77,6 +77,8 @@ def test_gate_blocked_cannot_be_approved(fx):
 def test_required_validation_not_evaluated_denied(fx):
     app, rid = _run(fx, MockOptions(fail_jobs=((".validation.", ErrorCode.OUTPUT_MISSING),)))
     assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
+    failed = [e.detail for e in app.run_service.events(rid, 0) if e.message_code == MessageCode.JOB_FAILED]
+    assert failed and all(d.startswith("OUTPUT_MISSING attempt=1: 곡선 누락") for d in failed)   # 사유 표시
     frozen = json.loads((fx.root / "runs" / rid / "results/frozen_result.json").read_bytes())
     assert frozen["validation_required"] and frozen["rank_summaries"][0]["status"] == "not_evaluated"
     with pytest.raises(MatfitError) as e:
