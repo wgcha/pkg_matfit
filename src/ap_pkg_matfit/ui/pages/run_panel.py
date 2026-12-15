@@ -28,8 +28,13 @@ _REFRESH_CODES = ("JOB_FINISHED", "JOB_FAILED", "JOB_REUSED", "CHECKPOINT_COMMIT
                   "LSDYNA_CHECK_FINISHED")
 
 
+# [추가 탐색…]을 켤 끝난 실행 상태(stage17 B)
+_CONTINUABLE = ("succeeded", "completed_with_warnings", "gate_blocked")
+
+
 class RunPanel(QWidget):
     finished = Signal(str, str)        # run_id, status
+    continued = Signal(str)            # [추가 탐색…]으로 새 실행을 냈다(새 run_id)
 
     def __init__(self, run_service: RunService, parent: QWidget | None = None, *, root: Path | None = None,
                  monitor: bool = False) -> None:
@@ -52,6 +57,11 @@ class RunPanel(QWidget):
         self.cancel_btn = QPushButton("취소")
         self.resume_btn = QPushButton("이어서 실행")
         self.resume_btn.setToolTip("중단·실패한 실행을 마지막 체크포인트부터 이어서 실행합니다.")
+        self.more_btn = QPushButton("추가 탐색…")
+        self.more_btn.setToolTip("예산을 다 써도 수렴하지 못했을 때: 이 실행의 최선점을 중심으로 탐색 범위를 다시 잡아 "
+                                 "새 실행으로 이어서 탐색합니다(앞 단계 결과·Lock은 가져오고, 절대 한계는 넘지 않음).")
+        self.more_btn.setVisible(monitor)
+        self.more_btn.setEnabled(False)
         theme.set_role("danger", self.cancel_btn)
         self.message_label = QLabel("")
         self.message_label.setWordWrap(True)
@@ -75,6 +85,7 @@ class RunPanel(QWidget):
             top.addWidget(self.demo_banner)
         top.addWidget(self.cancel_btn)
         top.addWidget(self.resume_btn)
+        top.addWidget(self.more_btn)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
@@ -139,6 +150,7 @@ class RunPanel(QWidget):
             lay.addWidget(self.log_section, 1)
         self.cancel_btn.clicked.connect(self.cancel)
         self.resume_btn.clicked.connect(self.resume)
+        self.more_btn.clicked.connect(self.continue_search)
         self._sync_buttons(None)
 
     # ---- 상태
@@ -182,6 +194,7 @@ class RunPanel(QWidget):
         active = self.run_id is not None and (status is None or not is_terminal(status))
         self.cancel_btn.setEnabled(active)
         self.resume_btn.setEnabled(status in ("interrupted", "failed"))
+        self.more_btn.setEnabled(self.run_id is not None and status in _CONTINUABLE)
 
     def on_event(self, ev: RunEvent) -> None:
         if ev.run_id != self.run_id:
@@ -306,6 +319,22 @@ class RunPanel(QWidget):
             self.message_label.setText("취소를 요청했습니다.")
         except Exception as e:  # noqa: BLE001
             self.message_label.setText(describe_error(e))
+
+    def continue_search(self) -> str | None:
+        """[추가 탐색…]: 대화상자에서 단계·예산을 고르고 새 실행을 낸다(새 run_id, 취소면 None)."""
+        if self.run_id is None:
+            return None
+        from ap_pkg_matfit.ui.pages.continue_dialog import ContinueDialog
+
+        dlg = ContinueDialog(self._svc, self.run_id, self)
+        if not dlg.exec() or dlg.run_id is None:
+            return None
+        try:
+            self._svc.ensure_worker()
+        except Exception as e:  # noqa: BLE001
+            self.message_label.setText(describe_error(e))
+        self.continued.emit(dlg.run_id)
+        return dlg.run_id
 
     def resume(self) -> None:
         if self.run_id is None:

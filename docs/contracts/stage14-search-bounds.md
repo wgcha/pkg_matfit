@@ -11,7 +11,7 @@ PKG 재료 물성 표의 초기값(기준값, `baseline`)에서 탐색 범위를
 | 4 | `bound_rule = fraction`(Swift 몫 α) | 초기값 ± 0.3 | 선형 | `auto` |
 | 5 | ratio인데 초기값 ≤ 0(예: Etan 0) | 재료 모델 하드 범위 | 예전 규칙 | `model` |
 
-- 자동 범위는 모델 하드 범위(물리 한계, 예: ν ≤ 0.49)로 자른다.
+- 자동 범위는 모델 하드 범위(물리 한계, 예: ν ≤ 0.49)로 자른다. 단계 17부터는 유효 한계(모델 ∩ 사용자 절대 한계, [stage17-search-limits.md](stage17-search-limits.md))로 자른다.
 - 초기값 = 기준값. 없으면 `ParameterSpec.initial_from`(값이 없을 때 모델이 대신 쓰는 파라미터, `dynamic_e ← static_e`), 그것도 없으면 `ParameterSpec.default`.
 - 검사(`check_bounds`, 컴파일 오류): 하한 < 상한, 모델 하드 범위 안, 초기값이 범위 안. 사용자 지정 범위가 초기값을 벗어나면 실행 전에 막는다.
 

@@ -127,8 +127,11 @@ def stop_reason(errors: Mapping[str, float], kinds: Sequence[str]) -> str:
 def plan_shift(keys: Sequence[str], kinds: Sequence[str], logs: Sequence[bool], movable: Sequence[bool],
                point: Sequence[float], box_lo: Sequence[float], box_hi: Sequence[float],
                hard_lo: Sequence[float], hard_hi: Sequence[float], errors: Mapping[str, float], *,
-               slopes: Mapping[str, float] | None = None, step: int = 1, check_stop: bool = True) -> ShiftPlan:
+               slopes: Mapping[str, float] | None = None, step: int = 1, check_stop: bool = True,
+               limited: tuple[Sequence[bool], Sequence[bool]] | None = None) -> ShiftPlan:
     """현재 점·상자(변환 좌표)와 지표비로 새 상자를 정한다.
+
+    `limited`: (하한이 사용자 절대 한계인 차원, 상한이 …)(stage17). 그 쪽에 닿으면 "절대 한계 도달"로 따로 적는다.
 
     `movable[j]`: 자동 범위(옮김). 아니면(사용자 지정·모델 범위) 예측이 상자 안쪽 절반 밖일 때 제안 문구만 낸다.
     `slopes`: 지표별 실측 지수(2단계). 없으면 기본 지수.
@@ -179,6 +182,8 @@ def plan_shift(keys: Sequence[str], kinds: Sequence[str], logs: Sequence[bool], 
     new_lo, new_hi, new_p = lo.copy(), hi.copy(), p.copy()
     applied = np.zeros(d)
     hit: list[str] = []
+    hit_user: list[str] = []
+    lim_lo, lim_hi = limited if limited is not None and len(limited[0]) == d else ((False,) * d, (False,) * d)
     for j in eligible:
         if not movable[j] or kinds[j] not in move_kinds:
             continue
@@ -186,7 +191,7 @@ def plan_shift(keys: Sequence[str], kinds: Sequence[str], logs: Sequence[bool], 
         target = p[j] + dj
         q = float(np.clip(target, hlo[j], hhi[j]))
         if q != target:
-            hit.append(keys[j])
+            (hit_user if (lim_hi[j] if target > q else lim_lo[j]) else hit).append(keys[j])
         if w[j] >= hhi[j] - hlo[j]:
             a, b = hlo[j], hhi[j]
         else:
@@ -204,6 +209,8 @@ def plan_shift(keys: Sequence[str], kinds: Sequence[str], logs: Sequence[bool], 
     notes.insert(0, f"범위 이동 {step}단계: {moved or '한계에 막혀 이동 없음'} ({why}) — 새 중심 확인 평가")
     if hit:
         notes.append(f"물리 한계 도달: {', '.join(hit)} — 모델 범위 끝까지만 옮겼습니다")
+    if hit_user:
+        notes.append(f"절대 한계 도달: {', '.join(hit_user)} — 사용자가 정한 절대 한계 끝까지만 옮겼습니다")
     if not moved:
         return ShiftPlan("none", keep.box_lo, keep.box_hi, keep.point, keep.applied, {}, tuple(notes[1:]))
     return ShiftPlan("move", tuple(new_lo), tuple(new_hi), tuple(new_p), tuple(applied), kind_shift, tuple(notes))

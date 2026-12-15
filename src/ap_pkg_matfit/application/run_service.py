@@ -8,8 +8,11 @@ from typing import Iterable, Literal, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.domain.continuation import ContinueBox, plan_continue
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.objectives import GateDecision
+from ap_pkg_matfit.domain.results import StageResult
 from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.rig import RigScene
 
@@ -22,12 +25,14 @@ from .ports import (
     RunUpdate, WorkerLauncher,
 )
 from .project_service import ProjectService
-from .recipe_compiler import RecipeCompiler, RunPlan, stage_waves
+from .recipe_compiler import Continuation, RecipeCompiler, RunPlan, StagePlan, stage_waves
 from .registry import Registry
 
-__all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves"]
+__all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves", "ContinueStage", "ContinuePreview"]
 
 _RETRYABLE = {str(ErrorCode.LICENSE_UNAVAILABLE), str(ErrorCode.SOLVER_TIMEOUT)}
+# 추가 탐색(stage17 B)을 시작할 수 있는 끝난 실행
+_CONTINUABLE = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS, RunStatus.GATE_BLOCKED)
 
 
 def _unfinished(s: RunSummary) -> bool:
@@ -61,6 +66,27 @@ class ModelPreview:
     element_part_ids: np.ndarray
     parts: tuple[tuple[int, str, str, str | None], ...]
     rig_scene: RigScene | None = None      # chit: 시험 레시피 fixed rig 파트(bbox 상자, 회색 배경용)
+
+
+@dataclass(frozen=True, slots=True)
+class ContinueStage:
+    """추가 탐색할 수 있는 이전 실행의 fit Stage(최선 후보가 있는 것)."""
+    stage_id: str
+    test_id: str
+    gate: str                   # 이전 게이트 결과(pass·warn·stop …, 없으면 "-")
+    budget: int                 # 이전 예산
+    best_candidate_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ContinuePreview:
+    """추가 탐색 미리보기: 키별 이전 탐색 범위·최선값·새 범위·판정, 가져올 Stage, 기본 예산."""
+    parent_run_id: str
+    stage_id: str
+    best_candidate_id: str
+    budget: int
+    box: ContinueBox
+    carried: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +236,139 @@ class RunService:
         if all(confirmed(s) for s in manual):
             self._store.requeue(rid)
         return self._store.summary(rid)
+
+    # -------------------------------------------------------------- 추가 탐색(stage17 B)
+    def _parent_plan(self, run_id: str) -> RunPlan:
+        st = self._store.load(run_id)
+        if st.status not in _CONTINUABLE:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"끝난 실행만 추가 탐색할 수 있다(지금 {st.status.value})")
+        plan = self._frozen_plan(run_id)
+        if plan.mode != "recipe":
+            raise MatfitError(ErrorCode.INVALID_INPUT, "모델 생성 실행은 추가 탐색할 수 없다")
+        return plan
+
+    def _stage_file(self, run_id: str, st: StagePlan, name: str) -> object | None:
+        rel = f"{run_dir(run_id)}/{st.result_dir}/{name}"
+        return self._files.read_json(rel) if self._files.exists(rel) else None
+
+    def _stage_result(self, run_id: str, st: StagePlan) -> StageResult | None:
+        data = self._stage_file(run_id, st, "stage_result.json")
+        return None if data is None else decode(StageResult, data)
+
+    def _gate(self, run_id: str, st: StagePlan) -> GateDecision | None:
+        data = self._stage_file(run_id, st, "gate.json")
+        return None if data is None else decode(GateDecision, data)
+
+    def continue_stages(self, run_id: RunId) -> tuple[ContinueStage, ...]:
+        """추가 탐색할 수 있는 Stage(index 순): 끝난 실행의 fit Stage 중 최선 후보가 있는 것."""
+        rid = str(run_id)
+        plan = self._parent_plan(rid)
+        out = []
+        for st in plan.stages:
+            if st.kind != "fit" or st.search is None:
+                continue
+            res = self._stage_result(rid, st)
+            if res is None or res.best_candidate_id is None or res.best_parameters is None:
+                continue
+            gate = self._gate(rid, st)
+            out.append(ContinueStage(st.stage_id, st.test_id, gate.outcome if gate else "-", st.max_evaluations,
+                                     res.best_candidate_id))
+        return tuple(out)
+
+    def _continue_plan(self, run_id: str, stage_id: str, budget: int | None
+                       ) -> tuple[RecipeSpec, str, str, ExecutionProfile, RunPlan, ContinuePreview]:
+        pplan = self._parent_plan(run_id)
+        pst = next((s for s in pplan.stages if s.stage_id == stage_id), None)
+        if pst is None or pst.kind != "fit" or pst.search is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"추가 탐색할 fit 단계가 아니다: {stage_id}")
+        res = self._stage_result(run_id, pst)
+        if res is None or res.best_candidate_id is None or res.best_parameters is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"이전 실행 {stage_id}에 최선 후보가 없다")
+        snap = self._files.read_json(f"{run_dir(run_id)}/snapshot/recipe_resolved.json")
+        recipe: RecipeSpec = decode(RecipeSpec, snap["recipe"])  # type: ignore[index]
+        sha, recipe_path = str(snap["recipe_sha256"]), str(snap["recipe_path"])  # type: ignore[index]
+        prof = self._files.read_json(f"{run_dir(run_id)}/snapshot/execution_profile.json")
+        profile = self._catalog.execution(str(prof["profile_id"]))  # type: ignore[index]
+        # 이전 실행의 레시피(동결본)를 지금 프로젝트(기준값·절대 한계·데이터)로 다시 컴파일한다
+        services = getattr(self._links, "services", None) or {}
+        compiler = RecipeCompiler(self._registry, self._projects.load(), self._catalog, self._files, services)
+        plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode="recipe")
+        self._last_warnings = compiler.warnings
+        verify = self._verify_profile(profile, RunRequest("recipe", recipe_path))
+        if verify is not None:
+            plan = replace(plan, verify_profile=verify)
+        if [s.stage_id for s in plan.stages] != [s.stage_id for s in pplan.stages]:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "레시피 단계 구성이 이전 실행과 다르다")
+        tst = next(s for s in plan.stages if s.stage_id == stage_id)
+        if tst.search is None or tst.search.keys != pst.search.keys:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{stage_id} 탐색 키가 이전 실행과 다르다")
+        keys = tst.search.keys
+
+        def vec(ps) -> list[float]:  # noqa: ANN001
+            d = ps.as_dict()
+            return [float(d[k]) for k in keys]
+        points = [(vec(c.parameters), float(c.loss)) for c in res.candidates
+                  if c.status == "evaluated" and c.loss is not None and all(k in c.parameters.as_dict() for k in keys)]
+        box = plan_continue(tst.search, pst.search.lower, pst.search.upper, points, vec(res.best_parameters))
+        n = int(budget) if budget is not None else pst.max_evaluations
+        if n < 1:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "예산은 1 이상이어야 한다")
+        space = replace(tst.search, lower=box.lower, upper=box.upper, initial=box.best,
+                        sources=("continued",) * len(keys))
+        new_t = replace(tst, search=space, max_evaluations=n)
+        # 앞 Wave 전부 + 같은 Wave의 다른 Stage는 이전 실행 결과를 그대로 가져온다
+        carried: list[tuple[str, str]] = []
+        for s in plan.stages:
+            if s.stage_id == stage_id or s.wave > tst.wave:
+                continue
+            ps = next(p for p in pplan.stages if p.stage_id == s.stage_id)
+            if s.result_dir != ps.result_dir or s.kind != ps.kind:
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"레시피 단계 {s.stage_id}가 이전 실행과 다르다")
+            if s.kind == "fit":
+                if self._stage_result(run_id, ps) is None:
+                    raise MatfitError(ErrorCode.INVALID_INPUT,
+                                      f"앞 단계 {s.stage_id} 결과가 이전 실행에 없다 — 그 단계부터 추가 탐색하세요")
+                gate = self._gate(run_id, ps)
+                if gate is None or gate.outcome == "stop":
+                    raise MatfitError(ErrorCode.INVALID_INPUT,
+                                      f"단계 {s.stage_id}가 이전 실행에서 게이트를 통과하지 못했다 — 그 단계를 먼저 "
+                                      "추가 탐색하세요")
+                if ps.lock_output is not None and self._stage_file(run_id, ps, "locked_material.json") is None:
+                    raise MatfitError(ErrorCode.INVALID_INPUT,
+                                      f"앞 단계 {s.stage_id}의 Lock이 이전 실행에 없다 — 그 단계부터 추가 탐색하세요")
+            elif s.kind == "validate" and self._stage_file(run_id, ps, "rank_summary.json") is None:
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"앞 단계 {s.stage_id} 결과가 이전 실행에 없다")
+            carried.append((s.stage_id, ps.result_dir))
+        notes = box.notes
+        if carried:
+            notes += ("이전 실행에서 가져옴(다시 풀지 않음): " + ", ".join(sid for sid, _d in carried),)
+        cont = Continuation(run_id, stage_id, res.best_candidate_id, tuple(carried), notes)
+        plan = replace(plan, stages=tuple(new_t if s.stage_id == stage_id else s for s in plan.stages),
+                       continuation=cont)
+        preview = ContinuePreview(run_id, stage_id, res.best_candidate_id, n, box,
+                                  tuple(sid for sid, _d in carried))
+        return recipe, sha, recipe_path, profile, plan, preview
+
+    def preview_continue(self, run_id: RunId, stage_id: str, budget: int | None = None) -> ContinuePreview:
+        """추가 탐색 미리보기(제출 안 함): 새 범위·판정·가져올 Stage·기본 예산."""
+        return self._continue_plan(str(run_id), stage_id, budget)[5]
+
+    def continue_run(self, run_id: RunId, stage_id: str, budget: int | None = None) -> RunId:
+        """추가 탐색 실행 제출: 이전 최선점 중심 새 범위로 `stage_id`를 다시 탐색한다(앞 단계 결과·Lock은 가져옴).
+        예산 기본값 = 이전 예산. 새 실행의 parent_run_id = `run_id`."""
+        rid = str(run_id)
+        recipe, sha, recipe_path, profile, plan, _p = self._continue_plan(rid, stage_id, budget)
+        project = self._projects.load()
+        now = self._clock.now_utc()
+        new_id = _run_id(now)
+        write_snapshot(self._files, new_id, recipe=recipe, recipe_sha256=sha, recipe_path=recipe_path,
+                       profile=profile, project=project, plan=plan, mode="recipe", case_ids=(),
+                       parent_run_id=rid, created_utc=now)
+        fingerprint = content_hash({"recipe_sha256": sha, "project": project,
+                                    "observations": [r for s in plan.stages for r in s.observations],
+                                    "continuation": plan.continuation})
+        self._store.create_run(new_id, plan.plan_hash(), fingerprint, rid)
+        return RunId(new_id)
 
     def cancel(self, run_id: RunId) -> None:
         self._store.request_cancel(run_id)

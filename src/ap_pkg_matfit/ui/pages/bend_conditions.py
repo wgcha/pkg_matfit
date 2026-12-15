@@ -22,6 +22,7 @@ COLUMNS = ("케이스", "전면/후면", "굽힘선", "스팬 이동 [mm]", "피
 SIDE_LABELS = {k: side_label(k, "가압") for k in ("front", "rear")}
 LINE_LABELS = {"along_width": "폭(W) 방향 — 스팬(span)이 길이 방향",
                "along_length": "길이(L) 방향 — 스팬(span)이 폭 방향"}
+CELL_KEYS = {1: "orientation", 2: "bend_line", 3: "span_offset_mm"}   # 열 → 변수 도식 칸 키
 
 
 def has_placement(case: Any) -> bool:
@@ -133,6 +134,18 @@ class BendConditionTable(QWidget):
             self.table.cellWidget(r, 3).setValue(offset)
         if fit is not None:
             self.table.cellWidget(r, 4).setChecked(fit)
+
+    def cell_of(self, widget: Any) -> tuple[int, int]:
+        """행 위젯(전면/후면·굽힘선 콤보, 스팬 이동 칸) → (행, 열). 아니면 (-1, -1)."""
+        for r in range(self.table.rowCount()):
+            for c in CELL_KEYS:
+                if self.table.cellWidget(r, c) is widget:
+                    return r, c
+        return -1, -1
+
+    def row_values(self, r: int) -> dict[str, Any] | None:
+        """화면 행의 위치 조건(전면/후면·굽힘선·스팬 이동·피팅 기준), 행이 없으면 None."""
+        return self._values(r) if 0 <= r < len(self.cases) else None
 
     def _values(self, r: int) -> dict[str, Any]:
         return {"orientation": self.table.cellWidget(r, 1).currentData(),

@@ -7,6 +7,8 @@
 - 아래 탐색 범위 표: 탐색할 수 있는 계수(고정 물성 제외)마다 초기값·하한·상한. 초기값을 고치면 범위가 바로 따라
   바뀐다(자동: ×0.5~×2, Swift 몫 α ±0.3, 모델 한계로 자름). 하한·상한을 고치면 "사용자 지정"으로 고정되고,
   두 칸을 비우면 자동으로 돌아간다. [PKG 저장] 때 사용자 지정 범위만 저장된다(stage14).
+- 절대 하한·상한(선택, 한쪽만 가능): 최적화기가 범위를 옮기거나 넓혀도 절대 넘지 않는 선(stage17). 비우면 모델 한계.
+  자동 범위도 이 한계로 자른다. 초기값이나 사용자 지정 범위가 한계 밖이면 저장하지 않는다.
 """
 from __future__ import annotations
 
@@ -19,10 +21,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QLabel, QSplitter, 
 
 from ap_pkg_matfit.domain.hardening import law_from_params
 from ap_pkg_matfit.domain.materials import ParameterSpec
-from ap_pkg_matfit.domain.search_bounds import SOURCE_KO, KeyBounds, auto_rule_text, check_bounds, key_bounds
+from ap_pkg_matfit.domain.search_bounds import (SOURCE_KO, KeyBounds, Limit, auto_rule_text, check_bounds,
+                                                key_bounds)
 from ap_pkg_matfit.ui import theme
 
 RHO_SCALE = 1.0e9          # t/mm³ ↔ g/cm³(표시)
+# 탐색 범위 표 열
+B_LO, B_HI, B_LIM_LO, B_LIM_HI, B_SRC = 2, 3, 4, 5, 6
 
 # (파라미터, 머리글, 표시 배율). 순서 = 열 순서.
 COLUMNS: tuple[tuple[str, str, float], ...] = (
@@ -125,14 +130,19 @@ class MaterialTable(QWidget):
         self.note.setWordWrap(True)
         theme.muted(self.note)
         # 물성 표(왼쪽) | 탐색 범위 표(오른쪽): 세로 공간이 좁아 나란히 둔다. 범위 규칙은 제목 한 줄 + 툴팁.
-        self.bounds_title = QLabel("탐색 범위 — 자동: 초기값 ×0.5~×2 · 하한·상한을 고치면 사용자 지정 · 둘 다 비우면 자동")
-        self.bounds = theme.Table(["계수", "초기값", "하한", "상한", "범위"], "탐색할 계수가 없습니다(초기값을 넣으세요).")
+        self.bounds_title = QLabel("탐색 범위 — 자동: 초기값 ×0.5~×2 · 하한·상한을 고치면 사용자 지정(비우면 자동) · "
+                                   "절대 하한·상한: 최적화가 절대 넘지 않는 선(선택)")
+        self.bounds_title.setWordWrap(True)
+        self.bounds = theme.Table(["계수", "초기값", "하한", "상한", "절대 하한", "절대 상한", "범위"],
+                                  "탐색할 계수가 없습니다(초기값을 넣으세요).")
         self.bounds.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.bounds.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                     | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
         tip = ("최적화 스터디는 첫 후보로 초기값을 평가하고 이 범위를 탐색합니다. 자동 = 초기값 ×0.5~×2(log 눈금), "
                "Swift 몫 α는 ±0.3, 재료 모델 한계 안으로 자름. 동적 E가 비면 정적 E에서 탐색합니다. 하한·상한을 고치면 "
-               "사용자 지정(굵게)으로 고정되고, 두 칸을 비우면 자동으로 돌아갑니다. [PKG 저장] 때 저장됩니다.")
+               "사용자 지정(굵게)으로 고정되고, 두 칸을 비우면 자동으로 돌아갑니다. 절대 하한·상한(선택, 한쪽만 가능)은 "
+               "적응형 탐색이 범위를 옮기거나 넓혀도 절대 넘지 않는 선이고 자동 범위도 이 선으로 자릅니다. 비우면 재료 "
+               "모델 한계. [PKG 저장] 때 저장됩니다.")
         self.bounds_title.setToolTip(tip)
         self.bounds.setToolTip(tip)
         left = QWidget()
@@ -164,6 +174,8 @@ class MaterialTable(QWidget):
         self._specs: dict[str, ParameterSpec] = {}
         self._manual: dict[str, tuple[float, float]] = {}
         self._user_bounds: dict[str, tuple[float, float] | None] = {}   # 저장 전 범위 편집(None = 자동으로 되돌림)
+        self._limits: dict[str, Limit] = {}
+        self._user_limits: dict[str, Limit] = {}       # 저장 전 절대 한계 편집((None, None) = 지움)
         self._dirty = False
         self._bound_keys: list[str] = []
         self._derived: dict[str, str] = {}
@@ -176,9 +188,10 @@ class MaterialTable(QWidget):
 
     # ---- 채우기
     def set_bounds_context(self, specs: Mapping[str, ParameterSpec],
-                           manual: Mapping[str, tuple[float, float]]) -> None:
-        """재료 모델 파라미터(범위 규칙·한계)와 프로젝트의 사용자 지정 범위. `set_rows` 전에 부른다.
-        아직 저장하지 않은 범위 편집은 저장본 위에 다시 얹는다(다시 읽어도 잃지 않는다)."""
+                           manual: Mapping[str, tuple[float, float]],
+                           limits: Mapping[str, Limit] | None = None) -> None:
+        """재료 모델 파라미터(범위 규칙·한계)와 프로젝트의 사용자 지정 범위·절대 한계. `set_rows` 전에 부른다.
+        아직 저장하지 않은 범위·한계 편집은 저장본 위에 다시 얹는다(다시 읽어도 잃지 않는다)."""
         self._specs = dict(specs)
         self._manual = {k: (float(lo), float(hi)) for k, (lo, hi) in manual.items()}
         for k, b in self._user_bounds.items():
@@ -186,6 +199,12 @@ class MaterialTable(QWidget):
                 self._manual.pop(k, None)
             else:
                 self._manual[k] = b
+        self._limits = dict(limits or {})
+        for k, lim in self._user_limits.items():
+            if lim == (None, None):
+                self._limits.pop(k, None)
+            else:
+                self._limits[k] = lim
 
     @property
     def dirty(self) -> bool:
@@ -195,6 +214,7 @@ class MaterialTable(QWidget):
     def mark_saved(self) -> None:
         """[PKG 저장] 뒤: 지금 값이 저장본이다(저장 전 범위 편집 기록을 비운다)."""
         self._user_bounds.clear()
+        self._user_limits.clear()
         self._dirty = False
 
     def _user_edit(self) -> None:
@@ -354,7 +374,7 @@ class MaterialTable(QWidget):
                         self._derived[key] = _head(spec.initial_from)
                 if x0 is None:
                     continue
-                out[key] = (spec, key_bounds(spec, x0, self._manual.get(key)))
+                out[key] = (spec, key_bounds(spec, x0, self._manual.get(key), self._limits.get(key)))
         return out
 
     def refresh_bounds(self) -> None:
@@ -370,16 +390,18 @@ class MaterialTable(QWidget):
                 x0 = "-" if b.initial is None else f"{b.initial:g}"
                 if key in self._derived:
                     x0 += f" (= {self._derived[key]})"
+                lim_lo, lim_hi = b.limit
                 cells = (f"{mat} {_head(p)}" + (f" [{unit}]" if unit else ""), x0, f"{b.lower:g}", f"{b.upper:g}",
+                         "" if lim_lo is None else f"{lim_lo:g}", "" if lim_hi is None else f"{lim_hi:g}",
                          SOURCE_KO[b.source] + (f" {auto_rule_text(spec)}" if b.source == "auto" else ""))
                 errs = check_bounds(key, spec, b)
                 for c, text in enumerate(cells):
                     it = QTableWidgetItem(text)
-                    if c not in (2, 3):
+                    if c not in (B_LO, B_HI, B_LIM_LO, B_LIM_HI):
                         it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-                    if c in (1, 2, 3):
+                    if c in (1, B_LO, B_HI, B_LIM_LO, B_LIM_HI):
                         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                    if b.source == "manual" and c in (2, 3, 4):
+                    if (b.source == "manual" and c in (B_LO, B_HI, B_SRC)) or (text and c in (B_LIM_LO, B_LIM_HI)):
                         f = QFont(it.font())
                         f.setBold(True)
                         it.setFont(f)
@@ -388,19 +410,28 @@ class MaterialTable(QWidget):
                         it.setToolTip(" / ".join(errs))
                     elif c == 1 and key in self._derived:
                         it.setToolTip(f"값이 비어 있어 모델이 {self._derived[key]} 값을 씁니다. 이 값에서 탐색합니다.")
-                    elif c in (2, 3):
+                    elif c in (B_LO, B_HI):
                         it.setToolTip(f"모델 한계 {spec.lower:g} ~ {spec.upper:g}. 고치면 사용자 지정, 두 칸을 비우면 자동.")
+                    elif c in (B_LIM_LO, B_LIM_HI):
+                        side = "하한" if c == B_LIM_LO else "상한"
+                        model = spec.lower if c == B_LIM_LO else spec.upper
+                        it.setToolTip(f"최적화가 절대 넘지 않는 {side}(선택). 비우면 모델 한계 {model:g}. "
+                                      "자동 범위도 이 값으로 자릅니다.")
                     self.bounds.setItem(r, c, it)
         finally:
             self._loading = False
 
     def _bound_edited(self, it: QTableWidgetItem) -> None:
-        if self._loading or it.column() not in (2, 3) or it.row() >= len(self._bound_keys):
+        if (self._loading or it.column() not in (B_LO, B_HI, B_LIM_LO, B_LIM_HI)
+                or it.row() >= len(self._bound_keys)):
+            return
+        if it.column() in (B_LIM_LO, B_LIM_HI):
+            self._limit_edited(it.row())
             return
         r = it.row()
         key = self._bound_keys[r]
-        lo_t = self.bounds.item(r, 2).text().strip()
-        hi_t = self.bounds.item(r, 3).text().strip()
+        lo_t = self.bounds.item(r, B_LO).text().strip()
+        hi_t = self.bounds.item(r, B_HI).text().strip()
         if not lo_t and not hi_t:
             self._manual.pop(key, None)                    # 두 칸을 비우면 자동
             self._user_bounds[key] = None
@@ -417,17 +448,49 @@ class MaterialTable(QWidget):
         self._user_edit()
         self._bounds_timer.start()
 
+    def _limit_edited(self, r: int) -> None:
+        """절대 하한·상한 칸: 빈 칸 = 그쪽 한계 없음(모델 한계). 숫자가 아니면 되돌린다."""
+        key = self._bound_keys[r]
+        vals: list[float | None] = []
+        for c in (B_LIM_LO, B_LIM_HI):
+            t = self.bounds.item(r, c).text().strip()
+            try:
+                vals.append(float(t) if t else None)
+            except ValueError:
+                self._bounds_timer.start()
+                return
+        lim: Limit = (vals[0], vals[1])
+        if lim == (None, None):
+            self._limits.pop(key, None)
+        else:
+            self._limits[key] = lim
+        self._user_limits[key] = lim
+        self._user_edit()
+        self._bounds_timer.start()
+
     def set_bound(self, key: str, lower: str, upper: str) -> None:
         """테스트·자동화용: 하한·상한 칸 입력(빈 문자열 둘 = 자동으로)."""
         r = self._bound_keys.index(key)
-        self.bounds.item(r, 2).setText(lower)
-        self.bounds.item(r, 3).setText(upper)
+        self.bounds.item(r, B_LO).setText(lower)
+        self.bounds.item(r, B_HI).setText(upper)
+
+    def set_limit(self, key: str, lower: str, upper: str) -> None:
+        """테스트·자동화용: 절대 하한·상한 칸 입력(빈 문자열 = 그쪽 한계 없음)."""
+        r = self._bound_keys.index(key)
+        self.bounds.item(r, B_LIM_LO).setText(lower)
+        self.bounds.item(r, B_LIM_HI).setText(upper)
 
     def manual_bounds(self) -> tuple[dict[str, tuple[float, float]], list[str]]:
         """(저장할 사용자 지정 범위 {키: (하한, 상한)}, 오류). 표에 없는 키(값을 비운 계수)는 버린다."""
         kb = self.key_bounds()
         errs = [f"{k}{e}" for k, (spec, b) in kb.items() if b.source == "manual" for e in check_bounds("", spec, b)]
         return {k: (b.lower, b.upper) for k, (_s, b) in kb.items() if b.source == "manual"}, errs
+
+    def search_limits(self) -> tuple[dict[str, Limit], list[str]]:
+        """(저장할 절대 한계 {키: (하한|None, 상한|None)}, 오류: 한계 형식·초기값·범위가 한계 밖). 표에 없는 키는 버린다."""
+        kb = self.key_bounds()
+        errs = [f"{k}{e}" for k, (spec, b) in kb.items() if b.limited for e in check_bounds("", spec, b)]
+        return {k: b.limit for k, (_s, b) in kb.items() if b.limited}, errs
 
     def materials(self) -> list[str]:
         return [m for m, _md in self._rows]

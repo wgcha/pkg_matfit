@@ -1,24 +1,19 @@
 """CHIT 입력 변수 도식도: 위에서 본 면(a–b)과 옆 단면(n–a)에 각 칸이 무엇인지 표시한다.
 
 축척은 맞추지 않은 설명용 그림이다. 포커스된 칸(예: PCB 오프셋 a)은 강조색 치수선으로 그리고,
-아래 설명 줄에 정의와 현재 값을 보인다.
+아래 설명 줄에 정의와 현재 값을 보인다. 색·치수선·설명 줄은 3점굽힘 도식과 같은 바탕(`VariableDiagram`).
 """
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QWidget
 
-from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.variable_diagram import ACCENT, COL, FAINT, INK, VariableDiagram
 
-ACCENT = QColor("#DC2626")
-INK = QColor("#334155")
-FAINT = QColor("#94A3B8")
-COL = {"fixture": QColor("#CBD5E1"), "pcb": QColor("#86EFAC"), "pkg": QColor("#93C5FD"), "tip": QColor("#FCD34D"),
-       "rig": QColor("#E2E8F0")}
+__all__ = ["ACCENT", "COL", "DESCRIPTIONS", "FAINT", "INK", "ChitDiagram", "describe"]
 
 # 칸 → 설명(도식 아래 한 줄)
 DESCRIPTIONS: Mapping[str, str] = {
@@ -37,6 +32,11 @@ DESCRIPTIONS: Mapping[str, str] = {
     "tip.diameter_mm": "팁 원기둥 지름.", "tip.length_mm": "팁 앞 꼭짓점에서 뒷면까지 n 방향 길이.",
     "tip.cap_radius_mm": "팁 앞면 구면 곡률 반경 R(0 = 평팁).",
     "tip.initial_gap_mm": "팁 앞 꼭짓점과 대상 면(전면: 패키지 윗면, 후면: PCB) 사이 n 방향 간격.",
+    # 위치 조건 탭
+    "load": "하중 조건: 압축 = 받침판 위의 PCB·패키지를 팁이 누릅니다, 굽힘 = 두 지지 블록 사이의 PCB를 팁이 칩니다.",
+    "side": "방향: 전면 = 팁이 패키지 쪽(패키지 윗면)을, 후면 = PCB 쪽을 칩니다.",
+    "point.a": "타점 a: 패키지 중심에서 팁 축까지 a 방향 거리. 시험기·팁은 그대로 두고 지그·PCB·패키지를 옮깁니다.",
+    "point.b": "타점 b: 패키지 중심에서 팁 축까지 b 방향 거리. 시험기·팁은 그대로 두고 지그·PCB·패키지를 옮깁니다.",
 }
 _GROUP = {"supports": "지그 지지", "plate": "받침판", "pcb": "PCB", "placement": "패키지", "tip": "팁"}
 
@@ -48,103 +48,43 @@ def describe(key: str) -> str:
     return DESCRIPTIONS.get(key, "")
 
 
-class ChitDiagram(QWidget):
-    """입력 칸 설명 도식. `set_values`(폼 값), `set_focus_key`(포커스 칸), `set_mode`(하중·시험기 PCB)."""
+class ChitDiagram(VariableDiagram):
+    """CHIT 입력 칸 설명 도식. `set_values`(폼 값 + side·타점), `set_focus_key`(포커스 칸), `set_mode`(하중·시험기 PCB)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(260)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.values: dict[str, Any] = {}
-        self.focus_key = ""
         self.load = "compression"
         self.rig_board = False
-
-    def sizeHint(self):  # noqa: ANN201, N802
-        s = super().sizeHint()
-        s.setHeight(280)
-        return s
-
-    def set_values(self, values: Mapping[str, Any]) -> None:
-        self.values = dict(values)
-        self.update()
-
-    def set_focus_key(self, key: str) -> None:
-        self.focus_key = key or ""
-        self.update()
 
     def set_mode(self, load: str, rig_board: bool) -> None:
         self.load, self.rig_board = load or "compression", bool(rig_board)
         self.update()
 
-    # ---------------------------------------------------------------- 그리기 도구
-    def _is(self, *keys: str) -> bool:
-        return self.focus_key in keys
+    def describe(self, key: str) -> str:
+        return describe(key)
 
-    def _v(self, key: str) -> str:
-        v = self.values.get(key)
-        return "" if v is None else f" = {float(v):g}"
+    def value_text(self, key: str) -> str:
+        if key in ("load", "side"):
+            return ""                       # 설명 줄이 이미 둘 다 설명한다
+        return super().value_text(key)
 
-    def _pen(self, on: bool, w: float = 1.2) -> QPen:
-        return QPen(ACCENT if on else INK, 2.2 if on else w)
+    def view_titles(self) -> tuple[str, str]:
+        side = ("옆 단면 (n–a, 후면 압축: 받침판 홈)" if self._rear_groove()
+                else "옆 단면 (n–a, 후면 굽힘: 팁이 PCB 쪽)" if self._rear_bend()
+                else "옆 단면 (n–a, 전면 시험)")
+        return "위에서 본 면 (a–b, 충격 방향으로 봄)", side
 
-    def _dim(self, p: QPainter, a: QPointF, b: QPointF, text: str, on: bool, off: QPointF = QPointF(0, 0)) -> None:
-        """치수선(양쪽 화살표) + 글자. 강조면 빨강·굵게."""
-        p.setPen(self._pen(on))
-        p.drawLine(a, b)
-        for s, e in ((a, b), (b, a)):
-            d = e - s
-            n = max((d.x() ** 2 + d.y() ** 2) ** 0.5, 1e-9)
-            ux, uy = d.x() / n, d.y() / n
-            for sgn in (1, -1):
-                p.drawLine(s, QPointF(s.x() + 6 * ux - 3 * sgn * uy, s.y() + 6 * uy + 3 * sgn * ux))
-        f = QFont(self.font())
-        f.setBold(on)
-        f.setPointSizeF(max(7.0, f.pointSizeF() - 0.5))
-        p.setFont(f)
-        mid = (a + b) / 2 + off
-        p.drawText(QRectF(mid.x() - 70, mid.y() - 9, 140, 18), Qt.AlignCenter, text)
-
-    def _box(self, p: QPainter, r: QRectF, color: QColor, label: str = "", dashed: bool = False,
-             on: bool = False) -> None:
-        pen = QPen(ACCENT if on else INK, 2.0 if on else 1.0)
-        if dashed:
-            pen.setStyle(Qt.DashLine)
-        p.setPen(pen)
-        p.setBrush(QBrush(color) if not dashed else Qt.NoBrush)
-        p.drawRect(r)
-        if label:
-            p.setPen(INK)
-            f = QFont(self.font())
-            f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
-            p.setFont(f)
-            p.drawText(r.adjusted(3, 1, -2, -1), Qt.AlignLeft | Qt.AlignTop, label)
-
-    # ---------------------------------------------------------------- 그림
-    def paintEvent(self, _ev) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor("#FFFFFF"))
-        w, h = self.width(), self.height()
-        cap = 40
-        left = QRectF(8, 22, w / 2 - 16, h - 22 - cap)
-        right = QRectF(w / 2 + 8, 22, w / 2 - 16, h - 22 - cap)
-        p.setPen(INK)
-        p.drawText(QRectF(8, 2, w / 2 - 16, 18), Qt.AlignLeft, "위에서 본 면 (a–b, 충격 방향으로 봄)")
-        p.drawText(QRectF(w / 2 + 8, 2, w / 2 - 16, 18), Qt.AlignLeft,
-                   "옆 단면 (n–a, 후면 압축: 받침판 홈)" if self._rear_groove() else "옆 단면 (n–a, 전면 시험)")
-        self._top(p, left)
-        self._side(p, right)
-        # 설명 줄
-        p.setPen(QPen(QColor(theme.TEXT_FAINT) if not self.focus_key else ACCENT))
-        txt = describe(self.focus_key) if self.focus_key else "입력 칸을 누르면 그 값이 도식에서 빨간 치수선으로 표시됩니다."
-        p.setFont(self.font())
-        p.drawText(QRectF(8, h - cap + 2, w - 16, cap - 4), Qt.AlignLeft | Qt.TextWordWrap,
-                   txt + (f"  (현재 값{self._v(self.focus_key)})" if self._v(self.focus_key) else ""))
-        p.end()
+    def paint_views(self, p: QPainter, left: QRectF, right: QRectF) -> None:
+        for draw, rect in ((self._top, left), (self._side, right)):
+            p.save()                        # 강조 글꼴(굵게)이 다음 그림으로 넘어가지 않게
+            draw(p, rect)
+            p.restore()
 
     def _rear_groove(self) -> bool:
         return self.load == "compression" and self.values.get("side") == "rear" and not self.rig_board
+
+    def _rear_bend(self) -> bool:
+        return self.load == "bending" and self.values.get("side") == "rear"
 
     def _active_group(self) -> str:
         g = self.focus_key.partition(".")[0]
@@ -163,10 +103,11 @@ class ChitDiagram(QWidget):
         # 부품(축척 없음): 중심 위치를 일부러 원점에서 떼어 오프셋 화살표가 보이게
         cw, ch = r.width(), r.height()
         g = self._active_group()
+        point = self._is("point.a", "point.b")              # 타점: 패키지 중심 → 팁 축
         fixture = "supports" if self.load == "bending" else "plate"
         centers = {"pcb": QPointF(o.x() + cw * 0.22, o.y() - ch * 0.30),
                    "placement": QPointF(o.x() + cw * 0.26, o.y() - ch * 0.34),
-                   "tip": QPointF(o.x() + cw * 0.30, o.y() - ch * 0.38),
+                   "tip": QPointF(o.x() + cw * (0.36 if point else 0.30), o.y() - ch * (0.46 if point else 0.38)),
                    fixture: QPointF(o.x() + cw * 0.20, o.y() - ch * 0.26)}
         c = centers["pcb"]
         pcb = QRectF(c.x() - cw * 0.30, c.y() - ch * 0.26, cw * 0.60, ch * 0.52)
@@ -209,6 +150,20 @@ class ChitDiagram(QWidget):
         p.drawLine(o + QPointF(-6, 0), o + QPointF(6, 0))
         p.drawLine(o + QPointF(0, -6), o + QPointF(0, 6))
         p.drawText(QPointF(o.x() - 40, o.y() + 16), "장착 중심 (0, 0)")
+        if point:                                           # 타점 a·b: 패키지 중심에서 팁 축까지
+            on_a, on_b = self._is("point.a"), self._is("point.b")
+            p.setPen(QPen(FAINT, 1, Qt.DotLine))
+            p.drawLine(pc, QPointF(tc.x(), pc.y()))
+            p.drawLine(QPointF(tc.x(), pc.y()), tc)
+            self._dim(p, QPointF(pc.x(), pc.y() + ch * 0.13), QPointF(tc.x(), pc.y() + ch * 0.13),
+                      "타점 a" + (self._v("point.a") if on_a else ""), on_a, QPointF(0, 11))
+            self._dim(p, QPointF(tc.x() + rad + 10, pc.y()), QPointF(tc.x() + rad + 10, tc.y()),
+                      "타점 b" + (self._v("point.b") if on_b else ""), on_b, QPointF(34, 0))
+            for c0 in (pc, tc):
+                p.setPen(QPen(ACCENT, 1.4))
+                p.setBrush(QBrush(ACCENT))
+                p.drawEllipse(c0, 2.6, 2.6)
+            return
         # 활성 그룹의 오프셋 a·b 치수
         gc = centers.get(g, centers["pcb"])
         on_a, on_b = self._is(f"{g}.offset_a_mm"), self._is(f"{g}.offset_b_mm")
@@ -227,7 +182,7 @@ class ChitDiagram(QWidget):
         cw, ch = r.width(), r.height()
         base = r.bottom() - 6
         x0 = r.left() + cw * 0.10
-        x1 = r.right() - cw * 0.18
+        x1 = r.right() - cw * 0.25                           # 오른쪽 글(PCB 두께·받침판 두께) 자리
         # 장착면(해칭)
         p.setPen(QPen(INK, 1.6))
         p.drawLine(QPointF(x0 - 6, base), QPointF(x1 + 6, base))
@@ -236,7 +191,10 @@ class ChitDiagram(QWidget):
             x = x0 - 6 + k * 9
             p.drawLine(QPointF(x, base), QPointF(x - 6, base + 6))
         p.setPen(INK)
-        p.drawText(QPointF(x1 - 64, base - 3), "장착면 n=0")
+        if self.load == "bending":      # 지지 블록 사이(후면이면 패키지)를 비워 둔다: 왼쪽 끝에 짧게
+            p.drawText(QPointF(r.left() + cw * 0.08, base - 3), "n=0")
+        else:
+            p.drawText(QPointF(x1 - 64, base - 3), "장착면 n=0")
         u = ch / 9.0                                              # n 방향 한 칸
         mid = (x0 + x1) / 2
         # 지그
@@ -252,8 +210,8 @@ class ChitDiagram(QWidget):
             self._dim(p, QPointF(mid - span / 2 - wa / 2 - 10, base), QPointF(mid - span / 2 - wa / 2 - 10, base - tf),
                       "", self._is(tkey))
             if not self.rig_board:
-                self._dim(p, QPointF(mid - span / 2, base - tf - 2.6 * u - 18),
-                          QPointF(mid + span / 2, base - tf - 2.6 * u - 18), "간격(중심)", self._is("supports.span_mm"))
+                self._dim(p, QPointF(mid - span / 2, base - 3), QPointF(mid + span / 2, base - 3), "",
+                          self._is("supports.span_mm"))         # 지지 블록 높이(글은 위에서 본 면에)
         else:
             self._box(p, QRectF(x0 + 6, base - tf, (x1 - x0) - 12, tf), colf, on=self._is("plate.size_a_mm"))
             tkey, lab = "plate.thickness_mm", "받침판 두께"
@@ -270,7 +228,10 @@ class ChitDiagram(QWidget):
         # 패키지
         pk = 1.0 * u
         pw = (x1 - x0) * 0.34
-        if rear:      # 후면 압축: PCB 아래 패키지가 받침판 윗면 홈(깊이 = 패키지 높이)에 들어간다
+        if self._rear_bend():     # 후면 굽힘: 패키지는 PCB 아래(두 지지 블록 사이), 팁은 PCB 윗면을 친다
+            self._box(p, QRectF(mid - pw / 2, pcb_y + tp, pw, min(pk, tf - 2)), COL["pkg"], "패키지")
+            pkg_top = pcb_y
+        elif rear:      # 후면 압축: PCB 아래 패키지가 받침판 윗면 홈(깊이 = 패키지 높이)에 들어간다
             gw = pw * 1.5
             on = self._is("plate.groove_width_mm")
             p.setPen(Qt.NoPen)
@@ -283,7 +244,7 @@ class ChitDiagram(QWidget):
             self._box(p, QRectF(mid - pw / 2, base - tf, pw, pk), COL["pkg"])
             p.setPen(INK)
             p.drawText(QRectF(r.left() + 8, base - tf + pk - 14, mid - gw / 2 - r.left() - 12, 14),
-                       Qt.AlignRight | Qt.AlignVCenter, "홈 깊이 = 패키지 높이")
+                       Qt.AlignRight | Qt.AlignVCenter, "홈 깊이")
             pkg_top = pcb_y
         else:
             pkg_top = pcb_y - pk
