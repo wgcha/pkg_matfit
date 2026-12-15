@@ -30,6 +30,8 @@ class SearchSpace:
     sources: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})      # auto|manual|model(기록용)
     # 물리 스케일 재중심(stage15) 변수 종류(ParameterSpec.scale_kind). 비면 재중심 안 함.
     kinds: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 사용자 절대 한계가 hard_*를 좁힌 쪽(stage17, 기록·안내용): "" | "lower" | "upper" | "both". 비면 hard = 모델 한계.
+    limited: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     @classmethod
     def from_jsonable(cls, s: dict) -> "SearchSpace":
@@ -38,7 +40,13 @@ class SearchSpace:
                    tuple(s["units"]), tuple(float(v) for v in s.get("hard_lower", ())),
                    tuple(float(v) for v in s.get("hard_upper", ())),
                    tuple(float(v) for v in s.get("initial", ())), tuple(bool(v) for v in s.get("log_scale", ())),
-                   tuple(str(v) for v in s.get("sources", ())), tuple(str(v) for v in s.get("kinds", ())))
+                   tuple(str(v) for v in s.get("sources", ())), tuple(str(v) for v in s.get("kinds", ())),
+                   tuple(str(v) for v in s.get("limited", ())))
+
+    def limit_sides(self) -> tuple[tuple[bool, ...], tuple[bool, ...]]:
+        """(하한이 사용자 절대 한계인 차원, 상한이 사용자 절대 한계인 차원). 없으면 모두 False."""
+        lim = self.limited if len(self.limited) == len(self.keys) else ("",) * len(self.keys)
+        return (tuple(v in ("lower", "both") for v in lim), tuple(v in ("upper", "both") for v in lim))
 
     def log_mask(self) -> tuple[bool, ...]:
         """차원별 log 눈금: `log_scale`이 있으면 그것(하한 > 0일 때만), 없으면 예전 규칙(하한 > 0, 상한/하한 ≥ 10)."""
