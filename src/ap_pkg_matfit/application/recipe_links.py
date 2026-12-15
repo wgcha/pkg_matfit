@@ -17,9 +17,13 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
+
+from .recipe_combos import (
+    COMBO_SEP, ComboResult, ComboStatus, case_combo, combo_id, condition_method, specimen_package,
+)
 
 if TYPE_CHECKING:
     from ap_pkg_matfit.domain.geometry import PackageSpec
@@ -410,8 +414,101 @@ class RecipeLinkService:
         """이번 확정으로 연결될 케이스 후보와 기본 체크(공통 규칙 `link_targets`)."""
         return link_targets(RECIPE_LINKS.require(kind), self._projects.load().cases, recipe_id, candidates)
 
+    # -------------------------------------------------------------- 시험 레시피(방법) × PKG 조합(단계 17 D1)
+
+    def _combo_source(self, kind: str) -> Any:
+        """조합 확정 서비스(`recipe_combos.ComboSource`). 연결 종류가 없거나 서비스가 조합을 모르면 NOT_FOUND."""
+        RECIPE_LINKS.require(kind)
+        svc = self.service(kind)
+        if svc is None or not callable(getattr(svc, "combo_status", None)):
+            raise MatfitError(ErrorCode.NOT_FOUND, f"시험 레시피 조합 서비스가 없는 연결 종류: {kind!r}")
+        return svc
+
+    def _combo_kinds(self, kind: str | None) -> tuple[str, ...]:
+        if kind is not None:
+            self._combo_source(kind)
+            return (kind,)
+        return tuple(k for k in RECIPE_LINKS.kinds() if callable(getattr(self.service(k), "combo_status", None)))
+
+    def combo_table(self, kind: str | None = None) -> tuple[ComboStatus, ...]:
+        """조합 표: 연결 종류마다 방법(ID 정렬) × 적용 PKG(저장 순서)의 상태. 상태를 계산할 수 없는 칸은 미확정 + 사유."""
+        out: list[ComboStatus] = []
+        for k in self._combo_kinds(kind):
+            svc = self._combo_source(k)
+            for m in svc.methods():
+                try:
+                    pkgs = svc.applies_to(m)
+                except MatfitError:
+                    continue                # 읽을 수 없는 방법은 method_issues가 알린다
+                for p in pkgs:
+                    try:
+                        out.append(svc.combo_status(m, p))
+                    except MatfitError as e:
+                        out.append(ComboStatus(k, m, p, f"{m}{COMBO_SEP}{p}", "미확정", e.message, None, ()))
+        return tuple(out)
+
+    def set_applies_to(self, kind: str, method_id: str, package_ids: Sequence[str]) -> tuple[str, ...]:
+        """방법의 적용 PKG 바꾸기(서비스 `set_applies_to`: 빼는 PKG에 케이스가 있으면 INVALID_INPUT)."""
+        return tuple(self._combo_source(kind).set_applies_to(method_id, package_ids))
+
+    def confirm_combos(self, kind: str, method_id: str, package_ids: Sequence[str]) -> tuple[ComboResult, ...]:
+        """PKG마다 confirm_combo → sync_cases → autolink_combo. 하나가 실패해도 나머지는 계속한다(실패 = error)."""
+        svc = self._combo_source(kind)
+        out: list[ComboResult] = []
+        for p in dict.fromkeys(package_ids):
+            rid = f"{method_id}{COMBO_SEP}{p}"
+            snap = None
+            try:
+                rid = combo_id(method_id, p)
+                snap = svc.confirm_combo(method_id, p)
+                svc.sync_cases(method_id, p)
+                linked = tuple(svc.autolink_combo(snap))
+            except MatfitError as e:
+                out.append(ComboResult(rid, snap, Issue(e.code, f"combos.{rid}", e.message), ()))
+                continue
+            except Exception as e:  # noqa: BLE001 - 한 조합의 예외가 다른 조합으로 번지지 않게
+                why = Issue(ErrorCode.INTERNAL, f"combos.{rid}", f"{type(e).__name__}: {e}")
+                out.append(ComboResult(rid, snap, why, ()))
+                continue
+            out.append(ComboResult(rid, snap, None, linked))
+        return tuple(out)
+
+    def case_combo(self, case: CaseSpec) -> str | None:
+        """케이스의 조합 = combo_id(조건의 방법, 케이스 시편 PKG). 조건이 없거나 정할 수 없으면 None."""
+        return case_combo(self._projects.load(), case)
+
+    def case_status(self, case: CaseSpec, stale: Iterable[str] = ()) -> str:
+        """3·4번 상태 글: 연결 케이스는 지금 status. 미연결이고 조건이 있으면 그 조합 상태에 따라
+        "⚠ 재확정 필요 <조합>" 또는 "미확정 <조합>"(조합이 확정이면 지금 status = "미연결")."""
+        link = link_for(case)
+        if link is None:
+            return "-"
+        if link.linked(case) is not None or not case.condition_id:
+            return link.status(case, stale)
+        project = self._projects.load()
+        p = specimen_package(project, case)
+        rid = case_combo(project, case)
+        svc = self.service(link.kind)
+        if p is None or rid is None or not callable(getattr(svc, "combo_status", None)):
+            return link.status(case, stale)
+        try:
+            st = svc.combo_status(condition_method(case.condition_id), p)  # type: ignore[union-attr]
+        except MatfitError:
+            return f"미확정 {rid}"
+        if st.state == "재확정 필요":
+            return f"⚠ 재확정 필요 {rid}"
+        if st.state == "미확정":
+            return f"미확정 {rid}"
+        return link.status(case, stale)
+
+    def case_for_condition(self, kind: str, condition_id: str, case_id: str, specimen_id: str) -> CaseSpec:
+        """방법 조건의 새 케이스(저장 안 함, 미연결): 굽힘 = 조건 사본 칸, CHIT = 방법 방향. 하중 = 시험 종류 기본."""
+        svc = self._combo_source(kind)
+        return svc.case_for_condition(condition_id, case_id, specimen_id)  # type: ignore[no-any-return]
+
 
 __all__ = ["RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
+           "ComboStatus", "ComboResult",
            "ConfirmedRow", "LinkTarget", "SIDE_NAMES", "confirmed_rows", "link_kind", "link_for", "link_of_kind",
            "link_targets", "side_name",
            "builds_model", "case_card_context", "shared_card_context"]

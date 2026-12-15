@@ -195,7 +195,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                       default_profile=profile, launcher=launcher, project_root=str(root), links=links)
     # 시험 레시피 삭제 거절: 끝나지 않은 실행의 동결 계획이 그 확정 스냅샷을 쓰면(worker가 실행 중에 읽는다)
     rig_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(RIG_LINK.plan_field), rid))
-    bend_recipes = BendRecipeService(files, registry, runs, projects)
+    bend_recipes = BendRecipeService(files, registry, runs, projects, catalog)   # catalog: 방법 메쉬 설정(단계 17)
     links.attach(BEND_LINK.kind, bend_recipes)
     approvals = ApprovalService(files, store, registry, catalog, clock)
     encoder = Mat024ErosionEncoder()
