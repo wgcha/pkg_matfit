@@ -334,9 +334,10 @@ class Table(QTableWidget):
     """테마 표: 교차 행 색·행 번호 숨김·내용 맞춤 열 너비(마지막 열 stretch)·숫자 오른쪽 정렬·빈 표 안내."""
 
     def __init__(self, headers: Iterable[str], placeholder: str = "표시할 항목이 없습니다.",
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, max_widths: Mapping[int, int] | None = None) -> None:
         hs = list(headers)
         super().__init__(0, len(hs), parent)
+        self._max_widths = dict(max_widths or {})   # 열별 최대 폭(긴 글은 줄임표, 툴팁에 전체)
         self.setHorizontalHeaderLabels(hs)
         self.placeholder = placeholder
         self.setAlternatingRowColors(True)
@@ -370,7 +371,7 @@ class Table(QTableWidget):
         hh = self.horizontalHeader()
         for c in range(max(n - 1, 0)):
             self.resizeColumnToContents(c)
-            hh.resizeSection(c, min(max(hh.sectionSize(c) + 12, 72), 360))
+            hh.resizeSection(c, min(max(hh.sectionSize(c) + 12, 72), 360, self._max_widths.get(c, 360)))
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt 이름)
         super().paintEvent(event)

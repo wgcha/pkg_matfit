@@ -137,16 +137,8 @@ class CappedTable(theme.Table):
     """테마 표 + 열 최대 폭(긴 이름·출처는 줄여 보이고 툴팁에 전체): 1280×720에서도 마지막 열까지 보이게."""
 
     def __init__(self, headers: tuple[str, ...], placeholder: str, caps: Mapping[int, int]) -> None:
-        self._caps = dict(caps)
-        super().__init__(headers, placeholder)
+        super().__init__(headers, placeholder, max_widths=caps)
         self.setTextElideMode(Qt.ElideRight)
-
-    def _fit_columns(self) -> None:
-        super()._fit_columns()
-        hh = self.horizontalHeader()
-        for c, cap in getattr(self, "_caps", {}).items():
-            if c < self.columnCount() - 1 and hh.sectionSize(c) > cap:
-                hh.resizeSection(c, cap)
 
 
 def _ro_item(text: str, tip: bool = False) -> QTableWidgetItem:
@@ -783,7 +775,7 @@ class MaterialCardsPanel(QWidget):
         if text == e.name:
             return
         try:
-            new = self._lib.rename(e.card_id, text)
+            new = self._lib.set_name(e.card_id, text)
         except Exception as err:  # noqa: BLE001
             _say(self.message, _error_text(err), "danger")
             self._loading = True
