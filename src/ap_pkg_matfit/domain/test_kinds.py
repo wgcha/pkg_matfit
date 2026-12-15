@@ -25,9 +25,15 @@ def end_time_by_displacement(x_first: float, x_last: float, velocity_mm_s: float
     return x_last / velocity_mm_s
 
 
+# 충격 시험 해석 창 배율(이슈 88): 시험 데이터는 트리거 뒤 펄스만 잘려 있고, 해석 센서 하중은 팁 간극 비행 + 시험기
+# 전달 지연 뒤에 시작한다. 지연을 모르므로 시험 길이의 1.5배를 해석해 펄스가 끝까지 나오게 한다(잘리면 평가에
+# sim_pulse_incomplete가 남는다 → 종료 시간을 직접 늘린다).
+IMPACT_WINDOW_FACTOR = 1.5
+
+
 def end_time_by_duration(x_first: float, x_last: float, velocity_mm_s: float, initial_gap_mm: float) -> float:
-    """충격 시험(x = 시간 s): (x_last − x_first) + gap / v."""
-    return (x_last - x_first) + initial_gap_mm / velocity_mm_s
+    """충격 시험(x = 시간 s): 1.5 × (x_last − x_first) + gap / v."""
+    return IMPACT_WINDOW_FACTOR * (x_last - x_first) + initial_gap_mm / velocity_mm_s
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,7 +184,7 @@ COMPACT_IMPACT = TestKind(
     jig_kind="compact_impact", default_jig="jig.impact.std@1", x_axis="time", rate="dynamic",
     load_defaults=(("end_time", 0.001), ("mass", 1e-5), ("velocity", 1000.0)), end_time=end_time_by_duration,
     curve_label="충격 F–t", fit_keys=_DYNAMIC_KEYS,
-    objective="impact_curve_damage_v1", gate_profile="impact_qualification_v1", role_metric="peak_force",
+    objective="impact_curve_damage_v2", gate_profile="impact_qualification_v1", role_metric="peak_force",
     jig_title="소형 충격 지그·충격체",
     jig_fields=(("punch_radius_mm", "충격체 반경 R [mm]"), ("support_span_mm", "지지 스팬 [mm]"),
                 ("support_radius_mm", "지지 R [mm]")),
@@ -190,7 +196,7 @@ CHIT_IMPACT = TestKind(
     jig_kind="chit_impact", default_jig="jig.chit@1", x_axis="time", rate="dynamic",
     load_defaults=(("end_time", 2.6e-4), ("mass", 5.6e-6), ("velocity", 2500.0)), end_time=end_time_by_duration,
     curve_label="충격 F–t", fit_keys=_DYNAMIC_KEYS,
-    objective="impact_curve_damage_v1", gate_profile="impact_qualification_v1", role_metric="peak_force",
+    objective="impact_curve_damage_v2", gate_profile="impact_qualification_v1", role_metric="peak_force",
     input_panel="chit",                               # 지그·팁 치수·하중은 시험기(CHIT) 패널·시험 레시피가 가진다
     recipe_link="rig", mass_scaling=True,             # Time step = 시험기 .k *CONTROL_TIMESTEP의 DT2MS 칸을 덮어씀
 )

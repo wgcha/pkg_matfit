@@ -15,6 +15,9 @@ DEFAULT_OPTIMIZER = "lhs_search@1"
 ADAPTIVE_OPTIMIZER = "adaptive_lhs@3"      # @1·@2 레시피도 그대로 실행된다(재현·재개용)
 GATE_POLICIES = ("stop", "continue_with_warning")
 LOCK_MODES = ("auto", "manual")
+# 기본값이었다가 새 판으로 바뀐 목적함수(이슈 88: 충격 F–t 시작점 정렬·상승 기울기). 화면에는 목적함수 선택이 없어
+# 예전 기본값은 사용자가 고른 값이 아니므로 불러올 때 새 판으로 올린다(예전 실행 결과는 계획 스냅샷 그대로).
+SUPERSEDED_OBJECTIVES = {"impact_curve_damage_v1": "impact_curve_damage_v2"}
 
 
 def _keys_text(v: object) -> tuple[str, ...]:
@@ -102,6 +105,16 @@ class StageModel:
     def from_recipe(cls, recipe: Mapping[str, Any]) -> "StageModel":
         rows = [StageRow.from_dict(s) for s in recipe.get("stages", []) if isinstance(s, Mapping)]
         return cls(recipe, rows)
+
+    def upgrade_objectives(self) -> list[str]:
+        """예전 기본 목적함수(`SUPERSEDED_OBJECTIVES`)를 새 판으로 바꾸고 바꾼 Stage ID를 돌려준다."""
+        changed = []
+        for r in self.rows:
+            new = SUPERSEDED_OBJECTIVES.get(r.objective)
+            if new is not None:
+                r.objective = new
+                changed.append(r.stage_id)
+        return changed
 
     def to_recipe(self) -> dict[str, Any]:
         out: dict[str, Any] = {}

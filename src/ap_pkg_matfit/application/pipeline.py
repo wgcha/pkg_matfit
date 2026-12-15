@@ -19,7 +19,8 @@ from ap_pkg_matfit.domain.materials import (
     verify_lock, with_raw_cards,
 )
 from ap_pkg_matfit.domain.objectives import (
-    ComparisonSet, Evaluation, GateDecision, RankEntry, RankSummary, check_gate, compare_rank, evaluate,
+    ComparisonSet, Evaluation, GateDecision, RankEntry, RankSummary, align_simulated, check_gate, compare_rank,
+    evaluate,
 )
 from ap_pkg_matfit.domain.optimization import (
     Candidate, CandidateEvaluation, Optimizer, OptimizerFactory, OptimizerState, aggregate_candidate,
@@ -890,7 +891,8 @@ class RunExecutor:
             if best is not None:
                 sim = ledger.result_of(f"{ctx.run_id}.{st.stage_id}.{best.candidate_id}.{case.case_id}")
                 curve = sim.curve(st.objective.curve) if sim else None
-                if curve is not None:
+                if curve is not None:      # 목적함수가 시간 정렬하면 평가와 같은 시작점으로 옮긴 곡선(이슈 88)
+                    curve, _ = align_simulated(o, curve, st.objective)
                     lines += [f"{case.case_id},simulated,{_fmt(x)},{_fmt(y)}" for x, y in zip(curve.x, curve.y)]
         self._files.write_bytes_atomic(f"{rd}/best_curves.csv", ("\n".join(lines) + "\n").encode("utf-8"),
                                        kind="best_curves")
