@@ -46,6 +46,7 @@ BADGES: Mapping[str, tuple[str, str, str]] = {
     "danger": ("#FEE2E2", "#991B1B", "#FECACA"),
     "info": ("#DBEAFE", "#1E40AF", "#BFDBFE"),
     "neutral": ("#F3F4F6", "#374151", "#E5E7EB"),
+    "purple": ("#F3E8FF", "#6B21A8", "#E9D5FF"),     # 재료카드 '원본 카드' 칩
 }
 
 _STATUS_KIND = {
