@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import functools
 import math
 import re
 from dataclasses import dataclass, replace
@@ -305,6 +306,97 @@ def _hatch(ax, box: tuple[float, float, float, float], **kw: Any) -> None:  # no
                            hatch="////", linewidth=0.9, zorder=6, **kw))
 
 
+_LABEL_BOX = dict(boxstyle="square,pad=0.12", facecolor="white", edgecolor="none", alpha=0.85)
+
+
+def _overlap(a: Any, b: Any, tol: float = 1.0) -> float:
+    """두 화면 상자(Bbox)가 겹치는 넓이(`tol` px 여유)."""
+    w = min(a.x1, b.x1) - max(a.x0, b.x0) - tol
+    h = min(a.y1, b.y1) - max(a.y0, b.y0) - tol
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+@functools.cache
+def _placer_class():  # noqa: ANN202 - matplotlib은 그릴 때만 읽는다(모듈 읽기를 가볍게)
+    from matplotlib.artist import Artist
+
+    class LabelPlacer(Artist):
+        """그릴 때(축 크기가 정해진 뒤, 다른 것보다 먼저) 글을 겹치지 않게 놓는다.
+        `fit(글, 후보 글들, 상자)`: 상자(블록 사각형·빈 칸) 폭에 맞고 화살표·표식과 겹치지 않는 가장 긴 글(마지막 ""이면
+        안 그림), 상자 밖은 자른다.
+        `free(글, 후보 자리들)`: 앞서 놓인 글·화살표·표식과 겹치지 않고 축 안인 첫 자리(없으면 가장 덜 겹치는 자리).
+        자리 = (기준점 xy, 글 위치 pt, ha, va)."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.set_zorder(-100)
+            self.fits: list[tuple[Any, tuple[str, ...], Any]] = []
+            self.frees: list[tuple[Any, list[tuple[tuple[float, float], tuple[float, float], str, str]]]] = []
+            self.obstacles: list[Any] = []
+
+        def fit(self, text: Any, variants: Sequence[str], box: Any) -> None:
+            text.set_clip_path(box)
+            self.fits.append((text, tuple(variants), box))
+
+        def free(self, text: Any, cands: list[tuple[tuple[float, float], tuple[float, float], str, str]]) -> None:
+            self.frees.append((text, cands))
+
+        def draw(self, renderer: Any) -> None:
+            if renderer is None:
+                return
+            room_pad = renderer.points_to_pixels(4.0)
+            hard = [a.get_window_extent(renderer) for a in self.obstacles]
+            taken = list(hard)
+            for t, variants, box in self.fits:
+                room = box.get_window_extent(renderer).width - room_pad
+                for v in variants:
+                    if t.get_text() != v:
+                        t.set_text(v)
+                    if not v:
+                        break
+                    bb = t.get_window_extent(renderer)
+                    if bb.width <= room and not any(_overlap(bb, o) for o in hard):
+                        break
+                if t.get_text():
+                    taken.append(t.get_window_extent(renderer))
+            frame = self.axes.bbox if self.axes is not None else None
+            for t, cands in self.frees:
+                best: tuple[float, int] | None = None
+                for i, (xy, off, ha, va) in enumerate(cands):
+                    t.xy, t.xyann = xy, off
+                    t.set_ha(ha)
+                    t.set_va(va)
+                    bb = t.get_window_extent(renderer)
+                    hit = sum(_overlap(bb, o) for o in taken)
+                    if frame is not None:                       # 축 밖으로 나간 넓이
+                        hit += max(0.0, bb.width * bb.height - _overlap(bb, frame, 0.0))
+                    if best is None or hit < best[0]:
+                        best = (hit, i)
+                    if hit <= 0:
+                        break
+                xy, off, ha, va = cands[best[1] if best else 0]
+                t.xy, t.xyann = xy, off
+                t.set_ha(ha)
+                t.set_va(va)
+                taken.append(t.get_window_extent(renderer))
+
+    return LabelPlacer
+
+
+def _placer(ax):  # noqa: ANN001, ANN202
+    pl = _placer_class()()
+    pl.set_in_layout(False)
+    ax.add_artist(pl)
+    return pl
+
+
+def _quads(xy: tuple[float, float], d: tuple[float, float],
+           order: Sequence[tuple[int, int]]) -> list[tuple[tuple[float, float], tuple[float, float], str, str]]:
+    """기준점 `xy`의 사분면 자리들((가로 부호, 세로 부호) 순서, 글 위치 `d` pt)."""
+    return [(xy, (sx * d[0], sy * d[1]), "left" if sx > 0 else "right", "bottom" if sy > 0 else "top")
+            for sx, sy in order]
+
+
 def _spread(vals: list[float], gap: float) -> list[float]:
     """글 위치를 아래→위로 최소 간격 `gap`이 되게 민다(겹치지 않는 옆 표기)."""
     out: list[float] = []
@@ -340,6 +432,7 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
                 color=theme.DANGER, transform=ax.transAxes)
         return ax
     # ---------------------------------------------------------- 평면
+    pl = _placer(ax)                     # 글 자리는 그릴 때 정한다(겹치지 않게)
     for r in rects:
         if not r.ok:
             continue
@@ -347,14 +440,24 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
         face, edge = (SEL_FACE, SEL_EDGE) if is_sel else (BASE_FACE, BASE_EDGE)
         if r.index in bad:
             face, edge = (BAD_FACE, BAD_EDGE)
-        ax.add_patch(Rectangle((r.x0, r.y0), r.length, r.width, facecolor=face, edgecolor=edge,
-                               linewidth=1.8 if is_sel else 1.0, zorder=2 + r.index * 0.01 + (0.5 if is_sel else 0)))
-        # 이름 글: 블록 1은 왼쪽 위, 위 블록은 왼쪽 아래(오른쪽 위 엣지 여유 화살표·dx 글과 겹치지 않게)
-        top = r.index == 0
-        ax.text(r.x0 + 0.02 * base.length, r.y1 - 0.03 * base.width if top else r.y0 + 0.03 * base.width,
-                f"{r.label} · {r.name} {r.length:g}×{r.width:g}", ha="left", va="top" if top else "bottom",
-                fontsize=7.0, color=edge if r.index in bad else ("#134E4A" if is_sel else "#334155"), zorder=8,
-                clip_on=True)
+        box = Rectangle((r.x0, r.y0), r.length, r.width, facecolor=face, edgecolor=edge,
+                        linewidth=1.8 if is_sel else 1.0, zorder=2 + r.index * 0.01 + (0.5 if is_sel else 0))
+        ax.add_patch(box)
+        color = edge if r.index in bad else ("#134E4A" if is_sel else "#334155")
+        if r.index == 0:     # 블록 1(외곽): 사각형 바로 위 바깥(위 블록·화살표·점선과 겹치지 않는 자리)
+            pl.obstacles.append(ax.annotate(f"{r.label} · {r.name} {r.length:g}×{r.width:g}", xy=(r.x0, r.y1),
+                                            xytext=(1, 2), textcoords="offset points", ha="left", va="bottom",
+                                            fontsize=7.0, color=color, zorder=8))
+            continue
+        # 위 블록: 자기 사각형 안 왼쪽, 놓이는 블록 중심에서 먼 쪽 모서리(dx·dy 화살표·글은 중심 쪽에 있다).
+        # 폭에 맞게 줄이고(이름 → 번호) 사각형 밖은 잘라 옆 블록 위로 넘치지 않는다
+        pc = r.parent_center or (0.0, 0.0)
+        up = r.cy > pc[1] + _TOL
+        t = ax.annotate("", xy=(r.x0, r.y1 if up else r.y0), xytext=(2, -2 if up else 2), textcoords="offset points",
+                        ha="left", va="top" if up else "bottom", fontsize=6.6, color=color, zorder=8,
+                        bbox=dict(_LABEL_BOX, facecolor=face))
+        pl.fit(t, (f"{r.label} · {r.name} {r.length:g}×{r.width:g}", f"{r.label} · {r.name}", r.label,
+                   str(r.index + 1), ""), box)
     for r in rects[1:]:
         if r.ok and r.on_block >= 0 and rects[r.on_block].ok:
             for box in _overflow(r, rects[r.on_block]):
@@ -362,64 +465,82 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
     for box in _sibling_overlaps(rects):
         _hatch(ax, box)
     s = rects[sel]
+    range_handle = None
     if s.ok and s.allow is not None and s.parent_center is not None:
         px, py = s.parent_center
         axr, ayr = s.allow
-        if axr >= 0 and ayr >= 0:
+        if axr >= 0 and ayr >= 0:       # 허용 중심 범위(선택 블록만): 점선, 글은 범례로(그림 안 글과 겹치지 않게)
             ax.add_patch(Rectangle((px - axr, py - ayr), 2 * axr, 2 * ayr, fill=False, edgecolor=RANGE_COLOR,
                                    linestyle=(0, (3, 2)), linewidth=1.0, zorder=7))
             rng = f"±{fmt_mm(axr)}" if abs(axr - ayr) < 1e-9 else f"±{fmt_mm(axr)} · ±{fmt_mm(ayr)}"
-            ax.text(px - axr, py + ayr + 0.012 * base.width, f"{s.label} 중심 허용 범위 {rng}", ha="left",
-                    va="bottom", fontsize=6.6, color=RANGE_COLOR, zorder=8, clip_on=True,
-                    bbox=dict(boxstyle="square,pad=0.1", facecolor="white", edgecolor="none", alpha=0.75))
+            range_handle = Line2D([], [], color=RANGE_COLOR, linestyle=(0, (3, 2)), label=f"{s.label} 중심 허용 {rng}")
         dx, dy = s.cx - px, s.cy - py
-        ax.plot([px], [py], marker="+", color="#111827", markersize=7, zorder=9)
-        ax.text(px, py, ("PKG 중심" if s.on_block == 0 else f"블록 {s.on_block + 1} 중심") + " ", ha="right",
-                va="center", fontsize=6.8, color="#374151", zorder=9)
+        hx = 1 if dx >= 0 else -1                   # 화살표가 가는 쪽(가로·세로)
+        hy = 1 if dy >= 0 else -1
+        pl.obstacles += ax.plot([px], [py], marker="+", color="#111827", markersize=7, zorder=9)
         arrow = dict(arrowstyle="->", color="#92400E", linewidth=1.2, shrinkA=0, shrinkB=0)
         if abs(dx) > 1e-12:              # 부모 중심 → 블록 중심: dx(가로) 다음 dy(세로)
-            ax.annotate("", xy=(s.cx, py), xytext=(px, py), zorder=9, arrowprops=arrow)
+            pl.obstacles.append(ax.annotate("", xy=(s.cx, py), xytext=(px, py), zorder=9, arrowprops=arrow))
         if abs(dy) > 1e-12:
-            ax.annotate("", xy=(s.cx, s.cy), xytext=(s.cx, py), zorder=9, arrowprops=arrow)
-        ax.plot([s.cx], [s.cy], marker="o", color="#92400E", markersize=3, zorder=9)
-        ax.text((px + s.cx) / 2, py + 0.015 * base.width, f"dx {fmt_signed(dx)}", ha="center", va="bottom",
-                fontsize=7, color="#92400E", fontweight="bold", zorder=9)
-        ax.text(s.cx + 0.015 * base.length, (py + s.cy) / 2, f"dy {fmt_signed(dy)}", ha="left", va="center",
-                fontsize=7, color="#92400E", fontweight="bold", zorder=9)
+            pl.obstacles.append(ax.annotate("", xy=(s.cx, s.cy), xytext=(s.cx, py), zorder=9, arrowprops=arrow))
+        pl.obstacles += ax.plot([s.cx], [s.cy], marker="o", color="#92400E", markersize=3, zorder=9)
+        # 글 자리 후보(그릴 때 겹치지 않는 첫 자리): 놓이는 블록 중심 글은 화살표 반대 사분면부터,
+        # dx 글은 화살표 쪽 가로·반대 세로부터, dy 글은 세로 화살표 옆
+        ctr = ax.annotate("PKG 중심" if s.on_block == 0 else f"블록 {s.on_block + 1} 중심", xy=(px, py), xytext=(0, 0),
+                          textcoords="offset points", fontsize=6.8, color="#374151", zorder=9, bbox=_LABEL_BOX)
+        pl.free(ctr, _quads((px, py), (4, 4), ((-hx, -hy), (-hx, hy), (hx, -hy), (hx, hy))))
+        mark = dict(xytext=(0, 0), textcoords="offset points", fontsize=7, color="#92400E", fontweight="bold",
+                    zorder=9, bbox=_LABEL_BOX)
+        tdx = ax.annotate(f"dx {fmt_signed(dx)}", xy=(px, py), **mark)
+        pl.free(tdx, _quads((px, py), (6, 3), ((hx, -hy), (hx, hy), (-hx, -hy), (-hx, hy)))
+                + _quads((s.cx, py), (6, 3), ((hx, -hy), (hx, hy))))
+        my = (py + s.cy) / 2
+        tdy = ax.annotate(f"dy {fmt_signed(dy)}", xy=(s.cx, my), **mark)
+        pl.free(tdy, [((s.cx, my), (4, 0), "left", "center"), ((s.cx, my), (-4, 0), "right", "center")]
+                + _quads((s.cx, s.cy), (4, 4), ((1, -hy), (-1, -hy), (1, hy), (-1, hy))))
         p = rects[s.on_block]
-        gx = min(s.x0 - p.x0, p.x1 - s.x1)          # 엣지 여유(회색 화살표): 가까운 쪽
+        gx = min(s.x0 - p.x0, p.x1 - s.x1)          # 엣지 여유(회색 화살표): 가까운 쪽, 이름 글 반대 끝
         gy = min(s.y0 - p.y0, p.y1 - s.y1)
+        gap = dict(xytext=(0, 0), textcoords="offset points", fontsize=6.5, color=MARGIN_COLOR, zorder=9,
+                   bbox=_LABEL_BOX)
         if gx > 1e-9:
             right = (p.x1 - s.x1) <= (s.x0 - p.x0)
             xa, xb = (s.x1, p.x1) if right else (p.x0, s.x0)
-            y = s.y1 - 0.12 * s.width
-            ax.annotate("", xy=(xa, y), xytext=(xb, y), zorder=9,
-                        arrowprops=dict(arrowstyle="<->", color=MARGIN_COLOR, linewidth=0.8))
-            ax.text((xa + xb) / 2, y, fmt_mm(gx), ha="center", va="bottom", fontsize=6.5, color=MARGIN_COLOR, zorder=9)
+            y = s.y0 + 0.12 * s.width if dy > _TOL else s.y1 - 0.12 * s.width
+            pl.obstacles.append(ax.annotate("", xy=(xa, y), xytext=(xb, y), zorder=9,
+                                            arrowprops=dict(arrowstyle="<->", color=MARGIN_COLOR, linewidth=0.8)))
+            tg = ax.annotate(fmt_mm(gx), xy=((xa + xb) / 2, y), **gap)
+            pl.free(tg, [(((xa + xb) / 2, y), (0, 2), "center", "bottom"), (((xa + xb) / 2, y), (0, -2), "center", "top")])
         if gy > 1e-9:
             low = (s.y0 - p.y0) <= (p.y1 - s.y1)
             ya, yb = (p.y0, s.y0) if low else (s.y1, p.y1)
             x = s.x1 - 0.12 * s.length
-            ax.annotate("", xy=(x, ya), xytext=(x, yb), zorder=9,
-                        arrowprops=dict(arrowstyle="<->", color=MARGIN_COLOR, linewidth=0.8))
-            ax.text(x, (ya + yb) / 2, " " + fmt_mm(gy), ha="left", va="center", fontsize=6.5, color=MARGIN_COLOR,
-                    zorder=9)
+            pl.obstacles.append(ax.annotate("", xy=(x, ya), xytext=(x, yb), zorder=9,
+                                            arrowprops=dict(arrowstyle="<->", color=MARGIN_COLOR, linewidth=0.8)))
+            tg = ax.annotate(fmt_mm(gy), xy=(x, (ya + yb) / 2), **gap)
+            pl.free(tg, [((x, (ya + yb) / 2), (3, 0), "left", "center"), ((x, (ya + yb) / 2), (-3, 0), "right", "center")])
     yA = s.cy if s.ok else 0.0
     pad = 0.06 * max(base.length, base.width)
-    ax.plot([base.x0 - pad * 0.6, base.x1 + pad * 0.6], [yA, yA], color="#475569", linestyle=(0, (6, 2, 1, 2)),
+    good = [r for r in rects if r.ok]               # 넘친 블록까지 다 보이게(A 표기도 그 바깥)
+    xa0, xa1 = min(r.x0 for r in good), max(r.x1 for r in good)
+    ya0, ya1 = min(r.y0 for r in good), max(r.y1 for r in good)
+    ax.plot([xa0 - pad * 0.6, xa1 + pad * 0.6], [yA, yA], color="#475569", linestyle=(0, (6, 2, 1, 2)),
             linewidth=0.8, zorder=7)
-    ax.text(base.x0 - pad * 0.7, yA, "A", ha="right", va="center", fontsize=7.5, fontweight="bold", zorder=9)
-    ax.text(base.x1 + pad * 0.7, yA, "A", ha="left", va="center", fontsize=7.5, fontweight="bold", zorder=9)
+    ax.text(xa0 - pad * 0.7, yA, "A", ha="right", va="center", fontsize=7.5, fontweight="bold", zorder=9)
+    ax.text(xa1 + pad * 0.7, yA, "A", ha="left", va="center", fontsize=7.5, fontweight="bold", zorder=9)
     ax.set_aspect("equal", adjustable="box")
-    ax.set_xlim(base.x0 - pad * 1.6, base.x1 + pad * 1.6)
-    ax.set_ylim(base.y0 - pad, base.y1 + pad)
+    ax.set_xlim(xa0 - pad * 1.6, xa1 + pad * 1.6)
+    ax.set_ylim(ya0 - pad, max(ya1, base.y1 + pad * 2.0) + pad * 0.3)     # 위 여백 = 블록 1 이름 자리
     theme.style_axes(ax, grid_axis="both")
     ax.grid(False)
     ax.set_xlabel("x 길이 [mm]", fontsize=7)
     ax.set_ylabel("y 폭 [mm]", fontsize=7)
     handles = [Patch(facecolor=c, edgecolor="#475569", linewidth=0.5, label=m) for m, c in colors.items()]
     handles.append(Line2D([], [], color=TIED_COLOR, linestyle=(0, (3, 2)), label="TIED(블록 사이)"))
-    ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=min(len(handles), 6),
+    if range_handle is not None:
+        handles.append(range_handle)
+    ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.0),
+              ncol=min(len(handles), 6 if range_handle is None or len(handles) <= 4 else 4),
               fontsize=6.8, handlelength=1.2, columnspacing=0.9, borderaxespad=0.2)
     # ---------------------------------------------------------- 단면 A–A
     cut = [r for r in rects if r.ok and r.y0 - _TOL <= yA <= r.y1 + _TOL]
@@ -438,16 +559,21 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
                     if w > _TOL:
                         _hatch(sx, (x0, r.z0, w, r.z1 - r.z0))
     if s.ok and s.index > 0 and any(r.index == s.index for r in cut):
-        # TIED 글: 선 바로 위, 놓이는 블록 윗면에서 선택 블록 옆 빈 쪽(넓은 쪽). 자리가 좁으면 짧게
+        # TIED 글: 선 바로 위, 놓이는 블록 윗면에서 선택 블록 옆 빈 칸(넓은 쪽). 같은 높이의 다른 블록(나란한 형제 등)이
+        # 있으면 그 블록까지만 빈 칸이다. 칸 폭에 맞게 줄이고(긴 글 → 짧은 글 → 없음) 칸 밖은 잘라 다른 블록에 겹치지 않는다
         p = rects[s.on_block] if 0 <= s.on_block < len(rects) else base
-        left_room, right_room = s.x0 - p.x0, p.x1 - s.x1
-        room = max(left_room, right_room)
-        text = (f"TIED: {s.label} 밑면 ↔ 블록 {s.on_block + 1} 윗면" if room >= 0.55 * base.length
-                else "TIED" if room < 0.12 * base.length else f"TIED {s.label}↔{s.on_block + 1}")
-        on_left = left_room >= right_room
-        sx.text(s.x0 - 0.01 * base.length if on_left else s.x1 + 0.01 * base.length, s.z0 + 0.02 * zmax, text,
-                ha="right" if on_left else "left", va="bottom", fontsize=6.5, color=TIED_COLOR, fontweight="bold",
-                zorder=9, clip_on=True)
+        band = [r for r in cut if r.index != s.index and r.z1 > s.z0 + _TOL and r.z0 < s.z0 + 0.12 * zmax]
+        lo = max([p.x0] + [r.x1 for r in band if r.x1 <= s.x0 + _TOL])
+        hi = min([p.x1] + [r.x0 for r in band if r.x0 >= s.x1 - _TOL])
+        on_left = s.x0 - lo >= hi - s.x1
+        x0, x1 = (lo, s.x0) if on_left else (s.x1, hi)
+        if x1 - x0 > _TOL:
+            free = Rectangle((x0, s.z0), x1 - x0, 0.6 * zmax, transform=sx.transData)
+            t = sx.annotate("", xy=(s.x0 if on_left else s.x1, s.z0), xytext=(-2 if on_left else 2, 1.5),
+                            textcoords="offset points", ha="right" if on_left else "left", va="bottom", fontsize=6.5,
+                            color=TIED_COLOR, fontweight="bold", zorder=9)
+            _placer(sx).fit(t, (f"TIED: {s.label} 밑면 ↔ 블록 {s.on_block + 1} 윗면",
+                                f"TIED {s.label}↔{s.on_block + 1}", "TIED", ""), free)
     right = max((r.x1 for r in cut), default=base.x1)
     if labels and len(labels) <= 12:
         labels.sort()

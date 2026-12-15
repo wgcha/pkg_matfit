@@ -8,10 +8,10 @@ import json
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView
+from PySide6.QtWidgets import QAbstractItemView, QLabel
 
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.application.recipe_compiler import BLOCK_BEND_WARNING
@@ -19,9 +19,9 @@ from ap_pkg_matfit.bootstrap import AppOverrides, build_app
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import Block, Layer, PackageSpec, validate_package
 from ap_pkg_matfit.ui import theme
-from ap_pkg_matfit.ui.pages.model_editors import C_DX, C_DY, C_L, C_N, C_NAME, C_RANGE
+from ap_pkg_matfit.ui.pages.model_editors import C_DX, C_DY, C_L, C_N, C_NAME, C_ON, C_RANGE
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
-from ap_pkg_matfit.ui.pkg_preview import block_rects, box_faces, chip_states, pick_block
+from ap_pkg_matfit.ui.pkg_preview import block_rects, box_faces, chip_states, draw_plan_section, pick_block
 from tests.fixtures.chit_project import make_chit_project
 from tests.fixtures.make_project import FakeClock, Sleeper
 
@@ -511,3 +511,188 @@ def test_chip_states_from_paths():
     assert not {x.label: x for x in chip_states(ok, (mode,))}["같은 재료 키 = 같은 재료 모델"].ok
     dup = replace(ok, layers=(ok.layers[0], replace(ok.layers[1], name="a"), ok.layers[2]))
     assert not {x.label: x for x in chip_states(dup, ())}["층 이름 유일"].ok
+
+
+# ================================================================ 검증 결함 보완(칸 위젯·새 블록 층·1블록 줄·평면 글·검사 줄)
+
+def _in_cell(table, row: int, col: int, w) -> bool:  # noqa: ANN001
+    """칸 위젯 `w`가 칸(visualRect) 안에 다 들어가는가(뷰포트 좌표)."""
+    cell = table.visualRect(table.model().index(row, col))
+    r = QRect(w.mapTo(table.viewport(), QPoint(0, 0)), w.size())
+    return cell.contains(r)
+
+
+def test_block_cell_widgets_fit_cells_1280x720(make_window, project, pump):
+    """놓이는 곳 콤보·층 수 스핀이 칸 안에 다 보인다(테마 칸 안쪽 여백에 잘리거나 눌리지 않음). 다른 표는 그대로."""
+    app = project.app()
+    win, mp, ed = _model(make_window, app)
+    win.resize(1280, 720)
+    ed.blocks_spin.setValue(3)
+    _settle(pump)
+    t = ed.block_table
+    for k in range(3):
+        sp = ed.count_spin(k)
+        assert _in_cell(t, k, C_N, sp), (k, sp.geometry())
+        assert sp.height() >= sp.sizeHint().height() and sp.width() >= sp.minimumSizeHint().width()
+        if k == 0:
+            assert ed.on_combo(0) is None
+            continue
+        combo = ed.on_combo(k)
+        assert _in_cell(t, k, C_ON, combo), (k, combo.geometry())
+        assert combo.height() >= combo.sizeHint().height() and combo.width() >= combo.minimumSizeHint().width()
+        top = combo.mapTo(t.viewport(), QPoint(0, 0)).y()
+        assert top + combo.height() <= t.viewport().height()                # 표 높이 안(세로 스크롤 없음)
+    # 층 표(다른 표)는 테마 대리자 그대로
+    assert type(ed.table.itemDelegate()) is not type(t.itemDelegate())
+
+
+def test_new_block_first_layer_copies_placed_on_block(make_window, project, pump):
+    """새 블록 첫 층 = 놓이는 블록(바로 앞 블록)의 마지막 층 두께·재료·모델(블록 3은 블록 2에서)."""
+    app = project.app()
+    _win, _mp, ed = _model(make_window, app)
+    ed.blocks_spin.setValue(2)
+    _settle(pump)
+    ed.set_cell(0, 2, "0.07")
+    ed.set_cell(0, 3, "cu")
+    ed.set_mode(0, "elastic")
+    _settle(pump)
+    ed.blocks_spin.setValue(3)
+    _settle(pump)
+    assert ed.on_combo(2).currentData() == 1
+    assert ed.layers()[-1] == Layer("b3_layer1", 0.07, "cu", True, "elastic", 2)
+    assert ed.issues == ()
+
+
+def test_single_block_layer_order_row_unchanged(make_window, project, pump):
+    """1블록: '층 순서' 줄은 예전처럼 왼쪽 끝에서 시작(숨긴 블록 제목의 여백이 남지 않음). 블록 모드는 제목 뒤 여백."""
+    app = project.app()
+    win, _mp, ed = _model(make_window, app)
+    win.resize(1280, 720)
+    _settle(pump)
+    order = next(w for w in ed.findChildren(QLabel) if w.text() == "층 순서")
+    assert not ed.layer_title.isVisible()
+    assert order.geometry().x() == ed.table.geometry().x() == 0
+    assert ed.up_btn.geometry().x() > order.geometry().right()
+    ed.blocks_spin.setValue(2)
+    _settle(pump)
+    assert ed.layer_title.isVisible()
+    assert order.geometry().x() >= ed.layer_title.geometry().x() + ed.layer_title.sizeHint().width()
+    assert order.geometry().x() - (ed.layer_title.geometry().x() + ed.layer_title.fontMetrics().horizontalAdvance(
+        ed.layer_title.text())) >= 8
+    ed.blocks_spin.setValue(1)
+    _settle(pump)
+    assert order.geometry().x() == 0
+
+
+def test_live_issue_line_under_block_table(make_window, project, pump):
+    """검사 한 줄(첫 문구 + " 외 N건")이 블록 표 바로 밑(1280×720 첫 화면)에 보인다. dx가 숫자가 아니면 허용 범위 칸 '숫자가 아님'."""
+    app = project.app()
+    win, mp, ed = _model(make_window, app)
+    win.resize(1280, 720)
+    ed.blocks_spin.setValue(2)
+    _settle(pump)
+    assert not ed.issue_label.isVisibleTo(mp)
+    t = ed.block_table
+    _type(pump, t, 1, C_DX, "6.5")
+    lab = ed.issue_label
+    assert lab.isVisibleTo(mp) and lab.text() == mp.pkg_message.text() and "dx 6.5 mm" in lab.text()
+    assert lab.property("tone") == "danger"
+    y = lab.mapTo(win, QPoint(0, 0)).y()
+    assert 0 < y and y + lab.height() <= 720 - win.statusBar().height()     # 스크롤 없이 보임
+    assert lab.mapTo(ed, QPoint(0, 0)).y() >= t.mapTo(ed, QPoint(0, 0)).y() + t.height()
+    _type(pump, t, 1, C_DX, "abc")
+    assert _red(t.item(1, C_DX)) and t.item(1, C_RANGE).text() == "dx 숫자가 아님"
+    _type(pump, t, 1, C_DY, "x")
+    assert t.item(1, C_RANGE).text() == "dx 숫자가 아님 · dy 숫자가 아님"
+    assert len(ed.issues) >= 2 and lab.text().endswith(f" 외 {len(ed.issues) - 1}건")
+    assert lab.text() == mp.pkg_message.text()
+    _type(pump, t, 1, C_DX, "3")
+    _type(pump, t, 1, C_DY, "0")
+    assert ed.issues == () and not lab.isVisibleTo(mp) and lab.text() == ""
+    assert t.item(1, C_RANGE).text() == "±3.5 · ±0.5"
+
+
+def _plan_text_boxes(pkg: PackageSpec, sel: int):  # noqa: ANN202
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    fig = Figure(figsize=(4.4, 4.3), dpi=100, layout="constrained")
+    canvas = FigureCanvasAgg(fig)
+    ax = draw_plan_section(fig, pkg, sel, validate_package(pkg))
+    canvas.draw()
+    r = canvas.get_renderer()
+    texts = [t for t in ax.texts if t.get_visible() and t.get_text()]
+    return ax, r, texts
+
+
+def _overlap_px(a, b) -> float:  # noqa: ANN001
+    w = min(a.x1, b.x1) - max(a.x0, b.x0) - 1.0
+    h = min(a.y1, b.y1) - max(a.y0, b.y0) - 1.0
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+@pytest.mark.parametrize("case", ["side_by_side", "out_of_range", "bend_like"])
+def test_plan_labels_do_not_overlap(qapp, case):
+    """평면 글(블록 이름·중심·dx·dy·엣지 여유·A)이 서로 겹치지 않고, 위 블록 이름은 자기 사각형 안. 허용 범위 글은 범례로."""
+    base = (Layer("s", 0.3, "sub"), Layer("m", 0.2, "emc"))
+    if case == "side_by_side":
+        pkg = PackageSpec("p", 20.0, 20.0, base + (Layer("a1", 0.2, "die", block=1), Layer("b1", 0.2, "die", block=2),
+                                                   Layer("c1", 0.2, "die", block=3)),
+                          blocks=(Block("base", 20, 20), Block("chip_a", 8, 8, 0, -4.5, 4.5),
+                                  Block("chip_b", 7, 7, 0, 5.0, -5.0), Block("chip_c", 5, 5, 0, -6.0, -6.0)))
+        sel = 2
+    elif case == "out_of_range":
+        pkg = PackageSpec("p", 20.0, 20.0, base + (Layer("t", 0.2, "die", block=1),),
+                          blocks=(Block("base", 20, 20), Block("top", 10, 10, 0, 6.5, -2.0)))
+        sel = 1
+    else:
+        pkg = BEND_BLOCKS
+        sel = 1
+    ax, r, texts = _plan_text_boxes(pkg, sel)
+    boxes = [(t.get_text(), t.get_window_extent(r)) for t in texts]
+    assert len(boxes) >= 5
+    for i, (ta, a) in enumerate(boxes):
+        for tb, b in boxes[i + 1:]:
+            assert _overlap_px(a, b) == 0, (ta, tb, a, b)
+    names = {t.get_text(): t for t in texts if t.get_text().startswith("블록 ") and "중심" not in t.get_text()}
+    rects = block_rects(pkg)
+    for text, t in names.items():
+        k = int(text.split()[1]) - 1
+        if k == 0:
+            continue
+        bb = t.get_window_extent(r)
+        disp = ax.transData.transform([(rects[k].x0, rects[k].y0), (rects[k].x1, rects[k].y1)])
+        assert disp[0][0] - 1 <= bb.x0 and bb.x1 <= disp[1][0] + 1, (text, bb, disp)
+        assert disp[0][1] - 1 <= bb.y0 and bb.y1 <= disp[1][1] + 1, (text, bb, disp)
+    assert not any("허용" in t.get_text() for t in texts)
+    legend = [x.get_text() for x in ax.get_legend().get_texts()]
+    assert any(x.startswith(f"블록 {sel + 1} 중심 허용") for x in legend)
+
+
+@pytest.mark.parametrize("sel", [1, 2, 3])
+def test_section_tied_text_stays_beside_selected_block(qapp, sel):
+    """단면 TIED 글은 선택 블록 옆 빈 칸(놓이는 블록 윗면, 나란한 형제 사이) 안에만: 형제 블록 층 위로 겹치지 않는다."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    pkg = PackageSpec("p", 20.0, 20.0, (Layer("s", 0.3, "sub"), Layer("m", 0.2, "emc"),
+                                        Layer("a1", 0.15, "die", block=1), Layer("b1", 0.15, "die", block=2),
+                                        Layer("c1", 0.2, "die", block=3)),
+                      blocks=(Block("base", 20, 20), Block("chip_a", 5, 6, 0, -6.5, 0.0), Block("chip_b", 5, 6, 0, 0.0, 0.0),
+                              Block("chip_c", 5, 6, 0, 6.5, 1.0)))
+    fig = Figure(figsize=(4.4, 4.3), dpi=100, layout="constrained")
+    canvas = FigureCanvasAgg(fig)
+    draw_plan_section(fig, pkg, sel, validate_package(pkg))
+    canvas.draw()
+    r = canvas.get_renderer()
+    sx = fig.axes[1]
+    tied = [t for t in sx.texts if t.get_text().startswith("TIED")]
+    rects = block_rects(pkg)
+    s = rects[sel]
+    sibs = [x for x in rects[1:] if x.index != sel]
+    lo = max([rects[0].x0] + [x.x1 for x in sibs if x.x1 <= s.x0])
+    hi = min([rects[0].x1] + [x.x0 for x in sibs if x.x0 >= s.x1])
+    (dlo, _), (dhi, _) = sx.transData.transform([(lo, 0.0), (hi, 0.0)])
+    for t in tied:
+        bb = t.get_window_extent(r)
+        assert dlo - 1 <= bb.x0 and bb.x1 <= dhi + 1, (t.get_text(), bb, dlo, dhi)

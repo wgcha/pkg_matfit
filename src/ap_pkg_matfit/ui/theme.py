@@ -313,7 +313,7 @@ def page_layout(widget: QWidget) -> QVBoxLayout:
 FAIL_ROLE = Qt.UserRole + 50          # 이 역할이 참인 칸은 선택된 행에서도 실패 배경(FAIL_BG)을 그대로 보인다
 
 
-class _NumericDelegate(QStyledItemDelegate):
+class NumericDelegate(QStyledItemDelegate):
     """숫자로 읽히는 칸은 오른쪽 정렬. 실패 칸(FAIL_ROLE)은 선택 강조 대신 칸 배경을 보인다."""
 
     def initStyleOption(self, option: QStyleOptionViewItem, index: QModelIndex) -> None:  # noqa: N802
@@ -350,7 +350,7 @@ class Table(QTableWidget):
         hh.setSectionResizeMode(QHeaderView.Interactive)
         hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hh.setHighlightSections(False)
-        self.setItemDelegate(_NumericDelegate(self))
+        self.setItemDelegate(NumericDelegate(self))
         self._fit_pending = False
         m = self.model()
         m.rowsInserted.connect(self._schedule_fit)

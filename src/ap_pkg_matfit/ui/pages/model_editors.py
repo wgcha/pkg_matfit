@@ -10,9 +10,9 @@ import re
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_layer_indices,
@@ -96,7 +96,7 @@ def _dspin(lo: float, hi: float, decimals: int = 3, special: str | None = None) 
 
 BLOCK_COLUMNS = ("블록", "이름", "길이 L", "폭 W", "층 수", "놓이는 곳", "dx", "dy", "허용 범위")
 C_NO, C_NAME, C_L, C_W, C_N, C_ON, C_DX, C_DY, C_RANGE = range(9)
-_BLOCK_ROW_H = 36            # 블록 표 행 높이(놓이는 곳 콤보 32 + 여백)
+_BLOCK_ROW_H = 38            # 블록 표 행 높이: 칸(38 − 격자 1) − 위아래 여백 2·2 ≥ 놓이는 곳 콤보 32
 _BLOCK_WIDTHS = (44, 78, 60, 60, 66, 138, 56, 56)       # 마지막 열(허용 범위)은 남은 폭
 BLOCK_KEYS = {"name": C_NAME, "length_mm": C_L, "width_mm": C_W, "offset_x_mm": C_DX, "offset_y_mm": C_DY,
               "L": C_L, "W": C_W, "dx": C_DX, "dy": C_DY}
@@ -110,8 +110,25 @@ _BLOCK_PATH = re.compile(r"^package\.blocks\[(\d+)\](?:\.(\w+))?$")
 _LAYER_PATH = re.compile(r"^package\.layers\[(\d+)\]\.(\w+)$")
 
 
+class _CellWidgetDelegate(theme.NumericDelegate):     # 테마 표 대리자(숫자 정렬·실패 칸)를 그대로 쓴다
+    """칸 위젯(층 수 스핀·놓이는 곳 콤보)은 칸 전체를 쓴다. 기본은 글 영역(테마 `QTableView::item` 안쪽 여백 4·8 px을 뺀
+    칸)에 맞춰 콤보(32 px)가 잘리고 스핀이 눌렸다. 글 칸 편집기는 그대로(다른 표와 같게)."""
+
+    def updateEditorGeometry(self, editor: QWidget, option: QStyleOptionViewItem,  # noqa: N802 (Qt 이름)
+                             index: QModelIndex) -> None:
+        view = self.parent()
+        if isinstance(view, QTableWidget) and view.cellWidget(index.row(), index.column()) is editor:
+            editor.setGeometry(option.rect)
+            return
+        super().updateEditorGeometry(editor, option, index)
+
+
 class _BlockTable(theme.Table):
-    """블록 표: 열 폭을 고정(내용 맞춤 대신)해 좁은 왼쪽 칸에서도 9열이 한눈에 보이게 한다."""
+    """블록 표: 열 폭을 고정(내용 맞춤 대신)해 좁은 왼쪽 칸에서도 9열이 한눈에 보이게 한다. 칸 위젯은 칸 전체를 쓴다."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.setItemDelegate(_CellWidgetDelegate(self))
 
     def _fit_columns(self) -> None:
         self._fit_pending = False
@@ -126,6 +143,13 @@ def _num(text: str) -> float:
         return float(str(text).strip())
     except ValueError:
         return float("nan")
+
+
+def issue_summary(issues: tuple[Issue, ...] | list[Issue]) -> str:
+    """검사 결과 한 줄: 첫 문구 + " 외 N건"(없으면 "")."""
+    if not issues:
+        return ""
+    return issues[0].message + (f" 외 {len(issues) - 1}건" if len(issues) > 1 else "")
 
 
 class PackageEditor(QWidget):
@@ -187,7 +211,7 @@ class PackageEditor(QWidget):
         self.block_table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                          | QAbstractItemView.AnyKeyPressed)
         self.block_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.block_table.verticalHeader().setDefaultSectionSize(32)
+        self.block_table.verticalHeader().setDefaultSectionSize(_BLOCK_ROW_H)
         self.block_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         btitle = QLabel("블록")
         btitle.setObjectName("cardTitle")
@@ -197,6 +221,11 @@ class PackageEditor(QWidget):
         theme.muted(bhint)
         self.block_summary = QLabel("")
         theme.muted(self.block_summary)
+        # 실시간 검사 한 줄(첫 문구 + " 외 N건"): 저장 버튼·메시지 줄이 1280×720에서 스크롤 아래라 표 바로 밑에도 보인다
+        self.issue_label = QLabel("")
+        self.issue_label.setWordWrap(True)
+        theme.set_tone(self.issue_label, "danger")
+        self.issue_label.setVisible(False)
         self.block_box = QWidget()
         bl = QVBoxLayout(self.block_box)
         bl.setContentsMargins(0, 0, 0, 0)
@@ -208,6 +237,7 @@ class PackageEditor(QWidget):
         bl.addLayout(bh)
         bl.addWidget(self.block_table)
         bl.addWidget(self.block_summary)
+        bl.addWidget(self.issue_label)
         self.block_box.setVisible(False)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -226,6 +256,7 @@ class PackageEditor(QWidget):
         self.layer_hint.setVisible(False)
         self.layer_title = QLabel("")
         self.layer_title.setObjectName("cardTitle")
+        self.layer_title.setContentsMargins(0, 0, 8, 0)     # 제목 뒤 여백은 제목과 함께 숨는다(1블록 줄 = 예전 그대로)
         self.layer_title.setVisible(False)
         self.up_btn = QPushButton("▲ 위로")
         self.down_btn = QPushButton("▼ 아래로")
@@ -235,7 +266,6 @@ class PackageEditor(QWidget):
         self.down_btn.clicked.connect(lambda: self.move_layer(self.table.currentRow(), +1))
         mrow = QHBoxLayout()
         mrow.addWidget(self.layer_title)
-        mrow.addSpacing(8)
         mrow.addWidget(QLabel("층 순서"))
         mrow.addWidget(self.up_btn)
         mrow.addWidget(self.down_btn)
@@ -631,13 +661,17 @@ class PackageEditor(QWidget):
         self._paint()
         self.block_selected.emit(k)
 
-    def _seed_layer(self, k: int) -> Layer:
-        """새 블록 첫 층의 두께·재료·모델 출처: 놓이는 블록의 마지막 층."""
+    def _last_layer(self, p: int) -> Layer:
+        """블록 p의 마지막 층(없으면 블록 1의 마지막 층, 그것도 없으면 기본 층)."""
         layers = self.block_layers()
-        combo = self._on_combo(k) if k > 0 else None
-        p = int(combo.currentData()) if combo is not None else max(0, k - 1)
         src = layers[p] if 0 <= p < len(layers) and layers[p] else (layers[0] if layers and layers[0] else [])
         return src[-1] if src else Layer("layer1", 0.1, "emc")
+
+    def _seed_layer(self, k: int) -> Layer:
+        """블록 k 첫 층의 두께·재료·모델 출처: 블록 k가 놓이는 블록의 마지막 층."""
+        combo = self._on_combo(k) if k > 0 else None
+        p = int(combo.currentData()) if combo is not None else max(0, k - 1)
+        return self._last_layer(p)
 
     def set_block_count(self, n: int) -> None:
         """복합재(블록) 수. 늘리면 새 블록(이름 block{k+1}, 놓이는 곳 = 바로 앞 블록, L·W = 그 블록의 1/2,
@@ -668,7 +702,7 @@ class PackageEditor(QWidget):
                     vals = {"name": f"block{k + 1}", "on_block": p,
                             "length_text": f"{pl / 2:g}" if math.isfinite(pl) else "",
                             "width_text": f"{pw / 2:g}" if math.isfinite(pw) else "", "dx_text": "0", "dy_text": "0"}
-                    seed = self._seed_layer(p) if p >= 0 else Layer("layer1", 0.1, "emc")
+                    seed = self._last_layer(p)              # 놓이는 블록(p = 바로 앞 블록)의 마지막 층
                     taken = {la.name for ls in self.block_layers() for la in ls}
                     layers = [Layer(self._new_layer_name(k, taken), seed.thickness_mm, seed.material, True,
                                     seed.material_model)]
@@ -817,9 +851,20 @@ class PackageEditor(QWidget):
         self._update_ranges()
         self._paint()
         self._update_total()
+        self._update_issue_label()
         if self.issues != old or self.block_mode:
             self.issues_changed.emit()
         return self.issues
+
+    def _update_issue_label(self) -> None:
+        """표 바로 밑 검사 한 줄(블록 모드·오류 있을 때만). 글·보임이 바뀌면 최소 높이를 다시 맞춘다(줄 수가 바뀜)."""
+        text = issue_summary(self.issues) if self.block_mode else ""
+        if text == self.issue_label.text() and self.issue_label.isVisibleTo(self.block_box) == bool(text):
+            return
+        self.issue_label.setText(text)
+        self.issue_label.setToolTip("\n".join(dict.fromkeys(i.message for i in self.issues)) if text else "")
+        self.issue_label.setVisible(bool(text))
+        self._sync_min_height()
 
     def _paint(self) -> None:
         """issues → 칠할 칸(배경 FAIL_BG, 글 FAIL_FG, 툴팁 = 검사 문구). 콤보는 툴팁만. 경로로만 구분한다."""
@@ -922,8 +967,9 @@ class PackageEditor(QWidget):
                     if field in ("offset_x_mm", "offset_y_mm") and i < len(blocks):
                         lim = self._limits(i)[0 if field == "offset_x_mm" else 1]
                         axis = "dx" if field == "offset_x_mm" else "dy"
-                        mark("block", i, C_RANGE, f"|{axis}| ≤ {fmt_mm(lim)} 초과" if math.isfinite(lim)
-                             else f"{axis} 범위 밖")
+                        off = getattr(blocks[i], field)
+                        mark("block", i, C_RANGE, f"{axis} 숫자가 아님" if not math.isfinite(off)
+                             else f"|{axis}| ≤ {fmt_mm(lim)} 초과" if math.isfinite(lim) else f"{axis} 범위 밖")
                 elif field == "on_block":
                     mark("block", i, C_ON, msg)
                 elif not field:

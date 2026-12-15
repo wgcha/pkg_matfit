@@ -23,7 +23,7 @@ from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.jig_panel import JigTestPanel
 from ap_pkg_matfit.ui.pages.material_table import MaterialTable
-from ap_pkg_matfit.ui.pages.model_editors import PackageEditor
+from ap_pkg_matfit.ui.pages.model_editors import PackageEditor, issue_summary
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from ap_pkg_matfit.ui.pages.test_panel import PanelContext, say
@@ -257,8 +257,7 @@ class ModelPage(QWidget):
         issues = self.package_editor.issues if self._blocks_on() else ()
         self.pkg_save_btn.setEnabled(not issues)
         if issues:
-            more = f" 외 {len(issues) - 1}건" if len(issues) > 1 else ""
-            say(self.pkg_message, issues[0].message + more, "danger")
+            say(self.pkg_message, issue_summary(issues), "danger")
             self._issue_msg = True
         elif self._issue_msg:
             say(self.pkg_message, "", "neutral")
