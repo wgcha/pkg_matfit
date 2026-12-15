@@ -1,0 +1,77 @@
+# 단계 18 E — 시험 레시피(방법)·PKG 분리 화면 계약 (E0·E1·E2·E3)
+
+배경: D1(조합 백엔드, `stage18-recipe-combos.md` §0–§3)과 D2(마찰, 같은 문서 §5)가 들어갔다. PR 83이 케이스 생성을 2단계 '케이스별 하중' 탭(`ui/pages/case_loads.py`)으로 옮겼다.
+이 계약은 화면을 방법·조합 기준으로 바꾼다. D3(v1→v2 변환·옛 API 삭제)와 **같은 배포**로 낸다. E는 D3가 지울 옛 API를 쓰지 않는다.
+사용자 결정: 시험 레시피 = 시험법, PKG = 시료 설계, 확정 = 조합 검사 기록, 4단계는 케이스로 조합 참조. 사용성 우선·필수 버튼만·한국어·1280×720.
+경로는 `src/ap_pkg_matfit/` 기준, 줄 번호는 main eaad06a(+D2) 기준이며 참고용이다.
+
+## 0. 원칙
+- 화면은 두 입구만 부른다: 조합 조회·확정·케이스 = `App.recipe_links`(RecipeLinkService), 방법 만들기·고치기·지우기·미리보기 = `recipe_links.service(kind)`.
+- 편집 표는 `setEditTriggers`를 연다. UI 테스트는 실제 키 입력(QTest.keyClick → keyClicks → Return/Space/화살표)으로 한다.
+- 가드 테스트 `tests/unit/test_ui_no_legacy_api.py`: ui/** 소스에 `new_draft`, `save_draft`, `derive_for_package`, `link_confirmed`, `link_targets`, `confirmed_rows`, `recipes.confirm(`, `recipes.draft(`, `recipe_confirm`이 없어야 한다.
+- 결정(12-15, 권장안 채택): **E0 PKG 고르기·복사를 넣는다**(지금 PKG 탭은 첫 적층 PKG만 고침 → N:M을 화면에서 못 만듦). **굽힘 [미리보기]는 메쉬·검사만** 하고 해석 덱은 만들지 않는다(덱은 실행 때, CHIT는 확정본에 model.k).
+
+## 1. E0 — PKG 고르기·복사(model_page.py)
+- PKG 탭 위 줄: [PKG ▾](프로젝트 PKG 전부) [새 ID 칸] [PKG 복사]. 고르면 편집기가 그 PKG를 연다(미저장이면 먼저 저장/버림 확인).
+- [PKG 복사]: 지금 PKG를 새 ID로 복사해 저장(ID 21자 이하·정규식, 겹치면 거절). 삭제는 다음 PR.
+- 시험 탭의 적용 PKG·조합 현황이 새 PKG를 바로 보인다.
+
+## 2. 시험 탭(공통 틀 test_panel.py, 굽힘·CHIT)
+- **하위 탭 순서**: 시험기(CHIT만) → 위치 조건 → 지그·치수 → 케이스별 하중 → **적용 PKG** → **조합 현황**. "확정 목록" 탭은 없앤다.
+- **시험 레시피 줄**: [방법 ▾ "bend_std · 확정 2/3"] [새 ID] [새로 만들기] [복사] [삭제].
+  - ID 검사·툴팁 = `recipe_combos.check_method_id`(40자, `--`·앞뒤 `-` 금지).
+  - 새로 만들기 — 굽힘: `BendMethod(m, 탭 첫 시험, kind.default_jig, (), 기본 메쉬, (front,), applies_to = 조합 ID 규칙을 통과하는 적층 PKG 전부)`. CHIT: `new_method(m, 시험기 탭의 시험기, 하중 조건, 방향, 모든 PKG)`.
+  - 복사: CHIT `copy_method`(`<m>_tN`), 굽힘 `replace(method_id=…)` 후 저장. 삭제: `delete_method`(확인창, 거절 사유 그대로 표시).
+- **저장 규칙**: 위치 조건 표·적용 PKG 체크는 바꾸면 바로 저장. 지그·치수·마찰·CHIT 폼은 [미리보기]·[시험 레시피 확정]·방법 전환·다시 읽기 때 저장(그 전엔 배지 "미저장"). 저장은 새 `RecipeLinkService.save_method(kind, m)`(B1 = save_method + 적용 PKG마다 sync_cases)로만 한다.
+- **위치 조건 — 굽힘**(bend_conditions.py를 방법 조건 표로): 열 = 키(자동 front/rear/front_2, 만든 뒤 고정) | 전면/후면 | 굽힘선 | 스팬 이동 | 케이스 수(툴팁 ID). 4점은 굽힘선·스팬 칸 끔. [조건 추가] = 고른 행 복사, [조건 삭제] = 쓰는 케이스가 있으면 거절(B6). 피팅 기준(역할)은 3단계로 옮긴다.
+- **위치 조건 — CHIT**(조건 1개 = 방법 1개): 지금 칸(하중·방향·타점·[타점 적용]) 유지. [조건 추가] = `copy_method` 후 타점 적용·저장. 삭제는 위 줄 [삭제].
+- **지그·치수 — 굽힘**: 새 `BendMethodEditor`(model_editors.py) — 시험 콤보(3점/4점, 그 방법 케이스가 없을 때만 켬), 지그 칸(jig_groups 재사용), 받침/압자 재질, **마찰 FrictionBox → `BendMethod.friction_*`**, mesh_id 읽기 전용. D2의 케이스 단위 마찰 경로(JigEditor 마찰 묶음, `set_friction`·`follow_case_friction`)는 화면에서 지운다(백엔드 함수는 recipe_link 없는 시험용으로 남김). JigEditor는 recipe_link 없는 시험의 케이스 단위 편집으로만 남는다. 조건에 v1에서 옮긴 별도 지그·마찰 값이 있으면 경고 줄.
+- **지그·치수 — CHIT**: chit.contacts 마찰 포함 지금 칸이 곧 방법 값. 패키지 콤보는 지운다. 시험기 설정 갱신 규칙(current_draft)을 `current_method`로 옮긴다.
+- **적용 PKG 탭**(새 `ui/pages/combo_tabs.py` AppliesTable): 행 = 프로젝트 PKG. 열 = ☑ | PKG | 구성(적층 n층 / 블록 n / 가져온 모델) | 미리보기·검사(이번 세션: 통과 n/n · 실패 첫 항목 · 변경됨) | 조합 상태(확정 h8 / 재확정 필요 / 미확정, 툴팁 = reason) | 케이스 수. ☑ = `set_applies_to`(거절되면 되돌리고 사유). `method_issues`의 `applies_to.<p>` 오류는 그 행에 빨간 글. 행을 고르면 오른쪽 3D·메쉬 검사·모델 콤보(굽힘은 조건별)가 그 조합을 보인다.
+- **조합 현황 탭**(ComboMatrix): 행 PKG × 열 이 탭의 방법(`combo_table(kind)`). 칸 = 확정(녹) / 재확정 필요(주황) / 미확정(회) / —(적용 안 함). 툴팁 = 사유·해시 8자리·케이스, 고른 칸 사유는 표 아래 한 줄. 편집 없음 + 여러 칸 선택. Enter·더블클릭 = 그 방법 선택 + 적용 PKG 탭의 그 행. [선택 조합 확정], [모두 확정](적용 칸 중 확정 아닌 것) → 방법별 `confirm_combos`.
+- **단계 표시줄**(recipe_steps.py): "① 시험 조건 ② 적용 PKG 검사 ③ 조합 확정". ① 저장됨/미저장/입력 오류 n(method_issues), ② "통과 a/n · 실패 b"(PKG 탭 미저장이면 REDO "PKG 미저장"), ③ "확정 k/n (pkg_b 재확정, pkg_c 미확정)". 배지: 확정됨 k/n / 재확정 필요 / 미확정 / 미저장 / 시험 레시피 없음. 안내 띠 = 재확정 필요 조합의 사유.
+- **[미리보기]**: PKG 탭 저장 → 폼 저장 → 적용 PKG를 하나씩. 작업은 공통 `run_task`(chit_panel `_run` 틀을 올림)로, 작업 중 버튼 끔.
+  - 굽힘: 조건마다 `preview_combo(m, p, keys=[k])`(B5). MESH_INVALID면 그 조건 실패 행·이슈 목록(3D 없음). 굽힘 model_only 실행·RecipePicker·RunPanel은 지운다. 단면 그림은 `ui/combo_model.built_summary(BuiltModel)`(pipeline 요약과 같은 키), 3D 배열은 run_service.model_preview와 같은 계산.
+  - CHIT: `generate_combo` + diagnose.
+- **[시험 레시피 확정]**: 이 방법 적용 PKG 중 확정 아닌 것에 `confirm_combos(kind, m, pkgs)`. 미리보기 없이 눌러도 된다(백엔드가 검사). PKG별 성공/실패 사유/연결 케이스 한 줄씩, `recipe_confirmed(조합, 해시)` 신호. 모두 확정이면 버튼 끔.
+- **케이스별 하중**(case_loads.py): 열 = 케이스 | 조건 | PKG | 속도 | 질량 | 종료 시간 | Time step. 조건 칸 = 이 탭 모든 방법의 `m:key`(CHIT `m`) 콤보, PKG 칸 = 그 방법 applies_to 콤보, 바꾸면 바로 `assign_case`(B2). 추가 줄: [새 ID] [조건 ▾(기본 지금 방법 첫 조건)] [PKG ▾] [하중 추가] [하중 삭제]. [하중 추가] = 고른 행이 있으면 그 하중 복사(replace, 데이터 비움) + 조건·PKG 적용, 없으면 `case_for_condition(kind, cond, id, specimen_for(p))` → add_case, 그다음 `autolink_new_case`(B3): 확정된 조합이면 바로 연결, 아니면 "조합 m--p 미확정 — [시험 레시피 확정]" 안내.
+
+## 3. 3·4단계(E3)
+- 3단계(test_data_page.py): "레시피" 열 = `case_status(c, stale)`("✓ m--p@h8 / ⚠ 재확정 필요 m--p / 미확정 m--p / 미연결"). 역할 열 = 피팅/검증 콤보. ChitLinkTable 카드와 chit_panel의 연결 표 코드는 지운다(연결은 조건·PKG로 자동). 고른 케이스가 미확정·재확정 필요면 [2단계에서 확정] → 2. 모델 그 탭의 조합 현황 그 칸으로.
+- 4단계: stage_pick 상태 = case_status, 행 글에 PKG. 고르기 창 위 [PKG ▾](기본 계획 PKG, "모든 PKG") 거름. 다른 PKG인데 골라 둔 케이스는 "⚠ 다른 PKG". sync_package는 그대로.
+
+## 4. 백엔드 보탬(E 소유, 최소)
+- B1 `RecipeLinkService.save_method(kind, m) -> tuple[str, ...]` = save_method + 적용 PKG마다 sync_cases(반환 = 갱신 케이스).
+- B2 `assign_case(case_id, condition_id, package_id) -> str`: 시편 PKG와 조건 사본(굽힘 case_from_condition 칸, CHIT 방향)을 쓰고, 조합이 바뀌면 연결을 풀고, 확정된 조합이면 연결.
+- B3 `autolink_new_case`에 condition_id 경로(확정이면 확정본 읽어 autolink_combo).
+- B4 `ProjectService.specimen_for(p) -> str`: 없으면 `spec_<p>` 생성.
+- B5 `preview_combo(m, p, keys=None)`.
+- B6 굽힘 `save_method`가 케이스가 쓰는 조건 키를 지우면 INVALID_INPUT(케이스 목록).
+- 컴파일러·해시·확정 경로·domain은 그대로.
+
+## 5. 파일
+- 새: `ui/pages/combo_tabs.py`(AppliesTable·ComboMatrix), `ui/combo_model.py`(Qt 없음: 단계·배지 계산, 미리보기 "변경됨" = 방법 해시 + PKG 형상 해시, built_summary, 3D 배열), `tests/fixtures/combo_project.py`(방법만으로 만든 bending_3point + PKG 2 + 대역 시험기, 옛 API 안 씀).
+- 고침: test_panel.py, recipe_steps.py, jig_panel.py(recipe_link 있으면 방법 모드), bend_conditions.py, model_editors.py(BendMethodEditor, JigEditor 마찰 제거), chit_panel.py, chit_model.py, case_loads.py, test_data_page.py, stage_pick.py, stage_page.py, main_window.py, model_page.py(E0, show_combo), recipe_links.py·project_service.py·bend_recipes.py(B1–B6), tools/capture_screenshots.py, test-kind.md.
+- 삭제: `ui/pages/recipe_confirm.py`.
+- 그대로: domain/**, recipe_compiler.py, recipe_combos.py, rig_recipes.py 확정 경로, pipeline·run_service·solvers.
+- D3 소유(손대지 않음): project_service schema 2·MIGRATION_REQUIRED, migrate_v1.py, 옛 API 삭제, project_templates, cli, `ui/__main__` v1 변환 창.
+
+## 6. 나누기(같은 브랜치에 순서대로 커밋)
+- **E0+E1**: PKG 고르기·복사, 공통(combo_tabs·combo_model·test_panel·recipe_steps·case_loads + B1–B6) + 굽힘.
+- **E2**: CHIT(+ ChitLinkTable 제거).
+- **E3**: 3·4단계, main_window, 끝까지 Mock 흐름, 캡처, recipe_confirm.py 삭제, 가드 테스트.
+
+## 7. 테스트·캡처
+- UI(offscreen, 실제 키): 방법 새로/복사/케이스 있을 때 삭제 거절; 조건 표 콤보 Down·스팬 입력 Enter → method.json 변경·연결 케이스 ⚠; 지그·마찰 입력(DC 활성 규칙) → 그 방법 열만 재확정 필요; 적용 PKG Space 체크·케이스 있는 PKG 빼기 거절·되돌림; 미리보기 통과·실패 행; 확정 → 행렬 확정·③ k/n, PKG 두께 저장 → 그 행만 재확정 필요; 행렬 화살표+Enter, [선택 조합 확정]; 하중 표 조건·PKG 콤보 키 입력, [하중 추가] → condition_id·시편 PKG·자동 연결; 3단계 상태 글·역할 콤보·[2단계에서 확정]; 4단계 PKG 거름; E0 PKG 고르기·복사.
+- 끝까지(Mock, `tests/integration/test_recipe_split_flow.py`): PKG 2 × 굽힘 방법(front·rear) + CHIT 방법 → [모두 확정] → 하중 탭 pkg_b 케이스 3개 → 합성 데이터 → 4단계 pkg_b 케이스 → 계획 PKG 자동 맞춤 → recipe 실행 worker → succeeded, 플랜 스냅샷 `bend_std--pkg_b`·`chit_rear--pkg_b`. PKG 수정 → 컴파일 막힘 → [모두 확정] → 다시 실행.
+- 가드 테스트(§0).
+- 캡처(1280×720, 가로 스크롤 없음 단정) → 프로젝트 공유 폴더 `shots/recipe-split/33a…33i`: 위치 조건(방법), 지그·치수+마찰, 적용 PKG(통과 2·실패 1 + 3D), 조합 현황(사유 줄), CHIT 적용 PKG, 케이스별 하중(조건·PKG), 3단계 상태+[2단계에서 확정], 4단계 PKG 거름, E0 PKG 고르기·복사.
+- 전체 스위트(unit·integration·ui 따로): main에서도 실패하는 기존 7건 외 0. 골든·parity fixture 무수정.
+
+## 8. 위험
+1. 방법 수정과 케이스·실행 어긋남: 굽힘은 B1로 막힘. CHIT는 재확정 전까지 연결 케이스가 옛 확정본으로 실행(지금과 같음), 행렬에 재확정 필요 표시.
+2. E와 D3 사이 옛 API 혼재: 가드 테스트 + 같은 배포.
+3. 굽힘 미리보기가 화면 안 계산: UI 스레드 밖에서, 작업 중 버튼 끔.
+4. 방법 mesh_id ≠ 계획 mesh → 컴파일 오류(기본 둘 다 aligned_hexa_v1).
+5. 1280 폭에서 하중 표 7열·큰 행렬 스크롤.
+6. recipe_links.py·project_service.py에서 D3와 충돌 → E 먼저, D3가 그 위.
