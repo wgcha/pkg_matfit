@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QFormLayo
                                QLineEdit, QPushButton, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.domain.package_import import (
-    MOUNT_FACES, ROTATIONS, ImportedPlacement, PartLink, preview_surface,
+    MOUNT_FACES, ROTATIONS, ImportedPlacement, PartLink, preview_surface, side_mount_suspect,
 )
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -45,6 +45,10 @@ class PackageImportPanel(QWidget):
         self.warnings = QLabel("")
         self.warnings.setWordWrap(True)
         theme.muted(self.warnings)
+        self.mount_note = QLabel("")            # 높이 > 가로·세로: 장착면이 옆면으로 잡혔을 때만 보인다
+        self.mount_note.setWordWrap(True)
+        theme.set_badge(self.mount_note, "warning")
+        self.mount_note.setVisible(False)
         self.table = theme.Table(["PID", "파트", "요소", "부피 [mm³]", "원본 재료", "재료 연결"],
                                  "가져온 파트가 없습니다.")
         self.table.verticalHeader().setDefaultSectionSize(30)
@@ -109,6 +113,7 @@ class PackageImportPanel(QWidget):
         ll.addWidget(hint)
         ll.addWidget(self.message)
         ll.addWidget(self.warnings)
+        ll.addWidget(self.mount_note)
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
         split.addWidget(left)
@@ -202,6 +207,11 @@ class PackageImportPanel(QWidget):
             f"{imp.height_mm:.4g} mm · 연결 재료 {', '.join(imp.link_keys()) or '-'}")
         self.warnings.setText(("판독 경고 " + str(len(warns)) + "건: " + " / ".join(w.message for w in warns[:4]))
                               if warns else "판독 경고 없음")
+        side = side_mount_suspect(pkg.length_mm, pkg.width_mm, imp.height_mm)
+        self.mount_note.setText(f"높이 {imp.height_mm:.4g} mm가 가로·세로({pkg.length_mm:.4g} × {pkg.width_mm:.4g} mm)보다 "
+                                "큽니다 — 장착면이 옆면으로 잡힌 것 같습니다. '장착면'에서 두께 방향 면(솔더볼 쪽, "
+                                "'· 자동' 표시)을 고르세요." if side else "")
+        self.mount_note.setVisible(side)
         mats = {m.mid: m for m in model.materials}
         links = {lk.pid: lk for lk in imp.links}
         keys = sorted({lk.material for lk in imp.links if lk.mode == "link"})

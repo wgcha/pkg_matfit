@@ -44,6 +44,7 @@ from .rig import (
 )
 from .specimens import ImpactorSpec
 from .tests import TestSetup
+from .package_import import side_mount_suspect
 
 # 재료 카드가 없을 때 쓰는 알루미늄(E MPa, ν, ρ t/mm^3)
 DEFAULT_ELASTIC = ElasticSpec(7.0e4, 0.33, 2.7e-9)
@@ -382,16 +383,27 @@ def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
                 bad("plate.groove_width_mm",
                     f"홈 폭 {p.groove_width_mm:.6g} mm가 패키지 a 폭 {pkg_a[1] - pkg_a[0]:.6g} mm + 2×허용차보다 좁다")
         if H > p.thickness_mm - tol:
-            bad("plate.thickness_mm", f"rear·compression: 패키지 높이 {H:.6g} mm(홈 깊이)가 받침판 두께 − 허용차보다 크다"
-                                      "(홈 바닥이 남지 않는다)")
+            bad("plate.thickness_mm",
+                f"rear·compression: 홈 깊이(패키지 높이) {H:.6g} mm가 받침판 두께 {p.thickness_mm:.6g} mm 이상이라 홈 "
+                f"바닥이 남지 않는다 — 받침판 두께를 {H + tol:.6g} mm보다 크게 하라"
+                + _side_mount_hint(pkg, H))
     if spec.side == "rear" and spec.load_type == "bending" and s is not None:
         if H > s.thickness_mm - tol:
             bad("supports.thickness_mm",
-                f"rear·bending: 패키지 높이 {H:.6g} mm > 지지 두께 {s.thickness_mm:.6g} − {tol:g}")
+                f"rear·bending: 패키지 높이 {H:.6g} mm > 지지 두께 {s.thickness_mm:.6g} − {tol:g}"
+                + _side_mount_hint(pkg, H))
         inner = (s.offset_a_mm - s.span_mm / 2 + s.width_mm / 2, s.offset_a_mm + s.span_mm / 2 - s.width_mm / 2)
         if pkg_a[0] < inner[0] + tol or pkg_a[1] > inner[1] - tol:
             bad("placement", "rear·bending: 패키지가 두 지지 사이에 들어가지 않는다")
     return tuple(issues)
+
+
+def _side_mount_hint(pkg: PackageSpec, H: float) -> str:
+    """가져온 모델 높이가 가로·세로보다 크면(장착면이 옆면으로 잡힘) 고칠 곳 안내. 아니면 ""."""
+    if pkg.kind != "imported" or not side_mount_suspect(pkg.length_mm, pkg.width_mm, H):
+        return ""
+    return (f" · 가져온 모델 높이가 가로·세로({float(pkg.length_mm):.6g} × {float(pkg.width_mm):.6g} mm)보다 크다: "
+            "장착면이 옆면으로 잡힌 것 같다 — PKG 탭 '장착면'에서 두께 방향 면(솔더볼 쪽)을 고르라")
 
 
 # ---------------------------------------------------------------- 조립

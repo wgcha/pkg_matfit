@@ -161,7 +161,9 @@ class PackageImportService:
             pids = {p.pid for p in pv.parts}
             if set(prev) == pids:
                 links = tuple(prev[p] for p in sorted(pids))
-            mount, tol, placement = old.imported.mount, old.imported.mount_tol_mm, old.imported.placement
+            tol, placement = old.imported.mount_tol_mm, old.imported.placement
+            if old.imported.mount != old.imported.mount_auto:      # 사용자가 고른 장착면만 유지(자동이면 새 판정)
+                mount = old.imported.mount
         imp = ImportedPackage(src_name, sha, pv.parts, links, mount, pv.detection.auto,  # type: ignore[arg-type]
                               float(tol), placement, 0.0)
         try:

@@ -217,3 +217,41 @@ def test_mock_stiffness_follows_linked_e(chit):
         c = payload_curves(mock_response(sc, r), synthetic=True)["force_time"]
         peaks.append(float(np.max(c.y)))
     assert peaks[1] > peaks[0]
+
+
+# ---------------------------------------------------------------- 두께 방향이 z가 아닌 모델(후면 압축 홈)
+
+def test_x_normal_model_gets_thickness_mount_and_rear_groove(chit):
+    """충격 축 x 시험기 모델에서 잘라 온 것처럼 두께 방향이 x인 .k: 장착면 자동 = 두께 축(솔더볼 쪽 −x),
+    배치 뒤 외곽 10 × 10 × 1.35 → 후면 압축 홈(깊이 = 높이)이 받침판 안에 생기고 확정된다.
+    예전 규칙(−z 우선)은 옆면을 장착면으로 잡아 높이 10 mm → '받침판 두께보다 크다'로 막혔다."""
+    app = chit.app()
+    pkg = app.packages.import_package(synthetic_package_bytes("a", bottom_face="-x"), "pkg_imp_x", name="x.k")
+    imp = pkg.imported
+    assert imp.mount == imp.mount_auto == "-x"
+    assert (pkg.length_mm, pkg.width_mm, imp.height_mm) == pytest.approx((10.0, 10.0, 1.35))
+    r = _confirm(app, rid="imp_rear_x", pkg="pkg_imp_x")
+    assert all(c.passed for c in r.mesh_checks)
+
+
+def test_side_mounted_package_error_points_to_mount_face(chit):
+    """예전에 옆면으로 잡힌 채 저장된 패키지: 오류가 두께 값·필요 두께와 함께 PKG 탭 장착면을 가리킨다.
+    다시 가져오면(자동이었던 장착면만) 새 판정으로 바뀌고, 사용자가 고른 장착면은 유지된다."""
+    app = chit.app()
+    data = synthetic_package_bytes("a", bottom_face="-x")
+    pkg = app.packages.import_package(data, "pkg_side", name="x.k")
+    side = app.packages.set_mount("pkg_side", "-z")              # 옆면(예전 자동 판정 재현)
+    app.project_service.update_package(dataclasses.replace(
+        side, imported=dataclasses.replace(side.imported, mount_auto="-z")))
+    assert app.project_service.load().package("pkg_side").imported.height_mm == pytest.approx(10.0)
+    svc = app.rig_recipes
+    with pytest.raises(MatfitError) as e:
+        svc.generate(svc.new_draft("imp_side", "chit_standin", "pkg_side", "compression", "rear"))
+    msg = next(i.message for i in e.value.issues if i.path == "chit.plate.thickness_mm")
+    assert "받침판 두께 7 mm" in msg and "10.0001 mm보다 크게" in msg
+    assert "장착면이 옆면" in msg and "PKG 탭" in msg
+    again = app.packages.import_package(data, "pkg_side", name="x.k")
+    assert again.imported.mount == "-x" and again.imported.height_mm == pytest.approx(1.35)
+    app.packages.set_mount("pkg_side", "+x")                     # 사용자가 고른 면은 다시 가져와도 유지
+    assert app.packages.import_package(data, "pkg_side", name="x.k").imported.mount == "+x"
+    assert pkg.imported.mount == "-x"
