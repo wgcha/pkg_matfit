@@ -15,7 +15,7 @@ from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec
 from ap_pkg_matfit.domain.test_kinds import COMPACT_IMPACT
 from ap_pkg_matfit.domain.tests import (
     ChannelRequest, JigProfile, LoadSpec, MetricProfile, OutputRequest,
-    TestSetup, apply_jig_overrides, validate_case,
+    TestSetup, apply_jig_overrides, load_dt2ms, validate_case,
 )
 
 JIG_PROFILES: Mapping[str, JigProfile] = MappingProxyType({
@@ -91,7 +91,7 @@ class CompactImpact:
         return TestSetup(
             test_id=self.test_ref, case_id=case.case_id, jig=jig,
             load=LoadSpec("initial_velocity", float(load["velocity"]), end,
-                          impactor_mass_t=float(load["mass"])),
+                          impactor_mass_t=float(load["mass"]), dt2ms_s=load_dt2ms(load)),
             output_request=OutputRequest(tuple(ChannelRequest(n, end / _SAMPLES) for n in _CHANNELS)),
             orientation=case.orientation,
             flexure=FlexureGeometry(span_mm=jig.support_span_mm, width_mm=0.0, thickness_mm=0.0),

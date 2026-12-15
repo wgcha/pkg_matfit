@@ -1,4 +1,4 @@
-"""시험 케이스·데이터 탭: 케이스 추가·복제·삭제, 시험 CSV 등록(인코딩·구분자 자동 판독, 열·단위·부호 매핑,
+"""시험 케이스·데이터 탭: 2. 모델 케이스별 하중에서 만든 케이스 목록에 시험 CSV 등록(할당)(인코딩·구분자 자동 판독, 열·단위·부호 매핑,
 추천 끝점이 기본 끝점·스핀박스/그래프 클릭으로 조정), 파일을 고르면 자동 미리보기(유효 구간 실선·잘린 구간
 점선·파손점·추천 끝점), [데이터 등록]. 여러 파일(동일 조건 반복 시험)은 한 번에 골라 같은 매핑으로 등록하며
 끝점은 파일마다 추천 끝점을 쓴다. 오른쪽 [산포 분석] 탭은 반복 곡선의 분포 맞춤·분위 대표 케이스(scatter_panel).
@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, Q
                                QLineEdit, QMessageBox, QPushButton, QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
 
 from ap_pkg_matfit.application.curve_table import TableMapping
-from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -27,8 +26,8 @@ from ap_pkg_matfit.ui.pages.scatter_panel import ScatterPanel
 from ap_pkg_matfit.ui.view_models import describe_error
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
-# 시험 목록·표시 이름·새 케이스 지그·하중 초깃값은 시험 종류 설명서(TEST_KINDS)에서 읽는다
-# (하중은 화면에서 바꾸고, 종료 시간은 데이터 등록 때 자동 계산된다).
+# 시험 표시 이름은 시험 종류 설명서(TEST_KINDS)에서 읽는다. 새 케이스·하중은 2. 모델 > 케이스별 하중이 만든다
+# (종료 시간은 데이터 등록 때 자동 계산된다).
 X_UNITS = {"displacement": ("mm", "um", "m"), "time": ("s", "ms")}
 Y_UNITS = ("N", "kN")
 DELIM_KO = {",": "쉼표", "\t": "탭", "whitespace": "공백"}
@@ -105,6 +104,9 @@ def draw_registered(fig, curves, title: str = "", message: str = "") -> None:
     ax.legend(loc="best", fontsize=7.5)
 
 
+CASES_EMPTY = "케이스가 없습니다. 2. 모델 > 시험 탭 > 케이스별 하중에서 [하중 추가]로 만드세요."
+
+
 class TestDataPage(QWidget):
     project_changed = Signal()
 
@@ -119,17 +121,9 @@ class TestDataPage(QWidget):
         self._registered: tuple = ()
 
         # ---- 케이스
+        # 케이스(하중 조건) 추가·삭제는 2. 모델 > 시험 탭 > 케이스별 하중에서 한다. 여기는 그 목록에 데이터를 할당한다.
         self.case_table = theme.Table(["케이스", "시험", "역할", "데이터셋", "종료 시간 [s]", "시험 레시피"],
-                                      "케이스가 없습니다. [추가]로 만드세요.")
-        self.new_id = QLineEdit()
-        self.new_id.setPlaceholderText("새 케이스 ID (예: bend_b_front)")
-        self.new_test = QComboBox()
-        for k in TEST_KINDS.all():
-            self.new_test.addItem(k.label, k.test_id)
-        self.add_btn = QPushButton("추가")
-        self.copy_btn = QPushButton("복제")
-        self.delete_btn = QPushButton("삭제")
-        theme.set_role("danger", self.delete_btn)
+                                      CASES_EMPTY)
         self.case_message = QLabel("")
         self.case_message.setWordWrap(True)
         theme.muted(self.case_message)
@@ -176,19 +170,10 @@ class TestDataPage(QWidget):
         self.canvas, self.figure = make_canvas(6, 3.4)
         draw_trim_preview(self.figure, None, None, 0, 0, None)
 
-        cases, cl = theme.card("시험 케이스", "케이스를 고른 뒤 오른쪽에서 시험 데이터를 등록합니다. "
-                                          "종료 시간은 등록 때 데이터 끝점으로 자동 계산됩니다.")
+        cases, cl = theme.card("시험 케이스", "2. 모델 > 시험 탭 > 케이스별 하중에서 만든 케이스입니다. 케이스를 고른 뒤 "
+                                          "오른쪽에서 시험 데이터를 등록(할당)합니다. 종료 시간은 등록 때 데이터 끝점으로 "
+                                          "자동 계산됩니다.")
         cl.addWidget(self.case_table, 1)
-        add_row = QHBoxLayout()
-        add_row.setSpacing(6)
-        add_row.addWidget(self.new_id, 1)
-        add_row.addWidget(self.new_test)
-        cl.addLayout(add_row)
-        btns = QHBoxLayout()
-        for b in (self.add_btn, self.copy_btn, self.delete_btn):
-            btns.addWidget(b)
-        btns.addStretch(1)
-        cl.addLayout(btns)
         cl.addWidget(self.case_message)
         # CHIT 케이스 ↔ 확정 시험 레시피(2단계 확정이 같은 방향 케이스에 자동 연결, 바꿀 때만 여기서)
         self.chit_links = ChitLinkTable(app)
@@ -251,9 +236,6 @@ class TestDataPage(QWidget):
         lay = theme.page_layout(self)
         lay.addWidget(split, 1)
 
-        self.add_btn.clicked.connect(self.add_case)
-        self.copy_btn.clicked.connect(self.copy_case)
-        self.delete_btn.clicked.connect(self.delete_case)
         self.browse_btn.clicked.connect(self._browse)
         self.path_edit.editingFinished.connect(self._path_typed)
         self.import_btn.clicked.connect(lambda: self.import_selected())
@@ -381,68 +363,6 @@ class TestDataPage(QWidget):
 
     def _scatter_cases_created(self, first: str) -> None:
         self.refresh_cases(self.scatter.case_id or first)
-        self.project_changed.emit()
-
-    def add_case(self) -> None:
-        cid = self.new_id.text().strip()
-        test = str(self.new_test.currentData())
-        try:
-            m = self._app.project_service.load()
-            spec = m.specimens[0].specimen_id if m.specimens else "spec_a"
-            kind = TEST_KINDS.require(test)
-            side = self._default_side(test)     # 시험 레시피 연결이 정하는 기본 방향(예: CHIT 확정 레시피 방향)
-            self._app.project_service.add_case(CaseSpec(cid, spec, test, kind.default_jig,  # type: ignore[arg-type]
-                                                        side, None, "fit", kind.load_defaults))
-            note = self._app.project_service.recipe_joins_note()
-            links = getattr(self._app, "recipe_links", None)
-            if links is not None:               # 확정 레시피가 하나뿐이면 바로 연결(연결 종류가 정한다)
-                note += links.autolink_new_case(cid)
-        except Exception as e:  # noqa: BLE001
-            self.case_message.setText(describe_error(e))
-            return
-        self.case_message.setText(f"케이스 {cid}를 추가했습니다.{note}")
-        self.new_id.clear()
-        self.refresh_cases(cid)
-        self.project_changed.emit()
-
-    def _default_side(self, test_id: str) -> str:
-        """새 케이스 방향: 시험 레시피 연결이 정한다(예: CHIT는 확정 레시피 방향이 하나면 그 방향, 아니면 rear).
-        연결이 없거나 조회가 실패하면 front."""
-        links = getattr(self._app, "recipe_links", None)
-        try:
-            return links.new_case_orientation(test_id) if links is not None else "front"
-        except Exception:  # noqa: BLE001 - 기본값으로 진행
-            return "front"
-
-    def copy_case(self) -> None:
-        src = self.case_id()
-        new = self.new_id.text().strip() or (f"{src}_copy" if src else "")
-        if not src:
-            self.case_message.setText("복제할 케이스를 고르세요.")
-            return
-        try:
-            self._app.project_service.copy_case(src, new, join_stages=True)
-        except Exception as e:  # noqa: BLE001
-            self.case_message.setText(describe_error(e))
-            return
-        note = self._app.project_service.recipe_joins_note()
-        self.case_message.setText(f"{src} → {new} 복제(데이터셋 공유).{note}")
-        self.new_id.clear()
-        self.refresh_cases(new)
-        self.project_changed.emit()
-
-    def delete_case(self) -> None:
-        cid = self.case_id()
-        if not cid:
-            return
-        try:
-            self._app.project_service.delete_case(cid)
-        except Exception as e:  # noqa: BLE001
-            self.case_message.setText(describe_error(e))
-            return
-        self.case_message.setText(f"케이스 {cid}를 삭제했습니다(데이터셋 파일은 남습니다)."
-                                  + self._app.project_service.recipe_refs_note())
-        self.refresh_cases()
         self.project_changed.emit()
 
     # ---------------------------------------------------------------- 데이터

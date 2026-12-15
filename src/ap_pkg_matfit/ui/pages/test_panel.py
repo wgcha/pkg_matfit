@@ -147,6 +147,7 @@ class TestPanelFrame(QWidget):
     recipe_confirmed = Signal(str, str)                 # recipe_id, recipe_hash
     pkg_tab_requested = Signal()                        # 단계 표시줄 ① PKG를 누름
     run_submitted = Signal(str)                         # 미리보기 실행을 제출함(실행 감시용)
+    cases_changed = Signal()                            # 케이스를 추가·삭제함(3·4단계 목록 갱신용)
 
     def __init__(self, title: str, description: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -495,17 +496,21 @@ class TestPanelFrame(QWidget):
 
 
 def load_tab_widgets(loads: QWidget) -> tuple[QWidget, QPushButton, QLabel]:
-    """'케이스별 하중' 탭(두 시험 같은 모양): 하중 표(`CaseLoadTable`) + [하중 저장] + 메시지 줄."""
+    """'케이스별 하중' 탭(두 시험 같은 모양): 하중 표(`CaseLoadTable`: [하중 추가]·[하중 삭제]·일괄 편집) +
+    [하중 저장] + 메시지 줄(표의 안내 `notice`도 여기 보인다)."""
     tab = QWidget()
     lay = QVBoxLayout(tab)
     lay.setContentsMargins(0, 8, 0, 0)
     lay.addWidget(loads, 1)
     save = QPushButton("하중 저장")
     save.setEnabled(False)
-    save.setToolTip("바꾼 속도·질량·종료 시간만 케이스에 저장합니다(시험 레시피와 무관, 재확정 불필요).")
+    save.setToolTip("바꾼 속도·질량·종료 시간·Time step만 케이스에 저장합니다(시험 레시피와 무관, 재확정 불필요).")
     msg = QLabel("")
     msg.setWordWrap(True)
     theme.muted(msg)
+    notice = getattr(loads, "notice", None)
+    if notice is not None:
+        notice.connect(lambda text, tone: say(msg, text, tone))
     row = QHBoxLayout()
     row.addWidget(save)
     row.addWidget(msg, 1)

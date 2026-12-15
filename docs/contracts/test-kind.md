@@ -24,6 +24,7 @@
 | `placement`, `elastic_jig`, `impactor` | 굽힘선·스팬 이동 / 지그 탄성 재질 / 충격체 칸 허용 | `validate_case`, `set_jig_materials`, `JigEditor` |
 | `legacy` | 예전 프로젝트용(읽기·실행 그대로, 새 프로젝트·템플릿·[+ 시험]에서 숨김) | `model_tabs()`, 템플릿 검사 |
 | `recipe_link` | 시험 레시피 연결 종류 `"bend"`/`"rig"`/None — `RECIPE_LINKS`의 어댑터를 고른다(§5) | 컴파일러·평가·발행·S9·연결·3번 상태 열·4번 ⚠ |
+| `mass_scaling` | 케이스 하중 키 `dt2ms`(화면 "Time step", *CONTROL_TIMESTEP DT2MS) 허용·덱 반영. 기본 4종 모두 참 | `validate_case`, 케이스별 하중 표 Time step 칸 |
 
 카탈로그 `TEST_KINDS`(등록 순서 = 화면 순서, 첫 설명서 = 기본 시험): `ids()`, `all()`, `get`/`require`, `match`(정확히 → 같은 계열),
 `resolve`(match → 기본 시험), `by_jig_kind`, `model_tabs(include_legacy)`, `model_tab_of`, `input_panel`. 같은 설명서 재등록은 무시,

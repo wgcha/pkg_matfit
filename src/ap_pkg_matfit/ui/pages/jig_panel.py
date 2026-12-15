@@ -190,6 +190,11 @@ class JigTestPanel(TestPanelFrame):
         load_tab, self.load_save_btn, self.load_message = load_tab_widgets(self.jig_editor.loads)
         self.add_tab("loads", load_tab)
         self.load_save_btn.clicked.connect(self.save_loads)
+        # 케이스(하중) 추가·삭제는 이 탭에서(3단계는 데이터 할당만). 새 케이스 시험 = 이 탭의 시험(예전 시험 제외)
+        self.jig_editor.loads.attach(app, tuple(k.test_id for k in ctx.kinds
+                                                if not k.legacy and k.input_panel == "jig" and self._owns(k.test_id)))
+        self.jig_editor.loads.cases_changed.connect(self._load_cases_changed)
+        self._case_ids = tuple(c.case_id for c in self._own_cases())
         self.recipe: RecipeConfirmPanel | None = None
         if self.link_kind is not None:
             self.recipe = RecipeConfirmPanel(app, self.link_kind, self,
@@ -315,6 +320,27 @@ class JigTestPanel(TestPanelFrame):
         if self.recipe is not None:
             self.recipe.refresh_stale()
         self.refresh_steps()
+        self._notify_cases(m.cases)
+
+    def _notify_cases(self, cases: Any) -> None:
+        """이 탭 케이스 목록(ID)이 바뀌었으면 3·4단계에 알린다(`cases_changed`)."""
+        ids = tuple(c.case_id for c in cases if self._owns(c.test_id))
+        if ids != getattr(self, "_case_ids", ids):
+            self._case_ids = ids
+            self.cases_changed.emit()
+        self._case_ids = ids
+
+    def _load_cases_changed(self, case_id: str = "") -> None:
+        """케이스별 하중 탭 [하중 추가]·[하중 삭제] → 위치 조건 표·미리보기 대상·재확정 상태를 다시 읽는다."""
+        try:
+            cases = self._app.project_service.load().cases
+        except Exception:  # noqa: BLE001
+            return
+        if self.conditions is not None:
+            self.conditions.load(cases)
+        self._conditions_changed()
+        if case_id:
+            self.jig_editor.loads.select_case(case_id)
 
     # ---- 변수 도식
     def diagram_key(self, widget: QWidget) -> str | None:

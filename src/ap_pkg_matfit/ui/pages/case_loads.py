@@ -1,0 +1,447 @@
+"""케이스별 하중 표(2. 모델 > 시험 탭 > 케이스별 하중, 두 시험 같은 모양).
+
+케이스(하중 조건) 하나 = 한 행: 속도·질량·종료 시간·Time step(DT2MS)을 고친 뒤 [하중 저장]으로 저장한다.
+케이스 추가·삭제도 여기서 한다(3. 시험 케이스·데이터는 이 목록에 시험 데이터를 할당만 한다).
+
+- [하중 추가]: 고른 행(없으면 첫 행)의 케이스를 `dataclasses.replace`로 복사한다(위치 조건·시험 레시피 연결·조건 참조
+  그대로, 시험 데이터는 비움). 표가 비었으면 시험 종류 설명서(TestKind)의 기본 하중으로 새로 만든다.
+- [하중 삭제]: 고른 행 전부(확인창). 레시피 단계에서도 뺀다(`ProjectService.delete_case`).
+- 일괄 편집: 열을 고르고 값을 넣어 고른 행(없으면 전체)의 칸을 한 번에 바꾼다(저장은 [하중 저장]).
+- Time step = 하중 키 `dt2ms`(*CONTROL_TIMESTEP DT2MS, s). 음수 = mass scaling. 비우면 지정 안 함(굽힘 덱 0,
+  소형충격은 시험기 .k 값 그대로). 시험 레시피와 무관(재확정 불필요).
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import replace
+from typing import Any, Callable
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
+
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.tests import DT2MS_KEY
+from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.pages.test_panel import ask
+
+COLUMNS = ("케이스", "시험", "속도 [mm/s]", "질량 [ton]", "종료 시간 [s]", "Time step [s]")
+COL = {"velocity": 2, "mass": 3, "end_time": 4, DT2MS_KEY: 5}
+BULK_KEYS = (("velocity", "속도 [mm/s]"), ("mass", "질량 [ton]"), ("end_time", "종료 시간 [s]"),
+             (DT2MS_KEY, "Time step [s]"))
+TIMESTEP_TIP = ("Time step(DT2MS, *CONTROL_TIMESTEP) [s]. 음수면 mass scaling: 시간 간격이 |값|×TSSFAC보다 작은 요소에만 "
+                "질량을 더해 그 간격을 지킵니다. 비우면 지정 안 함(굽힘 0 = 끔, 소형충격은 시험기 .k 값 그대로).")
+TIMESTEP_OFF_TIP = "이 시험은 Time step(DT2MS)을 덱에 넣지 않습니다."
+_LOAD_SUFFIX = re.compile(r"_l\d+$")
+
+
+def _num(text: str) -> float:
+    try:
+        return float(text)
+    except ValueError:
+        return float("nan")
+
+
+def _fmt(v: float) -> str:
+    return f"{v:g}"
+
+
+def next_case_id(base: str, taken: set[str]) -> str:
+    """하중 추가 케이스 ID: `<base>_l2`, `_l3` …(base 끝의 `_lN`은 떼고 센다)."""
+    stem = _LOAD_SUFFIX.sub("", base)[:56]
+    n = 2
+    while f"{stem}_l{n}" in taken:
+        n += 1
+    return f"{stem}_l{n}"
+
+
+def _timestep_editable(test_id: str) -> bool:
+    return bool(getattr(TEST_KINDS.get(test_id), "mass_scaling", False))
+
+
+class CaseLoadTable(QWidget):
+    """케이스별 하중 표(속도·질량·종료 시간·Time step 편집). `keep`으로 보일 케이스를 고른다.
+
+    종료 시간은 기본이 자동(시험 데이터 끝점으로 계산)이고, 값을 넣으면 그 값으로 고정한다(`end_time_manual`:
+    데이터 등록·하중 저장·시험 레시피 연결 때 다시 계산하지 않음). 칸을 비우면 자동으로 돌아간다.
+    `attach(app, tests)`를 부르면 [하중 추가]·[하중 삭제]가 보인다(없으면 편집 표만)."""
+    edited = Signal()
+    cases_changed = Signal(str)          # 케이스를 추가·삭제함(인자 = 고를 케이스 ID, 없으면 "")
+    notice = Signal(str, str)            # 안내 한 줄(글, 색: success·warning·danger·neutral)
+    END_TIP_AUTO = "자동: 시험 데이터 끝점으로 계산합니다. 값을 넣으면 그 값으로 고정합니다."
+    END_TIP_MANUAL = "직접 정한 값(데이터 등록·레시피 연결 때 다시 계산하지 않음). 칸을 비우면 자동으로 돌아갑니다."
+
+    def __init__(self, keep: Callable[[Any], bool] = lambda _c: True, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._keep = keep
+        self._loading = False
+        self._app: Any = None
+        self._tests: tuple[str, ...] = ()
+        self.cases: list[Any] = []
+        self._shown: list[dict[int, str]] = []        # 행마다 불러온 글(종료 시간·Time step 변경 판정)
+        self.confirm: Callable[[str], bool] = lambda text: ask(self, "하중(케이스) 삭제", text)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        # ---- 추가·삭제(attach 뒤에만 보인다)
+        self.new_id = QLineEdit()
+        self.new_id.setPlaceholderText("새 케이스 ID (비우면 자동)")
+        self.new_test = QComboBox()
+        self.add_btn = QPushButton("하중 추가")
+        self.add_btn.setToolTip("고른 행의 케이스(위치 조건·시험 레시피 연결)를 복사해 새 하중 케이스를 만듭니다. 시험 데이터는 "
+                                "비어 있으니 3. 시험 케이스·데이터에서 할당하세요. 표가 비었으면 기본 하중으로 만듭니다.")
+        self.delete_btn = QPushButton("하중 삭제")
+        self.delete_btn.setToolTip("고른 행의 케이스를 삭제합니다(여러 행 가능, 레시피 단계에서도 뺍니다).")
+        self.edit_row = QWidget()
+        er = QHBoxLayout(self.edit_row)
+        er.setContentsMargins(0, 0, 0, 0)
+        er.setSpacing(6)
+        er.addWidget(self.new_id, 1)
+        er.addWidget(self.new_test)
+        er.addWidget(self.add_btn)
+        er.addWidget(self.delete_btn)
+        self.edit_row.setVisible(False)
+        # ---- 표
+        self.table = theme.Table(list(COLUMNS), "케이스가 없습니다. [하중 추가]로 만드세요.")
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                   | QAbstractItemView.AnyKeyPressed)
+        head = self.table.horizontalHeaderItem(COL[DT2MS_KEY])
+        if head is not None:
+            head.setToolTip(TIMESTEP_TIP)
+        # ---- 일괄 편집
+        self.bulk_key = QComboBox()
+        for key, label in BULK_KEYS:
+            self.bulk_key.addItem(label, key)
+        self.bulk_value = QLineEdit()
+        self.bulk_value.setPlaceholderText("값 (비우면 자동·지정 안 함)")
+        self.bulk_btn = QPushButton("선택 행에 적용")
+        self.bulk_btn.setToolTip("고른 행(없으면 전체)의 그 열을 이 값으로 바꿉니다. 저장은 [하중 저장]으로 합니다.")
+        bulk = QHBoxLayout()
+        bulk.setSpacing(6)
+        bulk.addWidget(QLabel("일괄 편집"))
+        bulk.addWidget(self.bulk_key)
+        bulk.addWidget(self.bulk_value, 1)
+        bulk.addWidget(self.bulk_btn)
+        hint = QLabel("속도·질량·Time step은 케이스별 하중 조건입니다(시험 레시피와 무관, 재확정 불필요). Time step은 "
+                      "DT2MS로, 음수면 mass scaling이 걸립니다(비우면 굽힘 0, 소형충격은 시험기 .k 값). 종료 시간은 시험 "
+                      "데이터가 있으면 저장할 때 끝점으로 다시 계산합니다(굽힘 δ_end / v, 충격 시험 시간폭 + gap / v0). "
+                      "종료 시간에 값을 넣으면 그 값으로 고정하고, 비우면 자동으로 돌아갑니다.")
+        hint.setWordWrap(True)
+        theme.muted(hint)
+        lay.addWidget(self.edit_row)
+        lay.addWidget(self.table, 1)
+        lay.addLayout(bulk)
+        lay.addWidget(hint)
+        self.table.itemChanged.connect(self._item_changed)
+        self.add_btn.clicked.connect(lambda: self.add_load_case())
+        self.delete_btn.clicked.connect(lambda: self.delete_selected())
+        self.bulk_btn.clicked.connect(lambda: self.bulk_apply())
+
+    # ---------------------------------------------------------------- 연결
+    def attach(self, app: Any, tests: tuple[str, ...]) -> None:
+        """[하중 추가]·[하중 삭제]를 켠다. tests = 새 케이스에 쓸 수 있는 시험 ID(이 탭의 시험, 첫 값이 기본)."""
+        self._app = app
+        self._tests = tuple(tests)
+        self.new_test.clear()
+        for tid in self._tests:
+            k = TEST_KINDS.get(tid)
+            self.new_test.addItem(k.label if k is not None else tid, tid)
+        self.new_test.setVisible(len(self._tests) > 1)
+        self.edit_row.setVisible(bool(self._tests))
+
+    def _item_changed(self, *_a: object) -> None:
+        if not self._loading:
+            self.edited.emit()
+
+    def load(self, cases) -> None:  # noqa: ANN001
+        self._loading = True
+        try:
+            self.cases = [c for c in cases if self._keep(c)]
+            self._shown = []
+            t = self.table
+            t.setRowCount(len(self.cases))
+            for r, c in enumerate(self.cases):
+                ld = dict(c.load)
+                end = f"{ld.get('end_time', 0.0):.4g}"
+                ts = _fmt(ld[DT2MS_KEY]) if DT2MS_KEY in ld else ""
+                self._shown.append({COL["end_time"]: end, COL[DT2MS_KEY]: ts})
+                vals = (c.case_id, c.test_id, _fmt(ld["velocity"]) if "velocity" in ld else "",
+                        _fmt(ld["mass"]) if "mass" in ld else "", end, ts)
+                ts_ok = _timestep_editable(c.test_id)
+                for col, v in enumerate(vals):
+                    it = QTableWidgetItem(v)
+                    if col in (0, 1) or (col == COL["mass"] and "mass" not in ld) \
+                            or (col == COL[DT2MS_KEY] and not ts_ok):
+                        it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                    if col == COL["end_time"]:
+                        manual = bool(getattr(c, "end_time_manual", False))
+                        it.setToolTip(self.END_TIP_MANUAL if manual else self.END_TIP_AUTO)
+                        font = it.font()
+                        font.setBold(manual)
+                        it.setFont(font)
+                    if col == COL[DT2MS_KEY]:
+                        it.setToolTip(TIMESTEP_TIP if ts_ok else TIMESTEP_OFF_TIP)
+                    t.setItem(r, col, it)
+        finally:
+            self._loading = False
+        self.delete_btn.setEnabled(bool(self.cases))
+
+    def sync_cases(self, cases) -> None:  # noqa: ANN001
+        """케이스 목록만 다시 맞춘다(조건 삭제 뒤 등). 남은 케이스에 입력해 둔 하중 글자는 그대로 둔다."""
+        typed: dict[str, dict[int, str]] = {}
+        for r, c in enumerate(self.cases):
+            for col in COL.values():
+                it = self.table.item(r, col)
+                if it is not None:
+                    typed.setdefault(c.case_id, {})[col] = it.text()
+        self.load(cases)
+        self._loading = True
+        try:
+            for r, c in enumerate(self.cases):
+                for col, text in typed.get(c.case_id, {}).items():
+                    it = self.table.item(r, col)
+                    if it is not None and it.text() != text and it.flags() & Qt.ItemIsEditable:
+                        it.setText(text)
+        finally:
+            self._loading = False
+
+    def mark_cell(self, case_id: str, key: str, tooltip: str, color: str | None = None) -> None:
+        """칸에 안내(툴팁·글자색)를 단다. 편집 신호는 내지 않는다."""
+        col = COL[key]
+        self._loading = True
+        try:
+            for r, c in enumerate(self.cases):
+                it = self.table.item(r, col)
+                if c.case_id == case_id and it is not None:
+                    it.setToolTip(tooltip)
+                    if color:
+                        it.setForeground(QColor(color))
+        finally:
+            self._loading = False
+
+    def set_cell(self, case_id: str, key: str, text: str) -> None:
+        col = COL[key]
+        for r, c in enumerate(self.cases):
+            if c.case_id == case_id:
+                self.table.item(r, col).setText(text)
+
+    def _changed_text(self, r: int, col: int) -> str | None:
+        """불러온 글과 다르면 지금 글(앞뒤 공백 제거), 같으면 None."""
+        it = self.table.item(r, col)
+        if it is None or r >= len(self._shown):
+            return None
+        text = it.text().strip()
+        return text if text != self._shown[r].get(col, "") else None
+
+    def changed_cases(self) -> list[Any]:
+        """표에서 속도·질량·종료 시간·Time step을 바꾼 케이스(새 CaseSpec). 종료 시간을 넣으면 `end_time_manual`=True,
+        비우면 False(자동). Time step을 비우면 하중에서 `dt2ms` 키를 뺀다(지정 안 함)."""
+        out = []
+        for r, c in enumerate(self.cases):
+            ld = dict(c.load)
+            new = dict(ld)
+            for key in ("velocity", "mass"):
+                it = self.table.item(r, COL[key])
+                if it is None or (key == "mass" and "mass" not in ld):
+                    continue
+                new[key] = _num(it.text())
+            was = bool(getattr(c, "end_time_manual", False))
+            manual = was
+            text = self._changed_text(r, COL["end_time"])
+            if text is not None:
+                if not text:
+                    manual = False
+                else:
+                    manual = True
+                    new["end_time"] = _num(text)
+            text = self._changed_text(r, COL[DT2MS_KEY])
+            if text is not None:
+                if text:
+                    new[DT2MS_KEY] = _num(text)
+                else:
+                    new.pop(DT2MS_KEY, None)
+            if new != ld or manual != was:
+                out.append(replace(c, load=tuple(sorted(new.items())), end_time_manual=manual))
+        return out
+
+    def apply(self, service) -> list[str]:  # noqa: ANN001 - ProjectService
+        """바뀐 하중만 저장(저장된 최신 케이스 기준). 종료 시간이 자동이고 시험 데이터가 있으면 다시 계산한다."""
+        done: list[str] = []
+        for c in self.changed_cases():
+            ld = dict(c.load)
+            if not ld.get("velocity", 0.0) > 0 or ("mass" in ld and not ld["mass"] > 0):
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"{c.case_id}: 속도·질량은 0보다 큰 숫자여야 합니다.")
+            manual = bool(c.end_time_manual)
+            if manual and not ld.get("end_time", 0.0) > 0:
+                raise MatfitError(ErrorCode.INVALID_INPUT,
+                                  f"{c.case_id}: 종료 시간은 0보다 큰 숫자여야 합니다(비우면 자동).")
+            if DT2MS_KEY in ld and not math.isfinite(ld[DT2MS_KEY]):
+                raise MatfitError(ErrorCode.INVALID_INPUT,
+                                  f"{c.case_id}: Time step은 숫자여야 합니다(음수 = mass scaling, 비우면 지정 안 함).")
+            fresh = service.load().case(c.case_id)
+            if fresh is None:
+                continue                  # 그사이 지운 케이스: 저장할 곳이 없다
+            load = dict(fresh.load)       # 표에서 고친 칸만 덮는다(그사이 다시 계산된 종료 시간 등은 유지)
+            load.update({k: ld[k] for k in ("velocity", "mass") if k in ld})
+            if manual:
+                load["end_time"] = ld["end_time"]
+            if DT2MS_KEY in ld:
+                load[DT2MS_KEY] = ld[DT2MS_KEY]
+            else:
+                load.pop(DT2MS_KEY, None)
+            service.update_case(replace(fresh, load=tuple(sorted(load.items())), end_time_manual=manual))
+            note = f"{c.case_id} 하중"
+            if manual:
+                note += "(종료 시간 직접)"
+            elif fresh.dataset_id:
+                try:
+                    service.apply_auto_end_time(c.case_id)
+                    note += "(종료 시간 재계산)"
+                except MatfitError:
+                    pass                  # 레시피 미연결 등: 종료 시간은 그대로
+            done.append(note)
+        return done
+
+    def select_case(self, case_id: str) -> None:
+        r = next((i for i, c in enumerate(self.cases) if c.case_id == case_id), -1)
+        if r >= 0:
+            self.table.selectRow(r)
+
+    # ---------------------------------------------------------------- 일괄 편집
+    def selected_rows(self) -> list[int]:
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        return [r for r in rows if 0 <= r < len(self.cases)]
+
+    def bulk_apply(self, key: str | None = None, text: str | None = None) -> int:
+        """고른 행(없으면 전체)의 `key` 열을 `text`로 바꾼다(편집 가능한 칸만). 반환 = 바꾼 칸 수."""
+        key = key or str(self.bulk_key.currentData())
+        text = (self.bulk_value.text() if text is None else text).strip()
+        if text:
+            try:
+                float(text)
+            except ValueError:
+                self.notice.emit(f"일괄 편집 값이 숫자가 아닙니다: {text!r}", "danger")
+                return 0
+        col = COL[key]
+        rows = self.selected_rows() or list(range(len(self.cases)))
+        n = 0
+        for r in rows:
+            it = self.table.item(r, col)
+            if it is None or not it.flags() & Qt.ItemIsEditable:
+                continue
+            if it.text() != text:
+                it.setText(text)            # itemChanged → edited
+            n += 1
+        label = dict(BULK_KEYS)[key]
+        if n:
+            self.notice.emit(f"{n}개 행의 {label}을(를) {text or '빈 칸'}(으)로 바꿨습니다 — [하중 저장]으로 저장하세요.",
+                             "warning")
+        else:
+            self.notice.emit(f"{label}을(를) 바꿀 수 있는 행이 없습니다.", "neutral")
+        return n
+
+    # ---------------------------------------------------------------- 추가·삭제
+    def _current(self) -> Any:
+        r = self.table.currentRow()
+        rows = self.selected_rows()
+        if rows:
+            r = rows[0]
+        return self.cases[r] if 0 <= r < len(self.cases) else (self.cases[0] if self.cases else None)
+
+    def _flush(self) -> bool:
+        """추가·삭제 전에 저장 안 한 하중 편집을 저장한다(실패면 False, 안내)."""
+        if not self.changed_cases():
+            return True
+        try:
+            self.apply(self._app.project_service)
+        except Exception as e:  # noqa: BLE001
+            from ap_pkg_matfit.ui.view_models import describe_error
+            self.notice.emit(f"저장 안 한 하중 편집을 먼저 저장하지 못했습니다 — {describe_error(e)}", "danger")
+            return False
+        return True
+
+    def add_load_case(self) -> str | None:
+        """[하중 추가]: 새 케이스 ID(비우면 자동)로 케이스를 만든다. 반환 = 새 케이스 ID(실패면 None)."""
+        if self._app is None or not self._tests:
+            return None
+        from ap_pkg_matfit.ui.view_models import describe_error
+        if not self._flush():
+            return None
+        svc = self._app.project_service
+        test = str(self.new_test.currentData() or self._tests[0])
+        src = self._current()
+        try:
+            m = svc.load()
+            taken = {c.case_id for c in m.cases}
+            if src is not None and src.test_id == test:
+                cid = self.new_id.text().strip() or next_case_id(src.case_id, taken)
+                # 위치 조건·지그·시험 레시피 연결·조건 참조는 그대로(replace), 시험 데이터만 비운다
+                case = replace(src, case_id=cid, dataset_id=None)
+            else:
+                kind = TEST_KINDS.require(test)
+                cid = self.new_id.text().strip() or next_case_id(f"{kind.family}_case", taken)
+                spec = m.specimens[0].specimen_id if m.specimens else "spec_a"
+                links = getattr(self._app, "recipe_links", None)
+                try:
+                    side = links.new_case_orientation(test) if links is not None else "front"
+                except Exception:  # noqa: BLE001 - 기본값으로 진행
+                    side = "front"
+                case = CaseSpec(cid, spec, test, kind.default_jig, side, None, "fit",  # type: ignore[arg-type]
+                                kind.load_defaults)
+            svc.add_case(case, join_stages=True)
+            note = getattr(svc, "recipe_joins_note", lambda: "")()
+            links = getattr(self._app, "recipe_links", None)
+            linked = bool(getattr(case, "bend_recipe_id", None) or getattr(case, "test_recipe_id", None))
+            if links is not None and not linked:
+                note += links.autolink_new_case(cid)
+        except Exception as e:  # noqa: BLE001
+            self.notice.emit(describe_error(e), "danger")
+            return None
+        self.new_id.clear()
+        self.sync_cases(svc.load().cases)
+        self.select_case(cid)
+        self.notice.emit(f"하중 추가: {cid} — 속도·종료 시간·Time step을 고친 뒤 [하중 저장], 시험 데이터는 "
+                         f"3. 시험 케이스·데이터에서 할당하세요.{note}", "success")
+        self.cases_changed.emit(cid)
+        return cid
+
+    def delete_selected(self) -> list[str]:
+        """[하중 삭제]: 고른 행의 케이스를 지운다(확인창). 반환 = 지운 케이스 ID."""
+        if self._app is None:
+            return []
+        from ap_pkg_matfit.ui.view_models import describe_error
+        ids = [self.cases[r].case_id for r in self.selected_rows()]
+        if not ids:
+            cur = self.table.currentRow()
+            ids = [self.cases[cur].case_id] if 0 <= cur < len(self.cases) else []
+        if not ids:
+            self.notice.emit("삭제할 행을 고르세요.", "neutral")
+            return []
+        if not self.confirm(f"케이스 {', '.join(ids)}을(를) 삭제할까요? 이 케이스를 쓰는 레시피 단계에서도 함께 뺍니다"
+                            "(시험 데이터 파일은 남습니다)."):
+            return []
+        svc = self._app.project_service
+        done: list[str] = []
+        notes: list[str] = []
+        try:
+            for cid in ids:
+                svc.delete_case(cid)
+                done.append(cid)
+                notes.append(getattr(svc, "recipe_refs_note", lambda: "")())
+        except Exception as e:  # noqa: BLE001
+            self.notice.emit(describe_error(e), "danger")
+        finally:
+            if done:
+                self.sync_cases(svc.load().cases)
+        if done:
+            self.notice.emit(f"삭제: {', '.join(done)}." + "".join(n for n in notes if n), "neutral")
+            self.cases_changed.emit("")
+        return done
+
+
+__all__ = ["CaseLoadTable", "COLUMNS", "COL", "BULK_KEYS", "TIMESTEP_TIP", "next_case_id"]
