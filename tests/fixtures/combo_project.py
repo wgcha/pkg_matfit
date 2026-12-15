@@ -99,6 +99,15 @@ def make_combo_project(tmp_path: Path, *, cases: bool = True, chit: bool = False
     return fx
 
 
+def add_chit_method(app: App, method_id: str, side: str, load_type: str = "compression",
+                    pkgs: tuple[str, ...] = ("pkg_a", "pkg_b")) -> None:
+    """대역 시험기로 CHIT 방법을 하나 더 저장한다(`make_combo_project(chit=True)` 뒤)."""
+    rig_svc = app.rig_recipes
+    assert rig_svc is not None and app.recipe_links is not None
+    app.recipe_links.save_method("rig", rig_svc.new_method(method_id, pt.CHIT_RIG_ID, load_type, side,
+                                                           applies_to=pkgs))
+
+
 def thicker(app: App, package_id: str, factor: float = 1.5) -> PackageSpec:
     """PKG 두 번째 층을 두껍게 저장한다(형상 변경 → 그 PKG 행만 재확정 필요). 예전 PKG를 돌려준다."""
     ps = app.project_service
@@ -110,4 +119,4 @@ def thicker(app: App, package_id: str, factor: float = 1.5) -> PackageSpec:
 
 
 __all__ = ["BEND_CASES", "BEND_METHOD", "CHIT_METHOD_ID", "ComboProject", "PKG_A", "PKG_B", "RECIPE_PATH",
-           "make_combo_project", "thicker"]
+           "add_chit_method", "make_combo_project", "thicker"]

@@ -164,25 +164,28 @@ def test_timestep_rejects_text(make_window, project):
 
 
 def test_chit_add_load_case_from_template_links_and_joins_stage(make_window, tmp_path):
-    """CHIT 템플릿(케이스 없음): 소형충격 탭 [하중 추가] → 확정 레시피 방향·연결, 피팅 단계, 3단계 목록."""
+    """CHIT 템플릿(케이스 없음) + 확정한 CHIT 방법: 소형충격 탭 [하중 추가](조건 = 방법, PKG) → 그 조합에 연결, 방법
+    방향, 피팅 단계, 3단계 목록."""
     from ap_pkg_matfit.application import project_templates as pt
-    from tests.fixtures.chit_project import RECIPE_PATH, ChitProject
+    from tests.fixtures.chit_project import RECIPE_PATH, ChitProject, confirm_chit_method
     from tests.fixtures.make_project import FakeClock, Sleeper
 
     fx = ChitProject(tmp_path / "chit_ui", RECIPE_PATH, FakeClock(), Sleeper())
     app = fx.app()
     m = pt.create_project(app.project_service, "chit_impact", "chit_demo", "CHIT demo", profile="mock_test")
     assert m.cases == ()
+    assert confirm_chit_method(app) == ("pop_rear--pkg_pop",)
     win = make_window(app)
     chit, data = win.pages["model"].chit, win.pages["data"]
     loads = chit.loads
     assert loads.edit_row.isVisibleTo(loads) and not loads.new_test.isVisibleTo(loads)           # 시험 하나 = 콤보 숨김
+    assert (loads.new_cond.currentData(), loads.new_pkg.currentData()) == ("pop_rear", "pkg_pop")
     loads.new_id.setText("cond_a")
     assert loads.add_load_case() == "cond_a"
     msg = chit.load_message.text()
-    assert "피팅 단계에도 넣었습니다" in msg and pt.CHIT_RECIPE_ID in msg
+    assert "pop_rear--pkg_pop" in msg and "연결" in msg, msg
     case = app.project_service.load().case("cond_a")
-    assert case.orientation == "rear" and case.test_recipe_id == pt.CHIT_RECIPE_ID
+    assert case.orientation == "rear" and case.test_recipe_id == "pop_rear--pkg_pop" and case.condition_id == "pop_rear"
     assert _data_ids(data) == ["cond_a"]
     stage = win.pages["stage"]
     stage.picker.set_path(fx.recipe_path)

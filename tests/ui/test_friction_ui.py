@@ -7,7 +7,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from ap_pkg_matfit.ui.pages.friction_box import SAME_TEXT, FrictionBox, OptionalCoefSpin
-from tests.fixtures.chit_project import make_chit_project
 
 BEND = "bending.3point@1"
 
@@ -219,42 +218,50 @@ def test_bend_friction_keys_save_reload_and_reconfirm(make_window, tmp_path):
 
 # ---------------------------------------------------------------- 소형충격: 지그·치수 탭 키 입력 → 초안 저장 → 다시 읽기 + 재확정
 
-def test_chit_friction_keys_save_reload_and_reconfirm(qapp, tmp_path, pump):
+def _combo_chit(tmp_path, confirm: bool = True):
+    """방법만으로 만든 프로젝트의 CHIT 방법 chit_rear(× pkg_a·pkg_b, 확정) → 소형충격 패널(1280×720) 지그·치수 탭."""
     from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
-    from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
-    from tests.fixtures.chit_project import link_summary_rig
+    from tests.fixtures.combo_project import CHIT_METHOD_ID, make_combo_project
 
-    app = make_chit_project(tmp_path, datasets=False).app()
-    r = link_summary_rig(app)
+    app = make_combo_project(tmp_path, cases=False, chit=True).app()
+    if confirm:
+        assert all(r.error is None for r in app.recipe_links.confirm_combos("rig", CHIT_METHOD_ID, ["pkg_a", "pkg_b"]))
     panel = ChitPanel(app)
     panel.resize(1280, 720)
     panel.show()
+    panel.show_tab("jig")
+    return app, panel
+
+
+def test_chit_friction_keys_save_reload_and_reconfirm(qapp, tmp_path, pump):
+    from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
+
+    app, panel = _combo_chit(tmp_path)
+    states = lambda: {s.state for s in app.recipe_links.combo_table("rig")}  # noqa: E731
     try:
-        panel.reload()
-        panel.select_recipe(r.recipe_id)
-        panel.show_tab("jig")
         box = panel.friction
         assert box.isVisible() and box.values() == (0.0, None, 0.0)
-        assert "확정됨" in panel.state_badge.text() and panel.steps.states == [DONE, DONE, DONE]
+        assert panel.state_badge.text() == "확정됨 · 2/2" and panel.steps.states == [DONE, DONE, DONE]
         _type(box.fs_spin, "0.3")
-        assert panel.state_badge.text() == "미확정 변경" and panel.confirm_btn.isEnabled()
-        assert panel.steps.states[1:] == [REDO, REDO]
+        assert panel.state_badge.text() == "미저장" and panel.steps.states[0] == REDO
         _type(box.fd_spin, "0.2")
         assert box.dc_spin.isEnabled() and "DC = 0" in _msg(box)
         _type(box.dc_spin, "0.01")
         assert box.message.isHidden()
-        assert panel.generate()                                    # [미리보기]가 초안을 저장한다
+        assert panel.generate()                                    # [미리보기]가 방법을 먼저 저장한다
         _idle(panel, pump)
-        co = app.rig_recipes.draft(r.recipe_id).chit.contacts
+        co = app.recipe_links.service("rig").method("chit_rear").chit.contacts
         assert (co.friction, co.friction_dynamic, co.friction_decay) == (0.3, 0.2, 0.01)
+        assert states() == {"재확정 필요"} and panel.state_badge.text() == "재확정 필요"
 
-        panel.reload()                                             # 다시 읽기: 저장 값이 칸에 그대로
-        panel.select_recipe(r.recipe_id)
-        assert panel.friction.values() == (0.3, 0.2, 0.01) and panel.state_badge.text() == "미확정 변경"
-        _type(panel.friction.fs_spin, "0")                         # 확정 값(0 · 비움 · 0)으로 되돌리면 확정됨
+        panel.reload_project()                                     # 다시 읽기: 저장 값이 칸에 그대로
+        assert panel.friction.values() == (0.3, 0.2, 0.01) and not panel.unsaved
+        _type(panel.friction.fs_spin, "0")                         # 확정 값(0 · 비움 · 0)으로 되돌려 저장하면 확정
         _type(panel.friction.fd_spin, "")
-        assert panel.friction.values() == (0.0, None, 0.0)
-        assert "확정됨" in panel.state_badge.text()
+        assert panel.friction.values() == (0.0, None, 0.0) and panel.state_badge.text() == "미저장"
+        assert panel.flush("시험")
+        panel.reload_project()
+        assert states() == {"확정"} and panel.state_badge.text() == "확정됨 · 2/2"
     finally:
         panel.wait()
         panel.close()
@@ -288,19 +295,18 @@ def test_bend_friction_fields_align_with_jig_fields_and_reachable(make_window, t
 def test_chit_jig_tab_overflow_not_wider_than_main(make_window, tmp_path, pump):
     """1280×720 소형충격 지그·치수 탭의 가로 넘침이 main(eaad06a, 마찰 묶음 전)보다 크지 않다: 마찰 묶음은 세 열 아래
     전체 폭이라 열 폭(팁 칸 위치)을 바꾸지 않는다."""
-    from tests.fixtures.chit_project import link_summary_rig
+    from tests.fixtures.combo_project import CHIT_METHOD_ID, make_combo_project
 
     base_overflow = 137     # main eaad06a에서 같은 장면(창 1280×720, 레시피 선택)으로 한 번 잰 가로 스크롤 최댓값(px)
-    app = make_chit_project(tmp_path, datasets=False).app()
-    r = link_summary_rig(app)
+    app = make_combo_project(tmp_path, cases=False, chit=True).app()
+    app.project_service.enable_test("impact")
     win = make_window(app)
     win.resize(1280, 720)
     mp = win.pages["model"]
     win.tabs.setCurrentWidget(mp)
     mp.sub_tabs.setCurrentIndex(mp.impact_tab_index)
     ch = mp.chit
-    ch.reload()
-    ch.select_recipe(r.recipe_id)
+    assert ch.method_id == CHIT_METHOD_ID
     ch.show_tab("jig")
     _idle(ch, pump)
     hbar = ch.jig_scroll.horizontalScrollBar()
@@ -363,27 +369,21 @@ def test_bend_mu_d_equal_mu_s_and_friction_saved_only_when_edited(make_window, t
 
 
 def test_chit_mu_d_equal_mu_s_keeps_confirmed(qapp, tmp_path, pump):
-    from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
-    from tests.fixtures.chit_project import link_summary_rig
+    from ap_pkg_matfit.application.rig_recipes import method_path
 
-    app = make_chit_project(tmp_path, datasets=False).app()
-    r = link_summary_rig(app)
-    panel = ChitPanel(app)
-    panel.resize(1280, 720)
-    panel.show()
+    app, panel = _combo_chit(tmp_path)
     try:
-        panel.reload()
-        panel.select_recipe(r.recipe_id)
-        panel.show_tab("jig")
         assert "확정됨" in panel.state_badge.text()
         _type(panel.friction.fd_spin, "0")                         # μs(0)와 같은 μd → 비움 = 확정 값 그대로
         assert panel.friction.values() == (0.0, None, 0.0) and "확정됨" in panel.state_badge.text()
+        assert not panel.unsaved
         assert panel.generate()
         _idle(panel, pump)
-        co = app.rig_recipes.draft(r.recipe_id).chit.contacts
+        co = app.recipe_links.service("rig").method("chit_rear").chit.contacts
         assert co.friction_dynamic is None
-        raw = (app.project_root / "test_recipes" / r.recipe_id / "draft.json").read_text(encoding="utf-8")
+        raw = (app.project_root / method_path("chit_rear")).read_text(encoding="utf-8")
         assert "friction_dynamic" not in raw
+        assert {s.state for s in app.recipe_links.combo_table("rig")} == {"확정"}
     finally:
         panel.wait()
         panel.close()

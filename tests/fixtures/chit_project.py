@@ -92,8 +92,20 @@ def link_summary_rig(app: App, recipe_id: str = "chit_sum") -> RigRecipe:
     return r
 
 
+def confirm_chit_method(app: App, method_id: str = "pop_rear", load_type: str = "compression",
+                        side: str = "rear", packages: tuple[str, ...] = ("pkg_pop",)) -> tuple[str, ...]:
+    """대역 시험기로 CHIT 방법(시험 레시피)을 저장하고 적용 PKG 조합을 확정한다(단계 18). 확정 조합 ID들을 돌려준다."""
+    assert app.rig_recipes is not None and app.recipe_links is not None
+    links = app.recipe_links
+    links.save_method("rig", app.rig_recipes.new_method(method_id, pt.CHIT_RIG_ID, load_type, side,
+                                                        applies_to=packages))
+    res = links.confirm_combos("rig", method_id, list(packages))
+    assert all(r.error is None for r in res), [r.error for r in res]
+    return tuple(r.combo_id for r in res)
+
+
 __all__ = ["ChitProject", "make_chit_project", "register_truth", "chit_truth_curve", "link_summary_rig",
-           "RECIPE_PATH", "TRUE_PARAMS", "SUMMARY_RIG", "replace"]
+           "confirm_chit_method", "RECIPE_PATH", "TRUE_PARAMS", "SUMMARY_RIG", "replace"]
 
 
 # 시험기 파일 안에 PCB·지그·팁이 함께 있는 경우(시험기 PCB 사용, 남은 시험품 진단 등)를 시험하는 10파트 덱.

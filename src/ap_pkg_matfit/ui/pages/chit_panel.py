@@ -1,57 +1,65 @@
-"""소형충격(CHIT) 서브탭("2. 모델" 안)과 최적화 계획 탭의 케이스 ↔ 시험 레시피 연결 표.
+"""소형충격(CHIT) 서브탭("2. 모델" 안): 시험 레시피(방법)·조합 화면(단계 18 E2, 계약 docs/contracts/
+stage18e-recipe-split-ui.md §2).
 
 화면은 2단계 공통 틀(`test_panel.TestPanelFrame`: 단계 표시줄·시험 레시피 줄·하위 탭 순서·버튼·배지·3D·메쉬 검사)
-위에 소형충격 칸만 채운다: 시험기(가져오기·파트 역할·인터페이스) → 위치 조건(하중 조건·전면/후면·타점, [조건 추가])
-→ 지그·치수(패키지·받침판/지지·PCB·팁·메쉬) → 케이스별 하중 → 확정 목록. 위치 조건·지그·치수 탭 아래 = 변수 도식
-(공통 틀 `set_diagram`, 칸을 누르면 그 변수를 빨간 치수선으로).
+위에 소형충격 칸만 채운다. 위 줄: [방법 ▾ "chit_rear · 확정 1/2"] [새 ID] [새로 만들기] [복사] [삭제].
+하위 탭: 시험기(가져오기·파트 역할·인터페이스, 둘 다 바꾸면 바로 저장) → 위치 조건(조건 1개 = 방법 1개: 하중 조건·방향·
+타점, [타점 적용]·[조건 추가] = `copy_method` 후 타점 적용·저장) → 지그·치수(받침판/지지·PCB·팁·메쉬·마찰 = 방법 값)
+→ 케이스별 하중(조건 = 방법 ID, PKG = 그 방법 적용 PKG) → 적용 PKG(☑ 바꾸면 바로 저장) → 조합 현황(행 PKG × 열 방법).
+위치 조건·지그·치수 탭 아래 = 변수 도식(공통 틀 `set_diagram`, 칸을 누르면 그 변수를 빨간 치수선으로).
 
-흐름: 시험기 .k 가져오기(또는 대역 시험기) → 파트 역할(고정/대체/제외)·인터페이스(둘 다 바꾸면 바로 저장) →
-[새 시험 레시피] → 위치 조건·지그·치수 칸 → [미리보기](3D: 고정 시험기 회색 + 생성 파트 색,
-검사) → [시험 레시피 확정](불변 스냅샷; 미리보기가 최신이 아니면 생성·검사부터 하고, 검사 실패면 확정하지 않음).
+저장 규칙: CHIT 폼(위치 조건·지그·치수·마찰)은 [미리보기]·[시험 레시피 확정]·방법 전환·다시 읽기 때 저장한다(그 전엔
+배지 "미저장"). 저장은 `RecipeLinkService.save_method("rig", m)`로만 하고, 화면 값 = 폼 값 + 지금 시험기 설정
+(`current_method`: 역할을 바꾸면 시험기 PCB 사용 여부도 따라간다, 2단계 예전 초안 규칙).
+[미리보기] = PKG 탭 저장 → 폼 저장 → 적용 PKG마다 `generate_combo` + 진단(공통 `run_task`, 배경 작업). 결과는 이번 세션
+동안 (방법, PKG)별로 두고, 적용 PKG 표 행을 고르면 오른쪽 3D·메쉬 검사가 그 조합을 보인다.
+[시험 레시피 확정] = 이 방법 적용 PKG 중 확정이 아닌 조합에 `confirm_combos`(미리보기 없이 눌러도 된다: 백엔드가 검사).
 
-UI는 `App.rigs`(RigService)·`App.rig_recipes`(RigRecipeService)·`ProjectService.link_rig_recipe`만 부른다.
-폼 ↔ 초안 변환·즉시 검사는 `ui/chit_model.py`(Qt 비의존). 생성(~0.5 s)·확정(model.k 쓰기)·가져오기는
-`BackgroundTask`(QThread)로 돌리고 진행 표시를 띄운다.
+UI는 `App.rigs`(RigService)·`App.recipe_links`(조합 조회·확정·케이스, 방법 저장)·`recipe_links.service("rig")`(방법
+만들기·복사·지우기·미리보기)만 부른다. 폼 ↔ 방법 변환·즉시 검사는 `ui/chit_model.py`, 단계·배지·'변경됨' 계산은
+`ui/combo_model.py`(둘 다 Qt 비의존).
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QPushButton, QScrollArea,
                                QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.application.recipe_combos import check_method_id, combo_id
 from ap_pkg_matfit.application.rig_recipes import snapshot_dir
 from ap_pkg_matfit.application.rig_service import section_force
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
-from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
-from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
-from ap_pkg_matfit.ui import _files, chit_model as cm, theme
+from ap_pkg_matfit.ui import _files, chit_model as cm, combo_model as km, theme
 from ap_pkg_matfit.ui._app import AppLike
-from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.chit_diagram import ChitDiagram
 from ap_pkg_matfit.ui.mesh_view import ROLE_COLORS
+from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable
+from ap_pkg_matfit.ui.pages.combo_tabs import AppliesTable, ComboMatrix
 from ap_pkg_matfit.ui.pages.friction_box import FrictionBox
-from ap_pkg_matfit.ui.pages.model_editors import CaseLoadTable
-from ap_pkg_matfit.ui.pages.recipe_confirm import RecipeConfirmList, time_text
-from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
+from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, REDO
 from ap_pkg_matfit.ui.pages.test_panel import (FIELD_WIDTH, SIDE_NAMES, CheckRow, PanelContext, TestPanelFrame, ask,
-                                               fmt_value, load_tab_widgets, pkg_step_or_todo, say, stale_notice)
+                                               fmt_value, load_tab_widgets, pkg_step_or_todo, say)
 from ap_pkg_matfit.ui.view_models import describe_error
 
 STANDIN_ID = "chit_standin"
+KIND = cm.RIG_LINK_KIND                 # 이 패널이 다루는 시험 레시피 연결 종류("rig")
 PART_COLUMNS = ("PID", "이름", "요소", "절점", "외곽 상자(bbox) [mm]", "출처", "역할")
 C_ROLE = len(PART_COLUMNS) - 1
 # 칸 묶음 → 열(지그·위치 | PCB | 팁·메쉬). 지지/받침판은 하중 조건에 맞는 것만 보인다.
 _GROUP_COLUMN = {"supports": 0, "plate": 0, "placement": 0, "pcb": 1, "tip": 2, "mesh": 2}
 AUTOSAVE_MS = 400              # 인터페이스 값 변경 → 자동 저장까지 지연(연달아 바꿀 때 한 번만 저장)
-DESCRIPTION = ("시험기 .k는 그대로 두고 팁·지그·PCB·패키지 위치만 정해 [미리보기]로 검사한 뒤 "
-               "[시험 레시피 확정]으로 고정합니다.")
+DESCRIPTION = ("시험기 .k는 그대로 두고 팁·지그·PCB 위치(시험 레시피)를 정한 뒤 적용 PKG마다 [미리보기]로 검사하고 "
+               "[시험 레시피 확정]으로 조합을 확정합니다.")
+ID_TIP = "영문 소문자·숫자·_·-, 40자 이내, '--'·앞뒤 '-' 금지(비우면 자동)"
 DROP_TAB = "고정 파일(rig_fixed) 제외·삭제"
 
 
@@ -60,27 +68,58 @@ def link_key(recipe_id: str, recipe_hash: str) -> str:
     return f"{recipe_id}|{recipe_hash}"
 
 
+@dataclass(frozen=True)
+class ComboPreview:
+    """CHIT 조합 미리보기 하나(이번 세션): 적용 PKG 표 글(`summary`), 만들었으면 ChitPreview·3D 배열·실패 위치.
+    입력 오류로 못 만들었으면 preview 없음(summary의 error)."""
+    package_id: str
+    summary: km.PackagePreview
+    preview: Any = None
+    arrays: Any = None
+    scene: Any = None
+    issues: tuple[Any, ...] = ()
+
+
 class ChitPanel(TestPanelFrame):
-    """소형충격(CHIT) 서브탭: 공통 틀(`TestPanelFrame`)의 칸을 시험기·위치 조건(타점)·지그·PCB·팁·하중·확정 목록으로 채운다."""
+    """소형충격(CHIT) 서브탭: 공통 틀(`TestPanelFrame`)을 시험기·위치 조건(타점)·지그·PCB·팁·하중·적용 PKG·조합 현황으로
+    채운다(방법·조합 화면)."""
 
     def __init__(self, app: AppLike, ctx: PanelContext | None = None, parent: QWidget | None = None) -> None:
-        super().__init__(ctx.label if ctx is not None and ctx.label else "소형충격", DESCRIPTION, parent)
+        super().__init__(ctx.label if ctx is not None and ctx.label else "소형충격", DESCRIPTION, parent,
+                         titles=COMBO_TITLES)
         self._app = app
         self._ctx = ctx
         self.rigs = getattr(app, "rigs", None)
-        self.recipes = getattr(app, "rig_recipes", None)
-        self._task: BackgroundTask | None = None
-        self._pending: tuple[str, Callable[[object], None]] = ("", lambda _r: None)
-        self._draft: Any = None                # 현재 초안(RigRecipeDraft)
+        self.links = getattr(app, "recipe_links", None)
+        try:
+            self.svc: Any = self.links.service(KIND) if self.links is not None else None
+        except Exception:  # noqa: BLE001 - 연결 종류 없음
+            self.svc = None
+        self.recipes = self.svc                 # 시험 레시피(방법·조합) 서비스(RigRecipeService)
+        self.tests = tuple(k.test_id for k in (ctx.kinds if ctx is not None and ctx.kinds else TEST_KINDS.all())
+                           if not k.legacy and k.input_panel == "chit")
+        self._method_id: str | None = None
+        self._methods: dict[str, Any] = {}             # 방법 ID → 저장된 방법(읽을 수 없으면 빠짐)
+        self._statuses: tuple[Any, ...] = ()           # 이 연결 종류의 조합 표(combo_table)
+        self._issues_by: tuple[Any, ...] = ()          # 지금 방법 method_issues
+        self._cases: tuple[Any, ...] = ()
+        self._packages: tuple[Any, ...] = ()
+        self._previews: dict[tuple[str, str], ComboPreview] = {}
+        self._shown_pkg: str | None = None
+        self._saved_values: dict[str, Any] | None = None   # 폼을 저장본에서 채운 직후 값(미저장 판정)
+        self._loads_touched = False
         self._rig_pcb_hint = 0                 # 현재 시험기 역할에서 쓸 시험기 PCB(0 = 지그·PCB 생성)
-        self._preview: Any = None               # 마지막 ChitPreview
-        self._preview_values: dict[str, Any] | None = None
-        self._confirmed: Any = None             # 현재 레시피의 최신 확정(RigRecipe)
-        self._confirmed_values: dict[str, Any] | None = None
-        self._pkg_hashes: dict[str, str] = {}   # 지금 프로젝트 PKG 형상 해시(reload_packages가 채움)
-        self._preview_pkg: str | None = None    # 미리보기를 만들 때의 PKG 형상 해시
-        self._stale_cases: tuple[str, ...] = ()  # PKG가 바뀐 확정본에 연결된 chit 케이스
         self._loading = False
+        self.confirm_delete = lambda text: ask(self, "시험 레시피 삭제", text)
+
+        # ---------------------------------------------------------- 시험 레시피 줄
+        self.show_method_buttons()
+        self.new_id_edit.setToolTip(ID_TIP)
+        self.new_btn.setToolTip("시험기 탭의 시험기·위치 조건 탭의 하중 조건·방향으로 새 시험 레시피를 만듭니다(대체 파트 "
+                                "치수로 채움, 프로젝트 PKG 전부 적용).")
+        self.copy_btn.setToolTip("지금 시험 레시피를 새 ID로 복사합니다(비우면 <ID>_t2 …).")
+        self.delete_btn.setToolTip("지금 시험 레시피를 지웁니다(쓰는 케이스가 있으면 거절).")
+        self.recipe_combo.setToolTip("시험 레시피(시험 방법, 조건 1개) · 적용 PKG 중 확정한 조합 수")
 
         # ---------------------------------------------------------- 시험기
         self.rig_combo = QComboBox()
@@ -113,7 +152,6 @@ class ChitPanel(TestPanelFrame):
         self._iface_timer.setSingleShot(True)
         self._iface_timer.setInterval(AUTOSAVE_MS)
         self._iface_timer.timeout.connect(self._flush_interface)
-        self._confirm_after = False             # [시험 레시피 확정]이 먼저 미리보기를 만드는 중
         self.issue_table = theme.Table(["위치", "내용"], "판독 경고가 없습니다.")
         self.drop_table = theme.Table(["종류", "ID", "사유"], "시험 레시피를 확정하면 시험기 고정 파일(rig_fixed.k)의 "
                                                             "제외·삭제 보고가 표시됩니다.")
@@ -168,16 +206,13 @@ class ChitPanel(TestPanelFrame):
         rsplit.setSizes([330, 150])
         rl.addWidget(rsplit, 1)
 
-        # ---------------------------------------------------------- 위치 조건: 하중 조건·방향·타점
-        self.new_btn.setToolTip("현재 시험기·하중 조건으로 새 시험 레시피 초안을 만듭니다(대체 파트 치수로 채움).")
+        # ---------------------------------------------------------- 위치 조건: 하중 조건·방향·타점(조건 1개 = 방법 1개)
         self.load_combo = QComboBox()
         for k, v in cm.LOAD_LABELS.items():
             self.load_combo.addItem(v, k)
         self.side_combo = QComboBox()
         for k, v in cm.SIDE_LABELS.items():
             self.side_combo.addItem(v, k)
-        self.package_combo = QComboBox()        # 단계 9: 시험 레시피 패키지(적층·가져온 모델)
-        self.package_combo.setToolTip("시험 레시피가 쓰는 패키지. 가져온 모델(.k)은 2. 모델 > PKG 탭에서 만듭니다.")
         self.rot_combo = QComboBox()
         self.rot_combo.addItem("0°", 0)
         self.rot_combo.addItem("90°", 90)
@@ -200,14 +235,11 @@ class ChitPanel(TestPanelFrame):
         for sp in (self.point_a, self.point_b):
             sp.setFixedWidth(FIELD_WIDTH)
         self.point_apply_btn = QPushButton("타점 적용")
-        self.point_apply_btn.setToolTip("시험기와 팁은 그대로 두고 지그·PCB·패키지를 옮겨 팁이 이 위치를 치게 합니다.")
+        self.point_apply_btn.setToolTip("시험기와 팁은 그대로 두고 지그·PCB·패키지를 옮겨 팁이 이 위치를 치게 합니다"
+                                        "(저장은 [미리보기]·[시험 레시피 확정] 때).")
         self.point_new_btn = QPushButton("조건 추가")
-        self.point_new_btn.setToolTip("현재 초안을 복사해 새 시험 레시피(조건)를 만들고 위 타점을 적용합니다. "
-                                      "확정할 때 확정 목록 탭에서 체크한 같은 방향 케이스에 연결합니다.")
-        self.point_del_btn = QPushButton("조건 삭제")
-        self.point_del_btn.setToolTip("고른 시험 레시피(조건)를 지웁니다: 미확정 초안은 바로, 확정본은 연결된 케이스가 "
-                                      "없을 때만 지웁니다.")
-        self.confirm_delete: Callable[[str], bool] = lambda text: ask(self, "위치 조건 삭제", text)
+        self.point_new_btn.setToolTip("지금 시험 레시피를 복사해(새 ID 칸, 비우면 <ID>_t2 …) 새 조건(시험 레시피)을 만들고 "
+                                      "위 타점을 적용해 저장합니다. 조건 삭제는 위 줄 [삭제].")
         cond_tab = QWidget()
         cdl = QVBoxLayout(cond_tab)
         cdl.setContentsMargins(0, 8, 0, 0)
@@ -234,15 +266,13 @@ class ChitPanel(TestPanelFrame):
         cdl.addStretch(1)
         crow2 = QHBoxLayout()                   # 조건 버튼 줄(3점굽힘 위치 조건과 같은 자리·같은 이름)
         crow2.addWidget(self.point_new_btn)
-        crow2.addWidget(self.point_del_btn)
         crow2.addStretch(1)
         cdl.addLayout(crow2)
         self.point_apply_btn.clicked.connect(lambda: self.apply_impact_point(self.point_a.value(), self.point_b.value()))
         self.point_new_btn.clicked.connect(lambda: self.add_impact_condition(self.point_a.value(),
                                                                              self.point_b.value()))
-        self.point_del_btn.clicked.connect(lambda: self.delete_condition())
 
-        # ---------------------------------------------------------- 지그·치수: 패키지·지그·PCB·팁·메쉬
+        # ---------------------------------------------------------- 지그·치수: 지그·PCB·팁·메쉬·마찰(= 방법 값)
         self.spins: dict[str, QDoubleSpinBox | QSpinBox] = {}
         self.groups: dict[str, QGroupBox] = {}
         grid = QGridLayout()                    # 1행: 세 열(지그·PCB·팁·메쉬), 2행: 마찰 묶음(앞 두 열 폭)
@@ -282,24 +312,20 @@ class ChitPanel(TestPanelFrame):
                 form.addRow(self.tip_mesh_label)
             self.groups[gk] = box
             cols[_GROUP_COLUMN[gk]].addWidget(box)
-        # 지그↔시편 마찰(단계 18 D2, 초안 chit.contacts): 팁↔대상·비접합 층·후면 홈·PCB↔고정구(automatic) 접촉.
+        # 지그↔시편 마찰(단계 18 D2, 방법 chit.contacts): 팁↔대상·비접합 층·후면 홈·PCB↔고정구(automatic) 접촉.
         # 세 열 아래, 앞 두 열 폭 묶음: 열 안에 두면 그 열이 넓어져 1280×720에서 팁 칸이 가로로 더 밀려나고, 세 열 전체
-        # 폭이면 가로 넘침(main부터 있음) 속으로 칸 아래 글 끝이 숨는다
+        # 폭이면 가로 넘침 속으로 칸 아래 글 끝이 숨는다
         self.friction = FrictionBox()
         self.friction.edited.connect(self._form_changed)
         grid.addWidget(self.friction, 1, 0, 1, 2)
         for c in cols:
             c.addStretch(1)
-        for c in (self.load_combo, self.side_combo, self.rot_combo, self.tip_mat_combo, self.package_combo):
+        for c in (self.load_combo, self.side_combo, self.rot_combo, self.tip_mat_combo):
             c.currentIndexChanged.connect(self._form_changed)
         self.pocket_check.toggled.connect(self._form_changed)
         holder = QWidget()
         hl = QVBoxLayout(holder)
         hl.setContentsMargins(0, 0, 4, 0)
-        prow = QHBoxLayout()
-        prow.addWidget(QLabel("패키지"))
-        prow.addWidget(self.package_combo, 1)
-        hl.addLayout(prow)
         self.rig_board_note = QLabel("")       # 시험기 지그·PCB를 그대로 쓸 때 안내(그때 지그·PCB 칸은 숨긴다)
         self.rig_board_note.setWordWrap(True)
         theme.set_badge(self.rig_board_note, "info")
@@ -316,34 +342,24 @@ class ChitPanel(TestPanelFrame):
         sl = QVBoxLayout(spec_tab)
         sl.setContentsMargins(0, 8, 0, 0)
         sl.addWidget(scroll, 1)
-        self.generate_btn.setToolTip("형상·메쉬를 만들어 3D와 메쉬 검사 결과를 봅니다(확정하지 않음).")
-        self.steps.clicked.connect(self._step_clicked)
 
-        # ---------------------------------------------------------- 확정 목록(공통: 표 + 이번 확정으로 연결될 케이스)
-        self.confirm_list = RecipeConfirmList(app, cm.RIG_LINK_KIND, self,
-                                              lambda: self._draft.recipe_id if self._draft is not None else "",
-                                              self.link_candidates)
-        self.confirm_list.empty_reason = lambda: (
-            f"같은 방향({SIDE_NAMES.get(str(self.side_combo.currentData()), '-')}) 케이스가 없습니다 — 확정은 할 수 "
-            "있고, 케이스별 하중 탭 [하중 추가]로 케이스를 만들거나 방향을 바꾼 뒤 연결합니다.")
-        self.confirmed_table = self.confirm_list.table
-        list_tab = self.confirm_list
-
-        # ---------------------------------------------------------- 케이스별 하중(팁 초기 속도·질량)
-        self.loads = CaseLoadTable(lambda c: TEST_KINDS.input_panel(c.test_id) == "chit")   # 이 패널이 가진 시험(TestKind)
+        # ---------------------------------------------------------- 케이스별 하중(조건 = 방법 ID, PKG = 적용 PKG)
+        self.loads = CaseLoadTable(lambda c: TEST_KINDS.input_panel(c.test_id) == "chit", combo=True)
+        self.loads.attach(app, self.tests)
+        self.loads.attach_combo(KIND, self._condition_items, self._condition_packages, self._default_condition)
         load_tab, self.load_save_btn, self.load_message = load_tab_widgets(self.loads)
-        self.loads.edited.connect(lambda: self.load_save_btn.setEnabled(bool(self.loads.changed_cases())))
-        self.load_save_btn.clicked.connect(self.save_loads)
-        # 케이스(하중) 추가·삭제는 이 탭에서(3단계는 데이터 할당만). 새 케이스 시험 = 이 탭의 CHIT 시험
-        self.loads.attach(app, tuple(k.test_id for k in (ctx.kinds if ctx is not None and ctx.kinds else TEST_KINDS.all())
-                                     if not k.legacy and k.input_panel == "chit"))
-        self.loads.cases_changed.connect(self._load_cases_changed)
+
+        # ---------------------------------------------------------- 적용 PKG · 조합 현황
+        self.applies = AppliesTable()
+        self.applies.set_applies = self._set_applies
+        self.matrix = ComboMatrix()
 
         self.add_tab("rig", rig_tab)
         self.add_tab("conditions", cond_tab)
         self.add_tab("jig", spec_tab)
         self.add_tab("loads", load_tab)
-        self.add_tab("confirmed", list_tab)
+        self.add_tab("applies", self.applies)
+        self.add_tab("matrix", self.matrix)
         self.load_tab_index = self.tab_index("loads")
 
         # ---------------------------------------------------------- 변수 도식(위치 조건·지그·치수 탭 아래)·검사 실패 위치
@@ -351,6 +367,10 @@ class ChitPanel(TestPanelFrame):
         self._diagram_widgets: dict[int, str] = {id(self.point_a): "point.a", id(self.point_b): "point.b",
                                                  id(self.load_combo): "load", id(self.side_combo): "side"}
         self.set_diagram(self.diagram)
+        self.generate_btn.setToolTip("PKG·폼 편집을 저장하고 적용 PKG마다 형상·메쉬를 만들어 검사합니다(확정하지 않음).")
+        self.confirm_btn.setToolTip("이 시험 레시피의 적용 PKG 중 확정이 아닌 조합을 확정합니다(검사는 확정 때도 합니다). "
+                                    "확정본에 model.k·rig_fixed.k를 씁니다.")
+        self.deck_btn.setToolTip("고른 조합의 최신 확정본 폴더(model.k·rig_fixed.k)를 엽니다.")
         self.issue_field_btn.setToolTip("지그·치수 탭에서 이 실패를 고칠 입력 칸으로 이동합니다(변수 도식에도 표시).")
         self.issue_drop_btn = QPushButton("시험품으로 보이는 파트 제외")
         self.issue_drop_btn.setToolTip("생성 팁·패키지가 두께 전체로 관통하는 시험기 고정 파트(시험기 파일에 남은 원래 "
@@ -371,34 +391,29 @@ class ChitPanel(TestPanelFrame):
             c.currentIndexChanged.connect(lambda _i: self._interface_changed())
         for sp in self.center_spins:
             sp.valueChanged.connect(lambda _v: self._interface_changed())
-        self.recipe_combo.activated.connect(lambda _i: self.select_recipe(self.recipe_combo.currentData()))
-        self.new_btn.clicked.connect(lambda: self.new_draft(self.new_id_edit.text().strip() or self.suggest_recipe_id()))
+        self.recipe_combo.activated.connect(lambda _i: self.select_method(self.recipe_combo.currentData()))
+        self.new_btn.clicked.connect(lambda: self.new_method())
+        self.copy_btn.clicked.connect(lambda: self.copy_method())
+        self.delete_btn.clicked.connect(lambda: self.delete_method())
+        self.loads.edited.connect(self._loads_edited)
+        self.loads.cases_changed.connect(lambda _cid="": self._cases_changed(True))
+        self.loads.assigned.connect(lambda _cid: self._cases_changed(False))
+        self.load_save_btn.clicked.connect(self.save_loads)
+        self.applies.changed.connect(self._applies_saved)
+        self.applies.package_selected.connect(self.show_package)
+        self.matrix.open_cell.connect(self.open_cell)
+        self.matrix.confirm_requested.connect(self.confirm_cells)
         self.generate_btn.clicked.connect(self.generate)
         self.confirm_btn.clicked.connect(self.confirm)
+        self.steps.clicked.connect(self._step_clicked)
         self.tabs.currentChanged.connect(self._tab_changed)
-        if self.rigs is None or self.recipes is None:
-            for w in (self.import_btn, self.standin_btn, self.generate_btn, self.new_btn):
+        if self.rigs is None or self.svc is None:
+            for w in (self.import_btn, self.standin_btn, self.generate_btn, self.confirm_btn, self.new_btn,
+                      self.copy_btn, self.delete_btn, self.point_new_btn):
                 w.setEnabled(False)
             self.say("이 앱 구성에는 시험기(CHIT) 서비스가 없습니다.")
             return
         self.reload()
-
-    # ================================================================ 2. 모델 페이지와 주고받기(TestPanelFrame)
-    def reload_project(self) -> None:
-        """프로젝트를 다시 읽었다: 케이스별 하중 표(고치던 값은 버린다)."""
-        self.reload_loads()
-
-    def packages_changed(self) -> None:
-        self.reload_packages()
-
-    def package_saved(self) -> tuple[str, ...]:
-        return self.refresh_pkg_state()
-
-    def _set_deck(self) -> None:
-        """[덱 폴더 열기] = 현재 레시피의 최신 확정 스냅샷 폴더(model.k·rig_fixed.k)."""
-        c = self._confirmed
-        self.set_deck_dir(None if c is None else
-                          Path(self._app.project_root) / snapshot_dir(c.recipe_id, c.recipe_hash))
 
     # ================================================================ 공통
     @staticmethod
@@ -411,54 +426,85 @@ class ChitPanel(TestPanelFrame):
 
     @property
     def busy(self) -> bool:
-        return self._task is not None and self._task.isRunning()
+        return self.task_busy()
 
     def wait(self, timeout_ms: int = 60000) -> None:
-        if self._task is not None:
-            self._task.wait(timeout_ms)
-
-    def _run(self, what: str, fn: Callable[[], object], done: Callable[[object], None]) -> bool:
-        """서비스 호출을 QThread에서 실행하고 진행 표시를 띄운다. 이미 실행 중이면 False."""
-        if self.busy:
-            return False
-        self._say(f"{what} 중…", "neutral")
-        self.set_busy(True)
-        for w in (self.generate_btn, self.confirm_btn, self.import_btn, self.standin_btn, self.new_btn):
-            w.setEnabled(False)
-        task = BackgroundTask(fn, self)
-        self._pending = (what, done)
-        # 바운드 메서드로 연결해야 결과 처리가 UI 스레드(큐 연결)에서 돈다
-        task.succeeded.connect(self._task_ok)
-        task.failed.connect(self._task_failed)
-        task.finished.connect(self._task_finished)
-        self._task = task
-        task.start()
-        return True
-
-    def _task_ok(self, result: object) -> None:
-        self._pending[1](result)
-
-    def _task_failed(self, exc: object) -> None:
-        self._confirm_after = False
-        self._say(f"{self._pending[0]} 실패\n{describe_error(exc)}", "danger")  # type: ignore[arg-type]
-
-    def _task_finished(self) -> None:
-        self.set_busy(False)
-        for w in (self.generate_btn, self.import_btn, self.standin_btn, self.new_btn):
-            w.setEnabled(True)
-        self._update_state()
-        if self._confirm_after:                # [시험 레시피 확정]이 만든 미리보기 → 이어서 확정
-            self._confirm_after = False
-            if self._task is not None:
-                self._task.wait()
-            self._confirm_checked()
+        """배경 작업(`run_task`)이 끝날 때까지 기다린다(시험·닫기용)."""
+        if self._bg is not None:
+            self._bg.wait(timeout_ms)
 
     def _say(self, text: str, tone: str = "neutral") -> None:
         say(self.message, text, tone)
 
+    def _set_deck(self) -> None:
+        """[덱 폴더 열기] = 고른 조합(지금 방법 × 적용 PKG 표에서 고른 PKG)의 최신 확정본 폴더(model.k·rig_fixed.k)."""
+        st = self._mine().get(self._shown_pkg or "")
+        h = getattr(st, "recipe_hash", None)
+        self.set_deck_dir(None if not h else Path(self._app.project_root) / snapshot_dir(st.combo_id, h))
+
+    # ================================================================ 읽기(디스크 → 캐시)
+    @property
+    def method_id(self) -> str | None:
+        return self._method_id
+
+    def method(self) -> Any:
+        """지금 방법(저장본). 없으면 None."""
+        return self._methods.get(self._method_id or "")
+
+    def _read(self) -> None:
+        """방법·조합 표·케이스·PKG를 다시 읽는다(화면은 `_show`)."""
+        if self.svc is None or self.links is None:
+            return
+        methods: dict[str, Any] = {}
+        try:
+            ids = self.svc.methods()
+        except Exception as e:  # noqa: BLE001
+            ids = ()
+            self._say(describe_error(e), "danger")
+        for mid in ids:
+            try:
+                methods[mid] = self.svc.method(mid)
+            except MatfitError:
+                continue                       # 읽을 수 없는 방법은 조합 현황 사유 행으로 보인다
+        self._methods = methods
+        if self._method_id not in methods:
+            self._method_id = next(iter(methods), None)
+        try:
+            self._statuses = tuple(self.links.combo_table(KIND))
+        except Exception:  # noqa: BLE001 - 표시는 보조
+            self._statuses = ()
+        try:
+            m = self._app.project_service.load()
+            self._cases = tuple(m.cases)
+            self._packages = tuple(m.packages)
+        except Exception as e:  # noqa: BLE001
+            self._say(describe_error(e), "danger")
+        self._issues_by = ()
+        if self._method_id:
+            try:
+                self._issues_by = tuple(self.svc.method_issues(self._method_id))
+            except MatfitError:
+                self._issues_by = ()
+
+    def _mine(self) -> dict[str, Any]:
+        """지금 방법의 조합 상태(PKG → ComboStatus)."""
+        return {s.package_id: s for s in self._statuses if s.method_id == self._method_id and s.package_id}
+
+    # ---- 하중 표 조건·PKG 칸(CHIT 조건 = 방법 ID)
+    def _condition_items(self) -> list[tuple[str, str]]:
+        return [(mid, mid) for mid in self._methods]
+
+    def _condition_packages(self, condition_id: str | None) -> tuple[str, ...]:
+        m = self._methods.get(condition_id or "")
+        return tuple(m.applies_to) if m is not None else ()
+
+    def _default_condition(self) -> str | None:
+        return self._method_id if self._method_id in self._methods else None
+
+    # ================================================================ 화면 채우기
     def reload(self) -> None:
-        """rig·레시피 목록을 다시 읽는다(선택 유지)."""
-        if self.rigs is None or self.recipes is None:
+        """시험기 목록과 방법·조합·케이스를 다시 읽는다(선택 유지, 폼 편집은 먼저 저장)."""
+        if self.rigs is None or self.svc is None:
             return
         cur_rig = self.rig_combo.currentData()
         self.rig_combo.blockSignals(True)
@@ -469,17 +515,185 @@ class ChitPanel(TestPanelFrame):
             rid = rec.model.rig_id
             self.rig_combo.addItem(rid + (tag.get(origin(rid), "") if origin else ""), rid)
         self.rig_combo.blockSignals(False)
-        self.reload_packages()
-        self.reload_loads()
-        cur_recipe = self.recipe_combo.currentData()
-        self._reload_recipes()
-        self._reload_confirmed()
         rig = cur_rig if self.rig_combo.findData(cur_rig) >= 0 else self.rig_combo.itemData(0)
         if rig:
             self.select_rig(rig, show=self.tabs.currentIndex() == self.tab_index("rig"))
-        rid = cur_recipe if self.recipe_combo.findData(cur_recipe) >= 0 else self.recipe_combo.itemData(0)
-        if rid and self._draft is None:
-            self.select_recipe(rid)
+        self.reload_project()
+
+    def _show(self, form: bool = True) -> None:
+        """캐시로 위 줄·탭·표·단계를 다시 채운다. form = 폼도 저장본으로(저장 실패면 False로 화면 값 유지)."""
+        self._fill_methods()
+        m = self.method()
+        if form:
+            self._load_form(m)
+        self.loads.sync_cases(self._cases)
+        self.mass_warnings()
+        self._loads_touched = self._loads_touched and bool(self.loads.changed_cases())
+        self.load_save_btn.setEnabled(self._loads_touched)
+        self._fill_applies()
+        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses)
+        on = m is not None
+        for w in (self.copy_btn, self.delete_btn):
+            w.setEnabled(on and not self.busy)
+        applies = tuple(m.applies_to) if on else ()
+        self.show_package(self._shown_pkg if self._shown_pkg in applies else (applies[0] if applies else None))
+        self.refresh_steps()
+
+    def _load_form(self, m: Any) -> None:
+        """폼을 저장된 방법 값으로 채운다(방법의 시험기를 시험기 탭에서도 고른다). 방법이 없으면 폼은 그대로."""
+        self._saved_values = None
+        if m is None:
+            self._form_changed()
+            return
+        rid = m.rig.rig_id
+        if self.rig_combo.findData(rid) >= 0 and self.rig_combo.currentData() != rid:
+            self.select_rig(rid, show=self.tabs.currentIndex() == self.tab_index("rig"))
+        self.set_values(cm.to_values(m))
+        self._saved_values = self.values()
+        self._form_changed()
+
+    def _fill_methods(self) -> None:
+        cb = self.recipe_combo
+        cb.blockSignals(True)
+        cb.clear()
+        for mid in self._methods:
+            cb.addItem(km.method_label(mid, self._statuses), mid)
+        if self._method_id:
+            cb.setCurrentIndex(cb.findData(self._method_id))
+        cb.blockSignals(False)
+
+    def _fill_applies(self) -> None:
+        m = self.method()
+        mine = self._mine()
+        current = self.current_method()
+        previews = {}
+        for pkg in self._packages:
+            p = pkg.package_id
+            pv = self._previews.get((self._method_id or "", p))
+            previews[p] = km.preview_text(pv.summary if pv is not None else None,
+                                          km.change_key(current, pkg) if current is not None else None)
+        errors: dict[str, list[str]] = {}
+        for i in self._issues_by:
+            path = str(i.path)
+            if i.severity == "error" and path.startswith("applies_to."):
+                errors.setdefault(path.split(".")[1], []).append(i.message)
+        cases = {p: st.cases for p, st in mine.items()}
+        self.applies.load(self._packages, m.applies_to if m is not None else (), mine, previews, errors, cases,
+                          enabled=m is not None)
+
+    def _after_save(self) -> None:
+        """바로 저장한 뒤(적용 PKG·시험기 역할·인터페이스): 표·단계만 다시(폼 미저장 편집은 그대로)."""
+        self._fill_methods()
+        self.loads.sync_cases(self._cases)
+        self.mass_warnings()
+        self._fill_applies()
+        self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses)
+        self._set_deck()
+        self.refresh_steps()
+
+    def _status_changed(self) -> None:
+        """시험기 역할·인터페이스를 저장함 → 조합 상태(시험기 설정 변경 = 재확정 필요)·방법 검사를 다시 읽는다."""
+        self._read()
+        self._after_save()
+
+    # ================================================================ 2. 모델 페이지와 주고받기(TestPanelFrame)
+    def run_panels(self) -> list[Any]:
+        return []
+
+    @property
+    def form_dirty(self) -> bool:
+        """폼(위치 조건·지그·치수·마찰)을 저장본과 다르게 고쳤다."""
+        return (self.method() is not None and self._saved_values is not None
+                and not cm.same_values(self.values(), self._saved_values))
+
+    @property
+    def unsaved(self) -> bool:
+        return self.form_dirty or self._loads_touched
+
+    def reload_project(self) -> None:
+        """폼·하중 편집은 먼저 저장(실패면 화면 값 유지) → 방법·조합·케이스를 다시 읽는다."""
+        ok = self.flush("다시 읽기")
+        self._read()
+        self._show(form=ok)
+
+    def packages_changed(self) -> None:
+        self._read()
+        self._show(form=False)
+
+    def package_saved(self) -> tuple[str, ...]:
+        """[PKG 저장] 뒤: 재확정 필요 조합(이 탭 모든 방법)."""
+        self._read()
+        self._show(form=False)
+        return tuple(s.combo_id for s in self._statuses if s.state == "재확정 필요")
+
+    # ================================================================ 저장
+    def current_method(self) -> Any:
+        """화면 값의 방법: 저장본 + 폼 값(미저장 편집) + 지금 시험기 설정(rigs.get(id).config, 역할을 바꾸면 시험기 PCB
+        사용 여부도 따라간다 — 확정·미리보기 때 서비스가 하는 갱신과 같은 규칙). 방법이 없으면 None."""
+        m = self.method()
+        if m is None:
+            return None
+        if self.form_dirty:
+            m = cm.apply_values(m, self.values())
+        if self.rigs is not None:
+            try:
+                rec = self.rigs.get(m.rig.rig_id)
+            except Exception:  # noqa: BLE001 - rig 없음은 서비스 검사가 알린다
+                rec = None
+            if rec is not None and rec.config != m.rig:
+                m = replace(m, rig=rec.config)
+                board = rig_board_candidate(rec.model.parts, rec.config.roles)
+                if board != m.chit.rig_board_pid:   # 역할을 바꾸면 시험기 PCB 사용 여부도 따라간다
+                    m = replace(m, chit=replace(m.chit, rig_board_pid=board))
+        return m
+
+    def flush(self, why: str) -> bool:
+        """저장 안 된 폼·하중 편집을 저장한다. 편집이 없거나 저장했으면 True, 값이 잘못돼 못 하면 화면 값을 두고 경고한 뒤
+        False."""
+        done: list[str] = []
+        try:
+            m = self.method()
+            if m is not None and self.form_dirty and self.links is not None and self.svc is not None:
+                problems = cm.check_values(self.values())
+                if problems:
+                    raise MatfitError(ErrorCode.INVALID_INPUT,
+                                      "입력 오류: " + " / ".join(msg for _k, msg in problems))
+                new = replace(self.current_method(), applies_to=self.svc.method(m.method_id).applies_to)
+                self.links.save_method(KIND, new)
+                self._methods[m.method_id] = self.svc.method(m.method_id)
+                self._saved_values = self.values()
+                done.append(f"시험 레시피 {m.method_id}")
+            if self._loads_touched:
+                done += self.loads.apply(self._app.project_service)
+                self._loads_touched = False
+        except Exception as e:  # noqa: BLE001
+            self._say(f"⚠ {why}: 편집을 저장하지 못해 화면 값을 그대로 둡니다 — {describe_error(e)}", "danger")
+            return False
+        if done:
+            self._say(f"{why}: 저장 안 된 편집을 먼저 저장했습니다({' · '.join(done)}).", "warning")
+        return True
+
+    def _set_applies(self, packages: list[str]) -> Sequence[str]:
+        if not self._method_id or self.links is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "시험 레시피를 먼저 만드세요")
+        return self.links.set_applies_to(KIND, self._method_id, packages)
+
+    def _applies_saved(self) -> None:
+        self._read()
+        self._after_save()
+
+    # ================================================================ 케이스별 하중
+    def _loads_edited(self) -> None:
+        self._loads_touched = True
+        self.load_save_btn.setEnabled(True)
+        self.refresh_steps()
+
+    def _cases_changed(self, added: bool) -> None:
+        """하중 탭에서 케이스를 추가·삭제하거나 조건·PKG를 바꿈 → 케이스 수·조합 상태를 다시."""
+        self._read()
+        self._after_save()
+        if added:
+            self.cases_changed.emit()
 
     def reload_loads(self) -> list[str]:
         """CHIT 케이스 하중 표를 프로젝트에서 다시 읽는다(고치던 값은 버린다). 반환 = 질량 경고(`mass_warnings`)."""
@@ -488,39 +702,24 @@ class ChitPanel(TestPanelFrame):
         except Exception:  # noqa: BLE001
             cases = ()
         self.loads.load(cases)
+        self._loads_touched = False
         self.load_save_btn.setEnabled(False)
         warn = self.mass_warnings()
         if warn:
-            self.load_message.setText(self._mass_text(warn))
-            theme.set_tone(self.load_message, "warning")
+            say(self.load_message, self._mass_text(warn), "warning")
         return warn
 
-    def _load_cases_changed(self, case_id: str = "") -> None:
-        """케이스별 하중 탭 [하중 추가]·[하중 삭제] → 하중 표(질량 칸 안내)·확정 대상 후보를 다시 읽고 3·4단계에
-        알린다. 메시지 줄은 추가·삭제 안내를 그대로 둔다."""
-        try:
-            self.loads.load(self._app.project_service.load().cases)
-        except Exception:  # noqa: BLE001
-            pass
-        self.load_save_btn.setEnabled(False)
-        self.mass_warnings()
-        if case_id:
-            self.loads.select_case(case_id)
-        self.confirm_list.refresh_targets()
-        self.refresh_steps()
-        self.cases_changed.emit()
-
     def mass_warnings(self) -> list[str]:
-        """연결된 확정 레시피 팁의 계산 질량과 10 % 넘게 다른 케이스 질량 칸에 안내를 단다. 반환 = 'id(+25%)'."""
+        """연결된 확정본 팁의 계산 질량과 10 % 넘게 다른 케이스 질량 칸에 안내를 단다. 반환 = 'id(+25%)'."""
         out: list[str] = []
-        if self.recipes is None:
+        if self.svc is None:
             return out
         for c in self.loads.cases:
             mass = dict(c.load).get("mass")
             if mass is None or not (c.test_recipe_id and c.test_recipe_hash):
                 continue
             try:
-                tip = cm.recipe_tip_mass_g(self.recipes.confirmed(c.test_recipe_id, c.test_recipe_hash).chit)
+                tip = cm.recipe_tip_mass_g(self.svc.confirmed(c.test_recipe_id, c.test_recipe_hash).chit)
             except Exception:  # noqa: BLE001 - 안내는 보조
                 continue
             diff = cm.mass_mismatch(float(mass), tip)
@@ -534,83 +733,23 @@ class ChitPanel(TestPanelFrame):
 
     @staticmethod
     def _mass_text(warn: list[str]) -> str:
-        return (f"⚠ 충격체 질량이 연결된 레시피 팁의 계산 질량과 10 % 넘게 다릅니다: {', '.join(warn)} — "
+        return (f"⚠ 충격체 질량이 연결된 확정본 팁의 계산 질량과 10 % 넘게 다릅니다: {', '.join(warn)} — "
                 "해석에는 케이스 질량을 씁니다.")
 
     def save_loads(self) -> bool:
-        """[하중 저장]: 바꾼 속도·질량·종료 시간만 케이스에 저장(시험 레시피와 무관해 재확정 불필요)."""
+        """[하중 저장]: 바꾼 속도·질량·종료 시간·Time step만 케이스에 저장(시험 레시피와 무관해 재확정 불필요)."""
+        svc = self._app.project_service
         try:
-            done = self.loads.apply(self._app.project_service)
+            done = self.loads.apply(svc)
         except Exception as e:  # noqa: BLE001
-            self.load_message.setText(describe_error(e))
-            theme.set_tone(self.load_message, "danger")
+            say(self.load_message, describe_error(e), "danger")
             return False
         warn = self.reload_loads()
         text = "저장: " + " · ".join(done) if done else "바뀐 값이 없습니다."
-        self.load_message.setText(text + (" " + self._mass_text(warn) if warn else ""))
-        theme.set_tone(self.load_message, "warning" if warn else "success" if done else "neutral")
+        say(self.load_message, text + (" " + self._mass_text(warn) if warn else ""),
+            "warning" if warn else "success" if done else "neutral")
+        self.refresh_steps()
         return bool(done)
-
-    def reload_packages(self) -> None:
-        """프로젝트 패키지 목록(적층·가져온 모델). 선택 유지, 없으면 첫 패키지."""
-        cur = self.package_combo.currentData()
-        try:
-            pkgs = self._app.project_service.load().packages
-        except Exception:  # noqa: BLE001
-            pkgs = ()
-        self._pkg_hashes = {}
-        for p in pkgs:
-            try:
-                self._pkg_hashes[p.package_id] = package_geometry_hash(p)
-            except Exception:  # noqa: BLE001 - 해시 못 내면 비교에서 '다름'
-                pass
-        self.package_combo.blockSignals(True)
-        self.package_combo.clear()
-        for p in pkgs:
-            tag = "가져온 모델" if getattr(p, "kind", "layered") == "imported" else "적층"
-            self.package_combo.addItem(f"{p.package_id} ({tag})", p.package_id)
-        i = self.package_combo.findData(cur)
-        self.package_combo.setCurrentIndex(i if i >= 0 else 0)
-        self.package_combo.blockSignals(False)
-        try:
-            self._stale_cases = tuple(self.recipes.stale_cases()) if self.recipes is not None else ()
-        except Exception:  # noqa: BLE001 - 안내는 보조 표시
-            self._stale_cases = ()
-        if hasattr(self, "state_badge"):
-            self._update_state()
-
-    def refresh_pkg_state(self) -> tuple[str, ...]:
-        """[PKG 저장] 뒤: PKG 해시를 다시 읽고 상태·안내 띠를 갱신. 재확정이 필요한 대상(케이스·레시피)을 돌려준다."""
-        self.reload_packages()
-        out = list(self._stale_cases)
-        if self._confirmed_pkg_stale():
-            out.append(f"레시피 {self._confirmed.recipe_id}")
-        if self._preview_pkg_stale():
-            self._say("PKG가 바뀌었습니다 — [미리보기]를 누르면 새 PKG로 다시 만듭니다.", "warning")
-        return tuple(out)
-
-    def _confirmed_pkg_stale(self) -> bool:
-        """현재 레시피의 최신 확정본이 지금 PKG 형상과 다른가."""
-        c = self._confirmed
-        return bool(c is not None and self._pkg_hashes.get(c.package.package_id) != c.package_geometry_hash)
-
-    def _linked_cases(self, recipe_id: str) -> list[str]:
-        try:
-            return [c.case_id for c in self._app.project_service.load().cases if c.test_recipe_id == recipe_id]
-        except Exception:  # noqa: BLE001
-            return []
-
-    def _preview_pkg_stale(self) -> bool:
-        pv = self._preview
-        return bool(pv is not None and self._preview_pkg != self._pkg_hashes.get(pv.draft.package_id))
-
-    def set_package(self, package_id: str) -> None:
-        i = self.package_combo.findData(package_id)
-        if i < 0:
-            self.reload_packages()
-            i = self.package_combo.findData(package_id)
-        if i >= 0:
-            self.package_combo.setCurrentIndex(i)
 
     # ================================================================ 시험기
     def _pick_rig_file(self) -> None:
@@ -630,7 +769,9 @@ class ChitPanel(TestPanelFrame):
             n = len(rec.model.parts)  # type: ignore[attr-defined]
             self._say(f"가져옴: {rig_id} · 파트 {n}개 · 원본 바이트 보존(sha {rec.model.sha256[:12]})",  # type: ignore[attr-defined]
                       "success")
-        return self._run("시험기 가져오기", lambda: rigs.import_rig(Path(path), rig_id), done)
+        return self.run_task("시험기 가져오기", lambda: rigs.import_rig(Path(path), rig_id), done,
+                             buttons=(self.import_btn, self.standin_btn, self.new_btn, self.copy_btn, self.delete_btn,
+                                      self.point_new_btn))
 
     def use_standin(self) -> bool:
         """내장 대역 시험기(`App.standin_rig`). 이미 가져왔으면 그것을 고른다."""
@@ -737,7 +878,7 @@ class ChitPanel(TestPanelFrame):
         self._say(f"역할 저장: PID {pid} → {cm.ROLE_LABELS.get(role, role)}.{moved} "
                   "(시험 레시피에는 다음 미리보기·확정부터 반영)", "success" if new_mount else "warning")
         self.select_rig(rec.model.rig_id, show=True)
-        self._update_state()
+        self._status_changed()
         return True
 
     def _fill_interface(self, rec: Any) -> None:
@@ -820,26 +961,24 @@ class ChitPanel(TestPanelFrame):
             self._say(describe_error(e), "danger")
             return False
         self._say("인터페이스 저장(시험 레시피에는 다음 미리보기·확정부터 반영)", "success")
-        self._update_state()
+        self._status_changed()
         return True
 
+
     def _fill_drops(self, rig_id: str) -> None:
-        """이 rig을 쓰는 최신 확정 시험 레시피의 rig_fixed.json(제외·삭제 보고)."""
+        """이 rig을 쓰는 최신 조합 확정본의 rig_fixed.json(제외·삭제 보고)."""
         rows: list[tuple[str, int, str]] = []
         source = ""
-        if self.recipes is not None:
-            for s in self.recipes.list():
-                if not s.latest_hash:
-                    continue
-                base = snapshot_dir(s.recipe_id, s.latest_hash)
-                rj = _files.read_project_json(self._app.project_root, f"{base}/recipe.json")
-                if not rj or (rj.get("rig") or {}).get("rig_id") != rig_id:
-                    continue
-                rep = _files.read_project_json(self._app.project_root, f"{base}/rig_fixed.json") or {}
-                rows = [tuple(d) for d in rep.get("dropped", [])]  # type: ignore[misc]
-                source = (f"{cm.recipe_label(s.recipe_id, s.latest_hash)} 확정 기준 · 유지 파트 "
-                          f"{len(rep.get('kept_parts', []))}개 · 삭제 {len(rows)}건. 원본 의도와 다를 수 있으니 검토하세요.")
-                break
+        for st in sorted((s for s in self._statuses if s.recipe_hash), key=lambda s: s.state != "확정"):
+            base = snapshot_dir(st.combo_id, st.recipe_hash)
+            rj = _files.read_project_json(self._app.project_root, f"{base}/recipe.json")
+            if not rj or (rj.get("rig") or {}).get("rig_id") != rig_id:
+                continue
+            rep = _files.read_project_json(self._app.project_root, f"{base}/rig_fixed.json") or {}
+            rows = [tuple(d) for d in rep.get("dropped", [])]  # type: ignore[misc]
+            source = (f"{cm.recipe_label(st.combo_id, st.recipe_hash)} 확정 기준 · 유지 파트 "
+                      f"{len(rep.get('kept_parts', []))}개 · 삭제 {len(rows)}건. 원본 의도와 다를 수 있으니 검토하세요.")
+            break
         t = self.drop_table
         t.setRowCount(len(rows))
         for r, (kind, eid, why) in enumerate(rows):
@@ -873,102 +1012,136 @@ class ChitPanel(TestPanelFrame):
                               impact_dir=cm.impact_direction(rec.config.interface.impact_axis))
 
     # ================================================================ 시험 레시피 초안
-    def _reload_recipes(self) -> None:
-        assert self.recipes is not None
-        self.recipe_combo.blockSignals(True)
-        self.recipe_combo.clear()
-        for s in self.recipes.list():
-            tag = "확정 " + str(len(s.confirmed)) if s.confirmed else "초안"
-            self.recipe_combo.addItem(f"{s.recipe_id}  ({tag})", s.recipe_id)
-        self.recipe_combo.blockSignals(False)
-        if self._draft is not None:
-            i = self.recipe_combo.findData(self._draft.recipe_id)
-            if i >= 0:
-                self.recipe_combo.setCurrentIndex(i)
 
-    def _reload_confirmed(self) -> None:
-        """확정 목록 탭(공통 표·연결될 케이스)."""
-        self.confirm_list.refresh()
-
-    def link_candidates(self) -> tuple[str, ...]:
-        """이번 확정으로 연결될 케이스 후보: 지금 방향(전면/후면)과 같은 방향의 CHIT 케이스."""
-        if self.recipes is None or self._draft is None:
-            return ()
-        try:
-            return tuple(self.recipes.link_candidates(str(self.side_combo.currentData())))
-        except Exception:  # noqa: BLE001 - 표시는 보조
-            return ()
-
-    def suggest_recipe_id(self) -> str:
-        """하중 조건으로 비어 있는 레시피 ID(예: comp_front_01)."""
-        load = "comp" if self.load_combo.currentData() == "compression" else "bend"
-        side = str(self.side_combo.currentData() or "front")
-        taken = {self.recipe_combo.itemData(i) for i in range(self.recipe_combo.count())}
-        n = 1
-        while f"{load}_{side}_{n:02d}" in taken:
-            n += 1
-        return f"{load}_{side}_{n:02d}"
-
-    def new_draft(self, recipe_id: str) -> bool:
-        """현재 rig·하중 조건으로 새 초안(rig 대체 파트 bbox에서 초기 치수) → 저장."""
-        self._flush_interface()
-        rec = self.current_rig()
-        if self.recipes is None or rec is None:
-            self._say("먼저 시험기를 고르세요.", "warning")
+    # ================================================================ 방법 만들기·고르기·복사·삭제
+    def select_method(self, method_id: str | None) -> bool:
+        """방법 전환(지금 폼은 먼저 저장, 실패면 그대로 둔다)."""
+        if not method_id or method_id == self._method_id:
+            self._fill_methods()
             return False
-        try:
-            pkgs = self._app.project_service.load().packages
-            if not pkgs:
-                raise ValueError("프로젝트에 패키지가 없습니다")
-            pid = self.package_combo.currentData() or pkgs[0].package_id
-            d = self.recipes.new_draft(recipe_id, rec.model.rig_id, pid,
-                                       self.load_combo.currentData(), self.side_combo.currentData())
-            self.recipes.save_draft(d)
-        except Exception as e:  # noqa: BLE001
-            self._say(describe_error(e), "danger")
+        if not self.flush("시험 레시피 전환"):
+            self._fill_methods()
             return False
-        self._draft = None
-        self._reload_recipes()
-        self.select_recipe(recipe_id)
-        self.new_id_edit.clear()
-        how = ("시험기 지그·PCB를 그대로 씁니다" if self._rig_pcb_hint
-               else f"{rec.model.rig_id}의 대체 파트 치수로 채웠습니다")
-        self._say(f"새 시험 레시피 {recipe_id}(초안): {how}.", "success")
+        self._method_id = method_id
+        self._read()
+        self._show()
         return True
 
-    def select_recipe(self, recipe_id: str | None) -> None:
-        if not recipe_id or self.recipes is None:
-            return
+    def suggest_method_id(self, load_type: str | None = None, side: str | None = None) -> str:
+        """새 방법 ID 기본값: 하중 조건·방향(예: comp_rear, 생략 = 위치 조건 탭 칸), 있으면 `_2` …(`_new_id`)."""
+        load_type = load_type or self.load_combo.currentData()
+        load = "comp" if load_type == "compression" else "bend"
+        return f"{load}_{side or self.side_combo.currentData() or 'front'}"
+
+    def _new_id(self, base: str | None) -> str | None:
+        """[새 ID] 칸(비우면 base, 있으면 base_2 …, base None = 서비스 기본). 형식·중복 오류면 메시지 후 ""."""
+        mid = self.new_id_edit.text().strip()
+        taken = set(self._methods)
+        if not mid:
+            if base is None:
+                return None
+            mid, n = base, 1
+            while mid in taken:
+                n += 1
+                mid = f"{base}_{n}"
         try:
-            draft = self.recipes.draft(recipe_id)
-        except Exception:  # noqa: BLE001 - 초안이 없으면 최신 확정본에서
+            check_method_id(mid)
+        except MatfitError as e:
+            self._say(describe_error(e), "danger")
+            return ""
+        if mid in taken:
+            self._say(f"이미 있는 시험 레시피 ID입니다: {mid}", "danger")
+            return ""
+        return mid
+
+    def _default_applies(self, method_id: str) -> tuple[str, ...]:
+        """새 방법의 적용 PKG = 조합 ID 규칙을 통과하는 프로젝트 PKG 전부(적층·가져온 모델)."""
+        out = []
+        for p in self._packages:
             try:
-                r = self.recipes.confirmed(recipe_id)
-            except Exception as e:  # noqa: BLE001
-                self._say(describe_error(e), "danger")
-                return
-            from ap_pkg_matfit.domain.chit_spec import RigRecipeDraft
-            draft = RigRecipeDraft(r.recipe_id, r.rig, r.package.package_id, r.chit)
-        self._draft = draft
-        i = self.recipe_combo.findData(recipe_id)
-        if i >= 0:
-            self.recipe_combo.setCurrentIndex(i)
+                combo_id(method_id, p.package_id)
+            except MatfitError:
+                continue
+            out.append(p.package_id)
+        return tuple(out)
+
+    def new_method(self) -> str | None:
+        """[새로 만들기]: 시험기 탭의 시험기, 위치 조건 탭의 하중 조건·방향, 프로젝트 PKG 전부(`new_method` → 저장)."""
+        if self.svc is None or self.links is None:
+            return None
+        self._flush_interface()
+        rec = self.current_rig()
+        if rec is None:
+            self._say("먼저 시험기를 가져오거나 고르세요.", "warning")
+            return None
+        # 하중 조건·방향 칸은 새 방법의 선택이다: 지금 방법에는 저장 값으로 되돌려 저장한다(다른 칸 편집은 저장)
+        load, side = self.load_combo.currentData(), self.side_combo.currentData()
+        cur = self.method()
+        if cur is not None:
+            self.set_load(cur.chit.load_type, cur.chit.side)
+        ok = self.flush("새 시험 레시피")
+        mid = self._new_id(self.suggest_method_id(load, side)) if ok else None
+        if not mid:
+            self.set_load(load, side)
+            return None
         try:
-            self._confirmed = self.recipes.confirmed(recipe_id)
-        except Exception:  # noqa: BLE001 - 미확정
-            self._confirmed = None
-        self._set_deck()
-        self._confirmed_values = (None if self._confirmed is None else
-                                  cm.to_values(replace(draft, chit=self._confirmed.chit)))
-        self._preview = None
-        self._preview_values = None
-        self.package_combo.blockSignals(True)
-        self.set_package(draft.package_id)
-        self.package_combo.blockSignals(False)
-        self.set_values(cm.to_values(draft))
-        if self.rig_combo.findData(draft.rig.rig_id) >= 0 and self.rig_combo.currentData() != draft.rig.rig_id:
-            self.select_rig(draft.rig.rig_id, show=False)
-        self._update_state()
+            m = self.svc.new_method(mid, rec.model.rig_id, load, side, applies_to=self._default_applies(mid))
+            self.links.save_method(KIND, m)
+        except Exception as e:  # noqa: BLE001
+            self.set_load(load, side)
+            self._say(describe_error(e), "danger")
+            return None
+        self.new_id_edit.clear()
+        self._method_id = mid
+        self._read()
+        self._show()
+        how = ("시험기 지그·PCB를 그대로 씁니다" if self._rig_pcb_hint
+               else f"{rec.model.rig_id}의 대체 파트 치수로 채웠습니다")
+        self._say(f"새 시험 레시피 {mid}: {how}. 적용 PKG {', '.join(m.applies_to) or '없음'} — [미리보기] 뒤 "
+                  "[시험 레시피 확정].", "success")
+        return mid
+
+    def copy_method(self) -> str | None:
+        """[복사]: 지금 방법(폼 먼저 저장)을 새 ID로(`copy_method`, 비우면 `<m>_tN`)."""
+        m = self.method()
+        if m is None or self.svc is None or not self.flush("복사"):
+            return None
+        new_id = self._new_id(None)
+        if new_id == "":
+            return None
+        try:
+            c = self.svc.copy_method(m.method_id, new_id)
+        except Exception as e:  # noqa: BLE001
+            self._say(describe_error(e), "danger")
+            return None
+        self.new_id_edit.clear()
+        self._method_id = c.method_id
+        self._read()
+        self._show()
+        self._say(f"{m.method_id} 복사 → {c.method_id} — 적용 PKG {', '.join(c.applies_to) or '없음'}.", "success")
+        return str(c.method_id)
+
+    def delete_method(self) -> bool:
+        """[삭제]: 확인창(예/아니요, 기본 아니요) → `delete_method`(쓰는 케이스·실행이 있으면 거절, 사유 그대로)."""
+        mid = self._method_id
+        if not mid or self.svc is None or self.busy:
+            return False
+        if not self.confirm_delete(f"시험 레시피(조건) '{mid}'을(를) 삭제할까요? 조합 확정본은 남고, 되돌릴 수 없습니다."):
+            return False
+        try:
+            self.svc.delete_method(mid)
+        except Exception as e:  # noqa: BLE001 - 연결된 케이스가 있으면 서비스가 거절한다(사유에 케이스 목록)
+            why = e.message if isinstance(e, MatfitError) else describe_error(e)
+            self._say(f"삭제하지 않았습니다: {why}", "danger")
+            return False
+        self._method_id = None
+        self._saved_values = None
+        self._read()
+        self._show()
+        if self.method() is None:
+            self.viewer.canvas.clear()
+        self._say(f"삭제: 시험 레시피 {mid}", "neutral")
+        return True
 
     # ---- 폼
     def set_values(self, values: dict[str, Any]) -> None:
@@ -1009,26 +1182,6 @@ class ChitPanel(TestPanelFrame):
         if side is not None:
             self.side_combo.setCurrentIndex(self.side_combo.findData(side))
 
-    def current_draft(self) -> Any:
-        """폼 값 + 현재 rig 역할·인터페이스(rigs.get(id).config)를 반영한 초안."""
-        if self._draft is None:
-            return None
-        d = cm.apply_values(self._draft, self.values())
-        pid = self.package_combo.currentData()
-        if pid and pid != d.package_id:
-            d = replace(d, package_id=pid)
-        if self.rigs is not None:
-            try:
-                rec = self.rigs.get(d.rig.rig_id)
-            except Exception:  # noqa: BLE001 - rig 없음은 서비스 검사가 알린다
-                rec = None
-            if rec is not None:
-                d = replace(d, rig=rec.config)
-                board = rig_board_candidate(rec.model.parts, rec.config.roles)
-                if board != d.chit.rig_board_pid:   # 역할을 바꾸면 시험기 PCB 사용 여부도 따라간다
-                    d = replace(d, chit=replace(d.chit, rig_board_pid=board))
-        return d
-
     def _update_tip_mass(self) -> None:
         v = self.values()
         m = cm.tip_mass_g(v)
@@ -1054,7 +1207,7 @@ class ChitPanel(TestPanelFrame):
     # ---- 타점 조건
     def apply_impact_point(self, a: float, b: float) -> bool:
         """시험기·팁 고정, 지그·PCB·패키지 이동으로 타점을 (a, b)에 맞춘다(폼만 바꾼다, 저장은 미리보기·확정 때)."""
-        if self._draft is None:
+        if self.method() is None:
             self._say("먼저 시험 레시피를 고르거나 만드세요.", "warning")
             return False
         if self._rig_pcb_hint:
@@ -1064,73 +1217,44 @@ class ChitPanel(TestPanelFrame):
         self.set_values(cm.move_impact_point(self.values(), a, b))
         ta, tb = cm.tip_absolute(self.values())
         self._say(f"타점 ({a:g}, {b:g}) mm 적용 — 팁 축은 시험기 기준 ({ta:g}, {tb:g})에 고정, "
-                  "지그·PCB·패키지를 옮겼습니다.", "success")
+                  "지그·PCB·패키지를 옮겼습니다([미리보기]·[시험 레시피 확정] 때 저장).", "success")
         return True
 
-    def add_impact_condition(self, a: float, b: float, recipe_id: str | None = None) -> str | None:
-        """현재 초안을 새 레시피(조건)로 복사하고 타점을 적용·저장한다."""
-        if self._draft is None or self.recipes is None:
+    def add_impact_condition(self, a: float, b: float, method_id: str | None = None) -> str | None:
+        """[조건 추가]: 지금 방법(폼 먼저 저장)을 `copy_method`(새 ID 칸, 비우면 `<m>_tN`)로 복사하고 타점을 적용·저장한다."""
+        m = self.method()
+        if m is None or self.svc is None or self.links is None:
             self._say("먼저 시험 레시피를 고르거나 만드세요.", "warning")
             return None
         if self._rig_pcb_hint:
             self.apply_impact_point(a, b)          # 안내 메시지만(시험기 지그·PCB는 옮길 수 없다)
             return None
-        taken = {self.recipe_combo.itemData(i) for i in range(self.recipe_combo.count())}
-        base = self._draft.recipe_id[:56]
-        n = 2
-        while f"{base}_t{n}" in taken:
-            n += 1
-        rid = recipe_id or f"{base}_t{n}"
+        if not self.flush("조건 추가"):
+            return None
+        new_id = method_id or self._new_id(None)
+        if new_id == "":
+            return None
         try:
-            cur = self.current_draft()
-            moved = cm.apply_values(cur, cm.move_impact_point(cm.to_values(cur), a, b))
-            self.recipes.save_draft(replace(moved, recipe_id=rid))
+            c = self.svc.copy_method(m.method_id, new_id)
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
             return None
-        self._draft = None
-        self._reload_recipes()
-        self.select_recipe(rid)
-        self._say(f"조건 추가: {rid} — 타점 ({a:g}, {b:g}) mm. 미리보기·확정 뒤 케이스별 하중 탭 "
-                  "[하중 추가]로 이 조건(방향)의 케이스를 만들어 연결하세요.", "success")
-        return rid
-
-    def delete_condition(self) -> bool:
-        """[조건 삭제]: 고른 시험 레시피(조건)를 지운다(확인창: 예/아니요, 기본 아니요). 미확정 초안은 바로, 확정본은
-        연결된 케이스가 없을 때만(서비스 `RigRecipeService.delete`가 판단·거절 사유)."""
-        if self.recipes is None or self._draft is None or self.busy:
-            self._say("지울 시험 레시피(조건)를 고르세요.", "warning")
-            return False
-        rid = self._draft.recipe_id
-        summary = next((x for x in self.recipes.list() if x.recipe_id == rid), None)
-        n = len(summary.confirmed) if summary is not None else 0
-        what = f"초안과 확정본 {n}개를 함께 지웁니다" if n else "미확정 초안을 지웁니다"
-        if not self.confirm_delete(f"조건(시험 레시피) '{rid}'을(를) 삭제할까요? {what}. 이 레시피 폴더에 있는 다른 "
-                                   "파일도 함께 지워지며, 되돌릴 수 없습니다."):
-            return False
+        rid = str(c.method_id)
+        self.new_id_edit.clear()
+        self._method_id = rid
         try:
-            self.recipes.delete(rid)
-        except Exception as e:  # noqa: BLE001 - 연결된 케이스가 있으면 서비스가 거절한다(사유에 케이스 목록)
-            why = e.message if isinstance(e, MatfitError) else describe_error(e)
-            self._say(f"삭제하지 않았습니다: {why}", "danger")
-            return False
-        self._draft = None
-        self._confirmed = None
-        self._confirmed_values = None
-        self._preview = None
-        self._preview_values = None
-        self._set_deck()
-        self._set_checks(None)
-        self._reload_recipes()
-        self._reload_confirmed()
-        nxt = self.recipe_combo.itemData(0)
-        if nxt:
-            self.select_recipe(nxt)
-        else:
-            self.viewer.canvas.clear()
-            self._update_state()
-        self._say(f"삭제: {rid}" + (f"(확정본 {n}개 포함)" if n else "(미확정 초안)") + ".", "neutral")
-        return True
+            moved = cm.apply_values(c, cm.move_impact_point(cm.to_values(c), a, b))
+            self.links.save_method(KIND, moved)
+        except Exception as e:  # noqa: BLE001 - 복사본은 남는다(타점만 못 옮김)
+            self._read()
+            self._show()
+            self._say(f"조건 추가: {rid}(복사만 함) — 타점을 저장하지 못했습니다: {describe_error(e)}", "danger")
+            return rid
+        self._read()
+        self._show()
+        self._say(f"조건 추가: {rid} — 타점 ({a:g}, {b:g}) mm. [미리보기] 뒤 [시험 레시피 확정], 케이스별 하중 탭 "
+                  "[하중 추가]로 이 조건의 케이스를 만드세요.", "success")
+        return rid
 
     def _sync_point(self) -> None:
         a, b = cm.impact_point(self.values())
@@ -1155,199 +1279,240 @@ class ChitPanel(TestPanelFrame):
         problems = cm.check_values(self.values())
         if problems:
             self._say("입력 확인: " + " / ".join(m for _k, m in problems[:3]), "warning")
-        self._update_state()
+        if hasattr(self, "applies"):
+            self._fill_applies()            # 미리보기 '변경됨'
+            self.refresh_steps()
 
-    def _rig_changed_since(self, rig_cfg: Any) -> bool:
-        if self.rigs is None or rig_cfg is None:
-            return False
-        try:
-            return self.rigs.get(rig_cfg.rig_id).config != rig_cfg
-        except Exception:  # noqa: BLE001
-            return True
-
-    def _update_state(self) -> None:
-        """상태 배지(확정됨/미확정 변경/재확정 필요/미확정 초안/초안 없음), 확정·조건 삭제 버튼 활성, 연결될 케이스."""
-        if hasattr(self, "confirm_list"):
-            self.confirm_list.refresh_targets()     # 방향(전면/후면)을 바꾸면 연결 후보도 바뀐다
-        if hasattr(self, "point_del_btn"):
-            self.point_del_btn.setEnabled(self._draft is not None and self.recipes is not None and not self.busy)
-        if self._draft is None:
-            self.state_badge.show_state("none")
-            self.confirm_btn.setEnabled(False)
-            self._update_steps(False, False)
-            return
-        vals = self.values()
-        pkg_stale = self._confirmed_pkg_stale()
-        if self._confirmed is not None:
-            same = (self._confirmed_values is not None and cm.same_values(vals, self._confirmed_values)
-                    and self._package_is(self._confirmed.package.package_id)
-                    and not self._rig_changed_since(self._confirmed.rig))
-            if same and pkg_stale:
-                same = False
-                self.state_badge.show_state("redo", "PKG 변경")
-            elif same:
-                self.state_badge.show_state("confirmed", self._confirmed.recipe_hash[:12])
-            else:
-                self.state_badge.show_state("changed")
-        else:
-            same = False
-            self.state_badge.show_state("draft")
-        fresh = self._preview_fresh(vals)
-        self._update_pkg_notice(pkg_stale, changed=self._confirmed is not None and not same and not pkg_stale)
-        self._update_steps(same, fresh)
-        self.confirm_btn.setEnabled(not same and not self.busy)
-        self.confirm_btn.setToolTip("이미 확정된 값입니다." if same else (
-            "검사를 통과한 미리보기로 확정합니다." if fresh and self._preview.ok else
-            "미리보기가 최신이 아니면 형상·메쉬 생성과 검사부터 하고, 통과하면 확정합니다."))
+    # ================================================================ 단계 표시줄·배지·안내 띠
+    def _pkg_dirty(self) -> bool:
+        st = pkg_step_or_todo(self._ctx)
+        return bool(st) and st[0] == REDO
 
     def refresh_steps(self) -> None:
-        self._update_state()
+        """단계 표시줄 ① 시험 조건 ② 적용 PKG 검사 ③ 조합 확정, 배지, 안내 띠(재확정 사유·시험기 설정 변경), 버튼."""
+        m = self.method()
+        mine = self._mine()
+        applies = tuple(m.applies_to) if m is not None else ()
+        cur = self.current_method()
+        pkgs = {p.package_id: p for p in self._packages}
+        keys = {p: km.change_key(cur, pkgs.get(p)) for p in applies} if cur is not None else {}
+        previews = {p: e.summary for (mid, p), e in self._previews.items() if mid == self._method_id}
+        dirty = self.unsaved
+        steps = km.combo_steps(method_id=self._method_id, dirty=dirty, issues=self._issues_by,
+                               pkg_dirty=self._pkg_dirty(), applies=applies, previews=previews, keys=keys,
+                               statuses=mine)
+        for i, s in enumerate(steps):
+            self.steps.set(i, s.state, s.text, s.detail)
+        badge, detail = km.combo_badge(method_id=self._method_id, dirty=dirty, applies=applies, statuses=mine)
+        self.state_badge.show_state(badge, detail)
+        rig_note = [f"⚠ {i.message}" for i in self._issues_by if i.severity == "warning" and str(i.path) == "rig"]
+        self.show_notice([km.redo_notice([mine[p] for p in applies if p in mine]), *rig_note])
+        todo = [p for p in applies if getattr(mine.get(p), "state", "") != "확정"]
+        busy = self.busy
+        self.generate_btn.setEnabled(m is not None and bool(applies) and not busy)
+        self.confirm_btn.setEnabled(m is not None and bool(todo) and not busy)
+        self.point_new_btn.setEnabled(m is not None and not busy)
+        self.sync_primary()
 
-    def _update_steps(self, same: bool, fresh: bool) -> None:
-        """단계 표시줄 ①PKG ②미리보기·검사 ③확정. ①은 레시피 패키지가 저장돼 있는가, PKG 탭 편집이 저장 전이면
-        2. 모델 페이지가 준 상태(`PanelContext.pkg_step`)를 따른다."""
-        st = self.steps
-        pid = (self._draft.package_id if self._draft is not None else self.package_combo.currentData()) or ""
-        page = pkg_step_or_todo(self._ctx)
-        if page is not None and page[0] == REDO:
-            st.set(0, *page)
-        elif pid in self._pkg_hashes:
-            st.set(0, DONE, "저장됨", pid)
-        else:
-            st.set(0, TODO, "PKG 탭에서 저장")
-        c = self._confirmed
-        old = f"{c.recipe_id}@{c.recipe_hash[:8]}" if c is not None else ""
-        if self._draft is None:
-            st.set(1, TODO, "레시피 고르기")
-        elif fresh and self._preview.ok:
-            st.set(1, DONE, "통과")
-        elif fresh:
-            bad = sum(1 for k in self._preview.checks if not k.passed)
-            st.set(1, REDO, f"검사 실패 {bad}건", "값을 고친 뒤 다시 [미리보기]")
-        elif same:
-            st.set(1, DONE, "통과(확정 때)")
-        elif self._preview is not None or c is not None:
-            st.set(1, REDO, "변경됨·다시 필요")
-        else:
-            st.set(1, TODO, "[미리보기]")
-        if same:
-            st.set(2, DONE, f"확정됨 {old}")
-        elif c is not None:
-            st.set(2, REDO, "재확정 필요", f"예전 레시피: {old}")
-        else:
-            st.set(2, TODO, "미확정")
+    def task_finished(self) -> None:
+        """배경 작업이 켜 둔 버튼을 지금 상태로 다시 맞춘다(확정할 것이 없으면 끔)."""
+        on = self.method() is not None
+        for w in (self.copy_btn, self.delete_btn):
+            w.setEnabled(on)
+        self.matrix.sync_buttons()
+        self.refresh_steps()
 
     def _step_clicked(self, step: int) -> None:
-        if step == 1:
-            self.show_tab("jig")
-            self.generate_btn.setFocus()
-        elif step == 2:
-            self.confirm_btn.setFocus()
-        else:
-            self.pkg_tab_requested.emit()
-
-    def _update_pkg_notice(self, pkg_stale: bool, changed: bool = False) -> None:
-        """재확정 안내 띠(공통 문구 틀 `stale_notice`): 시험기 변수·PKG 변경, 확정본과 맞지 않는 케이스."""
-        parts: list[str] = []
-        c = self._confirmed
-        old = f"{c.recipe_id}@{c.recipe_hash[:8]}" if c is not None else ""
-        if changed:
-            parts.append(stale_notice("시험기 변수", old))
-        if pkg_stale:
-            parts.append(stale_notice("PKG", old, why=[f"PKG가 시험 레시피 {c.recipe_id} 확정 때와 다릅니다"]))
-        elif self._stale_cases:
-            try:
-                cases = {k.case_id: k for k in self._app.project_service.load().cases}
-            except Exception:  # noqa: BLE001
-                cases = {}
-            which = [f"{cid} → {cases[cid].test_recipe_id}@{(cases[cid].test_recipe_hash or '')[:8]}"
-                     if cid in cases else cid for cid in self._stale_cases]
-            parts.append(stale_notice("PKG·시험기 설정", cases=which,
-                                      why=["위 '시험 레시피'에서 그 레시피를 골라 다시 확정하세요"]))
-        if self._preview_pkg_stale():
-            parts.append("지금 3D 미리보기는 이전 PKG로 만든 것입니다 — [미리보기]를 누르면 새 PKG로 다시 만듭니다.")
-        if (pkg_stale or changed) and c is not None:
-            linked = self._linked_cases(c.recipe_id)
-            if linked:
-                parts.append(f"다시 확정하면 연결된 케이스({', '.join(linked)})는 새 확정본으로 옮겨집니다.")
-        self.show_notice(parts)
-
-    def _preview_fresh(self, vals: dict[str, Any]) -> bool:
-        """마지막 미리보기가 지금 폼 값·시험기 설정·PKG 형상과 같은가."""
-        return bool(self._preview is not None and self._preview_values is not None
-                    and cm.same_values(vals, self._preview_values)
-                    and self._package_is(self._preview.draft.package_id)
-                    and not self._rig_changed_since(self._preview.draft.rig)
-                    and not self._preview_pkg_stale())
-
-    def _package_is(self, package_id: str) -> bool:
-        """패키지 콤보가 그 패키지인가(콤보만 바꿔도 '미확정 변경'으로 보고 재확정할 수 있게)."""
-        cur = self.package_combo.currentData()
-        return not cur or cur == package_id
-
-    def _already_confirmed(self, vals: dict[str, Any]) -> bool:
-        return bool(self._confirmed is not None and self._confirmed_values is not None
-                    and cm.same_values(vals, self._confirmed_values)
-                    and self._package_is(self._confirmed.package.package_id)
-                    and not self._rig_changed_since(self._confirmed.rig)
-                    and not self._confirmed_pkg_stale())
-
-    # ---- 생성·확정
-    def generate(self) -> bool:
-        """[미리보기]: 폼 → 초안 저장 → 형상·메쉬·검사 미리보기(QThread)."""
-        if self.recipes is None:
-            return False
-        self._flush_interface()
-        d = self.current_draft()
-        if d is None:                         # 레시피가 없으면 하중 조건으로 초안을 만들고 이어서 생성
-            if self.current_rig() is None:
-                self._say("먼저 시험기를 가져오거나 고르세요.", "warning")
-                return False
-            if not self.new_draft(self.suggest_recipe_id()):
-                return False
-            d = self.current_draft()
-            if d is None:
-                return False
-        vals = self.values()
-        problems = cm.check_values(vals)
-        if problems:
-            self._say("입력 오류: " + " / ".join(m for _k, m in problems), "danger")
-            return False
-        recipes = self.recipes
-        pkg_hash = self._pkg_hashes.get(d.package_id)
-        self.show_warnings([])                # 새 미리보기 때 지난 경고를 지운다
-
-        def work() -> object:
-            recipes.save_draft(d)
-            pv = recipes.generate(d)
-            m = d.chit.mesh
-            issues = [] if pv.ok else diagnose(pv.checks, pv.assembly, pv.mesh, pv.rig_parts, pv.rig_scene,
-                                               d.chit.load_type, float(m.gap_tolerance_mm),
-                                               float(m.min_scaled_jacobian), float(m.max_aspect_ratio))
-            return pv, cm.mesh_arrays(pv.mesh), cm.scene_arrays(pv.rig_scene), issues
-
-        def done(res: object) -> None:
-            pv, arrays, scene, issues = res  # type: ignore[misc]
-            self._draft = pv.draft
-            self._preview = pv
-            self._preview_values = vals
-            self._preview_pkg = pkg_hash
-            self._show_preview(pv, arrays, scene)
-            self._set_issues(issues)
-            self.show_warnings([i.message for i in getattr(pv, "warnings", ())])   # 블록 모서리 먼저 닿음(chit_warnings)
-            bad = [cm.CHECK_LABELS.get(c.name, c.name) for c in pv.checks if not c.passed]
-            if self._confirm_after and not pv.ok:
-                self._confirm_after = False
-                self._say(f"확정하지 않았습니다: 메쉬 검사 실패 {len(bad)}건({', '.join(bad)}) — 값을 고친 뒤 "
-                          "다시 확정하세요.", "danger")
+        if step == 0:
+            self.show_tab("conditions")
+        elif step == 1:
+            if self._pkg_dirty():
+                self.pkg_tab_requested.emit()
             else:
-                self._say("미리보기 완료 · 검사 " + ("전부 통과 — [시험 레시피 확정] 가능" if pv.ok
-                                                     else f"실패 {len(bad)}건({', '.join(bad)}) — 값을 고친 뒤 "
-                                                          "다시 생성하세요"),
-                          "success" if pv.ok else "danger")
-            self._reload_recipes()
-        return self._run("미리보기 생성(형상·메쉬·검사)", work, done)
+                self.show_tab("applies")
+        else:
+            self.show_tab("matrix")
 
+    # ================================================================ 미리보기
+    def _prepare(self, what: str) -> bool:
+        """[미리보기]·[시험 레시피 확정] 전: PKG 탭 저장 → 인터페이스·폼·하중 저장 → 다시 읽기."""
+        if self._ctx is not None:
+            try:
+                self._ctx.apply_package()
+            except Exception as e:  # noqa: BLE001
+                self._say(f"{what}: PKG를 저장하지 못했습니다 — {describe_error(e)}", "danger")
+                return False
+        self._flush_interface()
+        if not self.flush(what):
+            return False
+        if self._ctx is not None and self._ctx.reload_project is not None:
+            self._ctx.reload_project()
+        else:
+            self.reload_project()
+        return self.method() is not None
+
+    def generate(self) -> bool:
+        """[미리보기]: 적용 PKG마다 `generate_combo` + 실패 진단(배경 작업). 결과는 적용 PKG 표·오른쪽."""
+        if self.svc is None or self.busy or not self._prepare("미리보기"):
+            return False
+        m = self.method()
+        if not m.applies_to:
+            self._say("적용 PKG가 없습니다 — 적용 PKG 탭에서 켜세요.", "danger")
+            return False
+        svc = self.svc
+        mid = m.method_id
+        cur = self.current_method()
+        pkgs = {p.package_id: p for p in self._packages}
+        targets = [p for p in m.applies_to if p in pkgs]
+        keys = {p: km.change_key(cur, pkgs[p]) for p in targets}
+
+        def work() -> list[ComboPreview]:
+            out: list[ComboPreview] = []
+            for p in targets:
+                try:
+                    pv = svc.generate_combo(mid, p)
+                except MatfitError as e:
+                    why = e.issues[0].message if e.issues else e.message
+                    res = km.ConditionPreview(mid, (), why)
+                    out.append(ComboPreview(p, km.PackagePreview(p, (res,), keys[p])))
+                    continue
+                me = pv.draft.chit.mesh
+                issues = () if pv.ok else tuple(diagnose(pv.checks, pv.assembly, pv.mesh, pv.rig_parts, pv.rig_scene,
+                                                         pv.draft.chit.load_type, float(me.gap_tolerance_mm),
+                                                         float(me.min_scaled_jacobian), float(me.max_aspect_ratio)))
+                lines = tuple(km.CheckLine(c.name, bool(c.passed), c.value, str(c.limit), str(c.detail))
+                              for c in pv.checks)
+                res = km.ConditionPreview(mid, lines, "" if pv.ok or lines else "검사 실패")
+                out.append(ComboPreview(p, km.PackagePreview(p, (res,), keys[p]), pv, cm.mesh_arrays(pv.mesh),
+                                        cm.scene_arrays(pv.rig_scene), issues))
+            return out
+
+        def done(out: list[ComboPreview]) -> None:
+            for e in out:
+                self._previews[(mid, e.package_id)] = e
+            ok = sum(1 for e in out if e.summary.passed)
+            bad = [e for e in out if not e.summary.passed]
+            if bad:
+                self._say(f"미리보기 완료 · 통과 {ok}/{len(out)} · 실패 "
+                          + "; ".join(f"{e.package_id} {self._fail_text(e)}" for e in bad), "danger")
+            else:
+                self._say(f"미리보기 완료 · 통과 {ok}/{len(out)} — [시험 레시피 확정] 가능", "success")
+            self._fill_applies()
+            first = bad[0].package_id if bad else (self._shown_pkg if self._shown_pkg in targets else targets[0])
+            self.applies.select_package(first)
+            self.show_package(first)
+            self.refresh_steps()
+
+        self.show_warnings([])                # 새 미리보기 때 지난 경고를 지운다
+        return self.run_task("미리보기(형상·메쉬·검사)", work, done,
+                             buttons=(self.new_btn, self.copy_btn, self.delete_btn, self.point_new_btn,
+                                      self.import_btn, self.standin_btn))
+
+    @staticmethod
+    def _fail_text(e: ComboPreview) -> str:
+        """실패 PKG 한 줄: 실패 검사 이름(한국어) 또는 입력 오류 사유."""
+        cond = e.summary.conditions[0] if e.summary.conditions else None
+        if cond is None:
+            return ""
+        bad = [cm.CHECK_LABELS.get(c.name, c.name) for c in cond.checks if not c.passed]
+        return f"검사 실패 {len(bad)}건({', '.join(bad)})" if bad else cond.error
+
+    # ---- 오른쪽: 고른 조합의 모델
+    def show_package(self, package_id: str | None) -> None:
+        """오른쪽 3D·메쉬 검사·실패 위치를 (지금 방법, PKG) 조합의 이번 세션 미리보기로."""
+        self._shown_pkg = package_id
+        self._set_deck()
+        e = self._previews.get((self._method_id or "", package_id or "")) if package_id else None
+        warn = [i.message for i in self._issues_by
+                if i.severity == "warning" and str(i.path).startswith(f"applies_to.{package_id}.")]
+        rid = f"{self._method_id}--{package_id}" if self._method_id and package_id else ""
+        if e is None or e.preview is None:
+            self._set_issues([])
+            self.show_warnings(warn)
+            if e is not None:
+                why = e.summary.conditions[0].error if e.summary.conditions else ""
+                self.show_checks("모델을 만들지 못했습니다(3D 없음)", [CheckRow("__error__", "입력 검사", False, "-", "", why)])
+            else:
+                self.show_checks(None, ())
+            if e is not None or self.tabs.currentIndex() != self.tab_index("rig"):   # 미리보기 전 시험기 탭은 시험기 3D
+                self.viewer.canvas.clear()
+                self.viewer.info.setText(e.summary.conditions[0].error if e is not None and e.summary.conditions
+                                         else "")
+                self.view_title.setText(f"{rid} · {'미리보기 실패' if e is not None else '미리보기 없음'}" if rid else "")
+            return
+        self._show_preview(e.preview, e.arrays, e.scene)
+        self._set_issues(list(e.issues))
+        self.show_warnings(warn + [i.message for i in getattr(e.preview, "warnings", ())])
+
+    # ================================================================ 확정
+    def confirm(self) -> bool:
+        """[시험 레시피 확정]: 이 방법 적용 PKG 중 확정이 아닌 조합에 `confirm_combos`(미리보기 없이 눌러도 된다)."""
+        if self.svc is None or self.busy or not self._prepare("확정"):
+            return False
+        m = self.method()
+        mine = self._mine()
+        todo = [p for p in m.applies_to if getattr(mine.get(p), "state", "") != "확정"]
+        if not todo:
+            self._say("이 시험 레시피의 적용 PKG 조합은 모두 확정됐습니다.", "success")
+            return False
+        return self.confirm_cells([(m.method_id, p) for p in todo], prepared=True)
+
+    def confirm_cells(self, cells: Sequence[tuple[str, str]], prepared: bool = False) -> bool:
+        """조합 현황 [선택 조합 확정]·[모두 확정]·[시험 레시피 확정]: 방법별로 `confirm_combos`(배경 작업)."""
+        if self.busy or not cells or self.links is None:
+            return False
+        if not prepared and not self._prepare("확정"):
+            return False
+        groups: dict[str, list[str]] = {}
+        for mid, p in cells:
+            groups.setdefault(mid, []).append(p)
+        links = self.links
+
+        def work() -> list[Any]:
+            return [r for mid, ps in groups.items() for r in links.confirm_combos(KIND, mid, ps)]
+
+        def done(results: list[Any]) -> None:
+            lines, ok = [], 0
+            for r in results:
+                if r.error is None:
+                    ok += 1
+                    h = getattr(r.snapshot, "recipe_hash", "")
+                    lines.append(f"✓ {r.combo_id} 확정 {h[:8]}" + (f" · 연결 {', '.join(r.linked)}" if r.linked else ""))
+                    self.recipe_confirmed.emit(r.combo_id, h)
+                else:
+                    lines.append(f"✕ {r.combo_id}: {r.error.message}")
+            self._read()
+            self._show(form=False)
+            rig = self.rig_combo.currentData()
+            if rig:
+                self._fill_drops(rig)
+            self._say("\n".join(lines), "success" if ok == len(results) else ("warning" if ok else "danger"))
+
+        return self.run_task("확정(rig_fixed.k·model.k 쓰기)", work, done,
+                             buttons=(self.new_btn, self.copy_btn, self.delete_btn, self.point_new_btn,
+                                      self.import_btn, self.standin_btn, self.matrix.confirm_sel_btn,
+                                      self.matrix.confirm_all_btn))
+
+    def open_cell(self, method_id: str, package_id: str) -> None:
+        """조합 현황 Enter·더블클릭: 그 방법을 고르고 적용 PKG 탭의 그 행으로."""
+        if method_id != self._method_id:
+            self.select_method(method_id)
+        if method_id != self._method_id:
+            return
+        self.show_tab("applies")
+        self.applies.select_package(package_id)
+        self.show_package(package_id)
+        self.applies.table.setFocus(Qt.OtherFocusReason)
+
+    def _tab_changed(self, i: int) -> None:
+        if i == self.tab_index("rig"):
+            rec = self.current_rig()
+            if rec is not None:
+                self.show_rig(rec)
+        elif self.view_title.text().startswith("시험기"):
+            self.show_package(self._shown_pkg)
+
+    # ------------------------------------------------------------ 3D·메쉬 검사·검사 실패 위치
     def _show_preview(self, pv: Any, arrays: Any, scene: Any) -> None:
         nodes, els, epids, parts = arrays
         sn, sq, _sp = scene
@@ -1413,7 +1578,7 @@ class ChitPanel(TestPanelFrame):
             self._say(describe_error(e), "danger")
             return False
         self.select_rig(rec.model.rig_id, show=True)
-        self._update_state()
+        self._status_changed()
         self._say(f"시험기 파트 {', '.join(map(str, pids))}를 '제외'로 바꿨습니다. [미리보기]를 다시 누르세요 "
                   "(역할 표에서 되돌릴 수 있음).", "success")
         return True
@@ -1474,91 +1639,10 @@ class ChitPanel(TestPanelFrame):
                 return k
         return self._diagram_widgets.get(id(widget))
 
-    def confirm(self) -> bool:
-        """[시험 레시피 확정]: 미리보기가 최신이 아니면 생성·검사부터(QThread) 하고, 통과하면 이어서 확정한다.
-        검사 실패·입력 오류면 확정하지 않고 이유를 보인다. 작업을 시작했으면 True."""
-        if self.recipes is None or self._draft is None or self.busy:
-            return False
-        self._flush_interface()
-        vals = self.values()
-        if self._already_confirmed(vals):
-            self._say("이미 확정된 값입니다(바꾼 값이 없습니다).", "warning")
-            return False
-        if self._preview_fresh(vals):
-            return self._confirm_checked()
-        self._confirm_after = True
-        if not self.generate():
-            self._confirm_after = False
-            return False
-        return True
-
-    def _confirm_checked(self) -> bool:
-        """최신 미리보기의 검사 결과를 보고 확정한다(실패면 이유만 보인다)."""
-        if self.recipes is None or self._draft is None:
-            return False
-        vals = self.values()
-        if not self._preview_fresh(vals):
-            self._say("미리보기가 최신이 아닙니다. 다시 [시험 레시피 확정]을 누르세요.", "warning")
-            return False
-        if not self._preview.ok:
-            bad = [cm.CHECK_LABELS.get(c.name, c.name) for c in self._preview.checks if not c.passed]
-            self._say(f"확정하지 않았습니다: 메쉬 검사 실패 {len(bad)}건({', '.join(bad)}).", "danger")
-            return False
-        recipes, rid = self.recipes, self._draft.recipe_id
-        vals = self.values()
-        self.confirm_list.refresh_targets()
-        targets = self.confirm_list.checked_targets()   # 확정 목록 탭에서 체크한 케이스만 연결(공통 규칙)
-
-        def done(r: object) -> None:
-            link_err = ""
-            try:
-                moved = recipes.link_confirmed(r, targets)
-            except Exception as e:  # noqa: BLE001 - 연결은 '3. 시험 케이스·데이터' 탭에서도 할 수 있다
-                moved = ()
-                link_err = describe_error(e)
-            skipped = [t.case_id for t in self.confirm_list.targets_list() if t.case_id not in targets]
-            self._confirmed = r
-            self._set_deck()
-            self._confirmed_values = vals
-            h = r.recipe_hash  # type: ignore[attr-defined]
-            ts = _files.project_file_mtime(self._app.project_root, f"{snapshot_dir(rid, h)}/recipe.json")
-            self._reload_recipes()
-            self.confirm_list.reset_targets()
-            self._reload_confirmed()
-            rig = self.rig_combo.currentData()
-            if rig:
-                self._fill_drops(rig)
-            link = (f"케이스 연결 실패: {link_err} — '3. 시험 케이스·데이터'에서 연결하세요." if link_err else
-                    f"케이스 {', '.join(moved)}에 연결했습니다." if moved else
-                    "새로 연결한 케이스가 없습니다(케이스별 하중 탭 [하중 추가]로 만들거나 '3. 시험 케이스·데이터'에서 연결)."
-                    if not targets else "체크한 케이스는 이미 이 확정본에 연결돼 있습니다.")
-            if skipped and not link_err:
-                link += f" 체크하지 않은 {', '.join(skipped)}는 연결을 그대로 두었습니다."
-            kept = tuple(getattr(self._app.project_service, "last_end_time_kept", ())) if moved else ()
-            if kept:
-                link += f" 직접 정한 종료 시간은 그대로 두었습니다({', '.join(kept)})."
-            unmatched = tuple(getattr(recipes, "last_unmatched", ()))
-            if unmatched:
-                link += (f" 방향이 다른 미연결 케이스 {', '.join(unmatched)}는 그 방향 확정 레시피가 없어 연결하지 "
-                         "않았습니다 — 그 방향 레시피를 확정하거나 '3. 시험 케이스·데이터'에서 방향을 바꿔 연결하세요.")
-            self.reload_packages()
-            self._say(f"확정: {cm.recipe_label(rid, h)} · 해시 {h[:12]} · {time_text(ts)} · {link}",
-                      "warning" if link_err or unmatched else "success")
-            self.recipe_confirmed.emit(rid, h)
-        return self._run("시험 레시피 확정(rig_fixed.k·model.k 쓰기)", lambda: recipes.confirm(rid), done)
-
-    def _tab_changed(self, i: int) -> None:
-        if i == self.tab_index("rig"):
-            rec = self.current_rig()
-            if rec is not None:
-                self.show_rig(rec)
-        elif self._preview is not None and self.view_title.text().startswith("시험기"):
-            pv = self._preview
-            self._show_preview(pv, cm.mesh_arrays(pv.mesh), cm.scene_arrays(pv.rig_scene))
-
 
 class ChitLinkTable(QWidget):
-    """최적화 계획 탭: chit 케이스 ↔ 확정 시험 레시피(`id@hash8`) 연결 표. 미연결은 검증 오류로 표시한다."""
+    """최적화 계획 탭: chit 케이스 ↔ 확정 시험 레시피(`id@hash8`) 연결 표. 미연결은 검증 오류로 표시한다.
+    (3단계가 아직 쓴다 — 단계 18 E3에서 3단계 카드와 함께 지운다.)"""
     linked = Signal(str)
 
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
@@ -1667,3 +1751,4 @@ class ChitLinkTable(QWidget):
 
 
 __all__ = ["ChitPanel", "ChitLinkTable", "STANDIN_ID"]
+

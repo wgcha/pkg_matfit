@@ -99,24 +99,24 @@ def test_unsaved_bounds_edit_marks_pkg_dirty_and_survives_reload(make_window, pr
     win = make_window(app)
     mp = win.pages["model"]
     mt = mp.material_table
-    st = mp.chit.steps                         # ① PKG 단계(굽힘 방법 화면은 ② 'PKG 미저장')
+    pkg_step = mp._pkg_step                    # noqa: SLF001 - PKG 탭 단계 상태(방법 화면 ①은 시험 조건)
     saved = ps.load().manual_bounds()
     key = "die.static_e"
     assert saved.get(key) != (1.1e5, 1.5e5)
-    assert not mp.unsaved and not mt.dirty and st.states[0] == DONE
+    assert not mp.unsaved and not mt.dirty and pkg_step()[0] == DONE
     mt.set_bound(key, "110000", "150000")
     pump(lambda: mt.key_bounds()[key][1].lower == 1.1e5)
     assert mt.dirty and mp.unsaved
-    assert st.states[0] == REDO and "미저장" in st.text()
+    assert pkg_step()[:2] == (REDO, "미저장")
     win.pages["data"].project_changed.emit()                    # 다시 읽기(3단계 데이터 변경)
     mp.reload_project()
     b = mt.key_bounds()[key][1]
     assert (b.source, b.lower, b.upper) == ("manual", 1.1e5, 1.5e5)
     assert "PKG 편집이 아직 저장되지 않았습니다" in mp.pkg_message.text()
-    assert ps.load().manual_bounds() == saved and st.states[0] == REDO
+    assert ps.load().manual_bounds() == saved and pkg_step()[0] == REDO
     assert mp.save_package(), mp.pkg_message.text()
     assert ps.load().manual_bounds() == {**saved, key: (1.1e5, 1.5e5)}
-    assert not mp.unsaved and not mt.dirty and st.states[0] == DONE
+    assert not mp.unsaved and not mt.dirty and pkg_step()[0] == DONE
     # 저장된 사용자 지정 범위를 자동으로 되돌린 편집도 다시 읽기에 지켜진다
     mt.set_bound(key, "", "")
     pump(lambda: mt.key_bounds()[key][1].source == "auto")

@@ -53,9 +53,8 @@ def test_button_names_follow_results(make_window):
     assert p["model"].bend.generate_btn.text() == "미리보기" and not hasattr(p["model"], "submit_btn")
     for ch in (p["model"].bend, p["model"].chit):                  # 두 시험 같은 버튼(공통 틀)
         assert (ch.generate_btn.text(), ch.confirm_btn.text()) == ("미리보기", "시험 레시피 확정")
-    bend = p["model"].bend                                          # 방법 화면: [새로 만들기] [복사] [삭제]
-    assert (bend.new_btn.text(), bend.copy_btn.text(), bend.delete_btn.text()) == ("새로 만들기", "복사", "삭제")
-    assert p["model"].chit.new_btn.text() == "새 시험 레시피"
+    for m in (p["model"].bend, p["model"].chit):                   # 방법 화면: [새로 만들기] [복사] [삭제]
+        assert (m.new_btn.text(), m.copy_btn.text(), m.delete_btn.text()) == ("새로 만들기", "복사", "삭제")
     ch = p["model"].chit
     assert not hasattr(ch, "iface_btn") and not hasattr(p["model"].import_panel, "apply_btn")
     assert not hasattr(p["data"], "preview_btn") and not hasattr(p["data"], "recommend_btn")

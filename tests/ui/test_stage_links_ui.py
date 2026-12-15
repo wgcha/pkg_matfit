@@ -1,7 +1,6 @@
-"""단계 연결 끊김 수정(PR 1) 화면 시험: 4번 프로필·Lock 참조, 3번 데이터 공유 표시, CHIT 패키지 콤보 등."""
+"""단계 연결 끊김 수정(PR 1) 화면 시험: 4번 프로필·Lock 참조, 3번 데이터 공유 표시, CHIT 하중 표 등."""
 from __future__ import annotations
 
-from dataclasses import replace
 
 import pytest
 
@@ -13,63 +12,23 @@ def _idle(panel, pump) -> None:
     pump(lambda: False, 0.05)
 
 
-# ---------------------------------------------------------------- 11. CHIT 패키지 콤보만 바꿔도 재확정 가능
-
-def test_chit_package_combo_change_alone_allows_reconfirm(qapp, tmp_path, pump):
-    from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
-    from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
-    from tests.fixtures.chit_project import link_summary_rig
-
-    app = make_chit_project(tmp_path, datasets=False).app()
-    r = link_summary_rig(app)
-    pkg = app.project_service.load().package(r.package.package_id)
-    app.project_service.update_package(PackageSpec("pkg_other", pkg.length_mm, pkg.width_mm,
-                                                   (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc"))))
-    panel = ChitPanel(app)
-    panel.show()
-    try:
-        panel.reload()
-        panel.select_recipe(r.recipe_id)
-        assert "확정됨" in panel.state_badge.text() and not panel.confirm_btn.isEnabled()
-        panel.package_combo.setCurrentIndex(panel.package_combo.findData("pkg_other"))
-        assert panel.state_badge.text() == "미확정 변경"
-        assert panel.confirm_btn.isEnabled()
-        assert not panel._already_confirmed(panel.values())        # noqa: SLF001 - 확정 거부 조건
-    finally:
-        panel.wait()
-        panel.close()
-
-
 # ---------------------------------------------------------------- 3. 새 chit 케이스 방향 기본값(2단계 [하중 추가])
 
 def test_new_chit_case_defaults_to_confirmed_recipe_side(qapp, tmp_path):
-    from ap_pkg_matfit.ui.main_window import MainWindow
-
+    """새 chit 케이스 방향 기본값(예전 확정 레시피 기준). 화면 [하중 추가]는 조건(= 방법)·PKG 콤보로 만든다
+    (test_chit_panel::test_load_table_condition_pkg_keys_and_add_case_autolinks)."""
     fx = make_chit_project(tmp_path, datasets=False)
     app = fx.app()
     r0 = app.rig_recipes.confirmed("chit_rear_comp")
     d = app.rig_recipes.new_draft("chit_front_comp", r0.rig.rig_id, r0.package.package_id, "compression", "front")
     app.rig_recipes.save_draft(d)
     app.rig_recipes.confirm("chit_front_comp")
-    win = MainWindow(app, poll_interval_ms=50)
-    try:
-        links = app.recipe_links
-        assert links.new_case_orientation("impact.chit@1") == "rear"    # 두 방향이 다 있으면 기본 rear
-        # rear 레시피 확정본을 지우면(front만 남음) 기본은 front
-        idx = app.project_service._files.root / "test_recipes" / "chit_rear_comp" / "confirmed.json"  # noqa: SLF001
-        idx.write_text('{"confirmed": []}', encoding="utf-8")
-        assert links.new_case_orientation("impact.chit@1") == "front"
-        loads = win.pages["model"].chit.loads                          # 케이스(하중) 추가는 2단계 케이스별 하중에서
-        for c in list(app.project_service.load().cases):               # 표가 비면 기본 하중·연결 방향으로 새로 만든다
-            if c.test_id == "impact.chit@1":
-                app.project_service.delete_case(c.case_id)
-        loads.load(app.project_service.load().cases)
-        loads.new_id.setText("chit_new")
-        assert loads.add_load_case() == "chit_new"
-        c = app.project_service.load().case("chit_new")
-        assert c is not None and c.orientation == "front" and c.test_recipe_id == "chit_front_comp"
-    finally:
-        win.close()
+    links = app.recipe_links
+    assert links.new_case_orientation("impact.chit@1") == "rear"    # 두 방향이 다 있으면 기본 rear
+    # rear 레시피 확정본을 지우면(front만 남음) 기본은 front
+    idx = app.project_service._files.root / "test_recipes" / "chit_rear_comp" / "confirmed.json"  # noqa: SLF001
+    idx.write_text('{"confirmed": []}', encoding="utf-8")
+    assert links.new_case_orientation("impact.chit@1") == "front"
 
 
 # ---------------------------------------------------------------- 1·14. 4번 자동 채움·고르기 창 표시
@@ -458,7 +417,7 @@ def test_chit_load_table_manual_end_time_and_mass_warning(qapp, tmp_path):
         assert panel.save_loads(), panel.load_message.text()
         c = ps.load().case("chit_25")
         assert c.end_time_manual and dict(c.load)["end_time"] == 5.0e-4
-        assert loads.table.item(row("chit_25"), 4).toolTip() == loads.END_TIP_MANUAL
+        assert loads.table.item(row("chit_25"), loads.col["end_time"]).toolTip() == loads.END_TIP_MANUAL
         loads.set_cell("chit_25", "velocity", "2600")              # 속도를 바꿔도 직접 정한 종료 시간은 그대로
         assert panel.save_loads()
         assert dict(ps.load().case("chit_25").load)["end_time"] == 5.0e-4
@@ -472,11 +431,11 @@ def test_chit_load_table_manual_end_time_and_mass_warning(qapp, tmp_path):
         loads.set_cell("chit_25", "mass", f"{tip * 2:.6g}")                 # 질량 칸 = g
         assert panel.save_loads()
         assert "chit_25(+100%)" in panel.load_message.text(), panel.load_message.text()
-        assert "팁 계산 질량" in loads.table.item(row("chit_25"), 3).toolTip()
+        assert "팁 계산 질량" in loads.table.item(row("chit_25"), loads.col["mass"]).toolTip()
         loads.set_cell("chit_25", "mass", f"{tip * 1.05:.6g}")
         assert panel.save_loads()
         assert "chit_25(" not in panel.load_message.text()
-        assert "팁 계산 질량" not in loads.table.item(row("chit_25"), 3).toolTip()
+        assert "팁 계산 질량" not in loads.table.item(row("chit_25"), loads.col["mass"]).toolTip()
     finally:
         panel.wait()
         panel.close()
