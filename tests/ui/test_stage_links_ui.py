@@ -460,11 +460,11 @@ def test_chit_load_table_manual_end_time_and_mass_warning(qapp, tmp_path):
         # 팁 계산 질량과 10 % 넘게 다르면 질량 칸·메시지에 경고
         tip = cm.recipe_tip_mass_g(app.rig_recipes.confirmed(c.test_recipe_id, c.test_recipe_hash).chit)
         assert tip and tip > 0
-        loads.set_cell("chit_25", "mass", f"{tip * 2e-6:.6g}")
+        loads.set_cell("chit_25", "mass", f"{tip * 2:.6g}")                 # 질량 칸 = g
         assert panel.save_loads()
         assert "chit_25(+100%)" in panel.load_message.text(), panel.load_message.text()
         assert "팁 계산 질량" in loads.table.item(row("chit_25"), 3).toolTip()
-        loads.set_cell("chit_25", "mass", f"{tip * 1.05e-6:.6g}")
+        loads.set_cell("chit_25", "mass", f"{tip * 1.05:.6g}")
         assert panel.save_loads()
         assert "chit_25(" not in panel.load_message.text()
         assert "팁 계산 질량" not in loads.table.item(row("chit_25"), 3).toolTip()

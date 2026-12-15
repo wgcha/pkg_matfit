@@ -128,12 +128,15 @@ def test_timestep_column_bulk_edit_and_save(make_window, project):
     loads.table.clearSelection()
     assert loads.bulk_apply("velocity", "77") == len(ids)
     with_mass = sum("mass" in dict(c.load) for c in loads.cases)                    # 굽힘 행은 질량 칸이 없다
-    assert with_mass < len(ids) and loads.bulk_apply("mass", "1e-5") == with_mass
+    assert with_mass < len(ids) and loads.bulk_apply("mass", "10") == with_mass      # 질량 칸 = g
     assert loads.bulk_apply("velocity", "abc") == 0 and "숫자가 아닙니다" in bend.load_message.text()
     assert bend.save_loads()
     saved = {c.case_id: dict(c.load) for c in app.project_service.load().cases if c.case_id in ids}
     assert saved[ids[0]][DT2MS_KEY] == -1e-7 and all(DT2MS_KEY not in saved[c] for c in ids[1:])
     assert all(v["velocity"] == 77.0 for v in saved.values())
+    assert sorted(v["mass"] for v in saved.values() if "mass" in v) == [1e-5] * with_mass   # 저장·해석은 ton
+    mrow = next(r for r, c in enumerate(loads.cases) if "mass" in dict(c.load))
+    assert loads.table.item(mrow, COL["mass"]).text() == "10"                        # 다시 읽어도 g로 보인다
     assert loads.table.item(0, ts).text() == "-1e-07"                               # 작은 값도 0으로 반올림 안 함
     # 비우면 지정 안 함으로 돌아간다
     loads.set_cell(ids[0], DT2MS_KEY, "")
@@ -179,3 +182,25 @@ def test_chit_add_load_case_from_template_links_and_joins_stage(make_window, tmp
     loads.set_cell("cond_a", DT2MS_KEY, "-2e-8")
     assert chit.save_loads()
     assert dict(app.project_service.load().case("cond_a").load)[DT2MS_KEY] == -2e-8
+
+
+def test_mass_column_is_grams_and_saves_tons(qapp):  # noqa: ANN001
+    """질량 칸은 g으로 보이고 받는다. 케이스(→ 덱)에는 ton으로 저장. 안 고친 칸은 변환 반올림 없이 그대로."""
+    from ap_pkg_matfit.domain.specimens import CaseSpec
+    from ap_pkg_matfit.ui.pages.case_loads import G_PER_TON, CaseLoadTable
+
+    mass_t = 5.6e-6 / 3.0                       # g ↔ ton 왕복에서 반올림이 생기는 값
+    case = CaseSpec(case_id="c1", specimen_id="s", test_id="impact.chit@1", jig_profile_id="j", orientation="rear",
+                    dataset_id=None, role="fit",
+                    load=(("end_time", 2.6e-4), ("mass", mass_t), ("velocity", 2500.0)))
+    t = CaseLoadTable(lambda c: True)
+    t.load([case])
+    assert COLUMNS[COL["mass"]] == "질량 [g]"
+    assert t.table.item(0, COL["mass"]).text() == f"{mass_t * G_PER_TON:g}"
+    assert t.changed_cases() == []                                    # 그대로 두면 바뀐 것 없음
+    t.set_cell("c1", "mass", "12.5")
+    (new,) = t.changed_cases()
+    assert dict(new.load)["mass"] == 12.5 / G_PER_TON == 1.25e-5
+    t.set_cell("c1", "mass", "abc")
+    (bad,) = t.changed_cases()
+    assert dict(bad.load)["mass"] != dict(bad.load)["mass"]          # 숫자가 아니면 NaN → [하중 저장]이 거절

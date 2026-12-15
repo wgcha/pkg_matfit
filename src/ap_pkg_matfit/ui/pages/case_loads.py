@@ -29,13 +29,15 @@ from ap_pkg_matfit.domain.tests import DT2MS_KEY
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.test_panel import ask
 
-COLUMNS = ("케이스", "시험", "속도 [mm/s]", "질량 [ton]", "종료 시간 [s]", "Time step [s]")
+G_PER_TON = 1.0e6                 # 질량 칸은 g으로 보이고 받는다. 케이스·덱에는 ton(해석 단위계)으로 저장
+COLUMNS = ("케이스", "시험", "속도 [mm/s]", "질량 [g]", "종료 시간 [s]", "Time step [s]")
 COL = {"velocity": 2, "mass": 3, "end_time": 4, DT2MS_KEY: 5}
-BULK_KEYS = (("velocity", "속도 [mm/s]"), ("mass", "질량 [ton]"), ("end_time", "종료 시간 [s]"),
+BULK_KEYS = (("velocity", "속도 [mm/s]"), ("mass", "질량 [g]"), ("end_time", "종료 시간 [s]"),
              (DT2MS_KEY, "Time step [s]"))
 TIMESTEP_TIP = ("Time step(DT2MS, *CONTROL_TIMESTEP) [s]. 음수면 mass scaling: 시간 간격이 |값|×TSSFAC보다 작은 요소에만 "
                 "질량을 더해 그 간격을 지킵니다. 비우면 지정 안 함(굽힘 0 = 끔, 소형충격은 시험기 .k 값 그대로).")
 TIMESTEP_OFF_TIP = "이 시험은 Time step(DT2MS)을 덱에 넣지 않습니다."
+MASS_TIP = "충격체 질량 [g]. 해석(덱)에는 ton으로 바꿔 넣습니다(1 g = 1e-6 ton)."
 _LOAD_SUFFIX = re.compile(r"_l\d+$")
 
 
@@ -127,7 +129,8 @@ class CaseLoadTable(QWidget):
         bulk.addWidget(self.bulk_key)
         bulk.addWidget(self.bulk_value, 1)
         bulk.addWidget(self.bulk_btn)
-        hint = QLabel("속도·질량·Time step은 케이스별 하중 조건입니다(시험 레시피와 무관, 재확정 불필요). Time step은 "
+        hint = QLabel("속도·질량·Time step은 케이스별 하중 조건입니다(시험 레시피와 무관, 재확정 불필요). 질량은 g으로 "
+                      "넣고 해석에는 ton으로 들어갑니다. Time step은 "
                       "DT2MS로, 음수면 mass scaling이 걸립니다(비우면 굽힘 0, 소형충격은 시험기 .k 값). 종료 시간은 시험 "
                       "데이터가 있으면 저장할 때 끝점으로 다시 계산합니다(굽힘 δ_end / v, 충격 시험 시간폭 + gap / v0). "
                       "종료 시간에 값을 넣으면 그 값으로 고정하고, 비우면 자동으로 돌아갑니다.")
@@ -169,9 +172,9 @@ class CaseLoadTable(QWidget):
                 ld = dict(c.load)
                 end = f"{ld.get('end_time', 0.0):.4g}"
                 ts = _fmt(ld[DT2MS_KEY]) if DT2MS_KEY in ld else ""
-                self._shown.append({COL["end_time"]: end, COL[DT2MS_KEY]: ts})
-                vals = (c.case_id, c.test_id, _fmt(ld["velocity"]) if "velocity" in ld else "",
-                        _fmt(ld["mass"]) if "mass" in ld else "", end, ts)
+                mass = _fmt(ld["mass"] * G_PER_TON) if "mass" in ld else ""
+                self._shown.append({COL["end_time"]: end, COL[DT2MS_KEY]: ts, COL["mass"]: mass})
+                vals = (c.case_id, c.test_id, _fmt(ld["velocity"]) if "velocity" in ld else "", mass, end, ts)
                 ts_ok = _timestep_editable(c.test_id)
                 for col, v in enumerate(vals):
                     it = QTableWidgetItem(v)
@@ -186,6 +189,8 @@ class CaseLoadTable(QWidget):
                         it.setFont(font)
                     if col == COL[DT2MS_KEY]:
                         it.setToolTip(TIMESTEP_TIP if ts_ok else TIMESTEP_OFF_TIP)
+                    if col == COL["mass"] and "mass" in ld:
+                        it.setToolTip(MASS_TIP)
                     t.setItem(r, col, it)
         finally:
             self._loading = False
@@ -245,11 +250,12 @@ class CaseLoadTable(QWidget):
         for r, c in enumerate(self.cases):
             ld = dict(c.load)
             new = dict(ld)
-            for key in ("velocity", "mass"):
-                it = self.table.item(r, COL[key])
-                if it is None or (key == "mass" and "mass" not in ld):
-                    continue
-                new[key] = _num(it.text())
+            it = self.table.item(r, COL["velocity"])
+            if it is not None:
+                new["velocity"] = _num(it.text())
+            text = self._changed_text(r, COL["mass"])      # g → ton. 안 고친 칸은 저장값 그대로(단위 변환 반올림 없음)
+            if text is not None and "mass" in ld:
+                new["mass"] = _num(text) / G_PER_TON
             was = bool(getattr(c, "end_time_manual", False))
             manual = was
             text = self._changed_text(r, COL["end_time"])
