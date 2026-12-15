@@ -76,7 +76,7 @@ def _same_geometry(a: Any, b: Any) -> bool:
 class _PkgSplitter(QSplitter):
     """QSplitter는 heightForWidth를 부모 레이아웃에 전하지 않는다: 스크롤 페이지가 줄바꿈 글의 선호 높이를 몰라 PKG 칸을
     최소 높이로 눌러 버린다(층 표가 1줄로). 보이는 칸들을 지금 나눔 비율의 폭으로 잰 heightForWidth 중 최대를 낸다 —
-    1블록(미리보기 숨김)이면 PKG 카드 하나의 값이라 예전 화면 높이 그대로다.
+    가져오기 화면(미리보기 숨김)이면 PKG 카드 하나의 값이다.
 
     왼쪽 몫(`LEFT_SHARE`): 미리보기가 처음 보일 때 `fit_share`를 켜면 크기가 바뀔 때마다(첫 배치 포함) Qt가 나눈 뒤
     왼쪽을 그 몫으로 다시 맞춘다 — 배치 전 setSizes는 첫 배치에서 칸 최소·선호 폭에 따라 흐트러진다(블록 표가 좁아져
@@ -129,7 +129,7 @@ class ModelPage(QWidget):
         super().__init__(parent)
         self._app = app
         self.package_editor = PackageEditor()
-        self.pkg_preview = PkgPreview()        # 블록 모드(복합재 2개 이상)에서만 보이는 오른쪽 미리보기·배치 검사
+        self.pkg_preview = PkgPreview()        # 파라미터 적층(블록 수 1~4)에서 보이는 오른쪽 미리보기·배치 검사
         self.pkg_preview.setVisible(False)
         self._pkg_dirty = False                # PKG 칸 편집이 아직 [PKG 저장]되지 않음
         self._pkg_loading = False
@@ -184,7 +184,7 @@ class ModelPage(QWidget):
         pl.addLayout(prow)
         pkg_page = QWidget()
         ppl = theme.page_layout(pkg_page)
-        self.pkg_split = _PkgSplitter(Qt.Horizontal)   # 왼쪽 편집, 오른쪽 미리보기(블록 모드만)
+        self.pkg_split = _PkgSplitter(Qt.Horizontal)   # 왼쪽 편집, 오른쪽 미리보기(파라미터 적층이면 늘)
         self.pkg_split.setChildrenCollapsible(False)
         self.pkg_split.addWidget(pkg_card)
         self.pkg_split.addWidget(self.pkg_preview)
@@ -263,15 +263,21 @@ class ModelPage(QWidget):
     def _blocks_on(self) -> bool:
         return self.kind_combo.currentData() != "imported" and self.package_editor.block_mode
 
+    def _preview_on(self) -> bool:
+        """오른쪽 미리보기: 파라미터 적층이면 블록 수와 상관없이 보인다(1블록도 같은 화면, 2026-12-15 사용자 요청).
+        상세 .k 가져오기 화면은 그대로(미리보기 없음)."""
+        return self.kind_combo.currentData() != "imported"
+
     def _update_preview(self) -> None:
-        """블록 모드면 오른쪽 미리보기(150 ms 모아 다시 그림)·배치 검사 칩을 지금 편집값으로, 아니면 숨긴다."""
+        """파라미터 적층이면 오른쪽 미리보기(150 ms 모아 다시 그림)·배치 검사 칩을 지금 편집값으로, 가져오기면 숨긴다.
+        1블록 칩·제목은 `preview_issues`(같은 검사, 저장 버튼·빨간 칸은 그대로)로 본다."""
         if not hasattr(self, "pkg_preview"):
             return
-        on = self._blocks_on()
+        on = self._preview_on()
         was = self.pkg_preview.isVisibleTo(self)
         self.pkg_preview.setVisible(on)
-        # 블록 모드: 왼쪽 칸이 좁아진다 — 숨은 가져오기 화면 폭이 왼쪽 최소 폭을 넓히지 않게(탐색 범위 제목은
-        # 표 쪽에서 늘 줄바꿈: 1블록 화면도 그대로 둔다)
+        # 미리보기가 보이면 왼쪽 칸이 좁아진다 — 숨은 가져오기 화면 폭이 왼쪽 최소 폭을 넓히지 않게(탐색 범위 제목은
+        # 표 쪽에서 늘 줄바꿈)
         self.pkg_stack.setMinimumWidth(460 if on else 0)
         if not on:
             return
@@ -283,7 +289,8 @@ class ModelPage(QWidget):
             pkg = ed.package()
         except Exception:  # noqa: BLE001 - 미리보기는 보조 표시
             pkg = None
-        self.pkg_preview.set_package(pkg, ed.selected_block, ed.issues, "unsaved" if self._pkg_dirty else "saved")
+        self.pkg_preview.set_package(pkg, ed.selected_block, ed.preview_issues(),
+                                     "unsaved" if self._pkg_dirty else "saved")
 
     def _pkg_issues_changed(self) -> None:
         """실시간 검사(블록 모드): 오류가 있으면 [PKG 저장]을 끄고 첫 문구 + " 외 N건". 1블록 모드는 늘 켜짐."""
