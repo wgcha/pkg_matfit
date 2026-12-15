@@ -130,6 +130,7 @@ class MainWindow(QMainWindow):
             self.pages[k].run_submitted.connect(self.watch_run)
         self.pages["stage"].plan_submitted.connect(self.show_run)
         self.pages["auto"].run_selected.connect(lambda rid: self.attach_run(rid, 0))
+        self.pages["auto"].panel.continued.connect(self._continued)
         self.pages["env"].project_open_requested.connect(self.project_open_requested)
         self.pages["env"].adaptive_changed.connect(self.pages["stage"].adaptive_check.setChecked)
         self.pages["env"].profile_changed.connect(self.pages["stage"].project_profile_changed)
@@ -191,6 +192,11 @@ class MainWindow(QMainWindow):
         """실행에 접속한다: UI를 닫았다 다시 연 뒤 재접속(`after_seq` 이후 이벤트부터) 또는 5번 탭 실행 목록 선택(0부터)."""
         self.pages["monitor"].attach_run(run_id)
         self.watch_run(run_id, after_seq)
+
+    def _continued(self, run_id: str) -> None:
+        """[추가 탐색…]으로 낸 새 실행: 실행 목록을 다시 읽고 그 실행을 보여 준다."""
+        self.pages["auto"].refresh_runs()
+        self.show_run(run_id)
 
     def show_run(self, run_id: str) -> None:
         """'4. 최적화 계획'의 [이 계획으로 실행]으로 제출된 실행 → 5번 탭으로 옮겨 그 실행을 보여 준다."""

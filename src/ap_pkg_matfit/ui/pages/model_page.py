@@ -315,6 +315,9 @@ class ModelPage(QWidget):
         bounds, berrs = self.material_table.manual_bounds()
         if berrs:
             raise ValueError("탐색 범위: " + " / ".join(berrs[:3]))
+        limits, lerrs = self.material_table.search_limits()
+        if lerrs:
+            raise ValueError("절대 한계: " + " / ".join(lerrs[:3]))
         ps = self._app.project_service
         ps.update_baseline(vals, clear)
         # 사용자 지정 범위: 이 표의 재료는 표 기준으로 바꾸고, 다른 재료(다른 패키지)의 지정은 그대로 둔다
@@ -322,6 +325,9 @@ class ModelPage(QWidget):
         keep = {k: b for k, b in ps.load().manual_bounds().items() if k.partition(".")[0] not in shown}
         keep.update(bounds)
         ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())])
+        keep_lim = {k: lim for k, lim in ps.load().limits().items() if k.partition(".")[0] not in shown}
+        keep_lim.update(limits)
+        ps.set_search_limits([(k, lo, hi) for k, (lo, hi) in sorted(keep_lim.items())])
         self.material_table.mark_saved()
         self._pkg_dirty = False
 
@@ -359,7 +365,8 @@ class ModelPage(QWidget):
         try:
             m = self._app.project_service.load()
             base = m.baseline.as_dict()
-            self.material_table.set_bounds_context(self._app.project_service.material_specs(), m.manual_bounds())
+            self.material_table.set_bounds_context(self._app.project_service.material_specs(), m.manual_bounds(),
+                                                   m.limits())
         except Exception:  # noqa: BLE001
             base = {}
         self.material_table.set_rows(rows, base)
