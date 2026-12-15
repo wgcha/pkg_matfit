@@ -18,6 +18,9 @@ from ap_pkg_matfit.domain.curves import (
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package, validate_setup
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
+from ap_pkg_matfit.domain.material_cards import (
+    MaterialCardLink, check_card_id, check_material_key, effective_material_modes, link_of,
+)
 from ap_pkg_matfit.domain.materials import ParameterSet, ParameterSpec
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
@@ -27,6 +30,9 @@ from ap_pkg_matfit.domain.tests import JigProfile, apply_jig_overrides, auto_end
 
 from . import curve_table
 from ._codec import decode
+from .material_card_library import (
+    CARD_FILE, META_FILE, PROJECT_CARDS_DIR, CardEntry, MaterialCardLibrary, card_rel, read_project_card, values_match,
+)
 from .ports import CurveImporter, ImportSpec, ProfileCatalog, ProjectFiles, command_target
 from .recipe_links import RECIPE_LINKS, link_for
 from .registry import Registry
@@ -93,6 +99,30 @@ def fit_key_conflicts(model: object, baseline: ParameterSet, modes: Mapping[str,
     return out
 
 
+RAW_CARD_EDIT_MSG = "원본 카드 적용 재료: 값 편집 불가, 연결 해제 후 입력"
+
+
+def _check_raw_writes(m: "ProjectManifest", values: Mapping[str, float]) -> None:
+    """원본 카드가 적용된 재료 키에 값을 쓰면 INVALID_INPUT."""
+    raw = {lk.material for lk in m.material_cards if lk.kind == "raw"}
+    bad = sorted(str(k) for k in values if str(k).partition(".")[0] in raw)
+    if bad:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{RAW_CARD_EDIT_MSG}: {', '.join(bad)}",
+                          issues=tuple(Issue(ErrorCode.INVALID_INPUT, f"baseline.{k}", RAW_CARD_EDIT_MSG)
+                                       for k in bad))
+
+
+def _package_materials(m: "ProjectManifest") -> set[str]:
+    """PKG 재료 키(적층 층 + 가져온 모델 연결)."""
+    out: set[str] = set()
+    for p in m.packages:
+        out |= {la.material for la in p.layers if la.material}
+        imp = getattr(p, "imported", None)
+        if imp is not None:
+            out |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
+    return out
+
+
 def _invalid(msg: str, path: str = "") -> MatfitError:
     return MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, path or "project", msg),))
 
@@ -153,6 +183,11 @@ class ProjectManifest:
     # 사용자 절대 한계(stage17): (키, 하한|None, 상한|None). 최적화기가 범위를 옮겨도 넘지 않는 선. 비면 모델 한계만.
     search_limits: tuple[tuple[str, float | None, float | None], ...] = field(
         default=(), metadata={OMIT_DEFAULT: True})
+    # PKG 재료에 적용한 재료카드(단계 18, 재료 키 정렬). 비면 JSON·해시에서 빠진다(예전 프로젝트 바이트 불변).
+    material_cards: tuple[MaterialCardLink, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+
+    def card_link(self, material: str) -> MaterialCardLink | None:
+        return link_of(self.material_cards, material)
 
     def manual_bounds(self) -> dict[str, tuple[float, float]]:
         """사용자 지정 탐색 범위 {키: (하한, 상한)}. 예전 프로젝트(템플릿 고정 범위)는 비어 있다."""
@@ -264,6 +299,7 @@ class ProjectService:
         self._retarget_profiles: object | None = None  # (files, old, new) → 바꾼 레시피 경로, bootstrap이 붙인다
         self.last_end_time_kept: tuple[str, ...] = ()   # 마지막 시험 레시피 연결에서 직접 정한 종료 시간을 지킨 케이스
         self.last_profile_retargets: tuple[str, ...] = ()
+        self._cards: MaterialCardLibrary | None = None   # 전역 재료카드 라이브러리(단계 18), bootstrap이 붙인다
 
     # -------------------------------------------------------------- 매니페스트
 
@@ -711,16 +747,101 @@ class ProjectService:
         drop = set(clear) - set(values)
 
         def fn(m: ProjectManifest) -> ProjectManifest:
+            _check_raw_writes(m, values)
             d = {k: v for k, v in m.baseline.as_dict().items() if k not in drop}
             d.update({str(k): float(v) for k, v in values.items()})
-            return replace(m, baseline=ParameterSet.of(d))
+            return self._relink(replace(m, baseline=ParameterSet.of(d)))
         return self._mutate(fn)
 
     def set_baseline(self, values: Mapping[str, float]) -> ProjectManifest:
         for k, v in values.items():
             if not _PARAM_KEY_RE.match(str(k)) or isinstance(v, bool) or not math.isfinite(float(v)):
                 raise _invalid(f"기준 파라미터 오류: {k!r}={v!r}", f"baseline.{k}")
-        return self._mutate(lambda m: replace(m, baseline=m.baseline.merged(ParameterSet.of(values))))
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            _check_raw_writes(m, values)
+            return self._relink(replace(m, baseline=m.baseline.merged(ParameterSet.of(values))))
+        return self._mutate(fn)
+
+    # -------------------------------------------------------------- 재료카드 적용(단계 18)
+
+    def attach_material_cards(self, library: MaterialCardLibrary) -> None:
+        """전역 재료카드 라이브러리(bootstrap이 붙인다)."""
+        self._cards = library
+
+    @property
+    def material_cards(self) -> MaterialCardLibrary | None:
+        return self._cards
+
+    def apply_material_card(self, material: str, card_id: str) -> ProjectManifest:
+        """재료 키에 카드를 적용한다: 전역 라이브러리에서 프로젝트 사본(`inputs/material_cards/<card_id>/`)을 만들고
+        (이미 있으면 sha 확인), 링크를 넣고, 그 재료의 기준값 `<material>.*`를 전부 지운 뒤 값 카드면 카드 값을 넣는다
+        (원본 카드는 비운다). 탐색 범위·절대 한계 설정은 남긴다. edited=False."""
+        check_material_key(material)
+        check_card_id(card_id)
+        if self._cards is None:
+            raise MatfitError(ErrorCode.INVALID_STATE, "재료카드 라이브러리가 연결되지 않았다")
+        if material not in _package_materials(self.load()):
+            raise _invalid(f"PKG에 없는 재료 키: {material}", "material")
+        entry, data, meta = self._cards.card_files(card_id)
+        if entry.unit_system != U.REQUIRED_UNIT_SYSTEM:
+            raise _invalid(f"재료카드 {card_id} 단위계 불일치: {entry.unit_system}", "card_id")
+        self._copy_card(entry, data, meta)
+        link = MaterialCardLink(material, card_id, entry.sha256, entry.kind,
+                                "card" if entry.kind == "raw" else str(entry.mode))
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            d = {k: v for k, v in m.baseline.as_dict().items() if k.partition(".")[0] != material}
+            if entry.kind == "value":
+                d.update({f"{material}.{k}": float(v) for k, v in entry.values})
+            links = sorted([lk for lk in m.material_cards if lk.material != material] + [link],
+                           key=lambda lk: lk.material)
+            return replace(m, baseline=ParameterSet.of(d), material_cards=tuple(links))
+        return self._mutate(fn)
+
+    def clear_material_card(self, material: str) -> ProjectManifest:
+        """연결만 뺀다(기준값 유지: 값 카드는 그대로 편집 가능, 원본 카드는 빈 값이라 사용자가 입력). 연결이 없으면 그대로."""
+        check_material_key(material)
+        return self._mutate(lambda m: m if m.card_link(material) is None else replace(
+            m, material_cards=tuple(lk for lk in m.material_cards if lk.material != material)))
+
+    def material_card(self, material: str) -> tuple[MaterialCardLink, CardEntry] | None:
+        """재료 키의 연결과 프로젝트 사본 card.json(사본 손상이면 INVALID_STATE). 연결 없으면 None."""
+        lk = self.load().card_link(material)
+        if lk is None:
+            return None
+        return lk, read_project_card(self._files, lk.card_id, lk.sha256)[0]
+
+    def _copy_card(self, entry: CardEntry, data: bytes, meta: bytes) -> None:
+        rel = card_rel(entry.card_id, CARD_FILE, PROJECT_CARDS_DIR)
+        if not (self._files.exists(rel) and sha256_bytes(self._files.read_bytes(rel)) == entry.sha256):
+            self._files.write_bytes_atomic(rel, data, kind="material_card_copy")
+        self._files.write_bytes_atomic(card_rel(entry.card_id, META_FILE, PROJECT_CARDS_DIR), meta,
+                                       kind="material_card_copy_meta")
+
+    def _card_name(self, lk: MaterialCardLink) -> str:
+        try:
+            return read_project_card(self._files, lk.card_id, lk.sha256)[0].name
+        except MatfitError:
+            return lk.card_id
+
+    def _relink(self, m: ProjectManifest) -> ProjectManifest:
+        """값 카드 연결의 edited: 그 재료 기준값이 카드 값과 다르면 True, 같으면 False(사본을 못 읽으면 그대로)."""
+        if not m.material_cards:
+            return m
+        base = m.baseline.as_dict()
+        links = []
+        for lk in m.material_cards:
+            if lk.kind == "value":
+                try:
+                    entry = read_project_card(self._files, lk.card_id, lk.sha256)[0]
+                except MatfitError:
+                    links.append(lk)
+                    continue
+                mine = {k.partition(".")[2]: v for k, v in base.items() if k.partition(".")[0] == lk.material}
+                lk = replace(lk, edited=not values_match(dict(entry.values), mine))
+            links.append(lk)
+        return replace(m, material_cards=tuple(links))
 
     def fit_key_options(self, role: str, package_id: str | None = None) -> tuple["FitKeyOption", ...]:
         """4번 피팅 키 목록: 시험 조합과 무관하게 항상 PKG 재료(적층 층·가져온 모델 연결) × 재료 모델의 모든 파라미터.
@@ -740,17 +861,20 @@ class ProjectService:
             if imp is not None:
                 mats |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
             try:
-                modes.update(dict(material_modes(p)))
+                modes.update(dict(effective_material_modes(p, m.material_cards)))
             except MatfitError:
                 continue
         base = m.baseline.as_dict()
         out = []
         stage_ko = {"static": "정적 1단계", "dynamic": "Lock 다음 동적 단계"}
+        raw_names = {lk.material: self._card_name(lk) for lk in m.material_cards if lk.kind == "raw"}
         for mat in sorted(mats):
             for name, spec in specs.items():
                 k = f"{mat}.{name}"
                 sr = spec.role  # type: ignore[attr-defined]
-                if modes.get(mat) == "elastic":
+                if mat in raw_names:
+                    why = f"원본 카드 고정({raw_names[mat]})"
+                elif modes.get(mat) == "elastic":
                     why = "탄성 모드 재료는 탐색 불가(PKG에서 재료 모델을 탄소성으로)"
                 elif sr == "fixed":
                     why = "고정 물성(기준값으로만 씀)"
