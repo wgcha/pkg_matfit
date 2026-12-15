@@ -87,6 +87,8 @@ def test_single_block_screen_and_save_bytes_unchanged(make_window, project, pump
     assert not mp.pkg_preview.isVisibleTo(mp)
     for w in (ed.length_spin, ed.width_spin, ed.layers_spin, ed.table):
         assert w.isVisibleTo(mp)
+    assert mp.material_table.bounds_title.wordWrap()          # 탐색 범위 제목 줄바꿈(main 화면 그대로)
+    assert mp.material_table.bounds.columnCount() == 7        # 절대 하한·상한 칸(stage17)도 그대로
     assert mp.pkg_save_btn.isEnabled() and ed.issues == ()
     assert mp.save_package(), mp.pkg_message.text()
     assert path.read_bytes() == before
@@ -308,6 +310,7 @@ def test_shrink_restore_and_save_single_block(make_window, tmp_path, pump):
     _settle(pump)
     assert not ed.block_mode and ed.layers() == [Layer("sub", 0.2, "die")]
     assert ed.length_spin.isVisibleTo(mp) and not mp.pkg_preview.isVisibleTo(mp)
+    assert mp.material_table.bounds_title.wordWrap()          # 블록 → 1블록으로 돌아와도 main 화면 그대로
     ed.blocks_spin.setValue(2)                                           # 저장 전 다시 늘리면 지운 값을 되살린다
     _settle(pump)
     pkg = ed.package()
@@ -460,6 +463,9 @@ def test_block_mode_fits_1280x720(make_window, tmp_path, pump, qapp):
     assert ed.block_box.height() >= ed.block_box.minimumSizeHint().height()   # 표가 겹쳐 눌리지 않음
     for c in range(9):
         assert ed.block_table.columnWidth(c) > 0
+    left, right = mp.pkg_split.sizes()                                    # 첫 배치 뒤에도 왼쪽 60 %
+    assert abs(left / (left + right) - 0.6) < 0.02, (left, right)
+    assert not ed.block_table.horizontalScrollBar().isVisible()           # 블록 표 열이 다 보임(허용 범위까지)
 
 
 def test_block_rects_and_pick():

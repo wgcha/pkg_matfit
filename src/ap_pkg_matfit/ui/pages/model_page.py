@@ -75,7 +75,31 @@ def _same_geometry(a: Any, b: Any) -> bool:
 class _PkgSplitter(QSplitter):
     """QSplitter는 heightForWidth를 부모 레이아웃에 전하지 않는다: 스크롤 페이지가 줄바꿈 글의 선호 높이를 몰라 PKG 칸을
     최소 높이로 눌러 버린다(층 표가 1줄로). 보이는 칸들을 지금 나눔 비율의 폭으로 잰 heightForWidth 중 최대를 낸다 —
-    1블록(미리보기 숨김)이면 PKG 카드 하나의 값이라 예전 화면 높이 그대로다."""
+    1블록(미리보기 숨김)이면 PKG 카드 하나의 값이라 예전 화면 높이 그대로다.
+
+    왼쪽 몫(`LEFT_SHARE`): 미리보기가 처음 보일 때 `fit_share`를 켜면 크기가 바뀔 때마다(첫 배치 포함) Qt가 나눈 뒤
+    왼쪽을 그 몫으로 다시 맞춘다 — 배치 전 setSizes는 첫 배치에서 칸 최소·선호 폭에 따라 흐트러진다(블록 표가 좁아져
+    가로 스크롤). 사용자가 나눔 막대를 끌면 끈다(그 폭 유지)."""
+
+    LEFT_SHARE = 0.6
+
+    def __init__(self, orientation: Qt.Orientation) -> None:
+        super().__init__(orientation)
+        self.fit_share = False
+        self.splitterMoved.connect(lambda *_a: setattr(self, "fit_share", False))
+
+    def fit(self) -> None:
+        """두 칸이 다 보이면 왼쪽 `LEFT_SHARE`·오른쪽 나머지로 나눈다(아직 배치 전이면 지금 폭 기준)."""
+        if self.count() != 2 or self.widget(1).isHidden():
+            return
+        total = sum(self.sizes()) or self.width()
+        left = round(total * self.LEFT_SHARE)
+        self.setSizes([left, total - left])
+
+    def resizeEvent(self, e) -> None:  # noqa: ANN001, N802 (Qt 이름)
+        super().resizeEvent(e)
+        if self.fit_share:
+            self.fit()
 
     def hasHeightForWidth(self) -> bool:  # noqa: N802 (Qt 이름)
         return True
@@ -237,14 +261,14 @@ class ModelPage(QWidget):
         on = self._blocks_on()
         was = self.pkg_preview.isVisibleTo(self)
         self.pkg_preview.setVisible(on)
-        # 블록 모드: 왼쪽 칸이 좁아진다 — 숨은 가져오기 화면 폭·탐색 범위 제목 한 줄이 왼쪽 최소 폭을 넓히지 않게
+        # 블록 모드: 왼쪽 칸이 좁아진다 — 숨은 가져오기 화면 폭이 왼쪽 최소 폭을 넓히지 않게(탐색 범위 제목은
+        # 표 쪽에서 늘 줄바꿈: 1블록 화면도 그대로 둔다)
         self.pkg_stack.setMinimumWidth(460 if on else 0)
-        self.material_table.bounds_title.setWordWrap(on)
         if not on:
             return
-        if not was:
-            total = sum(self.pkg_split.sizes()) or self.pkg_split.width()
-            self.pkg_split.setSizes([round(total * 0.6), total - round(total * 0.6)])
+        if not was:                       # 처음 보일 때 왼쪽 60 %(첫 배치 뒤에도 다시 맞춤, 사용자가 끌면 그 폭)
+            self.pkg_split.fit_share = True
+            self.pkg_split.fit()
         ed = self.package_editor
         try:
             pkg = ed.package()
