@@ -57,7 +57,8 @@ _BY_NAME = {s.name: s for s in _SPECS}
 # 침식 필드: 파라미터 → (해석 필드, 부호)
 _EROSION = (("tens_stress", "sigp1", 1.0), ("tens_strain", "mxeps", 1.0),
             ("comp_pressure", "mxpres", 1.0), ("comp_strain", "mneps", -1.0))
-_MODES = ("auto", "elastic", "plastic", "plastic_erosion")
+_MODES = ("auto", "elastic", "plastic", "plastic_erosion", "card")
+_CARD = "card"     # 원본 재료카드(단계 18): 파라미터 요구 없음, 결과 materials에서 뺀다(덱에는 카드 그대로)
 
 
 class PlasticErosion:
@@ -72,7 +73,8 @@ class PlasticErosion:
         """modes: 재료 키 → 모드(`geometry.material_modes`). 빠진 재료·"auto"는 지금 규칙(`sigma_y` 유무).
         rate: "static"(굽힘 등 준정적 시험)이면 탄성계수 e = static_e, "dynamic"(충격)이면 dynamic_e(없으면 static_e).
         elastic: `ro, pr, e`만(→ `*MAT_001`). plastic: `sigma_y` 필수, 침식 필드 제거(→ `*MAT_024`).
-        plastic_erosion: `sigma_y` 필수, 침식 필드 유지. `parameters`는 입력 그대로(Lock 해시 불변)."""
+        plastic_erosion: `sigma_y` 필수, 침식 필드 유지. card(원본 재료카드): 그 재료의 키는 검사하지 않고 결과
+        materials에서 뺀다(`MaterialState.raw_cards`로 붙인다). `parameters`는 입력 그대로(Lock 해시 불변)."""
         issues: list[Issue] = []
 
         def bad(path: str, msg: str) -> None:
@@ -89,6 +91,8 @@ class PlasticErosion:
         per_mat: dict[str, dict[str, float]] = {}
         for key, v in values.values:
             m = _KEY_RE.match(key)
+            if m is not None and mode_of.get(m.group(1)) == _CARD:
+                continue
             if m is None or m.group(2) not in _BY_NAME:
                 bad(key, "알 수 없는 파라미터 키")
                 continue

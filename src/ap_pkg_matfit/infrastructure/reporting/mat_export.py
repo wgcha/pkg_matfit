@@ -3,6 +3,7 @@
 경화식 계수가 있는 재료는 같은 표를 `hardening_<재료>.csv`(eps_p, sigma_MPa)로도 남긴다."""
 from __future__ import annotations
 
+import dataclasses
 from typing import Callable
 
 from ap_pkg_matfit.application.approval_service import ApprovedMaterialSet
@@ -45,6 +46,10 @@ class LsDynaMatExporter:  # MatExporter
                               f"단위계 불일치: {approved.unit_system} / {ctx.unit_system} != {U.REQUIRED_UNIT_SYSTEM}")
         modes = tuple(getattr(approved, "material_modes", ()) or ())   # P4가 추가하는 필드, 없으면 auto
         state = self._model_of(approved.model_ref).resolve(approved.parameters, modes)
+        # 원본 재료카드 재료(모드 "card", 단계 18)는 피팅 결과가 아니라 발행 카드에서 뺀다(발행 경고는 PublishService).
+        card_mats = {m for m, md in modes if md == "card"}
+        if card_mats:
+            ctx = dataclasses.replace(ctx, mid_map=tuple((m, i) for m, i in ctx.mid_map if m not in card_mats))
         bundle = self._encoders(approved.model_ref).encode(state, ctx)
         for name, data in hardening_csv_files(state, dict(ctx.mid_map)).items():
             self._files.write_bytes_atomic(f"{target.path}/{name}", data, kind="hardening_curve")

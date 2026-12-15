@@ -103,10 +103,29 @@ def _base_payload(case: SimulationCase) -> dict:
     return to_jsonable({
         "solver_ref": SOLVER_REF, "case": case.case, "setup": case.setup,
         "geometry": geo_d,
-        "mesh_fingerprint": _cached_mesh_fingerprint(case.mesh), "material": case.material,
+        "mesh_fingerprint": _cached_mesh_fingerprint(case.mesh), "material": _material_payload(case.material),
         "card_context": case.card_context, "locked_keys": case.locked_keys,
         "lock_static_hash": case.lock_static_hash, "static_hash": static_hash,
     })  # type: ignore[return-value]
+
+
+def _raw_fields(card) -> dict[str, float]:  # noqa: ANN001 - RawMaterialCard
+    """원본 재료카드(단계 18)의 Mock 물성: hint의 e(필수)·pr·ro."""
+    hint = dict(card.hint)
+    if not hint.get("e"):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"원본 카드 {card.name or card.card_id}: Mock용 E 없음")
+    return {k: float(hint[k]) for k in ("e", "pr", "ro") if k in hint}
+
+
+def _material_payload(state: MaterialState) -> object:
+    """덱 payload의 재료: 원본 카드가 있으면 그 재료를 hint 물성으로 materials에 더한다(없으면 예전 바이트 그대로)."""
+    d = to_jsonable(state)
+    if not state.raw_cards:
+        return d
+    assert isinstance(d, dict)
+    extra = [{"material": c.material, "fields": sorted(_raw_fields(c).items())} for c in state.raw_cards]
+    d["materials"] = sorted(list(d["materials"]) + extra, key=lambda m: m["material"])
+    return d
 
 
 _SECTION_EPS = 1e-6   # 블록 단면 EI: 가압선 x ± ε 두 단면의 평균(형제 블록 경계에서 폭을 두 번 세지 않음)
@@ -452,15 +471,22 @@ class MockMaterialEncoder:  # MaterialEncoder
         if len(set(mids.values())) != len(mids) or any(not (lo <= v <= hi) for v in mids.values()):
             raise MatfitError(ErrorCode.CARD_INVALID, "MID 중복 또는 범위 밖")
         mats = [m for m in state.materials if m.material in mids]   # 패키지에 없는 재료는 쓰지 않는다
-        missing = sorted(set(mids) - {m.material for m in mats})
+        raws = [c for c in state.raw_cards if c.material in mids]   # 원본 재료카드(단계 18): hint.e로 계산
+        missing = sorted(set(mids) - {m.material for m in mats} - {c.material for c in raws})
         if missing:
             raise MatfitError(ErrorCode.CARD_INVALID, f"층 재료의 물성 없음: {missing}")
+        entries = [{"mid": mids[m.material], "title": ctx.title_prefix + m.material,
+                    "fields": dict(m.fields)} for m in mats]
+        if raws:
+            entries = sorted(entries + [{"mid": mids[c.material], "title": ctx.title_prefix + c.material,
+                                         "fields": _raw_fields(c), "raw_card": c.card_id} for c in raws],
+                             key=lambda e: str(e["title"]))
         text = canonical_json({
             "model": state.model_id, "schema_version": state.schema_version, "unit_system": state.unit_system,
-            "materials": [{"mid": mids[m.material], "title": ctx.title_prefix + m.material,
-                           "fields": dict(m.fields)} for m in mats],
+            "materials": entries,
         }).decode("utf-8")
-        used = tuple(sorted((m.material, mids[m.material]) for m in mats))
+        used = tuple(sorted([(m.material, mids[m.material]) for m in mats]
+                            + [(c.material, mids[c.material]) for c in raws]))
         return CardBundle(self.model_ref, self.encoder_version, text, used, sha256_bytes(text.encode("utf-8")))
 
 

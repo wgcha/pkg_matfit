@@ -43,6 +43,7 @@ from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS, OutputRequest
 
 from ...files.project_files import LocalProjectFiles
 from .material_cards import format_field
+from .raw_cards import check_curve_ids
 
 MAIN_FILE = "main.k"
 RIG_FILE = "rig_fixed.k"
@@ -600,6 +601,8 @@ def build(files: LocalProjectFiles, encoder: MaterialEncoder, case: SimulationCa
         raise MatfitError(ErrorCode.HASH_MISMATCH, f"rig_fixed.k sha가 시험 레시피 {recipe.recipe_id}와 다르다")
     bundle = encoder.encode(case.material, case.card_context)   # MID 범위·단위 검사 포함
     case_bytes = case_text(case, recipe, request).encode("utf-8")
+    if case.material.raw_cards:   # 원본 재료카드 곡선·표 ID가 덱 전체(시험기 .k 포함)에서 유일한지(단계 18)
+        check_curve_ids(bundle.text.encode("utf-8"), ((RIG_FILE, rig), (MODEL_FILE, model), (CASE_FILE, case_bytes)))
     mapping = output_mapping(case, recipe)
 
     m = _RUN_JOB_RE.match(target.path)
