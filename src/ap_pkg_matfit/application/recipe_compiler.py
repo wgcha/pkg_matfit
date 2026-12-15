@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Sequence
 
@@ -26,7 +26,7 @@ from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
-from .material_card_library import read_project_card
+from .material_card_library import CardEntry, read_project_card
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts
 from .bend_recipes import BLOCK_BEND_WARNING  # noqa: F401 - 예전 경로(recipe_compiler.BLOCK_BEND_WARNING) 유지
@@ -120,7 +120,7 @@ class Continuation:
 
 @dataclass(frozen=True, eq=False, slots=True)
 class RunPlan:
-    mode: Literal["recipe", "model_only"]
+    mode: Literal["recipe", "model_only", "verify"]          # verify(단계 19): 칸 컴파일 결과만 쓰고 저장하지 않는다
     recipe_id: str
     recipe_revision: int
     recipe_sha256: str
@@ -169,10 +169,14 @@ def _single_code(issues: Sequence[Issue]) -> ErrorCode:
 
 class RecipeCompiler:
     def __init__(self, registry: Registry, project: ProjectManifest, catalog: ProfileCatalog,
-                 files: ProjectFiles, link_services: Mapping[str, object] | None = None) -> None:
+                 files: ProjectFiles, link_services: Mapping[str, object] | None = None,
+                 card_reader: Callable[[str, str], tuple[CardEntry, str]] | None = None) -> None:
         # link_services: 시험 레시피 연결 종류 → 확정 서비스(예: "rig" → RigRecipeService). 있으면 연결 검사가
         # 서비스 상태(예: 확정 뒤 시험기 설정 변경)도 오류로 본다(`RecipeLink.check_compile`).
+        # card_reader: (card_id, sha256) → (card.json, card.k). None이면 프로젝트 사본(`read_project_card`) — 가상검증
+        # 미리보기만 라이브러리 카드를 읽는다(단계 19 §3.3).
         self._link_services = dict(link_services or {})
+        self._card_reader = card_reader
         self._reg = registry
         self._project = project
         self._catalog = catalog
@@ -180,7 +184,7 @@ class RecipeCompiler:
         self.warnings: tuple[Issue, ...] = ()       # 마지막 compile의 경고(오류 아님)
 
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
-                mode: Literal["recipe", "model_only"] = "recipe",
+                mode: Literal["recipe", "model_only", "verify"] = "recipe",
                 case_ids: Sequence[str] = ()) -> RunPlan:
         issues: list[Issue] = []
         warnings: list[Issue] = []
@@ -235,7 +239,8 @@ class RecipeCompiler:
             if lk.material not in materials:
                 continue
             try:
-                entry, text = read_project_card(self._files, lk.card_id, lk.sha256)
+                entry, text = (self._card_reader(lk.card_id, lk.sha256) if self._card_reader is not None
+                               else read_project_card(self._files, lk.card_id, lk.sha256))
             except MatfitError as e:
                 bad(f"material_cards.{lk.material}", e.message, e.code)
                 continue
@@ -564,7 +569,7 @@ class RecipeCompiler:
                     lock_output=None, lock_source=None, result_dir="results/validation",
                     wave=(waves[-1] + 1) if waves else 0))
 
-        if mode == "model_only":
+        if mode in ("model_only", "verify"):           # verify: 케이스마다 모델 행(관측·검증 행 없음, 단계 19)
             wanted = list(case_ids) if case_ids else list(dict.fromkeys(all_stage_cases))
             model_rows: list[StagePlan] = []
             for ci, cid in enumerate(wanted):
