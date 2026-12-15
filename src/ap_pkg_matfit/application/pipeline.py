@@ -225,6 +225,8 @@ class _Ledger:
             events = (ctx.event(MessageCode.JOB_FINISHED, job_id=job_id, state=state.value, stage_id=stage_id),)
         elif state in (JobState.FAILED, JobState.CANCELLED, JobState.UNKNOWN):
             detail = f"{code or ''} attempt={attempt}" + ("" if outcome is not None else " retry")
+            if outcome is not None and outcome.detail:          # 판독기·실행기 사유(예: 어떤 출력이 없는지)
+                detail += f": {outcome.detail}"
             events = (ctx.event(MessageCode.JOB_FAILED, job_id=job_id, state=state.value, detail=detail,
                                 stage_id=stage_id),)
         ctx.commit(status=status, jobs=(rec,), events=events)
