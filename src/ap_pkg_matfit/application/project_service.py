@@ -302,6 +302,9 @@ class ProjectService:
         self.last_end_time_kept: tuple[str, ...] = ()   # 마지막 시험 레시피 연결에서 직접 정한 종료 시간을 지킨 케이스
         self.last_profile_retargets: tuple[str, ...] = ()
         self._cards: MaterialCardLibrary | None = None   # 전역 재료카드 라이브러리(단계 18), bootstrap이 붙인다
+        self._method_friction: object | None = None    # 조건 케이스 마찰 → 방법(단계 18 D2), bootstrap이 붙인다
+        self.last_friction_methods: tuple[str, ...] = ()     # 마지막 set_friction이 같은 값을 쓴 방법
+        self.last_friction_warnings: tuple[Issue, ...] = ()  # 마지막 set_friction이 방법에 쓰지 못한 경고
 
     # -------------------------------------------------------------- 매니페스트
 
@@ -661,6 +664,48 @@ class ProjectService:
             return replace(m, cases=tuple(replace(c, support_material=support, punch_material=punch)  # type: ignore[arg-type]
                                           if c.case_id in ids else c for c in m.cases))
         return self._mutate(fn)
+
+    def set_friction(self, case_ids: Sequence[str], static: float, dynamic: float | None,
+                     decay: float) -> ProjectManifest:
+        """지그↔시편 마찰(정적 μs, 동적 μd(None = μs), 감쇠 DC, 단계 18 D2). 값 오류 → INVALID_INPUT(issues).
+        기본값(0, None, 0)이 아니면 굽힘 레시피 연결 시험(3점·4점) 케이스에만(`tests.friction_allowed`).
+        μd = μs는 비움(None)으로 저장한다(같은 값을 적어도 해시 그대로).
+
+        시험 레시피(방법) 조건을 따르는 케이스(condition_id)면 케이스를 쓴 뒤 같은 값을 그 방법에도 쓴다(bootstrap이 붙인
+        `attach_method_friction` = `BendRecipeService.follow_case_friction`, E에서 마찰 편집을 방법으로 옮길 때까지):
+        조합 확정의 조건 사본(`sync_cases`)이 방법 값으로 덮어써 사용자가 적은 값이 사라지지 않게. 저장한 방법은
+        `last_friction_methods`, 방법에 쓰지 못한 경고는 `last_friction_warnings`(이 호출의 결과로 새로 정한다)."""
+        from ap_pkg_matfit.domain.friction import friction_issues, is_default, normalize_friction
+        from ap_pkg_matfit.domain.tests import friction_allowed, friction_only_message
+        self.last_friction_methods = ()
+        self.last_friction_warnings = ()
+        bad_values = [i for i in friction_issues(static, dynamic, decay, "friction") if i.severity == "error"]
+        if bad_values:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "마찰 값 오류: " + "; ".join(i.message for i in bad_values),
+                              issues=tuple(bad_values))
+        fs, fd, dc = normalize_friction(float(static) + 0.0, None if dynamic is None else float(dynamic) + 0.0,
+                                        float(decay) + 0.0)
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            ids = set(case_ids)
+            missing = sorted(ids - {c.case_id for c in m.cases})
+            if missing:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {missing}")
+            bad = [c.case_id for c in m.cases if c.case_id in ids and not friction_allowed(c.test_id)]
+            if bad and not is_default(fs, fd, dc):
+                raise _invalid(f"{friction_only_message()}: {bad}", "friction")
+            return replace(m, cases=tuple(replace(c, friction_static=fs, friction_dynamic=fd, friction_decay=dc)
+                                          if c.case_id in ids else c for c in m.cases))
+        out = self._mutate(fn)
+        follow = [c for c in out.cases if c.case_id in set(case_ids) and c.condition_id]
+        if follow and callable(self._method_friction):
+            saved, warns = self._method_friction(follow, fs, fd, dc)
+            self.last_friction_methods, self.last_friction_warnings = tuple(saved), tuple(warns)
+        return out
+
+    def attach_method_friction(self, fn: object) -> None:
+        """(조건 케이스들, μs, μd, DC) → (저장한 방법 ID, 경고 Issue): `set_friction`이 방법 조건 케이스에 부른다."""
+        self._method_friction = fn
 
     def link_recipe(self, kind: str, case_ids: Sequence[str], recipe_id: str | None,
                     recipe_hash: str | None = None) -> ProjectManifest:

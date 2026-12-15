@@ -206,6 +206,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     rig_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(RIG_LINK.plan_field), rid))
     bend_recipes = BendRecipeService(files, registry, runs, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
     links.attach(BEND_LINK.kind, bend_recipes)
+    projects.attach_method_friction(bend_recipes.follow_case_friction)   # 조건 케이스 마찰 → 방법(단계 18 D2, E 전까지)
     approvals = ApprovalService(files, store, registry, catalog, clock)
     encoder = Mat024ErosionEncoder()
     exporter = LsDynaMatExporter(files, lambda ref: registry.get("material", ref),  # type: ignore[arg-type,return-value]

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.friction import friction_issues, normalize_friction
 from ap_pkg_matfit.domain.geometry import (
     IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, setup_warnings, validate_setup,
 )
@@ -102,12 +103,16 @@ class BendMethodCondition:
     jig_overrides: tuple[tuple[str, float], ...] | None = field(default=None, metadata=_OMIT)
     support_material: JigMaterial | None = field(default=None, metadata=_OMIT)
     punch_material: JigMaterial | None = field(default=None, metadata=_OMIT)
+    # 마찰(단계 18 D2): None = 방법 값
+    friction_static: float | None = field(default=None, metadata=_OMIT)
+    friction_dynamic: float | None = field(default=None, metadata=_OMIT)
+    friction_decay: float | None = field(default=None, metadata=_OMIT)
 
 
 @dataclass(frozen=True, slots=True)
 class BendMethod:
     """굽힘(3점·4점) 시험 레시피(방법, 단계 18): 시험·지그·메쉬 설정·위치 조건. PKG와 따로 저장하고 `applies_to` PKG마다
-    조합(`<method_id>--<PKG ID>`)으로 확정한다. 마찰 칸은 D2에서 더한다(모두 기본값 생략)."""
+    조합(`<method_id>--<PKG ID>`)으로 확정한다. 마찰(D2): 정적 μs·동적 μd(None = μs)·감쇠 DC(모두 기본값 생략)."""
     method_id: str
     test_id: str
     jig_profile_id: str
@@ -117,6 +122,9 @@ class BendMethod:
     applies_to: tuple[str, ...] = ()
     support_material: JigMaterial = field(default="rigid", metadata=_OMIT)
     punch_material: JigMaterial = field(default="rigid", metadata=_OMIT)
+    friction_static: float = field(default=0.0, metadata=_OMIT)
+    friction_dynamic: float | None = field(default=None, metadata=_OMIT)
+    friction_decay: float = field(default=0.0, metadata=_OMIT)
     note: str = field(default="", metadata=_OMIT)
 
 
@@ -254,17 +262,37 @@ def method_condition(method: BendMethod, key: str) -> BendMethodCondition:
     return cond
 
 
+def condition_friction(method: BendMethod, cond: BendMethodCondition) -> tuple[float, float | None, float]:
+    """조건의 마찰(μs, μd(None = μs), DC): 조건 칸이 None이면 방법 값(단계 18 D2). -0.0 → 0.0, μd = μs → None
+    (케이스 사본도 저장 경로와 같은 정규화)."""
+    fs = method.friction_static if cond.friction_static is None else cond.friction_static
+    fd = method.friction_dynamic if cond.friction_dynamic is None else cond.friction_dynamic
+    dc = method.friction_decay if cond.friction_decay is None else cond.friction_decay
+    return normalize_friction(float(fs) + 0.0, (None if fd is None else float(fd) + 0.0), float(dc) + 0.0)
+
+
+def follow_method_friction_message(method_id: str) -> str:
+    """방법 조건을 따르는 케이스의 마찰을 방법에 쓰지 못했을 때 경고 글(`BendRecipeService.follow_case_friction`)."""
+    return f"이 케이스는 시험 레시피(방법) {method_id}의 조건을 따릅니다 — 마찰은 방법 값으로 덮어써질 수 있습니다"
+
+
+def _own_friction(cond: BendMethodCondition) -> bool:
+    return (cond.friction_static, cond.friction_dynamic, cond.friction_decay) != (None, None, None)
+
+
 def case_from_condition(method: BendMethod, key: str, base: CaseSpec) -> CaseSpec:
-    """방법 조건의 사본 칸(시험·지그 프로필·덮어쓰기·방향·굽힘선·스팬 이동·지그 재질)과 condition_id를 쓴 케이스.
+    """방법 조건의 사본 칸(시험·지그 프로필·덮어쓰기·방향·굽힘선·스팬 이동·지그 재질·마찰)과 condition_id를 쓴 케이스.
     나머지(케이스 ID·시편·데이터·역할·하중·연결·종료 시간)는 base 그대로. 덮어쓰기는 키 정렬·float, 스팬 이동 -0.0 → 0.0."""
     cond = method_condition(method, key)
     overrides = cond.jig_overrides if cond.jig_overrides is not None else method.jig_overrides
+    fs, fd, dc = condition_friction(method, cond)
     return dataclasses.replace(
         base, test_id=method.test_id, jig_profile_id=cond.jig_profile_id or method.jig_profile_id,
         jig_overrides=tuple(sorted((str(k), float(v)) for k, v in overrides)), orientation=cond.orientation,
         bend_line=cond.bend_line, span_offset_mm=float(cond.span_offset_mm) + 0.0,
         support_material=cond.support_material or method.support_material,
         punch_material=cond.punch_material or method.punch_material,
+        friction_static=fs, friction_dynamic=fd, friction_decay=dc,
         condition_id=f"{method.method_id}{CONDITION_SEP}{cond.key}")
 
 
@@ -517,7 +545,7 @@ class BendRecipeService:
         """방법 저장(확정본·해시는 그대로). 구조 오류(ID·시험·조건 키·조건 검증·메쉬 설정) → INVALID_INPUT(issues),
         적용 PKG는 `set_applies_to`와 같은 규칙(빼는 PKG에 케이스가 있으면 거절, 조합 폴더에 예전 레시피 확정본이 있으면
         INVALID_STATE). 같은 ID의 예전 레시피가 있으면 거절. 목록에 없는 method.json(고아)이 있으면 그 적용 PKG를 기준으로
-        검사하고 목록에 넣는다(경고 로그)."""
+        검사하고 목록에 넣는다(경고 로그). 동적 μd가 정적 μs와 같으면 비움(None)으로 저장한다(단계 18 D2)."""
         mid = method.method_id
         check_method_id(mid)
         if self._files.exists(confirmed_index_path(mid)) or mid in self._index():
@@ -532,7 +560,8 @@ class BendRecipeService:
                                    old.applies_to if old is not None else (), method.applies_to)
         for p in applies:
             self._check_combo_folder(combo_id(mid, p), f"applies_to.{p}")
-        clean = dataclasses.replace(method, applies_to=applies,
+        _fs, fd, _dc = normalize_friction(method.friction_static, method.friction_dynamic, method.friction_decay)
+        clean = dataclasses.replace(method, applies_to=applies, friction_dynamic=fd,     # μd = μs → 비움(D2)
                                     jig_overrides=tuple(sorted((str(k), float(v)) for k, v in method.jig_overrides)))
         ref = self._files.write_json_atomic(method_path(mid), clean, kind="bend_method")
         if mid not in self.methods():
@@ -712,6 +741,56 @@ class BendRecipeService:
             self._projects.link_recipe(BEND_LINK.kind, ids, snapshot.recipe_id, snapshot.recipe_hash)
         return tuple(ids)
 
+    def follow_case_friction(self, cases: Sequence[CaseSpec], static: float, dynamic: float | None,
+                             decay: float) -> tuple[tuple[str, ...], tuple[Issue, ...]]:
+        """중간 굽힘 화면(케이스 지그 칸 저장, `ProjectService.set_friction`) → 방법(단계 18 D2, E에서 마찰 편집을 방법으로
+        옮길 때까지): 방법 조건을 따르는 케이스(condition_id)에 적은 마찰을 그 방법에도 `save_method`로 쓴다. 조합 확정
+        (`confirm_combos` → `sync_cases`)이 방법 값으로 케이스를 덮어써 사용자가 적은 값을 조용히 버리지 않게 한다.
+        마찰은 방법 속성이라 그 방법의 모든 조건·적용 PKG 조합에 쓰인다(그 방법 열만 재확정 필요). 그 케이스 조건에 자기
+        마찰 칸(v1 변환)이 있으면 비워 방법 값을 따르게 한다. 방법이 없거나 그 조건 키가 없으면(덮어쓸 일이 없다)·이미 같은
+        값이면 쓰지 않는다. 방법을 읽거나 저장할 수 없으면 쓰지 않고 케이스마다 경고 Issue(케이스 값은 이미 저장됨).
+        돌려줌: (저장한 방법 ID, 경고)."""
+        fs, fd, dc = normalize_friction(float(static) + 0.0, None if dynamic is None else float(dynamic) + 0.0,
+                                        float(decay) + 0.0)
+        by_method: dict[str, list[CaseSpec]] = {}
+        for c in cases:
+            if c.condition_id and condition_key(c.condition_id) is not None:
+                by_method.setdefault(condition_method(c.condition_id), []).append(c)
+        saved: list[str] = []
+        warns: list[Issue] = []
+
+        def warn(mid: str, cs: Sequence[CaseSpec], why: str) -> None:
+            msg = f"{follow_method_friction_message(mid)} ({why})"
+            warns.extend(Issue(ErrorCode.INVALID_STATE, f"cases.{c.case_id}.friction", msg, "warning") for c in cs)
+
+        for mid, cs in by_method.items():
+            try:
+                check_method_id(mid)
+            except MatfitError:
+                continue                # 방법 ID가 아니다: 그런 방법은 없다
+            if not self._files.exists(method_path(mid)):
+                continue                # 방법 없음: 조합 확정·조건 사본도 없다(덮어쓸 일이 없다)
+            try:
+                m = self.method(mid)
+            except MatfitError as e:
+                warn(mid, cs, e.message)
+                continue
+            keys = {condition_key(c.condition_id or "") for c in cs} & {k.key for k in m.conditions}
+            if not keys:
+                continue
+            conds = tuple(dataclasses.replace(k, friction_static=None, friction_dynamic=None, friction_decay=None)
+                          if k.key in keys and _own_friction(k) else k for k in m.conditions)
+            new = dataclasses.replace(m, friction_static=fs, friction_dynamic=fd, friction_decay=dc, conditions=conds)
+            if new == m:
+                continue
+            try:
+                self.save_method(new)
+            except MatfitError as e:
+                warn(mid, cs, e.message)
+                continue
+            saved.append(mid)
+        return tuple(saved), tuple(warns)
+
     def case_for_condition(self, condition_id: str, case_id: str, specimen_id: str) -> CaseSpec:
         """방법 조건의 새 케이스(저장 안 함): 조건 사본 칸 + 시험 종류 기본 하중, 미연결."""
         m = self.method(condition_method(condition_id))
@@ -788,6 +867,8 @@ class BendRecipeService:
                 self._catalog.mesh(m.mesh_id)
             except MatfitError as e:
                 bad("mesh_id", e.message, e.code)
+        # 마찰(단계 18 D2): 방법 값 한 번(오류·경고). 조건 칸이 있는 조건만 그 조건 경로로 다시 본다
+        issues += friction_issues(m.friction_static, m.friction_dynamic, m.friction_decay, "friction")
         seen: set[str] = set()
         test = self._registry.get("test", m.test_id)
         for c in m.conditions:
@@ -801,7 +882,13 @@ class BendRecipeService:
                 continue
             seen.add(c.key)
             for i in test.validate(condition_case(m, c.key)):  # type: ignore[attr-defined]
+                if i.path == "friction":
+                    continue            # 마찰 값 검사는 위(방법)·아래(조건 칸) — 같은 오류를 조건마다 되풀이하지 않는다
                 bad(f"conditions.{c.key}.{i.path}", f"조건 {c.key}: {i.message}", i.code)
+            if _own_friction(c):
+                fpath = f"conditions.{c.key}.friction"
+                issues += [dataclasses.replace(i, message=f"조건 {c.key}: {i.message}")
+                           for i in friction_issues(*condition_friction(m, c), fpath)]
         return issues
 
     def _geometry_issues(self, m: BendMethod, pkg: "PackageSpec") -> list[Issue]:
