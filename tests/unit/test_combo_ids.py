@@ -1,4 +1,4 @@
-"""단계 17 D1 §6-1·2: 조합 ID 규칙, 굽힘 방법 저장 형식, 조건 → setup_hash(같은 칸 케이스와 같음), 새 칸 기본값 생략."""
+"""단계 18 D1 §6-1·2: 조합 ID 규칙, 굽힘 방법 저장 형식, 조건 → setup_hash(같은 칸 케이스와 같음), 새 칸 기본값 생략."""
 from __future__ import annotations
 
 import json

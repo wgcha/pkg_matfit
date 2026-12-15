@@ -7,7 +7,7 @@
 - `test_recipes/<id>/<hash[:12]>/` — `rig_fixed.k`, `rig_fixed.json`, `model.k`, `mesh_summary.json`,
   `recipe.json`(마지막에 쓴다 = 커밋 표지). 쓰기 1회, 같은 해시 재확정은 쓰지 않는다.
 
-단계 17 D1(계약 stage17-recipe-combos.md): 시험 레시피(방법) `test_recipes/<m>/method.json` = `RigMethod`(목록
+단계 18 D1(계약 stage18-recipe-combos.md): 시험 레시피(방법) `test_recipes/<m>/method.json` = `RigMethod`(목록
 `index.json`의 `methods`)와 PKG의 N:M 조합 확정본 `test_recipes/<m>--<p>/`(구조·해시 식은 위와 같고 `method_id`만 더함).
 `RigRecipeDraft`(package_id 포함)는 조합 초안으로 남는다.
 """
@@ -374,7 +374,7 @@ class RigRecipeLink(RecipeLink):
     def for_package(self, service: object, case: CaseSpec, package_id: str) -> tuple[CaseSpec, RigRecipe]:
         """S9: 연결 레시피와 같은 rig·CHIT 사양으로 그 패키지 레시피를 확정해 연결한다. 연결이 조합 확정본(method_id
         있음)이면 그 rig·CHIT 사양(r0)과 방법의 요청 ID 기저(방법이 없으면 IdPlan() = 자동)로 그 PKG 조합을 확정
-        (`confirm_combo(m, pkg, source=…)`, 단계 17), 아니면 예전처럼 파생·확정(`derive_for_package`, ID 기저 자동).
+        (`confirm_combo(m, pkg, source=…)`, 단계 18), 아니면 예전처럼 파생·확정(`derive_for_package`, ID 기저 자동).
         r0의 확정 ID(겹침으로 옮겨진 기저일 수 있다)를 요청으로 넘기지 않으므로 방법 ID 기저가 자동이면 둘의 해시는 같다."""
         svc: RigRecipeService = service  # type: ignore[assignment]
         r0 = svc.confirmed(case.test_recipe_id, case.test_recipe_hash)  # type: ignore[arg-type]
@@ -692,7 +692,7 @@ class RigRecipeService:
         self.save_draft(draft)
         return self.confirm(rid)
 
-    # -------------------------------------------------------------- 시험 레시피(방법)·조합(단계 17 D1)
+    # -------------------------------------------------------------- 시험 레시피(방법)·조합(단계 18 D1)
 
     def methods(self) -> tuple[str, ...]:
         """CHIT 시험 레시피(방법) ID(정렬)."""

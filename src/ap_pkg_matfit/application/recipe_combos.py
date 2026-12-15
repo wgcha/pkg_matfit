@@ -1,4 +1,4 @@
-"""시험 레시피(방법)·PKG 레시피 N:M 조합(단계 17 D1, 계약 docs/contracts/stage17-recipe-combos.md §1–§3).
+"""시험 레시피(방법)·PKG 레시피 N:M 조합(단계 18 D1, 계약 docs/contracts/stage18-recipe-combos.md §1–§3).
 
 시험 레시피(방법) = 시험법(지그·하중 조건·CHIT 사양), PKG 레시피 = 시료 설계(PackageSpec). 둘을 따로 저장하고
 방법의 `applies_to` PKG마다 조합 `<방법 ID>--<PKG ID>`로 확정한다. 확정본의 경로·파일·구조·해시 식은 예전 시험 레시피

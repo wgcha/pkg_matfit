@@ -417,7 +417,7 @@ class RecipeLinkService:
         """이번 확정으로 연결될 케이스 후보와 기본 체크(공통 규칙 `link_targets`)."""
         return link_targets(RECIPE_LINKS.require(kind), self._projects.load().cases, recipe_id, candidates)
 
-    # -------------------------------------------------------------- 시험 레시피(방법) × PKG 조합(단계 17 D1)
+    # -------------------------------------------------------------- 시험 레시피(방법) × PKG 조합(단계 18 D1)
 
     def _combo_source(self, kind: str) -> Any:
         """조합 확정 서비스(`recipe_combos.ComboSource`). 연결 종류가 없거나 서비스가 조합을 모르면 NOT_FOUND."""

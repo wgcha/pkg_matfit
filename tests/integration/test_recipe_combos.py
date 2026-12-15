@@ -1,4 +1,4 @@
-"""단계 17 D1 §6-3~6: 시험 레시피(방법) × PKG N:M 조합 — 상태(행·열), 확정·조건 사본·자동 연결, 컴파일러 조합 검사,
+"""단계 18 D1 §6-3~6: 시험 레시피(방법) × PKG N:M 조합 — 상태(행·열), 확정·조건 사본·자동 연결, 컴파일러 조합 검사,
 S9 조합 = 파생 해시, 적용 PKG·삭제 거절. Mock 프로필·model_only 경로만(솔버 실행 없음).
 
 프로젝트: 템플릿 `chit_impact`(PKG pkg_pop, 대역 시험기 chit_standin) + 두 번째 PKG pkg_pop2(emc만 두께가 다름).
@@ -388,7 +388,7 @@ def test_combo_snapshot_method_id_checked_on_read(env):
     assert load_recipe(files, rc.combo_id, rc.snapshot.recipe_hash).method_id == "chit_m"
 
 
-# ---------------------------------------------------------------- 검증 지적 보완(단계 17 D1)
+# ---------------------------------------------------------------- 검증 지적 보완(단계 18 D1)
 
 def _err(fn) -> MatfitError:  # noqa: ANN001
     with pytest.raises(MatfitError) as e:

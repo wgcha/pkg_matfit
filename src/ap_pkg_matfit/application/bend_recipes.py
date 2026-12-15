@@ -8,7 +8,7 @@ CHIT(단계 8)와 같은 흐름이지만 시험기 .k가 없어 훨씬 작다. �
 - `bend_recipes/<id>/confirmed.json` — `{"confirmed": [{"recipe_hash", "recipe_sha256"}…]}`(확정 순서, 끝 = 최신)
 - `bend_recipes/<id>/<hash[:12]>/recipe.json` — `BendRecipe`. 쓰기 1회, 같은 해시 재확정은 쓰지 않는다.
 
-단계 17 D1(계약 stage17-recipe-combos.md): 시험 레시피(방법) `bend_recipes/<m>/method.json` = `BendMethod`(목록
+단계 18 D1(계약 stage18-recipe-combos.md): 시험 레시피(방법) `bend_recipes/<m>/method.json` = `BendMethod`(목록
 `index.json`의 `methods`)와 PKG의 N:M 조합 확정본 `bend_recipes/<m>--<p>/`(구조·해시 식은 위와 같고 `method_id`만 더함).
 """
 from __future__ import annotations
@@ -86,7 +86,7 @@ class BendRecipe:
     package_geometry_hash: str
     mesh_spec_hash: str
     conditions: tuple[BendCondition, ...]       # case_id 정렬
-    # 조합 확정본(단계 17)의 시험 레시피(방법) ID. recipe_id = "<method_id>--<package_id>". 해시 밖, 기본값이면 저장에서 빠진다
+    # 조합 확정본(단계 18)의 시험 레시피(방법) ID. recipe_id = "<method_id>--<package_id>". 해시 밖, 기본값이면 저장에서 빠진다
     method_id: str = field(default="", metadata=_OMIT)
 
 
@@ -106,7 +106,7 @@ class BendMethodCondition:
 
 @dataclass(frozen=True, slots=True)
 class BendMethod:
-    """굽힘(3점·4점) 시험 레시피(방법, 단계 17): 시험·지그·메쉬 설정·위치 조건. PKG와 따로 저장하고 `applies_to` PKG마다
+    """굽힘(3점·4점) 시험 레시피(방법, 단계 18): 시험·지그·메쉬 설정·위치 조건. PKG와 따로 저장하고 `applies_to` PKG마다
     조합(`<method_id>--<PKG ID>`)으로 확정한다. 마찰 칸은 D2에서 더한다(모두 기본값 생략)."""
     method_id: str
     test_id: str
@@ -244,7 +244,7 @@ def _combo_of(method_id: str, package_id: str) -> str | None:
         return None
 
 
-# ---------------------------------------------------------------- 굽힘 방법 → 케이스 조건(단계 17)
+# ---------------------------------------------------------------- 굽힘 방법 → 케이스 조건(단계 18)
 
 def method_condition(method: BendMethod, key: str) -> BendMethodCondition:
     """방법의 조건 하나. 없으면 NOT_FOUND."""
@@ -403,7 +403,7 @@ class BendRecipeService:
         self._registry = registry
         self._runs = runs
         self._projects = projects
-        self._catalog = catalog         # 방법 메쉬 설정(mesh_id) 조회 — 조합 상태·확정(단계 17)
+        self._catalog = catalog         # 방법 메쉬 설정(mesh_id) 조회 — 조합 상태·확정(단계 18)
 
     def stale(self) -> dict[str, str]:
         """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(다시 확정 필요, `BendRecipeLink.stale`)."""
@@ -491,7 +491,7 @@ class BendRecipeService:
         rows = data.get("recipes", []) if isinstance(data, Mapping) else []
         return [r for r in rows if isinstance(r, str)]
 
-    # -------------------------------------------------------------- 시험 레시피(방법)·조합(단계 17 D1)
+    # -------------------------------------------------------------- 시험 레시피(방법)·조합(단계 18 D1)
 
     def methods(self) -> tuple[str, ...]:
         """굽힘 시험 레시피(방법) ID(정렬)."""

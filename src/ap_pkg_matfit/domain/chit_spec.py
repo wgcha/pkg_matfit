@@ -162,13 +162,13 @@ class RigRecipe:
     mesh_fingerprint: str
     mesh_checks: tuple[CheckResult, ...]
     model_sha256: str
-    # 조합 확정본(단계 17)의 시험 레시피(방법) ID. recipe_id = "<method_id>--<PKG ID>". 해시 밖, 기본값이면 저장에서 빠진다
+    # 조합 확정본(단계 18)의 시험 레시피(방법) ID. recipe_id = "<method_id>--<PKG ID>". 해시 밖, 기본값이면 저장에서 빠진다
     method_id: str = field(default="", metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
 class RigMethod:
-    """CHIT 시험 레시피(방법, 단계 17): 시험기 설정·CHIT 사양·ID 기저. PKG와 따로 저장하고 `applies_to` PKG마다
+    """CHIT 시험 레시피(방법, 단계 18): 시험기 설정·CHIT 사양·ID 기저. PKG와 따로 저장하고 `applies_to` PKG마다
     조합(`<method_id>--<PKG ID>`)으로 확정한다. 조건 1개 = 방법 1개."""
     method_id: str
     rig: RigConfig

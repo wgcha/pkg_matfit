@@ -62,7 +62,7 @@ class CaseSpec:
     # 종료 시간(load.end_time)을 사용자가 직접 정했다: 데이터 등록·하중 저장·레시피 연결 때 자동 재계산하지 않는다.
     # 기본 False면 저장·해시에서 빠진다(예전 프로젝트 불변)
     end_time_manual: bool = field(default=False, metadata=_OMIT)
-    # 시험 레시피(방법) 조건 참조(단계 17): 굽힘 "<방법>:<조건 키>", CHIT "<방법>". 케이스의 조합 = (조건의 방법, 시편 PKG).
+    # 시험 레시피(방법) 조건 참조(단계 18): 굽힘 "<방법>:<조건 키>", CHIT "<방법>". 케이스의 조합 = (조건의 방법, 시편 PKG).
     # 기본 None이면 저장·해시에서 빠진다(예전 프로젝트 불변)
     condition_id: str | None = field(default=None, metadata=_OMIT)
 
