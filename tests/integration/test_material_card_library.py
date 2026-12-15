@@ -111,6 +111,16 @@ def test_rename_notes_hide(tmp_path, lib_root):
     assert again.card_id == e.card_id and not again.hidden and again.name == "직교 GFRP"
 
 
+
+def test_set_name_same_as_rename(tmp_path, lib_root):
+    """화면(L2)이 쓰는 `set_name` = `rename`(이름 검사·저장 같음)."""
+    lib = _lib(lib_root)
+    (e,) = lib.commit(_write(tmp_path, ORTHO_G))
+    assert lib.set_name(e.card_id, "  ortho B  ").name == "ortho B" == lib.get(e.card_id).name
+    with pytest.raises(MatfitError):
+        lib.set_name(e.card_id, "../x")
+    assert lib.get(e.card_id).name == "ortho B"
+
 def test_unit_system_and_path_safety(tmp_path, lib_root):
     lib = _lib(lib_root)
     src = _write(tmp_path, ELASTIC_A)

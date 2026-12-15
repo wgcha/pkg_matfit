@@ -372,6 +372,11 @@ class MaterialCardLibrary:
     def rename(self, card_id: str, name: str) -> CardEntry:
         return self._save(_replace(self.get(card_id), name=check_card_name(name)))
 
+    def set_name(self, card_id: str, name: str) -> CardEntry:
+        """`rename`과 같다(`set_notes`와 짝). 화면은 이 이름을 쓴다 — UI의 `.rename`은 파일 쓰기 검사에 걸린다
+        (tests/unit/test_module_independence.py)."""
+        return self.rename(card_id, name)
+
     def set_notes(self, card_id: str, notes: str) -> CardEntry:
         if not isinstance(notes, str) or len(notes) > 2000:
             raise MatfitError(ErrorCode.INVALID_INPUT, "메모는 2000자 이하 문자열")
