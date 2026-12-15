@@ -19,7 +19,7 @@ from ap_pkg_matfit.domain.geometry import IMPORTED_TESTS, IMPORTED_UNSUPPORTED_M
 from ap_pkg_matfit.domain.rig import RigMesh
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
-from ap_pkg_matfit.domain.materials import MaterialModel, MaterialState
+from ap_pkg_matfit.domain.materials import MaterialModel, MaterialState, ParameterSet
 from ap_pkg_matfit.domain.objectives import Evaluation, ObjectiveSpec, evaluate
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
@@ -267,6 +267,10 @@ class VirtualTestService:
             if extra:
                 raise _VariantFailed(ErrorCode.INVALID_INPUT,
                                      f"카드 {r.card_id} 재료가 패키지 층에 없다(호환 불가): {extra}")
+            # 카드 재료의 기준값 `<material>.*`(동적 E·침식·경화식 포함)를 지우고 카드 값으로 바꾼다(병합하면 기준값
+            # 동적 E가 남아 충격 설계안이 카드 E 대신 기준값을 쓰던 문제, 단계 18 §5).
+            mats = {k for k, _ in r.materials} | {k.partition(".")[0] for k, _ in r.parameters.values}
+            params = ParameterSet(tuple((k, v) for k, v in params.values if k.partition(".")[0] not in mats))
             params = params.merged(r.parameters)
         model: MaterialModel = self._registry.get("material", model_ref)  # type: ignore[assignment]
         try:

@@ -16,7 +16,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, MaterialState, ParameterSet, check_key_overlap, make_lock, merge_with_lock,
-    verify_lock,
+    verify_lock, with_raw_cards,
 )
 from ap_pkg_matfit.domain.objectives import (
     ComparisonSet, Evaluation, GateDecision, RankEntry, RankSummary, check_gate, compare_rank, evaluate,
@@ -377,7 +377,8 @@ class RunExecutor:
             if built.geometry.blocks:     # 블록 굽힘 형상(단계 16 PR C 단면 그림용). 블록이 없으면 예전 요약 바이트 그대로
                 summary["blocks"] = built.geometry.blocks
             self._files.write_json_atomic(f"{target}/model_summary.json", summary, kind="model_summary")
-            material = mat_model.resolve(plan.baseline, plan.material_modes, material_rate(built.case.test_id))
+            material = with_raw_cards(mat_model.resolve(plan.baseline, plan.material_modes,
+                                                        material_rate(built.case.test_id)), plan.raw_cards)
             sc = SimulationCase(built.model_id, built.case, built.setup, built.geometry, built.mesh,
                                 material, builder.card_context(cctx, built.case))
             comps.deck_builder.build(sc, built.setup.output_request, WorkspaceRef(target))
@@ -656,7 +657,7 @@ class RunExecutor:
             ledger.register(job_id, st.stage_id, candidate_id, case.case_id, ws)
             rate = material_rate(case.test_id)
             if rate not in by_rate:
-                by_rate[rate] = model.resolve(params, plan.material_modes, rate)
+                by_rate[rate] = with_raw_cards(model.resolve(params, plan.material_modes, rate), plan.raw_cards)
             # 요청별 카드 컨텍스트: 스냅샷 연결 케이스(예: chit)는 시험 레시피 MID 기저(model.k와 같은 매핑)
             out.append(EvalRequest(job_id, models[case.case_id], by_rate[rate],
                                    case_card_context(cctx, case, snapshots),

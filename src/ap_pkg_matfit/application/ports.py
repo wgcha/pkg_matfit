@@ -669,3 +669,32 @@ class PackageKeywordIO(Protocol):
     """사내 패키지 상세 `.k` 판독(단계 9, 계약 stage9 §2). 구현: infrastructure.solvers.lsdyna.package_reader."""
 
     def read_package(self, data: bytes, name: str) -> RigReadResult: ...
+
+# ---------------------------------------------------------------- 단계 18: 재료카드 라이브러리(.k 분해·판정)
+
+@dataclass(frozen=True, slots=True)
+class ParsedMaterialCard:
+    """`.k` 한 파일에서 재료(MID) 하나의 묶음과 판정(계약 stage18 §2). 구현: infrastructure.solvers.lsdyna.card_reader.
+
+    status: value(파라미터로 손실 없이 바꿈) | raw(덱에 그대로) | rejected(이유만, 등록 안 함).
+    text = 정규화 묶음 텍스트(MAT → ADD_EROSION → 곡선·표 원래 순서, LF, `*KEYWORD`/`*END` 없음, `$` 주석 보존).
+    values = 값 카드 파라미터(재료 키 접두사 없음), hint = (ro·e·pr) 추정값, curves = 원본 곡선·표 ID(원래 순서),
+    bundle = 묶는 블록 표시(예: "*MAT_ADD_EROSION", "*DEFINE_CURVE 12")."""
+    source_mid: int
+    keyword: str
+    base_keyword: str
+    title: str
+    status: Literal["value", "raw", "rejected"]
+    text: str
+    mode: str | None
+    values: tuple[tuple[str, float], ...]
+    hint: tuple[tuple[str, float], ...]
+    curves: tuple[int, ...]
+    bundle: tuple[str, ...]
+    reasons: tuple[str, ...]
+
+
+class MaterialCardReader(Protocol):
+    """LS-DYNA `.k` → 재료 하나씩의 묶음과 판정. `*INCLUDE`는 따라가지 않는다."""
+
+    def split(self, data: bytes, source_name: str) -> tuple[ParsedMaterialCard, ...]: ...

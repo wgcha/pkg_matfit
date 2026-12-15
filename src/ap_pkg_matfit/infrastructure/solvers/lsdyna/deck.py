@@ -27,6 +27,7 @@ from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS, OutputRequest, TestSetu
 from ...files.project_files import LocalProjectFiles
 from . import chit_deck
 from .material_cards import format_field
+from .raw_cards import check_curve_ids
 
 MAIN_FILE = "main.k"
 MODEL_FILE = "model.k"
@@ -374,6 +375,8 @@ class LsDynaDeckBuilder:  # DeckBuilder
         self._check_lock(case)
         bundle = self._encoder.encode(case.material, case.card_context)   # MID 범위·단위 검사 포함
         text = _model_text(case, request).encode("utf-8")
+        if case.material.raw_cards:   # 원본 재료카드 곡선·표 ID가 덱 전체에서 유일한지(단계 18)
+            check_curve_ids(bundle.text.encode("utf-8"), ((MODEL_FILE, text),))
         key = _model_key(case)
         m = _RUN_JOB_RE.match(target.path)
         if m is not None:  # 잡 시도 폴더: 실행 안 models/<model_id>/model.k 공유
