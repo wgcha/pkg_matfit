@@ -18,16 +18,28 @@ from ap_pkg_matfit.domain.materials import RawMaterialCard
 from .keyword_reader import Block, fields, split_blocks
 
 # base_keyword(_TITLE 뗀 것) → MAT 곡선·표 칸 ((카드 순번, 칸 순번), …), 0부터. 제목 줄은 카드로 세지 않는다.
-# 빈 튜플 = 곡선을 참조하지 않는 키워드(칸 위치를 안다). 표에 없는 `*MAT_*`는 "곡선 칸 위치를 모르는 키워드".
+# 빈 튜플 = 곡선을 참조하지 않는 키워드(칸 위치를 안다). 표에 없는 `*MAT_*`는 "곡선 칸 위치를 모르는 키워드"
+# (파일에 곡선·표·`*DEFINE_*`·`*INCLUDE`가 하나라도 있으면 거부, 없으면 "곡선 참조 없음으로 가정").
+_MAT024_CURVES = ((1, 2), (1, 3), (1, 5))                     # LCSS(곡선 또는 표), LCSR, LCF(파손 변형률 곡선·표)
 RAW_CURVE_FIELDS: dict[str, tuple[tuple[int, int], ...]] = {
-    "*MAT_PIECEWISE_LINEAR_PLASTICITY": ((1, 2), (1, 3)),     # LCSS(곡선 또는 표), LCSR
-    "*MAT_024": ((1, 2), (1, 3)),
+    "*MAT_PIECEWISE_LINEAR_PLASTICITY": _MAT024_CURVES,
+    "*MAT_024": _MAT024_CURVES,
+    # 카드 1·2 배치가 024와 같은 변형(표 LCSS의 곡선 사이를 로그 보간할 뿐). _2D·_STOCHASTIC·_MIDFAIL 등은 배치를
+    # 확인하지 않아 넣지 않는다(모르는 키워드로 판정).
+    "*MAT_PIECEWISE_LINEAR_PLASTICITY_LOG_INTERPOLATION": _MAT024_CURVES,
+    "*MAT_024_LOG_INTERPOLATION": _MAT024_CURVES,
     "*MAT_ELASTIC": (),
     "*MAT_001": (),
     "*MAT_ORTHOTROPIC_ELASTIC": (),
     "*MAT_002": (),
     "*MAT_JOHNSON_HOLMQUIST_JH1": (),                        # 이슈 #75
     "*MAT_241": (),
+}
+# 좌표계 참조 칸 (카드 순번, 칸 순번, 이름): 음수 = `*DEFINE_COORDINATE_*` ID. 원본 카드에 묶지 않으므로(덱에서 끊어지거나
+# 다른 좌표계에 묶인다) 음수면 거부한다. RAW_CURVE_FIELDS의 나머지 키워드(001·024 계열·JH1)에는 이런 칸이 없다.
+RAW_COORD_FIELDS: dict[str, tuple[tuple[int, int, str], ...]] = {
+    "*MAT_ORTHOTROPIC_ELASTIC": ((1, 3, "AOPT"),),
+    "*MAT_002": ((1, 3, "AOPT"),),
 }
 CURVE_KEYWORDS = ("*DEFINE_CURVE", "*DEFINE_CURVE_TITLE")
 TABLE_KEYWORDS = ("*DEFINE_TABLE", "*DEFINE_TABLE_TITLE")
@@ -239,6 +251,7 @@ def check_curve_ids(material: bytes, others: Mapping[str, bytes] | Sequence[tupl
                                 f"8100000 + MID*100 + j)")
 
 
-__all__ = ["RAW_CURVE_FIELDS", "raw_card_lines", "curve_ids", "check_curve_ids", "set_field", "base_keyword",
-           "card_lines", "data_lines", "first_id", "parse_int_field", "table_curves", "is_material_keyword",
-           "is_curve_keyword", "is_title_keyword", "CURVE_KEYWORDS", "TABLE_KEYWORDS", "EROSION_KEYWORD", "RAW_TAG"]
+__all__ = ["RAW_CURVE_FIELDS", "RAW_COORD_FIELDS", "raw_card_lines", "curve_ids", "check_curve_ids", "set_field",
+           "base_keyword", "card_lines", "data_lines", "first_id", "parse_int_field", "table_curves",
+           "is_material_keyword", "is_curve_keyword", "is_title_keyword", "CURVE_KEYWORDS", "TABLE_KEYWORDS",
+           "EROSION_KEYWORD", "RAW_TAG"]

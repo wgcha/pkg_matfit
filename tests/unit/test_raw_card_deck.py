@@ -15,12 +15,12 @@ from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.card_reader import LsDynaMaterialCardReader
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.deck import LsDynaDeckBuilder
-from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import read_rig
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import fields, read_rig
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.raw_cards import check_curve_ids, curve_ids
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 from tests.fixtures.lsdyna_cases import card_ctx, small_case
-from tests.fixtures.material_card_files import CURVE_E, JH1_H, ORTHO_G, TABLE_F
+from tests.fixtures.material_card_files import CURVE_E, JH1_H, LOGI_M, ORTHO_G, TABLE_F, card_024, curve
 from tests.unit.test_lsdyna_chit_deck import _case as chit_case
 from tests.unit.test_lsdyna_chit_deck import _recipe as chit_recipe
 from tests.unit.test_lsdyna_chit_deck import _snapshot as chit_snapshot
@@ -122,6 +122,36 @@ def test_curve_free_card_and_old_decks_unchanged(tmp_path):
     a = Mat024ErosionEncoder().encode(st, card_ctx(mid_map=(("die", 1),)))
     b = Mat024ErosionEncoder().encode(dataclasses.replace(st, raw_cards=()), card_ctx(mid_map=(("die", 1),)))
     assert a == b and "matfit raw card" not in a.text
+
+
+def test_log_interpolation_and_lcf_curves_renumbered_in_bend_deck(tmp_path):
+    """024 변형(_LOG_INTERPOLATION)의 LCSS와 024 LCF 칸도 새 곡선 ID로 바뀐다(굽힘 model.k 곡선과 묶이지 않는다)."""
+    card = raw(LOGI_M + CURVE_E[CURVE_E.index("*DEFINE_CURVE_TITLE"):])
+    _, text, _ = _bend(tmp_path / "logi", card)
+    out = _mat_lines(text, card.card_id)
+    new = raw_curve_id(2, 1)
+    assert out[0] == "*MAT_PIECEWISE_LINEAR_PLASTICITY_LOG_INTERPOLATION_TITLE"
+    assert fields(out[3].encode(), 10)[2] == str(new)
+    assert curve_ids(text.encode()) == [new]
+    lcf = raw(card_024(207, card2="       0.0       0.0      9001         0       0.0      9002")
+              + curve(9001) + curve(9002))
+    _, text, _ = _bend(tmp_path / "lcf", lcf)
+    out = _mat_lines(text, lcf.card_id)
+    assert fields(out[3].encode(), 10)[2:6] == [str(new), "0", "0.0", str(new + 1)]
+    assert curve_ids(text.encode()) == [new, new + 1]
+
+
+def test_raw_curve_id_over_int32_rejected_in_encoder():
+    """CHIT MID 기저가 크면(예: 30_000_001) 새 곡선 ID가 int32를 넘는다 → CARD_INVALID(10자 칸에는 들어가도 쓰지 않는다)."""
+    card = raw(CURVE_E)
+    state = with_raw_cards(PlasticErosion().resolve(ParameterSet.of(DIE_ONLY), (("emc", "card"),)), (card,))
+    ok = Mat024ErosionEncoder().encode(state, card_ctx(mid_map=(("die", 9_000_001), ("emc", 9_000_002)),
+                                                       mid_range=(9_000_001, 9_000_100)))
+    assert curve_ids(ok.text.encode()) == [raw_curve_id(9_000_002, 1)] == [908_100_201]
+    with pytest.raises(MatfitError) as e:
+        Mat024ErosionEncoder().encode(state, card_ctx(mid_map=(("die", 30_000_001), ("emc", 30_000_002)),
+                                                      mid_range=(30_000_001, 30_000_100)))
+    assert e.value.code is ErrorCode.CARD_INVALID and "2147483647" in str(e.value)
 
 
 def test_curve_id_collisions_rejected():

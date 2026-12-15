@@ -6,10 +6,11 @@
 
 판정(위에서부터 첫 일치):
 1. rejected: 강체, `*MAT_ADD_*` 단독, 긴 형식·`&` 파라미터 참조, 숫자 판독 실패, `*MAT_ADD_EROSION` 3번째 카드 이후
-   사용, 참조 곡선·표가 파일에 없음, 곡선 칸 위치를 모르는 키워드 + 파일에 남는 곡선·표.
+   사용, 참조 곡선·표가 파일에 없음, 좌표계 참조(`*MAT_002` AOPT < 0), 곡선 칸 위치를 모르는 키워드 + 파일에
+   곡선·표·`*DEFINE_*`·`*INCLUDE`가 하나라도 있음(다른 재료가 차지한 곡선이나 INCLUDE 속 곡선을 참조할 수 있다).
 2. value: 기존 판독기(`decode_cards`·`decoded_to_parameters`) 대상이고 판독기가 버리는 칸이 모두 0/빈 칸이며
    판독 → `Mat024ErosionEncoder` → 다시 판독 왕복이 같은 값(상대 1e-9)일 때만.
-3. raw: 그 밖(곡선 칸 위치를 아는 키워드 또는 곡선을 참조하지 않는 키워드, 모르는 키워드는 "곡선 참조 없음으로 가정").
+3. raw: 그 밖(곡선 칸 위치를 아는 키워드, 모르는 키워드는 파일에 곡선·INCLUDE가 없을 때만 "곡선 참조 없음으로 가정").
 """
 from __future__ import annotations
 
@@ -28,8 +29,8 @@ from .material_cards import (
     Mat024ErosionEncoder, _read_hr, decode_cards, decoded_to_parameters,
 )
 from .raw_cards import (
-    CURVE_KEYWORDS, EROSION_KEYWORD, RAW_CURVE_FIELDS, TABLE_KEYWORDS, base_keyword, card_lines, data_lines,
-    is_curve_keyword, is_material_keyword, is_title_keyword, parse_int_field, table_curves,
+    CURVE_KEYWORDS, EROSION_KEYWORD, RAW_COORD_FIELDS, RAW_CURVE_FIELDS, TABLE_KEYWORDS, base_keyword, card_lines,
+    data_lines, is_curve_keyword, is_material_keyword, is_title_keyword, parse_int_field, table_curves,
 )
 
 FIELD = 10
@@ -37,9 +38,12 @@ REL_TOL = 1e-9
 _RIGID = ("*MAT_RIGID", "*MAT_020")
 _VALUE_001 = ("*MAT_ELASTIC", "*MAT_001")
 _VALUE_024 = ("*MAT_PIECEWISE_LINEAR_PLASTICITY", "*MAT_024")
+_LOGI_024 = ("*MAT_PIECEWISE_LINEAR_PLASTICITY_LOG_INTERPOLATION", "*MAT_024_LOG_INTERPOLATION")
 # 첫 카드가 (MID, RO, E, PR)인 키워드(hint를 그대로 읽는다)
-_HINT_RO_E_PR = (*_VALUE_001, *_VALUE_024, "*MAT_PLASTIC_KINEMATIC", "*MAT_003",
+_HINT_RO_E_PR = (*_VALUE_001, *_VALUE_024, *_LOGI_024, "*MAT_PLASTIC_KINEMATIC", "*MAT_003",
                  "*MAT_SIMPLIFIED_JOHNSON_COOK", "*MAT_098")
+_EXTRA_024 = {(1, 5): "lcf"}                  # 인코더 배치(_LAYOUT)에 없는 024 칸 이름(이유 문구용)
+_UNKNOWN_LAYOUT = "곡선 칸 위치를 모르는 키워드 + 파일에 곡선/INCLUDE 있음"
 _HINT_002 = ("*MAT_ORTHOTROPIC_ELASTIC", "*MAT_002")
 _HINT_JH1 = ("*MAT_JOHNSON_HOLMQUIST_JH1", "*MAT_241")
 # 판독기가 매핑하는 칸(나머지는 0/빈 칸이어야 값 카드)
@@ -246,11 +250,16 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
                 ids, why = self._refs(f, b, curves, curve_dups, others)
                 refs[b.order] = (ids, why)
                 claimed |= set(ids)
-        all_curves = [b for b in f.blocks if is_curve_keyword(b.kw)]
-        unclaimed = sorted({b.ident or 0 for b in all_curves if b.ident not in claimed})
+        # 곡선 칸 위치를 모르는 키워드는 파일에 곡선·표·*DEFINE_*·*INCLUDE가 하나라도 있으면 거부한다: 다른 재료가 차지한
+        # 곡선이나 INCLUDE 속 곡선을 참조해도 알 수 없고, 덱에서 그 ID가 다른 곡선(굽힘 model.k 곡선 1 등)에 묶인다.
+        # 이유 문구: INCLUDE → 아무 재료도 차지하지 않은 것 → 차지된 것 순
+        defines = sorted((b for b in f.blocks if b.kw.startswith("*DEFINE_")),
+                         key=lambda b: (b.ident in claimed, b.order))
+        foreign = (["*INCLUDE"] if f.has_include else []) + [
+            f"{b.kw} {b.ident}" if b.ident else b.kw for b in defines]
         out: list[ParsedMaterialCard] = []
         for b in mats:
-            out.append(self._judge(f, b, mids, adds, curves, unclaimed, refs.get(b.order)))
+            out.append(self._judge(f, b, mids, adds, curves, foreign, refs.get(b.order)))
         mat_mids = {m for m in mids if m}
         for a in adds:
             if a.ident not in mat_mids:
@@ -318,7 +327,7 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
 
     # -------------------------------------------------------------- 재료 하나
 
-    def _judge(self, f: _File, b: _Blk, mids: list, adds: list[_Blk], curves: dict, unclaimed: list[int],
+    def _judge(self, f: _File, b: _Blk, mids: list, adds: list[_Blk], curves: dict, foreign: list[str],
                ref: tuple[list[int], str] | None) -> ParsedMaterialCard:
         title = _title(f, b)
         mid = b.ident or 0
@@ -340,6 +349,10 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
             cards = _cards(f, b)
         except _Reject as e:
             return rejected(str(e))
+        for ci, fj, name in RAW_COORD_FIELDS.get(b.base, ()):
+            v = _v(cards, ci, fj)
+            if v < 0:
+                return rejected(f"좌표계 참조({name} = {v:g} < 0, *DEFINE_COORDINATE_* ID)는 묶지 않음(지원 안 함)")
         mine = [a for a in adds if a.ident == mid]
         other_adds = sorted({a.kw for a in mine if a.kw != EROSION_KEYWORD})
         if other_adds:
@@ -365,8 +378,9 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
             curve_ids, why = ref
             if why:
                 return rejected(why)
-        elif unclaimed:
-            return rejected(f"곡선 칸 위치를 모르는 키워드(파일에 다른 재료가 쓰지 않은 곡선·표 {unclaimed}가 있다)")
+        elif foreign:
+            more = f" 외 {len(foreign) - 5}개" if len(foreign) > 5 else ""
+            return rejected(f"{_UNKNOWN_LAYOUT}({', '.join(foreign[:5])}{more})")
         else:
             reasons.append("곡선 참조 없음으로 가정")
         if len(curve_ids) > RAW_CURVE_MAX:
@@ -424,7 +438,8 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
         dropped: list[str] = []
         for ci, row in enumerate(cards):
             for fj, v in enumerate(row):
-                name = lay[ci][fj] if ci < len(lay) and fj < len(lay[ci]) else f"카드{ci + 1}칸{fj + 1}"
+                name = lay[ci][fj] if ci < len(lay) and fj < len(lay[ci]) else (
+                    _EXTRA_024.get((ci, fj), f"카드{ci + 1}칸{fj + 1}") if is024 else f"카드{ci + 1}칸{fj + 1}")
                 if v and name not in mapped:
                     dropped.append(name.upper())
         if erosion is not None:

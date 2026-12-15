@@ -151,9 +151,16 @@ REJECTED_MIDS = (109, 110, 111, 112)
 
 
 def card_024(mid: int, card1: str = "     250.0    1000.0       0.0       0.0",
-             card2: str = "       0.0       0.0         0         0       0.0") -> str:
-    return (f"*MAT_PIECEWISE_LINEAR_PLASTICITY_TITLE\nm{mid}\n{mid:>10d}   2.7e-09   70000.0      0.33{card1}\n"
-            f"{card2}\n{Z8}\n{Z8}\n")
+             card2: str = "       0.0       0.0         0         0       0.0", card3: str = Z8, card4: str = Z8,
+             keyword: str = "*MAT_PIECEWISE_LINEAR_PLASTICITY_TITLE") -> str:
+    title = f"m{mid}\n" if keyword.endswith("_TITLE") else ""
+    return (f"{keyword}\n{title}{mid:>10d}   2.7e-09   70000.0      0.33{card1}\n"
+            f"{card2}\n{card3}\n{card4}\n")
+
+
+def curve(lcid: int) -> str:
+    return (f"*DEFINE_CURVE\n{lcid:>10d}         0       1.0       1.0       0.0       0.0         0\n"
+            "                 0.0               200.0\n                 1.0               300.0\n")
 
 
 def dropped_fields_file() -> str:
@@ -165,4 +172,24 @@ def dropped_fields_file() -> str:
               "                 0.0                 1.0\n                 1.0                 2.0\n"
             + card_024(203, card2="      40.0       5.0         0         0       0.0")       # C, P
             + "*MAT_ELASTIC_TITLE\nm204\n       204   7.8e-09  210000.0       0.3       0.1       0.0       0.0\n"  # DA
+            + card_024(205, card2="       0.0       0.0         0         0       1.0")       # VP
+            + card_024(206, card3="      0.01       0.1" + "       0.0" * 6,                  # EPS1·EPS2
+                       card4="     250.0     300.0" + "       0.0" * 6)                     # ES1·ES2
             + "*END\n")
+
+
+DROPPED_MIDS = (201, 202, 203, 204, 205, 206)
+
+# 024 변형(_LOG_INTERPOLATION): 곡선 칸 위치는 024와 같다 — CURVE_E의 곡선 2001을 같이 참조
+LOGI_M = """*MAT_PIECEWISE_LINEAR_PLASTICITY_LOG_INTERPOLATION_TITLE
+logi_m
+       114   7.9e-09  200000.0       0.3     300.0       0.0
+       0.0       0.0      2001         0       0.0
+"""
+
+# 곡선 칸 위치를 모르는 키워드(*MAT_123 흉내) — 다른 재료(CURVE_E)가 차지한 곡선 2001을 LCSS로 참조
+UNKNOWN_CLAIMED_N = """*MAT_MODIFIED_PIECEWISE_LINEAR_PLASTICITY_TITLE
+unknown_n
+       113   7.9e-09  200000.0       0.3     300.0       0.0
+       0.0       0.0      2001         0       0.0
+"""
