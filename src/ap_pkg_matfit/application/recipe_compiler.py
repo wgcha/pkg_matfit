@@ -10,6 +10,7 @@ from typing import Any, Literal, Sequence
 from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import (
     BLOCK_BEND_TESTS_MSG, IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec,
 )
@@ -162,6 +163,14 @@ class RunPlan:
         return self.continuation.carried_ids() if self.continuation is not None else frozenset()
 
 
+def _friction_of(case: CaseSpec, snapshot: Any | None) -> tuple[Any, Any, Any]:
+    """케이스가 쓰는 지그↔시편 마찰(μs, μd, DC): 스냅샷이 모델을 정하면(CHIT) 그 `chit.contacts`, 아니면 케이스 칸(굽힘)."""
+    contacts = getattr(getattr(snapshot, "chit", None), "contacts", None)
+    if contacts is not None:
+        return contacts.friction, contacts.friction_dynamic, contacts.friction_decay
+    return case.friction_static, case.friction_dynamic, case.friction_decay
+
+
 def _single_code(issues: Sequence[Issue]) -> ErrorCode:
     codes = {i.code for i in issues if i.severity == "error"}
     return next(iter(codes)) if len(codes) == 1 else ErrorCode.INVALID_INPUT
@@ -306,6 +315,9 @@ class RecipeCompiler:
                 if snap is not None and link.plan_field:
                     link_snaps.setdefault(link.kind, {})[snap.recipe_hash] = snap
                 check_combo_compile(scope, link, c, combo, spec_pkg)   # 조합 PKG·조건 일치(단계 18)
+                for i in friction_issues(*_friction_of(c, snap), f"cases.{c.case_id}.friction"):
+                    if i.severity == "warning":                        # 마찰 경고(단계 18 D2, 오류는 validate·스냅샷)
+                        warn(i.path, f"케이스 {c.case_id}: {i.message}")
 
         def observation_ref(c: CaseSpec, path: str) -> ArtifactRef | None:
             if c.dataset_id is None or not self._files.exists(dataset_meta_path(c.dataset_id)):

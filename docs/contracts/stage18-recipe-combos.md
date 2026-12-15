@@ -74,11 +74,21 @@
 - 연결 안 된 v1 굽힘 케이스: 시험별 방법 `bend3pt_v1`/`bend4pt_v1`을 만들어 조건으로 넣는다(권장안, 사용자 확인 전 가정).
 - 검증: 덱 바이트 동일(템플릿 3종 + 작은 R 굽힘 + CHIT 전·후면), 원본 트리 불변(sha·mtime), 해시 동일은 기록만.
 
-## 5. 마찰 백엔드(D2, 요약 — D2 착수 때 상세 계약)
-- 굽힘: 방법·CaseSpec·TestSetup에 `friction_static`, `friction_dynamic`(None = μs), `friction_decay`(모두 OMIT). 지그 AUTOMATIC 접촉 전부의 FS·FD·DC 칸. 블록 TIED는 0.
-- CHIT: `ContactOptions.friction`(정적, 이름 그대로) + `friction_dynamic: float | None = None` + `friction_decay: float = 0.0`(OMIT). 팁↔대상, 비접합 층, 후면 홈, PCB↔고정구(automatic). TIED와 rig_fixed.k 원본 접촉은 그대로.
-- 검사 `domain/friction.py friction_issues(fs, fd, dc, path)`: 0 ≤ μ ≤ 1, DC ≥ 0은 오류. μd ≠ μs ∧ DC = 0, μd > μs는 경고.
-- 마찰 0이면 덱·해시·골든 그대로.
+## 5. 마찰(D2 상세, 12-15)
+사용자 결정(12-14): 마찰 GUI를 넣는다. 값은 시험 레시피(방법) 속성이고 기본은 0이다. 입력 칸은 두 시험의 지그·치수 탭에 둔다. LS-DYNA 규칙 μ = FD + (FS − FD)·e^(−DC·|v|)이라 DC = 0이면 FD는 쓰이지 않는다.
+- **불변**: 마찰이 기본값(0, None, 0)이면 JSON·setup_hash·recipe_hash·덱 바이트가 그대로다. `tests/fixtures/legacy_bend_decks.json`·`legacy_chit_goldens.json`·`recipe_link_parity.json`을 고치지 않고 통과해야 한다.
+- **굽힘 데이터**: `BendMethod`·`BendMethodCondition`(조건 단위는 None = 방법 값)·`CaseSpec`·`TestSetup`에 `friction_static: float = 0.0`, `friction_dynamic: float | None = None`(None = μs), `friction_decay: float = 0.0`. 모두 OMIT_DEFAULT. 플러그인(3점·4점)이 케이스 → setup으로 복사한다. 간이 충격은 0. `case_from_condition`·`sync_cases`가 방법 → 케이스로 옮긴다.
+- **CHIT 데이터**: `ContactOptions.friction`(정적, 이름·직렬화 그대로) + `friction_dynamic: float | None = None` + `friction_decay: float = 0.0`(OMIT). recipe_hash에 들어간다(기본값이면 빠짐).
+- **덱 칸**: 해당 `*CONTACT_*` 카드의 "fs fd dc vc vdc penchk bt dt" 줄 1~3칸 = (μs, μd가 None이면 μs, DC). 지금 쓰는 float 형식 함수를 그대로 쓴다. VC 이후 칸은 그대로.
+  - 굽힘(deck.py): 지그↔시편 AUTOMATIC 접촉 전부(3점 3개, 4점 4개). 블록 TIED는 0 그대로.
+  - CHIT(chit_deck.py `_contact`에 fs·fd·dc 인자): 팁↔대상, 비접합 층, 후면 홈, PCB↔고정구(board="automatic"일 때). TIED 카드와 rig_fixed.k 원본 접촉은 그대로.
+- **검사** `domain/friction.py`: `friction_issues(fs, fd, dc, path) -> tuple[Issue, ...]`.
+  - 오류(INVALID_INPUT): "마찰계수는 0 이상 1 이하여야 한다(μs = …)"(μd도 같은 규칙, NaN 포함), "감쇠 계수(DC)는 0 이상이어야 한다".
+  - 경고: "동적 마찰계수 μd(…)가 정적 μs(…)와 다른데 감쇠 DC = 0이라 LS-DYNA는 μd를 쓰지 않는다 — μd를 쓰려면 DC > 0", "동적 μd가 정적 μs보다 크다(보통 μd ≤ μs) — 값 확인".
+  - 부르는 곳: validate_chit(지금 friction 범위 검사 대체), 굽힘 setup 검사, `save_method`·`method_issues`, 컴파일(경고, path `cases.<id>.friction`). Mock은 마찰을 무시한다.
+  - (12-15 검증 반영) CHIT도 μ > 1이 이제 오류다(예전에는 ≥ 0만 봤다). μd = μs는 저장 때 비움(None)으로 바꾼다(굽힘 케이스·방법·조건 사본, CHIT 초안·방법·확정, 화면 값) — 같은 값을 적어도 JSON·해시가 그대로다.
+- **화면(지그·치수 탭, 공통 틀)**: 두 시험 모두 "지그↔시편 마찰" 묶음에 칸 3개 — "정적 μs"(0~1), "동적 μd"(비우면 = μs), "감쇠 DC"(≥ 0, μd가 μs와 다를 때만 활성). 칸 아래에 경고·오류 문구. 굽힘은 지금처럼 케이스 지그 칸을 고치는 경로로 저장(E에서 방법 단위로 옮김), CHIT은 초안 `chit.contacts`에 저장. 값이 바뀌면 지금 규칙대로 "재확정 필요". 새 칸은 기존 지그 칸과 같은 위젯·저장 흐름을 쓴다.
+- **D2 테스트**: (1) 기본값 → 골든·parity 무수정 통과, (2) 값 입력 → 굽힘 AUTOMATIC 접촉마다·CHIT 4종 접촉의 FS·FD·DC 칸 값, TIED는 0, (3) 해시: 기본값이면 그대로, 값이면 바뀌고 그 방법 열만 재확정 필요, (4) 검사 표(음수·> 1·NaN·DC 음수 오류, μd ≠ μs ∧ DC = 0·μd > μs 경고), (5) UI 실제 키 입력 → 저장 → 다시 읽기, DC 칸 활성 규칙, 재확정 표시.
 
 ## 6. D1 필수 테스트
 1. combo_id: 한도, `--` 금지, 자르기 없음, split 왕복, 예전 긴 PKG 합계 규칙.

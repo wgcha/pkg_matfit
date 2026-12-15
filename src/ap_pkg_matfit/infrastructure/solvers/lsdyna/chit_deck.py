@@ -38,6 +38,7 @@ from ap_pkg_matfit.domain.chit_mesh import (
 )
 from ap_pkg_matfit.domain.chit_spec import ElasticSpec, RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.friction import friction_fields
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.mesh import MeshResult, PartInfo
 from ap_pkg_matfit.domain.package_import import package_source_rel
@@ -165,14 +166,22 @@ def _check_ids(mesh: MeshResult) -> None:
 
 
 def _contact(kw: str, cid: int, title: str, ssid: int, msid: int, sstyp: int, mstyp: int,
-             fric: float = 0.0) -> list[str]:
+             fs: float = 0.0, fd: float | None = None, dc: float = 0.0) -> list[str]:
+    """접촉 카드. "fs fd dc" = 정적 μs, 동적 μd(None = μs), 감쇠 DC(단계 18 D2). TIED는 기본값(0)으로 부른다."""
     return [kw, "$#     cid  title", _f(cid) + title,
             _hdr(("ssid", "msid", "sstyp", "mstyp", "sboxid", "mboxid", "spr", "mpr")),
             _row((ssid, msid, sstyp, mstyp, 0, 0, 0, 0)),
             _hdr(("fs", "fd", "dc", "vc", "vdc", "penchk", "bt", "dt")),
-            _row((fric, fric, 0.0, 0.0, 0.0, 0, 0.0, 0.0)),
+            _row((*friction_fields(fs, fd, dc), 0.0, 0.0, 0, 0.0, 0.0)),
             _hdr(("sfs", "sfm", "sst", "mst", "sfst", "sfmt", "fsf", "vsf")),
             _row((1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0))]
+
+
+def _friction(recipe: RigRecipe) -> tuple[float, float | None, float]:
+    """레시피 마찰(정적 μs, 동적 μd(None = μs), 감쇠 DC) — AUTOMATIC 접촉(팁↔대상·비접합 층·홈·PCB↔고정구)에 쓴다."""
+    c = recipe.chit.contacts
+    return (float(c.friction), None if c.friction_dynamic is None else float(c.friction_dynamic),
+            float(c.friction_decay))
 
 
 def _part_list(sid: int, title: str, pids: Sequence[int]) -> list[str]:
@@ -208,7 +217,7 @@ def _sets_and_contacts(lay: "_Parts", recipe: RigRecipe, seg_names: tuple[str, .
     L += ["*DATABASE_HISTORY_NODE", _hdr(tuple(f"id{i}" for i in range(1, 9))), _row((lay.tip_node(),))]
     tied = "*CONTACT_TIED_SURFACE_TO_SURFACE_ID"
     auto = "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID"
-    fric = float(spec.contacts.friction)
+    fric = _friction(recipe)
     if not lay.rig_board:
         L += _contact(tied, lay.cid[K_MOUNT], "matfit_fixture_mount", lay.pset[PSET_FIXTURE],
                       lay.pset[PSET_MOUNT], 2, 2)
@@ -219,11 +228,11 @@ def _sets_and_contacts(lay: "_Parts", recipe: RigRecipe, seg_names: tuple[str, .
             L += _contact(tied, lay.cid[K_BOARD], "matfit_pcb_fixture", ssid, lay.pset[PSET_FIXTURE], sstyp, 2)
         else:
             L += _contact(auto, lay.cid[K_BOARD], "matfit_pcb_fixture", ssid, lay.pset[PSET_FIXTURE],
-                          sstyp, 2, fric)
+                          sstyp, 2, *fric)
     L += _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_OFFSET_ID", lay.cid[K_PACKAGE], "matfit_package_pcb",
                   lay.sets["package_bottom"].set_id, lay.pset[PSET_PCB], 0, 2)
     L += _contact(auto, lay.cid[K_TIP], "matfit_tip_target", lay.sets["tip_front"].set_id,
-                  lay.pset[PSET_TARGET], 0, 2, fric)
+                  lay.pset[PSET_TARGET], 0, 2, *fric)
     return L
 
 
@@ -300,7 +309,7 @@ def _groove_contact(lay: "_Parts", recipe: RigRecipe, cid: int) -> list[str]:
     sid = recipe.ids.set + SET_PART_LIST_OFFSET + GROOVE_PSET
     L = _part_list(sid, "package_layers", [p.part_id for p in lay.layers])
     L += _contact("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID", cid, "matfit_package_groove", sid,
-                  lay.pset[PSET_FIXTURE], 2, 2, float(recipe.chit.contacts.friction))
+                  lay.pset[PSET_FIXTURE], 2, 2, *_friction(recipe))
     return L
 
 
@@ -346,11 +355,11 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
         L += ["*MAT_ELASTIC_TITLE", f"matfit_{p.name}", _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),
               _row((lay.mid[p.part_id], m.rho, m.e_mpa, m.nu, 0.0, 0.0, 0.0))]
     L += _sets_and_contacts(lay, recipe, ("package_bottom", "tip_front", "pcb_bottom"), use_pcb_bottom=True)
-    fric = float(spec.contacts.friction)
+    fric = _friction(recipe)
     pairs = lay.unbonded_pairs()
     for k, (lo, hi) in enumerate(pairs):
         L += _contact("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID", ids.contact + N_FIXED_CONTACTS + k, f"matfit_layer_{lo.name}_{hi.name}"[:70],
-                      hi.part_id, lo.part_id, 3, 3, fric)
+                      hi.part_id, lo.part_id, 3, 3, *fric)
     if _has_groove(recipe):
         L += _groove_contact(lay, recipe, ids.contact + N_FIXED_CONTACTS + len(pairs))
     if recipe.package.blocks:       # 다단 블록: 홈 접촉 뒤, *END 앞

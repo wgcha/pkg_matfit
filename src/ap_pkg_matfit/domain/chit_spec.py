@@ -104,7 +104,10 @@ class ChitMeshSpec:
 @dataclass(frozen=True, slots=True)
 class ContactOptions:
     board: Literal["tied", "automatic"] = "tied"
-    friction: float = 0.0
+    friction: float = 0.0               # 정적 μs(이름·직렬화 그대로: 늘 저장·해시에 들어간다)
+    # 동적 μd(None = μs)·감쇠 DC [s/mm](단계 18 D2). 기본값이면 저장·해시에서 빠진다(예전 레시피 해시 불변)
+    friction_dynamic: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    friction_decay: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)

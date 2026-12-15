@@ -21,7 +21,8 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.chit_geometry import (
-    NEW_DRAFT_MESH, build_assembly, chit_geometry, chit_warnings, default_spec, rig_board_candidate, validate_chit,
+    FRICTION_PATH, NEW_DRAFT_MESH, build_assembly, chit_geometry, chit_warnings, default_spec, friction_issues_of,
+    normalized_friction, rig_board_candidate, validate_chit,
 )
 from ap_pkg_matfit.domain.chit_mesh import mesh_chit
 from ap_pkg_matfit.domain.chit_spec import (
@@ -537,8 +538,10 @@ class RigRecipeService:
         return RigRecipeDraft(recipe_id, rec.config, package_id, chit)
 
     def save_draft(self, draft: RigRecipeDraft) -> ArtifactRef:
-        """예전 레시피 초안 저장. 시험 레시피(방법) 폴더(method.json)나 조합 확정본 폴더면 INVALID_STATE."""
+        """예전 레시피 초안 저장. 시험 레시피(방법) 폴더(method.json)나 조합 확정본 폴더면 INVALID_STATE.
+        동적 μd가 정적 μs와 같으면 비움(None)으로 저장한다(`normalized_friction`, 단계 18 D2)."""
         self._check_legacy_target(draft.recipe_id, "초안 저장")
+        draft = replace(draft, chit=normalized_friction(draft.chit))
         self._check(draft)
         ref = self._files.write_json_atomic(draft_path(draft.recipe_id), draft, kind="rig_recipe_draft")
         self._add_index(draft.recipe_id)
@@ -570,7 +573,9 @@ class RigRecipeService:
 
     def _confirm(self, draft: RigRecipeDraft, method_id: str) -> RigRecipe:
         """초안(예전 레시피 또는 조합 초안) → 불변 스냅샷 `test_recipes/<draft.recipe_id>/<h12>/`. method_id = 조합의
-        방법 ID(예전 레시피는 "" — 저장에서 빠져 바이트 그대로). 같은 해시 폴더가 있으면 쓰지 않고 그것을 반환."""
+        방법 ID(예전 레시피는 "" — 저장에서 빠져 바이트 그대로). 같은 해시 폴더가 있으면 쓰지 않고 그것을 반환.
+        동적 μd = 정적 μs는 비움(None)으로 확정한다(저장 경로와 같은 정규화, 단계 18 D2)."""
+        draft = replace(draft, chit=normalized_friction(draft.chit))
         recipe_id = draft.recipe_id
         rec, pkg = self._check(draft)
         data, inc = self._rigs.source(rec.model.rig_id)
@@ -748,9 +753,11 @@ class RigRecipeService:
     def save_method(self, method: RigMethod) -> ArtifactRef:
         """방법 저장(확정본·해시는 그대로). rig·역할·ID 기저 오류 → INVALID_INPUT(issues), 같은 ID의 예전 레시피가 있으면
         거절. 적용 PKG는 `set_applies_to`와 같은 규칙(빼는 PKG에 케이스가 있으면 거절, 조합 폴더에 예전 레시피가 있으면
-        INVALID_STATE). 목록에 없는 method.json(고아)이 있으면 그 적용 PKG를 기준으로 검사하고 목록에 넣는다(경고 로그)."""
+        INVALID_STATE). 목록에 없는 method.json(고아)이 있으면 그 적용 PKG를 기준으로 검사하고 목록에 넣는다(경고 로그).
+        동적 μd가 정적 μs와 같으면 비움(None)으로 저장한다(단계 18 D2)."""
         mid = method.method_id
         check_method_id(mid)
+        method = replace(method, chit=normalized_friction(method.chit))
         if self._legacy_exists(mid):
             raise _invalid(f"같은 ID의 예전 시험 레시피가 있다: {mid} — 다른 ID를 쓰세요", "method_id")
         _rec, _pkg, issues = self._issues(method.rig, None, method.chit, method.ids)
@@ -827,6 +834,7 @@ class RigRecipeService:
         except MatfitError as e:
             return (Issue(e.code, "rig", e.message),)
         out = list(issues)
+        out += [i for i in friction_issues_of(m.chit) if i.severity == "warning"]    # 마찰 경고는 방법에 한 번(D2)
         if m != stored:
             why = rig_refresh_reason(m.rig, stored.rig)
             out.append(Issue(ErrorCode.INVALID_STATE, "rig", f"{why} — 확정하면 시험 레시피 {method_id}의 시험기 설정을 "
@@ -842,7 +850,7 @@ class RigRecipeService:
             except MatfitError as e:
                 out.append(Issue(e.code, f"applies_to.{p}", e.message))
             out += [replace(i, path=f"applies_to.{p}.{i.path}", message=f"PKG {p}: {i.message}")
-                    for i in validate_chit(m.chit, pkg)]
+                    for i in validate_chit(m.chit, pkg) if i.path != FRICTION_PATH]   # 마찰은 위에서 한 번
         return tuple(out)
 
     def combo_status(self, method_id: str, package_id: str) -> ComboStatus:
@@ -1077,6 +1085,8 @@ class RigRecipeService:
                 bad("package_id", f"알 수 없는 패키지: {package_id}")
             else:
                 issues += [i for i in validate_chit(chit, pkg) if i.severity == "error"]
+        else:       # 방법(PKG 없음): 마찰 값 오류는 PKG와 무관하게 본다(단계 18 D2)
+            issues += [i for i in friction_issues_of(chit) if i.severity == "error"]
         for k in ("node", "element", "part", "mid", "secid", "set", "contact"):
             v = getattr(ids, k)
             if isinstance(v, bool) or not isinstance(v, int) or v < 0:
