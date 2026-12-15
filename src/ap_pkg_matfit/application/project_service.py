@@ -31,7 +31,8 @@ from ap_pkg_matfit.domain.tests import JigProfile, apply_jig_overrides, auto_end
 from . import curve_table
 from ._codec import decode
 from .material_card_library import (
-    CARD_FILE, META_FILE, PROJECT_CARDS_DIR, CardEntry, MaterialCardLibrary, card_rel, read_project_card, values_match,
+    CARD_FILE, LIBRARY_DAMAGED, META_FILE, PROJECT_CARDS_DIR, CardEntry, MaterialCardLibrary, card_rel,
+    read_project_card, values_match,
 )
 from .ports import CurveImporter, ImportSpec, ProfileCatalog, ProjectFiles, command_target
 from .recipe_links import RECIPE_LINKS, link_for
@@ -783,9 +784,16 @@ class ProjectService:
             raise MatfitError(ErrorCode.INVALID_STATE, "재료카드 라이브러리가 연결되지 않았다")
         if material not in _package_materials(self.load()):
             raise _invalid(f"PKG에 없는 재료 키: {material}", "material")
+        # card_files: card.k sha 확인 + card.k 다시 판독 = card.json 판정 필드(values 등). 다르면 INVALID_STATE.
         entry, data, meta = self._cards.card_files(card_id)
         if entry.unit_system != U.REQUIRED_UNIT_SYSTEM:
             raise _invalid(f"재료카드 {card_id} 단위계 불일치: {entry.unit_system}", "card_id")
+        specs = self.material_specs()
+        unknown = sorted(k for k, _ in entry.values if k not in specs)
+        if unknown:                       # 판독기가 재료 모델 이름만 내므로 정상이면 없다(방어)
+            raise MatfitError(ErrorCode.INVALID_STATE,
+                              f"{LIBRARY_DAMAGED}: 다시 가져오기 ({card_id}: 재료 모델에 없는 파라미터 {unknown})",
+                              issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{card_id}", LIBRARY_DAMAGED),))
         self._copy_card(entry, data, meta)
         link = MaterialCardLink(material, card_id, entry.sha256, entry.kind,
                                 "card" if entry.kind == "raw" else str(entry.mode))

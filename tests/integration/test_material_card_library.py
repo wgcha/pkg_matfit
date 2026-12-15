@@ -17,7 +17,7 @@ from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, Desi
 from ap_pkg_matfit.bootstrap import build_material_cards
 from ap_pkg_matfit.cli import main
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.hashing import canonical_json
+from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from tests.fixtures.cards import EMC, card_text, write_card_folder
 from tests.fixtures.make_project import make_project, recipe_text, submissions, submit_and_run
@@ -116,19 +116,62 @@ def test_unit_system_and_path_safety(tmp_path, lib_root):
     src = _write(tmp_path, ELASTIC_A)
     assert all(c.status == "rejected" and "단위계" in c.reasons[0] for c in lib.preview(src, "m-kg-s"))
     (e,) = lib.commit(src)
-    for bad in ("../mc-0123456789ab", "mc-0123456789ab/../x", "..", "mc-01234567/9ab"):
-        with pytest.raises(MatfitError):
-            lib.get(bad)
-        with pytest.raises(MatfitError):
-            lib.rename(bad, "x")
-    for bad in ("../x", "a/b", "a\\b", "..", ""):
+    abs_paths = ("/etc/x", "C:\\x", "\\\\server\\share", str(tmp_path / "outside"))
+    for bad in ("../mc-0123456789ab", "mc-0123456789ab/../x", "..", "mc-01234567/9ab", *abs_paths,
+                "C:mc-0123456789ab", "c:", "mc-0123456789ab:x"):
+        for call in (lib.get, lib.card_text, lib.card_files, lib.hide, lambda c: lib.rename(c, "x"),
+                     lambda c: lib.set_notes(c, "x")):
+            with pytest.raises(MatfitError) as err:
+                call(bad)
+            assert err.value.code is ErrorCode.INVALID_INPUT, bad
+    for bad in ("../x", "a/b", "a\\b", "..", "", *abs_paths, "C:x", "c:", "Z:/x"):
         with pytest.raises(MatfitError):
             lib.rename(e.card_id, bad)
+        if bad:                                                    # 빈 이름 = 기본 이름(허용)
+            with pytest.raises(MatfitError):
+                lib.commit(src, picks={101: bad})
+    assert lib.get(e.card_id).name == e.name
     with pytest.raises(MatfitError) as nf:
         lib.get("mc-000000000000")
     assert nf.value.code is ErrorCode.NOT_FOUND
     written = {p.relative_to(tmp_path).parts[0] for p in tmp_path.rglob("*") if p.is_file()}
     assert written == {"downloads", "global_library"}
+
+
+def test_existing_entry_content_is_never_overwritten(tmp_path, lib_root):
+    """card_id(sha 앞 12자)가 같은데 전체 sha가 다른 항목(접두 충돌)은 덮어쓰지 않는다 — 내용 불변."""
+    lib = _lib(lib_root)
+    (e,) = lib.commit(_write(tmp_path, ORTHO_G))
+    folder = lib_root / CARDS_DIR / e.card_id
+    own_meta = (folder / "card.json").read_bytes()
+    other = ELASTIC_A.encode("utf-8")                       # 같은 폴더에 있는 '다른 카드' 흉내
+    (folder / "card.k").write_bytes(other)
+    meta = json.loads(own_meta)
+    (folder / "card.json").write_text(json.dumps({**meta, "sha256": sha256_bytes(other)}), encoding="utf-8")
+    with pytest.raises(MatfitError) as err:
+        lib.commit(_write(tmp_path, ORTHO_G, "again.k"))
+    assert err.value.code is ErrorCode.INVALID_STATE and e.card_id in str(err.value)
+    assert (folder / "card.k").read_bytes() == other
+    # card.json 없이 다른 card.k만 남은 폴더도 덮어쓰지 않는다
+    (folder / "card.json").unlink()
+    with pytest.raises(MatfitError) as err:
+        lib.commit(_write(tmp_path, ORTHO_G, "again.k"))
+    assert err.value.code is ErrorCode.INVALID_STATE
+    assert (folder / "card.k").read_bytes() == other and not (folder / "card.json").exists()
+    # card.k가 빠지고 card.json이 손상(형식 오류)됐어도, 읽히는 sha256이 다른 내용이면 쓰지 않는다
+    (folder / "card.k").unlink()
+    damaged = json.dumps({**meta, "sha256": sha256_bytes(other), "kind": "bogus"}).encode("utf-8")
+    (folder / "card.json").write_bytes(damaged)
+    with pytest.raises(MatfitError) as err:
+        lib.commit(_write(tmp_path, ORTHO_G, "again.k"))
+    assert err.value.code is ErrorCode.INVALID_STATE and "덮어쓰기 거부" in str(err.value)
+    assert (folder / "card.json").read_bytes() == damaged and not (folder / "card.k").exists()
+    # 같은 내용(card.json sha 일치)의 card.k가 빠졌으면 다시 쓴다(복구, 이름 유지)
+    (folder / "card.json").write_bytes(own_meta)
+    lib.rename(e.card_id, "직교 합성")
+    (again,) = lib.commit(_write(tmp_path, ORTHO_G, "again.k"))
+    assert (again.card_id, again.name) == (e.card_id, "직교 합성")
+    assert card_id_of((folder / "card.k").read_text(encoding="utf-8")) == e.card_id
 
 
 # ---------------------------------------------------------------- 2. 프로젝트 적용·해제
@@ -190,9 +233,69 @@ def test_apply_errors(project, tmp_path):
     with pytest.raises(MatfitError) as e:
         ps.apply_material_card("emc", "mc-000000000000")
     assert e.value.code is ErrorCode.NOT_FOUND
-    with pytest.raises(MatfitError):
-        ps.apply_material_card("emc", "../evil")
+    for bad in ("../evil", "/etc/x", "C:\\x", "\\\\server\\share", "C:mc-0123456789ab"):
+        with pytest.raises(MatfitError) as e:
+            ps.apply_material_card("emc", bad)
+        assert e.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(MatfitError) as e:
+            ps.apply_material_card(bad, card.card_id)
+        assert e.value.code is ErrorCode.INVALID_INPUT
+    for bad in ("C:x", "/etc/x"):
+        with pytest.raises(MatfitError):
+            ps.clear_material_card(bad)
     assert ps.load().material_cards == ()
+    assert not (project.root / "inputs" / "material_cards").exists() or \
+        [p.name for p in (project.root / "inputs" / "material_cards").iterdir()] == []
+
+
+def _tamper(path, **changes) -> bytes:
+    """card.json 필드를 바꿔 쓴다(NaN도 그대로 — json 모듈 기본). 원래 바이트를 돌려준다."""
+    orig = path.read_bytes()
+    meta = json.loads(orig)
+    for k, v in changes.items():
+        meta[k] = v
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    return orig
+
+
+def test_tampered_card_json_values_rejected(project, tmp_path, lib_root):
+    """card.json(sha 밖) values는 card.k(sha 확인)에서 다시 판독한 값과 같아야 기준값에 들어간다. 이름 형식·유한 값도
+    확인한다. 어긋나면 INVALID_STATE, 기준값·연결은 그대로."""
+    app = project.app()
+    ps = app.project_service
+    (card,) = _commit(app, tmp_path, ERODING_C, "c.k")
+    meta_p = lib_root / CARDS_DIR / card.card_id / "card.json"
+    before = ps.load()
+    vals = dict(card.values)
+    for bad in ({**vals, "static_e": float("nan")}, {**vals, "bad.key": 1.0}, {**vals, "static_e": 999.0},
+                {**vals, "zz_unknown": 1.0}, {k: v for k, v in vals.items() if k != "nu"}):
+        orig = _tamper(meta_p, values=bad)
+        with pytest.raises(MatfitError) as e:
+            ps.apply_material_card("emc", card.card_id)
+        assert e.value.code is ErrorCode.INVALID_STATE and "card.json 손상" in str(e.value), bad
+        assert ps.load() == before
+        meta_p.write_bytes(orig)
+    for changes in ({"mode": "plastic"}, {"kind": "raw", "mode": None}, {"hint": {"e": float("inf")}}):
+        orig = _tamper(meta_p, **changes)
+        with pytest.raises(MatfitError) as e:
+            ps.apply_material_card("emc", card.card_id)
+        assert e.value.code is ErrorCode.INVALID_STATE, changes
+        meta_p.write_bytes(orig)
+    # 같은 파일을 다시 가져오면 판정 필드를 card.k 판독으로 고쳐 쓴다(이름·메모 유지) → 다시 적용 가능
+    app.material_cards.rename(card.card_id, "침식 합성")
+    _tamper(meta_p, values={**vals, "static_e": 999.0})
+    (again,) = _commit(app, tmp_path, ERODING_C, "c2.k")
+    assert (again.card_id, again.values, again.name) == (card.card_id, card.values, "침식 합성")
+    m = ps.apply_material_card("emc", card.card_id)
+    assert _emc(m) == {f"emc.{k}": v for k, v in card.values}
+    # 프로젝트 사본 card.json 손상(NaN 값) → 읽을 때 INVALID_STATE("재료카드 사본 손상")
+    copy_meta = project.root / "inputs" / "material_cards" / card.card_id / "card.json"
+    _tamper(copy_meta, values={**vals, "static_e": float("nan")})
+    with pytest.raises(MatfitError) as e:
+        ps.material_card("emc")
+    assert e.value.code is ErrorCode.INVALID_STATE and "재료카드 사본 손상" in str(e.value)
+    ps.apply_material_card("emc", card.card_id)                                       # 다시 적용하면 복구
+    assert ps.material_card("emc")[1].values == card.values
 
 
 def test_apply_raw_card_locks_material(project, tmp_path):

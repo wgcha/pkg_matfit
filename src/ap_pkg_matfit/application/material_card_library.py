@@ -5,7 +5,12 @@
 - `materials/<card_id>/card.json` — 표시 필드(이름·메모·숨김 등, 정렬 키). 이름·메모·숨김만 바뀐다(`card.json`만 다시 쓴다).
 
 가져오기는 미리보기(`preview`) → 확정(`commit`) 2단계다. 같은 내용을 다시 가져오면 같은 항목(멱등, 이름·메모 유지,
-숨김이었으면 다시 보이게). 삭제 = `hidden: true`(목록에서만 뺀다).
+숨김이었으면 다시 보이게). 삭제 = `hidden: true`(목록에서만 뺀다). 이미 있는 폴더의 `card.k`는 덮어쓰지 않는다(전체
+sha256이 다르면 — 12자 접두 충돌 — INVALID_STATE).
+
+`card.json`의 판정 필드(kind·mode·values·hint·curves·키워드)는 `card.k`(sha 확인)에서 다시 판독할 수 있는 캐시다:
+읽을 때 이름 형식·유한 값을 확인하고(`CardEntry.from_json`), 적용(`card_files`) 때 `card.k`를 다시 판독해 같아야
+쓴다. 어긋나면 INVALID_STATE("재료카드 라이브러리 card.json 손상"). 같은 파일을 다시 가져오면 판정 필드를 새로 쓴다.
 
 프로젝트 사본(`inputs/material_cards/<card_id>/`)은 적용 때 `ProjectService.apply_material_card`가 바이트 그대로
 복사한다(`read_project_card`로 읽고 sha를 확인). 기존 프로젝트 라이브러리 `library/materials/`(S9·승인 결과 등록)와는
@@ -13,6 +18,9 @@
 """
 from __future__ import annotations
 
+import json
+import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +29,7 @@ from typing import Literal
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
-from ap_pkg_matfit.domain.material_cards import check_card_id, check_card_name, safe_card_name
+from ap_pkg_matfit.domain.material_cards import VALUE_MODES, check_card_id, check_card_name, safe_card_name
 from ap_pkg_matfit.domain.materials import MaterialModel, ParameterSet, RawMaterialCard
 
 from .ports import Clock, MaterialCardReader, ParsedMaterialCard, ProjectFiles
@@ -34,6 +42,8 @@ SCHEMA = 1
 REL_TOL = 1e-9
 
 Status = Literal["value", "raw", "rejected"]
+_PARAM_RE = re.compile(r"^[a-z0-9_]+$")
+LIBRARY_DAMAGED = "재료카드 라이브러리 card.json 손상"
 
 
 def card_rel(card_id: str, name: str, base: str = CARDS_DIR) -> str:
@@ -72,12 +82,20 @@ class CardEntry:
 
     @classmethod
     def from_json(cls, data: object) -> "CardEntry":
+        """card.json → 항목. values·hint 이름은 `^[a-z0-9_]+$`, 값은 유한 실수, mode는 값 카드면 elastic|plastic|
+        plastic_erosion·원본 카드면 null, 곡선 ID는 양의 정수. 어긋나면 INVALID_INPUT("card.json 형식 오류")."""
         if not isinstance(data, Mapping):
             raise MatfitError(ErrorCode.INVALID_INPUT, "card.json이 객체가 아니다")
         try:
             kind = str(data["kind"])
             if kind not in ("value", "raw"):
                 raise ValueError(f"kind {kind!r}")
+            mode = data.get("mode")
+            if (kind == "value" and mode not in VALUE_MODES) or (kind == "raw" and mode is not None):
+                raise ValueError(f"kind {kind}의 mode {mode!r}")
+            curves = tuple(data.get("curves") or ())
+            if any(isinstance(c, bool) or not isinstance(c, int) or c <= 0 for c in curves):
+                raise ValueError(f"curves {list(curves)!r}")
             return cls(
                 card_id=check_card_id(str(data["card_id"])), sha256=str(data["sha256"]), name=str(data["name"]),
                 notes=str(data.get("notes", "")), hidden=bool(data.get("hidden", False)),
@@ -85,10 +103,10 @@ class CardEntry:
                 keyword=str(data["keyword"]), base_keyword=str(data["base_keyword"]),
                 source_file=str(data.get("source_file", "")), source_mid=int(data.get("source_mid", 0)),
                 unit_system=str(data["unit_system"]), imported_utc=str(data.get("imported_utc", "")),
-                mode=None if data.get("mode") is None else str(data["mode"]),
-                values=tuple(sorted((str(k), float(v)) for k, v in dict(data.get("values") or {}).items())),
-                hint=tuple(sorted((str(k), float(v)) for k, v in dict(data.get("hint") or {}).items())),
-                curves=tuple(int(c) for c in data.get("curves") or ()),
+                mode=None if mode is None else str(mode),
+                values=_number_pairs(data.get("values") or {}, "values"),
+                hint=_number_pairs(data.get("hint") or {}, "hint"),
+                curves=curves,
                 reasons=tuple(str(r) for r in data.get("reasons") or ()), schema=int(data.get("schema", SCHEMA)))
         except (KeyError, TypeError, ValueError) as e:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"card.json 형식 오류: {e}") from e
@@ -115,6 +133,20 @@ class ImportCandidate:
     hint: tuple[tuple[str, float], ...] = ()
 
 
+def _number_pairs(obj: object, what: str) -> tuple[tuple[str, float], ...]:
+    """{이름: 값} → 정렬 쌍. 이름 `^[a-z0-9_]+$`(재료 키 접두사 없음), 값 유한 실수만(bool·NaN·inf 거부)."""
+    if not isinstance(obj, Mapping):
+        raise ValueError(f"{what}가 객체가 아니다")
+    out: list[tuple[str, float]] = []
+    for k, v in obj.items():
+        if not isinstance(k, str) or not _PARAM_RE.fullmatch(k):
+            raise ValueError(f"{what} 이름 {k!r}")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+            raise ValueError(f"{what}.{k} 값 {v!r}")
+        out.append((k, float(v)))
+    return tuple(sorted(out))
+
+
 def _close(a: float, b: float) -> bool:
     return a == b or abs(a - b) <= REL_TOL * max(abs(a), abs(b))
 
@@ -122,6 +154,18 @@ def _close(a: float, b: float) -> bool:
 def values_match(a: Mapping[str, float], b: Mapping[str, float]) -> bool:
     """값 카드 값과 기준값 비교(상대 1e-9, 키 집합 같음)."""
     return set(a) == set(b) and all(_close(float(a[k]), float(b[k])) for k in a)
+
+
+def judged_differences(entry: CardEntry, c: ParsedMaterialCard) -> list[str]:
+    """card.json 판정 필드 중 `card.k` 판독(`c`)과 다른 것의 이름(같으면 빈 목록)."""
+    diff = [n for n, a, b in (("kind", entry.kind, c.status), ("mode", entry.mode, c.mode),
+                              ("keyword", entry.keyword, c.keyword),
+                              ("base_keyword", entry.base_keyword, c.base_keyword),
+                              ("source_mid", entry.source_mid, c.source_mid), ("curves", entry.curves, c.curves))
+            if a != b]
+    diff += [n for n, a, b in (("values", entry.values, c.values), ("hint", entry.hint, c.hint))
+             if not values_match(dict(a), dict(b))]
+    return diff
 
 
 def read_project_card(files: ProjectFiles, card_id: str, sha256: str) -> tuple[CardEntry, str]:
@@ -218,25 +262,49 @@ class MaterialCardLibrary:
         return tuple(self._store(c, name, source_file, unit_system) for c, name in chosen)
 
     def _store(self, c: ParsedMaterialCard, name: str, source_file: str, unit_system: str) -> CardEntry:
+        """등록. 폴더가 이미 있으면 내용(`card.k`)은 절대 바꾸지 않는다: 전체 sha256이 다르면(12자 접두 충돌)
+        INVALID_STATE. 같은 내용이면 이름·메모를 유지하고(숨김은 해제), card.json 판정 필드가 손상됐으면 새로 쓴다."""
         data = c.text.encode("utf-8")
         sha = sha256_bytes(data)
         cid = "mc-" + sha[:12]
-        meta_rel = card_rel(cid, META_FILE)
+        card_p, meta_rel = card_rel(cid, CARD_FILE), card_rel(cid, META_FILE)
+
+        def collision(other: str) -> MatfitError:
+            return MatfitError(ErrorCode.INVALID_STATE,
+                               f"재료카드 {cid} 폴더에 다른 내용이 있다(sha256 {other[:16]}… != {sha[:16]}…): "
+                               "카드 내용은 바꾸지 않는다(덮어쓰기 거부)",
+                               issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{cid}", "card_id 충돌"),))
+
+        if self._files.exists(card_p):
+            have = sha256_bytes(self._files.read_bytes(card_p))
+            if have != sha:
+                raise collision(have)
+        old: CardEntry | None = None
         if self._files.exists(meta_rel):
-            old = self.get(cid)
-            if not self._files.exists(card_rel(cid, CARD_FILE)) or \
-                    sha256_bytes(self._files.read_bytes(card_rel(cid, CARD_FILE))) != sha:
-                self._files.write_bytes_atomic(card_rel(cid, CARD_FILE), data, kind="material_card_source")
-            if old.hidden:
-                return self._save(_replace(old, hidden=False))
-            return old
-        self._files.write_bytes_atomic(card_rel(cid, CARD_FILE), data, kind="material_card_source")
+            try:
+                old = self.get(cid)
+            except MatfitError:
+                # 손상된 card.json: 판정·표시 필드는 새로 쓰되, 읽히는 sha256 칸이 다른 내용을 가리키면 거부한다
+                # (card.k가 빠진 폴더에서 다른 카드를 덮어쓰지 않도록)
+                claimed = _claimed_sha(self._files.read_bytes(meta_rel))
+                if claimed and claimed != sha:
+                    raise collision(claimed) from None
+                old = None
+            if old is not None and old.sha256 != sha:
+                raise collision(old.sha256)
+        if not self._files.exists(card_p):
+            self._files.write_bytes_atomic(card_p, data, kind="material_card_source")
+        if old is not None and not judged_differences(old, c):
+            return self._save(_replace(old, hidden=False)) if old.hidden else old
         entry = CardEntry(
             card_id=cid, sha256=sha, name=check_card_name(name) if name else _default_name(c), notes="",
             hidden=False, kind=c.status,  # type: ignore[arg-type]
             keyword=c.keyword, base_keyword=c.base_keyword, source_file=source_file, source_mid=c.source_mid,
             unit_system=unit_system, imported_utc=self._clock.now_utc(), mode=c.mode,
             values=tuple(sorted(c.values)), hint=tuple(sorted(c.hint)), curves=c.curves, reasons=c.reasons)
+        if old is not None:                   # 판정 필드만 고치고 표시 필드는 유지
+            entry = _replace(entry, name=old.name, notes=old.notes, source_file=old.source_file,
+                             imported_utc=old.imported_utc)
         return self._save(entry)
 
     def _save(self, entry: CardEntry) -> CardEntry:
@@ -267,9 +335,17 @@ class MaterialCardLibrary:
         rel = card_rel(card_id, META_FILE)
         if not self._files.exists(rel):
             raise MatfitError(ErrorCode.NOT_FOUND, f"재료카드 없음: {card_id}")
-        e = CardEntry.from_json(self._files.read_json(rel))
-        if e.card_id != card_id:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"card.json의 ID가 폴더와 다르다: {e.card_id} != {card_id}")
+        return self._entry(card_id, self._files.read_bytes(rel))
+
+    def _entry(self, card_id: str, meta: bytes) -> CardEntry:
+        """card.json 바이트 → 항목. 형식 오류·ID 불일치는 INVALID_STATE(라이브러리 card.json 손상)."""
+        try:
+            e = CardEntry.from_json(json.loads(meta))
+            if e.card_id != card_id:
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"card.json의 ID가 폴더와 다르다: {e.card_id} != {card_id}")
+        except (MatfitError, ValueError) as err:       # json.JSONDecodeError·UnicodeDecodeError는 ValueError
+            why = err.message if isinstance(err, MatfitError) else f"JSON 형식 오류: {err}"
+            raise _damaged(card_id, why) from err
         return e
 
     def card_text(self, card_id: str) -> str:
@@ -277,10 +353,21 @@ class MaterialCardLibrary:
         return self._files.read_bytes(card_rel(card_id, CARD_FILE), e.sha256).decode("utf-8")
 
     def card_files(self, card_id: str) -> tuple[CardEntry, bytes, bytes]:
-        """(항목, card.k 바이트, card.json 바이트) — 프로젝트 사본용. card.k sha를 확인한다."""
-        e = self.get(card_id)
+        """(항목, card.k 바이트, card.json 바이트) — 프로젝트 사본용(적용). card.k sha를 확인하고, card.k를 다시 판독한
+        판정 필드(kind·mode·values·hint·curves·키워드)가 card.json과 같은지 본다(card.json은 sha 밖이라 캐시로 본다)."""
+        rel = card_rel(card_id, META_FILE)
+        if not self._files.exists(rel):
+            raise MatfitError(ErrorCode.NOT_FOUND, f"재료카드 없음: {card_id}")
+        meta = self._files.read_bytes(rel)
+        e = self._entry(card_id, meta)
         data = self._files.read_bytes(card_rel(card_id, CARD_FILE), e.sha256)
-        return e, data, self._files.read_bytes(card_rel(card_id, META_FILE))
+        parsed = [self._model_check(c) for c in self._reader.split(data, CARD_FILE)]
+        if len(parsed) != 1:
+            raise _damaged(card_id, f"card.k 재료 {len(parsed)}개")
+        diff = judged_differences(e, parsed[0])
+        if diff:
+            raise _damaged(card_id, f"card.k 판독과 다른 칸: {', '.join(diff)}")
+        return e, data, meta
 
     def rename(self, card_id: str, name: str) -> CardEntry:
         return self._save(_replace(self.get(card_id), name=check_card_name(name)))
@@ -293,6 +380,21 @@ class MaterialCardLibrary:
     def hide(self, card_id: str, hidden: bool = True) -> CardEntry:
         """삭제 = 목록에서만 뺀다(`hidden`). 파일은 그대로(적용한 프로젝트는 사본을 쓴다)."""
         return self._save(_replace(self.get(card_id), hidden=bool(hidden)))
+
+
+def _damaged(card_id: str, why: str) -> MatfitError:
+    return MatfitError(ErrorCode.INVALID_STATE, f"{LIBRARY_DAMAGED}: 다시 가져오기 ({card_id}: {why})",
+                       issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{card_id}", LIBRARY_DAMAGED),))
+
+
+def _claimed_sha(meta: bytes) -> str:
+    """손상된 card.json에서 sha256 칸만 읽는다(접두 충돌 판단용). 못 읽으면 빈 문자열."""
+    try:
+        data = json.loads(meta)
+    except ValueError:
+        return ""
+    v = data.get("sha256") if isinstance(data, Mapping) else None
+    return v if isinstance(v, str) else ""
 
 
 def card_id_of(text: str) -> str:
@@ -323,4 +425,5 @@ def _default_name(c: ParsedMaterialCard) -> str:
 
 
 __all__ = ["MaterialCardLibrary", "CardEntry", "ImportCandidate", "read_project_card", "card_rel", "card_id_of",
-           "values_match", "CARDS_DIR", "PROJECT_CARDS_DIR", "CARD_FILE", "META_FILE"]
+           "values_match", "judged_differences", "CARDS_DIR", "PROJECT_CARDS_DIR", "CARD_FILE", "META_FILE",
+           "LIBRARY_DAMAGED"]
