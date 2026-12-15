@@ -561,6 +561,29 @@ class ProjectService:
             note += f" 단계 {', '.join(empty)}에는 케이스가 없으니 실행 전에 케이스를 넣으세요."
         return note
 
+    def specimen_for(self, package_id: str) -> str:
+        """PKG의 시편 ID: 그 PKG를 쓰는 첫 시편, 없으면 `spec_<p>`(겹치면 `_2`, `_3` …)를 만들어 저장한다(단계 18 E B4).
+        없는 PKG → NOT_FOUND."""
+        m = self.load()
+        if m.package(package_id) is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 패키지: {package_id}")
+        sp = next((s for s in m.specimens if s.package_id == package_id), None)
+        if sp is not None:
+            return sp.specimen_id
+        taken = {s.specimen_id for s in m.specimens}
+        stem = f"spec_{package_id}"[:60]
+        sid, n = stem, 2
+        while sid in taken:
+            sid, n = f"{stem}_{n}", n + 1
+        _check_id(sid, "specimen")
+
+        def fn(mm: ProjectManifest) -> ProjectManifest:
+            if any(s.specimen_id == sid for s in mm.specimens):
+                return mm
+            return replace(mm, specimens=mm.specimens + (Specimen(sid, package_id),))
+        self._mutate(fn)
+        return sid
+
     def update_case(self, case: CaseSpec) -> ProjectManifest:
         def fn(m: ProjectManifest) -> ProjectManifest:
             if m.case(case.case_id) is None:
