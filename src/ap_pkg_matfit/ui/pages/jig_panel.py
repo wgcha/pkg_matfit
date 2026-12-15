@@ -38,7 +38,8 @@ def panel_description(kinds: Any) -> str:
             "[시험 레시피 확정]으로 고정합니다.")
 CHECK_LABELS = {"unit_system": "단위계", "unique_ids": "ID 중복", "jacobian_positive": "야코비안 > 0(Jacobian)",
                 "aspect_ratio": "종횡비", "shared_interface_nodes": "접합 경계 절점", "span_symmetry": "스팬 대칭",
-                "mid_span_gap": "가압 간극", "initial_penetration": "초기 관통", "contact_sets": "접촉 세트"}
+                "mid_span_gap": "가압 간극", "initial_penetration": "초기 관통", "contact_sets": "접촉 세트",
+                "tied_interface": "블록 TIED 면", "min_inplane_size": "면내 최소 요소 폭"}
 # 검사 실패 → (고칠 칸이 있는 곳: 하위 탭 키 / "pkg" = PKG 탭 / None, 지그 덮어쓰기 키, 안내)
 FIXES: dict[str, tuple[str | None, str | None, str]] = {
     "span_symmetry": ("conditions", None, "지지 지그가 스팬 이동 중심에 대칭이 아닙니다 — 위치 조건의 스팬 이동과 "
@@ -53,15 +54,22 @@ FIXES: dict[str, tuple[str | None, str | None, str]] = {
     "shared_interface_nodes": ("pkg", None, "층 경계 절점이 맞지 않습니다 — PKG 층 접합 설정을 확인하세요."),
     "unique_ids": (None, None, "ID가 겹치거나 없는 절점을 가리킵니다 — 진행 로그를 확인하세요."),
     "unit_system": (None, None, "단위계가 맞지 않습니다 — 1. 환경의 해석 프로필 단위계를 확인하세요."),
+    "tied_interface": ("pkg", None, "블록 사이 TIED 면이 맞지 않습니다 — PKG 탭 블록 크기·dx·dy 확인"),
+    "min_inplane_size": ("conditions", None, "블록 엣지와 지그 선이 가까워 얇은 요소 — PKG dx·dy 또는 스팬 이동 조정"),
 }
+# 미리보기 제출 뒤 보이는 컴파일 경고: 경로에 이 글이 든 것(블록 PKG 보 이론 근사, 가압선이 블록 모서리에 걸림)
+WARN_PATH = "package.blocks"
 
 
 def draw_section(fig, s: dict[str, Any] | None) -> None:
-    """xz 단면: 층별 색, 지지·가압 원통, 스팬·간극 치수 주석, 메쉬 격자선."""
+    """xz 단면: 층별 색, 지지·가압 원통, 스팬·간극 치수 주석, 메쉬 격자선. 요약에 blocks가 있으면 블록 경로."""
     fig.clear()
     ax = fig.add_subplot(111)
     if not s:
         empty_axes(ax, "[미리보기]를 누르면 단면이 표시됩니다.")
+        return
+    if s.get("blocks"):
+        _draw_block_section(ax, s)
         return
     from matplotlib.patches import Circle, Rectangle
 
@@ -121,6 +129,120 @@ def draw_section(fig, s: dict[str, Any] | None) -> None:
     ax.set_ylabel("z [mm]")
     ax.set_title(f"xz 단면 · {(s.get('case') or {}).get('case_id', '')}")
     ax.legend(loc="upper left", ncol=2, fontsize=7.5)
+
+
+def _draw_jigs(ax, s: dict[str, Any], zs0: float, ztop: float, gap: float | None, gap_note: str = "") -> float:  # noqa: ANN001
+    """지지·가압 원통과 스팬·간극 주석(두 경로 같은 모양). 반환: 아래 주석 z(축 범위용)."""
+    from matplotlib.patches import Circle
+
+    labeled: set[str] = set()
+    for j in s.get("jigs") or []:
+        role = "punch" if j.get("role") == "punch" else "support"
+        lab = "가압 지그" if role == "punch" else "지지 지그"
+        ax.add_patch(Circle((float(j["center_x"]), float(j["center_z"])), float(j["radius"]),
+                            facecolor=JIG_COLORS[role], edgecolor="#374151", linewidth=0.8, alpha=0.9,
+                            label=None if lab in labeled else lab))
+        labeled.add(lab)
+    sup = sorted(float(j["center_x"]) for j in s.get("jigs") or [] if j.get("role") == "support")
+    zb = min([float(j["center_z"]) - float(j["radius"]) for j in s.get("jigs") or []] + [zs0]) - 0.35
+    if len(sup) >= 2:
+        ax.annotate("", xy=(sup[0], zb), xytext=(sup[-1], zb),
+                    arrowprops=dict(arrowstyle="<->", color="#374151", linewidth=1.0))
+        ax.text((sup[0] + sup[-1]) / 2, zb - 0.08, f"스팬 {sup[-1] - sup[0]:g} mm", ha="center", va="top",
+                fontsize=8.5, color="#111827")
+    punch = next((j for j in s.get("jigs") or [] if j.get("role") == "punch"), None)
+    if punch is not None and gap is not None:
+        px = float(punch["center_x"])
+        ax.annotate(f"간극 {gap:.2g} mm{gap_note}", xy=(px, ztop + gap / 2), xytext=(px + 2.2, ztop + 1.3),
+                    fontsize=8.5, color="#92400E",
+                    arrowprops=dict(arrowstyle="->", color="#92400E", linewidth=0.9))
+    return zb
+
+
+def _punch_gap(s: dict[str, Any]) -> tuple[float, float] | None:
+    """블록 경로 가압 간극: 가압 원호와 블록 윗면의 실제 최소 간격(가압선 아래 최고 윗면 기준), 그 윗면 z."""
+    punch = next((j for j in s.get("jigs") or [] if j.get("role") == "punch"), None)
+    if punch is None:
+        return None
+    px, cz, r = float(punch["center_x"]), float(punch["center_z"]), float(punch["radius"])
+    best = None
+    for b in s.get("blocks") or []:
+        x0, x1 = float(b["x0"]), float(b["x1"])
+        if x1 < px - r - 1e-9 or x0 > px + r + 1e-9:
+            continue
+        d = 0.0 if x0 <= px <= x1 else min(abs(px - x0), abs(px - x1))
+        top = max(float(z) for z in b["layer_z"])
+        val = top + math.sqrt(max(r * r - d * d, 0.0))
+        if best is None or val > best[0]:
+            best = (val, top)
+    if best is None:
+        return None
+    return cz - best[0], best[1]
+
+
+def _draw_block_section(ax, s: dict[str, Any]) -> None:  # noqa: ANN001
+    """블록 경로 xz 단면: 블록별 층 사각형(재료 색), 메쉬 격자선, 블록 사이 TIED 빨간 점선, t = 총 높이,
+    간극 = 가압선 아래 최고 윗면 기준."""
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Rectangle
+
+    blocks = list(s.get("blocks") or [])
+    spec = s.get("mesh_spec") or {}
+    dx = float(spec.get("target_size_x_mm", 0.25))
+    dz_max = float(spec.get("max_size_z_mm", 0.1))
+    nmin = int(spec.get("min_elements_per_layer", 2))
+    colors: dict[str, str] = {}
+    for b in blocks:
+        for la in b.get("layers") or []:
+            colors.setdefault(str(la.get("material", "")), LAYER_COLORS[len(colors) % len(LAYER_COLORS)])
+    labeled: set[str] = set()
+    zlo, zhi = math.inf, -math.inf
+    for b in blocks:
+        x0, x1 = float(b["x0"]), float(b["x1"])
+        zs = [float(z) for z in b.get("layer_z") or [0.0]]
+        layers = list(b.get("layers") or [])
+        zlo, zhi = min(zlo, zs[0], zs[-1]), max(zhi, zs[0], zs[-1])
+        for i, (a, c) in enumerate(zip(zs, zs[1:])):
+            mat = str(layers[i].get("material", "")) if i < len(layers) else ""
+            lab = f"재료 {mat}"
+            ax.add_patch(Rectangle((x0, a), x1 - x0, c - a, facecolor=colors.get(mat, LAYER_COLORS[0]),
+                                   edgecolor="#1F2937", linewidth=0.7, alpha=0.9,
+                                   label=None if lab in labeled else lab))
+            labeled.add(lab)
+            nz = max(nmin, math.ceil((c - a) / dz_max - 1e-9))
+            for k in range(1, nz):
+                z = a + (c - a) * k / nz
+                ax.plot([x0, x1], [z, z], color="white", linewidth=0.35, alpha=0.8)
+        nx = max(1, round((x1 - x0) / dx))
+        for k in range(1, nx):
+            x = x0 + (x1 - x0) * k / nx
+            ax.plot([x, x], [zs[0], zs[-1]], color="white", linewidth=0.35, alpha=0.8)
+    by_index = {int(b.get("index", i)): b for i, b in enumerate(blocks)}
+    tied = False
+    for b in blocks:
+        p = by_index.get(int(b.get("on_block", -1)))
+        if p is None:
+            continue
+        zs, pz = [float(z) for z in b["layer_z"]], [float(z) for z in p["layer_z"]]
+        z = zs[0] if abs(zs[0] - max(pz)) <= abs(zs[-1] - min(pz)) else zs[-1]   # 놓이는 블록과 맞닿은 면
+        ax.plot([float(b["x0"]), float(b["x1"])], [z, z], color="#DC2626", linestyle=(0, (3, 2)), linewidth=1.4)
+        tied = True
+    gp = _punch_gap(s)
+    zb = _draw_jigs(ax, s, zlo, gp[1] if gp else zhi, gp[0] if gp else None, " (가압선 아래 최고 윗면 기준)")
+    xs = [float(b["x0"]) for b in blocks] + [float(b["x1"]) for b in blocks]
+    ax.text(max(xs), zhi + 0.08, f"t = {zhi - zlo:g} mm", fontsize=8, color="#374151", va="bottom", ha="right")
+    ax.set_aspect("equal")
+    ax.set_xlim(min(xs) - 0.8, max(xs) + 0.8)
+    top = max([float(j["center_z"]) + float(j["radius"]) for j in s.get("jigs") or []] + [zhi])
+    ax.set_ylim(zb - 0.6, top + 0.3)
+    theme.style_axes(ax, grid_axis="both")
+    ax.set_xlabel("x [mm]")
+    ax.set_ylabel("z [mm]")
+    ax.set_title(f"xz 단면(블록 {len(blocks)}개) · {(s.get('case') or {}).get('case_id', '')}")
+    handles, labels = ax.get_legend_handles_labels()
+    if tied:
+        handles.append(Line2D([], [], color="#DC2626", linestyle=(0, (3, 2)), label="TIED(블록 사이)"))
+    ax.legend(handles=handles, loc="upper left", ncol=2, fontsize=7.5)
 
 
 class JigTestPanel(TestPanelFrame):
@@ -438,7 +560,16 @@ class JigTestPanel(TestPanelFrame):
         self.say("저장: 패키지" + (" · " + " · ".join(done) if done else "") + f" → 미리보기 제출({run_id})", "success")
         return True
 
+    def compile_warnings(self) -> list[str]:
+        """방금 제출한 미리보기 컴파일 경고 중 블록 PKG 것(경로에 "package.blocks"): 보 이론 근사, 가압선 모서리."""
+        try:
+            warns = tuple(self._app.run_service.last_warnings)
+        except Exception:  # noqa: BLE001 - 경고 표시는 보조
+            return []
+        return [i.message for i in warns if getattr(i, "severity", "") == "warning" and WARN_PATH in str(i.path)]
+
     def submit(self) -> str | None:
+        self.show_warnings([])                 # 새 미리보기 제출 때 지난 경고를 지운다
         try:
             req = RunRequest("model_only", to_project_relative(self._app.project_root, self.picker.path()),
                              case_ids=self.preview_case_ids())
@@ -453,6 +584,7 @@ class JigTestPanel(TestPanelFrame):
         self.model_combo.clear()
         self.show_checks(None, ())
         self._set_issues([])
+        self.show_warnings(self.compile_warnings())
         self.panel.set_run(run_id)
         self.set_busy(True)
         self.run_submitted.emit(run_id)
@@ -595,4 +727,4 @@ class JigTestPanel(TestPanelFrame):
         return False
 
 
-__all__ = ["CHECK_LABELS", "FIXES", "JigTestPanel", "draw_section", "panel_description"]
+__all__ = ["CHECK_LABELS", "FIXES", "JigTestPanel", "WARN_PATH", "draw_section", "panel_description"]

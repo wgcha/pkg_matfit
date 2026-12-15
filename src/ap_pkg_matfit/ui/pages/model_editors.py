@@ -5,19 +5,23 @@
 """
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import MAX_LAYERS, Layer, PackageSpec
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_layer_indices,
+                                           material_modes, package_height, validate_package)
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH
+from ap_pkg_matfit.ui.pkg_preview import fmt_mm, overlap_targets
 
 MODE_LABELS = {"auto": "자동", "elastic": "탄성 MAT_001", "plastic": "탄소성 MAT_024",
                "plastic_erosion": "탄소성+EROSION"}
@@ -90,21 +94,71 @@ def _dspin(lo: float, hi: float, decimals: int = 3, special: str | None = None) 
     return sp
 
 
+BLOCK_COLUMNS = ("블록", "이름", "길이 L", "폭 W", "층 수", "놓이는 곳", "dx", "dy", "허용 범위")
+C_NO, C_NAME, C_L, C_W, C_N, C_ON, C_DX, C_DY, C_RANGE = range(9)
+_BLOCK_ROW_H = 36            # 블록 표 행 높이(놓이는 곳 콤보 32 + 여백)
+_BLOCK_WIDTHS = (44, 78, 60, 60, 66, 138, 56, 56)       # 마지막 열(허용 범위)은 남은 폭
+BLOCK_KEYS = {"name": C_NAME, "length_mm": C_L, "width_mm": C_W, "offset_x_mm": C_DX, "offset_y_mm": C_DY,
+              "L": C_L, "W": C_W, "dx": C_DX, "dy": C_DY}
+_FIELD_COL = {"name": C_NAME, "length_mm": C_L, "width_mm": C_W, "offset_x_mm": C_DX, "offset_y_mm": C_DY}
+_LAYER_COL = {"name": 1, "thickness_mm": 2, "material": 3}
+BASE_TEXT = "바닥(기준)"
+UP_DOWN_TIP = ("고른 층을 표에서 한 칸 옮깁니다(층 1 = PCB에 붙는 맨 아래 층). 순서가 바뀌면 형상이 바뀌어 저장 뒤 시험 레시피를 "
+               "다시 확정해야 합니다.")
+UP_DOWN_TIP_BLOCK = "고른 층을 이 블록 안에서 한 칸 옮깁니다. 층 1 = 놓이는 블록 윗면(블록 1은 PCB)에 닿는 층."
+_BLOCK_PATH = re.compile(r"^package\.blocks\[(\d+)\](?:\.(\w+))?$")
+_LAYER_PATH = re.compile(r"^package\.layers\[(\d+)\]\.(\w+)$")
+
+
+class _BlockTable(theme.Table):
+    """블록 표: 열 폭을 고정(내용 맞춤 대신)해 좁은 왼쪽 칸에서도 9열이 한눈에 보이게 한다."""
+
+    def _fit_columns(self) -> None:
+        self._fit_pending = False
+        hh = self.horizontalHeader()
+        for c, w in enumerate(_BLOCK_WIDTHS):
+            hh.resizeSection(c, w)
+
+
+def _num(text: str) -> float:
+    """표 칸 글 → 숫자(숫자가 아니면 NaN → 검사가 빨간 칸으로 알린다)."""
+    try:
+        return float(str(text).strip())
+    except ValueError:
+        return float("nan")
+
+
 class PackageEditor(QWidget):
-    """패키지 길이·폭과 층 표(1~10행: 이름·두께·재료 키·재료 모델)."""
+    """패키지 길이·폭과 층 표(1~10행: 이름·두께·재료 키·재료 모델) + 복합재(블록) 수.
+
+    블록 수 1 = 예전 화면 그대로. 2 이상(블록 모드) = 길이·폭·층 수 폼 행을 숨기고 블록 표(이름·L·W·층 수·놓이는 곳·dx·dy·
+    허용 범위)와 고른 블록의 층 표를 보인다. 층 표(`table`)는 늘 고른 블록의 층이고, 나머지 블록 층은 `_block_layers`에 둔다.
+    블록 모드에서는 편집마다 `validate_package`·`material_modes`를 돌려 `issues`(빨간 칸)를 바꾸고 `issues_changed`를 낸다."""
 
     layers_changed = Signal()        # 재료 키·재료 모델·층 수가 바뀜(재료 물성 표 갱신용)
+    edited = Signal()                # 사용자가 칸을 고침(load·블록 고르기 중에는 내지 않음)
+    issues_changed = Signal()        # 블록 모드 실시간 검사 결과(`issues`)가 바뀜
+    block_selected = Signal(int)     # 층 표에 보이는 블록이 바뀜
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.package_id = ""
+        self.issues: tuple[Issue, ...] = ()
+        self.load_changed = False        # 읽을 때 블록 1개 PKG를 1블록으로 바꿈(저장하면 blocks 키가 빠짐)
+        self._block_layers: list[list[Layer]] = []
+        self._sel = 0
+        self._stash: dict[int, tuple[dict[str, Any], list[Layer]]] = {}   # 줄인 블록(저장 전 다시 늘리면 되살림)
+        self._quiet = 0                  # >0: 코드가 칸을 채우는 중(편집 신호 없음)
         self.package_label = QLabel("-")
         self.package_label.setObjectName("cardTitle")
         self.length_spin = _dspin(0.1, 1000.0)
         self.width_spin = _dspin(0.1, 1000.0)
         self.layers_spin = QSpinBox()
         self.layers_spin.setRange(1, MAX_LAYERS)
-        for sp in (self.length_spin, self.width_spin, self.layers_spin):
+        self.blocks_spin = QSpinBox()
+        self.blocks_spin.setRange(1, MAX_BLOCKS)
+        self.blocks_spin.setToolTip("1 = 지금처럼 한 덩어리 적층. 2 이상이면 블록(복합재)마다 크기·위치·층을 정합니다.")
+        for sp in (self.length_spin, self.width_spin, self.layers_spin, self.blocks_spin):
             sp.setMaximumWidth(180)
         self.total_label = QLabel("")
         theme.muted(self.total_label)
@@ -112,29 +166,76 @@ class PackageEditor(QWidget):
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed)
         self.table.verticalHeader().setDefaultSectionSize(32)
-        form = QFormLayout()
-        form.setHorizontalSpacing(12)
-        form.setVerticalSpacing(6)
-        form.addRow("패키지", self.package_label)
-        form.addRow("길이 [mm]", self.length_spin)
-        form.addRow("폭 [mm]", self.width_spin)
-        form.addRow("층 수 (1~10)", self.layers_spin)
+        self.blocks_hint = QLabel("블록 1 = 바닥 기준(외곽 = PKG 외곽). 블록 2부터 놓이는 블록 윗면에 올리고 TIED로 묶습니다.")
+        self.blocks_hint.setWordWrap(True)
+        theme.muted(self.blocks_hint)
+        self.blocks_hint.setVisible(False)
+        brow = QHBoxLayout()
+        brow.setSpacing(10)
+        brow.addWidget(self.blocks_spin)
+        brow.addWidget(self.blocks_hint, 1)
+        self.form = QFormLayout()
+        self.form.setHorizontalSpacing(12)
+        self.form.setVerticalSpacing(6)
+        self.form.addRow("패키지", self.package_label)
+        self.form.addRow("복합재(블록) 수 (1~4)", brow)
+        self.form.addRow("길이 [mm]", self.length_spin)
+        self.form.addRow("폭 [mm]", self.width_spin)
+        self.form.addRow("층 수 (1~10)", self.layers_spin)
+        # ---- 블록 표(블록 모드만)
+        self.block_table = _BlockTable(BLOCK_COLUMNS, "블록이 없습니다.")
+        self.block_table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                         | QAbstractItemView.AnyKeyPressed)
+        self.block_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.block_table.verticalHeader().setDefaultSectionSize(32)
+        self.block_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        btitle = QLabel("블록")
+        btitle.setObjectName("cardTitle")
+        bhint = QLabel("행을 고르면 아래에 그 블록의 층이 나옵니다. 길이·폭·dx·dy 단위 mm, dx·dy = 놓이는 블록 중심에서 "
+                       "이 블록 중심까지. 블록 사이는 TIED로 묶습니다.")
+        bhint.setWordWrap(True)
+        theme.muted(bhint)
+        self.block_summary = QLabel("")
+        theme.muted(self.block_summary)
+        self.block_box = QWidget()
+        bl = QVBoxLayout(self.block_box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(4)
+        bh = QHBoxLayout()
+        bh.setSpacing(10)
+        bh.addWidget(btitle)
+        bh.addWidget(bhint, 1)
+        bl.addLayout(bh)
+        bl.addWidget(self.block_table)
+        bl.addWidget(self.block_summary)
+        self.block_box.setVisible(False)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
-        lay.addLayout(form)
+        lay.addLayout(self.form)
+        lay.addWidget(self.block_box)
         hint = QLabel("재료 모델: 자동은 재료 계수로 결정, 탄성은 *MAT_001, 탄소성은 *MAT_024, "
                       "탄소성+EROSION은 *MAT_024 + *MAT_ADD_EROSION. 같은 재료 키의 층은 같은 모델이어야 합니다.")
         hint.setWordWrap(True)
         theme.muted(hint)
+        self.layer_hint = QLabel("층 1 = 아래(놓이는 블록 윗면에 닿는 층, 블록 1은 PCB). 층 수는 블록 표의 '층 수' 칸으로 "
+                                 "바꿉니다. 블록 안 층은 지금처럼 접합(절점 공유), 블록 사이만 TIED. 층 이름은 PKG 전체에서 "
+                                 "유일, 같은 재료 키는 블록이 달라도 같은 재료 모델.")
+        self.layer_hint.setWordWrap(True)
+        theme.muted(self.layer_hint)
+        self.layer_hint.setVisible(False)
+        self.layer_title = QLabel("")
+        self.layer_title.setObjectName("cardTitle")
+        self.layer_title.setVisible(False)
         self.up_btn = QPushButton("▲ 위로")
         self.down_btn = QPushButton("▼ 아래로")
         for b in (self.up_btn, self.down_btn):
-            b.setToolTip("고른 층을 표에서 한 칸 옮깁니다(층 1 = PCB에 붙는 맨 아래 층). 순서가 바뀌면 형상이 바뀌어 저장 뒤 시험 레시피를 "
-                         "다시 확정해야 합니다.")
+            b.setToolTip(UP_DOWN_TIP)
         self.up_btn.clicked.connect(lambda: self.move_layer(self.table.currentRow(), -1))
         self.down_btn.clicked.connect(lambda: self.move_layer(self.table.currentRow(), +1))
         mrow = QHBoxLayout()
+        mrow.addWidget(self.layer_title)
+        mrow.addSpacing(8)
         mrow.addWidget(QLabel("층 순서"))
         mrow.addWidget(self.up_btn)
         mrow.addWidget(self.down_btn)
@@ -142,66 +243,105 @@ class PackageEditor(QWidget):
         lay.addLayout(mrow)
         lay.addWidget(self.table, 1)
         lay.addWidget(self.total_label)
+        lay.addWidget(self.layer_hint)
         lay.addWidget(hint)
+        self._check_timer = QTimer(self)        # 편집을 모아 한 번 검사(0 ms 단발)
+        self._check_timer.setSingleShot(True)
+        self._check_timer.setInterval(0)
+        self._check_timer.timeout.connect(self.check_now)
         self.layers_spin.valueChanged.connect(self.set_layer_count)
-        self.table.itemChanged.connect(lambda _i: self._update_total())
+        self.blocks_spin.valueChanged.connect(self.set_block_count)
+        self.table.itemChanged.connect(self._layer_item_changed)
         self.table.itemChanged.connect(lambda it: self.layers_changed.emit() if it.column() == 3 else None)
+        self.block_table.itemChanged.connect(self._block_item_changed)
+        self.block_table.currentCellChanged.connect(lambda r, _c, _pr, _pc: self._current_block_changed(r))
+        self.length_spin.valueChanged.connect(lambda v: self._spin_to_block(C_L, v))
+        self.width_spin.valueChanged.connect(lambda v: self._spin_to_block(C_W, v))
 
+    # ================================================================ 상태
+    @property
+    def block_mode(self) -> bool:
+        return self.block_table.rowCount() >= 2
+
+    def block_count(self) -> int:
+        return max(1, self.block_table.rowCount())
+
+    @property
+    def selected_block(self) -> int:
+        return self._sel if self.block_mode else 0
+
+    def _emit_edited(self) -> None:
+        if self._quiet:
+            return
+        self.edited.emit()
+        self.schedule_check()
+
+    def schedule_check(self) -> None:
+        self._check_timer.start()
+
+    # ================================================================ 읽기
     def load(self, pkg: PackageSpec | None) -> None:
         if pkg is None:
             return
-        self.package_id = pkg.package_id
-        self.package_label.setText(pkg.package_id)
-        self.length_spin.setValue(pkg.length_mm)
-        self.width_spin.setValue(pkg.width_mm)
-        self.table.setRowCount(0)
-        for la in pkg.layers:
-            self._append(la)
-        self.layers_spin.blockSignals(True)
-        self.layers_spin.setValue(len(pkg.layers))
-        self.layers_spin.blockSignals(False)
+        self._quiet += 1
+        try:
+            self.package_id = pkg.package_id
+            self.package_label.setText(pkg.package_id)
+            self._stash.clear()
+            self.load_changed = len(pkg.blocks) == 1          # 블록 1개 = 1블록으로 읽는다(저장 때 blocks 키 빠짐)
+            self.length_spin.setValue(pkg.length_mm)
+            self.width_spin.setValue(pkg.width_mm)
+            self.block_table.setRowCount(0)
+            self._block_layers = []
+            self._sel = 0
+            if len(pkg.blocks) >= 2:
+                groups = block_layer_indices(pkg)
+                self._block_layers = [[replace(pkg.layers[i], block=0) for i in g] for g in groups]
+                for k, b in enumerate(pkg.blocks):
+                    self._add_block_row(k, {"name": b.name, "length_mm": b.length_mm, "width_mm": b.width_mm,
+                                            "on_block": b.on_block, "offset_x_mm": b.offset_x_mm,
+                                            "offset_y_mm": b.offset_y_mm}, len(groups[k]))
+                self._fill_layers(self._block_layers[0])
+                self.block_table.setCurrentCell(0, C_NAME)
+            else:
+                self._fill_layers([replace(la, block=0) for la in pkg.layers])
+            self._set_spin(self.blocks_spin, max(1, len(pkg.blocks) if len(pkg.blocks) >= 2 else 1))
+            self._set_spin(self.layers_spin, self.table.rowCount())
+            self._apply_mode()
+        finally:
+            self._quiet -= 1
+        self.issues = ()
         self._update_total()
         self.layers_changed.emit()
+        self.check_now()
 
+    @staticmethod
+    def _set_spin(sp: QSpinBox, v: int) -> None:
+        sp.blockSignals(True)
+        sp.setValue(int(v))
+        sp.blockSignals(False)
+
+    # ================================================================ 층 표(고른 블록)
     def _append(self, la: Layer) -> None:
         r = self.table.rowCount()
         self.table.insertRow(r)
         no = QTableWidgetItem(str(r + 1))
         no.setFlags(no.flags() & ~Qt.ItemIsEditable)
         self.table.setItem(r, 0, no)
-        self.table.setItem(r, 1, QTableWidgetItem(la.name))
+        name = QTableWidgetItem(la.name)
+        name.setData(Qt.UserRole, la)                  # 원래 Layer(bonded_to_below 보존)
+        self.table.setItem(r, 1, name)
         self.table.setItem(r, 2, QTableWidgetItem(f"{la.thickness_mm:g}"))
         self.table.setItem(r, 3, QTableWidgetItem(la.material))
         mode = QComboBox()
         for k, v in MODE_LABELS.items():
             mode.addItem(v, k)
         mode.setCurrentIndex(max(0, mode.findData(la.material_model)))
-        mode.currentIndexChanged.connect(lambda _i: self.layers_changed.emit())
+        mode.currentIndexChanged.connect(lambda _i: (self.layers_changed.emit(), self._emit_edited()))
         self.table.setCellWidget(r, 4, mode)
         self.table.setRowHeight(r, 32)
 
-    def set_layer_count(self, n: int) -> None:
-        n = max(1, min(MAX_LAYERS, int(n)))
-        while self.table.rowCount() > n:
-            self.table.removeRow(self.table.rowCount() - 1)
-        while self.table.rowCount() < n:
-            last = self.layers()[-1] if self.table.rowCount() else Layer("layer1", 0.1, "emc")
-            k = self.table.rowCount() + 1
-            self._append(Layer(f"layer{k}", last.thickness_mm, last.material, True, last.material_model))
-        if self.layers_spin.value() != n:
-            self.layers_spin.blockSignals(True)
-            self.layers_spin.setValue(n)
-            self.layers_spin.blockSignals(False)
-        self._update_total()
-        self.layers_changed.emit()
-
-    def move_layer(self, row: int, delta: int) -> bool:
-        """층 `row`를 `delta`(-1 = 표에서 위, +1 = 아래)만큼 옮긴다. 이름·두께·재료·모델이 함께 옮겨진다."""
-        layers = self.layers()
-        dst = row + delta
-        if not (0 <= row < len(layers) and 0 <= dst < len(layers)):
-            return False
-        layers[row], layers[dst] = layers[dst], layers[row]
+    def _fill_layers(self, layers: list[Layer]) -> None:
         self.table.blockSignals(True)
         try:
             self.table.setRowCount(0)
@@ -209,9 +349,75 @@ class PackageEditor(QWidget):
                 self._append(la)
         finally:
             self.table.blockSignals(False)
+
+    def _table_layers(self, block: int = 0) -> list[Layer]:
+        out = []
+        for r in range(self.table.rowCount()):
+            def cell(c: int) -> str:
+                it = self.table.item(r, c)
+                return it.text().strip() if it is not None else ""
+            name = self.table.item(r, 1)
+            orig = name.data(Qt.UserRole) if name is not None else None
+            bonded = orig.bonded_to_below if isinstance(orig, Layer) else True
+            combo = self.table.cellWidget(r, 4)
+            out.append(Layer(cell(1), _num(cell(2)), cell(3), bonded, str(combo.currentData()) if combo else "auto",
+                             block))
+        return out
+
+    def block_layers(self) -> list[list[Layer]]:
+        """블록별 층(Layer.block = 0). 1블록 모드면 [층 표]."""
+        if not self.block_mode:
+            return [self._table_layers(0)]
+        return [self._table_layers(0) if k == self._sel else list(ls) for k, ls in enumerate(self._block_layers)]
+
+    def _layer_item_changed(self, _it: QTableWidgetItem) -> None:
+        self._update_total()
+        self._emit_edited()
+
+    def _new_layer_name(self, block: int, taken: set[str]) -> str:
+        n = 1
+        while f"b{block + 1}_layer{n}" in taken:
+            n += 1
+        return f"b{block + 1}_layer{n}"
+
+    def set_layer_count(self, n: int) -> None:
+        """고른 블록(1블록 모드면 PKG)의 층 수. 새 층은 그 블록 마지막 층의 두께·재료·모델을 복사한다."""
+        n = max(1, min(MAX_LAYERS, int(n)))
+        changed = self.table.rowCount() != n
+        while self.table.rowCount() > n:
+            self.table.removeRow(self.table.rowCount() - 1)
+        while self.table.rowCount() < n:
+            mine = self._table_layers()
+            if self.block_mode:
+                last = mine[-1] if mine else self._seed_layer(self._sel)
+                taken = {la.name for ls in self.block_layers() for la in ls}
+                name = self._new_layer_name(self._sel, taken)
+            else:
+                last = mine[-1] if mine else Layer("layer1", 0.1, "emc")
+                name = f"layer{self.table.rowCount() + 1}"
+            self._append(Layer(name, last.thickness_mm, last.material, True, last.material_model))
+        if self.layers_spin.value() != n:
+            self._set_spin(self.layers_spin, n)
+        if self.block_mode:
+            self._set_count_spin(self._sel, n)
+        self._update_total()
+        self.layers_changed.emit()
+        if changed:
+            self._emit_edited()
+
+    def move_layer(self, row: int, delta: int) -> bool:
+        """층 `row`를 `delta`(-1 = 표에서 위, +1 = 아래)만큼 옮긴다(블록 모드면 고른 블록 안에서만).
+        이름·두께·재료·모델이 함께 옮겨진다."""
+        layers = self._table_layers(0)             # 행의 원래 Layer(UserRole)로 bonded_to_below를 지킨다
+        dst = row + delta
+        if not (0 <= row < len(layers) and 0 <= dst < len(layers)):
+            return False
+        layers[row], layers[dst] = layers[dst], layers[row]
+        self._fill_layers(layers)
         self.table.setCurrentCell(dst, 1)
         self._update_total()
         self.layers_changed.emit()
+        self._emit_edited()
         return True
 
     def set_mode(self, row: int, mode: str) -> None:
@@ -222,21 +428,13 @@ class PackageEditor(QWidget):
         self.table.item(row, col).setText(text)
 
     def layers(self) -> list[Layer]:
-        out = []
-        for r in range(self.table.rowCount()):
-            def cell(c: int) -> str:
-                it = self.table.item(r, c)
-                return it.text().strip() if it is not None else ""
-            try:
-                th = float(cell(2))
-            except ValueError:
-                th = float("nan")
-            combo = self.table.cellWidget(r, 4)
-            out.append(Layer(cell(1), th, cell(3), True, str(combo.currentData()) if combo else "auto"))
-        return out
+        """PKG 층(블록 모드면 블록 순서로 평탄화하고 Layer.block을 붙인다)."""
+        if not self.block_mode:
+            return self._table_layers(0)
+        return [replace(la, block=k) for k, ls in enumerate(self.block_layers()) for la in ls]
 
     def material_rows(self) -> list[tuple[str, str]]:
-        """(재료 키, 재료 모델) 처음 나온 순서, 중복 없음."""
+        """(재료 키, 재료 모델) 처음 나온 순서, 중복 없음(블록 모드면 모든 블록의 층)."""
         out: dict[str, str] = {}
         for la in self.layers():
             if la.material and la.material not in out:
@@ -244,13 +442,535 @@ class PackageEditor(QWidget):
         return list(out.items())
 
     def package(self) -> PackageSpec:
-        return PackageSpec(self.package_id, float(self.length_spin.value()), float(self.width_spin.value()),
-                           tuple(self.layers()))
+        if not self.block_mode:
+            return PackageSpec(self.package_id, float(self.length_spin.value()), float(self.width_spin.value()),
+                               tuple(self.layers()))
+        blocks = tuple(self._row_block(k) for k in range(self.block_table.rowCount()))
+        return PackageSpec(self.package_id, blocks[0].length_mm, blocks[0].width_mm, tuple(self.layers()),
+                           blocks=blocks)
+
+    # ================================================================ 블록 표
+    def _btext(self, k: int, col: int) -> str:
+        it = self.block_table.item(k, col)
+        return it.text().strip() if it is not None else ""
+
+    def on_combo(self, k: int) -> QComboBox | None:
+        """블록 표 (k, 놓이는 곳) 칸의 콤보(블록 1은 없음)."""
+        w = self.block_table.cellWidget(k, C_ON)
+        return w.findChild(QComboBox) if w is not None else None
+
+    _on_combo = on_combo
+
+    def count_spin(self, k: int) -> QSpinBox | None:
+        """블록 표 (k, 층 수) 칸의 스핀."""
+        w = self.block_table.cellWidget(k, C_N)
+        return w.findChild(QSpinBox) if w is not None else None
+
+    def _row_block(self, k: int) -> Block:
+        if k == 0:
+            return Block(self._btext(0, C_NAME), _num(self._btext(0, C_L)), _num(self._btext(0, C_W)))
+        combo = self._on_combo(k)
+        on = int(combo.currentData()) if combo is not None and combo.currentData() is not None else k - 1
+        return Block(self._btext(k, C_NAME), _num(self._btext(k, C_L)), _num(self._btext(k, C_W)), on,
+                     _num(self._btext(k, C_DX)), _num(self._btext(k, C_DY)))
+
+    def _row_values(self, k: int) -> dict[str, Any]:
+        b = self._row_block(k)
+        return {"name": self._btext(k, C_NAME), "length_text": self._btext(k, C_L), "width_text": self._btext(k, C_W),
+                "on_block": b.on_block, "dx_text": self._btext(k, C_DX), "dy_text": self._btext(k, C_DY)}
+
+    def _add_block_row(self, k: int, v: dict[str, Any], n_layers: int) -> None:
+        """블록 표 행 k를 만든다(편집 신호 없음). v: name, length_mm/width_mm 또는 *_text, on_block, offset/dx_text."""
+        t = self.block_table
+        t.blockSignals(True)
+        try:
+            t.insertRow(k)
+            no = QTableWidgetItem(str(k + 1))
+            no.setFlags(no.flags() & ~Qt.ItemIsEditable)
+            t.setItem(k, C_NO, no)
+            t.setItem(k, C_NAME, QTableWidgetItem(str(v.get("name", ""))))
+
+            def txt(key: str, num: str) -> str:
+                if key in v:
+                    return str(v[key])
+                x = v.get(num, 0.0)
+                return f"{float(x):g}"
+            t.setItem(k, C_L, QTableWidgetItem(txt("length_text", "length_mm")))
+            t.setItem(k, C_W, QTableWidgetItem(txt("width_text", "width_mm")))
+            t.setItem(k, C_N, QTableWidgetItem(""))
+            holder = QWidget()
+            hl = QHBoxLayout(holder)
+            hl.setContentsMargins(4, 4, 4, 4)       # 칸 배경(빨간 칸)이 스핀 둘레로 보이게
+            spin = QSpinBox()
+            spin.setRange(1, MAX_LAYERS)
+            spin.setValue(max(1, min(MAX_LAYERS, int(n_layers))))
+            spin.setToolTip("이 블록의 층 수(1~10). 바꾸면 이 블록이 선택되고 층이 늘거나 줍니다.")
+            spin.valueChanged.connect(lambda val, sp=spin: self._count_changed(sp, val))
+            hl.addWidget(spin)
+            holder.setAutoFillBackground(False)
+            t.setCellWidget(k, C_N, holder)
+            ro = Qt.ItemIsSelectable | Qt.ItemIsEnabled
+            if k == 0:
+                base = QTableWidgetItem(BASE_TEXT)
+                base.setFlags(ro)
+                t.setItem(k, C_ON, base)
+                for col in (C_DX, C_DY):
+                    it = QTableWidgetItem("0")
+                    it.setFlags(ro)
+                    it.setForeground(QColor(theme.TEXT_FAINT))
+                    it.setToolTip("블록 1은 PKG 외곽(바닥 기준)이라 위치가 0입니다.")
+                    t.setItem(k, col, it)
+                rng = QTableWidgetItem("—")
+            else:
+                t.setItem(k, C_ON, QTableWidgetItem(""))
+                combo = QComboBox()
+                for j in range(k):
+                    combo.addItem(f"블록 {j + 1} 윗면", j)
+                on = v.get("on_block", k - 1)
+                combo.setCurrentIndex(max(0, combo.findData(on if isinstance(on, int) and 0 <= on < k else k - 1)))
+                combo.setToolTip("이 블록이 놓이는 블록(그 블록 윗면, dx·dy는 그 블록 중심 기준)")
+                combo.currentIndexChanged.connect(lambda _i: self._on_block_changed())
+                box = QWidget()                     # 콤보 높이(32)가 칸을 넘지 않게 여백 둔 칸 위젯에 담는다
+                bl = QHBoxLayout(box)
+                bl.setContentsMargins(3, 2, 3, 2)
+                bl.addWidget(combo)
+                t.setCellWidget(k, C_ON, box)
+                t.setItem(k, C_DX, QTableWidgetItem(txt("dx_text", "offset_x_mm")))
+                t.setItem(k, C_DY, QTableWidgetItem(txt("dy_text", "offset_y_mm")))
+                rng = QTableWidgetItem("")
+            rng.setFlags(ro)
+            t.setItem(k, C_RANGE, rng)
+            t.setRowHeight(k, _BLOCK_ROW_H)
+        finally:
+            t.blockSignals(False)
+        self._fit_block_table()
+
+    def _fit_block_table(self) -> None:
+        t = self.block_table
+        h = t.horizontalHeader().height() if t.horizontalHeader().isVisible() else 0
+        h = max(h, t.horizontalHeader().sizeHint().height())
+        t.setFixedHeight(h + _BLOCK_ROW_H * max(t.rowCount(), 1) + 2 * t.frameWidth() + 2)
+
+    def _set_count_spin(self, k: int, n: int) -> None:
+        sp = self.count_spin(k)
+        if sp is not None and sp.value() != n:
+            self._set_spin(sp, n)
+
+    def _count_changed(self, spin: QSpinBox, val: int) -> None:
+        k = next((r for r in range(self.block_table.rowCount()) if self.count_spin(r) is spin), -1)
+        if k < 0 or self._quiet:
+            return
+        self.select_block(k)
+        self.set_layer_count(val)
+
+    def _on_block_changed(self) -> None:
+        if self._quiet:
+            return
+        self._update_ranges()
+        self._emit_edited()
+
+    def _block_item_changed(self, it: QTableWidgetItem) -> None:
+        if self._quiet:
+            return
+        r, c = it.row(), it.column()
+        if r == 0 and c in (C_L, C_W):          # 블록 1 = PKG 외곽: 숨긴 길이·폭 스핀과 맞춘다
+            v = _num(it.text())
+            sp = self.length_spin if c == C_L else self.width_spin
+            if math.isfinite(v) and sp.minimum() <= v <= sp.maximum():
+                self._quiet += 1
+                try:
+                    sp.setValue(v)
+                finally:
+                    self._quiet -= 1
+        if c == C_NAME and r == self._sel:
+            self._update_title()
+        if c in (C_L, C_W, C_DX, C_DY):
+            self._update_ranges()
+        self._emit_edited()
+
+    def _spin_to_block(self, col: int, v: float) -> None:
+        if self._quiet or not self.block_mode:
+            return
+        it = self.block_table.item(0, col)
+        if it is not None and _num(it.text()) != v:
+            it.setText(f"{v:g}")
+
+    def set_block_cell(self, k: int, key: str, text: str) -> None:
+        """블록 표 칸을 바꾼다(키: name·length_mm·width_mm·offset_x_mm·offset_y_mm, 또는 layers = 층 수, on_block)."""
+        if key == "layers":
+            sp = self.count_spin(k)
+            if sp is not None:
+                sp.setValue(int(text))
+            return
+        if key == "on_block":
+            combo = self._on_combo(k)
+            if combo is not None:
+                combo.setCurrentIndex(combo.findData(int(text)))
+            return
+        self.block_table.item(k, BLOCK_KEYS[key]).setText(str(text))
+
+    def _current_block_changed(self, r: int) -> None:
+        if not self._quiet and r >= 0:
+            self.select_block(r)
+
+    def select_block(self, k: int) -> None:
+        """층 표에 블록 k의 층을 보인다(지금 표는 상태에 저장). 미저장 표시를 남기지 않는다."""
+        if not self.block_mode or not (0 <= k < self.block_table.rowCount()):
+            return
+        if k != self._sel:
+            self._block_layers[self._sel] = self._table_layers(0)
+            self._sel = k
+            self._fill_layers(self._block_layers[k])
+            self._set_spin(self.layers_spin, self.table.rowCount())
+        if self.block_table.currentRow() != k:
+            self.block_table.blockSignals(True)
+            self.block_table.setCurrentCell(k, C_NAME)
+            self.block_table.blockSignals(False)
+        self._update_title()
+        self._update_total()
+        self._paint()
+        self.block_selected.emit(k)
+
+    def _seed_layer(self, k: int) -> Layer:
+        """새 블록 첫 층의 두께·재료·모델 출처: 놓이는 블록의 마지막 층."""
+        layers = self.block_layers()
+        combo = self._on_combo(k) if k > 0 else None
+        p = int(combo.currentData()) if combo is not None else max(0, k - 1)
+        src = layers[p] if 0 <= p < len(layers) and layers[p] else (layers[0] if layers and layers[0] else [])
+        return src[-1] if src else Layer("layer1", 0.1, "emc")
+
+    def set_block_count(self, n: int) -> None:
+        """복합재(블록) 수. 늘리면 새 블록(이름 block{k+1}, 놓이는 곳 = 바로 앞 블록, L·W = 그 블록의 1/2,
+        dx = dy = 0, 층 1개)을 고르고, 줄이면 뒤 블록부터 지운다(확인창 없음, 저장 전 다시 늘리면 되살림)."""
+        n = max(1, min(MAX_BLOCKS, int(n)))
+        cur = self.block_count()
+        if n == cur:
+            self._set_spin(self.blocks_spin, n)
+            return
+        self._quiet += 1
+        try:
+            if cur == 1:                                 # 블록 모드로: 지금 층 = 블록 1의 층
+                base = [replace(la, block=0) for la in self._table_layers(0)]
+                self._block_layers = [base]
+                self._sel = 0
+                v0 = self._stash.pop(0, None)
+                name0 = v0[0].get("name", "block1") if v0 else "block1"
+                self._add_block_row(0, {"name": name0, "length_mm": self.length_spin.value(),
+                                        "width_mm": self.width_spin.value()}, len(base))
+            while self.block_table.rowCount() < n:
+                k = self.block_table.rowCount()
+                stashed = self._stash.pop(k, None)
+                if stashed is not None:
+                    vals, layers = stashed
+                else:
+                    p = k - 1
+                    pl, pw = _num(self._btext(p, C_L)), _num(self._btext(p, C_W))
+                    vals = {"name": f"block{k + 1}", "on_block": p,
+                            "length_text": f"{pl / 2:g}" if math.isfinite(pl) else "",
+                            "width_text": f"{pw / 2:g}" if math.isfinite(pw) else "", "dx_text": "0", "dy_text": "0"}
+                    seed = self._seed_layer(p) if p >= 0 else Layer("layer1", 0.1, "emc")
+                    taken = {la.name for ls in self.block_layers() for la in ls}
+                    layers = [Layer(self._new_layer_name(k, taken), seed.thickness_mm, seed.material, True,
+                                    seed.material_model)]
+                self._block_layers.append([replace(la, block=0) for la in layers])
+                self._add_block_row(k, vals, len(layers))
+            while self.block_table.rowCount() > max(n, 1):
+                k = self.block_table.rowCount() - 1
+                if self._sel == k:
+                    self._switch_quiet(k - 1)
+                layers = self._block_layers.pop()
+                vals = self._row_values(k)
+                if k == 0:
+                    vals = {"name": self._btext(0, C_NAME)}
+                self._stash[k] = (vals, layers)
+                if n == 1 and k == 1:            # 1블록으로: 블록 1의 층·외곽만 남긴다
+                    self._leave_block_mode()
+                    break
+                self.block_table.blockSignals(True)
+                self.block_table.removeRow(k)
+                self.block_table.blockSignals(False)
+            self._fit_block_table()
+            self._set_spin(self.blocks_spin, n)
+            self._apply_mode()
+        finally:
+            self._quiet -= 1
+        if n > cur:
+            self.select_block(n - 1)
+        elif self.block_mode:
+            self.select_block(min(self._sel, n - 1))
+        self._set_spin(self.layers_spin, self.table.rowCount())
+        self._update_ranges()
+        self._update_total()
+        self.layers_changed.emit()
+        self._emit_edited()
+
+    def _switch_quiet(self, k: int) -> None:
+        self._block_layers[self._sel] = self._table_layers(0)
+        self._sel = k
+        self._fill_layers(self._block_layers[k])
+
+    def _leave_block_mode(self) -> None:
+        """블록 수 1: 블록 1의 층·외곽(L·W)만 남기고 블록 표를 비운다(지운 블록 1 이름은 되살림용으로 보관)."""
+        if self._sel != 0:
+            self._switch_quiet(0)
+        self._stash[0] = ({"name": self._btext(0, C_NAME)}, [])
+        for sp, col in ((self.length_spin, C_L), (self.width_spin, C_W)):
+            v = _num(self._btext(0, col))
+            if math.isfinite(v) and sp.minimum() <= v <= sp.maximum():
+                sp.setValue(v)
+        base = self._table_layers(0)
+        self.block_table.blockSignals(True)
+        self.block_table.setRowCount(0)
+        self.block_table.blockSignals(False)
+        self._block_layers = []
+        self._sel = 0
+        self._fill_layers(base)
+
+    def _apply_mode(self) -> None:
+        on = self.block_mode
+        for w in (self.length_spin, self.width_spin, self.layers_spin):
+            self.form.setRowVisible(w, not on)
+        self.blocks_hint.setVisible(on)
+        self.block_box.setVisible(on)
+        self.layer_title.setVisible(on)
+        self.layer_hint.setVisible(on)
+        for b in (self.up_btn, self.down_btn):
+            b.setToolTip(UP_DOWN_TIP_BLOCK if on else UP_DOWN_TIP)
+        self.table.setMinimumHeight(136 if on else 0)
+        self._update_title()
+        self._sync_min_height()
+
+    def _sync_min_height(self) -> None:
+        """블록 모드는 위젯이 많다: 감싼 칸(QStackedWidget의 줄바꿈 글 높이 계산)이 블록 표를 겹치게 줄이지 않도록 지금 폭에서
+        필요한 최소 높이를 둔다(줄바꿈 글은 그 폭의 높이, 나머지는 최소 높이). 1블록 모드는 예전처럼 0."""
+        if not self.block_mode:
+            if self.minimumHeight():
+                self.setMinimumHeight(0)
+            return
+        lay = self.layout()
+        m = lay.contentsMargins()
+        inner = max(self.width(), 360) - m.left() - m.right()
+        h, n = m.top() + m.bottom(), 0
+        for i in range(lay.count()):
+            it = lay.itemAt(i)
+            if it.isEmpty():
+                continue
+            h += it.heightForWidth(inner) if it.hasHeightForWidth() else it.minimumSize().height()
+            n += 1
+        h += lay.spacing() * max(n - 1, 0)
+        if h != self.minimumHeight():
+            self.setMinimumHeight(h)
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001, N802 (Qt 이름)
+        super().resizeEvent(event)
+        if self.block_mode:
+            self._sync_min_height()
+
+    def _update_title(self) -> None:
+        if self.block_mode:
+            self.layer_title.setText(f"블록 {self._sel + 1} · {self._btext(self._sel, C_NAME) or '?'} 의 층")
+
+    def _limits(self, k: int) -> tuple[float, float]:
+        """블록 k 중심 허용 반폭 ((Lp − L)/2, (Wp − W)/2). 값이 없으면 NaN."""
+        b = self._row_block(k)
+        p = b.on_block
+        if not (0 <= p < k):
+            return float("nan"), float("nan")
+        return ((_num(self._btext(p, C_L)) - b.length_mm) / 2, (_num(self._btext(p, C_W)) - b.width_mm) / 2)
+
+    def _update_ranges(self) -> None:
+        """허용 범위 칸 = ±(Lp − L)/2 · ±(Wp − W)/2(놓이는 곳·크기가 바뀔 때마다)."""
+        t = self.block_table
+        t.blockSignals(True)
+        try:
+            for k in range(1, t.rowCount()):
+                ax, ay = self._limits(k)
+                it = t.item(k, C_RANGE)
+                if it is None:
+                    continue
+                if math.isfinite(ax) and math.isfinite(ay) and ax >= 0 and ay >= 0:
+                    it.setText(f"±{fmt_mm(ax)} · ±{fmt_mm(ay)}")
+                    it.setToolTip(f"dx {fmt_mm(-ax)} ~ {fmt_mm(ax)} mm · dy {fmt_mm(-ay)} ~ {fmt_mm(ay)} mm")
+                else:
+                    it.setText("—")
+                    it.setToolTip("놓이는 블록보다 크거나 값이 없습니다.")
+                it.setData(Qt.ForegroundRole, None)
+                it.setData(theme.FAIL_ROLE, None)
+        finally:
+            t.blockSignals(False)
+
+    # ================================================================ 실시간 검사(블록 모드)
+    def check_now(self) -> tuple[Issue, ...]:
+        """`validate_package` + `material_modes` → `issues`(오류만), 빨간 칸, `issues_changed`. 1블록 모드는 검사 없음."""
+        self._check_timer.stop()
+        old = self.issues
+        if not self.block_mode:
+            self.issues = ()
+        else:
+            pkg = self.package()
+            issues = list(validate_package(pkg))
+            try:
+                material_modes(pkg)
+            except MatfitError as e:
+                issues.extend(e.issues or (Issue(e.code, "package", e.message),))
+            self.issues = tuple(i for i in issues if i.severity == "error")
+        self._update_ranges()
+        self._paint()
+        self._update_total()
+        if self.issues != old or self.block_mode:
+            self.issues_changed.emit()
+        return self.issues
+
+    def _paint(self) -> None:
+        """issues → 칠할 칸(배경 FAIL_BG, 글 FAIL_FG, 툴팁 = 검사 문구). 콤보는 툴팁만. 경로로만 구분한다."""
+        bt, lt = self.block_table, self.table
+        bt.blockSignals(True)
+        lt.blockSignals(True)
+        try:
+            for k in range(bt.rowCount()):
+                for col in (C_NAME, C_L, C_W, C_N, C_DX, C_DY):
+                    it = bt.item(k, col)
+                    if it is None or (k == 0 and col in (C_DX, C_DY)):
+                        continue
+                    it.setData(Qt.BackgroundRole, None)
+                    it.setData(Qt.ForegroundRole, None)
+                    it.setData(theme.FAIL_ROLE, None)
+                    it.setToolTip("")
+                combo = self._on_combo(k)
+                if combo is not None:
+                    combo.setToolTip("이 블록이 놓이는 블록(그 블록 윗면, dx·dy는 그 블록 중심 기준)")
+                sp = self.count_spin(k)
+                if sp is not None:
+                    sp.setToolTip("이 블록의 층 수(1~10). 바꾸면 이 블록이 선택되고 층이 늘거나 줍니다.")
+            for r in range(lt.rowCount()):
+                for col in (1, 2, 3):
+                    it = lt.item(r, col)
+                    if it is not None:
+                        it.setData(Qt.BackgroundRole, None)
+                        it.setData(Qt.ForegroundRole, None)
+                        it.setData(theme.FAIL_ROLE, None)
+                        it.setToolTip("")
+                combo = lt.cellWidget(r, 4)
+                if combo is not None:
+                    combo.setToolTip("")
+            if not self.block_mode or not self.issues:
+                return
+            marks = self._marks()
+            for (where, r, col), msgs in marks.items():
+                tip = "\n".join(dict.fromkeys(msgs))
+                table = bt if where == "block" else lt
+                if where == "block" and col == C_RANGE:
+                    it = bt.item(r, col)
+                    if it is not None:
+                        it.setText(" · ".join(dict.fromkeys(msgs)))
+                        it.setForeground(QColor(theme.FAIL_FG))
+                        it.setData(theme.FAIL_ROLE, True)      # 선택 행에서도 빨간 글이 보이게
+                    continue
+                if where == "block" and col == C_ON:
+                    combo = self._on_combo(r)
+                    if combo is not None:
+                        combo.setToolTip(tip)
+                    continue
+                if where == "layer" and col == 4:
+                    combo = lt.cellWidget(r, 4)
+                    if combo is not None:
+                        combo.setToolTip(tip)
+                    continue
+                it = table.item(r, col)
+                if it is None:
+                    continue
+                it.setBackground(QColor(theme.FAIL_BG))
+                it.setForeground(QColor(theme.FAIL_FG))
+                it.setData(theme.FAIL_ROLE, True)
+                it.setToolTip(tip)
+                if where == "block" and col == C_N:
+                    sp = self.count_spin(r)
+                    if sp is not None:
+                        sp.setToolTip(tip)
+        finally:
+            bt.blockSignals(False)
+            lt.blockSignals(False)
+
+    def _marks(self) -> dict[tuple[str, int, int], list[str]]:
+        """검사 경로 → 칠할 칸 {("block"|"layer", 행, 열): [문구]} (계약 stage16c §3)."""
+        pkg = self.package()
+        blocks = pkg.blocks
+        flat = [(k, r) for k, ls in enumerate(self.block_layers()) for r in range(len(ls))]
+        out: dict[tuple[str, int, int], list[str]] = {}
+
+        def mark(where: str, r: int, col: int, msg: str) -> None:
+            out.setdefault((where, r, col), []).append(msg)
+
+        def layer_cell(i: int, col: int, msg: str) -> None:
+            if not (0 <= i < len(flat)):
+                return
+            k, r = flat[i]
+            if k == self._sel:
+                mark("layer", r, col, msg)
+            else:
+                mark("block", k, C_N, f"블록 {k + 1} 층 {r + 1}: {msg}")
+
+        for iss in self.issues:
+            path, msg = iss.path, iss.message
+            m = _BLOCK_PATH.match(path)
+            if m:
+                i, field = int(m.group(1)), m.group(2) or ""
+                if field in _FIELD_COL:
+                    if i == 0 and field in ("offset_x_mm", "offset_y_mm"):
+                        continue
+                    mark("block", i, _FIELD_COL[field], msg)
+                    if field in ("offset_x_mm", "offset_y_mm") and i < len(blocks):
+                        lim = self._limits(i)[0 if field == "offset_x_mm" else 1]
+                        axis = "dx" if field == "offset_x_mm" else "dy"
+                        mark("block", i, C_RANGE, f"|{axis}| ≤ {fmt_mm(lim)} 초과" if math.isfinite(lim)
+                             else f"{axis} 범위 밖")
+                elif field == "on_block":
+                    mark("block", i, C_ON, msg)
+                elif not field:
+                    if overlap_targets(pkg, i):
+                        mark("block", i, C_DX, msg)
+                        mark("block", i, C_DY, msg)
+                        mark("block", i, C_RANGE, "겹침")
+                    else:
+                        mark("block", i, C_N, msg)
+                continue
+            if path == "package.blocks":               # 블록 이름 중복 등: 같은 이름 칸 모두
+                names = [b.name for b in blocks]
+                for k, nm in enumerate(names):
+                    if names.count(nm) > 1:
+                        mark("block", k, C_NAME, msg)
+                continue
+            if path in ("package.length_mm", "package.width_mm"):
+                mark("block", 0, C_L if path.endswith("length_mm") else C_W, msg)
+                continue
+            m = _LAYER_PATH.match(path)
+            if m:
+                i, field = int(m.group(1)), m.group(2)
+                layer_cell(i, {"material_model": 4}.get(field, _LAYER_COL.get(field, 1)), msg)
+                continue
+            if path == "package.layers":               # 층 이름 중복: 중복 이름 칸
+                names = [la.name for la in pkg.layers]
+                for i, nm in enumerate(names):
+                    if names.count(nm) > 1:
+                        layer_cell(i, 1, msg)
+        return out
 
     def _update_total(self) -> None:
         try:
-            t = sum(la.thickness_mm for la in self.layers())
-            self.total_label.setText(f"총 두께 {t:g} mm · 층 {self.table.rowCount()}개")
+            if not self.block_mode:
+                t = sum(la.thickness_mm for la in self.layers())
+                self.total_label.setText(f"총 두께 {t:g} mm · 층 {self.table.rowCount()}개")
+                return
+            mine = self._table_layers(0)
+            t = sum(la.thickness_mm for la in mine)
+            self.total_label.setText(f"블록 {self._sel + 1} 두께 {t:g} mm · 층 {len(mine)}개")
+            pkg = self.package()
+            try:
+                h = f"{package_height(pkg):.2f} mm"
+            except Exception:  # noqa: BLE001 - 값이 비었을 때
+                h = "?"
+            self.block_summary.setText(f"외곽 {fmt_mm(pkg.length_mm)} × {fmt_mm(pkg.width_mm)} mm(블록 1) · 총 높이 {h} · "
+                                       f"블록 {len(pkg.blocks)}개 · 층 {len(pkg.layers)}개")
         except Exception:  # noqa: BLE001 - 표시 보조
             self.total_label.setText("")
 

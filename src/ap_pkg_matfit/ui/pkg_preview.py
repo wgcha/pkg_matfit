@@ -1,0 +1,633 @@
+"""PKG 탭 다단 블록(복합재) 미리보기(단계 16 PR C): 평면·단면 A–A 그림, 층 상자 3D, 배치 검사 칩.
+
+순수 함수(Qt 없음, 시험 대상)
+  `block_rects(pkg)`   블록별 평면 사각형·z 범위·층(domain `block_centers`·`block_z_ranges`)
+  `chip_states(pkg, issues)`   배치 검사 칩(글·통과·툴팁). 검사 경로(Issue.path)와 PKG 값으로만 판정(메시지 글자 X)
+  `box_faces(rects, z_scale)`  층마다 상자(절점·면·색·범례) — 3D 탭이 기존 메쉬 뷰어 면 그리기로 그린다
+그리기 `draw_plan_section(fig, pkg, sel, issues)`, 위젯 `PkgPreview`(미리보기 카드 + 배치 검사 카드).
+블록 모드(블록 2개 이상)에서만 보인다. 1블록 PKG는 지금 화면 그대로(미리보기 없음).
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, replace
+from typing import Any, Sequence
+
+import numpy as np
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QTabWidget, QVBoxLayout, QWidget
+
+from ap_pkg_matfit.domain.errors import Issue
+from ap_pkg_matfit.domain.geometry import Block, PackageSpec, block_centers, block_layer_indices, block_z_ranges
+from ap_pkg_matfit.ui import theme
+
+# 재료 키 순서 색(평면·단면·3D 같게). 처음 나온 재료 키 순서로 돌려 쓴다.
+MATERIAL_COLORS = ("#93B4EA", "#B8C2D0", "#C9B8F0", "#86E0B5", "#F9C98B", "#F4A6C8", "#9ED8F0", "#D6D3D1")
+TIED_COLOR = "#DC2626"
+SEL_FACE, SEL_EDGE = "#CCFBF1", "#0F766E"
+BASE_FACE, BASE_EDGE = "#EEF2F7", "#64748B"
+BAD_FACE, BAD_EDGE = "#FEE2E2", "#DC2626"
+RANGE_COLOR = "#7C3AED"
+MARGIN_COLOR = "#6B7280"
+Z_TARGET = 0.15          # 3D 높이 ≈ max(L, W)의 15%
+_TOL = 1e-9
+_BLOCK_PATH = re.compile(r"^package\.blocks\[(\d+)\](?:\.(\w+))?$")
+_LAYER_PATH = re.compile(r"^package\.layers\[(\d+)\]\.(\w+)$")
+# 3D 상자 6면(아래 0-3, 위 4-7), 바깥 법선(mesh_geom.HEX_FACES와 같은 순서)
+_HEX_FACES = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
+
+
+def fmt_mm(v: float) -> str:
+    """표시용 mm: 소수 셋째 자리까지, 끝 0 제거(최소 한 자리), 음수는 '−'."""
+    if not math.isfinite(v):
+        return "?"
+    s = f"{float(v) + 0.0:.3f}".rstrip("0")
+    s = s + "0" if s.endswith(".") else s
+    return s.replace("-", "−")
+
+
+def fmt_signed(v: float) -> str:
+    t = fmt_mm(v)
+    return t if t.startswith("−") or t == "?" else "+" + t
+
+
+# ================================================================ 순수 함수
+
+@dataclass(frozen=True)
+class BlockRect:
+    """블록 한 개의 평면 사각형(PKG 좌표, PKG 중심 기준)과 z 범위·층(아래→위)."""
+    index: int
+    name: str
+    on_block: int                                        # 놓이는 블록(-1 = 바닥 기준)
+    cx: float
+    cy: float
+    length: float
+    width: float
+    z0: float
+    z1: float
+    layers: tuple[tuple[str, str, float, float], ...]    # (층 이름, 재료 키, z0, z1)
+    allow: tuple[float, float] | None = None             # 놓이는 블록 중심 기준 허용 중심 반폭 (x, y)
+    parent_center: tuple[float, float] | None = None
+    ok: bool = True                                      # 값이 모두 유한·양수(그릴 수 있음)
+
+    @property
+    def x0(self) -> float:
+        return self.cx - self.length / 2
+
+    @property
+    def x1(self) -> float:
+        return self.cx + self.length / 2
+
+    @property
+    def y0(self) -> float:
+        return self.cy - self.width / 2
+
+    @property
+    def y1(self) -> float:
+        return self.cy + self.width / 2
+
+    @property
+    def label(self) -> str:
+        return f"블록 {self.index + 1}"
+
+
+def _finite(*vals: float) -> bool:
+    try:
+        return all(math.isfinite(float(v)) for v in vals)
+    except (TypeError, ValueError):
+        return False
+
+
+def _with_blocks(pkg: PackageSpec) -> PackageSpec:
+    """블록이 없는 PKG는 외곽 블록 1개로 본다(그림만)."""
+    if pkg.blocks:
+        return pkg
+    return replace(pkg, blocks=(Block("pkg", pkg.length_mm, pkg.width_mm),))
+
+
+def block_rects(pkg: PackageSpec) -> tuple[BlockRect, ...]:
+    """블록별 평면 사각형·z 범위·층. 중심 = domain `block_centers`(누적 dx·dy), z = `block_z_ranges`.
+    숫자가 아닌 값(NaN)이 든 블록은 ok=False(그리지 않음)."""
+    p = _with_blocks(pkg)
+    centers = block_centers(p)
+    zr = block_z_ranges(p)
+    groups = block_layer_indices(p)
+    out: list[BlockRect] = []
+    for k, b in enumerate(p.blocks):
+        cx, cy = centers[k]
+        z0, z1 = zr[k]
+        z = z0
+        layers = []
+        for i in groups[k]:
+            la = p.layers[i]
+            t = float(la.thickness_mm)
+            layers.append((la.name, la.material, z, z + t))
+            z = z + t
+        par = b.on_block if k > 0 and isinstance(b.on_block, int) and 0 <= b.on_block < k else -1
+        allow = pc = None
+        if par >= 0:
+            pb = p.blocks[par]
+            allow = ((float(pb.length_mm) - float(b.length_mm)) / 2, (float(pb.width_mm) - float(b.width_mm)) / 2)
+            pc = centers[par]
+        L, W = float(b.length_mm), float(b.width_mm)
+        ok = (_finite(cx, cy, L, W, z0, z1) and L > 0 and W > 0 and bool(layers)
+              and all(_finite(a, c) and c > a for _n, _m, a, c in layers))
+        if par >= 0:
+            ok = ok and out[par].ok
+        out.append(BlockRect(k, b.name, par, float(cx), float(cy), L, W, float(z0), float(z1), tuple(layers),
+                             allow, pc, ok))
+    return tuple(out)
+
+
+def material_colors(pkg: PackageSpec) -> dict[str, str]:
+    """재료 키 → 색(평탄 층 순서로 처음 나온 순서)."""
+    out: dict[str, str] = {}
+    for la in pkg.layers:
+        if la.material not in out:
+            out[la.material] = MATERIAL_COLORS[len(out) % len(MATERIAL_COLORS)]
+    return out
+
+
+@dataclass(frozen=True)
+class Chip:
+    label: str
+    ok: bool
+    tip: str = ""
+
+    @property
+    def text(self) -> str:
+        return ("✓ " if self.ok else "✕ ") + self.label
+
+
+def _block_path(path: str) -> tuple[int, str] | None:
+    m = _BLOCK_PATH.match(path)
+    return (int(m.group(1)), m.group(2) or "") if m else None
+
+
+def overlap_targets(pkg: PackageSpec, j: int) -> bool:
+    """필드 없는 `blocks[j]` 오류가 형제 겹침인가: j ≥ 1이고 같은 놓이는 곳의 앞 형제가 있으면 겹침(아니면 층 수)."""
+    if j < 1 or j >= len(pkg.blocks):
+        return False
+    on = pkg.blocks[j].on_block
+    return any(pkg.blocks[i].on_block == on for i in range(1, j))
+
+
+def chip_states(pkg: PackageSpec, issues: Sequence[Issue]) -> tuple[Chip, ...]:
+    """배치 검사 칩: 블록마다 "블록 k 엣지 ⊂ 블록 p 윗면", "블록 크기 ≤ 놓이는 블록", "같은 윗면 겹침 없음"
+    (형제가 있을 때만), "층 이름 유일", "같은 재료 키 = 같은 재료 모델". 판정은 검사 경로와 PKG 값으로만 한다."""
+    errs = [i for i in issues if getattr(i, "severity", "error") == "error"]
+    by_block: dict[tuple[int, str], list[str]] = {}
+    for i in errs:
+        bp = _block_path(i.path)
+        if bp is not None:
+            by_block.setdefault(bp, []).append(i.message)
+    blocks = pkg.blocks
+    chips: list[Chip] = []
+    for k in range(1, len(blocks)):
+        b = blocks[k]
+        p = b.on_block if isinstance(b.on_block, int) and 0 <= b.on_block < k else -1
+        where = f"블록 {p + 1}" if p >= 0 else "놓이는 블록"
+        msgs = by_block.get((k, "offset_x_mm"), []) + by_block.get((k, "offset_y_mm"), [])
+        detail = []
+        if p >= 0:
+            par = blocks[p]
+            for axis, off, size, psize in (("x", b.offset_x_mm, b.length_mm, par.length_mm),
+                                           ("y", b.offset_y_mm, b.width_mm, par.width_mm)):
+                if not by_block.get((k, f"offset_{axis}_mm")):
+                    continue
+                d, lim = float(off), (float(psize) - float(size)) / 2
+                if _finite(d, lim) and abs(d) > lim:
+                    detail.append(f"{axis} {'+' if d > 0 else '−'}{fmt_mm(abs(d) - lim)} mm 넘침")
+        label = f"블록 {k + 1} 엣지 ⊂ {where} 윗면" + (f" ({', '.join(detail)})" if detail else "")
+        chips.append(Chip(label, not msgs, "\n".join(msgs)))
+    size_msgs = [m for (k, f), ms in by_block.items() if f in ("length_mm", "width_mm") for m in ms]
+    size_msgs += [i.message for i in errs if i.path in ("package.length_mm", "package.width_mm")]
+    chips.append(Chip("블록 크기 ≤ 놓이는 블록", not size_msgs, "\n".join(size_msgs)))
+    ons = [b.on_block for b in blocks[1:]]
+    if len(ons) != len(set(ons)):           # 같은 블록 위에 형제가 있을 때만
+        ov = [m for (k, f), ms in by_block.items() if not f and overlap_targets(pkg, k) for m in ms]
+        chips.append(Chip("같은 윗면 겹침 없음", not ov, "\n".join(ov)))
+    names = [la.name for la in pkg.layers]
+    dup = sorted({n for n in names if names.count(n) > 1})
+    chips.append(Chip("층 이름 유일", not dup, ("중복: " + ", ".join(dup)) if dup else ""))
+    modes = [i.message for i in errs if (m := _LAYER_PATH.match(i.path)) and m.group(2) == "material_model"]
+    chips.append(Chip("같은 재료 키 = 같은 재료 모델", not modes, "\n".join(modes)))
+    return tuple(chips)
+
+
+def z_exaggeration(rects: Sequence[BlockRect]) -> float:
+    """3D 두께 과장 배율: 높이 ≈ max(L, W)의 15%. 실제 높이가 그보다 크면 1."""
+    good = [r for r in rects if r.ok]
+    if not good:
+        return 1.0
+    span = max(max(r.length, r.width) for r in good)
+    h = max(r.z1 for r in good) - min(r.z0 for r in good)
+    if not (h > 0 and span > 0):
+        return 1.0
+    return max(1.0, Z_TARGET * span / h)
+
+
+def box_faces(rects: Sequence[BlockRect], z_scale: float,
+              colors: dict[str, str] | None = None) -> tuple[np.ndarray, np.ndarray, list[str], list[tuple[str, str]]]:
+    """층마다 상자(절점 (N,3), 면 (F,4), 면별 색, 범례 (이름, 색)). z는 `z_scale`배. ok가 아닌 블록은 건너뛴다."""
+    colors = dict(colors or {})
+    nodes: list[tuple[float, float, float]] = []
+    faces: list[tuple[int, ...]] = []
+    face_colors: list[str] = []
+    legend: dict[str, str] = {}
+    for r in rects:
+        if not r.ok:
+            continue
+        for _name, mat, z0, z1 in r.layers:
+            col = colors.setdefault(mat, MATERIAL_COLORS[len(colors) % len(MATERIAL_COLORS)])
+            legend.setdefault(mat, col)
+            base = len(nodes)
+            a, c = z0 * z_scale, z1 * z_scale
+            for z in (a, c):
+                nodes += [(r.x0, r.y0, z), (r.x1, r.y0, z), (r.x1, r.y1, z), (r.x0, r.y1, z)]
+            faces += [tuple(base + i for i in f) for f in _HEX_FACES]
+            face_colors += [col] * 6
+    n = np.asarray(nodes, dtype=float).reshape(-1, 3)
+    f = np.asarray(faces, dtype=np.int64).reshape(-1, 4)
+    return n, f, face_colors, list(legend.items())
+
+
+def bad_blocks(pkg: PackageSpec, issues: Sequence[Issue]) -> set[int]:
+    """오류가 걸린 블록 인덱스(평면에서 빨간 테두리)."""
+    out: set[int] = set()
+    for i in issues:
+        bp = _block_path(i.path)
+        if bp is not None and bp[1] != "name":
+            out.add(bp[0])
+    return out
+
+
+# ================================================================ 그리기
+
+def _overflow(c: BlockRect, p: BlockRect) -> list[tuple[float, float, float, float]]:
+    """자식 사각형에서 부모 밖으로 나간 부분(x0, y0, w, h) 목록."""
+    out = []
+    if c.x0 < p.x0 - _TOL:
+        out.append((c.x0, c.y0, min(c.x1, p.x0) - c.x0, c.width))
+    if c.x1 > p.x1 + _TOL:
+        x = max(c.x0, p.x1)
+        out.append((x, c.y0, c.x1 - x, c.width))
+    xa, xb = max(c.x0, p.x0), min(c.x1, p.x1)
+    if xb > xa:
+        if c.y0 < p.y0 - _TOL:
+            out.append((xa, c.y0, xb - xa, min(c.y1, p.y0) - c.y0))
+        if c.y1 > p.y1 + _TOL:
+            y = max(c.y0, p.y1)
+            out.append((xa, y, xb - xa, c.y1 - y))
+    return out
+
+
+def _sibling_overlaps(rects: Sequence[BlockRect]) -> list[tuple[float, float, float, float]]:
+    out = []
+    for j in range(1, len(rects)):
+        for i in range(1, j):
+            a, b = rects[i], rects[j]
+            if a.on_block != b.on_block or not (a.ok and b.ok):
+                continue
+            x0, x1 = max(a.x0, b.x0), min(a.x1, b.x1)
+            y0, y1 = max(a.y0, b.y0), min(a.y1, b.y1)
+            if x1 - x0 > _TOL and y1 - y0 > _TOL:
+                out.append((x0, y0, x1 - x0, y1 - y0))
+    return out
+
+
+def _hatch(ax, box: tuple[float, float, float, float], **kw: Any) -> None:  # noqa: ANN001
+    from matplotlib.patches import Rectangle
+
+    x, y, w, h = box
+    ax.add_patch(Rectangle((x, y), w, h, facecolor=(0.86, 0.15, 0.15, 0.10), edgecolor=TIED_COLOR,
+                           hatch="////", linewidth=0.9, zorder=6, **kw))
+
+
+def _spread(vals: list[float], gap: float) -> list[float]:
+    """글 위치를 아래→위로 최소 간격 `gap`이 되게 민다(겹치지 않는 옆 표기)."""
+    out: list[float] = []
+    for v in vals:
+        out.append(max(v, out[-1] + gap) if out else v)
+    return out
+
+
+def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[Issue] = ()):  # noqa: ANN001
+    """평면(위)·단면 A–A(아래, y = 선택 블록 중심). 반환: 평면 축(블록 클릭 판정용), 그릴 것이 없으면 None."""
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch, Rectangle
+
+    fig.clear()
+    if pkg is None:
+        ax = fig.add_subplot(111)
+        ax.text(0.5, 0.5, "블록 PKG가 없습니다.", ha="center", va="center", color=theme.TEXT_FAINT,
+                transform=ax.transAxes)
+        ax.set_axis_off()
+        return None
+    rects = block_rects(pkg)
+    colors = material_colors(pkg)
+    bad = bad_blocks(pkg, issues)
+    sel = sel if 0 <= sel < len(rects) else 0
+    gs = fig.add_gridspec(2, 1, height_ratios=(1.7, 1.0))
+    ax = fig.add_subplot(gs[0])
+    sx = fig.add_subplot(gs[1])
+    base = rects[0]
+    if not base.ok:
+        for a in (ax, sx):
+            a.set_axis_off()
+        ax.text(0.5, 0.5, "블록 1 값이 숫자가 아니어서 그릴 수 없습니다.", ha="center", va="center",
+                color=theme.DANGER, transform=ax.transAxes)
+        return ax
+    # ---------------------------------------------------------- 평면
+    for r in rects:
+        if not r.ok:
+            continue
+        is_sel = r.index == sel
+        face, edge = (SEL_FACE, SEL_EDGE) if is_sel else (BASE_FACE, BASE_EDGE)
+        if r.index in bad:
+            face, edge = (BAD_FACE, BAD_EDGE)
+        ax.add_patch(Rectangle((r.x0, r.y0), r.length, r.width, facecolor=face, edgecolor=edge,
+                               linewidth=1.8 if is_sel else 1.0, zorder=2 + r.index * 0.01 + (0.5 if is_sel else 0)))
+        # 이름 글: 블록 1은 왼쪽 위, 위 블록은 왼쪽 아래(오른쪽 위 엣지 여유 화살표·dx 글과 겹치지 않게)
+        top = r.index == 0
+        ax.text(r.x0 + 0.02 * base.length, r.y1 - 0.03 * base.width if top else r.y0 + 0.03 * base.width,
+                f"{r.label} · {r.name} {r.length:g}×{r.width:g}", ha="left", va="top" if top else "bottom",
+                fontsize=7.0, color=edge if r.index in bad else ("#134E4A" if is_sel else "#334155"), zorder=8,
+                clip_on=True)
+    for r in rects[1:]:
+        if r.ok and r.on_block >= 0 and rects[r.on_block].ok:
+            for box in _overflow(r, rects[r.on_block]):
+                _hatch(ax, box)
+    for box in _sibling_overlaps(rects):
+        _hatch(ax, box)
+    s = rects[sel]
+    if s.ok and s.allow is not None and s.parent_center is not None:
+        px, py = s.parent_center
+        axr, ayr = s.allow
+        if axr >= 0 and ayr >= 0:
+            ax.add_patch(Rectangle((px - axr, py - ayr), 2 * axr, 2 * ayr, fill=False, edgecolor=RANGE_COLOR,
+                                   linestyle=(0, (3, 2)), linewidth=1.0, zorder=7))
+            rng = f"±{fmt_mm(axr)}" if abs(axr - ayr) < 1e-9 else f"±{fmt_mm(axr)} · ±{fmt_mm(ayr)}"
+            ax.text(px - axr, py + ayr + 0.012 * base.width, f"{s.label} 중심 허용 범위 {rng}", ha="left",
+                    va="bottom", fontsize=6.6, color=RANGE_COLOR, zorder=8, clip_on=True,
+                    bbox=dict(boxstyle="square,pad=0.1", facecolor="white", edgecolor="none", alpha=0.75))
+        dx, dy = s.cx - px, s.cy - py
+        ax.plot([px], [py], marker="+", color="#111827", markersize=7, zorder=9)
+        ax.text(px, py, ("PKG 중심" if s.on_block == 0 else f"블록 {s.on_block + 1} 중심") + " ", ha="right",
+                va="center", fontsize=6.8, color="#374151", zorder=9)
+        arrow = dict(arrowstyle="->", color="#92400E", linewidth=1.2, shrinkA=0, shrinkB=0)
+        if abs(dx) > 1e-12:              # 부모 중심 → 블록 중심: dx(가로) 다음 dy(세로)
+            ax.annotate("", xy=(s.cx, py), xytext=(px, py), zorder=9, arrowprops=arrow)
+        if abs(dy) > 1e-12:
+            ax.annotate("", xy=(s.cx, s.cy), xytext=(s.cx, py), zorder=9, arrowprops=arrow)
+        ax.plot([s.cx], [s.cy], marker="o", color="#92400E", markersize=3, zorder=9)
+        ax.text((px + s.cx) / 2, py + 0.015 * base.width, f"dx {fmt_signed(dx)}", ha="center", va="bottom",
+                fontsize=7, color="#92400E", fontweight="bold", zorder=9)
+        ax.text(s.cx + 0.015 * base.length, (py + s.cy) / 2, f"dy {fmt_signed(dy)}", ha="left", va="center",
+                fontsize=7, color="#92400E", fontweight="bold", zorder=9)
+        p = rects[s.on_block]
+        gx = min(s.x0 - p.x0, p.x1 - s.x1)          # 엣지 여유(회색 화살표): 가까운 쪽
+        gy = min(s.y0 - p.y0, p.y1 - s.y1)
+        if gx > 1e-9:
+            right = (p.x1 - s.x1) <= (s.x0 - p.x0)
+            xa, xb = (s.x1, p.x1) if right else (p.x0, s.x0)
+            y = s.y1 - 0.12 * s.width
+            ax.annotate("", xy=(xa, y), xytext=(xb, y), zorder=9,
+                        arrowprops=dict(arrowstyle="<->", color=MARGIN_COLOR, linewidth=0.8))
+            ax.text((xa + xb) / 2, y, fmt_mm(gx), ha="center", va="bottom", fontsize=6.5, color=MARGIN_COLOR, zorder=9)
+        if gy > 1e-9:
+            low = (s.y0 - p.y0) <= (p.y1 - s.y1)
+            ya, yb = (p.y0, s.y0) if low else (s.y1, p.y1)
+            x = s.x1 - 0.12 * s.length
+            ax.annotate("", xy=(x, ya), xytext=(x, yb), zorder=9,
+                        arrowprops=dict(arrowstyle="<->", color=MARGIN_COLOR, linewidth=0.8))
+            ax.text(x, (ya + yb) / 2, " " + fmt_mm(gy), ha="left", va="center", fontsize=6.5, color=MARGIN_COLOR,
+                    zorder=9)
+    yA = s.cy if s.ok else 0.0
+    pad = 0.06 * max(base.length, base.width)
+    ax.plot([base.x0 - pad * 0.6, base.x1 + pad * 0.6], [yA, yA], color="#475569", linestyle=(0, (6, 2, 1, 2)),
+            linewidth=0.8, zorder=7)
+    ax.text(base.x0 - pad * 0.7, yA, "A", ha="right", va="center", fontsize=7.5, fontweight="bold", zorder=9)
+    ax.text(base.x1 + pad * 0.7, yA, "A", ha="left", va="center", fontsize=7.5, fontweight="bold", zorder=9)
+    ax.set_aspect("equal", adjustable="box")
+    ax.set_xlim(base.x0 - pad * 1.6, base.x1 + pad * 1.6)
+    ax.set_ylim(base.y0 - pad, base.y1 + pad)
+    theme.style_axes(ax, grid_axis="both")
+    ax.grid(False)
+    ax.set_xlabel("x 길이 [mm]", fontsize=7)
+    ax.set_ylabel("y 폭 [mm]", fontsize=7)
+    handles = [Patch(facecolor=c, edgecolor="#475569", linewidth=0.5, label=m) for m, c in colors.items()]
+    handles.append(Line2D([], [], color=TIED_COLOR, linestyle=(0, (3, 2)), label="TIED(블록 사이)"))
+    ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=min(len(handles), 6),
+              fontsize=6.8, handlelength=1.2, columnspacing=0.9, borderaxespad=0.2)
+    # ---------------------------------------------------------- 단면 A–A
+    cut = [r for r in rects if r.ok and r.y0 - _TOL <= yA <= r.y1 + _TOL]
+    zmax = max((r.z1 for r in cut), default=1.0)
+    labels: list[tuple[float, float, str]] = []
+    for r in cut:
+        for name, mat, z0, z1 in r.layers:
+            sx.add_patch(Rectangle((r.x0, z0), r.length, z1 - z0, facecolor=colors.get(mat, "#CBD5E1"),
+                                   edgecolor="#334155", linewidth=0.6, zorder=3))
+            labels.append(((z0 + z1) / 2, r.x1, f"{name} · {mat} {fmt_mm(z1 - z0)}"))
+        if r.index > 0:
+            sx.plot([r.x0, r.x1], [r.z0, r.z0], color=TIED_COLOR, linestyle=(0, (3, 2)), linewidth=1.4, zorder=5)
+            if r.on_block >= 0 and rects[r.on_block].ok:
+                p = rects[r.on_block]
+                for x0, w in ((r.x0, min(r.x1, p.x0) - r.x0), (max(r.x0, p.x1), r.x1 - max(r.x0, p.x1))):
+                    if w > _TOL:
+                        _hatch(sx, (x0, r.z0, w, r.z1 - r.z0))
+    if s.ok and s.index > 0 and any(r.index == s.index for r in cut):
+        # TIED 글: 선 바로 위, 놓이는 블록 윗면에서 선택 블록 옆 빈 쪽(넓은 쪽). 자리가 좁으면 짧게
+        p = rects[s.on_block] if 0 <= s.on_block < len(rects) else base
+        left_room, right_room = s.x0 - p.x0, p.x1 - s.x1
+        room = max(left_room, right_room)
+        text = (f"TIED: {s.label} 밑면 ↔ 블록 {s.on_block + 1} 윗면" if room >= 0.55 * base.length
+                else "TIED" if room < 0.12 * base.length else f"TIED {s.label}↔{s.on_block + 1}")
+        on_left = left_room >= right_room
+        sx.text(s.x0 - 0.01 * base.length if on_left else s.x1 + 0.01 * base.length, s.z0 + 0.02 * zmax, text,
+                ha="right" if on_left else "left", va="bottom", fontsize=6.5, color=TIED_COLOR, fontweight="bold",
+                zorder=9, clip_on=True)
+    right = max((r.x1 for r in cut), default=base.x1)
+    if labels and len(labels) <= 12:
+        labels.sort()
+        ys = _spread([z for z, _x, _t in labels], zmax * 0.085)
+        tx = right + 0.05 * base.length
+        for (z, x1, text), y in zip(labels, ys):
+            sx.plot([x1, tx - 0.01 * base.length], [z, y], color="#94A3B8", linewidth=0.5, zorder=4, clip_on=False)
+            sx.text(tx, y, text, ha="left", va="center", fontsize=6.3, color="#374151", clip_on=False)
+    sx.set_xlim(base.x0 - pad, base.x1 + pad)
+    top = max(zmax, max((y for y in _spread([z for z, _x, _t in sorted(labels)], zmax * 0.085)), default=zmax))
+    sx.set_ylim(-0.08 * zmax, top * 1.12)
+    theme.style_axes(sx, grid_axis="y")
+    sx.set_ylabel("z [mm]", fontsize=7)
+    sx.set_xlabel(f"x [mm] (단면 A–A, y = {s.label} 중심) · 두께 과장", fontsize=7)
+    eng = fig.get_layout_engine()
+    if eng is not None and hasattr(eng, "set"):
+        eng.set(h_pad=0.02, w_pad=0.02)
+    return ax
+
+
+def pick_block(rects: Sequence[BlockRect], x: float, y: float) -> int:
+    """평면 클릭 위치 (x, y)의 블록: 덮는 블록 중 가장 위(인덱스 큰 것). 없으면 -1."""
+    hit = [r.index for r in rects if r.ok and r.x0 <= x <= r.x1 and r.y0 <= y <= r.y1]
+    return max(hit) if hit else -1
+
+
+# ================================================================ 위젯
+
+STATE_TEXT = {"saved": "저장됨", "unsaved": "저장 안 됨", "error": "오류 — 저장 불가"}
+
+
+class PkgPreview(QWidget):
+    """PKG 미리보기 카드('평면·단면' / '3D' 탭) + 배치 검사 카드(배지 칩 2열). 다시 그리기는 150 ms 단발 타이머로 모은다."""
+
+    block_clicked = Signal(int)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        from ap_pkg_matfit.ui.mesh_view import MeshViewer
+        from ap_pkg_matfit.ui.widgets import make_canvas
+
+        self.pkg: PackageSpec | None = None
+        self.sel = 0
+        self.issues: tuple[Issue, ...] = ()
+        self.state = "saved"
+        self.draw_count = 0
+        self.draw3d_count = 0
+        self._3d_dirty = True
+        self._plan_ax = None
+        self.title = QLabel("PKG 미리보기")
+        self.title.setObjectName("cardTitle")
+        self.status = QLabel("")
+        theme.muted(self.status)
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.canvas, self.fig = make_canvas(5.4, 4.6)
+        self.canvas.setMinimumHeight(260)
+        self.viewer = MeshViewer()
+        self.viewer.canvas.empty_text = "블록 값을 넣으면 층 상자가 표시됩니다."
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.canvas, "평면·단면")
+        self.tabs.addTab(self.viewer, "3D")
+        # 왼쪽 칸(블록 표·층 표·재료 표)이 길어도 그림은 위에 모아 둔다: 1280×720 첫 화면에 평면·단면이 다 보이는 높이
+        self.tabs.setFixedHeight(470)
+        self.nan_label = QLabel("")
+        self.nan_label.setWordWrap(True)
+        theme.set_tone(self.nan_label, "danger")
+        self.nan_label.setVisible(False)
+        hint = QLabel("회색 화살표 = 엣지 여유(mm). 평면도 블록을 누르면 왼쪽 표의 그 블록이 선택됩니다. 값은 왼쪽 표에서 "
+                      "고칩니다.")
+        hint.setWordWrap(True)
+        theme.muted(hint)
+        card, cl = theme.card(spacing=6)
+        head = QHBoxLayout()
+        head.addWidget(self.title)
+        head.addWidget(self.status, 1)
+        cl.addLayout(head)
+        cl.addWidget(self.tabs, 1)
+        cl.addWidget(self.nan_label)
+        cl.addWidget(hint)
+        chips_card, kl = theme.card("배치 검사", spacing=6)
+        self.chip_grid = QGridLayout()
+        self.chip_grid.setHorizontalSpacing(6)
+        self.chip_grid.setVerticalSpacing(4)
+        kl.addLayout(self.chip_grid)
+        self.chip_labels: list[QLabel] = []
+        self.setMinimumWidth(440)          # 3D 보기 도구 줄이 오른쪽 칸 최소 폭을 넓히지 않게(1280 폭에서 왼쪽 표가 보이게)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        lay.addWidget(card)
+        lay.addWidget(chips_card)
+        lay.addStretch(1)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(150)
+        self._timer.timeout.connect(self.redraw)
+        self.tabs.currentChanged.connect(lambda _i: self._maybe_draw_3d())
+        self.canvas.mpl_connect("button_press_event", self._clicked)
+
+    # ---------------------------------------------------------- 입력
+    def set_package(self, pkg: PackageSpec | None, sel: int, issues: Sequence[Issue] = (),
+                    state: str = "saved") -> None:
+        """그릴 PKG·선택 블록·검사 결과·저장 상태. 그림은 150 ms 뒤 한 번만 다시 그린다(칩·제목은 바로)."""
+        self.pkg, self.sel, self.issues, self.state = pkg, int(sel), tuple(issues), state
+        self._update_text()
+        self._update_chips()
+        self._3d_dirty = True
+        self._timer.start()
+
+    def set_state(self, state: str) -> None:
+        self.state = state
+        self._update_text()
+
+    def _update_text(self) -> None:
+        pid = self.pkg.package_id if self.pkg is not None else "-"
+        st = "error" if self.issues else self.state
+        self.status.setText(f"· {pid} · {STATE_TEXT.get(st, st)}")
+        theme.set_tone(self.status, "danger" if st == "error" else ("warning" if st == "unsaved" else ""))
+
+    def _update_chips(self) -> None:
+        for lab in self.chip_labels:
+            self.chip_grid.removeWidget(lab)
+            lab.hide()                       # deleteLater는 이벤트 루프가 돌 때 지운다: 그 전에 겹쳐 보이지 않게
+            lab.deleteLater()
+        self.chip_labels = []
+        chips = chip_states(self.pkg, self.issues) if self.pkg is not None and self.pkg.blocks else ()
+        half = (max(self.width(), self.minimumWidth()) - 48) // 2      # 2열 한 칸 폭(카드 여백 제외)
+        row, col = 0, 0
+        for c in chips:
+            lab = QLabel(c.text)
+            lab.setToolTip(c.tip)
+            theme.set_badge(lab, "success" if c.ok else "danger")
+            lab.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+            wide = lab.sizeHint().width() > half          # 긴 칩(넘침 mm 등)은 한 줄을 다 쓴다: 잘리지 않게
+            if wide and col:
+                row, col = row + 1, 0
+            self.chip_grid.addWidget(lab, row, col, 1, 2 if wide else 1, Qt.AlignLeft)
+            row, col = (row + 1, 0) if wide or col else (row, 1)
+            self.chip_labels.append(lab)
+        bad = [r for r in block_rects(self.pkg)] if self.pkg is not None and self.pkg.blocks else []
+        nan = [r.label for r in bad if not r.ok]
+        self.nan_label.setText(f"{', '.join(nan)}: 숫자가 아닌 값(또는 0 이하)이 있어 그리지 않았습니다." if nan else "")
+        self.nan_label.setVisible(bool(nan))
+
+    def chips(self) -> list[tuple[str, bool]]:
+        return [(lab.text(), lab.property("badge") == "success") for lab in self.chip_labels]
+
+    # ---------------------------------------------------------- 그리기
+    def redraw(self) -> None:
+        self._timer.stop()
+        self.draw_count += 1
+        self._plan_ax = draw_plan_section(self.fig, self.pkg, self.sel, self.issues)
+        self.canvas.draw_idle()
+        self._maybe_draw_3d()
+
+    def _maybe_draw_3d(self) -> None:
+        if self.tabs.currentWidget() is not self.viewer or not self._3d_dirty:
+            return
+        self._3d_dirty = False
+        self.draw3d_count += 1
+        if self.pkg is None:
+            self.viewer.canvas.clear()
+            return
+        from ap_pkg_matfit.ui.mesh_geom import VIEWS
+
+        rects = block_rects(self.pkg)
+        k = z_exaggeration(rects)
+        nodes, faces, colors, legend = box_faces(rects, k, material_colors(self.pkg))
+        self.viewer.set_faces(nodes, faces, colors, legend, label=f"두께 ×{k:.0f} 과장" if k > 1.5 else "실제 비율",
+                              home=VIEWS["등각"])
+
+    def _clicked(self, event) -> None:  # noqa: ANN001
+        if self._plan_ax is None or event.inaxes is not self._plan_ax or self.pkg is None:
+            return
+        if event.xdata is None or event.ydata is None:
+            return
+        k = pick_block(block_rects(self.pkg), float(event.xdata), float(event.ydata))
+        if k >= 0:
+            self.block_clicked.emit(k)
+
+
+__all__ = ["BlockRect", "Chip", "PkgPreview", "STATE_TEXT", "bad_blocks", "block_rects", "box_faces", "chip_states",
+           "draw_plan_section", "fmt_mm", "material_colors", "overlap_targets", "pick_block", "z_exaggeration"]

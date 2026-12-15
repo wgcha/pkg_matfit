@@ -10,7 +10,7 @@ from typing import Iterable, Mapping
 from PySide6.QtCore import QModelIndex, QRect, Qt, QTimer
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QPainter, QPalette, QSyntaxHighlighter, QTextCharFormat,
                            QTextDocument)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QHeaderView, QLabel, QPlainTextEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QHeaderView, QLabel, QPlainTextEdit, QStyle,
                                QStyleOptionViewItem, QStyledItemDelegate, QTableWidget, QVBoxLayout, QWidget)
 
 # ---------------------------------------------------------------- 색
@@ -30,6 +30,9 @@ ACCENT_SOFT2 = "#DBEAFE"
 SUCCESS = "#15803D"
 WARNING = "#B45309"
 DANGER = "#DC2626"
+# 실패(빨간 칸) 배경·글: 메쉬 검사 실패 행, PKG 블록 표·층 표 검사 칸(스핀에는 QSS 대신 표 항목 배경만 칠한다)
+FAIL_BG = "#FEE2E2"
+FAIL_FG = "#B91C1C"
 
 # 그래프용 강조색 계열 팔레트(진한 → 옅은 블루, 이후 보조색).
 CHART_COLORS = ("#2563EB", "#93C5FD", "#1E3A8A", "#60A5FA", "#0EA5E9", "#64748B")
@@ -307,11 +310,16 @@ def page_layout(widget: QWidget) -> QVBoxLayout:
 
 # ---------------------------------------------------------------- 표
 
+FAIL_ROLE = Qt.UserRole + 50          # 이 역할이 참인 칸은 선택된 행에서도 실패 배경(FAIL_BG)을 그대로 보인다
+
+
 class _NumericDelegate(QStyledItemDelegate):
-    """숫자로 읽히는 칸은 오른쪽 정렬."""
+    """숫자로 읽히는 칸은 오른쪽 정렬. 실패 칸(FAIL_ROLE)은 선택 강조 대신 칸 배경을 보인다."""
 
     def initStyleOption(self, option: QStyleOptionViewItem, index: QModelIndex) -> None:  # noqa: N802
         super().initStyleOption(option, index)
+        if index.data(FAIL_ROLE):
+            option.state &= ~QStyle.State_Selected
         txt = option.text.strip()
         if txt:
             try:
