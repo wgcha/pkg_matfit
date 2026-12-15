@@ -19,7 +19,9 @@ from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer,
                                            material_modes, package_height, validate_package)
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.tests import friction_allowed
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.pages.friction_box import FrictionBox
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH
 from ap_pkg_matfit.ui.pkg_preview import fmt_mm, overlap_targets
 
@@ -1223,6 +1225,8 @@ class JigEditor(QWidget):
         self._impactor_group = self._first_group("impactor")
         top = QHBoxLayout()
         top.setSpacing(8)
+        self.friction: dict[str, FrictionBox] = {}     # 지그↔시편 마찰 묶음(굽힘 3점·4점, 단계 18 D2) — 지그 묶음 아래
+        self._columns: dict[str, QWidget] = {}         # 마찰 묶음이 있는 시험의 세로 칸(지그 묶음 + 마찰 묶음)
         for kind, (title, keys) in self.jig_groups.items():
             gtitle, labels = unit_title(title, [lab for _k, lab in keys])
             box = QGroupBox(gtitle)
@@ -1244,7 +1248,20 @@ class JigEditor(QWidget):
                 form.addRow("ν", self.nu_spin)
                 form.addRow(self.hourglass_check)
             self.groups[kind] = box
-            top.addWidget(box, 1)
+            if friction_allowed(kind):
+                # 지그 묶음 + 마찰 묶음 세로 칸(위젯으로 감싸 숨기면 자리도 비운다: 보이는 시험 칸이 폭을 다 쓴다)
+                colw = QWidget()
+                col = QVBoxLayout(colw)
+                col.setContentsMargins(0, 0, 0, 0)
+                col.setSpacing(8)
+                col.addWidget(box)
+                self.friction[kind] = FrictionBox()
+                col.addWidget(self.friction[kind])
+                col.addStretch(1)
+                self._columns[kind] = colw
+                top.addWidget(colw, 1)
+            else:
+                top.addWidget(box, 1)
         for sp in (self.e_spin, self.nu_spin):
             sp.setFixedWidth(FIELD_WIDTH)
         lay.addLayout(top)
@@ -1261,6 +1278,8 @@ class JigEditor(QWidget):
         for kind, group in self.spins.items():
             for sp in group.values():
                 sp.valueChanged.connect(emit(kind))
+        for kind, fbox in self.friction.items():
+            fbox.edited.connect(emit(kind))
         for cb in (self.support_mat_combo, self.punch_mat_combo):
             cb.currentIndexChanged.connect(emit(self._material_group))
         self.impactor_combo.currentIndexChanged.connect(emit(self._impactor_group))
@@ -1315,6 +1334,12 @@ class JigEditor(QWidget):
                 pm = mine[0].punch_material if mine else "steel"
                 self.support_mat_combo.setCurrentIndex(max(0, self.support_mat_combo.findData(sm)))
                 self.punch_mat_combo.setCurrentIndex(max(0, self.punch_mat_combo.findData(pm)))
+            if kind in self.friction:
+                self._columns[kind].setVisible(bool(mine))
+                self.friction[kind].setVisible(bool(mine))
+                c0 = mine[0] if mine else None
+                self.friction[kind].set_values(c0.friction_static if c0 else 0.0,
+                                               c0.friction_dynamic if c0 else None, c0.friction_decay if c0 else 0.0)
             if kind == self._impactor_group:
                 imp = mine[0].impactor if mine else None
                 spec = imp or ImpactorSpec()
@@ -1352,6 +1377,9 @@ class JigEditor(QWidget):
             self.cases = list(cases)
             for kind, box in self.groups.items():
                 box.setVisible(any(c.test_id == kind for c in self.cases))
+                if kind in self.friction:
+                    self._columns[kind].setVisible(not box.isHidden())
+                    self.friction[kind].setVisible(not box.isHidden())
             self.loads.sync_cases(self.cases)
         finally:
             self._loading = False
@@ -1387,6 +1415,11 @@ class JigEditor(QWidget):
                 sm, pm = self.jig_materials()
                 service.set_jig_materials(ids, sm, pm)
                 done.append(f"지그 재질 받침 {JIG_MATERIAL_LABELS[sm]} · 압자 {JIG_MATERIAL_LABELS[pm]}")
+            if kind in self.friction:
+                fs, fd, dc = self.friction[kind].values()
+                service.set_friction(ids, fs, fd, dc)
+                if (fs, fd, dc) != (0.0, None, 0.0):
+                    done.append(f"마찰 μs {fs:g}" + (f" · μd {fd:g} · DC {dc:g}" if fd is not None else ""))
         done.extend(self.loads.apply(service))
         return done
 

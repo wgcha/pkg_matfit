@@ -173,7 +173,13 @@ GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
         Field("mesh.tip_cap_angle_deg", "팁 곡면 각도 [°] (0=끔)", 0.0, 44.0, 2),
         _f("mesh.tip_front_size_mm", "팁 앞면 첫 층 (0=끔)", 0.0, 100.0))),
 )
+# 지그↔시편 마찰(단계 18 D2, `ContactOptions`): 패널 '지그↔시편 마찰' 묶음(FrictionBox)이 채운다. 동적 μd는 None = μs
+FRICTION_FIELDS: tuple[Field, ...] = (
+    Field("contacts.friction", "정적 μs", 0.0, 1.0, 3), Field("contacts.friction_dynamic", "동적 μd", 0.0, 1.0, 3),
+    Field("contacts.friction_decay", "감쇠 DC", 0.0, 1000.0, 6))
+FRICTION_KEYS = tuple(f.key for f in FRICTION_FIELDS)
 FIELDS: dict[str, Field] = {f.key: f for _, _, fs in GROUPS for f in fs}
+FIELDS.update({f.key: f for f in FRICTION_FIELDS})
 _GROUP_TITLES: dict[str, str] = {gk: title.split(" [")[0] for gk, title, _ in GROUPS}
 
 
@@ -223,6 +229,10 @@ def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
         v[f"mesh.{k}"] = float(getattr(m, k))
     v["mesh.tip_quadrant_divisions"] = int(m.tip_quadrant_divisions)
     v["mesh.tip_radial_divisions"] = int(m.tip_radial_divisions)
+    co = c.contacts
+    v["contacts.friction"] = float(co.friction)
+    v["contacts.friction_dynamic"] = None if co.friction_dynamic is None else float(co.friction_dynamic)
+    v["contacts.friction_decay"] = float(co.friction_decay)
     return v
 
 
@@ -279,11 +289,20 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
                                                 "pkg_max_size_n_mm", "tip_axial_size_mm",
                                                 "tip_quadrant_divisions", "tip_radial_divisions",
                                                 "tip_cap_size_mm", "tip_cap_angle_deg", "tip_front_size_mm")))
+    co = c.contacts
+    fd = co.friction_dynamic
+    if "contacts.friction_dynamic" in values:       # None = μs(비움)
+        new_fd = values["contacts.friction_dynamic"]
+        fd = (None if new_fd is None else
+              fd if fd is not None and _close(new_fd, old["contacts.friction_dynamic"], 3) else float(new_fd))
+    contacts = replace(co, friction=_pick(values, old, "contacts.friction", co.friction), friction_dynamic=fd,
+                       friction_decay=_pick(values, old, "contacts.friction_decay", co.friction_decay))
     chit = replace(c, load_type=str(values.get("load_type", c.load_type)),  # type: ignore[arg-type]
                    side=str(values.get("side", c.side)),  # type: ignore[arg-type]
                    supports=supports if (c.supports is not None or supports != _support(c)) else None,
                    plate=plate if (c.plate is not None or plate != _plate(c)) else None,
-                   pcb=pcb, placement=placement, tip=tip, mesh=mesh)
+                   pcb=pcb, placement=placement, tip=tip, mesh=mesh,
+                   contacts=co if contacts == co else contacts)
     return replace(draft, chit=chit)
 
 
@@ -292,6 +311,8 @@ def same_values(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     for k in set(a) | set(b):
         if k not in a or k not in b:
             return False
+        if a[k] == b[k]:            # 같은 값(None 포함: 동적 μd 비움)
+            continue
         f = FIELDS.get(k)
         if f is None:
             if a[k] != b[k]:
@@ -474,7 +495,7 @@ def unlinked_chit_cases(cases: Sequence[Any]) -> list[str]:
     return [c.case_id for c in chit_cases(cases) if link.linked(c) is None]
 
 
-__all__ = ["field_label", "TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
+__all__ = ["field_label", "FRICTION_FIELDS", "FRICTION_KEYS", "TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
            "CHECK_LABELS", "to_values", "apply_values", "same_values", "check_values", "part_rows", "bbox_text",
            "recipe_label", "safe_rig_id", "scene_arrays", "mesh_arrays", "default_view", "impact_direction",
            "check_summary", "chit_cases", "unlinked_chit_cases", "explode_offsets", "rear_view", "RIG_LINK_KIND"]

@@ -36,6 +36,7 @@ from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.chit_diagram import ChitDiagram
 from ap_pkg_matfit.ui.mesh_view import ROLE_COLORS
+from ap_pkg_matfit.ui.pages.friction_box import FrictionBox
 from ap_pkg_matfit.ui.pages.model_editors import CaseLoadTable
 from ap_pkg_matfit.ui.pages.recipe_confirm import RecipeConfirmList, time_text
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
@@ -279,6 +280,10 @@ class ChitPanel(TestPanelFrame):
                 form.addRow(self.tip_mesh_label)
             self.groups[gk] = box
             cols[_GROUP_COLUMN[gk]].addWidget(box)
+        # 지그↔시편 마찰(단계 18 D2, 초안 chit.contacts): 팁↔대상·비접합 층·후면 홈·PCB↔고정구(automatic) 접촉
+        self.friction = FrictionBox()
+        self.friction.edited.connect(self._form_changed)
+        cols[1].addWidget(self.friction)
         for c in cols:
             c.addStretch(1)
         for c in (self.load_combo, self.side_combo, self.rot_combo, self.tip_mat_combo, self.package_combo):
@@ -953,6 +958,9 @@ class ChitPanel(TestPanelFrame):
             self.rot_combo.setCurrentIndex(max(0, self.rot_combo.findData(values.get("placement.rotation_deg", 0))))
             self.tip_mat_combo.setCurrentIndex(max(0, self.tip_mat_combo.findData(values.get("tip.material"))))
             self.pocket_check.setChecked(bool(values.get("plate.pocket", True)))
+            if "contacts.friction" in values:
+                self.friction.set_values(values["contacts.friction"], values.get("contacts.friction_dynamic"),
+                                         values.get("contacts.friction_decay", 0.0))
         finally:
             self._loading = False
         self._form_changed()
@@ -965,6 +973,7 @@ class ChitPanel(TestPanelFrame):
         v["placement.rotation_deg"] = int(self.rot_combo.currentData() or 0)
         v["tip.material"] = self.tip_mat_combo.currentData()
         v["plate.pocket"] = self.pocket_check.isChecked()
+        v.update(zip(cm.FRICTION_KEYS, self.friction.shown()))     # 마찰(표시 값, 원래 값 보존은 apply_values)
         return v
 
     def set_value(self, key: str, value: float) -> None:

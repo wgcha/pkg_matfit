@@ -21,8 +21,9 @@
   11  가져온 패키지(합성 .k, 가상 치수): 11a 파트·재료 연결 + 장착면, 11b CHIT 미리보기, 11c 설계안별 패키지 비교
   31  다단 블록(복합재, 1280×720): 31a PKG 탭 블록 표·층 표·미리보기, 31b dx 허용 범위 밖, 31c 미리보기 3D 탭,
       31d 나란히 3블록, 31e 3점굽힘 블록 단면 + 검사, 31f CHIT 블록 미리보기, 31g 1블록 PKG 탭(지금 화면 그대로)
+  32  지그↔시편 마찰(1280×720): 32a 굽힘 지그·치수 탭 마찰 묶음, 32b 소형충격 지그·치수 탭 마찰 묶음
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
-=pkgimport 이면 11 장면만, =blocks 이면 31 장면만 만든다(11·31은 이 값일 때만 만든다).
+=pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만 만든다(11·31·32는 이 값일 때만 만든다).
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
 from __future__ import annotations
@@ -182,6 +183,10 @@ def main() -> int:
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "blocks":     # 다단 블록(단계 16 PR C) 장면만
         blocks_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "friction":   # 지그↔시편 마찰(단계 18 D2) 장면만
+        friction_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
 
@@ -827,6 +832,74 @@ def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     settle(qapp, 0.5)
     _show_checks(qapp, mp, ch, ("블록 TIED 면", "면내 최소 요소 폭"))
     snap(win, "31f_chit_block_preview", 1.4)
+    win.close()
+
+
+def friction_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """32 지그↔시편 마찰(단계 18 D2): 두 시험의 지그·치수 탭 마찰 묶음(1280×720, Mock 데모 프로젝트).
+    예시 값 μs 0.2 · μd 0.15 · DC 0 → DC 칸이 켜지고 칸 아래 'DC = 0이라 μd를 쓰지 않는다' 경고."""
+    from PySide6.QtWidgets import QScrollArea
+
+    from ap_pkg_matfit.application import project_templates as pt
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from tests.fixtures.chit_project import make_chit_project
+    from tests.fixtures.make_project import FakeClock, Sleeper
+
+    size = (1280, 720)
+    _korean_matplotlib()
+
+    def window(a) -> MainWindow:  # noqa: ANN001
+        w = MainWindow(a, poll_interval_ms=50)
+        w.resize(*size)
+        w.show()
+        return w
+
+    def snap(w, name: str, sec: float = 0.8) -> None:  # noqa: ANN001
+        settle(qapp, sec)
+        w.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    def pkg_page(w):  # noqa: ANN001, ANN202
+        mp = w.pages["model"]
+        w.tabs.setCurrentWidget(mp)
+        mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
+        return mp
+
+    def example(box) -> None:  # noqa: ANN001 - FrictionBox
+        box.fs_spin.setValue(0.2)
+        box.fd_spin.setValue(0.15)
+        settle(qapp, 0.3)
+        sc = box.parentWidget()
+        while sc is not None and not isinstance(sc, QScrollArea):   # 지그·치수 탭 스크롤을 마찰 묶음까지
+            sc = sc.parentWidget()
+        if sc is not None:                                          # 묶음 제목부터 보이게(뷰보다 크면 위 맞춤)
+            sc.ensureWidgetVisible(box, 8, 8)
+            sc.verticalScrollBar().setValue(box.mapTo(sc.widget(), box.rect().topLeft()).y() - 4)
+
+    # 32a 3점굽힘 지그·치수 탭: 지그 치수 묶음 아래 마찰 묶음(μd ≠ μs·DC 0 경고) + 재확정 안내
+    bapp = build_app(WORK / "friction_bend", "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(),
+                                                                       launch_worker=False))
+    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test")
+    win = window(bapp)
+    mp = pkg_page(win)
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    bend = mp.bend
+    bend.show_tab("jig")
+    example(bend.jig_editor.friction["bending.3point@1"])
+    snap(win, "32a_bend_friction", 1.0)
+    win.close()
+
+    # 32b 소형충격 지그·치수 탭: PCB 묶음 아래 마찰 묶음(같은 예시 값)
+    fx = make_chit_project(WORK / "friction_chit", budget=6, datasets=False)
+    win = window(fx.app())
+    mp = pkg_page(win)
+    mp.sub_tabs.setCurrentIndex(mp.impact_tab_index)
+    ch = mp.chit
+    ch.show_tab("jig")
+    ch.new_draft("fric_demo")
+    example(ch.friction)
+    snap(win, "32b_chit_friction", 1.0)
     win.close()
 
 
