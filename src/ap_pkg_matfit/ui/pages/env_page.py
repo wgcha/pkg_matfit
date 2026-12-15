@@ -1,6 +1,6 @@
 """환경 탭: 프로젝트·프로필 선택·환경 점검, 최근 프로젝트(고정 + 최근 10), 템플릿으로 새 프로젝트,
 솔버 실행 프로필(머신 프로필 등록·수정·삭제, 목록에서 선택), 고급(작업당 코어 ncpu·최대 동시 작업 수·적응형 탐색,
-[설정 저장] 하나로 실행 설정과 레시피 최적화기를 함께 저장)."""
+[설정 저장] 하나로 실행 설정과 레시피 최적화기를 함께 저장), 시험기·지그 라이브러리, 재료카드 라이브러리(단계 18)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -18,6 +18,7 @@ from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
 from ap_pkg_matfit.ui.pages.fixture_library_panel import FixtureLibraryPanel
+from ap_pkg_matfit.ui.pages.material_cards_page import MaterialCardsPanel
 from ap_pkg_matfit.ui.pages.solver_profiles import SolverProfilePanel, kind_text, source_text
 from ap_pkg_matfit.ui.recent_projects import list_entries
 from ap_pkg_matfit.ui.stage_model import ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, StageModel
@@ -233,11 +234,22 @@ class EnvPage(QWidget):
         fl.setContentsMargins(0, 8, 0, 0)
         fl.addWidget(self.fixture_library, 1)
 
+        # ---- 재료카드 전역 라이브러리(단계 18 L2, 같은 루트의 materials/). 없으면 탭은 있되 비활성 + 이유 문구
+        self.material_cards = MaterialCardsPanel(app)
+        cards = QWidget()
+        mcl = theme.page_layout(cards)
+        mcl.setContentsMargins(0, 8, 0, 0)
+        mcl.addWidget(self.material_cards, 1)
+
         self.sub_tabs = QTabWidget()
         self.sub_tabs.addTab(basic, "프로젝트·점검")
         self.sub_tabs.addTab(solver, "솔버 실행 프로필")
         self.sub_tabs.addTab(adv, "고급")
         self.sub_tabs.addTab(fixtures, "시험기·지그 라이브러리")
+        self.cards_tab_index = self.sub_tabs.addTab(cards, "재료카드 라이브러리")
+        if not self.material_cards.available():
+            self.sub_tabs.setTabToolTip(self.cards_tab_index, "재료카드 라이브러리를 쓸 수 없습니다(전역 라이브러리 "
+                                                              "폴더 연결 안 됨).")
         self.solver_tab_index, self.advanced_tab_index, self.fixture_tab_index = 1, 2, 3
         lay = theme.page_layout(self)
         lay.addWidget(self.sub_tabs, 1)
@@ -326,6 +338,10 @@ class EnvPage(QWidget):
         self.sub_tabs.setCurrentIndex(0)
         self.result_label.setText(f"실행 프로필 {profile_id}을(를) 골랐습니다. [환경 점검]으로 확인하세요.")
         theme.set_badge(self.result_label, "info")
+
+    def show_material_cards(self) -> None:
+        """재료카드 라이브러리 하위 탭을 고른다(2. 모델 카드 고르기 창의 [라이브러리 열기])."""
+        self.sub_tabs.setCurrentIndex(self.cards_tab_index)
 
     def refresh_recent(self, select: str | None = None) -> None:
         """고정 → 최근 순으로 다시 채운다. 항목의 실제 경로는 Qt.UserRole, 고정 여부는 PIN_ROLE, 존재 여부는 EXISTS_ROLE."""

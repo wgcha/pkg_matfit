@@ -1,5 +1,5 @@
 """리포트 페이지: 실행 선택(탭을 열면 자동 갱신), 오버레이 HTML 열기, 승인(승인/보류/반려), 물성 카드 내보내기(발행),
-라이브러리·설계안 비교."""
+설계안 비교 카드(프로젝트 라이브러리)·설계안 비교."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -165,7 +165,7 @@ class ReportPage(QWidget):
         rvl.addWidget(right)
         self.tabs = QTabWidget()
         self.tabs.addTab(review, "승인·발행")
-        self.tabs.addTab(self.library, "라이브러리")
+        self.tabs.addTab(self.library, "설계안 비교 카드")      # 전역 재료카드 라이브러리(1번 탭)와 구분(단계 18 §9.4)
         self.tabs.addTab(self.study, "설계안 비교")
         lay = theme.page_layout(self)
         lay.setContentsMargins(16, 8, 16, 16)

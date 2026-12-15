@@ -9,21 +9,28 @@
   두 칸을 비우면 자동으로 돌아간다. [PKG 저장] 때 사용자 지정 범위만 저장된다(stage14).
 - 절대 하한·상한(선택, 한쪽만 가능): 최적화기가 범위를 옮기거나 넓혀도 절대 넘지 않는 선(stage17). 비우면 모델 한계.
   자동 범위도 이 한계로 자른다. 초기값이나 사용자 지정 범위가 한계 밖이면 저장하지 않는다.
+- 재료카드 열(단계 18 L2, 계약 stage18 §9.3): 재료 키 다음 칸 = "직접 입력" 또는 연결한 카드(이름 + 값/원본 칩 + 값을
+  고쳤으면 "수정됨"). 칸을 누르면 `card_clicked`(창이 카드 고르기 창을 연다). [적용]은 표만 바꾸고(PKG 미저장) 저장 때
+  `link_changes()`를 창이 프로젝트에 반영한다. 값 카드 = 행 값을 카드 값으로(카드에 없는 칸은 비움), 모델 = 카드 mode.
+  원본 카드 = 값 칸 잠금("카드 원본 사용"), `values()`·탐색 범위에서 빠지고 범위 표에 회색 한 줄. 연결이 없으면 예전 그대로.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QLabel, QSplitter, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QLabel, QPushButton, QSplitter,
+                               QStyleOptionViewItem, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.domain.hardening import law_from_params
 from ap_pkg_matfit.domain.materials import ParameterSpec
 from ap_pkg_matfit.domain.search_bounds import (SOURCE_KO, KeyBounds, Limit, auto_rule_text, check_bounds,
                                                 key_bounds)
+from ap_pkg_matfit.application.material_card_library import values_match
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, set_chip, short_keyword
 
 RHO_SCALE = 1.0e9          # t/mm³ ↔ g/cm³(표시)
 # 탐색 범위 표 열
@@ -46,6 +53,13 @@ EROSION = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
 HARDENING = ("swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max")
 EXTRA = ("dynamic_e", *HARDENING)          # 접을 수 있는 열
 MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+EROSION"}
+# 재료카드 열: 논리 위치는 맨 끝(물성 열 번호 2 + k 그대로), 화면에서는 재료 키 다음으로 옮긴다
+C_CARD = 2 + len(COLUMNS)
+RAW_MODE = "card"                          # 원본 카드 연결 행의 유효 모드(값 칸 잠금)
+EXACT_TEXT_ROLE = Qt.UserRole + 1          # 카드 연결 행 칸: 보인 글과 정확한 값(표시 자릿수 반올림 없이 저장·비교)
+EXACT_VALUE_ROLE = Qt.UserRole + 2
+CARD_MODE_TIP = "재료카드 연결: 카드가 모델을 정함"
+RAW_BG = "#F5F3FF"
 
 # 일반 물성 기본값(교과서 수준 대표값, 사용자가 확인·수정하는 출발점). 재료 키 앞부분으로 고른다.
 _DEFAULTS: tuple[tuple[str, Mapping[str, float]], ...] = (
@@ -65,6 +79,19 @@ _DEFAULTS: tuple[tuple[str, Mapping[str, float]], ...] = (
                    "tens_strain": 0.03}),
 )
 _FALLBACK = {"rho": 2.0e-9, "nu": 0.3, "static_e": 1.0e4, "sigma_y": 100.0, "etan": 100.0, "tens_strain": 0.05}
+
+
+class _FullCellDelegate(theme.NumericDelegate):
+    """재료카드 칸 위젯은 칸 전체를 쓴다(기본은 테마 `QTableView::item` 안쪽 여백을 뺀 글 영역이라 버튼이 잘렸다)."""
+
+    def updateEditorGeometry(self, editor: QWidget, option: QStyleOptionViewItem,  # noqa: N802 (Qt 이름)
+                             index: QModelIndex) -> None:
+        editor.setGeometry(option.rect)
+
+
+def _raw_tip(card: CardInfo) -> str:
+    return (f"{card.name}: 덱에 원본 카드(MID·곡선 ID만 바꿈)가 들어가고 최적화에서는 고정 재료입니다. "
+            "값을 넣으려면 재료카드 칸 → [직접 입력으로].")
 
 
 def _head(param: str) -> str:
@@ -105,6 +132,7 @@ class MaterialTable(QWidget):
     """재료 키 × 물성 표. `set_rows`로 채우고 `values()`로 (저장할 값, 지울 키, 오류)를 얻는다.
     사용자가 기준값·탐색 범위를 고치면 `edited`를 보내고, [PKG 저장](`mark_saved`) 전까지 다시 읽어도 그 편집을 지킨다."""
     edited = Signal()                   # 사용자가 기준값이나 탐색 범위를 고쳤다(PKG 미저장)
+    card_clicked = Signal(str)          # 재료카드 칸을 눌렀다(재료 키)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -114,8 +142,12 @@ class MaterialTable(QWidget):
         self._bounds_timer.setSingleShot(True)
         self._bounds_timer.setInterval(0)
         self._bounds_timer.timeout.connect(self.refresh_bounds)
-        self.table = theme.Table(["재료 키", "모델", *(h for _p, h, _s in COLUMNS)], "패키지 재료가 없습니다.")
+        self.table = theme.Table(["재료 키", "모델", *(h for _p, h, _s in COLUMNS), "재료카드"], "패키지 재료가 없습니다.")
         self.table.verticalHeader().setDefaultSectionSize(30)
+        hh = self.table.horizontalHeader()
+        hh.moveSection(hh.visualIndex(C_CARD), 1)     # 화면 순서: 재료 키 | 재료카드 | 모델 | 물성…
+        self.table.horizontalHeaderItem(C_CARD).setToolTip("칸을 누르면 재료카드를 고르거나 직접 입력으로 돌립니다.")
+        self.table.setItemDelegateForColumn(C_CARD, _FullCellDelegate(self.table))
         # theme.Table은 읽기 전용·행 선택이 기본이다: 칸 단위로 고치게 연다(두 번 누르기·F2·바로 입력)
         self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
@@ -179,7 +211,14 @@ class MaterialTable(QWidget):
         self._dirty = False
         self._bound_keys: list[str] = []
         self._derived: dict[str, str] = {}
+        self._saved_cards: dict[str, CardInfo] = {}           # 프로젝트에 저장된 연결(재료 키 → 카드)
+        self._pending_cards: dict[str, CardInfo | None] = {}  # [적용]했지만 저장 전(None = 직접 입력으로)
+        self._reset: set[str] = set()                         # 다음 set_rows에서 사용자 편집을 버릴 재료(카드 적용)
+        self._input_rows: list[tuple[str, str]] = []
+        self._baseline: dict[str, float] = {}
+        self._card_widgets: dict[str, tuple[QPushButton, QLabel, QLabel]] = {}
         self.table.itemChanged.connect(self._edited)
+        self.table.cellClicked.connect(lambda r, c: self._card_cell_clicked(r) if c == C_CARD else None)
         self.bounds.itemChanged.connect(self._bound_edited)
 
     def _show_extra(self, on: bool) -> None:
@@ -212,51 +251,268 @@ class MaterialTable(QWidget):
         return self._dirty
 
     def mark_saved(self) -> None:
-        """[PKG 저장] 뒤: 지금 값이 저장본이다(저장 전 범위 편집 기록을 비운다)."""
+        """[PKG 저장] 뒤: 지금 값이 저장본이다(저장 전 범위 편집·카드 적용 기록을 비운다)."""
         self._user_bounds.clear()
         self._user_limits.clear()
+        self._pending_cards.clear()
         self._dirty = False
+
+    # ---- 재료카드 연결
+    def set_cards(self, saved: Mapping[str, CardInfo]) -> None:
+        """프로젝트에 저장된 연결(`set_rows` 전에 부른다). [적용]했지만 저장하지 않은 연결은 그 위에 남는다."""
+        self._saved_cards = dict(saved)
+
+    def card_of(self, material: str) -> CardInfo | None:
+        """지금 표의 연결(저장 전 [적용] 우선)."""
+        if material in self._pending_cards:
+            return self._pending_cards[material]
+        return self._saved_cards.get(material)
+
+    def is_raw(self, material: str) -> bool:
+        card = self.card_of(material)
+        return card is not None and card.kind == "raw"
+
+    def raw_materials(self) -> list[str]:
+        return [m for m, _md in self._rows if self.is_raw(m)]
+
+    def apply_card(self, material: str, card: CardInfo | None) -> None:
+        """[적용](카드) 또는 [직접 입력으로](None): 표만 바꾼다(PKG 미저장). 카드를 적용하면 그 행의 이전 편집을 버리고
+        카드 값으로 채운다(카드에 없는 칸은 비움). 저장 전 적용한 카드를 풀면 저장본 값으로 돌아가고, 저장된 연결을 풀면
+        지금 칸 값을 그대로 둔다."""
+        before = self.card_of(material)
+        if card is not None or (before is not None and material in self._pending_cards):
+            self._reset.add(material)
+        if card is None and material not in self._saved_cards:
+            self._pending_cards.pop(material, None)
+        else:
+            self._pending_cards[material] = card
+        self.set_rows(self._input_rows, self._baseline)
+        self._user_edit()
+
+    def link_changes(self) -> dict[str, CardInfo | None]:
+        """[PKG 저장] 때 프로젝트에 반영할 연결 변경 {재료 키: 카드(적용) | None(해제)} — 표에 있는 재료만."""
+        mats = set(self.materials())
+        return {m: c for m, c in self._pending_cards.items()
+                if m in mats and (c is not None or m in self._saved_cards)}
+
+    def card_ids(self) -> set[str]:
+        """표가 아는 카드(저장된 연결 + 저장 전 [적용])의 card_id."""
+        return {c.card_id for c in (*self._saved_cards.values(), *self._pending_cards.values()) if c is not None}
+
+    def rename_cards(self, names: Mapping[str, str]) -> bool:
+        """라이브러리에서 이름이 바뀐 카드 {card_id: 새 이름}: 카드 요약 이름과 재료카드 칸 글만 바꾼다(값·저장 전 적용·
+        편집·미저장 상태는 그대로). 바뀐 것이 있으면 True."""
+        def renamed(c: CardInfo | None) -> CardInfo | None:
+            new = names.get(c.card_id) if c is not None else None
+            return replace(c, name=new) if c is not None and new and new != c.name else c
+        changed = False
+        for cards in (self._saved_cards, self._pending_cards):
+            for mat, card in list(cards.items()):
+                new = renamed(card)
+                if new is not card:
+                    cards[mat] = new
+                    changed = True
+        if not changed:
+            return False
+        for r, (mat, mode) in enumerate(self._rows):
+            self._card_cell(r, mat)
+            card = self.card_of(mat)
+            if mode == RAW_MODE and card is not None:
+                self.table.item(r, 2).setToolTip(_raw_tip(card))
+        self._update_card_marks()
+        self._fit_card_column()
+        return True
+
+    def card_text(self, material: str) -> str:
+        """재료카드 칸 글(시험·자동화용): "직접 입력" 또는 "<이름> · 값|원본" (+ " · 수정됨")."""
+        card = self.card_of(material)
+        if card is None:
+            return "직접 입력"
+        return f"{card.name} · {'원본' if card.kind == 'raw' else '값'}" + (
+            " · 수정됨" if self.card_edited(material) else "")
+
+    def card_button(self, material: str) -> QPushButton:
+        return self._card_widgets[material][0]
+
+    def raw_text(self, material: str) -> str:
+        """원본 카드 행의 잠긴 값 칸 글."""
+        r = self._row_of(material)
+        return self.table.item(r, 2).text()
+
+    def _row_of(self, material: str) -> int:
+        return next(i for i, (m, _md) in enumerate(self._rows) if m == material)
+
+    def _card_cell_clicked(self, r: int) -> None:
+        if 0 <= r < len(self._rows):
+            self.card_clicked.emit(self._rows[r][0])
+
+    def _row_numbers(self, r: int) -> dict[str, float] | None:
+        """행의 채운 칸 값(내부 단위, 고치지 않은 카드 칸은 정확한 값). 숫자가 아니면 None."""
+        _mat, mode = self._rows[r]
+        out: dict[str, float] = {}
+        for k, (p, _h, scale) in enumerate(COLUMNS):
+            it = self.table.item(r, 2 + k)
+            text = it.text().strip() if it is not None else ""
+            if not text or not applicable(mode, p):
+                continue
+            if it.data(EXACT_TEXT_ROLE) == text:
+                out[p] = float(it.data(EXACT_VALUE_ROLE))
+                continue
+            try:
+                out[p] = float(text) / scale
+            except ValueError:
+                return None
+        return out
+
+    def card_edited(self, material: str) -> bool:
+        """값 카드 행의 지금 값이 카드 값과 다른가(상대 1e-9, 칸 집합 같음)."""
+        card = self.card_of(material)
+        if card is None or card.kind != "value" or material not in self.materials():
+            return False
+        r = self._row_of(material)
+        mode = self._rows[r][1]
+        cur = self._row_numbers(r)
+        want = {k: v for k, v in card.values if k in PARAMS and applicable(mode, k)}
+        return cur is None or not values_match(want, cur)
+
+    def _card_cell(self, r: int, mat: str) -> None:
+        """재료카드 칸: [<카드 이름> ▸ | 직접 입력 ▸] + 값/원본 칩 + 수정됨(주황)."""
+        card = self.card_of(mat)
+        it = QTableWidgetItem("")
+        it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        self.table.setItem(r, C_CARD, it)
+        box = QWidget()
+        lay = QHBoxLayout(box)
+        lay.setContentsMargins(4, 2, 4, 2)
+        lay.setSpacing(6)
+        btn = QPushButton(f"{card.name if card is not None else '직접 입력'} ▸")
+        btn.setStyleSheet("QPushButton{padding:1px 8px;min-height:0px;font-weight:500;}")
+        btn.setToolTip("재료카드를 고르거나 직접 입력으로 돌립니다." if card is None else
+                       f"{card.name} · {card.label} · {card.keyword}\n눌러서 다른 카드를 고르거나 직접 입력으로 돌립니다.")
+        btn.clicked.connect(lambda _c=False, m=mat: self.card_clicked.emit(m))
+        chip = QLabel("" if card is None else ("원본" if card.kind == "raw" else "값"))
+        chip.setStyleSheet("padding:0px 8px;")
+        set_chip(chip, "raw" if card is not None and card.kind == "raw" else "value")
+        chip.setVisible(card is not None)
+        mark = QLabel("수정됨")
+        theme.set_tone(mark, "warning")
+        mark.setToolTip("카드 값과 다릅니다(같게 되돌리면 사라집니다). 저장하면 이 프로젝트 값으로 씁니다.")
+        mark.setVisible(False)
+        lay.addWidget(btn)
+        lay.addWidget(chip)
+        lay.addWidget(mark)
+        lay.addStretch(1)
+        self.table.setCellWidget(r, C_CARD, box)
+        self._card_widgets[mat] = (btn, chip, mark)
+
+    def _update_card_marks(self) -> None:
+        for mat, (_b, _c, mark) in self._card_widgets.items():
+            mark.setVisible(self.card_edited(mat))
+
+    def _fit_card_column(self) -> None:
+        """재료카드 열 폭 = 가장 넓은 칸(버튼 + 칩 + 값 카드면 '수정됨' 자리까지 — 고칠 때 폭이 튀지 않게)."""
+        w = 0
+        for mat, (btn, chip, mark) in self._card_widgets.items():
+            parts = [btn] + ([chip] if not chip.isHidden() else [])
+            card = self.card_of(mat)
+            if card is not None and card.kind == "value":
+                parts.append(mark)
+            for p in parts:
+                p.ensurePolished()
+            w = max(w, sum(p.sizeHint().width() for p in parts) + 6 * (len(parts) - 1) + 8)
+        hh = self.table.horizontalHeader()
+        hh.resizeSection(C_CARD, max(w + 12, hh.fontMetrics().horizontalAdvance("재료카드") + 28, 110))
 
     def _user_edit(self) -> None:
         self._dirty = True
         self.edited.emit()
 
+    def _row_mode(self, material: str, layer_mode: str) -> str:
+        """행의 유효 모드: 원본 카드 = "card"(값 칸 잠금), 값 카드 = 카드 mode, 연결 없음 = 층 표 모델."""
+        card = self.card_of(material)
+        if card is None:
+            return layer_mode
+        return RAW_MODE if card.kind == "raw" else card.mode
+
     def set_rows(self, rows: Sequence[tuple[str, str]], baseline: Mapping[str, float]) -> None:
-        """rows: (재료 키, 모델). 표에서 이미 고친 값은 유지하고, 새 행·새로 쓰는 칸만 기준값 → 기본값으로 채운다."""
-        prev = self._current_text()
+        """rows: (재료 키, 모델). 표에서 이미 고친 값은 유지하고, 새 행·새로 쓰는 칸만 기준값 → 기본값으로 채운다.
+        카드 연결 행: 저장 전 적용한 값 카드는 카드 값(카드에 없는 칸은 비움), 저장된 연결은 기준값(기본값 없음),
+        원본 카드는 값 칸 잠금."""
+        prev = {k: v for k, v in self._current_text().items() if k[0] not in self._reset}
+        self._reset.clear()
+        self._input_rows = [(m, md) for m, md in rows]
+        self._baseline = dict(baseline)
         self._loading = True
         try:
+            self.table.clearSpans()
             self.table.setRowCount(0)
-            self._rows = [(m, md) for m, md in rows]
+            self._card_widgets.clear()
+            self._rows = [(m, self._row_mode(m, md)) for m, md in rows]
             for r, (mat, mode) in enumerate(self._rows):
                 self.table.insertRow(r)
-                for c, text in ((0, mat), (1, MODE_NAMES.get(mode, mode))):
+                card = self.card_of(mat)
+                model = "원본 카드" if mode == RAW_MODE else MODE_NAMES.get(mode, mode)
+                for c, text in ((0, mat), (1, model)):
                     it = QTableWidgetItem(text)
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                    if c == 1 and card is not None:
+                        it.setToolTip(CARD_MODE_TIP)
                     self.table.setItem(r, c, it)
+                self._card_cell(r, mat)
+                if mode == RAW_MODE:
+                    self._fill_raw_row(r, card)  # type: ignore[arg-type]
+                    continue
+                pending = card is not None and mat in self._pending_cards
+                card_vals = dict(card.values) if card is not None else {}
                 dflt = default_props(mat)
                 for k, (p, _h, scale) in enumerate(COLUMNS):
                     it = QTableWidgetItem("")
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                     key = f"{mat}.{p}"
                     old = prev.get((mat, p))
+                    exact: float | None = None
                     if not applicable(mode, p):
                         it.setFlags(it.flags() & ~Qt.ItemIsEditable & ~Qt.ItemIsEnabled)
                         it.setBackground(QBrush(QColor("#EEF0F3")))
                         it.setToolTip(f"{MODE_NAMES.get(mode, mode)} 모델은 이 값을 쓰지 않습니다.")
                     elif old is not None and old[1]:        # 이번 화면에서 사용자가 고친 값
                         it.setText(old[0])
+                    elif pending:                           # 저장 전 적용한 값 카드: 카드 값(없는 칸은 비움)
+                        if p in card_vals:
+                            exact = float(card_vals[p])
                     elif key in baseline:
                         it.setText(f"{baseline[key] * scale:g}")
-                    elif _shown_default(mode, p) and p in dflt:
+                        if card is not None:
+                            exact = float(baseline[key])
+                    elif card is None and _shown_default(mode, p) and p in dflt:
                         it.setText(f"{dflt[p] * scale:g}")
                         self._mark_default(it)
+                    if exact is not None:
+                        it.setText(f"{exact * scale:g}")
+                        it.setData(EXACT_TEXT_ROLE, it.text())
+                        it.setData(EXACT_VALUE_ROLE, exact)
+                        it.setData(Qt.UserRole, "card")
                     if required(mode, p) and applicable(mode, p):
                         it.setToolTip((it.toolTip() + " " if it.toolTip() else "") + "필수 값")
                     self.table.setItem(r, 2 + k, it)
         finally:
             self._loading = False
+        self._update_card_marks()
+        self._fit_card_column()
         self.refresh_bounds()
+
+    def _fill_raw_row(self, r: int, card: CardInfo) -> None:
+        """원본 카드 행: 값 칸을 잠그고 한 칸으로 합쳐 "카드 원본 사용 · <키워드>"를 보인다."""
+        for k in range(len(COLUMNS)):
+            it = QTableWidgetItem("")
+            it.setFlags(it.flags() & ~Qt.ItemIsEditable & ~Qt.ItemIsEnabled)
+            it.setBackground(QBrush(QColor(RAW_BG)))
+            it.setData(Qt.UserRole, "raw")
+            self.table.setItem(r, 2 + k, it)
+        first = self.table.item(r, 2)
+        first.setText(f"카드 원본 사용 · {short_keyword(card.keyword)} (값 칸 잠금)")
+        first.setToolTip(_raw_tip(card))
+        self.table.setSpan(r, 2, 1, len(COLUMNS))
 
     @staticmethod
     def _mark_default(it: QTableWidgetItem) -> None:
@@ -268,7 +524,7 @@ class MaterialTable(QWidget):
         it.setToolTip("기본값: 확인 후 고치세요. [PKG 저장] 때 기준값으로 저장됩니다.")
 
     def _edited(self, it: QTableWidgetItem) -> None:
-        if self._loading or it.column() < 2:
+        if self._loading or it.column() < 2 or it.column() >= C_CARD:
             return
         self._loading = True
         try:
@@ -281,6 +537,7 @@ class MaterialTable(QWidget):
         finally:
             self._loading = False
         self.refresh_bounds()                           # 초기값을 고치면 자동 범위가 따라 바뀐다(다른 표라 바로 갱신)
+        self._update_card_marks()                       # 값 카드 행: 카드 값과 다르면 "수정됨"
         self._user_edit()
 
     def _current_text(self) -> dict[tuple[str, str], tuple[str, bool]]:
@@ -311,6 +568,8 @@ class MaterialTable(QWidget):
         clear: list[str] = []
         errs: list[str] = []
         for r, (mat, mode) in enumerate(self._rows):
+            if mode == RAW_MODE:
+                continue                # 원본 카드 행: 값을 쓰지 않는다(값 쓰기 거부 규칙)
             has_erosion = False
             filled = {p for k, (p, _h, _s) in enumerate(COLUMNS)
                       if self.table.item(r, 2 + k) is not None and self.table.item(r, 2 + k).text().strip()
@@ -330,7 +589,7 @@ class MaterialTable(QWidget):
                         clear.append(key)
                     continue
                 try:
-                    v = float(text) / scale
+                    v = float(it.data(EXACT_VALUE_ROLE)) if it.data(EXACT_TEXT_ROLE) == text else float(text) / scale
                 except ValueError:
                     errs.append(f"{mat} {h.split(' [')[0]}: 숫자가 아닙니다({text})")
                     continue
@@ -360,8 +619,8 @@ class MaterialTable(QWidget):
         out: dict[str, tuple[ParameterSpec, KeyBounds]] = {}
         self._derived: dict[str, str] = {}
         for r, (mat, mode) in enumerate(self._rows):
-            if mode == "elastic":
-                continue                                   # 탄성 모드 재료는 탐색하지 않는다
+            if mode in ("elastic", RAW_MODE):
+                continue                                   # 탄성 모드·원본 카드 재료는 탐색하지 않는다
             for p in PARAMS:
                 spec = self._specs.get(p)
                 if spec is None or spec.role == "fixed" or not applicable(mode, p):
@@ -381,6 +640,7 @@ class MaterialTable(QWidget):
         kb = self.key_bounds()
         self._loading = True
         try:
+            self.bounds.clearSpans()
             self.bounds.setRowCount(0)
             self._bound_keys = list(kb)
             for r, (key, (spec, b)) in enumerate(kb.items()):
@@ -418,6 +678,16 @@ class MaterialTable(QWidget):
                         it.setToolTip(f"최적화가 절대 넘지 않는 {side}(선택). 비우면 모델 한계 {model:g}. "
                                       "자동 범위도 이 값으로 자릅니다.")
                     self.bounds.setItem(r, c, it)
+            for mat in self.raw_materials():               # 원본 카드 재료: 행 대신 회색 한 줄
+                r = self.bounds.rowCount()
+                self.bounds.insertRow(r)
+                for c, text in ((0, f"{mat}.*"), (1, "— 원본 카드 고정: 탐색 대상 아님(최적화 피팅 키에서도 회색)")):
+                    it = QTableWidgetItem(text)
+                    it.setFlags(Qt.NoItemFlags)
+                    it.setForeground(QBrush(QColor(theme.TEXT_FAINT)))
+                    it.setData(Qt.UserRole, "raw")
+                    self.bounds.setItem(r, c, it)
+                self.bounds.setSpan(r, 1, 1, self.bounds.columnCount() - 1)
         finally:
             self._loading = False
 
@@ -494,3 +764,8 @@ class MaterialTable(QWidget):
 
     def materials(self) -> list[str]:
         return [m for m, _md in self._rows]
+
+    def bound_row_texts(self) -> list[str]:
+        """탐색 범위 표 행의 글(칸을 ' | '로 이음, 시험·자동화용)."""
+        return [" | ".join(self.bounds.item(r, c).text() for c in range(self.bounds.columnCount())
+                           if self.bounds.item(r, c) is not None) for r in range(self.bounds.rowCount())]
