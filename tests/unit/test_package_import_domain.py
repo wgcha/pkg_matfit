@@ -84,12 +84,53 @@ def test_auto_mount_when_minus_z_empty():
     rot = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], dtype=float)
     mesh = dataclasses.replace(r.mesh, nodes=r.mesh.nodes @ rot.T)
     det = pi.detect_mount(mesh)
-    assert det.candidate("-z").n_segments > 0                          # 옆면이 −z가 됨 → 여전히 −z 우선
+    assert det.candidate("-z").n_segments > 0                          # 옆면이 −z가 되지만
+    assert det.auto == "+y"                                             # 두께 축(y)의 솔더볼 쪽 면이 자동
     tilted = dataclasses.replace(r.mesh, nodes=r.mesh.nodes @ np.array(
         [[1, 0, 0], [0, np.cos(0.3), -np.sin(0.3)], [0, np.sin(0.3), np.cos(0.3)]]).T)
     det2 = pi.detect_mount(tilted)
     assert det2.candidate("-z").n_segments == 0
     assert det2.auto in ("-x", "+x")                                    # 기울지 않은 x 옆면만 남음
+
+
+@pytest.mark.parametrize("bottom", ["-z", "+z", "-x", "+x", "-y", "+y"])
+def test_auto_mount_follows_thickness_axis(bottom):
+    """두께 방향이 z가 아닌 모델(충격 축 x 시험기 모델에서 잘라 온 패키지 등): 자동 = 두께 축의 솔더볼 쪽 면.
+    예전 규칙(−z 우선)은 옆면을 장착면으로 잡아 높이가 가로 폭(10 mm)이 됐다."""
+    r = read_package(synthetic_package_bytes("a", bottom_face=bottom), f"a{bottom}.k")
+    det = pi.detect_mount(r.mesh)
+    expect = "-z" if bottom == "+z" else bottom           # z 축은 예전 그대로 −z 우선(사내 관례 z 위)
+    assert det.auto == expect
+    fr = pi.local_frame(r.mesh, det.auto, pi.ImportedPlacement())
+    if bottom != "+z":
+        assert (fr.length_mm, fr.width_mm, fr.height_mm) == pytest.approx((10.0, 10.0, 1.35))
+        assert not pi.side_mount_suspect(fr.length_mm, fr.width_mm, fr.height_mm)
+    side = pi.local_frame(r.mesh, "-z" if bottom[1] != "z" else "-x", pi.ImportedPlacement())
+    assert pi.side_mount_suspect(side.length_mm, side.width_mm, side.height_mm)
+
+
+def _flat_box_k(rot) -> bytes:
+    """솔더볼 없는 납작한 상자 하나(10 × 8 × 1 mm, 가상 치수): 두께 축 두 면 면적이 같다."""
+    corners = [(x, y, z) for z in (0.0, 1.0) for (x, y) in ((0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0))]
+    nodes = [tuple(sum(rot[i][j] * c[j] for j in range(3)) + 0.0 for i in range(3)) for c in corners]
+    lines = ["*KEYWORD", "*SECTION_SOLID", f"{1:10d}{1:10d}", "*MAT_ELASTIC",
+             f"{1:10d}{2.0e-9:10.4g}{2.0e4:10.4g}{0.3:10.4g}", "*PART", "box",
+             f"{1:10d}{1:10d}{1:10d}", "*NODE"]
+    lines += [f"{i + 1:8d}{x:16.6f}{y:16.6f}{z:16.6f}" for i, (x, y, z) in enumerate(nodes)]
+    lines += ["*ELEMENT_SOLID", f"{1:8d}{1:8d}" + "".join(f"{n:8d}" for n in range(1, 9)), "*END"]
+    return ("\n".join(lines) + "\n").encode()
+
+
+@pytest.mark.parametrize("rot, face", [
+    (((0, 0, 1), (0, 1, 0), (-1, 0, 0)), "-x"), (((0, 0, -1), (0, 1, 0), (1, 0, 0)), "-x"),
+    (((1, 0, 0), (0, 0, 1), (0, -1, 0)), "-y"),
+])
+def test_auto_mount_similar_faces_picks_minus(rot, face):
+    """두께 축 두 면 면적이 비슷하면(솔더볼 없음) − 방향."""
+    r = read_package(_flat_box_k(rot), "box.k")
+    det = pi.detect_mount(r.mesh)
+    assert det.auto == face
+    assert pi.local_frame(r.mesh, det.auto, pi.ImportedPlacement()).height_mm == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("face, rot, L, W, H", [

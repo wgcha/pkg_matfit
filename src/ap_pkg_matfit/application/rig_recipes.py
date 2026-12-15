@@ -36,7 +36,9 @@ from ap_pkg_matfit.domain.tests import MetricProfile, TestSetup
 from ._codec import decode
 from .evaluations import BuiltModel, ModelBuilder, _mid_card_context, mesh_invalid
 from .ports import CardContext, ProjectFiles, RigKeywordIO, _cached_mesh_fingerprint
-from .recipe_links import CompileScope, LinkEnv, LinkTarget, RecipeLink, link_targets, side_name
+from .recipe_links import (
+    CompileScope, LinkEnv, LinkTarget, RecipeLink, link_targets, plan_package_message, side_name,
+)
 from .rig_service import RigRecord, RigService, rig_json_path
 
 if TYPE_CHECKING:   # project_service가 이 모듈을 실행 시 쓰지 않게(연결은 recipe_links 경유)
@@ -206,6 +208,9 @@ class RigRecipeLink(RecipeLink):
     def load(self, files: ProjectFiles, recipe_id: str, recipe_hash: str) -> RigRecipe:
         return load_recipe(files, recipe_id, recipe_hash)
 
+    def package_of(self, snapshot: Any) -> str | None:
+        return snapshot.package.package_id if snapshot is not None else None
+
     def snapshot_file(self, recipe_id: str, recipe_hash: str) -> str:
         return f"{snapshot_dir(recipe_id, recipe_hash)}/recipe.json"
 
@@ -266,8 +271,11 @@ class RigRecipeLink(RecipeLink):
             bad(rpath, f"케이스 {c.case_id}: 확정 시험 레시피를 쓸 수 없다: {e.message}", code)
             return None
         if package is not None and package_geometry_hash(package) != r.package_geometry_hash:
-            bad(rpath, f"케이스 {c.case_id}: 패키지 {package.package_id} 형상이 시험 레시피 {r.recipe_id} "
-                       f"확정 때와 다르다(레시피 재확정 필요)")
+            if r.package.package_id != package.package_id:     # 다른 PKG를 가리킨다(이슈 76): 재확정이 아니다
+                bad(rpath, plan_package_message(c.case_id, r.recipe_id, r.package.package_id, package.package_id))
+            else:
+                bad(rpath, f"케이스 {c.case_id}: 패키지 {package.package_id} 형상이 시험 레시피 {r.recipe_id} "
+                           f"확정 때와 다르다(레시피 재확정 필요)")
         why = rig_config_change(self.rig_config(scope.env, r.rig.rig_id), r.rig)   # 서비스 없으면 None
         if why is not None:
             bad(rpath, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 재확정 필요")
