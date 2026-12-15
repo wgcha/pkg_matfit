@@ -19,8 +19,10 @@
   09  최근·고정 프로젝트: 09a 1번 탭 카드(고정 2·최근 3·없는 경로 1)
   10  솔버 실행 프로필: 10a 목록(내장 3 + 등록 2), 10b 등록 대화상자(배치 선택 + 명령 미리보기)
   11  가져온 패키지(합성 .k, 가상 치수): 11a 파트·재료 연결 + 장착면, 11b CHIT 미리보기, 11c 설계안별 패키지 비교
+  31  다단 블록(복합재, 1280×720): 31a PKG 탭 블록 표·층 표·미리보기, 31b dx 허용 범위 밖, 31c 미리보기 3D 탭,
+      31d 나란히 3블록, 31e 3점굽힘 블록 단면 + 검사, 31f CHIT 블록 미리보기, 31g 1블록 PKG 탭(지금 화면 그대로)
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
-=pkgimport 이면 11 장면만 만든다(11은 이 값일 때만 만든다).
+=pkgimport 이면 11 장면만, =blocks 이면 31 장면만 만든다(11·31은 이 값일 때만 만든다).
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
 from __future__ import annotations
@@ -176,6 +178,10 @@ def main() -> int:
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "solver":     # 솔버 실행 프로필 장면만
         solver_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "blocks":     # 다단 블록(단계 16 PR C) 장면만
+        blocks_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
 
@@ -641,6 +647,186 @@ def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_w
     auto.panel.stage_combo.setCurrentText("chit_fit")
     auto.panel.refresh_graphics()
     snap(win, "08g_monitor_chit_fit_done", 1.5)
+    win.close()
+
+
+def _korean_matplotlib() -> None:
+    """Windows 밖(리눅스 캡처 환경): matplotlib 기본 dpi 100, 사용자 폰트 폴더의 한글 폰트를 그래프 폰트 앞에 둔다."""
+    import matplotlib
+    from matplotlib import font_manager
+
+    from ap_pkg_matfit.ui import theme
+
+    matplotlib.rcParams["figure.dpi"] = 100
+    if sys.platform.startswith("win"):
+        return
+    names: list[str] = []
+    for f in sorted((Path.home() / ".fonts").glob("*.[ot]tf")):
+        try:
+            font_manager.fontManager.addfont(str(f))
+            name = font_manager.FontProperties(fname=str(f)).get_name()
+        except Exception:  # noqa: BLE001 - 읽지 못하는 폰트 파일은 건너뛴다
+            continue
+        if name not in names and any(k in name for k in ("KR", "CJK", "Gothic", "Nanum")):
+            names.append(name)
+    theme.MPL_FONT_CANDIDATES = tuple(names) + tuple(theme.MPL_FONT_CANDIDATES)
+
+
+def _show_checks(qapp: QApplication, mp, panel, labels: tuple[str, ...], check_h: int = 250) -> None:  # noqa: ANN001
+    """1280×720 한 화면에 미리보기 그림과 메쉬 검사(요약·경고 줄·블록 검사 행)가 함께 보이게: 오른쪽 위아래 나눔을
+    검사 카드 `check_h`로 옮기고(사용자가 나눔 막대를 끄는 것과 같다), 검사 표를 블록 검사 행까지 내리고, 페이지를
+    검사 카드 아래 끝까지 내린다."""
+    from PySide6.QtWidgets import QAbstractItemView, QSplitter
+
+    scroll = mp.parentWidget().parentWidget()
+    t = panel.check_table
+    card = t.parentWidget()
+    right = card.parentWidget()
+    if isinstance(right, QSplitter):
+        total = sum(right.sizes())
+        right.setSizes([total - check_h, check_h])
+        settle(qapp, 0.3)
+    rows = [r for r in range(t.rowCount()) if t.item(r, 0) is not None and t.item(r, 0).text() in labels]
+    if rows:
+        t.scrollToItem(t.item(rows[-1], 0), QAbstractItemView.PositionAtBottom)
+    bottom = card.mapTo(mp, card.rect().bottomLeft()).y()
+    scroll.verticalScrollBar().setValue(max(0, bottom + 12 - scroll.viewport().height()))
+    settle(qapp, 0.3)
+
+
+# 31 장면 PKG(예시 치수·물성): 블록 1 = 바닥 기준 20×20, 블록 2 = 그 윗면 10×10(dx 3, dy −2)
+_SUB_DAF = {"sub.rho": 1.9e-9, "sub.nu": 0.28, "sub.static_e": 2.4e4,
+            "daf.rho": 1.2e-9, "daf.nu": 0.35, "daf.static_e": 1.5e3}
+
+
+def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """31 다단 블록(복합재): PKG 탭 블록 화면과 시험 패널 블록 표시(1280×720, Mock 데모 프로젝트)."""
+    from ap_pkg_matfit.application import project_templates as pt
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+    from ap_pkg_matfit.domain.geometry import Block, Layer, PackageSpec
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from ap_pkg_matfit.ui.pages.model_editors import C_DX
+    from tests.fixtures.chit_project import make_chit_project
+    from tests.fixtures.make_project import FakeClock, Sleeper
+
+    size = (1280, 720)
+    _korean_matplotlib()
+
+    def window(a) -> MainWindow:  # noqa: ANN001
+        w = MainWindow(a, poll_interval_ms=50)
+        w.resize(*size)
+        w.show()
+        return w
+
+    def snap(w, name: str, sec: float = 0.8) -> None:  # noqa: ANN001
+        settle(qapp, sec)
+        w.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    def pkg_page(w):  # noqa: ANN001, ANN202
+        mp = w.pages["model"]
+        w.tabs.setCurrentWidget(mp)
+        mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
+        return mp
+
+    # 31g 1블록(데모 프로젝트 그대로): 새 줄 "복합재(블록) 수 = 1"만 보이고 나머지는 지금 화면
+    app = make_project(WORK / "blocks_one", budgets=(6, 4)).app()
+    win = window(app)
+    mp = pkg_page(win)
+    snap(win, "31g_pkg_single_block_unchanged", 1.0)
+    win.close()
+
+    # 31a 블록 2개(목업 30a 예시): 블록 표에서 블록 2를 고르면 아래 층 표가 블록 2의 층
+    app = make_project(WORK / "blocks_two", budgets=(6, 4)).app()
+    ps = app.project_service
+    ps.update_baseline(_SUB_DAF)
+    two = PackageSpec("pkg_a", 20.0, 20.0, (
+        Layer("b1_sub", 0.3, "sub"), Layer("b1_mold", 0.2, "emc"),
+        Layer("b2_daf", 0.05, "daf", block=1), Layer("b2_die", 0.15, "die", block=1),
+        Layer("b2_mold", 0.3, "emc", block=1)),
+        blocks=(Block("base", 20.0, 20.0), Block("top", 10.0, 10.0, 0, 3.0, -2.0)))
+    ps.update_package(two)
+    win = window(app)
+    mp = pkg_page(win)
+    ed = mp.package_editor
+    ed.select_block(1)
+    ed.block_table.setCurrentCell(1, 1)
+    snap(win, "31a_pkg_blocks_tab", 1.2)
+    # 31b dx 6.5: 허용 ±5 밖 → dx 칸 빨강·허용 범위 글·[PKG 저장] 꺼짐·배치 검사 칩 ✕·평면도 넘침 빗금
+    ed.set_block_cell(1, "offset_x_mm", "6.5")
+    ed.block_table.setCurrentCell(1, C_DX)
+    snap(win, "31b_offset_out_of_range", 1.2)
+    # 31c 미리보기 3D 탭(두께 과장)
+    ed.set_block_cell(1, "offset_x_mm", "3")
+    mp.pkg_preview.tabs.setCurrentIndex(1)
+    snap(win, "31c_pkg_preview_3d", 1.2)
+    mp.pkg_preview.tabs.setCurrentIndex(0)
+    # 31d 나란히 3블록(목업 30d 나): 블록 2·3 모두 블록 1 윗면, 블록 3을 고름
+    three = PackageSpec("pkg_a", 20.0, 20.0, (
+        Layer("b1_sub", 0.3, "sub"), Layer("b1_mold", 0.2, "emc"),
+        Layer("b2_daf", 0.05, "daf", block=1), Layer("b2_die", 0.15, "die", block=1),
+        Layer("b2_mold", 0.3, "emc", block=1),
+        Layer("b3_die", 0.15, "die", block=2), Layer("b3_mold", 0.25, "emc", block=2)),
+        blocks=(Block("base", 20.0, 20.0), Block("chip_a", 8.0, 8.0, 0, -4.5, 4.5),
+                Block("chip_b", 7.0, 7.0, 0, 5.0, -5.0)))
+    print("31c 뒤 PKG 저장:", mp.save_package(), mp.pkg_message.text())
+    ps.update_package(three)
+    mp.reload_project()
+    ed.select_block(2)
+    ed.block_table.setCurrentCell(2, 1)
+    snap(win, "31d_side_by_side_3blocks", 1.2)
+    win.close()
+
+    # 31e 3점굽힘 블록 PKG [미리보기]: 블록 단면(TIED 빨간 점선) + 검사 "블록 TIED 면"·"면내 최소 요소 폭" + 경고 줄
+    bend_pkg = PackageSpec("pkg_a", 14.0, 4.0, (
+        Layer("b1_sub", 0.2, "die"), Layer("b1_mold", 0.2, "emc"),
+        Layer("b2_die", 0.1, "die", block=1), Layer("b2_mold", 0.2, "emc", block=1)),
+        blocks=(Block("base", 14.0, 4.0), Block("top", 6.0, 2.0, 0, 0.5, 0.5)))
+    bapp = build_app(WORK / "blocks_bend", "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(),
+                                                                     launch_worker=False))
+    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test")
+    bapp.project_service.update_package(bend_pkg)
+    win = window(bapp)
+    mp = pkg_page(win)
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    bend = mp.bend
+    print("굽힘 미리보기:", bend.apply_and_generate(), bend.message.text())
+    t = threading.Thread(target=bapp.worker.run_once, daemon=True)
+    t.start()
+    t.join(300)
+    pump(qapp, lambda: bool(bend._summaries), 120)                 # noqa: SLF001
+    settle(qapp, 0.5)
+    bend.view_tabs.setCurrentIndex(1)                              # 단면 탭(블록 경로)
+    settle(qapp, 0.5)
+    _show_checks(qapp, mp, bend, ("블록 TIED 면", "면내 최소 요소 폭"))
+    bend.view_tabs.grab().save(str(WORK / "31e_section_only.png"))
+    snap(win, "31e_bend_block_section_checks", 1.4)
+    win.close()
+
+    # 31f CHIT 블록(전면 압축, 팁 축이 윗 블록 밖): 3D 미리보기 + 블록 검사 라벨 + 모서리 경고
+    fx = make_chit_project(WORK / "blocks_chit", budget=6, datasets=False)
+    capp = fx.app()
+    capp.project_service.update_package(PackageSpec("pkg_pop", 14.0, 14.0, (
+        Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc"),
+        Layer("top_die", 0.1, "die", block=1), Layer("top_emc", 0.2, "emc", block=1)),
+        blocks=(Block("base", 14.0, 14.0), Block("top", 6.0, 6.0, 0, 1.0, -0.5))))
+    win = window(capp)
+    mp = pkg_page(win)
+    mp.sub_tabs.setCurrentIndex(mp.impact_tab_index)
+    ch = mp.chit
+    ch.show_tab("jig")
+    ch.set_load("compression", "front")
+    ch.new_draft("blk_front")
+    ch.set_value("tip.offset_a_mm", 5.0)
+    ch.generate()
+    pump(qapp, lambda: not ch.busy, 180)
+    settle(qapp, 0.5)
+    ch.viewer.rig_check.setChecked(False)                          # 생성 파트(PCB·블록 PKG·팁)만 확대 + 분해 보기
+    ch.viewer.focus_check.setChecked(True)
+    ch.viewer.explode_check.setChecked(True)
+    settle(qapp, 0.5)
+    _show_checks(qapp, mp, ch, ("블록 TIED 면", "면내 최소 요소 폭"))
+    snap(win, "31f_chit_block_preview", 1.4)
     win.close()
 
 

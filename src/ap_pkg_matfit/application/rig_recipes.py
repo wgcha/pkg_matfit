@@ -92,6 +92,7 @@ class ChitPreview:
     rig_scene: RigScene
     ok: bool
     rig_parts: tuple[RigPart, ...] = ()      # 검사에 쓴 fixed 시험기 파트(실패 진단용)
+    warnings: tuple[Issue, ...] = ()         # 검사 실패가 아닌 형상 경고(`chit_warnings`: 블록 모서리 먼저 닿음)
 
 
 @dataclass(frozen=True, slots=True)
@@ -502,7 +503,8 @@ class RigRecipeService:
         else:
             mesh, ids = mesh_chit(asm, draft.chit.mesh, draft.ids, rec.model.id_use, fixed, package=pkg)
         scene = self._rigs.scene(rec.model.rig_id)
-        return ChitPreview(draft, asm, mesh, ids, mesh.checks, scene, bool(mesh.ok), tuple(fixed))
+        return ChitPreview(draft, asm, mesh, ids, mesh.checks, scene, bool(mesh.ok), tuple(fixed),
+                           chit_warnings(draft.chit, pkg))
 
     def confirm(self, recipe_id: str) -> RigRecipe:
         """초안 → 불변 스냅샷. 검사 실패 → MESH_INVALID(issues). 같은 해시 폴더가 있으면 쓰지 않고 그것을 반환."""
