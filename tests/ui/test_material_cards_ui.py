@@ -1,5 +1,6 @@
 """단계 18 L2 재료카드 화면(계약 stage18-material-cards.md §9.5): 1. 환경 › 재료카드 라이브러리, 가져오기 창,
-2. 모델 › PKG 재료 표 '재료카드' 칸(값/원본 카드 적용·저장·해제·수정됨), 6번 '설계안 비교 카드' 이름. 합성 카드만."""
+2. 모델 › PKG 재료 표 '재료카드' 칸(값/원본 카드 적용·저장·해제·수정됨, 고르기 창은 할당만 + [라이브러리 열기]),
+6번 '설계안 비교 카드' 이름. 합성 카드만."""
 from __future__ import annotations
 
 import dataclasses
@@ -8,11 +9,11 @@ import json
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView, QDialog
+from PySide6.QtWidgets import QAbstractItemView, QDialog, QPushButton
 
 from ap_pkg_matfit.domain.geometry import Block, Layer, PackageSpec
-from ap_pkg_matfit.ui.pages.material_cards_page import (OTHER_UNIT_TEXT, RAW_PICK_NOTE, CardImportDialog, CardInfo,
-                                                        CardPickDialog)
+from ap_pkg_matfit.ui.pages.material_cards_page import (OTHER_UNIT_TEXT, PICK_EMPTY_TEXT, RAW_PICK_NOTE,
+                                                        CardImportDialog, CardInfo, CardPickDialog)
 from ap_pkg_matfit.ui.pages.material_table import C_CARD, CARD_MODE_TIP, PARAMS, RHO_SCALE
 from ap_pkg_matfit.ui.pages.model_editors import PackageEditor
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
@@ -397,28 +398,80 @@ def test_save_stops_when_card_apply_fails(make_window, project, tmp_path):
     assert mt.card_text("die") == "elastic_a · 값"                       # 표의 적용은 남는다(다시 고르면 됨)
 
 
-def test_pick_dialog_lists_visible_cards_search_and_import(project, tmp_path):
+def test_pick_dialog_lists_visible_cards_and_search_no_import(project, tmp_path):
+    """고르기 창은 할당만: 가져오기 버튼·경로가 없고(관리는 1. 환경 한 곳, B안) 빈 목록은 [라이브러리 열기]를 가리킨다."""
     app = project.app()
     lib = app.material_cards
+    empty = CardPickDialog(lib, "emc")
+    assert empty.rows == [] and empty.table.placeholder == PICK_EMPTY_TEXT and "[라이브러리 열기]" in PICK_EMPTY_TEXT
     (a,) = lib.commit(_src(tmp_path, ELASTIC_A, "a.k"))
     (b,) = lib.commit(_src(tmp_path, CURVE_E, "e.k"))
+    (c,) = lib.commit(_src(tmp_path, ERODING_C, "c.k"))
     lib.hide(a.card_id)
     dlg = CardPickDialog(lib, "emc")
-    assert [e.card_id for e in dlg.rows] == [b.card_id]                     # 숨긴 카드 제외
+    texts = [btn.text() for btn in dlg.findChildren(QPushButton)]
+    assert sorted(texts) == sorted(["라이브러리 열기", "직접 입력으로", "취소", "적용"])
+    assert not hasattr(dlg, "import_btn") and not hasattr(dlg, "import_file")
+    assert dlg.library_btn.isEnabled()
+    assert {e.card_id for e in dlg.rows} == {b.card_id, c.card_id}         # 숨긴 카드 제외
     assert not dlg.apply_btn.isEnabled() and not dlg.clear_btn.isEnabled()
     assert dlg.select(b.card_id) and dlg.apply_btn.isEnabled()
     assert RAW_PICK_NOTE in dlg.desc.text() and "emc" in dlg.desc.text()
     dlg.search_edit.setText("zzz")
     assert dlg.rows == []
-    dlg.search_edit.setText("")
-    dlg.run_dialog = lambda d: d.do_import()
-    assert dlg.import_file(str(_src(tmp_path, ERODING_C, "c.k")))
-    assert dlg.selected().source_mid == 103 and len(dlg.rows) == 2         # 가져온 뒤 목록 갱신 + 새 항목 고름
+    dlg.search_edit.setText("eroding")
+    assert [e.card_id for e in dlg.rows] == [c.card_id]
+    assert dlg.select(c.card_id)
     assert dlg.choose_apply() and dlg.action == "apply" and dlg.choice.source_mid == 103
     linked = CardPickDialog(lib, "emc", b.card_id)
     assert linked.selected().card_id == b.card_id and linked.clear_btn.isEnabled()
     linked.choose_clear()
     assert linked.action == "clear" and linked.choice is None
+
+
+def test_pick_dialog_library_button_opens_env_library_keeps_edits(make_window, project, tmp_path, pump):
+    """[라이브러리 열기]: 아무것도 적용하지 않고 닫힌 뒤 창이 1. 환경 › 재료카드 라이브러리로 간다.
+    PKG 표의 저장 전 편집(카드 적용·값)은 그대로다(위젯을 다시 만들지 않음) → 돌아와 저장하면 들어간다."""
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([])
+    (a,) = app.material_cards.commit(_src(tmp_path, ELASTIC_A, "a.k"))
+    (c,) = app.material_cards.commit(_src(tmp_path, ERODING_C, "c.k"))
+    win, mp, mt = _model(make_window, app)
+    env = win.pages["env"]
+    assert env.sub_tabs.currentIndex() != env.cards_tab_index
+    mp.apply_card("die", CardInfo.from_entry(a))                            # 저장 전 카드 적용
+    col = 2 + PARAMS.index("static_e")
+    _type_cell(pump, mt.table, mt.materials().index("emc"), col, "12345")   # 저장 전 값 편집
+    table, btn, editor = mt.table, mt.card_button("emc"), mp.package_editor
+    seen: list[CardPickDialog] = []
+    requested: list[bool] = []
+    mp.card_library_requested.connect(lambda: requested.append(True))
+
+    def run(dlg: CardPickDialog) -> None:
+        seen.append(dlg)
+        assert dlg.select(c.card_id)                                        # 골라 둬도 적용하지 않는다
+        QTest.mouseClick(dlg.library_btn, Qt.LeftButton)
+
+    mp.run_pick = run
+    QTest.mouseClick(btn, Qt.LeftButton)
+    _settle(pump)
+    assert requested == [True]
+    assert seen[0].action == "library" and seen[0].choice is None and seen[0].result() == QDialog.Rejected
+    assert win.tabs.currentWidget() is env and env.sub_tabs.currentIndex() == env.cards_tab_index
+    assert env.material_cards.isVisible() and len(env.material_cards.rows) == 2
+    # 아무것도 적용 안 됨 + 저장 전 편집 유지(같은 위젯)
+    assert mt.card_text("emc") == "직접 입력" and mt.card_text("die") == "elastic_a · 값"
+    assert mt.cell_text("emc", "static_e") == "12345"
+    assert mp.unsaved and mt.dirty and ps.load().material_cards == ()
+    assert mt.table is table and mt.card_button("emc") is btn and mp.package_editor is editor
+    win.tabs.setCurrentWidget(mp)
+    _settle(pump)
+    assert mt.cell_text("emc", "static_e") == "12345" and mt.card_text("die") == "elastic_a · 값" and mp.unsaved
+    assert mp.save_package(), mp.pkg_message.text()
+    m = ps.load()
+    assert m.baseline.get("emc.static_e") == 12345.0 and m.card_link("die").card_id == a.card_id
+    assert m.card_link("emc") is None
 
 
 def test_block_mode_material_mode_for_all_blocks(qapp):

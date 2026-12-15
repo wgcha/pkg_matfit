@@ -339,6 +339,10 @@ class EnvPage(QWidget):
         self.result_label.setText(f"실행 프로필 {profile_id}을(를) 골랐습니다. [환경 점검]으로 확인하세요.")
         theme.set_badge(self.result_label, "info")
 
+    def show_material_cards(self) -> None:
+        """재료카드 라이브러리 하위 탭을 고른다(2. 모델 카드 고르기 창의 [라이브러리 열기])."""
+        self.sub_tabs.setCurrentIndex(self.cards_tab_index)
+
     def refresh_recent(self, select: str | None = None) -> None:
         """고정 → 최근 순으로 다시 채운다. 항목의 실제 경로는 Qt.UserRole, 고정 여부는 PIN_ROLE, 존재 여부는 EXISTS_ROLE."""
         self.recent_list.clear()

@@ -122,6 +122,7 @@ class ModelPage(QWidget):
     run_submitted = Signal(str)
     recipe_confirmed = Signal(str, str)       # 어느 시험 패널이든 시험 레시피를 확정함
     cases_changed = Signal()                  # 어느 시험 패널이든 케이스(하중)를 추가·삭제함 → 3·4단계 목록 갱신
+    card_library_requested = Signal()         # 카드 고르기 창 [라이브러리 열기] → 창이 1. 환경 › 재료카드 라이브러리로
 
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -428,13 +429,15 @@ class ModelPage(QWidget):
                                             if mt.card_of(mat) is not None})
 
     def pick_card(self, material: str) -> None:
-        """재료카드 칸을 눌렀다: 카드 고르기 창(라이브러리 목록·가져오기) → [적용]/[직접 입력으로]."""
+        """재료카드 칸을 눌렀다: 카드 고르기 창(라이브러리 목록에서 할당만) → [적용]/[직접 입력으로].
+        [라이브러리 열기]는 아무것도 바꾸지 않고 `card_library_requested`로 올린다(표 편집은 그대로 남음)."""
         lib = getattr(self._app, "material_cards", None)
         if lib is None:
             say(self.pkg_message, "재료카드 라이브러리를 쓸 수 없습니다(1. 환경 › 재료카드 라이브러리).", "danger")
             return
         cur = self.material_table.card_of(material)
         dlg = CardPickDialog(lib, material, cur.card_id if cur is not None else "", self)
+        dlg.library_requested.connect(self.card_library_requested)
         self.run_pick(dlg)
         if dlg.action == "apply" and dlg.choice is not None:
             self.apply_card(material, CardInfo.from_entry(dlg.choice))

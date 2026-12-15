@@ -140,6 +140,8 @@ class MainWindow(QMainWindow):
         # 2단계 케이스별 하중에서 케이스를 추가·삭제 → 3단계 목록(데이터 할당)·4단계 계획 케이스
         self.pages["model"].cases_changed.connect(lambda: (self.pages["data"].refresh_cases(),
                                                            self.pages["stage"].cases_changed()))
+        # 재료카드 관리는 1. 환경 한 곳: 2단계 카드 고르기 창 [라이브러리 열기] → 그 하위 탭(PKG 편집은 그대로)
+        self.pages["model"].card_library_requested.connect(self.open_card_library)
         self.event_bridge.event_received.connect(self._on_event)
         self.event_bridge.summary_changed.connect(self._on_summary)
         self.event_bridge.poll_failed.connect(lambda m: self.statusBar().showMessage(f"상태 조회 실패(재시도): {m}", 5000))
@@ -205,6 +207,12 @@ class MainWindow(QMainWindow):
         """'4. 최적화 계획'의 [이 계획으로 실행]으로 제출된 실행 → 5번 탭으로 옮겨 그 실행을 보여 준다."""
         self.attach_run(run_id, 0)
         self.tabs.setCurrentWidget(self.pages["monitor"])
+
+    def open_card_library(self) -> None:
+        """1. 환경 › 재료카드 라이브러리로 간다. 페이지를 다시 만들지 않아 다른 탭의 저장 전 편집은 남는다."""
+        env = self.pages["env"]
+        env.show_material_cards()
+        self.tabs.setCurrentWidget(env)
 
     def _on_event(self, ev) -> None:
         for p in self._panels:

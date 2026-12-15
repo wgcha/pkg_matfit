@@ -2,7 +2,8 @@
 
 - `MaterialCardsPanel`: 1. 환경 › 재료카드 라이브러리(§9.1). 전역 목록(검색·종류·숨긴 카드) + 상세(이름·메모·숨기기).
 - `CardImportDialog`: .k 가져오기 미리보기 → 고른 MID만 등록(§9.2).
-- `CardPickDialog`: 2. 모델 › PKG 재료 표의 '재료카드' 칸에서 재료 키에 쓸 카드 고르기(§9.3).
+- `CardPickDialog`: 2. 모델 › PKG 재료 표의 '재료카드' 칸에서 재료 키에 쓸 카드 고르기(§9.3). 할당만 한다 — 가져오기 등
+  라이브러리 관리는 1. 환경 한 곳([라이브러리 열기]로 그 탭에 간다, 2026-12-15 사용자 결정 B안).
 
 저장·판정은 `MaterialCardLibrary`(application)만 한다. 화면은 이름·메모·숨김만 바꾼다(내용 불변, 삭제 = 숨기기).
 오류는 창 안 문구로 보인다(모달 경고 창 없음).
@@ -31,6 +32,7 @@ KIND_FILTERS = (("종류: 전체", ""), ("값 카드", "value"), ("원본 카드
 LIST_COLUMNS = ("이름", "키워드", "종류", "출처", "가져온 날", "이 프로젝트에서 쓰는 재료 키")
 IMPORT_COLUMNS = ("", "MID", "키워드", "제목", "함께 묶는 것", "판정", "라이브러리 이름")
 PICK_COLUMNS = ("이름", "키워드", "종류")
+PICK_EMPTY_TEXT = "라이브러리에 카드가 없습니다. [라이브러리 열기]에서 .k를 가져오세요."
 I_CHECK, I_MID, I_KW, I_TITLE, I_BUNDLE, I_VERDICT, I_NAME = range(7)
 HARDENING_KEYS = ("swift_k", "hs_sat")
 VALUE_USE = "최적화: 초기값·피팅 가능"
@@ -842,11 +844,13 @@ class MaterialCardsPanel(QWidget):
 # ---------------------------------------------------------------- PKG 재료 표 › 카드 고르기 창(§9.3)
 
 class CardPickDialog(QDialog):
-    """재료 키 하나에 쓸 카드 고르기. 결과: `action` = "apply"(`choice` = 항목) | "clear"(직접 입력으로) | ""(취소)."""
+    """재료 키 하나에 쓸 카드 고르기(할당만, 가져오기 없음). 결과: `action` = "apply"(`choice` = 항목) |
+    "clear"(직접 입력으로) | "library"(아무것도 바꾸지 않고 닫은 뒤 `library_requested`) | ""(취소)."""
 
-    def __init__(self, library: Any, material: str, current_card_id: str = "", parent: QWidget | None = None,
-                 pick_file: Callable[[], str] | None = None,
-                 run_dialog: Callable[[QDialog], Any] | None = None) -> None:
+    library_requested = Signal()       # [라이브러리 열기]: 1. 환경 › 재료카드 라이브러리로 가 달라(창이 탭을 바꾼다)
+
+    def __init__(self, library: Any, material: str, current_card_id: str = "",
+                 parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._lib = library
         self.material = material
@@ -854,18 +858,16 @@ class CardPickDialog(QDialog):
         self.action = ""
         self.choice: Any = None
         self.rows: list[Any] = []
-        self.pick_file = pick_file or (lambda: QFileDialog.getOpenFileName(self, "재료카드 .k 파일", "",
-                                                                          KEY_FILTER)[0])
-        self.run_dialog = run_dialog or (lambda dlg: dlg.exec())
         self.setWindowTitle(f"재료카드 고르기 — {material}")
         self.resize(640, 520)
         title = QLabel(f"재료카드 고르기 — {material}")
         title.setObjectName("cardTitle")
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("이름·키워드 검색")
-        self.import_btn = QPushButton(".k 가져오기…")
-        self.table = CappedTable(PICK_COLUMNS, "라이브러리에 카드가 없습니다. [.k 가져오기…]로 가져오세요.",
-                                 {0: 220, 1: 220})
+        self.library_btn = QPushButton("라이브러리 열기")
+        self.library_btn.setToolTip("1. 환경 › 재료카드 라이브러리로 갑니다(.k 가져오기·이름·숨기기). 이 창은 아무것도 "
+                                    "적용하지 않고 닫히며, 표의 저장 전 편집은 그대로 남습니다.")
+        self.table = CappedTable(PICK_COLUMNS, PICK_EMPTY_TEXT, {0: 220, 1: 220})
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setMinimumHeight(200)
         self.desc = QLabel("카드를 고르세요.")
@@ -886,7 +888,7 @@ class CardPickDialog(QDialog):
         lay.addWidget(title)
         srow = QHBoxLayout()
         srow.addWidget(self.search_edit, 1)
-        srow.addWidget(self.import_btn)
+        srow.addWidget(self.library_btn)
         lay.addLayout(srow)
         lay.addWidget(self.table, 1)
         lay.addWidget(self.desc)
@@ -899,7 +901,7 @@ class CardPickDialog(QDialog):
         lay.addLayout(brow)
         self.search_edit.textChanged.connect(lambda _t: self.refresh())
         self.table.itemSelectionChanged.connect(self._selection_changed)
-        self.import_btn.clicked.connect(lambda: self.import_file())
+        self.library_btn.clicked.connect(self.open_library)
         self.clear_btn.clicked.connect(self.choose_clear)
         self.cancel_btn.clicked.connect(self.reject)
         self.apply_btn.clicked.connect(self.choose_apply)
@@ -977,23 +979,12 @@ class CardPickDialog(QDialog):
         self.action, self.choice = "clear", None
         self.accept()
 
-    def import_file(self, path: str | None = None) -> bool:
-        if self._lib is None:
-            return False
-        path = path or self.pick_file()
-        if not path:
-            return False
-        dlg = CardImportDialog(self._lib, path, self, pick_file=self.pick_file)
-        self.run_dialog(dlg)
-        if not dlg.imported:
-            return False
-        self.search_edit.blockSignals(True)
-        self.search_edit.clear()
-        self.search_edit.blockSignals(False)
-        self.refresh(dlg.imported[0].card_id)
-        _say(self.message, f"{len(dlg.imported)}개 가져옴", "success")
-        return True
+    def open_library(self) -> None:
+        """[라이브러리 열기]: 아무것도 적용하지 않고 닫은 뒤 `library_requested`(받는 쪽이 1. 환경 탭으로 바꾼다)."""
+        self.action, self.choice = "library", None
+        self.reject()
+        self.library_requested.emit()
 
 
 __all__ = ["MaterialCardsPanel", "CardImportDialog", "CardPickDialog", "CardInfo", "kind_text", "short_keyword",
-           "list_keyword", "value_kind", "UNIT_SYSTEMS", "RAW_PICK_NOTE", "OTHER_UNIT_TEXT"]
+           "list_keyword", "value_kind", "UNIT_SYSTEMS", "RAW_PICK_NOTE", "OTHER_UNIT_TEXT", "PICK_EMPTY_TEXT"]
