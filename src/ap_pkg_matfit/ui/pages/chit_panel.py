@@ -1463,10 +1463,11 @@ class ChitPanel(TestPanelFrame):
             groups.setdefault(mid, []).append(p)
         links = self.links
 
-        def work() -> list[Any]:
-            return [r for mid, ps in groups.items() for r in links.confirm_combos(KIND, mid, ps)]
+        def work() -> list[Any]:            # 배경: 스냅샷(rig_fixed.k·model.k)만, project.json은 쓰지 않는다
+            return [r for mid, ps in groups.items() for r in links.confirm_snapshots(KIND, mid, ps)]
 
         def done(results: list[Any]) -> None:
+            results = list(links.link_combos(KIND, results))   # UI 스레드: 자동 연결(project.json)
             lines, ok = [], 0
             for r in results:
                 if r.error is None:

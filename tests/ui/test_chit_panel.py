@@ -560,13 +560,15 @@ def test_load_table_condition_pkg_keys_and_add_case_autolinks(qapp, tmp_path):
         r = [x.case_id for x in loads.cases].index("rear_b1")
         pkg = loads.table.cellWidget(r, C_PKG)
         pkg.setFocus()
-        QTest.keyClick(pkg, Qt.Key_Up)                              # pkg_a → 그 PKG 시편, 그 조합에 연결
+        QTest.keyClick(pkg, Qt.Key_Up)                              # pkg_a → 그 PKG 시편, 그 조합에 연결(Enter로 정함)
+        QTest.keyClick(pkg, Qt.Key_Return)
         c = ps.load().case("rear_b1")
         assert (c.specimen_id, c.test_recipe_id) == ("spec_a", f"{CHIT_METHOD_ID}--pkg_a")
         cond = loads.table.cellWidget([x.case_id for x in loads.cases].index("rear_b1"), C_COND)
         assert cond.currentData() == CHIT_METHOD_ID
         cond.setFocus()
         QTest.keyClick(cond, Qt.Key_Up)                             # chit_front(미확정) → 방향 사본, 연결 풂
+        QTest.keyClick(cond, Qt.Key_Return)
         c = ps.load().case("rear_b1")
         assert (c.condition_id, c.orientation, c.test_recipe_id) == ("chit_front", "front", None)
         assert "chit_front--pkg_a 미확정" in p.load_message.text()

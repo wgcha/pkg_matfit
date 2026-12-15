@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import re
 import shutil
+import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -293,6 +294,9 @@ class ProjectService:
         self._importer = importer
         self._catalog = catalog
         self._registry = registry
+        # project.json 읽기-바꾸기-저장(`_mutate`)을 한 번에 하나씩: 배경 작업 스레드의 쓰기가 화면의 바로 저장과 겹쳐도
+        # 한쪽 편집을 잃지 않게 한다(같은 스레드 안의 겹친 호출은 허용 — RLock)
+        self._lock = threading.RLock()
         self._chit: tuple[object, object, Path | None] | None = None
         self._prune_recipes: object | None = None      # (files, case_id) → 정리 내역, bootstrap이 붙인다
         self.last_recipe_refs: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
@@ -421,9 +425,12 @@ class ProjectService:
         self._files.write_bytes_atomic(f"{base}/band.csv", band_csv, kind="band_csv")
         self._files.write_bytes_atomic(f"{base}/target.csv", target_csv, kind="target_csv")
         self._files.write_json_atomic(f"{base}/meta.json", meta, kind="dataset_meta")
-        cases = tuple(replace(c, dataset_id=dataset_id) if c.case_id == case_id else c
-                      for c in manifest.cases)
-        self.save(replace(manifest, cases=cases))
+        def link(mm: ProjectManifest) -> ProjectManifest:     # 그사이 다른 편집이 저장됐을 수 있다: 다시 읽어 그 케이스만
+            if mm.case(case_id) is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+            return replace(mm, cases=tuple(replace(c, dataset_id=dataset_id) if c.case_id == case_id else c
+                                           for c in mm.cases))
+        self._mutate(link)
         return load_observation(self._files, f"{base}/meta.json")
 
     def register_curves(self, case_id: str, curves: Sequence[CurveSeries], band: BandSpec = BandSpec(),
@@ -482,9 +489,11 @@ class ProjectService:
     # -------------------------------------------------------------- 케이스·편집
 
     def _mutate(self, fn) -> ProjectManifest:
-        """매니페스트를 다시 읽어 `fn(manifest) -> manifest`로 바꾸고 저장한다."""
-        m = fn(self.load())
-        self.save(m)
+        """매니페스트를 다시 읽어 `fn(manifest) -> manifest`로 바꾸고 저장한다. 읽기부터 저장까지 잠금 안에서 한다(다른
+        스레드의 `_mutate`는 기다린다 — 그사이 저장된 편집을 옛 매니페스트로 덮어쓰지 않게)."""
+        with self._lock:
+            m = fn(self.load())
+            self.save(m)
         return m
 
     def add_case(self, case: CaseSpec, join_stages: bool = True) -> ProjectManifest:

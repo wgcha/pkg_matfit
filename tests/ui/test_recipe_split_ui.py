@@ -7,19 +7,24 @@
 값은 모두 예시 값이다."""
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 
+import yaml
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView, QAbstractScrollArea
+from PySide6.QtWidgets import QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox
 
 from ap_pkg_matfit.application.bend_recipes import method_path
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.ui.pages.case_loads import C_COND, C_PKG, COMBO_COLUMNS, COMBO_HEADS
 from ap_pkg_matfit.ui.pages.combo_tabs import A_ON, A_PKG, A_PREVIEW, A_STATE
 from ap_pkg_matfit.ui.pages.method_panel import MethodTestPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, DONE, REDO
-from tests.fixtures.combo_project import BEND_METHOD, make_combo_project
+from ap_pkg_matfit.ui.pages.test_data_page import C_ROLE
+from ap_pkg_matfit.ui.pages.test_panel import SETTLE_MS
+from tests.fixtures.combo_project import BEND_METHOD, RECIPE_PATH, make_combo_project
 
 BEND = "bending.3point@1"
 
@@ -92,6 +97,35 @@ def _row(table, pkg: str) -> int:  # noqa: ANN001
 
 def _idle(bend, pump) -> None:  # noqa: ANN001
     assert pump(lambda: not bend.task_busy(), 120), bend.message.text()
+
+
+def _to_row(view, row: int) -> None:  # noqa: ANN001 - 표: 초점 → 화살표로 그 행
+    view.setFocus()
+    if view.currentRow() < 0:
+        QTest.keyClick(view, Qt.Key_Home)
+    for _ in range(view.rowCount() + 2):
+        cur = view.currentRow()
+        if cur == row:
+            return
+        QTest.keyClick(view, Qt.Key_Down if cur < row else Qt.Key_Up)
+    assert view.currentRow() == row
+
+
+def _gate(svc, name: str):  # noqa: ANN001, ANN202 - 서비스 함수를 문이 열릴 때까지 배경 스레드에서 멈추게
+    """svc.name을 감싸 배경 작업이 그 안에서 멈추게 한다. 반환 = (들어옴, 문)."""
+    entered, gate = threading.Event(), threading.Event()
+    orig = getattr(svc, name)
+
+    def held(*a, **k):  # noqa: ANN002, ANN003, ANN202
+        entered.set()
+        assert gate.wait(60)
+        return orig(*a, **k)
+    setattr(svc, name, held)
+    return entered, gate
+
+
+def _locked(panel) -> list:  # noqa: ANN001 - 작업 중 꺼지는 하위 탭 내용
+    return [panel.tabs.widget(i) for i in range(panel.tabs.count())]
 
 
 # ---------------------------------------------------------------- 틀: 방법 화면, 단계 이름, 탭
@@ -367,15 +401,17 @@ def test_load_table_condition_pkg_keys_and_add_case_autolinks(make_window, tmp_p
     loads = bend.loads
     r = [c.case_id for c in loads.cases].index("bend_a_rear")
     cond = loads.table.cellWidget(r, C_COND)
-    assert cond.currentData() == "bend_std:rear"
+    assert cond.currentData() == "bend_std:rear" and cond.currentText() == "rear · bend_std"   # 키가 먼저
     cond.setFocus()
-    QTest.keyClick(cond, Qt.Key_Up)                                  # bend_std:front
+    QTest.keyClick(cond, Qt.Key_Up)                                  # front · bend_std(Enter로 정함)
+    QTest.keyClick(cond, Qt.Key_Return)
     c = ps.load().case("bend_a_rear")
     assert (c.condition_id, c.orientation, c.bend_recipe_id) == ("bend_std:front", "front", "bend_std--pkg_a")
     assert "연결했습니다" in bend.load_message.text()
     pkg = loads.table.cellWidget(r, C_PKG)
     pkg.setFocus()
     QTest.keyClick(pkg, Qt.Key_Down)                                 # pkg_b → 그 PKG 시편, 그 조합에 연결
+    QTest.keyClick(pkg, Qt.Key_Return)
     c = ps.load().case("bend_a_rear")
     assert (c.specimen_id, c.bend_recipe_id) == ("spec_b", "bend_std--pkg_b")
     assert bend.matrix.cell("bend_std", "pkg_b").cases == ("bend_a_rear",)
@@ -463,3 +499,176 @@ def test_bend_tabs_fit_1280x720_without_horizontal_scroll(make_window, tmp_path,
     pump(lambda: False, 0.15)
     row = mp.pkg_copy_btn
     assert row.mapTo(win, row.rect().topRight()).x() <= win.width()
+
+
+# ---------------------------------------------------------------- 작업 중: project.json은 UI 스레드에서만, 편집 칸 꺼짐
+
+def test_confirm_links_on_ui_thread_while_other_edit_saves(make_window, tmp_path, pump):
+    """[시험 레시피 확정] 배경 작업은 스냅샷만 쓰고 케이스 연결(project.json)은 끝난 뒤 UI 스레드에서 한다. 작업 중에는 하위 탭
+    (바로 저장하는 표)이 꺼지고, 그사이 다른 화면(3단계 역할 칸)에서 바로 저장한 편집과 확정 연결이 둘 다 남는다."""
+    app = _combo_app(tmp_path)
+    ps = app.project_service
+    svc = app.recipe_links.service("bend")
+    entered, gate = _gate(svc, "confirm_combo")
+    on_ui: list[bool] = []
+    save = ps.save
+
+    def watched(m):  # noqa: ANN001, ANN202 - project.json 저장 스레드 기록
+        on_ui.append(threading.current_thread() is threading.main_thread())
+        return save(m)
+    ps.save = watched
+    win, _mp, bend = _window(make_window, app)
+    bend.show_tab("loads")
+    pages = _locked(bend)
+    try:
+        _press(bend.confirm_btn)
+        assert pump(entered.is_set, 10) and bend.task_busy()
+        assert not any(w.isEnabled() for w in pages)                # 하위 탭 내용(하중 표·적용 PKG·조건 표 …) 꺼짐
+        assert not bend.loads.add_btn.isEnabled() and not bend.applies.table.isEnabled()
+        assert not bend.copy_btn.isEnabled() and not bend.delete_btn.isEnabled()
+        # 작업 중 3단계 역할 칸: 그 행 → 역할 칸 → F2 → Down → Enter = 바로 저장
+        data = win.pages["data"]
+        win.tabs.setCurrentWidget(data)
+        t = data.case_table
+        _to_row(t, [t.item(r, 0).text() for r in range(t.rowCount())].index("bend_a_rear"))
+        for _ in range(C_ROLE + 1):
+            if t.currentColumn() == C_ROLE:
+                break
+            QTest.keyClick(t, Qt.Key_Right if t.currentColumn() < C_ROLE else Qt.Key_Left)
+        QTest.keyClick(t, Qt.Key_F2)
+        editor = QApplication.focusWidget()
+        assert isinstance(editor, QComboBox) and editor.currentData() == "fit"
+        QTest.keyClick(editor, Qt.Key_Down)
+        QTest.keyClick(editor, Qt.Key_Return)
+        assert pump(lambda: ps.load().case("bend_a_rear").role == "validation", 5)
+        assert bend.task_busy()                                     # 배경 작업은 아직 스냅샷 안에서 멈춰 있다
+    finally:
+        gate.set()
+    _idle(bend, pump)
+    m = ps.load()
+    assert m.case("bend_a_rear").role == "validation"               # 작업 중 편집이 남고
+    assert m.case("bend_a_front").bend_recipe_id == "bend_std--pkg_a"   # 확정 연결도 남는다
+    assert m.case("bend_a_rear").bend_recipe_id == "bend_std--pkg_a"
+    assert "연결 bend_a_front, bend_a_rear" in bend.message.text()
+    assert on_ui and all(on_ui)                                      # project.json은 모두 UI 스레드에서 썼다
+    assert all(w.isEnabled() for w in pages)                         # 끝나면 다시 켬
+    assert _cell(bend, "bend_std", "pkg_a") == "확정"
+
+
+def test_switching_method_during_task_keeps_copy_delete_off(make_window, tmp_path, pump):
+    app = _combo_app(tmp_path)
+    links = app.recipe_links
+    links.save_method("bend", replace(BEND_METHOD, method_id="bend_alt"))
+    svc = links.service("bend")
+    _win, _mp, bend = _window(make_window, app)
+    assert bend.svc is svc
+    entered, gate = _gate(svc, "preview_combo")
+    try:
+        _press(bend.generate_btn)
+        assert pump(entered.is_set, 10) and bend.task_busy()
+        assert not bend.copy_btn.isEnabled() and not bend.delete_btn.isEnabled()
+        _combo_to(bend.recipe_combo, "bend_alt")                     # 작업 중 방법 전환(키)
+        assert bend.method_id == "bend_alt"
+        assert not bend.copy_btn.isEnabled() and not bend.delete_btn.isEnabled() and not bend.new_btn.isEnabled()
+    finally:
+        gate.set()
+    _idle(bend, pump)
+    assert bend.copy_btn.isEnabled() and bend.delete_btn.isEnabled() and bend.new_btn.isEnabled()
+
+
+# ---------------------------------------------------------------- 하중 표 칸 콤보: 화살표 두 번 = 두 칸, 저장 한 번
+
+def test_load_cell_arrows_keep_focus_and_save_once(make_window, tmp_path, pump):
+    app = _combo_app(tmp_path)
+    ps, links = app.project_service, app.recipe_links
+    links.save_method("bend", replace(BEND_METHOD, method_id="bend_x"))     # 조건 4개(front·rear × 두 방법)
+    calls: list[tuple] = []
+    assign = links.assign_case
+
+    def counted(*a):  # noqa: ANN002, ANN202
+        calls.append(a)
+        return assign(*a)
+    links.assign_case = counted
+    _win, _mp, bend = _window(make_window, app)
+    bend.show_tab("loads")
+    pump(lambda: False, 0.2)                                        # 칸 위젯이 보이도록(초점을 받을 수 있게)
+    loads = bend.loads
+    r = [c.case_id for c in loads.cases].index("bend_a_front")
+    cond = loads.table.cellWidget(r, C_COND)
+    assert [cond.itemData(i) for i in range(cond.count())] == [
+        "bend_std:front", "bend_std:rear", "bend_x:front", "bend_x:rear"]
+    cond.setFocus()
+    QTest.keyClick(cond, Qt.Key_Down)
+    QTest.keyClick(cond, Qt.Key_Down)                               # 두 번째 키도 같은 칸에서 한 칸 더
+    assert cond.currentData() == "bend_x:front" and cond.hasFocus()
+    assert not calls and ps.load().case("bend_a_front").condition_id == "bend_std:front"   # 옮기는 동안은 저장 안 함
+    QTest.keyClick(cond, Qt.Key_Return)                             # Enter = 정함 → 한 번 저장
+    assert calls == [("bend_a_front", "bend_x:front", "pkg_a")]
+    assert ps.load().case("bend_a_front").condition_id == "bend_x:front"
+    w = loads.table.cellWidget(r, C_COND)
+    assert w.hasFocus() and w.currentData() == "bend_x:front"     # 저장 뒤에도 그 칸에 초점
+    assert "front · bend_x" in bend.load_message.text()
+    QTest.keyClick(w, Qt.Key_Up)                                    # 이어서 키로 옮길 수 있다
+    assert w.currentData() == "bend_std:rear" and len(calls) == 1
+    assert pump(lambda: len(calls) == 2, 5)                         # 멈추면(SETTLE_MS) 한 번 저장
+    assert ps.load().case("bend_a_front").condition_id == "bend_std:rear"
+    pump(lambda: False, SETTLE_MS / 1000 + 0.3)
+    assert len(calls) == 2 and loads.table.cellWidget(r, C_COND).hasFocus()
+
+
+def test_add_case_copy_rolls_back_when_assign_fails(make_window, tmp_path):
+    app = _combo_app(tmp_path)
+    ps, links = app.project_service, app.recipe_links
+    before = [c.case_id for c in ps.load().cases]
+    recipe = (app.project_root / RECIPE_PATH).read_text(encoding="utf-8")
+
+    def fail(*_a):  # noqa: ANN002, ANN202 - 조건·PKG 적용 실패(예시)
+        raise MatfitError(ErrorCode.INVALID_INPUT, "예시: 조건을 쓸 수 없음")
+    links.assign_case = fail
+    _win, _mp, bend = _window(make_window, app)
+    bend.show_tab("loads")
+    loads = bend.loads
+    _to_row(loads.table, [c.case_id for c in loads.cases].index("bend_a_front"))   # 고른 행 = 복사 원본
+    _combo_to(loads.new_cond, "bend_std:rear")
+    _combo_to(loads.new_pkg, "pkg_b")
+    _keys(loads.new_id, "copy_fail")
+    _press(loads.add_btn)
+    assert ps.load().case("copy_fail") is None                      # 옛 조건·PKG 그대로인 복사본이 남지 않는다
+    assert [c.case_id for c in ps.load().cases] == before
+    after = (app.project_root / RECIPE_PATH).read_text(encoding="utf-8")
+    assert "copy_fail" not in after and yaml.safe_load(after) == yaml.safe_load(recipe)   # 레시피 단계에서도 뺐다
+    assert "copy_fail" not in [c.case_id for c in loads.cases]
+    assert "하중을 추가하지 않았습니다" in bend.load_message.text() and "예시: 조건을 쓸 수 없음" in bend.load_message.text()
+
+
+# ---------------------------------------------------------------- 1280×720: 단계 상태 글·조건 키가 보인다
+
+def test_step_status_and_condition_keys_readable_at_1280(make_window, tmp_path, pump):
+    app = make_combo_project(tmp_path, chit=True).app()
+    _win, mp, bend = _window(make_window, app)
+    pump(lambda: False, 0.3)
+    s2, s3 = bend.steps.steps[1], bend.steps.steps[2]
+    shown = [s.displayed().split("\n") for s in bend.steps.steps]
+    assert [x[0][2:] for x in shown] == list(COMBO_TITLES)          # 1줄 = 제목, 2줄 = 상태 글
+    assert shown[1][1] == "통과 0/2" and s2.text() == "○ ② 적용 PKG 검사: 통과 0/2"
+    assert shown[2][1].startswith("확정 0/2") and s3.text().startswith("○ ③ 조합 확정: 확정 0/2 (")
+    mp.test_tabs.enable("impact")                                   # CHIT 탭도 같은 단계 표시줄
+    mp.sub_tabs.setCurrentIndex(mp.impact_tab_index)
+    pump(lambda: False, 0.3)
+    shown = [s.displayed().split("\n") for s in mp.chit.steps.steps]
+    assert [x[0][2:] for x in shown] == list(COMBO_TITLES)
+    assert shown[1][1] == "통과 0/2" and shown[2][1].startswith("확정 0/2")
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    bend.show_tab("loads")
+    pump(lambda: False, 0.3)
+    loads = bend.loads
+    r = [c.case_id for c in loads.cases].index("bend_a_front")
+    cond = loads.table.cellWidget(r, C_COND)
+    assert cond.currentText() == "front · bend_std" and cond.shown_text() == "front · bend_std"   # 키가 먼저, 다 보임
+    assert "front · bend_std" in cond.toolTip()
+    bend.show_tab("conditions")
+    pump(lambda: False, 0.3)
+    t = bend.conditions.table
+    side, line = t.cellWidget(0, 1), t.cellWidget(0, 2)
+    assert side.shown_text() == "전면(패키지)" and side.toolTip().startswith("전면(패키지 쪽 가압)")
+    assert line.shown_text() == "폭(W) 방향" and line.currentText().startswith("폭(W) 방향 — ")

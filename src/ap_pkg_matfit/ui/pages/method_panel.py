@@ -9,7 +9,9 @@ stage18e-recipe-split-ui.md §2.
 
 [미리보기] = PKG 탭 저장 → 폼 저장 → 적용 PKG × 조건마다 `preview_combo(m, p, keys=[k])`(배경 작업, 덱 없음). 결과는 이번
 세션 동안 (방법, PKG)별로 두고, 적용 PKG 표 행을 고르면 오른쪽 3D·단면·메쉬 검사가 그 조합(조건별 모델 콤보)을 보인다.
-[시험 레시피 확정] = 이 방법 적용 PKG 중 확정 아닌 것에 `confirm_combos`(미리보기 없이 눌러도 된다: 백엔드가 검사).
+[시험 레시피 확정] = 이 방법 적용 PKG 중 확정 아닌 것에 `confirm_combos`(미리보기 없이 눌러도 된다: 백엔드가 검사) — 배경
+작업은 스냅샷(`confirm_snapshots`)만, 케이스 조건 사본·자동 연결(`link_combos`, project.json)은 끝난 뒤 UI 스레드에서. 작업
+중에는 하위 탭(바로 저장하는 표·칸)을 끈다(`TestPanelFrame.run_task`).
 
 recipe_link가 없거나 조합 API가 없는 시험(예: 시험용 인장)은 예전 `JigTestPanel`을 쓴다(`jig_test_panel`).
 """
@@ -30,7 +32,7 @@ from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.bend_diagram import BendDiagram
 from ap_pkg_matfit.ui.pages.bend_conditions import CELL_KEYS, MethodConditionTable
-from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable
+from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable, condition_text
 from ap_pkg_matfit.ui.pages.combo_tabs import AppliesTable, ComboMatrix
 from ap_pkg_matfit.ui.pages.jig_panel import BEND_JIGS, CHECK_LABELS, FIXES, JigTestPanel, draw_section
 from ap_pkg_matfit.ui.pages.model_editors import BendMethodEditor, JigEditor
@@ -262,7 +264,9 @@ class MethodTestPanel(TestPanelFrame):
 
     # ---- 하중 표 조건·PKG 칸
     def _condition_items(self) -> list[tuple[str, str]]:
-        return [(f"{mid}:{c.key}", f"{mid}:{c.key}") for mid, m in self._methods.items() for c in m.conditions]
+        """(조건 ID `m:key`, 글 "key · m" — 좁은 칸에서도 조건 키가 먼저 보이게)."""
+        return [(f"{mid}:{c.key}", condition_text(f"{mid}:{c.key}")) for mid, m in self._methods.items()
+                for c in m.conditions]
 
     def _condition_packages(self, condition_id: str | None) -> tuple[str, ...]:
         m = self._methods.get(condition_method(condition_id)) if condition_id else None
@@ -294,7 +298,7 @@ class MethodTestPanel(TestPanelFrame):
         self._fill_applies()
         self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses)
         for w in (self.copy_btn, self.delete_btn):
-            w.setEnabled(on)
+            w.setEnabled(on and not self.task_busy())      # 작업 중에는 끈 채로(끝나면 `task_finished`가 켠다)
         self.show_package(self._shown_pkg if self._shown_pkg in (m.applies_to if on else ()) else
                           (m.applies_to[0] if on and m.applies_to else None))
         self.refresh_steps()
@@ -861,10 +865,11 @@ class MethodTestPanel(TestPanelFrame):
         links = self._app.recipe_links
         kind = self.link_kind
 
-        def work() -> list[Any]:
-            return [r for mid, ps in groups.items() for r in links.confirm_combos(kind, mid, ps)]
+        def work() -> list[Any]:            # 배경: 스냅샷만(project.json은 쓰지 않는다)
+            return [r for mid, ps in groups.items() for r in links.confirm_snapshots(kind, mid, ps)]
 
         def done(results: list[Any]) -> None:
+            results = list(links.link_combos(kind, results))   # UI 스레드: 케이스 조건 사본·자동 연결(project.json)
             lines, ok = [], 0
             for r in results:
                 if r.error is None:

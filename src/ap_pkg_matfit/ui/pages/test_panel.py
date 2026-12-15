@@ -30,8 +30,8 @@ from typing import Any
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QApplication, QComboBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSplitter, QTableWidgetItem,
-                               QTabWidget, QVBoxLayout, QWidget)
+                               QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSplitter, QStyle,
+                               QStyleOptionComboBox, QStylePainter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._tasks import BackgroundTask
@@ -487,15 +487,21 @@ class TestPanelFrame(QWidget):
         """`run_task` 작업이 돌고 있거나 끝난 뒤 결과 처리(UI 스레드)가 아직 남았다."""
         return self._bg_pending is not None or (self._bg is not None and self._bg.isRunning())
 
+    def task_locked(self) -> list[QWidget]:
+        """작업 중 끄는 편집 영역: 하위 탭 내용 전부. 바로 저장하는 표·칸(위치 조건 표·적용 PKG 체크·하중 표 조건·PKG 칸·
+        [하중 추가] 등)이 배경 작업과 같은 파일(project.json·method.json)을 겹쳐 쓰지 않게 한다. 탭 줄은 그대로(볼 수는 있다)."""
+        return [self.tabs.widget(i) for i in range(self.tabs.count())]
+
     def run_task(self, what: str, fn: Callable[[], Any], done: Callable[[Any], None],
                  buttons: Sequence[QWidget] = ()) -> bool:
-        """서비스 호출 `fn`을 배경 스레드에서 돌리고(진행 막대, [미리보기]·[시험 레시피 확정]·`buttons`는 끈다) 끝나면 UI
-        스레드에서 `done(결과)`. 실패면 메시지 줄에 오류. 이미 작업 중이면 False."""
+        """서비스 호출 `fn`을 배경 스레드에서 돌리고(진행 막대, [미리보기]·[시험 레시피 확정]·`buttons`·하위 탭 내용
+        (`task_locked`)은 끈다) 끝나면 UI 스레드에서 `done(결과)`. 실패면 메시지 줄에 오류. 이미 작업 중이면 False.
+        `fn`은 project.json을 쓰지 않는다(쓰기는 `done`에서, UI 스레드)."""
         if self.task_busy():
             return False
         self.say(f"{what} 중…")
         self.set_busy(True)
-        off = [w for w in (self.generate_btn, self.confirm_btn, *buttons) if w.isEnabled()]
+        off = [w for w in (self.generate_btn, self.confirm_btn, *buttons, *self.task_locked()) if w.isEnabled()]
         for w in off:
             w.setEnabled(False)
         task = BackgroundTask(fn, self)
@@ -591,6 +597,100 @@ CELL_QSS = ("QComboBox, QAbstractSpinBox { padding: 1px 4px; min-height: 0px; } 
             "QComboBox::drop-down { width: 16px; }")
 
 
+SHORT_ROLE = Qt.UserRole + 1     # 콤보 항목의 짧은 글(닫힌 칸에 보인다, 목록·툴팁은 전체 글)
+SETTLE_MS = 1000                 # 칸 콤보: 키·휠로 옮긴 뒤 이만큼 멈추면 그 값으로 정한다(`CellCombo`)
+
+
+class ElideCombo(QComboBox):
+    """좁은 칸의 콤보: 닫힌 칸 글 = 항목의 짧은 글(`SHORT_ROLE`, 없으면 전체 글)을 칸 폭에 맞춰 가운데를 '…'로 줄인다(앞의
+    키와 끝이 함께 보이게, 끝을 자르지 않음). 목록은 전체 글, 툴팁 = 전체 글(+ `set_hint` 설명)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._hint = ""
+        self.currentIndexChanged.connect(lambda _i: self.sync_tip())
+
+    def set_hint(self, text: str) -> None:
+        """툴팁에서 전체 글 다음 줄에 붙는 설명(바꾸면 무엇이 되는지 등)."""
+        self._hint = text
+        self.sync_tip()
+
+    def sync_tip(self) -> None:
+        """툴팁 = 지금 항목의 전체 글 + 설명(신호를 막고 채운 뒤 부른다)."""
+        self.setToolTip("\n".join(t for t in (self.currentText(), self._hint) if t))
+
+    def shown_text(self) -> str:
+        """지금 닫힌 칸에 보이는 글(줄임 적용)."""
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        short = self.currentData(SHORT_ROLE)
+        text = str(short) if short else opt.currentText
+        room = self.style().subControlRect(QStyle.CC_ComboBox, opt, QStyle.SC_ComboBoxEditField, self).width() - 2
+        return self.fontMetrics().elidedText(text, Qt.ElideMiddle, max(room, 0))
+
+    def paintEvent(self, _event: QEvent) -> None:  # noqa: N802 (Qt 이름)
+        p = QStylePainter(self)
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        p.drawComplexControl(QStyle.CC_ComboBox, opt)
+        opt.currentText = self.shown_text()
+        p.drawControl(QStyle.CE_ComboBoxLabel, opt)
+
+
+class CellCombo(ElideCombo):
+    """표 칸 콤보(바꾸면 바로 저장하는 칸): 목록에서 고르거나(마우스·Enter) 코드로 바꾸면 바로 `committed`. 닫힌 콤보에서
+    화살표·글자 키·휠로 옮기는 동안은 정하지 않고(중간 값마다 저장·표 다시 그리기를 하지 않게) Enter·초점 나감·
+    `SETTLE_MS` 멈춤 중 먼저 오는 때 한 번 `committed`."""
+    committed = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._nav = False             # 지금 바뀜이 닫힌 콤보의 키·휠 이동
+        self.pending = False          # 옮겼지만 아직 정하지 않음
+        self._settle = QTimer(self)
+        self._settle.setSingleShot(True)
+        self._settle.setInterval(SETTLE_MS)
+        self._settle.timeout.connect(self.commit)
+        self.currentIndexChanged.connect(self._index_changed)
+
+    def _index_changed(self, _i: int) -> None:
+        self.pending = True
+        if self._nav:
+            self._settle.start()
+        else:
+            self.commit()
+
+    def commit(self) -> None:
+        """옮겨 둔 값을 정한다(`committed`, 정할 것이 없으면 아무것도 하지 않음)."""
+        self._settle.stop()
+        if self.pending:
+            self.pending = False
+            self.committed.emit()
+
+    def keyPressEvent(self, event: Any) -> None:  # noqa: N802 (Qt 이름)
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.pending:
+            self.commit()
+            event.accept()
+            return
+        self._nav = True
+        try:
+            super().keyPressEvent(event)
+        finally:
+            self._nav = False
+
+    def wheelEvent(self, event: Any) -> None:  # noqa: N802 (Qt 이름)
+        self._nav = True
+        try:
+            super().wheelEvent(event)
+        finally:
+            self._nav = False
+
+    def focusOutEvent(self, event: Any) -> None:  # noqa: N802 (Qt 이름)
+        super().focusOutEvent(event)
+        if self.pending and event.reason() != Qt.PopupFocusReason:
+            QTimer.singleShot(0, self, self.commit)     # 초점 이동이 끝난 뒤(정하면 표를 다시 채운다)
+
+
 class FitTable(theme.Table):
     """테마 표 + 열 폭 상한(`caps` = {열: 최대 폭}): 칸 위젯(콤보) 열이 왼쪽 카드 폭(1280 창)을 넘겨 가로 스크롤이 생기지
     않게 한다. 긴 글은 콤보 목록·툴팁으로 본다. 나머지는 테마 표와 같은 내용 맞춤(마지막 열 stretch). 칸 위젯은 칸 전체·
@@ -663,6 +763,7 @@ def pkg_step_or_todo(ctx: PanelContext | None) -> tuple[str, ...] | None:
         return (TODO, "PKG 탭에서 저장")
 
 
-__all__ = ["BADGES", "DIAGRAM_TABS", "DIAGRAM_TITLE", "FIELD_WIDTH", "FitTable", "LEFT_MIN_WIDTH", "SIDE_NAMES", "TAB_LABELS", "TAB_ORDER", "CheckRow",
+__all__ = ["BADGES", "DIAGRAM_TABS", "DIAGRAM_TITLE", "FIELD_WIDTH", "CellCombo", "ElideCombo", "FitTable", "SETTLE_MS",
+           "SHORT_ROLE", "LEFT_MIN_WIDTH", "SIDE_NAMES", "TAB_LABELS", "TAB_ORDER", "CheckRow",
            "PanelContext", "StatusBadge", "TestPanelFrame", "ask", "empty_text", "fmt_value", "load_tab_widgets",
            "pkg_step_or_todo", "say", "side_label", "stale_notice"]

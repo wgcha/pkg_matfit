@@ -17,13 +17,16 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QHB
 
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
-from ap_pkg_matfit.ui.pages.test_panel import FitTable, ask, say, side_label
+from ap_pkg_matfit.ui.pages.test_panel import SHORT_ROLE, ElideCombo, FitTable, ask, say, side_label
 from ap_pkg_matfit.ui.view_models import describe_error
 
 COLUMNS = ("키", "전면/후면", "굽힘선", "스팬 이동 [mm]", "케이스 수")
 SIDE_LABELS = {k: side_label(k, "가압") for k in ("front", "rear")}
 LINE_LABELS = {"along_width": "폭(W) 방향 — 스팬이 길이 방향",
                "along_length": "길이(L) 방향 — 스팬이 폭 방향"}
+# 닫힌 칸에 보이는 짧은 글(좁은 열에서 글 가운데가 잘리지 않게, 목록·툴팁은 위 전체 글)
+SIDE_SHORT = {"front": "전면(패키지)", "rear": "후면(PCB)"}
+LINE_SHORT = {"along_width": "폭(W) 방향", "along_length": "길이(L) 방향"}
 CELL_KEYS = {1: "orientation", 2: "bend_line", 3: "span_offset_mm"}   # 열 → 변수 도식 칸 키
 HINT = ("조건 하나가 한 위치입니다(전면 = 패키지 쪽, 후면 = PCB 쪽 가압). 바꾸면 바로 저장하고 이 조건을 쓰는 케이스에도 "
         "씁니다. 케이스는 케이스별 하중 탭에서 조건·PKG를 골라 만듭니다.")
@@ -97,28 +100,31 @@ class MethodConditionTable(QWidget):
                 key.setData(Qt.UserRole, c.key)
                 key.setToolTip(f"조건 ID {method.method_id}:{c.key} (만든 뒤 고정)")
                 self.table.setItem(r, 0, key)
-                side = QComboBox()
+                side = ElideCombo()
                 for k, v in SIDE_LABELS.items():
                     side.addItem(v, k)
+                    side.setItemData(side.count() - 1, SIDE_SHORT[k], SHORT_ROLE)
                 side.setCurrentIndex(side.findData(c.orientation))
-                line = QComboBox()
+                line = ElideCombo()
                 for k, v in LINE_LABELS.items():
                     line.addItem(v, k)
+                    line.setItemData(line.count() - 1, LINE_SHORT[k], SHORT_ROLE)
                 line.setCurrentIndex(line.findData(c.bend_line))
-                for cb, n in ((side, 8), (line, 10)):      # 긴 글은 목록·툴팁으로(1280 폭에서 가로 스크롤 없이)
+                for cb, n in ((side, 8), (line, 10)):      # 닫힌 칸은 짧은 글, 전체 글은 목록·툴팁(1280 폭, 가로 스크롤 없이)
                     cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
                     cb.setMinimumContentsLength(n)
-                    cb.setToolTip(cb.currentText())
+                    cb.sync_tip()
                 off = QDoubleSpinBox()
                 off.setRange(-1000.0, 1000.0)
                 off.setDecimals(3)
                 off.setSingleStep(0.5)
                 off.setValue(float(c.span_offset_mm))
                 off.setKeyboardTracking(False)
-                for w in (line, off):
-                    w.setEnabled(placement)
-                    if not placement:
-                        w.setToolTip("4점 굽힘은 굽힘선·스팬 이동을 쓰지 않습니다.")
+                line.setEnabled(placement)
+                off.setEnabled(placement)
+                if not placement:
+                    line.set_hint("4점 굽힘은 굽힘선·스팬 이동을 쓰지 않습니다.")
+                    off.setToolTip("4점 굽힘은 굽힘선·스팬 이동을 쓰지 않습니다.")
                 ids = self.cases.get(c.key, ())
                 n = QTableWidgetItem(str(len(ids)))
                 n.setToolTip(", ".join(ids) if ids else "이 조건을 쓰는 케이스가 없습니다.")
@@ -229,5 +235,5 @@ class MethodConditionTable(QWidget):
         say(self.message, text, tone)
 
 
-__all__ = ["CELL_KEYS", "COLUMNS", "HINT", "LINE_LABELS", "MethodConditionTable", "SIDE_LABELS", "has_placement",
-           "new_key"]
+__all__ = ["CELL_KEYS", "COLUMNS", "HINT", "LINE_LABELS", "LINE_SHORT", "MethodConditionTable", "SIDE_LABELS",
+           "SIDE_SHORT", "has_placement", "new_key"]

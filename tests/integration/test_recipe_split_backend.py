@@ -2,6 +2,7 @@
 맞추기, 새 조건 케이스 자동 연결, PKG 시편, 조건별 미리보기, 쓰는 조건 키 삭제 거절. 값은 모두 예시 값이다."""
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 
 import pytest
@@ -146,3 +147,54 @@ def test_autolink_new_condition_case_links_confirmed_or_says_todo(combo):
                 join_stages=False)
     assert links.autolink_new_case("rear_b1").strip() == ASSIGN_TODO.format(rid="bend_std--pkg_b")
     assert _case(app, "rear_b1").bend_recipe_id is None
+
+
+# ---------------------------------------------------------------- 확정 두 단계(화면: 배경 = 스냅샷, UI 스레드 = 연결)
+
+def test_confirm_snapshots_write_no_project_then_link_combos_links(combo):
+    _fx, app = combo
+    links = app.recipe_links
+    project = app.project_root / "project.json"
+    before = project.read_bytes()
+    snaps = links.confirm_snapshots("bend", "bend_std", ["pkg_a", "pkg_b"])
+    assert [r.error for r in snaps] == [None, None]
+    assert all(r.snapshot is not None and r.linked == () for r in snaps)
+    assert project.read_bytes() == before                     # 배경 작업 단계는 project.json을 쓰지 않는다
+    assert _case(app, "bend_a_front").bend_recipe_id is None
+    done = links.link_combos("bend", snaps)
+    assert [(r.combo_id, r.error, r.linked) for r in done] == [
+        ("bend_std--pkg_a", None, ("bend_a_front", "bend_a_rear")), ("bend_std--pkg_b", None, ())]
+    assert _case(app, "bend_a_rear").bend_recipe_id == "bend_std--pkg_a"
+    assert {s.state for s in links.combo_table("bend")} == {"확정"}
+    # 실패한 1단계 결과는 2단계를 그대로 지난다(스냅샷 없음)
+    bad = links.confirm_snapshots("bend", "bend_std", ["pkg_zz"])
+    assert bad[0].error is not None and bad[0].snapshot is None
+    assert links.link_combos("bend", bad) == bad
+
+
+def test_mutate_waits_for_other_thread_read_modify_save(combo):
+    """`_mutate`는 읽기-바꾸기-저장을 잠금 안에서: 다른 스레드의 쓰기가 끝나기 전 매니페스트로 덮어쓰지 않는다."""
+    _fx, app = combo
+    ps = app.project_service
+    inside, release = threading.Event(), threading.Event()
+
+    def slow(m):  # noqa: ANN001, ANN202 - 배경 스레드 쓰기(읽은 뒤 멈춤)
+        inside.set()
+        assert release.wait(10)
+        return replace(m, name="예시 이름")
+
+    t1 = threading.Thread(target=ps._mutate, args=(slow,))
+    t2 = threading.Thread(target=ps.update_case, args=(replace(_case(app, "bend_a_rear"), role="validation"),))
+    t1.start()
+    try:
+        assert inside.wait(10)
+        t2.start()
+        t2.join(0.3)
+        assert t2.is_alive()                                   # 앞 쓰기가 끝날 때까지 기다린다
+    finally:
+        release.set()
+        t1.join(10)
+        if t2.ident is not None:
+            t2.join(10)
+    m = ps.load()
+    assert m.name == "예시 이름" and m.case("bend_a_rear").role == "validation"

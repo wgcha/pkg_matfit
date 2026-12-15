@@ -23,7 +23,7 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
 from .recipe_combos import (
-    COMBO_SEP, ComboResult, ComboStatus, case_combo, combo_id, condition_method, specimen_package,
+    COMBO_SEP, ComboResult, ComboStatus, case_combo, combo_id, condition_method, specimen_package, split_combo,
 )
 
 ASSIGN_LINKED = "조합 {rid}에 연결했습니다."
@@ -547,27 +547,51 @@ class RecipeLinkService:
         return tuple(self._combo_source(kind).set_applies_to(method_id, package_ids))
 
     def confirm_combos(self, kind: str, method_id: str, package_ids: Sequence[str]) -> tuple[ComboResult, ...]:
-        """PKG마다 confirm_combo → sync_cases → autolink_combo. 하나가 실패해도 나머지는 계속한다(실패 = error)."""
+        """PKG마다 confirm_combo → sync_cases → autolink_combo. 하나가 실패해도 나머지는 계속한다(실패 = error).
+        = `link_combos(kind, confirm_snapshots(kind, m, pkgs))`(화면은 앞은 배경 작업, 뒤는 UI 스레드에서 부른다)."""
+        return self.link_combos(kind, self.confirm_snapshots(kind, method_id, package_ids))
+
+    def confirm_snapshots(self, kind: str, method_id: str, package_ids: Sequence[str]) -> tuple[ComboResult, ...]:
+        """조합 확정 1단계: PKG마다 confirm_combo만(스냅샷 쓰기, project.json은 쓰지 않음 — 배경 작업 스레드용).
+        결과 linked는 비어 있다. 하나가 실패해도 나머지는 계속한다(실패 = error, snapshot None)."""
         svc = self._combo_source(kind)
         out: list[ComboResult] = []
         for p in dict.fromkeys(package_ids):
             rid = f"{method_id}{COMBO_SEP}{p}"
-            snap = None
             try:
                 rid = combo_id(method_id, p)
                 snap = svc.confirm_combo(method_id, p)
-                svc.sync_cases(method_id, p)
-                linked = tuple(svc.autolink_combo(snap))
-            except MatfitError as e:
-                out.append(ComboResult(rid, snap, Issue(e.code, f"combos.{rid}", e.message), ()))
-                continue
             except Exception as e:  # noqa: BLE001 - 한 조합의 예외가 다른 조합으로 번지지 않게
-                _log.exception("조합 %s 확정 중 예기치 않은 오류", rid)     # 추적 정보는 로그에 남긴다
-                why = Issue(ErrorCode.INTERNAL, f"combos.{rid}", f"{type(e).__name__}: {e}")
-                out.append(ComboResult(rid, snap, why, ()))
+                out.append(ComboResult(rid, None, self._combo_error(rid, e), ()))
                 continue
-            out.append(ComboResult(rid, snap, None, linked))
+            out.append(ComboResult(rid, snap, None, ()))
         return tuple(out)
+
+    def link_combos(self, kind: str, results: Sequence[ComboResult]) -> tuple[ComboResult, ...]:
+        """조합 확정 2단계: 성공한 1단계 결과마다 sync_cases → autolink_combo(케이스 조건 사본·연결 = project.json 쓰기,
+        화면은 UI 스레드에서 부른다). 실패한 결과는 그대로, 이 단계에서 실패하면 그 결과에 error(snapshot은 남김)."""
+        svc = self._combo_source(kind)
+        out: list[ComboResult] = []
+        for r in results:
+            if r.error is not None or r.snapshot is None:
+                out.append(r)
+                continue
+            method_id, package_id = split_combo(r.combo_id) or ("", "")
+            try:
+                svc.sync_cases(method_id, package_id)
+                linked = tuple(svc.autolink_combo(r.snapshot))
+            except Exception as e:  # noqa: BLE001
+                out.append(ComboResult(r.combo_id, r.snapshot, self._combo_error(r.combo_id, e), ()))
+                continue
+            out.append(ComboResult(r.combo_id, r.snapshot, None, linked))
+        return tuple(out)
+
+    @staticmethod
+    def _combo_error(rid: str, e: Exception) -> Issue:
+        if isinstance(e, MatfitError):
+            return Issue(e.code, f"combos.{rid}", e.message)
+        _log.exception("조합 %s 확정 중 예기치 않은 오류", rid)     # 추적 정보는 로그에 남긴다
+        return Issue(ErrorCode.INTERNAL, f"combos.{rid}", f"{type(e).__name__}: {e}")
 
     def case_combo(self, case: CaseSpec) -> str | None:
         """케이스의 조합 = combo_id(조건의 방법, 케이스 시편 PKG). 조건이 없거나 정할 수 없으면 None."""

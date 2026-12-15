@@ -1,7 +1,8 @@
 """2. 모델 > 3점굽힘·소형충격 위 단계 표시줄: 방법·조합 화면(굽힘·CHIT, 단계 18 E)은 ① 시험 조건 → ② 적용 PKG 검사
 → ③ 조합 확정(`COMBO_TITLES`), 예전 레시피 화면(조합 API 없는 지그 시험)은 ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정.
 
-단계마다 상태 배지(✓ 완료 / ○ 아직 / ⚠ 다시 해야 함)와 짧은 글. 배지를 누르면 `clicked(step)`(0·1·2)을 낸다
+단계마다 상태 배지(✓ 완료 / ○ 아직 / ⚠ 다시 해야 함)와 짧은 글(방법·조합 화면은 두 줄: 제목 / 상태 글 — 1280 폭에서도
+상태 글이 보이게). 배지를 누르면 `clicked(step)`(0·1·2)을 낸다
 (페이지가 PKG 탭으로 옮기거나 해당 버튼에 초점을 준다). 상태 계산은 패널이 하고 여기는 표시만 한다. 상태가 바뀌면
 `changed`를 낸다(공통 틀이 다음 단계 버튼 하나만 파랗게 칠한다: `test_panel.TestPanelFrame.sync_primary`).
 """
@@ -20,32 +21,49 @@ _MARK = {DONE: "✓", TODO: "○", REDO: "⚠"}
 _BADGE = {DONE: "success", TODO: "neutral", REDO: "warning"}
 TITLES = ("① PKG", "② 미리보기·검사", "③ 시험 레시피 확정")
 UNCONFIRMED, REDO_MARK = "미확정", "⚠ 재확정 필요"          # 3·4번 상태 글 머리(`RecipeLinkService.case_status`)
-COMBO_TITLES = ("① 시험 조건", "② 적용 PKG 검사", "③ 조합 확정")      # 방법·조합 화면(단계 18 E, 굽힘·CHIT)
+COMBO_TITLES = ("① 시험 조건", "② 적용 PKG 검사", "③ 조합 확정")      # 방법·조합 화면(단계 18 E, 굽힘·CHIT): 배지 두 줄
 
 
 class _Step(QLabel):
-    """단계 배지. 줄 폭이 모자라면 글 끝을 '…'로 줄여 보인다(`text()`·툴팁 = 전체 글, 1280 폭에서 잘림 없이)."""
+    """단계 배지. 한 줄 = "✓ ① 제목: 상태", 두 줄(방법·조합 화면) = 1줄 "✓ ① 제목" · 2줄 상태 글 — 1280 폭에서도 상태 글
+    ("통과 a/n · 실패 b", "확정 k/n …")이 보이게. 폭이 모자라면 줄마다 끝을 '…'로 줄인다(`text()`·툴팁 = 전체 글 한 줄)."""
     pressed = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, two_line: bool = False) -> None:
         super().__init__()
         self._full = ""
+        self._two = two_line
+        self._lines: tuple[str, ...] = ("",)
 
-    def setText(self, text: str) -> None:  # noqa: N802 (Qt 이름)
-        self._full = text
-        QLabel.setText(self, text)
+    def show_text(self, head: str, status: str) -> None:
+        """head = "✓ ① 제목", status = 상태 글(없으면 "")."""
+        self._full = head + (f": {status}" if status else "")
+        self._lines = (head, status or " ") if self._two else (self._full,)
+        QLabel.setText(self, "\n".join(self._lines))
         self.updateGeometry()
         self._fit()
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt 이름)
+        head, sep, status = text.partition(": ")
+        self.show_text(head, status if sep else "")
 
     def text(self) -> str:
         return self._full
 
+    def displayed(self) -> str:
+        """지금 배지에 보이는 글(두 줄이면 줄바꿈, 줄인 줄은 '…')."""
+        return QLabel.text(self)
+
+    def _widest(self, text: str) -> int:
+        fm = self.fontMetrics()
+        return max(fm.horizontalAdvance(line) for line in text.split("\n"))
+
     def _pad(self) -> int:
-        return super().sizeHint().width() - self.fontMetrics().horizontalAdvance(QLabel.text(self))
+        return super().sizeHint().width() - self._widest(QLabel.text(self))
 
     def sizeHint(self) -> QSize:  # noqa: N802 (Qt 이름)
         s = super().sizeHint()
-        return QSize(self._pad() + self.fontMetrics().horizontalAdvance(self._full), s.height())
+        return QSize(self._pad() + max(self.fontMetrics().horizontalAdvance(t) for t in self._lines), s.height())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt 이름)
         return QSize(self._pad() + self.fontMetrics().horizontalAdvance("✓ ①…"), super().minimumSizeHint().height())
@@ -53,7 +71,8 @@ class _Step(QLabel):
     def _fit(self) -> None:
         fm = self.fontMetrics()
         room = self.width() - self._pad()
-        shown = self._full if fm.horizontalAdvance(self._full) <= room else fm.elidedText(self._full, Qt.ElideRight, room)
+        shown = "\n".join(t if fm.horizontalAdvance(t) <= room else fm.elidedText(t, Qt.ElideRight, room)
+                          for t in self._lines)
         if shown != QLabel.text(self):
             QLabel.setText(self, shown)
 
@@ -70,9 +89,12 @@ class RecipeSteps(QWidget):
     clicked = Signal(int)
     changed = Signal()
 
-    def __init__(self, parent: QWidget | None = None, titles: tuple[str, str, str] = TITLES) -> None:
+    def __init__(self, parent: QWidget | None = None, titles: tuple[str, str, str] = TITLES,
+                 two_line: bool | None = None) -> None:
+        """two_line = 배지를 두 줄(제목 / 상태)로: None이면 방법·조합 화면 단계 이름(`COMBO_TITLES`)일 때."""
         super().__init__(parent)
         self.titles = tuple(titles)
+        two = self.titles == COMBO_TITLES if two_line is None else bool(two_line)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -85,7 +107,7 @@ class RecipeSteps(QWidget):
                 theme.muted(arrow)
                 lay.addWidget(arrow)
                 self._arrows.append(arrow)
-            s = _Step()
+            s = _Step(two)
             s.setCursor(Qt.PointingHandCursor)
             s.pressed.connect(lambda i=i: self.clicked.emit(i))
             self.steps.append(s)
@@ -98,7 +120,7 @@ class RecipeSteps(QWidget):
         """text = 배지에 보일 짧은 상태, detail = 툴팁에만(예: 예전 레시피 id@hash)."""
         self.states[step] = state
         s = self.steps[step]
-        s.setText(f"{_MARK[state]} {self.titles[step]}" + (f": {text}" if text else ""))
+        s.show_text(f"{_MARK[state]} {self.titles[step]}", text)
         s.setToolTip(" · ".join(x for x in (text, detail) if x))
         theme.set_badge(s, _BADGE[state])
         self._fit_steps()
