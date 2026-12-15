@@ -137,6 +137,9 @@ class MainWindow(QMainWindow):
         self.pages["data"].project_changed.connect(self.pages["model"].reload_project)
         self.pages["data"].project_changed.connect(self.pages["stage"].cases_changed)
         self.pages["model"].recipe_confirmed.connect(lambda *_a: self.pages["data"].refresh_cases())
+        # 2단계 케이스별 하중에서 케이스를 추가·삭제 → 3단계 목록(데이터 할당)·4단계 계획 케이스
+        self.pages["model"].cases_changed.connect(lambda: (self.pages["data"].refresh_cases(),
+                                                           self.pages["stage"].cases_changed()))
         self.event_bridge.event_received.connect(self._on_event)
         self.event_bridge.summary_changed.connect(self._on_summary)
         self.event_bridge.poll_failed.connect(lambda m: self.statusBar().showMessage(f"상태 조회 실패(재시도): {m}", 5000))

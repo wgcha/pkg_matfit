@@ -16,6 +16,9 @@ from .test_kinds import TEST_KINDS
 
 # 표준 굽힘 프로필의 span 중앙 초기 gap(설계서 §1, 이슈 요구 0.01 mm)
 STANDARD_BENDING_GAP_MM: float = 0.01
+# 케이스 하중(`CaseSpec.load`)의 선택 키: *CONTROL_TIMESTEP DT2MS [s](화면 "Time step"). 음수 = mass scaling.
+# 없으면 지정 안 함(생성 덱 0, CHIT는 시험기 .k 값 그대로)
+DT2MS_KEY = "dt2ms"
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +44,9 @@ class LoadSpec:
     velocity_mm_s: float
     end_time_s: float
     impactor_mass_t: float | None = None
+    # *CONTROL_TIMESTEP DT2MS [s](케이스 하중 키 `dt2ms`, 화면 이름 "Time step"). 음수 = mass scaling.
+    # None = 지정 안 함(생성 덱 0, CHIT는 시험기 .k 값 그대로). 기본값이면 저장·해시에서 빠진다(예전 해시 불변)
+    dt2ms_s: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,4 +215,24 @@ def validate_case(
             issues.append(_issue(f"load.{key}", "필수 load 키 누락"))
         elif not (math.isfinite(v) and v > 0):
             issues.append(_issue(f"load.{key}", f"양수여야 한다: {v!r}"))
+    issues += _dt2ms_issues(load, test_kind)
     return tuple(issues)
+
+
+def _dt2ms_issues(load: Mapping[str, float], test_kind) -> list[Issue]:  # noqa: ANN001 - TestKind | None
+    """선택 하중 키 `dt2ms`(*CONTROL_TIMESTEP DT2MS, s): 유한한 수(음수 = mass scaling: 시간 간격이 |값|×TSSFAC보다
+    작은 요소에만 질량을 더함), 덱이 반영하는 시험(TestKind.mass_scaling)에서만."""
+    v = load.get(DT2MS_KEY)
+    if v is None:
+        return []
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return [_issue(f"load.{DT2MS_KEY}", f"Time step(DT2MS)은 유한한 수여야 한다: {v!r}")]
+    if not (test_kind and test_kind.mass_scaling):
+        return [_issue(f"load.{DT2MS_KEY}", _only_in("mass_scaling", "Time step(DT2MS)은"))]
+    return []
+
+
+def load_dt2ms(load: Mapping[str, float]) -> float | None:
+    """케이스 하중의 DT2MS [s] → `LoadSpec.dt2ms_s`(키가 없으면 None = 지정 안 함)."""
+    v = load.get(DT2MS_KEY)
+    return None if v is None else float(v)

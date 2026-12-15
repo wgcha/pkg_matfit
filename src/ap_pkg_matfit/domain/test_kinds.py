@@ -58,6 +58,7 @@ class TestKind:
     impactor: bool = False                            # 충격체 재질 편집 칸
     legacy: bool = False                              # 예전 프로젝트용: 읽기·실행은 그대로, 새 프로젝트·[+ 시험]에서 숨김
     recipe_link: str | None = None                    # 시험 레시피 연결 종류("bend"|"rig"): application/recipe_links 어댑터
+    mass_scaling: bool = False                        # 케이스 하중 `dt2ms`(Time step, *CONTROL_TIMESTEP DT2MS)를 덱에 반영
 
     @property
     def family(self) -> str:
@@ -157,7 +158,7 @@ THREE_POINT = TestKind(
     jig_title="3점 굽힘 지그",
     jig_fields=(("support_span_mm", "지지 스팬 [mm]"), ("support_radius_mm", "지지 R [mm]"),
                 ("punch_radius_mm", "가압 R [mm]"), ("jig_length_mm", "지그 길이 [mm]")),
-    placement=True, elastic_jig=True, recipe_link="bend",
+    placement=True, elastic_jig=True, recipe_link="bend", mass_scaling=True,
 )
 
 FOUR_POINT = TestKind(
@@ -169,7 +170,7 @@ FOUR_POINT = TestKind(
     jig_fields=(("support_span_mm", "지지 스팬 [mm]"), ("load_span_mm", "가압 스팬 [mm]"),
                 ("support_radius_mm", "지지 R [mm]"), ("punch_radius_mm", "가압 R [mm]"),
                 ("jig_length_mm", "지그 길이 [mm]")),
-    recipe_link="bend",
+    recipe_link="bend", mass_scaling=True,
 )
 
 COMPACT_IMPACT = TestKind(
@@ -181,7 +182,7 @@ COMPACT_IMPACT = TestKind(
     jig_title="소형 충격 지그·충격체",
     jig_fields=(("punch_radius_mm", "충격체 반경 R [mm]"), ("support_span_mm", "지지 스팬 [mm]"),
                 ("support_radius_mm", "지지 R [mm]")),
-    impactor=True, legacy=True,
+    impactor=True, legacy=True, mass_scaling=True,
 )
 
 CHIT_IMPACT = TestKind(
@@ -191,7 +192,7 @@ CHIT_IMPACT = TestKind(
     curve_label="충격 F–t", fit_keys=_DYNAMIC_KEYS,
     objective="impact_curve_damage_v1", gate_profile="impact_qualification_v1", role_metric="peak_force",
     input_panel="chit",                               # 지그·팁 치수·하중은 시험기(CHIT) 패널·시험 레시피가 가진다
-    recipe_link="rig",
+    recipe_link="rig", mass_scaling=True,             # Time step = 시험기 .k *CONTROL_TIMESTEP의 DT2MS 칸을 덮어씀
 )
 
 BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT)

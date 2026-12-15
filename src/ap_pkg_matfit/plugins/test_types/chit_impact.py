@@ -14,7 +14,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import CHIT_IMPACT
 from ap_pkg_matfit.domain.tests import (
-    ChannelRequest, JigProfile, LoadSpec, MetricProfile, OutputRequest, TestSetup, validate_case,
+    ChannelRequest, JigProfile, LoadSpec, MetricProfile, OutputRequest, TestSetup, load_dt2ms, validate_case,
 )
 
 # 자리표시 프로필: 실제 치수는 레시피(ChitSpec). initial_gap_mm는 레시피 팁 gap을 쓴다.
@@ -75,7 +75,7 @@ class ChitImpact:
         return TestSetup(
             test_id=self.test_ref, case_id=case.case_id, jig=jig,
             load=LoadSpec("initial_velocity", float(load["velocity"]), end,
-                          impactor_mass_t=float(load["mass"])),
+                          impactor_mass_t=float(load["mass"]), dt2ms_s=load_dt2ms(load)),
             output_request=OutputRequest(tuple(ChannelRequest(n, end / _SAMPLES) for n in _CHANNELS)),
             orientation=case.orientation,
             flexure=None,

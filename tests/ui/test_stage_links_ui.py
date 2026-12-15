@@ -40,7 +40,7 @@ def test_chit_package_combo_change_alone_allows_reconfirm(qapp, tmp_path, pump):
         panel.close()
 
 
-# ---------------------------------------------------------------- 3. 3단계 chit 케이스 방향 기본값
+# ---------------------------------------------------------------- 3. 새 chit 케이스 방향 기본값(2단계 [하중 추가])
 
 def test_new_chit_case_defaults_to_confirmed_recipe_side(qapp, tmp_path):
     from ap_pkg_matfit.ui.main_window import MainWindow
@@ -53,15 +53,19 @@ def test_new_chit_case_defaults_to_confirmed_recipe_side(qapp, tmp_path):
     app.rig_recipes.confirm("chit_front_comp")
     win = MainWindow(app, poll_interval_ms=50)
     try:
-        page = win.pages["data"]
-        assert page._default_side("impact.chit@1") == "rear"            # noqa: SLF001 - 두 방향이 다 있으면 기본 rear
+        links = app.recipe_links
+        assert links.new_case_orientation("impact.chit@1") == "rear"    # 두 방향이 다 있으면 기본 rear
         # rear 레시피 확정본을 지우면(front만 남음) 기본은 front
         idx = app.project_service._files.root / "test_recipes" / "chit_rear_comp" / "confirmed.json"  # noqa: SLF001
         idx.write_text('{"confirmed": []}', encoding="utf-8")
-        assert page._default_side("impact.chit@1") == "front"           # noqa: SLF001
-        page.new_id.setText("chit_new")
-        page.new_test.setCurrentIndex(page.new_test.findData("impact.chit@1"))
-        page.add_case()
+        assert links.new_case_orientation("impact.chit@1") == "front"
+        loads = win.pages["model"].chit.loads                          # 케이스(하중) 추가는 2단계 케이스별 하중에서
+        for c in list(app.project_service.load().cases):               # 표가 비면 기본 하중·연결 방향으로 새로 만든다
+            if c.test_id == "impact.chit@1":
+                app.project_service.delete_case(c.case_id)
+        loads.load(app.project_service.load().cases)
+        loads.new_id.setText("chit_new")
+        assert loads.add_load_case() == "chit_new"
         c = app.project_service.load().case("chit_new")
         assert c is not None and c.orientation == "front" and c.test_recipe_id == "chit_front_comp"
     finally:
@@ -456,11 +460,11 @@ def test_chit_load_table_manual_end_time_and_mass_warning(qapp, tmp_path):
         # 팁 계산 질량과 10 % 넘게 다르면 질량 칸·메시지에 경고
         tip = cm.recipe_tip_mass_g(app.rig_recipes.confirmed(c.test_recipe_id, c.test_recipe_hash).chit)
         assert tip and tip > 0
-        loads.set_cell("chit_25", "mass", f"{tip * 2e-6:.6g}")
+        loads.set_cell("chit_25", "mass", f"{tip * 2:.6g}")                 # 질량 칸 = g
         assert panel.save_loads()
         assert "chit_25(+100%)" in panel.load_message.text(), panel.load_message.text()
         assert "팁 계산 질량" in loads.table.item(row("chit_25"), 3).toolTip()
-        loads.set_cell("chit_25", "mass", f"{tip * 1.05e-6:.6g}")
+        loads.set_cell("chit_25", "mass", f"{tip * 1.05:.6g}")
         assert panel.save_loads()
         assert "chit_25(" not in panel.load_message.text()
         assert "팁 계산 질량" not in loads.table.item(row("chit_25"), 3).toolTip()
