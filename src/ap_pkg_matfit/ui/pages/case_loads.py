@@ -741,8 +741,8 @@ class CaseLoadTable(QWidget):
         self.new_id.clear()
         self.sync_cases(svc.load().cases)
         self.select_case(cid)
-        self.notice.emit(f"하중 추가: {cid}(조건 {condition_text(cond)} · PKG {p})" + (f" — {note}" if note else "") +
-                         ". 시험 데이터는 3. 시험 케이스·데이터에서 할당하세요.",
+        head = f"하중 추가: {cid}(조건 {condition_text(cond)} · PKG {p})" + (f" — {note}" if note else "")
+        self.notice.emit(head.rstrip(".") + ". 시험 데이터는 3. 시험 케이스·데이터에서 할당하세요.",
                          "warning" if "미확정" in note or "재확정" in note or "못 함" in note else "success")
         self.cases_changed.emit(cid)
         return cid

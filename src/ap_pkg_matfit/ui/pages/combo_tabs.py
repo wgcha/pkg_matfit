@@ -399,6 +399,8 @@ class ComboLinkState:
             _log.exception("확정 조합 케이스 연결 복구 실패")
             return ""
         self.linked_pass(results)
+        if not any(r.error is not None or r.linked for r in results):
+            return ""  # 이을 수 없는 케이스뿐이면 열 때마다 안내하지 않는다
         lines, _ok = cm.confirm_lines(results, relinked=list(pending))
         return "확정 조합에 연결 안 된 케이스가 있어 이었습니다(확정을 마치기 전에 앱이 닫힘 등):\n" + "\n".join(lines)
 
