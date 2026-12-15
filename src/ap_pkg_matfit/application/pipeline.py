@@ -29,7 +29,8 @@ from ap_pkg_matfit.domain.results import SimulationResult, StageResult
 from ap_pkg_matfit.domain.specimens import ObservationSet
 
 from ._codec import decode
-from ._snapshot import load_plan, run_dir
+from . import verify_run
+from ._snapshot import load_any_plan, run_dir
 from .package_import import package_mesh_loader
 from .evaluations import (BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
                           material_rate)
@@ -296,7 +297,7 @@ class RunExecutor:
         ctx = _Ctx(claim.run_id, claim, self._store, self._files, self._clock)
         state = self._store.load(claim.run_id)
         try:
-            plan = load_plan(self._files, self._registry, self._catalog, claim.run_id, state.plan_hash)
+            plan = load_any_plan(self._files, claim.run_id, state.plan_hash)
         except MatfitError as e:
             return self._fail(ctx, e.code, e.message)
         resumed = state.last_checkpoint is not None or bool(state.jobs)
@@ -304,12 +305,14 @@ class RunExecutor:
                    events=(ctx.event(MessageCode.RUN_STARTED, state="running",
                                      detail=f"mode={plan.mode}" + (" resume" if resumed else "")),))
         cp: RunCheckpoint | None = None
-        if state.last_checkpoint is not None:
+        if state.last_checkpoint is not None and not isinstance(plan, verify_run.VerifyPlan):
             ptr = state.last_checkpoint
             cp = decode(RunCheckpoint, json.loads(self._files.read_bytes(ptr.path, ptr.sha256)))
             if cp.plan_hash != state.plan_hash:
                 return self._fail(ctx, ErrorCode.HASH_MISMATCH, "체크포인트 계획 해시 불일치")
         try:
+            if isinstance(plan, verify_run.VerifyPlan):
+                return self._run_verify(ctx, plan, state.plan_hash)
             if plan.mode == "model_only":
                 return self._run_models(ctx, plan)
             return self._run_recipe(ctx, plan, cp, state.last_checkpoint.seq if state.last_checkpoint else 0,
@@ -390,6 +393,57 @@ class RunExecutor:
         ctx.commit(status=RunStatus.SUCCEEDED,
                    events=(ctx.event(MessageCode.RUN_FINISHED, state="succeeded"),))
         return RunStatus.SUCCEEDED
+
+    # ================================================================ verify(단계 19 §4.4)
+
+    def _run_verify(self, ctx: _Ctx, plan: verify_run.VerifyPlan, plan_hash: str) -> RunStatus:
+        """가상검증: 실행 칸을 한 번에 평가하고 칸·실행 결과 파일을 쓴다. 체크포인트 없음(재개 = 잡 원장)."""
+        provider = self._registry.get("solver", plan.profile.solver_ref)
+        comps = provider.components(plan.profile)  # type: ignore[attr-defined]
+        ctx.planned = len(plan.cells)
+        ledger = _Ledger(ctx)
+        requests, built, failed = verify_run.build_cells(plan, self._registry, self._files, ctx.run_id,
+                                                         ledger.register)
+        by_job = {verify_run.job_id(ctx.run_id, c.variant_id, c.case.case_id): c for c in plan.cells}
+
+        def on_outcome(o: EvalOutcome) -> None:
+            ctx.done += 1
+            cell = by_job[o.job_id]
+            res, curve = verify_run.cell_result(self._files, plan, cell, o, built.get(o.job_id), ctx.run_id)
+            if res.status in ("ok", "failed"):
+                verify_run.write_cell(self._files, ctx.run_id, res, curve)
+
+        for v in plan.variants:
+            if any(c.variant_id == v.variant_id for c in plan.cells):
+                ctx.stage_id = v.variant_id
+                ctx.commit(events=(ctx.event(MessageCode.STAGE_STARTED, detail=verify_run.material_line(v)),))
+        ctx.stage_id = None
+        ledger.on_outcome = on_outcome
+        outcomes: dict[str, EvalOutcome] = {}
+        for jid, code, detail in failed:
+            o = EvalOutcome(jid, "failed", None, code, 0, "", detail=detail)
+            ledger.record(jid, JobState.FAILED, 0, "", outcome=o)
+            outcomes[jid] = o
+        runner = EvaluationRunner(comps, plan.profile, self._files, self._clock, self._heartbeat_sleep(ctx),
+                                  ledger, should_cancel=lambda: self._cancel_requested(ctx))
+        outcomes.update((o.job_id, o) for o in runner.run(requests))
+        ledger.on_outcome = None
+        result = verify_run.finish(self._files, plan, plan_hash, ctx.run_id, outcomes, built)
+        n = result.counts
+        ctx.done = n.ok + n.failed
+        self._check_outcomes(list(outcomes.values()))
+        detail = f"ok {n.ok}/{n.planned} · 실패 {n.failed} · 제외 {n.excluded}"
+        if n.ok == n.planned:
+            status = RunStatus.SUCCEEDED
+        elif n.ok > 0:
+            status = RunStatus.COMPLETED_WITH_WARNINGS
+        else:
+            first = next((c.error_code for c in result.cells if c.status == "failed" and c.error_code), None)
+            ctx.commit(status=RunStatus.FAILED, error_code=first or str(ErrorCode.INTERNAL),
+                       events=(ctx.event(MessageCode.RUN_FINISHED, state="failed", detail=detail),))
+            return RunStatus.FAILED
+        ctx.commit(status=status, events=(ctx.event(MessageCode.RUN_FINISHED, state=status.value, detail=detail),))
+        return status
 
     # ================================================================ recipe
 

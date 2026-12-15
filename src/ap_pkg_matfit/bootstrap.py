@@ -24,6 +24,7 @@ from ap_pkg_matfit.application.recipe_links import RecipeLinkService
 from ap_pkg_matfit.application.rig_recipes import RIG_LINK, RigRecipeService
 from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, default_library_root
 from ap_pkg_matfit.application.run_service import RunService
+from ap_pkg_matfit.application.verify_service import VerifyService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -104,6 +105,7 @@ class App:
     bend_recipes: BendRecipeService | None = None  # 단계 13: 굽힘 시험 레시피 확정
     recipe_links: RecipeLinkService | None = None  # 시험 레시피 연결 공통 조회(재확정 상태·새 케이스 연결)
     material_cards: MaterialCardLibrary | None = None  # 단계 18: 재료카드 전역 라이브러리(시험기 라이브러리와 같은 루트)
+    verify: VerifyService | None = None         # 단계 19: 가상검증(설계안 × 케이스, 실행 모드 verify)
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -233,7 +235,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
                standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library,
                scatter=ScatterService(files, projects), bend_recipes=bend_recipes, recipe_links=links,
-               material_cards=material_cards)
+               material_cards=material_cards,
+               verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile))
 
 
 def build_material_cards(library_root: Path | None = None, clock: Clock | None = None) -> MaterialCardLibrary:

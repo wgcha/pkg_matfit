@@ -11,6 +11,7 @@ from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeSpec
 from .project_service import ProjectManifest
 from .recipe_compiler import RunPlan
 from .registry import Registry
+from .verify_plan import VerifyPlan
 
 
 POLICY_DIR = "config/profiles/preauthorization"
@@ -65,15 +66,63 @@ def load_plan(files: ProjectFiles, registry: Registry, catalog: ProfileCatalog, 
 
     원본 dict의 `content_hash`가 `expect_plan_hash`와 같아야 한다(다르면 스냅샷 변조 → HASH_MISMATCH).
     원본 dict로 해시를 재므로 필드가 늘어난 뒤에도 이전 버전에서 제출된 실행이 재개된다.
-    `registry`·`catalog`는 호출 호환을 위해 받는다(계획 판독에는 쓰지 않는다)."""
+    `registry`·`catalog`는 호출 호환을 위해 받는다(계획 판독에는 쓰지 않는다).
+    가상검증 실행(단계 19)이면 INVALID_STATE(최적화 계획이 없다: 발행·승인·추가 탐색·모델 미리보기 거절)."""
     del registry, catalog
+    plan = load_any_plan(files, run_id, expect_plan_hash)
+    if isinstance(plan, VerifyPlan):
+        raise MatfitError(ErrorCode.INVALID_STATE, "가상검증 실행에는 최적화 계획이 없다")
+    return plan
+
+
+def load_any_plan(files: ProjectFiles, run_id: str, expect_plan_hash: str) -> RunPlan | VerifyPlan:
+    """동결 계획(해시 확인 뒤): 원본 dict의 `mode`가 "verify"면 VerifyPlan, 아니면 RunPlan."""
     data = files.read_json(f"{run_dir(run_id)}/snapshot/plan.json")
     raw = data.get("plan") if isinstance(data, dict) else None
     if not isinstance(raw, dict):
         raise MatfitError(ErrorCode.HASH_MISMATCH, "동결 계획(snapshot/plan.json)의 형식이 올바르지 않다")
     if content_hash(raw) != expect_plan_hash:
         raise MatfitError(ErrorCode.HASH_MISMATCH, "동결 계획의 해시가 제출 때와 다르다")
+    if raw.get("mode") == "verify":
+        return decode(VerifyPlan, raw)  # type: ignore[no-any-return]
     return decode(RunPlan, _legacy_defaults(raw))  # type: ignore[no-any-return]
+
+
+def load_verify_plan(files: ProjectFiles, run_id: str, expect_plan_hash: str) -> VerifyPlan:
+    """가상검증 동결 계획. 최적화·모델 생성 실행이면 INVALID_STATE."""
+    plan = load_any_plan(files, run_id, expect_plan_hash)
+    if not isinstance(plan, VerifyPlan):
+        raise MatfitError(ErrorCode.INVALID_STATE, "가상검증 실행이 아니다")
+    return plan
+
+
+def write_verify_snapshot(files: ProjectFiles, run_id: str, *, study: object, study_hash: str, plan: VerifyPlan,
+                          profile: ExecutionProfile, project: ProjectManifest, created_utc: str) -> None:
+    """가상검증 실행 스냅샷(단계 19 §4.2): 설정·동결 계획·제출 때 프로젝트·관측 참조·실행 프로필·manifest."""
+    base = f"{run_dir(run_id)}/snapshot"
+    files.write_json_atomic(f"{base}/study.json", {"study": study, "study_hash": study_hash}, kind="verify_study")
+    files.write_json_atomic(f"{base}/plan.json", {"plan_hash": plan.plan_hash(), "plan": plan}, kind="plan")
+    observations = list({c.observation.path: c.observation for c in plan.cells if c.observation is not None}.values())
+    files.write_json_atomic(f"{base}/inputs.json", {"project": project, "observations": observations}, kind="inputs")
+    files.write_json_atomic(f"{base}/execution_profile.json", profile, kind="execution_profile")
+    files.write_json_atomic(f"{run_dir(run_id)}/manifest.json", {
+        "run_id": run_id, "mode": "verify", "study_hash": study_hash, "plan_hash": plan.plan_hash(),
+        "created_utc": created_utc, "app_build": plan.app_build, "plugin_refs": to_jsonable(plan.plugin_refs),
+        "profile_id": profile.profile_id, "parent_run_id": None, "recipe_id": "", "recipe_path": "",
+        "variants": len(plan.variants), "cases": len(plan.cases), "cells": len(plan.cells),
+        "excluded": len(plan.excluded),
+    }, kind="run_manifest")
+
+
+def run_mode(files: ProjectFiles, run_id: str) -> str:
+    """실행 종류(`manifest.json`의 mode: recipe·model_only·verify). 못 읽으면 ""."""
+    rel = f"{run_dir(run_id)}/manifest.json"
+    try:
+        data = files.read_json(rel) if files.exists(rel) else None
+    except (MatfitError, ValueError, OSError):
+        return ""
+    mode = data.get("mode") if isinstance(data, dict) else None
+    return mode if isinstance(mode, str) else ""
 
 
 def _legacy_defaults(raw: dict) -> dict:
