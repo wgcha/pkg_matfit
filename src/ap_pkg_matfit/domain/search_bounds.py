@@ -21,7 +21,7 @@ AUTO_RATIO = 2.0
 FRACTION_HALF_WIDTH = 0.3
 LEGACY_LOG_RATIO = 10.0       # 예전 규칙: lower > 0이고 upper/lower ≥ 10이면 log 눈금
 
-SOURCE_KO = {"auto": "자동", "manual": "사용자 지정", "model": "모델 범위", "limit": "절대 한계"}
+SOURCE_KO = {"auto": "자동", "manual": "사용자 지정", "model": "모델 범위", "limit": "절대 한계", "continued": "추가 탐색"}
 
 Limit = tuple[float | None, float | None]     # 사용자 절대 (하한, 상한), None = 그쪽 한계 없음(모델 한계)
 NO_LIMIT: Limit = (None, None)

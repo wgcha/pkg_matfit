@@ -122,8 +122,20 @@ def _f10(v: object) -> str:
     return f"{float(v):10.4g}".rjust(10)
 
 
-def synthetic_package_k(variant: str = "a", *, extra_keywords: bool = False) -> str:
-    """합성 패키지 `.k` 텍스트(결정적). 가상 치수 — 실제 제품 치수 아님."""
+# 원래 바닥(솔더볼, z = 0)이 보는 방향 → 적절 회전(행렬식 +1, 반사 없음). 충격 축이 x인 시험기 모델에서 잘라 온 패키지처럼
+# 두께 방향이 z가 아닌 모델을 만든다.
+BOTTOM_FACE_ROTATIONS: dict[str, tuple[tuple[int, int, int], ...]] = {
+    "+z": ((1, 0, 0), (0, -1, 0), (0, 0, -1)),
+    "-x": ((0, 0, 1), (0, 1, 0), (-1, 0, 0)),
+    "+x": ((0, 0, -1), (0, 1, 0), (1, 0, 0)),
+    "-y": ((1, 0, 0), (0, 0, 1), (0, -1, 0)),
+    "+y": ((1, 0, 0), (0, 0, -1), (0, 1, 0)),
+}
+
+
+def synthetic_package_k(variant: str = "a", *, extra_keywords: bool = False, bottom_face: str = "-z") -> str:
+    """합성 패키지 `.k` 텍스트(결정적). 가상 치수 — 실제 제품 치수 아님. bottom_face = 원래 바닥이 보는 방향
+    (기본 −z = 지금 모델 그대로, 바이트 불변)."""
     m = _Model()
     if variant == "a":
         sets = _build_a(m)
@@ -170,7 +182,12 @@ def synthetic_package_k(variant: str = "a", *, extra_keywords: bool = False) -> 
         L += ["*DEFINE_CURVE", "$#    lcid", _f10(7), f"{0.0:20.6g}{0.0:20.6g}", f"{1.0:20.6g}{1.0:20.6g}",
               "*CONSTRAINED_EXTRA_NODES_SET", _f10(61) + _f10(201)]
     L += ["*NODE", "$#   nid               x               y               z"]
+    rot = BOTTOM_FACE_ROTATIONS.get(bottom_face) if bottom_face != "-z" else None
+    if bottom_face != "-z" and rot is None:
+        raise ValueError(f"알 수 없는 바닥 방향: {bottom_face!r}")
     for nid, x, y, z in m.nodes:
+        if rot is not None:
+            x, y, z = (r[0] * x + r[1] * y + r[2] * z + 0.0 for r in rot)
         L.append(f"{nid:8d}{x:16.6f}{y:16.6f}{z:16.6f}")
     L += ["*ELEMENT_SOLID", "$#   eid     pid      n1      n2      n3      n4      n5      n6      n7      n8"]
     for eid, pid, conn in m.elems:

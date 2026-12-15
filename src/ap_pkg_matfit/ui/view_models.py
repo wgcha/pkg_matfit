@@ -93,7 +93,8 @@ def quality_text(n_nodes: Any, n_elements: Any, min_sj: Any, max_ar: Any) -> str
 
 def describe_error(exc: BaseException) -> str:
     if isinstance(exc, MatfitError):
-        lines = [f"{exc.code}: {exc.message}"] + [f"  {i.path}: {i.message}" for i in exc.issues]
+        lines = [f"{exc.code}: {exc.message}"] + [f"  {i.path}: {i.message}" for i in exc.issues
+                                                  if i.message not in exc.message]   # 본문에 이미 쓴 항목은 다시 안 씀
         return "\n".join(lines)
     return f"{ErrorCode.INTERNAL}: {type(exc).__name__}: {exc}"
 

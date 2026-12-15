@@ -99,6 +99,23 @@ class StagePlan:
     lock_confirmation: Literal["auto", "manual"] = "auto"
 
 
+@dataclass(frozen=True, slots=True)
+class Continuation:
+    """추가 탐색 실행(stage17 B): 이전 실행의 한 fit Stage를 새 범위로 이어서 탐색한다.
+
+    `carried` Stage(앞 Wave 전부 + 같은 Wave의 다른 Stage)는 다시 풀지 않고 이전 실행 결과·Lock을 그대로 가져온다
+    (실행 시작 때 결과 파일을 이 실행 폴더로 복사). `stage_id`의 첫 후보(c0001) = 이전 최선 후보이고, 해석 입력이 같으면
+    이전 해석 결과를 재사용한다."""
+    parent_run_id: str
+    stage_id: str
+    parent_candidate_id: str
+    carried: tuple[tuple[str, str], ...]      # (stage_id, 이전 실행의 result_dir)
+    notes: tuple[str, ...] = ()               # 새 범위 판정(모니터·리포트 "탐색 범위")
+
+    def carried_ids(self) -> frozenset[str]:
+        return frozenset(sid for sid, _d in self.carried)
+
+
 @dataclass(frozen=True, eq=False, slots=True)
 class RunPlan:
     mode: Literal["recipe", "model_only"]
@@ -122,6 +139,8 @@ class RunPlan:
     rig_recipes: tuple[RigRecipe, ...] = ()            # 시험기 레시피 연결("rig") 케이스의 확정 스냅샷(recipe_hash 정렬)
     # GPU 프로필 최적화의 확정 카드 LS-DYNA 검증 프로필(없으면 검증 안 함). 기본값이면 해시에서 빠진다.
     verify_profile: ExecutionProfile | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    # 추가 탐색 실행(stage17 B). 기본값이면 해시에서 빠진다.
+    continuation: Continuation | None = field(default=None, metadata={OMIT_DEFAULT: True})
     # 원본 재료카드(단계 18): 컴파일 때 프로젝트 사본을 읽어 넣는다(재료 키 정렬). 비면 해시에서 빠진다.
     raw_cards: tuple[RawMaterialCard, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
@@ -135,6 +154,10 @@ class RunPlan:
             if link.plan_field:
                 out.update((r.recipe_hash, r) for r in getattr(self, link.plan_field, ()))
         return out
+
+    def carried_ids(self) -> frozenset[str]:
+        """추가 탐색 실행에서 이전 실행 결과를 그대로 쓰는 Stage(없으면 빈 집합)."""
+        return self.continuation.carried_ids() if self.continuation is not None else frozenset()
 
 
 def _single_code(issues: Sequence[Issue]) -> ErrorCode:
