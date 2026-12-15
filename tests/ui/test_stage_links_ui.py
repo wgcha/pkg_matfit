@@ -467,3 +467,62 @@ def test_chit_load_table_manual_end_time_and_mass_warning(qapp, tmp_path):
     finally:
         panel.wait()
         panel.close()
+
+
+# ---------------------------------------------------------------- 이슈 76: 4번 계획 PKG = 시험 레시피 확정 PKG
+
+def _imported_chit_app(tmp_path):
+    from ap_pkg_matfit.domain.package_import import PartLink
+    from tests.fixtures.package_models import synthetic_package_bytes
+
+    fx = make_chit_project(tmp_path, datasets=False)
+    app = fx.app()
+    pkg = app.packages.import_package(synthetic_package_bytes("a"), "pkg_imp_a", name="synthetic_a.k")
+    app.packages.set_links("pkg_imp_a", [PartLink(p.pid, "link", {31: "die", 32: "emc"}[p.pid])
+                                         if p.pid in (31, 32) else PartLink(p.pid, "keep", "")
+                                         for p in pkg.imported.parts])
+    svc = app.rig_recipes
+    svc.save_draft(svc.new_draft("imp_rear", "chit_standin", "pkg_imp_a", "compression", "rear"))
+    return fx, app, svc.confirm("imp_rear")
+
+
+def _recipe_issue_rows(page) -> list[str]:
+    t = page.issue_table
+    return [t.item(r, 1).text() for r in range(t.rowCount()) if t.item(r, 0).text().endswith(".test_recipe")]
+
+
+def test_stage_plan_package_follows_linked_recipe_issue76(make_window, tmp_path):
+    """가져온 PKG로 확정·연결한 CHIT 케이스의 계획을 4번에서 불러오면 계획 PKG가 그 PKG로 맞춰져 저장되고
+    형상 불일치 오류가 없다(템플릿 PKG pkg_pop 그대로 남아 막히던 문제)."""
+    fx, app, r = _imported_chit_app(tmp_path)
+    app.project_service.link_rig_recipe(["chit_25", "chit_32"], r.recipe_id, r.recipe_hash)
+    path = fx.root / fx.recipe_path
+    assert "package: pkg_pop" in path.read_text(encoding="utf-8")
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.choose(fx.recipe_path)
+    assert "package: pkg_imp_a" in path.read_text(encoding="utf-8")
+    assert page.recipe_package() == "pkg_imp_a" and not page._dirty                # noqa: SLF001
+    assert "pkg_imp_a로 맞췄습니다(이전 pkg_pop)" in page.message.text()
+    assert _recipe_issue_rows(page) == []
+    # 다시 불러와도 그대로(이미 맞음: 저장하지 않는다)
+    page.picker.choose(fx.recipe_path)
+    assert "맞췄습니다" not in page.message.text() and _recipe_issue_rows(page) == []
+
+
+def test_stage_plan_package_conflict_warns_without_change(make_window, tmp_path):
+    """Stage 케이스가 서로 다른 PKG로 확정한 레시피에 연결되면 PKG를 바꾸지 않고 경고, 컴파일은 ID 차이 글로 막는다."""
+    fx, app, r = _imported_chit_app(tmp_path)
+    svc = app.rig_recipes
+    svc.save_draft(svc.new_draft("pop_rear", "chit_standin", "pkg_pop", "compression", "rear"))
+    rp = svc.confirm("pop_rear")
+    app.project_service.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    app.project_service.link_rig_recipe(["chit_32"], rp.recipe_id, rp.recipe_hash)
+    win = make_window(app)
+    page = win.pages["stage"]
+    page.picker.choose(fx.recipe_path)
+    assert page.recipe_package() == "pkg_pop"
+    assert "package: pkg_pop" in (fx.root / fx.recipe_path).read_text(encoding="utf-8")
+    assert "⚠ Stage 케이스의 시험 레시피 PKG가 서로 다릅니다" in page.message.text()
+    rows = _recipe_issue_rows(page)
+    assert len(rows) == 1 and "pkg_imp_a로 확정" in rows[0]

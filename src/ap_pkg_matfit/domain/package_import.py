@@ -223,8 +223,28 @@ def _segments_for(mesh: RigMesh, faces: np.ndarray, fpid: np.ndarray, unit: np.n
     return faces[on], float(area[on].sum()), s, tuple(sorted({int(v) for v in fpid[on].tolist()}))
 
 
+SOLDER_SIDE_AREA_RATIO = 0.5    # 두께 축 두 면 중 한쪽 면적이 다른 쪽의 이 비율 미만이면 그쪽 = 솔더볼 끝면(장착면)
+
+
+def thickness_axis(mesh: RigMesh) -> str:
+    """고체 절점 bbox가 가장 얇은 축("x"·"y"·"z"). z가 가장 얇거나 동률이면 "z"(사내 관례 z 위 우선)."""
+    used = np.unique(mesh.conn[solid_mask(mesh)][:, :8])
+    used = used[used > 0]
+    if not used.size:
+        return "z"
+    pts = mesh.nodes[_rows(mesh, used)]
+    ext = pts.max(axis=0) - pts.min(axis=0)
+    if ext[2] <= min(ext[0], ext[1]):
+        return "z"
+    return "x" if ext[0] <= ext[1] else "y"
+
+
 def detect_mount(mesh: RigMesh, tol_mm: float = 0.0) -> MountDetection:
-    """장착면 후보 6방향(계약 §5). 자동 = −z에 세그먼트가 있으면 −z, 없으면 면적 최대(동률 표 순서)."""
+    """장착면 후보 6방향(계약 §5). 자동 = 두께 축(bbox가 가장 얇은 축)의 면.
+
+    두께 축이 z면 지금 관례대로 −z(세그먼트가 있으면). x·y면(충격 축이 x인 시험기 모델에서 잘라 온 패키지 등)
+    그 축의 두 면 중 면적이 확연히 작은 면(솔더볼 끝면, < 다른 면 × 0.5), 비슷하면 − 방향. 두께 축 면에 세그먼트가
+    없으면(기울어진 모델) 6방향 중 면적 최대(동률 표 순서)."""
     tol = float(tol_mm) if tol_mm and tol_mm > 0 else auto_tol(mesh)
     faces, fpid = boundary_faces(mesh)
     unit, area = _face_geom(mesh, faces) if len(faces) else (np.zeros((0, 3)), np.zeros(0))
@@ -232,12 +252,24 @@ def detect_mount(mesh: RigMesh, tol_mm: float = 0.0) -> MountDetection:
     for f in MOUNT_FACES:
         segs, a, s, pids = _segments_for(mesh, faces, fpid, unit, area, f, tol)
         cands.append(MountCandidate(f, float(s), float(a), int(len(segs)), pids))  # type: ignore[arg-type]
-    if cands[0].n_segments > 0:
-        auto = cands[0].face
+    by = {c.face: c for c in cands}
+    axis = thickness_axis(mesh)
+    neg, pos = by[f"-{axis}"], by[f"+{axis}"]
+    if axis == "z" and neg.n_segments > 0:
+        auto = neg.face
+    elif axis != "z" and neg.n_segments > 0 and pos.n_segments > 0:
+        auto = pos.face if pos.area_mm2 < SOLDER_SIDE_AREA_RATIO * neg.area_mm2 else neg.face
+    elif axis != "z" and (neg.n_segments > 0 or pos.n_segments > 0):
+        auto = neg.face if neg.n_segments > 0 else pos.face
     else:
         best = max(cands, key=lambda c: (c.area_mm2, -MOUNT_FACES.index(c.face)))
         auto = best.face if best.n_segments > 0 else "-z"
     return MountDetection(auto, tol, tuple(cands))  # type: ignore[arg-type]
+
+
+def side_mount_suspect(length_mm: float, width_mm: float, height_mm: float) -> bool:
+    """배치 뒤 높이가 가로·세로 중 작은 쪽보다 크다 = 장착면이 옆면으로 잡혔을 가능성(패키지는 납작하다)."""
+    return float(height_mm) > min(float(length_mm), float(width_mm))
 
 
 def mount_segments(mesh: RigMesh, face: str, tol_mm: float = 0.0) -> tuple[np.ndarray, float]:
