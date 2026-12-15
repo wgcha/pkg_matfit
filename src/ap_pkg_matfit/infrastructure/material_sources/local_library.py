@@ -273,7 +273,10 @@ class LocalMaterialLibrary:  # MaterialLibrary
             validation_history=(f"approved:{approved.decision_id}", f"result_hash:{approved.result_hash}",
                                 *(f"warning:{w}" for w in approved.warnings),
                                 *(f"material_mode:{m}={md}"
-                                  for m, md in tuple(getattr(approved, "material_modes", ()) or ()))))
+                                  for m, md in tuple(getattr(approved, "material_modes", ()) or ())),
+                                *(f"warning:원본 카드 재료 {m} 제외(고정 재료, 피팅 결과 아님)"
+                                  for m, md in tuple(getattr(approved, "material_modes", ()) or ())
+                                  if md == "card")))
         return self._store(data, record)
 
     def _approved_card(self, rd: str, approved: ApprovedMaterialSet,
