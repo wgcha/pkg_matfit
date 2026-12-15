@@ -14,7 +14,13 @@ from dataclasses import dataclass
 from typing import Literal
 
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
-from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries, feature_value, impact_features, metric_summary
+from ap_pkg_matfit.domain.curves import (
+    AxisKind,
+    CurveSeries,
+    feature_value,
+    impact_features,
+    metric_summary,
+)
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.materials import MaterialState, with_raw_cards
@@ -23,19 +29,33 @@ from ap_pkg_matfit.domain.results import SimulationResult
 from ap_pkg_matfit.domain.verify import METRIC_UNITS, default_metrics, diff_pct
 
 from ._codec import decode
-from .evaluations import BuiltModel, EvalOutcome, EvalRequest, ModelBuilder, _mid_card_context, material_rate
+from .evaluations import (
+    BuiltModel,
+    EvalOutcome,
+    EvalRequest,
+    ModelBuilder,
+    _mid_card_context,
+    material_rate,
+)
 from .package_import import package_mesh_loader
 from .ports import ProjectFiles
 from .project_service import load_observation
 from .recipe_links import case_card_context
 from .registry import Registry
-from .verify_plan import CellExclusion, VariantMaterial, VerifyCellPlan, VerifyPlan, VerifyVariantPlan
+from .verify_plan import (
+    CellExclusion,
+    VariantMaterial,
+    VerifyCellPlan,
+    VerifyPlan,
+    VerifyVariantPlan,
+)
 
 VERIFY_DIR = "verify"                                   # 실행 폴더 기준
 RESULT_FILE = f"{VERIFY_DIR}/result.json"
 METRICS_FILE = f"{VERIFY_DIR}/metrics.csv"
 CHANGED_NOTE = "시험 데이터가 제출 뒤 바뀌어 비교하지 않음"
 CellStatus = Literal["ok", "failed", "cancelled", "not_run"]
+WRITTEN = ("ok", "failed")                              # 칸 결과 파일을 쓰는 상태(§10)
 
 
 def job_id(run_id: str, variant_id: str, case_id: str) -> str:
@@ -198,11 +218,14 @@ def _fmt(v: float) -> str:
 
 
 def curve_csv(result: SimulationResult) -> bytes:
-    """S9 형식 곡선 CSV(모든 결과 곡선): `curve,x,y,x_unit,y_unit`."""
-    lines = ["curve,x,y,x_unit,y_unit"]
+    """S9 형식 곡선 CSV(모든 결과 곡선): `curve,x,y,x_unit,y_unit`. 곡선 이름·단위는 csv 규칙으로 이스케이프한다(쉼표·
+    따옴표·줄바꿈이 있으면 따옴표로 감쌈, 없으면 그대로)."""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["curve", "x", "y", "x_unit", "y_unit"])
     for name, c in result.curves:
-        lines += [f"{name},{_fmt(x)},{_fmt(y)},{c.x_unit},{c.y_unit}" for x, y in zip(c.x.tolist(), c.y.tolist())]
-    return ("\n".join(lines) + "\n").encode("utf-8")
+        w.writerows([name, _fmt(x), _fmt(y), c.x_unit, c.y_unit] for x, y in zip(c.x.tolist(), c.y.tolist()))
+    return buf.getvalue().encode("utf-8")
 
 
 def metric_values(curve: CurveSeries, cell: VerifyCellPlan, flexure: object
@@ -304,10 +327,12 @@ def read_cell(files: ProjectFiles, run_id: str, variant_id: str, case_id: str) -
 
 def run_result(files: ProjectFiles, plan: VerifyPlan, plan_hash: str, cells: Sequence[VerifyCellResult]
                ) -> VerifyRunResult:
+    """demo = Mock 솔버이거나, 실제로 비교한 칸(ok·시험 데이터 지표 있음)의 시험 데이터 중 합성 데이터가 있다."""
     demo = str(plan.profile.solver_ref).startswith("mock")
     if not demo:
+        compared = {(c.variant_id, c.case_id) for c in cells if c.status == "ok" and c.observed}
         for cell in plan.cells:
-            if cell.observation is None:
+            if cell.observation is None or (cell.variant_id, cell.case.case_id) not in compared:
                 continue
             try:
                 if load_observation(files, cell.observation.path, cell.observation.sha256).target.synthetic:
@@ -355,12 +380,15 @@ def metrics_csv(plan: VerifyPlan, result: VerifyRunResult) -> bytes:
 
 def finish(files: ProjectFiles, plan: VerifyPlan, plan_hash: str, run_id: str,
            outcomes: Mapping[str, EvalOutcome], built: Mapping[str, BuiltModel]) -> VerifyRunResult:
-    """모든 실행 칸의 결과를 다시 계산해 칸 파일·`result.json`·`metrics.csv`를 쓴다(결정적, 훅이 쓴 칸 파일을 덮어씀)."""
+    """모든 실행 칸의 결과를 다시 계산해 `result.json`·`metrics.csv`를 쓴다(결정적). 칸 결과 파일은 끝난 칸(ok·failed)만
+    쓴다(훅이 쓴 파일을 덮어씀). 취소·미실행 칸은 `result.json`에만 있고, 이전 시도의 칸 파일이 있으면 그대로 둔다
+    (격자는 취소 잡 행을 그 파일보다 먼저 본다)."""
     cells: list[VerifyCellResult] = []
     for cell in plan.cells:
         jid = job_id(run_id, cell.variant_id, cell.case.case_id)
         res, curve = cell_result(files, plan, cell, outcomes.get(jid), built.get(jid), run_id)
-        write_cell(files, run_id, res, curve)
+        if res.status in WRITTEN:
+            write_cell(files, run_id, res, curve)
         cells.append(res)
     result = run_result(files, plan, plan_hash, cells)
     files.write_json_atomic(f"runs/{run_id}/{RESULT_FILE}", result, kind="verify_result")
@@ -375,7 +403,31 @@ def read_result(files: ProjectFiles, run_id: str) -> VerifyRunResult | None:
     return decode(VerifyRunResult, json.loads(files.read_bytes(rel)))  # type: ignore[no-any-return]
 
 
-__all__ = ["VerifyPlan", "VerifyCellResult", "VerifyRunResult", "ResultVariant", "ResultCase", "ResultCounts", "job_id",
-           "cell_key", "cell_path", "curve_path", "build_cells", "cell_result", "write_cell", "read_cell",
-           "run_result", "metrics_csv", "finish", "read_result", "material_line", "curve_csv", "metric_values",
-           "VERIFY_DIR", "RESULT_FILE", "METRICS_FILE", "CHANGED_NOTE"]
+__all__ = [
+    "CHANGED_NOTE",
+    "METRICS_FILE",
+    "RESULT_FILE",
+    "VERIFY_DIR",
+    "WRITTEN",
+    "ResultCase",
+    "ResultCounts",
+    "ResultVariant",
+    "VerifyCellResult",
+    "VerifyPlan",
+    "VerifyRunResult",
+    "build_cells",
+    "cell_key",
+    "cell_path",
+    "cell_result",
+    "curve_csv",
+    "curve_path",
+    "finish",
+    "job_id",
+    "material_line",
+    "metric_values",
+    "metrics_csv",
+    "read_cell",
+    "read_result",
+    "run_result",
+    "write_cell",
+]

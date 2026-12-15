@@ -426,22 +426,44 @@ def card_link(material: str, entry: CardEntry) -> MaterialCardLink:
 
 
 def copy_project_card(files: ProjectFiles, library: "MaterialCardLibrary | None", card_id: str) -> CardEntry:
-    """프로젝트 사본(`inputs/material_cards/<card_id>/`)을 라이브러리 카드로 맞춘다(가상검증 제출, 단계 19 §2.3).
-    라이브러리에 그 카드가 있으면 `card_files`(sha·다시 판독)를 쓰고 단위계를 확인한 뒤 `card.k`는 sha가 다를 때만,
-    `card.json`은 바이트가 다를 때만 쓴다. 라이브러리에 없거나 연결되지 않았으면 있는 사본을 그대로 쓴다(사본 card.json의
-    sha로 `read_project_card`). 둘 다 없으면 NOT_FOUND(라이브러리 없음이면 INVALID_STATE)."""
+    """프로젝트 사본(`inputs/material_cards/<card_id>/`)을 만들거나 손상만 고친다(가상검증 제출, 단계 19 §2.3) →
+    사본 card.json 항목(컴파일이 읽는 것).
+
+    라이브러리에 그 카드가 있으면 `card_files`(sha·다시 판독)와 단위계를 확인한다. 사본이 온전하면(`read_project_card`:
+    card.k sha = 라이브러리 sha, card.json 판독·ID·sha 일치) **아무것도 쓰지 않는다** — 라이브러리에서 이름·메모·숨김을
+    바꿨어도 사본 card.json을 다시 쓰지 않는다. 사본 card.json은 최적화 계획이 해시하는 값(원본 카드 이름 등)이라 가상검증
+    제출이 최적화 계획·덱을 바꾸면 안 되기 때문이다. 이름 변경은 2. 모델 › PKG에서 그 카드를 다시 적용할 때
+    (`ProjectService.apply_material_card`, 사용자 명시 동작) 사본에 들어간다.
+    사본이 없거나 손상이면 고친다: `card.k`는 없거나 sha가 다를 때만, `card.json`은 없거나 읽을 수 없거나 ID·sha가 다를
+    때만 라이브러리 바이트로 쓴다. 라이브러리에 없거나 연결되지 않았으면 있는 사본을 그대로 쓴다(사본 card.json의 sha로
+    `read_project_card`). 둘 다 없으면 NOT_FOUND(라이브러리 없음이면 INVALID_STATE)."""
     check_card_id(card_id)
     got = library_card(library, card_id)
     if got is None:
         return project_card(files, card_id, library is not None)[0]
     entry, data, meta = got
+    try:
+        return read_project_card(files, card_id, entry.sha256)[0]       # 온전한 사본: 그대로
+    except MatfitError:
+        pass
     rel = card_rel(card_id, CARD_FILE, PROJECT_CARDS_DIR)
     if not (files.exists(rel) and sha256_bytes(files.read_bytes(rel)) == entry.sha256):
         files.write_bytes_atomic(rel, data, kind="material_card_copy")
     meta_rel = card_rel(card_id, META_FILE, PROJECT_CARDS_DIR)
-    if not (files.exists(meta_rel) and files.read_bytes(meta_rel) == meta):
+    if not _meta_ok(files, meta_rel, card_id, entry.sha256):
         files.write_bytes_atomic(meta_rel, meta, kind="material_card_copy_meta")
-    return entry
+    return read_project_card(files, card_id, entry.sha256)[0]
+
+
+def _meta_ok(files: ProjectFiles, meta_rel: str, card_id: str, sha256: str) -> bool:
+    """사본 card.json이 있고 판독되며 ID·sha가 맞는가(`read_project_card`의 card.json 검사와 같다)."""
+    if not files.exists(meta_rel):
+        return False
+    try:
+        e = CardEntry.from_json(files.read_json(meta_rel))
+    except (MatfitError, ValueError):
+        return False
+    return e.card_id == card_id and e.sha256 == sha256
 
 
 def library_card(library: "MaterialCardLibrary | None", card_id: str) -> tuple[CardEntry, bytes, bytes] | None:

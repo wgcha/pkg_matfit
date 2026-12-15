@@ -77,7 +77,7 @@ VerifyPlan(mode: Literal["verify"], study_hash, profile: ExecutionProfile, mater
 
 ### 2.3 제출 때 사본
 `submit`은 컴파일 전에 덮어쓰기 카드를 프로젝트 사본으로 복사한다. 새 함수 `material_card_library.copy_project_card(files, library, card_id) -> CardEntry`가 맡는다:
-- 1번 원천이 있으면 사용한다. `card.k`는 sha가 다를 때만 쓰고, `card.json`은 바이트가 다를 때만 쓴다.
+- 1번 원천이 있으면 사용한다. 온전한 사본은 그대로 두고, 없거나 손상된 파일만 쓴다(§10 보완).
 - 라이브러리에 없고 사본만 있으면 그대로 둔다.
 
 복사 뒤 컴파일은 사본만 읽는다(최적화와 같은 경로, §3.3). 연결(`material_cards`)과 기준값은 바꾸지 않는다. 미리보기는 아무것도 쓰지 않는다(§3.3 `card_reader`).
@@ -363,15 +363,22 @@ dataset_id: str|None = None, note: str = "", curve_file: str|None = None, curve_
 - `check`는 메쉬(`catalog.mesh(study.mesh_id)`)·프로필의 솔버 등록도 본다. 알 수 없는 PKG·케이스·재료 모델·메쉬·프로필은 NOT_FOUND Issue, 그 밖은 INVALID_INPUT Issue다.
 - `save_study`·`submit`은 `normalized`(label 앞뒤 공백 제거, 덮어쓰기 재료 키 정렬)한 설정을 저장·해시한다.
 - 제출 때 사본 복사(§2.3)가 실패한 카드는 그 오류를 설계안 제외 사유(code `card`)로 남기고 제출은 계속한다. 제출 컴파일의 카드 판독기는 프로젝트 사본만 읽는다(`card_reader=None`과 같은 동작).
+- 제출은 최적화 계획·덱이 해시하는 것을 바꾸지 않는다: 온전한 사본(`read_project_card` 통과 = card.k sha가 라이브러리 sha, card.json 판독·ID·sha 일치)은 쓰지 않는다(라이브러리에서 바꾼 이름·메모·숨김이 사본에 안 들어간다 — 원본 카드 이름은 계획 해시에 들어간다). 손상만 고친다: card.k는 없거나 sha가 다를 때, card.json은 없거나 판독·ID·sha가 안 맞을 때 라이브러리 바이트로 쓴다.
+- 2. 모델 › PKG [적용]·[PKG 저장](`ProjectService.apply_material_card`, 바뀐 연결만)은 사용자 명시 동작이라 사본 card.json을 늘 라이브러리 바이트로 쓴다: 라이브러리 이름 변경은 그때 사본에 들어간다(같은 카드를 쓰는 다른 재료 키·이후 가상검증 결과에도). 가상검증 제출은 이 동작을 하지 않는다.
+- 미리보기 덮어쓰기 카드 이름: 같은 sha의 온전한 사본이 있으면 사본 이름이다(제출 결과·PKG 기본 행과 같음). 숨김 경고는 라이브러리 숨김을 본다.
+- `RunService.submit`(`_compile`)은 mode가 recipe·model_only가 아니면 맨 앞에서 INVALID_INPUT(아무것도 쓰지 않음, issue path `mode`). 가상검증은 `VerifyService.submit`만.
+- `load_plan`은 원본 dict `mode == "verify"`면 판독 전에 INVALID_STATE를 낸다(읽을 수 없는 verify 계획 포함). 발행은 `manifest.json` mode가 verify면 계획을 읽지 않고 INVALID_STATE다. 그래서 verify 실행이 어떻게 끝나도 worker `after_run`이 예외 없이 건너뛴다(`--once` traceback 없음). 상태·재개 규칙은 그대로다.
 - 칸 결과:
   - 이번 실행에서 제출되지 않고 취소된 칸(시도 0)은 `not_run`, 제출 뒤 취소된 칸은 `cancelled`다.
   - 실패 `detail`에서 `runs/<run_id>/`와 run_id를 뺀다(결과 바이트 결정성).
   - 지표를 계산할 수 없는 값(예: 강성 구간 점 부족)은 None이고 note가 없다. note는 계산 오류(MatfitError)일 때만 붙는다.
-  - `demo` = 솔버가 `mock*`이거나 비교한 시험 데이터 중 합성 데이터가 있음.
+  - `demo` = 솔버가 `mock*`이거나 비교한 시험 데이터 중 합성 데이터가 있음. 비교한 칸 = ok이고 시험 데이터 지표(`observed`)가 있는 칸(실패·취소 칸의 데이터는 보지 않는다).
+  - 곡선 CSV는 csv 규칙으로 쓴다: 쉼표·따옴표·줄바꿈이 있는 곡선 이름만 따옴표로 감싸고, 보통 이름은 예전 바이트 그대로다.
 - 격자(`grid`):
   - 제외 칸의 `error_code`는 제외 code(`combo` 등)이고 실패 칸은 솔버 오류 코드다.
   - 끝나지 않은 실행에서 다시 도는 잡 행(starting·running·queued·unknown·waiting_license)은 예전 칸 결과 파일보다 먼저 본다(재개 중 표시).
-  - 칸 결과 파일은 ok·failed일 때만 쓴다. 잡 행이 finished인데 파일이 없으면 ok다.
+  - 칸 결과 파일은 ok·failed일 때만 쓴다(칸 훅·최종 `finish` 모두). 취소·미실행 칸은 `result.json`에만 있고, 이전 시도의 칸 파일이 있으면 그대로 둔다. 잡 행이 finished인데 파일이 없으면 ok다.
+  - 잡 행이 cancelled면 칸 파일보다 먼저 본다(재개한 실패 칸을 실행 중 취소하면 이전 failed 파일이 남아 있다).
   - `VerifyGrid.done`은 ok·failed 칸 수다. `runs()`의 done은 RunStore 진행 수(최대 planned)다.
 - 실행: `STAGE_STARTED`는 실행 칸이 있는 설계안마다 평가 전에 한 번에 낸다(한 번의 `EvaluationRunner.run`). 모두 실패한 실행의 `RUN_FINISHED` detail도 "ok a/n · 실패 b · 제외 e"다.
 - `runs_using_snapshot`의 "끝나지 않은 실행"은 최적화와 같은 규칙이다(종료가 아니거나 재시도 가능 실패). 끝난 verify 실행 뒤 확정본을 지우고 재개하면 §6 예외 2대로 그 칸이 실패한다.

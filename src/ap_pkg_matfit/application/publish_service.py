@@ -19,7 +19,7 @@ from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult, StageResult
 
 from ._codec import decode
-from ._snapshot import load_plan, run_dir
+from ._snapshot import load_plan, run_dir, run_mode
 from .approval_service import (
     APPROVED_FILE, FROZEN, REVIEWS_DIR, ApprovalDecision, ApprovedMaterialSet, _latest_decision,
 )
@@ -195,6 +195,8 @@ class PublishService:
         state = self._store.load(run_id)
         if state.status not in TERMINAL:
             raise MatfitError(ErrorCode.INVALID_STATE, f"종료되지 않은 실행은 발행할 수 없다: {state.status.value}")
+        if run_mode(self._files, run_id) == "verify":     # 가상검증(단계 19): 계획을 읽지 못해도 발행 대상 아님
+            raise MatfitError(ErrorCode.INVALID_STATE, "가상검증 실행은 발행 대상이 아니다")
         plan = load_plan(self._files, self._registry, self._catalog, run_id, state.plan_hash)
         if plan.mode != "recipe":
             raise MatfitError(ErrorCode.INVALID_STATE, "model_only 실행은 발행 대상이 아니다")

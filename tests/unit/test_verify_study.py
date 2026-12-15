@@ -2,18 +2,32 @@
 `ProjectService.apply_material_card`."""
 from __future__ import annotations
 
+import csv
+import io
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from ap_pkg_matfit.application._codec import decode
 from ap_pkg_matfit.application.material_card_library import apply_card_values, card_link
 from ap_pkg_matfit.application.rig_library import LIBRARY_ENV
+from ap_pkg_matfit.application.verify_run import curve_csv
+from ap_pkg_matfit.application.verify_service import _csv_curve
+from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, content_hash
+from ap_pkg_matfit.domain.results import SimulationResult
 from ap_pkg_matfit.domain.verify import (
-    MAX_CELLS, CardOverride, VerifyStudy, VerifyVariant, default_metrics, diff_pct, normalized, study_hash,
+    MAX_CELLS,
+    CardOverride,
+    VerifyStudy,
+    VerifyVariant,
+    default_metrics,
+    diff_pct,
+    normalized,
+    study_hash,
     study_issues,
 )
 from tests.fixtures.make_project import make_project
@@ -130,3 +144,23 @@ def test_apply_rules_equal_project_apply(tmp_path: Path, monkeypatch, text: str)
     after = ps.apply_material_card("emc", entry.card_id)
     assert apply_card_values(before.baseline, "emc", entry) == after.baseline
     assert card_link("emc", entry) == after.card_link("emc")
+
+
+# ---------------------------------------------------------------- 곡선 CSV(§4.2 S9 형식)
+
+def test_curve_csv_escapes_names_and_round_trips():
+    def series(y0: float) -> CurveSeries:
+        return CurveSeries(np.array([0.0, 0.5]), np.array([y0, y0 + 1.0]), AxisKind.DISPLACEMENT, AxisKind.FORCE,
+                           "mm", "N", source_sha256=None, synthetic=True)
+    names = ("force_displacement", 'rf, "top"', "line\nbreak")
+    res = SimulationResult("c1", tuple((n, series(float(i))) for i, n in enumerate(names)), None, None, "normal")
+    data = curve_csv(res)
+    rows = list(csv.reader(io.StringIO(data.decode("utf-8"))))
+    assert rows[0] == ["curve", "x", "y", "x_unit", "y_unit"] and len(rows) == 1 + 2 * len(names)
+    assert [r[0] for r in rows[1:]] == [n for n in names for _ in range(2)]
+    assert rows[3] == ['rf, "top"', "0.0", "1.0", "mm", "N"] and b'"rf, ""top"""' in data
+    # 이스케이프가 필요 없는 이름은 예전(따옴표 없는) 바이트 그대로
+    plain = SimulationResult("c1", (("force_displacement", series(0.0)),), None, None, "normal")
+    assert curve_csv(plain) == b"curve,x,y,x_unit,y_unit\nforce_displacement,0.0,0.0,mm,N\nforce_displacement,0.5,1.0,mm,N\n"
+    x, y, xu, yu = _csv_curve(data, 'rf, "top"')
+    assert x.tolist() == [0.0, 0.5] and y.tolist() == [1.0, 2.0] and (xu, yu) == ("mm", "N")

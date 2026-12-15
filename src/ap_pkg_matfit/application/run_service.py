@@ -131,6 +131,11 @@ class RunService:
         return self._catalog.execution(pid)
 
     def _compile(self, request: RunRequest) -> tuple[RecipeSpec, str, ExecutionProfile, RunPlan]:
+        # 최적화·모델 생성만 받는다. 가상검증은 VerifyService.submit(단계 19) — verify RunPlan을 저장하면 worker가 못 읽는다
+        if request.mode not in ("recipe", "model_only"):
+            raise MatfitError(ErrorCode.INVALID_INPUT,
+                              f"알 수 없는 실행 모드: {request.mode!r} (recipe·model_only, 가상검증은 VerifyService)",
+                              issues=(Issue(ErrorCode.INVALID_INPUT, "mode", "recipe·model_only만"),))
         recipe, sha = self._recipes.read(request.recipe_path)
         profile = self._profile(recipe, request.profile_id)
         project = self._projects.load()

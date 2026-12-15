@@ -67,22 +67,30 @@ def load_plan(files: ProjectFiles, registry: Registry, catalog: ProfileCatalog, 
     원본 dict의 `content_hash`가 `expect_plan_hash`와 같아야 한다(다르면 스냅샷 변조 → HASH_MISMATCH).
     원본 dict로 해시를 재므로 필드가 늘어난 뒤에도 이전 버전에서 제출된 실행이 재개된다.
     `registry`·`catalog`는 호출 호환을 위해 받는다(계획 판독에는 쓰지 않는다).
-    가상검증 실행(단계 19)이면 INVALID_STATE(최적화 계획이 없다: 발행·승인·추가 탐색·모델 미리보기 거절)."""
+    가상검증 실행(단계 19)이면 INVALID_STATE(최적화 계획이 없다: 발행·승인·추가 탐색·모델 미리보기 거절). 원본 dict의
+    `mode`만 보고 판독 전에 거절하므로 읽을 수 없는 verify 계획(예: 고치기 전 `RunService.submit(mode="verify")`가 남긴
+    RunPlan)도 INVALID_STATE다 — worker `after_run`(발행)이 예외 없이 건너뛴다."""
     del registry, catalog
-    plan = load_any_plan(files, run_id, expect_plan_hash)
-    if isinstance(plan, VerifyPlan):
+    raw = _raw_plan(files, run_id, expect_plan_hash)
+    if raw.get("mode") == "verify":
         raise MatfitError(ErrorCode.INVALID_STATE, "가상검증 실행에는 최적화 계획이 없다")
-    return plan
+    return decode(RunPlan, _legacy_defaults(raw))  # type: ignore[no-any-return]
 
 
-def load_any_plan(files: ProjectFiles, run_id: str, expect_plan_hash: str) -> RunPlan | VerifyPlan:
-    """동결 계획(해시 확인 뒤): 원본 dict의 `mode`가 "verify"면 VerifyPlan, 아니면 RunPlan."""
+def _raw_plan(files: ProjectFiles, run_id: str, expect_plan_hash: str) -> dict:
+    """`snapshot/plan.json`의 원본 계획 dict(해시 확인 뒤)."""
     data = files.read_json(f"{run_dir(run_id)}/snapshot/plan.json")
     raw = data.get("plan") if isinstance(data, dict) else None
     if not isinstance(raw, dict):
         raise MatfitError(ErrorCode.HASH_MISMATCH, "동결 계획(snapshot/plan.json)의 형식이 올바르지 않다")
     if content_hash(raw) != expect_plan_hash:
         raise MatfitError(ErrorCode.HASH_MISMATCH, "동결 계획의 해시가 제출 때와 다르다")
+    return raw
+
+
+def load_any_plan(files: ProjectFiles, run_id: str, expect_plan_hash: str) -> RunPlan | VerifyPlan:
+    """동결 계획(해시 확인 뒤): 원본 dict의 `mode`가 "verify"면 VerifyPlan, 아니면 RunPlan."""
+    raw = _raw_plan(files, run_id, expect_plan_hash)
     if raw.get("mode") == "verify":
         return decode(VerifyPlan, raw)  # type: ignore[no-any-return]
     return decode(RunPlan, _legacy_defaults(raw))  # type: ignore[no-any-return]

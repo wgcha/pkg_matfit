@@ -20,22 +20,48 @@ from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.verify import (
-    CardOverride, VerifyStudy, VerifyVariant, default_metrics, normalized, study_hash, study_issues,
+    CardOverride,
+    VerifyStudy,
+    VerifyVariant,
+    default_metrics,
+    normalized,
+    study_hash,
+    study_issues,
 )
 
 from ._codec import decode
 from ._snapshot import load_verify_plan, run_dir, run_mode, write_verify_snapshot
 from .events import TERMINAL, MessageCode, RunEvent, RunStatus
 from .material_card_library import CardEntry, copy_project_card
-from .ports import Clock, ExecutionProfile, JobState, ProfileCatalog, ProjectFiles, RunStore
+from .ports import (
+    Clock,
+    ExecutionProfile,
+    JobState,
+    ProfileCatalog,
+    ProjectFiles,
+    RunStore,
+)
 from .project_service import ProjectService, dataset_meta_path, load_observation
 from .recipe_links import link_for
 from .registry import Registry
 from .verify_plan import (
-    VariantMaterial, VerifyCompiler, VerifyPlan, card_source, copy_source, package_materials, runnable_issues,
+    VariantMaterial,
+    VerifyCompiler,
+    VerifyPlan,
+    card_source,
+    copy_source,
+    package_materials,
+    runnable_issues,
     variant_rows,
 )
-from .verify_run import VerifyCellResult, VerifyRunResult, job_id, read_cell, read_result
+from .verify_run import (
+    WRITTEN,
+    VerifyCellResult,
+    VerifyRunResult,
+    job_id,
+    read_cell,
+    read_result,
+)
 
 STUDY_FILE = "verify/study.json"
 _IN_FLIGHT = (JobState.STARTING, JobState.RUNNING, JobState.QUEUED, JobState.UNKNOWN)
@@ -363,7 +389,7 @@ class VerifyService:
 
     def grid(self, run_id: RunId | str) -> VerifyGrid:
         """칸 상태(실행 중에도). 우선순위: 계획 제외 → 칸 결과 파일(ok·failed) → 잡 행 → 종료면 not_run, 아니면 pending.
-        끝나지 않은 실행에서 다시 도는 잡(재개)은 예전 칸 파일보다 잡 행을 먼저 본다."""
+        끝나지 않은 실행에서 다시 도는 잡(재개)과 취소된 잡은 예전 칸 파일보다 잡 행을 먼저 본다."""
         rid = str(run_id)
         st = self._store.load(rid)
         plan = load_verify_plan(self._files, rid, st.plan_hash)
@@ -380,9 +406,11 @@ class VerifyService:
                 jid = job_id(rid, v.variant_id, c.case_id)
                 rec = jobs.get(jid)
                 attempt = rec.attempt if rec is not None else 0
-                live = rec is not None and not terminal and rec.state in (*_IN_FLIGHT, JobState.WAITING_LICENSE)
+                # 잡 행이 칸 파일보다 새것: 끝나지 않은 실행에서 다시 도는 잡, 취소된 잡(파일이 있으면 이전 시도의 failed)
+                live = rec is not None and (rec.state == JobState.CANCELLED or (
+                    not terminal and rec.state in (*_IN_FLIGHT, JobState.WAITING_LICENSE)))
                 res = None if live else read_cell(self._files, rid, v.variant_id, c.case_id)
-                if res is not None and res.status in ("ok", "failed"):
+                if res is not None and res.status in WRITTEN:
                     head = res.metrics[0] if res.status == "ok" and res.metrics else None
                     cells.append(CellState(v.variant_id, c.case_id, res.status, head, res.error_code,
                                            res.detail or res.note, attempt, jid))
@@ -494,5 +522,17 @@ def _csv_curve(data: bytes, name: str) -> tuple[np.ndarray, np.ndarray, str, str
     return np.asarray(xs), np.asarray(ys), xu, yu
 
 
-__all__ = ["VerifyService", "VerifyPreview", "VariantRow", "CaseRow", "PreviewCell", "VerifyRunRow", "VerifyGrid",
-           "CellState", "CellCurve", "VerifyCellResult", "VerifyRunResult", "STUDY_FILE"]
+__all__ = [
+    "STUDY_FILE",
+    "CaseRow",
+    "CellCurve",
+    "CellState",
+    "PreviewCell",
+    "VariantRow",
+    "VerifyCellResult",
+    "VerifyGrid",
+    "VerifyPreview",
+    "VerifyRunResult",
+    "VerifyRunRow",
+    "VerifyService",
+]

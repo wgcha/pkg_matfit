@@ -18,18 +18,32 @@ import pytest
 
 from ap_pkg_matfit.application import pipeline
 from ap_pkg_matfit.application._codec import decode
-from ap_pkg_matfit.application._snapshot import _legacy_defaults, load_verify_plan, run_dir
+from ap_pkg_matfit.application._snapshot import (
+    _legacy_defaults,
+    load_plan,
+    load_verify_plan,
+    run_dir,
+    write_snapshot,
+)
 from ap_pkg_matfit.application.bend_recipes import BendMethod, BendMethodCondition
-from ap_pkg_matfit.application.evaluations import ModelBuilder, _mid_card_context, material_rate, simulation_case
+from ap_pkg_matfit.application.evaluations import (
+    ModelBuilder,
+    _mid_card_context,
+    material_rate,
+    simulation_case,
+)
 from ap_pkg_matfit.application.events import MessageCode, RunStatus
-from ap_pkg_matfit.application.material_card_library import copy_project_card
+from ap_pkg_matfit.application.material_card_library import (
+    copy_project_card,
+    read_project_card,
+)
 from ap_pkg_matfit.application.package_import import package_mesh_loader
-from ap_pkg_matfit.application.ports import SimulationCase
+from ap_pkg_matfit.application.ports import JobState, JobStatus, SimulationCase
 from ap_pkg_matfit.application.recipe_compiler import RunPlan
 from ap_pkg_matfit.application.rig_library import LIBRARY_ENV
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.verify_plan import LEGACY_STATE, SYNTHETIC_NOTE
-from ap_pkg_matfit.application.verify_run import build_cells
+from ap_pkg_matfit.application.verify_run import build_cells, run_result
 from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
@@ -40,11 +54,25 @@ from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, Specimen
 from ap_pkg_matfit.domain.verify import CardOverride, VerifyStudy, VerifyVariant
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
+from ap_pkg_matfit.infrastructure.solvers import mock as mock_solver
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.deck import LsDynaDeckBuilder
-from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import (
+    Mat024ErosionEncoder,
+)
 from ap_pkg_matfit.infrastructure.solvers.mock import InjectedCrash, MockOptions
-from tests.fixtures.chit_project import RECIPE_PATH, ChitProject, make_chit_project
-from tests.fixtures.make_project import FakeClock, Sleeper, make_project, submissions, write_config_profile
+from tests.fixtures.chit_project import (
+    RECIPE_PATH,
+    ChitProject,
+    make_chit_project,
+    register_truth,
+)
+from tests.fixtures.make_project import (
+    FakeClock,
+    Sleeper,
+    make_project,
+    submissions,
+    write_config_profile,
+)
 from tests.fixtures.material_card_files import CURVE_E, ELASTIC_A, ERODING_C
 
 A, B = "pkg_pop", "pkg_pop2"
@@ -380,6 +408,64 @@ def test_card_problems(env):
     assert e.value.issues[0].path == "cells.miss.b_front"
 
 
+def test_submit_keeps_optimization_plans_after_card_rename(env):
+    """제출은 최적화 계획·덱이 해시하는 것을 바꾸지 않는다: PKG 기본(die) 원본 카드를 라이브러리에서 이름 바꾼 뒤 같은 카드로
+    덮어쓰는 설계안을 제출해도 프로젝트 사본(card.json의 이름)은 그대로다. 이름 변경은 2. 모델에서 다시 적용할 때 들어간다."""
+    app = env.app()
+    register_truth(app)                                  # recipe 컴파일에 CHIT 데이터셋이 필요하다
+    ps = app.project_service
+    raw = env.cards["curve"]
+    ps.apply_material_card("die", raw)
+    copy_dir = env.root / "inputs" / "material_cards" / raw
+    runs = app.run_service
+
+    def hashes() -> tuple[str, str]:
+        mo = runs._compile(RunRequest("model_only", env.fx.recipe_path, case_ids=("b_front", "c_new")))[3]  # noqa: SLF001
+        rc = runs._compile(RunRequest("recipe", env.fx.recipe_path))[3]                                    # noqa: SLF001
+        assert [c.name for c in mo.raw_cards] == [c.name for c in rc.raw_cards]
+        return mo.plan_hash(), rc.plan_hash()
+
+    before = hashes()
+    copy_before = {p.name: p.read_bytes() for p in copy_dir.iterdir()}
+    app.material_cards.rename(raw, "renamed_raw")
+    study = _study(env, ("b_front",), VerifyVariant("v", "같은 카드", A, (CardOverride("die", raw),)))
+    pv = app.verify.preview(study)
+    rid = app.verify.submit(study)
+    assert hashes() == before
+    assert {p.name: p.read_bytes() for p in copy_dir.iterdir()} == copy_before
+    plan = load_verify_plan(LocalProjectFiles(env.root), rid, app.worker.store.load(rid).plan_hash)
+    (v,) = plan.variants
+    die = {m.material: m for m in v.materials}["die"]
+    assert (die.source, die.card_id, die.name, die.default_card_id) == ("override", raw, "curve_e", raw)
+    assert [c.name for c in v.raw_cards] == ["curve_e"]
+    assert {m.material: m for m in pv.variants[0].materials}["die"] == die      # 미리보기 이름 = 제출(사본) 이름
+    # 2. 모델 › PKG에서 다시 적용(사용자 명시 동작)하면 사본 card.json이 라이브러리 이름으로 바뀐다
+    ps.apply_material_card("die", raw)
+    lk = ps.load().card_link("die")
+    assert read_project_card(LocalProjectFiles(env.root), raw, lk.sha256)[0].name == "renamed_raw"
+    assert hashes()[0] != before[0]
+
+
+def test_copy_project_card_repairs_only_damage(env):
+    app = env.app()
+    files = LocalProjectFiles(env.root)
+    lib = app.material_cards
+    card = env.cards["eroding"]
+    d = env.root / "inputs" / "material_cards" / card
+    assert copy_project_card(files, lib, card).name == "eroding_c"          # 사본 없음 → 만든다
+    k, j = (d / "card.k").read_bytes(), (d / "card.json").read_bytes()
+    lib.rename(card, "new_name")
+    stamps = {p.name: p.stat().st_mtime_ns for p in d.iterdir()}
+    assert copy_project_card(files, lib, card).name == "eroding_c"          # 온전한 사본 → 쓰기 없음
+    assert {p.name: p.stat().st_mtime_ns for p in d.iterdir()} == stamps
+    (d / "card.k").write_bytes(b"*KEYWORD\n$ broken\n")                     # card.k 손상 → card.k만 고친다
+    assert copy_project_card(files, lib, card).name == "eroding_c"
+    assert (d / "card.k").read_bytes() == k and (d / "card.json").read_bytes() == j
+    (d / "card.json").write_text("{", encoding="utf-8")                     # card.json 손상 → 라이브러리 바이트
+    assert copy_project_card(files, lib, card).name == "new_name"
+    assert (d / "card.json").read_bytes() == lib.card_files(card)[2] and (d / "card.k").read_bytes() == k
+
+
 # ---------------------------------------------------------------- 7. 합성 데이터 + 비합성 프로필
 
 def test_synthetic_data_not_compared_on_strict_profile(env):
@@ -390,6 +476,23 @@ def test_synthetic_data_not_compared_on_strict_profile(env):
     c = app.verify.result(rid).cells[0]
     assert c.note == SYNTHETIC_NOTE and c.observed == () and c.diff_pct == () and dict(c.metrics)["max_load"]
     assert [x.source for x in app.verify.cell_curves(rid, "b_front")] == ["sim"]
+
+
+def test_demo_counts_only_compared_data(env):
+    """demo(Mock 아님): 실제로 비교한 칸(ok·시험 데이터 지표)의 합성 데이터만 본다. 실패 칸의 합성 데이터는 demo가 아니다."""
+    app = env.app()
+    files = LocalProjectFiles(env.root)
+    rid = app.verify.submit(_study(env, ("b_front", "c_new"), VerifyVariant("base", "기본", A)))
+    app.worker.run_once()
+    res = app.verify.result(rid)
+    ph = app.worker.store.load(rid).plan_hash
+    plan = load_verify_plan(files, rid, ph)
+    real = replace(plan, profile=replace(plan.profile, solver_ref="lsdyna@1"))
+    assert _cell(res, "base", "b_front").observed and run_result(files, real, ph, res.cells).demo
+    failed = tuple(replace(c, status="failed", observed=(), diff_pct=()) if c.case_id == "b_front" else c
+                   for c in res.cells)
+    assert not run_result(files, real, ph, failed).demo
+    assert run_result(files, plan, ph, failed).demo                 # Mock 솔버는 늘 demo
 
 
 # ---------------------------------------------------------------- 8·9. 실패 격리·재개
@@ -460,6 +563,9 @@ def test_cancel_midway_grid_and_resume(env):
     res = app.verify.result(rid)
     assert res.counts.ok == states.count("ok") and res.counts.cancelled + res.counts.not_run == 8 - res.counts.ok
     assert res.counts.not_run == states.count("not_run")
+    cell_files = {p.name: json.loads(p.read_text(encoding="utf-8"))["status"]
+                  for p in (env.root / "runs" / rid / "verify" / "cells").iterdir()}
+    assert set(cell_files.values()) == {"ok"} and len(cell_files) == res.counts.ok   # 칸 파일은 ok·failed만
     ok_files = sorted(p.name for p in (env.root / "runs" / rid / "verify" / "curves").iterdir())
     app.run_service.resume(rid)
     app2 = env.app()
@@ -467,6 +573,42 @@ def test_cancel_midway_grid_and_resume(env):
     assert app2.run_service.status(rid).status == RunStatus.SUCCEEDED
     assert set(ok_files) <= {p.name for p in (env.root / "runs" / rid / "verify" / "curves").iterdir()}
     assert {c.state for c in app2.verify.grid(rid).cells} == {"ok", "excluded"}
+
+
+def test_resumed_cell_cancelled_while_running_grid(env, monkeypatch):
+    """실패 칸을 재개했다가 실행 중에 취소: 칸 파일은 쓰지 않고(이전 시도의 failed 파일이 남음) 격자는 취소 잡 행을 먼저
+    본다(cancelled). 다시 재개하면 ok."""
+    app = env.app(MockOptions(fail_jobs=((".base.b_front", ErrorCode.NUMERICAL_FAILURE),)))
+    rid = app.verify.submit(_study(env, ("b_front", "b_rear"), VerifyVariant("base", "기본", A)))
+    app.worker.run_once()
+    assert app.run_service.status(rid).status == RunStatus.COMPLETED_WITH_WARNINGS
+    cell = env.root / "runs" / rid / "verify" / "cells" / "base.b_front.json"
+    failed_bytes = cell.read_bytes()
+    assert json.loads(failed_bytes)["status"] == "failed"
+    poll = mock_solver.MockExecutor.poll
+
+    def running(self, handle):  # noqa: ANN001, ANN202 - 이 칸은 끝나지 않는다(취소 전까지)
+        st = poll(self, handle)
+        return JobStatus(JobState.RUNNING) if handle.job_id.endswith(".base.b_front") and \
+            st.state == JobState.FINISHED else st
+    monkeypatch.setattr(mock_solver.MockExecutor, "poll", running)
+    seen: dict = {}
+    app2 = env.app(MockOptions(on_submit=lambda jid: seen["app"].run_service.cancel(rid)))
+    seen["app"] = app2
+    app2.run_service.resume(rid)
+    app2.worker.run_once()
+    monkeypatch.undo()
+    assert app2.run_service.status(rid).status == RunStatus.CANCELLED
+    assert _cell(app2.verify.result(rid), "base", "b_front").status == "cancelled"
+    assert cell.read_bytes() == failed_bytes                     # 취소 칸은 칸 파일을 쓰지 않는다
+    g = {(c.variant_id, c.case_id): c for c in app2.verify.grid(rid).cells}
+    assert g[("base", "b_front")].state == "cancelled" and g[("base", "b_rear")].state == "ok"
+    app2.run_service.resume(rid)
+    app3 = env.app()
+    app3.worker.run_once()
+    assert app3.run_service.status(rid).status == RunStatus.SUCCEEDED
+    assert json.loads(cell.read_bytes())["status"] == "ok"
+    assert {c.state for c in app3.verify.grid(rid).cells} == {"ok"}
 
 
 def test_license_exhausted_then_resume(env):
@@ -534,6 +676,50 @@ def test_snapshot_delete_refused_and_condition_mismatch(env):
     assert plan.mode == "model_only"
     assert any("조건이 확정 때와 다르다" in i.message and i.severity == "warning"
                for i in app.run_service.last_warnings)
+
+
+def test_run_service_rejects_verify_mode(env):
+    """RunService는 recipe·model_only만 받는다(가상검증은 VerifyService): 아무것도 쓰지 않고 INVALID_INPUT."""
+    app = env.app()
+    for mode in ("verify", "other"):
+        with pytest.raises(MatfitError) as e:
+            app.run_service.submit(RunRequest(mode, env.fx.recipe_path))  # type: ignore[arg-type]
+        assert e.value.code == ErrorCode.INVALID_INPUT and e.value.issues[0].path == "mode"
+    assert not (env.root / "runs").exists() and list(app.run_service.list_runs()) == []
+    assert app.verify.runs() == ()
+
+
+def test_unreadable_verify_snapshot_skips_publish(env):
+    """고치기 전 `RunService.submit(mode="verify")`가 남긴 실행(verify 모드 RunPlan): worker는 FAILED로 끝내고 after_run
+    (사전 승인·발행)은 예외 없이 건너뛴다(`--once`가 traceback 없이 끝난다). 최적화 계획 판독은 INVALID_STATE."""
+    app = env.app()
+    runs = app.run_service
+    files = LocalProjectFiles(env.root)
+    req = RunRequest("model_only", env.fx.recipe_path, case_ids=("b_front",))
+    recipe, sha, profile, plan = runs._compile(req)                       # noqa: SLF001
+    plan = replace(plan, mode="verify")
+    rid = "run-20261215T000000Z-abc123"
+    write_snapshot(files, rid, recipe=recipe, recipe_sha256=sha, recipe_path=req.recipe_path, profile=profile,
+                   project=app.project_service.load(), plan=plan, mode="verify", case_ids=req.case_ids,
+                   parent_run_id=None, created_utc="2026-12-15T00:00:00Z")
+    app.worker.store.create_run(rid, plan.plan_hash(), "fp", None)
+    assert app.worker.run_once() == rid
+    st = runs.status(rid)
+    assert st.status == RunStatus.FAILED and st.error_code == str(ErrorCode.INVALID_INPUT)
+    for call in (lambda: load_plan(files, app.registry, None, rid, plan.plan_hash()),
+                 lambda: app.publish_service.publish(rid),
+                 lambda: app.approval_service.evaluate_preauthorization(rid)):
+        with pytest.raises(MatfitError) as e:
+            call()
+        assert e.value.code == ErrorCode.INVALID_STATE
+    assert not (env.root / "runs" / rid / "publish").exists()
+    # 정상 verify 실행도 계획 파일이 없으면 발행만 건너뛴다(manifest mode)
+    ok = app.verify.submit(_study(env, ("b_front",), VerifyVariant("base", "기본", A)))
+    app.worker.run_once()
+    (env.root / "runs" / ok / "snapshot" / "plan.json").unlink()
+    with pytest.raises(MatfitError) as e:
+        app.publish_service.publish(ok)
+    assert e.value.code == ErrorCode.INVALID_STATE
 
 
 # ---------------------------------------------------------------- 13. 바이트 불변

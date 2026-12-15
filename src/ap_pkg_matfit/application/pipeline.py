@@ -410,7 +410,7 @@ class RunExecutor:
             ctx.done += 1
             cell = by_job[o.job_id]
             res, curve = verify_run.cell_result(self._files, plan, cell, o, built.get(o.job_id), ctx.run_id)
-            if res.status in ("ok", "failed"):
+            if res.status in verify_run.WRITTEN:
                 verify_run.write_cell(self._files, ctx.run_id, res, curve)
 
         for v in plan.variants:

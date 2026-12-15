@@ -17,18 +17,40 @@ from ap_pkg_matfit.domain.curves import FailureRule
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
-from ap_pkg_matfit.domain.material_cards import CARD_MODE, MaterialCardLink, effective_material_modes, link_of
+from ap_pkg_matfit.domain.material_cards import (
+    CARD_MODE,
+    MaterialCardLink,
+    effective_material_modes,
+    link_of,
+)
 from ap_pkg_matfit.domain.materials import ParameterSet, RawMaterialCard
 from ap_pkg_matfit.domain.mesh import MeshSpec
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
-from ap_pkg_matfit.domain.verify import VerifyStudy, VerifyVariant, default_metrics, study_hash
+from ap_pkg_matfit.domain.verify import (
+    VerifyStudy,
+    VerifyVariant,
+    default_metrics,
+    study_hash,
+)
 
 from .material_card_library import (
-    CardEntry, MaterialCardLibrary, apply_card_values, card_link, library_card, project_card, read_project_card,
+    CardEntry,
+    MaterialCardLibrary,
+    apply_card_values,
+    card_link,
+    library_card,
+    project_card,
+    read_project_card,
 )
-from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, ProjectInputs, RecipeSpec
+from .ports import (
+    ExecutionProfile,
+    ProfileCatalog,
+    ProjectFiles,
+    ProjectInputs,
+    RecipeSpec,
+)
 from .project_service import ProjectManifest, dataset_meta_path
 from .recipe_combos import combo_id, condition_method, linked_combo
 from .recipe_compiler import RecipeCompiler
@@ -142,11 +164,19 @@ class CellInfo:
 
 def card_source(files: ProjectFiles, library: MaterialCardLibrary | None) -> CardSource:
     """덮어쓰기 카드 원천: 라이브러리에 있으면 `card_files`(sha·다시 판독·단위계), 없거나 연결되지 않았으면 프로젝트 사본,
-    둘 다 없으면 NOT_FOUND(라이브러리가 없으면 INVALID_STATE)."""
+    둘 다 없으면 NOT_FOUND(라이브러리가 없으면 INVALID_STATE). 같은 sha의 온전한 사본이 있으면 이름은 사본 이름이다:
+    제출은 온전한 사본을 다시 쓰지 않으므로(`copy_project_card`) 결과에 남는 이름과 같게 보인다(PKG 기본 행과 같은 규칙)."""
     def read(card_id: str) -> tuple[CardEntry, str]:
         got = library_card(library, card_id)
         if got is not None:
-            return got[0], got[1].decode("utf-8")
+            entry = got[0]
+            try:
+                copy = read_project_card(files, card_id, entry.sha256)[0]
+            except MatfitError:
+                copy = None
+            if copy is not None and copy.name != entry.name:
+                entry = replace(entry, name=copy.name)
+            return entry, got[1].decode("utf-8")
         return project_card(files, card_id, library is not None)
     return read
 
@@ -488,6 +518,21 @@ def runnable_issues(plan: VerifyPlan) -> tuple[Issue, ...]:
                  for x in plan.excluded)
 
 
-__all__ = ["VariantMaterial", "VerifyVariantPlan", "VerifyCellPlan", "CellExclusion", "VerifyPlan", "CellInfo",
-           "VerifyCompiler", "CardSource", "card_source", "copy_source", "package_materials", "variant_rows",
-           "runnable_issues", "LEGACY_STATE", "SYNTHETIC_NOTE", "QC_FAIL_NOTE"]
+__all__ = [
+    "LEGACY_STATE",
+    "QC_FAIL_NOTE",
+    "SYNTHETIC_NOTE",
+    "CardSource",
+    "CellExclusion",
+    "CellInfo",
+    "VariantMaterial",
+    "VerifyCellPlan",
+    "VerifyCompiler",
+    "VerifyPlan",
+    "VerifyVariantPlan",
+    "card_source",
+    "copy_source",
+    "package_materials",
+    "runnable_issues",
+    "variant_rows",
+]
