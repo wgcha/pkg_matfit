@@ -173,6 +173,7 @@ class PackageEditor(QWidget):
         self._sel = 0
         self._stash: dict[int, tuple[dict[str, Any], list[Layer]]] = {}   # 줄인 블록(저장 전 다시 늘리면 되살림)
         self._quiet = 0                  # >0: 코드가 칸을 채우는 중(편집 신호 없음)
+        self._card_notes: dict[str, str] = {}   # 재료 키 → 재료 모델 칸 툴팁(재료카드 연결, 단계 18 L2)
         self.package_label = QLabel("-")
         self.package_label.setObjectName("cardTitle")
         self.length_spin = _dspin(0.1, 1000.0)
@@ -367,6 +368,7 @@ class PackageEditor(QWidget):
         for k, v in MODE_LABELS.items():
             mode.addItem(v, k)
         mode.setCurrentIndex(max(0, mode.findData(la.material_model)))
+        mode.setToolTip(self._card_notes.get(la.material, ""))
         mode.currentIndexChanged.connect(lambda _i: (self.layers_changed.emit(), self._emit_edited()))
         self.table.setCellWidget(r, 4, mode)
         self.table.setRowHeight(r, 32)
@@ -453,6 +455,45 @@ class PackageEditor(QWidget):
     def set_mode(self, row: int, mode: str) -> None:
         combo = self.table.cellWidget(row, 4)
         combo.setCurrentIndex(combo.findData(mode))
+
+    def set_material_mode(self, material: str, mode: str) -> bool:
+        """재료 키가 `material`인 모든 층(블록 모드면 다른 블록 층도)의 재료 모델을 `mode`로(값 카드 [적용]).
+        고른 블록 층은 `set_mode`(모델 칸)로 바꾼다. 바뀐 층이 있으면 True."""
+        changed = False
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 3)
+            combo = self.table.cellWidget(r, 4)
+            if it is not None and it.text().strip() == material and combo is not None \
+                    and combo.currentData() != mode and combo.findData(mode) >= 0:
+                self.set_mode(r, mode)
+                changed = True
+        if self.block_mode:
+            other = False
+            for k, ls in enumerate(self._block_layers):
+                if k == self._sel:
+                    continue
+                new = [replace(la, material_model=mode) if la.material == material and la.material_model != mode
+                       else la for la in ls]
+                if new != ls:
+                    self._block_layers[k] = new
+                    other = True
+            if other:
+                self.layers_changed.emit()
+                self._emit_edited()
+            changed = changed or other
+        return changed
+
+    def set_card_notes(self, notes: Mapping[str, str]) -> None:
+        """재료 키 → 재료 모델 칸 툴팁(재료카드 연결: 카드가 모델을 정함). 층 모델 값은 바꾸지 않는다."""
+        self._card_notes = dict(notes)
+        for r in range(self.table.rowCount()):
+            combo = self.table.cellWidget(r, 4)
+            if combo is not None:
+                combo.setToolTip(self._card_note(r))
+
+    def _card_note(self, r: int) -> str:
+        it = self.table.item(r, 3)
+        return self._card_notes.get(it.text().strip(), "") if it is not None else ""
 
     def set_cell(self, row: int, col: int, text: str) -> None:
         self.table.item(row, col).setText(text)
@@ -897,7 +938,7 @@ class PackageEditor(QWidget):
                         it.setToolTip("")
                 combo = lt.cellWidget(r, 4)
                 if combo is not None:
-                    combo.setToolTip("")
+                    combo.setToolTip(self._card_note(r))
             if not self.block_mode or not self.issues:
                 return
             marks = self._marks()

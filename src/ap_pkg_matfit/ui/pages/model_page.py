@@ -22,7 +22,8 @@ from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.jig_panel import JigTestPanel
-from ap_pkg_matfit.ui.pages.material_table import MaterialTable
+from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, CardPickDialog
+from ap_pkg_matfit.ui.pages.material_table import CARD_MODE_TIP, MaterialTable
 from ap_pkg_matfit.ui.pages.model_editors import PackageEditor, issue_summary
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
@@ -161,6 +162,9 @@ class ModelPage(QWidget):
         self.material_table.setMinimumHeight(150)
         pl.addWidget(self.material_table)
         self.material_table.edited.connect(lambda: self._pkg_edited())   # 기준값·탐색 범위 편집도 PKG 미저장
+        # 재료카드 칸(단계 18 L2): 누르면 카드 고르기 창. `run_pick`은 시험에서 바꿔 끼운다(창 띄우기)
+        self.material_table.card_clicked.connect(self.pick_card)
+        self.run_pick: Callable[[Any], Any] = lambda dlg: dlg.exec()
         self.package_editor.layers_changed.connect(self.refresh_materials)
         self.package_editor.layers_changed.connect(lambda: self._pkg_edited())
         self.package_editor.table.itemChanged.connect(lambda _it: self._pkg_edited())
@@ -343,9 +347,16 @@ class ModelPage(QWidget):
         if lerrs:
             raise ValueError("절대 한계: " + " / ".join(lerrs[:3]))
         ps = self._app.project_service
+        # 재료카드 연결 변경을 먼저(적용 = 그 재료 기준값을 카드 값으로 교체, 해제 = 연결만 뺌). 실패하면 여기서 멈춘다
+        for mat, card in sorted(self.material_table.link_changes().items()):
+            if card is None:
+                ps.clear_material_card(mat)
+            else:
+                ps.apply_material_card(mat, card.card_id)
         ps.update_baseline(vals, clear)
-        # 사용자 지정 범위: 이 표의 재료는 표 기준으로 바꾸고, 다른 재료(다른 패키지)의 지정은 그대로 둔다
-        shown = set(self.material_table.materials())
+        # 사용자 지정 범위: 이 표의 재료는 표 기준으로 바꾸고, 다른 재료(다른 패키지)의 지정은 그대로 둔다.
+        # 원본 카드 재료는 범위 표에 없다(탐색 대상 아님): 저장된 설정을 그대로 둔다(연결을 풀면 다시 쓴다).
+        shown = set(self.material_table.materials()) - set(self.material_table.raw_materials())
         keep = {k: b for k, b in ps.load().manual_bounds().items() if k.partition(".")[0] not in shown}
         keep.update(bounds)
         ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())])
@@ -391,9 +402,53 @@ class ModelPage(QWidget):
             base = m.baseline.as_dict()
             self.material_table.set_bounds_context(self._app.project_service.material_specs(), m.manual_bounds(),
                                                    m.limits())
+            self.material_table.set_cards(self._saved_cards(m))
         except Exception:  # noqa: BLE001
             base = {}
         self.material_table.set_rows(rows, base)
+        self._sync_card_notes()
+
+    # ---- 재료카드(단계 18 L2): 칸 누르기 → 고르기 창 → 표만 바꿈(PKG 미저장), [PKG 저장] 때 연결 반영
+    def _saved_cards(self, m: Any) -> dict[str, CardInfo]:
+        """프로젝트에 저장된 연결 → 표 카드 요약(프로젝트 사본 card.json). 사본을 못 읽으면 ID만."""
+        out: dict[str, CardInfo] = {}
+        for lk in getattr(m, "material_cards", ()):
+            try:
+                got = self._app.project_service.material_card(lk.material)
+                out[lk.material] = CardInfo.from_entry(got[1])
+            except Exception:  # noqa: BLE001 - 사본 손상: 이름 대신 ID, 저장 때 다시 적용하라는 오류가 난다
+                out[lk.material] = CardInfo(lk.card_id, lk.card_id, lk.kind, "", lk.mode)
+        return out
+
+    def _sync_card_notes(self) -> None:
+        """층 표 재료 모델 칸 툴팁: 카드가 연결된 재료 키 = '재료카드 연결: 카드가 모델을 정함'."""
+        mt = self.material_table
+        self.package_editor.set_card_notes({mat: CARD_MODE_TIP for mat in mt.materials()
+                                            if mt.card_of(mat) is not None})
+
+    def pick_card(self, material: str) -> None:
+        """재료카드 칸을 눌렀다: 카드 고르기 창(라이브러리 목록·가져오기) → [적용]/[직접 입력으로]."""
+        lib = getattr(self._app, "material_cards", None)
+        if lib is None:
+            say(self.pkg_message, "재료카드 라이브러리를 쓸 수 없습니다(1. 환경 › 재료카드 라이브러리).", "danger")
+            return
+        cur = self.material_table.card_of(material)
+        dlg = CardPickDialog(lib, material, cur.card_id if cur is not None else "", self)
+        self.run_pick(dlg)
+        if dlg.action == "apply" and dlg.choice is not None:
+            self.apply_card(material, CardInfo.from_entry(dlg.choice))
+        elif dlg.action == "clear":
+            self.apply_card(material, None)
+
+    def apply_card(self, material: str, card: CardInfo | None) -> None:
+        """표만 바꾼다(PKG 미저장): 값 카드면 값을 채우고 그 재료 층들의 재료 모델을 카드 mode로(층 표 모델 칸),
+        원본 카드면 값 칸을 잠근다. None = 직접 입력으로(연결 해제)."""
+        self.material_table.apply_card(material, card)
+        if card is not None and card.kind == "value":
+            self.package_editor.set_material_mode(material, card.mode)
+        self._sync_card_notes()
+        what = "직접 입력으로 돌림" if card is None else f"카드 {card.name}({card.label}) 적용"
+        say(self.pkg_message, f"{material}: {what} — [PKG 저장]을 누르면 저장됩니다.", "warning")
 
     def reload_project(self) -> None:
         """프로젝트 매니페스트에서 패키지를 다시 읽고 시험 패널도 다시 읽게 한다(지그·하중 편집은 패널이 먼저 저장)."""
