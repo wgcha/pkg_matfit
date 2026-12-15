@@ -965,11 +965,11 @@ class CardPickDialog(QDialog):
         head = f"<b>{e.name}</b> · {kind_text(e.kind, e.mode, dict(e.values))}<br>"
         if e.kind == "raw":
             body = f"{self.material} {RAW_PICK_NOTE}"
-            bg, fg, bd = theme.BADGES["purple"]
+            bg, _fg, bd = theme.BADGES["purple"]
         else:
             body = (f"{self.material} 값을 카드 값으로 바꿉니다(카드에 없는 칸은 비움). 재료 모델도 카드에 맞춥니다. "
                     "고쳐 쓸 수 있고 최적화 초기값이 됩니다.")
-            bg, fg, bd = theme.BADGES["info"]
+            bg, _fg, bd = theme.BADGES["info"]
         self.desc.setText(head + body)
         self.desc.setStyleSheet(f"background:{bg};border:1px solid {bd};border-radius:6px;padding:6px 10px;")
 

@@ -314,7 +314,7 @@ class MaterialTable(QWidget):
 
     def _row_numbers(self, r: int) -> dict[str, float] | None:
         """행의 채운 칸 값(내부 단위, 고치지 않은 카드 칸은 정확한 값). 숫자가 아니면 None."""
-        mat, mode = self._rows[r]
+        _mat, mode = self._rows[r]
         out: dict[str, float] = {}
         for k, (p, _h, scale) in enumerate(COLUMNS):
             it = self.table.item(r, 2 + k)
