@@ -208,8 +208,9 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
                     f"matfit model {setup.test_id} {setup.jig.profile_id} {setup.orientation}"]
     L += ["*CONTROL_TERMINATION", _hdr(("endtim", "endcyc", "dtmin", "endeng", "endmas")),
           _row((end, 0, 0.0, 0.0, 0.0))]
+    dt2ms = setup.load.dt2ms_s if setup.load.dt2ms_s is not None else 0.0    # 케이스 Time step(음수 = mass scaling)
     L += ["*CONTROL_TIMESTEP", _hdr(("dtinit", "tssfac", "isdo", "tslimt", "dt2ms", "lctm", "erode", "ms1st")),
-          _row((0.0, 0.9, 0, 0.0, 0.0, 0, 0, 0))]
+          _row((0.0, 0.9, 0, 0.0, dt2ms, 0, 0, 0))]
     for kw in ("*DATABASE_RCFORC", "*DATABASE_RBDOUT"):
         L += [kw, _hdr(("dt", "binary", "lcur", "ioopt")), _row((dt, 1, 0, 1))]
     ejigs = elastic_jigs(case)

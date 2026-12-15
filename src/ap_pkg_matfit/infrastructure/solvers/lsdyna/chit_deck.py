@@ -11,6 +11,10 @@
   (sid = ids.set + `SET_SECTION_PARTS`)와 `*DATABASE_CROSS_SECTION_PLANE_ID`(csid `SECTION_CSID`)를, case.k에
   `*DATABASE_SECFORC`를 넣는다. 시험기 원본 단면은 `*DATABASE_`라 rig_fixed.k에서 빠지므로 세트 범위가 겹치지 않는다.
 
+케이스 Time step(`LoadSpec.dt2ms_s`, 하중 키 `dt2ms`)이 있으면 잡 덱의 rig_fixed.k 사본에서 `*CONTROL_TIMESTEP` 첫 카드
+DT2MS 칸만 바꾼다(`rig_with_dt2ms`, 레시피의 rig_fixed.k·해시는 그대로). 시험기에 그 카드가 없으면 case.k에 더한다.
+지정이 없으면(None) 덱은 예전과 바이트까지 같다.
+
 실제 LS-DYNA로 실행 검증하지 않았다(계약 §5): `_ID` 접촉의 rcforc 행이 cid로 나오는지, TIED 센서 접촉 힘
 부호, 세그먼트 세트 ↔ 파트 세트 TIED_OFFSET 동작은 실파일 1건으로 확정해야 한다.
 """
@@ -461,8 +465,10 @@ def _velocity(recipe: RigRecipe, v0: float) -> tuple[float, float, float]:
     return tuple(float(c) + 0.0 for c in v)             # type: ignore[return-value]
 
 
-def case_text(case: SimulationCase, recipe: RigRecipe, request: OutputRequest) -> str:
-    """케이스 `case.k`: 종료 시간·출력·팁 재료(ro = m/V)·Hourglass·초기속도(v0 × 충격 방향)."""
+def case_text(case: SimulationCase, recipe: RigRecipe, request: OutputRequest,
+              timestep_dt2ms: float | None = None) -> str:
+    """케이스 `case.k`: 종료 시간·출력·팁 재료(ro = m/V)·Hourglass·초기속도(v0 × 충격 방향).
+    `timestep_dt2ms`가 있으면(시험기 .k에 `*CONTROL_TIMESTEP`이 없을 때만) 그 DT2MS로 카드를 더한다."""
     lay = _Parts(recipe, case.mesh)
     load = case.setup.load
     end = float(load.end_time_s)
@@ -474,6 +480,9 @@ def case_text(case: SimulationCase, recipe: RigRecipe, request: OutputRequest) -
     L: list[str] = ["*KEYWORD", "$ matfit chit case: termination, output, tip material, initial velocity"]
     L += ["*CONTROL_TERMINATION", _hdr(("endtim", "endcyc", "dtmin", "endeng", "endmas")),
           _row((end, 0, 0.0, 0.0, 0.0))]
+    if timestep_dt2ms is not None:
+        L += [TIMESTEP_KEYWORD, _hdr(("dtinit", "tssfac", "isdo", "tslimt", "dt2ms")),
+              _row((0.0, 0.0, 0, 0.0, timestep_dt2ms))]
     for kw in ("*DATABASE_RCFORC", "*DATABASE_NODOUT", "*DATABASE_GLSTAT"):
         L += [kw, _hdr(("dt", "binary", "lcur", "ioopt")), _row((dt, 1, 0, 1))]
     if recipe.rig.interface.force.contact == "section":     # binout에서 읽는다(binary 3 = ASCII + binout)
@@ -572,6 +581,69 @@ def _shared(files: LocalProjectFiles, target: WorkspaceRef, shared: str | None, 
     return ref, rel
 
 
+TIMESTEP_KEYWORD = "*CONTROL_TIMESTEP"
+_DT2MS_FIELD = 4                       # *CONTROL_TIMESTEP 첫 카드 5번째 칸(DTINIT TSSFAC ISDO TSLIMT DT2MS …)
+_LONG_RE = re.compile(rb"LONG\s*=\s*Y", re.IGNORECASE)
+
+
+def rig_with_dt2ms(data: bytes, dt2ms: float) -> tuple[bytes, int]:
+    """rig_fixed.k의 모든 `*CONTROL_TIMESTEP` 첫 카드에서 DT2MS 칸만 `dt2ms`로 바꾼다(나머지 바이트·줄바꿈 그대로).
+    고정 폭(10자, 키워드 뒤 `+`나 `*KEYWORD LONG=Y`면 20자, `-`면 10자)과 쉼표 자유 형식을 읽는다. 첫 카드가 없으면(다음 줄이
+    키워드·파일 끝) DT2MS만 넣은 카드를 끼운다. 반환 = (새 바이트, 바꾼 카드 수). 0이면 원본 그대로다."""
+    lines = data.splitlines(keepends=True)
+    eol = b"\r\n" if b"\r\n" in data else b"\n"
+    long_all = False
+    pending: int | None = None             # 첫 카드를 기다리는 *CONTROL_TIMESTEP의 칸 폭
+    out: list[bytes] = []
+    n = 0
+
+    def card(width: int) -> bytes:
+        return "".join(format_field(v, width) for v in (0.0, 0.0, 0, 0.0, dt2ms)).encode("ascii") + eol
+
+    for line in lines:
+        body = line.rstrip(b"\r\n")
+        head = body.lstrip()
+        if head.startswith(b"*"):
+            if pending is not None:        # 카드 없이 다음 키워드: 기본값 + DT2MS 카드를 끼운다
+                out.append(card(pending))
+                n += 1
+                pending = None
+            tokens = head.split()
+            kw = tokens[0].upper() if tokens else b""
+            mark = kw[-1:] if kw[-1:] in (b"+", b"-") else (tokens[1] if len(tokens) > 1 and tokens[1] in (b"+", b"-")
+                                                            else b"")
+            if kw == b"*KEYWORD" and _LONG_RE.search(head):
+                long_all = True
+            if kw.rstrip(b"+-") == TIMESTEP_KEYWORD.encode("ascii"):
+                pending = 20 if mark == b"+" or (long_all and mark != b"-") else 10
+            out.append(line)
+            continue
+        if pending is None or head.startswith(b"$"):
+            out.append(line)
+            continue
+        new = _set_field(body, _DT2MS_FIELD, pending, dt2ms)
+        out.append(new + line[len(body):])
+        n += 1
+        pending = None
+    if pending is not None:
+        if out and not out[-1].endswith((b"\n", b"\r")):
+            out.append(eol)
+        out.append(card(pending))
+        n += 1
+    return (b"".join(out), n) if n else (data, 0)
+
+
+def _set_field(body: bytes, index: int, width: int, value: float) -> bytes:
+    """카드 한 줄의 `index`번째 칸을 `value`로(쉼표가 있으면 자유 형식, 없으면 고정 폭)."""
+    if b"," in body:
+        parts = body.split(b",")
+        parts += [b""] * (index + 1 - len(parts))
+        parts[index] = format_field(value, width).strip().encode("ascii")
+        return b",".join(parts)
+    padded = body.ljust(width * (index + 1))
+    return padded[:width * index] + format_field(value, width).encode("ascii") + padded[width * (index + 1):]
+
+
 def _main_text(rig_rel: str, model_rel: str) -> str:
     return (f"*KEYWORD\n*INCLUDE\n{rig_rel}\n*INCLUDE\n{model_rel}\n*INCLUDE\n{CASE_FILE}\n"
             f"*INCLUDE\n{MATERIAL_FILE}\n*END\n")
@@ -608,15 +680,21 @@ def build(files: LocalProjectFiles, encoder: MaterialEncoder, case: SimulationCa
     rig = files.read_bytes(rig_rel_src)
     if sha256_bytes(rig) != recipe.rig_fixed_sha256:
         raise MatfitError(ErrorCode.HASH_MISMATCH, f"rig_fixed.k sha가 시험 레시피 {recipe.recipe_id}와 다르다")
+    dt2ms = case.setup.load.dt2ms_s          # 케이스 Time step: 잡 덱 사본의 시험기 카드만 바꾼다(레시피 해시 그대로)
+    added_timestep = None
+    if dt2ms is not None:
+        rig, n_ts = rig_with_dt2ms(rig, dt2ms)
+        added_timestep = None if n_ts else dt2ms
     bundle = encoder.encode(case.material, case.card_context)   # MID 범위·단위 검사 포함
-    case_bytes = case_text(case, recipe, request).encode("utf-8")
+    case_bytes = case_text(case, recipe, request, added_timestep).encode("utf-8")
     if case.material.raw_cards:   # 원본 재료카드 곡선·표 ID가 덱 전체(시험기 .k 포함)에서 유일한지(단계 18)
         check_curve_ids(bundle.text.encode("utf-8"), ((RIG_FILE, rig), (MODEL_FILE, model), (CASE_FILE, case_bytes)))
     mapping = output_mapping(case, recipe)
 
     m = _RUN_JOB_RE.match(target.path)
     key = content_hash({"recipe_hash": recipe.recipe_hash, "model_sha256": recipe.model_sha256})
-    rig_shared = f"{m.group(1)}/models/rig-{recipe.rig_fixed_sha256[:12]}/{RIG_FILE}" if m else None
+    rig_sha = recipe.rig_fixed_sha256 if dt2ms is None else sha256_bytes(rig)
+    rig_shared = f"{m.group(1)}/models/rig-{rig_sha[:12]}/{RIG_FILE}" if m else None
     model_shared = f"{m.group(1)}/models/m-{key[:12]}/{MODEL_FILE}" if m else None
     rig_ref, rig_rel = _shared(files, target, rig_shared, RIG_FILE, rig, "lsdyna_rig", True)
     model_ref, model_rel = _shared(files, target, model_shared, MODEL_FILE, model, "lsdyna_model", False)
@@ -625,12 +703,15 @@ def build(files: LocalProjectFiles, encoder: MaterialEncoder, case: SimulationCa
                                    kind="lsdyna_material")
     main = files.write_bytes_atomic(f"{target.path}/{MAIN_FILE}", _main_text(rig_rel, model_rel).encode("utf-8"),
                                     kind="lsdyna_main")
-    files.write_json_atomic(f"{target.path}/{META_FILE}", {
+    meta = {
         "end_time_s": case.setup.load.end_time_s, "model": model_rel, "model_sha256": model_ref.sha256,
         "rig_fixed": rig_rel, "rig_fixed_sha256": recipe.rig_fixed_sha256, "case_sha256": case_ref.sha256,
         "material_sha256": mat.sha256, "encoder_version": bundle.encoder_version,
         "test_id": case.setup.test_id, "impactor": None,
-        "recipe_id": recipe.recipe_id, "recipe_hash": recipe.recipe_hash}, kind="lsdyna_deck_meta")
+        "recipe_id": recipe.recipe_id, "recipe_hash": recipe.recipe_hash}
+    if dt2ms is not None:                    # 지정했을 때만(예전 덱 메타 바이트 불변)
+        meta["dt2ms"] = dt2ms
+    files.write_json_atomic(f"{target.path}/{META_FILE}", meta, kind="lsdyna_deck_meta")
     fp = content_hash({"main": main.sha256, "rig": rig_ref.sha256, "model": model_ref.sha256,
                        "case": case_ref.sha256, "material": mat.sha256})
     return DeckRef(main, (rig_ref, model_ref, case_ref, mat), mapping, fp)

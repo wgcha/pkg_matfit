@@ -320,7 +320,7 @@ class ChitPanel(TestPanelFrame):
                                               self.link_candidates)
         self.confirm_list.empty_reason = lambda: (
             f"같은 방향({SIDE_NAMES.get(str(self.side_combo.currentData()), '-')}) 케이스가 없습니다 — 확정은 할 수 "
-            "있고, '3. 시험 케이스·데이터'에서 케이스를 만들거나 방향을 바꾼 뒤 연결합니다.")
+            "있고, 케이스별 하중 탭 [하중 추가]로 케이스를 만들거나 방향을 바꾼 뒤 연결합니다.")
         self.confirmed_table = self.confirm_list.table
         list_tab = self.confirm_list
 
@@ -329,6 +329,10 @@ class ChitPanel(TestPanelFrame):
         load_tab, self.load_save_btn, self.load_message = load_tab_widgets(self.loads)
         self.loads.edited.connect(lambda: self.load_save_btn.setEnabled(bool(self.loads.changed_cases())))
         self.load_save_btn.clicked.connect(self.save_loads)
+        # 케이스(하중) 추가·삭제는 이 탭에서(3단계는 데이터 할당만). 새 케이스 시험 = 이 탭의 CHIT 시험
+        self.loads.attach(app, tuple(k.test_id for k in (ctx.kinds if ctx is not None and ctx.kinds else TEST_KINDS.all())
+                                     if not k.legacy and k.input_panel == "chit"))
+        self.loads.cases_changed.connect(self._load_cases_changed)
 
         self.add_tab("rig", rig_tab)
         self.add_tab("conditions", cond_tab)
@@ -485,6 +489,21 @@ class ChitPanel(TestPanelFrame):
             self.load_message.setText(self._mass_text(warn))
             theme.set_tone(self.load_message, "warning")
         return warn
+
+    def _load_cases_changed(self, case_id: str = "") -> None:
+        """케이스별 하중 탭 [하중 추가]·[하중 삭제] → 하중 표(질량 칸 안내)·확정 대상 후보를 다시 읽고 3·4단계에
+        알린다. 메시지 줄은 추가·삭제 안내를 그대로 둔다."""
+        try:
+            self.loads.load(self._app.project_service.load().cases)
+        except Exception:  # noqa: BLE001
+            pass
+        self.load_save_btn.setEnabled(False)
+        self.mass_warnings()
+        if case_id:
+            self.loads.select_case(case_id)
+        self.confirm_list.refresh_targets()
+        self.refresh_steps()
+        self.cases_changed.emit()
 
     def mass_warnings(self) -> list[str]:
         """연결된 확정 레시피 팁의 계산 질량과 10 % 넘게 다른 케이스 질량 칸에 안내를 단다. 반환 = 'id(+25%)'."""
@@ -1067,8 +1086,8 @@ class ChitPanel(TestPanelFrame):
         self._draft = None
         self._reload_recipes()
         self.select_recipe(rid)
-        self._say(f"조건 추가: {rid} — 타점 ({a:g}, {b:g}) mm. 미리보기·확정 뒤 '3. 시험 케이스·데이터'에서 "
-                  "이 조건의 케이스를 만들어 연결하세요.", "success")
+        self._say(f"조건 추가: {rid} — 타점 ({a:g}, {b:g}) mm. 미리보기·확정 뒤 케이스별 하중 탭 "
+                  "[하중 추가]로 이 조건(방향)의 케이스를 만들어 연결하세요.", "success")
         return rid
 
     def delete_condition(self) -> bool:
@@ -1506,7 +1525,7 @@ class ChitPanel(TestPanelFrame):
                 self._fill_drops(rig)
             link = (f"케이스 연결 실패: {link_err} — '3. 시험 케이스·데이터'에서 연결하세요." if link_err else
                     f"케이스 {', '.join(moved)}에 연결했습니다." if moved else
-                    "새로 연결한 케이스가 없습니다('3. 시험 케이스·데이터'에서 케이스를 만들거나 연결)."
+                    "새로 연결한 케이스가 없습니다(케이스별 하중 탭 [하중 추가]로 만들거나 '3. 시험 케이스·데이터'에서 연결)."
                     if not targets else "체크한 케이스는 이미 이 확정본에 연결돼 있습니다.")
             if skipped and not link_err:
                 link += f" 체크하지 않은 {', '.join(skipped)}는 연결을 그대로 두었습니다."

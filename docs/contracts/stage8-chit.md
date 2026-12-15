@@ -34,7 +34,7 @@ CaseSpec(impact.chit@1, v0·질량·종료시간, 레시피 id+hash 고정) ─�
 | `inputs/fixtures/<rig_id>/rig.json` | `{"model": RigModel, "config": RigConfig}` | 역할·인터페이스 변경 시 원자 저장 |
 | `test_recipes/<recipe_id>/draft.json` | `RigRecipeDraft` | 편집 가능 |
 | `test_recipes/<recipe_id>/<recipe_hash[:12]>/` | `recipe.json`(RigRecipe), `rig_fixed.k`, `rig_fixed.json`(RigFixedReport), `model.k`, `mesh_summary.json`(품질·검사·파트) | 불변. 같은 해시 재확정은 쓰지 않음 |
-| `runs/<run_id>/models/rig-<sha12>/rig_fixed.k` | 실행 안 공유 사본(실행당 1회 복사, sha 확인) | — |
+| `runs/<run_id>/models/rig-<sha12>/rig_fixed.k` | 실행 안 공유 사본(실행당 1회 복사, sha 확인). 케이스 Time step(`dt2ms`)이 있으면 `*CONTROL_TIMESTEP` 첫 카드 DT2MS 칸만 바꾼 사본(sha12 = 그 바이트, 카드가 없으면 case.k에 더함) | — |
 
 ### 1.2 DTO (`@dataclass(frozen=True, slots=True)`, README §3 규칙)
 

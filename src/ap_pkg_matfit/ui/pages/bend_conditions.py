@@ -49,7 +49,7 @@ class BendConditionTable(QWidget):
         self.cases: list[Any] = []
         self._filling = False
         self.confirm: Callable[[str], bool] = lambda text: ask(self, "위치 조건 삭제", text)
-        self.table = theme.Table(COLUMNS, "위치 조건(케이스)이 없습니다. 3. 시험 케이스·데이터 탭에서 추가하세요.")
+        self.table = theme.Table(COLUMNS, "위치 조건(케이스)이 없습니다. 케이스별 하중 탭에서 [하중 추가]로 만드세요.")
         self.add_btn = QPushButton("조건 추가")
         self.add_btn.setToolTip("고른 조건(케이스)을 복사해 새 조건을 만듭니다. 시험 데이터는 원본과 함께 씁니다.")
         self.delete_btn = QPushButton("조건 삭제")

@@ -294,16 +294,17 @@ def main() -> int:
 
     # ------------------------------------------------------------ 03 시험 데이터
     data = win.pages["data"]
+    loads = win.pages["model"].bend.jig_editor.loads          # 케이스(하중)는 2단계 케이스별 하중에서 만든다
+    loads.select_case("bend_a_front")
+    loads.new_id.setText("bend_a_front_t3")
+    loads.add_load_case()                                     # 같은 위치 조건·레시피 연결, 데이터는 비움
     win.tabs.setCurrentWidget(data)
-    data.new_id.setText("bend_a_front_t3")
-    data.select_case("bend_a_front")
-    data.copy_btn.click()                                     # 복제 케이스에 등록(데모 피팅 데이터는 그대로)
     csv = WORK / "bend_a_front_t3_cp949.csv"
     reversal_csv(csv)
     data.select_case("bend_a_front_t3")
     data.set_source(str(csv))                                 # 파일을 고르면 자동 미리보기(끝점 = 추천 끝점)
     snap(win, "03_test_data_trim_preview", 0.8)
-    data.import_selected(append=False)                        # 복제 케이스의 데모 데이터를 새 파일로 교체
+    data.import_selected(append=False)                        # 새 케이스에 시험 데이터 할당
     data.select_case("bend_a_front_t3")
     snap(win, "03b_test_data_registered", 0.8)
 
