@@ -13,7 +13,7 @@ from ap_pkg_matfit.domain.curves import (
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import build_geometry
 from ap_pkg_matfit.domain.hashing import sha256_bytes
-from ap_pkg_matfit.domain.objectives import GateDecision, RankSummary
+from ap_pkg_matfit.domain.objectives import GateDecision, RankSummary, align_simulated
 from ap_pkg_matfit.domain.optimization import CandidateEvaluation, SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult, StageResult
@@ -176,6 +176,8 @@ class PublishService:
         for case, ref in zip(st.cases, st.observations):
             obs = load_observation(self._files, ref.path, ref.sha256)
             sim = self._simulated(run_id, st, best.candidate_id, case.case_id, curve, jobs) if best else None
+            if sim is not None and st.objective is not None:   # 평가와 같은 시작점 정렬(이슈 88)
+                sim, _ = align_simulated(obs.target, sim, st.objective)
             overlays.append(CurveOverlay(case.case_id, obs.target, sim, obs.band))
             if builds_model(case):   # 스냅샷 연결(예: chit): 형상은 시험 레시피(ModelBuilder 결과)에서
                 flexure = self._builder(plan).build(case).geometry.flexure

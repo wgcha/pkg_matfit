@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Literal, Sequence
 
@@ -10,6 +10,7 @@ import numpy as np
 
 from . import units as U
 from .errors import ErrorCode, MatfitError
+from .hashing import OMIT_DEFAULT
 
 
 _trapz = getattr(np, "trapezoid", None) or getattr(np, "trapz")
@@ -309,6 +310,8 @@ class ImpactFeatures:
     impulse: float | None
     rise_time: float | None
     contact_time: float | None
+    # 상승 기울기 = 자기 피크 10%→50% 첫 통과 사이 평균 dF/dt [N/s](초기 접촉 강성 대용). 기본값이면 JSON에서 빠짐.
+    loading_slope: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
 
 def _cross_up(x: np.ndarray, y: np.ndarray, level: float, stop: int) -> float | None:
@@ -322,19 +325,28 @@ def _cross_up(x: np.ndarray, y: np.ndarray, level: float, stop: int) -> float | 
     return None
 
 
-def impact_features(curve: CurveSeries, contact_fraction: float = 0.05) -> ImpactFeatures:
+SLOPE_FRACTIONS = (0.1, 0.5)     # 상승 기울기 구간(자기 피크 비율)
+CONTACT_FRACTION = 0.05          # 접촉 시간·펄스 완료 판정 문턱(자기 피크 비율)
+
+
+def impact_features(curve: CurveSeries, contact_fraction: float = CONTACT_FRACTION) -> ImpactFeatures:
     if curve.x_kind != AxisKind.TIME:
         raise _invalid("F–t 곡선(x=TIME)만 허용")
     x, y = curve.x, curve.y
     ipk = int(np.argmax(y))
     fpk = float(y[ipk])
     impulse = float(_trapz(y, x))
-    rise = contact = None
+    rise = contact = slope = None
     if fpk > 0:
         t10 = _cross_up(x, y, 0.1 * fpk, ipk)
         t90 = _cross_up(x, y, 0.9 * fpk, ipk)
         if t10 is not None and t90 is not None:
             rise = t90 - t10
+        lo, hi = SLOPE_FRACTIONS
+        ta = _cross_up(x, y, lo * fpk, ipk)
+        tb = _cross_up(x, y, hi * fpk, ipk)
+        if ta is not None and tb is not None and tb > ta:
+            slope = (hi - lo) * fpk / (tb - ta)
         thr = contact_fraction * fpk
         above = np.nonzero(y > thr)[0]
         if above.size:
@@ -344,11 +356,57 @@ def impact_features(curve: CurveSeries, contact_fraction: float = 0.05) -> Impac
             t1 = float(x[-1]) if j == x.size - 1 else float(
                 x[j] + (y[j] - thr) / (y[j] - y[j + 1]) * (x[j + 1] - x[j]))
             contact = t1 - t0
-    return ImpactFeatures(fpk, float(x[ipk]), impulse, rise, contact)
+    return ImpactFeatures(fpk, float(x[ipk]), impulse, rise, contact, slope)
+
+
+# ---------------------------------------------------------------- F–t 시간 정렬(이슈 88)
+
+def onset_time(curve: CurveSeries, level: float) -> float | None:
+    """y가 처음 `level` 이상이 되는 x(선형 보간). 끝까지 못 넘으면 None. 시험기 트리거처럼 같은 절대 하중
+    수준을 시험·해석 양쪽에 적용해 시작점을 맞추는 데 쓴다."""
+    if not (math.isfinite(level) and level > 0):
+        raise _invalid(f"시작점 문턱은 양수여야 한다: {level!r}")
+    return _cross_up(curve.x, curve.y, float(level), int(curve.x.size) - 1)
+
+
+def shift_time(curve: CurveSeries, shift_s: float) -> CurveSeries:
+    """x에서 `shift_s`를 뺀 곡선(해석 곡선을 시험 시작점으로 당길 때 양수). 처리 이력에 남긴다."""
+    if curve.x_kind != AxisKind.TIME:
+        raise _invalid("시간 이동은 F–t 곡선만")
+    return replace(curve, x=curve.x - float(shift_s), history=(*curve.history, f"time_shift:{-float(shift_s):+.6g}s"))
+
+
+def onset_shift_s(observed: CurveSeries, simulated: CurveSeries, time_align: str = "onset",
+                  onset_fraction: float = 0.05, onset_force_n: float | None = None) -> float | None:
+    """해석 곡선을 시험 시작점에 맞추려면 앞으로 당길 시간 [s](해석 시작점 − 시험 시작점).
+    시작점 = 같은 절대 하중 수준(`onset_force_n`, 없으면 시험 피크 × `onset_fraction`)을 처음 넘는 시점.
+    정렬 안 함(`time_align` none)·F–t 아님·어느 쪽이든 수준을 못 넘으면 None.
+    목적함수 평가(`objectives.align_simulated`)와 화면(모니터)이 같은 함수를 쓴다."""
+    if time_align != "onset" or observed.x_kind != AxisKind.TIME or simulated.x_kind != AxisKind.TIME:
+        return None
+    if onset_force_n is not None:
+        level = float(onset_force_n)
+    else:
+        peak = float(observed.y.max())
+        if not peak > 0:
+            return None
+        level = float(onset_fraction) * peak
+    t_obs, t_sim = onset_time(observed, level), onset_time(simulated, level)
+    if t_obs is None or t_sim is None:
+        return None
+    return t_sim - t_obs
+
+
+def pulse_incomplete(curve: CurveSeries, fraction: float = CONTACT_FRACTION) -> bool:
+    """F–t 펄스가 끝나기 전에 곡선이 끝났는가(마지막 하중 > 자기 피크 × fraction). 해석 종료시간 부족 신호."""
+    if curve.x_kind != AxisKind.TIME:
+        return False
+    fpk = float(np.max(curve.y))
+    return fpk > 0 and float(curve.y[-1]) > fraction * fpk
 
 
 _SUMMARY_NAMES = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
-_IMPACT_NAMES = ("peak_force", "peak_time", "impulse", "rise_time", "contact_time")
+_IMPACT_NAMES = ("peak_force", "peak_time", "impulse", "rise_time", "contact_time", "loading_slope")
 
 
 def feature_value(name: str, summary: MetricSummary | None, impact: ImpactFeatures | None) -> float | None:

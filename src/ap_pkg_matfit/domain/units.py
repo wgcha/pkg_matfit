@@ -17,6 +17,7 @@ ENERGY = "mJ"
 VELOCITY = "mm/s"
 STIFFNESS = "N/mm"
 IMPULSE = "N*s"
+FORCE_RATE = "N/s"
 DIMENSIONLESS = "-"
 
 REQUIRED_UNIT_SYSTEM: Final[str] = "ton-mm-s-N-MPa"
@@ -35,6 +36,7 @@ _TABLE: Final[dict[str, dict[str, float]]] = {
     "velocity": {"mm/s": 1.0, "m/s": 1e3},
     "stiffness": {"N/mm": 1.0},
     "impulse": {"N*s": 1.0},
+    "force_rate": {"N/s": 1.0, "N/ms": 1e3, "kN/ms": 1e6},
     "dimensionless": {"-": 1.0},
 }
 

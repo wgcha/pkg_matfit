@@ -14,6 +14,8 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries, onset_shift_s, pulse_incomplete
+from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files
 
@@ -21,7 +23,7 @@ FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "fa
 METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy": "파괴 에너지",
              "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위",
              "peak_force": "최대 충격력", "peak_time": "최대 시각", "impulse": "충격량", "rise_time": "상승 시간",
-             "contact_time": "접촉 시간"}
+             "contact_time": "접촉 시간", "loading_slope": "상승 기울기"}
 DEMO_TEXT = "데모 데이터(Mock/합성) — 실제 물성 아님"
 
 
@@ -492,6 +494,62 @@ def job_curve(root: Path, run_id: str, job_id: str, x_kind: str = "") -> tuple[n
 
 def case_of_job(job_id: str) -> str:
     return job_id.rsplit(".", 1)[-1]
+
+
+@dataclass(frozen=True)
+class AlignedCurve:
+    """모니터 표시용 해석 F–t 곡선: 목적함수 시간 정렬을 적용한 (x, y), 당긴 양 [s](정렬 안 하면 None),
+    펄스가 끝나기 전에 해석이 끝났는지(종료 시간 부족)."""
+    xy: tuple[np.ndarray, np.ndarray]
+    shift_s: float | None = None
+    incomplete: bool = False
+
+
+def _time_curve(x: np.ndarray, y: np.ndarray) -> CurveSeries | None:
+    try:
+        return CurveSeries(np.asarray(x, dtype=float), np.asarray(y, dtype=float), AxisKind.TIME, AxisKind.FORCE,
+                           "s", "N", None)
+    except MatfitError:
+        return None
+
+
+def align_for_display(stage: Mapping[str, Any] | None, obs: "Observation | None",
+                      xy: tuple[np.ndarray, np.ndarray]) -> AlignedCurve:
+    """Stage 목적함수(계획 스냅샷)가 F–t 시작점 정렬이면 평가와 같은 규칙(`onset_shift_s`)으로 해석 곡선을 옮긴다
+    (이슈 88). F–δ·정렬 안 함·곡선 이상이면 그대로."""
+    obj = (stage or {}).get("objective") or {}
+    if not isinstance(obj, Mapping) or obj.get("curve") != "force_time":
+        return AlignedCurve(xy)
+    sim = _time_curve(*xy)
+    if sim is None:
+        return AlignedCurve(xy)
+    incomplete = pulse_incomplete(sim)
+    if obs is None or obj.get("time_align", "none") != "onset" or obs.x_kind != "time":
+        return AlignedCurve(xy, None, incomplete)
+    ob = _time_curve(obs.x, obs.mean)
+    if ob is None:
+        return AlignedCurve(xy, None, incomplete)
+    force = obj.get("onset_force_n")
+    try:
+        shift = onset_shift_s(ob, sim, "onset", float(obj.get("onset_fraction", 0.05)),
+                              float(force) if force is not None else None)
+    except (MatfitError, TypeError, ValueError):
+        shift = None
+    if shift is None:
+        return AlignedCurve(xy, None, incomplete)
+    return AlignedCurve((np.asarray(xy[0], dtype=float) - shift, xy[1]), shift, incomplete)
+
+
+def alignment_note(cid: str | None, aligned: AlignedCurve | None) -> str:
+    """오버레이 안내 글: 정렬 이동량과 종료 시간 부족 경고(최적·선택 후보 기준)."""
+    if cid is None or aligned is None:
+        return ""
+    parts = []
+    if aligned.shift_s is not None:
+        parts.append(f"해석 시작점 정렬: {cid} {-aligned.shift_s * 1e6:+.1f} μs 이동")
+    if aligned.incomplete:
+        parts.append(f"⚠ {cid} 해석이 펄스 끝 전에 종료 → 종료 시간을 늘리세요")
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------- 리포트 KPI

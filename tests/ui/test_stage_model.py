@@ -113,3 +113,16 @@ def test_stage_model_has_no_qt_import():
     names = [n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
     names += [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
     assert not [n for n in names if "PySide" in n or "Qt" in n]
+
+
+def test_upgrade_objectives_replaces_old_impact_default():
+    """이슈 88: 예전 기본 충격 목적함수(v1)는 불러올 때 시작점 정렬판(v2)으로 올린다. 다른 목적함수는 그대로."""
+    d = _recipe()
+    m = StageModel.from_recipe(d)
+    before = {r.stage_id: r.objective for r in m.rows}
+    changed = m.upgrade_objectives()
+    assert changed == [sid for sid, o in before.items() if o == "impact_curve_damage_v1"] and changed
+    for r in m.rows:
+        assert r.objective == stage_model.SUPERSEDED_OBJECTIVES.get(before[r.stage_id], before[r.stage_id])
+    assert m.upgrade_objectives() == []
+    assert {s["objective"] for s in m.to_recipe()["stages"]} <= {"bending_stiffness_v1", "impact_curve_damage_v2"}

@@ -398,7 +398,7 @@ def _report_html(data: ReportData) -> str:
 # ---------------------------------------------------------------- S9 설계안 비교
 
 METRIC_UNITS = {**_FIVE_UNITS, "peak_force": U.FORCE, "peak_time": U.TIME, "impulse": U.IMPULSE,
-                "rise_time": U.TIME, "contact_time": U.TIME}
+                "rise_time": U.TIME, "contact_time": U.TIME, "loading_slope": U.FORCE_RATE}
 STUDY_METRICS_HEADER = "variant_id,case_id,metric,value,unit,status,error_code"
 STUDY_CURVES_HEADER = "variant_id,case_id,curve,x,y,x_unit,y_unit"
 _VARIANT_COLORS = ("#2563EB", "#F59E0B", "#10B981", "#8B5CF6", "#EF4444", "#0EA5E9", "#64748B", "#EC4899")
