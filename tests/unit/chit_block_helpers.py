@@ -30,6 +30,15 @@ def side3(gap: float = 1.0) -> PackageSpec:
         blocks=(Block("base", 14.0, 14.0), Block("left", 5.0, 6.0, 0, -c, 0.0), Block("right", 5.0, 6.0, 0, c, 0.0)))
 
 
+def tie() -> PackageSpec:
+    """꼭짓점 동률: 바닥 14×14(0.1) 위에 5×6 블록 둘. 왼쪽 0.35(윗면 0.1 + 0.35 = 0.44999999999999996),
+    오른쪽 0.1 + 0.25(윗면 0.1 + 0.1 + 0.25 = 0.45). 수학적으로 같은 높이가 부동소수 끝자리만 다르다."""
+    return PackageSpec("pkg_pop", 14.0, 14.0, (
+        Layer("sub", 0.1, "die"), Layer("left_emc", 0.35, "emc", block=1),
+        Layer("right_die", 0.1, "die", block=2), Layer("right_emc", 0.25, "emc", block=2)),
+        blocks=(Block("base", 14.0, 14.0), Block("left", 5.0, 6.0, 0, -3.0, 0.0), Block("right", 5.0, 6.0, 0, 3.0, 0.0)))
+
+
 def deep() -> PackageSpec:
     """3단 탑(블록 0 → 1 → 2), 블록 안 비접합 경계 1개(블록 1)와 블록 첫 층의 bonded=False(무시되어야 함)."""
     return PackageSpec("pkg_pop", 14.0, 14.0, (
@@ -109,6 +118,9 @@ def standin_bundle(pkg: PackageSpec, load: str = "compression", side: str = "rea
     fixed_bytes, _ = LsDynaRigIO().write_fixed(data, {}, cfg)
     fixed = tuple(p for p in src.parts if dict(roles)[p.pid] == "fixed")
     spec = default_spec(src.parts, cfg, load, side, src.materials)
+    for key in ("tip", "placement"):                # {필드: 값}: 대역 시험기 기본값에서 일부만 바꾼다
+        if isinstance(spec_changes.get(key), dict):
+            spec_changes[key] = dataclasses.replace(getattr(spec, key), **spec_changes[key])
     spec = dataclasses.replace(spec, mesh=ChitMeshSpec(**COARSE_STANDIN), **spec_changes)
     asm = build_assembly(cfg, fixed, spec, pkg)
     mesh, ids = mesh_chit(asm, spec.mesh, IdPlan(), src.id_use, fixed, package=pkg)

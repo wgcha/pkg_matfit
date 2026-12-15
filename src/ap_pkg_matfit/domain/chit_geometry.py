@@ -548,13 +548,25 @@ def apex_terms(blocks: Sequence[ChitBlock], center_a: float, center_b: float, di
     return tuple(out)
 
 
-def contact_block(terms: Sequence[tuple[int, float, float]]) -> tuple[int, float, float] | None:
-    """꼭짓점 높이를 정하는(apex 최대 항) 블록 항. 동률이면 작은 인덱스. 항이 없으면 None."""
-    best: tuple[int, float, float] | None = None
-    for term in sorted(terms):
-        if best is None or term[1] > best[1]:
-            best = term
-    return best
+_APEX_TIE_TOL = 1e-9                    # 꼭짓점 항 동률 허용차(mm): 최대 항에서 이 안이면 동률
+
+
+def contact_block(blocks: Sequence[ChitBlock], center_a: float, center_b: float, diameter: float,
+                  cap_radius: float | None) -> tuple[int, float, float] | None:
+    """전면 팁이 먼저 닿는 블록(계약 stage16b §2·§6). 조립 꼭짓점·`chit_warnings`·메쉬 tip_gap·Mock이 함께 쓴다.
+
+    반환 (접촉 블록 인덱스, 꼭짓점 항 최댓값 max_b(top_b − sag(d_b)), 접촉 블록 d_b). 팁 원판에 드는 블록이 없으면 None.
+    항은 블록 0의 PCB 쪽 면(layer_n[0]) 기준 높이로 비교한다(경고는 n_face = 0, 조립·Mock은 실제 PCB 면이라 같은
+    기준으로 맞춘다). 최대 항에서 1e-9 mm 안의 항은 동률이고, 동률이면 축을 덮는 블록(d_b ≤ 1e-9)이 먼저, 그다음 작은
+    인덱스다(0.1 + 0.35와 0.1 + 0.1 + 0.25처럼 부동소수 끝자리만 다른 높이에서 거짓 모서리 경고를 내지 않는다)."""
+    terms = apex_terms(blocks, center_a, center_b, diameter, cap_radius)
+    if not terms:
+        return None
+    face = float(blocks[0].layer_n[0])
+    top = max(v - face for _, v, _ in terms)
+    tied = [t for t in terms if t[1] - face >= top - _APEX_TIE_TOL]
+    k, _, d = min(tied, key=lambda t: (t[2] > _TIP_TOL, t[0]))
+    return k, max(v for _, v, _ in terms), d
 
 
 def _chit_blocks(spec: ChitSpec, pkg: PackageSpec, n_face: float) -> tuple[ChitBlock, ...]:
@@ -600,7 +612,7 @@ def _block_assembly(config: RigConfig, spec: ChitSpec, pkg: PackageSpec, origin:
     tb = float(spec.placement.offset_b_mm) + float(t.offset_b_mm)
     cap = None if t.cap_radius_mm is None else float(t.cap_radius_mm)
     if front:
-        best = contact_block(apex_terms(blocks, ta, tb, float(t.diameter_mm), cap))
+        best = contact_block(blocks, ta, tb, float(t.diameter_mm), cap)
         if best is None:        # 타점 한도(validate_chit)가 막으므로 내부 오류
             raise MatfitError(ErrorCode.INVALID_INPUT, BLOCK_TIP_OUTSIDE_MSG)
         target_n, target = best[1], "package"
@@ -622,10 +634,11 @@ def chit_warnings(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     if any(i.severity == "error" for i in validate_chit(spec, pkg)):
         return ()
     t = spec.tip
-    blocks = _chit_blocks(spec, pkg, 0.0)
+    blocks = _chit_blocks(spec, pkg, 0.0)   # PCB 면 n = 0: contact_block이 블록 0 PCB 쪽 면 기준으로 비교(조립과 같은 선택)
     ta = float(spec.placement.offset_a_mm) + float(t.offset_a_mm)
     tb = float(spec.placement.offset_b_mm) + float(t.offset_b_mm)
-    best = contact_block(apex_terms(blocks, ta, tb, float(t.diameter_mm), t.cap_radius_mm))
+    cap = None if t.cap_radius_mm is None else float(t.cap_radius_mm)
+    best = contact_block(blocks, ta, tb, float(t.diameter_mm), cap)
     if best is None or best[2] <= _TIP_TOL:
         return ()
     name = blocks[best[0]].name

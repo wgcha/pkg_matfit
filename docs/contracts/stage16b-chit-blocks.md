@@ -29,7 +29,8 @@
   - apex_n = max_b( top_b − sag(d_b) ) + gap. b = 팁 원판(닫힌 범위, d_b ≤ r + 1e-9)에 드는 블록, d_b = 팁 축에서 블록 평면 사각형까지 거리(축을 덮으면 0).
   - sag(ρ) = R − √(R² − ρ²)이고 평팁이면 0이다. 축 아래 블록이 가장 높으면 top + gap이라 지금 식과 같다.
 - **전면 타점 한도(가정, 사용자 확인 전)**: 블록 PKG 전면에서는 팁 축이 블록 0 평면(= PKG 외곽, 닫힌 범위) 안이어야 한다. 위반은 INVALID_INPUT(경로 `chit.tip.offset_a_mm` / `offset_b_mm`, "블록 PKG 전면 타점은 PKG 외곽 안이어야 한다"). PCB가 꼭짓점 높이를 정하는 경우를 없애려는 것이다. 후면과 블록 없는 경로는 지금처럼 한도가 없다.
-- **경고**: apex 최대 항 블록의 d_b > 0이면 severity="warning" "팁이 블록 <name> 모서리에 먼저 닿는다". 새 순수 함수 `chit_warnings(spec, pkg)`가 만들고 컴파일러 CHIT 레시피 연결 검사(`rig_recipes.RigRecipeLink.check_compile`, 경로 `cases.<id>.test_recipe.<issue path>`)가 경고로 넘긴다.
+- **접촉 블록**(공용 함수 `contact_block(blocks, ta, tb, 지름, 캡 반경)`): 조립 꼭짓점·`chit_warnings`·메쉬 tip_gap·Mock이 같은 함수를 쓴다. 항은 블록 0의 PCB 쪽 면(layer_n[0]) 기준 높이로 비교한다(경고는 PCB 면 n = 0, 조립·Mock은 실제 PCB 면). 최대 항에서 1e-9 mm 안의 항은 동률이고, 동률이면 축을 덮는 블록(d_b ≤ 1e-9)이 먼저, 그다음 작은 인덱스다(0.1 + 0.35와 0.1 + 0.1 + 0.25처럼 끝자리만 다른 높이). 꼭짓점 높이는 동률과 상관없이 최대 항 그대로다.
+- **경고**: 접촉 블록의 d_b > 0이면 severity="warning" "팁이 블록 <name> 모서리에 먼저 닿는다". 새 순수 함수 `chit_warnings(spec, pkg)`가 만들고 컴파일러 CHIT 레시피 연결 검사(`rig_recipes.RigRecipeLink.check_compile`, 경로 `cases.<id>.test_recipe.<issue path>`)가 경고로 넘긴다.
 - **후면 높이**: H = `package_height(pkg)`(최대 윗면). `validate_chit`·`build_assembly`에서 층 두께 합을 쓰는 곳을 `pkg.blocks`일 때만 package_height로 바꾼다.
   - 홈 깊이 = plate_t − H(사용자 결정 12-14: 홈 깊이 = 총 높이). 가장 높은 블록의 바깥면만 홈 바닥에 닿고 나머지 블록은 떠 있다.
   - 홈 폭·위치와 홈 폭 검사는 블록 0 기준 그대로다(위 블록은 블록 0 평면 안이라 항상 홈 안).
@@ -62,12 +63,15 @@
 - `shared_interface_nodes`: 블록 안 접합 경계만 본다.
 - 그대로: tie_gap, rear_clearance, rig_clearance, id_range, jacobian, aspect.
 - 새 항목(블록 경로만, 목록 끝): `tied_interface`(PR A 규칙을 정준 n에 적용), `min_inplane_size`(층 요소 a·b 폭 ≥ 0.1 × target, 실패 문구 "블록 엣지와 팁 축 선이 가까워 얇은 요소 — 타점 또는 블록 dx·dy 조정").
+- 진단(`domain/chit_diagnose.py`): `tied_interface`는 층 파트 위치와 블록 dx·dy·크기 안내, `min_inplane_size`는 가장 얇은 층 요소 위치와 팁 오프셋 a·b 칸(일반 "기준 …" 문구 대신).
 
 ## 6. Mock(`asm.blocks`가 있을 때만)
-- 접촉 블록 c = §2 apex 식의 최대 항 블록(동률이면 작은 인덱스). 전면 접촉 재료 = c의 끝 층.
+- 접촉 블록 c = §2 `contact_block`(동률 허용차 1e-9, 축을 덮는 블록 → 작은 인덱스 순). 전면 접촉 재료 = c의 끝 층.
 - 압축형 전면: 하중 경로 = c → on_block → … → 0. 강성은 경로 블록 층들의 직렬 t/(E·A_b)와 PCB·고정구 항의 합으로 둔다. 블록이 1개면 지금 식과 수학적으로 같다. 후면 압축형은 그대로.
 - 굽힘형(전면·후면): PKG EI = 팁 축 a 단면, PR A 방식(열린 구간, a ± 1e-6 두 단면 평균). PCB EI 더하는 부분은 그대로.
-- 파손 변위에 쓰는 높이 h = 블록 중 최대 두께.
+  - 단면 a는 먼저 블록 0 a 범위 [a0 + 2ε, a1 − 2ε](ε = 1e-6)로 자른다. 전면 타점이 블록 0 경계(타점 한도 안)이거나 후면 타점이 PKG 밖이어도 두 단면이 늘 PKG를 지나므로 한쪽 EI가 0이 되지 않는다.
+  - 블록이 1개면 블록 없는 식(`_bending_ei`, 폭 = PKG 폭, layers = 블록 0 = 전체 층)을 그대로 쓴다. 블록 1개 PKG는 모든 타점에서 블록 없는 PKG와 같은 값이다.
+- 파손 변위에 쓰는 높이 h = 굽힘형은 package_height, 압축형은 접촉 블록에서 블록 0까지 경로 높이(경로 블록 두께 합). 후면 압축형은 홈 바닥에 닿는 가장 높은 블록이 하중 경로라 package_height다. 블록 0 높이는 덱 `geometry.layer_z[-1]`을 그대로 써서 블록 1개면 블록 없는 식과 같은 값이다.
 
 ## 7. 간이 충격(impact.compact)
 - 거절을 유지한다(예전 프로젝트 호환용, 템플릿에서 빠짐). 거절 문구만 "블록 PKG는 3점·4점굽힘과 CHIT 충격에서만 지원"으로 바꾼다.

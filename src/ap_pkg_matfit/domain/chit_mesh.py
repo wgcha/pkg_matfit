@@ -1015,6 +1015,6 @@ def _block_tip_gap(c: _Ctx, apex: float, layers: Sequence[int]) -> tuple[float, 
         R = float(tp.cap_radius)
         sag = R - np.sqrt(np.maximum(R * R - rho * rho, 0.0))
     g_mesh = float((apex + sag[near] - pts[near, 0]).min()) if near.any() else math.inf
-    best = contact_block(apex_terms(c.asm.blocks, tp.center_a, tp.center_b, tp.diameter, tp.cap_radius))
+    best = contact_block(c.asm.blocks, tp.center_a, tp.center_b, tp.diameter, tp.cap_radius)
     g_design = tp.apex_n - best[1] if best is not None else math.inf
     return g_mesh, g_design

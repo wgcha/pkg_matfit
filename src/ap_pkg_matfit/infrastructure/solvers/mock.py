@@ -14,7 +14,7 @@ from ap_pkg_matfit.application.ports import (
     _cached_mesh_fingerprint,
 )
 from ap_pkg_matfit.domain import units as U
-from ap_pkg_matfit.domain.chit_geometry import apex_terms, contact_block
+from ap_pkg_matfit.domain.chit_geometry import contact_block
 from ap_pkg_matfit.domain.chit_spec import ChitBlock, RigRecipe
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -259,7 +259,12 @@ def _chit_blocks(asm: dict) -> list[ChitBlock]:
 
 def _chit_block_ei(d: dict, blocks: list[ChitBlock], layers: list[dict], center_a: float) -> float:
     """블록 PKG CHIT 굽힘 PKG EI(계약 stage16b §6): 팁 축 a 단면, PR A `_block_ei_at`(열린 구간)으로
-    EI = (EI(a − ε) + EI(a + ε)) / 2. 정준 (a, b, n)을 PR A 굽힘 좌표 (x, y, z)로 넘긴다. 블록이 없는 쪽 단면은 0."""
+    EI = (EI(a − ε) + EI(a + ε)) / 2. 정준 (a, b, n)을 PR A 굽힘 좌표 (x, y, z)로 넘긴다.
+    단면 a는 먼저 블록 0 a 범위 [a0 + 2ε, a1 − 2ε]로 자른다: 전면 타점이 블록 0 경계이거나 후면 타점이 PKG 밖이어도
+    두 단면이 늘 PKG를 지나 한쪽 EI가 0이 되지 않는다(블록 1개 PKG는 호출부가 블록 없는 식을 그대로 쓴다)."""
+    b0 = blocks[0]
+    lo, hi = b0.a0 + 2.0 * _SECTION_EPS, b0.a1 - 2.0 * _SECTION_EPS
+    a = min(max(float(center_a), lo), hi) if lo <= hi else 0.5 * (b0.a0 + b0.a1)
     geo = []
     for b in blocks:
         n = list(b.layer_n)
@@ -268,11 +273,25 @@ def _chit_block_ei(d: dict, blocks: list[ChitBlock], layers: list[dict], center_
             n, mats = n[::-1], mats[::-1]
         geo.append({"x0": b.a0, "x1": b.a1, "y0": b.b0, "y1": b.b1, "layer_z": n, "layers": mats})
     dd = {"material": d["material"], "geometry": {"blocks": geo}}
+    return 0.5 * (_block_ei_at(dd, a - _SECTION_EPS) + _block_ei_at(dd, a + _SECTION_EPS))
 
-    def at(x: float) -> float:
-        return _block_ei_at(dd, x) if any(g["x0"] < x < g["x1"] for g in geo) else 0.0
 
-    return 0.5 * (at(center_a - _SECTION_EPS) + at(center_a + _SECTION_EPS))
+def _block_fail_height(blocks: list[ChitBlock], h0: float, path: list[int], bending: bool) -> float:
+    """블록 PKG 파손 변위 높이 h(계약 stage16b §6). h0 = 블록 0 높이(덱 geometry.layer_z[-1] — 블록이 1개면 블록 없는
+    식과 같은 값). 블록 k의 스택 높이 = h0 + 경로(k → on_block → … → 1) 블록 두께 합.
+    굽힘형 = 최대 스택 높이(= package_height). 압축형 = 전면은 접촉 블록 경로 높이, 후면(경로 없음)은 홈 바닥에 닿는
+    가장 높은 블록이 하중 경로라 최대 스택 높이."""
+    def stack(k: int) -> float:
+        h = h0
+        while k > 0:
+            b = blocks[k]
+            h += abs(b.layer_n[-1] - b.layer_n[0])
+            k = b.on_block
+        return h
+
+    if bending or not path:
+        return max(stack(k) for k in range(len(blocks)))
+    return stack(path[0])
 
 
 def _respond_chit(d: dict) -> SimulationResultPayload:
@@ -334,8 +353,8 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     blocks = _chit_blocks(asm)          # 다단 블록(단계 16 PR B). 없으면 아래 식 그대로
     path: list[int] = []                # 전면 하중 경로: 접촉 블록 c → on_block → … → 0
     if blocks and side == "front":
-        best = contact_block(apex_terms(blocks, float(tip["center_a"]), float(tip["center_b"]),
-                                        float(tip["diameter"]), tip["cap_radius"]))
+        best = contact_block(blocks, float(tip["center_a"]), float(tip["center_b"]), float(tip["diameter"]),
+                             None if tip["cap_radius"] is None else float(tip["cap_radius"]))
         k = best[0] if best is not None else 0
         while k >= 0:
             path.append(k)
@@ -356,9 +375,7 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     a_c = r_tip if tip["cap_radius"] is None else min(r_tip, math.sqrt(float(tip["cap_radius"]) * 0.01))
     k_c = 2.0 * a_c / inv_e
     # 보드 강성
-    h = float(d["geometry"]["layer_z"][-1])
-    if blocks:                          # 파손 변위 높이 = 블록 중 최대 두께
-        h = max(abs(b.layer_n[-1] - b.layer_n[0]) for b in blocks)
+    h = float(d["geometry"]["layer_z"][-1])     # 파손 변위 높이(블록 PKG는 블록 0 높이 → 아래 분기에서 §6 규칙)
     strains = [f["mxeps"] for f in fields.values() if f.get("mxeps", 0) > 0]
     if load_type == "compression" or not fixtures:
         comp = t_pcb / e_pcb
@@ -380,6 +397,8 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
             else:
                 area = math.pi * a_c**2
             k_b = area / comp
+        if blocks:                      # 압축형: 접촉 블록 → 블록 0 경로 높이(후면은 가장 높은 블록)
+            h = _block_fail_height(blocks, h, path, False)
         d_fail = min(strains) * h if strains else math.inf
     else:
         if len(fixtures) < 2:
@@ -389,10 +408,12 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"지지 안쪽 간격이 양수가 아니다: {s_in!r}")
         if eff is not None:
             ei_pkg = eff[0] * float(d["geometry"]["width_mm"]) * h**3 / 12.0
-        elif blocks:                    # 팁 축 a 단면(열린 구간, a ± ε 평균)
+        elif len(blocks) > 1:           # 팁 축 a 단면(블록 0 a 범위로 자름, 열린 구간 a ± ε 평균)
             ei_pkg = _chit_block_ei(d, blocks, layers, float(tip["center_a"]))
-        else:
+        else:                           # 블록 없음·블록 1개(layers = 블록 0 = 전체 층): 지금 식 그대로
             ei_pkg = _bending_ei(d)
+        if blocks:                      # 굽힘형: package_height
+            h = _block_fail_height(blocks, h, path, True)
         ei = e_pcb * _span(pcb_box, 2) * t_pcb**3 / 12.0 + ei_pkg
         k_b = 48.0 * ei / s_in**3
         d_fail = min(strains) * s_in**2 / (6.0 * h) if strains else math.inf

@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 import pytest
-from chit_block_helpers import COMBOS, assemble, deep, mesh_for, side3, spec_for, tower
+from chit_block_helpers import COMBOS, assemble, deep, mesh_for, side3, spec_for, tie, tower
 from chit_q2_helpers import fixed_parts, package
 
 from ap_pkg_matfit.domain.chit_geometry import (
@@ -14,11 +14,12 @@ from ap_pkg_matfit.domain.chit_geometry import (
     build_assembly,
     chit_geometry,
     chit_warnings,
+    contact_block,
     local_to_canonical,
     validate_chit,
 )
 from ap_pkg_matfit.domain.chit_mesh import CHIT_INPLANE_HINT, mesh_chit
-from ap_pkg_matfit.domain.chit_spec import IdPlan, RigRecipe
+from ap_pkg_matfit.domain.chit_spec import ChitBlock, IdPlan, RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Block, Layer, PackageSpec
 from ap_pkg_matfit.domain.rig import to_canonical
@@ -169,6 +170,40 @@ def test_edge_warning_when_contact_block_misses_axis():
     assert chit_warnings(bad, side3()) == ()                         # 사양 오류가 있으면 경고 없음
 
 
+def test_contact_block_tie_tolerance_prefers_covering_block():
+    """최대 항에서 1e-9 안이면 동률: 축을 덮는 블록(d_b = 0)이 먼저, 그다음 작은 인덱스. 1e-9를 넘게 높으면 그 블록."""
+    def blk(i: int, a0: float, a1: float, top: float) -> ChitBlock:
+        return ChitBlock(f"b{i}", i, -1 if i == 0 else 0, a0, a1, -3.0, 3.0, i, (7.8, top) if i == 0 else (7.9, top))
+
+    def pick(right_top: float, ta: float = -3.0) -> tuple[int, float, float] | None:
+        blocks = (blk(0, -7.0, 7.0, 7.9), blk(1, -5.0, -1.0, 7.8 + (0.1 + 0.35)), blk(2, 1.0, 5.0, right_top))
+        return contact_block(blocks, ta, 0.0, 20.0, None)
+
+    left_top = 7.8 + (0.1 + 0.35)
+    tie_right = 7.8 + (0.1 + 0.1 + 0.25)
+    best = pick(tie_right)
+    assert best == (1, max(left_top, tie_right), 0.0)                 # 덮는 왼쪽, 값은 최대 항(꼭짓점 식 그대로)
+    assert pick(left_top + 0.9e-9)[0] == 1                              # 허용차 안: 덮는 블록
+    hi = pick(left_top + 2e-9)
+    assert hi[0] == 2 and hi[1] == left_top + 2e-9 and hi[2] == pytest.approx(4.0)   # 허용차 밖: 더 높은 모서리 블록
+    assert pick(left_top, ta=0.0)[0] == 1                               # 둘 다 축 밖(d = 1) 동률 → 작은 인덱스
+    assert contact_block((blk(0, -7.0, 7.0, 7.9),), 30.0, 0.0, 20.0, None) is None      # 원판에 드는 블록 없음
+
+
+def test_apex_tie_no_false_edge_warning():
+    """0.1 + 0.35(축을 덮는 left) vs 0.1 + 0.1 + 0.25(모서리 right), 평팁: 경고 없음, 꼭짓점 = 최대 항 + gap."""
+    assert 0.1 + 0.35 < 0.1 + 0.1 + 0.25                # n_face = 0에서 right가 끝자리만 높다(예전 거짓 경고)
+    tip = {"cap_radius_mm": None, "offset_a_mm": -3.0}
+    _p, _c, spec = spec_for("compression", "front", tip=tip)
+    assert chit_warnings(spec, tie()) == ()
+    asm, spec = assemble(tie(), "compression", "front", tip=tip)
+    tp = asm.tip
+    best = contact_block(asm.blocks, tp.center_a, tp.center_b, tp.diameter, tp.cap_radius)
+    assert best is not None and best[0] == 1 and best[2] == 0.0
+    assert tp.apex_n == pytest.approx(_pcb_face(asm, "front") + 0.45 + spec.tip.initial_gap_mm, abs=TOL)
+    assert tp.apex_n == max(b.layer_n[-1] for b in asm.blocks) + spec.tip.initial_gap_mm
+
+
 def test_rear_sip_groove_depth_and_checks_use_max_top():
     """측면 SiP(층 합 0.9 > 최대 윗면 0.6): 홈 깊이·두께 검사는 최대 윗면 기준."""
     pkg = side3()
@@ -317,6 +352,22 @@ def test_tip_axis_near_block_edge_fails_min_inplane_size():
     assert CHIT_INPLANE_HINT in c.detail
     ok, *_ = mesh_for(tower(), "compression", "front", tip={"offset_a_mm": -1.0})
     assert {x.name: x for x in ok.checks}["min_inplane_size"].passed
+
+
+def test_diagnose_hints_for_block_checks():
+    """진단: min_inplane_size는 가장 얇은 요소 위치와 팁 오프셋 칸, tied_interface는 블록 안내(일반 문구가 아님)."""
+    from ap_pkg_matfit.domain.chit_diagnose import diagnose
+
+    mesh, _plan, asm, _spec = mesh_for(tower(), "compression", "front", tip={"offset_a_mm": -2.0 + 0.02})
+    checks = tuple(dataclasses.replace(c, passed=False) if c.name == "tied_interface" else c for c in mesh.checks)
+    issues = {i.check: i for i in diagnose(checks, asm, mesh, (), None, "compression")}
+    thin = issues["min_inplane_size"]
+    assert thin.fields[:2] == ("tip.offset_a_mm", "tip.offset_b_mm") and "팁 축" in thin.guide and thin.parts
+    lo, hi = (to_canonical(asm.axis, asm.origin, np.array([p]))[0] for p in (thin.lo, thin.hi))
+    a0, a1 = sorted((lo[1], hi[1]))
+    assert a0 <= asm.tip.center_a <= a1 and a1 - a0 < 0.1          # 팁 축 선 옆 얇은 요소만
+    tied = issues["tied_interface"]
+    assert "놓이는 블록" in tied.guide and tied.lo is not None and not tied.guide.startswith("기준")
 
 
 def test_axes_mx_pz_same_canonical():
