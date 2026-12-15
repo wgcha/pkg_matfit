@@ -41,7 +41,8 @@ def _invalid(msg: str, path: str) -> MatfitError:
 # ---------------------------------------------------------------- ID 규칙
 
 def check_method_id(method_id: str) -> None:
-    """방법 ID = 사용자 ID 정규식 + 40자 이하 + `--` 금지. 어기면 INVALID_INPUT(path method_id)."""
+    """방법 ID = 사용자 ID 정규식 + 40자 이하 + `--` 금지 + `-`로 시작·끝 금지. 어기면 INVALID_INPUT(path method_id).
+    끝 `-`를 막아야 조합 ID `<m>--<p>`를 첫 `--`에서 나눈 결과가 하나로 정해진다(`bz-` + `--` + `p` = `bz---p`)."""
     if not isinstance(method_id, str) or not method_id.strip():
         raise _invalid("시험 레시피 ID를 입력하세요(예: bend_std)", "method_id")
     if not _ID_RE.fullmatch(method_id):
@@ -52,6 +53,18 @@ def check_method_id(method_id: str) -> None:
                        "method_id")
     if COMBO_SEP in method_id:
         raise _invalid(f"시험 레시피 ID에는 '{COMBO_SEP}'를 쓸 수 없다(조합 ID 구분자): {method_id!r}", "method_id")
+    if method_id.startswith("-") or method_id.endswith("-"):
+        raise _invalid(f"시험 레시피 ID는 '-'로 시작하거나 끝날 수 없다(조합 ID 구분자 '{COMBO_SEP}'와 붙는다): "
+                       f"{method_id!r}", "method_id")
+
+
+def is_method_id(method_id: object) -> bool:
+    """`check_method_id`를 통과하는가(예외 없이)."""
+    try:
+        check_method_id(method_id)  # type: ignore[arg-type]
+    except MatfitError:
+        return False
+    return True
 
 
 def check_condition_key(key: str, path: str = "conditions") -> None:
@@ -75,11 +88,13 @@ def combo_id(method_id: str, package_id: str) -> str:
 
 
 def split_combo(recipe_id: str) -> tuple[str, str] | None:
-    """조합 ID → (방법 ID, PKG ID). 첫 `--`에서 나눈다(방법 ID에는 `--`가 없다). `--`가 없거나 한쪽이 비면 None."""
+    """조합 ID → (방법 ID, PKG ID). 첫 `--`에서 나눈다(방법 ID에는 `--`가 없고 `-`로 끝나지 않는다). `--`가 없거나,
+    앞쪽이 방법 ID 규칙(`check_method_id`)에 맞지 않거나, 뒤쪽이 ID 정규식에 맞지 않으면 None(조합이 될 수 없는 ID).
+    `combo_id`로 만든 ID는 늘 그대로 되돌아온다."""
     if not isinstance(recipe_id, str):
         return None
     m, sep, p = recipe_id.partition(COMBO_SEP)
-    if not sep or not m or not p:
+    if not sep or not is_method_id(m) or not _ID_RE.fullmatch(p):
         return None
     return m, p
 
@@ -191,6 +206,58 @@ def write_index_methods(files: "ProjectFiles", rel: str, methods: Iterable[str],
     if "recipes" not in data:
         data["recipes"] = []
     files.write_json_atomic(rel, data, kind=kind)
+
+
+# ---------------------------------------------------------------- 폴더 충돌(예전 레시피 ↔ 방법·조합, 두 종류 공용)
+
+def snapshot_method_ids(files: "ProjectFiles", rels: Iterable[str]) -> tuple[bool, bool]:
+    """확정본 표지 파일(recipe.json)들 중 (method_id가 있는 것이 있나, 없는 것이 있나). 없거나 읽을 수 없는 파일은
+    건너뛴다(판독 검사가 따로 알린다)."""
+    with_m = without_m = False
+    for rel in rels:
+        try:
+            data = files.read_json(rel) if files.exists(rel) else None
+        except (MatfitError, ValueError, OSError):
+            data = None
+        if not isinstance(data, Mapping):
+            continue
+        if data.get("method_id"):
+            with_m = True
+        else:
+            without_m = True
+    return with_m, without_m
+
+
+def combo_folder_error(folder: str, rid: str, what: str, path: str = "method_id") -> MatfitError:
+    """조합 폴더에 예전 레시피(S9 파생 `x--p`, 40자로 잘린 옛 ID 등)의 초안·확정본(method_id 없음)이 있다 →
+    INVALID_STATE. 같은 해시면 예전 스냅샷을 조용히 돌려주게 되므로(method_id 없음·자동 연결 0) 쓰지 않는다."""
+    msg = (f"조합 폴더 {folder}/에 예전 시험 레시피의 {what}이 있어 조합 {rid}로 쓸 수 없다 — 예전 레시피(S9 파생 등)와 "
+           "ID가 겹친다. 그 예전 레시피를 지우거나 시험 레시피 ID·PKG ID를 바꾸세요")
+    return MatfitError(ErrorCode.INVALID_STATE, msg, issues=(Issue(ErrorCode.INVALID_STATE, path, msg),))
+
+
+def method_folder_error(folder: str, recipe_id: str, action: str, *, combo: bool = False) -> MatfitError:
+    """예전 레시피 API(초안 저장·확정·삭제)가 시험 레시피(방법) 폴더(method.json)나 조합 확정본 폴더를 건드린다 →
+    INVALID_STATE(path recipe_id). 방법·조합은 save_method·confirm_combo·delete_method로만 다룬다."""
+    if combo:
+        msg = (f"폴더 {folder}/는 조합 확정본(method_id 있음) 폴더라 예전 시험 레시피 {action}에 쓸 수 없다: "
+               f"{recipe_id} — 조합은 시험 레시피(방법) 확정(confirm_combo)으로만 쓴다")
+    else:
+        msg = (f"폴더 {folder}/는 시험 레시피(방법) {recipe_id}의 폴더(method.json)라 예전 시험 레시피 {action}에 쓸 수 "
+               "없다 — 방법은 save_method·confirm_combo·delete_method로 다룬다")
+    return MatfitError(ErrorCode.INVALID_STATE, msg, issues=(Issue(ErrorCode.INVALID_STATE, "recipe_id", msg),))
+
+
+def orphan_method_error(folder: str, method_id: str) -> MatfitError:
+    """목록(index.json `methods`)에 없는 method.json(고아: method.json은 썼는데 목록 쓰기 전에 멈춤)이 있는 ID로 새 방법을
+    만든다 → INVALID_INPUT(path method_id). 그 방법을 저장(save_method)하면 목록에 다시 넣는다."""
+    msg = (f"폴더 {folder}/에 목록에 없는 시험 레시피 파일(method.json)이 남아 있다: {method_id} — 그 시험 레시피를 "
+           "저장(save_method)하면 목록에 다시 넣는다. 새로 만들려면 다른 ID를 쓰세요")
+    return MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "method_id", msg),))
+
+
+def orphan_adopted_message(folder: str, method_id: str) -> str:
+    return f"시험 레시피 폴더 {folder}/의 method.json이 목록(index.json)에 없었다 — 저장하면서 목록에 넣었다: {method_id}"
 
 
 # ---------------------------------------------------------------- 케이스 조회(두 종류 공용)
@@ -318,7 +385,8 @@ def check_combo_compile(scope: "CompileScope", link: "RecipeLink", case: CaseSpe
 
 
 __all__ = ["COMBO_SEP", "METHOD_ID_MAX", "CONDITION_SEP", "COMBO_STATES", "ComboState", "ComboStatus", "ComboResult",
-           "ComboSource", "check_method_id", "check_condition_key", "combo_id", "split_combo", "condition_method",
-           "condition_key", "pkg_changed_reason", "method_changed_reason", "index_methods", "index_payload",
-           "write_index_methods", "specimen_package", "case_combo", "combo_cases", "sync_targets", "method_cases",
-           "check_applies_to", "linked_combo", "check_combo_compile"]
+           "ComboSource", "check_method_id", "is_method_id", "check_condition_key", "combo_id", "split_combo",
+           "condition_method", "condition_key", "pkg_changed_reason", "method_changed_reason", "index_methods",
+           "index_payload", "write_index_methods", "snapshot_method_ids", "combo_folder_error", "method_folder_error",
+           "orphan_method_error", "orphan_adopted_message", "specimen_package", "case_combo", "combo_cases",
+           "sync_targets", "method_cases", "check_applies_to", "linked_combo", "check_combo_compile"]

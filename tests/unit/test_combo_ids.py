@@ -12,7 +12,7 @@ from ap_pkg_matfit.application.bend_recipes import (
     setup_hash,
 )
 from ap_pkg_matfit.application.recipe_combos import (
-    METHOD_ID_MAX, check_method_id, combo_id, condition_key, condition_method, split_combo,
+    METHOD_ID_MAX, check_method_id, combo_id, condition_key, condition_method, is_method_id, split_combo,
 )
 from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.domain.chit_spec import IdPlan, RigMethod, RigRecipe
@@ -61,6 +61,24 @@ def test_method_id_rules():
     for bad in ("", "Bend", "_x", "a b", "a:b"):
         assert _err(lambda b=bad: check_method_id(b)).issues[0].path == "method_id"
     assert _err(lambda: combo_id("bend", "PKG")).issues[0].path == "package_id"
+
+
+def test_method_id_hyphen_edges_and_split_at_first_separator():
+    """방법 ID는 '-'로 시작·끝날 수 없다: `bz-` + `--` + `pkg_pop` = `bz---pkg_pop`을 첫 `--`에서 나누면
+    ("bz", "-pkg_pop")이 되어 자동 연결·컴파일 검사·삭제 실행 검사가 조합을 잘못 읽는다(검증 지적 1)."""
+    for bad in ("bz-", "-bz", "b--z", "bz--", "a-b-"):
+        e = _err(lambda b=bad: check_method_id(b))
+        assert e.code == ErrorCode.INVALID_INPUT and e.issues[0].path == "method_id", bad
+        assert _err(lambda b=bad: combo_id(b, "pkg_pop")).issues[0].path == "method_id"
+    assert "'-'로 시작하거나 끝날 수 없다" in _err(lambda: check_method_id("bz-")).message
+    assert not is_method_id("bz-") and is_method_id("b-z") and is_method_id("bz_")
+    # 조합이 될 수 없는 ID는 None(첫 `--`에서 나눈 앞쪽이 방법 규칙, 뒤쪽이 ID 정규식에 맞아야 한다)
+    for rid in ("bz---pkg_pop", "bz-x---p", "-bz--p", "m" * 41 + "--p", "bz--P", "bz--"):
+        assert split_combo(rid) is None, rid
+    # 방법·PKG 쪽 '-'·'_' 경계와 PKG 쪽 '--'는 왕복된다(첫 `--`에서 나눔)
+    for m, p in (("b-z", "pkg_pop"), ("bz_", "pkg_pop"), ("b-z", "p-"), ("b_z", "p--q"), ("b-z", "p---q")):
+        assert split_combo(combo_id(m, p)) == (m, p), (m, p)
+    assert split_combo("b-z---q") is None and split_combo("b-z--p---q") == ("b-z", "p---q")
 
 
 def test_old_long_package_ids_follow_the_sum_rule():

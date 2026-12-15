@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -24,6 +25,8 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from .recipe_combos import (
     COMBO_SEP, ComboResult, ComboStatus, case_combo, combo_id, condition_method, specimen_package,
 )
+
+_log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from ap_pkg_matfit.domain.geometry import PackageSpec
@@ -431,15 +434,18 @@ class RecipeLinkService:
         return tuple(k for k in RECIPE_LINKS.kinds() if callable(getattr(self.service(k), "combo_status", None)))
 
     def combo_table(self, kind: str | None = None) -> tuple[ComboStatus, ...]:
-        """조합 표: 연결 종류마다 방법(ID 정렬) × 적용 PKG(저장 순서)의 상태. 상태를 계산할 수 없는 칸은 미확정 + 사유."""
+        """조합 표: 연결 종류마다 방법(ID 정렬) × 적용 PKG(저장 순서)의 상태. 상태를 계산할 수 없는 칸은 미확정 + 사유.
+        목록에 있는데 읽을 수 없는 방법(method.json 없음·형식 오류)은 package_id·combo_id가 빈 행 하나(미확정 + 사유)."""
         out: list[ComboStatus] = []
         for k in self._combo_kinds(kind):
             svc = self._combo_source(k)
             for m in svc.methods():
                 try:
                     pkgs = svc.applies_to(m)
-                except MatfitError:
-                    continue                # 읽을 수 없는 방법은 method_issues가 알린다
+                except MatfitError as e:     # 읽을 수 없는 방법도 표에서 빠지지 않게(사유 = 판독 오류)
+                    out.append(ComboStatus(k, m, "", "", "미확정", f"시험 레시피 {m}을 읽을 수 없다: {e.message}",
+                                           None, ()))
+                    continue
                 for p in pkgs:
                     try:
                         out.append(svc.combo_status(m, p))
@@ -467,6 +473,7 @@ class RecipeLinkService:
                 out.append(ComboResult(rid, snap, Issue(e.code, f"combos.{rid}", e.message), ()))
                 continue
             except Exception as e:  # noqa: BLE001 - 한 조합의 예외가 다른 조합으로 번지지 않게
+                _log.exception("조합 %s 확정 중 예기치 않은 오류", rid)     # 추적 정보는 로그에 남긴다
                 why = Issue(ErrorCode.INTERNAL, f"combos.{rid}", f"{type(e).__name__}: {e}")
                 out.append(ComboResult(rid, snap, why, ()))
                 continue

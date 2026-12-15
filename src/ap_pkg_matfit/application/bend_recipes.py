@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -32,9 +33,10 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ._codec import decode
 from .ports import ProjectFiles
 from .recipe_combos import (
-    CONDITION_SEP, ComboStatus, check_applies_to, check_condition_key, check_method_id, combo_cases, combo_id,
-    condition_key, condition_method, index_methods, index_payload, method_cases, method_changed_reason,
-    pkg_changed_reason, split_combo, sync_targets, write_index_methods,
+    CONDITION_SEP, ComboStatus, check_applies_to, check_condition_key, check_method_id, combo_cases,
+    combo_folder_error, combo_id, condition_key, condition_method, index_methods, index_payload, method_cases,
+    method_changed_reason, method_folder_error, orphan_adopted_message, pkg_changed_reason, snapshot_method_ids,
+    split_combo, sync_targets, write_index_methods,
 )
 from .recipe_links import CompileScope, LinkEnv, RecipeLink, side_name
 from .registry import Registry
@@ -51,6 +53,8 @@ if TYPE_CHECKING:
     from .ports import ProfileCatalog
     from .project_service import ProjectManifest, ProjectService
     from .run_service import RunService
+
+_log = logging.getLogger(__name__)
 
 BEND_RECIPES_DIR = "bend_recipes"
 INDEX_FILE = f"{BEND_RECIPES_DIR}/index.json"
@@ -426,8 +430,13 @@ class BendRecipeService:
 
     def confirm(self, recipe_id: str, recipe_path: str, case_ids: Sequence[str]) -> BendRecipe:
         """현재 manifest 조건으로 모델을 만들어 검사한 뒤 불변 스냅샷으로 확정한다.
-        굽힘 아닌 케이스 → INVALID_INPUT, 메쉬 검사 실패 → MESH_INVALID. 같은 해시면 쓰지 않고 그것을 반환."""
+        굽힘 아닌 케이스 → INVALID_INPUT, 메쉬 검사 실패 → MESH_INVALID. 같은 해시면 쓰지 않고 그것을 반환.
+        시험 레시피(방법) 폴더(method.json)나 조합 확정본 폴더면 INVALID_STATE."""
         check_id(recipe_id)
+        if self._files.exists(method_path(recipe_id)):
+            raise method_folder_error(recipe_dir(recipe_id), recipe_id, "확정")
+        if split_combo(recipe_id) is not None and self._combo_records(recipe_id)[0]:
+            raise method_folder_error(recipe_dir(recipe_id), recipe_id, "확정", combo=True)
         if not case_ids:
             raise _invalid("확정할 굽힘 케이스를 하나 이상 고르세요", "case_ids")
         plan = self._runs.compile_models(recipe_path, case_ids)
@@ -501,22 +510,30 @@ class BendRecipeService:
 
     def save_method(self, method: BendMethod) -> "ArtifactRef":
         """방법 저장(확정본·해시는 그대로). 구조 오류(ID·시험·조건 키·조건 검증·메쉬 설정) → INVALID_INPUT(issues),
-        적용 PKG는 `set_applies_to`와 같은 규칙(빼는 PKG에 케이스가 있으면 거절). 같은 ID의 예전 레시피가 있으면 거절."""
-        check_method_id(method.method_id)
-        if self._files.exists(confirmed_index_path(method.method_id)) or method.method_id in self._index():
-            raise _invalid(f"같은 ID의 예전 굽힘 시험 레시피가 있다: {method.method_id} — 다른 ID를 쓰세요", "method_id")
+        적용 PKG는 `set_applies_to`와 같은 규칙(빼는 PKG에 케이스가 있으면 거절, 조합 폴더에 예전 레시피 확정본이 있으면
+        INVALID_STATE). 같은 ID의 예전 레시피가 있으면 거절. 목록에 없는 method.json(고아)이 있으면 그 적용 PKG를 기준으로
+        검사하고 목록에 넣는다(경고 로그)."""
+        mid = method.method_id
+        check_method_id(mid)
+        if self._files.exists(confirmed_index_path(mid)) or mid in self._index():
+            raise _invalid(f"같은 ID의 예전 굽힘 시험 레시피가 있다: {mid} — 다른 ID를 쓰세요", "method_id")
         bad = [i for i in self._structure_issues(method) if i.severity == "error"]
         if bad:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"시험 레시피 {method.method_id} 검사 실패 ({len(bad)}건): "
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"시험 레시피 {mid} 검사 실패 ({len(bad)}건): "
                                                        f"{bad[0].message}", issues=tuple(bad))
-        old = self._method_or_none(method.method_id)
-        applies = check_applies_to(BEND_LINK, self._project(), method.method_id,
+        orphan = self._files.exists(method_path(mid)) and mid not in self.methods()
+        old = self._orphan_or_none(mid) if orphan else self._method_or_none(mid)
+        applies = check_applies_to(BEND_LINK, self._project(), mid,
                                    old.applies_to if old is not None else (), method.applies_to)
+        for p in applies:
+            self._check_combo_folder(combo_id(mid, p), f"applies_to.{p}")
         clean = dataclasses.replace(method, applies_to=applies,
                                     jig_overrides=tuple(sorted((str(k), float(v)) for k, v in method.jig_overrides)))
-        ref = self._files.write_json_atomic(method_path(method.method_id), clean, kind="bend_method")
-        if method.method_id not in self.methods():
-            write_index_methods(self._files, INDEX_FILE, (*self.methods(), method.method_id), "bend_recipe_index")
+        ref = self._files.write_json_atomic(method_path(mid), clean, kind="bend_method")
+        if mid not in self.methods():
+            write_index_methods(self._files, INDEX_FILE, (*self.methods(), mid), "bend_recipe_index")
+            if orphan:
+                _log.warning(orphan_adopted_message(recipe_dir(mid), mid))
         return ref
 
     def delete_method(self, method_id: str) -> BendMethod:
@@ -542,6 +559,8 @@ class BendRecipeService:
         해시·확정본은 그대로."""
         m = self.method(method_id)
         clean = check_applies_to(BEND_LINK, self._project(), method_id, m.applies_to, package_ids)
+        for p in clean:
+            self._check_combo_folder(combo_id(method_id, p), f"applies_to.{p}")
         if clean != m.applies_to:
             self._files.write_json_atomic(method_path(method_id), dataclasses.replace(m, applies_to=clean),
                                           kind="bend_method")
@@ -579,6 +598,9 @@ class BendRecipeService:
         def status(state: str, reason: str, h: str | None) -> ComboStatus:
             return ComboStatus(self.kind, method_id, package_id, rid, state, reason, h, cases)  # type: ignore[arg-type]
 
+        conflict = self._combo_conflict(rid)
+        if conflict is not None:            # 예전 레시피 확정본과 겹침: 그 확정본은 조합이 아니다
+            return status("미확정", conflict.message, None)
         pkg = project.package(package_id)
         try:
             if pkg is None:
@@ -601,9 +623,11 @@ class BendRecipeService:
 
     def confirm_combo(self, method_id: str, package_id: str) -> BendRecipe:
         """조합 확정: 방법 조건(가상 케이스)으로 그 PKG 모델을 만들어 검사한 뒤 `<m>--<p>` 스냅샷으로 확정한다(계획을
-        컴파일하지 않는다). 구조·형상 오류 → INVALID_INPUT, 메쉬 검사 실패 → MESH_INVALID. 같은 해시면 쓰지 않는다."""
+        컴파일하지 않는다). 구조·형상 오류 → INVALID_INPUT, 메쉬 검사 실패 → MESH_INVALID. 같은 해시면 쓰지 않는다.
+        조합 폴더에 예전 레시피 확정본(method_id 없음)이 있으면 INVALID_STATE."""
         m = self.method(method_id)
         rid = combo_id(method_id, package_id)
+        self._check_combo_folder(rid, f"combos.{rid}")
         pkg = self._project().package(package_id)
         if pkg is None:
             raise _invalid(f"알 수 없는 패키지: {package_id}", "package_id")
@@ -713,6 +737,29 @@ class BendRecipeService:
             if e.code == ErrorCode.NOT_FOUND:
                 return None
             raise
+
+    def _orphan_or_none(self, method_id: str) -> BendMethod | None:
+        """목록에 없는 method.json(고아) 판독(읽을 수 없거나 폴더와 ID가 다르면 None — 저장이 덮어쓴다)."""
+        try:
+            return self.method(method_id)
+        except (MatfitError, ValueError, OSError):
+            return None
+
+    def _combo_records(self, rid: str) -> tuple[bool, bool]:
+        """조합 폴더 확정본 중 (method_id가 있는 것이 있나, 없는 것(예전 레시피)이 있나)."""
+        return snapshot_method_ids(self._files, (snapshot_path(rid, h) for h in confirmed_hashes(self._files, rid)))
+
+    def _combo_conflict(self, rid: str, path: str = "method_id") -> MatfitError | None:
+        """조합 폴더 `bend_recipes/<m>--<p>/`에 예전 레시피(같은 ID로 확정한 옛 레시피)의 method_id 없는 확정본이 있으면
+        INVALID_STATE 오류, 없으면 None."""
+        if self._combo_records(rid)[1]:
+            return combo_folder_error(recipe_dir(rid), rid, "확정본(method_id 없음)", path)
+        return None
+
+    def _check_combo_folder(self, rid: str, path: str = "method_id") -> None:
+        err = self._combo_conflict(rid, path)
+        if err is not None:
+            raise err
 
     def _expected_hash(self, m: BendMethod, pkg: "PackageSpec") -> str:
         return bend_recipe_hash(package_geometry_hash(pkg), mesh_spec_hash(self._mesh(m.mesh_id)),

@@ -6,6 +6,7 @@ S9 조합 = 파생 해시, 적용 PKG·삭제 거절. Mock 프로필·model_only
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import replace
 
 import numpy as np
@@ -14,12 +15,19 @@ import pytest
 from ap_pkg_matfit.application.bend_recipes import (
     BendMethod, BendMethodCondition, confirmed_index_path, load_bend_recipe, setup_hash, snapshot_path,
 )
+from ap_pkg_matfit.application.bend_recipes import method_path as bend_method_path
+from ap_pkg_matfit.application.recipe_combos import COMBO_STATES
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
+from ap_pkg_matfit.application.rig_recipes import confirmed_hashes as rig_confirmed_hashes
 from ap_pkg_matfit.application.rig_recipes import load_recipe
+from ap_pkg_matfit.application.rig_recipes import method_path as rig_method_path
+from ap_pkg_matfit.domain.chit_mesh import DEFAULT_ID_BASE
+from ap_pkg_matfit.domain.chit_spec import RigRecipeDraft
 from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.hashing import sha256_bytes
+from ap_pkg_matfit.domain.rig import IdUse
 from ap_pkg_matfit.domain.specimens import CaseSpec, Specimen
 from tests.fixtures.chit_project import make_chit_project
 
@@ -378,3 +386,225 @@ def test_combo_snapshot_method_id_checked_on_read(env):
     [rc] = app.recipe_links.confirm_combos("rig", "chit_m", [A])
     files = app.project_service._files  # noqa: SLF001
     assert load_recipe(files, rc.combo_id, rc.snapshot.recipe_hash).method_id == "chit_m"
+
+
+# ---------------------------------------------------------------- 검증 지적 보완(단계 17 D1)
+
+def _err(fn) -> MatfitError:  # noqa: ANN001
+    with pytest.raises(MatfitError) as e:
+        fn()
+    return e.value
+
+
+def test_hyphen_method_ids_refused_and_downstream_split(env):
+    """지적 1: '-'로 끝나는 방법 ID(`bz-` → 조합 `bz---pkg_pop`)는 어디서도 만들 수 없고, 방법 ID 안쪽 '-'는 자동 연결·
+    컴파일 조합 검사·삭제 실행 검사가 조합을 바르게 나눈다."""
+    _fx, app = env
+    links, ps, bend, rig = app.recipe_links, app.project_service, app.bend_recipes, app.rig_recipes
+    for fn in (lambda: bend.save_method(_bend_method("bz-", applies=(A,))),
+               lambda: rig.new_method("bz-", "chit_standin", "compression", "rear"),
+               lambda: rig.save_method(replace(rig.method("chit_m"), method_id="bz-", applies_to=())),
+               lambda: rig.copy_method("chit_m", "chit_m-"),
+               lambda: links.case_for_condition("bend", "bz-:front", "x", "spec_pop")):
+        e = _err(fn)
+        assert e.code == ErrorCode.INVALID_INPUT and e.issues[0].path == "method_id"
+    assert "bz-" not in bend.methods() and "bz-" not in rig.methods()
+    # 굽힘 `b-z`: 자동 연결(1) + 컴파일 조합 검사에 거짓 오류 없음(2)
+    bend.save_method(_bend_method("b-z", applies=(A,)))
+    _add(app, CaseSpec("h_b", "spec_pop", "bending.3point@1", "jig.3pt.std@1", "front", None, "fit", BEND,
+                       condition_id="b-z:front"))
+    _dataset(app, "h_b")
+    [rb] = links.confirm_combos("bend", "b-z", [A])
+    assert (rb.error, rb.combo_id, rb.linked) == (None, f"b-z--{A}", ("h_b",))
+    rel = "recipes/combo_hyphen.yaml"
+    ps.save_recipe(rel, _RECIPE.replace("@CASES@", "h_b"))
+    assert not [i for i in app.run_service.validate_recipe(rel) if i.severity == "error"]
+    # CHIT `c-x`: 자동 연결(1) + 삭제 때 그 조합을 쓰는 실행을 찾는다(3)
+    rig.save_method(replace(rig.method("chit_m"), method_id="c-x", applies_to=(A,)))
+    _add(app, links.case_for_condition("rig", "c-x", "h_c", "spec_pop"))
+    [rc] = links.confirm_combos("rig", "c-x", [A])
+    assert (rc.error, rc.combo_id, rc.linked) == (None, f"c-x--{A}", ("h_c",))
+    ps.delete_case("h_c")
+    rig.attach_run_usage(lambda rid: ("run-h",) if rid == f"c-x--{A}" else ())
+    e = _err(lambda: rig.delete_method("c-x"))
+    assert e.code == ErrorCode.INVALID_INPUT and "run-h" in e.message
+
+
+def test_rig_config_change_reconfirm_refreshes_method(env):
+    """지적 2: 시험기 설정을 바꾼 뒤 재확정하면 방법의 시험기 설정을 지금 설정으로 갱신·저장하고 새 확정본을 만든다
+    (그 조합만 확정, 다른 조합은 그대로). 갱신할 수 없으면(시험기 없음) 같은 해시를 조용히 돌려주지 않고 오류."""
+    _fx, app = env
+    links, rig = app.recipe_links, app.rig_recipes
+    files = app.project_service._files  # noqa: SLF001
+    res = links.confirm_combos("rig", "chit_m", [A, B])
+    assert [r.error for r in res] == [None, None]
+    ha, hb = (r.snapshot.recipe_hash for r in res)
+    rec = app.rigs.get("chit_standin")
+    force = replace(rec.config.interface.force, contact="tip", entity_id=0, section_plane=())
+    app.rigs.set_interface("chit_standin", replace(rec.config.interface, force=force))
+    cur = app.rigs.get("chit_standin").config
+    why = "시험기 설정(하중 채널)이 확정 때와 다르다"
+    t = _table(app)
+    assert (t[("chit_m", A)], t[("chit_m", B)]) == (("재확정 필요", why), ("재확정 필요", why))
+    issues = rig.method_issues("chit_m")
+    assert not [i for i in issues if i.severity == "error"]
+    warn = [i for i in issues if i.path == "rig"]
+    assert len(warn) == 1 and warn[0].severity == "warning" and why in warn[0].message
+    [ra] = links.confirm_combos("rig", "chit_m", [A])
+    assert ra.error is None and ra.snapshot.recipe_hash != ha and ra.snapshot.rig == cur
+    assert rig.method("chit_m").rig == cur                                     # 방법 저장(시험기 설정 갱신)
+    t = _table(app)
+    assert t[("chit_m", A)] == ("확정", "") and t[("chit_m", B)] == ("재확정 필요", why)   # B는 그대로
+    assert rig_confirmed_hashes(files, f"chit_m--{A}") == (ha, ra.snapshot.recipe_hash)
+    assert rig_confirmed_hashes(files, f"chit_m--{B}") == (hb,)
+    assert t[("bend_m", A)] == ("미확정", "")
+    assert not [i for i in rig.method_issues("chit_m") if i.path == "rig"]     # 갱신했으니 경고 없음
+    [again] = links.confirm_combos("rig", "chit_m", [A])                       # 바뀐 것 없음: 같은 해시
+    assert again.error is None and again.snapshot.recipe_hash == ra.snapshot.recipe_hash
+    # 시험기를 읽을 수 없으면 갱신할 수 없다 → 오류(사유에 시험기 ID)
+    gone = replace(rig.method("chit_m"), rig=replace(cur, rig_id="gone_rig"))
+    files.write_json_atomic(rig_method_path("chit_m"), gone, kind="rig_method")
+    [rb] = links.confirm_combos("rig", "chit_m", [B])
+    assert rb.snapshot is None and rb.error is not None and rb.error.code == ErrorCode.NOT_FOUND
+    assert "gone_rig" in rb.error.message and "갱신할 수 없다" in rb.error.message
+    assert rig_confirmed_hashes(files, f"chit_m--{B}") == (hb,)
+
+
+def test_combo_folder_holding_old_recipe_is_refused(env):
+    """지적 3: 조합 폴더에 예전 레시피(S9 파생 `x--p` 모양)의 초안이나 method_id 없는 확정본이 있으면 save_method·
+    set_applies_to·confirm_combo는 INVALID_STATE(폴더 이름), 조합 상태는 미확정 + 사유(예전 스냅샷을 '확정'으로 보지 않음)."""
+    _fx, app = env
+    links, rig, bend = app.recipe_links, app.rig_recipes, app.bend_recipes
+    files = app.project_service._files  # noqa: SLF001
+    m0 = rig.method("chit_m")
+    rig.save_draft(RigRecipeDraft(f"chit_n--{B}", m0.rig, B, m0.chit))          # 예전 API: 초안만 있는 폴더
+    folder = f"test_recipes/chit_n--{B}/"
+    e = _err(lambda: rig.save_method(replace(m0, method_id="chit_n", applies_to=(A, B))))
+    assert e.code == ErrorCode.INVALID_STATE and folder in e.message and e.issues[0].path == f"applies_to.{B}"
+    assert "chit_n" not in rig.methods()
+    rig.save_method(replace(m0, method_id="chit_n", applies_to=(A,)))
+    e = _err(lambda: rig.set_applies_to("chit_n", [A, B]))
+    assert e.code == ErrorCode.INVALID_STATE and folder in e.message and rig.applies_to("chit_n") == (A,)
+    e = _err(lambda: rig.confirm_combo("chit_n", B))
+    assert e.code == ErrorCode.INVALID_STATE and folder in e.message
+    [r] = links.confirm_combos("rig", "chit_n", [B])
+    assert r.snapshot is None and r.error is not None and r.error.code == ErrorCode.INVALID_STATE
+    st = rig.combo_status("chit_n", B)
+    assert (st.state, st.recipe_hash) == ("미확정", None) and folder in st.reason
+    # 굽힘: 조합 폴더의 확정본이 method_id 없는 예전 레시피(같은 ID로 확정한 옛 레시피 모양)
+    [rb] = links.confirm_combos("bend", "bend_m", [A])
+    rid, h = rb.combo_id, rb.snapshot.recipe_hash
+    p = _fx.root / snapshot_path(rid, h)
+    data = json.loads(p.read_text(encoding="utf-8"))
+    data.pop("method_id")
+    raw = (json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+    p.write_bytes(raw)
+    ci = _fx.root / confirmed_index_path(rid)
+    ci.write_text(json.dumps({"confirmed": [{"recipe_hash": h, "recipe_sha256": sha256_bytes(raw)}]}),
+                  encoding="utf-8")
+    assert load_bend_recipe(files, rid, h).method_id == ""                    # 예전 레시피로 읽힌다
+    bfolder = f"bend_recipes/{rid}/"
+    st = bend.combo_status("bend_m", A)
+    assert (st.state, st.recipe_hash) == ("미확정", None) and bfolder in st.reason
+    for fn in (lambda: bend.confirm_combo("bend_m", A), lambda: bend.save_method(bend.method("bend_m"))):
+        e = _err(fn)
+        assert e.code == ErrorCode.INVALID_STATE and bfolder in e.message
+    [rb2] = links.confirm_combos("bend", "bend_m", [A, B])[:1]
+    assert rb2.error is not None and rb2.error.code == ErrorCode.INVALID_STATE and rb2.linked == ()
+
+
+def test_s9_combo_requests_method_ids_not_relocated_r0_ids(env):
+    """지적 4: S9 조합 확정은 r0의 확정 ID(시험기 ID와 겹쳐 옮겨진 기저일 수 있다)가 아니라 방법 ID 기저(자동)를 요청한다
+    → derive_for_package와 해시가 같다(옮김이 PKG마다 다를 때도)."""
+    _fx, app = env
+    links, ps, rig = app.recipe_links, app.project_service, app.rig_recipes
+    n = {p: len(rig.generate_combo("chit_m", p).mesh.nodes) for p in (A, B)}
+    assert n[B] > n[A] + 100
+    lo = DEFAULT_ID_BASE["node"] + (n[A] + n[B]) // 2       # B 메쉬 절점 범위만 이 시험기 절점과 겹친다
+
+    class _Rigs:
+        def __init__(self, inner) -> None:  # noqa: ANN001
+            self._inner = inner
+
+        def get(self, rig_id: str):  # noqa: ANN202
+            rec = self._inner.get(rig_id)
+            return replace(rec, model=replace(rec.model, id_use=(*rec.model.id_use, IdUse("node", lo, lo + 10, 11))))
+
+        def __getattr__(self, name: str):  # noqa: ANN204
+            return getattr(self._inner, name)
+
+    rig._rigs = _Rigs(rig._rigs)  # noqa: SLF001 - 시험기 ID 사용 범위만 바꾼다
+    _add(app, links.case_for_condition("rig", "chit_m", "c_b", "spec_b"))
+    [rb] = links.confirm_combos("rig", "chit_m", [B])
+    assert rb.error is None and rb.linked == ("c_b",)
+    assert rb.snapshot.ids.node == 91_000_001                 # B는 시험기 ID와 겹쳐 옮겨졌다
+    case = ps.load().case("c_b")
+    _case_a, ra = RECIPE_LINKS.require("rig").for_package(rig, case, A)
+    assert (ra.recipe_id, ra.method_id) == (f"chit_m--{A}", "chit_m")
+    assert ra.ids.node == DEFAULT_ID_BASE["node"]             # A는 겹치지 않아 기본 기저(r0의 91000001이 아님)
+    derived = rig.derive_for_package(rig.confirmed(case.test_recipe_id, case.test_recipe_hash), A)
+    assert derived.ids == ra.ids and derived.recipe_hash == ra.recipe_hash
+
+
+def test_orphan_method_json_and_old_api_guards(env, caplog):
+    """지적 6: 목록에 없는 method.json(고아) — new_method·copy_method는 그 폴더를 밝혀 거절, save_method는 목록에 넣는다
+    (경고 로그, 깨진 고아는 덮어씀). 예전 API(초안 저장·확정·삭제)는 방법 폴더·조합 확정본 폴더를 쓰거나 지우지 않는다."""
+    fx, app = env
+    rig, bend = app.rig_recipes, app.bend_recipes
+    files = app.project_service._files  # noqa: SLF001
+    m0 = rig.method("chit_m")
+    files.write_json_atomic(rig_method_path("chit_o"), replace(m0, method_id="chit_o", applies_to=(A,)),
+                            kind="rig_method")
+    assert "chit_o" not in rig.methods()
+    for fn in (lambda: rig.new_method("chit_o", "chit_standin", "compression", "rear"),
+               lambda: rig.copy_method("chit_m", "chit_o")):
+        e = _err(fn)
+        assert e.code == ErrorCode.INVALID_INPUT and "test_recipes/chit_o/" in e.message and "method.json" in e.message
+    with caplog.at_level(logging.WARNING):
+        rig.save_method(rig.method("chit_o"))
+    assert "chit_o" in rig.methods() and rig.applies_to("chit_o") == (A,)
+    assert any("test_recipes/chit_o/" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
+    files.write_json_atomic(bend_method_path("bend_o"), _bend_method("bend_o", applies=(A,)), kind="bend_method")
+    files.write_json_atomic(bend_method_path("bend_p"), {"method_id": "bend_p"}, kind="bend_method")   # 깨진 고아
+    assert bend.methods() == ("bend_m",)
+    bend.save_method(_bend_method("bend_o", applies=(A,)))
+    bend.save_method(_bend_method("bend_p", applies=()))
+    assert bend.methods() == ("bend_m", "bend_o", "bend_p") and bend.applies_to("bend_p") == ()
+    # 예전 API는 방법 폴더(method.json)를 쓰거나 지우지 않는다
+    for fn in (lambda: rig.save_draft(RigRecipeDraft("chit_m", m0.rig, A, m0.chit)), lambda: rig.confirm("chit_m"),
+               lambda: rig.delete("chit_m"), lambda: bend.confirm("bend_m", "recipes/x.yaml", ["c"])):
+        e = _err(fn)
+        assert e.code == ErrorCode.INVALID_STATE and "method.json" in e.message
+    assert "delete_method" in _err(lambda: rig.delete("chit_m")).message
+    assert rig.method("chit_m") == m0 and (fx.root / "test_recipes" / "chit_m" / "method.json").exists()
+    assert not (fx.root / "test_recipes" / "chit_m" / "draft.json").exists()
+    # 조합 확정본 폴더(method_id 있음)도 예전 API로 쓰지 않는다
+    [r] = app.recipe_links.confirm_combos("bend", "bend_m", [A])
+    e = _err(lambda: bend.confirm(r.combo_id, "recipes/x.yaml", ["c"]))
+    assert e.code == ErrorCode.INVALID_STATE and f"bend_recipes/{r.combo_id}/" in e.message
+
+
+def test_combo_table_unreadable_method_row_and_internal_error_logged(env, caplog, monkeypatch):
+    """지적 5: 목록에 있는데 읽을 수 없는 방법은 조합 표에 사유가 있는 행으로 남고(상태는 Literal 안), 예기치 않은 예외는
+    추적 정보를 로그에 남기면서 그 조합만 INTERNAL 오류가 된다."""
+    _fx, app = env
+    links = app.recipe_links
+    files = app.project_service._files  # noqa: SLF001
+    files.write_json_atomic(rig_method_path("chit_m"), {"method_id": "chit_m"}, kind="rig_method")
+    rows = [s for s in links.combo_table() if s.method_id == "chit_m"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row.kind, row.package_id, row.combo_id, row.state, row.recipe_hash) == ("rig", "", "", "미확정", None)
+    assert row.state in COMBO_STATES and "시험 레시피 chit_m을 읽을 수 없다" in row.reason
+    assert {(s.method_id, s.package_id) for s in links.combo_table("bend")} == {("bend_m", A), ("bend_m", B)}
+
+    def boom(method_id: str, package_id: str) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(app.bend_recipes, "confirm_combo", boom)
+    with caplog.at_level(logging.ERROR, logger="ap_pkg_matfit.application.recipe_links"):
+        res = links.confirm_combos("bend", "bend_m", [A, B])
+    assert [r.error.code for r in res] == [ErrorCode.INTERNAL, ErrorCode.INTERNAL]
+    assert "RuntimeError: boom" in res[0].error.message
+    logged = [r for r in caplog.records if r.exc_info and f"bend_m--{A}" in r.getMessage()]
+    assert logged and logged[0].exc_info[0] is RuntimeError

@@ -24,8 +24,11 @@
   - 굽힘 `bend_recipes/<m>--<p>/{confirmed.json, <h12>/recipe.json}`, CHIT `test_recipes/<m>--<p>/{confirmed.json, <h12>/…}`.
   - `BendRecipe`·`RigRecipe`에 `method_id = ""`(OMIT, 해시 밖)를 더한다. 읽을 때 combo_id(method_id, package_id) ≠ recipe_id이면 HASH_MISMATCH.
 - `index.json`(두 폴더) = `{"recipes": [조합 ID], "methods": [방법 ID]}`. `recipes`는 지금 읽는 그대로다.
+  - method.json과 index.json은 따로 쓴다(method.json 먼저). 목록에 없는 method.json(고아)은 `save_method`가 목록에 넣고(경고 로그), `new_method`·`copy_method(new_id)`는 그 폴더를 밝혀 INVALID_INPUT으로 거절한다. 깨진 고아는 `save_method`가 덮어쓴다.
+- **폴더 충돌**(예전 레시피 ↔ 방법·조합): 적용 PKG의 조합 폴더(`<m>--<p>`)에 예전 레시피(S9 파생 `x--p`, 40자로 잘린 옛 ID 등)의 초안(draft.json)이나 method_id 없는 확정본이 있으면 `save_method`·`set_applies_to`·`confirm_combo`는 INVALID_STATE(폴더 이름), `combo_status`는 미확정 + 같은 사유다(예전 스냅샷을 조합 확정으로 보지 않는다).
+  - 예전 API는 방법·조합 폴더를 쓰거나 지우지 않는다: CHIT `save_draft`·`confirm`, 굽힘 `confirm`은 method.json이 있는 폴더나 method_id 있는 확정본 폴더면 INVALID_STATE, CHIT `delete`는 method.json이 있는 폴더면 INVALID_STATE(`delete_method`를 쓴다).
 - **ID 규칙**
-  - 방법 = 기존 ID 정규식 + 40자 이하 + `--` 금지.
+  - 방법 = 기존 ID 정규식 + 40자 이하 + `--` 금지 + `-`로 시작·끝 금지(끝 `-`면 `bz-` + `--` + `p` = `bz---p`가 첫 `--`에서 ("bz", "-p")로 나뉜다).
   - 조합 = `f"{m}--{p}"`. 자르지 않고 결과가 ID 정규식(64자 이하)에 맞아야 한다. 넘으면 INVALID_INPUT.
   - `derive_for_package`의 `[:40]`/`[:20]` 자르기는 D3에서 derive와 함께 지운다(D1에서는 S9 경로만 조합으로 돌림, §3).
 - **CaseSpec.condition_id**: `str | None`(OMIT). 값: 굽힘 `"<m>:<key>"`, CHIT `"<m>"`. 케이스의 조합 = combo_id(조건의 m, 케이스 시편 PKG).
@@ -41,22 +44,23 @@
 - 입력이 같으면 v1 레시피 해시 = v2 조합 해시다(요구 사항은 아니고 시험에서 기록만).
 
 ## 3. API(D1, application/)
-- `recipe_combos.py`(새): `combo_id(m, p) -> str`(어기면 INVALID_INPUT, path method_id|package_id), `split_combo(rid) -> tuple[str, str] | None`(`--` 없으면 None), `condition_method(cid) -> str`, `ComboStatus(kind, method_id, package_id, combo_id, state: Literal["확정", "재확정 필요", "미확정"], reason, recipe_hash: str | None, cases: tuple[str, ...])`, `ComboResult(combo_id, snapshot | None, error: Issue | None, linked: tuple[str, ...])`.
+- `recipe_combos.py`(새): `combo_id(m, p) -> str`(어기면 INVALID_INPUT, path method_id|package_id), `split_combo(rid) -> tuple[str, str] | None`(첫 `--`에서 나눈다. `--`가 없거나 앞쪽이 방법 ID 규칙, 뒤쪽이 ID 정규식에 맞지 않으면 None — `combo_id`로 만든 ID는 늘 왕복), `condition_method(cid) -> str`, `ComboStatus(kind, method_id, package_id, combo_id, state: Literal["확정", "재확정 필요", "미확정"], reason, recipe_hash: str | None, cases: tuple[str, ...])`, `ComboResult(combo_id, snapshot | None, error: Issue | None, linked: tuple[str, ...])`.
 - Protocol `ComboSource`를 BendRecipeService·RigRecipeService가 같은 이름으로 구현한다.
-  - 공통: `methods()`, `method(m)`, `save_method(x) -> ArtifactRef`, `delete_method(m)`(연결 케이스·끝나지 않은 실행이 있으면 INVALID_INPUT), `applies_to(m)`, `set_applies_to(m, pkgs) -> tuple`, `method_issues(m) -> tuple[Issue, ...]`, `combo_status(m, p)`, `confirm_combo(m, p)`, `sync_cases(m, p) -> tuple[str, ...]`, `autolink_combo(rec) -> tuple[str, ...]`.
+  - 공통: `methods()`, `method(m)`, `save_method(x) -> ArtifactRef`, `delete_method(m)`(연결 케이스·끝나지 않은 실행이 있으면 INVALID_INPUT), `applies_to(m)`, `set_applies_to(m, pkgs) -> tuple`, `method_issues(m) -> tuple[Issue, ...]`(CHIT는 저장 뒤 시험기 설정이 바뀌었으면 경고 `rig`, 검사는 지금 설정으로), `combo_status(m, p)`, `confirm_combo(m, p)`, `sync_cases(m, p) -> tuple[str, ...]`, `autolink_combo(rec) -> tuple[str, ...]`.
   - CHIT만: `new_method(m, rig_id, load_type, side, applies_to=())`, `copy_method(m, new_id=None)`(`<m>_tN`이 40자를 넘으면 INVALID_INPUT), `generate_combo(m, p) -> ChitPreview`.
   - 굽힘만: `case_from_condition(method, key, base) -> CaseSpec`(모듈 함수), `preview_combo(m, p) -> tuple[BuiltModel, ...]`.
-- `RecipeLinkService`에 추가(화면은 이것만 부름): `combo_table(kind=None)`(방법 × applies_to), `set_applies_to(kind, m, pkgs)`, `confirm_combos(kind, m, pkgs) -> tuple[ComboResult, ...]`(PKG마다 confirm_combo → sync_cases → autolink_combo, 하나가 실패해도 계속), `case_combo(case)`, `case_status(case, stale)`(연결 케이스는 지금 status, 미연결이고 condition_id가 있으면 "⚠ 재확정 필요 <조합>" 또는 "미확정 <조합>"), `case_for_condition(kind, condition_id, case_id, specimen_id) -> CaseSpec`(저장 안 함).
+- `RecipeLinkService`에 추가(화면은 이것만 부름): `combo_table(kind=None)`(방법 × applies_to. 목록에 있는데 읽을 수 없는 방법은 package_id·combo_id가 빈 행 하나, 상태 미확정 + 사유), `set_applies_to(kind, m, pkgs)`, `confirm_combos(kind, m, pkgs) -> tuple[ComboResult, ...]`(PKG마다 confirm_combo → sync_cases → autolink_combo, 하나가 실패해도 계속. 예기치 않은 예외는 추적 정보를 로그에 남기고 INTERNAL Issue), `case_combo(case)`, `case_status(case, stale)`(연결 케이스는 지금 status, 미연결이고 condition_id가 있으면 "⚠ 재확정 필요 <조합>" 또는 "미확정 <조합>"), `case_for_condition(kind, condition_id, case_id, specimen_id) -> CaseSpec`(저장 안 함).
 - **굽힘 상태 판정(메쉬 없이)**: expected = bend_recipe_hash(지금 pgh, 방법 메쉬 해시, 방법 조건 setup).
   - expected ∈ 조합 확정본 해시 → 확정.
   - 확정본은 있는데 expected가 없으면 재확정 필요. 최신 확정본의 pgh가 지금과 다르면 사유 "PKG <p> 형상이 확정 때와 다르다", 아니면 "시험 레시피 <m> 조건이 확정 때와 다르다".
   - 그 밖은 미확정(D3에서 v1 변환 기록이 있으면 "v1 변환 — 다시 확정").
-- **CHIT 상태 판정**: 최신 확정본부터, pgh 같음 ∧ chit·rig 같음 ∧ 방법 ids의 0이 아닌 칸 = 확정본 ids ∧ `rig_config_change(지금, rec.rig) is None`을 모두 만족하면 확정. 없으면 같은 순서로 사유를 단다.
+- **CHIT 상태 판정**: 최신 확정본부터, pgh 같음 ∧ chit·rig 같음 ∧ 방법 ids의 0이 아닌 칸 = 확정본 ids ∧ `rig_config_change(지금, rec.rig) is None`을 모두 만족하면 확정. 없으면 같은 순서로 사유를 단다(방법 rig만 다르고 지금 시험기 설정이 확정 때와 다르면 사유는 시험기 설정 변경).
   - 결과: PKG를 고치면 그 PKG 행만, 방법을 고치면 그 방법 열만 상태가 바뀐다.
 - **확정 경로 재사용**
   - 굽힘: 지금 `confirm`을 `_conditions(cases, pkg, mesh)`(ModelBuilder 검사 실패 → MESH_INVALID)와 `_write(rid, recipe)`로 나눠 같이 쓴다. `confirm_combo`는 계획을 컴파일하지 않고 `ModelBuilder(registry, pkg, catalog.mesh(m.mesh_id))`를 쓴다. BendRecipeService에 ProfileCatalog를 주입한다(bootstrap).
   - CHIT: 지금 `confirm`을 `_confirm(draft: RigRecipeDraft, method_id)`로 뺀다. `confirm_combo(m, p, source=None)` = `_confirm(RigRecipeDraft(combo_id, src.rig, p, src.chit, src.ids), m)`. `generate_combo`는 같은 초안으로 generate.
-- **S9**: `RigRecipeLink.for_package`는 연결이 조합이면 `confirm_combo(m, pkg, source=r0)`을 쓴다(derive_for_package와 해시 같음). 조합이 아니면 지금 derive를 쓴다.
+  - CHIT 재확정(사용자 결정, 단계 2: 시험기·지그 변수를 고친 뒤 재확정 = 새 확정본): source가 없으면 2단계 CHIT 초안(`current_draft`)처럼 방법의 rig를 지금 시험기 설정으로 갱신하고(역할이 바뀌면 `rig_board_pid`도 `rig_board_candidate`를 따른다) 확정한 뒤, 바뀌었으면 방법을 저장한다. 결과 그 조합은 확정, 다른 조합 확정본은 그대로(재확정 필요 유지). 시험기를 읽을 수 없어 갱신할 수 없으면 그 오류(같은 해시를 조용히 돌려주지 않음), 갱신한 설정으로 확정이 실패하면 사유(`rig_config_change`)를 붙인 오류. `generate_combo`도 갱신한 방법으로 미리 본다(쓰기 없음).
+- **S9**: `RigRecipeLink.for_package`는 연결이 조합이면 `confirm_combo(m, pkg, source=RigMethod(m, r0.rig, r0.chit, 방법 ids))`를 쓴다(방법이 없으면 ids = IdPlan() 자동). r0의 확정 ids(시험기 ID와 겹쳐 옮겨진 기저일 수 있다)를 요청으로 넘기지 않으므로 방법 ids가 자동이면 derive_for_package(ids 자동)와 해시 같다. 조합이 아니면 지금 derive를 쓴다.
 - **자동 연결**: `sync_cases`는 condition 방법이 m이고 시편 PKG가 p이며 미연결이거나 같은 조합에 연결된 케이스에 조건 사본을 쓴다(굽힘만). `autolink_combo`는 그 케이스 중 굽힘은 setup_hash ∈ 확정본, CHIT는 condition = m인 것을 `project_service.link_recipe`로 연결한다. 다른 조합에 연결된 케이스는 건드리지 않는다.
 - `set_applies_to`: PKG 존재·ID 규칙 검사, 중복 제거·순서 유지. 빼는 PKG에 그 조합에 연결된 케이스나 그 조건의 케이스가 있으면 INVALID_INPUT(케이스 목록). 해시·확정본은 그대로.
 - **컴파일러**: 연결 ID가 조합이면 조합 PKG ≠ 계획 PKG 또는 ≠ 시편 PKG → 오류(path `cases.<id>.bend_recipe|test_recipe`). condition_id의 조합 ≠ 연결된 조합 → 오류 `cases.<id>.condition_id`. 조합이 아니거나 미연결이면 지금 경고 그대로.
@@ -81,8 +85,9 @@
 3. N:M: PKG 2 × 방법 2(굽힘·CHIT). PKG A 층 두께를 바꾸면 A 행만, 방법 1을 바꾸면 1 열만 "재확정 필요"가 되고 사유 글이 맞다.
 4. confirm_combos → sync_cases → autolink, 하나 실패해도 나머지 계속.
 5. 컴파일러: 조합 PKG ≠ 계획·시편 PKG 오류, condition_id 불일치 오류, 비조합은 지금 경고.
-6. S9 조합 해시 = derive 해시. set_applies_to 거절(연결 케이스 있음).
+6. S9 조합 해시 = derive 해시(PKG마다 시험기 ID 겹침 옮김이 다를 때도). set_applies_to 거절(연결 케이스 있음).
 7. parity·레거시 골든 무수정 통과. unit·integration·ui 전체(기존 실패 외 0).
+8. 검증 보완: 방법 ID 끝 `-` 거절·split 첫 `--`(자동 연결·컴파일·삭제 실행 검사), 시험기 설정 변경 → 재확정 = 새 해시·확정(다른 조합 그대로), 조합 폴더의 예전 레시피 거절, 고아 method.json·예전 API 방법 폴더 거절, 읽을 수 없는 방법 행·INTERNAL 로그.
 
 ## 7. 위험
 1. 조건 → setup 재구성 차이(덮어쓰기 정렬·float·재질 기본값·4점) → setup_hash 단위 테스트와 덱 행렬.
