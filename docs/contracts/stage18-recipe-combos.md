@@ -26,7 +26,7 @@
 - `index.json`(두 폴더) = `{"recipes": [조합 ID], "methods": [방법 ID]}`. `recipes`는 지금 읽는 그대로다.
   - method.json과 index.json은 따로 쓴다(method.json 먼저). 목록에 없는 method.json(고아)은 `save_method`가 목록에 넣고(경고 로그), `new_method`·`copy_method(new_id)`는 그 폴더를 밝혀 INVALID_INPUT으로 거절한다. 깨진 고아는 `save_method`가 덮어쓴다.
 - **폴더 충돌**(예전 레시피 ↔ 방법·조합): 적용 PKG의 조합 폴더(`<m>--<p>`)에 예전 레시피(S9 파생 `x--p`, 40자로 잘린 옛 ID 등)의 초안(draft.json)이나 method_id 없는 확정본이 있으면 `save_method`·`set_applies_to`·`confirm_combo`는 INVALID_STATE(폴더 이름), `combo_status`는 미확정 + 같은 사유다(예전 스냅샷을 조합 확정으로 보지 않는다).
-  - 예전 API는 방법·조합 폴더를 쓰거나 지우지 않는다: CHIT `save_draft`·`confirm`, 굽힘 `confirm`은 method.json이 있는 폴더나 method_id 있는 확정본 폴더면 INVALID_STATE, CHIT `delete`는 method.json이 있는 폴더면 INVALID_STATE(`delete_method`를 쓴다).
+  - 예전 API는 방법·조합 폴더를 쓰거나 지우지 않는다: CHIT `save_draft`·`confirm`, 굽힘 `confirm`은 method.json이 있는 폴더나 method_id 있는 확정본 폴더면 INVALID_STATE, CHIT `delete`는 method.json이 있는 폴더나 method_id 있는 확정본(조합) 폴더면 INVALID_STATE(지우지 않음: 방법은 `delete_method`, 조합은 적용 PKG에서 뺀다 `set_applies_to`).
 - **ID 규칙**
   - 방법 = 기존 ID 정규식 + 40자 이하 + `--` 금지 + `-`로 시작·끝 금지(끝 `-`면 `bz-` + `--` + `p` = `bz---p`가 첫 `--`에서 ("bz", "-p")로 나뉜다).
   - 조합 = `f"{m}--{p}"`. 자르지 않고 결과가 ID 정규식(64자 이하)에 맞아야 한다. 넘으면 INVALID_INPUT.
@@ -59,7 +59,7 @@
 - **확정 경로 재사용**
   - 굽힘: 지금 `confirm`을 `_conditions(cases, pkg, mesh)`(ModelBuilder 검사 실패 → MESH_INVALID)와 `_write(rid, recipe)`로 나눠 같이 쓴다. `confirm_combo`는 계획을 컴파일하지 않고 `ModelBuilder(registry, pkg, catalog.mesh(m.mesh_id))`를 쓴다. BendRecipeService에 ProfileCatalog를 주입한다(bootstrap).
   - CHIT: 지금 `confirm`을 `_confirm(draft: RigRecipeDraft, method_id)`로 뺀다. `confirm_combo(m, p, source=None)` = `_confirm(RigRecipeDraft(combo_id, src.rig, p, src.chit, src.ids), m)`. `generate_combo`는 같은 초안으로 generate.
-  - CHIT 재확정(사용자 결정, 단계 2: 시험기·지그 변수를 고친 뒤 재확정 = 새 확정본): source가 없으면 2단계 CHIT 초안(`current_draft`)처럼 방법의 rig를 지금 시험기 설정으로 갱신하고(역할이 바뀌면 `rig_board_pid`도 `rig_board_candidate`를 따른다) 확정한 뒤, 바뀌었으면 방법을 저장한다. 결과 그 조합은 확정, 다른 조합 확정본은 그대로(재확정 필요 유지). 시험기를 읽을 수 없어 갱신할 수 없으면 그 오류(같은 해시를 조용히 돌려주지 않음), 갱신한 설정으로 확정이 실패하면 사유(`rig_config_change`)를 붙인 오류. `generate_combo`도 갱신한 방법으로 미리 본다(쓰기 없음).
+  - CHIT 재확정(사용자 결정, 단계 2: 시험기·지그 변수를 고친 뒤 재확정 = 새 확정본): source가 없으면 2단계 CHIT 초안(`current_draft`)처럼 방법의 rig를 지금 시험기 설정으로 갱신하고(역할이 바뀌면 `rig_board_pid`도 `rig_board_candidate`를 따른다) 확정한 뒤, 바뀌었으면 방법을 저장한다. 결과 그 조합은 확정, 다른 조합 확정본은 그대로(재확정 필요 유지). 시험기를 읽을 수 없어 갱신할 수 없으면 그 오류(같은 해시를 조용히 돌려주지 않음), 갱신한 설정으로 확정이 실패하면 사유(`rig_config_change`, 그것이 보지 않는 차이(rig 원본 sha만 다름 등)면 `method_issues` 경고와 같은 기본 글 "시험기 <id> 설정이 시험 레시피 저장 때와 다르다")를 붙인 오류. `generate_combo`도 갱신한 방법으로 미리 본다(쓰기 없음).
 - **S9**: `RigRecipeLink.for_package`는 연결이 조합이면 `confirm_combo(m, pkg, source=RigMethod(m, r0.rig, r0.chit, 방법 ids))`를 쓴다(방법이 없으면 ids = IdPlan() 자동). r0의 확정 ids(시험기 ID와 겹쳐 옮겨진 기저일 수 있다)를 요청으로 넘기지 않으므로 방법 ids가 자동이면 derive_for_package(ids 자동)와 해시 같다. 조합이 아니면 지금 derive를 쓴다.
 - **자동 연결**: `sync_cases`는 condition 방법이 m이고 시편 PKG가 p이며 미연결이거나 같은 조합에 연결된 케이스에 조건 사본을 쓴다(굽힘만). `autolink_combo`는 그 케이스 중 굽힘은 setup_hash ∈ 확정본, CHIT는 condition = m인 것을 `project_service.link_recipe`로 연결한다. 다른 조합에 연결된 케이스는 건드리지 않는다.
 - `set_applies_to`: PKG 존재·ID 규칙 검사, 중복 제거·순서 유지. 빼는 PKG에 그 조합에 연결된 케이스나 그 조건의 케이스가 있으면 INVALID_INPUT(케이스 목록). 해시·확정본은 그대로.

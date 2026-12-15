@@ -516,6 +516,32 @@ def test_rig_config_change_reconfirm_refreshes_method(env):
     assert rig_confirmed_hashes(files, f"chit_m--{B}") == (hb,)
 
 
+def test_reconfirm_failure_after_rig_refresh_names_default_reason(env, monkeypatch):
+    """검증 지적(b): 방법의 시험기 설정 사본이 지금 설정과 다른데 `rig_config_change`가 사유를 못 찾는 경우(rig 원본 sha만
+    다름)에 갱신한 설정으로 확정이 실패하면, 오류 앞에 method_issues 경고와 같은 기본 사유를 붙인다."""
+    _fx, app = env
+    rig = app.rig_recipes
+    files = app.project_service._files  # noqa: SLF001
+    m0 = rig.method("chit_m")
+    stored = replace(m0, rig=replace(m0.rig, rig_sha256="0" * 64))              # 원본 sha만 다른 사본
+    files.write_json_atomic(rig_method_path("chit_m"), stored, kind="rig_method")
+    reason = f"시험기 {m0.rig.rig_id} 설정이 시험 레시피 저장 때와 다르다"
+    [warn] = [i for i in rig.method_issues("chit_m") if i.path == "rig"]
+    assert warn.severity == "warning" and warn.message.startswith(reason)
+
+    def fail(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        raise MatfitError(ErrorCode.MESH_INVALID, "메쉬 검사 실패(시험)")
+    monkeypatch.setattr(rig, "_confirm", fail)
+    e = _err(lambda: rig.confirm_combo("chit_m", B))
+    assert e.code == ErrorCode.MESH_INVALID
+    assert e.message == f"{reason} — 지금 시험기 설정으로 조합 chit_m--{B}를 확정할 수 없다: 메쉬 검사 실패(시험)"
+    assert rig.method("chit_m") == stored                                       # 실패하면 방법을 저장하지 않는다
+    monkeypatch.undo()
+    files.write_json_atomic(rig_method_path("chit_m"), m0, kind="rig_method")   # 갱신할 것 없음: 오류 그대로
+    monkeypatch.setattr(rig, "_confirm", fail)
+    assert _err(lambda: rig.confirm_combo("chit_m", B)).message == "메쉬 검사 실패(시험)"
+
+
 def test_combo_folder_holding_old_recipe_is_refused(env):
     """지적 3: 조합 폴더에 예전 레시피(S9 파생 `x--p` 모양)의 초안이나 method_id 없는 확정본이 있으면 save_method·
     set_applies_to·confirm_combo는 INVALID_STATE(폴더 이름), 조합 상태는 미확정 + 사유(예전 스냅샷을 '확정'으로 보지 않음)."""
@@ -628,6 +654,13 @@ def test_orphan_method_json_and_old_api_guards(env, caplog):
     [r] = app.recipe_links.confirm_combos("bend", "bend_m", [A])
     e = _err(lambda: bend.confirm(r.combo_id, "recipes/x.yaml", ["c"]))
     assert e.code == ErrorCode.INVALID_STATE and f"bend_recipes/{r.combo_id}/" in e.message
+    # CHIT 예전 delete도 조합 확정본 폴더를 지우지 않는다(delete_method·적용 PKG 빼기 안내)
+    [rc] = app.recipe_links.confirm_combos("rig", "chit_m", [A])
+    e = _err(lambda: rig.delete(rc.combo_id))
+    assert e.code == ErrorCode.INVALID_STATE and f"test_recipes/{rc.combo_id}/" in e.message
+    assert "delete_method" in e.message and "set_applies_to" in e.message and e.issues[0].path == "recipe_id"
+    assert rig_confirmed_hashes(files, rc.combo_id) == (rc.snapshot.recipe_hash,)
+    assert rig.combo_status("chit_m", A).state == "확정"
 
 
 def test_combo_table_unreadable_method_row_and_internal_error_logged(env, caplog, monkeypatch):

@@ -197,6 +197,12 @@ def rig_config_change(cur: "RigConfig | None", old: "RigConfig") -> str | None:
     return f"시험기 설정({'·'.join(diffs)})이 확정 때와 다르다" if diffs else None
 
 
+def rig_refresh_reason(cur: "RigConfig", stored: "RigConfig") -> str:
+    """방법의 시험기 설정 사본(`stored`)을 지금 설정(`cur`)으로 갱신한 사유: `rig_config_change`, 그것이 보지 않는
+    차이(rig 원본 sha만 바뀜 등)면 기본 글. 방법 검사 경고와 재확정 실패 오류가 같은 글을 쓴다."""
+    return rig_config_change(cur, stored) or f"시험기 {cur.rig_id} 설정이 시험 레시피 저장 때와 다르다"
+
+
 def card_context_for(base: CardContext, recipe: RigRecipe | None) -> CardContext:
     """None → base. chit → 층 재료 MID = recipe.ids.mid + j(재료 키 정렬), mid_range = (mid, mid+99)."""
     if recipe is None:
@@ -481,10 +487,11 @@ class RigRecipeService:
         실행의 동결 계획이 이 레시피의 확정 스냅샷을 쓰면 지우지 않고 INVALID_INPUT(사유에 실행 목록) — worker가
         실행 중에 스냅샷 파일(recipe.json·rig_fixed.k)을 읽는다. 지울 폴더의 실제 경로가 프로젝트 `test_recipes/`
         폴더 안인지 확인한 뒤 지운다(밖·링크면 INVALID_INPUT, 아무것도 지우지 않음). 없으면 NOT_FOUND.
+        시험 레시피(방법) 폴더(method.json)나 조합 확정본(method_id 있음) 폴더면 INVALID_STATE(지우지 않음,
+        방법은 `delete_method`, 조합은 적용 PKG에서 뺀다).
         반환 = 지우기 전 요약(확정본 수·초안 여부)."""
         _check_id(recipe_id)
-        if self._files.exists(method_path(recipe_id)):
-            raise method_folder_error(recipe_dir(recipe_id), recipe_id, "삭제")
+        self._check_legacy_target(recipe_id, "삭제")
         summary = next((s for s in self.list() if s.recipe_id == recipe_id), None)
         if summary is None and recipe_id not in self._index():
             raise MatfitError(ErrorCode.NOT_FOUND, f"시험 레시피 없음: {recipe_id}")
@@ -819,7 +826,7 @@ class RigRecipeService:
             return (Issue(e.code, "rig", e.message),)
         out = list(issues)
         if m != stored:
-            why = rig_config_change(m.rig, stored.rig) or f"시험기 {m.rig.rig_id} 설정이 시험 레시피 저장 때와 다르다"
+            why = rig_refresh_reason(m.rig, stored.rig)
             out.append(Issue(ErrorCode.INVALID_STATE, "rig", f"{why} — 확정하면 시험 레시피 {method_id}의 시험기 설정을 "
                                                              "지금 설정으로 갱신한다", "warning"))
         project = self._projects.load()
@@ -884,14 +891,15 @@ class RigRecipeService:
             return self._confirm(RigRecipeDraft(rid, source.rig, package_id, source.chit, source.ids), method_id)
         stored = self.method(method_id)
         self._check_combo_folder(rid, f"combos.{rid}")
-        why = rig_config_change(self.current_rig_config(stored.rig.rig_id), stored.rig)
+        src: RigMethod | None = None
         try:
             src = self._current(stored)
             recipe = self._confirm(RigRecipeDraft(rid, src.rig, package_id, src.chit, src.ids), method_id)
         except MatfitError as e:
-            if why is None:
+            if src is None or src.rig == stored.rig:    # 갱신 못 함(그 오류에 사유가 있다)·갱신 없음: 그대로
                 raise
-            msg = f"{why} — 지금 시험기 설정으로 조합 {rid}를 확정할 수 없다: {e.message}"
+            msg = (f"{rig_refresh_reason(src.rig, stored.rig)} — 지금 시험기 설정으로 조합 {rid}를 확정할 수 없다: "
+                   f"{e.message}")
             raise MatfitError(e.code, msg, issues=e.issues or (Issue(e.code, "rig", msg),)) from e
         if src != stored:
             self._files.write_json_atomic(method_path(method_id), src, kind="rig_method")
@@ -993,7 +1001,8 @@ class RigRecipeService:
             raise err
 
     def _check_legacy_target(self, recipe_id: str, action: str) -> None:
-        """예전 레시피 API(초안 저장·확정)가 방법 폴더(method.json)나 조합 확정본 폴더를 쓰려 하면 INVALID_STATE."""
+        """예전 레시피 API(초안 저장·확정·삭제)가 방법 폴더(method.json)나 조합 확정본 폴더를 쓰거나 지우려 하면
+        INVALID_STATE."""
         if self._files.exists(method_path(recipe_id)):
             raise method_folder_error(recipe_dir(recipe_id), recipe_id, action)
         if split_combo(recipe_id) is not None and self._combo_records(recipe_id)[0]:

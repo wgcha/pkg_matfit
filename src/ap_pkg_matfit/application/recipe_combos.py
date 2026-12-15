@@ -238,8 +238,12 @@ def combo_folder_error(folder: str, rid: str, what: str, path: str = "method_id"
 
 def method_folder_error(folder: str, recipe_id: str, action: str, *, combo: bool = False) -> MatfitError:
     """예전 레시피 API(초안 저장·확정·삭제)가 시험 레시피(방법) 폴더(method.json)나 조합 확정본 폴더를 건드린다 →
-    INVALID_STATE(path recipe_id). 방법·조합은 save_method·confirm_combo·delete_method로만 다룬다."""
-    if combo:
+    INVALID_STATE(path recipe_id). 방법·조합은 save_method·confirm_combo·delete_method·set_applies_to로만 다룬다."""
+    if combo and action == "삭제":
+        msg = (f"폴더 {folder}/는 조합 확정본(method_id 있음) 폴더라 예전 시험 레시피 삭제로 지울 수 없다: "
+               f"{recipe_id} — 시험 레시피(방법)는 delete_method로 지우고, 그 PKG 조합은 적용 PKG에서 뺀다"
+               "(set_applies_to)")
+    elif combo:
         msg = (f"폴더 {folder}/는 조합 확정본(method_id 있음) 폴더라 예전 시험 레시피 {action}에 쓸 수 없다: "
                f"{recipe_id} — 조합은 시험 레시피(방법) 확정(confirm_combo)으로만 쓴다")
     else:
