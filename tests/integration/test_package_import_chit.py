@@ -255,3 +255,52 @@ def test_side_mounted_package_error_points_to_mount_face(chit):
     app.packages.set_mount("pkg_side", "+x")                     # 사용자가 고른 면은 다시 가져와도 유지
     assert app.packages.import_package(data, "pkg_side", name="x.k").imported.mount == "+x"
     assert pkg.imported.mount == "-x"
+
+
+# ---------------------------------------------------------------- 이슈 76: 계획 PKG ≠ 레시피 확정 PKG
+
+def _recipe_errors(app, rel):
+    return [i for i in app.run_service.validate_recipe(rel, None)
+            if i.severity == "error" and i.path.endswith(".test_recipe")]
+
+
+def test_plan_package_differs_from_recipe_package_issue76(chit):
+    """가져온 PKG로 시험 레시피를 확정·연결했는데 계획(project_inputs.package)은 템플릿 PKG(pkg_pop) 그대로면
+    '형상이 달라졌다(재확정)'가 아니라 '다른 PKG로 확정됐다 — 계획 PKG를 바꾸라'로 막는다. 2단계 재확정 표시는 없다."""
+    app = chit.app()
+    _import(app)
+    r = _confirm(app)
+    app.project_service.link_rig_recipe(["chit_25", "chit_32"], r.recipe_id, r.recipe_hash)
+    assert app.recipe_links.stale_cases("rig") == ()                  # 2단계: 레시피 자기 PKG와 비교 → 문제 없음
+    errs = _recipe_errors(app, chit.recipe_path)
+    assert [i.path for i in errs] == ["cases.chit_25.test_recipe", "cases.chit_32.test_recipe"]
+    for i in errs:
+        assert "pkg_imp_a로 확정" in i.message and "pkg_pop" in i.message and "재확정" not in i.message
+    pick = app.recipe_links.plan_package(["chit_25", "chit_32"])
+    assert pick.package_id == "pkg_imp_a" and not pick.conflict
+    assert dict(pick.cases) == {"pkg_imp_a": ("chit_25", "chit_32")}
+    # 계획 PKG를 맞추면 통과
+    text = (chit.root / chit.recipe_path).read_text(encoding="utf-8")
+    (chit.root / chit.recipe_path).write_text(text.replace("package: pkg_pop", "package: pkg_imp_a"),
+                                             encoding="utf-8", newline="\n")
+    assert _recipe_errors(app, chit.recipe_path) == []
+    # 같은 PKG의 형상이 확정 뒤 바뀐 경우는 예전처럼 재확정 안내
+    app.packages.set_placement("pkg_imp_a", ImportedPlacement(0, 0.5, 0.0))
+    errs = _recipe_errors(app, chit.recipe_path)
+    assert errs and all("형상이 시험 레시피 imp_rear 확정 때와 다르다(레시피 재확정 필요)" in i.message for i in errs)
+
+
+def test_plan_package_conflict_and_unlinked(chit):
+    """Stage 케이스가 서로 다른 PKG로 확정한 레시피에 연결되면 conflict(맞출 PKG 없음). 고른 케이스만 본다."""
+    app = chit.app()
+    _import(app)
+    r = _confirm(app)
+    rp = _confirm(app, rid="pop_rear", pkg="pkg_pop")
+    app.project_service.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    app.project_service.link_rig_recipe(["chit_32"], rp.recipe_id, rp.recipe_hash)
+    pick = app.recipe_links.plan_package(["chit_25", "chit_32"])
+    assert pick.conflict and pick.package_id is None
+    assert dict(pick.cases) == {"pkg_imp_a": ("chit_25",), "pkg_pop": ("chit_32",)}
+    assert app.recipe_links.plan_package(["chit_25"]).package_id == "pkg_imp_a"
+    assert app.recipe_links.plan_package(["chit_32"]).package_id == "pkg_pop"
+    assert app.recipe_links.plan_package([]).package_id is None       # 연결 케이스 없음: 맞추지 않는다
