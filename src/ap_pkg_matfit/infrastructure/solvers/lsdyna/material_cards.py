@@ -4,6 +4,7 @@
 가리키고, 계수는 `$# matfit-hr <mid> <이름>=<값>` 주석 줄로 남겨 판독 때 되돌린다.
 
 해석 덱의 `material.k`와 발행 `publish/material.k`는 `Mat024ErosionEncoder.encode` 하나로 만든다(README §6.1).
+원본 재료카드(`MaterialState.raw_cards`, 단계 18)는 파라미터 재료 뒤에 MID·곡선 ID만 바꿔 그대로 쓴다(`raw_cards`).
 """
 from __future__ import annotations
 
@@ -17,6 +18,8 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hardening import DEFAULT_EPS_MAX, FIELD_OF, KIND_CODE, PARAM_OF, law_from_fields
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.materials import MaterialState, ParameterSet
+
+from .raw_cards import check_curve_ids, raw_card_lines
 
 MODEL_REF = "plastic_erosion@1"
 ENCODER_VERSION = "lsdyna-mat024-erosion/1"
@@ -117,7 +120,8 @@ class Mat024ErosionEncoder:  # MaterialEncoder
             raise _card_invalid(f"MID 범위 [{lo}, {hi}] 밖: {out_of_range}")
         # 패키지에 없는 재료(예: 층을 줄인 뒤 기준값에만 남은 키)는 카드에 쓰지 않는다.
         mats = [m for m in state.materials if m.material in mids]
-        missing = sorted(set(mids) - {m.material for m in mats})
+        raws = [c for c in state.raw_cards if c.material in mids]    # 원본 재료카드도 '물성 있음'으로 센다
+        missing = sorted(set(mids) - {m.material for m in mats} - {c.material for c in raws})
         if missing:
             raise _card_invalid(f"층 재료의 물성 없음: {missing}")
         lines = [f"$# matfit {ENCODER_VERSION} model={MODEL_REF} units={U.REQUIRED_UNIT_SYSTEM}"]
@@ -174,8 +178,14 @@ class Mat024ErosionEncoder:  # MaterialEncoder
         for ln in lines:
             if len(ln) > 80 or "\t" in ln:
                 raise _card_invalid(f"카드 줄 형식 오류: {ln!r}")
+        for c in raws:
+            title = ctx.title_prefix + c.material
+            lines += raw_card_lines(c, mids[c.material], title)
         text = "\n".join(lines) + "\n"
-        used = tuple(sorted((m.material, mids[m.material]) for m in mats))
+        if raws:
+            check_curve_ids(text.encode("utf-8"), ())
+        used = tuple(sorted([(m.material, mids[m.material]) for m in mats]
+                            + [(c.material, mids[c.material]) for c in raws]))
         return CardBundle(self.model_ref, self.encoder_version, text, used, sha256_bytes(text.encode("utf-8")))
 
 
