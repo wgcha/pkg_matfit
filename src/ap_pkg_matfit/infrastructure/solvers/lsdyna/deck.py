@@ -18,6 +18,7 @@ from ap_pkg_matfit.application.ports import (
 )
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.friction import friction_fields
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.materials import static_field_hash
 from ap_pkg_matfit.domain.mesh import MeshResult
@@ -284,7 +285,8 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
         L += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
               _row((s.set_id, 0.0, 0.0, 0.0, 0.0)), _hdr(("n1", "n2", "n3", "n4"))]
         L += [_row(tuple(int(n) for n in seg)) for seg in np.asarray(s.segments).tolist()]
-    # 접촉: 지그마다 (순번 = rcforc 접촉 ID)
+    # 접촉: 지그마다 (순번 = rcforc 접촉 ID). fs fd dc = 지그↔시편 마찰(단계 18 D2, 기본 0)
+    fric = friction_fields(setup.friction_static, setup.friction_dynamic, setup.friction_decay)
     for j in lay.jigs:
         slave = lay.sets.get(f"{j.name}_surface")
         master = lay.sets.get("specimen_bottom" if j.role == "support" else "specimen_top")
@@ -294,7 +296,7 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
               _hdr(("ssid", "msid", "sstyp", "mstyp", "sboxid", "mboxid", "spr", "mpr")),
               _row((slave.set_id, master.set_id, 0, 0, 0, 0, 0, 0)),
               _hdr(("fs", "fd", "dc", "vc", "vdc", "penchk", "bt", "dt")),
-              _row((0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0)),
+              _row((*fric, 0.0, 0.0, 0, 0.0, 0.0)),
               _hdr(("sfs", "sfm", "sst", "mst", "sfst", "sfmt", "fsf", "vsf")),
               _row((1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0))]
     # 다단 블록 사이 TIED(단계 16): 항상 지그 접촉 뒤 — rcforc 지그 접촉 순번·출력 매핑 불변

@@ -662,6 +662,30 @@ class ProjectService:
                                           if c.case_id in ids else c for c in m.cases))
         return self._mutate(fn)
 
+    def set_friction(self, case_ids: Sequence[str], static: float, dynamic: float | None,
+                     decay: float) -> ProjectManifest:
+        """지그↔시편 마찰(정적 μs, 동적 μd(None = μs), 감쇠 DC, 단계 18 D2). 값 오류 → INVALID_INPUT(issues).
+        기본값(0, None, 0)이 아니면 굽힘 레시피 연결 시험(3점·4점) 케이스에만(`tests.friction_allowed`)."""
+        from ap_pkg_matfit.domain.friction import friction_issues, is_default
+        from ap_pkg_matfit.domain.tests import friction_allowed, friction_only_message
+        bad_values = [i for i in friction_issues(static, dynamic, decay, "friction") if i.severity == "error"]
+        if bad_values:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "마찰 값 오류: " + "; ".join(i.message for i in bad_values),
+                              issues=tuple(bad_values))
+        fs, fd, dc = float(static) + 0.0, None if dynamic is None else float(dynamic) + 0.0, float(decay) + 0.0
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            ids = set(case_ids)
+            missing = sorted(ids - {c.case_id for c in m.cases})
+            if missing:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {missing}")
+            bad = [c.case_id for c in m.cases if c.case_id in ids and not friction_allowed(c.test_id)]
+            if bad and not is_default(fs, fd, dc):
+                raise _invalid(f"{friction_only_message()}: {bad}", "friction")
+            return replace(m, cases=tuple(replace(c, friction_static=fs, friction_dynamic=fd, friction_decay=dc)
+                                          if c.case_id in ids else c for c in m.cases))
+        return self._mutate(fn)
+
     def link_recipe(self, kind: str, case_ids: Sequence[str], recipe_id: str | None,
                     recipe_hash: str | None = None) -> ProjectManifest:
         """확정 시험 레시피(최신 또는 지정 해시)를 그 연결 종류(`TestKind.recipe_link`)의 케이스에 고정한다.

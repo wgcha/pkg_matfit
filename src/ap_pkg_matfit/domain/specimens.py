@@ -65,6 +65,11 @@ class CaseSpec:
     # 시험 레시피(방법) 조건 참조(단계 18): 굽힘 "<방법>:<조건 키>", CHIT "<방법>". 케이스의 조합 = (조건의 방법, 시편 PKG).
     # 기본 None이면 저장·해시에서 빠진다(예전 프로젝트 불변)
     condition_id: str | None = field(default=None, metadata=_OMIT)
+    # 지그↔시편 마찰(단계 18 D2, 굽힘 3점·4점만): 정적 μs, 동적 μd(None = μs), 감쇠 DC [s/mm]. 시험 플러그인이 setup으로
+    # 옮기고 덱 AUTOMATIC 접촉 "fs fd dc" 칸이 된다. 기본값이면 저장·해시에서 빠진다(예전 프로젝트 불변)
+    friction_static: float = field(default=0.0, metadata=_OMIT)
+    friction_dynamic: float | None = field(default=None, metadata=_OMIT)
+    friction_decay: float = field(default=0.0, metadata=_OMIT)
 
 
 @dataclass(frozen=True, slots=True)

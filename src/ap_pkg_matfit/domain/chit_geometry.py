@@ -30,6 +30,7 @@ from .chit_spec import (
 )
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
+from .friction import friction_issues
 from .geometry import (
     Geometry,
     PackageSpec,
@@ -259,8 +260,22 @@ BLOCK_TIP_OUTSIDE_MSG = "블록 PKG 전면 타점은 PKG 외곽 안이어야 한
 _TIP_TOL = 1e-9                         # 팁 원판·타점 한도의 닫힌 범위 허용차(mm)
 
 
+FRICTION_PATH = "chit.contacts.friction"     # 마찰 검사 Issue 경로(오류·경고 모두)
+
+
+def friction_issues_of(spec: ChitSpec) -> tuple[Issue, ...]:
+    """CHIT 접촉 마찰(정적 μs = `contacts.friction`, 동적 μd, 감쇠 DC) 검사 오류·경고(단계 18 D2, path FRICTION_PATH)."""
+    c = spec.contacts
+    return friction_issues(c.friction, c.friction_dynamic, c.friction_decay, FRICTION_PATH)
+
+
 def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
-    """ChitSpec + 패키지 검사(오류 = INVALID_INPUT, 경로 "chit.<필드>" / "package.<필드>")."""
+    """ChitSpec + 패키지 검사(오류 = INVALID_INPUT, 경로 "chit.<필드>" / "package.<필드>"). 마찰 경고(severity
+    "warning")는 다른 검사 결과 뒤에 붙는다(경고만으로는 배치 검사를 건너뛰지 않는다)."""
+    return _validate_chit(spec, pkg) + tuple(i for i in friction_issues_of(spec) if i.severity == "warning")
+
+
+def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     issues: list[Issue] = list(validate_package(pkg))
 
     def bad(path: str, msg: str) -> None:
@@ -348,8 +363,7 @@ def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
         bad("mesh.gap_tolerance_mm", "0 이상이어야 한다")
     if m.solid_elform not in (1, 2, -1):
         bad("mesh.solid_elform", f"1, 2, -1 중 하나여야 한다: {m.solid_elform!r}")
-    if not (_fin(spec.contacts.friction) and spec.contacts.friction >= 0):
-        bad("contacts.friction", "0 이상이어야 한다")
+    issues.extend(i for i in friction_issues_of(spec) if i.severity == "error")     # 마찰 0~1·DC ≥ 0(D2)
     if spec.contacts.board not in ("tied", "automatic"):
         bad("contacts.board", f"알 수 없는 값: {spec.contacts.board!r}")
     if spec.output_dt_s is not None and not _pos(spec.output_dt_s):

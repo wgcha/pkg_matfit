@@ -78,6 +78,9 @@ class FourPointBending:
             orientation=case.orientation,
             flexure=FlexureGeometry(span_mm=jig.support_span_mm, width_mm=0.0, thickness_mm=0.0,
                                     load_span_mm=jig.load_span_mm),
+            friction_static=float(case.friction_static),
+            friction_dynamic=None if case.friction_dynamic is None else float(case.friction_dynamic),
+            friction_decay=float(case.friction_decay),
         )
 
     def profile(self, case: CaseSpec) -> MetricProfile:

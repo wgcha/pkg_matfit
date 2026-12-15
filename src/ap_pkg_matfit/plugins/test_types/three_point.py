@@ -36,6 +36,10 @@ def _jig(case: CaseSpec) -> tuple[JigProfile | None, tuple[Issue, ...]]:
     return apply_jig_overrides(base, case.jig_overrides)
 
 
+def _opt(v: float | None) -> float | None:
+    return None if v is None else float(v)
+
+
 class ThreePointBending:
     kind = THREE_POINT  # 시험 종류 설명서(domain/test_kinds.py)
     test_ref = THREE_POINT.test_id
@@ -65,6 +69,8 @@ class ThreePointBending:
             flexure=FlexureGeometry(span_mm=jig.support_span_mm, width_mm=0.0, thickness_mm=0.0),
             bend_line=case.bend_line, span_offset_mm=float(case.span_offset_mm),
             support_material=case.support_material, punch_material=case.punch_material,
+            friction_static=float(case.friction_static), friction_dynamic=_opt(case.friction_dynamic),
+            friction_decay=float(case.friction_decay),
         )
 
     def profile(self, case: CaseSpec) -> MetricProfile:

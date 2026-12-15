@@ -10,6 +10,7 @@ from typing import Literal, Protocol
 
 from .curves import FailureRule, FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
+from .friction import friction_issues, is_default
 from .hashing import OMIT_DEFAULT
 from .specimens import BEND_LINES, JIG_MATERIALS, BendLine, CaseSpec, ImpactorSpec, JigMaterial
 from .test_kinds import TEST_KINDS
@@ -79,6 +80,10 @@ class TestSetup:
     span_offset_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
     support_material: JigMaterial = field(default="rigid", metadata={OMIT_DEFAULT: True})
     punch_material: JigMaterial = field(default="rigid", metadata={OMIT_DEFAULT: True})
+    # 지그↔시편 마찰(단계 18 D2): 굽힘 덱 AUTOMATIC 접촉 "fs fd dc" 칸. 기본값이면 해시에서 빠진다(덱 바이트 불변)
+    friction_static: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
+    friction_dynamic: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    friction_decay: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
 
 # 케이스별로 덮어쓸 수 있는 지그 치수(mm). profile_id·initial_gap_mm·허용차는 제외.
@@ -155,6 +160,17 @@ def _only_in(flag: str, what: str) -> str:
     return f"{what} {ids} 케이스에서만 쓸 수 있다" if ids else f"{what} 쓸 수 있는 시험이 없다"
 
 
+def friction_allowed(test_id: str) -> bool:
+    """지그↔시편 마찰을 케이스에 둘 수 있는 시험: 굽힘 레시피 연결 시험(TestKind.recipe_link == "bend", 3점·4점).
+    CHIT 마찰은 시험 레시피 `ContactOptions`, 간이 충격(impact.compact@1)은 0."""
+    return getattr(TEST_KINDS.get(test_id), "recipe_link", None) == "bend"
+
+
+def friction_only_message() -> str:
+    ids = "·".join(k.test_id for k in TEST_KINDS.all() if k.recipe_link == "bend")
+    return f"지그↔시편 마찰은 {ids} 케이스에서만 쓸 수 있다" if ids else "지그↔시편 마찰을 쓸 수 있는 시험이 없다"
+
+
 def validate_case(
     case: CaseSpec,
     *,
@@ -196,6 +212,11 @@ def validate_case(
             issues.append(_issue(f, f"알 수 없는 지그 재질: {v!r}"))
         elif v != "rigid" and not (test_kind and test_kind.elastic_jig):
             issues.append(_issue(f, _only_in("elastic_jig", "지그 탄성 재질은")))
+    # 지그↔시편 마찰(단계 18 D2): 값 오류, 굽힘 레시피 연결 시험(3점·4점)이 아니면 기본값만
+    fric = (case.friction_static, case.friction_dynamic, case.friction_decay)
+    issues.extend(i for i in friction_issues(*fric, "friction") if i.severity == "error")
+    if not is_default(*fric) and not friction_allowed(test_ref):
+        issues.append(_issue("friction", friction_only_message()))
     # 굽힘 시험 레시피 칸(bend_recipe_*)은 굽힘 레시피 연결 시험(TestKind.recipe_link == "bend")의 것
     rid, rh = case.bend_recipe_id, case.bend_recipe_hash
     if (rid is None) != (rh is None):

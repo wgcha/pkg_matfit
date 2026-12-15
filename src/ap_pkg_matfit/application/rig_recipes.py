@@ -21,7 +21,8 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.chit_geometry import (
-    NEW_DRAFT_MESH, build_assembly, chit_geometry, chit_warnings, default_spec, rig_board_candidate, validate_chit,
+    FRICTION_PATH, NEW_DRAFT_MESH, build_assembly, chit_geometry, chit_warnings, default_spec, friction_issues_of,
+    rig_board_candidate, validate_chit,
 )
 from ap_pkg_matfit.domain.chit_mesh import mesh_chit
 from ap_pkg_matfit.domain.chit_spec import (
@@ -827,6 +828,7 @@ class RigRecipeService:
         except MatfitError as e:
             return (Issue(e.code, "rig", e.message),)
         out = list(issues)
+        out += [i for i in friction_issues_of(m.chit) if i.severity == "warning"]    # 마찰 경고는 방법에 한 번(D2)
         if m != stored:
             why = rig_refresh_reason(m.rig, stored.rig)
             out.append(Issue(ErrorCode.INVALID_STATE, "rig", f"{why} — 확정하면 시험 레시피 {method_id}의 시험기 설정을 "
@@ -842,7 +844,7 @@ class RigRecipeService:
             except MatfitError as e:
                 out.append(Issue(e.code, f"applies_to.{p}", e.message))
             out += [replace(i, path=f"applies_to.{p}.{i.path}", message=f"PKG {p}: {i.message}")
-                    for i in validate_chit(m.chit, pkg)]
+                    for i in validate_chit(m.chit, pkg) if i.path != FRICTION_PATH]   # 마찰은 위에서 한 번
         return tuple(out)
 
     def combo_status(self, method_id: str, package_id: str) -> ComboStatus:
@@ -1077,6 +1079,8 @@ class RigRecipeService:
                 bad("package_id", f"알 수 없는 패키지: {package_id}")
             else:
                 issues += [i for i in validate_chit(chit, pkg) if i.severity == "error"]
+        else:       # 방법(PKG 없음): 마찰 값 오류는 PKG와 무관하게 본다(단계 18 D2)
+            issues += [i for i in friction_issues_of(chit) if i.severity == "error"]
         for k in ("node", "element", "part", "mid", "secid", "set", "contact"):
             v = getattr(ids, k)
             if isinstance(v, bool) or not isinstance(v, int) or v < 0:

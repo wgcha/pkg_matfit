@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import (
     IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, setup_warnings, validate_setup,
 )
@@ -102,12 +103,16 @@ class BendMethodCondition:
     jig_overrides: tuple[tuple[str, float], ...] | None = field(default=None, metadata=_OMIT)
     support_material: JigMaterial | None = field(default=None, metadata=_OMIT)
     punch_material: JigMaterial | None = field(default=None, metadata=_OMIT)
+    # 마찰(단계 18 D2): None = 방법 값
+    friction_static: float | None = field(default=None, metadata=_OMIT)
+    friction_dynamic: float | None = field(default=None, metadata=_OMIT)
+    friction_decay: float | None = field(default=None, metadata=_OMIT)
 
 
 @dataclass(frozen=True, slots=True)
 class BendMethod:
     """굽힘(3점·4점) 시험 레시피(방법, 단계 18): 시험·지그·메쉬 설정·위치 조건. PKG와 따로 저장하고 `applies_to` PKG마다
-    조합(`<method_id>--<PKG ID>`)으로 확정한다. 마찰 칸은 D2에서 더한다(모두 기본값 생략)."""
+    조합(`<method_id>--<PKG ID>`)으로 확정한다. 마찰(D2): 정적 μs·동적 μd(None = μs)·감쇠 DC(모두 기본값 생략)."""
     method_id: str
     test_id: str
     jig_profile_id: str
@@ -117,6 +122,9 @@ class BendMethod:
     applies_to: tuple[str, ...] = ()
     support_material: JigMaterial = field(default="rigid", metadata=_OMIT)
     punch_material: JigMaterial = field(default="rigid", metadata=_OMIT)
+    friction_static: float = field(default=0.0, metadata=_OMIT)
+    friction_dynamic: float | None = field(default=None, metadata=_OMIT)
+    friction_decay: float = field(default=0.0, metadata=_OMIT)
     note: str = field(default="", metadata=_OMIT)
 
 
@@ -254,17 +262,31 @@ def method_condition(method: BendMethod, key: str) -> BendMethodCondition:
     return cond
 
 
+def condition_friction(method: BendMethod, cond: BendMethodCondition) -> tuple[float, float | None, float]:
+    """조건의 마찰(μs, μd(None = μs), DC): 조건 칸이 None이면 방법 값(단계 18 D2). -0.0 → 0.0."""
+    fs = method.friction_static if cond.friction_static is None else cond.friction_static
+    fd = method.friction_dynamic if cond.friction_dynamic is None else cond.friction_dynamic
+    dc = method.friction_decay if cond.friction_decay is None else cond.friction_decay
+    return float(fs) + 0.0, (None if fd is None else float(fd) + 0.0), float(dc) + 0.0
+
+
+def _own_friction(cond: BendMethodCondition) -> bool:
+    return (cond.friction_static, cond.friction_dynamic, cond.friction_decay) != (None, None, None)
+
+
 def case_from_condition(method: BendMethod, key: str, base: CaseSpec) -> CaseSpec:
-    """방법 조건의 사본 칸(시험·지그 프로필·덮어쓰기·방향·굽힘선·스팬 이동·지그 재질)과 condition_id를 쓴 케이스.
+    """방법 조건의 사본 칸(시험·지그 프로필·덮어쓰기·방향·굽힘선·스팬 이동·지그 재질·마찰)과 condition_id를 쓴 케이스.
     나머지(케이스 ID·시편·데이터·역할·하중·연결·종료 시간)는 base 그대로. 덮어쓰기는 키 정렬·float, 스팬 이동 -0.0 → 0.0."""
     cond = method_condition(method, key)
     overrides = cond.jig_overrides if cond.jig_overrides is not None else method.jig_overrides
+    fs, fd, dc = condition_friction(method, cond)
     return dataclasses.replace(
         base, test_id=method.test_id, jig_profile_id=cond.jig_profile_id or method.jig_profile_id,
         jig_overrides=tuple(sorted((str(k), float(v)) for k, v in overrides)), orientation=cond.orientation,
         bend_line=cond.bend_line, span_offset_mm=float(cond.span_offset_mm) + 0.0,
         support_material=cond.support_material or method.support_material,
         punch_material=cond.punch_material or method.punch_material,
+        friction_static=fs, friction_dynamic=fd, friction_decay=dc,
         condition_id=f"{method.method_id}{CONDITION_SEP}{cond.key}")
 
 
@@ -788,6 +810,8 @@ class BendRecipeService:
                 self._catalog.mesh(m.mesh_id)
             except MatfitError as e:
                 bad("mesh_id", e.message, e.code)
+        # 마찰(단계 18 D2): 방법 값 한 번(오류·경고). 조건 칸이 있는 조건만 그 조건 경로로 다시 본다
+        issues += friction_issues(m.friction_static, m.friction_dynamic, m.friction_decay, "friction")
         seen: set[str] = set()
         test = self._registry.get("test", m.test_id)
         for c in m.conditions:
@@ -801,7 +825,13 @@ class BendRecipeService:
                 continue
             seen.add(c.key)
             for i in test.validate(condition_case(m, c.key)):  # type: ignore[attr-defined]
+                if i.path == "friction":
+                    continue            # 마찰 값 검사는 위(방법)·아래(조건 칸) — 같은 오류를 조건마다 되풀이하지 않는다
                 bad(f"conditions.{c.key}.{i.path}", f"조건 {c.key}: {i.message}", i.code)
+            if _own_friction(c):
+                fpath = f"conditions.{c.key}.friction"
+                issues += [dataclasses.replace(i, message=f"조건 {c.key}: {i.message}")
+                           for i in friction_issues(*condition_friction(m, c), fpath)]
         return issues
 
     def _geometry_issues(self, m: BendMethod, pkg: "PackageSpec") -> list[Issue]:
