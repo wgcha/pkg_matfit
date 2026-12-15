@@ -148,6 +148,7 @@ class JigTestPanel(TestPanelFrame):
         # ---------------------------------------------------------- 미리보기 대상·진행 로그(버튼 아래 접힘)
         self.picker = RecipePicker(app.project_root, stacked=True)
         self.cases = case_list([c.case_id for c in self._own_cases()])
+        self._case_ids = tuple(c.case_id for c in self._own_cases())
         self.cases.setMaximumHeight(110)
         self.panel = RunPanel(app.run_service, root=app.project_root)
         log = QWidget()
@@ -194,7 +195,6 @@ class JigTestPanel(TestPanelFrame):
         self.jig_editor.loads.attach(app, tuple(k.test_id for k in ctx.kinds
                                                 if not k.legacy and k.input_panel == "jig" and self._owns(k.test_id)))
         self.jig_editor.loads.cases_changed.connect(self._load_cases_changed)
-        self._case_ids = tuple(c.case_id for c in self._own_cases())
         self.recipe: RecipeConfirmPanel | None = None
         if self.link_kind is not None:
             self.recipe = RecipeConfirmPanel(app, self.link_kind, self,
@@ -325,10 +325,9 @@ class JigTestPanel(TestPanelFrame):
     def _notify_cases(self, cases: Any) -> None:
         """이 탭 케이스 목록(ID)이 바뀌었으면 3·4단계에 알린다(`cases_changed`)."""
         ids = tuple(c.case_id for c in cases if self._owns(c.test_id))
-        if ids != getattr(self, "_case_ids", ids):
+        if ids != self._case_ids:
             self._case_ids = ids
             self.cases_changed.emit()
-        self._case_ids = ids
 
     def _load_cases_changed(self, case_id: str = "") -> None:
         """케이스별 하중 탭 [하중 추가]·[하중 삭제] → 위치 조건 표·미리보기 대상·재확정 상태를 다시 읽는다."""
