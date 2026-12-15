@@ -84,3 +84,26 @@ def test_chit_value_change_reconfirm_relinks(tmp_path):
     r2 = rr.confirm(r.recipe_id)
     assert r2.recipe_hash != r.recipe_hash
     assert set(rr.autolink(r2)) == set(pt.CHIT_CASE_IDS)
+
+
+def test_bend_plan_package_differs_from_recipe_package_issue76(project):
+    """이슈 76(굽힘): 계획 PKG가 레시피 확정 PKG와 다른 ID면 '재확정'이 아니라 계획 PKG를 바꾸라고 안내한다."""
+    app = project.app()
+    svc, ps = app.bend_recipes, app.project_service
+    r = svc.confirm("bend_std", project.recipe_path, BENDS)
+    ps.link_bend_recipe(BENDS, "bend_std", r.recipe_hash)
+    pkg = ps.load().packages[0]
+    la = pkg.layers[0]
+    ps.update_package(replace(pkg, package_id="pkg_b",
+                              layers=(replace(la, thickness_mm=la.thickness_mm * 1.5),) + pkg.layers[1:]))
+    text = (project.root / project.recipe_path).read_text(encoding="utf-8")
+    assert f"package: {pkg.package_id}" in text
+    rel = "recipes/plan_pkg_b.yaml"
+    (project.root / rel).write_text(text.replace(f"package: {pkg.package_id}", "package: pkg_b"),
+                                    encoding="utf-8", newline="\n")
+    errs = {i.path: i.message for i in app.run_service.validate_recipe(rel, None)
+            if i.severity == "error" and i.path.endswith(".bend_recipe")}
+    assert set(errs) == {f"cases.{c}.bend_recipe" for c in BENDS}
+    for m in errs.values():
+        assert f"{pkg.package_id}로 확정" in m and "pkg_b" in m and "다시 확정" not in m
+    assert app.recipe_links.plan_package(BENDS).package_id == pkg.package_id
