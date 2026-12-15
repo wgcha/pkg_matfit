@@ -111,6 +111,16 @@ def test_rename_notes_hide(tmp_path, lib_root):
     assert again.card_id == e.card_id and not again.hidden and again.name == "직교 GFRP"
 
 
+
+def test_set_name_same_as_rename(tmp_path, lib_root):
+    """화면(L2)이 쓰는 `set_name` = `rename`(이름 검사·저장 같음)."""
+    lib = _lib(lib_root)
+    (e,) = lib.commit(_write(tmp_path, ORTHO_G))
+    assert lib.set_name(e.card_id, "  ortho B  ").name == "ortho B" == lib.get(e.card_id).name
+    with pytest.raises(MatfitError):
+        lib.set_name(e.card_id, "../x")
+    assert lib.get(e.card_id).name == "ortho B"
+
 def test_unit_system_and_path_safety(tmp_path, lib_root):
     lib = _lib(lib_root)
     src = _write(tmp_path, ELASTIC_A)
@@ -246,6 +256,23 @@ def test_apply_errors(project, tmp_path):
     assert ps.load().material_cards == ()
     assert not (project.root / "inputs" / "material_cards").exists() or \
         [p.name for p in (project.root / "inputs" / "material_cards").iterdir()] == []
+
+
+def test_check_material_card_writes_nothing(project, tmp_path):
+    """`check_material_card` = apply의 쓰기 전 검사만(화면 [PKG 저장]이 모든 연결을 먼저 검사): 통과하면 라이브러리 항목,
+    실패는 apply와 같은 오류. 프로젝트 manifest·사본 폴더는 그대로."""
+    app = project.app()
+    ps = app.project_service
+    (card,) = _commit(app, tmp_path, ERODING_C, "c.k")
+    before = (project.root / "project.json").read_bytes()
+    assert ps.check_material_card("emc", card.card_id).card_id == card.card_id
+    with pytest.raises(MatfitError):
+        ps.check_material_card("pcb", card.card_id)                                   # PKG에 없는 재료
+    with pytest.raises(MatfitError) as e:
+        ps.check_material_card("emc", "mc-000000000000")
+    assert e.value.code is ErrorCode.NOT_FOUND
+    assert (project.root / "project.json").read_bytes() == before
+    assert not (project.root / "inputs" / "material_cards").exists()
 
 
 def _tamper(path, **changes) -> bytes:
