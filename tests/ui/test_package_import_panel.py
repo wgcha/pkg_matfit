@@ -79,6 +79,27 @@ def test_link_mount_placement_saved_automatically(qapp, chit_app, pkg_file, pump
         w.close()
 
 
+def test_x_normal_model_auto_mount_and_side_mount_note(qapp, chit_app, tmp_path):
+    """두께 방향이 x인 .k: 자동 장착면 = −x(두께 10 × 10 × 1.35). 옆면(−z)을 고르면 경고 띠가 뜨고, 되돌리면 사라진다."""
+    f = tmp_path / "synthetic_x.k"
+    f.write_bytes(synthetic_package_bytes("a", bottom_face="-x"))
+    w = PackageImportPanel(chit_app)
+    w.resize(1200, 760)
+    w.show()
+    try:
+        assert w.import_file(str(f), "pkg_x")
+        assert w.mount_combo.currentData() == "-x" and "자동" in w.mount_combo.currentText()
+        assert w.mount_note.isHidden() and "1.35" in w.summary.text()
+        w.set_mount("-z")
+        assert w.apply()
+        assert not w.mount_note.isHidden() and "옆면" in w.mount_note.text()
+        w.set_mount("-x")
+        assert w.apply()
+        assert w.mount_note.isHidden()
+    finally:
+        w.close()
+
+
 def test_import_rejects_shell(qapp, chit_app, tmp_path):
     bad = tmp_path / "shell.k"
     bad.write_bytes(synthetic_package_bytes("b").replace(b"*END", b"*ELEMENT_SHELL\n       1      11       1       2       3       4\n*END"))

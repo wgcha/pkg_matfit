@@ -112,6 +112,18 @@ def test_rear_bending_package_too_high():
     _asm("bending", "front", pkg=tall)                             # front는 제약 없음
 
 
+def test_rear_compression_groove_deeper_than_plate_says_how_to_fix():
+    """홈 깊이(패키지 높이) ≥ 받침판 두께: 두 값과 필요한 최소 두께를 알려 준다(적층 PKG는 장착면 안내 없음)."""
+    parts, cfg = rig()
+    spec = default_spec(parts, cfg, "compression", "rear")
+    thin = dataclasses.replace(spec, plate=dataclasses.replace(spec.plate, thickness_mm=0.4))
+    msgs = [i.message for i in validate_chit(thin, package()) if i.path == "chit.plate.thickness_mm"]
+    assert len(msgs) == 1
+    assert "0.5 mm" in msgs[0] and "받침판 두께 0.4 mm" in msgs[0] and "0.5001 mm보다 크게" in msgs[0]
+    assert "장착면" not in msgs[0]
+    assert validate_chit(spec, package()) == ()                    # 기본 두께는 통과(바이트 동일 경로)
+
+
 def test_rear_compression_without_pocket_fails():
     parts, cfg = rig()
     spec = default_spec(parts, cfg, "compression", "rear")
