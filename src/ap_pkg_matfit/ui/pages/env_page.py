@@ -350,13 +350,16 @@ class EnvPage(QWidget):
         muted = QColor(theme.TEXT_FAINT)
         for e in (*pinned, *recent):
             head = f"고정 · {e.name}" if e.pinned else e.name
-            if not e.exists:
-                head += "  (없음)"
+            if e.suffix:
+                head += f"  {e.suffix}"
             it = QListWidgetItem(f"{head}\n{e.path}")
             it.setData(Qt.UserRole, e.path)
             it.setData(PIN_ROLE, e.pinned)
             it.setData(EXISTS_ROLE, e.exists)
             it.setToolTip(e.path if e.exists else f"{e.path}\nproject.json이 없어 열 수 없습니다.")
+            if e.exists and e.suffix:
+                it.setToolTip(f"{e.path}\n" + ("예전 형식(v1) — 열면 v2 복사본으로 변환합니다(원본은 그대로)."
+                                                if e.schema == 1 else "이 버전에서 열 수 없는 프로젝트입니다."))
             if e.pinned:
                 f = it.font()
                 f.setBold(True)

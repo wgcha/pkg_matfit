@@ -200,6 +200,10 @@ def main() -> int:
         recipe_split_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "v1-convert":     # v1 → v2 변환 창(단계 18 D3) 장면만
+        v1_convert_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
 
     project = make_project(WORK / "main", budgets=(12, 8))
     app = project.app()
@@ -806,7 +810,8 @@ def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
         blocks=(Block("base", 14.0, 4.0), Block("top", 6.0, 2.0, 0, 0.5, 0.5)))
     bapp = build_app(WORK / "blocks_bend", "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(),
                                                                      launch_worker=False))
-    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test")
+    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test",
+                      links=bapp.recipe_links)
     bapp.project_service.update_package(bend_pkg)
     win = window(bapp)
     mp = pkg_page(win)
@@ -888,7 +893,8 @@ def friction_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     # 32a 3점굽힘 지그·치수 탭: 지그 치수 묶음 아래 마찰 묶음(μd ≠ μs·DC 0 경고) + 재확정 안내
     bapp = build_app(WORK / "friction_bend", "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(),
                                                                        launch_worker=False))
-    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test")
+    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test",
+                      links=bapp.recipe_links)
     win = window(bapp)
     mp = pkg_page(win)
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
@@ -1150,6 +1156,90 @@ def recipe_split_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None
     _overlay(win.grab(), popup.grab(), "", cb.mapTo(win, QPoint(0, cb.height() + 2))).save(
         str(out / "33i_pkg_select_copy.png"))
     cb.hidePopup()
+    win.close()
+
+
+def v1_convert_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """34 v1 → v2 변환(단계 18 D3 §6.2, 1280×720 안): 34a 계획 · 34b 진행 · 34c 결과 · 34d 복사본 조합 현황(재확정 필요).
+    원본은 v1 빌더 시나리오(굽힘 + CHIT 템플릿, 끝나지 않은 실행 있음 — 값은 모두 예시 값)."""
+    from PySide6.QtGui import QColor, QPixmap
+
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app, build_v1_migration
+    from ap_pkg_matfit.ui import theme
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from ap_pkg_matfit.ui.v1_convert import V1ConvertDialog
+    from tests.fixtures.v1_projects import build_v1
+
+    size = (1280, 720)
+    root = WORK / "v1_convert"
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    src = build_v1(root / "pkg_demo", "tpl_standard_2stage").root
+
+    def on_screen(dlg, name: str, sec: float = 0.6) -> None:  # noqa: ANN001 - 1280×720 바탕 위 대화상자
+        settle(qapp, sec)
+        base = QPixmap(*size)
+        base.fill(QColor(theme.BG))
+        _overlay(base, dlg.grab(), dlg.windowTitle()).save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    gate, entered = threading.Event(), threading.Event()
+
+    class Paused:          # 진행 장면: 복사 중간에 잠깐 멈춘다
+        def __init__(self, inner) -> None:  # noqa: ANN001
+            self._inner = inner
+
+        def __getattr__(self, name: str):  # noqa: ANN204
+            return getattr(self._inner, name)
+
+        def convert(self, src_, dest=None, *, hardlink=True, progress=None, cancel=None):  # noqa: ANN001, ANN201
+            seen = {"n": 0}
+
+            def held() -> bool:
+                seen["n"] += 1
+                time.sleep(0.02)                               # 진행 알림(0.1 s마다)이 화면에 닿게
+                if seen["n"] == 40:
+                    entered.set()
+                    gate.wait(60)
+                return bool(cancel and cancel())
+            return self._inner.convert(src_, dest, hardlink=hardlink, progress=progress, cancel=held)
+
+    dlg = V1ConvertDialog(src, Paused(build_v1_migration()))
+    dlg.show()
+    assert pump(qapp, lambda: dlg.plan is not None or dlg.error is not None, 120), "계획"
+    dlg.warn_box.toggle_btn.setChecked(True)
+    on_screen(dlg, "34a_v1_plan")
+    dlg.convert_btn.click()
+    assert pump(qapp, lambda: entered.is_set(), 120), "진행"
+    settle(qapp, 0.4)
+    on_screen(dlg, "34b_v1_progress", 0.2)
+    gate.set()
+    assert pump(qapp, lambda: dlg.outcome is not None or dlg.error is not None, 300), dlg.fail_text.text()
+    on_screen(dlg, "34c_v1_result")
+    dest = dlg.outcome.dest
+    dlg.close()
+    app = build_app(Path(dest), "mock_test", AppOverrides(launch_worker=False))
+    win = MainWindow(app, poll_interval_ms=50)
+    win.resize(*size)
+    win.show()
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    settle(qapp, 0.8)
+    bend = mp.bend
+    bend.show_tab("matrix")
+    mx = bend.matrix
+    cells = [(m, p) for m in mx.methods for p in mx.packages if mx.cell(m, p) is not None]
+    if cells:
+        mx.select_cell(*cells[0])
+        mx.table.setFocus()
+    settle(qapp, 0.5)
+    _scroll_to(qapp, mx.confirm_all_btn)                       # 사유 줄("v1 변환 — 다시 확정 …")까지 보이게
+    settle(qapp, 0.8)
+    _no_hscroll(win, "34d_v1_copy_combos")
+    win.grab().save(str(out / "34d_v1_copy_combos.png"))
+    shots.append("34d_v1_copy_combos")
     win.close()
 
 
