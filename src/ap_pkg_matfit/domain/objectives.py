@@ -1,17 +1,19 @@
 """평가·순위·게이트 (메쉬를 모른다)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
 from . import units as U
 from .curves import (
-    FailureRule, FlexureGeometry, impact_features, metric_summary,
-    feature_value, overlap_range, resample_common,
+    CurveSeries, FailureRule, FlexureGeometry, impact_features, metric_summary,
+    feature_value, onset_shift_s, overlap_range, pulse_incomplete, resample_common, shift_time,
 )
-from .hashing import content_hash
+from .errors import ErrorCode, MatfitError
+from .hashing import OMIT_DEFAULT, content_hash
 from .specimens import ObservationSet
 
 if TYPE_CHECKING:
@@ -37,6 +39,26 @@ class ObjectiveSpec:
     min_overlap_fraction: float = 0.5
     stiffness_fraction: float = 0.2
     failure_rule: FailureRule = FailureRule()
+    # F–t 시간 정렬(이슈 88). "onset" = 같은 절대 하중 수준을 처음 넘는 시점을 시험·해석에서 찾아 해석 곡선을
+    # 시험 시작점으로 옮긴 뒤 R²·지표를 계산한다. 수준 = onset_force_n [N](있으면) 또는 시험 피크 × onset_fraction.
+    # 기본값이면 JSON·해시에서 빠져 예전 프로필(v1)·계획 해시가 그대로다.
+    time_align: Literal["none", "onset"] = field(default="none", metadata={OMIT_DEFAULT: True})
+    onset_fraction: float = field(default=0.05, metadata={OMIT_DEFAULT: True})
+    onset_force_n: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
+
+    def __post_init__(self) -> None:
+        bad = []
+        if self.time_align not in ("none", "onset"):
+            bad.append(f"time_align은 none 또는 onset: {self.time_align!r}")
+        if self.time_align == "onset" and self.curve != "force_time":
+            bad.append("time_align onset은 force_time 곡선에서만 쓴다")
+        if not (isinstance(self.onset_fraction, (int, float)) and 0.0 < self.onset_fraction < 1.0):
+            bad.append(f"onset_fraction은 0과 1 사이: {self.onset_fraction!r}")
+        f = self.onset_force_n
+        if f is not None and not (isinstance(f, (int, float)) and math.isfinite(f) and f > 0):
+            bad.append(f"onset_force_n은 양수: {f!r}")
+        if bad:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"목적함수 {self.objective_id}: " + "; ".join(bad))
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,13 +80,15 @@ class Evaluation:
     status: Literal["evaluated", "not_evaluated"]
     loss: float | None
     notes: tuple[str, ...] = ()
+    # 시간 정렬로 해석 곡선을 앞으로 당긴 양 [s](해석 시작점 − 시험 시작점). 정렬 안 하면 None(JSON에서 빠짐).
+    time_shift_s: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
 
 _METRIC_UNITS = {
     "stiffness": U.STIFFNESS, "max_load": U.FORCE, "failure_energy": U.ENERGY,
     "failure_stress": U.STRESS, "failure_displacement": U.LENGTH,
     "peak_force": U.FORCE, "peak_time": U.TIME, "impulse": U.IMPULSE,
-    "rise_time": U.TIME, "contact_time": U.TIME,
+    "rise_time": U.TIME, "contact_time": U.TIME, "loading_slope": U.FORCE_RATE,
 }
 _EPS_OBS = 1e-12
 
@@ -73,6 +97,17 @@ def _features(curve, spec: ObjectiveSpec, geom):
     if spec.curve == "force_displacement":
         return metric_summary(curve, geom, spec.failure_rule, spec.stiffness_fraction), None
     return None, impact_features(curve)
+
+
+def align_simulated(observed: CurveSeries, simulated: CurveSeries,
+                    spec: ObjectiveSpec) -> tuple[CurveSeries, float | None]:
+    """목적함수 정렬 설정대로 해석 곡선을 시간 이동한 곡선과 이동량. 정렬 안 하면 (원본, None)."""
+    if spec.curve != "force_time" or spec.time_align != "onset":
+        return simulated, None
+    shift = onset_shift_s(observed, simulated, spec.time_align, spec.onset_fraction, spec.onset_force_n)
+    if shift is None:
+        return simulated, None
+    return shift_time(simulated, shift), shift
 
 
 def _r2(obs, sim, min_fraction: float) -> tuple[float | None, str | None]:
@@ -96,6 +131,13 @@ def evaluate(
     if sim_curve is None:
         return Evaluation(observed.case_id, (), None, None, "not_evaluated", None, ("OUTPUT_MISSING",))
     notes: list[str] = []
+    shift: float | None = None
+    if spec.curve == "force_time":
+        if pulse_incomplete(sim_curve):
+            notes.append("sim_pulse_incomplete")       # 해석 종료시간 부족: 지표가 하한값, 종료시간을 늘린다
+        sim_curve, shift = align_simulated(observed.target, sim_curve, spec)
+        if spec.time_align == "onset" and shift is None:
+            notes.append("onset_not_found")
     obs_s, obs_i = _features(observed.target, spec, geom)
     sim_s, sim_i = _features(sim_curve, spec, geom)
     results: list[MetricResult] = []
@@ -140,8 +182,9 @@ def evaluate(
         else:
             loss += spec.failure_weight * (0.0 if fmatch else 1.0)
     if not_eval:
-        return Evaluation(observed.case_id, tuple(results), r2, fmatch, "not_evaluated", None, tuple(notes))
-    return Evaluation(observed.case_id, tuple(results), r2, fmatch, "evaluated", loss, tuple(notes))
+        return Evaluation(observed.case_id, tuple(results), r2, fmatch, "not_evaluated", None, tuple(notes),
+                          shift)
+    return Evaluation(observed.case_id, tuple(results), r2, fmatch, "evaluated", loss, tuple(notes), shift)
 
 
 # ---------------------------------------------------------------- 순위

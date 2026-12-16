@@ -34,7 +34,7 @@ OLD_LOAD_DEFAULTS = {"bending": (("end_time", 0.015), ("velocity", 100.0)),
 OLD_TEST_SHORT = {"bending.3point@1": "3점 굽힘", "bending.4point@1": "4점 굽힘",
                   "impact.compact@1": "소형 충격", "impact.chit@1": "CHIT 충격"}
 OLD_TEST_DEFAULTS = {"bending": ("bending_stiffness_v1", "bending_qualification_v1"),
-                     "impact": ("impact_curve_damage_v1", "impact_qualification_v1")}
+                     "impact": ("impact_curve_damage_v2", "impact_qualification_v1")}   # v2: 이슈 88
 OLD_SUGGEST = {"bending": (("static_e",), ("sigma_y", "etan")),
                "impact": (("dynamic_e",), ("tens_stress", "tens_strain", "comp_pressure", "comp_strain"))}
 OLD_MODEL_TESTS = {"bending": ("3점굽힘", "bending."), "impact": ("소형충격", "impact.")}
@@ -74,7 +74,7 @@ def _old_old_jig_kind(test_id: str) -> str | None:
 def _old_end_time(kind: str, x0: float, x1: float, v: float, gap: float) -> float:
     if kind in ("three_point", "four_point"):
         return x1 / v
-    return (x1 - x0) + gap / v
+    return 1.5 * (x1 - x0) + gap / v       # 충격: 해석 창 1.5배(이슈 88, 센서 전달 지연 여유)
 
 
 # ---------------------------------------------------------------- 목록·이름·기본값

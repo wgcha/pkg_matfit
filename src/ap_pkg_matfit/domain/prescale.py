@@ -23,17 +23,20 @@ import numpy as np
 from .objectives import Evaluation
 
 # 지표 → (변수 종류, 기본 지수 s). 굽힘 강성 k = 48EI/L³ → E¹, 소성 붕괴하중 → σy¹, 파손 변위 → 파손 변형률¹,
-# 충격 최대하중: Hertz F ∝ E*^(2/5) ~ 스프링-질량 F = v√(km) → E^0.5 사이 0.45, 접촉 시간 ∝ E^-0.45.
+# 충격 최대하중: Hertz F ∝ E*^(2/5) ~ 스프링-질량 F = v√(km) → E^0.5 사이 0.45, 접촉 시간 ∝ E^-0.45,
+# 상승 기울기 ≈ 최대하중 / 상승 시간 → E^0.9(Hertz 0.8 ~ 스프링-질량 dF/dt = kv → 1 사이).
 METRIC_SCALING: Mapping[str, tuple[str, float]] = {
     "stiffness": ("modulus", 1.0),
     "max_load": ("strength", 1.0),
     "failure_displacement": ("failure_strain", 1.0),
     "peak_force": ("modulus", 0.45),
     "contact_time": ("modulus", -0.45),
+    "loading_slope": ("modulus", 0.9),
 }
 KIND_KO: Mapping[str, str] = {"modulus": "탄성계수", "strength": "항복·경화", "failure_strain": "파손 변형률"}
 METRIC_KO: Mapping[str, str] = {"stiffness": "강성", "max_load": "최대하중", "failure_displacement": "파손 변위",
-                                "peak_force": "최대 충격력", "contact_time": "접촉 시간"}
+                                "peak_force": "최대 충격력", "contact_time": "접촉 시간",
+                                "loading_slope": "상승 기울기"}
 
 STEP_MAX_RATIO = 4.0        # 단계당 이동 한도(배)
 MAX_STEPS = 2               # 재중심 단계 수 한도

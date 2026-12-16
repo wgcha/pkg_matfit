@@ -173,3 +173,32 @@ def test_stage_live_finished_and_not_started_stages(tmp_path):
     _write(rd / "results" / "stage1" / "evaluations.json", [_ce("c0001", 0.4, 21000.0)])
     live = stage_live(tmp_path, "r1", STAGE)
     assert [c.candidate_id for c in live.cands] == ["c0001"] and not live.pending and live.used == 1
+
+
+# ---------------------------------------------------------------- 이슈 88: 모니터 F–t 시작점 정렬
+
+def _half_sine(delay, end, n=2001, amp=1000.0, T=1.5e-4):
+    import numpy as np
+    t = np.linspace(0.0, end, n)
+    s = t - delay
+    return t, np.where((s >= 0) & (s <= T), amp * np.sin(np.pi * np.clip(s, 0, T) / T), 0.0)
+
+
+def test_align_for_display_follows_stage_objective():
+    import numpy as np
+    from ap_pkg_matfit.ui.run_data import Observation, align_for_display, alignment_note
+
+    ox, oy = _half_sine(0.0, 1.5e-4)
+    ob = Observation("c1", "time", "s", "N", ox, oy, oy, oy)
+    xy = _half_sine(3e-5, 3e-5 + 2.25e-4)
+    stage = {"objective": {"curve": "force_time", "time_align": "onset", "onset_fraction": 0.05}}
+    a = align_for_display(stage, ob, xy)
+    assert abs(a.shift_s - 3e-5) < 1e-7 and not a.incomplete
+    assert np.allclose(a.xy[0], xy[0] - a.shift_s)
+    assert "-30.0 μs" in alignment_note("c0001", a)
+    # 정렬 안 하는 목적함수(v1)·F–δ: 그대로, 단 잘림 경고는 F–t면 낸다
+    v1 = align_for_display({"objective": {"curve": "force_time"}}, ob, _half_sine(3e-5, 1.5e-4))
+    assert v1.shift_s is None and v1.incomplete and "펄스 끝 전" in alignment_note("c0001", v1)
+    fd = align_for_display({"objective": {"curve": "force_displacement"}}, ob, xy)
+    assert fd.xy is xy and fd.shift_s is None and not fd.incomplete
+    assert alignment_note(None, a) == "" and align_for_display(None, None, xy).xy is xy

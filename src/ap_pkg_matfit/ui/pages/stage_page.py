@@ -275,6 +275,18 @@ class StagePage(QWidget):
         pi["package"] = pick.package_id
         return f"계획 PKG를 시험 레시피 확정 PKG {pick.package_id}로 맞췄습니다(이전 {old})"
 
+    def refresh_end_times(self) -> str:
+        """Stage 케이스 중 자동 종료 시간이 지금 공식과 다른 케이스를 다시 계산한다(충격 해석 창 1.5배, 이슈 88).
+        바꿨으면 안내 글, 아니면 ""."""
+        fn = getattr(getattr(self._app, "project_service", None), "refresh_auto_end_times", None)
+        if fn is None:
+            return ""
+        try:
+            changed = fn(tuple(c for r in self.model.rows for c in r.cases))
+        except Exception:  # noqa: BLE001 - 보조 동작: 실패하면 종료 시간은 그대로
+            return ""
+        return f"자동 종료 시간을 다시 계산했습니다({', '.join(changed)})" if changed else ""
+
     # ---- PKG에 없는 탐색 키
     def _pkg_materials(self) -> set[str] | None:
         """프로젝트 PKG의 재료 키(적층 층 재료 + 가져온 모델 연결 재료). 읽지 못하면 None(검사 생략)."""
@@ -403,7 +415,11 @@ class StagePage(QWidget):
             self.adaptive_check.blockSignals(False)
         self.fit.picker.set_path(rel)
         self.fill_profiles()
+        upgraded = self.model.upgrade_objectives()       # 예전 기본 충격 목적함수 → v2(이슈 88)
         note = self.sync_package()        # 계획 PKG를 연결 레시피 PKG로(이슈 76)
+        if upgraded and not note.startswith("⚠"):
+            note = " ".join(n for n in (note, f"충격 목적함수를 시작점 정렬판(impact_curve_damage_v2)으로 바꿨습니다"
+                                              f"({', '.join(upgraded)})") if n)
         self.rebuild_table()
         loaded = f"{rel}: Stage {len(self.model.rows)}개를 불러왔습니다."
         if note and not note.startswith("⚠"):
@@ -536,6 +552,9 @@ class StagePage(QWidget):
         """[저장]: 레시피 저장 → 자동 검증(결과는 버튼 옆 배지와 검사 카드). 계획 PKG는 연결 레시피 PKG로 맞춘다."""
         self.sync_from_table()
         note = self.sync_package()
+        ends = self.refresh_end_times()
+        if ends:
+            note = " ".join(n for n in (note, ends) if n)
         if note:
             self.message.setText(note)
         try:

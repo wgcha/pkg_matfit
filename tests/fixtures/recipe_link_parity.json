@@ -148,7 +148,7 @@
   },
   "chit_impact": {
    "front": {
-    "end_time": 0.000254,
+    "end_time": 0.000379,
     "hash": "f1b36bae2dde9a0bb1570387e3f613fd60db74eab284e47278f596fcd2efeda7",
     "orientation": "front",
     "recipe": {
@@ -166,8 +166,8 @@
        "rear"
       ]
      ],
-     "plan_digest": "1fc45a1051595d5065240be07e398ff67098447cb02456a8285b61d88d7f69c3",
-     "plan_hash": "2d54570d245fe856e62a888085db6437e4d2c7d4d1b3ae0c6888cd54b6800528",
+     "plan_digest": "09027b2f47eadcf97c6cbd77714a97212e5d6a84b776f672fe8f987b8270f3f1",
+     "plan_hash": "2c831838444f1234a89f5d8f528c86377c9b9d9b191bcae8be049f6b72514c7d",
      "rig_recipes": [
       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
       "f1b36bae2dde9a0bb1570387e3f613fd60db74eab284e47278f596fcd2efeda7"
@@ -205,8 +205,8 @@
        "rear"
       ]
      ],
-     "plan_digest": "bc5dee0c55a7ee6a71b7f979145034eaf984191393436d08da6a925932320aae",
-     "plan_hash": "c27cfc65ddc99d2e24c0826295aa825aceae6091e9e8e9a80317617d1ebb23f5",
+     "plan_digest": "621f68fe78fdf815c0d7babc3107f80471cb502c4de56f46345b9509a91831d1",
+     "plan_hash": "39aaf4d877cfa3f009bcd5fe04591c804fcd03485af8373616cf09959b8408d9",
      "rig_recipes": [
       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
      ]
@@ -226,8 +226,8 @@
        "rear"
       ]
      ],
-     "plan_digest": "1cb47664705cca74e8828f979d5b7b7a37c2931d412dc69f420e6f05ece7ed0e",
-     "plan_hash": "facfffaea59a38afe2fb77ab242b3737e27a88303aaedb24e605206f7ae28f14",
+     "plan_digest": "95255dc6b557173a9a472fb6a3e11b6615b0fed88c6c22caf9934a2ee59e0542",
+     "plan_hash": "a03768b2cc220f8c686bb6c1e270814ec997baa4909b68e748ea9da8b440ea19",
      "rig_recipes": [
       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
      ]
@@ -242,7 +242,7 @@
     }
    },
    "mutations": {
-    "end_time": 0.000254,
+    "end_time": 0.000379,
     "missing_in_plan": "NOT_FOUND: 케이스 chit_25의 시험 레시피가 플랜에 없다: chit_rear_comp@4c7e7e96ce52",
     "no_rig_recipe": "NOT_FOUND: 확정된 시험 레시피 없음: nope",
     "pkg": {
@@ -359,7 +359,7 @@
     }
    },
    "front": {
-    "end_time": 0.000254,
+    "end_time": 0.000379,
     "hash": "f1b36bae2dde9a0bb1570387e3f613fd60db74eab284e47278f596fcd2efeda7",
     "orientation": "front",
     "recipe": {
@@ -389,8 +389,8 @@
        "rear"
       ]
      ],
-     "plan_digest": "191c4a7b766347621bccb357f2a8cb0e6b984a1a82ee64cddcc0fcd41f09a948",
-     "plan_hash": "418ba6a45b4a21c8da108ee0deac34717da5b5a78aefa3fce773da610f80fe97",
+     "plan_digest": "7f543c18010903c7f16c288c978607f4c819554ee017eb43120b767424c4ca3c",
+     "plan_hash": "5af0c16bdb7dd213fd85864e76011644d0503b8f7ecb5565021d9636aab60be1",
      "rig_recipes": [
       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db",
       "f1b36bae2dde9a0bb1570387e3f613fd60db74eab284e47278f596fcd2efeda7"
@@ -444,8 +444,8 @@
        "rear"
       ]
      ],
-     "plan_digest": "2b3ef5f00e0dd752862a4d29357b60937fde86efbb2c905e1cee8808c2ed65bb",
-     "plan_hash": "d552d82f48f6430bcf08a718c840e2392973c52ae43fa9cab570e5d23a985cff",
+     "plan_digest": "b581d3649237a5db007722585b3701f3540700ae5c488ae88f42f49e31d7f094",
+     "plan_hash": "7e83aa72e73097c91b51fe4998ecb40d07876104bb47dd55b752801027f283ef",
      "rig_recipes": [
       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
      ]
@@ -477,8 +477,8 @@
        "rear"
       ]
      ],
-     "plan_digest": "9f72f07a4cd5debb466c0d1b5c2dd7970ef1fcd27cc07a297d6498658ed6cd5f",
-     "plan_hash": "0da078ba5b2656b063428b560a5bdec5b9237f010a1f9b640345ea9cfeeef96c",
+     "plan_digest": "4f8b0d9d2e430ab816e90020156eb54f5ff9c5fcc3139acb11c9a34363a458a6",
+     "plan_hash": "41893978e6e5aa21644c612ee9347e71d2e3dce8c147240e71a4807a599c5601",
      "rig_recipes": [
       "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
      ]
@@ -495,7 +495,7 @@
     }
    },
    "mutations": {
-    "end_time": 0.000254,
+    "end_time": 0.000379,
     "jig": {
      "issues": [
       [

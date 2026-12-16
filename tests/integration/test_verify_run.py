@@ -724,13 +724,14 @@ def test_unreadable_verify_snapshot_skips_publish(env):
 
 # ---------------------------------------------------------------- 13. 바이트 불변
 
-# main 3c9d7c9에서 계산한 동결 계획 해시(이 PR 전후 같아야 한다)
+# main 3c9d7c9에서 계산한 동결 계획 해시(이 PR 전후 같아야 한다). CHIT 3개는 이슈 88(충격 자동 종료 시간 1.5배 창,
+# CHIT 템플릿 목적함수 impact_curve_damage_v2)로 다시 쟀다: 창 배율 1.0·v1로 되돌리면 main 값과 같다.
 MAIN_PLAN_HASHES = {
     "std_recipe": "963f68a4e7c01afae51a2d6b53fe35d61e31b593285aeaad882324a78f9b841c",
     "std_model_only": "c9797ddf4964c64446171fc19fd81de210b234c63687e16b85ffb89d889105d0",
-    "chit_recipe": "14467e849c48c38455d4215284663a5f2a215ceb5ac9079099381417354a3000",
-    "chit_model_only": "47a6d85765bd392f46cc650429e7c0185c0d534fa0a6094d2656dd16e717a018",
-    "combo_model_only": "411310176f01a75bccded80dc9253e6f701fd14e72a963768999a26804e31c31",
+    "chit_recipe": "3d5abc2842580037238523c1d959a174a2a986da2c12c9e49821b597c90d817f",
+    "chit_model_only": "11e23fa52a26a4649842b12d5833727c0bfb4c33d904fcf9407509f650930e0b",
+    "combo_model_only": "221bc42a677bf09d3de9c31cad2a1cd377380db1a85554d40a086013035e4887",
 }
 
 
