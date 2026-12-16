@@ -4,7 +4,7 @@
   머리글: 제목(TestKind 탭 이름) + 한 문장 설명
   단계 표시줄: ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정(`RecipeSteps`)
   시험 레시피 줄: 콤보 + 새 ID 칸 + [새 시험 레시피]
-  하위 탭(채운 칸만, 이 순서 `TAB_ORDER`): 시험기 → 위치 조건 → 지그·치수 → 케이스별 하중 → 확정 목록
+  하위 탭(채운 칸만, 이 순서 `TAB_ORDER`): 시험기 → 위치 조건 → 지그·치수 → 케이스별 하중 → 적용 PKG → 조합 현황
   변수 도식(`set_diagram`, 위치 조건·지그·치수 탭일 때만 탭 아래에, 칸을 누르면 그 변수를 빨간 치수선으로)
   재확정 안내 띠(`notice`, 문구 틀 `stale_notice`)
   버튼 줄: [미리보기] [시험 레시피 확정] 진행 막대 · 상태 배지(`StatusBadge`)
@@ -41,9 +41,9 @@ from ap_pkg_matfit.ui.variable_diagram import MIN_HEIGHT as DIAGRAM_MIN_HEIGHT
 from ap_pkg_matfit.ui.variable_diagram import VariableDiagram
 from ap_pkg_matfit.ui.widgets import Collapsible
 
-TAB_ORDER = ("rig", "conditions", "jig", "loads", "applies", "matrix", "confirmed")
+TAB_ORDER = ("rig", "conditions", "jig", "loads", "applies", "matrix")
 TAB_LABELS = {"rig": "시험기", "conditions": "위치 조건", "jig": "지그·치수", "loads": "케이스별 하중",
-              "applies": "적용 PKG", "matrix": "조합 현황", "confirmed": "확정 목록"}
+              "applies": "적용 PKG", "matrix": "조합 현황"}
 DIAGRAM_TABS = ("conditions", "jig")          # 변수 도식이 보이는 하위 탭
 DIAGRAM_TITLE = "변수 도식 — 칸을 누르면 그 값이 빨간 치수선으로 표시됩니다"
 TABS_MIN_HEIGHT = 150       # 도식이 보일 때 하위 탭 최소 높이
@@ -336,7 +336,7 @@ class TestPanelFrame(QWidget):
             self.tabs.setCurrentIndex(i)
 
     def set_tab_count(self, key: str, n: int) -> None:
-        """탭 이름 뒤에 개수(예: '확정 목록 (2)')."""
+        """탭 이름 뒤에 개수(예: '조합 현황 (2)')."""
         i = self.tab_index(key)
         if i >= 0:
             self.tabs.setTabText(i, f"{TAB_LABELS[key]} ({n})")
