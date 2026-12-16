@@ -659,9 +659,9 @@ def test_rear_compression_groove_generates_and_diagram(panel, chit_app, pump):
 
 
 def test_no_method_disables_preview_and_confirm(qapp, tmp_path):
-    """시험 레시피가 없으면 [미리보기]·[시험 레시피 확정]·[조건 추가]는 꺼지고 배지 '시험 레시피 없음'(예전 레시피는 방법이
-    아니다: v1 모양 — v2 템플릿은 방법을 만든다)."""
-    chit_app = make_chit_project(tmp_path, datasets=False, v1=True).app()
+    """CHIT 시험 레시피(방법)가 없으면 [미리보기]·[시험 레시피 확정]·[조건 추가]는 꺼지고 배지 '시험 레시피 없음'
+    (굽힘 방법·대역 시험기만 있는 프로젝트)."""
+    chit_app = make_combo_project(tmp_path, cases=False).app()
     panel = ChitPanel(chit_app)
     panel.resize(1400, 820)
     panel.show()

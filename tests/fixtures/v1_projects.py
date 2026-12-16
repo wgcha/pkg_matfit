@@ -2,15 +2,13 @@
 
 커밋한 프로젝트 폴더 대신 빌더로 만든다(CHIT 확정본은 시험기 사본을 담아 시나리오마다 MB 단위, 메쉬·스냅샷 바이트는
 플랫폼마다 다르고, 공개 저장소에는 예시 값만 둔다). 빌더는 D3b 뒤에도 남는 저수준 함수만 쓴다:
-- CHIT: 초안(`RigRecipeDraft`)을 draft.json에 직접 쓰고 `RigRecipeService._confirm(draft, "")`로 확정.
+- CHIT: 초안(`RigRecipeDraft`)을 draft.json에 직접 쓰고 `RigRecipeService._confirm`으로 확정한 뒤 recipe.json을
+  method_id 없이(v1 바이트 그대로) 다시 쓴다(`_confirm`은 D3b부터 방법 없는 확정을 거절한다). v1 확정본은 앱 로더가
+  거절하므로(계약 §1.2) 빌더·덱 helper는 recipe.json을 직접 읽는다(`v1_rig_snapshot`).
 - 굽힘: `BendRecipeService._conditions` + `_write`.
 - 그 밖: `rigs.import_rig`, `ProjectService.add_case`(`join_case_refs`), 재료카드·가상검증 서비스.
 조립하는 동안 프로젝트는 지금 코드의 스키마(`PROJECT_SCHEMA`)로 두고, 마지막에 project.json을 schema 1·v1 연결 칸으로
-다시 쓴다(조건 ID 없음). 시각은 고정 Clock이다.
-
-`build_v1_old_api(root, scenario)`는 같은 시나리오를 옛 공개 API(new_draft·save_draft·confirm·derive_for_package·
-link_rig_recipe·link_bend_recipe·BendRecipeService.confirm)로 만든다 — 커밋 1 동등성 테스트용(D3b에서 옛 API와 함께
-지운다). `mixed`·`runs`·`extras`는 옛 API로 만들 수 없거나(같은 ID 폴더) 옛 API와 무관해 빌더만 있다.
+다시 쓴다(조건 ID 없음). 시각은 고정 Clock이다. 커밋 1의 옛 공개 API 동등성 시험은 D3b에서 옛 API와 함께 지웠다.
 
 골든 `v1_migration_goldens.json`(삭제 전 코드로 생성):
 
@@ -39,11 +37,11 @@ CHIT_RIG_ID = "chit_standin"
 TEMPLATES = ("standard_2stage", "bending_3point", "chit_impact")
 SCENARIOS = tuple(f"tpl_{t}" for t in TEMPLATES) + (
     "small_r", "chit_sides", "s9", "mixed", "runs", "extras", "unlinked")
-OLD_API_SCENARIOS = tuple(f"tpl_{t}" for t in TEMPLATES) + ("small_r", "chit_sides", "s9", "unlinked")
 LONG_RECIPE = "s9_long_recipe_id_for_conversion_check40"       # 40자
 LONG_PKG = "pkg_long_name_21chars"                              # 21자
 assert len(LONG_RECIPE) == 40 and len(LONG_PKG) == 21
 
+_V1_SENTINEL = "v1-builder"      # `_confirm`에 넘기는 임시 방법 ID(확정 뒤 recipe.json에서 지운다)
 _BEND_LOAD = (("end_time", 0.015), ("velocity", 100.0))
 _CHIT_LOAD_25 = (("end_time", 2.6e-4), ("mass", 5.6e-6), ("velocity", 2500.0))
 _CHIT_LOAD_32 = (("end_time", 2.6e-4), ("mass", 5.6e-6), ("velocity", 3200.0))
@@ -117,11 +115,25 @@ def _chit(cid: str, spec: str, ori: str, load=_CHIT_LOAD_25):  # noqa: ANN001
     return CaseSpec(cid, spec, "impact.chit@1", "jig.chit@1", ori, None, "fit", load)  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------- 두 백엔드(빌더·옛 API)
+# ---------------------------------------------------------------- v1 확정본 판독(앱 로더는 v1을 거절한다)
+
+def v1_rig_snapshot(files, recipe_id: str, recipe_hash: str | None = None):  # noqa: ANN001, ANN201
+    """`test_recipes/<id>/<h12>/recipe.json`을 그대로 decode한다(해시 None = 최신). 시험 보조 — 앱 코드는 v1 확정본을
+    읽지 않는다(계약 §1.2·§7.3)."""
+    from ap_pkg_matfit.application._codec import decode
+    from ap_pkg_matfit.application.rig_recipes import latest_hash, snapshot_dir
+    from ap_pkg_matfit.domain.chit_spec import RigRecipe
+    h = recipe_hash or latest_hash(files, recipe_id)
+    assert h is not None, recipe_id
+    r = decode(RigRecipe, files.read_json(f"{snapshot_dir(recipe_id, h)}/recipe.json"))
+    assert r.recipe_id == recipe_id and r.recipe_hash == h, (recipe_id, h)
+    return r
+
+
+# ---------------------------------------------------------------- 빌더
 
 class _Backend:
-    """시나리오 단계: 빌더(저수준)와 옛 공개 API가 같은 이름으로 구현한다. 연결은 `links`에 모았다가 마지막 v1
-    project.json에 쓴다(옛 API는 바로 연결도 한다 — 종료 시간 재계산 같은 부수 효과가 같은지 보려고)."""
+    """시나리오 단계(저수준). 연결은 `links`에 모았다가 마지막 v1 project.json에 쓴다."""
 
     def __init__(self, root: Path, library_root: Path | None) -> None:
         from ap_pkg_matfit.bootstrap import AppOverrides, build_app
@@ -202,15 +214,25 @@ class _Builder(_Backend):
 
     def chit_confirm(self, rid: str) -> str:
         from ap_pkg_matfit.application._codec import decode
+        from ap_pkg_matfit.application.rig_recipes import confirmed_index_path, snapshot_dir
         from ap_pkg_matfit.domain.chit_spec import RigRecipeDraft
-        d = decode(RigRecipeDraft, self.ps._files.read_json(f"test_recipes/{rid}/draft.json"))  # noqa: SLF001
-        r = self.rig._confirm(d, "")      # noqa: SLF001
+        files = self.ps._files                                                         # noqa: SLF001
+        d = decode(RigRecipeDraft, files.read_json(f"test_recipes/{rid}/draft.json"))
+        r = self.rig._confirm(d, _V1_SENTINEL)                                          # noqa: SLF001
+        # v1 확정본 = method_id 없음(저장에서 빠짐): 옛 `_confirm(draft, "")`과 같은 바이트로 다시 쓰고 sha를 고친다
+        ref = files.write_json_atomic(f"{snapshot_dir(rid, r.recipe_hash)}/recipe.json", replace(r, method_id=""),
+                                      kind="rig_recipe")
+        rows = [dict(e) for e in files.read_json(confirmed_index_path(rid))["confirmed"]]
+        for e in rows:
+            if e["recipe_hash"] == r.recipe_hash:
+                e["recipe_sha256"] = ref.sha256
+        files.write_json_atomic(confirmed_index_path(rid), {"confirmed": rows}, kind="rig_recipe_index")
         self._record("rig", rid, r.recipe_hash)
         return r.recipe_hash
 
     def chit_derive(self, base: str, pkg: str, edit: Callable | None = None, rid: str | None = None) -> str:
         """S9 파생(옛 derive_for_package와 같은 초안·ID 규칙). `edit`이면 사양이 다른 파생(같은 note)."""
-        r0 = self.rig.confirmed(base)
+        r0 = v1_rig_snapshot(self.ps._files, base)        # noqa: SLF001
         rid = rid or f"{base[:40]}--{pkg[:20]}"
         from ap_pkg_matfit.domain.chit_geometry import normalized_friction
         from ap_pkg_matfit.domain.chit_spec import RigRecipeDraft
@@ -238,55 +260,11 @@ class _Builder(_Backend):
         for c in case_ids:
             self.links[c] = (kind, rid, h)
         if kind == "rig":            # 옛 link_rig_recipe: 케이스 방향 = 레시피 side
-            side = self.rig.confirmed(rid, h).chit.side
+            side = v1_rig_snapshot(self.ps._files, rid, h).chit.side      # noqa: SLF001
             for cid in case_ids:
                 c = self.ps.load().case(cid)
                 if c.orientation != side:
                     self.ps.update_case(replace(c, orientation=side))
-
-
-class _OldApi(_Backend):
-    def chit_draft(self, rid: str, pkg: str, load: str, side: str, edit: Callable | None = None,
-                   note: str = "") -> None:
-        d = self.rig.new_draft(rid, CHIT_RIG_ID, pkg, load, side)  # type: ignore[arg-type]
-        if edit is not None:
-            d = replace(d, chit=edit(d.chit))
-        if note:
-            d = replace(d, note=note)
-        self.rig.save_draft(d)
-
-    def chit_confirm(self, rid: str) -> str:
-        r = self.rig.confirm(rid)
-        self._record("rig", rid, r.recipe_hash)
-        return r.recipe_hash
-
-    def chit_derive(self, base: str, pkg: str, edit: Callable | None = None, rid: str | None = None) -> str:
-        from ap_pkg_matfit.domain.chit_spec import RigRecipeDraft
-        r0 = self.rig.confirmed(base)
-        if edit is None:
-            r = self.rig.derive_for_package(r0, pkg)
-            self._record("rig", r.recipe_id, r.recipe_hash)
-            return r.recipe_hash
-        rid = rid or f"{base[:40]}--{pkg[:20]}"
-        self.rig.save_draft(RigRecipeDraft(rid, r0.rig, pkg, edit(r0.chit),
-                                           note=f"S9 파생: {r0.recipe_id}@{r0.recipe_hash[:12]} → {pkg}"))
-        return self.chit_confirm(rid)
-
-    def bend_confirm(self, rid: str, case_ids: Sequence[str], package: str) -> str:
-        r = self.bend.confirm(rid, self._recipe_path, case_ids)
-        assert r.package_id == package
-        self._record("bend", rid, r.recipe_hash)
-        return r.recipe_hash
-
-    def link(self, kind: str, case_ids: Sequence[str], rid: str, h: str) -> None:
-        for c in case_ids:
-            self.links[c] = (kind, rid, h)
-        if kind == "rig":
-            self.ps.link_rig_recipe(list(case_ids), rid, h)
-        else:
-            self.ps.link_bend_recipe(list(case_ids), rid, h)
-
-    _recipe_path = ""
 
 
 # ---------------------------------------------------------------- 시나리오
@@ -322,7 +300,6 @@ def _small_r(b: _Backend) -> list[str]:
     )
     b.project(["pkg_w"], cases, _recipe_yaml("small_r", "pkg_w", _bend_stage("bending.3point@1", ["sr_front", "sr_rear"])
                                              + _bend_stage("bending.4point@1", ["sr_4pt"], "four_fit")), rp)
-    b._recipe_path = rp       # type: ignore[attr-defined]
     ids = [c.case_id for c in cases]
     h = b.bend_confirm("bend_small_r", ids, "pkg_w")
     b.link("bend", ids, "bend_small_r", h)
@@ -557,16 +534,6 @@ def build_v1(root: Path, scenario: str, *, library_root: Path | None = None) -> 
     return replace(info, library_root=library_root)
 
 
-def build_v1_old_api(root: Path, scenario: str, *, library_root: Path | None = None) -> V1Info:
-    """같은 시나리오를 옛 공개 API로(커밋 1 동등성 테스트, D3b에서 지운다)."""
-    if scenario not in OLD_API_SCENARIOS:
-        raise KeyError(f"옛 API로 만들 수 없는 시나리오: {scenario}")
-    b = _OldApi(root, library_root)
-    info = _build(b, scenario)
-    b.app.run_service._store.close()       # noqa: SLF001
-    return info
-
-
 # ---------------------------------------------------------------- 지문·덱
 
 def tree_digest(root: Path, *, skip: Sequence[str] = (".runtime",)) -> dict[str, str]:
@@ -615,7 +582,7 @@ def deck_files(root: Path, case_id: str, scratch: Path) -> dict[str, str]:
     link = link_for(case)
     snaps = {}
     if link is not None and link.builds_model and link.linked(case) is not None:
-        snap = link.load(files, *link.linked(case))
+        snap = v1_rig_snapshot(files, *link.linked(case))     # v1·v2 같은 판독(v1 확정본은 앱 로더가 거절)
         snaps[snap.recipe_hash] = snap
     builder = ModelBuilder(reg, pkg, FileProfileCatalog(scratch).mesh(MESH_ID), snaps,
                            package_mesh=package_mesh_loader(files))
@@ -671,6 +638,6 @@ if __name__ == "__main__":
     print(f"{len(data['scenarios'])} scenarios → {GOLDEN_PATH}", file=sys.stderr)
 
 
-__all__ = ["SCENARIOS", "OLD_API_SCENARIOS", "V1Info", "build_v1", "build_v1_old_api", "tree_digest", "digest_hash",
+__all__ = ["SCENARIOS", "V1Info", "build_v1", "v1_rig_snapshot", "tree_digest", "digest_hash",
            "deck_files", "environment", "GOLDEN_PATH", "LONG_RECIPE", "LONG_PKG", "FixedClock", "BASELINE",
            "dataclasses", "field"]

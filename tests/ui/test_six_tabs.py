@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
 from ap_pkg_matfit.ui.pages.monitor_page import CONFIRM_TEXT
 from ap_pkg_matfit.ui.pages.stage_page import C_EVALS, C_KEYS
+from tests.fixtures.combo_project import confirm_bend_method
 from tests.fixtures.make_project import make_project
 from tests.ui.conftest import BUDGETS
 from tests.ui.test_ui_smoke import run_worker_thread, submit_auto
@@ -490,12 +491,11 @@ def test_stage_test_change_fills_cases(make_window, project):
 
 def test_data_page_shows_recipe_status(make_window, project):
     app = project.app()
-    r = app.bend_recipes.confirm("bend_std", project.recipe_path, ("bend_a_front",))
-    app.project_service.link_bend_recipe(("bend_a_front",), "bend_std", r.recipe_hash)
+    confirm_bend_method(app, case_ids=("bend_a_front",))             # bend_a_rear는 조건 없이 미연결
     win = make_window(app)
     page = win.pages["data"]
     page.refresh_cases()
     t = page.case_table
     col = {t.item(i, 0).text(): t.item(i, 5).text() for i in range(t.rowCount())}
-    assert col["bend_a_front"].startswith("✓ bend_std@") and col["bend_a_rear"] == "미연결"
+    assert col["bend_a_front"].startswith("✓ bend_std--pkg_a@") and col["bend_a_rear"] == "미연결"
     assert not hasattr(page, "chit_links")                            # CHIT 연결 표는 없다(조건·PKG로 자동 연결)

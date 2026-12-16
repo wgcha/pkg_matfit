@@ -10,7 +10,7 @@ import pytest
 
 from ap_pkg_matfit.ui.pages.chit_panel import STANDIN_ID, ChitPanel
 from ap_pkg_matfit.ui.pages.package_import_panel import KEEP_TEXT, MOUNT_COLOR, PackageImportPanel
-from tests.fixtures.chit_project import make_chit_project
+from tests.fixtures.chit_project import confirm_chit_method, make_chit_project
 from tests.fixtures.package_models import synthetic_package_bytes
 
 
@@ -156,10 +156,7 @@ def test_study_panel_variant_package_combo(qapp, chit_app, tmp_path, pump):
         chit_app.packages.set_links(pid, [PartLink(q.pid, "link", {31: "die", 32: "emc"}[q.pid])
                                           if q.pid in (31, 32) else PartLink(q.pid, "keep", "")
                                           for q in pkg.imported.parts])
-    svc = chit_app.rig_recipes
-    svc.save_draft(svc.new_draft("imp_rear", STANDIN_ID, "pkg_imp_a", "compression", "rear"))
-    r = svc.confirm("imp_rear")
-    chit_app.project_service.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    confirm_chit_method(chit_app, "imp_rear", packages=("pkg_imp_a",), rig=STANDIN_ID, cases=("chit_25",))
     folder = write_card_folder(tmp_path / "dl" / "emc", card_text(EMC), name="emc", materials={"emc": 1})
     card = chit_app.library.import_folder(str(folder)).card_id
     study = {"study_id": "ui_pkg", "test_id": "impact.chit@1", "case_ids": ["chit_25"], "package_id": "pkg_imp_a",

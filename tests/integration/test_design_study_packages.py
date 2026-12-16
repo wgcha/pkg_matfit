@@ -14,7 +14,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 from ap_pkg_matfit.domain.package_import import PartLink
 from tests.fixtures.cards import EMC, card_text, write_card_folder
-from tests.fixtures.chit_project import make_chit_project
+from tests.fixtures.chit_project import confirm_chit_method, make_chit_project
 from tests.fixtures.package_models import synthetic_package_bytes
 
 LINKS = {31: "die", 32: "emc"}
@@ -38,10 +38,8 @@ def study_app(tmp_path):
     app = fx.app()
     _import(app, "pkg_imp_a", "a")
     _import(app, "pkg_imp_b", "b")
-    svc = app.rig_recipes
-    svc.save_draft(svc.new_draft("imp_rear", "chit_standin", "pkg_imp_a", "compression", "rear"))
-    r = svc.confirm("imp_rear")
-    app.project_service.link_rig_recipe(["chit_25", "chit_32"], r.recipe_id, r.recipe_hash)
+    # CHIT 방법 imp_rear × pkg_imp_a 확정, 예시 케이스를 그 조합으로(시편 = pkg_imp_a의 시편)
+    confirm_chit_method(app, "imp_rear", packages=("pkg_imp_a",), cases=("chit_25", "chit_32"))
     return fx, app
 
 
@@ -78,7 +76,7 @@ def test_variants_with_different_imported_packages(study_app, tmp_path):
     assert peaks[0] != pytest.approx(peaks[1])                   # 구조가 다르면 응답이 다르다
     # 설계안 패키지용 레시피를 같은 rig·사양으로 파생·확정
     derived = app.rig_recipes.confirmed("imp_rear--pkg_imp_b")
-    assert derived.package.package_id == "pkg_imp_b" and derived.chit == app.rig_recipes.confirmed("imp_rear").chit
+    assert derived.package.package_id == "pkg_imp_b" and derived.chit == app.rig_recipes.confirmed("imp_rear--pkg_imp_a").chit
     base = fx.root / "design_studies" / "pkgcmp"
     man = json.loads((base / "manifest.json").read_bytes())
     assert [v.get("package_id") for v in man["variants"]] == [None, "pkg_imp_b"]

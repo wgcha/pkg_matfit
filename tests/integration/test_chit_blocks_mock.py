@@ -28,10 +28,12 @@ def _errors(app, path):
     return [i for i in app.run_service.validate_recipe(path) if i.severity == "error"]
 
 
-def _relink(app, recipe_id):
-    r = app.rig_recipes.confirm(recipe_id)
-    app.project_service.link_rig_recipe(pt.CHIT_CASE_IDS, r.recipe_id, r.recipe_hash)
-    return r
+def _front_method(app, method_id, offset_a_mm):
+    """앞면(front) CHIT 방법을 팁 a 위치만 바꿔 저장한다(적용 PKG pkg_pop)."""
+    svc = app.rig_recipes
+    m = svc.new_method(method_id, pt.CHIT_RIG_ID, "compression", "front", applies_to=("pkg_pop",))
+    app.recipe_links.save_method("rig", replace(m, chit=replace(m.chit, tip=replace(m.chit.tip,
+                                                                                    offset_a_mm=offset_a_mm))))
 
 
 @pytest.fixture()
@@ -67,13 +69,15 @@ def test_rear_confirm_roundtrip_and_mock_run(chit_blocks):
 
 def test_front_edge_warning_and_model_only(chit_blocks):
     app = chit_blocks.app()
-    svc, ps = app.rig_recipes, app.project_service
-    d = svc.new_draft("blk_front", pt.CHIT_RIG_ID, "pkg_pop", "compression", "front")
+    links, ps = app.recipe_links, app.project_service
     # 팁 축이 윗 블록(a −2 ~ 4) 밖 1 mm: 곡면 팁이 윗 블록 모서리에 먼저 닿는다 → 경고(오류 아님)
-    svc.save_draft(replace(d, chit=replace(d.chit, tip=replace(d.chit.tip, offset_a_mm=5.0))))
-    for case_id in pt.CHIT_CASE_IDS:
-        ps.update_case(replace(ps.load().case(case_id), orientation="front"))
-    r = _relink(app, "blk_front")
+    _front_method(app, "blk_front", 5.0)
+    (res,) = links.confirm_combos("rig", "blk_front", ["pkg_pop"])
+    assert res.error is None
+    r = res.snapshot
+    for case_id in pt.CHIT_CASE_IDS:            # 템플릿 케이스를 앞면 방법 조건으로(방향 front + 연결)
+        links.assign_case(case_id, "blk_front", "pkg_pop")
+    assert {ps.load().case(c).test_recipe_hash for c in pt.CHIT_CASE_IDS} == {r.recipe_hash}
     assert all(c.passed for c in r.mesh_checks)
     issues = app.run_service.validate_recipe(chit_blocks.recipe_path)
     assert not [i for i in issues if i.severity == "error"]
@@ -89,9 +93,12 @@ def test_front_edge_warning_and_model_only(chit_blocks):
 
 def test_front_tip_outside_package_rejected(chit_blocks):
     app = chit_blocks.app()
-    svc = app.rig_recipes
-    d = svc.new_draft("blk_out", pt.CHIT_RIG_ID, "pkg_pop", "compression", "front")
+    _front_method(app, "blk_out", 7.5)        # 방법은 PKG 없이 저장되고, PKG 검사는 조합마다 한다
+    assert any(i.severity == "error" and i.path.endswith("tip.offset_a_mm") and "PKG 외곽 안" in i.message
+               for i in app.rig_recipes.method_issues("blk_out"))
     with pytest.raises(MatfitError) as e:
-        svc.save_draft(replace(d, chit=replace(d.chit, tip=replace(d.chit.tip, offset_a_mm=7.5))))
+        app.rig_recipes.confirm_combo("blk_out", "pkg_pop")
     assert e.value.code == ErrorCode.INVALID_INPUT
     assert any(i.path.endswith("tip.offset_a_mm") and "PKG 외곽 안" in i.message for i in e.value.issues)
+    (res,) = app.recipe_links.confirm_combos("rig", "blk_out", ["pkg_pop"])
+    assert res.snapshot is None and res.error is not None and res.error.code == ErrorCode.INVALID_INPUT

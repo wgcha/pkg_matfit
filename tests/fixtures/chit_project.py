@@ -18,7 +18,6 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions, mock_response, payload_curves
 from tests.fixtures.make_project import FakeClock, Sleeper
-from tests.fixtures.v1_template import add_v1_chit_examples, create_v1_template
 
 RECIPE_PATH = "recipes/chit_impact.yaml"
 TRUE_PARAMS: Mapping[str, float] = {"emc.static_e": 2.1e4}
@@ -68,21 +67,14 @@ def register_truth(app: App, true_params: Mapping[str, float] | None = None) -> 
         ps._register_dataset(case.case_id, reps, BandSpec())  # noqa: SLF001 - 시험 보조
 
 
-def make_chit_project(tmp_path: Path, *, budget: int = 4, datasets: bool = True, v1: bool = False) -> ChitProject:
-    """템플릿 `chit_impact`(mock_test) 프로젝트 + 예시 케이스 chit_25·chit_32. 탐색 예산을 `budget`으로 줄인다(기본 4).
-
-    `v1=True`: 단계 18 D3 전 템플릿 모양(옛 레시피 `chit_rear_comp` 확정·연결, 케이스 조건 없음)을 옛 API로 만든다 —
-    옛 API 시험용(D3b에서 그 시험들을 조합 API로 바꾸며 지운다)."""
+def make_chit_project(tmp_path: Path, *, budget: int = 4, datasets: bool = True) -> ChitProject:
+    """템플릿 `chit_impact`(mock_test) 프로젝트 + 예시 케이스 chit_25·chit_32. 탐색 예산을 `budget`으로 줄인다(기본 4)."""
     root = Path(tmp_path) / "chit"
     fx = ChitProject(root, RECIPE_PATH, FakeClock(), Sleeper())
     app = fx.app()
-    if v1:
-        create_v1_template(app, "chit_impact", "chit_demo", "CHIT demo")
-        add_v1_chit_examples(app.project_service)
-    else:
-        pt.create_project(app.project_service, "chit_impact", "chit_demo", "CHIT demo", profile="mock_test",
-                          links=app.recipe_links)
-        pt.add_chit_examples(app.project_service, app.recipe_links)   # 템플릿은 케이스를 만들지 않는다(예시 2건을 넣음)
+    pt.create_project(app.project_service, "chit_impact", "chit_demo", "CHIT demo", profile="mock_test",
+                      links=app.recipe_links)
+    pt.add_chit_examples(app.project_service, app.recipe_links)   # 템플릿은 케이스를 만들지 않는다(예시 2건을 넣음)
     p = root / RECIPE_PATH
     text = p.read_text(encoding="utf-8").replace("max_evaluations: 24", f"max_evaluations: {budget}")
     p.write_text(text, encoding="utf-8", newline="\n")
@@ -91,30 +83,42 @@ def make_chit_project(tmp_path: Path, *, budget: int = 4, datasets: bool = True,
     return fx
 
 
-def link_summary_rig(app: App, recipe_id: str = "chit_sum") -> RigRecipe:
-    """요약본(메쉬 없음) rig으로 rear·compression 레시피를 확정해 chit 케이스에 연결한다."""
-    assert app.rigs is not None and app.rig_recipes is not None
-    app.rigs.import_rig(SUMMARY_RIG, "chit_summary")
-    app.rig_recipes.save_draft(app.rig_recipes.new_draft(recipe_id, "chit_summary", "pkg_pop", "compression", "rear"))
-    r = app.rig_recipes.confirm(recipe_id)
-    app.project_service.link_rig_recipe(pt.CHIT_CASE_IDS, r.recipe_id, r.recipe_hash)
-    return r
+SUMMARY_RIG_ID = "chit_summary"
+
+
+def import_summary_rig(app: App) -> str:
+    """요약본(메쉬 없음) 시험기 `chit_summary`를 가져온다."""
+    assert app.rigs is not None
+    app.rigs.import_rig(SUMMARY_RIG, SUMMARY_RIG_ID)
+    return SUMMARY_RIG_ID
 
 
 def confirm_chit_method(app: App, method_id: str = "pop_rear", load_type: str = "compression",
-                        side: str = "rear", packages: tuple[str, ...] = ("pkg_pop",)) -> tuple[str, ...]:
-    """대역 시험기로 CHIT 방법(시험 레시피)을 저장하고 적용 PKG 조합을 확정한다(단계 18). 확정 조합 ID들을 돌려준다."""
+                        side: str = "rear", packages: tuple[str, ...] = ("pkg_pop",), *,
+                        rig: str = pt.CHIT_RIG_ID, cases: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """시험기 `rig`로 CHIT 방법(시험 레시피)을 저장하고 적용 PKG 조합을 확정한다(단계 18). `cases`는 그 뒤 이 방법 ×
+    첫 PKG에 맞춘다(`assign_case`: 조건·방향을 쓰고 확정본에 연결). 확정 조합 ID들을 돌려준다."""
     assert app.rig_recipes is not None and app.recipe_links is not None
     links = app.recipe_links
-    links.save_method("rig", app.rig_recipes.new_method(method_id, pt.CHIT_RIG_ID, load_type, side,
+    links.save_method("rig", app.rig_recipes.new_method(method_id, rig, load_type, side,  # type: ignore[arg-type]
                                                         applies_to=packages))
     res = links.confirm_combos("rig", method_id, list(packages))
     assert all(r.error is None for r in res), [r.error for r in res]
+    for cid in cases:
+        links.assign_case(cid, method_id, packages[0])
     return tuple(r.combo_id for r in res)
 
 
-__all__ = ["ChitProject", "make_chit_project", "register_truth", "chit_truth_curve", "link_summary_rig",
-           "confirm_chit_method", "RECIPE_PATH", "TRUE_PARAMS", "SUMMARY_RIG", "replace"]
+def link_summary_method(app: App, method_id: str = "chit_sum") -> RigRecipe:
+    """요약본 시험기로 rear·compression 방법을 확정하고 chit 케이스를 그 조합에 연결한다. 확정본을 돌려준다."""
+    rid = confirm_chit_method(app, method_id, rig=import_summary_rig(app), cases=pt.CHIT_CASE_IDS)[0]
+    assert app.rig_recipes is not None
+    return app.rig_recipes.confirmed(rid)
+
+
+__all__ = ["ChitProject", "make_chit_project", "register_truth", "chit_truth_curve", "link_summary_method",
+           "confirm_chit_method", "import_summary_rig", "RECIPE_PATH", "TRUE_PARAMS", "SUMMARY_RIG", "SUMMARY_RIG_ID",
+           "replace"]
 
 
 # 시험기 파일 안에 PCB·지그·팁이 함께 있는 경우(시험기 PCB 사용, 남은 시험품 진단 등)를 시험하는 10파트 덱.

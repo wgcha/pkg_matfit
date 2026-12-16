@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ap_pkg_matfit.application import project_templates as pt
-from ap_pkg_matfit.application.bend_recipes import BendMethod, BendMethodCondition
+from ap_pkg_matfit.application.bend_recipes import BendMethod, BendMethodCondition, BendRecipe
 from ap_pkg_matfit.application.project_service import PROJECT_SCHEMA, ProjectManifest
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
 from ap_pkg_matfit.domain import units as U
@@ -108,6 +108,24 @@ def add_chit_method(app: App, method_id: str, side: str, load_type: str = "compr
                                                            applies_to=pkgs))
 
 
+def confirm_bend_method(app: App, case_ids: tuple[str, ...] = ("bend_a_front", "bend_a_rear"),
+                        packages: tuple[str, ...] = ("pkg_a",), method: BendMethod | None = None) -> BendRecipe:
+    """굽힘 방법(기본 `bend_std` front·rear, 적용 PKG `packages`)을 저장하고, 케이스마다 그 방향 조건 × 첫 PKG에
+    맞춘 뒤(`assign_case`) 조합을 확정·연결한다(단계 18). 첫 PKG 조합의 확정본을 돌려준다."""
+    links = app.recipe_links
+    assert links is not None and app.bend_recipes is not None
+    m = replace(method or BEND_METHOD, applies_to=packages)
+    links.save_method("bend", m)
+    project = app.project_service.load()
+    for cid in case_ids:
+        case = project.case(cid)
+        assert case is not None, cid
+        links.assign_case(cid, f"{m.method_id}:{case.orientation}", packages[0])
+    res = links.confirm_combos("bend", m.method_id, list(packages))
+    assert all(r.error is None for r in res), [r.error for r in res]
+    return app.bend_recipes.confirmed(res[0].combo_id)
+
+
 def thicker(app: App, package_id: str, factor: float = 1.5) -> PackageSpec:
     """PKG 두 번째 층을 두껍게 저장한다(형상 변경 → 그 PKG 행만 재확정 필요). 예전 PKG를 돌려준다."""
     ps = app.project_service
@@ -119,4 +137,4 @@ def thicker(app: App, package_id: str, factor: float = 1.5) -> PackageSpec:
 
 
 __all__ = ["BEND_CASES", "BEND_METHOD", "CHIT_METHOD_ID", "ComboProject", "PKG_A", "PKG_B", "RECIPE_PATH",
-           "add_chit_method", "make_combo_project", "thicker"]
+           "add_chit_method", "confirm_bend_method", "make_combo_project", "thicker"]

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from tests.fixtures.chit_project import make_chit_project
+from ap_pkg_matfit.application import project_templates as pt
+from tests.fixtures.chit_project import confirm_chit_method, make_chit_project
 
 
 def _idle(panel, pump) -> None:
@@ -14,21 +15,21 @@ def _idle(panel, pump) -> None:
 
 # ---------------------------------------------------------------- 3. 새 chit 케이스 방향 기본값(2단계 [하중 추가])
 
-def test_new_chit_case_defaults_to_confirmed_recipe_side(qapp, tmp_path):
-    """새 chit 케이스 방향 기본값(예전 확정 레시피 기준). 화면 [하중 추가]는 조건(= 방법)·PKG 콤보로 만든다
-    (test_chit_panel::test_load_table_condition_pkg_keys_and_add_case_autolinks)."""
-    fx = make_chit_project(tmp_path, datasets=False, v1=True)   # 옛 레시피 API 시험(D3b에서 조합 API로)
+def test_new_chit_case_takes_condition_side_and_autolinks(qapp, tmp_path):
+    """새 chit 케이스 방향 = 고른 조건(방법)의 side, 그 조합이 확정이면 추가하자마자 연결된다. 화면 [하중 추가]는
+    조건(= 방법)·PKG 콤보로 만든다(test_chit_panel::test_load_table_condition_pkg_keys_and_add_case_autolinks)."""
+    fx = make_chit_project(tmp_path, datasets=False)
     app = fx.app()
-    r0 = app.rig_recipes.confirmed("chit_rear_comp")
-    d = app.rig_recipes.new_draft("chit_front_comp", r0.rig.rig_id, r0.package.package_id, "compression", "front")
-    app.rig_recipes.save_draft(d)
-    app.rig_recipes.confirm("chit_front_comp")
-    links = app.recipe_links
-    assert links.new_case_orientation("impact.chit@1") == "rear"    # 두 방향이 다 있으면 기본 rear
-    # rear 레시피 확정본을 지우면(front만 남음) 기본은 front
-    idx = app.project_service._files.root / "test_recipes" / "chit_rear_comp" / "confirmed.json"  # noqa: SLF001
-    idx.write_text('{"confirmed": []}', encoding="utf-8")
-    assert links.new_case_orientation("impact.chit@1") == "front"
+    (front,) = confirm_chit_method(app, "chit_front_comp", side="front")
+    links, ps = app.recipe_links, app.project_service
+    spec = ps.specimen_for(pt.CHIT_PACKAGE.package_id)
+    case = links.case_for_condition("rig", "chit_front_comp", "chit_f", spec)
+    assert (case.orientation, case.condition_id, case.test_recipe_id) == ("front", "chit_front_comp", None)
+    assert links.case_for_condition("rig", pt.CHIT_METHOD_ID, "chit_r", spec).orientation == "rear"
+    ps.add_case(case, join_stages=False)
+    note = links.autolink_new_case("chit_f")
+    c = ps.load().case("chit_f")
+    assert c.test_recipe_id == front and c.test_recipe_hash and front in note
 
 
 # ---------------------------------------------------------------- 1·14. 4번 자동 채움·고르기 창 표시
@@ -454,9 +455,8 @@ def _imported_chit_app(tmp_path):
     app.packages.set_links("pkg_imp_a", [PartLink(p.pid, "link", {31: "die", 32: "emc"}[p.pid])
                                          if p.pid in (31, 32) else PartLink(p.pid, "keep", "")
                                          for p in pkg.imported.parts])
-    svc = app.rig_recipes
-    svc.save_draft(svc.new_draft("imp_rear", "chit_standin", "pkg_imp_a", "compression", "rear"))
-    return fx, app, svc.confirm("imp_rear")
+    (rid,) = confirm_chit_method(app, "imp_rear", packages=("pkg_imp_a",))
+    return fx, app, app.rig_recipes.confirmed(rid)
 
 
 def _recipe_issue_rows(page) -> list[str]:
@@ -468,7 +468,8 @@ def test_stage_plan_package_follows_linked_recipe_issue76(make_window, tmp_path)
     """가져온 PKG로 확정·연결한 CHIT 케이스의 계획을 4번에서 불러오면 계획 PKG가 그 PKG로 맞춰져 저장되고
     형상 불일치 오류가 없다(템플릿 PKG pkg_pop 그대로 남아 막히던 문제)."""
     fx, app, r = _imported_chit_app(tmp_path)
-    app.project_service.link_rig_recipe(["chit_25", "chit_32"], r.recipe_id, r.recipe_hash)
+    for cid in ("chit_25", "chit_32"):               # 케이스를 가져온 PKG 조합으로(시편 = pkg_imp_a 시편, 연결)
+        app.recipe_links.assign_case(cid, "imp_rear", "pkg_imp_a")
     path = fx.root / fx.recipe_path
     assert "package: pkg_pop" in path.read_text(encoding="utf-8")
     win = make_window(app)
@@ -485,12 +486,10 @@ def test_stage_plan_package_follows_linked_recipe_issue76(make_window, tmp_path)
 
 def test_stage_plan_package_conflict_warns_without_change(make_window, tmp_path):
     """Stage 케이스가 서로 다른 PKG로 확정한 레시피에 연결되면 PKG를 바꾸지 않고 경고, 컴파일은 ID 차이 글로 막는다."""
-    fx, app, r = _imported_chit_app(tmp_path)
-    svc = app.rig_recipes
-    svc.save_draft(svc.new_draft("pop_rear", "chit_standin", "pkg_pop", "compression", "rear"))
-    rp = svc.confirm("pop_rear")
-    app.project_service.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
-    app.project_service.link_rig_recipe(["chit_32"], rp.recipe_id, rp.recipe_hash)
+    fx, app, _r = _imported_chit_app(tmp_path)
+    confirm_chit_method(app, "pop_rear", packages=("pkg_pop",))
+    app.recipe_links.assign_case("chit_25", "imp_rear", "pkg_imp_a")
+    app.recipe_links.assign_case("chit_32", "pop_rear", "pkg_pop")
     win = make_window(app)
     page = win.pages["stage"]
     page.picker.choose(fx.recipe_path)
