@@ -26,6 +26,10 @@ class ErrorCode(StrEnum):
     OFFLINE_CACHE_MISS = "OFFLINE_CACHE_MISS"
     CANCELLED = "CANCELLED"
     INTERNAL = "INTERNAL"
+    # 단계 20 에이전트 도구: 동시 편집 충돌(A2), 모드·등급 정책 거부, 사람 승인 필요(A2)
+    CONFLICT = "CONFLICT"
+    POLICY_DENIED = "POLICY_DENIED"
+    NEEDS_APPROVAL = "NEEDS_APPROVAL"
 
 
 _RETRYABLE = frozenset({ErrorCode.LICENSE_UNAVAILABLE, ErrorCode.SOLVER_TIMEOUT})

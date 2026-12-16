@@ -34,6 +34,15 @@ FORBIDDEN = {
         "PySide6",
     ),
     "infrastructure": ("ap_pkg_matfit.ui", "ap_pkg_matfit.plugins", "PySide6"),
+    # 단계 20 에이전트 도구: application·domain만(App은 진입점이 조립해 넘긴다)
+    "agent": (
+        "ap_pkg_matfit.infrastructure",
+        "ap_pkg_matfit.plugins",
+        "ap_pkg_matfit.ui",
+        "PySide6",
+        "sqlite3",
+        "subprocess",
+    ),
 }
 
 
@@ -66,3 +75,10 @@ def test_layer_imports_respect_dependency_rules():
                 if any(name == b or name.startswith(b + ".") for b in banned):
                     violations.append(f"{py.relative_to(PKG)} -> {name}")
     assert not violations, "\n".join(violations)
+
+
+def test_agent_layer_rule_is_checked():
+    """agent 패키지가 실제로 검사 대상이다(빈 폴더를 검사해 통과하는 일이 없게)."""
+    files = sorted((PKG / "agent").rglob("*.py"))
+    assert any(f.name == "registry.py" for f in files) and any(f.parent.name == "tools" for f in files)
+    assert "ap_pkg_matfit.infrastructure" in FORBIDDEN["agent"] and "PySide6" in FORBIDDEN["agent"]

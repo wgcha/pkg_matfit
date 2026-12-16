@@ -335,6 +335,12 @@ class ProjectService:
         U.require_unit_system(m.unit_system)
         return m
 
+    def manifest_hash(self) -> str:
+        """`project.json` 정규 JSON SHA-256(`content_hash`, 단계 20 에이전트 도구가 변경 감지에 쓴다). 없으면 NOT_FOUND."""
+        if not self._files.exists(PROJECT_FILE):
+            raise MatfitError(ErrorCode.NOT_FOUND, "project.json 없음")
+        return content_hash(self._files.read_json(PROJECT_FILE))
+
     # -------------------------------------------------------------- 레시피
 
     def save_recipe(self, rel: str, text: str) -> ArtifactRef:

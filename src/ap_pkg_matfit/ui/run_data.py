@@ -7,15 +7,16 @@ from __future__ import annotations
 import csv
 import io
 import json
-import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 
-from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries, onset_shift_s, pulse_incomplete
-from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시험이 이 이름들을 run_data에서 import한다
+    AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
+    candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
+)
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files
 
@@ -41,11 +42,7 @@ def _read_csv(p: Path) -> list[dict[str, str]]:
         return []
 
 
-def _f(v: object) -> float:
-    try:
-        return float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return float("nan")
+_f = as_float
 
 
 # ---------------------------------------------------------------- 계획·데모 판별
@@ -260,29 +257,7 @@ class PipelineTracker:
 
 
 # ---------------------------------------------------------------- 후보·수렴
-
-@dataclass
-class Candidate:
-    candidate_id: str
-    loss: float
-    params: dict[str, float]
-    job_ids: tuple[str, ...]
-    status: str
-
-
-def plan_stage(plan: Mapping[str, Any] | None, stage_id: str) -> dict[str, Any] | None:
-    return next((s for s in (plan or {}).get("stages", []) if s.get("stage_id") == stage_id), None)
-
-
-def _candidates(items: Sequence[Mapping[str, Any]], stage_id: str) -> list[Candidate]:
-    out = []
-    for c in items:
-        if c.get("stage_id", stage_id) != stage_id:
-            continue
-        vals = (c.get("parameters") or {}).get("values") or []
-        out.append(Candidate(str(c.get("candidate_id")), _f(c.get("loss")), {str(k): _f(v) for k, v in vals},
-                             tuple(c.get("job_ids") or ()), str(c.get("status", ""))))
-    return sorted(out, key=lambda c: c.candidate_id)
+# 후보 파싱·단계 현황·best-so-far·경계 비율은 domain/run_view.py(순수 규칙, 에이전트 결과 요약과 공유)에 있다.
 
 
 def stage_candidates(root: Path, run_id: str, stage: Mapping[str, Any]) -> list[Candidate]:
@@ -290,162 +265,26 @@ def stage_candidates(root: Path, run_id: str, stage: Mapping[str, Any]) -> list[
     return stage_live(root, run_id, stage).cands
 
 
-@dataclass
-class StageLive:
-    """실행 중 단계 현황: 반영된 후보(`cands`), 지금 평가 중인 후보(`pending`, 아직 loss 없음),
-    최적화기의 현재 탐색 상자(`box`: 키 → (하한, 상한), 적응형 탐색만), 쓴 평가 수·예산."""
-    cands: list[Candidate] = field(default_factory=list)
-    pending: list[Candidate] = field(default_factory=list)
-    box: dict[str, tuple[float, float]] = field(default_factory=dict)
-    used: int = 0
-    budget: int = 0
-
-
-def _box_of(state: Any) -> dict[str, tuple[float, float]]:
-    """최적화기 스냅샷의 현재 탐색 상자(adaptive_lhs `box_lower`·`box_upper`). 없으면 빈 dict."""
-    try:
-        p = json.loads(state["payload_json"]) if isinstance(state, dict) else None
-        keys = (p.get("space") or {}).get("keys") or []
-        lo, hi = p["box_lower"], p["box_upper"]
-        return {str(k): (float(a), float(b)) for k, a, b in zip(keys, lo, hi)}
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return {}
+def _checkpoints(rd: Path) -> Iterator[Any]:
+    """실행 폴더 체크포인트(최신 것부터, 필요한 만큼만 읽는다). 읽지 못한 파일은 None."""
+    cps = rd / "checkpoints"
+    if not cps.is_dir():
+        return
+    for p in sorted(cps.glob("*.json"), reverse=True):
+        yield _read_json(p)
 
 
 def stage_live(root: Path, run_id: str, stage: Mapping[str, Any]) -> StageLive:
     """단계 현황. 완료 단계는 evaluations.json. 진행 중이면 최신 체크포인트의 그 단계 커서(Wave 체크포인트의
     `cursors`, 없으면 최상위 필드)에서 반영된 후보·제안됐지만 아직 반영 안 된 후보(평가 중)·탐색 상자를 읽는다.
-    한 라운드 안에서 먼저 끝난 잡의 곡선은 평가 중 후보의 job_ids로 찾는다(`job_curve`)."""
+    한 라운드 안에서 먼저 끝난 잡의 곡선은 평가 중 후보의 job_ids로 찾는다(`job_curve`). 규칙은 `stage_live_from`."""
     rd = _files.run_path(root, run_id)
     sid = str(stage.get("stage_id"))
-    mx = _f(stage.get("max_evaluations"))
-    budget = int(mx) if math.isfinite(mx) else 0
     ev = _read_json(rd.joinpath(*str(stage.get("result_dir", "")).split("/")) / "evaluations.json")
-    if isinstance(ev, list):
-        cands = _candidates(ev, sid)
-        return StageLive(cands, [], {}, len(cands), budget)
-    cps = rd / "checkpoints"
-    if not cps.is_dir():
-        return StageLive(budget=budget)
-    for p in sorted(cps.glob("*.json"), reverse=True):
-        cp = _read_json(p)
-        if not isinstance(cp, dict):
-            continue
-        cursors = [c for c in cp.get("cursors") or [] if isinstance(c, dict)]
-        cur = next((c for c in cursors if c.get("stage_id") == sid), None)
-        if cur is None and cp.get("stage_id") == sid:
-            cur = cp                                     # 예전 체크포인트(커서 없음): 최상위 필드
-        if cur is None:
-            if cursors:                                  # 최신 Wave에 없고 결과도 없음 = 아직 시작 전
-                return StageLive(budget=budget)
-            continue
-        cands = _candidates(cur.get("evaluations") or [], sid)
-        told = {c.candidate_id for c in cands}
-        batch = [c for c in _candidates(cur.get("batch") or [], sid) if c.candidate_id not in told]
-        # 라운드 안에서 케이스가 다 끝난 후보: 파이프라인이 후보마다 live/<stage>.json에 남긴 평가(표시용)
-        live = _read_json(rd / "live" / f"{sid}.json")
-        ids = {c.candidate_id for c in batch}
-        done = [c for c in _candidates(live if isinstance(live, list) else [], sid) if c.candidate_id in ids]
-        cands = sorted(cands + done, key=lambda c: c.candidate_id)
-        finished = {c.candidate_id for c in done}
-        pending = [Candidate(c.candidate_id, float("nan"), c.params, _pending_jobs(sid, c.candidate_id, stage),
-                             "running") for c in batch if c.candidate_id not in finished]
-        used = int(_f(cur.get("budget_used"))) if math.isfinite(_f(cur.get("budget_used"))) else len(told)
-        return StageLive(cands, pending, _box_of(cur.get("optimizer_state")), used + len(done), budget)
-    return StageLive(budget=budget)
-
-
-def _pending_jobs(stage_id: str, candidate_id: str, stage: Mapping[str, Any]) -> tuple[str, ...]:
-    """평가 중 후보의 잡 id(실행 폴더 jobs/ 아래 이름): `<stage>.<candidate>.<case>`(파이프라인 `_requests`와 같음)."""
-    return tuple(f"{stage_id}.{candidate_id}.{c.get('case_id')}" for c in stage.get("cases") or []
-                 if isinstance(c, Mapping) and c.get("case_id"))
-
-
-def best_of(cands: Sequence[Candidate]) -> Candidate | None:
-    ok = [c for c in cands if np.isfinite(c.loss)]
-    return min(ok, key=lambda c: (c.loss, c.candidate_id)) if ok else None
-
-
-def best_so_far(losses: Sequence[float]) -> list[float]:
-    out, cur = [], float("inf")
-    for v in losses:
-        if np.isfinite(v):
-            cur = min(cur, v)
-        out.append(cur if np.isfinite(cur) else float("nan"))
-    return out
-
-
-@dataclass
-class ParamRow:
-    key: str
-    value: float
-    unit: str
-    lower: float | None
-    upper: float | None
-    box: tuple[float, float] | None = None          # 최적화기의 현재 탐색 상자(적응형 탐색, 실행 중)
-    pending: tuple[float, ...] = ()                 # 지금 평가 중인 후보들의 값
-    evaluating: bool = False                        # value가 최적값이 아니라 평가 중 후보 값(아직 반영된 후보 없음)
-
-    def frac(self, v: float) -> float | None:
-        if self.lower is None or self.upper is None or not self.upper > self.lower or not math.isfinite(v):
-            return None
-        return (v - self.lower) / (self.upper - self.lower)
-
-    @property
-    def fraction(self) -> float | None:
-        return self.frac(self.value)
-
-    @property
-    def at_bound(self) -> bool:
-        """탐색 범위의 1% 이내로 경계에 붙었는가(평가 중 값은 판정하지 않음)."""
-        f = self.fraction
-        return not self.evaluating and f is not None and (f <= 0.01 or f >= 0.99)
-
-
-def param_rows(stage: Mapping[str, Any] | None, best: Candidate | None,
-               explored: Sequence[Candidate] = (), *, box: Mapping[str, tuple[float, float]] | None = None,
-               pending: Sequence[Candidate] = ()) -> list[ParamRow]:
-    """범위 = 계획 탐색 범위 ∪ 현재 탐색 상자 ∪ 실제로 평가한 점·평가 중인 점(적응형 탐색이 상자를 옮기면 계획 범위
-    밖도 탐색한다, stage15). 반영된 후보가 아직 없으면 평가 중 첫 후보의 값을 보여 준다(`evaluating`)."""
-    shown = best if best is not None else (pending[0] if pending else None)
-    if shown is None:
-        return []
-    s = (stage or {}).get("search") or {}
-    keys = list(s.get("keys") or [])
-    units = list(s.get("units") or [])
-    box = box or {}
-    rows = []
-    for k in sorted(shown.params):
-        pv = tuple(c.params[k] for c in pending if k in c.params and math.isfinite(c.params[k]))
-        if k in keys:
-            i = keys.index(k)
-            lo, hi = _f(s["lower"][i]), _f(s["upper"][i])
-            b = box.get(k)
-            vals = [c.params[k] for c in (*explored, *pending) if k in c.params and math.isfinite(c.params[k])]
-            vals += [v for v in (b or ()) if math.isfinite(v)]
-            if vals and math.isfinite(lo) and math.isfinite(hi):
-                lo, hi = min(lo, *vals), max(hi, *vals)
-            rows.append(ParamRow(k, shown.params[k], str(units[i]) if i < len(units) else "", lo, hi, b, pv,
-                                 best is None))
-        else:
-            rows.append(ParamRow(k, shown.params[k], "", None, None, None, pv, best is None))
-    return rows
+    return stage_live_from(stage, ev, _checkpoints(rd), lambda: _read_json(rd / "live" / f"{sid}.json"))
 
 
 # ---------------------------------------------------------------- 곡선
-
-@dataclass
-class Observation:
-    case_id: str
-    x_kind: str
-    x_unit: str
-    y_unit: str
-    x: np.ndarray
-    mean: np.ndarray
-    lo: np.ndarray
-    hi: np.ndarray
-    synthetic: bool = False
-
 
 def read_observation(root: Path, meta_rel: str) -> Observation | None:
     mp = Path(root).joinpath(*meta_rel.split("/"))
@@ -484,60 +323,10 @@ def job_curve(root: Path, run_id: str, job_id: str, x_kind: str = "") -> tuple[n
     if not jd.is_dir():
         return None
     for att in sorted(jd.glob("attempt-*"), reverse=True):
-        d = _read_json(att / "simulation_result.json")
-        if isinstance(d, dict) and d.get("curves"):
-            cs = [c for _, c in d["curves"]]
-            c = next((c for c in cs if c.get("x_kind") == x_kind), cs[0])
-            return np.asarray(c.get("x", []), dtype=float), np.asarray(c.get("y", []), dtype=float)
+        xy = curve_from_result(_read_json(att / "simulation_result.json"), x_kind)
+        if xy is not None:
+            return xy
     return None
-
-
-def case_of_job(job_id: str) -> str:
-    return job_id.rsplit(".", 1)[-1]
-
-
-@dataclass(frozen=True)
-class AlignedCurve:
-    """모니터 표시용 해석 F–t 곡선: 목적함수 시간 정렬을 적용한 (x, y), 당긴 양 [s](정렬 안 하면 None),
-    펄스가 끝나기 전에 해석이 끝났는지(종료 시간 부족)."""
-    xy: tuple[np.ndarray, np.ndarray]
-    shift_s: float | None = None
-    incomplete: bool = False
-
-
-def _time_curve(x: np.ndarray, y: np.ndarray) -> CurveSeries | None:
-    try:
-        return CurveSeries(np.asarray(x, dtype=float), np.asarray(y, dtype=float), AxisKind.TIME, AxisKind.FORCE,
-                           "s", "N", None)
-    except MatfitError:
-        return None
-
-
-def align_for_display(stage: Mapping[str, Any] | None, obs: "Observation | None",
-                      xy: tuple[np.ndarray, np.ndarray]) -> AlignedCurve:
-    """Stage 목적함수(계획 스냅샷)가 F–t 시작점 정렬이면 평가와 같은 규칙(`onset_shift_s`)으로 해석 곡선을 옮긴다
-    (이슈 88). F–δ·정렬 안 함·곡선 이상이면 그대로."""
-    obj = (stage or {}).get("objective") or {}
-    if not isinstance(obj, Mapping) or obj.get("curve") != "force_time":
-        return AlignedCurve(xy)
-    sim = _time_curve(*xy)
-    if sim is None:
-        return AlignedCurve(xy)
-    incomplete = pulse_incomplete(sim)
-    if obs is None or obj.get("time_align", "none") != "onset" or obs.x_kind != "time":
-        return AlignedCurve(xy, None, incomplete)
-    ob = _time_curve(obs.x, obs.mean)
-    if ob is None:
-        return AlignedCurve(xy, None, incomplete)
-    force = obj.get("onset_force_n")
-    try:
-        shift = onset_shift_s(ob, sim, "onset", float(obj.get("onset_fraction", 0.05)),
-                              float(force) if force is not None else None)
-    except (MatfitError, TypeError, ValueError):
-        shift = None
-    if shift is None:
-        return AlignedCurve(xy, None, incomplete)
-    return AlignedCurve((np.asarray(xy[0], dtype=float) - shift, xy[1]), shift, incomplete)
 
 
 def alignment_note(cid: str | None, aligned: AlignedCurve | None) -> str:

@@ -45,7 +45,9 @@ def test_parser_accepts_all_subcommands():
                  ["library", "import", "card.k", "--meta", "m.json"], ["library", "import", "--folder", "d"],
                  ["library", "import", "--from-run", "R"], ["study", "run", "s.json"], ["gui"],
                  ["--json", "--project", "p", "--profile", "x", "run", "status", "R"],
-                 ["run", "status", "R", "--json", "--project", "p"]):
+                 ["run", "status", "R", "--json", "--project", "p"], ["tools", "list"], ["tools", "schema", "run_list"],
+                 ["tools", "call", "run_status", "--args", "{}", "--mode", "assist", "--client", "c"],
+                 ["tools", "call", "run_list", "--args-file", "a.json"]):
         assert p.parse_args(argv).func
 
 
@@ -62,6 +64,8 @@ def test_exit_code_table():
     assert EXIT_CODES[ErrorCode.NOT_FOUND] == EXIT_CODES[ErrorCode.OFFLINE_CACHE_MISS] == 4
     assert EXIT_CODES[ErrorCode.INVALID_STATE] == EXIT_CODES[ErrorCode.STALE_WORKER] \
         == EXIT_CODES[ErrorCode.APPROVAL_DENIED] == 5
+    assert EXIT_CODES[ErrorCode.CONFLICT] == EXIT_CODES[ErrorCode.POLICY_DENIED] \
+        == EXIT_CODES[ErrorCode.NEEDS_APPROVAL] == 5                       # 단계 20 에이전트 도구
 
 
 def test_project_init_and_full_flow(project, capsys):
@@ -234,3 +238,53 @@ def test_python_dash_m_entry_point():
     p = subprocess.run([sys.executable, "-m", "ap_pkg_matfit", "worker", "--help"], capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=60)
     assert p.returncode == 0 and "--once" in p.stdout
+
+
+# ---------------------------------------------------------------- 단계 20: matfit tools
+
+def _tool_out(capsys, root, *argv: str) -> tuple[int, dict]:
+    capsys.readouterr()
+    code = run(root, "tools", *argv)
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 1                                          # 봉투 한 줄(항상 JSON)
+    return code, json.loads(lines[0])
+
+
+def test_tools_list_schema_and_call(project, capsys, tmp_path):
+    from ap_pkg_matfit.agent.audit import AUDIT_REL
+    from ap_pkg_matfit.agent.toolset import build_toolset
+
+    names = [s.name for s in build_toolset().specs()]
+    capsys.readouterr()
+    assert run(project.root, "--json", "tools", "list") == 0
+    rows = json.loads(capsys.readouterr().out.strip())
+    assert [r["name"] for r in rows] == names and len(rows) == 12
+    assert set(rows[0]) == {"name", "tier", "since", "title"} and {r["tier"] for r in rows} == {"R0"}
+    assert run(project.root, "tools", "list") == 0
+    assert len(capsys.readouterr().out.strip().splitlines()) == len(names)
+    assert run(project.root, "tools", "schema", "run_status") == 0
+    schema = json.loads(capsys.readouterr().out.strip())
+    assert schema["required"] == ["run_id"] and schema["additionalProperties"] is False
+    assert run(project.root, "tools", "schema", "nope_tool") == 4
+
+    code, env = _tool_out(capsys, project.root, "call", "run_list")
+    assert code == 0 and env["ok"] and env["data"]["runs"] == [] and env["seq"] == 1
+    rid = submit(project)
+    args_file = tmp_path / "args.json"
+    args_file.write_text(json.dumps({"run_id": rid}), encoding="utf-8")
+    code, env = _tool_out(capsys, project.root, "call", "run_status", "--args-file", str(args_file))
+    assert code == 0 and env["data"]["status"] == "queued"
+    code, env = _tool_out(capsys, project.root, "call", "run_status", "--args", json.dumps({"run_id": "run-none"}))
+    assert code == 4 and env["error"]["code"] == "NOT_FOUND" and env["error"]["hint"] == ["run_list"]
+    code, env = _tool_out(capsys, project.root, "call", "nope_tool")
+    assert code == 4 and env["error"]["code"] == "NOT_FOUND"
+    code, env = _tool_out(capsys, project.root, "call", "run_list", "--args", "{bad")
+    assert code == 3 and env["error"]["code"] == "INVALID_INPUT" and env["error"]["issues"][0]["path"] == "args"
+    code, env = _tool_out(capsys, project.root, "call", "run_list", "--args", '{"zz": 1}', "--mode", "operate")
+    assert code == 3 and env["error"]["issues"][0]["path"] == "zz"
+    code, env = _tool_out(capsys, project.root, "call", "result_run_digest", "--args", json.dumps({"run_id": rid}))
+    assert code == 0 and {s["status"] for s in env["data"]["stages"]} == {"not_started"}   # 대기 중: 결과 없음
+    assert run(project.root, "tools", "call", "run_list", "--mode", "root") == 2
+    recs = [json.loads(x) for x in (project.root / AUDIT_REL).read_text(encoding="utf-8").splitlines()]
+    assert len(recs) == 7 and {r["client"] for r in recs} == {"cli"}
+    assert [r["mode"] for r in recs][-2:] == ["operate", "read_only"]
