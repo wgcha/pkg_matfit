@@ -24,6 +24,7 @@
 | 18 | [stage18-material-cards.md](stage18-material-cards.md) | 재료카드 라이브러리(전역): .k 분해 가져오기·값/원본 카드 판정, PKG 재료 적용(키 값 교체), 원본 카드 덱(MID·곡선 ID 바꿈), CLI |
 | 18 B | [stage18-recipe-combos.md](stage18-recipe-combos.md) | 시험 레시피(방법)·PKG 분리, N:M 조합 확정·상태·자동 연결(D1), 마찰(D2), v1→v2 변환(D3) |
 | 19 | [stage19-virtual-verify.md](stage19-virtual-verify.md) | 가상검증 백엔드(V1): 설계안(PKG + 재료 키별 카드 바꿔 끼우기) × 케이스, 확정 조합 칸만 실행·제외 사유, 실행 모드 verify(같은 RunService·분리 worker·실패 칸만 재개), 결과 파일·조회 API |
+| 20 | [stage20-agent-tools.md](stage20-agent-tools.md) | 에이전트 도구(MCP): 도구 계층·등급·봉투·감사 로그, 결과 요약(digest·플래그), `matfit tools` CLI(A1), 쓰기 도구·정책(A2), `matfit mcp` 서버·하위 호환(A3) |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 
 ## 1. 레이어 위치와 import 규칙
