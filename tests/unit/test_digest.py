@@ -1,14 +1,18 @@
 """결과 요약 계산(domain/digest, 단계 20 §6.3): 경계 위치, 수렴, 식별성, 구간 오차, 플래그·반올림 결정성."""
 from __future__ import annotations
 
+import json
 import math
 
 import numpy as np
 import pytest
 
 from ap_pkg_matfit.domain import digest as D
+from ap_pkg_matfit.domain.hashing import to_jsonable
+from ap_pkg_matfit.domain.objectives import Evaluation, MetricResult
+from ap_pkg_matfit.domain.optimization import CandidateEvaluation, SearchSpace
 from ap_pkg_matfit.domain.prescale import STOP_NOTE, plan_shift
-from ap_pkg_matfit.domain.run_view import ParamRow
+from ap_pkg_matfit.domain.run_view import Candidate, ParamRow, doe_sample
 
 
 # ---------------------------------------------------------------- 경계 위치
@@ -79,34 +83,174 @@ def _one_key_design():
     return pts, loss
 
 
-def test_identifiability_single_influential_key_marks_others_flat():
+UNIT_BOX = {k: (0.0, 1.0) for k in ("m.a", "m.b", "m.c", "m.x", "m.y")}
+
+
+def test_identifiability_single_influential_key_marks_others_flat_est():
     pts, loss = _one_key_design()
-    r = D.identifiability(["m.c", "m.a", "m.b"], pts, loss, {k: (0.0, 1.0) for k in ("m.a", "m.b", "m.c")})
-    assert not r.insufficient and r.evaluated == 40
+    r = D.identifiability(["m.c", "m.a", "m.b"], pts, loss, UNIT_BOX, basis="lhs_all")
+    assert not r.insufficient and r.n == 40 and r.basis == "lhs_all"
     assert r.flat_keys == ("m.b", "m.c") and r.correlated == ()
     flags = D.stage_flags(ident=r)
-    assert flags == ("FLAT_KEY:m.b", "FLAT_KEY:m.c")
+    assert flags == ("FLAT_KEY_EST:m.b", "FLAT_KEY_EST:m.c")
+    assert {D.flag_name(f) for f in flags} <= set(D.FLAG_NAMES)
+    assert r.as_json() == {"basis": "lhs_all", "estimate": True, "n": 40, "insufficient": False,
+                           "flat_keys": ["m.b", "m.c"], "correlated": []}
 
 
-def test_identifiability_sum_of_two_keys_is_correlated():
+def test_identifiability_sum_of_two_keys_is_correlated_est():
     g = [i / 6 for i in range(7)]
     pts = [{"m.x": x, "m.y": y} for x in g for y in g]
     loss = [(p["m.x"] + p["m.y"] - 1.0) ** 2 for p in pts]
-    r = D.identifiability(["m.y", "m.x"], pts, loss, {"m.x": (0.0, 1.0), "m.y": (0.0, 1.0)})
+    r = D.identifiability(["m.y", "m.x"], pts, loss, UNIT_BOX, basis="initial_doe")
     assert len(r.correlated) == 1
     a, b, rv = r.correlated[0]
     assert (a, b) == ("m.x", "m.y") and abs(rv) > 0.9 and rv < 0
-    assert "CORRELATED_KEYS" in D.stage_flags(ident=r)
-    assert r.as_json()["correlated"] == [["m.x", "m.y", D.corr2(rv)]]
+    assert "CORRELATED_KEYS_EST" in D.stage_flags(ident=r) and "CORRELATED_KEYS" not in D.stage_flags(ident=r)
+    js = r.as_json()
+    assert js["correlated"] == [["m.x", "m.y", D.corr2(rv)]] and js["estimate"] is True and js["n"] == 49
 
 
 def test_identifiability_insufficient_samples():
     pts, loss = _one_key_design()
-    r = D.identifiability(["m.a", "m.b", "m.c"], pts[:8], loss[:8])       # 8 < max(8, 3 × 3)
-    assert r.insufficient and r.flat_keys == () and r.correlated == ()
+    r = D.identifiability(["m.a", "m.b", "m.c"], pts[:8], loss[:8], UNIT_BOX, basis="lhs_all")  # 8 < max(8, 3 × 3)
+    assert r.insufficient and r.n == 8 and r.flat_keys == () and r.correlated == ()
     assert D.stage_flags(ident=r) == ()
-    nan = D.identifiability(["m.a"], pts, [float("nan")] * len(pts))
-    assert nan.insufficient and nan.evaluated == 0
+    assert r.as_json()["estimate"] is True
+    nan = D.identifiability(["m.a"], pts, [float("nan")] * len(pts), UNIT_BOX, basis="lhs_all")
+    assert nan.insufficient and nan.n == 0
+
+
+def test_identifiability_normalised_by_doe_box_in_sampling_coordinates():
+    """정규화 구간 = 표본을 뽑은 상자(표본 범위·계획 범위가 아님). log 눈금 키는 log10 좌표에서 나눈다."""
+    pts, loss = _one_key_design()
+    wide = {**UNIT_BOX, "m.b": (-1.0, 2.0)}                    # b 상위 폭 0.8 → 0.8/3 < 0.6: 평평하다고 보지 않음
+    assert D.identifiability(["m.a", "m.b", "m.c"], pts, loss, wide, basis="lhs_all").flat_keys == ("m.c",)
+    logged = [{**p, "m.b": 10.0 ** (3.0 * p["m.b"])} for p in pts]           # b를 [1, 1000] log 균등으로
+    box = {**UNIT_BOX, "m.b": (1.0, 1000.0)}
+    lin = D.identifiability(["m.a", "m.b", "m.c"], logged, loss, box, basis="lhs_all")
+    log = D.identifiability(["m.a", "m.b", "m.c"], logged, loss, box, basis="lhs_all", log_keys={"m.b"})
+    assert lin.flat_keys == ("m.c",) and log.flat_keys == ("m.b", "m.c")     # 선형 폭 0.5 < 0.6, log 폭 0.8
+
+
+def _cands(rows):
+    return [Candidate(f"c{i + 1:04d}", float(loss), dict(p), (), "evaluated") for i, (p, loss) in enumerate(rows)]
+
+
+def _state(opt) -> dict:
+    s = opt.snapshot()
+    return {"optimizer_ref": s.optimizer_ref, "seed": s.seed, "payload_json": s.payload_json}
+
+
+SPACE = SearchSpace(("m.a", "m.b"), (0.0, 0.0), (1.0, 1.0), ("", ""), initial=(0.5, 0.5))
+
+
+def _loss_a(p) -> float:
+    return (p.get("m.a") - 0.3) ** 2                                         # a만 영향
+
+
+def _run_adaptive(factory, budget: int = 40):
+    opt = factory.create(SPACE, 11, budget, "s1")
+    rows = []
+    while batch := opt.ask(5):
+        evs = [CandidateEvaluation(c.candidate_id, "s1", c.parameters, (), (), "evaluated", _loss_a(c.parameters))
+               for c in batch]
+        opt.tell(evs)
+        rows += [(c.parameters.as_dict(), e.loss) for c, e in zip(batch, evs)]
+    return opt, rows
+
+
+def test_adaptive_first_doe_round_only_and_contraction_independent():
+    """적응형 탐색의 뒤 라운드(최적점 주변으로 좁힌 상자)는 식별성 계산에 들어가지 않는다: 첫 DOE 묶음이 같으면
+    뒤 라운드 후보를 바꿔도 결과가 같다. 첫 라운드 첫 표본(초기값 점)도 뺀다."""
+    from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhs2Factory
+
+    opt, rows = _run_adaptive(AdaptiveLhs2Factory())
+    stage = {"stage_id": "s1", "optimizer_ref": "adaptive_lhs@2", "search": to_jsonable(SPACE)}
+    sample = doe_sample(stage, _state(opt))
+    n1 = opt._rounds[0]                                                      # 20(예산 40 → 20/10/10)
+    assert sample.basis == "initial_doe" and sample.box == {"m.a": (0.0, 1.0), "m.b": (0.0, 1.0)}
+    assert [c.candidate_id for c in _cands(rows) if sample.has(c.candidate_id)] == [
+        f"c{i + 1:04d}" for i in range(1, n1)]
+    base = D.sample_identifiability(["m.a", "m.b"], _cands(rows), sample)
+    assert (base.basis, base.n, base.insufficient) == ("initial_doe", n1 - 1, False)
+    assert base.as_json()["estimate"] is True
+    # 뒤 라운드를 최적점 근처의 강하게 상관된 좁은 묶음으로 바꾸거나 더해도 그대로
+    late = [({"m.a": 0.3 + 0.001 * k, "m.b": 0.5 + 0.001 * k}, 1e-9 * k) for k in range(len(rows) - n1 + 15)]
+    changed = _cands(rows[:n1] + late)
+    assert D.sample_identifiability(["m.a", "m.b"], changed, sample) == base
+    everything = D.identifiability(["m.a", "m.b"], [c.params for c in changed], [c.loss for c in changed],
+                                   sample.box, basis="lhs_all")
+    assert everything.correlated and not base.correlated                     # 전체 후보로 보면 수축이 상관으로 보인다
+
+
+def _stiffness_ce(c, truth):
+    """재중심용 평가: 시험 강성 1, 해석 강성 = (Π x/t)^(1/2), loss = |log10 강성비|."""
+    sim = math.sqrt(math.prod(c.parameters.get(k) / t for k, t in zip(("a.static_e", "b.static_e"), truth)))
+    rel = (sim - 1.0) * 100.0
+    ev = Evaluation("c1", (MetricResult("stiffness", "N/mm", 1.0, sim, rel, "pass" if abs(rel) < 5 else "fail"),),
+                    None, None, "evaluated", abs(math.log10(sim)))
+    return CandidateEvaluation(c.candidate_id, c.stage_id, c.parameters, (), (ev,), "evaluated", ev.loss)
+
+
+def test_adaptive3_doe_starts_after_recentering_probes():
+    """adaptive_lhs@3: 재중심 평가(초기점·확인)는 DOE 앞이라 빠지고, 상자는 재중심 뒤 DOE 시작 상자(round_boxes[0],
+    log 눈금 키는 log 좌표). 재중심 중이면 빈 표본. 재중심이 없으면 첫 라운드 첫 표본(초기값 점)을 뺀다."""
+    from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhs3Factory
+
+    keys = ("a.static_e", "b.static_e")
+    space = SearchSpace(keys, (5.0e3, 1.0e4), (2.0e4, 4.0e4), ("MPa", "MPa"), (1e2, 1e2), (5e5, 5e5),
+                        (1.0e4, 2.0e4), (True, True), ("auto", "auto"), ("modulus", "modulus"))
+    stage = {"stage_id": "s1", "optimizer_ref": "adaptive_lhs@3", "search": to_jsonable(space)}
+    truth = (2.5e4, 5.0e4)                                                   # 초기값의 2.5배(시작 상자 밖)
+    opt = AdaptiveLhs3Factory().create(space, 7, 20, "s1")
+    batch = opt.ask(4)
+    assert [c.candidate_id for c in batch] == ["c0001"]                     # 초기점만 먼저(phase probe)
+    probing = doe_sample(stage, _state(opt))
+    rows = []
+    while batch:
+        evs = [_stiffness_ce(c, truth) for c in batch]
+        opt.tell(evs)
+        rows += [(c.parameters.as_dict(), e.loss) for c, e in zip(batch, evs)]
+        batch = opt.ask(4)
+    r = D.sample_identifiability(list(keys), _cands(rows), probing)          # DOE 전 스냅샷 → 빈 표본
+    assert (r.basis, r.n, r.insufficient) == ("initial_doe", 0, True)
+    p = json.loads(opt.snapshot().payload_json)
+    n_probe, n1 = len(p["probes"]), p["rounds"][0]
+    assert n_probe == 2 and p["starts"][0] == n_probe                       # 초기점 + 확인 1회 뒤 DOE
+    sample = doe_sample(stage, _state(opt))
+    assert (sample.basis, sample.start, sample.stop, sample.skip) == ("initial_doe", 2, 2 + n1, frozenset())
+    lo, hi = p["round_boxes"][0]
+    assert sample.box == {k: (a, b) for k, a, b in zip(keys, lo, hi)} != {k: (a, b) for k, a, b in zip(
+        keys, space.lower, space.upper)}
+    assert sample.log_keys == set(keys)
+    picked = [c for c in _cands(rows) if sample.has(c.candidate_id)]
+    assert [c.candidate_id for c in picked] == [f"c{i + 1:04d}" for i in range(2, 2 + n1)]
+    assert all(sample.box[k][0] <= c.params[k] <= sample.box[k][1] for c in picked for k in keys)
+    assert D.sample_identifiability(list(keys), _cands(rows), sample).n == n1
+
+    plain, _rows = _run_adaptive(AdaptiveLhs3Factory(), budget=24)          # 재중심 없음: 초기점 = 첫 라운드 c0001
+    s0 = doe_sample({"optimizer_ref": "adaptive_lhs@3", "search": to_jsonable(SPACE)}, _state(plain))
+    assert (s0.start, s0.stop, s0.skip, s0.log_keys) == (0, 12, frozenset({0}), frozenset())
+
+
+def test_lhs_search_all_and_unknown_optimizer():
+    pts, loss = _one_key_design()
+    rows = list(zip(pts, loss))
+    search = {"keys": ["m.a", "m.b", "m.c"], "lower": [0.0, 0.0, 0.0], "upper": [1.0, 1.0, 1.0],
+              "units": ["", "", ""]}
+    lhs = doe_sample({"optimizer_ref": "lhs_search@1", "search": search}, None)
+    assert lhs.basis == "lhs_all" and lhs.box == {k: (0.0, 1.0) for k in ("m.a", "m.b", "m.c")}
+    r = D.sample_identifiability(["m.a", "m.b", "m.c"], _cands(rows), lhs)
+    assert (r.basis, r.n, r.flat_keys) == ("lhs_all", 40, ("m.b", "m.c"))
+    for stage, state in (({"optimizer_ref": "grid@1", "search": search}, None),          # 지원하지 않는 최적화기
+                         ({"optimizer_ref": "adaptive_lhs@3", "search": search}, None),  # 스냅샷 없음(예전·손상)
+                         ({"optimizer_ref": "adaptive_lhs@2", "search": search},
+                          {"optimizer_ref": "adaptive_lhs@2", "seed": 1, "payload_json": "{}"})):
+        u = D.sample_identifiability(["m.a", "m.b", "m.c"], _cands(rows), doe_sample(stage, state))
+        assert u.as_json() == {"basis": "unknown", "estimate": True, "n": 0, "insufficient": True,
+                               "flat_keys": [], "correlated": []}
+        assert D.stage_flags(ident=u) == ()
 
 
 # ---------------------------------------------------------------- 구간 오차

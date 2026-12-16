@@ -134,11 +134,33 @@ def test_stage_digest_best_matches_stage_result(done):
         assert p["lo"] < p["hi"] and 0.0 <= p["pos"] <= 1.0 and isinstance(p["at_bound"], bool)
         assert (f"AT_BOUND:{p['key']}" in data["flags"]) is p["at_bound"]
     assert data["flags"] == sorted(data["flags"])
+    evs = json.loads((fx.root / "runs" / clean / "results/stage1/evaluations.json").read_bytes())
+    n_eval = sum(1 for e in evs if isinstance(e.get("loss"), (int, float)))
+    assert data["identifiability"] == {"basis": "lhs_all", "estimate": True, "n": n_eval,   # 고정 상자 LHS 전부
+                                       "insufficient": n_eval < 8, "flat_keys": [], "correlated": []}
     run = _ok(_ctx(app), "result_run_digest", {"run_id": clean})["data"]
     row = next(s for s in run["stages"] if s["stage_id"] == "static_fit")
     assert row["best_loss"] == data["best"]["loss"] and row["flags"] == data["flags"]
     val = next(s for s in run["stages"] if s["stage_id"] not in ("static_fit", "impact_fit"))
     assert "NOT_CONVERGED" not in val["flags"]                       # 검증 행은 수렴 판정 대상이 아니다
+
+
+def test_adaptive_identifiability_uses_first_doe_round_only(tmp_path):
+    """adaptive_lhs: 식별성 표본 = 시작 상자의 첫 DOE 라운드(초기값 점 c0001 제외), 뒤(수축) 라운드는 뺀다."""
+    from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import split_budget
+
+    fx = make_project(tmp_path, n_cases=1, budgets=(20, 3), optimizer="adaptive_lhs@3")
+    app = fx.app()
+    run_id = submit_and_run(app, fx.recipe_path)
+    data = _ok(_ctx(app), "result_stage_digest", {"run_id": run_id, "stage_id": "static_fit"})["data"]
+    ident = data["identifiability"]
+    first = split_budget(20)[0]                     # 고정 범위(재중심 없음): 첫 라운드 10개 = c0001(초기값 점)~c0010
+    assert (ident["basis"], ident["estimate"], ident["n"], ident["insufficient"]) == (
+        "initial_doe", True, first - 1, False)
+    assert data["budget"]["used"] > first           # 뒤 라운드 후보가 있어도 표본에 들어가지 않는다
+    assert {f.split(":")[0] for f in data["flags"]} & {"FLAT_KEY", "CORRELATED_KEYS"} == set()
+    nxt = _ok(_ctx(app), "result_stage_digest", {"run_id": run_id, "stage_id": "impact_fit"})["data"]
+    assert nxt["identifiability"]["basis"] == "initial_doe" and nxt["identifiability"]["insufficient"] is True
 
 
 def test_case_digest_curve_and_compare(done):

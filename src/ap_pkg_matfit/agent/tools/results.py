@@ -16,7 +16,8 @@ _FLAGS_HELP = (
     "AT_BOUND:<키> 최선값이 탐색 범위 1% 안 경계, SEARCH_STOPPED 초기점 지표비가 커서 탐색 멈춤(입력 확인), "
     "CURVE_TRUNCATED:<케이스> 해석 곡선이 관측보다 짧음, POST_PEAK_MISMATCH:<케이스> 피크 뒤 곡선 불일치, "
     "FAILURE_MISMATCH:<케이스>, METRIC_NOT_EVALUATED:<케이스>, TIME_SHIFT_LARGE:<케이스>, "
-    "JOB_FAILURES:<코드>=<n>, FLAT_KEY:<키> loss에 영향이 거의 없는 키, CORRELATED_KEYS 서로 맞바뀌는 키 쌍, "
+    "JOB_FAILURES:<코드>=<n>, FLAT_KEY_EST:<키> loss에 영향이 거의 없어 보이는 키, CORRELATED_KEYS_EST 서로 맞바뀌어 "
+    "보이는 키 쌍(둘 다 첫 DOE 표본으로 본 추정), "
     "RANK_INVERSIONS=<n> 검증 순위 역전, LOCK_PENDING 사람의 Lock 확정 대기.")
 
 
@@ -68,8 +69,9 @@ RESULT_STAGE_DIGEST = ToolSpec(
     description=(
         "단계: 6. 결과·리포트(진행 중이면 5). Stage 하나의 판독 요약: 게이트 결과·사유, 예산, 최선 후보(loss, 파라미터마다 "
         "값·마지막 탐색 상자 lo/hi·위치 pos 0~1·at_bound), 케이스(loss 큰 순 6개: R²·지표 오차 %·판정·파손 일치·시간 "
-        "정렬·피크 앞뒤 NRMSE), 수렴(best-so-far 8점·마지막 20% 개선율·plateau), 식별성(평평한 키·상관 키, 표본 부족이면 "
-        "insufficient), 마지막 탐색 범위 기록, flags. 숫자는 유효숫자 4자리(비율 3, 상관 2). " + _FLAGS_HELP))
+        "정렬·피크 앞뒤 NRMSE), 수렴(best-so-far 8점·마지막 20% 개선율·plateau), 식별성 추정(estimate: true; 공간을 고르게 채운 표본 basis — "
+        "lhs_all 고정 상자 LHS 전부·initial_doe 적응형 탐색의 첫 DOE 라운드·unknown 그 밖의 최적화기, 표본 수 n, "
+        "평평한 키·상관 키, 표본 부족이면 insufficient), 마지막 탐색 범위 기록, flags. 숫자는 유효숫자 4자리(비율 3, 상관 2). " + _FLAGS_HELP))
 
 RESULT_CASE_DIGEST = ToolSpec(
     name="result_case_digest", title="케이스 결과 요약", tier=Tier.R0, since=SINCE, handler=_case_digest,

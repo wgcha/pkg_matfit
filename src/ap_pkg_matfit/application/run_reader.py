@@ -15,7 +15,8 @@ import numpy as np
 from ap_pkg_matfit.domain import digest as D
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.run_view import (
-    Observation, StageLive, align_for_display, best_of, curve_from_result, last_box, plan_stage, stage_live_from,
+    Observation, StageLive, align_for_display, best_of, curve_from_result, doe_sample, last_box,
+    last_optimizer_state, plan_stage, stage_live_from,
 )
 
 from ._snapshot import run_dir, run_mode
@@ -368,8 +369,8 @@ class RunReader:
         conv = ident = None
         if sd.kind != "validate":
             conv = D.convergence([c.loss for c in sd.live.cands], thr)
-            ident = D.identifiability(sorted(sd.plan_bounds), [c.params for c in sd.live.cands],
-                                      [c.loss for c in sd.live.cands], sd.plan_bounds, thr)
+            sample = doe_sample(stage, last_optimizer_state(sd.sid, ckpts))
+            ident = D.sample_identifiability(sorted(sd.plan_bounds), sd.live.cands, sample, thr)
         shift = facts.last_shift.get(sd.sid)
         inversions = sum(int(r.get("inversions") or 0) for r in (sd.rank or {}).get("rank_summaries") or []
                          if isinstance(r, Mapping))

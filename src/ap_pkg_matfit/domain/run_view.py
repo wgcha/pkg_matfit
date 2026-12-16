@@ -1,5 +1,5 @@
 """실행 폴더 산출물의 순수 판독 규칙(디스크 IO 없음): 후보 파싱, 탐색 상자, 진행 중 단계 현황, best-so-far,
-경계 비율, 해석 곡선 선택·표시 정렬.
+경계 비율, 식별성 표본(첫 DOE), 해석 곡선 선택·표시 정렬.
 
 화면(`ui/run_data.py`, Path로 읽음)과 에이전트 결과 요약(`application/run_reader.py`, `ProjectFiles` 포트로 읽음)이
 같은 규칙을 쓰도록 파일에서 읽은 값(JSON dict·list)만 받는다(단계 20 §1·§6.2). `ui/run_data.py`는 이 이름들을 다시
@@ -16,6 +16,7 @@ import numpy as np
 
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries, onset_shift_s, pulse_incomplete
 from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.optimization import SearchSpace
 
 AT_BOUND_FRACTION = 0.01        # 탐색 범위의 1% 이내 = 경계에 붙음(화면 배지·에이전트 요약 AT_BOUND 공통)
 
@@ -134,17 +135,111 @@ def stage_live_from(stage: Mapping[str, Any], evaluations: Any, checkpoints: Ite
     return StageLive(budget=budget)
 
 
-def last_box(stage_id: str, checkpoints: Iterable[Any]) -> dict[str, tuple[float, float]]:
-    """그 단계의 마지막 탐색 상자: 최신 체크포인트부터 그 단계 커서에 optimizer_state가 있는 첫 값의 상자(완료 단계도).
-    적응형 탐색이 아니면(스냅샷에 상자 없음) 빈 dict — 그 자리에서 멈춰 나머지 체크포인트를 읽지 않는다."""
+def last_optimizer_state(stage_id: str, checkpoints: Iterable[Any]) -> dict[str, Any] | None:
+    """그 단계의 마지막 최적화기 스냅샷(JSON dict): 최신 체크포인트부터 그 단계 커서에 optimizer_state가 있는 첫 값
+    (완료 단계도). 없으면 None."""
     for cp in checkpoints:
         if not isinstance(cp, dict):
             continue
         cur, _ = _cursor_of(cp, stage_id)
         state = None if cur is None else cur.get("optimizer_state")
         if isinstance(state, dict):
-            return box_of(state)
-    return {}
+            return state
+    return None
+
+
+def last_box(stage_id: str, checkpoints: Iterable[Any]) -> dict[str, tuple[float, float]]:
+    """그 단계의 마지막 탐색 상자: `last_optimizer_state`의 상자. 적응형 탐색이 아니면(스냅샷에 상자 없음) 빈 dict —
+    그 자리에서 멈춰 나머지 체크포인트를 읽지 않는다."""
+    state = last_optimizer_state(stage_id, checkpoints)
+    return {} if state is None else box_of(state)
+
+
+# ---------------------------------------------------------------- 식별성 표본(첫 DOE)
+
+BASIS_LHS_ALL = "lhs_all"            # lhs_search@*: 고정 상자 LHS 후보 전부
+BASIS_INITIAL_DOE = "initial_doe"    # adaptive_lhs@*: 시작 상자의 첫 DOE 라운드
+BASIS_UNKNOWN = "unknown"            # 그 밖의 최적화기·판독 불가(표본 부족으로 본다)
+
+
+@dataclass(frozen=True)
+class DoeSample:
+    """식별성 표본(단계 20 §6.3): 후보 index(`c0001` → 0) 구간 [start, stop)에서 `skip`을 뺀 것(stop None = 끝까지,
+    `basis` unknown이면 없음). `box` = 표본을 뽑은 상자(키 → (하한, 상한)), `log_keys` = 그 상자를 log10 좌표로 나눠
+    뽑은 키(정규화도 그 좌표에서)."""
+    basis: str
+    box: dict[str, tuple[float, float]] = field(default_factory=dict)
+    log_keys: frozenset[str] = frozenset()
+    start: int = 0
+    stop: int | None = None
+    skip: frozenset[int] = frozenset()
+
+    def has(self, candidate_id: str) -> bool:
+        if self.basis == BASIS_UNKNOWN:
+            return False
+        i = candidate_index(candidate_id)
+        return i is not None and i >= self.start and (self.stop is None or i < self.stop) and i not in self.skip
+
+
+def candidate_index(candidate_id: str) -> int | None:
+    """최적화기 후보 ID(`c0001`, index + 1)의 index. 형식이 다르면 None."""
+    s = str(candidate_id)
+    return int(s[1:]) - 1 if len(s) > 1 and s[0] == "c" and s[1:].isdigit() and int(s[1:]) > 0 else None
+
+
+def _space_box(space: Mapping[str, Any], lower: Sequence[Any], upper: Sequence[Any],
+               log: Sequence[bool]) -> tuple[dict[str, tuple[float, float]], frozenset[str]]:
+    keys = [str(k) for k in space.get("keys") or []]
+    if not keys or not (len(lower) == len(upper) == len(keys)):
+        raise ValueError("상자 차원 오류")
+    box = {k: (float(a), float(b)) for k, a, b in zip(keys, lower, upper)}
+    return box, frozenset(k for k, lg in zip(keys, log) if lg)
+
+
+def _log_mask(space: Mapping[str, Any], legacy: bool) -> tuple[bool, ...]:
+    """최적화기의 log 눈금 규칙(`SearchSpace.log_mask`). `legacy`(lhs_search@1): log_scale이 없으면 모두 선형."""
+    sp = SearchSpace.from_jsonable(dict(space))
+    if legacy and not sp.log_scale:
+        return (False,) * len(sp.keys)
+    return sp.log_mask()
+
+
+def doe_sample(stage: Mapping[str, Any] | None, state: Any) -> DoeSample:
+    """식별성 표본 규칙(단계 20 §6.3·§8.1). 공간을 고르게 채운 표본만 쓴다(적응형 탐색의 수축 라운드는 뺀다).
+    - `lhs_search@*`: 평가된 후보 전부, 상자 = 계획 탐색 범위(`stage.search`).
+    - `adaptive_lhs@*`: 최적화기 스냅샷(`state`, 체크포인트 커서의 optimizer_state)의 첫 라운드 —
+      index [s, s + rounds[0])(s = starts[0], @1·@2는 0). 상자 = round_boxes[0](@3, 재중심 뒤 DOE 시작 상자) 또는
+      공간 lower·upper(@1·@2). 첫 라운드 첫 표본이 초기값 점(`starts[0] == 0`이고 공간에 initial)이면 뺀다. @3 재중심
+      평가(초기점·확인)는 starts[0] 앞이라 빠진다. 재중심 중(phase probe)·재중심에서 멈춤(stopped)이면 빈 표본.
+    - 그 밖의 최적화기, 스냅샷이 없거나 읽지 못함 → unknown(표본 없음)."""
+    st = stage or {}
+    ref = str(st.get("optimizer_ref") or "")
+    try:
+        if ref.startswith("lhs_search@"):
+            space = st.get("search") or {}
+            box, logs = _space_box(space, space.get("lower") or [], space.get("upper") or [],
+                                   _log_mask(space, legacy=True))
+            return DoeSample(BASIS_LHS_ALL, box, logs)
+        if ref.startswith("adaptive_lhs@") and isinstance(state, dict):
+            p = json.loads(state["payload_json"])
+            space = p["space"]
+            log = _log_mask(space, legacy=False)
+            rounds = [int(n) for n in p["rounds"]]
+            if "starts" in p:                                    # @3
+                lo, hi = p["round_boxes"][0]
+                box, logs = _space_box(space, lo, hi, log)
+                start = int(p["starts"][0])
+                if p.get("phase", "doe") != "doe":               # 재중심 중이거나 멈춤: DOE 전
+                    return DoeSample(BASIS_INITIAL_DOE, box, logs, start, start)
+            else:                                                # @1·@2
+                box, logs = _space_box(space, space["lower"], space["upper"], log)
+                start = 0
+            seeded = start == 0 and len(space.get("initial") or ()) == len(box)
+            return DoeSample(BASIS_INITIAL_DOE, box, logs, start, start + rounds[0],
+                             frozenset({0}) if seeded else frozenset())
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        pass
+    return DoeSample(BASIS_UNKNOWN)
 
 
 def best_of(cands: Sequence[Candidate]) -> Candidate | None:

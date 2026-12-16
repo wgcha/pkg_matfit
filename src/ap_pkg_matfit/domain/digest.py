@@ -1,7 +1,7 @@
 """결과 요약(digest) 계산 — 단계 20 §6.3. 순수 계산(NumPy), 디스크 IO 없음.
 
-에이전트 읽기 도구(`result_*`)가 쓰는 판정: 경계 위치, 수렴(best-so-far 줄이기·마지막 20% 개선·정체), 식별성(평평한
-키·상관 키), 피크 앞·뒤 구간 오차, 고정 어휘 플래그, 유효숫자 반올림. 같은 입력이면 같은 출력(정렬·고정 순서)이다.
+에이전트 읽기 도구(`result_*`)가 쓰는 판정: 경계 위치, 수렴(best-so-far 줄이기·마지막 20% 개선·정체), 식별성 추정
+(첫 DOE 표본의 평평한 키·상관 키), 피크 앞·뒤 구간 오차, 고정 어휘 플래그, 유효숫자 반올림. 같은 입력이면 같은 출력(정렬·고정 순서)이다.
 파일 판독·조립은 `application/run_reader.py`.
 """
 from __future__ import annotations
@@ -13,7 +13,9 @@ from typing import Iterable, Mapping, Sequence
 import numpy as np
 
 from ap_pkg_matfit.domain.prescale import STOP_NOTE
-from ap_pkg_matfit.domain.run_view import AT_BOUND_FRACTION, best_so_far, bound_fraction, near_bound
+from ap_pkg_matfit.domain.run_view import (
+    AT_BOUND_FRACTION, BASIS_UNKNOWN, Candidate, DoeSample, best_so_far, bound_fraction, near_bound,
+)
 
 # 잡 실패 분류(이벤트 JOB_FAILED detail 첫 토큰). 이 밖은 OTHER.
 JOB_FAILURE_CODES: tuple[str, ...] = ("LICENSE_UNAVAILABLE", "SOLVER_TIMEOUT", "NUMERICAL_FAILURE", "OUTPUT_MISSING")
@@ -22,8 +24,8 @@ OTHER_FAILURE = "OTHER"
 # 플래그 어휘(접두어). 값이 붙는 것은 `<이름>:<대상>` 또는 `<이름>=<수>`.
 FLAG_NAMES: tuple[str, ...] = (
     "PLATEAU", "NOT_CONVERGED", "AT_BOUND", "SEARCH_STOPPED", "CURVE_TRUNCATED", "POST_PEAK_MISMATCH",
-    "FAILURE_MISMATCH", "METRIC_NOT_EVALUATED", "TIME_SHIFT_LARGE", "JOB_FAILURES", "FLAT_KEY", "CORRELATED_KEYS",
-    "RANK_INVERSIONS", "LOCK_PENDING",
+    "FAILURE_MISMATCH", "METRIC_NOT_EVALUATED", "TIME_SHIFT_LARGE", "JOB_FAILURES", "FLAT_KEY_EST",
+    "CORRELATED_KEYS_EST", "RANK_INVERSIONS", "LOCK_PENDING",
 )
 
 
@@ -35,13 +37,13 @@ class DigestThresholds:
     plateau_min_n: int = 10                # plateau 판정 최소 평가 수
     tail_fraction: float = 0.8             # gain 비교 시점 ⌈0.8n⌉
     convergence_points: int = 8            # best_loss 줄인 점 수(첫 점·끝 점 포함)
-    ident_min: int = 8                     # 식별성: n_eval < max(8, 3 × 키 수)면 표본 부족
+    ident_min: int = 8                     # 식별성: 표본 n < max(8, 3 × 키 수)면 표본 부족
     ident_per_key: int = 3
     flat_rho: float = 0.1                  # |Spearman ρ(키, loss)| < 0.1
-    flat_span: float = 0.6                 # 그리고 상위 후보의 키 폭(정규화) > 0.6
+    flat_span: float = 0.6                 # 그리고 표본 상위 후보의 키 폭(DOE 상자로 정규화) > 0.6
     top_fraction: float = 0.2              # 상위 20%(최소 5개)
     top_min: int = 5
-    corr_r: float = 0.9                    # 상위 후보에서 |Pearson r| > 0.9
+    corr_r: float = 0.9                    # 표본 상위 후보에서 |Pearson r| > 0.9
     max_pairs: int = 8                     # correlated 쌍 상한(|r| 큰 순)
     segment_min_points: int = 5            # 구간 점이 이보다 적으면 그 값 null
     post_peak_floor: float = 0.1           # POST_PEAK_MISMATCH: post > max(0.1, 2 × pre)
@@ -194,41 +196,50 @@ def spearman(a: Sequence[float] | np.ndarray, b: Sequence[float] | np.ndarray) -
 
 @dataclass(frozen=True, slots=True)
 class Identifiability:
-    evaluated: int
+    """식별성 추정(§6.3): 공간을 고르게 채운 표본(`basis`: lhs_all·initial_doe·unknown)의 평평한 키·상관 키.
+    적응형 탐색의 수축 라운드를 뺀 표본으로 본 추정값이라 출력에 `estimate: true`를 항상 둔다. `n` = 표본 수."""
+    basis: str
+    n: int
     insufficient: bool
     flat_keys: tuple[str, ...] = ()
     correlated: tuple[tuple[str, str, float], ...] = ()
 
     def as_json(self) -> dict[str, object]:
-        return {"evaluated": self.evaluated, "insufficient": self.insufficient, "flat_keys": list(self.flat_keys),
-                "correlated": [[a, b, corr2(r)] for a, b, r in self.correlated]}
+        return {"basis": self.basis, "estimate": True, "n": self.n, "insufficient": self.insufficient,
+                "flat_keys": list(self.flat_keys), "correlated": [[a, b, corr2(r)] for a, b, r in self.correlated]}
 
 
 def identifiability(keys: Sequence[str], points: Sequence[Mapping[str, float]], losses: Sequence[float],
-                    ranges: Mapping[str, tuple[float, float]] | None = None,
-                    thr: DigestThresholds = DigestThresholds()) -> Identifiability:
-    """평가된 후보(유한 loss, 모든 키 값 있음)로 식별성을 본다. `n_eval < max(ident_min, ident_per_key × 키 수)`면
-    표본 부족(목록 비움). 키 값은 [lo, hi]로 정규화한다 — 범위 = `ranges`(계획 탐색 범위) ∪ 평가한 값(적응형 탐색이
-    범위 밖을 탐색해도 0~1, 화면 `param_rows`와 같은 규칙).
-    - 평평한 키: 전체 후보 |Spearman ρ(키, loss)| < flat_rho 그리고 loss 상위 top_fraction(최소 top_min) 후보의
+                    box: Mapping[str, tuple[float, float]] | None = None, *, basis: str,
+                    log_keys: Iterable[str] = (), thr: DigestThresholds = DigestThresholds()) -> Identifiability:
+    """식별성 표본(유한 loss, 모든 키 값 있음; 표본 고르기는 `sample_identifiability`)으로 식별성을 추정한다.
+    `basis`가 unknown이거나 `n < max(ident_min, ident_per_key × 키 수)`면 표본 부족(목록 비움). 키 값은 표본을 뽑은
+    상자 `box`(DOE 상자)로 0~1 정규화한다 — `log_keys`는 log10 좌표에서(표본을 뽑은 좌표). 상자가 없는 키는 표본 범위.
+    - 평평한 키: 표본 전체 |Spearman ρ(키, loss)| < flat_rho 그리고 표본 loss 상위 top_fraction(최소 top_min)의
       키 폭(max − min) > flat_span.
-    - 상관 키: 상위 후보에서 두 키의 |Pearson r| > corr_r. (키 a, 키 b, r) — 키 이름 정렬, 쌍 정렬, 최대 max_pairs쌍
-      (|r| 큰 순으로 고른 뒤 쌍 순서로)."""
+    - 상관 키: 표본 상위 후보에서 두 키의 |Pearson r| > corr_r. (키 a, 키 b, r) — 키 이름 정렬, 쌍 정렬, 최대
+      max_pairs쌍(|r| 큰 순으로 고른 뒤 쌍 순서로)."""
+    if basis == BASIS_UNKNOWN:
+        return Identifiability(basis, 0, True)
     ks = sorted(dict.fromkeys(keys))
+    logs = set(log_keys)
     rows = [(p, float(l)) for p, l in zip(points, losses)
             if _finite(l) and all(k in p and _finite(p[k]) for k in ks)]
     n = len(rows)
     if not ks or n < max(thr.ident_min, thr.ident_per_key * len(ks)):
-        return Identifiability(n, True)
+        return Identifiability(basis, n, True)
     x = np.array([[float(p[k]) for k in ks] for p, _ in rows], dtype=float)
     loss = np.array([l for _, l in rows], dtype=float)
     z = np.zeros_like(x)
     for j, k in enumerate(ks):
-        lo, hi = (ranges or {}).get(k, (float("nan"), float("nan")))
-        lo = min(float(x[:, j].min()), lo) if _finite(lo) else float(x[:, j].min())
-        hi = max(float(x[:, j].max()), hi) if _finite(hi) else float(x[:, j].max())
+        a = x[:, j]
+        lo, hi = (box or {}).get(k, (float("nan"), float("nan")))
+        if not (_finite(lo) and _finite(hi)):
+            lo, hi = float(a.min()), float(a.max())
+        if k in logs and lo > 0 and bool((a > 0).all()):
+            a, lo, hi = np.log10(a), math.log10(lo), math.log10(hi)
         if hi > lo:
-            z[:, j] = (x[:, j] - lo) / (hi - lo)
+            z[:, j] = (a - lo) / (hi - lo)
     m = min(n, max(thr.top_min, math.ceil(round(thr.top_fraction * n, 9))))
     top = z[np.argsort(loss, kind="stable")[:m]]
     flat = []
@@ -246,7 +257,16 @@ def identifiability(keys: Sequence[str], points: Sequence[Mapping[str, float]], 
     if len(pairs) > thr.max_pairs:
         keep = sorted(pairs, key=lambda t: (-abs(t[2]), t[0], t[1]))[: thr.max_pairs]
         pairs = sorted(keep, key=lambda t: (t[0], t[1]))
-    return Identifiability(n, False, tuple(flat), tuple(pairs))
+    return Identifiability(basis, n, False, tuple(flat), tuple(pairs))
+
+
+def sample_identifiability(keys: Sequence[str], cands: Sequence[Candidate], sample: DoeSample,
+                           thr: DigestThresholds = DigestThresholds()) -> Identifiability:
+    """후보 중 식별성 표본(`run_view.doe_sample`: lhs_search 전부·adaptive_lhs 첫 DOE 라운드)만 골라 `identifiability`.
+    적응형 탐색의 뒤 라운드(수축·재중심 상자) 후보는 결과에 영향을 주지 않는다."""
+    picked = [c for c in cands if sample.has(c.candidate_id)]
+    return identifiability(keys, [c.params for c in picked], [c.loss for c in picked], sample.box,
+                           basis=sample.basis, log_keys=sample.log_keys, thr=thr)
 
 
 # ---------------------------------------------------------------- 곡선 구간 오차
@@ -383,8 +403,8 @@ def stage_flags(*, conv: Convergence | None = None, completed: bool = False, bud
                 ident: Identifiability | None = None, rank_inversions: int = 0,
                 lock_pending: bool = False) -> tuple[str, ...]:
     """Stage 플래그(정렬된 고정 어휘). PLATEAU = 정체, NOT_CONVERGED = 완료 ∧ 예산 다 씀 ∧ ¬정체, AT_BOUND:<키>,
-    SEARCH_STOPPED, 케이스 플래그, JOB_FAILURES:<코드>=<n>, FLAT_KEY:<키>, CORRELATED_KEYS, RANK_INVERSIONS=<n>,
-    LOCK_PENDING."""
+    SEARCH_STOPPED, 케이스 플래그, JOB_FAILURES:<코드>=<n>, FLAT_KEY_EST:<키>, CORRELATED_KEYS_EST(식별성 추정),
+    RANK_INVERSIONS=<n>, LOCK_PENDING."""
     out: set[str] = set()
     plateau = conv is not None and conv.plateau
     if plateau:
@@ -400,9 +420,9 @@ def stage_flags(*, conv: Convergence | None = None, completed: bool = False, bud
         if n > 0:
             out.add(f"JOB_FAILURES:{code}={int(n)}")
     if ident is not None and not ident.insufficient:
-        out.update(f"FLAT_KEY:{k}" for k in ident.flat_keys)
+        out.update(f"FLAT_KEY_EST:{k}" for k in ident.flat_keys)
         if ident.correlated:
-            out.add("CORRELATED_KEYS")
+            out.add("CORRELATED_KEYS_EST")
     if rank_inversions > 0:
         out.add(f"RANK_INVERSIONS={int(rank_inversions)}")
     if lock_pending:
