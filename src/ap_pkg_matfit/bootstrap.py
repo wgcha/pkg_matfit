@@ -221,7 +221,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                       default_profile=profile, launcher=launcher, project_root=str(root), links=links)
     # 시험 레시피 삭제 거절: 끝나지 않은 실행의 동결 계획이 그 확정 스냅샷을 쓰면(worker가 실행 중에 읽는다)
     rig_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(RIG_LINK.plan_field), rid))
-    bend_recipes = BendRecipeService(files, registry, runs, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
+    bend_recipes = BendRecipeService(files, registry, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
     links.attach(BEND_LINK.kind, bend_recipes)
     projects.attach_method_friction(bend_recipes.follow_case_friction)   # 조건 케이스 마찰 → 방법(단계 18 D2, E 전까지)
     approvals = ApprovalService(files, store, registry, catalog, clock)
@@ -280,7 +280,7 @@ def build_v2_check(root: Path, library_root: Path | None = None) -> V2Check:
     rig_recipes = RigRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
     projects.attach_chit(rigs, rig_recipes, STANDIN_RIG)
     links = RecipeLinkService(files, registry, projects, {RIG_LINK.kind: rig_recipes})
-    bend = BendRecipeService(files, registry, None, projects, catalog)  # type: ignore[arg-type] - D3a: runs 없음
+    bend = BendRecipeService(files, registry, projects, catalog)
     links.attach(BEND_LINK.kind, bend)
     return V2Check(projects, links, bend, rig_recipes)
 

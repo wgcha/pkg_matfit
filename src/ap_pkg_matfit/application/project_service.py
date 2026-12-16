@@ -825,18 +825,6 @@ class ProjectService:
         self.last_end_time_kept = tuple(kept)
         return self.load()
 
-    def link_rig_recipe(self, case_ids: Sequence[str], recipe_id: str,
-                        recipe_hash: str | None = None) -> ProjectManifest:
-        """확정 시험(CHIT) 레시피를 chit 케이스에 고정한다(`link_recipe("rig", …)`): 방향을 레시피 side로 맞추고
-        데이터가 있으면 종료 시간을 다시 계산한다. chit 아닌 케이스 → INVALID_INPUT."""
-        return self.link_recipe("rig", case_ids, recipe_id, recipe_hash)
-
-    def link_bend_recipe(self, case_ids: Sequence[str], recipe_id: str | None,
-                         recipe_hash: str | None = None) -> ProjectManifest:
-        """확정 굽힘 시험 레시피를 bending.* 케이스에 고정한다(`link_recipe("bend", …)`, 단계 13).
-        recipe_id None이면 연결을 푼다. 굽힘 아닌 케이스 → INVALID_INPUT."""
-        return self.link_recipe("bend", case_ids, recipe_id, recipe_hash)
-
     # -------------------------------------------------------------- CHIT 서비스 연결(bootstrap이 붙인다)
 
     def attach_chit(self, rigs: object, recipes: object, standin_rig: Path | None) -> None:

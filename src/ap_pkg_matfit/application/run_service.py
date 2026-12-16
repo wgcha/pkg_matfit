@@ -183,7 +183,7 @@ class RunService:
         return RunId(run_id)
 
     def _block_v1(self, run_id: RunId | str) -> None:
-        """v1에서 변환한 실행(`legacy_v1/migration.json` runs_v1)은 보기만 된다(단계 18 D3 §4.8) → INVALID_STATE."""
+        """v1에서 변환한 실행(변환 기록 `migration.json`의 runs_v1)은 보기만 된다(단계 18 D3 §4.8) → INVALID_STATE."""
         record = self._migration.get()
         if record is not None and str(run_id) in record.runs_v1:
             raise MatfitError(ErrorCode.INVALID_STATE, V1_RUN_MESSAGE)
