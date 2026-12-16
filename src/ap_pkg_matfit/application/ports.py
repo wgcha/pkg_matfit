@@ -312,6 +312,13 @@ class ProjectFiles(Protocol):     # 프로젝트 루트 기준 상대 경로만 
         ...
 
 
+class LineAppender(Protocol):
+    """추가 전용 한 줄 기록(감사 로그 jsonl 등, 단계 20). 프로젝트 루트 기준 상대 POSIX 경로만 받는다.
+    한 줄(줄바꿈 없음, UTF-8 ≤ 16 KiB)을 끝에 붙이고 디스크에 내린다(flush + fsync). 규칙 위반은 INVALID_INPUT."""
+
+    def append_line(self, rel: str, line: str) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ValidationProfile:
     """독립 검증(순위 비교) 프로필: 비교 지표와 우열 방향·동률 허용차."""

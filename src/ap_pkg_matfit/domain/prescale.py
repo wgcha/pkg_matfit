@@ -41,6 +41,7 @@ METRIC_KO: Mapping[str, str] = {"stiffness": "강성", "max_load": "최대하중
 STEP_MAX_RATIO = 4.0        # 단계당 이동 한도(배)
 MAX_STEPS = 2               # 재중심 단계 수 한도
 STOP_RATIO = 5.0            # 초기점 지표비가 이 배수를 넘으면 멈춤(입력 확인)
+STOP_NOTE = "범위 이동 멈춤"  # 멈춤 판정 진행 기록(SEARCH_SHIFTED detail)의 머리말 — 에이전트 요약 SEARCH_STOPPED 표지
 CONFLICT_RATIO = 1.2        # 반대 부호 판정에서 무시하는 작은 이동(배)
 ACCEPT_RHO = 0.5
 REVERT_RHO = 0.25
@@ -157,7 +158,7 @@ def plan_shift(keys: Sequence[str], kinds: Sequence[str], logs: Sequence[bool], 
     if check_stop:
         why = stop_reason(errors, movable_kinds)
         if why:
-            return ShiftPlan("stop", tuple(lo), tuple(hi), tuple(p), (0.0,) * d, {}, (f"범위 이동 멈춤: {why}",))
+            return ShiftPlan("stop", tuple(lo), tuple(hi), tuple(p), (0.0,) * d, {}, (f"{STOP_NOTE}: {why}",))
     c = 0.5 * (lo + hi)
     w = hi - lo
     move_kinds: set[str] = set()
