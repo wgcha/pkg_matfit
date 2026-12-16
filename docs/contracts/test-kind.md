@@ -65,7 +65,8 @@
 3단계 케이스 연결 → 확정 뒤 조건이 바뀌면 재확정 안내 → 컴파일러가 연결·해시 검사 → (스냅샷이 모델을 정하면)
 평가·S9·발행이 스냅샷으로 형상을 다시 만든다. `TestKind.recipe_link`가 등록부 `RECIPE_LINKS`의 어댑터를 고르고,
 컴파일러·`ModelBuilder`·파이프라인 카드 컨텍스트·발행·설계안 비교(S9)·`ProjectService.link_recipe`·종료 시간 간극·
-3번 레시피 상태 열·4번 고르기 창 ⚠·새 케이스 기본 방향·자동 연결은 시험 ID 분기 없이 어댑터를 부른다.
+3번 레시피 상태 열·4번 고르기 창 ⚠는 시험 ID 분기 없이 어댑터를 부른다. 새 케이스의 방향·연결은 조건(방법)에서
+온다(`case_for_condition`·`assign_case`·`autolink_new_case`, stage18-recipe-combos).
 
 | 멤버 | 뜻(기본값) |
 | --- | --- |
@@ -81,25 +82,17 @@
 | `build_model`, `card_context`, `preview_scene` | 스냅샷으로 형상·메쉬 조립, 재료 카드 MID 기저, 모델 미리보기 장면 |
 | `initial_gap`, `for_package` | 종료 시간 공식의 초기 간극(None = 지그 표준), S9 설계안별 패키지 스냅샷 파생 |
 | `package_of(snapshot)` | 스냅샷이 쓴 패키지 ID(기본 `snapshot.package_id`, 시험기 `snapshot.package.package_id`) — 4번 계획 PKG 맞춤 |
-| `new_case_orientation`, `autolink_new_case` | 3번 새 케이스 기본 방향, 확정본이 하나면 바로 연결 |
-| `snapshot_file`, `summary` | 2단계 확정 목록 한 줄: 확정 시각을 읽을 스냅샷 파일(None = '-'), 조건 글(기본 "n개", 굽힘 "2개(전면·후면)", 시험기 "압축 · 후면") |
 
-확정 대상(두 시험 같은 규칙, `link_targets(link, cases, recipe_id, candidates)` → `LinkTarget(case_id, current, default,
-note)`): 후보는 그 레시피가 적용되는 케이스(굽힘 = 레시피 조건 케이스, 시험기 = 같은 방향 케이스 — 화면이 넘긴다) 중
-어댑터가 다루는 케이스다(굽힘 레시피 조건 = 미리보기 대상 + 조건이 바뀐 연결 케이스 중 같은 레시피 ID에 연결된 케이스 —
-다른 레시피에 연결된 케이스는 그 레시피를 다시 확정할 때 들어간다). 기본 체크 = 미연결이거나 같은 레시피 ID의
-확정본(옛 해시)에 연결된 케이스, 다른 레시피에 연결된 케이스는 체크하지 않은 채 보인다(체크하면 옮김). 확정하면 체크한 케이스만 연결한다
-(`ProjectService.link_recipe`: 종료 시간 직접 입력 유지, 시험기는 `RigRecipeService.link_confirmed`가 다른 방향 케이스를
-INVALID_INPUT으로 거절 — 방향을 몰래 바꾸지 않는다, `last_unmatched` 안내 유지). 확정 목록 행은
-`confirmed_rows(link, files, service, cases)` → `ConfirmedRow(recipe_id, recipe_hash, latest, snapshot_file, summary,
-cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
+확정은 조합 단위다(단계 18 D·E, `RecipeLinkService.confirm_combos(kind, method_id, package_ids)`): 방법 × PKG
+조합마다 스냅샷을 만들고, 그 조건 케이스를 새 해시로 옮긴다. 조합 확정본이 아닌 스냅샷(`method_id` 없음 = v1 확정본)은
+로더가 INVALID_STATE로 거절한다(stage18d3 §1.2). v1 프로젝트는 변환(stage18d3)으로만 연다.
 
-시험 레시피 삭제(시험기 `RigRecipeService.delete(recipe_id)`, 2단계 [조건 삭제]): 미확정 초안은 바로, 확정본은 그 레시피
-(어느 해시든)에 연결된 케이스가 없을 때만 지운다 — 있으면 INVALID_INPUT, 사유에 연결 케이스 목록. 끝나지 않았거나
-이어서 실행할 수 있는(재시도 가능 오류로 실패) 실행의 동결 계획(`RunPlan.rig_recipes`)이 그 레시피의 확정 스냅샷을 쓰면
+시험 레시피 삭제(시험기 `RigRecipeService.delete_method(method_id)`, 2단계 [조건 삭제]): 그 방법의 조합에 연결됐거나
+그 조건을 쓰는 케이스가 있으면 INVALID_INPUT, 사유에 케이스 목록. 끝나지 않았거나
+이어서 실행할 수 있는(재시도 가능 오류로 실패) 실행의 동결 계획(`RunPlan.rig_recipes`)이 그 조합 확정본을 쓰면
 지우지 않는다 — worker가 실행 중에 스냅샷 파일을 읽기 때문(INVALID_INPUT, 사유에 실행 id 목록,
 `RunService.runs_using_snapshot(plan_field, recipe_id)`, bootstrap이 `RigRecipeService.attach_run_usage`로 붙인다). 지우는 것은
-`test_recipes/<id>/` 폴더 하나와 목록(`index.json`)의 그 ID뿐이고, `ProjectFiles.remove_dir(rel, within)`가 실제 경로가
+방법 폴더 `test_recipes/<method_id>/`와 목록(`index.json`)의 그 ID뿐이고(조합 확정본 폴더는 그대로), `ProjectFiles.remove_dir(rel, within)`가 실제 경로가
 `within` 바로 아래의 같은 이름 폴더인지(링크·Windows 연결 지점·`..` 거부, 링크 판별을 놓쳐도 실제 경로로 다시 확인)
 확인한 뒤에만 지운다. 거절 사유에는 내부 저장 경로 대신 레시피 ID(@해시)를 쓰고, [조건 삭제] 확인창은 그 레시피
 폴더의 다른 파일도 함께 지워진다고 알린다.
@@ -108,8 +101,8 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 `RecipeLinkService`에 붙인다: `"rig"` → `RigRecipeService`, `"bend"` → `BendRecipeService`). 화면은
 `App.recipe_links`(`RecipeLinkService`)만 부른다. 방법·조합 화면(단계 18 E, 굽힘·CHIT, 3·4단계)은 `combo_table`·
 `confirm_combos`·`save_method`·`set_applies_to`·`case_for_condition`·`assign_case`·`autolink_new_case`·`case_combo`·
-`case_status`·`stale_cases`·`plan_package`를 쓴다. `confirmed_rows`·`link_targets`는 조합 API가 없는 예전 지그 시험 화면
-(`JigTestPanel` + `recipe_confirm.py`)만 쓴다(D3가 함께 정리, 가드 `tests/unit/test_ui_no_legacy_api.py`).
+`case_status`·`stale_cases`·`plan_package`를 쓴다. 옛 확정 목록 API(`confirmed_rows`·`link_targets`)와
+`recipe_confirm.py`는 D3b에서 지웠다(가드 `tests/unit/test_ui_no_legacy_api.py`·`tests/unit/test_no_v1_paths.py`).
 
 계획 PKG(이슈 76): 시험 레시피는 2단계에서 고른 PKG(예: 가져온 모델)로 확정되고, 계획(`project_inputs.package`)은 PKG
 하나를 쓴다. `plan_package(env, case_ids)` → `PlanPackage(package_id, cases)`: 케이스에 연결된 확정 스냅샷의 PKG ID별
@@ -120,7 +113,7 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 막는다(같은 ID의 형상 변경은 예전처럼 재확정 안내). 조합 확정본(단계 18, `method_id` 있음)은 이 안내를 연결 검사가 아니라
 조합 검사(`check_combo_compile`)가 한 번만 낸다(stage18-recipe-combos §컴파일러).
 기본 어댑터: `bend_recipes.BEND_LINK`(모델은 manifest 조건, 스냅샷은 고정·검증), `rig_recipes.RIG_LINK`(모델 = 스냅샷).
-`RigRecipeService.stale_cases`·`BendRecipeService.stale`·`link_rig_recipe`·`link_bend_recipe`는 어댑터를 부르는 얇은 층이다.
+재확정 대상은 `RecipeLinkService.stale(kind)`·`stale_cases(kind)`가 어댑터 `stale`을 불러 모은다.
 
 새 시험이 레시피 연결을 쓰려면:
 
@@ -128,11 +121,18 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
    (스냅샷이 모델을 정하면 `builds_model`·`plan_field`·`build_model`·`card_context`도). `RECIPE_LINKS.register`.
 2. 설명서 `TestKind.recipe_link`에 그 `kind`. 확정 서비스가 있으면 bootstrap에서 `links.attach(kind, 서비스)`.
 3. 여기까지로 3번 상태 열·4번 ⚠·컴파일 검사·`link_recipe`가 따라온다
-   (`tests/ui/test_recipe_link_ui.py`가 가짜 `probe` 연결로 확인). 공용 지그 시험이면 2단계 확정 화면([시험 레시피 확정]·
-   확정 목록·재확정 안내)도 공통 확정 패널(`RecipeConfirmPanel`)이 확정 서비스를 불러 만든다(§6).
+   (`tests/ui/test_recipe_link_ui.py`가 가짜 `probe` 연결로 확인). 2단계 확정 화면은 조합 API(방법 저장·
+   `combo_status`·`confirm_combo`)를 가진 확정 서비스만 만든다(아래 조합 API 없는 지그 시험 규칙).
 
-제약: 케이스 저장 칸은 종류마다 그대로다(디스크 스키마 불변, 예전 프로젝트·계획 해시 불변:
-`tests/integration/test_recipe_link_parity.py`가 템플릿 3종의 `plan_hash`·재확정·상태 글을 공통화 전 값과 비교).
+조합 API 없는 지그 시험(stage18d3 §5.3, 예: 시험용 장력 종류): `JigTestPanel`은 지그·치수 편집, 케이스별 하중,
+[미리보기](model_only)만 한다. 하위 탭은 "지그·치수"·"케이스별 하중" 둘이고 확정 목록은 없다. [시험 레시피 확정]·
+레시피 콤보·새 ID 칸은 꺼지고 툴팁 `jig_panel.CONFIRM_OFF`("이 시험(<label>)은 시험 레시피 조합(방법·PKG)을 지원하지
+않아 확정할 수 없습니다 — 지그·하중 편집과 [미리보기]만 됩니다")를 단다. 단계 표시줄 ③은 "확정 없음"
+(`jig_panel.NO_CONFIRM_STEP`)이다. 이 종류에 확정이 필요해지면 방법·조합 확정 서비스를 붙여 `combo_capable` 종류로
+올린다(가짜 조합 소스나 옛 확정 경로를 붙이지 않는다).
+
+제약: 케이스 저장 칸은 종류마다 그대로다(디스크 스키마 불변). 공통화 전 값과의 parity 테스트는 옛 API와 함께
+지웠다(D3b) — v1 → v2 변환 골든(stage18d3 §7)이 대신한다.
 `builds_model` 연결의 `plan_field`는 `RunPlan`에 있는 칸이어야 한다(새 칸은 `OMIT_DEFAULT`로 예전 해시 유지).
 
 후속(이 단계 범위 밖): `bend_recipe_*`·`test_recipe_*`를 공통 칸(예: `recipe_link: {kind, id, hash}`)으로 합치기 —
@@ -141,7 +141,7 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 ## 6. 2단계 패널 틀(TestPanelFrame)
 
 위치: `src/ap_pkg_matfit/ui/pages/test_panel.py`. 2. 모델의 시험 탭 패널은 모두 이 틀을 이어 받는다(3점굽힘 =
-`jig_panel.JigTestPanel`, 소형충격 = `chit_panel.ChitPanel`). 시험마다 다른 프로그램처럼 보이지 않게 모양·순서·글은 틀이
+`method_panel.MethodTestPanel`, 소형충격 = `chit_panel.ChitPanel`, 조합 API 없는 공용 지그 시험 = `jig_panel.JigTestPanel`). 시험마다 다른 프로그램처럼 보이지 않게 모양·순서·글은 틀이
 정하고, 시험은 칸 내용과 [미리보기]·[시험 레시피 확정] 뒤의 흐름만 채운다.
 
 틀이 정하는 것:
@@ -159,9 +159,6 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
   삭제 확인 `ask`(예/아니오, 기본 아니오), 숫자 칸 폭 `FIELD_WIDTH`, 단위는 묶음 제목 "[mm]", 하중 탭
   `load_tab_widgets`(`CaseLoadTable` + [하중 저장]). 영문 용어는 한국어 뒤 괄호(예: 스팬(span), 야코비안(Jacobian)),
   방향 값은 전면/후면으로(`SIDE_NAMES`). 화면 안내에 내부 저장 경로(`test_recipes/…` 등)를 쓰지 않는다.
-- (예전 레시피 화면만: 조합 API 없는 지그 시험) 확정 목록 탭 `recipe_confirm.RecipeConfirmList`: 열 `CONFIRM_COLUMNS` = 시험 레시피 / 해시 / 확정 시각 /
-  조건 / 연결 케이스(조건 글 = 어댑터 `summary`) + "이번 확정으로 연결될 케이스" 체크 목록(§5 확정 대상 규칙; 같은
-  레시피 ID를 고른 동안은 사용자 체크 유지). [시험 레시피 확정]은 체크한 케이스만 연결한다.
 - 위치 조건 탭 버튼 줄: [조건 추가]·[조건 삭제](확인창 `ask("위치 조건 삭제", …)`). 소형충격의 조건 = 시험 레시피라
   삭제는 §5 삭제 규칙을 따른다.
 - 설명·지그 안내는 설명서에서: 공용 지그 패널 설명은 `placement` 시험이 있을 때만 "위치 조건"을 말하고
@@ -178,7 +175,6 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 | `loads` | 케이스별 하중 | `CaseLoadTable`(조건·PKG 칸) + [하중 저장] | 같음 |
 | `applies` | 적용 PKG | `combo_tabs.AppliesTable` | 같음 |
 | `matrix` | 조합 현황 | `combo_tabs.ComboMatrix` | 같음 |
-| `confirmed` | 확정 목록 | 조합 API 없는 지그 시험(`JigTestPanel`)만: `RecipeConfirmPanel` | – |
 
 페이지와 주고받는 것(틀의 기본 구현 = 할 일 없음): `reload_project`, `packages_changed`, `package_saved() → 재확정 대상`,
 `refresh_steps`, `unsaved`, `run_panels()`; 신호 `recipe_confirmed(id, hash)`, `pkg_tab_requested`, `run_submitted(run_id)`.
@@ -189,10 +185,9 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 
 새 시험이 칸을 채우는 법:
 
-1. 공용 지그 시험(`input_panel="jig"`, 인장·압축 등): 설명서에 `jig_title`·`jig_fields`(필요하면 `placement`). 레시피
-   연결을 쓰면 `recipe_link` + 어댑터(§5) + 확정 서비스(`RecipeLinkService.attach(kind, 서비스)`; 서비스는 `list()`·
-   `confirmed(id, hash)`·`stale()`·`confirm(id, recipe_path, case_ids)`). 이것으로 새 탭에 틀 전체(단계·버튼·배지·지그·
-   하중·확정 목록·3D·검사)가 나온다 — `model_page.py` 수정 없음. 3D·검사 내용은 그 시험의 형상·메쉬·덱 작성기(§3)가
-   만든다. `tests/ui/test_test_panel.py`가 가짜 `tension.uniaxial@1` + 가짜 연결로 확인한다.
+1. 공용 지그 시험(`input_panel="jig"`, 인장·압축 등): 설명서에 `jig_title`·`jig_fields`(필요하면 `placement`). 이것으로
+   새 탭에 틀(단계·버튼·배지·지그·하중·3D·검사)이 나온다 — `model_page.py` 수정 없음. 조합 API가 없으니 확정 칸은 꺼지고
+   툴팁이 달린다(§5 조합 API 없는 지그 시험 규칙). 3D·검사 내용은 그 시험의 형상·메쉬·덱 작성기(§3)가
+   만든다. `tests/ui/test_test_panel.py`가 가짜 `tension.uniaxial@1`로 확인한다.
 2. 전용 패널이 필요하면 `TestPanelFrame`을 이어 받아 `add_tab`으로 칸을 채우고 [미리보기]·[시험 레시피 확정]에 자기 흐름을
    이은 뒤 `PANEL_FACTORIES`에 한 줄, 설명서 `input_panel`에 그 키.

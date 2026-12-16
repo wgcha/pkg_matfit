@@ -704,3 +704,16 @@ feat/recipe-split-ui 위에 PR 두 개를 쌓는다. 병합 순서는 PR 89 → 
 - 최근 목록: schema_version이 없는 project.json도 "(열 수 없음)"이다(`read_schema`가 INVALID_INPUT).
 - D3a 동안 옛 API 시험은 `make_chit_project(v1=True)`·`tests/fixtures/v1_template.py`(옛 API로 v1 템플릿 모양)를 쓴다. D3b에서 §7.9와 함께 지운다. test_chit_end_to_end·test_case_loads_ui·test_chit_panel 한 건은 v2 템플릿(`CHIT_COMBO_ID`·v1 모양 fixture)에 맞췄다.
 - §7.7 CLI `recipe-combo confirm`은 이 브랜치에 그 명령이 없어 뺐다. §7.8 test_test_panel(장력 TestKind) 재작성은 §5.3 jig_panel과 함께 D3b로 넘긴다.
+
+## 11. 구현 메모(D3b)
+- §7.1 v1 빌더는 지운 `_confirm(draft, "")` 대신 임시 방법 ID로 `_confirm`한 뒤 recipe.json에서 method_id를 빼고 sha를 다시 쓴다(§5.1 "_confirm은 "" 거절"과 §7.1 "옛 확정 바이트"를 함께 지키는 길). 골든 바이트는 그대로다.
+- `RecipeLinkService.new_case_orientation`은 조건 없는 분기만이 아니라 통째로 지웠다(남는 분기가 없다). 새 케이스 방향은 `case_for_condition`, 조건 없는 케이스는 "front"(case_loads).
+- verify_plan: 조건 없는 케이스가 조합 확정본(`<m>--<p>`)에 연결돼 있으면 그 방법으로 본다(`linked_combo` 대체 유지). 둘 다 없으면 `no_condition`.
+- `linked_combo`는 `link.load`(엄격 로더)로 읽는다. v1 모양 스냅샷이면 조합 연결이 아니다.
+- 굽힘 `combo_status`: 예상 해시가 확정 목록에 있어도 그 확정본이 조합 확정본으로 읽히지 않으면(v1 모양·변조) "재확정 필요" + 사유 "확정본을 읽을 수 없다: …"(지운 `_combo_conflict` 대신).
+- CLI `recipe-combo confirm`: 실패가 있으면 종료 코드 = 첫 실패의 `EXIT_CODES`. `--package`를 주면 방법이 없을 때 조합마다가 아니라 한 번 NOT_FOUND다.
+- test_verify_run 동결 계획 해시(chit_recipe·chit_model_only)는 v1 fixture 대신 v2 템플릿 기준으로 D3b 앞(c036b2e)에서 재고 D3b 뒤 같은지 확인해 고정했다.
+- §7.9 장력 미리보기 테스트: 가짜 종류에 플러그인이 없어 실제 실행은 컴파일에서 막힌다. 제출 요청(`model_only`, 케이스)·저장된 지그 값·오류 글을 확인한다.
+- tools/chit_sweep의 `chit_case`는 템플릿 케이스가 없어 깨져 있던 것(D3a부터)을 `case_for_condition`으로 고쳤다.
+- test_recipe_delete_targets의 옛 확정 대상(`link_targets`) 절은 조합 확정 대상 규칙 시험으로, test_stage_links의 옛 하중 포함 해시 시험은 지웠다(v1 해시 호환 경로 없음).
+- 공통 틀 `TAB_ORDER`·`TAB_LABELS`에서 "confirmed"(확정 목록) 칸을 지웠다(쓰는 패널이 없다).
