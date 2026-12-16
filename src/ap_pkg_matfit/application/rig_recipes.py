@@ -42,6 +42,7 @@ from ap_pkg_matfit.domain.tests import MetricProfile, TestSetup
 from ._codec import decode
 from .evaluations import BuiltModel, ModelBuilder, _mid_card_context, mesh_invalid
 from .ports import CardContext, ProjectFiles, RigKeywordIO, _cached_mesh_fingerprint
+from .legacy_record import MigrationCache, reconfirm_reason
 from .recipe_combos import (
     ComboStatus, check_applies_to, check_method_id, combo_cases, combo_folder_error, combo_id, condition_key,
     index_methods, index_payload, method_cases, method_changed_reason, method_folder_error, orphan_adopted_message,
@@ -445,6 +446,7 @@ class RigRecipeService:
         self._projects = projects
         self.last_unmatched: tuple[str, ...] = ()   # 마지막 연결(link_confirmed): 그 방향 확정 레시피가 없어 남은 미연결 케이스
         self._run_usage: Callable[[str], Sequence[str]] | None = None
+        self._migration = MigrationCache(files)     # v1 변환 기록(단계 18 D3, 한 번 읽기)
 
     def attach_run_usage(self, runs_using: Callable[[str], Sequence[str]]) -> None:
         """레시피 id → 그 확정 스냅샷을 쓰는 끝나지 않은(이어서 실행할 수 있는) 실행 id(삭제 거절에 쓴다)."""
@@ -869,6 +871,9 @@ class RigRecipeService:
         conflict = self._combo_conflict(rid)
         if conflict is not None:            # 예전 레시피 폴더와 겹침: 그 확정본은 조합이 아니다
             return status("미확정", conflict.message, None)
+        record = self._migration.get() if not hs else None
+        if record is not None and rid in record.combos:     # v1 변환 직후(단계 18 D3 §4.7): 확정본 없음 → 재확정 필요
+            return status("재확정 필요", reconfirm_reason(record.combos[rid]), None)
         pkg = project.package(package_id)
         if pkg is None:
             return status("재확정 필요" if hs else "미확정", f"알 수 없는 패키지: {package_id}", hs[-1] if hs else None)

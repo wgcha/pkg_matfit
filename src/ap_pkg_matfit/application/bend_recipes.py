@@ -33,6 +33,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ._codec import decode
 from .ports import ProjectFiles
+from .legacy_record import MigrationCache, reconfirm_reason
 from .recipe_combos import (
     CONDITION_SEP, ComboStatus, check_applies_to, check_condition_key, check_method_id, combo_cases,
     combo_folder_error, combo_id, condition_key, condition_method, index_methods, index_payload, method_cases,
@@ -437,6 +438,7 @@ class BendRecipeService:
         self._runs = runs
         self._projects = projects
         self._catalog = catalog         # 방법 메쉬 설정(mesh_id) 조회 — 조합 상태·확정(단계 18)
+        self._migration = MigrationCache(files)     # v1 변환 기록(단계 18 D3, 한 번 읽기)
 
     def stale(self) -> dict[str, str]:
         """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(다시 확정 필요, `BendRecipeLink.stale`)."""
@@ -637,6 +639,9 @@ class BendRecipeService:
         conflict = self._combo_conflict(rid)
         if conflict is not None:            # 예전 레시피 확정본과 겹침: 그 확정본은 조합이 아니다
             return status("미확정", conflict.message, None)
+        record = self._migration.get() if not hs else None
+        if record is not None and rid in record.combos:     # v1 변환 직후(단계 18 D3 §4.7): 확정본 없음 → 재확정 필요
+            return status("재확정 필요", reconfirm_reason(record.combos[rid]), None)
         pkg = project.package(package_id)
         try:
             if pkg is None:
