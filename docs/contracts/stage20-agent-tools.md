@@ -207,3 +207,35 @@ class ToolContext:
 - `run_wait`: 기본 대기 25 s, 상한은 서버 설정 `run_wait_max_s`(기본 50 s, 최대 300 s). 클라이언트 도구 호출 제한이 60 s 안팎인 경우가 많아서다. 끝나지 않았으면 `still_running`과 바뀐 것만 요약.
 - 스키마 변환: OpenAI **strict 모드는 쓰지 않는다**(strict는 모든 필드 필수를 요구해 선택 필드와 충돌). 서버 검증이 기준이다. 시험하는 형식 = MCP JSON Schema, Gemini 함수 선언(OpenAPI 3.0 부분집합), OpenAI 비-strict 함수. 선택 필드는 `default`로 둔다.
 - 하위 호환(사용자 요구: 기능을 더해도 연결 유지): 도구·입력 선택 필드·출력 필드·enum·플래그·오류 코드는 **추가만**. 이름 변경·삭제·필수 필드 추가·의미 변경은 `<이름>_v2` 추가 + 옛 도구 `deprecated_by`로 최소 2 마이너 유지. `TOOLSET_VERSION` semver(추가 = 마이너). CI가 `tests/fixtures/agent_toolset_snapshot.json`과 비교해 금지 변경을 잡는다.
+
+### 10.1 Gemini CLI 원클릭 연결 (사용자 요청 2026-12-16: "연결은 원클릭 배치 가능해?" → "제미나이 cli 부터")
+첫 지원 클라이언트는 Gemini CLI다. 다른 클라이언트(Claude·GPT 계열)는 같은 틀에 `--client` 값만 더한다(추가만, §10 하위 호환).
+
+**명령**
+- `matfit agent connect --client gemini --project PATH [--mode read_only|assist|operate] [--allow-shell] [--dry-run] [--json]`
+- `matfit agent disconnect --client gemini --project PATH [--json]`
+- `matfit agent connect --client gemini --project PATH --check`: 적힌 명령으로 서버를 띄워 MCP `initialize`·`tools/list`를 해 보고 도구 수를 보고한다(LLM 없음).
+- 승인용 명령은 만들지 않는다(§9). `connect`는 클라이언트 설정만 쓴다.
+
+**원클릭 배치 `connect_gemini.bat`**(저장소 루트, `install.bat` 옆)
+1. 설치된 가상환경 Python을 찾는다(없으면 install.bat 먼저 하라고 안내 후 종료).
+2. 프로젝트 폴더를 고르게 한다(폴더 선택 창, 기본 = 최근 프로젝트 첫 항목).
+3. `connect --check`까지 실행하고 결과를 한국어로 보여 준다.
+4. `gemini` 명령이 PATH에 없으면 설치 안내만 보여 준다(설치는 하지 않는다). 있으면 "Gemini CLI 열기"를 물어 그 프로젝트 폴더에서 새 창으로 연다.
+- 해제는 `disconnect_gemini.bat`(같은 흐름, `disconnect`).
+
+**쓰는 파일**: `<project>/.gemini/settings.json`(Gemini CLI 프로젝트 설정. 사용자 전역 `~/.gemini/settings.json`은 건드리지 않는다. 서버가 프로젝트 하나에 묶이므로 프로젝트 범위가 맞다)
+- 넣는 항목: `mcpServers.matfit = {"command": <현재 Python 절대 경로(콘솔 python.exe, pythonw 아님)>, "args": ["-m", "ap_pkg_matfit.cli", "mcp", "--project", <절대 경로>, "--mode", <mode>, "--client-name", "gemini-cli"], "cwd": <프로젝트 절대 경로>, "timeout": 600000, "trust": false, "description": "pkg_matfit 재료 피팅 도구"}`. 서버 이름 `matfit`(밑줄 없음: Gemini CLI가 `mcp_{서버}_{도구}`로 부르고 밑줄로 나눈다).
+- 기본으로 Gemini 내장 도구 중 **셸·파일 쓰기**(`run_shell_command`, `write_file`, `replace`; 이름은 구현 때 Gemini CLI 문서로 확인)를 `tools.exclude`에 더한다. 에이전트가 `project.json`·승인 파일을 직접 고치거나 CLI를 돌려 잠금·기대 해시·승인을 우회하는 길을 그 폴더에서 막는 기본값이다(§9 남은 한계 완화). `--allow-shell`이면 더하지 않는다. 읽기 내장 도구는 둔다.
+- `trust: false`: Gemini CLI가 도구 호출마다 확인을 묻는다(사용자가 "이 도구/서버 항상 허용"을 고를 수 있음). 서버 쪽 모드·예산이 2차 제한이다.
+- 병합 규칙: 기존 파일이 있으면 다른 키·다른 서버는 그대로 두고 위 항목만 바꾼다. 바꾸기 전에 `settings.json.bak-YYYYmmdd-HHMMSS`로 백업한다. 내용이 같으면 쓰지도 백업하지도 않는다(멱등). 기존 파일이 JSON으로 읽히지 않으면(주석 등) 아무것도 바꾸지 않고 `INVALID_INPUT`와 수동 추가용 조각을 돌려준다. 쓰기는 원자적(임시 파일 → 교체).
+- 기록: 무엇을 더했는지 `<project>/agent/connect_gemini.json`에 남긴다(서버 항목, 더한 `tools.exclude` 이름, 시각, matfit 버전). `disconnect`는 이 기록에 있는 것만 지운다(사용자가 원래 갖고 있던 exclude 항목은 남김). 기록이 없으면 `mcpServers.matfit`만 지운다.
+- `--json` 출력: `{"ok": true, "data": {"settings_path", "backup_path"|null, "changed": bool, "mode", "excluded_builtin": [...], "check": {"tools": n, "toolset_version"}|null, "next": ["gemini 실행 위치", ...]}}`. 오류는 §3 봉투.
+
+**Gemini CLI 쪽 제약(문서 확인 2026-12-16)**: 도구 FQN `mcp_matfit_<도구>`는 63자 이하여야 하므로 도구 이름은 50자 이하(시험으로 고정). 스키마의 `$schema`·`additionalProperties`는 클라이언트가 지운다(§4 부분집합과 맞음). 호출 제한 `timeout` 기본 600 s라 `run_wait` 상한(기본 50 s)보다 넉넉하다. 처음 실행하면 폴더 신뢰(folder trust)를 물을 수 있다 → 배치 안내 문구에 넣는다. 서버를 띄울 때 Gemini CLI가 `*KEY*`·`*TOKEN*` 같은 환경 변수를 지우므로 서버는 그런 변수에 기대지 않는다.
+
+**시험**: unit — 빈 폴더, 다른 서버·다른 키가 있는 파일, 기존 matfit 항목 갱신, 멱등(두 번째 실행 changed=false·백업 없음), JSON 아님 → 변경 없음, `--allow-shell`, disconnect가 기록된 것만 지움, 사용자의 원래 exclude 항목 보존, 경로에 공백·한글. integration — connect 후 settings.json의 command·args 그대로 subprocess로 띄워 MCP 클라이언트 SDK로 `tools/list`·`project_overview` 호출(stdio). 실제 Gemini CLI는 CI에 넣지 않고 사내 확인 항목으로 둔다.
+
+### 10.2 남은 확인(사내)
+- 사내 Gemini CLI가 사내 게이트웨이의 Gemini에 붙는 방식(인증·프록시). 앱 범위 밖이지만 배치 안내에 링크할 문서를 정한다.
+- 실제 Gemini CLI에서 `tools.exclude` 내장 도구 이름과 폴더 신뢰 동작 확인.
