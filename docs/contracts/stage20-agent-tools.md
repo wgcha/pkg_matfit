@@ -27,7 +27,7 @@ PR 세 개로 나눈다: **A1**(이 문서 §1~§8: 도구 계층·읽기 도구
 | `agent/`(새 패키지) | `spec.py`(Tier·Mode·ToolSpec·ToolContext·AgentSession), `registry.py`(ToolRegistry·봉투·스키마 검사·감사), `schema_rules.py`(§4 부분집합 검사), `audit.py`, `tools/status.py`·`tools/results.py`(A1 도구), `toolset.py`(`build_toolset()` 명시적 등록 목록), `__init__.py`(`TOOLSET_VERSION = "0.1.0"`) |
 | `cli.py` | `matfit tools list|schema|call`(§7) |
 
-- `test_layering.FORBIDDEN`에 `"agent": ("ap_pkg_matfit.infrastructure", "ap_pkg_matfit.plugins", "ap_pkg_matfit.ui", "PySide6", "sqlite3", "subprocess")`를 더한다. `agent`는 `application`·`domain`과 `bootstrap`(진입점 조립용, `agent/__main__`·CLI 경로에서만)을 import한다.
+- `test_layering.FORBIDDEN`에 `"agent": ("ap_pkg_matfit.infrastructure", "ap_pkg_matfit.plugins", "ap_pkg_matfit.ui", "PySide6", "sqlite3", "subprocess")`를 더한다. `agent`는 `application`·`domain`만 import한다. `bootstrap`은 진입점(cli·worker·ui.__main__, A3의 `matfit mcp`)만 import한다는 기존 규칙(`test_module_independence`)을 그대로 두어, 진입점이 `build_app`으로 조립한 App을 `ToolContext.app`(타입 `Any`)으로 넘긴다.
 - `ErrorCode`에 `CONFLICT`·`POLICY_DENIED`·`NEEDS_APPROVAL`을 더한다(A1은 `POLICY_DENIED`만 쓴다). `EXIT_CODES`: 셋 다 5. `stage6-ui-cli.md` 종료 코드 표에 같은 줄을 더한다.
 
 ## 2. 도구 정의
@@ -40,7 +40,7 @@ MODE_MAX_TIER = {Mode.READ_ONLY: Tier.R0, Mode.ASSIST: Tier.R1, Mode.OPERATE: Ti
 class ToolSpec:
     name: str                      # ^[a-z][a-z0-9_]{2,47}$, 전역 유일
     title: str                     # 한 줄 한국어(목록 표시)
-    description: str               # 모델용: 몇 단계(1~5) 도구인지, 언제 쓰는지, 결과 뜻, 주의. ≤ 1200자
+    description: str               # 모델용: 앱 어느 탭 단계(1. 환경 … 6. 결과·리포트) 도구인지, 언제 쓰는지, 결과 뜻, 주의. ≤ 1200자
     input_schema: Mapping[str, Any]  # §4 부분집합 JSON Schema
     tier: Tier
     since: str                     # 도입 toolset 버전
@@ -166,6 +166,19 @@ class ToolContext:
 | `tests/ui/*` | `ui/run_data.py` 재내보내기 후 기존 시험 그대로 통과 |
 
 완료 기준(이 컨테이너, Linux): `pytest tests/unit`·`tests/integration`·`tests/ui`에서 기존 실패(Windows 전용: test_local_library C: 경로 1, test_mock_chit 2, test_user_settings 1, test_local_process 2) 외 실패 없음.
+
+### 8.1 A1 구현 메모(계약 보완)
+구현하며 정한 세부. 위 절과 다르면 이 절을 따른다.
+- `App`에 `run_reader`·`line_appender` 외에 `clock`(`Clock`)도 노출한다(감사 로그 시각·세션 ID, CLI는 `app.clock`으로 세션을 만든다). `ProjectService.manifest_hash()` = `project.json` canonical SHA-256(`project_overview.manifest_hash`, A2 `expected_manifest_hash`와 같은 값).
+- `RunReader(files, store, thresholds)`는 `ProjectFiles`·`RunStore` 포트만 쓴다. 이벤트는 `RunStore.events`를 1000개씩 끝까지 넘겨 읽는다. 체크포인트는 `RunState.last_checkpoint.seq`부터 거꾸로 `checkpoints/{seq:06d}.json`을 필요한 만큼만 읽는다.
+- `domain/run_view.py`: `ui/run_data`에서 옮긴 이름(`Candidate`·`StageLive`·`ParamRow`·`Observation`·`AlignedCurve`·`plan_stage`·`best_of`·`best_so_far`·`param_rows`·`case_of_job`·`align_for_display`)과 새 순수 함수 `candidates_of`·`box_of`·`pending_jobs`·`stage_live_from(stage, evaluations, checkpoints, read_live)`·`last_box`·`bound_fraction`·`near_bound`·`curve_from_result`. `Candidate.evaluations`(케이스별 평가 원본)를 더했으나 비교·repr에서 빠져 화면 동작은 같다. `last_box`는 최신 체크포인트부터 그 Stage 커서에 `optimizer_state`가 있는 첫 값의 상자를 쓴다(상자 없는 최적화기면 거기서 멈추고 빈 상자 → 계획 bounds).
+- Stage `status` 어휘에 `failed`(실행이 실패로 끝나 이 Stage 결과가 없음)를 더한다. 검증 Stage(`kind: "validate"`)는 `best`·`convergence`·`identifiability`가 null이고 `rank`(rank_summary 행)를 더하며 `NOT_CONVERGED`를 판정하지 않는다. Stage 요약에 `kind`(fit·validate), `gate.reasons_more`를 더한다.
+- 식별성 정규화 구간 = 계획 bounds ∪ 실제로 평가한 값(적응형 탐색이 상자를 계획 밖으로 옮겨도 [0, 1]을 넘지 않게).
+- `SEARCH_STOPPED` 표지는 `domain/prescale.STOP_NOTE`(`"범위 이동 멈춤"`, adaptive_lhs가 남기는 문구를 상수로 옮김; 출력 글은 그대로).
+- `run_events_digest`는 `run_id`·`status`도 주고, `lock_awaiting`은 `{stage_id, stage_ids}`(같은 Wave에 여럿이면 목록). `result_run_digest`에 `error_code`, Stage 행에 `kind`. `result_compare`에 `cases_more`(케이스 최대 12). `result_diagnose`에 `gate_reasons_more`, 게이트 사유 행에 `stage_id`. 목록을 줄인 곳은 `<키>_more`(남은 수).
+- 제안 키 표(`domain/digest.SUGGESTION_RULES`): LICENSE_UNAVAILABLE→`retry_resume`, SOLVER_TIMEOUT→`increase_job_timeout`, NUMERICAL_FAILURE→`check_model_numerics`, OUTPUT_MISSING→`check_output_channels`, 기타 잡 실패→`inspect_job_logs`, NO_VALID_CANDIDATE→`check_job_failures`, METRIC_FAIL→`review_bounds_or_budget`, METRIC_NOT_EVALUATED·R2_NOT_EVALUATED→`check_metric_definition`, R2_BELOW→`review_curve_fit`, FAILURE_MISMATCH→`check_failure_model`, AT_BOUND→`widen_bounds`, NOT_CONVERGED→`increase_budget`, SEARCH_STOPPED→`check_input_scale`, CURVE_TRUNCATED→`extend_end_time`, LOCK_PENDING→`confirm_lock`; 실행이 interrupted이거나 재시도 가능한 오류(LICENSE_UNAVAILABLE·SOLVER_TIMEOUT)로 실패하면 `retry_resume`. 키는 정렬해 준다.
+- 도구 결과가 8192 B에 가까우면 도구가 가장 긴 목록부터 반씩 줄이고 `<키>_more`를 더한다(목표 7800 B). 그래도 넘으면 레지스트리가 `INTERNAL`.
+- `matfit tools call`: `--args` JSON 형식 오류·`--args-file` 읽기 오류도 봉투(INVALID_INPUT·NOT_FOUND)로 내고 감사 로그를 남긴다(`ToolRegistry.reject`). 대기 중 실행의 `result_*`는 오류가 아니라 Stage `not_started`.
 
 ## 9. A2 개요 (착수 전 상세화)
 - 헤드리스: `ui/stage_model.py`의 `StageModel`(Qt 비의존)을 `application/plan_builder.py`로 옮기고 ui는 재내보내기. `plan_estimate`(잡 수·예상 시간).

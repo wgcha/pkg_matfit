@@ -1,0 +1,57 @@
+"""감사 로그(단계 20 §3): `<project>/agent/audit.jsonl`에 호출마다 한 줄(`App.line_appender`)."""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any, Mapping
+
+from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.hashing import canonical_json, to_jsonable
+
+AUDIT_REL = "agent/audit.jsonl"
+AUDIT_VERSION = 1
+MAX_ARG_TEXT = 200
+
+
+def args_sha256(args: object) -> str:
+    """인자 정규 JSON(정렬 키) SHA-256. JSON으로 바꿀 수 없는 값이면 repr의 해시."""
+    try:
+        data = canonical_json(args)
+    except (MatfitError, TypeError, ValueError):
+        data = repr(args).encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
+def truncate_args(value: object) -> object:
+    """감사 기록용 사본: 문자열 값은 200자를 넘는 부분을 `…(+N)`으로 자른다(목록·객체 안까지)."""
+    if isinstance(value, str):
+        return value if len(value) <= MAX_ARG_TEXT else f"{value[:MAX_ARG_TEXT]}…(+{len(value) - MAX_ARG_TEXT})"
+    if isinstance(value, Mapping):
+        return {str(k): truncate_args(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [truncate_args(v) for v in value]
+    try:
+        return to_jsonable(value)
+    except (MatfitError, TypeError, ValueError):
+        return repr(value)[:MAX_ARG_TEXT]
+
+
+def now_utc(app: object) -> str:
+    """App 시계(`App.clock`)의 시각. 없으면 시스템 UTC."""
+    clock = getattr(app, "clock", None)
+    if clock is not None:
+        return str(clock.now_utc())
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def audit_line(record: Mapping[str, Any]) -> str:
+    return json.dumps(to_jsonable(dict(record)), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def write_audit(app: object, record: Mapping[str, Any]) -> None:
+    """한 줄 기록. 기록기가 없거나 실패하면 예외(호출자가 warnings에 남긴다)."""
+    appender = getattr(app, "line_appender", None)
+    if appender is None:
+        raise RuntimeError("감사 기록기(line_appender)가 없다")
+    appender.append_line(AUDIT_REL, audit_line(record))

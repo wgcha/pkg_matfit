@@ -36,7 +36,7 @@ def main(argv: Sequence[str] | None = None) -> int     # pyproject `matfit = ap_
 | 2 | 사용법 오류(argparse) |
 | 3 | 입력·검증 오류: `INVALID_INPUT`, `MESH_INVALID`, `KEY_OVERLAP`, `LOCK_MISMATCH`, `HASH_MISMATCH`, `CARD_INVALID`, `REGISTRY_CONFLICT` |
 | 4 | `NOT_FOUND`, `OFFLINE_CACHE_MISS` |
-| 5 | 상태 충돌: `INVALID_STATE`, `STALE_WORKER`, `APPROVAL_DENIED` |
+| 5 | 상태 충돌: `INVALID_STATE`, `STALE_WORKER`, `APPROVAL_DENIED`, `CONFLICT`·`POLICY_DENIED`·`NEEDS_APPROVAL`(단계 20 에이전트 도구) |
 | 6 | `run status`가 `gate_blocked` |
 | 7 | `run status`가 `failed`·`cancelled`, 또는 `study run`의 모든 설계안 실패 |
 | 8 | `run status`가 비종료(`queued`, `running`, `waiting_license`, `interrupted`) |
