@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.application.bend_recipes import BendMethod, BendMethodCondition
-from ap_pkg_matfit.application.project_service import ProjectManifest
+from ap_pkg_matfit.application.project_service import PROJECT_SCHEMA, ProjectManifest
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
@@ -77,7 +77,7 @@ def make_combo_project(tmp_path: Path, *, cases: bool = True, chit: bool = False
     ps = app.project_service
     m0 = ps.init_project("combo_demo", "Combo demo")
     ps.save(ProjectManifest(
-        schema_version=1, project_id=m0.project_id, name=m0.name, unit_system=U.REQUIRED_UNIT_SYSTEM,
+        schema_version=PROJECT_SCHEMA, project_id=m0.project_id, name=m0.name, unit_system=U.REQUIRED_UNIT_SYSTEM,
         packages=(PKG_A, PKG_B), specimens=(Specimen("spec_a", "pkg_a"), Specimen("spec_b", "pkg_b")), cases=(),
         baseline=ParameterSet.of(BASELINE), search_bounds=(), default_profile="mock_test", bounds_auto=True,
         enabled_tests=("bending",)))

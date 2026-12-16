@@ -8,7 +8,7 @@ import pytest
 from ap_pkg_matfit.application._codec import decode
 from ap_pkg_matfit.application.events import TERMINAL, MessageCode, RunStatus
 from ap_pkg_matfit.application.ports import StageSpec
-from ap_pkg_matfit.application.project_service import ProjectManifest
+from ap_pkg_matfit.application.project_service import PROJECT_SCHEMA, ProjectManifest
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import (
@@ -48,7 +48,7 @@ def _strip(obj: object, keys: set[str]) -> object:
 
 def test_old_project_json_decodes_with_defaults() -> None:
     m = ProjectManifest(
-        schema_version=1, project_id="p", name="p", unit_system=U.REQUIRED_UNIT_SYSTEM,
+        schema_version=PROJECT_SCHEMA, project_id="p", name="p", unit_system=U.REQUIRED_UNIT_SYSTEM,
         packages=(_pkg(2),), specimens=(Specimen("s1", "pkg_a"),),
         cases=(_case(jig_overrides=(("support_span_mm", 8.0),), impactor=ImpactorSpec("steel")),),
         baseline=ParameterSet((("m0.e", 1.0),)), search_bounds=(), default_profile="local_dyna")

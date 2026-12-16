@@ -105,6 +105,7 @@ Application이 바깥을 부를 때는 `application/ports.py`의 Protocol만 쓴
 | `STALE_WORKER` | 아니오 | 세대 번호 불일치 쓰기 |
 | `OFFLINE_CACHE_MISS` | 아니오 | MatNexus 오프라인 캐시에 카드 없음 |
 | `CANCELLED` | 아니오 | 취소로 중단된 잡/단계 |
+| `MIGRATION_REQUIRED` | 아니오 | v1(schema 1) 프로젝트 — v2 복사본으로 변환해야 연다(CLI exit 5, 단계 18 D3) |
 | `INTERNAL` | 아니오 | 분류되지 않은 예외(worker가 기록) |
 
 ## 6. 공용 모듈 / 모드별 계획 표 / 독립성

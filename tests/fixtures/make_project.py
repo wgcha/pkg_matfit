@@ -10,7 +10,7 @@ import numpy as np
 
 from ap_pkg_matfit.application.evaluations import ModelBuilder
 from ap_pkg_matfit.application.ports import CardContext, SimulationCase
-from ap_pkg_matfit.application.project_service import ProjectManifest
+from ap_pkg_matfit.application.project_service import PROJECT_SCHEMA, ProjectManifest
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec, CurveSeries
@@ -163,7 +163,7 @@ def make_project(tmp_path: Path, true_params: Mapping[str, float] | None = None,
     m = ps.init_project("demo", "Demo project")
     package = PackageSpec("pkg_a", 14.0, 2.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc")))
     manifest = ProjectManifest(
-        schema_version=1, project_id=m.project_id, name=m.name, unit_system=U.REQUIRED_UNIT_SYSTEM,
+        schema_version=PROJECT_SCHEMA, project_id=m.project_id, name=m.name, unit_system=U.REQUIRED_UNIT_SYSTEM,
         packages=(package,), specimens=(Specimen("spec_a", "pkg_a"), Specimen("spec_b", "pkg_a")),
         cases=CASES, baseline=ParameterSet.of(BASELINE), search_bounds=SEARCH_BOUNDS, default_profile="mock_test",
         bounds_auto=True,   # 고정 범위 = 사용자 지정(stage14). 예전 프로젝트 이관은 test_search_bounds에서

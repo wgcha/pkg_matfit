@@ -26,6 +26,7 @@ class ErrorCode(StrEnum):
     OFFLINE_CACHE_MISS = "OFFLINE_CACHE_MISS"
     CANCELLED = "CANCELLED"
     INTERNAL = "INTERNAL"
+    MIGRATION_REQUIRED = "MIGRATION_REQUIRED"     # v1 프로젝트: v2 복사본으로 변환해야 연다(단계 18 D3)
 
 
 _RETRYABLE = frozenset({ErrorCode.LICENSE_UNAVAILABLE, ErrorCode.SOLVER_TIMEOUT})

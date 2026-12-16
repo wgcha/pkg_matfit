@@ -35,6 +35,7 @@ EXIT_CODES: Mapping[ErrorCode, int] = {
     ErrorCode.INVALID_STATE: 5,
     ErrorCode.STALE_WORKER: 5,
     ErrorCode.APPROVAL_DENIED: 5,
+    ErrorCode.MIGRATION_REQUIRED: 5,
 }
 
 _STATUS_EXIT: Mapping[RunStatus, int] = {

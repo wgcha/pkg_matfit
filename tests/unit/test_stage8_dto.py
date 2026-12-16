@@ -8,7 +8,7 @@ import pytest
 
 from ap_pkg_matfit.application._codec import decode
 from ap_pkg_matfit.application.ports import RigFixedReport, RigKeywordIO, RigReadResult
-from ap_pkg_matfit.application.project_service import ProjectManifest
+from ap_pkg_matfit.application.project_service import PROJECT_SCHEMA, ProjectManifest
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.chit_spec import (
     ChitSpec, ElasticSpec, IdPlan, PcbSpec, PlacementSpec, PlateSpec, RigRecipe, TipSpec,
@@ -69,7 +69,7 @@ def _config(roles=None) -> RigConfig:
 def test_old_project_json_decodes_with_defaults():
     case = CaseSpec("c1", "spec_a", "impact.compact@1", "jig.compact@1", "front", None, "fit",
                     (("velocity", 2500.0),))
-    m = ProjectManifest(1, "p1", "Demo", U.REQUIRED_UNIT_SYSTEM, (_pkg(),), (Specimen("spec_a", "pkg_a"),),
+    m = ProjectManifest(PROJECT_SCHEMA, "p1", "Demo", U.REQUIRED_UNIT_SYSTEM, (_pkg(),), (Specimen("spec_a", "pkg_a"),),
                         (case,), ParameterSet.of({"emc.e": 1.0e4}), (), "mock_test")
     data = to_jsonable(m)
     for c in data["cases"]:
