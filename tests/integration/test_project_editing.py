@@ -136,7 +136,7 @@ def test_import_table_impact_time_axis_end_time(project, tmp_path):
     assert pv.mapping is not None and pv.mapping.x_kind == "time" and pv.mapping.x_unit == "ms"
     ps.import_table([src], pv.mapping, "impact_a_30")
     load = dict(ps.load().case("impact_a_30").load)
-    assert load["end_time"] == pytest.approx(2e-3 + 0.01 / load["velocity"])
+    assert load["end_time"] == pytest.approx(1.5 * 2e-3 + 0.01 / load["velocity"])   # 충격 해석 창 1.5배(이슈 88)
 
 
 def test_update_package_validation(project):
@@ -240,3 +240,23 @@ def test_delete_case_prunes_recipe_stage_refs(tmp_path):
     # 마지막 케이스까지 지우면 빈 단계를 알려 준다
     ps.delete_case("chit_25")
     assert "케이스가 없으니" in ps.recipe_refs_note()
+
+
+def test_refresh_auto_end_times_only_touches_stale_auto_cases(project, tmp_path):
+    """이슈 88: 공식이 바뀐 뒤 자동 종료 시간 케이스만 다시 계산(직접 정한 값·데이터 없는 케이스는 그대로)."""
+    ps = project.app().project_service
+    t = np.arange(0, 21) * 1e-4
+    src = tmp_path / "imp.csv"
+    src.write_text("\n".join(["Time(msec),Load(kN)"] + [f"{a * 1e3},{0.01 * i if i < 15 else 0.001}"
+                                                         for i, a in enumerate(t)]) + "\n", encoding="utf-8")
+    ps.import_table([src], ps.preview_table(src, None, "impact_a_30").mapping, "impact_a_30")
+    case = ps.load().case("impact_a_30")
+    want = dict(case.load)["end_time"]
+    old = 2e-3 + 0.01 / dict(case.load)["velocity"]                     # 예전 공식(1배 창)으로 저장된 값
+    ps.update_case(replace(case, load=tuple(sorted({**dict(case.load), "end_time": old}.items()))))
+    assert ps.refresh_auto_end_times(("impact_a_30", "bend_a_front", "nope")) == ("impact_a_30",)
+    assert dict(ps.load().case("impact_a_30").load)["end_time"] == pytest.approx(want)
+    assert ps.refresh_auto_end_times(("impact_a_30",)) == ()            # 이미 최신이면 쓰지 않는다
+    ps.set_end_time("impact_a_30", 9e-4)                                 # 직접 정한 값은 지킨다
+    assert ps.refresh_auto_end_times(("impact_a_30",)) == ()
+    assert dict(ps.load().case("impact_a_30").load)["end_time"] == 9e-4

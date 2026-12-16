@@ -1250,23 +1250,48 @@ class ProjectService:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if case.end_time_manual and "end_time" in dict(case.load):
             return float(dict(case.load)["end_time"])
-        obs = self.observation(case_id)
+        t = self._auto_end_time(case)
+        load = dict(case.load)
+        load["end_time"] = t
+        self.update_case(replace(case, load=tuple(sorted(load.items()))))
+        return t
+
+    def _auto_end_time(self, case: CaseSpec) -> float:
+        obs = self.observation(case.case_id)
         test_kind = _test_kind(case.test_id)
         kind = test_kind.jig_kind
         want = AxisKind(test_kind.x_axis)
         if obs.target.x_kind != want:
             raise _invalid(f"{case.test_id} 케이스의 관측 x 종류가 {want.value}이 아니다", "dataset")
-        load = dict(case.load)
-        v = load.get("velocity")
+        v = dict(case.load).get("velocity")
         if v is None:
             raise _invalid("load.velocity가 없어 종료 시간을 계산할 수 없다", "load.velocity")
         link = link_for(case)         # 시험 레시피가 초기 간극을 정하는 연결(예: chit 팁 간극)
         recipe_gap = link.initial_gap(self._files, case) if link is not None else None
         gap = _STANDARD_GAP_MM if recipe_gap is None else recipe_gap
-        t = auto_end_time_s(kind, float(obs.target.x[0]), float(obs.target.x[-1]), float(v), gap)
-        load["end_time"] = t
-        self.update_case(replace(case, load=tuple(sorted(load.items()))))
-        return t
+        return auto_end_time_s(kind, float(obs.target.x[0]), float(obs.target.x[-1]), float(v), gap)
+
+    def refresh_auto_end_times(self, case_ids: Sequence[str]) -> tuple[str, ...]:
+        """자동 종료 시간 케이스(직접 정하지 않음 + 시험 데이터 있음) 중 지금 공식과 값이 다른 것만 다시 계산해
+        기록하고 그 케이스 ID를 돌려준다. 공식이 바뀐 뒤(예: 충격 해석 창 1.5배, 이슈 88) 실행 전에 맞추는 용도.
+        계산할 수 없는 케이스(레시피 미연결 등)는 건너뛴다."""
+        changed: list[str] = []
+        for cid in dict.fromkeys(case_ids):
+            case = self.load().case(cid)
+            if case is None or case.end_time_manual or not case.dataset_id:
+                continue
+            try:
+                t = self._auto_end_time(case)
+            except MatfitError:
+                continue
+            old = dict(case.load).get("end_time")
+            if old is not None and math.isclose(float(old), t, rel_tol=1e-9, abs_tol=0.0):
+                continue
+            load = dict(case.load)
+            load["end_time"] = t
+            self.update_case(replace(case, load=tuple(sorted(load.items()))))
+            changed.append(cid)
+        return tuple(changed)
 
     # -------------------------------------------------------------- 환경
 

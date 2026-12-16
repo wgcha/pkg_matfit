@@ -132,7 +132,7 @@ _CHIT_STAGE = """  - id: chit_fit
     optimizer:
       id: lhs_search@1
       max_evaluations: 24
-    objective: impact_curve_damage_v1
+    objective: impact_curve_damage_v2
     gate: {policy: stop, profile: impact_qualification_v1}
 """
 # 표준 2단계: 정적 굽힘 Lock 뒤 CHIT로 동적 물성. CHIT 케이스는 사용자가 추가하면 들어간다(join_case_refs).
@@ -144,7 +144,7 @@ _CHIT_STAGE_LOCKED = """  - id: chit_fit
     optimizer:
       id: lhs_search@1
       max_evaluations: 24
-    objective: impact_curve_damage_v1
+    objective: impact_curve_damage_v2
     gate: {policy: stop, profile: impact_qualification_v1}
 """
 # CHIT 시험기·레시피가 필요한 템플릿(표준 소형 충격 시험기 가져오기 → chit_rear_comp 확정)

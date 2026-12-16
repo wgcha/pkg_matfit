@@ -186,7 +186,7 @@ def test_recipe_hash_inputs():
 # ---------------------------------------------------------------- 종료 시간·포트
 
 def test_auto_end_time_chit():
-    assert auto_end_time_s("chit_impact", 0, 2e-4, 2500, 0.09) == 2e-4 + 3.6e-5
+    assert auto_end_time_s("chit_impact", 0, 2e-4, 2500, 0.09) == pytest.approx(1.5 * 2e-4 + 3.6e-5, rel=1e-12)
     assert auto_end_time_s("chit_impact", 0, 2e-4, 2500, 0.09) == auto_end_time_s(
         "compact_impact", 0, 2e-4, 2500, 0.09)
 

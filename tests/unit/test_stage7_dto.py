@@ -109,7 +109,7 @@ def test_apply_jig_overrides() -> None:
 def test_auto_end_time() -> None:
     assert auto_end_time_s("three_point", 0.0, 0.3173, 100.0, 0.01) == pytest.approx(3.173e-3, rel=1e-12)
     assert auto_end_time_s("four_point", 0.0, 0.3173, 100.0, 0.01) == pytest.approx(3.173e-3, rel=1e-12)
-    assert auto_end_time_s("compact_impact", 0.0, 2e-3, 1000.0, 0.01) == pytest.approx(2.01e-3, rel=1e-12)
+    assert auto_end_time_s("compact_impact", 0.0, 2e-3, 1000.0, 0.01) == pytest.approx(3.01e-3, rel=1e-12)  # 1.5배 창
     for args in (("three_point", 0.0, 0.0, 100.0, 0.01), ("three_point", 0.0, 1.0, 0.0, 0.01),
                  ("bogus", 0.0, 1.0, 1.0, 0.0)):
         with pytest.raises(MatfitError) as ei:

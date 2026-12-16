@@ -244,8 +244,9 @@ class OverlayChart(QWidget):
 
     def draw(self, obs: Observation | None, curves: Mapping[str, tuple[np.ndarray, np.ndarray]],
              best_id: str | None, selected_id: str | None, empty: str = "곡선 데이터가 아직 없습니다.",
-             running: Sequence[str] = ()) -> None:
-        """`running`: 아직 loss가 없는(다른 케이스 해석 중인) 후보 id. 끝난 케이스 곡선을 보라 점선으로 먼저 그린다."""
+             running: Sequence[str] = (), note: str = "") -> None:
+        """`running`: 아직 loss가 없는(다른 케이스 해석 중인) 후보 id. 끝난 케이스 곡선을 보라 점선으로 먼저 그린다.
+        `note`: 그림 왼쪽 위 안내 글(예: F–t 시작점 정렬 이동량·종료 시간 부족 경고)."""
         fig = self.figure
         fig.clear()
         ax = fig.add_subplot(111)
@@ -278,6 +279,10 @@ class OverlayChart(QWidget):
             ax.set_xlabel(f"{_X_LABEL.get(obs.x_kind, obs.x_kind)} [{obs.x_unit}]")
             ax.set_ylabel(f"하중 [{obs.y_unit}]")
         ax.legend(loc="best")
+        if note:              # 왼쪽 위: 충격 펄스는 초반 하중이 낮아 비어 있는 자리
+            ax.text(0.01, 0.98, note, transform=ax.transAxes, ha="left", va="top", fontsize=8,
+                    color=theme.DANGER if "⚠" in note else "#4B5563",
+                    bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 2})
         self.canvas.draw_idle()
 
 
