@@ -77,7 +77,7 @@ def test_connect_check_reports_full_toolset(connected, capsys, monkeypatch):
     d = out["data"]
     assert d["check"] == {"tools": len(FULL), "toolset_version": TOOLSET_VERSION, "server": "matfit",
                           "protocol_version": d["check"]["protocol_version"]}
-    assert d["mode"] == "assist" and d["changed"] is True and d["settings_path"].endswith("settings.json")
+    assert d["mode"] == "operate" and d["changed"] is True and d["settings_path"].endswith("settings.json")
     entry = _entry(fx.root)
     assert entry["cwd"] == str(fx.root) and entry["args"][entry["args"].index("--project") + 1] == str(fx.root)
     again = _connect_json(capsys, fx.root)
@@ -117,7 +117,7 @@ def test_spawned_server_lists_tools_and_answers_calls(connected, capsys, monkeyp
 
     out = _serve(entry, env, body)
     info = out["server_info"]
-    assert (info["tools"], info["mode"], info["max_tier"], info["client"]) == (len(FULL), "assist", "R1",
+    assert (info["tools"], info["mode"], info["max_tier"], info["client"]) == (len(FULL), "operate", "R2",
                                                                                 "gemini-cli")
     assert out["project_overview"]["project_id"] and out["project_overview"]["runs_recent"][0]["run_id"] == run_id
     stages = {s["stage_id"]: s for s in out["result_run_digest"]["stages"]}

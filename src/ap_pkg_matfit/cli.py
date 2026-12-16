@@ -958,7 +958,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = leaf(agent, "connect", _cmd_agent_connect,
               "클라이언트 프로젝트 설정에 matfit 서버 등록(<project>/.gemini/settings.json 병합·백업)")
     sp.add_argument("--client", required=True, choices=list(CLIENTS))
-    sp.add_argument("--mode", choices=modes, default=Mode.ASSIST.value, help="서버 세션 모드(기본 assist)")
+    sp.add_argument("--mode", choices=modes, default=Mode.OPERATE.value, help="서버 세션 모드(기본 operate)")
     sp.add_argument("--allow-shell", action="store_true", help="클라이언트 내장 셸·파일 쓰기 도구를 끄지 않는다")
     sp.add_argument("--check", action="store_true", help="적힌 명령으로 서버를 띄워 MCP initialize·tools/list 확인")
     sp.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔 내용만 보인다")
