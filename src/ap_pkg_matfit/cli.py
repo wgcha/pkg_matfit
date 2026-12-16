@@ -10,6 +10,9 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
 
+from ap_pkg_matfit.agent.registry import dumps as tool_dumps
+from ap_pkg_matfit.agent.spec import AgentSession, Mode, ToolContext
+from ap_pkg_matfit.agent.toolset import build_toolset
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.migrate_v1 import MigrationProgress, plan_lines, progress_text, result_lines
@@ -39,6 +42,9 @@ EXIT_CODES: Mapping[ErrorCode, int] = {
     ErrorCode.STALE_WORKER: 5,
     ErrorCode.APPROVAL_DENIED: 5,
     ErrorCode.MIGRATION_REQUIRED: 5,
+    ErrorCode.CONFLICT: 5,
+    ErrorCode.POLICY_DENIED: 5,
+    ErrorCode.NEEDS_APPROVAL: 5,
 }
 
 _STATUS_EXIT: Mapping[RunStatus, int] = {
@@ -630,6 +636,53 @@ def _cmd_material_unlink(args: argparse.Namespace, out: _Out) -> int:
     return 0
 
 
+# ------------------------------------------------------------------ 에이전트 도구(단계 20)
+
+def _cmd_tools_list(args: argparse.Namespace, out: _Out) -> int:
+    specs = build_toolset().specs()
+    out.emit([{"name": s.name, "tier": s.tier.name, "since": s.since, "title": s.title} for s in specs],
+             [f"{s.name}\t{s.tier.name}\t{s.since}\t{s.title}" for s in specs])
+    return 0
+
+
+def _cmd_tools_schema(args: argparse.Namespace, out: _Out) -> int:
+    print(tool_dumps(dict(build_toolset().get(args.name).input_schema)))
+    return 0
+
+
+def _tool_args(args: argparse.Namespace) -> object:
+    if args.args_file:
+        return _read_json_file(args.args_file)
+    if args.args is None:
+        return {}
+    try:
+        return json.loads(args.args)
+    except json.JSONDecodeError as e:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"--args JSON 형식 오류: {e}",
+                          issues=(Issue(ErrorCode.INVALID_INPUT, "args", f"JSON 형식 오류: {e}"),)) from e
+
+
+def _cmd_tools_call(args: argparse.Namespace, out: _Out) -> int:
+    """도구 한 번 호출 → 봉투 한 줄(항상 JSON). 세션은 호출마다 새로 만든다. 종료 코드: ok 0, 아니면 오류 코드 표."""
+    registry = build_toolset()
+    app = build_app(_project_root(args), args.profile)
+    now = app.clock.now_utc() if app.clock is not None else _now()
+    ctx = ToolContext(app, AgentSession.start(Mode(args.mode), args.client, now))
+    try:
+        tool_args = _tool_args(args)
+    except MatfitError as e:
+        env = registry.reject(ctx, args.name, e, args.args if args.args is not None else {"args_file": args.args_file})
+    else:
+        env = registry.call(ctx, args.name, tool_args)
+    print(tool_dumps(env))
+    if env["ok"]:
+        return 0
+    try:
+        return EXIT_CODES.get(ErrorCode(env["error"]["code"]), 1)
+    except ValueError:
+        return 1
+
+
 def _cmd_gui(args: argparse.Namespace, out: _Out) -> int:
     from ap_pkg_matfit.ui.__main__ import main as gui_main  # PySide6는 선택 의존성이라 지연 import
 
@@ -812,6 +865,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp = leaf(mat, "unlink", _cmd_material_unlink, "재료 키의 카드 연결 해제(기준값 유지)")
     sp.add_argument("material")
     sp.add_argument("--library", default=None)
+
+    tools = group("tools", "에이전트 도구(단계 20): 목록·입력 스키마·호출")
+    leaf(tools, "list", _cmd_tools_list, "도구 목록(이름·등급·since·제목)")
+    sp = leaf(tools, "schema", _cmd_tools_schema, "도구 입력 스키마(JSON 한 줄)")
+    sp.add_argument("name")
+    sp = leaf(tools, "call", _cmd_tools_call, "도구 호출(결과 봉투 JSON 한 줄)")
+    sp.add_argument("name")
+    src = sp.add_mutually_exclusive_group()
+    src.add_argument("--args", default=None, help="인자 JSON 객체(예: '{\"run_id\": \"run-…\"}')")
+    src.add_argument("--args-file", default=None, help="인자 JSON 파일")
+    sp.add_argument("--mode", choices=[m.value for m in Mode], default=Mode.READ_ONLY.value,
+                    help="세션 모드(기본 read_only)")
+    sp.add_argument("--client", default="cli", help="호출자 이름(감사 로그 표시용, ≤ 40자)")
 
     leaf(top, "gui", _cmd_gui, "GUI 실행")
     return parser

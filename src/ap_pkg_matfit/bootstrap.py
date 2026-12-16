@@ -12,7 +12,7 @@ from ap_pkg_matfit.application.approval_service import ApprovalService
 from ap_pkg_matfit.application.package_import import PackageImportService, package_mesh_loader
 from ap_pkg_matfit.application.pipeline import RunExecutor
 from ap_pkg_matfit.application.ports import (
-    Clock, ExecutionProfile, ProfileCatalog, UserSettings, WorkerLauncher, WorkerPresence,
+    Clock, ExecutionProfile, LineAppender, ProfileCatalog, UserSettings, WorkerLauncher, WorkerPresence,
 )
 from ap_pkg_matfit.application.migrate_v1 import (DestCheck, MigrationPlan, MigrationProgress, MigrationResult, V2Check,
                                                   check_dest, convert_v1, plan_v1, read_schema)
@@ -25,6 +25,7 @@ from ap_pkg_matfit.application.material_card_library import MaterialCardLibrary
 from ap_pkg_matfit.application.recipe_links import RecipeLinkService
 from ap_pkg_matfit.application.rig_recipes import RIG_LINK, RigRecipeService
 from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, default_library_root
+from ap_pkg_matfit.application.run_reader import RunReader
 from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.verify_service import VerifyService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
@@ -32,6 +33,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
+from ap_pkg_matfit.infrastructure.files.line_append import LocalLineAppender
 from ap_pkg_matfit.infrastructure.files.profiles import (
     FileProfileCatalog, batch_command, default_mpp_batch, machine_profile_explicit, machine_profile_path,
 )
@@ -109,6 +111,9 @@ class App:
     recipe_links: RecipeLinkService | None = None  # 시험 레시피 연결 공통 조회(재확정 상태·새 케이스 연결)
     material_cards: MaterialCardLibrary | None = None  # 단계 18: 재료카드 전역 라이브러리(시험기 라이브러리와 같은 루트)
     verify: VerifyService | None = None         # 단계 19: 가상검증(설계안 × 케이스, 실행 모드 verify)
+    run_reader: RunReader | None = None         # 단계 20: 실행 결과 판독·요약(에이전트 읽기 도구)
+    line_appender: LineAppender | None = None   # 단계 20: 추가 전용 한 줄 기록(에이전트 감사 로그)
+    clock: Clock | None = None                  # 조립에 쓴 시계(감사 로그 시각, 시험은 FakeClock)
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -254,7 +259,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library,
                scatter=ScatterService(files, projects), bend_recipes=bend_recipes, recipe_links=links,
                material_cards=material_cards,
-               verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile))
+               verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile),
+               run_reader=RunReader(files, store), line_appender=LocalLineAppender(root), clock=clock)
 
 
 def build_material_cards(library_root: Path | None = None, clock: Clock | None = None) -> MaterialCardLibrary:

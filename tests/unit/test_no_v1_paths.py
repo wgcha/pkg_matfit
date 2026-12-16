@@ -69,6 +69,7 @@ APPEND_OK = {
     ("infrastructure/files/project_files.py", "append_line"): "runs/ 덧붙이기 — 하드링크면 먼저 분리",
     ("infrastructure/files/gui_log.py", "redirect_missing_stdio"): "사용자 설정 폴더의 gui.log(프로젝트 밖)",
     ("infrastructure/execution/local_worker.py", "_spawn"): ".runtime/worker.log(변환 때 복사하지 않음)",
+    ("infrastructure/files/line_append.py", "append_line"): "agent/audit.jsonl 덧붙이기(단계 20) — runs/ 밖이라 하드링크 없음",
 }
 # runs/ 하드링크 사본을 자를 수 없는 덮어쓰기(임시 파일 + replace가 아님): (파일, 함수) → 이유. 새 쓰기는 tmp + os.replace로
 TRUNCATE_OK = {
