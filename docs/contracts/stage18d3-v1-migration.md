@@ -686,3 +686,21 @@ feat/recipe-split-ui 위에 PR 두 개를 쌓는다. 병합 순서는 PR 89 → 
 2. **CHIT 케이스가 초안과 다른 확정본에 연결됨**: 그 스냅샷으로 따로 방법 `R_<h6>`을 만들어 덱을 지킨다(권장) vs 초안 방법 `R`에 붙인다(다시 확정하면 덱이 초안 기준으로 바뀜).
 3. **같은 사양 v1 굽힘·CHIT 레시피가 PKG만 다를 때**: 합치지 않고 v1 레시피 1개 = 방법 1개로 둔다(권장, 예측 가능·legacy 추적 1:1) vs 한 방법 + applies_to 여러 PKG로 합친다(v2 취지에 가깝지만 방법 ID·조건 키가 바뀜). S9 파생본만 합친다(§4.4).
 - 결정(12-16, 오케스트레이터): 세 질문 모두 권장안으로 구현한다. 사용자 결정(12-14 "한 번 변환(복사본)+재확정", 덱 바이트 동일)과 맞고 되돌리기 쉬움. 사용자가 바꾸면 매핑만 고친다.
+
+## 11. 구현 메모(D3a)
+- `TreeCopier`에 `remove_marker(tmp)`·`exists(path)`를 더했다. `copy_file`은 `cancel=`·`on_bytes=`(8 MiB마다 취소·진행)를 받고, 구현은 `take_warnings()`(하드링크 대체 경고 한 번)를 둔다.
+- `MigrationEnv`에 `recipes(root)`(읽기 전용 레시피 판독기)를 더했다. 저장 레시피 yaml이 flow 형식이라 `project_inputs.mesh`를 글자 검색으로 못 읽는다.
+- `plan_v1(…, hardlink=True)` 인자를 더했다(필요 공간이 하드링크 여부에 따름). 대상 검사는 `check_dest(plan, dest, copier, hardlink) -> DestCheck`·`source_blockers(plan)`로 떼어 변환 창이 칸을 고칠 때마다 계획을 다시 돌리지 않고 본다(`V1Migration.check_dest`).
+- 굽힘 템플릿 방법 `bend_std`는 지그 재질(support·punch "steel")을 갖는다(§1.4 리터럴은 `()`). 템플릿 케이스 값과 같아야 `case_from_condition`이 v1 템플릿 케이스를 그대로 만든다.
+- v2 검사에서 CHIT 방법의 시험기(`rig`) NOT_FOUND 문제는 막지 않고 경고로 둔다(복사본 라이브러리에 시험기가 아직 없는 경우). 그 밖 error 문제는 검사 실패다.
+- `MethodPlan.source`의 `s9_merge`·`kept`는 만들지 않는다. S9 병합은 기준 방법 notes("S9 파생: …")에 남고, E로 만든 방법·조합(§4.6)은 계획 methods·migration.json combos 밖에 그대로 둔다.
+- 빈 폴더는 복사하지 않는다(파일만 복사하고 폴더는 파일과 함께 생긴다).
+- 복사 중 원본이 바뀌어 v2 검사(복사 크기·sha)가 먼저 어긋나면, 원본 재확인을 앞당겨 INVALID_STATE "변환 중 원본이 바뀌었다…"로 알린다.
+- CLI: CANCELLED → exit 130은 `convert-v1` 안에서만이다(전역 EXIT_CODES에는 넣지 않음). 대상 있음의 detail `suggestion`은 stderr에 `suggestion: <경로>` 줄로 낸다. worker도 v1 폴더면 stderr 한 줄 + exit 5로 끝난다.
+- `create_project`는 위치 인자 `profile`과 `rig_source`·`rigs` 키워드를 그대로 둔다(호출처 호환).
+- UI 모듈은 threading을 import하지 않는다(test_module_independence 가드). 그래서 변환 창 취소는 `threading.Event` 대신 같은 꼴(`set`·`is_set`)의 `CancelFlag`다.
+- 진행 쪽 [취소]로 취소하면 실패 쪽("변환을 취소했다(원본은 그대로)", [다시 시도]·[닫기])을 보이고, 닫기(X)·Esc로 취소하면 정리가 끝난 뒤 창을 닫는다. 쪽마다 기본 버튼(Return)을 다시 정한다.
+- GUI 여는 흐름은 `ui/__main__.ProjectOpener`(`open_project`·`start`)로 묶었다. 시작 때 아무것도 못 열면(오류 창 뒤 포함) 창 없이 exit 0이다.
+- 최근 목록: schema_version이 없는 project.json도 "(열 수 없음)"이다(`read_schema`가 INVALID_INPUT).
+- D3a 동안 옛 API 시험은 `make_chit_project(v1=True)`·`tests/fixtures/v1_template.py`(옛 API로 v1 템플릿 모양)를 쓴다. D3b에서 §7.9와 함께 지운다. test_chit_end_to_end·test_case_loads_ui·test_chit_panel 한 건은 v2 템플릿(`CHIT_COMBO_ID`·v1 모양 fixture)에 맞췄다.
+- §7.7 CLI `recipe-combo confirm`은 이 브랜치에 그 명령이 없어 뺐다. §7.8 test_test_panel(장력 TestKind) 재작성은 §5.3 jig_panel과 함께 D3b로 넘긴다.
