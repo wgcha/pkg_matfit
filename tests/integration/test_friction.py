@@ -36,7 +36,7 @@ def _bend_method(mid: str, **kw) -> BendMethod:
 
 @pytest.fixture()
 def env(tmp_path):
-    fx = make_chit_project(tmp_path, datasets=False)
+    fx = make_chit_project(tmp_path, datasets=False, v1=True)
     app = fx.app()
     ps = app.project_service
     ps.update_package(PKG_B)

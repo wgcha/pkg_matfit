@@ -108,7 +108,7 @@ def template(tmp_path_factory):
         mp.setenv("APPDATA", str(base / "_appdata"))
         mp.delenv("AP_PKG_MATFIT_MACHINE_PROFILE", raising=False)
         mp.setenv(LIBRARY_ENV, str(base / "global_library"))
-        fx = make_chit_project(base, datasets=False)
+        fx = make_chit_project(base, datasets=False, v1=True)   # 조건 없는 예전 CHIT 연결(결정 3)을 본다
         app = fx.app()
         ps = app.project_service
         ps.update_package(PKG_B)
@@ -740,7 +740,7 @@ def test_optimization_plan_hashes_unchanged(tmp_path):
     runs = fx.app().run_service
     out["std_recipe"] = runs._compile(RunRequest("recipe", fx.recipe_path))[3].plan_hash()          # noqa: SLF001
     out["std_model_only"] = runs._compile(RunRequest("model_only", fx.recipe_path))[3].plan_hash()  # noqa: SLF001
-    cx = make_chit_project(tmp_path / "c", datasets=True)
+    cx = make_chit_project(tmp_path / "c", datasets=True, v1=True)   # 동결 해시는 v1 템플릿 모양 기준
     app = cx.app()
     runs = app.run_service
     out["chit_recipe"] = runs._compile(RunRequest("recipe", cx.recipe_path))[3].plan_hash()          # noqa: SLF001

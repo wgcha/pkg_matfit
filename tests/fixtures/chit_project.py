@@ -18,6 +18,7 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions, mock_response, payload_curves
 from tests.fixtures.make_project import FakeClock, Sleeper
+from tests.fixtures.v1_template import add_v1_chit_examples, create_v1_template
 
 RECIPE_PATH = "recipes/chit_impact.yaml"
 TRUE_PARAMS: Mapping[str, float] = {"emc.static_e": 2.1e4}
@@ -67,13 +68,21 @@ def register_truth(app: App, true_params: Mapping[str, float] | None = None) -> 
         ps._register_dataset(case.case_id, reps, BandSpec())  # noqa: SLF001 - 시험 보조
 
 
-def make_chit_project(tmp_path: Path, *, budget: int = 4, datasets: bool = True) -> ChitProject:
-    """템플릿 `chit_impact`(mock_test) 프로젝트 + 예시 케이스 chit_25·chit_32. 탐색 예산을 `budget`으로 줄인다(기본 4)."""
+def make_chit_project(tmp_path: Path, *, budget: int = 4, datasets: bool = True, v1: bool = False) -> ChitProject:
+    """템플릿 `chit_impact`(mock_test) 프로젝트 + 예시 케이스 chit_25·chit_32. 탐색 예산을 `budget`으로 줄인다(기본 4).
+
+    `v1=True`: 단계 18 D3 전 템플릿 모양(옛 레시피 `chit_rear_comp` 확정·연결, 케이스 조건 없음)을 옛 API로 만든다 —
+    옛 API 시험용(D3b에서 그 시험들을 조합 API로 바꾸며 지운다)."""
     root = Path(tmp_path) / "chit"
     fx = ChitProject(root, RECIPE_PATH, FakeClock(), Sleeper())
     app = fx.app()
-    pt.create_project(app.project_service, "chit_impact", "chit_demo", "CHIT demo", profile="mock_test")
-    pt.add_chit_examples(app.project_service)       # 템플릿은 케이스를 만들지 않는다(예시 2건을 시험용으로 넣음)
+    if v1:
+        create_v1_template(app, "chit_impact", "chit_demo", "CHIT demo")
+        add_v1_chit_examples(app.project_service)
+    else:
+        pt.create_project(app.project_service, "chit_impact", "chit_demo", "CHIT demo", profile="mock_test",
+                          links=app.recipe_links)
+        pt.add_chit_examples(app.project_service, app.recipe_links)   # 템플릿은 케이스를 만들지 않는다(예시 2건을 넣음)
     p = root / RECIPE_PATH
     text = p.read_text(encoding="utf-8").replace("max_evaluations: 24", f"max_evaluations: {budget}")
     p.write_text(text, encoding="utf-8", newline="\n")

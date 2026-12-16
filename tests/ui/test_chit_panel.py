@@ -658,14 +658,20 @@ def test_rear_compression_groove_generates_and_diagram(panel, chit_app, pump):
     panel.viewer.canvas.grab()
 
 
-def test_no_method_disables_preview_and_confirm(panel, chit_app):
+def test_no_method_disables_preview_and_confirm(qapp, tmp_path):
     """시험 레시피가 없으면 [미리보기]·[시험 레시피 확정]·[조건 추가]는 꺼지고 배지 '시험 레시피 없음'(예전 레시피는 방법이
-    아니다: D3 변환 전까지 목록에 없다)."""
+    아니다: v1 모양 — v2 템플릿은 방법을 만든다)."""
+    chit_app = make_chit_project(tmp_path, datasets=False, v1=True).app()
+    panel = ChitPanel(chit_app)
+    panel.resize(1400, 820)
+    panel.show()
     assert chit_app.rig_recipes.methods() == () and panel.recipe_combo.count() == 0
     assert panel.state_badge.text() == "시험 레시피 없음" and "시험 레시피 없음" in panel.steps.text()
     for b in (panel.generate_btn, panel.confirm_btn, panel.copy_btn, panel.delete_btn, panel.point_new_btn):
         assert not b.isEnabled(), b.text()
     assert panel.new_btn.isEnabled()
+    panel.wait()
+    panel.close()
 
 
 # ---------------------------------------------------------------- 1280×720: 새 탭은 가로 스크롤 없음

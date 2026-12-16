@@ -40,14 +40,15 @@ def chit_blocks(tmp_path):
     fx = make_chit_project(tmp_path, datasets=False)
     app = fx.app()
     app.project_service.update_package(BLOCK_POP)
-    _relink(app, pt.CHIT_RECIPE_ID)
+    res = app.recipe_links.confirm_combos("rig", pt.CHIT_METHOD_ID, [pt.CHIT_PACKAGE.package_id])  # 재확정 + 자동 연결
+    assert all(x.error is None for x in res), res
     register_truth(app)
     return fx
 
 
 def test_rear_confirm_roundtrip_and_mock_run(chit_blocks):
     app = chit_blocks.app()
-    r = app.rig_recipes.confirmed(pt.CHIT_RECIPE_ID)
+    r = app.rig_recipes.confirmed(pt.CHIT_COMBO_ID)
     assert r.package == BLOCK_POP
     assert all(c.passed for c in r.mesh_checks)
     assert {c.name for c in r.mesh_checks} >= BLOCK_CHECKS

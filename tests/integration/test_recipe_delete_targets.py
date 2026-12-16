@@ -26,7 +26,7 @@ BENDS = ("bend_a_front", "bend_a_rear")
 
 
 def _chit(tmp_path):
-    app = make_chit_project(tmp_path, datasets=False).app()
+    app = make_chit_project(tmp_path, datasets=False, v1=True).app()   # 옛 레시피 API 시험(D3b에서 조합 API로)
     return app, app.rig_recipes, app.project_service
 
 
@@ -94,7 +94,7 @@ def test_delete_refuses_recipe_used_by_unfinished_run(tmp_path):
     from ap_pkg_matfit.application.events import RunStatus
     from ap_pkg_matfit.application.run_service import RunRequest
 
-    fx = make_chit_project(tmp_path)
+    fx = make_chit_project(tmp_path, v1=True)
     app = fx.app()
     rr, ps, runs = app.rig_recipes, app.project_service, app.run_service
     done = runs.submit(RunRequest("recipe", fx.recipe_path))
@@ -134,7 +134,7 @@ def test_delete_refusal_for_unfinished_run_clears_when_run_ends(tmp_path):
     from ap_pkg_matfit.application.events import TERMINAL
     from ap_pkg_matfit.application.run_service import RunRequest
 
-    fx = make_chit_project(tmp_path)
+    fx = make_chit_project(tmp_path, v1=True)
     app = fx.app()
     rr, ps, runs = app.rig_recipes, app.project_service, app.run_service
     rid = runs.submit(RunRequest("recipe", fx.recipe_path))

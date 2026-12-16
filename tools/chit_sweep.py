@@ -348,7 +348,8 @@ class Sweep:
         a = self.args
         self.app = build_app(self.project, a.profile, AppOverrides(launch_worker=False))
         t = _now()
-        pt.create_project(self.app.project_service, "chit_impact", "chit_sweep", "CHIT sweep", profile=a.profile)
+        pt.create_project(self.app.project_service, "chit_impact", "chit_sweep", "CHIT sweep", profile=a.profile,
+                          links=self.app.recipe_links)
         self.extra["project_create_s"] = round(_now() - t, 3)
         rigs = self.app.rigs
         assert rigs is not None

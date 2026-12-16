@@ -21,7 +21,7 @@ OK = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS, RunStatus.GATE_BLO
 
 @pytest.fixture()
 def chit(tmp_path):
-    return make_chit_project(tmp_path)
+    return make_chit_project(tmp_path, v1=True)   # 옛 레시피 API 시험(D3b에서 조합 API로)
 
 
 def _issues(app, path, profile=None):
@@ -194,8 +194,8 @@ def test_standard_2stage_template_mock_run(tmp_path):
     root = tmp_path / "s"
     fx = ChitProject(root, "recipes/standard_2stage.yaml", FakeClock(), Sleeper())
     app = fx.app()
-    pt.create_project(app.project_service, "standard_2stage", "d", "D", profile="mock_test")
-    pt.add_chit_examples(app.project_service)
+    pt.create_project(app.project_service, "standard_2stage", "d", "D", profile="mock_test", links=app.recipe_links)
+    pt.add_chit_examples(app.project_service, app.recipe_links)
     p = root / fx.recipe_path
     p.write_text(p.read_text("utf-8").replace("max_evaluations: 30", "max_evaluations: 4")
                  .replace("max_evaluations: 24", "max_evaluations: 4"), "utf-8", newline="\n")

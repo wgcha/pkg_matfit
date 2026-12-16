@@ -33,6 +33,7 @@ from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from tests.fixtures.make_project import FakeClock, Sleeper
+from tests.fixtures.v1_template import V1_CHIT_RECIPE_ID, add_v1_chit_examples, create_v1_template
 
 EXPECTED_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "recipe_link_parity.json"
 TEMPLATES = ("bending_3point", "standard_2stage", "chit_impact")
@@ -185,10 +186,10 @@ def observe(template_id: str, tmp: Path) -> dict:
     app = build_app(tmp / template_id, "mock_test",
                     AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
     ps = app.project_service
-    pt.create_project(ps, template_id, "demo", "Demo", profile="mock_test")
+    create_v1_template(app, template_id)
     chit = template_id in ("standard_2stage", "chit_impact")
     if chit:
-        pt.add_chit_examples(ps)
+        add_v1_chit_examples(ps)
     _datasets(app)
     rel = f"recipes/{template_id}.yaml"
     bend_ids = tuple(c.case_id for c in ps.load().cases if c.test_id.startswith("bending."))
@@ -198,7 +199,7 @@ def observe(template_id: str, tmp: Path) -> dict:
     out["linked"] = {"stale": _stale(app), "status": _status(app), "issues": _issues(app, rel),
                      "recipe": _plan(app, rel), "model_only": _plan(app, rel, "model_only")}
     if chit:   # 앞 방향 레시피를 확정해 한 케이스에 연결: 방향·종료 시간이 레시피를 따른다
-        r0 = app.rig_recipes.confirmed(pt.CHIT_RECIPE_ID)
+        r0 = app.rig_recipes.confirmed(V1_CHIT_RECIPE_ID)
         d = app.rig_recipes.new_draft("chit_front_comp", r0.rig.rig_id, r0.package.package_id, "compression", "front")
         app.rig_recipes.save_draft(d)
         r = app.rig_recipes.confirm("chit_front_comp")
@@ -207,7 +208,7 @@ def observe(template_id: str, tmp: Path) -> dict:
         out["front"] = {"hash": r.recipe_hash, "orientation": c.orientation,
                         "end_time": float(f"{dict(c.load)['end_time']:.12g}"), "status": _status(app),
                         "recipe": _plan(app, rel)}
-        ps.link_rig_recipe([pt.CHIT_CASE_IDS[0]], pt.CHIT_RECIPE_ID)
+        ps.link_rig_recipe([pt.CHIT_CASE_IDS[0]], V1_CHIT_RECIPE_ID)
     out["mutations"] = _mutations(app, rel, bend_ids, chit)
     return json.loads(json.dumps(out, ensure_ascii=False))
 

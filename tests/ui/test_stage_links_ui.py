@@ -17,7 +17,7 @@ def _idle(panel, pump) -> None:
 def test_new_chit_case_defaults_to_confirmed_recipe_side(qapp, tmp_path):
     """새 chit 케이스 방향 기본값(예전 확정 레시피 기준). 화면 [하중 추가]는 조건(= 방법)·PKG 콤보로 만든다
     (test_chit_panel::test_load_table_condition_pkg_keys_and_add_case_autolinks)."""
-    fx = make_chit_project(tmp_path, datasets=False)
+    fx = make_chit_project(tmp_path, datasets=False, v1=True)   # 옛 레시피 API 시험(D3b에서 조합 API로)
     app = fx.app()
     r0 = app.rig_recipes.confirmed("chit_rear_comp")
     d = app.rig_recipes.new_draft("chit_front_comp", r0.rig.rig_id, r0.package.package_id, "compression", "front")

@@ -15,6 +15,7 @@ import pytest
 
 pytest.importorskip("ap_pkg_matfit.infrastructure.solvers.lsdyna.chit_deck")
 
+from ap_pkg_matfit.application import project_templates as pt  # noqa: E402
 from ap_pkg_matfit.application.evaluations import EvalRequest, EvaluationRunner, ModelBuilder  # noqa: E402
 from ap_pkg_matfit.application.rig_recipes import base_card_context, card_context_for, snapshot_dir  # noqa: E402
 from ap_pkg_matfit.domain.hashing import sha256_bytes  # noqa: E402
@@ -106,7 +107,7 @@ def env(tmp_path, monkeypatch):
 def test_snapshot_files_match_recipe(env):
     fx, _ = env
     app = fx.app()
-    r = app.rig_recipes.confirmed("chit_rear_comp")
+    r = app.rig_recipes.confirmed(pt.CHIT_COMBO_ID)
     base = fx.root / Path(*snapshot_dir(r.recipe_id, r.recipe_hash).split("/"))
     assert r.model_sha256 and sha256_bytes((base / "model.k").read_bytes()) == r.model_sha256
     assert sha256_bytes((base / "rig_fixed.k").read_bytes()) == r.rig_fixed_sha256
@@ -121,7 +122,7 @@ def test_job_decks_share_model_and_rig_and_read_outputs(env):
     files = LocalProjectFiles(fx.root)
     m = app.project_service.load()
     pkg = m.package("pkg_pop")
-    recipe = app.rig_recipes.confirmed("chit_rear_comp")
+    recipe = app.rig_recipes.confirmed(pt.CHIT_COMBO_ID)
     builder = ModelBuilder(app.registry, pkg, catalog.mesh("aligned_hexa_v1"), {recipe.recipe_hash: recipe})
     comps = app.registry.get("solver", "lsdyna@1").components(profile)
     model = app.registry.get("material", "plastic_erosion@1")

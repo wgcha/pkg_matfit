@@ -49,7 +49,7 @@ def _bend_method(mid: str = "bend_m", applies=(A, B), **kw) -> BendMethod:
 
 @pytest.fixture()
 def env(tmp_path):
-    fx = make_chit_project(tmp_path, datasets=False)
+    fx = make_chit_project(tmp_path, datasets=False, v1=True)   # v1 모양 위 조합 시험(D3b에서 조합 API로)
     app = fx.app()
     ps = app.project_service
     ps.update_package(PKG_B)

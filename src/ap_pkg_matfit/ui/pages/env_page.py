@@ -490,7 +490,8 @@ class EnvPage(QWidget):
         try:
             new_app = self._factory(Path(folder))
             project_templates.create_project(new_app.project_service, str(self.template_combo.currentData()), pid,
-                                             self.new_name.text().strip() or pid, self.profile_id() or "local_dyna")
+                                             self.new_name.text().strip() or pid, self.profile_id() or "local_dyna",
+                                             links=new_app.recipe_links)
         except Exception as e:  # noqa: BLE001
             self.template_message.setText(describe_error(e))
             return None

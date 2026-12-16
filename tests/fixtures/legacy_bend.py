@@ -151,10 +151,23 @@ def template_project_json(root: Path, template_id: str = "bending_3point") -> by
     from ap_pkg_matfit.bootstrap import AppOverrides, build_app
     from tests.fixtures.make_project import FakeClock, Sleeper
     app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
-    pt.create_project(app.project_service, template_id, "demo", "Demo", profile="mock_test")
+    pt.create_project(app.project_service, template_id, "demo", "Demo", profile="mock_test", links=app.recipe_links)
     # 읽고 다시 쓰기(역직렬화 → 직렬화)도 같은 바이트여야 한다
     app.project_service.save(app.project_service.load())
     return (root / "project.json").read_bytes()
+
+
+def v1_view(raw: bytes) -> bytes:
+    """schema 2 템플릿 project.json → v1 모양(schema_version 1, 케이스 condition_id 삭제)의 canonical 바이트(단계 18 D3
+    §1.4): v2 템플릿이 v1 템플릿과 schema·condition_id만 다르다는 것을 레거시 골든으로 보인다."""
+    import json
+
+    from ap_pkg_matfit.domain.hashing import canonical_json
+    data = json.loads(raw)
+    data["schema_version"] = 1
+    for c in data.get("cases", []):
+        c.pop("condition_id", None)
+    return canonical_json(data) + b"\n"
 
 
 def environment() -> dict[str, str]:

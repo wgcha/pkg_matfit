@@ -233,7 +233,7 @@ def test_plastic_mode_erosion_key_grayed_and_compile_error(tmp_path):
 def _chit(tmp_path, datasets=True):
     from tests.fixtures.chit_project import make_chit_project
 
-    fx = make_chit_project(tmp_path, datasets=datasets)
+    fx = make_chit_project(tmp_path, datasets=datasets, v1=True)   # 옛 레시피 API 시험(D3b에서 조합 API로)
     return fx, fx.app()
 
 
@@ -445,7 +445,7 @@ def test_default_profile_reaches_template_recipes_without_plan(tmp_path):
 
     root = tmp_path / "t"
     app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
-    pt.create_project(app.project_service, "bending_3point", "demo", "Demo", profile="mock_test")
+    pt.create_project(app.project_service, "bending_3point", "demo", "Demo", profile="mock_test", links=app.recipe_links)
     rel = "recipes/bending_3point.yaml"
     before = (root / rel).read_text(encoding="utf-8")
     pinned = before.replace("execution_profile: mock_test", "execution_profile: local_dyna_mpp  # 직접 고름")
