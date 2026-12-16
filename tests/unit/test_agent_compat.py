@@ -1,0 +1,95 @@
+"""도구 묶음 하위 호환(단계 20 A3 §10): `tests/fixtures/agent_toolset_snapshot.json`과 비교해 금지 변경(도구 삭제·이름
+변경, 필수 필드 추가, 필드·enum 값 삭제, 타입 변경 …)은 실패, 추가는 통과. 바뀌면 TOOLSET_VERSION 마이너 올림.
+
+추가를 확인한 뒤 스냅샷 다시 쓰기: `python -m ap_pkg_matfit.agent.compat > tests/fixtures/agent_toolset_snapshot.json`
+"""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from ap_pkg_matfit.agent import TOOLSET_VERSION
+from ap_pkg_matfit.agent.compat import compat_issues, snapshot, version_issues
+from ap_pkg_matfit.agent.toolset import build_toolset
+
+SNAPSHOT = Path(__file__).resolve().parents[1] / "fixtures" / "agent_toolset_snapshot.json"
+
+
+def _current() -> dict:
+    return snapshot(build_toolset())
+
+
+def _old() -> dict:
+    return json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+
+
+def test_current_toolset_is_compatible_with_snapshot():
+    old, new = _old(), _current()
+    assert compat_issues(old, new) == [], "금지 변경: 이름 변경·삭제·필수 추가는 <이름>_v2 추가 + deprecated_by"
+    assert version_issues(old, new) == []
+    assert new["toolset_version"] == TOOLSET_VERSION
+
+
+def test_snapshot_descriptions_are_not_part_of_compat():
+    new = _current()
+    assert "description" not in json.dumps(new["tools"]["run_status"]["input_schema"])
+
+
+def _edit(fn):
+    new = copy.deepcopy(_old())
+    fn(new)
+    return new
+
+
+@pytest.mark.parametrize("change, expect", [
+    (lambda s: s["tools"].pop("run_status"), "도구 삭제"),
+    (lambda s: s["tools"].__setitem__("run_state", s["tools"].pop("run_status")), "도구 삭제"),
+    (lambda s: s["tools"]["run_list"]["input_schema"]["required"].append("limit"), "필수 필드 추가"),
+    (lambda s: s["tools"]["run_wait"]["input_schema"]["properties"].pop("after_seq"), "입력 필드 삭제"),
+    (lambda s: s["tools"]["registry_list"]["input_schema"]["properties"]["kind"]["enum"].remove("solver"),
+     "enum 값 삭제"),
+    (lambda s: s["tools"]["run_list"]["input_schema"]["properties"]["limit"].__setitem__("type", "string"),
+     "타입 변경"),
+    (lambda s: s["tools"]["run_list"]["input_schema"]["properties"]["limit"].__setitem__("maximum", 20), "좁힘"),
+    (lambda s: s["tools"]["run_list"]["input_schema"]["properties"]["limit"].__setitem__("default", 5),
+     "default 변경"),
+    (lambda s: s["tools"]["run_status"]["input_schema"]["properties"]["run_id"].__setitem__("enum", ["a"]),
+     "enum 추가"),
+    (lambda s: s["tools"]["run_list"].__setitem__("tier", "R1"), "tier 변경"),
+    (lambda s: s["error_codes"].remove("POLICY_DENIED"), "오류 코드 삭제"),
+])
+def test_forbidden_changes_are_caught(change, expect):
+    issues = compat_issues(_old(), _edit(change))
+    assert issues and any(expect in i for i in issues), issues
+
+
+def test_additions_pass_with_minor_bump():
+    def add(s):
+        s["tools"]["new_tool"] = {"tier": "R0", "since": "0.3.0", "core": False, "deprecated_by": None,
+                                  "input_schema": {"type": "object", "properties": {}, "required": [],
+                                                   "additionalProperties": False}}
+        s["tools"]["run_list"]["input_schema"]["properties"]["status"] = {"type": "string", "enum": ["a"]}
+        s["tools"]["registry_list"]["input_schema"]["properties"]["kind"]["enum"].append("rig")
+        s["tools"]["run_list"]["input_schema"]["properties"]["limit"]["maximum"] = 100   # 넓힘
+        s["error_codes"].append("NEW_CODE")
+    old = _old()
+    new = _edit(add)
+    assert compat_issues(old, new) == []
+    assert version_issues(old, new)                      # 같은 버전이면 마이너를 올리라고 한다
+    new["toolset_version"] = "0.3.0"
+    assert version_issues(old, new) == []
+    assert version_issues(old, _edit(lambda s: s.__setitem__("toolset_version", "0.1.9")))   # 내려감
+    assert version_issues(old, copy.deepcopy(old)) == []
+
+
+def test_a1_tools_were_added_compatibly_from_0_1_0():
+    """0.1.0(A1 12개) → 0.2.0(run_wait·journal_* 추가)은 추가만이다."""
+    new = _current()
+    old = copy.deepcopy(new)
+    old["toolset_version"] = "0.1.0"
+    for name in [n for n, t in new["tools"].items() if t["since"] == "0.2.0"]:
+        del old["tools"][name]
+    assert len(old["tools"]) == 12 and compat_issues(old, new) == [] and version_issues(old, new) == []

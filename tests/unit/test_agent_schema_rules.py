@@ -13,6 +13,7 @@ from ap_pkg_matfit.agent.toolset import build_toolset
 A1_TOOLS = {"server_info", "project_overview", "registry_list", "env_check", "run_list", "run_status",
             "run_events_digest", "result_run_digest", "result_stage_digest", "result_case_digest", "result_compare",
             "result_diagnose"}
+A3_TOOLS = {"run_wait": Tier.R0, "journal_read": Tier.R0, "journal_note": Tier.R1}   # since 0.2.0
 
 OK = {"type": "object", "additionalProperties": False, "required": ["run_id"],
       "properties": {"run_id": {"type": "string", "description": "실행", "maxLength": 80},
@@ -26,11 +27,14 @@ OK = {"type": "object", "additionalProperties": False, "required": ["run_id"],
 def test_all_registered_tools_pass_subset_rules():
     reg = build_toolset()
     names = {s.name for s in reg.specs()}
-    assert names == A1_TOOLS
+    assert names == A1_TOOLS | set(A3_TOOLS) and TOOLSET_VERSION == "0.2.0"
     for s in reg.specs():
         assert schema_issues(s.input_schema) == (), s.name
         assert NAME_RE.fullmatch(s.name) and len(s.description) <= MAX_DESCRIPTION and s.title
-        assert s.tier == Tier.R0 and s.since == TOOLSET_VERSION == "0.1.0" and s.deprecated_by is None
+        if s.name in A1_TOOLS:
+            assert s.tier == Tier.R0 and s.since == "0.1.0" and s.deprecated_by is None
+        else:
+            assert s.tier == A3_TOOLS[s.name] and s.since == "0.2.0" and s.deprecated_by is None
         assert all(h in names for hs in s.hints.values() for h in hs), s.name
 
 
