@@ -545,3 +545,38 @@ def test_plan_and_dest_check_rules_for_dialog(built, tmp_path):
     lines = mv.plan_lines(plan, True, dc)
     assert lines[0].startswith("PKG 1 · 시편 1 · 케이스 2(굽힘 2 · CHIT 0 · 그 밖 0)") and "다시 확정할 조합" in lines[-2]
     assert replace(plan, blockers=("x",)).ok is False
+
+
+def test_cli_recipe_combo_confirm_after_convert(built, tmp_path, capsys):
+    """변환한 복사본의 조합(재확정 필요)을 `recipe-combo confirm`으로 확정 → 조건 케이스 연결(§5.1 cli, §7.7).
+    --package가 없으면 적용 PKG 중 확정이 아닌 조합만, 다 확정이면 "확정할 조합 없음". 실패는 줄마다 사유 + 첫 실패
+    코드의 exit. 옛 `recipe-chit confirm`은 없다."""
+    from ap_pkg_matfit.bootstrap import build_app
+
+    dest = tmp_path / "v2"
+    _convert(built("tpl_chit_impact"), dest)
+    root = str(dest)
+    app = build_app(dest, None)
+    (mid,) = app.rig_recipes.methods()
+    pkgs = app.rig_recipes.applies_to(mid)
+    assert pkgs and {app.recipe_links.combo_status("rig", mid, p).state for p in pkgs} == {"재확정 필요"}
+    code, out, err = _cli(capsys, "--project", root, "--json", "recipe-combo", "confirm", "--kind", "rig", mid)
+    rows = json.loads(out)["results"]
+    assert code == 0 and err == "" and [r["combo_id"] for r in rows] == [f"{mid}--{p}" for p in pkgs]
+    assert all(r["ok"] and len(r["recipe_hash"]) == 64 and r["error"] is None for r in rows)
+    linked = {cid for r in rows for cid in r["linked"]}
+    app = build_app(dest, None)
+    assert linked and all(app.project_service.load().case(c).test_recipe_id == f"{mid}--{pkgs[0]}" for c in linked)
+    assert {app.recipe_links.combo_status("rig", mid, p).state for p in pkgs} == {"확정"}
+    code, out, _ = _cli(capsys, "--project", root, "recipe-combo", "confirm", "--kind", "rig", mid)
+    assert code == 0 and out.startswith(f"확정할 조합 없음: 시험 레시피 {mid}")
+    code, out, _ = _cli(capsys, "--project", root, "recipe-combo", "confirm", "--kind", "rig", mid,
+                        "--package", pkgs[0])
+    assert code == 0 and out.startswith(f"{mid}--{pkgs[0]}\t확정 {rows[0]['recipe_hash'][:12]}")
+    code, out, _ = _cli(capsys, "--project", root, "recipe-combo", "confirm", "--kind", "rig", mid, "--package", "nope")
+    assert code == 3 and out.startswith(f"{mid}--nope\t실패\tINVALID_INPUT: ")
+    code, _out, err = _cli(capsys, "--project", root, "recipe-combo", "confirm", "--kind", "rig", "none_m",
+                           "--package", pkgs[0])
+    assert code == 4 and "NOT_FOUND" in err
+    assert _cli(capsys, "--project", root, "recipe-combo", "confirm", "--kind", "tension", mid)[0] == 2
+    assert _cli(capsys, "--project", root, "recipe-chit", "confirm", mid)[0] == 2

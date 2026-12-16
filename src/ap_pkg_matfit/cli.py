@@ -437,14 +437,39 @@ def _cmd_rig_roles(args: argparse.Namespace, out: _Out) -> int:
     return 0
 
 
-def _cmd_recipe_chit_confirm(args: argparse.Namespace, out: _Out) -> int:
+def _cmd_recipe_combo_confirm(args: argparse.Namespace, out: _Out) -> int:
+    """시험 레시피(방법) × PKG 조합 확정(`RecipeLinkService.confirm_combos`: 확정 → 조건 사본 → 자동 연결).
+    --package가 없으면 방법의 적용 PKG 중 확정이 아닌 조합. 줄마다 조합·결과·사유, 하나라도 실패하면 첫 실패 코드."""
     app = build_app(_project_root(args), args.profile)
-    assert app.rig_recipes is not None
-    r = app.rig_recipes.confirm(args.id)
-    out.emit({"recipe_id": r.recipe_id, "recipe_hash": r.recipe_hash, "model_sha256": r.model_sha256,
-              "rig_fixed_sha256": r.rig_fixed_sha256, "rig_has_mesh": r.rig_has_mesh},
-             f"시험 레시피 확정: {r.recipe_id}@{r.recipe_hash[:12]}")
-    return 0
+    links = app.recipe_links
+    svc = links.service(args.kind)
+    if svc is None or not callable(getattr(svc, "applies_to", None)):
+        raise MatfitError(ErrorCode.NOT_FOUND, f"시험 레시피 조합 서비스가 없는 연결 종류: {args.kind!r}")
+    pkgs = list(dict.fromkeys(args.package or ()))
+    if not pkgs:
+        pkgs = [p for p in svc.applies_to(args.method)
+                if links.combo_status(args.kind, args.method, p).state != "확정"]
+    else:
+        svc.method(args.method)                       # 없는 방법 → NOT_FOUND(조합마다 같은 오류를 내지 않게)
+    results = links.confirm_combos(args.kind, args.method, pkgs) if pkgs else ()
+    rows, lines = [], []
+    for r in results:
+        h = getattr(r.snapshot, "recipe_hash", None)
+        rows.append({"combo_id": r.combo_id, "ok": r.error is None, "recipe_hash": h, "linked": list(r.linked),
+                     "error": None if r.error is None else {"code": str(r.error.code), "message": r.error.message}})
+        if r.error is None:
+            linked = f" · 연결 {', '.join(r.linked)}" if r.linked else ""
+            lines.append(f"{r.combo_id}\t확정 {str(h)[:12]}{linked}")
+        else:
+            lines.append(f"{r.combo_id}\t실패\t{r.error.code}: {r.error.message}")
+    if not results:
+        lines.append(f"확정할 조합 없음: 시험 레시피 {args.method}의 적용 PKG 조합이 모두 확정이다")
+    out.emit({"kind": args.kind, "method_id": args.method, "results": rows}, lines)
+    failed = [r.error for r in results if r.error is not None]
+    if not failed:
+        return 0
+    code = failed[0].code
+    return EXIT_CODES.get(code if isinstance(code, ErrorCode) else ErrorCode.INTERNAL, 1)
 
 
 def _package_lines(pkg: Any) -> list[str]:
@@ -734,9 +759,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("id")
     sp.add_argument("assign", nargs="+", metavar="PID=ROLE")
 
-    sp = leaf(group("recipe-chit", "CHIT 시험 레시피"), "confirm", _cmd_recipe_chit_confirm,
-              "저장된 초안을 불변 스냅샷으로 확정")
-    sp.add_argument("id")
+    sp = leaf(group("recipe-combo", "시험 레시피(방법) × PKG 조합"), "confirm", _cmd_recipe_combo_confirm,
+              "조합 확정(→ 조건 케이스 자동 연결)")
+    sp.add_argument("--kind", required=True, choices=("bend", "rig"), help="연결 종류(bend = 굽힘, rig = CHIT)")
+    sp.add_argument("method", metavar="METHOD", help="시험 레시피(방법) ID")
+    sp.add_argument("--package", action="append", default=None, metavar="P",
+                    help="PKG ID(여러 번). 없으면 적용 PKG 중 확정이 아닌 조합")
 
     pk = group("package", "가져온 패키지(.k, 단계 9)")
     sp = leaf(pk, "import", _cmd_package_import, "패키지 상세 .k 가져오기(kind=imported)")
