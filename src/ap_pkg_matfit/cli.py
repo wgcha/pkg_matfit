@@ -2,21 +2,28 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
 
+from ap_pkg_matfit import agent_connect
+from ap_pkg_matfit.agent import TOOLSET_VERSION
+from ap_pkg_matfit.agent.client_config import CLIENTS, SERVER_KEY, server_args
 from ap_pkg_matfit.agent.registry import dumps as tool_dumps
-from ap_pkg_matfit.agent.spec import AgentSession, Mode, ToolContext
-from ap_pkg_matfit.agent.toolset import build_toolset
+from ap_pkg_matfit.agent.spec import (
+    RUN_WAIT_HARD_MAX_S, RUN_WAIT_MAX_DEFAULT_S, AgentSession, Mode, ServerSettings, ToolContext,
+)
+from ap_pkg_matfit.agent.toolset import TOOLSETS, build_toolset
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.ports import CardMeta, ImportSpec, MaterialQuery
+from ap_pkg_matfit.application.project_service import PROJECT_FILE
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
-from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app, build_material_cards
+from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app, build_material_cards, build_user_settings
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -596,6 +603,160 @@ def _cmd_tools_call(args: argparse.Namespace, out: _Out) -> int:
         return 1
 
 
+# ------------------------------------------------------------------ MCP 서버·클라이언트 연결(단계 20 A3)
+
+def _require_project_dir(root: Path) -> None:
+    if not (root / PROJECT_FILE).is_file():
+        raise MatfitError(ErrorCode.NOT_FOUND, f"matfit 프로젝트 폴더가 아니다: {root}",
+                          issues=(Issue(ErrorCode.NOT_FOUND, "project", f"{PROJECT_FILE} 없음"),))
+
+
+def _load_project(root: Path, profile: str | None) -> App:
+    """프로젝트 확인(ProjectService로 읽힘)·조립. 표준 출력을 더럽히지 않게(MCP stdio) 조립 중 출력은 표준 오류로."""
+    _require_project_dir(root)
+    with contextlib.redirect_stdout(sys.stderr):
+        app = build_app(root, profile)
+        app.project_service.load()
+    return app
+
+
+def _run_wait_max(text: str) -> float:
+    try:
+        v = float(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"숫자가 아니다: {text}") from e
+    if not 1.0 <= v <= RUN_WAIT_HARD_MAX_S:
+        raise argparse.ArgumentTypeError(f"1~{RUN_WAIT_HARD_MAX_S:g} 초: {text}")
+    return v
+
+
+def _cmd_mcp(args: argparse.Namespace, out: _Out) -> int:
+    """MCP stdio 서버(표준 출력은 프로토콜 전용). `--print-config`는 클라이언트 등록용 JSON만 출력(파일 쓰지 않음)."""
+    root = _project_root(args)
+    if args.print_config:
+        if not (root / PROJECT_FILE).is_file():
+            print(f"경고: {root}에 {PROJECT_FILE}가 없다(matfit 프로젝트 폴더인지 확인)", file=sys.stderr)
+        entry = {"command": agent_connect.console_python(),
+                 "args": server_args(str(root), args.mode, args.client_name, args.toolset)}
+        print(json.dumps({"mcpServers": {SERVER_KEY: entry}}, ensure_ascii=False, indent=2))
+        return 0
+    from ap_pkg_matfit.agent import mcp_server  # mcp SDK는 선택 의존성([agent])
+
+    mcp_server.require_mcp()
+    app = _load_project(root, args.profile)
+    registry = build_toolset(args.toolset)
+    now = app.clock.now_utc() if app.clock is not None else _now()
+    session = AgentSession.start(Mode(args.mode), args.client_name or "mcp", now)
+    return mcp_server.serve_stdio(app, registry, session, ServerSettings(run_wait_max_s=args.run_wait_max_s),
+                                  explicit_client=bool(args.client_name))
+
+
+def _pick_project(args: argparse.Namespace, purpose: str) -> Path:
+    """`--pick-project`: 폴더 선택 창(기본 = --project가 프로젝트면 그것, 아니면 최근 프로젝트 첫 항목). 아니면 --project."""
+    root = _project_root(args)
+    if not args.pick_project:
+        return root
+    start = root if (root / PROJECT_FILE).is_file() else None
+    if start is None:
+        try:
+            recent = build_user_settings().recent_projects()
+        except Exception:  # noqa: BLE001 - 설정을 못 읽으면 기본 폴더 없이 연다
+            recent = ()
+        start = next((Path(p) for p in recent if (Path(p) / PROJECT_FILE).is_file()), root)
+    try:
+        from ap_pkg_matfit.ui.folder_pick import pick_folder  # Qt는 이 옵션일 때만
+    except ImportError as e:
+        raise MatfitError(ErrorCode.INVALID_STATE, "폴더 선택 창을 열 수 없다(PySide6 없음): --project PATH로 지정한다"
+                          ) from e
+    print(f"프로젝트 폴더를 고르세요({purpose}). 창이 안 보이면 작업 표시줄을 확인하세요.", file=sys.stderr)
+    chosen = pick_folder(f"pkg_matfit 프로젝트 폴더 선택 — Gemini CLI {purpose}", str(start))
+    if not chosen:
+        msg = "프로젝트 폴더를 고르지 않아 아무것도 바꾸지 않았다"
+        raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "project", msg),))
+    return Path(chosen).resolve()
+
+
+def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = None) -> int:
+    """agent connect·disconnect 오류: `--json`이면 §3 봉투 모양 한 줄, 아니면 표준 오류(수동 조각 포함)."""
+    snippet = dict(e.detail).get("manual_snippet")
+    if out.as_json:
+        err: dict[str, Any] = {"code": str(e.code), "message": e.message,
+                               "issues": [{"path": i.path, "message": i.message, "severity": i.severity}
+                                          for i in e.issues],
+                               "retryable": bool(e.retryable), "hint": []}
+        if snippet:
+            err["manual_snippet"] = snippet
+        env: dict[str, Any] = {"ok": False, "error": err, "toolset_version": TOOLSET_VERSION, "warnings": []}
+        if data is not None:
+            env["data"] = dict(data)
+        print(json.dumps(env, ensure_ascii=False, separators=(",", ":")))
+    else:
+        _err(e.code, e.message, e.issues)
+        if snippet:
+            print("수동으로 넣을 조각(.gemini/settings.json):", file=sys.stderr)
+            print(snippet, file=sys.stderr)
+    return EXIT_CODES.get(e.code, 1)
+
+
+def _connect_lines(d: Mapping[str, Any]) -> list[str]:
+    changed = "없음(이미 같은 설정)"
+    if d["changed"]:
+        changed = "예" + (f" (백업 {d['backup_path']})" if d.get("backup_path") else "")
+    lines = [f"Gemini CLI 연결{' 미리보기(쓰지 않음)' if d.get('dry_run') else ''}: {d['settings_path']}",
+             f"  변경: {changed}",
+             f"  모드: {d['mode']} (최고 등급 {d['max_tier']})",
+             f"  끈 Gemini 내장 도구: {', '.join(d['excluded_builtin']) or '없음'}"]
+    if d.get("check"):
+        c = d["check"]
+        lines.append(f"  점검: MCP 서버 시작·도구 {c['tools']}개 확인(toolset {c['toolset_version']})")
+    return [*lines, "다음:", *(f"  - {s}" for s in d.get("next") or ())]
+
+
+def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
+    """MCP 클라이언트(Gemini CLI) 프로젝트 설정에 matfit 서버 등록. 승인 명령은 두지 않는다(§9)."""
+    data: dict[str, Any] | None = None
+    try:
+        root = _pick_project(args, "연결")
+        _load_project(root, args.profile)
+        data = agent_connect.connect_gemini(root, Mode(args.mode), allow_shell=args.allow_shell, dry_run=args.dry_run)
+        if args.check:
+            srv = data["server"]
+            data["check"] = agent_connect.check_server(srv["command"], srv["args"], srv["cwd"])
+    except MatfitError as e:
+        return _agent_error(out, e, data)
+    if out.as_json:
+        print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, separators=(",", ":")))
+    else:
+        for line in _connect_lines(data):
+            print(line)
+        if args.open_client and not args.dry_run:
+            print()
+            agent_connect.offer_open_gemini(root)
+    return 0
+
+
+def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
+    try:
+        root = _pick_project(args, "해제")
+        _require_project_dir(root)
+        data = agent_connect.disconnect_gemini(root, dry_run=args.dry_run)
+    except MatfitError as e:
+        return _agent_error(out, e)
+    if out.as_json:
+        print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, separators=(",", ":")))
+        return 0
+    changed = "없음(matfit 항목이 없음)"
+    if data["changed"]:
+        changed = "예" + (f" (백업 {data['backup_path']})" if data.get("backup_path") else "")
+    print(f"Gemini CLI 연결 해제{' 미리보기(쓰지 않음)' if data['dry_run'] else ''}: {data['settings_path']}")
+    print(f"  변경: {changed}")
+    if data["removed_server"]:
+        print(f"  지운 서버: mcpServers.{SERVER_KEY}")
+    if data["restored_builtin"]:
+        print(f"  다시 켠 Gemini 내장 도구: {', '.join(data['restored_builtin'])}")
+    return 0
+
+
 def _cmd_gui(args: argparse.Namespace, out: _Out) -> int:
     from ap_pkg_matfit.ui.__main__ import main as gui_main  # PySide6는 선택 의존성이라 지연 import
 
@@ -782,6 +943,32 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--mode", choices=[m.value for m in Mode], default=Mode.READ_ONLY.value,
                     help="세션 모드(기본 read_only)")
     sp.add_argument("--client", default="cli", help="호출자 이름(감사 로그 표시용, ≤ 40자)")
+
+    modes = [m.value for m in Mode]
+    sp = leaf(top, "mcp", _cmd_mcp, "MCP stdio 서버(에이전트 도구, 단계 20 A3; 표준 출력 = 프로토콜)")
+    sp.add_argument("--mode", choices=modes, default=Mode.READ_ONLY.value, help="세션 모드(기본 read_only)")
+    sp.add_argument("--client-name", default=None, help="클라이언트 이름(감사 로그 표시용, 기본: MCP clientInfo)")
+    sp.add_argument("--toolset", choices=list(TOOLSETS), default="full", help="낼 도구 묶음(기본 full)")
+    sp.add_argument("--run-wait-max-s", type=_run_wait_max, default=RUN_WAIT_MAX_DEFAULT_S,
+                    help=f"run_wait 대기 상한 초(기본 {RUN_WAIT_MAX_DEFAULT_S:g}, 최대 {RUN_WAIT_HARD_MAX_S:g})")
+    sp.add_argument("--print-config", action="store_true",
+                    help="서버를 띄우지 않고 클라이언트 등록용 JSON(mcpServers.matfit)만 출력")
+
+    agent = group("agent", "MCP 클라이언트 연결(단계 20 A3; 승인 명령은 없다 — 승인은 GUI에서만)")
+    sp = leaf(agent, "connect", _cmd_agent_connect,
+              "클라이언트 프로젝트 설정에 matfit 서버 등록(<project>/.gemini/settings.json 병합·백업)")
+    sp.add_argument("--client", required=True, choices=list(CLIENTS))
+    sp.add_argument("--mode", choices=modes, default=Mode.ASSIST.value, help="서버 세션 모드(기본 assist)")
+    sp.add_argument("--allow-shell", action="store_true", help="클라이언트 내장 셸·파일 쓰기 도구를 끄지 않는다")
+    sp.add_argument("--check", action="store_true", help="적힌 명령으로 서버를 띄워 MCP initialize·tools/list 확인")
+    sp.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔 내용만 보인다")
+    sp.add_argument("--pick-project", action="store_true", help="폴더 선택 창으로 프로젝트 고르기(원클릭 배치용)")
+    sp.add_argument("--open-client", action="store_true",
+                    help="연결 뒤 gemini가 있으면 프로젝트 폴더에서 새 창으로 열지 묻는다(없으면 설치 안내, 원클릭 배치용)")
+    sp = leaf(agent, "disconnect", _cmd_agent_disconnect, "연결 해제(연결 기록에 있는 항목만 지움)")
+    sp.add_argument("--client", required=True, choices=list(CLIENTS))
+    sp.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔지만 보인다")
+    sp.add_argument("--pick-project", action="store_true", help="폴더 선택 창으로 프로젝트 고르기(원클릭 배치용)")
 
     leaf(top, "gui", _cmd_gui, "GUI 실행")
     return parser
