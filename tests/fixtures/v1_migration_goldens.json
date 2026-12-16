@@ -1,0 +1,296 @@
+{
+ "_comment": "stage18d3 §7.1 v1 빌더 골든(삭제 전 코드). tests/fixtures/v1_projects.py로 만든다.",
+ "_environment": {
+  "machine": "x86_64",
+  "numpy": "2.5.3",
+  "system": "Linux"
+ },
+ "_generated_at": "2026-12-16",
+ "scenarios": {
+  "chit_sides": {
+   "decks": {
+    "cs_f1": {
+     "case.k": "d3f0d3df0c9a79243387a838719d19f7efb6d07eb60ccef2be35f21185fbd441",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "5ba5b6a7c670fda0447fe604e991d2f9dc9e18953ff3ec7b0961f125242ec5bd",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    },
+    "cs_f2": {
+     "case.k": "dda80d967187d5d8fbb4681f9d3d0038183b37ea334680546866cf79d246f9b0",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "5ba5b6a7c670fda0447fe604e991d2f9dc9e18953ff3ec7b0961f125242ec5bd",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    },
+    "cs_r1": {
+     "case.k": "74c43d12a3b445dfa5969bd96c4549de143ccef6f579e262bfaf1d1db8ebdd5b",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "705423899b4794b69823c7b15226b7de389a8fed2ba94b1c8f78a02fbd6798b6",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    }
+   },
+   "files": 22,
+   "recipe_hashes": {
+    "rig": {
+     "cs_front": [
+      "2b4550c4b0b6ccc3a42500969d16a7301494dec5a4441f09d33c4c29ee139cdd"
+     ],
+     "cs_rear": [
+      "dde5e21d9a197c69c34d7d3df6ef365542b081f3f58c1ce34fc7f61f10337e06"
+     ]
+    }
+   },
+   "v1_tree": "f9e0f543844c11974899ae616fd6fefbc0e9f0eeba0fd560e1d24634c37d6bbf"
+  },
+  "extras": {
+   "decks": {
+    "bend_a_front": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "079a517852f98d8c4defe1c352cc8bd317df23eb92322621460bd37306339634"
+    }
+   },
+   "files": 14,
+   "recipe_hashes": {},
+   "v1_tree": "b19eeed030544d9a18ec8e2450140c996874217893b8c9419f172161e4b7b894"
+  },
+  "mixed": {
+   "decks": {
+    "mx_front": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "079a517852f98d8c4defe1c352cc8bd317df23eb92322621460bd37306339634"
+    },
+    "mx_rear": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "59116863cb9c41669f95aabf74f66fe777a4048baf809ab69210be0515dfe1c1"
+    },
+    "mx_v1": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "ebc930dab942bbaf25b58f4df85699543dd3f2093453fc8a2d3ffe2467174336"
+    }
+   },
+   "files": 13,
+   "recipe_hashes": {
+    "bend": {
+     "bend_std": [
+      "28b9c86199b39ce01f078afc3db3bfdba79686decfe745efe10e6db9065e21e5"
+     ]
+    }
+   },
+   "v1_tree": "41b15ff01fdfb73615ce3dfc70b2946705a0dce6828a00518e1f35a96061e617"
+  },
+  "runs": {
+   "decks": {
+    "bend_a_front": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "079a517852f98d8c4defe1c352cc8bd317df23eb92322621460bd37306339634"
+    },
+    "bend_a_rear": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "59116863cb9c41669f95aabf74f66fe777a4048baf809ab69210be0515dfe1c1"
+    }
+   },
+   "files": 15,
+   "recipe_hashes": {},
+   "v1_tree": "7e808a4858b167e79545aa6c1b812f99791e4a5cb27411744392356e0af9f2ee"
+  },
+  "s9": {
+   "decks": {
+    "s9_b": {
+     "case.k": "d3f0d3df0c9a79243387a838719d19f7efb6d07eb60ccef2be35f21185fbd441",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "a5123134f67c85efefc77807a8289925d6bd7a540bd49d06698744360d60aa1b",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    },
+    "s9_c": {
+     "case.k": "d3f0d3df0c9a79243387a838719d19f7efb6d07eb60ccef2be35f21185fbd441",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "2ad28e2494f1ed55301e0548e89c5acde407eddfbcd1083f3fb69f6019b2b6bc",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    },
+    "s9_long": {
+     "case.k": "d3f0d3df0c9a79243387a838719d19f7efb6d07eb60ccef2be35f21185fbd441",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "bd653c1edd207ebe77eb50ee13b5f8ea3e0d305cf496bafc385faed36039914b",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    },
+    "s9_lpop": {
+     "case.k": "dda80d967187d5d8fbb4681f9d3d0038183b37ea334680546866cf79d246f9b0",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "0062ff5d76403ec9f71e5a0a782d015765875aa1938b88a0ad3d6fe52d60c218",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    },
+    "s9_pop": {
+     "case.k": "d3f0d3df0c9a79243387a838719d19f7efb6d07eb60ccef2be35f21185fbd441",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "84b14b0a19e39f32ff8df04d9c54508cc86eef55e53fb3d112c3792d61c1270e",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    }
+   },
+   "files": 43,
+   "recipe_hashes": {
+    "rig": {
+     "s9_base": [
+      "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
+     ],
+     "s9_base--pkg_b": [
+      "a3b4caef6ace50a1c1e5bd786402c659e1fb442f79f68f2eec473936da02b493"
+     ],
+     "s9_base--pkg_c": [
+      "eeaddd21cd2a330ef026d340bb007c79d6668518d1345f5af7cd9c53b14ba842"
+     ],
+     "s9_long_recipe_id_for_conversion_check40": [
+      "75e4cca2edec9e237bc3e8ce578c8c871277fcb8c4ba7e103d562fbd61f59f06"
+     ],
+     "s9_long_recipe_id_for_conversion_check40--pkg_long_name_21char": [
+      "e98a53a64df3e93500e7414c50fa04b3ea627c8f0e80e3f9a046e03bd0cba6ff"
+     ]
+    }
+   },
+   "v1_tree": "8ba88cda2239329c765e4a4ddcccaf91180b162c4d433de512e8d4e459875a2b"
+  },
+  "small_r": {
+   "decks": {
+    "sr_4pt": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "35f78ab8e834a38014d81dea4d4185f0eec4e86292d92bf48d4997e430b22146"
+    },
+    "sr_front": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "1bb990113ef3a76129817373c7d9a0e8420c0abd2fd4c43acfbeb8c48574244b"
+    },
+    "sr_rear": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "0da7dadc6dacef7cfc2693f838b064930e2c1df13efce22fe62bba17ccef56c6"
+    }
+   },
+   "files": 10,
+   "recipe_hashes": {
+    "bend": {
+     "bend_small_r": [
+      "3f01d6389de18b2d6ff7ce275a29e6859791a55ffbfd5da785b36fb9a9da282a"
+     ]
+    }
+   },
+   "v1_tree": "a09ba8dfb5b29665f222fc2125234b566bd8c4ba41f40466e9b3eebcd454ad4e"
+  },
+  "tpl_bending_3point": {
+   "decks": {
+    "bend_a_front": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "1068bab77c14f6e2d9eb01832afdaba707c2715ba98bb7cfb32fac42bbd14341"
+    },
+    "bend_a_rear": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "d53d99e2365b121eb17d976916ecc213fbf4dc276eb5dcd7c3f7c70d0d797e95"
+    }
+   },
+   "files": 7,
+   "recipe_hashes": {},
+   "v1_tree": "f8c29962b550996498f253ae8ca4d397f322a7de68dec033fbdb28f91bdccd62"
+  },
+  "tpl_chit_impact": {
+   "decks": {
+    "chit_25": {
+     "case.k": "d3f0d3df0c9a79243387a838719d19f7efb6d07eb60ccef2be35f21185fbd441",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "84b14b0a19e39f32ff8df04d9c54508cc86eef55e53fb3d112c3792d61c1270e",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    },
+    "chit_32": {
+     "case.k": "dda80d967187d5d8fbb4681f9d3d0038183b37ea334680546866cf79d246f9b0",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "84b14b0a19e39f32ff8df04d9c54508cc86eef55e53fb3d112c3792d61c1270e",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    }
+   },
+   "files": 15,
+   "recipe_hashes": {
+    "rig": {
+     "chit_rear_comp": [
+      "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
+     ]
+    }
+   },
+   "v1_tree": "0d3008fb46b4cfb8e518f85ce6a6c8e63964e7ecb6445074081432a66de7d183"
+  },
+  "tpl_standard_2stage": {
+   "decks": {
+    "bend_pop_front": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "c4d463ade9d12dbdc1ac0443aca5f646e5028c771a65a33f6ae6e4cb4089f069"
+    },
+    "bend_pop_rear": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "fb72579da5a3362e679bbbd4ffaf51a2e7ce248cf5d29d86a1e90f06ad810001"
+    },
+    "chit_25": {
+     "case.k": "d3f0d3df0c9a79243387a838719d19f7efb6d07eb60ccef2be35f21185fbd441",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "84b14b0a19e39f32ff8df04d9c54508cc86eef55e53fb3d112c3792d61c1270e",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    },
+    "chit_32": {
+     "case.k": "dda80d967187d5d8fbb4681f9d3d0038183b37ea334680546866cf79d246f9b0",
+     "main.k": "16c2a8b8516bf2a185d783e4587ef23becd014cad8da3d6630f73b838191066a",
+     "material.k": "3db4cb6789527a2ba2747c9ca97f2b6de2a0ea285b0677729741fcedab335f8d",
+     "model.k": "84b14b0a19e39f32ff8df04d9c54508cc86eef55e53fb3d112c3792d61c1270e",
+     "rig_fixed.k": "b011c06679eea2652eba394d5617becd30c769fd9fb1996afe2ffd6465e67703"
+    }
+   },
+   "files": 15,
+   "recipe_hashes": {
+    "rig": {
+     "chit_rear_comp": [
+      "4c7e7e96ce526b7cc56cb4f4b2ed38aa71cda2ea4d95fe04c75463fdecc497db"
+     ]
+    }
+   },
+   "v1_tree": "97f97ccebf732ea19bf8165b0e939b8a3f5d3691b95fcaf47b96cf07be64533b"
+  },
+  "unlinked": {
+   "decks": {
+    "u_b3": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "079a517852f98d8c4defe1c352cc8bd317df23eb92322621460bd37306339634"
+    },
+    "u_b3_rear": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "59116863cb9c41669f95aabf74f66fe777a4048baf809ab69210be0515dfe1c1"
+    },
+    "u_b4": {
+     "main.k": "0d0cfe8f64d2a53a95c537132e660c465dfae9d34599362e2b841d3b88c6c12c",
+     "material.k": "e3e3bd2c6c7d23a58a2014fc0028e498443e4839481140188d78a1208ab1ca7c",
+     "model.k": "5e5bdaa96b30dda7f2f70cb2418ee10d511427f368dcea1a49a8f7ea43a28fe9"
+    }
+   },
+   "files": 11,
+   "recipe_hashes": {},
+   "v1_tree": "03d0c593b7ceb84c66ed70a7de35297b20bd54940f37ed2178837665d2df4d2b"
+  }
+ }
+}
