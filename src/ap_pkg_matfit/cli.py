@@ -3,17 +3,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
 
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.application.events import RunStatus
+from ap_pkg_matfit.application.migrate_v1 import MigrationProgress, plan_lines, progress_text, result_lines
 from ap_pkg_matfit.application.ports import CardMeta, ImportSpec, MaterialQuery
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
-from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app, build_material_cards
+from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app, build_material_cards, build_v1_migration
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -151,6 +154,64 @@ def _cmd_project_init(args: argparse.Namespace, out: _Out) -> int:
     root.mkdir(parents=True, exist_ok=True)
     m = build_app(root, args.profile).project_service.init_project(args.id, args.name)
     out.emit({"project_id": m.project_id, "name": m.name, "root": str(root)}, f"프로젝트 생성: {m.project_id} ({root})")
+    return 0
+
+
+_CANCEL_EXIT = 130  # Ctrl+C로 취소한 변환(convert-v1 전용)
+
+
+def _convert_progress(as_json: bool) -> Callable[[MigrationProgress], None]:
+    """단계가 바뀔 때와 복사 10%마다 stderr에 한 줄(--json이면 없음)."""
+    state: dict[str, Any] = {"phase": None, "step": -1}
+
+    def cb(p: MigrationProgress) -> None:
+        if as_json:
+            return
+        if p.phase != state["phase"]:
+            state["phase"], state["step"] = p.phase, -1
+            if p.phase != "copy":
+                print(progress_text(p), file=sys.stderr)
+                return
+        if p.phase == "copy":
+            step = 10 * p.done // p.total if p.total else 10
+            if step > state["step"]:
+                state["step"] = step
+                print(f"{progress_text(p)} ({step * 10}%)", file=sys.stderr)
+    return cb
+
+
+def _cmd_project_convert_v1(args: argparse.Namespace, out: _Out) -> int:
+    """v1 프로젝트 → v2 복사본(단계 18 D3 §6.4). 원본은 읽기만 한다."""
+    src = _project_root(args)
+    dest = Path(args.dest).resolve() if args.dest else None
+    hardlink = not args.no_hardlink
+    mig = build_v1_migration()
+    try:
+        plan = mig.plan(src, dest, hardlink=hardlink)
+        if args.dry_run:
+            text = [f"원본: {plan.src}", f"복사본: {plan.dest}", *plan_lines(plan, hardlink)]
+            if plan.dest_exists:
+                text.append(f"대상 폴더가 이미 있다 — 제안 {plan.suggestion}")
+            text += [f"막음: {b}" for b in plan.blockers] + [f"경고: {w}" for w in plan.warnings]
+            out.emit({"plan": plan}, text)
+            return 0 if plan.ok else EXIT_CODES[ErrorCode.INVALID_STATE]
+        cancel = threading.Event()
+        try:
+            old = signal.signal(signal.SIGINT, lambda *_: cancel.set())
+        except ValueError:  # 주 스레드가 아니면(시험) 신호를 못 건다
+            old = None
+        try:
+            result = mig.convert(src, plan.dest, hardlink=hardlink, progress=_convert_progress(out.as_json),
+                                 cancel=cancel.is_set)
+        finally:
+            if old is not None:
+                signal.signal(signal.SIGINT, old)
+    except MatfitError as e:
+        _err(e.code, e.message, e.issues)
+        for k, v in e.detail:
+            print(f"{k}: {v}", file=sys.stderr)
+        return _CANCEL_EXIT if e.code is ErrorCode.CANCELLED else EXIT_CODES.get(e.code, 1)
+    out.emit({"result": result}, [*result_lines(result, plan.methods), *(f"경고: {w}" for w in result.warnings)])
     return 0
 
 
@@ -580,9 +641,15 @@ def build_parser() -> argparse.ArgumentParser:
         g = top.add_parser(name, help=help_)
         return g.add_subparsers(dest=f"{name}_command", required=True, metavar="SUBCOMMAND")
 
-    sp = leaf(group("project", "프로젝트"), "init", _cmd_project_init, "프로젝트 초기화")
+    proj = group("project", "프로젝트")
+    sp = leaf(proj, "init", _cmd_project_init, "프로젝트 초기화")
     sp.add_argument("--id", required=True)
     sp.add_argument("--name", required=True)
+    sp = leaf(proj, "convert-v1", _cmd_project_convert_v1,
+              "v1 프로젝트를 v2 복사본으로 변환(원본은 그대로)")
+    sp.add_argument("--dest", default=None, help="복사본 폴더(기본: <원본>_v2)")
+    sp.add_argument("--dry-run", action="store_true", help="계획만 출력")
+    sp.add_argument("--no-hardlink", action="store_true", help="실행 결과 파일도 모두 복사")
 
     data = group("data", "데이터")
     sp = leaf(data, "import", _cmd_data_import, "시험 곡선 가져오기")
@@ -738,6 +805,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(args.func(args, out))
     except MatfitError as e:
         _err(e.code, e.message, e.issues)
+        if e.code is ErrorCode.MIGRATION_REQUIRED:
+            print(f"matfit project convert-v1 --project {_project_root(args)}", file=sys.stderr)
         return EXIT_CODES.get(e.code, 1)
     except Exception as e:  # noqa: BLE001 - 분류되지 않은 예외는 INTERNAL(1)
         _err(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}")
