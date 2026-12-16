@@ -149,7 +149,7 @@ class MigrationProgress:
 class MigrationResult:
     dest: str
     linked_files: int; copied_files: int
-    combos_to_reconfirm: tuple[str, ...]  # 조합 ID 전부
+    combos_to_reconfirm: tuple[str, ...]  # 조합 ID 전부(정렬; 굽힘·CHIT에 같은 ID가 있으면 종류마다 한 번씩)
     unassigned_cases: tuple[str, ...]
     renamed_methods: tuple[tuple[str, str], ...]   # (옛 ID, 새 ID)
     cancelled_runs: tuple[str, ...]
@@ -167,11 +167,12 @@ class TreeCopier(Protocol):
     def copy_file(self, src: str, dst: str, *, link: bool) -> Literal["linked", "copied"]
     def copy_sqlite(self, src_db: str, dst_db: str) -> None  # db + -wal 바이트, 앞뒤 sha 같을 때까지 3회, integrity_check
     def cancel_runs(self, dst_db: str, run_ids: Sequence[str], detail: str) -> tuple[str, ...]
-    def move(self, src: str, dst: str) -> None               # tmp 안에서만
+    def move(self, src: str, dst: str) -> None               # tmp 안에서만, rename_dir과 같은 재시도(§3.5)
     def rename_dir(self, src: str, dst: str) -> None         # 재시도·백오프(§3.5)
     def remove_tree(self, root: str) -> None                 # 읽기 전용 풀고 재시도
     def free_bytes(self, path: str) -> int
     def same_volume(self, a: str, b: str) -> bool
+    def file_sha(self, path: str) -> str                     # v2 검사의 sha 비교(긴 경로·잠김 재시도, 읽지 못하면 예외)
 ```
 - `cancel_runs`는 새 `SqliteRunStore.cancel_for_migration(run_id, detail)`를 부른다. 이 메서드는 종료 상태가 아닌 모든 상태를 CANCELLED로 바꾸고 RUN_CANCELLED 이벤트를 남긴다. detail = "v1 변환: 복사본에서 취소(원본은 그대로)". 지금의 `request_cancel`은 RUNNING을 끝내지 못해서 따로 둔다.
 
@@ -179,6 +180,7 @@ class TreeCopier(Protocol):
 - 상수는 `LEGACY_DIR = "legacy_v1"`, `MIGRATION_FILE = "legacy_v1/migration.json"`이다.
 - `MigrationRecord(source_name, combos: Mapping[str, str | None], runs_v1: frozenset[str], methods, cases, warnings)`.
   - combos는 조합 ID → 예전 확정 "R@h12" 또는 None이다.
+  - 굽힘·CHIT 방법 ID가 같아 두 종류에 같은 조합 ID가 있으면 그 ID는 `combos_by_kind`(종류 → 조합 ID → R@h12)에 있다. 조회는 `combo_ref(kind, combo_id) -> (있음, R@h12)`로 종류마다 따로 한다.
 - `read_migration(files) -> MigrationRecord | None`. 파일이 없으면 None, 깨졌으면 경고 로그를 남기고 None이다.
 - 쓰는 곳은 세 곳이다:
   - 조합 상태(§4.7).
@@ -260,6 +262,7 @@ class TreeCopier(Protocol):
 - **잠긴 파일**: 읽다 winerror 32(공유 위반)·33이면 0.2·0.5·1 s로 재시도한다. 그래도 안 되면 INVALID_STATE "다른 프로그램이 파일을 열고 있어 읽지 못함: <rel>"이고 정리한다.
   - sqlite는 다른 프로세스가 열어도 읽기 공유를 허락하므로 §3.3 규칙으로 처리한다.
 - **rename**: 백신·검색 색인이 새 파일을 잡으면 winerror 5/32다. 0.1 s부터 2배씩 늘리며 합계 15 s까지 재시도한다. 실패하면 INVALID_STATE "복사본 폴더 이름을 바꾸지 못함(백신·탐색기가 잡고 있을 수 있음)"이고 정리한다.
+  - tmp 안 `move`(v1 항목 → legacy_v1/)도 같은 재시도다. 실패하면 INVALID_STATE "복사본 안 항목을 옮기지 못함(백신·탐색기가 잡고 있을 수 있음): <상대 경로>"이고 정리한다.
 - **대소문자**: 대상 존재 확인과 제안은 Windows에서 대소문자를 무시한다(`suggest_dest`의 exists가 맡음). 대상 이름은 `check_dest_name`으로 검사한다.
 - 클라우드 자리표시자(OneDrive 등)는 읽을 때 내려받는다. 위험 §9에만 둔다.
 
@@ -387,6 +390,7 @@ class TreeCopier(Protocol):
  "unassigned_cases": [], "runs_v1": [], "cancelled_runs": [], "warnings": []}
 ```
 - canonical_json으로 쓴다(키 정렬). 시각·절대 경로·파일 수는 넣지 않는다. 파일 수는 환경마다 달라서 MigrationResult에만 둔다.
+- 굽힘·CHIT에 같은 조합 ID가 있을 때만 `"combos_by_kind": {"bend": {"<m>--<p>": "R@h12 또는 null"}, "rig": {…}}`를 더하고 그 ID는 `combos`에서 뺀다(겹침이 없으면 이 칸이 없어 바이트는 예전과 같다).
 
 ## 5. 옛 API 삭제(D3b)
 ### 5.1 지우는 것
@@ -435,6 +439,7 @@ class TreeCopier(Protocol):
   - 정규식 `schema_version\s*[!=]=\s*1`에 맞는 곳이 없다.
   - `"legacy_v1"` 글자는 위 두 파일에만 있다.
   - runs/ 아래 제자리 쓰기(`open(…, "a")`·`"r+"`)는 `append_line` 한 곳뿐이다.
+  - 덮어쓰기(`open(…, "w"/"wb")`·`write_text`·`write_bytes`)는 같은 함수에서 임시 파일 → `os.replace`이거나 이유가 적힌 목록(`TRUNCATE_OK`: 솔버 .log, 변환 tmp 안 새 파일, 시스템 임시 폴더)에 있다.
   - 서비스에 지운 메서드가 없다: `hasattr(RigRecipeService, "new_draft") is False` 등 목록 전부.
 - `tests/unit/test_layering.py`: migrate_v1·legacy_record가 infrastructure·sqlite3를 import하지 않는다(기존 규칙으로 잡힘).
 
@@ -717,3 +722,10 @@ feat/recipe-split-ui 위에 PR 두 개를 쌓는다. 병합 순서는 PR 89 → 
 - tools/chit_sweep의 `chit_case`는 템플릿 케이스가 없어 깨져 있던 것(D3a부터)을 `case_for_condition`으로 고쳤다.
 - test_recipe_delete_targets의 옛 확정 대상(`link_targets`) 절은 조합 확정 대상 규칙 시험으로, test_stage_links의 옛 하중 포함 해시 시험은 지웠다(v1 해시 호환 경로 없음).
 - 공통 틀 `TAB_ORDER`·`TAB_LABELS`에서 "confirmed"(확정 목록) 칸을 지웠다(쓰는 패널이 없다).
+
+## 11. 구현 메모(D3 검증 후속)
+- `TreeCopier.move`는 `rename_dir`과 같은 백오프(PermissionError·winerror 5/32, 0.1 s부터 2배, 합계 15 s)다. 막 복사한 파일을 백신·색인기가 잡아 legacy_v1/로 옮기기가 실패하던 경우다.
+- v2 검사의 sha 비교는 `TreeCopier.file_sha`(긴 경로 `\\?\`·잠김 재시도)로 읽는다. 읽지 못한 파일은 건너뛰지 않고 검사 실패 "복사한 파일을 확인하려고 원본|복사본에서 읽지 못했다: <rel> — <이유>"다(tmp 정리, 원본 그대로).
+- 조합 키 = (종류, 조합 ID). v2는 방법 ID를 종류마다 따로 둔다(`bend_recipes/<m>`·`test_recipes/<m>`, 목록·`RecipeLinkService`의 조합 API가 모두 kind를 받고 종류 간 ID 규칙이 없다). 그래서 같은 ID의 v1 굽힘·CHIT 레시피는 이름을 바꾸지 않고 둘 다 방법 `<m>`이 된다. migration.json은 그 ID만 `combos_by_kind`에 두고(§4.9), 조합 상태는 `MigrationRecord.combo_ref(kind, …)`로 본다. `combos`의 ID는 그 ID를 만든 방법 행의 종류에만 맞는다(변환 뒤 다른 종류로 같은 ID를 새로 만들면 보통 규칙).
+- 변환 창: X·Esc·[취소] → [예]가 마지막 취소 확인 뒤(마무리 진입, 진행 콜백이 작업 스레드에서 `CancelFlag.reach`로 바로 적는다)에 오면 취소 플래그를 세우지 않는다. 플래그가 선 뒤에도 변환이 성공으로 끝나면 창을 닫지 않고 결과 쪽 + "취소하기 전에 변환이 끝나 복사본을 만들었습니다(지우지 않음)…"를 보인다.
+- 가드 `test_no_v1_paths`는 덮어쓰기(`"w"`·`write_text`·`write_bytes`)도 본다(§5.4). 변이 자기 시험이 있다.

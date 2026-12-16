@@ -141,6 +141,112 @@ def test_cancel_during_progress_asks_and_cleans(qapp, v1_src, tmp_path, pump):
     dlg.reject()
 
 
+class _LateCancel:
+    """작업 시점을 시험이 정하는 변환: 복사 진행 → (확인 창이 뜰 때까지 기다림) → 마지막 취소 확인 → 마무리 → 실제 변환.
+
+    mode "flag_after_check": 마지막 취소 확인을 지난 뒤 '예'가 눌려 취소 플래그가 서는 것을 기다렸다가 마무리한다(창이
+    마무리 진행을 아직 모름). mode "finish_in_box": 확인 창이 떠 있는 동안 마무리에 들어가 복사본을 만들고, '예'가 눌린
+    뒤에 결과를 돌려준다."""
+
+    def __init__(self, inner, mode: str) -> None:  # noqa: ANN001
+        import threading
+        self._inner = inner
+        self.mode = mode
+        self.box_open = threading.Event()
+        self.checked = threading.Event()        # 마지막 취소 확인을 지났다
+        self.made = threading.Event()           # 복사본을 만들었다(마무리 끝)
+        self.release = threading.Event()        # 결과를 돌려줘도 된다
+        self.cancel_seen_after_check = False
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(self._inner, name)
+
+    def convert(self, src, dest=None, *, hardlink=True, progress=None, cancel=None):  # noqa: ANN001, ANN201
+        import time
+
+        from ap_pkg_matfit.application.migrate_v1 import MigrationProgress
+        progress(MigrationProgress("copy", 0, 1, 0, 1))
+        assert self.box_open.wait(30)
+        assert not cancel()                     # 마지막 취소 확인: 확인 창은 아직 열려 있다
+        self.checked.set()
+        if self.mode == "flag_after_check":
+            end = time.monotonic() + 30
+            while not cancel() and time.monotonic() < end:
+                time.sleep(0.01)
+            self.cancel_seen_after_check = cancel()
+        progress(MigrationProgress("finish", 0, 1, 0, 0))   # 되돌릴 수 없음(이제 취소를 보지 않는다)
+        res = self._inner.convert(src, dest, hardlink=hardlink)
+        self.made.set()
+        if self.mode == "finish_in_box":
+            assert self.release.wait(30)
+        return res
+
+
+def _yes_when(fake: _LateCancel, ready) -> list:  # noqa: ANN001
+    """확인 창이 뜨면 작업을 풀고(box_open), `ready()`가 참이 되면 [예]를 Space로 누른다."""
+    pressed: list = []
+
+    def wait_box() -> None:
+        box = QApplication.activeModalWidget()
+        if not isinstance(box, QMessageBox):
+            QTimer.singleShot(10, wait_box)
+            return
+        fake.box_open.set()
+
+        def press() -> None:
+            if not ready():
+                QTimer.singleShot(10, press)
+                return
+            pressed.append(box.text())
+            _space(box.button(QMessageBox.Yes))
+        press()
+    QTimer.singleShot(10, wait_box)
+    return pressed
+
+
+@pytest.mark.parametrize("mode,key", [("flag_after_check", "esc"), ("finish_in_box", "esc"),
+                                      ("flag_after_check", "close")])
+def test_cancel_confirmed_after_last_check_shows_result(qapp, v1_src, tmp_path, pump, mode, key):
+    """X·Esc → [예]가 변환의 마지막 취소 확인 뒤에 오면 복사본이 생긴다: 창을 조용히 닫지 않고 결과 쪽(복사본 위치)을 보인다."""
+    from ap_pkg_matfit.ui.v1_convert import CANCEL_CONFIRM, LATE_CANCEL_NOTE
+    before = tree_snapshot(v1_src)
+    fake = _LateCancel(build_v1_migration(), mode)
+    dlg = _dialog(v1_src, pump, fake)
+    closed: list = []
+    dlg.finished.connect(closed.append)
+    try:
+        dest = tmp_path / "late_v2"
+        _type_dest(dlg, str(dest))
+        QTest.keyClick(dlg.dest_edit, Qt.Key_Return)                  # Return = [복사본으로 변환]
+        assert pump(lambda: dlg.pages.currentIndex() == _RUN and dlg.phase_label.text().startswith("복사"), 30)
+        ready = fake.checked.is_set if mode == "flag_after_check" else fake.made.is_set
+        pressed = _yes_when(fake, ready)
+        if key == "esc":
+            QTest.keyClick(dlg, Qt.Key_Escape)                           # Esc → 확인 창 → [예]
+        else:
+            dlg.close()                                                  # 닫기(X) → 확인 창 → [예]
+        assert pressed == [CANCEL_CONFIRM]
+        fake.release.set()
+        assert pump(lambda: dlg.pages.currentIndex() in (_DONE, _FAIL) or closed, 60)
+        assert not closed and dlg.isVisible(), "변환이 끝났는데 창이 조용히 닫혔다"
+        assert dlg.pages.currentIndex() == _DONE, dlg.fail_text.text()
+        assert dlg.done_title.text() == f"변환 완료: {dest}" and dest.is_dir()
+        assert dlg.done_text.text().startswith(LATE_CANCEL_NOTE)        # 취소가 늦었다고 알린다(복사본은 남김)
+        if mode == "flag_after_check":                                   # 플래그는 섰지만 작업은 이미 마지막 확인을 지났다
+            assert fake.cancel_seen_after_check
+        else:                                                            # 창이 마무리에 들어선 것을 보고 플래그를 세우지 않았다
+            assert not dlg._cancel.is_set()                              # noqa: SLF001
+        assert dlg.open_btn.isDefault()
+        QTest.keyClick(dlg.open_btn, Qt.Key_Return)                     # [복사본 열기]
+        assert closed == [QDialog.Accepted] and dlg.dest_path == str(dest)
+        assert json.loads((dest / "project.json").read_text(encoding="utf-8"))["schema_version"] == 2
+    finally:                                                         # 실패해도 작업 스레드를 남기지 않는다
+        fake.box_open.set()
+        fake.release.set()
+        dlg.wait()
+    assert tree_snapshot(v1_src) == before
+
+
 # ---------------------------------------------------------------- 여는 흐름(ui/__main__)
 
 def _drive(action: str, pump):  # noqa: ANN001, ANN202

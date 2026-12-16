@@ -89,6 +89,37 @@ def _readonly(st: os.stat_result) -> bool:
     return not (st.st_mode & stat.S_IWUSR)
 
 
+def _busy(e: OSError) -> bool:
+    """다른 프로그램(백신·탐색기·색인기)이 잠깐 잡고 있어 이름 바꾸기·옮기기가 실패한 경우(다시 해 볼 만함)."""
+    return isinstance(e, PermissionError) or _winerror(e) in _RENAME_RETRY_WINERROR
+
+
+class _Backoff:
+    """이름 바꾸기·옮기기 재시도 간격: 0.1 s부터 2배씩, 합계 `_RENAME_BUDGET_S`까지. `next()`는 기다렸으면 참."""
+
+    def __init__(self, sleep: Callable[[float], None]) -> None:
+        self._sleep = sleep
+        self._wait = 0.1
+        self._spent = 0.0
+
+    def next(self) -> bool:
+        if self._spent + self._wait > _RENAME_BUDGET_S:
+            return False
+        self._sleep(self._wait)
+        self._spent += self._wait
+        self._wait *= 2
+        return True
+
+
+def _inner_rel(src: str, dst: str) -> str:
+    """오류 글용: 옮기는 항목의 (src·dst 공통 상위 기준) 상대 경로."""
+    a, b = os.path.abspath(src), os.path.abspath(dst)
+    try:
+        return os.path.relpath(a, os.path.commonpath([a, b])).replace(os.sep, "/")
+    except ValueError:      # 다른 드라이브(Windows)
+        return os.path.basename(a)
+
+
 class _SystemClock:
     def now_utc(self) -> str:
         return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -372,6 +403,18 @@ class LocalTreeCopier:  # TreeCopier
                 self._sleep(wait)
         raise AssertionError("unreachable")
 
+    def file_sha(self, path: str) -> str:
+        """파일 sha256(8 MiB 단위로 읽음). 긴 경로(`_long`)·잠긴 파일 재시도는 복사와 같다. 읽지 못하면 OSError 또는
+        INVALID_STATE(잠김) — v2 검사는 이것을 검사 실패로 본다(건너뛰지 않음)."""
+        h = hashlib.sha256()
+        with self._open_locked(path) as f:
+            while True:
+                chunk = f.read(CHUNK)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+
     def copy_file(self, src: str, dst: str, *, link: bool, cancel: Callable[[], bool] | None = None,
                   on_bytes: Callable[[int], None] | None = None) -> Literal["linked", "copied"]:
         """한 파일 복사. link면 하드링크를 먼저 시도하고, 안 되면(EXDEV·EPERM·ENOTSUP·EMLINK, winerror 17·1·50·1142) 복사.
@@ -470,17 +513,29 @@ class LocalTreeCopier:  # TreeCopier
         return tuple(out)
 
     def move(self, src: str, dst: str) -> None:
+        """tmp 안에서 옮기기(v1 항목 → 기록 폴더). 막 복사한 파일을 백신·색인기가 잡고 있으면(PermissionError·winerror
+        5/32) `rename_dir`과 같은 백오프(0.1 s부터 2배씩, 합계 15 s)로 재시도하고, 그래도 안 되면 INVALID_STATE."""
         self._guard(src)
         self._guard(dst)
         os.makedirs(_long(os.path.dirname(os.path.abspath(dst))), exist_ok=True)
-        os.replace(_long(os.path.abspath(src)), _long(os.path.abspath(dst)))
+        backoff = _Backoff(self._sleep)
+        while True:
+            try:
+                os.replace(_long(os.path.abspath(src)), _long(os.path.abspath(dst)))
+                return
+            except OSError as e:
+                if not _busy(e):
+                    raise
+                if not backoff.next():
+                    raise MatfitError(ErrorCode.INVALID_STATE, "복사본 안 항목을 옮기지 못함(백신·탐색기가 잡고 있을 수 "
+                                                               f"있음): {_inner_rel(src, dst)}") from e
 
     def rename_dir(self, src: str, dst: str) -> None:
         """tmp → 대상. 대상이 있으면 INVALID_STATE(detail exists). PermissionError·winerror 5/32는 0.1 s부터 2배씩
         합계 15 s까지 재시도하고, 그래도 안 되면 INVALID_STATE."""
         self._guard(src)
         self._guard(dst)
-        wait, spent = 0.1, 0.0
+        backoff = _Backoff(self._sleep)
         while True:
             if self.exists(dst):
                 raise MatfitError(ErrorCode.INVALID_STATE, f"대상 폴더가 이미 있다: {dst}", detail=(("exists", dst),))
@@ -491,15 +546,11 @@ class LocalTreeCopier:  # TreeCopier
                 if isinstance(e, (FileExistsError, IsADirectoryError)) or e.errno in (errno.ENOTEMPTY, errno.EEXIST):
                     raise MatfitError(ErrorCode.INVALID_STATE, f"대상 폴더가 이미 있다: {dst}",
                                       detail=(("exists", dst),)) from e
-                retry = isinstance(e, PermissionError) or _winerror(e) in _RENAME_RETRY_WINERROR
-                if not retry or spent + wait > _RENAME_BUDGET_S:
-                    if retry:
-                        raise MatfitError(ErrorCode.INVALID_STATE,
-                                          "복사본 폴더 이름을 바꾸지 못함(백신·탐색기가 잡고 있을 수 있음)") from e
+                if not _busy(e):
                     raise
-                self._sleep(wait)
-                spent += wait
-                wait *= 2
+                if not backoff.next():
+                    raise MatfitError(ErrorCode.INVALID_STATE,
+                                      "복사본 폴더 이름을 바꾸지 못함(백신·탐색기가 잡고 있을 수 있음)") from e
 
     def remove_tree(self, root: str) -> None:
         """폴더 트리 지우기: 읽기 전용을 풀고 0.1·0.2·0.4 s로 재시도. 그래도 안 되면 마지막 OSError."""

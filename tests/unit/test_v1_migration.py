@@ -155,6 +155,37 @@ def test_legacy_record_missing_broken_and_valid(tmp_path):
         parse_migration({"format": 2})
 
 
+def test_migration_combos_are_kept_per_kind():
+    """굽힘·CHIT 방법 ID가 같으면 같은 조합 ID가 두 종류에 따로 있다: 기록은 종류마다 따로 쓰고 읽는다(§4.7)."""
+    combos = {("bend", "dup--pkg_a"): "dup@0123456789ab", ("rig", "dup--pkg_a"): "dup@ba9876543210",
+              ("bend", "solo--pkg_a"): None}
+    payload = mv._record_combos(combos)                                  # noqa: SLF001
+    assert payload == {"combos": {"solo--pkg_a": None},
+                       "combos_by_kind": {"bend": {"dup--pkg_a": "dup@0123456789ab"},
+                                          "rig": {"dup--pkg_a": "dup@ba9876543210"}}}
+    assert mv._record_combos({("bend", "solo--pkg_a"): None}) == {"combos": {"solo--pkg_a": None}}   # noqa: SLF001
+    assert mv._reconfirm_ids(combos) == ("dup--pkg_a", "dup--pkg_a", "solo--pkg_a")                    # noqa: SLF001
+    rows = [{"kind": "bend", "method_id": "solo", "applies_to": ["pkg_a"]},
+            {"kind": "bend", "method_id": "dup", "applies_to": ["pkg_a"]},
+            {"kind": "rig", "method_id": "dup", "applies_to": ["pkg_a"]}]
+    rec = parse_migration({"format": 1, **payload, "methods": rows})
+    assert rec.combo_ref("bend", "dup--pkg_a") == (True, "dup@0123456789ab")
+    assert rec.combo_ref("rig", "dup--pkg_a") == (True, "dup@ba9876543210")
+    assert rec.combo_ref("bend", "solo--pkg_a") == (True, None)
+    assert rec.combo_ref("rig", "solo--pkg_a") == (False, None)         # 변환 뒤 새로 만든 같은 ID의 CHIT 조합
+    assert rec.combo_ref("bend", "other--pkg_a") == (False, None)
+    old = parse_migration({"format": 1, "combos": {"m--p": "R@0123456789ab"}})   # 방법 행 없는 기록: 종류 무관
+    assert old.combo_ref("bend", "m--p") == old.combo_ref("rig", "m--p") == (True, "R@0123456789ab")
+    for bad in ({"bend": ["x"]}, {"bend": {"a--p": 3}}, ["bend"]):
+        with pytest.raises(ValueError):
+            parse_migration({"format": 1, "combos": {}, "combos_by_kind": bad})
+    mp = MethodPlan("bend", "dup", "bend_recipe", "bending.3point@1", ("front",), ("pkg_a",), ("c1",), None, None, ())
+    rp = MethodPlan("rig", "dup", "rig_draft", "impact.chit@1", (), ("pkg_a",), ("k1",), None, None, ())
+    assert mv.combo_pairs((mp, rp)) == {("bend", "dup--pkg_a"), ("rig", "dup--pkg_a")}
+    res = MigrationResult("/d", 0, 1, ("dup--pkg_a", "dup--pkg_a"), (), (), (), ())
+    assert mv.result_lines(res, (mp, rp))[1] == "다시 확정할 조합 2개(굽힘 1 · CHIT 1)"
+
+
 # ---------------------------------------------------------------- append_line: 하드링크 분리(§3.2)
 
 def test_append_line_breaks_hardlink_before_writing(tmp_path):
@@ -324,6 +355,80 @@ def test_rename_dir_retries_permission_then_gives_up(tmp_path, monkeypatch):
     with pytest.raises(MatfitError) as e:
         cp.rename_dir(str(tmp_path / "b"), str(tmp_path / "c"))
     assert e.value.code == ErrorCode.INVALID_STATE and dict(e.value.detail)["exists"] == str(tmp_path / "c")
+
+
+def _winerr(code: int, eno: int = errno.EBUSY) -> OSError:
+    e = OSError(eno, f"winerror {code}")
+    e.winerror = code  # type: ignore[attr-defined]
+    return e
+
+
+def test_move_retries_busy_like_rename_then_reports(tmp_path, monkeypatch):
+    """막 복사한 파일을 백신·색인기가 잡고 있으면(winerror 5·32) move도 rename_dir과 같은 백오프로 다시 한다."""
+    tmp = tmp_path / "v2.tmp-abcdef"
+    (tmp / "test_recipes" / "r1").mkdir(parents=True)
+    (tmp / "test_recipes" / "r1" / "draft.json").write_text("{}", encoding="utf-8")
+    slept = []
+    cp = LocalTreeCopier(sleep=slept.append)
+    real = os.replace
+    errs = [_winerr(5, errno.EACCES), _winerr(32)]          # 접근 거부(PermissionError) → 공유 위반 → 성공
+
+    def flaky(a, b):  # noqa: ANN001, ANN202
+        if errs:
+            raise errs.pop(0)
+        return real(a, b)
+
+    monkeypatch.setattr(os, "replace", flaky)
+    src, dst = str(tmp / "test_recipes" / "r1"), str(tmp / "legacy" / "test_recipes" / "r1")
+    cp.move(src, dst)
+    assert (tmp / "legacy" / "test_recipes" / "r1" / "draft.json").is_file() and not os.path.exists(src)
+    assert slept == [0.1, 0.2]
+    # 계속 잡혀 있으면: 합계 15 s 안에서 멈추고 한국어 INVALID_STATE(어느 항목인지)
+    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(_winerr(32)))
+    slept.clear()
+    with pytest.raises(MatfitError) as e:
+        cp.move(dst, str(tmp / "test_recipes" / "r1"))
+    assert e.value.code == ErrorCode.INVALID_STATE
+    assert e.value.message == "복사본 안 항목을 옮기지 못함(백신·탐색기가 잡고 있을 수 있음): legacy/test_recipes/r1"
+    assert sum(slept) <= 15.0 and len(slept) >= 5
+    # 잠김이 아닌 오류는 기다리지 않고 그대로
+    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(FileNotFoundError(errno.ENOENT, "없음")))
+    slept.clear()
+    with pytest.raises(FileNotFoundError):
+        cp.move(dst, str(tmp / "x"))
+    assert slept == []
+
+
+def test_file_sha_reads_long_path_and_retries_locked(tmp_path, monkeypatch):
+    import hashlib
+    p = tmp_path / "f.bin"
+    p.write_bytes(b"abc" * 1000)
+    monkeypatch.setattr(tc, "CHUNK", 7)
+    longs = []
+    real_long = tc._long                                                 # noqa: SLF001
+
+    def spy(path, **kw):  # noqa: ANN001, ANN003, ANN202
+        longs.append(path)
+        return real_long(path, **kw)
+
+    monkeypatch.setattr(tc, "_long", spy)
+    slept = []
+    cp = LocalTreeCopier(sleep=slept.append)
+    assert cp.file_sha(str(p)) == hashlib.sha256(b"abc" * 1000).hexdigest()
+    assert longs == [str(p)]                                            # 긴 경로 접두사를 거쳐 연다(Windows)
+    real_open = open
+    left = {"n": 1}
+
+    def locked(path, *a, **k):  # noqa: ANN001, ANN202
+        if str(path).endswith("f.bin") and left["n"] > 0:
+            left["n"] -= 1
+            raise _winerr(32, errno.EACCES)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", locked)
+    assert cp.file_sha(str(p)) == hashlib.sha256(b"abc" * 1000).hexdigest() and slept == [0.2]
+    with pytest.raises(FileNotFoundError):
+        cp.file_sha(str(tmp_path / "none.bin"))
 
 
 def test_locked_read_retries_winerror_32_then_reports(tmp_path, monkeypatch):

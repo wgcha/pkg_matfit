@@ -27,7 +27,8 @@ V1_RUN_MESSAGE = "v1에서 변환한 실행은 보기만 됩니다 — 새로 �
 @dataclass(frozen=True, slots=True)
 class MigrationRecord:
     """변환 기록. combos = 조합 ID → 예전 확정 "R@h12"(없으면 None), runs_v1 = 변환 때 있던 실행 ID,
-    methods = 방법 행(JSON 그대로), cases = 케이스 ID → {condition_id, old_link}."""
+    methods = 방법 행(JSON 그대로), cases = 케이스 ID → {condition_id, old_link}. 굽힘·CHIT 방법 ID가 같아 두 종류에
+    같은 조합 ID가 있으면 그 ID는 combos가 아니라 combos_by_kind(종류 → 조합 ID → R@h12)에 있다. 조회는 `combo_ref`."""
     source_name: str
     combos: Mapping[str, str | None]
     runs_v1: frozenset[str]
@@ -36,6 +37,33 @@ class MigrationRecord:
     warnings: tuple[str, ...] = ()
     unassigned_cases: tuple[str, ...] = ()
     cancelled_runs: tuple[str, ...] = ()
+    combos_by_kind: Mapping[str, Mapping[str, str | None]] = field(default_factory=lambda: MappingProxyType({}))
+
+    def combo_ref(self, kind: str, combo_id: str) -> tuple[bool, str | None]:
+        """(변환이 만든 그 종류의 조합인가, 예전 확정 "R@h12" 또는 None). 종류("bend"·"rig")마다 따로 본다:
+        combos_by_kind에 있으면 그 값, combos에 있으면 그 ID를 만든 방법 행의 종류가 맞을 때만(방법 행이 없는 기록은
+        종류를 따지지 않는다)."""
+        by_kind = self.combos_by_kind.get(kind, {})
+        if combo_id in by_kind:
+            return True, by_kind[combo_id]
+        if combo_id not in self.combos:
+            return False, None
+        kinds = self._row_kinds(combo_id)
+        if kinds and kind not in kinds:
+            return False, None
+        return True, self.combos[combo_id]
+
+    def _row_kinds(self, combo_id: str) -> set[str]:
+        """이 조합 ID(`<방법>--<PKG>`)를 applies_to로 만드는 방법 행의 종류."""
+        mid, sep, pkg = combo_id.partition("--")
+        out: set[str] = set()
+        if not sep:
+            return out
+        for row in self.methods:
+            applies = row.get("applies_to")
+            if row.get("method_id") == mid and isinstance(applies, (list, tuple)) and pkg in applies:
+                out.add(str(row.get("kind")))
+        return out
 
 
 def reconfirm_reason(v1_ref: str | None) -> str:
@@ -63,6 +91,12 @@ def parse_migration(raw: object) -> MigrationRecord:
     cases = raw.get("cases", {})
     if not isinstance(cases, Mapping) or not all(isinstance(v, Mapping) for v in cases.values()):
         raise ValueError("cases 형식 오류")
+    by_kind = raw.get("combos_by_kind", {})
+    if not isinstance(by_kind, Mapping) or not all(
+            isinstance(k, str) and isinstance(v, Mapping) and all(
+                isinstance(c, str) and (r is None or isinstance(r, str)) for c, r in v.items())
+            for k, v in by_kind.items()):
+        raise ValueError("combos_by_kind 형식 오류")
     methods = raw.get("methods", [])
     if not isinstance(methods, list) or not all(isinstance(m, Mapping) for m in methods):
         raise ValueError("methods 형식 오류")
@@ -74,7 +108,8 @@ def parse_migration(raw: object) -> MigrationRecord:
         methods=tuple(MappingProxyType(dict(m)) for m in methods),
         cases=MappingProxyType({str(k): MappingProxyType(dict(v)) for k, v in cases.items()}),
         warnings=_strs(raw.get("warnings", [])), unassigned_cases=_strs(raw.get("unassigned_cases", [])),
-        cancelled_runs=_strs(raw.get("cancelled_runs", [])))
+        cancelled_runs=_strs(raw.get("cancelled_runs", [])),
+        combos_by_kind=MappingProxyType({str(k): MappingProxyType(dict(v)) for k, v in by_kind.items()}))
 
 
 def read_migration(files: "ProjectFiles") -> MigrationRecord | None:

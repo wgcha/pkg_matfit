@@ -12,7 +12,6 @@ v1을 읽는 유일한 모듈이다. 원본 폴더에는 아무것도 쓰지 않
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import time
@@ -339,7 +338,7 @@ class _Mapping:
     index_kinds: list[str]
     moves: list[tuple[str, str]]
     legacy: list[str]
-    combos: dict[str, str | None]
+    combos: dict[tuple[str, str], str | None]      # (종류, 조합 ID) → 예전 확정 "R@h12"(굽힘·CHIT 같은 ID가 있다)
     case_maps: list[CaseMapping]
     unassigned: list[str]
     warnings: list[str]
@@ -374,7 +373,7 @@ class _Mapper:
         self.case_maps: dict[str, CaseMapping] = {}
         self.new_cases: dict[str, CaseSpec] = {}
         self.renamed: list[tuple[str, str]] = []
-        self.combos: dict[str, str | None] = {}
+        self.combos: dict[tuple[str, str], str | None] = {}      # (종류, 조합 ID): 종류마다 따로 저장된다
         self.moves: list[tuple[str, str]] = []
         self.legacy: list[str] = []
         raw = files.read_json(PROJECT_FILE)
@@ -664,7 +663,7 @@ class _Mapper:
                 assigned.append(c.case_id)
         for p in applies:
             ref = g.v1_ref if (g.v1_ref is not None and p == snap_pkg) else None
-            self.combos[combo_id(mid, p)] = ref
+            self.combos[("bend", combo_id(mid, p))] = ref
         plan = MethodPlan("bend", mid, g.source, g.test_id, tuple(keys), tuple(applies), tuple(assigned),  # type: ignore[arg-type]
                           g.v1_ref, g.raw_id if mid != g.raw_id else None, tuple(notes))
         return method, plan
@@ -800,7 +799,7 @@ class _Mapper:
                 self.case_maps[cid] = CaseMapping(cid, mid, old_ref, f"CHIT {mid}")
                 assigned.append(cid)
             for pk in applies:
-                self.combos[combo_id(mid, pk)] = p.combo_refs.get(pk)
+                self.combos[("rig", combo_id(mid, pk))] = p.combo_refs.get(pk)
             plan = MethodPlan("rig", mid, p.source, _rig_test_id(), (), tuple(applies), tuple(assigned),  # type: ignore[arg-type]
                               p.v1_ref,
                               p.raw_id if mid != p.raw_id else None, tuple(p.notes))
@@ -1032,6 +1031,23 @@ def _abs(root: str, rel: str) -> str:
     return os.path.join(root, *rel.split("/"))
 
 
+def _record_combos(combos: Mapping[tuple[str, str], str | None]) -> dict[str, Any]:
+    """migration.json의 조합 칸. 한 종류에만 있는 조합 ID는 "combos"(ID → R@h12), 굽힘·CHIT 방법 ID가 같아 두 종류에
+    같은 조합 ID가 있으면 그 ID만 "combos_by_kind"(종류 → ID → R@h12)에 둔다(겹침이 없으면 이 칸은 없다)."""
+    count: dict[str, int] = {}
+    for _, rid in combos:
+        count[rid] = count.get(rid, 0) + 1
+    flat = {rid: ref for (_, rid), ref in combos.items() if count[rid] == 1}
+    out: dict[str, Any] = {"combos": dict(sorted(flat.items()))}
+    shared: dict[str, dict[str, str | None]] = {}
+    for (kind, rid), ref in sorted(combos.items()):
+        if count[rid] > 1:
+            shared.setdefault(kind, {})[rid] = ref
+    if shared:
+        out["combos_by_kind"] = shared
+    return out
+
+
 def _migration_payload(source_name: str, mp: _Mapping, runs_v1: Sequence[str],
                        cancelled: Sequence[str]) -> dict[str, Any]:
     return {
@@ -1041,7 +1057,7 @@ def _migration_payload(source_name: str, mp: _Mapping, runs_v1: Sequence[str],
                      "renamed_from": p.renamed_from, "conditions": list(p.conditions),
                      "applies_to": list(p.applies_to), "cases": list(p.cases), "notes": list(p.notes)}
                     for p in mp.methods()],
-        "combos": dict(sorted(mp.combos.items())),
+        **_record_combos(mp.combos),
         "cases": {c.case_id: {"condition_id": c.condition_id, "old_link": c.old_link} for c in mp.case_maps},
         "unassigned_cases": list(mp.unassigned), "runs_v1": sorted(runs_v1), "cancelled_runs": list(cancelled),
         "warnings": list(mp.warnings),
@@ -1079,14 +1095,17 @@ def _write_v2(files: "ProjectFiles", copier: "TreeCopier", tmp: str, mp: _Mappin
     return cancelled
 
 
-def _file_sha(files: "ProjectFiles", rel: str) -> str | None:
+def _file_sha(copier: "TreeCopier", path: str) -> tuple[str | None, str]:
+    """(sha256, 읽지 못한 이유). 복사기로 읽는다(복사와 같은 Windows 긴 경로 접두사·잠김 재시도) — 읽지 못하면 sha None."""
     try:
-        return hashlib.sha256(files.read_bytes(rel)).hexdigest()
-    except MatfitError:
-        return None
+        return copier.file_sha(path), ""
+    except MatfitError as e:
+        return None, e.message
+    except OSError as e:
+        return None, e.strerror or str(e)
 
 
-def _verify(env: MigrationEnv, tmp: str, mp: _Mapping, src_files: "ProjectFiles", tmp_files: "ProjectFiles",
+def _verify(env: MigrationEnv, src: str, tmp: str, mp: _Mapping, tmp_files: "ProjectFiles",
             copied: Sequence["TreeFile"], linked: set[str], warnings: list[str]) -> list[str]:
     """v2 검사(§3.1-5). 사유 목록(비면 통과)."""
     bad: list[str] = []
@@ -1169,9 +1188,9 @@ def _verify(env: MigrationEnv, tmp: str, mp: _Mapping, src_files: "ProjectFiles"
     if replace(mp.manifest, schema_version=PROJECT_SCHEMA, cases=m2.cases) != m2:
         bad.append("프로젝트 칸(기준값·탐색 범위·프로필 등)이 바뀌었다")
     # 조합 상태: migration 조합 전부 "재확정 필요"
-    table = {s.combo_id: s for k in ("bend", "rig") for s in chk.links.combo_table(k)}
-    for rid in mp.combos:
-        s = table.get(rid)
+    table = {(s.kind, s.combo_id): s for k in ("bend", "rig") for s in chk.links.combo_table(k)}
+    for kind, rid in mp.combos:
+        s = table.get((kind, rid))
         if s is None:
             bad.append(f"조합 표에 없다: {rid}")
         elif s.state != "재확정 필요" or not s.reason.startswith("v1 변환"):
@@ -1185,9 +1204,12 @@ def _verify(env: MigrationEnv, tmp: str, mp: _Mapping, src_files: "ProjectFiles"
         if sizes.get(rel2) != f.size:
             bad.append(f"복사한 파일 크기가 다르다: {f.rel}")
             continue
-        if f.size <= SHA_LIMIT:
-            a, b = _file_sha(src_files, f.rel), _file_sha(tmp_files, rel2)
-            if a is not None and b is not None and a != b:
+        if f.size <= SHA_LIMIT:            # 읽지 못한 파일은 건너뛰지 않고 검사 실패로 본다
+            (a, why_a), (b, why_b) = _file_sha(env.copier, _abs(src, f.rel)), _file_sha(env.copier, _abs(tmp, rel2))
+            if a is None or b is None:
+                side, why = ("원본", why_a) if a is None else ("복사본", why_b)
+                bad.append(f"복사한 파일을 확인하려고 {side}에서 읽지 못했다: {f.rel} — {why}")
+            elif a != b:
                 bad.append(f"복사한 파일 내용이 다르다: {f.rel}")
     return bad
 
@@ -1278,7 +1300,7 @@ def _cleanup(copier: "TreeCopier", tmp: str, err: MatfitError) -> MatfitError:
 def _convert_in(src: str, dest: str, tmp: str, plan: MigrationPlan, env: MigrationEnv, copier: "TreeCopier",
                 hardlink: bool, pg: _Progress, check_cancel: Callable[[], None],
                 warnings: list[str]) -> MigrationResult:
-    src_files = copier.files(src, read_only=True)
+    copier.files(src, read_only=True)          # 원본을 쓰기 금지로 등록(protect)
     # 3. 복사
     scan = copier.scan(src)
     before = scan.signature()
@@ -1330,7 +1352,7 @@ def _convert_in(src: str, dest: str, tmp: str, plan: MigrationPlan, env: Migrati
     check_cancel()
     # 5. v2 검사
     pg("verify", 0, 1, force=True)
-    bad = _verify(env, tmp, mp, src_files, tmp_files, copied, linked, warnings)
+    bad = _verify(env, src, tmp, mp, tmp_files, copied, linked, warnings)
     if bad and copier.scan(src).signature() != before:   # 복사 중 원본이 바뀌어 사본이 다르면 원본 변경으로 알린다
         raise MatfitError(ErrorCode.INVALID_STATE, SOURCE_CHANGED_MSG)
     if bad:
@@ -1354,9 +1376,14 @@ def _convert_in(src: str, dest: str, tmp: str, plan: MigrationPlan, env: Migrati
     pg("finish", 1, 1, force=True)
     return MigrationResult(
         dest=dest, linked_files=n_link, copied_files=n_copy,
-        combos_to_reconfirm=tuple(sorted(mp.combos)), unassigned_cases=tuple(mp.unassigned),
+        combos_to_reconfirm=_reconfirm_ids(mp.combos), unassigned_cases=tuple(mp.unassigned),
         renamed_methods=tuple(mp.renamed), cancelled_runs=tuple(cancelled),
         warnings=tuple(dict.fromkeys(warnings)))
+
+
+def _reconfirm_ids(combos: Mapping[tuple[str, str], str | None]) -> tuple[str, ...]:
+    """다시 확정할 조합 ID(정렬). 굽힘·CHIT에 같은 조합 ID가 있으면 종류마다 한 번씩(두 번) 나온다."""
+    return tuple(rid for rid, _ in sorted((rid, kind) for kind, rid in combos))
 
 
 def cancel_fn(check_cancel: Callable[[], None]) -> Callable[[], bool]:
@@ -1400,9 +1427,9 @@ def method_line(p: MethodPlan) -> str:
     return f"{head} — {' · '.join(parts)}"
 
 
-def combo_kinds(methods: Sequence[MethodPlan]) -> dict[str, str]:
-    """조합 ID → 종류("bend"·"rig")."""
-    return {combo_id(p.method_id, pk): p.kind for p in methods for pk in p.applies_to}
+def combo_pairs(methods: Sequence[MethodPlan]) -> set[tuple[str, str]]:
+    """(종류 "bend"·"rig", 조합 ID) 전부. 굽힘·CHIT 방법 ID가 같으면 같은 조합 ID가 두 종류에 따로 있다."""
+    return {(p.kind, combo_id(p.method_id, pk)) for p in methods for pk in p.applies_to}
 
 
 def size_line(plan: MigrationPlan, hardlink: bool, dest: DestCheck | None = None) -> str:
@@ -1421,17 +1448,18 @@ def plan_lines(plan: MigrationPlan, hardlink: bool = True, dest: DestCheck | Non
              f"(굽힘 {c.get('cases_bend', 0)} · CHIT {c.get('cases_chit', 0)} · 그 밖 {c.get('cases_other', 0)})"
              f" · 데이터 {c.get('datasets', 0)} · {runs}"]
     lines += [method_line(p) for p in plan.methods]
-    lines.append(f"다시 확정할 조합 {len(combo_kinds(plan.methods))}개")
+    lines.append(f"다시 확정할 조합 {len(combo_pairs(plan.methods))}개")
     lines.append(size_line(plan, hardlink, dest))
     return lines
 
 
 def result_lines(result: MigrationResult, methods: Sequence[MethodPlan] = ()) -> list[str]:
     """결과(§6.2 3쪽). methods는 계획의 방법(조합 종류·방법 줄)."""
-    kinds = combo_kinds(methods)
+    pairs = combo_pairs(methods)
+    todo = set(result.combos_to_reconfirm)
     n = len(result.combos_to_reconfirm)
-    bend = sum(1 for c in result.combos_to_reconfirm if kinds.get(c) == "bend")
-    rig = sum(1 for c in result.combos_to_reconfirm if kinds.get(c) == "rig")
+    bend = sum(1 for k, c in pairs if k == "bend" and c in todo)
+    rig = sum(1 for k, c in pairs if k == "rig" and c in todo)
     lines = [f"변환 완료: {result.dest}", f"다시 확정할 조합 {n}개(굽힘 {bend} · CHIT {rig})"]
     lines += [method_line(p) for p in methods]
     if result.unassigned_cases:
@@ -1452,5 +1480,5 @@ __all__ = ["MethodPlan", "CaseMapping", "MigrationPlan", "MigrationProgress", "M
            "MigrationEnv", "read_schema", "plan_v1", "convert_v1", "default_dest", "suggest_dest", "check_dest_name",
            "v1_method_id", "condition_keys", "DEFAULT_MESH", "RUN_CANCEL_DETAIL", "CANCEL_MSG", "SOURCE_CHANGED_MSG",
            "ALREADY_V2_MSG", "LONG_PATH_WARNING", "MESH_DEFAULT_NOTE", "JIG_PER_CONDITION_NOTE", "PROJECT_V1_FILE",
-           "progress_text", "method_line", "combo_kinds", "size_line", "plan_lines", "result_lines", "DestCheck",
+           "progress_text", "method_line", "combo_pairs", "size_line", "plan_lines", "result_lines", "DestCheck",
            "check_dest", "source_blockers"]

@@ -30,22 +30,33 @@ INTRO = ("이 프로젝트는 예전 형식(v1)입니다. 이 버전에서는 v2
 HARDLINK_TEXT = "실행 결과 파일은 하드링크로 공유(빠름·공간 절약)"
 HARDLINK_TIP = "같은 디스크면 runs/ 결과 파일을 복사하지 않고 원본과 공유합니다. 프로그램은 공유 파일을 고치지 않습니다."
 CANCEL_CONFIRM = "변환을 취소할까요? 만들던 복사본은 지웁니다."
+LATE_CANCEL_NOTE = "취소하기 전에 변환이 끝나 복사본을 만들었습니다(지우지 않음). 필요 없으면 직접 지우세요."
 _PAGE_PLAN, _PAGE_RUN, _PAGE_DONE, _PAGE_FAIL = range(4)
 _PHASE_BASE = {"scan": 0, "copy": 0, "convert": 900, "verify": 940, "finish": 980}
 
 
 class CancelFlag:
     """취소 플래그(작업 스레드가 읽고 화면 스레드가 세운다). UI 모듈은 threading을 import하지 않으므로(가드) Event와 같은
-    꼴(`set`·`is_set`)의 단순 플래그다 — bool 대입·읽기는 원자적이다."""
+    꼴(`set`·`is_set`)의 단순 플래그다 — bool 대입·읽기는 원자적이다. 작업 스레드는 진행 콜백에서 마무리 단계에 들어선
+    것을 바로 적는다(`reach`, 신호 지연 없이) — 그 뒤로는 취소를 받지 않는다(`final`)."""
 
     def __init__(self) -> None:
         self._on = False
+        self._final = False
 
     def set(self) -> None:
         self._on = True
 
     def is_set(self) -> bool:
         return self._on
+
+    def reach(self, phase: str) -> None:
+        if phase == "finish":
+            self._final = True
+
+    def final(self) -> bool:
+        """변환이 마지막 취소 확인을 지나 마무리(rename)에 들어섰는가."""
+        return self._final
 
 
 class _Bridge(QObject):
@@ -79,6 +90,7 @@ class V1ConvertDialog(QDialog):
         self._task: BackgroundTask | None = None
         self._cancel = CancelFlag()
         self._close_after = False
+        self._late_cancel = False       # 취소 [예]가 되돌릴 수 없는 곳(마무리) 뒤에 왔다 → 결과 쪽에 알린다
         self._phase = ""
         self._bridge = _Bridge(self)
         self._bridge.progressed.connect(self._on_progress)
@@ -285,6 +297,7 @@ class V1ConvertDialog(QDialog):
         dest, hardlink = self.dest(), self.hardlink_check.isChecked()
         self._cancel = CancelFlag()
         self._close_after = False
+        self._late_cancel = False
         self._phase = ""
         self._show_page(_PAGE_RUN)
         self.phase_label.setText("원본 검사")
@@ -292,7 +305,11 @@ class V1ConvertDialog(QDialog):
         self.run_cancel_btn.setEnabled(True)
         self.run_cancel_btn.setFocus()
         mig, src, cancel, emit = self._mig, self._src, self._cancel, self._bridge.progressed.emit
-        self._run(lambda: mig.convert(src, dest, hardlink=hardlink, progress=emit, cancel=cancel.is_set),
+
+        def progress(p: MigrationProgress) -> None:     # 작업 스레드
+            cancel.reach(p.phase)
+            emit(p)
+        self._run(lambda: mig.convert(src, dest, hardlink=hardlink, progress=progress, cancel=cancel.is_set),
                   self._converted, self._failed)
 
     def _on_progress(self, p: MigrationProgress) -> None:
@@ -308,13 +325,23 @@ class V1ConvertDialog(QDialog):
     def converting(self) -> bool:
         return self.running() and self.pages.currentIndex() == _PAGE_RUN
 
+    def _past_cancel(self) -> bool:
+        """변환이 되돌릴 수 없는 곳(마무리)을 지났거나 이미 끝났는가 — 그러면 취소를 받지 않는다."""
+        return not self.converting() or self._phase == "finish" or self._cancel.final()
+
     def request_cancel(self) -> bool:
-        """[취소]·닫기(X)·Esc: 확인을 받고 취소 플래그를 세운다. 마무리 단계면 받지 않는다."""
+        """[취소]·닫기(X)·Esc: 확인을 받고 취소 플래그를 세운다. 마무리 단계면 받지 않는다. 확인 창이 떠 있는 동안
+        변환이 마무리에 들어섰거나 끝났으면 '예'여도 취소하지 않는다(결과 쪽을 보인다)."""
         if not self.converting():
             return True
-        if self._phase == "finish" or self._cancel.is_set():
+        if self._past_cancel() or self._cancel.is_set():
             return False
         if not self.confirm_cancel():
+            return False
+        if self._past_cancel():             # 확인 창이 떠 있는 동안 마무리에 들어섰거나 끝났다(되돌릴 수 없음)
+            self._late_cancel = True
+            if self.pages.currentIndex() == _PAGE_DONE:
+                self._show_late_note()
             return False
         self._cancel.set()
         self.run_cancel_btn.setEnabled(False)
@@ -366,15 +393,21 @@ class V1ConvertDialog(QDialog):
         self.outcome = result
         methods = self.plan.methods if self.plan is not None else ()
         lines = result_lines(result, methods)
+        self._close_after = False           # 취소가 마지막 확인 뒤에 왔어도 복사본이 생겼으니 닫지 않고 결과를 보인다
         self.done_title.setText(lines[0])
         self.done_text.setText("\n".join(lines[1:]))
+        if self._cancel.is_set() or self._late_cancel:
+            self._show_late_note()
         w = result.warnings
         self.warn_done.setText("\n".join([f"경고 {len(w)}개", *(f"· {x}" for x in w)]) if w else "")
         self.warn_done.setVisible(bool(w))
         self._show_page(_PAGE_DONE)
         self.open_btn.setFocus()
-        if self._close_after:
-            self.reject()
+
+    def _show_late_note(self) -> None:
+        text = self.done_text.text()
+        if LATE_CANCEL_NOTE not in text:
+            self.done_text.setText(f"{LATE_CANCEL_NOTE}\n{text}")
 
     def _open_copy(self) -> None:
         if self.outcome is not None:
@@ -461,4 +494,4 @@ class V1ConvertDialog(QDialog):
         super().closeEvent(event)
 
 
-__all__ = ["V1ConvertDialog", "TITLE", "CANCEL_CONFIRM", "HARDLINK_TEXT"]
+__all__ = ["V1ConvertDialog", "TITLE", "CANCEL_CONFIRM", "HARDLINK_TEXT", "LATE_CANCEL_NOTE"]

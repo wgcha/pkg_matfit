@@ -401,6 +401,120 @@ def test_live_worker_blocks_and_source_untouched(tmp_path):
     shutil.rmtree(tmp_path / "src")
 
 
+def _busy32() -> OSError:
+    e = OSError(errno.EBUSY, "The process cannot access the file because it is being used by another process")
+    e.winerror = 32  # type: ignore[attr-defined]
+    return e
+
+
+def test_legacy_move_retries_busy_then_fails_cleanly(built, tmp_path, monkeypatch):
+    """legacy_v1/로 옮길 때 백신·색인기가 막 복사한 파일을 잡고 있으면(winerror 5·32) 재시도하고, 끝내 안 되면 한국어 오류 +
+    tmp 정리(대상 없음, 원본 그대로)."""
+    info = built("tpl_chit_impact")
+    before = tree_snapshot(info.root)
+    real = os.replace
+    left = {"n": 2}
+
+    def is_move(a, b) -> bool:  # noqa: ANN001 - 원자적 쓰기(.tmp-…→ 대상)가 아닌 v1 항목 옮기기
+        return f"{os.sep}legacy_v1{os.sep}" in str(b) and not os.path.basename(str(a)).startswith(".tmp-")
+
+    def flaky(a, b):  # noqa: ANN001, ANN202
+        if is_move(a, b) and left["n"] > 0:
+            left["n"] -= 1
+            raise _busy32() if left["n"] else PermissionError(errno.EACCES, "Access is denied")
+        return real(a, b)
+
+    monkeypatch.setattr(os, "replace", flaky)
+    slept: list[float] = []
+    mig = migration()
+    res = mv.convert_v1(str(info.root), LocalTreeCopier(sleep=slept.append), str(tmp_path / "ok"), env=mig.env)
+    assert slept[:2] == [0.1, 0.2] and left["n"] == 0
+    assert (Path(res.dest) / "legacy_v1" / "test_recipes" / "chit_rear_comp" / "draft.json").is_file()
+
+    def stuck(a, b):  # noqa: ANN001, ANN202
+        if is_move(a, b):
+            raise _busy32()
+        return real(a, b)
+
+    monkeypatch.setattr(os, "replace", stuck)
+    e = _run_convert(info, tmp_path / "never", LocalTreeCopier(sleep=lambda s: None))
+    assert e.code == ErrorCode.INVALID_STATE
+    assert e.message.startswith("복사본 안 항목을 옮기지 못함(백신·탐색기가 잡고 있을 수 있음): ") and "test_recipes" in e.message
+    assert _no_tmp(tmp_path) and not (tmp_path / "never").exists()
+    assert tree_snapshot(info.root) == before
+
+
+def test_unreadable_file_fails_verification_cleanly(built, tmp_path):
+    """sha 비교용으로 읽지 못한 파일(예: Windows 긴 경로)은 건너뛰지 않고 v2 검사 실패: tmp 정리, 대상 없음, 원본 그대로."""
+    info = built("tpl_bending_3point")
+    before = tree_snapshot(info.root)
+    inner = LocalTreeCopier()
+    read = []
+
+    def file_sha(path):  # noqa: ANN001, ANN202
+        read.append(path)
+        if ".tmp-" in path and path.endswith("bending_3point.yaml"):
+            raise FileNotFoundError(errno.ENOENT, "The system cannot find the path specified", path)
+        return inner.file_sha(path)
+
+    e = _run_convert(info, tmp_path / "v2", _Wrap(inner, file_sha=file_sha))
+    assert e.code == ErrorCode.INTERNAL and e.message.startswith("v2 검사 실패(1건): ")
+    assert "복사한 파일을 확인하려고 복사본에서 읽지 못했다: recipes/bending_3point.yaml" in e.message
+    assert "The system cannot find the path specified" in e.message
+    assert any(p == str(info.root / "recipes" / "bending_3point.yaml") for p in read)    # 원본도 복사기로 읽는다
+    assert _no_tmp(tmp_path) and not (tmp_path / "v2").exists()
+    assert tree_snapshot(info.root) == before
+
+
+def _same_id_v1(root: Path) -> tuple[V.V1Info, str, str]:
+    """굽힘 레시피와 CHIT 레시피가 같은 ID("dup")·같은 PKG(pkg_pop)인 v1 프로젝트(값은 예시)."""
+    b = V._Builder(root, None)                                                          # noqa: SLF001
+    b.project(["pkg_pop"], (V._bend("dup_front", "spec_pop", "front"),),                 # noqa: SLF001
+              V._recipe_yaml("dup", "pkg_pop", V._bend_stage("bending.3point@1", ["dup_front"])   # noqa: SLF001
+                             + V._chit_stage()), "recipes/dup.yaml")                    # noqa: SLF001
+    hb = b.bend_confirm("dup", ["dup_front"], "pkg_pop")
+    b.link("bend", ["dup_front"], "dup", hb)
+    b.import_rig()
+    b.chit_draft("dup", "pkg_pop", "compression", "rear")
+    hr = b.chit_confirm("dup")
+    b.add_case(V._chit("dup_rear", "spec_pop", "rear"))                                  # noqa: SLF001
+    b.link("rig", ["dup_rear"], "dup", hr)
+    b.finish()
+    b.app.run_service._store.close()                                                    # noqa: SLF001
+    return V.V1Info(b.root, "same_id", {}, ("dup_front", "dup_rear"), ()), hb, hr
+
+
+def test_same_method_id_in_bend_and_chit_keeps_both_combos(tmp_path):
+    """v2는 방법 ID를 종류마다 따로 둔다(bend_recipes/·test_recipes/). 같은 ID의 굽힘·CHIT 조합이 서로 덮어쓰지 않는다."""
+    info, hb, hr = _same_id_v1(tmp_path / "src")
+    before = tree_snapshot(info.root)
+    plan = migration().plan(info.root, tmp_path / "v2")
+    assert sorted((p.kind, p.method_id, p.renamed_from) for p in plan.methods) == [("bend", "dup", None),
+                                                                                   ("rig", "dup", None)]
+    assert "다시 확정할 조합 2개" in mv.plan_lines(plan)
+    res = _convert(info, tmp_path / "v2")
+    assert res.combos_to_reconfirm == ("dup--pkg_pop", "dup--pkg_pop")
+    assert mv.result_lines(res, plan.methods)[1] == "다시 확정할 조합 2개(굽힘 1 · CHIT 1)"
+    rec = json.loads((Path(res.dest) / "legacy_v1" / "migration.json").read_text(encoding="utf-8"))
+    assert rec["combos"] == {}
+    assert rec["combos_by_kind"] == {"bend": {"dup--pkg_pop": f"dup@{hb[:12]}"}, "rig": {"dup--pkg_pop": f"dup@{hr[:12]}"}}
+    app = v2_app(res.dest)
+    try:
+        table = {(st.kind, st.combo_id): st for st in app.recipe_links.combo_table() if st.package_id}
+        assert set(table) == {("bend", "dup--pkg_pop"), ("rig", "dup--pkg_pop")}
+        assert table[("bend", "dup--pkg_pop")].state == table[("rig", "dup--pkg_pop")].state == "재확정 필요"
+        assert table[("bend", "dup--pkg_pop")].reason == f"v1 변환 — 다시 확정 (예전 확정 dup@{hb[:8]})"
+        assert table[("rig", "dup--pkg_pop")].reason == f"v1 변환 — 다시 확정 (예전 확정 dup@{hr[:8]})"
+        m = app.project_service.load()
+        assert {c.case_id: c.condition_id for c in m.cases} == {"dup_front": "dup:front", "dup_rear": "dup"}
+        assert confirm_all(app) == []
+        assert {k: st.state for k, st in ((k, app.recipe_links.combo_status(k[0], "dup", "pkg_pop"))
+                                          for k in table)} == {k: "확정" for k in table}
+    finally:
+        close(app)
+    assert tree_snapshot(info.root) == before
+
+
 def test_link_unsupported_falls_back_to_copy(built, tmp_path, monkeypatch):
     info = built("runs")
     a = _convert(info, tmp_path / "linked")

@@ -635,8 +635,9 @@ class RigRecipeService:
             return ComboStatus(self.kind, method_id, package_id, rid, state, reason, h, cases)  # type: ignore[arg-type]
 
         record = self._migration.get() if not hs else None
-        if record is not None and rid in record.combos:     # v1 변환 직후(단계 18 D3 §4.7): 확정본 없음 → 재확정 필요
-            return status("재확정 필요", reconfirm_reason(record.combos[rid]), None)
+        found, v1_ref = record.combo_ref(self.kind, rid) if record is not None else (False, None)
+        if found:               # v1 변환 직후(단계 18 D3 §4.7): 확정본 없음 → 재확정 필요(종류마다 따로)
+            return status("재확정 필요", reconfirm_reason(v1_ref), None)
         pkg = project.package(package_id)
         if pkg is None:
             return status("재확정 필요" if hs else "미확정", f"알 수 없는 패키지: {package_id}", hs[-1] if hs else None)

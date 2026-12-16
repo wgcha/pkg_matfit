@@ -782,3 +782,7 @@ class TreeCopier(Protocol):
     def exists(self, path: str) -> bool:
         """경로가 있는가(파일·폴더·링크, Windows는 대소문자 무시)."""
         ...
+
+    def file_sha(self, path: str) -> str:
+        """파일 sha256(복사와 같은 긴 경로·잠김 재시도로 읽는다). 읽지 못하면 OSError 또는 MatfitError."""
+        ...
