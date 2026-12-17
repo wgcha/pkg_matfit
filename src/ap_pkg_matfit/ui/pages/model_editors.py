@@ -147,6 +147,16 @@ def _num(text: str) -> float:
         return float("nan")
 
 
+def _package_errors(pkg: PackageSpec) -> tuple[Issue, ...]:
+    """`validate_package` + `material_modes`(같은 재료 키 = 같은 재료 모델) 오류."""
+    issues = list(validate_package(pkg))
+    try:
+        material_modes(pkg)
+    except MatfitError as e:
+        issues.extend(e.issues or (Issue(e.code, "package", e.message),))
+    return tuple(i for i in issues if i.severity == "error")
+
+
 def issue_summary(issues: tuple[Issue, ...] | list[Issue]) -> str:
     """검사 결과 한 줄: 첫 문구 + " 외 N건"(없으면 "")."""
     if not issues:
@@ -916,16 +926,7 @@ class PackageEditor(QWidget):
         """`validate_package` + `material_modes` → `issues`(오류만), 빨간 칸, `issues_changed`. 1블록 모드는 검사 없음."""
         self._check_timer.stop()
         old = self.issues
-        if not self.block_mode:
-            self.issues = ()
-        else:
-            pkg = self.package()
-            issues = list(validate_package(pkg))
-            try:
-                material_modes(pkg)
-            except MatfitError as e:
-                issues.extend(e.issues or (Issue(e.code, "package", e.message),))
-            self.issues = tuple(i for i in issues if i.severity == "error")
+        self.issues = _package_errors(self.package()) if self.block_mode else ()
         self._update_ranges()
         self._paint()
         self._update_total()
@@ -933,6 +934,16 @@ class PackageEditor(QWidget):
         if self.issues != old or self.block_mode:
             self.issues_changed.emit()
         return self.issues
+
+    def preview_issues(self) -> tuple[Issue, ...]:
+        """미리보기 제목·배치 검사 칩용 검사 결과(오류만). 블록 모드 = `issues`(실시간 검사). 1블록 = 같은 검사를 지금 값으로
+        돌린 결과 — `issues`·빨간 칸·[PKG 저장]은 건드리지 않는다(1블록은 지금처럼 저장 때 오류 표시)."""
+        if self.block_mode:
+            return self.issues
+        try:
+            return _package_errors(self.package())
+        except Exception:  # noqa: BLE001 - 미리보기는 보조 표시
+            return ()
 
     def _update_issue_label(self) -> None:
         """표 바로 밑 검사 한 줄(블록 모드·오류 있을 때만). 글·보임이 바뀌면 최소 높이를 다시 맞춘다(줄 수가 바뀜)."""

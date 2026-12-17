@@ -5,7 +5,8 @@
   `chip_states(pkg, issues)`   배치 검사 칩(글·통과·툴팁). 검사 경로(Issue.path)와 PKG 값으로만 판정(메시지 글자 X)
   `box_faces(rects, z_scale)`  층마다 상자(절점·면·색·범례) — 3D 탭이 기존 메쉬 뷰어 면 그리기로 그린다
 그리기 `draw_plan_section(fig, pkg, sel, issues)`, 위젯 `PkgPreview`(미리보기 카드 + 배치 검사 카드).
-블록 모드(블록 2개 이상)에서만 보인다. 1블록 PKG는 지금 화면 그대로(미리보기 없음).
+파라미터 적층이면 블록 수와 상관없이 보인다(2026-12-15 사용자 요청: 1블록도 같은 미리보기). 1블록 PKG는 블록 1개
+(외곽 = PKG)로 그리고, 블록 사이 검사(엣지·크기·겹침)는 '해당 없음' 칩으로 둔다.
 """
 from __future__ import annotations
 
@@ -100,11 +101,14 @@ def _finite(*vals: float) -> bool:
         return False
 
 
+SINGLE_NAME = "PKG 외곽"     # 1블록 PKG(blocks 없음)를 그릴 때 블록 1 이름
+
+
 def _with_blocks(pkg: PackageSpec) -> PackageSpec:
-    """블록이 없는 PKG는 외곽 블록 1개로 본다(그림만)."""
+    """블록이 없는 PKG(1블록)는 외곽 블록 1개로 본다(그림만)."""
     if pkg.blocks:
         return pkg
-    return replace(pkg, blocks=(Block("pkg", pkg.length_mm, pkg.width_mm),))
+    return replace(pkg, blocks=(Block(SINGLE_NAME, pkg.length_mm, pkg.width_mm),))
 
 
 def block_rects(pkg: PackageSpec) -> tuple[BlockRect, ...]:
@@ -155,10 +159,16 @@ class Chip:
     label: str
     ok: bool
     tip: str = ""
+    na: bool = False          # 해당 없음(1블록의 블록 사이 검사): 통과로 보고 회색 배지
 
     @property
     def text(self) -> str:
-        return ("✓ " if self.ok else "✕ ") + self.label
+        return ("✓ " if self.ok else "✕ ") + self.label + (" · 해당 없음" if self.na else "")
+
+
+# 1블록(블록 수 1)에서 '해당 없음'으로 두는 블록 사이 검사(블록 모드 칩과 같은 자리·글)
+SINGLE_NA = ("블록 엣지 ⊂ 놓이는 블록 윗면", "블록 크기 ≤ 놓이는 블록", "같은 윗면 겹침 없음")
+SINGLE_NA_TIP = "복합재(블록) 수가 1이라 위에 놓이는 블록이 없습니다. 2 이상으로 하면 검사합니다."
 
 
 def _block_path(path: str) -> tuple[int, str] | None:
@@ -176,8 +186,11 @@ def overlap_targets(pkg: PackageSpec, j: int) -> bool:
 
 def chip_states(pkg: PackageSpec, issues: Sequence[Issue]) -> tuple[Chip, ...]:
     """배치 검사 칩: 블록마다 "블록 k 엣지 ⊂ 블록 p 윗면", "블록 크기 ≤ 놓이는 블록", "같은 윗면 겹침 없음"
-    (형제가 있을 때만), "층 이름 유일", "같은 재료 키 = 같은 재료 모델". 판정은 검사 경로와 PKG 값으로만 한다."""
+    (형제가 있을 때만), "층 이름 유일", "같은 재료 키 = 같은 재료 모델". 판정은 검사 경로와 PKG 값으로만 한다.
+    1블록(블록 2개 미만)은 블록 사이 검사 3개를 '해당 없음'(통과)으로 두고 층 검사 2개는 같게 본다."""
     errs = [i for i in issues if getattr(i, "severity", "error") == "error"]
+    if len(pkg.blocks) < 2:
+        return tuple(Chip(label, True, SINGLE_NA_TIP, na=True) for label in SINGLE_NA) + _layer_chips(pkg, errs)
     by_block: dict[tuple[int, str], list[str]] = {}
     for i in errs:
         bp = _block_path(i.path)
@@ -209,12 +222,16 @@ def chip_states(pkg: PackageSpec, issues: Sequence[Issue]) -> tuple[Chip, ...]:
     if len(ons) != len(set(ons)):           # 같은 블록 위에 형제가 있을 때만
         ov = [m for (k, f), ms in by_block.items() if not f and overlap_targets(pkg, k) for m in ms]
         chips.append(Chip("같은 윗면 겹침 없음", not ov, "\n".join(ov)))
+    return tuple(chips) + _layer_chips(pkg, errs)
+
+
+def _layer_chips(pkg: PackageSpec, errs: Sequence[Issue]) -> tuple[Chip, ...]:
+    """블록 수와 상관없는 층 검사 칩: "층 이름 유일", "같은 재료 키 = 같은 재료 모델"."""
     names = [la.name for la in pkg.layers]
     dup = sorted({n for n in names if names.count(n) > 1})
-    chips.append(Chip("층 이름 유일", not dup, ("중복: " + ", ".join(dup)) if dup else ""))
     modes = [i.message for i in errs if (m := _LAYER_PATH.match(i.path)) and m.group(2) == "material_model"]
-    chips.append(Chip("같은 재료 키 = 같은 재료 모델", not modes, "\n".join(modes)))
-    return tuple(chips)
+    return (Chip("층 이름 유일", not dup, ("중복: " + ", ".join(dup)) if dup else ""),
+            Chip("같은 재료 키 = 같은 재료 모델", not modes, "\n".join(modes)))
 
 
 def z_exaggeration(rects: Sequence[BlockRect]) -> float:
@@ -413,7 +430,7 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
     fig.clear()
     if pkg is None:
         ax = fig.add_subplot(111)
-        ax.text(0.5, 0.5, "블록 PKG가 없습니다.", ha="center", va="center", color=theme.TEXT_FAINT,
+        ax.text(0.5, 0.5, "PKG가 없습니다.", ha="center", va="center", color=theme.TEXT_FAINT,
                 transform=ax.transAxes)
         ax.set_axis_off()
         return None
@@ -428,8 +445,8 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
     if not base.ok:
         for a in (ax, sx):
             a.set_axis_off()
-        ax.text(0.5, 0.5, "블록 1 값이 숫자가 아니어서 그릴 수 없습니다.", ha="center", va="center",
-                color=theme.DANGER, transform=ax.transAxes)
+        ax.text(0.5, 0.5, f"{'블록 1' if pkg.blocks else 'PKG'} 값이 숫자가 아니어서 그릴 수 없습니다.",
+                ha="center", va="center", color=theme.DANGER, transform=ax.transAxes)
         return ax
     # ---------------------------------------------------------- 평면
     pl = _placer(ax)                     # 글 자리는 그릴 때 정한다(겹치지 않게)
@@ -536,7 +553,8 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
     ax.set_xlabel("x 길이 [mm]", fontsize=7)
     ax.set_ylabel("y 폭 [mm]", fontsize=7)
     handles = [Patch(facecolor=c, edgecolor="#475569", linewidth=0.5, label=m) for m, c in colors.items()]
-    handles.append(Line2D([], [], color=TIED_COLOR, linestyle=(0, (3, 2)), label="TIED(블록 사이)"))
+    if len(rects) > 1:                   # 1블록은 블록 사이 TIED가 없다
+        handles.append(Line2D([], [], color=TIED_COLOR, linestyle=(0, (3, 2)), label="TIED(블록 사이)"))
     if range_handle is not None:
         handles.append(range_handle)
     ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.0),
@@ -603,10 +621,15 @@ def pick_block(rects: Sequence[BlockRect], x: float, y: float) -> int:
 # ================================================================ 위젯
 
 STATE_TEXT = {"saved": "저장됨", "unsaved": "저장 안 됨", "error": "오류 — 저장 불가"}
+HINT_BLOCKS = ("회색 화살표 = 엣지 여유(mm). 평면도 블록을 누르면 왼쪽 표의 그 블록이 선택됩니다. 값은 왼쪽 표에서 "
+               "고칩니다.")
+HINT_SINGLE = ("1블록 = PKG 외곽 한 덩어리 적층. 값은 왼쪽 길이·폭·층 표에서 고칩니다. 복합재(블록) 수를 2 이상으로 하면 "
+               "블록을 올려 쌓습니다.")
 
 
 class PkgPreview(QWidget):
-    """PKG 미리보기 카드('평면·단면' / '3D' 탭) + 배치 검사 카드(배지 칩 2열). 다시 그리기는 150 ms 단발 타이머로 모은다."""
+    """PKG 미리보기 카드('평면·단면' / '3D' 탭) + 배치 검사 카드(배지 칩 2열). 다시 그리기는 150 ms 단발 타이머로 모은다.
+    1블록(blocks 없음)과 블록 모드가 같은 카드·같은 자리를 쓴다(안내 글과 '해당 없음' 칩만 다름)."""
 
     block_clicked = Signal(int)
 
@@ -641,8 +664,7 @@ class PkgPreview(QWidget):
         self.nan_label.setWordWrap(True)
         theme.set_tone(self.nan_label, "danger")
         self.nan_label.setVisible(False)
-        hint = QLabel("회색 화살표 = 엣지 여유(mm). 평면도 블록을 누르면 왼쪽 표의 그 블록이 선택됩니다. 값은 왼쪽 표에서 "
-                      "고칩니다.")
+        self.hint = hint = QLabel(HINT_BLOCKS)
         hint.setWordWrap(True)
         theme.muted(hint)
         card, cl = theme.card(spacing=6)
@@ -654,6 +676,7 @@ class PkgPreview(QWidget):
         cl.addWidget(self.nan_label)
         cl.addWidget(hint)
         chips_card, kl = theme.card("배치 검사", spacing=6)
+        self.check_card = chips_card
         self.chip_grid = QGridLayout()
         self.chip_grid.setHorizontalSpacing(6)
         self.chip_grid.setVerticalSpacing(4)
@@ -678,6 +701,7 @@ class PkgPreview(QWidget):
                     state: str = "saved") -> None:
         """그릴 PKG·선택 블록·검사 결과·저장 상태. 그림은 150 ms 뒤 한 번만 다시 그린다(칩·제목은 바로)."""
         self.pkg, self.sel, self.issues, self.state = pkg, int(sel), tuple(issues), state
+        self.hint.setText(HINT_SINGLE if pkg is not None and len(pkg.blocks) < 2 else HINT_BLOCKS)
         self._update_text()
         self._update_chips()
         self._3d_dirty = True
@@ -699,13 +723,14 @@ class PkgPreview(QWidget):
             lab.hide()                       # deleteLater는 이벤트 루프가 돌 때 지운다: 그 전에 겹쳐 보이지 않게
             lab.deleteLater()
         self.chip_labels = []
-        chips = chip_states(self.pkg, self.issues) if self.pkg is not None and self.pkg.blocks else ()
+        chips = chip_states(self.pkg, self.issues) if self.pkg is not None else ()
         half = (max(self.width(), self.minimumWidth()) - 48) // 2      # 2열 한 칸 폭(카드 여백 제외)
         row, col = 0, 0
         for c in chips:
             lab = QLabel(c.text)
             lab.setToolTip(c.tip)
-            theme.set_badge(lab, "success" if c.ok else "danger")
+            theme.set_badge(lab, "neutral" if c.na else ("success" if c.ok else "danger"))
+            lab.setProperty("chipOk", c.ok)
             lab.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
             wide = lab.sizeHint().width() > half          # 긴 칩(넘침 mm 등)은 한 줄을 다 쓴다: 잘리지 않게
             if wide and col:
@@ -713,13 +738,14 @@ class PkgPreview(QWidget):
             self.chip_grid.addWidget(lab, row, col, 1, 2 if wide else 1, Qt.AlignLeft)
             row, col = (row + 1, 0) if wide or col else (row, 1)
             self.chip_labels.append(lab)
-        bad = [r for r in block_rects(self.pkg)] if self.pkg is not None and self.pkg.blocks else []
-        nan = [r.label for r in bad if not r.ok]
+        rects = block_rects(self.pkg) if self.pkg is not None else ()
+        nan = [(r.label if self.pkg.blocks else "PKG") for r in rects if not r.ok]
         self.nan_label.setText(f"{', '.join(nan)}: 숫자가 아닌 값(또는 0 이하)이 있어 그리지 않았습니다." if nan else "")
         self.nan_label.setVisible(bool(nan))
 
     def chips(self) -> list[tuple[str, bool]]:
-        return [(lab.text(), lab.property("badge") == "success") for lab in self.chip_labels]
+        """(칩 글, 통과) — '해당 없음' 칩도 통과(True)."""
+        return [(lab.text(), bool(lab.property("chipOk"))) for lab in self.chip_labels]
 
     # ---------------------------------------------------------- 그리기
     def redraw(self) -> None:
