@@ -44,7 +44,7 @@ DEFAULT_LICENSE_PATTERNS: tuple[str, ...] = (r"(?i)LICENSE.*unavailable", r"(?i)
 class ExecutionProfile:
     profile_id: str
     solver_ref: str                                    # "mock@1" | "lsdyna@1"
-    executor: Literal["local_process", "in_process"] = "local_process"  # 클러스터는 예약, 구현 없음
+    executor: Literal["local_process", "in_process", "remote_gateway"] = "local_process"  # remote_gateway: 단계 21
     solver_mode: Literal["smp", "mpp", "gpu"] = "smp"
     solver_command: tuple[str, ...] = ()               # 자리표시 {input} {ncpu} {memory} {workdir} {device}
     ncpu: int = 1
@@ -64,6 +64,10 @@ class ExecutionProfile:
     gpu_device: str = field(default="", metadata={OMIT_DEFAULT: True})          # 예: cuda:1 (비우면 솔버 기본)
     gpu_precision: Literal["mixed", "fp64"] = field(default="mixed", metadata={OMIT_DEFAULT: True})
     verify_profile: str = field(default="", metadata={OMIT_DEFAULT: True})      # GPU 최적화 확정 카드 LS-DYNA 검증용 프로필 ID
+    # 원격 HPC 게이트웨이(executor="remote_gateway", 단계 21). 기본값이면 JSON·해시에서 빠진다.
+    # gateway_url은 머신 경로처럼 머신 프로필에서만 받는다(프로젝트 설정 불가). 개인 토큰은 프로필에 두지 않는다.
+    gateway_url: str = field(default="", metadata={OMIT_DEFAULT: True})         # 예: https://<호스트>/<경로>
+    gateway_app: str = field(default="lsdyna", metadata={OMIT_DEFAULT: True})   # 게이트웨이 앱 id
 
 
 NCPU_ENV = "AP_PKG_MATFIT_NCPU"   # 로컬 실행기가 솔버 프로세스에 넣는 코어 수(배치 파일이 읽는다)
@@ -100,6 +104,9 @@ class ExecutionProfileInfo:
     gpu_device: str = ""
     gpu_precision: str = "mixed"
     verify_profile: str = ""
+    gateway_url: str = ""               # 원격 HPC 게이트웨이(executor="remote_gateway")
+    gateway_app: str = ""
+    token_set: bool = False             # 이 컴퓨터에 게이트웨이 개인 토큰이 저장돼 있다(값은 싣지 않는다)
 
 
 class ExecutionProfileStore(Protocol):
@@ -122,6 +129,15 @@ class ExecutionProfileStore(Protocol):
 
     def machine_profile_location(self) -> str:
         """머신 프로필 파일 경로(없으면 "")."""
+        ...
+
+    def save_gateway_token(self, profile_id: str, token: str) -> None:
+        """원격 HPC 게이트웨이 개인 토큰(PAT)을 이 컴퓨터의 사용자 폴더에 저장한다(빈 값이면 지운다).
+        프로젝트 폴더·머신 프로필·로그에는 쓰지 않는다(단계 21)."""
+        ...
+
+    def check_gateway(self, url: str, app: str, token: str, profile_id: str = "") -> str:
+        """게이트웨이 연결 시험(토큰이 비면 profile_id의 저장 토큰). 성공 문구, 실패면 MatfitError."""
         ...
 
 

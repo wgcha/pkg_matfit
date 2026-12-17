@@ -227,6 +227,25 @@ class EvaluationRunner:
             return None
         return self._finish(req, fp, attempt, "finished", result, None)
 
+    def _adopt(self, req: EvalRequest, index: int, fp: str, attempt: int, mappings: dict) -> _Slot | None:
+        """장애 전 제출해 아직 끝나지 않은 원격 잡을 다시 붙잡는다(실행기 선택 메서드 `adopt(spec)`, 단계 21).
+        같은 설계점을 다시 제출(중복 해석)하지 않으려는 것. 붙잡지 못하면 None(호출자가 새 시도로 제출)."""
+        fn = getattr(self._c.executor, "adopt", None)
+        if fn is None:
+            return None
+        workdir = WorkspaceRef(f"{req.workspace.path}/attempt-{attempt:04d}")
+        try:
+            deck = self._c.deck_builder.build(simulation_case(req), req.model.setup.output_request, workdir)
+        except MatfitError:
+            return None
+        spec = JobSpec(req.job_id, workdir, deck, self._p.ncpu, self._p.memory, self._p.job_timeout_s, fp)
+        handle = fn(spec)
+        if handle is None:
+            return None
+        mappings[index] = deck.output_mapping
+        self._record(req, JobState.RUNNING, attempt, fp, handle)
+        return _Slot(index, attempt, handle, workdir)
+
     def _read(self, req: EvalRequest, slot: _Slot, mapping) -> SimulationResult:
         raw = RawResultRef(req.job_id, slot.workdir, ())
         result = self._c.reader.read(raw, mapping)
@@ -249,6 +268,8 @@ class EvaluationRunner:
         fps = [simulation_case(r).input_fingerprint() for r in requests]
         pending: deque[int] = deque()
         attempts = [0] * n
+        mappings: dict[int, object] = {}
+        active: list[_Slot] = []
         for i, r in enumerate(requests):
             reused = self._ledger.reusable(r.job_id, fps[i]) if self._ledger is not None else None
             if reused is not None:
@@ -263,10 +284,12 @@ class EvaluationRunner:
                     if done is not None:
                         outcomes[i] = done
                         continue
+                    slot = self._adopt(r, i, fps[i], p_attempt, mappings)
+                    if slot is not None:
+                        active.append(slot)
+                        continue
             pending.append(i)
         license_retries = [0] * n
-        mappings: dict[int, object] = {}
-        active: list[_Slot] = []
         cancelled = False
         limit = max(1, int(self._p.max_parallel_jobs))
 
