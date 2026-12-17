@@ -191,7 +191,7 @@ class ToolContext:
 - `matfit tools call`: `--args` JSON 형식 오류·`--args-file` 읽기 오류도 봉투(INVALID_INPUT·NOT_FOUND)로 내고 감사 로그를 남긴다(`ToolRegistry.reject`). 대기 중 실행의 `result_*`는 오류가 아니라 Stage `not_started`.
 
 ## 9. A2 계약 — 헤드리스 편집·쓰기 도구·잠금·정책·승인 요청 (설계 검토 2026-12-16 결정 유지, 상세화 2026-12-17)
-설계 초안: project-files `contracts/agentic-tools-draft.md` v3(이하 "초안"). 완료 기준(초안 로드맵 A2): **도구만으로 2→5단계 전 과정(Mock 프로젝트)을 완주**한다(§9.12 `test_agent_e2e_a2`). `TOOLSET_VERSION` 0.2.0 → **0.3.0**(도구 추가 = 마이너), A2 도구의 `since` = `"0.3.0"`. 근거 코드는 브랜치 `feat/agent-tools-a2`(081caab) 기준 `파일:함수`로 적는다(줄 번호 없음). 아래 §9.0은 설계 검토 결정 원문이고, §9.1 이후가 그 결정의 구현 계약이다. 둘이 다르게 읽히면 §9.1 이후를 따른다(원문 목록을 합치거나 뺀 곳은 §9.3.4).
+설계 초안: project-files `contracts/agentic-tools-draft.md` v3(이하 "초안"). 완료 기준(초안 로드맵 A2): **도구만으로 2→5단계 전 과정(Mock 프로젝트)을 완주**한다(§9.12 `test_agent_e2e_a2`). `TOOLSET_VERSION` 0.4.0(§10.4) → **0.5.0**(도구 추가 = 마이너), A2 도구의 `since` = `"0.5.0"`. 근거 코드는 main b7b153d(PR 99 프로그램 단위 에이전트 병합)을 합친 이 브랜치 기준 `파일:함수`로 적는다(줄 번호 없음). 아래 §9.0은 설계 검토 결정 원문이고, §9.1 이후가 그 결정의 구현 계약이다. 둘이 다르게 읽히면 §9.1 이후를 따른다(원문 목록을 합치거나 뺀 곳은 §9.3.4, 프로그램 단위로 바꾼 곳은 §9.0a).
 
 ### 9.0 설계 검토 결정 (2026-12-16, 원문 그대로)
 - 헤드리스: `ui/stage_model.py`의 `StageModel`(Qt 비의존)을 `application/plan_builder.py`로 옮기고 ui는 재내보내기. `plan_estimate`(잡 수·예상 시간).
@@ -202,7 +202,21 @@ class ToolContext:
 - **승인은 GUI에서만**: `matfit agent approve` 같은 CLI는 두지 않는다(셸을 쓰는 클라이언트가 직접 실행할 수 있어 우회 경로가 됨). GUI "에이전트 요청" 목록에서 사람이 승인하면 승인 기록을 **프로젝트 폴더 밖 키**(사용자 설정 폴더의 `agent_approval.key`, 첫 승인 때 생성, 사용자 전용 권한)로 HMAC-SHA256 서명한다. 서명 대상 = (approval_id, tool, args_sha256, manifest_hash, expires_utc). 서버는 서명·만료·인자·manifest를 모두 확인하고, 승인 파일·`project.json`을 직접 고친 경우 서명이 맞지 않아 거부한다. GUI 목록이 A4라서 A2에서는 승인 요청 생성까지 하고 예산 초과 실행은 막힌다.
 - **남은 한계(문서화)**: 셸을 쓰는 에이전트(Claude Code·Gemini CLI 등)가 사람과 **같은 OS 계정**으로 돌면 키 파일 읽기, GUI 조작, 파일 직접 수정을 완전히 막을 수 없다. 대응: 셸 가능 클라이언트에는 `read_only`·`assist` 모드 권장, 셸 도구를 끈 클라이언트 설정 권장, 강한 격리가 필요하면 MCP 서버를 별도 OS 계정으로 실행(추후). 감사 로그·서명 불일치는 사후 탐지용이다.
 - 출처 표시: 에이전트가 만든 레시피·방법·케이스·내보내기에 `created_by`.
-- (상세화 위치) 헤드리스 §9.5, 동시성 §9.6, 도구 목록 §9.3, 합격 기준·`NONDEFAULT_*` §9.7, 정책 §9.8, 승인 §9.9, 감사 로그 §9.10, 출처 §9.11, 시험 §9.12, 작업 묶음 §9.13, 사용자 확인 §9.14.
+- (상세화 위치) 프로그램 단위 반영 §9.0a, 헤드리스 §9.5, 동시성 §9.6(프로젝트 전환 §9.6.5), 도구 목록 §9.3(열린 프로젝트 §9.3.6, `project_create` §9.3.7), 합격 기준·`NONDEFAULT_*` §9.7, 정책 §9.8, 승인 §9.9, 감사 로그 §9.10, 출처 §9.11, 시험 §9.12, 작업 묶음 §9.13, 정한 기본값·남은 질문 §9.14.
+
+### 9.0a 프로그램 단위 반영 (2026-12-17, §10.4 "프로그램을 다루는 agent이지 프로젝트 단위는 아니야" 뒤)
+A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --project`)를 전제로 썼다. §10.4·§10.5(PR 99)로 서버는 프로젝트 없이 시작하고 세션 안에서 프로젝트를 열고 바꾸므로 아래처럼 고친다. `matfit mcp --project`는 선택(하위 호환)이고 A2 어느 도구도 그것을 전제하지 않는다.
+
+| 주제 | 바뀐 계약 | 절 |
+| --- | --- | --- |
+| 열린 프로젝트 | A2 프로젝트 도구는 모두 열린 프로젝트가 필요하다(없으면 `NoOpenProject` = INVALID_STATE, hint `project_recent`·`project_open`). 프로젝트 없이 되는 A2 도구는 `project_create`·`request_human_action` 둘 | §9.3.6 |
+| 새 도구 | `project_create`(R1, core): 템플릿(`project_templates.create_project`)으로 새 프로젝트를 없거나 빈 폴더에 만들고 연다. 부모 폴더 = 정책 `project_dirs` ∪ GUI 최근·고정 프로젝트의 부모(`input_dirs`는 쓰지 않음) | §9.3.7, §9.8.7 |
+| 기대 해시 | 해시는 프로젝트별 그대로. 세션 안에서 프로젝트를 바꾼 뒤에는 **지금 프로젝트를 연 뒤 받은 해시만** 받는다(CONFLICT `project_switched`), CONFLICT `detail`에 `project_root` | §9.6.5 |
+| 정책·키 | `agent_policy.json`·`agent_approval.key`는 사용자 설정 폴더(아침 결정 그대로 — 프로그램 단위와 맞음) | §9.8.1 |
+| 예산 장부 | 프로젝트 `runs/<id>/agent.json` 합이 아니라 사용자 설정 폴더 `agent/ledger.jsonl`(프로그램 장부). 세션 한도 = 그 세션이 연 모든 프로젝트 합, 하루·동시 실행·연속 실패 = 이 PC 사용자의 모든 세션·프로젝트 | §9.8.5 |
+| 승인·사람 요청 | 프로젝트 `agent/approvals/`·`agent/requests/`가 아니라 사용자 설정 폴더 `agent/approvals/`·`agent/requests/`, 서명에 `project_key` | §9.9 |
+| 기본값 | 실제 솔버 허용 안 함(원격 HPC `remote_gateway` 포함), 에이전트 실행만 취소·재개·Lock 확정, 데이터는 열린 프로젝트 + `input_dirs` — 사용자가 반대하지 않아 정한 기본값 | §9.14 |
+| 감사 로그 | 위치 규칙은 §10.5(호출 시작 때 열린 프로젝트, 없으면 사용자 설정 폴더). A2는 모든 줄에 `project_root` 키를 더한다 | §9.10 |
 
 ### 9.1 근거로 삼은 코드 사실 (A2)
 | 영역 | 있는 것 (`파일:함수`) | A2에서 쓰는 곳 |
@@ -215,8 +229,11 @@ class ToolContext:
 | 설정·데이터 | `ProjectService.update_package(allow_drop_blocks)`·`set_friction`·`set_end_time`·`fit_key_options(role, package_id)`·`set_search_bounds`(전체 교체)·`set_search_limits`(전체 교체)·`preview_table`·`import_table`(`append=False`면 새 데이터셋으로 바꿔 연결)·`dataset_curves`·`observation`. 하중(속도·질량·Time step) 저장 규칙은 `ui/pages/case_loads.py:CaseLoadTable.apply`에만 있다(서비스 없음). `application/scatter_service.py:ScatterService.make_representative_cases`(이미 있는 대표 케이스는 데이터셋 교체). `domain/scatter.py:extract_features·FEATURES·MIN_REPLICATES = 3`, `domain/curves.py:cov_percent` | §9.3 |
 | 조합 | `application/recipe_links.py:RecipeLinkService.combo_table·combo_status·set_applies_to·confirm_combos·case_status·plan_package`, `bend_recipes.py:BendRecipeService.preview_combo`, `rig_recipes.py:RigRecipeService.generate_combo`, 연결 종류 `"bend"`·`"rig"`(`RECIPE_LINKS`, 늘어날 수 있음). 방법(`BendMethod`·`RigMethod`)은 조건·시험기 설정·CHIT 사양이 중첩된 구조이고, 케이스의 조건 사본 칸(지그·방향 등)은 `sync_cases`가 방법 값으로 덮어쓴다(stage18-recipe-combos §1) | §9.3.4 |
 | 가상검증·발행 | `application/verify_service.py:VerifyService.load_study·preview·submit·grid`. worker `after_run`이 종료 실행마다 `PublishService.publish` → `runs/<id>/publish/{report.html, parameters.csv, metrics.csv}`(승인됐을 때만 `material.k`) | §9.3 |
-| 설정 폴더 | `infrastructure/files/user_settings.py:default_settings_path`(`AP_PKG_MATFIT_SETTINGS` → `%APPDATA%\ap_pkg_matfit\settings.json` → `~/.ap_pkg_matfit/settings.json`), 같은 폴더에 `machine_profile.json`(`profiles.py:default_machine_profile_path`) | §9.8, §9.9 |
-| 에이전트(A1·A3) | `agent/registry.py:ToolRegistry._run`(R1 이상: 핸들러 전 `phase: "start"` 줄, 못 쓰면 실행 안 함; 끝 줄 `phase: "end"`), 오류 봉투에 `detail` 없음(`MatfitError.detail`은 있음), `agent/spec.py:ToolContext(app, session, settings: ServerSettings)`, `ErrorCode.CONFLICT·POLICY_DENIED·NEEDS_APPROVAL·APPROVAL_DENIED`가 이미 있다(A2는 새 오류 코드 없음), `cli.EXIT_CODES` 셋 다 5 | §9.4, §9.10 |
+| 설정 폴더 | `infrastructure/files/user_settings.py:default_settings_path`(`AP_PKG_MATFIT_SETTINGS` → `%APPDATA%\ap_pkg_matfit\settings.json` → `~/.ap_pkg_matfit/settings.json`), `bootstrap.user_settings_dir()`(= 그 폴더), 같은 폴더에 `machine_profile.json`(`profiles.py:default_machine_profile_path`)·§10.5의 `agent/audit.jsonl`(프로젝트 없이 부른 도구)·`agent/connect_gemini.json`. 최근 프로젝트: `JsonUserSettings.add_recent_project`(읽고-고쳐-쓰기, 잠금 없음, 깨진 파일은 `.bad`로 바꿈), `ReadOnlyUserSettings`(읽기만, `problem()`) | §9.3.7, §9.8, §9.9 |
+| 에이전트(A1·A3) | `agent/registry.py:ToolRegistry._run`(R1 이상: 핸들러 전 `phase: "start"` 줄, 못 쓰면 실행 안 함; 끝 줄 `phase: "end"`; 오류에 `hint` 속성이 있으면 그것이 봉투 hint), 오류 봉투에 `detail` 없음(`MatfitError.detail`은 있음), `ErrorCode.CONFLICT·POLICY_DENIED·NEEDS_APPROVAL·APPROVAL_DENIED`가 이미 있다(A2는 새 오류 코드 없음), `cli.EXIT_CODES` 셋 다 5 | §9.4, §9.10 |
+| 작업 공간(§10.4·§10.5, PR 99) | `agent/spec.py:ToolContext`(`frozen, slots, init=False`, 사용자 정의 `__init__(app \| workspace, session, settings, *, workspace=None)`, 필드 `workspace·session·settings`, `ctx.app` = `workspace.require()`), `agent/workspace.py:AgentWorkspace`(`current`·`root`·`require`·`open(path)`(같은 폴더면 그대로, 실패하면 이전 프로젝트 유지)·`audit_sink`·`clock`·`registry`), `NoOpenProject`(INVALID_STATE, issue path `project`, `hint = ("project_recent", "project_open")`), `ProgramHost` 프로토콜(`clock`, `line_appender`(사용자 설정 폴더 기준), `registry`, `open_project`, `recent_projects`, `pinned_projects`, `settings_problem`, `peek_project`; 선택 멤버는 `getattr`로 본다), `path_key`(정규화·대소문자 무시). `bootstrap.AgentProgram`(호스트 구현: `settings_dir`, `ReadOnlyUserSettings`, `LocalLineAppender(settings_dir)`, `open_project` = `build_app` + `load`, 표준 출력은 표준 오류로), `build_agent_host(profile, overrides)`. `cli._cmd_mcp`(프로젝트 없이 시작, `--project`는 선택), `cli._tools_workspace`(`tools call`: `--project` 또는 현재 폴더가 프로젝트일 때만 엶). MCP 호출은 한 번에 하나(`mcp_server.build_server`의 anyio Lock) | §9.3.6, §9.4, §9.6.5 |
+| 프로젝트 만들기 | `application/project_templates.py:create_project(service, template_id, project_id, name, profile="local_dyna", *, links, rig_source, rigs)`(`init_project` → 템플릿 PKG·케이스·기준값·범위 저장 → `recipes/<template_id>.yaml` → 굽힘 방법 저장, CHIT 템플릿은 표준 시험기 가져오기·방법 저장·조합 확정), `list_templates()`·`TEMPLATE_IDS`(`standard_2stage`·`bending_3point`·`chit_impact`), `ProjectService.init_project`(`project.json`이 있으면 INVALID_STATE, 빈 폴더 검사는 없음). GUI `ui/pages/env_page.py:EnvPage.create_from_template`(폴더·ID 입력 → `app_factory` = `build_app(root, profile, AppOverrides(launch_worker=False))` → `create_project(…, profile or "local_dyna", links=…)` → 열기 요청 → `ui/__main__._open_v2`가 `add_recent_project`), CLI `project init`(`init_project`만) | §9.3.7 |
+| 실행 프로필 | `application/ports.py:ExecutionProfile.solver_ref·executor`(`local_process`·`in_process`·`remote_gateway`(단계 21 원격 HPC)), 내장 `resources/profiles/execution/`(`mock_test` = `mock@1`·in_process, `local_dyna*` = `lsdyna@1`, `remote_hpc` = `lsdyna@1`·`remote_gateway`), `infrastructure/files/profiles.py:FileProfileCatalog.execution(profile_id)`(내장 → 머신 → 프로젝트), 원격 프로필은 머신 프로필로 새 ID를 등록할 수 있다(`REMOTE_TEMPLATE`) | §9.8.2 |
 
 ### 9.2 레이어와 파일 (소유 패키지는 §9.13)
 | 위치 | 담는 것 |
@@ -225,55 +242,59 @@ class ToolContext:
 | `ui/stage_model.py` | `plan_builder` 이름 재내보내기만(동작 불변) |
 | `domain/nondefault.py`(새, 순수) | `NONDEFAULT_*` 판정 함수·허용차(§9.7) |
 | `application/nondefault.py`(새) | 계획 + 프로젝트 + 카탈로그 → 플래그, `snapshot/nondefault.json` 읽기·쓰기 |
-| `application/ports.py` | 새 포트 `ProjectLock`, `AgentPolicySource`, `ApprovalKeyStore`; `ProfileCatalog.builtin_gate/builtin_objective` |
-| `infrastructure/files/project_lock.py`(새) | `OsProjectLock`(Windows `msvcrt.locking`, POSIX `fcntl.flock`) |
+| `application/ports.py` | 새 포트 `ProjectLock`(예산 잠금에도 같은 포트), `AgentPolicySource`, `ApprovalKeyStore`; `ProfileCatalog.builtin_gate/builtin_objective` |
+| `infrastructure/files/project_lock.py`(새) | `OsProjectLock(root, label, rel=".runtime/project.lock")`(Windows `msvcrt.locking`, POSIX `fcntl.flock`). `rel`로 사용자 설정 폴더의 예산 잠금 `agent/budget.lock`에도 쓴다 |
 | `infrastructure/files/agent_settings.py`(새) | `FileAgentPolicySource`(`agent_policy.json`), `FileApprovalKeyStore`(`agent_approval.key`) — 사용자 설정 폴더 |
-| `application/agent_policy.py`(새) | 정책 형식·검증(`AgentPolicy`), 비용 추정(`Cost`, `plan_cost`, `job_seconds`), 판정(`evaluate`) |
-| `application/agent_approvals.py`(새) | 승인 요청·사람 요청 파일, `args_sha256`, 서명 페이로드·`sign`·`verify`, 사용 표시 |
+| `application/agent_policy.py`(새) | 정책 형식·검증(`AgentPolicy`), 비용 추정(`Cost`, `plan_cost`, `job_seconds`), 판정(`evaluate`), 프로그램 장부(`agent/ledger.jsonl`) 읽기·합계·`charge`·`bind`·`release`(§9.8.5), 허용 폴더(`input_dirs`·`project_dirs`) 판정 |
+| `application/agent_approvals.py`(새) | 승인 요청·사람 요청 파일(사용자 설정 폴더 `agent/approvals/`·`agent/requests/`), `args_sha256`, 서명 페이로드·`sign`·`verify`, 사용 표시 |
 | `application/result_export.py`(새) | `ResultExporter`(§9.3 `result_export`) |
 | `domain/data_digest.py`(새, 순수) | 반복 곡선 특징량 CoV·`HIGH_SCATTER` 판정 |
-| `agent/guard.py`(새) | 쓰기 가드(잠금 + 기대 해시), 비용 승인 입구, 입력 경로 검사, 에이전트 실행 기록 |
+| `agent/guard.py`(새) | 쓰기 가드(열린 프로젝트 고정 + 잠금 + 기대 해시 + 전환 검사), 비용 승인 입구(예산 잠금), 입력 경로 검사, 에이전트 실행 기록 |
 | `agent/tools/{plan,model,data,run,human}.py`(새) | A2 도구(§9.3). 각 모듈은 `PLAN_TOOLS`·`MODEL_TOOLS`·`DATA_TOOLS`·`RUN_TOOLS`·`HUMAN_TOOLS` 튜플을 낸다 |
-| `agent/spec.py`·`registry.py`·`audit.py` | `CallInfo`, 오류 봉투 `detail`, 감사 끝 줄 부가 칸(§9.10) |
-| `agent/toolset.py`·`agent/__init__.py` | 등록·`TOOLSET_VERSION = "0.3.0"` |
-| `bootstrap.py` | `App.project_lock`, `App.agent_policy`, `App.approval_keys`; `AppOverrides.lock_label` |
+| `agent/tools/project.py`(PR 99) | `project_create`(§9.3.7)를 **새 튜플 `PROJECT_WRITE_TOOLS`**로 낸다. 기존 `PROJECT_TOOLS`(project_recent·project_open)는 그대로(등록은 P4 `toolset.py`) |
+| `agent/workspace.py`(PR 99) | `AgentWorkspace.epoch`·`issue(hash)`·`is_issued(hash)`(§9.6.5), `ProgramHost` 선택 멤버(아래 bootstrap 줄과 같은 이름) |
+| `agent/spec.py`·`registry.py`·`audit.py` | `CallInfo`·`ToolContext.call_info`(§9.10), 오류 봉투 `detail`, 감사 줄 `project_root`·끝 줄 부가 칸, 성공한 호출의 `data.manifest_hash` 발급 기록(§9.6.5) |
+| `agent/toolset.py`·`agent/__init__.py` | 등록·`TOOLSET_VERSION = "0.5.0"` |
+| `agent/mcp_server.py`(PR 99) | instructions에 쓰기 흐름(`expected_manifest_hash`, 전환 뒤 `project_overview`), `project_create`, NEEDS_APPROVAL 안내 |
+| `bootstrap.py` | `App.project_lock`; `AppOverrides.lock_label`; **`AgentProgram`**(프로그램 단위라 App이 아니라 호스트에): `agent_policy`(`FileAgentPolicySource(settings_dir)`), `approval_keys`(`FileApprovalKeyStore(settings_dir)`), `agent_files`(사용자 설정 폴더 기준 `ProjectFiles` — `agent/` 아래만 씀), `budget_lock`(`OsProjectLock(settings_dir, label, "agent/budget.lock")`), `run_states(refs)`(§9.8.4), `create_project(…)`·`remember_project(path)`·`profile_exists(profile_id)`·`default_profile`(§9.3.7) |
 | `ui/main_window.py` | 외부 변경 감지(최소, §9.6) |
-- 레이어 규칙은 그대로다: `agent`는 `application`·`domain`만 import(`test_layering`). 정책 파일·키 파일·OS 잠금은 infrastructure 구현이고 `bootstrap`이 App에 넣는다.
+- 레이어 규칙은 그대로다: `agent`는 `application`·`domain`만 import(`test_layering`), bootstrap·infrastructure는 import하지 않는다(§10.5). 정책 파일·키 파일·OS 잠금·장부 파일은 infrastructure 구현이고 `bootstrap`이 App(프로젝트 잠금) 또는 `AgentProgram`(정책·키·장부·승인·예산 잠금)에 넣는다. 호스트가 없는 작업 공간(`ToolContext(app, session)` 시험 형태)에서는 정책을 못 읽은 것으로 보아 비용 도구가 POLICY_DENIED `POLICY_INVALID`(닫힌 쪽), `project_create`는 INVALID_STATE다.
 
 ### 9.3 도구
-#### 9.3.1 목록 (A2 = 24개: R0 10, R1 7, R2 7 → 전체 39개)
-`core` = `--toolset core`에도 낸다(A3 12개 + 7개 = 19개: 사람이 모델·데이터를 준비한 프로젝트에서 조합 확인 → 계획 → 제출 → 결과를 core만으로 돌 수 있게; 모델·데이터 편집 도구는 full). "해시" = `expected_manifest_hash` 필수.
+#### 9.3.1 목록 (A2 = 25개: R0 10, R1 8, R2 7 → 전체 17 + 25 = 42개)
+지금 main(§10.5)은 full 17개(A1·A3 15 + `project_recent`·`project_open`), core 14개다. `core` = `--toolset core`에도 낸다(14개 + 8개 = **22개**: 사람이 모델·데이터를 준비한 프로젝트에서 조합 확인 → 계획 → 제출 → 결과를 core만으로 돌 수 있게, 새 프로젝트는 `project_create`로; 모델·데이터 편집 도구는 full). "해시" = `expected_manifest_hash` 필수. "프로젝트" = 열린 프로젝트 필요(§9.3.6).
 
-| 도구 | 등급 | core | 감싸는 서비스 (`파일:함수`) | 해시 |
-| --- | --- | --- | --- | --- |
-| `package_get` | R0 | | `project_service:ProjectManifest.package`, `domain/geometry:package_height`, `recipe_links:RecipeLinkService.combo_table` | — |
-| `model_preview` | R0 | | `bend_recipes:BendRecipeService.preview_combo`(bend), `rig_recipes:RigRecipeService.generate_combo`(rig) — `RecipeLinkService.service(kind)` | — |
-| `combo_status` | R0 | ✓ | `recipe_links:RecipeLinkService.combo_table·case_status`, `ComboSource.methods·method·applies_to·method_issues` | — |
-| `data_summary` | R0 | | `project_service:ProjectService.dataset_curves·observation·auto_end_time`(새, P2), `domain/data_digest`(새, P3) | — |
-| `data_preview_table` | R0 | | `project_service:ProjectService.preview_table`(→ `curve_table.preview`) | — |
-| `fit_key_options` | R0 | ✓ | `project_service:ProjectService.fit_key_options`, `domain/test_kinds:TestKind.fit_keys` | — |
-| `plan_validate` | R0 | ✓ | `run_service:RunService.compile_plan`(새, P1), `nondefault:plan_flags`(새, P1), `agent_policy:plan_cost·evaluate`(새, P2) | — |
-| `run_continue_preview` | R0 | | `run_service:RunService.preview_continue` | — |
-| `verify_grid` | R0 | | `verify_service:VerifyService.grid`(run_id 있음) / `VerifyService.preview(load_study())`(없음) | — |
-| `request_human_action` | R0 | ✓ | `agent_approvals:write_request`(새, P2) | — |
-| `package_patch` | R1 | | `project_service:ProjectService.update_package`(`allow_drop_blocks=False`) | ✓ |
-| `case_set` | R1 | | `project_service:ProjectService.set_case_loads`(새, P2)·`set_friction`·`set_end_time` | ✓ |
-| `bounds_set` | R1 | | `project_service:ProjectService.set_search_bounds·set_search_limits`, `domain/search_bounds:check_bounds·check_limit` | ✓ |
-| `plan_draft` | R1 | ✓ | `plan_builder:draft_recipe`(새, P1), `ProjectService.save_recipe`, `RunService.validate_recipe`, `RecipeLinkService.plan_package` | ✓ |
-| `data_import` | R1 | | `project_service:ProjectService.import_table`(`append=False`, 데이터 없는 케이스만) | ✓ |
-| `scatter_make_cases` | R1 | | `scatter_service:ScatterService.make_representative_cases`(새 대표 케이스만) | ✓ |
-| `result_export` | R1 | | `result_export:ResultExporter.export`(새, P4) | — |
-| `combo_confirm` | R2 | ✓ | `recipe_links:RecipeLinkService.set_applies_to`(없는 PKG만 더함) + `confirm_combos` | ✓ |
-| `run_submit` | R2 | ✓ | `RunService.compile_plan` → `agent_policy.evaluate` → `ProjectService.refresh_auto_end_times` → `RunService.submit` → `ensure_worker` | ✓ |
-| `run_cancel` | R2 | | `run_service:RunService.cancel`(에이전트 실행만) | — |
-| `run_resume` | R2 | | `run_service:RunService.resume` + `ensure_worker`(에이전트 실행만) | — |
-| `run_continue` | R2 | | `run_service:RunService.continue_run` + `ensure_worker` | ✓ |
-| `run_confirm_lock` | R2 | | `run_service:RunService.confirm_lock(reviewer = "agent:<session_id>")` + `ensure_worker`(에이전트 실행·게이트 passed만) | — |
-| `verify_submit` | R2 | | `verify_service:VerifyService.preview`(비용) → `VerifyService.submit(load_study(), profile_id)` + `ensure_worker` | ✓ |
+| 도구 | 등급 | core | 감싸는 서비스 (`파일:함수`) | 해시 | 프로젝트 |
+| --- | --- | --- | --- | --- | --- |
+| `package_get` | R0 | | `project_service:ProjectManifest.package`, `domain/geometry:package_height`, `recipe_links:RecipeLinkService.combo_table` | — | ✓ |
+| `model_preview` | R0 | | `bend_recipes:BendRecipeService.preview_combo`(bend), `rig_recipes:RigRecipeService.generate_combo`(rig) — `RecipeLinkService.service(kind)` | — | ✓ |
+| `combo_status` | R0 | ✓ | `recipe_links:RecipeLinkService.combo_table·case_status`, `ComboSource.methods·method·applies_to·method_issues` | — | ✓ |
+| `data_summary` | R0 | | `project_service:ProjectService.dataset_curves·observation·auto_end_time`(새, P2), `domain/data_digest`(새, P3) | — | ✓ |
+| `data_preview_table` | R0 | | `project_service:ProjectService.preview_table`(→ `curve_table.preview`) | — | ✓ |
+| `fit_key_options` | R0 | ✓ | `project_service:ProjectService.fit_key_options`, `domain/test_kinds:TestKind.fit_keys` | — | ✓ |
+| `plan_validate` | R0 | ✓ | `run_service:RunService.compile_plan`(새, P1), `nondefault:plan_flags`(새, P1), `agent_policy:plan_cost·evaluate`(새, P2) | — | ✓ |
+| `run_continue_preview` | R0 | | `run_service:RunService.preview_continue` | — | ✓ |
+| `verify_grid` | R0 | | `verify_service:VerifyService.grid`(run_id 있음) / `VerifyService.preview(load_study())`(없음) | — | ✓ |
+| `request_human_action` | R0 | ✓ | `agent_approvals:write_request`(새, P2) | — | — (없어도 됨) |
+| `project_create` | R1 | ✓ | `ProgramHost.create_project`(새, P2: bootstrap `AgentProgram`) → `project_templates:create_project`, `AgentWorkspace.open` | — (새 프로젝트) | — (없어도 됨, 만든 프로젝트를 연다) |
+| `package_patch` | R1 | | `project_service:ProjectService.update_package`(`allow_drop_blocks=False`) | ✓ | ✓ |
+| `case_set` | R1 | | `project_service:ProjectService.set_case_loads`(새, P2)·`set_friction`·`set_end_time` | ✓ | ✓ |
+| `bounds_set` | R1 | | `project_service:ProjectService.set_search_bounds·set_search_limits`, `domain/search_bounds:check_bounds·check_limit` | ✓ | ✓ |
+| `plan_draft` | R1 | ✓ | `plan_builder:draft_recipe`(새, P1), `ProjectService.save_recipe`, `RunService.validate_recipe`, `RecipeLinkService.plan_package` | ✓ | ✓ |
+| `data_import` | R1 | | `project_service:ProjectService.import_table`(`append=False`, 데이터 없는 케이스만) | ✓ | ✓ |
+| `scatter_make_cases` | R1 | | `scatter_service:ScatterService.make_representative_cases`(새 대표 케이스만) | ✓ | ✓ |
+| `result_export` | R1 | | `result_export:ResultExporter.export`(새, P4) | — | ✓ |
+| `combo_confirm` | R2 | ✓ | `recipe_links:RecipeLinkService.set_applies_to`(없는 PKG만 더함) + `confirm_combos` | ✓ | ✓ |
+| `run_submit` | R2 | ✓ | `RunService.compile_plan` → `agent_policy.evaluate` → `ProjectService.refresh_auto_end_times` → `RunService.submit` → `ensure_worker` | ✓ | ✓ |
+| `run_cancel` | R2 | | `run_service:RunService.cancel`(에이전트 실행만) | — | ✓ |
+| `run_resume` | R2 | | `run_service:RunService.resume` + `ensure_worker`(에이전트 실행만) | — | ✓ |
+| `run_continue` | R2 | | `run_service:RunService.continue_run` + `ensure_worker` | ✓ | ✓ |
+| `run_confirm_lock` | R2 | | `run_service:RunService.confirm_lock(reviewer = "agent:<session_id>")` + `ensure_worker`(에이전트 실행·게이트 passed만) | — | ✓ |
+| `verify_submit` | R2 | | `verify_service:VerifyService.preview`(비용) → `VerifyService.submit(load_study(), profile_id)` + `ensure_worker` | ✓ | ✓ |
 
-- 해시가 "—"인 쓰기 도구(`result_export`·`run_cancel`·`run_resume`·`run_confirm_lock`, A3 `journal_note`)는 `project.json`을 읽지도 쓰지도 않는다(실행 폴더·RunStore·`agent/`만). 이것들에 해시를 요구하면 GUI 편집 중 취소·재개가 헛되이 CONFLICT가 된다. §9.0 "쓰기 도구는 `expected_manifest_hash` 필수"는 **project.json에 의존하는 쓰기 도구**로 읽는다.
+- 해시가 "—"인 쓰기 도구(`result_export`·`run_cancel`·`run_resume`·`run_confirm_lock`, A3 `journal_note`)는 `project.json`을 읽지도 쓰지도 않는다(실행 폴더·RunStore·`agent/`만). 이것들에 해시를 요구하면 GUI 편집 중 취소·재개가 헛되이 CONFLICT가 된다. §9.0 "쓰기 도구는 `expected_manifest_hash` 필수"는 **project.json에 의존하는 쓰기 도구**로 읽는다. `project_create`도 해시가 없다(아직 없는 프로젝트를 만든다 — 대신 빈 폴더·허용 폴더 검사, §9.3.7).
 - 이름은 모두 50자 이하(A3 Gemini FQN 63자), §4 부분집합(깊이 ≤ 4)을 지킨다. 그래서 `plan_draft`의 Stage 안 목록(케이스·피팅 키)은 배열이 아니라 **쉼표 목록 문자열**이다(`StageRow`가 이미 같은 형식을 읽는다: `plan_builder._keys_text`).
-- 레지스트리 ID·연결 종류(`bend`·`rig`)·방법·PKG·케이스·프로필 ID는 enum으로 박지 않는다(문자열 + 서버 검증, §4). enum은 고정 어휘만: `role`, `x_kind`, `mode`, `lock_confirmation`, `material_model`, `request_human_action.kind`.
+- 레지스트리 ID·연결 종류(`bend`·`rig`)·방법·PKG·케이스·프로필 ID·**템플릿 ID**는 enum으로 박지 않는다(문자열 + 서버 검증, §4). enum은 고정 어휘만: `role`, `x_kind`, `mode`, `lock_confirmation`, `material_model`, `request_human_action.kind`.
 
 #### 9.3.2 R0 도구 입출력
 입력 표기: `이름: 타입`(필수는 **굵게**), `=값`은 스키마 `default`, 범위는 서버 검증(`minimum`·`maximum`·`maxItems`·`maxLength`로도 적음). 기본값이 없는 선택 필드는 "안 줌 = 바꾸지 않음/전체". 출력은 `data` 키만 적는다(봉투는 §3). 목록은 상한을 넘으면 `<키>_more`(§8.1).
@@ -289,15 +310,16 @@ class ToolContext:
 | `plan_validate` | **`recipe_path: string`**(`recipes/…`), `profile_id: string`, `case_ids: array<string>`(≤50), `mode: enum recipe\|model_only =recipe` | `{valid, issues[], recipe_sha256, plan_hash, stages[{stage_id, kind, test_id, cases[], keys[], max_evaluations, wave, optimizer, objective_id, gate_profile, gate_policy}], estimate{jobs, job_s, est_wall_s, basis}, policy{verdict: allowed\|needs_approval\|denied, reasons[]}, flags[]}`. 컴파일 실패는 오류가 아니라 `valid: false` + `issues`(고쳐서 다시 부르게). `estimate`가 원문 `plan_estimate`를 대신한다 | NOT_FOUND (`plan_draft`) |
 | `run_continue_preview` | **`run_id`**, **`stage_id`**: string, `budget: integer`(1–500, 안 줌 = 서비스 기본) | `{parent_run_id, stage_id, best_candidate_id, budget, keys[{key, unit, explored_lower, explored_upper, best, lower, upper, status: edge\|inside\|limit}], carried[], estimate{jobs}, policy{…}}` | NOT_FOUND, INVALID_STATE |
 | `verify_grid` | `run_id: string`(안 줌 = 저장된 연구의 미리보기) | 실행: `{run_id, status, done, planned, variants[{variant_id, label}], cases[], cells[{variant_id, case_id, state, metric, value, error_code}]}`(칸 ≤60). 미리보기: `{study_hash, profile_id, runnable, excluded, issues[], variants[], cases[], estimate{jobs}, policy{…}}` | NOT_FOUND |
-| `request_human_action` | **`kind: enum`** approve_material\|publish_card\|confirm_lock_warning\|change_acceptance\|replace_data\|delete\|policy_change\|setup\|other, **`summary: string`**(≤200), `details: string`(≤2000), `run_id`·`stage_id: string`, `case_ids: array<string>`(≤20) | `{request_id, path, state: "pending"}`. `agent/requests/<request_id>.json`(§9.9.1)을 만든다. 세션당 20건 초과 → POLICY_DENIED `REQUEST_LIMIT` | POLICY_DENIED |
+| `request_human_action` | **`kind: enum`** approve_material\|publish_card\|confirm_lock_warning\|change_acceptance\|replace_data\|delete\|policy_change\|setup\|other, **`summary: string`**(≤200), `details: string`(≤2000), `run_id`·`stage_id: string`, `case_ids: array<string>`(≤20) | `{request_id, path, project_root, state: "pending"}`. 사용자 설정 폴더 `agent/requests/<request_id>.json`(§9.9.1)을 만든다(`path`는 그 절대 경로, `project_root`는 열린 프로젝트 또는 null — 프로젝트 없이도 부를 수 있다: 예 "새 프로젝트를 만들 폴더를 정해 주세요"). 세션당 20건 초과 → POLICY_DENIED `REQUEST_LIMIT` | POLICY_DENIED |
 
-- `request_human_action`이 R0인 이유: 파일을 하나 만들지만 프로젝트·실행 상태를 바꾸지 않고, `read_only` 모드에서도 "사람에게 넘기기"가 가능해야 한다(§9.0 원문 그대로). 감사 로그 한 줄에 `created`를 남긴다(§9.10).
+- `request_human_action`이 R0인 이유: 파일을 하나 만들지만 프로젝트·실행 상태를 바꾸지 않고, `read_only` 모드에서도 "사람에게 넘기기"가 가능해야 한다(§9.0 원문 그대로). 감사 로그 한 줄에 `created`를 남긴다(§9.10). 요청 파일은 프로젝트가 아니라 사용자 설정 폴더에 둔다(§9.9.1 — GUI A4 "에이전트 요청" 목록이 프로젝트를 열지 않고 모든 요청을 본다).
 
 #### 9.3.3 R1·R2 도구 입출력
-`H` = **`expected_manifest_hash: string`**(필수, 64 hex, `project_overview`·직전 쓰기 결과의 `manifest_hash`). 쓰기 도구 결과에는 모두 `manifest_hash`(쓴 뒤 해시, project.json을 안 쓰면 현재 해시)를 넣어 다음 호출에 바로 쓰게 한다. `A` = `approval_id: string`(≤40) + `rationale: string`(≤500), 둘 다 선택(§9.9).
+`H` = **`expected_manifest_hash: string`**(필수, 64 hex, `project_open`·`project_overview`·직전 쓰기 결과의 `manifest_hash` — 세션 안에서 프로젝트를 바꿨으면 바꾼 뒤 받은 값만, §9.6.5). 쓰기 도구 결과에는 모두 `manifest_hash`(쓴 뒤 해시, project.json을 안 쓰면 현재 해시)와 `project_root`(그 해시의 프로젝트, 절대 경로)를 넣어 다음 호출에 바로 쓰게 한다(아래 표의 출력에서는 `project_root`를 줄여 적지 않는다). `A` = `approval_id: string`(≤40) + `rationale: string`(≤500), 둘 다 선택(§9.9).
 
 | 도구 | 입력 | 동작 (서비스 순서) | 출력 `data` | 오류 (hint) |
 | --- | --- | --- | --- | --- |
+| `project_create` | **`parent_dir: string`**(절대 경로, ≤1024), **`project_id: string`**(≤64), **`template_id: string`**(≤40), `folder_name: string`(≤64, 안 줌 = project_id), `name: string`(≤80, 안 줌 = project_id), `profile_id: string`(≤80, 안 줌 = 서버 프로그램 기본 프로필 `matfit mcp --profile`, 없으면 GUI와 같은 `"local_dyna"`) | §9.3.7: 입력 검사 → 허용 폴더(§9.8.7) → 대상 폴더 없음/빈 폴더 → 프로필 있음 → 만들기(`create_project`) → `agent/created.json` → 열기(작업 공간 전환) → GUI 최근 목록 맨 앞(실패하면 경고만) | `{project_root, project_id, name, template_id, profile_id, recipe_path, cases_n, manifest_hash, previous, recent_added, created_by}` | POLICY_DENIED (`PROJECT_DIR`·`POLICY_INVALID`), INVALID_INPUT (`folder_not_empty`·형식), NOT_FOUND (템플릿·프로필·부모 폴더), INVALID_STATE (호스트 없음), 그 밖 만들기 실패는 그 코드 + `detail.reason = "create_failed"` (`project_recent`, `project_open`, `request_human_action`) |
 | `package_patch` | **`package_id`**, `length_mm`·`width_mm: number`(>0), `layers: array`(≤40)`<{`**`index: integer`**`, thickness_mm: number, material: string, material_model: enum auto\|elastic\|plastic\|plastic_erosion}>`, `blocks: array`(≤20)`<{`**`index`**`, length_mm, width_mm, offset_x_mm, offset_y_mm}>`, H | 지금 PKG에 준 칸만 덮어 `update_package(allow_drop_blocks=False)`. 층·블록 **추가·삭제·순서 변경 없음**(없는 index → INVALID_INPUT). `kind: imported` PKG → INVALID_INPUT(`request_human_action`) | `{package_id, changed[], height_mm, stale_combos[{kind, method_id, state}], manifest_hash}` | CONFLICT, NOT_FOUND, INVALID_INPUT |
 | `case_set` | **`case_ids: array<string>`**(1–50), `velocity_mm_s`·`mass_g`·`dt2ms_s`·`end_time_s: number`, `end_time_auto: boolean =false`, `clear_dt2ms: boolean =false`, `friction_static`·`friction_dynamic`·`friction_decay: number`, H | 하중 → 새 `ProjectService.set_case_loads`(`CaseLoadTable.apply` 규칙 이동: velocity > 0, mass > 0, `mass_g / 1e6` → t, dt2ms 유한(음수 = mass scaling), 자동 종료시간이면 재계산). `end_time_s` → `set_end_time(id, t)`, `end_time_auto` → `set_end_time(id, None)`(둘 다 → INVALID_INPUT). 마찰 → `set_friction(ids, static, dynamic, decay=0)`(`friction_static` 없이 dynamic·decay만 → INVALID_INPUT). 한 잠금 안에서 전부, 하나라도 실패하면 아무것도 쓰지 않는다 | `{cases[{case_id, velocity_mm_s, mass_g, dt2ms_s, end_time_s, end_time_manual, end_time_auto_s, friction_static}], changed[], flags[], manifest_hash}` | CONFLICT, NOT_FOUND, INVALID_INPUT |
 | `bounds_set` | `bounds: array`(≤40)`<{`**`key`**`, `**`lower`**`, `**`upper`**`: number}>`, `clear_bounds: array<string>`(≤40), `limits: array`(≤40)`<{`**`key`**`, lower, upper}>`, `clear_limits: array<string>`(≤40), H | 지금 `manual_bounds`·`limits`에 **병합**(clear 먼저, 그다음 덮어쓰기) → `set_search_bounds`·`set_search_limits`(둘 다 전체 교체 서비스라 도구가 병합). 같은 키가 `bounds`와 `clear_bounds`에 다 있으면 INVALID_INPUT | `{bounds[{key, unit, lower, upper, initial, source, log, limit_lower, limit_upper, nondefault}], changed[], flags[NONDEFAULT_BOUNDS:<key>], manifest_hash}` | CONFLICT, INVALID_INPUT (`fit_key_options`) |
@@ -330,23 +352,49 @@ class ToolContext:
 
 #### 9.3.5 공통 규칙
 - 오류 봉투에 선택 키 **`detail`**(object)을 더한다(`MatfitError.detail`이 비어 있지 않을 때만; 출력 필드 추가 = 하위 호환). CONFLICT·POLICY_DENIED·NEEDS_APPROVAL은 `detail.reason`을 꼭 준다(사유 목록은 §9.6.4, §9.8.4).
-- hint 추가: CONFLICT → `project_overview`; NEEDS_APPROVAL → `journal_note`, `request_human_action`; POLICY_DENIED → `request_human_action`; `plan_draft` INVALID_INPUT → `fit_key_options`, `request_human_action`.
+- hint 추가: CONFLICT → `project_overview`; NEEDS_APPROVAL → `journal_note`, `request_human_action`; POLICY_DENIED → `request_human_action`; `plan_draft` INVALID_INPUT → `fit_key_options`, `request_human_action`. 열린 프로젝트가 없어 난 INVALID_STATE는 도구 정의와 무관하게 `project_recent`, `project_open`(§10.5 `NoOpenProject.hint`, 레지스트리가 이미 그렇게 한다).
 - 모든 쓰기 도구의 단위: 길이 mm, 시간 s, 힘 N, 질량 입력만 g(GUI 하중 표와 같음, 저장은 t). 이름에 단위가 있다.
 - 경로 입력(`recipe_path`, `base_recipe`)은 프로젝트 상대 `recipes/…`만, `..`·절대 경로 → INVALID_INPUT. 외부 파일 경로(`data_preview_table.path`, `data_import.paths`)는 §9.8.6.
 - 결과 8 KB 규칙(§8.1)은 그대로. `plan_draft`·`plan_validate`의 `stages`는 줄이지 않고(최대 8) `cases`·`keys`를 먼저 줄인다.
+
+#### 9.3.6 열린 프로젝트 (§10.4 프로그램 단위)
+| 경우 | 동작 |
+| --- | --- |
+| 열린 프로젝트 없이 되는 A2 도구 | `project_create`(만든 프로젝트를 연다), `request_human_action`(요청 `project_root: null`). A1 `server_info`의 A2 키 `budget`(§9.8 끝)도 프로젝트 없이 나온다(정책·장부가 프로그램 단위) |
+| 그 밖의 A2 도구 23개 | 열린 프로젝트가 필요하다. 없으면 `ctx.app`이 `NoOpenProject`(INVALID_STATE, issue path `project`, hint `project_recent`·`project_open`). 도구 핸들러는 이를 따로 검사하지 않는다(§10.5와 같음). R1·R2는 감사 시작 줄(사용자 설정 폴더 `agent/audit.jsonl`)을 쓴 뒤 가드 4단계에서 이 오류가 난다(§9.4) — §10.5 `journal_note`와 같은 순서 |
+| 호출 중 프로젝트 | 가드(§9.4)와 핸들러는 호출 처음에 `app = ctx.app`을 한 번 잡아 끝까지 쓴다. MCP 호출은 한 번에 하나라 쓰기 도구 도중에 프로젝트가 바뀌지 않는다. 작업 공간을 바꾸는 도구는 `project_open`·`project_create`뿐이다 |
+| 프로젝트를 바꾼 뒤 | 기대 해시 규칙 §9.6.5. `run_id`는 프로젝트 안 ID라 이전 프로젝트의 `run_id`는 NOT_FOUND(hint `run_list`) — 이전 프로젝트 실행을 보거나 기다리려면 `project_open`으로 그 프로젝트를 다시 연다. 이전 프로젝트의 worker는 별도 프로세스라 전환과 무관하게 계속 돈다 |
+
+#### 9.3.7 `project_create` (R1, core, since "0.5.0")
+목적: 프로그램 단위 에이전트가 사람에게 폴더를 묻지 않고도 새 프로젝트를 시작한다. GUI "1. 환경 › 새 프로젝트(템플릿)"(`EnvPage.create_from_template`)와 같은 결과를 만든다.
+
+| 항목 | 계약 |
+| --- | --- |
+| 서비스 | 그대로 쓴다: `project_templates.create_project(app.project_service, template_id, project_id, name, profile_id, links=app.recipe_links)`(CHIT 템플릿의 시험기·rig 원본은 bootstrap `attach_chit` 값). 새 폴더의 App이 필요한데 `agent`는 bootstrap을 import하지 않으므로 **호스트 메서드를 더한다(P2)**: `ProgramHost.create_project(root: Path, template_id, project_id, name, profile_id, provenance: Mapping) -> None`(bootstrap `AgentProgram`: 폴더 만들기(없을 때) → `build_app(root, profile, AppOverrides(launch_worker=False, lock_label="mcp"))` — GUI `app_factory`와 같음 — → `create_project` → `agent/created.json` = provenance(§9.11)), `profile_exists(profile_id) -> bool`(아직 없는 폴더를 루트로 한 `FileProfileCatalog`의 `execution` — 내장·머신 프로필만 읽음, 쓰기 없음), `default_profile: str | None`(`matfit mcp --profile`), `remember_project(path) -> bool`(아래). 빈 폴더·허용 폴더 검사는 도구 쪽(`agent`, `Path`만 씀)이 먼저 한다. 서비스(`create_project`) 자체는 바꾸지 않는다 |
+| 입력 검사 (아무것도 쓰기 전) | `parent_dir` 절대 경로(아니면 INVALID_INPUT, §10.5 `project_open`의 쓸 수 없는 경로 검사와 같은 규칙). `folder_name`: 경로 한 토막(`/`·`\`·`:`·`*?"<>\|`·제어 문자 없음, `.`·`..` 아님, 앞뒤 공백·끝 `.` 없음, Windows 예약 이름 `CON`·`PRN`·`AUX`·`NUL`·`COM1`~`9`·`LPT1`~`9` 아님). `project_id` 서버 검증 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`(GUI는 빈 글만 막지만 에이전트는 좁힌다). `template_id` ∈ `project_templates.TEMPLATE_IDS`(아니면 NOT_FOUND, issue에 쓸 수 있는 ID 목록; enum이 아닌 이유: 템플릿은 빠진 적이 있다(12-14 소형 충격) — enum 값 삭제는 호환 위반). `profile_id`는 `profile_exists`(없으면 NOT_FOUND) |
+| 허용 폴더 | `parent_dir`(resolve)가 §9.8.7 허용 폴더 중 하나와 **같아야** 한다(그 아래 하위 폴더는 안 됨, 중간 폴더를 만들지 않음, 부모 폴더가 없으면 NOT_FOUND). 부모나 그 조상에 `project.json`이 있으면(프로젝트 안) 거부. 아니면 POLICY_DENIED `PROJECT_DIR`(`detail{path, allowed[]}`, hint `request_human_action` — 사람이 `project_dirs`에 적게) |
+| 대상 폴더 | `<parent_dir>/<folder_name>`이 없거나 빈 폴더여야 한다. 비어 있지 않으면 INVALID_INPUT `folder_not_empty`(issue path `folder_name`; `project.json`이 있으면 message에 "이미 프로젝트 — project_open"). 덮어쓰기·병합 없음 |
+| 만들기 | `host.create_project`(폴더 생성·템플릿·`agent/created.json`) → `workspace.open(새 폴더)`(일반 조립, worker launcher 있음 — 그 뒤 `run_submit`이 worker를 띄울 수 있게). 열기는 작업 공간 전환이다(`epoch` + 1, 결과 `manifest_hash`가 발급됨, §9.6.5). `previous` = 호출 전 열린 프로젝트(없으면 null) |
+| 최근 목록 | 만든 뒤 GUI 최근 프로젝트 맨 앞에 더한다(`host.remember_project`: `ReadOnlyUserSettings.problem()`이 None일 때만 `JsonUserSettings.add_recent_project`, 아니면 쓰지 않고 `recent_added: false` + warning `recent_not_updated: <사유>`). GUI가 템플릿으로 만든 프로젝트를 열면서 최근 목록에 넣는 것과 같게 — 사람이 GUI에서 바로 찾고, 다음 세션의 `project_recent`에 나온다. `project_open`(R0)은 여전히 최근 목록을 바꾸지 않는다 |
+| 실패 | 만들기 도중 실패(예: CHIT 조합 확정)는 그 오류 코드 + `detail{reason: "create_failed", path}`. 작업 공간은 이전 프로젝트 그대로. 반쯤 만든 폴더는 **지우지 않는다**(삭제는 사람 전용 R3, Windows에서 열린 실행 색인 파일 때문에 지우기가 실패할 수 있음) — 같은 이름으로 다시 부르면 `folder_not_empty`이므로 다른 `folder_name`을 쓰거나 `request_human_action` kind `delete` |
+| 모드·정책 | R1: `assist`·`operate`. 비용(잡)이 없어 예산·승인 대상이 아니다. 정책 파일이 형식 오류면 정책의 `project_dirs` 부분을 빈 것으로 본다(닫힌 쪽, §9.8.7) |
+| 감사 | 감사 위치는 호출 시작 때 정한다(§10.5): 프로젝트 없이 부르면 사용자 설정 폴더, A가 열린 채 부르면 A의 `agent/audit.jsonl`. 끝 줄 `created: [{kind: "project", ref: <project_root>}]`. 새 프로젝트의 `agent/audit.jsonl`은 다음 호출부터 |
+| 쓰는 곳 | 새 프로젝트 폴더 전체, 사용자 설정 `settings.json`(최근 목록), CHIT 템플릿이면 전역 시험기 라이브러리(GUI와 같음, `build_app`의 `ensure_builtin`도 같은 곳) |
 
 ### 9.4 쓰기 도구 공통 순서 (`agent/guard.py`)
 | 순서 | 무엇 | 실패 |
 | --- | --- | --- |
 | 1 | 모드·등급(A1 레지스트리) | POLICY_DENIED `MODE_TIER` |
 | 2 | 인자 검증·기본값 채움(A1) | INVALID_INPUT |
-| 3 | 감사 시작 줄(A3, `manifest_hash` 추가) | INTERNAL `audit_write_failed` |
-| 4 | `guard.hold(ctx, expected_hash)`: `ProjectService.hold_lock()`(5 s) 안에서 `manifest_hash() == expected_hash` 확인. **핸들러가 끝날 때까지 잠금 유지**(확인과 쓰기 사이 끼어들기 없음, 같은 프로세스 안 재진입 가능 §9.6.1) | CONFLICT `lock_timeout`(retryable) / `hash_mismatch` |
-| 5 | 비용 도구만: 비용 추정 → 정책 → 승인 확인(§9.8, §9.9) | POLICY_DENIED / NEEDS_APPROVAL / APPROVAL_DENIED |
-| 6 | 서비스 호출(§9.3.3 "동작" 순서) | 서비스 오류 그대로 |
+| 3 | 감사 시작 줄(A3, `project_root`·`manifest_hash` 추가; 위치는 호출 시작 때 열린 프로젝트, 없으면 사용자 설정 폴더 §10.5) | INTERNAL `audit_write_failed` |
+| 4 | `app = ctx.app`(없으면 `NoOpenProject` INVALID_STATE, hint `project_recent`·`project_open`) → `guard.hold(ctx, app, expected_hash)`: `app.project_service.hold_lock()`(5 s) 안에서 **전환 검사**(§9.6.5: 세션 안에서 프로젝트를 바꿨으면 `expected_hash`가 지금 프로젝트를 연 뒤 발급된 값인지) → `manifest_hash() == expected_hash` 확인. **핸들러가 끝날 때까지 잠금 유지**(확인과 쓰기 사이 끼어들기 없음, 같은 프로세스 안 재진입 가능 §9.6.1) | INVALID_STATE(열린 프로젝트 없음) / CONFLICT `lock_timeout`(retryable) / `project_switched` / `hash_mismatch` |
+| 5 | 비용 도구만: **예산 잠금**(`host.budget_lock`, 5 s, §9.8.5)을 잡고 비용 추정 → 정책 → 승인 확인(§9.8, §9.9) → 장부 `charge` 줄 | CONFLICT `budget_lock_timeout`(retryable) / POLICY_DENIED / NEEDS_APPROVAL / APPROVAL_DENIED / INTERNAL(장부 쓰기 실패 — 제출하지 않음) |
+| 6 | 서비스 호출(§9.3.3 "동작" 순서). 비용 도구는 성공하면 장부 `bind`, 실패하면 `release`(§9.8.5) 뒤 예산 잠금 해제, 그다음 `ensure_worker` | 서비스 오류 그대로 |
 | 7 | 출처 기록(`agent.json`, `export.json`, 승인 `used`) · `ctx.call_info` 채움 | INTERNAL(서비스 결과는 이미 반영, 감사 끝 줄에 남김) |
-| 8 | 잠금 해제 → 감사 끝 줄(§9.10) | R1 이상 끝 줄 실패 = warning(이미 실행됨) |
-- 해시가 없는 쓰기 도구(`result_export`·`run_cancel`·`run_resume`·`run_confirm_lock`)는 4단계를 건너뛴다. `run_resume`도 잠금을 잡지 않는다(RunStore만 씀).
+| 8 | 프로젝트 잠금 해제 → 감사 끝 줄(§9.10, 3단계와 같은 위치) | R1 이상 끝 줄 실패 = warning(이미 실행됨) |
+- 해시가 없는 쓰기 도구(`result_export`·`run_cancel`·`run_resume`·`run_confirm_lock`)는 4단계에서 열린 프로젝트만 잡고(`app = ctx.app`) 잠금·해시는 건너뛴다. `run_resume`도 프로젝트 잠금을 잡지 않는다(RunStore만 씀). `run_resume`은 비용 도구라 5단계(예산 잠금)는 한다.
+- `project_create`는 4단계 대신 §9.3.7 순서(허용 폴더·빈 폴더 검사 → 만들기 → 열기)이고, 새 프로젝트의 `project.json` 저장은 그 프로젝트 잠금 안에서 일어난다(P2의 `save`가 늘 잠금). 5단계 없음.
+- 잠금 순서는 언제나 **프로젝트 잠금 → 예산 잠금**이다(예산 잠금을 잡은 채 프로젝트 잠금을 잡는 곳 없음, GUI는 예산 잠금을 쓰지 않음) — 교착 없음.
 - `combo_confirm`처럼 메쉬를 만드는 긴 호출은 그동안 GUI 저장이 5 s 뒤 CONFLICT가 될 수 있다(§9.15 위험). A2는 이를 받아들이고 GUI 메시지로 알린다.
 
 ### 9.5 헤드리스 계획 조립 (`application/plan_builder.py`, P1)
@@ -372,7 +420,7 @@ class ToolContext:
 | `NullProjectLock`(application, 기본값) | 아무것도 잡지 않음(단위 시험·기존 생성자 호환) |
 | `infrastructure/files/project_lock.py:OsProjectLock(root, label)` | 파일 `<project>/.runtime/project.lock`(없으면 생성, 지우지 않음). POSIX `fcntl.flock(fd, LOCK_EX \| LOCK_NB)`, Windows `msvcrt.locking(fd, LK_NBLCK, 1)`(바이트 0). 실패하면 50 ms마다 재시도, `timeout_s` 넘으면 CONFLICT. 프로세스 안에서는 `threading.RLock` + 깊이 계수(바깥 한 번만 OS 잠금). 잡은 뒤 `.runtime/project.lock.json` `{pid, label, since_utc}`을 원자적으로 쓴다(보고용, 판정에 쓰지 않음). 프로세스가 죽으면 OS가 푼다 |
 | `LOCK_TIMEOUT_S = 5.0` | `application/project_service.py` 상수. 모든 저장 경로 공통 |
-| `bootstrap` | `App.project_lock`, `AppOverrides.lock_label`(`"gui"`·`"mcp"`·`"cli"`·`"worker"`, 기본 `"cli"`). `ProjectService(…, lock=app.project_lock)` |
+| `bootstrap` | `App.project_lock`, `AppOverrides.lock_label`(`"gui"`·`"mcp"`·`"cli"`·`"worker"`, 기본 `"cli"`). `ProjectService(…, lock=app.project_lock)`. 잠금은 **프로젝트마다** 하나(App마다 `OsProjectLock(root, label)`): `matfit mcp`는 `build_agent_host(profile, AppOverrides(lock_label="mcp"))`라 세션이 여는 프로젝트마다 `"mcp"` 라벨 잠금을 쓰고, 호출이 끝나면 잡고 있지 않으므로 프로젝트를 바꿔도 이전 프로젝트 잠금이 남지 않는다 |
 
 #### 9.6.2 `ProjectService` 변경 (P2)
 | 메서드 | 정확한 동작 |
@@ -400,6 +448,22 @@ class ToolContext:
 | `lock_timeout` | `waited_s`, `lock_path`, `holder`(`label pid since_utc`, 못 읽으면 `""`) | true | — |
 | `recipe_exists` | `path`, `current_sha256` (`expected_recipe_sha256` 없이 덮어쓰기) | false | `plan_validate` |
 | `recipe_changed` | `path`, `expected_sha256`, `current_sha256` | false | `plan_validate` |
+| `project_switched` | `expected_hash`, `project_root`(지금 열린 프로젝트), `opened_epoch` | false | `project_overview` |
+| `budget_lock_timeout` | `waited_s`, `lock_path`(사용자 설정 폴더 `agent/budget.lock`), `holder` | true | — |
+- 모든 CONFLICT `detail`에 `project_root`(지금 열린 프로젝트 절대 경로)를 더한다(`budget_lock_timeout` 포함). 에이전트가 어느 프로젝트에서 충돌했는지 메시지만 보고 알 수 있게.
+
+#### 9.6.5 프로젝트 전환과 기대 해시 (§10.4 프로그램 단위)
+문제: 해시는 `project.json` 내용 해시라 프로젝트를 가리키지 않는다. 세션 안에서 A를 보다 B로 바꾼 에이전트가 A에서 받은 해시를 B 쓰기에 넣으면, 보통은 `hash_mismatch`지만 **B가 A의 복사본**(사용자가 프로젝트 폴더를 복사해 쓰는 일은 흔하다)이면 해시가 같아 A에 하려던 쓰기가 B에 들어간다. 그래서 해시 값은 그대로 두고(A1 `manifest_hash` 뜻 불변) 세션이 "어느 프로젝트를 연 뒤 받은 해시인지"를 기억한다.
+
+| 이름 | 계약 |
+| --- | --- |
+| `AgentWorkspace.epoch: int` | 0에서 시작. `open()`이 실제로 다른 프로젝트로 바꿀 때마다(없음 → 프로젝트 포함, `project_create`의 열기 포함) +1. 같은 폴더를 다시 열면 그대로 |
+| 발급 기록 | 레지스트리가 **성공한** 호출의 `data.manifest_hash`(64 hex 문자열)를 호출이 끝난 때의 `epoch`에 발급된 것으로 `workspace.issue(hash)`에 남긴다(`project_open`·`project_create`·`project_overview`·A2 쓰기 결과 — 도구 핸들러는 고치지 않는다). `epoch`이 바뀌면 발급 기록을 비운다. 세션(서버 프로세스) 메모리에만 있다 |
+| 가드 규칙 (§9.4 4단계) | `epoch == 0`(세션 시작 때 연 프로젝트 그대로 — `matfit mcp --project`, `matfit tools call`의 호출마다 새 세션): A2 원래대로 현재 해시와만 비교. `epoch ≥ 1`(세션 안에서 프로젝트를 연 적 있음): `expected_hash`가 지금 `epoch`에 발급된 값이 아니면 **CONFLICT `project_switched`**(쓰지 않음, hint `project_overview`), 발급된 값이면 현재 해시와 비교(`hash_mismatch`) |
+| 승인 | 승인 요청·결정은 `project_key`(= `path_key(project_root)`)로 프로젝트에 묶인다(§9.9) |
+| 해시 없는 도구 | `run_cancel`·`run_resume`·`run_confirm_lock`·`result_export`는 `run_id`로 찾으므로 다른 프로젝트의 ID는 NOT_FOUND(§9.3.6). 실행 ID는 시각 + 임의 hex라 두 프로젝트에서 우연히 같을 일은 무시한다 |
+- 흐름: `project_open`(B) → 결과 `manifest_hash`를 그대로 첫 쓰기에 넣으면 된다. A의 해시를 넣으면 `project_switched`이고, `project_overview`를 부르면 B의 해시를 받는다(B가 A의 복사본이면 같은 값이지만, 이번에는 B를 연 뒤 받은 값이라 통과 — 에이전트가 B를 다시 읽은 뒤이므로 맞다).
+- 감사 시작·끝 줄의 `project_root`(§9.10)로 어느 프로젝트에 쓴 호출인지 사후에도 보인다.
 
 ### 9.7 합격 기준은 사람만 — 거절 칸과 `NONDEFAULT_*`
 #### 9.7.1 `plan_draft`가 받지 않는 칸
@@ -427,14 +491,14 @@ class ToolContext:
 - 플래그가 보이는 곳: `plan_validate`·`plan_draft`·`run_submit`·`run_continue`의 `flags`(그 자리에서 계산), `bounds_set`·`fit_key_options`의 키별 `nondefault`, `case_set`·`data_summary`의 `NONDEFAULT_END_TIME`, `result_run_digest`(실행 `flags`)·`result_stage_digest`(그 Stage `flags`) — `RunReader`가 `nondefault.json`을 읽어 기존 `flags`에 더한다(플래그 값 추가 = 하위 호환). 플래그는 경고이지 거절이 아니다.
 
 ### 9.8 정책·예산 (`agent_policy.json`)
-#### 9.8.1 위치 — 사용자 설정 폴더 (결정)
-`infrastructure/files/user_settings.py:default_settings_path().parent`/`agent_policy.json`(= `settings.json`·`machine_profile.json`과 같은 폴더: `AP_PKG_MATFIT_SETTINGS`의 폴더 → `%APPDATA%\ap_pkg_matfit\` → `~/.ap_pkg_matfit/`). 새 환경 변수·CLI 옵션은 두지 않는다(시험은 `AP_PKG_MATFIT_SETTINGS`로 옮긴다).
+#### 9.8.1 위치 — 사용자 설정 폴더 (결정, 프로그램 단위에서 다시 확인 2026-12-17)
+`infrastructure/files/user_settings.py:default_settings_path().parent`(= `bootstrap.user_settings_dir()`)/`agent_policy.json`(= `settings.json`·`machine_profile.json`과 같은 폴더: `AP_PKG_MATFIT_SETTINGS`의 폴더 → `%APPDATA%\ap_pkg_matfit\` → `~/.ap_pkg_matfit/`). 새 환경 변수·CLI 옵션은 두지 않는다(시험은 `AP_PKG_MATFIT_SETTINGS`로 옮긴다). 승인 키 `agent_approval.key`도 같은 폴더(§9.9.2). 읽는 쪽은 `AgentProgram.agent_policy`·`approval_keys`(App이 아니라 호스트 — 서버가 여러 프로젝트를 다루므로 정책·키는 프로젝트를 열지 않아도 같은 것).
 
 | 후보 | 판단 |
 | --- | --- |
-| 프로젝트 폴더(`agent/policy.json`) | 버림. 프로젝트 폴더는 에이전트 작업 공간이라 에이전트(또는 셸 클라이언트)가 자기 예산을 고칠 수 있고, 프로젝트를 복사·공유하면 남의 예산이 따라온다 |
-| 사용자 설정 폴더 | **채택**. 예산·허용 솔버는 그 PC·그 사용자의 자원 문제다. 승인 키(§9.9)와 같은 곳이라 "사람 영역"이 한 폴더다. 같은 OS 계정의 셸 에이전트는 여전히 고칠 수 있다(§9.0 남은 한계) |
-| MCP 서버 인자 | 버림. 클라이언트 설정 파일(`.gemini/settings.json`)에 들어가 에이전트가 고칠 수 있다 |
+| 프로젝트 폴더(`agent/policy.json`) | 버림. 프로젝트 폴더는 에이전트 작업 공간이라 에이전트(또는 셸 클라이언트)가 자기 예산을 고칠 수 있고, 프로젝트를 복사·공유하면 남의 예산이 따라온다. 프로그램 단위 서버에서는 프로젝트를 바꿀 때마다 정책이 바뀌는 문제도 생긴다 |
+| 사용자 설정 폴더 | **채택**. 예산·허용 솔버는 그 PC·그 사용자의 자원 문제이고, 서버(프로그램)도 사용자 단위다. 승인 키(§9.9)·장부(§9.8.5)·승인 파일과 같은 곳이라 "사람 영역"이 한 폴더다. 같은 OS 계정의 셸 에이전트는 여전히 고칠 수 있다(§9.0 남은 한계). Gemini 작업 폴더(설치 폴더, §10.4)와도 다른 곳이다 |
+| MCP 서버 인자 | 버림. 클라이언트 설정 파일(설치 폴더 `.gemini/settings.json`)에 들어가 에이전트가 고칠 수 있다 |
 
 #### 9.8.2 형식과 기본값 (`application/agent_policy.py:AgentPolicy`, 파일 = `infrastructure/files/agent_settings.py:FileAgentPolicySource`)
 ```json
@@ -442,13 +506,15 @@ class ToolContext:
  "solvers": {"mock@1": {}},
  "profiles": {},
  "max_concurrent_runs": 1, "fail_stop_runs": 2, "approval_ttl_s": 86400,
- "input_dirs": [], "run_wait_max_s": 50}
+ "input_dirs": [], "project_dirs": [], "run_wait_max_s": 50}
 ```
 - `solvers`·`profiles`의 값 = 한도 object `{session_max_jobs: 2000, daily_max_jobs: 10000, stage_max_evaluations: 300, run_max_wall_s: 14400}`(빠진 키는 이 기본값, `null` = 그 검사 안 함). 키 = 솔버 참조(`ExecutionProfile.solver_ref`) 또는 실행 프로필 ID.
-- 해석 순서: `profiles[profile_id]` > `solvers[solver_ref]` > **허용 안 됨**(`PROFILE_NOT_ALLOWED`). 파일이 없으면 위 JSON 그대로(= Mock만, 기본 한도). 실제 솔버 기본값은 A6에서 정한다(초안 §11).
-- 범위: `max_concurrent_runs` 1–4, `fail_stop_runs` 0–10(0 = 끔), `approval_ttl_s` 300–604800, `input_dirs` 절대 경로 ≤10, `run_wait_max_s` 0–300, 한도 값은 양의 정수 또는 null.
-- **닫힌 쪽으로 실패**: JSON 오류·모르는 키·범위 밖 → 비용이 드는 R2 도구 전부 POLICY_DENIED `POLICY_INVALID`(`detail.path`, `detail.message`). R0·R1은 그대로 쓸 수 있고 `server_info.data.budget.error`에 사유.
-- R2 호출마다 다시 읽는다(사람이 고친 값이 서버 재시작 없이 반영). `run_wait_max_s`만 서버 시작 때 읽는다(우선순위 CLI `--run-wait-max-s` > 정책 > 50; 지금 CLI 기본값이 50이라 "안 줌"을 구별하도록 기본을 None으로 바꾼다, `cli.py`).
+- 해석 순서: `profiles[profile_id]` > `solvers[solver_ref]` > **허용 안 됨**(`PROFILE_NOT_ALLOWED`). 파일이 없으면 위 JSON 그대로(= Mock만, 기본 한도). 실제 솔버 기본 한도는 A6에서 정한다(초안 §11; 허용 안 함 기본은 §9.14 D1로 정함).
+- **원격 HPC**(`ExecutionProfile.executor == "remote_gateway"`, 단계 21 — 내장 `remote_hpc`와 머신 프로필로 등록한 원격 프로필 모두)는 `profiles[<그 프로필 ID>]`로만 허용한다. `solvers["lsdyna@1"]`(로컬 LS-DYNA를 허용하려고 적은 것)는 원격 프로필을 덮지 않는다(`PROFILE_NOT_ALLOWED`, `detail.executor = "remote_gateway"`). 판단은 ID가 아니라 해석된 프로필의 `executor`로 한다(원격 프로필 ID는 사용자가 새로 만들 수 있음). 이유: 공유 클러스터·사용자 토큰·큰 잡 단위, 단계 21 근거의 "중복 제출이 가장 흔한 사고".
+- 범위: `max_concurrent_runs` 1–4, `fail_stop_runs` 0–10(0 = 끔), `approval_ttl_s` 300–604800, `input_dirs`·`project_dirs` 절대 경로 각 ≤10, `run_wait_max_s` 0–300, 한도 값은 양의 정수 또는 null.
+- `input_dirs` = 에이전트가 **읽을** 수 있는 시험 데이터 폴더(§9.8.6), `project_dirs` = 에이전트가 새 프로젝트를 **만들** 수 있는 부모 폴더(§9.8.7). 읽기와 쓰기 허용을 섞지 않는다(시험 데이터 폴더는 공유·읽기 전용인 경우가 많아 그 안에 프로젝트가 생기면 안 됨).
+- **닫힌 쪽으로 실패**: JSON 오류·모르는 키·범위 밖 → 비용이 드는 R2 도구 전부 POLICY_DENIED `POLICY_INVALID`(`detail.path`, `detail.message`). R0·R1은 그대로 쓸 수 있고 `server_info.data.budget.error`에 사유. 정책에서 오는 허용(`input_dirs`·`project_dirs`)은 빈 것으로 본다(데이터는 열린 프로젝트 폴더만, 새 프로젝트는 §9.8.7의 최근 프로젝트 부모 폴더만).
+- R2 호출마다(그리고 `project_create`·`data_*` 경로 검사마다) 다시 읽는다(사람이 고친 값이 서버 재시작 없이 반영). `run_wait_max_s`만 서버 시작 때 읽는다(우선순위 CLI `--run-wait-max-s` > 정책 > 50; 지금 CLI 기본값이 50이라 "안 줌"을 구별하도록 기본을 None으로 바꾼다, `cli.py`).
 
 #### 9.8.3 비용 추정 (`application/agent_policy.py`, P2)
 | 도구 | 잡 수 `jobs` |
@@ -458,75 +524,107 @@ class ToolContext:
 | `run_resume` | `RunSummary.planned_count − done_count`(모르면 계획으로 다시 계산) |
 | `run_continue` | `budget × 그 Stage 케이스 수`(`ContinuePreview.budget`) |
 | `verify_submit` | `VerifyPreview.runnable` |
-- 예상 벽시계 `est_wall_s = ceil(jobs / profile.max_parallel_jobs) × job_s`. `job_s = job_seconds(store, profile_id)` = 같은 프로필의 최근 종료 실행 5개에서 `JOB_STARTED`→`JOB_FINISHED` 시간(같은 `job_id`)의 중앙값. 표본이 없으면 None → 벽시계 검사 건너뜀(`estimate.basis = "no_history"`).
+- 예상 벽시계 `est_wall_s = ceil(jobs / profile.max_parallel_jobs) × job_s`. `job_s = job_seconds(store, profile_id)` = **열린 프로젝트**의 같은 프로필 최근 종료 실행 5개에서 `JOB_STARTED`→`JOB_FINISHED` 시간(같은 `job_id`)의 중앙값. 표본이 없으면 None → 벽시계 검사 건너뜀(`estimate.basis = "no_history"`). 다른 프로젝트 기록은 보지 않는다(모델 크기가 프로젝트마다 다름).
 - Stage당 평가 수 검사 = 각 fit Stage `max_evaluations`(`run_continue`는 `budget`) ≤ `stage_max_evaluations`.
 
 #### 9.8.4 판정 순서와 응답
 | 순서 | 검사 | 결과 |
 | --- | --- | --- |
 | 1 | 정책 파일 유효 | 아니면 POLICY_DENIED `POLICY_INVALID` |
-| 2 | 동시 실행: 끝나지 않은(queued·running·waiting_license·interrupted·awaiting_lock) **에이전트 실행** 수 < `max_concurrent_runs` | 아니면 POLICY_DENIED `CONCURRENT_RUNS`(retryable, hint `run_wait`) |
-| 3 | 사유 모으기: `PROFILE_NOT_ALLOWED`, `STAGE_EVALUATIONS`, `SESSION_JOBS`(이 세션 누적 + 이번 > 한도), `DAILY_JOBS`(UTC 오늘 모든 에이전트 세션), `WALL_CLOCK`, `FAIL_STOP`(최근 에이전트 실행 `fail_stop_runs`개가 모두 `failed`) | 사유가 없으면 통과 |
+| 2 | 동시 실행: 끝나지 않은(queued·running·waiting_license·interrupted·awaiting_lock) **에이전트 실행** 수 < `max_concurrent_runs`. 셈은 **모든 프로젝트**: 장부(§9.8.5)의 최근 7일 `bind`·`run_resume` 실행 `(project_root, run_id)`를 `host.run_states(refs)`로 본다 | 아니면 POLICY_DENIED `CONCURRENT_RUNS`(retryable, hint `run_wait`, `detail.runs = [{project_root, run_id, status}]` ≤10) |
+| 3 | 사유 모으기: `PROFILE_NOT_ALLOWED`, `STAGE_EVALUATIONS`, `SESSION_JOBS`(이 세션 누적 + 이번 > 한도 — 세션이 연 **모든 프로젝트** 합), `DAILY_JOBS`(UTC 오늘 이 PC 사용자의 모든 에이전트 세션·프로젝트), `WALL_CLOCK`, `FAIL_STOP`(장부의 최근 에이전트 실행 `fail_stop_runs`개가 — 프로젝트 무관 — 모두 `failed`) | 사유가 없으면 통과 |
 | 4 | 사유가 있으면 승인 확인(§9.9.3) | 유효한 승인이 이 호출을 덮으면 통과, 아니면 **NEEDS_APPROVAL** + 승인 요청 파일 |
-- **NEEDS_APPROVAL vs POLICY_DENIED**: 사람이 승인하면 할 수 있는 일(예산·허용 프로필·연속 실패 뒤 재개) = NEEDS_APPROVAL(`detail{reason: "BUDGET", approval_id, request_path, reasons}`, retryable false, hint `journal_note`·`request_human_action`). 승인으로도 열지 않는 일 = POLICY_DENIED: `MODE_TIER`, `HUMAN_ONLY`(R3 성격: 게이트·데이터 교체·사전 승인 발행), `NOT_AGENT_RUN`, `GATE_NOT_PASSED`, `INPUT_DIR`, `CONCURRENT_RUNS`, `POLICY_INVALID`, `APPROVAL_INVALID`, `APPROVAL_USED`, `REQUEST_LIMIT`.
+- `host.run_states(refs) -> {(project_root, run_id): status | None}`(bootstrap `AgentProgram`, P2): 각 프로젝트의 `.runtime/runs.sqlite3`를 **읽기 전용**(SQLite `mode=ro`, 파일을 만들지 않음)으로 열어 상태만 읽는다. 지금 열린 프로젝트는 그 App의 RunStore. 못 읽으면(프로젝트를 옮김·지움·잠김) None: 동시 실행 셈에서 빼고(돌고 있을 수 없는 곳이 대부분) `FAIL_STOP` 셈에서도 뺀다. `server_info.budget.unknown_runs`에 수.
+- 세션 한도가 프로젝트별이 아니라 세션 단위인 이유: 서버(프로그램) 하나가 여러 프로젝트를 다루므로 프로젝트를 바꿔 가며 한도를 새로 받는 길을 막는다. 하루·동시 실행·연속 실패가 프로젝트 무관인 이유: 솔버 라이선스·CPU·원격 클러스터는 프로젝트가 아니라 PC·사용자 자원이다.
+- **NEEDS_APPROVAL vs POLICY_DENIED**: 사람이 승인하면 할 수 있는 일(예산·허용 프로필·연속 실패 뒤 재개) = NEEDS_APPROVAL(`detail{reason: "BUDGET", approval_id, request_path, reasons}`, retryable false, hint `journal_note`·`request_human_action`). 승인으로도 열지 않는 일 = POLICY_DENIED: `MODE_TIER`, `HUMAN_ONLY`(R3 성격: 게이트·데이터 교체·사전 승인 발행), `NOT_AGENT_RUN`, `GATE_NOT_PASSED`, `INPUT_DIR`, `PROJECT_DIR`, `CONCURRENT_RUNS`, `POLICY_INVALID`, `APPROVAL_INVALID`, `APPROVAL_USED`, `REQUEST_LIMIT`.
 - A2에서는 승인 GUI가 없으므로 NEEDS_APPROVAL이면 그 호출은 막힌다(§9.0). 에이전트는 사람에게 알리고 기다린다.
 
-#### 9.8.5 예산 장부 — `runs/<id>/agent.json`
-에이전트가 만든(또는 다시 돌린) 실행마다 `{v: 1, run_id, created_by: "agent:<session_id>", session_id, client, tool, created_utc, recipe_path, profile_id, solver_ref, charges: [{time_utc, session_id, tool, jobs, approval_id}], flags}`. `run_resume`은 `charges`에 한 줄 더한다. 세션·일 누적 = 모든 `agent.json`의 `charges` 합(감사 로그 끝 줄은 쓰기 실패 때 빠질 수 있어 장부로 쓰지 않는다). 이 파일이 있으면 "에이전트 실행"이다(`run_cancel`·`run_resume`·`run_confirm_lock` 대상).
+#### 9.8.5 예산 장부 — 사용자 설정 폴더 `agent/ledger.jsonl` (프로그램 단위, 2026-12-17 오후 결정)
+아침 계약의 "세션·일 누적 = 모든 `runs/<id>/agent.json`의 `charges` 합"은 서버가 프로젝트 하나에 묶여 있을 때만 맞다. 서버가 여러 프로젝트를 다루면 다른 프로젝트의 실행 폴더를 다 뒤져야 하고, 세션이 안 연 프로젝트(다른 Gemini 창의 세션)는 알 수도 없다. 그래서 장부를 프로그램 단위 한 파일로 둔다.
+
+| 줄 (`host.line_appender`, `LineAppender` 규칙: 한 줄 ≤16 KiB, fsync) | 키 |
+| --- | --- |
+| `charge` | `{v: 1, kind: "charge", charge_id: "chg-<yyyymmddThhmmss>Z-<6 hex>", time_utc, day_utc: "YYYY-MM-DD", session_id, client, tool, project_root, run_id(`run_resume`이면 그 ID, 아니면 null), profile_id, solver_ref, executor, jobs, approval_id}` — **서비스 호출 전에** 쓴다. 못 쓰면 INTERNAL로 제출하지 않는다(닫힌 쪽) |
+| `bind` | `{v: 1, kind: "bind", charge_id, time_utc, run_id}` — 제출 성공 뒤(`run_submit`·`run_continue`·`verify_submit`의 새 실행). 못 쓰면 warning `ledger_bind_failed`(실행은 이미 있음; 잡 수는 charge로 이미 셈) |
+| `release` | `{v: 1, kind: "release", charge_id, time_utc, reason}` — 서비스 호출이 실패하면. 못 쓰면 그대로 둔다(예산을 더 센 쪽 = 닫힌 쪽) |
+- 합계(`application/agent_policy.py:ledger_totals`): 세션 = 그 `session_id`의 charge `jobs` 합 − release된 charge, 하루 = `day_utc`가 오늘(UTC)인 것 같은 규칙(모든 세션). 동시 실행·연속 실패의 실행 목록 = `bind.run_id`와 `run_resume` charge의 `run_id`(최근 7일, `(project_root, run_id)` 중복 제거, 최신 charge 시각 순). 못 읽는 줄(JSON 아님·모르는 kind)은 건너뛰고 `server_info.budget.ledger_bad_lines`에 수.
+- **예산 잠금** `host.budget_lock`(`OsProjectLock(settings_dir, label, "agent/budget.lock")`, 5 s): 판정(§9.8.4) → `charge` → 서비스 호출 → `bind`/`release`를 한 잠금 안에서 한다. Gemini 창 두 개(서버 두 개)가 동시에 제출해도 둘 다 "한도 안"으로 보는 경합이 없다. 못 잡으면 CONFLICT `budget_lock_timeout`(retryable). `ensure_worker`는 잠금 밖.
+- `runs/<id>/agent.json`은 **실행 출처 표시로 남긴다**(예산 합계에는 쓰지 않음): `{v: 1, run_id, created_by: "agent:<session_id>", session_id, client, tool, created_utc, recipe_path, profile_id, solver_ref, charge_ids: [...], flags}`. `run_resume`은 `charge_ids`에 하나 더한다. 이 파일이 있으면 "에이전트 실행"이다(`run_cancel`·`run_resume`·`run_confirm_lock` 대상, §9.14 D2). 어느 에이전트 세션이 만들었든 같다(일지로 세션을 이어 가므로) — 사람 실행만 막는다.
+- 감사 로그 끝 줄은 쓰기 실패 때 빠질 수 있어 장부로 쓰지 않는다(아침 결정 그대로). 장부 파일을 지우면 예산이 초기화되는 한계는 §9.0 남은 한계와 같다(사후 탐지: 감사 로그·`agent.json`).
 
 #### 9.8.6 외부 입력 경로 (`data_preview_table`, `data_import`)
-허용 = 프로젝트 폴더(`.runtime/`·`runs/`·`agent/`·`.gemini/` 제외) ∪ 정책 `input_dirs`. `Path.resolve()` 뒤 비교(심볼릭 링크로 빠져나가기 금지), 확장자 `.csv`·`.txt`·`.dat`·`.tsv`, 파일 ≤ 50 MB. 아니면 POLICY_DENIED `INPUT_DIR`(`detail.path`).
+허용 = **열린 프로젝트** 폴더(`.runtime/`·`runs/`·`agent/`·`.gemini/` 제외) ∪ 정책 `input_dirs`(§9.14 D3). 다른 프로젝트 폴더·설치 폴더·사용자 설정 폴더는 `input_dirs`에 적지 않는 한 안 된다. `Path.resolve()` 뒤 비교(심볼릭 링크로 빠져나가기 금지), 확장자 `.csv`·`.txt`·`.dat`·`.tsv`, 파일 ≤ 50 MB. 아니면 POLICY_DENIED `INPUT_DIR`(`detail.path`).
 
-`server_info.data`에 선택 키 `budget = {policy_path, error, solvers[], profiles[], max_concurrent_runs, running_agent_runs, session_jobs, daily_jobs, fail_stop}`을 더한다(출력 추가).
+#### 9.8.7 새 프로젝트 부모 폴더 (`project_create`, 2026-12-17 오후 결정)
+허용 부모 폴더 = 정책 `project_dirs` ∪ **GUI 최근·고정 프로젝트의 부모 폴더**(`ReadOnlyUserSettings`로 읽은 `recent_projects`·`pinned_projects` 중 지금 있는 프로젝트 폴더의 부모, resolve·`path_key`로 비교). `parent_dir`이 그중 하나와 **같아야** 한다(하위 폴더 안 됨).
+- `input_dirs`를 다시 쓰지 않는 이유: 읽기 허용이고, 공유·읽기 전용 시험 데이터 폴더에 프로젝트가 생기면 안 된다.
+- 최근 프로젝트 부모를 기본으로 넣는 이유: 사람이 이미 프로젝트를 두는 곳이라 설정 없이도 "새 프로젝트 만들어 줘"가 된다. 에이전트가 넓힐 수 없다: `project_open`(R0)은 최근 목록을 바꾸지 않고, `project_create`가 최근 목록에 더하는 프로젝트의 부모는 이미 허용된 폴더다.
+- 정책 파일이 형식 오류면 `project_dirs` 부분은 빈 것(최근 프로젝트 부모만). 사용자 설정을 못 읽으면 그 부분이 빈 것(`detail.settings_note`). 둘 다 비면 POLICY_DENIED `PROJECT_DIR`(`detail.allowed = []`, hint `request_human_action` kind `setup`).
+
+`server_info.data`에 선택 키 `budget = {policy_path, ledger_path, approvals_dir, error, solvers[], profiles[], input_dirs_n, project_dirs[], max_concurrent_runs, running_agent_runs, unknown_runs, session_jobs, daily_jobs, fail_stop, ledger_bad_lines}`을 더한다(출력 추가, 열린 프로젝트 없이도 나온다). `project_dirs`는 §9.8.7의 실제 허용 부모 폴더(최대 20, 경로).
 
 ### 9.9 승인 요청·서명 (A2 쪽)
-#### 9.9.1 파일
+#### 9.9.0 위치 — 사용자 설정 폴더 `agent/approvals/`·`agent/requests/` (2026-12-17 오후 결정)
+아침 계약은 프로젝트 `agent/approvals/`·`agent/requests/`였다. 프로그램 단위 서버에서는 사용자 설정 폴더(`AgentProgram.agent_files`, `agent/` 아래만 씀)로 옮긴다.
+
+| 근거 | 내용 |
+| --- | --- |
+| 프로젝트 없이 생기는 요청 | `request_human_action`은 열린 프로젝트 없이도 부른다(예: 새 프로젝트 폴더·정책 설정 부탁). 프로젝트 폴더에는 둘 곳이 없다 |
+| 사람이 보는 곳 하나 | GUI A4 "에이전트 요청" 목록이 프로젝트를 하나씩 열지 않고 이 PC 사용자의 대기 요청을 모두 보인다(지금 연 프로젝트 것은 `project_key`로 골라 위에) — 서버가 프로그램 단위인 것과 같게 |
+| 사람 영역 | 승인 키·정책·장부와 같은 폴더. 에이전트가 쓰기 도구로 고치는 프로젝트 폴더와 나눈다. 프로젝트를 복사·공유해도 승인·요청이 따라가지 않는다 |
+| 프로젝트 묶기 | 파일 위치가 프로젝트를 정하지 않으므로 요청·결정·서명에 `project_root`·`project_key`(= `agent.workspace.path_key(project_root)`)를 넣는다. 다른 프로젝트(또는 복사본)에서는 쓸 수 없다 |
+- 프로젝트 쪽에는 감사 끝 줄의 `approval_id`·`created: [{kind: "approval_request" \| "request", ref}]`로 남는다(§9.10). 실행 출처 `runs/<id>/agent.json`은 프로젝트에 그대로(§9.8.5).
+
+#### 9.9.1 파일 (경로는 사용자 설정 폴더 기준)
 | 파일 | 누가 | 내용 |
 | --- | --- | --- |
-| `agent/approvals/<approval_id>.json` | 서버(A2) | `{v: 1, approval_id, kind: "tool_call", state: "pending", created_utc, expires_utc(= created + approval_ttl_s), session_id, client, mode, tool, args(감사 로그처럼 자른 사본), args_sha256, manifest_hash, reasons: [{code, limit, used, requested}], cost: {jobs, est_wall_s}, flags, rationale, toolset_version}` |
-| `agent/approvals/<approval_id>.decision.json` | GUI(A4; A2는 시험 도우미만) | `{v: 1, approval_id, verdict: approved\|rejected, approver, decided_utc, expires_utc, tool, args_sha256, manifest_hash, note, sig}` |
-| `agent/approvals/<approval_id>.used.json` | 서버 | `{v: 1, approval_id, used_utc, session_id, run_id}` — 한 번 쓰면 끝(재사용 금지) |
-| `agent/requests/<request_id>.json` | 서버(`request_human_action`) | `{v: 1, request_id, kind, summary, details, run_id, stage_id, case_ids, created_utc, session_id, client, created_by, state: "pending"}` |
-- ID: `approval_id = "apr-<yyyymmddThhmmss>Z-<6 hex>"`, `request_id = "req-<yyyymmddThhmmss>Z-<6 hex>"`(실행 ID와 같은 모양, `app.clock`). 같은 호출(같은 tool·args_sha256·manifest_hash)의 **대기 중** 요청이 있으면 새로 만들지 않고 그 ID를 돌려준다.
-- `args_sha256` = SHA-256(`canonical_json`(기본값을 채운 인자에서 `approval_id`·`rationale`·`expected_manifest_hash`를 뺀 것)). 감사 로그의 `args_sha256`(받은 그대로의 인자)과 다르다 — 승인을 받은 뒤 `approval_id`만 붙여 다시 부를 수 있게. 프로젝트 상태는 따로 서명하는 `manifest_hash`가 묶는다(그사이 프로젝트가 바뀌면 §9.9.3 5단계 `APPROVAL_STALE`).
+| `agent/approvals/<approval_id>.json` | 서버(A2) | `{v: 1, approval_id, kind: "tool_call", state: "pending", created_utc, expires_utc(= created + approval_ttl_s), session_id, client, mode, tool, args(감사 로그처럼 자른 사본), args_sha256, project_root, project_key, manifest_hash, reasons: [{code, limit, used, requested}], cost: {jobs, est_wall_s}, flags, rationale, toolset_version}` |
+| `agent/approvals/<approval_id>.decision.json` | GUI(A4; A2는 시험 도우미만) | `{v: 1, approval_id, verdict: approved\|rejected, approver, decided_utc, expires_utc, tool, args_sha256, project_key, manifest_hash, note, sig}` |
+| `agent/approvals/<approval_id>.used.json` | 서버 | `{v: 1, approval_id, used_utc, session_id, project_root, run_id}` — 한 번 쓰면 끝(재사용 금지) |
+| `agent/requests/<request_id>.json` | 서버(`request_human_action`) | `{v: 1, request_id, kind, summary, details, project_root(없으면 null), project_key(없으면 null), run_id, stage_id, case_ids, created_utc, session_id, client, created_by, state: "pending"}` |
+- ID: `approval_id = "apr-<yyyymmddThhmmss>Z-<6 hex>"`, `request_id = "req-<yyyymmddThhmmss>Z-<6 hex>"`(실행 ID와 같은 모양, 작업 공간 시계 `ctx.workspace.clock()`). 같은 호출(같은 tool·args_sha256·project_key·manifest_hash)의 **대기 중** 요청이 있으면 새로 만들지 않고 그 ID를 돌려준다.
+- `args_sha256` = SHA-256(`canonical_json`(기본값을 채운 인자에서 `approval_id`·`rationale`·`expected_manifest_hash`를 뺀 것)). 감사 로그의 `args_sha256`(받은 그대로의 인자)과 다르다 — 승인을 받은 뒤 `approval_id`만 붙여 다시 부를 수 있게. 프로젝트는 `project_key`가, 프로젝트 상태는 따로 서명하는 `manifest_hash`가 묶는다(그사이 프로젝트가 바뀌면 §9.9.3 5단계 `APPROVAL_STALE`).
 
 #### 9.9.2 서명
-- 키: `<사용자 설정 폴더>/agent_approval.key` = 32 바이트 난수의 hex 64자 + 줄바꿈. **GUI가 첫 승인 때 만든다(A4)**: 배타 생성(`O_EXCL`), POSIX 0600, Windows는 사용자 프로필 폴더 ACL 그대로. A2 서버는 `application/ports.py:ApprovalKeyStore.read() -> bytes \| None`(구현 `FileApprovalKeyStore`)로 **읽기만** 하고 만들지 않는다. 키를 지우면 남은 승인이 모두 무효.
-- 페이로드 = `canonical_json({"purpose": "matfit-agent-approval/1", "approval_id", "tool", "args_sha256", "manifest_hash", "expires_utc"})`(§9.0 서명 대상 + 용도 문자열), `sig` = HMAC-SHA256(key, 페이로드) hex. 비교는 `hmac.compare_digest`. 함수: `application/agent_approvals.py:sign(key, fields) -> str`, `verify(key, decision) -> bool`(GUI A4와 시험 도우미가 같은 `sign`을 쓴다).
+- 키: `<사용자 설정 폴더>/agent_approval.key` = 32 바이트 난수의 hex 64자 + 줄바꿈. **GUI가 첫 승인 때 만든다(A4)**: 배타 생성(`O_EXCL`), POSIX 0600, Windows는 사용자 프로필 폴더 ACL 그대로. A2 서버는 `application/ports.py:ApprovalKeyStore.read() -> bytes \| None`(구현 `FileApprovalKeyStore`, `AgentProgram.approval_keys`)로 **읽기만** 하고 만들지 않는다. 키를 지우면 남은 승인이 모두 무효.
+- 페이로드 = `canonical_json({"purpose": "matfit-agent-approval/1", "approval_id", "tool", "args_sha256", "project_key", "manifest_hash", "expires_utc"})`(§9.0 서명 대상 + 용도 문자열 + 프로그램 단위의 `project_key`), `sig` = HMAC-SHA256(key, 페이로드) hex. 비교는 `hmac.compare_digest`. 함수: `application/agent_approvals.py:sign(key, fields) -> str`, `verify(key, decision) -> bool`(GUI A4와 시험 도우미가 같은 `sign`을 쓴다). A2 전에는 구현이 없어 용도 문자열은 `/1` 그대로.
 - **CLI 승인 없음**(§9.0). `matfit tools call`로 승인 결정 파일을 만드는 도구도 없다.
 
 #### 9.9.3 확인 순서 (`approval_id`를 준 호출)
 | 순서 | 확인 | 실패 |
 | --- | --- | --- |
 | 1 | 형식·요청 파일 있음 | INVALID_INPUT / NOT_FOUND |
-| 2 | 요청의 `tool`·`args_sha256`이 이번 호출과 같음 | INVALID_INPUT(`approval_args_mismatch`) |
+| 2 | 요청의 `tool`·`args_sha256`·`project_key`가 이번 호출(열린 프로젝트)과 같음 | INVALID_INPUT(`approval_args_mismatch`, 프로젝트가 다르면 `approval_project_mismatch` + `detail.project_root` = 요청의 프로젝트) |
 | 3 | 결정 파일 있음 | 없으면 NEEDS_APPROVAL(같은 `approval_id`, `detail.reason = "PENDING"`) |
 | 4 | `verdict == "approved"` | APPROVAL_DENIED |
-| 5 | 결정 `manifest_hash` == 지금 `manifest_hash()` | 새 요청 + NEEDS_APPROVAL(`APPROVAL_STALE`) |
+| 5 | 결정 `manifest_hash` == 열린 프로젝트의 지금 `manifest_hash()` | 새 요청 + NEEDS_APPROVAL(`APPROVAL_STALE`) |
 | 6 | `now < expires_utc`(결정 쪽 값) | 새 요청 + NEEDS_APPROVAL(`APPROVAL_EXPIRED`) |
-| 7 | 키 있음 · 결정의 tool·args_sha256·manifest_hash가 요청과 같음 · `sig` 일치 | POLICY_DENIED `APPROVAL_INVALID`(파일·project.json 직접 수정 포함) |
+| 7 | 키 있음 · 결정의 tool·args_sha256·project_key·manifest_hash가 요청과 같음 · `sig` 일치 | POLICY_DENIED `APPROVAL_INVALID`(파일·project.json 직접 수정 포함) |
 | 8 | `used` 표시 없음 | POLICY_DENIED `APPROVAL_USED` |
 | 9 | 통과 → §9.8.4의 3단계 사유만 덮는다(1·2단계와 `HUMAN_ONLY`는 못 덮음). 서비스 성공 뒤 `used` 표시를 쓴다 | — |
-- `approval_id`·`rationale` 입력을 받는 도구: `run_submit`, `run_resume`, `run_continue`, `verify_submit`(비용 도구만). 결정 파일이 없는 동안 같은 인자로 다시 부르면 같은 요청을 돌려준다(파일이 쌓이지 않음).
-- **남은 한계**(§9.0 그대로): 같은 OS 계정의 셸 에이전트는 키를 읽어 서명하거나, `used` 파일·`agent.json`을 지워 재사용·예산 초기화를 할 수 있다. 감사 로그(시작 줄이 먼저 남음)·승인 파일·실행 폴더로 **사후 탐지**만 한다. 셸 가능 클라이언트는 `read_only`·`assist` 권장.
+- `approval_id`·`rationale` 입력을 받는 도구: `run_submit`, `run_resume`, `run_continue`, `verify_submit`(비용 도구만). 결정 파일이 없는 동안 같은 인자로 다시 부르면 같은 요청을 돌려준다(파일이 쌓이지 않음). 이 확인은 예산 잠금 안(§9.4 5단계)에서 하므로 두 서버가 같은 승인을 동시에 쓰지 못한다.
+- **남은 한계**(§9.0 그대로): 같은 OS 계정의 셸 에이전트는 키를 읽어 서명하거나, `used` 파일·장부 줄·`agent.json`을 지워 재사용·예산 초기화를 할 수 있다. 감사 로그(시작 줄이 먼저 남음)·승인 파일·실행 폴더로 **사후 탐지**만 한다. 셸 가능 클라이언트는 `read_only`·`assist` 권장(Gemini 연결은 기본으로 작업 폴더의 셸·파일 쓰기 내장 도구를 끈다, §10.1).
 
 ### 9.10 감사 로그 (A3 형식에 키 추가, `AUDIT_VERSION` 1 유지)
 | 줄 | 키 |
 | --- | --- |
+| 모든 줄(R0 포함) | + `project_root`: **호출 시작 때** 열린 프로젝트 절대 경로(없으면 null). 위치는 §10.5 그대로(그 프로젝트 `agent/audit.jsonl`, 없으면 사용자 설정 폴더 `agent/audit.jsonl`)라 프로젝트 쪽 줄에서는 중복이지만, 사용자 설정 폴더 쪽 줄과 프로젝트를 바꾸는 호출(`project_open`·`project_create`)을 읽을 때 필요하다(키 추가 = 하위 호환) |
 | R0 한 줄 | 그대로. `request_human_action`만 `created: [{kind: "request", ref}]` |
-| R1 이상 시작 줄(`phase: "start"`) | A3 키 + `manifest_hash`(호출 전, project.json 없으면 `""`) |
-| R1 이상 끝 줄(`phase: "end"`) | A3 키 + `manifest_hash_after`, `approval_id`(쓴 승인 또는 만든 요청, 없으면 null), `cost: {jobs, est_wall_s}`(비용 도구만, 아니면 null), `created: [{kind: recipe\|run\|export\|dataset\|case\|combo\|request\|approval_request\|lock_confirmation, ref}]`(≤20), `policy: {verdict: allowed\|needs_approval\|denied, reasons: []}`(비용 도구만) |
+| R1 이상 시작 줄(`phase: "start"`) | A3 키 + `manifest_hash`(호출 전 열린 프로젝트, 프로젝트·project.json 없으면 `""`) |
+| R1 이상 끝 줄(`phase: "end"`) | A3 키 + `manifest_hash_after`(호출이 끝난 때 열린 프로젝트 — `project_create`면 새 프로젝트), `project_root_after`(같은 때, `project_create`만 시작과 다를 수 있음), `approval_id`(쓴 승인 또는 만든 요청, 없으면 null), `cost: {jobs, est_wall_s}`(비용 도구만, 아니면 null), `charge_id`(비용 도구만), `created: [{kind: project\|recipe\|run\|export\|dataset\|case\|combo\|request\|approval_request\|lock_confirmation, ref}]`(≤20), `policy: {verdict: allowed\|needs_approval\|denied, reasons: []}`(비용 도구만) |
 - `run_id` = 인자의 `run_id`, 없으면 이번 호출이 만든 실행(`run_submit`·`run_continue`·`verify_submit`).
-- 새 `agent/spec.py:CallInfo`(가변, 호출마다 레지스트리가 만듦: `approval_id, cost, created, run_id, manifest_hash_after, policy`)를 `ToolContext.call_info`로 핸들러에 넘기고 끝 줄에 옮긴다. `ToolContext`는 frozen 그대로(필드 하나 추가).
+- 시작·끝 두 줄은 같은 곳에 쓴다(레지스트리가 호출 시작 때 `audit_sink()`를 한 번 정함, PR 99 그대로). 그래서 `project_create`의 두 줄은 호출 전 위치에 남고 새 프로젝트 감사 로그는 다음 호출부터다.
+- 새 `agent/spec.py:CallInfo`(가변, 호출마다 레지스트리가 만듦: `approval_id, cost, charge_id, created, run_id, manifest_hash_after, project_root_after, policy`)를 핸들러에 넘기고 끝 줄에 옮긴다. `ToolContext`(PR 99: `frozen, slots, init=False`, 사용자 정의 `__init__`)에 키워드 전용 필드 `call_info: CallInfo | None = None`을 더하고, 레지스트리는 호출마다 `ctx.with_call(CallInfo())` 사본(같은 `workspace`·`session`·`settings` 객체)을 핸들러에 넘긴다(MCP 서버의 세션 `ctx`는 그대로 하나).
 
 ### 9.11 출처 표시 `created_by = "agent:<session_id>"`
 | 대상 | 어디에 | 비고 |
 | --- | --- | --- |
+| 새 프로젝트(`project_create`) | `<project>/agent/created.json` `{v: 1, created_by, session_id, client, created_utc, template_id, profile_id, toolset_version}` | `project.json`에는 넣지 않는다(형식·해시 불변, GUI가 다시 저장하면 모르는 키가 빠짐). `agent/`는 에이전트 기록 폴더(감사·일지와 같은 곳) |
 | 에이전트 레시피 | YAML 최상위 `created_by`(스키마 추가, §9.5) + 이름 `agent_` 접두사 | GUI가 고치면 남아 있다 — "처음 만든 이" 뜻 |
 | 실행 | `runs/<id>/agent.json` | `RunSummary`·`manifest.json`은 그대로 |
 | 내보내기 | `runs/<id>/exports/<NNNN>/export.json` `{v, run_id, created_by, created_utc, files}` | |
 | Lock 확정 | 확정 파일 `reviewer = "agent:<session_id>"` | 기존 칸 |
-| 승인 요청·사람 요청 | 각 파일 `session_id`·`created_by` | |
+| 승인 요청·사람 요청 | 각 파일 `session_id`·`created_by`·`project_root` | 사용자 설정 폴더(§9.9.0) |
 | 케이스·데이터셋·조합 확정본·`applies_to` | 감사 끝 줄 `created`만 | `project.json`·확정본 형식(단계 13·18)은 바꾸지 않는다(해시·하위 호환). GUI 표시는 A4 |
 | 방법 | 해당 없음 | `method_save`를 뺐다(§9.3.4) |
 
@@ -537,50 +635,68 @@ class ToolContext:
 | `tests/integration/test_project_lock_processes.py` | **두 프로세스**(`multiprocessing` spawn): ① A가 7 s 잡는 동안 B `save` → 약 5 s 뒤 CONFLICT(retryable, `holder` 라벨). ② 두 프로세스가 `_mutate`로 서로 다른 케이스를 50번씩 → 잃은 변경 없음. ③ `save(m, expected_hash=옛 해시)` → CONFLICT `hash_mismatch`(detail 키). ④ `_register_dataset` 중 다른 프로세스 변경 보존 |
 | `tests/unit/test_plan_builder.py` | **동등성**: `ui.stage_model.StageModel is plan_builder.StageModel`(모든 재내보내기 이름), 같은 행 → 같은 `to_recipe`, `draft_recipe` 왕복, 상수 = 템플릿·`env_page.ADAPTIVE_KEY`, plan_builder가 Qt를 import하지 않음(AST). `tests/ui/test_stage_model.py`는 **무수정** 통과 |
 | `tests/unit/test_nondefault.py` | 네 플래그 각각: 허용차 경계(BOUNDS 1e-5·END_TIME 1e-3 안·밖, 0 근처 `scale`), `continued` 건너뜀, `limited`, 예전 프로젝트(`bounds_auto` false), 프로젝트 게이트 덮어쓰기 → `NONDEFAULT_GATE`, 정책 `continue_with_warning`, 예전 목적함수, 자동 종료시간 케이스는 거짓, 자동값 None + manual |
-| `tests/unit/test_agent_policy.py` | 파일 없음 = Mock만, 모르는 키·범위 밖 → `POLICY_INVALID`, 해석 순서(profiles > solvers), 비용 공식(recipe·model_only·resume·continue·verify), `job_seconds` 중앙값·표본 없음, 판정 순서 |
-| `tests/unit/test_agent_approvals.py` | `args_sha256`(approval_id·rationale·expected_manifest_hash 제외, 기본값 채움), 서명 왕복, **필드 하나씩 바꾸면 거부**(approval_id·tool·args_sha256·manifest_hash·expires_utc·sig), 키 없음, 만료, 재사용, 대기 중 같은 요청 재사용 |
+| `tests/unit/test_agent_policy.py` | 파일 없음 = Mock만, 모르는 키·범위 밖 → `POLICY_INVALID`, 해석 순서(profiles > solvers), 비용 공식(recipe·model_only·resume·continue·verify), `job_seconds` 중앙값·표본 없음, 판정 순서, **원격 프로필**(`executor = remote_gateway`)은 `solvers["lsdyna@1"]`로 허용되지 않고 `profiles[id]`로만, 장부 합계(세션 = 여러 프로젝트 합, 하루 = 모든 세션, `release` 뺌, 못 읽는 줄 건너뜀·수), 허용 폴더(`input_dirs`·`project_dirs`, 정책 오류면 빈 것, 최근 프로젝트 부모 포함·하위 폴더 거부) |
+| `tests/unit/test_agent_approvals.py` | `args_sha256`(approval_id·rationale·expected_manifest_hash 제외, 기본값 채움), 서명 왕복, **필드 하나씩 바꾸면 거부**(approval_id·tool·args_sha256·project_key·manifest_hash·expires_utc·sig), 키 없음, 만료, 재사용, 대기 중 같은 요청 재사용 |
 | `tests/unit/test_data_digest.py` | CoV·`HIGH_SCATTER` 경계(n = 2, 3) |
-| `tests/unit/test_agent_registry.py`(추가) | 오류 `detail`(비면 없음), `CallInfo` → 끝 줄 키, 시작 줄 `manifest_hash` |
-| `tests/unit/test_agent_schema_rules.py`·`test_agent_schema_export.py`(추가) | 39개 도구 전부 §4 통과(깊이 4: `plan_draft.stages[].cases`는 문자열), 이름 ≤ 50, MCP·Gemini·OpenAI 변환 |
-| `tests/unit/test_agent_compat.py` + 스냅샷 | **추가만**: A1·A3 15개 항목 불변, 새 24개 `since: "0.3.0"`, `TOOLSET_VERSION == "0.3.0"`, core 19개 |
-| `tests/integration/test_agent_tools_write.py` | 도구별: 기대 해시 틀림 → CONFLICT, `read_only`·`assist`에서 R1·R2 → POLICY_DENIED `MODE_TIER`, `package_patch` 층 추가 시도 → INVALID_INPUT, `case_set` 일부 실패 → 아무것도 안 씀, `bounds_set` 병합·`nondefault`, `data_import` 허용 밖 경로 → `INPUT_DIR`·기존 데이터 → `HUMAN_ONLY`, `scatter_make_cases` 기존 대표 → `HUMAN_ONLY`, `result_export` 진행 중 → INVALID_STATE |
+| `tests/unit/test_agent_registry.py`(추가) | 오류 `detail`(비면 없음), `CallInfo` → 끝 줄 키, 시작 줄 `manifest_hash`, 모든 줄 `project_root`(열린 프로젝트 없으면 null), `ctx.with_call` 사본(세션 seq 이어짐), 성공한 `data.manifest_hash`만 발급 기록 |
+| `tests/unit/test_agent_workspace.py`(추가) | `epoch`: 시작 0, 다른 프로젝트 열기 +1, 같은 폴더 다시 열기·열기 실패는 그대로, 전환 때 발급 기록 비움; 가드 전환 규칙(§9.6.5): `epoch 0`은 현재 해시만 비교, `epoch ≥ 1`에서 이전 프로젝트 해시 → `project_switched`(**복사본 프로젝트: 해시가 같아도 거부**, `project_overview` 뒤 통과), CONFLICT `detail.project_root` |
+| `tests/unit/test_agent_schema_rules.py`·`test_agent_schema_export.py`(추가) | 42개 도구 전부 §4 통과(깊이 4: `plan_draft.stages[].cases`는 문자열), 이름 ≤ 50, MCP·Gemini·OpenAI 변환 |
+| `tests/unit/test_agent_compat.py` + 스냅샷 | **추가만**: 기존 17개(A1·A3·§10.4) 항목 불변, 새 25개 `since: "0.5.0"`, `TOOLSET_VERSION == "0.5.0"`, core 22개 |
+| `tests/integration/test_agent_tools_write.py` | 도구별: 기대 해시 틀림 → CONFLICT, `read_only`·`assist`에서 R1·R2 → POLICY_DENIED `MODE_TIER`, `package_patch` 층 추가 시도 → INVALID_INPUT, `case_set` 일부 실패 → 아무것도 안 씀, `bounds_set` 병합·`nondefault`, `data_import` 허용 밖 경로 → `INPUT_DIR`·기존 데이터 → `HUMAN_ONLY`, `scatter_make_cases` 기존 대표 → `HUMAN_ONLY`, `result_export` 진행 중 → INVALID_STATE, **열린 프로젝트 없이** A2 프로젝트 도구 23개 각각 → INVALID_STATE + hint `project_recent`·`project_open`(R1·R2는 감사 두 줄이 사용자 설정 폴더), `request_human_action`은 프로젝트 없이 성공(`project_root: null`, 파일은 사용자 설정 폴더) |
+| `tests/integration/test_agent_project_create.py`(새, P3) | 템플릿 3종 각각 → GUI `create_from_template`와 같은 `project.json`·레시피·방법(시각·ID 제외 비교), 열림(`previous`, `epoch` + 1, 결과 `manifest_hash`로 바로 `package_patch` 통과), `agent/created.json`, 최근 목록 맨 앞(가짜 사용자 설정; 못 읽는 설정이면 쓰지 않고 `recent_added: false`), 허용 폴더: `project_dirs`·최근 프로젝트 부모 통과, 하위 폴더·모르는 폴더·프로젝트 안 → `PROJECT_DIR`, 비어 있지 않은 폴더·기존 프로젝트 → `folder_not_empty`(아무것도 안 씀), 나쁜 `folder_name`·`project_id` → INVALID_INPUT, 없는 템플릿·프로필 → NOT_FOUND(폴더 안 만듦), `read_only` → `MODE_TIER`, 감사 두 줄 위치(프로젝트 없이 → 사용자 설정 폴더) · `created: project` |
 | `tests/integration/test_agent_plan_draft.py` | **`stages[0].gate`·`objective`·`gate_policy` → INVALID_INPUT**, 결과 레시피 gate·objective = TestKind 기본·정책 stop·publish manual·`created_by`, 덮어쓰기 `recipe_exists`/`recipe_changed`, GUI `list_recipes`에 보임, 케이스 삭제 때 `_rewrite_recipes`가 고침, 사람이 게이트를 바꾼 레시피 `plan_validate` → `NONDEFAULT_GATE`, preauthorized 레시피 `run_submit` → `HUMAN_ONLY` |
-| `tests/integration/test_agent_policy_approval.py` | 한도 초과 `run_submit` → **NEEDS_APPROVAL + `agent/approvals/<id>.json`**(키·reasons·cost), 같은 인자 재호출 → 같은 ID, 시험 도우미(`tests/fixtures/agent_approval.py`: 키 생성 + `sign`)로 결정 → 통과 + `used`, 다시 쓰면 `APPROVAL_USED`, **결정 파일 변조**(`args_sha256`·`expires_utc`·`sig`)·`project.json` 수정 → 거부, rejected → APPROVAL_DENIED, 허용 안 된 솔버 프로필 → NEEDS_APPROVAL `PROFILE_NOT_ALLOWED`, 동시 실행 초과 → `CONCURRENT_RUNS`, 연속 실패 → `FAIL_STOP` |
-| `tests/integration/test_agent_run_tools.py` | 사람 실행 `run_cancel`·`run_resume`·`run_confirm_lock` → `NOT_AGENT_RUN`, `run_confirm_lock` 게이트 passed → 진행·reviewer `agent:…`, `continue_with_warning` → `GATE_NOT_PASSED`, `run_continue`·`verify_submit` 비용·`agent.json` |
+| `tests/integration/test_agent_policy_approval.py` | 한도 초과 `run_submit` → **NEEDS_APPROVAL + 사용자 설정 폴더 `agent/approvals/<id>.json`**(키·reasons·cost·`project_key`), 프로젝트 폴더에는 승인 파일 없음, 같은 인자 재호출 → 같은 ID, 시험 도우미(`tests/fixtures/agent_approval.py`: 키 생성 + `sign`)로 결정 → 통과 + `used`, 다시 쓰면 `APPROVAL_USED`, **결정 파일 변조**(`args_sha256`·`expires_utc`·`sig`)·`project.json` 수정 → 거부, rejected → APPROVAL_DENIED, 허용 안 된 솔버 프로필 → NEEDS_APPROVAL `PROFILE_NOT_ALLOWED`, 동시 실행 초과 → `CONCURRENT_RUNS`, 연속 실패 → `FAIL_STOP`, **다른 프로젝트**에서 같은 `approval_id` → `approval_project_mismatch`, `remote_hpc` 프로필 `run_submit` → NEEDS_APPROVAL `PROFILE_NOT_ALLOWED`(`solvers["lsdyna@1"]`가 있어도), **프로젝트 두 개**: A에서 제출한 잡이 B 세션 한도·하루 한도에 들어감, A의 끝나지 않은 에이전트 실행 때문에 B에서 `CONCURRENT_RUNS`, 두 프로세스가 동시에 `run_submit` → 한도를 넘는 쪽 하나는 NEEDS_APPROVAL(예산 잠금), 장부 `charge` 쓰기 실패 → INTERNAL·제출 없음, 서비스 실패 → `release` |
+| `tests/integration/test_agent_run_tools.py` | 사람 실행 `run_cancel`·`run_resume`·`run_confirm_lock` → `NOT_AGENT_RUN`, `run_confirm_lock` 게이트 passed → 진행·reviewer `agent:…`, `continue_with_warning` → `GATE_NOT_PASSED`, `run_continue`·`verify_submit` 비용·`agent.json`, 다른 에이전트 세션이 만든 실행은 취소·재개 가능(`agent.json`), 프로젝트를 바꾼 뒤 이전 프로젝트 `run_id` → NOT_FOUND |
 | `tests/integration/test_nondefault_snapshot.py` | GUI 경로 `RunService.submit`도 `nondefault.json` 씀, 계산 실패해도 제출 성공(`error`), `plan_hash` 불변, `result_stage_digest` 플래그, 파일 없는 예전 실행 |
-| `tests/integration/test_agent_e2e_a2.py` | **2→5 완주**(Mock 템플릿 프로젝트, `operate`, full 도구, 도구 호출만으로 — 서비스 직접 호출 없음, worker는 `run_once`): `server_info` → `project_overview` → `package_get`/`package_patch` → `combo_status` → `model_preview` → `combo_confirm` → `data_preview_table`/`data_import` → `data_summary` → `case_set` → `fit_key_options` → `bounds_set` → `plan_draft` → `plan_validate` → `run_submit` → `app.worker.run_once()` → `run_wait` → `result_run_digest`/`result_stage_digest`(`NONDEFAULT_BOUNDS:<key>` 보임) → `result_export` → `journal_note`. 확인: R1 이상 호출마다 시작·끝 두 줄(같은 seq), `manifest_hash` 사슬이 이어짐, 바뀐 파일이 허용 경로(`project.json`·`recipes/agent_*`·`inputs/raw/`·`inputs/normalized/`·`bend_recipes/`·`test_recipes/`·`runs/`·`agent/`·`.runtime/`)뿐 |
+| `tests/integration/test_agent_e2e_a2.py` | **2→5 완주**(프로젝트 없이 시작한 작업 공간, `operate`, full 도구, 도구 호출만으로 — 서비스 직접 호출 없음, worker는 `run_once`; 정책 `project_dirs` = tmp, `input_dirs` = 시험 CSV 폴더): `server_info` → `project_recent` → `project_create`(bending_3point, `profile_id` = Mock) → `project_overview` → `package_get`/`package_patch` → `combo_status` → `model_preview` → `combo_confirm` → `data_preview_table`/`data_import` → `data_summary` → `case_set` → `fit_key_options` → `bounds_set` → `plan_draft` → `plan_validate` → `run_submit` → `app.worker.run_once()` → `run_wait` → `result_run_digest`/`result_stage_digest`(`NONDEFAULT_BOUNDS:<key>` 보임) → `result_export` → `journal_note`. 확인: R1 이상 호출마다 시작·끝 두 줄(같은 seq), `manifest_hash` 사슬이 이어짐, `project_create` 뒤 바뀐 프로젝트 파일이 허용 경로(`project.json`·`recipes/agent_*`·`inputs/raw/`·`inputs/normalized/`·`bend_recipes/`·`test_recipes/`·`runs/`·`agent/`·`.runtime/`)뿐, 사용자 설정 폴더는 `agent/`(감사·장부)와 `settings.json`(최근 목록)뿐. 끝에 두 번째 프로젝트를 `project_open` → 첫 프로젝트 해시로 `bounds_set` → `project_switched` |
 | `tests/ui/test_external_change.py`(새) | 다른 프로세스가 `project.json`을 바꾸면 상태 표시줄 메시지·[다시 읽기], 자기 저장은 메시지 없음 |
-| `tests/integration/test_cli.py`(추가) | `matfit tools list` 39개, `--toolset core` 19개 |
+| `tests/integration/test_cli.py`(추가) | `matfit tools list` 42개, `--toolset core` 22개, `tools call` 세션마다 `epoch 0`(호출 사이 해시 그대로 씀) |
 - 기존 시험은 그대로 통과해야 한다. 실행 폴더 파일 목록을 비교하는 시험이 있으면 `snapshot/nondefault.json` 추가를 반영한다(형식 변경 아님).
 
-### 9.13 작업 묶음 (병렬, 파일 소유 겹치지 않음)
+### 9.13 작업 묶음 (병렬, 파일 소유 겹치지 않음 — PR 99 뒤 다시 나눔)
+PR 99가 `agent/spec.py`(ToolContext 사용자 정의 `__init__`)·`registry.py`(감사 위치·강제 hint)·`audit.py`·`mcp_server.py`(instructions)·`toolset.py`·`tools/status.py`·`bootstrap.py`(`AgentProgram`)·`cli.py`를 바꾸고 `agent/workspace.py`·`agent/tools/project.py`를 새로 만들었다. 아래 표는 그 파일까지 포함해 한 파일 = 한 묶음이다.
+
 | 묶음 | 소유 파일 (새 = ✚) | 내용 | 시험 |
 | --- | --- | --- | --- |
-| **P2 기반** (먼저 병합) | `application/ports.py`, `application/project_service.py`, ✚`application/agent_policy.py`, ✚`application/agent_approvals.py`, ✚`infrastructure/files/project_lock.py`, ✚`infrastructure/files/agent_settings.py`, `bootstrap.py`, `agent/spec.py`, `agent/registry.py`, `agent/audit.py`, ✚`agent/guard.py`, `agent/tools/status.py`, ✚`agent/tools/human.py`(`HUMAN_TOOLS`), `agent/mcp_server.py`(instructions에 쓰기 흐름·NEEDS_APPROVAL 안내), `cli.py`, `ui/main_window.py` | §9.4, §9.6, §9.8, §9.9, §9.10, `request_human_action`, `server_info.budget` | project_lock(단위·두 프로세스), agent_policy, agent_approvals, agent_registry 추가, external_change; ✚`tests/fixtures/agent_approval.py` |
+| **P2 기반** (먼저 병합) | `application/ports.py`, `application/project_service.py`, ✚`application/agent_policy.py`(정책·비용·판정·장부·허용 폴더), ✚`application/agent_approvals.py`, ✚`infrastructure/files/project_lock.py`, ✚`infrastructure/files/agent_settings.py`, `bootstrap.py`(`App.project_lock`, `AppOverrides.lock_label`, `AgentProgram`의 `agent_policy`·`approval_keys`·`agent_files`·`budget_lock`·`run_states`·`create_project`·`profile_exists`·`default_profile`·`remember_project`), `agent/spec.py`(`CallInfo`, `ToolContext.call_info`·`with_call`), `agent/workspace.py`(`epoch`·`issue`·`is_issued`, `ProgramHost` 선택 멤버), `agent/registry.py`(`detail`, `project_root` 감사 키, 끝 줄 부가 칸, 해시 발급 기록), `agent/audit.py`, `agent/tools/common.py`(공용 스키마 조각: `H`·`A` 입력, 경로 검사 도우미), ✚`agent/guard.py`, `agent/tools/status.py`(`server_info.budget`), ✚`agent/tools/human.py`(`HUMAN_TOOLS`), `cli.py`(`--run-wait-max-s` 기본 None, `build_agent_host(…, AppOverrides(lock_label="mcp"))`), `ui/main_window.py` | §9.4, §9.6(§9.6.5 포함), §9.8, §9.9, §9.10, `request_human_action`, `server_info.budget`, `project_create`의 호스트 쪽 | project_lock(단위·두 프로세스), agent_policy(장부·원격 프로필·허용 폴더), agent_approvals, agent_registry 추가, agent_workspace(전환 규칙), external_change; ✚`tests/fixtures/agent_approval.py`, ✚`tests/fixtures/agent_host.py`(가짜 `ProgramHost`: 사용자 설정 폴더 = tmp) |
 | **P1 계획** | ✚`application/plan_builder.py`, `ui/stage_model.py`, ✚`application/nondefault.py`, ✚`domain/nondefault.py`, `application/run_service.py`(`compile_plan`, `nondefault.json` 쓰기), `infrastructure/files/profiles.py`(`builtin_*`), `resources/schemas/recipe-v1.schema.json`, ✚`agent/tools/plan.py`(`PLAN_TOOLS`: fit_key_options·bounds_set·plan_draft·plan_validate) | §9.5, §9.7 | plan_builder, nondefault, nondefault_snapshot, agent_plan_draft; `tests/unit/test_layering.py` 규칙 추가(§9.15) |
-| **P3 모델·데이터** | ✚`agent/tools/model.py`(`MODEL_TOOLS`: package_get·package_patch·model_preview·combo_status·combo_confirm·case_set), ✚`agent/tools/data.py`(`DATA_TOOLS`: data_summary·data_preview_table·data_import·scatter_make_cases), ✚`domain/data_digest.py` | §9.3 해당 행 | data_digest, agent_tools_write(모델·데이터 부분) |
-| **P4 실행·통합** (마지막 병합) | ✚`agent/tools/run.py`(`RUN_TOOLS`: run_submit·run_cancel·run_resume·run_continue_preview·run_continue·run_confirm_lock·verify_grid·verify_submit·result_export), ✚`application/result_export.py`, `application/run_reader.py`(`nondefault.json` 읽기, `case_curves`), `domain/digest.py`(플래그 합치기); **단일 소유**: `agent/toolset.py`, `agent/__init__.py`(0.3.0), `tests/fixtures/agent_toolset_snapshot.json`, ✚`tests/fixtures/agent_project.py`, ✚`tests/integration/test_agent_e2e_a2.py` | §9.3 실행 행, 등록·버전, E2E | agent_run_tools, agent_policy_approval, agent_compat·agent_schema_* 39개, e2e, cli |
-- 순서: **P2 → (P1 ∥ P3 ∥ P4)** → P4 통합. P4의 `run_submit`·`plan_validate` 연결은 P1 `compile_plan`이 필요하다: P4는 P1 병합 뒤에 그 부분을 마친다(비공개 `_compile`을 임시로 쓰지 않는다). P1·P3·P4는 통합 전까지 각자 모듈 튜플로 **지역 레지스트리**(`ToolRegistry(PLAN_TOOLS + …)`)를 만들어 시험한다 — `toolset.py`·스냅샷은 P4만 고친다.
-- 공유 파일 단일 소유: `application/ports.py`·`project_service.py`·`bootstrap.py`·`agent/registry.py`는 P2, `run_service.py`·`profiles.py`·레시피 스키마는 P1, `run_reader.py`·`toolset.py`·스냅샷은 P4. 다른 묶음이 바꿔야 하면 소유자에게 요청한다.
+| **P3 모델·데이터·프로젝트** | ✚`agent/tools/model.py`(`MODEL_TOOLS`: package_get·package_patch·model_preview·combo_status·combo_confirm·case_set), ✚`agent/tools/data.py`(`DATA_TOOLS`: data_summary·data_preview_table·data_import·scatter_make_cases), ✚`domain/data_digest.py`, `agent/tools/project.py`(✚`PROJECT_CREATE`·`PROJECT_WRITE_TOOLS`; `PROJECT_TOOLS`는 그대로) | §9.3 해당 행, §9.3.7 | data_digest, agent_tools_write(모델·데이터 부분), ✚agent_project_create |
+| **P4 실행·통합** (마지막 병합) | ✚`agent/tools/run.py`(`RUN_TOOLS`: run_submit·run_cancel·run_resume·run_continue_preview·run_continue·run_confirm_lock·verify_grid·verify_submit·result_export), ✚`application/result_export.py`, `application/run_reader.py`(`nondefault.json` 읽기, `case_curves`), `domain/digest.py`(플래그 합치기); **단일 소유**: `agent/toolset.py`(새 튜플 등록), `agent/__init__.py`(0.5.0), `agent/mcp_server.py`(instructions: 쓰기 흐름·전환 뒤 `project_overview`·`project_create`·NEEDS_APPROVAL), `tests/fixtures/agent_toolset_snapshot.json`, ✚`tests/fixtures/agent_project.py`, ✚`tests/integration/test_agent_e2e_a2.py` | §9.3 실행 행, 등록·버전, instructions, E2E | agent_run_tools, agent_policy_approval, agent_compat·agent_schema_* 42개, e2e, cli |
+- 순서: **P2 → (P1 ∥ P3 ∥ P4)** → P4 통합. P4의 `run_submit`·`plan_validate` 연결은 P1 `compile_plan`이 필요하다: P4는 P1 병합 뒤에 그 부분을 마친다(비공개 `_compile`을 임시로 쓰지 않는다). P1·P3·P4는 통합 전까지 각자 모듈 튜플을 `ToolRegistry()`에 등록한 **지역 레지스트리**로 시험한다 — `toolset.py`·스냅샷·`agent/__init__.py`는 P4만 고친다. 그래서 P3는 `project_create`를 기존 `PROJECT_TOOLS`(이미 `build_toolset`에 등록됨)에 넣지 않고 새 튜플로 낸다(넣으면 P3 PR에서 호환 스냅샷이 깨진다).
+- 공유 파일 단일 소유: **P2** = `application/ports.py`·`project_service.py`·`bootstrap.py`·`cli.py`·`agent/spec.py`·`agent/workspace.py`·`agent/registry.py`·`agent/audit.py`·`agent/tools/common.py`·`agent/tools/status.py`; **P1** = `run_service.py`·`profiles.py`·레시피 스키마; **P3** = `agent/tools/project.py`; **P4** = `run_reader.py`·`toolset.py`·`agent/__init__.py`·`agent/mcp_server.py`·스냅샷. 다른 묶음이 바꿔야 하면 소유자에게 요청한다.
+- A2가 고치지 않는 PR 99·A3 파일: `agent_connect.py`, `agent/client_config.py`, `agent/compat.py`, `agent/schema_export.py`, `agent/schema_rules.py`, `agent/tools/{results,wait,journal}.py`, 배치 파일. 바꿔야 하면 그 묶음 PR에서 이 줄을 고치고 소유를 적는다.
 - 문서: 각 묶음 PR이 이 §9에 "A2 구현 메모" 줄을 더하고 `docs/decisions.md`에 자기 결정만 적는다(§9 본문 계약은 바꾸지 않는다).
 
-### 9.14 사용자 확인 질문 (답이 없으면 권장 기본으로 진행)
+### 9.14 정한 기본값·남은 질문
+#### 9.14.1 정한 기본값 (2026-12-17: 아침에 권장 기본으로 물었고 사용자가 반대하지 않아 확정)
+| # | 기본값 | 계약 |
+| --- | --- | --- |
+| D1 | **실제 솔버는 기본으로 허용 안 함**(A6까지 Mock만). 단계 21 원격 HPC(`executor = remote_gateway`, 내장 `remote_hpc`·등록한 원격 프로필)도 실제 솔버 프로필이라 기본으로 막히고, 열려면 `profiles[<프로필 ID>]`로 하나씩 적는다(`solvers["lsdyna@1"]`로는 안 열림) | §9.8.2 |
+| D2 | **에이전트는 에이전트가 제출한 실행만** 취소·재개·Lock 확정한다(`runs/<id>/agent.json` 있음 — 어느 에이전트 세션이 만들었든; 사람 실행은 `NOT_AGENT_RUN`). 추가 탐색(`run_continue`)은 새 실행이라 사람 실행을 부모로 해도 된다 | §9.3.3, §9.8.5 |
+| D3 | **시험 데이터는 열린 프로젝트 폴더 + 정책 `input_dirs`에서만** 읽는다(`input_dirs` 기본 비어 있음, 공유 폴더는 사람이 적는다). 다른 프로젝트 폴더도 `input_dirs`에 없으면 안 된다 | §9.8.6 |
+
+#### 9.14.2 남은 질문 (사용자만 답할 수 있는 것, 답이 없으면 권장 기본으로 진행)
 | # | 질문 | 권장 기본 |
 | --- | --- | --- |
-| Q1 | 실제 솔버(LS-DYNA·GPU) 프로필을 정책 기본에서 허용할까? | **허용 안 함**(Mock만). 필요한 사람이 `agent_policy.json`에 `solvers`·`profiles`를 적는다. 실제 솔버 한도 기본값은 A6 |
-| Q2 | 에이전트가 사람이 제출한 실행을 취소·재개·Lock 확정해도 되나? | **안 됨**(자기 실행만, `NOT_AGENT_RUN`). 추가 탐색(`run_continue`)은 새 실행이라 허용 |
-| Q3 | 에이전트가 읽을 수 있는 시험 데이터 폴더는? | 프로젝트 폴더 + 정책 `input_dirs`(기본 비어 있음). 사내 공유 폴더는 사람이 `input_dirs`에 적는다 |
+| Q4 | 에이전트가 `project_dirs`를 따로 적지 않아도 **GUI 최근·고정 프로젝트가 있는 폴더**에 새 프로젝트를 만들어도 되나? | **된다**(§9.8.7 — 사람이 이미 프로젝트를 두는 곳, 바로 그 폴더 아래만). 싫으면 A2 구현 전에 알려 주면 최근 프로젝트 부모를 빼고 `project_dirs`만 쓴다 |
+| Q5 | 에이전트가 만든 프로젝트를 **GUI 최근 프로젝트 맨 앞**에 넣어도 되나? | **넣는다**(GUI에서 템플릿으로 만든 프로젝트와 같음, §9.3.7). 넣지 않으면 다음 세션의 `project_recent`에 안 나와 사람이 경로를 알려 줘야 한다 |
 
 ### 9.15 위험·남은 한계 (A4 이후)
 | 항목 | 영향 | 대응 |
 | --- | --- | --- |
 | 네트워크 드라이브의 OS 잠금 | SMB·NFS에서 `flock`·`msvcrt.locking`이 기대대로 안 될 수 있다 | 문서화(로컬 디스크 권장), 두 프로세스 시험은 로컬. 해시 확인은 그대로 남는다 |
 | 긴 쓰기 도구가 잠금을 잡음 | `combo_confirm`(메쉬 생성) 동안 GUI 저장이 5 s 뒤 CONFLICT | GUI 상태 표시줄에 holder 표시, A4에서 잠금 범위를 서비스 단위로 줄임 |
-| 같은 OS 계정 조작 | 키 읽기·`used`·`agent.json` 삭제로 승인 재사용·예산 초기화 | §9.0 남은 한계, 사후 탐지(감사 시작 줄), 셸 가능 클라이언트는 `read_only`·`assist` |
+| 같은 OS 계정 조작 | 키 읽기·`used`·장부 줄 삭제로 승인 재사용·예산 초기화 | §9.0 남은 한계, 사후 탐지(감사 시작 줄), 셸 가능 클라이언트는 `read_only`·`assist` |
 | A2에는 승인 GUI가 없다 | 예산 초과·실제 솔버 실행은 사람이 GUI로 하거나 정책을 고쳐야 한다 | 의도된 제한(§9.0). A4 "에이전트 요청" 목록 |
 | 모든 실행 폴더에 `snapshot/nondefault.json` | 실행 폴더 파일 목록을 비교하는 시험·도구 | 형식 추가만, §9.12 마지막 줄 |
 | 방법·레시피·조합 파일은 잠금 밖 | GUI 방법 편집과 `combo_confirm`이 겹치면 마지막 쓰기가 이긴다 | A4에서 같은 `ProjectLock`으로 감쌈. `plan_draft`는 `expected_recipe_sha256` |
-| 도구 39개 | 목표 ≤ 40에 가깝다. 모델별 도구 선택 정확도 | core 19개로 비교(평가 E5). A4 이후 추가는 core 밖 또는 기존 도구 입력 추가로 |
+| 도구 42개 | 초안 목표(full ≤ 40)를 넘는다(§10.4 `project_recent`·`project_open` + A2 25개). 모델별 도구 선택 정확도 | core 22개로 비교(평가 E5), 정확도가 떨어지면 클라이언트 연결을 core로. A4 이후 추가는 core 밖 또는 기존 도구 입력 추가로 |
+| 사용자 설정 폴더가 "사람 영역" + 에이전트 장부 | 정책·키·승인·장부·감사가 한 폴더에 모여 같은 OS 계정의 셸 에이전트가 장부를 지우면 예산이 초기화된다 | §9.0 남은 한계 그대로(사후 탐지). Gemini 연결은 작업 폴더(설치 폴더)의 셸·파일 쓰기 내장 도구를 기본으로 끈다(§10.1) |
+| PC마다 다른 장부 | 네트워크 드라이브 프로젝트를 두 PC에서 다루면 예산·승인이 PC별 | 의도(자원·키가 PC·사용자 단위). 승인은 그 PC 사용자 키로만 유효 |
+| 동시 실행 셈이 다른 프로젝트 실행 색인을 읽음 | 옮기거나 지운 프로젝트의 실행은 셀 수 없다(None) | 셈에서 빼고 `server_info.budget.unknown_runs`로 보인다. 읽기 전용 열기라 그 프로젝트를 바꾸지 않는다 |
+| `project_create` 반쯤 만든 폴더 | 템플릿 만들기 도중 실패하면 폴더가 남는다 | 지우지 않음(삭제는 사람 전용), `detail.reason = "create_failed"`, 다른 이름 또는 `request_human_action` kind `delete` |
+| 최근 목록 쓰기 경합 | `JsonUserSettings`는 잠금 없는 읽고-고쳐-쓰기라 GUI와 동시에 쓰면 한쪽 항목이 빠질 수 있다 | 보조 정보라 받아들임(빠지면 GUI에서 다시 열 때 들어감). 못 읽는 설정 파일은 건드리지 않는다 |
+| `TOOLSET_VERSION` 0.5.0 선점 | A2 병합 전에 main이 다른 이유로 0.5.0을 쓰면 겹친다 | P4가 병합 때 다음 마이너로 올리고 A2 `since`를 한꺼번에 바꾼다(스냅샷 비교가 잡음) |
 | `import` 순환 | `plan_builder` ↔ `run_service` | `plan_builder`는 `recipe_compiler`만 import, `run_service`는 `plan_builder`를 import하지 않음(시험 `test_layering`에 규칙 추가) |
 
 ## 10. A3 개요 (착수 전 상세화, 설계 검토 2026-12-16 반영)
