@@ -1245,8 +1245,17 @@ class ProjectService:
             return tuple(issues) + (e.issues or (Issue(e.code, "profile", e.message),))
         if p.solver_ref not in self._registry.refs("solver"):
             issues.append(Issue(ErrorCode.NOT_FOUND, "solver_ref", f"등록되지 않은 솔버: {p.solver_ref}"))
-        if p.executor not in ("local_process", "in_process"):
+        if p.executor not in ("local_process", "in_process", "remote_gateway"):
             issues.append(Issue(ErrorCode.INVALID_INPUT, "executor", f"지원하지 않는 실행기: {p.executor}"))
+        if p.executor == "remote_gateway":     # 원격 HPC 게이트웨이(단계 21): 주소·토큰은 머신(사용자) 설정
+            if not p.gateway_url:
+                issues.append(Issue(ErrorCode.INVALID_INPUT, "gateway_url",
+                                    "원격 HPC 게이트웨이 주소 미설정: 1. 환경 > 솔버 실행 프로필에서 등록"))
+            infos = getattr(self._catalog, "list_execution_profiles", None)
+            info = next((i for i in infos() if i.profile_id == profile_id), None) if infos is not None else None
+            if info is not None and not info.token_set:
+                issues.append(Issue(ErrorCode.INVALID_INPUT, "gateway_token",
+                                    "원격 HPC 개인 토큰(PAT) 없음: 1. 환경 > 솔버 실행 프로필 [수정]에서 입력"))
         if not (10.0 <= p.license_wait_s <= 600.0):
             issues.append(Issue(ErrorCode.INVALID_INPUT, "license_wait_s", "10 ≤ license_wait_s ≤ 600"))
         for f in ("max_parallel_jobs", "max_attempts", "ncpu"):

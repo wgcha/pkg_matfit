@@ -145,3 +145,47 @@ def test_gpu_profile_dialog_register_and_edit(make_window, tmp_path):
     assert edit.precision_combo.currentData() == "fp64" and edit.verify_combo.currentText() == "local_dyna_mpp"
     assert not edit.manual_check.isChecked()
     edit.reject()
+
+
+def test_remote_hpc_profile_dialog(make_window, monkeypatch):
+    """원격 HPC 게이트웨이(단계 21): 주소·앱·토큰만 받고 명령 칸은 숨긴다. 토큰은 머신 프로필이 아닌 사용자 토큰 파일에."""
+    from ap_pkg_matfit.infrastructure.execution import remote_gateway as rg
+    monkeypatch.delenv(rg.TOKEN_ENV, raising=False)
+    win, env, panel = _env(make_window)
+    assert _row(panel, "remote_hpc")[1:4] == ["원격 HPC", "내장", "주소·토큰 미설정"]
+    dlg = panel.open_dialog()
+    dlg.id_edit.setText("hpc_alpha")
+    dlg.where_combo.setCurrentIndex(dlg.where_combo.findData("remote_gateway"))
+    assert dlg.ncpu_spin.value() == 128 and dlg.memory_edit.text() == "2000m"
+    assert dlg.url_edit.isVisibleTo(dlg) and not dlg.solver_edit.isVisibleTo(dlg)
+    assert not dlg.command_edit.isVisibleTo(dlg) and not dlg.mode_combo.isVisibleTo(dlg)
+    assert "업로드 티켓" in dlg.hint_label.text()
+    dlg.url_edit.setText("http://hpc.example/gw")
+    dlg.token_edit.setText("pat-ui")
+    assert not dlg.save() and "https://" in dlg.error_label.text()
+    dlg.url_edit.setText("https://hpc.example/gw")
+    dlg.token_edit.setText("")
+    assert not dlg.save() and "개인 토큰" in dlg.error_label.text()
+    # 연결 시험: 카탈로그 check_gateway를 부른다(여기서는 가짜)
+    seen = []
+    dlg._on_check = lambda url, app, tok, pid: seen.append((url, app, tok, pid)) or "연결됨: 시험"  # noqa: SLF001
+    dlg.token_edit.setText("pat-ui")
+    assert dlg.check_connection() and "연결됨" in dlg.test_label.text()
+    assert seen == [("https://hpc.example/gw", "lsdyna", "pat-ui", "hpc_alpha")]
+    dlg.jobs_spin.setValue(3)
+    assert dlg.save(), dlg.error_label.text()
+    panel.refresh(select="hpc_alpha")
+    assert _row(panel, "hpc_alpha")[1:4] == ["원격 HPC", "등록", "연결 설정됨"]
+    cat = env._app.profile_catalog  # noqa: SLF001
+    p = cat.execution("hpc_alpha")
+    assert (p.executor, p.gateway_url, p.max_parallel_jobs, p.ncpu) == ("remote_gateway", "https://hpc.example/gw", 3, 128)
+    assert "pat-ui" not in open(cat.machine_profile_location(), encoding="utf-8").read()
+    assert rg.read_token("hpc_alpha") == "pat-ui"
+
+    # 수정: 토큰은 '저장됨'으로 두고 비워도 저장된다
+    panel.select("hpc_alpha")
+    dlg = panel.open_dialog(panel.current())
+    assert dlg.remote() and dlg.url_edit.text() == "https://hpc.example/gw" and "저장됨" in dlg.token_edit.placeholderText()
+    dlg.jobs_spin.setValue(5)
+    assert dlg.save(), dlg.error_label.text()
+    assert cat.execution("hpc_alpha").max_parallel_jobs == 5 and rg.read_token("hpc_alpha") == "pat-ui"
