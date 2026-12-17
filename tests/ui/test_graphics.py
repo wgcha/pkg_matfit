@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import Qt
 
 from ap_pkg_matfit.ui.mesh_view import MeshViewer
 from tests.ui.test_ui_smoke import run_worker_thread, submit_auto
@@ -21,12 +20,10 @@ def test_mesh_viewer_loads_model_preview_and_redraws_on_rotate(make_window, proj
     win.tabs.setCurrentWidget(mp)
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)       # 3D 미리보기는 3점굽힘 하위 탭(공통 틀 오른쪽)에 있다
     page = mp.bend
-    page.picker.set_path(project.recipe_path)
-    page.cases.item(0).setCheckState(Qt.Checked)
+    assert page.new_method() == "bend_std"                # 굽힘 미리보기 = 시험 레시피 × 적용 PKG(메쉬·검사만)
     page.generate_btn.click()
-    run_worker_thread(app)
-    assert pump(lambda: page.viewer.canvas.faces.shape[0] > 0, 30.0), page.viewer.info.text()
-    pv = app.run_service.model_preview(page.panel.run_id, page._summaries[0]["model_id"])
+    assert pump(lambda: not page.task_busy() and page.viewer.canvas.faces.shape[0] > 0, 60.0), page.message.text()
+    pv = page._shown[0].arrays
     assert pv.elements.shape[1] == 8 and pv.elements.max() < len(pv.nodes) and len(pv.parts) >= 3
     canvas = page.viewer.canvas
     canvas.resize(500, 360)

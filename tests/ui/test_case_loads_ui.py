@@ -7,7 +7,10 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 
 from ap_pkg_matfit.domain.tests import DT2MS_KEY
-from ap_pkg_matfit.ui.pages.case_loads import COL, COLUMNS
+from ap_pkg_matfit.ui.pages.case_loads import COL as PLAIN_COL
+from ap_pkg_matfit.ui.pages.case_loads import COLUMNS as PLAIN_COLUMNS
+from ap_pkg_matfit.ui.pages.case_loads import COMBO_COL as COL
+from ap_pkg_matfit.ui.pages.case_loads import COMBO_COLUMNS as COLUMNS
 from ap_pkg_matfit.ui.pages.test_data_page import CASES_EMPTY
 
 
@@ -37,28 +40,32 @@ def test_data_tab_has_no_case_editing_and_points_to_model_tab(make_window):
     assert "케이스별 하중" in CASES_EMPTY and "[하중 추가]" in CASES_EMPTY
 
 
-def test_bend_add_load_case_copies_conditions_and_syncs_data_tab(make_window, project):
+def test_bend_add_load_case_copies_load_and_takes_condition(make_window, project):
+    """굽힘(방법 화면) [하중 추가]: 조건(시험 레시피:조건)이 있어야 만든다. 고른 행의 하중을 복사하고(데이터·연결 비움)
+    추가 줄의 조건·PKG를 쓴다(조건 사본·시편 = 그 PKG 시편)."""
     app = project.app()
     win = make_window(app)
     bend, data = win.pages["model"].bend, win.pages["data"]
-    loads = bend.jig_editor.loads
+    loads = bend.loads
     assert loads.edit_row.isVisibleTo(loads) and loads.add_btn.text() == "하중 추가" and loads.delete_btn.text() == "하중 삭제"
-    assert tuple(loads.table.horizontalHeaderItem(c).text() for c in range(len(COLUMNS))) == COLUMNS
+    assert tuple(loads.table.horizontalHeaderItem(c).text().replace("\n", " ") for c in range(len(COLUMNS))) == COLUMNS
+    assert loads.add_load_case() is None and "조건" in bend.load_message.text()     # 시험 레시피가 아직 없다
+    assert bend.new_method() == "bend_std"
+    assert loads.new_cond.currentData() == "bend_std:front" and loads.new_pkg.currentData() == "pkg_a"
     src = app.project_service.load().case("bend_a_front")
     _select(loads, "bend_a_front")
     loads.new_id.setText("bend_a_front_v50")
     assert loads.add_load_case() == "bend_a_front_v50"
     new = app.project_service.load().case("bend_a_front_v50")
-    assert new.dataset_id is None and new.orientation == src.orientation
-    assert (new.bend_recipe_id, new.bend_recipe_hash) == (src.bend_recipe_id, src.bend_recipe_hash)
+    assert new.dataset_id is None and new.condition_id == "bend_std:front" and new.orientation == "front"
+    assert new.specimen_id == "spec_a" and new.bend_recipe_id is None
     assert dict(new.load) == dict(src.load)
-    # 3단계 목록·미리보기 대상에 바로 보인다(데이터 할당은 3단계)
+    # 3단계 목록에 바로 보인다(데이터 할당은 3단계)
     assert "bend_a_front_v50" in _data_ids(data)
-    assert "bend_a_front_v50" in [bend.cases.item(i).text() for i in range(bend.cases.count())]
     assert loads.selected_rows() == [_ids(loads).index("bend_a_front_v50")]
-    # 비우면 자동 ID
+    # 비우면 자동 ID, 미확정 조합 안내
     assert loads.add_load_case() == "bend_a_front_v50_l2"
-    assert "하중 추가" in bend.load_message.text()
+    assert "하중 추가" in bend.load_message.text() and "bend_std--pkg_a 미확정" in bend.load_message.text()
     # 잘못된 ID는 만들지 않고 안내
     loads.new_id.setText("Bad Id!")
     assert loads.add_load_case() is None and "INVALID_INPUT" in bend.load_message.text()
@@ -70,10 +77,13 @@ def test_delete_load_cases_removes_from_stage_and_data(make_window, project):
     stage, data = win.pages["stage"], win.pages["data"]
     stage.picker.set_path(project.recipe_path)
     stage.load_recipe()
-    loads = win.pages["model"].bend.jig_editor.loads
+    bend = win.pages["model"].bend
+    loads = bend.loads
+    assert bend.new_method() == "bend_std"
+    before = set(_ids(loads))
     loads.add_load_case()
     loads.add_load_case()
-    extra = [c for c in _ids(loads) if c.endswith(("_l2", "_l3"))]
+    extra = [c for c in _ids(loads) if c not in before]
     assert len(extra) == 2
     _select(loads, *extra)
     asked: list[str] = []
@@ -99,7 +109,7 @@ def test_delete_case_used_by_stage_prunes_recipe(make_window, project):
     victim = stage.model.rows[0].cases[-1]
     assert len(stage.model.rows[0].cases) >= 2
     bend = win.pages["model"].bend
-    loads = bend.jig_editor.loads
+    loads = bend.loads
     _select(loads, victim)
     loads.confirm = lambda _t: True
     assert loads.delete_selected() == [victim]
@@ -112,7 +122,7 @@ def test_timestep_column_bulk_edit_and_save(make_window, project):
     app = project.app()
     win = make_window(app)
     bend = win.pages["model"].bend
-    loads = bend.jig_editor.loads
+    loads = bend.loads
     ids = _ids(loads)
     assert len(ids) >= 2
     ts = COL[DT2MS_KEY]
@@ -147,32 +157,35 @@ def test_timestep_column_bulk_edit_and_save(make_window, project):
 def test_timestep_rejects_text(make_window, project):
     app = project.app()
     bend = make_window(app).pages["model"].bend
-    cid = _ids(bend.jig_editor.loads)[0]
-    bend.jig_editor.loads.set_cell(cid, DT2MS_KEY, "abc")
+    cid = _ids(bend.loads)[0]
+    bend.loads.set_cell(cid, DT2MS_KEY, "abc")
     assert not bend.save_loads() and "Time step" in bend.load_message.text()
     assert DT2MS_KEY not in dict(app.project_service.load().case(cid).load)
 
 
 def test_chit_add_load_case_from_template_links_and_joins_stage(make_window, tmp_path):
-    """CHIT 템플릿(케이스 없음): 소형충격 탭 [하중 추가] → 확정 레시피 방향·연결, 피팅 단계, 3단계 목록."""
+    """CHIT 템플릿(케이스 없음) + 확정한 CHIT 방법: 소형충격 탭 [하중 추가](조건 = 방법, PKG) → 그 조합에 연결, 방법
+    방향, 피팅 단계, 3단계 목록."""
     from ap_pkg_matfit.application import project_templates as pt
-    from tests.fixtures.chit_project import RECIPE_PATH, ChitProject
+    from tests.fixtures.chit_project import RECIPE_PATH, ChitProject, confirm_chit_method
     from tests.fixtures.make_project import FakeClock, Sleeper
 
     fx = ChitProject(tmp_path / "chit_ui", RECIPE_PATH, FakeClock(), Sleeper())
     app = fx.app()
     m = pt.create_project(app.project_service, "chit_impact", "chit_demo", "CHIT demo", profile="mock_test")
     assert m.cases == ()
+    assert confirm_chit_method(app) == ("pop_rear--pkg_pop",)
     win = make_window(app)
     chit, data = win.pages["model"].chit, win.pages["data"]
     loads = chit.loads
     assert loads.edit_row.isVisibleTo(loads) and not loads.new_test.isVisibleTo(loads)           # 시험 하나 = 콤보 숨김
+    assert (loads.new_cond.currentData(), loads.new_pkg.currentData()) == ("pop_rear", "pkg_pop")
     loads.new_id.setText("cond_a")
     assert loads.add_load_case() == "cond_a"
     msg = chit.load_message.text()
-    assert "피팅 단계에도 넣었습니다" in msg and pt.CHIT_RECIPE_ID in msg
+    assert "pop_rear--pkg_pop" in msg and "연결" in msg, msg
     case = app.project_service.load().case("cond_a")
-    assert case.orientation == "rear" and case.test_recipe_id == pt.CHIT_RECIPE_ID
+    assert case.orientation == "rear" and case.test_recipe_id == "pop_rear--pkg_pop" and case.condition_id == "pop_rear"
     assert _data_ids(data) == ["cond_a"]
     stage = win.pages["stage"]
     stage.picker.set_path(fx.recipe_path)
@@ -195,8 +208,8 @@ def test_mass_column_is_grams_and_saves_tons(qapp):  # noqa: ANN001
                     load=(("end_time", 2.6e-4), ("mass", mass_t), ("velocity", 2500.0)))
     t = CaseLoadTable(lambda c: True)
     t.load([case])
-    assert COLUMNS[COL["mass"]] == "질량 [g]"
-    assert t.table.item(0, COL["mass"]).text() == f"{mass_t * G_PER_TON:g}"
+    assert PLAIN_COLUMNS[PLAIN_COL["mass"]] == "질량 [g]"
+    assert t.table.item(0, PLAIN_COL["mass"]).text() == f"{mass_t * G_PER_TON:g}"
     assert t.changed_cases() == []                                    # 그대로 두면 바뀐 것 없음
     t.set_cell("c1", "mass", "12.5")
     (new,) = t.changed_cases()

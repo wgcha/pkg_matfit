@@ -556,6 +556,8 @@ class BendRecipeService:
                                                        f"{bad[0].message}", issues=tuple(bad))
         orphan = self._files.exists(method_path(mid)) and mid not in self.methods()
         old = self._orphan_or_none(mid) if orphan else self._method_or_none(mid)
+        if old is not None:             # 케이스가 쓰는 조건 키는 지울 수 없다(B6, 단계 18 E)
+            self._check_removed_keys(old, method)
         applies = check_applies_to(BEND_LINK, self._project(), mid,
                                    old.applies_to if old is not None else (), method.applies_to)
         for p in applies:
@@ -681,8 +683,10 @@ class BendRecipeService:
                                            package_geometry_hash=pgh, mesh_spec_hash=msh, conditions=conds,
                                            method_id=method_id))
 
-    def preview_combo(self, method_id: str, package_id: str) -> tuple["BuiltModel", ...]:
-        """조합 미리보기(쓰기 없음): 방법 조건마다 그 PKG 모델(가상 케이스). 메쉬 검사 실패 → MESH_INVALID."""
+    def preview_combo(self, method_id: str, package_id: str,
+                      keys: Sequence[str] | None = None) -> tuple["BuiltModel", ...]:
+        """조합 미리보기(쓰기 없음): 방법 조건마다(`keys`를 주면 그 조건만, 방법 순서) 그 PKG 모델(가상 케이스).
+        메쉬 검사 실패 → MESH_INVALID, 없는 조건 키 → NOT_FOUND(B5, 단계 18 E)."""
         from .evaluations import ModelBuilder
         from .package_import import package_mesh_loader
 
@@ -691,9 +695,22 @@ class BendRecipeService:
         pkg = self._project().package(package_id)
         if pkg is None:
             raise _invalid(f"알 수 없는 패키지: {package_id}", "package_id")
+        conds = m.conditions
+        if keys is not None:
+            for k in keys:
+                method_condition(m, k)               # 없는 조건 → NOT_FOUND
+            want = set(keys)
+            conds = tuple(c for c in m.conditions if c.key in want)
         builder = ModelBuilder(self._registry, pkg, self._mesh(m.mesh_id),
                                package_mesh=package_mesh_loader(self._files))
-        return tuple(builder.build(condition_case(m, c.key)) for c in m.conditions)
+        return tuple(builder.build(condition_case(m, c.key)) for c in conds)
+
+    def apply_condition(self, condition_id: str, case: CaseSpec) -> CaseSpec:
+        """케이스에 방법 조건 사본 칸과 condition_id를 쓴 케이스(저장 안 함, `case_from_condition`). 나머지 칸 그대로."""
+        key = condition_key(condition_id)
+        if key is None:
+            raise _invalid(f"굽힘 조건 ID는 '<시험 레시피>:<조건>' 형식이다: {condition_id!r}", "condition_id")
+        return case_from_condition(self.method(condition_method(condition_id)), key, case)
 
     def sync_cases(self, method_id: str, package_id: str) -> tuple[str, ...]:
         """조건 사본 쓰기: 조건의 방법이 m이고 시편 PKG가 p이며 미연결이거나 같은 조합에 연결된 굽힘 케이스에 방법
@@ -844,6 +861,18 @@ class BendRecipeService:
         err = self._combo_conflict(rid, path)
         if err is not None:
             raise err
+
+    def _check_removed_keys(self, old: BendMethod, new: BendMethod) -> None:
+        """저장할 방법에서 빠진 조건 키를 쓰는 케이스(condition_id = "<m>:<key>")가 있으면 INVALID_INPUT(케이스 목록, B6)."""
+        gone = {c.key for c in old.conditions} - {c.key for c in new.conditions}
+        if not gone or self._projects is None:
+            return
+        want = {f"{old.method_id}{CONDITION_SEP}{k}" for k in gone}
+        used = [c.case_id for c in self._projects.load().cases if c.condition_id in want]
+        if used:
+            keys = ", ".join(sorted(gone))
+            raise _invalid(f"조건 {keys}을(를) 쓰는 케이스가 있어 지울 수 없다: {', '.join(used)} — 케이스별 하중 탭에서 "
+                           "그 케이스의 조건을 바꾸거나 케이스를 지운 뒤 다시", "conditions")
 
     def _expected_hash(self, m: BendMethod, pkg: "PackageSpec") -> str:
         return bend_recipe_hash(package_geometry_hash(pkg), mesh_spec_hash(self._mesh(m.mesh_id)),

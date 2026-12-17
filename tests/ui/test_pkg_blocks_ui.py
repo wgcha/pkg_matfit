@@ -8,7 +8,7 @@ import json
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractItemView, QLabel
@@ -22,7 +22,7 @@ from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.model_editors import C_DX, C_DY, C_L, C_N, C_NAME, C_ON, C_RANGE
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
 from ap_pkg_matfit.ui.pkg_preview import block_rects, box_faces, chip_states, draw_plan_section, pick_block
-from tests.fixtures.chit_project import make_chit_project
+from tests.fixtures.chit_project import confirm_chit_method, make_chit_project
 from tests.fixtures.make_project import FakeClock, Sleeper
 
 FAIL = QColor(theme.FAIL_BG)
@@ -75,7 +75,7 @@ def _bend_app(tmp_path, pkg: PackageSpec | None = None):  # noqa: ANN001
     return app
 
 
-# ================================================================ 1. 1블록: 지금 화면 그대로, 저장 바이트 불변
+# ================================================================ 1. 1블록: 지금 폼 + 미리보기, 저장 바이트 불변
 
 def test_single_block_screen_and_save_bytes_unchanged(make_window, project, pump):
     app = project.app()
@@ -84,7 +84,8 @@ def test_single_block_screen_and_save_bytes_unchanged(make_window, project, pump
     before = path.read_bytes()
     assert ed.blocks_spin.value() == 1 and ed.blocks_spin.isVisibleTo(mp)
     assert not ed.block_box.isVisibleTo(mp) and not ed.layer_title.isVisibleTo(mp)
-    assert not mp.pkg_preview.isVisibleTo(mp)
+    # 미리보기·배치 검사는 블록 수와 상관없이 보인다(2026-12-15 사용자 요청: 1블록도 같게)
+    assert mp.pkg_preview.isVisibleTo(mp) and mp.pkg_preview.check_card.isVisibleTo(mp)
     for w in (ed.length_spin, ed.width_spin, ed.layers_spin, ed.table):
         assert w.isVisibleTo(mp)
     assert mp.material_table.bounds_title.wordWrap()          # 탐색 범위 제목 줄바꿈(main 화면 그대로)
@@ -274,28 +275,31 @@ def test_move_layer_stays_inside_block(make_window, tmp_path, pump):
 
 def test_save_reload_and_reconfirm_notice(make_window, tmp_path, pump):
     app = make_chit_project(tmp_path / "c", datasets=False).app()
+    assert confirm_chit_method(app) == ("pop_rear--pkg_pop",)        # CHIT 방법 × pkg_pop 확정
     _win, mp, ed = _model(make_window, app)
-    assert mp.chit.steps.states[0] == DONE
+    pkg_state = lambda: mp._pkg_step()[0]  # noqa: E731, SLF001
+    assert pkg_state() == DONE
     ed.blocks_spin.setValue(2)
     for key, text in (("name", "top"), ("length_mm", "6"), ("width_mm", "6"), ("offset_x_mm", "1"),
                       ("offset_y_mm", "-0.5")):
         ed.set_block_cell(1, key, text)
     ed.set_cell(0, 1, "top_emc")
     _settle(pump)
-    assert mp.chit.steps.states[0] == REDO and mp._pkg_step()[1] == "미저장"   # noqa: SLF001
+    assert mp._pkg_step()[:2] == (REDO, "미저장")   # noqa: SLF001
     assert mp.save_package(), mp.pkg_message.text()
-    assert "다시" in mp.pkg_message.text()                               # 확정 레시피와 형상이 달라짐 → 재확정
+    assert "다시" in mp.pkg_message.text()                               # 확정 조합과 형상이 달라짐 → 재확정
+    assert mp.chit.matrix.cell("pop_rear", "pkg_pop").state == "재확정 필요"
     saved = app.project_service.load().package("pkg_pop")
     assert [b.name for b in saved.blocks] == ["block1", "top"] and saved.blocks[1] == Block("top", 6, 6, 0, 1, -0.5)
-    assert mp.chit.steps.states[0] == DONE
+    assert pkg_state() == DONE
     mp.reload_project()
     _settle(pump)
     assert ed.package() == saved and not mp.unsaved
     ed.set_block_cell(1, "offset_x_mm", "0.5")                           # dx 편집 → ① 미저장
     _settle(pump)
-    assert mp.chit.steps.states[0] == REDO
+    assert pkg_state() == REDO
     assert mp.save_package(), mp.pkg_message.text()
-    assert "다시" in mp.pkg_message.text() and mp.chit.steps.states[0] == DONE
+    assert pkg_state() == DONE
     assert app.project_service.load().package("pkg_pop").blocks[1].offset_x_mm == 0.5
 
 
@@ -309,7 +313,7 @@ def test_shrink_restore_and_save_single_block(make_window, tmp_path, pump):
     ed.blocks_spin.setValue(1)
     _settle(pump)
     assert not ed.block_mode and ed.layers() == [Layer("sub", 0.2, "die")]
-    assert ed.length_spin.isVisibleTo(mp) and not mp.pkg_preview.isVisibleTo(mp)
+    assert ed.length_spin.isVisibleTo(mp) and mp.pkg_preview.isVisibleTo(mp)      # 1블록도 미리보기는 그대로
     assert mp.material_table.bounds_title.wordWrap()          # 블록 → 1블록으로 돌아와도 main 화면 그대로
     ed.blocks_spin.setValue(2)                                           # 저장 전 다시 늘리면 지운 값을 되살린다
     _settle(pump)
@@ -399,29 +403,28 @@ def test_draw_section_block_path_and_labels(qapp):
 # ================================================================ 11. Mock 블록 굽힘 미리보기·CHIT 블록 생성
 
 def test_bend_block_preview_rows_and_warning(make_window, tmp_path, pump):
-    from tests.ui.test_ui_smoke import run_worker_thread
-
+    """블록 PKG 굽힘 미리보기(시험 레시피 × PKG, 메쉬·검사만): 검사 행에 블록 검사, 경고 줄에 보 이론 근사."""
     app = _bend_app(tmp_path, BEND_BLOCKS)
     win, mp, _ed = _model(make_window, app)
     bend = mp.bend
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
-    assert bend.apply_and_generate(), bend.message.text()
+    assert bend.new_method(), bend.message.text()
     assert BLOCK_BEND_WARNING in bend.warn_label.text() and bend.warn_label.isVisibleTo(bend)
-    run_worker_thread(app)
-    assert pump(lambda: bool(bend._summaries), 120), bend.message.text()          # noqa: SLF001
+    assert bend.apply_and_generate(), bend.message.text()
+    assert pump(lambda: not bend.task_busy(), 120), bend.message.text()
     _settle(pump)
     rows = [bend.check_table.item(r, 0).text() for r in range(bend.check_table.rowCount())]
     assert "블록 TIED 면" in rows and "면내 최소 요소 폭" in rows
-    assert "blocks" in bend._summaries[0]                                          # noqa: SLF001
-    assert bend.warn_label.isVisibleTo(bend)
-    assert bend.submit() is not None                                    # 새 제출: 경고는 그 컴파일 것으로 다시
-    assert BLOCK_BEND_WARNING in bend.warn_label.text()
+    assert "blocks" in bend._shown[0].summary                                      # noqa: SLF001
+    assert bend.warn_label.isVisibleTo(bend) and BLOCK_BEND_WARNING in bend.warn_label.text()
 
 
 def test_bend_preview_without_blocks_has_no_warning(make_window, tmp_path, pump):
     app = _bend_app(tmp_path)
     _win, mp, _ed = _model(make_window, app)
+    assert mp.bend.new_method(), mp.bend.message.text()
     assert mp.bend.apply_and_generate(), mp.bend.message.text()
+    assert pump(lambda: not mp.bend.task_busy(), 120)
     assert not mp.bend.warn_label.isVisibleTo(mp.bend) and mp.bend.warn_label.text() == ""
 
 
@@ -433,7 +436,9 @@ def test_chit_block_generate_labels_and_warning(make_window, tmp_path, pump):
     mp.sub_tabs.setCurrentIndex(mp.impact_tab_index)
     ch.show_tab("jig")
     ch.set_load("compression", "front")
-    assert ch.new_draft("blk_front"), ch.message.text()
+    ch.new_id_edit.setText("blk_front")
+    assert ch.new_method() == "blk_front", ch.message.text()
+    assert app.rig_recipes.method("blk_front").applies_to == ("pkg_pop",)
     ch.set_value("tip.offset_a_mm", 5.0)           # 팁 축이 윗 블록(a −2 ~ 4) 밖: 모서리에 먼저 닿음(경고)
     assert ch.generate(), ch.message.text()
     assert pump(lambda: not ch.busy, 120)
@@ -447,6 +452,157 @@ def test_chit_block_generate_labels_and_warning(make_window, tmp_path, pump):
     assert pump(lambda: not ch.busy, 120)
     _settle(pump)
     assert not ch.warn_label.isVisibleTo(ch)
+
+
+# ================================================================ 1블록 미리보기(2026-12-15 사용자 요청: 블록 모드와 같은 카드)
+
+def _drawn(prev):  # noqa: ANN001, ANN202
+    """미리보기에 그려진 블록 1 평면 사각형 (L, W)과 단면 층 높이(아래→위)."""
+    from matplotlib.patches import Rectangle
+
+    plan, sec = prev.fig.axes[:2]
+    box = next(p for p in plan.patches if isinstance(p, Rectangle))
+    return ((round(box.get_width(), 6), round(box.get_height(), 6)),
+            [round(p.get_height(), 6) for p in sec.patches if isinstance(p, Rectangle)])
+
+
+def _redrawn(pump, prev, n: int) -> None:  # noqa: ANN001
+    """150 ms 모아 다시 그리기가 n번째 뒤로 한 번 더 돌 때까지."""
+    assert pump(lambda: prev.draw_count > n and not prev._timer.isActive(), 5)    # noqa: SLF001
+
+
+def _type_spin(pump, spin, text: str) -> None:  # noqa: ANN001
+    """실제 키 입력: 스핀 글 전체 선택(Ctrl+A) → 숫자 → Return."""
+    le = spin.lineEdit()
+    spin.setFocus()
+    QTest.keyClick(le, Qt.Key_A, Qt.ControlModifier)
+    QTest.keyClicks(le, text)
+    QTest.keyClick(le, Qt.Key_Return)
+    _settle(pump)
+
+
+def test_single_block_preview_follows_typed_edits(make_window, project, pump):
+    """1블록: 오른쪽 미리보기·배치 검사 카드가 보이고, 길이·폭·두께·층 이름 키 입력을 따라 다시 그린다.
+    블록 사이 검사는 '해당 없음'(통과), 층 검사는 실제로 본다. 1블록 폼·[PKG 저장] 동작은 그대로."""
+    app = project.app()
+    win, mp, ed = _model(make_window, app)
+    win.resize(1280, 720)
+    prev = mp.pkg_preview
+    _redrawn(pump, prev, 0)
+    assert prev.isVisible() and prev.check_card.isVisible() and not ed.block_mode
+    assert prev.title.text() == "PKG 미리보기" and prev.status.text() == "· pkg_a · 저장됨"
+    assert prev.hint.text().startswith("1블록 = PKG 외곽")
+    (L, W), layers = _drawn(prev)
+    assert (L, W) == (ed.length_spin.value(), ed.width_spin.value())
+    assert layers == [la.thickness_mm for la in ed.layers()]
+    assert prev.chips() == [("✓ 블록 엣지 ⊂ 놓이는 블록 윗면 · 해당 없음", True),
+                            ("✓ 블록 크기 ≤ 놓이는 블록 · 해당 없음", True), ("✓ 같은 윗면 겹침 없음 · 해당 없음", True),
+                            ("✓ 층 이름 유일", True), ("✓ 같은 재료 키 = 같은 재료 모델", True)]
+    assert [lab.property("badge") for lab in prev.chip_labels] == ["neutral"] * 3 + ["success"] * 2
+    legend = [t.get_text() for t in prev.fig.axes[0].get_legend().get_texts()]
+    assert not any("TIED" in t for t in legend)                          # 1블록은 블록 사이 TIED 없음
+    # 길이: 키 입력 + Return
+    n = prev.draw_count
+    _type_spin(pump, ed.length_spin, "12")
+    _redrawn(pump, prev, n)
+    assert _drawn(prev)[0] == (12.0, W) and prev.status.text() == "· pkg_a · 저장 안 됨"
+    # 폭: ↑ 화살표(한 칸 = 1 mm)
+    n = prev.draw_count
+    ed.width_spin.setFocus()
+    QTest.keyClick(ed.width_spin, Qt.Key_Up)
+    _redrawn(pump, prev, n)
+    assert _drawn(prev)[0] == (12.0, W + 1.0)
+    # 두께: 층 표 칸 키 입력
+    n = prev.draw_count
+    _type(pump, ed.table, 0, 2, "0.45")
+    _redrawn(pump, prev, n)
+    assert _drawn(prev)[1] == [0.45] + layers[1:]
+    # 3D 탭도 지금 값으로(보일 때만 다시 그림)
+    n3 = prev.draw3d_count
+    prev.tabs.setCurrentIndex(1)
+    assert pump(lambda: prev.draw3d_count > n3, 3)
+    prev.tabs.setCurrentIndex(0)
+    # 층 이름 중복: 칩만 ✕·제목 '오류'(1블록 폼·저장 버튼·빨간 칸은 그대로)
+    names = [la.name for la in ed.layers()]
+    _type(pump, ed.table, 1, 1, names[0])
+    _settle(pump)
+    assert dict(prev.chips())["✕ 층 이름 유일"] is False and prev.status.text().endswith("오류 — 저장 불가")
+    assert ed.issues == () and mp.pkg_save_btn.isEnabled() and not _red(ed.table.item(1, 1))
+    _type(pump, ed.table, 1, 1, names[1])
+    _settle(pump)
+    assert dict(prev.chips())["✓ 층 이름 유일"] is True and prev.status.text() == "· pkg_a · 저장 안 됨"
+    assert mp.save_package(), mp.pkg_message.text()
+    _settle(pump)
+    assert prev.isVisible() and prev.status.text() == "· pkg_a · 저장됨"
+    saved = app.project_service.load().package("pkg_a")
+    assert (saved.length_mm, saved.width_mm, saved.layers[0].thickness_mm) == (12.0, W + 1.0, 0.45)
+
+
+class _HideCounter(QObject):
+    def __init__(self) -> None:
+        super().__init__()
+        self.hides = 0
+
+    def eventFilter(self, _obj, event) -> bool:  # noqa: ANN001, N802 (Qt 이름)
+        if event.type() == QEvent.Hide:
+            self.hides += 1
+        return False
+
+
+def test_preview_stays_through_block_count_switch_1280x720(make_window, project, pump):
+    """복합재 수 1 ↔ 2(키 ↑·↓): 미리보기가 한 번도 숨지 않고 나눔 비율(왼쪽 60 %)도 그대로. 1블록 화면도 1280×720에
+    가로 스크롤 없이. 가져오기 화면(.k)은 지금처럼 미리보기 없음."""
+    app = project.app()
+    path = app.project_root / "project.json"
+    before = path.read_bytes()
+    win, mp, ed = _model(make_window, app)
+    win.resize(1280, 720)
+    _settle(pump)
+    prev = mp.pkg_preview
+    assert prev.isVisible() and not ed.block_mode
+    assert win.minimumSizeHint().width() <= 1280 and win.minimumSizeHint().height() <= 720
+    page = mp.sub_tabs.widget(mp.pkg_tab_index)
+    assert page.minimumSizeHint().width() <= 1280 - 40                   # 가로 스크롤 없이 폼·미리보기
+    sizes = mp.pkg_split.sizes()
+    assert abs(sizes[0] / sum(sizes) - 0.6) < 0.02, sizes
+    counter = _HideCounter()
+    prev.installEventFilter(counter)
+    ed.blocks_spin.setFocus()
+    QTest.keyClick(ed.blocks_spin, Qt.Key_Up)
+    _settle(pump)
+    assert ed.block_mode and prev.isVisible() and mp.pkg_split.sizes() == sizes
+    assert prev.hint.text().startswith("회색 화살표") and len(prev.pkg.blocks) == 2
+    n = prev.draw_count
+    QTest.keyClick(ed.blocks_spin, Qt.Key_Down)
+    _redrawn(pump, prev, n)
+    assert not ed.block_mode and prev.isVisible() and mp.pkg_split.sizes() == sizes
+    assert counter.hides == 0
+    assert prev.pkg.blocks == () and prev.chips()[0] == ("✓ 블록 엣지 ⊂ 놓이는 블록 윗면 · 해당 없음", True)
+    assert _drawn(prev)[0] == (ed.length_spin.value(), ed.width_spin.value())     # 다시 PKG 외곽 한 블록
+    prev.removeEventFilter(counter)
+    assert mp.save_package(), mp.pkg_message.text()                      # 1 → 2 → 1 뒤 저장도 바이트 불변
+    assert path.read_bytes() == before
+    mp.kind_combo.setCurrentIndex(mp.kind_combo.findData("imported"))      # 가져오기 화면: 그대로(미리보기 없음)
+    _settle(pump)
+    assert not prev.isVisibleTo(mp)
+    mp.kind_combo.setCurrentIndex(mp.kind_combo.findData("layered"))
+    _settle(pump)
+    assert prev.isVisibleTo(mp)
+
+
+def test_single_block_rects_and_chips():
+    one = PackageSpec("p", 12.0, 8.0, (Layer("a", 0.3, "sub"), Layer("b", 0.2, "emc")))
+    (r,) = block_rects(one)
+    assert (r.x0, r.x1, r.y0, r.y1) == (-6.0, 6.0, -4.0, 4.0) and r.ok and r.on_block == -1 and r.allow is None
+    assert r.layers == (("a", "sub", 0.0, 0.3), ("b", "emc", 0.3, 0.5))
+    chips = chip_states(one, validate_package(one))
+    assert [c.label for c in chips] == ["블록 엣지 ⊂ 놓이는 블록 윗면", "블록 크기 ≤ 놓이는 블록", "같은 윗면 겹침 없음",
+                                        "층 이름 유일", "같은 재료 키 = 같은 재료 모델"]
+    assert [c.na for c in chips] == [True, True, True, False, False] and all(c.ok for c in chips)
+    dup = replace(one, layers=(one.layers[0], replace(one.layers[1], name="a")))
+    assert not {c.label: c for c in chip_states(dup, validate_package(dup))}["층 이름 유일"].ok
+    mode = Issue(ErrorCode.INVALID_INPUT, "package.layers[1].material_model", "아무 글")
+    assert not {c.label: c for c in chip_states(one, (mode,))}["같은 재료 키 = 같은 재료 모델"].ok
 
 
 # ================================================================ 12. 1280×720, 순수 함수

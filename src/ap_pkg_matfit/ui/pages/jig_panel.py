@@ -1,9 +1,10 @@
-"""공용 지그 시험 패널(`JigTestPanel`): `TestKind.input_panel == "jig"`인 시험 탭(3점굽힘, 새 인장·압축 등)이
-2단계 공통 틀(`TestPanelFrame`)을 그대로 쓴다. 설명서(TestKind)만 등록하면 이 패널이 따라온다(model_page 수정 없음).
+"""공용 지그 시험 패널(`JigTestPanel`): `TestKind.input_panel == "jig"`인 시험 탭 중 시험 레시피 연결이 조합 API를
+갖지 않는 것(새 인장·압축 등)이 2단계 공통 틀(`TestPanelFrame`)을 그대로 쓴다. 조합 API가 있는 연결(굽힘)은
+`method_panel.MethodTestPanel`(시험 레시피·PKG 분리 화면, 단계 18 E)을 쓴다 — 고르는 곳은 `method_panel.jig_test_panel`.
+이 파일의 단면 그림(`draw_section`)·검사 이름(`CHECK_LABELS`)·고칠 칸(`FIXES`)은 두 패널이 같이 쓴다.
 
-칸(채울 것이 있는 것만): 위치 조건(굽힘선·스팬 이동을 쓰는 시험, `TestKind.placement`) → 지그·치수
-(`TestKind.jig_fields`, `JigEditor`) → 케이스별 하중(`CaseLoadTable` + [하중 저장]) → 확정 목록
-(`RecipeConfirmPanel`, 연결 종류 = `TestKind.recipe_link`). 3D 옆 보조 보기 = 단면(xz). 굽힘 지그(3점·4점)면
+칸(채울 것이 있는 것만): 지그·치수(`TestKind.jig_fields`, `JigEditor`) → 케이스별 하중(`CaseLoadTable` + [하중 저장]) →
+확정 목록(`RecipeConfirmPanel`, 연결 종류 = `TestKind.recipe_link`). 3D 옆 보조 보기 = 단면(xz). 굽힘 지그(3점·4점)면
 위치 조건·지그·치수 탭 아래에 변수 도식(`BendDiagram`, 공통 틀 `set_diagram`: 칸을 누르면 그 변수를 빨간 치수선으로).
 [미리보기] = PKG·지그·하중을 자동 저장 → model_only 실행(미리보기 대상·진행 로그는 버튼 아래 접힘) → 메쉬·검사.
 [시험 레시피 확정] = 미리보기가 최신·통과면 바로, 아니면 미리보기부터 돌리고 통과하면 확정.
@@ -24,7 +25,7 @@ from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui.bend_diagram import BendDiagram
 from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
-from ap_pkg_matfit.ui.pages.bend_conditions import CELL_KEYS, BendConditionTable, has_placement
+from ap_pkg_matfit.ui.pages.bend_conditions import CELL_KEYS
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor
 from ap_pkg_matfit.ui.pages.recipe_confirm import RecipeConfirmPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
@@ -290,16 +291,8 @@ class JigTestPanel(TestPanelFrame):
 
         # ---------------------------------------------------------- 칸: 위치 조건·지그·치수·케이스별 하중·확정 목록
         self.jig_editor = JigEditor(owns=self._owns, defaults=getattr(app.project_service, "jig_defaults", None))
-        self.conditions: BendConditionTable | None = None
-        if any(k.placement for k in ctx.kinds):
-            self.conditions = BendConditionTable(app.project_service,
-                                                 keep=lambda c: self._owns(c.test_id) and has_placement(c))
-            self.conditions.changed.connect(self._conditions_changed)
-            cond_tab = QWidget()
-            ctl = QVBoxLayout(cond_tab)
-            ctl.setContentsMargins(0, 8, 0, 0)
-            ctl.addWidget(self.conditions, 1)
-            self.add_tab("conditions", cond_tab)
+        # 위치 조건(굽힘)은 시험 레시피(방법) 조건이라 방법 화면(`method_panel.MethodTestPanel`)에만 있다
+        self.conditions: Any = None
         if self.jig_editor.groups:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)

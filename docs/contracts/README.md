@@ -23,6 +23,7 @@
 | 17 B | [stage17-continue.md](stage17-continue.md) | 추가 탐색: 끝난 실행의 최선점 중심 새 범위(가장자리 이동·안쪽 좁힘·한계 막힘), 앞 Stage 결과·Lock 가져옴, c0001 이전 평가 재사용, 모니터 [추가 탐색…] |
 | 18 | [stage18-material-cards.md](stage18-material-cards.md) | 재료카드 라이브러리(전역): .k 분해 가져오기·값/원본 카드 판정, PKG 재료 적용(키 값 교체), 원본 카드 덱(MID·곡선 ID 바꿈), CLI |
 | 18 B | [stage18-recipe-combos.md](stage18-recipe-combos.md) | 시험 레시피(방법)·PKG 분리, N:M 조합 확정·상태·자동 연결(D1), 마찰(D2), v1→v2 변환(D3) |
+| 18 E | [stage18e-recipe-split-ui.md](stage18e-recipe-split-ui.md) | 분리 화면(E): PKG 고르기·복사(E0), 방법 줄·적용 PKG·조합 현황 탭, 조건·PKG 하중 표, 3단계 조합 상태·4단계 PKG 거름 |
 | 19 | [stage19-virtual-verify.md](stage19-virtual-verify.md) | 가상검증 백엔드(V1): 설계안(PKG + 재료 키별 카드 바꿔 끼우기) × 케이스, 확정 조합 칸만 실행·제외 사유, 실행 모드 verify(같은 RunService·분리 worker·실패 칸만 재개), 결과 파일·조회 API |
 | 20 | [stage20-agent-tools.md](stage20-agent-tools.md) | 에이전트 도구(MCP): 도구 계층·등급·봉투·감사 로그, 결과 요약(digest·플래그), `matfit tools` CLI(A1), 쓰기 도구·정책(A2), `matfit mcp` 서버·하위 호환(A3) |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |

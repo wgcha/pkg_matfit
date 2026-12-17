@@ -254,7 +254,7 @@ def test_value_card_apply_fills_values_sets_mode_then_save(make_window, project,
     assert ed.table.cellWidget(emc_layer, 4).toolTip() == CARD_MODE_TIP
     # 표만 바뀐다(PKG 미저장)
     assert ps.load().material_cards == () and mp.unsaved and mt.dirty
-    assert mp.bend.steps.states[0] == REDO and "미저장" in mp.bend.steps.text()
+    assert mp._pkg_step()[:2] == (REDO, "미저장")                         # noqa: SLF001 - 시험 탭 단계 표시줄의 PKG 상태
     # 사용자 지정 범위는 남는다(계약 §3): 카드 값이 그 범위 밖이면 저장하지 않고 이유 문구(연결도 저장 안 함)
     assert not mp.save_package()
     assert "탐색 범위" in mp.pkg_message.text() and ps.load().material_cards == ()
@@ -267,7 +267,7 @@ def test_value_card_apply_fills_values_sets_mode_then_save(make_window, project,
     assert (lk.card_id, lk.kind, lk.mode, lk.edited) == (card.card_id, "value", "plastic_erosion", False)
     assert {k: v for k, v in m.baseline.values if k.startswith("emc.")} == {f"emc.{k}": v for k, v in vals.items()}
     assert next(la for la in m.packages[0].layers if la.material == "emc").material_model == "plastic_erosion"
-    assert not mp.unsaved and mp.bend.steps.states[0] == DONE
+    assert not mp.unsaved and mp._pkg_step()[0] == DONE                 # noqa: SLF001
     assert mt.card_text("emc") == "eroding_c · 값"                       # 다시 읽어도 연결이 보인다
 
 
@@ -495,6 +495,34 @@ def test_released_pending_card_restores_layer_modes(make_window, project, tmp_pa
     assert mp.save_package(), mp.pkg_message.text()
     mp.apply_card("emc", None)
     assert set(ed.material_modes("emc")) == {"plastic_erosion"} and mt.link_changes() == {"emc": None}
+
+
+def test_pkg_switch_discards_pending_card_modes(make_window, project, tmp_path):
+    """E0 PKG 고르기 × 재료카드: 저장 전 카드를 [적용]한 PKG를 버리고 다른 PKG로 바꾸면, 그 PKG에서 카드를 적용했다 풀 때
+    앞 PKG 층 모드가 아니라 이 PKG 층 모드로 돌아간다."""
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([])
+    pkg_a = ps.load().packages[0]
+    ps.update_package(dataclasses.replace(pkg_a, package_id="pkg_b", layers=tuple(
+        dataclasses.replace(la, material_model="elastic") if la.material == "emc" else la for la in pkg_a.layers)))
+    (c,) = app.material_cards.commit(_src(tmp_path, ERODING_C, "c.k"))
+    _win, mp, mt = _model(make_window, app)
+    ed = mp.package_editor
+    assert ed.package_id == pkg_a.package_id and set(ed.material_modes("emc")) != {"elastic"}
+    mp.apply_card("emc", CardInfo.from_entry(c))                          # pkg_a: 저장 전 적용
+    assert mp.unsaved_package()
+    mp.confirm_switch = lambda _p: "discard"
+    mp.pkg_combo.setFocus()
+    QTest.keyClick(mp.pkg_combo, Qt.Key_Down)                             # pkg_b로(편집 버림)
+    assert ed.package_id == "pkg_b" and not mp.unsaved_package() and mt.link_changes() == {}
+    m_b = ed.material_modes("emc")
+    assert set(m_b) == {"elastic"} and mt.card_text("emc") == "직접 입력"
+    mp.apply_card("emc", CardInfo.from_entry(c))
+    assert set(ed.material_modes("emc")) == {"plastic_erosion"}
+    mp.apply_card("emc", None)                                            # 풀면 pkg_b의 층 모드로
+    assert ed.material_modes("emc") == m_b and mt.link_changes() == {}
+    assert ps.load().package(pkg_a.package_id) == pkg_a                   # 버린 편집은 저장되지 않았다
 
 
 def test_restore_material_modes_per_layer(qapp):

@@ -126,14 +126,17 @@ def test_chit_panel_previews_imported_package(qapp, chit_app, pkg_file, pump):
     try:
         p.show_tab("jig")
         p.select_rig(STANDIN_ID, show=False)
-        p.reload_packages()
-        p.package_combo.setCurrentIndex(p.package_combo.findData("pkg_imp_a"))
         p.set_load("compression", "rear")
-        assert p.new_draft("t_imp")
-        assert chit_app.rig_recipes.draft("t_imp").package_id == "pkg_imp_a"
+        p.new_id_edit.setText("t_imp")
+        assert p.new_method() == "t_imp", p.message.text()
+        assert "pkg_imp_a" in chit_app.rig_recipes.method("t_imp").applies_to     # 새 방법 = 가져온 PKG도 적용
+        p.show_tab("applies")
         assert p.generate()
         assert pump(lambda: not p.busy, 120)
         pump(lambda: False, 0.05)
+        p.applies.select_package("pkg_imp_a")
+        p.show_package("pkg_imp_a")
+        assert "t_imp--pkg_imp_a" in p.view_title.text()
         assert len(p.viewer.canvas.faces) and p.viewer.canvas.background.any()
         ct = p.check_table
         names = {ct.item(r, 0).text() for r in range(ct.rowCount())}

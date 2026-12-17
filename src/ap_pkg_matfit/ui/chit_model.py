@@ -1,8 +1,8 @@
-"""CHIT 시험기 패널의 화면 값 변환(Qt 비의존): 초안 ↔ 폼 값, 즉시 검사, 파트 표 행, 3D 면 배열, 기본 시점.
+"""CHIT 시험기 패널의 화면 값 변환(Qt 비의존): 시험 레시피(방법) ↔ 폼 값, 즉시 검사, 파트 표 행, 3D 면 배열, 기본 시점.
 
 폼 값은 평평한 dict(`"supports.thickness_mm"` 같은 키)다. 표시 정밀도로 반올림돼 되돌아온 값은 원래 값을
 유지한다(`apply_values`) — 아무것도 안 바꾼 초안은 해시가 그대로여야 하기 때문이다. 최종 검사는 서비스
-(`RigRecipeService.save_draft`·`generate`)가 한다.
+(`RecipeLinkService.save_method`·`RigRecipeService.generate_combo`)가 한다.
 """
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.domain.chit_spec import (ChitMeshSpec, ChitSpec, ElasticSpec, PcbSpec, PlacementSpec, PlateSpec,
                                             RigRecipeDraft, SupportSpec, TipSpec)
 from ap_pkg_matfit.domain.friction import normalize_friction
@@ -487,21 +486,10 @@ def check_summary(quality: Any) -> str:
     return quality_text(quality.n_nodes, quality.n_elements, quality.min_scaled_jacobian, quality.max_aspect_ratio)
 
 
-def chit_cases(cases: Sequence[Any]) -> list[Any]:
-    """시험기(CHIT) 레시피 연결 시험(TestKind.recipe_link == "rig")의 케이스."""
-    link = RECIPE_LINKS.require(RIG_LINK_KIND)
-    return [c for c in cases if link.handles(c)]
-
-
-def unlinked_chit_cases(cases: Sequence[Any]) -> list[str]:
-    link = RECIPE_LINKS.require(RIG_LINK_KIND)
-    return [c.case_id for c in chit_cases(cases) if link.linked(c) is None]
-
-
 __all__ = ["field_label", "FRICTION_FIELDS", "FRICTION_KEYS", "TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
            "CHECK_LABELS", "to_values", "apply_values", "same_values", "check_values", "part_rows", "bbox_text",
            "recipe_label", "safe_rig_id", "scene_arrays", "mesh_arrays", "default_view", "impact_direction",
-           "check_summary", "chit_cases", "unlinked_chit_cases", "explode_offsets", "rear_view", "RIG_LINK_KIND"]
+           "check_summary", "explode_offsets", "rear_view", "RIG_LINK_KIND"]
 
 
 # ---------------------------------------------------------------- 소형충격 타점 조건

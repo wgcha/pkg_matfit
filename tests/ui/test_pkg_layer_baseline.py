@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
-from tests.fixtures.chit_project import make_chit_project
+from tests.fixtures.chit_project import confirm_chit_method, make_chit_project
 
 
 def _page(make_window, tmp_path):  # noqa: ANN001
@@ -28,7 +28,9 @@ def test_move_layer_swaps_rows_and_keeps_model(make_window, tmp_path) -> None:  
 
 
 def test_layer_order_change_needs_reconfirm(make_window, tmp_path) -> None:  # noqa: ANN001
-    app, page = _page(make_window, tmp_path)
+    app = make_chit_project(tmp_path / "c", datasets=False).app()
+    assert confirm_chit_method(app) == ("pop_rear--pkg_pop",)            # CHIT 방법 × pkg_pop 확정
+    page = make_window(app).pages["model"]
     ed = page.package_editor
     ps = app.project_service
     pkg0 = ps.load().packages[0]
@@ -39,7 +41,7 @@ def test_layer_order_change_needs_reconfirm(make_window, tmp_path) -> None:  # n
     assert [la.name for la in pkg1.layers][:2] == [la.name for la in pkg0.layers][1::-1]
     assert package_geometry_hash(pkg1) != package_geometry_hash(pkg0)
     assert "다시" in page.pkg_message.text()             # 확정본과 형상이 달라짐 → 재확정 안내
-    assert page.chit.refresh_pkg_state()
+    assert page.chit.matrix.cell("pop_rear", "pkg_pop").state == "재확정 필요"
 
 
 def test_hardening_coefficients_saved_as_baseline(make_window, tmp_path) -> None:  # noqa: ANN001

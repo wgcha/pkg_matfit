@@ -61,7 +61,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from PySide6.QtWidgets import QApplication
 
-    from ap_pkg_matfit.ui.main_window import MainWindow
+    from ap_pkg_matfit.ui.main_window import MainWindow, wait_deferred_windows
 
     from ap_pkg_matfit.ui.theme import apply_theme
     from ap_pkg_matfit.ui.app_icon import app_icon, set_windows_app_id
@@ -103,6 +103,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     open_project(startup_project(args.project, JsonUserSettings(default_settings_path()), Path.cwd()))
     code = qapp.exec()
+    # 마지막 창을 닫아 루프가 끝났어도 닫은 창의 배경 작업(시험 레시피 확정 등)을 기다려 결과 처리(케이스 연결)까지 마친다
+    wait_deferred_windows()
     if state.get("worker"):
         state["worker"].stop()  # type: ignore[attr-defined]
     return int(code)
