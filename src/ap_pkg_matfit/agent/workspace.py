@@ -58,6 +58,10 @@ class ProgramHost(Protocol):
     def pinned_projects(self) -> tuple[str, ...]:
         ...
 
+    def settings_problem(self) -> str | None:
+        """사용자 설정을 못 읽었으면 사유(그때 목록은 빈 것), 아니면 None. 선택 — 없는 호스트는 None으로 본다."""
+        ...
+
     def peek_project(self, path: str) -> ProjectPeek:
         ...
 

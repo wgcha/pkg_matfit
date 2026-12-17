@@ -26,6 +26,7 @@ GEMINI_CLIENT_NAME = "gemini-cli"
 GEMINI_SHELL_WRITE_TOOLS = ("run_shell_command", "write_file", "replace")
 GEMINI_TIMEOUT_MS = 600_000
 SERVER_DESCRIPTION = "pkg_matfit 재료 피팅 도구"
+RECORD_NAME_LISTS = ("excluded_builtin", "created")     # 기록에서 해제에 쓰는 목록(문자열 목록이어야 한다)
 
 
 def server_args(project: str | None, mode: Mode | str, client_name: str | None = None,
@@ -70,6 +71,25 @@ def parse_settings(text: str | None, where: str = GEMINI_SETTINGS_REL) -> dict[s
     return data
 
 
+def record_problem(record: object) -> str | None:
+    """연결 기록(사용자 설정 폴더 v2 항목·예전 프로젝트 기록) 모양 검사: JSON 객체이고 `excluded_builtin`·`created`가
+    (있으면) 문자열 목록이어야 한다. 아니면 사유 — 호출하는 쪽은 그 기록을 못 읽는 기록으로 본다(해제가 엉뚱한 것을
+    지우거나 형식 오류로 멈추지 않게). 맞으면 None."""
+    if not isinstance(record, Mapping):
+        return "기록이 JSON 객체가 아니다"
+    for key in RECORD_NAME_LISTS:
+        v = record.get(key)
+        if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            return f"기록의 {key}가 문자열 목록이 아니다"
+    return None
+
+
+def _names(record: Mapping[str, Any] | None, key: str) -> tuple[str, ...]:
+    """기록의 이름 목록(문자열 목록이 아니면 빈 것 — 모양 검사는 `record_problem`, 여기서는 멈추지 않게만)."""
+    v = (record or {}).get(key)
+    return tuple(x for x in v if isinstance(x, str)) if isinstance(v, (list, tuple)) else ()
+
+
 def manual_snippet(entry: Mapping[str, Any], exclude: Sequence[str]) -> str:
     """설정 파일을 자동으로 고칠 수 없을 때 사람이 넣을 조각(JSON)."""
     snippet: dict[str, Any] = {"mcpServers": {SERVER_KEY: dict(entry)}}
@@ -103,14 +123,14 @@ def merge_gemini(settings: Mapping[str, Any], entry: Mapping[str, Any], *, allow
     없으면(`--allow-shell`) 그것만 뺀다. 사용자가 원래 넣어 둔 이름은 건드리지 않고 관리 목록에도 넣지 않는다."""
     before = copy.deepcopy(dict(settings))
     out = copy.deepcopy(dict(settings))
-    prev_created = tuple(str(x) for x in (record or {}).get("created", ()) or ())
+    prev_created = _names(record, "created")
     created: list[str] = []
     servers = _obj(out, "mcpServers", "mcpServers")
     if servers is None:
         servers = out["mcpServers"] = {}
         created.append("mcpServers")
     servers[SERVER_KEY] = copy.deepcopy(dict(entry))
-    ours = [str(x) for x in (record or {}).get("excluded_builtin", ()) or ()]
+    ours = list(_names(record, "excluded_builtin"))
     want = () if allow_shell else GEMINI_SHELL_WRITE_TOOLS
     tools = _obj(out, "tools", "tools")
     exclude = None if tools is None else tools.get("exclude")
@@ -150,14 +170,13 @@ def unmerge_gemini(settings: Mapping[str, Any], record: Mapping[str, Any] | None
     지운다. 기록이 없으면 `mcpServers.matfit`만 지운다."""
     out = copy.deepcopy(dict(settings))
     before = copy.deepcopy(out)
-    rec = record or {}
-    created = {str(x) for x in rec.get("created", ()) or ()}
+    created = set(_names(record, "created"))
     servers = out.get("mcpServers")
     if isinstance(servers, dict) and SERVER_KEY in servers:
         del servers[SERVER_KEY]
         if not servers and "mcpServers" in created:
             del out["mcpServers"]
-    ours = {str(x) for x in rec.get("excluded_builtin", ()) or ()}
+    ours = set(_names(record, "excluded_builtin"))
     tools = out.get("tools")
     if ours and isinstance(tools, dict) and isinstance(tools.get("exclude"), list):
         tools["exclude"] = [n for n in tools["exclude"] if n not in ours]

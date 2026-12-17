@@ -45,7 +45,9 @@ from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.files.tree_copier import LocalTreeCopier, _ReadOnlyFiles
 from ap_pkg_matfit.infrastructure.files.recipe_io import (YamlJsonRecipeReader, join_case_refs, prune_case_refs,
                                                          retarget_profile_refs)
-from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
+from ap_pkg_matfit.infrastructure.files.user_settings import (
+    JsonUserSettings, ReadOnlyUserSettings, default_settings_path,
+)
 from ap_pkg_matfit.infrastructure.material_sources.local_library import LocalMaterialLibrary
 from ap_pkg_matfit.infrastructure.material_sources.matnexus import OfflineMatNexusClient
 from ap_pkg_matfit.infrastructure.reporting.archive import ZipArchiver
@@ -271,8 +273,15 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
 
 
 def build_user_settings() -> UserSettings:
-    """프로젝트 없이 사용자별 설정(최근 프로젝트 등)만 연다(`matfit agent connect`의 예전 연결 정리 대상 목록)."""
+    """프로젝트 없이 사용자별 설정(최근 프로젝트 등)을 연다(GUI와 같은 규칙: 깨진 파일은 `.bad`로 바꾼다). 읽기만 할
+    곳(에이전트·`matfit agent connect`)은 `build_user_settings_reader`."""
     return JsonUserSettings(default_settings_path())
+
+
+def build_user_settings_reader() -> ReadOnlyUserSettings:
+    """프로젝트 없이 사용자별 설정의 최근·고정 프로젝트 목록을 읽기만 한다(`matfit agent connect`의 예전 연결 정리 대상
+    목록, 단계 20 §10.5). 못 읽는 파일은 빈 목록 + `problem()` — 이름을 바꾸거나 쓰지 않는다(GUI 동작은 그대로)."""
+    return ReadOnlyUserSettings(default_settings_path())
 
 
 def user_settings_dir() -> Path:
@@ -283,14 +292,15 @@ def user_settings_dir() -> Path:
 
 class AgentProgram:
     """에이전트 작업 공간의 프로그램 단위 기능(단계 20 §10.4, `agent.workspace.ProgramHost` 구현): 프로젝트 열기,
-    GUI 최근 프로젝트 목록(사용자 설정, 읽기만), project.json 요약, 프로젝트 없이 부른 도구의 감사 기록기(사용자 설정
-    폴더 기준 `agent/audit.jsonl`)·시계, 프로그램 레지스트리(registry_list). 만들 때 파일을 쓰지 않는다."""
+    GUI 최근 프로젝트 목록(사용자 설정, 읽기 전용 — 깨진 파일도 이름을 바꾸지 않음), project.json 요약, 프로젝트 없이
+    부른 도구의 감사 기록기(사용자 설정 폴더 기준 `agent/audit.jsonl`)·시계, 프로그램 레지스트리(registry_list). 만들
+    때 파일을 쓰지 않는다."""
 
     def __init__(self, profile: str | None = None, overrides: AppOverrides | None = None,
                  settings_path: Path | None = None) -> None:
         path = Path(settings_path) if settings_path is not None else default_settings_path()
         self.settings_dir = path.parent
-        self._settings = JsonUserSettings(path)
+        self._settings = ReadOnlyUserSettings(path)
         self._profile = profile
         self._overrides = overrides
         self.clock: Clock = (overrides.clock if overrides is not None and overrides.clock is not None
@@ -309,6 +319,10 @@ class AgentProgram:
 
     def pinned_projects(self) -> tuple[str, ...]:
         return self._settings.pinned_projects()
+
+    def settings_problem(self) -> str | None:
+        """사용자 설정 파일을 못 읽으면 사유(그때 목록은 빈 것), 아니면 None."""
+        return self._settings.problem()
 
     def peek_project(self, path: str) -> ProjectPeek:
         p = Path(path)

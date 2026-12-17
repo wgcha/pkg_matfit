@@ -18,8 +18,8 @@ import pytest
 
 from ap_pkg_matfit import agent_connect as AC
 from ap_pkg_matfit.agent.client_config import (
-    GEMINI_RECORD_REL, GEMINI_SHELL_WRITE_TOOLS, SERVER_KEY, merge_gemini, parse_settings, server_args, server_entry,
-    unmerge_gemini,
+    GEMINI_RECORD_REL, GEMINI_SHELL_WRITE_TOOLS, SERVER_KEY, merge_gemini, parse_settings, record_problem, server_args,
+    server_entry, unmerge_gemini,
 )
 from ap_pkg_matfit.cli import main
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -368,6 +368,80 @@ def test_disconnect_legacy_project_helper(tmp_path):
     assert SERVER_KEY not in _read(proj)["mcpServers"] and not (proj / GEMINI_RECORD_REL).exists()
 
 
+BAD_RECORD_FIELDS = [{"excluded_builtin": 5}, {"created": [{"a": 1}]}, {"excluded_builtin": [{"x": 1}]},
+                     {"created": "tools"}, {"excluded_builtin": None, "created": 3}]
+
+
+@pytest.mark.parametrize("bad", BAD_RECORD_FIELDS)
+def test_connect_survives_legacy_record_with_wrong_field_types(tmp_path, rec_dir, bad):
+    """모양이 틀린 예전 기록(목록이어야 할 칸이 숫자·문자열·사전 목록)은 못 읽는 기록으로 보고 그대로 둔다
+    (`legacy_failed`, 사유에 칸 이름). 연결과 다른 프로젝트 정리는 계속되고, 다음 연결도 같은 결과로 성공한다."""
+    ws = tmp_path / "install"
+    ws.mkdir()
+    good = _legacy_project(tmp_path / "정상 A")
+    broken = _legacy_project(tmp_path / "모양 틀림 B")
+    rec = json.loads((broken / GEMINI_RECORD_REL).read_text(encoding="utf-8"))
+    (broken / GEMINI_RECORD_REL).write_text(json.dumps({**rec, **bad}), encoding="utf-8")
+    before = _snapshot(broken)
+    d = _connect(ws, rec_dir, legacy_projects=[str(broken), str(good)])
+    assert d["legacy_cleaned"] == [str(good)] and SERVER_KEY in _read(ws)["mcpServers"]
+    (failed,) = d["legacy_failed"]
+    field = next(k for k, v in bad.items() if v is not None)
+    assert failed["path"] == str(broken) and field in failed["reason"] and "그대로 두었다" in failed["reason"]
+    assert _snapshot(broken) == before
+    again = _connect(ws, rec_dir, now=T2, legacy_projects=[str(broken)])
+    assert again["changed"] is False and [f["path"] for f in again["legacy_failed"]] == [str(broken)]
+    assert _snapshot(broken) == before
+
+
+def test_unexpected_error_in_one_legacy_project_does_not_stop_connect(tmp_path, rec_dir, monkeypatch):
+    ws = tmp_path / "install"
+    ws.mkdir()
+    a, b = _legacy_project(tmp_path / "A"), _legacy_project(tmp_path / "B")
+    real = AC.disconnect_legacy_project
+
+    def flaky(root, **kw):
+        if Path(root) == a:
+            raise RuntimeError("뜻밖의 오류")
+        return real(root, **kw)
+
+    monkeypatch.setattr(AC, "disconnect_legacy_project", flaky)
+    d = _connect(ws, rec_dir, legacy_projects=[str(a), str(b)])
+    assert d["legacy_cleaned"] == [str(b)]
+    assert d["legacy_failed"] == [{"path": str(a), "reason": "RuntimeError: 뜻밖의 오류"}]
+    assert SERVER_KEY in _read(ws)["mcpServers"] and SERVER_KEY in _read(a)["mcpServers"]
+
+
+@pytest.mark.parametrize("bad", BAD_RECORD_FIELDS)
+def test_user_record_with_wrong_field_types_is_treated_as_unreadable(tmp_path, rec_dir, bad):
+    """사용자 설정 폴더 기록(v2)의 항목도 같은 모양 검사: 틀리면 없는 것으로 보고 연결·`--keep-mode`·해제가 형식
+    오류로 멈추지 않는다(다시 연결하면 맞는 모양으로 다시 쓴다)."""
+    ws = tmp_path / "install"
+    ws.mkdir()
+    _connect(ws, rec_dir)
+    (key, rec), = _records(rec_dir).items()
+    AC.record_path(rec_dir).write_text(json.dumps({"v": 2, "workspaces": {key: {**rec, **bad}}}), encoding="utf-8")
+    assert AC.read_record(rec_dir, ws) is None and AC.recorded_mode(rec_dir, ws) == (None, None)
+    d = _connect(ws, rec_dir, now=T2)
+    fixed = _records(rec_dir)[key]
+    assert record_problem(fixed) is None and fixed["excluded_builtin"] == d["excluded_builtin"]
+    AC.record_path(rec_dir).write_text(json.dumps({"v": 2, "workspaces": {key: {**rec, **bad}}}), encoding="utf-8")
+    out = AC.disconnect_gemini(ws, record_dir=rec_dir, now=T2)
+    assert out["removed_server"] and out["had_record"] is False and SERVER_KEY not in _read(ws).get("mcpServers", {})
+
+
+def test_record_shape_check_and_tolerant_pure_rules():
+    assert record_problem({"excluded_builtin": ["replace"], "created": []}) is None
+    assert record_problem({"mode": "bogus"}) is None                           # 모드 값은 recorded_mode가 거른다
+    assert record_problem([]) and "excluded_builtin" in record_problem({"excluded_builtin": 5})
+    settings = {"mcpServers": {SERVER_KEY: {}, "other": {}}, "tools": {"exclude": ["replace"]}}
+    for bad in BAD_RECORD_FIELDS:                                              # 순수 규칙은 모양이 틀려도 멈추지 않음
+        cleaned, changed = unmerge_gemini(settings, bad)
+        assert changed and cleaned == {"mcpServers": {"other": {}}, "tools": {"exclude": ["replace"]}}
+        merged = merge_gemini(settings, server_entry(PY, "/w", "assist"), allow_shell=False, record=bad)
+        assert merged.settings["tools"]["exclude"] == ["replace", "run_shell_command", "write_file"]
+
+
 # ---------------------------------------------------------------- connect_gemini.bat 흐름(설치 폴더·같은 창 실행)
 
 def _project(root: Path, name: str = "") -> Path:
@@ -653,3 +727,84 @@ def test_run_client_restores_sigint_and_reports_start_failure(tmp_path):
     with pytest.raises(MatfitError) as e:
         AC.run_client(tmp_path, ["gemini"], run=boom)
     assert e.value.code == ErrorCode.INVALID_STATE and signal.getsignal(signal.SIGINT) is before
+
+
+# ---------------------------------------------------------------- 검증 결함 회귀(D1·D2·D3)
+
+def test_cli_connect_with_bad_legacy_record_in_recent_list_succeeds_every_time(tmp_path, capsys, cli_env):
+    """D1: GUI 최근 목록의 예전 기록 모양이 틀려도 `--json` 연결은 성공(`legacy_failed`), 매일 실행도 그대로 연다."""
+    proj = _legacy_project(cli_env["proj"])
+    (proj / GEMINI_RECORD_REL).write_text(json.dumps({"excluded_builtin": 5}), encoding="utf-8")
+    base = ["agent", "connect", "--client", "gemini", "--workspace", str(cli_env["install"]), "--json"]
+    capsys.readouterr()
+    for _ in range(2):
+        assert main(base) == 0
+        d = json.loads(capsys.readouterr().out)["data"]
+        assert d["legacy_cleaned"] == [] and [f["path"] for f in d["legacy_failed"]] == [str(proj)]
+    assert main(cli_env["RUN"]) == 0
+    assert "예전 프로젝트별 Gemini 연결을 정리하지 못했습니다" in capsys.readouterr().out
+    assert cli_env["calls"][-1]["cwd"] == str(cli_env["install"])
+
+
+@pytest.mark.parametrize("cmd,target", [("connect", "connect_gemini"), ("disconnect", "disconnect_gemini")])
+def test_agent_commands_give_envelope_for_unexpected_errors(tmp_path, monkeypatch, capsys, cli_env, cmd, target):
+    """D1: 분류되지 않은 예외도 `--json`이면 §3 봉투(INTERNAL, 종료 1), 사람용이면 표준 오류 한 줄."""
+    def boom(*a, **kw):
+        raise TypeError("'int' object is not iterable")
+
+    monkeypatch.setattr(AC, target, boom)
+    argv = ["agent", cmd, "--client", "gemini", "--workspace", str(cli_env["install"])]
+    capsys.readouterr()
+    assert main([*argv, "--json"]) == 1
+    cap = capsys.readouterr()
+    env = json.loads(cap.out)
+    assert env["ok"] is False and env["error"]["code"] == "INTERNAL" and cap.err == ""
+    assert env["error"]["message"] == "TypeError: 'int' object is not iterable" and env["toolset_version"]
+    assert main(argv) == 1
+    cap = capsys.readouterr()
+    assert cap.out == "" and cap.err.startswith("INTERNAL: TypeError")
+
+
+def test_disconnect_project_failure_is_a_sub_result_with_full_paths(tmp_path, capsys, cli_env):
+    """D2: `disconnect --project P`에서 P의 설정이 JSON이 아니어도 작업 폴더 해제는 성공(종료 0)하고 P는
+    `legacy_project.error`(전체 경로)로 알린다. P의 파일은 그대로."""
+    install, UNDO = cli_env["install"], cli_env["UNDO"]
+    broken = _legacy_project(tmp_path / "예전 깨짐")
+    raw = _write(broken, "{ // 주석\n}")
+    before = _snapshot(broken)
+    assert main(cli_env["RUN"]) == 0
+    capsys.readouterr()
+    assert main([*UNDO, "--project", str(broken), "--json"]) == 0
+    d = json.loads(capsys.readouterr().out)["data"]
+    assert d["changed"] is True and SERVER_KEY not in _read(install).get("mcpServers", {})   # 작업 폴더는 해제됨
+    lp = d["legacy_project"]
+    assert lp["path"] == lp["project"] == str(broken) and lp["removed"] is False
+    assert lp["error"]["code"] == "INVALID_INPUT" and str(_settings(broken)) in lp["error"]["message"]
+    assert _snapshot(broken) == before and _settings(broken).read_bytes() == raw
+    assert main([*UNDO, "--project", str(broken)]) == 0
+    out = capsys.readouterr().out
+    assert f"  예전 프로젝트 연결: {broken} — 해제하지 못했습니다(INVALID_INPUT): " in out
+    assert str(_settings(broken)) in out and "  다시 연결은 connect_gemini.bat" in out
+    good = _legacy_project(tmp_path / "예전 정상")
+    assert main([*UNDO, "--project", str(good), "--json"]) == 0
+    lp = json.loads(capsys.readouterr().out)["data"]["legacy_project"]
+    assert (lp["path"], lp["removed"], lp["error"], lp["changed"]) == (str(good), True, None, True)
+    _write(install, "{ /* x */ }")                                     # 작업 폴더 설정이 JSON이 아니면 전체 실패(3)
+    assert main(UNDO) == 3
+    assert str(_settings(install)) in capsys.readouterr().err
+
+
+def test_connect_reads_recent_list_without_touching_corrupt_user_settings(tmp_path, capsys, cli_env):
+    """D3: 사용자 설정(GUI 최근 목록)이 깨져 있어도 connect는 이름을 바꾸거나 쓰지 않고 빈 목록으로 본다
+    (`settings_note`)."""
+    settings = cli_env["settings"]
+    settings.write_text("{깨진", encoding="utf-8")
+    raw = settings.read_bytes()
+    capsys.readouterr()
+    assert main(["agent", "connect", "--client", "gemini", "--workspace", str(cli_env["install"]), "--json"]) == 0
+    d = json.loads(capsys.readouterr().out)["data"]
+    assert d["legacy_cleaned"] == [] and str(settings) in d["settings_note"]
+    assert settings.read_bytes() == raw and not settings.with_name("settings.json.bad").exists()
+    settings.write_text(json.dumps({"recent_projects": []}), encoding="utf-8")
+    assert main(["agent", "connect", "--client", "gemini", "--workspace", str(cli_env["install"]), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["settings_note"] is None

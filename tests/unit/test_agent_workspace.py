@@ -6,6 +6,7 @@ INVALID_STATE + hint(project_recent·project_open), project_recent(GUI 최근 �
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import anyio
@@ -178,6 +179,40 @@ def test_project_open_success_switch_reopen_and_failures(env, tmp_path):
     assert not (v1 / ".runtime").exists() and not (env["plain"] / ".runtime").exists()
     assert _call(ctx, "project_open", {})["error"]["code"] == "INVALID_INPUT"
     assert env["settings"].read_bytes() == before
+
+
+@pytest.mark.parametrize("raw", ["{깨진", "[1, 2]", b"\xff\xfe\x00"])
+def test_project_recent_with_corrupt_user_settings_is_read_only(env, raw):
+    """D3: R0 project_recent는 깨진 사용자 설정을 `.bad`로 바꾸거나 쓰지 않는다 — 빈 목록 + settings_note(경로)."""
+    settings = env["settings"]
+    good = settings.read_bytes()
+    settings.write_bytes(raw.encode("utf-8") if isinstance(raw, str) else raw)
+    before = settings.read_bytes()
+    ctx = _ctx(env)
+    d = _ok(ctx, "project_recent")
+    assert d["projects"] == [] and d["projects_more"] == 0 and str(settings) in d["settings_note"]
+    assert settings.read_bytes() == before and not settings.with_name("settings.json.bad").exists()
+    assert sorted(x.name for x in env["user_dir"].iterdir()) == ["agent", "settings.json"]   # 감사 로그 말고는 없음
+    settings.write_bytes(good)
+    d = _ok(ctx, "project_recent")
+    assert d["settings_note"] is None and d["projects"][0]["path"] == str(env["a"])
+
+
+def test_project_open_rejects_nul_and_unusable_paths(env):
+    """D4: NUL 문자·OS가 받지 않는 경로는 INVALID_INPUT(hint project_recent, issue path `path`), INTERNAL이 아니다.
+    열려 있던 프로젝트는 그대로."""
+    ctx = _ctx(env)
+    _ok(ctx, "project_open", {"path": str(env["a"])})
+    app_a = ctx.workspace.current
+    bad = [str(env["a"]) + "\x00", str(env["tmp"]) + "\x00/b", "\x00"]
+    if sys.platform != "win32":
+        bad.append(str(env["tmp"] / ("긴이름" * 200)))                    # 이름이 너무 김(ENAMETOOLONG)
+    for path in bad:
+        e = _call(ctx, "project_open", {"path": path})
+        assert not e["ok"] and e["error"]["code"] == "INVALID_INPUT", (path, e["error"])
+        assert e["error"]["hint"] == ["project_recent"] and e["error"]["issues"][0]["path"] == "path"
+        assert ctx.workspace.current is app_a
+    assert _call(ctx, "project_open", {"path": str(env["gone"])})["error"]["code"] == "NOT_FOUND"   # 없는 경로는 그대로
 
 
 def test_audit_log_location_follows_project_open_at_call_start(env):

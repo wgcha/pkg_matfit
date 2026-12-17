@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
+import json
+
+import pytest
+
+from ap_pkg_matfit.infrastructure.files.user_settings import (
+    JsonUserSettings, ReadOnlyUserSettings, default_settings_path,
+)
 
 
 def test_recent_projects_limit_order_and_dedup(tmp_path):
@@ -94,3 +100,20 @@ def test_old_settings_file_without_pinned_key(tmp_path):
     assert s.get("optimizer.adaptive") is True and s.recent_projects() == ("C:/a", "C:/b")
     p.write_text('{"pinned_projects": "oops"}', encoding="utf-8")   # 형식이 틀린 값은 무시
     assert s.pinned_projects() == ()
+
+
+@pytest.mark.parametrize("raw", [b"{not json", b"[1, 2]", b"\xff\xfe", b'"text"'])
+def test_read_only_reader_never_renames_or_writes(tmp_path, raw):
+    """에이전트·agent connect용 읽기 전용 목록(단계 20 §10.5): 못 읽는 파일은 빈 목록 + 사유, 이름을 바꾸거나 쓰지 않는다.
+    GUI용 JsonUserSettings의 `.bad` 복구는 그대로(test_broken_file_recovered)."""
+    p = tmp_path / "settings.json"
+    r = ReadOnlyUserSettings(p)
+    assert r.recent_projects() == () and r.pinned_projects() == () and r.problem() is None   # 파일 없음
+    assert not tmp_path.joinpath("settings.json").exists()
+    p.write_bytes(raw)
+    assert r.recent_projects() == () and r.pinned_projects() == ()
+    assert str(p) in r.problem() and "그대로" in r.problem()
+    assert [x.name for x in tmp_path.iterdir()] == ["settings.json"] and p.read_bytes() == raw
+    p.write_text(json.dumps({"recent_projects": ["C:/a", 3, "C:/b"], "pinned_projects": ["C:/b"]}), encoding="utf-8")
+    assert r.recent_projects() == ("C:/a", "C:/b") == JsonUserSettings(p).recent_projects()
+    assert r.pinned_projects() == ("C:/b",) and r.problem() is None and r.path == p

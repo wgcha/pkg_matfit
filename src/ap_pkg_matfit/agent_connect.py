@@ -27,7 +27,7 @@ from typing import Any, Callable, Mapping, Sequence
 from ap_pkg_matfit.agent import TOOLSET_VERSION
 from ap_pkg_matfit.agent.client_config import (
     GEMINI_RECORD_REL, GEMINI_SETTINGS_REL, GEMINI_SHELL_WRITE_TOOLS, SERVER_KEY, manual_snippet, merge_gemini,
-    parse_settings, server_entry, settings_text, unmerge_gemini,
+    parse_settings, record_problem, server_entry, settings_text, unmerge_gemini,
 )
 from ap_pkg_matfit.agent.mcp_server import require_mcp
 from ap_pkg_matfit.agent.spec import MODE_MAX_TIER, Mode
@@ -82,8 +82,15 @@ def _read_text(path: Path) -> str | None:
     try:
         return path.read_bytes().decode("utf-8-sig")
     except UnicodeDecodeError as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path.name}가 UTF-8 글이 아니다: {e}",
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}가 UTF-8 글이 아니다: {e}",
                           issues=(Issue(ErrorCode.INVALID_INPUT, GEMINI_SETTINGS_REL, "UTF-8 아님"),)) from e
+
+
+def _at(e: MatfitError, path: Path, extra: str = "") -> MatfitError:
+    """설정 파일 오류 메시지에 그 파일의 전체 경로를 붙인다(여러 폴더를 다루므로 `.gemini/settings.json`만으로는 어느
+    파일인지 모른다)."""
+    msg = e.message if str(path) in e.message else f"{e.message}: {path}"
+    return MatfitError(e.code, msg + extra, retryable=e.retryable, detail=e.detail, issues=e.issues)
 
 
 def _write_atomic(path: Path, text: str) -> None:
@@ -119,13 +126,16 @@ def _key(folder: Path | str) -> str:
 
 
 def _read_records(record_dir: Path) -> dict[str, dict[str, Any]]:
-    """사용자 설정 폴더 기록의 작업 폴더별 항목(없거나 못 읽으면 빈 사전)."""
+    """사용자 설정 폴더 기록의 작업 폴더별 항목(없거나 못 읽으면 빈 사전). 모양이 틀린 항목(`record_problem`)은 못 읽는
+    기록으로 보고 뺀다."""
     try:
         data = json.loads(record_path(record_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     items = data.get("workspaces") if isinstance(data, dict) else None
-    return {str(k): v for k, v in items.items() if isinstance(v, dict)} if isinstance(items, dict) else {}
+    if not isinstance(items, dict):
+        return {}
+    return {str(k): v for k, v in items.items() if isinstance(v, dict) and record_problem(v) is None}
 
 
 def _write_records(record_dir: Path, records: Mapping[str, Mapping[str, Any]]) -> None:
@@ -143,13 +153,22 @@ def read_record(record_dir: Path, workspace: Path) -> dict[str, Any] | None:
     return _read_records(record_dir).get(_key(workspace))
 
 
-def read_legacy_record(project: Path) -> dict[str, Any] | None:
-    """예전 프로젝트 단위 연결 기록(`<project>/agent/connect_gemini.json`). 없거나 못 읽으면 None."""
+def _legacy_record(project: Path) -> tuple[dict[str, Any] | None, str | None]:
+    """예전 프로젝트 단위 연결 기록과 못 읽은 사유: (기록, None) | (None, 사유) | (None, None)(파일 없음)."""
+    path = _legacy_record_path(project)
     try:
-        data = json.loads(_legacy_record_path(project).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+        if not path.is_file():
+            return None, None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return None, f"{type(e).__name__}: {e}"[:200]
+    why = record_problem(data)
+    return (data, None) if why is None else (None, why)
+
+
+def read_legacy_record(project: Path) -> dict[str, Any] | None:
+    """예전 프로젝트 단위 연결 기록(`<project>/agent/connect_gemini.json`). 없거나 못 읽거나 모양이 틀리면 None."""
+    return _legacy_record(project)[0]
 
 
 def _with_snippet(e: MatfitError, entry: Mapping[str, Any], exclude: Sequence[str]) -> MatfitError:
@@ -229,7 +248,7 @@ def connect_gemini(workspace: Path, mode: Mode | str, *, record_dir: Path, allow
         current = parse_settings(_read_text(path))
         merged = merge_gemini(current, entry, allow_shell=allow_shell, record=record)
     except MatfitError as e:
-        raise _with_snippet(e, entry, () if allow_shell else GEMINI_SHELL_WRITE_TOOLS) from e
+        raise _with_snippet(_at(e, path), entry, () if allow_shell else GEMINI_SHELL_WRITE_TOOLS) from e
     backup: Path | None = None
     record_new = {"client": "gemini", "workspace": str(ws), "settings_path": str(path), "server_key": SERVER_KEY,
                   "server": entry, "excluded_builtin": list(merged.excluded), "created": list(merged.created),
@@ -263,15 +282,15 @@ def _unmerge_file(path: Path, record: Mapping[str, Any] | None, *, dry_run: bool
     try:
         current = parse_settings(_read_text(path))
     except MatfitError as e:
-        raise MatfitError(e.code, f"{e.message}. 직접 mcpServers.{SERVER_KEY}와 기록된 tools.exclude 항목을 지워 주세요",
-                          retryable=e.retryable, detail=e.detail, issues=e.issues) from e
+        raise _at(e, path, f". 직접 mcpServers.{SERVER_KEY}와 기록된 tools.exclude 항목을 지워 주세요") from e
     cleaned, changed = unmerge_gemini(current, record)
     servers = current.get("mcpServers")
     had_server = isinstance(servers, dict) and SERVER_KEY in servers
     tools = current.get("tools")
     before_ex = tools.get("exclude") if isinstance(tools, dict) and isinstance(tools.get("exclude"), list) else []
-    ours = set((record or {}).get("excluded_builtin") or [])
-    restored = [n for n in before_ex if n in ours]
+    excluded = (record or {}).get("excluded_builtin")
+    ours = {n for n in excluded if isinstance(n, str)} if isinstance(excluded, list) else set()
+    restored = [n for n in before_ex if isinstance(n, str) and n in ours]
     backup: Path | None = None
     if changed and not dry_run:
         backup = _backup(path, when)
@@ -309,30 +328,53 @@ def disconnect_legacy_project(project: Path, *, dry_run: bool = False, now: date
     return {**data, "project": str(root)}
 
 
+def legacy_project_result(project: Path, *, dry_run: bool = False, now: datetime | None = None
+                          ) -> dict[str, Any]:
+    """`disconnect --project P`의 예전 연결 해제를 부분 결과로(§10.5): 작업 폴더 해제는 이미 끝났으므로 실패해도 전체를
+    실패로 만들지 않는다. 성공 = `disconnect_legacy_project` 결과 + `path`·`removed`(지운 것이 있음, dry-run이면 지울
+    것)·`error: None`, 실패 = `{path, project, removed: False, changed: False, error: {code, message, issues}}`."""
+    root = Path(os.path.abspath(project))
+    try:
+        data = disconnect_legacy_project(root, dry_run=dry_run, now=now)
+    except MatfitError as e:
+        err: dict[str, Any] = {"code": str(e.code), "message": e.message,
+                               "issues": [{"path": i.path, "message": i.message, "severity": i.severity}
+                                          for i in e.issues]}
+    except Exception as e:  # noqa: BLE001 - 예전 연결 하나가 해제 전체를 막지 않게
+        err = {"code": str(ErrorCode.INTERNAL), "message": f"{type(e).__name__}: {e}"[:300], "issues": []}
+    else:
+        return {**data, "path": data["project"], "removed": bool(data["changed"]), "error": None}
+    return {"path": str(root), "project": str(root), "removed": False, "changed": False, "error": err}
+
+
 def clean_legacy_projects(projects: Sequence[str], workspace: Path, *, dry_run: bool = False,
                           now: datetime | None = None) -> tuple[list[str], list[dict[str, str]]]:
-    """예전 프로젝트 단위 연결 정리(§10.4): `projects` 중 예전 기록(`<project>/agent/connect_gemini.json`)이 읽히는
-    곳만 그 기록에 있는 것을 지운다(백업). 기록이 없는 프로젝트·작업 폴더 자신은 건드리지 않는다. 실패는 연결을 막지
-    않고 (경로, 사유)로 돌려준다."""
+    """예전 프로젝트 단위 연결 정리(§10.4): `projects` 중 예전 기록(`<project>/agent/connect_gemini.json`)이 읽히고
+    모양이 맞는 곳만 그 기록에 있는 것을 지운다(백업). 기록이 없는 프로젝트·작업 폴더 자신은 건드리지 않는다. 실패
+    (못 읽는 기록·모양이 틀린 기록·JSON이 아닌 설정·OS 오류·예상하지 못한 오류)는 연결을 막지 않고 프로젝트마다
+    (경로, 사유)로 돌려준다."""
     cleaned: list[str] = []
     failed: list[dict[str, str]] = []
     seen = {_key(workspace)}
     for p in projects:
-        root = Path(os.path.abspath(p))
-        k = _key(root)
-        if k in seen:
-            continue
-        seen.add(k)
+        shown = str(p)
         try:
-            if not _legacy_record_path(root).is_file():
+            root = Path(os.path.abspath(p))
+            shown = str(root)
+            k = _key(root)
+            if k in seen:
                 continue
-            if read_legacy_record(root) is None:
-                failed.append({"path": str(root), "reason": "예전 연결 기록을 읽지 못해 그대로 두었다"})
+            seen.add(k)
+            record, why = _legacy_record(root)
+            if why is not None:
+                failed.append({"path": str(root), "reason": f"예전 연결 기록을 읽지 못해 그대로 두었다({why})"[:300]})
+                continue
+            if record is None:
                 continue
             disconnect_legacy_project(root, dry_run=dry_run, now=now)
-        except (MatfitError, OSError) as e:
+        except Exception as e:  # noqa: BLE001 - 프로젝트 하나의 실패가 연결을 막지 않게
             why = e.message if isinstance(e, MatfitError) else f"{type(e).__name__}: {e}"
-            failed.append({"path": str(root), "reason": why[:200]})
+            failed.append({"path": shown, "reason": why[:300]})
             continue
         cleaned.append(str(root))
     return cleaned, failed

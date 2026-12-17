@@ -28,8 +28,8 @@ from ap_pkg_matfit.application.project_service import PROJECT_FILE
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
 from ap_pkg_matfit.bootstrap import (
-    App, AppOverrides, build_agent_host, build_app, build_material_cards, build_user_settings, build_v1_migration,
-    user_settings_dir,
+    App, AppOverrides, build_agent_host, build_app, build_material_cards, build_user_settings_reader,
+    build_v1_migration, user_settings_dir,
 )
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
@@ -757,15 +757,16 @@ def _is_project_dir(path: Path) -> bool:
         return False
 
 
-def _listed_projects() -> tuple[str, ...]:
-    """GUI 최근·고정 프로젝트(사용자 설정, 읽기만) — `agent connect`의 예전 프로젝트 단위 연결 정리 대상. 못 읽으면 빈
-    목록."""
+def _listed_projects() -> tuple[tuple[str, ...], str | None]:
+    """GUI 최근·고정 프로젝트(사용자 설정, 읽기 전용 — 깨진 파일도 이름을 바꾸거나 쓰지 않음)와 못 읽었을 때의 사유 —
+    `agent connect`의 예전 프로젝트 단위 연결 정리 대상. 못 읽으면 빈 목록."""
     try:
-        settings = build_user_settings()
+        settings = build_user_settings_reader()
         items = (*settings.recent_projects(), *settings.pinned_projects())
-    except Exception:  # noqa: BLE001 - 설정 파일은 보조 정보
-        return ()
-    return tuple(dict.fromkeys(str(p) for p in items))
+        note = settings.problem()
+    except Exception as e:  # noqa: BLE001 - 설정 파일은 보조 정보
+        return (), f"사용자 설정을 읽지 못했다: {type(e).__name__}: {e}"[:300]
+    return tuple(dict.fromkeys(str(p) for p in items)), note
 
 
 def _workspace_root(args: argparse.Namespace) -> Path:
@@ -792,6 +793,11 @@ def _ignored_project_options(args: argparse.Namespace, *, project: bool) -> list
 def _ignored_note(options: Sequence[str]) -> str:
     return (f"참고: 프로젝트 선택 옵션({', '.join(options)})은 이제 쓰지 않습니다 — Gemini는 설치 폴더에 연결하고 프로젝트는 "
             "Gemini에서 project_recent·project_open으로 엽니다.")
+
+
+def _internal(e: Exception) -> MatfitError:
+    """agent connect·disconnect의 분류되지 않은 예외 → INTERNAL(`--json`이어도 §3 봉투로 내도록)."""
+    return MatfitError(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}"[:500])
 
 
 def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = None) -> int:
@@ -909,9 +915,11 @@ def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
             print(_ignored_note(ignored), file=sys.stderr)
         record_dir = user_settings_dir()
         mode, allow_shell = _connect_mode(args, workspace, record_dir)
+        listed, settings_note = _listed_projects()
         data = agent_connect.connect_gemini(workspace, mode, record_dir=record_dir, allow_shell=allow_shell,
-                                            dry_run=args.dry_run, legacy_projects=_listed_projects())
+                                            dry_run=args.dry_run, legacy_projects=listed)
         data["ignored_options"] = ignored
+        data["settings_note"] = settings_note
         if args.check or (args.check_if_changed and data["changed"]):
             if not out.as_json:
                 print("MCP 서버를 한 번 띄워 점검합니다(몇 초 걸릴 수 있음)…", file=sys.stderr, flush=True)
@@ -921,6 +929,8 @@ def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
             exe = _require_client(args.dry_run)
     except MatfitError as e:
         return _agent_error(out, e, data)
+    except Exception as e:  # noqa: BLE001 - --json이어도 §3 봉투(INTERNAL, 1)
+        return _agent_error(out, _internal(e), data)
     if out.as_json:
         print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, separators=(",", ":")))
         return 0
@@ -950,7 +960,8 @@ def _run_client(workspace: Path, mode: Mode, allow_shell: bool, exe: str) -> int
 
 
 def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
-    """작업 폴더 연결 해제(기록된 항목만). `--project PATH`면 그 프로젝트의 예전 프로젝트 단위 연결도 해제한다(§10.4).
+    """작업 폴더 연결 해제(기록된 항목만). `--project PATH`면 그 프로젝트의 예전 프로젝트 단위 연결도 해제한다(§10.4) —
+    그 부분은 부분 결과(`legacy_project.error`)로 알리고 해제 전체를 실패로 만들지 않는다(작업 폴더는 이미 바뀜).
     `--recent-project`·`--pick`은 받기만 하고 쓰지 않는다."""
     try:
         workspace = _workspace_root(args)
@@ -963,10 +974,12 @@ def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
             print(_ignored_note(ignored), file=sys.stderr)
         data = agent_connect.disconnect_gemini(workspace, record_dir=user_settings_dir(), dry_run=args.dry_run)
         data["legacy_project"] = (None if legacy is None
-                                  else agent_connect.disconnect_legacy_project(legacy, dry_run=args.dry_run))
+                                  else agent_connect.legacy_project_result(legacy, dry_run=args.dry_run))
         data["ignored_options"] = ignored
     except MatfitError as e:
         return _agent_error(out, e)
+    except Exception as e:  # noqa: BLE001 - --json이어도 §3 봉투(INTERNAL, 1)
+        return _agent_error(out, _internal(e))
     if out.as_json:
         print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, separators=(",", ":")))
         return 0
@@ -982,7 +995,10 @@ def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
     if data["restored_builtin"]:
         print(f"  다시 켠 Gemini 내장 도구: {', '.join(data['restored_builtin'])}")
     lp = data["legacy_project"]
-    if lp is not None:
+    if lp is not None and lp.get("error"):
+        print(f"  예전 프로젝트 연결: {lp['path']} — 해제하지 못했습니다({lp['error']['code']}): "
+              f"{lp['error']['message']}")
+    elif lp is not None:
         print(f"  예전 프로젝트 연결: {lp['project']} — 변경: {changed(lp, '없음')}")
     print(f"  다시 연결은 {agent_connect.CONNECT_BAT}")
     return 0
