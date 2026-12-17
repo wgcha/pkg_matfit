@@ -1,10 +1,15 @@
-"""MCP 클라이언트 원클릭 연결(단계 20 A3 §10.1): `matfit agent connect|disconnect --client gemini`의 파일 일.
+"""MCP 클라이언트 원클릭 연결(단계 20 A3 §10.1·§10.4): `matfit agent connect|disconnect --client gemini`의 파일 일.
+
+연결은 프로그램 단위다(§10.4): 작업 폴더(workspace = 설치 폴더, `connect_gemini.bat`이 `--workspace "%~dp0."`로
+넘김)의 `.gemini/settings.json`에 프로젝트 없이 시작하는 서버(`mcpServers.matfit`, args에 `--project` 없음)를 넣고,
+에이전트가 도구(`project_recent`·`project_open`)로 프로젝트를 연다. 연결 기록은 사용자 설정 폴더
+`agent/connect_gemini.json`(작업 폴더마다 한 항목)이다.
 
 병합 규칙은 `agent/client_config.py`(순수 함수)이고, 여기서는 읽기·백업(`settings.json.bak-YYYYmmdd-HHMMSS`)·원자적
-쓰기(임시 파일 → 교체)·연결 기록(`<project>/agent/connect_gemini.json`)·`--check`(적힌 명령으로 서버를 띄워 MCP
-initialize·tools/list)·Gemini CLI 찾기/열기·같은 창에서 실행(`connect_gemini.bat`의 `--run-client`)을 한다. 사용자
-전역 `~/.gemini/settings.json`은 건드리지 않고, 프로젝트 폴더에는 `.gemini/`와 `agent/connect_gemini.json` 밖에 쓰지
-않는다. 프로젝트 확인(ProjectService로 읽힘)·프로젝트 고르기는 호출하는 CLI가 한다.
+쓰기(임시 파일 → 교체)·연결 기록·예전 프로젝트 단위 연결 정리(`<project>/agent/connect_gemini.json` 기록이 있는 곳만,
+기록된 항목만)·`--check`(적힌 명령으로 서버를 띄워 MCP initialize·tools/list)·Gemini CLI 찾기/열기·같은 창에서 실행
+(`connect_gemini.bat`의 `--run-client`)을 한다. 사용자 전역 `~/.gemini/settings.json`은 건드리지 않는다. 사용자 설정
+폴더 위치·최근 프로젝트 목록은 호출하는 CLI가 넘긴다.
 """
 from __future__ import annotations
 
@@ -21,8 +26,8 @@ from typing import Any, Callable, Mapping, Sequence
 
 from ap_pkg_matfit.agent import TOOLSET_VERSION
 from ap_pkg_matfit.agent.client_config import (
-    GEMINI_RECORD_REL, GEMINI_SETTINGS_REL, GEMINI_SHELL_WRITE_TOOLS, RECORD_VERSION, SERVER_KEY, manual_snippet,
-    merge_gemini, parse_settings, server_entry, settings_text, unmerge_gemini,
+    GEMINI_RECORD_REL, GEMINI_SETTINGS_REL, GEMINI_SHELL_WRITE_TOOLS, SERVER_KEY, manual_snippet, merge_gemini,
+    parse_settings, server_entry, settings_text, unmerge_gemini,
 )
 from ap_pkg_matfit.agent.mcp_server import require_mcp
 from ap_pkg_matfit.agent.spec import MODE_MAX_TIER, Mode
@@ -31,9 +36,11 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 CHECK_TIMEOUT_S = 90.0
 GEMINI_INSTALL_URL = "https://geminicli.com/docs/get-started/installation"
 GEMINI_INSTALL_CMD = "npm install -g @google/gemini-cli"
-# 저장소 최상위(install.bat 옆) 원클릭 배치(사용자 요청 2026-12-17): 연결 + 실행(최근 프로젝트, 폴더 선택 없음) / 해제
+# 저장소 최상위(install.bat 옆) 원클릭 배치(사용자 요청 2026-12-17): 연결 + 실행(설치 폴더, 프로젝트 선택 없음) / 해제
 CONNECT_BAT = "connect_gemini.bat"
 DISCONNECT_BAT = "disconnect_gemini.bat"
+RECORD_FILE_VERSION = 2         # 사용자 설정 폴더 기록 {v, client, workspaces: {키: 항목}}(§10.4)
+OPEN_PROJECT_EXAMPLE = "최근 프로젝트 열어 줘"
 
 
 def matfit_version() -> str:
@@ -55,11 +62,17 @@ def console_python(executable: str | None = None) -> str:
     return str(exe)
 
 
-def _settings_path(project: Path) -> Path:
-    return project.joinpath(*GEMINI_SETTINGS_REL.split("/"))
+def _settings_path(folder: Path) -> Path:
+    return folder.joinpath(*GEMINI_SETTINGS_REL.split("/"))
 
 
-def _record_path(project: Path) -> Path:
+def record_path(record_dir: Path) -> Path:
+    """연결 기록 파일(사용자 설정 폴더 `agent/connect_gemini.json`)."""
+    return Path(record_dir).joinpath(*GEMINI_RECORD_REL.split("/"))
+
+
+def _legacy_record_path(project: Path) -> Path:
+    """예전 프로젝트 단위 연결(§10.1)의 기록 `<project>/agent/connect_gemini.json`."""
     return project.joinpath(*GEMINI_RECORD_REL.split("/"))
 
 
@@ -100,9 +113,40 @@ def _backup(path: Path, now: datetime) -> Path:
     return target
 
 
-def read_record(project: Path) -> dict[str, Any] | None:
+def _key(folder: Path | str) -> str:
+    """작업 폴더 기록 키(정규화, 대소문자 무시 — 최근 프로젝트 목록과 같은 규칙)."""
+    return os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(folder)))).lower()
+
+
+def _read_records(record_dir: Path) -> dict[str, dict[str, Any]]:
+    """사용자 설정 폴더 기록의 작업 폴더별 항목(없거나 못 읽으면 빈 사전)."""
     try:
-        data = json.loads(_record_path(project).read_text(encoding="utf-8"))
+        data = json.loads(record_path(record_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    items = data.get("workspaces") if isinstance(data, dict) else None
+    return {str(k): v for k, v in items.items() if isinstance(v, dict)} if isinstance(items, dict) else {}
+
+
+def _write_records(record_dir: Path, records: Mapping[str, Mapping[str, Any]]) -> None:
+    path = record_path(record_dir)
+    if not records:
+        if path.is_file():
+            path.unlink()
+        return
+    _write_atomic(path, json.dumps({"v": RECORD_FILE_VERSION, "client": "gemini", "workspaces": dict(records)},
+                                   ensure_ascii=False, indent=2) + "\n")
+
+
+def read_record(record_dir: Path, workspace: Path) -> dict[str, Any] | None:
+    """이 작업 폴더의 연결 기록(사용자 설정 폴더). 없으면 None."""
+    return _read_records(record_dir).get(_key(workspace))
+
+
+def read_legacy_record(project: Path) -> dict[str, Any] | None:
+    """예전 프로젝트 단위 연결 기록(`<project>/agent/connect_gemini.json`). 없거나 못 읽으면 None."""
+    try:
+        data = json.loads(_legacy_record_path(project).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -113,8 +157,8 @@ def _with_snippet(e: MatfitError, entry: Mapping[str, Any], exclude: Sequence[st
                        detail=(*e.detail, ("manual_snippet", manual_snippet(entry, exclude))))
 
 
-def _cd(project: Path) -> str:
-    return f'cd /d "{project}"' if sys.platform == "win32" else f'cd "{project}"'
+def _cd(folder: Path) -> str:
+    return f'cd /d "{folder}"' if sys.platform == "win32" else f'cd "{folder}"'
 
 
 def install_guide_lines() -> list[str]:
@@ -124,10 +168,17 @@ def install_guide_lines() -> list[str]:
             f"  예: Node.js 설치 후 {GEMINI_INSTALL_CMD}  → 새 명령 창에서 이 배치를 다시 실행"]
 
 
-def next_steps(project: Path, excluded: Sequence[str], has_gemini: bool) -> list[str]:
-    steps = [f"설치 폴더(install.bat 옆)의 {CONNECT_BAT}을 두 번 클릭하세요: 가장 최근 프로젝트를 연결하고 같은 "
-             f"창에서 Gemini CLI를 엽니다(폴더 선택 없음, 다른 프로젝트는 {CONNECT_BAT} --pick)",
-             f"직접 열려면: {_cd(project)} 다음 gemini",
+def open_project_line() -> str:
+    """프로젝트 여는 법 안내 한 줄(연결은 프로젝트를 고르지 않는다, §10.4)."""
+    return (f'프로젝트는 Gemini에게 말하세요(예: "{OPEN_PROJECT_EXAMPLE}", "<이름> 프로젝트 열어 줘"): matfit 서버가 '
+            "project_recent(GUI 최근 프로젝트 목록)로 찾아 project_open으로 엽니다")
+
+
+def next_steps(workspace: Path, excluded: Sequence[str], has_gemini: bool) -> list[str]:
+    steps = [f"설치 폴더(install.bat 옆)의 {CONNECT_BAT}을 두 번 클릭하세요: 같은 창에서 Gemini CLI를 엽니다"
+             "(프로젝트·폴더 선택 없음)",
+             open_project_line(),
+             f"직접 열려면: {_cd(workspace)} 다음 gemini",
              "처음 실행하면 폴더 신뢰(Trust folder)를 물을 수 있다: 신뢰해야 이 폴더 설정(.gemini/settings.json)과 "
              "MCP 서버가 켜진다(나중에 바꾸려면 Gemini CLI에서 /permissions)",
              "Gemini CLI에서 /mcp 로 matfit 서버와 도구 목록을 확인한다. 도구를 부를 때마다 확인을 묻는다(trust: false)"]
@@ -137,7 +188,7 @@ def next_steps(project: Path, excluded: Sequence[str], has_gemini: bool) -> list
     if not has_gemini:
         steps.append(f"gemini 명령을 찾지 못했다: Node.js 설치 후 {GEMINI_INSTALL_CMD} (안내: {GEMINI_INSTALL_URL}). "
                      "설치는 자동으로 하지 않는다")
-    steps.append(f'해제: {DISCONNECT_BAT} 또는 matfit agent disconnect --client gemini --project "{project}"')
+    steps.append(f'해제: {DISCONNECT_BAT} 또는 matfit agent disconnect --client gemini --workspace "{workspace}"')
     return steps
 
 
@@ -145,9 +196,10 @@ def gemini_command(which: Callable[[str], str | None] = shutil.which) -> str | N
     return which("gemini")
 
 
-def recorded_mode(project: Path) -> tuple[Mode | None, bool | None]:
-    """연결 기록의 (모드, --allow-shell). 기록이 없거나 값이 이상하면 그 칸은 None(`--keep-mode`가 이어 쓸 값)."""
-    record = read_record(Path(os.path.abspath(project))) or {}
+def recorded_mode(record_dir: Path, workspace: Path) -> tuple[Mode | None, bool | None]:
+    """이 작업 폴더 연결 기록의 (모드, --allow-shell). 기록이 없거나 값이 이상하면 그 칸은 None(`--keep-mode`가 이어 쓸
+    값)."""
+    record = read_record(record_dir, workspace) or {}
     try:
         mode: Mode | None = Mode(record.get("mode"))
     except ValueError:
@@ -158,26 +210,30 @@ def recorded_mode(project: Path) -> tuple[Mode | None, bool | None]:
 
 # ---------------------------------------------------------------- connect / disconnect
 
-def connect_gemini(project: Path, mode: Mode | str, *, allow_shell: bool = False, dry_run: bool = False,
-                   python: str | None = None, now: datetime | None = None,
-                   which: Callable[[str], str | None] = shutil.which) -> dict[str, Any]:
-    """`<project>/.gemini/settings.json`에 `mcpServers.matfit`를 병합한다. 내용이 같으면 쓰지도 백업하지도 않는다.
-    프로젝트 폴더에는 `.gemini/`와 연결 기록(`agent/connect_gemini.json`) 밖에 쓰지 않는다."""
-    project = Path(os.path.abspath(project))
+def connect_gemini(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_shell: bool = False,
+                   dry_run: bool = False, python: str | None = None, now: datetime | None = None,
+                   which: Callable[[str], str | None] = shutil.which,
+                   legacy_projects: Sequence[str] = ()) -> dict[str, Any]:
+    """`<workspace>/.gemini/settings.json`에 `mcpServers.matfit`(프로젝트 없이 시작하는 서버)를 병합한다. 내용이 같으면
+    쓰지도 백업하지도 않는다. 기록은 사용자 설정 폴더(`record_dir`)에 둔다. 이어서 `legacy_projects`(GUI 최근·고정
+    프로젝트) 중 예전 프로젝트 단위 연결 기록이 있는 곳을 그 기록대로 정리한다(`legacy_cleaned`)."""
+    ws = Path(os.path.abspath(workspace))
     mode = Mode(mode)
     when = now or datetime.now()
-    entry = server_entry(console_python(python), str(project), mode)
-    path = _settings_path(project)
-    record = read_record(project)
+    entry = server_entry(console_python(python), str(ws), mode)
+    path = _settings_path(ws)
+    records = _read_records(record_dir)
+    key = _key(ws)
+    record = records.get(key)
     try:
         current = parse_settings(_read_text(path))
         merged = merge_gemini(current, entry, allow_shell=allow_shell, record=record)
     except MatfitError as e:
         raise _with_snippet(e, entry, () if allow_shell else GEMINI_SHELL_WRITE_TOOLS) from e
     backup: Path | None = None
-    record_new = {"v": RECORD_VERSION, "client": "gemini", "settings_path": GEMINI_SETTINGS_REL,
-                  "server_key": SERVER_KEY, "server": entry, "excluded_builtin": list(merged.excluded),
-                  "created": list(merged.created), "mode": str(mode), "allow_shell": bool(allow_shell)}
+    record_new = {"client": "gemini", "workspace": str(ws), "settings_path": str(path), "server_key": SERVER_KEY,
+                  "server": entry, "excluded_builtin": list(merged.excluded), "created": list(merged.created),
+                  "mode": str(mode), "allow_shell": bool(allow_shell)}
     same_record = record is not None and {k: record.get(k) for k in record_new} == record_new
     if not dry_run:
         if merged.changed:
@@ -185,26 +241,25 @@ def connect_gemini(project: Path, mode: Mode | str, *, allow_shell: bool = False
                 backup = _backup(path, when)
             _write_atomic(path, settings_text(merged.settings))
         if merged.changed or not same_record:
-            _write_atomic(_record_path(project), json.dumps(
-                {**record_new, "time_utc": when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                 "matfit_version": matfit_version(), "toolset_version": TOOLSET_VERSION},
-                ensure_ascii=False, indent=2) + "\n")
+            records[key] = {**record_new, "time_utc": when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "matfit_version": matfit_version(), "toolset_version": TOOLSET_VERSION}
+            _write_records(record_dir, records)
+    cleaned, failed = clean_legacy_projects(legacy_projects, ws, dry_run=dry_run, now=when)
     data: dict[str, Any] = {
         "settings_path": str(path), "backup_path": None if backup is None else str(backup),
         "changed": merged.changed, "mode": str(mode), "max_tier": MODE_MAX_TIER[mode].name,
         "excluded_builtin": list(merged.excluded), "check": None, "dry_run": bool(dry_run),
-        "server": entry, "next": next_steps(project, merged.excluded, gemini_command(which) is not None)}
+        "server": entry, "workspace": str(ws), "record_path": str(record_path(record_dir)),
+        "legacy_cleaned": cleaned, "legacy_failed": failed,
+        "next": next_steps(ws, merged.excluded, gemini_command(which) is not None)}
     if dry_run:
         data["preview"] = merged.settings
     return data
 
 
-def disconnect_gemini(project: Path, *, dry_run: bool = False, now: datetime | None = None) -> dict[str, Any]:
-    """연결 해제: 기록에 있는 것만 지운다(기록이 없으면 `mcpServers.matfit`만). 기록 파일도 지운다."""
-    project = Path(os.path.abspath(project))
-    when = now or datetime.now()
-    path = _settings_path(project)
-    record = read_record(project)
+def _unmerge_file(path: Path, record: Mapping[str, Any] | None, *, dry_run: bool, when: datetime
+                  ) -> dict[str, Any]:
+    """설정 파일에서 기록에 있는 것만 지운다(기록이 없으면 `mcpServers.matfit`만). 바뀌면 백업 후 원자적 쓰기."""
     try:
         current = parse_settings(_read_text(path))
     except MatfitError as e:
@@ -218,16 +273,69 @@ def disconnect_gemini(project: Path, *, dry_run: bool = False, now: datetime | N
     ours = set((record or {}).get("excluded_builtin") or [])
     restored = [n for n in before_ex if n in ours]
     backup: Path | None = None
-    if not dry_run:
-        if changed:
-            backup = _backup(path, when)
-            _write_atomic(path, settings_text(cleaned))
-        rp = _record_path(project)
-        if rp.is_file():
-            rp.unlink()
+    if changed and not dry_run:
+        backup = _backup(path, when)
+        _write_atomic(path, settings_text(cleaned))
     return {"settings_path": str(path), "backup_path": None if backup is None else str(backup), "changed": changed,
             "removed_server": had_server, "restored_builtin": restored, "had_record": record is not None,
             "dry_run": bool(dry_run)}
+
+
+def disconnect_gemini(workspace: Path, *, record_dir: Path, dry_run: bool = False, now: datetime | None = None
+                      ) -> dict[str, Any]:
+    """작업 폴더 연결 해제: 기록에 있는 것만 지운다(기록이 없으면 `mcpServers.matfit`만). 기록 항목도 지운다."""
+    ws = Path(os.path.abspath(workspace))
+    when = now or datetime.now()
+    records = _read_records(record_dir)
+    key = _key(ws)
+    data = _unmerge_file(_settings_path(ws), records.get(key), dry_run=dry_run, when=when)
+    if not dry_run and key in records:
+        del records[key]
+        _write_records(record_dir, records)
+    return {**data, "workspace": str(ws)}
+
+
+def disconnect_legacy_project(project: Path, *, dry_run: bool = False, now: datetime | None = None
+                              ) -> dict[str, Any]:
+    """예전 프로젝트 단위 연결(§10.1) 해제: `<project>/.gemini/settings.json`에서 그 프로젝트 기록에 있는 것만 지우고
+    (기록이 없으면 `mcpServers.matfit`만) 기록 파일을 지운다(백업은 남는다)."""
+    root = Path(os.path.abspath(project))
+    when = now or datetime.now()
+    data = _unmerge_file(_settings_path(root), read_legacy_record(root), dry_run=dry_run, when=when)
+    if not dry_run:
+        rp = _legacy_record_path(root)
+        if rp.is_file():
+            rp.unlink()
+    return {**data, "project": str(root)}
+
+
+def clean_legacy_projects(projects: Sequence[str], workspace: Path, *, dry_run: bool = False,
+                          now: datetime | None = None) -> tuple[list[str], list[dict[str, str]]]:
+    """예전 프로젝트 단위 연결 정리(§10.4): `projects` 중 예전 기록(`<project>/agent/connect_gemini.json`)이 읽히는
+    곳만 그 기록에 있는 것을 지운다(백업). 기록이 없는 프로젝트·작업 폴더 자신은 건드리지 않는다. 실패는 연결을 막지
+    않고 (경로, 사유)로 돌려준다."""
+    cleaned: list[str] = []
+    failed: list[dict[str, str]] = []
+    seen = {_key(workspace)}
+    for p in projects:
+        root = Path(os.path.abspath(p))
+        k = _key(root)
+        if k in seen:
+            continue
+        seen.add(k)
+        try:
+            if not _legacy_record_path(root).is_file():
+                continue
+            if read_legacy_record(root) is None:
+                failed.append({"path": str(root), "reason": "예전 연결 기록을 읽지 못해 그대로 두었다"})
+                continue
+            disconnect_legacy_project(root, dry_run=dry_run, now=now)
+        except (MatfitError, OSError) as e:
+            why = e.message if isinstance(e, MatfitError) else f"{type(e).__name__}: {e}"
+            failed.append({"path": str(root), "reason": why[:200]})
+            continue
+        cleaned.append(str(root))
+    return cleaned, failed
 
 
 # ---------------------------------------------------------------- --check
@@ -287,8 +395,9 @@ def _ignore_sigint(signum: int, frame: Any) -> None:
     """클라이언트 실행 중 Ctrl+C는 클라이언트 몫(SIG_IGN이 아닌 함수라 POSIX에서 자식에 물려지지 않는다)."""
 
 
-def run_client(project: Path, command: str | Sequence[str], *, run: Callable[..., Any] | None = None) -> int:
-    """클라이언트를 이 창에서(표준 입출력을 물려받아) 프로젝트 폴더를 작업 폴더로 실행하고 종료 코드를 돌려준다.
+def run_client(folder: Path, command: str | Sequence[str], *, run: Callable[..., Any] | None = None) -> int:
+    """클라이언트를 이 창에서(표준 입출력을 물려받아) `folder`(연결한 작업 폴더 = 설치 폴더)를 작업 폴더로 실행하고
+    종료 코드를 돌려준다.
     실행 중에는 이 Python이 Ctrl+C로 먼저 끝나지 않게 SIGINT 처리기를 잠시 바꾼다(끝나면 되돌림)."""
     sys.stdout.flush()
     sys.stderr.flush()
@@ -300,7 +409,7 @@ def run_client(project: Path, command: str | Sequence[str], *, run: Callable[...
     except ValueError:      # 주 스레드가 아니면(시험 등) 처리기를 바꾸지 않는다
         pass
     try:
-        done = (run or subprocess.run)(command if isinstance(command, str) else list(command), cwd=str(project))
+        done = (run or subprocess.run)(command if isinstance(command, str) else list(command), cwd=str(folder))
         return int(done.returncode)
     except OSError as e:
         raise MatfitError(ErrorCode.INVALID_STATE, f"Gemini CLI를 실행하지 못했다: {e}") from e
@@ -309,27 +418,28 @@ def run_client(project: Path, command: str | Sequence[str], *, run: Callable[...
             signal.signal(signal.SIGINT, previous if previous is not None else signal.SIG_DFL)
 
 
-def offer_open_gemini(project: Path, *, which: Callable[[str], str | None] = shutil.which,
+def offer_open_gemini(folder: Path, *, which: Callable[[str], str | None] = shutil.which,
                       ask: Callable[[str], str] = input, echo: Callable[[str], None] = print) -> bool:
-    """gemini가 PATH에 있으면 이 프로젝트 폴더에서 새 창으로 열지 묻는다(Windows). 없으면 설치 안내만 보인다."""
+    """gemini가 PATH에 있으면 연결한 작업 폴더에서 새 창으로 열지 묻는다(Windows). 없으면 설치 안내만 보인다."""
     exe = gemini_command(which)
     if exe is None:
         for line in install_guide_lines():
             echo(line)
         return False
     try:
-        answer = ask("이 프로젝트 폴더에서 Gemini CLI를 새 창으로 열까요? [Y/n] ").strip().lower()
+        answer = ask("이 폴더에서 Gemini CLI를 새 창으로 열까요? [Y/n] ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         answer = "n"
     if answer not in ("", "y", "yes", "예", "ㅛ"):
-        echo(f"나중에 열려면 설치 폴더의 {CONNECT_BAT}을 두 번 클릭한다(또는 {_cd(project)} 다음 gemini)")
+        echo(f"나중에 열려면 설치 폴더의 {CONNECT_BAT}을 두 번 클릭한다(또는 {_cd(folder)} 다음 gemini)")
         return False
     if sys.platform == "win32":
-        subprocess.Popen(["cmd.exe", "/k", "gemini"], cwd=str(project),
+        subprocess.Popen(["cmd.exe", "/k", "gemini"], cwd=str(folder),
                          creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
     else:
-        echo(f"새 창 열기는 Windows에서만 한다: {_cd(project)} 다음 gemini")
+        echo(f"새 창 열기는 Windows에서만 한다: {_cd(folder)} 다음 gemini")
         return False
     echo("Gemini CLI 창을 열었습니다. 처음이면 폴더 신뢰를 묻습니다(신뢰해야 matfit 서버가 켜짐).")
-    echo(f"다음부터는 설치 폴더의 {CONNECT_BAT}을 두 번 클릭하면 가장 최근 프로젝트를 연결하고 같은 창에서 바로 엽니다.")
+    echo(open_project_line())
+    echo(f"다음부터는 설치 폴더의 {CONNECT_BAT}을 두 번 클릭하면 같은 창에서 바로 엽니다.")
     return True

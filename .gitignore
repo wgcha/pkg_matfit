@@ -11,3 +11,6 @@ work/scratch/
 
 # install.bat이 만드는 실행 바로가기
 /AP PKG MatFit.lnk
+
+# connect_gemini.bat이 설치 폴더(작업 폴더)에 쓰는 Gemini CLI 설정(단계 20 §10.4)
+/.gemini/

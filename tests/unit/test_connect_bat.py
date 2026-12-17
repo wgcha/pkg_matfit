@@ -1,7 +1,8 @@
-"""원클릭 배치(단계 20 A3 §10.1) 정적 검사: 여기서는 실행할 수 없어 형식과 부르는 명령만 확인한다 — install.bat·
+"""원클릭 배치(단계 20 A3 §10.1·§10.4) 정적 검사: 여기서는 실행할 수 없어 형식과 부르는 명령만 확인한다 — install.bat·
 run_gui.bat과 같은 인코딩(ASCII)·줄 끝(CRLF), 설치된 가상환경 Python, connect/disconnect 하위 명령, 승인 명령 없음.
-매일 쓰는 파일은 `connect_gemini.bat` 하나다(최근 프로젝트 연결 + 같은 창에서 gemini, 폴더 선택 없음; 사용자 의견
-2026-12-17 "제미나이 연결배치 하니까 왜 폴더 고르는거야"). gemini는 Python이 띄우므로 배치에 gemini가 없다.
+매일 쓰는 파일은 `connect_gemini.bat` 하나다(설치 폴더 연결 + 같은 창에서 gemini, 프로젝트·폴더 선택 없음 — 프로그램
+단위 에이전트, 사용자 결정 2026-12-17 "프로그램을 다루는 agent이지 프로젝트 단위는 아니야"). 작업 폴더는 설치 폴더
+`"%~dp0."`(끝이 `.`이라 닫는 따옴표가 역슬래시에 먹히지 않음). gemini는 Python이 띄우므로 배치에 gemini가 없다.
 `run_gemini.bat`은 없앴다(두 파일 → 하나)."""
 from __future__ import annotations
 
@@ -15,9 +16,10 @@ from ap_pkg_matfit.cli import build_parser
 ROOT = Path(__file__).resolve().parents[2]
 CONNECT, DISCONNECT = "connect_gemini.bat", "disconnect_gemini.bat"
 BATS = (CONNECT, DISCONNECT)
-CONNECT_LINE = ('"%PY%" -m ap_pkg_matfit.cli agent connect --client gemini --recent-project --keep-mode --quiet '
+WORKSPACE = '"%~dp0."'                                   # 설치 폴더(배치가 있는 곳)
+CONNECT_LINE = (f'"%PY%" -m ap_pkg_matfit.cli agent connect --client gemini --workspace {WORKSPACE} --keep-mode --quiet '
                 '--check-if-changed --require-client --run-client %*')
-DISCONNECT_LINE = '"%PY%" -m ap_pkg_matfit.cli agent disconnect --client gemini --recent-project %*'
+DISCONNECT_LINE = f'"%PY%" -m ap_pkg_matfit.cli agent disconnect --client gemini --workspace {WORKSPACE} %*'
 
 
 def _text(name: str) -> str:
@@ -66,38 +68,45 @@ def test_bat_matches_run_gui_bat_conventions(name):
             assert not any(c in ln for c in "<>|&%"), ln
 
 
-def test_connect_bat_connects_recent_project_and_runs_client_without_folder_dialog():
-    """매일 쓰는 한 파일: 최근 프로젝트(창 없음)·기록된 모드·조용히(바뀌면 요약 + 점검)·같은 창에서 gemini."""
+def test_connect_bat_connects_install_folder_and_runs_client_without_project():
+    """매일 쓰는 한 파일: 설치 폴더(프로젝트 선택 없음)·기록된 모드·조용히(바뀌면 요약 + 점검)·같은 창에서 gemini."""
     code = _code_lines(_text(CONNECT))
     (line,) = [ln for ln in code if "-m ap_pkg_matfit.cli" in ln]
     assert line == CONNECT_LINE
-    assert "--pick-project" not in line and "--open-client" not in line and " --check " not in line
+    for gone in ("--pick", "--recent-project", "--project", "--open-client", " --check "):
+        assert gone not in line
     i = code.index(line)
     assert code[i + 1:i + 3] == ["if errorlevel 1 goto fail", "exit /b 0"]   # 정상 종료면 pause 없이 창이 닫힘
     assert code[code.index(":fail"):] == [":fail", "echo.", "pause", "exit /b 1"]
 
 
-def test_disconnect_bat_uses_same_project_rule_and_pauses():
+def test_disconnect_bat_uses_same_install_folder_and_pauses():
     code = _code_lines(_text(DISCONNECT))
     (line,) = [ln for ln in code if "-m ap_pkg_matfit.cli" in ln]
-    assert line == DISCONNECT_LINE and "--pick-project" not in line
+    assert line == DISCONNECT_LINE and "--pick" not in line and "--recent-project" not in line
     i = code.index(line)
     assert code[i + 1:i + 5] == ["if errorlevel 1 goto fail", "echo.", "pause", "exit /b 0"]   # 결과를 읽게 멈춤
     assert code[code.index(":fail"):] == [":fail", "echo.", "pause", "exit /b 1"]
 
 
+INSTALL = "C:\\Program Files\\AP PKG MatFit\\"                # 배치의 %~dp0(끝 역슬래시)
+
+
 def _argv(line: str) -> list[str]:
-    head, *rest = line.split()                              # "%PY%" -m ap_pkg_matfit.cli … %*
+    """cmd가 펼친 뒤 Python이 받는 argv: `"%~dp0."` → 설치 폴더 + `.`(따옴표 벗김)."""
+    head, *rest = line.replace(WORKSPACE, "@WS@").split()   # "%PY%" -m ap_pkg_matfit.cli … %*
     assert head == '"%PY%"' and rest[:2] == ["-m", "ap_pkg_matfit.cli"] and rest[-1] == "%*"
-    return rest[2:-1]
+    return [INSTALL + "." if a == "@WS@" else a for a in rest[2:-1]]
 
 
 @pytest.mark.parametrize("extra", [[], ["--pick"], ["--project", "D:\\내 프로젝트"], ["--mode", "assist", "--allow-shell"],
-                                   ["--no-allow-shell"], ["--check"]])
+                                   ["--no-allow-shell"], ["--check"], ["--recent-project"]])
 def test_connect_bat_options_and_passthrough_exist_in_cli_parser(extra):
+    """배치 줄 + 옛 옵션 그대로 받는다(프로젝트 선택 옵션은 받기만 하고 쓰지 않음, §10.4)."""
     args = build_parser().parse_args(_argv(CONNECT_LINE) + extra)
-    assert (args.recent_project, args.keep_mode, args.quiet, args.check_if_changed, args.require_client,
-            args.run_client) == (True,) * 6
+    assert args.workspace == INSTALL + "."
+    assert (args.keep_mode, args.quiet, args.check_if_changed, args.require_client, args.run_client) == (True,) * 5
+    assert args.recent_project is ("--recent-project" in extra)
     assert args.pick_project is ("--pick" in extra) and args.check is ("--check" in extra)
     assert args.open_client is False and args.mode == (extra[1] if "--mode" in extra else None)
     shell = {"--allow-shell": True, "--no-allow-shell": False}
@@ -108,8 +117,19 @@ def test_connect_bat_options_and_passthrough_exist_in_cli_parser(extra):
 @pytest.mark.parametrize("extra", [[], ["--pick"], ["--project", "D:\\내 프로젝트"]])
 def test_disconnect_bat_options_and_passthrough_exist_in_cli_parser(extra):
     args = build_parser().parse_args(_argv(DISCONNECT_LINE) + extra)
-    assert args.client == "gemini" and args.recent_project is True and args.pick_project is ("--pick" in extra)
-    assert args.project == (extra[1] if "--project" in extra else None)
+    assert args.client == "gemini" and args.workspace == INSTALL + "." and args.recent_project is False
+    assert args.pick_project is ("--pick" in extra) and args.project == (extra[1] if "--project" in extra else None)
+
+
+@pytest.mark.parametrize("name", BATS)
+def test_bat_headers_describe_program_wide_connect(name):
+    """rem 머리말: 설치 폴더 연결·프로젝트는 Gemini에서 열기(connect), 설치 폴더 해제·--project 예전 연결(disconnect)."""
+    rem = " ".join(ln for ln in _text(name).splitlines() if ln.lower().startswith("rem"))
+    assert "install folder" in rem and "most recent project of the GUI recent list" not in rem
+    if name == CONNECT:
+        assert "project_open" in rem and "without a project" in rem and "ignored" in rem
+    else:
+        assert "--project PATH" in rem and "old per-project connection" in rem
 
 
 def test_cli_keeps_folder_dialog_and_open_client_flags():

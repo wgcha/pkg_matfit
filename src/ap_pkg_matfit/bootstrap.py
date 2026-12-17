@@ -1,13 +1,16 @@
 """유일한 조립 지점: 구현을 만들고 Registry에 명시 목록으로 등록해 App을 돌려준다."""
 from __future__ import annotations
 
+import contextlib
 import json
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from ap_pkg_matfit.agent.workspace import ProjectPeek
 from ap_pkg_matfit.application.agent_journal import AgentJournal
 from ap_pkg_matfit.application.approval_service import ApprovalService
 from ap_pkg_matfit.application.package_import import PackageImportService, package_mesh_loader
@@ -17,7 +20,7 @@ from ap_pkg_matfit.application.ports import (
 )
 from ap_pkg_matfit.application.migrate_v1 import (DestCheck, MigrationPlan, MigrationProgress, MigrationResult, V2Check,
                                                   check_dest, convert_v1, plan_v1, read_schema)
-from ap_pkg_matfit.application.project_service import ProjectService, check_schema
+from ap_pkg_matfit.application.project_service import PROJECT_FILE, ProjectService, check_schema
 from ap_pkg_matfit.application.scatter_service import ScatterService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
@@ -30,7 +33,7 @@ from ap_pkg_matfit.application.run_reader import RunReader
 from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.verify_service import VerifyService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
-from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
@@ -268,8 +271,80 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
 
 
 def build_user_settings() -> UserSettings:
-    """프로젝트 없이 사용자별 설정(최근 프로젝트 등)만 연다(`matfit agent connect --pick-project`의 기본 폴더)."""
+    """프로젝트 없이 사용자별 설정(최근 프로젝트 등)만 연다(`matfit agent connect`의 예전 연결 정리 대상 목록)."""
     return JsonUserSettings(default_settings_path())
+
+
+def user_settings_dir() -> Path:
+    """사용자 설정 폴더(`settings.json`이 있는 곳: AP_PKG_MATFIT_SETTINGS의 폴더 → %APPDATA%\\ap_pkg_matfit →
+    ~/.ap_pkg_matfit). 에이전트의 프로젝트 없는 감사 로그·Gemini 연결 기록이 `agent/` 아래에 있다(단계 20 §10.4)."""
+    return default_settings_path().parent
+
+
+class AgentProgram:
+    """에이전트 작업 공간의 프로그램 단위 기능(단계 20 §10.4, `agent.workspace.ProgramHost` 구현): 프로젝트 열기,
+    GUI 최근 프로젝트 목록(사용자 설정, 읽기만), project.json 요약, 프로젝트 없이 부른 도구의 감사 기록기(사용자 설정
+    폴더 기준 `agent/audit.jsonl`)·시계, 프로그램 레지스트리(registry_list). 만들 때 파일을 쓰지 않는다."""
+
+    def __init__(self, profile: str | None = None, overrides: AppOverrides | None = None,
+                 settings_path: Path | None = None) -> None:
+        path = Path(settings_path) if settings_path is not None else default_settings_path()
+        self.settings_dir = path.parent
+        self._settings = JsonUserSettings(path)
+        self._profile = profile
+        self._overrides = overrides
+        self.clock: Clock = (overrides.clock if overrides is not None and overrides.clock is not None
+                             else _SystemClock())
+        self.line_appender: LineAppender = LocalLineAppender(self.settings_dir)
+        self._registry: Registry | None = None
+
+    @property
+    def registry(self) -> Registry:
+        if self._registry is None:     # 등록 목록만 쓴다(솔버 제공자는 파일을 읽지 않음)
+            self._registry = build_registry(_ReadOnlyFiles(self.settings_dir), None, self.clock)  # type: ignore[arg-type]
+        return self._registry
+
+    def recent_projects(self) -> tuple[str, ...]:
+        return self._settings.recent_projects()
+
+    def pinned_projects(self) -> tuple[str, ...]:
+        return self._settings.pinned_projects()
+
+    def peek_project(self, path: str) -> ProjectPeek:
+        p = Path(path)
+        try:
+            exists = p.is_dir()
+            is_project = exists and (p / PROJECT_FILE).is_file()
+        except OSError:
+            exists = is_project = False
+        data: object = None
+        if is_project:
+            try:
+                data = json.loads((p / PROJECT_FILE).read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                data = None
+        meta = data if isinstance(data, dict) else {}
+        name, pid = meta.get("name"), meta.get("project_id")
+        return ProjectPeek(str(path), exists, is_project, name if isinstance(name, str) else None,
+                           pid if isinstance(pid, str) else None)
+
+    def open_project(self, root: Path) -> App:
+        """폴더·project.json 확인 → 조립(v1 → MIGRATION_REQUIRED) → ProjectService로 읽힘. 조립 중 표준 출력은 표준
+        오류로(MCP stdio). 최근 프로젝트 목록은 바꾸지 않는다."""
+        root = Path(root).resolve()
+        if not root.is_dir() or not (root / PROJECT_FILE).is_file():
+            why = "폴더 없음" if not root.is_dir() else f"{PROJECT_FILE} 없음"
+            raise MatfitError(ErrorCode.NOT_FOUND, f"matfit 프로젝트 폴더가 아니다: {root} ({why})",
+                              issues=(Issue(ErrorCode.NOT_FOUND, "path", why),))
+        with contextlib.redirect_stdout(sys.stderr):
+            app = build_app(root, self._profile, self._overrides)
+            app.project_service.load()
+        return app
+
+
+def build_agent_host(profile: str | None = None, overrides: AppOverrides | None = None) -> AgentProgram:
+    """에이전트 작업 공간 호스트(`matfit mcp`·`matfit tools call`, 단계 20 §10.4)."""
+    return AgentProgram(profile, overrides)
 
 
 def build_material_cards(library_root: Path | None = None, clock: Clock | None = None) -> MaterialCardLibrary:
