@@ -1,0 +1,382 @@
+{
+ "error_codes": [
+  "APPROVAL_DENIED",
+  "CANCELLED",
+  "CARD_INVALID",
+  "CONFLICT",
+  "GATE_FAILED",
+  "HASH_MISMATCH",
+  "INTERNAL",
+  "INVALID_INPUT",
+  "INVALID_STATE",
+  "KEY_OVERLAP",
+  "LICENSE_UNAVAILABLE",
+  "LOCK_MISMATCH",
+  "MESH_INVALID",
+  "NEEDS_APPROVAL",
+  "NOT_FOUND",
+  "NUMERICAL_FAILURE",
+  "OFFLINE_CACHE_MISS",
+  "OUTPUT_MISSING",
+  "POLICY_DENIED",
+  "REGISTRY_CONFLICT",
+  "SOLVER_TIMEOUT",
+  "STALE_WORKER"
+ ],
+ "snapshot_version": 1,
+ "tools": {
+  "env_check": {
+   "core": false,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "profile_id": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "journal_note": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "goal": {
+      "maxLength": 300,
+      "type": "string"
+     },
+     "kind": {
+      "default": "progress",
+      "enum": [
+       "progress",
+       "plan",
+       "decision",
+       "issue",
+       "handoff"
+      ],
+      "type": "string"
+     },
+     "next_step": {
+      "maxLength": 300,
+      "type": "string"
+     },
+     "step": {
+      "maxLength": 300,
+      "type": "string"
+     },
+     "text": {
+      "maxLength": 2000,
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "type": "object"
+   },
+   "since": "0.2.0",
+   "tier": "R1"
+  },
+  "journal_read": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 10,
+      "maximum": 50,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "since": "0.2.0",
+   "tier": "R0"
+  },
+  "project_overview": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "registry_list": {
+   "core": false,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "enum": [
+       "test",
+       "material",
+       "optimizer",
+       "solver"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind"
+    ],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "result_case_digest": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "case_id": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "curve_points": {
+      "default": "0",
+      "enum": [
+       "0",
+       "16",
+       "32"
+      ],
+      "type": "string"
+     },
+     "run_id": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "stage_id": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [
+     "run_id",
+     "stage_id",
+     "case_id"
+    ],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "result_compare": {
+   "core": false,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "run_a": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "run_b": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "stage_a": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "stage_b": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [
+     "run_a",
+     "stage_a",
+     "run_b",
+     "stage_b"
+    ],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "result_diagnose": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "run_id": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [
+     "run_id"
+    ],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "result_run_digest": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "run_id": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [
+     "run_id"
+    ],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "result_stage_digest": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "run_id": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "stage_id": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [
+     "run_id",
+     "stage_id"
+    ],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "run_events_digest": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "after_seq": {
+      "default": 0,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "run_id": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [
+     "run_id"
+    ],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "run_list": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 10,
+      "maximum": 50,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "run_status": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "run_id": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [
+     "run_id"
+    ],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  },
+  "run_wait": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "after_seq": {
+      "default": 0,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "run_id": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "timeout_s": {
+      "default": 25,
+      "maximum": 300,
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "run_id"
+    ],
+    "type": "object"
+   },
+   "since": "0.2.0",
+   "tier": "R0"
+  },
+  "server_info": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "since": "0.1.0",
+   "tier": "R0"
+  }
+ },
+ "toolset_version": "0.2.0"
+}

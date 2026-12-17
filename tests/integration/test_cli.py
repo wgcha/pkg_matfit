@@ -258,8 +258,8 @@ def test_tools_list_schema_and_call(project, capsys, tmp_path):
     capsys.readouterr()
     assert run(project.root, "--json", "tools", "list") == 0
     rows = json.loads(capsys.readouterr().out.strip())
-    assert [r["name"] for r in rows] == names and len(rows) == 12
-    assert set(rows[0]) == {"name", "tier", "since", "title"} and {r["tier"] for r in rows} == {"R0"}
+    assert [r["name"] for r in rows] == names and len(rows) == 15
+    assert set(rows[0]) == {"name", "tier", "since", "title"} and {r["tier"] for r in rows} == {"R0", "R1"}
     assert run(project.root, "tools", "list") == 0
     assert len(capsys.readouterr().out.strip().splitlines()) == len(names)
     assert run(project.root, "tools", "schema", "run_status") == 0

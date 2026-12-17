@@ -53,7 +53,7 @@ def _diagnose(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 RESULT_RUN_DIGEST = ToolSpec(
-    name="result_run_digest", title="실행 결과 요약", tier=Tier.R0, since=SINCE, handler=_run_digest,
+    name="result_run_digest", title="실행 결과 요약", tier=Tier.R0, since=SINCE, handler=_run_digest, core=True,
     input_schema=object_schema({"run_id": RUN_ID}, ["run_id"]),
     hints=_hints(NOT_FOUND=("run_list",), INVALID_STATE=("run_status",)),
     description=(
@@ -63,7 +63,7 @@ RESULT_RUN_DIGEST = ToolSpec(
         "model_only·verify 실행은 INVALID_STATE. " + _FLAGS_HELP))
 
 RESULT_STAGE_DIGEST = ToolSpec(
-    name="result_stage_digest", title="Stage 결과 요약", tier=Tier.R0, since=SINCE, handler=_stage_digest,
+    name="result_stage_digest", title="Stage 결과 요약", tier=Tier.R0, since=SINCE, handler=_stage_digest, core=True,
     input_schema=object_schema({"run_id": RUN_ID, "stage_id": STAGE_ID}, ["run_id", "stage_id"]),
     hints=_hints(NOT_FOUND=("result_run_digest",), INVALID_STATE=("run_status",)),
     description=(
@@ -74,7 +74,7 @@ RESULT_STAGE_DIGEST = ToolSpec(
         "평평한 키·상관 키, 표본 부족이면 insufficient), 마지막 탐색 범위 기록, flags. 숫자는 유효숫자 4자리(비율 3, 상관 2). " + _FLAGS_HELP))
 
 RESULT_CASE_DIGEST = ToolSpec(
-    name="result_case_digest", title="케이스 결과 요약", tier=Tier.R0, since=SINCE, handler=_case_digest,
+    name="result_case_digest", title="케이스 결과 요약", tier=Tier.R0, since=SINCE, handler=_case_digest, core=True,
     input_schema=object_schema({
         "run_id": RUN_ID, "stage_id": STAGE_ID, "case_id": id_prop("케이스 ID"),
         "curve_points": {"type": "string", "enum": list(CURVE_POINTS), "default": "0",
@@ -97,7 +97,7 @@ RESULT_COMPARE = ToolSpec(
         "케이스별 loss·지표 오차(a·b), 한쪽에만 있는 플래그. 추가 탐색 전후·레시피 변경 전후를 비교할 때 쓴다."))
 
 RESULT_DIAGNOSE = ToolSpec(
-    name="result_diagnose", title="실행 진단", tier=Tier.R0, since=SINCE, handler=_diagnose,
+    name="result_diagnose", title="실행 진단", tier=Tier.R0, since=SINCE, handler=_diagnose, core=True,
     input_schema=object_schema({"run_id": RUN_ID}, ["run_id"]),
     hints=_hints(NOT_FOUND=("run_list",), INVALID_STATE=("run_status",)),
     description=(

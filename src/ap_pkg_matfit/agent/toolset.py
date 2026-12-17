@@ -1,14 +1,25 @@
-"""도구 묶음(명시적 등록 목록, 단계 20 §1). 새 도구는 여기에 더한다(추가만 — 이름 변경·삭제는 A3 하위 호환 규칙)."""
+"""도구 묶음(명시적 등록 목록, 단계 20 §1). 새 도구는 여기에 더한다(추가만 — 이름 변경·삭제는 A3 하위 호환 규칙).
+
+`build_toolset("core")`는 `ToolSpec.core`인 도구만 등록한다(`matfit mcp --toolset core`, 모델별 도구 선택 정확도
+비교용). 목록은 계약 `stage20-agent-tools.md` §10.3."""
 from __future__ import annotations
 
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+
 from .registry import ToolRegistry
+from .tools.journal import JOURNAL_TOOLS
 from .tools.results import RESULT_TOOLS
 from .tools.status import STATUS_TOOLS, server_info_spec
+from .tools.wait import RUN_WAIT
+
+TOOLSETS = ("full", "core")
 
 
-def build_toolset() -> ToolRegistry:
+def build_toolset(toolset: str = "full") -> ToolRegistry:
+    if toolset not in TOOLSETS:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"도구 묶음은 {', '.join(TOOLSETS)} 중 하나: {toolset!r}")
     reg = ToolRegistry()
-    reg.register(server_info_spec(lambda: len(reg)))
-    for spec in (*STATUS_TOOLS, *RESULT_TOOLS):
-        reg.register(spec)
+    for spec in (server_info_spec(lambda: len(reg)), *STATUS_TOOLS, RUN_WAIT, *RESULT_TOOLS, *JOURNAL_TOOLS):
+        if toolset == "full" or spec.core:
+            reg.register(spec)
     return reg

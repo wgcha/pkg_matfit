@@ -26,6 +26,10 @@ def main(argv: Sequence[str] | None = None) -> int     # pyproject `matfit = ap_
 | `library import` | `card.k --meta meta.json` 또는 `--folder DIR` 또는 `--from-run RUN_ID` | `import_card` / `import_folder` / `register_approved` |
 | `study run` | `study.json`(DesignStudySpec) | `VirtualTestService.run_comparison` |
 | `gui` | — | `ui.__main__.main` (단일 exe에서 GUI 진입) |
+| `tools list`·`tools schema`·`tools call` | 단계 20 §7(`NAME`, `--args JSON`·`--args-file`, `--mode`, `--client`) | `agent.toolset.build_toolset()`·`ToolRegistry.call` |
+| `mcp` | `--mode read_only·assist·operate`(기본 read_only), `--client-name NAME`, `--toolset full·core`(기본 full), `--run-wait-max-s S`(1~300, 기본 50), `--print-config` | `agent.mcp_server.serve_stdio` — MCP stdio 서버(표준 출력 = 프로토콜, 기록은 표준 오류; 선택 의존성 `[agent]`, 없으면 5). `--print-config`는 클라이언트 등록용 JSON(`mcpServers.matfit`)만 출력, 파일 쓰기 없음(단계 20 §10·§10.3) |
+| `agent connect` | `--client gemini`, `--mode`(기본 operate), `--allow-shell`, `--check`, `--dry-run`, `--pick-project`, `--open-client` | `agent_connect.connect_gemini` — `<project>/.gemini/settings.json`에 `mcpServers.matfit`만 병합(백업·멱등·원자적 쓰기), 기록 `agent/connect_gemini.json`; `--check`는 적힌 명령으로 서버를 띄워 initialize·tools/list(단계 20 §10.1·§10.3) |
+| `agent disconnect` | `--client gemini`, `--dry-run`, `--pick-project` | `agent_connect.disconnect_gemini` — 기록된 항목만 지움. 승인용 `agent approve`는 두지 않는다(승인은 GUI에서만) |
 
 **종료 코드**
 
@@ -41,7 +45,7 @@ def main(argv: Sequence[str] | None = None) -> int     # pyproject `matfit = ap_
 | 7 | `run status`가 `failed`·`cancelled`, 또는 `study run`의 모든 설계안 실패 |
 | 8 | `run status`가 비종료(`queued`, `running`, `waiting_license`, `interrupted`) |
 
-매핑은 `cli.py`의 `EXIT_CODES: Mapping[ErrorCode, int]` 하나로 둔다. `cli.py`는 `bootstrap`과 `application`만 import한다.
+매핑은 `cli.py`의 `EXIT_CODES: Mapping[ErrorCode, int]` 하나로 둔다. `cli.py`는 `bootstrap`과 `application`, 단계 20의 `agent`·`agent_connect`만 import한다(`agent.mcp_server`·`ui.folder_pick`은 해당 명령에서만 지연 import).
 
 ## 2. UI — `src/ap_pkg_matfit/ui/`
 

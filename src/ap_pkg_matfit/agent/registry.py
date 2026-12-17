@@ -1,10 +1,13 @@
 """도구 등록·호출(단계 20 §2·§3): 정책(모드·등급) → 인자 스키마 검사 → 기본값 채움 → 핸들러 → 결과 봉투,
-호출마다 감사 로그 한 줄. `call`은 예외를 밖으로 내지 않고 항상 봉투(dict)를 돌려준다."""
+호출마다 감사 로그 한 줄. `call`은 예외를 밖으로 내지 않고 항상 봉투(dict)를 돌려준다.
+
+R1 이상 도구(쓰기)는 핸들러 전에 시작 줄(`phase: "start"`)을 먼저 남기고, 그 기록이 실패하면 실행하지 않고
+`INTERNAL`이다. 끝 줄은 평소 기록에 `phase: "end"`를 더한 것이다(§3: R1 이상은 시작·끝 두 줄). R0 줄은 그대로."""
 from __future__ import annotations
 
 import json
 import time
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from jsonschema import Draft202012Validator
 
@@ -115,11 +118,38 @@ class ToolRegistry:
         spec = self._specs.get(name)
         data: object = None
         err: MatfitError | None = None
+        started = False
+
+        def record(phase: str | None, ok: bool | None, code: str | None, duration_ms: int | None) -> dict[str, Any]:
+            rec: dict[str, Any] = {
+                "v": AUDIT_VERSION, "time_utc": now_utc(ctx.app), "session_id": session.session_id, "seq": seq,
+                "client": session.client, "mode": str(session.mode), "tool": name,
+                "tier": None if spec is None else spec.tier.name, "args_sha256": args_sha256(args),
+                "args": truncate_args(args), "ok": ok, "code": code,
+                "run_id": args.get("run_id") if isinstance(args, Mapping) and isinstance(args.get("run_id"), str)
+                else None,
+                "duration_ms": duration_ms, "toolset_version": TOOLSET_VERSION}
+            if phase is not None:
+                rec["phase"] = phase
+            return rec
+
+        def before_handler() -> None:
+            """R1 이상: 핸들러 전에 시작 줄. 기록하지 못하면 실행하지 않는다(§3)."""
+            nonlocal started
+            if spec is None or spec.tier < Tier.R1:
+                return
+            try:
+                write_audit(ctx.app, record("start", None, None, None))
+            except Exception as e:  # noqa: BLE001 - 어떤 기록 실패든 쓰기 도구는 멈춘다
+                why = e.message if isinstance(e, MatfitError) else f"{type(e).__name__}: {e}"
+                raise MatfitError(ErrorCode.INTERNAL, f"audit_write_failed: {why}"[:MAX_INTERNAL_MESSAGE]) from e
+            started = True
+
         try:
             self._admit(ctx, spec, name)
             if preset is not None:
                 raise preset
-            data = self._invoke(ctx, spec, name, args)  # type: ignore[arg-type]
+            data = self._invoke(ctx, spec, name, args, before_handler)  # type: ignore[arg-type]
         except MatfitError as e:
             err = e
         except Exception as e:  # noqa: BLE001 - 도구 버그·예기치 않은 오류도 봉투로 돌려준다
@@ -135,16 +165,10 @@ class ToolRegistry:
                 "issues": [{"path": i.path, "message": i.message, "severity": i.severity} for i in err.issues],
                 "retryable": bool(err.retryable),
                 "hint": list(spec.hints.get(code, ())) if spec is not None else []}
-        record = {
-            "v": AUDIT_VERSION, "time_utc": now_utc(ctx.app), "session_id": session.session_id, "seq": seq,
-            "client": session.client, "mode": str(session.mode), "tool": name,
-            "tier": None if spec is None else spec.tier.name, "args_sha256": args_sha256(args),
-            "args": truncate_args(args), "ok": err is None, "code": None if err is None else str(err.code),
-            "run_id": args.get("run_id") if isinstance(args, Mapping) and isinstance(args.get("run_id"), str)
-            else None,
-            "duration_ms": int(round((time.perf_counter() - t0) * 1000.0)), "toolset_version": TOOLSET_VERSION}
+        end = record("end" if started else None, err is None, None if err is None else str(err.code),
+                     int(round((time.perf_counter() - t0) * 1000.0)))
         try:
-            write_audit(ctx.app, record)
+            write_audit(ctx.app, end)
         except Exception as e:  # noqa: BLE001 - R0 호출은 감사 기록 실패에도 결과를 준다(§3)
             why = e.message if isinstance(e, MatfitError) else f"{type(e).__name__}: {e}"
             env["warnings"].append(f"audit_write_failed: {why}"[:MAX_WARNING])
@@ -164,7 +188,8 @@ class ToolRegistry:
                    else f"{mode} 모드는 {allowed.name}까지만 허용한다(도구 {name}은 {spec.tier.name})")
             raise MatfitError(ErrorCode.POLICY_DENIED, why, issues=(_issue(ErrorCode.POLICY_DENIED, "tool", why),))
 
-    def _invoke(self, ctx: ToolContext, spec: ToolSpec, name: str, args: object) -> object:
+    def _invoke(self, ctx: ToolContext, spec: ToolSpec, name: str, args: object,
+                before_handler: Callable[[], None] = lambda: None) -> object:
         if not isinstance(args, Mapping):
             raise MatfitError(ErrorCode.INVALID_INPUT, "인자는 JSON 객체여야 한다",
                               issues=(_issue(ErrorCode.INVALID_INPUT, "args", "인자는 JSON 객체여야 한다"),))
@@ -172,6 +197,7 @@ class ToolRegistry:
         if bad:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"인자 검사 실패: {name}", issues=bad)
         filled = _with_defaults(spec.input_schema, args)
+        before_handler()
         data = spec.handler(ctx, filled)  # type: ignore[arg-type]
         try:
             payload = to_jsonable(data)
