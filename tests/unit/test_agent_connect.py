@@ -1,8 +1,11 @@
 """Gemini CLI 원클릭 연결(단계 20 A3 §10.1): `<project>/.gemini/settings.json` 병합·백업·멱등·해제 규칙,
-JSON이 아닌 설정 거부, `--allow-shell`, 사용자의 원래 exclude 항목 보존, 공백·한글 경로, 승인 명령 없음."""
+JSON이 아닌 설정 거부, `--allow-shell`, 사용자의 원래 exclude 항목 보존, 공백·한글 경로, 승인 명령 없음,
+프로젝트 폴더 실행 배치 `matfit_gemini.bat`(쓰기·멱등·남의 파일 보존·해제 때 우리 것만 지움, `--quiet`·`--require-client`)."""
 from __future__ import annotations
 
+import hashlib
 import json
+import shlex
 from datetime import datetime
 from pathlib import Path
 
@@ -36,6 +39,14 @@ def _write(root: Path, data: object) -> bytes:
     raw = (data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, indent=2)).encode("utf-8")
     p.write_bytes(raw)
     return raw
+
+
+def _launcher(root: Path) -> Path:
+    return root / AC.LAUNCHER_NAME
+
+
+def _record(root: Path) -> dict:
+    return json.loads((root / GEMINI_RECORD_REL).read_text(encoding="utf-8"))
 
 
 def _backups(root: Path) -> list[Path]:
@@ -181,6 +192,11 @@ def test_dry_run_writes_nothing(tmp_path):
     d = _connect(tmp_path, dry_run=True)
     assert d["dry_run"] and d["changed"] and SERVER_KEY in d["preview"]["mcpServers"]
     assert not (tmp_path / ".gemini").exists() and not (tmp_path / "agent").exists()
+    assert d["launcher_path"] == str(_launcher(tmp_path)) and d["launcher_changed"] is True   # 쓸 예정만 알림
+    assert not _launcher(tmp_path).exists()
+    _connect(tmp_path)
+    assert AC.disconnect_gemini(tmp_path, dry_run=True)["launcher_removed"] is True
+    assert _launcher(tmp_path).is_file() and (tmp_path / GEMINI_RECORD_REL).is_file()
 
 
 def test_utf8_bom_settings_are_read(tmp_path):
@@ -266,3 +282,168 @@ def test_pick_project_starts_at_most_recent_project_and_cancel_changes_nothing(t
     monkeypatch.setattr(fp, "pick_folder", lambda title, start: str(other))
     assert main(["agent", "disconnect", "--client", "gemini", "--pick-project"]) == 4
     assert not (other / ".gemini").exists()
+
+
+# ---------------------------------------------------------------- 프로젝트 폴더 실행 배치(matfit_gemini.bat)
+
+def _connect_line(text: str) -> str:
+    return next(ln.strip() for ln in text.splitlines() if "-m ap_pkg_matfit.cli agent connect" in ln)
+
+
+def test_connect_writes_launcher_with_baked_python_mode_and_shell(tmp_path):
+    d = _connect(tmp_path)
+    path = _launcher(tmp_path)
+    raw = path.read_bytes()
+    text = raw.decode("ascii")
+    assert raw.count(b"\n") == raw.count(b"\r\n") > 20 and raw.startswith(b"@echo off\r\n") and raw.endswith(b"\r\n")
+    assert text.splitlines()[1].startswith(AC.LAUNCHER_MARKER)
+    assert f'set "PY={PY}"' in text and 'if not exist "%PY%" goto no_python' in text
+    line = _connect_line(text)
+    assert line == ('"%PY%" -m ap_pkg_matfit.cli agent connect --client gemini --project "%~dp0." --mode assist '
+                    '--quiet --require-client')
+    assert "--pick-project" not in text and "--check" not in text and "call gemini" in text
+    assert 'cd /d "%~dp0"' in text and "connect_gemini.bat" in text
+    assert (d["launcher_path"], d["launcher_changed"], d["launcher_skip"]) == (str(path), True, None)
+    assert _record(tmp_path)["launcher"] == {"path": AC.LAUNCHER_NAME, "sha256": hashlib.sha256(raw).hexdigest()}
+    assert "matfit_gemini.bat을 두 번 클릭하세요" in d["next"][0]
+    d2 = _connect(tmp_path, mode="operate", allow_shell=True, now=T2)
+    text2 = path.read_bytes().decode("ascii")
+    assert d2["launcher_changed"] is True and _connect_line(text2).endswith("--mode operate --allow-shell --quiet "
+                                                                            "--require-client")
+    assert _record(tmp_path)["launcher"]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert AC.launcher_bytes(PY, "assist", False) == raw   # 같은 입력이면 같은 바이트
+
+
+def test_launcher_second_connect_is_unchanged_and_not_rewritten(tmp_path):
+    _connect(tmp_path)
+    st = _launcher(tmp_path).stat()
+    rec = (tmp_path / GEMINI_RECORD_REL).read_bytes()
+    d = _connect(tmp_path, now=T2)
+    st2 = _launcher(tmp_path).stat()
+    assert d["launcher_changed"] is False and d["launcher_path"] == str(_launcher(tmp_path))
+    assert (st2.st_ino, st2.st_mtime_ns) == (st.st_ino, st.st_mtime_ns)   # 교체(쓰기) 안 함
+    assert (tmp_path / GEMINI_RECORD_REL).read_bytes() == rec
+
+
+def test_foreign_file_with_launcher_name_is_not_overwritten(tmp_path):
+    mine = b"@echo off\r\necho my own launcher\r\n"
+    _launcher(tmp_path).write_bytes(mine)
+    d = _connect(tmp_path)
+    assert d["launcher_path"] is None and d["launcher_changed"] is False
+    assert d["launcher_skip"]["reason"] == "foreign" and d["launcher_skip"]["path"] == str(_launcher(tmp_path))
+    assert _launcher(tmp_path).read_bytes() == mine and d["changed"] is True   # 설정 연결은 그대로 한다
+    assert _record(tmp_path)["launcher"] is None
+    assert any(AC.LAUNCHER_NAME in s and "그대로 두었다" in s for s in d["next"])
+    out = AC.disconnect_gemini(tmp_path, now=T2)
+    assert out["launcher_removed"] is False and out["launcher_kept"]["reason"] == "foreign"
+    assert _launcher(tmp_path).read_bytes() == mine
+
+
+def test_user_edited_launcher_is_kept_on_connect_and_disconnect(tmp_path):
+    _connect(tmp_path)
+    edited = _launcher(tmp_path).read_bytes() + b"rem my note\r\n"
+    _launcher(tmp_path).write_bytes(edited)
+    d = _connect(tmp_path, mode="operate", now=T2)
+    assert d["launcher_path"] is None and d["launcher_skip"]["reason"] == "edited"
+    assert _launcher(tmp_path).read_bytes() == edited and _record(tmp_path)["launcher"] is None
+    out = AC.disconnect_gemini(tmp_path, now=T2)
+    assert out["launcher_removed"] is False and out["launcher_kept"]["reason"] == "edited"
+    assert _launcher(tmp_path).read_bytes() == edited and not (tmp_path / GEMINI_RECORD_REL).exists()
+    _launcher(tmp_path).unlink()                    # 지우고 다시 연결하면 새로 쓴다
+    assert _connect(tmp_path, now=T2)["launcher_changed"] is True and _launcher(tmp_path).is_file()
+
+
+def test_disconnect_removes_our_launcher(tmp_path):
+    _connect(tmp_path)
+    out = AC.disconnect_gemini(tmp_path, now=T2)
+    assert out["launcher_removed"] is True and out["launcher_kept"] is None
+    assert not _launcher(tmp_path).exists()
+    again = AC.disconnect_gemini(tmp_path, now=T2)
+    assert again["launcher_removed"] is False and again["launcher_kept"] is None
+
+
+def test_launcher_identical_content_is_adopted_without_record(tmp_path):
+    """기록이 없어도 내용이 우리가 쓸 것과 똑같으면 우리 것으로 기록한다(쓰지 않음)."""
+    _launcher(tmp_path).write_bytes(AC.launcher_bytes(PY, "assist", False))
+    d = _connect(tmp_path)
+    assert d["launcher_path"] == str(_launcher(tmp_path)) and d["launcher_changed"] is False
+    assert _record(tmp_path)["launcher"]["sha256"] == hashlib.sha256(_launcher(tmp_path).read_bytes()).hexdigest()
+
+
+def test_tampered_record_path_cannot_point_disconnect_elsewhere(tmp_path):
+    _connect(tmp_path)
+    other = tmp_path / "keep.txt"
+    other.write_bytes(b"data")
+    rec = _record(tmp_path)
+    rec["launcher"] = {"path": "keep.txt", "sha256": hashlib.sha256(b"data").hexdigest()}
+    (tmp_path / GEMINI_RECORD_REL).write_text(json.dumps(rec), encoding="utf-8")
+    out = AC.disconnect_gemini(tmp_path, now=T2)
+    assert other.read_bytes() == b"data" and out["launcher_removed"] is False
+    assert _launcher(tmp_path).is_file() and out["launcher_kept"]["reason"] == "edited"
+
+
+def test_launcher_paths_with_spaces_korean_and_percent(tmp_path):
+    root = tmp_path / "내 프로젝트 (복사본)" / "굽힘 시험 A&B"
+    root.mkdir(parents=True)
+    d = AC.connect_gemini(root, "operate", python=PY, now=T1, **NO_GEMINI)
+    text = _launcher(root).read_bytes().decode("ascii")   # 프로젝트 경로는 넣지 않는다(%~dp0)
+    assert str(root) not in text and d["launcher_path"] == str(_launcher(root))
+    assert '--project "%~dp0."' in _connect_line(text)   # 끝 \" 이스케이프를 피하는 "%~dp0."
+    py = str(tmp_path / "설치 폴더 100%" / ".venv" / "Scripts" / "python.exe")
+    other = tmp_path / "p2"
+    other.mkdir()
+    d = AC.connect_gemini(other, "operate", python=py, now=T1, launcher_encoding="cp949", **NO_GEMINI)
+    raw = _launcher(other).read_bytes()
+    assert d["launcher_path"] and raw.decode("cp949").count(f'set "PY={py.replace("%", "%%")}"') == 1
+    with pytest.raises(UnicodeDecodeError):
+        raw.decode("ascii")
+    third = tmp_path / "p3"
+    third.mkdir()
+    d = AC.connect_gemini(third, "operate", python=py, now=T1, launcher_encoding="ascii", **NO_GEMINI)
+    assert d["launcher_path"] is None and d["launcher_skip"]["reason"] == "encoding" and d["changed"] is True
+    assert not _launcher(third).exists() and _record(third)["launcher"] is None
+
+
+def _fake_project(root: Path, monkeypatch) -> None:
+    """CLI 시험용: project.json만 두고 프로젝트 읽기는 건너뛴다(읽기는 통합 시험이 확인)."""
+    import ap_pkg_matfit.cli as cli
+
+    (root / "project.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(cli, "_load_project", lambda root, profile: None)
+
+
+def test_cli_quiet_and_require_client(tmp_path, monkeypatch, capsys):
+    _fake_project(tmp_path, monkeypatch)
+    monkeypatch.setattr(AC, "gemini_command", lambda which=None: "/usr/bin/gemini")
+    base = ["agent", "connect", "--client", "gemini", "--project", str(tmp_path), "--mode", "assist"]
+    capsys.readouterr()
+    assert main([*base, "--quiet", "--require-client"]) == 0
+    first = capsys.readouterr().out.splitlines()
+    assert len(first) == 2 and "다시 맞췄다" in first[0] and AC.LAUNCHER_NAME in first[1]
+    assert main([*base, "--quiet", "--require-client"]) == 0
+    assert capsys.readouterr().out == ""            # 바뀐 것이 없으면 아무것도 출력하지 않음
+    assert main(base) == 0
+    out = capsys.readouterr().out
+    assert f"실행 배치: {_launcher(tmp_path)} (그대로)" in out and "두 번 클릭하세요" in out
+    monkeypatch.setattr(AC, "gemini_command", lambda which=None: None)
+    assert main([*base, "--quiet", "--require-client"]) == 4
+    cap = capsys.readouterr()
+    assert cap.out == "" and "npm install -g @google/gemini-cli" in cap.err and "NOT_FOUND" in cap.err
+    assert main([*base, "--require-client", "--json"]) == 4
+    env = json.loads(capsys.readouterr().out.strip())
+    assert env["ok"] is False and env["error"]["code"] == "NOT_FOUND" and env["error"]["install_guide"]
+    assert env["data"]["launcher_path"] == str(_launcher(tmp_path))
+    assert main(["agent", "disconnect", "--client", "gemini", "--project", str(tmp_path)]) == 0
+    assert "지운 실행 배치: matfit_gemini.bat" in capsys.readouterr().out and not _launcher(tmp_path).exists()
+
+
+def test_launcher_connect_line_parses_with_cli_parser():
+    """실행 배치가 넘기는 옵션이 CLI에 있다(오타·이름 변경 방지)."""
+    from ap_pkg_matfit.cli import build_parser
+
+    for mode, shell in (("operate", False), ("read_only", True)):
+        line = _connect_line(AC.launcher_text(PY, mode, shell))
+        argv = shlex.split(line.replace('"%PY%"', "py").replace("%~dp0.", "/p/."))[3:]
+        args = build_parser().parse_args(argv)
+        assert (args.mode, args.allow_shell, args.quiet, args.require_client) == (mode, shell, True, True)
+        assert args.project == "/p/." and not args.pick_project and not args.check and not args.open_client

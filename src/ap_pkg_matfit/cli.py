@@ -679,6 +679,7 @@ def _pick_project(args: argparse.Namespace, purpose: str) -> Path:
 def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = None) -> int:
     """agent connect·disconnect 오류: `--json`이면 §3 봉투 모양 한 줄, 아니면 표준 오류(수동 조각 포함)."""
     snippet = dict(e.detail).get("manual_snippet")
+    guide = list(dict(e.detail).get("install_guide") or ())
     if out.as_json:
         err: dict[str, Any] = {"code": str(e.code), "message": e.message,
                                "issues": [{"path": i.path, "message": i.message, "severity": i.severity}
@@ -686,6 +687,8 @@ def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = Non
                                "retryable": bool(e.retryable), "hint": []}
         if snippet:
             err["manual_snippet"] = snippet
+        if guide:
+            err["install_guide"] = guide
         env: dict[str, Any] = {"ok": False, "error": err, "toolset_version": TOOLSET_VERSION, "warnings": []}
         if data is not None:
             env["data"] = dict(data)
@@ -695,6 +698,8 @@ def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = Non
         if snippet:
             print("수동으로 넣을 조각(.gemini/settings.json):", file=sys.stderr)
             print(snippet, file=sys.stderr)
+        for line in guide:
+            print(line, file=sys.stderr)
     return EXIT_CODES.get(e.code, 1)
 
 
@@ -706,10 +711,33 @@ def _connect_lines(d: Mapping[str, Any]) -> list[str]:
              f"  변경: {changed}",
              f"  모드: {d['mode']} (최고 등급 {d['max_tier']})",
              f"  끈 Gemini 내장 도구: {', '.join(d['excluded_builtin']) or '없음'}"]
+    if d.get("launcher_path"):
+        lines.append(f"  실행 배치: {d['launcher_path']} ({'새로 씀' if d.get('launcher_changed') else '그대로'})")
+    elif d.get("launcher_skip"):
+        lines.append(f"  실행 배치: 쓰지 않음 — {d['launcher_skip']['message']}")
     if d.get("check"):
         c = d["check"]
         lines.append(f"  점검: MCP 서버 시작·도구 {c['tools']}개 확인(toolset {c['toolset_version']})")
     return [*lines, "다음:", *(f"  - {s}" for s in d.get("next") or ())]
+
+
+def _connect_quiet_lines(d: Mapping[str, Any]) -> list[str]:
+    """`--quiet`(프로젝트 폴더 실행 배치): 바뀐 것이 있을 때만 한 줄씩."""
+    lines: list[str] = []
+    if d["changed"]:
+        lines.append(f"Gemini CLI 연결 설정을 다시 맞췄다: {d['settings_path']}"
+                     + (f" (백업 {d['backup_path']})" if d.get("backup_path") else ""))
+    if d.get("launcher_changed") and d.get("launcher_path"):
+        lines.append(f"실행 배치를 새로 썼다: {d['launcher_path']}")
+    return lines
+
+
+def _require_client(dry_run: bool) -> None:
+    """`--require-client`: 클라이언트 명령(gemini)이 PATH에 없으면 설치 안내와 함께 NOT_FOUND(설치는 하지 않는다)."""
+    if agent_connect.gemini_command() is None:
+        msg = "Gemini CLI(gemini 명령)를 PATH에서 찾지 못했다" + ("" if dry_run else ". 연결 설정은 끝났다")
+        raise MatfitError(ErrorCode.NOT_FOUND, msg, issues=(Issue(ErrorCode.NOT_FOUND, "client", "gemini 명령 없음"),),
+                          detail=(("install_guide", tuple(agent_connect.install_guide_lines())),))
 
 
 def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
@@ -722,12 +750,14 @@ def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
         if args.check:
             srv = data["server"]
             data["check"] = agent_connect.check_server(srv["command"], srv["args"], srv["cwd"])
+        if args.require_client:
+            _require_client(args.dry_run)
     except MatfitError as e:
         return _agent_error(out, e, data)
     if out.as_json:
         print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, separators=(",", ":")))
     else:
-        for line in _connect_lines(data):
+        for line in (_connect_quiet_lines(data) if args.quiet else _connect_lines(data)):
             print(line)
         if args.open_client and not args.dry_run:
             print()
@@ -754,6 +784,10 @@ def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
         print(f"  지운 서버: mcpServers.{SERVER_KEY}")
     if data["restored_builtin"]:
         print(f"  다시 켠 Gemini 내장 도구: {', '.join(data['restored_builtin'])}")
+    if data["launcher_removed"]:
+        print(f"  지운 실행 배치: {agent_connect.LAUNCHER_NAME}")
+    elif data["launcher_kept"]:
+        print(f"  남긴 실행 배치: {data['launcher_kept']['message']}")
     return 0
 
 
@@ -965,6 +999,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--pick-project", action="store_true", help="폴더 선택 창으로 프로젝트 고르기(원클릭 배치용)")
     sp.add_argument("--open-client", action="store_true",
                     help="연결 뒤 gemini가 있으면 프로젝트 폴더에서 새 창으로 열지 묻는다(없으면 설치 안내, 원클릭 배치용)")
+    sp.add_argument("--quiet", action="store_true",
+                    help="사람용 출력은 바뀐 것이 있을 때만 한 줄씩(프로젝트 폴더 실행 배치용, --json에는 영향 없음)")
+    sp.add_argument("--require-client", action="store_true",
+                    help="연결 뒤 gemini가 PATH에 없으면 설치 안내를 내고 NOT_FOUND(4)로 끝낸다(설치는 하지 않음)")
     sp = leaf(agent, "disconnect", _cmd_agent_disconnect, "연결 해제(연결 기록에 있는 항목만 지움)")
     sp.add_argument("--client", required=True, choices=list(CLIENTS))
     sp.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔지만 보인다")

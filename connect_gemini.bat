@@ -3,6 +3,9 @@ rem AP PKG MatFit: connect Gemini CLI to a project (one click). Double-click, or
 rem Adds the matfit MCP server to PROJECT\.gemini\settings.json (only mcpServers.matfit, backup first),
 rem turns off Gemini's own shell and file-write tools in that folder, starts the server once to check it,
 rem then offers to open Gemini CLI in the project folder. Undo with disconnect_gemini.bat.
+rem This is the first-time setup. It also writes matfit_gemini.bat in the project folder:
+rem from then on, double-click that file to refresh the connection and run Gemini CLI there.
+rem Run this file again after moving or reinstalling the program, or to change the mode.
 rem Usage: connect_gemini.bat [--project PATH] [--mode read_only, assist or operate] [--allow-shell]
 rem A folder dialog opens at --project, else at the most recent project. Messages are in Korean.
 rem There is no approve command: approvals are made in the GUI only.

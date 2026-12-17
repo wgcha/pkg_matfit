@@ -1,10 +1,14 @@
 """단계 20 A3: `matfit agent connect --client gemini`로 쓴 `.gemini/settings.json`의 command·args·cwd 그대로 MCP 서버를
 subprocess로 띄우고 공식 SDK 클라이언트로 stdio 연결 — initialize, tools/list(full·core 개수), project_overview·결과
-요약 호출(Mock 실행), 끝난 실행의 run_wait, read_only 모드의 journal_note 거부, 감사 로그."""
+요약 호출(Mock 실행), 끝난 실행의 run_wait, read_only 모드의 journal_note 거부, 감사 로그. 프로젝트 폴더 실행 배치
+(`matfit_gemini.bat`)의 연결 명령 줄을 같은 인자로 subprocess 실행(cmd.exe 없이 줄만 풀어서)."""
 from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
+import subprocess
 import time
 
 import pytest
@@ -156,5 +160,43 @@ def test_disconnect_removes_server_entry(connected, capsys, monkeypatch):
     assert main(["agent", "disconnect", "--client", "gemini", "--project", str(fx.root), "--json"]) == 0
     d = json.loads(capsys.readouterr().out.strip())["data"]
     assert d["changed"] and d["removed_server"]
+    assert d["launcher_removed"] is True and not (fx.root / "matfit_gemini.bat").exists()
     settings = json.loads((fx.root / ".gemini" / "settings.json").read_text(encoding="utf-8"))
     assert "matfit" not in (settings.get("mcpServers") or {})
+
+
+def _launcher_argv(root) -> list[str]:
+    """실행 배치에서 Python 경로(set "PY=…")와 연결 명령 줄을 읽어 이 OS의 argv로(`%~dp0` = 프로젝트 폴더 + 구분자)."""
+    text = (root / "matfit_gemini.bat").read_bytes().decode("ascii")
+    py = re.search(r'^set "PY=(.*)"\r$', text, re.M).group(1).replace("%%", "%")
+    line = next(ln.strip() for ln in text.splitlines() if "-m ap_pkg_matfit.cli agent connect" in ln)
+    line = line.replace("%~dp0", str(root) + os.sep)
+    argv = shlex.split(line)
+    assert argv[0] == "%PY%"
+    return [py, *argv[1:]]
+
+
+def test_launcher_connect_line_runs_quietly(connected, capsys, monkeypatch, tmp_path):
+    fx, _, env = connected
+    monkeypatch.setenv("APPDATA", env["APPDATA"])
+    d = _connect_json(capsys, fx.root)["data"]
+    assert d["launcher_path"] == str(fx.root / "matfit_gemini.bat") and d["launcher_skip"] is None
+    argv = _launcher_argv(fx.root)
+    assert argv[argv.index("--mode") + 1] == "operate" and "--quiet" in argv and "--require-client" in argv
+    before = (fx.root / ".gemini" / "settings.json").read_bytes(), (fx.root / "matfit_gemini.bat").read_bytes()
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "gemini").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake / "gemini").chmod(0o755)
+    run_env = {**os.environ, **env, "PATH": str(fake)}
+    ok = subprocess.run(argv, cwd=fx.root, env=run_env, capture_output=True, text=True, encoding="utf-8",
+                        timeout=120)
+    assert ok.returncode == 0, ok.stderr
+    assert ok.stdout == ""                             # 같은 설정이면 아무것도 출력하지 않음
+    after = (fx.root / ".gemini" / "settings.json").read_bytes(), (fx.root / "matfit_gemini.bat").read_bytes()
+    assert after == before
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    miss = subprocess.run(argv, cwd=fx.root, env={**run_env, "PATH": str(empty)}, capture_output=True, text=True,
+                          encoding="utf-8", timeout=120)
+    assert miss.returncode == 4 and "npm install -g @google/gemini-cli" in miss.stderr and miss.stdout == ""
