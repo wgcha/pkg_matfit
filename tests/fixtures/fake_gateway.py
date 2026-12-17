@@ -39,6 +39,7 @@ class FakeGateway:
     hold: bool = False
     refuse_binary: bool = False            # result/file로 binout* 요청이면 415(zip으로 받게)
     extra_results: dict[str, bytes] = field(default_factory=dict)   # 결과 폴더에 더 둘 파일(d3plot 등)
+    pat: str = PAT                         # 받아 주는 개인 토큰(바꾸면 예전 토큰은 401 = 만료·폐기 흉내)
     calls: list[tuple[str, str]] = field(default_factory=list)
     uploads: dict[str, dict] = field(default_factory=dict)
     jobs: dict[str, _Job] = field(default_factory=dict)
@@ -73,7 +74,7 @@ class FakeGateway:
                 gw.calls.append((method, path))
                 parts = [p for p in path.split("/") if p]
                 if parts[:2] != ["api", "uploads"] or method == "POST":
-                    if self._auth() != PAT:
+                    if self._auth() != gw.pat:
                         return self._reply(401, {"detail": "bad token"})
                 try:
                     return gw._handle(self, method, parts, q)

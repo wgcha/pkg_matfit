@@ -228,7 +228,8 @@ def _q(s: str, safe: str = "") -> str:
 def describe_gateway_error(e: BaseException) -> str:
     if isinstance(e, GatewayHTTPError):
         if e.status in (401, 403):
-            return f"게이트웨이가 토큰을 거부했다(HTTP {e.status}). 토큰을 다시 발급해 솔버 프로필에 넣으세요."
+            return (f"게이트웨이가 토큰을 거부했다(HTTP {e.status}). 게이트웨이 포털 'API 토큰' 화면에서 PAT를 다시 발급해 "
+                    "1. 환경 > 솔버 실행 프로필에 넣으세요.")
         return f"게이트웨이 오류 {e}"
     return f"게이트웨이 연결 실패: {e}"
 
@@ -329,6 +330,7 @@ class _Job:
     running_since: float | None = None        # RUNNING을 처음 본 시각(monotonic)
     unreachable_since: float | None = None    # 폴링 연속 실패 시작(monotonic)
     fetch_fail_since: float | None = None     # 완료 후 결과 받기 연속 실패 시작(monotonic)
+    auth_fail_since: float | None = None      # 토큰 거부(401·403) 연속 시작(monotonic)
     remote_state: str = ""
     status: JobStatus | None = None
 
@@ -341,6 +343,8 @@ class GatewayExecutor:  # JobExecutor
     - 토큰 거부(401·403)·덱 합치기 실패는 재시도하지 않는다(INVALID_INPUT).
     - 원격 FAILED: 로그 꼬리(`slurm.out`)에 라이선스 문구가 있으면 `LICENSE_UNAVAILABLE`, 아니면 `NUMERICAL_FAILURE`.
     - 폴링이 job_timeout_s보다 오래 연속 실패하면 `SOLVER_TIMEOUT`(원격 잡 취소 요청 후).
+    - 실행 중 토큰 거부(PAT 만료·폐기): 저장 토큰을 다시 읽어 바뀌었으면 새 토큰으로 이어서 폴링·결과 받기를 한다.
+      그대로면 RUNNING으로 기다리고(이미 제출한 원격 잡을 잃지 않게), job_timeout_s를 넘으면 `INVALID_INPUT`.
     """
 
     def __init__(self, files: LocalProjectFiles, profile: ExecutionProfile, clock: Clock, *,
@@ -354,6 +358,7 @@ class GatewayExecutor:  # JobExecutor
         self._sleep = sleep
         self._token = read_token(profile.profile_id) if token is None else token
         self._client = client if client is not None else GatewayClient(profile.gateway_url, self._token)
+        self._client_injected = client is not None
         self._jobs: dict[tuple[str, str | None], _Job] = {}
         self._patterns = tuple(re.compile(p) for p in profile.license_patterns)
 
@@ -380,6 +385,30 @@ class GatewayExecutor:  # JobExecutor
         self._jobs[key] = job
         self._done(job, JobStatus(JobState.FAILED, None, code, detail))
         return JobHandle(spec.job_id, None, now, scheduler_id=key[1])
+
+    def _refresh_token(self) -> bool:
+        """저장 토큰(환경 변수·사용자 폴더)이 지금 쓰는 것과 다르면 새 토큰으로 바꾼다. 바꿨으면 True."""
+        new = read_token(self._profile.profile_id)
+        if not new or new == self._token:
+            return False
+        self._token = new
+        if not self._client_injected:
+            self._client = GatewayClient(self._profile.gateway_url, new)
+        return True
+
+    def _auth_wait(self, job: _Job, e: GatewayHTTPError) -> JobStatus:
+        """실행 중 토큰 거부: 새 토큰이 있으면 다음 폴링부터 그것으로, 없으면 job_timeout_s까지 기다린다."""
+        if self._refresh_token():
+            job.auth_fail_since = None
+            return JobStatus(JobState.RUNNING, None, None, "새 토큰으로 다시 확인")
+        now = self._mono()
+        if job.auth_fail_since is None:
+            job.auth_fail_since = now
+        if now - job.auth_fail_since > job.spec.timeout_s:
+            return self._done(job, JobStatus(JobState.FAILED, None, ErrorCode.INVALID_INPUT,
+                                             f"{describe_gateway_error(e)} 원격 잡 {job.remote_id}은 게이트웨이에 남아 있을 수 있다."))
+        return JobStatus(JobState.RUNNING, None, None,
+                         "토큰 거부: 솔버 실행 프로필에 새 PAT를 넣으면 이어서 확인합니다")
 
     def _params(self) -> dict:
         p: dict = {"ncpu": int(self._profile.ncpu)}
@@ -538,6 +567,8 @@ class GatewayExecutor:  # JobExecutor
             return self._done(job, JobStatus(JobState.FAILED, code, ErrorCode.OUTPUT_MISSING,
                                              f"결과 받기 실패: {describe_gateway_error(e)}"))
         except GatewayHTTPError as e:
+            if e.status in (401, 403):
+                return self._auth_wait(job, e)
             self._save_log(job, info)
             return self._done(job, JobStatus(JobState.FAILED, code, ErrorCode.OUTPUT_MISSING,
                                              f"결과 받기 실패: {describe_gateway_error(e)}"))
@@ -567,13 +598,17 @@ class GatewayExecutor:  # JobExecutor
         except MatfitError as e:
             return self._failed_at_submit(spec, e.code, f"원격 입력 만들기 실패: {e.message}")
         name = spec.deck.main.path.rsplit("/", 1)[-1]
-        try:
-            uid = self._upload(name, data)
-            rid = self._client.submit(self._profile.gateway_app, self._params(), uid)
-        except GatewayUnavailable as e:
-            return self._failed_at_submit(spec, ErrorCode.LICENSE_UNAVAILABLE, describe_gateway_error(e))
-        except GatewayHTTPError as e:
-            return self._failed_at_submit(spec, ErrorCode.INVALID_INPUT, describe_gateway_error(e))
+        for retry in (True, False):
+            try:
+                uid = self._upload(name, data)
+                rid = self._client.submit(self._profile.gateway_app, self._params(), uid)
+                break
+            except GatewayUnavailable as e:
+                return self._failed_at_submit(spec, ErrorCode.LICENSE_UNAVAILABLE, describe_gateway_error(e))
+            except GatewayHTTPError as e:
+                if retry and e.status in (401, 403) and self._refresh_token():
+                    continue                       # 실행 중 PAT를 새로 넣었으면 한 번 더
+                return self._failed_at_submit(spec, ErrorCode.INVALID_INPUT, describe_gateway_error(e))
         now = self._clock.now_utc()
         self._files.write_json_atomic(f"{spec.workdir.path}/{REMOTE_JOB_FILE}", {
             "remote_job_id": rid, "upload_id": uid, "app": self._profile.gateway_app, "params": self._params(),
@@ -618,9 +653,11 @@ class GatewayExecutor:  # JobExecutor
                                                  f"게이트웨이 응답 없음 {job.spec.timeout_s:.0f} s: {e}"))
             return JobStatus(JobState.RUNNING, None, None, f"게이트웨이 응답 없음(재시도): {e}")
         except GatewayHTTPError as e:
-            code = ErrorCode.INVALID_INPUT if e.status in (401, 403) else ErrorCode.NOT_FOUND
-            return self._done(job, JobStatus(JobState.FAILED, None, code, describe_gateway_error(e)))
+            if e.status in (401, 403):
+                return self._auth_wait(job, e)
+            return self._done(job, JobStatus(JobState.FAILED, None, ErrorCode.NOT_FOUND, describe_gateway_error(e)))
         job.unreachable_since = None
+        job.auth_fail_since = None
         state = str(info.get("state") or "").upper()
         job.remote_state = state
         if state in _PENDING:
