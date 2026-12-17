@@ -27,7 +27,7 @@ OK = {"type": "object", "additionalProperties": False, "required": ["run_id"],
 def test_all_registered_tools_pass_subset_rules():
     reg = build_toolset()
     names = {s.name for s in reg.specs()}
-    assert names == A1_TOOLS | set(A3_TOOLS) and TOOLSET_VERSION == "0.2.0"
+    assert names == A1_TOOLS | set(A3_TOOLS) and TOOLSET_VERSION == "0.3.0"
     for s in reg.specs():
         assert schema_issues(s.input_schema) == (), s.name
         assert NAME_RE.fullmatch(s.name) and len(s.description) <= MAX_DESCRIPTION and s.title

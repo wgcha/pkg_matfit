@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from ap_pkg_matfit.application import pipeline
+from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.application._codec import decode
 from ap_pkg_matfit.application._snapshot import (
     _legacy_defaults,
@@ -42,7 +43,7 @@ from ap_pkg_matfit.application.ports import JobState, JobStatus, SimulationCase
 from ap_pkg_matfit.application.recipe_compiler import RunPlan
 from ap_pkg_matfit.application.rig_library import LIBRARY_ENV
 from ap_pkg_matfit.application.run_service import RunRequest
-from ap_pkg_matfit.application.verify_plan import LEGACY_STATE, SYNTHETIC_NOTE
+from ap_pkg_matfit.application.verify_plan import SYNTHETIC_NOTE
 from ap_pkg_matfit.application.verify_run import build_cells, run_result
 from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -206,10 +207,10 @@ def test_preview_grid_exclusions_read_only(env):
     x = cells[("pkg_b", "c_new")]
     assert (x.runnable, x.code, x.combo, x.combo_state) == (False, "combo", "chit_m--pkg_pop2", "미확정")
     assert x.reason == "조합 chit_m--pkg_pop2 미확정: 2. 모델에서 시험 레시피 chit_m의 적용 PKG에 pkg_pop2를 넣고 확정"
-    # 조건 없는 예전 연결(결정 3): 확정 PKG(A) 설계안에서만
-    assert cells[("base", "chit_25")].runnable and cells[("base", "chit_25")].combo_state == LEGACY_STATE
+    # 템플릿 방법 조건 케이스: 그 방법 × 설계안 PKG 조합(적용 PKG 밖이면 미확정으로 제외)
+    assert cells[("base", "chit_25")].runnable and cells[("base", "chit_25")].combo_state == "확정"
     lg = cells[("pkg_b", "chit_25")]
-    assert (lg.runnable, lg.code) == (False, "legacy_package") and lg.reason == f"조건 없는 예전 연결: 확정 PKG {A}에서만"
+    assert (lg.runnable, lg.code, lg.combo, lg.combo_state) == (False, "combo", f"{pt.CHIT_METHOD_ID}--{B}", "미확정")
     ok = cells[("pkg_b", "b_front")]
     assert ok.runnable and ok.combo.startswith("bend_m--pkg_pop2@") and ok.combo_state == "확정"
     assert cells[("base", "b_front")].combo != ok.combo
@@ -221,6 +222,17 @@ def test_preview_grid_exclusions_read_only(env):
     assert next(c for c in pv.cases if c.case_id == "b_front").has_data
     # 같은 표를 variant_materials로도 본다(쓰기 없음)
     assert vs.variant_materials(A, (CardOverride("emc", env.cards["eroding"]),)) == pv.variants[1].materials
+    # 조건 없는 케이스: 조합에 연결돼 있으면 그 방법을 따르고, 연결도 없으면 no_condition(D3 뒤 예전 연결 분기 없음)
+    ps = app.project_service
+    c32 = ps.load().case("chit_32")
+    ps.update_case(replace(c32, condition_id=None))
+    one = {c.variant_id: c for c in vs.preview(_study(env, ("chit_32",))).cells}
+    assert one["base"].runnable and one["base"].combo.startswith(f"{pt.CHIT_COMBO_ID}@")
+    assert (one["pkg_b"].code, one["pkg_b"].combo) == ("combo", f"{pt.CHIT_METHOD_ID}--{B}")
+    ps.update_case(replace(c32, condition_id=None, test_recipe_id=None, test_recipe_hash=None))
+    one = {c.variant_id: c for c in vs.preview(_study(env, ("chit_32",))).cells}
+    assert {(c.runnable, c.code) for c in one.values()} == {(False, "no_condition")}
+    assert "조건 없음" in one["base"].reason
     # 구조 오류: issues만
     bad = vs.preview(VerifyStudy((VerifyVariant("x", "x", "nope"),), ("b_front", "zz")))
     assert {i.path for i in bad.issues} == {"variants.x.package_id", "case_ids"}
@@ -726,11 +738,14 @@ def test_unreadable_verify_snapshot_skips_publish(env):
 
 # main 3c9d7c9에서 계산한 동결 계획 해시(이 PR 전후 같아야 한다). CHIT 3개는 이슈 88(충격 자동 종료 시간 1.5배 창,
 # CHIT 템플릿 목적함수 impact_curve_damage_v2)로 다시 쟀다: 창 배율 1.0·v1로 되돌리면 main 값과 같다.
+# 단계 18 D3b: 옛 레시피 API가 없어 v1 템플릿 모양을 만들 수 없다 — chit_recipe·chit_model_only는 v2 템플릿(조합
+# chit_rear_comp--pkg_pop, 조건 케이스)으로 D3b 전 커밋(c036b2e)에서 쟀다. v1 모양과 v2 템플릿의 덱 같음은
+# test_v1_migration_decks가 본다. std·combo 값은 그대로.
 MAIN_PLAN_HASHES = {
     "std_recipe": "963f68a4e7c01afae51a2d6b53fe35d61e31b593285aeaad882324a78f9b841c",
     "std_model_only": "c9797ddf4964c64446171fc19fd81de210b234c63687e16b85ffb89d889105d0",
-    "chit_recipe": "3d5abc2842580037238523c1d959a174a2a986da2c12c9e49821b597c90d817f",
-    "chit_model_only": "11e23fa52a26a4649842b12d5833727c0bfb4c33d904fcf9407509f650930e0b",
+    "chit_recipe": "8efc7f969c8750d69f6c87c318d70680c030e63d9714c870d6c3b3a8ac2ee466",
+    "chit_model_only": "752753f79dda7695c585ec89b3ec325c6d98dd1ba2cc5054597726616592f5d8",
     "combo_model_only": "221bc42a677bf09d3de9c31cad2a1cd377380db1a85554d40a086013035e4887",
 }
 
@@ -741,7 +756,7 @@ def test_optimization_plan_hashes_unchanged(tmp_path):
     runs = fx.app().run_service
     out["std_recipe"] = runs._compile(RunRequest("recipe", fx.recipe_path))[3].plan_hash()          # noqa: SLF001
     out["std_model_only"] = runs._compile(RunRequest("model_only", fx.recipe_path))[3].plan_hash()  # noqa: SLF001
-    cx = make_chit_project(tmp_path / "c", datasets=True)
+    cx = make_chit_project(tmp_path / "c", datasets=True)            # 동결 해시는 v2 템플릿 기준(D3b)
     app = cx.app()
     runs = app.run_service
     out["chit_recipe"] = runs._compile(RunRequest("recipe", cx.recipe_path))[3].plan_hash()          # noqa: SLF001

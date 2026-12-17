@@ -59,8 +59,7 @@ def state_tip(st: Any) -> str:
     parts = [st.combo_id, str(st.state)]
     if st.reason:
         parts.append(st.reason)
-    if st.recipe_hash:
-        parts.append(f"해시 {st.recipe_hash[:8]}")
+    parts.append(f"해시 {st.recipe_hash[:8] if st.recipe_hash else '-'}")   # v1 변환 직후 재확정 필요는 해시 없음
     parts.append(f"케이스 {', '.join(st.cases)}" if st.cases else "케이스 없음")
     return " · ".join(parts)
 

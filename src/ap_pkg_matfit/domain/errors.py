@@ -26,6 +26,7 @@ class ErrorCode(StrEnum):
     OFFLINE_CACHE_MISS = "OFFLINE_CACHE_MISS"
     CANCELLED = "CANCELLED"
     INTERNAL = "INTERNAL"
+    MIGRATION_REQUIRED = "MIGRATION_REQUIRED"     # v1 프로젝트: v2 복사본으로 변환해야 연다(단계 18 D3)
     # 단계 20 에이전트 도구: 동시 편집 충돌(A2), 모드·등급 정책 거부, 사람 승인 필요(A2)
     CONFLICT = "CONFLICT"
     POLICY_DENIED = "POLICY_DENIED"

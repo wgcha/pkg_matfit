@@ -15,7 +15,9 @@ from ap_pkg_matfit.application.pipeline import RunExecutor
 from ap_pkg_matfit.application.ports import (
     Clock, ExecutionProfile, LineAppender, ProfileCatalog, UserSettings, WorkerLauncher, WorkerPresence,
 )
-from ap_pkg_matfit.application.project_service import ProjectService
+from ap_pkg_matfit.application.migrate_v1 import (DestCheck, MigrationPlan, MigrationProgress, MigrationResult, V2Check,
+                                                  check_dest, convert_v1, plan_v1, read_schema)
+from ap_pkg_matfit.application.project_service import ProjectService, check_schema
 from ap_pkg_matfit.application.scatter_service import ScatterService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
@@ -37,6 +39,7 @@ from ap_pkg_matfit.infrastructure.files.profiles import (
     FileProfileCatalog, batch_command, default_mpp_batch, machine_profile_explicit, machine_profile_path,
 )
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
+from ap_pkg_matfit.infrastructure.files.tree_copier import LocalTreeCopier, _ReadOnlyFiles
 from ap_pkg_matfit.infrastructure.files.recipe_io import (YamlJsonRecipeReader, join_case_refs, prune_case_refs,
                                                          retarget_profile_refs)
 from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
@@ -163,8 +166,22 @@ def _remover(root: Path) -> Callable[[str], None]:
     return remove
 
 
+def project_schema(root: Path) -> int | None:
+    """폴더 project.json의 schema_version(없으면 None, 깨진 JSON·정수 아님 → INVALID_INPUT). 폴더를 만들지 않는다."""
+    return read_schema(LocalProjectFiles(Path(root)))
+
+
+def _ensure_openable(root: Path) -> None:
+    """열기 게이트(단계 18 D3 §1.3): v1 → MIGRATION_REQUIRED, 모르는 스키마 → INVALID_INPUT. `.runtime`·전역
+    라이브러리를 건드리기 전에 막는다. project.json이 없으면 통과(새 폴더·`project init`)."""
+    schema = project_schema(root)
+    if schema is not None:
+        check_schema(schema)
+
+
 def build_app(project_root: Path, profile: str | None = None, overrides: AppOverrides | None = None) -> App:
     """`profile`은 프로그램 기본 실행 프로필(레시피·프로젝트 기본보다 낮은 우선순위)."""
+    _ensure_openable(Path(project_root).resolve())
     ov = overrides or AppOverrides()
     root = Path(project_root).resolve()
     clock: Clock = ov.clock or _SystemClock()
@@ -211,7 +228,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                       default_profile=profile, launcher=launcher, project_root=str(root), links=links)
     # 시험 레시피 삭제 거절: 끝나지 않은 실행의 동결 계획이 그 확정 스냅샷을 쓰면(worker가 실행 중에 읽는다)
     rig_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(RIG_LINK.plan_field), rid))
-    bend_recipes = BendRecipeService(files, registry, runs, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
+    bend_recipes = BendRecipeService(files, registry, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
     links.attach(BEND_LINK.kind, bend_recipes)
     projects.attach_method_friction(bend_recipes.follow_case_friction)   # 조건 케이스 마찰 → 방법(단계 18 D2, E 전까지)
     approvals = ApprovalService(files, store, registry, catalog, clock)
@@ -261,6 +278,68 @@ def build_material_cards(library_root: Path | None = None, clock: Clock | None =
     root = Path(library_root) if library_root is not None else default_library_root(default_settings_path())
     return MaterialCardLibrary(LocalProjectFiles(root), LsDynaMaterialCardReader(), clock or _SystemClock(),
                                PlasticErosion())
+
+
+def build_v2_check(root: Path, library_root: Path | None = None) -> V2Check:
+    """v1 변환 검사용 서비스 묶음(v2 load·방법 검사·조합 표). SqliteRunStore를 만들지 않고 `ensure_builtin`·
+    `migrate_to_library`를 부르지 않는다(전역 라이브러리는 읽기만)."""
+    root = Path(root)
+    files = LocalProjectFiles(root)
+    clock = _SystemClock()
+    catalog = FileProfileCatalog(root, machine_file=machine_profile_path(), machine_optional=True)
+    registry = build_registry(files, None, clock)
+    projects = ProjectService(files, CsvCurveImporter(files), catalog, registry)
+    rig_io = LsDynaRigIO()
+    library = FixtureLibrary(_ReadOnlyFiles(Path(library_root or default_library_root(default_settings_path()))), rig_io)
+    rigs = ProjectRigs(files, rig_io, library)
+    rig_recipes = RigRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
+    projects.attach_chit(rigs, rig_recipes, STANDIN_RIG)
+    links = RecipeLinkService(files, registry, projects, {RIG_LINK.kind: rig_recipes})
+    bend = BendRecipeService(files, registry, projects, catalog)
+    links.attach(BEND_LINK.kind, bend)
+    return V2Check(projects, links, bend, rig_recipes)
+
+
+class _MigrationEnv:
+    """`MigrationEnv`: 복사기·레지스트리(읽기 전용 파일)·카탈로그(메쉬 읽기)·v2 검사 묶음."""
+
+    def __init__(self, library_root: Path | None) -> None:
+        self.copier = LocalTreeCopier()
+        self._library_root = library_root
+
+    def registry(self, root: str) -> Registry:
+        return build_registry(_ReadOnlyFiles(Path(root)), None, _SystemClock())  # type: ignore[arg-type]
+
+    def catalog(self, root: str) -> ProfileCatalog:
+        return FileProfileCatalog(Path(root))
+
+    def check(self, root: str) -> V2Check:
+        return build_v2_check(Path(root), self._library_root)
+
+    def recipes(self, root: str) -> YamlJsonRecipeReader:
+        return YamlJsonRecipeReader(_ReadOnlyFiles(Path(root)))  # type: ignore[arg-type]
+
+
+@dataclass(frozen=True)
+class V1Migration:
+    """v1 → v2 복사본 변환(화면·CLI는 이것만 부른다, 단계 18 D3 §2.1)."""
+    env: _MigrationEnv
+
+    def plan(self, src: str | Path, dest: str | Path | None = None, *, hardlink: bool = True) -> MigrationPlan:
+        return plan_v1(str(src), str(dest) if dest else None, env=self.env, hardlink=hardlink)
+
+    def check_dest(self, plan: MigrationPlan, dest: str | Path, *, hardlink: bool = True) -> DestCheck:
+        return check_dest(plan, str(dest), self.env.copier, hardlink)
+
+    def convert(self, src: str | Path, dest: str | Path | None = None, *, hardlink: bool = True,
+                progress: Callable[[MigrationProgress], None] | None = None,
+                cancel: Callable[[], bool] | None = None) -> MigrationResult:
+        return convert_v1(str(src), self.env.copier, str(dest) if dest else None, env=self.env, hardlink=hardlink,
+                          progress=progress, cancel=cancel)
+
+
+def build_v1_migration(library_root: Path | None = None) -> V1Migration:
+    return V1Migration(_MigrationEnv(library_root))
 
 
 def _no_encoder(ref: str):

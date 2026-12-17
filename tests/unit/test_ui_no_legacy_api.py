@@ -1,8 +1,8 @@
-"""가드(단계 18 E §0): 화면(ui/**)은 D3가 지울 옛 시험 레시피 API를 부르지 않는다.
+"""가드(단계 18 E §0, D3 §5.4): 화면(ui/**)은 지운 옛 시험 레시피 API를 부르지 않는다.
 
 화면 입구는 두 개뿐이다 — 조합 조회·확정·케이스 = `App.recipe_links`(RecipeLinkService), 방법 만들기·고치기·지우기·
-미리보기 = `recipe_links.service(kind)`. 예외는 조합 API가 없는 연결의 공용 지그 시험(`JigTestPanel`, 예: 시험용 인장)이
-쓰는 예전 확정 목록 두 파일뿐이다(계약 §9 E3: D3가 옛 API와 함께 정리).
+미리보기 = `recipe_links.service(kind)`. 예외는 없다: 조합 API가 없는 공용 지그 시험(`JigTestPanel`)은 확정 없이
+지그·하중 편집과 [미리보기]만 한다(계약 stage18d3 §5.3), 예전 확정 목록(`recipe_confirm.py`)은 지웠다.
 """
 from __future__ import annotations
 
@@ -20,9 +20,15 @@ FORBIDDEN = {
     "recipes.confirm(": r"recipes\.confirm\(",
     "recipes.draft(": r"recipes\.draft\(",
     "recipe_confirm": r"\brecipe_confirm\b",          # 모듈 이름(신호 `recipe_confirmed`는 아님)
+    "RecipeConfirmPanel": r"\bRecipeConfirmPanel\b",
+    "RecipeConfirmList": r"\bRecipeConfirmList\b",
+    "link_rig_recipe": r"\blink_rig_recipe\b",
+    "link_bend_recipe": r"\blink_bend_recipe\b",
+    "confirmed_sides": r"\bconfirmed_sides\b",
+    "last_unmatched": r"\blast_unmatched\b",
+    ".autolink(": r"\.autolink\(",
 }
-# 예전 JigTestPanel 경로(조합 API 없는 연결)만: D3가 link_targets·confirmed_rows를 지울 때 함께 정리한다.
-EXEMPT = {"pages/recipe_confirm.py", "pages/jig_panel.py"}
+EXEMPT: set[str] = set()          # D3b: 예외 없음
 
 
 def _sources() -> list[Path]:
@@ -44,13 +50,13 @@ def test_ui_sources_do_not_use_legacy_recipe_api():
     assert not hits, "옛 시험 레시피 API(D3에서 삭제)를 화면이 쓴다:\n" + "\n".join(hits)
 
 
-def test_exempt_files_are_only_the_legacy_jig_path():
-    """예외 파일은 실제로 있고, 방법·조합 화면(굽힘·CHIT)과 3·4단계는 예전 확정 목록을 가져오지 않는다."""
-    for rel in EXEMPT:
-        assert (UI / rel).is_file(), rel
+def test_legacy_confirm_list_module_is_gone():
+    """예전 확정 목록 파일(recipe_confirm.py)이 없고, 예외 목록도 비었다."""
+    assert not EXEMPT
+    assert not (UI / "pages" / "recipe_confirm.py").exists()
     users = {p.relative_to(UI).as_posix() for p in _sources()
              if re.search(r"\brecipe_confirm\b", p.read_text(encoding="utf-8"))}
-    assert users <= EXEMPT, users
+    assert not users, users
 
 
 def test_guard_patterns_catch_and_spare():
@@ -58,3 +64,8 @@ def test_guard_patterns_catch_and_spare():
     assert not re.search(FORBIDDEN["recipe_confirm"], "self.recipe_confirmed.emit(rid, h)")
     assert re.search(FORBIDDEN["recipes.confirm("], "app.rig_recipes.confirm(rid)")
     assert not re.search(FORBIDDEN["recipes.confirm("], "links.confirm_combos('bend', m, pkgs)")
+    assert re.search(FORBIDDEN[".autolink("], "app.rig_recipes.autolink(r)")
+    assert not re.search(FORBIDDEN[".autolink("], "links.autolink_new_case(cid)")
+    assert not re.search(FORBIDDEN[".autolink("], "svc.autolink_combo(snapshot)")
+    assert re.search(FORBIDDEN["link_rig_recipe"], "ps.link_rig_recipe(ids, rid, h)")
+    assert not re.search(FORBIDDEN["link_rig_recipe"], "ps.link_recipe('rig', ids, rid, h)")

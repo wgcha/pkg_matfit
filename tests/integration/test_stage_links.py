@@ -6,9 +6,12 @@ from dataclasses import replace
 
 import pytest
 
+from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
+from tests.fixtures.chit_project import confirm_chit_method, make_chit_project
+from tests.fixtures.combo_project import confirm_bend_method
 from tests.fixtures.make_project import BASELINE, make_project, submit_and_run
 
 
@@ -50,8 +53,7 @@ BENDS = ("bend_a_front", "bend_a_rear")
 def _bend_confirmed(tmp_path):
     fx = make_project(tmp_path, budgets=(4, 3))
     app = fx.app()
-    r = app.bend_recipes.confirm("bend_std", fx.recipe_path, BENDS)
-    app.project_service.link_bend_recipe(BENDS, "bend_std", r.recipe_hash)
+    confirm_bend_method(app, BENDS)
     return fx, app
 
 
@@ -71,31 +73,12 @@ def _bend_errors(app, fx):
 def test_bend_load_change_keeps_recipe_valid(tmp_path):
     fx, app = _bend_confirmed(tmp_path)
     _set_load(app, "bend_a_front", velocity=50.0, end_time=0.03)
-    assert app.bend_recipes.stale() == {}
+    assert app.recipe_links.stale("bend") == {}
     assert _bend_errors(app, fx) == []
     # 지그 변경은 여전히 재확정 필요
     app.project_service.set_jig_overrides(["bend_a_front"], {"support_span_mm": 9.0})
-    assert "bend_a_front" in app.bend_recipes.stale()
+    assert "bend_a_front" in app.recipe_links.stale("bend")
     assert _bend_errors(app, fx)
-
-
-def test_bend_recipe_confirmed_with_legacy_hash_stays_valid(tmp_path, monkeypatch):
-    """예전(하중 포함) 설정 해시로 확정한 레시피도 조건이 같거나 하중만 바뀌면 유효하다."""
-    from ap_pkg_matfit.application import bend_recipes as br
-
-    fx = make_project(tmp_path, budgets=(4, 3))
-    app = fx.app()
-    with monkeypatch.context() as mp:
-        mp.setattr(br, "setup_hash", br.legacy_setup_hash)
-        r = app.bend_recipes.confirm("bend_std", fx.recipe_path, BENDS)
-    app.project_service.link_bend_recipe(BENDS, "bend_std", r.recipe_hash)
-    assert br.load_bend_recipe(app.project_service._files, "bend_std", r.recipe_hash).recipe_hash == r.recipe_hash
-    assert app.bend_recipes.stale() == {}
-    _set_load(app, "bend_a_rear", velocity=40.0)
-    assert app.bend_recipes.stale() == {}
-    assert _bend_errors(app, fx) == []
-    app.project_service.set_jig_overrides(["bend_a_rear"], {"support_span_mm": 9.0})
-    assert "bend_a_rear" in app.bend_recipes.stale()
 
 
 # ---------------------------------------------------------------- 1. 케이스 역할(피팅/검증)
@@ -231,7 +214,6 @@ def test_plastic_mode_erosion_key_grayed_and_compile_error(tmp_path):
 # ---------------------------------------------------------------- 3·4. CHIT 방향·시험기 설정
 
 def _chit(tmp_path, datasets=True):
-    from tests.fixtures.chit_project import make_chit_project
 
     fx = make_chit_project(tmp_path, datasets=datasets)
     return fx, fx.app()
@@ -241,76 +223,67 @@ def test_chit_rig_interface_change_after_confirm_is_stale_and_compile_error(tmp_
     fx, app = _chit(tmp_path)
     c = next(c for c in app.project_service.load().cases if c.test_id == "impact.chit@1")
     r = app.rig_recipes.confirmed(c.test_recipe_id)
-    assert app.rig_recipes.stale_cases() == ()
+    assert app.recipe_links.stale_cases("rig") == ()
     rec = app.rigs.get(r.rig.rig_id)
     force = replace(rec.config.interface.force, contact="tip", entity_id=0, section_plane=())
     app.rigs.set_interface(rec.model.rig_id, replace(rec.config.interface, force=force))
-    assert c.case_id in app.rig_recipes.stale_cases()
+    assert c.case_id in app.recipe_links.stale_cases("rig")
     errs = [i for i in app.run_service.validate_recipe(fx.recipe_path, None, False) if i.severity == "error"]
     assert any("시험기 설정" in i.message and "하중 채널" in i.message for i in errs), errs
     app.rigs.set_interface(rec.model.rig_id, rec.config.interface)       # 되돌리면 다시 유효
-    assert app.rig_recipes.stale_cases() == ()
+    assert app.recipe_links.stale_cases("rig") == ()
 
 
-def test_chit_front_recipe_link_sets_orientation_and_end_time(tmp_path):
+def test_chit_front_method_assign_sets_orientation_and_end_time(tmp_path):
     fx, app = _chit(tmp_path)
     ps = app.project_service
-    r0 = app.rig_recipes.confirmed("chit_rear_comp")
-    d = app.rig_recipes.new_draft("chit_front_comp", r0.rig.rig_id, r0.package.package_id, "compression", "front")
-    app.rig_recipes.save_draft(d)
-    r = app.rig_recipes.confirm("chit_front_comp")
+    confirm_chit_method(app, "chit_front_comp", side="front")
     ps.update_case(replace(ps.load().case("chit_25"),
                            load=tuple(sorted({**dict(ps.load().case("chit_25").load), "end_time": 1.0}.items()))))
-    ps.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    app.recipe_links.assign_case("chit_25", "chit_front_comp", pt.CHIT_PACKAGE.package_id)
     c = ps.load().case("chit_25")
-    assert c.orientation == "front"
-    assert dict(c.load)["end_time"] != 1.0                   # 데이터가 있으면 새 레시피 간극으로 다시 계산
+    assert c.orientation == "front" and c.test_recipe_id == f"chit_front_comp--{pt.CHIT_PACKAGE.package_id}"
+    assert dict(c.load)["end_time"] != 1.0                   # 데이터가 있으면 새 확정본 간극으로 다시 계산
     errs = [i for i in app.run_service.validate_recipe(fx.recipe_path, None, False)
             if i.severity == "error" and "chit_25" in i.path]
     assert errs == [], errs
 
 
-def test_chit_autolink_leaves_other_side_case_unlinked_and_reports(tmp_path):
-    from ap_pkg_matfit.application import project_templates as pt
-
+def test_chit_confirm_links_condition_cases_with_method_side(tmp_path):
+    """조건 케이스는 그 방법 side로 연결된다: 미연결·방향이 어긋난 조건 케이스를 조합 확정이 확정본에 연결하며 방향을
+    방법 side로 맞추고, 다른 방향 방법으로 옮긴 케이스는 그 방법 방향이 된다."""
     fx, app = _chit(tmp_path, datasets=False)
-    ps = app.project_service
-    r0 = app.rig_recipes.confirmed("chit_rear_comp")
-    m = ps.load()     # 모든 chit 케이스를 미연결 + front로(3단계에서 front로 만든 경우)
+    ps, links = app.project_service, app.recipe_links
+    m = ps.load()     # chit 케이스를 미연결 + front로(조건은 rear 방법 그대로)
     ps.save(replace(m, cases=tuple(replace(c, test_recipe_id=None, test_recipe_hash=None, orientation="front")
                                    if c.case_id in pt.CHIT_CASE_IDS else c for c in m.cases)))
-    moved = app.rig_recipes.autolink(r0)                     # front 확정 레시피가 없어도 rear로 몰래 바꾸지 않는다
-    assert moved == ()
-    assert set(app.rig_recipes.last_unmatched) == set(pt.CHIT_CASE_IDS)
+    (r0,) = links.confirm_combos("rig", pt.CHIT_METHOD_ID, [pt.CHIT_PACKAGE.package_id])
+    assert r0.error is None and set(r0.linked) == set(pt.CHIT_CASE_IDS)
     for cid in pt.CHIT_CASE_IDS:
         c = ps.load().case(cid)
-        assert c.orientation == "front" and c.test_recipe_id is None
-    # front 레시피를 확정하면 그 케이스들이 연결되고 남은 미연결은 없다
-    d = app.rig_recipes.new_draft("chit_front_comp", r0.rig.rig_id, r0.package.package_id, "compression", "front")
-    app.rig_recipes.save_draft(d)
-    r = app.rig_recipes.confirm("chit_front_comp")
-    assert set(app.rig_recipes.autolink(r)) == set(pt.CHIT_CASE_IDS)
-    assert app.rig_recipes.last_unmatched == ()
-    assert {ps.load().case(cid).orientation for cid in pt.CHIT_CASE_IDS} == {"front"}
+        assert (c.orientation, c.test_recipe_id) == ("rear", pt.CHIT_COMBO_ID)
+    assert app.rig_recipes.autolink_combo(r0.snapshot) == ()          # 이미 그 확정본이면 다시 연결하지 않는다
+    (front,) = confirm_chit_method(app, "chit_front_comp", side="front", cases=pt.CHIT_CASE_IDS)
+    assert {(ps.load().case(cid).orientation, ps.load().case(cid).test_recipe_id) for cid in pt.CHIT_CASE_IDS} \
+        == {("front", front)}
 
 
 def test_chit_relink_keeps_user_set_end_time(tmp_path):
     fx, app = _chit(tmp_path)
-    ps = app.project_service
+    ps, links, rr = app.project_service, app.recipe_links, app.rig_recipes
     auto = dict(ps.load().case("chit_25").load)["end_time"]
     ps.set_end_time("chit_25", 5.0e-4)                       # 사용자가 직접 정한 종료 시간
     assert ps.load().case("chit_25").end_time_manual
-    # 팁 간극을 바꿔 같은 레시피를 다시 확정(새 해시) → autolink가 다시 연결해도 직접 정한 값은 그대로
-    draft = app.rig_recipes.draft("chit_rear_comp")
-    tip = draft.chit.tip
-    app.rig_recipes.save_draft(replace(draft, chit=replace(draft.chit, tip=replace(
-        tip, initial_gap_mm=tip.initial_gap_mm * 2))))
-    r1 = app.rig_recipes.confirm("chit_rear_comp")
-    assert {"chit_25", "chit_32"} <= set(app.rig_recipes.autolink(r1))
+    # 팁 간극을 바꿔 같은 방법을 다시 확정(새 해시) → 조건 케이스를 다시 연결해도 직접 정한 값은 그대로
+    m = rr.method(pt.CHIT_METHOD_ID)
+    tip = m.chit.tip
+    links.save_method("rig", replace(m, chit=replace(m.chit, tip=replace(tip, initial_gap_mm=tip.initial_gap_mm * 2))))
+    (r1,) = links.confirm_combos("rig", pt.CHIT_METHOD_ID, [pt.CHIT_PACKAGE.package_id])
+    assert {"chit_25", "chit_32"} <= set(r1.linked)
     c25, c32 = ps.load().case("chit_25"), ps.load().case("chit_32")
-    assert c25.test_recipe_hash == r1.recipe_hash and dict(c25.load)["end_time"] == 5.0e-4
+    assert c25.test_recipe_hash == r1.snapshot.recipe_hash and dict(c25.load)["end_time"] == 5.0e-4
     assert ps.last_end_time_kept == ("chit_25",)
-    assert c32.test_recipe_hash == r1.recipe_hash and not c32.end_time_manual
+    assert c32.test_recipe_hash == r1.snapshot.recipe_hash and not c32.end_time_manual
     # 데이터 등록 등 자동 계산 호출도 직접 정한 값을 바꾸지 않는다
     assert ps.apply_auto_end_time("chit_25") == 5.0e-4
     # 비우면 자동으로 돌아가 새 간극으로 다시 계산
@@ -327,8 +300,8 @@ def test_last_end_time_kept_is_reset_by_each_link(tmp_path):
     fx, app = _chit(tmp_path)
     ps = app.project_service
     ps.set_end_time("chit_25", 5.0e-4)
-    r = app.rig_recipes.confirmed("chit_rear_comp")
-    ps.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    r = app.rig_recipes.confirmed(pt.CHIT_COMBO_ID)
+    ps.link_recipe("rig", ["chit_25"], r.recipe_id, r.recipe_hash)
     assert ps.last_end_time_kept == ("chit_25",)
     with pytest.raises(MatfitError):
         ps.link_recipe("bend", ["chit_25"], None)            # 굽힘 케이스가 아니어서 거절
@@ -336,9 +309,9 @@ def test_last_end_time_kept_is_reset_by_each_link(tmp_path):
     bend = make_project(tmp_path / "bend", budgets=(2, 2))
     app2 = bend.app()
     ps2 = app2.project_service
-    r2 = app2.bend_recipes.confirm("bend_std", bend.recipe_path, ("bend_a_front",))
+    r2 = confirm_bend_method(app2, ("bend_a_front",))
     ps2.last_end_time_kept = ("chit_25",)                    # 같은 세션의 앞선 CHIT 연결 결과
-    ps2.link_bend_recipe(["bend_a_front"], "bend_std", r2.recipe_hash)
+    ps2.link_recipe("bend", ["bend_a_front"], r2.recipe_id, r2.recipe_hash)
     assert ps2.last_end_time_kept == ()
 
 
@@ -438,14 +411,13 @@ def test_copied_case_shares_data_until_own_data_registered(tmp_path):
 # ---------------------------------------------------------------- 2. 1. 환경 기본 프로필 → 템플릿 레시피(4번을 열지 않아도)
 
 def test_default_profile_reaches_template_recipes_without_plan(tmp_path):
-    from ap_pkg_matfit.application import project_templates as pt
     from ap_pkg_matfit.application.run_service import RunRequest
     from ap_pkg_matfit.bootstrap import AppOverrides, build_app
     from tests.fixtures.make_project import FakeClock, Sleeper
 
     root = tmp_path / "t"
     app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
-    pt.create_project(app.project_service, "bending_3point", "demo", "Demo", profile="mock_test")
+    pt.create_project(app.project_service, "bending_3point", "demo", "Demo", profile="mock_test", links=app.recipe_links)
     rel = "recipes/bending_3point.yaml"
     before = (root / rel).read_text(encoding="utf-8")
     pinned = before.replace("execution_profile: mock_test", "execution_profile: local_dyna_mpp  # 직접 고름")

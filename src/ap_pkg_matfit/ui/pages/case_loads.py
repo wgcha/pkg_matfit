@@ -664,19 +664,11 @@ class CaseLoadTable(QWidget):
                 kind = TEST_KINDS.require(test)
                 cid = self.new_id.text().strip() or next_case_id(f"{kind.family}_case", taken)
                 spec = m.specimens[0].specimen_id if m.specimens else "spec_a"
-                links = getattr(self._app, "recipe_links", None)
-                try:
-                    side = links.new_case_orientation(test) if links is not None else "front"
-                except Exception:  # noqa: BLE001 - 기본값으로 진행
-                    side = "front"
-                case = CaseSpec(cid, spec, test, kind.default_jig, side, None, "fit",  # type: ignore[arg-type]
+                # 조합 API가 없는 종류(공용 지그 시험): 기본 방향 front, 연결 없음(계약 stage18d3 §5.1)
+                case = CaseSpec(cid, spec, test, kind.default_jig, "front", None, "fit",  # type: ignore[arg-type]
                                 kind.load_defaults)
             svc.add_case(case, join_stages=True)
             note = getattr(svc, "recipe_joins_note", lambda: "")()
-            links = getattr(self._app, "recipe_links", None)
-            linked = bool(getattr(case, "bend_recipe_id", None) or getattr(case, "test_recipe_id", None))
-            if links is not None and not linked:
-                note += links.autolink_new_case(cid)
         except Exception as e:  # noqa: BLE001
             self.notice.emit(describe_error(e), "danger")
             return None

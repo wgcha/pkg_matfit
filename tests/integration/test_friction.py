@@ -57,8 +57,12 @@ def _dataset(app, case_id: str) -> None:  # noqa: ANN001
     app.project_service._register_dataset(case_id, curves, BandSpec())  # noqa: SLF001 - 시험 보조
 
 
+MINE = ("bend_m", "bend_n", "chit_m")      # 이 시험이 만든 방법(템플릿 방법 chit_rear_comp는 표에서 뺀다)
+
+
 def _table(app) -> dict[tuple[str, str], tuple[str, str]]:  # noqa: ANN001
-    return {(s.method_id, s.package_id): (s.state, s.reason) for s in app.recipe_links.combo_table()}
+    return {(s.method_id, s.package_id): (s.state, s.reason) for s in app.recipe_links.combo_table()
+            if s.method_id in MINE}
 
 
 # ---------------------------------------------------------------- (3) 해시·조합 상태: 그 방법 열만
@@ -122,7 +126,7 @@ def test_condition_copy_writes_friction_and_autolinks(env):
     assert links.case_status(c).startswith(f"✓ bend_m--{A}@")
     # 케이스 마찰만 바꾸면 연결이 재확정 필요(지그·위치 조건 사유)
     ps.set_friction(["b_front"], 0.1, None, 0.0)
-    assert "b_front" in bend.stale()
+    assert "b_front" in links.stale("bend")
 
 
 # ---------------------------------------------------------------- 검사: save_method·method_issues
@@ -261,20 +265,21 @@ def test_mu_d_equal_mu_s_is_stored_empty_hash_unchanged(env):
     new = links.case_for_condition("bend", "bend_m:front", "k_cond", "spec_pop")
     assert (new.friction_static, new.friction_dynamic) == (0.2, None)
 
-    # CHIT 방법(save_method)·초안(save_draft)·확정: μd = μs → 비움, 확정 해시 그대로
+    # CHIT 방법(save_method)·조합 확정: μd = μs → 비움, 확정 해시 그대로
     c0 = rig.method("chit_m")
     rig.save_method(replace(c0, chit=replace(c0.chit, contacts=ContactOptions(friction=0.2))))
     cpath = fx.root / "test_recipes" / "chit_m" / "method.json"
     before = cpath.read_bytes()
     rig.save_method(replace(c0, chit=replace(c0.chit, contacts=ContactOptions(friction=0.2, friction_dynamic=0.2))))
     assert cpath.read_bytes() == before and "friction_dynamic" not in cpath.read_text(encoding="utf-8")
-    d = rig.new_draft("chit_eq", "chit_standin", A, "compression", "rear")
-    rig.save_draft(replace(d, chit=replace(d.chit, contacts=ContactOptions(friction=0.2))))
-    r1 = rig.confirm("chit_eq")
-    rig.save_draft(replace(d, chit=replace(d.chit, contacts=ContactOptions(friction=0.2, friction_dynamic=0.2))))
-    assert "friction_dynamic" not in (fx.root / "test_recipes" / "chit_eq" / "draft.json").read_text(encoding="utf-8")
-    assert rig.draft("chit_eq").chit.contacts.friction_dynamic is None
-    assert rig.confirm("chit_eq").recipe_hash == r1.recipe_hash
+    rig.save_method(rig.new_method("chit_eq", "chit_standin", "compression", "rear", applies_to=(A,)))
+    e0 = rig.method("chit_eq")
+    rig.save_method(replace(e0, chit=replace(e0.chit, contacts=ContactOptions(friction=0.2))))
+    r1 = rig.confirm_combo("chit_eq", A)
+    rig.save_method(replace(e0, chit=replace(e0.chit, contacts=ContactOptions(friction=0.2, friction_dynamic=0.2))))
+    assert "friction_dynamic" not in (fx.root / "test_recipes" / "chit_eq" / "method.json").read_text(encoding="utf-8")
+    assert rig.method("chit_eq").chit.contacts.friction_dynamic is None
+    assert rig.confirm_combo("chit_eq", A).recipe_hash == r1.recipe_hash
 
 
 # ---------------------------------------------------------------- 중간 굽힘 화면: 조건 케이스 마찰 → 방법(조합 확정이 버리지 않음)
@@ -303,7 +308,7 @@ def test_set_friction_on_condition_case_follows_into_method(env, monkeypatch):
     c = ps.load().case("b_front")
     assert (c.friction_static, c.friction_dynamic, c.friction_decay) == (0.3, 0.2, 0.05)
     assert setup_hash(app.registry, c) in {x.setup_hash for x in ra.snapshot.conditions}
-    assert links.case_status(c).startswith(f"✓ bend_m--{A}@") and "b_front" not in bend.stale()
+    assert links.case_status(c).startswith(f"✓ bend_m--{A}@") and "b_front" not in links.stale("bend")
 
     # 같은 값이면 방법을 다시 쓰지 않는다
     ps.set_friction(["b_front"], 0.3, 0.2, 0.05)

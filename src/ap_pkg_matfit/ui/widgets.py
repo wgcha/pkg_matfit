@@ -508,6 +508,10 @@ class Collapsible(QWidget):
         lay.addWidget(body, 1)
         self.set_expanded(expanded)
 
+    def set_title(self, title: str) -> None:
+        self._title = title
+        self.set_expanded(self.toggle_btn.isChecked())
+
     def set_expanded(self, on: bool) -> None:
         self.body.setVisible(on)
         self.toggle_btn.setText(f"{'▾' if on else '▸'}  {self._title}")

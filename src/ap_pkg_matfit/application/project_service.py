@@ -40,6 +40,9 @@ from .recipe_links import RECIPE_LINKS, link_for
 from .registry import Registry
 
 PROJECT_FILE = "project.json"
+PROJECT_SCHEMA = 2                 # 이 버전이 읽고 쓰는 프로젝트 스키마(단계 18 D3: 시험 레시피 = 방법 × PKG 조합)
+V1_SCHEMA = 1                      # 예전 프로젝트(v1): 열기 전에 v2 복사본으로 변환한다(`application/migrate_v1.py`)
+MIGRATION_REQUIRED_MSG = "v1 프로젝트 — v2 복사본으로 변환해야 엽니다"
 NORMALIZED_DIR = "inputs/normalized"
 EXECUTION_OVERRIDE_DIR = "config/profiles/execution"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -124,6 +127,16 @@ def _package_materials(m: "ProjectManifest") -> set[str]:
         if imp is not None:
             out |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
     return out
+
+
+def check_schema(schema: object) -> None:
+    """프로젝트 스키마로 열 수 있는가(decode 전): v1 → MIGRATION_REQUIRED, 2가 아니면 INVALID_INPUT."""
+    if schema == PROJECT_SCHEMA and not isinstance(schema, bool):
+        return
+    if schema == V1_SCHEMA and not isinstance(schema, bool):
+        raise MatfitError(ErrorCode.MIGRATION_REQUIRED, MIGRATION_REQUIRED_MSG)
+    raise MatfitError(ErrorCode.INVALID_INPUT,
+                      f"알 수 없는 프로젝트 스키마: {schema}(이 버전은 {PROJECT_SCHEMA}까지 읽음)")
 
 
 def _invalid(msg: str, path: str = "") -> MatfitError:
@@ -315,7 +328,7 @@ class ProjectService:
     def init_project(self, project_id: str, name: str) -> ProjectManifest:
         if self._files.exists(PROJECT_FILE):
             raise MatfitError(ErrorCode.INVALID_STATE, "이미 프로젝트가 있다")
-        m = ProjectManifest(1, project_id, name, U.REQUIRED_UNIT_SYSTEM, (), (), (),
+        m = ProjectManifest(PROJECT_SCHEMA, project_id, name, U.REQUIRED_UNIT_SYSTEM, (), (), (),
                             ParameterSet(()), (), "local_dyna", bounds_auto=True)
         for d in ("config", "recipes", "inputs", "library", ".runtime"):
             self._files.write_bytes_atomic(f"{d}/.keep", b"", kind="placeholder")
@@ -324,14 +337,20 @@ class ProjectService:
         return m
 
     def save(self, manifest: ProjectManifest) -> ArtifactRef:
+        """매니페스트 저장. 스키마가 `PROJECT_SCHEMA`가 아니면 INVALID_STATE(코드 버그 방지 — v1은 변환기만 쓴다)."""
+        if manifest.schema_version != PROJECT_SCHEMA:
+            raise MatfitError(ErrorCode.INVALID_STATE,
+                              f"프로젝트 스키마 {manifest.schema_version}로 저장할 수 없다(이 버전은 {PROJECT_SCHEMA})")
         return self._files.write_json_atomic(PROJECT_FILE, manifest, kind="project")
 
     def load(self) -> ProjectManifest:
+        """매니페스트 판독. 없음 → NOT_FOUND, 스키마를 decode보다 먼저 본다(v1 → MIGRATION_REQUIRED, 모르는 값 →
+        INVALID_INPUT)."""
         if not self._files.exists(PROJECT_FILE):
             raise MatfitError(ErrorCode.NOT_FOUND, "project.json 없음")
-        m: ProjectManifest = decode(ProjectManifest, self._files.read_json(PROJECT_FILE))
-        if m.schema_version != 1:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 프로젝트 스키마: {m.schema_version}")
+        raw = self._files.read_json(PROJECT_FILE)
+        check_schema(raw.get("schema_version") if isinstance(raw, Mapping) else None)
+        m: ProjectManifest = decode(ProjectManifest, raw)
         U.require_unit_system(m.unit_system)
         return m
 
@@ -811,18 +830,6 @@ class ProjectService:
                     pass
         self.last_end_time_kept = tuple(kept)
         return self.load()
-
-    def link_rig_recipe(self, case_ids: Sequence[str], recipe_id: str,
-                        recipe_hash: str | None = None) -> ProjectManifest:
-        """확정 시험(CHIT) 레시피를 chit 케이스에 고정한다(`link_recipe("rig", …)`): 방향을 레시피 side로 맞추고
-        데이터가 있으면 종료 시간을 다시 계산한다. chit 아닌 케이스 → INVALID_INPUT."""
-        return self.link_recipe("rig", case_ids, recipe_id, recipe_hash)
-
-    def link_bend_recipe(self, case_ids: Sequence[str], recipe_id: str | None,
-                         recipe_hash: str | None = None) -> ProjectManifest:
-        """확정 굽힘 시험 레시피를 bending.* 케이스에 고정한다(`link_recipe("bend", …)`, 단계 13).
-        recipe_id None이면 연결을 푼다. 굽힘 아닌 케이스 → INVALID_INPUT."""
-        return self.link_recipe("bend", case_ids, recipe_id, recipe_hash)
 
     # -------------------------------------------------------------- CHIT 서비스 연결(bootstrap이 붙인다)
 

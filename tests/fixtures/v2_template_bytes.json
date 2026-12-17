@@ -1,0 +1,29 @@
+{
+ "_comment": "stage18d3 §1.4 v2 템플릿 바이트(환경 무관 JSON). tests/fixtures/v2_templates.py로 만든다.",
+ "init": {
+  "project.json": "bd3bab28e330ecc36baad995a389be58557263e635fb0a01ae92b34a78aaf56d"
+ },
+ "templates": {
+  "bending_3point": {
+   "bend_recipes/bend_std/method.json": "3fa5f8951d7c1207f1cf97eea031b1822426e82306848cfbe14aadcacb682345",
+   "bend_recipes/index.json": "6819e32f488e79bb39317ee00ec590eb4f08172299736c90dc7edca68ade3aa0",
+   "project.json": "b1fdc7b942563c8a3766082efb7f084b0ca41f41363bb0252bdb49c042dde9cb",
+   "test_recipes/chit_rear_comp/method.json": null,
+   "test_recipes/index.json": null
+  },
+  "chit_impact": {
+   "bend_recipes/bend_std/method.json": null,
+   "bend_recipes/index.json": null,
+   "project.json": "4160d86fba2a39cab4c603f428412d3c54d638ec44e615871d537aa3afde6d10",
+   "test_recipes/chit_rear_comp/method.json": "4b10645df2ae03ac5174de189d23fbe8ec05f7f3b04dd249ef26f342f9a21411",
+   "test_recipes/index.json": "8c9847bf80c19532d71abe0a47f74d76fac0a3fc28b4c2ed61be584da21c8d46"
+  },
+  "standard_2stage": {
+   "bend_recipes/bend_std/method.json": "19946547d28365b9743b8fb95ecefc6bb8a3695b77e1f126dd4294e2621b99bb",
+   "bend_recipes/index.json": "6819e32f488e79bb39317ee00ec590eb4f08172299736c90dc7edca68ade3aa0",
+   "project.json": "aed98b7963da55e1e4bdf942120193d08be093adf5389149ea8e0aea1347db8f",
+   "test_recipes/chit_rear_comp/method.json": "4b10645df2ae03ac5174de189d23fbe8ec05f7f3b04dd249ef26f342f9a21411",
+   "test_recipes/index.json": "8c9847bf80c19532d71abe0a47f74d76fac0a3fc28b4c2ed61be584da21c8d46"
+  }
+ }
+}

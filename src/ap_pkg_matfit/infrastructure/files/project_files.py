@@ -37,6 +37,28 @@ def _is_link(p: Path) -> bool:
     return tag is None or tag in _LINK_REPARSE_TAGS
 
 
+def _break_hardlink(p: Path) -> None:
+    """`p`가 다른 이름과 같은 inode를 공유하면(st_nlink > 1) 같은 폴더 임시 파일에 복사한 뒤 os.replace로 바꾼다.
+    없거나 공유하지 않으면 아무것도 하지 않는다."""
+    try:
+        st = os.stat(p)
+    except FileNotFoundError:
+        return
+    if st.st_nlink <= 1:
+        return
+    tmp = p.parent / f".tmp-{uuid.uuid4().hex[:12]}"
+    try:
+        shutil.copy2(p, tmp)
+        os.chmod(tmp, stat.S_IMODE(os.stat(tmp).st_mode) | stat.S_IWRITE)
+        os.replace(tmp, p)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 class LocalProjectFiles:  # ProjectFiles
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
@@ -117,9 +139,11 @@ class LocalProjectFiles:  # ProjectFiles
         return sorted(f"{rel_dir}/{p.name}" for p in d.iterdir() if p.is_file() and p.name.startswith(prefix))
 
     def append_line(self, rel: str, line: str) -> None:
-        """추가 전용 로그(jsonl). 결과 파일이 아니므로 원자적 교체 대상이 아니다."""
+        """추가 전용 로그(jsonl). 결과 파일이 아니므로 원자적 교체 대상이 아니다. 하드링크(v1 변환 복사본이 원본과
+        공유하는 runs/ 파일, 단계 18 D3 §3.2)면 제자리에 덧붙이기 전에 같은 폴더의 사본으로 바꾼다 — 원본을 고치지 않게."""
         p = self._abs(rel)
         p.parent.mkdir(parents=True, exist_ok=True)
+        _break_hardlink(p)
         with open(p, "a", encoding="utf-8", newline="\n") as f:
             f.write(line.rstrip("\n") + "\n")
             f.flush()

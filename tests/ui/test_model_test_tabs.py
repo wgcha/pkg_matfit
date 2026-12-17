@@ -12,7 +12,7 @@ from tests.fixtures.make_project import FakeClock, Sleeper
 def _app(tmp_path, template_id):
     app = build_app(tmp_path / template_id, "mock_test",
                     AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
-    pt.create_project(app.project_service, template_id, "demo", "Demo", profile="mock_test")
+    pt.create_project(app.project_service, template_id, "demo", "Demo", profile="mock_test", links=app.recipe_links)
     return app
 
 
