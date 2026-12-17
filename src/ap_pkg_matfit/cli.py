@@ -829,11 +829,21 @@ def _connect_lines(d: Mapping[str, Any]) -> list[str]:
 
 
 def _connect_quiet_lines(d: Mapping[str, Any]) -> list[str]:
-    """`--quiet`(run_gemini.bat): 설정을 바꿨을 때만 한 줄."""
+    """`--quiet`(connect_gemini.bat): 설정을 바꿨을 때만(처음 연결·모드 변경·설치 위치 변경) 짧은 요약 — 더한 것,
+    끈 내장 도구, 점검 결과, 폴더 신뢰, 되돌리는 법. 바뀐 것이 없으면 아무것도 내지 않는다."""
     if not d["changed"]:
         return []
-    return [f"Gemini CLI 연결 설정을 다시 맞췄다: {d['settings_path']}"
-            + (f" (백업 {d['backup_path']})" if d.get("backup_path") else "")]
+    excluded = d["excluded_builtin"]
+    lines = [f"Gemini CLI를 이 프로젝트에 연결했습니다: {d['settings_path']}"
+             + (f" (백업 {d['backup_path']})" if d.get("backup_path") else ""),
+             f"  더한 것: MCP 서버 {SERVER_KEY}(mcpServers.{SERVER_KEY}), 모드 {d['mode']}(최고 등급 {d['max_tier']})",
+             "  끈 Gemini 내장 도구: "
+             + (f"{', '.join(excluded)}(이 폴더에서만, 켜려면 --allow-shell)" if excluded else "없음")]
+    if d.get("check"):
+        c = d["check"]
+        lines.append(f"  점검: MCP 서버 시작·도구 {c['tools']}개 확인(toolset {c['toolset_version']})")
+    return [*lines, "  Gemini CLI가 폴더 신뢰(Trust folder)를 물으면 신뢰를 고르세요(그래야 matfit 서버가 켜집니다)",
+            f"  되돌리기: 설치 폴더의 {agent_connect.DISCONNECT_BAT}(이 연결이 더한 것만 지웁니다)"]
 
 
 def _require_client(dry_run: bool) -> str:
@@ -859,7 +869,7 @@ def _connect_mode(args: argparse.Namespace, root: Path) -> tuple[Mode, bool]:
 
 def _remember_project(root: Path) -> None:
     """원클릭 배치로 고른 프로젝트를 최근 프로젝트 맨 앞에(GUI 최근 목록과 같은 파일, GUI처럼 resolve한 경로) —
-    다음 run_gemini.bat이 연다. 이미 맨 앞이면 쓰지 않는다."""
+    다음 connect_gemini.bat·disconnect_gemini.bat이 이 프로젝트를 쓴다. 이미 맨 앞이면 쓰지 않는다."""
     recent = _recent_projects()
     if recent and os.path.normcase(os.path.normpath(recent[0])) == os.path.normcase(str(root)):
         return
@@ -879,7 +889,8 @@ def _project_label(app: App | None, root: Path) -> str:
 
 def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
     """MCP 클라이언트(Gemini CLI) 프로젝트 설정에 matfit 서버 등록. 승인 명령은 두지 않는다(§9).
-    `--run-client`면 이어서 같은 창에서 gemini를 프로젝트 폴더에서 실행하고 그 종료 코드로 끝낸다(run_gemini.bat)."""
+    `--check-if-changed`면 설정을 바꿨을 때만 `--check`를 한다. `--run-client`면 이어서 같은 창에서 gemini를 프로젝트
+    폴더에서 실행하고 그 종료 코드로 끝낸다(connect_gemini.bat)."""
     data: dict[str, Any] | None = None
     exe: str | None = None
     try:
@@ -892,7 +903,9 @@ def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
         data = agent_connect.connect_gemini(root, mode, allow_shell=allow_shell, dry_run=args.dry_run)
         if not args.dry_run and (args.pick_project or args.recent_project):
             _remember_project(root)
-        if args.check:
+        if args.check or (args.check_if_changed and data["changed"]):
+            if not out.as_json:
+                print("MCP 서버를 한 번 띄워 점검합니다(몇 초 걸릴 수 있음)…", file=sys.stderr, flush=True)
             srv = data["server"]
             data["check"] = agent_connect.check_server(srv["command"], srv["args"], srv["cwd"])
         if args.require_client or args.run_client:
@@ -916,7 +929,8 @@ def _run_client(root: Path, label: str, mode: Mode, allow_shell: bool, exe: str)
     """`--run-client`: 어느 프로젝트인지 한 줄 알리고 같은 창에서 gemini 실행(작업 폴더 = 프로젝트), 종료 코드 그대로."""
     shell = ", Gemini 셸·파일 쓰기 도구 켬" if allow_shell else ""
     print(f"Gemini CLI를 엽니다 — 프로젝트: {label}, 모드 {mode}{shell}")
-    print(f"  다른 프로젝트는 {agent_connect.RUN_BAT} --pick(폴더 선택), 처음 설정·점검은 {agent_connect.CONNECT_BAT}")
+    print(f"  다른 프로젝트는 {agent_connect.CONNECT_BAT} --pick(폴더 선택), 서버 점검은 {agent_connect.CONNECT_BAT} "
+          f"--check, 해제는 {agent_connect.DISCONNECT_BAT}")
     try:
         code = agent_connect.run_client(root, agent_connect.client_command(exe))
     except MatfitError as e:
@@ -940,11 +954,13 @@ def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
     if data["changed"]:
         changed = "예" + (f" (백업 {data['backup_path']})" if data.get("backup_path") else "")
     print(f"Gemini CLI 연결 해제{' 미리보기(쓰지 않음)' if data['dry_run'] else ''}: {data['settings_path']}")
+    print(f"  프로젝트: {root}")
     print(f"  변경: {changed}")
     if data["removed_server"]:
         print(f"  지운 서버: mcpServers.{SERVER_KEY}")
     if data["restored_builtin"]:
         print(f"  다시 켠 Gemini 내장 도구: {', '.join(data['restored_builtin'])}")
+    print(f"  다른 프로젝트는 {agent_connect.DISCONNECT_BAT} --pick(폴더 선택), 다시 연결은 {agent_connect.CONNECT_BAT}")
     return 0
 
 
@@ -1162,27 +1178,32 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--allow-shell", action=argparse.BooleanOptionalAction, default=None,
                     help="클라이언트 내장 셸·파일 쓰기 도구를 끄지 않는다(기본 끔, --keep-mode면 기록된 값)")
     sp.add_argument("--keep-mode", action="store_true",
-                    help="--mode·--[no-]allow-shell을 주지 않으면 이 프로젝트 연결 기록의 값을 이어 쓴다(run_gemini.bat용)")
+                    help="--mode·--[no-]allow-shell을 주지 않으면 이 프로젝트 연결 기록의 값을 이어 쓴다(connect_gemini.bat용)")
     sp.add_argument("--check", action="store_true", help="적힌 명령으로 서버를 띄워 MCP initialize·tools/list 확인")
+    sp.add_argument("--check-if-changed", action="store_true",
+                    help="설정을 바꿨을 때만(처음 연결·모드 변경·설치 위치 변경) --check를 한다(connect_gemini.bat용)")
     sp.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔 내용만 보인다")
     sp.add_argument("--pick-project", "--pick", action="store_true",
                     help="폴더 선택 창으로 프로젝트 고르기(원클릭 배치용, 고른 프로젝트는 최근 프로젝트 맨 앞에)")
     sp.add_argument("--recent-project", action="store_true",
                     help="--project가 없으면 가장 최근 프로젝트(GUI 최근 목록 첫 항목), 없거나 프로젝트가 아니면 폴더 선택 창"
-                         "(run_gemini.bat용)")
+                         "(connect_gemini.bat용)")
     sp.add_argument("--open-client", action="store_true",
-                    help="연결 뒤 gemini가 있으면 프로젝트 폴더에서 새 창으로 열지 묻는다(없으면 설치 안내, 원클릭 배치용)")
+                    help="연결 뒤 gemini가 있으면 프로젝트 폴더에서 새 창으로 열지 묻는다(없으면 설치 안내)")
     sp.add_argument("--quiet", action="store_true",
-                    help="사람용 출력은 설정을 바꿨을 때만 한 줄(run_gemini.bat용, --json에는 영향 없음)")
+                    help="사람용 출력은 설정을 바꿨을 때만 짧은 요약(connect_gemini.bat용, --json에는 영향 없음)")
     sp.add_argument("--require-client", action="store_true",
                     help="연결 뒤 gemini가 PATH에 없으면 설치 안내를 내고 NOT_FOUND(4)로 끝낸다(설치는 하지 않음)")
     sp.add_argument("--run-client", action="store_true",
                     help="연결 뒤 같은 창에서 프로젝트 폴더를 작업 폴더로 gemini를 실행하고 그 종료 코드로 끝낸다"
-                         "(--require-client 포함, --json·--dry-run과 함께 못 씀; run_gemini.bat용)")
+                         "(--require-client 포함, --json·--dry-run과 함께 못 씀; connect_gemini.bat용)")
     sp = leaf(agent, "disconnect", _cmd_agent_disconnect, "연결 해제(연결 기록에 있는 항목만 지움)")
     sp.add_argument("--client", required=True, choices=list(CLIENTS))
     sp.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔지만 보인다")
-    sp.add_argument("--pick-project", action="store_true", help="폴더 선택 창으로 프로젝트 고르기(원클릭 배치용)")
+    sp.add_argument("--pick-project", "--pick", action="store_true", help="폴더 선택 창으로 프로젝트 고르기")
+    sp.add_argument("--recent-project", action="store_true",
+                    help="--project가 없으면 가장 최근 프로젝트(connect와 같은 규칙), 없거나 프로젝트가 아니면 폴더 선택 창"
+                         "(disconnect_gemini.bat용)")
 
     leaf(top, "gui", _cmd_gui, "GUI 실행")
     return parser

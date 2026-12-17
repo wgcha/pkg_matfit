@@ -16,7 +16,7 @@ AP PKG 가상시험 및 재료물성 자동 역추정 프로그램. 3점 굽힘 
 
 5. 작업 순서: 2번 탭 [모델 생성] → 3번 탭에서 CSV를 고르고 [데이터 등록] → "4. 최적화 계획"에서 레시피를 고르고 [이 계획으로 실행] → "5. 실행·진행 상황"(실행 목록에서 골라 보기) → "6. 결과·리포트"에서 승인·[물성 카드 내보내기].
 6. 사내 패키지 상세 `.k`(고체 요소)는 2번 탭 > PKG 치수·층에서 "패키지 종류: 가져온 모델"로 가져와 파트별 재료를 최적화 재료에 연결하거나 원본 카드로 유지한다(CHIT 시험 전용, PCB 위 장착면 TIED). 설계안 비교에서 설계안마다 다른 패키지를 고를 수 있다.
-7. Gemini CLI 연결(선택): 처음 한 번 `connect_gemini.bat`(프로젝트 폴더 고르기·서버 점검), 다음부터는 `run_gemini.bat`을 더블클릭하면 가장 최근 프로젝트를 연결하고 같은 창에서 Gemini CLI가 열린다(다른 프로젝트는 `run_gemini.bat --pick`). 해제는 `disconnect_gemini.bat`. Gemini CLI 자체는 따로 설치한다(`npm install -g @google/gemini-cli`).
+7. Gemini CLI 연결(선택): `connect_gemini.bat`을 더블클릭하면 가장 최근 프로젝트(GUI에서 마지막에 연 프로젝트)를 연결하고 같은 창에서 Gemini CLI가 열린다. 폴더는 고르지 않는다(최근 프로젝트가 없거나 옮겨졌을 때만 폴더 선택 창, 다른 프로젝트는 `connect_gemini.bat --pick`). 처음 연결하거나 모드를 바꾸면 무엇을 더했는지 짧게 알리고 서버를 한 번 점검한다. 해제는 `disconnect_gemini.bat`(같은 프로젝트, 다른 프로젝트는 `--pick`). Gemini CLI 자체는 따로 설치한다(`npm install -g @google/gemini-cli`).
 
 인터넷이 안 되는 PC는 휠 파일을 `wheels` 폴더에 넣어 두면 그 폴더에서만 설치한다. 사내 미러·프록시는 실행 전에 `set PIP_INDEX_URL=...` 또는 `set HTTPS_PROXY=...`.
 

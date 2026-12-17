@@ -1,7 +1,8 @@
 """단계 20 A3: `matfit agent connect --client gemini`로 쓴 `.gemini/settings.json`의 command·args·cwd 그대로 MCP 서버를
 subprocess로 띄우고 공식 SDK 클라이언트로 stdio 연결 — initialize, tools/list(full·core 개수), project_overview·결과
-요약 호출(Mock 실행), 끝난 실행의 run_wait, read_only 모드의 journal_note 거부, 감사 로그. `run_gemini.bat`의 연결 줄을
-그대로 subprocess 실행(cmd.exe 없이)해 최근 프로젝트 연결 → 가짜 gemini를 프로젝트 폴더에서 실행 → 종료 코드 전달."""
+요약 호출(Mock 실행), 끝난 실행의 run_wait, read_only 모드의 journal_note 거부, 감사 로그. `connect_gemini.bat`의 연결
+줄을 그대로 subprocess 실행(cmd.exe 없이)해 최근 프로젝트 연결(설정이 바뀌면 요약 + 실제 서버 점검) → 가짜 gemini를
+프로젝트 폴더에서 실행 → 종료 코드 전달."""
 from __future__ import annotations
 
 import json
@@ -165,9 +166,9 @@ def test_disconnect_removes_server_entry(connected, capsys, monkeypatch):
     assert "matfit" not in (settings.get("mcpServers") or {})
 
 
-def _run_bat_argv() -> list[str]:
-    """run_gemini.bat의 연결 줄을 이 OS의 argv로("%PY%" → 이 Python, 끝의 %*는 뺌)."""
-    text = (ROOT / "run_gemini.bat").read_bytes().decode("ascii")
+def _connect_bat_argv() -> list[str]:
+    """connect_gemini.bat의 연결 줄을 이 OS의 argv로("%PY%" → 이 Python, 끝의 %*는 뺌)."""
+    text = (ROOT / "connect_gemini.bat").read_bytes().decode("ascii")
     line = next(ln.strip() for ln in text.splitlines() if "-m ap_pkg_matfit.cli" in ln)
     head, *rest = line.split()
     assert head == '"%PY%"' and rest[-1] == "%*"
@@ -186,10 +187,10 @@ def _fake_gemini(bin_dir: Path) -> None:
         exe.chmod(0o755)
 
 
-def test_run_gemini_flow_runs_client_in_project_folder(connected, capsys, monkeypatch, tmp_path):
-    """run_gemini.bat 흐름: 최근 프로젝트를 조용히 연결(기록된 모드 유지, 바뀐 것 없으면 연결 줄 없음) → 같은 창(표준
-    입출력 물려받음)에서 가짜 gemini를 프로젝트 폴더에서 실행 → 종료 코드 그대로. 프로젝트 폴더에 새 파일 없음.
-    gemini가 없으면 설치 안내 + 4."""
+def test_connect_gemini_bat_flow_runs_client_in_project_folder(connected, capsys, monkeypatch, tmp_path):
+    """connect_gemini.bat 흐름: 최근 프로젝트를 연결(폴더 선택 없음) — 모드를 바꾸면 짧은 요약과 실제 서버 점검,
+    바뀐 것이 없으면(기록된 모드 유지) 요약·점검 없음 → 같은 창(표준 입출력 물려받음)에서 가짜 gemini를 프로젝트
+    폴더에서 실행 → 종료 코드 그대로. 프로젝트 폴더에 새 파일 없음. gemini가 없으면 설치 안내 + 4."""
     fx, _, env = connected
     monkeypatch.setenv("APPDATA", env["APPDATA"])
     _connect_json(capsys, fx.root, "--mode", "assist")
@@ -203,15 +204,26 @@ def test_run_gemini_flow_runs_client_in_project_folder(connected, capsys, monkey
                "MATFIT_FAKE_PY": sys.executable, "MATFIT_FAKE_OUT": str(out_file), "PYTHONIOENCODING": "utf-8",
                "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(ROOT)])}   # 절대 경로(설치본 대신 이 소스)
     before = sorted(p.name for p in fx.root.iterdir())
-    argv = _run_bat_argv()
+    argv = _connect_bat_argv()
+    first = subprocess.run([*argv, "--mode", "read_only"], cwd=install, env=run_env, capture_output=True, text=True,
+                           encoding="utf-8", timeout=240)               # 모드 변경 → 요약 + 실제 서버 점검
+    assert first.returncode == 7, first.stderr
+    lines = first.stdout.splitlines()
+    assert lines[0].startswith("Gemini CLI를 이 프로젝트에 연결했습니다: "), first.stdout
+    assert "모드 read_only(최고 등급 R0)" in lines[1] and "disconnect_gemini.bat" in lines[5]
+    assert lines[3] == f"  점검: MCP 서버 시작·도구 {len(FULL)}개 확인(toolset {TOOLSET_VERSION})"
+    assert lines[6].startswith("Gemini CLI를 엽니다 — 프로젝트: ") and "모드 read_only" in lines[6] and len(lines) == 8
+    assert "점검합니다" in first.stderr
+    out_file.unlink()
+    _connect_json(capsys, fx.root, "--mode", "assist")
     done = subprocess.run(argv, cwd=install, env=run_env, capture_output=True, text=True, encoding="utf-8",
                           timeout=180)
     assert done.returncode == 7, done.stderr
     assert os.path.samefile(out_file.read_text(encoding="utf-8"), fx.root)
     lines = done.stdout.splitlines()
     assert lines[0].startswith("Gemini CLI를 엽니다 — 프로젝트: ") and str(fx.root) in lines[0], done.stdout
-    assert "모드 assist" in lines[0] and "run_gemini.bat --pick" in lines[1] and len(lines) == 2
-    assert "종료 코드 7" in done.stderr
+    assert "모드 assist" in lines[0] and "connect_gemini.bat --pick" in lines[1] and len(lines) == 2
+    assert "종료 코드 7" in done.stderr and "점검" not in done.stderr     # 바뀐 것이 없으면 점검 없음
     entry = _entry(fx.root)
     assert entry["args"][entry["args"].index("--mode") + 1] == "assist"
     assert sorted(p.name for p in fx.root.iterdir()) == before

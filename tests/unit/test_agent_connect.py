@@ -1,6 +1,7 @@
 """Gemini CLI 원클릭 연결(단계 20 A3 §10.1): `<project>/.gemini/settings.json` 병합·백업·멱등·해제 규칙,
 JSON이 아닌 설정 거부, `--allow-shell`, 사용자의 원래 exclude 항목 보존, 공백·한글 경로, 승인 명령 없음,
-run_gemini.bat 흐름(최근 프로젝트·폴더 선택 대체·`--keep-mode`·`--run-client` 같은 창 실행·`--quiet`·`--require-client`),
+connect_gemini.bat 흐름(최근 프로젝트·폴더 선택 대체·`--keep-mode`·`--run-client` 같은 창 실행·`--quiet` 요약·
+`--check-if-changed`·`--require-client`), disconnect_gemini.bat(같은 프로젝트 규칙·해제한 프로젝트 표시),
 프로젝트 폴더에는 `.gemini/`·`agent/` 밖에 쓰지 않음."""
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from ap_pkg_matfit.agent.client_config import (
 from ap_pkg_matfit.cli import main
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
+ROOT = Path(__file__).resolve().parents[2]
 PY = "/opt/py/bin/python"
 T1 = datetime(2026, 12, 16, 10, 0, 0)
 T2 = datetime(2026, 12, 16, 10, 0, 5)
@@ -272,7 +274,7 @@ def test_pick_project_starts_at_most_recent_project_and_cancel_changes_nothing(t
     assert not (other / ".gemini").exists()
 
 
-# ---------------------------------------------------------------- run_gemini.bat 흐름(최근 프로젝트·같은 창 실행)
+# ---------------------------------------------------------------- connect_gemini.bat 흐름(최근 프로젝트·같은 창 실행)
 
 def _project(root: Path, name: str = "") -> Path:
     root.mkdir(parents=True, exist_ok=True)
@@ -294,7 +296,8 @@ def _recent(settings: Path) -> list:
 @pytest.fixture
 def cli_env(tmp_path, monkeypatch):
     """CLI 시험용: 프로젝트 읽기는 건너뛰고(통합 시험이 확인), 현재 폴더는 프로젝트가 아닌 곳(배치의 설치 폴더 자리),
-    폴더 선택 창은 부르면 실패, gemini는 있음, subprocess.run은 가짜(호출 기록·종료 코드 0)."""
+    폴더 선택 창은 부르면 실패, gemini는 있음, subprocess.run은 가짜(호출 기록·종료 코드 0), 서버 점검도 가짜
+    (호출 기록; 실제 서버는 통합 시험)."""
     import ap_pkg_matfit.cli as cli
     import ap_pkg_matfit.ui.folder_pick as fp
 
@@ -318,11 +321,28 @@ def cli_env(tmp_path, monkeypatch):
 
     fake_run.code = 0
     monkeypatch.setattr(subprocess, "run", fake_run)
-    return {"fp": fp, "picks": picks, "calls": calls, "run": fake_run}
+    checks: list = []
+
+    def fake_check(command, args, cwd, **kw):
+        checks.append((command, list(args), cwd))
+        return {"tools": 15, "toolset_version": "9.9.9", "server": "matfit", "protocol_version": "x"}
+
+    monkeypatch.setattr(AC, "check_server", fake_check)
+    return {"fp": fp, "picks": picks, "calls": calls, "run": fake_run, "checks": checks}
 
 
-RUN = ["agent", "connect", "--client", "gemini", "--recent-project", "--keep-mode", "--quiet", "--require-client",
-       "--run-client"]
+def _bat_argv(name: str) -> list[str]:
+    """배치의 matfit 줄 그대로("%PY%" -m ap_pkg_matfit.cli … %*의 가운데)."""
+    text = (ROOT / name).read_bytes().decode("ascii")
+    line = next(ln for ln in text.splitlines() if "-m ap_pkg_matfit.cli" in ln)
+    return line.split()[3:-1]
+
+
+RUN = _bat_argv("connect_gemini.bat")
+UNDO = _bat_argv("disconnect_gemini.bat")
+assert RUN == ["agent", "connect", "--client", "gemini", "--recent-project", "--keep-mode", "--quiet",
+               "--check-if-changed", "--require-client", "--run-client"]
+assert UNDO == ["agent", "disconnect", "--client", "gemini", "--recent-project"]
 
 
 def test_run_flow_uses_most_recent_project_and_runs_client_there(tmp_path, monkeypatch, capsys, cli_env):
@@ -340,16 +360,28 @@ def test_run_flow_uses_most_recent_project_and_runs_client_there(tmp_path, monke
     assert signal.getsignal(signal.SIGINT) is sigint_before           # 끝나면 되돌림
     assert cli_env["picks"] == [] and (proj / ".gemini" / "settings.json").is_file()
     assert not (other / ".gemini").exists()
-    lines = out.out.splitlines()
-    assert lines[0] == f"Gemini CLI 연결 설정을 다시 맞췄다: {proj / '.gemini' / 'settings.json'}"
-    assert lines[1] == f"Gemini CLI를 엽니다 — 프로젝트: {proj}, 모드 operate"
-    assert "run_gemini.bat --pick" in lines[2] and "connect_gemini.bat" in lines[2] and len(lines) == 3
-    assert "종료 코드 7" in out.err
+    lines = out.out.splitlines()                                       # 처음 연결: 짧은 요약 + 점검 + 실행 안내
+    assert lines[0] == f"Gemini CLI를 이 프로젝트에 연결했습니다: {proj / '.gemini' / 'settings.json'}"
+    assert lines[1] == f"  더한 것: MCP 서버 {SERVER_KEY}(mcpServers.{SERVER_KEY}), 모드 operate(최고 등급 R2)"
+    excluded = _record_json(proj)["excluded_builtin"]
+    assert sorted(excluded) == sorted(GEMINI_SHELL_WRITE_TOOLS)
+    assert lines[2] == f"  끈 Gemini 내장 도구: {', '.join(excluded)}(이 폴더에서만, 켜려면 --allow-shell)"
+    assert lines[3] == "  점검: MCP 서버 시작·도구 15개 확인(toolset 9.9.9)"
+    assert "폴더 신뢰" in lines[4] and "disconnect_gemini.bat" in lines[5]
+    assert lines[6] == f"Gemini CLI를 엽니다 — 프로젝트: {proj}, 모드 operate"
+    assert lines[7].startswith("  다른 프로젝트는 connect_gemini.bat --pick(폴더 선택)")
+    assert "connect_gemini.bat --check" in lines[7] and "disconnect_gemini.bat" in lines[7] and len(lines) == 8
+    assert "run_gemini" not in out.out + out.err
+    assert "종료 코드 7" in out.err and "점검합니다" in out.err
+    srv = _read(proj)["mcpServers"][SERVER_KEY]
+    assert cli_env["checks"] == [(srv["command"], srv["args"], srv["cwd"])]
     assert _recent(settings) == [str(proj), str(other)]                # 이미 맨 앞이면 그대로
     cli_env["run"].code = 0
     assert main(RUN) == 0
-    out = capsys.readouterr().out.splitlines()
-    assert len(out) == 2 and out[0].startswith("Gemini CLI를 엽니다")    # 바뀐 것이 없으면 연결 줄 없음
+    out = capsys.readouterr()
+    lines = out.out.splitlines()
+    assert len(lines) == 2 and lines[0].startswith("Gemini CLI를 엽니다")  # 바뀐 것이 없으면 요약·점검 없음
+    assert len(cli_env["checks"]) == 1 and "점검" not in out.err
     assert sorted(p.name for p in proj.iterdir()) == [".gemini", "agent", "project.json"]
 
 
@@ -370,7 +402,7 @@ def test_run_flow_falls_back_to_folder_chooser(tmp_path, monkeypatch, capsys, cl
     assert seen and "연결·실행" in seen[0][0] and "폴더 선택 창을 엽니다" in err
     assert seen[0][1] == (str(Path.cwd().resolve()) if recent == "none" else str(valid))
     assert cli_env["calls"][0]["cwd"] == str(chosen) and (chosen / ".gemini").is_dir()
-    assert _recent(settings)[0] == str(chosen)                         # 다음 run_gemini.bat은 이 프로젝트
+    assert _recent(settings)[0] == str(chosen)                         # 다음 connect_gemini.bat은 이 프로젝트
     assert not (valid / ".gemini").exists() and not (plain / ".gemini").exists()
 
 
@@ -435,12 +467,14 @@ def test_cli_quiet_require_client_and_run_client_guards(tmp_path, monkeypatch, c
     base = ["agent", "connect", "--client", "gemini", "--project", str(proj), "--mode", "assist"]
     capsys.readouterr()
     assert main([*base, "--quiet", "--require-client"]) == 0
-    assert capsys.readouterr().out.startswith("Gemini CLI 연결 설정을 다시 맞췄다")
+    out = capsys.readouterr().out
+    assert out.startswith("Gemini CLI를 이 프로젝트에 연결했습니다") and "점검:" not in out   # 점검은 요청할 때만
     assert main([*base, "--quiet", "--require-client"]) == 0
     assert capsys.readouterr().out == ""                               # 바뀐 것이 없으면 아무것도 출력하지 않음
     assert main(base) == 0
     out = capsys.readouterr().out
-    assert "run_gemini.bat을 두 번 클릭하세요" in out and "변경: 없음" in out
+    assert "connect_gemini.bat을 두 번 클릭하세요" in out and "폴더 선택 없음" in out and "변경: 없음" in out
+    assert cli_env["checks"] == []
     monkeypatch.setattr(AC, "gemini_command", lambda which=None: None)
     assert main([*base, "--require-client", "--json"]) == 4
     env = json.loads(capsys.readouterr().out.strip())
@@ -452,6 +486,64 @@ def test_cli_quiet_require_client_and_run_client_guards(tmp_path, monkeypatch, c
 
     assert cli_env["calls"] == [] and not default_settings_path().exists()   # --project만이면 최근 목록을 안 씀
     assert sorted(p.name for p in proj.iterdir()) == [".gemini", "agent", "project.json"]
+
+
+def test_run_flow_checks_server_only_when_settings_change(tmp_path, monkeypatch, capsys, cli_env):
+    """`--check-if-changed`: 처음 연결·모드 변경일 때만 서버 점검(매일 실행은 빠르게), `--check`면 늘. 점검이 실패하면
+    gemini를 열지 않고 INVALID_STATE(5)(설정은 이미 썼으므로 다음 실행은 점검 없이 연다)."""
+    proj = _project(tmp_path / "p")
+    _settings_with_recent(tmp_path, monkeypatch, [proj])
+    checks, calls = cli_env["checks"], cli_env["calls"]
+    assert main(RUN) == 0 and len(checks) == 1                         # 처음 연결
+    assert main(RUN) == 0 and len(checks) == 1                         # 바뀐 것 없음 → 점검 없음
+    capsys.readouterr()
+    assert main([*RUN, "--mode", "assist"]) == 0 and len(checks) == 2  # 모드 변경 → 요약 + 점검
+    out = capsys.readouterr().out
+    assert "연결했습니다" in out and "모드 assist(최고 등급 R1)" in out and "점검: MCP 서버" in out
+    assert main([*RUN, "--check"]) == 0 and len(checks) == 3           # --check면 바뀐 것이 없어도
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 2 and out[0].startswith("Gemini CLI를 엽니다")    # 요약은 설정을 바꿨을 때만
+    assert len(calls) == 4
+
+    def broken(command, args, cwd, **kw):
+        raise MatfitError(ErrorCode.INVALID_STATE, "MCP 서버 점검 실패(시험)")
+
+    monkeypatch.setattr(AC, "check_server", broken)
+    assert main([*RUN, "--mode", "read_only"]) == 5
+    cap = capsys.readouterr()
+    assert len(calls) == 4 and "MCP 서버 점검 실패(시험)" in cap.err and "Gemini CLI를 엽니다" not in cap.out
+    assert AC.recorded_mode(proj) == ("read_only", False)
+    assert main(RUN) == 0 and len(calls) == 5                          # 다음 실행: 바뀐 것 없음 → 점검 없이 연다
+
+
+def test_disconnect_flow_uses_same_recent_project_and_shows_it(tmp_path, monkeypatch, capsys, cli_env):
+    """disconnect_gemini.bat: connect_gemini.bat과 같은 프로젝트(최근 프로젝트, 창 없음)를 해제하고 어느 프로젝트인지
+    보인다. `--pick`은 폴더 선택 창, 최근 프로젝트가 없거나 쓸 수 없으면 창. 최근 목록은 바꾸지 않는다."""
+    proj = _project(tmp_path / "연결된 프로젝트")
+    other = _project(tmp_path / "다른 프로젝트")
+    settings = _settings_with_recent(tmp_path, monkeypatch, [proj, other])
+    assert main(RUN) == 0 and _settings(proj).is_file()
+    assert main([*RUN, "--project", str(other)]) == 0                  # other가 맨 앞 → 다음 해제는 other
+    assert _recent(settings) == [str(other), str(proj)]
+    capsys.readouterr()
+    assert main(UNDO) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Gemini CLI 연결 해제: ") and out[1] == f"  프로젝트: {other}"
+    assert out[2].startswith("  변경: 예") and "disconnect_gemini.bat --pick" in out[-1]
+    assert SERVER_KEY not in _read(other).get("mcpServers", {}) and SERVER_KEY in _read(proj)["mcpServers"]
+    assert cli_env["picks"] == [] and _recent(settings) == [str(other), str(proj)]
+    seen: list = []
+    monkeypatch.setattr(cli_env["fp"], "pick_folder", lambda title, start: seen.append((title, start)) or str(proj))
+    assert main([*UNDO, "--pick"]) == 0                                # --pick = 폴더 선택 창(시작 = 최근 프로젝트)
+    assert seen == [("pkg_matfit 프로젝트 폴더 선택 — Gemini CLI 해제", str(other))]
+    assert f"  프로젝트: {proj}" in capsys.readouterr().out and SERVER_KEY not in _read(proj).get("mcpServers", {})
+    assert _recent(settings) == [str(other), str(proj)]
+    _settings_with_recent(tmp_path, monkeypatch, [tmp_path / "gone"])
+    seen.clear()
+    assert main(UNDO) == 0 and len(seen) == 1                          # 최근 프로젝트가 없으면 창
+    assert "폴더 선택 창을 엽니다" in capsys.readouterr().err
+    monkeypatch.setattr(cli_env["fp"], "pick_folder", lambda title, start: None)
+    assert main(UNDO) == 3                                             # 취소 → 아무것도 안 함
 
 
 def test_connect_writes_only_gemini_settings_and_record_in_project_root(tmp_path):
@@ -466,7 +558,7 @@ def test_connect_writes_only_gemini_settings_and_record_in_project_root(tmp_path
     assert set(out) == {"settings_path", "backup_path", "changed", "removed_server", "restored_builtin", "had_record",
                         "dry_run"}
     assert not list(tmp_path.glob("*.bat"))
-    assert "run_gemini.bat" in d["next"][0] and "--pick" in d["next"][0]
+    assert "connect_gemini.bat" in d["next"][0] and "--pick" in d["next"][0] and "run_gemini" not in str(d["next"])
 
 
 def _record_json(root: Path) -> dict:

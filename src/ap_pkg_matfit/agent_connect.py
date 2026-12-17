@@ -2,7 +2,7 @@
 
 병합 규칙은 `agent/client_config.py`(순수 함수)이고, 여기서는 읽기·백업(`settings.json.bak-YYYYmmdd-HHMMSS`)·원자적
 쓰기(임시 파일 → 교체)·연결 기록(`<project>/agent/connect_gemini.json`)·`--check`(적힌 명령으로 서버를 띄워 MCP
-initialize·tools/list)·Gemini CLI 찾기/열기·같은 창에서 실행(`run_gemini.bat`의 `--run-client`)을 한다. 사용자
+initialize·tools/list)·Gemini CLI 찾기/열기·같은 창에서 실행(`connect_gemini.bat`의 `--run-client`)을 한다. 사용자
 전역 `~/.gemini/settings.json`은 건드리지 않고, 프로젝트 폴더에는 `.gemini/`와 `agent/connect_gemini.json` 밖에 쓰지
 않는다. 프로젝트 확인(ProjectService로 읽힘)·프로젝트 고르기는 호출하는 CLI가 한다.
 """
@@ -31,9 +31,8 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 CHECK_TIMEOUT_S = 90.0
 GEMINI_INSTALL_URL = "https://geminicli.com/docs/get-started/installation"
 GEMINI_INSTALL_CMD = "npm install -g @google/gemini-cli"
-# 저장소 최상위(install.bat 옆) 원클릭 배치(사용자 요청 2026-12-17): 처음 설정·점검 / 매일 쓰는 연결 + 실행 / 해제
+# 저장소 최상위(install.bat 옆) 원클릭 배치(사용자 요청 2026-12-17): 연결 + 실행(최근 프로젝트, 폴더 선택 없음) / 해제
 CONNECT_BAT = "connect_gemini.bat"
-RUN_BAT = "run_gemini.bat"
 DISCONNECT_BAT = "disconnect_gemini.bat"
 
 
@@ -126,8 +125,8 @@ def install_guide_lines() -> list[str]:
 
 
 def next_steps(project: Path, excluded: Sequence[str], has_gemini: bool) -> list[str]:
-    steps = [f"다음부터는 설치 폴더(install.bat 옆)의 {RUN_BAT}을 두 번 클릭하세요: 가장 최근 프로젝트를 연결하고 같은 "
-             f"창에서 Gemini CLI를 엽니다(다른 프로젝트는 {RUN_BAT} --pick)",
+    steps = [f"설치 폴더(install.bat 옆)의 {CONNECT_BAT}을 두 번 클릭하세요: 가장 최근 프로젝트를 연결하고 같은 "
+             f"창에서 Gemini CLI를 엽니다(폴더 선택 없음, 다른 프로젝트는 {CONNECT_BAT} --pick)",
              f"직접 열려면: {_cd(project)} 다음 gemini",
              "처음 실행하면 폴더 신뢰(Trust folder)를 물을 수 있다: 신뢰해야 이 폴더 설정(.gemini/settings.json)과 "
              "MCP 서버가 켜진다(나중에 바꾸려면 Gemini CLI에서 /permissions)",
@@ -323,7 +322,7 @@ def offer_open_gemini(project: Path, *, which: Callable[[str], str | None] = shu
     except (EOFError, KeyboardInterrupt):
         answer = "n"
     if answer not in ("", "y", "yes", "예", "ㅛ"):
-        echo(f"나중에 열려면 설치 폴더의 {RUN_BAT}을 두 번 클릭한다(또는 {_cd(project)} 다음 gemini)")
+        echo(f"나중에 열려면 설치 폴더의 {CONNECT_BAT}을 두 번 클릭한다(또는 {_cd(project)} 다음 gemini)")
         return False
     if sys.platform == "win32":
         subprocess.Popen(["cmd.exe", "/k", "gemini"], cwd=str(project),
@@ -332,5 +331,5 @@ def offer_open_gemini(project: Path, *, which: Callable[[str], str | None] = shu
         echo(f"새 창 열기는 Windows에서만 한다: {_cd(project)} 다음 gemini")
         return False
     echo("Gemini CLI 창을 열었습니다. 처음이면 폴더 신뢰를 묻습니다(신뢰해야 matfit 서버가 켜짐).")
-    echo(f"다음부터는 설치 폴더의 {RUN_BAT}을 두 번 클릭하면 연결을 맞추고 같은 창에서 바로 엽니다.")
+    echo(f"다음부터는 설치 폴더의 {CONNECT_BAT}을 두 번 클릭하면 가장 최근 프로젝트를 연결하고 같은 창에서 바로 엽니다.")
     return True
