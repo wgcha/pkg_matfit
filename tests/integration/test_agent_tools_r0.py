@@ -84,7 +84,7 @@ def test_all_tools_envelope_keys_size_and_determinism(done):
     fx, app, clean, failing, _ = done
     ctx = _ctx(app)
     calls = _calls(clean, failing)
-    assert {n for n, _ in calls} == {s.name for s in REG.specs()} == set(REQUIRED)
+    assert {n for n, _ in calls} == {s.name for s in REG.specs() if s.since == "0.1.0"} == set(REQUIRED)   # A1 도구
     for i, (name, args) in enumerate(calls, start=1):
         env = _ok(ctx, name, args)
         assert set(env) == {"ok", "tool", "data", "session_id", "seq", "toolset_version", "warnings"}
@@ -101,7 +101,7 @@ def test_status_tools_reflect_project_and_runs(done):
     fx, app, clean, failing, model_only = done
     ctx = _ctx(app)
     info = _ok(ctx, "server_info")["data"]
-    assert info["tools"] == len(REG) == 12 and info["mode"] == "read_only" and info["max_tier"] == "R0"
+    assert info["tools"] == len(REG) == 15 and info["mode"] == "read_only" and info["max_tier"] == "R0"
     assert info["project_folder"] == fx.root.name and info["client"] == "pytest"
     ov = _ok(ctx, "project_overview")["data"]
     assert ov["manifest_hash"] == app.project_service.manifest_hash()

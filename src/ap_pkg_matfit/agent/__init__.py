@@ -2,8 +2,10 @@
 
 `spec`(등급·모드·도구 정의·세션), `registry`(봉투·스키마 검사·감사 로그), `schema_rules`(세 모델 공통 스키마
 부분집합), `audit`, `tools/*`(도구 구현), `toolset.build_toolset()`(명시적 등록 목록). 이 패키지는 infrastructure·
-plugins·ui·bootstrap을 import하지 않는다(App은 진입점이 조립해 넘긴다).
+plugins·ui·bootstrap을 import하지 않는다(App은 진입점이 조립해 넘긴다). `mcp_server`(A3)는 공식 SDK `mcp`를
+지연 import하는 stdio 서버, `schema_export`는 MCP·Gemini·OpenAI 형식 변환, `compat`은 하위 호환 스냅샷 비교,
+`client_config`는 MCP 클라이언트(Gemini CLI) 설정 병합 규칙(순수 함수).
 """
 from __future__ import annotations
 
-TOOLSET_VERSION = "0.1.0"
+TOOLSET_VERSION = "0.2.0"     # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환)

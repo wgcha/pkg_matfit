@@ -43,6 +43,7 @@ class ToolSpec:
     handler: Handler                # data(JSON 직렬화 가능) 반환 또는 MatfitError
     hints: Mapping[str, tuple[str, ...]] = MappingProxyType({})   # ErrorCode 값 → 다음에 부를 도구(결정적)
     deprecated_by: str | None = None
+    core: bool = False              # `--toolset core`(자주 쓰는 도구 묶음)에도 낸다(A3 §10)
 
 
 def new_session_id(now_utc: str) -> str:
@@ -67,7 +68,25 @@ class AgentSession:
         return cls(new_session_id(now_utc), Mode(mode), client)
 
 
+RUN_WAIT_MAX_DEFAULT_S = 50.0      # run_wait 대기 상한 기본(서버 설정 run_wait_max_s)
+RUN_WAIT_HARD_MAX_S = 300.0        # 서버 설정으로도 넘을 수 없는 상한
+RUN_WAIT_POLL_S = 1.0              # run_wait 상태 확인 간격
+
+
+@dataclass(frozen=True, slots=True)
+class ServerSettings:
+    """서버(세션) 설정(A3 §10). `run_wait_max_s`는 0~300 s로 자른다(클라이언트 도구 호출 제한이 60 s 안팎인 경우가
+    많아 기본 50 s)."""
+    run_wait_max_s: float = RUN_WAIT_MAX_DEFAULT_S
+    poll_s: float = RUN_WAIT_POLL_S
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "run_wait_max_s", min(max(float(self.run_wait_max_s), 0.0), RUN_WAIT_HARD_MAX_S))
+        object.__setattr__(self, "poll_s", max(float(self.poll_s), 0.001))
+
+
 @dataclass(frozen=True, slots=True)
 class ToolContext:
     app: Any                        # bootstrap.App — agent는 bootstrap을 import하지 않는다(진입점이 조립해 넘긴다)
     session: AgentSession
+    settings: ServerSettings = ServerSettings()

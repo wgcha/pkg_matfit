@@ -1,6 +1,7 @@
 @echo off
 rem AP PKG MatFit one-click installer. Double-click, or run from a terminal.
-rem Creates .venv next to this file and installs the program with its GUI packages.
+rem Creates .venv next to this file and installs the program with its GUI and agent (MCP) packages.
+rem If the agent packages cannot be installed (e.g. not in the wheels folder), the GUI is installed without them.
 rem Needs Python 3.11 or newer (x64). Safe to run again: it repairs or updates the install.
 rem Offline / no internet: put the wheel files in a "wheels" folder next to this file.
 rem Behind a proxy: set PIP_INDEX_URL or HTTPS_PROXY before running.
@@ -11,10 +12,12 @@ setlocal
 cd /d "%~dp0"
 set "NOPAUSE="
 set "NODESKTOP="
-set "EXTRAS=ui"
+set "EXTRAS=ui,agent"
+set "BASEEXTRAS=ui"
 for %%A in (%*) do (
   if /i "%%~A"=="/nopause" set "NOPAUSE=1"
-  if /i "%%~A"=="/dev" set "EXTRAS=ui,dev"
+  if /i "%%~A"=="/dev" set "EXTRAS=ui,agent,dev"
+  if /i "%%~A"=="/dev" set "BASEEXTRAS=ui,dev"
   if /i "%%~A"=="/nodesktop" set "NODESKTOP=-NoDesktop"
 )
 set "PY=%~dp0.venv\Scripts\python.exe"
@@ -41,13 +44,16 @@ goto install
 echo [1/4] .venv already exists. Reusing it.
 
 :install
-echo [2/4] Installing the program and GUI packages ...
+echo [2/4] Installing the program, GUI and agent (MCP) packages ...
 set "PIPARGS="
 if exist "%~dp0wheels\" (
   echo        Using local wheel folder: %~dp0wheels
   set "PIPARGS=--no-index --find-links "%~dp0wheels""
 )
 "%PY%" -m pip install %PIPARGS% -e "%~dp0.[%EXTRAS%]"
+if not errorlevel 1 goto installed
+echo [warn] Installing the agent (MCP) packages failed. Retrying without them ...
+"%PY%" -m pip install %PIPARGS% -e "%~dp0.[%BASEEXTRAS%]"
 if errorlevel 1 (
   echo [error] pip install failed.
   echo         No internet: copy the wheel files into a "wheels" folder next to this file.
@@ -56,7 +62,9 @@ if errorlevel 1 (
   echo             set HTTPS_PROXY=http://proxy:port
   goto fail
 )
+echo [warn] The GUI works, but connect_gemini.bat needs the agent packages: run install.bat again later.
 
+:installed
 echo [3/4] Checking the install ...
 "%PY%" -c "import ap_pkg_matfit, PySide6, matplotlib, numpy; print('       OK - Python', __import__('sys').version.split()[0])"
 if errorlevel 1 (

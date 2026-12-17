@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from ap_pkg_matfit.application.agent_journal import AgentJournal
 from ap_pkg_matfit.application.approval_service import ApprovalService
 from ap_pkg_matfit.application.package_import import PackageImportService, package_mesh_loader
 from ap_pkg_matfit.application.pipeline import RunExecutor
@@ -111,6 +112,7 @@ class App:
     run_reader: RunReader | None = None         # 단계 20: 실행 결과 판독·요약(에이전트 읽기 도구)
     line_appender: LineAppender | None = None   # 단계 20: 추가 전용 한 줄 기록(에이전트 감사 로그)
     clock: Clock | None = None                  # 조립에 쓴 시계(감사 로그 시각, 시험은 FakeClock)
+    agent_journal: AgentJournal | None = None   # 단계 20 A3: 에이전트 작업 일지(agent/journal.jsonl·state.json)
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -236,6 +238,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     studies = VirtualTestService(registry, projects.load, library, catalog, files, HtmlReportRenderer(files),
                                  clock, sleep, links=links, package_mesh=package_mesh_loader(files))
     packages = PackageImportService(files, rig_io, projects)
+    lines = LocalLineAppender(root)
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
                library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
@@ -243,7 +246,13 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                scatter=ScatterService(files, projects), bend_recipes=bend_recipes, recipe_links=links,
                material_cards=material_cards,
                verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile),
-               run_reader=RunReader(files, store), line_appender=LocalLineAppender(root), clock=clock)
+               run_reader=RunReader(files, store), line_appender=lines, clock=clock,
+               agent_journal=AgentJournal(files, lines, clock))
+
+
+def build_user_settings() -> UserSettings:
+    """프로젝트 없이 사용자별 설정(최근 프로젝트 등)만 연다(`matfit agent connect --pick-project`의 기본 폴더)."""
+    return JsonUserSettings(default_settings_path())
 
 
 def build_material_cards(library_root: Path | None = None, clock: Clock | None = None) -> MaterialCardLibrary:
