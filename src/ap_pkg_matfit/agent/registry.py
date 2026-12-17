@@ -2,7 +2,11 @@
 호출마다 감사 로그 한 줄. `call`은 예외를 밖으로 내지 않고 항상 봉투(dict)를 돌려준다.
 
 R1 이상 도구(쓰기)는 핸들러 전에 시작 줄(`phase: "start"`)을 먼저 남기고, 그 기록이 실패하면 실행하지 않고
-`INTERNAL`이다. 끝 줄은 평소 기록에 `phase: "end"`를 더한 것이다(§3: R1 이상은 시작·끝 두 줄). R0 줄은 그대로."""
+`INTERNAL`이다. 끝 줄은 평소 기록에 `phase: "end"`를 더한 것이다(§3: R1 이상은 시작·끝 두 줄). R0 줄은 그대로.
+
+감사 로그 위치는 호출을 시작할 때 정한다(§10.4): 열린 프로젝트가 있으면 `<project>/agent/audit.jsonl`, 없으면 사용자
+설정 폴더 `agent/audit.jsonl`(작업 공간 호스트의 기록기). 열린 프로젝트가 없어 난 오류(`NoOpenProject`)의 hint는
+`project_recent`·`project_open`이다."""
 from __future__ import annotations
 
 import json
@@ -112,6 +116,7 @@ class ToolRegistry:
 
     def _run(self, ctx: ToolContext, name: str, args: object, preset: MatfitError | None) -> dict[str, Any]:
         session = ctx.session
+        sink = ctx.workspace.audit_sink()          # 호출 시작 때 열린 프로젝트(없으면 사용자 설정 폴더)
         session.seq += 1
         seq = session.seq
         t0 = time.perf_counter()
@@ -122,7 +127,7 @@ class ToolRegistry:
 
         def record(phase: str | None, ok: bool | None, code: str | None, duration_ms: int | None) -> dict[str, Any]:
             rec: dict[str, Any] = {
-                "v": AUDIT_VERSION, "time_utc": now_utc(ctx.app), "session_id": session.session_id, "seq": seq,
+                "v": AUDIT_VERSION, "time_utc": now_utc(sink), "session_id": session.session_id, "seq": seq,
                 "client": session.client, "mode": str(session.mode), "tool": name,
                 "tier": None if spec is None else spec.tier.name, "args_sha256": args_sha256(args),
                 "args": truncate_args(args), "ok": ok, "code": code,
@@ -139,7 +144,7 @@ class ToolRegistry:
             if spec is None or spec.tier < Tier.R1:
                 return
             try:
-                write_audit(ctx.app, record("start", None, None, None))
+                write_audit(sink, record("start", None, None, None))
             except Exception as e:  # noqa: BLE001 - 어떤 기록 실패든 쓰기 도구는 멈춘다
                 why = e.message if isinstance(e, MatfitError) else f"{type(e).__name__}: {e}"
                 raise MatfitError(ErrorCode.INTERNAL, f"audit_write_failed: {why}"[:MAX_INTERNAL_MESSAGE]) from e
@@ -160,15 +165,17 @@ class ToolRegistry:
             env["data"] = data
         else:
             code = str(err.code)
+            forced = getattr(err, "hint", None)        # NoOpenProject: 도구와 무관하게 project_recent·project_open
             env["error"] = {
                 "code": code, "message": str(err.message),
                 "issues": [{"path": i.path, "message": i.message, "severity": i.severity} for i in err.issues],
                 "retryable": bool(err.retryable),
-                "hint": list(spec.hints.get(code, ())) if spec is not None else []}
+                "hint": list(forced) if forced is not None else
+                list(spec.hints.get(code, ())) if spec is not None else []}
         end = record("end" if started else None, err is None, None if err is None else str(err.code),
                      int(round((time.perf_counter() - t0) * 1000.0)))
         try:
-            write_audit(ctx.app, end)
+            write_audit(sink, end)
         except Exception as e:  # noqa: BLE001 - R0 호출은 감사 기록 실패에도 결과를 준다(§3)
             why = e.message if isinstance(e, MatfitError) else f"{type(e).__name__}: {e}"
             env["warnings"].append(f"audit_write_failed: {why}"[:MAX_WARNING])

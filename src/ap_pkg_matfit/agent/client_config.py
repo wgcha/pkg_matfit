@@ -1,8 +1,10 @@
-"""MCP 클라이언트 설정 병합 규칙(A3 §10.1, 순수 함수 — 파일 읽기·쓰기는 진입점 `agent_connect`).
+"""MCP 클라이언트 설정 병합 규칙(A3 §10.1·§10.4, 순수 함수 — 파일 읽기·쓰기는 진입점 `agent_connect`).
 
-Gemini CLI 프로젝트 설정(`<project>/.gemini/settings.json`)에 `mcpServers.matfit`만 넣고, 기본으로 Gemini 내장
-셸·파일 쓰기 도구를 `tools.exclude`에 더한다. 무엇을 더했는지는 기록(`agent/connect_gemini.json`)에 남겨 해제 때
-그것만 지운다(사용자가 원래 가진 exclude 항목·다른 서버·다른 키는 그대로).
+Gemini CLI 작업 폴더 설정(`<workspace>/.gemini/settings.json`, workspace = 설치 폴더)에 `mcpServers.matfit`만 넣고,
+기본으로 Gemini 내장 셸·파일 쓰기 도구를 `tools.exclude`에 더한다. 서버는 프로그램 단위라 프로젝트 없이 시작한다
+(args에 `--project` 없음, §10.4). 무엇을 더했는지는 기록(사용자 설정 폴더 `agent/connect_gemini.json`)에 남겨 해제 때
+그것만 지운다(사용자가 원래 가진 exclude 항목·다른 서버·다른 키는 그대로). 예전 프로젝트 단위 연결(§10.1)의 기록은
+`<project>/agent/connect_gemini.json`이었다(같은 상대 경로, 정리 대상).
 """
 from __future__ import annotations
 
@@ -18,19 +20,23 @@ from .spec import Mode
 SERVER_KEY = "matfit"                       # 밑줄 없음: Gemini CLI가 mcp_{서버}_{도구}로 부르고 밑줄로 나눈다
 CLIENTS = ("gemini",)
 GEMINI_SETTINGS_REL = ".gemini/settings.json"
-GEMINI_RECORD_REL = "agent/connect_gemini.json"
+GEMINI_RECORD_REL = "agent/connect_gemini.json"     # 사용자 설정 폴더 기준(§10.4); 예전 연결은 프로젝트 기준(§10.1)
 GEMINI_CLIENT_NAME = "gemini-cli"
 # Gemini CLI 내장 도구 중 셸 실행·파일 쓰기(문서 geminicli.com/docs/reference/tools, 2026-12-16 확인). 읽기 도구는 둔다.
 GEMINI_SHELL_WRITE_TOOLS = ("run_shell_command", "write_file", "replace")
 GEMINI_TIMEOUT_MS = 600_000
 SERVER_DESCRIPTION = "pkg_matfit 재료 피팅 도구"
-RECORD_VERSION = 1
+RECORD_NAME_LISTS = ("excluded_builtin", "created")     # 기록에서 해제에 쓰는 목록(문자열 목록이어야 한다)
 
 
-def server_args(project: str, mode: Mode | str, client_name: str | None = None,
+def server_args(project: str | None, mode: Mode | str, client_name: str | None = None,
                 toolset: str | None = None) -> list[str]:
-    """`python <args>`로 MCP stdio 서버를 띄우는 인자(`-m ap_pkg_matfit.cli mcp …`)."""
-    args = ["-m", "ap_pkg_matfit.cli", "mcp", "--project", str(project), "--mode", str(Mode(mode))]
+    """`python <args>`로 MCP stdio 서버를 띄우는 인자(`-m ap_pkg_matfit.cli mcp …`). `project`가 None이면 프로젝트 없이
+    시작한다(프로그램 단위, §10.4)."""
+    args = ["-m", "ap_pkg_matfit.cli", "mcp"]
+    if project is not None:
+        args += ["--project", str(project)]
+    args += ["--mode", str(Mode(mode))]
     if client_name:
         args += ["--client-name", client_name]
     if toolset and toolset != "full":
@@ -38,10 +44,11 @@ def server_args(project: str, mode: Mode | str, client_name: str | None = None,
     return args
 
 
-def server_entry(python: str, project: str, mode: Mode | str, client_name: str | None = GEMINI_CLIENT_NAME
+def server_entry(python: str, workspace: str, mode: Mode | str, client_name: str | None = GEMINI_CLIENT_NAME
                  ) -> dict[str, Any]:
-    """`mcpServers.matfit` 항목(Gemini CLI 형식: command·args·cwd·timeout·trust·description)."""
-    return {"command": str(python), "args": server_args(project, mode, client_name), "cwd": str(project),
+    """`mcpServers.matfit` 항목(Gemini CLI 형식: command·args·cwd·timeout·trust·description). 서버는 프로젝트 없이
+    시작하고(args에 `--project` 없음) 작업 폴더(`cwd`)는 workspace다(§10.4)."""
+    return {"command": str(python), "args": server_args(None, mode, client_name), "cwd": str(workspace),
             "timeout": GEMINI_TIMEOUT_MS, "trust": False, "description": SERVER_DESCRIPTION}
 
 
@@ -62,6 +69,25 @@ def parse_settings(text: str | None, where: str = GEMINI_SETTINGS_REL) -> dict[s
     if not isinstance(data, dict):
         raise _invalid(where, f"{where}의 최상위가 JSON 객체가 아니다")
     return data
+
+
+def record_problem(record: object) -> str | None:
+    """연결 기록(사용자 설정 폴더 v2 항목·예전 프로젝트 기록) 모양 검사: JSON 객체이고 `excluded_builtin`·`created`가
+    (있으면) 문자열 목록이어야 한다. 아니면 사유 — 호출하는 쪽은 그 기록을 못 읽는 기록으로 본다(해제가 엉뚱한 것을
+    지우거나 형식 오류로 멈추지 않게). 맞으면 None."""
+    if not isinstance(record, Mapping):
+        return "기록이 JSON 객체가 아니다"
+    for key in RECORD_NAME_LISTS:
+        v = record.get(key)
+        if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            return f"기록의 {key}가 문자열 목록이 아니다"
+    return None
+
+
+def _names(record: Mapping[str, Any] | None, key: str) -> tuple[str, ...]:
+    """기록의 이름 목록(문자열 목록이 아니면 빈 것 — 모양 검사는 `record_problem`, 여기서는 멈추지 않게만)."""
+    v = (record or {}).get(key)
+    return tuple(x for x in v if isinstance(x, str)) if isinstance(v, (list, tuple)) else ()
 
 
 def manual_snippet(entry: Mapping[str, Any], exclude: Sequence[str]) -> str:
@@ -97,14 +123,14 @@ def merge_gemini(settings: Mapping[str, Any], entry: Mapping[str, Any], *, allow
     없으면(`--allow-shell`) 그것만 뺀다. 사용자가 원래 넣어 둔 이름은 건드리지 않고 관리 목록에도 넣지 않는다."""
     before = copy.deepcopy(dict(settings))
     out = copy.deepcopy(dict(settings))
-    prev_created = tuple(str(x) for x in (record or {}).get("created", ()) or ())
+    prev_created = _names(record, "created")
     created: list[str] = []
     servers = _obj(out, "mcpServers", "mcpServers")
     if servers is None:
         servers = out["mcpServers"] = {}
         created.append("mcpServers")
     servers[SERVER_KEY] = copy.deepcopy(dict(entry))
-    ours = [str(x) for x in (record or {}).get("excluded_builtin", ()) or ()]
+    ours = list(_names(record, "excluded_builtin"))
     want = () if allow_shell else GEMINI_SHELL_WRITE_TOOLS
     tools = _obj(out, "tools", "tools")
     exclude = None if tools is None else tools.get("exclude")
@@ -144,14 +170,13 @@ def unmerge_gemini(settings: Mapping[str, Any], record: Mapping[str, Any] | None
     지운다. 기록이 없으면 `mcpServers.matfit`만 지운다."""
     out = copy.deepcopy(dict(settings))
     before = copy.deepcopy(out)
-    rec = record or {}
-    created = {str(x) for x in rec.get("created", ()) or ()}
+    created = set(_names(record, "created"))
     servers = out.get("mcpServers")
     if isinstance(servers, dict) and SERVER_KEY in servers:
         del servers[SERVER_KEY]
         if not servers and "mcpServers" in created:
             del out["mcpServers"]
-    ours = {str(x) for x in rec.get("excluded_builtin", ()) or ()}
+    ours = set(_names(record, "excluded_builtin"))
     tools = out.get("tools")
     if ours and isinstance(tools, dict) and isinstance(tools.get("exclude"), list):
         tools["exclude"] = [n for n in tools["exclude"] if n not in ours]

@@ -28,6 +28,16 @@ def _norm(path: str) -> str:
     return os.path.normcase(os.path.normpath(path)).lower()
 
 
+def _recent_of(data: dict) -> tuple[str, ...]:
+    items = data.get(RECENT_KEY, [])
+    return tuple(str(x) for x in items if isinstance(x, str))[:MAX_RECENT] if isinstance(items, list) else ()
+
+
+def _pinned_of(data: dict) -> tuple[str, ...]:
+    items = data.get(PINNED_KEY, [])
+    return tuple(str(x) for x in items if isinstance(x, str)) if isinstance(items, list) else ()
+
+
 class JsonUserSettings:  # UserSettings
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
@@ -57,8 +67,7 @@ class JsonUserSettings:  # UserSettings
 
     # ---- UserSettings
     def recent_projects(self) -> tuple[str, ...]:
-        items = self._read().get(RECENT_KEY, [])
-        return tuple(str(x) for x in items if isinstance(x, str))[:MAX_RECENT] if isinstance(items, list) else ()
+        return _recent_of(self._read())
 
     def add_recent_project(self, path: str) -> tuple[str, ...]:
         data = self._read()
@@ -69,8 +78,7 @@ class JsonUserSettings:  # UserSettings
         return tuple(data[RECENT_KEY])
 
     def pinned_projects(self) -> tuple[str, ...]:
-        items = self._read().get(PINNED_KEY, [])
-        return tuple(str(x) for x in items if isinstance(x, str)) if isinstance(items, list) else ()
+        return _pinned_of(self._read())
 
     def set_project_pinned(self, path: str, pinned: bool) -> tuple[str, ...]:
         """고정(맨 뒤에 추가, 이미 있으면 그대로) 또는 고정 해제. 갱신된 고정 목록을 돌려준다."""
@@ -118,3 +126,43 @@ class JsonUserSettings:  # UserSettings
         data = self._read()
         data[key] = value
         self._write(data)
+
+
+class ReadOnlyUserSettings:
+    """최근·고정 프로젝트 목록을 읽기만 하는 사용자 설정(에이전트 프로그램 호스트·`matfit agent connect`, 단계 20
+    §10.5). 파일을 못 읽으면(JSON 아님·객체 아님·UTF-8 아님·OS 오류) 빈 목록으로 보고 `problem()`에 사유를 남긴다.
+    GUI용 `JsonUserSettings._read`와 달리 깨진 파일을 `.bad`로 바꾸지 않고 아무것도 쓰지 않는다(GUI가 다음에 열 때 그
+    규칙대로 복구한다)."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = Path(path)
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def _load(self) -> tuple[dict, str | None]:
+        p = self._path
+        try:
+            if not p.is_file():
+                return {}, None
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:  # JSONDecodeError·UnicodeDecodeError는 ValueError 하위
+            return {}, f"{type(e).__name__}: {e}"
+        if not isinstance(data, dict):
+            return {}, "최상위가 JSON 객체가 아니다"
+        return data, None
+
+    def recent_projects(self) -> tuple[str, ...]:
+        return _recent_of(self._load()[0])
+
+    def pinned_projects(self) -> tuple[str, ...]:
+        return _pinned_of(self._load()[0])
+
+    def problem(self) -> str | None:
+        """지금 파일을 못 읽으면 사유(경로 포함), 읽히거나 파일이 없으면 None."""
+        why = self._load()[1]
+        if why is None:
+            return None
+        return (f"사용자 설정 파일을 읽지 못해 최근 프로젝트 목록을 빈 것으로 보았다(파일은 그대로 둠): "
+                f"{self._path} — {why}"[:400])

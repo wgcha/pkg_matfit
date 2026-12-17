@@ -24,7 +24,8 @@ REG = build_toolset()
 FAIL_AT = "static_fit.c0002"        # 굽힘 Stage 두 번째 후보의 잡(케이스 2개)에 수치 오류 주입
 
 REQUIRED = {
-    "server_info": {"toolset_version", "mode", "max_tier", "tools", "project_folder", "session_id", "client"},
+    "server_info": {"toolset_version", "mode", "max_tier", "tools", "project_folder", "project_root", "session_id",
+                    "client"},
     "project_overview": {"project_id", "name", "unit_system", "manifest_hash", "packages", "cases", "cases_more",
                          "tests", "combos", "runs_recent"},
     "registry_list": {"ids"},
@@ -101,8 +102,9 @@ def test_status_tools_reflect_project_and_runs(done):
     fx, app, clean, failing, model_only = done
     ctx = _ctx(app)
     info = _ok(ctx, "server_info")["data"]
-    assert info["tools"] == len(REG) == 15 and info["mode"] == "read_only" and info["max_tier"] == "R0"
+    assert info["tools"] == len(REG) == 17 and info["mode"] == "read_only" and info["max_tier"] == "R0"
     assert info["project_folder"] == fx.root.name and info["client"] == "pytest"
+    assert info["project_root"] == str(fx.root)                               # §10.4: 열린 프로젝트 절대 경로
     ov = _ok(ctx, "project_overview")["data"]
     assert ov["manifest_hash"] == app.project_service.manifest_hash()
     assert [c["id"] for c in ov["cases"]] == [c.case_id for c in app.project_service.load().cases]
