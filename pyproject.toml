@@ -16,6 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 ui = ["PySide6-Essentials>=6.6", "matplotlib>=3.8"]
+# 단계 20 A3: MCP stdio 서버(`matfit mcp`)·Gemini CLI 연결 점검(`matfit agent connect --check`). 공식 SDK 2.x
+agent = ["mcp>=2.3,<3"]
 dev = ["pytest>=8"]
 build = ["pyinstaller>=6"]
 

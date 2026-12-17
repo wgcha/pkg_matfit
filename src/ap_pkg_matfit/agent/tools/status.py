@@ -37,7 +37,7 @@ def server_info_spec(tool_count: Callable[[], int]) -> ToolSpec:
                 "session_id": s.session_id, "client": s.client}
 
     return ToolSpec(
-        name="server_info", title="서버·세션 정보", tier=Tier.R0, since=SINCE, handler=handler,
+        name="server_info", title="서버·세션 정보", tier=Tier.R0, since=SINCE, handler=handler, core=True,
         input_schema=object_schema(),
         description=(
             "단계: 시작. 세션을 시작할 때 가장 먼저 부른다. 도구 묶음 버전(toolset_version), 현재 모드(mode: "
@@ -107,7 +107,7 @@ def _project_overview(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 PROJECT_OVERVIEW = ToolSpec(
-    name="project_overview", title="프로젝트 개요", tier=Tier.R0, since=SINCE, handler=_project_overview,
+    name="project_overview", title="프로젝트 개요", tier=Tier.R0, since=SINCE, handler=_project_overview, core=True,
     input_schema=object_schema(), hints=_hints(NOT_FOUND=("server_info",)),
     description=(
         "단계: 1~4(설정 현황). 프로젝트 ID·이름·단위계(ton-mm-s-N-MPa 고정), manifest_hash(project.json 정규 "
@@ -170,7 +170,7 @@ def _run_list(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 RUN_LIST = ToolSpec(
-    name="run_list", title="실행 목록", tier=Tier.R0, since=SINCE, handler=_run_list,
+    name="run_list", title="실행 목록", tier=Tier.R0, since=SINCE, handler=_run_list, core=True,
     input_schema=object_schema({"limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10,
                                           "description": "최대 개수(1~50, 기본 10)"}}),
     description=(
@@ -185,7 +185,7 @@ def _run_status(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 RUN_STATUS = ToolSpec(
-    name="run_status", title="실행 상태", tier=Tier.R0, since=SINCE, handler=_run_status,
+    name="run_status", title="실행 상태", tier=Tier.R0, since=SINCE, handler=_run_status, core=True,
     input_schema=object_schema({"run_id": id_prop("실행 ID(run-…)")}, ["run_id"]),
     hints=_hints(NOT_FOUND=("run_list",)),
     description=(
@@ -201,7 +201,7 @@ def _run_events_digest(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 RUN_EVENTS_DIGEST = ToolSpec(
-    name="run_events_digest", title="실행 이벤트 요약", tier=Tier.R0, since=SINCE, handler=_run_events_digest,
+    name="run_events_digest", title="실행 이벤트 요약", tier=Tier.R0, since=SINCE, handler=_run_events_digest, core=True,
     input_schema=object_schema({"run_id": id_prop("실행 ID(run-…)"),
                                 "after_seq": {"type": "integer", "minimum": 0, "default": 0,
                                               "description": "이 번호 뒤 이벤트만(이전 호출의 last_seq를 넣으면 새 것만)"}},
