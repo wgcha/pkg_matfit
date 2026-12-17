@@ -23,8 +23,14 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
 from .recipe_combos import (
-    COMBO_SEP, ComboResult, ComboStatus, case_combo, combo_id, condition_method, specimen_package,
+    COMBO_SEP, ComboResult, ComboStatus, case_combo, combo_id, condition_method, specimen_package, split_combo,
+    sync_targets,
 )
+
+ASSIGN_LINKED = "조합 {rid}에 연결했습니다."
+ASSIGN_REDO = "조합 {rid} 재확정 필요 — [시험 레시피 확정]"
+ASSIGN_TODO = "조합 {rid} 미확정 — [시험 레시피 확정]"
+ASSIGN_KEPT = "조합 {rid} 확정본과 케이스 조건이 달라 연결하지 않았습니다"
 
 _log = logging.getLogger(__name__)
 
@@ -159,31 +165,6 @@ class RecipeLink:
         """S9 설계안별 패키지: 같은 조건으로 그 패키지 스냅샷을 (파생·)확정해 연결한 케이스와 스냅샷."""
         raise NotImplementedError(f"{self.kind}: 설계안별 패키지 파생 없음")
 
-    # -------------------------------------------------------------- 3번 새 케이스
-
-    def new_case_orientation(self, env: LinkEnv) -> str | None:
-        """새 케이스 기본 방향. None = 화면 기본(front)."""
-        return None
-
-    def autolink_new_case(self, env: LinkEnv, projects: Any, case_id: str) -> str:
-        """새 케이스를 바로 연결할 수 있으면 연결한다. 화면 안내에 덧붙일 글(없으면 "")."""
-        return ""
-
-    # -------------------------------------------------------------- 2단계 확정 목록(두 시험 같은 표)
-
-    def snapshot_file(self, recipe_id: str, recipe_hash: str) -> str | None:
-        """확정 스냅샷의 표지 파일(프로젝트 상대 경로). 확정 목록의 '확정 시각' = 이 파일의 수정 시각. None = 모름."""
-        return None
-
-    def summary(self, files: "ProjectFiles", recipe_id: str, recipe_hash: str, service: object | None = None) -> str:
-        """확정 목록 '조건' 칸 한 줄(예: 굽힘 "2개(전면·후면)", 시험기 "압축 · 후면"). 기본은 확정 서비스가 돌려준
-        스냅샷의 조건 수("N개"), 모르면 "-". 어댑터는 표시용이라 표지 파일만 가볍게 읽는다."""
-        try:
-            n = len(service.confirmed(recipe_id, recipe_hash).conditions)  # type: ignore[union-attr]
-        except Exception:  # noqa: BLE001 - 표시는 보조
-            return "-"
-        return f"{n}개"
-
 
 class RecipeLinkCatalog:
     """연결 종류 → 어댑터. 같은 어댑터 재등록은 무시, 같은 종류에 다른 어댑터는 REGISTRY_CONFLICT.
@@ -274,15 +255,6 @@ def side_name(side: str | None) -> str:
     return SIDE_NAMES.get(str(side), str(side))
 
 
-@dataclass(frozen=True, slots=True)
-class LinkTarget:
-    """이번 확정으로 연결될 케이스 후보 하나(2단계 확정 목록 탭의 체크 목록 한 줄)."""
-    case_id: str
-    current: str | None         # 지금 연결 'id@hash8'(없으면 None)
-    default: bool               # 기본 체크(공통 규칙)
-    note: str                   # 상태 글(화면 표시)
-
-
 def plan_package_message(case_id: str, recipe_id: str, recipe_package: str, plan_package: str) -> str:
     """계획 패키지(project_inputs.package)와 시험 레시피 확정 패키지의 ID가 다를 때 컴파일 오류 글(이슈 76).
     형상이 바뀐 것이 아니라 다른 PKG를 가리키므로 '재확정'이 아니라 계획 패키지를 바꾸라고 안내한다."""
@@ -325,59 +297,6 @@ def plan_package(env: LinkEnv, case_ids: Iterable[str]) -> PlanPackage:
     if only is not None and env.project.package(only) is None:
         only = None                     # 확정 뒤 PKG를 지웠다: 맞출 곳이 없다(컴파일 검사가 알린다)
     return PlanPackage(only, MappingProxyType({k: tuple(v) for k, v in by.items()}))
-
-
-def link_targets(link: RecipeLink, cases: Iterable[CaseSpec], recipe_id: str,
-                 candidates: Iterable[str]) -> tuple[LinkTarget, ...]:
-    """이번 확정으로 연결될 케이스(모든 시험 같은 규칙). 후보 = 이 레시피가 적용되는 이 시험의 케이스(굽힘: 레시피에
-    넣을 조건 케이스, 시험기(CHIT): 같은 방향 케이스 — 패널이 정해 넘긴다). 기본 체크 = 후보 중 미연결이거나 같은
-    레시피 ID의 확정본(새 확정 전이라 모두 예전 확정본)에 연결된 케이스. 다른 레시피에 연결된 케이스는 체크하지 않고
-    보이기만 한다(사용자가 체크하면 옮긴다). 확정하면 체크한 케이스만 연결한다. 매니페스트 순서."""
-    want = set(candidates)
-    out: list[LinkTarget] = []
-    for c in cases:
-        if c.case_id not in want or not link.handles(c):
-            continue
-        pair = link.linked(c)
-        if pair is None:
-            out.append(LinkTarget(c.case_id, None, True, "미연결"))
-            continue
-        cur = f"{pair[0]}@{pair[1][:8]}"
-        if pair[0] == recipe_id:
-            out.append(LinkTarget(c.case_id, cur, True, f"{cur} → 새 확정본"))
-        else:
-            out.append(LinkTarget(c.case_id, cur, False, f"다른 레시피 {cur}에 연결됨(체크하면 옮김)"))
-    return tuple(out)
-
-
-@dataclass(frozen=True, slots=True)
-class ConfirmedRow:
-    """2단계 확정 목록 표 한 행(두 시험 같은 열: 시험 레시피 / 해시 / 확정 시각 / 조건 / 연결 케이스)."""
-    recipe_id: str
-    recipe_hash: str
-    latest: bool                    # 그 레시피의 최신 확정본
-    snapshot_file: str | None       # 확정 시각을 읽을 표지 파일(프로젝트 상대)
-    summary: str                    # 조건 한 줄(`RecipeLink.summary`)
-    cases: tuple[str, ...]          # 이 확정본에 연결된 케이스
-
-
-def confirmed_rows(link: RecipeLink, files: "ProjectFiles | None", service: object | None,
-                   cases: Iterable[CaseSpec]) -> tuple[ConfirmedRow, ...]:
-    """확정 서비스 `list()`의 확정본(레시피마다 최신부터) → 확정 목록 행. 조건 글은 어댑터(`summary`)가 정한다."""
-    if service is None:
-        return ()
-    cases = tuple(cases)
-    out: list[ConfirmedRow] = []
-    for s in service.list():  # type: ignore[attr-defined]
-        for h in reversed(tuple(s.confirmed)):
-            try:
-                text = link.summary(files, s.recipe_id, h, service)  # type: ignore[arg-type]
-            except Exception:  # noqa: BLE001 - 표시는 보조
-                text = "-"
-            used = tuple(c.case_id for c in cases if link.handles(c) and link.fields(c) == (s.recipe_id, h))
-            out.append(ConfirmedRow(s.recipe_id, h, h == s.latest_hash, link.snapshot_file(s.recipe_id, h), text,
-                                    used))
-    return tuple(out)
 
 
 def case_card_context(base: "CardContext", case: CaseSpec, snapshots: Mapping[str, Any]) -> "CardContext":
@@ -447,28 +366,43 @@ class RecipeLinkService:
         link = link_for(case)
         return link.status(case, stale) if link is not None else "-"
 
-    def new_case_orientation(self, test_id: str) -> str:
-        link = link_for(test_id)
-        side = link.new_case_orientation(self.env()) if link is not None else None
-        return side or "front"
-
     def autolink_new_case(self, case_id: str) -> str:
+        """새 케이스 자동 연결: 조건(condition_id)이 있으면 그 조합이 확정일 때 확정본에 연결하고(B3, 단계 18 E), 아니면
+        "조합 m--p 미확정 — [시험 레시피 확정]" 안내. 조건이 없거나 조합 API가 없는 연결이면 아무것도 하지 않는다.
+        화면 안내에 덧붙일 글(앞 공백, 없으면 "")."""
         env = self.env()
         case = env.project.case(case_id)
         link = link_for(case) if case is not None else None
-        return link.autolink_new_case(env, self._projects, case_id) if link is not None else ""
+        if link is None or case is None or not case.condition_id:
+            return ""
+        if not callable(getattr(self.service(link.kind), "combo_status", None)):
+            return ""
+        msg = self._link_condition_case(link, env.project, case)
+        return f" {msg}" if msg else ""
+
+    def _link_condition_case(self, link: RecipeLink, project: Any, case: CaseSpec) -> str:
+        """조건 케이스의 조합이 확정이면 확정본을 읽어 `autolink_combo`로 연결하고 안내 글을, 아니면 재확정·미확정 안내."""
+        rid = case_combo(project, case)
+        p = specimen_package(project, case)
+        svc = self.service(link.kind)
+        if rid is None or p is None or svc is None:
+            return ""
+        try:
+            st = svc.combo_status(condition_method(case.condition_id or ""), p)  # type: ignore[attr-defined]
+        except MatfitError:
+            return ASSIGN_TODO.format(rid=rid)
+        if st.state == "확정" and st.recipe_hash:
+            snap = svc.confirmed(rid, st.recipe_hash)  # type: ignore[attr-defined]
+            linked = svc.autolink_combo(snap)  # type: ignore[attr-defined]
+            now = self._projects.load().case(case.case_id)
+            if case.case_id in linked or (now is not None and link.linked(now) == (rid, st.recipe_hash)):
+                return ASSIGN_LINKED.format(rid=rid)
+            return ASSIGN_KEPT.format(rid=rid)
+        return (ASSIGN_REDO if st.state == "재확정 필요" else ASSIGN_TODO).format(rid=rid)
 
     def plan_package(self, case_ids: Iterable[str]) -> PlanPackage:
         """4번 계획 PKG: 케이스에 연결된 확정 시험 레시피의 PKG(`plan_package`)."""
         return plan_package(self.env(), case_ids)
-
-    def confirmed_rows(self, kind: str) -> tuple[ConfirmedRow, ...]:
-        """2단계 확정 목록 표(그 연결 종류의 확정 서비스가 없으면 빈 표)."""
-        return confirmed_rows(RECIPE_LINKS.require(kind), self._files, self.service(kind), self._projects.load().cases)
-
-    def link_targets(self, kind: str, recipe_id: str, candidates: Iterable[str]) -> tuple[LinkTarget, ...]:
-        """이번 확정으로 연결될 케이스 후보와 기본 체크(공통 규칙 `link_targets`)."""
-        return link_targets(RECIPE_LINKS.require(kind), self._projects.load().cases, recipe_id, candidates)
 
     # -------------------------------------------------------------- 시험 레시피(방법) × PKG 조합(단계 18 D1)
 
@@ -515,27 +449,88 @@ class RecipeLinkService:
         return tuple(self._combo_source(kind).set_applies_to(method_id, package_ids))
 
     def confirm_combos(self, kind: str, method_id: str, package_ids: Sequence[str]) -> tuple[ComboResult, ...]:
-        """PKG마다 confirm_combo → sync_cases → autolink_combo. 하나가 실패해도 나머지는 계속한다(실패 = error)."""
+        """PKG마다 confirm_combo → sync_cases → autolink_combo. 하나가 실패해도 나머지는 계속한다(실패 = error).
+        = `link_combos(kind, confirm_snapshots(kind, m, pkgs))`(화면은 앞은 배경 작업, 뒤는 UI 스레드에서 부른다)."""
+        return self.link_combos(kind, self.confirm_snapshots(kind, method_id, package_ids))
+
+    def confirm_snapshots(self, kind: str, method_id: str, package_ids: Sequence[str]) -> tuple[ComboResult, ...]:
+        """조합 확정 1단계: PKG마다 confirm_combo만(스냅샷 쓰기, project.json은 쓰지 않음 — 배경 작업 스레드용).
+        결과 linked는 비어 있다. 하나가 실패해도 나머지는 계속한다(실패 = error, snapshot None)."""
         svc = self._combo_source(kind)
         out: list[ComboResult] = []
         for p in dict.fromkeys(package_ids):
             rid = f"{method_id}{COMBO_SEP}{p}"
-            snap = None
             try:
                 rid = combo_id(method_id, p)
                 snap = svc.confirm_combo(method_id, p)
-                svc.sync_cases(method_id, p)
-                linked = tuple(svc.autolink_combo(snap))
-            except MatfitError as e:
-                out.append(ComboResult(rid, snap, Issue(e.code, f"combos.{rid}", e.message), ()))
-                continue
             except Exception as e:  # noqa: BLE001 - 한 조합의 예외가 다른 조합으로 번지지 않게
-                _log.exception("조합 %s 확정 중 예기치 않은 오류", rid)     # 추적 정보는 로그에 남긴다
-                why = Issue(ErrorCode.INTERNAL, f"combos.{rid}", f"{type(e).__name__}: {e}")
-                out.append(ComboResult(rid, snap, why, ()))
+                out.append(ComboResult(rid, None, self._combo_error(rid, e), ()))
                 continue
-            out.append(ComboResult(rid, snap, None, linked))
+            out.append(ComboResult(rid, snap, None, ()))
         return tuple(out)
+
+    def link_combos(self, kind: str, results: Sequence[ComboResult]) -> tuple[ComboResult, ...]:
+        """조합 확정 2단계: 성공한 1단계 결과마다 sync_cases → autolink_combo(케이스 조건 사본·연결 = project.json 쓰기,
+        화면은 UI 스레드에서 부른다). 실패한 결과는 그대로, 이 단계에서 실패하면 그 결과에 error(snapshot은 남김)."""
+        svc = self._combo_source(kind)
+        out: list[ComboResult] = []
+        for r in results:
+            if r.error is not None or r.snapshot is None:
+                out.append(r)
+                continue
+            method_id, package_id = split_combo(r.combo_id) or ("", "")
+            try:
+                svc.sync_cases(method_id, package_id)
+                linked = tuple(svc.autolink_combo(r.snapshot))
+            except Exception as e:  # noqa: BLE001
+                out.append(ComboResult(r.combo_id, r.snapshot, self._combo_error(r.combo_id, e), ()))
+                continue
+            out.append(ComboResult(r.combo_id, r.snapshot, None, linked))
+        return tuple(out)
+
+    def unlinked_cases(self, statuses: Iterable[ComboStatus]) -> dict[str, tuple[str, ...]]:
+        """확정 조합인데 그 확정본에 아직 연결되지 않은 조건 케이스(조합 ID → 케이스 ID, 매니페스트 순서). 확정 2단계
+        (`link_combos`)가 돌기 전에 앱이 닫혔거나 그 단계가 실패하면 남는다(스냅샷은 있고 케이스는 미연결·옛 해시).
+        대상은 확정 2단계와 같다(`sync_targets`: 미연결이거나 같은 조합에 연결된 케이스). 쓰기 없음."""
+        done = [s for s in statuses if s.state == "확정" and s.recipe_hash and s.package_id]
+        if not done:
+            return {}
+        project = self._projects.load()
+        out: dict[str, tuple[str, ...]] = {}
+        for s in done:
+            link = RECIPE_LINKS.get(s.kind)
+            if link is None:
+                continue
+            ids = tuple(c.case_id for c in sync_targets(link, project, s.method_id, s.package_id)
+                        if link.linked(c) != (s.combo_id, s.recipe_hash))
+            if ids:
+                out[s.combo_id] = ids
+        return out
+
+    def relink_combos(self, kind: str, combo_ids: Iterable[str]) -> tuple[ComboResult, ...]:
+        """이미 확정인 조합의 확정본을 다시 읽어 확정 2단계(`link_combos`)만 한다 — 스냅샷은 쓰지 않는다(UI 스레드용,
+        `unlinked_cases`를 잇는다). 확정이 아니게 된 조합은 오류 결과(INVALID_STATE)."""
+        svc = self._combo_source(kind)
+        out: list[ComboResult] = []
+        for rid in dict.fromkeys(combo_ids):
+            try:
+                parts = split_combo(rid)
+                if parts is None:
+                    raise MatfitError(ErrorCode.INVALID_INPUT, f"조합 ID가 아니다: {rid}")
+                st = svc.combo_status(*parts)
+                if st.state != "확정" or not st.recipe_hash:
+                    raise MatfitError(ErrorCode.INVALID_STATE, f"조합 {rid}은(는) {st.state} — [시험 레시피 확정]으로 확정하세요")
+                out.append(ComboResult(rid, svc.confirmed(rid, st.recipe_hash), None, ()))
+            except Exception as e:  # noqa: BLE001 - 한 조합의 예외가 다른 조합으로 번지지 않게
+                out.append(ComboResult(rid, None, self._combo_error(rid, e), ()))
+        return self.link_combos(kind, out)
+
+    @staticmethod
+    def _combo_error(rid: str, e: Exception) -> Issue:
+        if isinstance(e, MatfitError):
+            return Issue(e.code, f"combos.{rid}", e.message)
+        _log.exception("조합 %s 확정 중 예기치 않은 오류", rid)     # 추적 정보는 로그에 남긴다
+        return Issue(ErrorCode.INTERNAL, f"combos.{rid}", f"{type(e).__name__}: {e}")
 
     def case_combo(self, case: CaseSpec) -> str | None:
         """케이스의 조합 = combo_id(조건의 방법, 케이스 시편 PKG). 조건이 없거나 정할 수 없으면 None."""
@@ -565,14 +560,55 @@ class RecipeLinkService:
             return f"미확정 {rid}"
         return link.status(case, stale)
 
+    def save_method(self, kind: str, method: Any) -> tuple[str, ...]:
+        """방법 저장 + 적용 PKG마다 조건 사본 쓰기(B1, 단계 18 E: 화면의 방법 저장은 이것만 부른다). 반환 = 갱신한 케이스."""
+        svc = self._combo_source(kind)
+        svc.save_method(method)
+        mid = method.method_id
+        out: list[str] = []
+        for p in svc.applies_to(mid):
+            out += [cid for cid in svc.sync_cases(mid, p) if cid not in out]
+        return tuple(out)
+
+    def assign_case(self, case_id: str, condition_id: str, package_id: str) -> str:
+        """케이스를 방법 조건 × PKG에 맞춘다(B2, 단계 18 E): 시편 = 그 PKG의 시편(`specimen_for`), 조건 사본(굽힘 조건 칸,
+        CHIT 방향)과 condition_id를 쓰고, 조합이 바뀌었으면 연결을 푼 뒤 저장한다. 그 조합이 확정이면 확정본에 연결한다.
+        PKG가 그 방법의 적용 PKG가 아니면 INVALID_INPUT. 반환 = 안내 한 줄(연결함 / 재확정 필요 / 미확정)."""
+        project = self._projects.load()
+        case = project.case(case_id)
+        if case is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        link = link_for(case)
+        if link is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case_id}: 시험 레시피 연결이 없는 시험이다")
+        svc = self._combo_source(link.kind)
+        m = condition_method(condition_id)
+        if package_id not in svc.applies_to(m):
+            msg = f"PKG {package_id}는 시험 레시피 {m}의 적용 PKG가 아니다 — 적용 PKG 탭에서 먼저 켜세요"
+            raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "package_id", msg),))
+        rid = combo_id(m, package_id)
+        spec = self._projects.specimen_for(package_id)
+        base = dataclasses.replace(case, specimen_id=spec)
+        apply = getattr(svc, "apply_condition", None)
+        if callable(apply):
+            new = apply(condition_id, base)
+        else:                       # CHIT: 조건 사본 = 방향(방법 side)
+            fresh = svc.case_for_condition(condition_id, case_id, spec)
+            new = dataclasses.replace(base, orientation=fresh.orientation, condition_id=fresh.condition_id)
+        pair = link.linked(case)
+        if (pair is not None and pair[0] != rid) or (pair is None and any(link.fields(case))):
+            new = link.with_link(new, None, None)       # 다른 조합·레시피에 연결돼 있었다: 연결을 푼다
+        if new != case:
+            self._projects.update_case(new)
+        return self._link_condition_case(link, self._projects.load(), new)
+
     def case_for_condition(self, kind: str, condition_id: str, case_id: str, specimen_id: str) -> CaseSpec:
         """방법 조건의 새 케이스(저장 안 함, 미연결): 굽힘 = 조건 사본 칸, CHIT = 방법 방향. 하중 = 시험 종류 기본."""
         svc = self._combo_source(kind)
         return svc.case_for_condition(condition_id, case_id, specimen_id)  # type: ignore[no-any-return]
 
 
-__all__ = ["RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
-           "ComboStatus", "ComboResult",
-           "ConfirmedRow", "LinkTarget", "PlanPackage", "SIDE_NAMES", "confirmed_rows", "link_kind", "link_for",
-           "link_of_kind", "link_targets", "plan_package", "plan_package_message", "side_name",
-           "builds_model", "case_card_context", "shared_card_context"]
+__all__ = ["ASSIGN_LINKED", "ASSIGN_REDO", "ASSIGN_TODO", "ASSIGN_KEPT", "RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
+           "ComboStatus", "ComboResult", "PlanPackage", "SIDE_NAMES", "link_kind", "link_for", "link_of_kind",
+           "plan_package", "plan_package_message", "side_name", "builds_model", "case_card_context",
+           "shared_card_context"]

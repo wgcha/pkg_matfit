@@ -103,6 +103,7 @@ VerifyPlan(mode: Literal["verify"], study_hash, profile: ExecutionProfile, mater
 
 ### 3.2 예전 연결(조건 없는 케이스)
 연결 스냅샷의 PKG(`link.package_of`)가 P와 같으면 케이스를 그대로(재연결 없이) 칸 컴파일에 넘긴다. 다르면 제외(code `legacy_package`, "조건 없는 예전 연결: 확정 PKG <A>에서만").
+- **D3 뒤 이 경로 없음**(stage18d3 §5.1): 조건 없는 케이스는 조합 확정본에 연결돼 있으면 그 방법의 조합 `<m>--<P>`로 보고(§3.1 3행), 아니면 제외(code `no_condition`). `LEGACY_STATE`·`legacy_package`는 지웠다.
 
 ### 3.3 칸 컴파일 = 최적화 컴파일러 재사용(고정 파라미터 모델 1회)
 `VerifyCompiler(registry, project, catalog, files, links, cards: CardSource)`.compile(study, profile) -> VerifyPlan, `.warnings`.
@@ -357,7 +358,7 @@ dataset_id: str|None = None, note: str = "", curve_file: str|None = None, curve_
 ## 10. § 보완(V1 구현에서 정한 것 — 코드 기준)
 - 독립성: `pipeline.py`는 verify 모듈 중 `verify_run`만 import한다(`VerifyPlan`은 `verify_run`이 다시 내보낸다). `run_service.py`·`_snapshot.py`는 `verify_plan`을 import한다(계획 판독).
 - 미리보기:
-  - 예전 연결 칸(§3.2)의 `combo_state`는 "예전 연결"이다.
+  - 예전 연결 칸(§3.2)의 `combo_state`는 "예전 연결"이다(D3 뒤 이 칸 없음).
   - 실행 칸의 note(합성 데이터·장비 QC 실패)는 `PreviewCell.warnings` 끝에 붙는다.
   - 구조 오류가 있으면 cells뿐 아니라 variants·cases도 빈 값이다.
 - `check`는 메쉬(`catalog.mesh(study.mesh_id)`)·프로필의 솔버 등록도 본다. 알 수 없는 PKG·케이스·재료 모델·메쉬·프로필은 NOT_FOUND Issue, 그 밖은 INVALID_INPUT Issue다.

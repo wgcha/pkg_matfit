@@ -263,6 +263,22 @@ class SqliteRunStore:  # RunStore
             con.execute("UPDATE runs SET cancel_requested=1, updated_utc=? WHERE run_id=?", (now, run_id))
             return status
 
+    def cancel_for_migration(self, run_id: str, detail: str) -> bool:
+        """v1 변환 사본에서만 쓴다(단계 18 D3 §2.3): 종료 상태가 아닌 실행(queued·interrupted·awaiting_lock·running·
+        waiting_license, 리스와 무관)을 CANCELLED로 바꾸고 RUN_CANCELLED 이벤트(detail)를 남긴다. `request_cancel`은
+        RUNNING을 끝내지 못해(소유 작업자가 끝낸다) 따로 둔다. 바꿨으면 True, 이미 끝난 실행이면 False."""
+        now = self._now()
+        with self._tx() as con:
+            row = self._row(con, run_id)
+            if RunStatus(row["status"]) in TERMINAL:
+                return False
+            con.execute("UPDATE runs SET status=?, cancel_requested=1, error_code=?, owner=NULL, "
+                        "lease_expires_utc=NULL, updated_utc=? WHERE run_id=?",
+                        (RunStatus.CANCELLED.value, str(ErrorCode.CANCELLED), now, run_id))
+            self._add_events(con, run_id, now, (NewEvent(None, None, "cancelled", 0, None,
+                                                         MessageCode.RUN_CANCELLED, detail),))
+            return True
+
     def requeue(self, run_id: str) -> None:
         now = self._now()
         with self._tx() as con:

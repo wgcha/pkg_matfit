@@ -49,19 +49,23 @@ def _stage_tests(win) -> list[str]:  # noqa: ANN001
 def test_screens_show_same_lists_as_before(make_window):
     win = make_window()
     model = win.pages["model"]
-    # 새 케이스 시험 = 탭의 시험(예전 시험 제외): 3점굽힘 탭 [하중 추가] 콤보 = 3점·4점, 소형충격 = CHIT(콤보 숨김)
-    assert [d for _t, d in _items(model.bend.jig_editor.loads.new_test)] == ["bending.3point@1", "bending.4point@1"]
+    # 새 케이스 시험 = 탭의 시험(예전 시험 제외): 3점굽힘 탭은 시험 레시피(방법)의 시험 콤보 = 3점·4점(케이스는 조건으로
+    # 만든다), 소형충격 = CHIT(콤보 숨김)
+    assert [d for _t, d in _items(model.bend.method_editor.test_combo)] == ["bending.3point@1", "bending.4point@1"]
+    assert [d for _t, d in _items(model.bend.loads.new_test)] == ["bending.3point@1", "bending.4point@1"]
     assert [d for _t, d in _items(model.chit.loads.new_test)] == ["impact.chit@1"]
     assert _stage_tests(win) == list(OLD_TESTS)
     model = win.pages["model"]
     assert [model.sub_tabs.tabText(i) for i in range(model.sub_tabs.count())] == ["PKG", "3점굽힘", "소형충격"]
     assert (model.bend_tab_index, model.impact_tab_index) == (1, 2)
     # 묶음 제목 = 예전 제목 + 단위(칸마다 [mm] 대신 묶음 제목에 한 번, 2단계 공통 칸 모양)
-    assert [b.title() for b in model.bend.jig_editor.groups.values()] == [t + " [mm]" for t in OLD_GROUP_TITLES]
+    # (굽힘 = 시험 레시피 편집기, 예전 소형충격 = 케이스 단위 지그 편집기)
+    groups = [*model.bend.method_editor.groups.values(), *model.bend.jig_editor.groups.values()]
+    assert [b.title() for b in groups] == [t + " [mm]" for t in OLD_GROUP_TITLES]
     # 하중 표: 공용 편집기 = CHIT 외 전부, 소형충격(CHIT) 패널 = CHIT만(예전 "chit" in/not in 필터)
     cases = [CaseSpec(f"c{i}", "s", t, "j", "front", None, "fit", (("velocity", 1.0),))  # type: ignore[arg-type]
              for i, t in enumerate(OLD_TESTS)]
-    assert [c.test_id for c in cases if model.bend.jig_editor.loads._keep(c)] == [t for t in OLD_TESTS if "chit" not in t]
+    assert [c.test_id for c in cases if model.bend.loads._keep(c)] == [t for t in OLD_TESTS if "chit" not in t]
     assert [c.test_id for c in cases if model.chit.loads._keep(c)] == ["impact.chit@1"]
 
 

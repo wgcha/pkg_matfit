@@ -8,6 +8,8 @@ from enum import IntEnum, StrEnum
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
+from .workspace import AgentWorkspace
+
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,47}$")
 MAX_DESCRIPTION = 1200
 MAX_CLIENT = 40
@@ -85,8 +87,30 @@ class ServerSettings:
         object.__setattr__(self, "poll_s", max(float(self.poll_s), 0.001))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class ToolContext:
-    app: Any                        # bootstrap.App — agent는 bootstrap을 import하지 않는다(진입점이 조립해 넘긴다)
+    """도구 호출 문맥: 작업 공간(열린 프로젝트, §10.4)·세션·서버 설정.
+
+    `ToolContext(app, session[, settings])`(A1~A3 형태)는 그 App이 열린 작업 공간을 만든다. 프로그램 단위 서버는
+    `ToolContext(AgentWorkspace(host), session, settings)` 또는 `workspace=`로 넘긴다. `ctx.app`은 열린 프로젝트의
+    App(bootstrap.App — agent는 bootstrap을 import하지 않는다)이고, 없으면 `NoOpenProject`(INVALID_STATE)."""
+    workspace: AgentWorkspace
     session: AgentSession
-    settings: ServerSettings = ServerSettings()
+    settings: ServerSettings
+
+    def __init__(self, app: Any = None, session: AgentSession | None = None,
+                 settings: ServerSettings | None = None, *, workspace: AgentWorkspace | None = None) -> None:
+        if workspace is None:
+            workspace = app if isinstance(app, AgentWorkspace) else AgentWorkspace(current=app)
+        elif app is not None:
+            raise TypeError("ToolContext: app과 workspace를 함께 줄 수 없다")
+        if session is None:
+            raise TypeError("ToolContext: session이 필요하다")
+        object.__setattr__(self, "workspace", workspace)
+        object.__setattr__(self, "session", session)
+        object.__setattr__(self, "settings", settings if settings is not None else ServerSettings())
+
+    @property
+    def app(self) -> Any:
+        """열린 프로젝트의 App. 없으면 NoOpenProject(INVALID_STATE, hint project_recent·project_open)."""
+        return self.workspace.require()

@@ -1,15 +1,14 @@
-"""굽힘(3점·4점) 시험 레시피: [모델 생성]으로 검사한 조건을 불변 스냅샷으로 확정·로드 (단계 13, 계약 stage13-bend-recipe.md).
+"""굽힘(3점·4점) 시험 레시피(방법)·PKG 조합 확정본 (단계 13·18, 계약 stage13-bend-recipe.md·stage18-recipe-combos.md).
 
-CHIT(단계 8)와 같은 흐름이지만 시험기 .k가 없어 훨씬 작다. 굽힘 모델은 manifest 조건으로 결정적으로 만들어지므로
-확정은 "고정·검증" 역할만 한다(ModelBuilder 변경 없음).
+굽힘 모델은 manifest 조건으로 결정적으로 만들어지므로 확정은 "고정·검증" 역할만 한다(ModelBuilder 변경 없음).
 
-저장 배치(프로젝트 루트 기준, CHIT `test_recipes/`와 분리):
-- `bend_recipes/index.json` — `{"recipes": [recipe_id…]}`(정렬)
-- `bend_recipes/<id>/confirmed.json` — `{"confirmed": [{"recipe_hash", "recipe_sha256"}…]}`(확정 순서, 끝 = 최신)
-- `bend_recipes/<id>/<hash[:12]>/recipe.json` — `BendRecipe`. 쓰기 1회, 같은 해시 재확정은 쓰지 않는다.
-
-단계 18 D1(계약 stage18-recipe-combos.md): 시험 레시피(방법) `bend_recipes/<m>/method.json` = `BendMethod`(목록
-`index.json`의 `methods`)와 PKG의 N:M 조합 확정본 `bend_recipes/<m>--<p>/`(구조·해시 식은 위와 같고 `method_id`만 더함).
+저장 배치(프로젝트 루트 기준, CHIT `test_recipes/`와 분리, 계약 stage18d3 §1.2):
+- `bend_recipes/index.json` — `{"recipes": [조합 ID…], "methods": [방법 ID…]}`(정렬)
+- `bend_recipes/<m>/method.json` — 시험 레시피(방법) `BendMethod`
+- `bend_recipes/<m>--<p>/confirmed.json` — `{"confirmed": [{"recipe_hash", "recipe_sha256"}…]}`(확정 순서, 끝 = 최신)
+- `bend_recipes/<m>--<p>/<hash[:12]>/recipe.json` — 조합 확정본 `BendRecipe`(method_id 있음). 쓰기 1회, 같은 해시
+  재확정은 쓰지 않는다. method_id 없는 확정본(v1)은 읽지 않는다(INVALID_STATE, v1 확정본은 변환 복사본의
+  변환 기록 폴더에만).
 """
 from __future__ import annotations
 
@@ -33,13 +32,13 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ._codec import decode
 from .ports import ProjectFiles
+from .legacy_record import MigrationCache, reconfirm_reason
 from .recipe_combos import (
-    CONDITION_SEP, ComboStatus, check_applies_to, check_condition_key, check_method_id, combo_cases,
-    combo_folder_error, combo_id, condition_key, condition_method, index_methods, index_payload, method_cases,
-    method_changed_reason, method_folder_error, orphan_adopted_message, pkg_changed_reason, snapshot_method_ids,
-    split_combo, sync_targets, write_index_methods,
+    CONDITION_SEP, ComboStatus, check_applies_to, check_condition_key, check_method_id, combo_cases, combo_id,
+    condition_key, condition_method, index_methods, index_payload, method_cases, method_changed_reason,
+    not_combo_error, orphan_adopted_message, pkg_changed_reason, split_combo, sync_targets, write_index_methods,
 )
-from .recipe_links import CompileScope, LinkEnv, RecipeLink, plan_package_message, side_name
+from .recipe_links import CompileScope, LinkEnv, RecipeLink
 from .registry import Registry
 
 # 다단 블록 PKG(블록 2개 이상) 굽힘 케이스 경고(단계 16 §6)
@@ -53,7 +52,6 @@ if TYPE_CHECKING:
     from .evaluations import BuiltModel
     from .ports import ProfileCatalog
     from .project_service import ProjectManifest, ProjectService
-    from .run_service import RunService
 
 _log = logging.getLogger(__name__)
 
@@ -148,29 +146,6 @@ def setup_hash(registry: Registry, case: CaseSpec) -> str:
     return content_hash(neutral)
 
 
-def legacy_setup_hash(registry: Registry, case: CaseSpec) -> str:
-    """하중을 넣던 예전 설정 해시. 예전에 확정한 레시피를 하중만 바뀐 경우에도 유효로 보기 위한 호환 검사용."""
-    setup = registry.get("test", case.test_id).setup(case)  # type: ignore[attr-defined]
-    return content_hash(dataclasses.replace(setup, case_id=""))
-
-
-def _setup_matches(registry: Registry, recipe: "BendRecipe", case: CaseSpec) -> bool:
-    """케이스 설정이 확정 조건 중 하나와 같은가(하중 제외). 예전 해시(하중 포함)로 확정한 조건은
-    그 조건의 하중을 케이스에 넣어 예전 방식으로 다시 계산해 비교한다."""
-    stored = {c.setup_hash for c in recipe.conditions}
-    if setup_hash(registry, case) in stored:
-        return True
-    for cond in recipe.conditions:
-        if cond.test_id != case.test_id:
-            continue
-        try:
-            if legacy_setup_hash(registry, dataclasses.replace(case, load=tuple(cond.load))) == cond.setup_hash:
-                return True
-        except MatfitError:
-            continue
-    return False
-
-
 def mesh_spec_hash(mesh: "MeshSpec") -> str:
     return content_hash(mesh)
 
@@ -195,12 +170,10 @@ def _invalid(msg: str, path: str = "bend_recipe") -> MatfitError:
     return MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, path, msg),))
 
 
-def check_id(recipe_id: str) -> None:
-    if not isinstance(recipe_id, str) or not recipe_id.strip():
-        raise _invalid("시험 레시피 ID를 입력하세요(예: bend_front_01)", "recipe_id")
-    if not _ID_RE.fullmatch(recipe_id):
-        raise _invalid(f"시험 레시피 ID 형식 오류: {recipe_id!r} — 영문 소문자·숫자·_·-만 쓰고, 첫 글자는 소문자나 "
-                       "숫자, 64자 이내(예: bend_front_01)", "recipe_id")
+def _check_recipe_id(recipe_id: str) -> None:
+    """확정본 폴더 ID(조합 ID) 형식. 어기면 INVALID_INPUT."""
+    if not isinstance(recipe_id, str) or not _ID_RE.fullmatch(recipe_id):
+        raise _invalid(f"시험 레시피 조합 ID 형식 오류: {recipe_id!r}", "recipe_id")
 
 
 def _entries(files: ProjectFiles, recipe_id: str) -> list[dict]:
@@ -222,8 +195,9 @@ def latest_hash(files: ProjectFiles, recipe_id: str) -> str | None:
 
 
 def load_bend_recipe(files: ProjectFiles, recipe_id: str, recipe_hash: str) -> BendRecipe:
-    """확정 스냅샷 판독. 없음 → NOT_FOUND, 재해시·파일 sha 불일치 → HASH_MISMATCH."""
-    check_id(recipe_id)
+    """조합 확정본 판독. 없음 → NOT_FOUND, method_id 없음(v1 확정본) → INVALID_STATE, 재해시·파일 sha·조합 ID 불일치 →
+    HASH_MISMATCH."""
+    _check_recipe_id(recipe_id)
     if not isinstance(recipe_hash, str) or not _HASH_RE.fullmatch(recipe_hash):
         raise _invalid(f"시험 레시피 해시 형식 오류: {recipe_hash!r}", "recipe_hash")
     rel = snapshot_path(recipe_id, recipe_hash)
@@ -236,10 +210,12 @@ def load_bend_recipe(files: ProjectFiles, recipe_id: str, recipe_hash: str) -> B
         r: BendRecipe = decode(BendRecipe, json.loads(raw))
     except (MatfitError, ValueError) as e:
         raise MatfitError(ErrorCode.HASH_MISMATCH, f"recipe.json 판독 실패(변조?): {e}") from e
+    if not r.method_id:
+        raise not_combo_error(rel)
     again = bend_recipe_hash(r.package_geometry_hash, r.mesh_spec_hash, [c.setup_hash for c in r.conditions])
     if again != recipe_hash or r.recipe_hash != recipe_hash or r.recipe_id != recipe_id:
         raise MatfitError(ErrorCode.HASH_MISMATCH, f"굽힘 시험 레시피 해시 불일치: {recipe_id}@{recipe_hash[:12]}")
-    if r.method_id and _combo_of(r.method_id, r.package_id) != recipe_id:
+    if _combo_of(r.method_id, r.package_id) != recipe_id:
         raise MatfitError(ErrorCode.HASH_MISMATCH, f"굽힘 시험 레시피 조합 ID 불일치: {recipe_id} ≠ "
                                                    f"{r.method_id}--{r.package_id}")
     return r
@@ -318,7 +294,7 @@ def mismatch(registry: Registry, recipe: BendRecipe, case: CaseSpec, package: "P
     if mesh is not None and mesh_spec_hash(mesh) != recipe.mesh_spec_hash:
         return "메쉬 설정이 확정 때와 다르다"
     try:
-        same = _setup_matches(registry, recipe, case)
+        same = setup_hash(registry, case) in {c.setup_hash for c in recipe.conditions}
     except MatfitError as e:
         return e.message
     if not same:
@@ -341,18 +317,6 @@ class BendRecipeLink(RecipeLink):
 
     def load(self, files: ProjectFiles, recipe_id: str, recipe_hash: str) -> BendRecipe:
         return load_bend_recipe(files, recipe_id, recipe_hash)
-
-    def snapshot_file(self, recipe_id: str, recipe_hash: str) -> str:
-        return snapshot_path(recipe_id, recipe_hash)
-
-    def summary(self, files: ProjectFiles, recipe_id: str, recipe_hash: str, service: object | None = None) -> str:
-        """조건 수와 방향(예: "2개(전면·후면)"). 읽지 못하면 "-"."""
-        try:
-            r = load_bend_recipe(files, recipe_id, recipe_hash)
-        except MatfitError:
-            return "-"
-        sides = [side_name(s) for s in ("front", "rear") if any(c.orientation == s for c in r.conditions)]
-        return f"{len(r.conditions)}개" + (f"({'·'.join(sides)})" if sides else "")
 
     def stale(self, env: LinkEnv) -> dict[str, str]:
         """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(메쉬 설정은 컴파일 검사가 본다)."""
@@ -407,9 +371,7 @@ class BendRecipeLink(RecipeLink):
             msg = f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id}@{r.recipe_hash[:8]} 다시 확정 필요"
             if package is not None and r.package_id != package.package_id \
                     and package_geometry_hash(package) != r.package_geometry_hash:
-                if r.method_id:     # 조합 확정본: 계획 PKG ≠ 조합 PKG는 조합 검사(check_combo_compile)가 한 번만 알린다
-                    return None
-                msg = plan_package_message(c.case_id, r.recipe_id, r.package_id, package.package_id)   # 이슈 76
+                return None         # 계획 PKG ≠ 조합 PKG는 조합 검사(check_combo_compile)가 한 번만 알린다
             if scope.mode != "model_only":      # 최적화(recipe)·가상검증(verify)은 막는다
                 bad(rpath, msg)
             else:                   # [모델 생성]은 조건을 고친 뒤 다시 확정하기 전 단계라 막지 않는다
@@ -420,69 +382,22 @@ class BendRecipeLink(RecipeLink):
 BEND_LINK = BendRecipeLink()
 
 
-@dataclass(frozen=True, slots=True)
-class BendRecipeSummary:
-    recipe_id: str
-    confirmed: tuple[str, ...]
-    latest_hash: str | None
-
-
 class BendRecipeService:
     kind = "bend"           # 연결 종류(조합 표·ComboStatus.kind)
 
-    def __init__(self, files: ProjectFiles, registry: Registry, runs: "RunService",
+    def __init__(self, files: ProjectFiles, registry: Registry,
                  projects: "ProjectService | None" = None, catalog: "ProfileCatalog | None" = None) -> None:
         self._files = files
         self._registry = registry
-        self._runs = runs
         self._projects = projects
         self._catalog = catalog         # 방법 메쉬 설정(mesh_id) 조회 — 조합 상태·확정(단계 18)
-
-    def stale(self) -> dict[str, str]:
-        """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(다시 확정 필요, `BendRecipeLink.stale`)."""
-        if self._projects is None:
-            return {}
-        return BEND_LINK.stale(LinkEnv(self._files, self._registry, self._projects.load(), {BEND_LINK.kind: self}))
-
-    def stale_cases(self) -> tuple[str, ...]:
-        return tuple(self.stale())
-
-    def list(self) -> tuple[BendRecipeSummary, ...]:
-        out = []
-        for rid in self._index():
-            hs = confirmed_hashes(self._files, rid)
-            if hs:
-                out.append(BendRecipeSummary(rid, hs, hs[-1]))
-        return tuple(out)
+        self._migration = MigrationCache(files)     # v1 변환 기록(단계 18 D3, 한 번 읽기)
 
     def confirmed(self, recipe_id: str, recipe_hash: str | None = None) -> BendRecipe:
         h = recipe_hash if recipe_hash is not None else latest_hash(self._files, recipe_id)
         if h is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"확정된 굽힘 시험 레시피 없음: {recipe_id}")
         return load_bend_recipe(self._files, recipe_id, h)
-
-    def confirm(self, recipe_id: str, recipe_path: str, case_ids: Sequence[str]) -> BendRecipe:
-        """현재 manifest 조건으로 모델을 만들어 검사한 뒤 불변 스냅샷으로 확정한다.
-        굽힘 아닌 케이스 → INVALID_INPUT, 메쉬 검사 실패 → MESH_INVALID. 같은 해시면 쓰지 않고 그것을 반환.
-        시험 레시피(방법) 폴더(method.json)나 조합 확정본 폴더면 INVALID_STATE."""
-        check_id(recipe_id)
-        if self._files.exists(method_path(recipe_id)):
-            raise method_folder_error(recipe_dir(recipe_id), recipe_id, "확정")
-        if split_combo(recipe_id) is not None and self._combo_records(recipe_id)[0]:
-            raise method_folder_error(recipe_dir(recipe_id), recipe_id, "확정", combo=True)
-        if not case_ids:
-            raise _invalid("확정할 굽힘 케이스를 하나 이상 고르세요", "case_ids")
-        plan = self._runs.compile_models(recipe_path, case_ids)
-        cases = [c for st in plan.stages for c in st.cases]
-        bad = sorted(c.case_id for c in cases if not BEND_LINK.handles(c))
-        if bad:
-            raise _invalid(f"굽힘 케이스가 아니어서 굽힘 시험 레시피로 확정할 수 없다: {bad}", "case_ids")
-        conds = self._conditions(cases, plan.package, plan.mesh)
-        pgh = package_geometry_hash(plan.package)
-        msh = mesh_spec_hash(plan.mesh)
-        h = bend_recipe_hash(pgh, msh, [c.setup_hash for c in conds])
-        return self._write(recipe_id, BendRecipe(recipe_id=recipe_id, recipe_hash=h, package_id=plan.package.package_id,
-                                                 package_geometry_hash=pgh, mesh_spec_hash=msh, conditions=conds))
 
     def _conditions(self, cases: Sequence[CaseSpec], package: "PackageSpec",
                     mesh: "MeshSpec") -> tuple[BendCondition, ...]:
@@ -543,23 +458,21 @@ class BendRecipeService:
 
     def save_method(self, method: BendMethod) -> "ArtifactRef":
         """방법 저장(확정본·해시는 그대로). 구조 오류(ID·시험·조건 키·조건 검증·메쉬 설정) → INVALID_INPUT(issues),
-        적용 PKG는 `set_applies_to`와 같은 규칙(빼는 PKG에 케이스가 있으면 거절, 조합 폴더에 예전 레시피 확정본이 있으면
-        INVALID_STATE). 같은 ID의 예전 레시피가 있으면 거절. 목록에 없는 method.json(고아)이 있으면 그 적용 PKG를 기준으로
-        검사하고 목록에 넣는다(경고 로그). 동적 μd가 정적 μs와 같으면 비움(None)으로 저장한다(단계 18 D2)."""
+        적용 PKG는 `set_applies_to`와 같은 규칙(빼는 PKG에 케이스가 있으면 거절). 목록에 없는 method.json(고아)이 있으면
+        그 적용 PKG를 기준으로 검사하고 목록에 넣는다(경고 로그). 동적 μd가 정적 μs와 같으면 비움(None)으로 저장한다
+        (단계 18 D2)."""
         mid = method.method_id
         check_method_id(mid)
-        if self._files.exists(confirmed_index_path(mid)) or mid in self._index():
-            raise _invalid(f"같은 ID의 예전 굽힘 시험 레시피가 있다: {mid} — 다른 ID를 쓰세요", "method_id")
         bad = [i for i in self._structure_issues(method) if i.severity == "error"]
         if bad:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"시험 레시피 {mid} 검사 실패 ({len(bad)}건): "
                                                        f"{bad[0].message}", issues=tuple(bad))
         orphan = self._files.exists(method_path(mid)) and mid not in self.methods()
         old = self._orphan_or_none(mid) if orphan else self._method_or_none(mid)
+        if old is not None:             # 케이스가 쓰는 조건 키는 지울 수 없다(B6, 단계 18 E)
+            self._check_removed_keys(old, method)
         applies = check_applies_to(BEND_LINK, self._project(), mid,
                                    old.applies_to if old is not None else (), method.applies_to)
-        for p in applies:
-            self._check_combo_folder(combo_id(mid, p), f"applies_to.{p}")
         _fs, fd, _dc = normalize_friction(method.friction_static, method.friction_dynamic, method.friction_decay)
         clean = dataclasses.replace(method, applies_to=applies, friction_dynamic=fd,     # μd = μs → 비움(D2)
                                     jig_overrides=tuple(sorted((str(k), float(v)) for k, v in method.jig_overrides)))
@@ -578,8 +491,6 @@ class BendRecipeService:
         if cases:
             raise _invalid(f"시험 레시피 {method_id}에 연결됐거나 그 조건을 쓰는 케이스가 있어 삭제할 수 없다: "
                            f"{', '.join(cases)} — '3. 시험 케이스·데이터'에서 그 케이스를 정리한 뒤 지운다", "method_id")
-        if self._files.exists(confirmed_index_path(method_id)):
-            raise _invalid(f"시험 레시피 {method_id} 폴더에 같은 ID의 예전 확정본이 있어 지우지 않았다", "method_id")
         self._files.remove_dir(recipe_dir(method_id), BEND_RECIPES_DIR)
         write_index_methods(self._files, INDEX_FILE, [x for x in self.methods() if x != method_id],
                             "bend_recipe_index")
@@ -593,8 +504,6 @@ class BendRecipeService:
         해시·확정본은 그대로."""
         m = self.method(method_id)
         clean = check_applies_to(BEND_LINK, self._project(), method_id, m.applies_to, package_ids)
-        for p in clean:
-            self._check_combo_folder(combo_id(method_id, p), f"applies_to.{p}")
         if clean != m.applies_to:
             self._files.write_json_atomic(method_path(method_id), dataclasses.replace(m, applies_to=clean),
                                           kind="bend_method")
@@ -621,7 +530,8 @@ class BendRecipeService:
 
     def combo_status(self, method_id: str, package_id: str) -> ComboStatus:
         """조합 상태(메쉬 없이): expected = bend_recipe_hash(지금 PKG 형상, 방법 메쉬 설정, 방법 조건 setup).
-        expected ∈ 확정본 → 확정. 확정본은 있는데 expected가 없으면 재확정 필요(최신 확정본 PKG 형상이 다르면 PKG 사유,
+        expected ∈ 확정본(조합 확정본으로 읽힘) → 확정. 확정본은 있는데 expected가 없거나 읽을 수 없으면 재확정 필요
+        (읽기 오류 사유, 최신 확정본 PKG 형상이 다르면 PKG 사유,
         아니면 방법 조건 사유). 그 밖은 미확정. 계산할 수 없으면(조건 오류 등) 그 오류 글이 사유."""
         m = self.method(method_id)
         rid = combo_id(method_id, package_id)
@@ -632,9 +542,10 @@ class BendRecipeService:
         def status(state: str, reason: str, h: str | None) -> ComboStatus:
             return ComboStatus(self.kind, method_id, package_id, rid, state, reason, h, cases)  # type: ignore[arg-type]
 
-        conflict = self._combo_conflict(rid)
-        if conflict is not None:            # 예전 레시피 확정본과 겹침: 그 확정본은 조합이 아니다
-            return status("미확정", conflict.message, None)
+        record = self._migration.get() if not hs else None
+        found, v1_ref = record.combo_ref(self.kind, rid) if record is not None else (False, None)
+        if found:               # v1 변환 직후(단계 18 D3 §4.7): 확정본 없음 → 재확정 필요(종류마다 따로)
+            return status("재확정 필요", reconfirm_reason(v1_ref), None)
         pkg = project.package(package_id)
         try:
             if pkg is None:
@@ -644,6 +555,10 @@ class BendRecipeService:
         except MatfitError as e:
             return status("재확정 필요" if hs else "미확정", e.message, hs[-1] if hs else None)
         if expected in hs:
+            try:                    # 그 확정본이 조합 확정본으로 읽혀야 확정(v1 모양·변조 → 재확정 필요 + 사유, D3 §1.2)
+                load_bend_recipe(self._files, rid, expected)
+            except MatfitError as e:
+                return status("재확정 필요", f"확정본을 읽을 수 없다: {e.message}", expected)
             return status("확정", "", expected)
         if not hs:
             return status("미확정", "", None)
@@ -657,11 +572,9 @@ class BendRecipeService:
 
     def confirm_combo(self, method_id: str, package_id: str) -> BendRecipe:
         """조합 확정: 방법 조건(가상 케이스)으로 그 PKG 모델을 만들어 검사한 뒤 `<m>--<p>` 스냅샷으로 확정한다(계획을
-        컴파일하지 않는다). 구조·형상 오류 → INVALID_INPUT, 메쉬 검사 실패 → MESH_INVALID. 같은 해시면 쓰지 않는다.
-        조합 폴더에 예전 레시피 확정본(method_id 없음)이 있으면 INVALID_STATE."""
+        컴파일하지 않는다). 구조·형상 오류 → INVALID_INPUT, 메쉬 검사 실패 → MESH_INVALID. 같은 해시면 쓰지 않는다."""
         m = self.method(method_id)
         rid = combo_id(method_id, package_id)
-        self._check_combo_folder(rid, f"combos.{rid}")
         pkg = self._project().package(package_id)
         if pkg is None:
             raise _invalid(f"알 수 없는 패키지: {package_id}", "package_id")
@@ -681,8 +594,10 @@ class BendRecipeService:
                                            package_geometry_hash=pgh, mesh_spec_hash=msh, conditions=conds,
                                            method_id=method_id))
 
-    def preview_combo(self, method_id: str, package_id: str) -> tuple["BuiltModel", ...]:
-        """조합 미리보기(쓰기 없음): 방법 조건마다 그 PKG 모델(가상 케이스). 메쉬 검사 실패 → MESH_INVALID."""
+    def preview_combo(self, method_id: str, package_id: str,
+                      keys: Sequence[str] | None = None) -> tuple["BuiltModel", ...]:
+        """조합 미리보기(쓰기 없음): 방법 조건마다(`keys`를 주면 그 조건만, 방법 순서) 그 PKG 모델(가상 케이스).
+        메쉬 검사 실패 → MESH_INVALID, 없는 조건 키 → NOT_FOUND(B5, 단계 18 E)."""
         from .evaluations import ModelBuilder
         from .package_import import package_mesh_loader
 
@@ -691,9 +606,22 @@ class BendRecipeService:
         pkg = self._project().package(package_id)
         if pkg is None:
             raise _invalid(f"알 수 없는 패키지: {package_id}", "package_id")
+        conds = m.conditions
+        if keys is not None:
+            for k in keys:
+                method_condition(m, k)               # 없는 조건 → NOT_FOUND
+            want = set(keys)
+            conds = tuple(c for c in m.conditions if c.key in want)
         builder = ModelBuilder(self._registry, pkg, self._mesh(m.mesh_id),
                                package_mesh=package_mesh_loader(self._files))
-        return tuple(builder.build(condition_case(m, c.key)) for c in m.conditions)
+        return tuple(builder.build(condition_case(m, c.key)) for c in conds)
+
+    def apply_condition(self, condition_id: str, case: CaseSpec) -> CaseSpec:
+        """케이스에 방법 조건 사본 칸과 condition_id를 쓴 케이스(저장 안 함, `case_from_condition`). 나머지 칸 그대로."""
+        key = condition_key(condition_id)
+        if key is None:
+            raise _invalid(f"굽힘 조건 ID는 '<시험 레시피>:<조건>' 형식이다: {condition_id!r}", "condition_id")
+        return case_from_condition(self.method(condition_method(condition_id)), key, case)
 
     def sync_cases(self, method_id: str, package_id: str) -> tuple[str, ...]:
         """조건 사본 쓰기: 조건의 방법이 m이고 시편 PKG가 p이며 미연결이거나 같은 조합에 연결된 굽힘 케이스에 방법
@@ -829,21 +757,17 @@ class BendRecipeService:
         except (MatfitError, ValueError, OSError):
             return None
 
-    def _combo_records(self, rid: str) -> tuple[bool, bool]:
-        """조합 폴더 확정본 중 (method_id가 있는 것이 있나, 없는 것(예전 레시피)이 있나)."""
-        return snapshot_method_ids(self._files, (snapshot_path(rid, h) for h in confirmed_hashes(self._files, rid)))
-
-    def _combo_conflict(self, rid: str, path: str = "method_id") -> MatfitError | None:
-        """조합 폴더 `bend_recipes/<m>--<p>/`에 예전 레시피(같은 ID로 확정한 옛 레시피)의 method_id 없는 확정본이 있으면
-        INVALID_STATE 오류, 없으면 None."""
-        if self._combo_records(rid)[1]:
-            return combo_folder_error(recipe_dir(rid), rid, "확정본(method_id 없음)", path)
-        return None
-
-    def _check_combo_folder(self, rid: str, path: str = "method_id") -> None:
-        err = self._combo_conflict(rid, path)
-        if err is not None:
-            raise err
+    def _check_removed_keys(self, old: BendMethod, new: BendMethod) -> None:
+        """저장할 방법에서 빠진 조건 키를 쓰는 케이스(condition_id = "<m>:<key>")가 있으면 INVALID_INPUT(케이스 목록, B6)."""
+        gone = {c.key for c in old.conditions} - {c.key for c in new.conditions}
+        if not gone or self._projects is None:
+            return
+        want = {f"{old.method_id}{CONDITION_SEP}{k}" for k in gone}
+        used = [c.case_id for c in self._projects.load().cases if c.condition_id in want]
+        if used:
+            keys = ", ".join(sorted(gone))
+            raise _invalid(f"조건 {keys}을(를) 쓰는 케이스가 있어 지울 수 없다: {', '.join(used)} — 케이스별 하중 탭에서 "
+                           "그 케이스의 조건을 바꾸거나 케이스를 지운 뒤 다시", "conditions")
 
     def _expected_hash(self, m: BendMethod, pkg: "PackageSpec") -> str:
         return bend_recipe_hash(package_geometry_hash(pkg), mesh_spec_hash(self._mesh(m.mesh_id)),

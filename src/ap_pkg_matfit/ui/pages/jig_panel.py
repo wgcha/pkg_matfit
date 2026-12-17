@@ -1,12 +1,13 @@
-"""공용 지그 시험 패널(`JigTestPanel`): `TestKind.input_panel == "jig"`인 시험 탭(3점굽힘, 새 인장·압축 등)이
-2단계 공통 틀(`TestPanelFrame`)을 그대로 쓴다. 설명서(TestKind)만 등록하면 이 패널이 따라온다(model_page 수정 없음).
+"""공용 지그 시험 패널(`JigTestPanel`): `TestKind.input_panel == "jig"`인 시험 탭 중 시험 레시피 연결이 조합 API를
+갖지 않는 것(예: 시험용 인장)이 2단계 공통 틀(`TestPanelFrame`)을 그대로 쓴다. 조합 API가 있는 연결(굽힘)은
+`method_panel.MethodTestPanel`(시험 레시피·PKG 분리 화면, 단계 18 E)을 쓴다 — 고르는 곳은 `method_panel.jig_test_panel`.
+이 파일의 단면 그림(`draw_section`)·검사 이름(`CHECK_LABELS`)·고칠 칸(`FIXES`)은 두 패널이 같이 쓴다.
 
-칸(채울 것이 있는 것만): 위치 조건(굽힘선·스팬 이동을 쓰는 시험, `TestKind.placement`) → 지그·치수
-(`TestKind.jig_fields`, `JigEditor`) → 케이스별 하중(`CaseLoadTable` + [하중 저장]) → 확정 목록
-(`RecipeConfirmPanel`, 연결 종류 = `TestKind.recipe_link`). 3D 옆 보조 보기 = 단면(xz). 굽힘 지그(3점·4점)면
-위치 조건·지그·치수 탭 아래에 변수 도식(`BendDiagram`, 공통 틀 `set_diagram`: 칸을 누르면 그 변수를 빨간 치수선으로).
+칸(채울 것이 있는 것만): 지그·치수(`TestKind.jig_fields`, `JigEditor`) → 케이스별 하중(`CaseLoadTable` + [하중 저장]).
+3D 옆 보조 보기 = 단면(xz). 굽힘 지그(3점·4점)면 지그·치수 탭 아래에 변수 도식(`BendDiagram`, 공통 틀 `set_diagram`).
 [미리보기] = PKG·지그·하중을 자동 저장 → model_only 실행(미리보기 대상·진행 로그는 버튼 아래 접힘) → 메쉬·검사.
-[시험 레시피 확정] = 미리보기가 최신·통과면 바로, 아니면 미리보기부터 돌리고 통과하면 확정.
+확정은 없다(계약 stage18d3 §5.3): 조합(방법·PKG)이 없는 시험이라 [시험 레시피 확정]·레시피 고르기·새 ID 칸은 꺼지고
+툴팁(`CONFIRM_OFF`)으로 이유를 알린다. 단계 표시줄 ③ = "확정 없음". 조합이 필요해지면 그 종류를 `combo_capable`로 올린다.
 
 편집 값 검사는 `ProjectService.set_jig_overrides`/`set_impactor`/`update_case`가 한다.
 """
@@ -24,9 +25,8 @@ from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui.bend_diagram import BendDiagram
 from ap_pkg_matfit.ui.mesh_view import JIG_COLORS, LAYER_COLORS
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker, case_list, checked
-from ap_pkg_matfit.ui.pages.bend_conditions import CELL_KEYS, BendConditionTable, has_placement
+from ap_pkg_matfit.ui.pages.bend_conditions import CELL_KEYS
 from ap_pkg_matfit.ui.pages.model_editors import JigEditor
-from ap_pkg_matfit.ui.pages.recipe_confirm import RecipeConfirmPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from ap_pkg_matfit.ui.pages.run_panel import RunPanel
 from ap_pkg_matfit.ui.pages.test_panel import (CheckRow, PanelContext, TestPanelFrame, fmt_value, load_tab_widgets,
@@ -34,11 +34,18 @@ from ap_pkg_matfit.ui.pages.test_panel import (CheckRow, PanelContext, TestPanel
 from ap_pkg_matfit.ui.view_models import describe_error, quality_text, to_project_relative
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
+# 조합 API가 없는 시험의 확정 칸(버튼·레시피 고르기·새 ID) 툴팁·단계 ③ 안내(계약 stage18d3 §5.3)
+CONFIRM_OFF = ("이 시험({label})은 시험 레시피 조합(방법·PKG)을 지원하지 않아 확정할 수 없습니다 — "
+               "지그·하중 편집과 [미리보기]만 됩니다")
+NO_CONFIRM_STEP = "확정 없음"
+
+
 def panel_description(kinds: Any) -> str:
     """패널 설명(시험 종류 설명서에서): 위치 조건은 굽힘선·스팬 이동을 쓰는 시험(TestKind.placement)일 때만 적는다."""
     what = "위치 조건·지그·하중" if any(k.placement for k in kinds) else "지그·하중"
-    return (f"{what}을 정하고 [미리보기]로 PKG와 함께 해석 모델을 만들어 검사한 뒤 "
-            "[시험 레시피 확정]으로 고정합니다.")
+    return f"{what}을 정하고 [미리보기]로 PKG와 함께 해석 모델을 만들어 검사합니다(시험 레시피 확정 없음)."
+
+
 BEND_JIGS = ("three_point", "four_point")     # 변수 도식(`BendDiagram`)이 있는 지그 종류(TestKind.jig_kind)
 CHECK_LABELS = {"unit_system": "단위계", "unique_ids": "ID 중복", "jacobian_positive": "야코비안 > 0(Jacobian)",
                 "aspect_ratio": "종횡비", "shared_interface_nodes": "접합 경계 절점", "span_symmetry": "스팬 대칭",
@@ -257,13 +264,12 @@ class JigTestPanel(TestPanelFrame):
         app = ctx.app
         self._app = app
         self._ctx = ctx
+        self.confirm_off = CONFIRM_OFF.format(label=ctx.label or "시험")      # 확정 칸 툴팁·단계 ③ 안내(§5.3)
         ids = {k.test_id for k in ctx.kinds}
         self._owns = ctx.owns or (lambda tid: tid in ids)
-        self.link_kind = next((k.recipe_link for k in ctx.kinds if k.recipe_link), None)
         self._summaries: list[dict[str, Any]] = []
         self._run_id: str | None = None
         self._issues: list[tuple[int, str]] = []   # (모델 번호, 실패 검사 키)
-        self._confirm_after = False            # [시험 레시피 확정]이 미리보기를 먼저 돌리는 중
         self._preview_failed = False
         self._jig_dirty = False                # 지그·하중 편집이 아직 프로젝트에 저장되지 않음
 
@@ -278,28 +284,20 @@ class JigTestPanel(TestPanelFrame):
         gl.setContentsMargins(0, 4, 0, 0)
         gl.setSpacing(6)
         lab = QLabel("레시피(프로젝트 입력·메쉬 크기 출처)")
-        lab.setToolTip("미리보기·확정은 이 최적화 레시피의 프로젝트 입력(메쉬 크기 등)으로 모델을 만듭니다.")
+        lab.setToolTip("미리보기는 이 최적화 레시피의 프로젝트 입력(메쉬 크기 등)으로 모델을 만듭니다.")
         gl.addWidget(lab)
         gl.addWidget(self.picker)
-        gl.addWidget(QLabel("미리보기·확정할 케이스(비우면 미리보기는 첫 케이스)"))
+        gl.addWidget(QLabel("미리보기할 케이스(비우면 첫 케이스)"))
         gl.addWidget(self.cases)
         gl.addWidget(self.panel, 1)
         self.set_log(log, "미리보기 대상·진행 로그")
         if not self.picker.path() and self.picker.combo.count() > 1:
             self.picker.set_path(self.picker.combo.itemText(1))
 
-        # ---------------------------------------------------------- 칸: 위치 조건·지그·치수·케이스별 하중·확정 목록
+        # ---------------------------------------------------------- 칸: 지그·치수·케이스별 하중
         self.jig_editor = JigEditor(owns=self._owns, defaults=getattr(app.project_service, "jig_defaults", None))
-        self.conditions: BendConditionTable | None = None
-        if any(k.placement for k in ctx.kinds):
-            self.conditions = BendConditionTable(app.project_service,
-                                                 keep=lambda c: self._owns(c.test_id) and has_placement(c))
-            self.conditions.changed.connect(self._conditions_changed)
-            cond_tab = QWidget()
-            ctl = QVBoxLayout(cond_tab)
-            ctl.setContentsMargins(0, 8, 0, 0)
-            ctl.addWidget(self.conditions, 1)
-            self.add_tab("conditions", cond_tab)
+        # 위치 조건(굽힘)은 시험 레시피(방법) 조건이라 방법 화면(`method_panel.MethodTestPanel`)에만 있다
+        self.conditions: Any = None
         if self.jig_editor.groups:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -317,26 +315,12 @@ class JigTestPanel(TestPanelFrame):
         self.jig_editor.loads.attach(app, tuple(k.test_id for k in ctx.kinds
                                                 if not k.legacy and k.input_panel == "jig" and self._owns(k.test_id)))
         self.jig_editor.loads.cases_changed.connect(self._load_cases_changed)
-        self.recipe: RecipeConfirmPanel | None = None
-        if self.link_kind is not None:
-            self.recipe = RecipeConfirmPanel(app, self.link_kind, self,
-                                             lambda: to_project_relative(app.project_root, self.picker.path()),
-                                             lambda: checked(self.cases))
-            self.add_tab("confirmed", self.recipe)
-            self.recipe.refresh()
-            self.recipe.refresh_ids()
-            self.recipe.on_confirm_click = self.confirm
-            self.recipe.confirmed.connect(lambda rid, h: (self.refresh_steps(), self.recipe_confirmed.emit(rid, h)))
-            self.cases.itemChanged.connect(lambda _it: self.recipe.refresh_targets())   # 미리보기 대상 = 연결 후보
-            self.new_btn.setToolTip("새 레시피 ID를 만듭니다. 지금 위치 조건·지그로 확정하면 이 이름으로 남습니다.")
-            self.new_btn.clicked.connect(lambda: self._new_recipe())
-            self.recipe_combo.activated.connect(lambda _i: (self.recipe.refresh_targets(), self.refresh_steps()))
-        else:
-            for w in (self.recipe_combo, self.new_id_edit, self.new_btn):
-                w.setEnabled(False)
-            self.confirm_btn.setToolTip("이 시험에는 시험 레시피 연결(TestKind.recipe_link)이 없습니다.")
-        self.generate_btn.setToolTip("고친 위치 조건·지그·하중(가져온 패키지면 연결·장착면·배치)을 프로젝트에 저장하고 "
-                                     "해석 모델(model_only)을 만들어 검사합니다. 확정은 [시험 레시피 확정]에서 합니다.")
+        # 확정 칸: 조합 API가 없는 시험이라 끄고 이유를 툴팁으로(§5.3)
+        for w in (self.confirm_btn, self.recipe_combo, self.new_id_edit, self.new_btn):
+            w.setEnabled(False)
+            w.setToolTip(self.confirm_off)
+        self.generate_btn.setToolTip("고친 지그·하중(가져온 패키지면 연결·장착면·배치)을 프로젝트에 저장하고 "
+                                     "해석 모델(model_only)을 만들어 검사합니다.")
 
         # ---------------------------------------------------------- 3D 옆 단면, 모델 고르기, 검사 실패 위치
         self.section_canvas, self.section_fig = make_canvas(6, 3)
@@ -397,17 +381,12 @@ class JigTestPanel(TestPanelFrame):
             self.conditions.load(m.cases)
         self._fill_cases(m.cases)
         self.load_save_btn.setEnabled(False)
-        if self.recipe is not None:
-            self.recipe.refresh()
-            self.recipe.refresh_ids()
-            self.recipe.refresh_stale()
         self.refresh_steps()
         self._refresh_diagram()
 
     def package_saved(self) -> tuple[str, ...]:
-        stale = self.recipe.refresh_stale() if self.recipe is not None else ()
         self.refresh_steps()
-        return tuple(stale)
+        return ()                       # 확정본이 없어 재확정할 것도 없다
 
     def _fill_cases(self, cases: Any) -> None:
         keep = set(checked(self.cases))
@@ -430,8 +409,6 @@ class JigTestPanel(TestPanelFrame):
     # ================================================================ 편집
     def _conditions_changed(self) -> None:
         """조건 추가·삭제·변경 → 케이스 목록(미리보기 대상)과 지그 편집기를 다시 읽는다."""
-        if self.recipe is not None:
-            self.recipe.set_ready(False)       # 조건이 바뀌면 [미리보기]부터 다시
         try:
             m = self._app.project_service.load()
         except Exception:  # noqa: BLE001
@@ -439,8 +416,6 @@ class JigTestPanel(TestPanelFrame):
         if self.flush_jig_edits("조건 변경"):
             self.jig_editor.load(self._app.project_service.load().cases)
         self._fill_cases(m.cases)
-        if self.recipe is not None:
-            self.recipe.refresh_stale()
         self.refresh_steps()
         self._notify_cases(m.cases)
 
@@ -538,10 +513,6 @@ class JigTestPanel(TestPanelFrame):
     def _jig_edited(self) -> None:
         self._jig_dirty = True
         self.load_save_btn.setEnabled(bool(self.jig_editor.loads.changed_cases()))
-        if self.recipe is not None:
-            self.recipe.set_ready(False)
-            # 하중(속도·질량)은 시험 레시피와 무관 → 지그 치수·재질을 고쳤을 때만 재확정 안내
-            self.recipe.set_dirty(self.jig_editor.jig_edited_for(self.link_kind))
         self.refresh_steps()
 
     def save_loads(self) -> bool:
@@ -561,84 +532,28 @@ class JigTestPanel(TestPanelFrame):
         self.refresh_steps()
         return bool(done)
 
-    def _new_recipe(self) -> None:
-        if self.recipe is not None and self.recipe.new_recipe(self.new_id_edit.text()):
-            self.new_id_edit.clear()
-            self.refresh_steps()
-
     # ================================================================ 단계 표시줄·배지
     def refresh_steps(self) -> None:
         st = self.steps
         st.set(0, *(pkg_step_or_todo(self._ctx) or (DONE, "저장됨")))
-        br = self.recipe
-        if br is None:
-            ok = bool(self._summaries) and not self._preview_failed
-            st.set(1, DONE if ok else TODO, "통과" if ok else "[미리보기]")
-            st.set(2, TODO, "연결 없음", "이 시험에는 시험 레시피 연결이 없습니다")
-            self.state_badge.show_state("unsaved" if self._jig_dirty else "none")
-            return
-        stale = br.stale()
-        linked = br.linked()
-        old = ", ".join(sorted(set(linked.values())))
-        redo = bool(stale) or (br.dirty and bool(linked))
-        if br.ready and not br.dirty:
-            st.set(1, DONE, "통과")
-        elif self._jig_dirty:
+        if self._jig_dirty:
             st.set(1, REDO, "미저장", "지그·하중 편집이 아직 저장되지 않았습니다([미리보기] 때 저장)")
-        elif self._preview_failed and not br.dirty:
+        elif self._preview_failed:
             st.set(1, REDO, "검사 실패", "값을 고친 뒤 다시 [미리보기]")
-        elif redo:
-            st.set(1, REDO, "변경됨·다시 필요")
-        elif linked:
-            st.set(1, DONE, "통과(확정 때)")
+        elif self._summaries:
+            st.set(1, DONE, "통과")
         else:
             st.set(1, TODO, "[미리보기]")
-        if redo:
-            st.set(2, REDO, "재확정 필요", f"예전 레시피: {old}")
-        elif linked:
-            st.set(2, DONE, f"확정됨 {old}")
-        else:
-            st.set(2, TODO, "미확정")
-        # 배지: 고른 레시피 기준(공통 글: 확정됨 · hash / 미확정 변경 / 재확정 필요 / 미확정 초안 / 미저장)
-        rid = br.recipe_id()
-        mine = any(v.partition("@")[0] == rid for v in linked.values())
-        h = br.latest_hash(rid)
-        if stale and mine:
-            self.state_badge.show_state("redo")
-        elif br.dirty and mine:
-            self.state_badge.show_state("changed")
-        elif self._jig_dirty:
-            self.state_badge.show_state("unsaved")
-        elif h is not None:
-            self.state_badge.show_state("confirmed", h[:12])
-        else:
-            self.state_badge.show_state("draft")
+        st.set(2, TODO, NO_CONFIRM_STEP, self.confirm_off)
+        self.state_badge.show_state("unsaved" if self._jig_dirty else "none")
 
     def _step_clicked(self, step: int) -> None:
         if step == 0:
             self.pkg_tab_requested.emit()
         elif step == 1:
             self.generate_btn.setFocus()
-        else:
-            self.confirm_btn.setFocus()
 
-    # ================================================================ 미리보기·확정
-    def confirm(self) -> bool:
-        """[시험 레시피 확정]: 미리보기가 최신·통과면 바로 확정, 아니면 미리보기부터 돌리고 통과하면 확정."""
-        br = self.recipe
-        if br is None:
-            return False
-        if br.ready and not br.dirty:
-            ok = br.confirm()
-            self.refresh_steps()
-            return ok
-        self._confirm_after = True
-        if not self.apply_and_generate():
-            self._confirm_after = False
-            return False
-        self.say("미리보기·검사부터 합니다 — 통과하면 이어서 확정합니다.")
-        return True
-
+    # ================================================================ 미리보기
     def apply_and_generate(self) -> bool:
         """[미리보기]: PKG → 지그·충격체·하중을 자동 저장한 뒤 model_only 제출."""
         svc = self._app.project_service
@@ -650,8 +565,6 @@ class JigTestPanel(TestPanelFrame):
             return False
         self._jig_dirty = False
         (self._ctx.reload_project or self.reload_project)()
-        if self.recipe is not None:
-            self.recipe.set_dirty(False)
         run_id = self.submit()
         if run_id is None:
             return False
@@ -676,9 +589,8 @@ class JigTestPanel(TestPanelFrame):
         except Exception as e:  # noqa: BLE001
             self.say(describe_error(e), "danger")
             return None
-        if self.recipe is not None:
-            self.recipe.set_ready(False)
         self._summaries = []
+        self._preview_failed = False
         self.model_combo.clear()
         self.show_checks(None, ())
         self._set_issues([])
@@ -693,8 +605,6 @@ class JigTestPanel(TestPanelFrame):
         self.show_results(run_id)
         passed = bool(self._summaries) and all(c.get("passed") for s in self._summaries for c in s.get("checks", []))
         ok = status == "succeeded" and passed
-        if self.recipe is not None:
-            self.recipe.set_ready(ok)
         self._preview_failed = not ok
         if status != "succeeded":
             self.say(f"미리보기가 {status}로 끝났습니다. 아래 진행 로그를 확인하세요.", "danger")
@@ -703,13 +613,7 @@ class JigTestPanel(TestPanelFrame):
         elif not passed:
             self.say("미리보기 완료 · 메쉬 검사 실패 — 오른쪽 실패 위치에서 [고칠 칸으로].", "danger")
         else:
-            self.say("미리보기 완료 · 검사 전부 통과 — [시험 레시피 확정] 가능", "success")
-        if self._confirm_after:          # [시험 레시피 확정]이 돌린 미리보기 → 통과하면 이어서 확정
-            self._confirm_after = False
-            if ok and self.recipe is not None:
-                self.recipe.confirm()
-            else:
-                self.say("확정하지 않았습니다: 미리보기·메쉬 검사를 통과하지 못했습니다. 값을 고친 뒤 다시.", "danger")
+            self.say("미리보기 완료 · 검사 전부 통과(이 시험은 시험 레시피 확정 없음)", "success")
         self.refresh_steps()
 
     def show_results(self, run_id: str) -> None:
@@ -825,4 +729,5 @@ class JigTestPanel(TestPanelFrame):
         return False
 
 
-__all__ = ["CHECK_LABELS", "FIXES", "JigTestPanel", "WARN_PATH", "draw_section", "panel_description"]
+__all__ = ["CHECK_LABELS", "CONFIRM_OFF", "FIXES", "JigTestPanel", "NO_CONFIRM_STEP", "WARN_PATH", "draw_section",
+           "panel_description"]

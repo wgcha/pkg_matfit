@@ -1,4 +1,6 @@
-"""감사 로그(단계 20 §3): `<project>/agent/audit.jsonl`에 호출마다 한 줄(`App.line_appender`)."""
+"""감사 로그(단계 20 §3): 호출마다 한 줄(R1 이상은 시작·끝 두 줄). 쓰는 곳(`sink`)은 호출 시작 때 열린 프로젝트의 App
+(`<project>/agent/audit.jsonl`, `App.line_appender`)이고, 열린 프로젝트가 없으면 작업 공간 호스트(사용자 설정 폴더
+`agent/audit.jsonl`, §10.4). 형식은 같다."""
 from __future__ import annotations
 
 import hashlib
@@ -37,9 +39,9 @@ def truncate_args(value: object) -> object:
         return repr(value)[:MAX_ARG_TEXT]
 
 
-def now_utc(app: object) -> str:
-    """App 시계(`App.clock`)의 시각. 없으면 시스템 UTC."""
-    clock = getattr(app, "clock", None)
+def now_utc(sink: object) -> str:
+    """기록할 곳(App·호스트)의 시계(`clock`) 시각. 없으면 시스템 UTC."""
+    clock = getattr(sink, "clock", None)
     if clock is not None:
         return str(clock.now_utc())
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -49,9 +51,9 @@ def audit_line(record: Mapping[str, Any]) -> str:
     return json.dumps(to_jsonable(dict(record)), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
-def write_audit(app: object, record: Mapping[str, Any]) -> None:
-    """한 줄 기록. 기록기가 없거나 실패하면 예외(호출자가 warnings에 남긴다)."""
-    appender = getattr(app, "line_appender", None)
+def write_audit(sink: object, record: Mapping[str, Any]) -> None:
+    """한 줄 기록(`sink.line_appender`). 기록기가 없거나 실패하면 예외(호출자가 warnings에 남긴다)."""
+    appender = getattr(sink, "line_appender", None)
     if appender is None:
         raise RuntimeError("감사 기록기(line_appender)가 없다")
     appender.append_line(AUDIT_REL, audit_line(record))

@@ -45,12 +45,14 @@ from ap_pkg_matfit.application.evaluations import ModelBuilder, simulation_case,
 from ap_pkg_matfit.application.ports import (  # noqa: E402
     ExecutionProfile, JobSpec, JobState, RawResultRef,
 )
+from ap_pkg_matfit.application.recipe_combos import combo_id  # noqa: E402
 from ap_pkg_matfit.application.rig_recipes import (  # noqa: E402
     base_card_context, card_context_for, snapshot_dir,
 )
 from ap_pkg_matfit.application.run_service import RunRequest  # noqa: E402
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app  # noqa: E402
-from ap_pkg_matfit.domain.errors import MatfitError  # noqa: E402
+from ap_pkg_matfit.domain.chit_spec import RigRecipeDraft  # noqa: E402
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError  # noqa: E402
 from ap_pkg_matfit.domain.refs import WorkspaceRef  # noqa: E402
 from ap_pkg_matfit.domain.rig import REPLACE_PATTERNS, suggest_roles, to_canonical  # noqa: E402
 
@@ -348,7 +350,8 @@ class Sweep:
         a = self.args
         self.app = build_app(self.project, a.profile, AppOverrides(launch_worker=False))
         t = _now()
-        pt.create_project(self.app.project_service, "chit_impact", "chit_sweep", "CHIT sweep", profile=a.profile)
+        pt.create_project(self.app.project_service, "chit_impact", "chit_sweep", "CHIT sweep", profile=a.profile,
+                          links=self.app.recipe_links)
         self.extra["project_create_s"] = round(_now() - t, 3)
         rigs = self.app.rigs
         assert rigs is not None
@@ -426,23 +429,43 @@ class Sweep:
                                            f"{row['path']} {_level_label(row[lv])}"))
 
     # ---------------------------------------------------------------- 실행
-    def draft_for(self, case: Case) -> Any:
+    def method_for(self, case: Case) -> Any:
+        """조건 하나 = 시험 레시피(방법) `sw-<key>` 하나(적용 PKG = PACKAGE_ID, 쓰기 없음). 이미 저장했으면 그것."""
         assert self.app is not None and self.app.rig_recipes is not None
-        rid = f"sw-{case.key}"
-        d = self.app.rig_recipes.new_draft(rid, self.rig_id, PACKAGE_ID, case.load_type, case.side)  # type: ignore[arg-type]
+        svc = self.app.rig_recipes
+        mid = f"sw-{case.key}"
+        if mid in svc.methods():
+            return svc.method(mid)
+        m = svc.new_method(mid, self.rig_id, case.load_type, case.side, applies_to=(PACKAGE_ID,))  # type: ignore[arg-type]
         if case.param is not None:
             row = next(r for r in PARAMS if r["path"] == case.param)
-            case.old = _get(d.chit, case.param)
+            case.old = _get(m.chit, case.param)
             case.new = _level_value(case.old, row[case.level])  # type: ignore[index]
-            d = dataclasses.replace(d, chit=_set(d.chit, case.param, case.new))
-        return d
+            m = dataclasses.replace(m, chit=_set(m.chit, case.param, case.new))
+        return m
+
+    @staticmethod
+    def draft_of(method: Any) -> Any:
+        """방법 × PACKAGE_ID 조합 초안(미리보기 `generate`와 조합 확정이 같은 초안을 쓴다)."""
+        return RigRecipeDraft(combo_id(method.method_id, PACKAGE_ID), method.rig, PACKAGE_ID, method.chit, method.ids)
+
+    def confirm_method(self, method: Any) -> Any:
+        """방법 저장 → 그 PKG 조합 확정(`confirm_combos`). 확정본(RigRecipe), 실패하면 MatfitError."""
+        assert self.app is not None
+        links = self.app.recipe_links
+        links.save_method("rig", method)
+        (r,) = links.confirm_combos("rig", method.method_id, [PACKAGE_ID])
+        if r.error is not None:
+            raise MatfitError(ErrorCode(r.error.code), r.error.message)
+        return r.snapshot
 
     def run_case(self, case: Case, bases: dict[str, Case]) -> None:
         assert self.app is not None and self.app.rig_recipes is not None
         svc = self.app.rig_recipes
-        draft = self.timed(case, "draft", lambda: self.draft_for(case))
-        if draft is None:
+        method = self.timed(case, "draft", lambda: self.method_for(case))
+        if method is None:
             return
+        draft = self.draft_of(method)
         preview = self.timed(case, "generate", lambda: svc.generate(draft))
         if preview is not None:
             case.mesh = mesh_summary(preview)
@@ -454,25 +477,20 @@ class Sweep:
                     case.expect = expectation_checks(row, case.old, case.new, base.mesh, case.mesh)
         if self.args.stage == "mesh":
             return
-        recipe = None
-
-        def confirm() -> Any:
-            svc.save_draft(draft)
-            return svc.confirm(draft.recipe_id)
-
-        recipe = self.timed(case, "confirm", confirm)
+        recipe = self.timed(case, "confirm", lambda: self.confirm_method(method))
         if recipe is None:
             return
         case.recipe_id, case.recipe_hash = recipe.recipe_id, recipe.recipe_hash
         case.deck = self.timed(case, "deck", lambda: self.build_deck(recipe, f"sweep/decks/{case.key}"))
 
     def chit_case(self, recipe: Any, case_id: str) -> Any:
-        assert self.app is not None
-        m = self.app.project_service.load()
-        tpl = m.case(pt.CHIT_CASE_IDS[0])
-        return dataclasses.replace(tpl, case_id=case_id, orientation=recipe.chit.side, dataset_id=None,
-                                   load=CASE_LOAD, test_recipe_id=recipe.recipe_id,
-                                   test_recipe_hash=recipe.recipe_hash)
+        """확정본 방법 조건의 케이스(저장 안 함): 방향 = 방법 side, 하중 = CASE_LOAD, 그 확정본에 연결."""
+        assert self.app is not None and self.app.recipe_links is not None
+        ps = self.app.project_service
+        spec = self.app.recipe_links.case_for_condition("rig", recipe.method_id, case_id,
+                                                        ps.specimen_for(PACKAGE_ID))
+        return dataclasses.replace(spec, orientation=recipe.chit.side, load=CASE_LOAD,
+                                   test_recipe_id=recipe.recipe_id, test_recipe_hash=recipe.recipe_hash)
 
     def eval_request(self, recipe: Any, case_id: str, solver_ref: str, workdir: str) -> Any:
         assert self.app is not None and self.app.profile_catalog is not None
@@ -576,9 +594,9 @@ class Sweep:
                 continue
             cid = f"sw_{c.cond.replace('-', '_')}"
             recipe = app.rig_recipes.confirmed(c.recipe_id, c.recipe_hash)  # type: ignore[union-attr,arg-type]
-            spec = self.chit_case(recipe, cid)
-            ps.add_case(dataclasses.replace(spec, test_recipe_id=None, test_recipe_hash=None))
-            ps.link_rig_recipe([cid], c.recipe_id, c.recipe_hash)  # type: ignore[arg-type]
+            spec = app.recipe_links.case_for_condition("rig", recipe.method_id, cid, ps.specimen_for(PACKAGE_ID))
+            ps.add_case(dataclasses.replace(spec, load=CASE_LOAD))
+            app.recipe_links.autolink_new_case(cid)          # 확정 조합 → 그 확정본에 연결
             ids.append(cid)
         if not ids:
             return {"ok": False, "error": {"message": "확정된 기준 케이스 없음"}}
@@ -616,13 +634,12 @@ class Sweep:
         """(a) 같은 입력 두 번: 메쉬 지문, (deck 이상) 다른 recipe_id로 재확정한 해시·model.k sha, 덱 바이트."""
         assert self.app is not None and self.app.rig_recipes is not None
         svc = self.app.rig_recipes
-        d1 = self.draft_for(base)
+        m1 = self.method_for(base)
+        d1 = self.draft_of(m1)
         p1, p2 = svc.generate(d1), svc.generate(d1)
         out: dict[str, Any] = {"case": base.key, "mesh_fingerprint_same": p1.mesh.fingerprint() == p2.mesh.fingerprint()}
         if self.args.stage != "mesh" and base.recipe_hash:
-            d2 = dataclasses.replace(d1, recipe_id=f"sw-{base.key}-again")
-            svc.save_draft(d2)
-            r2 = svc.confirm(d2.recipe_id)
+            r2 = self.confirm_method(dataclasses.replace(m1, method_id=f"sw-{base.key}-again"))
             r1 = svc.confirmed(base.recipe_id, base.recipe_hash)  # type: ignore[arg-type]
             out["recipe_hash_same"] = r1.recipe_hash == r2.recipe_hash
             out["model_k_same"] = r1.model_sha256 == r2.model_sha256

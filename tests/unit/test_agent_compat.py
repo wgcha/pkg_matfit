@@ -79,17 +79,32 @@ def test_additions_pass_with_minor_bump():
     new = _edit(add)
     assert compat_issues(old, new) == []
     assert version_issues(old, new)                      # 같은 버전이면 마이너를 올리라고 한다
-    new["toolset_version"] = "0.3.0"
+    maj, mnr, _ = old["toolset_version"].split(".")
+    new["toolset_version"] = f"{maj}.{int(mnr) + 1}.0"   # 스냅샷 다음 마이너
     assert version_issues(old, new) == []
     assert version_issues(old, _edit(lambda s: s.__setitem__("toolset_version", "0.1.9")))   # 내려감
     assert version_issues(old, copy.deepcopy(old)) == []
 
 
 def test_a1_tools_were_added_compatibly_from_0_1_0():
-    """0.1.0(A1 12개) → 0.2.0(run_wait·journal_* 추가)은 추가만이다."""
+    """0.1.0(A1 12개) → 0.2.0(run_wait·journal_* 추가) → 0.4.0(project_recent·project_open 추가)은 추가만이다."""
     new = _current()
     old = copy.deepcopy(new)
     old["toolset_version"] = "0.1.0"
-    for name in [n for n, t in new["tools"].items() if t["since"] == "0.2.0"]:
+    for name in [n for n, t in new["tools"].items() if t["since"] != "0.1.0"]:
         del old["tools"][name]
     assert len(old["tools"]) == 12 and compat_issues(old, new) == [] and version_issues(old, new) == []
+
+
+def test_program_tools_were_added_compatibly_from_0_3_0():
+    """0.3.0 → 0.4.0(§10.4): 프로그램 단위 도구 둘(R0·core) 추가만, 기존 도구 모양은 그대로."""
+    new = _current()
+    added = sorted(n for n, t in new["tools"].items() if t["since"] == "0.4.0")
+    assert added == ["project_open", "project_recent"] and TOOLSET_VERSION == "0.4.0"
+    assert all(new["tools"][n]["tier"] == "R0" and new["tools"][n]["core"] for n in added)
+    old = copy.deepcopy(new)
+    old["toolset_version"] = "0.3.0"
+    for name in added:
+        del old["tools"][name]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.3.0"})          # 추가했는데 그대로면 실패

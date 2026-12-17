@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
+import os
+import signal
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
@@ -17,13 +19,18 @@ from ap_pkg_matfit.agent.spec import (
     RUN_WAIT_HARD_MAX_S, RUN_WAIT_MAX_DEFAULT_S, AgentSession, Mode, ServerSettings, ToolContext,
 )
 from ap_pkg_matfit.agent.toolset import TOOLSETS, build_toolset
+from ap_pkg_matfit.agent.workspace import AgentWorkspace
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.application.events import RunStatus
+from ap_pkg_matfit.application.migrate_v1 import MigrationProgress, plan_lines, progress_text, result_lines
 from ap_pkg_matfit.application.ports import CardMeta, ImportSpec, MaterialQuery
 from ap_pkg_matfit.application.project_service import PROJECT_FILE
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
-from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app, build_material_cards, build_user_settings
+from ap_pkg_matfit.bootstrap import (
+    App, AppOverrides, build_agent_host, build_app, build_material_cards, build_user_settings_reader,
+    build_v1_migration, user_settings_dir,
+)
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -45,6 +52,7 @@ EXIT_CODES: Mapping[ErrorCode, int] = {
     ErrorCode.INVALID_STATE: 5,
     ErrorCode.STALE_WORKER: 5,
     ErrorCode.APPROVAL_DENIED: 5,
+    ErrorCode.MIGRATION_REQUIRED: 5,
     ErrorCode.CONFLICT: 5,
     ErrorCode.POLICY_DENIED: 5,
     ErrorCode.NEEDS_APPROVAL: 5,
@@ -89,7 +97,8 @@ def _err(code: ErrorCode | str, message: str, issues: Sequence[Issue] = ()) -> N
 # ------------------------------------------------------------------ 인자 해석 도우미
 
 def _project_root(args: argparse.Namespace) -> Path:
-    return Path(args.project).resolve()
+    """`--project`(주지 않으면 None → 현재 폴더)."""
+    return Path(args.project if args.project is not None else ".").resolve()
 
 
 def _rel_recipe(root: Path, arg: str) -> str:
@@ -163,6 +172,64 @@ def _cmd_project_init(args: argparse.Namespace, out: _Out) -> int:
     root.mkdir(parents=True, exist_ok=True)
     m = build_app(root, args.profile).project_service.init_project(args.id, args.name)
     out.emit({"project_id": m.project_id, "name": m.name, "root": str(root)}, f"프로젝트 생성: {m.project_id} ({root})")
+    return 0
+
+
+_CANCEL_EXIT = 130  # Ctrl+C로 취소한 변환(convert-v1 전용)
+
+
+def _convert_progress(as_json: bool) -> Callable[[MigrationProgress], None]:
+    """단계가 바뀔 때와 복사 10%마다 stderr에 한 줄(--json이면 없음)."""
+    state: dict[str, Any] = {"phase": None, "step": -1}
+
+    def cb(p: MigrationProgress) -> None:
+        if as_json:
+            return
+        if p.phase != state["phase"]:
+            state["phase"], state["step"] = p.phase, -1
+            if p.phase != "copy":
+                print(progress_text(p), file=sys.stderr)
+                return
+        if p.phase == "copy":
+            step = 10 * p.done // p.total if p.total else 10
+            if step > state["step"]:
+                state["step"] = step
+                print(f"{progress_text(p)} ({step * 10}%)", file=sys.stderr)
+    return cb
+
+
+def _cmd_project_convert_v1(args: argparse.Namespace, out: _Out) -> int:
+    """v1 프로젝트 → v2 복사본(단계 18 D3 §6.4). 원본은 읽기만 한다."""
+    src = _project_root(args)
+    dest = Path(args.dest).resolve() if args.dest else None
+    hardlink = not args.no_hardlink
+    mig = build_v1_migration()
+    try:
+        plan = mig.plan(src, dest, hardlink=hardlink)
+        if args.dry_run:
+            text = [f"원본: {plan.src}", f"복사본: {plan.dest}", *plan_lines(plan, hardlink)]
+            if plan.dest_exists:
+                text.append(f"대상 폴더가 이미 있다 — 제안 {plan.suggestion}")
+            text += [f"막음: {b}" for b in plan.blockers] + [f"경고: {w}" for w in plan.warnings]
+            out.emit({"plan": plan}, text)
+            return 0 if plan.ok else EXIT_CODES[ErrorCode.INVALID_STATE]
+        cancel = threading.Event()
+        try:
+            old = signal.signal(signal.SIGINT, lambda *_: cancel.set())
+        except ValueError:  # 주 스레드가 아니면(시험) 신호를 못 건다
+            old = None
+        try:
+            result = mig.convert(src, plan.dest, hardlink=hardlink, progress=_convert_progress(out.as_json),
+                                 cancel=cancel.is_set)
+        finally:
+            if old is not None:
+                signal.signal(signal.SIGINT, old)
+    except MatfitError as e:
+        _err(e.code, e.message, e.issues)
+        for k, v in e.detail:
+            print(f"{k}: {v}", file=sys.stderr)
+        return _CANCEL_EXIT if e.code is ErrorCode.CANCELLED else EXIT_CODES.get(e.code, 1)
+    out.emit({"result": result}, [*result_lines(result, plan.methods), *(f"경고: {w}" for w in result.warnings)])
     return 0
 
 
@@ -388,14 +455,39 @@ def _cmd_rig_roles(args: argparse.Namespace, out: _Out) -> int:
     return 0
 
 
-def _cmd_recipe_chit_confirm(args: argparse.Namespace, out: _Out) -> int:
+def _cmd_recipe_combo_confirm(args: argparse.Namespace, out: _Out) -> int:
+    """시험 레시피(방법) × PKG 조합 확정(`RecipeLinkService.confirm_combos`: 확정 → 조건 사본 → 자동 연결).
+    --package가 없으면 방법의 적용 PKG 중 확정이 아닌 조합. 줄마다 조합·결과·사유, 하나라도 실패하면 첫 실패 코드."""
     app = build_app(_project_root(args), args.profile)
-    assert app.rig_recipes is not None
-    r = app.rig_recipes.confirm(args.id)
-    out.emit({"recipe_id": r.recipe_id, "recipe_hash": r.recipe_hash, "model_sha256": r.model_sha256,
-              "rig_fixed_sha256": r.rig_fixed_sha256, "rig_has_mesh": r.rig_has_mesh},
-             f"시험 레시피 확정: {r.recipe_id}@{r.recipe_hash[:12]}")
-    return 0
+    links = app.recipe_links
+    svc = links.service(args.kind)
+    if svc is None or not callable(getattr(svc, "applies_to", None)):
+        raise MatfitError(ErrorCode.NOT_FOUND, f"시험 레시피 조합 서비스가 없는 연결 종류: {args.kind!r}")
+    pkgs = list(dict.fromkeys(args.package or ()))
+    if not pkgs:
+        pkgs = [p for p in svc.applies_to(args.method)
+                if links.combo_status(args.kind, args.method, p).state != "확정"]
+    else:
+        svc.method(args.method)                       # 없는 방법 → NOT_FOUND(조합마다 같은 오류를 내지 않게)
+    results = links.confirm_combos(args.kind, args.method, pkgs) if pkgs else ()
+    rows, lines = [], []
+    for r in results:
+        h = getattr(r.snapshot, "recipe_hash", None)
+        rows.append({"combo_id": r.combo_id, "ok": r.error is None, "recipe_hash": h, "linked": list(r.linked),
+                     "error": None if r.error is None else {"code": str(r.error.code), "message": r.error.message}})
+        if r.error is None:
+            linked = f" · 연결 {', '.join(r.linked)}" if r.linked else ""
+            lines.append(f"{r.combo_id}\t확정 {str(h)[:12]}{linked}")
+        else:
+            lines.append(f"{r.combo_id}\t실패\t{r.error.code}: {r.error.message}")
+    if not results:
+        lines.append(f"확정할 조합 없음: 시험 레시피 {args.method}의 적용 PKG 조합이 모두 확정이다")
+    out.emit({"kind": args.kind, "method_id": args.method, "results": rows}, lines)
+    failed = [r.error for r in results if r.error is not None]
+    if not failed:
+        return 0
+    code = failed[0].code
+    return EXIT_CODES.get(code if isinstance(code, ErrorCode) else ErrorCode.INTERNAL, 1)
 
 
 def _package_lines(pkg: Any) -> list[str]:
@@ -582,12 +674,23 @@ def _tool_args(args: argparse.Namespace) -> object:
                           issues=(Issue(ErrorCode.INVALID_INPUT, "args", f"JSON 형식 오류: {e}"),)) from e
 
 
+def _tools_workspace(args: argparse.Namespace) -> AgentWorkspace:
+    """`tools call`의 작업 공간(§10.4): `--project`면 그 폴더를 예전처럼 연다. 없으면 현재 폴더가 프로젝트(project.json)
+    일 때만 열고, 아니면 열린 프로젝트 없이(서버와 같이 project_recent·project_open·server_info·registry_list만 됨)."""
+    host = build_agent_host(args.profile)
+    if args.project is not None:
+        return AgentWorkspace(host, build_app(_project_root(args), args.profile))
+    cwd = Path.cwd().resolve()
+    return AgentWorkspace(host, build_app(cwd, args.profile) if _is_project_dir(cwd) else None)
+
+
 def _cmd_tools_call(args: argparse.Namespace, out: _Out) -> int:
     """도구 한 번 호출 → 봉투 한 줄(항상 JSON). 세션은 호출마다 새로 만든다. 종료 코드: ok 0, 아니면 오류 코드 표."""
     registry = build_toolset()
-    app = build_app(_project_root(args), args.profile)
-    now = app.clock.now_utc() if app.clock is not None else _now()
-    ctx = ToolContext(app, AgentSession.start(Mode(args.mode), args.client, now))
+    workspace = _tools_workspace(args)
+    clock = workspace.clock()
+    now = clock.now_utc() if clock is not None else _now()
+    ctx = ToolContext(workspace, AgentSession.start(Mode(args.mode), args.client, now))
     try:
         tool_args = _tool_args(args)
     except MatfitError as e:
@@ -611,15 +714,6 @@ def _require_project_dir(root: Path) -> None:
                           issues=(Issue(ErrorCode.NOT_FOUND, "project", f"{PROJECT_FILE} 없음"),))
 
 
-def _load_project(root: Path, profile: str | None) -> App:
-    """프로젝트 확인(ProjectService로 읽힘)·조립. 표준 출력을 더럽히지 않게(MCP stdio) 조립 중 출력은 표준 오류로."""
-    _require_project_dir(root)
-    with contextlib.redirect_stdout(sys.stderr):
-        app = build_app(root, profile)
-        app.project_service.load()
-    return app
-
-
 def _run_wait_max(text: str) -> float:
     try:
         v = float(text)
@@ -631,54 +725,85 @@ def _run_wait_max(text: str) -> float:
 
 
 def _cmd_mcp(args: argparse.Namespace, out: _Out) -> int:
-    """MCP stdio 서버(표준 출력은 프로토콜 전용). `--print-config`는 클라이언트 등록용 JSON만 출력(파일 쓰지 않음)."""
-    root = _project_root(args)
+    """MCP stdio 서버(표준 출력은 프로토콜 전용). 프로그램 단위(§10.4): `--project`를 주면 시작할 때 열고, 없으면 열린
+    프로젝트 없이 시작한다(에이전트가 project_recent·project_open으로 연다). `--print-config`는 클라이언트 등록용
+    JSON만 출력(파일 쓰지 않음)."""
+    root = None if args.project is None else _project_root(args)
     if args.print_config:
-        if not (root / PROJECT_FILE).is_file():
+        if root is not None and not (root / PROJECT_FILE).is_file():
             print(f"경고: {root}에 {PROJECT_FILE}가 없다(matfit 프로젝트 폴더인지 확인)", file=sys.stderr)
         entry = {"command": agent_connect.console_python(),
-                 "args": server_args(str(root), args.mode, args.client_name, args.toolset)}
+                 "args": server_args(None if root is None else str(root), args.mode, args.client_name, args.toolset)}
         print(json.dumps({"mcpServers": {SERVER_KEY: entry}}, ensure_ascii=False, indent=2))
         return 0
     from ap_pkg_matfit.agent import mcp_server  # mcp SDK는 선택 의존성([agent])
 
     mcp_server.require_mcp()
-    app = _load_project(root, args.profile)
+    workspace = AgentWorkspace(build_agent_host(args.profile))
+    if root is not None:
+        workspace.open(root)           # 없음·프로젝트 아님 → NOT_FOUND(4), v1 → MIGRATION_REQUIRED(5)
     registry = build_toolset(args.toolset)
-    now = app.clock.now_utc() if app.clock is not None else _now()
+    clock = workspace.clock()
+    now = clock.now_utc() if clock is not None else _now()
     session = AgentSession.start(Mode(args.mode), args.client_name or "mcp", now)
-    return mcp_server.serve_stdio(app, registry, session, ServerSettings(run_wait_max_s=args.run_wait_max_s),
+    return mcp_server.serve_stdio(workspace, registry, session, ServerSettings(run_wait_max_s=args.run_wait_max_s),
                                   explicit_client=bool(args.client_name))
 
 
-def _pick_project(args: argparse.Namespace, purpose: str) -> Path:
-    """`--pick-project`: 폴더 선택 창(기본 = --project가 프로젝트면 그것, 아니면 최근 프로젝트 첫 항목). 아니면 --project."""
-    root = _project_root(args)
-    if not args.pick_project:
-        return root
-    start = root if (root / PROJECT_FILE).is_file() else None
-    if start is None:
-        try:
-            recent = build_user_settings().recent_projects()
-        except Exception:  # noqa: BLE001 - 설정을 못 읽으면 기본 폴더 없이 연다
-            recent = ()
-        start = next((Path(p) for p in recent if (Path(p) / PROJECT_FILE).is_file()), root)
+def _is_project_dir(path: Path) -> bool:
     try:
-        from ap_pkg_matfit.ui.folder_pick import pick_folder  # Qt는 이 옵션일 때만
-    except ImportError as e:
-        raise MatfitError(ErrorCode.INVALID_STATE, "폴더 선택 창을 열 수 없다(PySide6 없음): --project PATH로 지정한다"
-                          ) from e
-    print(f"프로젝트 폴더를 고르세요({purpose}). 창이 안 보이면 작업 표시줄을 확인하세요.", file=sys.stderr)
-    chosen = pick_folder(f"pkg_matfit 프로젝트 폴더 선택 — Gemini CLI {purpose}", str(start))
-    if not chosen:
-        msg = "프로젝트 폴더를 고르지 않아 아무것도 바꾸지 않았다"
-        raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "project", msg),))
-    return Path(chosen).resolve()
+        return (path / PROJECT_FILE).is_file()
+    except OSError:
+        return False
+
+
+def _listed_projects() -> tuple[tuple[str, ...], str | None]:
+    """GUI 최근·고정 프로젝트(사용자 설정, 읽기 전용 — 깨진 파일도 이름을 바꾸거나 쓰지 않음)와 못 읽었을 때의 사유 —
+    `agent connect`의 예전 프로젝트 단위 연결 정리 대상. 못 읽으면 빈 목록."""
+    try:
+        settings = build_user_settings_reader()
+        items = (*settings.recent_projects(), *settings.pinned_projects())
+        note = settings.problem()
+    except Exception as e:  # noqa: BLE001 - 설정 파일은 보조 정보
+        return (), f"사용자 설정을 읽지 못했다: {type(e).__name__}: {e}"[:300]
+    return tuple(dict.fromkeys(str(p) for p in items)), note
+
+
+def _workspace_root(args: argparse.Namespace) -> Path:
+    """`--workspace`(주지 않으면 현재 폴더) — Gemini CLI 작업 폴더(설치 폴더, §10.4). 폴더가 없으면 NOT_FOUND."""
+    root = Path(args.workspace if args.workspace is not None else ".").resolve()
+    if not root.is_dir():
+        raise MatfitError(ErrorCode.NOT_FOUND, f"작업 폴더가 없다: {root}",
+                          issues=(Issue(ErrorCode.NOT_FOUND, "workspace", "폴더 없음"),))
+    return root
+
+
+def _ignored_project_options(args: argparse.Namespace, *, project: bool) -> list[str]:
+    """받기만 하고 쓰지 않는 예전 프로젝트 선택 옵션(옛 배치 호환, §10.4)."""
+    out = []
+    if project and args.project is not None:
+        out.append("--project")
+    if getattr(args, "recent_project", False):
+        out.append("--recent-project")
+    if getattr(args, "pick_project", False):
+        out.append("--pick")
+    return out
+
+
+def _ignored_note(options: Sequence[str]) -> str:
+    return (f"참고: 프로젝트 선택 옵션({', '.join(options)})은 이제 쓰지 않습니다 — Gemini는 설치 폴더에 연결하고 프로젝트는 "
+            "Gemini에서 project_recent·project_open으로 엽니다.")
+
+
+def _internal(e: Exception) -> MatfitError:
+    """agent connect·disconnect의 분류되지 않은 예외 → INTERNAL(`--json`이어도 §3 봉투로 내도록)."""
+    return MatfitError(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}"[:500])
 
 
 def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = None) -> int:
     """agent connect·disconnect 오류: `--json`이면 §3 봉투 모양 한 줄, 아니면 표준 오류(수동 조각 포함)."""
     snippet = dict(e.detail).get("manual_snippet")
+    guide = list(dict(e.detail).get("install_guide") or ())
     if out.as_json:
         err: dict[str, Any] = {"code": str(e.code), "message": e.message,
                                "issues": [{"path": i.path, "message": i.message, "severity": i.severity}
@@ -686,6 +811,8 @@ def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = Non
                                "retryable": bool(e.retryable), "hint": []}
         if snippet:
             err["manual_snippet"] = snippet
+        if guide:
+            err["install_guide"] = guide
         env: dict[str, Any] = {"ok": False, "error": err, "toolset_version": TOOLSET_VERSION, "warnings": []}
         if data is not None:
             env["data"] = dict(data)
@@ -695,7 +822,20 @@ def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = Non
         if snippet:
             print("수동으로 넣을 조각(.gemini/settings.json):", file=sys.stderr)
             print(snippet, file=sys.stderr)
+        for line in guide:
+            print(line, file=sys.stderr)
     return EXIT_CODES.get(e.code, 1)
+
+
+def _legacy_lines(d: Mapping[str, Any]) -> list[str]:
+    cleaned, failed = d.get("legacy_cleaned") or [], d.get("legacy_failed") or []
+    lines = []
+    if cleaned:
+        lines.append(f"예전 프로젝트별 Gemini 연결 {len(cleaned)}곳을 정리했습니다(그 연결이 더한 것만 지움, 백업 남김): "
+                     + ", ".join(cleaned))
+    for f in failed:
+        lines.append(f"예전 프로젝트별 Gemini 연결을 정리하지 못했습니다: {f['path']} — {f['reason']}")
+    return lines
 
 
 def _connect_lines(d: Mapping[str, Any]) -> list[str]:
@@ -703,57 +843,164 @@ def _connect_lines(d: Mapping[str, Any]) -> list[str]:
     if d["changed"]:
         changed = "예" + (f" (백업 {d['backup_path']})" if d.get("backup_path") else "")
     lines = [f"Gemini CLI 연결{' 미리보기(쓰지 않음)' if d.get('dry_run') else ''}: {d['settings_path']}",
+             f"  작업 폴더: {d['workspace']} (프로그램 단위 — 프로젝트는 Gemini에서 엽니다)",
              f"  변경: {changed}",
              f"  모드: {d['mode']} (최고 등급 {d['max_tier']})",
              f"  끈 Gemini 내장 도구: {', '.join(d['excluded_builtin']) or '없음'}"]
     if d.get("check"):
         c = d["check"]
         lines.append(f"  점검: MCP 서버 시작·도구 {c['tools']}개 확인(toolset {c['toolset_version']})")
+    lines += [f"  {ln}" for ln in _legacy_lines(d)]
     return [*lines, "다음:", *(f"  - {s}" for s in d.get("next") or ())]
 
 
+def _connect_quiet_lines(d: Mapping[str, Any]) -> list[str]:
+    """`--quiet`(connect_gemini.bat): 설정을 바꿨을 때만(처음 연결·모드 변경·설치 위치 변경) 짧은 요약 — 더한 것,
+    끈 내장 도구, 점검 결과, 예전 프로젝트별 연결 정리, 프로젝트 여는 법, 폴더 신뢰, 되돌리는 법. 바뀐 것이 없으면
+    예전 연결을 정리했을 때만 그 한 줄."""
+    if not d["changed"]:
+        return _legacy_lines(d)
+    excluded = d["excluded_builtin"]
+    lines = [f"Gemini CLI를 이 폴더에 연결했습니다(프로그램 단위): {d['settings_path']}"
+             + (f" (백업 {d['backup_path']})" if d.get("backup_path") else ""),
+             f"  더한 것: MCP 서버 {SERVER_KEY}(mcpServers.{SERVER_KEY}, 프로젝트 없이 시작), 모드 {d['mode']}"
+             f"(최고 등급 {d['max_tier']})",
+             "  끈 Gemini 내장 도구: "
+             + (f"{', '.join(excluded)}(이 폴더에서만, 켜려면 --allow-shell)" if excluded else "없음")]
+    if d.get("check"):
+        c = d["check"]
+        lines.append(f"  점검: MCP 서버 시작·도구 {c['tools']}개 확인(toolset {c['toolset_version']})")
+    lines += [f"  {ln}" for ln in _legacy_lines(d)]
+    return [*lines, f"  {agent_connect.open_project_line()}",
+            "  Gemini CLI가 폴더 신뢰(Trust folder)를 물으면 신뢰를 고르세요(그래야 matfit 서버가 켜집니다)",
+            f"  되돌리기: 설치 폴더의 {agent_connect.DISCONNECT_BAT}(이 연결이 더한 것만 지웁니다)"]
+
+
+def _require_client(dry_run: bool) -> str:
+    """`--require-client`·`--run-client`: 클라이언트 명령(gemini) 경로. PATH에 없으면 설치 안내와 함께 NOT_FOUND
+    (설치는 하지 않는다)."""
+    exe = agent_connect.gemini_command()
+    if exe is None:
+        msg = "Gemini CLI(gemini 명령)를 PATH에서 찾지 못했다" + ("" if dry_run else ". 연결 설정은 끝났다")
+        raise MatfitError(ErrorCode.NOT_FOUND, msg, issues=(Issue(ErrorCode.NOT_FOUND, "client", "gemini 명령 없음"),),
+                          detail=(("install_guide", tuple(agent_connect.install_guide_lines())),))
+    return exe
+
+
+def _connect_mode(args: argparse.Namespace, workspace: Path, record_dir: Path) -> tuple[Mode, bool]:
+    """모드·--allow-shell: 명령 줄 값 → (`--keep-mode`면) 이 작업 폴더의 연결 기록 값(사용자 설정 폴더) → 기본
+    (operate, 셸 끔)."""
+    mode, shell = args.mode, args.allow_shell
+    if args.keep_mode:
+        rec_mode, rec_shell = agent_connect.recorded_mode(record_dir, workspace)
+        mode = rec_mode if mode is None else mode
+        shell = rec_shell if shell is None else shell
+    return Mode(mode if mode is not None else Mode.OPERATE.value), bool(shell)
+
+
 def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
-    """MCP 클라이언트(Gemini CLI) 프로젝트 설정에 matfit 서버 등록. 승인 명령은 두지 않는다(§9)."""
+    """MCP 클라이언트(Gemini CLI) 작업 폴더 설정에 matfit 서버(프로젝트 없이 시작) 등록(§10.4). 승인 명령은 두지 않는다
+    (§9). 프로젝트 선택 옵션은 받기만 하고 쓰지 않는다(한 줄 안내). GUI 최근 프로젝트 목록은 바꾸지 않고, 그 목록의
+    예전 프로젝트 단위 연결은 기록된 것만 정리한다. `--check-if-changed`면 설정을 바꿨을 때만 `--check`를 한다.
+    `--run-client`면 이어서 같은 창에서 gemini를 작업 폴더에서 실행하고 그 종료 코드로 끝낸다(connect_gemini.bat)."""
     data: dict[str, Any] | None = None
+    exe: str | None = None
     try:
-        root = _pick_project(args, "연결")
-        _load_project(root, args.profile)
-        data = agent_connect.connect_gemini(root, Mode(args.mode), allow_shell=args.allow_shell, dry_run=args.dry_run)
-        if args.check:
+        if args.run_client and (out.as_json or args.dry_run):
+            msg = "--run-client는 --json·--dry-run과 함께 쓸 수 없다"
+            raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "run_client", msg),))
+        workspace = _workspace_root(args)
+        ignored = _ignored_project_options(args, project=True)
+        if ignored and not out.as_json:
+            print(_ignored_note(ignored), file=sys.stderr)
+        record_dir = user_settings_dir()
+        mode, allow_shell = _connect_mode(args, workspace, record_dir)
+        listed, settings_note = _listed_projects()
+        data = agent_connect.connect_gemini(workspace, mode, record_dir=record_dir, allow_shell=allow_shell,
+                                            dry_run=args.dry_run, legacy_projects=listed)
+        data["ignored_options"] = ignored
+        data["settings_note"] = settings_note
+        if args.check or (args.check_if_changed and data["changed"]):
+            if not out.as_json:
+                print("MCP 서버를 한 번 띄워 점검합니다(몇 초 걸릴 수 있음)…", file=sys.stderr, flush=True)
             srv = data["server"]
             data["check"] = agent_connect.check_server(srv["command"], srv["args"], srv["cwd"])
+        if args.require_client or args.run_client:
+            exe = _require_client(args.dry_run)
     except MatfitError as e:
         return _agent_error(out, e, data)
-    if out.as_json:
-        print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, separators=(",", ":")))
-    else:
-        for line in _connect_lines(data):
-            print(line)
-        if args.open_client and not args.dry_run:
-            print()
-            agent_connect.offer_open_gemini(root)
-    return 0
-
-
-def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
-    try:
-        root = _pick_project(args, "해제")
-        _require_project_dir(root)
-        data = agent_connect.disconnect_gemini(root, dry_run=args.dry_run)
-    except MatfitError as e:
-        return _agent_error(out, e)
+    except Exception as e:  # noqa: BLE001 - --json이어도 §3 봉투(INTERNAL, 1)
+        return _agent_error(out, _internal(e), data)
     if out.as_json:
         print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, separators=(",", ":")))
         return 0
-    changed = "없음(matfit 항목이 없음)"
-    if data["changed"]:
-        changed = "예" + (f" (백업 {data['backup_path']})" if data.get("backup_path") else "")
+    for line in (_connect_quiet_lines(data) if args.quiet else _connect_lines(data)):
+        print(line)
+    if args.run_client and exe is not None:
+        return _run_client(workspace, mode, allow_shell, exe)
+    if args.open_client and not args.dry_run:
+        print()
+        agent_connect.offer_open_gemini(workspace)
+    return 0
+
+
+def _run_client(workspace: Path, mode: Mode, allow_shell: bool, exe: str) -> int:
+    """`--run-client`: 한 줄 알리고 같은 창에서 gemini 실행(작업 폴더 = 연결한 폴더), 종료 코드 그대로."""
+    shell = ", Gemini 셸·파일 쓰기 도구 켬" if allow_shell else ""
+    print(f"Gemini CLI를 엽니다 — 작업 폴더: {workspace}, 모드 {mode}{shell}")
+    print(f'  프로젝트는 Gemini에게 말하세요(예: "{agent_connect.OPEN_PROJECT_EXAMPLE}"). 서버 점검은 '
+          f"{agent_connect.CONNECT_BAT} --check, 해제는 {agent_connect.DISCONNECT_BAT}")
+    try:
+        code = agent_connect.run_client(workspace, agent_connect.client_command(exe))
+    except MatfitError as e:
+        return _agent_error(_Out(False), e)
+    if code != 0:
+        print(f"Gemini CLI가 종료 코드 {code}로 끝났다", file=sys.stderr)
+    return code
+
+
+def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
+    """작업 폴더 연결 해제(기록된 항목만). `--project PATH`면 그 프로젝트의 예전 프로젝트 단위 연결도 해제한다(§10.4) —
+    그 부분은 부분 결과(`legacy_project.error`)로 알리고 해제 전체를 실패로 만들지 않는다(작업 폴더는 이미 바뀜).
+    `--recent-project`·`--pick`은 받기만 하고 쓰지 않는다."""
+    try:
+        workspace = _workspace_root(args)
+        legacy: Path | None = None
+        if args.project is not None:
+            legacy = _project_root(args)
+            _require_project_dir(legacy)
+        ignored = _ignored_project_options(args, project=False)
+        if ignored and not out.as_json:
+            print(_ignored_note(ignored), file=sys.stderr)
+        data = agent_connect.disconnect_gemini(workspace, record_dir=user_settings_dir(), dry_run=args.dry_run)
+        data["legacy_project"] = (None if legacy is None
+                                  else agent_connect.legacy_project_result(legacy, dry_run=args.dry_run))
+        data["ignored_options"] = ignored
+    except MatfitError as e:
+        return _agent_error(out, e)
+    except Exception as e:  # noqa: BLE001 - --json이어도 §3 봉투(INTERNAL, 1)
+        return _agent_error(out, _internal(e))
+    if out.as_json:
+        print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, separators=(",", ":")))
+        return 0
+
+    def changed(d: Mapping[str, Any], none: str) -> str:
+        return ("예" + (f" (백업 {d['backup_path']})" if d.get("backup_path") else "")) if d["changed"] else none
+
     print(f"Gemini CLI 연결 해제{' 미리보기(쓰지 않음)' if data['dry_run'] else ''}: {data['settings_path']}")
-    print(f"  변경: {changed}")
+    print(f"  작업 폴더: {workspace}")
+    print(f"  변경: {changed(data, '없음(matfit 항목이 없음)')}")
     if data["removed_server"]:
         print(f"  지운 서버: mcpServers.{SERVER_KEY}")
     if data["restored_builtin"]:
         print(f"  다시 켠 Gemini 내장 도구: {', '.join(data['restored_builtin'])}")
+    lp = data["legacy_project"]
+    if lp is not None and lp.get("error"):
+        print(f"  예전 프로젝트 연결: {lp['path']} — 해제하지 못했습니다({lp['error']['code']}): "
+              f"{lp['error']['message']}")
+    elif lp is not None:
+        print(f"  예전 프로젝트 연결: {lp['project']} — 변경: {changed(lp, '없음')}")
+    print(f"  다시 연결은 {agent_connect.CONNECT_BAT}")
     return 0
 
 
@@ -779,7 +1026,7 @@ def _common() -> argparse.ArgumentParser:
 def build_parser() -> argparse.ArgumentParser:
     common = _common()
     parser = argparse.ArgumentParser(prog="matfit", description="AP PKG 가상시험·재료물성 자동 역추정")
-    parser.add_argument("--project", default=".", help="프로젝트 폴더(기본: 현재 폴더)")
+    parser.add_argument("--project", default=None, help="프로젝트 폴더(기본: 현재 폴더)")
     parser.add_argument("--profile", default=None, help="실행 프로필 ID")
     parser.add_argument("--json", action="store_true", help="기계 판독 JSON 출력")
     top = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -793,9 +1040,15 @@ def build_parser() -> argparse.ArgumentParser:
         g = top.add_parser(name, help=help_)
         return g.add_subparsers(dest=f"{name}_command", required=True, metavar="SUBCOMMAND")
 
-    sp = leaf(group("project", "프로젝트"), "init", _cmd_project_init, "프로젝트 초기화")
+    proj = group("project", "프로젝트")
+    sp = leaf(proj, "init", _cmd_project_init, "프로젝트 초기화")
     sp.add_argument("--id", required=True)
     sp.add_argument("--name", required=True)
+    sp = leaf(proj, "convert-v1", _cmd_project_convert_v1,
+              "v1 프로젝트를 v2 복사본으로 변환(원본은 그대로)")
+    sp.add_argument("--dest", default=None, help="복사본 폴더(기본: <원본>_v2)")
+    sp.add_argument("--dry-run", action="store_true", help="계획만 출력")
+    sp.add_argument("--no-hardlink", action="store_true", help="실행 결과 파일도 모두 복사")
 
     data = group("data", "데이터")
     sp = leaf(data, "import", _cmd_data_import, "시험 곡선 가져오기")
@@ -880,9 +1133,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("id")
     sp.add_argument("assign", nargs="+", metavar="PID=ROLE")
 
-    sp = leaf(group("recipe-chit", "CHIT 시험 레시피"), "confirm", _cmd_recipe_chit_confirm,
-              "저장된 초안을 불변 스냅샷으로 확정")
-    sp.add_argument("id")
+    sp = leaf(group("recipe-combo", "시험 레시피(방법) × PKG 조합"), "confirm", _cmd_recipe_combo_confirm,
+              "조합 확정(→ 조건 케이스 자동 연결)")
+    sp.add_argument("--kind", required=True, choices=("bend", "rig"), help="연결 종류(bend = 굽힘, rig = CHIT)")
+    sp.add_argument("method", metavar="METHOD", help="시험 레시피(방법) ID")
+    sp.add_argument("--package", action="append", default=None, metavar="P",
+                    help="PKG ID(여러 번). 없으면 적용 PKG 중 확정이 아닌 조합")
 
     pk = group("package", "가져온 패키지(.k, 단계 9)")
     sp = leaf(pk, "import", _cmd_package_import, "패키지 상세 .k 가져오기(kind=imported)")
@@ -956,19 +1212,41 @@ def build_parser() -> argparse.ArgumentParser:
 
     agent = group("agent", "MCP 클라이언트 연결(단계 20 A3; 승인 명령은 없다 — 승인은 GUI에서만)")
     sp = leaf(agent, "connect", _cmd_agent_connect,
-              "클라이언트 프로젝트 설정에 matfit 서버 등록(<project>/.gemini/settings.json 병합·백업)")
+              "작업 폴더(설치 폴더) Gemini 설정에 matfit 서버 등록(<workspace>/.gemini/settings.json 병합·백업; 프로젝트는 "
+              "에이전트가 project_open으로 연다)")
     sp.add_argument("--client", required=True, choices=list(CLIENTS))
-    sp.add_argument("--mode", choices=modes, default=Mode.OPERATE.value, help="서버 세션 모드(기본 operate)")
-    sp.add_argument("--allow-shell", action="store_true", help="클라이언트 내장 셸·파일 쓰기 도구를 끄지 않는다")
+    sp.add_argument("--workspace", default=None,
+                    help="Gemini CLI 작업 폴더(기본: 현재 폴더; connect_gemini.bat은 설치 폴더 \"%%~dp0.\")")
+    sp.add_argument("--mode", choices=modes, default=None, help="서버 세션 모드(기본 operate, --keep-mode면 기록된 모드)")
+    sp.add_argument("--allow-shell", action=argparse.BooleanOptionalAction, default=None,
+                    help="클라이언트 내장 셸·파일 쓰기 도구를 끄지 않는다(기본 끔, --keep-mode면 기록된 값)")
+    sp.add_argument("--keep-mode", action="store_true",
+                    help="--mode·--[no-]allow-shell을 주지 않으면 이 작업 폴더 연결 기록(사용자 설정 폴더)의 값을 이어 쓴다"
+                         "(connect_gemini.bat용)")
     sp.add_argument("--check", action="store_true", help="적힌 명령으로 서버를 띄워 MCP initialize·tools/list 확인")
+    sp.add_argument("--check-if-changed", action="store_true",
+                    help="설정을 바꿨을 때만(처음 연결·모드 변경·설치 위치 변경) --check를 한다(connect_gemini.bat용)")
     sp.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔 내용만 보인다")
-    sp.add_argument("--pick-project", action="store_true", help="폴더 선택 창으로 프로젝트 고르기(원클릭 배치용)")
+    sp.add_argument("--pick-project", "--pick", action="store_true",
+                    help="받기만 하고 쓰지 않는다(예전 배치 호환; 프로젝트는 에이전트가 project_open으로 연다)")
+    sp.add_argument("--recent-project", action="store_true",
+                    help="받기만 하고 쓰지 않는다(예전 배치 호환; --project도 connect에서는 쓰지 않는다)")
     sp.add_argument("--open-client", action="store_true",
-                    help="연결 뒤 gemini가 있으면 프로젝트 폴더에서 새 창으로 열지 묻는다(없으면 설치 안내, 원클릭 배치용)")
-    sp = leaf(agent, "disconnect", _cmd_agent_disconnect, "연결 해제(연결 기록에 있는 항목만 지움)")
+                    help="연결 뒤 gemini가 있으면 작업 폴더에서 새 창으로 열지 묻는다(없으면 설치 안내)")
+    sp.add_argument("--quiet", action="store_true",
+                    help="사람용 출력은 설정을 바꿨을 때만 짧은 요약(connect_gemini.bat용, --json에는 영향 없음)")
+    sp.add_argument("--require-client", action="store_true",
+                    help="연결 뒤 gemini가 PATH에 없으면 설치 안내를 내고 NOT_FOUND(4)로 끝낸다(설치는 하지 않음)")
+    sp.add_argument("--run-client", action="store_true",
+                    help="연결 뒤 같은 창에서 작업 폴더를 작업 폴더로 gemini를 실행하고 그 종료 코드로 끝낸다"
+                         "(--require-client 포함, --json·--dry-run과 함께 못 씀; connect_gemini.bat용)")
+    sp = leaf(agent, "disconnect", _cmd_agent_disconnect,
+              "연결 해제(작업 폴더에서 연결 기록에 있는 항목만 지움; --project PATH면 그 프로젝트의 예전 연결도)")
     sp.add_argument("--client", required=True, choices=list(CLIENTS))
+    sp.add_argument("--workspace", default=None, help="Gemini CLI 작업 폴더(기본: 현재 폴더)")
     sp.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔지만 보인다")
-    sp.add_argument("--pick-project", action="store_true", help="폴더 선택 창으로 프로젝트 고르기(원클릭 배치용)")
+    sp.add_argument("--pick-project", "--pick", action="store_true", help="받기만 하고 쓰지 않는다(예전 배치 호환)")
+    sp.add_argument("--recent-project", action="store_true", help="받기만 하고 쓰지 않는다(예전 배치 호환)")
 
     leaf(top, "gui", _cmd_gui, "GUI 실행")
     return parser
@@ -990,6 +1268,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(args.func(args, out))
     except MatfitError as e:
         _err(e.code, e.message, e.issues)
+        if e.code is ErrorCode.MIGRATION_REQUIRED:
+            print(f"matfit project convert-v1 --project {_project_root(args)}", file=sys.stderr)
         return EXIT_CODES.get(e.code, 1)
     except Exception as e:  # noqa: BLE001 - 분류되지 않은 예외는 INTERNAL(1)
         _err(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}")

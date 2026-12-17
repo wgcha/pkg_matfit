@@ -1,7 +1,7 @@
 """`lsdyna@1` SolverProvider: 덱 빌더 + 로컬 프로세스 실행기 + ASCII 출력 판독기 + MAT_024/ADD_EROSION 인코더.
 `solver_mode="gpu"`(GPU Dyna)면 판독기만 `GpuResultReader`(gpu_hist.csv)로 바꾼다.
 
-클러스터(Slurm/LSF)는 `JobExecutor` 뒤 어댑터로 예약하고 구현하지 않는다(설계서 §11-1).
+`executor="remote_gateway"`면 실행기만 원격 HPC 게이트웨이(`GatewayExecutor`, 단계 21)로 바꾼다(덱·판독기는 같다).
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ...execution.local_process import LocalProcessExecutor
+from ...execution.remote_gateway import GatewayExecutor
 from ...files.project_files import LocalProjectFiles
 from .deck import LsDynaDeckBuilder
 from .gpu_output import GpuResultReader
@@ -36,12 +37,14 @@ class LsDynaProvider:  # SolverProvider
     def components(self, profile: ExecutionProfile) -> SolverComponents:
         if profile.solver_ref != SOLVER_REF:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"lsdyna@1 프로필이 아니다: {profile.solver_ref}")
-        if profile.executor != "local_process":
+        if profile.executor not in ("local_process", "remote_gateway"):
             raise MatfitError(ErrorCode.INVALID_INPUT,
-                              f"lsdyna@1은 local_process 실행기만 지원한다(클러스터 예약): {profile.executor}")
+                              f"lsdyna@1은 local_process·remote_gateway 실행기만 지원한다: {profile.executor}")
+        if profile.executor == "remote_gateway" and profile.solver_mode == "gpu":
+            raise MatfitError(ErrorCode.INVALID_INPUT, "원격 HPC 게이트웨이는 LS-DYNA(SMP·MPP)만 실행한다(GPU 불가)")
         enc = Mat024ErosionEncoder()
         # GPU Dyna(이슈 #34): 같은 키파일을 풀고 결과만 CSV로 낸다 → 판독기만 바꾼다
         reader = GpuResultReader(self._files) if profile.solver_mode == "gpu" else LsDynaResultReader(self._files)
-        return SolverComponents(LsDynaDeckBuilder(self._files, enc),
-                                LocalProcessExecutor(self._files, profile, self._clock),
-                                reader, ((MODEL_REF, enc),))
+        executor = (GatewayExecutor(self._files, profile, self._clock) if profile.executor == "remote_gateway"
+                    else LocalProcessExecutor(self._files, profile, self._clock))
+        return SolverComponents(LsDynaDeckBuilder(self._files, enc), executor, reader, ((MODEL_REF, enc),))

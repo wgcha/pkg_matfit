@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from ap_pkg_matfit.application.project_service import PROJECT_FILE
+from ap_pkg_matfit.application.project_service import PROJECT_FILE, PROJECT_SCHEMA, V1_SCHEMA
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,6 +15,18 @@ class RecentEntry:
     name: str
     exists: bool       # project.json이 있는가(없으면 열 수 없음)
     pinned: bool
+    schema: int | None = None   # project.json의 schema_version(없거나 못 읽으면 None)
+
+    @property
+    def suffix(self) -> str:
+        """목록 꼬리표(단계 18 D3 §6.3): v1은 열면 변환, 모르는 schema·깨진 파일은 열 수 없음."""
+        if not self.exists:
+            return "(없음)"
+        if self.schema == V1_SCHEMA:
+            return "(v1 — 열면 변환)"
+        if self.schema != PROJECT_SCHEMA:
+            return "(열 수 없음)"
+        return ""
 
 
 def is_project_dir(path: str | Path) -> bool:
@@ -24,20 +36,31 @@ def is_project_dir(path: str | Path) -> bool:
         return False
 
 
+def _read_project(path: str | Path) -> dict | None:
+    try:
+        data = json.loads((Path(path) / PROJECT_FILE).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _name_of(path: str | Path, data: dict | None) -> str:
+    p = Path(path)
+    for k in ("name", "project_id"):
+        v = (data or {}).get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return p.name or str(p)
+
+
+def _schema_of(data: dict | None) -> int | None:
+    v = (data or {}).get("schema_version")
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
 def project_name(path: str | Path) -> str:
     """project.json의 이름(없으면 ID) — 읽기 실패 시 폴더명."""
-    p = Path(path)
-    folder = p.name or str(p)
-    try:
-        data = json.loads((p / PROJECT_FILE).read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            for k in ("name", "project_id"):
-                v = data.get(k)
-                if isinstance(v, str) and v.strip():
-                    return v.strip()
-    except (OSError, ValueError):
-        pass
-    return folder
+    return _name_of(path, _read_project(path))
 
 
 def _norm(path: str) -> str:
@@ -61,8 +84,24 @@ def list_entries(settings: object | None) -> tuple[list[RecentEntry], list[Recen
 
     def entry(p: str, pin: bool) -> RecentEntry:
         ok = is_project_dir(p)
-        return RecentEntry(p, project_name(p) if ok else (Path(p).name or p), ok, pin)
+        data = _read_project(p) if ok else None
+        return RecentEntry(p, _name_of(p, data) if ok else (Path(p).name or p), ok, pin, _schema_of(data))
     return [entry(p, True) for p in pinned], [entry(p, False) for p in recent if _norm(p) not in keys]
+
+
+def project_schema_quiet(path: str | Path) -> int | None:
+    """목록용 schema(못 읽으면 None)."""
+    return _schema_of(_read_project(path))
+
+
+def next_openable(settings: object | None, skip: str | Path) -> str | None:
+    """최근 목록에서 skip이 아닌 첫 schema 2 프로젝트(v1 변환을 취소했을 때 시작용, 단계 18 D3 §6.1)."""
+    if settings is None:
+        return None
+    for p in _safe(settings.recent_projects, ()):
+        if _norm(str(p)) != _norm(str(skip)) and is_project_dir(p) and project_schema_quiet(p) == PROJECT_SCHEMA:
+            return p
+    return None
 
 
 def startup_project(arg: str | None, settings: object | None, cwd: str | Path = ".") -> str:

@@ -4,9 +4,10 @@ from __future__ import annotations
 import math
 import re
 import shutil
+import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -39,6 +40,9 @@ from .recipe_links import RECIPE_LINKS, link_for
 from .registry import Registry
 
 PROJECT_FILE = "project.json"
+PROJECT_SCHEMA = 2                 # 이 버전이 읽고 쓰는 프로젝트 스키마(단계 18 D3: 시험 레시피 = 방법 × PKG 조합)
+V1_SCHEMA = 1                      # 예전 프로젝트(v1): 열기 전에 v2 복사본으로 변환한다(`application/migrate_v1.py`)
+MIGRATION_REQUIRED_MSG = "v1 프로젝트 — v2 복사본으로 변환해야 엽니다"
 NORMALIZED_DIR = "inputs/normalized"
 EXECUTION_OVERRIDE_DIR = "config/profiles/execution"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -123,6 +127,16 @@ def _package_materials(m: "ProjectManifest") -> set[str]:
         if imp is not None:
             out |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
     return out
+
+
+def check_schema(schema: object) -> None:
+    """프로젝트 스키마로 열 수 있는가(decode 전): v1 → MIGRATION_REQUIRED, 2가 아니면 INVALID_INPUT."""
+    if schema == PROJECT_SCHEMA and not isinstance(schema, bool):
+        return
+    if schema == V1_SCHEMA and not isinstance(schema, bool):
+        raise MatfitError(ErrorCode.MIGRATION_REQUIRED, MIGRATION_REQUIRED_MSG)
+    raise MatfitError(ErrorCode.INVALID_INPUT,
+                      f"알 수 없는 프로젝트 스키마: {schema}(이 버전은 {PROJECT_SCHEMA}까지 읽음)")
 
 
 def _invalid(msg: str, path: str = "") -> MatfitError:
@@ -293,6 +307,9 @@ class ProjectService:
         self._importer = importer
         self._catalog = catalog
         self._registry = registry
+        # project.json 읽기-바꾸기-저장(`_mutate`)을 한 번에 하나씩: 배경 작업 스레드의 쓰기가 화면의 바로 저장과 겹쳐도
+        # 한쪽 편집을 잃지 않게 한다(같은 스레드 안의 겹친 호출은 허용 — RLock)
+        self._lock = threading.RLock()
         self._chit: tuple[object, object, Path | None] | None = None
         self._prune_recipes: object | None = None      # (files, case_id) → 정리 내역, bootstrap이 붙인다
         self.last_recipe_refs: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
@@ -311,7 +328,7 @@ class ProjectService:
     def init_project(self, project_id: str, name: str) -> ProjectManifest:
         if self._files.exists(PROJECT_FILE):
             raise MatfitError(ErrorCode.INVALID_STATE, "이미 프로젝트가 있다")
-        m = ProjectManifest(1, project_id, name, U.REQUIRED_UNIT_SYSTEM, (), (), (),
+        m = ProjectManifest(PROJECT_SCHEMA, project_id, name, U.REQUIRED_UNIT_SYSTEM, (), (), (),
                             ParameterSet(()), (), "local_dyna", bounds_auto=True)
         for d in ("config", "recipes", "inputs", "library", ".runtime"):
             self._files.write_bytes_atomic(f"{d}/.keep", b"", kind="placeholder")
@@ -320,14 +337,20 @@ class ProjectService:
         return m
 
     def save(self, manifest: ProjectManifest) -> ArtifactRef:
+        """매니페스트 저장. 스키마가 `PROJECT_SCHEMA`가 아니면 INVALID_STATE(코드 버그 방지 — v1은 변환기만 쓴다)."""
+        if manifest.schema_version != PROJECT_SCHEMA:
+            raise MatfitError(ErrorCode.INVALID_STATE,
+                              f"프로젝트 스키마 {manifest.schema_version}로 저장할 수 없다(이 버전은 {PROJECT_SCHEMA})")
         return self._files.write_json_atomic(PROJECT_FILE, manifest, kind="project")
 
     def load(self) -> ProjectManifest:
+        """매니페스트 판독. 없음 → NOT_FOUND, 스키마를 decode보다 먼저 본다(v1 → MIGRATION_REQUIRED, 모르는 값 →
+        INVALID_INPUT)."""
         if not self._files.exists(PROJECT_FILE):
             raise MatfitError(ErrorCode.NOT_FOUND, "project.json 없음")
-        m: ProjectManifest = decode(ProjectManifest, self._files.read_json(PROJECT_FILE))
-        if m.schema_version != 1:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 프로젝트 스키마: {m.schema_version}")
+        raw = self._files.read_json(PROJECT_FILE)
+        check_schema(raw.get("schema_version") if isinstance(raw, Mapping) else None)
+        m: ProjectManifest = decode(ProjectManifest, raw)
         U.require_unit_system(m.unit_system)
         return m
 
@@ -427,9 +450,12 @@ class ProjectService:
         self._files.write_bytes_atomic(f"{base}/band.csv", band_csv, kind="band_csv")
         self._files.write_bytes_atomic(f"{base}/target.csv", target_csv, kind="target_csv")
         self._files.write_json_atomic(f"{base}/meta.json", meta, kind="dataset_meta")
-        cases = tuple(replace(c, dataset_id=dataset_id) if c.case_id == case_id else c
-                      for c in manifest.cases)
-        self.save(replace(manifest, cases=cases))
+        def link(mm: ProjectManifest) -> ProjectManifest:     # 그사이 다른 편집이 저장됐을 수 있다: 다시 읽어 그 케이스만
+            if mm.case(case_id) is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+            return replace(mm, cases=tuple(replace(c, dataset_id=dataset_id) if c.case_id == case_id else c
+                                           for c in mm.cases))
+        self._mutate(link)
         return load_observation(self._files, f"{base}/meta.json")
 
     def register_curves(self, case_id: str, curves: Sequence[CurveSeries], band: BandSpec = BandSpec(),
@@ -488,9 +514,11 @@ class ProjectService:
     # -------------------------------------------------------------- 케이스·편집
 
     def _mutate(self, fn) -> ProjectManifest:
-        """매니페스트를 다시 읽어 `fn(manifest) -> manifest`로 바꾸고 저장한다."""
-        m = fn(self.load())
-        self.save(m)
+        """매니페스트를 다시 읽어 `fn(manifest) -> manifest`로 바꾸고 저장한다. 읽기부터 저장까지 잠금 안에서 한다(다른
+        스레드의 `_mutate`는 기다린다 — 그사이 저장된 편집을 옛 매니페스트로 덮어쓰지 않게)."""
+        with self._lock:
+            m = fn(self.load())
+            self.save(m)
         return m
 
     def add_case(self, case: CaseSpec, join_stages: bool = True) -> ProjectManifest:
@@ -515,6 +543,15 @@ class ProjectService:
     def _join(self, case: CaseSpec, join_stages: bool) -> None:
         ok = join_stages and case.role == "fit" and callable(self._join_recipes)
         self.last_recipe_joins = self._join_recipes(self._files, case.case_id, case.test_id) if ok else ()  # type: ignore[misc]
+
+    def join_stages(self, case_id: str) -> str:
+        """저장된 케이스를 같은 시험의 레시피 단계에 넣는다(`add_case(join_stages=False)`로 먼저 추가한 뒤, 조건 적용 등이
+        끝나고 넣을 때 — 되돌릴 때 레시피 파일을 다시 쓰지 않게). 반환 = 안내 글(`recipe_joins_note`)."""
+        case = self.load().case(case_id)
+        if case is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        self._join(case, True)
+        return self.recipe_joins_note()
 
     def attach_recipe_joiner(self, fn: object) -> None:
         self._join_recipes = fn
@@ -566,6 +603,43 @@ class ProjectService:
         if empty:
             note += f" 단계 {', '.join(empty)}에는 케이스가 없으니 실행 전에 케이스를 넣으세요."
         return note
+
+    def specimen_for(self, package_id: str) -> str:
+        """PKG의 시편 ID: 그 PKG를 쓰는 첫 시편, 없으면 `spec_<p>`(겹치면 `_2`, `_3` …)를 만들어 저장한다(단계 18 E B4).
+        없는 PKG → NOT_FOUND."""
+        m = self.load()
+        if m.package(package_id) is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 패키지: {package_id}")
+        sp = next((s for s in m.specimens if s.package_id == package_id), None)
+        if sp is not None:
+            return sp.specimen_id
+        taken = {s.specimen_id for s in m.specimens}
+        stem = f"spec_{package_id}"[:60]
+        sid, n = stem, 2
+        while sid in taken:
+            sid, n = f"{stem}_{n}", n + 1
+        _check_id(sid, "specimen")
+
+        def fn(mm: ProjectManifest) -> ProjectManifest:
+            if any(s.specimen_id == sid for s in mm.specimens):
+                return mm
+            return replace(mm, specimens=mm.specimens + (Specimen(sid, package_id),))
+        self._mutate(fn)
+        return sid
+
+    def drop_unused_specimens(self, specimen_ids: Iterable[str]) -> tuple[str, ...]:
+        """주어진 시편 중 어느 케이스도 쓰지 않는 것을 지운다(`specimen_for`로 만든 뒤 케이스 추가를 되돌릴 때). 지울 것이
+        없으면 저장하지 않는다. 반환 = 지운 시편."""
+        ids = set(specimen_ids)
+        if not ids:
+            return ()
+        with self._lock:
+            m = self.load()
+            used = {c.specimen_id for c in m.cases}
+            drop = tuple(s.specimen_id for s in m.specimens if s.specimen_id in ids and s.specimen_id not in used)
+            if drop:
+                self.save(replace(m, specimens=tuple(s for s in m.specimens if s.specimen_id not in drop)))
+        return drop
 
     def update_case(self, case: CaseSpec) -> ProjectManifest:
         def fn(m: ProjectManifest) -> ProjectManifest:
@@ -756,18 +830,6 @@ class ProjectService:
                     pass
         self.last_end_time_kept = tuple(kept)
         return self.load()
-
-    def link_rig_recipe(self, case_ids: Sequence[str], recipe_id: str,
-                        recipe_hash: str | None = None) -> ProjectManifest:
-        """확정 시험(CHIT) 레시피를 chit 케이스에 고정한다(`link_recipe("rig", …)`): 방향을 레시피 side로 맞추고
-        데이터가 있으면 종료 시간을 다시 계산한다. chit 아닌 케이스 → INVALID_INPUT."""
-        return self.link_recipe("rig", case_ids, recipe_id, recipe_hash)
-
-    def link_bend_recipe(self, case_ids: Sequence[str], recipe_id: str | None,
-                         recipe_hash: str | None = None) -> ProjectManifest:
-        """확정 굽힘 시험 레시피를 bending.* 케이스에 고정한다(`link_recipe("bend", …)`, 단계 13).
-        recipe_id None이면 연결을 푼다. 굽힘 아닌 케이스 → INVALID_INPUT."""
-        return self.link_recipe("bend", case_ids, recipe_id, recipe_hash)
 
     # -------------------------------------------------------------- CHIT 서비스 연결(bootstrap이 붙인다)
 
@@ -1245,8 +1307,17 @@ class ProjectService:
             return tuple(issues) + (e.issues or (Issue(e.code, "profile", e.message),))
         if p.solver_ref not in self._registry.refs("solver"):
             issues.append(Issue(ErrorCode.NOT_FOUND, "solver_ref", f"등록되지 않은 솔버: {p.solver_ref}"))
-        if p.executor not in ("local_process", "in_process"):
+        if p.executor not in ("local_process", "in_process", "remote_gateway"):
             issues.append(Issue(ErrorCode.INVALID_INPUT, "executor", f"지원하지 않는 실행기: {p.executor}"))
+        if p.executor == "remote_gateway":     # 원격 HPC 게이트웨이(단계 21): 주소·토큰은 머신(사용자) 설정
+            if not p.gateway_url:
+                issues.append(Issue(ErrorCode.INVALID_INPUT, "gateway_url",
+                                    "원격 HPC 게이트웨이 주소 미설정: 1. 환경 > 솔버 실행 프로필에서 등록"))
+            infos = getattr(self._catalog, "list_execution_profiles", None)
+            info = next((i for i in infos() if i.profile_id == profile_id), None) if infos is not None else None
+            if info is not None and not info.token_set:
+                issues.append(Issue(ErrorCode.INVALID_INPUT, "gateway_token",
+                                    "원격 HPC 개인 토큰(PAT) 없음: 1. 환경 > 솔버 실행 프로필 [수정]에서 입력"))
         if not (10.0 <= p.license_wait_s <= 600.0):
             issues.append(Issue(ErrorCode.INVALID_INPUT, "license_wait_s", "10 ≤ license_wait_s ≤ 600"))
         for f in ("max_parallel_jobs", "max_attempts", "ncpu"):

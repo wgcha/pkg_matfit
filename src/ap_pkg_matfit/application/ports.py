@@ -44,7 +44,7 @@ DEFAULT_LICENSE_PATTERNS: tuple[str, ...] = (r"(?i)LICENSE.*unavailable", r"(?i)
 class ExecutionProfile:
     profile_id: str
     solver_ref: str                                    # "mock@1" | "lsdyna@1"
-    executor: Literal["local_process", "in_process"] = "local_process"  # 클러스터는 예약, 구현 없음
+    executor: Literal["local_process", "in_process", "remote_gateway"] = "local_process"  # remote_gateway: 단계 21
     solver_mode: Literal["smp", "mpp", "gpu"] = "smp"
     solver_command: tuple[str, ...] = ()               # 자리표시 {input} {ncpu} {memory} {workdir} {device}
     ncpu: int = 1
@@ -64,6 +64,10 @@ class ExecutionProfile:
     gpu_device: str = field(default="", metadata={OMIT_DEFAULT: True})          # 예: cuda:1 (비우면 솔버 기본)
     gpu_precision: Literal["mixed", "fp64"] = field(default="mixed", metadata={OMIT_DEFAULT: True})
     verify_profile: str = field(default="", metadata={OMIT_DEFAULT: True})      # GPU 최적화 확정 카드 LS-DYNA 검증용 프로필 ID
+    # 원격 HPC 게이트웨이(executor="remote_gateway", 단계 21). 기본값이면 JSON·해시에서 빠진다.
+    # gateway_url은 머신 경로처럼 머신 프로필에서만 받는다(프로젝트 설정 불가). 개인 토큰은 프로필에 두지 않는다.
+    gateway_url: str = field(default="", metadata={OMIT_DEFAULT: True})         # 예: https://<호스트>/<경로>
+    gateway_app: str = field(default="lsdyna", metadata={OMIT_DEFAULT: True})   # 게이트웨이 앱 id
 
 
 NCPU_ENV = "AP_PKG_MATFIT_NCPU"   # 로컬 실행기가 솔버 프로세스에 넣는 코어 수(배치 파일이 읽는다)
@@ -100,6 +104,9 @@ class ExecutionProfileInfo:
     gpu_device: str = ""
     gpu_precision: str = "mixed"
     verify_profile: str = ""
+    gateway_url: str = ""               # 원격 HPC 게이트웨이(executor="remote_gateway")
+    gateway_app: str = ""
+    token_set: bool = False             # 이 컴퓨터에 게이트웨이 개인 토큰이 저장돼 있다(값은 싣지 않는다)
 
 
 class ExecutionProfileStore(Protocol):
@@ -122,6 +129,15 @@ class ExecutionProfileStore(Protocol):
 
     def machine_profile_location(self) -> str:
         """머신 프로필 파일 경로(없으면 "")."""
+        ...
+
+    def save_gateway_token(self, profile_id: str, token: str) -> None:
+        """원격 HPC 게이트웨이 개인 토큰(PAT)을 이 컴퓨터의 사용자 폴더에 저장한다(빈 값이면 지운다).
+        프로젝트 폴더·머신 프로필·로그에는 쓰지 않는다(단계 21)."""
+        ...
+
+    def check_gateway(self, url: str, app: str, token: str, profile_id: str = "") -> str:
+        """게이트웨이 연결 시험(토큰이 비면 profile_id의 저장 토큰). 성공 문구, 실패면 MatfitError."""
         ...
 
 
@@ -705,3 +721,91 @@ class MaterialCardReader(Protocol):
     """LS-DYNA `.k` → 재료 하나씩의 묶음과 판정. `*INCLUDE`는 따라가지 않는다."""
 
     def split(self, data: bytes, source_name: str) -> tuple[ParsedMaterialCard, ...]: ...
+
+
+# ---------------------------------------------------------------- v1 변환 파일 트리(단계 18 D3 §2.3)
+
+@dataclass(frozen=True, slots=True)
+class TreeFile:
+    """트리 안의 일반 파일 하나. rel = 루트 기준 POSIX 상대 경로."""
+    rel: str
+    size: int
+    mtime_ns: int
+    readonly: bool
+    nlink: int
+
+
+@dataclass(frozen=True, slots=True)
+class TreeScan:
+    """폴더 트리 목록(정렬): 일반 파일, 폴더(상대 경로), 링크·연결 지점(따라가지 않음)."""
+    root: str
+    files: tuple[TreeFile, ...]
+    dirs: tuple[str, ...]
+    links: tuple[str, ...]
+
+    def signature(self) -> tuple[tuple[str, int, int], ...]:
+        """원본 불변 재확인용 (rel, size, mtime_ns)."""
+        return tuple((f.rel, f.size, f.mtime_ns) for f in self.files)
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeProbe:
+    """원본 `.runtime`을 바이트 사본으로 연 결과: 살아 있는 작업자(heartbeat 안 + pid 살아 있음), 끝나지 않은 실행,
+    실행 기록의 모든 실행 ID(생성 순서)."""
+    live_workers: tuple[str, ...]
+    unfinished_runs: tuple[str, ...]
+    runs: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StaleTmp:
+    """대상 부모 폴더에 남은 같은 이름의 변환 임시 폴더. alive = 표지 파일의 pid가 이 컴퓨터에서 살아 있다(다른
+    컴퓨터면 알 수 없어 True로 본다)."""
+    path: str
+    pid: int | None
+    host: str
+    same_host: bool
+    alive: bool
+
+
+class TreeCopier(Protocol):
+    """v1 변환의 파일 트리 작업(복사·하드링크·sqlite·임시 폴더). 원본(scan·`files(read_only=True)`로 연 루트)
+    아래에 쓰려는 모든 호출은 INTERNAL "원본 쓰기 금지"."""
+
+    def scan(self, root: str) -> TreeScan: ...
+
+    def files(self, root: str, *, read_only: bool) -> ProjectFiles: ...
+
+    def probe_runtime(self, root: str) -> RuntimeProbe: ...
+
+    def make_tmp(self, parent: str, name: str) -> str: ...
+
+    def stale_tmps(self, parent: str, name: str) -> tuple[StaleTmp, ...]: ...
+
+    def copy_file(self, src: str, dst: str, *, link: bool) -> Literal["linked", "copied"]: ...
+
+    def copy_sqlite(self, src_db: str, dst_db: str) -> None: ...
+
+    def cancel_runs(self, dst_db: str, run_ids: Sequence[str], detail: str) -> tuple[str, ...]: ...
+
+    def move(self, src: str, dst: str) -> None: ...
+
+    def rename_dir(self, src: str, dst: str) -> None: ...
+
+    def remove_tree(self, root: str) -> None: ...
+
+    def free_bytes(self, path: str) -> int: ...
+
+    def same_volume(self, a: str, b: str) -> bool: ...
+
+    def remove_marker(self, tmp: str) -> None:
+        """표지 파일(.matfit-migrating) 지우기(rename 직전)."""
+        ...
+
+    def exists(self, path: str) -> bool:
+        """경로가 있는가(파일·폴더·링크, Windows는 대소문자 무시)."""
+        ...
+
+    def file_sha(self, path: str) -> str:
+        """파일 sha256(복사와 같은 긴 경로·잠김 재시도로 읽는다). 읽지 못하면 OSError 또는 MatfitError."""
+        ...

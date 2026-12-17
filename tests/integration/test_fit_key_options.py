@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.ui.fit_keys import identifiability_warning, suggest_keys
-from tests.fixtures.chit_project import link_summary_rig, make_chit_project
+from tests.fixtures.chit_project import link_summary_method, make_chit_project
 
 
 def _opts(app, role="static"):
@@ -51,14 +51,16 @@ def test_suggestion_and_warning_rules(project):
     assert identifiability_warning("impact.chit@1", "emc.swift_k")
 
 
-def test_chit_confirm_autolinks_unlinked_same_side_cases(tmp_path):
+def test_chit_confirm_autolinks_unlinked_condition_cases(tmp_path):
+    """조합 확정은 그 방법 조건의 미연결 CHIT 케이스를 확정본에 다시 연결한다(방향 = 방법 side)."""
     app = make_chit_project(tmp_path, datasets=False).app()
-    r = link_summary_rig(app)
+    r = link_summary_method(app)
     ps = app.project_service
-    ps.link_rig_recipe(pt.CHIT_CASE_IDS, r.recipe_id, r.recipe_hash)
     m = ps.load()
     m2 = replace(m, cases=tuple(replace(c, test_recipe_id=None, test_recipe_hash=None) if c.case_id in pt.CHIT_CASE_IDS
                                 else c for c in m.cases))
     ps._mutate(lambda _m: m2)                                                      # noqa: SLF001 - 미연결 상태 만들기
-    assert app.rig_recipes.autolink(r) == tuple(c for c in pt.CHIT_CASE_IDS
-                                                if ps.load().case(c).orientation == r.chit.side)
+    assert app.rig_recipes.autolink_combo(r) == pt.CHIT_CASE_IDS
+    for cid in pt.CHIT_CASE_IDS:
+        c = ps.load().case(cid)
+        assert (c.test_recipe_id, c.test_recipe_hash, c.orientation) == (r.recipe_id, r.recipe_hash, r.chit.side)

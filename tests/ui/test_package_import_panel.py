@@ -10,7 +10,7 @@ import pytest
 
 from ap_pkg_matfit.ui.pages.chit_panel import STANDIN_ID, ChitPanel
 from ap_pkg_matfit.ui.pages.package_import_panel import KEEP_TEXT, MOUNT_COLOR, PackageImportPanel
-from tests.fixtures.chit_project import make_chit_project
+from tests.fixtures.chit_project import confirm_chit_method, make_chit_project
 from tests.fixtures.package_models import synthetic_package_bytes
 
 
@@ -126,14 +126,17 @@ def test_chit_panel_previews_imported_package(qapp, chit_app, pkg_file, pump):
     try:
         p.show_tab("jig")
         p.select_rig(STANDIN_ID, show=False)
-        p.reload_packages()
-        p.package_combo.setCurrentIndex(p.package_combo.findData("pkg_imp_a"))
         p.set_load("compression", "rear")
-        assert p.new_draft("t_imp")
-        assert chit_app.rig_recipes.draft("t_imp").package_id == "pkg_imp_a"
+        p.new_id_edit.setText("t_imp")
+        assert p.new_method() == "t_imp", p.message.text()
+        assert "pkg_imp_a" in chit_app.rig_recipes.method("t_imp").applies_to     # 새 방법 = 가져온 PKG도 적용
+        p.show_tab("applies")
         assert p.generate()
         assert pump(lambda: not p.busy, 120)
         pump(lambda: False, 0.05)
+        p.applies.select_package("pkg_imp_a")
+        p.show_package("pkg_imp_a")
+        assert "t_imp--pkg_imp_a" in p.view_title.text()
         assert len(p.viewer.canvas.faces) and p.viewer.canvas.background.any()
         ct = p.check_table
         names = {ct.item(r, 0).text() for r in range(ct.rowCount())}
@@ -153,10 +156,7 @@ def test_study_panel_variant_package_combo(qapp, chit_app, tmp_path, pump):
         chit_app.packages.set_links(pid, [PartLink(q.pid, "link", {31: "die", 32: "emc"}[q.pid])
                                           if q.pid in (31, 32) else PartLink(q.pid, "keep", "")
                                           for q in pkg.imported.parts])
-    svc = chit_app.rig_recipes
-    svc.save_draft(svc.new_draft("imp_rear", STANDIN_ID, "pkg_imp_a", "compression", "rear"))
-    r = svc.confirm("imp_rear")
-    chit_app.project_service.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    confirm_chit_method(chit_app, "imp_rear", packages=("pkg_imp_a",), rig=STANDIN_ID, cases=("chit_25",))
     folder = write_card_folder(tmp_path / "dl" / "emc", card_text(EMC), name="emc", materials={"emc": 1})
     card = chit_app.library.import_folder(str(folder)).card_id
     study = {"study_id": "ui_pkg", "test_id": "impact.chit@1", "case_ids": ["chit_25"], "package_id": "pkg_imp_a",

@@ -4,8 +4,9 @@
 부분집합), `audit`, `tools/*`(도구 구현), `toolset.build_toolset()`(명시적 등록 목록). 이 패키지는 infrastructure·
 plugins·ui·bootstrap을 import하지 않는다(App은 진입점이 조립해 넘긴다). `mcp_server`(A3)는 공식 SDK `mcp`를
 지연 import하는 stdio 서버, `schema_export`는 MCP·Gemini·OpenAI 형식 변환, `compat`은 하위 호환 스냅샷 비교,
-`client_config`는 MCP 클라이언트(Gemini CLI) 설정 병합 규칙(순수 함수).
+`client_config`는 MCP 클라이언트(Gemini CLI) 설정 병합 규칙(순수 함수), `workspace`는 세션이 연 프로젝트(§10.4:
+서버는 프로그램 단위 — 프로젝트 없이 시작해 `project_open`으로 열고 바꾼다).
 """
 from __future__ import annotations
 
-TOOLSET_VERSION = "0.2.0"     # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환)
+TOOLSET_VERSION = "0.4.0"     # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환; 0.4.0 = §10.4)

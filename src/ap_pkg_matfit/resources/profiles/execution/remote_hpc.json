@@ -1,0 +1,18 @@
+{
+  "solver_ref": "lsdyna@1",
+  "executor": "remote_gateway",
+  "solver_mode": "mpp",
+  "solver_command": [],
+  "ncpu": 128,
+  "memory": "2000m",
+  "max_parallel_jobs": 2,
+  "job_timeout_s": 7200.0,
+  "poll_interval_s": 20.0,
+  "max_attempts": 3,
+  "backoff_s": 60.0,
+  "license_wait_s": 120.0,
+  "license_max_retries": 10,
+  "lease_s": 300.0,
+  "synthetic_allowed": false,
+  "license_patterns": ["(?i)LICENSE.*unavailable", "(?i)No license", "(?i)license.*(denied|expired|not available|cannot connect|unable to connect)"]
+}

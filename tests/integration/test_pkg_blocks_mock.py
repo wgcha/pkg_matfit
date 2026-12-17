@@ -31,7 +31,7 @@ def block_project(tmp_path):
     root = tmp_path / "proj"
     app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
     ps = app.project_service
-    m = pt.create_project(ps, "bending_3point", "demo", "Demo", profile="mock_test")
+    m = pt.create_project(ps, "bending_3point", "demo", "Demo", profile="mock_test", links=app.recipe_links)
     ps.update_package(BLOCK_PKG)
     truth = ParameterSet.of(dict(m.baseline.as_dict(), **{"die.static_e": 1.25e5, "emc.static_e": 2.1e4}))
     for case in m.cases:

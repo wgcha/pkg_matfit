@@ -19,7 +19,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
-from ap_pkg_matfit.ui.pages.recipe_steps import stale_cases
+from ap_pkg_matfit.ui.pages.recipe_steps import case_status, stale_cases
 from ap_pkg_matfit.ui.pages.stage_pick import StagePickDialog
 from ap_pkg_matfit.ui.pages.fit_page import FitPage
 from ap_pkg_matfit.ui.run_data import Node, test_label
@@ -201,10 +201,13 @@ class StagePage(QWidget):
         r = self.model.rows[row]
         ps = self._app.project_service
         try:
-            cases = [c for c in ps.load().cases if c.test_id == r.test]
+            m = ps.load()
         except Exception:  # noqa: BLE001
-            cases = []
+            m = None
+        cases = [c for c in m.cases if c.test_id == r.test] if m is not None else []
+        spec_pkg = {sp.specimen_id: sp.package_id for sp in m.specimens} if m is not None else {}
         stale = stale_cases(self._app)          # 4번 ⚠ 재확정 필요: 등록된 모든 시험 레시피 연결
+        statuses = {c.case_id: case_status(self._app, c, stale) for c in cases}     # 조합 상태(단계 18 E3)
         role = "dynamic" if r.lock_from else "static"
         try:
             options = tuple(ps.fit_key_options(role, self.recipe_package()))
@@ -212,7 +215,10 @@ class StagePage(QWidget):
             options = ()
         src = getattr(getattr(self._app, "scatter", None), "source_of", None)
         return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self,
-                               source_of=src)
+                               source_of=src, statuses=statuses,
+                               case_packages={c.case_id: spec_pkg.get(c.specimen_id, "") for c in cases},
+                               packages=[p.package_id for p in m.packages] if m is not None else (),
+                               plan_package=self.recipe_package())
 
     def open_picker(self, row: int) -> bool:
         dlg = self.picker_dialog(row)
@@ -681,8 +687,9 @@ class StagePage(QWidget):
 
     def _apply_widths(self) -> None:
         hh = self.table.horizontalHeader()
-        for c, w in ((C_ID, 115), (C_TEST, 165), (C_CASES, 175), (C_KEYS, 160), (C_EVALS, 90), (C_GATE, 115),
-                     (C_EXEC, 80), (C_LOCK, 135), (C_FROM, 190)):
+        # 1280×720 창에서 마지막 열(Lock 확정)까지 가로 스크롤 없이 보이는 폭(긴 값은 콤보 목록·툴팁)
+        for c, w in ((C_ID, 100), (C_TEST, 150), (C_CASES, 150), (C_KEYS, 140), (C_EVALS, 80), (C_GATE, 105),
+                     (C_EXEC, 75), (C_LOCK, 120), (C_FROM, 170)):
             hh.resizeSection(c, w)
 
     def sync_from_table(self) -> None:

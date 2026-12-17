@@ -13,17 +13,22 @@
   06  실행·진행 상황: 확정 후 완료, 병렬 Wave 플로차트·오버레이·수렴 그래프
   07  결과·리포트: 시험 vs 해석·KPI·확정 재료 승인·발행 (07b HTML 리포트: 브라우저가 있을 때)
   08  CHIT(템플릿 chit_impact, 대역 시험기): 08a 시험기 가져오기·파트 역할·rig_fixed 보고, 08a2 요약본(메쉬 없음),
-      08b 굽힘·후면 초안 생성(시험기 회색 + 생성 파트), 08c 생성 파트 확대·분해 보기 + 메쉬 검사,
-      08d 지지 간격·두께 변경 후 재생성, 08e 시험 레시피 확정, 08f 최적화 계획 탭 케이스 ↔ 레시피 연결,
-      08g 확정 레시피로 물성 최적화 완료(F–t 오버레이·수렴)
+      08b 굽힘·후면 방법 새로 만들기 + 미리보기(시험기 회색 + 생성 파트), 08c 생성 파트 확대·분해 보기 + 메쉬 검사,
+      08d 지지 간격·두께 변경 후 재생성, 08e 조합 확정(조합 현황), 08f 최적화 계획(케이스는 조건·PKG로 자동 연결),
+      08g 확정 조합으로 물성 최적화 완료(F–t 오버레이·수렴)
   09  최근·고정 프로젝트: 09a 1번 탭 카드(고정 2·최근 3·없는 경로 1)
   10  솔버 실행 프로필: 10a 목록(내장 3 + 등록 2), 10b 등록 대화상자(배치 선택 + 명령 미리보기)
   11  가져온 패키지(합성 .k, 가상 치수): 11a 파트·재료 연결 + 장착면, 11b CHIT 미리보기, 11c 설계안별 패키지 비교
   31  다단 블록(복합재, 1280×720): 31a PKG 탭 블록 표·층 표·미리보기, 31b dx 허용 범위 밖, 31c 미리보기 3D 탭,
-      31d 나란히 3블록, 31e 3점굽힘 블록 단면 + 검사, 31f CHIT 블록 미리보기, 31g 1블록 PKG 탭(지금 화면 그대로)
+      31d 나란히 3블록, 31e 3점굽힘 블록 단면 + 검사, 31f CHIT 블록 미리보기, 31g 1블록 PKG 탭(왼쪽 폼 지금 그대로),
+      31h 1블록 미리보기(블록 모드와 같은 미리보기·배치 검사 카드, 블록 사이 검사 = 해당 없음)
   32  지그↔시편 마찰(1280×720): 32a 굽힘 지그·치수 탭 마찰 묶음, 32b 소형충격 지그·치수 탭 마찰 묶음
+  33  시험 레시피(방법)·PKG 분리(1280×720, 가로 스크롤 없음 단정): 33a 위치 조건(방법), 33b 지그·치수 + 마찰,
+      33c 적용 PKG(통과 2·실패 1 + 3D), 33d 조합 현황(사유 줄), 33e CHIT 적용 PKG, 33f 케이스별 하중(조건·PKG),
+      33g 3단계 상태 + [2단계에서 확정], 33h 4단계 PKG 거름(고르기 창), 33i PKG 고르기·복사(E0)
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
-=pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만 만든다(11·31·32는 이 값일 때만 만든다).
+=pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만, =recipe-split 이면 33 장면만 만든다
+(11·31·32·33은 이 값일 때만 만든다). 31·32·33은 머리글 프로젝트 폴더를 예시 경로로 바꿔 찍는다.
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
 from __future__ import annotations
@@ -49,7 +54,7 @@ os.environ["AP_PKG_MATFIT_SETTINGS"] = str(WORK / "user_settings.json")   # 실�
 os.environ["APPDATA"] = str(WORK / "appdata")      # 머신 프로필 기본 위치도 작업 폴더로(실제 %APPDATA% 미사용)
 os.environ.pop("AP_PKG_MATFIT_MACHINE_PROFILE", None)
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.fixtures.make_project import make_project  # noqa: E402
@@ -112,6 +117,9 @@ def pump(qapp: QApplication, cond, timeout: float = 60.0) -> bool:
 
 def settle(qapp: QApplication, sec: float = 0.5) -> None:
     pump(qapp, lambda: False, sec)
+    # processEvents는 deleteLater(표 칸 위젯 교체)를 지우지 않는다: 앱 루프처럼 지워 옛 칸 위젯이 남아 보이지 않게
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.processEvents()
 
 
 def html_shot(html: Path, png: Path, width: int = 1280, height: int = 1500) -> bool:
@@ -187,6 +195,14 @@ def main() -> int:
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "friction":   # 지그↔시편 마찰(단계 18 D2) 장면만
         friction_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "recipe-split":   # 시험 레시피(방법)·PKG 분리(단계 18 E) 장면만
+        recipe_split_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "v1-convert":     # v1 → v2 변환 창(단계 18 D3) 장면만
+        v1_convert_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
 
@@ -498,8 +514,7 @@ def pkgimport_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     win.show()
     mp = win.pages["model"]
     win.tabs.setCurrentWidget(mp)
-    mp.sub_tabs.setCurrentIndex(0)
-    mp.edit_tabs.setCurrentIndex(0)
+    mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
     mp.kind_combo.setCurrentIndex(mp.kind_combo.findData("imported"))
     ip = mp.import_panel
     ip.import_file(str(src / "synthetic_pkg_b.k"), "pkg_imp_b")
@@ -510,17 +525,21 @@ def pkgimport_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     snap(win, "11a_package_import_parts_materials", 1.2)
 
     # 11b CHIT 미리보기: 가져온 패키지가 PCB 위에(후면 압축)
-    mp.sub_tabs.setCurrentIndex(1)
+    mp.sub_tabs.setCurrentIndex(mp.impact_tab_index)
     ch = mp.chit
     ch.select_rig("chit_standin")
     pump(qapp, lambda: not ch.busy, 120)
-    ch.tabs.setCurrentIndex(1)
-    ch.reload_packages()
-    ch.package_combo.setCurrentIndex(ch.package_combo.findData("pkg_imp_a"))
+    ch.packages_changed()
+    ch.show_tab("conditions")
     ch.set_load("compression", "rear")
-    ch.new_draft("imp_rear")
+    ch.new_id_edit.setText("imp_rear")
+    print("11b 방법:", ch.new_method(), ch.message.text())        # 적용 PKG = 모든 PKG
+    capp.recipe_links.set_applies_to("rig", "imp_rear", ["pkg_imp_a", "pkg_imp_b"])
+    ch.packages_changed()
     ch.generate()
-    pump(qapp, lambda: not ch.busy, 180)
+    pump(qapp, lambda: not ch.busy, 300)
+    ch.show_tab("applies")
+    ch.applies.select_package("pkg_imp_a")
     ch.viewer.rig_check.setChecked(False)
     ch.viewer.focus_check.setChecked(True)
     ch.viewer.back_button.click()           # 장착면 쪽: 받침판 창 너머 PCB에 TIED된 가져온 패키지
@@ -534,8 +553,8 @@ def pkgimport_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
         capp.packages.set_links(pid, [PartLink(q.pid, "link", {31: "die", 32: "emc"}[q.pid])
                                       if q.pid in (31, 32) else PartLink(q.pid, "keep", "")
                                       for q in pkg.imported.parts])
-    r = capp.rig_recipes.confirmed("imp_rear")
-    capp.project_service.link_rig_recipe(["chit_25"], r.recipe_id, r.recipe_hash)
+    capp.recipe_links.confirm_combos("rig", "imp_rear", ["pkg_imp_a", "pkg_imp_b"])    # 재료 연결로 바뀐 PKG 재확정
+    print("11c 연결:", capp.recipe_links.assign_case("chit_25", "imp_rear", "pkg_imp_a"))   # 조건·PKG → 확정 조합 연결
     folder = write_card_folder(WORK / "pkgimport_cards" / "emc", card_text(EMC), name="emc", materials={"emc": 1})
     card = capp.library.import_folder(str(folder)).card_id
     study = {"study_id": "pkg_a_vs_b", "test_id": "impact.chit@1", "case_ids": ["chit_25"], "package_id": "pkg_imp_a",
@@ -558,7 +577,8 @@ def pkgimport_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
 
 
 def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_worker) -> None:  # noqa: ANN001
-    """08 CHIT: 템플릿 `chit_impact`(대역 시험기, mock_test) 데모 프로젝트."""
+    """08 CHIT: 템플릿 `chit_impact`(대역 시험기, mock_test) 데모 프로젝트. 방법(시험 레시피)·조합 화면(단계 18 E)."""
+    from ap_pkg_matfit.application import project_templates as pt
     from tests.fixtures.chit_project import SUMMARY_RIG, make_chit_project, register_truth
 
     def snap(w, name: str, sec: float = 0.8) -> None:  # noqa: ANN001
@@ -571,7 +591,7 @@ def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_w
     win = make_win(capp)
     mp = win.pages["model"]
     win.tabs.setCurrentWidget(mp)
-    mp.sub_tabs.setCurrentIndex(1)
+    mp.sub_tabs.setCurrentIndex(mp.impact_tab_index)
     ch = mp.chit
 
     def wait_task() -> None:
@@ -579,7 +599,7 @@ def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_w
         settle(qapp, 0.3)
 
     # 08a 시험기 가져오기·파트 역할 표(대역 시험기) + rig_fixed 제외·삭제 보고
-    ch.tabs.setCurrentIndex(0)
+    ch.show_tab("rig")
     ch.use_standin()
     wait_task()
     ch.rig_sub.setCurrentIndex(2)
@@ -592,10 +612,12 @@ def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_w
     ch.select_rig("chit_standin")
     ch.rig_sub.setCurrentIndex(0)
 
-    # 08b 굽힘·후면 [새 시험 레시피] → [미리보기 생성](전체: 시험기 회색 + 생성 파트 색)
-    ch.tabs.setCurrentIndex(1)
+    # 08b 굽힘·후면 [새로 만들기](방법, 적용 PKG = 모든 PKG) → [미리보기](전체: 시험기 회색 + 생성 파트 색)
+    ch.show_tab("conditions")
     ch.set_load("bending", "rear")
-    ch.new_draft("chit_rear_bend")
+    ch.new_id_edit.setText("chit_rear_bend")
+    print("08b 방법:", ch.new_method(), ch.message.text())
+    ch.show_tab("jig")
     ch.generate()
     wait_task()
     snap(win, "08b_chit_params_3d_full", 1.2)
@@ -613,28 +635,26 @@ def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_w
     wait_task()
     ch.viewer.back_button.click()
     snap(win, "08d_chit_bending_span_thickness_regen", 1.2)
-    # 08e 시험 레시피 확정
+    # 08e 시험 레시피 확정(조합 현황)
     ch.confirm()
     wait_task()
     ch.viewer.explode_check.setChecked(False)
     ch.viewer.rig_check.setChecked(True)
     ch.viewer.focus_check.setChecked(False)
     ch.viewer.view_buttons["등각"].click()   # 기본 시점(충격 축이 보이는 등각): 시험기 앞 지그·팁
-    ch.tabs.setCurrentIndex(2)
+    ch.show_tab("matrix")
     snap(win, "08e_chit_recipe_confirmed", 1.2)
 
-    # 08f 최적화 계획 탭: 케이스에 확정 레시피 연결 + 검증
-    h = capp.rig_recipes.confirmed("chit_rear_bend").recipe_hash
+    # 08f 최적화 계획 탭: 케이스는 조건·PKG로 확정 조합에 자동 연결(예전 연결 표 없음) + 검증
+    links = capp.recipe_links
+    pkg = capp.project_service.load().packages[0].package_id
+    for cid in pt.CHIT_CASE_IDS:
+        print("08f 연결:", links.assign_case(cid, "chit_rear_bend", pkg))
     st = win.pages["stage"]
     win.tabs.setCurrentWidget(st)
     st.picker.choose("recipes/chit_impact.yaml")
     settle(qapp, 0.3)
-    links = st.chit_links
-    for r in range(links.table.rowCount()):
-        combo = links.table.cellWidget(r, 2)
-        combo.setCurrentIndex(combo.findData(f"chit_rear_bend|{h}"))
-        settle(qapp, 0.1)
-    register_truth(capp)                    # 연결된 확정 레시피로 Mock 참값 F–t 데이터셋(데모)
+    register_truth(capp)                    # 연결된 확정 조합으로 Mock 참값 F–t 데이터셋(데모)
     ok = st.save_and_validate()
     print("CHIT Stage 검증:", ok, st.result_label.text())
     st.table.clearSelection()
@@ -722,6 +742,7 @@ def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
         w = MainWindow(a, poll_interval_ms=50)
         w.resize(*size)
         w.show()
+        _example_header(w, r"D:\projects\demo")
         return w
 
     def snap(w, name: str, sec: float = 0.8) -> None:  # noqa: ANN001
@@ -735,11 +756,22 @@ def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
         mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
         return mp
 
-    # 31g 1블록(데모 프로젝트 그대로): 새 줄 "복합재(블록) 수 = 1"만 보이고 나머지는 지금 화면
+    # 31g 1블록(데모 프로젝트 그대로): 왼쪽 폼은 새 줄 "복합재(블록) 수 = 1"만 더해지고 나머지는 지금 화면
     app = make_project(WORK / "blocks_one", budgets=(6, 4)).app()
     win = window(app)
     mp = pkg_page(win)
     snap(win, "31g_pkg_single_block_unchanged", 1.0)
+    win.close()
+
+    # 31h 1블록 미리보기(2026-12-15 사용자 요청): 블록 수 1도 블록 모드와 같은 오른쪽 미리보기(평면·단면, 31a 블록 1과
+    # 같은 예시 적층). 배치 검사 카드의 블록 사이 검사는 '해당 없음'
+    app = make_project(WORK / "blocks_single", budgets=(6, 4)).app()
+    ps = app.project_service
+    ps.update_baseline(_SUB_DAF)
+    ps.update_package(PackageSpec("pkg_a", 20.0, 20.0, (Layer("b1_sub", 0.3, "sub"), Layer("b1_mold", 0.2, "emc"))))
+    win = window(app)
+    mp = pkg_page(win)
+    snap(win, "31h_single_block_preview", 1.2)
     win.close()
 
     # 31a 블록 2개(목업 30a 예시): 블록 표에서 블록 2를 고르면 아래 층 표가 블록 2의 층
@@ -790,17 +822,17 @@ def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
         blocks=(Block("base", 14.0, 4.0), Block("top", 6.0, 2.0, 0, 0.5, 0.5)))
     bapp = build_app(WORK / "blocks_bend", "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(),
                                                                      launch_worker=False))
-    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test")
+    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test",
+                      links=bapp.recipe_links)
     bapp.project_service.update_package(bend_pkg)
     win = window(bapp)
     mp = pkg_page(win)
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
     bend = mp.bend
-    print("굽힘 미리보기:", bend.apply_and_generate(), bend.message.text())
-    t = threading.Thread(target=bapp.worker.run_once, daemon=True)
-    t.start()
-    t.join(300)
-    pump(qapp, lambda: bool(bend._summaries), 120)                 # noqa: SLF001
+    if bend.method_id is None:                                     # 템플릿은 방법이 없다: [새로 만들기]
+        print("굽힘 방법:", bend.new_method(), bend.message.text())
+    print("굽힘 미리보기:", bend.apply_and_generate(), bend.message.text())   # 메쉬·검사만(덱·worker 없음)
+    pump(qapp, lambda: not bend.task_busy(), 300)
     settle(qapp, 0.5)
     bend.view_tabs.setCurrentIndex(1)                              # 단면 탭(블록 경로)
     settle(qapp, 0.5)
@@ -822,7 +854,8 @@ def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     ch = mp.chit
     ch.show_tab("jig")
     ch.set_load("compression", "front")
-    ch.new_draft("blk_front")
+    ch.new_id_edit.setText("blk_front")
+    print("31f 방법:", ch.new_method(), ch.message.text())
     ch.set_value("tip.offset_a_mm", 5.0)
     ch.generate()
     pump(qapp, lambda: not ch.busy, 180)
@@ -837,11 +870,8 @@ def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
 
 
 def friction_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
-    """32 지그↔시편 마찰(단계 18 D2): 두 시험의 지그·치수 탭 마찰 묶음(1280×720, Mock 데모 프로젝트).
+    """32 지그↔시편 마찰(단계 18 D2): 두 시험의 지그·치수 탭 마찰 묶음(1280×720, Mock 데모 프로젝트). 마찰은 방법 값.
     예시 값 μs 0.2 · μd 0.15 · DC 0 → DC 칸이 켜지고 칸 아래 'DC = 0이라 μd를 쓰지 않는다' 경고."""
-    from PySide6.QtCore import QPoint
-    from PySide6.QtWidgets import QScrollArea
-
     from ap_pkg_matfit.application import project_templates as pt
     from ap_pkg_matfit.bootstrap import AppOverrides, build_app
     from ap_pkg_matfit.ui.main_window import MainWindow
@@ -855,6 +885,7 @@ def friction_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
         w = MainWindow(a, poll_interval_ms=50)
         w.resize(*size)
         w.show()
+        _example_header(w, r"D:\projects\demo")
         return w
 
     def snap(w, name: str, sec: float = 0.8) -> None:  # noqa: ANN001
@@ -869,32 +900,22 @@ def friction_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
         return mp
 
     def example(box, above=None) -> None:  # noqa: ANN001 - FrictionBox, above = 위에 함께 보일 칸(왼쪽 끝 맞춤 확인)
-        box.fs_spin.setValue(0.2)
-        box.fd_spin.setValue(0.15)
-        settle(qapp, 0.3)
-        sc = box.parentWidget()
-        while sc is not None and not isinstance(sc, QScrollArea):   # 지그·치수 탭 스크롤을 마찰 묶음까지
-            sc = sc.parentWidget()
-        if sc is not None:      # 묶음 제목부터 보이게(뷰보다 크면 위 맞춤). above가 있으면 묶음이 잘리지 않는 만큼 위로
-            holder = sc.widget()
-            top = box.mapTo(holder, QPoint(0, 0)).y() - 4
-            if above is not None:
-                bottom = box.mapTo(holder, QPoint(0, box.height())).y() + 4
-                top = min(top, max(above.mapTo(holder, QPoint(0, 0)).y() - 6, bottom - sc.viewport().height()))
-            sc.horizontalScrollBar().setValue(0)
-            sc.verticalScrollBar().setValue(top)
+        _friction_example(qapp, box, above)
 
     # 32a 3점굽힘 지그·치수 탭: 지그 치수 묶음 아래 마찰 묶음(μd ≠ μs·DC 0 경고) + 재확정 안내
     bapp = build_app(WORK / "friction_bend", "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(),
                                                                        launch_worker=False))
-    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test")
+    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test",
+                      links=bapp.recipe_links)
     win = window(bapp)
     mp = pkg_page(win)
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
     bend = mp.bend
+    if bend.method_id is None:                                     # 템플릿은 방법이 없다: [새로 만들기]
+        print("굽힘 방법:", bend.new_method(), bend.message.text())
     bend.show_tab("jig")
-    ed = bend.jig_editor
-    example(ed.friction["bending.3point@1"], above=list(ed.spins["bending.3point@1"].values())[-1])
+    ed = bend.method_editor
+    example(ed.friction, above=list(ed.spins["bending.3point@1"].values())[-1])
     snap(win, "32a_bend_friction", 1.0)
     win.close()
 
@@ -905,9 +926,332 @@ def friction_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     mp.sub_tabs.setCurrentIndex(mp.impact_tab_index)
     ch = mp.chit
     ch.show_tab("jig")
-    ch.new_draft("fric_demo")
+    ch.new_id_edit.setText("fric_demo")
+    print("32b 방법:", ch.new_method(), ch.message.text())
     example(ch.friction)
     snap(win, "32b_chit_friction", 1.0)
+    win.close()
+
+
+def _no_hscroll(win, name: str) -> None:  # noqa: ANN001
+    """화면에 보이는 스크롤 영역(페이지 스크롤 밖으로 나간 것은 뺌)에 가로 스크롤이 없어야 한다(1280×720, 계약 §7)."""
+    from PySide6.QtWidgets import QAbstractScrollArea
+
+    def head(a) -> str:  # noqa: ANN001 - 표는 첫 머리글, 목록은 첫 항목 글(어느 영역인지 알아보기)
+        m = getattr(a, "model", lambda: None)()
+        if m is None or not m.rowCount() and not m.columnCount(m.index(-1, -1)):
+            return ""
+        return str(m.headerData(0, Qt.Horizontal) or m.index(0, 0).data() or "")
+
+    bad = [(type(a).__name__, head(a), a.horizontalScrollBar().maximum()) for a in win.findChildren(QAbstractScrollArea)
+           if a.isVisible() and not a.visibleRegion().isEmpty() and a.horizontalScrollBar().maximum() > 0]
+    assert not bad, (name, bad)
+
+
+def _friction_example(qapp: QApplication, box, above=None) -> None:  # noqa: ANN001
+    """마찰 묶음에 예시 값 μs 0.2 · μd 0.15(DC 0) → 지그·치수 탭 스크롤을 묶음까지(above = 위에 함께 보일 칸)."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QScrollArea
+
+    box.fs_spin.setValue(0.2)
+    box.fd_spin.setValue(0.15)
+    settle(qapp, 0.3)
+    sc = box.parentWidget()
+    while sc is not None and not isinstance(sc, QScrollArea):
+        sc = sc.parentWidget()
+    if sc is not None:          # 묶음 제목부터 보이게(뷰보다 크면 위 맞춤). above가 있으면 묶음이 잘리지 않는 만큼 위로
+        holder = sc.widget()
+        top = box.mapTo(holder, QPoint(0, 0)).y() - 4
+        if above is not None:
+            bottom = box.mapTo(holder, QPoint(0, box.height())).y() + 4
+            top = min(top, max(above.mapTo(holder, QPoint(0, 0)).y() - 6, bottom - sc.viewport().height()))
+        sc.horizontalScrollBar().setValue(0)
+        sc.verticalScrollBar().setValue(top)
+
+
+def _example_header(win, path: str) -> None:  # noqa: ANN001
+    """공개 캡처: 머리글의 프로젝트 폴더(작업 경로)를 예시 경로로 바꿔 보인다."""
+    from PySide6.QtWidgets import QLabel
+
+    root = str(win.app.project_root)
+    for lab in win.findChildren(QLabel):
+        if lab.objectName() == "appPath" and lab.text() == root:
+            lab.setText(path)
+
+
+def _overlay(base, pic, title: str, at=None):  # noqa: ANN001, ANN202
+    """창 grab(base) 위에 대화상자·목록 grab(pic)을 겹친다(offscreen에서 따로 뜨는 창). title이 있으면 뒤를 흐리게 하고
+    제목 띠를 단 대화상자 모양, 없으면 at 자리에 테두리만(콤보 목록)."""
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtGui import QColor, QPainter
+
+    from ap_pkg_matfit.ui import theme
+
+    p = QPainter(base)
+    if title:
+        p.fillRect(base.rect(), QColor(17, 24, 39, 90))
+        bar = 30
+        at = QPoint((base.width() - pic.width()) // 2, (base.height() - pic.height() + bar) // 2)
+        head = QRect(at.x(), at.y() - bar, pic.width(), bar)
+        p.fillRect(head, QColor(theme.BG))
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(head.adjusted(12, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, title)
+        p.drawPixmap(at, pic)
+        p.setPen(QColor(theme.BORDER_STRONG))
+        p.drawRect(QRect(at.x(), at.y() - bar, pic.width() - 1, pic.height() + bar - 1))
+    else:
+        p.drawPixmap(at, pic)
+        p.setPen(QColor(theme.BORDER_STRONG))
+        p.drawRect(QRect(at, pic.size()).adjusted(0, 0, -1, -1))
+    p.end()
+    return base
+
+
+def _scroll_to(qapp: QApplication, widget, margin: int = 10) -> None:  # noqa: ANN001
+    """페이지 스크롤을 widget 아래 끝이 보이는 만큼만 내린다(이미 보이면 그대로)."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QScrollArea
+
+    sc = widget.parentWidget()
+    while sc is not None and not isinstance(sc, QScrollArea):
+        sc = sc.parentWidget()
+    if sc is None:
+        return
+    bottom = widget.mapTo(sc.widget(), QPoint(0, widget.height())).y() + margin
+    bar = sc.verticalScrollBar()
+    bar.setValue(max(bar.value(), bottom - sc.viewport().height()))
+    settle(qapp, 0.3)
+
+
+def recipe_split_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """33 시험 레시피(방법)·PKG 분리(단계 18 E, 1280×720, 가로 스크롤 없음 단정): 방법 3점굽힘 `bend_std`(front·rear)·
+    `bend_alt`(front) + CHIT `chit_rear` × PKG 3(pkg_a·pkg_b·짧은 pkg_s). 값은 모두 예시 값이다."""
+    from PySide6.QtCore import QPoint
+
+    from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from ap_pkg_matfit.ui.pages.combo_tabs import A_PKG
+    from tests.fixtures.combo_project import BEND_METHOD, CHIT_METHOD_ID, RECIPE_PATH, make_combo_project, thicker
+
+    size = (1280, 720)
+    _korean_matplotlib()
+
+    def snap(w, name: str, sec: float = 0.8) -> None:  # noqa: ANN001
+        settle(qapp, sec)
+        _no_hscroll(w, name)
+        w.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    def idle(panel) -> None:  # noqa: ANN001
+        assert pump(qapp, lambda: not panel.task_busy(), 300), panel.message.text()
+        settle(qapp, 0.3)
+
+    def row_of(table, pkg: str) -> int:  # noqa: ANN001
+        return [table.item(r, A_PKG).text() for r in range(table.rowCount())].index(pkg)
+
+    fx = make_combo_project(WORK / "recipe_split", chit=True)
+    app = fx.app()
+    ps, links = app.project_service, app.recipe_links
+    ps.update_package(PackageSpec("pkg_s", 6.0, 2.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc"))))
+    links.set_applies_to("bend", "bend_std", ["pkg_a", "pkg_b", "pkg_s"])
+    links.save_method("bend", replace(BEND_METHOD, method_id="bend_alt", conditions=(BEND_METHOD.conditions[0],),
+                                      applies_to=("pkg_a",)))
+    win = MainWindow(app, poll_interval_ms=50)
+    win.resize(*size)
+    win.show()
+    _example_header(win, r"D:\projects\combo_demo")
+    assert win.minimumSizeHint().width() <= size[0] and win.minimumSizeHint().height() <= size[1]
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    bend = mp.bend
+    bend.select_method("bend_std")
+
+    # 33a 위치 조건(방법): 시험 레시피 줄 [방법 ▾] + 조건 표(키·전면/후면·굽힘선·스팬 이동·케이스 수)
+    bend.show_tab("conditions")
+    bend.conditions.table.selectRow(0)
+    snap(win, "33a_method_conditions", 1.0)
+
+    # 33b 지그·치수 + 마찰(방법 값, 저장 전 배지 "미저장")
+    bend.show_tab("jig")
+    ed = bend.method_editor
+    _friction_example(qapp, ed.friction, above=list(ed.spins[BEND_METHOD.test_id].values())[-1])
+    snap(win, "33b_method_jig_friction", 1.0)
+
+    # 33c 적용 PKG: [미리보기] → 통과 2 · 실패 1(스팬보다 짧은 pkg_s), 통과 행(pkg_a)을 골라 3D
+    bend.show_tab("applies")
+    assert bend.apply_and_generate(), bend.message.text()
+    idle(bend)
+    t = bend.applies.table
+    t.setFocus()
+    t.setCurrentCell(row_of(t, "pkg_a"), A_PKG)
+    settle(qapp, 0.5)
+    snap(win, "33c_applies_preview_3d", 1.4)
+
+    # 33d 조합 현황: 확정 → pkg_b 케이스 연결 → pkg_b 두께 변경 = 그 행만 재확정 필요, 고른 칸 사유 줄
+    for kind, m, pkgs in (("bend", "bend_std", ["pkg_a", "pkg_b"]), ("bend", "bend_alt", ["pkg_a"]),
+                          ("rig", CHIT_METHOD_ID, ["pkg_a", "pkg_b"])):
+        res = links.confirm_combos(kind, m, pkgs)
+        assert all(r.error is None for r in res), [r.error for r in res]
+    for cid, cond in (("bend_b_front", "bend_std:front"), ("bend_b_rear", "bend_std:rear")):
+        ps.add_case(links.case_for_condition("bend", cond, cid, ps.specimen_for("pkg_b")), join_stages=False)
+        links.autolink_new_case(cid)
+    thicker(app, "pkg_b")
+    mp.reload_project()
+    bend.select_method("bend_std")
+    bend.show_tab("matrix")
+    bend.matrix.select_cell("bend_std", "pkg_b")
+    bend.matrix.table.setFocus()
+    settle(qapp, 0.5)
+    assert bend.matrix.reason.text(), "사유 줄이 비었다"
+    _scroll_to(qapp, bend.matrix.confirm_all_btn)                  # 표 아래 사유 줄·[선택 조합 확정]까지 보이게
+    snap(win, "33d_combo_matrix_reason", 1.0)
+    win.pages["model"].parentWidget().parentWidget().verticalScrollBar().setValue(0)
+
+    # 33e CHIT 적용 PKG: 방법 chit_rear × pkg_a·pkg_b [미리보기] → 통과 1/1, pkg_a 행 3D
+    mp.test_tabs.enable("impact")                     # [+ 시험] → 소형충격(CHIT 케이스가 아직 없음)
+    ch = mp.chit
+    ch.select_method(CHIT_METHOD_ID)
+    ch.show_tab("applies")
+    assert ch.generate(), ch.message.text()
+    assert pump(qapp, lambda: not ch.busy, 300), ch.message.text()
+    settle(qapp, 0.5)
+    t = ch.applies.table
+    t.setFocus()
+    t.setCurrentCell(row_of(t, "pkg_a"), A_PKG)
+    snap(win, "33e_chit_applies_preview", 1.4)
+
+    # 33f 케이스별 하중: 조건(m:key)·PKG 열 콤보, 4 케이스(pkg_a 2 · pkg_b 2)
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    bend.show_tab("loads")
+    bend.loads.table.selectRow(2)
+    snap(win, "33f_case_loads_condition_pkg", 1.0)
+
+    # 33g 3단계: 레시피 열 = 조합 상태, 역할 콤보, 재확정 필요 케이스 → 상태 줄 + [2단계에서 확정]
+    data = win.pages["data"]
+    win.tabs.setCurrentWidget(data)
+    data.select_case("bend_b_front")
+    assert data.jump_btn.isVisibleTo(data), data.status_label.text()
+    snap(win, "33g_stage3_status_jump", 1.0)
+
+    # 33h 4단계 고르기 창: [PKG ▾] pkg_b로 거름 → 골라 둔 pkg_a 케이스는 "⚠ 다른 PKG", 창을 창 위에 겹쳐 찍는다
+    st = win.pages["stage"]
+    win.tabs.setCurrentWidget(st)
+    st.picker.choose(RECIPE_PATH)
+    settle(qapp, 0.5)
+    dlg = st.picker_dialog(0)
+    dlg.show()
+    dlg.pkg_filter.setCurrentIndex(dlg.pkg_filter.findData("pkg_b"))
+    ids = list(dlg.case_ids())
+    dlg.case_list.setCurrentRow(ids.index("bend_b_front"))
+    settle(qapp, 0.8)
+    _no_hscroll(dlg, "33h dialog")
+    _no_hscroll(win, "33h")
+    _overlay(win.grab(), dlg.grab(), dlg.windowTitle()).save(str(out / "33h_stage4_pkg_filter.png"))
+    shots.append("33h_stage4_pkg_filter")
+    dlg.close()
+
+    # 33i E0 PKG 고르기·복사: [PKG ▾] pkg_b → 새 ID pkg_c → [PKG 복사] → 편집기가 pkg_c
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
+    assert mp.select_package("pkg_b"), mp.pkg_message.text()
+    mp.pkg_new_id.setText("pkg_c")
+    mp.pkg_copy_btn.click()
+    assert mp.package_editor.package_id == "pkg_c", mp.pkg_message.text()
+    print("33i:", mp.pkg_message.text())
+    snap(win, "33i_pkg_select_copy", 1.2)
+    # 같은 화면 + [PKG ▾] 목록(고르기): 목록 창을 콤보 아래에 겹쳐 다시 찍는다
+    cb = mp.pkg_combo
+    cb.showPopup()
+    settle(qapp, 0.5)
+    popup = cb.view().window()
+    _overlay(win.grab(), popup.grab(), "", cb.mapTo(win, QPoint(0, cb.height() + 2))).save(
+        str(out / "33i_pkg_select_copy.png"))
+    cb.hidePopup()
+    win.close()
+
+
+def v1_convert_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """34 v1 → v2 변환(단계 18 D3 §6.2, 1280×720 안): 34a 계획 · 34b 진행 · 34c 결과 · 34d 복사본 조합 현황(재확정 필요).
+    원본은 v1 빌더 시나리오(굽힘 + CHIT 템플릿, 끝나지 않은 실행 있음 — 값은 모두 예시 값)."""
+    from PySide6.QtGui import QColor, QPixmap
+
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app, build_v1_migration
+    from ap_pkg_matfit.ui import theme
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from ap_pkg_matfit.ui.v1_convert import V1ConvertDialog
+    from tests.fixtures.v1_projects import build_v1
+
+    size = (1280, 720)
+    root = WORK / "v1_convert"
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    src = build_v1(root / "pkg_demo", "tpl_standard_2stage").root
+
+    def on_screen(dlg, name: str, sec: float = 0.6) -> None:  # noqa: ANN001 - 1280×720 바탕 위 대화상자
+        settle(qapp, sec)
+        base = QPixmap(*size)
+        base.fill(QColor(theme.BG))
+        _overlay(base, dlg.grab(), dlg.windowTitle()).save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    gate, entered = threading.Event(), threading.Event()
+
+    class Paused:          # 진행 장면: 복사 중간에 잠깐 멈춘다
+        def __init__(self, inner) -> None:  # noqa: ANN001
+            self._inner = inner
+
+        def __getattr__(self, name: str):  # noqa: ANN204
+            return getattr(self._inner, name)
+
+        def convert(self, src_, dest=None, *, hardlink=True, progress=None, cancel=None):  # noqa: ANN001, ANN201
+            seen = {"n": 0}
+
+            def held() -> bool:
+                seen["n"] += 1
+                time.sleep(0.02)                               # 진행 알림(0.1 s마다)이 화면에 닿게
+                if seen["n"] == 40:
+                    entered.set()
+                    gate.wait(60)
+                return bool(cancel and cancel())
+            return self._inner.convert(src_, dest, hardlink=hardlink, progress=progress, cancel=held)
+
+    dlg = V1ConvertDialog(src, Paused(build_v1_migration()))
+    dlg.show()
+    assert pump(qapp, lambda: dlg.plan is not None or dlg.error is not None, 120), "계획"
+    dlg.warn_box.toggle_btn.setChecked(True)
+    on_screen(dlg, "34a_v1_plan")
+    dlg.convert_btn.click()
+    assert pump(qapp, lambda: entered.is_set(), 120), "진행"
+    settle(qapp, 0.4)
+    on_screen(dlg, "34b_v1_progress", 0.2)
+    gate.set()
+    assert pump(qapp, lambda: dlg.outcome is not None or dlg.error is not None, 300), dlg.fail_text.text()
+    on_screen(dlg, "34c_v1_result")
+    dest = dlg.outcome.dest
+    dlg.close()
+    app = build_app(Path(dest), "mock_test", AppOverrides(launch_worker=False))
+    win = MainWindow(app, poll_interval_ms=50)
+    win.resize(*size)
+    win.show()
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    settle(qapp, 0.8)
+    bend = mp.bend
+    bend.show_tab("matrix")
+    mx = bend.matrix
+    cells = [(m, p) for m in mx.methods for p in mx.packages if mx.cell(m, p) is not None]
+    if cells:
+        mx.select_cell(*cells[0])
+        mx.table.setFocus()
+    settle(qapp, 0.5)
+    _scroll_to(qapp, mx.confirm_all_btn)                       # 사유 줄("v1 변환 — 다시 확정 …")까지 보이게
+    settle(qapp, 0.8)
+    _no_hscroll(win, "34d_v1_copy_combos")
+    win.grab().save(str(out / "34d_v1_copy_combos.png"))
+    shots.append("34d_v1_copy_combos")
     win.close()
 
 

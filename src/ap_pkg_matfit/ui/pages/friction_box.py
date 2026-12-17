@@ -1,7 +1,7 @@
 """'지그↔시편 마찰' 묶음(단계 18 D2, 두 시험 지그·치수 탭 공용): 정적 μs · 동적 μd(비우면 = μs) · 감쇠 DC + 칸 아래 경고·오류.
 
-값은 시험 레시피(방법) 속성이고 기본은 0 · 비움 · 0이다. 저장은 각 시험의 지그 칸 저장 흐름이 한다(굽힘 = 케이스 지그 칸,
-`ProjectService.set_friction`; 소형충격 = 초안 `chit.contacts`). 검사 글은 `domain.friction.friction_issues` 그대로다.
+값은 시험 레시피(방법) 속성이고 기본은 0 · 비움 · 0이다. 저장은 각 시험의 지그 칸 저장 흐름이 한다(굽힘 = 방법 화면
+`BendMethodEditor` → `BendMethod.friction_*`, 단계 18 E1; 소형충격 = 초안 `chit.contacts`). 검사 글은 `domain.friction.friction_issues` 그대로다.
 DC 칸은 μd가 μs와 다를 때만 켠다(LS-DYNA μ = FD + (FS − FD)·e^(−DC·|v|): μd = μs면 DC는 쓰이지 않는다).
 """
 from __future__ import annotations

@@ -1,9 +1,11 @@
 @echo off
-rem AP PKG MatFit: disconnect Gemini CLI from a project (one click). Double-click, or run from a terminal.
-rem Removes only what connect_gemini.bat added to PROJECT\.gemini\settings.json (backup first):
+rem AP PKG MatFit: disconnect Gemini CLI from this program (one click). Double-click, or run from a terminal.
+rem Removes only what connect_gemini.bat added to .gemini\settings.json in this install folder (backup first):
 rem mcpServers.matfit and the Gemini tools it turned off. Your other settings stay as they are.
+rem --project PATH also undoes an old per-project connection of that project (recorded items only).
+rem Old options --pick and --recent-project are accepted and ignored. connect_gemini.bat connects again.
 rem Usage: disconnect_gemini.bat [--project PATH]
-rem A folder dialog opens at --project, else at the most recent project. Messages are in Korean.
+rem Messages are in Korean.
 setlocal
 cd /d "%~dp0"
 set "PY=%~dp0.venv\Scripts\python.exe"
@@ -12,7 +14,7 @@ if not exist "%PY%" goto need_install
 "%PY%" -c "import ap_pkg_matfit" >nul 2>&1
 if errorlevel 1 goto need_install
 
-"%PY%" -m ap_pkg_matfit.cli agent disconnect --client gemini --pick-project %*
+"%PY%" -m ap_pkg_matfit.cli agent disconnect --client gemini --workspace "%~dp0." %*
 if errorlevel 1 goto fail
 echo.
 pause

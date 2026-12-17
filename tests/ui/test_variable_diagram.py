@@ -35,8 +35,9 @@ def test_both_tests_show_diagram_under_position_and_jig_tabs(make_window):
 
 def test_bend_diagram_follows_jig_and_condition_fields(make_window):
     bend = make_window().pages["model"].bend
+    assert bend.new_method() == "bend_std"                                # 굽힘 칸은 시험 레시피(방법) 값
     bend.show_tab("jig")
-    spins = bend.jig_editor.spins["bending.3point@1"]
+    spins = bend.method_editor.spins["bending.3point@1"]
     bend._focus_changed(None, spins["support_span_mm"].lineEdit())      # 스핀 상자 안 글칸 → 부모 칸
     d = bend.diagram
     assert d.focus_key == "support_span_mm" and d.values["kind"] == "three_point"
@@ -46,12 +47,15 @@ def test_bend_diagram_follows_jig_and_condition_fields(make_window):
     spins["support_span_mm"].setValue(12.5)                              # 고치면 바로 따라온다
     assert d.values["support_span_mm"] == 12.5 and d.value_text("support_span_mm") == "12.5"
     d.grab()
-    # 위치 조건 행: 전면/후면·굽힘선·스팬 이동 칸 → 그 칸 키, 그 행 값
+    # 위치 조건 행: 전면/후면·굽힘선·스팬 이동 칸 → 그 칸 키, 그 행 값(바꾸면 바로 저장)
     bend.show_tab("conditions")
     t = bend.conditions.table
     assert t.rowCount() >= 1
-    cid = bend.conditions.cases[0].case_id
-    bend.conditions.set_row(cid, side="rear", line="along_length", offset=1.5)
+    side = t.cellWidget(0, 1)
+    side.setCurrentIndex(side.findData("rear"))
+    line = t.cellWidget(0, 2)
+    line.setCurrentIndex(line.findData("along_length"))
+    t.cellWidget(0, 3).setValue(1.5)
     for col, key in ((1, "orientation"), (2, "bend_line"), (3, "span_offset_mm")):
         w = t.cellWidget(0, col)
         bend._focus_changed(None, w.lineEdit() if col == 3 else w)
@@ -59,8 +63,9 @@ def test_bend_diagram_follows_jig_and_condition_fields(make_window):
         d.grab()                                                         # 그리기 오류 없음
     assert (d.values["orientation"], d.values["bend_line"], d.values["span_offset_mm"]) == ("rear", "along_length", 1.5)
     assert d.value_text("orientation") == "후면" and "스팬 중심" in d.describe("span_offset_mm")
+    assert d.values["support_span_mm"] == 12.5                           # 조건 저장이 지그 폼 편집을 지우지 않는다
     # 다른 칸(재질 콤보)은 도식 키가 없다
-    assert bend.diagram_key(bend.jig_editor.support_mat_combo) is None
+    assert bend.diagram_key(bend.method_editor.support_mat_combo) is None
 
 
 @pytest.mark.parametrize("kind", ["three_point", "four_point"])

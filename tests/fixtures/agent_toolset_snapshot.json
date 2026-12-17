@@ -13,6 +13,7 @@
   "LICENSE_UNAVAILABLE",
   "LOCK_MISMATCH",
   "MESH_INVALID",
+  "MIGRATION_REQUIRED",
   "NEEDS_APPROVAL",
   "NOT_FOUND",
   "NUMERICAL_FAILURE",
@@ -103,6 +104,25 @@
    "since": "0.2.0",
    "tier": "R0"
   },
+  "project_open": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "path": {
+      "maxLength": 1024,
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "type": "object"
+   },
+   "since": "0.4.0",
+   "tier": "R0"
+  },
   "project_overview": {
    "core": true,
    "deprecated_by": null,
@@ -113,6 +133,25 @@
     "type": "object"
    },
    "since": "0.1.0",
+   "tier": "R0"
+  },
+  "project_recent": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 10,
+      "maximum": 20,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "since": "0.4.0",
    "tier": "R0"
   },
   "registry_list": {
@@ -378,5 +417,5 @@
    "tier": "R0"
   }
  },
- "toolset_version": "0.2.0"
+ "toolset_version": "0.4.0"
 }

@@ -17,7 +17,8 @@ N_STEPS = 21
 
 def _deck(main: Path) -> dict:
     lines = main.read_text(encoding="utf-8").splitlines()
-    model = main.parent / lines[lines.index("*INCLUDE") + 1].strip()
+    # 원격 실행(단계 21)은 *INCLUDE를 main.k 하나로 합쳐 올린다 → include가 없으면 main.k 자체가 모델
+    model = main.parent / lines[lines.index("*INCLUDE") + 1].strip() if "*INCLUDE" in lines else main
     text = model.read_text(encoding="utf-8").splitlines()
     data = [ln for ln in text]
     end = None

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import socket
+import sys
 import threading
 import time
 import uuid
@@ -127,7 +128,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from ap_pkg_matfit.bootstrap import build_app  # 진입점만 bootstrap을 import한다
 
-    app = build_app(Path(args.project), args.profile)
+    try:
+        app = build_app(Path(args.project), args.profile)
+    except MatfitError as e:
+        if e.code is not ErrorCode.MIGRATION_REQUIRED:
+            raise
+        print(f"{e.code}: {e.message}", file=sys.stderr)  # v1 폴더: .runtime을 만들지 않고 끝낸다(단계 18 D3 §1.3)
+        return 5
     if args.once:
         app.worker.run_once()
         return 0

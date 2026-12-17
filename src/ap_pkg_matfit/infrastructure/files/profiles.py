@@ -18,6 +18,8 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.mesh import MeshSpec
 from ap_pkg_matfit.domain.objectives import GatePolicy, MetricSpec, ObjectiveSpec
 
+from ..execution import remote_gateway
+
 BUILTIN_PROFILES = Path(__file__).resolve().parents[2] / "resources" / "profiles"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.@-]{0,63}$")
 
@@ -34,11 +36,22 @@ def _make(cls, data: dict, path: str):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: {e}") from e
 
 
+_EXECUTORS = ("local_process", "in_process", "remote_gateway")
+_APP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
 def _check_execution(p: ExecutionProfile, path: str) -> None:
     if not (10.0 <= p.license_wait_s <= 600.0):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 10 ≤ license_wait_s ≤ 600")
-    if p.executor not in ("local_process", "in_process"):
+    if p.executor not in _EXECUTORS:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 지원하지 않는 실행기 {p.executor}")
+    if p.executor == "remote_gateway":
+        if p.solver_mode == "gpu":
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 원격 HPC 게이트웨이는 GPU 모드를 쓸 수 없다")
+        if p.gateway_url and not p.gateway_url.lower().startswith("https://"):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: gateway_url은 https://로 시작해야 한다")
+        if not _APP_RE.fullmatch(p.gateway_app):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: gateway_app 형식 오류: {p.gateway_app!r}")
     if p.solver_mode not in _TEMPLATE_BY_MODE:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: solver_mode는 smp·mpp·gpu: {p.solver_mode!r}")
     if p.gpu_precision not in ("mixed", "fp64"):
@@ -50,6 +63,8 @@ def _check_execution(p: ExecutionProfile, path: str) -> None:
 MACHINE_PROFILE_ENV = "AP_PKG_MATFIT_MACHINE_PROFILE"
 MACHINE_PROFILE_FILE = "machine_profile.json"
 MACHINE_PATH_FIELD = "solver_command"   # 머신 경로: 머신 프로필·내장 실행 프로필에서만 받는다
+GATEWAY_URL_FIELD = "gateway_url"       # 원격 HPC 주소도 머신 프로필에서만(프로젝트 설정 불가, 단계 21)
+REMOTE_TEMPLATE = "remote_hpc"          # executor=remote_gateway 새 등록 id의 내장 기본값
 # 머신 안전 한도(상한)를 걸 수 있는 실행 프로필 필드
 _LIMIT_FIELDS = ("ncpu", "max_parallel_jobs", "job_timeout_s", "max_attempts", "license_max_retries")
 DEFAULT_MPP_PROFILE = "local_dyna_mpp"   # 명령이 비어 있으면 저장소 dyna/run_lsdyna_mpp.bat을 쓴다
@@ -178,6 +193,11 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
                               f"{path}: 프로젝트 실행 프로필에 {MACHINE_PATH_FIELD} 지정 불가(머신 프로필에서 지정)",
                               issues=(Issue(ErrorCode.INVALID_INPUT, MACHINE_PATH_FIELD,
                                             f"config/profiles/{path}.json: 머신 경로는 머신 프로필에서만 지정한다"),))
+        if project is not None and GATEWAY_URL_FIELD in project:
+            raise MatfitError(ErrorCode.INVALID_INPUT,
+                              f"{path}: 프로젝트 실행 프로필에 {GATEWAY_URL_FIELD} 지정 불가(머신 프로필에서 지정)",
+                              issues=(Issue(ErrorCode.INVALID_INPUT, GATEWAY_URL_FIELD,
+                                            f"config/profiles/{path}.json: 게이트웨이 주소는 머신 프로필에서만 지정한다"),))
         data: dict = {}
         for layer in (builtin, machine.get("defaults"), mine, project):
             if layer:
@@ -224,7 +244,10 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
                 out.append(ExecutionProfileInfo(pid, source, machine_override=override,  # type: ignore[arg-type]
                                                 error=e.message))
                 continue
-            if p.executor != "local_process":
+            token_set = p.executor == "remote_gateway" and remote_gateway.token_saved(pid)
+            if p.executor == "remote_gateway":
+                status = "set" if (p.gateway_url and token_set) else "unset"
+            elif p.executor != "local_process":
                 status = "none"
             elif not p.solver_command:
                 status = "unset"
@@ -235,7 +258,9 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
                 executor=p.executor, solver_command=p.solver_command, ncpu=p.ncpu, memory=p.memory,
                 max_parallel_jobs=p.max_parallel_jobs, machine_override=override,
                 command_status=status, gpu_device=p.gpu_device, gpu_precision=p.gpu_precision,  # type: ignore[arg-type]
-                verify_profile=p.verify_profile))
+                verify_profile=p.verify_profile,
+                gateway_url=p.gateway_url if p.executor == "remote_gateway" else "",
+                gateway_app=p.gateway_app if p.executor == "remote_gateway" else "", token_set=token_set))
         return tuple(out)
 
     def machine_profile_location(self) -> str:
@@ -271,7 +296,8 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
         builtin = self._file(self._builtin, "execution", profile_id)
         entry = dict(execs.get(profile_id) or {})
         if builtin is None and not entry:       # 내장에 없는 새 id: 종류별 내장 값(솔버·실행기·라이선스 등)을 복사
-            template = self._file(self._builtin, "execution", _TEMPLATE_BY_MODE[str(mode or "smp")]) or {}
+            tid = REMOTE_TEMPLATE if fields.get("executor") == "remote_gateway" else _TEMPLATE_BY_MODE[str(mode or "smp")]
+            template = self._file(self._builtin, "execution", tid) or {}
             entry = {k: v for k, v in template.items() if k != MACHINE_PATH_FIELD}
         entry.update({k: list(v) if isinstance(v, tuple) else v for k, v in fields.items()})
         path = f"execution/{profile_id}"
@@ -286,11 +312,23 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
         if profile_id in execs:
             del execs[profile_id]
             self._write_machine(raw)
+            remote_gateway.save_token(profile_id, "")      # 이 컴퓨터에 저장한 게이트웨이 토큰도 지운다
             return
         if isinstance(profile_id, str) and _ID_RE.fullmatch(profile_id) and \
                 self._file(self._builtin, "execution", profile_id) is not None:
             raise MatfitError(ErrorCode.INVALID_STATE, f"내장 프로필은 삭제할 수 없다: {profile_id}")
         raise MatfitError(ErrorCode.NOT_FOUND, f"머신 프로필에 등록되지 않은 프로필: {profile_id}")
+
+    # -------------------------------------------------------------- 원격 HPC 게이트웨이(단계 21)
+
+    def save_gateway_token(self, profile_id: str, token: str) -> None:
+        if not isinstance(profile_id, str) or not _ID_RE.fullmatch(profile_id):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"프로필 ID 형식 오류: {profile_id!r}")
+        remote_gateway.save_token(profile_id, token)
+
+    def check_gateway(self, url: str, app: str, token: str, profile_id: str = "") -> str:
+        tok = token.strip() or (remote_gateway.read_token(profile_id) if profile_id else "")
+        return remote_gateway.check_connection(url, tok, app or "lsdyna")
 
     def objective(self, objective_id: str) -> ObjectiveSpec:
         data, path = self._load("objectives", objective_id)
