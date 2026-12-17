@@ -2,7 +2,7 @@
 rem AP PKG MatFit: disconnect Gemini CLI from a project (one click). Double-click, or run from a terminal.
 rem Removes only what connect_gemini.bat added to PROJECT\.gemini\settings.json (backup first):
 rem mcpServers.matfit and the Gemini tools it turned off. Your other settings stay as they are.
-rem It also deletes PROJECT\matfit_gemini.bat if that file is unchanged since connect wrote it.
+rem run_gemini.bat connects the most recent project again, so do not run it on this project afterwards.
 rem Usage: disconnect_gemini.bat [--project PATH]
 rem A folder dialog opens at --project, else at the most recent project. Messages are in Korean.
 setlocal

@@ -1,6 +1,6 @@
 """원클릭 배치(단계 20 A3 §10.1) 정적 검사: 여기서는 실행할 수 없어 형식과 부르는 명령만 확인한다 — install.bat·
 run_gui.bat과 같은 인코딩(ASCII)·줄 끝(CRLF), 설치된 가상환경 Python, connect/disconnect 하위 명령, 승인 명령 없음.
-연결이 프로젝트 폴더에 쓰는 실행 배치(`matfit_gemini.bat`)도 같은 형식과 괄호 덩어리 구조를 확인한다."""
+매일 쓰는 `run_gemini.bat`(최근 프로젝트 연결 + 같은 창에서 gemini)은 gemini를 Python이 띄우므로 배치에 gemini가 없다."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -12,13 +12,14 @@ from ap_pkg_matfit.cli import build_parser
 
 ROOT = Path(__file__).resolve().parents[2]
 BATS = ("connect_gemini.bat", "disconnect_gemini.bat")
+RUN_BAT = "run_gemini.bat"
 
 
 def _text(name: str) -> str:
     return (ROOT / name).read_bytes().decode("ascii")
 
 
-@pytest.mark.parametrize("name", BATS)
+@pytest.mark.parametrize("name", (*BATS, RUN_BAT))
 def test_bat_matches_install_bat_encoding_and_line_endings(name):
     raw = (ROOT / name).read_bytes()
     ref = (ROOT / "install.bat").read_bytes()
@@ -54,34 +55,47 @@ def test_bat_options_exist_in_cli_parser():
         assert args.pick_project and args.client == "gemini"
 
 
-def test_connect_bat_mentions_project_launcher():
-    text = _text("connect_gemini.bat")
-    assert AC.LAUNCHER_NAME in text and "--open-client" in text
+def _code_lines(text: str) -> list[str]:
+    return [ln for ln in text.splitlines() if ln.strip() and not ln.lower().startswith("rem")]
 
 
-@pytest.mark.parametrize("python", [r"C:\MatFit\.venv\Scripts\python.exe",
-                                    r"C:\R&D 100%\Program Files (x86)\.venv\Scripts\python.exe"])
-@pytest.mark.parametrize("mode,shell", [("operate", False), ("assist", True)])
-def test_generated_launcher_format_and_block(python, mode, shell):
-    """연결이 쓰는 실행 배치: ASCII·CRLF, rem 줄에 특수 문자 없음, 연결 명령 뒤는 goto 없는 괄호 한 덩어리
-    (실행 중 연결이 이 파일을 다시 써도 cmd는 이미 읽은 덩어리를 실행), 덩어리 안 경로는 따옴표 안에만."""
-    raw = AC.launcher_bytes(python, mode, shell)
-    text = raw.decode("ascii")
-    assert raw.startswith(b"@echo off\r\n") and raw.endswith(b"\r\n") and raw.count(b"\n") == raw.count(b"\r\n")
-    lines = text.split("\r\n")
-    assert lines[1].startswith(AC.LAUNCHER_MARKER) and lines[7] == "setlocal"
-    for ln in lines:
+def test_run_gemini_bat_matches_run_gui_bat_conventions():
+    """run_gui.bat 짝: 같은 가상환경 Python 줄·설치 폴더로 이동, mcp까지 확인(없으면 connect_gemini.bat과 같은 안내)."""
+    text, gui, conn = _text(RUN_BAT), _text("run_gui.bat"), _text("connect_gemini.bat")
+    for line in ("setlocal", 'cd /d "%~dp0"', 'set "PY=%~dp0.venv\\Scripts\\python.exe"'):
+        assert line in text.splitlines() and line in gui.splitlines()
+    assert 'if not exist "%PY%" goto need_install' in text and '"%PY%" -c "import ap_pkg_matfit, mcp" >nul 2>&1' in text
+    need = [ln for ln in conn.splitlines() if ln.startswith("echo") and ("install.bat" in ln or "[error]" in ln)]
+    assert need and all(ln in text.splitlines() for ln in need)
+    for ln in text.splitlines():
         if ln.lower().startswith("rem"):
-            assert not any(c in ln for c in "<>|&"), ln
-    assert f'set "PY={python.replace("%", "%%")}"' in lines
-    start = lines.index("(")
-    end = lines.index(")")
-    block = lines[start + 1:end]
-    assert "-m ap_pkg_matfit.cli agent connect" in block[0] and block[-1].strip() == "exit /b"
-    assert not any("goto" in ln.lower() or ln.lstrip().startswith(":") for ln in block)
-    assert sum(ln.count("(") - ln.count(")") for ln in block) == 0
-    assert "  call gemini" in block and not any("approve" in ln.lower() for ln in lines)
-    assert all(ln.startswith(":") or not ln.strip() or ln.startswith(("echo", "goto", "pause", "exit"))
-               for ln in lines[end + 1:])
-    for label in ("no_python", "no_folder", "fail"):
-        assert f":{label}" in lines
+            assert not any(c in ln for c in "<>|&%"), ln
+    assert AC.RUN_BAT == RUN_BAT and RUN_BAT in conn and RUN_BAT in _text("disconnect_gemini.bat")
+
+
+def test_run_gemini_bat_runs_connect_quietly_then_client_from_python():
+    text = _text(RUN_BAT)
+    code = _code_lines(text)
+    (line,) = [ln for ln in code if "-m ap_pkg_matfit.cli" in ln]
+    assert line == ('"%PY%" -m ap_pkg_matfit.cli agent connect --client gemini --recent-project --keep-mode --quiet '
+                    '--require-client --run-client %*')
+    assert "--check" not in line and "--pick-project" not in line and "--open-client" not in line
+    assert not any("gemini" in ln.lower() and "ap_pkg_matfit" not in ln and not ln.startswith("echo") for ln in code)
+    assert not any("approve" in ln.lower() for ln in code)
+    i = code.index(line)
+    assert code[i + 1:i + 3] == ["if errorlevel 1 goto fail", "exit /b 0"]   # 정상 종료면 pause 없음
+    fail = code[code.index(":fail"):]
+    assert fail == [":fail", "echo.", "pause", "exit /b 1"]
+
+
+@pytest.mark.parametrize("extra", [[], ["--pick"], ["--project", "D:\\내 프로젝트"], ["--mode", "assist", "--allow-shell"],
+                                   ["--no-allow-shell"]])
+def test_run_gemini_bat_options_and_passthrough_exist_in_cli_parser(extra):
+    line = next(ln for ln in _text(RUN_BAT).splitlines() if "-m ap_pkg_matfit.cli" in ln)
+    argv = line.split()[3:-1] + extra                       # "%PY%" -m ap_pkg_matfit.cli … %*
+    args = build_parser().parse_args(argv)
+    assert (args.recent_project, args.keep_mode, args.quiet, args.require_client, args.run_client) == (True,) * 5
+    assert args.pick_project is ("--pick" in extra) and args.check is False
+    assert args.mode == (extra[1] if "--mode" in extra else None)
+    assert args.allow_shell == ({"--allow-shell": True, "--no-allow-shell": False}.get(extra[-1]) if extra else None)
+    assert args.project == (extra[1] if "--project" in extra else None)

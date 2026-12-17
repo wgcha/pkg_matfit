@@ -1,4 +1,4 @@
-"""폴더 선택 창 하나만 띄우는 도우미(원클릭 배치 `connect_gemini.bat`의 `matfit agent … --pick-project`).
+"""폴더 선택 창 하나만 띄우는 도우미(원클릭 배치 `connect_gemini.bat`·`run_gemini.bat`의 `matfit agent … --pick-project`·`--recent-project`).
 CLI가 이 옵션일 때만 지연 import한다(그 밖의 CLI 경로는 Qt를 import하지 않는다)."""
 from __future__ import annotations
 

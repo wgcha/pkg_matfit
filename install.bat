@@ -62,7 +62,7 @@ if errorlevel 1 (
   echo             set HTTPS_PROXY=http://proxy:port
   goto fail
 )
-echo [warn] The GUI works, but connect_gemini.bat needs the agent packages: run install.bat again later.
+echo [warn] The GUI works, but connect_gemini.bat and run_gemini.bat need the agent packages: run install.bat again later.
 
 :installed
 echo [3/4] Checking the install ...

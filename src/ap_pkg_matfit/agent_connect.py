@@ -2,15 +2,16 @@
 
 병합 규칙은 `agent/client_config.py`(순수 함수)이고, 여기서는 읽기·백업(`settings.json.bak-YYYYmmdd-HHMMSS`)·원자적
 쓰기(임시 파일 → 교체)·연결 기록(`<project>/agent/connect_gemini.json`)·`--check`(적힌 명령으로 서버를 띄워 MCP
-initialize·tools/list)·Gemini CLI 찾기/열기·프로젝트 폴더 실행 배치(`<project>/matfit_gemini.bat`)를 한다. 사용자
-전역 `~/.gemini/settings.json`은 건드리지 않는다. 프로젝트 확인(ProjectService로 읽힘)은 호출하는 CLI가 한다.
+initialize·tools/list)·Gemini CLI 찾기/열기·같은 창에서 실행(`run_gemini.bat`의 `--run-client`)을 한다. 사용자
+전역 `~/.gemini/settings.json`은 건드리지 않고, 프로젝트 폴더에는 `.gemini/`와 `agent/connect_gemini.json` 밖에 쓰지
+않는다. 프로젝트 확인(ProjectService로 읽힘)·프로젝트 고르기는 호출하는 CLI가 한다.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -30,11 +31,10 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 CHECK_TIMEOUT_S = 90.0
 GEMINI_INSTALL_URL = "https://geminicli.com/docs/get-started/installation"
 GEMINI_INSTALL_CMD = "npm install -g @google/gemini-cli"
-# 프로젝트 폴더 실행 배치(사용자 요청 2026-12-17 "프로젝트 메인폴더에 연결 실행 원클릭 배치파일"). 이름은 고정이다:
-# 기록의 경로 값은 믿지 않는다(기록을 고쳐 다른 파일을 지우게 하는 길을 막음).
-LAUNCHER_NAME = "matfit_gemini.bat"
-LAUNCHER_MARKER = "rem matfit-launcher: gemini"     # 우리가 쓴 파일 표시(둘째 줄). 판정은 기록의 sha256로 한다
-LAUNCHER_VERSION = 1
+# 저장소 최상위(install.bat 옆) 원클릭 배치(사용자 요청 2026-12-17): 처음 설정·점검 / 매일 쓰는 연결 + 실행 / 해제
+CONNECT_BAT = "connect_gemini.bat"
+RUN_BAT = "run_gemini.bat"
+DISCONNECT_BAT = "disconnect_gemini.bat"
 
 
 def matfit_version() -> str:
@@ -75,15 +75,11 @@ def _read_text(path: Path) -> str | None:
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    _write_bytes_atomic(path, text.encode("utf-8"))
-
-
-def _write_bytes_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        with open(tmp, "wb") as f:
-            f.write(data)
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -129,25 +125,20 @@ def install_guide_lines() -> list[str]:
             f"  예: Node.js 설치 후 {GEMINI_INSTALL_CMD}  → 새 명령 창에서 이 배치를 다시 실행"]
 
 
-def next_steps(project: Path, excluded: Sequence[str], has_gemini: bool, launcher: Path | None = None,
-               launcher_note: str | None = None) -> list[str]:
-    steps: list[str] = []
-    if launcher is not None:
-        steps.append(f"다음부터는 프로젝트 폴더의 {launcher.name}을 두 번 클릭하세요(연결을 다시 맞추고 그 폴더에서 "
-                     f"Gemini CLI를 엽니다): {launcher}")
-    elif launcher_note:
-        steps.append(f"프로젝트 폴더 실행 배치: {launcher_note}")
-    steps += [f"Gemini CLI는 프로젝트 폴더에서 실행한다: {_cd(project)} 다음 gemini",
-              "처음 실행하면 폴더 신뢰(Trust folder)를 물을 수 있다: 신뢰해야 이 폴더 설정(.gemini/settings.json)과 "
-              "MCP 서버가 켜진다(나중에 바꾸려면 Gemini CLI에서 /permissions)",
-              "Gemini CLI에서 /mcp 로 matfit 서버와 도구 목록을 확인한다. 도구를 부를 때마다 확인을 묻는다(trust: false)"]
+def next_steps(project: Path, excluded: Sequence[str], has_gemini: bool) -> list[str]:
+    steps = [f"다음부터는 설치 폴더(install.bat 옆)의 {RUN_BAT}을 두 번 클릭하세요: 가장 최근 프로젝트를 연결하고 같은 "
+             f"창에서 Gemini CLI를 엽니다(다른 프로젝트는 {RUN_BAT} --pick)",
+             f"직접 열려면: {_cd(project)} 다음 gemini",
+             "처음 실행하면 폴더 신뢰(Trust folder)를 물을 수 있다: 신뢰해야 이 폴더 설정(.gemini/settings.json)과 "
+             "MCP 서버가 켜진다(나중에 바꾸려면 Gemini CLI에서 /permissions)",
+             "Gemini CLI에서 /mcp 로 matfit 서버와 도구 목록을 확인한다. 도구를 부를 때마다 확인을 묻는다(trust: false)"]
     if excluded:
         steps.append(f"이 폴더에서는 Gemini 내장 셸·파일 쓰기 도구({', '.join(excluded)})를 껐다"
                      "(켜려면 --allow-shell로 다시 연결)")
     if not has_gemini:
         steps.append(f"gemini 명령을 찾지 못했다: Node.js 설치 후 {GEMINI_INSTALL_CMD} (안내: {GEMINI_INSTALL_URL}). "
                      "설치는 자동으로 하지 않는다")
-    steps.append(f'해제: disconnect_gemini.bat 또는 matfit agent disconnect --client gemini --project "{project}"')
+    steps.append(f'해제: {DISCONNECT_BAT} 또는 matfit agent disconnect --client gemini --project "{project}"')
     return steps
 
 
@@ -155,183 +146,24 @@ def gemini_command(which: Callable[[str], str | None] = shutil.which) -> str | N
     return which("gemini")
 
 
-# ---------------------------------------------------------------- 프로젝트 폴더 실행 배치(matfit_gemini.bat)
-
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def bat_encoding() -> str:
-    """cmd.exe가 .bat을 읽는 코드 페이지(새 콘솔의 OEM 코드 페이지, 예 cp949). Windows가 아니면 utf-8."""
-    if sys.platform == "win32":
-        import ctypes
-
-        return f"cp{ctypes.windll.kernel32.GetOEMCP()}"
-    return "utf-8"
-
-
-def launcher_text(python: str, mode: Mode | str, allow_shell: bool) -> str:
-    """`matfit_gemini.bat` 내용(CRLF, 같은 입력이면 같은 글). 프로젝트 경로는 넣지 않는다(`%~dp0` = 이 파일 폴더).
-
-    연결 명령 뒤는 괄호 한 덩어리다: cmd는 덩어리를 통째로 읽고 실행하므로 그 연결이 이 파일을 다시 써도(서식 판 변경)
-    안전하다. 덩어리 안에는 goto가 없고(goto는 파일을 다시 읽음) `exit /b`로 끝난다. gemini는 npm의 gemini.cmd라
-    `call`로 부른다(없으면 돌아오지 않음)."""
-    mode = Mode(mode)
-    shell = "on, --allow-shell" if allow_shell else "off"
-    cmd = (f'"%PY%" -m ap_pkg_matfit.cli agent connect --client gemini --project "%~dp0." --mode {mode}'
-           f'{" --allow-shell" if allow_shell else ""} --quiet --require-client')
-    lines = [
-        "@echo off",
-        f"{LAUNCHER_MARKER} v{LAUNCHER_VERSION}. Written by matfit agent connect, deleted by matfit agent disconnect.",
-        "rem AP PKG MatFit: open Gemini CLI in this project folder. Double-click this file.",
-        "rem Each run first refreshes the matfit connection of this folder, quietly and without a folder dialog,",
-        f"rem then runs gemini here in this window. Mode: {mode}. Gemini shell and file-write tools: {shell}.",
-        "rem If MatFit was moved or reinstalled, run connect_gemini.bat in the install folder again.",
-        "rem If you edit this file, connect will not overwrite it and disconnect will not delete it.",
-        "setlocal",
-        'cd /d "%~dp0" || goto no_folder',
-        f'set "PY={python.replace("%", "%%")}"',
-        'if not exist "%PY%" goto no_python',
-        "rem The block below is read whole before it runs, so connect may rewrite this file safely.",
-        "(",
-        f"  {cmd}",
-        "  if errorlevel 1 (",
-        "    echo.",
-        "    pause",
-        "    exit /b 1",
-        "  )",
-        "  call gemini",
-        "  if errorlevel 1 (",
-        "    echo.",
-        "    echo [error] gemini ended with an error. See the message above.",
-        "    pause",
-        "  )",
-        "  exit /b",
-        ")",
-        "",
-        ":no_python",
-        "echo [error] MatFit is not at the path saved in this file:",
-        'echo         "%PY%"',
-        "echo         It was moved or reinstalled. Run connect_gemini.bat in the MatFit",
-        "echo         install folder again and pick this project folder. That rewrites this file.",
-        "goto fail",
-        "",
-        ":no_folder",
-        "echo [error] Could not change to the folder of this file.",
-        "goto fail",
-        "",
-        ":fail",
-        "echo.",
-        "pause",
-        "exit /b 1",
-    ]
-    return "\r\n".join(lines) + "\r\n"
-
-
-def launcher_bytes(python: str, mode: Mode | str, allow_shell: bool, encoding: str | None = None) -> bytes:
-    """ASCII로 쓴다. Python 경로에 ASCII 밖 글자(한글 폴더 등)가 있으면 cmd가 읽는 코드 페이지로 쓴다.
-    그 코드 페이지로 쓸 수 없으면 ValueError(UnicodeEncodeError 포함)."""
-    if any(c in python for c in '"\r\n'):
-        raise ValueError("Python 경로에 배치 파일에 쓸 수 없는 글자(따옴표·줄바꿈)가 있다")
-    text = launcher_text(python, mode, allow_shell)
+def recorded_mode(project: Path) -> tuple[Mode | None, bool | None]:
+    """연결 기록의 (모드, --allow-shell). 기록이 없거나 값이 이상하면 그 칸은 None(`--keep-mode`가 이어 쓸 값)."""
+    record = read_record(Path(os.path.abspath(project))) or {}
     try:
-        return text.encode("ascii")
-    except UnicodeEncodeError:
-        enc = encoding or bat_encoding()
-        try:
-            return text.encode(enc)
-        except LookupError as e:
-            raise ValueError(f"코드 페이지 {enc}를 모른다") from e
-
-
-def _recorded_launcher(record: Mapping[str, Any] | None) -> str | None:
-    """기록에 있는 우리 실행 배치의 sha256(이름이 고정 이름일 때만)."""
-    item = (record or {}).get("launcher")
-    if isinstance(item, dict) and item.get("path") == LAUNCHER_NAME and isinstance(item.get("sha256"), str):
-        return item["sha256"]
-    return None
-
-
-def _launcher_skip(path: Path, reason: str, existing: bytes | None = None, error: str = "") -> dict[str, Any]:
-    """쓰지 않은(지우지 않은) 까닭. reason: foreign·edited·encoding·write_failed·remove_failed."""
-    if reason in ("foreign", "edited") and existing is not None:
-        reason = "edited" if LAUNCHER_MARKER.encode("ascii") in existing else "foreign"
-    message = {
-        "foreign": f"{path.name}이 이미 있고 matfit이 쓴 파일이 아니어서 그대로 두었다",
-        "edited": f"{path.name}이 matfit이 쓴 뒤 고쳐져 있어(또는 연결 기록에 없어) 그대로 두었다. "
-                  "새로 쓰게 하려면 그 파일을 지우고 다시 연결한다",
-        "encoding": f"설치 경로를 실행 배치에 쓸 수 없어 {path.name}을 쓰지 않았다({error}). "
-                    "설치 폴더를 영문 경로로 옮기면 쓸 수 있다",
-        "write_failed": f"{path.name}을 쓰지 못했다: {error}",
-        "remove_failed": f"{path.name}을 지우지 못했다: {error}",
-    }[reason]
-    return {"path": str(path), "reason": reason, "message": message}
-
-
-def _plan_launcher(project: Path, python: str, mode: Mode, allow_shell: bool, record: Mapping[str, Any] | None,
-                   dry_run: bool, encoding: str | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """실행 배치 쓰기: 없으면 쓴다, 우리 것(기록의 sha256와 같음)이면 내용이 바뀔 때만 다시 쓴다, 아니면 두고 까닭을 낸다.
-    돌려줌 = (결과 data 조각, 기록 항목 또는 None)."""
-    path = project / LAUNCHER_NAME
-    recorded = _recorded_launcher(record)
-    existing: bytes | None = None
-    if path.exists() or path.is_symlink():
-        try:
-            existing = path.read_bytes() if path.is_file() and not path.is_symlink() else b""
-        except OSError:
-            existing = b""
-    ours = existing is not None and recorded is not None and _sha256(existing) == recorded
-    keep_rec = {"path": LAUNCHER_NAME, "sha256": recorded} if ours else None
-
-    def result(launcher: Path | None, changed: bool, skip: dict[str, Any] | None) -> dict[str, Any]:
-        return {"launcher_path": None if launcher is None else str(launcher), "launcher_changed": changed,
-                "launcher_skip": skip}
-
-    try:
-        want = launcher_bytes(python, mode, allow_shell, encoding)
-    except ValueError as e:
-        return result(None, False, _launcher_skip(path, "encoding", error=str(e))), keep_rec
-    rec = {"path": LAUNCHER_NAME, "sha256": _sha256(want)}
-    if existing == want:
-        return result(path, False, None), rec
-    if existing is not None and not ours:
-        return result(None, False, _launcher_skip(path, "foreign", existing)), None
-    if not dry_run:
-        try:
-            _write_bytes_atomic(path, want)
-        except OSError as e:
-            return result(None, False, _launcher_skip(path, "write_failed", error=str(e))), keep_rec
-    return result(path, True, None), rec
-
-
-def _remove_launcher(project: Path, record: Mapping[str, Any] | None, dry_run: bool) -> dict[str, Any]:
-    """해제: 실행 배치가 기록된 sha256와 같을 때만 지운다(고쳤으면 두고 까닭을 낸다)."""
-    path = project / LAUNCHER_NAME
-    recorded = _recorded_launcher(record)
-    if not path.is_file() or path.is_symlink():
-        return {"launcher_removed": False, "launcher_kept": None}
-    try:
-        existing = path.read_bytes()
-    except OSError as e:
-        return {"launcher_removed": False, "launcher_kept": _launcher_skip(path, "remove_failed", error=str(e))}
-    if recorded is None or _sha256(existing) != recorded:
-        return {"launcher_removed": False, "launcher_kept": _launcher_skip(path, "foreign", existing)}
-    if not dry_run:
-        try:
-            path.unlink()
-        except OSError as e:
-            return {"launcher_removed": False, "launcher_kept": _launcher_skip(path, "remove_failed", error=str(e))}
-    return {"launcher_removed": True, "launcher_kept": None}
+        mode: Mode | None = Mode(record.get("mode"))
+    except ValueError:
+        mode = None
+    shell = record.get("allow_shell")
+    return mode, shell if isinstance(shell, bool) else None
 
 
 # ---------------------------------------------------------------- connect / disconnect
 
 def connect_gemini(project: Path, mode: Mode | str, *, allow_shell: bool = False, dry_run: bool = False,
                    python: str | None = None, now: datetime | None = None,
-                   which: Callable[[str], str | None] = shutil.which,
-                   launcher_encoding: str | None = None) -> dict[str, Any]:
-    """`<project>/.gemini/settings.json`에 `mcpServers.matfit`를 병합하고 프로젝트 폴더 실행 배치(`matfit_gemini.bat`)를
-    쓴다. 내용이 같으면 쓰지도 백업하지도 않는다. 같은 이름의 남의(또는 고친) 파일은 덮어쓰지 않는다."""
+                   which: Callable[[str], str | None] = shutil.which) -> dict[str, Any]:
+    """`<project>/.gemini/settings.json`에 `mcpServers.matfit`를 병합한다. 내용이 같으면 쓰지도 백업하지도 않는다.
+    프로젝트 폴더에는 `.gemini/`와 연결 기록(`agent/connect_gemini.json`) 밖에 쓰지 않는다."""
     project = Path(os.path.abspath(project))
     mode = Mode(mode)
     when = now or datetime.now()
@@ -344,18 +176,15 @@ def connect_gemini(project: Path, mode: Mode | str, *, allow_shell: bool = False
     except MatfitError as e:
         raise _with_snippet(e, entry, () if allow_shell else GEMINI_SHELL_WRITE_TOOLS) from e
     backup: Path | None = None
-    if not dry_run and merged.changed:
-        if path.is_file():
-            backup = _backup(path, when)
-        _write_atomic(path, settings_text(merged.settings))
-    launcher, launcher_rec = _plan_launcher(project, entry["command"], mode, allow_shell, record, dry_run,
-                                            launcher_encoding)
     record_new = {"v": RECORD_VERSION, "client": "gemini", "settings_path": GEMINI_SETTINGS_REL,
                   "server_key": SERVER_KEY, "server": entry, "excluded_builtin": list(merged.excluded),
-                  "created": list(merged.created), "mode": str(mode), "allow_shell": bool(allow_shell),
-                  "launcher": launcher_rec}
+                  "created": list(merged.created), "mode": str(mode), "allow_shell": bool(allow_shell)}
     same_record = record is not None and {k: record.get(k) for k in record_new} == record_new
     if not dry_run:
+        if merged.changed:
+            if path.is_file():
+                backup = _backup(path, when)
+            _write_atomic(path, settings_text(merged.settings))
         if merged.changed or not same_record:
             _write_atomic(_record_path(project), json.dumps(
                 {**record_new, "time_utc": when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -365,18 +194,14 @@ def connect_gemini(project: Path, mode: Mode | str, *, allow_shell: bool = False
         "settings_path": str(path), "backup_path": None if backup is None else str(backup),
         "changed": merged.changed, "mode": str(mode), "max_tier": MODE_MAX_TIER[mode].name,
         "excluded_builtin": list(merged.excluded), "check": None, "dry_run": bool(dry_run),
-        "server": entry, **launcher,
-        "next": next_steps(project, merged.excluded, gemini_command(which) is not None,
-                           None if launcher["launcher_path"] is None else Path(launcher["launcher_path"]),
-                           (launcher["launcher_skip"] or {}).get("message"))}
+        "server": entry, "next": next_steps(project, merged.excluded, gemini_command(which) is not None)}
     if dry_run:
         data["preview"] = merged.settings
     return data
 
 
 def disconnect_gemini(project: Path, *, dry_run: bool = False, now: datetime | None = None) -> dict[str, Any]:
-    """연결 해제: 기록에 있는 것만 지운다(기록이 없으면 `mcpServers.matfit`만). 실행 배치는 기록된 sha256와 같을 때만
-    지운다. 기록 파일도 지운다."""
+    """연결 해제: 기록에 있는 것만 지운다(기록이 없으면 `mcpServers.matfit`만). 기록 파일도 지운다."""
     project = Path(os.path.abspath(project))
     when = now or datetime.now()
     path = _settings_path(project)
@@ -394,17 +219,16 @@ def disconnect_gemini(project: Path, *, dry_run: bool = False, now: datetime | N
     ours = set((record or {}).get("excluded_builtin") or [])
     restored = [n for n in before_ex if n in ours]
     backup: Path | None = None
-    if not dry_run and changed:
-        backup = _backup(path, when)
-        _write_atomic(path, settings_text(cleaned))
-    launcher = _remove_launcher(project, record, dry_run)
     if not dry_run:
+        if changed:
+            backup = _backup(path, when)
+            _write_atomic(path, settings_text(cleaned))
         rp = _record_path(project)
         if rp.is_file():
             rp.unlink()
     return {"settings_path": str(path), "backup_path": None if backup is None else str(backup), "changed": changed,
             "removed_server": had_server, "restored_builtin": restored, "had_record": record is not None,
-            "dry_run": bool(dry_run), **launcher}
+            "dry_run": bool(dry_run)}
 
 
 # ---------------------------------------------------------------- --check
@@ -441,6 +265,51 @@ def check_server(command: str, args: Sequence[str], cwd: str | None, *, timeout_
 
 # ---------------------------------------------------------------- Gemini CLI 열기(대화형)
 
+def client_command(exe: str, *, windows: bool | None = None, comspec: str | None = None) -> str | list[str]:
+    """같은 창에서 클라이언트를 띄울 명령. 인자는 하나도 넘기지 않는다(사용자 데이터가 배치 명령 줄에 들어가지 않음).
+
+    Windows의 npm 설치는 배치 `gemini.cmd`다. CreateProcess에 배치를 바로 주는 것은 문서에 없는 동작이므로 문서대로
+    명령 해석기를 띄운다: `"%COMSPEC%" /d /s /c ""<경로>""` — /d는 AutoRun을 끄고, /s는 바깥 따옴표 한 쌍만 벗겨
+    공백·한글·괄호가 있는 경로도 따옴표 안에 남는다. 경로는 which가 찾은 파일 경로라 따옴표가 없다(있으면 거부).
+    .exe나 Windows가 아닌 곳은 그대로 띄운다. which가 확장자 없는 npm 셸 스크립트(`gemini`)를 돌려준 경우(Python
+    3.12.0의 which)에는 같은 폴더의 `gemini.cmd`·`gemini.exe`를 쓴다."""
+    win = sys.platform == "win32" if windows is None else windows
+    if win and Path(exe).suffix.lower() not in (".exe", ".com", ".cmd", ".bat"):
+        exe = next((str(c) for c in (Path(exe + ".cmd"), Path(exe + ".exe")) if c.is_file()), exe)
+    if win and Path(exe).suffix.lower() in (".cmd", ".bat"):
+        if '"' in exe:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"gemini 경로에 따옴표가 있어 실행하지 않는다: {exe}")
+        shell = comspec or os.environ.get("COMSPEC") or "cmd.exe"
+        return f'"{shell}" /d /s /c ""{exe}""'
+    return [exe]
+
+
+def _ignore_sigint(signum: int, frame: Any) -> None:
+    """클라이언트 실행 중 Ctrl+C는 클라이언트 몫(SIG_IGN이 아닌 함수라 POSIX에서 자식에 물려지지 않는다)."""
+
+
+def run_client(project: Path, command: str | Sequence[str], *, run: Callable[..., Any] | None = None) -> int:
+    """클라이언트를 이 창에서(표준 입출력을 물려받아) 프로젝트 폴더를 작업 폴더로 실행하고 종료 코드를 돌려준다.
+    실행 중에는 이 Python이 Ctrl+C로 먼저 끝나지 않게 SIGINT 처리기를 잠시 바꾼다(끝나면 되돌림)."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    previous: Any = None
+    installed = False
+    try:
+        previous = signal.signal(signal.SIGINT, _ignore_sigint)
+        installed = True
+    except ValueError:      # 주 스레드가 아니면(시험 등) 처리기를 바꾸지 않는다
+        pass
+    try:
+        done = (run or subprocess.run)(command if isinstance(command, str) else list(command), cwd=str(project))
+        return int(done.returncode)
+    except OSError as e:
+        raise MatfitError(ErrorCode.INVALID_STATE, f"Gemini CLI를 실행하지 못했다: {e}") from e
+    finally:
+        if installed:
+            signal.signal(signal.SIGINT, previous if previous is not None else signal.SIG_DFL)
+
+
 def offer_open_gemini(project: Path, *, which: Callable[[str], str | None] = shutil.which,
                       ask: Callable[[str], str] = input, echo: Callable[[str], None] = print) -> bool:
     """gemini가 PATH에 있으면 이 프로젝트 폴더에서 새 창으로 열지 묻는다(Windows). 없으면 설치 안내만 보인다."""
@@ -454,7 +323,7 @@ def offer_open_gemini(project: Path, *, which: Callable[[str], str | None] = shu
     except (EOFError, KeyboardInterrupt):
         answer = "n"
     if answer not in ("", "y", "yes", "예", "ㅛ"):
-        echo(f"나중에 열려면: {_cd(project)} 다음 gemini")
+        echo(f"나중에 열려면 설치 폴더의 {RUN_BAT}을 두 번 클릭한다(또는 {_cd(project)} 다음 gemini)")
         return False
     if sys.platform == "win32":
         subprocess.Popen(["cmd.exe", "/k", "gemini"], cwd=str(project),
@@ -463,4 +332,5 @@ def offer_open_gemini(project: Path, *, which: Callable[[str], str | None] = shu
         echo(f"새 창 열기는 Windows에서만 한다: {_cd(project)} 다음 gemini")
         return False
     echo("Gemini CLI 창을 열었습니다. 처음이면 폴더 신뢰를 묻습니다(신뢰해야 matfit 서버가 켜짐).")
+    echo(f"다음부터는 설치 폴더의 {RUN_BAT}을 두 번 클릭하면 연결을 맞추고 같은 창에서 바로 엽니다.")
     return True
