@@ -705,3 +705,91 @@ class MaterialCardReader(Protocol):
     """LS-DYNA `.k` → 재료 하나씩의 묶음과 판정. `*INCLUDE`는 따라가지 않는다."""
 
     def split(self, data: bytes, source_name: str) -> tuple[ParsedMaterialCard, ...]: ...
+
+
+# ---------------------------------------------------------------- v1 변환 파일 트리(단계 18 D3 §2.3)
+
+@dataclass(frozen=True, slots=True)
+class TreeFile:
+    """트리 안의 일반 파일 하나. rel = 루트 기준 POSIX 상대 경로."""
+    rel: str
+    size: int
+    mtime_ns: int
+    readonly: bool
+    nlink: int
+
+
+@dataclass(frozen=True, slots=True)
+class TreeScan:
+    """폴더 트리 목록(정렬): 일반 파일, 폴더(상대 경로), 링크·연결 지점(따라가지 않음)."""
+    root: str
+    files: tuple[TreeFile, ...]
+    dirs: tuple[str, ...]
+    links: tuple[str, ...]
+
+    def signature(self) -> tuple[tuple[str, int, int], ...]:
+        """원본 불변 재확인용 (rel, size, mtime_ns)."""
+        return tuple((f.rel, f.size, f.mtime_ns) for f in self.files)
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeProbe:
+    """원본 `.runtime`을 바이트 사본으로 연 결과: 살아 있는 작업자(heartbeat 안 + pid 살아 있음), 끝나지 않은 실행,
+    실행 기록의 모든 실행 ID(생성 순서)."""
+    live_workers: tuple[str, ...]
+    unfinished_runs: tuple[str, ...]
+    runs: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StaleTmp:
+    """대상 부모 폴더에 남은 같은 이름의 변환 임시 폴더. alive = 표지 파일의 pid가 이 컴퓨터에서 살아 있다(다른
+    컴퓨터면 알 수 없어 True로 본다)."""
+    path: str
+    pid: int | None
+    host: str
+    same_host: bool
+    alive: bool
+
+
+class TreeCopier(Protocol):
+    """v1 변환의 파일 트리 작업(복사·하드링크·sqlite·임시 폴더). 원본(scan·`files(read_only=True)`로 연 루트)
+    아래에 쓰려는 모든 호출은 INTERNAL "원본 쓰기 금지"."""
+
+    def scan(self, root: str) -> TreeScan: ...
+
+    def files(self, root: str, *, read_only: bool) -> ProjectFiles: ...
+
+    def probe_runtime(self, root: str) -> RuntimeProbe: ...
+
+    def make_tmp(self, parent: str, name: str) -> str: ...
+
+    def stale_tmps(self, parent: str, name: str) -> tuple[StaleTmp, ...]: ...
+
+    def copy_file(self, src: str, dst: str, *, link: bool) -> Literal["linked", "copied"]: ...
+
+    def copy_sqlite(self, src_db: str, dst_db: str) -> None: ...
+
+    def cancel_runs(self, dst_db: str, run_ids: Sequence[str], detail: str) -> tuple[str, ...]: ...
+
+    def move(self, src: str, dst: str) -> None: ...
+
+    def rename_dir(self, src: str, dst: str) -> None: ...
+
+    def remove_tree(self, root: str) -> None: ...
+
+    def free_bytes(self, path: str) -> int: ...
+
+    def same_volume(self, a: str, b: str) -> bool: ...
+
+    def remove_marker(self, tmp: str) -> None:
+        """표지 파일(.matfit-migrating) 지우기(rename 직전)."""
+        ...
+
+    def exists(self, path: str) -> bool:
+        """경로가 있는가(파일·폴더·링크, Windows는 대소문자 무시)."""
+        ...
+
+    def file_sha(self, path: str) -> str:
+        """파일 sha256(복사와 같은 긴 경로·잠김 재시도로 읽는다). 읽지 못하면 OSError 또는 MatfitError."""
+        ...

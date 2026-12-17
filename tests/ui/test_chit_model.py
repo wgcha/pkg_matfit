@@ -4,15 +4,23 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from ap_pkg_matfit.application.recipe_combos import combo_id
+from ap_pkg_matfit.domain.chit_spec import RigRecipeDraft
 from ap_pkg_matfit.ui import chit_model as cm
 from tests.fixtures.chit_project import make_chit_project
+
+
+def _draft(app, method_id, load_type, side):
+    """새 방법(저장 안 함)의 pkg_pop 조합 초안(화면의 내부 조합 초안과 같은 모양)."""
+    m = app.rig_recipes.new_method(method_id, "chit_standin", load_type, side, applies_to=("pkg_pop",))
+    return RigRecipeDraft(combo_id(method_id, "pkg_pop"), m.rig, "pkg_pop", m.chit, m.ids)
 
 
 @pytest.fixture(scope="module")
 def drafts(tmp_path_factory):
     app = make_chit_project(tmp_path_factory.mktemp("chit_model"), datasets=False).app()
-    comp = app.rig_recipes.new_draft("t_comp", "chit_standin", "pkg_pop", "compression", "rear")
-    bend = app.rig_recipes.new_draft("t_bend", "chit_standin", "pkg_pop", "bending", "front")
+    comp = _draft(app, "t_comp", "compression", "rear")
+    bend = _draft(app, "t_bend", "bending", "front")
     return app, comp, bend
 
 

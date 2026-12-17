@@ -171,7 +171,7 @@ class ComboSource(Protocol):
     def autolink_combo(self, snapshot: Any) -> tuple[str, ...]: ...
 
 
-# ---------------------------------------------------------------- 목록 파일(index.json) — recipes는 예전 그대로
+# ---------------------------------------------------------------- 목록 파일(index.json): recipes = 조합 ID, methods = 방법 ID
 
 def _read_index(files: "ProjectFiles", rel: str) -> Mapping[str, Any]:
     if not files.exists(rel):
@@ -208,48 +208,14 @@ def write_index_methods(files: "ProjectFiles", rel: str, methods: Iterable[str],
     files.write_json_atomic(rel, data, kind=kind)
 
 
-# ---------------------------------------------------------------- 폴더 충돌(예전 레시피 ↔ 방법·조합, 두 종류 공용)
+# ---------------------------------------------------------------- 확정본·폴더 오류(두 종류 공용)
 
-def snapshot_method_ids(files: "ProjectFiles", rels: Iterable[str]) -> tuple[bool, bool]:
-    """확정본 표지 파일(recipe.json)들 중 (method_id가 있는 것이 있나, 없는 것이 있나). 없거나 읽을 수 없는 파일은
-    건너뛴다(판독 검사가 따로 알린다)."""
-    with_m = without_m = False
-    for rel in rels:
-        try:
-            data = files.read_json(rel) if files.exists(rel) else None
-        except (MatfitError, ValueError, OSError):
-            data = None
-        if not isinstance(data, Mapping):
-            continue
-        if data.get("method_id"):
-            with_m = True
-        else:
-            without_m = True
-    return with_m, without_m
-
-
-def combo_folder_error(folder: str, rid: str, what: str, path: str = "method_id") -> MatfitError:
-    """조합 폴더에 예전 레시피(S9 파생 `x--p`, 40자로 잘린 옛 ID 등)의 초안·확정본(method_id 없음)이 있다 →
-    INVALID_STATE. 같은 해시면 예전 스냅샷을 조용히 돌려주게 되므로(method_id 없음·자동 연결 0) 쓰지 않는다."""
-    msg = (f"조합 폴더 {folder}/에 예전 시험 레시피의 {what}이 있어 조합 {rid}로 쓸 수 없다 — 예전 레시피(S9 파생 등)와 "
-           "ID가 겹친다. 그 예전 레시피를 지우거나 시험 레시피 ID·PKG ID를 바꾸세요")
-    return MatfitError(ErrorCode.INVALID_STATE, msg, issues=(Issue(ErrorCode.INVALID_STATE, path, msg),))
-
-
-def method_folder_error(folder: str, recipe_id: str, action: str, *, combo: bool = False) -> MatfitError:
-    """예전 레시피 API(초안 저장·확정·삭제)가 시험 레시피(방법) 폴더(method.json)나 조합 확정본 폴더를 건드린다 →
-    INVALID_STATE(path recipe_id). 방법·조합은 save_method·confirm_combo·delete_method·set_applies_to로만 다룬다."""
-    if combo and action == "삭제":
-        msg = (f"폴더 {folder}/는 조합 확정본(method_id 있음) 폴더라 예전 시험 레시피 삭제로 지울 수 없다: "
-               f"{recipe_id} — 시험 레시피(방법)는 delete_method로 지우고, 그 PKG 조합은 적용 PKG에서 뺀다"
-               "(set_applies_to)")
-    elif combo:
-        msg = (f"폴더 {folder}/는 조합 확정본(method_id 있음) 폴더라 예전 시험 레시피 {action}에 쓸 수 없다: "
-               f"{recipe_id} — 조합은 시험 레시피(방법) 확정(confirm_combo)으로만 쓴다")
-    else:
-        msg = (f"폴더 {folder}/는 시험 레시피(방법) {recipe_id}의 폴더(method.json)라 예전 시험 레시피 {action}에 쓸 수 "
-               "없다 — 방법은 save_method·confirm_combo·delete_method로 다룬다")
-    return MatfitError(ErrorCode.INVALID_STATE, msg, issues=(Issue(ErrorCode.INVALID_STATE, "recipe_id", msg),))
+def not_combo_error(rel: str) -> MatfitError:
+    """method_id 없는 확정본(v1)을 읽으려 함 → INVALID_STATE(계약 stage18d3 §1.2). 두 연결 종류의 로더가 쓴다.
+    v1 확정본은 변환 복사본의 변환 기록 폴더에만 있고, 앱은 그것을 해석하지 않는다."""
+    msg = f"조합 확정본이 아니다(v1 확정본): {rel}"
+    return MatfitError(ErrorCode.INVALID_STATE, msg, detail=(("path", rel),),
+                       issues=(Issue(ErrorCode.INVALID_STATE, "recipe_id", msg),))
 
 
 def orphan_method_error(folder: str, method_id: str) -> MatfitError:
@@ -348,18 +314,15 @@ def check_applies_to(link: "RecipeLink", project: "ProjectManifest", method_id: 
 
 def linked_combo(files: "ProjectFiles", link: "RecipeLink", case: CaseSpec) -> tuple[str, str, str] | None:
     """케이스가 조합 확정본에 연결돼 있으면 (조합 ID, 방법 ID, PKG ID), 아니면 None. 조합 = 연결 ID가 `<m>--<p>`이고
-    확정 스냅샷에 method_id가 있는 것(옛 S9 파생 레시피 `x--p`는 조합이 아니다). 스냅샷을 읽지 못하면 None
-    (연결 검사 `check_compile`이 따로 알린다)."""
+    확정본을 읽을 수 있는 것(로더가 method_id 없는 확정본을 거절한다). 읽지 못하면 None(연결 검사 `check_compile`이
+    따로 알린다)."""
     pair = link.linked(case)
     parts = split_combo(pair[0]) if pair is not None else None
     if pair is None or parts is None:
         return None
-    rel = link.snapshot_file(*pair)
     try:
-        data = files.read_json(rel) if rel is not None and files.exists(rel) else None
+        link.load(files, *pair)
     except (MatfitError, ValueError, OSError):
-        return None
-    if not isinstance(data, Mapping) or not data.get("method_id"):
         return None
     return pair[0], parts[0], parts[1]
 
@@ -399,6 +362,5 @@ def check_combo_compile(scope: "CompileScope", link: "RecipeLink", case: CaseSpe
 __all__ = ["COMBO_SEP", "METHOD_ID_MAX", "CONDITION_SEP", "COMBO_STATES", "ComboState", "ComboStatus", "ComboResult",
            "ComboSource", "check_method_id", "is_method_id", "check_condition_key", "combo_id", "split_combo",
            "condition_method", "condition_key", "pkg_changed_reason", "method_changed_reason", "index_methods",
-           "index_payload", "write_index_methods", "snapshot_method_ids", "combo_folder_error", "method_folder_error",
-           "orphan_method_error", "orphan_adopted_message", "specimen_package", "case_combo", "combo_cases",
+           "index_payload", "write_index_methods", "not_combo_error", "orphan_method_error", "orphan_adopted_message", "specimen_package", "case_combo", "combo_cases",
            "sync_targets", "method_cases", "check_applies_to", "linked_combo", "check_combo_compile"]

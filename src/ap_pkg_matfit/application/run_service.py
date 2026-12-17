@@ -16,6 +16,7 @@ from ap_pkg_matfit.domain.results import StageResult
 from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.rig import RigScene
 
+from .legacy_record import V1_RUN_MESSAGE, MigrationCache
 from ._codec import decode
 from ._snapshot import load_any_plan, load_plan, run_dir, run_mode, write_snapshot
 from .events import TERMINAL, MessageCode, NewEvent, RunEvent, RunStatus
@@ -109,6 +110,7 @@ class RunService:
                  project_root: str = "", links: object | None = None) -> None:
         # links: RecipeLinkService(연결 종류 → 확정 서비스). 컴파일러의 시험 레시피 연결 검사가 쓴다.
         self._links = links
+        self._migration = MigrationCache(files)     # v1 변환 기록(단계 18 D3 §4.8)
         self._registry = registry
         self._files = files
         self._store = store
@@ -180,7 +182,14 @@ class RunService:
         self._store.create_run(run_id, plan.plan_hash(), fingerprint, request.parent_run_id)
         return RunId(run_id)
 
+    def _block_v1(self, run_id: RunId | str) -> None:
+        """v1에서 변환한 실행(변환 기록 `migration.json`의 runs_v1)은 보기만 된다(단계 18 D3 §4.8) → INVALID_STATE."""
+        record = self._migration.get()
+        if record is not None and str(run_id) in record.runs_v1:
+            raise MatfitError(ErrorCode.INVALID_STATE, V1_RUN_MESSAGE)
+
     def resume(self, run_id: RunId) -> None:
+        self._block_v1(run_id)
         st = self._store.load(run_id)
         if self.run_mode(run_id) == "verify":       # 가상검증(단계 19 §4.5): 실패·취소·미실행 칸만 다시 푼다
             if st.status in (RunStatus.INTERRUPTED, RunStatus.FAILED, RunStatus.CANCELLED,
@@ -282,6 +291,7 @@ class RunService:
 
     def continue_stages(self, run_id: RunId) -> tuple[ContinueStage, ...]:
         """추가 탐색할 수 있는 Stage(index 순): 끝난 실행의 fit Stage 중 최선 후보가 있는 것."""
+        self._block_v1(run_id)
         rid = str(run_id)
         plan = self._parent_plan(rid)
         out = []
@@ -377,6 +387,7 @@ class RunService:
     def continue_run(self, run_id: RunId, stage_id: str, budget: int | None = None) -> RunId:
         """추가 탐색 실행 제출: 이전 최선점 중심 새 범위로 `stage_id`를 다시 탐색한다(앞 단계 결과·Lock은 가져옴).
         예산 기본값 = 이전 예산. 새 실행의 parent_run_id = `run_id`."""
+        self._block_v1(run_id)
         rid = str(run_id)
         recipe, sha, recipe_path, profile, plan, _p = self._continue_plan(rid, stage_id, budget)
         project = self._projects.load()

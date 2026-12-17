@@ -46,4 +46,5 @@ def test_legacy_package_hashes_unchanged():
 
 def test_legacy_template_project_json_unchanged(tmp_path):
     raw = LB.template_project_json(tmp_path / "proj")
-    assert hashlib.sha256(raw).hexdigest() == GOLDEN["project_json_sha256"]
+    assert json.loads(raw)["schema_version"] == 2
+    assert hashlib.sha256(LB.v1_view(raw)).hexdigest() == GOLDEN["project_json_sha256"]

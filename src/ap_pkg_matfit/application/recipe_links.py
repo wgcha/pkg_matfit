@@ -165,31 +165,6 @@ class RecipeLink:
         """S9 설계안별 패키지: 같은 조건으로 그 패키지 스냅샷을 (파생·)확정해 연결한 케이스와 스냅샷."""
         raise NotImplementedError(f"{self.kind}: 설계안별 패키지 파생 없음")
 
-    # -------------------------------------------------------------- 3번 새 케이스
-
-    def new_case_orientation(self, env: LinkEnv) -> str | None:
-        """새 케이스 기본 방향. None = 화면 기본(front)."""
-        return None
-
-    def autolink_new_case(self, env: LinkEnv, projects: Any, case_id: str) -> str:
-        """새 케이스를 바로 연결할 수 있으면 연결한다. 화면 안내에 덧붙일 글(없으면 "")."""
-        return ""
-
-    # -------------------------------------------------------------- 2단계 확정 목록(두 시험 같은 표)
-
-    def snapshot_file(self, recipe_id: str, recipe_hash: str) -> str | None:
-        """확정 스냅샷의 표지 파일(프로젝트 상대 경로). 확정 목록의 '확정 시각' = 이 파일의 수정 시각. None = 모름."""
-        return None
-
-    def summary(self, files: "ProjectFiles", recipe_id: str, recipe_hash: str, service: object | None = None) -> str:
-        """확정 목록 '조건' 칸 한 줄(예: 굽힘 "2개(전면·후면)", 시험기 "압축 · 후면"). 기본은 확정 서비스가 돌려준
-        스냅샷의 조건 수("N개"), 모르면 "-". 어댑터는 표시용이라 표지 파일만 가볍게 읽는다."""
-        try:
-            n = len(service.confirmed(recipe_id, recipe_hash).conditions)  # type: ignore[union-attr]
-        except Exception:  # noqa: BLE001 - 표시는 보조
-            return "-"
-        return f"{n}개"
-
 
 class RecipeLinkCatalog:
     """연결 종류 → 어댑터. 같은 어댑터 재등록은 무시, 같은 종류에 다른 어댑터는 REGISTRY_CONFLICT.
@@ -280,15 +255,6 @@ def side_name(side: str | None) -> str:
     return SIDE_NAMES.get(str(side), str(side))
 
 
-@dataclass(frozen=True, slots=True)
-class LinkTarget:
-    """이번 확정으로 연결될 케이스 후보 하나(2단계 확정 목록 탭의 체크 목록 한 줄)."""
-    case_id: str
-    current: str | None         # 지금 연결 'id@hash8'(없으면 None)
-    default: bool               # 기본 체크(공통 규칙)
-    note: str                   # 상태 글(화면 표시)
-
-
 def plan_package_message(case_id: str, recipe_id: str, recipe_package: str, plan_package: str) -> str:
     """계획 패키지(project_inputs.package)와 시험 레시피 확정 패키지의 ID가 다를 때 컴파일 오류 글(이슈 76).
     형상이 바뀐 것이 아니라 다른 PKG를 가리키므로 '재확정'이 아니라 계획 패키지를 바꾸라고 안내한다."""
@@ -331,59 +297,6 @@ def plan_package(env: LinkEnv, case_ids: Iterable[str]) -> PlanPackage:
     if only is not None and env.project.package(only) is None:
         only = None                     # 확정 뒤 PKG를 지웠다: 맞출 곳이 없다(컴파일 검사가 알린다)
     return PlanPackage(only, MappingProxyType({k: tuple(v) for k, v in by.items()}))
-
-
-def link_targets(link: RecipeLink, cases: Iterable[CaseSpec], recipe_id: str,
-                 candidates: Iterable[str]) -> tuple[LinkTarget, ...]:
-    """이번 확정으로 연결될 케이스(모든 시험 같은 규칙). 후보 = 이 레시피가 적용되는 이 시험의 케이스(굽힘: 레시피에
-    넣을 조건 케이스, 시험기(CHIT): 같은 방향 케이스 — 패널이 정해 넘긴다). 기본 체크 = 후보 중 미연결이거나 같은
-    레시피 ID의 확정본(새 확정 전이라 모두 예전 확정본)에 연결된 케이스. 다른 레시피에 연결된 케이스는 체크하지 않고
-    보이기만 한다(사용자가 체크하면 옮긴다). 확정하면 체크한 케이스만 연결한다. 매니페스트 순서."""
-    want = set(candidates)
-    out: list[LinkTarget] = []
-    for c in cases:
-        if c.case_id not in want or not link.handles(c):
-            continue
-        pair = link.linked(c)
-        if pair is None:
-            out.append(LinkTarget(c.case_id, None, True, "미연결"))
-            continue
-        cur = f"{pair[0]}@{pair[1][:8]}"
-        if pair[0] == recipe_id:
-            out.append(LinkTarget(c.case_id, cur, True, f"{cur} → 새 확정본"))
-        else:
-            out.append(LinkTarget(c.case_id, cur, False, f"다른 레시피 {cur}에 연결됨(체크하면 옮김)"))
-    return tuple(out)
-
-
-@dataclass(frozen=True, slots=True)
-class ConfirmedRow:
-    """2단계 확정 목록 표 한 행(두 시험 같은 열: 시험 레시피 / 해시 / 확정 시각 / 조건 / 연결 케이스)."""
-    recipe_id: str
-    recipe_hash: str
-    latest: bool                    # 그 레시피의 최신 확정본
-    snapshot_file: str | None       # 확정 시각을 읽을 표지 파일(프로젝트 상대)
-    summary: str                    # 조건 한 줄(`RecipeLink.summary`)
-    cases: tuple[str, ...]          # 이 확정본에 연결된 케이스
-
-
-def confirmed_rows(link: RecipeLink, files: "ProjectFiles | None", service: object | None,
-                   cases: Iterable[CaseSpec]) -> tuple[ConfirmedRow, ...]:
-    """확정 서비스 `list()`의 확정본(레시피마다 최신부터) → 확정 목록 행. 조건 글은 어댑터(`summary`)가 정한다."""
-    if service is None:
-        return ()
-    cases = tuple(cases)
-    out: list[ConfirmedRow] = []
-    for s in service.list():  # type: ignore[attr-defined]
-        for h in reversed(tuple(s.confirmed)):
-            try:
-                text = link.summary(files, s.recipe_id, h, service)  # type: ignore[arg-type]
-            except Exception:  # noqa: BLE001 - 표시는 보조
-                text = "-"
-            used = tuple(c.case_id for c in cases if link.handles(c) and link.fields(c) == (s.recipe_id, h))
-            out.append(ConfirmedRow(s.recipe_id, h, h == s.latest_hash, link.snapshot_file(s.recipe_id, h), text,
-                                    used))
-    return tuple(out)
 
 
 def case_card_context(base: "CardContext", case: CaseSpec, snapshots: Mapping[str, Any]) -> "CardContext":
@@ -453,23 +366,19 @@ class RecipeLinkService:
         link = link_for(case)
         return link.status(case, stale) if link is not None else "-"
 
-    def new_case_orientation(self, test_id: str) -> str:
-        link = link_for(test_id)
-        side = link.new_case_orientation(self.env()) if link is not None else None
-        return side or "front"
-
     def autolink_new_case(self, case_id: str) -> str:
-        """새 케이스 자동 연결. 조건(condition_id)이 있으면 그 조합이 확정일 때 확정본에 연결하고(B3, 단계 18 E), 아니면
-        "조합 m--p 미확정 — [시험 레시피 확정]" 안내. 조건이 없으면 연결 어댑터 규칙. 화면 안내에 덧붙일 글(앞 공백)."""
+        """새 케이스 자동 연결: 조건(condition_id)이 있으면 그 조합이 확정일 때 확정본에 연결하고(B3, 단계 18 E), 아니면
+        "조합 m--p 미확정 — [시험 레시피 확정]" 안내. 조건이 없거나 조합 API가 없는 연결이면 아무것도 하지 않는다.
+        화면 안내에 덧붙일 글(앞 공백, 없으면 "")."""
         env = self.env()
         case = env.project.case(case_id)
         link = link_for(case) if case is not None else None
-        if link is None or case is None:
+        if link is None or case is None or not case.condition_id:
             return ""
-        if case.condition_id and callable(getattr(self.service(link.kind), "combo_status", None)):
-            msg = self._link_condition_case(link, env.project, case)
-            return f" {msg}" if msg else ""
-        return link.autolink_new_case(env, self._projects, case_id)
+        if not callable(getattr(self.service(link.kind), "combo_status", None)):
+            return ""
+        msg = self._link_condition_case(link, env.project, case)
+        return f" {msg}" if msg else ""
 
     def _link_condition_case(self, link: RecipeLink, project: Any, case: CaseSpec) -> str:
         """조건 케이스의 조합이 확정이면 확정본을 읽어 `autolink_combo`로 연결하고 안내 글을, 아니면 재확정·미확정 안내."""
@@ -494,14 +403,6 @@ class RecipeLinkService:
     def plan_package(self, case_ids: Iterable[str]) -> PlanPackage:
         """4번 계획 PKG: 케이스에 연결된 확정 시험 레시피의 PKG(`plan_package`)."""
         return plan_package(self.env(), case_ids)
-
-    def confirmed_rows(self, kind: str) -> tuple[ConfirmedRow, ...]:
-        """2단계 확정 목록 표(그 연결 종류의 확정 서비스가 없으면 빈 표)."""
-        return confirmed_rows(RECIPE_LINKS.require(kind), self._files, self.service(kind), self._projects.load().cases)
-
-    def link_targets(self, kind: str, recipe_id: str, candidates: Iterable[str]) -> tuple[LinkTarget, ...]:
-        """이번 확정으로 연결될 케이스 후보와 기본 체크(공통 규칙 `link_targets`)."""
-        return link_targets(RECIPE_LINKS.require(kind), self._projects.load().cases, recipe_id, candidates)
 
     # -------------------------------------------------------------- 시험 레시피(방법) × PKG 조합(단계 18 D1)
 
@@ -708,7 +609,6 @@ class RecipeLinkService:
 
 
 __all__ = ["ASSIGN_LINKED", "ASSIGN_REDO", "ASSIGN_TODO", "ASSIGN_KEPT", "RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
-           "ComboStatus", "ComboResult",
-           "ConfirmedRow", "LinkTarget", "PlanPackage", "SIDE_NAMES", "confirmed_rows", "link_kind", "link_for",
-           "link_of_kind", "link_targets", "plan_package", "plan_package_message", "side_name",
-           "builds_model", "case_card_context", "shared_card_context"]
+           "ComboStatus", "ComboResult", "PlanPackage", "SIDE_NAMES", "link_kind", "link_for", "link_of_kind",
+           "plan_package", "plan_package_message", "side_name", "builds_model", "case_card_context",
+           "shared_card_context"]

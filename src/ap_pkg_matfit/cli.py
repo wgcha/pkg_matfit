@@ -5,7 +5,9 @@ import argparse
 import contextlib
 import json
 import os
+import signal
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
@@ -20,11 +22,14 @@ from ap_pkg_matfit.agent.spec import (
 from ap_pkg_matfit.agent.toolset import TOOLSETS, build_toolset
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.application.events import RunStatus
+from ap_pkg_matfit.application.migrate_v1 import MigrationProgress, plan_lines, progress_text, result_lines
 from ap_pkg_matfit.application.ports import CardMeta, ImportSpec, MaterialQuery
 from ap_pkg_matfit.application.project_service import PROJECT_FILE
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
-from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app, build_material_cards, build_user_settings
+from ap_pkg_matfit.bootstrap import (
+    App, AppOverrides, build_app, build_material_cards, build_user_settings, build_v1_migration,
+)
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -46,6 +51,7 @@ EXIT_CODES: Mapping[ErrorCode, int] = {
     ErrorCode.INVALID_STATE: 5,
     ErrorCode.STALE_WORKER: 5,
     ErrorCode.APPROVAL_DENIED: 5,
+    ErrorCode.MIGRATION_REQUIRED: 5,
     ErrorCode.CONFLICT: 5,
     ErrorCode.POLICY_DENIED: 5,
     ErrorCode.NEEDS_APPROVAL: 5,
@@ -165,6 +171,64 @@ def _cmd_project_init(args: argparse.Namespace, out: _Out) -> int:
     root.mkdir(parents=True, exist_ok=True)
     m = build_app(root, args.profile).project_service.init_project(args.id, args.name)
     out.emit({"project_id": m.project_id, "name": m.name, "root": str(root)}, f"프로젝트 생성: {m.project_id} ({root})")
+    return 0
+
+
+_CANCEL_EXIT = 130  # Ctrl+C로 취소한 변환(convert-v1 전용)
+
+
+def _convert_progress(as_json: bool) -> Callable[[MigrationProgress], None]:
+    """단계가 바뀔 때와 복사 10%마다 stderr에 한 줄(--json이면 없음)."""
+    state: dict[str, Any] = {"phase": None, "step": -1}
+
+    def cb(p: MigrationProgress) -> None:
+        if as_json:
+            return
+        if p.phase != state["phase"]:
+            state["phase"], state["step"] = p.phase, -1
+            if p.phase != "copy":
+                print(progress_text(p), file=sys.stderr)
+                return
+        if p.phase == "copy":
+            step = 10 * p.done // p.total if p.total else 10
+            if step > state["step"]:
+                state["step"] = step
+                print(f"{progress_text(p)} ({step * 10}%)", file=sys.stderr)
+    return cb
+
+
+def _cmd_project_convert_v1(args: argparse.Namespace, out: _Out) -> int:
+    """v1 프로젝트 → v2 복사본(단계 18 D3 §6.4). 원본은 읽기만 한다."""
+    src = _project_root(args)
+    dest = Path(args.dest).resolve() if args.dest else None
+    hardlink = not args.no_hardlink
+    mig = build_v1_migration()
+    try:
+        plan = mig.plan(src, dest, hardlink=hardlink)
+        if args.dry_run:
+            text = [f"원본: {plan.src}", f"복사본: {plan.dest}", *plan_lines(plan, hardlink)]
+            if plan.dest_exists:
+                text.append(f"대상 폴더가 이미 있다 — 제안 {plan.suggestion}")
+            text += [f"막음: {b}" for b in plan.blockers] + [f"경고: {w}" for w in plan.warnings]
+            out.emit({"plan": plan}, text)
+            return 0 if plan.ok else EXIT_CODES[ErrorCode.INVALID_STATE]
+        cancel = threading.Event()
+        try:
+            old = signal.signal(signal.SIGINT, lambda *_: cancel.set())
+        except ValueError:  # 주 스레드가 아니면(시험) 신호를 못 건다
+            old = None
+        try:
+            result = mig.convert(src, plan.dest, hardlink=hardlink, progress=_convert_progress(out.as_json),
+                                 cancel=cancel.is_set)
+        finally:
+            if old is not None:
+                signal.signal(signal.SIGINT, old)
+    except MatfitError as e:
+        _err(e.code, e.message, e.issues)
+        for k, v in e.detail:
+            print(f"{k}: {v}", file=sys.stderr)
+        return _CANCEL_EXIT if e.code is ErrorCode.CANCELLED else EXIT_CODES.get(e.code, 1)
+    out.emit({"result": result}, [*result_lines(result, plan.methods), *(f"경고: {w}" for w in result.warnings)])
     return 0
 
 
@@ -390,14 +454,39 @@ def _cmd_rig_roles(args: argparse.Namespace, out: _Out) -> int:
     return 0
 
 
-def _cmd_recipe_chit_confirm(args: argparse.Namespace, out: _Out) -> int:
+def _cmd_recipe_combo_confirm(args: argparse.Namespace, out: _Out) -> int:
+    """시험 레시피(방법) × PKG 조합 확정(`RecipeLinkService.confirm_combos`: 확정 → 조건 사본 → 자동 연결).
+    --package가 없으면 방법의 적용 PKG 중 확정이 아닌 조합. 줄마다 조합·결과·사유, 하나라도 실패하면 첫 실패 코드."""
     app = build_app(_project_root(args), args.profile)
-    assert app.rig_recipes is not None
-    r = app.rig_recipes.confirm(args.id)
-    out.emit({"recipe_id": r.recipe_id, "recipe_hash": r.recipe_hash, "model_sha256": r.model_sha256,
-              "rig_fixed_sha256": r.rig_fixed_sha256, "rig_has_mesh": r.rig_has_mesh},
-             f"시험 레시피 확정: {r.recipe_id}@{r.recipe_hash[:12]}")
-    return 0
+    links = app.recipe_links
+    svc = links.service(args.kind)
+    if svc is None or not callable(getattr(svc, "applies_to", None)):
+        raise MatfitError(ErrorCode.NOT_FOUND, f"시험 레시피 조합 서비스가 없는 연결 종류: {args.kind!r}")
+    pkgs = list(dict.fromkeys(args.package or ()))
+    if not pkgs:
+        pkgs = [p for p in svc.applies_to(args.method)
+                if links.combo_status(args.kind, args.method, p).state != "확정"]
+    else:
+        svc.method(args.method)                       # 없는 방법 → NOT_FOUND(조합마다 같은 오류를 내지 않게)
+    results = links.confirm_combos(args.kind, args.method, pkgs) if pkgs else ()
+    rows, lines = [], []
+    for r in results:
+        h = getattr(r.snapshot, "recipe_hash", None)
+        rows.append({"combo_id": r.combo_id, "ok": r.error is None, "recipe_hash": h, "linked": list(r.linked),
+                     "error": None if r.error is None else {"code": str(r.error.code), "message": r.error.message}})
+        if r.error is None:
+            linked = f" · 연결 {', '.join(r.linked)}" if r.linked else ""
+            lines.append(f"{r.combo_id}\t확정 {str(h)[:12]}{linked}")
+        else:
+            lines.append(f"{r.combo_id}\t실패\t{r.error.code}: {r.error.message}")
+    if not results:
+        lines.append(f"확정할 조합 없음: 시험 레시피 {args.method}의 적용 PKG 조합이 모두 확정이다")
+    out.emit({"kind": args.kind, "method_id": args.method, "results": rows}, lines)
+    failed = [r.error for r in results if r.error is not None]
+    if not failed:
+        return 0
+    code = failed[0].code
+    return EXIT_CODES.get(code if isinstance(code, ErrorCode) else ErrorCode.INTERNAL, 1)
 
 
 def _package_lines(pkg: Any) -> list[str]:
@@ -895,9 +984,15 @@ def build_parser() -> argparse.ArgumentParser:
         g = top.add_parser(name, help=help_)
         return g.add_subparsers(dest=f"{name}_command", required=True, metavar="SUBCOMMAND")
 
-    sp = leaf(group("project", "프로젝트"), "init", _cmd_project_init, "프로젝트 초기화")
+    proj = group("project", "프로젝트")
+    sp = leaf(proj, "init", _cmd_project_init, "프로젝트 초기화")
     sp.add_argument("--id", required=True)
     sp.add_argument("--name", required=True)
+    sp = leaf(proj, "convert-v1", _cmd_project_convert_v1,
+              "v1 프로젝트를 v2 복사본으로 변환(원본은 그대로)")
+    sp.add_argument("--dest", default=None, help="복사본 폴더(기본: <원본>_v2)")
+    sp.add_argument("--dry-run", action="store_true", help="계획만 출력")
+    sp.add_argument("--no-hardlink", action="store_true", help="실행 결과 파일도 모두 복사")
 
     data = group("data", "데이터")
     sp = leaf(data, "import", _cmd_data_import, "시험 곡선 가져오기")
@@ -982,9 +1077,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("id")
     sp.add_argument("assign", nargs="+", metavar="PID=ROLE")
 
-    sp = leaf(group("recipe-chit", "CHIT 시험 레시피"), "confirm", _cmd_recipe_chit_confirm,
-              "저장된 초안을 불변 스냅샷으로 확정")
-    sp.add_argument("id")
+    sp = leaf(group("recipe-combo", "시험 레시피(방법) × PKG 조합"), "confirm", _cmd_recipe_combo_confirm,
+              "조합 확정(→ 조건 케이스 자동 연결)")
+    sp.add_argument("--kind", required=True, choices=("bend", "rig"), help="연결 종류(bend = 굽힘, rig = CHIT)")
+    sp.add_argument("method", metavar="METHOD", help="시험 레시피(방법) ID")
+    sp.add_argument("--package", action="append", default=None, metavar="P",
+                    help="PKG ID(여러 번). 없으면 적용 PKG 중 확정이 아닌 조합")
 
     pk = group("package", "가져온 패키지(.k, 단계 9)")
     sp = leaf(pk, "import", _cmd_package_import, "패키지 상세 .k 가져오기(kind=imported)")
@@ -1106,6 +1204,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(args.func(args, out))
     except MatfitError as e:
         _err(e.code, e.message, e.issues)
+        if e.code is ErrorCode.MIGRATION_REQUIRED:
+            print(f"matfit project convert-v1 --project {_project_root(args)}", file=sys.stderr)
         return EXIT_CODES.get(e.code, 1)
     except Exception as e:  # noqa: BLE001 - 분류되지 않은 예외는 INTERNAL(1)
         _err(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}")

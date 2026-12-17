@@ -68,6 +68,7 @@
 - 오류 코드: INVALID_INPUT, NOT_FOUND, MESH_INVALID, HASH_MISMATCH, INVALID_STATE. (D3에서 MIGRATION_REQUIRED 추가.)
 
 ## 4. v1→v2 변환(D3, 요약 — D3 착수 때 상세 계약)
+- **상세 계약은 [stage18d3-v1-migration.md](stage18d3-v1-migration.md)**(D3a 변환, D3b 옛 API 삭제). 아래는 처음 요약이고, 다르면 그 문서가 맞다. D3b 뒤 옛 확정 API·`recipe_link_parity.json`·`recipe-chit confirm`은 없다(`recipe-combo confirm`).
 - 감지: schema 1이면 load가 MIGRATION_REQUIRED("v1 프로젝트 — v2 복사본으로 변환해야 엽니다"). v1 읽기 코드는 `application/migrate_v1.py` 한 곳에만 둔다.
 - `plan_v1(src, dest=None) -> MigrationPlan`(쓰기 없음), `convert_v1(src, copier, dest=None)`. 형제 tmp 폴더에 복사 → 변환 → v2 load 검사 → rename. 원본은 읽기만 한다. 대상 폴더가 있으면 INVALID_STATE(제안 `<폴더>_v2_2`).
 - 매핑: 케이스 연결 칸 비우고 condition_id, 옛 레시피는 `legacy_v1/`(읽기 전용), runs는 복사(같은 볼륨이면 하드링크, sqlite는 복사), `legacy_v1/migration.json`. 조합은 모두 "재확정 필요"로 시작.

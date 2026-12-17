@@ -1,4 +1,4 @@
-"""단계 8 Q5: 템플릿 chit_impact 프로젝트 → 컴파일·Mock 실행·model_only (계약 stage8-chit.md §Q5)."""
+"""단계 8 Q5: 템플릿 chit_impact 프로젝트 → 컴파일·Mock 실행·model_only (계약 stage8-chit.md §Q5, 단계 18 조합 API)."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,7 @@ from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
-from tests.fixtures.chit_project import import_full_rig, link_summary_rig, make_chit_project
+from tests.fixtures.chit_project import import_full_rig, link_summary_method, make_chit_project
 from tests.fixtures.make_project import submit_and_run
 
 OK = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS, RunStatus.GATE_BLOCKED)
@@ -51,7 +51,7 @@ def test_template_mock_run(chit):
     assert {d["chit"]["recipe_hash"] for d in decks} == hashes
     assert {d["card_context"]["mid_range"][0] for d in decks} == {plan["rig_recipes"][0]["ids"]["mid"]}
     # 같은 레시피의 두 케이스(v0 다름)는 같은 model_id
-    recipe = app.rig_recipes.confirmed("chit_rear_comp")
+    recipe = app.rig_recipes.confirmed(pt.CHIT_COMBO_ID)
     mesh_spec = FileProfileCatalog(app.project_root).mesh("aligned_hexa_v1")
     b = ModelBuilder(app.registry, m.package("pkg_pop"), mesh_spec, {recipe.recipe_hash: recipe})
     ids = {b.build(c).model_id for c in m.cases}
@@ -105,19 +105,19 @@ def test_compile_errors(chit):
 def test_link_errors(chit):
     app = chit.app()
     with pytest.raises(MatfitError) as e:
-        app.project_service.link_rig_recipe(["chit_25"], "nope")
+        app.project_service.link_recipe("rig", ["chit_25"], "nope")
     assert e.value.code == ErrorCode.NOT_FOUND
     from ap_pkg_matfit.domain.specimens import CaseSpec
     app.project_service.add_case(CaseSpec("imp", "spec_pop", "impact.compact@1", "jig.impact.std@1", "front", None,
                                           "fit", (("end_time", 1e-3), ("mass", 1e-5), ("velocity", 1000.0))))
     with pytest.raises(MatfitError) as e:
-        app.project_service.link_rig_recipe(["imp"], "chit_rear_comp")
+        app.project_service.link_recipe("rig", ["imp"], pt.CHIT_COMBO_ID)
     assert e.value.code == ErrorCode.INVALID_INPUT
 
 
 def test_summary_rig_mock_warns_lsdyna_errors(chit):
     app = chit.app()
-    r = link_summary_rig(app)
+    r = link_summary_method(app)
     assert not r.rig_has_mesh
     issues = _issues(app, chit.recipe_path)
     assert not [i for i in issues if i.severity == "error"]
@@ -128,17 +128,17 @@ def test_summary_rig_mock_warns_lsdyna_errors(chit):
     assert errs
 
 
-def test_frozen_plan_survives_draft_edit(chit):
+def test_frozen_plan_survives_method_edit(chit):
     app = chit.app()
     run_id = app.run_service.submit(RunRequest("recipe", chit.recipe_path))
     old = app.project_service.load().case("chit_25").test_recipe_hash
-    svc = app.rig_recipes
-    d = svc.draft("chit_rear_comp")
-    svc.save_draft(replace(d, chit=replace(d.chit, tip=replace(d.chit.tip, initial_gap_mm=0.02))))
-    new = svc.confirm("chit_rear_comp")
-    assert new.recipe_hash != old
-    app.project_service.link_rig_recipe(["chit_25", "chit_32"], "chit_rear_comp")
-    assert app.project_service.load().case("chit_25").test_recipe_hash == new.recipe_hash
+    svc, links = app.rig_recipes, app.recipe_links
+    m = svc.method(pt.CHIT_METHOD_ID)
+    links.save_method("rig", replace(m, chit=replace(m.chit, tip=replace(m.chit.tip, initial_gap_mm=0.02))))
+    (res,) = links.confirm_combos("rig", pt.CHIT_METHOD_ID, ["pkg_pop"])
+    assert res.error is None and res.snapshot.recipe_hash != old
+    assert set(res.linked) == set(pt.CHIT_CASE_IDS)                 # 확정이 조건 케이스를 새 확정본으로 옮긴다
+    assert app.project_service.load().case("chit_25").test_recipe_hash == res.snapshot.recipe_hash
     assert app.worker.run_once() == run_id
     assert app.run_service.status(run_id).status in OK
     assert {d["chit"]["recipe_hash"] for d in _job_decks(chit.root, run_id)} == {old}
@@ -164,21 +164,25 @@ def test_rig_board_recipe_confirms_and_runs(chit):
     rec = app.rigs.get(rig_id)
     roles = {p.pid: ("replace" if p.name.strip().upper().startswith("TIP") else "fixed") for p in rec.model.parts}
     app.rigs.set_roles(rig_id, roles)
-    rear = app.rig_recipes.new_draft("rig_pcb_rear", rig_id, "pkg_pop", "compression", "rear")
-    prev = app.rig_recipes.generate(rear)
+    rr, links = app.rig_recipes, app.recipe_links
+    links.save_method("rig", rr.new_method("rig_pcb_rear", rig_id, "compression", "rear", applies_to=("pkg_pop",)))
+    prev = rr.generate_combo("rig_pcb_rear", "pkg_pop")
     assert not prev.ok and [c.name for c in prev.checks if not c.passed] == ["rig_clearance"]
-    d = app.rig_recipes.new_draft("rig_pcb", rig_id, "pkg_pop", "compression", "front")
-    assert d.chit.rig_board_pid > 0
-    app.rig_recipes.save_draft(d)
-    prev = app.rig_recipes.generate(d)
+    m = rr.new_method("rig_pcb", rig_id, "compression", "front", applies_to=("pkg_pop",))
+    assert m.chit.rig_board_pid > 0
+    links.save_method("rig", m)
+    prev = rr.generate_combo("rig_pcb", "pkg_pop")
     assert prev.ok, [c for c in prev.checks if not c.passed]
-    r = app.rig_recipes.confirm("rig_pcb")
-    assert r.chit.rig_board_pid == d.chit.rig_board_pid
-    assert app.rig_recipes.confirmed("rig_pcb").recipe_hash == r.recipe_hash
-    for c in app.project_service.load().cases:      # 템플릿 케이스는 rear: front 레시피에 맞춘다
+    (res,) = links.confirm_combos("rig", "rig_pcb", ["pkg_pop"])
+    assert res.error is None
+    r = res.snapshot
+    assert r.chit.rig_board_pid == m.chit.rig_board_pid and r.recipe_id == "rig_pcb--pkg_pop"
+    assert rr.confirmed("rig_pcb--pkg_pop").recipe_hash == r.recipe_hash
+    for cid in pt.CHIT_CASE_IDS:        # 템플릿 케이스(rear 방법)를 front 방법 조건으로 옮긴다(방향 맞춤 + 연결)
+        links.assign_case(cid, "rig_pcb", "pkg_pop")
+    for c in app.project_service.load().cases:
         if c.case_id in pt.CHIT_CASE_IDS:
-            app.project_service.update_case(replace(c, orientation="front"))
-    app.project_service.link_rig_recipe(pt.CHIT_CASE_IDS, r.recipe_id, r.recipe_hash)
+            assert (c.orientation, c.test_recipe_id, c.test_recipe_hash) == ("front", r.recipe_id, r.recipe_hash)
     assert not [i for i in _issues(app, chit.recipe_path) if i.severity == "error"]
     run_id = submit_and_run(app, chit.recipe_path)
     assert app.run_service.status(run_id).status in OK
@@ -194,8 +198,8 @@ def test_standard_2stage_template_mock_run(tmp_path):
     root = tmp_path / "s"
     fx = ChitProject(root, "recipes/standard_2stage.yaml", FakeClock(), Sleeper())
     app = fx.app()
-    pt.create_project(app.project_service, "standard_2stage", "d", "D", profile="mock_test")
-    pt.add_chit_examples(app.project_service)
+    pt.create_project(app.project_service, "standard_2stage", "d", "D", profile="mock_test", links=app.recipe_links)
+    pt.add_chit_examples(app.project_service, app.recipe_links)
     p = root / fx.recipe_path
     p.write_text(p.read_text("utf-8").replace("max_evaluations: 30", "max_evaluations: 4")
                  .replace("max_evaluations: 24", "max_evaluations: 4"), "utf-8", newline="\n")

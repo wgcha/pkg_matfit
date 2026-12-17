@@ -57,7 +57,6 @@ from .recipe_compiler import RecipeCompiler
 from .recipe_links import RECIPE_LINKS, link_for
 from .registry import Registry
 
-LEGACY_STATE = "예전 연결"          # 조건 없는 예전(조합 아닌) 연결 칸의 조합 상태 글(§3.2)
 SYNTHETIC_NOTE = "합성 데이터: 이 프로필에서 비교 안 함"
 QC_FAIL_NOTE = "장비 QC 실패 데이터"
 
@@ -111,7 +110,7 @@ class VerifyCellPlan:
 
 @dataclass(frozen=True, slots=True)
 class CellExclusion:
-    """제외 칸(실행을 막지 않음): code ∈ card·material·no_link·no_condition·legacy_package·combo·compile."""
+    """제외 칸(실행을 막지 않음): code ∈ card·material·no_link·no_condition·combo·compile."""
     variant_id: str
     case_id: str
     code: str
@@ -416,41 +415,26 @@ class VerifyCompiler:
         if method is None:
             combo = linked_combo(self._files, link, c)
             method = combo[1] if combo is not None else None
-        case = c
-        mesh_id = study.mesh_id
-        if method is None:
-            pair = link.linked(c)
-            if pair is None:
-                return (CellExclusion(v, c.case_id, "no_condition",
-                                      "시험 레시피 조건 없음 — 3단계에서 조건을 고르거나 2단계에서 확정"), CellInfo(), None)
-            combo_s, state = f"{pair[0]}@{pair[1]}", LEGACY_STATE
-            try:
-                owner = link.package_of(link.load(self._files, *pair))
-            except MatfitError as e:
-                return (CellExclusion(v, c.case_id, "compile", f"확정 시험 레시피를 쓸 수 없다: {e.message}", combo_s),
-                        CellInfo(state), None)
-            if owner != p:
-                return (CellExclusion(v, c.case_id, "legacy_package",
-                                      f"조건 없는 예전 연결: 확정 PKG {owner or '-'}에서만", combo_s),
-                        CellInfo(state), None)
-        else:
-            try:
-                rid = combo_id(method, p)
-                st = self._combo_status(link.kind, method, p)
-            except MatfitError as e:
-                return (CellExclusion(v, c.case_id, "combo", f"조합 {method}--{p}: {e.message}"),
-                        CellInfo("미확정"), None)
-            state = st.state
-            if st.state != "확정" or not st.recipe_hash:
-                why = st.reason or f"2. 모델에서 시험 레시피 {method}의 적용 PKG에 {p}를 넣고 확정"
-                return (CellExclusion(v, c.case_id, "combo", f"조합 {rid} {st.state}: {why}", rid),
-                        CellInfo(state), None)
-            combo_s = f"{rid}@{st.recipe_hash}"
-            case = link.with_link(c, rid, st.recipe_hash)
-            try:
-                mesh_id = getattr(self._method(link.kind, method), "mesh_id", None) or study.mesh_id
-            except MatfitError:
-                mesh_id = study.mesh_id
+        if method is None:           # 조건도 조합 연결도 없는 케이스(조건 없는 예전 연결 분기는 D3 뒤 없음)
+            return (CellExclusion(v, c.case_id, "no_condition",
+                                  "시험 레시피 조건 없음 — 3단계에서 조건을 고르거나 2단계에서 확정"), CellInfo(), None)
+        try:
+            rid = combo_id(method, p)
+            st = self._combo_status(link.kind, method, p)
+        except MatfitError as e:
+            return (CellExclusion(v, c.case_id, "combo", f"조합 {method}--{p}: {e.message}"),
+                    CellInfo("미확정"), None)
+        state = st.state
+        if st.state != "확정" or not st.recipe_hash:
+            why = st.reason or f"2. 모델에서 시험 레시피 {method}의 적용 PKG에 {p}를 넣고 확정"
+            return (CellExclusion(v, c.case_id, "combo", f"조합 {rid} {st.state}: {why}", rid),
+                    CellInfo(state), None)
+        combo_s = f"{rid}@{st.recipe_hash}"
+        case = link.with_link(c, rid, st.recipe_hash)
+        try:
+            mesh_id = getattr(self._method(link.kind, method), "mesh_id", None) or study.mesh_id
+        except MatfitError:
+            mesh_id = study.mesh_id
         cell_manifest = replace(manifest, cases=tuple(case if x.case_id == c.case_id else x for x in manifest.cases))
         compiler = RecipeCompiler(self._reg, cell_manifest, self._catalog, self._files, self._services(),
                                   card_reader=self._card_reader(frozenset(o.card_id for o in self._overrides(v, study))))
@@ -519,7 +503,6 @@ def runnable_issues(plan: VerifyPlan) -> tuple[Issue, ...]:
 
 
 __all__ = [
-    "LEGACY_STATE",
     "QC_FAIL_NOTE",
     "SYNTHETIC_NOTE",
     "CardSource",

@@ -13,7 +13,8 @@ from ap_pkg_matfit.ui.recent_projects import project_name, startup_project
 def _proj(root, name, title=None):
     d = root / name
     d.mkdir(parents=True, exist_ok=True)
-    (d / "project.json").write_text(json.dumps({"name": title} if title else {"project_id": name}), encoding="utf-8")
+    data = {"name": title} if title else {"project_id": name}
+    (d / "project.json").write_text(json.dumps({**data, "schema_version": 2}), encoding="utf-8")
     return str(d)
 
 
