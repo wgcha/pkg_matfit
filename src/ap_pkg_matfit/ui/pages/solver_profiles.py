@@ -120,7 +120,7 @@ class SolverProfileDialog(QDialog):
         self.token_edit = QLineEdit()
         self.token_edit.setEchoMode(QLineEdit.Password)
         self.token_edit.setPlaceholderText("저장됨 · 바꿀 때만 입력" if token_set else
-                                           "게이트웨이에 로그인해 발급한 개인 토큰(PAT)")
+                                           "게이트웨이 포털 'API 토큰' 화면에서 발급한 개인 토큰(PAT)")
         self.test_btn = QPushButton("연결 시험")
         self.test_label = QLabel("")
         self.test_label.setWordWrap(True)
@@ -297,7 +297,8 @@ class SolverProfileDialog(QDialog):
         if remote:
             hint = ("원격 HPC: 덱을 main.k 하나로 합쳐 게이트웨이에 올리고 SLURM 잡으로 제출한 뒤 20초마다 상태를 확인합니다. "
                     "끝나면 판독에 필요한 결과 파일(binout·d3hsp 등)만 받아 옵니다(d3plot은 받지 않음). "
-                    "개인 토큰은 처음 한 번만 넣으면 되고, 잡마다 필요한 업로드 티켓은 자동으로 발급받습니다.")
+                    "개인 토큰은 처음 한 번만 넣으면 되고, 잡마다 필요한 업로드 티켓은 자동으로 발급받습니다. "
+                    "실행 중 토큰이 만료되면 여기서 새 PAT를 넣으면 진행 중인 잡을 이어서 받습니다.")
         elif gpu:
             hint = ("GPU Dyna는 <배치> {input} --out {out}으로 실행하고 결과(gpu_hist.csv)를 접촉력·강체 변위로 읽습니다. "
                     "장치·정밀도 인자는 실행 때 붙습니다. 최적화가 끝나면 확정 카드를 'LS-DYNA 검증 프로필'로 다시 풀어 "
@@ -372,7 +373,7 @@ class SolverProfileDialog(QDialog):
             self.error_label.setText("게이트웨이 주소를 https://로 시작하게 입력하세요.")
             return False
         if not token and not self._token_set:
-            self.error_label.setText("개인 토큰(PAT)을 입력하세요. 게이트웨이에 로그인해 발급받습니다.")
+            self.error_label.setText("개인 토큰(PAT)을 입력하세요. 게이트웨이 포털 'API 토큰' 화면에서 발급받습니다.")
             return False
         if token and self._on_token is None:
             self.error_label.setText("이 화면에서는 토큰을 저장할 수 없습니다.")

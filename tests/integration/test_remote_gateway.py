@@ -174,7 +174,7 @@ class _Mono:
         return self.t
 
 
-def _exe(root, gw_url: str, token: str = PAT, **kw) -> rg.GatewayExecutor:
+def _exe(root, gw_url: str, token: str | None = PAT, **kw) -> rg.GatewayExecutor:
     prof = ExecutionProfile("remote_hpc", "lsdyna@1", executor="remote_gateway", solver_mode="mpp", ncpu=128,
                             memory="2000m", gateway_url=gw_url)
     return rg.GatewayExecutor(LocalProjectFiles(root), prof, FakeClock(), token=token, **kw)
@@ -269,3 +269,46 @@ def test_check_environment_reports_missing_url_and_token(project, monkeypatch):
     app.profile_catalog.save_machine_execution("remote_hpc", {"gateway_url": "https://hpc.example/gw"})
     app.profile_catalog.save_gateway_token("remote_hpc", "pat")
     assert not [i for i in app.project_service.check_environment("remote_hpc") if i.path.startswith("gateway")]
+
+
+def test_token_renewed_mid_run_continues_same_job(tmp_path, gateway, monkeypatch):
+    """실행 중 PAT 만료·폐기(401): 실패로 끊지 않고 기다리다가 솔버 프로필에 새 PAT를 넣으면 같은 원격 잡을 이어서 받는다."""
+    monkeypatch.delenv(rg.TOKEN_ENV, raising=False)
+    rg.save_token("remote_hpc", PAT)
+    gateway.pending_polls, gateway.running_polls = 1, 1
+    mono = _Mono()
+    exe = _exe(tmp_path, gateway.url, token=None, monotonic=mono)
+    h = exe.submit(_spec(tmp_path, timeout=100.0))
+    gateway.pat = "pat-renewed"                          # 예전 PAT 폐기
+    st = exe.poll(h)
+    assert st.state == JobState.RUNNING and "토큰 거부" in st.detail
+    mono.t = 90.0
+    assert exe.poll(h).state == JobState.RUNNING          # 아직 기다림(원격 잡을 잃지 않음)
+    rg.save_token("remote_hpc", "pat-renewed")            # 사용자가 1. 환경에서 새 PAT 입력
+    assert exe.poll(h).detail == "새 토큰으로 다시 확인"
+    states = [exe.poll(h).state for _ in range(3)]
+    assert states[-1] == JobState.FINISHED, states
+    assert gateway.count("POST", "/api/jobs") == 1
+
+
+def test_token_rejected_too_long_fails_with_remote_id(tmp_path, gateway, monkeypatch):
+    monkeypatch.delenv(rg.TOKEN_ENV, raising=False)
+    mono = _Mono()
+    exe = _exe(tmp_path, gateway.url, monotonic=mono)
+    h = exe.submit(_spec(tmp_path, timeout=100.0))
+    gateway.pat = "pat-renewed"
+    assert exe.poll(h).state == JobState.RUNNING
+    mono.t = 101.0
+    st = exe.poll(h)
+    assert st.state == JobState.FAILED and st.error_code == ErrorCode.INVALID_INPUT
+    assert "API 토큰" in st.detail and "j1" in st.detail
+
+
+def test_submit_retries_once_with_renewed_token(tmp_path, gateway, monkeypatch):
+    monkeypatch.delenv(rg.TOKEN_ENV, raising=False)
+    rg.save_token("remote_hpc", PAT)
+    exe = _exe(tmp_path, gateway.url, token=None)
+    gateway.pat = "pat-renewed"
+    rg.save_token("remote_hpc", "pat-renewed")            # 실행 중 새 PAT로 바꿈(실행기는 아직 예전 것)
+    h = exe.submit(_spec(tmp_path))
+    assert h.scheduler_id == "j1" and gateway.count("POST", "/api/jobs") == 1
