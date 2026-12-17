@@ -79,7 +79,8 @@ def test_additions_pass_with_minor_bump():
     new = _edit(add)
     assert compat_issues(old, new) == []
     assert version_issues(old, new)                      # 같은 버전이면 마이너를 올리라고 한다
-    new["toolset_version"] = "0.3.0"
+    maj, mnr, _ = old["toolset_version"].split(".")
+    new["toolset_version"] = f"{maj}.{int(mnr) + 1}.0"   # 스냅샷 다음 마이너
     assert version_issues(old, new) == []
     assert version_issues(old, _edit(lambda s: s.__setitem__("toolset_version", "0.1.9")))   # 내려감
     assert version_issues(old, copy.deepcopy(old)) == []

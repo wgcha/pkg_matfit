@@ -13,6 +13,7 @@
   "LICENSE_UNAVAILABLE",
   "LOCK_MISMATCH",
   "MESH_INVALID",
+  "MIGRATION_REQUIRED",
   "NEEDS_APPROVAL",
   "NOT_FOUND",
   "NUMERICAL_FAILURE",
@@ -378,5 +379,5 @@
    "tier": "R0"
   }
  },
- "toolset_version": "0.2.0"
+ "toolset_version": "0.3.0"
 }
