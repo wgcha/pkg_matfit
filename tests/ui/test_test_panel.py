@@ -14,7 +14,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind, end_time_by_di
 from ap_pkg_matfit.ui.pages.jig_panel import JigTestPanel
 from ap_pkg_matfit.ui.pages.model_editors import JIG_ZERO_HINT
 from ap_pkg_matfit.ui.pages.recipe_confirm import CONFIRM_COLUMNS, TARGETS_TITLE, RecipeConfirmList
-from ap_pkg_matfit.ui.pages.recipe_steps import TITLES
+from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, TITLES
 from ap_pkg_matfit.ui.pages.test_panel import TAB_ORDER, StatusBadge, TestPanelFrame
 
 # 시험 전용 가짜 새 시험: 설명서 + 메모리 연결 어댑터 + 가짜 확정 서비스만 있다(전용 패널·덱 작성기 없음)
@@ -90,7 +90,7 @@ def tension():
 
 
 def _loads(panel: TestPanelFrame) -> list[str]:
-    t = panel.jig_editor.loads.table
+    t = (getattr(panel, "loads", None) or panel.jig_editor.loads).table       # 방법 화면·CHIT = loads
     return [t.item(r, 0).text() for r in range(t.rowCount())]
 
 
@@ -111,27 +111,22 @@ def _frame_parts(panel: TestPanelFrame) -> tuple:
 def test_bend_and_impact_share_one_frame(make_window):
     model = make_window().pages["model"]
     bend, chit = model.bend, model.chit
-    assert _frame_parts(bend) == _frame_parts(chit)
-    assert _frame_parts(bend)[:5] == (True, list(TITLES), "미리보기", "시험 레시피 확정", StatusBadge)
-    # 하위 탭: 같은 이름·같은 순서(채운 칸만), 하중 표·[하중 저장]도 같은 모양
+    assert _frame_parts(bend) == _frame_parts(chit)                  # 두 방법 화면: 단계 이름까지 같은 틀
+    assert _frame_parts(bend)[:5] == (True, list(COMBO_TITLES), "미리보기", "시험 레시피 확정", StatusBadge)
+    # 하위 탭: 같은 이름·같은 순서(채운 칸만), 하중 표·[하중 저장]도 같은 모양. 방법 화면은 확정 목록 대신
+    # 적용 PKG·조합 현황
     for p in (bend, chit):
         assert list(p.tab_keys()) == [k for k in TAB_ORDER if k in p.tab_keys()]
-        assert p.tab_index("loads") >= 0 and p.tab_index("confirmed") == p.tabs.count() - 1
-    assert _tabs(bend) == ["위치 조건", "지그·치수", "케이스별 하중", "확정 목록"]
-    assert _tabs(chit) == ["시험기", "위치 조건", "지그·치수", "케이스별 하중", "확정 목록"]
+        assert p.tab_index("loads") >= 0 and p.tab_index("confirmed") < 0
+    assert _tabs(bend) == ["위치 조건", "지그·치수", "케이스별 하중", "적용 PKG", "조합 현황"]
+    assert _tabs(chit) == ["시험기", "위치 조건", "지그·치수", "케이스별 하중", "적용 PKG", "조합 현황"]
     assert bend.load_save_btn.text() == chit.load_save_btn.text() == "하중 저장"
     assert bend.conditions.add_btn.text() == chit.point_new_btn.text() == "조건 추가"
-    assert bend.conditions.delete_btn.text() == chit.point_del_btn.text() == "조건 삭제"
-    # 확정 목록: 같은 열 + "이번 확정으로 연결될 케이스" 체크 목록(공통 위젯)
-    for p in (bend, chit):
-        lst = p.recipe if p is bend else p.confirm_list
-        t = lst.table
-        assert tuple(t.horizontalHeaderItem(c).text() for c in range(t.columnCount())) == CONFIRM_COLUMNS
-        assert isinstance(lst, RecipeConfirmList) and lst.targets_title.text() == TARGETS_TITLE
-        assert "test_recipes" not in lst.hint.text() and "/" not in lst.hint.text()
-    # 설명·지그 안내는 시험 종류 설명서·지그 프로필에서: 굽힘 = 위치 조건 + 3점 프로필 기본값
+    assert bend.conditions.delete_btn.text() == "조건 삭제"
+    assert not hasattr(chit, "point_del_btn") and not hasattr(chit, "confirm_list")   # CHIT 조건 = 방법([삭제])
+    # 설명·지그 안내: 굽힘 = 위치 조건 + 3점 프로필 기본값
     assert "위치 조건" in bend.description.text()
-    assert "지지 스팬 10 mm" in bend.jig_editor.hint.text()
+    assert "지지 스팬 10 mm" in bend.method_editor.hint.text()
     # 강조 버튼 = 단계 표시줄의 다음 단계(꺼진 버튼은 강조하지 않는다)
     for p in (bend, chit):
         st = p.steps.states
@@ -151,7 +146,14 @@ def test_new_jig_kind_gets_full_frame_without_touching_model_page(tension, proje
     panel = model.test_panels["tension"]
     assert model.sub_tabs.tabText(i) == "인장" and model.sub_tabs.widget(i) is panel
     # 같은 틀: 단계 표시줄·버튼·배지·3D·검사 표 = 굽힘과 같다
-    assert type(panel) is JigTestPanel and _frame_parts(panel) == _frame_parts(model.bend)
+    assert type(panel) is JigTestPanel and _frame_parts(panel)[:2] == (True, list(TITLES))
+    assert _frame_parts(panel)[2:] == _frame_parts(model.bend)[2:]     # 방법 화면과 단계 이름만 다르다
+    # 확정 목록(예전 레시피 화면): 같은 열 + "이번 확정으로 연결될 케이스" 체크 목록(공통 위젯)
+    lst = panel.recipe
+    t = lst.table
+    assert tuple(t.horizontalHeaderItem(c).text() for c in range(t.columnCount())) == CONFIRM_COLUMNS
+    assert isinstance(lst, RecipeConfirmList) and lst.targets_title.text() == TARGETS_TITLE
+    assert "test_recipes" not in lst.hint.text() and "/" not in lst.hint.text()
     assert panel.title_label.text() == "인장"
     # 칸: 위치 조건 없음(placement 아님) → 지그·치수, 케이스별 하중, 확정 목록
     assert _tabs(panel) == ["지그·치수", "케이스별 하중", "확정 목록"]

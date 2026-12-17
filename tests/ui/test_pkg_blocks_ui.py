@@ -22,7 +22,7 @@ from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.model_editors import C_DX, C_DY, C_L, C_N, C_NAME, C_ON, C_RANGE
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
 from ap_pkg_matfit.ui.pkg_preview import block_rects, box_faces, chip_states, draw_plan_section, pick_block
-from tests.fixtures.chit_project import make_chit_project
+from tests.fixtures.chit_project import confirm_chit_method, make_chit_project
 from tests.fixtures.make_project import FakeClock, Sleeper
 
 FAIL = QColor(theme.FAIL_BG)
@@ -275,28 +275,31 @@ def test_move_layer_stays_inside_block(make_window, tmp_path, pump):
 
 def test_save_reload_and_reconfirm_notice(make_window, tmp_path, pump):
     app = make_chit_project(tmp_path / "c", datasets=False).app()
+    assert confirm_chit_method(app) == ("pop_rear--pkg_pop",)        # CHIT 방법 × pkg_pop 확정
     _win, mp, ed = _model(make_window, app)
-    assert mp.chit.steps.states[0] == DONE
+    pkg_state = lambda: mp._pkg_step()[0]  # noqa: E731, SLF001
+    assert pkg_state() == DONE
     ed.blocks_spin.setValue(2)
     for key, text in (("name", "top"), ("length_mm", "6"), ("width_mm", "6"), ("offset_x_mm", "1"),
                       ("offset_y_mm", "-0.5")):
         ed.set_block_cell(1, key, text)
     ed.set_cell(0, 1, "top_emc")
     _settle(pump)
-    assert mp.chit.steps.states[0] == REDO and mp._pkg_step()[1] == "미저장"   # noqa: SLF001
+    assert mp._pkg_step()[:2] == (REDO, "미저장")   # noqa: SLF001
     assert mp.save_package(), mp.pkg_message.text()
-    assert "다시" in mp.pkg_message.text()                               # 확정 레시피와 형상이 달라짐 → 재확정
+    assert "다시" in mp.pkg_message.text()                               # 확정 조합과 형상이 달라짐 → 재확정
+    assert mp.chit.matrix.cell("pop_rear", "pkg_pop").state == "재확정 필요"
     saved = app.project_service.load().package("pkg_pop")
     assert [b.name for b in saved.blocks] == ["block1", "top"] and saved.blocks[1] == Block("top", 6, 6, 0, 1, -0.5)
-    assert mp.chit.steps.states[0] == DONE
+    assert pkg_state() == DONE
     mp.reload_project()
     _settle(pump)
     assert ed.package() == saved and not mp.unsaved
     ed.set_block_cell(1, "offset_x_mm", "0.5")                           # dx 편집 → ① 미저장
     _settle(pump)
-    assert mp.chit.steps.states[0] == REDO
+    assert pkg_state() == REDO
     assert mp.save_package(), mp.pkg_message.text()
-    assert "다시" in mp.pkg_message.text() and mp.chit.steps.states[0] == DONE
+    assert pkg_state() == DONE
     assert app.project_service.load().package("pkg_pop").blocks[1].offset_x_mm == 0.5
 
 
@@ -400,29 +403,28 @@ def test_draw_section_block_path_and_labels(qapp):
 # ================================================================ 11. Mock 블록 굽힘 미리보기·CHIT 블록 생성
 
 def test_bend_block_preview_rows_and_warning(make_window, tmp_path, pump):
-    from tests.ui.test_ui_smoke import run_worker_thread
-
+    """블록 PKG 굽힘 미리보기(시험 레시피 × PKG, 메쉬·검사만): 검사 행에 블록 검사, 경고 줄에 보 이론 근사."""
     app = _bend_app(tmp_path, BEND_BLOCKS)
     win, mp, _ed = _model(make_window, app)
     bend = mp.bend
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
-    assert bend.apply_and_generate(), bend.message.text()
+    assert bend.new_method(), bend.message.text()
     assert BLOCK_BEND_WARNING in bend.warn_label.text() and bend.warn_label.isVisibleTo(bend)
-    run_worker_thread(app)
-    assert pump(lambda: bool(bend._summaries), 120), bend.message.text()          # noqa: SLF001
+    assert bend.apply_and_generate(), bend.message.text()
+    assert pump(lambda: not bend.task_busy(), 120), bend.message.text()
     _settle(pump)
     rows = [bend.check_table.item(r, 0).text() for r in range(bend.check_table.rowCount())]
     assert "블록 TIED 면" in rows and "면내 최소 요소 폭" in rows
-    assert "blocks" in bend._summaries[0]                                          # noqa: SLF001
-    assert bend.warn_label.isVisibleTo(bend)
-    assert bend.submit() is not None                                    # 새 제출: 경고는 그 컴파일 것으로 다시
-    assert BLOCK_BEND_WARNING in bend.warn_label.text()
+    assert "blocks" in bend._shown[0].summary                                      # noqa: SLF001
+    assert bend.warn_label.isVisibleTo(bend) and BLOCK_BEND_WARNING in bend.warn_label.text()
 
 
 def test_bend_preview_without_blocks_has_no_warning(make_window, tmp_path, pump):
     app = _bend_app(tmp_path)
     _win, mp, _ed = _model(make_window, app)
+    assert mp.bend.new_method(), mp.bend.message.text()
     assert mp.bend.apply_and_generate(), mp.bend.message.text()
+    assert pump(lambda: not mp.bend.task_busy(), 120)
     assert not mp.bend.warn_label.isVisibleTo(mp.bend) and mp.bend.warn_label.text() == ""
 
 
@@ -434,7 +436,9 @@ def test_chit_block_generate_labels_and_warning(make_window, tmp_path, pump):
     mp.sub_tabs.setCurrentIndex(mp.impact_tab_index)
     ch.show_tab("jig")
     ch.set_load("compression", "front")
-    assert ch.new_draft("blk_front"), ch.message.text()
+    ch.new_id_edit.setText("blk_front")
+    assert ch.new_method() == "blk_front", ch.message.text()
+    assert app.rig_recipes.method("blk_front").applies_to == ("pkg_pop",)
     ch.set_value("tip.offset_a_mm", 5.0)           # 팁 축이 윗 블록(a −2 ~ 4) 밖: 모서리에 먼저 닿음(경고)
     assert ch.generate(), ch.message.text()
     assert pump(lambda: not ch.busy, 120)

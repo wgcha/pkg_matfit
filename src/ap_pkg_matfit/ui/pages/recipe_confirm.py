@@ -1,4 +1,9 @@
-"""2단계 시험 레시피 확정 목록(두 시험 공통)과 공용 지그 시험의 확정 흐름(2. 모델 > 3점굽힘 등, 단계 13).
+"""예전 시험 레시피 확정 목록·확정 흐름 — 조합 API가 없는 연결의 공용 지그 시험(`jig_panel.JigTestPanel`, 예: 시험용 인장)만
+쓴다. 굽힘·소형충격(CHIT)은 방법·조합 화면(단계 18 E: 적용 PKG·조합 현황)이라 이 파일을 쓰지 않는다. D3가 옛 연결 API
+(`link_targets`·`confirmed_rows`)를 지울 때 이 파일과 JigTestPanel의 '확정 목록' 탭도 함께 정리한다(계약
+stage18e-recipe-split-ui.md §9 E3, 가드 시험 tests/unit/test_ui_no_legacy_api.py 예외).
+
+(단계 13 설명, 예전 화면 그대로)
 
 `RecipeConfirmList` = '확정 목록' 탭(3점굽힘·소형충격 같은 모양·같은 규칙):
 - 확정한 시험 레시피 표: 시험 레시피 / 해시 / 확정 시각 / 조건 / 연결 케이스(`CONFIRM_COLUMNS`). 조건 글은 연결

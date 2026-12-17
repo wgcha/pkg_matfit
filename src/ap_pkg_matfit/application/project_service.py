@@ -4,9 +4,10 @@ from __future__ import annotations
 import math
 import re
 import shutil
+import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -293,6 +294,9 @@ class ProjectService:
         self._importer = importer
         self._catalog = catalog
         self._registry = registry
+        # project.json 읽기-바꾸기-저장(`_mutate`)을 한 번에 하나씩: 배경 작업 스레드의 쓰기가 화면의 바로 저장과 겹쳐도
+        # 한쪽 편집을 잃지 않게 한다(같은 스레드 안의 겹친 호출은 허용 — RLock)
+        self._lock = threading.RLock()
         self._chit: tuple[object, object, Path | None] | None = None
         self._prune_recipes: object | None = None      # (files, case_id) → 정리 내역, bootstrap이 붙인다
         self.last_recipe_refs: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
@@ -427,9 +431,12 @@ class ProjectService:
         self._files.write_bytes_atomic(f"{base}/band.csv", band_csv, kind="band_csv")
         self._files.write_bytes_atomic(f"{base}/target.csv", target_csv, kind="target_csv")
         self._files.write_json_atomic(f"{base}/meta.json", meta, kind="dataset_meta")
-        cases = tuple(replace(c, dataset_id=dataset_id) if c.case_id == case_id else c
-                      for c in manifest.cases)
-        self.save(replace(manifest, cases=cases))
+        def link(mm: ProjectManifest) -> ProjectManifest:     # 그사이 다른 편집이 저장됐을 수 있다: 다시 읽어 그 케이스만
+            if mm.case(case_id) is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+            return replace(mm, cases=tuple(replace(c, dataset_id=dataset_id) if c.case_id == case_id else c
+                                           for c in mm.cases))
+        self._mutate(link)
         return load_observation(self._files, f"{base}/meta.json")
 
     def register_curves(self, case_id: str, curves: Sequence[CurveSeries], band: BandSpec = BandSpec(),
@@ -488,9 +495,11 @@ class ProjectService:
     # -------------------------------------------------------------- 케이스·편집
 
     def _mutate(self, fn) -> ProjectManifest:
-        """매니페스트를 다시 읽어 `fn(manifest) -> manifest`로 바꾸고 저장한다."""
-        m = fn(self.load())
-        self.save(m)
+        """매니페스트를 다시 읽어 `fn(manifest) -> manifest`로 바꾸고 저장한다. 읽기부터 저장까지 잠금 안에서 한다(다른
+        스레드의 `_mutate`는 기다린다 — 그사이 저장된 편집을 옛 매니페스트로 덮어쓰지 않게)."""
+        with self._lock:
+            m = fn(self.load())
+            self.save(m)
         return m
 
     def add_case(self, case: CaseSpec, join_stages: bool = True) -> ProjectManifest:
@@ -515,6 +524,15 @@ class ProjectService:
     def _join(self, case: CaseSpec, join_stages: bool) -> None:
         ok = join_stages and case.role == "fit" and callable(self._join_recipes)
         self.last_recipe_joins = self._join_recipes(self._files, case.case_id, case.test_id) if ok else ()  # type: ignore[misc]
+
+    def join_stages(self, case_id: str) -> str:
+        """저장된 케이스를 같은 시험의 레시피 단계에 넣는다(`add_case(join_stages=False)`로 먼저 추가한 뒤, 조건 적용 등이
+        끝나고 넣을 때 — 되돌릴 때 레시피 파일을 다시 쓰지 않게). 반환 = 안내 글(`recipe_joins_note`)."""
+        case = self.load().case(case_id)
+        if case is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+        self._join(case, True)
+        return self.recipe_joins_note()
 
     def attach_recipe_joiner(self, fn: object) -> None:
         self._join_recipes = fn
@@ -566,6 +584,43 @@ class ProjectService:
         if empty:
             note += f" 단계 {', '.join(empty)}에는 케이스가 없으니 실행 전에 케이스를 넣으세요."
         return note
+
+    def specimen_for(self, package_id: str) -> str:
+        """PKG의 시편 ID: 그 PKG를 쓰는 첫 시편, 없으면 `spec_<p>`(겹치면 `_2`, `_3` …)를 만들어 저장한다(단계 18 E B4).
+        없는 PKG → NOT_FOUND."""
+        m = self.load()
+        if m.package(package_id) is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 패키지: {package_id}")
+        sp = next((s for s in m.specimens if s.package_id == package_id), None)
+        if sp is not None:
+            return sp.specimen_id
+        taken = {s.specimen_id for s in m.specimens}
+        stem = f"spec_{package_id}"[:60]
+        sid, n = stem, 2
+        while sid in taken:
+            sid, n = f"{stem}_{n}", n + 1
+        _check_id(sid, "specimen")
+
+        def fn(mm: ProjectManifest) -> ProjectManifest:
+            if any(s.specimen_id == sid for s in mm.specimens):
+                return mm
+            return replace(mm, specimens=mm.specimens + (Specimen(sid, package_id),))
+        self._mutate(fn)
+        return sid
+
+    def drop_unused_specimens(self, specimen_ids: Iterable[str]) -> tuple[str, ...]:
+        """주어진 시편 중 어느 케이스도 쓰지 않는 것을 지운다(`specimen_for`로 만든 뒤 케이스 추가를 되돌릴 때). 지울 것이
+        없으면 저장하지 않는다. 반환 = 지운 시편."""
+        ids = set(specimen_ids)
+        if not ids:
+            return ()
+        with self._lock:
+            m = self.load()
+            used = {c.specimen_id for c in m.cases}
+            drop = tuple(s.specimen_id for s in m.specimens if s.specimen_id in ids and s.specimen_id not in used)
+            if drop:
+                self.save(replace(m, specimens=tuple(s for s in m.specimens if s.specimen_id not in drop)))
+        return drop
 
     def update_case(self, case: CaseSpec) -> ProjectManifest:
         def fn(m: ProjectManifest) -> ProjectManifest:

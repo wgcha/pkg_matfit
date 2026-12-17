@@ -361,9 +361,9 @@ class Table(QTableWidget):
         self._fit_columns()
 
     def _schedule_fit(self, *_args: object) -> None:
-        if not self._fit_pending:
+        if not self._fit_pending:       # 문맥 객체 = 표: 그 전에 표가 지워지면 예약도 버린다
             self._fit_pending = True
-            QTimer.singleShot(0, self._fit_columns)
+            QTimer.singleShot(0, self, self._fit_columns)
 
     def _fit_columns(self) -> None:
         self._fit_pending = False

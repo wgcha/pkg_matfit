@@ -106,8 +106,10 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 
 `LinkEnv(files, registry, project, services)`의 `services`는 연결 종류 → 그 종류의 확정 서비스(bootstrap이
 `RecipeLinkService`에 붙인다: `"rig"` → `RigRecipeService`, `"bend"` → `BendRecipeService`). 화면은
-`App.recipe_links`(`RecipeLinkService`)의 `stale`·`new_case_orientation`·`autolink_new_case`·`confirmed_rows`·
-`link_targets`·`plan_package`만 부른다.
+`App.recipe_links`(`RecipeLinkService`)만 부른다. 방법·조합 화면(단계 18 E, 굽힘·CHIT, 3·4단계)은 `combo_table`·
+`confirm_combos`·`save_method`·`set_applies_to`·`case_for_condition`·`assign_case`·`autolink_new_case`·`case_combo`·
+`case_status`·`stale_cases`·`plan_package`를 쓴다. `confirmed_rows`·`link_targets`는 조합 API가 없는 예전 지그 시험 화면
+(`JigTestPanel` + `recipe_confirm.py`)만 쓴다(D3가 함께 정리, 가드 `tests/unit/test_ui_no_legacy_api.py`).
 
 계획 PKG(이슈 76): 시험 레시피는 2단계에서 고른 PKG(예: 가져온 모델)로 확정되고, 계획(`project_inputs.package`)은 PKG
 하나를 쓴다. `plan_package(env, case_ids)` → `PlanPackage(package_id, cases)`: 케이스에 연결된 확정 스냅샷의 PKG ID별
@@ -157,7 +159,7 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
   삭제 확인 `ask`(예/아니오, 기본 아니오), 숫자 칸 폭 `FIELD_WIDTH`, 단위는 묶음 제목 "[mm]", 하중 탭
   `load_tab_widgets`(`CaseLoadTable` + [하중 저장]). 영문 용어는 한국어 뒤 괄호(예: 스팬(span), 야코비안(Jacobian)),
   방향 값은 전면/후면으로(`SIDE_NAMES`). 화면 안내에 내부 저장 경로(`test_recipes/…` 등)를 쓰지 않는다.
-- 확정 목록 탭 `recipe_confirm.RecipeConfirmList`(두 시험 같은 위젯): 열 `CONFIRM_COLUMNS` = 시험 레시피 / 해시 / 확정 시각 /
+- (예전 레시피 화면만: 조합 API 없는 지그 시험) 확정 목록 탭 `recipe_confirm.RecipeConfirmList`: 열 `CONFIRM_COLUMNS` = 시험 레시피 / 해시 / 확정 시각 /
   조건 / 연결 케이스(조건 글 = 어댑터 `summary`) + "이번 확정으로 연결될 케이스" 체크 목록(§5 확정 대상 규칙; 같은
   레시피 ID를 고른 동안은 사용자 체크 유지). [시험 레시피 확정]은 체크한 케이스만 연결한다.
 - 위치 조건 탭 버튼 줄: [조건 추가]·[조건 삭제](확인창 `ask("위치 조건 삭제", …)`). 소형충격의 조건 = 시험 레시피라
@@ -168,13 +170,15 @@ cases)`(`RecipeLinkService.confirmed_rows(kind)`·`link_targets(kind, …)`).
 
 시험이 채우는 칸: `add_tab(key, widget)`. 채운 칸만 공통 순서 `TAB_ORDER`, 이름은 `TAB_LABELS`.
 
-| 키 | 탭 | 3점굽힘(`JigTestPanel`) | 소형충격(`ChitPanel`) |
+| 키 | 탭 | 3점굽힘(`MethodTestPanel`, 단계 18 E) | 소형충격(`ChitPanel`) |
 | --- | --- | --- | --- |
 | `rig` | 시험기 | – | 시험기 .k·변수 |
-| `conditions` | 위치 조건 | 굽힘선·스팬 이동 표(`placement` 시험만), [조건 추가]·[조건 삭제] | 하중 조건·방향·타점 a·b, [조건 추가]·[조건 삭제] |
-| `jig` | 지그·치수 | `JigEditor`(설명서 `jig_title`·`jig_fields`) | 지그·팁 치수 |
-| `loads` | 케이스별 하중 | `CaseLoadTable` + [하중 저장] | 같음 |
-| `confirmed` | 확정 목록 | `RecipeConfirmPanel`(= `RecipeConfirmList` + 확정 흐름, 연결 = `recipe_link`) | `RecipeConfirmList`(연결 `rig`) |
+| `conditions` | 위치 조건 | 방법 조건 표(키·전면/후면·굽힘선·스팬 이동·케이스 수), [조건 추가]·[조건 삭제] | 하중 조건·방향·타점 a·b, [조건 추가] |
+| `jig` | 지그·치수 | `BendMethodEditor`(지그·재질·마찰 = 방법 값) | 지그·팁 치수·마찰 |
+| `loads` | 케이스별 하중 | `CaseLoadTable`(조건·PKG 칸) + [하중 저장] | 같음 |
+| `applies` | 적용 PKG | `combo_tabs.AppliesTable` | 같음 |
+| `matrix` | 조합 현황 | `combo_tabs.ComboMatrix` | 같음 |
+| `confirmed` | 확정 목록 | 조합 API 없는 지그 시험(`JigTestPanel`)만: `RecipeConfirmPanel` | – |
 
 페이지와 주고받는 것(틀의 기본 구현 = 할 일 없음): `reload_project`, `packages_changed`, `package_saved() → 재확정 대상`,
 `refresh_steps`, `unsaved`, `run_panels()`; 신호 `recipe_confirmed(id, hash)`, `pkg_tab_requested`, `run_submitted(run_id)`.

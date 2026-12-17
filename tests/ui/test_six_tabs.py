@@ -52,8 +52,9 @@ def test_button_names_follow_results(make_window):
     assert not hasattr(p["env"], "save_overrides_btn") and not hasattr(p["env"], "recipe_save_btn")
     assert p["model"].bend.generate_btn.text() == "미리보기" and not hasattr(p["model"], "submit_btn")
     for ch in (p["model"].bend, p["model"].chit):                  # 두 시험 같은 버튼(공통 틀)
-        assert (ch.new_btn.text(), ch.generate_btn.text(), ch.confirm_btn.text()) == (
-            "새 시험 레시피", "미리보기", "시험 레시피 확정")
+        assert (ch.generate_btn.text(), ch.confirm_btn.text()) == ("미리보기", "시험 레시피 확정")
+    for m in (p["model"].bend, p["model"].chit):                   # 방법 화면: [새로 만들기] [복사] [삭제]
+        assert (m.new_btn.text(), m.copy_btn.text(), m.delete_btn.text()) == ("새로 만들기", "복사", "삭제")
     ch = p["model"].chit
     assert not hasattr(ch, "iface_btn") and not hasattr(p["model"].import_panel, "apply_btn")
     assert not hasattr(p["data"], "preview_btn") and not hasattr(p["data"], "recommend_btn")
@@ -61,7 +62,7 @@ def test_button_names_follow_results(make_window):
     assert (p["stage"].save_btn.text(), p["stage"].run_btn.text()) == ("저장", "이 계획으로 실행")
     auto = p["auto"]
     assert not any(hasattr(auto, n) for n in ("picker", "load_btn", "validate_btn", "submit_btn"))
-    assert auto.panel.resume_btn.text() == "이어서 실행" and p["model"].bend.panel.resume_btn.text() == "이어서 실행"
+    assert auto.panel.resume_btn.text() == "이어서 실행"
     rep = p["report"]
     assert not hasattr(rep, "refresh_btn") and rep.publish_btn.text() == "물성 카드 내보내기"
     assert rep.library.register_btn.text() == "승인 결과를 라이브러리에 등록"
@@ -137,16 +138,14 @@ def test_model_tab_layer_count_apply_and_generate(make_window, project, pump):
     page = mp.bend
     ed = mp.package_editor
     assert ed.layers_spin.value() == 2
-    # 층 수 1: 표가 1행이 되고 [미리보기]가 1층 패키지를 자동 저장·제출한다
+    assert page.new_method() == "bend_std"
+    # 층 수 1: 표가 1행이 되고 [미리보기]가 1층 패키지를 자동 저장한 뒤 조건마다 메쉬·검사
     ed.layers_spin.setValue(1)
     assert ed.table.rowCount() == 1
-    one = (project.root / project.recipe_path).read_text(encoding="utf-8")
-    one = one.split("  - id: impact_fit")[0].replace("die.static_e, emc.static_e", "die.static_e")
-    app.project_service.save_recipe("recipes/one_layer.yaml", one.replace("id: standard_2stage", "id: one_layer"))
-    page.picker.set_path("recipes/one_layer.yaml")
     assert page.apply_and_generate(), page.message.text()
     assert [la.name for la in app.project_service.load().packages[0].layers] == ["die"]
-    rid_one = page.panel.run_id
+    assert pump(lambda: not page.task_busy(), 60), page.message.text()
+    assert "미리보기 완료" in page.message.text() and page.model_combo.count() >= 1
     # 층 수 3(새 층은 마지막 층 재료를 이어받음) + 층별 재료 모델 + 지그 스팬 → 미리보기 성공
     ed.set_layer_count(3)
     assert [la.material for la in ed.layers()] == ["die", "die", "die"]
@@ -155,25 +154,13 @@ def test_model_tab_layer_count_apply_and_generate(make_window, project, pump):
     ed.set_cell(2, 1, "emc_top")
     ed.set_cell(2, 3, "emc")
     ed.set_mode(0, "elastic")
-    page.jig_editor.spins["bending.3point@1"]["support_span_mm"].setValue(12.0)
-    page.picker.set_path(project.recipe_path)
-    for i in range(page.cases.count()):
-        page.cases.item(i).setCheckState(Qt.Checked if page.cases.item(i).text() == "bend_a_front" else Qt.Unchecked)
-    one_static = (project.root / project.recipe_path).read_text(encoding="utf-8")
-    one_static = one_static.replace("die.static_e, emc.static_e", "emc.static_e")
-    app.project_service.save_recipe("recipes/three_layer.yaml", one_static.replace("id: standard_2stage", "id: three"))
-    page.picker.set_path("recipes/three_layer.yaml")
+    page.method_editor.spins["bending.3point@1"]["support_span_mm"].setValue(12.0)
     assert page.apply_and_generate(), page.message.text()
     m = app.project_service.load()
     assert [la.material_model for la in m.packages[0].layers] == ["elastic", "auto", "auto"]
-    assert dict(m.case("bend_a_front").jig_overrides) == {"support_span_mm": 12.0}
-    rid = page.panel.run_id
-    run_worker_thread(app).join(60)                            # 먼저 제출한 1층 실행
-    run_worker_thread(app).join(60)
-    assert pump(lambda: str(app.run_service.status(rid).status) in OK + ("failed",), 30.0)
-    assert str(app.run_service.status(rid).status) in OK, app.run_service.status(rid)
-    # 1층 패키지(기준값에 안 쓰는 재료 키가 남아 있어도)의 미리보기도 성공해야 한다
-    assert str(app.run_service.status(rid_one).status) in OK, app.run_service.status(rid_one)
+    assert dict(app.recipe_links.service("bend").method("bend_std").jig_overrides) == {"support_span_mm": 12.0}
+    assert pump(lambda: not page.task_busy(), 60), page.message.text()
+    assert "통과" in page.message.text(), page.message.text()
     assert pump(lambda: page.model_combo.count() >= 1 and page.viewer.canvas.faces.shape[0] > 0, 15.0)
 
 
@@ -370,30 +357,34 @@ def test_model_tab_split_into_pkg_bend_impact(make_window, project):
     assert len(app.project_service.load().packages[0].layers) == 1
 
 
-def test_bend_conditions_add_edit_fit_flag_and_delete(make_window, project):
-    """3점굽힘 > 위치 조건: 조건 추가(케이스 복사) → 전면/후면·굽힘선·스팬 이동·피팅 기준 저장 → 삭제."""
+def test_bend_conditions_add_edit_and_delete(make_window, project):
+    """3점굽힘 > 위치 조건(시험 레시피 조건): 조건 추가(고른 행 복사, 키 자동) → 전면/후면·굽힘선·스팬 이동 바로 저장 →
+    삭제(확인창). 피팅 기준(역할)은 3단계에서 정한다."""
     app = project.app()
     page = make_window(app).pages["model"].bend
     t = page.conditions
     assert (t.add_btn.text(), t.delete_btn.text()) == ("조건 추가", "조건 삭제")
-    base = [c.case_id for c in app.project_service.load().cases if c.test_id == "bending.3point@1"]
-    assert base and [c.case_id for c in t.cases] == base
+    assert not t.add_btn.isEnabled()                                 # 시험 레시피가 없으면 조건도 없다
+    assert page.new_method() == "bend_std"
+    svc = app.recipe_links.service("bend")
     t.table.selectRow(0)
-    cid = t.add_condition()
-    assert cid and cid in [c.case_id for c in app.project_service.load().cases]
-    assert page.cases.findItems(cid, Qt.MatchExactly)               # 미리보기 대상 케이스 목록도 갱신
-    t.set_row(cid, side="rear", offset=1.0, fit=False)
-    c = app.project_service.load().case(cid)
-    assert (c.orientation, c.span_offset_mm, c.role) == ("rear", 1.0, "validation")
-    t.set_row(cid, line="along_length")
-    assert app.project_service.load().case(cid).bend_line == "along_length"
-    # 지그·하중 적용이 위치 조건을 되돌리지 않는다
-    page.jig_editor.apply(app.project_service)
-    assert app.project_service.load().case(cid).bend_line == "along_length"
-    t.table.selectRow(t.row_of(cid))
+    key = t.add_condition()
+    assert key == "front_2" and [c.key for c in svc.method("bend_std").conditions] == ["front", "front_2"]
+    r = t.row_of(key)
+    side, line, off = (t.table.cellWidget(r, c) for c in (1, 2, 3))
+    side.setCurrentIndex(side.findData("rear"))
+    off.setValue(1.0)
+    t.table.cellWidget(r, 2).setCurrentIndex(line.findData("along_length"))
+    c = svc.method("bend_std").conditions[1]
+    assert (c.orientation, c.span_offset_mm, c.bend_line) == ("rear", 1.0, "along_length")
+    # 지그 폼 저장이 위치 조건을 되돌리지 않는다
+    page.method_editor.spins["bending.3point@1"]["support_span_mm"].setValue(11.0)
+    assert page.flush("시험")
+    assert svc.method("bend_std").conditions[1].bend_line == "along_length"
+    t.table.selectRow(t.row_of(key))
     t.confirm = lambda _t: True
     assert t.delete_selected()
-    assert app.project_service.load().case(cid) is None
+    assert [c.key for c in svc.method("bend_std").conditions] == ["front"]
 
 
 def test_data_tab_shows_registered_then_append_or_replace(make_window, project, tmp_path):
@@ -402,7 +393,9 @@ def test_data_tab_shows_registered_then_append_or_replace(make_window, project, 
     win = make_window(app)
     page = win.pages["data"]
     win.tabs.setCurrentWidget(page)
-    loads = win.pages["model"].bend.jig_editor.loads            # 케이스(하중)는 2단계 케이스별 하중에서 만든다
+    bend = win.pages["model"].bend                              # 케이스(하중)는 2단계 케이스별 하중에서 만든다
+    assert bend.new_method() == "bend_std"
+    loads = bend.loads
     loads.new_id.setText("bend_new")
     assert loads.add_load_case() == "bend_new"
     page.select_case("bend_new")
@@ -505,4 +498,4 @@ def test_data_page_shows_recipe_status(make_window, project):
     t = page.case_table
     col = {t.item(i, 0).text(): t.item(i, 5).text() for i in range(t.rowCount())}
     assert col["bend_a_front"].startswith("✓ bend_std@") and col["bend_a_rear"] == "미연결"
-    assert page.chit_links.isHidden()                                 # chit 케이스 없음
+    assert not hasattr(page, "chit_links")                            # CHIT 연결 표는 없다(조건·PKG로 자동 연결)
