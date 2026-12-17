@@ -20,7 +20,8 @@
   10  솔버 실행 프로필: 10a 목록(내장 3 + 등록 2), 10b 등록 대화상자(배치 선택 + 명령 미리보기)
   11  가져온 패키지(합성 .k, 가상 치수): 11a 파트·재료 연결 + 장착면, 11b CHIT 미리보기, 11c 설계안별 패키지 비교
   31  다단 블록(복합재, 1280×720): 31a PKG 탭 블록 표·층 표·미리보기, 31b dx 허용 범위 밖, 31c 미리보기 3D 탭,
-      31d 나란히 3블록, 31e 3점굽힘 블록 단면 + 검사, 31f CHIT 블록 미리보기, 31g 1블록 PKG 탭(지금 화면 그대로)
+      31d 나란히 3블록, 31e 3점굽힘 블록 단면 + 검사, 31f CHIT 블록 미리보기, 31g 1블록 PKG 탭(왼쪽 폼 지금 그대로),
+      31h 1블록 미리보기(블록 모드와 같은 미리보기·배치 검사 카드, 블록 사이 검사 = 해당 없음)
   32  지그↔시편 마찰(1280×720): 32a 굽힘 지그·치수 탭 마찰 묶음, 32b 소형충격 지그·치수 탭 마찰 묶음
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
 =pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만 만든다(11·31·32는 이 값일 때만 만든다).
@@ -735,11 +736,22 @@ def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
         mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
         return mp
 
-    # 31g 1블록(데모 프로젝트 그대로): 새 줄 "복합재(블록) 수 = 1"만 보이고 나머지는 지금 화면
+    # 31g 1블록(데모 프로젝트 그대로): 왼쪽 폼은 새 줄 "복합재(블록) 수 = 1"만 더해지고 나머지는 지금 화면
     app = make_project(WORK / "blocks_one", budgets=(6, 4)).app()
     win = window(app)
     mp = pkg_page(win)
     snap(win, "31g_pkg_single_block_unchanged", 1.0)
+    win.close()
+
+    # 31h 1블록 미리보기(2026-12-15 사용자 요청): 블록 수 1도 블록 모드와 같은 오른쪽 미리보기(평면·단면, 31a 블록 1과
+    # 같은 예시 적층). 배치 검사 카드의 블록 사이 검사는 '해당 없음'
+    app = make_project(WORK / "blocks_single", budgets=(6, 4)).app()
+    ps = app.project_service
+    ps.update_baseline(_SUB_DAF)
+    ps.update_package(PackageSpec("pkg_a", 20.0, 20.0, (Layer("b1_sub", 0.3, "sub"), Layer("b1_mold", 0.2, "emc"))))
+    win = window(app)
+    mp = pkg_page(win)
+    snap(win, "31h_single_block_preview", 1.2)
     win.close()
 
     # 31a 블록 2개(목업 30a 예시): 블록 표에서 블록 2를 고르면 아래 층 표가 블록 2의 층
