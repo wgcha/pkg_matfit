@@ -2,14 +2,16 @@
 
 병합 규칙은 `agent/client_config.py`(순수 함수)이고, 여기서는 읽기·백업(`settings.json.bak-YYYYmmdd-HHMMSS`)·원자적
 쓰기(임시 파일 → 교체)·연결 기록(`<project>/agent/connect_gemini.json`)·`--check`(적힌 명령으로 서버를 띄워 MCP
-initialize·tools/list)·Gemini CLI 찾기/열기를 한다. 사용자 전역 `~/.gemini/settings.json`은 건드리지 않는다.
-프로젝트 확인(ProjectService로 읽힘)은 호출하는 CLI가 한다.
+initialize·tools/list)·Gemini CLI 찾기/열기·같은 창에서 실행(`connect_gemini.bat`의 `--run-client`)을 한다. 사용자
+전역 `~/.gemini/settings.json`은 건드리지 않고, 프로젝트 폴더에는 `.gemini/`와 `agent/connect_gemini.json` 밖에 쓰지
+않는다. 프로젝트 확인(ProjectService로 읽힘)·프로젝트 고르기는 호출하는 CLI가 한다.
 """
 from __future__ import annotations
 
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,6 +31,9 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 CHECK_TIMEOUT_S = 90.0
 GEMINI_INSTALL_URL = "https://geminicli.com/docs/get-started/installation"
 GEMINI_INSTALL_CMD = "npm install -g @google/gemini-cli"
+# 저장소 최상위(install.bat 옆) 원클릭 배치(사용자 요청 2026-12-17): 연결 + 실행(최근 프로젝트, 폴더 선택 없음) / 해제
+CONNECT_BAT = "connect_gemini.bat"
+DISCONNECT_BAT = "disconnect_gemini.bat"
 
 
 def matfit_version() -> str:
@@ -112,8 +117,17 @@ def _cd(project: Path) -> str:
     return f'cd /d "{project}"' if sys.platform == "win32" else f'cd "{project}"'
 
 
+def install_guide_lines() -> list[str]:
+    """gemini 명령이 없을 때 보이는 설치 안내(설치는 자동으로 하지 않는다)."""
+    return ["Gemini CLI(gemini 명령)를 찾지 못했습니다. 설치는 자동으로 하지 않습니다.",
+            f"  설치 안내: {GEMINI_INSTALL_URL}",
+            f"  예: Node.js 설치 후 {GEMINI_INSTALL_CMD}  → 새 명령 창에서 이 배치를 다시 실행"]
+
+
 def next_steps(project: Path, excluded: Sequence[str], has_gemini: bool) -> list[str]:
-    steps = [f"Gemini CLI는 프로젝트 폴더에서 실행한다: {_cd(project)} 다음 gemini",
+    steps = [f"설치 폴더(install.bat 옆)의 {CONNECT_BAT}을 두 번 클릭하세요: 가장 최근 프로젝트를 연결하고 같은 "
+             f"창에서 Gemini CLI를 엽니다(폴더 선택 없음, 다른 프로젝트는 {CONNECT_BAT} --pick)",
+             f"직접 열려면: {_cd(project)} 다음 gemini",
              "처음 실행하면 폴더 신뢰(Trust folder)를 물을 수 있다: 신뢰해야 이 폴더 설정(.gemini/settings.json)과 "
              "MCP 서버가 켜진다(나중에 바꾸려면 Gemini CLI에서 /permissions)",
              "Gemini CLI에서 /mcp 로 matfit 서버와 도구 목록을 확인한다. 도구를 부를 때마다 확인을 묻는다(trust: false)"]
@@ -123,7 +137,7 @@ def next_steps(project: Path, excluded: Sequence[str], has_gemini: bool) -> list
     if not has_gemini:
         steps.append(f"gemini 명령을 찾지 못했다: Node.js 설치 후 {GEMINI_INSTALL_CMD} (안내: {GEMINI_INSTALL_URL}). "
                      "설치는 자동으로 하지 않는다")
-    steps.append(f'해제: disconnect_gemini.bat 또는 matfit agent disconnect --client gemini --project "{project}"')
+    steps.append(f'해제: {DISCONNECT_BAT} 또는 matfit agent disconnect --client gemini --project "{project}"')
     return steps
 
 
@@ -131,12 +145,24 @@ def gemini_command(which: Callable[[str], str | None] = shutil.which) -> str | N
     return which("gemini")
 
 
+def recorded_mode(project: Path) -> tuple[Mode | None, bool | None]:
+    """연결 기록의 (모드, --allow-shell). 기록이 없거나 값이 이상하면 그 칸은 None(`--keep-mode`가 이어 쓸 값)."""
+    record = read_record(Path(os.path.abspath(project))) or {}
+    try:
+        mode: Mode | None = Mode(record.get("mode"))
+    except ValueError:
+        mode = None
+    shell = record.get("allow_shell")
+    return mode, shell if isinstance(shell, bool) else None
+
+
 # ---------------------------------------------------------------- connect / disconnect
 
 def connect_gemini(project: Path, mode: Mode | str, *, allow_shell: bool = False, dry_run: bool = False,
                    python: str | None = None, now: datetime | None = None,
                    which: Callable[[str], str | None] = shutil.which) -> dict[str, Any]:
-    """`<project>/.gemini/settings.json`에 `mcpServers.matfit`를 병합한다. 내용이 같으면 쓰지도 백업하지도 않는다."""
+    """`<project>/.gemini/settings.json`에 `mcpServers.matfit`를 병합한다. 내용이 같으면 쓰지도 백업하지도 않는다.
+    프로젝트 폴더에는 `.gemini/`와 연결 기록(`agent/connect_gemini.json`) 밖에 쓰지 않는다."""
     project = Path(os.path.abspath(project))
     mode = Mode(mode)
     when = now or datetime.now()
@@ -238,21 +264,65 @@ def check_server(command: str, args: Sequence[str], cwd: str | None, *, timeout_
 
 # ---------------------------------------------------------------- Gemini CLI 열기(대화형)
 
+def client_command(exe: str, *, windows: bool | None = None, comspec: str | None = None) -> str | list[str]:
+    """같은 창에서 클라이언트를 띄울 명령. 인자는 하나도 넘기지 않는다(사용자 데이터가 배치 명령 줄에 들어가지 않음).
+
+    Windows의 npm 설치는 배치 `gemini.cmd`다. CreateProcess에 배치를 바로 주는 것은 문서에 없는 동작이므로 문서대로
+    명령 해석기를 띄운다: `"%COMSPEC%" /d /s /c ""<경로>""` — /d는 AutoRun을 끄고, /s는 바깥 따옴표 한 쌍만 벗겨
+    공백·한글·괄호가 있는 경로도 따옴표 안에 남는다. 경로는 which가 찾은 파일 경로라 따옴표가 없다(있으면 거부).
+    .exe나 Windows가 아닌 곳은 그대로 띄운다. which가 확장자 없는 npm 셸 스크립트(`gemini`)를 돌려준 경우(Python
+    3.12.0의 which)에는 같은 폴더의 `gemini.cmd`·`gemini.exe`를 쓴다."""
+    win = sys.platform == "win32" if windows is None else windows
+    if win and Path(exe).suffix.lower() not in (".exe", ".com", ".cmd", ".bat"):
+        exe = next((str(c) for c in (Path(exe + ".cmd"), Path(exe + ".exe")) if c.is_file()), exe)
+    if win and Path(exe).suffix.lower() in (".cmd", ".bat"):
+        if '"' in exe:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"gemini 경로에 따옴표가 있어 실행하지 않는다: {exe}")
+        shell = comspec or os.environ.get("COMSPEC") or "cmd.exe"
+        return f'"{shell}" /d /s /c ""{exe}""'
+    return [exe]
+
+
+def _ignore_sigint(signum: int, frame: Any) -> None:
+    """클라이언트 실행 중 Ctrl+C는 클라이언트 몫(SIG_IGN이 아닌 함수라 POSIX에서 자식에 물려지지 않는다)."""
+
+
+def run_client(project: Path, command: str | Sequence[str], *, run: Callable[..., Any] | None = None) -> int:
+    """클라이언트를 이 창에서(표준 입출력을 물려받아) 프로젝트 폴더를 작업 폴더로 실행하고 종료 코드를 돌려준다.
+    실행 중에는 이 Python이 Ctrl+C로 먼저 끝나지 않게 SIGINT 처리기를 잠시 바꾼다(끝나면 되돌림)."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    previous: Any = None
+    installed = False
+    try:
+        previous = signal.signal(signal.SIGINT, _ignore_sigint)
+        installed = True
+    except ValueError:      # 주 스레드가 아니면(시험 등) 처리기를 바꾸지 않는다
+        pass
+    try:
+        done = (run or subprocess.run)(command if isinstance(command, str) else list(command), cwd=str(project))
+        return int(done.returncode)
+    except OSError as e:
+        raise MatfitError(ErrorCode.INVALID_STATE, f"Gemini CLI를 실행하지 못했다: {e}") from e
+    finally:
+        if installed:
+            signal.signal(signal.SIGINT, previous if previous is not None else signal.SIG_DFL)
+
+
 def offer_open_gemini(project: Path, *, which: Callable[[str], str | None] = shutil.which,
                       ask: Callable[[str], str] = input, echo: Callable[[str], None] = print) -> bool:
     """gemini가 PATH에 있으면 이 프로젝트 폴더에서 새 창으로 열지 묻는다(Windows). 없으면 설치 안내만 보인다."""
     exe = gemini_command(which)
     if exe is None:
-        echo("Gemini CLI(gemini 명령)를 찾지 못했습니다. 설치는 자동으로 하지 않습니다.")
-        echo(f"  설치 안내: {GEMINI_INSTALL_URL}")
-        echo(f"  예: Node.js 설치 후 {GEMINI_INSTALL_CMD}  → 새 명령 창에서 이 배치를 다시 실행")
+        for line in install_guide_lines():
+            echo(line)
         return False
     try:
         answer = ask("이 프로젝트 폴더에서 Gemini CLI를 새 창으로 열까요? [Y/n] ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         answer = "n"
     if answer not in ("", "y", "yes", "예", "ㅛ"):
-        echo(f"나중에 열려면: {_cd(project)} 다음 gemini")
+        echo(f"나중에 열려면 설치 폴더의 {CONNECT_BAT}을 두 번 클릭한다(또는 {_cd(project)} 다음 gemini)")
         return False
     if sys.platform == "win32":
         subprocess.Popen(["cmd.exe", "/k", "gemini"], cwd=str(project),
@@ -261,4 +331,5 @@ def offer_open_gemini(project: Path, *, which: Callable[[str], str | None] = shu
         echo(f"새 창 열기는 Windows에서만 한다: {_cd(project)} 다음 gemini")
         return False
     echo("Gemini CLI 창을 열었습니다. 처음이면 폴더 신뢰를 묻습니다(신뢰해야 matfit 서버가 켜짐).")
+    echo(f"다음부터는 설치 폴더의 {CONNECT_BAT}을 두 번 클릭하면 가장 최근 프로젝트를 연결하고 같은 창에서 바로 엽니다.")
     return True
