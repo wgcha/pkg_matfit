@@ -409,18 +409,20 @@ class Combined:
 
 def combine_sensitivity(keys: Sequence[str], pkgs: Sequence[PkgPrior], widths: Mapping[str, float], *,
                         doe_S: np.ndarray | None = None, doe_keys: Sequence[str] = (),
-                        doe_features: Sequence[str] = (), doe_widths: Mapping[str, float] | None = None
-                        ) -> Combined:
+                        doe_features: Sequence[str] = (), doe_widths: Mapping[str, float] | None = None,
+                        doe_ln_sigma: Sequence[float] = ()) -> Combined:
     """후보 `keys`(순서 유지)의 S를 행으로 쌓는다(블록 대각 아님 — 행이 의존하는 키에는 그 미분을 넣는다).
 
     - 열 = 후보 중 DOE 키 + 어느 PKG 적층에든 재료가 있는 `static_e` 키.
     - DOE 행(`doe_S`, 열 = `doe_keys` 전부 — 후보가 아닌 DOE 키도 몫 보정에 쓴다): DOE 열은 그대로. 행의 케이스가
-      PKG p에 속하고 DOE가 p 적층의 `static_e` 키를 움직였으면, 실행에 없는 `static_e` 열 j′를 굽힘 강성 사슬로 채운다:
-      a_j = s_j·w_j^DOE(DOE `static_e` 열), h = Σ_j S_kj a_j / Σ_j a_j², S_kj′ = h·s_j′·w_j′(굽힘 특징은 `static_e`에
-      D로만 의존 — 사전 근거와 같은 가정). 그 밖의 칸은 0(그 행이 그 키에 의존하지 않음).
+      PKG p에 속하면 실행에 없는 `static_e` 열 j′를 굽힘 강성 사슬로 채운다: S_kj′ = h_k·s_j′·w_j′(굽힘 특징은
+      `static_e`에 D로만 의존 — 사전 근거와 같은 가정). h_k = ∂z_k/∂ln D ÷ σ_k:
+      DOE가 p 적층의 `static_e` 키를 움직였으면 DOE로 보정 — a_j = s_j·w_j^DOE(DOE `static_e` 열),
+      h_k = Σ_j S_kj a_j / Σ_j a_j²; 움직이지 않았고 행이 강성 특징이면 그 행이 ln D 자체라 h_k = 1/σ_k(사전 도함수
+      s_j′·w_j′/σ_k, σ_k = `doe_ln_sigma[k]` = 그 DOE 특징의 ln 잡음, 없으면 PKG σ). 그 밖의 칸은 0.
     - 사전 행(PKG마다 ln D): 그 PKG의 모든 `static_e` 후보 키에 대한 전 미분 S_j = s_j·w_j/σ(w = DOE 키면 DOE 반폭
-      `doe_widths`, 아니면 `widths`). DOE가 그 PKG 케이스의 강성 특징을 갖고 그 적층의 `static_e` 키를 움직였으면
-      더하지 않는다(DOE가 같은 양을 이미 잼 — 이중 계산 금지). 0인 행은 뺀다."""
+      `doe_widths`, 아니면 `widths`). DOE가 그 PKG 케이스의 강성 특징을 가졌으면 더하지 않는다(같은 관측 — 위처럼
+      그 DOE 강성 행에 들어감, 이중 계산·행 나눔 금지). 0인 행은 뺀다."""
     keys = tuple(keys)
     doe_keys = tuple(doe_keys)
     doe_widths = dict(doe_widths or {})
@@ -447,13 +449,18 @@ def combine_sensitivity(keys: Sequence[str], pkgs: Sequence[PkgPrior], widths: M
         for j, dk in enumerate(doe_keys):
             if dk in col_of:
                 row[col_of[dk]] = doe_S[k, j]
-        case = doe_features[k].partition(":")[0] if k < len(doe_features) else ""
+        case, _, metric = (doe_features[k] if k < len(doe_features) else "").partition(":")
         p = pkg_of_case.get(case)
         if p is not None and new_cols:
             a = a_of[id(p)]
             aa = float(a @ a)
-            if aa > 0:
+            h: float | None = None
+            if aa > 0:                                      # DOE가 적층 static_e를 움직임 → DOE로 보정
                 h = float(doe_S[k] @ a) / aa
+            elif metric == STIFFNESS_METRIC:                # 강성 행 = ln D → 사전 도함수(그 행의 σ)
+                sig = float(doe_ln_sigma[k]) if k < len(doe_ln_sigma) else float(p.sigma)
+                h = 1.0 / sig if math.isfinite(sig) and sig > 0 else None
+            if h is not None:
                 for nk in new_cols:
                     s = float(p.shares.get(_material(nk), 0.0))
                     if s > 0 and is_prior_key(nk):
@@ -464,8 +471,7 @@ def combine_sensitivity(keys: Sequence[str], pkgs: Sequence[PkgPrior], widths: M
     used: list[PkgPrior] = []
     doe_cases_stiff = {f.partition(":")[0] for f in doe_features if f.partition(":")[2] == STIFFNESS_METRIC}
     for p in pkgs:
-        measured = bool(set(p.cases) & doe_cases_stiff) and float(a_of[id(p)] @ a_of[id(p)]) > 0
-        if measured:
+        if set(p.cases) & doe_cases_stiff:
             continue
         row = np.zeros(len(cols))
         for k in cols:

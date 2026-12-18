@@ -116,8 +116,7 @@ def test_combine_doe_measured_pkg_extends_rows_and_adds_no_prior_row():
 
 
 def test_combine_unobserved_pkg_adds_full_derivative_prior_row():
-    """DOE가 관측하지 않은 PKG(b)는 사전 행을 쌓는다 — DOE 키(die) 열까지 전 미분(열 단위 = DOE 반폭). DOE가 강성을
-    쟀어도 그 적층의 static_e 키를 움직이지 않았으면(다른 키만) 같은 양을 잰 것이 아니므로 사전 행을 더한다."""
+    """DOE가 관측하지 않은 PKG(b)는 사전 행을 쌓는다 — DOE 키(die) 열까지 전 미분(열 단위 = DOE 반폭)."""
     a = I.PkgPrior("pkg_a:bending_stiffness", SH, 0.05, ("c1",))
     b = I.PkgPrior("pkg_b:bending_stiffness", {"die": 0.2, "emc": 0.8}, 0.04, ("c2",))
     comb = I.combine_sensitivity([DIE, EMC], [a, b], {EMC: LN2}, doe_S=np.array([[2.0]]), doe_keys=(DIE,),
@@ -129,12 +128,31 @@ def test_combine_unobserved_pkg_adds_full_derivative_prior_row():
     only = I.combine_sensitivity([DIE, EMC, "emc.sigma_y"], [a], {DIE: LN2, EMC: LN2})
     assert only.keys == (DIE, EMC)
     assert np.allclose(only.S, I.prior_sensitivity([SH], [DIE, EMC], {DIE: LN2, EMC: LN2}, [0.05]))
-    # DOE가 강성은 쟀지만 static_e가 아닌 키만 움직임 → 사전 행 추가, DOE 행의 static_e 칸은 0
-    other = I.combine_sensitivity([DIE, EMC, "emc.sigma_y"], [a], {DIE: LN2, EMC: LN2}, doe_S=np.array([[0.1]]),
-                                  doe_keys=("emc.sigma_y",), doe_features=("c1:stiffness",),
-                                  doe_widths={"emc.sigma_y": 0.3})
-    assert other.keys == (DIE, EMC, "emc.sigma_y") and other.prior_features == ("pkg_a:bending_stiffness",)
-    assert np.allclose(other.S, [[0.0, 0.0, 0.1], [SH["die"] * LN2 / 0.05, SH["emc"] * LN2 / 0.05, 0.0]])
+
+
+def test_combine_doe_measured_stiffness_without_static_e_puts_prior_derivative_in_same_row():
+    """재검증 지적: DOE가 c1 강성을 쟀지만 적층의 static_e 키는 움직이지 않았다(emc.nu만 DOE). 같은 관측이므로 사전
+    도함수 s_j·w_j/σ는 별도 행이 아니라 그 DOE 강성 행의 static_e 칸에 들어간다(DOE가 움직인 칸은 DOE 값).
+    두 행으로 나누면 교차항이 빠져 r_eff 2·emc.static_e와 emc.nu 둘 다 fit — 한 행이면 r_eff 1·emc.static_e만 fit."""
+    nu = "emc.nu"
+    pkg = I.PkgPrior("pkg_a:bending_stiffness", SH, 0.05, ("c1",))
+    comb = I.combine_sensitivity([DIE, EMC, nu], [pkg], {DIE: LN2, EMC: LN2}, doe_S=np.array([[3.0]]),
+                                 doe_keys=(nu,), doe_features=("c1:stiffness",), doe_widths={nu: 0.1})
+    assert comb.keys == (DIE, EMC, nu) and comb.prior_features == () and comb.prior_pkgs == ()
+    assert comb.extended == (DIE, EMC)
+    assert np.allclose(comb.S, [[SH["die"] * LN2 / 0.05, SH["emc"] * LN2 / 0.05, 3.0]])
+    adv = I.advise(comb.S, comb.keys, budget=None)
+    assert adv.r_eff == 1 and adv.keys_with("fit") == (EMC,)
+    # 행의 σ는 DOE 특징 잡음(주면 그것, 없으면 PKG σ) — DOE 행과 같은 σ 스케일
+    own = I.combine_sensitivity([DIE, EMC, nu], [pkg], {DIE: LN2, EMC: LN2}, doe_S=np.array([[3.0]]),
+                                doe_keys=(nu,), doe_features=("c1:stiffness",), doe_widths={nu: 0.1},
+                                doe_ln_sigma=(0.02,))
+    assert np.allclose(own.S, [[SH["die"] * LN2 / 0.02, SH["emc"] * LN2 / 0.02, 3.0]])
+    # 강성이 아닌 DOE 행(같은 PKG 케이스)은 static_e를 움직이지 않았으면 기울기를 모른다 → 0, 사전 행은 강성 행 대신
+    two = I.combine_sensitivity([DIE, EMC, nu], [pkg], {DIE: LN2, EMC: LN2}, doe_S=np.array([[0.1], [4.0]]),
+                                doe_keys=(nu,), doe_features=("c1:stiffness", "c1:max_load"), doe_widths={nu: 0.1})
+    assert two.prior_features == ()
+    assert np.allclose(two.S, [[SH["die"] * LN2 / 0.05, SH["emc"] * LN2 / 0.05, 0.1], [0.0, 0.0, 4.0]])
 
 
 def test_mixed_doe_rows_and_stacked_prior_row_keep_collinearity():

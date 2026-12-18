@@ -4,7 +4,7 @@
   부족하면(`INSUFFICIENT_SAMPLES`) 카탈로그·적층(`prior`)·규칙(`rule`)으로 내려간다.
 - `advise_plan(stage_id, test_id, case_ids, keys, budget)`: 같은 Stage ID·시험·케이스 집합인 가장 최근 실행의 DOE가
   충분하면 doe(그 실행에 없는 키는 prior/rule), 아니면 prior/rule. DOE와 사전 근거는 같은 열에 행으로 쌓는다
-  (`identify.combine_sensitivity` — 블록 대각 아님, DOE가 잰 PKG에는 사전 행을 더하지 않음).
+  (`identify.combine_sensitivity` — 블록 대각 아님, DOE가 강성을 잰 PKG는 사전 행 대신 그 DOE 강성 행에 넣음).
 - `monitor_advice(run_id, stage_id)`: 모니터 한 줄용 — DOE 표본이 다 찼을 때만 결과, (실행, Stage, 표본 수)로 캐시.
 
 계산은 `domain/knowledge/identify.py`(순수). 여기서는 실행·프로젝트·카탈로그에서 사실(특징·잡음·적층·규칙·고정값)을
@@ -61,7 +61,8 @@ def _is_bending(test_id: str) -> bool:
 @dataclass(frozen=True)
 class _Doe:
     """DOE 근거(회귀까지 끝낸 것): S(특징 × DOE 키), 부트스트랩 S들, 특징 ID, 표본 수, 플래그·비선형 여부,
-    키마다 u 한 단위의 ln θ 폭(`identify.doe_half_widths` — 사전 몫을 DOE 열 단위로 바꿀 때)."""
+    키마다 u 한 단위의 ln θ 폭(`identify.doe_half_widths` — 사전 몫을 DOE 열 단위로 바꿀 때), 특징마다 ln 잡음(CoV —
+    DOE 강성 행에 사전 도함수를 넣을 때 그 행의 σ)."""
     keys: tuple[str, ...]
     S: np.ndarray
     boot: tuple[np.ndarray, ...]
@@ -71,6 +72,7 @@ class _Doe:
     flags: frozenset[str]
     notes: tuple[str, ...] = ()
     widths: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    ln_sigma: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -222,6 +224,7 @@ class FitAdvisor:
         drop = float(rule.get("drop_fraction", 0.5)) if isinstance(rule, Mapping) else 0.5
         frac = float((obj or {}).get("stiffness_fraction", 0.2))
         sigma: list[float] = []
+        ln_sigma: list[float] = []
         default_used = False
         for k, fid in enumerate(ft.ids):
             case, _, metric = fid.partition(":")
@@ -231,6 +234,7 @@ class FitAdvisor:
                 scale = float(np.mean(np.abs(ft.values[:, k])))
             s, dflt = I.feature_noise(cov, logs[k], scale)
             sigma.append(s)
+            ln_sigma.append(I.feature_noise(cov, True, None)[0])
             default_used |= dflt
         u = I.normalize_points(data.points, data.keys, data.box, data.log_keys)
         widths = I.doe_half_widths(data.points, data.keys, data.box, data.log_keys)
@@ -248,7 +252,7 @@ class FitAdvisor:
             flags.add("NONLINEAR_FEATURE_EST")
             notes.append("비선형 특징: " + ", ".join(bad[:3]) + (f" 외 {len(bad) - 3}개" if len(bad) > 3 else ""))
         return _Doe(tuple(data.keys), fit.S, boot, ft.ids, data.n, bool(bad), frozenset(flags), tuple(notes),
-                    widths), ""
+                    widths, tuple(ln_sigma)), ""
 
     def _replicate_cov(self, case_id: str, metric: str, curve: str, drop: float, frac: float
                        ) -> tuple[float | None, float | None]:
@@ -459,7 +463,8 @@ class FitAdvisor:
         prior = self._prior(manifest, test_id, case_ids, keys, package) if need_prior else _Prior()
         kw: dict[str, Any] = {}
         if doe is not None and doe_keys:
-            kw = {"doe_keys": doe.keys, "doe_features": doe.features, "doe_widths": doe.widths}
+            kw = {"doe_keys": doe.keys, "doe_features": doe.features, "doe_widths": doe.widths,
+                  "doe_ln_sigma": doe.ln_sigma}
         comb = I.combine_sensitivity(keys, prior.pkgs, prior.widths, doe_S=doe.S if kw else None, **kw)
         s_keys = comb.keys
         others = tuple(k for k in keys if k not in s_keys)

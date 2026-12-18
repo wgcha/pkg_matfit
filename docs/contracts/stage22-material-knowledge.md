@@ -393,8 +393,8 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - **규칙**(basis `rule`): 카탈로그 `fix: always` → fix(`RULE_FIX_ALWAYS`), `identifiable_by`에 그 파라미터가 있는데 이 시험이 없음 → fix(`NOT_IDENTIFIABLE_BY_TEST`).
 - **DOE + 사전 섞임**(실행 DOE에 없는 `static_e` 후보 키가 있을 때, `identify.combine_sensitivity`): 행을 후보 키 열 하나에 **쌓는다(블록 대각 금지)** — 행이 의존하는 키의 칸을 0으로 두면 없는 방향이 생긴다.
   - 사전 행(PKG 굽힘 강성 ln D)은 그 적층의 **모든** `static_e` 후보 키(실행 DOE 키 포함)에 대한 전 미분 s_j·w_j/σ. DOE 키 열의 w는 DOE 상자 반폭(u 한 단위의 ln θ 폭: 로그 키 = ln 반폭, 선형 키 = 반폭 ÷ 중심).
-  - **이중 계산 금지**: DOE가 그 PKG 케이스의 강성 특징(`<case>:stiffness`)을 갖고 그 적층의 `static_e` 키를 하나라도 움직였으면 그 PKG 사전 행을 더하지 않는다. 사전 행은 DOE가 재지 않은 PKG·시험 조합에만.
-  - 대신 그 PKG 케이스의 DOE 행은 실행에 없는 `static_e` 열 j′를 몫으로 채운다: a_j = s_j·w_j^DOE(DOE의 `static_e` 열), h_k = Σ_j S_kj a_j / Σ_j a_j², S_kj′ = h_k·s_j′·w_j′(굽힘 특징은 `static_e`에 D로만 의존 — 사전 근거와 같은 가정, 추정). 그 밖의 칸(적층에 없는 재료, 굽힘 아닌 시험)은 0.
+  - **이중 계산·행 나눔 금지**: DOE가 그 PKG 케이스의 강성 특징(`<case>:stiffness`)을 가졌으면(DOE가 어느 키를 움직였든) 그 PKG 사전 행을 더하지 않는다 — 같은 관측을 두 행으로 나누면 교차항이 빠져 r_eff가 는다. 사전 행은 DOE가 재지 않은 PKG·시험 조합에만.
+  - 대신 그 PKG 케이스의 DOE 행은 실행에 없는 `static_e` 열 j′를 채운다(DOE가 움직인 칸은 DOE 값): S_kj′ = h_k·s_j′·w_j′, h_k = ∂z_k/∂ln D ÷ σ_k(굽힘 특징은 `static_e`에 D로만 의존 — 사전 근거와 같은 가정, 추정). DOE가 그 적층의 `static_e` 키를 움직였으면 DOE로 보정: a_j = s_j·w_j^DOE(DOE의 `static_e` 열), h_k = Σ_j S_kj a_j / Σ_j a_j². 움직이지 않았으면 강성 행만 h_k = 1/σ_k(= 사전 도함수 s_j′·w_j′/σ_k, σ_k = 그 DOE 특징의 ln 잡음 CoV — DOE 행과 같은 σ 스케일), 다른 행은 0. 그 밖의 칸(적층에 없는 재료, 굽힘 아닌 시험)은 0.
   - 후보의 `static_e` 키가 모두 DOE에 있으면 사전 근거를 쓰지 않는다(DOE 그대로). Mock 굽힘에서 die만 탐색한 실행 + 후보 die·emc → r_eff 1, γ = ∞, emc만 fit(DOE만·사전만과 같은 판정).
 
 ### 7.4 판정 (S가 있는 키)
@@ -445,12 +445,13 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - `advise_plan`은 최근 실행 50개(`MAX_RUNS_SCANNED`)를 훑어 stage_id·test_id·케이스 집합이 같은 가장 최근 실행 하나만 본다. 그 DOE가 모자라면 `INSUFFICIENT_SAMPLES` + notes "최근 실행 {id}: {이유}" 후 prior/rule. budget < 1 → INVALID_INPUT, validate Stage → INVALID_INPUT, 없는 Stage·실행 → NOT_FOUND.
 - 고정값의 이력 중앙값은 `knowledge.history_stats`가 있으면(덕 타이핑, K4가 채움) n ≥ 3일 때 중앙값. 카탈로그 대표값은 `ratio_to` 키면 대상 기준값 × 비율.
 - 화면: 창의 예산은 평가 횟수가 자동값(`suggested_evaluations`)과 같으면 None(자동), 아니면 그 값. 행 글에 "· {피팅|고정|선택} 추천(이유)"를 붙이고 fix 행은 흐린 글자색(`theme.TEXT_FAINT`), 묶음·불안정이 있으면 위 줄을 경고 색으로. 추천기가 없거나 오류면 예전처럼 시험 기본 키만 체크(버튼 문구는 [변수 추천] 그대로, 버튼 수 불변).
-- 시험(§10.3 파일 그대로): `tests/unit/test_identify.py` 27개, `tests/integration/test_fit_advisor.py` 11개(Mock 실행, 합성 사용자 카탈로그 `polymer.local_syn_k3`), `tests/ui/test_stage_pick_advice.py` 6개. 블록 PKG 플래그는 서비스가 붙이므로 통합 시험에서 본다. Stage 화면은 레시피를 adaptive_lhs@3으로 올리므로 UI 시험의 DOE는 예산 24로 돌린다.
+- 시험(§10.3 파일 그대로): `tests/unit/test_identify.py` 28개, `tests/integration/test_fit_advisor.py` 11개(Mock 실행, 합성 사용자 카탈로그 `polymer.local_syn_k3`), `tests/ui/test_stage_pick_advice.py` 6개. 블록 PKG 플래그는 서비스가 붙이므로 통합 시험에서 본다. Stage 화면은 레시피를 adaptive_lhs@3으로 올리므로 UI 시험의 DOE는 예산 24로 돌린다.
 - 검증 지적 수정:
   - M1(주요): 섞임 S가 블록 대각이라(사전 행을 실행에 없는 키로만 만듦) 교차 칸이 0 → 없는 방향이 생겨 die·emc 둘 다 fit(r_eff 2). §7.3 섞임 규칙으로 바꿈: 사전 행은 모든 `static_e` 키(DOE 키 포함)의 전 미분을 갖고 DOE 행 아래에 쌓는다(0으로 채운 블록 금지). 그 케이스·PKG의 강성을 DOE가 이미 쟀으면 그 사전 행은 넣지 않고 DOE 행을 몫으로 확장한다 — 그래서 γ·CR·r_eff·선택이 섞인 경우에도 공선을 잡는다. `identify.block_diag` 삭제, `combine_sensitivity`·`PkgPrior`·`doe_half_widths`·`is_prior_key` 추가. 시험: 도메인(전 미분 행 하나 → emc만 fit·γ = ∞, 확장 행 비율, 관측 안 한 PKG 사전 행, DOE 행 + 쌓은 사전 행 공선 예제 → die~emc γ > 10·블록 대각이면 놓침) + 서비스(병렬 충격 Mock 실행, die만 DOE → emc만 fit·die COLLINEAR·γ = ∞, 사전 특징 없음, DOE만·사전만과 같은 판정).
   - L1: cap을 r_eff가 정했는데도(예산 자동) 넘는 키를 `BUDGET`으로 표시 → 이유 `RANK` 추가(§7.4 표). [변수 추천] 위 한 줄도 cap 값을 "예산 기준"으로 붙이던 것을 ⌊budget/10⌋로(§7.7).
   - L2: 모니터 한 줄이 DOE가 아닌 근거를 모두 "표본 부족(필요 N) — 정해지는 방향 판정 안 함"으로 표시(사전 근거의 묶음을 보이면서) → 실제 이유 + basis별 문구(위 모니터 메모).
   - L3: UI 시험의 버튼 검사가 없는 이름("ident")을 찾아 늘 통과 → 추천기 있는/없는 패널의 버튼 문구 목록이 같고 "변수·추천·판별" 버튼이 없음을 검사.
+- 재검증 지적 수정(낮음): DOE가 PKG 강성을 쟀지만 적층 `static_e` 키는 움직이지 않은 경우(예: `emc.nu`만 DOE) 사전 도함수가 별도 행으로 붙어 같은 관측이 두 행으로 나뉨 → 교차항이 빠져 r_eff +1(`emc.static_e`·`emc.nu` 둘 다 fit). §7.3대로 그 DOE 강성 행의 움직이지 않은 `static_e` 칸에 s·w/σ_k를 넣고 사전 행은 없앰(몫 보정 경로와 한 규칙 h_k). σ_k는 `combine_sensitivity(doe_ln_sigma=…)`로 받는 DOE 특징의 ln 잡음(서비스가 반복 CoV로 넘김, 없으면 PKG σ). 시험: `emc.nu`만 DOE·c1 강성 S = 3·몫 0.33/0.67 → 한 행, r_eff 1, `emc.static_e`만 fit. DOE만·사전만 출력은 그대로.
 
 ## 8. 피팅 이력 (K4)
 
