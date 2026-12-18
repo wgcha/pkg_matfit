@@ -24,7 +24,8 @@ from dataclasses import dataclass, field
 from typing import Iterable, Mapping, Sequence
 
 from ..materials import ParameterSpec
-from ..search_bounds import Limit, auto_rule_text, key_bounds, legacy_log, limit_text, merge_limit, norm_limit
+from ..search_bounds import (Limit, auto_rule_text, key_bounds, legacy_log, limit_conflict, limit_text, merge_limit,
+                             norm_limit)
 from .catalog import HARDENING_PARAMS, Catalog, Family, ParamEntry
 from .matching import CONFIDENCES, Classification, FamilyCandidate, classify, evidence_text
 from .plausibility import AT_LIMIT_FRACTION, position
@@ -246,24 +247,27 @@ def _effective(spec: ParameterSpec | None, user: Limit | None, catalog: Limit | 
     return _Window(lo, hi, (names[0], names[1])) if lo < hi else None
 
 
-def _conflict_note(p: str, spec: ParameterSpec | None, user: Limit | None, catalog: Limit | None) -> str:
-    """유효 한계가 뒤집힌 파라미터의 메모: 원인(사용자 절대 한계와 카탈로그 한계 충돌 · 사용자 한계 자체가 뒤집힘 · 모델
-    범위와 겹치지 않음)과 쪽별 병합 유효 한계."""
-    u, c = norm_limit(user), norm_limit(catalog)
+def _conflict_note(p: str, spec: ParameterSpec | None, user: Limit | None, catalog: Limit | None,
+                   src: str = "") -> str:
+    """유효 한계가 뒤집힌 파라미터의 메모: 쪽별 병합 유효 한계와 원인. 사용자 한쪽 한계가 카탈로그 반대쪽 한계를 넘어
+    뒤집힌 경우의 원인은 표·저장·컴파일 오류와 같은 문구(`search_bounds.limit_conflict`, `src` = 카탈로그 한계 출처 id).
+    그 밖(사용자 한계 자체가 뒤집힘 · 모델 범위와 겹치지 않음)은 이 메모의 문구."""
+    u = norm_limit(user)
     lim, origin = merge_limit(user, catalog)
     m_lo = float(spec.lower) if spec is not None else -math.inf
     m_hi = float(spec.upper) if spec is not None else math.inf
     lo = m_lo if lim[0] is None else max(lim[0], m_lo)
     hi = m_hi if lim[1] is None else min(lim[1], m_hi)
+    tail = f"유효 한계(쪽마다 사용자 한계 우선) [{lo:g} ~ {hi:g}]가 뒤집혔습니다 — 값·탐색 범위를 제안하지 않고 지금 값을 둡니다"
+    conflict = limit_conflict(lim, origin, src)
+    if conflict:
+        return f"{p}: {tail}. {conflict}"
     if u[0] is not None and u[1] is not None and not u[0] < u[1]:
         why = f"사용자 절대 한계 [{limit_text(u)}]가 뒤집혀"
-    elif "user" in origin and "catalog" in origin:
-        why = f"사용자 절대 한계 [{limit_text(u)}]와 카탈로그 한계 [{limit_text(c)}]가 충돌해"
     else:
         what = LIMIT_SIDE_KO["user" if "user" in origin else "catalog"]
         why = f"{what} [{limit_text(lim)}]가 모델 한계 [{m_lo:g} ~ {m_hi:g}]와 겹치지 않아"
-    return (f"{p}: {why} 유효 한계(쪽마다 사용자 한계 우선) [{lo:g} ~ {hi:g}]가 뒤집혔습니다 — 값·탐색 범위를 "
-            "제안하지 않고 지금 값을 둡니다. PKG 표에서 절대 한계를 고치세요")
+    return f"{p}: {why} {tail}. PKG 표에서 절대 한계를 고치세요"
 
 
 def near_edge(x: float, lo: float, hi: float, spec: ParameterSpec | None) -> bool:
@@ -318,13 +322,13 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
         ref = values[e.ratio_to].value if e.ratio_to in values else have.get(e.ratio_to)
         return None if ref is None or not math.isfinite(float(ref)) or float(ref) <= 0 else float(ref)
 
-    def fit(p: str, pv: ProposedValue, cat: Limit | None) -> None:
+    def fit(p: str, pv: ProposedValue, cat: Limit | None, e: ParamEntry) -> None:
         """제안 값을 유효 한계 안으로(맞췄으면 메모). 유효 한계가 뒤집히면 제안하지 않는다(지금 값 유지, 메모)."""
         cat_limits[p] = cat
         win = _effective(specs.get(p), limits.get(p), cat)
         if win is None:
             held.append(p)
-            notes.append(_conflict_note(p, specs.get(p), limits.get(p), cat))
+            notes.append(_conflict_note(p, specs.get(p), limits.get(p), cat, ", ".join(e.limit_src or e.src)))
             return
         x = min(max(pv.value, win.lo), win.hi)
         if x != pv.value:
@@ -345,13 +349,13 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
             pv = ProposedValue(p, float(h.median), "history", int(h.n))
         else:
             pv = ProposedValue(p, float(e.typical), e.layer)
-        fit(p, pv, e.limit)
+        fit(p, pv, e.limit, e)
     for p, e in pending_ratio:
         ref = ref_of(e)
         if ref is None:
             notes.append(f"{p}: 기준 {e.ratio_to} 값이 없어 비 항목을 제안하지 않습니다")
             continue
-        fit(p, ProposedValue(p, float(e.typical) * ref, e.layer), (e.limit[0] * ref, e.limit[1] * ref))
+        fit(p, ProposedValue(p, float(e.typical) * ref, e.layer), (e.limit[0] * ref, e.limit[1] * ref), e)
     for p in [q for q in specs if q in values]:
         spec = specs.get(p)
         if spec is None or spec.role == "fixed":

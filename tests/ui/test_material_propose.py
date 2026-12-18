@@ -175,7 +175,7 @@ def test_held_param_shows_limit_conflict_row_and_note(qapp):
     dlg.select("l1_emc")
     rows = dlg.detail_texts()
     assert "E [MPa] | 20000 | (제안 안 함) | 한계 충돌 | 10000 ~ 3000 (사용자 지정) | -" in rows
-    assert "카탈로그 한계 [5000 ~ 60000]가 충돌해" in dlg.notes.text() and "지금 값을 둡니다" in dlg.notes.text()
+    assert "사용자 상한 3000이 카탈로그 하한 5000(" in dlg.notes.text() and "지금 값을 둡니다" in dlg.notes.text()
     assert "한계 충돌 1" in dlg.cell_text("l1_emc", C_COUNT)
     assert not any(r.startswith("E [MPa]") and "카탈로그)" in r for r in rows)
 
@@ -396,7 +396,8 @@ def test_user_upper_below_catalog_lower_holds_e_and_keeps_table_value(make_windo
     assert p.confidence == "assigned" and p.held == ("static_e",)
     assert all(v.param != "static_e" for v in p.values) and all(b.param != "static_e" for b in p.bounds)
     assert any(r.startswith("E [MPa] | 2500 | (제안 안 함) | 한계 충돌") for r in seen["rows"]), seen["rows"]
-    assert f"[{lo:g} ~ 3000]가 뒤집혔습니다" in seen["notes"] and "PKG 표에서 절대 한계를 고치세요" in seen["notes"]
+    assert f"[{lo:g} ~ 3000]가 뒤집혔습니다" in seen["notes"] and f"사용자 상한 3000이 카탈로그 하한 {lo:g}(" in seen["notes"]
+    assert "반대쪽 한계도 직접 넣거나, 로컬 카탈로그 한계를 근거와 함께 바꾸세요" in seen["notes"]   # 표 오류와 같은 K1 문구
     assert (mt.values()[0].get("emc.static_e"), dict(mt.manual_bounds()[0]).get("emc.static_e")) == before
     assert "emc.static_e" not in mt.pending_origins()
 

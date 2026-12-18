@@ -12,7 +12,7 @@ from ap_pkg_matfit.domain.knowledge import proposal as P
 from ap_pkg_matfit.domain.knowledge.catalog import ParamEntry
 from ap_pkg_matfit.domain.knowledge.matching import classify
 from ap_pkg_matfit.domain.knowledge.plausibility import position
-from ap_pkg_matfit.domain.search_bounds import check_bounds, key_bounds
+from ap_pkg_matfit.domain.search_bounds import check_bounds, key_bounds, limit_conflict
 from tests.unit.test_name_matching import CAT, SPECS, _builtin, _p, syn_catalog
 
 TEAM = ({"schema": 1, "units": "ton-mm-s", "sources": {"team_src": {"kind": "internal_test", "note": "합성 팀"}},
@@ -174,11 +174,17 @@ def test_flipped_effective_limit_holds_value_and_range(fam_id):
     상한 밖)을 냈다."""
     lim = {"static_e": (None, 3000.0)}
     p = P.propose_for(inp(values={"static_e": 2500.0}, mode="auto"), fam_id, CAT, SPECS, limits=lim)
-    cat_lo = CAT.family(fam_id).param("static_e").limit[0]
+    e = CAT.family(fam_id).param("static_e")
+    cat_lo = e.limit[0]
     assert p.held == ("static_e",) and "static_e" not in vals(p) and "static_e" not in bounds(p)
     note = next(n for n in p.notes if n.startswith("static_e:"))
-    assert "사용자 절대 한계 [- ~ 3000]와 카탈로그 한계" in note and "충돌" in note
     assert f"[{cat_lo:g} ~ 3000]가 뒤집혔습니다" in note and "지금 값을 둡니다" in note
+    # 원인은 표·저장·컴파일 오류와 같은 K1 문구(search_bounds.limit_conflict, 카탈로그 한계 출처 id 포함)
+    src = ", ".join(e.limit_src or e.src)
+    assert note.endswith(limit_conflict((cat_lo, 3000.0), ("catalog", "user"), src))
+    assert f"사용자 상한 3000이 카탈로그 하한 {cat_lo:g}({src})보다 낮음 → 반대쪽 한계도 직접 넣거나" in note
+    assert check_bounds("", SPECS["static_e"], key_bounds(SPECS["static_e"], 2500.0, None, lim["static_e"], e.limit),
+                        src) == [f": {limit_conflict((cat_lo, 3000.0), ('catalog', 'user'), src)}"]
     assert vals(p)["rho"][0] > 0                                             # 다른 파라미터는 그대로 제안
     for b in p.bounds:                                                       # 낸 범위는 모두 사용자 한계 안
         lo_u, hi_u = lim.get(b.param, (None, None))
