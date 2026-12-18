@@ -84,6 +84,21 @@ def test_agent_layer_rule_is_checked():
     assert "ap_pkg_matfit.infrastructure" in FORBIDDEN["agent"] and "PySide6" in FORBIDDEN["agent"]
 
 
+def test_knowledge_domain_has_no_io_or_yaml():
+    """단계 22 K1: domain/knowledge는 순수 계산(파일 IO·yaml 없음 — yaml은 infrastructure가 dict로 넘긴다)."""
+    banned = ("yaml", "pathlib", "os", "io", "shutil", "json", "tempfile", "glob")
+    violations = []
+    for py in (PKG / "domain" / "knowledge").rglob("*.py"):
+        for name in _imports(py):
+            if any(name == b or name.startswith(b + ".") for b in banned):
+                violations.append(f"{py.relative_to(PKG)} -> {name}")
+        text = py.read_text(encoding="utf-8")
+        for call in ("open(", "eval(", "exec("):
+            if call in text.replace("_open(", ""):
+                violations.append(f"{py.relative_to(PKG)}: {call}")
+    assert not violations, "\n".join(violations)
+
+
 # 단계 20 A2 §9.15: 헤드리스 계획 조립·NONDEFAULT 규칙과 run_service 사이 import 순환 금지.
 # 모듈 -> 직접·간접(ap_pkg_matfit 안 import를 따라간 닫힘)으로 닿으면 안 되는 모듈
 NO_REACH = {

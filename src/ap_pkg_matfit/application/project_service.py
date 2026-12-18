@@ -25,6 +25,7 @@ from ap_pkg_matfit.domain.material_cards import (
     MaterialCardLink, check_card_id, check_material_key, effective_material_modes, link_of,
 )
 from ap_pkg_matfit.domain.materials import ParameterSet, ParameterSpec
+from ap_pkg_matfit.domain.knowledge.catalog import BoundOrigin, MaterialFamily
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
@@ -204,6 +205,16 @@ class ProjectManifest:
         default=(), metadata={OMIT_DEFAULT: True})
     # PKG 재료에 적용한 재료카드(단계 18, 재료 키 정렬). 비면 JSON·해시에서 빠진다(예전 프로젝트 바이트 불변).
     material_cards: tuple[MaterialCardLink, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 재료 분류(단계 22 K1, 재료 키 정렬): 재료 키 → 재료 계열(family). 비면 JSON·해시에서 빠진다.
+    material_families: tuple[MaterialFamily, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 탐색 범위 출처 표시(단계 22 K1, 키 정렬): 카탈로그·이력 기반 제안을 적용한 키. 비면 JSON·해시에서 빠진다.
+    bound_origins: tuple[BoundOrigin, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+
+    def family_of(self, material: str) -> str | None:
+        return next((f.family_id for f in self.material_families if f.material == material), None)
+
+    def origins(self) -> dict[str, str]:
+        return {o.key: o.origin for o in self.bound_origins}
 
     def card_link(self, material: str) -> MaterialCardLink | None:
         return link_of(self.material_cards, material)
@@ -216,15 +227,16 @@ class ProjectManifest:
         """사용자 절대 한계 {키: (하한|None, 상한|None)}."""
         return {k: (lo, hi) for k, lo, hi in self.search_limits}
 
-    def key_bounds(self, key: str, spec: "ParameterSpec") -> KeyBounds:
+    def key_bounds(self, key: str, spec: "ParameterSpec", default_limit: Limit | None = None) -> KeyBounds:
         """한 계수의 실제 탐색 범위: 사용자 지정 > 초기값(기준값) 기준 자동 > 모델 범위(절대 한계가 있으면 유효 한계).
-        초기값 = 기준값, 없으면 모델이 대신 쓰는 값(`initial_from`, 예: 동적 E ← 정적 E), 그것도 없으면 모델 기본값."""
+        초기값 = 기준값, 없으면 모델이 대신 쓰는 값(`initial_from`, 예: 동적 E ← 정적 E), 그것도 없으면 모델 기본값.
+        `default_limit`(단계 22 K1): 사용자 한계가 없는 쪽의 절대 한계 기본값(재료 분류의 카탈로그 물리 한계)."""
         base = self.baseline.as_dict()
         x0 = base.get(key)
         if x0 is None and spec.initial_from:
             x0 = base.get(f"{key.partition('.')[0]}.{spec.initial_from}")
         return key_bounds(spec, spec.default if x0 is None else x0, self.manual_bounds().get(key),
-                          self.limits().get(key))
+                          self.limits().get(key), default_limit)
 
     def case(self, case_id: str) -> CaseSpec | None:
         return next((c for c in self.cases if c.case_id == case_id), None)
@@ -1078,6 +1090,7 @@ class ProjectService:
             except MatfitError:
                 continue
         base = m.baseline.as_dict()
+        dflt = self.default_limits(m)
         out = []
         stage_ko = {"static": "정적 1단계", "dynamic": "Lock 다음 동적 단계"}
         raw_names = {lk.material: self._card_name(lk) for lk in m.material_cards if lk.kind == "raw"}
@@ -1097,7 +1110,7 @@ class ProjectService:
                     why = ""
                 if not why:
                     why = law_key_conflict(name, mat, base, modes.get(mat, "auto"))
-                kb = m.key_bounds(k, spec)  # type: ignore[arg-type]
+                kb = m.key_bounds(k, spec, dflt.get(k))  # type: ignore[arg-type]
                 out.append(FitKeyOption(k, spec.unit, kb.lower, kb.upper,  # type: ignore[attr-defined]
                                         spec.description, k in base, sr, why, kb.source))  # type: ignore[attr-defined]
         return tuple(out)
@@ -1132,8 +1145,11 @@ class ProjectService:
                 specs.setdefault(spec.name, spec)
         return specs
 
-    def set_search_bounds(self, bounds: Sequence[tuple[str, float, float]]) -> ProjectManifest:
-        """사용자 지정 탐색 범위 전체를 바꾼다(빠진 키 = 초기값 기준 자동). 예전 프로젝트의 템플릿 고정 범위는 버린다."""
+    def set_search_bounds(self, bounds: Sequence[tuple[str, float, float]],
+                          origins: Mapping[str, str] | None = None) -> ProjectManifest:
+        """사용자 지정 탐색 범위 전체를 바꾼다(빠진 키 = 초기값 기준 자동). 예전 프로젝트의 템플릿 고정 범위는 버린다.
+        `origins`(단계 22 K1, 키 → catalog|history): 준 키의 출처 표시. None이면 값이 그대로인 키의 기존 출처만 남기고
+        값이 바뀐 키의 출처는 지운다(사람이 고치면 사용자 지정)."""
         seen: set[str] = set()
         out: list[tuple[str, float, float]] = []
         for k, lo, hi in bounds:
@@ -1143,7 +1159,56 @@ class ProjectService:
                 raise _invalid(f"탐색 범위는 유한하고 하한 < 상한이어야 한다: {k} [{lo}, {hi}]", f"search_bounds.{k}")
             seen.add(k)
             out.append((str(k), float(lo), float(hi)))
-        return self._mutate(lambda m: replace(m, search_bounds=tuple(sorted(out)), bounds_auto=True))
+        for k, o in (origins or {}).items():
+            if o not in ("catalog", "history"):
+                raise _invalid(f"탐색 범위 출처는 catalog|history: {k} {o!r}", f"bound_origins.{k}")
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            old = m.manual_bounds()
+            keep = {k: o for k, o in m.origins().items() if k in seen
+                    and old.get(k) == next((lo, hi) for kk, lo, hi in out if kk == k)}
+            if origins is not None:
+                keep.update({k: o for k, o in origins.items() if k in seen})
+            return replace(m, search_bounds=tuple(sorted(out)), bounds_auto=True,
+                           bound_origins=tuple(BoundOrigin(k, o) for k, o in sorted(keep.items())))
+        return self._mutate(fn)
+
+    def attach_family_ids(self, fn: object) -> None:
+        """병합 카탈로그의 family ID 집합을 돌려주는 함수(단계 22 K1, bootstrap이 KnowledgeService로 연결)."""
+        self._family_ids = fn
+
+    def attach_default_limits(self, fn: object) -> None:
+        """manifest → {키: (하한, 상한)} 카탈로그 한계 기본값(단계 22 K1). 피팅 키 범위 표시가 컴파일과 같게 쓴다."""
+        self._default_limits = fn
+
+    def default_limits(self, m: ProjectManifest | None = None) -> dict[str, tuple[float, float]]:
+        fn = getattr(self, "_default_limits", None)
+        if fn is None:
+            return {}
+        mm = m or self.load()
+        if not mm.material_families:
+            return {}
+        try:
+            return dict(fn(mm))  # type: ignore[operator]
+        except MatfitError:
+            return {}
+
+    def set_material_families(self, pairs: Mapping[str, tuple[str, str]]) -> ProjectManifest:
+        """재료 분류 전체 교체(재료 키 → (family_id, by)). by ∈ user|agent. 빈 매핑 → 필드가 비어 바이트가 원래대로.
+        family ID는 지금 병합 카탈로그에 있어야 한다(연결된 카탈로그가 없으면 형식만 본다)."""
+        fn_ids = getattr(self, "_family_ids", None)
+        known = set(fn_ids()) if callable(fn_ids) else None
+        out: list[MaterialFamily] = []
+        for mat, val in sorted(pairs.items()):
+            fid, by = (val, "user") if isinstance(val, str) else (val[0], val[1] if len(val) > 1 else "user")
+            if not re.match(r"^[a-z0-9_]+$", str(mat)):
+                raise _invalid(f"재료 키 형식 오류: {mat!r}", f"material_families.{mat}")
+            if not re.match(r"^[a-z_]+\.[a-z0-9_]+$", str(fid)) or (known is not None and fid not in known):
+                raise _invalid(f"카탈로그에 없는 재료 분류: {mat} → {fid!r}", f"material_families.{mat}")
+            if by not in ("user", "agent"):
+                raise _invalid(f"분류 주체는 user|agent: {by!r}", f"material_families.{mat}")
+            out.append(MaterialFamily(str(mat), str(fid), str(by)))
+        return self._mutate(lambda m: replace(m, material_families=tuple(out)))
 
     def set_search_limits(self, limits: Sequence[tuple[str, float | None, float | None]]) -> ProjectManifest:
         """사용자 절대 한계 전체를 바꾼다(빠진 키 = 모델 한계만). 한쪽만 줄 수 있다(None). 모델 한계와의 관계·초기값은

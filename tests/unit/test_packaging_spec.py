@@ -103,3 +103,12 @@ def test_spec_datas_cover_schemas_and_profiles():
         t = _text(spec)
         assert '(str(SRC / "ap_pkg_matfit" / "resources"), "ap_pkg_matfit/resources")' in t
         assert "datas=datas" in t
+
+
+def test_knowledge_catalog_resources_packaged():
+    """단계 22 K1: 기본 카탈로그(resources/knowledge/*.yaml)가 패키지 데이터·PyInstaller datas에 들어간다."""
+    res = ROOT / "src" / "ap_pkg_matfit" / "resources" / "knowledge"
+    assert (res / "catalog.yaml").is_file() and (res / "sources.yaml").is_file()
+    assert 'ap_pkg_matfit = ["resources/**/*"]' in _text(ROOT / "pyproject.toml")
+    for spec in (ONEFILE, ONEDIR):
+        assert '(str(SRC / "ap_pkg_matfit" / "resources"), "ap_pkg_matfit/resources")' in _text(spec)

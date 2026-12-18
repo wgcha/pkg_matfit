@@ -29,6 +29,8 @@ from ap_pkg_matfit.domain.tests import OutputRequest, TestSetup
 from .events import NewEvent, RunEvent, RunStatus
 
 if TYPE_CHECKING:
+    from ap_pkg_matfit.domain.knowledge.catalog import AliasEntry
+
     from .approval_service import ApprovedMaterialSet
     from .publish_service import ReportData
     from .virtual_test_service import DesignStudyResult
@@ -856,4 +858,44 @@ class TreeCopier(Protocol):
 
     def file_sha(self, path: str) -> str:
         """파일 sha256(복사와 같은 긴 경로·잠김 재시도로 읽는다). 읽지 못하면 OSError 또는 MatfitError."""
+        ...
+
+
+# ---------------------------------------------------------------- 재료 지식(단계 22 K1)
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeLayer:
+    """카탈로그 층 하나(읽은 그대로의 dict). `layer` ∈ builtin | team | user, `label` = 화면 표시 이름(팀은 폴더 순번),
+    `catalog` = catalog(.local).yaml 내용(builtin은 sources.yaml을 `sources`로 합친 것, 파일 없음 = None),
+    `aliases` = aliases.local.yaml 내용(없음 = None), `read_issues` = 읽기 오류(크기 초과·yaml 오류 등, 층 거부 사유),
+    `stamp` = 파일 mtime·크기(캐시 키)."""
+    layer: str
+    label: str
+    catalog: Mapping | None = None
+    aliases: Mapping | None = None
+    read_issues: tuple[str, ...] = ()
+    stamp: str = ""
+
+
+class KnowledgeSource(Protocol):
+    """카탈로그 층 읽기·사용자 별칭 쓰기. 구현: infrastructure.files.knowledge_files.FileKnowledgeSource."""
+
+    def layers(self) -> tuple[KnowledgeLayer, ...]:
+        """builtin → team(나열 순) → user 순서."""
+        ...
+
+    def stamp(self) -> str:
+        """모든 층 파일의 mtime·크기를 이은 문자열(바뀌었으면 다시 읽는다)."""
+        ...
+
+    def write_aliases(self, entries: tuple["AliasEntry", ...]) -> None:
+        """사용자 층 별칭 파일 전체 교체(원자적)."""
+        ...
+
+    def user_catalog_path(self) -> str:
+        """사용자 카탈로그 파일 경로(안내 문구용)."""
+        ...
+
+    def read_file(self, path: str, layer: str = "user") -> KnowledgeLayer:
+        """로컬 카탈로그 파일 하나를 그 층 자리로 읽는다(`matfit knowledge validate --file`)."""
         ...
