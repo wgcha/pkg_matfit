@@ -337,8 +337,17 @@ def test_remember_default_only_high_exact_top_family():
 @pytest.mark.parametrize("name, family, conf, needle", [
     ("SiC_die", "semiconductor.si_die", "medium", "재료 토큰이 '실리콘 다이' 계열과 다름: 이름에 이 계열로 보지 않는 재료 이름(si_c)"),
     ("si3n4_die", "semiconductor.si_die", "medium", "재료 이름(si_3_n_4)"),
-    ("muf", "polymer.emc", "medium", "경계 이름: 맞은 별칭(muf)이 '언더필' 계열에서 뺀 이름"),
-    ("die_att", "", "low", "이름 겹침: 이름이 별칭 die에도, 더 긴 별칭 die_attach의 앞부분에도 맞아"),
+    ("muf", "polymer.emc", "medium", ("경계 이름: '언더필' 계열이 뺀 이름(not_aliases) muf(기본 카탈로그) 안에서 "
+                                      "'몰드 수지(EMC)' 계열 별칭 muf(기본 카탈로그)가 맞았습니다")),
+    ("die_att", "", "low", ("이름 겹침: 이름이 별칭 die에도, 더 긴 별칭 die_attach의 앞부분에도 맞아 '다이 접착재"
+                            "(DAF·페이스트)'·'실리콘 다이' 두 계열이 모두 후보입니다")),
+    # K2 최종 검증 잔여: 수식 토큰 — 실리콘 다이로 보지 않은 이유(low도), 다이 접착으로 읽음(상한 medium)
+    ("silicon_gel", "", "low", ("수식 토큰: 이름에서 별칭 silicon 옆에 수식 토큰 gel이(가) 붙어 '실리콘 다이' 계열로 보지 "
+                                "않습니다(수식 토큰 규칙: 기본 카탈로그) — 맞는 계열이 카탈로그에 없으면")),
+    ("chip_cap", "", "low", "수식 토큰: 이름에서 별칭 chip 옆에 수식 토큰 cap이(가) 붙어 '실리콘 다이' 계열로 보지 않습니다"),
+    ("die_epoxy", "polymer.die_attach", "medium", ("수식 토큰: 이름에서 별칭 die 옆에 수식 토큰 epoxy이(가) 붙어 '실리콘 "
+                                                   "다이' 계열로 보지 않습니다 — '다이 접착재(DAF·페이스트)' 계열로 "
+                                                   "읽었습니다")),
 ])
 def test_name_caution_notes_and_remember_off(name, family, conf, needle):
     """K2 최종 검증: 이름 확인 필요(재료 토큰 다름·경계 이름·이름 겹침)는 확신도 상한 medium, 메모 맨 앞, 기억 기본 끔."""
@@ -351,6 +360,47 @@ def test_name_caution_notes_and_remember_off(name, family, conf, needle):
     if family:
         q = P.propose(inp(name, names=(name,), roles=None, mode="auto", current_family=family), cat, SPECS)
         assert q.confidence == "assigned" and not any("재료 토큰" in n or "경계" in n for n in q.notes)
+
+
+def test_low_row_picked_as_dropped_family_keeps_modifier_note():
+    """silicon_gel(low)에서 사람이 실리콘 다이를 직접 골라도 수식 토큰 메모가 남는다(확인 요청)."""
+    cat = _builtin()
+    i = inp("silicon_gel", names=("silicon_gel",), roles=None, mode="auto")
+    cls = classify(i.names, i.value_map(), i.roles, cat)
+    p = P.propose_for(i, "semiconductor.si_die", cat, SPECS, classification=cls, chosen=True)
+    assert p.applicable and not p.remember_default
+    assert p.notes[0].startswith("수식 토큰: 이름에서 별칭 silicon 옆에 수식 토큰 gel이(가) 붙어 '실리콘 다이' 계열로 보지 "
+                                 "않습니다(수식 토큰 규칙: 기본 카탈로그) — 확신도는 보통 이하"), p.notes
+
+
+def test_overlap_note_names_partner_outside_top_three():
+    """이름 겹침 상대 계열이 후보 3위 밖이어도 메모에 이름이 나온다(예전: 상대 이름 없이 "두 계열이 모두 후보")."""
+    cat = _builtin()
+    cls = classify(["die_att", "emc", "pcb", "solder"], {}, None, cat)
+    assert "polymer.die_attach" not in {c.family_id for c in cls.candidates}
+    assert "semiconductor.si_die" not in {c.family_id for c in cls.candidates}
+    notes = P.name_notes(cls, "polymer.die_attach", cat)
+    assert notes[0].startswith("이름 겹침: 이름이 별칭 die에도, 더 긴 별칭 die_attach의 앞부분에도 맞아 '다이 접착재"
+                               "(DAF·페이스트)'·'실리콘 다이' 두 계열이 모두 후보입니다"), notes
+
+
+def test_boundary_note_names_layers_of_team_alias_and_builtin_not_alias():
+    """팀 로컬 family 별칭이 기본 카탈로그 not_aliases 구간 안이면 경계 이름(상한 medium, 계약 문구대로) — 메모에 별칭과
+    not_alias의 출처 층을 밝힌다."""
+    from ap_pkg_matfit.domain.knowledge import catalog as C
+    from tests.unit.test_knowledge_catalog import builtin_dict
+    from tests.unit.test_name_matching import TESTS
+    team = {"schema": 1, "units": "ton-mm-s", "families": {"polymer.team_silicone": {
+        "label_ko": "팀 실리콘 고무", "aliases": ["silicone", "silicone_gel"]}}}
+    pl_b, _ = C.parse_layer(builtin_dict(), "builtin", SPECS, TESTS)
+    pl_t, issues = C.parse_layer(team, "team", SPECS, TESTS)
+    assert pl_t is not None, issues
+    cat, issues = C.merge([pl_b, pl_t], SPECS)
+    assert not issues, issues
+    p = P.propose(inp("silicone", names=("silicone",), roles=None, mode="auto"), cat, SPECS)
+    assert (p.family_id, p.confidence) == ("polymer.team_silicone", "medium")
+    assert p.notes[0].startswith("경계 이름: '실리콘 다이' 계열이 뺀 이름(not_aliases) silicone(기본 카탈로그) 안에서 "
+                                 "'팀 실리콘 고무' 계열 별칭 silicone(팀 카탈로그)가 맞았습니다"), p.notes
 
 
 def test_die_with_short_fragment_is_si_die_high_and_remembered_by_default():

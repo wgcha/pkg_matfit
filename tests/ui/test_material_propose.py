@@ -527,3 +527,53 @@ def test_material_token_note_in_window(make_window, project, pump, tmp_path):
     assert seen["conf"] == "보통" and seen["remember"] is False
     assert seen["ev"].startswith("별칭 die · 재료 토큰 다름")
     assert str(seen["notes"]).startswith("재료 토큰이 '실리콘 다이' 계열과 다름: 이름에 이 계열로 보지 않는 재료 이름(si_c)")
+
+
+# ---------------------------------------------------------------- K2 최종 검증 잔여: 층 표 편집 → 표 제안 다시 만듦
+
+def test_layer_name_thickness_and_order_edits_refresh_table_suggestion(make_window, project, pump, monkeypatch):
+    """층 표의 이름(1열)·두께(2열)·순서를 고치면 표의 "제안"을 다시 만든다(예전: 재료 키(3열)만 — 층 이름을 die_attach로
+    바꿔도 표는 미분류, 창은 다이 접착 제안). 다시 만든 제안은 창과 같다."""
+    from ap_pkg_matfit.application.material_advisor import MaterialAdvisor
+    from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
+    app = project.app()
+    app.project_service.update_package(PackageSpec("pkg_n", 14.0, 2.0, (
+        Layer("base", 0.3, "sub"), Layer("mid", 0.02, "mat_a"), Layer("top", 0.4, "emc"))))
+    calls: list[tuple[float, ...]] = []
+    orig = MaterialAdvisor.suggestions
+
+    def spy(self, package_id, **kw):
+        pkg = kw.get("package")
+        calls.append(tuple(la.thickness_mm for la in pkg.layers) if pkg is not None else ())
+        return orig(self, package_id, **kw)
+    monkeypatch.setattr(MaterialAdvisor, "suggestions", spy)
+    win = make_window(app)
+    page = win.pages["model"]
+    mt, pe = page.material_table, page.package_editor
+    page.reload_project()
+    page.select_package("pkg_n")
+    assert pump(lambda: mt.materials() == ["sub", "mat_a", "emc"])
+    assert mt.family_text("mat_a") == "미분류"
+    # 층 이름(1열): mid → Die_Attach → 표 제안 = 다이 접착(창과 같음)
+    pe.table.item(1, 1).setText("Die_Attach")
+    assert pump(lambda: mt.family_text("mat_a") == "제안: 다이 접착재(DAF·페이스트) — 확인 필요", 3.0)
+    seen: dict[str, tuple[str, str]] = {}
+
+    def run(dlg: MaterialProposeDialog) -> None:
+        seen.update({p.material: (p.family_id, p.confidence) for p in dlg.proposals()})
+        dlg.reject()
+    page.run_propose = run
+    mt.propose_btn.click()
+    assert seen["mat_a"] == ("polymer.die_attach", "high")
+    # 두께(2열): 다시 만든 제안 입력에 새 두께가 들어간다
+    n = len(calls)
+    pe.table.item(1, 2).setText("0.05")
+    assert pump(lambda: len(calls) > n and calls[-1][1] == 0.05, 3.0)
+    # 이름을 되돌리면 제안이 사라진다(근거 없음)
+    pe.table.item(1, 1).setText("mid")
+    assert pump(lambda: mt.family_text("mat_a") == "미분류", 3.0)
+    # 순서(▲·▼): 층을 옮겨도 다시 만든다
+    n = len(calls)
+    assert pe.move_layer(1, +1)
+    assert pump(lambda: len(calls) > n, 3.0)
+    assert mt.family_text("emc") == "제안: 몰드 수지(EMC) — 확인 필요"

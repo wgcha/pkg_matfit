@@ -28,7 +28,7 @@ from typing import Iterable, Mapping, Sequence
 from ..materials import ParameterSpec
 from ..search_bounds import (Limit, auto_rule_text, key_bounds, legacy_log, limit_conflict, limit_text, merge_limit,
                              norm_limit)
-from .catalog import HARDENING_PARAMS, Catalog, Family, ParamEntry
+from .catalog import HARDENING_PARAMS, LAYER_KO, Catalog, Family, ParamEntry
 from .matching import CONFIDENCES, Classification, FamilyCandidate, classify, evidence_text
 from .plausibility import AT_LIMIT_FRACTION, position
 
@@ -403,34 +403,57 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
 # ---------------------------------------------------------------- 이름 확인 필요 메모
 
 def name_notes(classification: Classification | None, family_id: str, catalog: Catalog) -> tuple[str, ...]:
-    """이름 근거의 확인 필요 표시(§6.3) → 메모. 적용할 family의 후보, family가 없으면(low) 1위 후보의 이름 겹침만.
-    별칭·not_alias는 카탈로그 문자열이라 그대로 보인다(재료 이름 자체는 신뢰하지 않는 입력이라 메모에 넣지 않음)."""
+    """이름 근거의 확인 필요 표시(§6.3) → 메모. 적용할 family의 후보, family가 없으면(low) 1위 후보의 이름 겹침만. 수식
+    토큰 규칙으로 버린 일치(`Classification.modified`)가 있으면 그 이유도(low 포함 — 왜 그 계열이 아닌지).
+    별칭·not_alias·수식 토큰은 카탈로그 문자열이라 그대로 보인다(재료 이름 자체는 신뢰하지 않는 입력이라 메모에 넣지 않음)."""
     if classification is None:
         return ()
     c = classification.candidate(family_id) if family_id else \
         (classification.candidates[0] if classification.candidates else None)
-    if c is None:
-        return ()
 
     def label(fid: str) -> str:
         f = catalog.family(fid)
         return f.label_ko if f is not None else fid
+
+    def layer(fid: str) -> str:
+        f = catalog.family(fid)
+        return LAYER_KO.get(f.layer, f.layer) if f is not None else ""
     out: list[str] = []
-    for kind in c.cautions():
+    for kind in c.cautions() if c is not None else ():
         if kind == "overlap":
             short, long_ = sorted((c.alias, c.overlap), key=len)
-            others = [label(x.family_id) for x in classification.candidates
-                      if x.family_id != c.family_id and x.overlap]
-            both = f"'{label(c.family_id)}'·'{others[0]}' " if others else ""
+            other = _overlap_partner(classification, c, catalog)
+            both = f"'{label(c.family_id)}'·'{label(other)}' " if other else ""
             head = f"이름 겹침: 이름이 별칭 {short}에도, 더 긴 별칭 {long_}의 앞부분에도 맞아 {both}두 계열이 모두 후보입니다"
             out.append(f"{head} — {NOTE_CHECK}" if family_id else f"{head} — 값·위치 근거가 없어 계열을 직접 고르세요")
         elif kind == "foreign" and family_id:
             out.append(f"재료 토큰이 '{label(c.family_id)}' 계열과 다름: 이름에 이 계열로 보지 않는 재료 이름"
                        f"({c.foreign})이 같이 있습니다 — {NOTE_CHECK}")
         elif kind == "boundary" and family_id:
-            out.append(f"경계 이름: 맞은 별칭({c.alias})이 '{label(c.boundary)}' 계열에서 뺀 이름(not_aliases)이기도 "
-                       f"합니다 — '{label(c.family_id)}' 계열로 두지만 {NOTE_CHECK}")
+            term = f" {c.boundary_term}" if c.boundary_term else ""
+            out.append(f"경계 이름: '{label(c.boundary)}' 계열이 뺀 이름(not_aliases){term}({layer(c.boundary)}) 안에서 "
+                       f"'{label(c.family_id)}' 계열 별칭 {c.alias}({layer(c.family_id)})가 맞았습니다 — "
+                       f"'{label(c.family_id)}' 계열로 두지만 {NOTE_CHECK}")
+    for m in classification.modified[:1]:
+        why = f"'{label(m.family_id)}' 계열로 보지 않습니다"
+        if m.reads_as and family_id == m.reads_as:
+            why += f" — '{label(m.reads_as)}' 계열로 읽었습니다"
+        src = f"(수식 토큰 규칙: {LAYER_KO.get(m.layer, m.layer)})"
+        tail = NOTE_CHECK if family_id else "맞는 계열이 카탈로그에 없으면 분류하지 않고 두세요"
+        out.append(f"수식 토큰: 이름에서 별칭 {m.head} 옆에 수식 토큰 {m.token}이(가) 붙어 {why}{src} — {tail}")
     return tuple(out)
+
+
+def _overlap_partner(classification: Classification, c: FamilyCandidate, catalog: Catalog) -> str:
+    """이름 겹침 상대 family: 모든 family 순위(`ranked`, 후보 3위 밖 포함)에서 c의 겹침 별칭으로 맞은 family, 없으면 그
+    별칭을 가진 family(카탈로그). 못 찾으면 ""."""
+    pool = classification.ranked or classification.candidates
+    hit = next((x.family_id for x in pool if x.family_id != c.family_id and x.overlap and x.alias == c.overlap), "")
+    if not hit:
+        hit = next((x.family_id for x in pool if x.family_id != c.family_id and x.overlap == c.alias), "")
+    if not hit:
+        hit = next((f.family_id for f in catalog.families if f.family_id != c.family_id and c.overlap in f.aliases), "")
+    return hit
 
 
 # ---------------------------------------------------------------- 제안

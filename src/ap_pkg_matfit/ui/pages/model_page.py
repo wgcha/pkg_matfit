@@ -15,7 +15,7 @@ import re
 from dataclasses import replace
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSplitter,
                                QStackedWidget, QTabWidget, QWidget)
 
@@ -216,6 +216,13 @@ class ModelPage(QWidget):
         self.package_editor.layers_changed.connect(self.refresh_materials)
         self.package_editor.layers_changed.connect(lambda: self._pkg_edited())
         self.package_editor.table.itemChanged.connect(lambda _it: self._pkg_edited())
+        # 층 이름·두께·순서·블록 편집도 표의 "제안"을 다시 만든다(이름 = 매칭 입력, 두께·블록 = 적층 위치). 재료 키·모델·
+        # 층 수는 layers_changed → refresh_materials가 이미 다시 만든다. 한 번의 편집 묶음을 0 ms 단발로 모은다
+        self._sugg_timer = QTimer(self)
+        self._sugg_timer.setSingleShot(True)
+        self._sugg_timer.setInterval(0)
+        self._sugg_timer.timeout.connect(self._refresh_suggestions)
+        self.package_editor.edited.connect(self._sugg_timer.start)
         for sp in (self.package_editor.length_spin, self.package_editor.width_spin):
             sp.valueChanged.connect(lambda _v: self._pkg_edited())
         self.package_editor.edited.connect(lambda: self._pkg_edited())

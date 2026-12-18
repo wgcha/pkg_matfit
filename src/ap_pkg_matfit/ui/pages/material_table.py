@@ -429,7 +429,8 @@ class MaterialTable(QWidget):
 
     def _family_cell(self, r: int, mat: str) -> None:
         fid = self.family_of(mat)
-        sug = "" if fid or mat in self._user_fams else self._suggest.get(mat, "")
+        # 미분류(분류를 정했다가 "미분류"로 푼 재료 포함)면 제안을 보인다 — [재료 추천] 창과 같은 결과(K2 최종 검증 잔여)
+        sug = "" if fid else self._suggest.get(mat, "")
         if fid:
             text, tip = self._fam_labels.get(fid, fid), f"{fid} · 두 번 눌러 바꿉니다."
         elif sug:
