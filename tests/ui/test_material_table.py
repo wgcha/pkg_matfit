@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from ap_pkg_matfit.ui.pages.material_table import MaterialTable, applicable, default_props
+from ap_pkg_matfit.ui.pages.material_table import PARAMS, MaterialTable, applicable, default_props
 
 
 def test_table_defaults_edit_and_save(make_window, project):
@@ -203,3 +203,109 @@ def test_manual_range_outside_limit_blocks_save(make_window, project, pump):
     pump(lambda: mt.key_bounds()[key][1].limited)
     assert not mp.save_package()
     assert "절대 한계" in mp.pkg_message.text() and "벗어납니다" in mp.pkg_message.text()
+
+
+# ---------------------------------------------------------------- 단계 22 K1: 재료 분류·물리 타당성·카탈로그 한계
+
+def _model_page(make_window, app):
+    win = make_window(app)
+    mp = win.pages["model"]
+    return mp, mp.material_table
+
+
+def test_family_column_suggestion_status_line_and_save(make_window, project):
+    app = project.app()
+    mp, mt = _model_page(make_window, app)
+    hh = mt.table.horizontalHeader()
+    assert mt.table.horizontalHeaderItem(hh.logicalIndex(1)).text() == "재료 분류"
+    # 정확 별칭 제안: 기울임·호박색, 확정 아님(저장하지 않음)
+    assert mt.family_text("emc") == "제안: 몰드 수지(EMC) — 확인 필요" and mt.family_of("emc") == ""
+    from ap_pkg_matfit.ui.pages.material_table import C_FAM
+    it = mt.table.item(mt.materials().index("emc"), C_FAM)
+    assert it.font().italic()
+    line = mt.knowledge_line.text()
+    assert mt.knowledge_line.isVisibleTo(mt)
+    assert line.startswith("카탈로그 값은 상온 기준입니다 · 카탈로그: 기본")
+    assert line.endswith("분류 안 된 재료 2개: 물리 타당성 검사를 하지 않습니다(Lock은 막지 않음)")
+    mt.set_family("emc", "polymer.emc")
+    assert mt.family_text("emc") == "몰드 수지(EMC)"
+    assert not mt.table.item(mt.materials().index("emc"), C_FAM).font().italic()
+    assert mt.dirty and mp.unsaved and "분류 안 된 재료 1개" in mt.knowledge_line.text()
+    assert mp.save_package(), mp.pkg_message.text()
+    fams = app.project_service.load().material_families
+    assert [(f.material, f.family_id, f.by) for f in fams] == [("emc", "polymer.emc", "user")]
+    mp.reload_project()
+    assert mt.family_text("emc") == "몰드 수지(EMC)" and not mt.dirty
+    mt.set_family("emc", "")                                   # 미분류로 되돌리면 필드가 빠진다
+    assert mt.family_text("emc") == "미분류"
+    assert mp.save_package() and app.project_service.load().material_families == ()
+    raw = (project.root / "project.json").read_text(encoding="utf-8")
+    assert "material_families" not in raw
+
+
+def test_family_combo_editor_lists_groups(make_window, project):
+    from ap_pkg_matfit.ui.pages.material_table import C_FAM
+    app = project.app()
+    _mp, mt = _model_page(make_window, app)
+    deleg = mt.table.itemDelegateForColumn(C_FAM)
+    idx = mt.table.model().index(mt.materials().index("die"), C_FAM)
+    box = deleg.createEditor(mt.table.viewport(), None, idx)
+    texts = [box.itemText(i) for i in range(box.count())]
+    assert texts[0] == "미분류" and "— 반도체 —" in texts and "  실리콘 다이" in texts
+    head = texts.index("— 반도체 —")
+    assert not box.model().item(head).isEnabled()
+    box.setCurrentIndex(texts.index("  실리콘 다이"))
+    deleg.setModelData(box, mt.table.model(), idx)
+    assert mt.family_of("die") == "semiconductor.si_die" and mt.family_text("die") == "실리콘 다이"
+    box.deleteLater()
+
+
+def test_baseline_cell_grade_colors_and_tooltip(make_window, project):
+    app = project.app()
+    _mp, mt = _model_page(make_window, app)
+    mt.set_family("emc", "polymer.emc")
+    assert mt.grade_of("emc", "static_e") == ""                # 2.0e4: 범위 안
+    mt.set_value("emc", "static_e", "50000")                    # 범위 밖·한계 안 = 주의
+    assert mt.grade_of("emc", "static_e") == "caution"
+    tip = mt.table.item(mt.materials().index("emc"), 2 + PARAMS.index("static_e")).toolTip()
+    assert "범위 11000~30000 MPa" in tip and "한계 5500~60000 MPa (기본 카탈로그:" in tip and "상온" in tip
+    mt.set_value("emc", "static_e", "100000")                   # 한계 밖 = 비물리
+    assert mt.grade_of("emc", "static_e") == "unphysical"
+    mt.set_value("emc", "static_e", "20000")
+    assert mt.grade_of("emc", "static_e") == ""
+    assert mt.grade_of("die", "static_e") == ""                 # 미분류 재료는 색 없음
+
+
+def test_catalog_limit_grey_then_user_limit_wins_per_side(make_window, project, pump):
+    from ap_pkg_matfit.ui.pages.material_table import B_LIM_HI, B_LIM_LO
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([])                                    # 자동 범위
+    mp, mt = _model_page(make_window, app)
+    key = "emc.static_e"
+    mt.set_family(key.partition(".")[0], "polymer.emc")
+    pump(lambda: mt.key_bounds()[key][1].limit == (5500.0, 60000.0))
+    b = mt.key_bounds()[key][1]
+    assert b.limit_origin == ("catalog", "catalog")
+    r = mt._bound_keys.index(key)
+    lo_cell, hi_cell = mt.bounds.item(r, B_LIM_LO), mt.bounds.item(r, B_LIM_HI)
+    assert (lo_cell.text(), hi_cell.text()) == ("5500", "60000")
+    assert lo_cell.font().italic() and not lo_cell.font().bold()
+    assert lo_cell.toolTip().startswith("카탈로그 한계(몰드 수지(EMC), 기본 카탈로그)")
+    mt.set_limit(key, "", "100000")                             # 상한만 사용자 한계
+    pump(lambda: mt.key_bounds()[key][1].limit_origin == ("catalog", "user"))
+    assert mt.key_bounds()[key][1].limit == (5500.0, 100000.0)
+    assert mp.save_package(), mp.pkg_message.text()
+    assert ps.load().limits() == {key: (None, 100000.0)}        # 카탈로그 쪽은 저장하지 않는다
+    mt.set_limit(key, "", "")                                   # 지우면 카탈로그로 돌아감
+    pump(lambda: mt.key_bounds()[key][1].limit_origin == ("catalog", "catalog"))
+    assert mp.save_package() and ps.load().limits() == {}
+
+
+def test_range_source_shows_catalog_origin(make_window, project):
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds(ps.load().search_bounds, origins={"emc.static_e": "catalog"})
+    _mp, mt = _model_page(make_window, app)
+    row = next(t for t in mt.bound_row_texts() if t.startswith("emc E"))
+    assert row.endswith("사용자 지정(카탈로그)")

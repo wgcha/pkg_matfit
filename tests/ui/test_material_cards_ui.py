@@ -222,7 +222,9 @@ def test_old_project_table_unchanged(make_window, project):
     app = project.app()
     _win, mp, mt = _model(make_window, app)
     hh = mt.table.horizontalHeader()
-    assert [mt.table.horizontalHeaderItem(hh.logicalIndex(v)).text() for v in range(3)] == ["재료 키", "재료카드", "모델"]
+    # 단계 22 K1: 재료 키 다음에 "재료 분류"(논리 열은 맨 끝 — 물성 열 번호 불변)
+    assert [mt.table.horizontalHeaderItem(hh.logicalIndex(v)).text() for v in range(4)] == [
+        "재료 키", "재료 분류", "재료카드", "모델"]
     assert mt.table.horizontalHeaderItem(2 + PARAMS.index("static_e")).text() == "E [MPa]"     # 물성 열 번호 불변
     assert [mt.card_text(m) for m in mt.materials()] == ["직접 입력", "직접 입력"]
     assert mt.link_changes() == {} and mt.raw_materials() == []

@@ -3,6 +3,8 @@
 
 플로차트는 같은 Wave의 병렬 Stage를 한 열에 세로로 나란히 그린다(`run_data.pipeline_nodes`).
 `awaiting_lock` 상태에서만 대기 Stage마다 [결과 확정 → 다음 Stage] 버튼이 켜진다(`RunService.confirm_lock`).
+확정 줄 = manual Stage ∪ 물리 타당성 판정으로 수동 확정이 된 자동 Lock Stage(`StageRow.guard_lock`, 단계 22 K1:
+"물리 타당성 확인 필요"). 판정이 주의 이상이면 버튼이 `LockConfirmDialog`(이유 필수, 비물리면 확정 불가)를 연다.
 """
 from __future__ import annotations
 
@@ -10,12 +12,15 @@ import os
 
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
+from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.auto_page import AutoPage
+from ap_pkg_matfit.ui.pages.lock_confirm import LockConfirmDialog
 from ap_pkg_matfit.ui.view_models import describe_error, status_label
 
 CONFIRM_TEXT = "결과 확정 → 다음 Stage"
+GUARD_TEXT = "물리 타당성 확인 필요"
 
 
 class MonitorPage(QWidget):
@@ -29,6 +34,9 @@ class MonitorPage(QWidget):
         self.confirm_buttons: dict[str, QPushButton] = {}
         self._labels: dict[str, QLabel] = {}
         self._confirmed: set[str] = set()
+        self.guard_stages: list[str] = []
+        # 확정 창 열기(시험은 바꿔 끼운다): 창 → 확정이면 이유, 취소면 None
+        self.open_dialog = lambda dlg: dlg.note() if dlg.exec() else None
 
         card, ll = theme.card(spacing=6)
         self.lock_state = QLabel("")
@@ -44,7 +52,8 @@ class MonitorPage(QWidget):
         theme.muted(self.message)
         title = QLabel("수동 Lock 확정")
         title.setObjectName("cardTitle")
-        title.setToolTip("Lock 확정 방식이 manual인 Stage는 결과를 검토·확정해야 다음 Wave로 진행합니다.")
+        title.setToolTip("Lock 확정 방식이 manual인 Stage와 물리 타당성 판정이 주의 이상인 자동 Lock Stage는 결과를 "
+                         "검토·확정해야 다음 Wave로 진행합니다.")
         self.note_edit.setMinimumWidth(360)
         head = QHBoxLayout()
         head.setSpacing(8)
@@ -88,16 +97,29 @@ class MonitorPage(QWidget):
         self.status = None
         self._confirmed = set()
         self._say("")
-        rows = []
-        if run_id:
-            try:
-                rows = [r for r in self._app.run_service.stage_table(run_id)
-                        if r.kind == "fit" and r.lock_confirmation == "manual"]
-            except Exception as e:  # noqa: BLE001 - 표시 보조
-                self._say(describe_error(e))
-        self.manual_stages = [r.stage_id for r in rows]
-        self._rebuild(rows)
+        self._load_rows(force=True)
         self._sync()
+
+    def _lock_rows(self) -> list:
+        if not self.run_id:
+            return []
+        try:
+            return [r for r in self._app.run_service.stage_table(self.run_id)
+                    if r.kind == "fit" and (r.lock_confirmation == "manual" or getattr(r, "guard_lock", False))]
+        except Exception as e:  # noqa: BLE001 - 표시 보조
+            self._say(describe_error(e))
+            return []
+
+    def _load_rows(self, force: bool = False) -> None:
+        """확정 줄(manual ∪ guard)을 다시 읽는다. guard 줄은 Stage가 끝나야 생기므로 대기 이벤트 때도 부른다."""
+        rows = self._lock_rows()
+        ids = [r.stage_id for r in rows]
+        guard = [r.stage_id for r in rows if r.lock_confirmation != "manual"]
+        if not force and ids == self.manual_stages and guard == self.guard_stages:
+            return
+        self.manual_stages = ids
+        self.guard_stages = guard
+        self._rebuild(rows)
 
     def _rebuild(self, rows) -> None:  # noqa: ANN001
         while self._grid.count():
@@ -109,8 +131,13 @@ class MonitorPage(QWidget):
         for i, r in enumerate(rows):
             name = QLabel(f"{r.stage_id}")
             name.setStyleSheet("font-weight:700;")
-            info = QLabel(f"Wave {r.wave} · {r.test_id} · 평가 {r.max_evaluations}회")
+            guard = r.lock_confirmation != "manual"
+            info = QLabel(f"Wave {r.wave} · {r.test_id} · 평가 {r.max_evaluations}회"
+                          + (f" · {GUARD_TEXT}" if guard else ""))
             theme.muted(info)
+            if guard:
+                info.setToolTip("자동 Lock Stage지만 물리 타당성 판정이 주의 이상이라 사람이 이유를 적어 확정해야 "
+                                "다음 Wave로 진행합니다.")
             state = QLabel("대기 전")
             theme.set_badge(state, "neutral")
             btn = QPushButton(CONFIRM_TEXT)
@@ -135,6 +162,8 @@ class MonitorPage(QWidget):
         if ev.run_id != self.run_id:
             return
         code = str(ev.message_code)
+        if code in ("LOCK_AWAITING", "PLAUSIBILITY_CHECKED"):
+            self._load_rows()
         if code in ("LOCK_AWAITING", "LOCK_CONFIRMED", "RUN_QUEUED", "RUN_FINISHED"):
             self._sync()
 
@@ -143,6 +172,8 @@ class MonitorPage(QWidget):
         if s.run_id != self.run_id:
             return
         self.status = str(s.status)
+        if self.status == "awaiting_lock":
+            self._load_rows()
         self._sync()
 
     def awaiting(self) -> list[str]:
@@ -179,9 +210,23 @@ class MonitorPage(QWidget):
     def confirm(self, stage_id: str) -> None:
         if self.run_id is None:
             return
+        note = self.note_edit.text().strip()
         try:
-            s = self._app.run_service.confirm_lock(self.run_id, stage_id, self.reviewer_edit.text().strip(),
-                                                   self.note_edit.text().strip())
+            verdict = self._app.run_service.lock_verdict(self.run_id, stage_id)
+        except Exception:  # noqa: BLE001 - 판정은 confirm_lock이 다시 한다
+            verdict = None
+        if verdict is not None and verdict.worst in GUARD_GRADES:
+            dlg = LockConfirmDialog(stage_id, verdict, self)
+            if note:
+                dlg.note_edit.setPlainText(note)
+            got = self.open_dialog(dlg)
+            dlg.deleteLater()
+            if got is None:
+                self._say("확정을 취소했습니다.")
+                return
+            note = got
+        try:
+            s = self._app.run_service.confirm_lock(self.run_id, stage_id, self.reviewer_edit.text().strip(), note)
             self._app.run_service.ensure_worker()
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e))
@@ -199,4 +244,4 @@ class MonitorPage(QWidget):
         self.auto.panel.on_summary(s)
 
 
-__all__ = ["MonitorPage", "CONFIRM_TEXT"]
+__all__ = ["MonitorPage", "CONFIRM_TEXT", "GUARD_TEXT"]

@@ -5,6 +5,7 @@ monitor=True이면 파이프라인 플로차트, 시험 vs 해석 오버레이, 
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, Q
 from ap_pkg_matfit.application.events import RunEvent
 from ap_pkg_matfit.application.ports import RunSummary
 from ap_pkg_matfit.application.run_service import RunService
+from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES, key_message
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.view_models import describe_error, format_event, format_summary, is_terminal
@@ -106,6 +108,8 @@ class RunPanel(QWidget):
         self._obs_cache: dict[str, dict[str, rd.Observation]] = {}
         self._cands: list[rd.Candidate] = []
         self._live = rd.StageLive()
+        self._grade_sig: tuple | None = None          # 물리 타당성 등급 판정 캐시(같은 값이면 다시 읽지 않음)
+        self._grade_verdict = None
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(400)
@@ -307,12 +311,33 @@ class RunPanel(QWidget):
                           note=rd.alignment_note(focus, aligned.get(focus) if focus else None))
         self.convergence.draw(self._cands if (stage or {}).get("kind") != "validate" else [], bid, self.selected)
         shown = next((c for c in self._cands if c.candidate_id == self.selected), best)
-        self.params.set_rows(rd.param_rows(stage, shown, self._cands, box=live.box, pending=live.pending),
-                             shown.candidate_id if shown else (running[0] if running else None))
+        rows = self._graded(sid, rd.param_rows(stage, shown, self._cands, box=live.box, pending=live.pending))
+        self.params.set_rows(rows, shown.candidate_id if shown else (running[0] if running else None))
         self.params.set_progress(live.used, live.budget if (stage or {}).get("kind") == "fit" else 0, running)
         self.params.title.setText("선택 후보 파라미터" if shown is not None and shown is not best
                                   else "현재 최적 파라미터" if shown is not None
                                   else "해석 중 파라미터" if running else "현재 최적 파라미터")
+
+    def _graded(self, stage_id: str, rows: list) -> list:
+        """물리 타당성 등급(단계 22 K1): 계획 근거로 지금 값의 주의 이상 키에 `grade`·`grade_tip`을 붙인다.
+        판정이 없거나(분류 안 된 실행) 읽지 못하면 그대로."""
+        fn = getattr(self._svc, "value_verdict", None)
+        values = {r.key: float(r.value) for r in rows if not r.evaluating}
+        if fn is None or self.run_id is None or not values:
+            return rows
+        sig = (self.run_id, stage_id, tuple(sorted(values.items())))
+        if self._grade_sig != sig:
+            try:
+                self._grade_verdict = fn(self.run_id, stage_id, values)
+            except Exception:  # noqa: BLE001 - 보조 표시
+                self._grade_verdict = None
+            self._grade_sig = sig
+        v = self._grade_verdict
+        if v is None:
+            return rows
+        kg = v.key_grades()
+        return [replace(r, grade=str(kg[r.key]), grade_tip=key_message(v, r.key))
+                if not r.evaluating and kg.get(r.key) in GUARD_GRADES else r for r in rows]
 
     # ---- 제어 (RunService로만)
     def cancel(self) -> None:

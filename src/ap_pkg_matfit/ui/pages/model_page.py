@@ -430,6 +430,7 @@ class ModelPage(QWidget):
             keep_lim = {k: lim for k, lim in ps.load().limits().items() if k.partition(".")[0] not in shown}
             keep_lim.update(limits)
             ps.set_search_limits([(k, lo, hi) for k, (lo, hi) in sorted(keep_lim.items())])
+            self._save_families(ps)
         except Exception:
             if changes:          # 연결을 쓰다 멈췄다: 표의 저장 상태(연결·기준값)를 프로젝트에서 다시 읽는다(편집은 남김)
                 self.refresh_materials()
@@ -571,6 +572,42 @@ class ModelPage(QWidget):
         say(self.pkg_message, f"PKG 복사: {src.package_id} → {new}(저장됨). 시험 탭 '적용 PKG'에서 켜세요.", "success")
         return new
 
+    def _save_families(self, ps: Any) -> None:
+        """재료 분류(단계 22 K1, `_apply_package` 끝): 이 표 재료는 표 기준으로, 다른 재료(다른 패키지)는 그대로.
+        값이 그대로인 분류는 주체(user|agent)를 지키고, 바뀐 분류는 사람(user)."""
+        if getattr(self._app, "knowledge", None) is None:
+            return
+        mt = self.material_table
+        saved = {f.material: f for f in ps.load().material_families}
+        shown = set(mt.materials())
+        out: dict[str, tuple[str, str]] = {m: (f.family_id, f.by) for m, f in saved.items() if m not in shown}
+        for m, fid in mt.families().items():
+            old = saved.get(m)
+            out[m] = (fid, old.by if old is not None and old.family_id == fid else "user")
+        if out != {m: (f.family_id, f.by) for m, f in saved.items()}:
+            ps.set_material_families(out)
+
+    def _knowledge_context(self, m: Any) -> None:
+        """재료 표에 카탈로그 family 목록·판정·카탈로그 한계·분류·제안을 넘긴다(지식 서비스가 없으면 아무것도 안 함)."""
+        kn = getattr(self._app, "knowledge", None)
+        if kn is None:
+            return
+        try:
+            cat = kn.catalog()
+            order = [g for g, _label in cat.groups]
+            options = [(f.family_id, f.label_ko, cat.group_label(f.group))
+                       for f in sorted(cat.families, key=lambda f: (order.index(f.group) if f.group in order else 99,
+                                                                     f.label_ko))]
+            self.material_table.set_knowledge(
+                options, lambda fams, vals, mats: kn.check_values(fams, vals, materials=mats),
+                kn.default_limits, kn.status_line())
+            assigned = {f.material: f.family_id for f in m.material_families}
+            mats = {la.material for p in m.packages for la in p.layers if la.material}
+            sugg = {mat: kn.alias_suggestion(mat, m) for mat in mats if mat not in assigned}
+            self.material_table.set_families(assigned, {k: v for k, v in sugg.items() if v})
+        except Exception:  # noqa: BLE001 - 카탈로그 오류는 분류 칸만 잃는다(기본 카탈로그 오류는 프로그램 오류)
+            self.material_table.set_knowledge(())
+
     def refresh_materials(self) -> None:
         """재료 물성 표 행: 적층 = 층 표 재료 키·모델, 가져온 모델 = 연결한 재료 키(모델 자동)."""
         if not hasattr(self, "material_table"):
@@ -584,8 +621,9 @@ class ModelPage(QWidget):
             m = self._app.project_service.load()
             base = m.baseline.as_dict()
             self.material_table.set_bounds_context(self._app.project_service.material_specs(), m.manual_bounds(),
-                                                   m.limits())
+                                                   m.limits(), m.origins())
             self.material_table.set_cards(self._saved_cards(m))
+            self._knowledge_context(m)
         except Exception:  # noqa: BLE001
             base = {}
         self.material_table.set_rows(rows, base)

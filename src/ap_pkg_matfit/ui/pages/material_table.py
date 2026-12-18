@@ -13,18 +13,26 @@
   고쳤으면 "수정됨"). 칸을 누르면 `card_clicked`(창이 카드 고르기 창을 연다). [적용]은 표만 바꾸고(PKG 미저장) 저장 때
   `link_changes()`를 창이 프로젝트에 반영한다. 값 카드 = 행 값을 카드 값으로(카드에 없는 칸은 비움), 모델 = 카드 mode.
   원본 카드 = 값 칸 잠금("카드 원본 사용"), `values()`·탐색 범위에서 빠지고 범위 표에 회색 한 줄. 연결이 없으면 예전 그대로.
+- 재료 분류(단계 22 K1 §5.7): 재료 키 다음 칸. 확정 = family 이름, 정확 별칭 제안 = 기울임 호박색 "제안: … — 확인
+  필요", 없음 = 회색 "미분류". 칸을 두 번 누르면 group별 family 콤보(+ 미분류). [PKG 저장] 때 `families()`를 저장한다.
+  기준값 칸 배경: 물리 타당성 주의 호박색, 비물리 빨강(툴팁 범위·한계·출처). 범위 표의 절대 하한·상한: 사용자 한계가
+  없는 쪽에 카탈로그 한계가 있으면 회색 기울임 값(입력하면 사용자 한계, 지우면 카탈로그로 돌아감). 표 아래 상온 줄.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
+from typing import Any, Callable
+
 from PySide6.QtCore import QModelIndex, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QLabel, QPushButton, QSplitter,
-                               QStyleOptionViewItem, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QStandardItemModel
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSplitter,
+                               QStyledItemDelegate, QStyleOptionViewItem, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.domain.hardening import law_from_params
+from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
+from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO, Grade
 from ap_pkg_matfit.domain.materials import ParameterSpec
 from ap_pkg_matfit.domain.search_bounds import (SOURCE_KO, KeyBounds, Limit, auto_rule_text, check_bounds,
                                                 key_bounds)
@@ -55,6 +63,11 @@ EXTRA = ("dynamic_e", *HARDENING)          # 접을 수 있는 열
 MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+EROSION"}
 # 재료카드 열: 논리 위치는 맨 끝(물성 열 번호 2 + k 그대로), 화면에서는 재료 키 다음으로 옮긴다
 C_CARD = 2 + len(COLUMNS)
+C_FAM = C_CARD + 1                         # 재료 분류 열(단계 22 K1): 논리 위치는 맨 끝, 화면에서는 재료 키 다음
+FAM_ROLE = Qt.UserRole + 3                 # 분류 칸: 확정 family ID("" = 미분류)
+GRADE_TIP_ROLE = Qt.UserRole + 4           # 등급 표시 전 원래 툴팁(등급을 지우면 되돌림)
+UNCLASSIFIED_TEXT = "미분류"
+GRADE_BG = {Grade.CAUTION: "#FEF3C7", Grade.AT_LIMIT: "#FEF3C7", Grade.UNPHYSICAL: "#FEE2E2"}
 RAW_MODE = "card"                          # 원본 카드 연결 행의 유효 모드(값 칸 잠금)
 EXACT_TEXT_ROLE = Qt.UserRole + 1          # 카드 연결 행 칸: 보인 글과 정확한 값(표시 자릿수 반올림 없이 저장·비교)
 EXACT_VALUE_ROLE = Qt.UserRole + 2
@@ -79,6 +92,42 @@ _DEFAULTS: tuple[tuple[str, Mapping[str, float]], ...] = (
                    "tens_strain": 0.03}),
 )
 _FALLBACK = {"rho": 2.0e-9, "nu": 0.3, "static_e": 1.0e4, "sigma_y": 100.0, "etan": 100.0, "tens_strain": 0.05}
+
+
+class _FamilyDelegate(QStyledItemDelegate):
+    """재료 분류 칸 편집기: group별 family 콤보(머리 줄은 고를 수 없음) + "미분류"."""
+
+    def __init__(self, owner: "MaterialTable") -> None:
+        super().__init__(owner.table)
+        self.owner = owner
+
+    def createEditor(self, parent: QWidget, option: QStyleOptionViewItem, index: QModelIndex) -> QWidget:  # noqa: N802
+        box = QComboBox(parent)
+        box.addItem(UNCLASSIFIED_TEXT, "")
+        group = None
+        model = box.model()
+        for fid, label, glabel in self.owner.family_options():
+            if glabel != group:
+                group = glabel
+                box.addItem(f"— {glabel} —", None)
+                it = model.item(box.count() - 1) if isinstance(model, QStandardItemModel) else None
+                if it is not None:
+                    it.setEnabled(False)
+            box.addItem(f"  {label}", fid)
+        return box
+
+    def setEditorData(self, editor: QWidget, index: QModelIndex) -> None:  # noqa: N802
+        cur = index.data(FAM_ROLE) or ""
+        i = editor.findData(cur)  # type: ignore[attr-defined]
+        editor.setCurrentIndex(max(i, 0))  # type: ignore[attr-defined]
+        editor.showPopup()  # type: ignore[attr-defined]
+
+    def setModelData(self, editor: QWidget, model, index: QModelIndex) -> None:  # noqa: N802, ANN001
+        fid = editor.currentData()  # type: ignore[attr-defined]
+        if fid is None:
+            return
+        mat = index.sibling(index.row(), 0).data()
+        self.owner.set_family(str(mat), str(fid))
 
 
 class _FullCellDelegate(theme.NumericDelegate):
@@ -142,12 +191,19 @@ class MaterialTable(QWidget):
         self._bounds_timer.setSingleShot(True)
         self._bounds_timer.setInterval(0)
         self._bounds_timer.timeout.connect(self.refresh_bounds)
-        self.table = theme.Table(["재료 키", "모델", *(h for _p, h, _s in COLUMNS), "재료카드"], "패키지 재료가 없습니다.")
+        self.table = theme.Table(["재료 키", "모델", *(h for _p, h, _s in COLUMNS), "재료카드", "재료 분류"],
+                                 "패키지 재료가 없습니다.")
         self.table.verticalHeader().setDefaultSectionSize(30)
         hh = self.table.horizontalHeader()
-        hh.moveSection(hh.visualIndex(C_CARD), 1)     # 화면 순서: 재료 키 | 재료카드 | 모델 | 물성…
+        hh.moveSection(hh.visualIndex(C_CARD), 1)     # 화면 순서: 재료 키 | 재료 분류 | 재료카드 | 모델 | 물성…
+        hh.moveSection(hh.visualIndex(C_FAM), 1)
         self.table.horizontalHeaderItem(C_CARD).setToolTip("칸을 누르면 재료카드를 고르거나 직접 입력으로 돌립니다.")
+        self.table.horizontalHeaderItem(C_FAM).setToolTip(
+            "재료 계열(카탈로그). 칸을 두 번 눌러 고릅니다. 분류하면 기준값·피팅 결과의 물리 타당성을 검사하고 카탈로그 "
+            "물리 한계가 탐색 절대 한계 기본값이 됩니다. [PKG 저장] 때 저장됩니다.")
         self.table.setItemDelegateForColumn(C_CARD, _FullCellDelegate(self.table))
+        self.table.setItemDelegateForColumn(C_FAM, _FamilyDelegate(self))
+        self.table.setColumnHidden(C_FAM, True)        # 카탈로그(set_knowledge)가 있을 때만 보인다
         # theme.Table은 읽기 전용·행 선택이 기본이다: 칸 단위로 고치게 연다(두 번 누르기·F2·바로 입력)
         self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
@@ -200,6 +256,12 @@ class MaterialTable(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         lay.addWidget(self.split, 1)
+        # 상온 가정·카탈로그 층·미분류 줄(단계 22 K1). 카탈로그가 없으면 숨김
+        self.knowledge_line = QLabel("")
+        self.knowledge_line.setWordWrap(True)
+        self.knowledge_line.setVisible(False)
+        theme.muted(self.knowledge_line)
+        lay.addWidget(self.knowledge_line)
         lay.addWidget(self.note)
         self._rows: list[tuple[str, str]] = []
         self._loading = False
@@ -217,6 +279,18 @@ class MaterialTable(QWidget):
         self._input_rows: list[tuple[str, str]] = []
         self._baseline: dict[str, float] = {}
         self._card_widgets: dict[str, tuple[QPushButton, QLabel, QLabel]] = {}
+        # 재료 분류·물리 타당성(단계 22 K1)
+        self._fam_options: list[tuple[str, str, str]] = []     # (family ID, 이름, group 이름) group 순
+        self._fam_labels: dict[str, str] = {}
+        self._checker: Callable[[Mapping[str, str], Mapping[str, float], list[str]], Any] | None = None
+        self._limits_fn: Callable[[Mapping[str, str]], Mapping[str, Any]] | None = None
+        self._status: tuple[str, str] = ("", "")
+        self._saved_fams: dict[str, str] = {}
+        self._suggest: dict[str, str] = {}
+        self._user_fams: dict[str, str] = {}                    # 저장 전 분류 편집("" = 미분류로)
+        self._default_limits: dict[str, Any] = {}               # 키 → CatalogLimit(지금 분류)
+        self._origins: dict[str, str] = {}                      # 키 → catalog | history(범위 출처 표시)
+        self._grade_marked: set[tuple[int, int]] = set()
         self.table.itemChanged.connect(self._edited)
         self.table.cellClicked.connect(lambda r, c: self._card_cell_clicked(r) if c == C_CARD else None)
         self.bounds.itemChanged.connect(self._bound_edited)
@@ -228,10 +302,12 @@ class MaterialTable(QWidget):
     # ---- 채우기
     def set_bounds_context(self, specs: Mapping[str, ParameterSpec],
                            manual: Mapping[str, tuple[float, float]],
-                           limits: Mapping[str, Limit] | None = None) -> None:
-        """재료 모델 파라미터(범위 규칙·한계)와 프로젝트의 사용자 지정 범위·절대 한계. `set_rows` 전에 부른다.
-        아직 저장하지 않은 범위·한계 편집은 저장본 위에 다시 얹는다(다시 읽어도 잃지 않는다)."""
+                           limits: Mapping[str, Limit] | None = None,
+                           origins: Mapping[str, str] | None = None) -> None:
+        """재료 모델 파라미터(범위 규칙·한계)와 프로젝트의 사용자 지정 범위·절대 한계·범위 출처(catalog|history).
+        `set_rows` 전에 부른다. 아직 저장하지 않은 범위·한계 편집은 저장본 위에 다시 얹는다(다시 읽어도 잃지 않는다)."""
         self._specs = dict(specs)
+        self._origins = dict(origins or {})
         self._manual = {k: (float(lo), float(hi)) for k, (lo, hi) in manual.items()}
         for k, b in self._user_bounds.items():
             if b is None:
@@ -251,11 +327,191 @@ class MaterialTable(QWidget):
         return self._dirty
 
     def mark_saved(self) -> None:
-        """[PKG 저장] 뒤: 지금 값이 저장본이다(저장 전 범위 편집·카드 적용 기록을 비운다)."""
+        """[PKG 저장] 뒤: 지금 값이 저장본이다(저장 전 범위 편집·카드 적용·분류 기록을 비운다)."""
         self._user_bounds.clear()
         self._user_limits.clear()
         self._pending_cards.clear()
+        self._saved_fams = self.families()
+        self._user_fams.clear()
         self._dirty = False
+
+    # ---- 재료 분류·물리 타당성(단계 22 K1)
+    def set_knowledge(self, options: Sequence[tuple[str, str, str]],
+                      checker: Callable[[Mapping[str, str], Mapping[str, float], list[str]], Any] | None = None,
+                      limits_fn: Callable[[Mapping[str, str]], Mapping[str, Any]] | None = None,
+                      status: tuple[str, str] = ("", "")) -> None:
+        """카탈로그 family 목록 (ID, 이름, group 이름), 기준값 판정 함수(분류, 값, 재료 → Verdict), 분류 → 카탈로그 한계
+        함수, 상온·층 줄 (글, 툴팁). `set_rows` 전에 부른다. 부르지 않으면 분류 칸·상온 줄이 없다(예전 그대로)."""
+        self._fam_options = list(options)
+        self._fam_labels = {fid: label for fid, label, _g in options}
+        self._checker = checker
+        self._limits_fn = limits_fn
+        self._status = status
+        self.table.setColumnHidden(C_FAM, not options)
+
+    def family_options(self) -> list[tuple[str, str, str]]:
+        """분류 콤보 항목 (family ID, 이름, group 이름), group 순."""
+        return list(self._fam_options)
+
+    def set_families(self, assigned: Mapping[str, str], suggestions: Mapping[str, str] | None = None) -> None:
+        """저장된 분류 {재료 키: family ID}와 정확 별칭 제안(표시만, 저장하지 않음). `set_rows` 전에 부른다."""
+        self._saved_fams = {m: f for m, f in assigned.items() if f}
+        self._suggest = {m: f for m, f in (suggestions or {}).items() if f}
+
+    def family_of(self, material: str) -> str:
+        """지금 확정 분류(저장 전 편집 우선, "" = 미분류)."""
+        if material in self._user_fams:
+            return self._user_fams[material]
+        return self._saved_fams.get(material, "")
+
+    def families(self) -> dict[str, str]:
+        """표 재료의 확정 분류 {재료 키: family ID}(미분류는 뺀다)."""
+        return {m: self.family_of(m) for m in self.materials() if self.family_of(m)}
+
+    def set_family(self, material: str, family_id: str) -> None:
+        """분류 칸 편집(콤보·시험): "" = 미분류. 표만 바꾼다(PKG 미저장)."""
+        if family_id == self.family_of(material):
+            return
+        self._user_fams[material] = family_id
+        self._family_cell(self._row_of(material), material)
+        self._fit_family_column()
+        self._refresh_knowledge()
+        self._user_edit()
+
+    def family_text(self, material: str) -> str:
+        it = self.table.item(self._row_of(material), C_FAM)
+        return it.text() if it is not None else ""
+
+    def _family_cell(self, r: int, mat: str) -> None:
+        fid = self.family_of(mat)
+        sug = "" if fid or mat in self._user_fams else self._suggest.get(mat, "")
+        if fid:
+            text, tip = self._fam_labels.get(fid, fid), f"{fid} · 두 번 눌러 바꿉니다."
+        elif sug:
+            text = f"제안: {self._fam_labels.get(sug, sug)} — 확인 필요"
+            tip = "재료 키·층 이름이 카탈로그 별칭과 같습니다. 두 번 눌러 고르면 확정됩니다(저장 전엔 검사하지 않음)."
+        else:
+            text, tip = UNCLASSIFIED_TEXT, "분류하지 않으면 물리 타당성 검사를 하지 않습니다. 두 번 눌러 고릅니다."
+        was = self._loading
+        self._loading = True
+        try:
+            it = self.table.item(r, C_FAM)
+            if it is None:                       # 편집기가 고친 칸은 그 자리에서 바꾼다(항목을 갈아 끼우지 않음)
+                it = QTableWidgetItem("")
+                self.table.setItem(r, C_FAM, it)
+            it.setText(text)
+            it.setData(FAM_ROLE, fid)
+            it.setToolTip(tip)
+            f = QFont(it.font())
+            f.setItalic(not fid and bool(sug))
+            it.setFont(f)
+            it.setForeground(QBrush(QColor(theme.WARNING if sug else theme.TEXT_FAINT)) if not fid else QBrush())
+        finally:
+            self._loading = was
+
+    def _fit_family_column(self) -> None:
+        """분류 열 폭 = 가장 긴 글(논리 열 맨 끝이라 표의 자동 맞춤에서 빠진다)."""
+        if self.table.isColumnHidden(C_FAM):
+            return
+        hh = self.table.horizontalHeader()
+        w = hh.fontMetrics().horizontalAdvance("재료 분류") + 28
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, C_FAM)
+            if it is not None:
+                f = QFont(it.font())
+                f.setItalic(False)
+                w = max(w, QFontMetrics(f).horizontalAdvance(it.text()) + 28)
+        hh.resizeSection(C_FAM, min(max(w, 96), 320))
+
+    def _refresh_knowledge(self) -> None:
+        """분류가 바뀌면: 카탈로그 한계 기본값·기준값 색·상온 줄·범위 표."""
+        fams = self.families()
+        try:
+            self._default_limits = dict(self._limits_fn(fams)) if self._limits_fn is not None else {}
+        except Exception:  # noqa: BLE001 - 표시 보조
+            self._default_limits = {}
+        self._grade_cells()
+        self._status_line()
+        self.refresh_bounds()
+
+    def _status_line(self) -> None:
+        text, tip = self._status
+        if not self._fam_options or not text:
+            self.knowledge_line.setVisible(False)
+            return
+        n = sum(1 for m in self.materials() if not self.family_of(m))
+        if n:
+            text += f" · 분류 안 된 재료 {n}개: 물리 타당성 검사를 하지 않습니다(Lock은 막지 않음)"
+        self.knowledge_line.setText(text)
+        self.knowledge_line.setToolTip(tip)
+        self.knowledge_line.setVisible(True)
+
+    def _grade_cells(self) -> None:
+        """기준값 칸 배경: 주의 호박색, 비물리 빨강(정상·미판정은 없음). 툴팁 범위·한계·출처."""
+        self._loading = True
+        try:
+            for r, c in self._grade_marked:
+                it = self.table.item(r, c)
+                if it is None:
+                    continue
+                it.setBackground(QBrush())
+                old = it.data(GRADE_TIP_ROLE)
+                if old is not None:
+                    it.setToolTip(str(old))
+                    it.setData(GRADE_TIP_ROLE, None)
+            self._grade_marked.clear()
+            if self._checker is None or not self.families():
+                return
+            vals, _clear, _errs = self.values()
+            try:
+                verdict = self._checker(self.families(), vals, self.materials())
+            except Exception:  # noqa: BLE001 - 표시 보조
+                return
+            rows = {m: i for i, (m, _md) in enumerate(self._rows)}
+            for key, g in verdict.key_grades().items():
+                if g not in GRADE_BG:
+                    continue
+                mat, _, p = key.partition(".")
+                if mat not in rows or p not in PARAMS:
+                    continue
+                r, c = rows[mat], 2 + PARAMS.index(p)
+                it = self.table.item(r, c)
+                if it is None:
+                    continue
+                f0 = next((f for f in verdict.findings if f.key == key and f.grade == g), None)
+                it.setData(GRADE_TIP_ROLE, it.toolTip())
+                it.setBackground(QBrush(QColor(GRADE_BG[g])))
+                it.setToolTip(self._grade_tip(p, f0, g))
+                self._grade_marked.add((r, c))
+        finally:
+            self._loading = False
+
+    @staticmethod
+    def _grade_tip(param: str, f: Any, g: Grade) -> str:
+        from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO
+        scale = next(s for q, _h, s in COLUMNS if q == param)
+        unit = next(h for q, h, _s in COLUMNS if q == param).partition(" [")[2].rstrip("]")
+        if f is None:
+            return GRADE_KO[g]
+        u = "" if f.ratio_to else (f" {unit}" if unit else "")
+        k = 1.0 if f.ratio_to else scale
+        parts = [f"물리 타당성 {GRADE_KO[g]}"]
+        if f.range is not None:
+            parts.append(f"범위 {f.range[0] * k:g}~{f.range[1] * k:g}{u}" + (f" (÷ {f.ratio_to})" if f.ratio_to else ""))
+        if f.limit is not None:
+            parts.append(f"한계 {f.limit[0] * k:g}~{f.limit[1] * k:g}{u} "
+                         f"({LAYER_KO.get(f.limit_layer, f.limit_layer)}: {', '.join(f.limit_src)})")
+        if f.relation:
+            parts.append(f"관계식 {f.relation}")
+        return " · ".join(parts) + f"\n{ROOM_TEMPERATURE_KO}."
+
+    def grade_of(self, material: str, param: str) -> str:
+        """기준값 칸 등급 표시(시험용): "" | caution | at_limit | unphysical(배경색으로)."""
+        it = self.table.item(self._row_of(material), 2 + PARAMS.index(param))
+        if it is None or (self._row_of(material), 2 + PARAMS.index(param)) not in self._grade_marked:
+            return ""
+        col = it.background().color().name().upper()
+        return "unphysical" if col == GRADE_BG[Grade.UNPHYSICAL] else "caution"
 
     # ---- 재료카드 연결
     def set_cards(self, saved: Mapping[str, CardInfo]) -> None:
@@ -459,6 +715,7 @@ class MaterialTable(QWidget):
                         it.setToolTip(CARD_MODE_TIP)
                     self.table.setItem(r, c, it)
                 self._card_cell(r, mat)
+                self._family_cell(r, mat)
                 if mode == RAW_MODE:
                     self._fill_raw_row(r, card)  # type: ignore[arg-type]
                     continue
@@ -497,9 +754,11 @@ class MaterialTable(QWidget):
                     self.table.setItem(r, 2 + k, it)
         finally:
             self._loading = False
+        self._grade_marked.clear()
         self._update_card_marks()
         self._fit_card_column()
-        self.refresh_bounds()
+        self._fit_family_column()
+        self._refresh_knowledge()
 
     def _fill_raw_row(self, r: int, card: CardInfo) -> None:
         """원본 카드 행: 값 칸을 잠그고 한 칸으로 합쳐 "카드 원본 사용 · <키워드>"를 보인다."""
@@ -534,8 +793,10 @@ class MaterialTable(QWidget):
             it.setForeground(QBrush())
             it.setData(Qt.UserRole, "user")
             it.setToolTip("")
+            it.setData(GRADE_TIP_ROLE, None)
         finally:
             self._loading = False
+        self._grade_cells()                             # 기준값 물리 타당성 색(분류가 있을 때)
         self.refresh_bounds()                           # 초기값을 고치면 자동 범위가 따라 바뀐다(다른 표라 바로 갱신)
         self._update_card_marks()                       # 값 카드 행: 카드 값과 다르면 "수정됨"
         self._user_edit()
@@ -633,7 +894,9 @@ class MaterialTable(QWidget):
                         self._derived[key] = _head(spec.initial_from)
                 if x0 is None:
                     continue
-                out[key] = (spec, key_bounds(spec, x0, self._manual.get(key), self._limits.get(key)))
+                dl = self._default_limits.get(key)
+                out[key] = (spec, key_bounds(spec, x0, self._manual.get(key), self._limits.get(key),
+                                             None if dl is None else (dl.lo, dl.hi)))
         return out
 
     def refresh_bounds(self) -> None:
@@ -651,9 +914,12 @@ class MaterialTable(QWidget):
                 if key in self._derived:
                     x0 += f" (= {self._derived[key]})"
                 lim_lo, lim_hi = b.limit
+                src = SOURCE_KO[b.source] + (f" {auto_rule_text(spec)}" if b.source == "auto" else "")
+                origin = self._origins.get(key, "") if b.source == "manual" and key not in self._user_bounds else ""
+                if origin:
+                    src += {"catalog": "(카탈로그)", "history": "(이력)"}.get(origin, "")
                 cells = (f"{mat} {_head(p)}" + (f" [{unit}]" if unit else ""), x0, f"{b.lower:g}", f"{b.upper:g}",
-                         "" if lim_lo is None else f"{lim_lo:g}", "" if lim_hi is None else f"{lim_hi:g}",
-                         SOURCE_KO[b.source] + (f" {auto_rule_text(spec)}" if b.source == "auto" else ""))
+                         "" if lim_lo is None else f"{lim_lo:g}", "" if lim_hi is None else f"{lim_hi:g}", src)
                 errs = check_bounds(key, spec, b)
                 for c, text in enumerate(cells):
                     it = QTableWidgetItem(text)
@@ -661,10 +927,19 @@ class MaterialTable(QWidget):
                         it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                     if c in (1, B_LO, B_HI, B_LIM_LO, B_LIM_HI):
                         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                    if (b.source == "manual" and c in (B_LO, B_HI, B_SRC)) or (text and c in (B_LIM_LO, B_LIM_HI)):
+                    side = {B_LIM_LO: 0, B_LIM_HI: 1}.get(c)
+                    from_catalog = side is not None and b.limit_origin[side] == "catalog"
+                    if (b.source == "manual" and c in (B_LO, B_HI, B_SRC)) or (
+                            text and side is not None and not from_catalog):
                         f = QFont(it.font())
                         f.setBold(True)
                         it.setFont(f)
+                    if from_catalog:                       # 카탈로그 한계(사용자 한계가 없는 쪽): 회색 기울임
+                        f = QFont(it.font())
+                        f.setItalic(True)
+                        it.setFont(f)
+                        it.setForeground(QBrush(QColor(theme.TEXT_FAINT)))
+                        it.setData(Qt.UserRole, "catalog")
                     if errs:
                         it.setForeground(QBrush(QColor("#B42318")))
                         it.setToolTip(" / ".join(errs))
@@ -672,10 +947,15 @@ class MaterialTable(QWidget):
                         it.setToolTip(f"값이 비어 있어 모델이 {self._derived[key]} 값을 씁니다. 이 값에서 탐색합니다.")
                     elif c in (B_LO, B_HI):
                         it.setToolTip(f"모델 한계 {spec.lower:g} ~ {spec.upper:g}. 고치면 사용자 지정, 두 칸을 비우면 자동.")
+                    elif from_catalog:
+                        dl = self._default_limits.get(key)
+                        fam = self._fam_labels.get(getattr(dl, "family_id", ""), getattr(dl, "family_id", ""))
+                        it.setToolTip(f"카탈로그 한계({fam}, {LAYER_KO.get(getattr(dl, 'layer', ''), '')}). "
+                                      "입력하면 사용자 한계, 지우면 카탈로그 한계로 돌아갑니다.")
                     elif c in (B_LIM_LO, B_LIM_HI):
-                        side = "하한" if c == B_LIM_LO else "상한"
+                        side_ko = "하한" if c == B_LIM_LO else "상한"
                         model = spec.lower if c == B_LIM_LO else spec.upper
-                        it.setToolTip(f"최적화가 절대 넘지 않는 {side}(선택). 비우면 모델 한계 {model:g}. "
+                        it.setToolTip(f"최적화가 절대 넘지 않는 {side_ko}(선택). 비우면 모델 한계 {model:g}. "
                                       "자동 범위도 이 값으로 자릅니다.")
                     self.bounds.setItem(r, c, it)
             for mat in self.raw_materials():               # 원본 카드 재료: 행 대신 회색 한 줄
@@ -696,7 +976,7 @@ class MaterialTable(QWidget):
                 or it.row() >= len(self._bound_keys)):
             return
         if it.column() in (B_LIM_LO, B_LIM_HI):
-            self._limit_edited(it.row())
+            self._limit_edited(it.row(), it.column())
             return
         r = it.row()
         key = self._bound_keys[r]
@@ -718,12 +998,17 @@ class MaterialTable(QWidget):
         self._user_edit()
         self._bounds_timer.start()
 
-    def _limit_edited(self, r: int) -> None:
-        """절대 하한·상한 칸: 빈 칸 = 그쪽 한계 없음(모델 한계). 숫자가 아니면 되돌린다."""
+    def _limit_edited(self, r: int, edited: int | None = None) -> None:
+        """절대 하한·상한 칸: 빈 칸 = 그쪽 한계 없음(모델 한계, 분류가 있으면 카탈로그 한계). 숫자가 아니면 되돌린다.
+        고치지 않은 회색 카탈로그 칸은 사용자 한계가 아니다."""
         key = self._bound_keys[r]
         vals: list[float | None] = []
         for c in (B_LIM_LO, B_LIM_HI):
-            t = self.bounds.item(r, c).text().strip()
+            cell = self.bounds.item(r, c)
+            if c != edited and cell.data(Qt.UserRole) == "catalog":
+                vals.append(None)
+                continue
+            t = cell.text().strip()
             try:
                 vals.append(float(t) if t else None)
             except ValueError:
@@ -757,10 +1042,11 @@ class MaterialTable(QWidget):
         return {k: (b.lower, b.upper) for k, (_s, b) in kb.items() if b.source == "manual"}, errs
 
     def search_limits(self) -> tuple[dict[str, Limit], list[str]]:
-        """(저장할 절대 한계 {키: (하한|None, 상한|None)}, 오류: 한계 형식·초기값·범위가 한계 밖). 표에 없는 키는 버린다."""
+        """(저장할 사용자 절대 한계 {키: (하한|None, 상한|None)}, 오류: 한계 형식·초기값·범위가 한계 밖). 표에 없는 키는
+        버린다. 카탈로그 한계(사용자 한계가 없는 쪽)는 저장하지 않는다(분류에서 다시 나온다)."""
         kb = self.key_bounds()
         errs = [f"{k}{e}" for k, (spec, b) in kb.items() if b.limited for e in check_bounds("", spec, b)]
-        return {k: b.limit for k, (_s, b) in kb.items() if b.limited}, errs
+        return {k: self._limits[k] for k in kb if k in self._limits and self._limits[k] != (None, None)}, errs
 
     def materials(self) -> list[str]:
         return [m for m, _md in self._rows]
