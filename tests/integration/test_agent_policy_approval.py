@@ -1,0 +1,264 @@
+"""단계 20 A2 정책·승인(§9.8·§9.9, §9.12 `test_agent_policy_approval`, P4): 실제 `run_submit`(전체 도구 묶음, Mock
+프로젝트)으로 예산 입구를 지난다. 결정 파일은 시험 도우미(`agent_approval`: 키 + `sign`)가 쓴다(GUI 승인의 대역).
+
+확인: 한도 초과 → NEEDS_APPROVAL + 사용자 설정 폴더 승인 요청(프로젝트 폴더에는 없음)·같은 인자 → 같은 ID·결정 전
+PENDING·승인 → 통과 + `used`·다시 쓰면 APPROVAL_USED; 결정 파일 변조(`args_sha256`·`expires_utc`·`sig`) →
+APPROVAL_INVALID, rejected → APPROVAL_DENIED, 승인 뒤 project.json 수정 → APPROVAL_STALE(새 요청); 허용 안 된 솔버
+프로필(기본 정책 = Mock만) → PROFILE_NOT_ALLOWED, `remote_hpc`는 `solvers["lsdyna@1"]`가 있어도 PROFILE_NOT_ALLOWED;
+동시 실행 → CONCURRENT_RUNS; 연속 실패 → FAIL_STOP; 다른 프로젝트의 승인 → `approval_project_mismatch`; 프로젝트 두
+개가 세션·하루 한도와 동시 실행 수를 함께 씀; 두 프로세스 동시 `run_submit` → 한도를 넘는 쪽 하나만 NEEDS_APPROVAL;
+장부 charge 쓰기 실패 → INTERNAL·제출 없음; 서비스 실패 → release."""
+from __future__ import annotations
+
+import json
+import multiprocessing as mp
+import shutil
+from pathlib import Path
+
+import pytest
+
+from ap_pkg_matfit.application.events import RunStatus
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions
+from tests.fixtures.agent_approval import approval_path, decide, make_key, read_request
+from tests.fixtures.agent_host import SESSION_ID
+from tests.fixtures.agent_project import agent_world
+from tests.fixtures.make_project import RECIPE_PATH, make_project
+
+CTX = mp.get_context("spawn")
+OTHER = "ses-20261208T100000-fedcba"
+BUDGETS = (4, 3)
+
+
+def _settle(app) -> None:
+    """자동 종료시간을 미리 맞춰 둔다(첫 제출이 project.json을 바꾸지 않게 — GUI에서 한 번 열어 둔 프로젝트)."""
+    ps = app.project_service
+    ps.refresh_auto_end_times([c.case_id for c in ps.load().cases])
+
+
+def _args(w, **kw) -> dict:
+    return {"recipe_path": RECIPE_PATH, "expected_manifest_hash": w.hash(), **kw}
+
+
+def _jobs(w) -> int:
+    return int(w.ok("plan_validate", {"recipe_path": RECIPE_PATH})["estimate"]["jobs"])
+
+
+def _runs(root: Path) -> list[str]:
+    d = Path(root) / "runs"
+    return sorted(p.name for p in d.glob("run-*")) if d.is_dir() else []
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    w = agent_world(tmp_path, monkeypatch, n_cases=1, budgets=BUDGETS)
+    _settle(w.app)
+    return w
+
+
+# ---------------------------------------------------------------- 승인 흐름
+
+def test_needs_approval_then_approve_once(world):
+    w = world
+    jobs = _jobs(w)
+    w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"session_max_jobs": jobs - 1}}, "max_concurrent_runs": 4})
+    args = _args(w, rationale="계획대로 정적 Stage부터")
+    err = w.err("run_submit", args)
+    d = err["detail"]
+    assert err["code"] == "NEEDS_APPROVAL" and err["hint"] == ["journal_note", "request_human_action"]
+    assert d["reason"] == "BUDGET" and d["reasons"] == ["SESSION_JOBS"] and d["project_root"] == str(w.root.resolve())
+    aid = d["approval_id"]
+    assert d["request_path"] == str(approval_path(w.settings_dir, aid)) and Path(d["request_path"]).is_file()
+    assert not (w.root / "agent" / "approvals").exists()                 # 프로젝트 폴더에는 승인 파일 없음
+    req = read_request(w.settings_dir, aid)
+    assert req["tool"] == "run_submit" and req["reasons"][0]["code"] == "SESSION_JOBS"
+    assert req["cost"]["jobs"] == jobs and req["project_key"] and req["manifest_hash"] == args["expected_manifest_hash"]
+    assert req["rationale"] == "계획대로 정적 Stage부터" and req["args"]["recipe_path"] == RECIPE_PATH
+    assert w.hf.ledger() == [] and _runs(w.root) == []
+    end = w.end_line("run_submit")
+    assert end["approval_id"] == aid and end["code"] == "NEEDS_APPROVAL"
+    assert {"kind": "approval_request", "ref": aid} in end["created"]
+    assert w.err("run_submit", {**args, "rationale": "다시"})["detail"]["approval_id"] == aid      # 같은 요청
+    pend = w.err("run_submit", {**args, "approval_id": aid})
+    assert pend["code"] == "NEEDS_APPROVAL" and pend["detail"]["reason"] == "PENDING"
+    assert w.hf.files_under("agent/approvals") == [f"{aid}.json"]
+
+    decide(w.settings_dir, aid, make_key(w.settings_dir))
+    out = w.ok("run_submit", {**args, "approval_id": aid})
+    rid = out["run_id"]
+    assert out["policy"] == {"verdict": "needs_approval", "approval_id": aid}
+    used = json.loads(approval_path(w.settings_dir, aid, ".used").read_text(encoding="utf-8"))
+    assert used["run_id"] == rid and used["session_id"] == SESSION_ID
+    charge = [r for r in w.hf.ledger() if r["kind"] == "charge"]
+    assert len(charge) == 1 and charge[0]["approval_id"] == aid and w.agent_json(rid)["charge_ids"] == [
+        charge[0]["charge_id"]]
+    assert w.end_line("run_submit")["policy"] == {"verdict": "allowed", "reasons": ["SESSION_JOBS"]}
+    again = w.err("run_submit", {**args, "approval_id": aid})
+    assert again["code"] == "POLICY_DENIED" and again["detail"]["reason"] == "APPROVAL_USED"
+    other = w.err("run_submit", {**args, "lsdyna_verify": False, "approval_id": aid})
+    assert other["code"] == "INVALID_INPUT" and other["detail"]["reason"] == "approval_args_mismatch"
+    assert _runs(w.root) == [rid]
+
+
+@pytest.mark.parametrize("tamper", [{"args_sha256": "e" * 64}, {"expires_utc": "2027-01-01T00:00:00.000000Z"},
+                                    {"sig": "0" * 64}])
+def test_tampered_rejected_or_stale_approval(world, tamper):
+    w = world
+    w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"session_max_jobs": 1}}})
+    args = _args(w)
+    aid = w.err("run_submit", args)["detail"]["approval_id"]
+    key = make_key(w.settings_dir)
+    decide(w.settings_dir, aid, key, tamper=tamper)
+    err = w.err("run_submit", {**args, "approval_id": aid})
+    assert err["code"] == "POLICY_DENIED" and err["detail"]["reason"] == "APPROVAL_INVALID"
+    decide(w.settings_dir, aid, key, verdict="rejected")
+    rej = w.err("run_submit", {**args, "approval_id": aid})
+    assert rej["code"] == "APPROVAL_DENIED" and rej["hint"] == ["request_human_action"]
+    decide(w.settings_dir, aid, key)
+    h1 = w.ok("case_set", {"case_ids": ["bend_a_front"], "velocity_mm_s": 120.0,
+                           "expected_manifest_hash": args["expected_manifest_hash"]})["manifest_hash"]
+    stale = w.err("run_submit", {**args, "expected_manifest_hash": h1, "approval_id": aid})
+    assert stale["code"] == "NEEDS_APPROVAL" and stale["detail"]["reason"] == "APPROVAL_STALE"
+    assert stale["detail"]["approval_id"] != aid
+    assert w.hf.ledger() == [] and _runs(w.root) == []
+
+
+def test_approval_from_other_project_is_refused(world, tmp_path):
+    w = world
+    w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"session_max_jobs": 1}}})
+    aid = w.err("run_submit", _args(w))["detail"]["approval_id"]
+    decide(w.settings_dir, aid, make_key(w.settings_dir))
+    copy = tmp_path / "copy"
+    shutil.copytree(w.root, copy, ignore=shutil.ignore_patterns(".runtime", "agent", "runs"))
+    w.ok("project_open", {"path": str(copy)})
+    h = w.ok("project_overview")["manifest_hash"]
+    err = w.err("run_submit", {"recipe_path": RECIPE_PATH, "expected_manifest_hash": h, "approval_id": aid})
+    assert err["code"] == "INVALID_INPUT" and err["detail"] == {"reason": "approval_project_mismatch",
+                                                                "project_root": str(w.fx.root.resolve())}
+    assert _runs(copy) == [] and w.hf.ledger() == []
+
+
+# ---------------------------------------------------------------- 정책 사유
+
+def test_real_solver_profiles_need_approval(world):
+    w = world
+    mo = {"mode": "model_only", "case_ids": ["bend_a_front"]}
+    err = w.err("run_submit", _args(w, profile_id="local_dyna", **mo))       # 기본 정책 = Mock만(D1)
+    assert err["code"] == "NEEDS_APPROVAL" and err["detail"]["reasons"] == ["PROFILE_NOT_ALLOWED"]
+    assert "executor" not in err["detail"]
+    w.hf.write_policy({"v": 1, "solvers": {"mock@1": {}, "lsdyna@1": {}}})
+    remote = w.err("run_submit", _args(w, profile_id="remote_hpc", **mo))
+    assert remote["code"] == "NEEDS_APPROVAL" and remote["detail"]["reasons"] == ["PROFILE_NOT_ALLOWED"]
+    assert remote["detail"]["executor"] == "remote_gateway"
+    assert read_request(w.settings_dir, remote["detail"]["approval_id"])["reasons"][0]["requested"] == "remote_hpc"
+    w.hf.write_policy({"v": 1, "profiles": {"remote_hpc": {}}})              # 원격은 profiles[<ID>]로만 허용
+    ok = w.ok("run_submit", _args(w, profile_id="remote_hpc", **mo))
+    assert ok["profile_id"] == "remote_hpc" and ok["policy"]["verdict"] == "allowed"
+
+
+def test_concurrent_runs_and_fail_stop(world):
+    w = world
+    rid = w.ok("run_submit", _args(w))["run_id"]
+    busy = w.err("run_submit", _args(w))
+    assert busy["code"] == "POLICY_DENIED" and busy["retryable"] and busy["hint"] == ["run_wait"]
+    assert busy["detail"]["reason"] == "CONCURRENT_RUNS" and busy["detail"]["runs"][0]["run_id"] == rid
+    failing = w.fx.app(MockOptions(license_busy_polls=1000))                # 라이선스 재시도 소진 → failed
+    assert failing.worker.run_once() == rid and w.app.run_service.status(rid).status == RunStatus.FAILED
+    rid2 = w.ok("run_submit", _args(w))["run_id"]
+    assert failing.worker.run_once() == rid2 and w.app.run_service.status(rid2).status == RunStatus.FAILED
+    stop = w.err("run_submit", _args(w))
+    assert stop["code"] == "NEEDS_APPROVAL" and stop["detail"]["reasons"] == ["FAIL_STOP"]
+    assert len(_runs(w.root)) == 2
+
+
+def test_two_projects_share_session_daily_and_concurrency(world, tmp_path):
+    w = world
+    jobs = _jobs(w)
+    w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"session_max_jobs": jobs + 1}}})
+    a_app = w.app
+    rid_a = w.ok("run_submit", _args(w))["run_id"]
+    b = make_project(tmp_path / "b", n_cases=1, budgets=BUDGETS)
+    w.ok("project_open", {"path": str(b.root)})
+    hb = w.ok("project_overview")["manifest_hash"]
+    args_b = {"recipe_path": RECIPE_PATH, "expected_manifest_hash": hb}
+    busy = w.err("run_submit", args_b)                                       # A의 끝나지 않은 에이전트 실행
+    assert busy["detail"]["reason"] == "CONCURRENT_RUNS"
+    assert busy["detail"]["runs"] == [{"project_root": str(w.fx.root.resolve()), "run_id": rid_a, "status": "queued"}]
+    assert a_app.worker.run_once() == rid_a
+    sess = w.err("run_submit", args_b)                                       # A의 잡이 이 세션 한도에 들어감
+    assert sess["code"] == "NEEDS_APPROVAL" and sess["detail"]["reasons"] == ["SESSION_JOBS"]
+    w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"session_max_jobs": 2000, "daily_max_jobs": jobs + 1}}})
+    day = w.err("run_submit", args_b, session_id=OTHER)                      # 다른 세션도 하루 한도는 함께
+    assert day["code"] == "NEEDS_APPROVAL" and day["detail"]["reasons"] == ["DAILY_JOBS"]
+    assert _runs(b.root) == []
+
+
+# ---------------------------------------------------------------- 두 프로세스 · 장부 실패 · 서비스 실패
+
+def _child_submit(settings: str, root: str, session_id: str, start, out) -> None:
+    import os
+
+    os.environ["AP_PKG_MATFIT_SETTINGS"] = settings
+    from ap_pkg_matfit.agent.spec import AgentSession, Mode, ToolContext
+    from ap_pkg_matfit.agent.toolset import build_toolset
+    from ap_pkg_matfit.agent.workspace import AgentWorkspace
+    from ap_pkg_matfit.bootstrap import AgentProgram, AppOverrides
+
+    host = AgentProgram("mock_test", AppOverrides(launch_worker=False, lock_label="mcp"))
+    app = host.open_project(Path(root))
+    ctx = ToolContext(session=AgentSession(session_id, Mode.OPERATE, "pytest"), workspace=AgentWorkspace(host, app))
+    reg = build_toolset()
+    args = {"recipe_path": RECIPE_PATH, "expected_manifest_hash": app.project_service.manifest_hash()}
+    start.wait(120)
+    env = reg.call(ctx, "run_submit", args)
+    err = env.get("error") or {}
+    out.put((root, bool(env["ok"]), err.get("code"), (err.get("detail") or {}).get("reasons")))
+
+
+def test_two_processes_submit_at_once(world, tmp_path):
+    w = world
+    jobs = _jobs(w)
+    w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"daily_max_jobs": jobs}}, "max_concurrent_runs": 4})
+    b = make_project(tmp_path / "b", n_cases=1, budgets=BUDGETS)
+    _settle(b.app())
+    start, out = CTX.Event(), CTX.Queue()
+    settings = str(w.settings_dir / "settings.json")
+    procs = [CTX.Process(target=_child_submit, args=(settings, str(root), sid, start, out))
+             for root, sid in ((w.fx.root, SESSION_ID), (b.root, OTHER))]
+    for p in procs:
+        p.start()
+    try:
+        start.set()
+        results = sorted(out.get(timeout=120) for _ in procs)
+    finally:
+        for p in procs:
+            p.join(60)
+    oks = [r for r in results if r[1]]
+    denied = [r for r in results if not r[1]]
+    assert len(oks) == 1 and len(denied) == 1, results
+    assert denied[0][2] == "NEEDS_APPROVAL" and denied[0][3] == ["DAILY_JOBS"]
+    charges = [r for r in w.hf.ledger() if r["kind"] == "charge"]
+    assert len(charges) == 1 and charges[0]["jobs"] == jobs
+    assert len(_runs(Path(oks[0][0]))) == 1 and _runs(Path(denied[0][0])) == []
+
+
+def test_ledger_write_failure_blocks_submit(world):
+    w = world
+    w.hf.ledger_path().mkdir(parents=True)                                  # 장부 자리에 폴더 → 덧붙이기 실패
+    err = w.err("run_submit", _args(w))
+    assert err["code"] == "INTERNAL" and "ledger_write_failed" in err["message"]
+    assert _runs(w.root) == []
+
+
+def test_service_failure_releases_charge(world, monkeypatch):
+    w = world
+
+    def boom(*a, **k):
+        raise MatfitError(ErrorCode.INVALID_STATE, "제출 실패(시험)")
+    monkeypatch.setattr(w.app.run_service, "submit", boom)
+    err = w.err("run_submit", _args(w))
+    assert err["code"] == "INVALID_STATE" and err["message"] == "제출 실패(시험)"
+    led = w.hf.ledger()
+    assert [r["kind"] for r in led] == ["charge", "release"] and led[1]["charge_id"] == led[0]["charge_id"]
+    assert w.ok("server_info")["budget"]["session_jobs"] == 0
+    assert w.end_line("run_submit")["charge_id"] == led[0]["charge_id"] and _runs(w.root) == []
