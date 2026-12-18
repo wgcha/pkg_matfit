@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, Q
                                QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QSpinBox,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.application import project_templates
+from ap_pkg_matfit.application import project_folder, project_templates
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
@@ -108,15 +108,20 @@ class EnvPage(QWidget):
         self.template_hint = QLabel("")
         self.template_hint.setWordWrap(True)
         theme.muted(self.template_hint)
-        self.new_folder = QLineEdit()
-        self.new_folder.setPlaceholderText("새 프로젝트 폴더(비어 있는 폴더)")
+        self.new_location = QLineEdit(str(Path(app.project_root).parent))   # 기본: 지금 프로젝트의 상위 폴더
+        self.new_location.setPlaceholderText("새 프로젝트 폴더를 만들 위치(상위 폴더)")
+        self.new_location.setToolTip("이 위치 아래에 ID 이름의 폴더를 만듭니다. 없는 폴더면 함께 만듭니다.")
         self.new_browse = QPushButton("...")
         self.new_id = QLineEdit()
-        self.new_id.setPlaceholderText("project_id (예: pkg_b_2026)")
+        self.new_id.setPlaceholderText("project_id (예: pkg_b_2026) — 폴더 이름으로도 씀")
         self.new_name = QLineEdit()
         self.new_name.setPlaceholderText("프로젝트 이름")
+        self.new_target = QLabel("-")
+        self.new_target.setWordWrap(True)
+        self.new_target.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        theme.muted(self.new_target)
         self.create_btn = QPushButton("새 프로젝트 만들기")
-        self.create_btn.setToolTip("고른 템플릿으로 새 폴더에 프로젝트를 만들고 엽니다.")
+        self.create_btn.setToolTip("위치 아래에 ID 이름의 폴더를 만들고, 고른 템플릿으로 프로젝트를 만든 뒤 엽니다.")
         theme.set_role("primary", self.create_btn)
         self.template_message = QLabel("")
         self.template_message.setWordWrap(True)
@@ -126,11 +131,12 @@ class EnvPage(QWidget):
         tform.setVerticalSpacing(6)
         tform.addRow("템플릿", self.template_combo)
         frow = QHBoxLayout()
-        frow.addWidget(self.new_folder, 1)
+        frow.addWidget(self.new_location, 1)
         frow.addWidget(self.new_browse)
-        tform.addRow("폴더", frow)
+        tform.addRow("위치", frow)
         tform.addRow("ID", self.new_id)
         tform.addRow("이름", self.new_name)
+        tform.addRow("만들 폴더", self.new_target)
         tl.addLayout(tform)
         tl.addWidget(self.template_hint)
         tl.addWidget(self.create_btn)
@@ -263,6 +269,8 @@ class EnvPage(QWidget):
         self.recent_remove_btn.clicked.connect(self._remove_recent)
         self.recent_prune_btn.clicked.connect(self._prune_recent)
         self.new_browse.clicked.connect(self._choose_new_folder)
+        self.new_location.textChanged.connect(lambda _t: self._update_new_target())
+        self.new_id.textChanged.connect(lambda _t: self._update_new_target())
         self.create_btn.clicked.connect(self.create_from_template)
         self.template_combo.currentIndexChanged.connect(self._template_hint)
         self.profile_combo.currentTextChanged.connect(lambda _t: self.load_overrides())
@@ -273,6 +281,7 @@ class EnvPage(QWidget):
         self.solver_profiles.changed.connect(self.refresh_profiles)
         self.refresh()
         self._template_hint()
+        self._update_new_target()
 
     # ---------------------------------------------------------------- 기본
     def refresh(self) -> None:
@@ -476,28 +485,41 @@ class EnvPage(QWidget):
             self.template_hint.setText(f"{t.description} · 케이스 {len(t.cases)}개 · recipes/{t.template_id}.yaml")
 
     def _choose_new_folder(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "새 프로젝트 폴더", str(Path(self._app.project_root).parent))
+        start = self.new_location.text().strip() or str(Path(self._app.project_root).parent)
+        d = QFileDialog.getExistingDirectory(self, "새 프로젝트를 만들 위치(상위 폴더)", start)
         if d:
-            self.new_folder.setText(d)
+            self.new_location.setText(str(Path(d)))
+
+    def _update_new_target(self) -> None:
+        """입력 중 미리보기: 위치\\ID(글자만 계산, 폴더는 [새 프로젝트 만들기]에서 검사·생성)."""
+        t = project_folder.preview_dir(self.new_location.text(), self.new_id.text())
+        self.new_target.setText(t or "위치(전체 경로)와 ID를 넣으면 만들 폴더가 여기 보입니다.")
+        self.new_target.setToolTip(t or "")
 
     def create_from_template(self) -> str | None:
-        """새 폴더에 템플릿 프로젝트를 만들고 열기를 요청한다. 만든 폴더 경로를 돌려준다."""
+        """위치 아래에 ID 이름의 폴더를 만들고(없으면 상위 폴더까지) 템플릿 프로젝트를 만든 뒤 열기를 요청한다.
+        만든 폴더 경로를 돌려준다. 폴더 규칙은 `application/project_folder.py`."""
         if self._factory is None:
             self.template_message.setText("이 창에서는 새 프로젝트를 만들 수 없습니다(matfit-gui로 실행하세요).")
             return None
-        folder = self.new_folder.text().strip()
         pid = self.new_id.text().strip()
-        if not folder or not pid:
-            self.template_message.setText("폴더와 ID를 입력하세요.")
-            return None
         try:
-            new_app = self._factory(Path(folder))
+            target = project_folder.target_dir(self.new_location.text(), pid)
+        except Exception as e:  # noqa: BLE001
+            self.template_message.setText(describe_error(e))
+            return None
+        made = not target.exists()
+        try:
+            project_folder.make_dir(target)
+            new_app = self._factory(target)
             project_templates.create_project(new_app.project_service, str(self.template_combo.currentData()), pid,
                                              self.new_name.text().strip() or pid, self.profile_id() or "local_dyna",
                                              links=new_app.recipe_links)
         except Exception as e:  # noqa: BLE001
-            self.template_message.setText(describe_error(e))
+            left = f" — 폴더 {target}가 일부 만들어졌을 수 있습니다." if made and target.exists() else ""
+            self.template_message.setText(describe_error(e) + left)
             return None
+        folder = str(target)
         self.template_message.setText(f"만들었습니다: {folder}")
         self.project_open_requested.emit(folder)
         return folder
