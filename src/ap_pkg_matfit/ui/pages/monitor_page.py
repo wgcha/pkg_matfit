@@ -4,7 +4,9 @@
 플로차트는 같은 Wave의 병렬 Stage를 한 열에 세로로 나란히 그린다(`run_data.pipeline_nodes`).
 `awaiting_lock` 상태에서만 대기 Stage마다 [결과 확정 → 다음 Stage] 버튼이 켜진다(`RunService.confirm_lock`).
 확정 줄 = manual Stage ∪ 물리 타당성 판정으로 수동 확정이 된 자동 Lock Stage(`StageRow.guard_lock`, 단계 22 K1:
-"물리 타당성 확인 필요"). 판정이 주의 이상이면 버튼이 `LockConfirmDialog`(이유 필수, 비물리면 확정 불가)를 연다.
+"물리 타당성 확인 필요"). `stage_table`은 대기 중 파이프라인이 실제로 기다리는(LOCK_AWAITING) Stage도 guard 줄로 준다
+(안전망 — 사람이 늘 GUI에서 진행할 수 있다). 판정이 주의 이상이거나 등급과 별도로 이유가 필요하면(guard Stage·판정할
+수 없음, `RunService.lock_note_reason`) 버튼이 `LockConfirmDialog`(이유 필수, 비물리면 확정 불가)를 연다.
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.auto_page import AutoPage
 from ap_pkg_matfit.ui.pages.lock_confirm import LockConfirmDialog
+from ap_pkg_matfit.ui.run_data import AWAITING
 from ap_pkg_matfit.ui.view_models import describe_error, status_label
 
 CONFIRM_TEXT = "결과 확정 → 다음 Stage"
@@ -35,6 +38,7 @@ class MonitorPage(QWidget):
         self._labels: dict[str, QLabel] = {}
         self._confirmed: set[str] = set()
         self.guard_stages: list[str] = []
+        self._targets: list[str] = []       # 대기 Wave 확정 대상(RunService.lock_targets — confirm_lock과 같은 목록)
         # 확정 창 열기(시험은 바꿔 끼운다): 창 → 확정이면 이유, 취소면 None
         self.open_dialog = lambda dlg: dlg.note() if dlg.exec() else None
 
@@ -112,6 +116,7 @@ class MonitorPage(QWidget):
 
     def _load_rows(self, force: bool = False) -> None:
         """확정 줄(manual ∪ guard)을 다시 읽는다. guard 줄은 Stage가 끝나야 생기므로 대기 이벤트 때도 부른다."""
+        self._targets = self._lock_targets()
         rows = self._lock_rows()
         ids = [r.stage_id for r in rows]
         guard = [r.stage_id for r in rows if r.lock_confirmation != "manual"]
@@ -120,6 +125,14 @@ class MonitorPage(QWidget):
         self.manual_stages = ids
         self.guard_stages = guard
         self._rebuild(rows)
+
+    def _lock_targets(self) -> list[str]:
+        if not self.run_id or self.status != "awaiting_lock":
+            return []
+        try:
+            return list(self._app.run_service.lock_targets(self.run_id))
+        except Exception:  # noqa: BLE001 - 표시 보조(없으면 이벤트로 아는 목록)
+            return []
 
     def _rebuild(self, rows) -> None:  # noqa: ANN001
         while self._grid.count():
@@ -136,8 +149,8 @@ class MonitorPage(QWidget):
                           + (f" · {GUARD_TEXT}" if guard else ""))
             theme.muted(info)
             if guard:
-                info.setToolTip("자동 Lock Stage지만 물리 타당성 판정이 주의 이상이라 사람이 이유를 적어 확정해야 "
-                                "다음 Wave로 진행합니다.")
+                info.setToolTip("자동 Lock Stage지만 물리 타당성 판정이 주의 이상이거나 판정할 수 없어 사람이 이유를 "
+                                "적어 확정해야 다음 Wave로 진행합니다.")
             state = QLabel("대기 전")
             theme.set_badge(state, "neutral")
             btn = QPushButton(CONFIRM_TEXT)
@@ -162,6 +175,8 @@ class MonitorPage(QWidget):
         if ev.run_id != self.run_id:
             return
         code = str(ev.message_code)
+        if code == "LOCK_AWAITING" and ev.stage_id:
+            self._confirmed.discard(ev.stage_id)     # 다시 기다리면(확정 기록이 받아지지 않음) 다시 확정할 수 있다
         if code in ("LOCK_AWAITING", "PLAUSIBILITY_CHECKED"):
             self._load_rows()
         if code in ("LOCK_AWAITING", "LOCK_CONFIRMED", "RUN_QUEUED", "RUN_FINISHED"):
@@ -177,15 +192,18 @@ class MonitorPage(QWidget):
         self._sync()
 
     def awaiting(self) -> list[str]:
-        """확정을 기다리는 Stage. 이벤트로 아는 목록이 없으면(재접속 등) manual Stage 전체."""
+        """확정을 기다리는 Stage: 이벤트로 아는 대기(LOCK_AWAITING) ∪ 서비스가 말하는 대기 Wave 확정 대상
+        (`RunService.lock_targets`, 파이프라인 대기와 어긋나도 사람이 진행할 수 있게). 둘 다 없으면(재접속 등) 확정 줄 전체."""
         if self.status != "awaiting_lock":
             return []
         seen = [sid for sid in self.panel.tracker.awaiting if sid in self.confirm_buttons]
+        seen += [sid for sid in self._targets if sid in self.confirm_buttons and sid not in seen]
         return seen or list(self.manual_stages)
 
     def _sync(self) -> None:
         confirmed = {n.key.split(":", 1)[1] for n in self.panel.tracker.nodes
-                     if n.key.startswith("lock:") and n.subtitle.endswith("확정됨")} | self._confirmed
+                     if n.key.startswith("lock:") and n.subtitle.endswith("확정됨")
+                     and n.state != AWAITING} | self._confirmed
         wait = set(self.awaiting()) - confirmed
         for sid, btn in self.confirm_buttons.items():
             btn.setEnabled(sid in wait)
@@ -215,8 +233,12 @@ class MonitorPage(QWidget):
             verdict = self._app.run_service.lock_verdict(self.run_id, stage_id)
         except Exception:  # noqa: BLE001 - 판정은 confirm_lock이 다시 한다
             verdict = None
-        if verdict is not None and verdict.worst in GUARD_GRADES:
-            dlg = LockConfirmDialog(stage_id, verdict, self)
+        try:
+            why = self._app.run_service.lock_note_reason(self.run_id, stage_id)
+        except Exception:  # noqa: BLE001 - 이유 규칙도 confirm_lock이 다시 본다
+            why = ""
+        if (verdict is not None and verdict.worst in GUARD_GRADES) or why:
+            dlg = LockConfirmDialog(stage_id, verdict, self, why=why)
             if note:
                 dlg.note_edit.setPlainText(note)
             got = self.open_dialog(dlg)

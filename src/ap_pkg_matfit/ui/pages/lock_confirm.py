@@ -1,7 +1,8 @@
 """Lock 확정 창(단계 22 K1 §5.7): 물리 타당성 판정이 주의 이상인 Stage의 [결과 확정 → 다음 Stage]가 연다.
 
 표 키 | 값 | 범위 | 한계(출처) | 등급 | 원인, 이유 입력(필수), 상온 가정 줄. 비물리면 확정 단추가 늘 꺼지고 안내 문구를
-보인다(확정은 RunService.confirm_lock이 다시 판정한다 — 이 창은 표시·입력만)."""
+보인다(확정은 RunService.confirm_lock이 다시 판정한다 — 이 창은 표시·입력만). 판정 등급과 별도로 이유가 필요한
+Stage(물리 타당성 guard Stage·판정할 수 없음, `RunService.lock_note_reason`)도 이 창을 열고 그 까닭(`why`)을 보인다."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
@@ -53,17 +54,25 @@ def rows_of(verdict: Verdict) -> list[tuple[str, str, str, str, Grade, str]]:
 class LockConfirmDialog(QDialog):
     """판정 표 + 이유 입력. `note()` = 입력한 이유. 비물리면 확정 단추가 꺼진다."""
 
-    def __init__(self, stage_id: str, verdict: Verdict, parent: QWidget | None = None) -> None:
+    def __init__(self, stage_id: str, verdict: Verdict | None, parent: QWidget | None = None, *,
+                 why: str = "") -> None:
         super().__init__(parent)
+        judged = verdict is not None
+        verdict = verdict if verdict is not None else Verdict(Grade.UNCLASSIFIED)
         self.verdict = verdict
         self.setWindowTitle(f"물리 타당성 확인 — {stage_id}")
         self.resize(860, 420)
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
-        head = QLabel(f"{stage_id} 결과의 물리 타당성: {GRADE_KO[verdict.worst]} · {summary_text(verdict)}")
+        head = QLabel(f"{stage_id} 결과의 물리 타당성: {GRADE_KO[verdict.worst]} · {summary_text(verdict)}" if judged
+                      else f"{stage_id} 결과의 물리 타당성: 판정하지 못함")
         head.setObjectName("cardTitle")
         head.setWordWrap(True)
         self.head = head
+        self.why = QLabel(f"{why}. 확정하려면 이유를 적어 주세요." if why else "")
+        self.why.setWordWrap(True)
+        self.why.setVisible(bool(why))
+        theme.set_tone(self.why, "warning")
         self.table = theme.Table(list(COLUMNS), "주의 이상 키가 없습니다.")
         self.table.setWordWrap(True)
         for r, (key, val, rng, lim, g, cause) in enumerate(rows_of(verdict)):
@@ -102,6 +111,7 @@ class LockConfirmDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         self.note_edit.textChanged.connect(self._sync)
         lay.addWidget(head)
+        lay.addWidget(self.why)
         lay.addWidget(self.table, 1)
         lay.addWidget(self.temperature)
         lay.addWidget(self.unclassified)

@@ -303,6 +303,53 @@ def test_catalog_limit_grey_then_user_limit_wins_per_side(make_window, project, 
     assert mp.save_package() and ps.load().limits() == {}
 
 
+def test_flipped_user_and_catalog_limit_names_cause_and_auto_range_stays_inside(make_window, project, pump):
+    """단계 22 K1 재검증 메모3: 분류된 재료에 사용자 상한만 카탈로그 하한보다 낮게 넣으면 쪽별 병합(사용자 쪽이 이김)은
+    [카탈로그 하한 ~ 사용자 상한]으로 뒤집힌다. 병합 규칙은 그대로, 표·저장 오류는 원인을 말하고(사용자가 넣지 않은
+    숫자만 보이는 "하한 < 상한" 대신), 자동 범위는 사용자 상한을 넘지 않는다. 합성 사용자 카탈로그."""
+    import yaml
+
+    from ap_pkg_matfit.bootstrap import user_settings_dir
+    from ap_pkg_matfit.domain.search_bounds import LIMIT_CONFLICT_GUIDE
+    from ap_pkg_matfit.ui.pages.material_table import B_LIM_HI
+    d = user_settings_dir() / "knowledge"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "catalog.local.yaml").write_text(yaml.safe_dump({
+        "schema": 1, "units": "ton-mm-s",
+        "sources": {"syn_src_flip": {"kind": "internal_test", "note": "합성 시험 출처"}},
+        "families": {"polymer.local_syn_flip": {
+            "label_ko": "합성 몰드(뒤집힘)", "aliases": ["syn_flip_x"],
+            "params": {"static_e": {"typical": 7.0e3, "range": [6.0e3, 9.0e3], "limit": [4.8e3, 8.0e4],
+                                    "limit_basis": "source", "src": ["syn_src_flip"]}}}}}, allow_unicode=True),
+        encoding="utf-8")
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(ps.load().manual_bounds().items())
+                          if k not in ("emc.static_e", "emc.dynamic_e")])
+    ps.update_baseline({"emc.static_e": 2500.0}, [])
+    ps.set_material_families({"emc": "polymer.local_syn_flip"})
+    mp, mt = _model_page(make_window, app)
+    key = "emc.static_e"
+    assert pump(lambda: key in mt.key_bounds() and mt.key_bounds()[key][1].limit == (4800.0, 8.0e4))
+    mt.set_limit(key, "", "3000")
+    assert pump(lambda: mt.search_limits()[0].get(key) == (None, 3000.0))
+    b = mt.key_bounds()[key][1]
+    assert b.limit == (4800.0, 3000.0) and b.limit_origin == ("catalog", "user")       # 병합 규칙 그대로
+    assert b.source == "auto" and (b.lower, b.upper) == (1250.0, 3000.0)                 # 자동 범위 ≤ 사용자 상한
+    cause = f"{key}: 사용자 상한 3000이 카탈로그 하한 4800(syn_src_flip)보다 낮음 → {LIMIT_CONFLICT_GUIDE}"
+    assert mt.search_limits()[1] == [cause]
+    row = next(t for t in mt.bound_row_texts() if t.startswith("emc E"))
+    assert row.split(" | ")[2:6] == ["1250", "3000", "4800", "3000"]
+    r = mt._bound_keys.index(key)
+    assert cause in mt.bounds.item(r, B_LIM_HI).toolTip()
+    assert not mp.save_package()
+    msg = mp.pkg_message.text()
+    assert "사용자 상한 3000이 카탈로그 하한 4800(syn_src_flip)보다 낮음" in msg and "하한 < 상한" not in msg
+    mt.set_limit(key, "1000", "3000")                          # 반대쪽 한계도 직접 넣으면 저장된다
+    assert pump(lambda: mt.search_limits()[0].get(key) == (1000.0, 3000.0))
+    assert mt.search_limits()[1] == [] and mp.save_package(), mp.pkg_message.text()
+
+
 def test_range_source_shows_catalog_origin(make_window, project):
     app = project.app()
     ps = app.project_service

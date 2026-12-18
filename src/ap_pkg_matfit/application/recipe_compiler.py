@@ -492,7 +492,8 @@ class RecipeCompiler:
                 if k not in lock_keys and spec.role != want_role:
                     bad(f"{path}.material_keys", f"{k} role {spec.role} != 단계 role {want_role}")
                 kb = self._project.key_bounds(k, spec, basis.limit_for(k) if basis is not None else None)
-                for msg in check_bounds(k, spec, kb):
+                entry = basis.entry(k) if basis is not None else None
+                for msg in check_bounds(k, spec, kb, ", ".join(entry.limit_src) if entry is not None else ""):
                     bad(f"{path}.material_keys", msg + _catalog_note(basis, k, kb.limit_origin, msg))
                 lo, hi = kb.lower, kb.upper
                 lower.append(float(lo))

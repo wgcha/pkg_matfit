@@ -920,7 +920,7 @@ class MaterialTable(QWidget):
                     src += {"catalog": "(카탈로그)", "history": "(이력)"}.get(origin, "")
                 cells = (f"{mat} {_head(p)}" + (f" [{unit}]" if unit else ""), x0, f"{b.lower:g}", f"{b.upper:g}",
                          "" if lim_lo is None else f"{lim_lo:g}", "" if lim_hi is None else f"{lim_hi:g}", src)
-                errs = check_bounds(key, spec, b)
+                errs = check_bounds(key, spec, b, self._limit_src(key))
                 for c, text in enumerate(cells):
                     it = QTableWidgetItem(text)
                     if c not in (B_LO, B_HI, B_LIM_LO, B_LIM_HI):
@@ -1041,15 +1041,22 @@ class MaterialTable(QWidget):
     def manual_bounds(self) -> tuple[dict[str, tuple[float, float]], list[str]]:
         """(저장할 사용자 지정 범위 {키: (하한, 상한)}, 오류). 표에 없는 키(값을 비운 계수)는 버린다."""
         kb = self.key_bounds()
-        errs = [f"{k}{e}" for k, (spec, b) in kb.items() if b.source == "manual" for e in check_bounds("", spec, b)]
+        errs = [f"{k}{e}" for k, (spec, b) in kb.items() if b.source == "manual"
+                for e in check_bounds("", spec, b, self._limit_src(k))]
         return {k: (b.lower, b.upper) for k, (_s, b) in kb.items() if b.source == "manual"}, errs
 
     def search_limits(self) -> tuple[dict[str, Limit], list[str]]:
         """(저장할 사용자 절대 한계 {키: (하한|None, 상한|None)}, 오류: 한계 형식·초기값·범위가 한계 밖). 표에 없는 키는
         버린다. 카탈로그 한계(사용자 한계가 없는 쪽)는 저장하지 않는다(분류에서 다시 나온다)."""
         kb = self.key_bounds()
-        errs = [f"{k}{e}" for k, (spec, b) in kb.items() if b.limited for e in check_bounds("", spec, b)]
+        errs = [f"{k}{e}" for k, (spec, b) in kb.items() if b.limited
+                for e in check_bounds("", spec, b, self._limit_src(k))]
         return {k: self._limits[k] for k in kb if k in self._limits and self._limits[k] != (None, None)}, errs
+
+    def _limit_src(self, key: str) -> str:
+        """카탈로그 한계 출처 id(쪽별 병합이 뒤집혔을 때 오류 문구에 붙임). 없으면 ""."""
+        dl = self._default_limits.get(key)
+        return ", ".join(str(x) for x in getattr(dl, "src", ()) or ())
 
     def materials(self) -> list[str]:
         return [m for m, _md in self._rows]

@@ -422,3 +422,261 @@ def test_auto_lock_with_plausible_values_runs_through_without_confirmation(tmp_p
     assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
     assert not (_run_dir(fx, rid) / "locks/static_fit.confirmed.json").exists()
     assert not [e for e in app.run_service.events(rid, 0) if e.message_code == MessageCode.LOCK_AWAITING]
+
+
+# ---------------------------------------------------------------- 재검증 2차: 프로젝트 Lock 읽기 일치·대기 안전망·확정 기록
+
+# 첫 Wave: dyn_first(auto, 프로젝트 Lock을 받음) [∥ man_die(manual)], 다음 Wave: bend_after(Lock 없음)
+PROJECT_LOCK_RECIPE = """schema_version: 1
+id: r2
+revision: 1
+seed: 7
+execution_profile: mock_test
+project_inputs:
+  package: pkg_a
+  material_model: plastic_erosion@1
+  mesh: aligned_hexa_v1
+stages:
+  - id: dyn_first
+    test: impact.compact@1
+    cases: [impact_a_30]
+    lock_from: project:locks/static.json#sha256={sha}
+    material_keys: [emc.dynamic_e]
+    optimizer: {{id: lhs_search@1, max_evaluations: 3}}
+    objective: impact_curve_damage_v1
+    gate: {{policy: stop, profile: impact_qualification_v1}}
+    outputs: {{lock: dyn_props}}
+{manual}  - id: bend_after
+    test: bending.3point@1
+    cases: [bend_a_front]
+    material_keys: [die.static_e]
+    optimizer: {{id: lhs_search@1, max_evaluations: 3}}
+    objective: bending_stiffness_v1
+    gate: {{policy: stop, profile: bending_qualification_v1}}
+publish:
+  approval_mode: manual
+  outputs: [html, csv]
+  retention_profile: keep_best_and_failed
+"""
+MANUAL_SAME_WAVE = """  - id: man_die
+    test: bending.3point@1
+    cases: [bend_a_front]
+    parallel: true
+    material_keys: [die.static_e]
+    optimizer: {id: lhs_search@1, max_evaluations: 3}
+    objective: bending_stiffness_v1
+    gate: {policy: stop, profile: bending_qualification_v1}
+    outputs: {lock: die_props}
+    lock_confirmation: manual
+"""
+PROJECT_LOCK_PATH = "recipes/r2.yaml"
+
+
+def project_lock_setup(fx, app, *, manual_wait: bool) -> Path:
+    """c2·c3 재현 준비(합성): 정상 family로 첫 실행을 끝까지 → 그 Lock을 `locks/static.json`으로 → 그 Lock을
+    `lock_from: project:…#sha256=`로 받는 레시피(`manual_wait`면 같은 Wave에 manual Stage). 반환 = Lock 파일 경로."""
+    import hashlib
+    import shutil
+    _user_catalog(SYN_MOLD_OK)
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold_ok"})
+    rid_a = app.run_service.submit(RunRequest("recipe", fx.recipe_path))
+    assert app.worker.run_once() == rid_a and app.run_service.status(rid_a).status == RunStatus.SUCCEEDED
+    lp = fx.root / "locks/static.json"
+    lp.parent.mkdir(exist_ok=True)
+    shutil.copy(_run_dir(fx, rid_a) / "results/stage1/locked_material.json", lp)
+    sha = hashlib.sha256(lp.read_bytes()).hexdigest()
+    (fx.root / PROJECT_LOCK_PATH).write_text(
+        PROJECT_LOCK_RECIPE.format(sha=sha, manual=MANUAL_SAME_WAVE if manual_wait else ""), encoding="utf-8")
+    return lp
+
+
+def resave_lock(lp: Path) -> None:
+    """같은 값, 다른 바이트(들여쓰기)로 다시 저장 → 계획의 sha와 달라짐."""
+    lp.write_text(json.dumps(json.loads(lp.read_bytes()), indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _lock_rows(app, rid) -> list[str]:
+    return sorted(r.stage_id for r in app.run_service.stage_table(rid)
+                  if r.kind == "fit" and (r.lock_confirmation == "manual" or r.guard_lock))
+
+
+def _awaited(app, rid) -> list[str]:
+    return [e.stage_id for e in app.run_service.events(rid, 0) if e.message_code == MessageCode.LOCK_AWAITING]
+
+
+def test_project_lock_resaved_while_waiting_on_manual_stage_does_not_loop(tmp_path):
+    """재검증 D-1 c3: 같은 Wave의 manual Stage를 기다리는 동안 받은 프로젝트 Lock 파일을 같은 값·다른 바이트로 다시
+    저장. 파이프라인 다시 판정은 sha 검사로 "못 읽음 → 확정 필요"; 서비스도 같은 읽기(`read_received_lock`)를 써서 그
+    Stage를 확정 줄로 보이고, manual Stage만 확정해서는 다시 큐에 넣지 않는다(예전: 확정 → 큐 → 다시 대기 되풀이).
+    판정할 수 없음은 사람 확정 + 이유 필수."""
+    fx = make_project(tmp_path / "c3", n_cases=1, budgets=BUDGETS)
+    app = fx.app()
+    lp = project_lock_setup(fx, app, manual_wait=True)
+    rid = app.run_service.submit(RunRequest("recipe", PROJECT_LOCK_PATH))
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.AWAITING_LOCK
+    assert _lock_rows(app, rid) == ["man_die"] and _awaited(app, rid) == ["man_die"]
+    resave_lock(lp)
+    assert _lock_rows(app, rid) == ["dyn_first", "man_die"]
+    assert app.run_service.confirm_lock(rid, "man_die", "kim", "").status == RunStatus.AWAITING_LOCK
+    assert app.worker.run_once() is None
+    why = app.run_service.lock_note_reason(rid, "dyn_first")
+    assert why.startswith("물리 타당성을 판정할 수 없습니다") and "locks/static.json" in why
+    e = _err(lambda: app.run_service.confirm_lock(rid, "dyn_first", "kim", " "))
+    assert e.code == ErrorCode.INVALID_INPUT and [i.path for i in e.issues] == ["note"]
+    e = _err(lambda: app.run_service.confirm_lock(rid, "dyn_first", "agent:bot", "이유"))
+    assert e.code == ErrorCode.APPROVAL_DENIED and dict(e.detail)["reason"] == "PLAUSIBILITY_HUMAN_ONLY"
+    assert app.run_service.confirm_lock(rid, "dyn_first", "kim", "합성: 같은 값 다시 저장").status == RunStatus.QUEUED
+    conf = json.loads((_run_dir(fx, rid) / "locks/dyn_first.confirmed.json").read_bytes())
+    assert conf["run_id"] == rid and conf["reviewer"] == "kim" and conf["note"]
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
+    assert _awaited(app, rid) == ["man_die"]                 # 다시 대기하지 않았다
+
+
+def test_awaited_stage_stays_confirmable_even_if_service_judgement_diverges(tmp_path, monkeypatch):
+    """재검증 D-1 c2 + 안전망: Wave 경계 전에 멈춘 실행의 프로젝트 Lock을 다시 저장 → 재개하면 파이프라인이 auto
+    Stage를 기다린다. 서비스 다시 판정이 (합성으로) 어긋나도 LOCK_AWAITING Stage는 확정 줄·확정 대상이고, 이유를 받아
+    확정하면 끝까지 간다."""
+    from ap_pkg_matfit.application.knowledge_service import KnowledgeService
+    from ap_pkg_matfit.application.pipeline import RunExecutor
+    fx = make_project(tmp_path / "c2", n_cases=1, budgets=BUDGETS)
+    app = fx.app()
+    lp = project_lock_setup(fx, app, manual_wait=False)
+    rid = app.run_service.submit(RunRequest("recipe", PROJECT_LOCK_PATH))
+
+    def crash(self, *_a, **_k):
+        raise _CrashBeforeAwait("Wave 경계에서 중단(합성)")
+
+    with monkeypatch.context() as m:
+        m.setattr(RunExecutor, "_unconfirmed_locks", crash)
+        with pytest.raises(_CrashBeforeAwait):
+            app.worker.run_once()
+    assert app.run_service.status(rid).status == RunStatus.INTERRUPTED
+    assert _record(fx, rid, "static_fit")["lock_mode"] == "auto"          # stage1 = dyn_first: 실행 때 정상
+    resave_lock(lp)
+    app = fx.app()
+    app.run_service.resume(rid)
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.AWAITING_LOCK and _awaited(app, rid) == ["dyn_first"]
+    assert _lock_rows(app, rid) == ["dyn_first"]
+    monkeypatch.setattr(KnowledgeService, "plan_guard_required", lambda self, *_a, **_k: False)   # 어긋남(합성)
+    assert _lock_rows(app, rid) == ["dyn_first"]                 # 파이프라인이 기다리는 Stage는 늘 확정 줄
+    e = _err(lambda: app.run_service.confirm_lock(rid, "dyn_first", "kim", ""))
+    assert e.code == ErrorCode.INVALID_INPUT and [i.path for i in e.issues] == ["note"]
+    assert app.run_service.confirm_lock(rid, "dyn_first", "kim", "합성 확인").status == RunStatus.QUEUED
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
+
+
+def _crash_before_await(app, monkeypatch) -> None:
+    from ap_pkg_matfit.application.pipeline import RunExecutor
+
+    def crash(self, *_a, **_k):
+        raise _CrashBeforeAwait("awaiting_lock 커밋 전 중단(합성)")
+
+    with monkeypatch.context() as m:
+        m.setattr(RunExecutor, "_await_lock", crash)
+        with pytest.raises(_CrashBeforeAwait):
+            app.worker.run_once()
+
+
+def _checkpoint_lock(fx, rid: str) -> tuple[str, str, str]:
+    cp = sorted((_run_dir(fx, rid) / "checkpoints").glob("*.json"))[-1]
+    (out, lid, sha), = json.loads(cp.read_bytes())["locks"]
+    return out, lid, sha
+
+
+@pytest.mark.parametrize("record", ["forged", "no_note", "other_run", "copied"])
+def test_forged_or_copied_confirmation_does_not_pass_guard(tmp_path, monkeypatch, record):
+    """재검증 D-2: guard Stage(주의)의 확정 기록은 이 실행 run_id·검토자·이유가 있어야 한다. lock_id·sha만 맞춘 위조,
+    이유 없는 기록, 다른 run_id, 같은 Lock 내용을 가진 다른 실행의 확정 파일 복사는 재개해도 지나가지 않는다."""
+    fx = make_project(tmp_path / "d2", n_cases=1, budgets=BUDGETS)
+    _user_catalog(SYN_MOLD)
+    app = fx.app()
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold"})
+    other = None
+    if record == "copied":
+        rid_a = _await(fx, app)
+        assert app.run_service.confirm_lock(rid_a, "static_fit", "kim", "A 확인").status == RunStatus.QUEUED
+        assert app.worker.run_once() == rid_a and app.run_service.status(rid_a).status == RunStatus.SUCCEEDED
+        other = (_run_dir(fx, rid_a) / "locks/static_fit.confirmed.json").read_bytes()
+    rid = app.run_service.submit(RunRequest("recipe", fx.recipe_path))
+    _crash_before_await(app, monkeypatch)
+    assert app.run_service.status(rid).status == RunStatus.INTERRUPTED
+    _out, lid, sha = _checkpoint_lock(fx, rid)
+    conf = _run_dir(fx, rid) / "locks/static_fit.confirmed.json"
+    conf.parent.mkdir(exist_ok=True)
+    full = {"stage_id": "static_fit", "lock_id": lid, "sha256": sha, "reviewer": "kim", "note": "이유",
+            "time_utc": "2026-01-01T00:00:00Z", "run_id": rid}
+    if record == "forged":
+        conf.write_text(json.dumps({"lock_id": lid, "sha256": sha}), encoding="utf-8")
+    elif record == "no_note":
+        conf.write_text(json.dumps(dict(full, note=" ")), encoding="utf-8")
+    elif record == "other_run":
+        conf.write_text(json.dumps(dict(full, run_id="run-20260101T000000Z-000000")), encoding="utf-8")
+    else:
+        assert other is not None
+        a = json.loads(other)
+        assert (a["lock_id"], a["sha256"]) == (lid, sha)            # 같은 Lock 내용 → 예전엔 복사만으로 지나감
+        conf.write_bytes(other)
+    app = fx.app()
+    app.run_service.resume(rid)
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.AWAITING_LOCK and _awaited(app, rid) == ["static_fit"]
+    assert app.run_service.confirm_lock(rid, "static_fit", "kim", "합성 확인").status == RunStatus.QUEUED
+    assert json.loads(conf.read_bytes())["run_id"] == rid
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
+
+
+MANUAL_LOCK = ("    outputs: {lock: static_properties}\n",
+               "    outputs: {lock: static_properties}\n    lock_confirmation: manual\n")
+
+
+@pytest.mark.parametrize("record", ["main_format", "no_reviewer", "other_run"])
+def test_old_manual_confirmation_without_run_id_still_passes(tmp_path, record):
+    """재검증 D-2 예전 흐름: K1 전 코드가 쓴 manual Lock 확정 기록(run_id 칸 없음, stage_id·검토자는 늘 있음)은 그대로
+    받는다 — 예전 코드가 확정·다시 큐에 넣은 실행을 새 worker가 이어 가도 끝까지 간다. 검토자가 없거나 다른 실행
+    run_id면 받지 않는다(분류 없는 프로젝트)."""
+    fx = make_project(tmp_path / "old", n_cases=1, budgets=BUDGETS)
+    rp = fx.root / fx.recipe_path
+    rp.write_text(rp.read_text(encoding="utf-8").replace(*MANUAL_LOCK), encoding="utf-8")
+    app = fx.app()
+    rid = _await(fx, app)
+    assert app.run_service.status(rid).status == RunStatus.AWAITING_LOCK
+    _out, lid, sha = _checkpoint_lock(fx, rid)
+    body = {"stage_id": "static_fit", "lock_id": lid, "sha256": sha, "reviewer": "kim", "note": "",
+            "time_utc": "2026-01-01T00:00:00Z"}
+    if record == "no_reviewer":
+        body["reviewer"] = ""
+    elif record == "other_run":
+        body["run_id"] = "run-20260101T000000Z-000000"
+    conf = _run_dir(fx, rid) / "locks/static_fit.confirmed.json"
+    conf.parent.mkdir(exist_ok=True)
+    conf.write_text(json.dumps(body), encoding="utf-8")
+    app.run_service._store.requeue(rid)                 # 예전 코드의 confirm_lock이 다시 큐에 넣은 상태
+    assert app.worker.run_once() == rid
+    want = RunStatus.SUCCEEDED if record == "main_format" else RunStatus.AWAITING_LOCK
+    assert app.run_service.status(rid).status == want
+    if want == RunStatus.AWAITING_LOCK:                 # 사람 확정(새 기록)으로는 끝까지 간다
+        assert app.run_service.confirm_lock(rid, "static_fit", "kim").status == RunStatus.QUEUED
+        assert app.worker.run_once() == rid
+        assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
+
+
+def test_continuation_keeps_parent_manual_confirmation_of_carried_stage(tmp_path):
+    """추가 탐색(stage17 B): 같은 Wave의 가져온 manual Stage 확정 기록은 부모 실행 run_id로 받는다(다시 묻지 않음)."""
+    fx = make_project(tmp_path / "cont", n_cases=1, budgets=BUDGETS)
+    (fx.root / fx.recipe_path).write_text(TWO_LOCK_RECIPE, encoding="utf-8")
+    _user_catalog(SYN_MOLD_OK)
+    app = fx.app()
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold_ok"})
+    rid = _await(fx, app)
+    assert _awaited(app, rid) == ["static_die"]
+    assert app.run_service.confirm_lock(rid, "static_die", "kim", "").status == RunStatus.QUEUED
+    assert app.worker.run_once() == rid and app.run_service.status(rid).status == RunStatus.SUCCEEDED
+    cid = app.run_service.continue_run(rid, "static_emc")
+    assert app.worker.run_once() == cid
+    assert app.run_service.status(cid).status == RunStatus.SUCCEEDED and not _awaited(app, cid)
+    assert json.loads((_run_dir(fx, cid) / "locks/static_die.confirmed.json").read_bytes())["run_id"] == rid

@@ -138,3 +138,51 @@ def test_dialog_marks_rule_based_limit(qapp):
     (row,) = dlg.row_texts()
     assert "10000 ~ 100000 (기본 카탈로그: syn_src) · 규칙 한계 | 비물리" in row
     dlg.deleteLater()
+
+
+def test_dialog_shows_reason_needed_without_grade(qapp):
+    """재검증 D-1: 판정 등급과 별도로 이유가 필요한 Stage(판정할 수 없음)도 창을 열고 까닭을 보인다(판정 없음도 됨)."""
+    dlg = LockConfirmDialog("dyn_first", None, why="물리 타당성을 판정할 수 없습니다 — 받은 Lock을 확인할 수 없음")
+    assert dlg.why.isVisibleTo(dlg) and dlg.why.text().startswith("물리 타당성을 판정할 수 없습니다")
+    assert dlg.head.text() == "dyn_first 결과의 물리 타당성: 판정하지 못함"
+    assert not dlg.confirm_btn.isEnabled() and dlg.table.rowCount() == 0 and not dlg.guide.isVisibleTo(dlg)
+    dlg.note_edit.setPlainText("합성 확인")
+    assert dlg.confirm_btn.isEnabled()
+    dlg.deleteLater()
+    plain = LockConfirmDialog("static_fit", _verdict(Grade.CAUTION, 2.0e4))
+    assert not plain.why.isVisibleTo(plain)
+    plain.deleteLater()
+
+
+def test_monitor_lists_every_stage_the_run_waits_for_and_asks_reason(make_window, tmp_path):
+    """재검증 D-1(c3 화면): 같은 Wave의 manual Stage를 기다리는 동안 받은 프로젝트 Lock 파일을 다시 저장하면, 모니터는
+    그 auto Stage도 확정 줄(물리 타당성 확인 필요)로 켜고 이유 창을 연다. manual만 확정해서는 다시 큐에 넣지 않고, 둘 다
+    확정하면 끝까지 간다(합성 값)."""
+    from ap_pkg_matfit.application.run_service import RunRequest
+    from tests.fixtures.make_project import make_project
+    from tests.integration.test_plausibility_guard import PROJECT_LOCK_PATH, project_lock_setup, resave_lock
+    fx = make_project(tmp_path / "mon", n_cases=1, budgets=(4, 3))
+    app = fx.app()
+    lp = project_lock_setup(fx, app, manual_wait=True)
+    rid = app.run_service.submit(RunRequest("recipe", PROJECT_LOCK_PATH))
+    assert app.worker.run_once() == rid
+    resave_lock(lp)
+    win = make_window(app)
+    mon = win.pages["monitor"]
+    mon.attach_run(rid)
+    mon.on_summary(app.run_service.status(rid))
+    assert list(mon.confirm_buttons) == ["dyn_first", "man_die"] and mon.guard_stages == ["dyn_first"]
+    assert mon.confirm_buttons["dyn_first"].isEnabled() and mon.confirm_buttons["man_die"].isEnabled()
+    mon.reviewer_edit.setText("eng.kim")
+    mon.open_dialog = lambda dlg: None                       # man_die는 창 없이(정상·manual) 확정
+    mon.confirm_buttons["man_die"].click()
+    assert str(app.run_service.status(rid).status) == "awaiting_lock", mon.message.text()
+    assert app.worker.run_once() is None
+    assert mon.confirm_buttons["dyn_first"].isEnabled() and not mon.confirm_buttons["man_die"].isEnabled()
+    seen = []
+    mon.open_dialog = lambda dlg: (seen.append(dlg.why.text()), "합성: 같은 값 다시 저장")[1]
+    mon.confirm_buttons["dyn_first"].click()
+    assert seen and seen[0].startswith("물리 타당성을 판정할 수 없습니다")
+    assert str(app.run_service.status(rid).status) == "queued", mon.message.text()
+    assert app.worker.run_once() == rid
+    assert str(app.run_service.status(rid).status) == "succeeded"

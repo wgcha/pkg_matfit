@@ -234,7 +234,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     launcher: WorkerLauncher | None = (ov.worker_launcher or local_launcher) if ov.launch_worker else None
     # 재료 계열 카탈로그(단계 22 K1): 기본(저장소) < 팀(설정 knowledge_dirs, 읽기 전용) < 사용자(설정 폴더 knowledge/)
     reader = RunReader(files, store)
-    knowledge = KnowledgeService(knowledge_source(), projects, reader, registry)
+    knowledge = KnowledgeService(knowledge_source(), projects, reader, registry, files=files)
     projects.attach_family_ids(knowledge.family_ids)
     projects.attach_default_limits(knowledge.manifest_default_limits)
     runs = RunService(registry, files, store, catalog, YamlJsonRecipeReader(files), projects, clock,

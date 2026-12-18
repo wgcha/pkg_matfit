@@ -5,6 +5,7 @@
 근거 — 지금 manifest 분류(없으면 계획 분류)와 지금 병합 카탈로그, 상자·하드 범위는 계획 것."""
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -134,6 +135,37 @@ def plan_guard_mode(basis: KnowledgeBasis, search: SearchSpace, baseline: Parame
     return lock_mode(v, "auto")
 
 
+LOCKED_MATERIAL_FILE = "locked_material.json"
+
+
+def read_received_lock(files: ProjectFiles, run_id: str, kind: str, ref: str, sha256: str | None,
+                       result_dir_of: Mapping[str, str], lock_sha: Mapping[str, str]) -> LockedMaterialSet:
+    """Stage가 받은 Lock(`lock_from`)을 sha 검사로 읽는다 — 파이프라인(`_load_lock`·Wave 경계 다시 판정)과 서비스
+    (확정 줄·확정 창·승인 판정)가 같이 쓰는 하나의 구현(단계 22 K1 §5.11). internal(`<stage>.<output>`) = 같은 실행의
+    만든 Stage `locked_material.json`, sha = 실행이 기록한 그 Lock의 sha(`lock_sha[ref]`); project = 계획의 파일·sha
+    (`lock_from: project:…#sha256=`). 기록이 없거나 파일이 없거나 sha가 다르거나 형식이 틀리면 MatfitError
+    (판정하는 쪽은 "판정할 수 없음" = 확정 필요로 본다)."""
+    if kind == "internal":
+        sid = str(ref).partition(".")[0]
+        rd, sha = result_dir_of.get(sid), lock_sha.get(str(ref))
+        if not rd or not sha:
+            raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock {ref}의 기록(sha)이 없다")
+        raw = files.read_bytes(f"{run_dir(run_id)}/{rd}/{LOCKED_MATERIAL_FILE}", sha)
+    elif kind == "project":
+        raw = files.read_bytes(str(ref), sha256 or None)
+    else:
+        raise MatfitError(ErrorCode.LOCK_MISMATCH, f"모르는 Lock 출처: {kind}")
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise TypeError("객체가 아님")
+        return LockedMaterialSet.from_json(data)
+    except MatfitError:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock {ref} 형식 오류({type(e).__name__})") from e
+
+
 def record_json(stage_id: str, verdict: Verdict, plan_lock: str) -> dict[str, Any]:
     """`plausibility.json` 내용(§5.5). 원인은 저장하지 않는다."""
     from ap_pkg_matfit.domain.hashing import to_jsonable
@@ -189,11 +221,13 @@ def guard_denial(verdict: Verdict | None, reviewer: str, note: str, *, what: str
 
 class KnowledgeService:
     def __init__(self, source: KnowledgeSource, projects: ProjectService, reader: RunReader,
-                 registry: Registry) -> None:
+                 registry: Registry, files: ProjectFiles | None = None) -> None:
         self._source = source
         self._projects = projects
         self._reader = reader
         self._registry = registry
+        # 받은 Lock sha 검사 읽기(`read_received_lock`)용 프로젝트 파일. 없으면 판독기의 것
+        self._files: ProjectFiles | None = files if files is not None else getattr(reader, "_files", None)
         self._stamp: str | None = None
         self._catalog: Catalog | None = None
         self._status: tuple[LayerStatus, ...] = ()
@@ -459,22 +493,46 @@ class KnowledgeService:
         except MatfitError:
             return None
 
-    def _lock_values(self, run_id: str, plan: Mapping[str, Any], st: Mapping[str, Any]) -> ParameterSet | None:
+    def _lock_shas(self, run_id: str) -> dict[str, str]:
+        """실행이 기록한 Lock sha(`<stage>.<output>` → sha): 마지막 체크포인트의 `locks`(파이프라인 재개 상태와 같은 곳),
+        그 밖은 고정 결과(`results/frozen_result.json`)의 `locks`. 못 읽으면 빈 dict."""
+        out: dict[str, str] = {}
+        try:
+            _, last = self._reader._jobs(str(run_id))      # run_reader는 K3 소유 — 내부 판독기를 그대로 쓴다
+            cp = self._read(f"{run_dir(run_id)}/checkpoints/{last:06d}.json") if last else None
+        except (MatfitError, AttributeError, TypeError, ValueError, KeyError):
+            cp = None
+        for row in (cp.get("locks") if isinstance(cp, dict) else None) or []:
+            if isinstance(row, (list, tuple)) and len(row) == 3:
+                out[str(row[0])] = str(row[2])
+        fr = self._read(f"{run_dir(run_id)}/results/frozen_result.json")
+        for row in (fr.get("locks") if isinstance(fr, dict) else None) or []:
+            if isinstance(row, dict) and row.get("output") and row.get("sha256"):
+                out.setdefault(str(row["output"]), str(row["sha256"]))
+        return out
+
+    def _lock_read(self, run_id: str, plan: Mapping[str, Any], st: Mapping[str, Any]
+                   ) -> tuple[ParameterSet | None, str]:
+        """(Stage가 받은 Lock 값, 못 읽은 이유). 파이프라인과 같은 `read_received_lock`(sha 검사). Lock을 받지 않는
+        Stage는 (None, "")."""
         src = st.get("lock_source")
         if not isinstance(src, dict):
-            return None
+            return None, ""
+        ref = str(src.get("ref", ""))
         try:
-            if src.get("kind") == "internal":
-                sid = str(src.get("ref", "")).split(".", 1)[0]
-                s0 = next((s for s in self._stages(plan) if s.get("stage_id") == sid), None)
-                if s0 is None:
-                    return None
-                raw = self._read(f"{run_dir(run_id)}/{s0.get('result_dir')}/locked_material.json")
-            else:
-                raw = self._read(str(src.get("ref")))
-            return LockedMaterialSet.from_json(raw).values if isinstance(raw, dict) else None
-        except (MatfitError, KeyError, TypeError, ValueError):
-            return None
+            if self._files is None:
+                raise MatfitError(ErrorCode.INVALID_STATE, "프로젝트 파일을 읽을 수 없다")
+            kind = str(src.get("kind", ""))
+            dirs = {str(s.get("stage_id")): str(s.get("result_dir")) for s in self._stages(plan)}
+            lock = read_received_lock(self._files, str(run_id), kind, ref, src.get("sha256") or None, dirs,
+                                      self._lock_shas(run_id) if kind == "internal" else {})
+            return lock.values, ""
+        except Exception as e:  # noqa: BLE001 - 못 읽으면 판정할 수 없음
+            why = e.message if isinstance(e, MatfitError) else type(e).__name__
+            return None, f"받은 Lock {ref}을 확인할 수 없음({why})"
+
+    def _lock_values(self, run_id: str, plan: Mapping[str, Any], st: Mapping[str, Any]) -> ParameterSet | None:
+        return self._lock_read(run_id, plan, st)[0]
 
     @staticmethod
     def _baseline(plan: Mapping[str, Any]) -> ParameterSet:
@@ -700,6 +758,23 @@ class KnowledgeService:
         except Exception:  # noqa: BLE001 - 다시 낼 수 없으면 확정 필요
             return True
         return mode == "manual_by_guard"
+
+    def judge_problem(self, run_id: str, stage_id: str) -> str:
+        """사람 확정 지점에서 이 Stage 값을 판정할 수 없는 이유(§5.6: 이유 필수·사람만). 받은 Lock을 sha 검사로 못
+        읽음(파이프라인 다시 판정과 같은 읽기) 또는 이 Stage 최선을 못 읽음. 판정할 수 있거나, 근거가 하나도 없는
+        (분류 없는) 실행이거나, fit Stage가 아니면 ""."""
+        plan = self._plan(run_id)
+        st = next((s for s in self._stages(plan) if s.get("stage_id") == stage_id), None)
+        if st is None or st.get("kind") != "fit" or not isinstance(st.get("search"), dict):
+            return ""
+        if not self._has_any(self._plan_basis(plan)):
+            return ""
+        _, why = self._lock_read(run_id, plan, st)
+        if why:
+            return why
+        if self._stage_best(run_id, st) is None:
+            return "이 Stage 최선 결과(stage_result.json)를 읽지 못함"
+        return ""
 
     # -------------------------------------------------------------- K4가 채움
 

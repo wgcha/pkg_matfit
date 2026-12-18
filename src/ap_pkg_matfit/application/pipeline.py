@@ -38,7 +38,8 @@ from .package_import import package_mesh_loader
 from .evaluations import (BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
                           material_rate)
 from .knowledge_service import (
-    PLAUSIBILITY_FILE, param_units, plan_guard_mode, read_record, record_json, stage_values, stage_verdict,
+    PLAUSIBILITY_FILE, param_units, plan_guard_mode, read_received_lock, read_record, record_json, stage_values,
+    stage_verdict,
 )
 from .events import MessageCode, NewEvent, RunStatus
 from .ports import (
@@ -58,6 +59,33 @@ LOCK_CONFIRM_DIR = "locks"   # 실행 폴더 기준: locks/<stage_id>.confirmed.
 
 def lock_confirmation_path(run_id: str, stage_id: str) -> str:
     return f"{run_dir(run_id)}/{LOCK_CONFIRM_DIR}/{stage_id}.confirmed.json"
+
+
+def _filled(v: object) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def confirmation_valid(data: object, *, run_id: str, stage_id: str, lock_id: str, sha256: str,
+                       need_reason: bool, parent_run_id: str | None = None) -> bool:
+    """Lock 확정 기록(`locks/<stage>.confirmed.json`)이 이 실행·이 Stage·이 Lock의 사람 확정인가 — 파이프라인 Wave
+    경계와 `RunService.confirm_lock`(다시 큐에 넣는 조건)이 같이 쓴다(단계 22 K1 §5.6).
+
+    - `lock_id`·`sha256`이 그 Lock과 같고 `stage_id`가 이 Stage, `reviewer`가 비지 않음(예전 기록에도 늘 있던 칸).
+    - `run_id`: 있으면 이 실행이어야 한다(가져온 Stage는 부모 실행 `parent_run_id`도 됨) — 같은 Lock 내용을 가진
+      다른 실행의 확정 파일을 복사해도 지나가지 않는다. 없으면 예전(K1 전) 기록으로 보고 manual 확정에만 받는다.
+    - `need_reason`(물리 타당성 guard가 사람 확정을 요구한 Stage): `run_id`가 있어야 하고 `note`(이유)가 비지 않음."""
+    if not isinstance(data, dict):
+        return False
+    if data.get("lock_id") != lock_id or data.get("sha256") != sha256 or data.get("stage_id") != stage_id:
+        return False
+    if not _filled(data.get("reviewer")):
+        return False
+    rid = data.get("run_id")
+    if rid is None:
+        return not need_reason
+    if rid != run_id and (parent_run_id is None or rid != parent_run_id):
+        return False
+    return not need_reason or _filled(data.get("note"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -645,11 +673,12 @@ class RunExecutor:
     def _unconfirmed_locks(self, ctx: _Ctx, plan: RunPlan, wave: int, state: "_State",
                            cursors: tuple[StageCursor, ...] = ()) -> list[tuple[StagePlan, str, str]]:
         """그 Wave의 확정이 필요한 Stage(manual ∪ 물리 타당성 guard) 중 확인 파일(Lock sha 일치)이 없는 것
-        (stage, lock_id, sha). guard = 판정 파일(`guard_lock_stages`) ∪ 실행 자료로 다시 판정(`_guard_recheck`)."""
+        (stage, lock_id, sha). guard = 판정 파일(`guard_lock_stages`) ∪ 실행 자료로 다시 판정(`_guard_recheck`).
+        확인 파일 검사는 `confirmation_valid`(이 실행 run_id, guard Stage는 검토자·이유 필수)."""
         out = []
+        carried = plan.carried_ids()
         guard = list(guard_lock_stages(self._files, ctx.run_id, plan, wave))
         if plan.knowledge is not None:
-            carried = plan.carried_ids()
             for s in plan.stages:
                 if (s in guard or s.wave != wave or s.kind != "fit" or s.lock_confirmation != "auto"
                         or s.lock_output is None or s.stage_id in carried
@@ -657,6 +686,7 @@ class RunExecutor:
                     continue
                 if self._guard_recheck(ctx, plan, s, state, cursors):
                     guard.append(s)
+        parent = plan.continuation.parent_run_id if plan.continuation is not None else None
         for st in manual_lock_stages(plan, wave) + tuple(sorted(guard, key=lambda s: s.index)):
             entry = state.locks.get(f"{st.stage_id}.{st.lock_output}")
             if entry is None:
@@ -666,8 +696,9 @@ class RunExecutor:
             ok = False
             if self._files.exists(rel):
                 try:
-                    data = self._files.read_json(rel)
-                    ok = isinstance(data, dict) and data.get("sha256") == sha and data.get("lock_id") == lid
+                    ok = confirmation_valid(self._files.read_json(rel), run_id=ctx.run_id, stage_id=st.stage_id,
+                                            lock_id=lid, sha256=sha, need_reason=st in guard,
+                                            parent_run_id=parent if st.stage_id in carried else None)
                 except (MatfitError, ValueError):
                     ok = False
             if not ok:
@@ -695,18 +726,17 @@ class RunExecutor:
             return True
         return mode == "manual_by_guard"
 
-    def _lock_values(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State") -> ParameterSet:
-        """Stage가 받은 Lock 값(`_load_lock`과 같은 파일·sha, 모델 검사 없이 값만)."""
+    def _received_lock(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State") -> LockedMaterialSet:
+        """Stage가 받은 Lock(`knowledge_service.read_received_lock` — 서비스 판정과 같은 파일·sha 검사)."""
         src = st.lock_source
         assert src is not None
-        if src.kind == "internal":
-            sid = src.ref.partition(".")[0]
-            source_stage = next(s for s in plan.stages if s.stage_id == sid)
-            _, sha = state.locks[src.ref]
-            raw = self._files.read_bytes(ctx.path(f"{source_stage.result_dir}/locked_material.json"), sha)
-        else:
-            raw = self._files.read_bytes(src.ref, src.sha256)
-        return LockedMaterialSet.from_json(json.loads(raw)).values
+        return read_received_lock(self._files, ctx.run_id, src.kind, src.ref, src.sha256,
+                                  {s.stage_id: s.result_dir for s in plan.stages},
+                                  {o: sha for o, (_lid, sha) in state.locks.items()})
+
+    def _lock_values(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State") -> ParameterSet:
+        """Stage가 받은 Lock 값(`_load_lock`과 같은 파일·sha, 모델 검사 없이 값만)."""
+        return self._received_lock(ctx, plan, st, state).values
 
     def _await_lock(self, ctx: _Ctx, plan: RunPlan, state: "_State", pending: list[tuple[StagePlan, str, str]],
                     cursors: tuple[StageCursor, ...], *, write_checkpoint: bool) -> RunStatus:
@@ -766,16 +796,9 @@ class RunExecutor:
                    model: MaterialModel, units: dict[str, str]) -> LockedMaterialSet:
         src = st.lock_source
         assert src is not None
-        if src.kind == "internal":
-            sid, _, output = src.ref.partition(".")
-            source_stage = next(s for s in plan.stages if s.stage_id == sid)
-            if src.ref not in state.locks:
-                raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock {src.ref}가 아직 확정되지 않았다")
-            _, sha = state.locks[src.ref]
-            raw = self._files.read_bytes(ctx.path(f"{source_stage.result_dir}/locked_material.json"), sha)
-        else:
-            raw = self._files.read_bytes(src.ref, src.sha256)
-        lock = LockedMaterialSet.from_json(json.loads(raw))
+        if src.kind == "internal" and src.ref not in state.locks:
+            raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock {src.ref}가 아직 확정되지 않았다")
+        lock = self._received_lock(ctx, plan, st, state)
         issues = verify_lock(lock, model, units)
         if issues:
             raise MatfitError(ErrorCode.LOCK_MISMATCH, "Lock 검증 실패", issues=issues)
