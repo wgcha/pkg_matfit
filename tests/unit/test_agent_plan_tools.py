@@ -1,8 +1,8 @@
-"""계획 도구(단계 20 A2 §9.3 P1): `fit_key_options`·`bounds_set`·`plan_validate` — 지역 레지스트리로 시험한다
-(`build_toolset()` + `PLAN_TOOLS` + `HUMAN_TOOLS`; `toolset.py` 등록은 P4). `plan_draft`는
+"""계획 도구(단계 20 A2 §9.3 P1): `fit_key_options`·`bounds_set`·`plan_validate` — 전체 도구 묶음(`build_toolset()`,
+P4 통합 뒤 A2 도구 포함)으로 시험한다. `plan_draft`는
 `tests/integration/test_agent_plan_draft.py`.
 
-- 명세: 등급·since·core·§4 스키마·설명 길이·hint 이름이 지역 레지스트리에 있음.
+- 명세: 등급·since·core·§4 스키마·설명 길이·hint 이름이 전체 도구 묶음에 있음.
 - `fit_key_options`: 탐색 가능한 키 먼저, 키별 `nondefault`, 없는 PKG → NOT_FOUND(hint project_overview).
 - `bounds_set`: 병합·clear·한계, 모르는 키·하한≥상한·모델 한계 밖·초기값 밖·같은 키 충돌 → INVALID_INPUT이고
   **아무것도 쓰지 않음**, 기대 해시(없음·틀림), `read_only` → POLICY_DENIED, 플래그.
@@ -21,7 +21,6 @@ from ap_pkg_matfit.agent.spec import MAX_DESCRIPTION, AgentSession, Mode, Tier, 
 from ap_pkg_matfit.agent.toolset import build_toolset
 from ap_pkg_matfit.agent.tools import plan as T
 from ap_pkg_matfit.agent.tools.common import SOFT_RESULT_BYTES, size_of
-from ap_pkg_matfit.agent.tools.human import HUMAN_TOOLS
 from ap_pkg_matfit.application import agent_policy as P
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from tests.fixtures.agent_host import make_host
@@ -31,14 +30,7 @@ H0 = "0" * 64
 BOUND_FLAGS = ["NONDEFAULT_BOUNDS:die.static_e", "NONDEFAULT_BOUNDS:emc.dynamic_e", "NONDEFAULT_BOUNDS:emc.static_e"]
 
 
-def _registry():
-    reg = build_toolset()
-    for spec in (*T.PLAN_TOOLS, *HUMAN_TOOLS):
-        reg.register(spec)
-    return reg
-
-
-REG = _registry()
+REG = build_toolset()
 
 
 @pytest.fixture

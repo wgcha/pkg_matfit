@@ -1,4 +1,4 @@
-"""`plan_draft`(단계 20 A2 §9.3·§9.7.1 P1) — 지역 레지스트리(`build_toolset()` + `PLAN_TOOLS` + `HUMAN_TOOLS`).
+"""`plan_draft`(단계 20 A2 §9.3·§9.7.1 P1) — 전체 도구 묶음(`build_toolset()`, P4 통합 뒤 A2 도구 포함).
 
 - 합격 기준은 사람만: `stages[].gate`·`gate_policy`·`gate_profile`·`objective`·최상위 `publish` → INVALID_INPUT(파일
   없음). 결과 레시피: gate·objective = TestKind 기본, 정책 stop, publish manual, `created_by: agent:<세션>`,
@@ -7,7 +7,7 @@
 - GUI `list_recipes`에 보이고, 케이스 삭제 때 `_rewrite_recipes`(레시피 정리기)가 에이전트 레시피도 고친다.
 - 사람이 게이트를 바꾼 레시피 → `plan_validate` `NONDEFAULT_GATE`. 감사 끝 줄 `created`.
 - Stage 입력 오류(모르는 시험·케이스·최적화기, 같은 Wave 키 겹침, Lock 참조 형식) → INVALID_INPUT, 아무것도 안 씀.
-(preauthorized 레시피 `run_submit` → HUMAN_ONLY는 `run_submit` 소유 P4 시험.)"""
+(preauthorized 레시피 `run_submit` → HUMAN_ONLY는 `run_submit` 소유 P4 시험 `test_agent_run_tools`.)"""
 from __future__ import annotations
 
 import json
@@ -18,8 +18,6 @@ import yaml
 from ap_pkg_matfit.agent.audit import AUDIT_REL
 from ap_pkg_matfit.agent.spec import AgentSession, Mode, ToolContext
 from ap_pkg_matfit.agent.toolset import build_toolset
-from ap_pkg_matfit.agent.tools.human import HUMAN_TOOLS
-from ap_pkg_matfit.agent.tools.plan import PLAN_TOOLS
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from tests.fixtures.make_project import RECIPE_PATH, make_project
 
@@ -32,14 +30,7 @@ STAGES = [
 ]
 
 
-def _registry():
-    reg = build_toolset()
-    for spec in (*PLAN_TOOLS, *HUMAN_TOOLS):
-        reg.register(spec)
-    return reg
-
-
-REG = _registry()
+REG = build_toolset()
 
 
 @pytest.fixture

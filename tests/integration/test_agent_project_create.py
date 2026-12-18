@@ -1,5 +1,5 @@
-"""단계 20 A2 `project_create`(§9.3.7, P3 §9.12 `test_agent_project_create`). 통합 전이라 `PROJECT_WRITE_TOOLS`를
-기존 도구 묶음에 더한 지역 레지스트리로 부른다.
+"""단계 20 A2 `project_create`(§9.3.7, P3 §9.12 `test_agent_project_create`). 전체 도구 묶음
+(`build_toolset()`, P4 통합)으로 부른다.
 
 확인: 템플릿 3종이 GUI 경로(`project_templates.create_project`)와 같은 파일을 만든다, 만든 프로젝트를 열고(previous·
 epoch) 받은 manifest_hash로 바로 쓸 수 있다, `agent/created.json`(§9.11), GUI 최근 목록 맨 앞(설정을 못 읽으면 경고만,
@@ -16,7 +16,6 @@ import pytest
 from ap_pkg_matfit.agent import TOOLSET_VERSION
 from ap_pkg_matfit.agent.audit import AUDIT_REL
 from ap_pkg_matfit.agent.spec import Mode
-from ap_pkg_matfit.agent.tools.project import PROJECT_WRITE_TOOLS
 from ap_pkg_matfit.agent.toolset import build_toolset
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from tests.fixtures.agent_host import SESSION_ID, make_host
@@ -24,14 +23,7 @@ from tests.fixtures.make_project import make_project
 from tests.fixtures.v2_templates import FILES, TEMPLATES, make_template, shas
 
 
-def _registry():
-    reg = build_toolset()
-    for spec in PROJECT_WRITE_TOOLS:
-        reg.register(spec)
-    return reg
-
-
-REG = _registry()
+REG = build_toolset()
 
 
 def _call(ctx, args):
@@ -130,10 +122,7 @@ def test_create_then_write_and_switch_from_open_project(env, tmp_path):
     # 받은 manifest_hash로 바로 쓰기, 이전 프로젝트 해시는 project_switched
     stale = REG.call(ctx, "project_overview", {})["data"]
     assert stale["manifest_hash"] == out["manifest_hash"]
-    from ap_pkg_matfit.agent.tools.model import MODEL_TOOLS
-    reg = _registry()
-    for spec in MODEL_TOOLS:
-        reg.register(spec)
+    reg = REG
     pkg = reg.call(ctx, "package_get", {})["data"]["packages"][0]["package_id"]
     bad = reg.call(ctx, "package_patch", {"package_id": pkg, "width_mm": 3.0, "expected_manifest_hash": old})
     assert bad["error"]["code"] == "CONFLICT" and bad["error"]["detail"]["reason"] == "project_switched"

@@ -1,12 +1,13 @@
-"""단계 20 A2 쓰기 도구 — 모델·데이터 부분(P3, §9.12 `test_agent_tools_write`). 통합 전이라 `MODEL_TOOLS`·`DATA_TOOLS`·
-`PROJECT_WRITE_TOOLS`를 기존 도구 묶음에 더한 지역 레지스트리로 부른다(등록은 P4 `build_toolset`).
+"""단계 20 A2 쓰기 도구 — 모델·데이터 부분(P3, §9.12 `test_agent_tools_write`)과 P4 통합 뒤 더한 `bounds_set` 병합·
+`nondefault`, `result_export`, 열린 프로젝트 없이 A2 프로젝트 도구 23개. 전체 도구 묶음(`build_toolset()`)으로 부른다.
 
 확인: 읽기 도구가 시험 프로젝트에서 계약 키를 준다, 쓰기 도구는 `expected_manifest_hash`가 필요하고 틀리면 CONFLICT
 (`hash_mismatch`·`project_switched`), 모드별 등급(R1은 assist부터, R2는 operate만), `package_patch` 층 추가 거절,
 `case_set` 일부 실패 → 아무것도 안 씀, `data_import` 허용 밖 경로 → `INPUT_DIR`·기존 데이터 → `HUMAN_ONLY`,
-`scatter_make_cases` 기존 대표 → `HUMAN_ONLY`, 조합 확정(R2)·재확정 흐름, 감사 끝 줄 `created`(출처), 열린 프로젝트 없이
-→ INVALID_STATE + hint(R1·R2는 감사 두 줄이 사용자 설정 폴더). 실행 도구·계획 도구(bounds_set·result_export 등)는
-P1·P4 시험이 맡는다."""
+`scatter_make_cases` 기존 대표 → `HUMAN_ONLY`, 조합 확정(R2)·재확정 흐름, 감사 끝 줄 `created`(출처), `bounds_set`
+병합(지우기·덮어쓰기·같은 값)·키별 `nondefault`·`NONDEFAULT_BOUNDS`, `result_export`(사람 실행도, project.json 불변),
+열린 프로젝트 없이 → INVALID_STATE + hint(R1·R2는 감사 두 줄이 사용자 설정 폴더). 실행 도구 나머지는
+`test_agent_run_tools`·`test_agent_policy_approval`·`test_agent_e2e_a2`."""
 from __future__ import annotations
 
 import json
@@ -21,7 +22,6 @@ from ap_pkg_matfit.agent.registry import MAX_RESULT_BYTES, dumps
 from ap_pkg_matfit.agent.spec import Mode
 from ap_pkg_matfit.agent.tools.data import DATA_TOOLS
 from ap_pkg_matfit.agent.tools.model import MODEL_TOOLS
-from ap_pkg_matfit.agent.tools.project import PROJECT_WRITE_TOOLS
 from ap_pkg_matfit.agent.toolset import build_toolset
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
@@ -30,15 +30,11 @@ from tests.fixtures.combo_project import make_combo_project
 from tests.fixtures.make_project import make_project
 
 
-def _registry():
-    reg = build_toolset()
-    for spec in (*MODEL_TOOLS, *DATA_TOOLS, *PROJECT_WRITE_TOOLS):
-        reg.register(spec)
-    return reg
-
-
-REG = _registry()
+REG = build_toolset()
 P3_PROJECT_TOOLS = tuple(s.name for s in (*MODEL_TOOLS, *DATA_TOOLS))
+# 열린 프로젝트가 필요한 A2 도구 23개(§9.3.6): A2 25개 − project_create·request_human_action
+A2_PROJECT_TOOLS = tuple(sorted(s.name for s in REG.specs() if s.since == "0.5.0"
+                                and s.name not in ("project_create", "request_human_action")))
 _BEND = (("end_time", 0.015), ("velocity", 100.0))
 
 
@@ -145,10 +141,12 @@ def test_mode_tiers(world):
                                           "expected_manifest_hash": h})):
         err = _err(ro, name, args)
         assert err["code"] == "POLICY_DENIED" and err["issues"][0]["path"] == "tool", name
+        assert err["detail"]["reason"] == "MODE_TIER", name               # §9.4 1단계
     assist = hf.ctx(app, Mode.ASSIST)
     err = _err(assist, "combo_confirm", {"kind": "bend", "method_id": "m", "package_ids": ["pkg_a"],
                                          "expected_manifest_hash": h})
     assert err["code"] == "POLICY_DENIED"                          # R2는 operate만
+    assert err["detail"] == {"reason": "MODE_TIER", "mode": "assist", "tier": "R2"}
     _ok(assist, "case_set", {"case_ids": ["bend_a_front"], "velocity_mm_s": 120.0, "expected_manifest_hash": h})
     assert _hash(app) != h
 
@@ -202,7 +200,7 @@ def test_combo_status_preview_confirm_and_reconfirm(tmp_path, monkeypatch):
     assert out["added_applies_to"] == ["pkg_b"]
     assert [(r["package_id"], r["combo_id"], r["ok"]) for r in out["results"]] == [
         ("pkg_a", "bend_std--pkg_a", True), ("pkg_b", "bend_std--pkg_b", True)]
-    assert sorted(out["results"][0]["linked_cases"]) == ["bend_a_front", "bend_a_rear"]
+    assert sorted(out["results"][0]["linked_case_ids"]) == ["bend_a_front", "bend_a_rear"]
     assert out["manifest_hash"] == _hash(app) != h0
     end = _end(cp.root, "combo_confirm")
     assert end["created"] == [{"kind": "combo", "ref": "bend_std--pkg_a"}, {"kind": "combo", "ref": "bend_std--pkg_b"}]
@@ -454,9 +452,60 @@ def test_scatter_failure_restores_project(world, monkeypatch):
     assert app.project_service.load().case("bend_new_p05") is None
 
 
+# ---------------------------------------------------------------- 계획·결과(P4 통합 뒤): bounds_set 병합, result_export
+
+def test_bounds_set_merges_and_marks_nondefault(world):
+    hf, fx, app = world
+    ctx = hf.ctx(app, Mode.ASSIST)
+    rows0 = {r["key"]: r for r in _ok(ctx, "fit_key_options", {"role": "static"})["keys"]}
+    assert rows0["die.static_e"]["nondefault"] is True                  # 시험 프로젝트는 사용자 범위가 있다
+    # 지우기 → 자동 범위(기본), 다른 키의 사용자 범위는 그대로(병합)
+    out = _ok(ctx, "bounds_set", {"clear_bounds": ["die.static_e"], "expected_manifest_hash": _hash(app)})
+    rows = {r["key"]: r for r in out["bounds"]}
+    assert out["changed"] == ["die.static_e"] and rows["die.static_e"]["nondefault"] is False
+    assert "NONDEFAULT_BOUNDS:die.static_e" not in out["flags"]
+    kept = dict((k, (lo, hi)) for k, lo, hi in app.project_service.load().search_bounds)
+    assert "die.static_e" not in kept and kept["emc.static_e"] == (1.5e4, 2.5e4)
+    # 덮어쓰기 → 기본과 다름(NONDEFAULT_BOUNDS), 같은 값 다시 → changed 없음·해시 그대로
+    out2 = _ok(ctx, "bounds_set", {"bounds": [{"key": "die.static_e", "lower": 1.1e5, "upper": 1.5e5}],
+                                   "expected_manifest_hash": out["manifest_hash"]})
+    assert out2["changed"] == ["die.static_e"] and "NONDEFAULT_BOUNDS:die.static_e" in out2["flags"]
+    assert {r["key"]: r for r in out2["bounds"]}["die.static_e"]["nondefault"] is True
+    kept = dict((k, (lo, hi)) for k, lo, hi in app.project_service.load().search_bounds)
+    assert kept["die.static_e"] == (1.1e5, 1.5e5) and kept["emc.static_e"] == (1.5e4, 2.5e4)
+    same = _ok(ctx, "bounds_set", {"bounds": [{"key": "die.static_e", "lower": 1.1e5, "upper": 1.5e5}],
+                                   "expected_manifest_hash": out2["manifest_hash"]})
+    assert same["changed"] == [] and same["manifest_hash"] == out2["manifest_hash"]
+    both = _err(ctx, "bounds_set", {"bounds": [{"key": "die.static_e", "lower": 1.0e5, "upper": 1.5e5}],
+                                    "clear_bounds": ["die.static_e"], "expected_manifest_hash": _hash(app)})
+    assert both["code"] == "INVALID_INPUT" and _hash(app) == out2["manifest_hash"]
+
+
+def test_result_export_of_human_run(world):
+    """`result_export`(R1)는 사람이 제출한 실행도 내보낸다(출처 export.json `created_by` = 에이전트 세션)."""
+    hf, fx, app = world
+    from ap_pkg_matfit.application.run_service import RunRequest
+
+    rid = app.run_service.submit(RunRequest("recipe", fx.recipe_path))
+    assert app.worker.run_once() == rid
+    ctx = hf.ctx(app, Mode.ASSIST)
+    before = (fx.root / "project.json").read_bytes()
+    out = _ok(ctx, "result_export", {"run_id": rid, "case_ids": ["bend_a_front"]})
+    assert out["export_dir"] == f"runs/{rid}/exports/0001" and out["project_root"] == str(fx.root.resolve())
+    names = [f["path"] for f in out["files"]]
+    assert names[:3] == ["report.html", "parameters.csv", "metrics.csv"] and names[3:] == ["curves/bend_a_front.csv"]
+    meta = json.loads((fx.root / out["export_dir"] / "export.json").read_text(encoding="utf-8"))
+    assert meta["created_by"] == out["created_by"] and meta["created_by"].startswith("agent:")
+    assert (fx.root / "project.json").read_bytes() == before and out["manifest_hash"] == _hash(app)
+    assert not (fx.root / "runs" / rid / "agent.json").exists()            # 실행 출처는 그대로(사람 실행)
+    assert _err(hf.ctx(app, Mode.READ_ONLY), "result_export", {"run_id": rid})["code"] == "POLICY_DENIED"
+
+
 # ---------------------------------------------------------------- 열린 프로젝트 없이
 
 def test_tools_without_open_project(tmp_path, monkeypatch):
+    """§9.3.6: 열린 프로젝트 없이 A2 프로젝트 도구 23개 각각 → INVALID_STATE + hint project_recent·project_open(R1·R2는
+    감사 두 줄이 사용자 설정 폴더). request_human_action은 프로젝트 없이 성공(`project_root: null`)."""
     hf = make_host(tmp_path, monkeypatch)
     ctx = hf.ctx()
     h = "0" * 64
@@ -466,14 +515,31 @@ def test_tools_without_open_project(tmp_path, monkeypatch):
             "case_set": {"case_ids": ["c"], "velocity_mm_s": 1.0, "expected_manifest_hash": h},
             "data_summary": {}, "data_preview_table": {"path": str(tmp_path / "x.csv")},
             "data_import": {"case_id": "c", "paths": [str(tmp_path / "x.csv")], "expected_manifest_hash": h},
-            "scatter_make_cases": {"case_id": "c", "expected_manifest_hash": h}}
-    assert set(args) == set(P3_PROJECT_TOOLS)
+            "scatter_make_cases": {"case_id": "c", "expected_manifest_hash": h},
+            "fit_key_options": {"role": "static"},
+            "bounds_set": {"clear_bounds": ["die.static_e"], "expected_manifest_hash": h},
+            "plan_draft": {"recipe_id": "x", "stages": [{"stage_id": "s1", "test": "bending.3point@1",
+                                                         "material_keys": "die.static_e"}],
+                           "expected_manifest_hash": h},
+            "plan_validate": {"recipe_path": "recipes/x.yaml"},
+            "run_submit": {"recipe_path": "recipes/x.yaml", "expected_manifest_hash": h},
+            "run_cancel": {"run_id": "run-x"}, "run_resume": {"run_id": "run-x"},
+            "run_continue_preview": {"run_id": "run-x", "stage_id": "s1"},
+            "run_continue": {"run_id": "run-x", "stage_id": "s1", "expected_manifest_hash": h},
+            "run_confirm_lock": {"run_id": "run-x", "stage_id": "s1"}, "verify_grid": {},
+            "verify_submit": {"expected_manifest_hash": h}, "result_export": {"run_id": "run-x"}}
+    assert set(args) == set(A2_PROJECT_TOOLS) and len(args) == 23
     for name, a in args.items():
         err = _err(ctx, name, a)
         assert err["code"] == "INVALID_STATE" and err["hint"] == ["project_recent", "project_open"], name
     recs = _audit(hf.settings_dir)
-    for name in P3_PROJECT_TOOLS:
+    for name in A2_PROJECT_TOOLS:
         lines = [r for r in recs if r["tool"] == name]
         tier = REG.get(name).tier.name
         assert len(lines) == (1 if tier == "R0" else 2), name
         assert all(r["project_root"] is None and r["code"] in (None, "INVALID_STATE") for r in lines)
+        if len(lines) == 2:
+            assert lines[0]["seq"] == lines[1]["seq"] and [r["phase"] for r in lines] == ["start", "end"]
+    req = _ok(ctx, "request_human_action", {"kind": "setup", "summary": "새 프로젝트 폴더를 정해 주세요"})
+    assert req["project_root"] is None and req["state"] == "pending"
+    assert Path(req["path"]).is_file() and hf.settings_dir in Path(req["path"]).parents

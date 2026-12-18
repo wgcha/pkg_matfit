@@ -24,7 +24,6 @@ from ap_pkg_matfit.agent.audit import AUDIT_REL
 from ap_pkg_matfit.agent.spec import AgentSession, Mode, Tier, ToolContext, ToolSpec
 from ap_pkg_matfit.agent.toolset import build_toolset
 from ap_pkg_matfit.agent.tools.common import with_approval, with_hash
-from ap_pkg_matfit.agent.tools.human import HUMAN_TOOLS
 from ap_pkg_matfit.application.agent_approvals import MAX_REQUESTS_PER_SESSION
 from ap_pkg_matfit.application.agent_policy import BUDGET_LOCK_REL, ledger_line, charge_record, bind_record
 from ap_pkg_matfit.application.run_service import RunRequest
@@ -71,8 +70,8 @@ FAKE_SUBMIT = ToolSpec("fake_submit", "시험 제출", "시험용 비용 도구"
 
 
 def _registry():
-    reg = build_toolset()
-    for spec in (FAKE_WRITE, FAKE_SUBMIT, *HUMAN_TOOLS):
+    reg = build_toolset()                       # request_human_action은 P4 통합 뒤 묶음에 있다
+    for spec in (FAKE_WRITE, FAKE_SUBMIT):
         reg.register(spec)
     return reg
 

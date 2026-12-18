@@ -1,15 +1,21 @@
 """도구 묶음(명시적 등록 목록, 단계 20 §1). 새 도구는 여기에 더한다(추가만 — 이름 변경·삭제는 A3 하위 호환 규칙).
 
 `build_toolset("core")`는 `ToolSpec.core`인 도구만 등록한다(`matfit mcp --toolset core`, 모델별 도구 선택 정확도
-비교용). 목록은 계약 `stage20-agent-tools.md` §10.3·§10.4(프로그램 단위 도구 project_recent·project_open, 둘 다 core)."""
+비교용). 목록은 계약 `stage20-agent-tools.md` §10.3·§10.4(프로그램 단위 도구 project_recent·project_open, 둘 다 core)와
+A2 §9.3(0.5.0: 모델·데이터·계획·실행·사람 요청·`project_create` 25개, 그중 core 8개 → full 42 / core 22)."""
 from __future__ import annotations
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
 from .registry import ToolRegistry
+from .tools.data import DATA_TOOLS
+from .tools.human import HUMAN_TOOLS
 from .tools.journal import JOURNAL_TOOLS
-from .tools.project import PROJECT_TOOLS
+from .tools.model import MODEL_TOOLS
+from .tools.plan import PLAN_TOOLS
+from .tools.project import PROJECT_TOOLS, PROJECT_WRITE_TOOLS
 from .tools.results import RESULT_TOOLS
+from .tools.run import RUN_TOOLS
 from .tools.status import STATUS_TOOLS, server_info_spec
 from .tools.wait import RUN_WAIT
 
@@ -21,7 +27,9 @@ def build_toolset(toolset: str = "full") -> ToolRegistry:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"도구 묶음은 {', '.join(TOOLSETS)} 중 하나: {toolset!r}")
     reg = ToolRegistry()
     for spec in (server_info_spec(lambda: len(reg)), *PROJECT_TOOLS, *STATUS_TOOLS, RUN_WAIT, *RESULT_TOOLS,
-                 *JOURNAL_TOOLS):
+                 *JOURNAL_TOOLS,
+                 # A2(§9.3, since 0.5.0)
+                 *PROJECT_WRITE_TOOLS, *MODEL_TOOLS, *DATA_TOOLS, *PLAN_TOOLS, *RUN_TOOLS, *HUMAN_TOOLS):
         if toolset == "full" or spec.core:
             reg.register(spec)
     return reg

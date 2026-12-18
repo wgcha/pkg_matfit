@@ -652,7 +652,7 @@ def _cmd_material_unlink(args: argparse.Namespace, out: _Out) -> int:
 # ------------------------------------------------------------------ 에이전트 도구(단계 20)
 
 def _cmd_tools_list(args: argparse.Namespace, out: _Out) -> int:
-    specs = build_toolset().specs()
+    specs = build_toolset(getattr(args, "toolset", "full")).specs()
     out.emit([{"name": s.name, "tier": s.tier.name, "since": s.since, "title": s.title} for s in specs],
              [f"{s.name}\t{s.tier.name}\t{s.since}\t{s.title}" for s in specs])
     return 0
@@ -1201,7 +1201,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--library", default=None)
 
     tools = group("tools", "에이전트 도구(단계 20): 목록·입력 스키마·호출")
-    leaf(tools, "list", _cmd_tools_list, "도구 목록(이름·등급·since·제목)")
+    sp = leaf(tools, "list", _cmd_tools_list, "도구 목록(이름·등급·since·제목)")
+    sp.add_argument("--toolset", choices=list(TOOLSETS), default="full", help="도구 묶음(기본 full, mcp와 같음)")
     sp = leaf(tools, "schema", _cmd_tools_schema, "도구 입력 스키마(JSON 한 줄)")
     sp.add_argument("name")
     sp = leaf(tools, "call", _cmd_tools_call, "도구 호출(결과 봉투 JSON 한 줄)")

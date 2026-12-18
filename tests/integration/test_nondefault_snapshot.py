@@ -13,7 +13,6 @@ import json
 
 from ap_pkg_matfit.agent.spec import Mode
 from ap_pkg_matfit.agent.toolset import build_toolset
-from ap_pkg_matfit.agent.tools.plan import PLAN_TOOLS
 from ap_pkg_matfit.application._snapshot import load_plan
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.nondefault import NONDEFAULT_SNAPSHOT, read_nondefault
@@ -116,8 +115,6 @@ def test_agent_app_and_agent_recipe(tmp_path, monkeypatch):
     fx = _fx(tmp_path / "a")
     app = hf.host.open_project(fx.root)
     reg = build_toolset()
-    for spec in PLAN_TOOLS:
-        reg.register(spec)
     ctx = hf.ctx(app, Mode.OPERATE)
     env = reg.call(ctx, "plan_draft", {
         "expected_manifest_hash": app.project_service.manifest_hash(), "recipe_id": "snap",

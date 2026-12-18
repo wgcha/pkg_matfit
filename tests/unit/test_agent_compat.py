@@ -100,11 +100,32 @@ def test_program_tools_were_added_compatibly_from_0_3_0():
     """0.3.0 → 0.4.0(§10.4): 프로그램 단위 도구 둘(R0·core) 추가만, 기존 도구 모양은 그대로."""
     new = _current()
     added = sorted(n for n, t in new["tools"].items() if t["since"] == "0.4.0")
-    assert added == ["project_open", "project_recent"] and TOOLSET_VERSION == "0.4.0"
+    assert added == ["project_open", "project_recent"]
     assert all(new["tools"][n]["tier"] == "R0" and new["tools"][n]["core"] for n in added)
     old = copy.deepcopy(new)
     old["toolset_version"] = "0.3.0"
-    for name in added:
+    for name in [n for n, t in new["tools"].items() if t["since"] in ("0.4.0", "0.5.0")]:
         del old["tools"][name]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.3.0"})          # 추가했는데 그대로면 실패
+
+
+A2_CORE = {"combo_status", "fit_key_options", "plan_validate", "request_human_action", "project_create", "plan_draft",
+           "combo_confirm", "run_submit"}
+
+
+def test_a2_tools_were_added_compatibly_from_0_4_0():
+    """0.4.0 → 0.5.0(A2 §9.3): 25개 추가만(기존 17개 항목은 스냅샷 그대로), since 0.5.0, core 8개 → core 22개."""
+    new = _current()
+    snap = _old()
+    added = sorted(n for n, t in new["tools"].items() if t["since"] == "0.5.0")
+    assert len(added) == 25 and TOOLSET_VERSION == "0.5.0" and snap["toolset_version"] == "0.5.0"
+    assert {n for n in added if new["tools"][n]["core"]} == A2_CORE
+    assert len(new["tools"]) == 42 and sum(1 for t in new["tools"].values() if t["core"]) == 22
+    old = copy.deepcopy(new)
+    old["toolset_version"] = "0.4.0"
+    for name in added:
+        del old["tools"][name]
+    assert len(old["tools"]) == 17 and all(snap["tools"][n] == t for n, t in old["tools"].items())
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.4.0"})          # 추가했는데 그대로면 실패
