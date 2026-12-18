@@ -41,7 +41,8 @@ def _changed(before: dict[str, str], after: dict[str, str]) -> list[str]:
 
 def test_agent_drives_model_to_results(tmp_path, monkeypatch):
     # 전역 시험기 라이브러리(기본 = 사용자 설정 폴더/library)는 App을 만들 때 프로그램이 내장 시험기를 맞춰 두는 곳이라
-    # (GUI도 같음) 따로 두고, 끝에 내장 사본 말고는 바뀌지 않았는지만 본다
+    # (GUI도 같음 — "agent/·settings.json만" 규칙의 허용 예외, 결정 2026-12-18) 시험 위생상 따로 두고, 끝에 내장 사본 말고는
+    # 바뀌지 않았는지만 본다
     library = tmp_path / "global_library"
     monkeypatch.setenv(LIBRARY_ENV, str(library))
     parent = tmp_path / "projects"
