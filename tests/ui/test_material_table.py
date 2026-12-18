@@ -237,7 +237,16 @@ def test_family_column_suggestion_status_line_and_save(make_window, project):
     mp.reload_project()
     assert mt.family_text("emc") == "몰드 수지(EMC)" and not mt.dirty
     mt.set_family("emc", "")                                   # 미분류로 되돌리면 필드가 빠진다
-    assert mt.family_text("emc") == "미분류"
+    # 미분류로 풀면 표도 [재료 추천] 창과 같은 제안을 보인다(K2 최종 검증 잔여 — 예전엔 "미분류"로 숨기고 창만 제안)
+    assert mt.family_of("emc") == "" and mt.family_text("emc") == "제안: 몰드 수지(EMC) — 확인 필요"
+    seen = {}
+
+    def run(dlg):
+        seen.update({p.material: (p.family_id, p.confidence) for p in dlg.proposals()})
+        dlg.reject()
+    mp.run_propose = run
+    mt.propose_btn.click()
+    assert seen["emc"] == ("polymer.emc", "high")
     assert mp.save_package() and app.project_service.load().material_families == ()
     raw = (project.root / "project.json").read_text(encoding="utf-8")
     assert "material_families" not in raw

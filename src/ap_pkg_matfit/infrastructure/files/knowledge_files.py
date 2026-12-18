@@ -2,14 +2,15 @@
 
 - builtin: 저장소 `resources/knowledge/catalog.yaml` + `sources.yaml`(읽기만).
 - team: 설정 `knowledge_dirs`(절대 경로, 최대 10개, 나열 순서)의 `catalog.local.yaml`·`aliases.local.yaml`(읽기만).
-- user: 사용자 설정 폴더 `knowledge/`의 같은 두 파일. 별칭 파일만 프로그램이 쓴다(임시 파일 → 이름 바꾸기).
+- user: 사용자 설정 폴더 `knowledge/`의 같은 두 파일. 별칭 파일만 프로그램이 쓴다(임시 파일 → 이름 바꾸기, 실패하면
+  임시 파일을 지운다). 별칭 파일 자리가 파일이 아니면(폴더 등) 그 층의 별칭 오류(읽지도 쓰지도 않음).
 yaml은 `yaml.safe_load`만, 파일당 2 MiB를 넘으면 그 층을 거부한다. 없는 파일 = 빈 층. 로컬 층을 읽다 난 오류는
 어떤 것이든(yaml 값 생성 오류 포함) 그 층의 `read_issues`가 된다(예외를 밖으로 내지 않음)."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
@@ -70,6 +71,16 @@ def _read_yaml(p: Path) -> tuple[Any, str]:
     return data, ""
 
 
+def _read_aliases_file(p: Path) -> tuple[Any, str]:
+    """별칭 파일(내용 | None, 오류). 없는 파일 → (None, ""). 자리가 파일이 아니면(폴더 등) 오류 — 그 자리에 쓰지 않는다."""
+    try:
+        if p.exists() and not p.is_file():
+            return None, f"{p.name}: 파일이 아니다(폴더 등) — 별칭을 읽지도 쓰지도 않는다"
+    except (OSError, ValueError) as e:
+        return None, f"{p.name}: 읽기 오류 {type(e).__name__}"
+    return _read_yaml(p)
+
+
 class FileKnowledgeSource:  # KnowledgeSource
     def __init__(self, builtin_dir: Path, user_dir: Path, team_dirs: Sequence[str] = ()) -> None:
         self._builtin = Path(builtin_dir)
@@ -97,7 +108,7 @@ class FileKnowledgeSource:  # KnowledgeSource
 
     def _local(self, layer: str, label: str, d: Path) -> KnowledgeLayer:
         cat, e1 = _read_yaml(d / CATALOG_FILE)
-        ali, e2 = _read_yaml(d / ALIASES_FILE)
+        ali, e2 = _read_aliases_file(d / ALIASES_FILE)
         issues = tuple(e for e in (e1,) if e)
         if e2:            # 별칭 파일 오류는 별칭만 버린다(카탈로그 층은 그대로)
             ali = {"schema": 0, "aliases": [], "_error": e2}
@@ -163,11 +174,52 @@ class FileKnowledgeSource:  # KnowledgeSource
 
     # ---- 별칭 쓰기(사용자 층만)
 
-    def write_aliases(self, entries: tuple[AliasEntry, ...]) -> None:
+    def read_aliases(self) -> tuple[Any, str, str]:
+        """사용자 별칭 파일을 지금 다시 읽는다(쓰기 직전 합치기용): (내용 | None(파일 없음), 오류, 읽은 파일 표시).
+        표시(inode·mtime·크기)는 `write_aliases(expect=…)`가 그 사이 다른 쓰기가 있었는지 볼 때 쓴다."""
+        target = self._user / ALIASES_FILE
+        try:
+            stamp = _file_mark(target)
+            data, err = _read_aliases_file(target)
+        except Exception as e:  # noqa: BLE001 - 어떤 읽기 오류든 오류 문자열로(쓰지 않게)
+            return None, f"{ALIASES_FILE}: 읽기 오류 {type(e).__name__}", ""
+        if not err and _file_mark(target) != stamp:          # 읽는 사이 바뀜: 다시 읽게 한다
+            return data, "", ""
+        return data, err, stamp
+
+    def write_aliases(self, entries: tuple[AliasEntry, ...], extra: Mapping[str, Any] | None = None,
+                      expect: str | None = None) -> bool:
+        """사용자 별칭 파일 전체 교체(임시 파일 → `os.replace`). `extra` = 보존할 맨 위의 모르는 키(schema·aliases 밖,
+        다시 쓸 때 그대로 — 주석은 남지 않는다). `expect` = `read_aliases`가 준 파일 표시: 바꾸기 바로 전에 파일이 그와
+        다르면(그 사이 다른 창·프로세스가 씀) 쓰지 않고 False(다시 읽어 합치게). 잠금 파일은 없다. 쓰다 실패하면 임시
+        파일을 지우고 예외를 그대로 낸다."""
         self._user.mkdir(parents=True, exist_ok=True)
-        data = {"schema": 1, "aliases": [{"name": e.name, "family": e.family, "added_utc": e.added_utc, "by": e.by}
-                                         for e in entries]}
+        data: dict[str, Any] = {"schema": 1, "aliases": [
+            {"name": e.name, "family": e.family, "added_utc": e.added_utc, "by": e.by} for e in entries]}
+        for k, v in (extra or {}).items():
+            if k not in data:
+                data[k] = v
         target = self._user / ALIASES_FILE
         tmp = target.with_name(target.name + f".{os.getpid()}.tmp")
-        tmp.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        os.replace(tmp, target)
+        try:
+            tmp.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            if expect is not None and _file_mark(target) != expect:
+                tmp.unlink(missing_ok=True)
+                return False
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return True
+
+
+def _file_mark(p: Path) -> str:
+    """파일이 바뀌었는지 보는 표시(inode·mtime·크기 — `os.replace`마다 inode가 바뀐다). 없으면 "-"."""
+    try:
+        st = p.stat()
+    except FileNotFoundError:
+        return "-"
+    return f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
