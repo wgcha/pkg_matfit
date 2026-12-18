@@ -1,5 +1,6 @@
-"""단계 22 K2 이름 매칭(§6.2~§6.5): 정규화, 이름 점수(정확·짧은·유사 0.85 경계·접두·기억한 이름), 값·위치 근거,
-확신도(초안 6개 예), 동점 사전순, 후보 ≤ 3, 같은 입력 같은 출력. 카탈로그·값은 합성."""
+"""단계 22 K2 이름 매칭(§6.2~§6.5): 정규화, 이름 점수(정확·짧은·유사 0.85 경계·접두·기억한 이름), 가장 긴 정확 일치·
+`not_aliases`, 값·위치 근거, 확신도(초안 6개 예), 동점 사전순, 후보 ≤ 3, 같은 입력 같은 출력. 카탈로그·값은 합성
+(기본 카탈로그 이름 시험만 저장소 builtin)."""
 from __future__ import annotations
 
 import pytest
@@ -152,6 +153,94 @@ def test_remembered_name_is_high():
     # 이름 일부만 같으면 기억한 이름이 아니다, 카탈로그에 없는 family는 무시
     assert M.name_scores(["X1_top"], CAT, remembered) == {}
     assert M.name_scores(["zz"], CAT, remembered) == {}
+
+
+# ---------------------------------------------------------------- 가장 긴 정확 일치·not_aliases(K2 검증 수정)
+
+def test_longest_exact_alias_wins_over_shorter_alias_inside():
+    for name in ("die_attach", "L2_DIE_ATTACH", "die attach film"):
+        c = M.classify([name], {}, None, CAT)
+        assert (c.family_id, c.confidence) == ("polymer.syn_da", "high"), name
+        assert [x.family_id for x in c.candidates] == ["polymer.syn_da"]       # 안쪽 die(다이)는 후보도 아님
+    # 겹치지 않는 두 정확 일치는 그대로 모호(low), 따로 쓴 die는 다이
+    assert M.classify(["die_daf"], {}, None, CAT).confidence == "low"
+    assert M.classify(["die_top"], {}, None, CAT).family_id == "semiconductor.syn_die"
+    # 기억한 이름(이름 전체)도 가장 긴 정확 일치: 안쪽 별칭은 점수가 되지 않는다
+    hits = M.name_scores(["mold_die"], CAT, {"mold_die": "polymer.syn_da"})
+    assert set(hits) == {"polymer.syn_da"} and hits["polymer.syn_da"].kind == "remembered"
+
+
+def test_prefix_inside_exact_span_does_not_count():
+    # 접두 일치 구간 = 별칭 글자가 걸친 토큰까지: solder_resist 묶음 앞의 solder(금속 솔더 별칭)는 토큰 0 →
+    # 더 긴 정확 일치(solder_resist) 안이라 점수가 되지 않는다. 정확 일치 묶음 안의 유사·접두 일치도 마찬가지
+    cat = _builtin()
+    assert set(M.name_scores(["solder_resist"], cat)) == {"polymer.solder_resist"}
+    assert set(M.name_scores(["solder_ball"], cat)) == {"metal.solder"}      # solder 토큰은 금속 솔더 정확 일치
+    assert M.name_scores(["SUBSTR_x"], CAT)["laminate.syn_sub"].kind == "prefix"   # 정확 일치가 없으면 그대로
+
+
+def test_not_aliases_block_matches_inside_that_name():
+    d = syn_builtin()
+    d["families"]["semiconductor.syn_die"]["not_aliases"] = ["silicone", "si_3_n_4"]
+    pl, issues = C.parse_layer(d, "builtin", SPECS, TESTS)
+    assert pl is not None, issues
+    cat, issues = C.merge([pl], SPECS)
+    assert not issues
+    assert cat.family("semiconductor.syn_die").not_aliases == ("silicone", "si_3_n_4")
+    for name in ("silicone", "Silicone_gel", "Si3N4", "si3n4_layer"):
+        assert "semiconductor.syn_die" not in M.name_scores([name], cat), name
+    assert M.classify(["silicone"], {}, None, CAT).family_id == "semiconductor.syn_die"   # 목록 없으면 비슷한 이름
+    assert M.name_scores(["si3n4_die"], cat)["semiconductor.syn_die"].alias == "die"       # 목록 밖 일치는 그대로
+    assert M.name_scores(["silicon"], cat)["semiconductor.syn_die"].kind == "exact"
+    assert C.exact_alias(cat, {}, ["Si3N4"]) is None and C.exact_alias(CAT, {}, ["Si3N4"]) == "semiconductor.syn_die"
+    # 지문: 빈 not_aliases는 지문에 들지 않는다(목록이 있으면 바뀐다)
+    assert cat.fingerprint != CAT.fingerprint
+    assert syn_catalog().fingerprint == CAT.fingerprint
+
+
+@pytest.mark.parametrize("bad, needle", [(["Silicone"], "not_aliases"), (["s"], "not_aliases"),
+                                         (["silicon"], "함께")])
+def test_not_aliases_must_be_normalized_and_distinct_from_aliases(bad, needle):
+    d = syn_builtin()
+    d["families"]["semiconductor.syn_die"]["not_aliases"] = bad
+    pl, issues = C.parse_layer(d, "builtin", SPECS, TESTS)
+    assert pl is None and any(needle in i.message for i in issues), [i.message for i in issues]
+
+
+def _builtin() -> C.Catalog:
+    from tests.unit.test_knowledge_catalog import builtin_dict
+    pl, issues = C.parse_layer(builtin_dict(), "builtin", SPECS, TESTS)
+    assert pl is not None, issues
+    cat, issues = C.merge([pl], SPECS)
+    assert not issues
+    return cat
+
+
+@pytest.mark.parametrize("name, roles, family, confidence", [
+    ("die_attach", None, "polymer.die_attach", "high"),
+    ("DIE-ATTACH film", None, "polymer.die_attach", "high"),
+    ("solder_resist", None, "polymer.solder_resist", "high"),
+    ("solder mask", None, "polymer.solder_resist", "high"),
+    ("molding_compound", None, "polymer.emc", "high"),
+    ("epoxy molding compound", None, "polymer.emc", "high"),
+    ("DA1", None, "polymer.die_attach", "medium"),                 # 짧은 별칭 da(정확만, 상한 보통)
+    ("DA1", {"interlayer_thin"}, "polymer.die_attach", "medium"),
+    ("DAF", None, "polymer.die_attach", "high"),
+    ("solder_ball", None, "metal.solder", "high"),
+])
+def test_builtin_catalog_names(name, roles, family, confidence):
+    c = M.classify([name], {}, roles, _builtin())
+    assert (c.family_id, c.confidence) == (family, confidence), c.candidates
+
+
+@pytest.mark.parametrize("name", ["compound_semiconductor", "compound", "silicone", "Silicone gel", "Si3N4", "SiO2",
+                                  "silicon_nitride"])
+def test_builtin_catalog_false_friends(name):
+    cat = _builtin()
+    c = M.classify([name], {}, None, cat)
+    assert not (c.family_id == "polymer.emc" and c.confidence == "high"), c.candidates
+    assert "semiconductor.si_die" not in M.name_scores([name], cat), name
+    assert "compound" not in cat.family("polymer.emc").aliases
 
 
 # ---------------------------------------------------------------- 값·위치 근거(§6.4)

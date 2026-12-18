@@ -16,7 +16,9 @@ groups:
 families:
   polymer.emc:
     label_ko: 몰드 수지(EMC)
-    aliases: [emc, mold, molding, compound, encapsulant, 몰드, 몰딩, 봉지재]
+    # 단독 compound는 별칭이 아니다(compound semiconductor 등) — 여러 토큰 형식만
+    aliases: [emc, mold, molding, molding_compound, mold_compound, epoxy_molding_compound, encapsulant, 몰드, 몰딩,
+      봉지재]
     signature:
       params: [static_e, rho]
       stack_role: [top_cover]
@@ -91,6 +93,8 @@ families:
   semiconductor.si_die:
     label_ko: 실리콘 다이
     aliases: [die, chip, si, silicon, 다이]
+    # 이 이름 안의 일치는 실리콘 다이로 보지 않는다(실리콘 고무·질화규소·산화규소·탄화규소)
+    not_aliases: [silicone, si_3_n_4, sio_2, silicon_nitride, silicon_dioxide, silicon_carbide]
     signature:
       params: [static_e, rho]
     params:
@@ -124,7 +128,7 @@ families:
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 3점 굽힘 파괴 강도 — 재료 상수가 아니고 연삭·다이싱 손상과 두께에 좌우
   polymer.die_attach:
     label_ko: 다이 접착재(DAF·페이스트)
-    aliases: [daf, die_attach, adhesive, 접착]
+    aliases: [da, daf, die_attach, adhesive, 접착]
     signature:
       params: [static_e]
       stack_role: [interlayer_thin]

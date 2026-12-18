@@ -1,12 +1,14 @@
 """재료 제안 창(단계 22 K2 §6.7): PKG 재료 표의 [재료 추천]이 연다. 재료 키마다 한 행.
 
 칸: ☐ | 재료 키 | 층 이름 | 추천 분류(콤보) | 확신도 | 근거 | 바꿀 값 수 | 이 이름 기억. 선택한 행 아래 상세: 파라미터 |
-지금 값 | 제안 값 | 출처 | 제안 탐색 범위(+ 지울 값·메모).
+지금 값 | 제안 값 | 출처 | 지금 탐색 범위 | 제안 탐색 범위(+ 지울 값·메모). 지금 범위가 사용자 지정이면 바뀐다는 메모.
 
 - 기본 체크: 높음·보통 켬. 낮음은 끄고 분류 칸을 비운다 — 사람이 계열을 직접 골라야 체크할 수 있다. 이미 분류된 재료는
   "지정됨"·끔(값을 덮어쓰므로).
-- "이 이름 기억": 기본 켬, 사람이 확인하는 규칙 행에만 있다(에이전트 제안 행에는 없음, K5). 켠 행은 재료 키(정규화)만
-  별칭으로 기억한다 — 층 이름·.k 이름은 기억하지 않는다. 실제로 쓰는 때는 [PKG 저장](저장 안 하면 기억도 안 함).
+- "이 이름 기억": 사람이 확인하는 규칙 행에서 적용할 수 있을 때만 켜고 끌 수 있고 기본 켬. 낮음은 계열을 고르기 전엔
+  끈 채 비활성(고르면 켬), 가져온 PKG의 재료 키(.k 이름에서 옴)는 끈 채 잠근다("기억 안 함"), 에이전트 제안 행에는 칸이
+  없다(K5). 켠 행은 재료 키(정규화)만 별칭으로 기억한다 — 층 이름·.k 이름은 기억하지 않는다. 실제로 쓰는 때는
+  [PKG 저장](저장 안 하면 기억도 안 함).
 - [적용](기본 단추): 체크한 행을 표의 편집 상태에 넣는다(창을 연 쪽이 `selected()`·`remember()`로 적용 계획을 만든다).
 - 층 이름·근거의 별칭은 신뢰하지 않는 입력이라 일반 글(표 칸·PlainText 라벨)로만 보인다."""
 from __future__ import annotations
@@ -22,18 +24,22 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
 from ap_pkg_matfit.domain.knowledge.matching import evidence_text
 from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO
 from ap_pkg_matfit.domain.knowledge.proposal import CONFIDENCE_KO, ORIGIN_KO, MaterialProposal, changed_count
+from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.material_table import COLUMNS as PARAM_COLUMNS
 
 COLUMNS = ("", "재료 키", "층 이름", "추천 분류", "확신도", "근거", "바꿀 값 수", "이 이름 기억")
 C_CHECK, C_MAT, C_LAYERS, C_FAMILY, C_CONF, C_EVIDENCE, C_COUNT, C_REMEMBER = range(len(COLUMNS))
-DETAIL_COLUMNS = ("파라미터", "지금 값", "제안 값", "출처", "제안 탐색 범위")
+DETAIL_COLUMNS = ("파라미터", "지금 값", "제안 값", "출처", "지금 탐색 범위", "제안 탐색 범위")
 PICK_TEXT = "— 계열을 고르세요 —"
 CONF_FG = {"high": theme.SUCCESS, "medium": theme.WARNING, "low": theme.DANGER, "assigned": theme.TEXT_MUTED}
 LOW_TIP = "확신도가 낮습니다: 추천 분류 칸에서 계열을 직접 골라야 체크할 수 있습니다."
 ASSIGNED_TIP = "이미 분류된 재료입니다. 체크하면 지금 값을 카탈로그 값으로 덮어씁니다."
 REMEMBER_TIP = ("켜면 [PKG 저장] 때 이 재료 키(정규화)를 이 계열의 별칭으로 기억합니다(사용자 설정 폴더 knowledge/). "
                 "층 이름·.k 이름은 기억하지 않습니다.")
+REMEMBER_PICK_TIP = "계열을 고르면 이 이름을 기억할 수 있습니다."
+REMEMBER_IMPORT_TIP = "가져온 모델(.k)의 재료 키는 .k 이름에서 와서 기억하지 않습니다."
+REPLACE_NOTE = "적용하면 지금 사용자 지정 탐색 범위를 바꿉니다: "
 HEAD_TEXT = ("재료 키·층 이름·입력한 값·적층 위치로 재료 분류와 초기값·탐색 범위를 제안합니다. 체크한 행을 [적용]하면 "
              "PKG 재료 표에 들어가고 [PKG 저장] 때 저장됩니다. 층 재료 모델은 바꾸지 않습니다.")
 
@@ -58,7 +64,10 @@ class MaterialProposeDialog(QDialog):
     def __init__(self, proposals: Sequence[MaterialProposal], options: Sequence[tuple[str, str, str]],
                  current: Mapping[str, float] | None = None,
                  propose_for: Callable[[str, str], MaterialProposal] | None = None,
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, *,
+                 current_bounds: Mapping[str, tuple[float, float, str]] | None = None) -> None:
+        """`current` = 지금 값(키 `재료.파라미터`), `current_bounds` = 지금 탐색 범위(키 → (하한, 상한, 출처
+        auto|manual|model|limit))."""
         super().__init__(parent)
         self.setWindowTitle("재료 추천")
         self.resize(1040, 600)
@@ -67,6 +76,7 @@ class MaterialProposeDialog(QDialog):
         self._options = list(options)
         self._labels = {fid: label for fid, label, _g in options}
         self._current = dict(current or {})
+        self._current_bounds = dict(current_bounds or {})
         self._propose_for = propose_for
         self._combos: list[QComboBox] = []
         self._syncing = False
@@ -211,16 +221,25 @@ class MaterialProposeDialog(QDialog):
                 cnt.setText(f"{n}" + (f" · 범위 {len(p.bounds)}" if p.bounds else ""))
             cnt.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             rem = self.table.item(r, C_REMEMBER)
-            if p.source == "rules":
+            offered = bool(rem.flags() & Qt.ItemIsEnabled) and rem.data(Qt.CheckStateRole) is not None
+            if p.rememberable:                      # 사람이 확인하는 행(낮음은 고른 뒤): 처음 보일 때 기본 켬
                 rem.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
-                if initial:
+                if initial or not offered:
                     rem.setCheckState(Qt.Checked)
                 rem.setText("기억")
                 rem.setToolTip(REMEMBER_TIP)
+                rem.setForeground(QBrush(QColor(theme.TEXT)))
+            elif p.source == "rules":               # 가져온 모델 재료 키(.k 이름)·계열을 고르기 전 낮음 행: 끈 채 잠금
+                rem.setFlags(Qt.ItemIsSelectable)
+                rem.setCheckState(Qt.Unchecked)
+                rem.setText("기억 안 함" if p.imported else "기억")
+                rem.setToolTip(REMEMBER_IMPORT_TIP if p.imported else REMEMBER_PICK_TIP)
+                rem.setForeground(QBrush(QColor(theme.TEXT_MUTED)))
             else:                                   # 에이전트 제안 행(K5): 칸 없음
                 rem.setFlags(Qt.ItemIsSelectable)
                 rem.setData(Qt.CheckStateRole, None)
                 rem.setText("")
+                rem.setToolTip("")
         finally:
             self._syncing = was
 
@@ -288,14 +307,21 @@ class MaterialProposeDialog(QDialog):
         cur = self._material_values(p.material)
         bounds = {b.param: b for b in p.bounds}
         rows: list[tuple[str, ...]] = []
+        replaced: list[str] = []
         for v in p.values:
             b = bounds.get(v.param)
             rng = f"{_num(v.param, b.lower)} ~ {_num(v.param, b.upper)} ({ORIGIN_KO.get(b.origin, b.origin)})" \
                 if b is not None else "-"
+            now = self._current_bounds.get(f"{p.material}.{v.param}")
+            now_txt = "-" if now is None else \
+                f"{_num(v.param, now[0])} ~ {_num(v.param, now[1])} ({SOURCE_KO.get(now[2], now[2])})"
+            if (b is not None and now is not None and now[2] == "manual" and not p.raw_card
+                    and (b.origin == "auto" or (b.lower, b.upper) != (now[0], now[1]))):
+                replaced.append(_HEAD.get(v.param, v.param))
             rows.append((_HEAD.get(v.param, v.param), _num(v.param, cur.get(v.param)), _num(v.param, v.value),
-                         origin_text(v.origin, v.n_history), rng))
+                         origin_text(v.origin, v.n_history), now_txt, rng))
         for c in p.clears:
-            rows.append((_HEAD.get(c, c), _num(c, cur.get(c)), "(지움)", "다른 경화 형식", "-"))
+            rows.append((_HEAD.get(c, c), _num(c, cur.get(c)), "(지움)", "다른 경화 형식", "-", "-"))
         for i, row in enumerate(rows):
             self.detail.insertRow(i)
             for c, text in enumerate(row):
@@ -305,6 +331,8 @@ class MaterialProposeDialog(QDialog):
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.detail.setItem(i, c, it)
         notes = list(p.notes)
+        if replaced:
+            notes.insert(0, REPLACE_NOTE + ", ".join(replaced))
         if p.note:
             notes.append(p.note)
         if p.confidence == "low" and not p.family_id:
@@ -329,12 +357,10 @@ class MaterialProposeDialog(QDialog):
                 if p.applicable and self.table.item(r, C_CHECK).checkState() == Qt.Checked]
 
     def remember(self) -> set[str]:
-        """"이 이름 기억"을 켠 체크 행의 재료 키(규칙 행만)."""
+        """"이 이름 기억"을 켠 체크 행의 재료 키(기억할 수 있는 규칙 행만 — 가져온 PKG 재료 키·고르기 전 낮음 아님)."""
         out: set[str] = set()
         for p in self.selected():
-            r = self.row_of(p.material)
-            it = self.table.item(r, C_REMEMBER)
-            if p.source == "rules" and it.flags() & Qt.ItemIsUserCheckable and it.checkState() == Qt.Checked:
+            if p.rememberable and self.can_remember(p.material) and self.remember_checked(p.material):
                 out.add(p.material)
         return out
 
@@ -365,7 +391,13 @@ class MaterialProposeDialog(QDialog):
         box.setCurrentIndex(box.findData(family_id))
 
     def has_remember(self, material: str) -> bool:
-        return bool(self.table.item(self.row_of(material), C_REMEMBER).flags() & Qt.ItemIsUserCheckable)
+        """"이 이름 기억" 칸에 체크 상자가 보인다(잠겼어도)."""
+        return self.table.item(self.row_of(material), C_REMEMBER).data(Qt.CheckStateRole) is not None
+
+    def can_remember(self, material: str) -> bool:
+        """"이 이름 기억"을 켜고 끌 수 있다."""
+        flags = self.table.item(self.row_of(material), C_REMEMBER).flags()
+        return bool(flags & Qt.ItemIsUserCheckable and flags & Qt.ItemIsEnabled)
 
     def remember_checked(self, material: str) -> bool:
         it = self.table.item(self.row_of(material), C_REMEMBER)

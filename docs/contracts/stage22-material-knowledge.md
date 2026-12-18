@@ -97,6 +97,7 @@ families:
   polymer.emc:
     label_ko: 몰드 수지(EMC)
     aliases: [emc, mold, mold_cap]          # 정규화 형식(§6.2)
+    not_aliases: []                         # 선택(K2): 이 이름 안의 일치는 이 family로 보지 않음(§6.3)
     signature: {params: [static_e, rho], stack_role: [top_cover]}
     models:
       - {mode: plastic_erosion, hardening: bilinear, tests: [bending.3point@1], note: "…"}
@@ -115,6 +116,7 @@ families:
 | family ID | `^[a-z_]+\.[a-z0-9_]+$`, 앞부분 = 있는 group |
 | `label_ko` | 필수, ≤ 40자 |
 | `aliases` | 정규화(§6.2) 뒤 토큰을 `_`로 이은 형식, 각 ≥ 2자 |
+| `not_aliases` | 선택(K2 검증 수정). `aliases`와 같은 형식, 같은 family `aliases`와 겹치면 오류. 이름 안에 이 토큰 묶음이 있으면 그 묶음 안의 별칭 일치(정확·유사·접두)는 이 family 점수가 되지 않는다(§6.3, 예 `semiconductor.si_die`: `silicone`·`si_3_n_4`·`sio_2`). 빈 목록은 지문에서 빠진다(`OMIT_DEFAULT`). 로컬 층은 새 family에만 줄 수 있다(overrides 없음) |
 | `signature.params` | 그 family `params`에 있는 이름. 창 = 그 파라미터의 `range`. `stack_role` ⊆ {`bottom`, `top_cover`, `interlayer_thin`, `interlayer_thick`} |
 | `models[]` | `mode` ∈ {elastic, plastic, plastic_erosion}, `hardening` ∈ {none, bilinear, swift, hs, swift_hs}, `tests` = 있는 TestKind ID. 첫 항목이 권장 |
 | `params.<p>` | `p` ∈ 모델 파라미터. `typical`·`range`·`limit`·`limit_basis`(`source`\|`rule`)·`src`(≥ 1) 필수, `fix` ∈ {never(기본), prefer, always}, `ratio_to`(같은 family의 다른 파라미터, 값 = 이 값 ÷ 그 값), `note`. `limit_basis: rule`이면 `note` 필수(근거 규칙 설명) |
@@ -336,6 +338,8 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - **기억한 이름**(사용자·팀 별칭 파일, 이름 전체 토큰이 정확히 같음): name = 2.5.
 - **정확**: r == ja, |a| ≥ 3 → 2.0. **짧은 정확**: |a| ≤ 2 → 1.5.
 - **유사**: |a| ≥ 4이고 `difflib.SequenceMatcher(None, r, ja).ratio()` ≥ **0.85** → 1.6 × ratio. **접두**: 짧은 쪽 ≥ 4자이고 긴 쪽이 그것으로 시작 → 1.6 × 0.9. |a| ≤ 3인 별칭은 유사·접두 일치 없음.
+- **가장 긴 정확 일치가 이긴다**(K2 검증 수정): 한 이름 안에서 정확 일치(정확·짧은 정확·기억한 이름 = 이름 전체)한 토큰 묶음 안쪽의 더 짧은 정확 일치와, 그 묶음 안(같은 묶음 포함)의 유사·접두 일치는 점수가 되지 않는다. 일치 구간: 정확·유사 = 비교한 묶음, 별칭이 묶음 앞부분인 접두 = 별칭 글자가 걸친 토큰까지. 예 `die_attach` → die attach(안쪽 `die` → Si 다이 아님), `solder_resist` → 솔더 레지스트(안쪽 `solder` 정확·접두 → 금속 솔더 아님). 겹치지 않는 두 정확 일치(`emc_sub`)는 그대로 모호.
+- **`not_aliases`**(§3.2): family의 이 목록과 같은 토큰 묶음이 이름에 있으면 그 묶음 안 일치는 그 family 점수가 되지 않는다(`silicone`·`Silicone gel`·`Si3N4` → Si 다이 아님, `si3n4_die`의 `die`는 그대로). K1 `exact_alias`(표의 "제안" 표시)도 같은 목록을 지킨다. 기본 카탈로그 별칭: 단독 `compound`는 없다(여러 토큰 `molding_compound`·`mold_compound`·`epoxy_molding_compound`만), 다이 접착에 짧은 별칭 `da`(짧은 정확 → 상한 medium).
 - family 이름 점수 = 모든 이름·별칭 중 최댓값(정확 > 유사 순서로 종류도 기록).
 
 ### 6.4 값·위치 근거
@@ -352,9 +356,11 @@ overrides:                     # 아래 층의 family 값 바꾸기
 
 ### 6.6 제안 구조 (`domain/knowledge/proposal.py`, GUI·에이전트 공용)
 - `FamilyCandidate(family_id, score, name_kind "remembered"|"exact"|"short"|"similar"|"prefix"|"", alias, evidence, values_in, values_out, role_match)`.
-- `ProposedValue(param, value, origin "history"|"user"|"team"|"builtin"|"agent", n_history: int = 0)`, `ProposedBound(param, lower, upper, origin "catalog"|"history")`.
+- `ProposedValue(param, value, origin "history"|"user"|"team"|"builtin"|"agent", n_history: int = 0)`, `ProposedBound(param, lower, upper, origin "catalog"|"history"|"auto")`("auto" = 제안 값 기준 자동 규칙, K2 검증 수정).
 - `MaterialProposal(material, current_family, candidates, family_id, confidence "high"|"medium"|"low"|"assigned", source "rules"|"agent", values, bounds, mode_hint, hardening, clears: tuple[str, ...], notes, raw_card: bool, note: str = "")`.
 - 값: 그 family의 권장 모델(`models[0]`)과 경화 형식의 파라미터만, 이력 중앙값(K4, n ≥ 3) → 병합 카탈로그 `typical`(층 우선순위대로). `ratio_to` 항목은 대상 값 × 비. 범위: 같은 우선순위의 `range`(로그 키면 그대로, 모델 하드 범위로 자름). **절대 한계는 쓰지 않는다**(카탈로그 기본이 이미 적용됨).
+- 유효 한계(K2 검증 수정): 제안 값은 **사용자 절대 한계(PKG 표의 저장 전 상태 포함) ∩ 그 family 카탈로그 한계 ∩ 모델 하드 범위**(비 항목은 카탈로그 비 한계 × 대상 값; 사용자·카탈로그가 겹치지 않으면 사용자 한계) 안으로 맞추고, 맞췄으면 `notes`에 "{p}: 제안 값 x이 {사용자 절대 한계|카탈로그 한계|모델 한계} 밖이라 한계 끝 y로 맞췄습니다 — 한계에 붙음으로 판정될 수 있습니다". 범위는 같은 유효 한계로 자른다.
+- 범위 끝 규칙(K2 검증 수정): 범위가 한 점·자른 뒤 비었음·제안 값이 범위 밖·**제안 값이 범위 끝 1% 안**(정규화 좌표 — 사용자 지정 범위의 탐색 눈금(상한 ≥ 10 × 하한이면 로그)과 로그 키(비율 규칙)의 로그 눈금 중 하나라도, `AT_LIMIT_FRACTION`)이면 그 범위 대신 제안 값 기준 기존 자동 규칙(×0.5~×2 로그·±0.3 분율, `search_bounds.key_bounds`(사용자 한계 + 카탈로그 기본 한계))을 출처 "auto"로 내고 이유를 `notes`에 적는다. 적용하면 그 키의 사용자 지정 범위를 지우고 자동으로 둔다(`ApplyPlan.autos`) — 창에 보인 범위 = 표·컴파일러가 쓰는 범위. 예: 기본 카탈로그 Si 다이 E는 typical = range 상한 → 자동 규칙 범위(×0.5~×2를 카탈로그 한계로 자름).
 - 층 `material_model`은 바꾸지 않는다. 층 모드가 명시되어 권장과 다르면 그 모드에 유효한 파라미터만 채우고 `notes`에 "층 모델 {mode} — 카탈로그 권장 {mode}". 다른 경화 형식의 기준값은 `clears`에 넣어 지운다(`HARDENING_PARAMS`).
 - 원본 카드 재료: 분류만(값·범위 없음, stage18 규칙). 값 카드 연결 재료: 값 적용 시 `edited = True`가 된다는 `notes`.
 
@@ -362,10 +368,11 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - 여는 곳: PKG 재료 표의 **[재료 추천]**(이 PR의 유일한 새 버튼). 지금 PKG의 재료 키마다 한 행.
 - 칸: ☐ | 재료 키 | 층 이름 | 추천 분류(콤보) | 확신도 | 근거(예 "별칭 emc · 값 2/2 · 위치 맞음") | 바꿀 값 수 | 이 이름 기억.
 - 기본 체크: high·medium 체크, low는 체크 해제 + 분류 칸 빈 값(사용자가 family를 직접 골라야 체크 가능), 이미 분류된 재료는 확신도 "지정됨"·체크 해제(값 덮어쓰기라서).
-- 선택 행 아래 상세: 파라미터 | 지금 값 | 제안 값 | 출처(이력 n건·사용자·팀·기본) | 제안 탐색 범위.
-- "이 이름 기억": 기본 켜짐, 사람이 확정한 행에서만 보인다. 켜진 행은 **재료 키**(정규화)만 별칭으로 기억한다(층 이름·`.k` 이름은 절대 아님). 에이전트 제안 행(K5)에는 칸이 없다.
+- 선택 행 아래 상세: 파라미터 | 지금 값 | 제안 값 | 출처(이력 n건·사용자·팀·기본) | 지금 탐색 범위(출처) | 제안 탐색 범위(출처). 지금 범위가 사용자 지정이고 제안이 그것을 바꾸면 "적용하면 지금 사용자 지정 탐색 범위를 바꿉니다: …" 메모(K2 검증 수정).
+- "이 이름 기억": 기본 켜짐, 사람이 확정한 행에서만 켜고 끌 수 있다 — 적용할 수 있는 규칙 행(low는 사람이 family를 고르기 전엔 끈 채 비활성, 고르면 기본 켜짐). 켜진 행은 **재료 키**(정규화)만 별칭으로 기억한다(층 이름·`.k` 이름은 절대 아님). 에이전트 제안 행(K5)에는 칸이 없다. **가져온 PKG의 재료 키**는 기본값이 `.k` 재료 제목·부품 이름이라(§0a-6) 끈 채 잠근다("기억 안 함", `MaterialProposal.imported` → `rememberable` 거짓, 적용 계획에도 안 들어감). 같은 재료를 다시 적용하면 기억 여부는 마지막 적용을 따른다(끄면 이전 적용의 기억도 지움).
 - [적용](대화창 기본 단추): 체크한 행을 표의 편집 상태에 넣는다(기준값·범위 + `bound_origins`·분류 `by: "user"`, 지움 목록). 저장은 기존 [PKG 저장]이고, 그때 `model_page._apply_package`가 기억할 별칭을 `KnowledgeService.remember_aliases`로 쓴다(저장 안 하면 기억도 안 함).
 - `application/material_advisor.py:MaterialAdvisor(knowledge: KnowledgeService, projects: ProjectService)`: `propose(package_id, *, pending_values=None, pending_families=None) -> tuple[MaterialProposal, ...]`, `apply_plan(proposals) -> ApplyPlan(values, clears, bounds, origins, families)`(서비스 호출은 저장 경로가 함).
+- 별칭 파일 쓰기(K2 검증 수정): 사용자 별칭 파일을 읽지 못했으면(yaml·형식 오류, 항목 하나라도 틀림, 사용자 층 읽기 실패) `remember_aliases`는 **쓰지 않고** INVALID_STATE(파일은 그대로 — 전체 교체라 덮으면 맞는 항목까지 잃는다). [PKG 저장]은 막지 않고 경고("PKG 저장됨 — … 이름 기억(별칭 파일 쓰기) 실패: …")를 띄우며, 시험 패널 `package_saved()` 알림은 늘 한다.
 
 ### 6.8 K2 규칙 요약
 - 매칭·제안은 순수 계산(같은 입력 → 같은 출력). 별칭 파일 쓰기는 `remember_aliases` 한 곳, 호출은 GUI 저장 경로 하나.
@@ -378,10 +385,20 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - 입력 묶음 `MaterialInput`(이름·층 이름·값·위치·층 모드·카드), `CardRef(kind, name, mode)`, 이력 사전값 자리 `HistoryPrior`·`history_map(stats)`(K4가 채움 — 지금 `history_stats()`는 비어 카탈로그 typical만 씀).
 - `MaterialAdvisor.propose`에 `package`·`materials`·`cards` 키워드를 더했다(저장 안 된 PKG 편집기·재료 표 상태로 제안). 창의 콤보에서 family를 바꾸면 `proposal_for(package_id, material, family_id, …)`로 그 family 제안을 다시 만든다(모르는 PKG·재료·family는 NOT_FOUND). 가져온 PKG·적층에 없는 재료는 위치 모름.
 - `ApplyPlan`에 `remember`(별칭으로 기억할 (재료 키, family) — `source == "rules"`이고 "이 이름 기억"이 켜진 적용 행만)·`skipped`를 더했다. `families` = 재료 → (family ID, by), by는 규칙 행 `"user"`·에이전트 행 `"agent"`. 표는 family ID만 들고 저장은 기존 `_save_families`(by 기본 `"user"`)라 `"agent"` 기록은 K5가 잇는다.
-- 범위는 카탈로그 range를 모델 하드 범위와 **사용자 절대 한계**로 자른다. 한 점 range·자른 뒤 하한 ≥ 상한·제안 값이 범위 밖·고정(fixed) 역할 파라미터는 범위를 내지 않는다(자동 범위 그대로). 표시 단위 변환은 창이 `material_table.COLUMNS`로 한다.
+- 범위는 카탈로그 range를 모델 하드 범위와 **유효 한계**(§6.6)로 자른다. 고정(fixed) 역할 파라미터는 범위를 내지 않는다. 한 점 range·자른 뒤 하한 ≥ 상한·제안 값이 범위 밖·범위 끝 1% 안은 검증 수정 뒤 자동 규칙 범위(§6.6 범위 끝 규칙). 표시 단위 변환은 창이 `material_table.COLUMNS`로 한다.
 - 빌트인 카탈로그 family에는 `models`가 없다: 권장 모델이 없으면 층 모드 그대로, `auto` 층은 기본 파라미터(ρ·ν·정적·동적 E) + 이미 기준값이 있는 파라미터만 채우고 `clears`는 없다. 명시 `elastic` 층에도 `clears`가 없다. 경화 `none`·소성 층은 경화 파라미터를 건드리지 않는다.
 - PKG 표: [재료 추천]은 지식 카탈로그가 있을 때만 보이고(`set_knowledge`), 열 고르기 칸 왼쪽에 둔다. 적용은 표의 편집 상태(값·지움·`_manual` 범위·대기 `bound_origins`·분류)로만 들어가고, [PKG 저장]의 `_apply_package`가 `set_search_bounds(…, origins=pending_origins())`·`_save_families` 뒤 `KnowledgeService.remember_aliases(remember_pairs())`를 부른다(저장 때 분류가 그 family 그대로인 재료만). 범위를 손으로 고치면 그 칸의 대기 출처는 빠진다(사용자 범위).
 - 표의 사용자 편집 표시("user")는 이제 다시 읽어도 `mark_saved`까지 남는다(전엔 한 번 다시 읽으면 기본값 칸으로 돌아갈 수 있었음). 별칭 파일 쓰기 실패는 PKG 저장을 막지 않고 경고만 띄운다. 콤보 후보 점수는 툴팁에 둔다.
+- 검증 수정 D1(저장 전 절대 한계): `MaterialTable.user_limits()`(저장본 + 저장 전 편집, 카탈로그 회색 칸 제외)를 `model_page._propose_context`가 `MaterialAdvisor.propose/proposal_for(limits=…)`로 넘긴다. `limits`가 오면 저장된 `m.limits()` 대신 그것(지운 한계도 반영). 표에 상한 28000만 입력하고 [재료 추천] → 적용 → [PKG 저장]이 통과한다(전엔 "탐색 범위 [11000, 30000]가 절대 한계를 벗어남").
+- 검증 수정 D2(제안 값이 한계 밖): 제안 값을 유효 한계(사용자 ∩ 카탈로그 ∩ 모델, §6.6) 안으로 맞추고 맞춘 쪽 한계 이름·값을 메모한다(전엔 "범위가 한 점" — 틀린 이유). 비 항목은 맞춘 대상 값으로 계산. 범위가 그 값을 품지 못하면 자동 규칙(§6.6 범위 끝 규칙).
+- 검증 수정 D3(K1 코드): `KnowledgeService._load`가 사용자 별칭 파일 오류(또는 사용자 층 읽기 실패 — 층 `stamp == "error"`)를 `_user_alias_error`로 기억하고, `remember_aliases`는 쓸 항목이 있으면 INVALID_STATE로 거부한다(파일 바이트 그대로). 쓸 것이 없으면(모르는 family 등) 조용히 끝. 맞는 항목 + 틀린 항목 파일로 시험. 쓰지 못한 쌍은 표가 저장 뒤에도 들고 있어(`MaterialTable.keep_remember`) 파일을 고친 뒤 [PKG 저장]을 다시 누르면 쓴다(버림·다시 적용 전까지).
+- 검증 수정 D4: `MaterialInput`·`MaterialProposal`에 `imported`(가져온 PKG 재료 키) — `MaterialAdvisor.inputs`가 PKG `kind == "imported"`·`imported` 있음, 또는 화면이 가져온 모델을 보는 중(`imported=True`, 저장 전 가져오기)이면 켠다. `rememberable` = 규칙 행 ∧ 적용 가능 ∧ ¬imported, `apply_plan`은 `rememberable`만 `remember`에 넣는다. 창의 "이 이름 기억"은 끈 채 잠금. 키를 사람이 직접 지었는지 `.k` 이름에서 왔는지 구분할 수 없어(재료 제목은 저장되지 않음) 가져온 PKG 키는 모두 기억하지 않는다.
+- 검증 수정 D5: §6.3 가장 긴 정확 일치(`matching.name_spans`·일치 구간), 카탈로그 스키마 `not_aliases`(K1 `catalog.py`: `Family.not_aliases` OMIT_DEFAULT, 검사, `excluded_spans`, `exact_alias`도 지킴), 기본 카탈로그 별칭 수정(`compound` 삭제·`molding_compound`·`mold_compound`·`epoxy_molding_compound`·`da` 추가, Si 다이 `not_aliases: [silicone, si_3_n_4, sio_2, silicon_nitride, silicon_dioxide, silicon_carbide]`). 기본 카탈로그 지문이 바뀐다(분류된 실행의 계획 근거는 계획에 얼린 값이라 영향 없음). K1 시험 `test_exact_alias_suggestion`의 `da1` → None 단정은 `da` 별칭에 맞게 고쳤다.
+- 검증 수정(범위 끝 초기값): §6.6 범위 끝 규칙 — 출처 "auto" 범위는 `ApplyPlan.autos`로 표의 사용자 지정 범위를 지운다(표 `_manual` 빼고 `_user_bounds[key] = None`). 창 범위 칸은 "(자동 규칙)", 메모에 이유. 기본 카탈로그 모든 family 제안이 저장 검사(`key_bounds` + `check_bounds`)를 통과하는지 시험한다. 원래의 "한 점이면 범위 없음"도 이제 자동 규칙 범위를 낸다(남아 있던 사용자 지정 범위가 새 초기값을 품지 못해 저장이 막히던 경우를 막음).
+- 검증 수정 D6: `save_package`가 별칭 쓰기 실패여도 시험 패널 `package_saved()`를 늘 부르고, 경고 문구 뒤에 실패 이유를 붙인다.
+- 검증 수정 D7: `MaterialTable.apply_plan`이 계획의 `families`에 든 재료마다 기억 여부를 이번 계획대로 덮는다(끄면 `_remember`에서 뺌). 적용하지 않은 재료는 그대로.
+- 검증 수정 D8: 창 상세에 "지금 탐색 범위" 칸(창을 여는 쪽이 `MaterialTable.key_bounds()`를 `current_bounds`로 넘김, 출처 자동·사용자 지정·모델 범위·절대 한계)과 사용자 지정 범위를 바꾼다는 메모. 적용 메시지의 칸 수에 자동 규칙 범위도 센다.
+- 검증 수정 D9: "이 이름 기억"은 `rememberable` 행에서만 켜고 끌 수 있다. 고르기 전 low 행은 끈 채 비활성("기억", 툴팁 "계열을 고르면 …"), 가져온 PKG 재료 키는 끈 채 잠금("기억 안 함"), 에이전트 행은 칸 없음. low에서 family를 고르면 처음 켤 수 있게 될 때 기본 켬, 다른 family로 바꾸면 사람이 고른 켬·끔을 지킨다. 창 시험 도우미 `can_remember()` 추가(`has_remember()` = 체크 상자가 보임).
 
 ## 7. 변수 선택 계산 (K3)
 
@@ -527,6 +544,7 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - `tests/unit/test_material_proposal.py`: 값 = typical(층 우선순위), 비 항목 = 대상 × 비, 범위 = range(하드 범위로 자름), 한계 안 씀, 층 모드 안 바꿈·다른 경화 형식 `clears`, 원본 카드 재료는 분류만.
 - `tests/integration/test_material_advisor.py`: 적용 → `material_families` by user·`bound_origins` catalog·기준값; 별칭 기억은 재료 키만 사용자 파일에(층 이름·`.k` 이름 안 씀); `source="agent"` 제안은 별칭을 쓰지 않음; 저장 안 하면 별칭도 안 씀.
 - `tests/ui/test_material_propose.py`: 기본 체크(high·medium 켬, low 끔·분류 빈 칸이면 체크 불가, 지정됨 끔), "이 이름 기억" 기본 켬, [재료 추천]이 PKG 표의 유일한 새 버튼.
+- 검증 수정 시험(K2): 가장 긴 정확 일치(`die_attach`·`solder_resist`·`solder_mask` 합성·기본 카탈로그), `compound_semiconductor`·`compound` → EMC high 아님, `silicone`·`Si3N4`·`SiO2` → Si 다이 아님(`not_aliases` 형식 검사 포함), 기본 카탈로그 `DA1` → die attach medium; 제안 값 한계 맞춤·메모, 범위 끝 자동 규칙(합성·기본 Si 다이, 모든 기본 family 저장 검사 통과); 저장 전 한계·저장된 한계로 적용 후 [PKG 저장] 통과; 맞는 + 틀린 항목 별칭 파일은 덮지 않음(사용자 층 읽기 실패 포함), 고친 뒤 다시 저장하면 씀; 가져온 `.k` 부품 이름 키는 별칭 파일에 안 감; 별칭 실패여도 시험 패널 알림; 두 번째 적용에서 끈 기억은 지움; 지금 → 제안 탐색 범위 표시; 고르기 전 low 행의 "이 이름 기억"은 끈 채 비활성.
 
 ### 10.3 K3
 - `tests/unit/test_identify.py`: 몫(2층 대칭 0.5/0.5, 얇은 바깥층 손계산, Σ = 1, 블록 PKG 플래그), y = θ1·θ2 합성 → γ > 10 묶음, 둔감 키 δ < 0.5 → fix, r_eff, 탐욕 순서, cap = max(1, min(r_eff, ⌊budget/10⌋)), CR 가지치기, 부트스트랩 결정성(두 번 같은 바이트)·불안정 플래그, n < max(8, 3p) → `INSUFFICIENT_SAMPLES`, 비선형 플래그, 사건 특징 제외, `EVALS_PER_KEY == ui.stage_model.EVALS_PER_VARIABLE`, 임계값이 `DigestThresholds`와 같음.

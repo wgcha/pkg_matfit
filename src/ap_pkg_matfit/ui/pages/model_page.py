@@ -437,12 +437,13 @@ class ModelPage(QWidget):
             keep_lim.update(limits)
             ps.set_search_limits([(k, lo, hi) for k, (lo, hi) in sorted(keep_lim.items())])
             self._save_families(ps)
-            self._remember_aliases()
+            unsaved_aliases = self._remember_aliases()
         except Exception:
             if changes:          # 연결을 쓰다 멈췄다: 표의 저장 상태(연결·기준값)를 프로젝트에서 다시 읽는다(편집은 남김)
                 self.refresh_materials()
             raise
         self.material_table.mark_saved()
+        self.material_table.keep_remember(unsaved_aliases)      # 별칭 쓰기 실패: 다음 [PKG 저장]이 다시 쓴다
         self._modes_before_card.clear()
         self._pkg_dirty = False
 
@@ -458,18 +459,19 @@ class ModelPage(QWidget):
             say(self.pkg_message, str(e) if type(e) is ValueError else describe_error(e), "danger")
             return False
         self.reload_project()
-        if self._alias_note:              # 별칭 기억 실패는 저장을 막지 않는다(경고만)
-            say(self.pkg_message, f"PKG 저장됨 — {self._alias_note}", "warning")
-            self._alias_note = ""
-            return True
+        alias_note, self._alias_note = self._alias_note, ""
+        # 시험 패널에는 늘 알린다(별칭 기억 실패와 무관하게 PKG는 저장됐다)
         labels = {key: self.sub_tabs.tabText(i) for key, i in self.tab_index.items()}
         stale = [labels[key] for key, p in self.test_panels.items() if p.package_saved()]
         if stale:
-            say(self.pkg_message, f"PKG 저장됨 — 확정된 시험 레시피와 형상이 달라졌습니다. {'·'.join(stale)}: "
-                                  "[미리보기]로 새 PKG를 확인한 뒤 [시험 레시피 확정]을 다시 누르세요.", "warning")
+            text = (f"PKG 저장됨 — 확정된 시험 레시피와 형상이 달라졌습니다. {'·'.join(stale)}: "
+                    "[미리보기]로 새 PKG를 확인한 뒤 [시험 레시피 확정]을 다시 누르세요.")
         else:
             shown = [labels[key] for key in self.test_panels if self.sub_tabs.isTabVisible(self.tab_index[key])]
-            say(self.pkg_message, f"PKG 저장됨 — {'·'.join(shown) or '시험 탭'}에서 씁니다.", "success")
+            text = f"PKG 저장됨 — {'·'.join(shown) or '시험 탭'}에서 씁니다."
+        if alias_note:                    # 별칭 기억 실패는 저장을 막지 않는다(경고만)
+            text += f" {alias_note}"
+        say(self.pkg_message, text, "warning" if stale or alias_note else "success")
         return True
 
     # ---- PKG 고르기·복사(단계 18 E0)
@@ -598,29 +600,33 @@ class ModelPage(QWidget):
         if out != {m: (f.family_id, f.by) for m, f in saved.items()}:
             ps.set_material_families(out)
 
-    def _remember_aliases(self) -> None:
+    def _remember_aliases(self) -> list[tuple[str, str]]:
         """재료 제안 창에서 "이 이름 기억"을 켠 행(사람이 확정한 분류)의 재료 키를 사용자 별칭 파일에 쓴다(단계 22 K2,
-        `_apply_package` 끝 — 저장할 때만). 쓰기 실패는 경고만 남긴다."""
+        `_apply_package` 끝 — 저장할 때만). 쓰기 실패는 PKG 저장을 막지 않고 경고만 남기며, 쓰지 못한 쌍을 돌려준다
+        (표가 저장 뒤에도 들고 있다가 다음 [PKG 저장]에서 다시 쓴다)."""
         kn = getattr(self._app, "knowledge", None)
         pairs = self.material_table.remember_pairs()
         if kn is None or not pairs:
-            return
+            return []
         try:
             kn.remember_aliases(pairs)
         except Exception as e:  # noqa: BLE001
             self._alias_note = f"이름 기억(별칭 파일 쓰기) 실패: {describe_error(e)}"
+            return pairs
+        return []
 
     def _propose_context(self) -> dict[str, Any]:
-        """재료 추천 입력: PKG 표의 저장 전 상태(입력 값·분류·PKG·재료·카드)."""
+        """재료 추천 입력: PKG 표의 저장 전 상태(입력 값·분류·PKG·재료·카드·사용자 절대 한계, 가져온 모델 여부)."""
         from ap_pkg_matfit.domain.knowledge.proposal import CardRef
         mt = self.material_table
-        package = self.package_editor.package() if self.kind_combo.currentData() != "imported" else None
+        imported = self.kind_combo.currentData() == "imported"
+        package = self.package_editor.package() if not imported else None
         cards = {}
         for mat in mt.materials():
             c = mt.card_of(mat)
             cards[mat] = None if c is None else CardRef(c.kind, c.name, c.mode)
         return {"pending_values": mt.entered_values(), "pending_families": mt.families(), "package": package,
-                "materials": mt.materials(), "cards": cards}
+                "materials": mt.materials(), "cards": cards, "limits": mt.user_limits(), "imported": imported}
 
     def open_proposals(self) -> Any:
         """[재료 추천]: 지금 PKG 재료 키마다 분류·값·범위 제안 창. [적용]하면 체크한 행을 표에 넣는다(PKG 미저장)."""
@@ -644,8 +650,10 @@ class ModelPage(QWidget):
             return None
         options = list(mt.family_options())
         values, _clear, _errs = mt.values()
+        now_bounds = {k: (b.lower, b.upper, b.source) for k, (_s, b) in mt.key_bounds().items()}
         dlg = MaterialProposeDialog(proposals, options, values,
-                                    lambda mat, fid: advisor.proposal_for(pkg_id, mat, fid, **ctx), self)
+                                    lambda mat, fid: advisor.proposal_for(pkg_id, mat, fid, **ctx), self,
+                                    current_bounds=now_bounds)
         self.run_propose(dlg)
         if not dlg.applied:
             return dlg
@@ -653,8 +661,8 @@ class ModelPage(QWidget):
         if not plan.families:
             say(self.pkg_message, "적용한 제안이 없습니다.", "neutral")
             return dlg
-        n = mt.apply_plan(plan)
-        say(self.pkg_message, f"재료 추천 {len(plan.families)}개 적용(값·범위 {n + len(plan.bounds)}칸) — "
+        n = mt.apply_plan(plan) + len(plan.bounds) + len(plan.autos)
+        say(self.pkg_message, f"재료 추천 {len(plan.families)}개 적용(값·범위 {n}칸) — "
                               "[PKG 저장]을 누르면 저장됩니다.", "warning")
         return dlg
 

@@ -274,6 +274,7 @@ class KnowledgeService:
         self._status: tuple[LayerStatus, ...] = ()
         self._aliases: dict[str, str] = {}
         self._user_aliases: tuple[AliasEntry, ...] = ()
+        self._user_alias_error = ""          # 사용자 별칭 파일을 못 읽음(이유) → 쓰지 않는다(파일을 지킨다)
 
     # -------------------------------------------------------------- 카탈로그
 
@@ -320,7 +321,10 @@ class KnowledgeService:
             out.append(replace(st, loaded=loaded, issues=st.issues + extra, n_families=n))
         aliases: dict[str, str] = {}
         user_entries: list[AliasEntry] = []
+        user_error = ""
         for lay, st_i in zip(layers, range(len(out))):
+            if lay.layer == "user" and lay.aliases is None and lay.stamp == "error":
+                user_error = "; ".join(lay.read_issues) or "사용자 층을 읽지 못함"   # 층 읽기 실패: 별칭 파일 상태 모름
             if lay.aliases is None or lay.layer == "builtin":
                 continue
             try:
@@ -329,6 +333,8 @@ class KnowledgeService:
                 entries, bad = [], f"{type(e).__name__}: {e}"
             if bad:
                 out[st_i] = replace(out[st_i], issues=out[st_i].issues + (f"별칭 파일: {bad}",))
+                if lay.layer == "user":
+                    user_error = bad
                 continue
             for e in entries:
                 aliases[e.name] = e.family
@@ -336,6 +342,7 @@ class KnowledgeService:
                 user_entries = list(entries)
         self._catalog, self._status, self._stamp = cat, tuple(out), stamp
         self._aliases, self._user_aliases = aliases, tuple(user_entries)
+        self._user_alias_error = user_error
 
     def catalog(self) -> Catalog:
         self._load()
@@ -424,16 +431,23 @@ class KnowledgeService:
         return exact_alias(self.catalog(), self.aliases(), names)
 
     def remember_aliases(self, pairs: Iterable[tuple[str, str]]) -> None:
-        """사람이 GUI에서 확정한 분류만(재료 키 → family) 사용자 별칭 파일에 기억한다(같은 이름은 마지막이 이긴다)."""
+        """사람이 GUI에서 확정한 분류만(재료 키 → family) 사용자 별칭 파일에 기억한다(같은 이름은 마지막이 이긴다).
+        사용자 별칭 파일을 읽지 못했으면(형식·yaml 오류, 항목 하나라도 틀림) 쓰지 않고 INVALID_STATE — 파일 전체를
+        바꿔 쓰므로 못 읽은 파일을 덮으면 그 안의 맞는 항목까지 잃는다(단계 22 K2 검증 수정)."""
         self._load()
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         known = self.family_ids()
+        todo = [(alias_form(name), fid) for name, fid in pairs]
+        todo = [(key, fid) for key, fid in todo if key and fid in known]
+        if not todo:
+            return
+        if self._user_alias_error:
+            raise MatfitError(ErrorCode.INVALID_STATE,
+                              "사용자 별칭 파일(사용자 설정 폴더 knowledge/aliases.local.yaml)을 읽지 못해 이름을 기억하지 "
+                              f"않았습니다 — 파일은 그대로 둡니다. 파일을 고친 뒤 다시 저장하세요: {self._user_alias_error}")
         cur = {e.name: e for e in self._user_aliases}
         changed = False
-        for name, fid in pairs:
-            key = alias_form(name)
-            if not key or fid not in known:
-                continue
+        for key, fid in todo:
             if key in cur and cur[key].family == fid:
                 continue
             cur.pop(key, None)

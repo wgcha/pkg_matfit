@@ -17,13 +17,14 @@
   필요", 없음 = 회색 "미분류". 칸을 두 번 누르면 group별 family 콤보(+ 미분류). [PKG 저장] 때 `families()`를 저장한다.
   기준값 칸 배경: 물리 타당성 주의 호박색, 비물리 빨강(툴팁 범위·한계·출처). 범위 표의 절대 하한·상한: 사용자 한계가
   없는 쪽에 카탈로그 한계가 있으면 회색 기울임 값(입력하면 사용자 한계, 지우면 카탈로그로 돌아감). 표 아래 상온 줄.
-- [재료 추천](단계 22 K2 §6.7, 이 표의 유일한 버튼): `propose_clicked` → 창이 재료 제안 창을 연다. [적용]한 제안
-  (`apply_plan`)은 표의 편집 상태에만 들어간다(기준값·지울 칸·사용자 지정 범위 + 범위 출처·분류·기억할 별칭). 저장은
-  [PKG 저장]이고, 그때 창이 `pending_origins()`로 범위 출처를, `remember_pairs()`로 별칭을 쓴다(저장 안 하면 안 씀).
+- [재료 추천](단계 22 K2 §6.7, 이 표의 유일한 버튼): `propose_clicked` → 창이 재료 제안 창을 연다(저장 전 절대 한계
+  `user_limits()`·지금 범위도 넘긴다). [적용]한 제안(`apply_plan`)은 표의 편집 상태에만 들어간다(기준값·지울 칸·사용자
+  지정 범위 + 범위 출처, 자동으로 되돌릴 범위, 분류, 기억할 별칭 — 재료마다 마지막 적용이 이긴다). 저장은 [PKG 저장]이고,
+  그때 창이 `pending_origins()`로 범위 출처를, `remember_pairs()`로 별칭을 쓴다(저장 안 하면 안 씀).
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 
 from typing import Any, Callable
@@ -1144,6 +1145,12 @@ class MaterialTable(QWidget):
             return self._pending_origins[key]
         return self._origins.get(key, "") if key not in self._user_bounds else ""
 
+    def user_limits(self) -> dict[str, Limit]:
+        """사용자 절대 한계 {키: (하한|None, 상한|None)} — 저장본 + 저장 전 편집(카탈로그 회색 칸은 빠짐). 재료 제안이
+        값·범위를 맞출 때 쓴다(저장 전 한계도 지킨다)."""
+        mats = set(self.materials())
+        return {k: lim for k, lim in self._limits.items() if lim != (None, None) and k.partition(".")[0] in mats}
+
     def pending_origins(self) -> dict[str, str]:
         """[PKG 저장] 때 `set_search_bounds(origins=…)`로 넘길 저장 전 범위 출처(제안을 적용하고 고치지 않은 키)."""
         manual = self._manual
@@ -1155,9 +1162,16 @@ class MaterialTable(QWidget):
         mats = set(self.materials())
         return sorted((m, f) for m, f in self._remember.items() if m in mats and self.family_of(m) == f)
 
+    def keep_remember(self, pairs: Iterable[tuple[str, str]]) -> None:
+        """별칭 파일 쓰기가 실패한 (재료 키, family)를 `mark_saved` 뒤에도 남긴다 — 파일을 고친 뒤 다음 [PKG 저장]이
+        다시 쓴다(버림·다른 기억 설정 적용 전까지)."""
+        for mat, fid in pairs:
+            self._remember[mat] = fid
+
     def apply_plan(self, plan: Any) -> int:
         """재료 제안 적용 계획(`ApplyPlan`)을 표의 편집 상태에 넣는다(PKG 미저장): 분류, 기준값(정확한 값으로), 지울 칸,
-        사용자 지정 범위 + 출처, 기억할 별칭. 원본 카드 행·이 모델이 안 쓰는 칸·표에 없는 재료는 건너뛴다.
+        사용자 지정 범위 + 출처, 자동으로 되돌릴 범위(`autos`), 기억할 별칭(적용한 재료마다 이번 계획대로 — 이번에 끈
+        재료는 이전 적용의 기억도 지운다). 원본 카드 행·이 모델이 안 쓰는 칸·표에 없는 재료는 건너뛴다.
         바꾼 칸 수를 돌려준다."""
         rows = {m: i for i, (m, _md) in enumerate(self._rows)}
         n = 0
@@ -1194,11 +1208,23 @@ class MaterialTable(QWidget):
                 continue
             self._manual[key] = (float(lo), float(hi))
             self._user_bounds[key] = (float(lo), float(hi))
+            self._pending_origins.pop(key, None)
             if plan.origins.get(key):
                 self._pending_origins[key] = plan.origins[key]
-        for mat, fid in plan.remember:
-            if mat in rows:
-                self._remember[mat] = fid
+        for key in getattr(plan, "autos", ()):         # 제안 값 기준 자동 규칙: 사용자 지정 범위를 지운다
+            if key.partition(".")[0] not in rows or self.is_raw(key.partition(".")[0]):
+                continue
+            self._manual.pop(key, None)
+            self._user_bounds[key] = None
+            self._pending_origins.pop(key, None)
+        remember = dict(plan.remember)
+        for mat in plan.families:                       # 재료마다 마지막 적용이 이긴다(끄면 이전 기억도 지움)
+            if mat not in rows:
+                continue
+            if mat in remember:
+                self._remember[mat] = remember[mat]
+            else:
+                self._remember.pop(mat, None)
         self._fit_family_column()
         self._refresh_knowledge()
         self._update_card_marks()

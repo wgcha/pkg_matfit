@@ -1,6 +1,7 @@
 """단계 22 K2 재료 추천 서비스(§6.7): 제안 → 적용 계획 → 저장 경로(기존 ProjectService 메서드)로 분류 by user·범위 출처
-catalog·기준값, 별칭 기억은 재료 키만 사용자 파일에(층 이름·.k 이름 안 씀), 에이전트 제안은 별칭을 쓰지 않음, 저장 안
-하면 별칭도 안 씀, 기억한 이름은 다음 제안에서 high. 기본 카탈로그(공개 값) + 합성 이름·값."""
+catalog·기준값, 별칭 기억은 재료 키만 사용자 파일에(층 이름·.k 이름 안 씀, 가져온 PKG 재료 키도 안 씀), 에이전트 제안은
+별칭을 쓰지 않음, 저장 안 하면 별칭도 안 씀, 기억한 이름은 다음 제안에서 high, 저장 전 절대 한계로 값·범위를 맞춤, 못
+읽은 별칭 파일은 덮지 않음. 기본 카탈로그(공개 값) + 합성 이름·값."""
 from __future__ import annotations
 
 import json
@@ -14,7 +15,8 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.knowledge.catalog import MaterialFamily
 from ap_pkg_matfit.domain.knowledge.proposal import propose_for
-from ap_pkg_matfit.domain.package_import import ImportedPackage, ImportedPart, PartLink
+from ap_pkg_matfit.domain.package_import import ImportedPackage, ImportedPart, PartLink, normalize_key
+from ap_pkg_matfit.domain.search_bounds import check_bounds, key_bounds
 from tests.fixtures.make_project import make_project
 
 
@@ -44,7 +46,7 @@ def _save(app, plan) -> None:
     """[PKG 저장] 경로와 같은 순서·같은 서비스 메서드(model_page._apply_package): 기준값 → 범위(+출처) → 분류 → 별칭."""
     ps = app.project_service
     ps.update_baseline(plan.values, plan.clears)
-    keep = dict(ps.load().manual_bounds())
+    keep = {k: b for k, b in ps.load().manual_bounds().items() if k not in plan.autos}   # 자동 규칙 = 사용자 범위 지움
     keep.update(plan.bounds)
     ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())], origins=plan.origins)
     fams = {f.material: (f.family_id, f.by) for f in ps.load().material_families}
@@ -103,15 +105,113 @@ def test_alias_memory_uses_material_keys_only_not_layer_or_k_names(tmp_path):
     text = _alias_file().read_text(encoding="utf-8").lower()
     for layer_name in ("emc_a", "l4", "sub_core", "subcore"):
         assert layer_name not in text
-    # 가져온 PKG: .k 부품 이름으로 분류해도 기억은 재료 키만
+    # 가져온 PKG: .k 부품 이름으로 분류는 하지만 재료 키도 기억하지 않는다(§0a-6, 키가 .k 이름에서 왔을 수 있음)
     imp = ImportedPackage("syn.k", "0" * 64, (ImportedPart(1, "MOLD_TOP_PART", 1, 1, 8, ("solid",), 1.0),),
                           (PartLink(1, "link", "mat_7"),))
     pkg = PackageSpec("pkg_k", 10.0, 10.0, (Layer("mat_7", 1.0, "mat_7"),), kind="imported", imported=imp)
     (p,) = adv.propose("pkg_k", package=pkg)
-    assert p.family_id == "polymer.emc" and p.candidate().alias == "mold"
-    app.knowledge.remember_aliases(adv.apply_plan([p], remember={"mat_7"}).remember)
-    assert _aliases()["mat_7"] == "polymer.emc"
-    assert "mold_top" not in _alias_file().read_text(encoding="utf-8").lower()
+    assert p.family_id == "polymer.emc" and p.candidate().alias == "mold" and p.imported
+    assert adv.apply_plan([p], remember={"mat_7"}).remember == ()
+    assert "mat_7" not in _aliases() and "mold_top" not in _alias_file().read_text(encoding="utf-8").lower()
+
+
+def test_imported_k_names_never_reach_the_alias_file(tmp_path):
+    """D4: 가져온 .k의 부품 이름(합성, 사내 품번 모양) → 기본 재료 키 = 정규화한 부품 이름. 기억을 켜도 별칭 파일에 없다."""
+    _fx, app, adv = _app(tmp_path)
+    part = "EMC_MOLD_CAP_TOP_P01"
+    key = normalize_key(part)
+    assert key == "emc_mold_cap_top_p01"
+    imp = ImportedPackage("syn.k", "0" * 64, (ImportedPart(1, part, 1, 1, 8, ("solid",), 1.0),),
+                          (PartLink(1, "link", key),))
+    pkg = PackageSpec("pkg_k", 10.0, 10.0, (), kind="imported", imported=imp)
+    (p,) = adv.propose("pkg_k", package=pkg)
+    assert (p.family_id, p.confidence) == ("polymer.emc", "high") and p.imported and not p.rememberable
+    plan = adv.apply_plan([p], remember={key})
+    assert plan.families == {key: ("polymer.emc", "user")} and plan.remember == ()
+    _save(app, plan)
+    assert not _alias_file().exists()
+    # 화면이 가져온 모델을 보는 중(저장 전 — 프로젝트 PKG는 아직 적층)이어도 기억하지 않는다
+    (q,) = [x for x in adv.propose("pkg_a", materials=[key], imported=True) if x.material == key]
+    assert q.imported and adv.apply_plan([q], remember={key}).remember == ()
+    q = adv.proposal_for("pkg_a", key, "polymer.emc", materials=[key], imported=True)
+    assert q.imported and not q.rememberable
+
+
+def test_pending_table_limits_are_used_for_values_and_ranges(tmp_path):
+    """D1·D2: 저장 전 표의 절대 한계가 저장된 한계 대신 쓰이고, 제안 값은 유효 한계 안, 범위는 그 값을 품는다."""
+    _fx, app, adv = _app(tmp_path)
+    ps = app.project_service
+    ps.set_search_limits([("emc.static_e", None, 18000.0)])                    # 저장된 한계
+    by = {p.material: p for p in adv.propose("pkg_a")}
+    assert {v.param: v.value for v in by["emc"].values}["static_e"] == 18000.0
+    # 표에서 한계를 지웠다(저장 전): 저장된 한계를 쓰지 않는다
+    by = {p.material: p for p in adv.propose("pkg_a", limits={})}
+    assert {v.param: v.value for v in by["emc"].values}["static_e"] == 20000.0
+    assert {b.param: (b.lower, b.upper) for b in by["emc"].bounds}["static_e"] == (11000.0, 30000.0)
+    # 표에 상한 28000을 입력만 했다: 범위가 그 안으로
+    lim = {"emc.static_e": (None, 28000.0)}
+    by = {p.material: p for p in adv.propose("pkg_a", limits=lim)}
+    assert {b.param: (b.lower, b.upper) for b in by["emc"].bounds}["static_e"] == (11000.0, 28000.0)
+    p = adv.proposal_for("pkg_a", "emc", "polymer.emc", limits=lim)
+    assert {b.param: (b.lower, b.upper) for b in p.bounds}["static_e"] == (11000.0, 28000.0)
+    # 그대로 저장하면 컴파일러와 같은 검사를 통과한다
+    ps.set_search_limits([("emc.static_e", None, 28000.0)])
+    plan = adv.apply_plan(list(by.values()))
+    _save(app, plan)
+    m = ps.load()
+    specs = app.knowledge.specs()
+    dl = app.knowledge.manifest_default_limits(m)
+    for key in ("emc.static_e", "die.static_e"):
+        p_ = key.partition(".")[2]
+        kb = key_bounds(specs[p_], m.baseline.as_dict()[key], m.manual_bounds().get(key), m.limits().get(key),
+                        dl.get(key))
+        assert check_bounds(key, specs[p_], kb) == [], key
+
+
+def test_malformed_user_alias_file_is_never_overwritten(tmp_path):
+    """D3: 맞는 항목 하나 + 틀린 항목 하나 → 별칭 파일 전체를 무시(경고)하고, 기억은 쓰지 않고 INVALID_STATE, 파일 그대로."""
+    _fx, app, _adv = _app(tmp_path)
+    f = _alias_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    text = "schema: 1\naliases:\n  - {name: keep_me, family: polymer.emc}\n  - {name: broken}\n"
+    f.write_text(text, encoding="utf-8")
+    kn = app.knowledge
+    assert any("별칭 파일" in i for s in kn.layers_status() if s.layer == "user" for i in s.issues)
+    with pytest.raises(MatfitError) as e:
+        kn.remember_aliases([("emc_new", "polymer.emc")])
+    assert e.value.code == ErrorCode.INVALID_STATE and "그대로 둡니다" in str(e.value)
+    assert f.read_text(encoding="utf-8") == text
+    kn.remember_aliases([("x", "polymer.nope")])                                 # 쓸 것이 없으면 조용히
+    f.write_text("schema: 1\naliases: [\n", encoding="utf-8")                   # yaml 오류도 같다
+    with pytest.raises(MatfitError):
+        kn.remember_aliases([("emc_new", "polymer.emc")])
+    assert f.read_text(encoding="utf-8") == "schema: 1\naliases: [\n"
+    # 고치면 다시 쓰고, 맞는 항목은 남는다
+    f.write_text("schema: 1\naliases:\n  - {name: keep_me, family: polymer.emc}\n", encoding="utf-8")
+    kn.remember_aliases([("emc_new", "polymer.emc")])
+    assert _aliases() == {"keep_me": "polymer.emc", "emc_new": "polymer.emc"}
+
+
+def test_unreadable_user_layer_is_never_overwritten(tmp_path, monkeypatch):
+    """D3: 사용자 층을 읽다 예상 못 한 오류(권한 등) → 별칭 파일 상태를 모르므로 쓰지 않는다."""
+    from ap_pkg_matfit.infrastructure.files import knowledge_files as KF
+    _fx, app, _adv = _app(tmp_path)
+    f = _alias_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    text = "schema: 1\naliases:\n  - {name: keep_me, family: polymer.emc}\n"
+    f.write_text(text, encoding="utf-8")
+    real = KF.FileKnowledgeSource._local
+
+    def broken(self, layer, label, d):
+        if layer == "user":
+            raise PermissionError("합성 권한 오류")
+        return real(self, layer, label, d)
+
+    monkeypatch.setattr(KF.FileKnowledgeSource, "_local", broken)
+    with pytest.raises(MatfitError) as e:
+        app.knowledge.remember_aliases([("emc_new", "polymer.emc")])
+    assert e.value.code == ErrorCode.INVALID_STATE and "PermissionError" in str(e.value)
+    assert f.read_text(encoding="utf-8") == text
 
 
 def test_agent_proposals_never_write_aliases(tmp_path):

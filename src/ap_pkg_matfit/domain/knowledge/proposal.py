@@ -1,13 +1,19 @@
 """재료 제안 구조(단계 22 K2 §6.6, GUI·에이전트 공용): 분류 후보 + 값·탐색 범위 제안 + 적용 계획.
 
 - 값: family 권장 모델(`models[0]`)·경화 형식의 파라미터만. 이력 중앙값(K4, n ≥ 3) → 병합 카탈로그 `typical`(그 값이 온
-  층이 출처). 비 항목(`ratio_to`)은 대상 값 × 비. 범위: 같은 우선순위의 `range`(로그 키도 그대로, 하드 범위로 자름).
+  층이 출처). 비 항목(`ratio_to`)은 대상 값 × 비. 제안 값은 유효 한계(사용자 절대 한계 ∩ 그 family 카탈로그 한계 ∩
+  모델 하드 범위, 비 항목은 카탈로그 비 한계 × 대상 값) 안으로 맞추고 맞췄으면 `notes`에 적는다.
+- 범위: 같은 우선순위의 `range`(로그 키도 그대로)를 유효 한계로 자른다. 한 점·자른 뒤 빈 범위·제안 값이 범위 밖·제안 값이
+  범위 끝 1% 안(정규화 좌표 — 사용자 지정 범위의 탐색 눈금(상한 ≥ 10 × 하한이면 로그)과 로그 키(비율 규칙)의 로그 눈금 중
+  하나라도)이면 그 범위 대신 제안 값 기준 자동 규칙(×0.5~×2 로그·±0.3 분율, `search_bounds.key_bounds`, 유효 한계로
+  자름)을 낸다(출처 "auto" — 적용하면 그 키의 사용자 지정 범위를 지우고 자동으로 둔다) + `notes`에 이유.
   **절대 한계는 쓰지 않는다**(분류하면 카탈로그 한계가 기본으로 적용된다).
 - 층 `material_model`은 바꾸지 않는다. 층 모드가 명시되어 권장과 다르면 그 모드에 유효한 파라미터만 채우고 `notes`에
   적는다. 다른 경화 형식의 기준값은 `clears`로 지운다(`HARDENING_PARAMS`).
 - 원본 카드 재료: 분류만(값·범위 없음). 값 카드 재료: 값을 적용하면 카드 값과 달라진다는 `notes`.
 - 적용 계획(`apply_plan`): low 확신도는 사람이 family를 직접 고른 행(`chosen`)만. 별칭 기억은 사람이 확인한 규칙 행
-  (`source == "rules"`)의 재료 키만 — 에이전트 제안(`source == "agent"`)·층 이름·`.k` 이름은 기억하지 않는다."""
+  (`source == "rules"`)의 재료 키만 — 에이전트 제안(`source == "agent"`)·층 이름·`.k` 이름은 기억하지 않는다. 가져온 PKG의
+  재료 키(`imported` — 기본 키가 `.k` 재료 제목·부품 이름에서 온다)도 기억하지 않는다."""
 from __future__ import annotations
 
 import math
@@ -15,20 +21,22 @@ from dataclasses import dataclass, field
 from typing import Iterable, Mapping, Sequence
 
 from ..materials import ParameterSpec
+from ..search_bounds import Limit, auto_rule_text, key_bounds, legacy_log, norm_limit
 from .catalog import HARDENING_PARAMS, Catalog, Family, ParamEntry
 from .matching import CONFIDENCES, Classification, FamilyCandidate, classify, evidence_text
+from .plausibility import AT_LIMIT_FRACTION, position
 
 BASE_PARAMS = ("rho", "nu", "static_e", "dynamic_e")
 EROSION_PARAMS = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
 ALL_HARDENING: tuple[str, ...] = tuple(dict.fromkeys(p for ps in HARDENING_PARAMS.values() for p in ps))
 HISTORY_MIN = 3                    # 이력 중앙값을 쓰는 최소 건수(K4)
 VALUE_ORIGINS = ("history", "user", "team", "builtin", "agent")
-BOUND_ORIGINS = ("catalog", "history")
+BOUND_ORIGINS = ("catalog", "history", "auto")       # auto = 제안 값 기준 자동 규칙(사용자 지정 범위를 지움)
 SOURCES = ("rules", "agent")
 MODE_KO = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+EROSION"}
 CONFIDENCE_KO = {"high": "높음", "medium": "보통", "low": "낮음", "assigned": "지정됨"}
 ORIGIN_KO = {"history": "이력", "user": "사용자", "team": "팀", "builtin": "기본", "agent": "에이전트",
-             "catalog": "카탈로그"}
+             "catalog": "카탈로그", "auto": "자동 규칙"}
 NOTE_RAW_CARD = "원본 카드 재료 — 분류만 적용합니다(값·범위는 카드 원본)"
 NOTE_VALUE_CARD = "값 카드 연결 재료 — 값을 적용하면 카드 값과 달라져 '수정됨'이 됩니다"
 NOTE_NO_PARAMS = "이 계열은 카탈로그 값이 없습니다 — 분류만 적용합니다"
@@ -36,7 +44,7 @@ _REL = 1e-9
 
 __all__ = ["ApplyPlan", "CardRef", "FamilyCandidate", "HistoryPrior", "MaterialInput", "MaterialProposal",
            "ProposedBound", "ProposedValue", "apply_plan", "changed_count", "evidence_text", "history_map",
-           "mode_allows", "propose", "propose_for", "proposal_values", "BASE_PARAMS", "CONFIDENCE_KO",
+           "mode_allows", "near_edge", "propose", "propose_for", "proposal_values", "BASE_PARAMS", "CONFIDENCE_KO",
            "EROSION_PARAMS", "MODE_KO", "ORIGIN_KO"]
 
 
@@ -55,7 +63,7 @@ class ProposedBound:
     param: str
     lower: float
     upper: float
-    origin: str                    # catalog | history
+    origin: str                    # catalog | history | auto(자동 규칙: 적용하면 사용자 지정 범위를 지운다)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +88,8 @@ class CardRef:
 class MaterialInput:
     """재료 키 하나의 제안 입력. `names` = 매칭 이름(재료 키·층 이름·`.k` 부품 이름·카드 이름, 신뢰하지 않음),
     `values` = 그 재료의 파라미터 → 값(입력한 값, 기본값 칸 제외), `roles` = 적층 위치 집합(None = 모름),
-    `mode` = 층 재료 모델(auto·elastic·plastic·plastic_erosion; 값 카드면 카드 mode)."""
+    `mode` = 층 재료 모델(auto·elastic·plastic·plastic_erosion; 값 카드면 카드 mode), `imported` = 가져온 PKG의 재료
+    키(이름이 `.k`에서 왔을 수 있다 — 별칭으로 기억하지 않는다)."""
     material: str
     names: tuple[str, ...] = ()
     layer_names: tuple[str, ...] = ()
@@ -90,6 +99,7 @@ class MaterialInput:
     card: CardRef | None = None
     current_family: str = ""
     current_by: str = ""
+    imported: bool = False
 
     def value_map(self) -> dict[str, float]:
         return dict(self.values)
@@ -99,7 +109,7 @@ class MaterialInput:
 class MaterialProposal:
     """재료 키 하나의 제안. `family_id` = 적용할 family(low면 사람이 고르기 전까지 ""), `confidence` = high|medium|low|
     assigned(이미 분류됨), `source` = rules(이 규칙) | agent(K5), `chosen` = 사람이 제안 창에서 family를 직접 고름.
-    `values`·`bounds`·`clears`는 파라미터 이름(재료 키 없이)."""
+    `values`·`bounds`·`clears`는 파라미터 이름(재료 키 없이). `imported` = 가져온 PKG의 재료 키(별칭 기억 안 함)."""
     material: str
     current_family: str
     candidates: tuple[FamilyCandidate, ...]
@@ -116,11 +126,18 @@ class MaterialProposal:
     note: str = ""
     layer_names: tuple[str, ...] = field(default=())
     chosen: bool = False
+    imported: bool = False
 
     @property
     def applicable(self) -> bool:
         """적용할 수 있다: family가 있고, low면 사람이 직접 고른 행."""
         return bool(self.family_id) and (self.confidence != "low" or self.chosen)
+
+    @property
+    def rememberable(self) -> bool:
+        """"이 이름 기억"을 쓸 수 있다: 사람이 확인하는 규칙 행이고 적용할 수 있으며(low는 고른 뒤), 재료 키가 가져온
+        `.k` 이름에서 오지 않았다(§0a-6)."""
+        return self.source == "rules" and self.applicable and not self.imported
 
     def candidate(self, family_id: str | None = None) -> FamilyCandidate | None:
         fid = self.family_id if family_id is None else family_id
@@ -137,7 +154,8 @@ class MaterialProposal:
 @dataclass(frozen=True, slots=True)
 class ApplyPlan:
     """제안 적용 계획(표의 편집 상태로 넣고, 저장 경로가 서비스를 부른다). 키는 `재료.파라미터`.
-    `families` = 재료 → (family ID, by), `remember` = 별칭으로 기억할 (재료 키, family) — 사람이 확인한 규칙 행만."""
+    `families` = 재료 → (family ID, by), `remember` = 별칭으로 기억할 (재료 키, family) — 사람이 확인한 규칙 행만.
+    `bounds` = 사용자 지정 범위로 넣을 범위(출처 `origins`), `autos` = 사용자 지정 범위를 지우고 자동으로 둘 키."""
     values: dict[str, float] = field(default_factory=dict)
     clears: tuple[str, ...] = ()
     bounds: dict[str, tuple[float, float]] = field(default_factory=dict)
@@ -145,6 +163,7 @@ class ApplyPlan:
     families: dict[str, tuple[str, str]] = field(default_factory=dict)
     remember: tuple[tuple[str, str], ...] = ()
     skipped: tuple[str, ...] = ()
+    autos: tuple[str, ...] = ()
 
 
 # ---------------------------------------------------------------- 모드·경화 형식
@@ -189,26 +208,53 @@ def _plan_params(family: Family, inp: MaterialInput, specs: Mapping[str, Paramet
     return want, clears, hint.mode, hint.hardening, notes
 
 
-def _clip(lo: float, hi: float, spec: ParameterSpec | None, limit: tuple[float | None, float | None] | None
-          ) -> tuple[float, float]:
-    a, b = lo, hi
-    if spec is not None:
-        a, b = max(a, spec.lower), min(b, spec.upper)
-    if limit is not None:
-        if limit[0] is not None:
-            a = max(a, float(limit[0]))
-        if limit[1] is not None:
-            b = min(b, float(limit[1]))
-    return a, b
+def _window(spec: ParameterSpec | None, *limits: Limit | None) -> tuple[float, float] | None:
+    """모델 하드 범위 ∩ 한계들. 비면(하한 ≥ 상한) None."""
+    lo = float(spec.lower) if spec is not None else -math.inf
+    hi = float(spec.upper) if spec is not None else math.inf
+    for lim in limits:
+        a, b = norm_limit(lim)
+        if a is not None and math.isfinite(a):
+            lo = max(lo, a)
+        if b is not None and math.isfinite(b):
+            hi = min(hi, b)
+    return (lo, hi) if lo < hi else None
+
+
+def _effective(spec: ParameterSpec | None, user: Limit | None, catalog: Limit | None) -> tuple[float, float]:
+    """제안 값의 유효 한계 = 모델 ∩ 사용자 절대 한계 ∩ 카탈로그 한계. 사용자·카탈로그가 겹치지 않으면 사용자 한계가
+    이긴다(탐색이 쓰는 규칙), 그것도 비면 모델 범위."""
+    return (_window(spec, user, catalog) or _window(spec, user) or _window(spec)
+            or (-math.inf, math.inf))
+
+
+def _limit_name(x: float, user: Limit | None, catalog: Limit | None, side: int) -> str:
+    if norm_limit(user)[side] == x:
+        return "사용자 절대 한계"
+    if norm_limit(catalog)[side] == x:
+        return "카탈로그 한계"
+    return "모델 한계"
+
+
+def near_edge(x: float, lo: float, hi: float, spec: ParameterSpec | None) -> bool:
+    """x가 [lo, hi] 끝 1% 안(`plausibility.AT_LIMIT_FRACTION`): 사용자 지정 범위의 탐색 눈금(상한 ≥ 10 × 하한이면 로그)과
+    로그 키(비율 규칙)의 로그 눈금 중 하나라도."""
+    logs = {legacy_log(lo, hi), spec is None or spec.bound_rule != "fraction"}
+    for log in logs:
+        pos = position(x, lo, hi, log)
+        if pos is not None and (pos <= AT_LIMIT_FRACTION or pos >= 1.0 - AT_LIMIT_FRACTION):
+            return True
+    return False
 
 
 def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, ParameterSpec], *,
                     history: Mapping[str, HistoryPrior] | None = None,
-                    limits: Mapping[str, tuple[float | None, float | None]] | None = None,
+                    limits: Mapping[str, Limit] | None = None,
                     ) -> tuple[tuple[ProposedValue, ...], tuple[ProposedBound, ...], tuple[str, ...], str, str,
                                tuple[str, ...]]:
     """(값, 범위, 지울 파라미터, 권장 모드, 권장 경화 형식, 메모). `history` = 파라미터 → 이력 사전값(K4),
-    `limits` = 그 재료 키의 사용자 절대 한계(범위를 자를 때만 — 제안은 한계를 쓰지 않는다)."""
+    `limits` = 그 재료 키의 사용자 절대 한계(PKG 표의 저장 전 상태 포함 — 값을 맞추고 범위를 자를 때만, 제안은 한계를
+    쓰지 않는다)."""
     history = history or {}
     limits = limits or {}
     want, clears, mode_hint, hardening, notes = _plan_params(family, inp, specs)
@@ -216,6 +262,26 @@ def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Para
     values: dict[str, ProposedValue] = {}
     bounds: list[ProposedBound] = []
     pending_ratio: list[tuple[str, ParamEntry]] = []
+    cat_limits: dict[str, Limit] = {}
+    clipped: set[str] = set()
+
+    def ref_of(e: ParamEntry) -> float | None:
+        ref = values[e.ratio_to].value if e.ratio_to in values else have.get(e.ratio_to)
+        return None if ref is None or not math.isfinite(float(ref)) or float(ref) <= 0 else float(ref)
+
+    def fit(p: str, pv: ProposedValue, cat: Limit | None) -> ProposedValue:
+        """제안 값을 유효 한계 안으로(맞췄으면 메모)."""
+        cat_limits[p] = cat
+        lo, hi = _effective(specs.get(p), limits.get(p), cat)
+        x = min(max(pv.value, lo), hi)
+        if x == pv.value:
+            return pv
+        side = 0 if x == lo else 1
+        clipped.add(p)
+        notes.append(f"{p}: 제안 값 {pv.value:g}이 {_limit_name(x, limits.get(p), cat, side)} 밖이라 한계 끝 {x:g}로 "
+                     "맞췄습니다 — 한계에 붙음으로 판정될 수 있습니다")
+        return ProposedValue(p, x, pv.origin, pv.n_history)
+
     for p in want:
         e = family.param(p)
         assert e is not None
@@ -224,15 +290,16 @@ def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Para
             continue
         h = history.get(p)
         if h is not None and h.n >= HISTORY_MIN and math.isfinite(h.median):
-            values[p] = ProposedValue(p, float(h.median), "history", int(h.n))
+            pv = ProposedValue(p, float(h.median), "history", int(h.n))
         else:
-            values[p] = ProposedValue(p, float(e.typical), e.layer)
+            pv = ProposedValue(p, float(e.typical), e.layer)
+        values[p] = fit(p, pv, e.limit)
     for p, e in pending_ratio:
-        ref = values[e.ratio_to].value if e.ratio_to in values else have.get(e.ratio_to)
-        if ref is None or not math.isfinite(float(ref)) or float(ref) <= 0:
+        ref = ref_of(e)
+        if ref is None:
             notes.append(f"{p}: 기준 {e.ratio_to} 값이 없어 비 항목을 제안하지 않습니다")
             continue
-        values[p] = ProposedValue(p, float(e.typical) * float(ref), e.layer)
+        values[p] = fit(p, ProposedValue(p, float(e.typical) * ref, e.layer), (e.limit[0] * ref, e.limit[1] * ref))
     for p in [q for q in specs if q in values]:
         spec = specs.get(p)
         if spec is None or spec.role == "fixed":
@@ -242,18 +309,31 @@ def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Para
         pv = values[p]
         h = history.get(p)
         if pv.origin == "history" and h is not None and h.lower is not None and h.upper is not None:
-            lo, hi, origin = float(h.lower), float(h.upper), "history"
+            lo0, hi0, origin, what = float(h.lower), float(h.upper), "history", "이력 범위"
         else:
-            k = 1.0
-            if e.ratio_to:
-                ref = values[e.ratio_to].value if e.ratio_to in values else have.get(e.ratio_to)
-                k = float(ref) if ref else 1.0
-            lo, hi, origin = e.range[0] * k, e.range[1] * k, "catalog"
-        lo, hi = _clip(lo, hi, spec, limits.get(p))
-        if not lo < hi or not lo <= pv.value <= hi:
-            notes.append(f"{p}: 범위가 한 점이라 탐색 범위는 자동으로 둡니다")
+            k = (ref_of(e) or 1.0) if e.ratio_to else 1.0
+            lo0, hi0, origin, what = e.range[0] * k, e.range[1] * k, "catalog", "카탈로그 범위"
+        eff = _effective(spec, limits.get(p), cat_limits.get(p))
+        lo, hi = max(lo0, eff[0]), min(hi0, eff[1])
+        reason = ""
+        if not lo0 < hi0:
+            reason = f"{what}가 한 점이라"
+        elif not lo < hi:
+            reason = f"{what}가 절대 한계 밖이라"
+        elif not lo <= pv.value <= hi:
+            reason = f"제안 값이 {what} 밖이라"
+        elif near_edge(pv.value, lo, hi, spec):
+            reason = f"제안 값이 {what} 끝(1% 안)이라"
+        if not reason:
+            bounds.append(ProposedBound(p, lo, hi, origin))
             continue
-        bounds.append(ProposedBound(p, lo, hi, origin))
+        # 대신 제안 값 기준 자동 규칙(표·컴파일러와 같은 key_bounds, 사용자 한계 + 카탈로그 기본 한계로 자름)
+        kb = key_bounds(spec, pv.value, None, limits.get(p), None if e.ratio_to else e.limit)
+        bounds.append(ProposedBound(p, kb.lower, kb.upper, "auto"))
+        notes.append(f"{p}: {reason} 탐색 범위는 제안 값 기준 자동 규칙({auto_rule_text(spec)}, 유효 한계로 자름)으로 "
+                     "둡니다")
+        if p not in clipped and near_edge(pv.value, kb.lower, kb.upper, spec):
+            notes.append(f"{p}: 제안 값이 유효 한계 끝이라 한계에 붙음으로 판정될 수 있습니다")
     order = list(specs)
     vals = tuple(sorted(values.values(), key=lambda v: order.index(v.param) if v.param in order else 99))
     return vals, tuple(bounds), clears, mode_hint, hardening, tuple(notes)
@@ -264,7 +344,7 @@ def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Para
 def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Mapping[str, ParameterSpec], *,
                 classification: Classification | None = None, confidence: str = "", source: str = "rules",
                 chosen: bool = False, history: Mapping[str, HistoryPrior] | None = None,
-                limits: Mapping[str, tuple[float | None, float | None]] | None = None, note: str = ""
+                limits: Mapping[str, Limit] | None = None, note: str = ""
                 ) -> MaterialProposal:
     """정해진 family(사람이 고름·이미 분류됨·에이전트)로 재료 하나의 제안을 만든다. family가 ""면 값 없는 제안."""
     if source not in SOURCES:
@@ -300,13 +380,13 @@ def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Map
                 notes.append(NOTE_VALUE_CARD)
     return MaterialProposal(inp.material, inp.current_family, cands, family_id if fam is not None else "", conf,
                             source, values, bounds, mode_hint, hardening, clears, tuple(notes), raw, note,
-                            inp.layer_names, chosen)
+                            inp.layer_names, chosen, inp.imported)
 
 
 def propose(inp: MaterialInput, catalog: Catalog, specs: Mapping[str, ParameterSpec],
             remembered: Mapping[str, str] | None = None, *,
             history: Mapping[str, Mapping[str, HistoryPrior]] | None = None,
-            limits: Mapping[str, tuple[float | None, float | None]] | None = None) -> MaterialProposal:
+            limits: Mapping[str, Limit] | None = None) -> MaterialProposal:
     """규칙 제안(§6.3~§6.6): 이미 분류된 재료는 그 family로 값만 제안(확신도 "assigned"), 아니면 이름·값·위치로
     분류한다(low면 family 없음). `history` = family ID → 파라미터 → 이력 사전값(K4)."""
     cls = classify(inp.names, inp.value_map(), inp.roles, catalog, remembered)
@@ -328,8 +408,8 @@ def changed_count(p: MaterialProposal, current: Mapping[str, float]) -> int:
 
 def apply_plan(proposals: Iterable[MaterialProposal], remember: Iterable[str] = ()) -> ApplyPlan:
     """적용할 수 있는 제안(`applicable`)만 계획에 넣는다. low인데 사람이 고르지 않은 행은 `skipped`.
-    `remember` = "이 이름 기억"을 켠 재료 키 — 규칙 행(`source == "rules"`)만 기억한다
-    (에이전트 제안은 기억하지 않음)."""
+    `remember` = "이 이름 기억"을 켠 재료 키 — 기억할 수 있는 행(`rememberable`: 규칙 행, 가져온 PKG 재료 키 아님)만
+    기억한다(에이전트 제안·`.k` 이름은 기억하지 않음). 범위 출처 "auto"는 `autos`(사용자 지정 범위를 지움)."""
     rem = set(remember)
     values: dict[str, float] = {}
     clears: list[str] = []
@@ -338,12 +418,13 @@ def apply_plan(proposals: Iterable[MaterialProposal], remember: Iterable[str] = 
     families: dict[str, tuple[str, str]] = {}
     pairs: list[tuple[str, str]] = []
     skipped: list[str] = []
+    autos: list[str] = []
     for p in proposals:
         if not p.applicable:
             skipped.append(p.material)
             continue
         families[p.material] = (p.family_id, "agent" if p.source == "agent" else "user")
-        if p.source == "rules" and p.material in rem:
+        if p.rememberable and p.material in rem:
             pairs.append((p.material, p.family_id))
         if p.raw_card:
             continue
@@ -352,9 +433,12 @@ def apply_plan(proposals: Iterable[MaterialProposal], remember: Iterable[str] = 
         clears += [f"{p.material}.{c}" for c in p.clears]
         for b in p.bounds:
             key = f"{p.material}.{b.param}"
+            if b.origin == "auto":
+                autos.append(key)
+                continue
             bounds[key] = (b.lower, b.upper)
             origins[key] = b.origin
-    return ApplyPlan(values, tuple(clears), bounds, origins, families, tuple(pairs), tuple(skipped))
+    return ApplyPlan(values, tuple(clears), bounds, origins, families, tuple(pairs), tuple(skipped), tuple(autos))
 
 
 def history_map(stats: Sequence[object]) -> dict[str, HistoryPrior]:

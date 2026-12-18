@@ -1,6 +1,7 @@
-"""단계 22 K2 제안 구조(§6.6): 값 = typical(층 우선순위), 비 항목 = 대상 × 비, 범위 = range(하드 범위로 자름),
-절대 한계는 쓰지 않음, 층 모드 안 바꿈·다른 경화 형식 `clears`, 원본 카드 재료는 분류만, 적용 계획(low는 직접 고른
-행만, 에이전트 제안은 별칭 기억 없음). 카탈로그·값은 합성."""
+"""단계 22 K2 제안 구조(§6.6): 값 = typical(층 우선순위, 유효 한계 안으로 맞춤), 비 항목 = 대상 × 비, 범위 = range(하드
+범위·사용자 한계로 자름, 제안 값이 끝 1% 안이면 자동 규칙), 절대 한계는 쓰지 않음, 층 모드 안 바꿈·다른 경화 형식
+`clears`, 원본 카드 재료는 분류만, 적용 계획(low는 직접 고른 행만, 에이전트 제안·가져온 PKG 재료 키는 별칭 기억 없음).
+카탈로그·값은 합성(Si 다이 끝 규칙만 저장소 builtin)."""
 from __future__ import annotations
 
 import dataclasses
@@ -10,7 +11,9 @@ import pytest
 from ap_pkg_matfit.domain.knowledge import proposal as P
 from ap_pkg_matfit.domain.knowledge.catalog import ParamEntry
 from ap_pkg_matfit.domain.knowledge.matching import classify
-from tests.unit.test_name_matching import CAT, SPECS, _p, syn_catalog
+from ap_pkg_matfit.domain.knowledge.plausibility import position
+from ap_pkg_matfit.domain.search_bounds import check_bounds, key_bounds
+from tests.unit.test_name_matching import CAT, SPECS, _builtin, _p, syn_catalog
 
 TEAM = ({"schema": 1, "units": "ton-mm-s", "sources": {"team_src": {"kind": "internal_test", "note": "합성 팀"}},
          "overrides": {"polymer.syn_emc": {"params": {"sigma_y": {"typical": 90.0, "src": ["team_src"]}}}}}, "team")
@@ -78,11 +81,88 @@ def test_bounds_are_catalog_range_clipped_to_hard_range_and_never_limits():
     assert bounds(p2)["static_e"] == (1.6e4, 2.5e4, "catalog")
 
 
-def test_point_range_gives_no_bound():
+def test_point_range_gives_auto_bound():
     fam = dataclasses.replace(CAT.family("laminate.syn_sub"), params=(
         ParamEntry("static_e", 2.6e4, (2.6e4, 2.6e4), (1.0e4, 6.0e4), ("source", "source"), ("syn_a",)),))
     vs, bs, *_rest, notes = P.proposal_values(fam, inp("sub_core", mode="elastic"), SPECS)
-    assert [v.param for v in vs] == ["static_e"] and bs == () and any("한 점" in n for n in notes)
+    assert [v.param for v in vs] == ["static_e"] and any("한 점" in n for n in notes)
+    assert bs == (P.ProposedBound("static_e", 1.3e4, 5.2e4, "auto"),)          # 자동 규칙 ×0.5~×2
+    plan = P.apply_plan([P.propose_for(inp("sub_core", mode="elastic"), "laminate.syn_sub", syn_catalog(), SPECS)])
+    assert "sub_core.static_e" not in plan.autos                                  # 보통 range는 사용자 지정 범위
+
+
+def _saves(p: P.MaterialProposal, fam_id: str, cat, limits=None) -> None:
+    """적용한 값·범위가 [PKG 저장] 검사(표·컴파일러와 같은 key_bounds + check_bounds)를 통과한다."""
+    fam = cat.family(fam_id)
+    vals_ = {v.param: v.value for v in p.values}
+    for b in p.bounds:
+        e = fam.param(b.param)
+        manual = None if b.origin == "auto" else (b.lower, b.upper)
+        kb = key_bounds(SPECS[b.param], vals_[b.param], manual, (limits or {}).get(b.param),
+                        None if e.ratio_to else e.limit)
+        assert check_bounds(b.param, SPECS[b.param], kb) == [], (b, kb)
+        assert (kb.lower, kb.upper) == (b.lower, b.upper)                        # 창에 보인 범위 = 표가 쓰는 범위
+
+
+def test_value_is_clipped_into_user_limit_with_note_and_range_contains_it():
+    lim = {"static_e": (None, 1.8e4)}
+    p = P.propose_for(inp(), "polymer.syn_emc", CAT, SPECS, limits=lim)
+    assert vals(p)["static_e"] == (1.8e4, "builtin")                          # 2.0e4 → 사용자 상한 1.8e4
+    assert vals(p)["dynamic_e"][0] == pytest.approx(1.2 * 1.8e4)              # 비 항목은 맞춘 값 기준
+    assert any("static_e: 제안 값 20000이 사용자 절대 한계 밖이라 한계 끝 18000로 맞췄습니다" in n for n in p.notes)
+    assert not any("한 점" in n for n in p.notes)                              # 예전의 틀린 이유 없음
+    b = bounds(p)["static_e"]
+    assert b == (9.0e3, 1.8e4, "auto") and b[0] <= 1.8e4 <= b[1]
+    _saves(p, "polymer.syn_emc", CAT, lim)
+    # 하한 쪽, 한계 안이면 그대로
+    p = P.propose_for(inp(), "polymer.syn_emc", CAT, SPECS, limits={"static_e": (2.4e4, None)})
+    assert vals(p)["static_e"][0] == 2.4e4 and any("사용자 절대 한계" in n for n in p.notes)
+    _saves(p, "polymer.syn_emc", CAT, {"static_e": (2.4e4, None)})
+    p = P.propose_for(inp(), "polymer.syn_emc", CAT, SPECS, limits={"static_e": (1.0e4, 3.0e4)})
+    assert vals(p)["static_e"][0] == 2.0e4 and bounds(p)["static_e"] == (1.5e4, 2.5e4, "catalog") and not p.notes
+
+
+def test_history_value_outside_catalog_limit_is_clipped():
+    hist = {"static_e": P.HistoryPrior("static_e", 7.0e4, 5, 6.5e4, 7.5e4)}
+    p = P.propose_for(inp(), "polymer.syn_emc", CAT, SPECS, history=hist)
+    assert vals(p)["static_e"] == (6.0e4, "history")                          # 카탈로그 한계 상한 6.0e4
+    assert any("카탈로그 한계 밖이라 한계 끝 60000" in n for n in p.notes)
+    assert bounds(p)["static_e"][2] == "auto"                                 # 이력 범위가 한계 밖 → 자동 규칙
+    _saves(p, "polymer.syn_emc", CAT)
+
+
+def test_initial_on_range_edge_uses_auto_rule_around_it():
+    fam = dataclasses.replace(CAT.family("semiconductor.syn_die"), params=(
+        ParamEntry("static_e", 1.69e5, (1.3e5, 1.69e5), (1.3e5, 1.88e5), ("source", "source"), ("syn_a",)),))
+    cat = dataclasses.replace(CAT, families=tuple(fam if f.family_id == fam.family_id else f for f in CAT.families))
+    p = P.propose_for(inp("die", mode="auto"), fam.family_id, cat, SPECS, confidence="high")
+    assert bounds(p)["static_e"] == (1.3e5, 1.88e5, "auto")                   # 1.69e5 × 0.5~2 를 카탈로그 한계로
+    assert any("static_e: 제안 값이 카탈로그 범위 끝(1% 안)이라" in n for n in p.notes)
+    pos = position(1.69e5, 1.3e5, 1.88e5, True)
+    assert 0.01 < pos < 0.99
+    assert P.apply_plan([p]).autos == ("die.static_e",) and "die.static_e" not in P.apply_plan([p]).bounds
+    _saves(p, fam.family_id, cat)
+    # 1% 경계: 로그 눈금 기준 안쪽이면 그대로 카탈로그 범위
+    assert P.near_edge(1.0e3 * 10 ** 0.995, 1.0e3, 1.0e4, SPECS["static_e"])
+    assert not P.near_edge(1.0e3 * 10 ** 0.98, 1.0e3, 1.0e4, SPECS["static_e"])
+
+
+def test_builtin_si_die_proposal_is_not_on_box_edge():
+    cat = _builtin()
+    p = P.propose(inp("si_die", names=("si_die",), mode="auto", roles=None), cat, SPECS)
+    assert (p.family_id, p.confidence) == ("semiconductor.si_die", "high")
+    e = cat.family("semiconductor.si_die").param("static_e")
+    assert vals(p)["static_e"][0] == e.typical == e.range[1]                    # typical = range 상한(기본 카탈로그)
+    lo, hi, origin = bounds(p)["static_e"]
+    assert origin == "auto" and (lo, hi) == (e.limit[0], e.limit[1])
+    assert not P.near_edge(e.typical, lo, hi, SPECS["static_e"])
+    _saves(p, "semiconductor.si_die", cat)
+    for fam in cat.families:                                                     # 모든 기본 family: 저장 검사 통과
+        q = P.propose_for(inp(fam.family_id.split(".")[1], mode="plastic_erosion", roles=None), fam.family_id, cat,
+                          SPECS)
+        _saves(q, fam.family_id, cat)
+        for b in q.bounds:
+            assert not P.near_edge(vals(q)[b.param][0], b.lower, b.upper, SPECS[b.param]) or b.origin == "auto"
 
 
 def test_history_prior_wins_when_three_or_more():
@@ -167,6 +247,15 @@ def test_low_confidence_needs_explicit_pick():
     assert plan.families == {"x1": ("semiconductor.syn_die", "user")} and plan.remember == (
         ("x1", "semiconductor.syn_die"),)
     assert plan.values["x1.static_e"] == 1.3e5 and plan.origins["x1.static_e"] == "catalog"
+
+
+def test_imported_package_keys_are_never_remembered():
+    p = P.propose(inp("emc_mold_cap", names=("emc_mold_cap", "EMC_MOLD_CAP"), imported=True), CAT, SPECS)
+    assert p.family_id == "polymer.syn_emc" and p.imported and p.applicable and not p.rememberable
+    plan = P.apply_plan([p], remember={"emc_mold_cap"})
+    assert plan.families == {"emc_mold_cap": ("polymer.syn_emc", "user")} and plan.remember == ()
+    low = P.propose(inp("x1", names=("X1",), roles=frozenset({"interlayer_thick"})), CAT, SPECS)
+    assert not low.rememberable                                                 # 고르기 전 low 행도 기억 안 함
 
 
 def test_apply_plan_keys_and_agent_source_never_remembers():

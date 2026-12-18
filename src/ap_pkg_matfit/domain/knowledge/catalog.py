@@ -165,6 +165,9 @@ class Family:
     relations: tuple[Relation, ...] = ()
     identifiable_by: tuple[tuple[str, tuple[str, ...]], ...] = ()
     layer: str = "builtin"
+    # 이 family로 매칭하지 않을 이름(정규화 형식, 단계 22 K2 §3.2): 이름 안에 이 토큰 묶음이 있으면 그 묶음 안의
+    # 별칭 일치(정확·유사·접두)는 이 family 점수가 되지 않는다(예 si_die: silicone·si_3_n_4). 빈 값은 지문에서 빠진다
+    not_aliases: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     def param(self, name: str) -> ParamEntry | None:
         return next((p for p in self.params if p.name == name), None)
@@ -575,8 +578,8 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
     if not isinstance(d, Mapping):
         bad(f"{what}: 객체여야 한다")
         return None
-    _unknown_keys(d, ("label_ko", "aliases", "signature", "models", "params", "relations", "identifiable_by"),
-                  what, bad)
+    _unknown_keys(d, ("label_ko", "aliases", "not_aliases", "signature", "models", "params", "relations",
+                      "identifiable_by"), what, bad)
     label = d.get("label_ko")
     if not isinstance(label, str) or not label.strip() or len(label) > MAX_LABEL:
         bad(f"{what}: label_ko(1~{MAX_LABEL}자)가 필요하다")
@@ -587,6 +590,14 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
             bad(f"{what}: 별칭은 정규화 형식(토큰을 _로 이음, {MIN_ALIAS}자 이상)이어야 한다: {_show(a)}")
         elif a not in aliases:
             aliases.append(a)
+    not_aliases: list[str] = []
+    for a in d.get("not_aliases") or ():
+        if not isinstance(a, str) or alias_form(a) != a or len(a) < MIN_ALIAS:
+            bad(f"{what}: not_aliases는 정규화 형식(토큰을 _로 이음, {MIN_ALIAS}자 이상)이어야 한다: {a!r}")
+        elif a in aliases:
+            bad(f"{what}: {a!r}가 aliases와 not_aliases에 함께 있다")
+        elif a not in not_aliases:
+            not_aliases.append(a)
     params: list[ParamEntry] = []
     raw_params = d.get("params") or {}
     if not isinstance(raw_params, Mapping):
@@ -653,7 +664,8 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
     if len(bad.issues) > before:
         return None
     return Family(fid, group, label, tuple(aliases), sig_params, roles, tuple(models),
-                  tuple(sorted(params, key=lambda p: p.name)), tuple(relations), tuple(sorted(ident)), layer)
+                  tuple(sorted(params, key=lambda p: p.name)), tuple(relations), tuple(sorted(ident)), layer,
+                  tuple(not_aliases))
 
 
 def _parse_source(sid: Any, d: Any, layer: str, bad: _Bad) -> Source | None:
@@ -986,11 +998,25 @@ def alias_index(catalog: Catalog) -> dict[str, str]:
     return out
 
 
+def excluded_spans(tokens: Sequence[str], not_aliases: Iterable[str]) -> tuple[tuple[int, int], ...]:
+    """이름 토큰 안에서 `not_aliases`(정규화 형식)와 같은 연속 토큰 묶음의 [시작, 끝) 구간(단계 22 K2)."""
+    out: list[tuple[int, int]] = []
+    for a in not_aliases:
+        k = a.count("_") + 1
+        out += [(i, i + k) for i in range(len(tokens) - k + 1) if "_".join(tokens[i:i + k]) == a]
+    return tuple(out)
+
+
 def exact_alias(catalog: Catalog, aliases: Mapping[str, str], names: Iterable[str]) -> str | None:
     """정확한 이름 일치로 보이는 family(표시용 "제안", 확정 아님). 기억한 이름(전체 일치) → 카탈로그 별칭 전체 일치 →
-    연속 토큰 묶음(긴 것부터, 한 길이에서 family가 하나일 때만). 없거나 모호하면 None."""
+    연속 토큰 묶음(긴 것부터, 한 길이에서 family가 하나일 때만). 그 family의 `not_aliases` 묶음 안 일치는 뺀다.
+    없거나 모호하면 None."""
     idx = alias_index(catalog)
     known = {f.family_id for f in catalog.families}
+    nots = {f.family_id: f.not_aliases for f in catalog.families if f.not_aliases}
+
+    def blocked(toks: Sequence[str], i: int, j: int, fid: str) -> bool:
+        return any(a <= i and j <= b for a, b in excluded_spans(toks, nots.get(fid, ())))
     forms = [normalize_name(n) for n in names]
     for toks in forms:
         form = "_".join(toks)
@@ -1003,7 +1029,8 @@ def exact_alias(catalog: Catalog, aliases: Mapping[str, str], names: Iterable[st
     for toks in forms:
         for size in range(min(3, len(toks)), 0, -1):
             hits = {idx["_".join(toks[i:i + size])] for i in range(len(toks) - size + 1)
-                    if "_".join(toks[i:i + size]) in idx}
+                    if "_".join(toks[i:i + size]) in idx
+                    and not blocked(toks, i, i + size, idx["_".join(toks[i:i + size])])}
             if len(hits) == 1:
                 return next(iter(hits))
             if len(hits) > 1:

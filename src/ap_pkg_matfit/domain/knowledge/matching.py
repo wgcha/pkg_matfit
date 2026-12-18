@@ -6,6 +6,10 @@
 - 이름 점수(§6.3): 기억한 이름(사용자·팀 별칭 파일, 이름 전체 토큰이 같음) 2.5, 정확(별칭 ≥ 3자) 2.0, 짧은 정확
   (≤ 2자) 1.5, 유사(별칭 ≥ 4자, `SequenceMatcher.ratio` ≥ 0.85) 1.6 × ratio, 접두(짧은 쪽 ≥ 4자) 1.6 × 0.9.
   3자 이하 별칭은 유사·접두 일치가 없다. 이름의 연속 토큰 묶음(1~3개)을 `_`로 이어 별칭과 비교한다.
+- 가장 긴 정확 일치가 이긴다: 한 이름 안에서 정확 일치(짧은 정확·기억한 이름 = 이름 전체 포함)한 토큰 묶음 안쪽의
+  더 짧은 정확 일치와, 그 묶음 안(같은 묶음 포함)의 유사·접두 일치는 점수가 되지 않는다(`die_attach` → die attach,
+  그 안의 `die` → Si 다이 아님). family의 `not_aliases` 묶음 안 일치도 그 family 점수가 되지 않는다(`silicone` →
+  Si 다이 아님). 일치 구간: 정확·유사 = 비교한 묶음, 접두 = 짧은 쪽 글자가 걸친 토큰까지.
 - 근거(§6.4): 값 v_f(signature 파라미터마다 range 안 +1, limit 안 0, limit 밖 −1의 평균) + 위치 r_f(±0.5).
 - 확신도(§6.5): high·medium·low, 후보 = 점수 > 0인 상위 3개."""
 from __future__ import annotations
@@ -15,7 +19,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Iterable, Mapping, Sequence
 
-from .catalog import Catalog, Family, normalize_name
+from .catalog import Catalog, Family, excluded_spans, normalize_name
 
 REMEMBERED_SCORE = 2.5
 EXACT_SCORE = 2.0
@@ -72,15 +76,15 @@ class Classification:
 
 # ---------------------------------------------------------------- 이름 점수(§6.3)
 
+def name_spans(tokens: Sequence[str]) -> tuple[tuple[int, int, str], ...]:
+    """연속 토큰 묶음(1~3개)의 ([시작, 끝) 구간, `_`로 이은 문자열). 긴 묶음 먼저, 같은 길이는 앞부터."""
+    return tuple((i, i + size, "_".join(tokens[i:i + size]))
+                 for size in range(min(MAX_GROUP, len(tokens)), 0, -1) for i in range(len(tokens) - size + 1))
+
+
 def name_groups(tokens: Sequence[str]) -> tuple[str, ...]:
     """연속 토큰 묶음(1~3개)을 `_`로 이은 문자열(긴 묶음 먼저, 같은 길이는 앞부터, 중복 없음)."""
-    out: list[str] = []
-    for size in range(min(MAX_GROUP, len(tokens)), 0, -1):
-        for i in range(len(tokens) - size + 1):
-            r = "_".join(tokens[i:i + size])
-            if r not in out:
-                out.append(r)
-    return tuple(out)
+    return tuple(dict.fromkeys(r for _i, _j, r in name_spans(tokens)))
 
 
 def similarity(a: str, b: str) -> float:
@@ -122,9 +126,30 @@ class NameHit:
     alias: str = ""
 
 
+EXACT_KINDS = ("remembered", "exact", "short")
+
+
+def _inside(i: int, j: int, spans: Iterable[tuple[int, int]], *, strict: bool = False) -> bool:
+    """[i, j)가 spans 중 하나 안에 있다(strict = 그보다 짧을 때만)."""
+    return any(a <= i and j <= b and (not strict or b - a > j - i) for a, b in spans)
+
+
+def _hit_end(tokens: Sequence[str], i: int, j: int, r: str, alias: str, kind: str) -> int:
+    """일치 구간의 끝: 별칭이 묶음의 앞부분인 접두 일치는 별칭 글자가 걸친 토큰까지, 나머지는 묶음 끝."""
+    if kind != "prefix" or len(alias) >= len(r):
+        return j
+    n = -1
+    for k in range(i, j):
+        n += len(tokens[k]) + 1
+        if n >= len(alias):
+            return k + 1
+    return j
+
+
 def name_scores(names: Iterable[str], catalog: Catalog, remembered: Mapping[str, str] | None = None
                 ) -> dict[str, NameHit]:
-    """family ID → 이름 점수(모든 이름·별칭 중 최댓값). 기억한 이름은 이름 전체 토큰이 그 이름과 같을 때만."""
+    """family ID → 이름 점수(모든 이름·별칭 중 최댓값). 기억한 이름은 이름 전체 토큰이 그 이름과 같을 때만.
+    한 이름 안에서 더 긴 정확 일치 묶음 안쪽의 일치, family `not_aliases` 묶음 안의 일치는 버린다."""
     known = {f.family_id for f in catalog.families}
     forms = [normalize_name(n) for n in names]
     out: dict[str, NameHit] = {}
@@ -137,15 +162,24 @@ def name_scores(names: Iterable[str], catalog: Catalog, remembered: Mapping[str,
     for toks in forms:
         full = "_".join(toks)
         fid = (remembered or {}).get(full) if full else None
+        hits: list[tuple[str, float, str, str, int, int]] = []      # (family, 점수, 종류, 별칭, 시작, 끝)
         if fid in known:
-            offer(str(fid), REMEMBERED_SCORE, "remembered", full)
-        groups = name_groups(toks)
+            hits.append((str(fid), REMEMBERED_SCORE, "remembered", full, 0, len(toks)))
+        spans = name_spans(toks)
         for fam in catalog.families:
+            blocked = excluded_spans(toks, fam.not_aliases)
             for alias in fam.aliases:
-                for r in groups:
+                for i, j, r in spans:
                     s, kind = alias_score(r, alias)
-                    if s > 0:
-                        offer(fam.family_id, s, kind, alias)
+                    if s <= 0:
+                        continue
+                    j = _hit_end(toks, i, j, r, alias, kind)
+                    if not _inside(i, j, blocked):
+                        hits.append((fam.family_id, s, kind, alias, i, j))
+        exact = [(i, j) for _f, _s, kind, _a, i, j in hits if kind in EXACT_KINDS]
+        for f, s, kind, alias, i, j in hits:
+            if not _inside(i, j, exact, strict=kind in EXACT_KINDS):
+                offer(f, s, kind, alias)
     return out
 
 
@@ -256,5 +290,6 @@ def evidence_text(c: FamilyCandidate | None) -> str:
 
 
 __all__ = ["Classification", "FamilyCandidate", "NameHit", "alias_score", "classify", "confidence_of",
-           "evidence_text", "name_groups", "name_scores", "rank", "role_evidence", "score_family", "similarity",
+           "evidence_text", "name_groups", "name_scores", "name_spans", "rank", "role_evidence", "score_family",
+           "similarity",
            "value_evidence", "CONFIDENCES", "NAME_KINDS", "NAME_KIND_KO", "SIMILAR_MIN"]

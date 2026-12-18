@@ -5,7 +5,9 @@ UI·에이전트가 `App`의 서비스로 그 자리에서 만든다(`bootstrap.
 (`update_baseline`·`set_search_bounds(origins=…)`·`set_material_families`)를 부른다. 별칭 파일 쓰기는
 `KnowledgeService.remember_aliases` 한 곳이고 부르는 곳은 GUI 저장 경로 하나다.
 
-매칭 이름(층 이름·가져온 `.k` 부품 이름·재료카드 이름)은 신뢰하지 않는 입력 — 매칭에만 쓰고 저장하지 않는다."""
+매칭 이름(층 이름·가져온 `.k` 부품 이름·재료카드 이름)은 신뢰하지 않는 입력 — 매칭에만 쓰고 저장하지 않는다. 가져온 PKG의
+재료 키는 기본값이 `.k` 재료 제목·부품 이름이라 별칭으로 기억하지 않는다(`MaterialInput.imported`).
+제안 값·범위를 맞추는 사용자 절대 한계는 PKG 표의 저장 전 상태(`limits`)가 있으면 그것, 없으면 저장된 한계."""
 from __future__ import annotations
 
 from typing import Iterable, Mapping, Sequence
@@ -17,6 +19,7 @@ from ap_pkg_matfit.domain.knowledge.proposal import (
     ApplyPlan, CardRef, MaterialInput, MaterialProposal, apply_plan, history_map, propose, propose_for,
 )
 from ap_pkg_matfit.domain.knowledge.stack import stack_roles
+from ap_pkg_matfit.domain.search_bounds import Limit
 
 from .knowledge_service import KnowledgeService
 from .project_service import ProjectManifest, ProjectService
@@ -66,12 +69,14 @@ class MaterialAdvisor:
 
     def inputs(self, package_id: str, *, pending_values: Mapping[str, float] | None = None,
                pending_families: Mapping[str, str] | None = None, package: PackageSpec | None = None,
-               materials: Sequence[str] | None = None, cards: Mapping[str, CardRef | None] | None = None
-               ) -> tuple[MaterialInput, ...]:
-        """재료 키마다 제안 입력. `pending_*`·`package`·`materials`·`cards` = PKG 표의 저장 전 상태(없으면 프로젝트)."""
+               materials: Sequence[str] | None = None, cards: Mapping[str, CardRef | None] | None = None,
+               imported: bool = False) -> tuple[MaterialInput, ...]:
+        """재료 키마다 제안 입력. `pending_*`·`package`·`materials`·`cards` = PKG 표의 저장 전 상태(없으면 프로젝트).
+        `imported` = 화면이 가져온 모델 PKG를 보고 있다(저장 전이어도) — PKG가 가져온 모델이면 늘 참."""
         m = self._projects.load()
         pkg = self._package(m, package_id, package)
         mats = tuple(materials) if materials is not None else self.package_materials(pkg)
+        imp = bool(imported) or pkg.kind == "imported" or pkg.imported is not None
         roles = stack_roles(pkg)
         base = m.baseline.as_dict() if pending_values is None else dict(pending_values)
         saved_fams = {f.material: f for f in m.material_families}
@@ -103,13 +108,16 @@ class MaterialAdvisor:
                 f = saved_fams.get(mat)
                 fid, by = (f.family_id, f.by) if f is not None else ("", "")
             out.append(MaterialInput(mat, tuple(names), tuple(layer_names), values,
-                                     roles.get(mat) if pkg.kind != "imported" and mat in roles else None,
-                                     mode, card, fid, by))
+                                     roles.get(mat) if not imp and mat in roles else None,
+                                     mode, card, fid, by, imp))
         return tuple(out)
 
-    def _limits(self, m: ProjectManifest, material: str) -> dict[str, tuple[float | None, float | None]]:
+    def _limits(self, m: ProjectManifest, material: str, pending: Mapping[str, Limit] | None = None
+                ) -> dict[str, Limit]:
+        """그 재료 키의 사용자 절대 한계(파라미터 → (하한|None, 상한|None)). `pending` = PKG 표의 저장 전 한계(전체 키)."""
         prefix = f"{material}."
-        return {k[len(prefix):]: v for k, v in m.limits().items() if k.startswith(prefix)}
+        src = m.limits() if pending is None else pending
+        return {k[len(prefix):]: v for k, v in src.items() if k.startswith(prefix)}
 
     def _history(self, family_ids: Iterable[str]) -> dict[str, dict]:
         out: dict[str, dict] = {}
@@ -125,29 +133,31 @@ class MaterialAdvisor:
 
     def propose(self, package_id: str, *, pending_values: Mapping[str, float] | None = None,
                 pending_families: Mapping[str, str] | None = None, package: PackageSpec | None = None,
-                materials: Sequence[str] | None = None, cards: Mapping[str, CardRef | None] | None = None
+                materials: Sequence[str] | None = None, cards: Mapping[str, CardRef | None] | None = None,
+                limits: Mapping[str, Limit] | None = None, imported: bool = False
                 ) -> tuple[MaterialProposal, ...]:
         """PKG 재료 키마다 규칙 제안 하나(PKG 재료 순서). 이미 분류된 재료 = 확신도 "assigned"(그 family 값),
-        low = family 없음(사람이 골라야 적용)."""
+        low = family 없음(사람이 골라야 적용). `limits` = PKG 표의 저장 전 사용자 절대 한계(키 → 한계, 없으면 저장본)."""
         inputs = self.inputs(package_id, pending_values=pending_values, pending_families=pending_families,
-                             package=package, materials=materials, cards=cards)
+                             package=package, materials=materials, cards=cards, imported=imported)
         cat = self._knowledge.catalog()
         specs = self._knowledge.specs()
         remembered = self._knowledge.aliases()
         m = self._projects.load()
         hist = self._history(f.family_id for f in cat.families)
-        return tuple(propose(inp, cat, specs, remembered, history=hist, limits=self._limits(m, inp.material))
+        return tuple(propose(inp, cat, specs, remembered, history=hist, limits=self._limits(m, inp.material, limits))
                      for inp in inputs)
 
     def proposal_for(self, package_id: str, material: str, family_id: str, *,
                      pending_values: Mapping[str, float] | None = None,
                      pending_families: Mapping[str, str] | None = None, package: PackageSpec | None = None,
-                     materials: Sequence[str] | None = None, cards: Mapping[str, CardRef | None] | None = None
+                     materials: Sequence[str] | None = None, cards: Mapping[str, CardRef | None] | None = None,
+                     limits: Mapping[str, Limit] | None = None, imported: bool = False
                      ) -> MaterialProposal:
         """제안 창에서 사람이 family를 직접 골랐다: 그 family로 값·범위를 다시 만든다(`chosen`, 확신도는 매칭 그대로).
         family_id ""면 고르기 전 상태(값 없음)."""
         inputs = self.inputs(package_id, pending_values=pending_values, pending_families=pending_families,
-                             package=package, materials=materials, cards=cards)
+                             package=package, materials=materials, cards=cards, imported=imported)
         inp = next((i for i in inputs if i.material == material), None)
         if inp is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"PKG에 없는 재료 키: {material}")
@@ -159,7 +169,7 @@ class MaterialAdvisor:
         conf = "assigned" if inp.current_family and cat.family(inp.current_family) else cls.confidence
         return propose_for(inp, family_id, cat, specs, classification=cls, confidence=conf,
                            chosen=bool(family_id), history=self._history([family_id]).get(family_id),
-                           limits=self._limits(self._projects.load(), material))
+                           limits=self._limits(self._projects.load(), material, limits))
 
     # -------------------------------------------------------------- 적용 계획
 
