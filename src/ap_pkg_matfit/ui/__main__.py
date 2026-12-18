@@ -75,7 +75,7 @@ class ProjectOpener:
         self.profile = profile
         self.no_worker = no_worker
         self.library_root = library_root
-        self._overrides = overrides or (lambda: AppOverrides(launch_worker=not self.no_worker))
+        self._overrides = overrides or (lambda: AppOverrides(launch_worker=not self.no_worker, lock_label="gui"))
         self.window: Any = None
         self.worker: _InProcessWorker | None = None
         self.show_error: Callable[[Any, str], None] = show_open_error
@@ -129,7 +129,7 @@ class ProjectOpener:
 
         def factory(root: Path) -> App:
             """템플릿 새 프로젝트용(worker 없이 프로젝트 파일만 만든다)."""
-            return build_app(Path(root), profile, AppOverrides(launch_worker=False))
+            return build_app(Path(root), profile, AppOverrides(launch_worker=False, lock_label="gui"))
 
         win = MainWindow(new_app, app_factory=factory)
         win.project_open_requested.connect(self.open_project)

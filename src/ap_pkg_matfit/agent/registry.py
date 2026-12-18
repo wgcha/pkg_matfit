@@ -6,10 +6,16 @@ R1 이상 도구(쓰기)는 핸들러 전에 시작 줄(`phase: "start"`)을 먼
 
 감사 로그 위치는 호출을 시작할 때 정한다(§10.4): 열린 프로젝트가 있으면 `<project>/agent/audit.jsonl`, 없으면 사용자
 설정 폴더 `agent/audit.jsonl`(작업 공간 호스트의 기록기). 열린 프로젝트가 없어 난 오류(`NoOpenProject`)의 hint는
-`project_recent`·`project_open`이다."""
+`project_recent`·`project_open`이다.
+
+A2(§9.3.5·§9.6.5·§9.10): 오류 봉투에 `detail`(object, `MatfitError.detail`이 있을 때만), 모든 감사 줄에 `project_root`
+(호출 시작 때 열린 프로젝트), R1 이상 시작 줄에 `manifest_hash`, 끝 줄에 `CallInfo`(핸들러가 `ctx.call_info`로 채움)의
+`manifest_hash_after`·`project_root_after`·`approval_id`·`cost`·`charge_id`·`created`·`policy`. 성공한 호출 결과의
+`manifest_hash`(64 hex)는 작업 공간에 발급 기록으로 남긴다(쓰기 가드의 프로젝트 전환 검사)."""
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any, Callable, Mapping
 
@@ -21,11 +27,41 @@ from ap_pkg_matfit.domain.hashing import to_jsonable
 from . import TOOLSET_VERSION
 from .audit import AUDIT_VERSION, args_sha256, now_utc, truncate_args, write_audit
 from .schema_rules import schema_issues
-from .spec import MAX_DESCRIPTION, MODE_MAX_TIER, NAME_RE, Tier, ToolContext, ToolSpec
+from .spec import MAX_DESCRIPTION, MODE_MAX_TIER, NAME_RE, CallInfo, Tier, ToolContext, ToolSpec
 
 MAX_RESULT_BYTES = 8192
 MAX_INTERNAL_MESSAGE = 300
 MAX_WARNING = 200
+MAX_CREATED = 20
+HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def manifest_hash_of(app: Any) -> str:
+    """열린 프로젝트의 지금 project.json 해시(프로젝트·project.json이 없거나 못 읽으면 "")."""
+    ps = getattr(app, "project_service", None) if app is not None else None
+    fn = getattr(ps, "manifest_hash", None)
+    if fn is None:
+        return ""
+    try:
+        h = fn()
+    except Exception:  # noqa: BLE001 - 감사 보조 정보
+        return ""
+    return h if isinstance(h, str) else ""
+
+
+def error_detail(err: MatfitError) -> dict[str, Any]:
+    """`MatfitError.detail` 쌍 → 봉투 `error.detail` object(값은 JSON으로 바꿀 수 있는 그대로, 보통 문자열)."""
+    out: dict[str, Any] = {}
+    for pair in err.detail:
+        try:
+            k, v = pair
+        except (TypeError, ValueError):
+            continue
+        try:
+            out[str(k)] = to_jsonable(v)
+        except (MatfitError, TypeError, ValueError):
+            out[str(k)] = str(v)
+    return out
 
 
 def dumps(obj: object) -> str:
@@ -116,26 +152,44 @@ class ToolRegistry:
 
     def _run(self, ctx: ToolContext, name: str, args: object, preset: MatfitError | None) -> dict[str, Any]:
         session = ctx.session
-        sink = ctx.workspace.audit_sink()          # 호출 시작 때 열린 프로젝트(없으면 사용자 설정 폴더)
+        ws = ctx.workspace
+        sink = ws.audit_sink()                     # 호출 시작 때 열린 프로젝트(없으면 사용자 설정 폴더)
+        start_root = ws.root
         session.seq += 1
         seq = session.seq
         t0 = time.perf_counter()
         spec = self._specs.get(name)
+        info = CallInfo()
+        hctx = ctx.with_call(info)                 # 핸들러용 사본(같은 workspace·session·settings)
         data: object = None
         err: MatfitError | None = None
         started = False
 
         def record(phase: str | None, ok: bool | None, code: str | None, duration_ms: int | None) -> dict[str, Any]:
+            arg_run = args.get("run_id") if isinstance(args, Mapping) and isinstance(args.get("run_id"), str) else None
             rec: dict[str, Any] = {
                 "v": AUDIT_VERSION, "time_utc": now_utc(sink), "session_id": session.session_id, "seq": seq,
                 "client": session.client, "mode": str(session.mode), "tool": name,
                 "tier": None if spec is None else spec.tier.name, "args_sha256": args_sha256(args),
                 "args": truncate_args(args), "ok": ok, "code": code,
-                "run_id": args.get("run_id") if isinstance(args, Mapping) and isinstance(args.get("run_id"), str)
-                else None,
-                "duration_ms": duration_ms, "toolset_version": TOOLSET_VERSION}
+                "run_id": arg_run if arg_run is not None else info.run_id,
+                "duration_ms": duration_ms, "toolset_version": TOOLSET_VERSION,
+                "project_root": None if start_root is None else str(start_root)}
             if phase is not None:
                 rec["phase"] = phase
+            if phase == "start":
+                rec["manifest_hash"] = manifest_hash_of(ws.current)
+            elif phase == "end":
+                root_after = info.project_root_after
+                if root_after is None and ws.root is not None:
+                    root_after = str(ws.root)
+                rec.update({
+                    "manifest_hash_after": (info.manifest_hash_after if info.manifest_hash_after is not None
+                                            else manifest_hash_of(ws.current)),
+                    "project_root_after": root_after, "approval_id": info.approval_id, "cost": info.cost,
+                    "charge_id": info.charge_id, "created": list(info.created[:MAX_CREATED]), "policy": info.policy})
+            elif info.created:                     # R0 한 줄: request_human_action만 created(§9.10)
+                rec["created"] = list(info.created[:MAX_CREATED])
             return rec
 
         def before_handler() -> None:
@@ -154,15 +208,19 @@ class ToolRegistry:
             self._admit(ctx, spec, name)
             if preset is not None:
                 raise preset
-            data = self._invoke(ctx, spec, name, args, before_handler)  # type: ignore[arg-type]
+            data = self._invoke(hctx, spec, name, args, before_handler)  # type: ignore[arg-type]
         except MatfitError as e:
             err = e
         except Exception as e:  # noqa: BLE001 - 도구 버그·예기치 않은 오류도 봉투로 돌려준다
             err = MatfitError(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}"[:MAX_INTERNAL_MESSAGE])
         env: dict[str, Any] = {"ok": err is None, "tool": name, "session_id": session.session_id, "seq": seq,
-                               "toolset_version": TOOLSET_VERSION, "warnings": []}
+                               "toolset_version": TOOLSET_VERSION,
+                               "warnings": [str(w)[:MAX_WARNING] for w in info.warnings]}
         if err is None:
             env["data"] = data
+            h = data.get("manifest_hash") if isinstance(data, Mapping) else None
+            if isinstance(h, str) and HASH_RE.fullmatch(h):
+                ws.issue(h)                        # 지금 epoch에 발급(§9.6.5) — 실패한 호출의 값은 남기지 않는다
         else:
             code = str(err.code)
             forced = getattr(err, "hint", None)        # NoOpenProject: 도구와 무관하게 project_recent·project_open
@@ -172,6 +230,9 @@ class ToolRegistry:
                 "retryable": bool(err.retryable),
                 "hint": list(forced) if forced is not None else
                 list(spec.hints.get(code, ())) if spec is not None else []}
+            detail = error_detail(err)
+            if detail:
+                env["error"]["detail"] = detail
         end = record("end" if started else None, err is None, None if err is None else str(err.code),
                      int(round((time.perf_counter() - t0) * 1000.0)))
         try:
@@ -190,10 +251,13 @@ class ToolRegistry:
         mode = ctx.session.mode
         allowed = MODE_MAX_TIER[mode]
         if spec.tier == Tier.R3 or spec.tier > allowed:
-            why = (f"{spec.tier.name} 도구는 사람 전용이라 어느 모드에서도 부를 수 없다(모드 {mode})"
-                   if spec.tier == Tier.R3
+            human = spec.tier == Tier.R3
+            why = (f"{spec.tier.name} 도구는 사람 전용이라 어느 모드에서도 부를 수 없다(모드 {mode})" if human
                    else f"{mode} 모드는 {allowed.name}까지만 허용한다(도구 {name}은 {spec.tier.name})")
-            raise MatfitError(ErrorCode.POLICY_DENIED, why, issues=(_issue(ErrorCode.POLICY_DENIED, "tool", why),))
+            # A2 §9.4 1단계·§9.8.4: 봉투 detail.reason(모드·등급 = MODE_TIER, 사람 전용 R3 = HUMAN_ONLY)
+            raise MatfitError(ErrorCode.POLICY_DENIED, why, issues=(_issue(ErrorCode.POLICY_DENIED, "tool", why),),
+                              detail=(("reason", "HUMAN_ONLY" if human else "MODE_TIER"), ("mode", str(mode)),
+                                      ("tier", spec.tier.name)))
 
     def _invoke(self, ctx: ToolContext, spec: ToolSpec, name: str, args: object,
                 before_handler: Callable[[], None] = lambda: None) -> object:

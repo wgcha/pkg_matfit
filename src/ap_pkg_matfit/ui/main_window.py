@@ -9,8 +9,8 @@ from typing import Callable
 import shiboken6
 from PySide6.QtCore import QCoreApplication, QEvent, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMainWindow, QScrollArea, QTabWidget, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea, QTabWidget,
+                               QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.events import MessageCode
 from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
@@ -28,6 +28,12 @@ from ap_pkg_matfit.ui.pages.test_data_page import TestDataPage
 from ap_pkg_matfit.ui.view_models import format_summary, is_terminal
 
 _REFRESH_ON = (MessageCode.REPORT_WRITTEN, MessageCode.PUBLISHED, MessageCode.APPROVAL_RECORDED)
+# 외부 변경 감지(단계 20 A2 §9.6.3, 최소): 다른 프로그램(에이전트 서버·CLI·다른 창)이 project.json을 바꾸면 알린다.
+EXTERNAL_CHECK_MS = 2000
+EXTERNAL_CHANGE_MESSAGE = "다른 프로그램이 프로젝트를 바꿨습니다 — [다시 읽기]를 누르면 화면을 새로 읽습니다"
+EXTERNAL_RELOADED_MESSAGE = "프로젝트를 다시 읽었습니다"
+# [다시 읽기]가 부르는 기존 훅(페이지, 메서드). 자동으로 부르지 않는다(편집 중 값 보존).
+EXTERNAL_RELOAD_HOOKS = (("model", "reload_project"), ("data", "refresh_cases"), ("stage", "cases_changed"))
 TABS = (("env", "1. 환경"), ("model", "2. 모델(PKG·시험)"), ("data", "3. 시험 케이스·데이터"),
         ("stage", "4. 최적화 계획"), ("monitor", "5. 실행·진행 상황"), ("report", "6. 결과·리포트"))
 
@@ -160,6 +166,54 @@ class MainWindow(QMainWindow):
         self.event_bridge.summary_changed.connect(self._on_summary)
         self.event_bridge.poll_failed.connect(lambda m: self.statusBar().showMessage(f"상태 조회 실패(재시도): {m}", 5000))
         self.statusBar().showMessage("준비됨")
+        # 외부 변경 감지: 2 s마다 project.json 해시를 본다. 마지막으로 본 값과 다르고 이 창이 쓴 값도 아니면 알림 +
+        # [다시 읽기]. 이 창의 저장이 잠금 대기 초과(CONFLICT)면 각 화면의 오류 메시지에 잡은 곳(holder)이 나온다.
+        self._seen_hash = self._manifest_hash()
+        self.reload_button = QPushButton("다시 읽기")
+        self.reload_button.setObjectName("externalReload")
+        self.reload_button.setVisible(False)
+        self.reload_button.clicked.connect(self.reload_external)
+        self.statusBar().addPermanentWidget(self.reload_button)
+        self.external_changed = False
+        self._external_timer = QTimer(self)
+        self._external_timer.setInterval(EXTERNAL_CHECK_MS)
+        self._external_timer.timeout.connect(self.check_external_change)
+        self._external_timer.start()
+
+    # ---------------------------------------------------------------- 외부 변경 감지(단계 20 A2 §9.6.3)
+
+    def _manifest_hash(self) -> str | None:
+        fn = getattr(self.app.project_service, "manifest_hash", None)
+        if fn is None:
+            return None
+        try:
+            return str(fn())
+        except Exception:  # noqa: BLE001 - 파일이 잠시 없거나 쓰는 중: 다음 주기에 다시 본다
+            return None
+
+    def check_external_change(self) -> bool:
+        """지금 해시가 마지막으로 본 값과 다르고 이 창(ProjectService.last_saved_hash)이 쓴 것이 아니면 알린다."""
+        h = self._manifest_hash()
+        if h is None or h == self._seen_hash:
+            return False
+        self._seen_hash = h
+        if h == getattr(self.app.project_service, "last_saved_hash", None):
+            return False
+        self.external_changed = True
+        self.reload_button.setVisible(True)
+        self.statusBar().showMessage(EXTERNAL_CHANGE_MESSAGE)
+        return True
+
+    def reload_external(self) -> None:
+        """[다시 읽기]: 기존 다시 읽기 훅을 부르고 알림을 지운다."""
+        self.reload_button.setVisible(False)
+        self.external_changed = False
+        for key, name in EXTERNAL_RELOAD_HOOKS:
+            fn = getattr(self.pages.get(key), name, None)
+            if fn is not None:
+                fn()
+        self._seen_hash = self._manifest_hash()
+        self.statusBar().showMessage(EXTERNAL_RELOADED_MESSAGE, 3000)
 
     def _header(self, app: AppLike) -> QFrame:
         """창 상단 헤더 바: 앱 이름·단위계·프로젝트 이름·폴더."""
@@ -258,6 +312,7 @@ class MainWindow(QMainWindow):
         돌고 있으면 창 삭제를 작업이 모두 끝날 때까지 미룬다 — 실행 중인 QThread를 창과 함께 지우면 Qt가 프로세스를
         중단한다. 기다리느라 UI를 막지 않고, 작업 결과 처리(예: 확정 뒤 케이스 연결)는 숨은 창에서 그대로 마친다: 다른 창이
         남아 있으면(프로젝트 전환) 이벤트 루프가, 마지막 창이라 루프가 끝나면 `wait_deferred_windows`가 처리한다."""
+        self._external_timer.stop()
         self.event_bridge.stop()
         self.settle_threads()
         if self.background_threads():

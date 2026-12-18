@@ -5,9 +5,11 @@ import math
 import re
 import shutil
 import threading
+import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Iterable, Mapping, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
 
 import numpy as np
 
@@ -28,7 +30,7 @@ from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
-from ap_pkg_matfit.domain.tests import JigProfile, apply_jig_overrides, auto_end_time_s
+from ap_pkg_matfit.domain.tests import DT2MS_KEY, JigProfile, apply_jig_overrides, auto_end_time_s
 
 from . import curve_table
 from ._codec import decode
@@ -36,11 +38,12 @@ from .material_card_library import (
     CARD_FILE, LIBRARY_DAMAGED, META_FILE, PROJECT_CARDS_DIR, CardEntry, MaterialCardLibrary, card_rel,
     read_project_card, values_match,
 )
-from .ports import CurveImporter, ImportSpec, ProfileCatalog, ProjectFiles, command_target
+from .ports import CurveImporter, ImportSpec, NullProjectLock, ProfileCatalog, ProjectFiles, ProjectLock, command_target
 from .recipe_links import RECIPE_LINKS, link_for
 from .registry import Registry
 
 PROJECT_FILE = "project.json"
+LOCK_TIMEOUT_S = 5.0               # 프로젝트 잠금 대기 상한(단계 20 A2 §9.6): GUI·CLI·에이전트의 모든 저장 공통
 PROJECT_SCHEMA = 2                 # 이 버전이 읽고 쓰는 프로젝트 스키마(단계 18 D3: 시험 레시피 = 방법 × PKG 조합)
 V1_SCHEMA = 1                      # 예전 프로젝트(v1): 열기 전에 v2 복사본으로 변환한다(`application/migrate_v1.py`)
 MIGRATION_REQUIRED_MSG = "v1 프로젝트 — v2 복사본으로 변환해야 엽니다"
@@ -314,14 +317,17 @@ def load_observation(files: ProjectFiles, meta_rel: str, expect_sha256: str | No
 
 class ProjectService:
     def __init__(self, files: ProjectFiles, importer: CurveImporter, catalog: ProfileCatalog,
-                 registry: Registry) -> None:
+                 registry: Registry, *, lock: ProjectLock | None = None) -> None:
         self._files = files
         self._importer = importer
         self._catalog = catalog
         self._registry = registry
         # project.json 읽기-바꾸기-저장(`_mutate`)을 한 번에 하나씩: 배경 작업 스레드의 쓰기가 화면의 바로 저장과 겹쳐도
-        # 한쪽 편집을 잃지 않게 한다(같은 스레드 안의 겹친 호출은 허용 — RLock)
+        # 한쪽 편집을 잃지 않게 한다(같은 스레드 안의 겹친 호출은 허용 — RLock). 프로세스 사이는 `_project_lock`(OS 잠금,
+        # 단계 20 A2 §9.6): 잡는 순서는 언제나 이 RLock → 프로젝트 잠금(`hold_lock`).
         self._lock = threading.RLock()
+        self._project_lock: ProjectLock = lock if lock is not None else NullProjectLock()
+        self.last_saved_hash: str | None = None    # 이 서비스가 마지막으로 쓴 project.json 해시(GUI 외부 변경 감지)
         self._chit: tuple[object, object, Path | None] | None = None
         self._prune_recipes: object | None = None      # (files, case_id) → 정리 내역, bootstrap이 붙인다
         self.last_recipe_refs: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
@@ -348,12 +354,77 @@ class ProjectService:
         self.save(m)
         return m
 
-    def save(self, manifest: ProjectManifest) -> ArtifactRef:
-        """매니페스트 저장. 스키마가 `PROJECT_SCHEMA`가 아니면 INVALID_STATE(코드 버그 방지 — v1은 변환기만 쓴다)."""
+    # -------------------------------------------------------------- 잠금·기대 해시(단계 20 A2 §9.6)
+
+    def _root_text(self) -> str:
+        root = getattr(self._files, "root", None)
+        return "" if root is None else str(Path(root).resolve())
+
+    def _with_root(self, e: MatfitError) -> MatfitError:
+        """CONFLICT `detail`에 `project_root`(이 프로젝트 절대 경로)를 더한 오류(이미 있으면 그대로)."""
+        if any(k == "project_root" for k, _ in e.detail):
+            return e
+        return MatfitError(e.code, e.message, retryable=e.retryable, issues=e.issues,
+                           detail=(*e.detail, ("project_root", self._root_text())))
+
+    @contextmanager
+    def hold_lock(self) -> Iterator[None]:
+        """프로젝트 잠금(같은 프로세스 스레드 잠금 → OS 잠금, 최대 `LOCK_TIMEOUT_S`). 재진입 가능. 못 잡으면 CONFLICT
+        `lock_timeout`(retryable, detail `waited_s`·`lock_path`·`holder`·`project_root`)."""
+        start = time.monotonic()
+        if not self._lock.acquire(timeout=LOCK_TIMEOUT_S):
+            waited = f"{time.monotonic() - start:.1f}"
+            raise MatfitError(ErrorCode.CONFLICT, f"프로젝트 잠금 대기 {waited} s 초과(같은 프로그램의 다른 작업)",
+                              retryable=True,
+                              detail=(("reason", "lock_timeout"), ("waited_s", waited),
+                                      ("lock_path", self._project_lock.path), ("holder", ""),
+                                      ("project_root", self._root_text())))
+        try:
+            with ExitStack() as stack:
+                try:
+                    stack.enter_context(self._project_lock.hold(max(LOCK_TIMEOUT_S - (time.monotonic() - start), 0.0)))
+                except MatfitError as e:
+                    raise (self._with_root(e) if e.code == ErrorCode.CONFLICT else e) from None
+                yield
+        finally:
+            self._lock.release()
+
+    def _current_hash(self) -> str:
+        """지금 project.json 해시(없으면 "")."""
+        return self.manifest_hash() if self._files.exists(PROJECT_FILE) else ""
+
+    def _check_hash(self, expected_hash: str) -> None:
+        current = self._current_hash()
+        if current != expected_hash:
+            raise MatfitError(ErrorCode.CONFLICT,
+                              "project.json이 기대 해시와 다르다(그사이 다른 곳에서 바뀜) — project_overview로 다시 읽으세요",
+                              retryable=False,
+                              detail=(("reason", "hash_mismatch"), ("expected_hash", str(expected_hash)),
+                                      ("current_hash", current), ("path", PROJECT_FILE),
+                                      ("project_root", self._root_text())))
+
+    @contextmanager
+    def guard(self, expected_hash: str | None) -> Iterator[None]:
+        """잠금을 잡고 해시를 확인한 채로 블록을 실행한다(에이전트 쓰기 도구가 핸들러 전체를 감싼다). 블록 안의
+        `save`·`_mutate`는 재진입. `expected_hash`가 None이면 확인 없이 잠금만."""
+        with self.hold_lock():
+            if expected_hash is not None:
+                self._check_hash(expected_hash)
+            yield
+
+    def save(self, manifest: ProjectManifest, expected_hash: str | None = None) -> ArtifactRef:
+        """매니페스트 저장(잠금 안에서 원자적 쓰기). `expected_hash`를 주면 지금 project.json 해시와 같을 때만 쓴다
+        (다르면 CONFLICT `hash_mismatch`, 파일이 없으면 지금 해시 ""). 스키마가 `PROJECT_SCHEMA`가 아니면 INVALID_STATE
+        (코드 버그 방지 — v1은 변환기만 쓴다)."""
         if manifest.schema_version != PROJECT_SCHEMA:
             raise MatfitError(ErrorCode.INVALID_STATE,
                               f"프로젝트 스키마 {manifest.schema_version}로 저장할 수 없다(이 버전은 {PROJECT_SCHEMA})")
-        return self._files.write_json_atomic(PROJECT_FILE, manifest, kind="project")
+        with self.hold_lock():
+            if expected_hash is not None:
+                self._check_hash(expected_hash)
+            ref = self._files.write_json_atomic(PROJECT_FILE, manifest, kind="project")
+            self.last_saved_hash = content_hash(manifest)
+        return ref
 
     def load(self) -> ProjectManifest:
         """매니페스트 판독. 없음 → NOT_FOUND, 스키마를 decode보다 먼저 본다(v1 → MIGRATION_REQUIRED, 모르는 값 →
@@ -525,10 +596,13 @@ class ProjectService:
 
     # -------------------------------------------------------------- 케이스·편집
 
-    def _mutate(self, fn) -> ProjectManifest:
-        """매니페스트를 다시 읽어 `fn(manifest) -> manifest`로 바꾸고 저장한다. 읽기부터 저장까지 잠금 안에서 한다(다른
-        스레드의 `_mutate`는 기다린다 — 그사이 저장된 편집을 옛 매니페스트로 덮어쓰지 않게)."""
-        with self._lock:
+    def _mutate(self, fn, expected_hash: str | None = None) -> ProjectManifest:
+        """매니페스트를 다시 읽어 `fn(manifest) -> manifest`로 바꾸고 저장한다. 읽기부터 저장까지 프로젝트 잠금 안에서
+        한다(다른 스레드·프로세스의 쓰기는 기다린다 — 그사이 저장된 편집을 옛 매니페스트로 덮어쓰지 않게).
+        `expected_hash`를 주면 읽기 전 project.json 해시가 같아야 한다(CONFLICT `hash_mismatch`)."""
+        with self.hold_lock():
+            if expected_hash is not None:
+                self._check_hash(expected_hash)
             m = fn(self.load())
             self.save(m)
         return m
@@ -645,7 +719,7 @@ class ProjectService:
         ids = set(specimen_ids)
         if not ids:
             return ()
-        with self._lock:
+        with self.hold_lock():
             m = self.load()
             used = {c.specimen_id for c in m.cases}
             drop = tuple(s.specimen_id for s in m.specimens if s.specimen_id in ids and s.specimen_id not in used)
@@ -1300,6 +1374,65 @@ class ProjectService:
             raise _invalid(f"{case_id}: 종료 시간은 0보다 큰 숫자여야 한다: {end_time!r}", "load.end_time")
         load = {**dict(case.load), "end_time": t}
         return self.update_case(replace(case, load=tuple(sorted(load.items())), end_time_manual=True))
+
+    def auto_end_time(self, case_id: str) -> float | None:
+        """자동 종료 시간 계산값(쓰지 않음, 단계 20 A2 §9.7 기본값 출처). 케이스가 없거나 계산할 수 없으면 None."""
+        try:
+            case = self.load().case(case_id)
+            return None if case is None else float(self._auto_end_time(case))
+        except MatfitError:
+            return None
+
+    def set_case_loads(self, case_ids: Sequence[str], velocity: float | None = None, mass: float | None = None,
+                       dt2ms: float | None = None, clear_dt2ms: bool = False) -> ProjectManifest:
+        """케이스 하중(속도 mm/s·질량 t·Time step s, 저장 단위)을 한 번에 저장한다(GUI `CaseLoadTable.apply` 규칙,
+        단계 20 A2 §9.6.2): 준 칸만 덮어쓰고, 결과 속도 > 0·질량(있으면) > 0·Time step 유한(음수 = mass scaling)이어야
+        한다. 하나라도 틀리면 아무것도 쓰지 않는다(한 `_mutate`). 그다음 자동 종료 시간 케이스(직접 정하지 않음 + 데이터
+        있음)만 다시 계산한다(계산할 수 없으면 그대로)."""
+        ids = tuple(dict.fromkeys(str(c) for c in case_ids))
+        if not ids:
+            raise _invalid("케이스가 없다", "case_ids")
+        if dt2ms is not None and clear_dt2ms:
+            raise _invalid("dt2ms와 clear_dt2ms를 함께 줄 수 없다", "dt2ms")
+        for name, v in (("velocity", velocity), ("mass", mass), (DT2MS_KEY, dt2ms)):
+            if v is not None and not (isinstance(v, (int, float)) and math.isfinite(float(v))):
+                raise _invalid(f"{name}는 유한한 숫자여야 한다: {v!r}", f"load.{name}")
+        if velocity is not None and not float(velocity) > 0:
+            raise _invalid(f"속도는 0보다 커야 한다: {velocity!r}", "load.velocity")
+        if mass is not None and not float(mass) > 0:
+            raise _invalid(f"질량은 0보다 커야 한다: {mass!r}", "load.mass")
+
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            by_id = {c.case_id: c for c in m.cases}
+            missing = [c for c in ids if c not in by_id]
+            if missing:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {', '.join(missing)}",
+                                  issues=tuple(Issue(ErrorCode.NOT_FOUND, "case_ids", c) for c in missing))
+            new: dict[str, CaseSpec] = {}
+            for cid in ids:
+                c = by_id[cid]
+                load = dict(c.load)
+                if velocity is not None:
+                    load["velocity"] = float(velocity)
+                if mass is not None:
+                    load["mass"] = float(mass)
+                if dt2ms is not None:
+                    load[DT2MS_KEY] = float(dt2ms)
+                elif clear_dt2ms:
+                    load.pop(DT2MS_KEY, None)
+                if not float(load.get("velocity", 0.0)) > 0 or ("mass" in load and not float(load["mass"]) > 0):
+                    raise _invalid(f"{cid}: 속도·질량은 0보다 큰 숫자여야 한다", "load.velocity")
+                new[cid] = replace(c, load=tuple(sorted(load.items())))
+            return replace(m, cases=tuple(new.get(c.case_id, c) for c in m.cases))
+        m = self._mutate(fn)
+        for cid in ids:
+            c = m.case(cid)
+            if c is not None and not c.end_time_manual and c.dataset_id:
+                try:
+                    self.apply_auto_end_time(cid)
+                except MatfitError:
+                    pass                  # 레시피 미연결 등: 종료 시간은 그대로
+        return self.load()
 
     def apply_auto_end_time(self, case_id: str) -> float:
         """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다.
