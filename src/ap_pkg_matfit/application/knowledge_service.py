@@ -739,25 +739,55 @@ class KnowledgeService:
         merged.update({k: float(v) for k, v in values.items()})
         return stage_verdict(pb, search, merged, param_units(plan.get("units") or []), box=self._box(run_id, stage_id))
 
+    def judge_stage(self, run_id: str, stage_id: str) -> tuple[Verdict | None, str]:
+        """사람 확정 지점의 판정 하나(§5.6 "판정 불가" 단일 상태 — `RunService.confirm_lock`·`lock_note_reason` 공용):
+        (지금 근거 판정 `check_stage`, 판정할 수 없는 이유). 판정 계산이 실패한 모든 경로 — 받은 Lock·이 Stage 최선을
+        못 읽음(`judge_problem`), 지금 근거 판정 오류(`check_stage` 예외), auto Lock Stage의 계획 근거 다시 판정 오류
+        (`plan_guard_mode` 예외) — 는 이유가 비지 않는다(이유 필수 + 사람만, manual Stage도 같음). 계산된 판정은 같이
+        돌려준다(비물리 거부는 그대로). 판정 대상이 아니면(분류 없는 실행·fit 아닌 Stage) (None, "")."""
+        problems: list[str] = []
+        try:
+            problems.append(self.judge_problem(run_id, stage_id))
+        except Exception as e:  # noqa: BLE001 - 판정할 수 없음
+            problems.append(f"판정 중 오류({type(e).__name__})")
+        verdict: Verdict | None = None
+        try:
+            verdict = self.check_stage(run_id, stage_id)
+        except Exception as e:  # noqa: BLE001 - 판정할 수 없음
+            problems.append(f"지금 근거 판정 중 오류({type(e).__name__})")
+        try:
+            problems.append(self._plan_guard(run_id, stage_id)[1])
+        except Exception as e:  # noqa: BLE001 - 판정할 수 없음
+            problems.append(f"계획 근거 다시 판정 중 오류({type(e).__name__})")
+        return verdict, "; ".join(dict.fromkeys(p for p in problems if p))
+
     def plan_guard_required(self, run_id: str, stage_id: str) -> bool:
         """worker가 Stage 끝에 낸 판정(계획 근거, 값 = 기준값 ← 앞 Lock ← 이 Stage 최선)을 실행 자료로 다시 내, auto Lock
         Stage가 사람 확정이 필요한가(`lock_mode == "manual_by_guard"`). 판정 파일을 고치거나 못 읽어도 확정 필요가 빠지지
         않게 한다(§5.6, fail closed). 계획 근거가 없거나 auto Lock fit Stage가 아니면 False, 다시 내다 오류면 True."""
+        return self._plan_guard(run_id, stage_id)[0]
+
+    def _plan_guard(self, run_id: str, stage_id: str) -> tuple[bool, str]:
+        """(`plan_guard_required`, 다시 판정 계산 오류의 이유 — 못 읽은 자료는 `judge_problem`이 말함). 추가 탐색에서
+        가져온 Stage는 이 실행에 탐색 커서가 없으므로 계획 탐색 상자로 판정한다(파이프라인 `_guard_recheck`와 같음)."""
         plan = self._plan(run_id)
         pb = self._plan_basis(plan)
         st = next((s for s in self._stages(plan) if s.get("stage_id") == stage_id), None)
         if (pb is None or st is None or st.get("kind") != "fit" or not st.get("lock_output")
                 or st.get("lock_confirmation", "auto") != "auto"):
-            return False
+            return False, ""
         try:
             lock, best = self._lock_values(run_id, plan, st), self._stage_best(run_id, st)
             if best is None or (isinstance(st.get("lock_source"), dict) and lock is None):
-                return True                     # 판정할 자료(이 Stage 최선·앞 Lock)를 못 읽음 → 확정 필요
+                return True, ""                 # 판정할 자료(이 Stage 최선·앞 Lock)를 못 읽음 → 확정 필요
+            cont = plan.get("continuation")
+            carried = isinstance(cont, dict) and any(
+                isinstance(c, (list, tuple)) and c and c[0] == stage_id for c in cont.get("carried") or [])
             mode = plan_guard_mode(pb, SearchSpace.from_jsonable(st["search"]), self._baseline(plan), lock, best,
-                                   param_units(plan.get("units") or []), self._box(run_id, stage_id))
-        except Exception:  # noqa: BLE001 - 다시 낼 수 없으면 확정 필요
-            return True
-        return mode == "manual_by_guard"
+                                   param_units(plan.get("units") or []), {} if carried else self._box(run_id, stage_id))
+        except Exception as e:  # noqa: BLE001 - 다시 낼 수 없으면 확정 필요
+            return True, f"계획 근거 다시 판정 중 오류({type(e).__name__})"
+        return mode == "manual_by_guard", ""
 
     def judge_problem(self, run_id: str, stage_id: str) -> str:
         """사람 확정 지점에서 이 Stage 값을 판정할 수 없는 이유(§5.6: 이유 필수·사람만). 받은 Lock을 sha 검사로 못

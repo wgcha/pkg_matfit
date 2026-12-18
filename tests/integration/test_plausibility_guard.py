@@ -680,3 +680,261 @@ def test_continuation_keeps_parent_manual_confirmation_of_carried_stage(tmp_path
     assert app.worker.run_once() == cid
     assert app.run_service.status(cid).status == RunStatus.SUCCEEDED and not _awaited(app, cid)
     assert json.loads((_run_dir(fx, cid) / "locks/static_die.confirmed.json").read_bytes())["run_id"] == rid
+
+
+# ---------------------------------------------------------------- 최종 검증 지적: 판정 불가 단일 상태·조상 사슬·가져온 guard Stage
+
+def _deny_reason(e: MatfitError) -> str:
+    return dict(e.detail).get("reason", "") if e.detail else ""
+
+
+def _break_causes(fx, rid: str) -> bytes:
+    """원인 모으기(`check_stage`)가 예외를 내게 실행 자료를 깨뜨린다(첫 후보 지표 항목이 객체가 아님). 반환 = 원본."""
+    p = _run_dir(fx, rid) / "results/stage1/stage_result.json"
+    raw = p.read_bytes()
+    d = json.loads(raw)
+    for c in d.get("candidates") or []:
+        for ev in c.get("evaluations") or []:
+            ev["metrics"] = [1]
+    p.write_text(json.dumps(d), encoding="utf-8")
+    return raw
+
+
+@pytest.mark.parametrize("manual", [False, True], ids=["guard", "manual"])
+def test_judge_error_requires_human_note_even_on_manual_stage(tmp_path, manual):
+    """판정 오류(`check_stage` 예외)는 받은 Lock을 못 읽음과 같은 "판정 불가": 이유 필수 + 사람만(manual Stage도).
+    예전: 판정을 None으로 두고 넘어가 `agent:` 검토자가 이유(manual은 이유도 없이)로 확정 → 다시 큐."""
+    from ap_pkg_matfit.application.run_service import UNJUDGED_NOTE
+    fx = make_project(tmp_path / "je", n_cases=1, budgets=BUDGETS)
+    if manual:
+        rp = fx.root / fx.recipe_path
+        rp.write_text(rp.read_text(encoding="utf-8").replace(*MANUAL_LOCK), encoding="utf-8")
+    _user_catalog(SYN_MOLD)
+    app = fx.app()
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold"})
+    rid = _await(fx, app)
+    assert app.run_service.status(rid).status == RunStatus.AWAITING_LOCK
+    raw = _break_causes(fx, rid)
+    with pytest.raises(AttributeError):                  # 판정 계산이 깨짐(원인 모으기)
+        app.run_service.lock_verdict(rid, "static_fit")
+    assert app.run_service.lock_note_reason(rid, "static_fit").startswith(UNJUDGED_NOTE)
+    for note in ("", "에이전트 이유"):
+        e = _err(lambda n=note: app.run_service.confirm_lock(rid, "static_fit", "agent:bot", n))
+        assert e.code == ErrorCode.APPROVAL_DENIED and _deny_reason(e) == "PLAUSIBILITY_HUMAN_ONLY"
+    e = _err(lambda: app.run_service.confirm_lock(rid, "static_fit", "kim", ""))
+    assert e.code == ErrorCode.INVALID_INPUT and [i.path for i in e.issues] == ["note"]
+    assert not (_run_dir(fx, rid) / "locks/static_fit.confirmed.json").exists()
+    assert app.run_service.confirm_lock(rid, "static_fit", "kim", "합성 확인").status == RunStatus.QUEUED
+    assert json.loads((_run_dir(fx, rid) / "locks/static_fit.confirmed.json").read_bytes())["reviewer"] == "kim"
+    (_run_dir(fx, rid) / "results/stage1/stage_result.json").write_bytes(raw)
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
+
+
+def test_plan_guard_rejudge_error_is_unjudged_human_only(tmp_path, monkeypatch):
+    """계획 근거 다시 판정(`plan_guard_mode`)이 예외 → 그 auto Lock Stage는 확정 대상 + 판정 불가(이유 필수 + 사람만).
+    지금 근거 판정은 정상이어도 `agent:` 검토자로는 확정되지 않는다(예전: guard 이유만 요구 → 에이전트 확정 → 다시 큐)."""
+    from ap_pkg_matfit.application import knowledge_service as ks
+    from ap_pkg_matfit.application.run_service import UNJUDGED_NOTE
+    fx = make_project(tmp_path / "pg", n_cases=1, budgets=BUDGETS)
+    (fx.root / fx.recipe_path).write_text(TWO_LOCK_RECIPE, encoding="utf-8")
+    _user_catalog(SYN_MOLD_OK)
+    app = fx.app()
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold_ok"})
+    rid = _await(fx, app)
+    assert _awaited(app, rid) == ["static_die"]
+    assert app.run_service.lock_verdict(rid, "static_emc").worst == Grade.OK
+
+    def boom(*_a, **_k):
+        raise ValueError("합성 계획 근거 판정 오류")
+
+    with monkeypatch.context() as m:
+        m.setattr(ks, "plan_guard_mode", boom)          # 서비스 다시 판정만(파이프라인은 자기 참조)
+        assert app.run_service.lock_targets(rid) == ("static_die", "static_emc")
+        assert app.run_service.lock_note_reason(rid, "static_emc").startswith(UNJUDGED_NOTE)
+        e = _err(lambda: app.run_service.confirm_lock(rid, "static_emc", "agent:bot", "에이전트 이유"))
+        assert e.code == ErrorCode.APPROVAL_DENIED and _deny_reason(e) == "PLAUSIBILITY_HUMAN_ONLY"
+        assert not (_run_dir(fx, rid) / "locks/static_emc.confirmed.json").exists()
+        assert app.run_service.confirm_lock(rid, "static_die", "kim", "").status == RunStatus.AWAITING_LOCK
+        assert app.run_service.confirm_lock(rid, "static_emc", "kim", "합성 확인").status == RunStatus.QUEUED
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
+
+
+def test_unclassified_manual_stage_is_not_unjudged(tmp_path, monkeypatch):
+    """분류 없는 프로젝트는 판정 대상이 아니다: 판정 계산이 깨져도(합성) 판정 불가가 아니고 manual 확정은 예전대로
+    이유 없이·검토자 그대로 된다(§5.8 Lock 흐름 그대로)."""
+    from ap_pkg_matfit.application.knowledge_service import KnowledgeService
+    fx = make_project(tmp_path / "un", n_cases=1, budgets=BUDGETS)
+    rp = fx.root / fx.recipe_path
+    rp.write_text(rp.read_text(encoding="utf-8").replace(*MANUAL_LOCK), encoding="utf-8")
+    app = fx.app()
+    rid = _await(fx, app)
+    _break_causes(fx, rid)
+    monkeypatch.setattr(KnowledgeService, "catalog", lambda self: (_ for _ in ()).throw(ValueError("합성")))
+    assert app.run_service.lock_verdict(rid, "static_fit") is None
+    assert app.run_service.lock_note_reason(rid, "static_fit") == ""
+    assert app.run_service.confirm_lock(rid, "static_fit", "agent:bot", "").status == RunStatus.QUEUED
+
+
+@pytest.mark.parametrize("families", ["none", "caution"])
+def test_grandchild_continuation_keeps_ancestor_manual_confirmation(tmp_path, families):
+    """추가 탐색의 추가 탐색(P → C1 → G): 가져온 manual Stage 확정 기록은 그대로 복사돼 손자에게는 조부모(P) run_id가
+    들어 있다. 조상 사슬(동결 계획의 `continuation.parent_run_id`)의 실행이면 받는다 — 이미 확정한 manual Stage를 다시
+    묻지 않는다. 가져오지 않은 Stage(추가 탐색 대상)는 이 실행 run_id만 받는다."""
+    fx = make_project(tmp_path / "gc", n_cases=1, budgets=BUDGETS)
+    (fx.root / fx.recipe_path).write_text(TWO_LOCK_RECIPE, encoding="utf-8")
+    app = fx.app()
+    if families == "caution":
+        _user_catalog(SYN_MOLD)
+        app.project_service.set_material_families({"emc": "polymer.local_syn_mold"})
+    rs = app.run_service
+    p = _await(fx, app)
+    assert rs.confirm_lock(p, "static_die", "kim", "").status != RunStatus.AWAITING_LOCK or families == "caution"
+    if families == "caution":
+        assert rs.confirm_lock(p, "static_emc", "kim", "P 확인").status == RunStatus.QUEUED
+    assert app.worker.run_once() == p and rs.status(p).status == RunStatus.SUCCEEDED
+    runs = [p]
+    for _ in range(2):                                   # C1(P의 추가 탐색), G(C1의 추가 탐색)
+        c = rs.continue_run(runs[-1], "static_emc")
+        assert app.worker.run_once() == c
+        if families == "caution":                        # 대상(static_emc, 주의)만 기다린다
+            assert rs.status(c).status == RunStatus.AWAITING_LOCK and _awaited(app, c) == ["static_emc"]
+            assert rs.confirm_lock(c, "static_emc", "kim", "확인").status == RunStatus.QUEUED   # die 확정 없이
+            assert app.worker.run_once() == c
+        assert rs.status(c).status == RunStatus.SUCCEEDED and _awaited(app, c) in ([], ["static_emc"])
+        runs.append(c)
+    from ap_pkg_matfit.application.pipeline import confirmation_valid, run_ancestors
+    _p, c1, g = runs
+    die = json.loads((_run_dir(fx, g) / "locks/static_die.confirmed.json").read_bytes())
+    assert die["run_id"] == p                            # 손자에게는 조부모 run_id
+    assert run_ancestors(app.run_service._files, app.run_service._store, g) == (c1, p)
+    assert run_ancestors(app.run_service._files, app.run_service._store, p) == ()
+    c2 = rs.continue_run(p, "static_emc")                # 형제(같은 부모): 조상이 아니다
+    assert c2 not in run_ancestors(app.run_service._files, app.run_service._store, g)
+    kw = {"run_id": g, "stage_id": "static_die", "lock_id": die["lock_id"], "sha256": die["sha256"],
+          "need_reason": False}
+    assert confirmation_valid(die, ancestors=(c1, p), **kw)
+    assert not confirmation_valid(die, **kw)                                         # 가져오지 않은 Stage
+    assert not confirmation_valid(dict(die, run_id=c2), ancestors=(c1, p), **kw)     # 형제 실행 기록
+    assert not confirmation_valid(dict(die, stage_id="static_emc"), ancestors=(c1, p), **kw)   # 다른 Stage
+
+
+class _Files:
+    def __init__(self, plans: dict) -> None:
+        self.plans = plans
+
+    def read_json(self, rel: str):
+        rid = rel.split("/")[1]
+        if rid not in self.plans:
+            raise MatfitError(ErrorCode.NOT_FOUND, rel)
+        return {"plan": self.plans[rid]}
+
+
+class _Store:
+    def __init__(self, plans: dict) -> None:
+        self.plans = plans
+
+    def load(self, rid: str):
+        from ap_pkg_matfit.domain.hashing import content_hash
+        if rid not in self.plans:
+            raise MatfitError(ErrorCode.NOT_FOUND, rid)
+        return dataclasses.make_dataclass("S", ["plan_hash"])(content_hash(self.plans[rid]))
+
+
+def test_run_ancestors_stops_at_cycle_depth_and_tampered_plan():
+    """조상 사슬: 순환이면 멈추고, 깊이 상한(`ANCESTOR_DEPTH_MAX`)에서 멈추고, 해시가 다른(고친) 계획에서 멈춘다."""
+    from ap_pkg_matfit.application.pipeline import ANCESTOR_DEPTH_MAX, run_ancestors
+
+    def node(parent):
+        return {"mode": "recipe", "continuation": {"parent_run_id": parent}} if parent else {"mode": "recipe"}
+
+    cyc = {"a": node("b"), "b": node("c"), "c": node("a")}
+    assert run_ancestors(_Files(cyc), _Store(cyc), "a") == ("b", "c")
+    deep = {f"r{i}": node(f"r{i + 1}") for i in range(ANCESTOR_DEPTH_MAX + 10)}
+    got = run_ancestors(_Files(deep), _Store(deep), "r0")
+    assert len(got) == ANCESTOR_DEPTH_MAX and got[0] == "r1"
+    chain = {"g": node("c"), "c": node("p"), "p": node(None)}
+    store = _Store(dict(chain))
+    tampered = dict(chain, c=node("x"))                  # c의 계획을 고침 → 해시가 DB와 다름 → c에서 멈춤
+    assert run_ancestors(_Files(tampered), store, "g") == ("c",)
+    assert run_ancestors(_Files(chain), _Store(chain), "g") == ("c", "p")
+
+
+def _die_gate_blocked_parent(fx, app) -> str:
+    """static_die 게이트를 통과할 수 없게(합성) 해 P를 gate_blocked로 끝낸다 — 같은 Wave의 static_emc(주의 auto Lock)는
+    Wave 경계까지 가지 않아 확정 기록이 없다. 그 뒤 게이트를 되돌린다."""
+    from tests.fixtures.make_project import write_config_profile
+    good = json.loads((Path(__file__).resolve().parents[2] / "src/ap_pkg_matfit/resources/profiles/gates"
+                       / "bending_qualification_v1.json").read_text(encoding="utf-8"))
+    (fx.root / fx.recipe_path).write_text(TWO_LOCK_RECIPE.replace(
+        "    gate: {policy: stop, profile: bending_qualification_v1}\n    outputs: {lock: die_props}",
+        "    gate: {policy: stop, profile: die_gate_v1}\n    outputs: {lock: die_props}"), encoding="utf-8")
+    write_config_profile(fx.root, "gates", "die_gate_v1", {"required_metrics": ["stiffness"], "max_rel_error_pct": -1.0})
+    p = _await(fx, app)
+    assert app.run_service.status(p).status == RunStatus.GATE_BLOCKED and not _awaited(app, p)
+    rec = _record(fx, p, "static_emc")
+    assert rec["worst"] == "caution" and rec["lock_mode"] == "manual_by_guard"
+    assert not (_run_dir(fx, p) / "locks/static_emc.confirmed.json").exists()
+    write_config_profile(fx.root, "gates", "die_gate_v1", good)
+    return p
+
+
+def test_continuation_carried_guard_stage_needs_confirmation_before_next_wave(tmp_path):
+    """게이트로 막힌 부모 → 추가 탐색: 같은 Wave의 가져온 guard Stage(주의, 확정 기록 없음)는 다음 Wave가 그 Lock을
+    받기 전에 사람 확정이 있어야 한다. 가져온 판정 파일은 사본일 뿐 판정 근거가 아니다(고쳐도 우회 안 됨) — 실행 자료로
+    다시 판정. 모니터 확정 줄·확정 대상에 들어가고, 이유 필수·사람만(주의)."""
+    fx = make_project(tmp_path / "cg", n_cases=1, budgets=BUDGETS)
+    _user_catalog(SYN_MOLD)
+    app = fx.app()
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold"})
+    rs = app.run_service
+    p = _die_gate_blocked_parent(fx, app)
+    src = _run_dir(fx, p) / "results/stage2" / PLAUSIBILITY_FILE   # 부모 판정 파일을 "정상"으로 고쳐도
+    rec = json.loads(src.read_bytes())
+    rec.update(worst="ok", lock_mode="auto", findings=[])
+    src.write_text(json.dumps(rec), encoding="utf-8")
+    c = rs.continue_run(p, "static_die")
+    assert app.worker.run_once() == c
+    assert rs.status(c).status == RunStatus.AWAITING_LOCK
+    assert _awaited(app, c) == ["static_die", "static_emc"]
+    assert json.loads((_run_dir(fx, c) / "results/stage2" / PLAUSIBILITY_FILE).read_bytes()) == rec   # 사본은 가져옴
+    assert _lock_rows(app, c) == ["static_die", "static_emc"]
+    assert {r.stage_id: r for r in rs.stage_table(c)}["static_emc"].guard_lock
+    assert rs.lock_targets(c) == ("static_die", "static_emc")
+    assert rs.confirm_lock(c, "static_die", "kim", "").status == RunStatus.AWAITING_LOCK   # die만 확정 → 큐에 안 들어감
+    assert app.worker.run_once() is None
+    e = _err(lambda: rs.confirm_lock(c, "static_emc", "agent:bot", "에이전트 이유"))
+    assert e.code == ErrorCode.APPROVAL_DENIED and _deny_reason(e) == "PLAUSIBILITY_HUMAN_ONLY"
+    e = _err(lambda: rs.confirm_lock(c, "static_emc", "kim", ""))
+    assert e.code == ErrorCode.INVALID_INPUT and e.message == GUARD_NOTE_REQUIRED
+    assert rs.confirm_lock(c, "static_emc", "kim", "합성 확인").status == RunStatus.QUEUED
+    assert app.worker.run_once() == c
+    assert rs.status(c).status == RunStatus.SUCCEEDED
+    assert json.loads((_run_dir(fx, c) / "locks/static_emc.confirmed.json").read_bytes())["run_id"] == c
+
+
+def test_continuation_rejudges_carried_earlier_wave_guard_stage_with_its_plan_basis(tmp_path):
+    """앞 Wave에서 가져온 auto Lock Stage도 이 실행 계획 근거로 다시 판정한다: 부모 때는 정상(확정 없이 지나감)이었는데
+    분류를 바꿔 추가 탐색 계획 근거로 주의면, 다음 Wave(추가 탐색 대상)가 그 Lock을 받기 전에 사람 확정을 받는다.
+    부모가 확정한 manual Stage는 다시 묻지 않는다."""
+    fx = make_project(tmp_path / "ew", n_cases=1, budgets=BUDGETS)
+    (fx.root / fx.recipe_path).write_text(TWO_LOCK_RECIPE, encoding="utf-8")
+    _user_catalog({**SYN_MOLD, **SYN_MOLD_OK})
+    app = fx.app()
+    rs = app.run_service
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold_ok"})
+    p = _await(fx, app)
+    assert _awaited(app, p) == ["static_die"]
+    assert rs.confirm_lock(p, "static_die", "kim", "").status == RunStatus.QUEUED
+    assert app.worker.run_once() == p and rs.status(p).status == RunStatus.SUCCEEDED
+    assert not (_run_dir(fx, p) / "locks/static_emc.confirmed.json").exists()
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold"})
+    c = rs.continue_run(p, "impact_fit")
+    assert app.worker.run_once() == c
+    assert rs.status(c).status == RunStatus.AWAITING_LOCK and _awaited(app, c) == ["static_emc"]
+    assert not (_run_dir(fx, c) / "results/stage3/stage_result.json").exists()     # 대상 Stage는 아직 안 풂
+    assert rs.lock_targets(c) == ("static_die", "static_emc")
+    assert rs.confirm_lock(c, "static_emc", "kim", "합성 확인").status == RunStatus.QUEUED
+    assert app.worker.run_once() == c
+    assert rs.status(c).status == RunStatus.SUCCEEDED and _awaited(app, c) == ["static_emc"]

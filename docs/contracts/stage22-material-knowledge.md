@@ -259,8 +259,10 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - 사용자 탐색 한계를 카탈로그보다 넓게 줘도(결정 5) 가드 판정은 카탈로그 `limit` 기준이다(탐색만 넓어짐).
 - 받은 Lock(`lock_from`) 읽기는 하나다: 파이프라인(Wave 경계 다시 판정·`_load_lock`)과 서비스(확정 줄·확정 창·승인 판정)가 `knowledge_service.read_received_lock`(sha 검사 — internal은 실행이 기록한 Lock sha, project는 계획의 `#sha256=`)을 쓴다. 못 읽으면 둘 다 "판정할 수 없음 → 확정 필요".
 - 대기 안전망: `awaiting_lock` 동안 `stage_table`(모니터 확정 줄)·`confirm_lock`·`lock_targets`는 파이프라인이 실제로 기다리는 Stage(마지막 `LOCK_AWAITING` 묶음)도 확정 대상으로 본다 — 서비스 판정과 어긋나도 사람이 GUI에서 늘 진행할 수 있다. 다시 큐에 넣는 조건 = 그 Wave의 manual ∪ guard ∪ 기다리는 Stage가 모두 유효하게 확정됨(같은 Wave의 manual만 확정해서 확정 → 큐 → 다시 대기가 되풀이되지 않음).
-- 등급과 별도로 이유가 필요한 경우(`confirm_lock`·확정 창 `RunService.lock_note_reason`): manual이 아닌 확정 대상(물리 타당성 guard·파이프라인이 기다리는 auto Stage) → 이유 필수; 판정할 수 없음(받은 Lock을 sha 검사로 못 읽음·이 Stage 최선을 못 읽음·판정 오류) → 이유 필수 + 사람만(`agent:` → APPROVAL_DENIED `PLAUSIBILITY_HUMAN_ONLY`).
-- 확정 기록(`locks/<stage>.confirmed.json`)에 이 실행 `run_id`를 넣는다. 파이프라인 Wave 경계와 `confirm_lock`의 다시 큐 조건은 같은 검사(`pipeline.confirmation_valid`)를 쓴다: `lock_id`·`sha256`·`stage_id`가 맞고 `reviewer`가 비지 않음, `run_id`가 있으면 이 실행(추가 탐색에서 가져온 Stage는 부모 실행도), guard Stage는 `run_id`와 `note`(이유)까지 있어야 한다. `run_id`가 없는 예전(K1 전) 기록은 manual 확정에만 받는다.
+- 등급과 별도로 이유가 필요한 경우(`confirm_lock`·확정 창 `RunService.lock_note_reason`): manual이 아닌 확정 대상(물리 타당성 guard·파이프라인이 기다리는 auto Stage) → 이유 필수; 판정할 수 없음 → 이유 필수 + 사람만(`agent:` → APPROVAL_DENIED `PLAUSIBILITY_HUMAN_ONLY`).
+- "판정 불가"는 하나의 상태다(`KnowledgeService.judge_stage` → (판정, 이유), `confirm_lock`·`lock_note_reason` 공용): 판정 계산이 실패한 모든 경로 — 받은 Lock을 sha 검사로 못 읽음·이 Stage 최선을 못 읽음(`judge_problem`), 지금 근거 판정 예외(`check_stage`), auto Lock Stage의 계획 근거 다시 판정 예외(`plan_guard_mode`) — 가 같은 규칙(이유 필수 + 사람만)이고 manual Stage도 같다. 계산된 판정이 있으면 비물리 거부는 그대로. 분류 없는 실행(판정 대상 아님)은 판정 불가가 아니다(§5.8).
+- 확정 기록(`locks/<stage>.confirmed.json`)에 이 실행 `run_id`를 넣는다. 파이프라인 Wave 경계와 `confirm_lock`의 다시 큐 조건은 같은 검사(`pipeline.confirmation_valid`)를 쓴다: `lock_id`·`sha256`·`stage_id`가 맞고 `reviewer`가 비지 않음, `run_id`가 있으면 이 실행(추가 탐색에서 가져온 Stage는 조상 실행도 — `pipeline.run_ancestors`: 동결 계획의 `continuation.parent_run_id`를 실행 DB 계획 해시로 확인하며 부모 → 조부모 …로 따라감, 깊이 상한 `ANCESTOR_DEPTH_MAX`(64)·순환이면 멈춤·못 읽는 계획에서 멈춤), guard Stage는 `run_id`와 `note`(이유)까지 있어야 한다. 가져오지 않은 Stage는 이 실행 `run_id`만, 형제 실행 기록·다른 Stage 기록은 받지 않는다. `run_id`가 없는 예전(K1 전) 기록은 manual 확정에만 받는다.
+- 추가 탐색에서 가져온 auto Lock Stage도 guard 판정 대상이다: 이 실행 계획 근거로 실행 자료(가져온 `stage_result.json` 최선·받은 Lock, 탐색 상자는 이 실행에 커서가 없어 계획 상자)를 다시 판정한다. 가져온 `plausibility.json`은 표시용 사본(리포트)일 뿐 판정 근거가 아니다(`guard_lock_stages`는 가져온 Stage를 보지 않음). 주의 이상·판정 불가면 유효한 확정 기록(조상 사슬 허용) 없이는 다음 Wave가 그 Lock을 받지 않는다 — 같은 Wave의 가져온 Stage는 그 Wave 경계에서, 앞 Wave에서 가져온 Stage는 가져온 직후 그 Wave 경계에서 `awaiting_lock`(모니터 확정 줄·`lock_targets`·CLI `run confirm-lock` 대상).
 
 ### 5.7 화면
 - **PKG 재료 표**(`material_table.py`): "재료 키" 다음에 **"재료 분류"** 칸. 확정 = family `label_ko`, 정확 별칭 제안 = 기울임·호박색 "제안: {label} — 확인 필요", 없음 = 회색 "미분류". 칸을 두 번 누르면 group별 family 목록 + "미분류" 콤보(버튼 아님). 저장은 기존 [PKG 저장](`_apply_package` 순서 끝에 `set_material_families`). 기준값 칸 배경: 주의 호박색, 비물리 빨강(정상·미판정 없음), 툴팁 "범위 {lo}~{hi} {단위} · 한계 {lo}~{hi} ({층}: {출처})". 표 아래 한 줄: "카탈로그 값은 상온 기준입니다 · 카탈로그: 기본{ + 팀 n}{ + 사용자}" (층 오류가 있으면 "(사용자 카탈로그 오류 — 무시됨)", 툴팁에 이유). 미분류 재료가 있으면 같은 줄에 "분류 안 된 재료 n개: 물리 타당성 검사를 하지 않습니다(Lock은 막지 않음)".
@@ -271,7 +273,8 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - **승인(리포트 페이지 `decide`)**: 요약 한 줄 + 주의 이상이면 이유 필수 표시, 비물리면 "승인" 선택 비활성(보류·반려는 됨).
 
 ### 5.8 예전 프로젝트·실행
-- 분류가 없는 프로젝트: manifest·계획·덱 바이트, 탐색 범위, Lock 흐름, 리포트 HTML 모두 그대로. 화면에는 "미분류" 칸과 미분류 안내 줄만 보인다.
+- 분류가 없는 프로젝트: manifest·계획·덱 바이트, 탐색 범위, Lock 흐름, 리포트 HTML 모두 그대로. 화면에는 "미분류" 칸과 미분류 안내 줄만 보인다. 판정 대상이 아니므로 "판정 불가"(§5.6)도 아니다 — manual 확정은 예전처럼 이유 없이, 검토자 그대로.
+- 예전 추가 탐색 실행(사슬 P → C1 → G)의 가져온 manual Stage 확정 기록(조부모 `run_id`)도 조상 사슬로 받는다 — 이미 확정한 Stage를 다시 묻지 않는다.
 - 예전 실행(`RunPlan.knowledge` 없음): `plausibility.json` 없음 → 파이프라인 동작 그대로. 나중에 분류를 지정하면 사람 결정 지점(확정·승인·발행)은 current 근거로 판정한다(§13 질문 2, 기본 "예").
 - 예전 스냅샷 계획은 그대로 읽힌다(`test_old_snapshot_without_new_fields_still_loads`).
 
@@ -314,6 +317,9 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - (재검증 2차 수정 D-1) 프로젝트 Lock(`lock_from: project:…#sha256=`)을 파이프라인은 sha 검사로, 서비스는 sha 없이 읽어 서비스 `plan_guard_required`는 False·모니터 확정 줄 없음인데 파이프라인은 기다리던 어긋남(같은 Wave에 manual Stage가 있으면 확정 → 큐 → 다시 대기 되풀이)을 고쳤다. 공용 읽기 `read_received_lock`(서비스는 internal Lock sha를 마지막 체크포인트 `locks`, 없으면 `frozen_result.json`에서 찾는다, `KnowledgeService(…, files=)`), `KnowledgeService.judge_problem`(판정할 수 없는 이유), `RunService.lock_targets`·`lock_note_reason`, 모니터는 대기 Wave 확정 대상 버튼을 켜고 등급과 별도로 이유가 필요하면 `LockConfirmDialog(…, why=)`를 연다(판정 없음도 됨). 다시 기다리는 Stage(새 `LOCK_AWAITING`)는 이미 확정했어도 버튼이 다시 켜진다.
 - (재검증 2차 수정 D-2) 파이프라인이 확정 기록에서 lock_id·sha만 보던 것을 `confirmation_valid`로 바꿨다(이유·검토자 없이 lock_id·sha만 맞춘 위조, 같은 Lock 내용을 가진 다른 실행의 확정 파일 복사 → 다시 대기). 추가 탐색이 부모 실행에서 가져온 확정 기록은 부모 `run_id`로 받는다. 예전 실행(K1 전 main으로 만든 대기 실행)을 재개해 확정하면 끝까지 간다.
 - (재검증 2차 수정 메모3) 분류된 재료에 사용자 상한만 카탈로그 하한보다 낮게(또는 사용자 하한만 카탈로그 상한보다 높게) 넣으면 쪽별 병합(사용자 쪽이 이김, 그대로)이 뒤집힌다. 그때 표·저장·컴파일 오류는 "{키}: 사용자 상한 {값}이 카탈로그 하한 {값}({출처 id})보다 낮음 → 반대쪽 한계도 직접 넣거나, 로컬 카탈로그 한계를 근거와 함께 바꾸세요. 카탈로그 범위 밖 값은 Lock·승인에서 비물리로 막힙니다"(`search_bounds.limit_conflict`·`check_limit(…, origin, src)`·`check_bounds(…, src)`, 예전 "절대 한계는 하한 < 상한이어야 합니다 [카탈로그 하한 ~ 사용자 상한]" 대신)이고, 자동 범위·유효 한계는 사용자 한계만으로 잘라 사용자 한계를 넘지 않는다. 사용자 한계끼리 뒤집힌 경우는 예전 문구 그대로.
+- (최종 검증 수정 1) 판정 불가 단일 상태: `confirm_lock`이 `check_stage` 예외를 삼켜 판정 없음으로 두고 `_note_need`는 `judge_problem`만 봐서, 판정 계산 오류(원인 모으기 예외 등)·계획 근거 다시 판정 예외에서 `agent:` 검토자가 확정할 수 있던 것(manual은 이유 없이도)을 고쳤다. `KnowledgeService.judge_stage`가 세 경로를 모으고(`plan_guard_required`는 `_plan_guard`의 앞 값), `RunService._judge`·`_note_need(…, problem)`이 같은 이유를 쓴다.
+- (최종 검증 수정 2) 손자 추가 탐색: `_carry_in`은 확정 기록을 그대로 복사하므로 손자에게는 조부모 `run_id`가 있다. `confirmation_valid(…, ancestors=)`·`run_ancestors(files, store, run_id)`로 가져온 Stage에 한해 조상 사슬을 받는다(파이프라인 Wave 경계·`confirm_lock` 다시 큐 조건 같음). `parent_run_id=` 인자는 호환으로 남겼다.
+- (최종 검증 수정 3) 게이트로 막힌 부모의 같은 Wave guard Stage(확정 기록 없음)를 추가 탐색이 그대로 다음 Wave로 넘기던 것: `_CARRY_FILES`에 `plausibility.json`을 더하고(표시용), 파이프라인 `_unconfirmed_locks`·서비스 `_guard_stages`가 가져온 Stage도 실행 자료로 다시 판정한다(가져온 Stage는 계획 탐색 상자 — 파이프라인 `_guard_recheck`·서비스 `_plan_guard` 같음). 추가 탐색 시작 때 가져온 앞 Wave의 경계도 검사해, 계획 근거가 바뀌어 주의가 된 가져온 Lock은 대상 Stage를 풀기 전에 확정을 받는다(재개는 그 Wave 경계 체크포인트부터).
 
 ## 6. 이름 매칭·재료 제안 창 (K2)
 

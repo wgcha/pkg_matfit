@@ -21,7 +21,7 @@ from ._codec import decode
 from ._snapshot import load_any_plan, load_plan, run_dir, run_mode, write_snapshot
 from .events import TERMINAL, MessageCode, NewEvent, RunEvent, RunStatus
 from .pipeline import (
-    RunCheckpoint, confirmation_valid, guard_lock_stages, lock_confirmation_path, manual_lock_stages,
+    RunCheckpoint, confirmation_valid, guard_lock_stages, lock_confirmation_path, manual_lock_stages, run_ancestors,
     wave_of_checkpoint,
 )
 from .ports import (
@@ -291,12 +291,12 @@ class RunService:
     def _guard_stages(self, rid: str, plan: RunPlan, wave: int, *, recompute: bool = True) -> tuple[StagePlan, ...]:
         """그 Wave에서 물리 타당성 때문에 사람 확정이 필요한 auto Lock Stage(단계 22 K1, fail closed): 판정 파일
         (`guard_lock_stages` — 못 읽음·어긋남·빠짐도 확정 필요) ∪ Lock을 쓴 Stage를 실행 자료로 다시 판정한 것
-        (`KnowledgeService.plan_guard_required` — 판정 파일을 고쳐도 빠지지 않음)."""
+        (`KnowledgeService.plan_guard_required` — 판정 파일을 고쳐도 빠지지 않음, 추가 탐색에서 가져온 Stage도)."""
         out = list(guard_lock_stages(self._files, rid, plan, wave))
         if recompute and self._knowledge is not None and plan.knowledge is not None:
             for s in plan.stages:
                 if (s in out or s.wave != wave or s.kind != "fit" or s.lock_confirmation != "auto"
-                        or s.lock_output is None or s.stage_id in plan.carried_ids()
+                        or s.lock_output is None
                         or not self._files.exists(f"{run_dir(rid)}/{s.result_dir}/locked_material.json")):
                     continue
                 if self._knowledge.plan_guard_required(rid, s.stage_id):
@@ -332,15 +332,23 @@ class RunService:
         need = manual + tuple(s for s in plan.stages if s.stage_id in extra)
         return _LockWave(plan, wave, need, frozenset(extra), {o: (lid, sha) for o, lid, sha in cp.locks})
 
-    def _note_need(self, rid: str, stage: StagePlan, guard_ids: frozenset[str]) -> tuple[str, bool]:
-        """판정 등급(`guard_denial`)과 별도로 확정 이유가 필요한 까닭과 사람만인가(§5.6): 판정할 수 없음(받은 Lock을 sha
-        검사로 못 읽음 등) → 이유 + 사람만, 파이프라인이 물리 타당성 때문에 기다리는 auto Lock Stage → 이유."""
-        problem = ""
-        if self._knowledge is not None:
-            try:
-                problem = self._knowledge.judge_problem(rid, stage.stage_id)
-            except Exception as e:  # noqa: BLE001 - 판정할 수 없음
-                problem = f"판정 중 오류({type(e).__name__})"
+    def _judge(self, rid: str, stage_id: str) -> "tuple[Verdict | None, str]":
+        """사람 확정 지점의 판정(지금 근거)과 판정할 수 없는 이유(`KnowledgeService.judge_stage` — 판정 불가 단일 상태,
+        §5.6). 분류·카탈로그가 없으면 (None, "")."""
+        if self._knowledge is None:
+            return None, ""
+        try:
+            return self._knowledge.judge_stage(rid, stage_id)
+        except Exception as e:  # noqa: BLE001 - 판정할 수 없음
+            return None, f"판정 중 오류({type(e).__name__})"
+
+    def _note_need(self, rid: str, stage: StagePlan, guard_ids: frozenset[str],
+                   problem: str | None = None) -> tuple[str, bool]:
+        """판정 등급(`guard_denial`)과 별도로 확정 이유가 필요한 까닭과 사람만인가(§5.6): 판정할 수 없음(`_judge` — 받은
+        Lock·최선을 못 읽음, 판정 오류, 계획 근거 다시 판정 오류; manual Stage도) → 이유 + 사람만, 파이프라인이 물리
+        타당성 때문에 기다리는 auto Lock Stage → 이유. `problem`이 None이면 여기서 판정한다."""
+        if problem is None:
+            problem = self._judge(rid, stage.stage_id)[1]
         if problem:
             return f"{UNJUDGED_NOTE} — {problem}", True
         if stage.stage_id in guard_ids:
@@ -369,7 +377,8 @@ class RunService:
     def confirm_lock(self, run_id: RunId, stage_id: str, reviewer: str, note: str = "") -> RunSummary:
         """`awaiting_lock` 실행의 대기 Wave Lock을 확인한다(확정 기록에 이 실행 `run_id`). 대기 Wave의 확정 대상
         (manual ∪ 물리 타당성 guard ∪ 파이프라인이 기다리는 Stage)이 모두 유효하게 확인되면(`confirmation_valid` —
-        파이프라인과 같은 검사) 실행을 다시 큐에 넣는다(세대 번호 증가, 워커가 다음 Wave부터 이어 간다)."""
+        파이프라인과 같은 검사, 가져온 Stage는 조상 실행 기록도) 실행을 다시 큐에 넣는다(세대 번호 증가, 워커가 다음
+        Wave부터 이어 간다)."""
         rid = str(run_id)
         st = self._store.load(rid)
         if st.status != RunStatus.AWAITING_LOCK:
@@ -386,15 +395,13 @@ class RunService:
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"대기 Wave의 manual Stage가 아니다: {stage_id} "
                               f"(대상: {', '.join(s.stage_id for s in need) or '-'})")
-        # 물리 타당성(단계 22 K1 §5.6): 지금 근거로 다시 판정한다(판정 파일을 고쳐도 우회되지 않음)
-        try:
-            verdict = self._knowledge.check_stage(rid, stage_id) if self._knowledge is not None else None
-        except Exception:  # noqa: BLE001 - 판정할 수 없음은 아래 `_note_need`가 이유를 받는다
-            verdict = None
+        # 물리 타당성(단계 22 K1 §5.6): 지금 근거로 다시 판정한다(판정 파일을 고쳐도 우회되지 않음). 판정 계산이 실패한
+        # 모든 경로는 하나의 "판정 불가"(problem) — 아래 `_note_need`가 이유 필수 + 사람만으로 받는다(manual Stage도)
+        verdict, problem = self._judge(rid, stage_id)
         denial = guard_denial(verdict, reviewer, note)
         if denial is not None:
             raise denial
-        why, human_only = self._note_need(rid, target, lw.guard_ids)
+        why, human_only = self._note_need(rid, target, lw.guard_ids, problem)
         if why and human_only and reviewer.strip().startswith("agent:"):
             raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{why}: 사람만 Lock 확정할 수 있습니다",
                               detail=(("reason", "PLAUSIBILITY_HUMAN_ONLY"), ("worst", "unjudged"), ("keys", "")))
@@ -418,7 +425,7 @@ class RunService:
         if self._knowledge is not None:
             self._knowledge.record_decision("lock", rid, stage_id, reviewer)
         carried = plan.carried_ids()
-        parent = plan.continuation.parent_run_id if plan.continuation is not None else None
+        ancestors = run_ancestors(self._files, self._store, rid) if carried else ()
 
         def confirmed(s: StagePlan) -> bool:
             entry = locks.get(f"{s.stage_id}.{s.lock_output}")
@@ -431,7 +438,7 @@ class RunService:
                 return False
             return confirmation_valid(data, run_id=rid, stage_id=s.stage_id, lock_id=entry[0], sha256=entry[1],
                                       need_reason=s.stage_id in lw.guard_ids,
-                                      parent_run_id=parent if s.stage_id in carried else None)
+                                      ancestors=ancestors if s.stage_id in carried else ())
 
         if all(confirmed(s) for s in need):
             self._store.requeue(rid)
