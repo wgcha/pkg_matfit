@@ -36,6 +36,8 @@ RULE_LIMIT_KO = "규칙 한계"
 MAX_LABEL = 40
 MAX_REASON = 500
 MIN_ALIAS = 2
+NUM_ABS_MAX = 1e15            # 숫자 칸(typical·range·limit·관계식 수) 절댓값 상한 — ton-mm-s 물성은 이보다 훨씬 작다
+YEAR_RANGE = (1900, 2100)     # 출처 year(선택 칸)
 
 # 경화 형식 → 그 형식이 쓰는 파라미터(`domain.hardening.law_from_params`가 받는 조합과 같다, 시험으로 고정)
 HARDENING_PARAMS: Mapping[str, tuple[str, ...]] = {
@@ -354,15 +356,15 @@ def _term(text: str, names: Collection[str] | None) -> Term:
     t = text.strip()
     if _CONST_RE.match(t):
         v = float(t)
-        if not math.isfinite(v):
-            raise ValueError(f"관계식 수가 유한하지 않다: {t!r}")
+        if not _finite(v):
+            raise ValueError(f"관계식 수가 유한하지 않다(절댓값 ≤ {NUM_ABS_MAX:g}): {_show(t)}")
         return Term(const=v)
     m = _TERM_RE.match(t)
     if m is None:
         raise ValueError(f"관계식 항 형식 오류(허용: [계수*]이름[/이름] 또는 수): {t!r}")
     coef = float(m.group("coef")) if m.group("coef") else 1.0
-    if not math.isfinite(coef):
-        raise ValueError(f"관계식 계수가 유한하지 않다: {t!r}")
+    if not _finite(coef):
+        raise ValueError(f"관계식 계수가 유한하지 않다(절댓값 ≤ {NUM_ABS_MAX:g}): {_show(t)}")
     term = Term(coef=coef, name=m.group("name"), den=m.group("den") or "")
     if names is not None:
         unknown = [n for n in term.names() if n not in names]
@@ -401,9 +403,27 @@ class _Bad:
 
 
 def _num(v: Any) -> float | None:
+    """수 칸 → float(수가 아니면 None). float로 못 바꾸는 큰 정수는 inf(유한 검사가 거른다)."""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
-    return float(v)
+    try:
+        return float(v)
+    except OverflowError:
+        return math.inf
+
+
+def _finite(x: float | None) -> bool:
+    """§3.5-1 \"숫자는 모두 유한\": 유한하고 절댓값 ≤ NUM_ABS_MAX."""
+    return x is not None and math.isfinite(x) and abs(x) <= NUM_ABS_MAX
+
+
+def _show(v: Any, limit: int = 80) -> str:
+    """이슈 문구용 값 표시(긴 값은 자름). 4300자리를 넘는 정수처럼 repr이 실패하는 값도 예외 없이 보인다."""
+    try:
+        text = repr(v)
+    except ValueError:
+        return f"<{type(v).__name__}: 너무 큰 값>"
+    return text if len(text) <= limit else text[:limit] + "…"
 
 
 def _pair(v: Any, what: str, bad: _Bad, *, strict: bool) -> Pair | None:
@@ -412,13 +432,13 @@ def _pair(v: Any, what: str, bad: _Bad, *, strict: bool) -> Pair | None:
         return None
     a, b = _num(v[0]), _num(v[1])
     if a is None or b is None:
-        bad(f"{what}: 수가 아니다 {list(v)!r}")
+        bad(f"{what}: 수가 아니다 {_show(list(v))}")
         return None
-    if not (math.isfinite(a) and math.isfinite(b)):
-        bad(f"{what}: 유한한 수여야 한다 {list(v)!r}")
+    if not (_finite(a) and _finite(b)):
+        bad(f"{what}: 유한한 수(절댓값 ≤ {NUM_ABS_MAX:g})여야 한다 {_show(list(v))}")
         return None
     if (strict and not a < b) or (not strict and not a <= b):
-        bad(f"{what}: 하한 {'<' if strict else '≤'} 상한이어야 한다 {list(v)!r}")
+        bad(f"{what}: 하한 {'<' if strict else '≤'} 상한이어야 한다 {_show(list(v))}")
         return None
     return a, b
 
@@ -426,12 +446,12 @@ def _pair(v: Any, what: str, bad: _Bad, *, strict: bool) -> Pair | None:
 def _basis(v: Any, what: str, bad: _Bad) -> tuple[str, str] | None:
     if isinstance(v, str):
         if v not in LIMIT_BASES:
-            bad(f"{what}: limit_basis는 source|rule 또는 [하한 근거, 상한 근거]: {v!r}")
+            bad(f"{what}: limit_basis는 source|rule 또는 [하한 근거, 상한 근거]: {_show(v)}")
             return None
         return v, v
     if isinstance(v, (list, tuple)) and len(v) == 2 and all(isinstance(x, str) and x in LIMIT_BASES for x in v):
         return str(v[0]), str(v[1])
-    bad(f"{what}: limit_basis는 source|rule 또는 [하한 근거, 상한 근거]: {v!r}")
+    bad(f"{what}: limit_basis는 source|rule 또는 [하한 근거, 상한 근거]: {_show(v)}")
     return None
 
 
@@ -495,18 +515,18 @@ def _parse_param(name: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
         if k not in d:
             bad(f"{what}: {k}가 필요하다")
     typical = _num(d.get("typical"))
-    if "typical" in d and (typical is None or not math.isfinite(typical)):
-        bad(f"{what}: typical은 유한한 수여야 한다")
+    if "typical" in d and not _finite(typical):
+        bad(f"{what}: typical은 유한한 수(절댓값 ≤ {NUM_ABS_MAX:g})여야 한다")
     rng = _pair(d["range"], f"{what}.range", bad, strict=False) if "range" in d else None
     lim = _pair(d["limit"], f"{what}.limit", bad, strict=True) if "limit" in d else None
     basis = _basis(d["limit_basis"], what, bad) if "limit_basis" in d else None
     src = _src(d.get("src"), what, bad, required=True)
     fix = d.get("fix", "never")
     if fix not in FIX_KINDS:
-        bad(f"{what}: fix는 never|prefer|always: {fix!r}")
+        bad(f"{what}: fix는 never|prefer|always: {_show(fix)}")
     ratio_to = d.get("ratio_to", "") or ""
     if ratio_to and (not isinstance(ratio_to, str) or ratio_to not in specs or ratio_to == name):
-        bad(f"{what}: ratio_to는 같은 family의 다른 모델 파라미터여야 한다: {ratio_to!r}")
+        bad(f"{what}: ratio_to는 같은 family의 다른 모델 파라미터여야 한다: {_show(ratio_to)}")
     note = _text(d.get("note"), f"{what}.note", bad)
     if basis is not None and "rule" in basis and not note.strip():
         bad(f"{what}: limit_basis rule에는 근거 규칙 설명(note)이 필요하다")
@@ -526,7 +546,7 @@ def _parse_relation(d: Any, layer: str, specs: Mapping[str, ParameterSpec], what
     _unknown_keys(d, ("rule", "grade", "src"), what, bad)
     grade = d.get("grade")
     if grade not in RELATION_GRADES:
-        bad(f"{what}: grade는 caution|unphysical: {grade!r}")
+        bad(f"{what}: grade는 caution|unphysical: {_show(grade)}")
         return None
     src = _src(d.get("src"), what, bad, required=True)
     if not src:
@@ -564,7 +584,7 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
     aliases: list[str] = []
     for a in d.get("aliases") or ():
         if not isinstance(a, str) or alias_form(a) != a or len(a) < MIN_ALIAS:
-            bad(f"{what}: 별칭은 정규화 형식(토큰을 _로 이음, {MIN_ALIAS}자 이상)이어야 한다: {a!r}")
+            bad(f"{what}: 별칭은 정규화 형식(토큰을 _로 이음, {MIN_ALIAS}자 이상)이어야 한다: {_show(a)}")
         elif a not in aliases:
             aliases.append(a)
     params: list[ParamEntry] = []
@@ -605,9 +625,9 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
         mode, hard = md.get("mode"), md.get("hardening", "none")
         tests = tuple(str(t) for t in md.get("tests") or ())
         if mode not in MODEL_MODES:
-            bad(f"{w}: mode는 {', '.join(MODEL_MODES)} 중 하나: {mode!r}")
+            bad(f"{w}: mode는 {', '.join(MODEL_MODES)} 중 하나: {_show(mode)}")
         if hard not in HARDENINGS:
-            bad(f"{w}: hardening은 {', '.join(HARDENINGS)} 중 하나: {hard!r}")
+            bad(f"{w}: hardening은 {', '.join(HARDENINGS)} 중 하나: {_show(hard)}")
         for t in tests:
             if t not in test_ids:
                 bad(f"{w}: 모르는 시험 {t!r}")
@@ -648,11 +668,13 @@ def _parse_source(sid: Any, d: Any, layer: str, bad: _Bad) -> Source | None:
     kinds = BUILTIN_SOURCE_KINDS if layer == "builtin" else LOCAL_SOURCE_KINDS
     kind = d.get("kind")
     if kind not in kinds:
-        bad(f"{what}: kind는 {', '.join(kinds)} 중 하나: {kind!r}")
+        bad(f"{what}: kind는 {', '.join(kinds)} 중 하나: {_show(kind)}")
         return None
     year = d.get("year")
-    if year is not None and (isinstance(year, bool) or not isinstance(year, int)):
-        bad(f"{what}: year는 정수")
+    if year is not None and (isinstance(year, bool) or not isinstance(year, int)
+                             or not YEAR_RANGE[0] <= year <= YEAR_RANGE[1]):
+        # 범위 밖 정수(예: 4300자리 넘는 0x… 값)를 남기면 지문(정규 JSON)이 층 검사 밖에서 실패한다
+        bad(f"{what}: year는 {YEAR_RANGE[0]}~{YEAR_RANGE[1]} 정수(선택 칸): {_show(year, 40)}")
         year = None
     title = _text(d.get("title"), f"{what}.title", bad, 500)
     note = _text(d.get("note"), f"{what}.note", bad)
@@ -686,8 +708,8 @@ def _parse_override(fid: Any, d: Any, layer: str, specs: Mapping[str, ParameterS
             continue
         _unknown_keys(pd, _OVERRIDE_KEYS, w, bad)
         typical = _num(pd.get("typical")) if "typical" in pd else None
-        if "typical" in pd and (typical is None or not math.isfinite(typical)):
-            bad(f"{w}: typical은 유한한 수여야 한다")
+        if "typical" in pd and not _finite(typical):
+            bad(f"{w}: typical은 유한한 수(절댓값 ≤ {NUM_ABS_MAX:g})여야 한다")
         rng = _pair(pd["range"], f"{w}.range", bad, strict=False) if "range" in pd else None
         lim = _pair(pd["limit"], f"{w}.limit", bad, strict=True) if "limit" in pd else None
         basis = _basis(pd["limit_basis"], w, bad) if "limit_basis" in pd else None
@@ -705,11 +727,11 @@ def _parse_override(fid: Any, d: Any, layer: str, specs: Mapping[str, ParameterS
             bad(f"{w}: limit_basis는 limit과 함께만 바꾼다")
         fix = pd.get("fix")
         if fix is not None and fix not in FIX_KINDS:
-            bad(f"{w}: fix는 never|prefer|always: {fix!r}")
+            bad(f"{w}: fix는 never|prefer|always: {_show(fix)}")
         note = _text(pd.get("note"), f"{w}.note", bad) if "note" in pd else None
         ratio = pd.get("ratio_to")
         if ratio is not None and (not isinstance(ratio, str) or (ratio and ratio not in specs)):
-            bad(f"{w}: ratio_to는 모델 파라미터 이름: {ratio!r}")
+            bad(f"{w}: ratio_to는 모델 파라미터 이름: {_show(ratio)}")
         out.append(ParamOverride(str(name), typical, rng, lim, basis, src,
                                  reason if isinstance(reason, str) else "", fix, ratio, note))
     rels: list[Relation] = []
@@ -737,15 +759,15 @@ def parse_layer(data: Mapping, layer: str, specs: Mapping[str, ParameterSpec], t
         else ("schema", "units", "temperature", "model", "sources", "families", "overrides")
     _unknown_keys(data, allowed, "최상위", bad)
     if data.get("schema") != SCHEMA:
-        bad(f"schema {data.get('schema')!r} — 지원: {SCHEMA}")
+        bad(f"schema {_show(data.get('schema'))} — 지원: {SCHEMA}")
     if data.get("units") != UNITS:
-        bad(f"units {data.get('units')!r} — 이 프로그램은 {UNITS}(응력 MPa, 밀도 t/mm³)만 받는다")
+        bad(f"units {_show(data.get('units'))} — 이 프로그램은 {UNITS}(응력 MPa, 밀도 t/mm³)만 받는다")
     if layer == "builtin" or "temperature" in data:
         if data.get("temperature") != TEMPERATURE:
-            bad(f"temperature {data.get('temperature')!r} — 지금은 상온(room)만 받는다")
+            bad(f"temperature {_show(data.get('temperature'))} — 지금은 상온(room)만 받는다")
     if layer == "builtin" or "model" in data:
         if data.get("model") != MODEL_ID:
-            bad(f"model {data.get('model')!r} — 지원: {MODEL_ID}")
+            bad(f"model {_show(data.get('model'))} — 지원: {MODEL_ID}")
     if bad.issues:
         return None, bad.issues
     groups: list[tuple[str, str]] = []
@@ -923,14 +945,22 @@ def merge(layers: Sequence[ParsedLayer | None],
     groups: tuple[tuple[str, str], ...] = tuple((g, g) for g in GROUPS)
     families: dict[str, Family] = {}
     sources: dict[str, Source] = {}
+    fp = fingerprint_of(UNITS, TEMPERATURE, MODEL_ID, groups, (), ())
     for pl in layers:
         if pl is None:
             continue
         bad = _Bad(pl.layer, pl.label)
         fam = dict(families)
         src = dict(sources)
+        new_groups = pl.groups or groups
+        new_fp = fp
         try:
             _merge_layer(pl, fam, src, groups, specs, bad)
+            if not bad.issues:
+                # 지문도 층 적용 안에서 계산한다: 지문을 못 내는 값(정규 JSON 실패)이 남은 층 때문에 카탈로그 전체가
+                # 실패하지 않게, 그런 층은 여기서 이슈가 되고 버려진다. 마지막에 받아들인 층의 지문이 카탈로그 지문.
+                new_fp = fingerprint_of(UNITS, TEMPERATURE, MODEL_ID, new_groups, tuple(fam.values()),
+                                        tuple(src.values()))
         except Exception as e:  # noqa: BLE001 - 로컬 층 하나의 예상 못 한 오류는 그 층만 버린다(§3.1)
             if pl.layer == "builtin":
                 raise
@@ -938,12 +968,9 @@ def merge(layers: Sequence[ParsedLayer | None],
         if bad.issues:
             issues.extend(bad.issues)
             continue
-        families, sources = fam, src
-        if pl.groups:
-            groups = pl.groups
+        families, sources, groups, fp = fam, src, new_groups, new_fp
     fams = tuple(sorted(families.values(), key=lambda f: f.family_id))
     srcs = tuple(sorted(sources.values(), key=lambda s: s.source_id))
-    fp = fingerprint_of(UNITS, TEMPERATURE, MODEL_ID, groups, fams, srcs)
     return Catalog(UNITS, TEMPERATURE, MODEL_ID, groups, fams, srcs, fp), issues
 
 

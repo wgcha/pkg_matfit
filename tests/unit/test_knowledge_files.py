@@ -330,3 +330,62 @@ def test_local_ratio_to_without_reason_cannot_turn_unphysical_into_caution(tmp_p
     assert not st.loaded and any("ratio_to" in m and "reason" in m for m in st.issues)
     assert any("ratio_to" in m and "src" in m for m in st.issues)
     assert svc.status_line()[0].endswith("(사용자 카탈로그 오류 — 무시됨)")
+
+
+# ---------------------------------------------------------------- 재검증 D1 잔여: 거대 정수 year, NUL 팀 경로
+
+_HUGE_YEAR = "0x" + "f" * 3700          # yaml 정수(10진 4300자리 넘음) — 예전엔 병합 끝 지문 계산이 ValueError
+
+
+@pytest.mark.parametrize("where", ["user", "team"])
+def test_huge_int_year_rejects_only_that_layer(tmp_path, where):
+    user, team = tmp_path / "user", tmp_path / "team"
+    user.mkdir()
+    team.mkdir()
+    pre = "local" if where == "user" else "team"
+    p = (user if where == "user" else team) / KF.CATALOG_FILE
+    p.write_text("schema: 1\nunits: ton-mm-s\nsources:\n"
+                 f"  s_u: {{kind: internal_test, note: x, year: {_HUGE_YEAR}}}\n"
+                 f"families:\n  polymer.{pre}_x: {{label_ko: 합성, aliases: [syn_{pre}_x]}}\n", encoding="utf-8")
+    base = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), tmp_path / "none")).catalog().fingerprint
+    svc = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user, [str(team)]))
+    cat = svc.catalog()                                              # 예외 없음
+    assert cat.fingerprint == base and cat.family(f"polymer.{pre}_x") is None
+    st = next(s for s in svc.layers_status() if s.layer == where)
+    assert not st.loaded and st.present and any("year는 1900~2100 정수" in m for m in st.issues)
+    assert svc.status_line()[0].endswith("카탈로그 오류 — 무시됨)")
+    errs = svc.validate_file(str(p), where)
+    assert errs and "year는 1900~2100 정수" in errs[0]
+
+
+def test_builtin_huge_int_year_is_internal(tmp_path):
+    bdir = tmp_path / "builtin"
+    bdir.mkdir()
+    (bdir / KF.BUILTIN_CATALOG).write_text(
+        (KF.builtin_knowledge_dir() / KF.BUILTIN_CATALOG).read_text(encoding="utf-8"), encoding="utf-8")
+    src = yaml.safe_load((KF.builtin_knowledge_dir() / KF.BUILTIN_SOURCES).read_text(encoding="utf-8"))
+    src["sources"][sorted(src["sources"])[0]]["year"] = "HUGE_YEAR_HERE"
+    text = yaml.safe_dump(src, allow_unicode=True, sort_keys=False)
+    assert text.count("HUGE_YEAR_HERE") == 1
+    (bdir / KF.BUILTIN_SOURCES).write_text(text.replace("HUGE_YEAR_HERE", _HUGE_YEAR), encoding="utf-8")
+    with pytest.raises(MatfitError) as e:
+        _service(KF.FileKnowledgeSource(bdir, tmp_path / "user")).catalog()
+    assert e.value.code.value == "INTERNAL" and "year는 1900~2100 정수" in e.value.message
+
+
+@pytest.mark.parametrize("bad", ["{team}\x00x", "/syn/\ud800"], ids=["nul", "unencodable"])
+def test_invalid_team_path_string_is_unreadable_layer_only(tmp_path, bad):
+    team = tmp_path / "team"
+    _write(team, _local("team_syn", 2000.0, 120000.0, "합성 팀"))
+    raw = bad.format(team=team)
+    src = KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), tmp_path / "user", [raw, str(team)])
+    assert isinstance(src.stamp(), str)                              # 예전: ValueError(embedded null byte)
+    lays = [x for x in src.layers() if x.layer == "team"]
+    assert lays[0].catalog is None and lays[0].read_issues[0].startswith("읽을 수 없는 경로(")
+    assert lays[1].catalog is not None and lays[1].read_issues == ()
+    svc = _service(src)
+    assert svc.family("polymer.emc").param("static_e").limit_layer == "team"      # 다른 팀 층은 그대로 쓴다
+    st = svc.layers_status()
+    assert [(s.label, s.loaded) for s in st if s.layer == "team"] == [("팀 1", False), ("팀 2", True)]
+    line, tip = svc.status_line()
+    assert line.endswith("+ 팀 1 (팀 카탈로그 오류 — 무시됨)") and "팀 1: 읽을 수 없는 경로(" in tip

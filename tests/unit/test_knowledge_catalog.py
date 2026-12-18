@@ -371,6 +371,91 @@ def test_fingerprint_independent_of_key_order():
     assert cc.fingerprint != ca.fingerprint
 
 
+
+# ---------------------------------------------------------------- 재검증 D1 잔여: 거대 정수·유한 범위·지문
+
+HUGE = int("f" * 3700, 16)          # 10진 4300자리를 넘는 정수(str()·정규 JSON이 ValueError)
+
+
+@pytest.mark.parametrize("year", [HUGE, 1899, 2101, -5, "2020", True],
+                         ids=["huge", "1899", "2101", "neg", "str", "bool"])
+@pytest.mark.parametrize("layer", ["user", "team"])
+def test_local_source_year_must_be_int_in_range(year, layer):
+    d = local(layer)
+    d["sources"][f"{layer}_src"]["year"] = year
+    pl, issues = parse(d, layer)
+    assert pl is None and any("year는 1900~2100 정수" in i.message for i in issues), [i.message for i in issues]
+    cat, more = merged((syn_builtin(), "builtin"), (d, layer))
+    base, _ = merged((syn_builtin(), "builtin"))
+    assert cat.fingerprint == base.fingerprint and {i.layer for i in more} == {layer}   # 그 층만 빠지고 지문은 그대로
+
+
+def test_local_source_year_in_range_kept():
+    d = local("user")
+    d["sources"]["user_src"]["year"] = 2026
+    cat, issues = merged((syn_builtin(), "builtin"), (d, "user"))
+    assert issues == [] and cat.source("user_src").year == 2026
+
+
+@pytest.mark.parametrize("change", [
+    {"typical": HUGE},
+    {"range": [800, HUGE]},
+    {"limit": [-HUGE, 2400]},
+    {"limit": [400, 1.0e300]},
+    {"typical": -1.0e16},
+])
+def test_numbers_must_be_finite_and_bounded(change):
+    pl, issues = parse(_with_param(**change))
+    assert pl is None
+    assert any("유한한 수(절댓값 ≤ 1e+15)" in i.message for i in issues), [i.message for i in issues]
+
+
+def test_override_huge_numbers_rejected_without_exception():
+    for pd in ({"typical": HUGE, "src": ["user_src"]},
+               {"limit": [1, HUGE], "reason": "합성", "src": ["user_src"]},
+               {"range": [1.0e300, 1.0e301], "reason": "합성", "src": ["user_src"]}):
+        d = local("user", overrides={"polymer.syn": {"params": {"static_e": pd}}})
+        pl, issues = parse(d, "user")
+        assert pl is None and any("유한" in i.message for i in issues), [i.message for i in issues]
+
+
+@pytest.mark.parametrize("rule", ["static_e <= 1e300", "1e16*static_e >= dynamic_e"])
+def test_relation_numbers_bounded(rule):
+    with pytest.raises(ValueError, match="유한하지 않다"):
+        C.parse_relation(rule, SPECS.keys())
+
+
+def test_huge_header_value_is_reported_not_raised():
+    d = local("user")
+    d["schema"] = HUGE
+    pl, issues = parse(d, "user")
+    assert pl is None and issues[0].message.startswith("schema <int: 너무 큰 값>")
+
+
+def test_builtin_huge_year_is_builtin_issue():
+    d = syn_builtin()
+    d["sources"]["syn_a"]["year"] = HUGE
+    pl, issues = parse(d)
+    assert pl is None and issues[0].layer == "builtin" and "year는 1900~2100 정수" in issues[0].message
+
+
+def test_layer_that_cannot_be_fingerprinted_is_dropped_in_merge():
+    """층 검사를 빠져나간 값이 지문(정규 JSON)을 못 내게 해도 그 층만 버린다 — 병합 끝 지문 계산이 카탈로그 전체를
+    실패시키지 않는다(층 적용 안에서 지문을 낸다)."""
+    import dataclasses
+    base_pl, _ = parse(syn_builtin())
+    user_pl, issues = parse(local("user"), "user")
+    assert issues == []
+    bad_src = dataclasses.replace(user_pl.sources[0], year=HUGE)    # 파서를 거치지 않은 값(방어 시험)
+    bad_pl = dataclasses.replace(user_pl, sources=(bad_src,))
+    cat, more = C.merge([base_pl, bad_pl], SPECS)
+    base, _ = C.merge([base_pl], SPECS)
+    assert cat.fingerprint == base.fingerprint and cat.source("user_src") is None
+    assert [i.layer for i in more] == ["user"] and more[0].message.startswith("병합 중 오류 ValueError")
+    with pytest.raises(ValueError):                                   # 기본 층은 그대로 프로그램 오류
+        C.merge([dataclasses.replace(base_pl, sources=(dataclasses.replace(base_pl.sources[0], year=HUGE),
+                                                       *base_pl.sources[1:]))], SPECS)
+
 # ---------------------------------------------------------------- 이름·별칭·근거
 
 def test_normalize_name():

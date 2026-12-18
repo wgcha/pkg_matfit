@@ -32,8 +32,19 @@ def _stat(p: Path) -> str:
     try:
         st = p.stat()
         return f"{p.name}:{st.st_mtime_ns}:{st.st_size}"
-    except OSError:
+    except (OSError, ValueError):       # ValueError: NUL 등 OS가 받지 않는 경로 문자열
         return f"{p.name}:-"
+
+
+def path_problem(raw: str) -> str:
+    """OS 경로로 쓸 수 없는 문자열이면 이유(NUL 문자, 파일 시스템 인코딩 불가 등), 쓸 수 있으면 ""."""
+    if "\x00" in raw:
+        return "경로에 NUL 문자가 있다"
+    try:
+        os.fsencode(raw)
+    except ValueError as e:              # UnicodeEncodeError 등
+        return f"경로 문자열 오류 {type(e).__name__}"
+    return ""
 
 
 def _read_yaml(p: Path) -> tuple[Any, str]:
@@ -95,6 +106,10 @@ class FileKnowledgeSource:  # KnowledgeSource
     def _team_layer(self, i: int, raw: str, label: str) -> KnowledgeLayer:
         if i >= MAX_TEAM_DIRS:
             return KnowledgeLayer("team", label, None, None, (f"팀 폴더는 {MAX_TEAM_DIRS}개까지 — 무시: {raw}",), "skip")
+        why = path_problem(raw)
+        if why:            # 읽을 수 없는 층(그 팀 층만 거부, 카탈로그는 아래·다른 층으로 동작)
+            return KnowledgeLayer("team", label, None, None, (f"읽을 수 없는 경로({why}) — 무시: {raw!r}",),
+                                  "badpath")
         p = Path(raw)
         if not p.is_absolute():
             return KnowledgeLayer("team", label, None, None, (f"절대 경로가 아니다 — 무시: {raw}",), "rel")
@@ -120,9 +135,18 @@ class FileKnowledgeSource:  # KnowledgeSource
 
     def stamp(self) -> str:
         parts = [self._stamp_dir(self._builtin, True)]
-        parts += [f"{t}|{self._stamp_dir(Path(t))}" if Path(t).is_absolute() else t for t in self._teams]
+        parts += [self._team_stamp(t) for t in self._teams]
         parts.append(self._stamp_dir(self._user))
         return "\n".join(parts)
+
+    def _team_stamp(self, raw: str) -> str:
+        """팀 폴더 하나의 변경 표시. 쓸 수 없는 경로 문자열(NUL 등)도 예외 없이 그 문자열로 둔다(층은 읽기 오류)."""
+        try:
+            if path_problem(raw):
+                return repr(raw)
+            return f"{raw}|{self._stamp_dir(Path(raw))}" if Path(raw).is_absolute() else raw
+        except Exception:  # noqa: BLE001 - 변경 표시 실패로 카탈로그 전체를 막지 않는다
+            return repr(raw)
 
     def user_catalog_path(self) -> str:
         return str(self._user / CATALOG_FILE)

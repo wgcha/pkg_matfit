@@ -118,6 +118,22 @@ def stage_verdict(basis: KnowledgeBasis | None, search: SearchSpace | None, valu
                  units=units, basis_kind=basis_kind)
 
 
+def stage_values(baseline: ParameterSet, lock: ParameterSet | None, best: ParameterSet | None) -> ParameterSet:
+    """Stage 끝 판정 값(§5.4 계획 근거): 계획 기준값 ← 앞 Stage Lock ← 이 Stage 최선(worker·다시 판정 공용)."""
+    values = baseline.merged(lock) if lock is not None else baseline
+    return values.merged(best) if best is not None else values
+
+
+def plan_guard_mode(basis: KnowledgeBasis, search: SearchSpace, baseline: ParameterSet, lock: ParameterSet | None,
+                    best: ParameterSet | None, units: Mapping[str, str],
+                    box: Mapping[str, tuple[float, float]] | None) -> str:
+    """auto Lock Stage를 실행 자료(계획 근거·기준값·앞 Lock·이 Stage 최선·탐색 상자)로 다시 판정한 `lock_mode`
+    (`"auto"` | `"manual_by_guard"`). 판정 파일(`plausibility.json`)은 보지 않는다 — worker의 Stage 끝 판정과 같은 계산."""
+    from ap_pkg_matfit.domain.knowledge.plausibility import lock_mode
+    v = stage_verdict(basis, search, stage_values(baseline, lock, best).as_dict(), units, box=box)
+    return lock_mode(v, "auto")
+
+
 def record_json(stage_id: str, verdict: Verdict, plan_lock: str) -> dict[str, Any]:
     """`plausibility.json` 내용(§5.5). 원인은 저장하지 않는다."""
     from ap_pkg_matfit.domain.hashing import to_jsonable
@@ -669,7 +685,6 @@ class KnowledgeService:
         """worker가 Stage 끝에 낸 판정(계획 근거, 값 = 기준값 ← 앞 Lock ← 이 Stage 최선)을 실행 자료로 다시 내, auto Lock
         Stage가 사람 확정이 필요한가(`lock_mode == "manual_by_guard"`). 판정 파일을 고치거나 못 읽어도 확정 필요가 빠지지
         않게 한다(§5.6, fail closed). 계획 근거가 없거나 auto Lock fit Stage가 아니면 False, 다시 내다 오류면 True."""
-        from ap_pkg_matfit.domain.knowledge.plausibility import lock_mode
         plan = self._plan(run_id)
         pb = self._plan_basis(plan)
         st = next((s for s in self._stages(plan) if s.get("stage_id") == stage_id), None)
@@ -677,19 +692,14 @@ class KnowledgeService:
                 or st.get("lock_confirmation", "auto") != "auto"):
             return False
         try:
-            search = SearchSpace.from_jsonable(st["search"])
-            values = self._baseline(plan)
-            lock = self._lock_values(run_id, plan, st)
-            if lock is not None:
-                values = values.merged(lock)
-            best = self._stage_best(run_id, st)
-            if best is not None:
-                values = values.merged(best)
-            v = stage_verdict(pb, search, values.as_dict(), param_units(plan.get("units") or []),
-                              box=self._box(run_id, stage_id))
+            lock, best = self._lock_values(run_id, plan, st), self._stage_best(run_id, st)
+            if best is None or (isinstance(st.get("lock_source"), dict) and lock is None):
+                return True                     # 판정할 자료(이 Stage 최선·앞 Lock)를 못 읽음 → 확정 필요
+            mode = plan_guard_mode(pb, SearchSpace.from_jsonable(st["search"]), self._baseline(plan), lock, best,
+                                   param_units(plan.get("units") or []), self._box(run_id, stage_id))
         except Exception:  # noqa: BLE001 - 다시 낼 수 없으면 확정 필요
             return True
-        return lock_mode(v, "auto") == "manual_by_guard"
+        return mode == "manual_by_guard"
 
     # -------------------------------------------------------------- K4가 채움
 

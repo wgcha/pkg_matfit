@@ -371,6 +371,39 @@ def test_broken_user_catalog_does_not_break_submit_check_validate(project, capsy
     assert capsys.readouterr().out.startswith(f"{rid} 물리 타당성(지금 근거): ")
 
 
+
+def test_huge_int_and_nul_team_path_do_not_break_submit_validate_families(project, capsys):
+    """재검증 재현(D1 잔여): 사용자 층 출처 `year: 0x` + 'f' 3700개(4300자리 넘는 정수)는 층 검사에서 걸려 그 층만 버린다
+    (예전엔 병합 끝 지문 계산이 ValueError → 제출·validate·families INTERNAL). 설정 `knowledge_dirs`의 NUL 경로는 그 팀
+    층만 읽을 수 없는 층으로 보인다(예전엔 stamp() 예외)."""
+    import json as _json
+    from ap_pkg_matfit.bootstrap import user_settings_dir
+    from ap_pkg_matfit.infrastructure.files.user_settings import default_settings_path
+    d = user_settings_dir() / "knowledge"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "catalog.local.yaml").write_text(
+        "schema: 1\nunits: ton-mm-s\nsources:\n  s_u: {kind: internal_test, note: x, year: 0x" + "f" * 3700 + "}\n",
+        encoding="utf-8")
+    sp = default_settings_path()
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_text(_json.dumps({"knowledge_dirs": [str(project.root / "team") + "\x00x"]}), encoding="utf-8")
+    app = project.app()
+    app.project_service.set_material_families({"emc": "polymer.emc"})
+    rid = submit(project)
+    assert rid.startswith("run-")
+    capsys.readouterr()
+    assert run(project.root, "knowledge", "families") == 0
+    out = capsys.readouterr().out
+    assert "사용자 카탈로그: 오류 — 무시됨" in out and "year는 1900~2100 정수" in out
+    assert "경로에 NUL 문자가 있다" in out
+    assert run(project.root, "knowledge", "validate") == EXIT_CODES[ErrorCode.INVALID_INPUT]
+    err = capsys.readouterr().err
+    assert "INTERNAL" not in err and "year는 1900~2100 정수" in err
+    assert run(project.root, "worker", "--once") == 0
+    capsys.readouterr()
+    assert run(project.root, "knowledge", "check", "--run", rid) == 0
+    assert capsys.readouterr().out.startswith(f"{rid} 물리 타당성(지금 근거): ")
+
 def test_knowledge_family_prints_relation_rule_text(project, capsys):
     from ap_pkg_matfit.bootstrap import user_settings_dir
     d = user_settings_dir() / "knowledge"

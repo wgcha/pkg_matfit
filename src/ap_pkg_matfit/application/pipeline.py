@@ -37,7 +37,9 @@ from ._snapshot import load_any_plan, run_dir
 from .package_import import package_mesh_loader
 from .evaluations import (BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
                           material_rate)
-from .knowledge_service import PLAUSIBILITY_FILE, param_units, read_record, record_json, stage_verdict
+from .knowledge_service import (
+    PLAUSIBILITY_FILE, param_units, plan_guard_mode, read_record, record_json, stage_values, stage_verdict,
+)
 from .events import MessageCode, NewEvent, RunStatus
 from .ports import (
     CardContext, CheckpointPointer, Claim, Clock, JobHandle, JobRecord, JobState, ProfileCatalog,
@@ -550,7 +552,7 @@ class RunExecutor:
                     break
             # Wave 경계: 다음 Wave가 있고 manual Lock이 확인되지 않았으면 멈춘다
             if pos + 1 < len(wave_ids):
-                pending = self._unconfirmed_locks(ctx, plan, w, state)
+                pending = self._unconfirmed_locks(ctx, plan, w, state, last_cursors)
                 if pending:
                     already = cp is not None and boundary and cp.phase == "awaiting_lock" \
                         and wave_of_checkpoint(plan, cp) == w
@@ -640,12 +642,22 @@ class RunExecutor:
 
     # ================================================================ manual Lock 확정
 
-    def _unconfirmed_locks(self, ctx: _Ctx, plan: RunPlan, wave: int,
-                           state: "_State") -> list[tuple[StagePlan, str, str]]:
-        """그 Wave의 manual Stage 중 확인 파일(Lock sha 일치)이 없는 것 (stage, lock_id, sha)."""
+    def _unconfirmed_locks(self, ctx: _Ctx, plan: RunPlan, wave: int, state: "_State",
+                           cursors: tuple[StageCursor, ...] = ()) -> list[tuple[StagePlan, str, str]]:
+        """그 Wave의 확정이 필요한 Stage(manual ∪ 물리 타당성 guard) 중 확인 파일(Lock sha 일치)이 없는 것
+        (stage, lock_id, sha). guard = 판정 파일(`guard_lock_stages`) ∪ 실행 자료로 다시 판정(`_guard_recheck`)."""
         out = []
-        guard = guard_lock_stages(self._files, ctx.run_id, plan, wave)
-        for st in manual_lock_stages(plan, wave) + guard:
+        guard = list(guard_lock_stages(self._files, ctx.run_id, plan, wave))
+        if plan.knowledge is not None:
+            carried = plan.carried_ids()
+            for s in plan.stages:
+                if (s in guard or s.wave != wave or s.kind != "fit" or s.lock_confirmation != "auto"
+                        or s.lock_output is None or s.stage_id in carried
+                        or f"{s.stage_id}.{s.lock_output}" not in state.locks):
+                    continue
+                if self._guard_recheck(ctx, plan, s, state, cursors):
+                    guard.append(s)
+        for st in manual_lock_stages(plan, wave) + tuple(sorted(guard, key=lambda s: s.index)):
             entry = state.locks.get(f"{st.stage_id}.{st.lock_output}")
             if entry is None:
                 continue
@@ -661,6 +673,40 @@ class RunExecutor:
             if not ok:
                 out.append((st, lid, sha))
         return out
+
+    def _guard_recheck(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State",
+                       cursors: tuple[StageCursor, ...]) -> bool:
+        """Lock을 쓴 auto Stage를 실행 자료로 다시 판정해 사람 확정이 필요한가(단계 22 K1 §5.6, fail closed).
+        `plausibility.json`은 보지 않는다: 계획 근거 + 기준값 ← 앞 Lock ← 이 Stage 최선(`stage_result.json`) + 그 Stage
+        커서의 탐색 상자 — `_write_plausibility`와 같은 계산(`plan_guard_mode`). 그래서 Stage 끝 체크포인트 뒤·
+        awaiting_lock 커밋 전에 멈춘 실행의 판정 파일을 고치거나 지워도 재개 때 확정 없이 지나가지 않는다.
+        판정할 자료를 못 읽거나 다시 내다 오류면 True(확정 필요)."""
+        try:
+            assert plan.knowledge is not None and st.search is not None
+            got = state.results.get(st.stage_id)
+            cur = next((c for c in cursors if c.stage_id == st.stage_id), None)
+            if got is None or got[0].best_parameters is None or cur is None or cur.optimizer_state is None:
+                return True
+            lock = self._lock_values(ctx, plan, st, state) if st.lock_source is not None else None
+            box = box_of({"payload_json": cur.optimizer_state.payload_json})
+            mode = plan_guard_mode(plan.knowledge, st.search, plan.baseline, lock, got[0].best_parameters,
+                                   param_units(plan.units), box)
+        except Exception:  # noqa: BLE001 - 다시 판정할 수 없으면 확정 필요(fail closed)
+            return True
+        return mode == "manual_by_guard"
+
+    def _lock_values(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State") -> ParameterSet:
+        """Stage가 받은 Lock 값(`_load_lock`과 같은 파일·sha, 모델 검사 없이 값만)."""
+        src = st.lock_source
+        assert src is not None
+        if src.kind == "internal":
+            sid = src.ref.partition(".")[0]
+            source_stage = next(s for s in plan.stages if s.stage_id == sid)
+            _, sha = state.locks[src.ref]
+            raw = self._files.read_bytes(ctx.path(f"{source_stage.result_dir}/locked_material.json"), sha)
+        else:
+            raw = self._files.read_bytes(src.ref, src.sha256)
+        return LockedMaterialSet.from_json(json.loads(raw)).values
 
     def _await_lock(self, ctx: _Ctx, plan: RunPlan, state: "_State", pending: list[tuple[StagePlan, str, str]],
                     cursors: tuple[StageCursor, ...], *, write_checkpoint: bool) -> RunStatus:
@@ -958,9 +1004,7 @@ class RunExecutor:
         """Stage 끝 물리 타당성 판정(계획 근거, 단계 22 K1 §5.5): 값 = 기준값 ← 앞 Lock ← 이 Stage 최선.
         `plausibility.json`을 원자적으로 쓰고 PLAUSIBILITY_CHECKED를 남긴다(결과 해시에는 넣지 않는다)."""
         st = lv.st
-        values = plan.baseline.merged(lv.lock.values) if lv.lock else plan.baseline
-        if best is not None:
-            values = values.merged(best)
+        values = stage_values(plan.baseline, lv.lock.values if lv.lock else None, best)
         try:
             box = box_of({"payload_json": lv.opt.snapshot().payload_json})
         except (AttributeError, TypeError, ValueError):

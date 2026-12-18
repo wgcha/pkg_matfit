@@ -348,3 +348,77 @@ def test_broken_guard_record_does_not_let_other_lock_confirmation_requeue(tmp_pa
     assert app.run_service.confirm_lock(rid, "static_emc", "kim", "합성 확인").status == RunStatus.QUEUED
     assert app.worker.run_once() == rid
     assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
+
+
+# ---------------------------------------------------------------- 재검증 D4: Stage 끝 체크포인트 뒤·대기 커밋 전에 죽은 실행
+
+class _CrashBeforeAwait(RuntimeError):
+    pass
+
+
+@pytest.mark.parametrize("tamper", ["untouched", "edited", "missing"])
+def test_crash_before_awaiting_lock_then_tampered_record_does_not_skip_confirmation(tmp_path, monkeypatch, tamper):
+    """재현: stage_done 체크포인트 뒤 awaiting_lock 커밋 전에 죽어 INTERRUPTED → 판정 파일을 `worst: ok, lock_mode: auto,
+    findings: []`로 고치고(또는 지우고) 재개 → 파이프라인은 판정 파일만 보지 않고 실행 자료로 다시 판정해 확정 기록 없이는
+    awaiting_lock에 멈춘다. 사람 확정(이유) 뒤에는 그대로 끝까지 간다."""
+    from ap_pkg_matfit.application.pipeline import RunExecutor
+    fx = make_project(tmp_path / "k", n_cases=1, budgets=BUDGETS)
+    _user_catalog(SYN_MOLD)
+    app = fx.app()
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold"})
+    rid = app.run_service.submit(RunRequest("recipe", fx.recipe_path))
+
+    def crash(self, *_a, **_k):
+        raise _CrashBeforeAwait("awaiting_lock 커밋 전 중단(합성)")
+
+    with monkeypatch.context() as m:
+        m.setattr(RunExecutor, "_await_lock", crash)
+        with pytest.raises(_CrashBeforeAwait):
+            app.worker.run_once()
+    assert app.run_service.status(rid).status == RunStatus.INTERRUPTED
+    p = _run_dir(fx, rid) / "results/stage1" / PLAUSIBILITY_FILE
+    rec = json.loads(p.read_bytes())
+    assert rec["worst"] == "caution" and rec["lock_mode"] == "manual_by_guard"
+    if tamper == "edited":
+        rec.update(worst="ok", lock_mode="auto", findings=[])
+        p.write_text(json.dumps(rec), encoding="utf-8")
+    elif tamper == "missing":
+        p.unlink()
+    app = fx.app()
+    app.run_service.resume(rid)
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.AWAITING_LOCK
+    conf = _run_dir(fx, rid) / "locks/static_fit.confirmed.json"
+    assert not conf.exists() and not (_run_dir(fx, rid) / "results/frozen_result.json").exists()
+    ev = [e for e in app.run_service.events(rid, 0) if e.message_code == MessageCode.LOCK_AWAITING]
+    assert [e.stage_id for e in ev] == ["static_fit"]
+    assert {r.stage_id: r for r in app.run_service.stage_table(rid)}["static_fit"].guard_lock
+    assert app.worker.run_once() is None                                     # 대기 상태는 그대로
+    e = _err(lambda: app.run_service.confirm_lock(rid, "static_fit", "kim", ""))
+    assert e.code == ErrorCode.INVALID_INPUT and e.message == GUARD_NOTE_REQUIRED
+    assert app.run_service.confirm_lock(rid, "static_fit", "kim", "합성 확인").status == RunStatus.QUEUED
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
+    assert conf.exists()
+
+
+# emc.static_e 탐색 상자 [1.5e4, 2.5e4]를 범위 안에 넉넉히 담는 family → 정상 판정
+SYN_MOLD_OK = {"polymer.local_syn_mold_ok": {
+    "label_ko": "합성 몰드(정상)", "aliases": ["syn_mold_ok"],
+    "params": {"static_e": {"typical": 2.0e4, "range": [1.0e4, 3.0e4], "limit": [5.0e3, 1.0e5],
+                            "limit_basis": "source", "src": ["syn_src"]}}}}
+
+
+def test_auto_lock_with_plausible_values_runs_through_without_confirmation(tmp_path):
+    """정상 경로: 계획 근거가 있고 판정이 주의 미만이면 파이프라인의 다시 판정도 auto — 확정 없이 다음 Wave로 간다."""
+    fx = make_project(tmp_path / "ok", n_cases=1, budgets=BUDGETS)
+    _user_catalog(SYN_MOLD_OK)
+    app = fx.app()
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold_ok"})
+    rid = _await(fx, app)
+    rec = _record(fx, rid, "static_fit")
+    assert rec["plan_lock"] == "auto" and rec["lock_mode"] == "auto"
+    assert rec["worst"] in ("ok", "unclassified")
+    assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
+    assert not (_run_dir(fx, rid) / "locks/static_fit.confirmed.json").exists()
+    assert not [e for e in app.run_service.events(rid, 0) if e.message_code == MessageCode.LOCK_AWAITING]
