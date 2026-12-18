@@ -51,6 +51,11 @@ REPLACE_NOTE = "적용하면 지금 사용자 지정 탐색 범위를 바꿉니�
 HEAD_TEXT = ("재료 키·층 이름·입력한 값·적층 위치로 재료 분류와 초기값·탐색 범위를 제안합니다. 체크한 행을 [적용]하면 "
              "PKG 재료 표에 들어가고 [PKG 저장] 때 저장됩니다. 층 재료 모델은 바꾸지 않습니다.")
 
+AGENT_TITLE = "에이전트 재료 제안"
+AGENT_HEAD_TEXT = ("에이전트가 제안한 재료 분류·값입니다 — 사람 확인 필요. 지금 프로젝트·카탈로그로 다시 검사한 제안만 "
+                   "보입니다. 체크한 행을 [적용]하면 PKG 재료 표에 들어가고 [PKG 저장] 때 저장됩니다(분류 주체 '에이전트'). "
+                   "이름(별칭)은 기억하지 않습니다. [닫기]는 제안을 버립니다.")
+
 _SCALE = {p: s for p, _h, s in PARAM_COLUMNS}
 _HEAD = {p: h for p, h, _s in PARAM_COLUMNS}
 
@@ -73,11 +78,14 @@ class MaterialProposeDialog(QDialog):
                  current: Mapping[str, float] | None = None,
                  propose_for: Callable[[str, str], MaterialProposal] | None = None,
                  parent: QWidget | None = None, *,
-                 current_bounds: Mapping[str, tuple[float, float, str]] | None = None) -> None:
+                 current_bounds: Mapping[str, tuple[float, float, str]] | None = None,
+                 agent: bool = False, skipped: Sequence[str] = ()) -> None:
         """`current` = 지금 값(키 `재료.파라미터`), `current_bounds` = 지금 탐색 범위(키 → (하한, 상한, 출처
-        auto|manual|model|limit))."""
+        auto|manual|model|limit)). `agent` = 에이전트 재료 제안 창(단계 22 K5 §9.4): 제목·안내가 다르고 "이 이름 기억"
+        칸이 없다(사람이 계열을 바꾼 행도 기억하지 않음). `skipped` = 지금 상태로 다시 만들 수 없어 뺀 제안의 이유."""
         super().__init__(parent)
-        self.setWindowTitle("재료 추천")
+        self._agent = bool(agent)
+        self.setWindowTitle(AGENT_TITLE if self._agent else "재료 추천")
         self.resize(1040, 600)
         self.applied = False
         self._props: list[MaterialProposal] = list(proposals)
@@ -91,8 +99,13 @@ class MaterialProposeDialog(QDialog):
         self._syncing = False
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
-        self.head = QLabel(HEAD_TEXT)
+        self.head = QLabel(AGENT_HEAD_TEXT if self._agent else HEAD_TEXT)
         self.head.setWordWrap(True)
+        self.skipped = QLabel("\n".join(f"뺀 제안 — {t}" for t in skipped))
+        self.skipped.setWordWrap(True)
+        self.skipped.setTextFormat(Qt.PlainText)
+        theme.set_tone(self.skipped, "warning")
+        self.skipped.setVisible(bool(skipped))
         self.temperature = QLabel(f"{ROOM_TEMPERATURE_KO} · 절대 한계는 바꾸지 않습니다(분류하면 카탈로그 물리 한계가 "
                                   "탐색 절대 한계 기본값이 됩니다).")
         theme.muted(self.temperature)
@@ -132,10 +145,12 @@ class MaterialProposeDialog(QDialog):
         self.buttons.accepted.connect(self.apply)
         self.buttons.rejected.connect(self.reject)
         lay.addWidget(self.head)
+        lay.addWidget(self.skipped)
         lay.addWidget(self.temperature)
         lay.addWidget(split, 1)
         lay.addWidget(self.buttons)
         self._fill()
+        self.table.setColumnHidden(C_REMEMBER, self._agent)
         self.table.itemChanged.connect(self._item_changed)
         self.table.itemSelectionChanged.connect(self._show_detail)
         if self._props:
@@ -231,7 +246,12 @@ class MaterialProposeDialog(QDialog):
                             + (f" · {HELD_ORIGIN} {len(p.held)}" if p.held else ""))
             cnt.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             rem = self.table.item(r, C_REMEMBER)
-            if p.rememberable:                      # 사람이 확인하는 행(낮음은 고른 뒤): 기본값은 높음·정확 일치만 켬
+            if self._agent:                         # 에이전트 제안 창(K5): 어느 행도 이름을 기억하지 않는다
+                rem.setFlags(Qt.ItemIsSelectable)
+                rem.setData(Qt.CheckStateRole, None)
+                rem.setText("")
+                rem.setToolTip("")
+            elif p.rememberable:                      # 사람이 확인하는 행(낮음은 고른 뒤): 기본값은 높음·정확 일치만 켬
                 rem.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
                 if initial or r not in self._remember_touched:
                     rem.setCheckState(Qt.Checked if p.remember_default else Qt.Unchecked)
@@ -352,7 +372,7 @@ class MaterialProposeDialog(QDialog):
         if replaced:
             notes.insert(0, REPLACE_NOTE + ", ".join(replaced))
         if p.note:
-            notes.append(p.note)
+            notes.append(f"에이전트 메모: {p.note}" if p.source == "agent" else p.note)
         if p.confidence == "low" and not p.family_id:
             notes.insert(0, LOW_TIP)
         self.notes.setText("\n".join(notes))
@@ -377,6 +397,8 @@ class MaterialProposeDialog(QDialog):
     def remember(self) -> set[str]:
         """"이 이름 기억"을 켠 체크 행의 재료 키(기억할 수 있는 규칙 행만 — 가져온 PKG 재료 키·고르기 전 낮음 아님)."""
         out: set[str] = set()
+        if self._agent:
+            return out
         for p in self.selected():
             if p.rememberable and self.can_remember(p.material) and self.remember_checked(p.material):
                 out.add(p.material)
@@ -436,4 +458,4 @@ class MaterialProposeDialog(QDialog):
                 for r in range(self.detail.rowCount())]
 
 
-__all__ = ["MaterialProposeDialog", "COLUMNS", "origin_text"]
+__all__ = ["MaterialProposeDialog", "COLUMNS", "AGENT_TITLE", "origin_text"]

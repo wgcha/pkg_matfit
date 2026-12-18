@@ -130,7 +130,7 @@ def test_spawned_server_opens_projects_and_switches(cx, capsys):
         assert "project_recent로 찾아 project_open으로 연다" in text and "시작할 때 열린 프로젝트: 없음" in text
         listed = await session.list_tools()
         tools = {t.name: t for t in listed.tools}
-        assert len(tools) == len(FULL) == 42 and set(tools) == {s.name for s in FULL.specs()}
+        assert len(tools) == len(FULL) == 46 and set(tools) == {s.name for s in FULL.specs()}
         for s in FULL.specs():
             assert tools[s.name].input_schema == dict(s.input_schema) and tools[s.name].description == s.description
         out = {}
@@ -205,9 +205,9 @@ def test_core_toolset_and_read_only_refuses_journal_note(cx, capsys):
 
     names, info, err_note, note = _serve(_entry(cx["install"]), cx["env"], body,
                                          ("--toolset", "core", "--mode", "read_only"))
-    assert sorted(names) == sorted(s.name for s in CORE.specs()) and len(names) == len(CORE) == 22
+    assert sorted(names) == sorted(s.name for s in CORE.specs()) and len(names) == len(CORE) == 24
     assert {"project_recent", "project_open"} <= set(names)
-    assert (info["tools"], info["mode"], info["max_tier"]) == (22, "read_only", "R0")
+    assert (info["tools"], info["mode"], info["max_tier"]) == (24, "read_only", "R0")
     assert err_note and note["error"]["code"] == "POLICY_DENIED" and note["error"]["issues"][0]["path"] == "tool"
 
 
