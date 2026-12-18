@@ -1,0 +1,231 @@
+"""단계 22 K2 이름 매칭(§6.2~§6.5): 정규화, 이름 점수(정확·짧은·유사 0.85 경계·접두·기억한 이름), 값·위치 근거,
+확신도(초안 6개 예), 동점 사전순, 후보 ≤ 3, 같은 입력 같은 출력. 카탈로그·값은 합성."""
+from __future__ import annotations
+
+import pytest
+
+from ap_pkg_matfit.domain.knowledge import catalog as C
+from ap_pkg_matfit.domain.knowledge import matching as M
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
+
+SPECS = {s.name: s for s in PlasticErosion().parameters()}
+TESTS = TEST_KINDS.ids()
+
+
+def _p(typical, rng, lim, **kw):
+    d = {"typical": typical, "range": list(rng), "limit": list(lim), "limit_basis": "source", "src": ["syn_a"]}
+    d.update(kw)
+    return d
+
+
+def syn_builtin() -> dict:
+    """합성 기본 층: 몰드·기판·다이 접착·다이·금속(Swift 권장)·유리(값 없음). 값은 모두 합성."""
+    return {
+        "schema": 1, "units": "ton-mm-s", "temperature": "room", "model": "plastic_erosion@1",
+        "groups": {g: {"label_ko": g} for g in C.GROUPS},
+        "sources": {"syn_a": {"kind": "paper", "title": "합성 출처 A"}},
+        "families": {
+            "polymer.syn_emc": {
+                "label_ko": "합성 몰드", "aliases": ["emc", "mold", "mold_cap", "몰드"],
+                "signature": {"params": ["static_e", "rho"], "stack_role": ["top_cover"]},
+                "models": [{"mode": "plastic", "hardening": "bilinear", "tests": ["bending.3point@1"]}],
+                "params": {
+                    "rho": _p(2.0e-9, (1.9e-9, 2.1e-9), (1.5e-9, 2.5e-9)),
+                    "nu": _p(0.3, (0.28, 0.32), (0.2, 0.49)),
+                    "static_e": _p(2.0e4, (1.5e4, 2.5e4), (5.0e3, 6.0e4)),
+                    "sigma_y": _p(80.0, (60.0, 100.0), (20.0, 300.0)),
+                    "etan": _p(500.0, (300.0, 800.0), (1.0, 3000.0)),
+                    "dynamic_e": _p(1.2, (1.0, 30.0), (0.9, 40.0), ratio_to="static_e"),
+                },
+            },
+            "laminate.syn_sub": {
+                "label_ko": "합성 기판", "aliases": ["sub", "substrate", "core", "pcb"],
+                "signature": {"params": ["static_e", "rho"], "stack_role": ["bottom"]},
+                "params": {"rho": _p(1.9e-9, (1.8e-9, 2.0e-9), (1.0e-9, 3.0e-9)),
+                           "static_e": _p(2.6e4, (2.2e4, 3.0e4), (1.0e4, 6.0e4))},
+            },
+            "polymer.syn_da": {
+                "label_ko": "합성 다이 접착", "aliases": ["da", "daf", "die_attach"],
+                "signature": {"params": ["static_e"], "stack_role": ["interlayer_thin"]},
+                "params": {"static_e": _p(3.0e3, (1.0e3, 6.0e3), (5.0e2, 1.2e4))},
+            },
+            "semiconductor.syn_die": {
+                "label_ko": "합성 다이", "aliases": ["die", "si", "silicon"],
+                "signature": {"params": ["static_e", "rho"], "stack_role": ["interlayer_thick"]},
+                "params": {"rho": _p(2.33e-9, (2.32e-9, 2.34e-9), (2.2e-9, 2.5e-9)),
+                           "static_e": _p(1.3e5, (1.1e5, 1.7e5), (5.0e4, 2.0e5))},
+            },
+            "metal.syn_cu": {
+                "label_ko": "합성 금속", "aliases": ["cu", "copper"],
+                "signature": {"params": ["static_e"], "stack_role": ["interlayer_thin"]},
+                "models": [{"mode": "plastic", "hardening": "swift"}],
+                "params": {"static_e": _p(1.2e5, (1.0e5, 1.4e5), (6.0e4, 2.0e5)),
+                           "swift_k": _p(500.0, (400.0, 600.0), (100.0, 2000.0)),
+                           "swift_e0": _p(0.01, (0.005, 0.02), (1.0e-4, 0.5)),
+                           "swift_n": _p(0.3, (0.2, 0.4), (0.05, 0.9))},
+            },
+            "ceramic_glass.syn_glass": {"label_ko": "합성 유리", "aliases": ["glass"]},
+        },
+    }
+
+
+def syn_catalog(*local: tuple[dict, str]) -> C.Catalog:
+    parsed = []
+    for d, layer in ((syn_builtin(), "builtin"), *local):
+        pl, issues = C.parse_layer(d, layer, SPECS, TESTS)
+        assert pl is not None, issues
+        parsed.append(pl)
+    cat, issues = C.merge(parsed, SPECS)
+    assert not issues, issues
+    return cat
+
+
+CAT = syn_catalog()
+EMC_VALUES = {"static_e": 2.0e4, "rho": 2.05e-9}
+
+
+# ---------------------------------------------------------------- 정규화(§6.2)
+
+@pytest.mark.parametrize("text, tokens", [
+    ("L1_EMC_A1", ("emc", "a", "1")),
+    ("ＭＯＬＤ cap", ("mold", "cap")),            # NFKC 전각
+    ("몰드_수지", ("몰드", "수지")),                 # 한글
+    ("몰드2", ("몰드", "2")),                       # 한글·숫자 분리
+    ("layer3-Die", ("die",)),                      # 층 접두 제거
+    ("ly12 SUB_core", ("sub", "core")),
+    ("SAC305", ("sac", "305")),                    # 글자·숫자 덩어리
+    ("MAT_7", ("mat", "7")),
+    ("l1", ()),
+])
+def test_normalize(text, tokens):
+    assert C.normalize_name(text) == tokens
+
+
+def test_name_groups_are_contiguous_up_to_three():
+    assert M.name_groups(("a", "b", "c", "d")) == ("a_b_c", "b_c_d", "a_b", "b_c", "c_d", "a", "b", "c", "d")
+    assert M.name_groups(()) == ()
+
+
+# ---------------------------------------------------------------- 이름 점수(§6.3)
+
+def test_exact_short_and_three_letter_alias_rules():
+    assert M.alias_score("emc", "emc") == (2.0, "exact")
+    assert M.alias_score("da", "da") == (1.5, "short")
+    assert M.alias_score("emd", "emc") == (0.0, "")          # 3자 별칭: 유사 일치 없음
+    assert M.similarity("emcc", "emc") >= 0.85
+    assert M.alias_score("emcc", "emc") == (0.0, "")         # 비슷해도 3자 별칭이면 없음
+
+
+def test_similar_threshold_boundary():
+    alias = "abcdefghijklmnopqrst"                              # 20자
+    at = "abcdefghijklmnopqxyz"                                 # 17자 일치 → 34/40 = 0.85
+    below = "abcdefghijklmnxyz"                                 # 16자 별칭과 14자 일치 → 28/33 ≈ 0.8485
+    assert M.similarity(at, alias) == 0.85
+    assert M.alias_score(at, alias) == pytest.approx((1.6 * 0.85, "similar"))
+    alias16 = "abcdefghijklmnop"
+    assert 0.848 < M.similarity(below, alias16) < 0.85
+    assert M.alias_score(below, alias16) == (0.0, "")
+
+
+def test_prefix_rule():
+    assert M.similarity("substr", "substrate") < 0.85
+    assert M.alias_score("substr", "substrate") == pytest.approx((1.6 * 0.9, "prefix"))
+    assert M.alias_score("subs", "substrate") == pytest.approx((1.44, "prefix"))   # 짧은 쪽 4자
+    assert M.alias_score("sub", "substrate") == (0.0, "")                          # 짧은 쪽 3자: 없음
+    hits = M.name_scores(["SUBSTR_x"], CAT)
+    assert hits["laminate.syn_sub"].kind == "prefix" and hits["laminate.syn_sub"].alias == "substrate"
+
+
+def test_name_score_takes_max_over_names_and_aliases():
+    hits = M.name_scores(["mat9", "Mold_Cap"], CAT)
+    assert hits["polymer.syn_emc"].score == 2.0
+    assert hits["polymer.syn_emc"].kind == "exact"
+    assert set(hits) == {"polymer.syn_emc"}
+
+
+def test_remembered_name_is_high():
+    remembered = {"x_1": "semiconductor.syn_die", "zz": "polymer.missing"}
+    c = M.classify(["X1"], {}, {"interlayer_thick"}, CAT, remembered)
+    assert (c.family_id, c.confidence) == ("semiconductor.syn_die", "high")
+    assert c.candidates[0].name_kind == "remembered" and c.candidates[0].name_score == 2.5
+    # 이름 일부만 같으면 기억한 이름이 아니다, 카탈로그에 없는 family는 무시
+    assert M.name_scores(["X1_top"], CAT, remembered) == {}
+    assert M.name_scores(["zz"], CAT, remembered) == {}
+
+
+# ---------------------------------------------------------------- 값·위치 근거(§6.4)
+
+def test_value_and_role_evidence():
+    emc = CAT.family("polymer.syn_emc")
+    v, n_in, n_out, n, bad = M.value_evidence(emc, {"static_e": 2.0e4, "rho": 9.0e-9, "nu": 0.3})
+    assert (v, n_in, n_out, n, bad) == (0.0, 1, 1, 2, 1)       # E 안 +1, ρ 한계 밖 −1 → 0/2
+    v, *_ = M.value_evidence(emc, {"static_e": 3.0e4})          # range 밖·limit 안 → 0
+    assert v == 0.0
+    assert M.value_evidence(emc, {})[0] == 0.0
+    assert M.role_evidence(emc, {"top_cover", "bottom"}) == (0.5, "match")
+    assert M.role_evidence(emc, {"bottom"}) == (-0.5, "mismatch")
+    assert M.role_evidence(emc, None) == (0.0, "")
+    assert M.role_evidence(CAT.family("ceramic_glass.syn_glass"), {"bottom"}) == (0.0, "")
+
+
+def test_ratio_signature_value_uses_reference():
+    fam = C.Family("polymer.x", "polymer", "x", signature_params=("dynamic_e",),
+                   params=(C.ParamEntry("dynamic_e", 1.2, (1.0, 1.5), (0.9, 3.0), ("source", "source"), ("s",),
+                                        ratio_to="static_e"),))
+    assert M.value_evidence(fam, {"dynamic_e": 2.4e4, "static_e": 2.0e4})[:4] == (1.0, 1, 0, 1)
+    assert M.value_evidence(fam, {"dynamic_e": 2.4e4})[3] == 0                # 대상 값 없음 → 비교 안 함
+
+
+# ---------------------------------------------------------------- 확신도(§6.5): 초안 예
+
+@pytest.mark.parametrize("name, values, roles, family, confidence", [
+    ("L1_EMC_A1", EMC_VALUES, {"top_cover"}, "polymer.syn_emc", "high"),
+    ("mold_cap", {"static_e": 2.0e4}, {"top_cover"}, "polymer.syn_emc", "high"),
+    ("SUB_core", {"static_e": 2.6e4, "rho": 1.9e-9}, {"bottom"}, "laminate.syn_sub", "high"),
+    ("DA1", {"static_e": 3.0e3}, {"interlayer_thin"}, "polymer.syn_da", "medium"),       # 짧은 별칭
+    ("MAT_7", EMC_VALUES, {"top_cover"}, "polymer.syn_emc", "medium"),                   # 이름 없음·값·위치
+    ("X1", {}, {"interlayer_thick"}, "", "low"),                                         # 값 없음
+])
+def test_design_examples(name, values, roles, family, confidence):
+    c = M.classify([name], values, roles, CAT)
+    assert (c.family_id, c.confidence) == (family, confidence)
+    if confidence == "low":
+        assert c.candidates and c.candidates[0].family_id == "semiconductor.syn_die"   # 후보는 보인다
+
+
+def test_short_alias_is_capped_at_medium_even_with_strong_evidence():
+    c = M.classify(["DA"], {"static_e": 3.0e3}, {"interlayer_thin"}, CAT)
+    assert c.candidates[0].name_kind == "short" and c.confidence == "medium"
+
+
+def test_high_needs_margin_and_no_rival_evidence():
+    # 이름은 몰드인데 값·위치가 기판 쪽으로 강하다 → high 아님
+    c = M.classify(["emc"], {"static_e": 2.6e4, "rho": 1.85e-9}, {"bottom"}, CAT)
+    assert c.confidence != "high"
+    # 이름이 두 family에 정확히 맞으면 margin < 0.5 → low
+    c = M.classify(["emc_sub"], {}, None, CAT)
+    assert c.margin == 0.0 and c.confidence == "low" and c.family_id == ""
+
+
+def test_ties_are_broken_by_family_id_and_candidates_at_most_three():
+    c = M.classify(["q"], {}, None, CAT)
+    assert [x.family_id for x in c.ranked] == sorted(f.family_id for f in CAT.families)
+    assert c.candidates == ()                                   # 점수 > 0만 후보
+    c = M.classify(["EMC_SUB_DA_DIE_CU"], {}, None, CAT)
+    assert len(c.candidates) == 3
+    # 정확 2.0 셋(사전순)이 짧은 별칭 1.5(cu·da)보다 앞
+    assert [x.family_id for x in c.candidates] == ["laminate.syn_sub", "polymer.syn_emc", "semiconductor.syn_die"]
+
+
+def test_same_input_same_output():
+    args = (["L1_EMC_A1", "mold top"], EMC_VALUES, {"top_cover"}, CAT, {"mat_7": "polymer.syn_emc"})
+    assert M.classify(*args) == M.classify(*args)
+
+
+def test_evidence_text():
+    c = M.classify(["L1_EMC_A1"], EMC_VALUES, {"top_cover"}, CAT)
+    assert M.evidence_text(c.candidates[0]) == "별칭 emc · 값 2/2 · 위치 맞음"
+    c = M.classify(["X1"], {"static_e": 9.0e5}, {"interlayer_thick"}, CAT)
+    assert M.evidence_text(c.candidate("semiconductor.syn_die")) == "이름 근거 없음 · 값 0/1(한계 밖 1) · 위치 맞음"
+    assert M.evidence_text(None) == "근거 없음"
