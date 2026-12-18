@@ -899,3 +899,19 @@ class KnowledgeSource(Protocol):
     def read_file(self, path: str, layer: str = "user") -> KnowledgeLayer:
         """로컬 카탈로그 파일 하나를 그 층 자리로 읽는다(`matfit knowledge validate --file`)."""
         ...
+
+    # ---- 피팅 이력(단계 22 K4 §8): 사용자 층 `history.jsonl`만(프로젝트·저장소·팀 폴더 밖)
+
+    def history_lines(self) -> tuple[str, ...]:
+        """이력 파일의 줄(해석 전 문자열, 깨진 줄 포함 그대로 — 해석·건너뛰기는 서비스). 없는 파일 → 빈 튜플.
+        파일이 읽기 상한을 넘으면 끝부분만 읽는다(첫 조각 줄은 버림). 읽기 실패는 OSError."""
+        ...
+
+    def append_history(self, line: str) -> None:
+        """한 줄(줄바꿈 없음, UTF-8 ≤ 4 KiB)을 끝에 붙이고 디스크에 내린다(추가 전용, 잠금 파일 없음, 고쳐 쓰지 않음).
+        규칙 위반·파일 크기 상한 도달은 MatfitError, 쓰기 실패는 OSError."""
+        ...
+
+    def history_stamp(self) -> str:
+        """이력 파일 mtime·크기(집계 캐시 키, 카탈로그 `stamp`와 별개)."""
+        ...
