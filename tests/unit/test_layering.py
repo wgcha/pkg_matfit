@@ -82,3 +82,18 @@ def test_agent_layer_rule_is_checked():
     files = sorted((PKG / "agent").rglob("*.py"))
     assert any(f.name == "registry.py" for f in files) and any(f.parent.name == "tools" for f in files)
     assert "ap_pkg_matfit.infrastructure" in FORBIDDEN["agent"] and "PySide6" in FORBIDDEN["agent"]
+
+
+def test_knowledge_domain_has_no_io_or_yaml():
+    """단계 22 K1: domain/knowledge는 순수 계산(파일 IO·yaml 없음 — yaml은 infrastructure가 dict로 넘긴다)."""
+    banned = ("yaml", "pathlib", "os", "io", "shutil", "json", "tempfile", "glob")
+    violations = []
+    for py in (PKG / "domain" / "knowledge").rglob("*.py"):
+        for name in _imports(py):
+            if any(name == b or name.startswith(b + ".") for b in banned):
+                violations.append(f"{py.relative_to(PKG)} -> {name}")
+        text = py.read_text(encoding="utf-8")
+        for call in ("open(", "eval(", "exec("):
+            if call in text.replace("_open(", ""):
+                violations.append(f"{py.relative_to(PKG)}: {call}")
+    assert not violations, "\n".join(violations)

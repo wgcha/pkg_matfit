@@ -168,3 +168,19 @@ def test_verify_modules_independent():
     v += _violations(lambda m: m == f"{app}.pipeline",
                      lambda m, n: any(_hits(n, x) for x in (f"{app}.verify_plan", f"{app}.verify_service")))
     assert not v, v
+
+
+def test_knowledge_domain_independent():
+    """단계 22 K1: domain/knowledge는 domain 밖(application·infrastructure·ui·plugins)과 yaml을 모른다."""
+    banned = ("ap_pkg_matfit.application", "ap_pkg_matfit.infrastructure", "ap_pkg_matfit.ui",
+              "ap_pkg_matfit.plugins", "ap_pkg_matfit.bootstrap", "yaml", "PySide6")
+    v = _violations(lambda m: m.startswith("ap_pkg_matfit.domain.knowledge"),
+                    lambda m, n: any(_hits(n, b) for b in banned))
+    assert not v, v
+
+
+def test_knowledge_service_is_only_way_ui_reads_catalog():
+    """화면은 카탈로그 파일·infrastructure를 직접 읽지 않는다(KnowledgeService만)."""
+    v = _violations(lambda m: m.startswith("ap_pkg_matfit.ui"),
+                    lambda m, n: _hits(n, "ap_pkg_matfit.infrastructure.files.knowledge_files"))
+    assert not v, v

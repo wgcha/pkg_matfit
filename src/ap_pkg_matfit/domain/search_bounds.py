@@ -9,6 +9,8 @@
 - 자동 범위는 유효 한계로 자른다. 유효 한계 = 모델 하드 범위(물리 한계, 예: ν ≤ 0.49) ∩ 사용자 절대 한계(stage17).
 - 절대 한계(`limit`, 한쪽만 줄 수 있음)는 최적화기가 상자를 옮기거나 넓혀도 절대 넘지 않는 선이다(SearchSpace.hard_*).
   초기값이 없고 절대 한계가 있으면 범위 = 유효 한계(출처 "limit").
+- 기본 절대 한계(`default_limit`, 단계 22 K1): 재료 분류가 있으면 카탈로그 물리 한계. 쪽(하한·상한)마다 사용자 한계가
+  있으면 그것, 없으면 기본 한계(`KeyBounds.limit_origin` = 쪽마다 "" | "user" | "catalog").
 """
 from __future__ import annotations
 
@@ -37,7 +39,8 @@ class KeyBounds:
     # 유효 한계 = 모델 하드 범위 ∩ 사용자 절대 한계(stage17). 최적화기 SearchSpace.hard_*. key_bounds가 채운다.
     hard_lower: float = -math.inf
     hard_upper: float = math.inf
-    limit: Limit = NO_LIMIT     # 사용자 절대 한계(그대로)
+    limit: Limit = NO_LIMIT     # 절대 한계(쪽마다 사용자 한계, 없으면 기본 한계)
+    limit_origin: tuple[str, str] = ("", "")   # 쪽마다 "" | "user" | "catalog"(단계 22 K1)
 
     @property
     def limited(self) -> bool:
@@ -82,12 +85,26 @@ def auto_rule_text(spec: ParameterSpec) -> str:
     return f"±{FRACTION_HALF_WIDTH:g}" if spec.bound_rule == "fraction" else f"×{1 / AUTO_RATIO:g}~×{AUTO_RATIO:g}"
 
 
+def merge_limit(limit: "Limit | None", default_limit: "Limit | None" = None,
+                default_origin: str = "catalog") -> tuple[Limit, tuple[str, str]]:
+    """쪽마다 사용자 한계가 있으면 그것, 없으면 기본 한계 → (절대 한계, 쪽마다 출처)."""
+    user, dflt = norm_limit(limit), norm_limit(default_limit)
+    out: list[float | None] = []
+    origin: list[str] = []
+    for u, d in zip(user, dflt):
+        out.append(u if u is not None else d)
+        origin.append("user" if u is not None else default_origin if d is not None else "")
+    return (out[0], out[1]), (origin[0], origin[1])
+
+
 def key_bounds(spec: ParameterSpec, initial: float | None,
-               manual: tuple[float, float] | None = None, limit: "Limit | None" = None) -> KeyBounds:
-    """한 계수의 탐색 범위. `limit`: 사용자 절대 한계(유효 한계로 자르고 최적화기 hard 경계가 된다)."""
-    lim = norm_limit(limit)
+               manual: tuple[float, float] | None = None, limit: "Limit | None" = None,
+               default_limit: "Limit | None" = None) -> KeyBounds:
+    """한 계수의 탐색 범위. `limit`: 사용자 절대 한계(유효 한계로 자르고 최적화기 hard 경계가 된다).
+    `default_limit`: 사용자 한계가 없는 쪽에 쓰는 기본 절대 한계(카탈로그 물리 한계)."""
+    lim, origin = merge_limit(limit, default_limit)
     hlo, hhi = effective_limits(spec, lim)
-    extra = {"hard_lower": hlo, "hard_upper": hhi, "limit": lim}
+    extra = {"hard_lower": hlo, "hard_upper": hhi, "limit": lim, "limit_origin": origin}
     if manual is not None:
         lo, hi = float(manual[0]), float(manual[1])
         return KeyBounds(lo, hi, initial, "manual", legacy_log(lo, hi), **extra)

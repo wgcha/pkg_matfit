@@ -82,3 +82,32 @@ def test_old_space_without_new_fields_unchanged():
     rng = np.random.default_rng(1)
     u = (rng.permutation(4) + rng.random(4)) / 4
     assert xs == list(1.0 + u * 99.0)                     # lhs_search@1: 선형 그대로(비트 동일)
+
+
+def test_default_limit_per_side_user_wins():
+    """단계 22 K1: 기본 절대 한계(카탈로그)는 사용자 한계가 없는 쪽에만 쓰고, 출처를 쪽마다 남긴다."""
+    from ap_pkg_matfit.domain.search_bounds import key_bounds as kb
+    from ap_pkg_matfit.domain.search_bounds import limit_side
+    spec = SPECS["static_e"]
+    b = kb(spec, 2.0e4, None, None, (5.0e3, 6.0e4))
+    assert b.limit == (5.0e3, 6.0e4) and b.limit_origin == ("catalog", "catalog")
+    assert (b.hard_lower, b.hard_upper) == (5.0e3, 6.0e4) and b.source == "auto"
+    assert limit_side(spec, b) == "both"
+    b = kb(spec, 2.0e4, None, (None, 2.0e5), (5.0e3, 6.0e4))
+    assert b.limit == (5.0e3, 2.0e5) and b.limit_origin == ("catalog", "user")
+    b = kb(spec, 2.0e4, None, (1.0e3, None), None)
+    assert b.limit_origin == ("user", "") and b.limit == (1.0e3, None)
+    b0 = kb(spec, 2.0e4)
+    assert b0.limit_origin == ("", "") and b0 == kb(spec, 2.0e4, None, None, None)
+
+
+def test_search_space_new_fields_omitted_and_roundtrip():
+    """단계 22 K1: limit_origins·origins는 기본값이면 JSON에서 빠지고, 있으면 from_jsonable이 되읽는다."""
+    from ap_pkg_matfit.domain.hashing import to_jsonable
+    sp = SearchSpace(("a.static_e",), (1.0,), (2.0,), ("MPa",), (0.5,), (3.0,))
+    j = to_jsonable(sp)
+    assert "limit_origins" not in j and "origins" not in j
+    sp2 = SearchSpace(("a.static_e",), (1.0,), (2.0,), ("MPa",), (0.5,), (3.0,), limit_origins=(("catalog", "user"),),
+                      origins=("catalog",))
+    back = SearchSpace.from_jsonable(json.loads(json.dumps(to_jsonable(sp2))))
+    assert back == sp2
