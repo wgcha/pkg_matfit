@@ -51,10 +51,12 @@ def instructions(session: AgentSession, project_folder: str | None, tool_count: 
         "project_recent·project_open)다.",
         "This server operates the whole pkg_matfit program: find projects with project_recent and open one with "
         "project_open (if the user did not name a project, ask before opening the first, most recent one).",
-        "앱 흐름(탭): 1. 환경(솔버 프로필) → 2. 모델(PKG·시험 레시피 확정) → 3. 시험 케이스·데이터 → 4. 최적화 계획 → "
-        "5. 실행·진행 상황 → 6. 결과·리포트. 도구 설명의 '단계'가 이 탭 번호다.",
-        "App flow (tabs): 1 Environment → 2 Model (PKG, test recipe) → 3 Test cases & data → 4 Optimization plan → "
-        "5 Run & progress → 6 Results & report.",
+        "앱 흐름(탭): 1. 환경(솔버 프로필) → 2. 모델(PKG·시험 레시피 확정) → 3. 시험 케이스·데이터 → 4. 해석 계획(하위 탭 "
+        "최적화 | 가상검증) → 5. 실행·진행 상황 → 6. 결과·리포트. 도구 설명의 '단계'가 이 탭 번호다.",
+        "App flow (tabs): 1 Environment → 2 Model (PKG, test recipe) → 3 Test cases & data → 4 Analysis plan "
+        "(Optimize | Virtual verify) → 5 Run & progress → 6 Results & report.",
+        "가상검증: verify_grid(저장된 설정 미리보기) → verify_submit → run_wait → verify_grid(run_id). 설정 편집은 GUI "
+        "4 › 가상검증.",
         "시작: server_info → project_recent → project_open → journal_read(그 프로젝트의 이전 세션 일지) → "
         "project_overview. 실행 확인: run_list → run_status·run_wait → result_run_digest → result_stage_digest·"
         "result_case_digest·result_diagnose.",

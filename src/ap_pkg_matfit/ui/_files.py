@@ -99,7 +99,3 @@ def project_file_mtime(root: Path, rel: str) -> float | None:
     p = _project_file(root, rel)
     return p.stat().st_mtime if p.is_file() else None
 
-
-def study_report_path(root: Path, study_id: str) -> Path | None:
-    p = Path(root) / "design_studies" / study_id / "comparison_report.html"
-    return p if p.is_file() else None

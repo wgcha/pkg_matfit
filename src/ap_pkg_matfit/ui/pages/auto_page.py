@@ -1,5 +1,6 @@
-"""실행·진행 상황 화면: 실행 목록(진행 중·끝난 실행, 최신순)에서 고르면 진행(플로차트·오버레이·수렴·최적 파라미터)과
-취소·이어서 실행을 보여 준다. 새 실행은 '4. 최적화 계획' 탭의 [이 계획으로 실행]으로 제출한다."""
+"""5. 실행·진행 상황 › 최적화: 실행 목록(진행 중·끝난 실행, 최신순, 가상검증 실행 제외)에서 고르면 진행(플로차트·
+오버레이·수렴·최적 파라미터)과 취소·이어서 실행을 보여 준다. 새 실행은 '4. 해석 계획 › 최적화'의 [이 계획으로 실행]·
+[선택 Stage만 실행]으로 제출한다. 가상검증 실행은 [가상검증] 하위 탭(`VerifyRunsPanel`)에 있다."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -9,21 +10,12 @@ from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.run_panel import RunPanel
-from ap_pkg_matfit.ui.view_models import describe_error, status_label
+from ap_pkg_matfit.ui.view_models import describe_error, run_time_text, status_label
 
 MODE_KO = {"recipe": "최적화", "model_only": "모델 생성"}
 RUN_COLUMNS = ("시작(UTC)", "레시피", "종류", "상태")
+EMPTY_TEXT = "아직 실행이 없습니다. '4. 해석 계획 › 최적화'에서 [이 계획으로 실행]을 누르세요."
 C_TIME, C_RECIPE, C_MODE, C_STATUS = range(len(RUN_COLUMNS))
-
-
-def _time_text(utc: str, run_id: str) -> str:
-    """'2026-12-11T09:00:00...Z' → '12-11 09:00'. 없으면 run_id의 시각 부분."""
-    if len(utc) >= 16:
-        return f"{utc[5:10]} {utc[11:16]}"
-    part = run_id.split("-")[1] if run_id.count("-") >= 2 else ""
-    if len(part) >= 13:                                  # 20261211T090000Z
-        return f"{part[4:6]}-{part[6:8]} {part[9:11]}:{part[11:13]}"
-    return run_id
 
 
 class AutoPage(QWidget):
@@ -32,8 +24,7 @@ class AutoPage(QWidget):
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._app = app
-        self.run_table = theme.Table(list(RUN_COLUMNS), "아직 실행이 없습니다. '4. 최적화 계획'에서 "
-                                                         "[이 계획으로 실행]을 누르세요.")
+        self.run_table = theme.Table(list(RUN_COLUMNS), EMPTY_TEXT)
         self.run_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.run_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.run_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -68,12 +59,13 @@ class AutoPage(QWidget):
             self.message.setText(describe_error(e))
             return
         rows = [(rd.run_brief(root, s.run_id), s) for s in reversed(runs)]   # list_runs는 제출 순 → 최신이 위
+        rows = [(b, s) for b, s in rows if b.mode != "verify"]               # 가상검증 실행은 [가상검증] 탭
         t = self.run_table
         t.blockSignals(True)
         t.setRowCount(len(rows))
         for r, (b, s) in enumerate(rows):
             recipe = b.recipe_id or b.recipe_path or "-"
-            vals = (_time_text(b.created_utc, s.run_id), recipe, MODE_KO.get(b.mode, b.mode or "-"),
+            vals = (run_time_text(b.created_utc, s.run_id), recipe, MODE_KO.get(b.mode, b.mode or "-"),
                     status_label(str(s.status)))
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)

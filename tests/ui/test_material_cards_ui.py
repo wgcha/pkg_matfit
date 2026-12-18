@@ -1,6 +1,6 @@
 """단계 18 L2 재료카드 화면(계약 stage18-material-cards.md §9.5): 1. 환경 › 재료카드 라이브러리, 가져오기 창,
 2. 모델 › PKG 재료 표 '재료카드' 칸(값/원본 카드 적용·저장·해제·수정됨, 고르기 창은 할당만 + [라이브러리 열기]),
-6번 '설계안 비교 카드' 이름. 합성 카드만."""
+6번 하위 탭 [최적화 | 가상검증](단계 19 B: 옛 '설계안 비교 카드' 탭 삭제). 합성 카드만."""
 from __future__ import annotations
 
 import dataclasses
@@ -690,7 +690,9 @@ def test_laptop_window_fits(make_window, project, tmp_path, pump):
 
 # ---------------------------------------------------------------- 6. 결과·리포트
 
-def test_report_library_tab_renamed_with_pointer(make_window, project):
+def test_report_sub_tabs_are_modes(make_window, project):
+    """6번 하위 탭은 [최적화 | 가상검증]뿐이다(옛 '설계안 비교 카드'·'설계안 비교' 탭 삭제, 19b §5.3)."""
     rep = make_window(project.app()).pages["report"]
-    assert [rep.tabs.tabText(i) for i in range(rep.tabs.count())] == ["승인·발행", "설계안 비교 카드", "설계안 비교"]
-    assert rep.library.pointer.text() == "전역 재료카드 라이브러리는 1. 환경 › 재료카드 라이브러리"
+    tabs = rep.mode_tabs
+    assert [tabs.tabText(i) for i in range(tabs.count())] == ["최적화", "가상검증"]
+    assert not hasattr(rep, "library") and not hasattr(rep, "study") and not hasattr(rep, "tabs")

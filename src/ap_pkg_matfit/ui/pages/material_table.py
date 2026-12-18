@@ -81,8 +81,9 @@ _DEFAULTS: tuple[tuple[str, Mapping[str, float]], ...] = (
 _FALLBACK = {"rho": 2.0e-9, "nu": 0.3, "static_e": 1.0e4, "sigma_y": 100.0, "etan": 100.0, "tens_strain": 0.05}
 
 
-class _FullCellDelegate(theme.NumericDelegate):
-    """재료카드 칸 위젯은 칸 전체를 쓴다(기본은 테마 `QTableView::item` 안쪽 여백을 뺀 글 영역이라 버튼이 잘렸다)."""
+class FullCellDelegate(theme.NumericDelegate):
+    """칸 위젯(재료카드 칸 버튼 등)은 칸 전체를 쓴다(기본은 테마 `QTableView::item` 안쪽 여백을 뺀 글 영역이라 버튼이
+    잘렸다). 2. 모델 › PKG 재료카드 칸과 4 › 가상검증 설계안 재료 표가 같이 쓴다."""
 
     def updateEditorGeometry(self, editor: QWidget, option: QStyleOptionViewItem,  # noqa: N802 (Qt 이름)
                              index: QModelIndex) -> None:
@@ -147,7 +148,7 @@ class MaterialTable(QWidget):
         hh = self.table.horizontalHeader()
         hh.moveSection(hh.visualIndex(C_CARD), 1)     # 화면 순서: 재료 키 | 재료카드 | 모델 | 물성…
         self.table.horizontalHeaderItem(C_CARD).setToolTip("칸을 누르면 재료카드를 고르거나 직접 입력으로 돌립니다.")
-        self.table.setItemDelegateForColumn(C_CARD, _FullCellDelegate(self.table))
+        self.table.setItemDelegateForColumn(C_CARD, FullCellDelegate(self.table))
         # theme.Table은 읽기 전용·행 선택이 기본이다: 칸 단위로 고치게 연다(두 번 누르기·F2·바로 입력)
         self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
