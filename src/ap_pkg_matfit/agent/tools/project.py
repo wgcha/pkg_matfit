@@ -1,5 +1,11 @@
 """프로그램 단위 도구(R0, 단계 20 §10.4, since 0.4.0): project_recent(GUI 최근 프로젝트 목록), project_open(이 세션의
-작업 프로젝트 열기·바꾸기). 둘 다 열린 프로젝트 없이 부를 수 있고, 사용자 설정(GUI 최근 목록)은 바꾸지 않는다."""
+작업 프로젝트 열기·바꾸기). 둘 다 열린 프로젝트 없이 부를 수 있고, 사용자 설정(GUI 최근 목록)은 바꾸지 않는다.
+
+A2(§9.3.7, since 0.5.0): project_create(R1, core) — 템플릿으로 새 프로젝트를 없거나 빈 폴더에 만들고 연다. 허용 부모
+폴더(정책 `project_dirs` ∪ GUI 최근·고정 프로젝트의 부모, 바로 그 폴더만)·빈 폴더 검사는 이 도구가 `Path`로 먼저 하고,
+만들기(`build_app` + `project_templates.create_project` + `agent/created.json`)는 호스트(`ProgramHost.create_project`,
+bootstrap)가 한다. 만든 뒤 작업 공간을 그 프로젝트로 바꾸고(`epoch` + 1) GUI 최근 목록 맨 앞에 더한다.
+`PROJECT_TOOLS`(이미 `build_toolset`에 등록)는 그대로 두고 새 튜플 `PROJECT_WRITE_TOOLS`로 낸다(등록은 P4, §9.13)."""
 from __future__ import annotations
 
 import errno
@@ -8,12 +14,15 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from ap_pkg_matfit.application import agent_policy
+from ap_pkg_matfit.application.project_templates import TEMPLATE_IDS
 from ap_pkg_matfit.domain.digest import clip_text
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 
+from .. import TOOLSET_VERSION, guard
 from ..spec import Tier, ToolContext, ToolSpec
 from ..workspace import path_key
-from .common import fit_budget, object_schema, service
+from .common import absolute_path, check_pattern, fit_budget, folder_name_issue, invalid, object_schema, service
 
 SINCE = "0.4.0"
 MAX_RECENT = 20
@@ -141,3 +150,183 @@ PROJECT_OPEN = ToolSpec(
         "않는다. GUI 최근 목록은 바꾸지 않는다(읽기 등급)."))
 
 PROJECT_TOOLS: tuple[ToolSpec, ...] = (PROJECT_RECENT, PROJECT_OPEN)
+
+
+# ---------------------------------------------------------------- project_create (A2 §9.3.7, R1, core)
+
+CREATE_SINCE = "0.5.0"
+PROJECT_ID_RE = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+GUI_DEFAULT_PROFILE = "local_dyna"      # GUI 새 프로젝트(템플릿)와 같은 기본 실행 프로필
+TEMPLATE_ID_MAX = 40
+FOLDER_NAME_MAX = 64
+NAME_MAX = 80
+PROFILE_ID_MAX = 80
+CREATE_HINT = ("request_human_action",)
+
+
+def _denied_dir(message: str, path: str, allowed: tuple[str, ...], note: str | None) -> MatfitError:
+    detail: list[tuple[str, Any]] = [("reason", "PROJECT_DIR"), ("path", path), ("allowed", list(allowed))]
+    if note:
+        detail.append(("settings_note", note))
+    return guard.GuardError(ErrorCode.POLICY_DENIED, message, hint=CREATE_HINT, retryable=False, detail=tuple(detail),
+                            issues=(Issue(ErrorCode.POLICY_DENIED, "parent_dir", message),))
+
+
+def _policy_invalid(load: Any, path: str, allowed: tuple[str, ...]) -> MatfitError:
+    """정책 파일 오류로 정책 `project_dirs`를 빈 것으로 봤는데 부모가 최근·고정 프로젝트 부모도 아닐 때(§9.8.2 닫힌 쪽)."""
+    where = ", ".join(allowed) if allowed else "없음"
+    msg = (f"에이전트 정책 파일 오류로 정책 project_dirs를 쓰지 않는다: {load.error} ({load.path}) — "
+           f"지금 허용 부모 폴더: {where}")[:600]
+    detail = (("reason", "POLICY_INVALID"), ("path", load.error_path), ("message", str(load.error)),
+              ("policy_path", load.path), ("allowed", list(allowed)))
+    return guard.GuardError(ErrorCode.POLICY_DENIED, msg, hint=CREATE_HINT, retryable=False, detail=detail,
+                            issues=(Issue(ErrorCode.POLICY_DENIED, "parent_dir", msg),))
+
+
+def _create_failed(e: BaseException, path: Path) -> MatfitError:
+    """만들기·열기 도중 실패: 그 오류 코드 + detail{reason: create_failed, path}(반쯤 만든 폴더는 지우지 않는다)."""
+    if isinstance(e, MatfitError):
+        code, msg, issues = e.code, e.message, e.issues
+    else:
+        code, msg, issues = ErrorCode.INTERNAL, f"{type(e).__name__}: {e}", ()
+    msg = (f"{msg} — 폴더 {path}는 반쯤 만들어졌을 수 있다(지우지 않음): 다른 folder_name을 쓰거나 "
+           "request_human_action kind delete")[:600]
+    return guard.GuardError(code, msg, hint=CREATE_HINT, retryable=False,
+                            detail=(("reason", "create_failed"), ("path", str(path))), issues=tuple(issues))
+
+
+def _target_problem(target: Path) -> str | None:
+    """대상 폴더가 없거나 빈 폴더면 None, 아니면 사유(쓰지 않는다)."""
+    try:
+        if target.is_symlink():
+            return "링크(바로 가기)다"
+        if not target.exists():
+            return None
+        if not target.is_dir():
+            return "같은 이름의 파일이 있다"
+        if (target / "project.json").is_file():
+            return "이미 프로젝트다 — 열려면 project_open"
+        if any(target.iterdir()):
+            return "비어 있지 않다"
+    except OSError as e:
+        return f"확인할 수 없다: {e.strerror or e}"
+    return None
+
+
+def _project_create(ctx: ToolContext, args: Mapping[str, Any]) -> object:
+    ws = ctx.workspace
+    host = ws.host
+    # 1. 입력 검사(아무것도 쓰기 전)
+    parent_raw = absolute_path(args.get("parent_dir"), "parent_dir")
+    project_id = check_pattern(args.get("project_id"), PROJECT_ID_RE, "project_id",
+                               "프로젝트 ID(영문·숫자로 시작, 영문·숫자·_·.·-, 64자 이하)")
+    folder = str(args.get("folder_name") or project_id)
+    why = folder_name_issue(folder)
+    if why is not None:
+        raise invalid("folder_name", f"폴더 이름으로 쓸 수 없다({why}): {folder!r}")
+    name = " ".join(str(args.get("name") or project_id).split())[:NAME_MAX] or project_id
+    template_id = str(args["template_id"])
+    if template_id not in TEMPLATE_IDS:
+        msg = f"알 수 없는 템플릿: {template_id!r} — {', '.join(TEMPLATE_IDS)} 중 하나"
+        raise MatfitError(ErrorCode.NOT_FOUND, msg, issues=(Issue(ErrorCode.NOT_FOUND, "template_id", msg),))
+    create = getattr(host, "create_project", None) if host is not None else None
+    if not callable(create):
+        raise MatfitError(ErrorCode.INVALID_STATE, "이 세션은 새 프로젝트를 만들 수 없다(프로그램 호스트 없음)")
+    # 2. 허용 부모 폴더(§9.8.7): 정책 project_dirs ∪ GUI 최근·고정 프로젝트의 부모, 바로 그 폴더만
+    recent = _listed(getattr(host, "recent_projects", None))
+    pinned = _listed(getattr(host, "pinned_projects", None))
+    load = guard.policy(ctx)
+    check = agent_policy.check_project_parent(str(parent_raw), load, recent, pinned)
+    note = _settings_note(host)
+    if check.inside_project:
+        raise _denied_dir(f"부모 폴더가 다른 프로젝트 안이다: {parent_raw}", str(parent_raw), check.allowed, note)
+    if not check.ok and not load.ok:
+        raise _policy_invalid(load, str(parent_raw), check.allowed)
+    if not check.ok:
+        where = ", ".join(check.allowed) if check.allowed else "없음 — 사람이 정책 project_dirs에 적어야 한다"
+        raise _denied_dir(f"새 프로젝트를 만들 수 없는 부모 폴더: {parent_raw} (허용: {where})"[:600], str(parent_raw),
+                          check.allowed, note)
+    parent = Path(parent_raw).resolve()
+    if not parent.is_dir():
+        msg = f"부모 폴더 없음: {parent}"
+        raise MatfitError(ErrorCode.NOT_FOUND, msg, issues=(Issue(ErrorCode.NOT_FOUND, "parent_dir", msg),))
+    # 3. 대상 폴더: 없거나 빈 폴더
+    target = parent / folder
+    problem = _target_problem(target)
+    if problem is not None:
+        msg = f"대상 폴더 {target}: {problem}"
+        raise MatfitError(ErrorCode.INVALID_INPUT, msg, detail=(("reason", "folder_not_empty"), ("path", str(target))),
+                          issues=(Issue(ErrorCode.INVALID_INPUT, "folder_name", msg),))
+    # 4. 실행 프로필
+    profile_id = str(args.get("profile_id") or getattr(host, "default_profile", None) or GUI_DEFAULT_PROFILE)
+    exists = getattr(host, "profile_exists", None)
+    if callable(exists) and not exists(profile_id):
+        msg = f"실행 프로필 없음: {profile_id}"
+        raise MatfitError(ErrorCode.NOT_FOUND, msg, issues=(Issue(ErrorCode.NOT_FOUND, "profile_id", msg),))
+    # 5. 만들기(호스트) → agent/created.json(§9.11) → 열기(작업 공간 전환, epoch + 1)
+    session = ctx.session
+    created_by = f"agent:{session.session_id}"
+    clock = ws.clock()
+    now = str(clock.now_utc()) if clock is not None else ""
+    provenance = {"v": 1, "created_by": created_by, "session_id": session.session_id, "client": session.client,
+                  "created_utc": now, "template_id": template_id, "profile_id": profile_id,
+                  "toolset_version": TOOLSET_VERSION}
+    previous = ws.root
+    try:
+        create(target, template_id, project_id, name, profile_id, provenance)
+        ws.open(target)
+    except Exception as e:  # noqa: BLE001 - 작업 공간은 이전 프로젝트 그대로
+        raise _create_failed(e, target) from e
+    app = ws.require()
+    root = str(ws.root)
+    info = ctx.call_info
+    if info is not None:
+        info.add_created("project", root)
+    # 6. GUI 최근 목록 맨 앞(실패하면 경고만)
+    remember = getattr(host, "remember_project", None)
+    added = False
+    if callable(remember):
+        try:
+            added = bool(remember(root))
+        except Exception:  # noqa: BLE001 - 보조 정보
+            added = False
+    if not added and info is not None:
+        info.warnings.append(f"recent_not_updated: {_settings_note(host) or '사용자 설정을 쓰지 못했다'}")
+    ps = app.project_service
+    m = ps.load()
+    return {"project_root": root, "project_id": m.project_id, "name": clip_text(m.name, MAX_NAME),
+            "template_id": template_id, "profile_id": profile_id, "recipe_path": f"recipes/{template_id}.yaml",
+            "cases_n": len(m.cases), "manifest_hash": ps.manifest_hash(),
+            "previous": None if previous is None else str(previous), "recent_added": added, "created_by": created_by}
+
+
+PROJECT_CREATE = ToolSpec(
+    name="project_create", title="새 프로젝트 만들기", tier=Tier.R1, since=CREATE_SINCE, handler=_project_create,
+    core=True,
+    input_schema=object_schema({
+        "parent_dir": {"type": "string", "maxLength": MAX_PATH,
+                       "description": ("새 프로젝트 폴더를 둘 부모 폴더 절대 경로: server_info.budget.project_dirs 중 "
+                                       "하나(하위 폴더는 안 됨)")},
+        "project_id": {"type": "string", "maxLength": 64,
+                       "description": "프로젝트 ID(영문·숫자로 시작, 영문·숫자·_·.·-)"},
+        "template_id": {"type": "string", "maxLength": TEMPLATE_ID_MAX,
+                        "description": "템플릿: standard_2stage(굽힘+CHIT 2단계) · bending_3point · chit_impact"},
+        "folder_name": {"type": "string", "maxLength": FOLDER_NAME_MAX,
+                        "description": "새 폴더 이름(안 주면 project_id). 없거나 빈 폴더여야 한다"},
+        "name": {"type": "string", "maxLength": NAME_MAX, "description": "표시 이름(안 주면 project_id)"},
+        "profile_id": {"type": "string", "maxLength": PROFILE_ID_MAX,
+                       "description": "기본 실행 프로필(안 주면 서버 기본, 없으면 local_dyna)"},
+    }, ["parent_dir", "project_id", "template_id"]),
+    hints=MappingProxyType({"POLICY_DENIED": CREATE_HINT, "INVALID_INPUT": ("project_recent", "project_open"),
+                            "NOT_FOUND": ("project_recent", "request_human_action"),
+                            "INVALID_STATE": CREATE_HINT}),
+    description=(
+        "단계: 1. 환경(새 프로젝트, R1 assist·operate). GUI '새 프로젝트(템플릿)'와 같은 프로젝트를 부모 폴더 아래 새 폴더"
+        "(없거나 빈 폴더)에 만들고 이 세션의 작업 프로젝트로 연다(열린 프로젝트 없이도 된다). 부모 폴더는 "
+        "server_info.budget.project_dirs(정책 project_dirs + GUI 최근 프로젝트가 있는 폴더) 중 하나와 같아야 한다 — 아니면 "
+        "POLICY_DENIED PROJECT_DIR(request_human_action kind setup). 비어 있지 않은 폴더·기존 프로젝트는 INVALID_INPUT "
+        "folder_not_empty(덮어쓰지 않음). 만든 프로젝트는 GUI 최근 목록 맨 앞에 들어간다. data: project_root, "
+        "project_id, name, template_id, profile_id, recipe_path, cases_n, manifest_hash(바로 쓰기 도구에 넣는다), "
+        "previous, recent_added, created_by. 이전 프로젝트의 manifest_hash·run_id는 더 쓰지 않는다."))
+
+PROJECT_WRITE_TOOLS: tuple[ToolSpec, ...] = (PROJECT_CREATE,)

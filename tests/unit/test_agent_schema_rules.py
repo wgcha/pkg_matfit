@@ -15,6 +15,23 @@ A1_TOOLS = {"server_info", "project_overview", "registry_list", "env_check", "ru
             "result_diagnose"}
 A3_TOOLS = {"run_wait": Tier.R0, "journal_read": Tier.R0, "journal_note": Tier.R1}   # since 0.2.0
 PROGRAM_TOOLS = {"project_recent", "project_open"}                                     # since 0.4.0(§10.4), R0
+# A2(§9.3.1, since 0.5.0): 도구 → (등급, core). R0 10·R1 8·R2 7 = 25
+A2_TOOLS = {
+    "package_get": (Tier.R0, False), "model_preview": (Tier.R0, False), "combo_status": (Tier.R0, True),
+    "data_summary": (Tier.R0, False), "data_preview_table": (Tier.R0, False), "fit_key_options": (Tier.R0, True),
+    "plan_validate": (Tier.R0, True), "run_continue_preview": (Tier.R0, False), "verify_grid": (Tier.R0, False),
+    "request_human_action": (Tier.R0, True),
+    "project_create": (Tier.R1, True), "package_patch": (Tier.R1, False), "case_set": (Tier.R1, False),
+    "bounds_set": (Tier.R1, False), "plan_draft": (Tier.R1, True), "data_import": (Tier.R1, False),
+    "scatter_make_cases": (Tier.R1, False), "result_export": (Tier.R1, False),
+    "combo_confirm": (Tier.R2, True), "run_submit": (Tier.R2, True), "run_cancel": (Tier.R2, False),
+    "run_resume": (Tier.R2, False), "run_continue": (Tier.R2, False), "run_confirm_lock": (Tier.R2, False),
+    "verify_submit": (Tier.R2, False),
+}
+# 기대 해시(H)가 필수인 A2 도구 — project.json에 의존하는 쓰기 도구(§9.3.1 "해시" 열)
+A2_HASH = {"package_patch", "case_set", "bounds_set", "plan_draft", "data_import", "scatter_make_cases",
+           "combo_confirm", "run_submit", "run_continue", "verify_submit"}
+A2_APPROVAL = {"run_submit", "run_resume", "run_continue", "verify_submit"}     # 비용 도구(A 입력)
 
 OK = {"type": "object", "additionalProperties": False, "required": ["run_id"],
       "properties": {"run_id": {"type": "string", "description": "실행", "maxLength": 80},
@@ -28,7 +45,9 @@ OK = {"type": "object", "additionalProperties": False, "required": ["run_id"],
 def test_all_registered_tools_pass_subset_rules():
     reg = build_toolset()
     names = {s.name for s in reg.specs()}
-    assert names == A1_TOOLS | set(A3_TOOLS) | PROGRAM_TOOLS and TOOLSET_VERSION == "0.4.0"
+    assert names == A1_TOOLS | set(A3_TOOLS) | PROGRAM_TOOLS | set(A2_TOOLS) and TOOLSET_VERSION == "0.5.0"
+    assert len(names) == 42 and len(A2_TOOLS) == 25
+    assert sorted(t.name for t, _c in A2_TOOLS.values()) == sorted(["R0"] * 10 + ["R1"] * 8 + ["R2"] * 7)
     for s in reg.specs():
         assert schema_issues(s.input_schema) == (), s.name
         assert NAME_RE.fullmatch(s.name) and len(s.description) <= MAX_DESCRIPTION and s.title
@@ -36,6 +55,12 @@ def test_all_registered_tools_pass_subset_rules():
             assert s.tier == Tier.R0 and s.since == "0.1.0" and s.deprecated_by is None
         elif s.name in PROGRAM_TOOLS:
             assert s.tier == Tier.R0 and s.since == "0.4.0" and s.core and s.deprecated_by is None
+        elif s.name in A2_TOOLS:
+            assert (s.tier, s.core) == A2_TOOLS[s.name] and s.since == "0.5.0" and s.deprecated_by is None, s.name
+            props, req = s.input_schema["properties"], s.input_schema["required"]
+            assert ("expected_manifest_hash" in req) == (s.name in A2_HASH), s.name
+            assert ("approval_id" in props and "rationale" in props) == (s.name in A2_APPROVAL), s.name
+            assert "approval_id" not in req and len(s.name) <= 50
         else:
             assert s.tier == A3_TOOLS[s.name] and s.since == "0.2.0" and s.deprecated_by is None
         assert all(h in names for hs in s.hints.values() for h in hs), s.name

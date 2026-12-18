@@ -22,7 +22,13 @@ from ap_pkg_matfit.cli import main
 from tests.fixtures.make_project import FakeClock, make_project
 
 REG = build_toolset()
-NO_PROJECT_OK = {"server_info", "project_recent", "project_open", "registry_list"}   # 열린 프로젝트 없이 되는 도구
+# 열린 프로젝트 없이 되는 도구(A2: project_create·request_human_action도)
+NO_PROJECT_OK = {"server_info", "project_recent", "project_open", "registry_list", "project_create",
+                 "request_human_action"}
+# 필수 인자만으로는 프로젝트를 보기 전에 입력 오류인 도구의 최소 인자(bounds_set: 바꿀 것이 하나는 있어야 함, 레시피
+# 경로: recipes/<이름>.yaml 형식)
+EXTRA_ARGS = {"bounds_set": {"clear_bounds": ["die.static_e"]}, "run_submit": {"recipe_path": "recipes/x.yaml"},
+              "plan_validate": {"recipe_path": "recipes/x.yaml"}}
 
 
 @pytest.fixture
@@ -63,13 +69,22 @@ def _audit(folder: Path) -> list[dict]:
     return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
 
+def _value(prop: dict):
+    if "enum" in prop:
+        return prop["enum"][0]
+    t = prop["type"]
+    if t == "array":
+        return [_value(prop["items"])]
+    if t == "object":
+        return {k: _value(prop["properties"][k]) for k in prop.get("required", [])}
+    return {"string": "run-x", "integer": max(1, int(prop.get("minimum", 1))), "number": 1.0,
+            "boolean": False}[t]
+
+
 def _min_args(spec) -> dict:
-    """필수 인자만 채운 인자(형식만 맞음)."""
-    out = {}
-    for name in spec.input_schema.get("required", []):
-        prop = spec.input_schema["properties"][name]
-        out[name] = prop["enum"][0] if "enum" in prop else {"string": "run-x", "integer": 1}[prop["type"]]
-    return out
+    """필수 인자만 채운 인자(형식만 맞음, 배열은 한 항목)."""
+    out = {name: _value(spec.input_schema["properties"][name]) for name in spec.input_schema.get("required", [])}
+    return {**out, **EXTRA_ARGS.get(spec.name, {})}
 
 
 def test_server_without_project_lists_same_tools_and_reports_no_project(env):
@@ -93,9 +108,9 @@ def test_server_without_project_lists_same_tools_and_reports_no_project(env):
             return before, info, denied, opened, after, info2
 
     before, info, denied, opened, after, info2 = anyio.run(run)
-    assert before == after == sorted(s.name for s in REG.specs()) and len(before) == 17
+    assert before == after == sorted(s.name for s in REG.specs()) and len(before) == 42
     assert info["data"]["project_root"] is None and info["data"]["project_folder"] is None
-    assert info["data"]["tools"] == 17 and info["toolset_version"] == TOOLSET_VERSION == "0.4.0"
+    assert info["data"]["tools"] == 42 and info["toolset_version"] == TOOLSET_VERSION == "0.5.0"
     env_denied = json.loads(denied.content[0].text)
     assert denied.is_error and env_denied["error"]["code"] == "INVALID_STATE"
     assert env_denied["error"]["hint"] == list(NO_PROJECT_HINT) == ["project_recent", "project_open"]
@@ -286,3 +301,44 @@ def test_mcp_cli_with_missing_project_fails_before_serving(env, capsys):
     pytest.importorskip("mcp")
     assert main(["mcp", "--project", str(env["plain"])]) == 4
     assert "NOT_FOUND" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- A2 §9.6.5: epoch·발급 기록
+
+@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason="대소문자를 구별하는 파일 시스템")
+def test_project_open_case_differs_is_another_project_on_posix(env, tmp_path):
+    """검증 뒤 수정(2026-12-18): `/x/Proj`를 연 채 `/x/proj`를 열면 다른 프로젝트다(전환, epoch + 1)."""
+    upper = make_project(tmp_path / "Proj").root
+    lower = make_project(tmp_path / "proj").root
+    ws = AgentWorkspace(env["host"])
+    app_upper = ws.open(upper)
+    assert ws.epoch == 1
+    app_lower = ws.open(lower)
+    assert ws.epoch == 2 and app_lower is not app_upper and ws.root == lower.resolve()
+
+
+def test_project_open_case_differs_is_same_project_under_windows_normcase(env, monkeypatch):
+    from ap_pkg_matfit.application import agent_policy
+
+    monkeypatch.setattr(agent_policy, "_normcase", str.lower)          # Windows normcase의 대소문자 접기
+    ws = AgentWorkspace(env["host"])
+    app = ws.open(env["a"])
+    assert ws.open(env["a"].parent / env["a"].name.upper()) is app and ws.epoch == 1
+
+
+def test_epoch_and_issued_hashes(env):
+    ws = AgentWorkspace(env["host"])
+    assert ws.epoch == 0
+    ws.issue("h-none")
+    ws.open(env["a"])
+    assert ws.epoch == 1 and not ws.is_issued("h-none")        # 없음 → 프로젝트도 전환
+    ws.issue("h-a")
+    ws.open(env["a"])
+    assert ws.epoch == 1 and ws.is_issued("h-a")               # 같은 폴더 다시 열기
+    with pytest.raises(Exception):
+        ws.open(env["gone"])
+    assert ws.epoch == 1 and ws.is_issued("h-a") and ws.root == env["a"].resolve()   # 실패: 그대로
+    ws.open(env["b"])
+    assert ws.epoch == 2 and not ws.is_issued("h-a")
+    started = AgentWorkspace(env["host"], env["host"].open_project(env["a"]))   # 시작 때 연 프로젝트
+    assert started.epoch == 0

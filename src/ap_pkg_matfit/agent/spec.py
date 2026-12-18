@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
@@ -60,6 +60,7 @@ class AgentSession:
     mode: Mode
     client: str                     # "cli", MCP 클라이언트 이름 등(≤ 40자, 표시용)
     seq: int = 0                    # 세션 안 호출 순번(감사 로그)
+    requests_n: int = 0             # 이 세션이 만든 사람 요청 수(request_human_action, A2 §9.3.2 세션당 상한)
 
     def __post_init__(self) -> None:
         self.mode = Mode(self.mode)
@@ -87,19 +88,42 @@ class ServerSettings:
         object.__setattr__(self, "poll_s", max(float(self.poll_s), 0.001))
 
 
+@dataclass
+class CallInfo:
+    """호출 하나의 부가 기록(A2 §9.10): 레지스트리가 호출마다 새로 만들어 핸들러(`ctx.call_info`)에 넘기고, 핸들러·가드가
+    채운 값을 감사 끝 줄(R1 이상)에 옮긴다. `created`는 R0 한 줄에도(`request_human_action`). `warnings`는 봉투
+    `warnings`에 더한다(예: `ledger_bind_failed`)."""
+    approval_id: str | None = None                  # 쓴 승인 또는 만든 승인 요청
+    cost: dict[str, Any] | None = None              # {jobs, est_wall_s} — 비용 도구만
+    charge_id: str | None = None                    # 장부 charge — 비용 도구만
+    created: list[dict[str, str]] = field(default_factory=list)   # [{kind, ref}] ≤ 20
+    run_id: str | None = None                       # 이번 호출이 만든 실행(인자에 run_id가 없을 때 감사 run_id)
+    manifest_hash_after: str | None = None          # 안 채우면 레지스트리가 호출 끝 열린 프로젝트에서 읽는다
+    project_root_after: str | None = None
+    policy: dict[str, Any] | None = None            # {verdict, reasons} — 비용 도구만
+    warnings: list[str] = field(default_factory=list)
+
+    def add_created(self, kind: str, ref: str) -> None:
+        if len(self.created) < 20:
+            self.created.append({"kind": str(kind), "ref": str(ref)})
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class ToolContext:
-    """도구 호출 문맥: 작업 공간(열린 프로젝트, §10.4)·세션·서버 설정.
+    """도구 호출 문맥: 작업 공간(열린 프로젝트, §10.4)·세션·서버 설정·호출 기록(A2 §9.10).
 
     `ToolContext(app, session[, settings])`(A1~A3 형태)는 그 App이 열린 작업 공간을 만든다. 프로그램 단위 서버는
     `ToolContext(AgentWorkspace(host), session, settings)` 또는 `workspace=`로 넘긴다. `ctx.app`은 열린 프로젝트의
-    App(bootstrap.App — agent는 bootstrap을 import하지 않는다)이고, 없으면 `NoOpenProject`(INVALID_STATE)."""
+    App(bootstrap.App — agent는 bootstrap을 import하지 않는다)이고, 없으면 `NoOpenProject`(INVALID_STATE).
+    레지스트리는 호출마다 `ctx.with_call(CallInfo())` 사본(같은 workspace·session·settings 객체)을 핸들러에 넘긴다."""
     workspace: AgentWorkspace
     session: AgentSession
     settings: ServerSettings
+    call_info: CallInfo | None
 
     def __init__(self, app: Any = None, session: AgentSession | None = None,
-                 settings: ServerSettings | None = None, *, workspace: AgentWorkspace | None = None) -> None:
+                 settings: ServerSettings | None = None, *, workspace: AgentWorkspace | None = None,
+                 call_info: CallInfo | None = None) -> None:
         if workspace is None:
             workspace = app if isinstance(app, AgentWorkspace) else AgentWorkspace(current=app)
         elif app is not None:
@@ -109,6 +133,11 @@ class ToolContext:
         object.__setattr__(self, "workspace", workspace)
         object.__setattr__(self, "session", session)
         object.__setattr__(self, "settings", settings if settings is not None else ServerSettings())
+        object.__setattr__(self, "call_info", call_info)
+
+    def with_call(self, info: CallInfo) -> "ToolContext":
+        """같은 작업 공간·세션·서버 설정에 호출 기록 `info`를 붙인 사본."""
+        return ToolContext(session=self.session, settings=self.settings, workspace=self.workspace, call_info=info)
 
     @property
     def app(self) -> Any:
