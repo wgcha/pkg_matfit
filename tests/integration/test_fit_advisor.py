@@ -112,6 +112,35 @@ def test_monitor_advice_waits_for_complete_doe_and_caches(lhs):
     assert fa.monitor_advice("run-missing", "static_fit") is None
 
 
+def test_mixed_doe_and_prior_are_stacked_not_block_diagonal(tmp_path, lhs):
+    """검증 지적 M1: 최근 실행이 die.static_e만 탐색(굽힘·충격 병렬)했고 계획 후보가 두 static_e 키일 때. DOE가 이미
+    pkg_a 굽힘 강성을 쟀으므로 사전 행(pkg_a:bending_stiffness)을 더하지 않고, DOE 행이 emc 열을 적층 몫으로 채운다
+    → Mock 굽힘(48EI/L³)처럼 한 방향: r_eff 1, γ = ∞, emc만 fit. DOE만·사전만과 같은 판정(예전 블록 대각은 둘 다 fit)."""
+    fx = make_project(tmp_path, n_cases=2, budgets=(12, 8), parallel_impact=True)
+    app = fx.app()
+    rid = submit_and_run(app, fx.recipe_path)
+    assert app.run_reader.doe_data(rid, "static_fit").keys == ("die.static_e",)
+    fa = advisor_for(app)
+    mixed = fa.advise_plan("static_fit", BEND, BEND_CASES, STATIC, 40)
+    assert mixed.basis == "doe" and mixed.r_eff == 1 and mixed.cap == 1
+    assert mixed.keys_with("fit") == ("emc.static_e",)
+    die, emc = mixed.key("die.static_e"), mixed.key("emc.static_e")
+    assert die.action == "either" and die.reasons == ("COLLINEAR",)
+    assert [g.keys for g in mixed.groups] == [STATIC] and math.isinf(mixed.groups[0].gamma)
+    assert "pkg_a:bending_stiffness" not in mixed.features                 # 같은 양 이중 계산 없음
+    assert mixed.notes[0] == f"최근 실행 {rid} DOE 기준"
+    assert any(n.startswith("실행에 없는 키 1개") for n in mixed.notes)
+    assert emc.share is not None and emc.delta_ci is None and die.delta_ci is not None and die.share is None
+    assert _json(mixed) == _json(advisor_for(app).advise_plan("static_fit", BEND, BEND_CASES, STATIC, 40))
+    _fx, app_l, _rid = lhs
+    doe_only = advisor_for(app_l).advise_plan("static_fit", BEND, BEND_CASES, STATIC, 40)
+    prior_only = fa.advise_plan("static_fit", BEND, ("bend_a_front",), STATIC, 40)
+    assert (doe_only.basis, prior_only.basis) == ("doe", "prior")
+    for other in (doe_only, prior_only):
+        assert other.keys_with("fit") == mixed.keys_with("fit") and other.r_eff == 1
+        assert [g.keys for g in other.groups] == [STATIC] and math.isinf(other.groups[0].gamma)
+
+
 # ---------------------------------------------------------------- 실행 없음: prior / rule
 
 def test_no_run_bending_prior_and_impact_rule(project):

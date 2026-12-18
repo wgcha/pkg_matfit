@@ -5,6 +5,10 @@
   모두 양수면 ln)를 최소제곱 회귀 → S_kj = b_kj/σ_k(반폭만큼 움직일 때 잡음 몇 배).
 - **prior**(실행 없음, 굽힘 시험만): 중심 단면 적층의 굽힘 강성 몫 s_i = E_i·I_i^(n)/D(Σ s_i = 1) → 특징 ln D에 대해
   S_kj = s_{k,j}·w_j/σ_k(w = 카탈로그 range의 ln 반폭, 없으면 자동 범위 ln 2).
+- **섞임**(DOE + 실행에 없는 `static_e` 키, `combine_sensitivity`): 행을 같은 열(키 합집합)에 쌓는다 — 블록 대각이
+  아니다. 사전 행은 자기가 의존하는 모든 `static_e` 키의 전 미분을 갖고, DOE가 이미 잰 PKG(강성 특징 + 그 적층의
+  `static_e` 키를 움직임)에는 사전 행을 더하지 않는다(같은 양 이중 계산 금지). 대신 그 PKG 케이스의 DOE 행이 실행에
+  없는 `static_e` 열을 몫 비율로 채운다(굽힘 특징은 `static_e`에 D로만 의존 — 사전 근거와 같은 가정).
 - **rule**: 카탈로그 `fix: always`, `identifiable_by`(이 시험으로 정해지지 않음).
 
 판정(§7.4): 중요도 δ_j = ‖S_:j‖₂(< 0.5 → 고정 `INSENSITIVE`), 공선성 지수 γ_K = 1/√λ_min(S̃_Kᵀ S̃_K)(열 정규화,
@@ -45,6 +49,8 @@ SEED_TAG = "fit_advise"            # 부트스트랩 시드 = derive_seed(StageP
 _THR = DigestThresholds()
 IDENT_MIN = _THR.ident_min         # DOE 표본 n ≥ max(8, 3p) — A1 식별성과 같은 기준
 IDENT_PER_KEY = _THR.ident_per_key
+PRIOR_PARAM = "static_e"           # 사전 근거(굽힘 강성 몫)가 덮는 파라미터
+STIFFNESS_METRIC = "stiffness"     # DOE 특징 중 사전 근거와 같은 양(케이스 굽힘 강성)
 _LAMBDA_EPS = 1e-12                # λ_min ≤ 이 값이면 γ = ∞(정확히 비례하는 열)
 _TIE = 1e-9                        # 탐욕 선택 동률(상대) — 앞 키가 이긴다
 
@@ -62,7 +68,7 @@ FLAG_KO = {
     "BOOTSTRAP_UNSTABLE": "부트스트랩에서 선택이 흔들림",
     "NO_STACK": "적층 근거 없음(가져온 PKG 또는 탄성계수 없음)",
 }
-REASONS: tuple[str, ...] = ("IDENTIFIED", "NO_ESTIMATE", "INSENSITIVE", "COLLINEAR", "WEAK", "BUDGET",
+REASONS: tuple[str, ...] = ("IDENTIFIED", "NO_ESTIMATE", "INSENSITIVE", "COLLINEAR", "WEAK", "BUDGET", "RANK",
                             "POORLY_DETERMINED", "UNSTABLE", "RULE_FIX_ALWAYS", "NOT_IDENTIFIABLE_BY_TEST")
 REASON_KO = {
     "IDENTIFIED": "데이터로 정해짐",
@@ -71,6 +77,7 @@ REASON_KO = {
     "COLLINEAR": "함께 움직임 — 고른 키와 구별되지 않음",
     "WEAK": "약함 — 남은 방향의 변화가 잡음 수준",
     "BUDGET": "평가 예산 기준 변수 수 초과",
+    "RANK": "데이터가 구별하는 방향 수 초과 — 정해지는 방향(r_eff)만큼만 피팅",
     "POORLY_DETERMINED": "정해지는 정도 부족(Cramér–Rao > 0.5)",
     "UNSTABLE": "표본을 바꾸면 판정이 흔들림(부트스트랩)",
     "RULE_FIX_ALWAYS": "카탈로그 규칙: 늘 고정",
@@ -352,17 +359,126 @@ def bootstrap_sensitivities(z: np.ndarray, u: np.ndarray, sigma: Sequence[float]
     return tuple(doe_sensitivity(z[i], u[i], sigma).S for i in idx)
 
 
-def block_diag(*mats: np.ndarray) -> np.ndarray:
-    """S 블록 대각 결합(DOE 키 | 사전 키 — 블록 사이 정보는 없다고 둔다)."""
-    rows = sum(m.shape[0] for m in mats)
-    cols = sum(m.shape[1] for m in mats)
-    out = np.zeros((rows, cols), dtype=float)
-    r = c = 0
-    for m in mats:
-        out[r:r + m.shape[0], c:c + m.shape[1]] = m
-        r += m.shape[0]
-        c += m.shape[1]
+def doe_half_widths(points: Sequence[Mapping[str, float]], keys: Sequence[str],
+                    box: Mapping[str, tuple[float, float]], log_keys: Iterable[str] = ()) -> dict[str, float]:
+    """DOE 정규화(`normalize_points`)의 u 한 단위가 ln θ로 얼마인지(키마다): 로그 키 = ln 반폭, 선형 키 = 반폭 ÷ 중심
+    (중심에서 ln θ로 근사). 사전 몫(∂ln D/∂ln E)을 DOE 열 단위로 바꿀 때 쓴다. 쓸 수 없으면 0."""
+    logs = set(log_keys)
+    out: dict[str, float] = {}
+    for k in keys:
+        a = np.array([float(p[k]) for p in points], dtype=float)
+        lo, hi = (float(v) for v in box.get(k, (float("nan"), float("nan"))))
+        if not (math.isfinite(lo) and math.isfinite(hi) and hi > lo):
+            lo, hi = (float(a.min()), float(a.max())) if len(a) else (0.0, 0.0)
+        if k in logs and lo > 0 and len(a) and bool((a > 0).all()):
+            out[k] = 0.5 * (math.log(hi) - math.log(lo))
+        else:
+            mid = 0.5 * (hi + lo)
+            out[k] = 0.5 * (hi - lo) / abs(mid) if mid != 0 and hi > lo else 0.0
     return out
+
+
+@dataclass(frozen=True, slots=True)
+class PkgPrior:
+    """PKG 하나의 사전 근거(특징 ln D): 재료 → 굽힘 강성 몫, 잡음 σ(ln), 그 PKG를 쓰는 케이스, 특징 ID."""
+    feature: str
+    shares: Mapping[str, float]
+    sigma: float
+    cases: tuple[str, ...] = ()
+
+
+def is_prior_key(key: str) -> bool:
+    """사전 근거(굽힘 강성 몫)가 덮는 키(`<재료>.static_e`)."""
+    return key.partition(".")[2] == PRIOR_PARAM
+
+
+def _material(key: str) -> str:
+    return key.partition(".")[0]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Combined:
+    """DOE 행과 사전 행을 같은 열(`keys`)에 쌓은 S. `prior_features` = 더한 사전 행의 특징 ID, `prior_pkgs` = 그 PKG,
+    `extended` = DOE 행을 몫으로 채운 열(실행에 없는 `static_e` 키)."""
+    S: np.ndarray
+    keys: tuple[str, ...]
+    prior_features: tuple[str, ...]
+    prior_pkgs: tuple[PkgPrior, ...]
+    extended: tuple[str, ...]
+
+
+def combine_sensitivity(keys: Sequence[str], pkgs: Sequence[PkgPrior], widths: Mapping[str, float], *,
+                        doe_S: np.ndarray | None = None, doe_keys: Sequence[str] = (),
+                        doe_features: Sequence[str] = (), doe_widths: Mapping[str, float] | None = None
+                        ) -> Combined:
+    """후보 `keys`(순서 유지)의 S를 행으로 쌓는다(블록 대각 아님 — 행이 의존하는 키에는 그 미분을 넣는다).
+
+    - 열 = 후보 중 DOE 키 + 어느 PKG 적층에든 재료가 있는 `static_e` 키.
+    - DOE 행(`doe_S`, 열 = `doe_keys` 전부 — 후보가 아닌 DOE 키도 몫 보정에 쓴다): DOE 열은 그대로. 행의 케이스가
+      PKG p에 속하고 DOE가 p 적층의 `static_e` 키를 움직였으면, 실행에 없는 `static_e` 열 j′를 굽힘 강성 사슬로 채운다:
+      a_j = s_j·w_j^DOE(DOE `static_e` 열), h = Σ_j S_kj a_j / Σ_j a_j², S_kj′ = h·s_j′·w_j′(굽힘 특징은 `static_e`에
+      D로만 의존 — 사전 근거와 같은 가정). 그 밖의 칸은 0(그 행이 그 키에 의존하지 않음).
+    - 사전 행(PKG마다 ln D): 그 PKG의 모든 `static_e` 후보 키에 대한 전 미분 S_j = s_j·w_j/σ(w = DOE 키면 DOE 반폭
+      `doe_widths`, 아니면 `widths`). DOE가 그 PKG 케이스의 강성 특징을 갖고 그 적층의 `static_e` 키를 움직였으면
+      더하지 않는다(DOE가 같은 양을 이미 잼 — 이중 계산 금지). 0인 행은 뺀다."""
+    keys = tuple(keys)
+    doe_keys = tuple(doe_keys)
+    doe_widths = dict(doe_widths or {})
+    doe_S = np.zeros((0, len(doe_keys))) if doe_S is None else np.asarray(doe_S, dtype=float)
+    known = {m for p in pkgs for m, v in p.shares.items() if v > 0}
+    cols = tuple(k for k in keys if k in doe_keys or (is_prior_key(k) and _material(k) in known))
+    col_of = {k: i for i, k in enumerate(cols)}
+    new_cols = [k for k in cols if k not in doe_keys]
+
+    def calib(p: PkgPrior) -> np.ndarray:
+        """DOE 열마다 a_j = s_j·w_j^DOE(`static_e` 키만, 아니면 0)."""
+        return np.array([float(p.shares.get(_material(k), 0.0)) * float(doe_widths.get(k, 0.0))
+                         if is_prior_key(k) else 0.0 for k in doe_keys], dtype=float)
+
+    a_of = {id(p): calib(p) for p in pkgs}
+    pkg_of_case: dict[str, PkgPrior] = {}
+    for p in pkgs:
+        for c in p.cases:
+            pkg_of_case.setdefault(c, p)
+    rows: list[np.ndarray] = []
+    extended: set[str] = set()
+    for k in range(doe_S.shape[0]):
+        row = np.zeros(len(cols))
+        for j, dk in enumerate(doe_keys):
+            if dk in col_of:
+                row[col_of[dk]] = doe_S[k, j]
+        case = doe_features[k].partition(":")[0] if k < len(doe_features) else ""
+        p = pkg_of_case.get(case)
+        if p is not None and new_cols:
+            a = a_of[id(p)]
+            aa = float(a @ a)
+            if aa > 0:
+                h = float(doe_S[k] @ a) / aa
+                for nk in new_cols:
+                    s = float(p.shares.get(_material(nk), 0.0))
+                    if s > 0 and is_prior_key(nk):
+                        row[col_of[nk]] = h * s * float(widths.get(nk, AUTO_HALF_WIDTH))
+                        extended.add(nk)
+        rows.append(row)
+    feats: list[str] = []
+    used: list[PkgPrior] = []
+    doe_cases_stiff = {f.partition(":")[0] for f in doe_features if f.partition(":")[2] == STIFFNESS_METRIC}
+    for p in pkgs:
+        measured = bool(set(p.cases) & doe_cases_stiff) and float(a_of[id(p)] @ a_of[id(p)]) > 0
+        if measured:
+            continue
+        row = np.zeros(len(cols))
+        for k in cols:
+            s = float(p.shares.get(_material(k), 0.0))
+            if s > 0 and is_prior_key(k):
+                w = doe_widths.get(k, 0.0) if k in doe_keys else widths.get(k, AUTO_HALF_WIDTH)
+                row[col_of[k]] = s * float(w) / float(p.sigma)
+        if bool(np.any(row != 0)):
+            rows.append(row)
+            feats.append(p.feature)
+            used.append(p)
+    S = np.vstack(rows) if rows else np.zeros((0, len(cols)))
+    return Combined(S, cols, tuple(feats), tuple(used), tuple(k for k in cols if k in extended))
 
 
 # ---------------------------------------------------------------- 판정
@@ -415,11 +531,12 @@ class _Pick:
     cr: dict[int, float]
     r_eff: int
     cap: int
+    rank_bound: bool                # cap을 정한 것이 r_eff(예산이 자동이거나 ⌊budget/10⌋ ≥ r_eff) → `RANK`, 아니면 `BUDGET`
 
 
 def _greedy(S: np.ndarray, cand: Sequence[int], cap: int) -> tuple[list[int], list[int]]:
     """열 피벗 탐욕 선택: 잔차 열 노름이 가장 큰 열(동률이면 앞 열)을 고르고 나머지를 그 방향에 직교화.
-    잔차 노름 ≥ 1인 동안. cap을 넘는 열은 `over`로(예산 초과)."""
+    잔차 노름 ≥ 1인 동안. cap을 넘는 열은 `over`로(예산 또는 정해지는 방향 수 초과)."""
     r = np.asarray(S, dtype=float)[:, list(cand)].copy()
     active = list(range(len(cand)))
     picked: list[int] = []
@@ -444,6 +561,7 @@ def _pick(S: np.ndarray, rule_fixed: Sequence[bool], *, cap_budget: int | None, 
     delta = importance(S)
     r_eff = effective_rank(S)
     cap = max(1, r_eff if cap_budget is None else min(r_eff, cap_budget))
+    rank_bound = cap_budget is None or r_eff <= cap_budget
     insens = tuple(bool(allow_insensitive and not rule_fixed[j] and delta[j] < DELTA_MIN) for j in range(p))
     cand = [j for j in range(p) if not rule_fixed[j] and not insens[j]]
     picked, over = _greedy(S, cand, cap)
@@ -457,7 +575,7 @@ def _pick(S: np.ndarray, rule_fixed: Sequence[bool], *, cap_budget: int | None, 
         dropped.append(sel.pop(worst))
         cr = cramer_rao(S, sel)
     return _Pick(delta, insens, tuple(sel), tuple(dropped), tuple(over),
-                 {j: float(c) for j, c in zip(sel, cr)}, r_eff, cap)
+                 {j: float(c) for j, c in zip(sel, cr)}, r_eff, cap, rank_bound)
 
 
 def collinear_groups(S: np.ndarray, cols: Sequence[int]) -> list[tuple[tuple[int, ...], float]]:
@@ -500,8 +618,9 @@ def advise(S: np.ndarray, keys: Sequence[str], *, budget: int | None = None,
     - 규칙 고정 → fix. δ < 0.5 → fix(`INSENSITIVE`).
     - 나머지에서 탐욕 선택(cap = max(1, min(r_eff, ⌊budget/10⌋)), 자동이면 max(1, r_eff)) → CR 가지치기 → fit.
     - 부트스트랩: fit인데 선택 비율 < 0.8, 또는 INSENSITIVE인데 δ 90% 분위 ≥ 0.5 → either(`UNSTABLE`).
-    - CR로 뺀 키 → either(`POORLY_DETERMINED`), cap을 넘은 키 → either(`BUDGET`), 그 밖 → either(같은 묶음에 고른 키가
-      있으면 `COLLINEAR`, 아니면 `WEAK`).
+    - CR로 뺀 키 → either(`POORLY_DETERMINED`), cap을 넘은 키 → either(cap을 예산이 정했으면 `BUDGET`, r_eff가
+      정했으면 — 예산 자동이거나 ⌊budget/10⌋ ≥ r_eff — `RANK`), 그 밖 → either(같은 묶음에 고른 키가 있으면
+      `COLLINEAR`, 아니면 `WEAK`).
     - 수치 근거 없는 키: 규칙 고정이 아니면 예산 상한(⌊budget/10⌋)까지 fit(`NO_ESTIMATE`), 넘으면 either(`BUDGET`)."""
     S = np.asarray(S, dtype=float)
     keys = tuple(keys)
@@ -557,7 +676,8 @@ def advise(S: np.ndarray, keys: Sequence[str], *, budget: int | None = None,
         elif j in dropped:
             action, reasons = "either", ("POORLY_DETERMINED",) + (("COLLINEAR",) if grouped_with_fit else ())
         elif j in over:
-            action, reasons = "either", ("BUDGET",) + (("COLLINEAR",) if grouped_with_fit else ())
+            action, reasons = "either", ("RANK" if pick.rank_bound else "BUDGET",) + (
+                ("COLLINEAR",) if grouped_with_fit else ())
         else:
             action, reasons = "either", ("COLLINEAR",) if grouped_with_fit else ("WEAK",)
         n_fit += action == "fit"
@@ -587,9 +707,10 @@ __all__ = [
     "ACTIONS", "ACTION_KO", "AUTO_HALF_WIDTH", "BASES", "BOOTSTRAP_B", "CI_PERCENTILES", "CR_MAX", "DEFAULT_NOISE",
     "DELTA_MIN", "EVALS_PER_KEY", "FIXED_SOURCES", "FIXED_SOURCE_KO", "FLAGS", "FLAG_KO", "GAMMA_MAX", "IDENT_MIN",
     "IDENT_PER_KEY", "MIN_NOISE", "NONLINEAR_R2", "NONLINEAR_RESID", "REASONS", "REASON_KO", "RESIDUAL_MIN",
-    "SEED_TAG", "SINGULAR_MIN", "STABLE_MIN", "CollinearGroup", "FeatureTable", "FitAdvice", "KeyAdvice",
-    "SensitivityFit", "advise", "block_diag", "bending_shares", "bootstrap_sensitivities", "budget_cap",
-    "collinear_groups", "collinearity_index", "cramer_rao", "doe_features", "doe_sensitivity", "effective_rank",
-    "feature_noise", "importance", "log_features", "log_half_width", "min_samples", "normalize_points",
+    "PRIOR_PARAM", "SEED_TAG", "SINGULAR_MIN", "STABLE_MIN", "STIFFNESS_METRIC", "CollinearGroup", "Combined",
+    "FeatureTable", "FitAdvice", "KeyAdvice", "PkgPrior", "SensitivityFit", "advise", "bending_shares",
+    "bootstrap_sensitivities", "budget_cap", "collinear_groups", "collinearity_index", "combine_sensitivity",
+    "cramer_rao", "doe_features", "doe_half_widths", "doe_sensitivity", "effective_rank", "feature_noise",
+    "importance", "is_prior_key", "log_features", "log_half_width", "min_samples", "normalize_points",
     "ordered_flags", "prior_sensitivity",
 ]

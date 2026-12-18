@@ -3,7 +3,8 @@
 - `advise_run(run_id, stage_id)`: 그 실행의 식별성 표본(첫 DOE, `RunReader.doe_data`)으로 회귀(basis `doe`). 표본이
   부족하면(`INSUFFICIENT_SAMPLES`) 카탈로그·적층(`prior`)·규칙(`rule`)으로 내려간다.
 - `advise_plan(stage_id, test_id, case_ids, keys, budget)`: 같은 Stage ID·시험·케이스 집합인 가장 최근 실행의 DOE가
-  충분하면 doe(그 실행에 없는 키는 prior/rule), 아니면 prior/rule.
+  충분하면 doe(그 실행에 없는 키는 prior/rule), 아니면 prior/rule. DOE와 사전 근거는 같은 열에 행으로 쌓는다
+  (`identify.combine_sensitivity` — 블록 대각 아님, DOE가 잰 PKG에는 사전 행을 더하지 않음).
 - `monitor_advice(run_id, stage_id)`: 모니터 한 줄용 — DOE 표본이 다 찼을 때만 결과, (실행, Stage, 표본 수)로 캐시.
 
 계산은 `domain/knowledge/identify.py`(순수). 여기서는 실행·프로젝트·카탈로그에서 사실(특징·잡음·적층·규칙·고정값)을
@@ -34,11 +35,14 @@ from ._codec import decode
 from .project_service import ProjectManifest, ProjectService
 from .run_reader import DoeData, RunReader
 
-__all__ = ["FitAdvisor", "advisor_for", "MAX_RUNS_SCANNED", "NOTE_PRIOR"]
+__all__ = ["FitAdvisor", "advisor_for", "MAX_RUNS_SCANNED", "NOTE_PRIOR", "WHY_NO_FEATURES", "WHY_NO_SAMPLE"]
 
 MAX_RUNS_SCANNED = 50                  # advise_plan: 최근 실행을 이만큼까지 본다(가장 최근 일치 실행 하나만 씀)
 NOTE_PRIOR = "카탈로그·적층 기준(추정)"
-STIFFNESS = "stiffness"
+# DOE 근거로 내려가지 못한 이유(notes 첫 줄, 모두 "DOE "로 시작 — 모니터 한 줄이 그대로 보인다)
+WHY_NO_SAMPLE = "DOE 표본 없음(식별성 표본을 정할 수 없는 최적화기)"
+WHY_NO_FEATURES = "DOE 특징 없음(지표 값이 유한하지 않음)"
+STIFFNESS = I.STIFFNESS_METRIC
 _UNIT_GEOM = FlexureGeometry(span_mm=1.0, width_mm=1.0, thickness_mm=1.0)   # CoV는 상수배에 무관 — 파괴 응력 CoV용
 
 
@@ -56,7 +60,8 @@ def _is_bending(test_id: str) -> bool:
 
 @dataclass(frozen=True)
 class _Doe:
-    """DOE 근거(회귀까지 끝낸 것): S(특징 × DOE 키), 부트스트랩 S들, 특징 ID, 표본 수, 플래그·비선형 여부."""
+    """DOE 근거(회귀까지 끝낸 것): S(특징 × DOE 키), 부트스트랩 S들, 특징 ID, 표본 수, 플래그·비선형 여부,
+    키마다 u 한 단위의 ln θ 폭(`identify.doe_half_widths` — 사전 몫을 DOE 열 단위로 바꿀 때)."""
     keys: tuple[str, ...]
     S: np.ndarray
     boot: tuple[np.ndarray, ...]
@@ -65,14 +70,16 @@ class _Doe:
     nonlinear: bool
     flags: frozenset[str]
     notes: tuple[str, ...] = ()
+    widths: Mapping[str, float] = dataclasses.field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class _Prior:
-    keys: tuple[str, ...] = ()
-    S: np.ndarray = dataclasses.field(default_factory=lambda: np.zeros((0, 0)))
-    shares: Mapping[str, float] = dataclasses.field(default_factory=dict)
-    features: tuple[str, ...] = ()
+    """굽힘 시험 사전 근거: PKG마다 몫·잡음·케이스(`identify.PkgPrior`), `static_e` 키의 ln 반폭, 기본 잡음을 쓴
+    PKG 특징, 플래그·notes."""
+    pkgs: tuple[I.PkgPrior, ...] = ()
+    widths: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    default_noise: frozenset[str] = frozenset()
     flags: frozenset[str] = frozenset()
     notes: tuple[str, ...] = ()
 
@@ -200,7 +207,7 @@ class FitAdvisor:
         """DOE 회귀(§7.1·§7.2). 표본 부족·특징 없음이면 (None, 이유)."""
         need = I.min_samples(len(data.keys))
         if data.sample_basis == BASIS_UNKNOWN or not data.keys:
-            return None, "DOE 표본 없음(식별성 표본을 정할 수 없는 최적화기)"
+            return None, WHY_NO_SAMPLE
         if data.n < need:
             return None, f"DOE 표본 {data.n}개 < 필요 {need}개"
         obj = st.get("objective") if isinstance(st.get("objective"), Mapping) else {}
@@ -208,7 +215,7 @@ class FitAdvisor:
         cases = [str(c.get("case_id")) for c in st.get("cases") or [] if isinstance(c, Mapping)]
         ft = I.doe_features(data.evaluations, cases, metrics)
         if not ft.ids:
-            return None, "DOE 특징 없음(지표 값이 유한하지 않음)"
+            return None, WHY_NO_FEATURES
         z, logs = I.log_features(ft.values)
         curve = str((obj or {}).get("curve") or "force_displacement")
         rule = (obj or {}).get("failure_rule") or {}
@@ -226,6 +233,7 @@ class FitAdvisor:
             sigma.append(s)
             default_used |= dflt
         u = I.normalize_points(data.points, data.keys, data.box, data.log_keys)
+        widths = I.doe_half_widths(data.points, data.keys, data.box, data.log_keys)
         fit = I.doe_sensitivity(z, u, sigma)
         seed = derive_seed(int(st.get("seed") or 0), I.SEED_TAG)
         boot = I.bootstrap_sensitivities(z, u, sigma, seed=seed)
@@ -239,7 +247,8 @@ class FitAdvisor:
         if bad:
             flags.add("NONLINEAR_FEATURE_EST")
             notes.append("비선형 특징: " + ", ".join(bad[:3]) + (f" 외 {len(bad) - 3}개" if len(bad) > 3 else ""))
-        return _Doe(tuple(data.keys), fit.S, boot, ft.ids, data.n, bool(bad), frozenset(flags), tuple(notes)), ""
+        return _Doe(tuple(data.keys), fit.S, boot, ft.ids, data.n, bool(bad), frozenset(flags), tuple(notes),
+                    widths), ""
 
     def _replicate_cov(self, case_id: str, metric: str, curve: str, drop: float, frac: float
                        ) -> tuple[float | None, float | None]:
@@ -380,8 +389,8 @@ class FitAdvisor:
 
     def _prior(self, manifest: ProjectManifest | None, test_id: str, case_ids: Sequence[str],
                keys: Sequence[str], package: PackageSpec | None) -> _Prior:
-        """굽힘 시험 사전 근거(§7.3): PKG마다 중심 단면의 굽힘 강성 몫 → S(`static_e` 키만)."""
-        static = [k for k in keys if k.partition(".")[2] == "static_e"]
+        """굽힘 시험 사전 근거(§7.3): PKG마다 중심 단면의 굽힘 강성 몫·잡음·케이스(`static_e` 키가 있을 때만)."""
+        static = [k for k in keys if I.is_prior_key(k)]
         if not static or not _is_bending(test_id):
             return _Prior()
         flags: set[str] = set()
@@ -402,9 +411,8 @@ class FitAdvisor:
         if not pkgs and package is not None:
             pkgs[package.package_id] = package
             by_pkg[package.package_id] = list(case_ids)
-        shares: list[dict[str, float]] = []
-        sigmas: list[float] = []
-        feats: list[str] = []
+        out: list[I.PkgPrior] = []
+        default_noise: set[str] = set()
         for pid, pk in pkgs.items():
             stack = center_stack(pk)
             if not stack:
@@ -426,68 +434,65 @@ class FitAdvisor:
                 flags.add("NO_STACK")
                 notes.append(f"PKG {pid}: 탄성계수 없음({', '.join(missing) or '-'})")
                 continue
-            covs = [c for cid in by_pkg.get(pid, ()) if (c := self._replicate_cov(
+            cases = tuple(by_pkg.get(pid, ()))
+            covs = [c for cid in cases if (c := self._replicate_cov(
                 cid, STIFFNESS, "force_displacement", 0.5, 0.2)[0]) is not None]
             s, dflt = I.feature_noise(float(np.mean(covs)) if covs else None, True, None)
+            feat = f"{pid}:bending_stiffness"
             if dflt:
-                flags.add("DEFAULT_NOISE")
-            shares.append(sh)
-            sigmas.append(s)
-            feats.append(f"{pid}:bending_stiffness")
-        known = {m for sh in shares for m in sh}
-        pkeys = tuple(k for k in static if k.partition(".")[0] in known)
-        if not pkeys:
-            return _Prior((), np.zeros((0, 0)), {}, (), frozenset(flags), tuple(notes))
-        widths = {k: self._half_width(manifest, k) for k in pkeys}
-        S = I.prior_sensitivity(shares, pkeys, widths, sigmas)
-        share = {k: max(sh.get(k.partition(".")[0], 0.0) for sh in shares) for k in pkeys}
-        return _Prior(pkeys, S, share, tuple(feats), frozenset(flags), tuple(notes))
+                default_noise.add(feat)
+            out.append(I.PkgPrior(feat, sh, s, cases))
+        widths = {k: self._half_width(manifest, k) for k in static}
+        return _Prior(tuple(out), widths, frozenset(default_noise), frozenset(flags), tuple(notes))
 
     # -------------------------------------------------------------- 조립
 
     def _build(self, *, stage_id: str, test_id: str, case_ids: Sequence[str], keys: Sequence[str],
                budget: int | None, doe: _Doe | None, flags: set[str], notes: list[str], n_samples: int = 0,
                package: PackageSpec | None = None) -> I.FitAdvice:
+        """S 조립(§7.3 섞임 규칙): DOE 행과 PKG 굽힘 강성 사전 행을 후보 키 열에 쌓는다(블록 대각 아님).
+        사전 근거는 후보에 실행 DOE에 없는 `static_e` 키가 있을 때만 쓴다(DOE가 다 덮으면 예전 그대로)."""
         manifest = self._manifest()
         keys = tuple(keys)
         doe_keys = tuple(k for k in keys if doe is not None and k in doe.keys)
-        rest = tuple(k for k in keys if k not in doe_keys)
-        prior = self._prior(manifest, test_id, case_ids, rest, package)
-        others = tuple(k for k in rest if k not in prior.keys)
-        mats: list[np.ndarray] = []
+        need_prior = any(I.is_prior_key(k) and k not in doe_keys for k in keys)
+        prior = self._prior(manifest, test_id, case_ids, keys, package) if need_prior else _Prior()
+        kw: dict[str, Any] = {}
+        if doe is not None and doe_keys:
+            kw = {"doe_keys": doe.keys, "doe_features": doe.features, "doe_widths": doe.widths}
+        comb = I.combine_sensitivity(keys, prior.pkgs, prior.widths, doe_S=doe.S if kw else None, **kw)
+        s_keys = comb.keys
+        others = tuple(k for k in keys if k not in s_keys)
         boot: list[np.ndarray] | None = None
         features: list[str] = []
         allow = True
-        if doe is not None and doe_keys:
-            cols = [doe.keys.index(k) for k in doe_keys]
-            mats.append(doe.S[:, cols])
-            boot = [b[:, cols] for b in doe.boot]
+        if kw:
+            boot = [I.combine_sensitivity(keys, prior.pkgs, prior.widths, doe_S=b, **kw).S for b in doe.boot]
             features += doe.features
             flags |= set(doe.flags)
             notes += doe.notes
             allow = not doe.nonlinear
             n_samples = doe.n
-        if prior.keys:
-            mats.append(prior.S)
-            if boot is not None:
-                boot = [I.block_diag(b, prior.S) for b in boot]
-            features += prior.features
+        features += comb.prior_features
+        if prior.default_noise & set(comb.prior_features):
+            flags.add("DEFAULT_NOISE")
         flags |= set(prior.flags)
         notes += [n for n in prior.notes if n not in notes]
-        s_keys = doe_keys + prior.keys
-        S = I.block_diag(*mats) if mats else np.zeros((0, 0))
-        if doe_keys and (prior.keys or others):
-            notes.append(f"실행에 없는 키 {len(prior.keys) + len(others)}개: {NOTE_PRIOR}")
+        non_doe = tuple(k for k in s_keys if k not in doe_keys)
+        if doe_keys and (non_doe or others):
+            notes.append(f"실행에 없는 키 {len(non_doe) + len(others)}개: {NOTE_PRIOR}")
         elif not doe_keys:
             notes.append(NOTE_PRIOR)
-        basis = "doe" if doe_keys else "prior" if prior.keys else "rule"
-        adv = I.advise(S, s_keys, budget=budget, rules=self._rules(manifest, keys, test_id), bootstrap=boot,
-                       others=others, fixed=self._fixed(manifest, keys), shares=prior.shares,
+        basis = "doe" if doe_keys else "prior" if s_keys else "rule"
+        shares = {k: max(float(p.shares.get(k.partition(".")[0], 0.0)) for p in prior.pkgs)
+                  for k in non_doe} if prior.pkgs else {}
+        adv = I.advise(comb.S, s_keys, budget=budget, rules=self._rules(manifest, keys, test_id), bootstrap=boot,
+                       others=others, fixed=self._fixed(manifest, keys), shares=shares,
                        allow_insensitive=allow, stage_id=stage_id, basis=basis, n_samples=n_samples,
                        features=features, flags=flags, notes=tuple(dict.fromkeys(notes)))
         order = {k: i for i, k in enumerate(keys)}
-        # 부트스트랩 δ 구간은 DOE 키만(사전 S는 표본을 다시 뽑아도 같아 구간이 의미 없다)
-        out = [dataclasses.replace(a, delta_ci=None) if a.key in prior.keys else a for a in adv.keys]
+        # 부트스트랩 δ 구간은 DOE 키만(사전·몫으로 채운 열은 실행에서 움직이지 않은 키)
+        out = [dataclasses.replace(a, delta_ci=None) if a.key in non_doe else a for a in adv.keys]
         return dataclasses.replace(adv, keys=tuple(sorted(out, key=lambda a: order.get(a.key, len(order)))))
 
 

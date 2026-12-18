@@ -39,15 +39,31 @@ _CONTINUABLE = ("succeeded", "completed_with_warnings", "gate_blocked")
 IDENT_TAIL = "바꾸려면 4. 최적화 계획"
 
 
+def _fallback_reason(adv: Any, n_keys: int) -> str:
+    """DOE 근거로 판정하지 못한 실제 이유: 표본이 모자라면 "표본 부족(필요 N)", 아니면 추천 서비스가 남긴 DOE 이유
+    (`FitAdvisor._doe`의 "DOE …" note — 예: 지표 값이 유한하지 않아 DOE 특징 없음)."""
+    need = min_samples(n_keys)
+    if adv.n_samples < need:
+        return f"표본 부족(필요 {need})"
+    return next((str(n) for n in adv.notes if str(n).startswith("DOE ")), "DOE 근거 없음")
+
+
+IDENT_PRIOR = "카탈로그·적층 기준"         # basis prior: 고정·묶음·방향은 PKG 굽힘 강성 몫에서(추정)
+IDENT_RULE = "카탈로그 규칙만(정해지는 방향 판정 안 함)"   # basis rule: 수치 근거 없음
+
+
 def ident_text(adv: Any) -> str:
-    """모니터 변수 판별 한 줄(단계 22 K3 §7.7). 모두 추정."""
+    """모니터 변수 판별 한 줄(단계 22 K3 §7.7). 모두 추정. 근거(basis)마다 문구: doe = 정해지는 방향 / 변수,
+    prior = DOE를 못 쓴 이유 → 카탈로그·적층 기준 정해지는 방향 / 변수, rule = 이유 → 카탈로그 규칙만."""
     n_keys = len(adv.keys)
     fixed = adv.keys_with("fix")
     head = f"변수 판별(추정, DOE n={adv.n_samples}): "
-    if adv.basis != "doe":
-        body = f"표본 부족(필요 {min_samples(n_keys)}) — 정해지는 방향 판정 안 함"
-    else:
+    if adv.basis == "doe":
         body = f"정해지는 방향 {adv.r_eff} / 변수 {n_keys}"
+    elif adv.basis == "prior":
+        body = f"{_fallback_reason(adv, n_keys)} → {IDENT_PRIOR} 정해지는 방향 {adv.r_eff} / 변수 {n_keys}"
+    else:
+        body = f"{_fallback_reason(adv, n_keys)} → {IDENT_RULE}"
     parts = [body, "고정 추천 " + (", ".join(fixed) if fixed else "없음")]
     if adv.groups:
         parts.append("함께 움직임 " + ", ".join("~".join(g.keys) for g in adv.groups))

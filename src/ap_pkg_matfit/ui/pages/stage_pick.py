@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout
 
 from ap_pkg_matfit.application.scatter_service import representative_tag
 from ap_pkg_matfit.domain.digest import sig4
-from ap_pkg_matfit.domain.knowledge.identify import ACTION_KO, FIXED_SOURCE_KO, FLAG_KO, REASON_KO
+from ap_pkg_matfit.domain.knowledge.identify import ACTION_KO, FIXED_SOURCE_KO, FLAG_KO, REASON_KO, budget_cap
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.fit_keys import identifiability_warning, suggest_keys, warnings_for
@@ -39,12 +39,15 @@ def _reason_short(code: str) -> str:
 
 
 def advice_summary(adv: Any) -> str:
-    """[변수 추천] 위 한 줄: 변수 수·정해지는 방향·예산 기준·고정 수·함께 움직임 + 근거(모두 추정)."""
+    """[변수 추천] 위 한 줄: 변수 수·정해지는 방향·예산 기준·고정 수·함께 움직임 + 근거(모두 추정). 예산 기준은
+    예산이 허락하는 변수 수 ⌊budget/10⌋(`budget_cap`) — cap = min(정해지는 방향, 예산 기준)이라 cap을 r_eff가 정했을
+    때 그 값을 "예산 기준"으로 붙이지 않는다."""
     fit, fix = adv.keys_with("fit"), adv.keys_with("fix")
+    by_budget = budget_cap(adv.budget)
     if adv.basis == "rule":
-        why = "수치 근거 없음" + (f", 예산 기준 {adv.cap}" if adv.budget is not None else "")
+        why = "수치 근거 없음" + (f", 예산 기준 {by_budget}" if by_budget is not None else "")
     else:
-        why = f"정해지는 방향 {adv.r_eff}, " + (f"예산 기준 {adv.cap}" if adv.budget is not None else "예산 자동")
+        why = f"정해지는 방향 {adv.r_eff}, " + (f"예산 기준 {by_budget}" if by_budget is not None else "예산 자동")
     parts = [f"추천: 변수 {len(fit)}개({why})", f"고정 {len(fix)}개"]
     if adv.groups:
         parts.append("함께 움직임 " + ", ".join("~".join(g.keys) for g in adv.groups))

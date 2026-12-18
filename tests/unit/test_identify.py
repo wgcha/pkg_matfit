@@ -78,6 +78,116 @@ def test_prior_sensitivity_matches_draft_rule():
     assert adv.key("a.static_e").action == "fit" and adv.r_eff == 1
 
 
+DIE, EMC = "die.static_e", "emc.static_e"
+SH = {"die": 0.33, "emc": 0.67}                             # 2층 PKG 굽힘 강성 몫(합성)
+
+
+def test_stacked_prior_row_is_one_direction_block_diagonal_invents_one():
+    """검증 지적 M1: 사전 행(PKG 굽힘 강성 ln D)은 die·emc 둘 다에 의존한다. 블록 대각(DOE die | 사전 emc)은 교차 칸을
+    0으로 두어 없는 방향을 만든다(둘 다 fit, r_eff 2). 전 미분 행 하나는 한 방향(r_eff 1, γ = ∞) → emc만 fit."""
+    block = I.advise(np.array([[3.1015, 0.0], [0.0, 9.2946]]), [DIE, EMC], budget=40)
+    assert block.r_eff == 2 and block.keys_with("fit") == (DIE, EMC)           # 예전(틀린) 결합
+    row = I.advise(np.array([[4.5684, 9.2946]]), [DIE, EMC], budget=40, basis="prior")
+    assert row.r_eff == 1 and row.keys_with("fit") == (EMC,)
+    assert row.key(DIE).action == "either" and row.key(DIE).reasons == ("COLLINEAR",)
+    assert [g.keys for g in row.groups] == [(DIE, EMC)] and math.isinf(row.groups[0].gamma)
+
+
+def test_combine_doe_measured_pkg_extends_rows_and_adds_no_prior_row():
+    """DOE가 die만 움직여 PKG 강성을 쟀다: 사전 행은 더하지 않고(이중 계산 금지) DOE 행의 emc 열을 몫으로 채운다
+    h = S_die/(s_die·w_die^DOE), S_emc = h·s_emc·w_emc → 행마다 같은 비 → 한 방향, emc만 fit, γ = ∞."""
+    pkg = I.PkgPrior("pkg_a:bending_stiffness", SH, 0.05, ("c1", "c2"))
+    doe_S = np.array([[3.1015 / 2], [-1.2], [0.9]])
+    feats = ("c1:stiffness", "c1:failure_displacement", "c2:max_load")
+    w_doe = {DIE: 0.5 * math.log(1.6)}
+    comb = I.combine_sensitivity([DIE, EMC], [pkg], {EMC: LN2}, doe_S=doe_S, doe_keys=(DIE,), doe_features=feats,
+                                 doe_widths=w_doe)
+    assert comb.keys == (DIE, EMC) and comb.prior_features == () and comb.extended == (EMC,)
+    assert comb.S.shape == (3, 2)
+    ratio = SH["emc"] * LN2 / (SH["die"] * w_doe[DIE])
+    assert np.allclose(comb.S[:, 0], doe_S[:, 0]) and np.allclose(comb.S[:, 1], doe_S[:, 0] * ratio)
+    adv = I.advise(comb.S, comb.keys, budget=40)
+    assert adv.r_eff == 1 and adv.keys_with("fit") == (EMC,) and adv.key(DIE).reasons == ("COLLINEAR",)
+    assert [g.keys for g in adv.groups] == [(DIE, EMC)] and math.isinf(adv.groups[0].gamma)
+    # 두 키 모두 DOE면 몫을 쓰지 않는다(DOE 그대로)
+    both = I.combine_sensitivity([DIE, EMC], [pkg], {}, doe_S=np.array([[1.0, 2.0]]), doe_keys=(DIE, EMC),
+                                 doe_features=("c1:stiffness",), doe_widths={DIE: 0.2, EMC: 0.3})
+    assert both.extended == () and both.prior_features == () and np.array_equal(both.S, [[1.0, 2.0]])
+
+
+def test_combine_unobserved_pkg_adds_full_derivative_prior_row():
+    """DOE가 관측하지 않은 PKG(b)는 사전 행을 쌓는다 — DOE 키(die) 열까지 전 미분(열 단위 = DOE 반폭). DOE가 강성을
+    쟀어도 그 적층의 static_e 키를 움직이지 않았으면(다른 키만) 같은 양을 잰 것이 아니므로 사전 행을 더한다."""
+    a = I.PkgPrior("pkg_a:bending_stiffness", SH, 0.05, ("c1",))
+    b = I.PkgPrior("pkg_b:bending_stiffness", {"die": 0.2, "emc": 0.8}, 0.04, ("c2",))
+    comb = I.combine_sensitivity([DIE, EMC], [a, b], {EMC: LN2}, doe_S=np.array([[2.0]]), doe_keys=(DIE,),
+                                 doe_features=("c1:stiffness",), doe_widths={DIE: 0.25})
+    assert comb.prior_features == ("pkg_b:bending_stiffness",) and comb.prior_pkgs == (b,)
+    assert comb.S.shape == (2, 2)
+    assert comb.S[1, 0] == pytest.approx(0.2 * 0.25 / 0.04) and comb.S[1, 1] == pytest.approx(0.8 * LN2 / 0.04)
+    # 사전만(DOE 없음): PKG 행 = prior_sensitivity와 같다
+    only = I.combine_sensitivity([DIE, EMC, "emc.sigma_y"], [a], {DIE: LN2, EMC: LN2})
+    assert only.keys == (DIE, EMC)
+    assert np.allclose(only.S, I.prior_sensitivity([SH], [DIE, EMC], {DIE: LN2, EMC: LN2}, [0.05]))
+    # DOE가 강성은 쟀지만 static_e가 아닌 키만 움직임 → 사전 행 추가, DOE 행의 static_e 칸은 0
+    other = I.combine_sensitivity([DIE, EMC, "emc.sigma_y"], [a], {DIE: LN2, EMC: LN2}, doe_S=np.array([[0.1]]),
+                                  doe_keys=("emc.sigma_y",), doe_features=("c1:stiffness",),
+                                  doe_widths={"emc.sigma_y": 0.3})
+    assert other.keys == (DIE, EMC, "emc.sigma_y") and other.prior_features == ("pkg_a:bending_stiffness",)
+    assert np.allclose(other.S, [[0.0, 0.0, 0.1], [SH["die"] * LN2 / 0.05, SH["emc"] * LN2 / 0.05, 0.0]])
+
+
+def test_mixed_doe_rows_and_stacked_prior_row_keep_collinearity():
+    """검증 지적 M1 공선 예제: DOE가 die.static_e·emc.sigma_y를 움직였지만 c1의 강성은 재지 않았다(특징 = 최대 하중뿐)
+    → PKG 사전 행을 DOE 행 아래에 쌓는다(die·emc 전 미분). DOE 행의 emc 칸은 몫으로 채워져 die와 같은 비, 사전 행도
+    같은 비 → 섞인 S에서 die~emc γ > 10(정확히 비례 → ∞), 한 키만 fit, sigma_y는 따로 정해짐. 블록 대각이면 γ 유한·셋 다 fit."""
+    pkg = I.PkgPrior("pkg_a:bending_stiffness", SH, 0.05, ("c1",))
+    keys = [DIE, EMC, "emc.sigma_y"]
+    doe_keys = (DIE, "emc.sigma_y")
+    doe_S = np.array([[2.4, 1.5], [1.1, -3.0], [0.0, 0.8]])     # c1:max_load, c1:failure_displacement, c2:max_load
+    feats = ("c1:max_load", "c1:failure_displacement", "c2:max_load")
+    w_doe = {DIE: 0.5 * math.log(1.6), "emc.sigma_y": 0.25}
+    comb = I.combine_sensitivity(keys, [pkg], {EMC: LN2}, doe_S=doe_S, doe_keys=doe_keys, doe_features=feats,
+                                 doe_widths=w_doe)
+    assert comb.keys == tuple(keys) and comb.prior_features == ("pkg_a:bending_stiffness",)
+    assert comb.S.shape == (4, 3) and np.allclose(comb.S[:3, [0, 2]], doe_S)   # DOE 행이 위, 사전 행이 아래
+    prior_row = comb.S[3]
+    assert prior_row[0] == pytest.approx(SH["die"] * w_doe[DIE] / 0.05) and prior_row[2] == 0.0
+    assert prior_row[1] == pytest.approx(SH["emc"] * LN2 / 0.05)                # 0으로 채운 블록 아님(전 미분)
+    gamma = I.collinearity_index(comb.S, [0, 1])
+    assert gamma > I.GAMMA_MAX
+    adv = I.advise(comb.S, comb.keys, budget=100)
+    assert [g.keys for g in adv.groups] == [(DIE, EMC)] and adv.groups[0].gamma > I.GAMMA_MAX
+    assert adv.r_eff == 2 and set(adv.keys_with("fit")) == {EMC, "emc.sigma_y"}
+    assert adv.key(DIE).action == "either" and "COLLINEAR" in adv.key(DIE).reasons
+    # 예전 블록 대각(DOE 행 × DOE 키 | 사전 행 × emc만): die~emc 공선을 놓치고 셋 다 fit
+    block = np.zeros((4, 3))
+    block[:3, [0, 2]] = doe_S
+    block[3, 1] = prior_row[1]
+    old = I.advise(block, keys, budget=100)
+    assert old.groups == () and len(old.keys_with("fit")) == 3
+
+
+def test_doe_half_widths_log_and_linear():
+    pts = [{"m.a": 1.0, "m.b": 10.0}, {"m.a": 4.0, "m.b": 30.0}]
+    w = I.doe_half_widths(pts, ["m.a", "m.b"], {"m.a": (1.0, 4.0), "m.b": (10.0, 30.0)}, {"m.a"})
+    assert w["m.a"] == pytest.approx(0.5 * math.log(4.0)) and w["m.b"] == pytest.approx(10.0 / 20.0)
+    assert I.doe_half_widths(pts, ["m.a"], {}, {"m.a"})["m.a"] == pytest.approx(0.5 * math.log(4.0))  # 표본 범위
+
+
+def test_over_cap_reason_is_rank_when_r_eff_binds():
+    """검증 지적 L1: 잔차 ≥ 1인데 cap을 넘은 키 — cap을 정한 것이 r_eff(예산 자동, 또는 ⌊budget/10⌋ ≥ r_eff)면
+    `RANK`(데이터가 구별하는 방향 수 초과), 예산이 더 작아 cap을 정했으면 `BUDGET`."""
+    S = np.array([[10.0, 10.0], [0.0, 1.2]])                # σ = (14.2, 0.84) → r_eff 1, p의 잔차 1.19 ≥ 1
+    for budget in (None, 100):
+        adv = I.advise(S, ["m.p", "m.q"], budget=budget)
+        assert adv.r_eff == adv.cap == 1 and adv.keys_with("fit") == ("m.q",)
+        assert adv.key("m.p").action == "either" and adv.key("m.p").reasons[0] == "RANK"
+        assert "방향 수" in I.REASON_KO["RANK"]
+    adv = I.advise(np.diag([5.0, 4.0, 3.0]), ["a.x", "b.x", "c.x"], budget=20)     # cap 2 < r_eff 3
+    assert adv.key("c.x").reasons == ("BUDGET",)
+
+
 # ---------------------------------------------------------------- DOE 회귀·판정
 
 def test_product_of_two_keys_is_collinear_and_only_one_selected():
