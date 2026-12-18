@@ -1044,10 +1044,12 @@ class KnowledgeService:
             return self._hist_stats
         lines: list[object] = []
         for text in self._source.history_lines():  # type: ignore[attr-defined]
+            if len(text) > MAX_LINE_BYTES or len(text.encode("utf-8")) > MAX_LINE_BYTES:
+                continue                         # 쓰기 상한(§8.1 4 KiB)보다 긴 줄은 이 프로그램이 쓴 줄이 아니다
             try:
                 lines.append(json.loads(text))
-            except ValueError:
-                continue                         # 깨진 줄은 건너뛴다(고쳐 쓰지 않음)
+            except (ValueError, RecursionError):
+                continue                         # 깨진 줄(깊게 중첩된 줄 포함)은 그 줄만 건너뛴다(고쳐 쓰지 않음)
         specs = self.specs()
         limits: dict[tuple[str, str], tuple[float, float]] = {}
         for fam in cat.families:

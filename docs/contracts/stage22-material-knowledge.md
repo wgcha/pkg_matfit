@@ -469,6 +469,8 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - 경고: 결정은 이미 기록됐으므로 `record_decision`은 예외를 내지 않고 경고를 반환값·`KnowledgeService.last_history_warnings`·로그(`logging`)로 남긴다("피팅 이력을 쓰지 못했습니다(…) — 결정은 그대로 기록됐습니다"). 화면·CLI 표시는 더하지 않았다(§8.4 범위 밖). 이력 읽기 실패 → `history_stats` 빈 튜플 + 경고(제안은 카탈로그만).
 - 시험 격리: 루트 `tests/conftest.py`가 `APPDATA`와 함께 `AP_PKG_MATFIT_SETTINGS`도 시험 임시 폴더로 둔다(개발 환경 변수가 있어도 실제 설정 폴더에 이력을 쓰지 않음, 값은 APPDATA 기본 위치와 같음). `test_history_record.py`는 설정 폴더가 임시 폴더 안인지 매 시험 확인한다.
 - K4가 고친 §2 밖 파일: `application/ports.py`(§3.7대로 포트 메서드), `application/approval_service.py`(`attach_history`·호출 몇 줄), `bootstrap.py`(연결 한 줄), `tests/conftest.py`(설정 폴더 격리 한 줄).
+- (검증 뒤 수정 D1) 이력 읽기: 쓰기 상한(§8.1 4 KiB, `MAX_LINE_BYTES`)보다 긴 줄은 해석하지 않고 건너뛰고, `json.loads`의 RecursionError(깊게 중첩된 깨진 줄)도 깨진 줄로 그 줄만 건너뛴다 — 그런 줄 하나가 `history_stats` 전체를 빈 튜플(+ 읽기 실패 경고)로 만들던 것.
+- (후속 과제, 검증 D2) 이력 쓰기 실패 경고(`record_decision` 반환값·`last_history_warnings`)는 아직 화면(Lock 확정·승인)에 보이지 않고 로그에만 남는다 — GUI 표시는 후속 단계에서.
 
 ## 9. 에이전트 도구 (K5, A2 main 병합 뒤)
 

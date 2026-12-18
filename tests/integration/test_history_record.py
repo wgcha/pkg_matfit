@@ -254,6 +254,37 @@ def test_decisions_feed_history_stats(tmp_path):
     assert b'{"v":1,"kind":"lock",\n' in _history_file().read_bytes()
 
 
+def test_overlong_or_deeply_nested_line_is_skipped_alone(tmp_path, monkeypatch):
+    """깨진 줄 하나(깊게 중첩된 JSON — `json.loads`가 RecursionError, 또는 쓰기 상한보다 긴 줄)가 사전값 전체를
+    없애지 않고 그 줄만 건너뛴다(§8.2·§8.7, 단계 22 K4 검증 D1)."""
+    import ap_pkg_matfit.application.knowledge_service as ks
+
+    fam = "polymer.local_syn_emc"
+    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS)
+    _user_catalog(FAMILIES)
+    app = fx.app()
+    for i, x in enumerate((1.7e4, 1.8e4, 1.9e4)):
+        _synthetic_line(app, "emc", fam, {"static_e": x}, f"pk{i}")
+    assert app.knowledge.history_stats(fam)[0].n == 3
+    with open(_history_file(), "a", encoding="utf-8") as f:
+        f.write("[" * 20000 + "\n")                            # 쓰기 상한(4 KiB)보다 긴 줄 — 읽으면 RecursionError
+    (s,) = app.knowledge.history_stats(fam)
+    assert (s.n, round(s.median)) == (3, 18000) and app.knowledge.last_history_warnings == ()
+    with open(_history_file(), "a", encoding="utf-8") as f:
+        f.write("[" * 3000 + "\n")                             # 상한 안이지만 깊게 중첩
+    real = json.loads
+
+    def shallow(text, *a, **k):                                # 파이썬·스택에 따라 상한 안 줄도 RecursionError
+        if text.startswith("[["):
+            raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+        return real(text, *a, **k)
+
+    monkeypatch.setattr(ks.json, "loads", shallow)
+    (s,) = app.knowledge.history_stats(fam)
+    assert (s.n, round(s.median)) == (3, 18000) and app.knowledge.last_history_warnings == ()
+    assert ("[" * 20000).encode() in _history_file().read_bytes()     # 고쳐 쓰지 않음
+
+
 def _team_override(tmp_path: Path, typical: float) -> Path:
     team = tmp_path / "team_knowledge"
     team.mkdir(exist_ok=True)
