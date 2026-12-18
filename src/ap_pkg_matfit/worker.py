@@ -126,10 +126,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     from pathlib import Path
 
-    from ap_pkg_matfit.bootstrap import build_app  # 진입점만 bootstrap을 import한다
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app  # 진입점만 bootstrap을 import한다
 
     try:
-        app = build_app(Path(args.project), args.profile)
+        app = build_app(Path(args.project), args.profile, AppOverrides(lock_label="worker"))
     except MatfitError as e:
         if e.code is not ErrorCode.MIGRATION_REQUIRED:
             raise

@@ -430,6 +430,12 @@ def stage_flags(*, conv: Convergence | None = None, completed: bool = False, bud
     return tuple(sorted(out))
 
 
+def merge_flags(*groups: Iterable[str]) -> tuple[str, ...]:
+    """플래그 묶음 합치기(정렬·중복 제거, 문자열만). 요약 플래그에 제출 때 동결한 `NONDEFAULT_*`(단계 20 A2 §9.7.2
+    `snapshot/nondefault.json`)를 더할 때 쓴다 — 값 추가라 기존 어휘의 뜻은 그대로다."""
+    return tuple(sorted({f for g in groups for f in g if isinstance(f, str) and f}))
+
+
 def flag_name(flag: str) -> str:
     """플래그 문자열의 이름 부분(`AT_BOUND:emc.e` → `AT_BOUND`, `RANK_INVERSIONS=2` → `RANK_INVERSIONS`)."""
     return flag.split(":", 1)[0].split("=", 1)[0]

@@ -9,6 +9,7 @@
     "schema_version": {"const": 1},
     "id": {"$ref": "#/$defs/user_id"},
     "revision": {"type": "integer", "minimum": 1},
+    "created_by": {"type": "string", "maxLength": 80},
     "seed": {"type": "integer", "minimum": 0},
     "execution_profile": {"$ref": "#/$defs/user_id"},
     "project_inputs": {

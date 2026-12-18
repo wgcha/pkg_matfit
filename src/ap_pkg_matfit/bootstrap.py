@@ -5,18 +5,21 @@ import contextlib
 import json
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, Iterable, Mapping
 
 from ap_pkg_matfit.agent.workspace import ProjectPeek
 from ap_pkg_matfit.application.agent_journal import AgentJournal
 from ap_pkg_matfit.application.approval_service import ApprovalService
 from ap_pkg_matfit.application.package_import import PackageImportService, package_mesh_loader
 from ap_pkg_matfit.application.pipeline import RunExecutor
+from ap_pkg_matfit.application import project_templates
+from ap_pkg_matfit.application.agent_policy import BUDGET_LOCK_REL
 from ap_pkg_matfit.application.ports import (
-    Clock, ExecutionProfile, LineAppender, ProfileCatalog, UserSettings, WorkerLauncher, WorkerPresence,
+    Clock, ExecutionProfile, LineAppender, ProfileCatalog, ProjectFiles, ProjectLock, UserSettings, WorkerLauncher,
+    WorkerPresence,
 )
 from ap_pkg_matfit.application.migrate_v1 import (DestCheck, MigrationPlan, MigrationProgress, MigrationResult, V2Check,
                                                   check_dest, convert_v1, plan_v1, read_schema)
@@ -36,12 +39,16 @@ from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
+from ap_pkg_matfit.infrastructure.files.agent_settings import (
+    FileAgentPolicySource, FileApprovalKeyStore, read_run_statuses,
+)
 from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
 from ap_pkg_matfit.infrastructure.files.line_append import LocalLineAppender
 from ap_pkg_matfit.infrastructure.files.profiles import (
     FileProfileCatalog, batch_command, default_mpp_batch, machine_profile_explicit, machine_profile_path,
 )
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
+from ap_pkg_matfit.infrastructure.files.project_lock import OsProjectLock
 from ap_pkg_matfit.infrastructure.files.tree_copier import LocalTreeCopier, _ReadOnlyFiles
 from ap_pkg_matfit.infrastructure.files.recipe_io import (YamlJsonRecipeReader, join_case_refs, prune_case_refs,
                                                          retarget_profile_refs)
@@ -72,6 +79,7 @@ from ap_pkg_matfit.worker import WorkerRuntime
 
 
 STANDIN_RIG_ID = "chit_standin"
+AGENT_CREATED_REL = "agent/created.json"  # 에이전트가 만든 프로젝트 출처(§9.11)
 STANDIN_RIG = Path(__file__).resolve().parent / "resources" / "rigs" / "chit_standin" / "rig.k"
 
 
@@ -91,6 +99,8 @@ class AppOverrides:
     launch_worker: bool = True
     # 시험기·지그·재료카드 전역 라이브러리 루트. None이면 AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더/library.
     library_root: Path | None = None
+    # 프로젝트 잠금 holder 라벨(단계 20 A2 §9.6.1): "gui"·"mcp"·"cli"·"worker". 잠금 대기 초과 메시지에 보인다.
+    lock_label: str = "cli"
 
 
 @dataclass(frozen=True)
@@ -121,6 +131,8 @@ class App:
     line_appender: LineAppender | None = None   # 단계 20: 추가 전용 한 줄 기록(에이전트 감사 로그)
     clock: Clock | None = None                  # 조립에 쓴 시계(감사 로그 시각, 시험은 FakeClock)
     agent_journal: AgentJournal | None = None   # 단계 20 A3: 에이전트 작업 일지(agent/journal.jsonl·state.json)
+    project_lock: ProjectLock | None = None     # 단계 20 A2: 프로젝트 잠금(.runtime/project.lock, ProjectService와 같은 것)
+    project_files: ProjectFiles | None = None   # 단계 20 A2: 프로젝트 파일 접근(에이전트 실행 출처 runs/<id>/agent.json 등)
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -201,7 +213,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     registry = build_registry(files, ov.mock_options, clock)
     store = SqliteRunStore(root / ".runtime" / "runs.sqlite3", clock,
                            lease_s=_default_profile(root, catalog, profile).lease_s)
-    projects = ProjectService(files, CsvCurveImporter(files), catalog, registry)
+    lock = OsProjectLock(root, ov.lock_label)          # project.json 저장 공통 잠금(GUI·CLI·MCP, 단계 20 A2)
+    projects = ProjectService(files, CsvCurveImporter(files), catalog, registry, lock=lock)
     rig_io = LsDynaRigIO()
     # 시험기·지그 전역 라이브러리(프로그램 단위). 프로젝트는 참조만 한다(application/rig_library.py).
     library_files = LocalProjectFiles(ov.library_root or default_library_root(default_settings_path()))
@@ -269,7 +282,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                material_cards=material_cards,
                verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile),
                run_reader=RunReader(files, store), line_appender=lines, clock=clock,
-               agent_journal=AgentJournal(files, lines, clock))
+               agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files)
 
 
 def build_user_settings() -> UserSettings:
@@ -294,7 +307,12 @@ class AgentProgram:
     """에이전트 작업 공간의 프로그램 단위 기능(단계 20 §10.4, `agent.workspace.ProgramHost` 구현): 프로젝트 열기,
     GUI 최근 프로젝트 목록(사용자 설정, 읽기 전용 — 깨진 파일도 이름을 바꾸지 않음), project.json 요약, 프로젝트 없이
     부른 도구의 감사 기록기(사용자 설정 폴더 기준 `agent/audit.jsonl`)·시계, 프로그램 레지스트리(registry_list). 만들
-    때 파일을 쓰지 않는다."""
+    때 파일을 쓰지 않는다.
+
+    단계 20 A2(§9.3.7·§9.8·§9.9): 정책 파일 `agent_policy`·승인 키 `approval_keys`(읽기만)·사용자 설정 폴더 기준 파일
+    `agent_files`(`agent/` 아래만 씀: 장부·승인 요청·사람 요청)·예산 잠금 `budget_lock`(`agent/budget.lock`)·다른 프로젝트
+    실행 상태 `run_states`(읽기 전용), 새 프로젝트 `create_project`·`profile_exists`·`default_profile`·
+    `remember_project`."""
 
     def __init__(self, profile: str | None = None, overrides: AppOverrides | None = None,
                  settings_path: Path | None = None) -> None:
@@ -307,6 +325,17 @@ class AgentProgram:
                              else _SystemClock())
         self.line_appender: LineAppender = LocalLineAppender(self.settings_dir)
         self._registry: Registry | None = None
+        self._settings_path = path
+        label = overrides.lock_label if overrides is not None else AppOverrides().lock_label
+        self.agent_policy = FileAgentPolicySource(self.settings_dir)
+        self.approval_keys = FileApprovalKeyStore(self.settings_dir)
+        self.agent_files: ProjectFiles = LocalProjectFiles(self.settings_dir)
+        self.budget_lock: ProjectLock = OsProjectLock(self.settings_dir, label, BUDGET_LOCK_REL)
+
+    @property
+    def default_profile(self) -> str | None:
+        """프로그램 기본 실행 프로필(`matfit mcp --profile`), 없으면 None."""
+        return self._profile
 
     @property
     def registry(self) -> Registry:
@@ -354,6 +383,58 @@ class AgentProgram:
             app = build_app(root, self._profile, self._overrides)
             app.project_service.load()
         return app
+
+    # -------------------------------------------------------------- 단계 20 A2
+
+    def run_states(self, refs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str | None]:
+        """(project_root, run_id) → 실행 상태. 각 프로젝트 실행 색인을 읽기 전용으로(못 읽으면 None, §9.8.4)."""
+        by_root: dict[str, list[str]] = {}
+        for root, run_id in refs:
+            by_root.setdefault(str(root), []).append(str(run_id))
+        out: dict[tuple[str, str], str | None] = {}
+        for root, ids in by_root.items():
+            states = read_run_statuses(root, ids)
+            for run_id in ids:
+                out[(root, run_id)] = states.get(run_id)
+        return out
+
+    def profile_exists(self, profile_id: str, root: Path | None = None) -> bool:
+        """실행 프로필이 있는가(내장·머신 프로필, `root`를 주면 그 폴더 `config/profiles`도). 파일을 쓰지 않는다."""
+        mpp_bat = default_mpp_batch()
+        base = Path(root) if root is not None else self.settings_dir / ".no_project"
+        catalog = FileProfileCatalog(base, machine_file=machine_profile_path(),
+                                     machine_optional=not machine_profile_explicit(),
+                                     default_mpp_command=batch_command(mpp_bat) if mpp_bat else ())
+        try:
+            catalog.execution(profile_id)
+        except MatfitError:
+            return False
+        return True
+
+    def create_project(self, root: Path, template_id: str, project_id: str, name: str, profile_id: str,
+                       provenance: Mapping[str, Any]) -> None:
+        """템플릿 새 프로젝트(GUI `create_from_template`와 같은 서비스): 폴더 만들기(없을 때, 부모는 있어야 함) → 조립
+        (worker 없이) → `project_templates.create_project` → `agent/created.json` = `provenance`(§9.11). 빈 폴더·허용
+        폴더 검사는 도구가 먼저 한다. 실패해도 반쯤 만든 폴더를 지우지 않는다(§9.3.7)."""
+        root = Path(root)
+        root.mkdir(exist_ok=True)
+        ov = replace(self._overrides or AppOverrides(), launch_worker=False)
+        with contextlib.redirect_stdout(sys.stderr):
+            app = build_app(root, self._profile, ov)
+            project_templates.create_project(app.project_service, template_id, project_id, name, profile_id,
+                                             links=app.recipe_links)
+        LocalProjectFiles(root.resolve()).write_json_atomic(AGENT_CREATED_REL, dict(provenance),
+                                                            kind="agent_created")
+
+    def remember_project(self, path: str | Path) -> bool:
+        """GUI 최근 프로젝트 맨 앞에 더한다. 사용자 설정을 못 읽으면(`settings_problem`) 쓰지 않고 False."""
+        if ReadOnlyUserSettings(self._settings_path).problem() is not None:
+            return False
+        try:
+            JsonUserSettings(self._settings_path).add_recent_project(str(path))
+        except (OSError, ValueError, MatfitError):
+            return False
+        return True
 
 
 def build_agent_host(profile: str | None = None, overrides: AppOverrides | None = None) -> AgentProgram:

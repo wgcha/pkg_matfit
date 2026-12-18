@@ -258,10 +258,15 @@ def test_tools_list_schema_and_call(project, capsys, tmp_path):
     capsys.readouterr()
     assert run(project.root, "--json", "tools", "list") == 0
     rows = json.loads(capsys.readouterr().out.strip())
-    assert [r["name"] for r in rows] == names and len(rows) == 17
-    assert set(rows[0]) == {"name", "tier", "since", "title"} and {r["tier"] for r in rows} == {"R0", "R1"}
+    assert [r["name"] for r in rows] == names and len(rows) == 42                  # A2 §9: toolset 0.5.0
+    assert set(rows[0]) == {"name", "tier", "since", "title"} and {r["tier"] for r in rows} == {"R0", "R1", "R2"}
+    assert {r["since"] for r in rows if r["tier"] == "R2"} == {"0.5.0"}
     assert run(project.root, "tools", "list") == 0
     assert len(capsys.readouterr().out.strip().splitlines()) == len(names)
+    assert run(project.root, "--json", "tools", "list", "--toolset", "core") == 0
+    core = json.loads(capsys.readouterr().out.strip())
+    assert [r["name"] for r in core] == [s.name for s in build_toolset("core").specs()] and len(core) == 22
+    assert {"run_submit", "plan_draft", "request_human_action"} <= {r["name"] for r in core}
     assert run(project.root, "tools", "schema", "run_status") == 0
     schema = json.loads(capsys.readouterr().out.strip())
     assert schema["required"] == ["run_id"] and schema["additionalProperties"] is False
@@ -288,3 +293,22 @@ def test_tools_list_schema_and_call(project, capsys, tmp_path):
     recs = [json.loads(x) for x in (project.root / AUDIT_REL).read_text(encoding="utf-8").splitlines()]
     assert len(recs) == 7 and {r["client"] for r in recs} == {"cli"}
     assert [r["mode"] for r in recs][-2:] == ["operate", "read_only"]
+
+
+def test_tools_call_write_in_epoch_zero(project, capsys):
+    """`tools call`은 호출마다 새 세션이고 시작할 때 연 프로젝트(epoch 0)라, 앞 호출에서 읽은 manifest_hash를 기대 해시로
+    그대로 쓴다(§9.6.5). 그사이 바뀌었으면 CONFLICT hash_mismatch(종료 코드 5), R1 쓰기는 read_only에서 POLICY_DENIED."""
+    code, ov = _tool_out(capsys, project.root, "call", "project_overview")
+    assert code == 0
+    h0 = ov["data"]["manifest_hash"]
+    args = {"bounds": [{"key": "die.static_e", "lower": 1.1e5, "upper": 1.5e5}], "expected_manifest_hash": h0}
+    code, env = _tool_out(capsys, project.root, "call", "bounds_set", "--args", json.dumps(args))
+    assert code == 5 and env["error"]["code"] == "POLICY_DENIED" and env["error"]["detail"]["reason"] == "MODE_TIER"
+    code, env = _tool_out(capsys, project.root, "call", "bounds_set", "--args", json.dumps(args), "--mode", "assist")
+    assert code == 0 and env["ok"] and env["data"]["changed"] == ["die.static_e"]
+    h1 = env["data"]["manifest_hash"]
+    assert h1 != h0 and "NONDEFAULT_BOUNDS:die.static_e" in env["data"]["flags"]
+    code, env = _tool_out(capsys, project.root, "call", "bounds_set", "--args", json.dumps(args), "--mode", "assist")
+    assert code == 5 and env["error"]["code"] == "CONFLICT" and env["error"]["detail"]["reason"] == "hash_mismatch"
+    code, ov = _tool_out(capsys, project.root, "call", "project_overview")
+    assert ov["data"]["manifest_hash"] == h1
