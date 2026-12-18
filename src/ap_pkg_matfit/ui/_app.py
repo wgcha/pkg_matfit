@@ -14,9 +14,10 @@ class AppLike(Protocol):
     publish_service: Any
     library: Any
     virtual_test_service: Any
-    profile_catalog: Any        # ExecutionProfile 조회(설계안 비교)
+    profile_catalog: Any        # ExecutionProfile 조회(실행 프로필·가상검증)
     rigs: Any                   # 단계 8: RigService(시험기 가져오기·역할·인터페이스), 없을 수 있음(None)
     rig_recipes: Any            # 단계 8: RigRecipeService(CHIT 시험 레시피 초안·생성·확정)
     standin_rig: Path           # 단계 8: 내장 대역 시험기 rig.k
     scatter: Any                # 단계 10: ScatterService(반복 시험 산포 분석), 없을 수 있음(None)
+    verify: Any                 # 단계 19: VerifyService(가상검증 설정·미리보기·제출·격자·결과), 없을 수 있음(None)
     recipe_links: Any           # RecipeLinkService(시험 레시피 연결 공통: 재확정 상태·새 케이스 연결), 없을 수 있음(None)

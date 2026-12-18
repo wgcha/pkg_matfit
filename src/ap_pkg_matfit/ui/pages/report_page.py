@@ -1,5 +1,10 @@
-"""리포트 페이지: 실행 선택(탭을 열면 자동 갱신), 오버레이 HTML 열기, 승인(승인/보류/반려), 물성 카드 내보내기(발행),
-설계안 비교 카드(프로젝트 라이브러리)·설계안 비교."""
+"""6. 결과·리포트 탭: 하위 탭 [최적화 | 가상검증](4·5·6번 연동, `ui/modes.py`).
+
+- 최적화: 실행 선택(탭을 열면 자동 갱신, 가상검증 실행 제외), 오버레이 HTML 열기, 승인(승인/보류/반려), 물성 카드
+  내보내기(발행).
+- 가상검증: 케이스 × 설계안 지표 표 + 겹친 곡선(`VerifyResultPanel`). 예전 '설계안 비교'는 4. 해석 계획 › 가상검증이
+  대신한다(재료카드 관리는 1. 환경 › 재료카드 라이브러리).
+"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -7,13 +12,14 @@ from datetime import datetime, timezone
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-                               QPushButton, QSizePolicy, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
-from ap_pkg_matfit.ui.pages.library_page import LibraryPanel, StudyPanel
+from ap_pkg_matfit.ui.modes import ModeTabs
+from ap_pkg_matfit.ui.pages.verify_result import VerifyResultPanel
 from ap_pkg_matfit.ui.view_models import (APPROVAL_LABELS, best_candidate_errors, describe_error, parse_csv,
                                           status_label)
 from ap_pkg_matfit.ui.widgets import KpiCard, OverlayChart, Stepper, demo_banner, empty_axes, make_canvas
@@ -80,8 +86,6 @@ class ReportPage(QWidget):
         self.rank_label.setWordWrap(True)
         self.rank_badge = QLabel("-")
         theme.set_badge(self.rank_badge, "neutral")
-        self.library = LibraryPanel(app)
-        self.study = StudyPanel(app)
 
         # 오른쪽: 실행·상태, 검토·승인, 순위 검증
         st_card, sl = theme.card("검토 대상 실행", spacing=8)
@@ -163,13 +167,11 @@ class ReportPage(QWidget):
         rvl.setSpacing(12)
         rvl.addWidget(left, 1)
         rvl.addWidget(right)
-        self.tabs = QTabWidget()
-        self.tabs.addTab(review, "승인·발행")
-        self.tabs.addTab(self.library, "설계안 비교 카드")      # 전역 재료카드 라이브러리(1번 탭)와 구분(단계 18 §9.4)
-        self.tabs.addTab(self.study, "설계안 비교")
+        self.verify = VerifyResultPanel(app)
+        self.mode_tabs = ModeTabs(review, self.verify)
         lay = theme.page_layout(self)
         lay.setContentsMargins(16, 8, 16, 16)
-        lay.addWidget(self.tabs)
+        lay.addWidget(self.mode_tabs)
 
         self.run_combo.activated.connect(self._combo_changed)
         self.open_btn.clicked.connect(self.open_report)
@@ -193,6 +195,8 @@ class ReportPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
             return
+        root = self._app.project_root
+        runs = [s for s in runs if rd.run_brief(root, s.run_id).mode != "verify"]   # 가상검증 실행은 [가상검증] 탭
         self.run_combo.blockSignals(True)
         self.run_combo.clear()
         for s in runs:
@@ -210,7 +214,6 @@ class ReportPage(QWidget):
 
     def set_run(self, run_id: str | None) -> None:
         self.run_id = run_id
-        self.library.set_run(run_id)
         if run_id is not None and self.run_combo.findData(run_id) < 0:
             self.run_combo.addItem(run_id, run_id)
         if run_id is not None:

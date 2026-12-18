@@ -1,0 +1,285 @@
+"""6. 결과·리포트 › 가상검증(단계 19 B §5.2, 목업 45h): 끝난 가상검증 실행의 케이스 × 설계안 지표 표 + 고른 케이스의
+겹친 곡선(설계안 실선, 시험 데이터 회색 점선).
+
+결과는 실행에 고정된 `verify/result.json`(`VerifyService.result`)과 칸 곡선(`cell_curves`)만 읽는다. 라이브러리·PKG를
+나중에 바꿔도 이 결과는 그대로다. [리포트 열기]는 V2b에서 실행 줄 오른쪽에 더한다.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QSplitter, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
+
+from ap_pkg_matfit.domain.curves import AxisKind
+from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui import verify_model as vm
+from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui.view_models import describe_error, is_terminal, run_time_text, status_label
+from ap_pkg_matfit.ui.widgets import demo_banner, empty_axes, make_canvas
+
+COLUMNS = ("케이스", "설계안", "최대 하중", "시험 최대", "차이", "초기 강성 [N/mm]", "상태")
+T_CASE, T_VARIANT, T_MAX, T_OBS, T_DIFF, T_STIFF, T_STATUS = range(7)
+TEST_COLOR = "#9CA3AF"
+WAITING = "실행이 끝나면 표·곡선이 나옵니다(진행은 5번 › 가상검증)."
+NO_RUN = "아직 가상검증 실행이 없습니다. '4. 해석 계획 › 가상검증'에서 [가상검증 실행]을 누르세요."
+DATA_NOTE = "시험 데이터가 있는 케이스만 '시험 최대'·'차이'를 채웁니다."
+FROZEN_NOTE = ("실행할 때의 설정(설계안·카드 sha·조합 해시)이 실행에 고정돼, 라이브러리나 PKG를 나중에 바꿔도 이 결과는 "
+               "그대로입니다.")
+METRIC_NOTE = ("지표는 시험 종류별 자동: 굽힘 = 최대 하중·초기 강성·파손 변위, 충격 = 최대 힘·충격량. 충격 케이스는 "
+               "힘–시간 곡선.")
+CASE_ROLE = Qt.UserRole + 3
+_TONE_FG = {"success": theme.SUCCESS, "danger": theme.DANGER, "neutral": theme.TEXT_MUTED}
+
+
+class VerifyResultPanel(QWidget):
+    def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._app = app
+        self._svc = getattr(app, "verify", None)
+        self.run_id: str | None = None
+        self._result: Any = None
+        self._rows: list[vm.ResultRow] = []
+        self._case: str | None = None
+        self._plotted: list[tuple[str, bool]] = []
+        self._loading = False
+
+        self.run_combo = QComboBox()
+        self.run_combo.setMinimumWidth(280)
+        self.run_combo.setToolTip("가상검증 실행(최신이 위). 탭을 열 때마다 다시 읽습니다.")
+        self.demo_banner = demo_banner()
+        self.table = theme.Table(COLUMNS, WAITING, max_widths={0: 140, 1: 130, 2: 84, 3: 84, 4: 84})
+        self.table.setSelectionMode(QAbstractItemView.MultiSelection)
+        self.table.setMinimumHeight(220)
+        self.message = QLabel("")
+        self.message.setWordWrap(True)
+        theme.muted(self.message)
+        left, ll = theme.card(spacing=8)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        rl_ = QLabel("실행")
+        theme.muted(rl_)
+        head.addWidget(rl_)
+        head.addWidget(self.run_combo, 1)
+        ll.addLayout(head)
+        ll.addWidget(self.demo_banner)
+        title = QLabel("케이스 × 설계안")
+        title.setStyleSheet("font-weight:700;")
+        th = QHBoxLayout()
+        th.addWidget(title)
+        hint = QLabel("행을 고르면 오른쪽에 그 케이스 곡선")
+        theme.muted(hint)
+        th.addWidget(hint)
+        th.addStretch(1)
+        ll.addLayout(th)
+        ll.addWidget(self.table, 1)
+        for text in (DATA_NOTE, FROZEN_NOTE):
+            n = QLabel(text)
+            n.setWordWrap(True)
+            theme.muted(n)
+            ll.addWidget(n)
+        ll.addWidget(self.message)
+
+        self.canvas, self.figure = make_canvas(5.0, 3.6)
+        self.canvas.setMinimumHeight(320)
+        self.curve_title = QLabel("곡선")
+        self.curve_title.setObjectName("cardTitle")
+        right, rl = theme.card(spacing=8)
+        rl.addWidget(self.curve_title)
+        rl.addWidget(self.canvas, 1)
+        mn = QLabel(METRIC_NOTE)
+        mn.setWordWrap(True)
+        theme.muted(mn)
+        rl.addWidget(mn)
+
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.addWidget(left)
+        split.addWidget(right)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 1)
+        # 처음 나눔: 표 쪽을 넓게(1280 폭에서 7열이 가로 스크롤·상태 줄임표 없이 들어가게). 곡선 그림의 크기 힌트가 커서
+        # 그냥 두면 오른쪽이 표를 최소 폭까지 밀어낸다. 그 뒤 창 크기 변화는 1 : 1로 나눈다.
+        split.setSizes([780, 460])
+        left.setMinimumWidth(360)
+        right.setMinimumWidth(320)
+        self.canvas.setMinimumWidth(300)
+        self.split = split
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 12, 0, 0)
+        lay.addWidget(split, 1)
+
+        self.run_combo.activated.connect(lambda _i: self.set_run(self.run_combo.currentData()))
+        self.table.itemSelectionChanged.connect(self._row_picked)
+        self._draw()
+
+    def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        super().showEvent(event)
+        self.refresh_runs()
+
+    # ---------------------------------------------------------------- 실행 고르기
+
+    def refresh_runs(self) -> None:
+        """실행 콤보를 다시 읽는다(최신이 위). 고른 실행이 없으면 가장 최근 종료 실행을 고른다. 고른 실행은 다시 그린다."""
+        if self._svc is None:
+            return
+        try:
+            rows = list(self._svc.runs())
+        except Exception as e:  # noqa: BLE001
+            self.message.setText(describe_error(e))
+            return
+        labels = vm.run_labels(rows)
+        c = self.run_combo
+        c.blockSignals(True)
+        try:
+            c.clear()
+            for r in reversed(rows):
+                c.addItem(f"{labels.get(r.run_id, r.run_id)} · {run_time_text(r.created_utc, r.run_id)} · "
+                          f"{status_label(r.status)} {r.done}/{r.planned}", r.run_id)
+                c.setItemData(c.count() - 1, r.run_id, Qt.ToolTipRole)
+        finally:
+            c.blockSignals(False)
+        if self.run_id is None:
+            done = next((r.run_id for r in reversed(rows) if is_terminal(r.status)), None)
+            if done is not None:
+                self.set_run(done)
+                return
+            if not rows:
+                self.table.placeholder = NO_RUN
+                self.table.viewport().update()
+            return
+        self.set_run(self.run_id)
+
+    def set_run(self, run_id: str | None) -> None:
+        """그 실행을 고르고 표·곡선을 그린다."""
+        self.run_id = run_id
+        c = self.run_combo
+        if run_id is not None:
+            i = c.findData(run_id)
+            if i < 0 and self._svc is not None:
+                c.addItem(run_id, run_id)
+                i = c.count() - 1
+            c.blockSignals(True)
+            c.setCurrentIndex(i)
+            c.blockSignals(False)
+        self.refresh()
+
+    def refresh(self) -> None:
+        rid = self.run_id
+        self._result = None
+        if rid is not None and self._svc is not None:
+            try:
+                self._result = self._svc.result(rid)
+            except Exception as e:  # noqa: BLE001
+                self.message.setText(describe_error(e))
+        res = self._result
+        self.demo_banner.setVisible(bool(res is not None and res.demo))
+        self._rows = vm.result_rows(res) if res is not None else []
+        self.table.placeholder = WAITING if rid is not None else NO_RUN
+        self._fill_table()
+        cases = [r.case_id for r in self._rows]
+        if self._case not in cases:
+            self._case = cases[0] if cases else None
+        if self._case is not None:
+            self.select_case(self._case)
+        else:
+            self._draw()
+
+    def _fill_table(self) -> None:
+        t = self.table
+        self._loading = True
+        try:
+            t.clearSelection()
+            t.setRowCount(len(self._rows))
+            for r, row in enumerate(self._rows):
+                vals = (row.case_id if row.show_case else "", row.label, row.max_text, row.obs_text, row.diff_text,
+                        row.stiff_text, row.status_text)
+                for c, v in enumerate(vals):
+                    it = QTableWidgetItem(v)
+                    it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    it.setData(CASE_ROLE, row.case_id)
+                    it.setToolTip(row.tooltip)
+                    if c in (T_MAX, T_OBS, T_DIFF, T_STIFF):
+                        it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    if c == T_STATUS:
+                        it.setForeground(QBrush(QColor(_TONE_FG.get(row.tone, theme.TEXT))))
+                    t.setItem(r, c, it)
+        finally:
+            self._loading = False
+
+    def rows(self) -> list[vm.ResultRow]:
+        return list(self._rows)
+
+    def _row_picked(self) -> None:
+        if self._loading:
+            return
+        cur = self.table.currentRow()
+        if 0 <= cur < len(self._rows):
+            self.select_case(self._rows[cur].case_id)
+
+    def select_case(self, case_id: str) -> bool:
+        """그 케이스 묶음 행을 모두 고르고 곡선을 그린다."""
+        idx = [i for i, r in enumerate(self._rows) if r.case_id == case_id]
+        if not idx:
+            return False
+        self._case = case_id
+        t = self.table
+        sel = QItemSelection()
+        m = t.model()
+        sel.select(m.index(idx[0], 0), m.index(idx[-1], t.columnCount() - 1))
+        self._loading = True
+        try:
+            t.selectionModel().select(sel, QItemSelectionModel.ClearAndSelect)
+        finally:
+            self._loading = False
+        self._draw()
+        return True
+
+    # ---------------------------------------------------------------- 곡선
+
+    def plotted(self) -> list[tuple[str, bool]]:
+        """그린 곡선 (범례, 시험 여부)."""
+        return list(self._plotted)
+
+    def _draw(self) -> None:
+        fig = self.figure
+        fig.clear()
+        ax = fig.add_subplot(111)
+        self._plotted = []
+        rid, case, res = self.run_id, self._case, self._result
+        if rid is None or case is None or res is None or self._svc is None:
+            self.curve_title.setText("곡선")
+            empty_axes(ax, WAITING if rid is not None else "실행을 고르면 케이스 곡선이 겹쳐 보입니다.")
+            self.canvas.draw_idle()
+            return
+        try:
+            curves = list(self._svc.cell_curves(rid, case))
+        except Exception as e:  # noqa: BLE001
+            curves = []
+            self.message.setText(describe_error(e))
+        time_axis = any(c.x_kind == AxisKind.TIME for c in curves)
+        self.curve_title.setText(f"{case} · 하중–{'시간' if time_axis else '변위'}")
+        if not curves:
+            empty_axes(ax, "그릴 곡선이 없습니다(이 케이스의 완료 칸 없음).")
+            self.canvas.draw_idle()
+            return
+        theme.style_axes(ax, grid_axis="both")
+        order = {v.variant_id: i for i, v in enumerate(res.variants)}
+        for c in curves:
+            x = c.x * (1000.0 if time_axis and c.x_unit == "s" else 1.0)
+            if c.source == "observed":
+                ax.plot(x, c.y, color=TEST_COLOR, linewidth=1.6, linestyle="--", label="시험")
+                self._plotted.append(("시험", True))
+            else:
+                color = theme.SERIES_COLORS[order.get(c.variant_id, 0) % len(theme.SERIES_COLORS)]
+                ax.plot(x, c.y, color=color, linewidth=2.0, label=c.label)
+                self._plotted.append((c.label, False))
+        ax.set_xlabel("시간 [ms]" if time_axis else "변위 [mm]")
+        ax.set_ylabel("하중 [N]")
+        ax.legend(loc="best", fontsize=8, frameon=False)
+        self.canvas.draw_idle()
+
+
+__all__ = ["VerifyResultPanel", "COLUMNS", "WAITING"]

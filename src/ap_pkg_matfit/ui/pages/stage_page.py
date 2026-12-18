@@ -1,8 +1,12 @@
-"""최적화 계획 탭: 레시피의 Stage 편집기(직렬/병렬·피팅 키·평가 횟수·게이트·Lock 확정), Wave 미리보기,
-단독 Stage 실행(기존 `FitPage`).
+"""4. 해석 계획 탭: 하위 탭 [최적화 | 가상검증](4·5·6번 연동, `ui/modes.py`).
+
+- 최적화: 레시피의 Stage 편집기(직렬/병렬·피팅 키·평가 횟수·게이트·Lock 확정), Wave 미리보기, [선택 Stage만 실행]
+  (고른 Stage 행을 그 행의 케이스·피팅 키·평가 횟수로 따로 실행, `recipes/_fit_<stage>.yaml`).
+- 가상검증: 설계안(PKG + 재료카드) × 케이스를 최적화 없이 바로 해석(`VerifyPlanPanel`).
 
 레시피를 고르면 바로 불러와 검증한다. [저장] = 저장 + 자동 검증(결과는 버튼 옆 배지·검사 카드),
 [이 계획으로 실행] = 저장 → 검증(오류면 멈춤) → `RunService.submit` → `plan_submitted`(메인 창이 5번 탭으로).
+세 실행 버튼([이 계획으로 실행]·[선택 Stage만 실행]·[가상검증 실행])은 모두 `plan_submitted`를 낸다.
 편집 값은 `ui/stage_model.py`(순수 모델)에 두고, 저장은 `ProjectService.save_recipe`, 최종 판정은
 `RunService.validate_recipe`가 한다. Wave 번호는 컴파일러와 같은 `stage_waves`로 계산한다.
 """
@@ -11,7 +15,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
+                               QSpinBox, QSplitter, QTableWidgetItem, QWidget)
 
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.scatter_service import representative_tag
@@ -21,11 +25,13 @@ from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
 from ap_pkg_matfit.ui.pages.recipe_steps import case_status, stale_cases
 from ap_pkg_matfit.ui.pages.stage_pick import StagePickDialog
-from ap_pkg_matfit.ui.pages.fit_page import FitPage
+from ap_pkg_matfit.ui.pages.verify_plan import VerifyPlanPanel
 from ap_pkg_matfit.ui.run_data import Node, test_label
 from ap_pkg_matfit.ui.stage_model import (suggested_evaluations, ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, GATE_POLICIES, LOCK_MODES,
                                           StageModel, StageRow)
-from ap_pkg_matfit.ui.view_models import describe_error, dump_recipe, load_recipe_dict, to_project_relative
+from ap_pkg_matfit.ui.modes import ModeTabs
+from ap_pkg_matfit.ui.view_models import (RecipeDraft, build_stage_recipe, describe_error, dump_recipe, load_recipe_dict,
+                                          to_project_relative)
 from ap_pkg_matfit.ui.widgets import FlowChart
 
 COLUMNS = ("ID", "시험", "케이스", "피팅 키", "평가 횟수", "게이트", "실행", "Lock 출력", "Lock 참조", "Lock 확정")
@@ -34,6 +40,11 @@ EXEC_LABELS = ("직렬", "병렬")
 BAD_ROW_BG = QColor("#fdecea")          # Lock 참조 순서 오류 행 바탕
 BAD_FG = "#c62828"
 GATE_LABELS = {"stop": "중단", "continue_with_warning": "경고 후 계속"}
+RUN_STAGE_TIP = ("고른 Stage 행을 그 행의 케이스·피팅 키·평가 횟수로 따로 실행합니다. 값을 바꿔 돌리려면 표에서 고친 뒤 "
+                 "누르세요.")
+RUN_STAGE_LOCKED_TIP = ("앞 Stage Lock을 참조하는 Stage는 따로 실행할 수 없습니다 — [이 계획으로 실행]으로 전체를 "
+                        "돌리세요.")
+ADAPTIVE_TIP = "adaptive_lhs@3: 초기점 재중심·가장자리 패닝·조기 종료"
 
 
 def _defaults(test: str) -> tuple[str, str]:
@@ -44,18 +55,15 @@ def _defaults(test: str) -> tuple[str, str]:
 
 
 class StagePage(QWidget):
-    run_submitted = Signal(str)        # 단독 Stage 실행(FitPage) 제출
-    plan_submitted = Signal(str)       # [이 계획으로 실행] 제출 → 5번 탭에서 보여 준다
+    plan_submitted = Signal(str)       # 세 실행 버튼 중 하나로 제출 → 메인 창이 5번 탭(같은 모드)에서 보여 준다
 
-    def __init__(self, app: AppLike, fit: FitPage | None = None, parent: QWidget | None = None,
-                 adaptive_default: bool = True) -> None:
+    def __init__(self, app: AppLike, parent: QWidget | None = None, adaptive_default: bool = True) -> None:
         super().__init__(parent)
         self._app = app
         self.model = StageModel()
         self._loading = False
         self._dirty = False                 # 저장 안 된 편집
         self._saved_rel = ""                # 마지막으로 저장한 레시피 경로
-        self.fit = fit or FitPage(app)
 
         self.picker = RecipePicker(app.project_root)
         self.picker.setToolTip("레시피를 고르면 바로 불러옵니다.")
@@ -84,8 +92,12 @@ class StagePage(QWidget):
         self.pick_btn = QPushButton("케이스·피팅 키 고르기")
         self.pick_btn.setToolTip("선택한 Stage의 케이스(3단계)와 피팅 키(PKG 재료 × 재료 모델 파라미터)를 체크로 고릅니다. "
                                  "표의 케이스·피팅 키 칸을 두 번 눌러도 열립니다.")
-        self.adaptive_check = QCheckBox("적응형 탐색(adaptive_lhs@3: 초기점 재중심·가장자리 패닝·조기 종료) 사용")
+        self.adaptive_check = QCheckBox("적응형 탐색")
+        self.adaptive_check.setToolTip(ADAPTIVE_TIP)
         self.adaptive_check.setChecked(adaptive_default)
+        self.run_stage_btn = QPushButton("선택 Stage만 실행")
+        self.run_stage_btn.setToolTip(RUN_STAGE_TIP)
+        self.run_stage_btn.setEnabled(False)
         self.table = theme.Table(COLUMNS, "레시피를 불러오면 Stage가 표시됩니다.")
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed)
@@ -124,6 +136,7 @@ class StagePage(QWidget):
         tools.addSpacing(12)
         tools.addWidget(self.adaptive_check)
         tools.addStretch(1)
+        tools.addWidget(self.run_stage_btn)
         tl.addLayout(tools)
         tl.addWidget(self.table, 1)
         tl.addWidget(self.keys_warn)
@@ -142,7 +155,7 @@ class StagePage(QWidget):
         bottom.setSizes([620, 520])
         editor = QWidget()
         el = theme.page_layout(editor)
-        el.setContentsMargins(0, 0, 0, 0)
+        el.setContentsMargins(0, 12, 0, 0)
         split = QSplitter(Qt.Vertical)
         split.setChildrenCollapsible(False)
         split.addWidget(top)
@@ -151,11 +164,11 @@ class StagePage(QWidget):
         el.addWidget(split, 1)
         self._vsplit, self._bottom = split, bottom
 
-        self.sub_tabs = QTabWidget()
-        self.sub_tabs.addTab(editor, "Stage 편집기")
-        self.sub_tabs.addTab(self.fit, "단독 Stage 실행")
+        self.verify = VerifyPlanPanel(app)
+        self.mode_tabs = ModeTabs(editor, self.verify)
         lay = theme.page_layout(self)
-        lay.addWidget(self.sub_tabs, 1)
+        lay.setContentsMargins(16, 8, 16, 16)
+        lay.addWidget(self.mode_tabs, 1)
 
         self.picker.picked.connect(lambda _p: self.load_recipe())
         self.save_btn.clicked.connect(self.save_and_validate)
@@ -167,7 +180,9 @@ class StagePage(QWidget):
         self.adaptive_check.toggled.connect(self._adaptive_toggled)
         self.profile_combo.currentIndexChanged.connect(self._profile_picked)
         self.table.itemChanged.connect(self._item_changed)
-        self.fit.run_submitted.connect(self.run_submitted)
+        self.table.itemSelectionChanged.connect(self.update_run_stage)
+        self.run_stage_btn.clicked.connect(self.run_selected_stage)
+        self.verify.submitted.connect(self.plan_submitted)
         self.table.cellDoubleClicked.connect(self._cell_double_clicked)
         self.pick_btn.clicked.connect(lambda: self.open_picker(self._current()))
         self._refresh_preview()
@@ -371,7 +386,9 @@ class StagePage(QWidget):
 
     def cases_changed(self) -> None:
         """3. 시험 데이터에서 케이스가 바뀌었다(삭제 등). 저장 안 한 편집이 없으면 레시피를 다시 읽고
-        (삭제 때 파일의 단계 케이스도 정리된다), 편집 중이면 화면 행에서 없는 케이스만 뺀다."""
+        (삭제 때 파일의 단계 케이스도 정리된다), 편집 중이면 화면 행에서 없는 케이스만 뺀다. 가상검증 탭은 PKG·케이스
+        목록만 다시 읽는다(편집 값 유지)."""
+        self.verify.project_changed()
         if not self.model.rows:
             return
         if not self._dirty and self.save_path.text().strip():
@@ -413,7 +430,6 @@ class StagePage(QWidget):
             self.adaptive_check.setChecked(bool(self.model.rows) and
                                            all(r.optimizer.startswith("adaptive_lhs@") for r in self.model.rows))
             self.adaptive_check.blockSignals(False)
-        self.fit.picker.set_path(rel)
         self.fill_profiles()
         upgraded = self.model.upgrade_objectives()       # 예전 기본 충격 목적함수 → v2(이슈 88)
         note = self.sync_package()        # 계획 PKG를 연결 레시피 PKG로(이슈 76)
@@ -531,6 +547,7 @@ class StagePage(QWidget):
         """1. 환경에서 프로젝트 기본 프로필을 바꿨다: 이 계획이 예전 기본을 쓰고 있었으면 새 기본으로 따라간다.
         저장된 레시피 파일은 `set_default_profile`이 이미 고쳤으니 편집이 없으면 다시 읽고, 편집 중이면 화면 값만
         바꿔 저장 안 된 변경으로 표시한다([이 계획으로 실행]이 저장한 뒤 실행한다)."""
+        self.verify.fill_profiles()
         follow = bool(self.model.rows) and self.model.recipe.get("execution_profile") in (old, "", None)
         if follow and new and not self._dirty and self.save_path.text().strip():
             # 서비스가 파일의 execution_profile도 새 기본으로 고쳤다 → 편집이 없으면 그대로 다시 읽는다
@@ -548,8 +565,8 @@ class StagePage(QWidget):
         self.verdict.setToolTip(text)
         theme.set_badge(self.verdict, tone)
 
-    def save_and_validate(self) -> bool:
-        """[저장]: 레시피 저장 → 자동 검증(결과는 버튼 옆 배지와 검사 카드). 계획 PKG는 연결 레시피 PKG로 맞춘다."""
+    def _save_recipe(self) -> str | None:
+        """전체 계획을 저장만 한다(계획 PKG 맞춤·자동 종료 시간 포함, 검증 없음). 저장한 경로(실패면 None, 배지에 사유)."""
         self.sync_from_table()
         note = self.sync_package()
         ends = self.refresh_end_times()
@@ -562,12 +579,72 @@ class StagePage(QWidget):
             self._app.project_service.save_recipe(rel, dump_recipe(self.model.to_recipe()))
         except Exception as e:  # noqa: BLE001
             self._show_verdict(describe_error(e), "저장 실패", "danger")
-            return False
+            return None
         self._dirty = False
-        ok = self._validate(rel, "저장")
         self.picker.reload()
         self._saved_rel = rel
-        return ok
+        return rel
+
+    def save_and_validate(self) -> bool:
+        """[저장]: 레시피 저장 → 자동 검증(결과는 버튼 옆 배지와 검사 카드). 계획 PKG는 연결 레시피 PKG로 맞춘다."""
+        rel = self._save_recipe()
+        if rel is None:
+            return False
+        return self._validate(rel, "저장")
+
+    # ---- [선택 Stage만 실행](예전 피팅 하위 탭 대신)
+    def _stage_lock_ref(self, i: int) -> bool:
+        """행 i가 앞 Stage Lock(`<stage>.<lock>`, project: 아님)을 참조하는가."""
+        r = self.model.rows[i]
+        return bool(r.lock_from) and not r.lock_from.startswith("project:")
+
+    def update_run_stage(self) -> None:
+        """[선택 Stage만 실행] 켜짐: Stage 행을 하나 골랐고 그 행이 앞 Stage Lock을 참조하지 않을 때."""
+        i = self._current()
+        sel = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
+        ok = bool(sel) and 0 <= i < len(self.model.rows)
+        locked = ok and self._stage_lock_ref(i)
+        self.run_stage_btn.setEnabled(ok and not locked)
+        self.run_stage_btn.setToolTip(RUN_STAGE_LOCKED_TIP if locked else RUN_STAGE_TIP)
+
+    def run_selected_stage(self) -> str | None:
+        """[선택 Stage만 실행]: 전체 계획 저장(검증으로 막지 않음) → 고른 Stage만 담은 레시피(`recipes/_fit_<stage>.yaml`,
+        덮어쓰기 없음) 저장 → 검증(오류면 멈춤, 검사 카드) → 제출 → `plan_submitted`. 제출한 run_id(실패면 None)."""
+        i = self._current()
+        if not (0 <= i < len(self.model.rows)):
+            self.message.setText("Stage 행을 고르세요.")
+            return None
+        src = self._save_recipe()
+        if src is None:
+            return None
+        stage_id = self.model.rows[i].stage_id
+        draft = RecipeDraft(src, stage_id)
+        try:
+            text = dump_recipe(build_stage_recipe(self.model.to_recipe(), draft))
+            self._app.project_service.save_recipe(draft.target_path, text)
+        except Exception as e:  # noqa: BLE001
+            self.message.setText(describe_error(e))
+            theme.set_tone(self.message, "danger")
+            return None
+        self.picker.reload()
+        target = draft.target_path
+        if not self._validate(target, "선택 Stage"):
+            self.message.setText("선택 Stage 검증 오류가 있어 실행하지 않았습니다")
+            theme.set_tone(self.message, "danger")
+            return None
+        try:
+            run_id = str(self._app.run_service.submit(RunRequest(
+                "recipe", target, lsdyna_verify=self.lsdyna_check.isChecked())))
+            self._app.run_service.ensure_worker()
+        except Exception as e:  # noqa: BLE001
+            self.message.setText(describe_error(e))
+            theme.set_tone(self.message, "danger")
+            return None
+        self.message.setText(f"제출됨: {run_id} ({target}, Stage {stage_id}). '5. 실행·진행 상황 › 최적화'에서 "
+                             "진행을 봅니다.")
+        theme.set_tone(self.message, "success")
+        self.plan_submitted.emit(run_id)
+        return run_id
 
     def run_plan(self) -> str | None:
         """[이 계획으로 실행]: 저장 → 검증(오류면 멈추고 이 탭에 표시) → 제출. 제출한 run_id(실패면 None)."""
@@ -684,6 +761,7 @@ class StagePage(QWidget):
         QTimer.singleShot(0, self._apply_widths)     # 표 자동 맞춤(내용 기준) 뒤에 다시 적용
         self._refresh_preview()
         self.mark_unknown_keys()
+        self.update_run_stage()
 
     def _apply_widths(self) -> None:
         hh = self.table.horizontalHeader()
@@ -764,6 +842,7 @@ class StagePage(QWidget):
             self._refresh_preview()
             self._mark_dirty()
             self.mark_unknown_keys()
+            self.update_run_stage()
 
     # ---- Lock 참조(앞 Stage의 Lock 출력 중에서 고른다)
     def lock_choices(self, i: int) -> list[str]:
