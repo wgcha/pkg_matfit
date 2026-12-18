@@ -165,6 +165,61 @@ def test_builtin_si_die_proposal_is_not_on_box_edge():
             assert not P.near_edge(vals(q)[b.param][0], b.lower, b.upper, SPECS[b.param]) or b.origin == "auto"
 
 
+# ---------------------------------------------------------------- K2 재검증: 뒤집힌 유효 한계(사용자 한계 vs 카탈로그 한계)
+
+@pytest.mark.parametrize("fam_id", ["polymer.syn_emc", "semiconductor.syn_die"])
+def test_flipped_effective_limit_holds_value_and_range(fam_id):
+    """사용자 상한만 3000이면 쪽별 병합(사용자 쪽이 이김) 유효 한계 = [카탈로그 하한 ~ 3000] → 뒤집힘: 그 파라미터는 값·범위를
+    제안하지 않고(지금 값 유지) 원인을 메모한다. 예전엔 사용자 한계만으로 맞춘 값 3000 + 자동 규칙 [1500, 6000](사용자
+    상한 밖)을 냈다."""
+    lim = {"static_e": (None, 3000.0)}
+    p = P.propose_for(inp(values={"static_e": 2500.0}, mode="auto"), fam_id, CAT, SPECS, limits=lim)
+    cat_lo = CAT.family(fam_id).param("static_e").limit[0]
+    assert p.held == ("static_e",) and "static_e" not in vals(p) and "static_e" not in bounds(p)
+    note = next(n for n in p.notes if n.startswith("static_e:"))
+    assert "사용자 절대 한계 [- ~ 3000]와 카탈로그 한계" in note and "충돌" in note
+    assert f"[{cat_lo:g} ~ 3000]가 뒤집혔습니다" in note and "지금 값을 둡니다" in note
+    assert vals(p)["rho"][0] > 0                                             # 다른 파라미터는 그대로 제안
+    for b in p.bounds:                                                       # 낸 범위는 모두 사용자 한계 안
+        lo_u, hi_u = lim.get(b.param, (None, None))
+        assert (lo_u is None or b.lower >= lo_u) and (hi_u is None or b.upper <= hi_u)
+    plan = P.apply_plan([p])
+    assert not any(k.endswith(".static_e") for k in (*plan.values, *plan.bounds, *plan.autos, *plan.clears))
+    if fam_id == "polymer.syn_emc":                                          # 비 항목은 지금 대상 값(2500) 기준
+        assert vals(p)["dynamic_e"][0] == pytest.approx(1.2 * 2500.0)
+
+
+def test_user_limit_itself_flipped_or_outside_model_is_held():
+    p = P.propose_for(inp(), "polymer.syn_emc", CAT, SPECS, limits={"static_e": (3000.0, 1000.0)})
+    assert p.held == ("static_e",) and any("사용자 절대 한계 [3000 ~ 1000]가 뒤집혀" in n for n in p.notes)
+    hi = SPECS["static_e"].upper
+    p = P.propose_for(inp(), "polymer.syn_emc", CAT, SPECS, limits={"static_e": (hi * 2, hi * 4)})
+    assert p.held == ("static_e",) and any("모델 한계" in n and "겹치지 않아" in n for n in p.notes)
+
+
+@pytest.mark.parametrize("user", [None, (None, 1.8e4), (2.4e4, None), (1.0e3, None), (None, 9.0e4), (1.0e3, 9.0e4),
+                                  (6.0e3, 1.0e4)])
+def test_effective_limit_matches_side_merge_of_table(user):
+    """제안 값의 유효 한계 = 표·컴파일러(`key_bounds`)의 hard 한계(쪽마다 사용자 한계가 이긴다, `merge_limit`)."""
+    spec = SPECS["static_e"]
+    cat = CAT.family("polymer.syn_emc").param("static_e").limit
+    win = P._effective(spec, user, cat)
+    kb = key_bounds(spec, 2.0e4, None, user, cat)
+    assert win is not None and (win.lo, win.hi) == (kb.hard_lower, kb.hard_upper)
+    # 사용자 하한만 카탈로그 하한보다 낮으면 사용자 쪽이 이긴다(예전 교집합은 카탈로그 하한)
+    if user == (1.0e3, None):
+        assert win.lo == 1.0e3 and win.names == ("사용자 절대 한계", "카탈로그 한계")
+
+
+def test_history_below_catalog_lower_kept_when_user_lower_wins():
+    """사용자 하한(1000)이 카탈로그 하한(5000)을 대신하면 이력 중앙값 3000은 맞추지 않는다(표가 받는 값)."""
+    hist = {"static_e": P.HistoryPrior("static_e", 3.0e3, 5)}
+    lim = {"static_e": (1.0e3, None)}
+    p = P.propose_for(inp(), "polymer.syn_emc", CAT, SPECS, history=hist, limits=lim)
+    assert vals(p)["static_e"] == (3.0e3, "history") and not any("맞췄습니다" in n for n in p.notes)
+    _saves(p, "polymer.syn_emc", CAT, lim)
+
+
 def test_history_prior_wins_when_three_or_more():
     hist = {"static_e": P.HistoryPrior("static_e", 2.3e4, 3, 2.0e4, 2.6e4)}
     p = P.propose_for(inp(), "polymer.syn_emc", LAYERED, SPECS, history=hist)
@@ -247,6 +302,30 @@ def test_low_confidence_needs_explicit_pick():
     assert plan.families == {"x1": ("semiconductor.syn_die", "user")} and plan.remember == (
         ("x1", "semiconductor.syn_die"),)
     assert plan.values["x1.static_e"] == 1.3e5 and plan.origins["x1.static_e"] == "catalog"
+
+
+def test_remember_default_only_high_exact_top_family():
+    """K2 재검증 1(c): "이 이름 기억" 기본 켬 = 기억할 수 있고 high이면서 적용할 family가 1위이고 정확 별칭(또는 기억한
+    이름) 일치. 접두·유사·짧은 별칭·이름 없음·low에서 고름·1위가 아닌 family·이미 분류됨은 끈다."""
+    def prop(name, **kw):
+        return P.propose(inp(name, names=(name,), roles=None, **kw), CAT, SPECS, {"x_7": "polymer.syn_emc"})
+    assert prop("mold_cap").remember_default and prop("x_7").remember_default
+    for name in ("molds", "substrat", "da1", "die_attachment"):
+        q = prop(name)
+        assert q.rememberable and q.confidence == "medium" and not q.remember_default, name
+    low = P.propose(inp("x1", names=("X1",), roles=frozenset({"interlayer_thick"})), CAT, SPECS)
+    i = inp("x1", names=("X1",), roles=frozenset({"interlayer_thick"}))
+    picked = P.propose_for(i, "semiconductor.syn_die", CAT, SPECS, chosen=True,
+                           classification=classify(i.names, i.value_map(), i.roles, CAT))
+    assert not low.remember_default and picked.rememberable and not picked.remember_default
+    i = inp("mold_cap", names=("mold_cap",))
+    other = P.propose_for(i, "laminate.syn_sub", CAT, SPECS, chosen=True,
+                          classification=classify(i.names, i.value_map(), i.roles, CAT))
+    assert other.confidence == "high" and other.rememberable and not other.remember_default
+    assigned = prop("mold_cap", current_family="polymer.syn_emc")
+    assert assigned.confidence == "assigned" and not assigned.remember_default
+    imported = prop("mold_cap", imported=True)
+    assert imported.confidence == "high" and not imported.remember_default
 
 
 def test_imported_package_keys_are_never_remembered():

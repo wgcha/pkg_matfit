@@ -1,5 +1,6 @@
 """단계 22 K2 재료 제안 창(§6.7): 기본 체크(높음·보통 켬, 낮음 끔·분류 빈 칸이면 체크 불가, 지정됨 끔), "이 이름
-기억"(적용할 수 있는 규칙 행에서만 기본 켬 — 낮음은 고른 뒤, 에이전트 행엔 없음, 가져온 PKG 재료 키는 잠금), 상세 표(지금
+기억"(적용할 수 있는 규칙 행에서만 켜고 끔 — 기본 켬은 높음 + 정확 별칭 일치만, 낮음은 고른 뒤, 에이전트 행엔 없음, 가져온
+PKG 재료 키는 잠금), 상세 표(지금
 → 제안 값·탐색 범위), [재료 추천]이 PKG 표의 유일한 새 버튼, [적용] → 표 편집 상태 → [PKG 저장] 때만 분류·범위 출처·별칭
 기억. 검증 수정: 저장 전 절대 한계·저장된 한계로 값·범위를 맞춰 저장이 통과, 범위 끝 초기값은 자동 규칙, 별칭 쓰기 실패도
 시험 패널에 알림, 두 번째 적용에서 끈 기억은 지움. 카탈로그(창 단위 시험)·이름·값은 합성."""
@@ -67,7 +68,10 @@ def test_remember_default_on_rules_rows_only(qapp):
     agent = P.MaterialProposal(**{**{f: getattr(agent, f) for f in agent.__dataclass_fields__}, "material": "ag1"})
     dlg = _dialog([agent])
     assert dlg.has_remember("l1_emc") and dlg.remember_checked("l1_emc") and dlg.can_remember("l1_emc")
-    # 낮음은 계열을 고르기 전엔 끈 채 비활성(사람이 확정하지 않은 행), 고르면 기본 켬, 비우면 다시 끈 채 비활성
+    # 보통(짧은 별칭 da)은 켜고 끌 수 있지만 기본 끔(K2 재검증: 기본 켬은 높음 + 정확 별칭 일치만)
+    assert dlg.can_remember("da1") and not dlg.remember_checked("da1")
+    assert "기본으로 끕니다" in dlg.table.item(dlg.row_of("da1"), C_REMEMBER).toolTip()
+    # 낮음은 계열을 고르기 전엔 끈 채 비활성(사람이 확정하지 않은 행), 고르면 켤 수 있지만 기본 끔, 비우면 다시 비활성
     assert dlg.has_remember("x1") and not dlg.can_remember("x1") and not dlg.remember_checked("x1")
     assert dlg.cell_text("x1", C_REMEMBER) == "기억"
     assert "계열을 고르면" in dlg.table.item(dlg.row_of("x1"), C_REMEMBER).toolTip()
@@ -75,17 +79,53 @@ def test_remember_default_on_rules_rows_only(qapp):
     dlg.set_remember("x1", True)                                  # 강제로 켜도 고르기 전엔 기억하지 않는다
     assert "x1" not in dlg.remember()
     dlg.pick("x1", "semiconductor.syn_die")
-    assert dlg.can_remember("x1") and dlg.remember_checked("x1")
-    dlg.set_remember("x1", False)
-    dlg.pick("x1", "polymer.syn_da")                              # 다른 계열로 바꿔도 사람이 끈 상태는 지킨다
     assert dlg.can_remember("x1") and not dlg.remember_checked("x1")
+    dlg.set_remember("x1", True)                                  # 사람이 켬
+    dlg.pick("x1", "polymer.syn_da")                              # 다른 계열로 바꿔도 사람이 켠 상태는 지킨다
+    assert dlg.can_remember("x1") and dlg.remember_checked("x1")
     dlg.pick("x1", "")
     assert dlg.has_remember("x1") and not dlg.can_remember("x1") and not dlg.remember_checked("x1")
     assert not dlg.has_remember("ag1")                           # 에이전트 제안 행에는 칸이 없다
     dlg.set_checked("ag1", True)
+    dlg.set_remember("da1", True)
     assert dlg.remember() == {"l1_emc", "da1"}                    # 체크한 규칙 행만
     dlg.set_remember("da1", False)
     assert dlg.remember() == {"l1_emc"}
+
+
+def test_remember_default_on_only_for_high_exact_alias_rows(qapp):
+    """K2 재검증 1(c): "이 이름 기억" 기본 켬 = 높음이면서 정확 별칭(또는 기억한 이름) 일치로 나온 1위 계열. 앞부분·비슷한
+    이름 행은 기본 끔. 사람이 칸을 건드리지 않았으면 계열을 바꿀 때 새 기본값을 따른다."""
+    rows = {"mold_cap": ("mold_cap",), "molds": ("molds",), "substrat": ("substrat",), "dei_attach": ("dei_attach",),
+            "x_7": ("x_7",)}
+    inputs = {m: P.MaterialInput(m, names, names, (), None, "plastic") for m, names in rows.items()}
+    props = {m: P.propose(i, CAT, SPECS, {"x_7": "polymer.syn_emc"}) for m, i in inputs.items()}
+    kinds = {m: (p.confidence, p.candidate().name_kind) for m, p in props.items()}
+    assert kinds == {"mold_cap": ("high", "exact"), "molds": ("medium", "prefix"), "substrat": ("medium", "similar"),
+                     "dei_attach": ("medium", "similar"), "x_7": ("high", "remembered")}
+    assert {m: p.remember_default for m, p in props.items()} == {
+        "mold_cap": True, "molds": False, "substrat": False, "dei_attach": False, "x_7": True}
+
+    def again(mat: str, fid: str) -> P.MaterialProposal:
+        i = inputs[mat]
+        cls = classify(i.names, i.value_map(), i.roles, CAT, {"x_7": "polymer.syn_emc"})
+        return P.propose_for(i, fid, CAT, SPECS, classification=cls, chosen=bool(fid))
+
+    dlg = MaterialProposeDialog(list(props.values()), OPTIONS, {}, again)
+    assert {m: dlg.remember_checked(m) for m in rows} == {
+        "mold_cap": True, "molds": False, "substrat": False, "dei_attach": False, "x_7": True}
+    assert all(dlg.can_remember(m) for m in rows) and all(dlg.is_checked(m) for m in rows)
+    assert dlg.remember() == {"mold_cap", "x_7"}
+    # 높음·정확 행에서 1위가 아닌 계열을 고르면(건드리지 않았으니) 기본 끔, 다시 1위를 고르면 기본 켬
+    dlg.pick("mold_cap", "laminate.syn_sub")
+    assert not dlg.remember_checked("mold_cap")
+    dlg.pick("mold_cap", "polymer.syn_emc")
+    assert dlg.remember_checked("mold_cap")
+    # 사람이 끈 뒤에는 계열을 바꿔도 그대로
+    dlg.set_remember("mold_cap", False)
+    dlg.pick("mold_cap", "laminate.syn_sub")
+    dlg.pick("mold_cap", "polymer.syn_emc")
+    assert not dlg.remember_checked("mold_cap")
 
 
 def test_remember_is_locked_off_for_imported_package_keys(qapp):
@@ -124,6 +164,20 @@ def test_detail_shows_current_range_and_warns_when_user_range_is_replaced(qapp):
     dlg.select("da1")
     assert "E [MPa] | - | 3000 | 기본 | 1500 ~ 6000 (자동) | 1000 ~ 6000 (카탈로그)" in dlg.detail_texts()
     assert "사용자 지정 탐색 범위를 바꿉니다" not in dlg.notes.text()
+
+
+def test_held_param_shows_limit_conflict_row_and_note(qapp):
+    """K2 재검증 2: 유효 한계가 뒤집힌 파라미터는 "(제안 안 함)"·"한계 충돌" 행과 원인 메모, 바꿀 값 수에 세지 않는다."""
+    i = _inputs()["l1_emc"]
+    p = P.propose_for(i, "polymer.syn_emc", CAT, SPECS, limits={"static_e": (None, 3000.0)})
+    now = {"l1_emc.static_e": (1.0e4, 3.0e3, "manual")}
+    dlg = MaterialProposeDialog([p], OPTIONS, {"l1_emc.static_e": 2.0e4}, None, current_bounds=now)
+    dlg.select("l1_emc")
+    rows = dlg.detail_texts()
+    assert "E [MPa] | 20000 | (제안 안 함) | 한계 충돌 | 10000 ~ 3000 (사용자 지정) | -" in rows
+    assert "카탈로그 한계 [5000 ~ 60000]가 충돌해" in dlg.notes.text() and "지금 값을 둡니다" in dlg.notes.text()
+    assert "한계 충돌 1" in dlg.cell_text("l1_emc", C_COUNT)
+    assert not any(r.startswith("E [MPa]") and "카탈로그)" in r for r in rows)
 
 
 def test_apply_button_counts_and_closes(qapp):
@@ -310,6 +364,41 @@ def test_si_die_initial_on_catalog_range_edge_gets_auto_range(make_window, proje
     assert 0.01 < position(kb.initial, kb.lower, kb.upper, kb.log) < 0.99
     assert page.save_package(), page.pkg_message.text()
     assert "die.static_e" not in app.project_service.load().manual_bounds()
+
+
+def test_user_upper_below_catalog_lower_holds_e_and_keeps_table_value(make_window, project, pump):
+    """K2 재검증 2: EMC 분류 + 표에 사용자 상한 3000만 → 쪽별 병합 유효 한계 [카탈로그 하한 ~ 3000]이 뒤집힘. 제안 창은
+    E 값·범위를 제안하지 않고(한계 충돌 메모), 적용해도 표의 E 값·범위는 그대로다(예전엔 범위 [1500, 6000])."""
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(ps.load().manual_bounds().items())
+                          if k not in ("emc.static_e", "emc.dynamic_e")])
+    ps.update_baseline({"emc.static_e": 2500.0}, [])
+    ps.set_material_families({"emc": "polymer.emc"})
+    win = make_window(app)
+    page = win.pages["model"]
+    mt = page.material_table
+    mt.set_limit("emc.static_e", "", "3000")
+    pump(lambda: mt.search_limits()[0].get("emc.static_e") == (None, 3000.0))
+    before = (mt.values()[0].get("emc.static_e"), dict(mt.manual_bounds()[0]).get("emc.static_e"))
+    seen: dict[str, object] = {}
+
+    def run(dlg: MaterialProposeDialog) -> None:
+        dlg.select("emc")
+        seen["p"], seen["rows"], seen["notes"] = dlg.proposal("emc"), dlg.detail_texts(), dlg.notes.text()
+        dlg.set_checked("emc", True)                                                   # 지정됨 행을 일부러 적용
+        dlg.apply()
+
+    page.run_propose = run
+    mt.propose_btn.click()
+    p = seen["p"]
+    lo = app.knowledge.family("polymer.emc").param("static_e").limit[0]
+    assert p.confidence == "assigned" and p.held == ("static_e",)
+    assert all(v.param != "static_e" for v in p.values) and all(b.param != "static_e" for b in p.bounds)
+    assert any(r.startswith("E [MPa] | 2500 | (제안 안 함) | 한계 충돌") for r in seen["rows"]), seen["rows"]
+    assert f"[{lo:g} ~ 3000]가 뒤집혔습니다" in seen["notes"] and "PKG 표에서 절대 한계를 고치세요" in seen["notes"]
+    assert (mt.values()[0].get("emc.static_e"), dict(mt.manual_bounds()[0]).get("emc.static_e")) == before
+    assert "emc.static_e" not in mt.pending_origins()
 
 
 def test_alias_write_failure_warns_keeps_file_and_still_notifies_panels(make_window, project, pump):

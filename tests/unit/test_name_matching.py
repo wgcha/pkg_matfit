@@ -243,6 +243,114 @@ def test_builtin_catalog_false_friends(name):
     assert "compound" not in cat.family("polymer.emc").aliases
 
 
+# ---------------------------------------------------------------- K2 재검증: 이름 변형 오매칭
+
+def test_longer_alias_prefix_beats_shorter_exact_alias_inside():
+    """더 긴 별칭이 앞부분 관계(접두·점수는 유사여도)로 일치하면 그 안쪽의 더 짧은 별칭 정확 일치는 점수가 되지 않는다."""
+    for name in ("die_attachment", "die_attaching", "Die-Attachments", "DIE ATTACHES", "die_att"):
+        hits = M.name_scores([name], CAT)
+        assert set(hits) == {"polymer.syn_da"}, (name, hits)
+        c = M.classify([name], {}, None, CAT)
+        assert (c.family_id, c.confidence) == ("polymer.syn_da", "medium"), (name, c.candidates)
+        assert c.candidates[0].name_kind in ("prefix", "similar")
+    # 별칭 전체가 따로 있으면(die 토큰 + 다른 토큰) 그대로 다이, 3자 이하 묶음은 앞부분 관계가 아니다
+    assert M.classify(["die_top"], {}, None, CAT).family_id == "semiconductor.syn_die"
+    assert M.classify(["die"], {}, None, CAT).confidence == "high"
+    assert M.prefix_related("die_attachment", "die_attach") and M.prefix_related("die_att", "die_attach")
+    assert not M.prefix_related("die", "die_attach") and not M.prefix_related("die_attach", "die_attach")
+    # 기억한 이름(이름 전체)은 더 긴 별칭의 앞부분 일치에 지지 않는다
+    hits = M.name_scores(["die_attachment"], CAT, {"die_attachment": "semiconductor.syn_die"})
+    assert hits["semiconductor.syn_die"].kind == "remembered"
+
+
+def _blocked_cat(*nots: str) -> C.Catalog:
+    d = syn_builtin()
+    d["families"]["semiconductor.syn_die"]["not_aliases"] = list(nots)
+    pl, issues = C.parse_layer(d, "builtin", SPECS, TESTS)
+    assert pl is not None, [i.message for i in issues]
+    cat, issues = C.merge([pl], SPECS)
+    assert not issues
+    return cat
+
+
+def test_excluded_spans_cover_suffix_and_joined_variants():
+    toks = C.normalize_name
+    assert C.excluded_spans(toks("silicones"), ["silicone"]) == ((0, 1),)
+    assert C.excluded_spans(toks("SiliconeGel"), ["silicone"]) == ((0, 1),)
+    assert C.excluded_spans(toks("silicon_rubber_x"), ["silicon_rubber"]) == ((0, 2),)
+    assert C.excluded_spans(toks("siliconrubber"), ["silicon_rubber"]) == ((0, 1),)
+    assert C.excluded_spans(toks("si_o_2"), ["sio_2"]) == ((0, 3),)
+    assert C.excluded_spans(toks("x_SiO2"), ["sio_2"]) == ((1, 3),)
+    assert C.excluded_spans(toks("si3n4_die"), ["si_3_n_4"]) == ((0, 4),)       # 묶음 3개 넘어도 덮는다
+    # 짧은(붙여 쓴 길이 < 4) not_alias는 토큰 끝에서 끝날 때만(접미 변형 없음)
+    assert C.excluded_spans(toks("SiC"), ["si_c"]) == ((0, 1),)
+    assert C.excluded_spans(toks("si-c-sub"), ["si_c"]) == ((0, 2),)
+    assert C.excluded_spans(toks("sicx"), ["si_c"]) == ()
+    # 앞부분만 같은(더 짧은) 이름은 막지 않는다
+    for name in ("silicon", "silicon_die", "si_die", "si", "sil"):
+        assert C.excluded_spans(toks(name), ["silicone", "silicon_rubber", "sio_2", "si_3_n_4", "si_c"]) == (), name
+
+
+def test_not_aliases_block_prefix_and_joined_variants_but_keep_si_die():
+    cat = _blocked_cat("silicone", "silicon_rubber", "silicon_dioxide", "silicon_nitride", "sio_2")
+    for name in ("silicones", "SiliconeGel", "siliconegel", "Silicone1", "SILICONE-GEL", "siliconrubber",
+                 "silicon_rubber", "Silicon-Rubbers", "silicondioxide", "silicon dioxide", "siliconnitride",
+                 "si_o_2", "SiO2"):
+        assert "semiconductor.syn_die" not in M.name_scores([name], cat), name
+        assert M.classify([name], {}, None, cat).family_id != "semiconductor.syn_die", name
+    for name in ("si_die", "silicon_die", "silicon", "Silicon_2", "SI-DIE"):
+        c = M.classify([name], {}, None, cat)
+        assert (c.family_id, c.confidence) == ("semiconductor.syn_die", "high"), name
+
+
+def test_not_alias_that_blocks_own_alias_is_rejected():
+    d = syn_builtin()
+    d["families"]["semiconductor.syn_die"]["not_aliases"] = ["sili"]          # 별칭 silicon을 통째로 막는다
+    pl, issues = C.parse_layer(d, "builtin", SPECS, TESTS)
+    assert pl is None and any("통째로 막는다" in i.message and "'silicon'" in i.message for i in issues), issues
+
+
+def test_not_alias_issue_text_uses_show():
+    d = syn_builtin()
+    d["families"]["semiconductor.syn_die"]["not_aliases"] = [10 ** 5000, "X" * 300]   # repr 불가 정수·긴 비정규 문자열
+    pl, issues = C.parse_layer(d, "builtin", SPECS, TESTS)
+    msgs = [i.message for i in issues if "not_aliases" in i.message]
+    assert pl is None and len(msgs) == 2, [i.message for i in issues]
+    assert "너무 큰 값" in msgs[0] and msgs[1].endswith("…") and len(msgs[1]) < 200
+
+
+# 기본 카탈로그 이름 변형 표(대소문자·공백·하이픈·전각·숫자 접미·복수형). family None = 어느 쪽도 high·medium 아님.
+VARIANTS = [
+    ("si_die", "semiconductor.si_die", "high"), ("Si-Die", "semiconductor.si_die", "high"),
+    ("silicon die", "semiconductor.si_die", "high"), ("SILICON", "semiconductor.si_die", "high"),
+    ("ＳＩＬＩＣＯＮ　ＤＩＥ", "semiconductor.si_die", "high"), ("silicon_2", "semiconductor.si_die", "high"),
+    ("Chip1", "semiconductor.si_die", "high"), ("chips", "semiconductor.si_die", "medium"),
+    ("die_attachment", "polymer.die_attach", "medium"), ("die_attaching", "polymer.die_attach", "medium"),
+    ("Die-Attachment", "polymer.die_attach", "medium"), ("DIE ATTACHMENTS", "polymer.die_attach", "medium"),
+    ("ｄｉｅ＿ａｔｔａｃｈ", "polymer.die_attach", "high"), ("Die Attach 2", "polymer.die_attach", "high"),
+    ("die_attach_1", "polymer.die_attach", "high"), ("dieattach_film", "polymer.die_attach", "medium"),
+    ("silicones", None, "low"), ("SiliconeGel", None, "low"), ("siliconegel", None, "low"),
+    ("silicone_rubber", None, "low"), ("siliconrubber", None, "low"), ("Silicone1", None, "low"),
+    ("SILICONE-GEL", None, "low"), ("ＳＩＬＩＣＯＮＥ", None, "low"), ("Silicon Rubber", None, "low"),
+    ("silicondioxide", None, "low"), ("silicon-dioxide", None, "low"), ("si_o_2", None, "low"),
+    ("SiO_2", None, "low"), ("sio2", None, "low"), ("Si3N4_passivation", None, "low"), ("SiN", None, "low"),
+    ("silicon_nitrides", None, "low"), ("SiC", None, "low"),
+    ("SiC_sub", "laminate.substrate", "high"), ("moldcompound", "polymer.emc", "medium"),
+    ("compound_emc", "polymer.emc", "high"), ("glass_die", None, "low"), ("die_glass", None, "low"),
+    ("da", "polymer.die_attach", "medium"), ("DA-F", "polymer.die_attach", "medium"),
+    ("molds", "polymer.emc", "medium"), ("solder_resists", "polymer.solder_resist", "medium"),
+]
+
+
+@pytest.mark.parametrize("name, family, confidence", VARIANTS)
+def test_builtin_name_variants(name, family, confidence):
+    cat = _builtin()
+    c = M.classify([name], {}, None, cat)
+    assert (c.family_id or None, c.confidence) == (family, confidence), c.candidates
+    if family != "semiconductor.si_die" and name.lower().startswith(("silic", "si", "ｓｉ")):
+        assert "semiconductor.si_die" not in M.name_scores([name], cat), name       # 후보에도 없다
+
+
 # ---------------------------------------------------------------- 값·위치 근거(§6.4)
 
 def test_value_and_role_evidence():

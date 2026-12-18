@@ -593,9 +593,12 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
     not_aliases: list[str] = []
     for a in d.get("not_aliases") or ():
         if not isinstance(a, str) or alias_form(a) != a or len(a) < MIN_ALIAS:
-            bad(f"{what}: not_aliases는 정규화 형식(토큰을 _로 이음, {MIN_ALIAS}자 이상)이어야 한다: {a!r}")
+            bad(f"{what}: not_aliases는 정규화 형식(토큰을 _로 이음, {MIN_ALIAS}자 이상)이어야 한다: {_show(a)}")
         elif a in aliases:
-            bad(f"{what}: {a!r}가 aliases와 not_aliases에 함께 있다")
+            bad(f"{what}: {_show(a)}가 aliases와 not_aliases에 함께 있다")
+        elif own := _blocked_alias(a, aliases):
+            bad(f"{what}: not_aliases {_show(a)}가 이 family의 별칭 {_show(own)}를 통째로 막는다(not_aliases는 접미·"
+                "붙여 쓴 변형도 막는다)")
         elif a not in not_aliases:
             not_aliases.append(a)
     params: list[ParamEntry] = []
@@ -998,13 +1001,39 @@ def alias_index(catalog: Catalog) -> dict[str, str]:
     return out
 
 
+NOT_ALIAS_PREFIX_MIN = 4          # 붙여 쓴 길이가 이 이상인 not_aliases는 접미 변형(복수형·붙여 쓴 낱말)도 막는다
+
+
 def excluded_spans(tokens: Sequence[str], not_aliases: Iterable[str]) -> tuple[tuple[int, int], ...]:
-    """이름 토큰 안에서 `not_aliases`(정규화 형식)와 같은 연속 토큰 묶음의 [시작, 끝) 구간(단계 22 K2)."""
+    """이름 토큰 안에서 `not_aliases`(정규화 형식)가 덮는 [시작, 끝) 구간(단계 22 K2). 토큰 경계에서 시작해 토큰을 `_`
+    없이 이어 붙인 글자가 not_alias(`_`를 뺀 글자)로 시작하면 그 글자가 걸친 토큰까지 — 붙여 쓰기·나눠 쓰기·접미 변형도
+    막는다(`silicone` → `silicones`·`SiliconeGel`·`silicone_rubber`, `sio_2` → `si_o_2`·`SiO2`). 붙여 쓴 길이가
+    `NOT_ALIAS_PREFIX_MIN` 미만이면 접미 없이 토큰 끝에서 끝날 때만(`si_c` → `SiC`·`si-c`, `sic_x`는 아님)."""
     out: list[tuple[int, int]] = []
     for a in not_aliases:
-        k = a.count("_") + 1
-        out += [(i, i + k) for i in range(len(tokens) - k + 1) if "_".join(tokens[i:i + k]) == a]
+        c = a.replace("_", "")
+        if not c:
+            continue
+        for i in range(len(tokens)):
+            acc = ""
+            for j in range(i, len(tokens)):
+                acc += tokens[j]
+                if len(acc) >= len(c):
+                    if acc.startswith(c) and (len(c) >= NOT_ALIAS_PREFIX_MIN or len(acc) == len(c)):
+                        out.append((i, j + 1))
+                    break
+                if not c.startswith(acc):
+                    break
     return tuple(out)
+
+
+def _blocked_alias(not_alias: str, aliases: Iterable[str]) -> str:
+    """not_alias 하나가 통째로 막는(그 별칭 이름 전체가 막힌 구간 안인) 별칭, 없으면 ""."""
+    for x in aliases:
+        toks = x.split("_")
+        if (0, len(toks)) in excluded_spans(toks, (not_alias,)):
+            return x
+    return ""
 
 
 def exact_alias(catalog: Catalog, aliases: Mapping[str, str], names: Iterable[str]) -> str | None:

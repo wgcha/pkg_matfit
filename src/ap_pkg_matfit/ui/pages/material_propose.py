@@ -5,10 +5,14 @@
 
 - 기본 체크: 높음·보통 켬. 낮음은 끄고 분류 칸을 비운다 — 사람이 계열을 직접 골라야 체크할 수 있다. 이미 분류된 재료는
   "지정됨"·끔(값을 덮어쓰므로).
-- "이 이름 기억": 사람이 확인하는 규칙 행에서 적용할 수 있을 때만 켜고 끌 수 있고 기본 켬. 낮음은 계열을 고르기 전엔
-  끈 채 비활성(고르면 켬), 가져온 PKG의 재료 키(.k 이름에서 옴)는 끈 채 잠근다("기억 안 함"), 에이전트 제안 행에는 칸이
-  없다(K5). 켠 행은 재료 키(정규화)만 별칭으로 기억한다 — 층 이름·.k 이름은 기억하지 않는다. 실제로 쓰는 때는
-  [PKG 저장](저장 안 하면 기억도 안 함).
+- "이 이름 기억": 사람이 확인하는 규칙 행에서 적용할 수 있을 때만 켜고 끌 수 있다. 기본값은 높음이면서 정확 별칭(또는
+  기억한 이름) 일치로 나온 1위 계열일 때만 켬(`MaterialProposal.remember_default`) — 앞부분·비슷한 이름·짧은 별칭·
+  이름 없음·직접 고른 계열은 끔. 사람이 칸을 건드리지 않았으면 계열을 바꿀 때 새 기본값을 따르고, 건드렸으면 그대로
+  둔다. 낮음은 계열을 고르기 전엔 끈 채 비활성, 가져온 PKG의 재료 키(.k 이름에서 옴)는 끈 채 잠근다("기억 안 함"),
+  에이전트 제안 행에는 칸이 없다(K5). 켠 행은 재료 키(정규화)만 별칭으로 기억한다 — 층 이름·.k 이름은 기억하지
+  않는다. 실제로 쓰는 때는 [PKG 저장](저장 안 하면 기억도 안 함).
+- 한계 충돌: 사용자 절대 한계와 카탈로그 한계를 쪽별로 합친 유효 한계가 뒤집힌 파라미터(`MaterialProposal.held`)는
+  값·범위를 제안하지 않고 상세 표에 "(제안 안 함)"·"한계 충돌"로 보이며 메모에 원인을 적는다.
 - [적용](기본 단추): 체크한 행을 표의 편집 상태에 넣는다(창을 연 쪽이 `selected()`·`remember()`로 적용 계획을 만든다).
 - 층 이름·근거의 별칭은 신뢰하지 않는 입력이라 일반 글(표 칸·PlainText 라벨)로만 보인다."""
 from __future__ import annotations
@@ -37,7 +41,11 @@ LOW_TIP = "확신도가 낮습니다: 추천 분류 칸에서 계열을 직접 �
 ASSIGNED_TIP = "이미 분류된 재료입니다. 체크하면 지금 값을 카탈로그 값으로 덮어씁니다."
 REMEMBER_TIP = ("켜면 [PKG 저장] 때 이 재료 키(정규화)를 이 계열의 별칭으로 기억합니다(사용자 설정 폴더 knowledge/). "
                 "층 이름·.k 이름은 기억하지 않습니다.")
+REMEMBER_OFF_TIP = ("이름이 정확한 별칭으로 맞은 높음 행이 아니라(앞부분·비슷한 이름·짧은 별칭·직접 고름 등) 기본으로 "
+                    "끕니다. 이 재료 키가 이 계열이 맞으면 켜세요.")
 REMEMBER_PICK_TIP = "계열을 고르면 이 이름을 기억할 수 있습니다."
+HELD_VALUE = "(제안 안 함)"
+HELD_ORIGIN = "한계 충돌"
 REMEMBER_IMPORT_TIP = "가져온 모델(.k)의 재료 키는 .k 이름에서 와서 기억하지 않습니다."
 REPLACE_NOTE = "적용하면 지금 사용자 지정 탐색 범위를 바꿉니다: "
 HEAD_TEXT = ("재료 키·층 이름·입력한 값·적층 위치로 재료 분류와 초기값·탐색 범위를 제안합니다. 체크한 행을 [적용]하면 "
@@ -79,6 +87,7 @@ class MaterialProposeDialog(QDialog):
         self._current_bounds = dict(current_bounds or {})
         self._propose_for = propose_for
         self._combos: list[QComboBox] = []
+        self._remember_touched: set[int] = set()        # 사람이 "이 이름 기억"을 직접 켜거나 끈 행
         self._syncing = False
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
@@ -218,16 +227,16 @@ class MaterialProposeDialog(QDialog):
                 cnt.setText("-")
             else:
                 n = changed_count(p, self._material_values(p.material))
-                cnt.setText(f"{n}" + (f" · 범위 {len(p.bounds)}" if p.bounds else ""))
+                cnt.setText(f"{n}" + (f" · 범위 {len(p.bounds)}" if p.bounds else "")
+                            + (f" · {HELD_ORIGIN} {len(p.held)}" if p.held else ""))
             cnt.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             rem = self.table.item(r, C_REMEMBER)
-            offered = bool(rem.flags() & Qt.ItemIsEnabled) and rem.data(Qt.CheckStateRole) is not None
-            if p.rememberable:                      # 사람이 확인하는 행(낮음은 고른 뒤): 처음 보일 때 기본 켬
+            if p.rememberable:                      # 사람이 확인하는 행(낮음은 고른 뒤): 기본값은 높음·정확 일치만 켬
                 rem.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
-                if initial or not offered:
-                    rem.setCheckState(Qt.Checked)
+                if initial or r not in self._remember_touched:
+                    rem.setCheckState(Qt.Checked if p.remember_default else Qt.Unchecked)
                 rem.setText("기억")
-                rem.setToolTip(REMEMBER_TIP)
+                rem.setToolTip(REMEMBER_TIP if p.remember_default else REMEMBER_TIP + "\n" + REMEMBER_OFF_TIP)
                 rem.setForeground(QBrush(QColor(theme.TEXT)))
             elif p.source == "rules":               # 가져온 모델 재료 키(.k 이름)·계열을 고르기 전 낮음 행: 끈 채 잠금
                 rem.setFlags(Qt.ItemIsSelectable)
@@ -278,6 +287,8 @@ class MaterialProposeDialog(QDialog):
     def _item_changed(self, it: QTableWidgetItem) -> None:
         if self._syncing:
             return
+        if it.column() == C_REMEMBER and self._props[it.row()].rememberable:
+            self._remember_touched.add(it.row())
         if it.column() == C_CHECK:
             p = self._props[it.row()]
             if it.checkState() == Qt.Checked and not p.applicable:     # low: 계열을 고르기 전엔 체크 불가
@@ -322,6 +333,11 @@ class MaterialProposeDialog(QDialog):
                          origin_text(v.origin, v.n_history), now_txt, rng))
         for c in p.clears:
             rows.append((_HEAD.get(c, c), _num(c, cur.get(c)), "(지움)", "다른 경화 형식", "-", "-"))
+        for h in p.held:                    # 유효 한계가 뒤집혀 제안하지 않음(지금 값 유지, 원인은 메모)
+            now = self._current_bounds.get(f"{p.material}.{h}")
+            now_txt = "-" if now is None else \
+                f"{_num(h, now[0])} ~ {_num(h, now[1])} ({SOURCE_KO.get(now[2], now[2])})"
+            rows.append((_HEAD.get(h, h), _num(h, cur.get(h)), HELD_VALUE, HELD_ORIGIN, now_txt, "-"))
         for i, row in enumerate(rows):
             self.detail.insertRow(i)
             for c, text in enumerate(row):
@@ -329,6 +345,8 @@ class MaterialProposeDialog(QDialog):
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
                 if c in (1, 2):
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if row[3] == HELD_ORIGIN and c in (2, 3):
+                    it.setForeground(QBrush(QColor(theme.WARNING)))
                 self.detail.setItem(i, c, it)
         notes = list(p.notes)
         if replaced:

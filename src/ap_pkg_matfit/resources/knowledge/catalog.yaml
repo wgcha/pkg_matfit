@@ -93,8 +93,9 @@ families:
   semiconductor.si_die:
     label_ko: 실리콘 다이
     aliases: [die, chip, si, silicon, 다이]
-    # 이 이름 안의 일치는 실리콘 다이로 보지 않는다(실리콘 고무·질화규소·산화규소·탄화규소)
-    not_aliases: [silicone, si_3_n_4, sio_2, silicon_nitride, silicon_dioxide, silicon_carbide]
+    # 이 이름(접미·붙여 쓴 변형 포함) 안의 일치는 실리콘 다이로 보지 않는다(실리콘 고무·질화규소·산화규소·탄화규소)
+    not_aliases: [silicone, si_3_n_4, sio_2, si_c, silicon_nitride, silicon_dioxide, silicon_oxide, silicon_carbide,
+                  silicon_rubber]
     signature:
       params: [static_e, rho]
     params:

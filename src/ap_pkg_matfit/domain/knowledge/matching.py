@@ -8,8 +8,11 @@
   3자 이하 별칭은 유사·접두 일치가 없다. 이름의 연속 토큰 묶음(1~3개)을 `_`로 이어 별칭과 비교한다.
 - 가장 긴 정확 일치가 이긴다: 한 이름 안에서 정확 일치(짧은 정확·기억한 이름 = 이름 전체 포함)한 토큰 묶음 안쪽의
   더 짧은 정확 일치와, 그 묶음 안(같은 묶음 포함)의 유사·접두 일치는 점수가 되지 않는다(`die_attach` → die attach,
-  그 안의 `die` → Si 다이 아님). family의 `not_aliases` 묶음 안 일치도 그 family 점수가 되지 않는다(`silicone` →
-  Si 다이 아님). 일치 구간: 정확·유사 = 비교한 묶음, 접두 = 짧은 쪽 글자가 걸친 토큰까지.
+  그 안의 `die` → Si 다이 아님). 더 긴 별칭이 앞부분 관계(접두, 점수 종류가 유사여도)로 일치하면 그 구간 안쪽(더 짧은
+  구간)의 더 짧은 별칭 일치(정확 포함, 기억한 이름 제외)도 점수가 되지 않는다(`die_attachment`·`die_attaching` → die attach 앞부분, 안쪽 `die` → Si 다이
+  아님). family의 `not_aliases`가 덮는 구간(접미·붙여 쓴 변형 포함, `catalog.excluded_spans`) 안 일치도 그 family
+  점수가 되지 않는다(`silicone`·`silicones`·`SiliconeGel` → Si 다이 아님). 일치 구간: 정확·유사 = 비교한 묶음,
+  접두(앞부분 관계) = 별칭이 묶음 앞부분이면 별칭 글자가 걸친 토큰까지, 아니면 묶음.
 - 근거(§6.4): 값 v_f(signature 파라미터마다 range 안 +1, limit 안 0, limit 밖 −1의 평균) + 위치 r_f(±0.5).
 - 확신도(§6.5): high·medium·low, 후보 = 점수 > 0인 상위 3개."""
 from __future__ import annotations
@@ -134,6 +137,15 @@ def _inside(i: int, j: int, spans: Iterable[tuple[int, int]], *, strict: bool = 
     return any(a <= i and j <= b and (not strict or b - a > j - i) for a, b in spans)
 
 
+def prefix_related(r: str, alias: str) -> bool:
+    """묶음 r과 별칭이 앞부분 관계다(같지 않고, 짧은 쪽 ≥ 4자이고 별칭 ≥ 4자, 긴 쪽이 짧은 쪽으로 시작) — 점수 종류가
+    유사여도(`die_attaches` ~ `die_attach`) 접두 관계로 본다."""
+    if r == alias or len(alias) < FUZZY_ALIAS_MIN:
+        return False
+    short, long_ = (r, alias) if len(r) <= len(alias) else (alias, r)
+    return len(short) >= FUZZY_ALIAS_MIN and long_.startswith(short)
+
+
 def _hit_end(tokens: Sequence[str], i: int, j: int, r: str, alias: str, kind: str) -> int:
     """일치 구간의 끝: 별칭이 묶음의 앞부분인 접두 일치는 별칭 글자가 걸친 토큰까지, 나머지는 묶음 끝."""
     if kind != "prefix" or len(alias) >= len(r):
@@ -166,6 +178,7 @@ def name_scores(names: Iterable[str], catalog: Catalog, remembered: Mapping[str,
         if fid in known:
             hits.append((str(fid), REMEMBERED_SCORE, "remembered", full, 0, len(toks)))
         spans = name_spans(toks)
+        longer: list[tuple[int, int, int]] = []                     # 앞부분 관계 일치(시작, 끝, 별칭 길이)
         for fam in catalog.families:
             blocked = excluded_spans(toks, fam.not_aliases)
             for alias in fam.aliases:
@@ -173,9 +186,17 @@ def name_scores(names: Iterable[str], catalog: Catalog, remembered: Mapping[str,
                     s, kind = alias_score(r, alias)
                     if s <= 0:
                         continue
-                    j = _hit_end(toks, i, j, r, alias, kind)
-                    if not _inside(i, j, blocked):
-                        hits.append((fam.family_id, s, kind, alias, i, j))
+                    related = kind != "" and kind not in EXACT_KINDS and prefix_related(r, alias)
+                    j = _hit_end(toks, i, j, r, alias, "prefix" if related else kind)
+                    if _inside(i, j, blocked):
+                        continue
+                    hits.append((fam.family_id, s, kind, alias, i, j))
+                    if related:
+                        longer.append((i, j, len(alias)))
+        # 더 긴 별칭의 앞부분 관계 일치(접두·토큰 경계) 구간 안쪽(더 짧은 구간)의 더 짧은 별칭 일치(정확 포함)는 버린다
+        # (die_attachment → die_attach 앞부분, 안쪽 die → Si 다이 아님). 남은 정확 일치가 가장 긴 정확 일치 규칙을 이룬다.
+        hits = [h for h in hits if h[2] == "remembered" or not any(
+            a <= h[4] and h[5] <= b and b - a > h[5] - h[4] and n > len(h[3]) for a, b, n in longer)]
         exact = [(i, j) for _f, _s, kind, _a, i, j in hits if kind in EXACT_KINDS]
         for f, s, kind, alias, i, j in hits:
             if not _inside(i, j, exact, strict=kind in EXACT_KINDS):
@@ -290,6 +311,6 @@ def evidence_text(c: FamilyCandidate | None) -> str:
 
 
 __all__ = ["Classification", "FamilyCandidate", "NameHit", "alias_score", "classify", "confidence_of",
-           "evidence_text", "name_groups", "name_scores", "name_spans", "rank", "role_evidence", "score_family",
-           "similarity",
+           "evidence_text", "name_groups", "name_scores", "name_spans", "prefix_related", "rank", "role_evidence",
+           "score_family", "similarity",
            "value_evidence", "CONFIDENCES", "NAME_KINDS", "NAME_KIND_KO", "SIMILAR_MIN"]

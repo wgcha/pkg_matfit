@@ -1,8 +1,11 @@
 """재료 제안 구조(단계 22 K2 §6.6, GUI·에이전트 공용): 분류 후보 + 값·탐색 범위 제안 + 적용 계획.
 
 - 값: family 권장 모델(`models[0]`)·경화 형식의 파라미터만. 이력 중앙값(K4, n ≥ 3) → 병합 카탈로그 `typical`(그 값이 온
-  층이 출처). 비 항목(`ratio_to`)은 대상 값 × 비. 제안 값은 유효 한계(사용자 절대 한계 ∩ 그 family 카탈로그 한계 ∩
-  모델 하드 범위, 비 항목은 카탈로그 비 한계 × 대상 값) 안으로 맞추고 맞췄으면 `notes`에 적는다.
+  층이 출처). 비 항목(`ratio_to`)은 대상 값 × 비. 제안 값은 유효 한계 안으로 맞추고 맞췄으면 `notes`에 적는다. 유효 한계 =
+  모델 하드 범위 ∩ 쪽별 병합 절대 한계(`search_bounds.merge_limit` — 쪽마다 사용자 절대 한계가 있으면 그것, 없으면 그
+  family 카탈로그 한계, 비 항목은 카탈로그 비 한계 × 대상 값; 표·컴파일러와 같은 규칙). 유효 한계가 뒤집히면(사용자
+  한계와 카탈로그 한계 충돌, 예: 사용자 상한 < 카탈로그 하한) 그 파라미터는 값·범위를 제안하지 않고(지금 값 유지)
+  `held`·`notes`에 원인을 적는다.
 - 범위: 같은 우선순위의 `range`(로그 키도 그대로)를 유효 한계로 자른다. 한 점·자른 뒤 빈 범위·제안 값이 범위 밖·제안 값이
   범위 끝 1% 안(정규화 좌표 — 사용자 지정 범위의 탐색 눈금(상한 ≥ 10 × 하한이면 로그)과 로그 키(비율 규칙)의 로그 눈금 중
   하나라도)이면 그 범위 대신 제안 값 기준 자동 규칙(×0.5~×2 로그·±0.3 분율, `search_bounds.key_bounds`, 유효 한계로
@@ -21,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Mapping, Sequence
 
 from ..materials import ParameterSpec
-from ..search_bounds import Limit, auto_rule_text, key_bounds, legacy_log, norm_limit
+from ..search_bounds import Limit, auto_rule_text, key_bounds, legacy_log, limit_text, merge_limit, norm_limit
 from .catalog import HARDENING_PARAMS, Catalog, Family, ParamEntry
 from .matching import CONFIDENCES, Classification, FamilyCandidate, classify, evidence_text
 from .plausibility import AT_LIMIT_FRACTION, position
@@ -40,6 +43,7 @@ ORIGIN_KO = {"history": "이력", "user": "사용자", "team": "팀", "builtin":
 NOTE_RAW_CARD = "원본 카드 재료 — 분류만 적용합니다(값·범위는 카드 원본)"
 NOTE_VALUE_CARD = "값 카드 연결 재료 — 값을 적용하면 카드 값과 달라져 '수정됨'이 됩니다"
 NOTE_NO_PARAMS = "이 계열은 카탈로그 값이 없습니다 — 분류만 적용합니다"
+LIMIT_SIDE_KO = {"user": "사용자 절대 한계", "catalog": "카탈로그 한계", "": "모델 한계"}
 _REL = 1e-9
 
 __all__ = ["ApplyPlan", "CardRef", "FamilyCandidate", "HistoryPrior", "MaterialInput", "MaterialProposal",
@@ -127,6 +131,7 @@ class MaterialProposal:
     layer_names: tuple[str, ...] = field(default=())
     chosen: bool = False
     imported: bool = False
+    held: tuple[str, ...] = ()           # 유효 한계가 뒤집혀(사용자·카탈로그 한계 충돌) 제안하지 않은 파라미터(지금 값 유지)
 
     @property
     def applicable(self) -> bool:
@@ -138,6 +143,15 @@ class MaterialProposal:
         """"이 이름 기억"을 쓸 수 있다: 사람이 확인하는 규칙 행이고 적용할 수 있으며(low는 고른 뒤), 재료 키가 가져온
         `.k` 이름에서 오지 않았다(§0a-6)."""
         return self.source == "rules" and self.applicable and not self.imported
+
+    @property
+    def remember_default(self) -> bool:
+        """"이 이름 기억"의 기본값: 기억할 수 있고, 규칙 분류가 high이면서 적용할 family가 그 1위이고 이름 근거가 정확 별칭
+        (또는 이미 기억한 이름) 일치일 때만 켠다. 접두·유사·짧은 별칭·이름 없음(값·위치만)·1위가 아닌 family를 고름·이미
+        분류됨(assigned)은 끈다 — 잘못 맞춘 이름을 기억하면 다음에 2.5점(기억한 이름)으로 굳는다."""
+        top = self.candidates[0] if self.candidates else None
+        return (self.rememberable and self.confidence == "high" and top is not None
+                and top.family_id == self.family_id and top.name_kind in ("exact", "remembered"))
 
     def candidate(self, family_id: str | None = None) -> FamilyCandidate | None:
         fid = self.family_id if family_id is None else family_id
@@ -208,32 +222,48 @@ def _plan_params(family: Family, inp: MaterialInput, specs: Mapping[str, Paramet
     return want, clears, hint.mode, hint.hardening, notes
 
 
-def _window(spec: ParameterSpec | None, *limits: Limit | None) -> tuple[float, float] | None:
-    """모델 하드 범위 ∩ 한계들. 비면(하한 ≥ 상한) None."""
+@dataclass(frozen=True, slots=True)
+class _Window:
+    """제안 값의 유효 한계 [lo, hi]와 쪽마다 그 끝을 정한 한계 이름(사용자 절대 한계·카탈로그 한계·모델 한계)."""
+    lo: float
+    hi: float
+    names: tuple[str, str]
+
+
+def _effective(spec: ParameterSpec | None, user: Limit | None, catalog: Limit | None) -> _Window | None:
+    """제안 값의 유효 한계 = 모델 하드 범위 ∩ 쪽별 병합 절대 한계(`search_bounds.merge_limit`: 쪽마다 사용자 한계가 있으면
+    그것이 이기고, 없으면 카탈로그 한계 — 표·`key_bounds`·컴파일러와 같은 규칙). 하한 ≥ 상한(뒤집힘: 사용자 한계와
+    카탈로그 한계가 충돌하거나 모델 범위와 겹치지 않음)이면 None — 그 파라미터는 제안하지 않는다."""
+    lim, origin = merge_limit(user, catalog)
     lo = float(spec.lower) if spec is not None else -math.inf
     hi = float(spec.upper) if spec is not None else math.inf
-    for lim in limits:
-        a, b = norm_limit(lim)
-        if a is not None and math.isfinite(a):
-            lo = max(lo, a)
-        if b is not None and math.isfinite(b):
-            hi = min(hi, b)
-    return (lo, hi) if lo < hi else None
+    names = [LIMIT_SIDE_KO[""], LIMIT_SIDE_KO[""]]
+    a, b = lim
+    if a is not None and math.isfinite(a) and a >= lo:
+        lo, names[0] = a, LIMIT_SIDE_KO.get(origin[0], LIMIT_SIDE_KO[""])
+    if b is not None and math.isfinite(b) and b <= hi:
+        hi, names[1] = b, LIMIT_SIDE_KO.get(origin[1], LIMIT_SIDE_KO[""])
+    return _Window(lo, hi, (names[0], names[1])) if lo < hi else None
 
 
-def _effective(spec: ParameterSpec | None, user: Limit | None, catalog: Limit | None) -> tuple[float, float]:
-    """제안 값의 유효 한계 = 모델 ∩ 사용자 절대 한계 ∩ 카탈로그 한계. 사용자·카탈로그가 겹치지 않으면 사용자 한계가
-    이긴다(탐색이 쓰는 규칙), 그것도 비면 모델 범위."""
-    return (_window(spec, user, catalog) or _window(spec, user) or _window(spec)
-            or (-math.inf, math.inf))
-
-
-def _limit_name(x: float, user: Limit | None, catalog: Limit | None, side: int) -> str:
-    if norm_limit(user)[side] == x:
-        return "사용자 절대 한계"
-    if norm_limit(catalog)[side] == x:
-        return "카탈로그 한계"
-    return "모델 한계"
+def _conflict_note(p: str, spec: ParameterSpec | None, user: Limit | None, catalog: Limit | None) -> str:
+    """유효 한계가 뒤집힌 파라미터의 메모: 원인(사용자 절대 한계와 카탈로그 한계 충돌 · 사용자 한계 자체가 뒤집힘 · 모델
+    범위와 겹치지 않음)과 쪽별 병합 유효 한계."""
+    u, c = norm_limit(user), norm_limit(catalog)
+    lim, origin = merge_limit(user, catalog)
+    m_lo = float(spec.lower) if spec is not None else -math.inf
+    m_hi = float(spec.upper) if spec is not None else math.inf
+    lo = m_lo if lim[0] is None else max(lim[0], m_lo)
+    hi = m_hi if lim[1] is None else min(lim[1], m_hi)
+    if u[0] is not None and u[1] is not None and not u[0] < u[1]:
+        why = f"사용자 절대 한계 [{limit_text(u)}]가 뒤집혀"
+    elif "user" in origin and "catalog" in origin:
+        why = f"사용자 절대 한계 [{limit_text(u)}]와 카탈로그 한계 [{limit_text(c)}]가 충돌해"
+    else:
+        what = LIMIT_SIDE_KO["user" if "user" in origin else "catalog"]
+        why = f"{what} [{limit_text(lim)}]가 모델 한계 [{m_lo:g} ~ {m_hi:g}]와 겹치지 않아"
+    return (f"{p}: {why} 유효 한계(쪽마다 사용자 한계 우선) [{lo:g} ~ {hi:g}]가 뒤집혔습니다 — 값·탐색 범위를 "
+            "제안하지 않고 지금 값을 둡니다. PKG 표에서 절대 한계를 고치세요")
 
 
 def near_edge(x: float, lo: float, hi: float, spec: ParameterSpec | None) -> bool:
@@ -247,6 +277,17 @@ def near_edge(x: float, lo: float, hi: float, spec: ParameterSpec | None) -> boo
     return False
 
 
+@dataclass(frozen=True, slots=True)
+class _Values:
+    values: tuple[ProposedValue, ...]
+    bounds: tuple[ProposedBound, ...]
+    clears: tuple[str, ...]
+    mode_hint: str
+    hardening: str
+    notes: tuple[str, ...]
+    held: tuple[str, ...]
+
+
 def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, ParameterSpec], *,
                     history: Mapping[str, HistoryPrior] | None = None,
                     limits: Mapping[str, Limit] | None = None,
@@ -254,7 +295,14 @@ def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Para
                                tuple[str, ...]]:
     """(값, 범위, 지울 파라미터, 권장 모드, 권장 경화 형식, 메모). `history` = 파라미터 → 이력 사전값(K4),
     `limits` = 그 재료 키의 사용자 절대 한계(PKG 표의 저장 전 상태 포함 — 값을 맞추고 범위를 자를 때만, 제안은 한계를
-    쓰지 않는다)."""
+    쓰지 않는다). 유효 한계가 뒤집힌 파라미터는 값·범위에서 빠지고 메모에 원인이 남는다(`MaterialProposal.held`)."""
+    v = _proposal_values(family, inp, specs, history=history, limits=limits)
+    return v.values, v.bounds, v.clears, v.mode_hint, v.hardening, v.notes
+
+
+def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, ParameterSpec], *,
+                     history: Mapping[str, HistoryPrior] | None = None,
+                     limits: Mapping[str, Limit] | None = None) -> _Values:
     history = history or {}
     limits = limits or {}
     want, clears, mode_hint, hardening, notes = _plan_params(family, inp, specs)
@@ -264,23 +312,27 @@ def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Para
     pending_ratio: list[tuple[str, ParamEntry]] = []
     cat_limits: dict[str, Limit] = {}
     clipped: set[str] = set()
+    held: list[str] = []
 
     def ref_of(e: ParamEntry) -> float | None:
         ref = values[e.ratio_to].value if e.ratio_to in values else have.get(e.ratio_to)
         return None if ref is None or not math.isfinite(float(ref)) or float(ref) <= 0 else float(ref)
 
-    def fit(p: str, pv: ProposedValue, cat: Limit | None) -> ProposedValue:
-        """제안 값을 유효 한계 안으로(맞췄으면 메모)."""
+    def fit(p: str, pv: ProposedValue, cat: Limit | None) -> None:
+        """제안 값을 유효 한계 안으로(맞췄으면 메모). 유효 한계가 뒤집히면 제안하지 않는다(지금 값 유지, 메모)."""
         cat_limits[p] = cat
-        lo, hi = _effective(specs.get(p), limits.get(p), cat)
-        x = min(max(pv.value, lo), hi)
-        if x == pv.value:
-            return pv
-        side = 0 if x == lo else 1
-        clipped.add(p)
-        notes.append(f"{p}: 제안 값 {pv.value:g}이 {_limit_name(x, limits.get(p), cat, side)} 밖이라 한계 끝 {x:g}로 "
-                     "맞췄습니다 — 한계에 붙음으로 판정될 수 있습니다")
-        return ProposedValue(p, x, pv.origin, pv.n_history)
+        win = _effective(specs.get(p), limits.get(p), cat)
+        if win is None:
+            held.append(p)
+            notes.append(_conflict_note(p, specs.get(p), limits.get(p), cat))
+            return
+        x = min(max(pv.value, win.lo), win.hi)
+        if x != pv.value:
+            clipped.add(p)
+            notes.append(f"{p}: 제안 값 {pv.value:g}이 {win.names[0 if x == win.lo else 1]} 밖이라 한계 끝 {x:g}로 "
+                         "맞췄습니다 — 한계에 붙음으로 판정될 수 있습니다")
+            pv = ProposedValue(p, x, pv.origin, pv.n_history)
+        values[p] = pv
 
     for p in want:
         e = family.param(p)
@@ -293,13 +345,13 @@ def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Para
             pv = ProposedValue(p, float(h.median), "history", int(h.n))
         else:
             pv = ProposedValue(p, float(e.typical), e.layer)
-        values[p] = fit(p, pv, e.limit)
+        fit(p, pv, e.limit)
     for p, e in pending_ratio:
         ref = ref_of(e)
         if ref is None:
             notes.append(f"{p}: 기준 {e.ratio_to} 값이 없어 비 항목을 제안하지 않습니다")
             continue
-        values[p] = fit(p, ProposedValue(p, float(e.typical) * ref, e.layer), (e.limit[0] * ref, e.limit[1] * ref))
+        fit(p, ProposedValue(p, float(e.typical) * ref, e.layer), (e.limit[0] * ref, e.limit[1] * ref))
     for p in [q for q in specs if q in values]:
         spec = specs.get(p)
         if spec is None or spec.role == "fixed":
@@ -313,8 +365,9 @@ def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Para
         else:
             k = (ref_of(e) or 1.0) if e.ratio_to else 1.0
             lo0, hi0, origin, what = e.range[0] * k, e.range[1] * k, "catalog", "카탈로그 범위"
-        eff = _effective(spec, limits.get(p), cat_limits.get(p))
-        lo, hi = max(lo0, eff[0]), min(hi0, eff[1])
+        win = _effective(spec, limits.get(p), cat_limits.get(p))
+        assert win is not None                      # 뒤집힌 파라미터는 values에 없다
+        lo, hi = max(lo0, win.lo), min(hi0, win.hi)
         reason = ""
         if not lo0 < hi0:
             reason = f"{what}가 한 점이라"
@@ -336,7 +389,8 @@ def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Para
             notes.append(f"{p}: 제안 값이 유효 한계 끝이라 한계에 붙음으로 판정될 수 있습니다")
     order = list(specs)
     vals = tuple(sorted(values.values(), key=lambda v: order.index(v.param) if v.param in order else 99))
-    return vals, tuple(bounds), clears, mode_hint, hardening, tuple(notes)
+    return _Values(vals, tuple(bounds), clears, mode_hint, hardening, tuple(notes),
+                   tuple(sorted(held, key=lambda q: order.index(q) if q in order else 99)))
 
 
 # ---------------------------------------------------------------- 제안
@@ -364,6 +418,7 @@ def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Map
     values: tuple[ProposedValue, ...] = ()
     bounds: tuple[ProposedBound, ...] = ()
     clears: tuple[str, ...] = ()
+    held: tuple[str, ...] = ()
     mode_hint = hardening = ""
     if fam is not None:
         if fam.models:
@@ -373,14 +428,15 @@ def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Map
         elif not fam.params:
             notes.append(NOTE_NO_PARAMS)
         else:
-            values, bounds, clears, mode_hint, hardening, extra = proposal_values(
-                fam, inp, specs, history=history, limits=limits)
-            notes.extend(extra)
+            pv = _proposal_values(fam, inp, specs, history=history, limits=limits)
+            values, bounds, clears, mode_hint, hardening, held = (pv.values, pv.bounds, pv.clears, pv.mode_hint,
+                                                                  pv.hardening, pv.held)
+            notes.extend(pv.notes)
             if inp.card is not None and inp.card.kind == "value" and values:
                 notes.append(NOTE_VALUE_CARD)
     return MaterialProposal(inp.material, inp.current_family, cands, family_id if fam is not None else "", conf,
                             source, values, bounds, mode_hint, hardening, clears, tuple(notes), raw, note,
-                            inp.layer_names, chosen, inp.imported)
+                            inp.layer_names, chosen, inp.imported, held)
 
 
 def propose(inp: MaterialInput, catalog: Catalog, specs: Mapping[str, ParameterSpec],
