@@ -346,3 +346,39 @@ def test_knowledge_check_baseline_and_run(project, capsys):
     assert out.startswith(f"{rid} 물리 타당성(지금 근거): ") and "미판정(분류 안 된 재료): die" in out
     assert run(project.root, "knowledge", "check", "--run", rid, "--stage", "static_fit") == 0
     assert f"{rid} static_fit 물리 타당성" in capsys.readouterr().out
+
+
+def test_broken_user_catalog_does_not_break_submit_check_validate(project, capsys):
+    """검증 재현(K1 수정): 사용자 catalog.local.yaml에 `note: 2026-02-30`(yaml 값 오류) → 제출·check·families는 기본
+    카탈로그로 되고, validate는 INTERNAL이 아니라 그 층 오류(INVALID_INPUT)."""
+    from ap_pkg_matfit.bootstrap import user_settings_dir
+    d = user_settings_dir() / "knowledge"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "catalog.local.yaml").write_text("schema: 1\nunits: ton-mm-s\nnote: 2026-02-30\n", encoding="utf-8")
+    app = project.app()
+    app.project_service.set_material_families({"emc": "polymer.emc"})
+    assert run(project.root, "knowledge", "check") == 0
+    assert "기준값 물리 타당성: 미판정" in capsys.readouterr().out          # die 미분류, emc는 기본 카탈로그로 판정
+    assert run(project.root, "knowledge", "families") == 0
+    assert "사용자 카탈로그: 오류 — 무시됨" in capsys.readouterr().out
+    assert run(project.root, "knowledge", "validate") == EXIT_CODES[ErrorCode.INVALID_INPUT]
+    err = capsys.readouterr().err
+    assert "카탈로그 층 오류 1건" in err and "yaml 값 오류" in err
+    rid = submit(project)
+    assert run(project.root, "worker", "--once") == 0
+    capsys.readouterr()
+    assert run(project.root, "knowledge", "check", "--run", rid) == 0
+    assert capsys.readouterr().out.startswith(f"{rid} 물리 타당성(지금 근거): ")
+
+
+def test_knowledge_family_prints_relation_rule_text(project, capsys):
+    from ap_pkg_matfit.bootstrap import user_settings_dir
+    d = user_settings_dir() / "knowledge"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "catalog.local.yaml").write_text(
+        "schema: 1\nunits: ton-mm-s\nsources:\n  syn_src: {kind: internal_test, note: 합성}\n"
+        "overrides:\n  polymer.emc:\n    relations_add:\n"
+        "      - {rule: 'tens_stress/static_e < 0.05', grade: caution, src: [syn_src]}\n", encoding="utf-8")
+    assert run(project.root, "knowledge", "families", "--family", "polymer.emc") == 0
+    out = capsys.readouterr().out
+    assert "  관계식: tens_stress/static_e < 0.05 (caution, 출처 syn_src)" in out and "Term(" not in out

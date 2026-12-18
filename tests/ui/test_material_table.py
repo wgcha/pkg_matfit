@@ -269,6 +269,7 @@ def test_baseline_cell_grade_colors_and_tooltip(make_window, project):
     assert mt.grade_of("emc", "static_e") == "caution"
     tip = mt.table.item(mt.materials().index("emc"), 2 + PARAMS.index("static_e")).toolTip()
     assert "범위 11000~30000 MPa" in tip and "한계 5500~60000 MPa (기본 카탈로그:" in tip and "상온" in tip
+    assert "rule_half_double) · 규칙 한계" in tip                 # 규칙(범위 ÷2·×2)으로 정한 한계 표시
     mt.set_value("emc", "static_e", "100000")                   # 한계 밖 = 비물리
     assert mt.grade_of("emc", "static_e") == "unphysical"
     mt.set_value("emc", "static_e", "20000")
@@ -291,7 +292,7 @@ def test_catalog_limit_grey_then_user_limit_wins_per_side(make_window, project, 
     lo_cell, hi_cell = mt.bounds.item(r, B_LIM_LO), mt.bounds.item(r, B_LIM_HI)
     assert (lo_cell.text(), hi_cell.text()) == ("5500", "60000")
     assert lo_cell.font().italic() and not lo_cell.font().bold()
-    assert lo_cell.toolTip().startswith("카탈로그 한계(몰드 수지(EMC), 기본 카탈로그)")
+    assert lo_cell.toolTip().startswith("카탈로그 한계(몰드 수지(EMC), 기본 카탈로그) · 규칙 한계.")
     mt.set_limit(key, "", "100000")                             # 상한만 사용자 한계
     pump(lambda: mt.key_bounds()[key][1].limit_origin == ("catalog", "user"))
     assert mt.key_bounds()[key][1].limit == (5500.0, 100000.0)
@@ -309,3 +310,33 @@ def test_range_source_shows_catalog_origin(make_window, project):
     _mp, mt = _model_page(make_window, app)
     row = next(t for t in mt.bound_row_texts() if t.startswith("emc E"))
     assert row.endswith("사용자 지정(카탈로그)")
+
+
+def test_broken_user_catalog_keeps_family_column_and_reports_layer(make_window, project):
+    """검증 재현(K1 수정): 사용자 catalog.local.yaml에 `note: 2026-02-30`(yaml 값 오류) → 분류 칸은 기본 카탈로그로
+    그대로, 표 아래 줄에 "(사용자 카탈로그 오류 — 무시됨)"."""
+    from ap_pkg_matfit.bootstrap import user_settings_dir
+    d = user_settings_dir() / "knowledge"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "catalog.local.yaml").write_text("schema: 1\nunits: ton-mm-s\nnote: 2026-02-30\n", encoding="utf-8")
+    from ap_pkg_matfit.ui.pages.material_table import C_FAM
+    _mp, mt = _model_page(make_window, project.app())
+    assert not mt.table.isColumnHidden(C_FAM) and mt.family_options()
+    line = mt.knowledge_line.text()
+    assert "(사용자 카탈로그 오류 — 무시됨)" in line and "yaml 값 오류" in mt.knowledge_line.toolTip()
+
+
+def test_catalog_failure_is_shown_not_silently_dropped(make_window, project):
+    from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+    from ap_pkg_matfit.ui.pages.material_table import C_FAM
+    app = project.app()
+
+    def boom():
+        raise MatfitError(ErrorCode.INTERNAL, "합성 카탈로그 오류")
+
+    app.knowledge.catalog = boom
+    mp, mt = _model_page(make_window, app)
+    assert mt.table.isColumnHidden(C_FAM)
+    assert mt.knowledge_line.isVisibleTo(mt)
+    assert mt.knowledge_line.text().startswith("재료 카탈로그를 읽지 못했습니다 — 재료 분류·물리 타당성 표시 없음")
+    assert "합성 카탈로그 오류" in mt.knowledge_line.text() and "합성 카탈로그 오류" in mp.pkg_message.text()

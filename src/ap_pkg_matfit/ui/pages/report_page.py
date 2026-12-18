@@ -289,8 +289,14 @@ class ReportPage(QWidget):
         if rid is not None and fn is not None:
             try:
                 v = fn(rid)
-            except Exception:  # noqa: BLE001 - 표시 보조(승인 때 서비스가 다시 판정)
-                v = None
+            except Exception as e:  # noqa: BLE001 - 표시 보조(승인 때 서비스가 다시 판정): 못 낸 이유를 보인다
+                self._plaus = None
+                self.plaus_label.setText(f"물리 타당성: 판정하지 못했습니다 — {describe_error(e)} (승인할 때 다시 판정합니다)")
+                self.plaus_label.setToolTip("")
+                theme.set_tone(self.plaus_label, "danger")
+                self.plaus_label.setVisible(True)
+                self.reason_edit.setPlaceholderText("판단 근거(게이트·검증 결과 등)")
+                return
         self._plaus = v
         if v is None:
             self.plaus_label.setText("")

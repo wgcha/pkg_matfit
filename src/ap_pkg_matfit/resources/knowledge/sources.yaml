@@ -298,7 +298,6 @@ sources:
   henkel_8008ht_ds:
     kind: datasheet_range
     title: Henkel silver-filled die attach paste TDS (8008HT)
-    year: 8008
     url: https://datasheets.tdx.henkel.com/LOCTITE-ABLESTIK-8008HT-en_GL.pdf
     quote: 'Tensile modulus (DMTA): -65 C 9,703; 25 C 6,662; 150 C 3,821; 250 C 2,451 N/mm2; Tg (TMA) 264 C; application:
       Die attach'

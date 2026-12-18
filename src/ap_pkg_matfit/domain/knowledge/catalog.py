@@ -31,6 +31,8 @@ RELATION_GRADES = ("caution", "unphysical")
 BUILTIN_SOURCE_KINDS = ("paper", "handbook", "standard", "datasheet_range", "rule")
 LOCAL_SOURCE_KINDS = BUILTIN_SOURCE_KINDS + ("internal_test",)
 LOCAL_PREFIX = {"user": "local_", "team": "team_"}
+SOURCE_BASIS = ("source", "source")
+RULE_LIMIT_KO = "규칙 한계"
 MAX_LABEL = 40
 MAX_REASON = 500
 MIN_ALIAS = 2
@@ -254,6 +256,7 @@ class BasisEntry:
     limit_layer: str = "builtin"
     limit_src: tuple[str, ...] = ()
     limit_reason: str = ""
+    limit_basis: tuple[str, str] = field(default=SOURCE_BASIS, metadata={OMIT_DEFAULT: True})   # (하한, 상한) 근거
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +290,19 @@ class KnowledgeBasis:
         """탐색 절대 한계 기본값(카탈로그 limit). 비 항목(`ratio_to`)·항목 없음 → None."""
         e = self.entry(key)
         return None if e is None or e.ratio_to else (float(e.limit[0]), float(e.limit[1]))
+
+
+def rule_limit_text(basis: Sequence[str], side: str = "") -> str:
+    """한계 근거 표시: 규칙(`limit_basis: rule`, 범위 ÷2·×2 등)으로 정한 한계면 "규칙 한계"(한쪽만이면 "하한 규칙 한계"·
+    "상한 규칙 한계"), 출처 기반이면 "". `side`(lower|upper)를 주면 그 쪽만 본다."""
+    lo, hi = (tuple(basis) + ("source", "source"))[:2]
+    if side:
+        return RULE_LIMIT_KO if (lo if side == "lower" else hi) == "rule" else ""
+    if lo == "rule" and hi == "rule":
+        return RULE_LIMIT_KO
+    if lo == "rule" or hi == "rule":
+        return f"{'하한' if lo == 'rule' else '상한'} {RULE_LIMIT_KO}"
+    return ""
 
 
 # ---------------------------------------------------------------- 이름 정규화(§6.2)
@@ -677,13 +693,16 @@ def _parse_override(fid: Any, d: Any, layer: str, specs: Mapping[str, ParameterS
         basis = _basis(pd["limit_basis"], w, bad) if "limit_basis" in pd else None
         src = _src(pd.get("src"), w, bad, required=False)
         reason = pd.get("reason", "")
-        if "limit" in pd:
-            if not isinstance(reason, str) or not (1 <= len(reason.strip()) and len(reason) <= MAX_REASON):
-                bad(f"{w}: limit을 바꾸려면 reason(1~{MAX_REASON}자)이 필요하다")
-            if not src:
-                bad(f"{w}: limit을 바꾸려면 src(출처)가 필요하다")
-        if ("typical" in pd or "range" in pd) and not src:
-            bad(f"{w}: typical·range를 바꾸려면 src(출처)가 필요하다")
+        # 판정을 바꿀 수 있는 칸(limit·range·ratio_to)은 이유와 출처가 함께 있어야 한다(결정 0a-2, §3.4).
+        # limit_basis는 한계 근거 표시라 limit과 함께만 바꾼다. typical은 출처만.
+        graded = [k for k in ("limit", "range", "ratio_to") if k in pd]
+        if graded and not (isinstance(reason, str) and 1 <= len(reason.strip()) and len(reason) <= MAX_REASON):
+            bad(f"{w}: {'·'.join(graded)}을(를) 바꾸려면 reason(1~{MAX_REASON}자)이 필요하다")
+        changed = [k for k in ("typical", "limit", "range", "ratio_to") if k in pd]
+        if changed and not src:
+            bad(f"{w}: {'·'.join(changed)}을(를) 바꾸려면 src(출처)가 필요하다")
+        if "limit_basis" in pd and "limit" not in pd:
+            bad(f"{w}: limit_basis는 limit과 함께만 바꾼다")
         fix = pd.get("fix")
         if fix is not None and fix not in FIX_KINDS:
             bad(f"{w}: fix는 never|prefer|always: {fix!r}")
@@ -809,15 +828,19 @@ def _apply_override(fam: Family, ov: FamilyOverride, layer: str, specs: Mapping[
             params[po.name] = ParamEntry(po.name, po.typical, po.range, po.limit, po.limit_basis, po.src,
                                          po.fix or "never", ratio, note, layer, layer, po.src, po.reason)
             continue
+        if po.ratio_to is not None and po.ratio_to != cur.ratio_to and (
+                po.typical is None or po.range is None or po.limit is None):
+            # 비 대상이 바뀌면 값의 뜻(단위)이 바뀐다: 아래 층 typical·range·limit을 그대로 쓸 수 없다
+            bad(f"{w}: ratio_to를 바꾸려면 typical·range·limit도 함께 줘야 한다(값의 뜻이 바뀜)")
+            continue
         new = cur
         if po.typical is not None or po.range is not None:
             new = replace(new, typical=po.typical if po.typical is not None else new.typical,
                           range=po.range if po.range is not None else new.range, src=po.src, layer=layer)
         if po.limit is not None:
+            # 로컬 층 한계는 그 층의 출처·이유로 보고한다(근거를 따로 안 주면 출처 기반 — 아래 층의 "규칙"을 잇지 않음)
             new = replace(new, limit=po.limit, limit_layer=layer, limit_src=po.src, limit_reason=po.reason.strip(),
-                          limit_basis=po.limit_basis or new.limit_basis)
-        elif po.limit_basis is not None:
-            new = replace(new, limit_basis=po.limit_basis)
+                          limit_basis=po.limit_basis or ("source", "source"))
         if po.fix is not None:
             new = replace(new, fix=po.fix)
         if po.note is not None:
@@ -868,6 +891,29 @@ def fingerprint_of(units: str, temperature: str, model_id: str, groups: Sequence
                          "sources": sorted(sources, key=lambda s: s.source_id)})
 
 
+def _merge_layer(pl: ParsedLayer, fam: dict[str, Family], src: dict[str, Source],
+                 groups: tuple[tuple[str, str], ...], specs: Mapping[str, ParameterSpec], bad: _Bad) -> None:
+    """층 하나를 아래 층 병합 결과(`fam`·`src` 사본)에 적용하고 병합 검사 이슈를 `bad`에 남긴다."""
+    for s in pl.sources:
+        if s.source_id in src:
+            bad(f"출처 ID {s.source_id}가 아래 층에 이미 있다(다른 ID를 쓰세요)")
+        src[s.source_id] = s
+    for f in pl.families:
+        if f.family_id in fam:
+            bad(f"family {f.family_id}가 아래 층에 이미 있다 — 덮어쓰기는 overrides로")
+            continue
+        fam[f.family_id] = f
+    for ov in pl.overrides:
+        target = fam.get(ov.family_id)
+        if target is None or target.layer == pl.layer:
+            bad(f"overrides.{ov.family_id}: 아래 층에 없는 family")
+            continue
+        fam[ov.family_id] = _apply_override(target, ov, pl.layer, specs, bad)
+    trial = Catalog(UNITS, TEMPERATURE, MODEL_ID, pl.groups or groups, tuple(fam.values()), tuple(src.values()))
+    for i in validate_merged(trial, specs):    # 아래 층까지는 이미 통과 → 새 이슈는 이 층 탓
+        bad(i.message)
+
+
 def merge(layers: Sequence[ParsedLayer | None],
           specs: Mapping[str, ParameterSpec] | None = None) -> tuple[Catalog, list[LayerIssue]]:
     """builtin → team(나열 순) → user 순서로 병합. 로컬 층은 미리 적용해 보고 오류가 있으면 그 층 전체를 버린다(이슈).
@@ -883,24 +929,12 @@ def merge(layers: Sequence[ParsedLayer | None],
         bad = _Bad(pl.layer, pl.label)
         fam = dict(families)
         src = dict(sources)
-        for s in pl.sources:
-            if s.source_id in src:
-                bad(f"출처 ID {s.source_id}가 아래 층에 이미 있다(다른 ID를 쓰세요)")
-            src[s.source_id] = s
-        for f in pl.families:
-            if f.family_id in fam:
-                bad(f"family {f.family_id}가 아래 층에 이미 있다 — 덮어쓰기는 overrides로")
-                continue
-            fam[f.family_id] = f
-        for ov in pl.overrides:
-            target = fam.get(ov.family_id)
-            if target is None or target.layer == pl.layer:
-                bad(f"overrides.{ov.family_id}: 아래 층에 없는 family")
-                continue
-            fam[ov.family_id] = _apply_override(target, ov, pl.layer, specs, bad)
-        trial = Catalog(UNITS, TEMPERATURE, MODEL_ID, pl.groups or groups, tuple(fam.values()), tuple(src.values()))
-        for i in validate_merged(trial, specs):    # 아래 층까지는 이미 통과 → 새 이슈는 이 층 탓
-            bad(i.message)
+        try:
+            _merge_layer(pl, fam, src, groups, specs, bad)
+        except Exception as e:  # noqa: BLE001 - 로컬 층 하나의 예상 못 한 오류는 그 층만 버린다(§3.1)
+            if pl.layer == "builtin":
+                raise
+            bad(f"병합 중 오류 {type(e).__name__}: {e}")
         if bad.issues:
             issues.extend(bad.issues)
             continue
@@ -970,7 +1004,8 @@ def basis_from(catalog: Catalog, families: Iterable[MaterialFamily],
             if specs is not None and p.name not in specs:
                 continue
             entries.append(BasisEntry(f"{mf.material}.{p.name}", fam.family_id, p.typical, p.range, p.limit,
-                                      p.ratio_to, p.limit_layer, p.limit_src or p.src, p.limit_reason))
+                                      p.ratio_to, p.limit_layer, p.limit_src or p.src, p.limit_reason,
+                                      (str(p.limit_basis[0]), str(p.limit_basis[1]))))
         rels.extend(BasisRelation(mf.material, r.rule, r.grade, r.src) for r in fam.relations)
     return KnowledgeBasis(catalog.fingerprint, catalog.temperature, tuple(fams),
                           tuple(sorted(entries, key=lambda e: e.key)), tuple(rels), tuple(sorted(labels.items())))

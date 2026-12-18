@@ -689,7 +689,7 @@ def _cmd_knowledge_families(args: argparse.Namespace, out: _Out) -> int:
                          f"{prm.limit[0]:g}~{prm.limit[1]:g} ({LAYER_KO.get(prm.limit_layer, prm.limit_layer)}, "
                          f"{basis}, 출처 {', '.join(prm.limit_src or prm.src)})"
                          + (f" · 이유: {prm.limit_reason}" if prm.limit_reason else ""))
-        lines += [f"  관계식: {r.lhs} {r.op} {r.rhs} ({r.grade})" for r in fam.relations]
+        lines += [f"  관계식: {r.rule} ({r.grade}, 출처 {', '.join(r.src) or '-'})" for r in fam.relations]
         lines.append(f"{ROOM_TEMPERATURE_KO}.")
         out.emit({"family": fam, "layers": svc.layers_status()}, lines + _layer_lines(svc))
         return 0

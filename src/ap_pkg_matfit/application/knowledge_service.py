@@ -59,6 +59,7 @@ class CatalogLimit:
     layer: str
     src: tuple[str, ...]
     family_id: str
+    basis: tuple[str, str] = ("source", "source")      # (하한, 상한) 근거: source | rule(규칙 한계 표시)
 
     @property
     def pair(self) -> tuple[float, float]:
@@ -124,14 +125,18 @@ def record_json(stage_id: str, verdict: Verdict, plan_lock: str) -> dict[str, An
 
 
 def read_record(files: ProjectFiles, run_id: str, result_dir: str) -> dict[str, Any] | None:
+    """Stage 판정 파일(`plausibility.json`). 없으면 None. 있는데 못 읽거나 객체가 아니면 MatfitError(INVALID_STATE) —
+    멈춤을 정하는 쪽(`pipeline.guard_lock_stages`)은 이것을 "확정 필요"로 다룬다(fail closed)."""
     rel = f"{run_dir(run_id)}/{result_dir}/{PLAUSIBILITY_FILE}"
     try:
         if not files.exists(rel):
             return None
         d = files.read_json(rel)
-    except (MatfitError, ValueError, OSError):
-        return None
-    return d if isinstance(d, dict) else None
+    except Exception as e:  # noqa: BLE001
+        raise MatfitError(ErrorCode.INVALID_STATE, f"물리 타당성 판정 파일을 읽지 못했다: {rel} ({type(e).__name__})") from e
+    if not isinstance(d, dict):
+        raise MatfitError(ErrorCode.INVALID_STATE, f"물리 타당성 판정 파일 형식 오류(객체가 아님): {rel}")
+    return d
 
 
 def confirmation_block(verdict: Verdict) -> dict[str, Any]:
@@ -201,8 +206,8 @@ class KnowledgeService:
             issues = list(lay.read_issues)
             pl: ParsedLayer | None = None
             if not issues and lay.catalog is not None:
-                pl, li = parse_layer(lay.catalog, lay.layer, specs, tests, label=lay.label)
-                issues += [i.message for i in li]
+                pl, li = _parse_isolated(lay.catalog, lay.layer, specs, tests, lay.label)
+                issues += li
             if lay.layer == "builtin" and (pl is None or issues):
                 raise MatfitError(ErrorCode.INTERNAL, "기본 카탈로그 오류(프로그램 오류): " + "; ".join(issues[:5]))
             parsed.append(pl)
@@ -227,7 +232,10 @@ class KnowledgeService:
         for lay, st_i in zip(layers, range(len(out))):
             if lay.aliases is None or lay.layer == "builtin":
                 continue
-            entries, bad = _parse_aliases(lay.aliases)
+            try:
+                entries, bad = _parse_aliases(lay.aliases)
+            except Exception as e:  # noqa: BLE001 - 별칭 파일 오류는 그 별칭만 버린다
+                entries, bad = [], f"{type(e).__name__}: {e}"
             if bad:
                 out[st_i] = replace(out[st_i], issues=out[st_i].issues + (f"별칭 파일: {bad}",))
                 continue
@@ -285,9 +293,9 @@ class KnowledgeService:
         if lay.catalog is None:
             return ["파일이 없다"]
         specs = self.specs()
-        pl, issues = parse_layer(lay.catalog, layer, specs, TEST_KINDS.ids(), label=lay.label)
+        pl, issues = _parse_isolated(lay.catalog, layer, specs, TEST_KINDS.ids(), lay.label)
         if pl is None:
-            return [i.message for i in issues]
+            return issues
         _, more = merge([*self._parsed_lower(layer), pl], specs)
         return [i.message for i in more if i.layer == layer]
 
@@ -300,7 +308,7 @@ class KnowledgeService:
                 break
             if lay.catalog is None or lay.read_issues:
                 continue
-            pl, _ = parse_layer(lay.catalog, lay.layer, specs, tests, label=lay.label)
+            pl, _ = _parse_isolated(lay.catalog, lay.layer, specs, tests, lay.label)
             out.append(pl)
         return out
 
@@ -357,7 +365,7 @@ class KnowledgeService:
                 if p.ratio_to:
                     continue
                 out[f"{mat}.{p.name}"] = CatalogLimit(p.limit[0], p.limit[1], p.limit_layer, p.limit_src or p.src,
-                                                      fid)
+                                                      fid, (str(p.limit_basis[0]), str(p.limit_basis[1])))
         return out
 
     def manifest_default_limits(self, manifest: ProjectManifest) -> dict[str, tuple[float, float]]:
@@ -657,6 +665,32 @@ class KnowledgeService:
         merged.update({k: float(v) for k, v in values.items()})
         return stage_verdict(pb, search, merged, param_units(plan.get("units") or []), box=self._box(run_id, stage_id))
 
+    def plan_guard_required(self, run_id: str, stage_id: str) -> bool:
+        """worker가 Stage 끝에 낸 판정(계획 근거, 값 = 기준값 ← 앞 Lock ← 이 Stage 최선)을 실행 자료로 다시 내, auto Lock
+        Stage가 사람 확정이 필요한가(`lock_mode == "manual_by_guard"`). 판정 파일을 고치거나 못 읽어도 확정 필요가 빠지지
+        않게 한다(§5.6, fail closed). 계획 근거가 없거나 auto Lock fit Stage가 아니면 False, 다시 내다 오류면 True."""
+        from ap_pkg_matfit.domain.knowledge.plausibility import lock_mode
+        plan = self._plan(run_id)
+        pb = self._plan_basis(plan)
+        st = next((s for s in self._stages(plan) if s.get("stage_id") == stage_id), None)
+        if (pb is None or st is None or st.get("kind") != "fit" or not st.get("lock_output")
+                or st.get("lock_confirmation", "auto") != "auto"):
+            return False
+        try:
+            search = SearchSpace.from_jsonable(st["search"])
+            values = self._baseline(plan)
+            lock = self._lock_values(run_id, plan, st)
+            if lock is not None:
+                values = values.merged(lock)
+            best = self._stage_best(run_id, st)
+            if best is not None:
+                values = values.merged(best)
+            v = stage_verdict(pb, search, values.as_dict(), param_units(plan.get("units") or []),
+                              box=self._box(run_id, stage_id))
+        except Exception:  # noqa: BLE001 - 다시 낼 수 없으면 확정 필요
+            return True
+        return lock_mode(v, "auto") == "manual_by_guard"
+
     # -------------------------------------------------------------- K4가 채움
 
     def record_decision(self, kind: str, run_id: str, stage_id: str | None, reviewer: str) -> None:
@@ -678,6 +712,18 @@ def _change_reason(rec: Mapping[str, Any], now: Verdict) -> str:
             return "(팀 카탈로그 한계 변경)"
         return "(카탈로그 변경)"
     return "(분류 변경)"
+
+
+def _parse_isolated(data: Any, layer: str, specs: Mapping[str, ParameterSpec], tests: Iterable[str],
+                    label: str) -> tuple[ParsedLayer | None, list[str]]:
+    """`parse_layer` + 예상 못 한 오류 격리(§3.1): 로컬 층은 그 층 이슈가 되고(층 거부), 기본 층은 프로그램 오류."""
+    try:
+        pl, issues = parse_layer(data, layer, specs, tests, label=label)  # type: ignore[arg-type]
+    except Exception as e:  # noqa: BLE001
+        if layer == "builtin":
+            raise MatfitError(ErrorCode.INTERNAL, f"기본 카탈로그 오류(프로그램 오류): {type(e).__name__}: {e}") from e
+        return None, [f"검사 중 오류 {type(e).__name__}: {e}"]
+    return pl, [i.message for i in issues]
 
 
 def _parse_aliases(data: Any) -> tuple[list[AliasEntry], str]:

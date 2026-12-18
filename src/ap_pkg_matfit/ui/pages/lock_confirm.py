@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QLabel, QPlainTextEdit
 from ap_pkg_matfit.application.knowledge_service import UNPHYSICAL_GUIDE
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import (
-    GRADE_KO, ROOM_TEMPERATURE_KO, Finding, Grade, Verdict, causes_for, fmt, grade_rank, summary_text,
+    GRADE_KO, ROOM_TEMPERATURE_KO, Finding, Grade, Verdict, causes_for, fmt, grade_rank, limit_mark, summary_text,
 )
 from ap_pkg_matfit.ui import theme
 
@@ -29,7 +29,7 @@ def _limit_text(f: Finding) -> str:
         return "-"
     src = ", ".join(f.limit_src)
     layer = LAYER_KO.get(f.limit_layer, f.limit_layer)
-    return f"{fmt(f.limit[0])} ~ {fmt(f.limit[1])} ({layer}{': ' + src if src else ''})"
+    return f"{fmt(f.limit[0])} ~ {fmt(f.limit[1])} ({layer}{': ' + src if src else ''}){limit_mark(f)}"
 
 
 def rows_of(verdict: Verdict) -> list[tuple[str, str, str, str, Grade, str]]:

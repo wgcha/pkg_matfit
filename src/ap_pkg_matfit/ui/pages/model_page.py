@@ -605,8 +605,10 @@ class ModelPage(QWidget):
             mats = {la.material for p in m.packages for la in p.layers if la.material}
             sugg = {mat: kn.alias_suggestion(mat, m) for mat in mats if mat not in assigned}
             self.material_table.set_families(assigned, {k: v for k, v in sugg.items() if v})
-        except Exception:  # noqa: BLE001 - 카탈로그 오류는 분류 칸만 잃는다(기본 카탈로그 오류는 프로그램 오류)
-            self.material_table.set_knowledge(())
+        except Exception as e:  # noqa: BLE001 - 카탈로그 오류는 분류 칸만 잃는다(기본 카탈로그 오류는 프로그램 오류)
+            msg = f"재료 카탈로그를 읽지 못했습니다 — 재료 분류·물리 타당성 표시 없음: {describe_error(e)}"
+            self.material_table.set_knowledge((), status=(msg, ""))      # 표 아래 줄에 이유를 남긴다
+            say(self.pkg_message, msg, "danger")
 
     def refresh_materials(self) -> None:
         """재료 물성 표 행: 적층 = 층 표 재료 키·모델, 가져온 모델 = 연결한 재료 키(모델 자동)."""

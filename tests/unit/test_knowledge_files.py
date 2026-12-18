@@ -222,3 +222,111 @@ def test_bootstrap_knowledge_source_reads_settings(tmp_path, monkeypatch):
     src = bootstrap.knowledge_source()
     assert [x.layer for x in src.layers()] == ["builtin", "team", "user"]
     assert src.user_catalog_path() == str(tmp_path / "cfg" / "knowledge" / KF.CATALOG_FILE)
+
+
+# ---------------------------------------------------------------- K1 수정: 로컬 층의 어떤 읽기·검사 오류도 그 층만 거부
+
+@pytest.mark.parametrize("text", [
+    "schema: 1\nunits: ton-mm-s\nnote: 2026-02-30\n",          # 없는 날짜(ValueError)
+    "schema: 1\nunits: ton-mm-s\nx: !!int abc\n",              # ValueError
+    "schema: 1\nunits: ton-mm-s\nx: !!timestamp foo\n",        # AttributeError
+    "schema: 1\nunits: ton-mm-s\nx: !!bool maybe\n",           # KeyError
+])
+@pytest.mark.parametrize("where", ["user", "team"])
+def test_yaml_value_errors_reject_only_that_layer(tmp_path, text, where):
+    user, team = tmp_path / "user", tmp_path / "team"
+    user.mkdir()
+    team.mkdir()
+    bad = (user if where == "user" else team) / KF.CATALOG_FILE
+    bad.write_text(text, encoding="utf-8")
+    src = KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user, [str(team)])
+    lay = next(x for x in src.layers() if x.layer == where)
+    assert lay.catalog is None and lay.read_issues[0].startswith(f"{KF.CATALOG_FILE}: yaml 값 오류")
+    svc = _service(src)
+    assert svc.family("polymer.emc").param("static_e").limit_layer == "builtin"     # 기본 카탈로그로 동작
+    st = next(s for s in svc.layers_status() if s.layer == where)
+    assert not st.loaded and st.present and "yaml 값 오류" in st.issues[0]
+    line, tip = svc.status_line()
+    assert line.endswith("카탈로그 오류 — 무시됨)") and "yaml 값 오류" in tip
+    errs = svc.validate_file(str(bad), where)                    # 예외가 아니라 오류 목록
+    assert errs and "yaml 값 오류" in errs[0]
+
+
+@pytest.mark.parametrize("body", [
+    {"overrides": {"polymer.emc": {"relations_add": 5}}},
+    {"families": {"polymer.local_x": {"label_ko": "합성", "aliases": 5}}},
+    {"families": {"polymer.local_x": {"label_ko": "합성", "identifiable_by": {"static_e": 5}}}},
+])
+def test_unexpected_parse_error_rejects_only_that_layer(tmp_path, body):
+    user = tmp_path / "user"
+    p = _write(user, {"schema": 1, "units": "ton-mm-s", **body})
+    svc = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
+    assert svc.family("polymer.emc") is not None and svc.family("polymer.local_x") is None
+    st = svc.layers_status()[-1]
+    assert not st.loaded and st.issues[0].startswith("검사 중 오류 TypeError")
+    assert svc.validate_file(str(p))[0].startswith("검사 중 오류 TypeError")
+
+
+def test_unexpected_merge_error_rejects_only_that_layer(tmp_path, monkeypatch):
+    from ap_pkg_matfit.domain.knowledge import catalog as C
+    user = tmp_path / "user"
+    _write(user, _local("user_syn", 2000.0, 120000.0, "합성"))
+
+    def boom(*_a, **_k):
+        raise AttributeError("합성 오류")
+
+    monkeypatch.setattr(C, "_apply_override", boom)
+    svc = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
+    assert svc.family("polymer.emc").param("static_e").limit_layer == "builtin"
+    st = svc.layers_status()[-1]
+    assert not st.loaded and st.issues == ("병합 중 오류 AttributeError: 합성 오류",)
+
+
+def test_unreadable_team_folder_rejects_only_that_layer(tmp_path, monkeypatch):
+    team = tmp_path / "team"
+    team.mkdir()
+    real = KF.FileKnowledgeSource._local
+
+    def local(self, layer, label, d):
+        if layer == "team":
+            raise PermissionError(13, "합성 권한 오류")
+        return real(self, layer, label, d)
+
+    monkeypatch.setattr(KF.FileKnowledgeSource, "_local", local)
+    src = KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), tmp_path / "user", [str(team)])
+    t = next(x for x in src.layers() if x.layer == "team")
+    assert t.catalog is None and t.read_issues[0].startswith("읽기 오류 PermissionError")
+    assert _service(src).family("polymer.emc") is not None
+
+
+def test_builtin_unexpected_parse_error_is_internal(tmp_path):
+    bdir = tmp_path / "builtin"
+    bdir.mkdir()
+    d = yaml.safe_load((KF.builtin_knowledge_dir() / KF.BUILTIN_CATALOG).read_text(encoding="utf-8"))
+    d["families"]["polymer.emc"]["aliases"] = 5
+    (bdir / KF.BUILTIN_CATALOG).write_text(yaml.safe_dump(d, allow_unicode=True), encoding="utf-8")
+    (bdir / KF.BUILTIN_SOURCES).write_text(
+        (KF.builtin_knowledge_dir() / KF.BUILTIN_SOURCES).read_text(encoding="utf-8"), encoding="utf-8")
+    with pytest.raises(MatfitError) as e:
+        _service(KF.FileKnowledgeSource(bdir, tmp_path / "user")).catalog()
+    assert e.value.code.value == "INTERNAL"
+
+
+def test_local_ratio_to_without_reason_cannot_turn_unphysical_into_caution(tmp_path):
+    """검증 재현: 사용자 층이 이유·출처 없이 `metal.copper.sigma_y`를 tens_strain 비로 바꾸면 10 MPa(한계 34.5 밖)가
+    10 / 0.2 = 50(한계 안·범위 밖 = 주의)으로 판정되던 것 — 층 전체를 거부하고 비물리 그대로."""
+    from ap_pkg_matfit.domain.knowledge.plausibility import Grade
+    user = tmp_path / "user"
+    vals = {"cu.sigma_y": 10.0, "cu.tens_strain": 0.2}
+    svc = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
+    assert svc.check_values({"cu": "metal.copper"}, vals).worst == Grade.UNPHYSICAL
+    _write(user, {"schema": 1, "units": "ton-mm-s",
+                  "overrides": {"metal.copper": {"params": {"sigma_y": {"ratio_to": "tens_strain"}}}}})
+    v = svc.check_values({"cu": "metal.copper"}, vals)
+    assert v.worst == Grade.UNPHYSICAL
+    f = next(x for x in v.findings if x.key == "cu.sigma_y" and x.rule == "limit")
+    assert f.limit_layer == "builtin" and f.ratio_to == ""
+    st = svc.layers_status()[-1]
+    assert not st.loaded and any("ratio_to" in m and "reason" in m for m in st.issues)
+    assert any("ratio_to" in m and "src" in m for m in st.issues)
+    assert svc.status_line()[0].endswith("(사용자 카탈로그 오류 — 무시됨)")

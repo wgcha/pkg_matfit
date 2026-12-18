@@ -117,3 +117,24 @@ def test_report_page_disables_approve_for_unphysical(make_window, project):
     page.set_run(rid)
     assert page.plaus_label.isVisibleTo(page) and page.plaus_label.text().startswith("물리 타당성: 비물리")
     assert not page.approve_btn.isEnabled() and page.hold_btn.isEnabled()
+    # 판정을 못 내면 줄을 숨기지 않고 이유를 보인다(승인 때 서비스가 다시 판정 — K1 수정)
+
+    def boom(_rid):
+        raise RuntimeError("합성 판정 오류")
+
+    app.approval_service.plausibility = boom
+    page.set_run(rid)
+    text = page.plaus_label.text()
+    assert page.plaus_label.isVisibleTo(page) and text.startswith("물리 타당성: 판정하지 못했습니다")
+    assert "승인할 때 다시 판정합니다" in text
+
+
+def test_dialog_marks_rule_based_limit(qapp):
+    """`limit_basis: rule`(범위 ÷2·×2) 한계는 표·문구에 "규칙 한계"로 보인다(K1 수정 — 바깥 한계 출처가 없어 규칙 한계를 씀)."""
+    from dataclasses import replace
+    v = _verdict(Grade.UNPHYSICAL, 2.0e5)
+    v = replace(v, findings=tuple(replace(f, limit_basis=("rule", "rule"), limit_layer="builtin") for f in v.findings))
+    dlg = LockConfirmDialog("static_fit", v)
+    (row,) = dlg.row_texts()
+    assert "10000 ~ 100000 (기본 카탈로그: syn_src) · 규칙 한계 | 비물리" in row
+    dlg.deleteLater()

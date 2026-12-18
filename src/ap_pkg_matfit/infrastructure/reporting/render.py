@@ -14,7 +14,7 @@ from ap_pkg_matfit.domain.curves import AxisKind, CurveBand, CurveSeries, Metric
 from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
-from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, Grade, causes_for
+from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, Grade, causes_for, limit_mark
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 
 FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
@@ -345,7 +345,7 @@ def _plausibility_section(data: ReportData) -> str:
             f0 = next((f for f in fs if f.range is not None), fs[0])
             rng = f"{_cell(f0.range[0])} ~ {_cell(f0.range[1])}" if f0.range else "-"
             lim = (f"{_cell(f0.limit[0])} ~ {_cell(f0.limit[1])} ({LAYER_KO.get(f0.limit_layer, f0.limit_layer)}: "
-                   f"{', '.join(f0.limit_src)})") if f0.limit else "-"
+                   f"{', '.join(f0.limit_src)}){limit_mark(f0)}") if f0.limit else "-"
             if f0.ratio_to:
                 rng, lim = f"{rng} (÷ {f0.ratio_to})", f"{lim} (÷ {f0.ratio_to})"
             causes = " · ".join(c.short or c.text for c in causes_for(sv, key))

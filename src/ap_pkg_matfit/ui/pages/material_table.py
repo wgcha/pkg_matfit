@@ -436,11 +436,11 @@ class MaterialTable(QWidget):
 
     def _status_line(self) -> None:
         text, tip = self._status
-        if not self._fam_options or not text:
+        if not text:
             self.knowledge_line.setVisible(False)
             return
-        n = sum(1 for m in self.materials() if not self.family_of(m))
-        if n:
+        n = sum(1 for m in self.materials() if not self.family_of(m)) if self._fam_options else 0
+        if n:            # family 목록이 없으면(카탈로그 오류) 그 줄만 보인다
             text += f" · 분류 안 된 재료 {n}개: 물리 타당성 검사를 하지 않습니다(Lock은 막지 않음)"
         self.knowledge_line.setText(text)
         self.knowledge_line.setToolTip(tip)
@@ -488,7 +488,7 @@ class MaterialTable(QWidget):
 
     @staticmethod
     def _grade_tip(param: str, f: Any, g: Grade) -> str:
-        from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO
+        from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, limit_mark
         scale = next(s for q, _h, s in COLUMNS if q == param)
         unit = next(h for q, h, _s in COLUMNS if q == param).partition(" [")[2].rstrip("]")
         if f is None:
@@ -500,7 +500,7 @@ class MaterialTable(QWidget):
             parts.append(f"범위 {f.range[0] * k:g}~{f.range[1] * k:g}{u}" + (f" (÷ {f.ratio_to})" if f.ratio_to else ""))
         if f.limit is not None:
             parts.append(f"한계 {f.limit[0] * k:g}~{f.limit[1] * k:g}{u} "
-                         f"({LAYER_KO.get(f.limit_layer, f.limit_layer)}: {', '.join(f.limit_src)})")
+                         f"({LAYER_KO.get(f.limit_layer, f.limit_layer)}: {', '.join(f.limit_src)}){limit_mark(f)}")
         if f.relation:
             parts.append(f"관계식 {f.relation}")
         return " · ".join(parts) + f"\n{ROOM_TEMPERATURE_KO}."
@@ -948,9 +948,12 @@ class MaterialTable(QWidget):
                     elif c in (B_LO, B_HI):
                         it.setToolTip(f"모델 한계 {spec.lower:g} ~ {spec.upper:g}. 고치면 사용자 지정, 두 칸을 비우면 자동.")
                     elif from_catalog:
+                        from ap_pkg_matfit.domain.knowledge.catalog import rule_limit_text
                         dl = self._default_limits.get(key)
                         fam = self._fam_labels.get(getattr(dl, "family_id", ""), getattr(dl, "family_id", ""))
-                        it.setToolTip(f"카탈로그 한계({fam}, {LAYER_KO.get(getattr(dl, 'layer', ''), '')}). "
+                        mark = rule_limit_text(getattr(dl, "basis", ()), "lower" if side == 0 else "upper")
+                        it.setToolTip(f"카탈로그 한계({fam}, {LAYER_KO.get(getattr(dl, 'layer', ''), '')})"
+                                      f"{' · ' + mark if mark else ''}. "
                                       "입력하면 사용자 한계, 지우면 카탈로그 한계로 돌아갑니다.")
                     elif c in (B_LIM_LO, B_LIM_HI):
                         side_ko = "하한" if c == B_LIM_LO else "상한"

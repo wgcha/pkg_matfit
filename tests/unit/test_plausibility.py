@@ -219,3 +219,28 @@ def test_user_limit_shows_layer_and_reason():
     assert f.grade == Grade.CAUTION and f.limit_layer == "user" and f.limit_reason == "합성 이유"
     assert v.limit_layers() == ("user",)
     assert "일반 범위 10000~30000 MPa 밖" in finding_text(f, "몰드 수지(EMC)")
+
+
+def test_rule_based_limit_is_marked_in_texts_and_record():
+    """`limit_basis: rule`(바깥 한계 출처가 없어 범위 ÷2·×2로 정한 한계)은 문구·판정 파일에 규칙 한계로 남는다(K1 수정)."""
+    from ap_pkg_matfit.domain.hashing import to_jsonable
+    from ap_pkg_matfit.domain.knowledge.catalog import rule_limit_text
+    assert rule_limit_text(("rule", "rule")) == "규칙 한계" and rule_limit_text(("source", "source")) == ""
+    assert rule_limit_text(("rule", "source")) == "하한 규칙 한계" and rule_limit_text(("source", "rule")) == "상한 규칙 한계"
+    assert rule_limit_text(("rule", "source"), "upper") == "" and rule_limit_text(("rule", "source"), "lower") == "규칙 한계"
+    e = BasisEntry("emc.static_e", "polymer.syn_emc", 20000, (10000, 30000), (5000, 60000),
+                   limit_src=("syn_a", "syn_rule"), limit_basis=("rule", "rule"))
+    b = basis(entries=(e,))
+    v = check(b, {"emc.static_e": 120000.0}, scope_materials=["emc"], units=UNITS)
+    assert key_message(v, "emc.static_e").startswith(
+        "emc.static_e = 120000 MPa — 몰드 수지(EMC) 물리 한계 5000~60000 MPa 밖(기본 카탈로그, 출처 syn_a, syn_rule · 규칙 "
+        "한계): 비물리")
+    c = check(b, {"emc.static_e": 40000.0}, scope_materials=["emc"], units=UNITS)
+    assert "(한계 5000~60000 안 · 규칙 한계)" in key_message(c, "emc.static_e")
+    sk = SearchedKey("emc.static_e", (1e4, 6e4), (5e3, 6e4), log=True, limit_origin=("catalog", "catalog"))
+    a = explain(check(b, {"emc.static_e": 6e4}, scope_materials=["emc"], searched=[sk]), CauseFacts())
+    assert [x.text for x in a.causes if x.code == "AT_ABS_LIMIT"] == [
+        "절대 한계(카탈로그, syn_a, syn_rule · 규칙 한계)에 붙었습니다 — 모델·데이터가 값을 한계로 밀고 있습니다"]
+    rec = to_jsonable(record_of("s1", v, "auto"))
+    assert rec["findings"][0]["limit_basis"] == ["rule", "rule"]
+    assert "limit_basis" not in to_jsonable(basis()).get("entries")[0]          # 출처 기반은 JSON에서 빠짐(계획 바이트 불변)

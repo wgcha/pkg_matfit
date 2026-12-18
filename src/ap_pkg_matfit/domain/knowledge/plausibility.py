@@ -9,7 +9,8 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Iterable, Mapping, Sequence
 
-from .catalog import LAYER_KO, KnowledgeBasis, Pair, parse_relation
+from ..hashing import OMIT_DEFAULT
+from .catalog import LAYER_KO, SOURCE_BASIS, KnowledgeBasis, Pair, parse_relation, rule_limit_text
 
 
 class Grade(StrEnum):
@@ -72,6 +73,7 @@ class Finding:
     relation: str = ""
     family_id: str = ""
     origin: str = ""              # abs_limit: 그 쪽 하드 한계 출처 user | catalog | ""(모델 범위)
+    limit_basis: tuple[str, str] = field(default=SOURCE_BASIS, metadata={OMIT_DEFAULT: True})   # 한계 근거(규칙 표시)
 
     def ratio_value(self) -> float | None:
         if not self.ratio_to or not self.ref_value:
@@ -196,7 +198,7 @@ def check(basis: KnowledgeBasis | None, values: Mapping[str, float], *, scope_ma
                 xr = x / ref
             common = dict(key=key, value=x, unit=units.get(p, ""), range=e.range, limit=e.limit,
                           limit_layer=e.limit_layer, limit_src=e.limit_src, limit_reason=e.limit_reason,
-                          ratio_to=e.ratio_to, ref_value=ref, family_id=e.family_id)
+                          ratio_to=e.ratio_to, ref_value=ref, family_id=e.family_id, limit_basis=e.limit_basis)
             mine: list[Finding] = []
             if xr < e.limit[0]:
                 mine.append(Finding(grade=Grade.UNPHYSICAL, rule="limit", side="lower", **common))
@@ -270,9 +272,17 @@ def _limit_source_text(f: Finding) -> str:
         if f.origin == "user":
             return "사용자 지정"
         if f.origin == "catalog":
-            return f"카탈로그, {', '.join(f.limit_src)}" if f.limit_src else "카탈로그"
+            mark = rule_limit_text(f.limit_basis, f.side)
+            return ("카탈로그" + (f", {', '.join(f.limit_src)}" if f.limit_src else "")
+                    + (f" · {mark}" if mark else ""))
         return "모델 범위"
     return ", ".join(f.limit_src)
+
+
+def limit_mark(f: Finding) -> str:
+    """판정 문구·표의 한계 뒤에 붙이는 근거 표시(" · 규칙 한계" 등, 출처 기반이면 "")."""
+    mark = rule_limit_text(f.limit_basis)
+    return f" · {mark}" if mark else ""
 
 
 def explain(verdict: Verdict, facts: CauseFacts) -> Verdict:
@@ -340,11 +350,11 @@ def finding_text(f: Finding, label: str = "") -> str:
     if f.rule == "limit" and f.limit:
         reason = f", 이유: {f.limit_reason}" if f.limit_reason else ""
         return (f"{head} — {lab} 물리 한계 {fmt(f.limit[0])}~{fmt(f.limit[1])}{lunit} 밖"
-                f"({layer}, 출처 {', '.join(f.limit_src)}{reason}): {GRADE_KO[f.grade]}.")
+                f"({layer}, 출처 {', '.join(f.limit_src)}{reason}{limit_mark(f)}): {GRADE_KO[f.grade]}.")
     if f.rule == "range" and f.range:
         if f.grade == Grade.OK:
             return f"{head} — {lab} 범위 {fmt(f.range[0])}~{fmt(f.range[1])}{lunit} 안: {GRADE_KO[f.grade]}."
-        lim = f"(한계 {fmt(f.limit[0])}~{fmt(f.limit[1])} 안)" if f.limit else ""
+        lim = f"(한계 {fmt(f.limit[0])}~{fmt(f.limit[1])} 안{limit_mark(f)})" if f.limit else ""
         return f"{head} — {lab} 일반 범위 {fmt(f.range[0])}~{fmt(f.range[1])}{lunit} 밖{lim}: {GRADE_KO[f.grade]}."
     if f.rule == "box":
         return f"{head} — 탐색 범위 {SIDE_KO.get(f.side, '')}에 붙음: {GRADE_KO[f.grade]}."

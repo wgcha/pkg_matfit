@@ -19,7 +19,7 @@ from ap_pkg_matfit.application.knowledge_service import GUARD_NOTE_REQUIRED, PLA
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.bootstrap import user_settings_dir
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.knowledge.plausibility import Grade
+from ap_pkg_matfit.domain.knowledge.plausibility import Grade, verdict_lines
 from ap_pkg_matfit.domain.materials import ParameterSet
 from tests.fixtures.approval_helpers import decision, make_preauthorized
 from tests.fixtures.make_project import BASELINE, TRUE_PARAMS, make_project, submit_and_run
@@ -139,7 +139,8 @@ def test_hand_edited_record_does_not_bypass_confirmation(tmp_path):
     rec = json.loads(p.read_bytes())
     rec.update(worst="ok", lock_mode="auto", findings=[])
     p.write_text(json.dumps(rec), encoding="utf-8")
-    assert not {r.stage_id: r for r in app.run_service.stage_table(rid)}["static_fit"].guard_lock
+    # 실행 자료로 다시 판정하므로 확정 줄도 남는다(fail closed)
+    assert {r.stage_id: r for r in app.run_service.stage_table(rid)}["static_fit"].guard_lock
     assert app.worker.run_once() is None                                     # 대기 상태는 그대로
     e = _err(lambda: app.run_service.confirm_lock(rid, "static_fit", "kim", ""))
     assert e.code == ErrorCode.INVALID_INPUT and e.message == GUARD_NOTE_REQUIRED
@@ -178,6 +179,8 @@ def test_unphysical_lock_denied_until_user_catalog_widens_limit(tmp_path):
     assert rec["worst"] == "unphysical" and rec["lock_mode"] == "manual_by_guard"
     f = next(x for x in rec["findings"] if x["key"] == "emc.static_e")
     assert tuple(f["limit"]) == (5500.0, 60000.0) and f["limit_layer"] == "builtin"   # 판정은 카탈로그 한계
+    assert f["limit_basis"] == ["rule", "rule"]                  # 규칙 한계(범위 ÷2·×2)라는 표시가 남는다
+    assert "· 규칙 한계): 비물리" in " ".join(verdict_lines(app.run_service.lock_verdict(rid, "static_fit")))
     e = _err(lambda: app.run_service.confirm_lock(rid, "static_fit", "kim", "값이 맞다"))
     assert e.code == ErrorCode.APPROVAL_DENIED and dict(e.detail)["reason"] == "PLAUSIBILITY"
     assert UNPHYSICAL_GUIDE in e.message
@@ -201,6 +204,10 @@ def test_unphysical_lock_denied_until_user_catalog_widens_limit(tmp_path):
     rep = app.knowledge.report(rid)
     assert rep.verdict.worst == Grade.CAUTION
     assert "static_fit 실행 때: 비물리 → 지금: 주의(사용자 카탈로그 한계 변경)" in rep.changes
+    html = (_run_dir(fx, rid) / "publish/report.html").read_text(encoding="utf-8")
+    assert "(사용자 카탈로그: syn_src)</td>" in html                    # 사용자 한계(출처 기반): 표시 없음
+    assert "(기본 카탈로그: chuang2022_strip_warpage, chuang2023_fowlp_emc, rule_half_double, " \
+           "rule_poisson_isotropic) · 규칙 한계</td>" in html            # emc.nu: 기본 규칙 한계
 
 
 # ---------------------------------------------------------------- 마지막 Wave·실행 뒤 분류: 승인·발행 차단
@@ -257,3 +264,87 @@ def test_unclassified_project_has_no_guard_and_no_section(tmp_path):
     assert app.run_service.confirm_lock(rid, "static_fit", "agent:bot", "").status == RunStatus.QUEUED
     assert app.worker.run_once() == rid
     assert app.knowledge.report(rid) is None and app.approval_service.plausibility(rid) is None
+
+
+# ---------------------------------------------------------------- K1 수정: 같은 Wave의 다른 Lock Stage 확정이 guard를 건너뛰지 않음
+
+# 첫 Wave에 Lock Stage 둘: static_die(plan manual, die 미분류) ∥ static_emc(auto, emc 주의 → manual_by_guard)
+TWO_LOCK_RECIPE = """schema_version: 1
+id: standard_2stage
+revision: 1
+seed: 7
+execution_profile: mock_test
+project_inputs:
+  package: pkg_a
+  material_model: plastic_erosion@1
+  mesh: aligned_hexa_v1
+stages:
+  - id: static_die
+    test: bending.3point@1
+    cases: [bend_a_front]
+    material_keys: [die.static_e]
+    optimizer: {id: lhs_search@1, max_evaluations: 4}
+    objective: bending_stiffness_v1
+    gate: {policy: stop, profile: bending_qualification_v1}
+    outputs: {lock: die_props}
+    lock_confirmation: manual
+  - id: static_emc
+    test: bending.3point@1
+    cases: [bend_a_front]
+    parallel: true
+    material_keys: [emc.static_e]
+    optimizer: {id: lhs_search@1, max_evaluations: 4}
+    objective: bending_stiffness_v1
+    gate: {policy: stop, profile: bending_qualification_v1}
+    outputs: {lock: emc_props}
+  - id: impact_fit
+    test: impact.compact@1
+    cases: [impact_a_30]
+    lock_from: static_emc.emc_props
+    material_keys: [emc.dynamic_e]
+    optimizer: {id: lhs_search@1, max_evaluations: 3}
+    objective: impact_curve_damage_v1
+    gate: {policy: stop, profile: impact_qualification_v1}
+publish:
+  approval_mode: manual
+  outputs: [html, csv]
+  retention_profile: keep_best_and_failed
+"""
+
+
+@pytest.mark.parametrize("tamper", ["edited", "unreadable", "not_object", "missing"])
+def test_broken_guard_record_does_not_let_other_lock_confirmation_requeue(tmp_path, tamper):
+    from ap_pkg_matfit.application.pipeline import guard_lock_stages
+    fx = make_project(tmp_path / "w", n_cases=1, budgets=BUDGETS)
+    (fx.root / fx.recipe_path).write_text(TWO_LOCK_RECIPE, encoding="utf-8")
+    _user_catalog(SYN_MOLD)
+    app = fx.app()
+    app.project_service.set_material_families({"emc": "polymer.local_syn_mold"})
+    rid = _await(fx, app)
+    assert app.run_service.status(rid).status == RunStatus.AWAITING_LOCK
+    rows = {r.stage_id: r for r in app.run_service.stage_table(rid)}
+    assert rows["static_die"].lock_confirmation == "manual" and rows["static_emc"].guard_lock
+    p = _run_dir(fx, rid) / "results/stage2" / PLAUSIBILITY_FILE
+    assert json.loads(p.read_bytes())["stage_id"] == "static_emc"
+    if tamper == "edited":                      # 읽을 수 있고 앞뒤도 맞게 고침 → 실행 자료로 다시 판정해야 잡힌다
+        rec = json.loads(p.read_bytes())
+        rec.update(worst="ok", lock_mode="auto", findings=[])
+        p.write_text(json.dumps(rec), encoding="utf-8")
+    elif tamper == "unreadable":
+        p.write_bytes(b"\x00{not json")
+    elif tamper == "not_object":
+        p.write_text("[]", encoding="utf-8")
+    else:
+        p.unlink()
+    if tamper != "edited":                      # 판정 파일만 보는 파이프라인 대기 판단도 확정 필요로 본다
+        plan = app.run_service._frozen_plan(rid)
+        assert [s.stage_id for s in guard_lock_stages(app.run_service._files, rid, plan, 0)] == ["static_emc"]
+    assert {r.stage_id: r for r in app.run_service.stage_table(rid)}["static_emc"].guard_lock
+    # 다른 Lock Stage(manual)를 확정해도 다시 큐에 넣지 않는다 — guard Stage가 확정 없이 지나가지 않음
+    assert app.run_service.confirm_lock(rid, "static_die", "kim", "").status == RunStatus.AWAITING_LOCK
+    assert app.worker.run_once() is None
+    e = _err(lambda: app.run_service.confirm_lock(rid, "static_emc", "kim", ""))
+    assert e.code == ErrorCode.INVALID_INPUT and e.message == GUARD_NOTE_REQUIRED
+    assert app.run_service.confirm_lock(rid, "static_emc", "kim", "합성 확인").status == RunStatus.QUEUED
+    assert app.worker.run_once() == rid
+    assert app.run_service.status(rid).status == RunStatus.SUCCEEDED

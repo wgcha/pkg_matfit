@@ -238,10 +238,26 @@ class RunService:
             self._store.load(str(run_id))       # 없으면 NOT_FOUND
             return ()
         plan = self._frozen_plan(str(run_id))
+        recompute = self._store.load(str(run_id)).status == RunStatus.AWAITING_LOCK
         guard = {s.stage_id for w in {s.wave for s in plan.stages}
-                 for s in guard_lock_stages(self._files, str(run_id), plan, w)}
+                 for s in self._guard_stages(str(run_id), plan, w, recompute=recompute)}
         return tuple(StageRow(s.stage_id, s.index, s.wave, s.kind, s.test_id, s.lock_confirmation,
                               s.max_evaluations, s.stage_id in guard) for s in plan.stages)
+
+    def _guard_stages(self, rid: str, plan: RunPlan, wave: int, *, recompute: bool = True) -> tuple[StagePlan, ...]:
+        """그 Wave에서 물리 타당성 때문에 사람 확정이 필요한 auto Lock Stage(단계 22 K1, fail closed): 판정 파일
+        (`guard_lock_stages` — 못 읽음·어긋남·빠짐도 확정 필요) ∪ Lock을 쓴 Stage를 실행 자료로 다시 판정한 것
+        (`KnowledgeService.plan_guard_required` — 판정 파일을 고쳐도 빠지지 않음)."""
+        out = list(guard_lock_stages(self._files, rid, plan, wave))
+        if recompute and self._knowledge is not None and plan.knowledge is not None:
+            for s in plan.stages:
+                if (s in out or s.wave != wave or s.kind != "fit" or s.lock_confirmation != "auto"
+                        or s.lock_output is None or s.stage_id in plan.carried_ids()
+                        or not self._files.exists(f"{run_dir(rid)}/{s.result_dir}/locked_material.json")):
+                    continue
+                if self._knowledge.plan_guard_required(rid, s.stage_id):
+                    out.append(s)
+        return tuple(sorted(out, key=lambda s: s.index))
 
     def lock_verdict(self, run_id: RunId, stage_id: str) -> "Verdict | None":
         """Lock 확정 창의 판정(지금 근거 + 원인). 분류·카탈로그가 없으면 None."""
@@ -271,7 +287,7 @@ class RunService:
         plan = self._frozen_plan(rid)
         wave = wave_of_checkpoint(plan, cp)
         manual = manual_lock_stages(plan, wave)
-        manual = manual + tuple(s for s in guard_lock_stages(self._files, rid, plan, wave) if s not in manual)
+        manual = manual + tuple(s for s in self._guard_stages(rid, plan, wave) if s not in manual)
         locks = {o: (lid, sha) for o, lid, sha in cp.locks}
         # 판정 파일과 무관하게 그 Wave의 Lock Stage는 확정 대상이 될 수 있다(판정은 아래에서 지금 근거로 다시 한다)
         lockable = manual + tuple(s for s in plan.stages if s.wave == wave and s.kind == "fit"

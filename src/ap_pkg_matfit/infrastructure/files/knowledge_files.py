@@ -3,12 +3,13 @@
 - builtin: 저장소 `resources/knowledge/catalog.yaml` + `sources.yaml`(읽기만).
 - team: 설정 `knowledge_dirs`(절대 경로, 최대 10개, 나열 순서)의 `catalog.local.yaml`·`aliases.local.yaml`(읽기만).
 - user: 사용자 설정 폴더 `knowledge/`의 같은 두 파일. 별칭 파일만 프로그램이 쓴다(임시 파일 → 이름 바꾸기).
-yaml은 `yaml.safe_load`만, 파일당 2 MiB를 넘으면 그 층을 거부한다. 없는 파일 = 빈 층."""
+yaml은 `yaml.safe_load`만, 파일당 2 MiB를 넘으면 그 층을 거부한다. 없는 파일 = 빈 층. 로컬 층을 읽다 난 오류는
+어떤 것이든(yaml 값 생성 오류 포함) 그 층의 `read_issues`가 된다(예외를 밖으로 내지 않음)."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import yaml
 
@@ -48,6 +49,9 @@ def _read_yaml(p: Path) -> tuple[Any, str]:
         return None, f"{p.name}: 읽기 오류 {type(e).__name__}"
     except yaml.YAMLError as e:
         return None, f"{p.name}: yaml 오류 {str(e).splitlines()[0] if str(e) else type(e).__name__}"
+    except Exception as e:  # noqa: BLE001 - safe_load 값 생성 오류(없는 날짜·!!int abc 등)도 그 층만 거부한다(§3.1)
+        msg = str(e).splitlines()[0][:200] if str(e) else ""
+        return None, f"{p.name}: yaml 값 오류 {type(e).__name__}{': ' + msg if msg else ''}"
     if data is None:
         return {}, ""
     if not isinstance(data, dict):
@@ -88,26 +92,31 @@ class FileKnowledgeSource:  # KnowledgeSource
             ali = {"schema": 0, "aliases": [], "_error": e2}
         return KnowledgeLayer(layer, label, cat, ali, issues, self._stamp_dir(d))
 
+    def _team_layer(self, i: int, raw: str, label: str) -> KnowledgeLayer:
+        if i >= MAX_TEAM_DIRS:
+            return KnowledgeLayer("team", label, None, None, (f"팀 폴더는 {MAX_TEAM_DIRS}개까지 — 무시: {raw}",), "skip")
+        p = Path(raw)
+        if not p.is_absolute():
+            return KnowledgeLayer("team", label, None, None, (f"절대 경로가 아니다 — 무시: {raw}",), "rel")
+        if not p.is_dir():
+            return KnowledgeLayer("team", label, None, None, (f"폴더가 없다 — 무시: {raw}",), "missing")
+        return self._local("team", label, p)
+
+    @staticmethod
+    def _isolated(layer: str, label: str, read: Callable[[], KnowledgeLayer]) -> KnowledgeLayer:
+        """로컬 층 하나를 읽다 난 예상 못 한 오류(권한 등)는 그 층만 거부한다(§3.1, 아래 층은 그대로 쓴다)."""
+        try:
+            return read()
+        except Exception as e:  # noqa: BLE001
+            return KnowledgeLayer(layer, label, None, None, (f"읽기 오류 {type(e).__name__}: {e}",), "error")
+
     def _team_layers(self) -> list[KnowledgeLayer]:
-        out: list[KnowledgeLayer] = []
-        for i, raw in enumerate(self._teams):
-            label = f"팀 {i + 1}"
-            if i >= MAX_TEAM_DIRS:
-                out.append(KnowledgeLayer("team", label, None, None,
-                                          (f"팀 폴더는 {MAX_TEAM_DIRS}개까지 — 무시: {raw}",), "skip"))
-                continue
-            p = Path(raw)
-            if not p.is_absolute():
-                out.append(KnowledgeLayer("team", label, None, None, (f"절대 경로가 아니다 — 무시: {raw}",), "rel"))
-                continue
-            if not p.is_dir():
-                out.append(KnowledgeLayer("team", label, None, None, (f"폴더가 없다 — 무시: {raw}",), "missing"))
-                continue
-            out.append(self._local("team", label, p))
-        return out
+        return [self._isolated("team", f"팀 {i + 1}", lambda i=i, raw=raw: self._team_layer(i, raw, f"팀 {i + 1}"))
+                for i, raw in enumerate(self._teams)]
 
     def layers(self) -> tuple[KnowledgeLayer, ...]:
-        return (self._builtin_layer(), *self._team_layers(), self._local("user", "사용자", self._user))
+        user = self._isolated("user", "사용자", lambda: self._local("user", "사용자", self._user))
+        return (self._builtin_layer(), *self._team_layers(), user)
 
     def stamp(self) -> str:
         parts = [self._stamp_dir(self._builtin, True)]
@@ -120,10 +129,13 @@ class FileKnowledgeSource:  # KnowledgeSource
 
     def read_file(self, path: str, layer: str = "user") -> KnowledgeLayer:
         p = Path(path)
-        if not p.is_file():
-            return KnowledgeLayer(layer, str(p.name), None, None, (f"파일이 없다: {path}",), "")
-        data, err = _read_yaml(p)
-        return KnowledgeLayer(layer, p.name, data, None, (err,) if err else (), _stat(p))
+
+        def read() -> KnowledgeLayer:
+            if not p.is_file():
+                return KnowledgeLayer(layer, str(p.name), None, None, (f"파일이 없다: {path}",), "")
+            data, err = _read_yaml(p)
+            return KnowledgeLayer(layer, p.name, data, None, (err,) if err else (), _stat(p))
+        return self._isolated(layer, p.name, read)
 
     # ---- 별칭 쓰기(사용자 층만)
 

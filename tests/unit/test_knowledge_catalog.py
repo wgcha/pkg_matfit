@@ -110,6 +110,24 @@ def test_builtin_numbers_all_have_resolved_sources_and_no_internal_test():
     assert n > 20
 
 
+def test_builtin_source_years_are_plausible():
+    """출처 연도는 선택 칸, 있으면 실제 연도(예전 `henkel_8008ht_ds`의 `year: 8008` 같은 오타 방지)."""
+    years = {sid: s.get("year") for sid, s in builtin_dict()["sources"].items() if s.get("year") is not None}
+    assert years and all(isinstance(y, int) and 1900 <= y <= 2100 for y in years.values()), years
+    assert "year" not in builtin_dict()["sources"]["henkel_8008ht_ds"]
+
+
+def test_builtin_rule_limits_reach_the_plan_basis():
+    """규칙 한계(limit_basis rule)는 판정 근거에 실려 화면·리포트가 "규칙 한계"로 표시한다(K1 수정)."""
+    pl, issues = parse(builtin_dict())
+    cat, more = C.merge([pl], SPECS)
+    assert issues == [] and more == []
+    b = C.basis_from(cat, [C.MaterialFamily("cu", "metal.copper"), C.MaterialFamily("mold", "polymer.emc")], SPECS)
+    assert b.entry("mold.static_e").limit_basis == ("rule", "rule")
+    assert b.entry("cu.sigma_y").limit_basis == ("rule", "source")
+    assert b.entry("cu.static_e").limit_basis == ("source", "source")
+
+
 def test_builtin_internal_test_source_rejected():
     d = builtin_dict()
     d["sources"]["syn_internal"] = {"kind": "internal_test", "note": "합성"}
@@ -222,11 +240,38 @@ def test_redefining_lower_family_is_error():
     ({"limit": [100, 5000], "reason": "x" * 501, "src": ["user_src"]}, "reason"),
     ({"range": [700, 1300]}, "src"),
     ({"typical": 900}, "src"),
+    # 판정을 바꿀 수 있는 칸은 limit처럼 이유·출처가 함께 있어야 한다(K1 수정)
+    ({"range": [700, 1300], "src": ["user_src"]}, "reason"),
+    ({"ratio_to": "tens_strain"}, "reason"),
+    ({"ratio_to": "tens_strain", "reason": "합성 이유"}, "src"),
+    ({"limit_basis": "source"}, "limit_basis는 limit과 함께만"),
 ])
 def test_override_requirements(ov, needle):
     d = local(overrides={"polymer.syn": {"params": {"static_e": ov}}})
     pl, issues = parse(d, "user")
     assert pl is None and any(needle in i.message for i in issues), [i.message for i in issues]
+
+
+def test_override_ratio_to_change_needs_values_and_reports_local_limit():
+    """비 대상(ratio_to)을 바꾸면 값의 뜻이 바뀐다: typical·range·limit을 함께 주고, 한계 출처는 그 층으로 보고한다."""
+    partial = local(overrides={"polymer.syn": {"params": {"static_e": {
+        "ratio_to": "tens_strain", "reason": "합성 이유", "src": ["user_src"]}}}})
+    cat, issues = merged((syn_builtin(), "builtin"), (partial, "user"))
+    assert any("ratio_to를 바꾸려면 typical·range·limit" in i.message for i in issues)
+    p = cat.family("polymer.syn").param("static_e")
+    assert p.ratio_to == "" and p.limit_layer == "builtin"
+    full = local(overrides={"polymer.syn": {"params": {"static_e": {
+        "ratio_to": "dynamic_e", "typical": 0.9, "range": [0.8, 1.0], "limit": [0.5, 1.5],
+        "reason": "합성 이유", "src": ["user_src"]}, "dynamic_e": {"ratio_to": ""}}}})
+    cat, issues = merged((syn_builtin(), "builtin"), (full, "user"))
+    assert any("dynamic_e" in i.message and "reason" in i.message for i in issues)   # ratio_to 지우기도 같은 규칙
+    full["overrides"]["polymer.syn"]["params"].pop("dynamic_e")
+    cat, issues = merged((syn_builtin(), "builtin"), (full, "user"))
+    assert issues == [], [i.message for i in issues]
+    p = cat.family("polymer.syn").param("static_e")
+    assert p.ratio_to == "dynamic_e" and p.limit == (0.5, 1.5)
+    assert p.limit_layer == "user" and p.limit_src == ("user_src",) and p.limit_reason == "합성 이유"
+    assert p.limit_basis == ("source", "source")          # 아래 층의 "규칙" 근거를 잇지 않는다
 
 
 def test_override_new_param_needs_all_fields():
@@ -279,7 +324,7 @@ def test_merge_order_builtin_team_user():
         "static_e": {"limit": [300, 3000], "reason": "팀 합성 이유", "src": ["team_src"]}}}})
     user = local("user", overrides={"polymer.syn": {"params": {
         "static_e": {"limit": [200, 4000], "reason": "사용자 합성 이유", "src": ["user_src"]},
-        "dynamic_e": {"range": [1.0, 1.6], "src": ["user_src"]}}}})
+        "dynamic_e": {"range": [1.0, 1.6], "reason": "사용자 합성 범위", "src": ["user_src"]}}}})
     cat, issues = merged((syn_builtin(), "builtin"), (team, "team"), (user, "user"))
     assert issues == []
     p = cat.family("polymer.syn").param("static_e")

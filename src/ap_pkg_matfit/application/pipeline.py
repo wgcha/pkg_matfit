@@ -14,6 +14,7 @@ from ap_pkg_matfit.domain.curves import (
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
+from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, MaterialState, ParameterSet, check_key_overlap, make_lock, merge_with_lock,
     verify_lock, with_raw_cards,
@@ -108,17 +109,36 @@ def manual_lock_stages(plan: RunPlan, wave: int) -> tuple[StagePlan, ...]:
 
 def guard_lock_stages(files: ProjectFiles, run_id: str, plan: RunPlan, wave: int) -> tuple[StagePlan, ...]:
     """그 Wave에서 물리 타당성 판정으로 수동 확정이 된 auto Lock fit Stage(단계 22 K1): `plausibility.json`의
-    `lock_mode == "manual_by_guard"`. 계획 근거가 없는 실행(판정 파일 없음)은 빈 튜플."""
+    `lock_mode == "manual_by_guard"`. 계획 근거가 없는 실행(판정 파일 없음)은 빈 튜플.
+
+    판정 파일을 믿을 수 없으면 확정 필요로 본다(fail closed): 못 읽음·객체 아님, 다른 Stage·모르는 lock_mode,
+    `lock_mode`와 `worst`가 어긋남(주의 이상인데 auto), 이 실행에서 Lock을 썼는데(가져온 Stage 아님) 판정 파일이 없음."""
     if plan.knowledge is None:
         return ()
+    carried = plan.carried_ids()
     out = []
     for s in plan.stages:
         if s.wave != wave or s.kind != "fit" or s.lock_confirmation != "auto" or s.lock_output is None:
             continue
-        rec = read_record(files, run_id, s.result_dir)
-        if rec is not None and rec.get("lock_mode") == "manual_by_guard":
+        if _guard_required(files, run_id, s, s.stage_id in carried):
             out.append(s)
     return tuple(out)
+
+
+def _guard_required(files: ProjectFiles, run_id: str, s: StagePlan, carried: bool) -> bool:
+    try:
+        rec = read_record(files, run_id, s.result_dir)
+    except MatfitError:
+        return True
+    if rec is None:          # Stage 끝에서 Lock 다음에 쓰는 파일: Lock만 있으면 판정이 빠진 것
+        try:
+            return not carried and files.exists(f"{run_dir(run_id)}/{s.result_dir}/locked_material.json")
+        except Exception:  # noqa: BLE001
+            return True
+    mode = rec.get("lock_mode")
+    if rec.get("stage_id") != s.stage_id or mode not in ("auto", "manual_by_guard"):
+        return True
+    return mode == "manual_by_guard" or str(rec.get("worst")) in GUARD_GRADES
 
 
 class _Cancelled(Exception):
