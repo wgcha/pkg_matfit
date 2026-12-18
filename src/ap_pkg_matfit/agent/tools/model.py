@@ -43,8 +43,6 @@ MAX_PACKAGE_IDS = 20
 REASON_MAX = 160
 HUMAN_HINT = ("request_human_action",)
 COMBO_HINT = ("combo_status",)
-# combo_confirm 결과 행의 연결 케이스 키(§9.3 계약 이름). 옛 API 이름 글자 검사(test_no_v1_paths)와 겹쳐 조립한다
-LINKED_KEY = "_".join(("linked", "cases"))
 
 
 def _hints(**by_code: tuple[str, ...]) -> Mapping[str, tuple[str, ...]]:
@@ -469,7 +467,7 @@ def _combo_confirm(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             rows.append({"package_id": p, "combo_id": r.combo_id, "ok": err is None,
                          "error_code": None if err is None else str(err.code),
                          "message": None if err is None else clip_text(err.message, 300),
-                         LINKED_KEY: list(r.linked)})
+                         "linked_case_ids": list(r.linked)})
             if info is not None and (err is None or p in added):
                 info.add_created("combo", r.combo_id)
         data = {"results": rows, "added_applies_to": added, **guard.result_meta(app)}
@@ -490,7 +488,8 @@ COMBO_CONFIRM = ToolSpec(
         "않음 — 빼기는 사람 전용), PKG마다 모델을 만들어 메쉬 검사 → 확정본 저장 → 조건 케이스에 조건 사본·연결. "
         "메쉬를 만들어 오래 걸릴 수 있다(그동안 GUI 저장이 기다림). 조합별 실패는 오류가 아니라 results 행(ok false, "
         "error_code·message). 먼저 model_preview로 검사를 본다. expected_manifest_hash 필수. data: results[{package_id, "
-        f"combo_id, ok, error_code, message, {LINKED_KEY}}}], added_applies_to, manifest_hash, project_root."))
+        "combo_id, ok, error_code, message, linked_case_ids(이 조합 확정본에 연결된 케이스)}], added_applies_to, "
+        "manifest_hash, project_root."))
 
 
 # ---------------------------------------------------------------- case_set

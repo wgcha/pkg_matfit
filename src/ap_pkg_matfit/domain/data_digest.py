@@ -8,6 +8,7 @@
 - `HIGH_SCATTER`: 반복 ≥ 3이고 `peak_load` 또는 `stiffness` CoV > 10 %.
 - `NONDEFAULT_END_TIME`: 종료 시간을 직접 정했고(`end_time_manual`) 자동 계산값이 없거나 상대 1e-3 밖에서 다르다
   (하중 표가 `.4g` = 4 유효숫자로 보이므로 화면 값을 다시 적은 것은 기본으로 본다). 자동 종료 시간 케이스는 언제나 거짓.
+  판정·허용차는 `domain/nondefault.py`(`end_time_differs`·`close`·`END_TIME_REL_TOL`) 하나를 쓴다(계획 플래그와 같은 규칙).
 """
 from __future__ import annotations
 
@@ -17,11 +18,11 @@ from typing import Mapping, Sequence
 
 from .curves import CurveSeries, cov_percent
 from .errors import MatfitError
+from .nondefault import END_TIME_REL_TOL, close, end_time_differs
 from .scatter import FEATURES, MIN_REPLICATES, CurveFeatures, extract_features
 
 HIGH_SCATTER_COV_PCT = 10.0                          # 이 값을 넘으면 고산포(초과, 같으면 아님)
 HIGH_SCATTER_FEATURES = ("peak_load", "stiffness")   # 고산포를 보는 특징량
-END_TIME_REL_TOL = 1e-3                              # 종료 시간 기본값 비교 허용차(상대)
 
 FLAG_HIGH_SCATTER = "HIGH_SCATTER"
 FLAG_NONDEFAULT_END_TIME = "NONDEFAULT_END_TIME"
@@ -78,20 +79,11 @@ def high_scatter(cov: Mapping[str, float | None], limit_pct: float = HIGH_SCATTE
     return any(_finite(cov.get(k)) and float(cov[k]) > limit_pct for k in HIGH_SCATTER_FEATURES)  # type: ignore[arg-type]
 
 
-def close(a: float, b: float, scale: float, rel: float) -> bool:
-    """`|a − b| ≤ rel × max(|a|, |b|, scale)` (계약 §9.7.2 허용차)."""
-    return abs(a - b) <= rel * max(abs(a), abs(b), abs(scale))
-
-
-def end_time_nondefault(manual: bool, end_time: float | None, auto: float | None,
-                        rel_tol: float = END_TIME_REL_TOL) -> bool:
-    """직접 정한 종료 시간이 기본(자동 계산값)과 다른가. 자동 종료 시간 케이스(`manual` 거짓)는 언제나 거짓, 직접 정했는데
-    자동값을 구할 수 없으면 참."""
-    if not manual:
-        return False
-    if auto is None or end_time is None or not _finite(end_time) or not _finite(auto):
-        return True
-    return not close(float(end_time), float(auto), 0.0, rel_tol)
+def end_time_nondefault(manual: bool, end_time: float | None, auto: float | None) -> bool:
+    """직접 정한 종료 시간이 기본(자동 계산값)과 다른가 — `domain.nondefault.end_time_differs`와 같은 판정(유한하지 않은
+    값은 없는 값으로 본다). 자동 종료 시간 케이스(`manual` 거짓)는 언제나 거짓, 직접 정했는데 자동값을 구할 수 없으면 참."""
+    return end_time_differs(bool(manual), float(end_time) if _finite(end_time) else None,
+                            float(auto) if _finite(auto) else None)
 
 
 def data_flags(case_id: str, *, has_data: bool, scatter_high: bool = False,

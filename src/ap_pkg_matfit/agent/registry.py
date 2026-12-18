@@ -251,10 +251,13 @@ class ToolRegistry:
         mode = ctx.session.mode
         allowed = MODE_MAX_TIER[mode]
         if spec.tier == Tier.R3 or spec.tier > allowed:
-            why = (f"{spec.tier.name} 도구는 사람 전용이라 어느 모드에서도 부를 수 없다(모드 {mode})"
-                   if spec.tier == Tier.R3
+            human = spec.tier == Tier.R3
+            why = (f"{spec.tier.name} 도구는 사람 전용이라 어느 모드에서도 부를 수 없다(모드 {mode})" if human
                    else f"{mode} 모드는 {allowed.name}까지만 허용한다(도구 {name}은 {spec.tier.name})")
-            raise MatfitError(ErrorCode.POLICY_DENIED, why, issues=(_issue(ErrorCode.POLICY_DENIED, "tool", why),))
+            # A2 §9.4 1단계·§9.8.4: 봉투 detail.reason(모드·등급 = MODE_TIER, 사람 전용 R3 = HUMAN_ONLY)
+            raise MatfitError(ErrorCode.POLICY_DENIED, why, issues=(_issue(ErrorCode.POLICY_DENIED, "tool", why),),
+                              detail=(("reason", "HUMAN_ONLY" if human else "MODE_TIER"), ("mode", str(mode)),
+                                      ("tier", spec.tier.name)))
 
     def _invoke(self, ctx: ToolContext, spec: ToolSpec, name: str, args: object,
                 before_handler: Callable[[], None] = lambda: None) -> object:

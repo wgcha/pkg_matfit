@@ -107,6 +107,9 @@ def test_mode_tier_policy(mode, tier):
         assert not env["ok"] and env["error"]["code"] == "POLICY_DENIED" and calls == []
         (issue,) = env["error"]["issues"]
         assert issue["path"] == "tool" and str(mode) in issue["message"] and tier.name in issue["message"]
+        # A2 §9.4 1단계: 모드·등급 거부는 detail.reason MODE_TIER, 사람 전용(R3)은 HUMAN_ONLY
+        assert env["error"]["detail"] == {"reason": "HUMAN_ONLY" if tier == Tier.R3 else "MODE_TIER",
+                                          "mode": str(mode), "tier": tier.name}
 
 
 def test_unknown_tool_is_not_found():
