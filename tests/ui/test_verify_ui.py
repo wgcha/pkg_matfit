@@ -313,6 +313,101 @@ def test_combo_marks_link_autosave_and_errors(window, env, pump):
     assert (env.root / "project.json").read_bytes() == manifest
 
 
+# ---------------------------------------------------------------- §13-2 닫기·전환·다시 읽기 전 대기 중 편집 저장
+
+def _count_saves(app, monkeypatch) -> list[object]:  # noqa: ANN001
+    calls: list[object] = []
+    real = app.verify.save_study
+
+    def save(study):  # noqa: ANN001, ANN202
+        calls.append(study)
+        return real(study)
+
+    monkeypatch.setattr(app.verify, "save_study", save)
+    return calls
+
+
+def _release(win, pump) -> None:  # noqa: ANN001
+    """닫은 창의 배경 미리보기가 끝나 창이 지워질 때까지 이벤트를 돌린다(늦은 결과가 오는 구간)."""
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    pump(lambda: not shiboken6.isValid(win) or not win.background_threads(), 10)
+    pump(lambda: False, 0.5)
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_pending_edit_saved_on_close_without_late_write(window, env, pump, monkeypatch):
+    app = env.app()
+    win = window(app)
+    vp = _open_verify_plan(win, pump)
+    path = env.root / "verify" / "study.json"
+    assert not path.exists() and not vp.pending_save()          # 기본 설정은 편집 전까지 쓰지 않는다
+    saves = _count_saves(app, monkeypatch)
+    vid = vp.add_variant()
+    vp.refresh_preview()                    # 배경 미리보기가 도는 중에 닫는다(디바운스 400 ms 안)
+    assert vp.busy() and vp.pending_save() and not path.exists()
+    win.close()
+    assert len(saves) == 1 and path.exists()        # 미리보기를 기다리지 않고 바로 저장
+    stored = app.verify.load_study()
+    assert vid in [v.variant_id for v in stored.variants] and len(stored.variants) == 2
+    assert stored == normalized(vp.study()) and not vp.pending_save()
+    data = path.read_bytes()
+    # 닫은 뒤에는 늦게 온 미리보기·편집이 쓰지 않는다
+    assert vp.set_label(vid, "late")
+    vp.refresh_preview(sync=True)
+    _release(win, pump)
+    assert path.read_bytes() == data and len(saves) == 1
+
+
+def test_pending_edit_saved_on_project_switch(window, env, pump, tmp_path):
+    from ap_pkg_matfit.ui import __main__ as gui
+    from tests.fixtures.make_project import make_project
+
+    app = env.app()
+    win = window(app)
+    vp = _open_verify_plan(win, pump)
+    vid = vp.add_variant()
+    assert vp.pending_save()
+    other = make_project(tmp_path / "other", budgets=(4, 3)).root
+    op = gui.ProjectOpener(profile="mock_test", no_worker=True, library_root=tmp_path / "lib")
+    op.window = win
+    try:
+        assert op.open_project(str(other))              # 새 창을 열고 옛 창을 닫는다(`_open_v2`)
+        assert op.window is not win
+        stored = app.verify.load_study()
+        assert [v.variant_id for v in stored.variants] == ["base", vid]
+        _release(win, pump)
+        assert app.verify.load_study() == stored
+    finally:
+        op.window.close()
+        op.stop()
+
+
+def test_pending_edit_flushed_on_reload_and_invalid_edit_never_written(window, env, pump):
+    app = env.app()
+    win = window(app)
+    vp = _open_verify_plan(win, pump)
+    path = env.root / "verify" / "study.json"
+    vid = vp.add_variant()
+    vp.reload()                                          # 다시 읽기 전 대기 중 편집을 저장 → 편집이 남는다
+    assert [v.variant_id for v in vp.study().variants] == ["base", vid] and path.exists()
+    assert vp.wait_preview()
+    data = path.read_bytes()
+    # 오류 설정(케이스 모두 끔)은 다시 읽기 전에도, 닫을 때도 쓰지 않는다
+    for cid in vp.study().case_ids:
+        assert vp.set_case_checked(cid, False)
+    assert vp.pending_save()
+    vp.reload()
+    assert path.read_bytes() == data and vp.study() == app.verify.load_study() and vp.study().case_ids
+    for cid in vp.study().case_ids:
+        assert vp.set_case_checked(cid, False)
+    assert vp.pending_save()
+    win.close()
+    _release(win, pump)
+    assert path.read_bytes() == data
+
+
 # ---------------------------------------------------------------- 7·8. 실행 흐름·목록 거름
 
 def test_verify_run_flow_grid_log_result_and_list_filtering(window, env, pump):

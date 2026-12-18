@@ -3,7 +3,9 @@
 
 편집 값은 `VerifyStudy` 하나(`study()`)이고 편집은 Qt 없는 `ui/verify_model.py` 함수로 새 값을 만든다. 바꾸면 400 ms 뒤
 배경 스레드에서 `VerifyService.preview`(쓰기 없음)를 돌리고(늦게 온 옛 결과는 버림), 구조 오류가 없으면 화면 스레드에서
-조용히 `save_study`(자동 저장, 저장 버튼 없음). [가상검증 실행] = `VerifyService.submit` → `submitted`(창이 5번 › 가상검증).
+조용히 `save_study`(자동 저장, 저장 버튼 없음). 창을 닫거나(프로젝트 전환 포함) 저장 설정을 다시 읽기 전에 아직 저장되지
+않은 편집이 있으면 미리보기를 기다리지 않고 바로 저장한다(`flush`, 같은 검사 — 오류 설정은 쓰지 않음).
+[가상검증 실행] = `VerifyService.submit` → `submitted`(창이 5번 › 가상검증).
 오류·경고는 창 안 글로만 보인다(모달 경고 창 없음).
 """
 from __future__ import annotations
@@ -127,6 +129,7 @@ class VerifyPlanPanel(QWidget):
         self._task: BackgroundTask | None = None
         self._task_req = -1
         self._saved_hash: str | None = None
+        self._closed = False            # 창을 닫았다(`shutdown`): 늦게 온 미리보기는 저장·새 미리보기를 하지 않는다
         self._pkgs: list[Any] = []
         self._cases: list[Any] = []
         self._defaults: dict[str, tuple[Any, ...]] = {}       # PKG → variant_materials(pkg, ()) 캐시
@@ -322,6 +325,7 @@ class VerifyPlanPanel(QWidget):
         """저장 설정(`load_study`)을 다시 읽어 화면 전체를 채운다."""
         if self._svc is None:
             return
+        self.flush()                        # 아직 저장 안 된 편집을 버리지 않는다(디바운스·미리보기 대기 중)
         self._loaded = True
         self._read_project()
         self._say("")
@@ -912,7 +916,7 @@ class VerifyPlanPanel(QWidget):
     # ---------------------------------------------------------------- 미리보기·자동 저장
 
     def _start_preview(self) -> None:
-        if self._svc is None or self._study is None:
+        if self._svc is None or self._study is None or self._closed:
             return
         if self._task is not None:                  # 끝나면 `_preview_done`이 다시 부른다
             return
@@ -1001,12 +1005,37 @@ class VerifyPlanPanel(QWidget):
         self.run_btn.setEnabled(not errors and pv.runnable > 0)
         self.run_btn.setToolTip("" if self.run_btn.isEnabled() else
                                 ("설정 오류를 고치면 켜집니다." if errors else "실행할 칸이 없습니다(모든 칸 제외)."))
-        if not errors and pv.study_hash != self._saved_hash:
+        if not errors and not self._closed and pv.study_hash != self._saved_hash:
             try:
                 self._svc.save_study(self._study)
                 self._saved_hash = pv.study_hash
             except Exception as e:  # noqa: BLE001 - 자동 저장 실패는 창 안 글로
                 self.issues_label.setText(f"자동 저장 실패: {describe_error(e)}")
+
+    def pending_save(self) -> bool:
+        """지금 편집 값이 마지막으로 저장(또는 읽은) 설정과 다르다(자동 저장 대기 중이거나 오류 설정)."""
+        return self._study is not None and study_hash(normalized(self._study)) != self._saved_hash
+
+    def flush(self) -> bool:
+        """아직 저장되지 않은 편집을 지금(화면 스레드에서) 저장한다 — 디바운스·배경 미리보기를 기다리지 않는다. 검사는
+        `save_study`의 것(구조 검사 + 프로젝트 대조, 자동 저장이 보는 미리보기 오류와 같은 `check`)이라 오류 설정은 쓰지
+        않는다. 창 닫기·프로젝트 전환(`shutdown`)과 저장 설정 다시 읽기(`reload`) 전에 부른다. 썼으면 True."""
+        if self._svc is None or not self.pending_save():
+            return False
+        assert self._study is not None
+        try:
+            saved = self._svc.save_study(self._study)
+        except Exception:  # noqa: BLE001 - 오류 설정은 쓰지 않는다(오류 글은 미리보기가 창 안에 보인다)
+            return False
+        self._saved_hash = study_hash(normalized(saved))
+        return True
+
+    def shutdown(self) -> None:
+        """창을 닫기 전(프로젝트 전환 포함, `MainWindow.shutdown`): 대기 중 편집을 바로 저장하고, 그 뒤에 끝나는 배경
+        미리보기는 저장·새 미리보기를 하지 않는다(늦은 쓰기 없음)."""
+        self._timer.stop()
+        self.flush()
+        self._closed = True
 
     # ---------------------------------------------------------------- 실행
 

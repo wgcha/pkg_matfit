@@ -369,7 +369,9 @@ class MainWindow(QMainWindow):
         """닫기 전 정리: 상태 조회 스레드를 멈춘다. 배경 작업(가상검증 미리보기·시험 패널 생성/확정 등 페이지의 QThread)이 아직
         돌고 있으면 창 삭제를 작업이 모두 끝날 때까지 미룬다 — 실행 중인 QThread를 창과 함께 지우면 Qt가 프로세스를
         중단한다. 기다리느라 UI를 막지 않고, 작업 결과 처리(예: 확정 뒤 케이스 연결)는 숨은 창에서 그대로 마친다: 다른 창이
-        남아 있으면(프로젝트 전환) 이벤트 루프가, 마지막 창이라 루프가 끝나면 `wait_deferred_windows`가 처리한다."""
+        남아 있으면(프로젝트 전환) 이벤트 루프가, 마지막 창이라 루프가 끝나면 `wait_deferred_windows`가 처리한다.
+        그 전에 4 › 가상검증의 아직 저장 안 된 편집(자동 저장 디바운스·미리보기 대기 중)을 바로 저장한다(계약 §13-2)."""
+        self.pages["verify_plan"].shutdown()
         self._external_timer.stop()
         self.event_bridge.stop()
         self.settle_threads()
