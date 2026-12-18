@@ -1,0 +1,521 @@
+# 단계 22 — 재료 지식 카탈로그·물리 타당성 가드·재료 추천·변수 선택·피팅 이력·에이전트 도구 (K1~K5)
+
+설계 초안: "재료 지식·물리 타당성 설계 초안"(2026-12-18 사용자 승인, "K1부터 K5까지 연속 진행"). 이 계약은 K1~K5 구현 기준이고, K6(백테스트)·K7(문서 검색)은 §12에 개요만 둔다. PR은 하나씩, 병합은 사용자 확인 뒤.
+
+목적: 최적화기가 수렴했다는 이유만으로 물리적으로 말이 안 되는 값(예: 문헌 범위가 수십 GPa인 EMC 탄성계수가 100 GPa를 넘는 값)을 사용자가 확정·승인·발행하지 않게 한다. **1순위는 K1 가드**이고, 에이전트·CLI 없이 GUI만 쓰는 사용자도 같은 보호를 받아야 한다.
+
+공통 규칙(README §2·§3 그대로): 단위 ton-mm-s(응력 MPa, 밀도 t/mm³), 화면 문구 한국어, 새 의존성 없음(numpy·pyyaml·jsonschema·표준 라이브러리 `difflib`만, scipy 금지), 새 manifest·계획 필드는 `OMIT_DEFAULT`(예전 프로젝트의 해시·덱 바이트 불변). 공개 저장소: 사내 값·품번·경로·호스트 이름을 저장소에 넣지 않는다(예시는 `<사내값>`). 화면 원칙: 꼭 필요한 버튼만 — 새 버튼은 PKG 재료 표의 **[재료 추천]**과 피팅 키 창의 **[변수 추천]** 둘뿐이다(그 밖에는 가드 표시와 에이전트 제안 알림 띠).
+
+## 0. 근거로 삼은 코드 사실 (main, 2026-12-18 확인)
+- 재료 모델: `domain/materials.py:ParameterSpec(name, unit, lower, upper, default, role, optional, description, bound_rule "ratio"|"fraction", initial_from, scale_kind "modulus"|"strength"|"failure_strain"|"")`. 모델은 `plugins/materials/plastic_erosion.py`의 `plastic_erosion@1` 하나(`rho`·`nu`·`static_e`·`sigma_y`·`etan`·`dynamic_e`(initial_from `static_e`)·`tens_stress`·`tens_strain`·`comp_pressure`·`comp_strain`·`swift_*`·`hs_*`·`hs_weight`·`curve_eps_max`). 경화 형식은 파라미터가 아니라 **어떤 파라미터가 있느냐**로 정해진다(`domain/hardening.py:law_from_params`, `SWIFT_KEYS`·`HS_KEYS`·`WEIGHT_KEY`). 층 모드 `_MODES = ("auto","elastic","plastic","plastic_erosion","card")`.
+- 탐색 범위: `domain/search_bounds.py:key_bounds(spec, initial, manual, limit)` — 자동 ×0.5~2(로그, `AUTO_RATIO = 2`)·분율 ±0.3, `effective_limits` = 모델 ∩ 절대 한계, `check_limit`·`check_bounds`(초기값이 절대 한계 밖이면 오류), `limit_side`. `KeyBounds(lower, upper, initial, source, log, hard_lower, hard_upper, limit)`, `SOURCE_KO`.
+- 프로젝트: `application/project_service.py:ProjectManifest`(… `search_bounds`, `bounds_auto`·`search_limits`·`material_cards`는 OMIT_DEFAULT), `ProjectManifest.key_bounds(key, spec)`, `ProjectService.update_baseline·set_search_bounds(전체 교체)·set_search_limits(전체 교체)·fit_key_options·apply_material_card·manifest_hash·dataset_curves`. `FitKeyOption(key, unit, lower, upper, description, has_baseline, role, reason, bounds_source)`.
+- 계획: `application/recipe_compiler.py:StagePlan(… search, lock_output, result_dir = "results/stage<i>", lock_confirmation "auto"|"manual")`, `RunPlan(… verify_profile·continuation·raw_cards OMIT_DEFAULT)` + `plan_hash`. 컴파일러가 키마다 `self._project.key_bounds(k, spec)` → `check_bounds` → `limit_side`로 `SearchSpace.limited`. 경고는 `RecipeCompiler.warnings`(Issue severity "warning") → `RunService.last_warnings`.
+- `domain/optimization.py:SearchSpace(keys, lower, upper, units, hard_lower, hard_upper, initial·log_scale·sources·kinds·limited OMIT_DEFAULT)`.
+- 실행·Lock: `application/run_service.py:RunService(registry, files, store, catalog, recipes, project_service, clock, default_profile, launcher, project_root, links)`, `_compile`·`_continue_plan` 둘 다 지금 프로젝트로 `RecipeCompiler`를 만든다. `confirm_lock(run_id, stage_id, reviewer, note="")` → `locks/<stage>.confirmed.json {stage_id, lock_id, sha256, reviewer, note, time_utc}` + `LOCK_CONFIRMED`. `StageRow(stage_id, index, wave, kind, test_id, lock_confirmation, max_evaluations)`.
+- 파이프라인: `application/pipeline.py:manual_lock_stages(plan, wave)`(fit + manual + lock_output)만 기다린다. **Wave 경계에서 다음 Wave가 있을 때만** 멈춘다(`_unconfirmed_locks`·`_await_lock`). `_finish_fit`가 `stage_result.json`·`evaluations.json`·`best_curves.csv`·`gate.json`·`locked_material.json`을 쓰고 `GATE_DECIDED`·`LOCK_WRITTEN`·`STAGE_FINISHED`를 남긴다. `frozen_result.json`이 결과 해시 기준.
+- 승인·발행: `application/approval_service.py:ApprovalDecision(decision_id, run_id, mode "manual"|"preauthorized", verdict "approved"|"held"|"rejected", reviewer, time_utc, reason, result_hash, policy_id, warnings)`, `_approved_set`(기준값 ← Lock ← 최선), `record`, `evaluate_preauthorization`(bootstrap `after_run`에서 발행과 함께 자동). `application/publish_service.py:PublishService.publish` — `material.k`는 승인됐을 때만, 경고는 `"raw_card:…"` 같은 문자열 목록. `infrastructure/reporting/render.py:_report_html·_search_table`.
+- 요약·식별성: `domain/digest.py:FLAG_NAMES`(… `AT_BOUND`, `SEARCH_STOPPED`, `CURVE_TRUNCATED`, `POST_PEAK_MISMATCH`, `FAILURE_MISMATCH`, `FLAT_KEY_EST`, `CORRELATED_KEYS_EST` …), `DigestThresholds(at_bound=0.01, ident_min=8, ident_per_key=3, corr_r=0.9 …)`, `param_positions`(**선형 좌표**), `sample_identifiability`. `domain/run_view.py:AT_BOUND_FRACTION = 0.01`, `doe_sample(stage, state) -> DoeSample(basis, box, log_keys, …)`, `last_box`, `ParamRow(key, value, unit, lower, upper, box, pending, evaluating)`. `application/run_reader.py:RunReader.stage_digest·run_digest·case_digest`.
+- 데이터 지표: `domain/objectives.py:MetricResult(name, unit, observed, simulated, rel_error_pct, verdict)`, `Evaluation(case_id, metrics, r2, failure_match, …)`. `domain/curves.py:metric_summary·impact_features·feature_value·cov_percent`. `domain/scatter.py:MIN_REPLICATES = 3`. `domain/prescale.py:METRIC_SCALING`(지표 → `scale_kind`), `STOP_RATIO = 5.0`, `plan_shift(…, limited)`.
+- 형상: `domain/geometry.py:Layer(name, thickness_mm, material, bonded_to_below, material_model, block)`, `Block(…, on_block, offset_x_mm, offset_y_mm)`, `PackageSpec(kind "layered"|"imported", blocks)`, `package_height`, `block_z_ranges`, `block_centers`. 층 0 = 맨 아래. 재료 키 `^[a-z0-9_]+$`, 층 이름은 자유 문자열. `domain/package_import.py:ImportedPart(pid, name)` — `.k` 이름은 신뢰하지 않는 입력.
+- 화면: `ui/pages/material_table.py:MaterialTable`(재료 키 | 재료카드 | 모델 | 물성…, 범위 표 절대 하한·상한 칸, **자체적으로 `key_bounds`를 다시 계산**), `ui/pages/model_page.py:_apply_package`(PKG → 값 → 범위 → 한계 → 카드 순서로 저장), `ui/pages/monitor_page.py:MonitorPage`(plan이 manual인 Stage만 확정 줄, `CONFIRM_TEXT = "결과 확정 → 다음 Stage"`), `ui/widgets.py:ParamCard`("범위 경계" 표시, `ui/pages/run_panel.py`에서 사용), `ui/pages/stage_pick.py:StagePickDialog`(기존 버튼 **[시험 맞춤 제안]**, "⚠ 식별이 어려운 조합" 줄), `ui/stage_model.py:EVALS_PER_VARIABLE = 10`·`suggested_evaluations(n) = max(12, 10n)`(main에선 ui에 있다), `ui/pages/report_page.py:decide`.
+- CLI·설정: `cli.py`(`run confirm-lock`, `approve`, `publish`, `material …`, `cards …`, `tools …`, `mcp`), `bootstrap.py:user_settings_dir()`·`App`, `infrastructure/files/user_settings.py:JsonUserSettings.get/set`·`ReadOnlyUserSettings`(`get` 없음), `infrastructure/files/line_append.py:LocalLineAppender`(감사 로그 방식: `"a"` + fsync, 줄 ≤ 16 KiB), `resources/**`는 pyproject·PyInstaller에 이미 포함.
+- 에이전트: main `agent/__init__.py:TOOLSET_VERSION = "0.4.0"`. A2(브랜치 `feat/agent-tools-a2`, 미병합)가 `0.5.0`, 42개(core 22), `request_human_action`(R0, kind `confirm_lock_warning` 등, 세션당 20건), `ApprovalStore`, `bounds_set`(한계도 씀), `run_confirm_lock`(게이트 passed만), §9.7 `NONDEFAULT_BOUNDS`, 결과 8 KB 규칙을 정한다.
+- 해시 불변을 지키는 기존 시험: `tests/unit/test_legacy_goldens.py`(`test_legacy_bend_deck_and_mesh_unchanged`·`test_legacy_package_hashes_unchanged`·`test_legacy_template_project_json_unchanged`), `tests/unit/test_legacy_chit_goldens.py`(`test_legacy_chit_deck_unchanged`), `tests/integration/test_snapshot_plan.py::test_old_snapshot_without_new_fields_still_loads`, `tests/integration/test_search_limits.py`(한계 지우면 plan hash 같음), `tests/unit/test_hashing.py`.
+
+## 0a. 결정 (사용자 확정 — 다시 열지 않음)
+| # | 결정 |
+| --- | --- |
+| 1 | 순서: **K1**(가드 + 씨앗 카탈로그) → **K2**(이름 매칭 + 재료 제안 창) ∥ **K3**(변수 선택 계산) 병렬(파일 겹침 없음) → **K4**(피팅 이력) → **K5**(에이전트 도구, A2가 main에 병합된 뒤). PR 하나씩, 병합은 사용자 확인 뒤 |
+| 2 | 물리 한계(`limit`) 밖 값은 **이유를 적어도 승인할 수 없다**. 유일한 예외: 로컬 카탈로그 층(사용자 또는 팀 파일)에서 그 한계를 `reason`·`src`와 함께 바꾸는 것. 그러면 가드가 한계 출처(층)를 보고한다 |
+| 3 | 사내 값은 저장소 밖: 사용자 설정 폴더 `knowledge/`(`catalog.local.yaml`, `aliases.local.yaml`, `history.jsonl`) + 설정 키 `knowledge_dirs`의 팀 폴더(읽기 전용). 병합 순서 기본 < 팀 < 사용자. 이력은 제안에만 쓰는 별도 사전 층: 제안 우선순위 이력(확정 ≥ 3건) > 사용자 > 팀 > 기본 |
+| 4 | 카탈로그·이력 기반 탐색 범위도 `NONDEFAULT_BOUNDS`다. Lock에 family 지정은 **필수 아님**(경고만, 등급 "미판정"). 묶은 변수·공통 배수 변수 없음. 상온 가정을 화면에 표시 |
+| 5 | 등급: **정상** `ok`(`range` 안), **주의** `caution`(`range` 밖, `limit` 안), **한계에 붙음** `at_limit`(탐색 상자 또는 절대 한계의 1% 안, 정규화 좌표, 로그 키는 로그 공간 — digest `at_bound = 0.01` 재사용), **비물리** `unphysical`(`limit` 밖), **미판정** `unclassified`(family 없음). 주의·한계에 붙음 → 자동 Lock이 수동이 되고 이유 필수, 에이전트는 Lock 불가. 비물리 → Lock·발행 차단. family가 있으면 탐색 절대 한계 기본값 = 카탈로그 `limit`(출처 "catalog"), 사용자가 정한 한계가 이긴다 |
+| 6 | 별칭 학습은 **사람이 GUI에서 확정한 분류만** 파일에 쓴다. 에이전트 분류·가져온 `.k` 이름은 별칭 파일에 절대 쓰지 않는다 |
+
+## 0b. 초안과 코드가 다른 곳 → 이 계약의 처리
+| 초안 | 코드 사실 | 처리 |
+| --- | --- | --- |
+| 변수 수 상한 `budget/10`은 `plan_builder.suggested_evaluations` | main에선 `ui/stage_model.py`(A2가 application으로 옮길 예정) | K3 `domain/knowledge/identify.py:EVALS_PER_KEY = 10`, 시험으로 `ui.stage_model.EVALS_PER_VARIABLE`와 같음을 고정 |
+| 지표 = `data_summary`(A2 `domain/data_digest`) | main에 없음 | K3 특징 = Stage 목적함수 지표 `MetricResult.simulated`(DOE 후보 평가), 잡음 = 반복 곡선 `curves.metric_summary·impact_features·feature_value` + `cov_percent` |
+| 경계 판정 = digest 재사용 | `param_positions`는 선형 | 가드에 로그 좌표 판정 함수를 새로 둔다(§5.2), 기준값 0.01은 같은 상수 |
+| 주의 → 수동 Lock으로 멈춤 | 파이프라인은 다음 Wave가 있는 경계에서만 멈춤 | 마지막 Wave는 멈추지 않는다. 그때 강제는 승인·발행에서(§5.6) |
+| 모니터에 확정 줄 | 모니터는 plan이 manual인 Stage만 보여 줌 | `StageRow.guard_lock` 추가(§5.7) |
+| 에이전트는 한계를 쓰지 않음 | A2 `bounds_set`이 `limits`를 씀 | K5: 분류된 재료에서 카탈로그 한계보다 **넓히는** 것만 POLICY_DENIED `PLAUSIBILITY_LIMIT`(좁히기·지우기는 허용) |
+| 표에 카탈로그 한계 표시 | `MaterialTable`이 `key_bounds`를 직접 다시 계산 | `set_bounds_context`에 기본 한계(카탈로그)를 같이 넘긴다 |
+| 모니터에서 키 빼고 추가 탐색 | `continue_run`은 같은 키만 | 모니터 문구는 "4. 해석 계획에서 바꾸기"만 안내(추가 탐색에서 키 빼기는 범위 밖) |
+| 제안이 모델·경화 형식을 정함 | 경화 형식 = 있는 파라미터, 층 `material_model` 바꾸면 PKG 해시가 바뀜 | 제안은 층 모드를 바꾸지 않는다. 그 family 권장 경화 형식의 파라미터만 채우고 다른 경화 형식 기준값은 지운다(§6.6) |
+| 서명(signature)에 별도 숫자 창 | 출처 없는 숫자가 생김 | 서명은 **파라미터 이름 목록** + 적층 위치. 창은 그 파라미터의 `range`를 그대로 쓴다(숫자 중복·출처 누락 없음) |
+| 요청 파일·`request_human_action` | A2(미병합) | 에이전트 제안 파일은 K5(A2 병합 뒤) |
+| DA1 = medium, EMC = high | 별칭 길이 차이 | 2자 이하 별칭 정확 일치는 확신도 상한 medium, 3자 이하 별칭은 유사 일치 안 함(§6.3) |
+
+## 1. 용어
+- **family**: 재료 계열(예 `polymer.emc`). `<group>.<name>` 형식. **group**: `polymer`·`laminate`·`semiconductor`·`metal`·`ceramic_glass`.
+- **카탈로그 층**: `builtin`(저장소 `resources/knowledge/`) < `team`(설정 `knowledge_dirs`, 읽기 전용, 나열 순서대로) < `user`(설정 폴더 `knowledge/`). 병합 결과 = **병합 카탈로그**, 그 내용 해시 = **카탈로그 지문**.
+- **분류(family 지정)**: 프로젝트 재료 키 → family. manifest `material_families`에 들어간 것만 "확정"이다. 정확한 별칭 일치로 보이는 것은 "제안(확인 필요)"일 뿐 확정이 아니다.
+- **판정 근거(basis)**: `plan` = 컴파일 때 계획에 얼린 카탈로그 값(worker가 씀), `current` = 지금 manifest 분류 + 지금 병합 카탈로그(사람 결정 지점에서 씀).
+- **등급**: §0a-5. 순서 `ok` < `unclassified` < `caution` < `at_limit` < `unphysical`. 여러 판정 중 가장 나쁜 것 = **worst**.
+
+## 2. 레이어와 파일 소유 (PR별 — K2·K3는 겹치지 않는다, 둘이 같이 쓰는 것은 K1이 만든다)
+| PR | 새 파일 | 고치는 파일 | 시험 파일 |
+| --- | --- | --- | --- |
+| **K1** 가드·씨앗 카탈로그·분류·카탈로그 한계 | `resources/knowledge/catalog.yaml`·`sources.yaml`, `domain/knowledge/__init__.py`·`catalog.py`·`plausibility.py`·`stack.py`(K2 적층 위치·K3 단면 공용), `application/knowledge_service.py`, `infrastructure/files/knowledge_files.py`, `ui/pages/lock_confirm.py` | `domain/search_bounds.py`, `domain/optimization.py`, `domain/run_view.py`, `application/ports.py`, `application/project_service.py`, `application/recipe_compiler.py`, `application/run_service.py`, `application/pipeline.py`, `application/approval_service.py`, `application/publish_service.py`, `application/events.py`, `infrastructure/files/user_settings.py`, `infrastructure/reporting/render.py`, `bootstrap.py`, `cli.py`, `ui/_app.py`, `ui/pages/material_table.py`, `ui/pages/model_page.py`, `ui/pages/monitor_page.py`, `ui/pages/run_panel.py`, `ui/pages/report_page.py`, `ui/widgets.py`, `docs/contracts/README.md`(단계 표 한 줄) | `tests/unit/test_knowledge_catalog.py`, `test_plausibility.py`, `test_knowledge_stack.py`, `test_knowledge_files.py`, `tests/integration/test_knowledge_hash_invariance.py`, `test_catalog_limits.py`, `test_plausibility_guard.py`, `tests/ui/test_lock_confirm.py` + 기존 시험 추가(§10.1) |
+| **K2** 이름 매칭·재료 제안 창 | `domain/knowledge/matching.py`·`proposal.py`, `application/material_advisor.py`, `ui/pages/material_propose.py` | `ui/pages/material_table.py`([재료 추천] 버튼·제안 반영), `ui/pages/model_page.py`(저장 때 별칭 기억) | `tests/unit/test_name_matching.py`, `test_material_proposal.py`, `tests/integration/test_material_advisor.py`, `tests/ui/test_material_propose.py` |
+| **K3** 변수 선택 계산 | `domain/knowledge/identify.py`, `application/fit_advisor.py` | `application/run_reader.py`(공개 메서드 1개 추가), `ui/pages/stage_pick.py`([변수 추천]), `ui/pages/stage_page.py`(추천 함수 넘김), `ui/pages/run_panel.py`(식별성 한 줄) | `tests/unit/test_identify.py`, `tests/integration/test_fit_advisor.py`, `tests/ui/test_stage_pick_advice.py` |
+| **K4** 피팅 이력 | `domain/knowledge/history.py` | `application/knowledge_service.py`, `infrastructure/files/knowledge_files.py`, `application/material_advisor.py`, `application/fit_advisor.py`, `ui/pages/material_propose.py`(이력 건수 칸) | `tests/unit/test_history.py`, `tests/integration/test_history_record.py` |
+| **K5** 에이전트 도구 | `agent/tools/knowledge.py` | `agent/__init__.py`(버전), A2 도구 등록부(`agent/toolset.py`), `agent/tools/project.py`(`fit_key_options`·`bounds_set`), A2 `run_confirm_lock` 도구 파일, A2 `nondefault` 판정, `domain/digest.py`(FLAG_NAMES), `application/run_reader.py`(플래그), `application/ports.py`·`application/knowledge_service.py`(제안함), `infrastructure/files/agent_approvals.py`(제안 파일), `ui/pages/material_table.py`(알림 띠), `ui/pages/material_propose.py`(에이전트 행) | `tests/integration/test_agent_tools_knowledge.py` + A2 도구 정의 스냅샷 갱신 |
+
+- 레이어(README §1): `domain/knowledge/*`는 순수 계산(numpy 허용, 파일 IO·yaml 금지 — yaml 읽기는 infrastructure가 dict로 넘김). UI는 `KnowledgeService`·`MaterialAdvisor`·`FitAdvisor`(application)만 부른다. `MaterialAdvisor`·`FitAdvisor`는 UI·에이전트가 `App`의 서비스로 그 자리에서 만든다(`bootstrap.App`에 필드를 더하지 않음 → K2·K3가 `bootstrap.py`를 건드리지 않는다). K2·K3에는 CLI가 없다(헤드리스는 K5 `matfit tools call …`).
+- 각 PR은 이 문서의 자기 절 끝에 "구현 메모"를 덧붙인다(K1 §5.11, K2 §6.9, K3 §7.9, K4 §8.7, K5 §9.5 — 다른 절이라 병합 충돌 없음).
+- K1은 A2 P1·P2 소유 파일(`run_service.py`·`project_service.py`·`ports.py`·`bootstrap.py`·`cli.py`)에도 **추가만** 한다(새 인자·새 필드·새 메서드, 기존 서명 불변). A2가 먼저 병합되면 K1이 다시 맞춘다.
+
+## 3. 카탈로그 (K1)
+
+### 3.1 위치·층
+| 층 | 파일 | 쓰기 |
+| --- | --- | --- |
+| builtin | `src/ap_pkg_matfit/resources/knowledge/catalog.yaml`, `sources.yaml` | 저장소(PR로만). 공개 출처만 |
+| team | 설정 키 `knowledge_dirs`(절대 경로 문자열 목록, 최대 10개)의 각 폴더 `catalog.local.yaml`·`aliases.local.yaml` | 프로그램은 **읽기만** |
+| user | `<user_settings_dir()>/knowledge/catalog.local.yaml`·`aliases.local.yaml`(K1) · `history.jsonl`(K4) | 별칭은 프로그램이 씀(K2 "이 이름 기억"), 카탈로그는 사람이 텍스트로 고침 |
+
+- 없는 파일 = 빈 층. 절대 경로가 아니거나 없는 팀 폴더, 11번째 이후는 무시하고 층 상태에 이유를 남긴다. 형식·검사 오류가 있는 로컬 층은 **그 파일 전체를 무시**(부분 적용 없음)하고 아래 층으로 돌아간다(경고). builtin이 틀리면 프로그램 오류(시험이 막는다).
+- 프로그램은 팀 폴더·카탈로그 파일을 쓰지 않는다. 별칭 파일 쓰기는 사용자 층만, 원자적(임시 파일 → 이름 바꾸기).
+
+### 3.2 `catalog.yaml` 스키마 (schema 1)
+```yaml
+schema: 1
+units: ton-mm-s            # 다르면 층 거부(응력 MPa, 밀도 t/mm³)
+temperature: room          # 상온 가정. 다른 값은 거부(후속 단계)
+model: plastic_erosion@1   # 파라미터 이름 검사 기준
+groups:
+  polymer: {label_ko: 고분자}
+  laminate: {label_ko: 적층 기판}
+  semiconductor: {label_ko: 반도체}
+  metal: {label_ko: 금속}
+  ceramic_glass: {label_ko: 세라믹·유리}
+families:
+  polymer.emc:
+    label_ko: 몰드 수지(EMC)
+    aliases: [emc, mold, mold_cap]          # 정규화 형식(§6.2)
+    signature: {params: [static_e, rho], stack_role: [top_cover]}
+    models:
+      - {mode: plastic_erosion, hardening: bilinear, tests: [bending.3point@1], note: "…"}
+    params:
+      static_e: {typical: <값>, range: [<하>, <상>], limit: [<하>, <상>], limit_basis: source, src: [<출처id>]}
+      dynamic_e: {ratio_to: static_e, typical: <비>, range: [<하>, <상>], limit: [<하>, <상>], limit_basis: rule,
+                  note: "동적/정적 비", src: [<출처id>]}
+      nu: {fix: always, typical: <값>, range: [<하>, <상>], limit: [<하>, <상>], limit_basis: rule, src: [<출처id>]}
+    relations:
+      - {rule: "dynamic_e >= 0.9*static_e", grade: caution, src: [<출처id>]}
+    identifiable_by:
+      tens_strain: [bending.3point@1, bending.4point@1]
+```
+| 칸 | 규칙 |
+| --- | --- |
+| family ID | `^[a-z_]+\.[a-z0-9_]+$`, 앞부분 = 있는 group |
+| `label_ko` | 필수, ≤ 40자 |
+| `aliases` | 정규화(§6.2) 뒤 토큰을 `_`로 이은 형식, 각 ≥ 2자 |
+| `signature.params` | 그 family `params`에 있는 이름. 창 = 그 파라미터의 `range`. `stack_role` ⊆ {`bottom`, `top_cover`, `interlayer_thin`, `interlayer_thick`} |
+| `models[]` | `mode` ∈ {elastic, plastic, plastic_erosion}, `hardening` ∈ {none, bilinear, swift, hs, swift_hs}, `tests` = 있는 TestKind ID. 첫 항목이 권장 |
+| `params.<p>` | `p` ∈ 모델 파라미터. `typical`·`range`·`limit`·`limit_basis`(`source`\|`rule`)·`src`(≥ 1) 필수, `fix` ∈ {never(기본), prefer, always}, `ratio_to`(같은 family의 다른 파라미터, 값 = 이 값 ÷ 그 값), `note`. `limit_basis: rule`이면 `note` 필수(근거 규칙 설명) |
+| `relations[]` | `rule`(§3.5 문법), `grade` ∈ {caution, unphysical}, `src`(≥ 1) |
+| `identifiable_by` | 파라미터 → TestKind ID 목록(그 시험으로 정해짐). 없으면 규칙 없음 |
+| params가 빈 family | 허용(별칭·분류만, 예 유리). 가드는 그 재료 키를 "값 없음"으로 검사하지 않는다(미판정 아님) |
+
+### 3.3 `sources.yaml`
+```yaml
+schema: 1
+sources:
+  <출처id>: {kind: paper, title: "…", year: 2010, doi: "10.…", note: "…"}
+```
+- `kind` ∈ {`paper`, `handbook`, `standard`, `datasheet_range`, `rule`}(builtin), 로컬 층은 `internal_test`도 허용. **builtin에는 `internal_test` 금지**(시험). `doi`는 paper면 권장, 없으면 `note`에 서지.
+- 출처 ID `^[a-z0-9_]+$`. 로컬 층은 `catalog.local.yaml` 안 `sources:`에 자기 출처를 둔다(같은 형식). 참조는 그 층과 아래 층의 출처에서 찾는다.
+
+### 3.4 로컬 층 `catalog.local.yaml`
+```yaml
+schema: 1
+units: ton-mm-s
+sources:
+  team_report_a: {kind: internal_test, note: "<사내값> — 문서 번호는 적지 않아도 됨"}
+families:                      # 새 family만. 이름 뒷부분은 user 층 local_*, team 층 team_* (나중의 builtin과 충돌 방지)
+  polymer.local_emc_x: { …§3.2와 같은 형식… }
+overrides:                     # 아래 층의 family 값 바꾸기
+  polymer.emc:
+    params:
+      static_e: {limit: [<사내값>, <사내값>], reason: "사내 고충전 EMC 시험", src: [team_report_a]}
+      tens_strain: {range: [<사내값>, <사내값>], src: [team_report_a]}
+    relations_add: [{rule: "…", grade: caution, src: [team_report_a]}]
+```
+- `overrides`의 각 파라미터는 준 칸만 바꾼다. **`limit`을 바꾸면 `reason`(1~500자)과 `src` 필수**. `typical`·`range`를 바꾸면 `src` 필수. 아래 층에 없는 파라미터를 더하려면 §3.2 전체 칸을 준다. 아래 층에 있는 family ID를 `families:`에 다시 쓰면 오류("덮어쓰기는 overrides로").
+- 별칭 파일 `aliases.local.yaml`: `{schema: 1, aliases: [{name: <정규화 이름>, family: <family_id>, added_utc: "…Z", by: user}]}`. 최대 5000개, 같은 `name`은 마지막이 이긴다(쓸 때 바꿔 쓴다). 팀 층도 같은 형식(읽기만).
+
+### 3.5 검사 규칙 (`domain/knowledge/catalog.py:validate_layer·validate_merged`)
+층마다, 그리고 병합 뒤 다시:
+1. 숫자는 모두 유한. `range`·`limit`은 `[하, 상]`이고 하 < 상.
+2. **`typical` ∈ `range` ⊆ `limit`**(양 끝 포함).
+3. `ratio_to`가 없는 항목은 `range` ⊆ 모델 하드 범위 `[spec.lower, spec.upper]`, `limit`은 모델 범위와 겹침. `ratio_to` 항목은 비(무차원)라 모델 범위 검사를 하지 않는다(대상 파라미터는 같은 family에 있어야 함).
+4. **모든 숫자 항목(`params.*`, `relations[]`)에 `src` ≥ 1개, 모두 해석됨**. `limit_basis` ∈ {source, rule}.
+5. 한 층 안 별칭은 family 사이에서 겹치지 않는다. 층 사이 겹침은 위 층이 이긴다(병합 결과 표시).
+6. 관계식 문법: `<항> <op> <항>`, op ∈ {`<=`, `>=`, `<`, `>`}, 항 = `[계수*]이름[/이름]` 또는 수, 이름 ∈ 모델 파라미터. 정규식 파서로만 읽는다(**`eval` 금지**, `**`·괄호·함수 호출 거부).
+7. `units`·`temperature`·`model`·`schema` 불일치 → 그 층 거부.
+
+### 3.6 병합·지문
+- 병합: builtin → team(나열 순) → user. family 단위 추가, 파라미터 칸 단위 덮어쓰기, `relations_add`는 덧붙임. 각 파라미터 항목은 값이 온 층 `layer`와 한계가 온 층 `limit_layer`, 그 `limit_src`·`limit_reason`을 기억한다.
+- 지문 = `content_hash(병합 카탈로그의 canonical JSON)`(층 경로 제외). 같은 내용 → 같은 지문(키 순서 무관).
+- 캐시: `KnowledgeService`가 파일 mtime·크기가 바뀌면 다시 읽는다.
+
+### 3.7 API
+- domain `domain/knowledge/catalog.py`: `ParamEntry(name, typical, range, limit, limit_basis, src, fix="never", ratio_to="", note="", layer="builtin", limit_layer="builtin", limit_src=(), limit_reason="")`, `Relation(rule, lhs, op, rhs, grade, src)`, `ModelHint(mode, hardening, tests, note)`, `Family(family_id, group, label_ko, aliases, signature_params, stack_roles, models, params, relations, identifiable_by, layer)`, `Catalog(units, temperature, model_id, groups, families, sources, fingerprint)`, `LayerIssue(layer, label, message)`; `parse_layer(data: Mapping, layer: str, specs: Mapping[str, ParameterSpec], test_ids: Collection[str]) -> tuple[ParsedLayer | None, list[LayerIssue]]`, `merge(layers) -> tuple[Catalog, list[LayerIssue]]`, `parse_relation(text) -> Relation`, `normalize_name(text) -> tuple[str, ...]`(§6.2, K1에 둔다 — 분류 제안·K2 공용), `exact_alias(catalog, aliases, names) -> str | None`, `HARDENING_PARAMS: Mapping[str, tuple[str, ...]]`(none → (), bilinear → (sigma_y, etan), swift·hs·swift_hs → `domain/hardening`의 키 묶음 + 필요한 sigma_y — 정확한 묶음은 `law_from_params`가 받는 조합과 같게, 시험으로 고정), `KnowledgeBasis`·`BasisEntry`·`basis_from(catalog, families, specs) -> KnowledgeBasis | None`.
+- 포트 `application/ports.py`: `KnowledgeLayer(layer, label, catalog: Mapping | None, aliases: Mapping | None, read_issues: tuple[str, ...], stamp: str)`, `KnowledgeSource(Protocol)`: `layers() -> tuple[KnowledgeLayer, ...]`, `write_aliases(entries: tuple[AliasEntry, ...]) -> None`(사용자 층 전체 교체, 원자적). K4가 `history_lines()`·`append_history(line)`을 더한다.
+- infrastructure `infrastructure/files/knowledge_files.py:FileKnowledgeSource(builtin_dir: Path, user_dir: Path, team_dirs: Sequence[str])` — yaml은 `yaml.safe_load`, 크기 상한 파일당 2 MiB(넘으면 그 층 거부). `bootstrap`이 `user_settings_dir()/"knowledge"`와 설정 `knowledge_dirs`로 만든다. 에이전트 쪽(`ReadOnlyUserSettings`)도 읽을 수 있게 `ReadOnlyUserSettings.get(key, default)`를 더한다.
+- application `application/knowledge_service.py:KnowledgeService(source: KnowledgeSource, projects: ProjectService, reader: RunReader, registry)`:
+  - `catalog() -> Catalog`, `layers_status() -> tuple[LayerStatus, ...]`(`layer, label, loaded, issues, n_families`), `families() -> tuple[Family, ...]`
+  - `assigned(manifest=None) -> dict[str, MaterialFamily]`, `alias_suggestion(material, manifest=None) -> str | None`(정확 별칭 일치만, 표시용)
+  - `default_limits(families: Mapping[str, str]) -> dict[str, CatalogLimit]`(키 → `(lo, hi, layer, src, family_id)`, `ratio_to` 항목 제외)
+  - `basis_for(manifest, materials) -> KnowledgeBasis | None`(확정 분류가 하나도 없으면 None)
+  - `check_values(families, values, *, specs) -> Verdict`(PKG 표의 저장 전 값에도 씀), `check_baseline(manifest=None) -> Verdict`
+  - `check_stage(run_id, stage_id) -> Verdict | None`, `check_run(run_id) -> Verdict | None`(§5.4 current 근거 + 원인)
+  - `grade_values(run_id, stage_id, values) -> dict[str, Grade]`(모니터 실행 중 값, plan 근거·원인 없음)
+  - `remember_aliases(pairs: Iterable[tuple[str, str]]) -> None`(사람 확정만 — 호출자는 GUI 저장 경로 하나)
+  - `record_decision(kind, run_id, stage_id, reviewer)`: K1에선 아무것도 안 함, K4가 채운다
+  - `history_stats(family_id) -> tuple[HistoryStat, ...]`: K1에선 빈 튜플, K4가 채운다
+
+### 3.8 씨앗 카탈로그 (K1이 채움)
+- family ID(이 9개는 builtin에 반드시 있음, 시험): `polymer.emc`, `laminate.substrate`, `semiconductor.si_die`, `polymer.die_attach`, `polymer.underfill`, `polymer.solder_resist`, `metal.copper`, `metal.solder`, `ceramic_glass.glass`.
+- 숫자 값은 별도 조사 결과를 K1에서 넣는다. 계약은 형식·검사만 정한다. 조건: 공개 출처만(`sources.yaml`), 모든 숫자에 `src`, 응력 MPa·밀도 t/mm³, 상온. 값을 못 정한 파라미터는 항목을 만들지 않는다(빈 칸 금지, 추정값 금지). `ceramic_glass.glass`는 params 없이 별칭만이어도 된다.
+- `limit`은 "이 계열 재료에서 나올 수 없는 값"의 경계다(`range`의 몇 배 같은 기계적 규칙이 아니라 출처 또는 물리 규칙). `limit_basis: rule` 예: 포아송비 < 0.5, 밀도·계수 > 0.
+
+## 4. 재료 분류 manifest (K1)
+- `ProjectManifest.material_families: tuple[MaterialFamily, ...] = ()`(OMIT_DEFAULT, 재료 키 정렬). `MaterialFamily(material: str, family_id: str, by: str = "user")` — `by` ∈ {`user`, `agent`}, `"user"`이면 JSON에서 빠진다(OMIT_DEFAULT). `agent` = 에이전트 제안 행을 사람이 GUI에서 그대로 적용한 분류(K5). 에이전트가 직접 manifest 분류를 쓰는 도구는 없다.
+- `ProjectManifest.bound_origins: tuple[BoundOrigin, ...] = ()`(OMIT_DEFAULT, 키 정렬). `BoundOrigin(key, origin)`, origin ∈ {`catalog`, `history`}. 탐색 범위 출처 표시용(`KeyBounds.source`는 그대로 `"manual"` — 결정 4).
+- `ProjectService.set_material_families(pairs: Mapping[str, tuple[str, str]])`: 전체 교체(material → (family_id, by)). 검사: 재료 키 형식, family ID가 지금 병합 카탈로그에 있음(없으면 INVALID_INPUT). 빈 매핑 → 필드가 비어 manifest 바이트가 원래대로.
+- `ProjectService.set_search_bounds(bounds, origins: Mapping[str, str] | None = None)`: `origins`가 None이면 **값이 그대로인 키의 기존 출처만 남기고** 값이 바뀐 키의 출처는 지운다(사람이 고치면 사용자 지정).
+- `ProjectManifest.key_bounds(key, spec, default_limit: Limit | None = None)`: 절대 한계 = **쪽(하한·상한)마다** 사용자 한계가 있으면 그것, 없으면 `default_limit`. `KeyBounds.limit_origin: tuple[str, str] = ("", "")`(각 쪽 `""`·`"user"`·`"catalog"`).
+- 분류 수정·삭제는 GUI(PKG 재료 표)뿐. CLI에는 분류 쓰기 명령이 없다.
+- 해시: 분류·출처가 없으면 `project.json` 바이트·`manifest_hash` 불변 — `test_legacy_template_project_json_unchanged`·`test_legacy_package_hashes_unchanged`와 새 `test_knowledge_hash_invariance.py`가 증명(§10.1).
+
+## 5. 물리 타당성 가드 (K1)
+
+### 5.1 데이터 형 (`domain/knowledge/plausibility.py`)
+- `Grade(StrEnum)`: `OK="ok"`, `UNCLASSIFIED="unclassified"`, `CAUTION="caution"`, `AT_LIMIT="at_limit"`, `UNPHYSICAL="unphysical"`. `GRADE_KO = {ok: 정상, unclassified: 미판정, caution: 주의, at_limit: 한계에 붙음, unphysical: 비물리}`. `worst(grades)`.
+- `AT_LIMIT_FRACTION = 0.01`(시험: `== run_view.AT_BOUND_FRACTION == DigestThresholds().at_bound`).
+- `SearchedKey(key, box: (lo, hi), hard: (lo, hi), log: bool, limit_origin: (str, str))`.
+- `Finding(key, value, unit, grade, rule, side, range, limit, limit_layer, limit_src, limit_reason, ratio_to, ref_value, relation)` — `rule` ∈ {`limit`, `range`, `box`, `abs_limit`, `relation`}, `side` ∈ {`lower`, `upper`, ``}.
+- `Cause(code, keys, text)`. `Verdict(worst, findings, unclassified: tuple[str, ...], unchecked: tuple[str, ...], causes, basis "plan"|"current", catalog_fingerprint, temperature)`.
+- 계획 근거 `KnowledgeBasis(catalog_fingerprint, temperature, families: tuple[MaterialFamily, ...], entries: tuple[BasisEntry, ...], relations: tuple[BasisRelation, ...])`, `BasisEntry(key, family_id, typical, range, limit, ratio_to, limit_layer, limit_src, limit_reason)`, `BasisRelation(material, rule, grade, src)`.
+
+### 5.2 판정 규칙 (`check(basis, values, *, scope_materials, searched=()) -> Verdict`)
+재료 m, 파라미터 p, 키 `m.p`, 값 x(병합 값, §5.4):
+1. m에 family가 없으면 m을 `unclassified`에 넣고 m의 키는 판정하지 않는다.
+2. family에 p 항목이 없으면 `unchecked`(등급 없음).
+3. `ratio_to = r`: `m.r` 값이 없거나 ≤ 0이면 `unchecked`, 아니면 x' = x ÷ `m.r` 값. 아니면 x' = x.
+4. x' < limit 하 또는 x' > limit 상 → **unphysical**(rule `limit`). 경계값은 안쪽.
+5. 탐색한 키만(`searched`): t = log10(로그 키) 또는 그대로. 상자 위치 `(t(x) − t(box_lo)) / (t(box_hi) − t(box_lo))`, 유효 하드 범위 위치도 같게. 어느 쪽이든 ≤ 0.01 또는 ≥ 0.99 → **at_limit**(rule `box` 또는 `abs_limit`). 상자 = `run_view.last_box`(없으면 계획 `search` 상자), 하드 = 계획 `SearchSpace.hard_*`(카탈로그 기본 한계 포함).
+6. range 밖 → **caution**(rule `range`).
+7. 나머지 → ok.
+- 키 등급 = 해당 판정 중 worst(판정 여러 개를 모두 `findings`에 남김).
+- 관계식: 병합 값(비가 아닌 절대값)으로 계산, 이름 하나라도 없으면 건너뜀. 어기면 왼쪽 첫 이름 키에 `relation` 판정(등급 = 관계식 `grade`).
+- 전체 worst = 판정·`unclassified`(있으면 최소 `unclassified`) 중 가장 나쁜 것.
+- `lock_mode(verdict, plan_lock)`: plan `manual` → `"manual"`, plan `auto` + worst ∈ {caution, at_limit, unphysical} → `"manual_by_guard"`, 그 밖 `"auto"`.
+
+### 5.3 원인 모으기 (`explain(verdict, facts) -> Verdict`, application이 사실을 모아 넘김)
+판정이 caution 이상인 키마다, 해당하면 붙인다(고정 문구, 시험으로 고정):
+| code | 사실 출처 | 문구 틀 |
+| --- | --- | --- |
+| `COLLINEAR` | `stage_digest` 식별성 `correlated`(\|r\| > 0.9, 추정)에 그 키가 있음 | "{key}는 {other}와 함께 움직입니다(상관 {r}, 추정) — 둘 중 하나를 고정하면 정해질 수 있습니다" |
+| `NOT_IDENTIFIED` | 식별성 `flat_keys`(`FLAT_KEY_EST`) | "{key}를 바꿔도 손실이 거의 변하지 않습니다(추정) — 이 데이터로는 정해지지 않습니다" |
+| `AT_SEARCH_BOUND` | §5.2-5 `box` | "탐색 범위 {하한\|상한}에 붙었습니다 — 범위를 넓히기 전에 물리 범위부터 확인하세요" |
+| `AT_ABS_LIMIT` | §5.2-5 `abs_limit` | "절대 한계({출처})에 붙었습니다 — 모델·데이터가 값을 한계로 밀고 있습니다" |
+| `MODEL_FORM` | Stage 플래그 `POST_PEAK_MISMATCH`·`CURVE_TRUNCATED`·`FAILURE_MISMATCH` | "곡선 {구간} 불일치 — 모델 형식(경화·파손)이 데이터와 맞지 않아 값이 대신 보상하고 있을 수 있습니다" |
+| `INPUT_SCALE` | Stage 플래그 `SEARCH_STOPPED`, 또는 초기점 평가의 지표비 max(r, 1/r) ≥ `STOP_RATIO`이고 그 지표의 `METRIC_SCALING` 종류 = 키 `scale_kind` | "초기점 지표비 ×{r} — 시험 데이터 단위·형상·지그 입력을 먼저 확인하세요" |
+| `RELATION` | §5.2 관계식 | "{rule} 위반" |
+- 메시지 예(시험 고정, 합성 카탈로그): `"emc.static_e = 120000 MPa — 몰드 수지(EMC) 물리 한계 {lo}~{hi} MPa 밖(기본 카탈로그, 출처 {src}): 비물리. 원인 후보: 탐색 범위 상한에 붙음 · emc.static_e는 sub.static_e와 함께 움직임(추정)."`
+
+### 5.4 판정 근거
+- **worker(Stage 끝)**: `plan` 근거 — `RunPlan.knowledge: KnowledgeBasis | None = None`(OMIT_DEFAULT). 컴파일 때 manifest의 **확정** 분류가 있는 재료로만 만든다(정확 별칭 "제안"은 얼리지 않음 → 분류 안 한 예전 프로젝트의 계획 바이트·`plan_hash` 불변). 값 = 계획 기준값 ← 앞 Stage Lock ← 이 Stage 최선(`merge_with_lock`, 승인과 같은 병합).
+- **사람 결정 지점**(Lock 확정·승인·발행·리포트): `current` 근거 — 지금 manifest 분류(지금 없으면 계획 분류), 지금 병합 카탈로그. 상자·하드 범위는 계획 것. 그래서 로컬 카탈로그 한계를 바꾸면(결정 2) 다음 확정 시도부터 반영되고, 판정에 그 한계의 층·이유·출처가 나온다.
+- 범위: Stage 판정 = 그 Stage 탐색 키의 재료들(그 재료의 모든 값 판정, at_limit은 탐색 키만). 실행 판정 = 모든 Stage 탐색 키의 재료, 값은 승인 병합(`_approved_set`과 같음). 기준값 판정 = PKG의 모든 재료.
+
+### 5.5 저장
+- `<result_dir>/plausibility.json`(worker가 `_finish_fit`에서 다른 결과 파일과 같이, `STAGE_FINISHED` 커밋 전에 원자적으로): `{schema: 1, stage_id, basis: "plan", catalog_fingerprint, temperature, worst, plan_lock, lock_mode, findings[…Finding], unclassified[], unchecked[]}`. 원인은 저장하지 않는다(읽을 때 §5.3로 계산). `frozen_result.json`·결과 해시에 넣지 않는다. `RunPlan.knowledge`가 None이면 파일을 쓰지 않는다.
+- 이벤트 `MessageCode.PLAUSIBILITY_CHECKED`(detail `"worst=<grade> findings=<n> lock=<lock_mode>"`), 계획 근거가 있을 때만.
+- Lock 확정 파일 `locks/<stage>.confirmed.json`에 판정이 있을 때만 `plausibility: {worst, keys: ["<grade>:<key>", …], catalog_fingerprint, limit_layers: [...]}`를 더한다.
+- `ApprovalDecision.plausibility: tuple[str, ...] = ()`(OMIT_DEFAULT, `"<grade>:<key>"` 정렬) + `warnings`에 한국어 줄. 발행 `PublishManifest` 경고에 `"plausibility:<grade>:<key>"`.
+
+### 5.6 결정 지점별 동작
+| 지점 | 근거 | 미판정 | 주의·한계에 붙음 | 비물리 |
+| --- | --- | --- | --- | --- |
+| 컴파일(제출·검증) | current | 없음 | 없음 | 탐색 키의 초기값 → 기존 `check_bounds` 오류(카탈로그 한계가 하드 한계이므로) + 문구 끝 "(카탈로그 한계: {family}, {층} — 바꾸려면 절대 하한·상한 칸에 직접 입력)". 탐색 안 하는 키 → 경고 Issue `knowledge.<key>` "기준값이 물리 한계 밖 — 이 값으로는 결과를 확정·승인할 수 없습니다" |
+| Stage 끝(worker) | plan | 기록만 | 자동 Lock → `manual_by_guard` | 자동 Lock → `manual_by_guard` |
+| Wave 경계 | `plausibility.json` | — | `pipeline.guard_lock_stages(run_dir, plan, wave)`를 `manual_lock_stages`와 합쳐 기다림 | 같음 |
+| `confirm_lock`(사람) | current | 그대로 | `note` 비면 INVALID_INPUT(`path="note"`, "물리 타당성 주의: 확정 이유를 적어 주세요") | APPROVAL_DENIED `detail{reason: "PLAUSIBILITY", worst, keys}` |
+| `confirm_lock`(`reviewer`가 `agent:`로 시작) | current | 그대로 | APPROVAL_DENIED `PLAUSIBILITY_HUMAN_ONLY` | APPROVAL_DENIED |
+| 승인 `approved`(manual) | current | `warnings` 한 줄 | `reason` 비면 INVALID_INPUT | APPROVAL_DENIED(보류·반려는 됨) |
+| 사전 승인 | current | 그대로 | `held` + 경고 "물리 타당성 주의 — 사람 승인 필요" | `held` + 경고 |
+| 발행 | current | 경고 | 경고 문자열 | `material.k`를 만들지 않음 + 경고(승인 뒤 카탈로그가 바뀐 경우 포함) |
+- 마지막 Wave에서는 파이프라인이 멈추지 않는다(기존 규칙). 그 결과는 승인·발행이 막는다.
+- 앞 Wave에서 비물리로 멈춘 실행: 확정이 거부되므로 할 일은 (가) 실행 취소 후 범위·모델·데이터를 고쳐 다시, 또는 (나) 값이 맞다면 로컬 카탈로그 한계를 이유·출처와 함께 바꾼 뒤 확정(그때는 주의 → 이유 필수). 화면·CLI 문구가 이 둘을 안내한다.
+- 판정 파일(`plausibility.json`)을 손으로 고쳐도 사람 결정 지점은 current로 다시 판정하므로 우회되지 않는다(시험).
+- 사용자 탐색 한계를 카탈로그보다 넓게 줘도(결정 5) 가드 판정은 카탈로그 `limit` 기준이다(탐색만 넓어짐).
+
+### 5.7 화면
+- **PKG 재료 표**(`material_table.py`): "재료 키" 다음에 **"재료 분류"** 칸. 확정 = family `label_ko`, 정확 별칭 제안 = 기울임·호박색 "제안: {label} — 확인 필요", 없음 = 회색 "미분류". 칸을 두 번 누르면 group별 family 목록 + "미분류" 콤보(버튼 아님). 저장은 기존 [PKG 저장](`_apply_package` 순서 끝에 `set_material_families`). 기준값 칸 배경: 주의 호박색, 비물리 빨강(정상·미판정 없음), 툴팁 "범위 {lo}~{hi} {단위} · 한계 {lo}~{hi} ({층}: {출처})". 표 아래 한 줄: "카탈로그 값은 상온 기준입니다 · 카탈로그: 기본{ + 팀 n}{ + 사용자}" (층 오류가 있으면 "(사용자 카탈로그 오류 — 무시됨)", 툴팁에 이유). 미분류 재료가 있으면 같은 줄에 "분류 안 된 재료 n개: 물리 타당성 검사를 하지 않습니다(Lock은 막지 않음)".
+- **범위 표**: 사용자 한계가 없는 쪽에 카탈로그 한계가 있으면 절대 하한·상한 칸에 회색 기울임 값 + 툴팁 "카탈로그 한계({family}, {층})". 입력하면 사용자 한계, 지우면 카탈로그 기본으로 돌아감. `set_bounds_context(…, default_limits)`로 받는다. 범위 출처 칸은 origin이 있으면 "사용자 지정(카탈로그)"·"사용자 지정(이력)".
+- **모니터**: `StageRow.guard_lock: bool = False` — `plausibility.json`의 `lock_mode == "manual_by_guard"`. 확정 줄 목록 = plan manual ∪ guard_lock, guard 줄에는 "물리 타당성 확인 필요". 기존 확정 버튼(`CONFIRM_TEXT`)을 누르면 판정이 주의 이상일 때 **`ui/pages/lock_confirm.py:LockConfirmDialog`**: 표 키 | 값 | 범위 | 한계(출처) | 등급 | 원인, 이유 입력(필수), 상온 가정 줄. 비물리면 확정 단추 비활성 + "비물리 값은 확정할 수 없습니다. 값이 맞다고 판단하면 사용자 카탈로그(설정 폴더 knowledge/catalog.local.yaml)에서 그 한계를 이유·출처와 함께 바꾼 뒤 다시 여세요. 아니면 실행을 취소하고 범위·모델·데이터를 확인하세요." 새 버튼 없음(기존 버튼이 창을 연다).
+- **파라미터 카드**: `ParamRow.grade: str = ""` → `ParamCard` 테두리·표시 "주의"(호박), "한계에 붙음"(주황), "비물리"(빨강), 툴팁 범위·한계·출처. 기존 "범위 경계"는 그대로(미분류 재료에도). 실행 중 값은 계획 근거로 `KnowledgeService.grade_values(run_id, stage_id, values)`가 계산.
+- **리포트**: 판정이 있으면 "물리 타당성" 절 — Stage마다 키 | 값 | 단위 | 범위 | 한계(층·출처) | 등급 | 원인, 맨 위 요약("주의 2 · 한계에 붙음 0 · 비물리 0 · 미판정 1"), "카탈로그 값은 상온 기준" 줄, 실행 때 판정과 지금 판정이 다르면 "실행 때: 주의 → 지금: 정상(사용자 카탈로그 한계 변경)". 판정이 없으면 절 자체가 없다(예전 HTML 바이트 불변).
+- **승인(리포트 페이지 `decide`)**: 요약 한 줄 + 주의 이상이면 이유 필수 표시, 비물리면 "승인" 선택 비활성(보류·반려는 됨).
+
+### 5.8 예전 프로젝트·실행
+- 분류가 없는 프로젝트: manifest·계획·덱 바이트, 탐색 범위, Lock 흐름, 리포트 HTML 모두 그대로. 화면에는 "미분류" 칸과 미분류 안내 줄만 보인다.
+- 예전 실행(`RunPlan.knowledge` 없음): `plausibility.json` 없음 → 파이프라인 동작 그대로. 나중에 분류를 지정하면 사람 결정 지점(확정·승인·발행)은 current 근거로 판정한다(§13 질문 2, 기본 "예").
+- 예전 스냅샷 계획은 그대로 읽힌다(`test_old_snapshot_without_new_fields_still_loads`).
+
+### 5.9 CLI (읽기 전용)
+- `matfit knowledge families [--family ID]`: 병합 카탈로그 family 목록(ID·이름·층·파라미터 수) 또는 한 family 상세 + 층 상태.
+- `matfit knowledge validate [--file PATH]`: 병합 카탈로그 검사, 또는 로컬 파일 하나를 그 층 자리에 넣어 검사. 오류 있으면 기존 CLI 오류 코드 규칙(INVALID_INPUT)으로 끝.
+- `matfit knowledge check [--run RUN [--stage STAGE]]`: 실행 없으면 기준값 판정, 있으면 Stage·실행 판정(current) + 원인. `run confirm-lock`·`approve`는 서비스 규칙(§5.6)이 그대로 적용된다(이유는 `--note`·`--reason`).
+
+### 5.10 탐색 절대 한계 기본값 (카탈로그)
+- 컴파일러: `RecipeCompiler(…, knowledge: KnowledgeBasis | None = None)`, 키마다 `project.key_bounds(k, spec, basis.limit_for(k))`. `SearchSpace.limit_origins: tuple[tuple[str, str], ...] = ()`(OMIT_DEFAULT, 모두 빈 값이면 빈 튜플), `SearchSpace.origins: tuple[str, ...] = ()`(OMIT_DEFAULT, `bound_origins`).
+- `RunService.__init__(…, knowledge: KnowledgeService | None = None)`(맨 뒤 키워드, 없으면 지금과 같음). `_compile`·`_continue_plan` 둘 다 basis를 넘긴다(추가 탐색 = 새 실행, 지금 분류·카탈로그).
+- `prescale`·`continuation`의 "절대 한계 도달" 문구는 바꾸지 않는다(`limited`에 카탈로그 한계도 들어감 — 출처 구분은 리포트 탐색 표에서).
+
+### 5.11 K1 구현 메모
+(K1 PR이 채운다.)
+
+## 6. 이름 매칭·재료 제안 창 (K2)
+
+### 6.1 입력 이름
+재료 키마다: 재료 키, 그 재료를 쓰는 층의 `Layer.name`들, 가져온 PKG면 그 재료에 연결된 `ImportedPart.name`들, 연결된 재료카드 이름. 모두 **신뢰하지 않는 입력**(매칭에만 쓰고 어디에도 저장하지 않음 — 별칭 파일엔 재료 키만, §6.7).
+
+### 6.2 정규화 `normalize_name`(K1 `catalog.py`)
+1. NFKC → 소문자. 2. 영숫자(한글 포함 `str.isalnum`)가 아닌 글자로 나눔. 3. 첫 조각이 `^(l|ly|layer)\d+$`이면 버림. 4. 각 조각을 글자 덩어리·숫자 덩어리로 나눔. 예: `"L1_EMC_A1"` → (`emc`, `a`, `1`), `"ＭＯＬＤ cap"` → (`mold`, `cap`).
+
+### 6.3 이름 점수
+- 별칭 a(정규화 토큰을 이은 문자열 `ja`, 길이 |a|). 이름의 연속 토큰 묶음(1~3개)을 이은 문자열 r.
+- **기억한 이름**(사용자·팀 별칭 파일, 이름 전체 토큰이 정확히 같음): name = 2.5.
+- **정확**: r == ja, |a| ≥ 3 → 2.0. **짧은 정확**: |a| ≤ 2 → 1.5.
+- **유사**: |a| ≥ 4이고 `difflib.SequenceMatcher(None, r, ja).ratio()` ≥ **0.85** → 1.6 × ratio. **접두**: 짧은 쪽 ≥ 4자이고 긴 쪽이 그것으로 시작 → 1.6 × 0.9. |a| ≤ 3인 별칭은 유사·접두 일치 없음.
+- family 이름 점수 = 모든 이름·별칭 중 최댓값(정확 > 유사 순서로 종류도 기록).
+
+### 6.4 값·위치 근거
+- 값 v_f: family `signature.params` 중 기준값이 있는 것마다 range 안 +1, range 밖·limit 안 0, limit 밖 −1(비 항목은 §5.2-3대로) → 합 ÷ 비교한 개수(없으면 0). 범위 [−1, 1].
+- 위치 r_f: `domain/knowledge/stack.py:stack_roles(pkg)`(K1). 층 PKG: 층 0 → `bottom`, 맨 위 층 → `top_cover`, 그 밖 두께 < 0.1·H → `interlayer_thin`, 아니면 `interlayer_thick`(H = `package_height`). 블록 PKG: PKG 중심(x = L/2, y = W/2)을 덮는 블록들의 층을 아래부터 쌓은 **중심 단면**에 같은 규칙, 단면에 없는 재료는 위치 모름. 가져온 PKG: 모름. 재료의 위치 = 층 위치들의 집합. family `stack_role`에 하나라도 있으면 +0.5, 위치를 알고 하나도 없으면 −0.5, 모르거나 family가 정하지 않으면 0.
+- 근거 e_f = v_f + r_f ∈ [−1.5, 1.5].
+
+### 6.5 점수 → 확신도
+- score_f = name_f + e_f. 1위 f(같으면 family ID 사전순), margin = score_f − 2위 점수(2위 없으면 score_f).
+- **high**: (기억한 이름 또는 정확(|a| ≥ 3)) ∧ e_f ≥ 0 ∧ margin ≥ 0.5 ∧ e_g ≥ 1이면서 e_g > e_f인 다른 g가 없음.
+- **medium**: high 아님 ∧ margin ≥ 0.5 ∧ ((name_f > 0 ∧ e_f ≥ 0) ∨ (name_f = 0 ∧ e_f ≥ 1)).
+- **low**: 나머지. 후보는 점수 > 0인 상위 3개.
+- 초안 예(합성 카탈로그로 시험 고정): `L1_EMC_A1` high, `mold_cap` high, `SUB_core` high, `DA1` medium(짧은 별칭), `MAT_7`(이름 없음·값·위치 맞음) medium, `X1`(값 없음) low.
+
+### 6.6 제안 구조 (`domain/knowledge/proposal.py`, GUI·에이전트 공용)
+- `FamilyCandidate(family_id, score, name_kind "remembered"|"exact"|"short"|"similar"|"prefix"|"", alias, evidence, values_in, values_out, role_match)`.
+- `ProposedValue(param, value, origin "history"|"user"|"team"|"builtin"|"agent", n_history: int = 0)`, `ProposedBound(param, lower, upper, origin "catalog"|"history")`.
+- `MaterialProposal(material, current_family, candidates, family_id, confidence "high"|"medium"|"low"|"assigned", source "rules"|"agent", values, bounds, mode_hint, hardening, clears: tuple[str, ...], notes, raw_card: bool, note: str = "")`.
+- 값: 그 family의 권장 모델(`models[0]`)과 경화 형식의 파라미터만, 이력 중앙값(K4, n ≥ 3) → 병합 카탈로그 `typical`(층 우선순위대로). `ratio_to` 항목은 대상 값 × 비. 범위: 같은 우선순위의 `range`(로그 키면 그대로, 모델 하드 범위로 자름). **절대 한계는 쓰지 않는다**(카탈로그 기본이 이미 적용됨).
+- 층 `material_model`은 바꾸지 않는다. 층 모드가 명시되어 권장과 다르면 그 모드에 유효한 파라미터만 채우고 `notes`에 "층 모델 {mode} — 카탈로그 권장 {mode}". 다른 경화 형식의 기준값은 `clears`에 넣어 지운다(`HARDENING_PARAMS`).
+- 원본 카드 재료: 분류만(값·범위 없음, stage18 규칙). 값 카드 연결 재료: 값 적용 시 `edited = True`가 된다는 `notes`.
+
+### 6.7 재료 제안 창 (`ui/pages/material_propose.py:MaterialProposeDialog`)
+- 여는 곳: PKG 재료 표의 **[재료 추천]**(이 PR의 유일한 새 버튼). 지금 PKG의 재료 키마다 한 행.
+- 칸: ☐ | 재료 키 | 층 이름 | 추천 분류(콤보) | 확신도 | 근거(예 "별칭 emc · 값 2/2 · 위치 맞음") | 바꿀 값 수 | 이 이름 기억.
+- 기본 체크: high·medium 체크, low는 체크 해제 + 분류 칸 빈 값(사용자가 family를 직접 골라야 체크 가능), 이미 분류된 재료는 확신도 "지정됨"·체크 해제(값 덮어쓰기라서).
+- 선택 행 아래 상세: 파라미터 | 지금 값 | 제안 값 | 출처(이력 n건·사용자·팀·기본) | 제안 탐색 범위.
+- "이 이름 기억": 기본 켜짐, 사람이 확정한 행에서만 보인다. 켜진 행은 **재료 키**(정규화)만 별칭으로 기억한다(층 이름·`.k` 이름은 절대 아님). 에이전트 제안 행(K5)에는 칸이 없다.
+- [적용](대화창 기본 단추): 체크한 행을 표의 편집 상태에 넣는다(기준값·범위 + `bound_origins`·분류 `by: "user"`, 지움 목록). 저장은 기존 [PKG 저장]이고, 그때 `model_page._apply_package`가 기억할 별칭을 `KnowledgeService.remember_aliases`로 쓴다(저장 안 하면 기억도 안 함).
+- `application/material_advisor.py:MaterialAdvisor(knowledge: KnowledgeService, projects: ProjectService)`: `propose(package_id, *, pending_values=None, pending_families=None) -> tuple[MaterialProposal, ...]`, `apply_plan(proposals) -> ApplyPlan(values, clears, bounds, origins, families)`(서비스 호출은 저장 경로가 함).
+
+### 6.8 K2 규칙 요약
+- 매칭·제안은 순수 계산(같은 입력 → 같은 출력). 별칭 파일 쓰기는 `remember_aliases` 한 곳, 호출은 GUI 저장 경로 하나.
+
+### 6.9 K2 구현 메모
+(K2 PR이 채운다.)
+
+## 7. 변수 선택 계산 (K3)
+
+### 7.1 특징과 잡음
+- 특징 k = Stage 케이스 c의 목적함수 지표 m(`MetricResult.simulated`) — ID `"<case>:<metric>"`. DOE 표본 중 하나라도 유한하지 않은 특징은 뺀다. 표본 사이 `failure_match`가 바뀌면 `failure_*` 지표를 빼고 `EVENT_FEATURES_EXCLUDED`.
+- 변환: 모든 값 > 0이면 z = ln y, 아니면 z = y.
+- 잡음 σ_k: 케이스 반복 곡선 ≥ `MIN_REPLICATES`(3)이면 `curves.metric_summary`·`impact_features`·`feature_value`로 반복마다 지표를 구해 `cov_percent` → CoV, 아니면 **5%**(`DEFAULT_NOISE`). 하한 1%. ln 특징이면 σ_k = CoV, 아니면 σ_k = CoV·|관측 평균|.
+
+### 7.2 DOE 회귀 (basis `doe`)
+- 표본 = `run_view.doe_sample(stage, state)`(A1 식별성과 같은 표본). n ≥ max(`ident_min` 8, `ident_per_key` 3 × p)(`DigestThresholds` 그대로) 아니면 `INSUFFICIENT_SAMPLES` → prior/rule로 내려감.
+- φ_j = ln θ_j(로그 키) 또는 θ_j. 상자 중심 c_j, 반폭 w_j(φ 공간). u_j = (φ_j − c_j)/w_j ∈ [−1, 1].
+- 특징마다 최소제곱 z_k ≈ a_k + Σ_j b_kj u_j(numpy `lstsq`). **S_kj = b_kj / σ_k**(반폭만큼 움직일 때 잡음 몇 배).
+- 비선형: 특징 k의 R² < 0.5이고 잔차 표준편차 ÷ σ_k ≥ 2 → `NONLINEAR_FEATURE_EST`, 이 Stage는 "둔감해서 고정" 추천을 하지 않는다.
+
+### 7.3 사전 근거 (basis `prior`, DOE 없을 때 — 굽힘 시험만)
+- 중심 단면(K1 `stack.center_stack`, §6.4와 같은 단면)의 층 i: 폭 b_i(블록 폭 또는 PKG 폭), 두께 h_i, 중심 높이 z_i, E_i = 기준값 `static_e`(없으면 카탈로그 `typical`, 둘 다 없으면 그 PKG는 사전 근거 없음).
+- z_n = Σ E_i b_i h_i z_i / Σ E_i b_i h_i, D = Σ E_i b_i [h_i³/12 + h_i (z_i − z_n)²], **s_i = E_i b_i I_i^(n) / D**(Σ s_i = 1), 재료별로 합침. 블록 PKG면 `BLOCK_PKG_APPROX`, 가져온 PKG면 사전 근거 없음.
+- 특징 = PKG마다 굽힘 강성(∝ D). S_kj = s_{k,j}·w_j/σ_k, w_j = 카탈로그 `range`의 ln 반폭(없으면 ln 2 = 자동 범위 반폭). `static_e` 키에만. 충격 시험은 사전 근거 없음(rule만).
+- **규칙**(basis `rule`): 카탈로그 `fix: always` → fix(`RULE_FIX_ALWAYS`), `identifiable_by`에 그 파라미터가 있는데 이 시험이 없음 → fix(`NOT_IDENTIFIABLE_BY_TEST`).
+
+### 7.4 판정 (S가 있는 키)
+| 양 | 정의 | 기준 |
+| --- | --- | --- |
+| δ_j | ‖S_:j‖₂ | **δ_j < 0.5 → fix**(`INSENSITIVE`: 상자 전체를 움직여도 잡음 1배 미만 — 초안의 사전 규칙 s_i·Δ_i < CoV와 같음, Δ = 전폭) |
+| γ_K | S̃(열 단위 정규화)의 1/√λ_min(S̃_Kᵀ S̃_K) | 쌍마다 계산, **γ > 10**인 쌍을 합집합으로 묶어 `CollinearGroup`(Brun 2001) |
+| r_eff | S의 특이값 중 ≥ 1인 개수 | 정해지는 방향 수 |
+| 탐욕 선택 | fix 아닌 키에서 잔차 열 노름이 가장 큰 열을 고르고 나머지를 직교화(열 피벗 QR, Golub 1965). 잔차 노름 ≥ 1이고 개수 < cap인 동안 | 고른 키 → `fit` |
+| cap | max(1, min(r_eff, ⌊budget / `EVALS_PER_KEY`⌋)), budget = Stage `max_evaluations`(자동이면 r_eff만) | 넘는 키 → `either`(`BUDGET`) |
+| Cramér–Rao | 고른 집합에서 CR_j = √((SᵀS)⁻¹)_jj | 최대 CR > 0.5면 그 키를 빼고 다시(1개 남을 때까지) → `either`(`POORLY_DETERMINED`) |
+| 부트스트랩(doe만) | DOE 행 복원 추출 B = 200, 시드 `derive_seed(StagePlan.seed, "fit_advise")` | 고른 비율 p_j. `fit`인데 p_j < 0.8, 또는 `INSENSITIVE` fix인데 δ_j 90% 분위 ≥ 0.5 → `either`(`UNSTABLE`) + `BOOTSTRAP_UNSTABLE`. δ_j 10~90% 구간을 결과에 |
+- 나머지 → `either`(같은 묶음에 고른 키가 있으면 `COLLINEAR`, 아니면 `WEAK`).
+- 고정값: 기준값(`baseline`) → 이력 중앙값(K4, `history`) → 카탈로그 `typical`(`catalog`).
+- **뒤로 미룸**: 2차 대리모형 Sobol(p ≥ 3이면 (p+1)(p+2)/2 표본이 3p를 넘어 첫 DOE로 부족), Stage 사이 공분산 전파, 국소 야코비안(추가 해석 필요). K6 이후 검토.
+
+### 7.5 출력 (`domain/knowledge/identify.py`)
+- `KeyAdvice(key, action "fit"|"fix"|"either", reasons: tuple[str, ...], delta, delta_ci, cr, share, fixed_value, fixed_source)`, `CollinearGroup(keys, gamma)`, `FitAdvice(stage_id, basis "doe"|"prior"|"rule", n_samples, features, r_eff, cap, budget, keys, groups, flags, notes)`.
+- 플래그: `INSUFFICIENT_SAMPLES`, `BLOCK_PKG_APPROX`, `NONLINEAR_FEATURE_EST`, `EVENT_FEATURES_EXCLUDED`, `DEFAULT_NOISE`, `BOOTSTRAP_UNSTABLE`, `NO_STACK`. 모두 추정(이름 끝 `_EST`가 아닌 것도 "추정"으로 화면에 표시).
+- 함수: `bending_shares(stack, moduli) -> dict[str, float]`, `doe_sensitivity(z, u, sigma) -> SensitivityFit`, `advise(S, keys, *, budget, rules, bootstrap=None) -> FitAdvice`.
+
+### 7.6 서비스
+- `application/fit_advisor.py:FitAdvisor(knowledge: KnowledgeService, projects: ProjectService, reader: RunReader)`:
+  - `advise_run(run_id, stage_id) -> FitAdvice`(그 실행 DOE).
+  - `advise_plan(stage_id, test_id, case_ids, keys, budget=None) -> FitAdvice`: 같은 stage_id·test_id·케이스 집합인 가장 최근 실행의 DOE가 충분하면 doe(그 실행에 없는 키는 prior/rule), 아니면 prior/rule. `notes`에 "최근 실행 {run_id} DOE 기준" 또는 "카탈로그·적층 기준(추정)".
+- `RunReader.doe_data(run_id, stage_id) -> DoeData(keys, log_keys, box, sample_basis, points, evaluations)`(공개 메서드 하나 추가, 기존 메서드 불변).
+- `digest.identifiability`·`result_stage_digest`는 바꾸지 않는다(추가이지 대체 아님).
+
+### 7.7 화면
+- **[변수 추천]**(`stage_pick.py`): 기존 [시험 맞춤 제안] 자리를 대신한다(버튼 수 그대로, §13 질문 1). 누르면 후보 = 지금 `suggest_keys(test, options)`(시험 기본 키) → `advise_plan` → `fit`만 체크, `fix`·`either`는 해제, 각 행 툴팁에 이유·고정값. 위 한 줄: "추천: 변수 {n}개(정해지는 방향 {r_eff}, 예산 기준 {cap}) · 고정 {m}개 · 함께 움직임 {묶음}" + 근거("최근 실행 DOE"/"카탈로그·적층, 추정"). 함수는 `stage_page.py`가 `StagePickDialog`에 넘긴다.
+- **모니터 한 줄**(`run_panel.py`): DOE 표본이 다 차면 `advise_run` 결과를 (실행, Stage, 표본 수)로 캐시해 "변수 판별(추정, DOE n={n}): 정해지는 방향 {r_eff} / 변수 {p} · 고정 추천 {키들} · 함께 움직임 {a~b} — 바꾸려면 4. 해석 계획". 버튼 없음.
+
+### 7.8 K3 시험 기준(요약, 자세히 §10.3)
+- 2층 같은 두께·같은 E → s = 0.5/0.5, 얇은 바깥층 손계산과 일치, Σs = 1.
+- y = θ1·θ2(로그) 합성 → γ 무한대 쌍, 둔감 키 δ < 0.5 → fix, cap 공식, 같은 입력 두 번 같은 결과.
+
+### 7.9 K3 구현 메모
+(K3 PR이 채운다.)
+
+## 8. 피팅 이력 (K4)
+
+### 8.1 파일·형식
+- `<user_settings_dir()>/knowledge/history.jsonl`, 한 줄 = (결정 1건, 재료 1개), UTF-8 ≤ 4 KiB(넘으면 쓰지 않고 경고).
+- `{"v":1, "kind":"lock"|"approval", "time_utc", "event_id", "run_id", "stage_id"(lock만), "project_key", "package_hash", "test_ids":[…], "material", "family_id", "family_by":"user"|"agent", "mode", "hardening", "params":{p: 값}, "grades":{p: 등급}, "worst", "app_build"}`.
+- `project_key` = sha256(`"matfit-project:" + project_id`) 앞 16자(경로·이름 없음). `event_id` = sha256(kind, run_id, stage_id, material, time_utc) 앞 16자. **검토자 이름·경로·프로젝트 이름은 쓰지 않는다**. `params` = 그 재료에서 피팅한 키(Lock 키, 승인이면 어느 Stage에서든 피팅한 키)만.
+
+### 8.2 언제 쓰나 (`KnowledgeService.record_decision`)
+- `RunService.confirm_lock` 성공 뒤, `reviewer`가 `agent:`로 시작하지 않을 때 → `kind: lock`, 그 Stage Lock 키의 재료마다.
+- `ApprovalService.record`에서 `mode == "manual"`이고 `verdict == "approved"` → `kind: approval`, 승인 병합의 피팅 재료마다.
+- 쓰지 않음: 자동 Lock, 에이전트 확정, 사전 승인, 보류·반려, 분류 없는 재료, current 판정에서 그 재료가 비물리.
+- 쓰기 실패는 경고만(결정 자체는 성공). 방식: 감사 로그와 같은 `LocalLineAppender`(`"a"` + flush + fsync, 잠금 파일 없음). 읽기는 깨진 줄·모르는 `v`를 건너뛴다.
+
+### 8.3 사전값 집계 (`domain/knowledge/history.py:aggregate(lines) -> tuple[HistoryStat, ...]`)
+- 거르기: `family_by == "user"`, 그 파라미터 등급 ∈ {ok, caution}(at_limit·unphysical 제외), `event_id` 중복 제거, (project_key, package_hash, material)마다 최신 한 줄.
+- (family_id, param)마다 n ≥ **3**일 때만: 양수 파라미터는 로그 공간 중앙값·p10·p90(`np.percentile`, 선형 보간), 분율 파라미터는 선형.
+- 제안 범위: 중앙값 × exp(±max(1.17·(ln p90 − ln p10), ln 1.4))(≈ 정규분포 ±3σ, 최소 ×0.71~1.4), 분율은 중앙값 ± max(1.17·(p90 − p10), 0.05). 병합 카탈로그 `limit`과 모델 하드 범위로 자른다.
+- 이력은 **제안 값·제안 범위와 K3 고정값에만** 쓴다. 가드의 `range`·`limit`은 바꾸지 않는다.
+- `HistoryStat(family_id, param, n, median, p10, p90)`, `KnowledgeService.history_stats(family_id)`.
+
+### 8.4 화면
+- 재료 제안 창 상세의 출처 칸 "이력 {n}건(중앙값)". 새 버튼 없음.
+
+### 8.5 개인정보·동시성
+- 이력은 사용자 설정 폴더에만(프로젝트·저장소 밖), 팀 공유 없음(K6에서 검토). 여러 프로그램이 동시에 써도 줄 단위로 붙는다(Windows는 원자성 보장이 약함 → 읽을 때 깨진 줄을 건너뛰는 것으로 견딘다).
+
+### 8.6 우선순위
+- 제안 값·범위: 이력(n ≥ 3) > 사용자 > 팀 > 기본.
+
+### 8.7 K4 구현 메모
+(K4 PR이 채운다.)
+
+## 9. 에이전트 도구 (K5, A2 main 병합 뒤)
+
+### 9.1 목록 (A2 §9.3 형식)
+| 도구 | 등급 | core | 감싸는 서비스 (`파일:함수`) | 해시 | 프로젝트 |
+| --- | --- | --- | --- | --- | --- |
+| `material_knowledge` | R0 | | `knowledge_service:KnowledgeService.families·catalog·layers_status·history_stats` | — | — (없어도 됨) |
+| `fit_advise` | R0 | ✓ | `fit_advisor:FitAdvisor.advise_run·advise_plan` | — | ✓ |
+| `plausibility_check` | R0 | ✓ | `knowledge_service:KnowledgeService.check_baseline·check_stage·check_run` | — | ✓ |
+| `material_propose` | R0 | | `material_advisor:MaterialAdvisor.propose`(검사) → `agent_approvals:ApprovalStore.write_material_proposal`(새) | — | ✓ |
+- `material_propose`가 R0인 이유: `request_human_action`과 같다(사용자 설정 폴더 `agent/requests/`에 파일 하나, 프로젝트·실행 불변). `REQUEST_LIMIT`(세션당 20건)을 같이 쓴다.
+- 전체 46개, core 24개(A2가 42·22일 때). `TOOLSET_VERSION` = A2 병합 시점 값의 **다음 minor**(A2가 `0.5.0`이면 `0.6.0`). 도구 정의 스냅샷 갱신.
+
+### 9.2 입출력
+| 도구 | 입력 | 출력 `data` | 오류 (hints) |
+| --- | --- | --- | --- |
+| `material_knowledge` | `family_id: string`(≤60, 안 줌 = 목록), `include_sources: boolean =false` | 목록: `{catalog_fingerprint, temperature, units, layers[{layer, loaded, issues_n}], families[{family_id, label_ko, group, layer, params_n}](≤60)}`. 상세: `{family_id, label_ko, aliases[], models[{mode, hardening, tests[]}], params[{param, typical, range[2], limit[2], limit_basis, limit_layer, ratio_to, fix}](≤30), relations[{rule, grade}], identifiable_by[{param, tests[]}], history[{param, n, median, p10, p90}], sources[]}` | NOT_FOUND (`material_knowledge`) |
+| `fit_advise` | **`stage_id: string`**, `run_id: string`(있으면 그 DOE), `test: string`·`case_ids: string`(쉼표)·`keys: string`(쉼표, ≤40)·`budget: integer`(1–2000)(`run_id` 없을 때) | `{basis, n_samples, r_eff, cap, budget, keys[{key, action, reasons[], delta, delta_ci[2], cr, share, fixed_value, fixed_source}](≤40), groups[{keys[], gamma}](≤8), flags[], notes[](≤6)}` | NOT_FOUND, INVALID_INPUT (`fit_key_options`) |
+| `plausibility_check` | `run_id: string`, `stage_id: string`(안 주면 실행 전체; 둘 다 없으면 기준값) | `{basis, plan_worst, worst, catalog_fingerprint, temperature, findings[{key, value, unit, grade, rule, side, range[2], limit[2], limit_layer, ratio_to}](≤40), unclassified[](≤20), causes[{code, keys[], text}](≤12), lock{mode, confirmed, reason_required, agent_may_confirm}, messages[](≤6)}` | NOT_FOUND, INVALID_STATE (`run_status`) |
+| `material_propose` | **`package_id: string`**, **`items: array`**(1–40)`<{`**`material`**`, `**`family_id`**`, confidence: enum high\|medium\|low, values: string(≤800, "param=값" 쉼표 목록, 안 줌 = 카탈로그·이력 제안), note: string(≤300)}>` | `{request_id, path, state: "pending", items_n, package_id, project_root, manifest_hash}` | NOT_FOUND(재료·family), INVALID_INPUT(파라미터 이름·유한성·**값이 병합 카탈로그 limit 밖** → `issues[].path = "items[i].values"`, `material_knowledge`), POLICY_DENIED `REQUEST_LIMIT` (`request_human_action`) |
+- 결과 크기: A2 8 KB 규칙(목표 7800 B, 목록 상한을 넘거나 크기를 넘으면 뒤에서부터 잘라 `<키>_more` = 남은 수). 위 상한(≤40 등)은 그 전의 개수 상한이다.
+- `agent_may_confirm` = 판정이 ok·unclassified이고 A2 게이트 조건을 만족할 때만 true.
+- 요청 파일: `agent/requests/<request_id>.json`, A2 형식 + `kind: "material_proposal"`, `items[]`, `manifest_hash`(제안 당시). 에이전트 분류는 별칭 파일에 쓰지 않는다(결정 6).
+
+### 9.3 기존 도구 변경
+- `fit_key_options`: 키마다 `family_id`, `catalog_range[2]|null`, `catalog_limit[2]|null`, `grade`(기준값 판정) 추가. 8 KB 넘으면 A2 규칙대로 `keys_more`.
+- `bounds_set`: `bounds[]` 항목에 `source: enum manual|catalog|history =manual`. `catalog`·`history`면 서버가 그 범위가 병합 카탈로그 `range`·이력 제안 범위와 상대 1e-6 안에서 같은지 확인(다르면 INVALID_INPUT `bounds[i].source`) → `bound_origins`. `limits[]`: 분류된 재료 키에서 카탈로그 `limit`보다 **넓히면** POLICY_DENIED `PLAUSIBILITY_LIMIT`(`detail{key, catalog_limit}`, hint `request_human_action`). 좁히기·`clear_limits`(카탈로그 기본으로 돌아감)는 허용. 출력 `bounds[]`에 `limit_origin[2]`, `origin`.
+- `run_confirm_lock`: A2 검사 뒤 current 판정 worst ∈ {caution, at_limit, unphysical} → POLICY_DENIED `detail{reason: "PLAUSIBILITY", worst, keys[]}`, hint `request_human_action`(kind `confirm_lock_warning`). 서비스의 `PLAUSIBILITY_HUMAN_ONLY`(K1)는 그대로 뒷받침.
+- `result_stage_digest`·`result_run_digest` 플래그(`FLAG_NAMES` 추가): `PLAUSIBILITY_CAUTION:<key>`, `AT_PHYSICAL_LIMIT:<key>`, `PLAUSIBILITY_UNPHYSICAL:<key>`, `PLAUSIBILITY_UNCLASSIFIED:<material>` — 출처 `plausibility.json`(plan 근거). 값 추가라 하위 호환.
+- §9.7 `NONDEFAULT_BOUNDS`: 기본 = 사용자 범위·한계를 뺀 `key_bounds`에 **카탈로그 기본 한계를 넣은 것**. `limit_origin`이 `user`인 쪽만 한계 플래그 대상(카탈로그 한계만으로는 플래그 없음). `bound_origins`가 catalog·history인 범위는 플래그 대상(결정 4).
+- 신뢰하지 않는 칸(A2 규칙대로 표시): 로컬 카탈로그 `note`·`reason`·출처 `note`, 별칭 이름, 층 이름, `.k` 부품 이름, 제안 `note`, 원인 문구 속 키 이름.
+
+### 9.4 GUI 알림 띠
+- PKG 재료 표 위: "에이전트 재료 제안 {n}건 [보기]"(지금 프로젝트·지금 PKG·`pending`만). [보기] → 재료 제안 창에 에이전트 행(출처 "에이전트", 확신도는 에이전트 값, "이 이름 기억" 없음). 적용하면 분류 `by: "agent"`, 요청 상태 `applied`, 닫으며 버리면 `dismissed`(`KnowledgeService.mark_proposal` → 포트 `ProposalInbox` → `ApprovalStore`). 제안 뒤 manifest가 바뀌었으면 행에 "제안 뒤 프로젝트가 바뀜".
+
+### 9.5 K5 구현 메모
+(K5 PR이 채운다.)
+
+## 10. 필수 테스트
+
+### 10.1 K1
+- `tests/unit/test_knowledge_catalog.py`: builtin이 검사 통과, 9개 family ID 존재, 모든 숫자 항목에 해석되는 `src`, builtin 출처에 `internal_test` 없음; 합성 층으로 오류 하나씩(typical ∉ range, range ⊄ limit, range ⊄ 모델 범위, 비유한, `limit_basis: rule`인데 note 없음, src 없음·못 찾음, 별칭 겹침, 로컬 새 family 이름 접두 위반, `limit` 덮어쓰기에 reason 또는 src 없음); 관계식 파서가 `__import__`·`**`·괄호·모르는 이름 거부(eval 미사용); 병합 순서 builtin < team < user, 틀린 사용자 층 → 무시 + 이슈 + 아래 층 값; 지문이 키 순서와 무관.
+- `tests/unit/test_plausibility.py`: 규칙 1~7(경계값 = limit은 unphysical 아님), 로그 좌표 at_limit(상자 [1e3, 1e4]에서 x = 1.05e3: 선형 위치 0.0056 < 0.01이지만 로그 위치 0.021 → at_limit 아님; x = 1.02e3 → at_limit), 비 항목·관계식, 미분류, worst 순서, `AT_LIMIT_FRACTION == run_view.AT_BOUND_FRACTION == DigestThresholds().at_bound`, `lock_mode`, §5.3 문구·초안 예 메시지 고정.
+- `tests/unit/test_knowledge_stack.py`: 층 PKG 위치(bottom·top_cover·thin·thick), 블록 PKG 중심 단면, 가져온 PKG = 모름.
+- `tests/unit/test_knowledge_files.py`: 세 층 읽기, 팀 폴더 상대 경로·없는 폴더·11번째 무시, 2 MiB 초과 거부, 별칭 쓰기 원자적·사용자 층만, `ReadOnlyUserSettings.get`.
+- `tests/integration/test_knowledge_hash_invariance.py`: 분류 없는 프로젝트 — `project.json` 바이트·`manifest_hash`·`plan_hash`가 `KnowledgeService`를 연결해도 연결 안 한 것과 같음; 분류 지정 후 해제 → 바이트 원래대로; `by: "user"`·빈 `bound_origins`·빈 `limit_origins`가 JSON에 없음. 기존 `test_legacy_goldens.py`(3개)·`test_legacy_chit_goldens.py`·`test_snapshot_plan.py::test_old_snapshot_without_new_fields_still_loads`·`test_search_limits.py`·`test_hashing.py` 그대로 통과.
+- `tests/integration/test_catalog_limits.py`: 분류 지정 → `SearchSpace.hard_*` = 모델 ∩ 카탈로그 한계, `limit_origins` "catalog"; 사용자 한계 한쪽만 → 그쪽만 user; 탐색 키 초기값이 카탈로그 한계 밖 → 컴파일 오류 + 카탈로그 문구; 탐색 안 하는 키 → 경고 Issue; 분류 없으면 전과 같은 SearchSpace.
+- `tests/integration/test_plausibility_guard.py`(Mock 실행 + 합성 사용자 카탈로그): 두 Wave 레시피, 1 Wave 자동 Lock Stage가 주의 → 멈춤·`StageRow.guard_lock`; 사람 `confirm_lock` 이유 없음 → INVALID_INPUT, 이유 있음 → 확정 + 확정 파일 `plausibility`; `agent:` 검토자 → APPROVAL_DENIED; 비물리 → APPROVAL_DENIED; 사용자 카탈로그에서 한계를 reason·src와 함께 넓히면 → 주의로 바뀌고 확정 가능, 판정에 `limit_layer: "user"`; 마지막 Wave 주의 → 멈추지 않음, 승인 이유 필수, 비물리 승인 거부, 사전 승인 → held, 발행에 `material.k` 없음 + 경고; `plausibility.json`을 손으로 "ok"로 고쳐도 확정 거부(우회 불가); 분류를 지운 뒤에도 계획 분류로 판정; 사용자 탐색 한계를 넓혀도 판정은 카탈로그 한계 기준; 리포트 "물리 타당성" 절 있음; 판정 없는 실행의 리포트 HTML은 기존 `test_report_render.py` 기준 바이트 그대로.
+- `tests/unit/test_cli.py` 추가: `knowledge families·validate·check` 출력·종료 코드, 틀린 파일 validate → INVALID_INPUT.
+- 화면: `tests/ui/test_material_table.py`(분류 칸·제안 기울임·기준값 색·회색 카탈로그 한계·입력하면 사용자 한계·상온 줄·미분류 줄), `tests/ui/test_lock_confirm.py`(이유 없으면 확정 단추 비활성, 비물리면 항상 비활성 + 안내 문구), 모니터 guard 줄·`ParamCard` 등급 표시.
+- `tests/unit/test_layering.py`·`test_module_independence.py`(domain/knowledge에 IO·yaml 없음), `tests/unit/test_packaging_spec.py`(`resources/knowledge/*.yaml` 포함).
+
+### 10.2 K2
+- `tests/unit/test_name_matching.py`: 정규화(NFKC 전각, 한글, 층 접두 제거, 글자·숫자 분리), 초안 6개 예의 확신도, 0.85 경계(0.849 불일치·0.85 일치), 3자 별칭 유사 일치 없음(`emd` ≠ `emc`), 접두 규칙, 기억한 이름 → high, 동점 사전순, 후보 ≤ 3, 같은 입력 같은 출력.
+- `tests/unit/test_material_proposal.py`: 값 = typical(층 우선순위), 비 항목 = 대상 × 비, 범위 = range(하드 범위로 자름), 한계 안 씀, 층 모드 안 바꿈·다른 경화 형식 `clears`, 원본 카드 재료는 분류만.
+- `tests/integration/test_material_advisor.py`: 적용 → `material_families` by user·`bound_origins` catalog·기준값; 별칭 기억은 재료 키만 사용자 파일에(층 이름·`.k` 이름 안 씀); `source="agent"` 제안은 별칭을 쓰지 않음; 저장 안 하면 별칭도 안 씀.
+- `tests/ui/test_material_propose.py`: 기본 체크(high·medium 켬, low 끔·분류 빈 칸이면 체크 불가, 지정됨 끔), "이 이름 기억" 기본 켬, [재료 추천]이 PKG 표의 유일한 새 버튼.
+
+### 10.3 K3
+- `tests/unit/test_identify.py`: 몫(2층 대칭 0.5/0.5, 얇은 바깥층 손계산, Σ = 1, 블록 PKG 플래그), y = θ1·θ2 합성 → γ > 10 묶음, 둔감 키 δ < 0.5 → fix, r_eff, 탐욕 순서, cap = max(1, min(r_eff, ⌊budget/10⌋)), CR 가지치기, 부트스트랩 결정성(두 번 같은 바이트)·불안정 플래그, n < max(8, 3p) → `INSUFFICIENT_SAMPLES`, 비선형 플래그, 사건 특징 제외, `EVALS_PER_KEY == ui.stage_model.EVALS_PER_VARIABLE`, 임계값이 `DigestThresholds`와 같음.
+- `tests/integration/test_fit_advisor.py`: Mock `lhs_search`·`adaptive_lhs` 실행 → basis doe·표본 수 = A1 식별성 n; 실행 없음 → prior/rule; `test_digest.py`·`test_run_view.py` 그대로 통과(식별성 불변).
+- `tests/ui/test_stage_pick_advice.py`: [변수 추천] → fit만 체크, 툴팁 이유, 근거 줄; [시험 맞춤 제안] 없음(질문 1 기본대로일 때).
+
+### 10.4 K4
+- `tests/unit/test_history.py`: 거르기(agent 분류·at_limit·unphysical·중복 event_id 제외, 최신 한 줄), n < 3 → 없음, 로그 중앙값·p10·p90, 제안 범위 공식·최소 ×1.4·limit으로 자름, 깨진 줄 건너뜀.
+- `tests/integration/test_history_record.py`: 사람 확정 → 재료마다 한 줄; `agent:` 확정·자동 Lock·사전 승인·보류 → 안 씀; manual 승인 → 씀; 줄에 검토자·경로·프로젝트 이름 없음; 쓰기 실패 → 결정 성공 + 경고; 제안 우선순위 이력 > 사용자 > 팀 > 기본.
+
+### 10.5 K5
+- `tests/integration/test_agent_tools_knowledge.py`: 네 도구 봉투·크기 ≤ 8192·같은 호출 같은 바이트; `material_propose` 요청 파일 kind·`REQUEST_LIMIT` 공유·limit 밖 값 INVALID_INPUT·없는 family NOT_FOUND·별칭 파일 불변; `run_confirm_lock` 주의 → POLICY_DENIED `PLAUSIBILITY` + hint; `bounds_set` source 불일치 INVALID_INPUT, 한계 넓히기 POLICY_DENIED `PLAUSIBILITY_LIMIT`, 좁히기 허용; digest 새 플래그; 카탈로그 한계만으로 `NONDEFAULT_BOUNDS` 없음, catalog 범위는 있음; `TOOLSET_VERSION`; 도구 정의 스냅샷; 신뢰하지 않는 칸 표시.
+- 화면: 알림 띠 n건, 에이전트 행에 "이 이름 기억" 없음, 적용 → `by: "agent"`·요청 `applied`.
+
+## 11. 독립 검증 (구현자와 다른 서브에이전트, PR 병합 전)
+- **K1(필수)**: 우회 시도 — GUI(Lock 확정 창·승인), CLI(`run confirm-lock --note`, `approve`), 서비스 직접 호출(`reviewer="agent:x"`), 판정 파일 수정, 이유·출처 없이 사용자 카탈로그 한계 변경(층 무시 확인), 분류 해제 후 승인; 예전 프로젝트 픽스처의 manifest·plan·덱 해시 불변; 레이어 규칙. 보고는 재현 명령과 결과만.
+- **K3(필수)**: 몫·S·δ·γ·CR·r_eff를 구현과 다른 방법(정규방정식 직접 풀이, SVD 대신 고유값 분해)으로 다시 계산해 상대 1e-9 일치, 합성 문제에서 정답 집합 확인.
+- K2·K4·K5: 구현 PR의 시험 + 검토만(필요하면 사용자가 요청).
+
+## 12. K6·K7 개요 (상세는 착수 전)
+- **K6 백테스트**: 이력(K4)과 승인된 과거 프로젝트로 한 개 빼기 검증 — 이름 매칭 확신도별 정답률, 제안 범위가 확정값을 덮는 비율, K3 고정 추천이 확정값을 바꾸지 않았는지. 결과는 사용자 설정 폴더 보고서(저장소에 값 없음). 팀 이력 공유 여부도 여기서.
+- **K7 문서 검색**: 사용자가 정한 폴더의 데이터시트·보고서 본문 검색 도구 `knowledge_search`(R0). 새 의존성 없이 키워드·`difflib` 수준에서 시작, 임베딩은 의존성 결정 뒤. 검색 결과는 신뢰하지 않는 입력이고 카탈로그를 자동으로 바꾸지 않는다.
+
+## 13. 위험·남은 질문
+
+### 13.1 위험
+- K1이 크다(도메인·서비스·파이프라인·화면·CLI). 커밋 순서를 도메인 → 서비스·파이프라인 → 화면 → CLI로 나누고 시험을 각 단계에 붙인다.
+- A2 미병합 상태에서 K1이 A2 소유 파일에 추가 → 병합 충돌. 추가만 하고 먼저 병합된 쪽에 다음 쪽이 맞춘다.
+- 분류를 지정하면 탐색 상자·하드 한계가 바뀌어(카탈로그 한계) 같은 레시피라도 plan hash가 바뀐다(의도). 사용자 지정 범위가 카탈로그 한계 밖이면 컴파일 오류가 새로 날 수 있다(문구로 안내).
+- at_limit이 상자 경계도 포함하므로 분류된 재료의 자동 Lock이 수동으로 바뀌는 일이 늘 수 있다.
+- 카탈로그는 상온·단일 모델 기준이다. 온도·습도·속도 의존은 다루지 않는다(화면 표시로 알림).
+- K3는 선형 근사 추정이다(비선형·사건 지표는 플래그로 알리고 고정 추천을 줄임). 블록 PKG 몫은 중심 단면 근사.
+- 이력 동시 쓰기(Windows)는 줄이 깨질 수 있다 — 읽기에서 건너뜀.
+- 로컬 카탈로그 값은 계획·리포트(프로젝트 안)에 복사된다. 저장소 밖이지만 프로젝트를 외부로 보낼 때 사내 값이 함께 간다.
+
+### 13.2 남은 질문 (괄호 = 기본값. 2026-12-18 기본값으로 진행, 사용자가 바꾸면 따름)
+1. 피팅 키 창의 기존 [시험 맞춤 제안]을 [변수 추천]으로 **바꿀까요**, 둘 다 둘까요? (바꿈 — 버튼 수 그대로, [변수 추천]이 시험 기본 키에서 출발)
+2. 분류를 **나중에** 지정한 경우, 그 전에 돌린 실행의 Lock 확정·승인·발행에도 가드를 적용할까요? (예 — 사람 결정 지점은 지금 분류로 판정)
+3. 이력 사전값에 "주의" 등급으로 확정된 값도 넣을까요? (예 — 이유를 적고 사람이 확정한 값, 한계에 붙음·비물리는 제외)
+4. 에이전트가 `bounds_set`으로 카탈로그 한계보다 넓은 절대 한계를 쓰려 하면? (거절 POLICY_DENIED, 사람에게 요청으로 넘김)
+5. 로컬 카탈로그를 고치는 화면이 필요할까요? (K1~K5에선 없음 — 텍스트 파일 + `matfit knowledge validate` + PKG 표 아래 층 상태 줄로 충분, 필요하면 K6 이후)
