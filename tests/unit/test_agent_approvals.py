@@ -112,6 +112,10 @@ def test_request_file_and_pending_reuse(tmp_path):
     assert store.find_pending(**{**find, "scope_sha256": A.scope_sha256({**SCOPE, "jobs": 9})}, now_utc=NOW) is None
     assert store.find_pending(**{**find, "reasons": ["SESSION_JOBS", "DAILY_JOBS"]}, now_utc=NOW) is None
     assert store.find_pending(**find, now_utc="2026-12-08T10:00:01.000000Z") is None     # 요청 만료
+    assert store.find_pending(**find, now_utc=NOW, undecided_only=True)["approval_id"] == aid
+    approval_path(tmp_path, aid, ".decision").write_text("{}", encoding="utf-8")         # 결정됨(내용 무관)
+    assert store.is_decided(aid) and store.find_pending(**find, now_utc=NOW)["approval_id"] == aid
+    assert store.find_pending(**find, now_utc=NOW, undecided_only=True) is None
     store.mark_used(aid, now_utc=NOW, session_id="ses-a", project_root="/p/a", run_id="run-1")
     assert store.is_used(aid) and store.find_pending(**find, now_utc=NOW) is None
     assert store.read_used(aid)["run_id"] == "run-1"

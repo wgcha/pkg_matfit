@@ -141,6 +141,13 @@ class ApprovalStore:
         except MatfitError:
             return False
 
+    def is_decided(self, approval_id: str) -> bool:
+        """결정 파일이 있다(읽을 수 없어도 있으면 결정된 것으로 — 새 요청으로 다시 쓰지 않게)."""
+        try:
+            return self._files.exists(approval_rel(approval_id, ".decision"))
+        except MatfitError:
+            return True
+
     def _request_ids(self) -> list[str]:
         lister = getattr(self._files, "list_names", None)
         if lister is None:
@@ -153,9 +160,10 @@ class ApprovalStore:
         return out
 
     def find_pending(self, *, tool: str, args_sha256: str, project_key: str, manifest_hash: str, scope_sha256: str,
-                     reasons: Sequence[str], now_utc: str) -> dict[str, Any] | None:
+                     reasons: Sequence[str], now_utc: str, undecided_only: bool = False) -> dict[str, Any] | None:
         """같은 호출(tool·args_sha256·project_key·manifest_hash·scope_sha256·사유 코드)의 대기 중 요청(사용 표시 없음·요청
-        만료 전), 최신 먼저."""
+        만료 전), 최신 먼저. `undecided_only` = 결정 파일이 없는 요청만(STALE·만료 뒤 새 요청 — 결정만 만료된 옛 요청 자신이나
+        다른 결정된 요청을 "새 요청"으로 돌려주지 않게; 검증 뒤 수정 2026-12-18)."""
         want = (tool, args_sha256, project_key, manifest_hash, scope_sha256)
         codes = reason_codes(list(reasons))
         for aid in sorted(self._request_ids(), reverse=True):
@@ -164,7 +172,7 @@ class ApprovalStore:
                 continue
             if reason_codes(req.get("reasons")) != codes:
                 continue
-            if self.is_used(aid):
+            if self.is_used(aid) or (undecided_only and self.is_decided(aid)):
                 continue
             try:
                 if not utc_before(now_utc, str(req.get("expires_utc"))):

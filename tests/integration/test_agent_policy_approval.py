@@ -125,6 +125,40 @@ def test_tampered_rejected_or_stale_approval(world, tamper):
     assert w.hf.ledger() == [] and _runs(w.root) == []
 
 
+@pytest.mark.parametrize("kind", ["expired", "expired_ttl", "stale"])
+def test_stale_or_expired_retries_reuse_one_new_request(world, kind):
+    """같은 옛 approval_id로 거듭 부르면(만료·STALE) 새 요청은 하나만 생기고 모든 재시도가 같은 새 ID를 받는다(검증 뒤
+    수정 2026-12-18). `expired` = 결정만 만료(요청은 아직 — 옛 요청 자신을 새 요청으로 돌려주지 않음), `expired_ttl` =
+    시계가 요청 TTL도 넘김, `stale` = 승인 뒤 project.json 수정."""
+    w = world
+    w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"session_max_jobs": 1}}})
+    args = _args(w)
+    aid = w.err("run_submit", args)["detail"]["approval_id"]
+    key = make_key(w.settings_dir)
+    if kind == "expired":
+        decide(w.settings_dir, aid, key, expires_utc=read_request(w.settings_dir, aid)["created_utc"])
+    else:
+        decide(w.settings_dir, aid, key)
+    if kind == "expired_ttl":
+        w.hf.clock.advance(86400 + 60)
+    if kind == "stale":
+        h1 = w.ok("case_set", {"case_ids": ["bend_a_front"], "velocity_mm_s": 120.0,
+                               "expected_manifest_hash": args["expected_manifest_hash"]})["manifest_hash"]
+        args = {**args, "expected_manifest_hash": h1}
+    before = set(w.hf.files_under("agent/approvals"))
+    reason = "APPROVAL_STALE" if kind == "stale" else "APPROVAL_EXPIRED"
+    got = []
+    for _ in range(5):
+        err = w.err("run_submit", {**args, "approval_id": aid})
+        assert err["code"] == "NEEDS_APPROVAL" and err["detail"]["reason"] == reason
+        got.append(err["detail"]["approval_id"])
+    new = got[0]
+    assert new != aid and got == [new] * 5
+    assert set(w.hf.files_under("agent/approvals")) - before == {f"{new}.json"}
+    assert read_request(w.settings_dir, new)["manifest_hash"] == args["expected_manifest_hash"]
+    assert w.hf.ledger() == [] and _runs(w.root) == []
+
+
 def test_approval_from_other_project_is_refused(world, tmp_path):
     w = world
     w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"session_max_jobs": 1}}})

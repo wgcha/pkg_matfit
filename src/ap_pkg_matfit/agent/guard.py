@@ -283,9 +283,9 @@ def _approve(ctx: ToolContext, app: Any, req: CostRequest, verdict: P.Verdict, c
         info.add_created("approval_request", out["approval_id"])
         return out
 
-    def pending_or_new() -> dict[str, Any]:
+    def pending_or_new(undecided_only: bool = False) -> dict[str, Any]:
         found = store.find_pending(tool=req.tool, args_sha256=args_sha, project_key=project_key, manifest_hash=mhash,
-                                   scope_sha256=scope_sha, reasons=codes, now_utc=now)
+                                   scope_sha256=scope_sha, reasons=codes, now_utc=now, undecided_only=undecided_only)
         rec = found or new_request()
         info.approval_id = rec["approval_id"]
         return rec
@@ -337,8 +337,7 @@ def _approve(ctx: ToolContext, app: Any, req: CostRequest, verdict: P.Verdict, c
         raise GuardError(ErrorCode.APPROVAL_DENIED, f"사람이 승인 {aid}을 거절했습니다", hint=HUMAN_HINT,
                          detail=(("reason", "APPROVAL_REJECTED"), ("approval_id", str(aid)), ("project_root", root)))
     if st in ("stale", "expired"):
-        rec = new_request()
-        info.approval_id = rec["approval_id"]
+        rec = pending_or_new(undecided_only=True)      # 같은 옛 ID로 거듭 불러도 새 요청은 하나(검증 뒤 수정 2026-12-18)
         why = ("승인 뒤 프로젝트(project.json)가 바뀌어" if st == "stale" else "승인이 만료되어")
         raise _needs_approval(f"{why} 승인 {aid}을 쓸 수 없습니다 — 새 승인 요청 {rec['approval_id']}을 만들었습니다",
                               "APPROVAL_STALE" if st == "stale" else "APPROVAL_EXPIRED", rec["approval_id"],
