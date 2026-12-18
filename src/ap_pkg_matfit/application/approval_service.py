@@ -73,10 +73,16 @@ class ApprovalService:
         self._catalog = catalog
         self._clock = clock
         self._plausibility: Callable[[str], Verdict | None] | None = None
+        self._history: Callable[..., object] | None = None
 
     def attach_plausibility(self, fn: Callable[[str], Verdict | None]) -> None:
         """실행 물리 타당성 판정(지금 근거) 함수(단계 22 K1, bootstrap이 KnowledgeService.check_run으로 연결)."""
         self._plausibility = fn
+
+    def attach_history(self, fn: Callable[..., object]) -> None:
+        """사람의 수동 승인 뒤 피팅 이력 쓰기(단계 22 K4 §8.2, bootstrap이 KnowledgeService.record_decision으로 연결).
+        `fn("approval", run_id, None, reviewer, decision_id=…)`. 이력 쓰기 오류는 결정을 바꾸지 않는다."""
+        self._history = fn
 
     def plausibility(self, run_id: str) -> Verdict | None:
         return self._plausibility(str(run_id)) if self._plausibility is not None else None
@@ -264,6 +270,11 @@ class ApprovalService:
             events=(NewEvent(None, None, st.status.value, summ.done_count, summ.planned_count,
                              MessageCode.APPROVAL_RECORDED,
                              f"{decision.decision_id} {decision.mode} {decision.verdict}"),)))
+        if self._history is not None and decision.mode == "manual" and decision.verdict == "approved":
+            try:          # 피팅 이력(K4): 사람 검토자만(서비스가 다시 거른다), 실패는 경고만 — 결정은 이미 기록됨
+                self._history("approval", str(run_id), None, decision.reviewer, decision_id=decision.decision_id)
+            except Exception:  # noqa: BLE001
+                pass
         return decision
 
     def evaluate_preauthorization(self, run_id: RunId) -> ApprovalDecision:

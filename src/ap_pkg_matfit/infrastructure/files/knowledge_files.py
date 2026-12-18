@@ -4,7 +4,15 @@
 - team: 설정 `knowledge_dirs`(절대 경로, 최대 10개, 나열 순서)의 `catalog.local.yaml`·`aliases.local.yaml`(읽기만).
 - user: 사용자 설정 폴더 `knowledge/`의 같은 두 파일. 별칭 파일만 프로그램이 쓴다(임시 파일 → 이름 바꾸기).
 yaml은 `yaml.safe_load`만, 파일당 2 MiB를 넘으면 그 층을 거부한다. 없는 파일 = 빈 층. 로컬 층을 읽다 난 오류는
-어떤 것이든(yaml 값 생성 오류 포함) 그 층의 `read_issues`가 된다(예외를 밖으로 내지 않음)."""
+어떤 것이든(yaml 값 생성 오류 포함) 그 층의 `read_issues`가 된다(예외를 밖으로 내지 않음).
+
+피팅 이력(단계 22 K4 §8): 사용자 층 `history.jsonl`(추가 전용 JSON 줄). 쓰기는 감사 로그와 같은 `LocalLineAppender`
+(`"a"` 모드 = O_APPEND, 한 줄을 버퍼 한 번으로 write + flush + fsync, 잠금 파일 없음, 고쳐 쓰지 않음). 한 줄 ≤ 4 KiB라
+버퍼(8 KiB)보다 작아 write 한 번이고, Linux에서는 여러 프로그램이 동시에 붙여도 줄이 섞이지 않는다. Windows는 끝으로
+옮긴 뒤 쓰는 방식이라 드물게 줄이 깨질 수 있다 → 읽을 때 깨진 줄을 건너뛴다(§8.5). 앞 쓰기가 줄 중간에서
+끊겼으면(마지막 바이트가 줄바꿈이 아님) 줄바꿈을 먼저 붙여 새 줄은 온전히 남긴다. 파일 크기 상한 32 MiB(보통 한 줄
+≈ 0.5~1 KiB → 3만 줄 이상): 넘으면 더 쓰지 않고(경고) 읽을 때도 끝 32 MiB만 본다 — 정리는 사람이 한다(파일을
+옮기거나 지우면 새로 시작)."""
 from __future__ import annotations
 
 import os
@@ -14,7 +22,11 @@ from typing import Any, Callable, Sequence
 import yaml
 
 from ap_pkg_matfit.application.ports import KnowledgeLayer
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.knowledge.catalog import AliasEntry
+from ap_pkg_matfit.domain.knowledge.history import MAX_LINE_BYTES as MAX_HISTORY_LINE_BYTES
+
+from .line_append import LocalLineAppender
 
 CATALOG_FILE = "catalog.local.yaml"
 ALIASES_FILE = "aliases.local.yaml"
@@ -22,6 +34,12 @@ BUILTIN_CATALOG = "catalog.yaml"
 BUILTIN_SOURCES = "sources.yaml"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_TEAM_DIRS = 10
+HISTORY_FILE = "history.jsonl"
+MAX_HISTORY_BYTES = 32 * 1024 * 1024      # 이력 파일 상한(쓰기 멈춤·읽기는 끝부분만)
+
+
+def _size_text(n: int) -> str:
+    return f"{n // (1024 * 1024)} MiB" if n >= 1024 * 1024 else f"{n} B"
 
 
 def builtin_knowledge_dir() -> Path:
@@ -171,3 +189,59 @@ class FileKnowledgeSource:  # KnowledgeSource
         tmp = target.with_name(target.name + f".{os.getpid()}.tmp")
         tmp.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
         os.replace(tmp, target)
+
+    # ---- 피팅 이력(사용자 층만, 단계 22 K4)
+
+    def history_path(self) -> Path:
+        return self._user / HISTORY_FILE
+
+    def history_stamp(self) -> str:
+        return _stat(self.history_path())
+
+    def history_lines(self) -> tuple[str, ...]:
+        p = self.history_path()
+        if not p.is_file():
+            return ()
+        with open(p, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            cut = size > MAX_HISTORY_BYTES
+            if cut:
+                f.seek(size - MAX_HISTORY_BYTES)
+            data = f.read(MAX_HISTORY_BYTES)
+        parts = data.split(b"\n")
+        if cut and parts:
+            parts = parts[1:]                  # 끝부분만 읽었으면 첫 조각은 줄 중간
+        out: list[str] = []
+        for raw in parts:
+            raw = raw.strip(b"\r")
+            if not raw.strip():
+                continue
+            try:
+                out.append(raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                out.append("\ufffd")          # 깨진 줄 자리(서비스가 해석하다 건너뛴다)
+        return tuple(out)
+
+    def append_history(self, line: str) -> None:
+        if "\n" in line or "\r" in line:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "피팅 이력 줄에 줄바꿈이 있다")
+        size_b = len(line.encode("utf-8"))
+        if size_b > MAX_HISTORY_LINE_BYTES:
+            raise MatfitError(ErrorCode.INVALID_INPUT,
+                              f"피팅 이력 줄이 상한({MAX_HISTORY_LINE_BYTES} B)을 넘는다: {size_b} B")
+        p = self.history_path()
+        size, last = 0, b"\n"
+        if p.is_file():
+            with open(p, "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                if size > 0:
+                    f.seek(size - 1)
+                    last = f.read(1)
+        if size >= MAX_HISTORY_BYTES:
+            raise MatfitError(ErrorCode.INVALID_STATE,
+                              f"피팅 이력 파일이 상한({_size_text(MAX_HISTORY_BYTES)})에 닿아 더 쓰지 않습니다 — "
+                              f"{HISTORY_FILE}을 옮기거나 지우면 새로 시작합니다")
+        appender = LocalLineAppender(self._user)      # 감사 로그와 같은 방식("a" + flush + fsync, 잠금 파일 없음)
+        if last != b"\n":
+            appender.append_line(HISTORY_FILE, "")     # 앞 쓰기가 줄 중간에서 끊겼다: 새 줄은 온전히(빈 줄은 건너뜀)
+        appender.append_line(HISTORY_FILE, line)

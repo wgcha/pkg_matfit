@@ -37,3 +37,6 @@ def _isolated_machine_profile(tmp_path, monkeypatch):
     사용자의 실제 머신 프로필·환경 변수를 읽거나 쓰지 않는다(시험이 직접 setenv하면 그 값이 우선)."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "_appdata"))
     monkeypatch.delenv("AP_PKG_MATFIT_MACHINE_PROFILE", raising=False)
+    # 사용자 설정 폴더(설정·재료 카탈로그·피팅 이력 history.jsonl)도 같은 임시 폴더로: 개발 환경에
+    # AP_PKG_MATFIT_SETTINGS가 있어도 실제 폴더에 쓰지 않는다(값은 APPDATA 기본 위치와 같다)
+    monkeypatch.setenv("AP_PKG_MATFIT_SETTINGS", str(tmp_path / "_appdata" / "ap_pkg_matfit" / "settings.json"))

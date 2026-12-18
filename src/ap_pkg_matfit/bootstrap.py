@@ -252,6 +252,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     publisher = PublishService(files, store, registry, catalog, clock, HtmlReportRenderer(files), exporter,
                                ZipArchiver(files), remove_file=_remover(root))
     approvals.attach_plausibility(knowledge.check_run)
+    approvals.attach_history(knowledge.record_decision)     # 단계 22 K4: 사람 수동 승인 → 피팅 이력(사용자 설정 폴더)
     publisher.attach_plausibility(knowledge.report)
 
     def after_run(run_id: str) -> None:
