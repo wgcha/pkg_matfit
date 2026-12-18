@@ -194,7 +194,7 @@ def _fit_key_options(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     specs = ps.material_specs()
     opts = ps.fit_key_options(str(args["role"]), pkg)
     dl = ps.default_limits(m)
-    know = _knowledge_rows(app, m)
+    know, fams_all, uncl_all = _knowledge_rows(app, m)
     rows = []
     for o in sorted(opts, key=lambda o: not o.enabled):       # 탐색 가능한 키 먼저(같은 묶음 안은 서비스 순서)
         spec = specs.get(o.key.partition(".")[2])
@@ -203,14 +203,17 @@ def _fit_key_options(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                      "bounds_source": o.bounds_source,
                      "nondefault": bool(spec is not None and bounds_nondefault(m, o.key, spec, dl.get(o.key))),
                      **know(o.key)})
-    data = {"role": args["role"], "package_id": pkg, "keys": rows[:MAX_KEYS],
-            "keys_more": max(len(rows) - MAX_KEYS, 0)}
+    mats = {r["key"].partition(".")[0] for r in rows}
+    data = {"role": args["role"], "package_id": pkg,
+            "families": {k: fams_all[k] for k in sorted(mats) if k in fams_all},
+            "unclassified": sorted(k for k in mats if k not in fams_all or k in uncl_all),
+            "keys": rows[:MAX_KEYS], "keys_more": max(len(rows) - MAX_KEYS, 0)}
     return fit_budget(data, ("keys",))
 
 
-def _knowledge_rows(app: Any, m: Any) -> Any:
-    """키 → 카탈로그 칸(단계 22 K5 §9.3): family_id·catalog_range·catalog_limit·catalog_src·grade(지금 기준값 판정).
-    재료 지식이 없거나 못 읽으면 빈 칸(null·[])."""
+def _knowledge_rows(app: Any, m: Any) -> tuple[Any, dict[str, str], set[str]]:
+    """(키 → 카탈로그 칸 함수, 재료 → family 분류, 판정에서 분류 없는 재료)(단계 22 K5 §9.3). 칸 = catalog_range·
+    catalog_limit·catalog_src·grade(지금 기준값 판정). 재료 지식이 없거나 못 읽으면 칸 없음."""
     kn = getattr(app, "knowledge", None)
     fams = {f.material: f.family_id for f in m.material_families}
     cat = None
@@ -226,17 +229,22 @@ def _knowledge_rows(app: Any, m: Any) -> Any:
             cat, grades, unclassified = None, {}, set()
 
     def row(key: str) -> dict[str, Any]:
+        """카탈로그 항목이 있는 키만 칸을 더한다(결과 8 KB 안에 키 목록을 지키려고 — 분류는 최상위 `families`)."""
         mat, _, param = key.partition(".")
         fid = fams.get(mat)
         fam = cat.family(fid) if cat is not None and fid else None
         e = fam.param(param) if fam is not None else None
-        plain = e is not None and not e.ratio_to
-        return {"family_id": fid or None,
-                "catalog_range": [float(e.range[0]), float(e.range[1])] if plain else None,
-                "catalog_limit": [float(e.limit[0]), float(e.limit[1])] if plain else None,
-                "catalog_src": list(dict.fromkeys((*e.src, *e.limit_src))) if e is not None else [],
-                "grade": grades.get(key) or ("unclassified" if mat in unclassified else None)}
-    return row
+        if e is None:
+            return {}
+        plain = not e.ratio_to
+        out: dict[str, Any] = {
+            "catalog_range": [float(e.range[0]), float(e.range[1])] if plain else None,
+            "catalog_limit": [float(e.limit[0]), float(e.limit[1])] if plain else None,
+            "catalog_src": list(dict.fromkeys((*e.src, *e.limit_src)))}
+        if key in grades:
+            out["grade"] = grades[key]
+        return out
+    return row, fams, unclassified
 
 
 FIT_KEY_OPTIONS = ToolSpec(
@@ -250,9 +258,9 @@ FIT_KEY_OPTIONS = ToolSpec(
         "단계: 4. 해석 계획. 피팅(탐색)할 수 있는 재료 키 후보를 준다: keys[{key(<재료>.<파라미터>), unit, lower, upper"
         "(지금 탐색 범위), enabled, reason(탐색할 수 없는 이유, enabled=false일 때), has_baseline(기준값 있음), role, "
         "bounds_source(auto 초기값 기준·manual 사용자 지정·model 모델 한계·limit 절대 한계), nondefault(탐색 범위가 자동 "
-        "범위와 다름 = 결과 요약 NONDEFAULT_BOUNDS 플래그), family_id(재료 분류, 없으면 null), catalog_range·"
-        "catalog_limit(카탈로그 일반 범위·물리 한계, 비 항목은 null — 카탈로그 값은 출처 id catalog_src와 함께), grade"
-        "(지금 기준값 판정 ok·caution·at_limit·unphysical·unclassified)}]. lower·upper는 카탈로그 한계를 이미 반영한다. "
+        "범위와 다름 = 결과 요약 NONDEFAULT_BOUNDS 플래그), 카탈로그 항목이 있는 키만 catalog_range·catalog_limit(일반 "
+        "범위·물리 한계, 비 항목은 null — 출처 id catalog_src와 함께)·grade(지금 기준값 판정)}], families{재료: family_id}, "
+        "unclassified[분류 없는 재료]. lower·upper는 카탈로그 한계를 이미 반영한다. "
         "탐색 가능한 키가 먼저 온다. plan_draft의 material_keys와 bounds_set의 key는 이 목록에서 고르고 지어내지 않는다. "
         "role은 첫 Stage면 static, Lock을 받는(lock_from) Stage면 dynamic."))
 

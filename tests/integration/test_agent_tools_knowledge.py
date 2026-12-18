@@ -115,6 +115,7 @@ def test_plausibility_check_baseline_and_fit_advise_plan(tmp_path, monkeypatch):
     assert d["worst"] == "unclassified" and d["unclassified"] == ["die"]          # die는 분류 안 됨
     rows = {f["key"]: f for f in d["findings"]}
     assert rows["emc.static_e"]["grade"] == "ok" and rows["emc.static_e"]["limit_src"] == ["syn_src"]
+    assert d["untrusted"] == {"limit_reasons": []} and not any("이유:" in t for t in d["messages"])
     assert rows["emc.static_e"]["limit"] == [1.2e4, 6.0e4]
     e = w.err("plausibility_check", {"stage_id": "static_fit"}, mode=Mode.READ_ONLY)
     assert e["code"] == "INVALID_INPUT"
@@ -185,11 +186,13 @@ def test_bypass_bounds_set_catalog_limits_and_nondefault(tmp_path, monkeypatch):
     row = next(r for r in d["bounds"] if r["key"] == "emc.static_e")
     assert row["limit_origin"] == ["catalog", "catalog"] and row["nondefault"] is False
     assert row["lower"] == 1.2e4 and "NONDEFAULT_BOUNDS:emc.static_e" not in d["flags"]
-    opts = {r["key"]: r for r in w.ok("fit_key_options", {"role": "static"}, mode=Mode.READ_ONLY)["keys"]}
+    fk = w.ok("fit_key_options", {"role": "static"}, mode=Mode.READ_ONLY)
+    assert fk["families"] == {"emc": FAMILY} and fk["unclassified"] == ["die"] and fk["keys_more"] == 0
+    opts = {r["key"]: r for r in fk["keys"]}
     o = opts["emc.static_e"]
-    assert o["nondefault"] is False and o["family_id"] == FAMILY and o["catalog_limit"] == [1.2e4, 6.0e4]
+    assert o["nondefault"] is False and o["catalog_limit"] == [1.2e4, 6.0e4]
     assert o["catalog_range"] == [1.6e4, 3.0e4] and o["catalog_src"] == ["syn_src"] and o["grade"] == "ok"
-    assert opts["die.static_e"]["family_id"] is None and opts["die.static_e"]["grade"] == "unclassified"
+    assert "catalog_range" not in opts["die.static_e"] and "grade" not in opts["emc.sigma_y"]
     pv = w.ok("plan_validate", {"recipe_path": w.fx.recipe_path}, mode=Mode.READ_ONLY)
     assert "NONDEFAULT_BOUNDS:emc.static_e" not in pv["flags"]
     # 카탈로그 범위를 그대로 출처와 함께 → 기록·플래그

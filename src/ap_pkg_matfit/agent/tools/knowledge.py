@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import replace
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
@@ -286,15 +287,19 @@ def _finding_row(f: Any) -> dict[str, Any]:
 def _verdict_rows(verdict: Any) -> dict[str, Any]:
     if verdict is None:
         return {"worst": None, "catalog_fingerprint": None, "temperature": None, "findings": [], "unclassified": [],
-                "unchecked_n": 0, "causes": [], "messages": []}
+                "unchecked_n": 0, "causes": [], "messages": [], "untrusted": {"limit_reasons": []}}
     fs = sorted(verdict.findings, key=lambda f: (-GRADE_RANK.get(str(f.grade), 0), f.key))
     rows = [_finding_row(f) for f in fs]
     causes = [{"code": c.code, "keys": list(c.keys), "text": clip_text(c.text, 300)} for c in verdict.causes]
+    # 로컬 층의 한계 변경 이유(사람이 쓴 글)는 문장에서 빼고 untrusted 아래에만
+    clean = replace(verdict, findings=tuple(replace(f, limit_reason="") for f in verdict.findings))
+    reasons = list({f.key: clip_text(f.limit_reason, 160) for f in fs if f.limit_reason}.items())
     return {"worst": str(verdict.worst), "catalog_fingerprint": verdict.catalog_fingerprint,
             "temperature": verdict.temperature, "findings": rows[:MAX_FINDINGS],
             "findings_more": max(len(rows) - MAX_FINDINGS, 0), "unclassified": list(verdict.unclassified)[:MAX_UNCLASSIFIED],
             "unchecked_n": len(verdict.unchecked), "causes": causes[:MAX_CAUSES],
-            "messages": [clip_text(t, 240) for t in verdict_lines(verdict)[:MAX_NOTES]]}
+            "messages": [clip_text(t, 240) for t in verdict_lines(clean)[:MAX_NOTES]],
+            "untrusted": {"limit_reasons": [{"key": k, "limit_reason": r} for k, r in reasons[:10]]}}
 
 
 def _lock_block(app: Any, run_id: str, stage_id: str, verdict: Any, problem: str) -> dict[str, Any] | None:
@@ -378,7 +383,7 @@ PLAUSIBILITY_CHECK = ToolSpec(
         "HUMAN_ONLY·GATE_NOT_PASSED·PLAUSIBILITY]}. data: worst(ok·unclassified·caution·at_limit·unphysical), "
         "plan_worst(실행 때 계획 근거), findings[{key, value, unit, grade, rule, side, family_id, range, limit, "
         "limit_layer, limit_src(출처 id), ratio_to}], unclassified(분류 없는 재료), unchecked_n, causes[{code, keys, "
-        "text}], messages. 수렴했어도 caution 이상이면 사람 검토 대상이다: 에이전트는 그 Lock을 확정하지 않고 승인·발행"
+        "text}], messages, untrusted{limit_reasons}. 수렴했어도 caution 이상이면 사람 검토 대상이다: 에이전트는 그 Lock을 확정하지 않고 승인·발행"
         "하지 않으며 결과를 '물성'으로 보고하지 않는다. 사람에게는 request_human_action(kind confirm_lock_warning·"
         f"approve_material)으로 근거와 함께 부탁한다({HUMAN_CHECK}). 아무것도 쓰지 않는다."))
 
