@@ -1104,3 +1104,32 @@ def test_confirmation_valid_guard_rules():
     assert confirmation_valid(dict(anc, reviewer="agent:bot", note="", plausibility={"worst": "ok"}), **manual)
     old = {"stage_id": "s", "lock_id": "L", "sha256": "h", "reviewer": "kim", "note": ""}
     assert confirmation_valid(old, **manual) and not confirmation_valid(old, **guard)
+
+
+def test_agent_tool_confirm_lock_on_guard_stage_is_human_only(tmp_path, monkeypatch):
+    """A2 도구 경로(`run_confirm_lock`, 검토자 `agent:<세션>`)도 K1 규칙을 따른다: 에이전트가 제출한 실행이고 게이트가
+    passed라 A2 검사는 통과해도, 물리 타당성 guard Stage(자동 Lock → 사람 확정)는 서비스가 APPROVAL_DENIED
+    `PLAUSIBILITY_HUMAN_ONLY`로 거부한다(hint `request_human_action`, 확정 파일·감사 `created` 없음, 대기 그대로).
+    사람은 이유를 적어 확정한다."""
+    from tests.fixtures.agent_project import agent_world
+
+    w = agent_world(tmp_path, monkeypatch, n_cases=1, budgets=BUDGETS)      # 자동 Lock 레시피
+    _user_catalog(SYN_MOLD)
+    w.app.project_service.set_material_families({"emc": "polymer.local_syn_mold"})
+    rid = w.ok("run_submit", {"recipe_path": w.fx.recipe_path, "expected_manifest_hash": w.hash()})["run_id"]
+    assert w.agent_json(rid) is not None
+    assert w.run_once() == rid and w.app.run_service.status(rid).status == RunStatus.AWAITING_LOCK
+    row = {r.stage_id: r for r in w.app.run_service.stage_table(rid)}["static_fit"]
+    assert row.guard_lock and row.lock_confirmation == "auto"
+    gate = json.loads((_run_dir(w.fx, rid) / "results/stage1/gate.json").read_bytes())
+    assert gate["outcome"] == "passed"                       # A2 게이트 조건은 만족 — 막는 것은 K1 물리 타당성
+    err = w.err("run_confirm_lock", {"run_id": rid, "stage_id": "static_fit", "note": "에이전트 확인"})
+    assert err["code"] == "APPROVAL_DENIED" and err["hint"] == ["request_human_action"]
+    assert err["detail"]["reason"] == "PLAUSIBILITY_HUMAN_ONLY" and err["detail"]["worst"] == "caution"
+    assert "emc.static_e" in err["detail"]["keys"]
+    assert not (_run_dir(w.fx, rid) / "locks/static_fit.confirmed.json").exists()
+    assert not w.end_line("run_confirm_lock").get("created")
+    assert w.app.run_service.status(rid).status == RunStatus.AWAITING_LOCK
+    assert w.run_once() is None                               # 대기 그대로(다시 큐에 들어가지 않음)
+    summ = w.app.run_service.confirm_lock(rid, "static_fit", "kim", "합성 시험: 값 확인")
+    assert summ.status == RunStatus.QUEUED

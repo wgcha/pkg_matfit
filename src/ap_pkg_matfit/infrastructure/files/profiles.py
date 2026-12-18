@@ -111,6 +111,24 @@ def _target_exists(target: str) -> bool:
     return bool(target) and (Path(target).is_file() or shutil.which(target) is not None)
 
 
+def _objective(data: dict, objective_id: str, path: str) -> ObjectiveSpec:
+    data = dict(data)
+    data.setdefault("objective_id", objective_id)
+    data["metrics"] = tuple(_make(MetricSpec, m, path) for m in data.get("metrics", ()))
+    if "failure_rule" in data:
+        data["failure_rule"] = _make(FailureRule, data["failure_rule"], path)
+    return _make(ObjectiveSpec, data, path)
+
+
+def _gate(data: dict, profile_id: str, policy: str, path: str) -> GatePolicy:
+    data = dict(data)
+    data.setdefault("profile_id", profile_id)
+    data["policy"] = policy
+    if policy not in ("stop", "continue_with_warning"):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 게이트 정책: {policy}")
+    return _make(GatePolicy, data, path)
+
+
 class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
     """실행 프로필 값 우선순위(설계서 §6): 프로그램 기본(dataclass 기본값·내장 JSON) → 머신 프로필
     (`defaults`, `execution.<id>`) → 프로젝트 `config/profiles/execution/<id>.json` → 이후 레시피·실행 요청이
@@ -332,19 +350,29 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
 
     def objective(self, objective_id: str) -> ObjectiveSpec:
         data, path = self._load("objectives", objective_id)
-        data.setdefault("objective_id", objective_id)
-        data["metrics"] = tuple(_make(MetricSpec, m, path) for m in data.get("metrics", ()))
-        if "failure_rule" in data:
-            data["failure_rule"] = _make(FailureRule, data["failure_rule"], path)
-        return _make(ObjectiveSpec, data, path)
+        return _objective(data, objective_id, path)
 
     def gate(self, profile_id: str, policy: str) -> GatePolicy:
         data, path = self._load("gates", profile_id)
-        data.setdefault("profile_id", profile_id)
-        data["policy"] = policy
-        if policy not in ("stop", "continue_with_warning"):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 게이트 정책: {policy}")
-        return _make(GatePolicy, data, path)
+        return _gate(data, profile_id, policy, path)
+
+    # -------------------------------------------------------------- 내장 기본(단계 20 A2 §9.7 NONDEFAULT 판정)
+
+    def _builtin_data(self, kind: str, pid: str) -> dict | None:
+        """내장 리소스 `resources/profiles/<kind>/<pid>.json`만(프로젝트 덮어쓰기 건너뜀). 없거나 ID 형식 오류면 None."""
+        if not isinstance(pid, str) or not _ID_RE.fullmatch(pid):
+            return None
+        return self._file(self._builtin, kind, pid)
+
+    def builtin_gate(self, profile_id: str, policy: str) -> GatePolicy | None:
+        """내장 게이트 프로필(프로젝트 `config/profiles/gates/`가 덮었어도 내장 값). 없으면 None."""
+        data = self._builtin_data("gates", profile_id)
+        return None if data is None else _gate(data, profile_id, policy, f"gates/{profile_id}")
+
+    def builtin_objective(self, objective_id: str) -> ObjectiveSpec | None:
+        """내장 목적함수 프로필(프로젝트 덮어쓰기 건너뜀). 없으면 None."""
+        data = self._builtin_data("objectives", objective_id)
+        return None if data is None else _objective(data, objective_id, f"objectives/{objective_id}")
 
     def mesh(self, mesh_id: str) -> MeshSpec:
         data, path = self._load("meshes", mesh_id)
