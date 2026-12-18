@@ -109,7 +109,7 @@ def _stage_rows(plan: Any) -> list[dict[str, Any]]:
     return rows
 
 
-def _stale_flags(app: Any, plan: Any) -> list[str]:
+def stale_flags(app: Any, plan: Any) -> list[str]:
     links = getattr(app, "recipe_links", None)
     if links is None:
         return []
@@ -121,8 +121,8 @@ def _stale_flags(app: Any, plan: Any) -> list[str]:
     return [f"{STALE_PREFIX}{c}" for c in sorted(cases & stale)]
 
 
-def _policy_preview(ctx: ToolContext, app: Any, profile: Any, cost: P.Cost, stage_evals: Sequence[int],
-                    profile_only: bool) -> dict[str, Any]:
+def policy_preview(ctx: ToolContext, app: Any, profile: Any, cost: P.Cost, stage_evals: Sequence[int],
+                   profile_only: bool) -> dict[str, Any]:
     """§9.8.4 1~3단계 미리보기(예산 잠금·장부 기록·승인 요청 없음). 호스트가 없으면 닫힌 쪽(POLICY_INVALID)."""
     load = guard.policy(ctx)
     host = ctx.workspace.host
@@ -172,9 +172,9 @@ def _compile_summary(ctx: ToolContext, app: Any, rel: str, *, profile_id: str | 
     cost = P.estimate(jobs, profile, job_s)
     data["estimate"] = cost.estimate()
     if with_policy:
-        data["policy"] = _policy_preview(ctx, app, profile, cost, P.stage_evaluations(plan), mode == "model_only")
+        data["policy"] = policy_preview(ctx, app, profile, cost, P.stage_evaluations(plan), mode == "model_only")
     report = rs.plan_flags(plan)
-    data["flags"] = sorted({*report.flags, *_stale_flags(app, plan)})
+    data["flags"] = sorted({*report.flags, *stale_flags(app, plan)})
     data["flags_error"] = report.error
     return data
 
