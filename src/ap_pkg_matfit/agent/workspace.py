@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from ap_pkg_matfit.application.agent_policy import path_key as _policy_path_key
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 
 NO_PROJECT_HINT: tuple[str, ...] = ("project_recent", "project_open")
@@ -80,8 +81,9 @@ class ProgramHost(Protocol):
 
 
 def path_key(path: str | os.PathLike[str]) -> str:
-    """같은 폴더 비교용 키(정규화, 대소문자 무시 — 사용자 설정 최근 목록과 같은 규칙)."""
-    return os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(path)))).lower()
+    """같은 폴더 비교용 키(정규화 + `os.path.normcase`: 대소문자는 Windows에서만 무시, POSIX는 구별 — 검증 뒤 수정
+    2026-12-18). `application.agent_policy.path_key` 그대로(허용 폴더·승인 `project_key`와 같은 규칙)."""
+    return _policy_path_key(path)
 
 
 class AgentWorkspace:

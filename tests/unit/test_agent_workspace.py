@@ -305,6 +305,27 @@ def test_mcp_cli_with_missing_project_fails_before_serving(env, capsys):
 
 # ---------------------------------------------------------------- A2 §9.6.5: epoch·발급 기록
 
+@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason="대소문자를 구별하는 파일 시스템")
+def test_project_open_case_differs_is_another_project_on_posix(env, tmp_path):
+    """검증 뒤 수정(2026-12-18): `/x/Proj`를 연 채 `/x/proj`를 열면 다른 프로젝트다(전환, epoch + 1)."""
+    upper = make_project(tmp_path / "Proj").root
+    lower = make_project(tmp_path / "proj").root
+    ws = AgentWorkspace(env["host"])
+    app_upper = ws.open(upper)
+    assert ws.epoch == 1
+    app_lower = ws.open(lower)
+    assert ws.epoch == 2 and app_lower is not app_upper and ws.root == lower.resolve()
+
+
+def test_project_open_case_differs_is_same_project_under_windows_normcase(env, monkeypatch):
+    from ap_pkg_matfit.application import agent_policy
+
+    monkeypatch.setattr(agent_policy, "_normcase", str.lower)          # Windows normcase의 대소문자 접기
+    ws = AgentWorkspace(env["host"])
+    app = ws.open(env["a"])
+    assert ws.open(env["a"].parent / env["a"].name.upper()) is app and ws.epoch == 1
+
+
 def test_epoch_and_issued_hashes(env):
     ws = AgentWorkspace(env["host"])
     assert ws.epoch == 0

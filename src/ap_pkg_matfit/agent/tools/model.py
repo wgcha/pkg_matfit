@@ -15,6 +15,7 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Sequence
 
+from ap_pkg_matfit.application import bend_recipes, rig_recipes
 from ap_pkg_matfit.application.recipe_links import link_kind
 from ap_pkg_matfit.domain.data_digest import data_flags, end_time_nondefault
 from ap_pkg_matfit.domain.digest import clip_text
@@ -58,6 +59,11 @@ def _not_found(path: str, message: str, hint: Sequence[str] | None = None) -> Ma
 
 def _state(text: str) -> str:
     return COMBO_STATES.get(text, "unknown")
+
+
+# 연결 종류 → 방법 파일(적용 PKG가 사는 곳, project.json 밖). combo_confirm이 실패하면 이 파일을 호출 전 내용으로 되돌린다
+_METHOD_FILES: Mapping[str, Any] = MappingProxyType({bend_recipes.BEND_LINK.kind: bend_recipes.method_path,
+                                                     rig_recipes.RIG_LINK.kind: rig_recipes.method_path})
 
 
 def _links(app: Any) -> Any:
@@ -457,9 +463,26 @@ def _combo_confirm(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                 raise _not_found(f"package_ids[{i}]", f"PKG 없음: {p}", hint=("package_get",))
         current = list(svc.applies_to(method_id))       # 방법이 없으면 NOT_FOUND
         added = [p for p in pids if p not in current]
-        if added:
-            links.set_applies_to(kind, method_id, current + added)   # 더하기만(빼기는 사람 전용)
-        results = links.confirm_combos(kind, method_id, pids)
+        ps, files = app.project_service, app.project_files
+        before = ps.load()
+        method_rel = _METHOD_FILES[kind](method_id) if kind in _METHOD_FILES else None
+        method_before = files.read_bytes(method_rel) if method_rel is not None and files.exists(method_rel) else None
+        try:
+            if added:
+                links.set_applies_to(kind, method_id, current + added)   # 더하기만(빼기는 사람 전용)
+            results = links.confirm_combos(kind, method_id, pids)
+        except BaseException:
+            # 한 잠금 안: 처음 읽은 project.json과 방법 파일(적용 PKG)로 되돌린다(case_set·scatter_make_cases와 같은 규칙).
+            # 확정본(스냅샷) 파일은 남을 수 있다 — 연결되지 않은 확정본은 GUI 배경 확정과 같은 상태
+            try:
+                ps.save(before)
+                if method_before is not None:
+                    files.write_bytes_atomic(method_rel, method_before, kind=f"{kind}_method")
+                elif added:
+                    links.set_applies_to(kind, method_id, current)
+            except Exception:  # noqa: BLE001 - 원래 오류를 낸다
+                pass
+            raise
         info = ctx.call_info
         rows = []
         for p, r in zip(pids, results):

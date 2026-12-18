@@ -297,6 +297,62 @@ def test_project_parents(tmp_path):
     assert not none.ok and none.allowed == ()
 
 
+# ---------------------------------------------------------------- 경로 대소문자(검증 뒤 수정 2026-12-18)
+
+def _windows_case(text: str) -> str:
+    """Windows `os.path.normcase`의 대소문자 접기만 흉내(구분자는 이 플랫폼 그대로 — 접기 규칙만 확인)."""
+    return text.lower()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX 규칙(대소문자 구별)")
+def test_path_case_is_significant_on_posix(tmp_path):
+    """`input_dirs=/x/Data`는 `/x/data`를, 열린 프로젝트 `/x/Proj`는 `/x/proj`를, `project_dirs=/x/Projects`는
+    `/x/projects`를 허용하지 않는다(Linux에서는 다른 폴더). 제외 폴더(`runs` 등)는 거부 목록이라 대소문자를 늘 접는다."""
+    assert P.path_key(tmp_path / "Data") != P.path_key(tmp_path / "data")
+    allowed, other = tmp_path / "Data", tmp_path / "data"
+    load = _load({"input_dirs": [str(allowed)]})
+    assert P.check_input_path(str(_csv(allowed / "ok.csv")), None, load).name == "ok.csv"
+    with pytest.raises(MatfitError) as e:
+        P.check_input_path(str(_csv(other / "private.csv")), None, load)
+    assert dict(e.value.detail)["reason"] == "INPUT_DIR"
+    proj, twin = tmp_path / "Proj", tmp_path / "proj"
+    proj.mkdir()
+    with pytest.raises(MatfitError) as e:
+        P.check_input_path(str(_csv(twin / "y.csv")), proj, _load(None))
+    assert dict(e.value.detail)["reason"] == "INPUT_DIR"
+    for rel in ("RUNS/r/x.csv", "Agent/x.csv", ".Runtime/x.csv"):
+        with pytest.raises(MatfitError) as e:
+            P.check_input_path(str(_csv(proj / rel)), proj, _load(None))
+        assert dict(e.value.detail)["reason"] == "INPUT_DIR", rel
+    projects = tmp_path / "Projects"
+    projects.mkdir()
+    (tmp_path / "projects").mkdir()
+    pload = _load({"project_dirs": [str(projects)]})
+    assert P.check_project_parent(str(projects), pload, [], []).ok
+    assert not P.check_project_parent(str(tmp_path / "projects"), pload, [], []).ok
+
+
+def test_path_case_folds_under_windows_normcase(tmp_path, monkeypatch):
+    """Windows(`os.path.normcase`가 대소문자를 접는 곳)에서는 같은 폴더다."""
+    monkeypatch.setattr(P, "_normcase", _windows_case)
+    assert P.path_key(tmp_path / "Data") == P.path_key(tmp_path / "data")
+    allowed, other = tmp_path / "Data", tmp_path / "data"
+    allowed.mkdir()
+    load = _load({"input_dirs": [str(allowed)]})
+    assert P.check_input_path(str(_csv(other / "x.csv")), None, load).name == "x.csv"
+    proj = tmp_path / "Proj"
+    proj.mkdir()
+    twin = tmp_path / "proj"
+    assert P.check_input_path(str(_csv(twin / "inputs" / "y.csv")), proj, _load(None)).name == "y.csv"
+    with pytest.raises(MatfitError) as e:
+        P.check_input_path(str(_csv(twin / "RUNS" / "z.csv")), proj, _load(None))
+    assert dict(e.value.detail)["reason"] == "INPUT_DIR"
+    projects = tmp_path / "Projects"
+    projects.mkdir()
+    (tmp_path / "projects").mkdir()
+    assert P.check_project_parent(str(tmp_path / "projects"), _load({"project_dirs": [str(projects)]}), [], []).ok
+
+
 # ---------------------------------------------------------------- 실행 색인 읽기 전용
 
 def test_read_run_statuses_read_only(tmp_path):

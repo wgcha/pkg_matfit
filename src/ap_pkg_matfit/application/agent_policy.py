@@ -543,9 +543,17 @@ def evaluate(load: PolicyLoad, profile: ExecutionProfile, cost: Cost, stage_eval
 
 # ---------------------------------------------------------------- 허용 폴더(§9.8.6·§9.8.7)
 
-def _key(path: str | os.PathLike[str]) -> str:
-    """같은 폴더 비교용 키(정규화, 대소문자 무시 — `agent.workspace.path_key`와 같은 규칙)."""
-    return os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(path)))).lower()
+_normcase = os.path.normcase      # 대소문자 규칙(Windows만 접는다). 시험이 바꿔 끼워 두 규칙을 확인한다
+
+
+def path_key(path: str | os.PathLike[str]) -> str:
+    """같은 폴더 비교용 키: 절대·정규화 경로 + `os.path.normcase`. 대소문자는 Windows(대소문자를 가리지 않는 파일
+    시스템)에서만 접고 POSIX에서는 구별한다(검증 뒤 수정 2026-12-18: `/x/Data`를 허용해도 `/x/data`는 다른 폴더).
+    `agent.workspace.path_key`·승인 `project_key`가 이 함수다."""
+    return _normcase(os.path.normpath(os.path.abspath(os.fspath(path))))
+
+
+_key = path_key
 
 
 def _resolved(path: str | os.PathLike[str]) -> Path | None:
@@ -589,8 +597,9 @@ def check_input_path(raw: str, project_root: str | os.PathLike[str] | None, load
     proj = _resolved(project_root) if project_root is not None else None
     ok = False
     if proj is not None and _within(real, proj):
-        rel = real.relative_to(proj).parts if _key(real) != _key(proj) else ()
-        ok = not rel or _key(rel[0]) not in {_key(x) for x in INPUT_EXCLUDED}
+        rel = real.parts[len(proj.parts):] if _key(real) != _key(proj) else ()
+        # 제외 폴더는 거부 목록이라 대소문자를 늘 접는다(닫힌 쪽 — 대소문자를 가리지 않는 파일 시스템의 `RUNS/`도 막는다)
+        ok = not rel or rel[0].casefold() not in {x.casefold() for x in INPUT_EXCLUDED}
     if not ok:
         ok = any(_within(real, d) for d in input_roots(None, load))
     if not ok:
@@ -628,7 +637,7 @@ def _in_project(path: Path) -> bool:
 
 def project_parents(load: PolicyLoad, recent: Iterable[str], pinned: Iterable[str]) -> tuple[str, ...]:
     """새 프로젝트 부모 폴더 허용 목록(§9.8.7): 정책 `project_dirs`(정책 오류면 빈 것) ∪ GUI 최근·고정 프로젝트 중 지금
-    있는 프로젝트 폴더(`project.json`)의 부모. resolve 뒤 중복 제거(정규화·대소문자 무시)."""
+    있는 프로젝트 폴더(`project.json`)의 부모. resolve 뒤 중복 제거(`path_key` — 대소문자는 Windows에서만 무시)."""
     out: list[str] = []
     seen: set[str] = set()
 

@@ -3,7 +3,7 @@
 
 확인: 읽기 도구가 시험 프로젝트에서 계약 키를 준다, 쓰기 도구는 `expected_manifest_hash`가 필요하고 틀리면 CONFLICT
 (`hash_mismatch`·`project_switched`), 모드별 등급(R1은 assist부터, R2는 operate만), `package_patch` 층 추가 거절,
-`case_set` 일부 실패 → 아무것도 안 씀, `data_import` 허용 밖 경로 → `INPUT_DIR`·기존 데이터 → `HUMAN_ONLY`,
+`case_set`·`combo_confirm` 일부 실패 → 아무것도 안 씀(적용 PKG 포함), `data_import` 허용 밖 경로 → `INPUT_DIR`·기존 데이터 → `HUMAN_ONLY`,
 `scatter_make_cases` 기존 대표 → `HUMAN_ONLY`, 조합 확정(R2)·재확정 흐름, 감사 끝 줄 `created`(출처), `bounds_set`
 병합(지우기·덮어쓰기·같은 값)·키별 `nondefault`·`NONDEFAULT_BOUNDS`, `result_export`(사람 실행도, project.json 불변),
 열린 프로젝트 없이 → INVALID_STATE + hint(R1·R2는 감사 두 줄이 사용자 설정 폴더). 실행 도구 나머지는
@@ -226,6 +226,32 @@ def test_combo_status_preview_confirm_and_reconfirm(tmp_path, monkeypatch):
     assert again["added_applies_to"] == [] and again["results"][0]["ok"]
     assert _ok(ctx, "combo_status")["flags"] == []
     assert [r["package_id"] for r in _ok(ctx, "package_get")["packages"][0:1]] == ["pkg_a"]
+
+
+def test_combo_confirm_failure_restores_applies_to_and_project(tmp_path, monkeypatch):
+    """검증 뒤 수정(2026-12-18): 확정 도중 예외 → 더한 적용 PKG(방법 파일)와 project.json(케이스 연결)을 호출 전으로."""
+    from ap_pkg_matfit.application.bend_recipes import method_path
+
+    hf = make_host(tmp_path, monkeypatch)
+    cp = make_combo_project(tmp_path)
+    app = hf.host.open_project(cp.root)
+    links = app.recipe_links
+    links.set_applies_to("bend", "bend_std", ["pkg_a"])
+    ctx = hf.ctx(app, Mode.OPERATE)
+    method_file = cp.root.joinpath(*method_path("bend_std").split("/"))
+    before = {"project": (cp.root / "project.json").read_bytes(), "method": method_file.read_bytes()}
+    real = links.confirm_combos
+
+    def flaky(kind, method_id, package_ids):
+        real(kind, method_id, ["pkg_a"])                 # 앞 조합은 확정·케이스 연결(project.json 씀)
+        raise MatfitError(ErrorCode.INTERNAL, "확정 도중 실패(시험)")
+    monkeypatch.setattr(links, "confirm_combos", flaky)
+    err = _err(ctx, "combo_confirm", {"kind": "bend", "method_id": "bend_std", "package_ids": ["pkg_a", "pkg_b"],
+                                      "expected_manifest_hash": _hash(app)})
+    assert err["code"] == "INTERNAL"
+    assert (cp.root / "project.json").read_bytes() == before["project"]
+    assert method_file.read_bytes() == before["method"]
+    assert tuple(app.bend_recipes.applies_to("bend_std")) == ("pkg_a",)
 
 
 def test_model_preview_rig(tmp_path, monkeypatch):
