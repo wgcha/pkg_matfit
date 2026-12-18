@@ -24,7 +24,6 @@ from ap_pkg_matfit.domain.knowledge.plausibility import (
 from ap_pkg_matfit.domain.materials import LockedMaterialSet, ParameterSet, ParameterSpec
 from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.prescale import METRIC_SCALING, STOP_RATIO
-from ap_pkg_matfit.domain.run_view import last_box
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ._codec import decode
@@ -32,7 +31,7 @@ from ._snapshot import run_dir
 from .ports import KnowledgeSource, ProjectFiles
 from .project_service import ProjectManifest, ProjectService
 from .registry import Registry
-from .run_reader import RunReader, _Checkpoints
+from .run_reader import RunReader
 
 PLAUSIBILITY_FILE = "plausibility.json"
 MAX_ALIASES = 5000
@@ -583,14 +582,14 @@ class KnowledgeService:
             return ParameterSet(())
 
     def _box(self, run_id: str, stage_id: str) -> dict[str, tuple[float, float]]:
-        """판정 상자: 그 Stage의 마지막 탐색 상자. 추가 탐색에서 가져온 Stage는 그 결과를 만든 조상 실행의 마지막
-        체크포인트 상자(`_origin_box` — 파이프라인 Wave 경계 다시 판정과 같음, §5.6). 못 읽으면 빈 dict(계획 상자)."""
+        """판정 상자: 그 Stage의 마지막 탐색 상자(`run_view.last_box` — K3 공개 판독 `RunReader.doe_data(...).search_box`).
+        추가 탐색에서 가져온 Stage는 그 결과를 만든 조상 실행의 마지막 체크포인트 상자(`_origin_box` — 파이프라인 Wave
+        경계 다시 판정과 같음, §5.6). 못 읽으면 빈 dict(계획 상자)."""
         if self._is_carried(self._plan(run_id), stage_id):
             box = self._origin_box(run_id, stage_id)
             return {} if box is None else box
         try:
-            _, last = self._reader._jobs(str(run_id))      # run_reader는 K3 소유 — 내부 판독기를 그대로 쓴다
-            return last_box(stage_id, _Checkpoints(self._reader, str(run_id), last))
+            return dict(self._reader.doe_data(str(run_id), stage_id).search_box)
         except (MatfitError, AttributeError, TypeError, ValueError, KeyError):
             return {}
 
