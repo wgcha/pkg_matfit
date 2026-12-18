@@ -28,7 +28,7 @@ _CELL_HEAD: Mapping[str, tuple[str, str]] = {
 # 제외 code → 짧은 사유(격자 둘째 줄·결과 표 상태 칸)
 _SHORT_REASON: Mapping[str, str] = {
     "card": "카드", "material": "재료", "no_link": "조합 없는 시험", "no_condition": "조건 없음",
-    "compile": "컴파일 오류", "legacy_package": "예전 연결",
+    "compile": "컴파일 오류",
 }
 METRIC_KO: Mapping[str, str] = {
     "max_load": "최대 하중", "stiffness": "초기 강성", "failure_displacement": "파손 변위",
