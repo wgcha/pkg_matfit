@@ -908,7 +908,8 @@ class KnowledgeService:
                         decision_id: str | None = None) -> tuple[str, ...]:
         """사람이 확정한 결정을 사용자 설정 폴더 `knowledge/history.jsonl`에 재료마다 한 줄씩 붙인다(§8.2).
 
-        - `lock`: `RunService.confirm_lock` 성공 뒤(확정 파일의 검토자·Lock ID로 다시 확인), 그 Stage Lock 키의 재료마다.
+        - `lock`: `RunService.confirm_lock` 성공 뒤(확정 파일을 K1 `confirmation_valid`로 다시 확인 — Lock ID·sha·run_id·
+          조상 사슬·이유, 검토자가 같은 사람), 그 Stage Lock 키의 재료마다.
         - `approval`: `ApprovalService.record`의 수동(`manual`) 승인(`approved`) 뒤(결정 파일·승인 물성 파일로 다시 확인),
           승인 병합에서 피팅한 키의 재료마다.
         - 쓰지 않음: 검토자가 사람이 아님(`agent:`·`policy:`), 사전 승인·보류·반려, 분류 없는 재료, 지금 판정에서 비물리인
@@ -947,15 +948,12 @@ class KnowledgeService:
         if kind == "lock":
             st = next((s for s in stages if s.get("stage_id") == stage_id), None)
             conf = self._read(f"{run_dir(run_id)}/locks/{stage_id}.confirmed.json")
-            if (st is None or st.get("kind") != "fit" or not isinstance(conf, dict)
+            if (st is None or st.get("kind") != "fit" or not st.get("lock_output") or not isinstance(conf, dict)
                     or str(conf.get("reviewer", "")) != reviewer or not is_human(str(conf.get("reviewer", "")))):
                 return [], ("Lock 확정 기록 없음",), []
-            raw = self._read(f"{run_dir(run_id)}/{st.get('result_dir')}/locked_material.json")
-            if not isinstance(raw, dict):
-                return [], ("Lock 파일 없음",), []
-            lock = LockedMaterialSet.from_json(raw)
-            if lock.lock_id != conf.get("lock_id"):
-                return [], ("Lock ID 다름",), []
+            lock, why = self._confirmed_lock(run_id, plan, st, conf)
+            if lock is None:
+                return [], (why,), []
             fitted = lock.values.as_dict()
             time_utc = str(conf.get("time_utc") or "")
             verdict = self.check_stage(run_id, str(stage_id), with_causes=False)
@@ -1008,6 +1006,38 @@ class KnowledgeService:
                 continue
             out.append(text)
         return out, tuple(more), warns
+
+    def _confirmed_lock(self, run_id: str, plan: Mapping[str, Any], st: Mapping[str, Any],
+                        conf: Mapping[str, Any]) -> tuple[LockedMaterialSet | None, str]:
+        """(사람이 유효하게 확정한 그 Stage Lock, 아니면 건너뛴 이유). 확정 기록은 파이프라인 Wave 경계·`confirm_lock`
+        다시 큐 조건과 같은 K1 검사(`pipeline.confirmation_valid`)로 본다: 실행이 기록한 Lock ID·sha와 같고, `run_id`가
+        이 실행(가져온 Stage는 조상 실행 — `pipeline.run_ancestors`)이며, auto Lock Stage(물리 타당성 guard·파이프라인
+        대기 때문에만 사람 확정 대상 — K1이 이유를 요구)는 `run_id`·이유가 있어야 한다. Lock 값은 실행이 기록한 sha로
+        검사해 읽는다(`read_received_lock`)."""
+        # pipeline이 이 모듈을 가져온다(순환 import 피함)
+        from .pipeline import confirmation_valid, run_ancestors
+
+        sid, out = str(st.get("stage_id")), str(st.get("lock_output"))
+        if self._files is None:
+            return None, "프로젝트 파일 없음"
+        shas = self._lock_shas(run_id)
+        sha = shas.get(f"{sid}.{out}")
+        if not sha:
+            return None, "Lock sha 기록 없음"
+        try:
+            lock = read_received_lock(self._files, run_id, "internal", f"{sid}.{out}", None,
+                                      {sid: str(st.get("result_dir"))}, shas)
+        except MatfitError:
+            return None, "Lock 파일 없음·sha 다름"
+        cont = plan.get("continuation")
+        carried = isinstance(cont, dict) and any(
+            isinstance(c, (list, tuple)) and c and c[0] == sid for c in cont.get("carried") or [])
+        store = getattr(self._reader, "_store", None)          # run_reader는 K3 소유 — 내부 저장소를 그대로 쓴다
+        ancestors = run_ancestors(self._files, store, run_id) if carried and store is not None else ()
+        if not confirmation_valid(conf, run_id=run_id, stage_id=sid, lock_id=lock.lock_id, sha256=sha,
+                                  need_reason=st.get("lock_confirmation", "auto") != "manual", ancestors=ancestors):
+            return None, "유효한 Lock 확정 아님"
+        return lock, ""
 
     def _decision_record(self, run_id: str, decision_id: str | None) -> dict[str, Any] | None:
         """승인 결정 기록(`publish/reviews/<id>.json`). id가 없으면 기록 순서의 마지막."""

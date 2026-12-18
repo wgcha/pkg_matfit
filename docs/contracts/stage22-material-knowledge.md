@@ -470,6 +470,7 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - 시험 격리: 루트 `tests/conftest.py`가 `APPDATA`와 함께 `AP_PKG_MATFIT_SETTINGS`도 시험 임시 폴더로 둔다(개발 환경 변수가 있어도 실제 설정 폴더에 이력을 쓰지 않음, 값은 APPDATA 기본 위치와 같음). `test_history_record.py`는 설정 폴더가 임시 폴더 안인지 매 시험 확인한다.
 - K4가 고친 §2 밖 파일: `application/ports.py`(§3.7대로 포트 메서드), `application/approval_service.py`(`attach_history`·호출 몇 줄), `bootstrap.py`(연결 한 줄), `tests/conftest.py`(설정 폴더 격리 한 줄).
 - (검증 뒤 수정 D1) 이력 읽기: 쓰기 상한(§8.1 4 KiB, `MAX_LINE_BYTES`)보다 긴 줄은 해석하지 않고 건너뛰고, `json.loads`의 RecursionError(깊게 중첩된 깨진 줄)도 깨진 줄로 그 줄만 건너뛴다 — 그런 줄 하나가 `history_stats` 전체를 빈 튜플(+ 읽기 실패 경고)로 만들던 것.
+- (K1 dd304d5 위로 옮긴 뒤 보강) Lock 이력은 확정 파일의 검토자·Lock ID만 보던 것을 K1 `pipeline.confirmation_valid`로 바꿨다(파이프라인 Wave 경계·`confirm_lock` 다시 큐 조건과 같은 검사): Lock ID·sha(실행이 기록한 Lock sha — 마지막 체크포인트·고정 결과)가 같고, `run_id`가 이 실행(가져온 Stage는 `pipeline.run_ancestors` 조상 실행도)이며, auto Lock Stage(물리 타당성 guard·파이프라인 대기 때문에만 사람 확정 대상 — K1이 이유를 요구)는 `run_id`·이유가 있어야 한다. `run_id` 없는 예전(K1 전) 기록은 manual Stage만. Lock 값은 그 sha로 검사해 읽는다(`read_received_lock`). 다른 실행의 확정 파일 복사·sha 다름·이유 없는 guard 확정은 이력에 쓰지 않는다(`test_lock_history_requires_valid_confirmation`).
 - (후속 과제, 검증 D2) 이력 쓰기 실패 경고(`record_decision` 반환값·`last_history_warnings`)는 아직 화면(Lock 확정·승인)에 보이지 않고 로그에만 남는다 — GUI 표시는 후속 단계에서.
 
 ## 9. 에이전트 도구 (K5, A2 main 병합 뒤)

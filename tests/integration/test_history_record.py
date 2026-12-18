@@ -131,6 +131,47 @@ def test_agent_lock_confirmation_writes_nothing(tmp_path):
     assert not _history_file().exists()
 
 
+def test_lock_history_requires_valid_confirmation(tmp_path):
+    """Lock 이력은 K1 `confirmation_valid`가 받는 확정만 쓴다(run_id·sha·이유 — 파이프라인 Wave 경계와 같은 검사):
+    다른 실행의 확정 파일·sha가 다른 기록·이유 없는 auto(guard) Stage 확정은 검토자·Lock ID가 맞아도 쓰지 않는다."""
+    fx, app, rid = _project(tmp_path)
+    app.run_service.confirm_lock(rid, "static_fit", "eng.kim", "확인")
+    assert len(_lines()) == 2
+    conf_p = _run_dir(fx, rid) / "locks/static_fit.confirmed.json"
+    good = json.loads(conf_p.read_bytes())
+    assert good["run_id"] == rid
+
+    def again(**change) -> int:
+        body = {k: v for k, v in {**good, **change}.items() if v is not None}
+        conf_p.write_text(json.dumps(body), encoding="utf-8")
+        app.knowledge.record_decision("lock", rid, "static_fit", "eng.kim")
+        return len(_lines())
+
+    assert again(run_id="run-other") == 2                    # 다른(형제) 실행의 확정 파일 복사
+    assert again(sha256="0" * 64) == 2                        # 실행이 기록한 Lock sha와 다름
+    assert again(stage_id="dynamic_fit") == 2                 # 다른 Stage 기록
+    assert again(run_id=None) == 4                            # run_id 없는 예전(K1 전) manual 기록은 받는다(K1과 같음)
+    assert again() == 6
+
+    # auto Lock Stage(guard·파이프라인 대기로만 사람 확정 대상): run_id·이유가 있어야 한다
+    fx2, app2, rid2 = _project(tmp_path / "auto", lock_confirmation="auto")
+    assert app2.run_service.status(rid2).status == RunStatus.SUCCEEDED
+    n0 = len(_lines())
+    lock = json.loads((_run_dir(fx2, rid2) / "results/stage1/locked_material.json").read_bytes())
+    sha = hashlib.sha256((_run_dir(fx2, rid2) / "results/stage1/locked_material.json").read_bytes()).hexdigest()
+    conf2 = _run_dir(fx2, rid2) / "locks/static_fit.confirmed.json"
+    conf2.parent.mkdir(parents=True, exist_ok=True)
+    base = {"stage_id": "static_fit", "lock_id": lock["lock_id"], "sha256": sha, "reviewer": "eng.kim",
+            "time_utc": "2026-12-18T00:00:00Z", "run_id": rid2}
+    for body in ({**base, "note": ""}, {k: v for k, v in base.items() if k != "run_id"} | {"note": "확인"}):
+        conf2.write_text(json.dumps(body), encoding="utf-8")
+        app2.knowledge.record_decision("lock", rid2, "static_fit", "eng.kim")
+        assert len(_lines()) == n0, body
+    conf2.write_text(json.dumps({**base, "note": "물리 타당성 주의 확인"}), encoding="utf-8")
+    app2.knowledge.record_decision("lock", rid2, "static_fit", "eng.kim")
+    assert len(_lines()) == n0 + 2 and app2.knowledge.last_history_warnings == ()
+
+
 def test_unphysical_material_is_never_written(tmp_path):
     fx, app, rid = _project(tmp_path)
     # 지금 판정이 비물리면 Lock 확정 자체가 거부된다(K1) → 이력 없음
