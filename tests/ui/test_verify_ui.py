@@ -375,6 +375,55 @@ def test_verify_run_flow_grid_log_result_and_list_filtering(window, env, pump):
     assert runs.run_ids() == [rid]
 
 
+def test_grid_cell_second_line_is_muted_grey(qapp):
+    """Qt는 항목 글의 줄바꿈을 U+2028로 넘긴다: 첫 줄(상태)만 상태색·굵게, 둘째 줄은 회색 보통 글(§4.2, 목업 45g)."""
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QStyleOptionViewItem, QTableWidget, QTableWidgetItem
+
+    from ap_pkg_matfit.ui import theme
+    from ap_pkg_matfit.ui.pages.verify_runs import TONE_ROLE, TwoLineDelegate, split_lines
+
+    assert split_lines("✓ 완료\u2028최대 284 N") == split_lines("✓ 완료\n최대 284 N") == ("✓ 완료", "최대 284 N")
+    assert split_lines("✕ 실패\u2029E_SOLVER") == ("✕ 실패", "E_SOLVER") and split_lines("○ 대기") == ("○ 대기", "")
+    t = QTableWidget(1, 1)
+    t.setItemDelegate(TwoLineDelegate(t))
+    t.verticalHeader().setDefaultSectionSize(50)
+    t.setColumnWidth(0, 220)
+    it = QTableWidgetItem("✓ 완료\n최대 284 N")
+    it.setData(TONE_ROLE, "success")
+    t.setItem(0, 0, it)
+    opt = QStyleOptionViewItem()
+    t.itemDelegate().initStyleOption(opt, t.model().index(0, 0))
+    assert "\u2028" in opt.text                          # 실제 Qt 동작(이것 때문에 나누지 못했다)
+    assert t.itemDelegate().line_styles(QStyleOptionViewItem(), t.model().index(0, 0)) == [
+        ("✓ 완료", True, theme.SUCCESS), ("최대 284 N", False, theme.TEXT_MUTED)]
+    # 그린 그림: 위 절반엔 녹색 글자, 아래 절반엔 녹색 없이 회색 글자
+    t.resize(300, 120)
+    t.show()
+    qapp.processEvents()
+    img = t.viewport().grab().toImage()
+    rect = t.visualItemRect(it).adjusted(10, 4, -6, -4)
+    mid = rect.top() + rect.height() // 2
+
+    def inks(y0: int, y1: int) -> list[QColor]:
+        out = []
+        for y in range(y0, y1):
+            for x in range(rect.left(), rect.right()):
+                c = img.pixelColor(x, y)
+                if c.lightness() < 200:
+                    out.append(c)
+        return out
+
+    def green(c: QColor) -> bool:
+        return c.green() - c.red() > 30 and c.green() - c.blue() > 20
+
+    top, bottom = inks(rect.top(), mid), inks(mid, rect.bottom())
+    assert any(green(c) for c in top)
+    assert bottom and not any(green(c) for c in bottom)
+    assert all(abs(c.red() - c.green()) < 25 and abs(c.green() - c.blue()) < 30 for c in bottom)
+    t.close()
+
+
 # ---------------------------------------------------------------- 1·7. 제출 → 5번 같은 모드, 감시는 모드를 따른다
 
 def test_submit_opens_tab5_in_run_mode_and_watch_follows_mode(window, env, pump):

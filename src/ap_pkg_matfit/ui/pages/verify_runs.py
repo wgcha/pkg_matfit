@@ -37,33 +37,49 @@ _TONE_FG = {"success": theme.SUCCESS, "danger": theme.DANGER, "info": theme.ACCE
             "neutral": theme.TEXT_MUTED}
 
 
+_LINE_BREAKS = {0x2028: "\n", 0x2029: "\n"}
+
+
+def split_lines(text: str) -> tuple[str, str]:
+    """칸 글 → (첫 줄, 둘째 줄). `initStyleOption`은 항목 글의 줄바꿈을 U+2028(줄 구분자)로 바꿔 넘기므로 그것(과
+    U+2029 문단 구분자)도 줄바꿈으로 본다 — 안 그러면 나누지 못해 두 줄이 모두 상태색·굵게 그려진다."""
+    first, _nl, second = text.translate(_LINE_BREAKS).partition("\n")
+    return first, second
+
+
 class TwoLineDelegate(QStyledItemDelegate):
     """격자 칸: 첫 줄(상태)은 상태색·굵게, 둘째 줄은 회색. 칸 글은 "첫 줄\\n둘째 줄"."""
+
+    def line_styles(self, option: QStyleOptionViewItem, index: QModelIndex) -> list[tuple[str, bool, str]]:
+        """그릴 줄: (글, 굵게, 색). 첫 줄 = 상태(상태색·굵게), 둘째 줄(있으면) = 회색 보통 글."""
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        first, second = split_lines(opt.text)
+        tone = index.data(TONE_ROLE) or "neutral"
+        lines = [(first, True, _TONE_FG.get(str(tone), theme.TEXT))]
+        if second:
+            lines.append((second, False, theme.TEXT_MUTED))
+        return lines
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
-        text = opt.text
         opt.text = ""
         style = opt.widget.style() if opt.widget is not None else None
         if style is not None:
             style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
-        first, _nl, second = text.partition("\n")
-        tone = index.data(TONE_ROLE) or "neutral"
+        lines = self.line_styles(option, index)
         r: QRect = option.rect.adjusted(10, 4, -6, -4)
+        h = r.height() // len(lines)
         painter.save()
         f = painter.font()
-        f.setBold(True)
-        painter.setFont(f)
-        painter.setPen(QPen(QColor(_TONE_FG.get(str(tone), theme.TEXT))))
-        h = r.height() // 2 if second else r.height()
-        painter.drawText(QRect(r.left(), r.top(), r.width(), h), Qt.AlignLeft | Qt.AlignVCenter, first)
-        if second:
-            f.setBold(False)
+        for i, (text, bold, color) in enumerate(lines):
+            f.setBold(bold)
             painter.setFont(f)
-            painter.setPen(QPen(QColor(theme.TEXT_MUTED)))
-            painter.drawText(QRect(r.left(), r.top() + h, r.width(), r.height() - h), Qt.AlignLeft | Qt.AlignVCenter,
-                             second)
+            painter.setPen(QPen(QColor(color)))
+            top = r.top() + i * h
+            height = h if i < len(lines) - 1 else r.height() - i * h
+            painter.drawText(QRect(r.left(), top, r.width(), height), Qt.AlignLeft | Qt.AlignVCenter, text)
         painter.restore()
 
 
