@@ -371,7 +371,17 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - 매칭·제안은 순수 계산(같은 입력 → 같은 출력). 별칭 파일 쓰기는 `remember_aliases` 한 곳, 호출은 GUI 저장 경로 하나.
 
 ### 6.9 K2 구현 메모
-(K2 PR이 채운다.)
+- 매칭은 `domain/knowledge/matching.py`(`name_scores`·`value_evidence`·`role_evidence`·`rank`·`confidence_of`·`classify` → `Classification(family_id, confidence, candidates, margin, ranked)`), 제안은 `proposal.py`. `FamilyCandidate`는 순환 import를 피해 `matching.py`에 두고 `proposal.py`가 다시 내보낸다. 더한 칸: `name_score`·`values_n`·`values_unphysical`(근거 문구용), `role_match`는 `"match"|"mismatch"|""` 문자열.
+- |a|는 저장된 별칭 문자열 길이(`_` 포함). 기억한 이름(사용자·팀 별칭)도 재료 키뿐 아니라 모든 입력 이름과 비교한다(이름 전체 토큰 일치일 때만 2.5). 순위 키는 (−round(score, 9), family ID).
+- 값 근거에는 표에 **입력한** 기준값만 쓴다(기울임 기본값 칸은 빠짐, `MaterialTable.entered_values()`). 기준값이 없으면 v = 0.
+- `MaterialProposal`에 `layer_names`(창 표시)·`chosen`(사람이 직접 고른 family) 칸을 더했다. `applicable` = family가 있고 (확신도 ≠ low 또는 `chosen`) — low는 사람이 고르기 전엔 적용 계획에 들어가지 않는다(`ApplyPlan.skipped`). 이미 분류된 재료는 그 family로 값을 만들고 확신도 "assigned".
+- 입력 묶음 `MaterialInput`(이름·층 이름·값·위치·층 모드·카드), `CardRef(kind, name, mode)`, 이력 사전값 자리 `HistoryPrior`·`history_map(stats)`(K4가 채움 — 지금 `history_stats()`는 비어 카탈로그 typical만 씀).
+- `MaterialAdvisor.propose`에 `package`·`materials`·`cards` 키워드를 더했다(저장 안 된 PKG 편집기·재료 표 상태로 제안). 창의 콤보에서 family를 바꾸면 `proposal_for(package_id, material, family_id, …)`로 그 family 제안을 다시 만든다(모르는 PKG·재료·family는 NOT_FOUND). 가져온 PKG·적층에 없는 재료는 위치 모름.
+- `ApplyPlan`에 `remember`(별칭으로 기억할 (재료 키, family) — `source == "rules"`이고 "이 이름 기억"이 켜진 적용 행만)·`skipped`를 더했다. `families` = 재료 → (family ID, by), by는 규칙 행 `"user"`·에이전트 행 `"agent"`. 표는 family ID만 들고 저장은 기존 `_save_families`(by 기본 `"user"`)라 `"agent"` 기록은 K5가 잇는다.
+- 범위는 카탈로그 range를 모델 하드 범위와 **사용자 절대 한계**로 자른다. 한 점 range·자른 뒤 하한 ≥ 상한·제안 값이 범위 밖·고정(fixed) 역할 파라미터는 범위를 내지 않는다(자동 범위 그대로). 표시 단위 변환은 창이 `material_table.COLUMNS`로 한다.
+- 빌트인 카탈로그 family에는 `models`가 없다: 권장 모델이 없으면 층 모드 그대로, `auto` 층은 기본 파라미터(ρ·ν·정적·동적 E) + 이미 기준값이 있는 파라미터만 채우고 `clears`는 없다. 명시 `elastic` 층에도 `clears`가 없다. 경화 `none`·소성 층은 경화 파라미터를 건드리지 않는다.
+- PKG 표: [재료 추천]은 지식 카탈로그가 있을 때만 보이고(`set_knowledge`), 열 고르기 칸 왼쪽에 둔다. 적용은 표의 편집 상태(값·지움·`_manual` 범위·대기 `bound_origins`·분류)로만 들어가고, [PKG 저장]의 `_apply_package`가 `set_search_bounds(…, origins=pending_origins())`·`_save_families` 뒤 `KnowledgeService.remember_aliases(remember_pairs())`를 부른다(저장 때 분류가 그 family 그대로인 재료만). 범위를 손으로 고치면 그 칸의 대기 출처는 빠진다(사용자 범위).
+- 표의 사용자 편집 표시("user")는 이제 다시 읽어도 `mark_saved`까지 남는다(전엔 한 번 다시 읽으면 기본값 칸으로 돌아갈 수 있었음). 별칭 파일 쓰기 실패는 PKG 저장을 막지 않고 경고만 띄운다. 콤보 후보 점수는 툴팁에 둔다.
 
 ## 7. 변수 선택 계산 (K3)
 
