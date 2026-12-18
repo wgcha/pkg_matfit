@@ -206,6 +206,10 @@ class ModelPage(QWidget):
         # 재료카드 칸(단계 18 L2): 누르면 카드 고르기 창. `run_pick`은 시험에서 바꿔 끼운다(창 띄우기)
         self.material_table.card_clicked.connect(self.pick_card)
         self.run_pick: Callable[[Any], Any] = lambda dlg: dlg.exec()
+        # [재료 추천](단계 22 K2): 재료 제안 창. `run_propose`는 시험에서 바꿔 끼운다(창 띄우기)
+        self.material_table.propose_clicked.connect(self.open_proposals)
+        self.run_propose: Callable[[Any], Any] = lambda dlg: dlg.exec()
+        self._alias_note = ""
         # 저장 전 첫 카드 [적용] 직전의 층 재료 모델(재료 키 → 그 재료 층들 모드): [직접 입력으로] 풀면 되돌린다
         self._modes_before_card: dict[str, tuple[str, ...]] = {}
         self.package_editor.layers_changed.connect(self.refresh_materials)
@@ -426,11 +430,14 @@ class ModelPage(QWidget):
             shown = set(self.material_table.materials()) - set(self.material_table.raw_materials())
             keep = {k: b for k, b in ps.load().manual_bounds().items() if k.partition(".")[0] not in shown}
             keep.update(bounds)
-            ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())])
+            # 재료 추천으로 넣은 범위의 출처(catalog|history, 단계 22 K2). 그 밖 키는 값이 그대로면 기존 출처를 지킨다
+            ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())],
+                                 origins=self.material_table.pending_origins())
             keep_lim = {k: lim for k, lim in ps.load().limits().items() if k.partition(".")[0] not in shown}
             keep_lim.update(limits)
             ps.set_search_limits([(k, lo, hi) for k, (lo, hi) in sorted(keep_lim.items())])
             self._save_families(ps)
+            self._remember_aliases()
         except Exception:
             if changes:          # 연결을 쓰다 멈췄다: 표의 저장 상태(연결·기준값)를 프로젝트에서 다시 읽는다(편집은 남김)
                 self.refresh_materials()
@@ -451,6 +458,10 @@ class ModelPage(QWidget):
             say(self.pkg_message, str(e) if type(e) is ValueError else describe_error(e), "danger")
             return False
         self.reload_project()
+        if self._alias_note:              # 별칭 기억 실패는 저장을 막지 않는다(경고만)
+            say(self.pkg_message, f"PKG 저장됨 — {self._alias_note}", "warning")
+            self._alias_note = ""
+            return True
         labels = {key: self.sub_tabs.tabText(i) for key, i in self.tab_index.items()}
         stale = [labels[key] for key, p in self.test_panels.items() if p.package_saved()]
         if stale:
@@ -586,6 +597,66 @@ class ModelPage(QWidget):
             out[m] = (fid, old.by if old is not None and old.family_id == fid else "user")
         if out != {m: (f.family_id, f.by) for m, f in saved.items()}:
             ps.set_material_families(out)
+
+    def _remember_aliases(self) -> None:
+        """재료 제안 창에서 "이 이름 기억"을 켠 행(사람이 확정한 분류)의 재료 키를 사용자 별칭 파일에 쓴다(단계 22 K2,
+        `_apply_package` 끝 — 저장할 때만). 쓰기 실패는 경고만 남긴다."""
+        kn = getattr(self._app, "knowledge", None)
+        pairs = self.material_table.remember_pairs()
+        if kn is None or not pairs:
+            return
+        try:
+            kn.remember_aliases(pairs)
+        except Exception as e:  # noqa: BLE001
+            self._alias_note = f"이름 기억(별칭 파일 쓰기) 실패: {describe_error(e)}"
+
+    def _propose_context(self) -> dict[str, Any]:
+        """재료 추천 입력: PKG 표의 저장 전 상태(입력 값·분류·PKG·재료·카드)."""
+        from ap_pkg_matfit.domain.knowledge.proposal import CardRef
+        mt = self.material_table
+        package = self.package_editor.package() if self.kind_combo.currentData() != "imported" else None
+        cards = {}
+        for mat in mt.materials():
+            c = mt.card_of(mat)
+            cards[mat] = None if c is None else CardRef(c.kind, c.name, c.mode)
+        return {"pending_values": mt.entered_values(), "pending_families": mt.families(), "package": package,
+                "materials": mt.materials(), "cards": cards}
+
+    def open_proposals(self) -> Any:
+        """[재료 추천]: 지금 PKG 재료 키마다 분류·값·범위 제안 창. [적용]하면 체크한 행을 표에 넣는다(PKG 미저장)."""
+        from ap_pkg_matfit.application.material_advisor import MaterialAdvisor
+        from ap_pkg_matfit.ui.pages.material_propose import MaterialProposeDialog
+        kn = getattr(self._app, "knowledge", None)
+        if kn is None:
+            say(self.pkg_message, "재료 카탈로그를 쓸 수 없습니다.", "danger")
+            return None
+        mt = self.material_table
+        advisor = MaterialAdvisor(kn, self._app.project_service)
+        pkg_id = self._pkg_id or ""
+        try:
+            ctx = self._propose_context()
+            proposals = advisor.propose(pkg_id, **ctx)
+        except Exception as e:  # noqa: BLE001
+            say(self.pkg_message, describe_error(e), "danger")
+            return None
+        if not proposals:
+            say(self.pkg_message, "제안할 재료가 없습니다(PKG에 재료 키가 없습니다).", "warning")
+            return None
+        options = list(mt.family_options())
+        values, _clear, _errs = mt.values()
+        dlg = MaterialProposeDialog(proposals, options, values,
+                                    lambda mat, fid: advisor.proposal_for(pkg_id, mat, fid, **ctx), self)
+        self.run_propose(dlg)
+        if not dlg.applied:
+            return dlg
+        plan = advisor.apply_plan(dlg.selected(), dlg.remember())
+        if not plan.families:
+            say(self.pkg_message, "적용한 제안이 없습니다.", "neutral")
+            return dlg
+        n = mt.apply_plan(plan)
+        say(self.pkg_message, f"재료 추천 {len(plan.families)}개 적용(값·범위 {n + len(plan.bounds)}칸) — "
+                              "[PKG 저장]을 누르면 저장됩니다.", "warning")
+        return dlg
 
     def _knowledge_context(self, m: Any) -> None:
         """재료 표에 카탈로그 family 목록·판정·카탈로그 한계·분류·제안을 넘긴다(지식 서비스가 없으면 아무것도 안 함)."""
