@@ -13,6 +13,7 @@ from typing import Callable
 from ap_pkg_matfit.agent.workspace import ProjectPeek
 from ap_pkg_matfit.application.agent_journal import AgentJournal
 from ap_pkg_matfit.application.approval_service import ApprovalService
+from ap_pkg_matfit.application.knowledge_service import KnowledgeService
 from ap_pkg_matfit.application.package_import import PackageImportService, package_mesh_loader
 from ap_pkg_matfit.application.pipeline import RunExecutor
 from ap_pkg_matfit.application.ports import (
@@ -37,6 +38,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
+from ap_pkg_matfit.infrastructure.files.knowledge_files import FileKnowledgeSource, builtin_knowledge_dir
 from ap_pkg_matfit.infrastructure.files.line_append import LocalLineAppender
 from ap_pkg_matfit.infrastructure.files.profiles import (
     FileProfileCatalog, batch_command, default_mpp_batch, machine_profile_explicit, machine_profile_path,
@@ -121,6 +123,7 @@ class App:
     line_appender: LineAppender | None = None   # 단계 20: 추가 전용 한 줄 기록(에이전트 감사 로그)
     clock: Clock | None = None                  # 조립에 쓴 시계(감사 로그 시각, 시험은 FakeClock)
     agent_journal: AgentJournal | None = None   # 단계 20 A3: 에이전트 작업 일지(agent/journal.jsonl·state.json)
+    knowledge: KnowledgeService | None = None   # 단계 22 K1: 재료 계열 카탈로그·물리 타당성 판정
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -229,8 +232,14 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     local_launcher = LocalWorkerLauncher(root, profile)
     presence: WorkerPresence = local_launcher.registry  # 프로젝트 worker 등록부(세대·heartbeat)
     launcher: WorkerLauncher | None = (ov.worker_launcher or local_launcher) if ov.launch_worker else None
+    # 재료 계열 카탈로그(단계 22 K1): 기본(저장소) < 팀(설정 knowledge_dirs, 읽기 전용) < 사용자(설정 폴더 knowledge/)
+    reader = RunReader(files, store)
+    knowledge = KnowledgeService(knowledge_source(), projects, reader, registry)
+    projects.attach_family_ids(knowledge.family_ids)
+    projects.attach_default_limits(knowledge.manifest_default_limits)
     runs = RunService(registry, files, store, catalog, YamlJsonRecipeReader(files), projects, clock,
-                      default_profile=profile, launcher=launcher, project_root=str(root), links=links)
+                      default_profile=profile, launcher=launcher, project_root=str(root), links=links,
+                      knowledge=knowledge)
     # 시험 레시피 삭제 거절: 끝나지 않은 실행의 동결 계획이 그 확정 스냅샷을 쓰면(worker가 실행 중에 읽는다)
     rig_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(RIG_LINK.plan_field), rid))
     bend_recipes = BendRecipeService(files, registry, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
@@ -242,6 +251,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                                  lambda ref: encoder if ref == encoder.model_ref else _no_encoder(ref))
     publisher = PublishService(files, store, registry, catalog, clock, HtmlReportRenderer(files), exporter,
                                ZipArchiver(files), remove_file=_remover(root))
+    approvals.attach_plausibility(knowledge.check_run)
+    publisher.attach_plausibility(knowledge.report)
 
     def after_run(run_id: str) -> None:
         """종료 실행: 사전 승인 정책 평가(레시피 옵션) → 검토/부분 리포트(승인 시 카드) 발행."""
@@ -268,8 +279,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                scatter=ScatterService(files, projects), bend_recipes=bend_recipes, recipe_links=links,
                material_cards=material_cards,
                verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile),
-               run_reader=RunReader(files, store), line_appender=lines, clock=clock,
-               agent_journal=AgentJournal(files, lines, clock))
+               run_reader=reader, line_appender=lines, clock=clock,
+               agent_journal=AgentJournal(files, lines, clock), knowledge=knowledge)
 
 
 def build_user_settings() -> UserSettings:
@@ -282,6 +293,14 @@ def build_user_settings_reader() -> ReadOnlyUserSettings:
     """프로젝트 없이 사용자별 설정의 최근·고정 프로젝트 목록을 읽기만 한다(`matfit agent connect`의 예전 연결 정리 대상
     목록, 단계 20 §10.5). 못 읽는 파일은 빈 목록 + `problem()` — 이름을 바꾸거나 쓰지 않는다(GUI 동작은 그대로)."""
     return ReadOnlyUserSettings(default_settings_path())
+
+
+def knowledge_source() -> FileKnowledgeSource:
+    """재료 계열 카탈로그 파일 층(단계 22 §3.1): 기본 `resources/knowledge/`, 팀 = 설정 키 `knowledge_dirs`(절대 경로
+    목록, 읽기 전용), 사용자 = 설정 폴더 `knowledge/`. 설정은 읽기만 한다(깨진 설정 파일도 이름을 바꾸지 않음)."""
+    teams = ReadOnlyUserSettings(default_settings_path()).get("knowledge_dirs", [])
+    return FileKnowledgeSource(builtin_knowledge_dir(), user_settings_dir() / "knowledge",
+                               teams if isinstance(teams, list) else [])
 
 
 def user_settings_dir() -> Path:

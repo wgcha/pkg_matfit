@@ -13,6 +13,8 @@ from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import AxisKind, CurveBand, CurveSeries, MetricSummary
 from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
+from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
+from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, Grade, causes_for
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 
 FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
@@ -306,8 +308,55 @@ def _search_table(sp: SearchSpace) -> str:
     hh = sp.hard_upper or sp.upper
     lims = [f"{_cell(a) if la else '-'} ~ {_cell(b) if lb else '-'}" if la or lb else "-"
             for a, b, la, lb in zip(hl, hh, lim_lo, lim_hi)]
+    if len(sp.limit_origins) == n:   # 카탈로그 한계(단계 22 K1): 출처를 붙인다(예전 계획은 그대로)
+        lims = [f"{t} ({_origin_text(o)})" if t != "-" and any(o) else t for t, o in zip(lims, sp.limit_origins)]
     rows = [(*r, lt) for r, lt in zip(rows, lims)]
     return _table(("key", "unit", "초기값", "하한", "상한", "출처", "눈금", "절대 한계"), rows, left=2)
+
+
+def _origin_text(origin: tuple[str, str]) -> str:
+    ko = {"user": "사용자", "catalog": "카탈로그"}
+    lo, hi = origin
+    if lo == hi:
+        return ko.get(lo, lo or "모델")
+    return f"하한 {ko.get(lo, lo or '모델')} · 상한 {ko.get(hi, hi or '모델')}"
+
+
+_GRADE_BADGE = {Grade.OK: "ok", Grade.UNCLASSIFIED: "neutral", Grade.CAUTION: "warn", Grade.AT_LIMIT: "warn",
+                Grade.UNPHYSICAL: "bad"}
+
+
+def _plausibility_section(data: ReportData) -> str:
+    """"물리 타당성" 절(단계 22 K1 §5.7): 요약, 상온 줄, 바뀐 판정, Stage마다 키 | 값 | 단위 | 범위 | 한계(층·출처) | 등급 | 원인."""
+    pr = data.plausibility
+    assert pr is not None
+    v = pr.verdict
+    h = ['<section class="card"><h2>물리 타당성</h2>',
+         f'<p>판정 <span class="badge {_GRADE_BADGE.get(v.worst, "neutral")}"><b>{_esc(GRADE_KO[v.worst])}</b></span> '
+         f'· {_esc(pr.summary)}</p>', f'<p class="meta">{_esc(pr.temperature_note)}</p>']
+    if v.unclassified:
+        h.append(f'<p class="meta">미판정(분류 안 된 재료): {_esc(", ".join(v.unclassified))}</p>')
+    if pr.changes:
+        h.append("<ul>" + "".join(f"<li>{_esc(c)}</li>" for c in pr.changes) + "</ul>")
+    for sid, sv in pr.stages:
+        rows = []
+        for key, g in sorted(sv.key_grades().items()):
+            fs = [f for f in sv.findings if f.key == key]
+            f0 = next((f for f in fs if f.range is not None), fs[0])
+            rng = f"{_cell(f0.range[0])} ~ {_cell(f0.range[1])}" if f0.range else "-"
+            lim = (f"{_cell(f0.limit[0])} ~ {_cell(f0.limit[1])} ({LAYER_KO.get(f0.limit_layer, f0.limit_layer)}: "
+                   f"{', '.join(f0.limit_src)})") if f0.limit else "-"
+            if f0.ratio_to:
+                rng, lim = f"{rng} (÷ {f0.ratio_to})", f"{lim} (÷ {f0.ratio_to})"
+            causes = " · ".join(c.short or c.text for c in causes_for(sv, key))
+            rows.append((key, _cell(f0.value), f0.unit or "-", rng, lim, GRADE_KO[g], causes or "-"))
+        h.append(f"<h3>단계 {_esc(sid)}</h3>")
+        if rows:
+            h.append(_table(("키", "값", "단위", "범위", "한계(층·출처)", "등급", "원인"), rows, left=1))
+        if sv.unclassified:
+            h.append(f'<p class="meta">미판정: {_esc(", ".join(sv.unclassified))}</p>')
+    h.append("</section>")
+    return "".join(h)
 
 
 def _report_html(data: ReportData) -> str:
@@ -332,6 +381,8 @@ def _report_html(data: ReportData) -> str:
     if data.warnings:
         h.append('<section class="card"><h2>경고</h2><ul>' + "".join(f"<li>{_esc(w)}</li>" for w in data.warnings)
                  + "</ul></section>")
+    if getattr(data, "plausibility", None) is not None:
+        h.append(_plausibility_section(data))
     for st in data.stages:
         h.append(f'<section class="card"><h2>단계 {_esc(st.stage_id)}</h2>')
         if st.gate is not None:

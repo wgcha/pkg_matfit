@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, replace
-from typing import Iterable, Literal, Sequence
+from typing import TYPE_CHECKING, Iterable, Literal, Sequence
 
 import numpy as np
 
@@ -20,7 +20,9 @@ from .legacy_record import V1_RUN_MESSAGE, MigrationCache
 from ._codec import decode
 from ._snapshot import load_any_plan, load_plan, run_dir, run_mode, write_snapshot
 from .events import TERMINAL, MessageCode, NewEvent, RunEvent, RunStatus
-from .pipeline import RunCheckpoint, lock_confirmation_path, manual_lock_stages, wave_of_checkpoint
+from .pipeline import (
+    RunCheckpoint, guard_lock_stages, lock_confirmation_path, manual_lock_stages, wave_of_checkpoint,
+)
 from .ports import (
     Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary,
     RunUpdate, WorkerLauncher,
@@ -29,6 +31,13 @@ from .project_service import ProjectService
 from .recipe_compiler import Continuation, RecipeCompiler, RunPlan, StagePlan, stage_waves
 from .registry import Registry
 from .verify_plan import VerifyPlan
+from .knowledge_service import confirmation_block, guard_denial
+
+if TYPE_CHECKING:
+    from ap_pkg_matfit.domain.knowledge.catalog import KnowledgeBasis
+    from ap_pkg_matfit.domain.knowledge.plausibility import Verdict
+
+    from .knowledge_service import KnowledgeService
 
 __all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves", "ContinueStage", "ContinuePreview"]
 
@@ -101,14 +110,18 @@ class StageRow:
     test_id: str
     lock_confirmation: str
     max_evaluations: int
+    guard_lock: bool = False      # 물리 타당성 판정으로 자동 Lock이 수동 확정이 됨(단계 22 K1, plausibility.json)
 
 
 class RunService:
     def __init__(self, registry: Registry, files: ProjectFiles, store: RunStore, catalog: ProfileCatalog,
                  recipes: RecipeReader, project_service: ProjectService, clock: Clock,
                  default_profile: str | None = None, launcher: WorkerLauncher | None = None,
-                 project_root: str = "", links: object | None = None) -> None:
+                 project_root: str = "", links: object | None = None, *,
+                 knowledge: "KnowledgeService | None" = None) -> None:
         # links: RecipeLinkService(연결 종류 → 확정 서비스). 컴파일러의 시험 레시피 연결 검사가 쓴다.
+        # knowledge(단계 22 K1): 컴파일 때 카탈로그 한계·계획 근거, Lock 확정 때 물리 타당성 판정. 없으면 예전과 같다.
+        self._knowledge = knowledge
         self._links = links
         self._migration = MigrationCache(files)     # v1 변환 기록(단계 18 D3 §4.8)
         self._registry = registry
@@ -122,6 +135,12 @@ class RunService:
         self._launcher = launcher
         self._root = project_root
         self._last_warnings: tuple[Issue, ...] = ()
+
+    def _basis(self, project) -> "KnowledgeBasis | None":  # noqa: ANN001
+        """지금 manifest 확정 분류 + 병합 카탈로그 → 계획 근거(분류가 없으면 None — 계획 바이트 불변)."""
+        if self._knowledge is None or not project.material_families:
+            return None
+        return self._knowledge.basis_for(project)
 
     def _profile(self, recipe: RecipeSpec, profile_id: str | None) -> ExecutionProfile:
         # 설계서 §6: 프로그램 기본(build_app profile) → 프로젝트 기본 → 레시피 → 실행 요청의 명시적 오버라이드.
@@ -142,7 +161,8 @@ class RunService:
         profile = self._profile(recipe, request.profile_id)
         project = self._projects.load()
         services = getattr(self._links, "services", None) or {}
-        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services)
+        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services,
+                                  knowledge=self._basis(project))
         plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode=request.mode, case_ids=request.case_ids)
         self._last_warnings = compiler.warnings
         verify = self._verify_profile(profile, request)
@@ -218,8 +238,22 @@ class RunService:
             self._store.load(str(run_id))       # 없으면 NOT_FOUND
             return ()
         plan = self._frozen_plan(str(run_id))
+        guard = {s.stage_id for w in {s.wave for s in plan.stages}
+                 for s in guard_lock_stages(self._files, str(run_id), plan, w)}
         return tuple(StageRow(s.stage_id, s.index, s.wave, s.kind, s.test_id, s.lock_confirmation,
-                              s.max_evaluations) for s in plan.stages)
+                              s.max_evaluations, s.stage_id in guard) for s in plan.stages)
+
+    def lock_verdict(self, run_id: RunId, stage_id: str) -> "Verdict | None":
+        """Lock 확정 창의 판정(지금 근거 + 원인). 분류·카탈로그가 없으면 None."""
+        if self._knowledge is None:
+            return None
+        return self._knowledge.check_stage(str(run_id), stage_id)
+
+    def value_verdict(self, run_id: RunId, stage_id: str, values: dict[str, float]) -> "Verdict | None":
+        """모니터 파라미터 카드의 등급 판정(계획 근거, 원인 없음). 계획 근거가 없으면 None."""
+        if self._knowledge is None:
+            return None
+        return self._knowledge.grade_details(str(run_id), stage_id, values)
 
     def confirm_lock(self, run_id: RunId, stage_id: str, reviewer: str, note: str = "") -> RunSummary:
         """`awaiting_lock` 실행의 manual Stage Lock을 확인한다. 대기 Wave의 manual Stage가 모두 확인되면
@@ -237,21 +271,34 @@ class RunService:
         plan = self._frozen_plan(rid)
         wave = wave_of_checkpoint(plan, cp)
         manual = manual_lock_stages(plan, wave)
+        manual = manual + tuple(s for s in guard_lock_stages(self._files, rid, plan, wave) if s not in manual)
         locks = {o: (lid, sha) for o, lid, sha in cp.locks}
-        target = next((s for s in manual if s.stage_id == stage_id), None)
+        # 판정 파일과 무관하게 그 Wave의 Lock Stage는 확정 대상이 될 수 있다(판정은 아래에서 지금 근거로 다시 한다)
+        lockable = manual + tuple(s for s in plan.stages if s.wave == wave and s.kind == "fit"
+                                  and s.lock_output is not None and s not in manual)
+        target = next((s for s in lockable if s.stage_id == stage_id), None)
         if target is None or f"{target.stage_id}.{target.lock_output}" not in locks:
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"대기 Wave의 manual Stage가 아니다: {stage_id} "
                               f"(대상: {', '.join(s.stage_id for s in manual) or '-'})")
+        # 물리 타당성(단계 22 K1 §5.6): 지금 근거로 다시 판정한다(판정 파일을 고쳐도 우회되지 않음)
+        verdict = self._knowledge.check_stage(rid, stage_id) if self._knowledge is not None else None
+        denial = guard_denial(verdict, reviewer, note)
+        if denial is not None:
+            raise denial
         lock_id, sha = locks[f"{target.stage_id}.{target.lock_output}"]
         now = self._clock.now_utc()
-        self._files.write_json_atomic(lock_confirmation_path(rid, stage_id), {
-            "stage_id": stage_id, "lock_id": lock_id, "sha256": sha, "reviewer": reviewer, "note": note,
-            "time_utc": now}, kind="lock_confirmation")
+        body: dict[str, object] = {"stage_id": stage_id, "lock_id": lock_id, "sha256": sha, "reviewer": reviewer,
+                                   "note": note, "time_utc": now}
+        if verdict is not None:
+            body["plausibility"] = confirmation_block(verdict)
+        self._files.write_json_atomic(lock_confirmation_path(rid, stage_id), body, kind="lock_confirmation")
         summ = self._store.summary(rid)
         self._store.commit(rid, RunUpdate(st.generation, events=(NewEvent(
             stage_id, None, st.status.value, summ.done_count, summ.planned_count, MessageCode.LOCK_CONFIRMED,
             f"{lock_id} reviewer={reviewer}"),)))
+        if self._knowledge is not None:
+            self._knowledge.record_decision("lock", rid, stage_id, reviewer)
 
         def confirmed(s) -> bool:  # noqa: ANN001
             entry = locks.get(f"{s.stage_id}.{s.lock_output}")
@@ -322,7 +369,9 @@ class RunService:
         profile = self._catalog.execution(str(prof["profile_id"]))  # type: ignore[index]
         # 이전 실행의 레시피(동결본)를 지금 프로젝트(기준값·절대 한계·데이터)로 다시 컴파일한다
         services = getattr(self._links, "services", None) or {}
-        compiler = RecipeCompiler(self._registry, self._projects.load(), self._catalog, self._files, services)
+        project = self._projects.load()
+        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services,
+                                  knowledge=self._basis(project))
         plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode="recipe")
         self._last_warnings = compiler.warnings
         verify = self._verify_profile(profile, RunRequest("recipe", recipe_path))

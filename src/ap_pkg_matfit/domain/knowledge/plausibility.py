@@ -239,10 +239,11 @@ def check(basis: KnowledgeBasis | None, values: Mapping[str, float], *, scope_ma
 
 
 def lock_mode(verdict: Verdict | None, plan_lock: str) -> LockMode:
-    """plan `manual` → manual, plan `auto` + worst ∈ {주의, 한계에 붙음, 비물리} → manual_by_guard, 그 밖 auto."""
+    """plan `manual` → manual, plan `auto` + worst ∈ {주의, 한계에 붙음, 비물리} → manual_by_guard, 그 밖 auto
+    (Lock을 내지 않는 Stage = plan_lock `"none"` → 늘 auto)."""
     if plan_lock == "manual":
         return "manual"
-    if verdict is not None and verdict.worst in GUARD_GRADES:
+    if plan_lock == "auto" and verdict is not None and verdict.worst in GUARD_GRADES:
         return "manual_by_guard"
     return "auto"
 

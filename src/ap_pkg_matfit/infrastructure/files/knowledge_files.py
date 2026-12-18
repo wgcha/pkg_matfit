@@ -1,0 +1,137 @@
+"""재료 지식 카탈로그 층 파일(단계 22 K1 §3.1): `KnowledgeSource` 구현.
+
+- builtin: 저장소 `resources/knowledge/catalog.yaml` + `sources.yaml`(읽기만).
+- team: 설정 `knowledge_dirs`(절대 경로, 최대 10개, 나열 순서)의 `catalog.local.yaml`·`aliases.local.yaml`(읽기만).
+- user: 사용자 설정 폴더 `knowledge/`의 같은 두 파일. 별칭 파일만 프로그램이 쓴다(임시 파일 → 이름 바꾸기).
+yaml은 `yaml.safe_load`만, 파일당 2 MiB를 넘으면 그 층을 거부한다. 없는 파일 = 빈 층."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Sequence
+
+import yaml
+
+from ap_pkg_matfit.application.ports import KnowledgeLayer
+from ap_pkg_matfit.domain.knowledge.catalog import AliasEntry
+
+CATALOG_FILE = "catalog.local.yaml"
+ALIASES_FILE = "aliases.local.yaml"
+BUILTIN_CATALOG = "catalog.yaml"
+BUILTIN_SOURCES = "sources.yaml"
+MAX_BYTES = 2 * 1024 * 1024
+MAX_TEAM_DIRS = 10
+
+
+def builtin_knowledge_dir() -> Path:
+    return Path(__file__).resolve().parents[2] / "resources" / "knowledge"
+
+
+def _stat(p: Path) -> str:
+    try:
+        st = p.stat()
+        return f"{p.name}:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return f"{p.name}:-"
+
+
+def _read_yaml(p: Path) -> tuple[Any, str]:
+    """(내용 | None, 오류). 없는 파일 → (None, "")."""
+    try:
+        if not p.is_file():
+            return None, ""
+        size = p.stat().st_size
+        if size > MAX_BYTES:
+            return None, f"{p.name}: 파일이 {MAX_BYTES // (1024 * 1024)} MiB를 넘는다({size} B) — 층 거부"
+        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
+        return None, f"{p.name}: 읽기 오류 {type(e).__name__}"
+    except yaml.YAMLError as e:
+        return None, f"{p.name}: yaml 오류 {str(e).splitlines()[0] if str(e) else type(e).__name__}"
+    if data is None:
+        return {}, ""
+    if not isinstance(data, dict):
+        return None, f"{p.name}: 최상위가 객체가 아니다"
+    return data, ""
+
+
+class FileKnowledgeSource:  # KnowledgeSource
+    def __init__(self, builtin_dir: Path, user_dir: Path, team_dirs: Sequence[str] = ()) -> None:
+        self._builtin = Path(builtin_dir)
+        self._user = Path(user_dir)
+        self._teams = [str(t) for t in team_dirs] if isinstance(team_dirs, (list, tuple)) else []
+
+    # ---- 층
+
+    def _builtin_layer(self) -> KnowledgeLayer:
+        cat, e1 = _read_yaml(self._builtin / BUILTIN_CATALOG)
+        src, e2 = _read_yaml(self._builtin / BUILTIN_SOURCES)
+        issues = tuple(e for e in (e1, e2) if e)
+        if cat is None and not issues:
+            issues = (f"{BUILTIN_CATALOG}: 파일이 없다",)
+        data = None
+        if cat is not None:
+            data = dict(cat)
+            data["sources"] = dict((src or {}).get("sources") or {}) if isinstance(src, dict) else {}
+        return KnowledgeLayer("builtin", "기본", data, None, issues, self._stamp_dir(self._builtin, True))
+
+    @staticmethod
+    def _stamp_dir(d: Path, builtin: bool = False) -> str:
+        names = (BUILTIN_CATALOG, BUILTIN_SOURCES) if builtin else (CATALOG_FILE, ALIASES_FILE)
+        return ";".join(_stat(d / n) for n in names)
+
+    def _local(self, layer: str, label: str, d: Path) -> KnowledgeLayer:
+        cat, e1 = _read_yaml(d / CATALOG_FILE)
+        ali, e2 = _read_yaml(d / ALIASES_FILE)
+        issues = tuple(e for e in (e1,) if e)
+        if e2:            # 별칭 파일 오류는 별칭만 버린다(카탈로그 층은 그대로)
+            ali = {"schema": 0, "aliases": [], "_error": e2}
+        return KnowledgeLayer(layer, label, cat, ali, issues, self._stamp_dir(d))
+
+    def _team_layers(self) -> list[KnowledgeLayer]:
+        out: list[KnowledgeLayer] = []
+        for i, raw in enumerate(self._teams):
+            label = f"팀 {i + 1}"
+            if i >= MAX_TEAM_DIRS:
+                out.append(KnowledgeLayer("team", label, None, None,
+                                          (f"팀 폴더는 {MAX_TEAM_DIRS}개까지 — 무시: {raw}",), "skip"))
+                continue
+            p = Path(raw)
+            if not p.is_absolute():
+                out.append(KnowledgeLayer("team", label, None, None, (f"절대 경로가 아니다 — 무시: {raw}",), "rel"))
+                continue
+            if not p.is_dir():
+                out.append(KnowledgeLayer("team", label, None, None, (f"폴더가 없다 — 무시: {raw}",), "missing"))
+                continue
+            out.append(self._local("team", label, p))
+        return out
+
+    def layers(self) -> tuple[KnowledgeLayer, ...]:
+        return (self._builtin_layer(), *self._team_layers(), self._local("user", "사용자", self._user))
+
+    def stamp(self) -> str:
+        parts = [self._stamp_dir(self._builtin, True)]
+        parts += [f"{t}|{self._stamp_dir(Path(t))}" if Path(t).is_absolute() else t for t in self._teams]
+        parts.append(self._stamp_dir(self._user))
+        return "\n".join(parts)
+
+    def user_catalog_path(self) -> str:
+        return str(self._user / CATALOG_FILE)
+
+    def read_file(self, path: str, layer: str = "user") -> KnowledgeLayer:
+        p = Path(path)
+        if not p.is_file():
+            return KnowledgeLayer(layer, str(p.name), None, None, (f"파일이 없다: {path}",), "")
+        data, err = _read_yaml(p)
+        return KnowledgeLayer(layer, p.name, data, None, (err,) if err else (), _stat(p))
+
+    # ---- 별칭 쓰기(사용자 층만)
+
+    def write_aliases(self, entries: tuple[AliasEntry, ...]) -> None:
+        self._user.mkdir(parents=True, exist_ok=True)
+        data = {"schema": 1, "aliases": [{"name": e.name, "family": e.family, "added_utc": e.added_utc, "by": e.by}
+                                         for e in entries]}
+        target = self._user / ALIASES_FILE
+        tmp = target.with_name(target.name + f".{os.getpid()}.tmp")
+        tmp.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        os.replace(tmp, target)

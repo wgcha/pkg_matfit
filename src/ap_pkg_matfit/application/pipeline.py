@@ -27,6 +27,7 @@ from ap_pkg_matfit.domain.optimization import (
 )
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult, StageResult
+from ap_pkg_matfit.domain.run_view import box_of
 from ap_pkg_matfit.domain.specimens import ObservationSet
 
 from ._codec import decode
@@ -35,6 +36,7 @@ from ._snapshot import load_any_plan, run_dir
 from .package_import import package_mesh_loader
 from .evaluations import (BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
                           material_rate)
+from .knowledge_service import PLAUSIBILITY_FILE, param_units, read_record, record_json, stage_verdict
 from .events import MessageCode, NewEvent, RunStatus
 from .ports import (
     CardContext, CheckpointPointer, Claim, Clock, JobHandle, JobRecord, JobState, ProfileCatalog,
@@ -102,6 +104,21 @@ def manual_lock_stages(plan: RunPlan, wave: int) -> tuple[StagePlan, ...]:
     """그 Wave에서 Lock을 쓰는 manual 확정 fit Stage(index 순)."""
     return tuple(s for s in plan.stages if s.wave == wave and s.kind == "fit"
                  and s.lock_confirmation == "manual" and s.lock_output is not None)
+
+
+def guard_lock_stages(files: ProjectFiles, run_id: str, plan: RunPlan, wave: int) -> tuple[StagePlan, ...]:
+    """그 Wave에서 물리 타당성 판정으로 수동 확정이 된 auto Lock fit Stage(단계 22 K1): `plausibility.json`의
+    `lock_mode == "manual_by_guard"`. 계획 근거가 없는 실행(판정 파일 없음)은 빈 튜플."""
+    if plan.knowledge is None:
+        return ()
+    out = []
+    for s in plan.stages:
+        if s.wave != wave or s.kind != "fit" or s.lock_confirmation != "auto" or s.lock_output is None:
+            continue
+        rec = read_record(files, run_id, s.result_dir)
+        if rec is not None and rec.get("lock_mode") == "manual_by_guard":
+            out.append(s)
+    return tuple(out)
 
 
 class _Cancelled(Exception):
@@ -607,7 +624,8 @@ class RunExecutor:
                            state: "_State") -> list[tuple[StagePlan, str, str]]:
         """그 Wave의 manual Stage 중 확인 파일(Lock sha 일치)이 없는 것 (stage, lock_id, sha)."""
         out = []
-        for st in manual_lock_stages(plan, wave):
+        guard = guard_lock_stages(self._files, ctx.run_id, plan, wave)
+        for st in manual_lock_stages(plan, wave) + guard:
             entry = state.locks.get(f"{st.stage_id}.{st.lock_output}")
             if entry is None:
                 continue
@@ -907,11 +925,32 @@ class RunExecutor:
             lref = self._files.write_json_atomic(f"{rd}/locked_material.json", lock, kind="locked_material")
             state.locks[f"{st.stage_id}.{st.lock_output}"] = (lock.lock_id, lref.sha256)
             ctx.commit(events=(ctx.event(MessageCode.LOCK_WRITTEN, detail=lock.lock_id),))
+        if plan.knowledge is not None:
+            self._write_plausibility(ctx, plan, lv, best.parameters if best else None, rd)
         lv.done = True
         self._wave_checkpoint(ctx, state, lives, "stage_done", focus=lv)
         ctx.stage_id = st.stage_id
         ctx.commit(events=(ctx.event(MessageCode.STAGE_FINISHED, detail=f"{result.status} gate={decision.outcome}"),))
         return decision
+
+    def _write_plausibility(self, ctx: _Ctx, plan: RunPlan, lv: "_Live", best: ParameterSet | None,
+                            rd: str) -> None:
+        """Stage 끝 물리 타당성 판정(계획 근거, 단계 22 K1 §5.5): 값 = 기준값 ← 앞 Lock ← 이 Stage 최선.
+        `plausibility.json`을 원자적으로 쓰고 PLAUSIBILITY_CHECKED를 남긴다(결과 해시에는 넣지 않는다)."""
+        st = lv.st
+        values = plan.baseline.merged(lv.lock.values) if lv.lock else plan.baseline
+        if best is not None:
+            values = values.merged(best)
+        try:
+            box = box_of({"payload_json": lv.opt.snapshot().payload_json})
+        except (AttributeError, TypeError, ValueError):
+            box = {}
+        verdict = stage_verdict(plan.knowledge, st.search, values.as_dict(), param_units(plan.units), box=box)
+        rec = record_json(st.stage_id, verdict, st.lock_confirmation if st.lock_output is not None else "none")
+        self._files.write_json_atomic(f"{rd}/{PLAUSIBILITY_FILE}", rec, kind="plausibility")
+        ctx.commit(events=(ctx.event(MessageCode.PLAUSIBILITY_CHECKED,
+                                     detail=f"worst={rec['worst']} findings={len(rec.get('findings', []))} "
+                                            f"lock={rec['lock_mode']}"),))
 
     def _run_validation(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State", model: MaterialModel,
                         builder: ModelBuilder, ledger: _Ledger, runner: EvaluationRunner,

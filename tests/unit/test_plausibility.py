@@ -154,7 +154,7 @@ def test_lock_mode():
     unc = check(basis(), {"die.static_e": 1}, scope_materials=["die"])
     assert lock_mode(ok, "auto") == "auto" and lock_mode(unc, "auto") == "auto"
     assert lock_mode(bad, "auto") == "manual_by_guard" and lock_mode(bad, "manual") == "manual"
-    assert lock_mode(None, "auto") == "auto"
+    assert lock_mode(None, "auto") == "auto" and lock_mode(bad, "none") == "auto"
     rec = record_of("s1", bad, "auto")
     assert rec.lock_mode == "manual_by_guard" and rec.verdict().worst == Grade.CAUTION
 
