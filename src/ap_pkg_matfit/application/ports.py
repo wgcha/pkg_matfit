@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Iterator, Literal, Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Iterator, Literal, Mapping, Protocol, Sequence
 
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.curves import CurveSeries
@@ -888,8 +888,14 @@ class KnowledgeSource(Protocol):
         """모든 층 파일의 mtime·크기를 이은 문자열(바뀌었으면 다시 읽는다)."""
         ...
 
-    def write_aliases(self, entries: tuple["AliasEntry", ...]) -> None:
-        """사용자 층 별칭 파일 전체 교체(원자적)."""
+    def read_aliases(self) -> tuple[Any, str, str]:
+        """사용자 층 별칭 파일을 지금 다시 읽는다(쓰기 직전 합치기): (내용 | None(파일 없음), 오류 문자열, 파일 표시)."""
+        ...
+
+    def write_aliases(self, entries: tuple["AliasEntry", ...], extra: Mapping[str, Any] | None = None,
+                      expect: str | None = None) -> bool:
+        """사용자 층 별칭 파일 전체 교체(원자적, 실패하면 임시 파일을 지우고 예외). `extra` = 보존할 맨 위의 모르는 키,
+        `expect` = 읽은 파일 표시 — 바꾸기 직전 파일이 그와 다르면 쓰지 않고 False(다시 읽어 합친다)."""
         ...
 
     def user_catalog_path(self) -> str:

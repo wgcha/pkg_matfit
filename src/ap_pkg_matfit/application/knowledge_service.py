@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Sequence
@@ -37,6 +38,8 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ._codec import decode
 from ._snapshot import run_dir
 from .ports import KnowledgeSource, ProjectFiles
+
+ALIAS_WRITE_TRIES = 8          # 별칭 파일 다시 읽기·합치기·쓰기 시도(그 사이 다른 쓰기가 있으면 다시)
 from .project_service import ProjectManifest, ProjectService
 from .registry import Registry
 from .run_reader import RunReader, _Checkpoints
@@ -285,6 +288,8 @@ class KnowledgeService:
         self._status: tuple[LayerStatus, ...] = ()
         self._aliases: dict[str, str] = {}
         self._user_aliases: tuple[AliasEntry, ...] = ()
+        self._user_alias_error = ""          # 사용자 별칭 파일을 못 읽음(이유) → 쓰지 않는다(파일을 지킨다)
+        self._alias_write_error = ""         # 마지막 별칭 파일 쓰기 실패(사용자 층 상태 이슈로 보인다, 성공하면 지움)
 
     # -------------------------------------------------------------- 카탈로그
 
@@ -331,7 +336,10 @@ class KnowledgeService:
             out.append(replace(st, loaded=loaded, issues=st.issues + extra, n_families=n))
         aliases: dict[str, str] = {}
         user_entries: list[AliasEntry] = []
+        user_error = ""
         for lay, st_i in zip(layers, range(len(out))):
+            if lay.layer == "user" and lay.aliases is None and lay.stamp == "error":
+                user_error = "; ".join(lay.read_issues) or "사용자 층을 읽지 못함"   # 층 읽기 실패: 별칭 파일 상태 모름
             if lay.aliases is None or lay.layer == "builtin":
                 continue
             try:
@@ -340,6 +348,8 @@ class KnowledgeService:
                 entries, bad = [], f"{type(e).__name__}: {e}"
             if bad:
                 out[st_i] = replace(out[st_i], issues=out[st_i].issues + (f"별칭 파일: {bad}",))
+                if lay.layer == "user":
+                    user_error = bad
                 continue
             for e in entries:
                 aliases[e.name] = e.family
@@ -347,6 +357,7 @@ class KnowledgeService:
                 user_entries = list(entries)
         self._catalog, self._status, self._stamp = cat, tuple(out), stamp
         self._aliases, self._user_aliases = aliases, tuple(user_entries)
+        self._user_alias_error = user_error
 
     def catalog(self) -> Catalog:
         self._load()
@@ -355,7 +366,10 @@ class KnowledgeService:
 
     def layers_status(self) -> tuple[LayerStatus, ...]:
         self._load()
-        return self._status
+        if not self._alias_write_error:
+            return self._status
+        return tuple(replace(s, issues=s.issues + (self._alias_write_error,)) if s.layer == "user" else s
+                     for s in self._status)
 
     def families(self) -> tuple[Family, ...]:
         return self.catalog().families
@@ -435,25 +449,67 @@ class KnowledgeService:
         return exact_alias(self.catalog(), self.aliases(), names)
 
     def remember_aliases(self, pairs: Iterable[tuple[str, str]]) -> None:
-        """사람이 GUI에서 확정한 분류만(재료 키 → family) 사용자 별칭 파일에 기억한다(같은 이름은 마지막이 이긴다)."""
+        """사람이 GUI에서 확정한 분류만(재료 키 → family) 사용자 별칭 파일에 기억한다(같은 이름은 마지막이 이긴다).
+        사용자 별칭 파일을 읽지 못했으면(형식·yaml 오류, 항목 하나라도 틀림, 파일 자리가 폴더 등) 쓰지 않고 INVALID_STATE
+        — 파일 전체를 바꿔 쓰므로 못 읽은 파일을 덮으면 그 안의 맞는 항목까지 잃는다(단계 22 K2 검증 수정).
+        쓰기 직전에 파일을 다시 읽어 합치고, 바꾸기 바로 전에 파일 표시(inode·mtime·크기)가 읽은 때와 다르면 다시 읽어
+        합친다(`ALIAS_WRITE_TRIES`번, 넘으면 CONFLICT) — 그 사이 다른 창·프로세스가 기억한 이름을 잃지 않게. 잠금 파일은
+        없어 표시 확인과 `os.replace` 사이의 아주 짧은 틈에 겹친 쓰기는 여전히 한쪽을 잃을 수 있다. 빈 파일(0바이트·
+        공백·주석만)은 빈 별칭, 맨 위의 모르는 키는 그대로 두고 다시 쓴다(주석·항목 안의 모르는 키는 남지 않는다). 쓰기
+        실패(OS 오류)는 임시 파일을 지우고 사용자 층 상태에 이슈를 남긴 뒤(다음 성공 때 지움) INVALID_STATE."""
         self._load()
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         known = self.family_ids()
-        cur = {e.name: e for e in self._user_aliases}
-        changed = False
-        for name, fid in pairs:
-            key = alias_form(name)
-            if not key or fid not in known:
+        todo = [(alias_form(name), fid) for name, fid in pairs]
+        todo = [(key, fid) for key, fid in todo if key and fid in known]
+        if not todo:
+            return
+        if self._user_alias_error:
+            raise self._alias_refusal(self._user_alias_error)
+        for attempt in range(ALIAS_WRITE_TRIES):
+            if attempt:
+                time.sleep(0.005 * attempt)                    # 동시 쓰기와 엇갈리게
+            data, err, mark = self._source.read_aliases()      # 쓰기 직전 다시 읽기(그 사이 바뀐 파일과 합친다)
+            entries: list[AliasEntry] = []
+            if not err and data is not None:
+                entries, err = _parse_aliases(data)
+            if err:
+                self._stamp = None                             # 다음 읽기에서 층 상태에 오류가 보이게
+                raise self._alias_refusal(err)
+            cur = {e.name: e for e in entries}
+            changed = False
+            for key, fid in todo:
+                if key in cur and cur[key].family == fid:
+                    continue
+                cur.pop(key, None)
+                cur[key] = AliasEntry(key, fid, now, "user")
+                changed = True
+            if not changed:
+                return
+            if not mark:                                       # 읽는 사이 파일이 바뀜: 다시 읽는다
                 continue
-            if key in cur and cur[key].family == fid:
-                continue
-            cur.pop(key, None)
-            cur[key] = AliasEntry(key, fid, now, "user")
-            changed = True
-        if changed:
-            entries = tuple(list(cur.values())[-MAX_ALIASES:])
-            self._source.write_aliases(entries)
-            self._stamp = None
+            extra = ({k: v for k, v in data.items() if k not in ("schema", "aliases")}
+                     if isinstance(data, Mapping) else {})
+            try:
+                done = self._source.write_aliases(tuple(list(cur.values())[-MAX_ALIASES:]), extra, expect=mark)
+            except OSError as e:
+                self._alias_write_error = (f"별칭 파일 쓰기 실패: {type(e).__name__}"
+                                           f"{f' ({e.strerror})' if e.strerror else ''}")
+                raise MatfitError(ErrorCode.INVALID_STATE,
+                                  "사용자 별칭 파일(사용자 설정 폴더 knowledge/aliases.local.yaml)을 쓰지 못해 이름을 "
+                                  f"기억하지 않았습니다 — 파일은 그대로 둡니다: {self._alias_write_error}") from e
+            if done:
+                self._alias_write_error = ""
+                self._stamp = None
+                return
+        raise MatfitError(ErrorCode.CONFLICT, "다른 창·프로세스가 사용자 별칭 파일을 계속 바꾸고 있어 이름을 기억하지 "
+                          "않았습니다 — 잠시 뒤 다시 저장하세요")
+
+    @staticmethod
+    def _alias_refusal(why: str) -> MatfitError:
+        return MatfitError(ErrorCode.INVALID_STATE,
+                           "사용자 별칭 파일(사용자 설정 폴더 knowledge/aliases.local.yaml)을 읽지 못해 이름을 기억하지 "
+                           f"않았습니다 — 파일은 그대로 둡니다. 파일을 고친 뒤 다시 저장하세요: {why}")
 
     def default_limits(self, families: Mapping[str, str]) -> dict[str, CatalogLimit]:
         """재료 → family 지정에서 탐색 절대 한계 기본값(키 → 카탈로그 limit). 비 항목·없는 family는 뺀다."""
@@ -1138,8 +1194,12 @@ def _parse_isolated(data: Any, layer: str, specs: Mapping[str, ParameterSpec], t
 
 
 def _parse_aliases(data: Any) -> tuple[list[AliasEntry], str]:
+    """별칭 파일 내용 → (항목, 오류). 빈 파일(0바이트·공백·주석만 → 빈 객체)은 빈 별칭이다(쓰기 허용). 맨 위의 모르는
+    키는 읽을 때 무시하고 다시 쓸 때 보존한다(`remember_aliases`)."""
     if isinstance(data, Mapping) and data.get("_error"):
         return [], str(data["_error"])
+    if isinstance(data, Mapping) and not data:
+        return [], ""
     if not isinstance(data, Mapping) or data.get("schema") != 1 or not isinstance(data.get("aliases", []), list):
         return [], "형식 오류({schema: 1, aliases: [...]})"
     items = data.get("aliases") or []
