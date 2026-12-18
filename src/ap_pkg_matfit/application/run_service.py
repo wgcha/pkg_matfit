@@ -346,13 +346,14 @@ class RunService:
                    problem: str | None = None) -> tuple[str, bool]:
         """판정 등급(`guard_denial`)과 별도로 확정 이유가 필요한 까닭과 사람만인가(§5.6): 판정할 수 없음(`_judge` — 받은
         Lock·최선을 못 읽음, 판정 오류, 계획 근거 다시 판정 오류; manual Stage도) → 이유 + 사람만, 파이프라인이 물리
-        타당성 때문에 기다리는 auto Lock Stage → 이유. `problem`이 None이면 여기서 판정한다."""
+        타당성 때문에 기다리는 auto Lock Stage → 이유 + 사람만(파이프라인 `confirmation_valid`가 guard Stage에 사람
+        검토자·이유를 요구 — 지금 근거 판정이 정상이어도). `problem`이 None이면 여기서 판정한다."""
         if problem is None:
             problem = self._judge(rid, stage.stage_id)[1]
         if problem:
             return f"{UNJUDGED_NOTE} — {problem}", True
         if stage.stage_id in guard_ids:
-            return GUARD_STAGE_NOTE, False
+            return GUARD_STAGE_NOTE, True
         return "", False
 
     def lock_targets(self, run_id: RunId) -> tuple[str, ...]:
@@ -403,8 +404,11 @@ class RunService:
             raise denial
         why, human_only = self._note_need(rid, target, lw.guard_ids, problem)
         if why and human_only and reviewer.strip().startswith("agent:"):
+            judged = None if problem else verdict
             raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{why}: 사람만 Lock 확정할 수 있습니다",
-                              detail=(("reason", "PLAUSIBILITY_HUMAN_ONLY"), ("worst", "unjudged"), ("keys", "")))
+                              detail=(("reason", "PLAUSIBILITY_HUMAN_ONLY"),
+                                      ("worst", str(judged.worst) if judged is not None else "unjudged"),
+                                      ("keys", ",".join(judged.flagged()) if judged is not None else "")))
         if why and not note.strip():
             raise MatfitError(ErrorCode.INVALID_INPUT, f"{why}: 확정 이유를 적어 주세요",
                               issues=(Issue(ErrorCode.INVALID_INPUT, "note", GUARD_NOTE_REQUIRED),),
@@ -436,9 +440,12 @@ class RunService:
                 data = self._files.read_json(rel) if self._files.exists(rel) else None
             except (MatfitError, ValueError):
                 return False
+            grade = None              # 조상 기록은 기록 당시 등급 ≥ 지금 요구 등급(파이프라인 Wave 경계와 같은 검사)
+            if s.stage_id in carried and s.stage_id in lw.guard_ids and self._knowledge is not None:
+                grade = self._knowledge.plan_guard_grade(rid, s.stage_id)
             return confirmation_valid(data, run_id=rid, stage_id=s.stage_id, lock_id=entry[0], sha256=entry[1],
                                       need_reason=s.stage_id in lw.guard_ids,
-                                      ancestors=ancestors if s.stage_id in carried else ())
+                                      ancestors=ancestors if s.stage_id in carried else (), need_grade=grade)
 
         if all(confirmed(s) for s in need):
             self._store.requeue(rid)

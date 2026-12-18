@@ -18,7 +18,8 @@ from ap_pkg_matfit.domain.knowledge.catalog import (
     alias_form, basis_from, exact_alias, merge, parse_layer,
 )
 from ap_pkg_matfit.domain.knowledge.plausibility import (
-    GRADE_KO, CauseFacts, Grade, SearchedKey, Verdict, check, explain, record_of, summary_text,
+    GRADE_KO, GUARD_GRADES, CauseFacts, Grade, SearchedKey, Verdict, check, explain, grade_rank, record_of,
+    summary_text,
 )
 from ap_pkg_matfit.domain.materials import LockedMaterialSet, ParameterSet, ParameterSpec
 from ap_pkg_matfit.domain.optimization import SearchSpace
@@ -125,14 +126,54 @@ def stage_values(baseline: ParameterSet, lock: ParameterSet | None, best: Parame
     return values.merged(best) if best is not None else values
 
 
+def plan_guard_verdict(basis: KnowledgeBasis, search: SearchSpace, baseline: ParameterSet, lock: ParameterSet | None,
+                       best: ParameterSet | None, units: Mapping[str, str],
+                       box: Mapping[str, tuple[float, float]] | None) -> Verdict:
+    """auto Lock Stage를 실행 자료(계획 근거·기준값·앞 Lock·이 Stage 최선·탐색 상자)로 다시 낸 판정. 판정 파일
+    (`plausibility.json`)은 보지 않는다 — worker의 Stage 끝 판정과 같은 계산."""
+    return stage_verdict(basis, search, stage_values(baseline, lock, best).as_dict(), units, box=box)
+
+
 def plan_guard_mode(basis: KnowledgeBasis, search: SearchSpace, baseline: ParameterSet, lock: ParameterSet | None,
                     best: ParameterSet | None, units: Mapping[str, str],
                     box: Mapping[str, tuple[float, float]] | None) -> str:
-    """auto Lock Stage를 실행 자료(계획 근거·기준값·앞 Lock·이 Stage 최선·탐색 상자)로 다시 판정한 `lock_mode`
-    (`"auto"` | `"manual_by_guard"`). 판정 파일(`plausibility.json`)은 보지 않는다 — worker의 Stage 끝 판정과 같은 계산."""
+    """`plan_guard_verdict`의 `lock_mode`(`"auto"` | `"manual_by_guard"`)."""
     from ap_pkg_matfit.domain.knowledge.plausibility import lock_mode
-    v = stage_verdict(basis, search, stage_values(baseline, lock, best).as_dict(), units, box=box)
-    return lock_mode(v, "auto")
+    return lock_mode(plan_guard_verdict(basis, search, baseline, lock, best, units, box), "auto")
+
+
+def join_needs(*needs: str | None) -> str | None:
+    """확정 요구 합치기(§5.6): None = 요구 없음. 남은 요구 중 가장 나쁜 등급 — 요구하지만 등급을 모르면(판정할 수
+    없음·판정 파일 못 읽음) 주의로 본다."""
+    out: str | None = None
+    for g in needs:
+        if g is None:
+            continue
+        g = str(g) if g in GUARD_GRADES else str(Grade.CAUTION)
+        if out is None or grade_rank(g) > grade_rank(out):
+            out = g
+    return out
+
+
+def carried_record_need(files: ProjectFiles | None, run_id: str, result_dir: str, stage_id: str) -> str | None:
+    """추가 탐색에서 가져온 Stage의 판정 파일(조상 실행이 그 Stage 끝에 쓴 것의 사본, `_carry_in`)이 더하는 확정 요구
+    (§5.6 — 더하기만 하는 신호: 고치거나 지워도 요구가 줄지 않고, 실행 자료 다시 판정이 따로 정한다). 파일 없음(판정
+    없이 만든 조상) → None. `worst`가 주의 이상이면 그 등급, `lock_mode`가 `manual_by_guard`면 적어도 주의. 못 읽음·
+    객체 아님·다른 Stage·모르는 `lock_mode` → 주의(fail closed). 그 밖 None."""
+    if files is None:
+        return str(Grade.CAUTION)
+    try:
+        rec = read_record(files, run_id, result_dir)
+    except MatfitError:
+        return str(Grade.CAUTION)
+    if rec is None:
+        return None
+    mode = rec.get("lock_mode")
+    if rec.get("stage_id") != stage_id or mode not in ("auto", "manual_by_guard"):
+        return str(Grade.CAUTION)
+    worst = rec.get("worst")
+    return join_needs(str(worst) if isinstance(worst, str) and worst in GUARD_GRADES else None,
+                      str(Grade.CAUTION) if mode == "manual_by_guard" else None)
 
 
 LOCKED_MATERIAL_FILE = "locked_material.json"
@@ -542,11 +583,33 @@ class KnowledgeService:
             return ParameterSet(())
 
     def _box(self, run_id: str, stage_id: str) -> dict[str, tuple[float, float]]:
+        """판정 상자: 그 Stage의 마지막 탐색 상자. 추가 탐색에서 가져온 Stage는 그 결과를 만든 조상 실행의 마지막
+        체크포인트 상자(`_origin_box` — 파이프라인 Wave 경계 다시 판정과 같음, §5.6). 못 읽으면 빈 dict(계획 상자)."""
+        if self._is_carried(self._plan(run_id), stage_id):
+            box = self._origin_box(run_id, stage_id)
+            return {} if box is None else box
         try:
             _, last = self._reader._jobs(str(run_id))      # run_reader는 K3 소유 — 내부 판독기를 그대로 쓴다
             return last_box(stage_id, _Checkpoints(self._reader, str(run_id), last))
         except (MatfitError, AttributeError, TypeError, ValueError, KeyError):
             return {}
+
+    @staticmethod
+    def _is_carried(plan: Mapping[str, Any], stage_id: str) -> bool:
+        cont = plan.get("continuation")
+        return isinstance(cont, dict) and any(
+            isinstance(c, (list, tuple)) and c and c[0] == stage_id for c in cont.get("carried") or [])
+
+    def _origin_box(self, run_id: str, stage_id: str) -> dict[str, tuple[float, float]] | None:
+        """가져온 Stage의 판정 상자(`pipeline.carried_box`): 결과를 만든 조상 실행의 마지막 체크포인트 상자. 못 찾으면 None."""
+        from .pipeline import carried_box          # pipeline이 이 모듈을 가져온다(순환 import 피함)
+        store = getattr(self._reader, "_store", None)      # run_reader는 K3 소유 — 내부 저장소를 그대로 쓴다
+        if self._files is None or store is None:
+            return None
+        try:
+            return carried_box(self._files, store, str(run_id), stage_id)
+        except Exception:  # noqa: BLE001 - 못 읽으면 판정할 수 없음
+            return None
 
     def _current_basis(self, plan_basis: KnowledgeBasis | None, materials: Iterable[str]) -> KnowledgeBasis | None:
         """지금 근거: 재료마다 지금 manifest 분류, 없으면 계획 분류. 지금 카탈로그에 그 family가 없으면 계획 항목."""
@@ -743,8 +806,9 @@ class KnowledgeService:
         """사람 확정 지점의 판정 하나(§5.6 "판정 불가" 단일 상태 — `RunService.confirm_lock`·`lock_note_reason` 공용):
         (지금 근거 판정 `check_stage`, 판정할 수 없는 이유). 판정 계산이 실패한 모든 경로 — 받은 Lock·이 Stage 최선을
         못 읽음(`judge_problem`), 지금 근거 판정 오류(`check_stage` 예외), auto Lock Stage의 계획 근거 다시 판정 오류
-        (`plan_guard_mode` 예외) — 는 이유가 비지 않는다(이유 필수 + 사람만, manual Stage도 같음). 계산된 판정은 같이
-        돌려준다(비물리 거부는 그대로). 판정 대상이 아니면(분류 없는 실행·fit 아닌 Stage) (None, "")."""
+        (`plan_guard_mode` 예외·가져온 Stage의 조상 상자 못 읽음) — 는 이유가 비지 않는다(이유 필수 + 사람만, manual
+        Stage도 같음). 계산된 판정은 같이 돌려준다(비물리 거부는 그대로). 판정 대상이 아니면(분류 없는 실행·fit 아닌
+        Stage) (None, "")."""
         problems: list[str] = []
         try:
             problems.append(self.judge_problem(run_id, stage_id))
@@ -767,27 +831,43 @@ class KnowledgeService:
         않게 한다(§5.6, fail closed). 계획 근거가 없거나 auto Lock fit Stage가 아니면 False, 다시 내다 오류면 True."""
         return self._plan_guard(run_id, stage_id)[0]
 
+    def plan_guard_grade(self, run_id: str, stage_id: str) -> str | None:
+        """`plan_guard_required`의 요구 등급(주의 이상, 판정할 수 없으면 주의). 요구가 없으면 None. 조상 실행 확정 기록이
+        이 등급 이상의 판정으로 한 것인지 볼 때 쓴다(`pipeline.confirmation_valid(…, need_grade=)`)."""
+        return self._plan_guard_need(run_id, stage_id)[0]
+
     def _plan_guard(self, run_id: str, stage_id: str) -> tuple[bool, str]:
-        """(`plan_guard_required`, 다시 판정 계산 오류의 이유 — 못 읽은 자료는 `judge_problem`이 말함). 추가 탐색에서
-        가져온 Stage는 이 실행에 탐색 커서가 없으므로 계획 탐색 상자로 판정한다(파이프라인 `_guard_recheck`와 같음)."""
+        """(`plan_guard_required`, 다시 판정 계산 오류의 이유 — 못 읽은 자료는 `judge_problem`이 말함)."""
+        need, why = self._plan_guard_need(run_id, stage_id)
+        return need is not None, why
+
+    def _plan_guard_need(self, run_id: str, stage_id: str) -> tuple[str | None, str]:
+        """(요구 등급 또는 None, 판정할 수 없는 이유). 파이프라인 `_guard_recheck`와 같은 계산: 계획 근거 다시 판정. 추가
+        탐색에서 가져온 Stage는 결과를 만든 조상 실행의 마지막 체크포인트 상자로 판정하고(`_origin_box`, 못 찾으면
+        판정할 수 없음), 가져온 판정 파일이 주의 이상·`manual_by_guard`면 요구를 더한다(`carried_record_need`)."""
         plan = self._plan(run_id)
         pb = self._plan_basis(plan)
         st = next((s for s in self._stages(plan) if s.get("stage_id") == stage_id), None)
         if (pb is None or st is None or st.get("kind") != "fit" or not st.get("lock_output")
                 or st.get("lock_confirmation", "auto") != "auto"):
-            return False, ""
+            return None, ""
+        carried = self._is_carried(plan, stage_id)
+        rec = carried_record_need(self._files, str(run_id), str(st.get("result_dir")), stage_id) if carried else None
         try:
             lock, best = self._lock_values(run_id, plan, st), self._stage_best(run_id, st)
             if best is None or (isinstance(st.get("lock_source"), dict) and lock is None):
-                return True, ""                 # 판정할 자료(이 Stage 최선·앞 Lock)를 못 읽음 → 확정 필요
-            cont = plan.get("continuation")
-            carried = isinstance(cont, dict) and any(
-                isinstance(c, (list, tuple)) and c and c[0] == stage_id for c in cont.get("carried") or [])
-            mode = plan_guard_mode(pb, SearchSpace.from_jsonable(st["search"]), self._baseline(plan), lock, best,
-                                   param_units(plan.get("units") or []), {} if carried else self._box(run_id, stage_id))
+                return join_needs(rec, ""), ""      # 판정할 자료(이 Stage 최선·앞 Lock)를 못 읽음 → 확정 필요
+            box = self._origin_box(run_id, stage_id) if carried else self._box(run_id, stage_id)
+            if box is None:
+                return join_needs(rec, ""), "가져온 Stage의 결과를 만든 실행에서 탐색 상자를 읽지 못함"
+            args = (pb, SearchSpace.from_jsonable(st["search"]), self._baseline(plan), lock, best,
+                    param_units(plan.get("units") or []), box)
+            need = None
+            if plan_guard_mode(*args) == "manual_by_guard":
+                need = str(plan_guard_verdict(*args).worst)      # 요구 등급(주의 미만이면 join_needs가 주의로)
         except Exception as e:  # noqa: BLE001 - 다시 낼 수 없으면 확정 필요
-            return True, f"계획 근거 다시 판정 중 오류({type(e).__name__})"
-        return mode == "manual_by_guard", ""
+            return join_needs(rec, ""), f"계획 근거 다시 판정 중 오류({type(e).__name__})"
+        return join_needs(rec, need), ""
 
     def judge_problem(self, run_id: str, stage_id: str) -> str:
         """사람 확정 지점에서 이 Stage 값을 판정할 수 없는 이유(§5.6: 이유 필수·사람만). 받은 Lock을 sha 검사로 못

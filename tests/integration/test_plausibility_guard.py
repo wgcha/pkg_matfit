@@ -861,22 +861,30 @@ def test_run_ancestors_stops_at_cycle_depth_and_tampered_plan():
     assert run_ancestors(_Files(chain), _Store(chain), "g") == ("c", "p")
 
 
-def _die_gate_blocked_parent(fx, app) -> str:
-    """static_die 게이트를 통과할 수 없게(합성) 해 P를 gate_blocked로 끝낸다 — 같은 Wave의 static_emc(주의 auto Lock)는
+def _gate_blocked_parent(fx, app, recipe: str = TWO_LOCK_RECIPE) -> str:
+    """static_die 게이트를 통과할 수 없게(합성) 해 P를 gate_blocked로 끝낸다 — 같은 Wave의 static_emc(auto Lock)는
     Wave 경계까지 가지 않아 확정 기록이 없다. 그 뒤 게이트를 되돌린다."""
     from tests.fixtures.make_project import write_config_profile
     good = json.loads((Path(__file__).resolve().parents[2] / "src/ap_pkg_matfit/resources/profiles/gates"
                        / "bending_qualification_v1.json").read_text(encoding="utf-8"))
-    (fx.root / fx.recipe_path).write_text(TWO_LOCK_RECIPE.replace(
+    blocked = recipe.replace(
         "    gate: {policy: stop, profile: bending_qualification_v1}\n    outputs: {lock: die_props}",
-        "    gate: {policy: stop, profile: die_gate_v1}\n    outputs: {lock: die_props}"), encoding="utf-8")
+        "    gate: {policy: stop, profile: die_gate_v1}\n    outputs: {lock: die_props}")
+    assert blocked != recipe
+    (fx.root / fx.recipe_path).write_text(blocked, encoding="utf-8")
     write_config_profile(fx.root, "gates", "die_gate_v1", {"required_metrics": ["stiffness"], "max_rel_error_pct": -1.0})
     p = _await(fx, app)
     assert app.run_service.status(p).status == RunStatus.GATE_BLOCKED and not _awaited(app, p)
-    rec = _record(fx, p, "static_emc")
-    assert rec["worst"] == "caution" and rec["lock_mode"] == "manual_by_guard"
     assert not (_run_dir(fx, p) / "locks/static_emc.confirmed.json").exists()
     write_config_profile(fx.root, "gates", "die_gate_v1", good)
+    return p
+
+
+def _die_gate_blocked_parent(fx, app) -> str:
+    """`_gate_blocked_parent` + 부모의 static_emc는 주의 auto Lock(`manual_by_guard`)."""
+    p = _gate_blocked_parent(fx, app)
+    rec = _record(fx, p, "static_emc")
+    assert rec["worst"] == "caution" and rec["lock_mode"] == "manual_by_guard"
     return p
 
 
@@ -938,3 +946,161 @@ def test_continuation_rejudges_carried_earlier_wave_guard_stage_with_its_plan_ba
     assert rs.confirm_lock(c, "static_emc", "kim", "합성 확인").status == RunStatus.QUEUED
     assert app.worker.run_once() == c
     assert rs.status(c).status == RunStatus.SUCCEEDED and _awaited(app, c) == ["static_emc"]
+
+
+# ---------------------------------------------------------------- 최종 검증 잔여: 가져온 Stage 상자·조상 확정 기록의 사람·등급
+
+# emc.static_e 범위가 넓은 family(값 자체는 정상) — 판정을 가르는 것은 탐색 상자(한계에 붙음)뿐
+SYN_WIDE = {"polymer.local_syn_wide": {
+    "label_ko": "합성 몰드(넓음)", "aliases": ["syn_wide"],
+    "params": {"static_e": {"typical": 2.0e4, "range": [1.0e4, 3.0e4], "limit": [1.0e3, 1.0e6],
+                            "limit_basis": "source", "src": ["syn_src"]}}}}
+ADAPTIVE_EMC = ("    material_keys: [emc.static_e]\n    optimizer: {id: lhs_search@1, max_evaluations: 4}",
+                "    material_keys: [emc.static_e]\n    optimizer: {id: adaptive_lhs@3, max_evaluations: 8}")
+
+
+def _zoom_box(v: float) -> dict[str, tuple[float, float]]:
+    """적응형 zoom 결과 모사: 최선값이 상자 상한에 붙은 마지막 상자(계획 상자 [1.5e4, 2.5e4] 안)."""
+    return {"emc.static_e": (v - 0.3 * (v - 15000.0), v)}
+
+
+def _emc_best(fx, rid: str) -> float:
+    d = json.loads((_run_dir(fx, rid) / "results/stage2/stage_result.json").read_bytes())
+    return float(dict((k, v) for k, v in d["best_parameters"]["values"])["emc.static_e"])
+
+
+@pytest.mark.parametrize("where", ["record", "box"])
+def test_continuation_carried_adaptive_stage_judged_with_origin_box(tmp_path, monkeypatch, where):
+    """가져온 auto Lock Stage(적응형 탐색)를 계획 상자로 판정해, 부모의 줄어든 마지막 상자 상한에 붙은(한계에 붙음)
+    Stage가 사람 확정 없이 다음 Wave로 넘어가던 것. 가져온 Stage는 그 결과를 만든 조상 실행의 마지막 체크포인트 상자로
+    판정하고(`box`: 부모 판정 파일은 정상, 체크포인트 상자만 붙음 — 확정 창·승인도 같은 상자), 가져온 판정 파일의 주의
+    이상·`manual_by_guard`는 확정 요구를 더한다(`record`: 부모 Stage 끝 판정만 붙음)."""
+    from ap_pkg_matfit.application import pipeline as pl
+    from ap_pkg_matfit.domain.run_view import box_of
+    fx = make_project(tmp_path / where, n_cases=1, budgets=BUDGETS)
+    _user_catalog(SYN_WIDE)
+    app = fx.app()
+    rs = app.run_service
+    app.project_service.set_material_families({"emc": "polymer.local_syn_wide"})
+    recipe = TWO_LOCK_RECIPE.replace(*ADAPTIVE_EMC)
+    assert recipe != TWO_LOCK_RECIPE
+    if where == "record":
+        orig = pl.RunExecutor._write_plausibility
+
+        def zoomed(self, ctx, plan, lv, best, rd):
+            if lv.st.stage_id != "static_emc" or best is None:
+                return orig(self, ctx, plan, lv, best, rd)
+            with monkeypatch.context() as m:
+                m.setattr(pl, "box_of", lambda _s: _zoom_box(dict(best.values)["emc.static_e"]))
+                return orig(self, ctx, plan, lv, best, rd)
+
+        monkeypatch.setattr(pl.RunExecutor, "_write_plausibility", zoomed)
+    p = _gate_blocked_parent(fx, app, recipe)
+    monkeypatch.undo()
+    rec = _record(fx, p, "static_emc")
+    v = _emc_best(fx, p)
+    origin = None
+    for cp in sorted((_run_dir(fx, p) / "checkpoints").glob("*.json")):
+        d = json.loads(cp.read_bytes())
+        for cur in d.get("cursors") or []:
+            if cur.get("stage_id") == "static_emc" and cur.get("optimizer_state"):
+                if where == "box":           # 부모 체크포인트의 적응형 상자 = 상한에 붙은 zoom 상자
+                    pay = json.loads(cur["optimizer_state"]["payload_json"])
+                    (lo, hi), = _zoom_box(v).values()
+                    pay.update(box_lower=[lo], box_upper=[hi])
+                    cur["optimizer_state"]["payload_json"] = json.dumps(pay, sort_keys=True, separators=(",", ":"))
+                origin = box_of(cur["optimizer_state"])
+        cp.write_text(json.dumps(d), encoding="utf-8")
+    assert origin and origin != {"emc.static_e": (1.5e4, 2.5e4)}            # 적응형 마지막 상자(계획 상자 아님)
+    if where == "record":
+        assert (rec["worst"], rec["lock_mode"]) == ("at_limit", "manual_by_guard")
+    else:
+        assert (rec["worst"], rec["lock_mode"]) == ("ok", "auto")           # 부모 판정 파일은 정상
+    c = rs.continue_run(p, "static_die")
+    assert app.worker.run_once() == c
+    assert rs.status(c).status == RunStatus.AWAITING_LOCK
+    assert _awaited(app, c) == ["static_die", "static_emc"]
+    assert rs.lock_targets(c) == ("static_die", "static_emc")
+    assert pl.stage_origin_run(rs._files, rs._store, c, "static_emc") == p
+    assert pl.carried_box(rs._files, rs._store, c, "static_emc") == origin
+    if where == "box":                   # 확정 창(지금 근거)도 조상 상자로 판정
+        assert rs.lock_verdict(c, "static_emc").worst == Grade.AT_LIMIT
+    assert rs.confirm_lock(c, "static_die", "kim", "").status == RunStatus.AWAITING_LOCK
+    assert app.worker.run_once() is None
+    e = _err(lambda: rs.confirm_lock(c, "static_emc", "agent:bot", "에이전트 이유"))
+    assert e.code == ErrorCode.APPROVAL_DENIED and _deny_reason(e) == "PLAUSIBILITY_HUMAN_ONLY"
+    e = _err(lambda: rs.confirm_lock(c, "static_emc", "kim", " "))
+    assert e.code == ErrorCode.INVALID_INPUT and [i.path for i in e.issues] == ["note"]
+    assert rs.confirm_lock(c, "static_emc", "kim", "합성: 상자 끝 확인").status == RunStatus.QUEUED
+    assert app.worker.run_once() == c
+    assert rs.status(c).status == RunStatus.SUCCEEDED
+    assert (_run_dir(fx, c) / "results/stage3/stage_result.json").exists()
+    assert json.loads((_run_dir(fx, c) / "locks/static_emc.confirmed.json").read_bytes())["run_id"] == c
+    if where == "box":                   # 승인 판정(check_run)도 같은 상자
+        assert app.knowledge.check_run(c).worst == Grade.AT_LIMIT
+
+
+@pytest.mark.parametrize("who,note,parent_family", [
+    ("agent:bot", "에이전트 미리 확인", "ok"),       # 에이전트 기록(당시 정상)
+    ("kim", "미리 확인", "ok"),                     # 사람·이유는 있지만 당시 정상(지금 요구 등급보다 낮음)
+    ("kim", "주의 확인", "caution"),                # 대조: 당시 주의를 사람이 이유와 함께 확정 → 그대로 받음
+])
+def test_ancestor_confirmation_needs_human_and_grade_now_required(tmp_path, who, note, parent_family):
+    """조상 확정 기록을 받을 때 guard가 지금 확정을 요구하는 Stage면 사람 검토자·이유, 그리고 기록 당시 판정 등급 ≥
+    지금 요구 등급이어야 한다. 예전: 부모에서 `agent:`가 (정상이던) auto Stage를 미리 확정 → 분류를 주의로 바꾼 추가
+    탐색이 대기 없이 succeeded."""
+    fx = make_project(tmp_path / "anc", n_cases=1, budgets=BUDGETS)
+    (fx.root / fx.recipe_path).write_text(TWO_LOCK_RECIPE, encoding="utf-8")
+    _user_catalog({**SYN_MOLD, **SYN_MOLD_OK})
+    app = fx.app()
+    rs = app.run_service
+    fam = {"ok": "polymer.local_syn_mold_ok", "caution": "polymer.local_syn_mold"}
+    app.project_service.set_material_families({"emc": fam[parent_family]})
+    p = _await(fx, app)
+    assert _awaited(app, p) == (["static_die"] if parent_family == "ok" else ["static_die", "static_emc"])
+    assert rs.confirm_lock(p, "static_emc", who, note).status == RunStatus.AWAITING_LOCK
+    assert rs.confirm_lock(p, "static_die", "kim", "").status == RunStatus.QUEUED
+    assert app.worker.run_once() == p and rs.status(p).status == RunStatus.SUCCEEDED
+    prec = json.loads((_run_dir(fx, p) / "locks/static_emc.confirmed.json").read_bytes())
+    assert (prec["run_id"], prec["reviewer"], prec["plausibility"]["worst"]) == (
+        p, who, "ok" if parent_family == "ok" else "caution")
+    app.project_service.set_material_families({"emc": fam["caution"]})
+    c = rs.continue_run(p, "impact_fit")
+    assert app.worker.run_once() == c
+    if parent_family == "caution":       # 당시 주의를 사람이 이유와 함께 확정 → 다시 묻지 않음
+        assert rs.status(c).status == RunStatus.SUCCEEDED and not _awaited(app, c)
+        return
+    assert rs.status(c).status == RunStatus.AWAITING_LOCK and _awaited(app, c) == ["static_emc"]
+    assert not (_run_dir(fx, c) / "results/stage3/stage_result.json").exists()
+    assert rs.lock_targets(c) == ("static_die", "static_emc")
+    assert rs.confirm_lock(c, "static_emc", "kim", "합성 확인").status == RunStatus.QUEUED
+    assert app.worker.run_once() == c
+    assert rs.status(c).status == RunStatus.SUCCEEDED
+
+
+def test_confirmation_valid_guard_rules():
+    """`confirmation_valid` 규칙(guard Stage): 사람 검토자·이유 — 이 실행 기록이든 조상 기록이든. 조상 기록은 기록 당시
+    등급 ≥ 지금 요구 등급(없으면 주의). 이 실행 기록은 등급을 다시 견주지 않는다. 예전 manual 기록은 그대로."""
+    from ap_pkg_matfit.application.pipeline import confirmation_valid
+    base = {"stage_id": "s", "lock_id": "L", "sha256": "h", "reviewer": "kim", "note": "이유", "run_id": "C",
+            "plausibility": {"worst": "caution"}}
+    kw = {"run_id": "C", "stage_id": "s", "lock_id": "L", "sha256": "h", "ancestors": ("P",)}
+    guard = dict(kw, need_reason=True)
+    assert confirmation_valid(base, **guard)
+    assert not confirmation_valid(dict(base, reviewer="agent:bot"), **guard)
+    assert not confirmation_valid(dict(base, reviewer=" agent:bot"), **guard)
+    assert confirmation_valid(dict(base, plausibility={"worst": "ok"}), **guard)          # 이 실행: 등급 안 견줌
+    anc = dict(base, run_id="P")
+    assert confirmation_valid(anc, **guard)
+    assert confirmation_valid(anc, need_grade="caution", **guard)
+    assert not confirmation_valid(anc, need_grade="at_limit", **guard)
+    assert confirmation_valid(dict(anc, plausibility={"worst": "at_limit"}), need_grade="at_limit", **guard)
+    assert not confirmation_valid(dict(anc, reviewer="agent:bot"), **guard)
+    assert not confirmation_valid(dict(anc, note=""), **guard)
+    assert not confirmation_valid(dict(anc, plausibility={"worst": "ok"}), **guard)
+    assert not confirmation_valid(dict(anc, plausibility={"worst": "bogus"}), **guard)
+    assert not confirmation_valid({k: v for k, v in anc.items() if k != "plausibility"}, **guard)
+    manual = dict(kw, need_reason=False)
+    assert confirmation_valid(dict(anc, reviewer="agent:bot", note="", plausibility={"worst": "ok"}), **manual)
+    old = {"stage_id": "s", "lock_id": "L", "sha256": "h", "reviewer": "kim", "note": ""}
+    assert confirmation_valid(old, **manual) and not confirmation_valid(old, **guard)
