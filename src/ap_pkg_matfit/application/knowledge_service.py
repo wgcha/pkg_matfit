@@ -1012,8 +1012,9 @@ class KnowledgeService:
         """(사람이 유효하게 확정한 그 Stage Lock, 아니면 건너뛴 이유). 확정 기록은 파이프라인 Wave 경계·`confirm_lock`
         다시 큐 조건과 같은 K1 검사(`pipeline.confirmation_valid`)로 본다: 실행이 기록한 Lock ID·sha와 같고, `run_id`가
         이 실행(가져온 Stage는 조상 실행 — `pipeline.run_ancestors`)이며, auto Lock Stage(물리 타당성 guard·파이프라인
-        대기 때문에만 사람 확정 대상 — K1이 이유를 요구)는 `run_id`·이유가 있어야 한다. Lock 값은 실행이 기록한 sha로
-        검사해 읽는다(`read_received_lock`)."""
+        대기 때문에만 사람 확정 대상 — K1이 사람·이유를 요구)는 `run_id`·이유·사람 검토자가 있어야 하고, 가져온 Stage의
+        조상 기록은 기록 당시 판정이 지금 요구 등급(`plan_guard_grade` — `confirm_lock` 다시 큐 조건과 같음, 없으면 주의)
+        이상이어야 한다. Lock 값은 실행이 기록한 sha로 검사해 읽는다(`read_received_lock`)."""
         # pipeline이 이 모듈을 가져온다(순환 import 피함)
         from .pipeline import confirmation_valid, run_ancestors
 
@@ -1034,8 +1035,10 @@ class KnowledgeService:
             isinstance(c, (list, tuple)) and c and c[0] == sid for c in cont.get("carried") or [])
         store = getattr(self._reader, "_store", None)          # run_reader는 K3 소유 — 내부 저장소를 그대로 쓴다
         ancestors = run_ancestors(self._files, store, run_id) if carried and store is not None else ()
+        need_reason = st.get("lock_confirmation", "auto") != "manual"
+        grade = self.plan_guard_grade(run_id, sid) if need_reason and ancestors else None
         if not confirmation_valid(conf, run_id=run_id, stage_id=sid, lock_id=lock.lock_id, sha256=sha,
-                                  need_reason=st.get("lock_confirmation", "auto") != "manual", ancestors=ancestors):
+                                  need_reason=need_reason, ancestors=ancestors, need_grade=grade):
             return None, "유효한 Lock 확정 아님"
         return lock, ""
 

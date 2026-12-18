@@ -172,6 +172,38 @@ def test_lock_history_requires_valid_confirmation(tmp_path):
     assert len(_lines()) == n0 + 2 and app2.knowledge.last_history_warnings == ()
 
 
+def test_lock_history_ancestor_record_needs_grade_now_required(tmp_path, monkeypatch):
+    """추가 탐색에서 가져온 auto Lock Stage의 조상(부모) 확정 기록은 K1 `confirmation_valid`처럼 사람·이유, 그리고 기록
+    당시 판정(`plausibility.worst`) ≥ 지금 요구 등급(`plan_guard_grade` — `confirm_lock` 다시 큐 조건과 같음, 없으면
+    주의)일 때만 이력에 쓴다."""
+    fx, app, p = _project(tmp_path, lock_confirmation="auto")
+    assert app.run_service.status(p).status == RunStatus.SUCCEEDED
+    c = app.run_service.continue_run(p, "impact_fit")
+    assert app.worker.run_once() == c
+    assert app.run_service.status(c).status == RunStatus.SUCCEEDED
+    lp = _run_dir(fx, c) / "results/stage1/locked_material.json"
+    conf = _run_dir(fx, c) / "locks/static_fit.confirmed.json"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    base = {"stage_id": "static_fit", "lock_id": json.loads(lp.read_bytes())["lock_id"],
+            "sha256": hashlib.sha256(lp.read_bytes()).hexdigest(), "reviewer": "eng.kim", "note": "부모에서 확인",
+            "time_utc": "2026-12-18T00:00:00Z", "run_id": p}
+
+    def count(**change) -> int:
+        conf.write_text(json.dumps({k: v for k, v in {**base, **change}.items() if v is not None}), encoding="utf-8")
+        app.knowledge.record_decision("lock", c, "static_fit", "eng.kim")
+        return len(_lines())
+
+    assert app.knowledge.plan_guard_grade(c, "static_fit") is None           # 지금 요구 없음 → 주의로 봄
+    assert count(plausibility={"worst": "ok"}) == 0                          # 정상일 때 미리 한 확정
+    assert count() == 0                                                      # 판정 없이 한 확정
+    assert count(plausibility={"worst": "caution"}, note="") == 0            # 이유 없음
+    assert count(plausibility={"worst": "caution"}, run_id="run-other") == 0  # 조상이 아닌 실행
+    assert count(plausibility={"worst": "caution"}) == 2
+    monkeypatch.setattr(app.knowledge, "plan_guard_grade", lambda _r, _s: str(Grade.AT_LIMIT))
+    assert count(plausibility={"worst": "caution"}) == 2                     # 지금 요구(한계에 붙음)보다 가벼움
+    assert count(plausibility={"worst": "at_limit"}) == 4
+
+
 def test_unphysical_material_is_never_written(tmp_path):
     fx, app, rid = _project(tmp_path)
     # 지금 판정이 비물리면 Lock 확정 자체가 거부된다(K1) → 이력 없음
