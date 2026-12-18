@@ -2,6 +2,8 @@
 수동 Lock 확정 버튼, 최근 프로젝트·템플릿, 단위 표기, 폰트 경고 없음."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 from PySide6.QtCore import Qt
 
@@ -293,13 +295,35 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
         e2 = win2.pages["env"]
         got = []
         win2.project_open_requested.connect(got.append)
-        target = tmp_path / "new_proj"
-        e2.new_folder.setText(str(target))
+        assert e2.new_location.text() == str(Path(app.project_root).parent)   # 기본 위치: 지금 프로젝트의 상위 폴더
+        where = tmp_path / "work" / "2026"                                   # 없는 위치: 상위 폴더까지 만든다
+        target = where / "tpl_demo"
+        e2.new_location.setText(str(where))
         e2.new_id.setText("tpl_demo")
+        assert e2.new_target.text() == str(target)                          # 만들 폴더 미리보기(위치\\ID)
         e2.template_combo.setCurrentIndex(e2.template_combo.findData("bending_3point"))
         assert e2.create_from_template() == str(target), e2.template_message.text()
         assert got == [str(target)] and (target / "project.json").is_file()
         assert (target / "recipes" / "bending_3point.yaml").is_file()
+        assert sorted(p.name for p in where.iterdir()) == ["tpl_demo"]       # 위치에는 새 폴더 하나만
+        assert e2.create_from_template() is None and "이미 프로젝트" in e2.template_message.text()
+        same = tmp_path / "pkg_same"                                         # 미리 만든 같은 이름 빈 폴더 → 겹치지 않음
+        same.mkdir()
+        e2.new_location.setText(str(same))
+        e2.new_id.setText("pkg_same")
+        assert e2.new_target.text() == str(same)
+        assert e2.create_from_template() == str(same), e2.template_message.text()
+        assert (same / "project.json").is_file() and not (same / "pkg_same").exists()
+        busy = tmp_path / "busy"                                             # 비어 있지 않은 폴더는 그대로 둔다
+        (busy / "keep").mkdir(parents=True)
+        e2.new_location.setText(str(tmp_path))
+        e2.new_id.setText("busy")
+        assert e2.create_from_template() is None and "비어 있지 않습니다" in e2.template_message.text()
+        assert [p.name for p in busy.iterdir()] == ["keep"]
+        e2.new_location.setText(str(target))                                 # 프로젝트 안 위치 → 거절
+        e2.new_id.setText("inner")
+        assert e2.create_from_template() is None and "프로젝트 폴더 안" in e2.template_message.text()
+        assert not (target / "inner").exists()
     finally:
         win2.close()
     assert env.create_from_template() is None and "만들 수 없습니다" in env.template_message.text()

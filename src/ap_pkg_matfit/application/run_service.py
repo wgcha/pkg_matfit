@@ -11,12 +11,15 @@ import numpy as np
 from ap_pkg_matfit.domain.continuation import ContinueBox, plan_continue
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.nondefault import NondefaultReport
 from ap_pkg_matfit.domain.objectives import GateDecision
 from ap_pkg_matfit.domain.results import StageResult
 from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.rig import RigScene
 
 from .legacy_record import V1_RUN_MESSAGE, MigrationCache
+from .nondefault import plan_flags as _plan_flags
+from .nondefault import safe_plan_flags, snapshot_nondefault
 from ._codec import decode
 from ._snapshot import load_any_plan, load_plan, run_dir, run_mode, write_snapshot
 from .events import TERMINAL, MessageCode, NewEvent, RunEvent, RunStatus
@@ -185,6 +188,25 @@ class RunService:
             plan = replace(plan, verify_profile=verify)
         return recipe, sha, profile, plan
 
+    def compile_plan(self, recipe_path: str, profile_id: str | None = None, case_ids: Sequence[str] = (),
+                     mode: Literal["recipe", "model_only"] = "recipe", lsdyna_verify: bool = True,
+                     ) -> tuple[RunPlan, ExecutionProfile, tuple[Issue, ...]]:
+        """제출 없이 `submit`과 같은 컴파일(단계 20 A2 §9.5): (계획, 실행 프로필, 경고 Issue). 컴파일 오류는 MatfitError
+        (issues). 에이전트 `plan_validate`·`plan_draft`·`run_submit` 비용 추정이 쓴다."""
+        _recipe, _sha, profile, plan = self._compile(RunRequest(mode, recipe_path, profile_id, tuple(case_ids),
+                                                                lsdyna_verify=lsdyna_verify))
+        return plan, profile, tuple(self._last_warnings)
+
+    def plan_flags(self, plan: RunPlan) -> NondefaultReport:
+        """계획의 `NONDEFAULT_*` 플래그(§9.7.2, 지금 프로젝트 기준). 계산이 실패하면 플래그 없음 + `error`."""
+        return safe_plan_flags(lambda: _plan_flags(plan, self._projects.load(), self._catalog, self._registry,
+                                                   self._projects.auto_end_time))
+
+    def _freeze_nondefault(self, run_id: str, plan: RunPlan, project: object) -> None:
+        """제출 때 `runs/<id>/snapshot/nondefault.json`(GUI·CLI·에이전트 실행 모두). 실패해도 제출을 막지 않는다."""
+        snapshot_nondefault(self._files, run_id, lambda: _plan_flags(
+            plan, project, self._catalog, self._registry, self._projects.auto_end_time))  # type: ignore[arg-type]
+
     def compile_models(self, recipe_path: str, case_ids: Sequence[str]) -> RunPlan:
         """제출 없이 model_only 계획만 컴파일한다(굽힘 시험 레시피 확정이 같은 패키지·메쉬·케이스 검사를 쓰도록)."""
         return self._compile(RunRequest("model_only", recipe_path, case_ids=tuple(case_ids)))[3]
@@ -212,6 +234,7 @@ class RunService:
         write_snapshot(self._files, run_id, recipe=recipe, recipe_sha256=sha, recipe_path=request.recipe_path,
                        profile=profile, project=project, plan=plan, mode=request.mode,
                        case_ids=request.case_ids, parent_run_id=request.parent_run_id, created_utc=now)
+        self._freeze_nondefault(run_id, plan, project)
         fingerprint = content_hash({"recipe_sha256": sha, "project": project,
                                     "observations": [r for s in plan.stages for r in s.observations]})
         self._store.create_run(run_id, plan.plan_hash(), fingerprint, request.parent_run_id)
@@ -582,6 +605,7 @@ class RunService:
         write_snapshot(self._files, new_id, recipe=recipe, recipe_sha256=sha, recipe_path=recipe_path,
                        profile=profile, project=project, plan=plan, mode="recipe", case_ids=(),
                        parent_run_id=rid, created_utc=now)
+        self._freeze_nondefault(new_id, plan, project)
         fingerprint = content_hash({"recipe_sha256": sha, "project": project,
                                     "observations": [r for s in plan.stages for r in s.observations],
                                     "continuation": plan.continuation})

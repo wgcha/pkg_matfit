@@ -20,6 +20,7 @@ from ap_pkg_matfit.agent.spec import (
 )
 from ap_pkg_matfit.agent.toolset import TOOLSETS, build_toolset
 from ap_pkg_matfit.agent.workspace import AgentWorkspace
+from ap_pkg_matfit.application.agent_policy import load_policy
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.migrate_v1 import MigrationProgress, plan_lines, progress_text, result_lines
@@ -753,7 +754,7 @@ def _cmd_knowledge_check(args: argparse.Namespace, out: _Out) -> int:
 # ------------------------------------------------------------------ 에이전트 도구(단계 20)
 
 def _cmd_tools_list(args: argparse.Namespace, out: _Out) -> int:
-    specs = build_toolset().specs()
+    specs = build_toolset(getattr(args, "toolset", "full")).specs()
     out.emit([{"name": s.name, "tier": s.tier.name, "since": s.since, "title": s.title} for s in specs],
              [f"{s.name}\t{s.tier.name}\t{s.since}\t{s.title}" for s in specs])
     return 0
@@ -841,15 +842,27 @@ def _cmd_mcp(args: argparse.Namespace, out: _Out) -> int:
     from ap_pkg_matfit.agent import mcp_server  # mcp SDK는 선택 의존성([agent])
 
     mcp_server.require_mcp()
-    workspace = AgentWorkspace(build_agent_host(args.profile))
-    if root is not None:
-        workspace.open(root)           # 없음·프로젝트 아님 → NOT_FOUND(4), v1 → MIGRATION_REQUIRED(5)
+    host = build_agent_host(args.profile, AppOverrides(lock_label="mcp"))   # 프로젝트 잠금 holder "mcp"(A2 §9.6.1)
+    # 시작 때 연 프로젝트는 세션의 처음 프로젝트(epoch 0, A2 §9.6.5). 없음·프로젝트 아님 → NOT_FOUND(4), v1 →
+    # MIGRATION_REQUIRED(5)
+    workspace = AgentWorkspace(host, None if root is None else host.open_project(root))
     registry = build_toolset(args.toolset)
     clock = workspace.clock()
     now = clock.now_utc() if clock is not None else _now()
     session = AgentSession.start(Mode(args.mode), args.client_name or "mcp", now)
-    return mcp_server.serve_stdio(workspace, registry, session, ServerSettings(run_wait_max_s=args.run_wait_max_s),
+    return mcp_server.serve_stdio(workspace, registry, session,
+                                  ServerSettings(run_wait_max_s=_server_run_wait(args.run_wait_max_s, host)),
                                   explicit_client=bool(args.client_name))
+
+
+def _server_run_wait(cli_value: float | None, host: Any) -> float:
+    """`run_wait_max_s` 우선순위(A2 §9.8.2): CLI `--run-wait-max-s` > 정책 파일(있고 유효할 때) > 기본 50 s."""
+    if cli_value is not None:
+        return float(cli_value)
+    load = load_policy(getattr(host, "agent_policy", None))
+    if load.ok and load.exists:
+        return float(load.policy.run_wait_max_s)
+    return RUN_WAIT_MAX_DEFAULT_S
 
 
 def _is_project_dir(path: Path) -> bool:
@@ -1300,7 +1313,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--stage", default=None)
 
     tools = group("tools", "에이전트 도구(단계 20): 목록·입력 스키마·호출")
-    leaf(tools, "list", _cmd_tools_list, "도구 목록(이름·등급·since·제목)")
+    sp = leaf(tools, "list", _cmd_tools_list, "도구 목록(이름·등급·since·제목)")
+    sp.add_argument("--toolset", choices=list(TOOLSETS), default="full", help="도구 묶음(기본 full, mcp와 같음)")
     sp = leaf(tools, "schema", _cmd_tools_schema, "도구 입력 스키마(JSON 한 줄)")
     sp.add_argument("name")
     sp = leaf(tools, "call", _cmd_tools_call, "도구 호출(결과 봉투 JSON 한 줄)")
@@ -1317,8 +1331,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--mode", choices=modes, default=Mode.READ_ONLY.value, help="세션 모드(기본 read_only)")
     sp.add_argument("--client-name", default=None, help="클라이언트 이름(감사 로그 표시용, 기본: MCP clientInfo)")
     sp.add_argument("--toolset", choices=list(TOOLSETS), default="full", help="낼 도구 묶음(기본 full)")
-    sp.add_argument("--run-wait-max-s", type=_run_wait_max, default=RUN_WAIT_MAX_DEFAULT_S,
-                    help=f"run_wait 대기 상한 초(기본 {RUN_WAIT_MAX_DEFAULT_S:g}, 최대 {RUN_WAIT_HARD_MAX_S:g})")
+    sp.add_argument("--run-wait-max-s", type=_run_wait_max, default=None,
+                    help=(f"run_wait 대기 상한 초(최대 {RUN_WAIT_HARD_MAX_S:g}; 안 주면 에이전트 정책 파일의 "
+                          f"run_wait_max_s, 그것도 없으면 {RUN_WAIT_MAX_DEFAULT_S:g})"))
     sp.add_argument("--print-config", action="store_true",
                     help="서버를 띄우지 않고 클라이언트 등록용 JSON(mcpServers.matfit)만 출력")
 

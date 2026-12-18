@@ -107,6 +107,9 @@ def test_mode_tier_policy(mode, tier):
         assert not env["ok"] and env["error"]["code"] == "POLICY_DENIED" and calls == []
         (issue,) = env["error"]["issues"]
         assert issue["path"] == "tool" and str(mode) in issue["message"] and tier.name in issue["message"]
+        # A2 §9.4 1단계: 모드·등급 거부는 detail.reason MODE_TIER, 사람 전용(R3)은 HUMAN_ONLY
+        assert env["error"]["detail"] == {"reason": "HUMAN_ONLY" if tier == Tier.R3 else "MODE_TIER",
+                                          "mode": str(mode), "tier": tier.name}
 
 
 def test_unknown_tool_is_not_found():
@@ -233,7 +236,8 @@ def test_audit_line_per_call_with_fields():
     assert len(lines) == 3 and all(rel == AUDIT_REL for rel, _ in lines)
     recs = [json.loads(line) for _, line in lines]
     assert set(recs[0]) == {"v", "time_utc", "session_id", "seq", "client", "mode", "tool", "tier", "args_sha256",
-                            "args", "ok", "code", "run_id", "duration_ms", "toolset_version"}
+                            "args", "ok", "code", "run_id", "duration_ms", "toolset_version", "project_root"}
+    assert all(r["project_root"] == str(Path("/x/proj")) for r in recs)      # A2 §9.10: 모든 줄
     r0 = recs[0]
     assert (r0["v"], r0["time_utc"], r0["session_id"], r0["seq"], r0["client"], r0["mode"], r0["tool"], r0["tier"],
             r0["ok"], r0["code"], r0["run_id"], r0["toolset_version"]) == (
@@ -287,3 +291,84 @@ def test_local_line_appender(tmp_path):
             ap.append_line("agent/audit.jsonl", line)
     ap.append_line("agent/audit.jsonl", "x" * MAX_LINE_BYTES)
     assert len((tmp_path / "agent" / "audit.jsonl").read_text(encoding="utf-8").splitlines()) == 3
+
+
+# ---------------------------------------------------------------- A2 추가(§9.3.5·§9.6.5·§9.10)
+
+class _PS:
+    def __init__(self, h: str) -> None:
+        self.h = h
+
+    def manifest_hash(self) -> str:
+        return self.h
+
+
+def _proj_app(h: str = "1" * 64):
+    return SimpleNamespace(clock=_Clock(), line_appender=_Lines(), project_root=Path("/x/proj"),
+                           project_service=_PS(h))
+
+
+def test_error_detail_only_when_present():
+    reg = ToolRegistry()
+
+    def boom(ctx, args):
+        if args.get("detail"):
+            raise MatfitError(ErrorCode.CONFLICT, "충돌", detail=(("reason", "hash_mismatch"), ("runs", [{"a": 1}])))
+        raise MatfitError(ErrorCode.CONFLICT, "충돌")
+
+    reg.register(_spec(handler=boom, schema=_obj({"detail": {"type": "boolean"}})))
+    env = reg.call(_ctx(), "echo_tool", {"detail": True})
+    assert env["error"]["detail"] == {"reason": "hash_mismatch", "runs": [{"a": 1}]}
+    assert "detail" not in reg.call(_ctx(), "echo_tool", {})["error"]
+
+
+def test_call_info_goes_to_end_line_and_ctx_copy_shares_session():
+    app = _proj_app()
+    reg = ToolRegistry()
+    seen = []
+
+    def write(ctx, args):
+        seen.append(ctx)
+        info = ctx.call_info
+        info.approval_id, info.charge_id, info.run_id = "apr-1", "chg-1", "run-new"
+        info.cost, info.policy = {"jobs": 3, "est_wall_s": None}, {"verdict": "allowed", "reasons": []}
+        info.add_created("run", "run-new")
+        info.warnings.append("ledger_bind_failed: x")
+        ctx.app.project_service.h = "2" * 64
+        return {"manifest_hash": "2" * 64}
+
+    reg.register(_spec("write_tool", Tier.R1, handler=write))
+    ctx = _ctx(Mode.OPERATE, app)
+    env = reg.call(ctx, "write_tool", {})
+    assert env["ok"] and env["warnings"] == ["ledger_bind_failed: x"]
+    assert seen[0] is not ctx and seen[0].session is ctx.session and seen[0].workspace is ctx.workspace
+    assert ctx.call_info is None and ctx.session.seq == 1
+    start, end = (json.loads(line) for _, line in app.line_appender.lines)
+    assert start["phase"] == "start" and start["manifest_hash"] == "1" * 64 and start["run_id"] is None
+    assert {k: end[k] for k in ("manifest_hash_after", "project_root_after", "approval_id", "cost", "charge_id",
+                                "created", "policy", "run_id")} == {
+        "manifest_hash_after": "2" * 64, "project_root_after": str(Path("/x/proj")), "approval_id": "apr-1",
+        "cost": {"jobs": 3, "est_wall_s": None}, "charge_id": "chg-1", "created": [{"kind": "run", "ref": "run-new"}],
+        "policy": {"verdict": "allowed", "reasons": []}, "run_id": "run-new"}
+    assert ctx.workspace.is_issued("2" * 64)
+
+
+def test_project_root_null_without_project_and_issue_only_success():
+    reg = ToolRegistry()
+    reg.register(_spec(handler=lambda ctx, args: {"manifest_hash": args.get("h", "")},
+                       schema=_obj({"h": {"type": "string"}})))
+    reg.register(_spec("fail_tool", handler=lambda ctx, args: (_ for _ in ()).throw(
+        MatfitError(ErrorCode.CONFLICT, "x"))))
+    app = _app()
+    ctx = _ctx(app=app)
+    reg.call(ctx, "echo_tool", {"h": "3" * 64})
+    reg.call(ctx, "echo_tool", {"h": "not-a-hash"})
+    reg.call(ctx, "fail_tool", {})
+    ws = ctx.workspace
+    assert ws.is_issued("3" * 64) and not ws.is_issued("not-a-hash")
+    from ap_pkg_matfit.agent.workspace import AgentWorkspace
+    lines = _Lines()
+    host = SimpleNamespace(clock=_Clock(), line_appender=lines, registry=None)
+    bare = ToolContext(session=AgentSession("ses-b", Mode.READ_ONLY, "t"), workspace=AgentWorkspace(host))
+    reg.call(bare, "echo_tool", {})
+    assert json.loads(lines.lines[0][1])["project_root"] is None

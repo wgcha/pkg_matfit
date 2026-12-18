@@ -9,4 +9,4 @@ plugins·ui·bootstrap을 import하지 않는다(App은 진입점이 조립해 �
 """
 from __future__ import annotations
 
-TOOLSET_VERSION = "0.4.0"     # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환; 0.4.0 = §10.4)
+TOOLSET_VERSION = "0.5.0"     # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환; 0.4.0 = §10.4, 0.5.0 = A2 §9)

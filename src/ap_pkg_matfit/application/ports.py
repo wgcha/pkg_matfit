@@ -5,10 +5,11 @@
 """
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Iterator, Literal, Mapping, Protocol, Sequence
 
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.curves import CurveSeries
@@ -337,6 +338,48 @@ class LineAppender(Protocol):
     def append_line(self, rel: str, line: str) -> None: ...
 
 
+PROJECT_LOCK_REL = ".runtime/project.lock"     # 프로젝트 잠금 파일(프로젝트 상대, 단계 20 A2 §9.6)
+
+
+class ProjectLock(Protocol):
+    """프로젝트(또는 사용자 설정 폴더 예산 장부) 잠금(단계 20 A2 §9.6.1). 구현: infrastructure.files.project_lock.
+    OsProjectLock(Windows `msvcrt.locking`, POSIX `fcntl.flock`). 같은 프로세스·스레드에서 재진입 가능(바깥 한 번만 OS
+    잠금). `timeout_s` 안에 못 잡으면 `MatfitError(CONFLICT, retryable, detail reason=lock_timeout·waited_s·lock_path·
+    holder)`."""
+    path: str                       # 잠금 파일(루트 상대 POSIX)
+
+    def hold(self, timeout_s: float) -> AbstractContextManager[None]: ...
+
+
+class NullProjectLock:  # ProjectLock
+    """아무것도 잡지 않는 잠금(단위 시험·잠금 없이 조립한 ProjectService 기본값)."""
+    path = PROJECT_LOCK_REL
+
+    @contextmanager
+    def hold(self, timeout_s: float) -> Iterator[None]:
+        yield
+
+
+class AgentPolicySource(Protocol):
+    """에이전트 정책 파일(`<사용자 설정 폴더>/agent_policy.json`, 단계 20 A2 §9.8). 구현:
+    infrastructure.files.agent_settings.FileAgentPolicySource. 형식 검사는 application(`agent_policy.load_policy`)."""
+    path: str                       # 표시용 절대 경로
+
+    def read(self) -> bytes | None:
+        """파일 내용. 파일이 없으면 None(= 기본 정책), 읽기 실패는 OSError."""
+        ...
+
+
+class ApprovalKeyStore(Protocol):
+    """승인 서명 키(`<사용자 설정 폴더>/agent_approval.key`, 단계 20 A2 §9.9.2). 서버는 읽기만 한다(만드는 것은 GUI
+    A4). 구현: infrastructure.files.agent_settings.FileApprovalKeyStore."""
+    path: str                       # 표시용 절대 경로
+
+    def read(self) -> bytes | None:
+        """키 바이트(32 B). 없거나 형식이 틀리면 None(= 모든 승인 무효)."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class ValidationProfile:
     """독립 검증(순위 비교) 프로필: 비교 지표와 우열 방향·동률 허용차."""
@@ -356,6 +399,11 @@ class ProfileCatalog(Protocol):
     def mesh(self, mesh_id: str) -> MeshSpec: ...
 
     def validation(self, profile_id: str) -> ValidationProfile: ...
+
+    # 단계 20 A2 §9.7(P1이 FileProfileCatalog에 구현): 프로젝트 덮어쓰기를 건너뛴 내장 리소스 값(없으면 None).
+    def builtin_gate(self, profile_id: str, policy: str) -> GatePolicy | None: ...
+
+    def builtin_objective(self, objective_id: str) -> ObjectiveSpec | None: ...
 
 
 # ---------------------------------------------------------------- 레시피 v1

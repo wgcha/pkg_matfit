@@ -295,7 +295,7 @@ def main() -> int:
     env.profile_combo.setCurrentText("mock_test")
     env.check_btn.click()
     env.recent_list.setCurrentRow(0)
-    env.new_folder.setText(r"D:\projects\pkg_d_new")
+    env.new_location.setText(r"D:\projects")
     env.new_id.setText("pkg_d_2027")
     env.new_name.setText("PKG D 신규 패키지")
     snap(win, "01a_env_recent_templates")

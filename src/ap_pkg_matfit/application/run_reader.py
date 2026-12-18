@@ -4,6 +4,10 @@
 판독 규칙(후보·진행 중 단계 현황·탐색 상자·해석 곡선 선택·표시 정렬)은 화면(`ui/run_data.py`)과 같은
 `domain/run_view.py`를 쓴다. 숫자는 유효숫자로 반올림하고(`digest.sig`), 목록은 정렬·고정 순서라 같은 실행 파일이면
 같은 출력이다.
+
+단계 20 A2(§9.7.2): 제출 때 동결한 `snapshot/nondefault.json`(`application/nondefault.read_nondefault`)의 `NONDEFAULT_*`
+플래그를 `stage_digest`(그 Stage 플래그)·`run_digest`(실행 `flags` + Stage 행 플래그)에 더한다(`digest.merge_flags`).
+파일이 없는 예전 실행은 더하지 않는다. `case_curves`는 결과 내보내기(`result_export`)용 관측·최선 후보 곡선(전체 점).
 """
 from __future__ import annotations
 
@@ -21,10 +25,11 @@ from ap_pkg_matfit.domain.run_view import (
 
 from ._snapshot import run_dir, run_mode
 from .events import TERMINAL, MessageCode, RunEvent, RunStatus
+from .nondefault import read_nondefault
 from .ports import JobRecord, ProjectFiles, RunStore, RunSummary
 from .project_service import load_observation
 
-__all__ = ["RunReader", "RESULT_MODES_REJECTED", "STAGE_STATUSES"]
+__all__ = ["RunReader", "RESULT_MODES_REJECTED", "STAGE_STATUSES", "CaseCurve"]
 
 EVENT_PAGE = 1000                                   # RunStore.events 한 번에 읽는 수(끝까지 넘겨 읽는다)
 RESULT_MODES_REJECTED = ("model_only", "verify")    # result_* 요약 대상이 아닌 실행 종류(INVALID_STATE)
@@ -51,6 +56,20 @@ class _Curve:
     x_kind: str
     x_unit: str
     y_unit: str
+
+
+@dataclass(frozen=True, eq=False)
+class CaseCurve:
+    """결과 내보내기 곡선(Stage 하나 × 케이스 하나): 관측 대표 곡선(target)과 최선 후보 해석 곡선(목적함수와 같은 시작점
+    정렬). 없으면 None. 숫자는 그대로(반올림 없음)."""
+    stage_id: str
+    case_id: str
+    candidate_id: str | None
+    x_kind: str
+    x_unit: str
+    y_unit: str
+    obs: tuple[np.ndarray, np.ndarray] | None
+    sim: tuple[np.ndarray, np.ndarray] | None
 
 
 @dataclass
@@ -321,13 +340,15 @@ class RunReader:
             return "running"
         return "cancelled" if run == RunStatus.CANCELLED else "failed"
 
-    def _case_parts(self, run_id: str, sd: _Stage, jobs: Mapping[str, JobRecord], case_id: str,
-                    ) -> tuple[dict[str, Any], tuple[str, ...], _Curve | None, tuple[np.ndarray, np.ndarray] | None]:
-        """케이스 요약 행·플래그·관측 곡선·(정렬된) 해석 곡선."""
-        thr = self.thresholds
-        ev = sd.best_evals.get(case_id) or {}
-        metrics = [m for m in ev.get("metrics") or [] if isinstance(m, Mapping)]
-        cand = sd.best_id if sd.kind != "validate" else "c0001"
+    @staticmethod
+    def _candidate(sd: _Stage) -> str | None:
+        """케이스 곡선·요약의 후보: fit Stage는 최선 후보, 검증 Stage는 c0001(고정 후보)."""
+        return sd.best_id if sd.kind != "validate" else "c0001"
+
+    def _curves(self, run_id: str, sd: _Stage, jobs: Mapping[str, JobRecord], case_id: str,
+                ) -> tuple[_Curve | None, tuple[np.ndarray, np.ndarray] | None]:
+        """관측 대표 곡선과 (화면·목적함수와 같은 시작점 정렬을 한) 최선 후보 해석 곡선."""
+        cand = self._candidate(sd)
         obs = self._observation(sd.stage, case_id)
         sim = None
         if cand is not None:
@@ -337,6 +358,15 @@ class RunReader:
                                                           obs.y, obs.y)
                 sim = align_for_display(sd.stage, ob, raw).xy
                 sim = (np.asarray(sim[0], dtype=float), np.asarray(sim[1], dtype=float))
+        return obs, sim
+
+    def _case_parts(self, run_id: str, sd: _Stage, jobs: Mapping[str, JobRecord], case_id: str,
+                    ) -> tuple[dict[str, Any], tuple[str, ...], _Curve | None, tuple[np.ndarray, np.ndarray] | None]:
+        """케이스 요약 행·플래그·관측 곡선·(정렬된) 해석 곡선."""
+        thr = self.thresholds
+        ev = sd.best_evals.get(case_id) or {}
+        metrics = [m for m in ev.get("metrics") or [] if isinstance(m, Mapping)]
+        obs, sim = self._curves(run_id, sd, jobs, case_id)
         seg = D.segments(obs.x, obs.y, sim[0], sim[1], thr) if obs is not None and sim is not None else None
         flags = D.case_flags(case_id, failure_match=ev.get("failure_match"),
                              verdicts=[str(m.get("verdict")) for m in metrics],
@@ -353,8 +383,8 @@ class RunReader:
         return row, flags, obs, sim
 
     def _stage_digest(self, run_id: str, summary: RunSummary, plan: Mapping[str, Any], stage: Mapping[str, Any],
-                      ckpts: _Checkpoints, jobs: Mapping[str, JobRecord], facts: _Events
-                      ) -> tuple[dict[str, Any], _Stage]:
+                      ckpts: _Checkpoints, jobs: Mapping[str, JobRecord], facts: _Events,
+                      frozen: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], _Stage]:
         thr = self.thresholds
         sd = self._stage_data(run_id, summary, stage, ckpts)
         case_ids = [str(c.get("case_id")) for c in stage.get("cases") or [] if isinstance(c, Mapping)]
@@ -380,6 +410,8 @@ class RunReader:
             search_stopped=shift is not None and D.is_search_stop(shift), cases=case_flags,
             job_failures=facts.failures.get(sd.sid), ident=ident, rank_inversions=inversions,
             lock_pending=summary.status == RunStatus.AWAITING_LOCK and sd.sid in facts.awaiting)
+        if frozen is not None:                      # 제출 때 동결한 NONDEFAULT_*(그 Stage)
+            flags = D.merge_flags(flags, (frozen.get("stages") or {}).get(sd.sid) or ())
         gate = None
         if sd.gate is not None:
             reasons = [r for r in sd.gate.get("reasons") or [] if isinstance(r, Mapping)]
@@ -408,27 +440,35 @@ class RunReader:
         jobs, last = self._jobs(run_id)
         return s, plan, _Checkpoints(self, run_id, last), jobs, self._event_facts(self.events(run_id, 0))
 
+    def frozen_flags(self, run_id: str) -> dict[str, Any] | None:
+        """제출 때 동결한 `NONDEFAULT_*`(`snapshot/nondefault.json`, §9.7.2). 없거나 못 읽으면 None(예전 실행)."""
+        return read_nondefault(self._files, run_id)
+
     # -------------------------------------------------------------- 공개 요약
 
     def stage_digest(self, run_id: str, stage_id: str) -> dict[str, Any]:
         """Stage 요약(§6.1): 게이트·예산·최선 후보와 경계 위치·케이스(loss 큰 순 6개)·수렴·식별성·플래그."""
         s, plan, ckpts, jobs, facts = self._context(run_id)
-        return self._stage_digest(run_id, s, plan, self._stage_of(plan, stage_id), ckpts, jobs, facts)[0]
+        return self._stage_digest(run_id, s, plan, self._stage_of(plan, stage_id), ckpts, jobs, facts,
+                                  self.frozen_flags(run_id))[0]
 
     def run_digest(self, run_id: str) -> dict[str, Any]:
-        """실행 요약: Stage마다 상태·게이트 결과·최선 loss·예산·플래그(계획 순서)."""
+        """실행 요약: Stage마다 상태·게이트 결과·최선 loss·예산·플래그(계획 순서), 실행 `flags` = 제출 때 동결한
+        `NONDEFAULT_*`(예전 실행은 [])."""
         s, plan, ckpts, jobs, facts = self._context(run_id)
+        frozen = self.frozen_flags(run_id)
         stages = []
         for st in plan.get("stages") or []:
             if not isinstance(st, Mapping):
                 continue
-            d = self._stage_digest(run_id, s, plan, st, ckpts, jobs, facts)[0]
+            d = self._stage_digest(run_id, s, plan, st, ckpts, jobs, facts, frozen)[0]
             stages.append({"stage_id": d["stage_id"], "test": d["test"], "kind": d["kind"], "status": d["status"],
                            "gate": None if d["gate"] is None else d["gate"]["outcome"],
                            "best_loss": None if d["best"] is None else d["best"]["loss"], "budget": d["budget"],
                            "flags": d["flags"]})
         return {"run_id": run_id, "status": str(s.status), "mode": self.mode(run_id),
-                "approval_state": s.approval_state, "error_code": s.error_code, "stages": stages}
+                "approval_state": s.approval_state, "error_code": s.error_code, "stages": stages,
+                "flags": list(D.merge_flags((frozen or {}).get("flags") or ()))}
 
     def case_digest(self, run_id: str, stage_id: str, case_id: str, curve_points: int = 0) -> dict[str, Any]:
         """케이스 요약: 최선 후보의 지표 오차·R²·loss·파손 일치·시간 정렬·구간 오차·플래그, 요청하면 곡선
@@ -487,7 +527,7 @@ class RunReader:
             if e.issues and e.issues[0].path == "run_id":
                 raise _invalid_ref(e.code, f"run_{side}", e.message) from e
             raise
-        d, sd = self._stage_digest(run_id, s, plan, stage, ckpts, jobs, facts)
+        d, sd = self._stage_digest(run_id, s, plan, stage, ckpts, jobs, facts, self.frozen_flags(run_id))
         return sd.best_params, sd.best_evals, list(d["flags"])
 
     def diagnose(self, run_id: str) -> dict[str, Any]:
@@ -498,10 +538,11 @@ class RunReader:
                     for code, n in sorted(facts.totals.items())]
         reasons: list[dict[str, Any]] = []
         flags: list[str] = []
+        frozen = self.frozen_flags(run_id)
         for st in plan.get("stages") or []:
             if not isinstance(st, Mapping):
                 continue
-            d = self._stage_digest(run_id, s, plan, st, ckpts, jobs, facts)[0]
+            d = self._stage_digest(run_id, s, plan, st, ckpts, jobs, facts, frozen)[0]
             flags += d["flags"]
             if d["gate"] is not None:
                 reasons += [{"stage_id": d["stage_id"], **r} for r in d["gate"]["reasons"]]
@@ -511,3 +552,30 @@ class RunReader:
                 "suggestions": list(D.suggestions(status=str(s.status), error_code=s.error_code,
                                                   failure_codes=facts.totals, gate_codes=gate_codes, flags=flags))}
 
+    def case_curves(self, run_id: str, case_ids: Sequence[str] = ()) -> tuple[CaseCurve, ...]:
+        """결과 내보내기 곡선(§9.3.3 `result_export`): 계획의 fit·검증 Stage마다 그 Stage 케이스의 관측 대표 곡선과 최선
+        후보 해석 곡선(`result_case_digest`와 같은 정렬, 재표본 없음). `case_ids`를 주면 그 케이스만(계획에 없는 케이스는
+        NOT_FOUND, issue path `case_ids.<i>`). 순서 = 계획 Stage 순 × Stage 케이스 순. 곡선이 하나도 없는 칸은 뺀다."""
+        s, plan, ckpts, jobs, _facts = self._context(run_id)
+        stages = [st for st in plan.get("stages") or [] if isinstance(st, Mapping)]
+        known = {str(c.get("case_id")) for st in stages for c in st.get("cases") or [] if isinstance(c, Mapping)}
+        for i, cid in enumerate(case_ids):
+            if cid not in known:
+                raise _invalid_ref(ErrorCode.NOT_FOUND, f"case_ids.{i}",
+                                   f"실행 {run_id}의 계획에 없는 케이스: {cid} (있는 케이스: {', '.join(sorted(known)) or '-'})")
+        wanted = set(case_ids) if case_ids else None
+        out: list[CaseCurve] = []
+        for st in stages:
+            cids = [str(c.get("case_id")) for c in st.get("cases") or [] if isinstance(c, Mapping)]
+            cids = [c for c in cids if wanted is None or c in wanted]
+            if not cids:
+                continue
+            sd = self._stage_data(run_id, s, st, ckpts)
+            for cid in cids:
+                obs, sim = self._curves(run_id, sd, jobs, cid)
+                if obs is None and sim is None:
+                    continue
+                out.append(CaseCurve(sd.sid, cid, self._candidate(sd), obs.x_kind if obs else "",
+                                     obs.x_unit if obs else "", obs.y_unit if obs else "",
+                                     None if obs is None else (obs.x, obs.y), sim))
+        return tuple(out)
