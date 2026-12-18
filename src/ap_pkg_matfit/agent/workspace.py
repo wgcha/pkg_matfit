@@ -7,6 +7,11 @@
 
 프로젝트 열기·최근 프로젝트 목록·project.json 요약 읽기·프로젝트 없이 쓰는 감사 기록기·시계·레지스트리는 진입점이
 조립해 넘기는 `ProgramHost`(bootstrap)가 한다 — agent는 bootstrap·infrastructure를 import하지 않는다.
+
+A2 §9.6.5(프로젝트 전환과 기대 해시): `epoch`는 `open()`이 실제로 다른 프로젝트로 바꿀 때마다 +1(없음 → 프로젝트 포함).
+레지스트리는 성공한 호출 결과의 `manifest_hash`를 그때 `epoch`에 발급된 것으로 `issue()`에 남기고, 쓰기 가드는 세션
+안에서 프로젝트를 바꾼 적이 있으면(`epoch ≥ 1`) 지금 `epoch`에 발급된 해시만 받는다(`is_issued`). 해시 값은 프로젝트를
+가리키지 않으므로(복사본 프로젝트는 해시가 같다) 이렇게 "어느 프로젝트를 연 뒤 받은 해시인지"를 세션이 기억한다.
 """
 from __future__ import annotations
 
@@ -42,7 +47,15 @@ class ProjectPeek:
 
 
 class ProgramHost(Protocol):
-    """진입점(bootstrap)이 조립해 넘기는 프로그램 단위 기능."""
+    """진입점(bootstrap)이 조립해 넘기는 프로그램 단위 기능.
+
+    A2 선택 멤버(없는 호스트는 `getattr`로 없음으로 본다 — 비용 도구는 닫힌 쪽으로 실패):
+    `settings_dir`(사용자 설정 폴더 Path), `agent_policy`(AgentPolicySource, `agent_policy.json`), `approval_keys`
+    (ApprovalKeyStore, `agent_approval.key`), `agent_files`(사용자 설정 폴더 기준 ProjectFiles — `agent/` 아래만 씀:
+    장부·승인 요청·사람 요청), `budget_lock`(ProjectLock, `agent/budget.lock`), `run_states(refs) -> {(project_root,
+    run_id): status | None}`(다른 프로젝트 실행 색인을 읽기 전용으로), `create_project(root, template_id, project_id, name,
+    profile_id, provenance) -> None`, `profile_exists(profile_id) -> bool`, `default_profile: str | None`,
+    `remember_project(path) -> bool`(GUI 최근 목록 맨 앞, 사용자 설정을 못 읽으면 쓰지 않고 False)."""
     clock: Any                  # Clock — 프로젝트 없이 부른 도구의 감사 로그 시각·세션 ID
     line_appender: Any          # LineAppender — 사용자 설정 폴더 기준(`agent/audit.jsonl`)
     registry: Any               # 프로그램 레지스트리(시험·재료 모델·최적화기·솔버 목록, registry_list)
@@ -77,6 +90,8 @@ class AgentWorkspace:
     def __init__(self, host: ProgramHost | None = None, current: Any = None) -> None:
         self._host = host
         self._current = current
+        self._epoch = 0
+        self._issued: set[str] = set()
 
     @property
     def host(self) -> ProgramHost | None:
@@ -97,8 +112,21 @@ class AgentWorkspace:
             raise NoOpenProject()
         return self._current
 
+    @property
+    def epoch(self) -> int:
+        """세션 안에서 프로젝트를 바꾼 횟수(0 = 세션 시작 때 연 프로젝트 그대로, §9.6.5)."""
+        return self._epoch
+
+    def issue(self, manifest_hash: str) -> None:
+        """지금 `epoch`에 이 해시를 에이전트에게 줬다(레지스트리가 성공한 호출의 `data.manifest_hash`로 부른다)."""
+        self._issued.add(str(manifest_hash))
+
+    def is_issued(self, manifest_hash: str) -> bool:
+        return str(manifest_hash) in self._issued
+
     def open(self, path: str | os.PathLike[str]) -> Any:
-        """프로젝트를 연다(같은 폴더면 지금 App 그대로). 실패하면 열려 있던 프로젝트가 그대로 남는다."""
+        """프로젝트를 연다(같은 폴더면 지금 App 그대로). 실패하면 열려 있던 프로젝트가 그대로 남는다. 다른 프로젝트로
+        바꾸면 `epoch` + 1, 발급 기록을 비운다."""
         root = self.root
         if root is not None and path_key(root) == path_key(path):
             return self._current
@@ -106,6 +134,8 @@ class AgentWorkspace:
             raise MatfitError(ErrorCode.INVALID_STATE, "이 세션은 프로젝트를 열 수 없다(프로그램 호스트 없음)")
         app = self._host.open_project(Path(path))
         self._current = app
+        self._epoch += 1
+        self._issued.clear()
         return app
 
     def audit_sink(self) -> Any:

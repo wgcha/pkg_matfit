@@ -1,6 +1,10 @@
 """감사 로그(단계 20 §3): 호출마다 한 줄(R1 이상은 시작·끝 두 줄). 쓰는 곳(`sink`)은 호출 시작 때 열린 프로젝트의 App
 (`<project>/agent/audit.jsonl`, `App.line_appender`)이고, 열린 프로젝트가 없으면 작업 공간 호스트(사용자 설정 폴더
-`agent/audit.jsonl`, §10.4). 형식은 같다."""
+`agent/audit.jsonl`, §10.4). 형식은 같다.
+
+A2(§9.10, `AUDIT_VERSION` 1 유지 — 키 추가만): 모든 줄 `project_root`(호출 시작 때 열린 프로젝트, 없으면 null), R1 이상
+시작 줄 `manifest_hash`, 끝 줄 `manifest_hash_after`·`project_root_after`·`approval_id`·`cost`·`charge_id`·`created`·
+`policy`, R0 한 줄은 `created`가 있을 때만(`request_human_action`). 줄을 만드는 곳은 레지스트리(`registry.py`)다."""
 from __future__ import annotations
 
 import hashlib

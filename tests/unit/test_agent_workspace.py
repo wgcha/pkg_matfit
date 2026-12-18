@@ -286,3 +286,23 @@ def test_mcp_cli_with_missing_project_fails_before_serving(env, capsys):
     pytest.importorskip("mcp")
     assert main(["mcp", "--project", str(env["plain"])]) == 4
     assert "NOT_FOUND" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- A2 §9.6.5: epoch·발급 기록
+
+def test_epoch_and_issued_hashes(env):
+    ws = AgentWorkspace(env["host"])
+    assert ws.epoch == 0
+    ws.issue("h-none")
+    ws.open(env["a"])
+    assert ws.epoch == 1 and not ws.is_issued("h-none")        # 없음 → 프로젝트도 전환
+    ws.issue("h-a")
+    ws.open(env["a"])
+    assert ws.epoch == 1 and ws.is_issued("h-a")               # 같은 폴더 다시 열기
+    with pytest.raises(Exception):
+        ws.open(env["gone"])
+    assert ws.epoch == 1 and ws.is_issued("h-a") and ws.root == env["a"].resolve()   # 실패: 그대로
+    ws.open(env["b"])
+    assert ws.epoch == 2 and not ws.is_issued("h-a")
+    started = AgentWorkspace(env["host"], env["host"].open_project(env["a"]))   # 시작 때 연 프로젝트
+    assert started.epoch == 0
