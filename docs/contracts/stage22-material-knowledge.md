@@ -427,7 +427,20 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - y = θ1·θ2(로그) 합성 → γ 무한대 쌍, 둔감 키 δ < 0.5 → fix, cap 공식, 같은 입력 두 번 같은 결과.
 
 ### 7.9 K3 구현 메모
-(K3 PR이 채운다.)
+- `DoeData`에 칸 셋을 더했다: `candidate_ids`, `complete`(Stage 결과가 있음 / 실행 종료 / lhs 예산 소진 / adaptive 첫 라운드 끝 또는 다음 라운드 시작), `search_box`(`box_of(state)`, 지금 탐색 상자). 표본은 A1과 같은 `doe_sample`(lhs = 전 후보, adaptive = 첫 라운드에서 초기점 제외)이고, 손실이 유한하며 모든 키 값이 유한한 후보만 센다. K1 `KnowledgeService._box`는 이제 내부 판독기(`_jobs`·`_Checkpoints`) 대신 `doe_data(...).search_box`를 쓴다(§5.11의 해당 메모를 대신함, 결과 같음 — 시험으로 `last_box`와 비교).
+- 모니터 연결: `monitor_page.py`(K1)를 건드리지 않으려고 `auto_page.py`가 `RunPanel(advisor=...)`에 `FitAdvisor.monitor_advice`를 넘긴다(`RunPanel.set_advisor`도 있음). `monitor_advice(run_id, stage_id)`는 `DoeData.complete`일 때만 답하고 (실행, Stage, 표본 수)로 캐시한다. 문구 끝은 실제 탭 이름을 따라 "바꾸려면 4. 최적화 계획"(계약 초안의 "4. 해석 계획" 대신). 표본이 모자라면 "표본 부족(필요 N) — 정해지는 방향 판정 안 함".
+- 더한 공개 이름: `FitAdvice.estimate`(늘 True, JSON `"estimate": true` — digest와 같음)·`FitAdvice.as_json`·`KeyAdvice.as_json`(유효숫자 4), `FitAdvice.key()`·`keys_with()`, `advisor_for(app)`(프로젝트·실행 판독기가 없으면 None, 지식 서비스는 선택). `advise()`는 계약 인자 외에 `others`(S 없는 키)·`fixed`·`shares`·`allow_insensitive`·표시용 칸을 키워드로 받는다. 플래그는 이름 그대로, 어휘 순서로 정렬.
+- S가 없는 키(사전·DOE 근거 둘 다 없음, 규칙 고정 아님)는 `fit`(`NO_ESTIMATE`)로 두되 S 키의 fit과 같은 예산 상한 ⌊budget/10⌋을 나눠 쓰고, 넘으면 `either`(`BUDGET`). 예산이 자동이면 상한 없음.
+- r_eff는 받은 S 전체(규칙 고정 열 포함)의 특이값으로 센다. 함께 움직임 묶음은 fix가 아닌 S 키 사이에서만, 노름 0 열은 뺀다. γ = ∞(λ_min ≤ 1e-12)는 JSON에서 null. Mock 굽힘(k = 48EI/L³)에서는 die·emc `static_e`가 정확히 공선이라 γ = ∞.
+- CR 가지치기는 탐욕 선택을 다시 돌리지 않고, 고른 집합에서 최대 CR 키를 빼고 CR만 다시 계산한다. 부트스트랩은 σ를 고정한 채 행을 복원 추출해 S를 다시 구하고 선택 전체(δ 판정·탐욕·CR)를 다시 돌린다. δ 10~90% 구간은 DOE 키에만(사전 S 키는 null).
+- DOE 키와 사전 근거 키가 섞이면 S = 블록 대각(DOE 특징 × DOE 키, PKG 굽힘 강성 × 실행에 없는 `static_e` 키). notes: "실행 {id} DOE 기준" / "최근 실행 {id} DOE 기준" / "실행에 없는 키 n개: 카탈로그·적층 기준(추정)" / "카탈로그·적층 기준(추정)". 출력 키 순서는 후보 순서.
+- DOE 특징: 케이스 × 지표, 비유한 값이 있는 특징은 뺀다. 충격 이벤트(`failure_*`)는 케이스마다 `failure_match`가 표본 사이에서 달라지면 그 케이스의 이벤트 특징만 빼고 `EVENT_FEATURES_EXCLUDED`. 모든 값이 양수면 ln 특징. 비선형 특징이 하나라도 있으면 그 Stage 전체에서 둔감 고정을 하지 않는다.
+- 잡음: 반복 CoV는 `projects.dataset_curves`를 단위 형상(`FlexureGeometry` 1)으로 읽어 구한다(`failure_stress` CoV는 형상에 무관한 비율이라 같음). 사전 근거의 σ는 PKG마다 케이스 굽힘 강성 CoV 평균(없으면 5%).
+- 사전 근거: 굽힘 = `rate == "static"`이고 `x_axis == "displacement"`인 시험. PKG는 케이스의 시편에서 고른다. 블록 PKG → `BLOCK_PKG_APPROX`, 가져온 PKG 또는 E 없음 → `NO_STACK` + notes "PKG {id}: …". 특징 이름 "{pkg}:bending_stiffness".
+- `advise_plan`은 최근 실행 50개(`MAX_RUNS_SCANNED`)를 훑어 stage_id·test_id·케이스 집합이 같은 가장 최근 실행 하나만 본다. 그 DOE가 모자라면 `INSUFFICIENT_SAMPLES` + notes "최근 실행 {id}: {이유}" 후 prior/rule. budget < 1 → INVALID_INPUT, validate Stage → INVALID_INPUT, 없는 Stage·실행 → NOT_FOUND.
+- 고정값의 이력 중앙값은 `knowledge.history_stats`가 있으면(덕 타이핑, K4가 채움) n ≥ 3일 때 중앙값. 카탈로그 대표값은 `ratio_to` 키면 대상 기준값 × 비율.
+- 화면: 창의 예산은 평가 횟수가 자동값(`suggested_evaluations`)과 같으면 None(자동), 아니면 그 값. 행 글에 "· {피팅|고정|선택} 추천(이유)"를 붙이고 fix 행은 흐린 글자색(`theme.TEXT_FAINT`), 묶음·불안정이 있으면 위 줄을 경고 색으로. 추천기가 없거나 오류면 예전처럼 시험 기본 키만 체크(버튼 문구는 [변수 추천] 그대로, 버튼 수 불변).
+- 시험(§10.3 파일 그대로): `tests/unit/test_identify.py` 21개, `tests/integration/test_fit_advisor.py` 10개(Mock 실행, 합성 사용자 카탈로그 `polymer.local_syn_k3`), `tests/ui/test_stage_pick_advice.py` 4개. 블록 PKG 플래그는 서비스가 붙이므로 통합 시험에서 본다. Stage 화면은 레시피를 adaptive_lhs@3으로 올리므로 UI 시험의 DOE는 예산 24로 돌린다.
 
 ## 8. 피팅 이력 (K4)
 
