@@ -28,13 +28,15 @@ from ap_pkg_matfit.application.project_service import PROJECT_FILE
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
 from ap_pkg_matfit.bootstrap import (
-    App, AppOverrides, build_agent_host, build_app, build_material_cards, build_user_settings_reader,
-    build_v1_migration, user_settings_dir,
+    App, AppOverrides, build_agent_host, build_app, build_knowledge, build_material_cards,
+    build_user_settings_reader, build_v1_migration, user_settings_dir,
 )
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import to_jsonable
+from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
+from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, ROOM_TEMPERATURE_KO, summary_text, verdict_lines
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.scatter import ScatterSpec
 
@@ -648,6 +650,106 @@ def _cmd_material_unlink(args: argparse.Namespace, out: _Out) -> int:
     return 0
 
 
+# ------------------------------------------------------------------ 재료 지식 카탈로그(단계 22 K1)
+
+def _knowledge(args: argparse.Namespace) -> Any:
+    """프로젝트 폴더(project.json)가 있으면 그 App의 지식 서비스, 없으면 카탈로그만 읽는 서비스."""
+    root = _project_root(args)
+    if (root / PROJECT_FILE).is_file():
+        return build_app(root, args.profile).knowledge
+    return build_knowledge()
+
+
+def _layer_lines(svc: Any) -> list[str]:
+    out = []
+    for st in svc.layers_status():
+        if st.layer != "builtin" and not st.present and not st.issues:
+            state = "없음"
+        else:
+            state = f"읽음(family·덮어쓰기 {st.n_families}개)" if st.loaded else "오류 — 무시됨"
+        name = f"{st.label} 카탈로그" if st.layer == "team" else LAYER_KO.get(st.layer, st.layer)
+        out.append(f"{name}: {state}")
+        out += [f"  - {m}" for m in st.issues]
+    return out
+
+
+def _cmd_knowledge_families(args: argparse.Namespace, out: _Out) -> int:
+    svc = _knowledge(args)
+    cat = svc.catalog()
+    if args.family:
+        fam = cat.family(args.family)
+        if fam is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"카탈로그에 없는 family: {args.family}")
+        lines = [f"{fam.family_id}\t{fam.label_ko}\t{cat.group_label(fam.group)}\t{LAYER_KO.get(fam.layer, fam.layer)}",
+                 f"별칭: {', '.join(fam.aliases) or '-'}"]
+        for prm in fam.params:
+            unit = f" (÷ {prm.ratio_to})" if prm.ratio_to else ""
+            basis = "/".join(dict.fromkeys(prm.limit_basis))
+            lines.append(f"  {prm.name}{unit}: 대표 {prm.typical:g} · 범위 {prm.range[0]:g}~{prm.range[1]:g} · 한계 "
+                         f"{prm.limit[0]:g}~{prm.limit[1]:g} ({LAYER_KO.get(prm.limit_layer, prm.limit_layer)}, "
+                         f"{basis}, 출처 {', '.join(prm.limit_src or prm.src)})"
+                         + (f" · 이유: {prm.limit_reason}" if prm.limit_reason else ""))
+        lines += [f"  관계식: {r.lhs} {r.op} {r.rhs} ({r.grade})" for r in fam.relations]
+        lines.append(f"{ROOM_TEMPERATURE_KO}.")
+        out.emit({"family": fam, "layers": svc.layers_status()}, lines + _layer_lines(svc))
+        return 0
+    rows = [{"family_id": f.family_id, "label_ko": f.label_ko, "group": f.group, "layer": f.layer,
+             "params": len(f.params)} for f in cat.families]
+    lines = [f"{r['family_id']}\t{r['label_ko']}\t{LAYER_KO.get(r['layer'], r['layer'])}\t파라미터 {r['params']}개"
+             for r in rows]
+    out.emit({"families": rows, "fingerprint": cat.fingerprint, "layers": svc.layers_status()},
+             lines + [f"카탈로그 지문: {cat.fingerprint[:12]} · {ROOM_TEMPERATURE_KO}"] + _layer_lines(svc))
+    return 0
+
+
+def _cmd_knowledge_validate(args: argparse.Namespace, out: _Out) -> int:
+    svc = _knowledge(args)
+    if args.file:
+        if not Path(args.file).is_file():
+            raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {args.file}")
+        errs = svc.validate_file(str(Path(args.file).resolve()), args.layer)
+        if errs:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"카탈로그 파일 검사 실패({len(errs)}건): {args.file}",
+                              issues=tuple(Issue(ErrorCode.INVALID_INPUT, args.file, m) for m in errs))
+        out.emit({"valid": True, "file": args.file, "layer": args.layer},
+                 f"카탈로그 파일 검사 통과({LAYER_KO.get(args.layer, args.layer)} 자리): {args.file}")
+        return 0
+    bad = [(st, m) for st in svc.layers_status() for m in st.issues]
+    if bad:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"카탈로그 층 오류 {len(bad)}건(그 층은 무시됨)",
+                          issues=tuple(Issue(ErrorCode.INVALID_INPUT, st.label, m) for st, m in bad))
+    out.emit({"valid": True, "layers": svc.layers_status(), "fingerprint": svc.catalog().fingerprint},
+             ["병합 카탈로그 검사 통과"] + _layer_lines(svc))
+    return 0
+
+
+def _verdict_text(v: Any, head: str) -> list[str]:
+    lines = [f"{head}: {GRADE_KO[v.worst]} · {summary_text(v)}"] + [f"  {t}" for t in verdict_lines(v)]
+    if v.unclassified:
+        lines.append(f"  미판정(분류 안 된 재료): {', '.join(v.unclassified)}")
+    return lines + [f"{ROOM_TEMPERATURE_KO}."]
+
+
+def _cmd_knowledge_check(args: argparse.Namespace, out: _Out) -> int:
+    root = _project_root(args)
+    if not (root / PROJECT_FILE).is_file():
+        raise MatfitError(ErrorCode.NOT_FOUND, f"project.json 없음: {root}")
+    svc = build_app(root, args.profile).knowledge
+    if args.stage and not args.run:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "--stage는 --run과 함께 준다")
+    if not args.run:
+        v = svc.check_baseline()
+        out.emit({"scope": "baseline", "verdict": v}, _verdict_text(v, "기준값 물리 타당성"))
+        return 0
+    v = svc.check_stage(args.run, args.stage) if args.stage else svc.check_run(args.run)
+    scope = f"{args.run} {args.stage}" if args.stage else args.run
+    if v is None:
+        out.emit({"scope": scope, "verdict": None}, f"{scope}: 판정 없음(분류된 재료가 없거나 피팅 단계가 아님)")
+        return 0
+    out.emit({"scope": scope, "verdict": v}, _verdict_text(v, f"{scope} 물리 타당성(지금 근거)"))
+    return 0
+
+
 # ------------------------------------------------------------------ 에이전트 도구(단계 20)
 
 def _cmd_tools_list(args: argparse.Namespace, out: _Out) -> int:
@@ -1186,6 +1288,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp = leaf(mat, "unlink", _cmd_material_unlink, "재료 키의 카드 연결 해제(기준값 유지)")
     sp.add_argument("material")
     sp.add_argument("--library", default=None)
+
+    kn = group("knowledge", "재료 계열 카탈로그·물리 타당성(단계 22)")
+    sp = leaf(kn, "families", _cmd_knowledge_families, "병합 카탈로그 family 목록 또는 한 family 상세 + 층 상태")
+    sp.add_argument("--family", default=None, help="family ID(예: polymer.emc)")
+    sp = leaf(kn, "validate", _cmd_knowledge_validate, "병합 카탈로그 검사, 또는 로컬 파일 하나를 그 층 자리에 넣어 검사")
+    sp.add_argument("--file", default=None, help="catalog.local.yaml 경로")
+    sp.add_argument("--layer", default="user", choices=["user", "team"], help="파일을 넣을 층(기본 user)")
+    sp = leaf(kn, "check", _cmd_knowledge_check, "기준값 판정, 또는 실행·Stage 판정(지금 근거) + 원인")
+    sp.add_argument("--run", default=None)
+    sp.add_argument("--stage", default=None)
 
     tools = group("tools", "에이전트 도구(단계 20): 목록·입력 스키마·호출")
     leaf(tools, "list", _cmd_tools_list, "도구 목록(이름·등급·since·제목)")

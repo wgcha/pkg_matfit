@@ -282,7 +282,20 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - `prescale`·`continuation`의 "절대 한계 도달" 문구는 바꾸지 않는다(`limited`에 카탈로그 한계도 들어감 — 출처 구분은 리포트 탐색 표에서).
 
 ### 5.11 K1 구현 메모
-(K1 PR이 채운다.)
+- 씨앗 카탈로그: 9 family, 출처 61개(공개 문헌·자료 59 + 규칙 출처 `rule_half_double`·`rule_poisson_isotropic`). `sources.yaml` 항목에 선택 칸 `url`·`quote`(짧은 인용)를 더했고 `year`는 선택. 출처 제목·인용의 공개 제품명은 인용 그대로 둔다(부품 번호·사내 값 없음).
+- 값이 없는(null) 파라미터는 항목을 두지 않는다(검사 안 함): `dynamic_e`는 모든 family에서 빠짐, 유리 `tens_stress`는 대표값이 없어 빠짐. 구리 E는 출처 기반 물리 한계 66.6~191.4 GPa 그대로.
+- `limit_basis`는 `source`·`rule` 외에 쪽마다 다른 `[하한, 상한]` 목록도 받는다(구리 `sigma_y` = `[rule, source]`, 섞인 한계는 쪽마다 넓힘). 규칙 한계는 [범위 하한 ÷ 2, 범위 상한 × 2], ν 규칙 한계는 0.49에서 자른다(`rule_poisson_isotropic`).
+- 범위는 한 점(하한 = 상한)도 허용한다(한계는 엄격히 하한 < 상한). EMC ν·언더필 `tens_stress`는 출처 값이 하나뿐이라 그 밖 값은 모두 주의.
+- 별칭: 2자 미만(예 "동", "칩")은 넣지 않는다. 정규화 형태로 적는다(`fr_4`, `sac_305`, `die_attach`, `solder_resist`, `solder_mask`).
+- `SearchSpace.limit_origins`는 한쪽이라도 `"catalog"`일 때만 기록한다(사용자 한계만 있는 예전 프로젝트의 계획 해시 불변). `SearchSpace.limited`에는 카탈로그 한계도 들어간다(§5.10).
+- 더한 칸(모두 기본값이면 JSON에서 빠지거나 표시 전용): `Finding.family_id`·`Finding.origin`, `Cause.short`, `Verdict.labels`·`KnowledgeBasis.labels`(family 이름), `ParamRow.grade_tip`, `LayerStatus.present`. `lock_mode`는 Lock을 내지 않는 Stage(`plan_lock` = `"none"`)에서 늘 `auto`.
+- `pipeline.guard_lock_stages(files, run_id, plan, wave)`(계약의 `run_dir` 대신 파일 포트·실행 ID). `confirm_lock`은 대기 Wave의 모든 Lock Stage를 대상으로 받고 지금 근거로 다시 판정한다(판정 파일을 고쳐 guard 줄을 지워도 우회 불가). `RunService.lock_verdict`·`value_verdict`(확정 창·파라미터 카드용)를 더했다.
+- 승인: 사전 승인 결정(`preauthorized`)이 주의 이상이면 `held` + 이유·경고 "물리 타당성 주의 — 사람 승인 필요", 그 상태로 approved 기록은 APPROVAL_DENIED. 결정 기록에 `plausibility`(`"<grade>:<key>"`, 비면 빠짐).
+- 발행: 지금 근거가 비물리면 승인이 있어도 `material.k`를 만들지 않고 상태 `review`, 승인 물성 파일(`approved_material.json`)은 무효로 치우지 않고 그대로 둔다(근거 보존, 분류·카탈로그를 되돌리면 다시 발행됨). 경고 `plausibility:<grade>:<key>`·`plausibility:unclassified:…`·`plausibility:unphysical:…`는 `ReportData.warnings`(리포트 경고 절)로 간다(`PublishManifest`에는 경고 칸이 없음). `PlausibilityReport`는 `application/knowledge_service.py`에 둔다.
+- `KnowledgeService`의 상자 판독(`_box`)은 `RunReader`의 내부 판독기(`_jobs`·`_Checkpoints`)를 그대로 쓴다(`run_reader.py`는 K3 소유라 공개 메서드를 더하지 않음). `KnowledgeSource`에 `stamp()`·`user_catalog_path()`·`read_file()`을 더했다(파일이 바뀌면 다시 읽기, `validate --file`).
+- `bootstrap.knowledge_source()`(설정 `knowledge_dirs`는 `ReadOnlyUserSettings`로 읽음), `bootstrap.build_knowledge()`(프로젝트 없이 카탈로그만 — `knowledge families·validate`가 project.json 없는 폴더에서 씀). `App.knowledge` 필드.
+- 화면: 재료 표는 `set_knowledge(options, checker, limits_fn, status)`·`set_families(assigned, suggestions)`로 받는다(분류를 표에서 바꾸면 카탈로그 한계 기본값도 바로 바뀌어야 해서 `set_bounds_context`에는 `origins`만 더함). 분류 칸은 논리 열 맨 끝(물성 열 번호 불변), 화면에서 재료 키 다음 — 기존 `test_material_cards_ui.py`의 머리글 순서 기대를 고쳤다. `remember_aliases`(별칭 기억)는 K1 화면에서 부르지 않는다(K2). 이벤트 이름 "물리 타당성 판정".
+- CLI: `knowledge validate --layer user|team`(기본 user), 없는 파일은 NOT_FOUND. 시험은 계약의 `tests/unit/test_cli.py`가 없어 `tests/integration/test_cli.py`에 더했다.
 
 ## 6. 이름 매칭·재료 제안 창 (K2)
 

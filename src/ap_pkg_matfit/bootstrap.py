@@ -303,6 +303,20 @@ def knowledge_source() -> FileKnowledgeSource:
                                teams if isinstance(teams, list) else [])
 
 
+class _MaterialModelOnly:
+    """프로젝트 없는 카탈로그 서비스용 레지스트리(재료 모델 파라미터만: 카탈로그 검사에 쓴다)."""
+
+    def get(self, kind: str, ref: str) -> object:
+        if kind == "material" and str(ref) == PlasticErosion.model_ref:
+            return PlasticErosion()
+        raise MatfitError(ErrorCode.NOT_FOUND, f"등록되지 않은 {kind}: {ref}")
+
+
+def build_knowledge() -> KnowledgeService:
+    """프로젝트 없이 병합 카탈로그만 읽는 서비스(`matfit knowledge families·validate`). 분류·실행 판정은 쓰지 않는다."""
+    return KnowledgeService(knowledge_source(), None, None, _MaterialModelOnly())  # type: ignore[arg-type]
+
+
 def user_settings_dir() -> Path:
     """사용자 설정 폴더(`settings.json`이 있는 곳: AP_PKG_MATFIT_SETTINGS의 폴더 → %APPDATA%\\ap_pkg_matfit →
     ~/.ap_pkg_matfit). 에이전트의 프로젝트 없는 감사 로그·Gemini 연결 기록이 `agent/` 아래에 있다(단계 20 §10.4)."""
