@@ -148,6 +148,26 @@ class MaterialAdvisor:
         return tuple(propose(inp, cat, specs, remembered, history=hist, limits=self._limits(m, inp.material, limits))
                      for inp in inputs)
 
+    def suggestions(self, package_id: str, *, pending_values: Mapping[str, float] | None = None,
+                    pending_families: Mapping[str, str] | None = None, package: PackageSpec | None = None,
+                    materials: Sequence[str] | None = None, cards: Mapping[str, CardRef | None] | None = None,
+                    imported: bool = False) -> dict[str, str]:
+        """PKG 재료 표 분류 칸의 "제안: … — 확인 필요"(표시만): 분류되지 않은 재료 키마다 재료 제안 창과 같은 입력
+        (`inputs` — 이름·입력한 값·적층 위치·카드 이름, 기억한 이름)으로 같은 `classify`를 돌려 확신도 high·medium의
+        1위 family. low·이미 분류된 재료는 뺀다(K2 최종 검증 — 표와 창이 같은 결과)."""
+        inputs = self.inputs(package_id, pending_values=pending_values, pending_families=pending_families,
+                             package=package, materials=materials, cards=cards, imported=imported)
+        cat = self._knowledge.catalog()
+        remembered = self._knowledge.aliases()
+        out: dict[str, str] = {}
+        for inp in inputs:
+            if inp.current_family and cat.family(inp.current_family) is not None:
+                continue
+            cls = classify(inp.names, inp.value_map(), inp.roles, cat, remembered)
+            if cls.confidence in ("high", "medium") and cls.family_id:
+                out[inp.material] = cls.family_id
+        return out
+
     def proposal_for(self, package_id: str, material: str, family_id: str, *,
                      pending_values: Mapping[str, float] | None = None,
                      pending_families: Mapping[str, str] | None = None, package: PackageSpec | None = None,

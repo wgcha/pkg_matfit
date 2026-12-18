@@ -455,3 +455,75 @@ def test_second_apply_with_remember_off_undoes_first(make_window, project, pump)
     assert page.save_package(), page.pkg_message.text()
     names = {x["name"]: x["family"] for x in yaml.safe_load(_alias_file().read_text(encoding="utf-8"))["aliases"]}
     assert names == {"die": "semiconductor.si_die"}
+
+
+# ---------------------------------------------------------------- K2 최종 검증: 표 "제안" = 창 분류, 이름 확인 필요 메모
+
+def _k_package(app) -> None:
+    from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
+    app.project_service.update_package(PackageSpec("pkg_k", 14.0, 2.0, (
+        Layer("base", 0.3, "sub"), Layer("mid", 0.02, "die_attachment"), Layer("chip", 0.2, "die_a"),
+        Layer("top", 0.4, "sic_die"))))
+
+
+def test_table_suggestion_is_the_window_classification(make_window, project, pump):
+    """재료 표 분류 칸의 "제안: … — 확인 필요"는 [재료 추천] 창과 같은 입력·같은 분류다(예전: 정확 별칭 규칙이라
+    die_attachment를 실리콘 다이로 보였다). 표 값을 고치면 같이 바뀐다."""
+    app = project.app()
+    _k_package(app)
+    win = make_window(app)
+    page = win.pages["model"]
+    mt = page.material_table
+    page.reload_project()
+    page.select_package("pkg_k")
+    pump(lambda: mt.materials() == ["sub", "die_attachment", "die_a", "sic_die"])
+    seen: dict[str, tuple[str, str]] = {}
+
+    def run(dlg: MaterialProposeDialog) -> None:
+        seen.update({p.material: (p.family_id, p.confidence) for p in dlg.proposals()})
+        dlg.reject()
+    page.run_propose = run
+    mt.propose_btn.click()
+    labels = {f.family_id: f.label_ko for f in app.knowledge.catalog().families}
+    assert seen["die_attachment"] == ("polymer.die_attach", "medium")
+    assert seen["die_a"] == ("semiconductor.si_die", "high") and seen["sic_die"] == ("semiconductor.si_die", "medium")
+    for mat, (fid, conf) in seen.items():
+        want = f"제안: {labels[fid]} — 확인 필요" if conf in ("high", "medium") else "미분류"
+        assert mt.family_text(mat) == want, (mat, mt.family_text(mat))
+    # die_a에 다이 접착 E를 입력하면 창도 표도 다이가 아니다(근거 충돌 → low, 표 제안 없음)
+    mt.set_value("die_a", "static_e", "5256")
+    pump(lambda: mt.family_text("die_a") == "미분류")
+    page.run_propose = run
+    mt.propose_btn.click()
+    assert seen["die_a"][1] == "low"
+
+
+def test_material_token_note_in_window(make_window, project, pump, tmp_path):
+    """SiC_die: 실리콘 다이로 두되 확신도 보통·기억 끔, 상세 메모 "재료 토큰이 … 다름"(K2 최종 검증)."""
+    import os
+    app = project.app()
+    _k_package(app)
+    win = make_window(app)
+    page = win.pages["model"]
+    page.reload_project()
+    page.select_package("pkg_k")
+    mt = page.material_table
+    pump(lambda: "sic_die" in mt.materials())
+    seen: dict[str, object] = {}
+
+    def run(dlg: MaterialProposeDialog) -> None:
+        dlg.resize(1180, 640)
+        dlg.show()
+        dlg.select("sic_die")
+        pump(lambda: bool(dlg.notes.text()))
+        seen["notes"], seen["conf"] = dlg.notes.text(), dlg.cell_text("sic_die", C_CONF)
+        seen["remember"], seen["ev"] = dlg.remember_checked("sic_die"), dlg.cell_text("sic_die", C_EVIDENCE)
+        shot = os.environ.get("K2_SHOT")
+        if shot:
+            dlg.grab().save(shot)
+        dlg.reject()
+    page.run_propose = run
+    mt.propose_btn.click()
+    assert seen["conf"] == "보통" and seen["remember"] is False
+    assert seen["ev"].startswith("별칭 die · 재료 토큰 다름")
+    assert str(seen["notes"]).startswith("재료 토큰이 '실리콘 다이' 계열과 다름: 이름에 이 계열로 보지 않는 재료 이름(si_c)")

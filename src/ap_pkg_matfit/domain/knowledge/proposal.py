@@ -14,6 +14,8 @@
 - 층 `material_model`은 바꾸지 않는다. 층 모드가 명시되어 권장과 다르면 그 모드에 유효한 파라미터만 채우고 `notes`에
   적는다. 다른 경화 형식의 기준값은 `clears`로 지운다(`HARDENING_PARAMS`).
 - 원본 카드 재료: 분류만(값·범위 없음). 값 카드 재료: 값을 적용하면 카드 값과 달라진다는 `notes`.
+- 이름 확인 필요(K2 최종 검증, `name_notes`): 적용할 family(low면 1위 후보)의 이름 근거에 이름 겹침·재료 토큰 다름·경계
+  이름 표시가 있으면 그 이유를 `notes` 맨 앞에 적는다(확신도 상한 medium이라 "이 이름 기억" 기본값도 끔).
 - 적용 계획(`apply_plan`): low 확신도는 사람이 family를 직접 고른 행(`chosen`)만. 별칭 기억은 사람이 확인한 규칙 행
   (`source == "rules"`)의 재료 키만 — 에이전트 제안(`source == "agent"`)·층 이름·`.k` 이름은 기억하지 않는다. 가져온 PKG의
   재료 키(`imported` — 기본 키가 `.k` 재료 제목·부품 이름에서 온다)도 기억하지 않는다."""
@@ -45,12 +47,13 @@ NOTE_RAW_CARD = "원본 카드 재료 — 분류만 적용합니다(값·범위�
 NOTE_VALUE_CARD = "값 카드 연결 재료 — 값을 적용하면 카드 값과 달라져 '수정됨'이 됩니다"
 NOTE_NO_PARAMS = "이 계열은 카탈로그 값이 없습니다 — 분류만 적용합니다"
 LIMIT_SIDE_KO = {"user": "사용자 절대 한계", "catalog": "카탈로그 한계", "": "모델 한계"}
+NOTE_CHECK = "확신도는 보통 이하이고 '이 이름 기억'은 기본으로 끕니다. 계열을 확인하세요"
 _REL = 1e-9
 
 __all__ = ["ApplyPlan", "CardRef", "FamilyCandidate", "HistoryPrior", "MaterialInput", "MaterialProposal",
            "ProposedBound", "ProposedValue", "apply_plan", "changed_count", "evidence_text", "history_map",
-           "mode_allows", "near_edge", "propose", "propose_for", "proposal_values", "BASE_PARAMS", "CONFIDENCE_KO",
-           "EROSION_PARAMS", "MODE_KO", "ORIGIN_KO"]
+           "mode_allows", "name_notes", "near_edge", "propose", "propose_for", "proposal_values", "BASE_PARAMS",
+           "CONFIDENCE_KO", "EROSION_PARAMS", "MODE_KO", "ORIGIN_KO"]
 
 
 # ---------------------------------------------------------------- 데이터
@@ -397,6 +400,39 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
                    tuple(sorted(held, key=lambda q: order.index(q) if q in order else 99)))
 
 
+# ---------------------------------------------------------------- 이름 확인 필요 메모
+
+def name_notes(classification: Classification | None, family_id: str, catalog: Catalog) -> tuple[str, ...]:
+    """이름 근거의 확인 필요 표시(§6.3) → 메모. 적용할 family의 후보, family가 없으면(low) 1위 후보의 이름 겹침만.
+    별칭·not_alias는 카탈로그 문자열이라 그대로 보인다(재료 이름 자체는 신뢰하지 않는 입력이라 메모에 넣지 않음)."""
+    if classification is None:
+        return ()
+    c = classification.candidate(family_id) if family_id else \
+        (classification.candidates[0] if classification.candidates else None)
+    if c is None:
+        return ()
+
+    def label(fid: str) -> str:
+        f = catalog.family(fid)
+        return f.label_ko if f is not None else fid
+    out: list[str] = []
+    for kind in c.cautions():
+        if kind == "overlap":
+            short, long_ = sorted((c.alias, c.overlap), key=len)
+            others = [label(x.family_id) for x in classification.candidates
+                      if x.family_id != c.family_id and x.overlap]
+            both = f"'{label(c.family_id)}'·'{others[0]}' " if others else ""
+            head = f"이름 겹침: 이름이 별칭 {short}에도, 더 긴 별칭 {long_}의 앞부분에도 맞아 {both}두 계열이 모두 후보입니다"
+            out.append(f"{head} — {NOTE_CHECK}" if family_id else f"{head} — 값·위치 근거가 없어 계열을 직접 고르세요")
+        elif kind == "foreign" and family_id:
+            out.append(f"재료 토큰이 '{label(c.family_id)}' 계열과 다름: 이름에 이 계열로 보지 않는 재료 이름"
+                       f"({c.foreign})이 같이 있습니다 — {NOTE_CHECK}")
+        elif kind == "boundary" and family_id:
+            out.append(f"경계 이름: 맞은 별칭({c.alias})이 '{label(c.boundary)}' 계열에서 뺀 이름(not_aliases)이기도 "
+                       f"합니다 — '{label(c.family_id)}' 계열로 두지만 {NOTE_CHECK}")
+    return tuple(out)
+
+
 # ---------------------------------------------------------------- 제안
 
 def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Mapping[str, ParameterSpec], *,
@@ -418,7 +454,8 @@ def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Map
         raise ValueError(f"확신도는 high|medium|low|assigned: {conf!r}")
     fam = catalog.family(family_id) if family_id else None
     raw = inp.card is not None and inp.card.kind == "raw"
-    notes: list[str] = []
+    notes: list[str] = [] if conf == "assigned" else list(name_notes(cls, family_id if fam is not None else "",
+                                                                     catalog))
     values: tuple[ProposedValue, ...] = ()
     bounds: tuple[ProposedBound, ...] = ()
     clears: tuple[str, ...] = ()

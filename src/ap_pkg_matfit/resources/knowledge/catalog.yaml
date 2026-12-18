@@ -16,9 +16,11 @@ groups:
 families:
   polymer.emc:
     label_ko: 몰드 수지(EMC)
-    # 단독 compound는 별칭이 아니다(compound semiconductor 등) — 여러 토큰 형식만
-    aliases: [emc, mold, molding, molding_compound, mold_compound, epoxy_molding_compound, encapsulant, 몰드, 몰딩,
-      봉지재]
+    # 단독 compound는 별칭이 아니다(compound semiconductor 등) — 여러 토큰 형식만.
+    # 몰드 언더필(molded underfill, MUF)은 봉지와 다이 아래 채움을 한 번에 하는 몰드 수지라 이 계열에 둔다. 언더필
+    # not_aliases에도 있는 경계 이름이라 확신도는 상한 medium(계약 §6.3)
+    aliases: [emc, mold, molding, molding_compound, mold_compound, epoxy_molding_compound, encapsulant,
+      molded_underfill, muf, 몰드, 몰딩, 봉지재]
     signature:
       params: [static_e, rho]
       stack_role: [top_cover]
@@ -54,7 +56,8 @@ families:
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 굽힘 강도(시험 기준 값) — 인장 강도는 보통 이보다 낮다
   laminate.substrate:
     label_ko: 적층 기판(PCB·패키지 기판)
-    aliases: [pcb, sub, substrate, core, bt, fr_4, 기판]
+    # 동박 적층판(copper clad laminate, CCL)은 기판 코어 재료 — 안의 copper는 구리 계열 아님(가장 긴 정확 일치)
+    aliases: [pcb, sub, substrate, core, bt, fr_4, copper_clad_laminate, ccl, 기판]
     signature:
       params: [static_e, rho]
       stack_role: [bottom]
@@ -93,9 +96,11 @@ families:
   semiconductor.si_die:
     label_ko: 실리콘 다이
     aliases: [die, chip, si, silicon, 다이]
-    # 이 이름(접미·붙여 쓴 변형 포함) 안의 일치는 실리콘 다이로 보지 않는다(실리콘 고무·질화규소·산화규소·탄화규소)
-    not_aliases: [silicone, si_3_n_4, sio_2, si_c, silicon_nitride, silicon_dioxide, silicon_oxide, silicon_carbide,
-                  silicon_rubber]
+    # 이 이름(접미·붙여 쓴 변형 포함) 안의 일치는 실리콘 다이로 보지 않는다(실리콘 고무·질화규소·산화규소·탄화규소,
+    # 칩 부품 chip capacitor·chip resistor·MLCC). 이름에 이것과 다이 별칭이 같이 있으면(SiC_die) 다이로 두되 "재료
+    # 토큰 다름"으로 확신도 상한 medium(계약 §6.3)
+    not_aliases: [silicone, si_3_n_4, sio_2, si_c, sic, silicon_nitride, silicon_dioxide, silicon_oxide,
+                  silicon_carbide, silicon_rubber, chip_capacitor, chip_resistor, mlcc]
     signature:
       params: [static_e, rho]
     params:
@@ -129,7 +134,7 @@ families:
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 3점 굽힘 파괴 강도 — 재료 상수가 아니고 연삭·다이싱 손상과 두께에 좌우
   polymer.die_attach:
     label_ko: 다이 접착재(DAF·페이스트)
-    aliases: [da, daf, die_attach, adhesive, 접착]
+    aliases: [da, daf, die_attach, die_bond, die_bonding, chip_attach, adhesive, 접착]
     signature:
       params: [static_e]
       stack_role: [interlayer_thin]
@@ -144,6 +149,8 @@ families:
   polymer.underfill:
     label_ko: 언더필
     aliases: [uf, underfill, 언더필]
+    # 몰드 언더필(MUF)은 몰드 수지 계열(위 polymer.emc) — 언더필로 보지 않는다
+    not_aliases: [molded_underfill, muf]
     signature:
       params: [static_e, rho]
       stack_role: [interlayer_thin]
@@ -200,7 +207,8 @@ families:
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
   metal.copper:
     label_ko: 구리(배선·도금)
-    aliases: [cu, copper, trace, plane, 구리]
+    # 다이 패드(die pad·paddle·flag)는 리드프레임의 다이 자리 — 리드프레임 계열이 따로 없어 구리 계열(다이 아님)
+    aliases: [cu, copper, trace, plane, die_pad, die_paddle, die_flag, 구리]
     signature:
       params: [static_e, rho]
     params:

@@ -203,6 +203,7 @@ class ModelPage(QWidget):
         self.material_table.setMinimumHeight(150)
         pl.addWidget(self.material_table)
         self.material_table.edited.connect(lambda: self._pkg_edited())   # 기준값·탐색 범위 편집도 PKG 미저장
+        self.material_table.edited.connect(lambda: self._refresh_suggestions())   # 제안 표시 = 창과 같은 입력
         # 재료카드 칸(단계 18 L2): 누르면 카드 고르기 창. `run_pick`은 시험에서 바꿔 끼운다(창 띄우기)
         self.material_table.card_clicked.connect(self.pick_card)
         self.run_pick: Callable[[Any], Any] = lambda dlg: dlg.exec()
@@ -681,9 +682,8 @@ class ModelPage(QWidget):
                 options, lambda fams, vals, mats: kn.check_values(fams, vals, materials=mats),
                 kn.default_limits, kn.status_line())
             assigned = {f.material: f.family_id for f in m.material_families}
-            mats = {la.material for p in m.packages for la in p.layers if la.material}
-            sugg = {mat: kn.alias_suggestion(mat, m) for mat in mats if mat not in assigned}
-            self.material_table.set_families(assigned, {k: v for k, v in sugg.items() if v})
+            # 제안 표시는 행을 채운 뒤 재료 제안 창과 같은 입력으로 만든다(`_refresh_suggestions`)
+            self.material_table.set_families(assigned, self.material_table.suggestions())
         except Exception as e:  # noqa: BLE001 - 카탈로그 오류는 분류 칸만 잃는다(기본 카탈로그 오류는 프로그램 오류)
             msg = f"재료 카탈로그를 읽지 못했습니다 — 재료 분류·물리 타당성 표시 없음: {describe_error(e)}"
             self.material_table.set_knowledge((), status=(msg, ""))      # 표 아래 줄에 이유를 남긴다
@@ -709,6 +709,23 @@ class ModelPage(QWidget):
             base = {}
         self.material_table.set_rows(rows, base)
         self._sync_card_notes()
+        self._refresh_suggestions()
+
+    def _refresh_suggestions(self) -> None:
+        """재료 표 분류 칸의 "제안: … — 확인 필요" = [재료 추천] 창과 같은 분류(`MaterialAdvisor.suggestions` — 같은
+        표 상태 입력·같은 `classify`, 단계 22 K2 최종 검증). 행을 다시 채울 때와 표를 고칠 때 다시 만든다."""
+        kn = getattr(self._app, "knowledge", None)
+        mt = self.material_table
+        if kn is None or not mt.family_options():
+            return
+        from ap_pkg_matfit.application.material_advisor import MaterialAdvisor
+        try:
+            ctx = self._propose_context()
+            ctx.pop("limits", None)
+            sugg = MaterialAdvisor(kn, self._app.project_service).suggestions(self._pkg_id or "", **ctx)
+        except Exception:  # noqa: BLE001 - 제안 표시는 보조(못 만들면 표시 없음, 창은 열 때 오류를 보인다)
+            sugg = {}
+        mt.set_suggestions(sugg)
 
     # ---- 재료카드(단계 18 L2): 칸 누르기 → 고르기 창 → 표만 바꿈(PKG 미저장), [PKG 저장] 때 연결 반영
     def _saved_cards(self, m: Any) -> dict[str, CardInfo]:

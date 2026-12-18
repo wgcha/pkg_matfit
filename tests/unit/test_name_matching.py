@@ -216,6 +216,9 @@ def _builtin() -> C.Catalog:
     return cat
 
 
+_BUILTIN = _builtin()
+
+
 @pytest.mark.parametrize("name, roles, family, confidence", [
     ("die_attach", None, "polymer.die_attach", "high"),
     ("DIE-ATTACH film", None, "polymer.die_attach", "high"),
@@ -247,7 +250,7 @@ def test_builtin_catalog_false_friends(name):
 
 def test_longer_alias_prefix_beats_shorter_exact_alias_inside():
     """더 긴 별칭이 앞부분 관계(접두·점수는 유사여도)로 일치하면 그 안쪽의 더 짧은 별칭 정확 일치는 점수가 되지 않는다."""
-    for name in ("die_attachment", "die_attaching", "Die-Attachments", "DIE ATTACHES", "die_att"):
+    for name in ("die_attachment", "die_attaching", "Die-Attachments", "DIE ATTACHES"):
         hits = M.name_scores([name], CAT)
         assert set(hits) == {"polymer.syn_da"}, (name, hits)
         c = M.classify([name], {}, None, CAT)
@@ -349,6 +352,209 @@ def test_builtin_name_variants(name, family, confidence):
     assert (c.family_id or None, c.confidence) == (family, confidence), c.candidates
     if family != "semiconductor.si_die" and name.lower().startswith(("silic", "si", "ｓｉ")):
         assert "semiconductor.si_die" not in M.name_scores([name], cat), name       # 후보에도 없다
+
+
+# ---------------------------------------------------------------- K2 최종 검증: 앞부분 관계 (i)(ii)(iii)·확인 필요 표시
+
+@pytest.mark.parametrize("name", ["die_a", "DIE_A", "Die A", "die-a", "die_a1", "DIE_A_TOP", "top_die_a", "ＤＩＥ＿Ａ",
+                                  "Die_A_2", "die_at"])
+def test_short_fragment_after_exact_alias_is_unrelated(name):
+    """(ii) 이름 묶음이 더 긴 별칭의 진부분 앞부분(die_a ⊂ die_attach)이고 짧은 정확 일치(die) 뒤가 1~2글자면 관계없는
+    조각 — 짧은 정확 일치가 원래 확신도로 이기고 더 긴 별칭은 후보도 아니다(수정 전: 다이 접착 medium)."""
+    c = M.classify([name], {}, None, CAT)
+    assert (c.family_id, c.confidence) == ("semiconductor.syn_die", "high"), c.candidates
+    assert [x.family_id for x in c.candidates] == ["semiconductor.syn_die"]
+    assert not c.candidates[0].capped
+
+
+@pytest.mark.parametrize("name", ["die_att", "DIE-ATT", "die_atta", "Die Attac"])
+def test_longer_fragment_after_exact_alias_raises_both_candidates(name):
+    """(ii) 짧은 정확 일치 뒤로 3글자 이상이면 두 후보 모두 앞부분 일치 점수의 "이름 겹침"(확신도 상한 medium) —
+    값·위치 근거가 없으면 동점이라 low(사람이 고름)."""
+    c = M.classify([name], {}, None, CAT)
+    assert (c.family_id, c.confidence) == ("", "low"), c.candidates
+    got = {x.family_id: x for x in c.candidates}
+    assert set(got) == {"polymer.syn_da", "semiconductor.syn_die"}
+    assert got["semiconductor.syn_die"].score == pytest.approx(M.PARTIAL_SCORE)
+    assert got["polymer.syn_da"].score == pytest.approx(M.PARTIAL_SCORE)
+    assert got["semiconductor.syn_die"].overlap == "die_attach" and got["polymer.syn_da"].overlap == "die"
+    assert "이름 겹침" in M.evidence_text(got["polymer.syn_da"])
+
+
+def test_overlap_candidates_follow_evidence_but_never_high():
+    # 값·위치가 다이 접착 쪽 → 다이 접착 medium, 다이 쪽(정확 별칭 die) → 다이 medium(high 아님)
+    c = M.classify(["die_att"], {"static_e": 3.0e3}, {"interlayer_thin"}, CAT)
+    assert (c.family_id, c.confidence) == ("polymer.syn_da", "medium")
+    c = M.classify(["die_att"], {"static_e": 1.3e5, "rho": 2.33e-9}, {"interlayer_thick"}, CAT)
+    assert (c.family_id, c.confidence) == ("semiconductor.syn_die", "medium")
+    assert c.candidates[0].name_kind == "exact" and c.candidates[0].capped
+    # 다른 이름에서 깨끗한 일치가 있으면 그쪽이 이긴다(같은 점수면 확인 필요 표시 없는 쪽)
+    c = M.classify(["die_att", "die"], {}, None, CAT)
+    assert (c.family_id, c.confidence) == ("semiconductor.syn_die", "high") and not c.candidates[0].capped
+    # 기억한 이름은 이름 겹침과 상관없다
+    c = M.classify(["die_att"], {}, None, CAT, {"die_att": "polymer.syn_da"})
+    assert (c.family_id, c.confidence) == ("polymer.syn_da", "high")
+
+
+def test_same_family_partial_is_not_an_overlap():
+    # 짧은 정확 일치와 더 긴 별칭이 같은 family면(mold ⊂ mold_cap 앞부분) 겹침이 아니다 — 정확 일치 그대로
+    c = M.classify(["mold_ca"], {}, None, CAT)
+    assert (c.family_id, c.confidence) == ("polymer.syn_emc", "high") and not c.candidates[0].capped
+
+
+def test_two_exact_tokens_with_fragment_stay_ambiguous():
+    """(iii) die_a_emc: die·emc 둘 다 정확 토큰, a는 관계없는 조각 → 예전(a04b21f)처럼 모호(low), 다이 접착은 후보 아님."""
+    c = M.classify(["die_a_emc"], {}, None, CAT)
+    assert (c.family_id, c.confidence) == ("", "low")
+    assert {x.family_id for x in c.candidates} == {"polymer.syn_emc", "semiconductor.syn_die"}
+
+
+def test_name_containing_whole_longer_alias_still_wins():
+    """(i) 이름이 더 긴 별칭을 통째로 품으면(die_attachment ⊇ die_attach) 긴 별칭이 이기고 안쪽 die는 지운다."""
+    c = M.classify(["die_attachment"], {}, None, CAT)
+    assert (c.family_id, c.confidence) == ("polymer.syn_da", "medium")
+    assert [x.family_id for x in c.candidates] == ["polymer.syn_da"] and not c.candidates[0].capped
+
+
+@pytest.mark.parametrize("name, token", [("SiC_die", "si_c"), ("sic-die", "si_c"), ("silicone_die", "silicone"),
+                                         ("Si3N4_die", "si_3_n_4"), ("die_SiC", "si_c")])
+def test_material_token_next_to_die_caps_at_medium(name, token):
+    """다이 별칭 옆에 그 family의 not_alias 재료 토큰(SiC·Si3N4·silicone)이 있으면 다이로 두되 "재료 토큰 다름" —
+    확신도 상한 medium(수정 전: high + "이 이름 기억" 켬)."""
+    cat = _blocked_cat("silicone", "si_3_n_4", "si_c")
+    c = M.classify([name], {}, None, cat)
+    assert (c.family_id, c.confidence) == ("semiconductor.syn_die", "medium"), c.candidates
+    assert c.candidates[0].foreign == token and c.candidates[0].capped
+    assert "재료 토큰 다름" in M.evidence_text(c.candidates[0])
+    # 값·위치가 다이와 맞아도 high는 아니다. 재료 이름 여럿 중 하나에만 있어도 같다
+    c = M.classify([name], {"static_e": 1.3e5, "rho": 2.33e-9}, {"interlayer_thick"}, cat)
+    assert c.confidence == "medium"
+    assert M.classify(["mat_1", "die", "SiC"], {}, None, cat).confidence == "medium"       # 재료 키·층 이름 따로
+    # 재료 토큰이 없으면 그대로 high, 기억한 이름은 사람이 확정해서 high
+    assert M.classify(["si_die"], {}, None, cat).confidence == "high"
+    assert M.classify([name], {}, None, cat, {"_".join(C.normalize_name(name)): "semiconductor.syn_die"}
+                      ).confidence == "high"
+
+
+# 기본 카탈로그 이름 표: m1_names(K2 재검증 독립 검증의 147개) + K2 최종 검증 사례·변형(대소문자·공백·하이픈·전각·
+# 숫자 접미). (이름, family, 확신도, a04b21f의 family). family None = 어느 쪽도 high·medium 아님(사람이 고름).
+E, S, DA, UF, SO, SR, CU, SUB, GL = ("polymer.emc", "semiconductor.si_die", "polymer.die_attach", "polymer.underfill",
+                                     "metal.solder", "polymer.solder_resist", "metal.copper", "laminate.substrate",
+                                     "ceramic_glass.glass")
+H, M_, L = "high", "medium", "low"
+NAME_TABLE = [
+    ('EMC', E, H, E), ('emc_g770', E, H, E), ('L1_EMC_A1', E, H, E), ('mold compound', E, H, E),
+    ('Mold_Compound', E, H, E), ('MOLD-COMPOUND', E, H, E), ('molding', E, H, E), ('Molding Compound', E, H, E),
+    ('epoxy molding compound', E, H, E), ('EMC_top', E, H, E), ('mold_cap', E, H, E), ('encapsulant', E, H, E),
+    ('몰드', E, M_, E), ('몰딩', E, M_, E), ('봉지재', E, H, E), ('몰드 수지', E, M_, E), ('compound', None, L, None),
+    ('moldcompound', E, M_, E), ('mold_compounds', E, M_, E), ('molding_compounds', E, M_, E), ('Molded', E, M_, E),
+    ('DAF', DA, H, DA), ('daf_01', DA, H, DA), ('L2_DAF', DA, H, DA), ('die attach film', DA, H, DA),
+    ('Die-Attach', DA, H, DA), ('die_attach_paste', DA, H, DA), ('DIE_ATTACHMENT', DA, M_, S),
+    ('die_attaching', DA, M_, S), ('die_att', None, L, S), ('DA', DA, M_, DA), ('adhesive', DA, H, DA),
+    ('접착', DA, M_, DA), ('DieAttachFilm', None, L, None), ('die adhesive', None, L, None), ('다이 접착', None, L, None),
+    ('underfill', UF, H, UF), ('UF', UF, M_, UF), ('capillary underfill', UF, H, UF), ('CUF_underfill', UF, H, UF),
+    ('언더필', UF, H, UF), ('under_fill', UF, M_, UF), ('underfills', UF, M_, UF), ('solder', SO, H, SO),
+    ('SAC305', SO, H, SO), ('sac_305_ball', SO, H, SO), ('solder_ball', SO, H, SO), ('bump', SO, H, SO),
+    ('솔더', SO, M_, SO), ('solder bump', SO, H, SO), ('solder_resist', SR, H, SR), ('Solder Resist', SR, H, SR),
+    ('solder mask', SR, H, SR), ('SR', SR, M_, SR), ('PSR', SR, H, SR), ('PSR4000', SR, H, SR), ('솔더레지스트', SR, H, SR),
+    ('solder_resist_top', SR, H, SR), ('solderresist', None, L, None), ('solder_resists', SR, M_, None),
+    ('solder_masks', SR, M_, None), ('Cu leadframe', CU, M_, CU), ('copper', CU, H, CU), ('Cu_trace', CU, H, CU),
+    ('CU_PLANE', CU, H, CU), ('구리', CU, M_, CU), ('copper_pillar', CU, H, CU), ('Cu', CU, M_, CU),
+    ('leadframe', None, L, None), ('substrate core', SUB, H, SUB), ('core', SUB, H, SUB), ('Substrate', SUB, H, SUB),
+    ('PCB', SUB, H, SUB), ('FR-4', SUB, H, SUB), ('FR4', SUB, H, SUB), ('BT_core', SUB, H, SUB), ('기판', SUB, M_, SUB),
+    ('sub', SUB, H, SUB), ('prepreg', None, L, None), ('PPG', None, L, None), ('ABF', None, L, None),
+    ('substrates', SUB, M_, SUB), ('Si die', S, H, S), ('Si_die', S, H, S), ('silicon_die', S, H, S),
+    ('silicon die', S, H, S), ('die', S, H, S), ('DIE_TOP', S, H, S), ('chip', S, H, S), ('chip_1', S, H, S),
+    ('silicon', S, H, S), ('si', S, M_, S), ('다이', S, M_, S), ('flip chip', S, H, S), ('silicon_2', S, H, S),
+    ('die1', S, H, S), ('Die-2', S, H, S), ('dies', None, L, None), ('chips', S, M_, S), ('silicone', None, L, None),
+    ('silicones', None, L, S), ('silicone gel', None, L, None), ('SiliconeGel', None, L, S),
+    ('Silicone_Rubber', None, L, None), ('siliconrubber', None, L, S), ('silicondioxide', None, L, S),
+    ('SiO2', None, L, None), ('Si3N4', None, L, None), ('SiN', None, L, None), ('silicon nitride', None, L, None),
+    ('silicon_oxide', None, L, S), ('SiC', None, L, None), ('silicone_pad', None, L, None), ('실리콘', None, L, None),
+    ('실리콘 겔', None, L, None), ('silicone1', None, L, None), ('Silicon-Carbide', None, L, None),
+    ('si_o_2', None, L, S), ('silicone_adhesive', DA, H, DA), ('silicone_underfill', UF, H, UF),
+    ('SiC_die', S, M_, S), ('silicone_die', S, M_, S), ('si3n4_die', S, M_, S), ('glass', GL, H, GL),
+    ('glass_core', None, L, None), ('유리', GL, M_, GL), ('emc_sub', None, L, None), ('dielectric', None, L, None),
+    ('polyimide', None, L, None), ('TIM', None, L, None), ('lid', None, L, None), ('stiffener', None, L, None),
+    ('chipset', S, M_, S), ('bumper', SO, M_, SO), ('copper_clad_laminate', SUB, H, CU), ('CCL', SUB, H, None),
+    ('molded_underfill', E, M_, UF), ('MUF', E, M_, None), ('sicon', None, L, None), ('diet', None, L, None),
+    ('planar', None, L, None), ('coreless', SUB, M_, SUB), ('traces', CU, M_, CU), ('balls', SO, M_, SO),
+    ('silicon_die_attach', None, L, None), ('die_attach_silicone', DA, H, DA), ('si_die_attach', DA, H, DA),
+    ('die_a', S, H, S), ('DIE_A', S, H, S), ('Die A', S, H, S), ('die_a1', S, H, S), ('DIE_A_TOP', S, H, S),
+    ('top_die_a', S, H, S), ('die-a', S, H, S), ('ＤＩＥ＿Ａ', S, H, S), ('Die_A_2', S, H, S), ('die_at', S, H, S),
+    ('solder_r', SO, H, SO), ('solder_m1', SO, H, SO), ('SOLDER-R', SO, H, SO), ('Solder M', SO, H, SO),
+    ('die_a_emc', None, L, None), ('die_atta', None, L, S), ('solder_res', None, L, SO), ('chip_att', None, L, S),
+    ('copper_clad', None, L, CU), ('sic_die', S, M_, S), ('SIC-DIE', S, M_, S),
+    ('silicon_carbide_die', S, M_, S),
+    ('Silicon Carbide', None, L, None), ('siliconcarbide', None, L, S), ('sic', None, L, None),
+    ('die_bond', DA, H, S), ('die_bonding', DA, H, S), ('chip_attach', DA, H, S), ('Die Bond', DA, H, S),
+    ('DIE-BONDING', DA, H, S), ('die_bond_film', DA, H, S), ('Chip-Attach', DA, H, S), ('die_pad', CU, H, S),
+    ('die_paddle', CU, H, S), ('die_flag', CU, H, S), ('DIE_PAD', CU, H, S), ('die pad', CU, H, S),
+    ('Die-Paddle', CU, H, S), ('die_flag1', CU, H, S), ('ＤＩＥ ＰＡＤ', CU, H, S), ('ccl', SUB, H, None),
+    ('Copper Clad Laminate', SUB, H, CU), ('copper-clad-laminate', SUB, H, CU), ('CCL_core', SUB, H, SUB),
+    ('ccl1', SUB, H, None), ('chip_capacitor', None, L, S), ('chip_resistor', None, L, S), ('mlcc', None, L, None),
+    ('Chip Capacitor', None, L, S), ('chip-resistor', None, L, S), ('chip_capacitors', None, L, S),
+    ('MLCC_1', None, L, None), ('muf', E, M_, None), ('Molded Underfill', E, M_, UF), ('MOLDED-UNDERFILL', E, M_, UF),
+    ('MUF_1', E, M_, None), ('muf2', E, M_, None),
+]
+# a04b21f 대비 family가 바뀐 이름 = 의도한 수정뿐(이유). 표의 family가 a04와 다르면 여기 있어야 하고, 여기 있으면 달라야 한다.
+_PREV = "K2 재검증(7f8e38e)"
+INTENDED_CHANGES = {
+    **{n: f"{_PREV}: 이름이 더 긴 별칭을 통째로 품음(i)" for n in ("DIE_ATTACHMENT", "die_attaching")},
+    **{n: f"{_PREV}: 복수형 유사 일치" for n in ("solder_resists", "solder_masks")},
+    **{n: f"{_PREV}: not_aliases 접미·붙여 쓰기" for n in ("silicones", "SiliconeGel", "siliconrubber", "silicondioxide",
+                                                         "silicon_oxide", "si_o_2", "siliconcarbide")},
+    **{n: "(ii) 짧은 정확 일치 뒤 3글자 이상 → 두 후보 이름 겹침(low)" for n in ("die_att", "die_atta", "solder_res",
+                                                                          "chip_att", "copper_clad")},
+    **{n: "별칭: 다이 본딩·칩 접착 = 다이 접착" for n in ("die_bond", "die_bonding", "chip_attach", "Die Bond",
+                                                      "DIE-BONDING", "die_bond_film", "Chip-Attach")},
+    **{n: "별칭: 다이 패드 = 구리(리드프레임)" for n in ("die_pad", "die_paddle", "die_flag", "DIE_PAD", "die pad",
+                                                   "Die-Paddle", "die_flag1", "ＤＩＥ ＰＡＤ")},
+    **{n: "별칭: 동박 적층판 = 기판" for n in ("copper_clad_laminate", "CCL", "ccl", "Copper Clad Laminate",
+                                          "copper-clad-laminate", "ccl1")},
+    **{n: "not_aliases: 칩 부품은 Si 다이 아님" for n in ("chip_capacitor", "chip_resistor", "Chip Capacitor",
+                                                    "chip-resistor", "chip_capacitors")},
+    **{n: "별칭·경계 이름: 몰드 언더필 = EMC medium" for n in ("molded_underfill", "MUF", "muf", "Molded Underfill",
+                                                        "MOLDED-UNDERFILL", "MUF_1", "muf2")},
+}
+
+
+@pytest.mark.parametrize("name, family, confidence, a04", NAME_TABLE)
+def test_builtin_name_table(name, family, confidence, a04):
+    c = M.classify([name], {}, None, _BUILTIN)
+    assert (c.family_id or None, c.confidence) == (family, confidence), c.candidates
+    assert (family != a04) == (name in INTENDED_CHANGES), (name, a04, INTENDED_CHANGES.get(name))
+    # 표의 "제안" 표시(K1 exact_alias)도 같은 분류 결과
+    assert C.exact_alias(_BUILTIN, {}, [name]) == family
+
+
+def test_builtin_name_table_covers_the_reported_cases():
+    names = [n for n, *_ in NAME_TABLE]
+    assert len(names) == len(set(names)) == 204                       # m1 147 + K2 최종 검증 57
+    for n in ("die_a", "DIE_A", "Die A", "die_a1", "DIE_A_TOP", "top_die_a", "solder_r", "solder_m1", "die_a_emc",
+              "SiC_die", "si3n4_die", "die_bond", "die_pad", "ccl", "chip_capacitor", "mlcc", "molded_underfill",
+              "muf"):
+        assert n in names, n
+    assert set(INTENDED_CHANGES) <= set(names)
+
+
+@pytest.mark.parametrize("name, family, confidence, caution", [
+    ("SiC_die", S, M_, "foreign"), ("si3n4_die", S, M_, "foreign"), ("silicone_die", S, M_, "foreign"),
+    ("muf", E, M_, "boundary"), ("molded_underfill", E, M_, "boundary"), ("MLCC_chip", S, M_, "foreign"),
+    ("die_att", None, L, "overlap"), ("copper_clad", None, L, "overlap"),
+])
+def test_builtin_cautions(name, family, confidence, caution):
+    c = M.classify([name], {}, None, _BUILTIN)
+    assert (c.family_id or None, c.confidence) == (family, confidence), c.candidates
+    assert caution in c.candidates[0].cautions()
+
+
+def test_not_alias_term_drops_shorter_fuzzy_alias_inside():
+    """다른 family의 더 긴 not_alias(chip_capacitor) 안의 더 짧은 별칭 유사·접두 일치(chip ⊂ chip_attach)는 버린다."""
+    for name in ("chip_capacitor", "Chip Resistor", "chip_capacitors"):
+        assert M.name_scores([name], _BUILTIN) == {}, name
+    hits = M.name_scores(["molded_underfills"], _BUILTIN)        # 같은 길이 별칭(복수형 유사)은 경계 이름으로 남는다
+    assert set(hits) == {E} and hits[E].boundary == UF
 
 
 # ---------------------------------------------------------------- 값·위치 근거(§6.4)

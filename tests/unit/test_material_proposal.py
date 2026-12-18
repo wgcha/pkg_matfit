@@ -334,6 +334,35 @@ def test_remember_default_only_high_exact_top_family():
     assert imported.confidence == "high" and not imported.remember_default
 
 
+@pytest.mark.parametrize("name, family, conf, needle", [
+    ("SiC_die", "semiconductor.si_die", "medium", "재료 토큰이 '실리콘 다이' 계열과 다름: 이름에 이 계열로 보지 않는 재료 이름(si_c)"),
+    ("si3n4_die", "semiconductor.si_die", "medium", "재료 이름(si_3_n_4)"),
+    ("muf", "polymer.emc", "medium", "경계 이름: 맞은 별칭(muf)이 '언더필' 계열에서 뺀 이름"),
+    ("die_att", "", "low", "이름 겹침: 이름이 별칭 die에도, 더 긴 별칭 die_attach의 앞부분에도 맞아"),
+])
+def test_name_caution_notes_and_remember_off(name, family, conf, needle):
+    """K2 최종 검증: 이름 확인 필요(재료 토큰 다름·경계 이름·이름 겹침)는 확신도 상한 medium, 메모 맨 앞, 기억 기본 끔."""
+    cat = _builtin()
+    p = P.propose(inp(name, names=(name,), roles=None, mode="auto"), cat, SPECS)
+    assert (p.family_id, p.confidence) == (family, conf)
+    assert p.notes and needle in p.notes[0], p.notes
+    assert not p.remember_default
+    # 이미 분류된 재료(지정됨)는 이름 메모를 내지 않는다
+    if family:
+        q = P.propose(inp(name, names=(name,), roles=None, mode="auto", current_family=family), cat, SPECS)
+        assert q.confidence == "assigned" and not any("재료 토큰" in n or "경계" in n for n in q.notes)
+
+
+def test_die_with_short_fragment_is_si_die_high_and_remembered_by_default():
+    """K2 최종 검증 회귀: die_a(관계없는 조각)는 Si 다이 high·기억 켬 — 다이 접착 E(5256)를 제안하지 않는다."""
+    cat = _builtin()
+    for name in ("die_a", "DIE_A_TOP", "top_die_a"):
+        p = P.propose(inp(name.lower(), names=(name,), roles=None, mode="auto"), cat, SPECS)
+        assert (p.family_id, p.confidence) == ("semiconductor.si_die", "high") and p.remember_default, name
+        assert {v.param: v.value for v in p.values}["static_e"] == 169000.0
+        assert not any("이름" in n for n in p.notes)
+
+
 def test_imported_package_keys_are_never_remembered():
     p = P.propose(inp("emc_mold_cap", names=("emc_mold_cap", "EMC_MOLD_CAP"), imported=True), CAT, SPECS)
     assert p.family_id == "polymer.syn_emc" and p.imported and p.applicable and not p.rememberable

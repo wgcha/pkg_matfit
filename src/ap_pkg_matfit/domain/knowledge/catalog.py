@@ -1037,34 +1037,14 @@ def _blocked_alias(not_alias: str, aliases: Iterable[str]) -> str:
 
 
 def exact_alias(catalog: Catalog, aliases: Mapping[str, str], names: Iterable[str]) -> str | None:
-    """정확한 이름 일치로 보이는 family(표시용 "제안", 확정 아님). 기억한 이름(전체 일치) → 카탈로그 별칭 전체 일치 →
-    연속 토큰 묶음(긴 것부터, 한 길이에서 family가 하나일 때만). 그 family의 `not_aliases` 묶음 안 일치는 뺀다.
-    없거나 모호하면 None."""
-    idx = alias_index(catalog)
-    known = {f.family_id for f in catalog.families}
-    nots = {f.family_id: f.not_aliases for f in catalog.families if f.not_aliases}
+    """표의 분류 칸 "제안: … — 확인 필요"에 보일 family(표시용, 확정 아님). 재료 제안 창과 같은 이름 매칭
+    (`matching.classify`, 단계 22 K2 §6.3~§6.5)을 이름만으로(값·위치 없이) 돌려 확신도 high·medium의 1위, 아니면(low)
+    None. `aliases` = 기억한 이름(사용자·팀 별칭, 이름 전체 → family). 값·위치까지 창과 같게 보려면
+    `MaterialAdvisor.suggestions`를 쓴다(PKG 재료 표가 쓰는 쪽)."""
+    from .matching import classify          # matching이 이 모듈을 쓴다(순환 import 피함)
 
-    def blocked(toks: Sequence[str], i: int, j: int, fid: str) -> bool:
-        return any(a <= i and j <= b for a, b in excluded_spans(toks, nots.get(fid, ())))
-    forms = [normalize_name(n) for n in names]
-    for toks in forms:
-        form = "_".join(toks)
-        if form and aliases.get(form) in known:
-            return aliases[form]
-    for toks in forms:
-        form = "_".join(toks)
-        if form in idx:
-            return idx[form]
-    for toks in forms:
-        for size in range(min(3, len(toks)), 0, -1):
-            hits = {idx["_".join(toks[i:i + size])] for i in range(len(toks) - size + 1)
-                    if "_".join(toks[i:i + size]) in idx
-                    and not blocked(toks, i, i + size, idx["_".join(toks[i:i + size])])}
-            if len(hits) == 1:
-                return next(iter(hits))
-            if len(hits) > 1:
-                return None
-    return None
+    cls = classify(list(names), {}, None, catalog, aliases)
+    return cls.family_id if cls.confidence in ("high", "medium") and cls.family_id else None
 
 
 # ---------------------------------------------------------------- 계획 근거

@@ -268,3 +268,26 @@ def test_pending_state_and_errors(tmp_path):
     with pytest.raises(MatfitError):
         adv.proposal_for("pkg_a", "zzz", "polymer.emc")
     assert adv.propose("pkg_a") == adv.propose("pkg_a")                         # 같은 입력 → 같은 출력
+
+
+def test_table_suggestions_are_the_window_classification(tmp_path):
+    """K2 최종 검증: 표의 "제안: … — 확인 필요" = 창과 같은 입력(이름·입력한 값·적층 위치)·같은 classify(high·medium
+    1위, low·분류됨 제외)."""
+    _fx, _app_, adv = _app(tmp_path)
+    pkg = PackageSpec("pkg_a", 14.0, 2.0, (Layer("L1", 0.3, "die_a"), Layer("L2", 0.2, "die_att"),
+                                           Layer("L3", 0.02, "sic_die"), Layer("L4", 0.4, "mat_x")))
+    mats = ("die_a", "die_att", "sic_die", "mat_x")
+
+    def both(**kw):
+        sugg = adv.suggestions("pkg_a", package=pkg, materials=mats, **kw)
+        props = adv.propose("pkg_a", package=pkg, materials=mats, **kw)
+        assert sugg == {p.material: p.family_id for p in props
+                        if p.confidence in ("high", "medium") and p.material not in (kw.get("pending_families") or {})}
+        return sugg
+    # die_att(이름 겹침)은 두꺼운 중간층이라 다이 접착 위치가 아님 → 다이 medium(상한), sic_die는 재료 토큰 다름 medium
+    assert both(pending_values={}) == {"die_a": "semiconductor.si_die", "die_att": "semiconductor.si_die",
+                                       "sic_die": "semiconductor.si_die"}
+    # 입력한 값이 바뀌면 표·창이 같이 바뀐다(die_att에 다이 접착 E → 다이 접착)
+    assert both(pending_values={"die_att.static_e": 5256.0})["die_att"] == "polymer.die_attach"
+    # 이미 분류된 재료는 제안하지 않는다
+    assert "die_a" not in both(pending_values={}, pending_families={"die_a": "semiconductor.si_die"})

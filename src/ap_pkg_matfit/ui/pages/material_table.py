@@ -385,9 +385,23 @@ class MaterialTable(QWidget):
         return list(self._fam_options)
 
     def set_families(self, assigned: Mapping[str, str], suggestions: Mapping[str, str] | None = None) -> None:
-        """저장된 분류 {재료 키: family ID}와 정확 별칭 제안(표시만, 저장하지 않음). `set_rows` 전에 부른다."""
+        """저장된 분류 {재료 키: family ID}와 분류 제안(표시만, 저장하지 않음). `set_rows` 전에 부른다."""
         self._saved_fams = {m: f for m, f in assigned.items() if f}
         self._suggest = {m: f for m, f in (suggestions or {}).items() if f}
+
+    def suggestions(self) -> dict[str, str]:
+        """지금 분류 제안 {재료 키: family ID}(표시만)."""
+        return dict(self._suggest)
+
+    def set_suggestions(self, suggestions: Mapping[str, str]) -> None:
+        """분류 제안만 바꾼다(재료 제안 창과 같은 분류 결과, 단계 22 K2 최종 검증): 바뀌었으면 분류 칸을 다시 그린다."""
+        new = {m: f for m, f in suggestions.items() if f}
+        if new == self._suggest:
+            return
+        self._suggest = new
+        for mat in self.materials():
+            self._family_cell(self._row_of(mat), mat)
+        self._fit_family_column()
 
     def family_of(self, material: str) -> str:
         """지금 확정 분류(저장 전 편집 우선, "" = 미분류)."""
@@ -420,7 +434,8 @@ class MaterialTable(QWidget):
             text, tip = self._fam_labels.get(fid, fid), f"{fid} · 두 번 눌러 바꿉니다."
         elif sug:
             text = f"제안: {self._fam_labels.get(sug, sug)} — 확인 필요"
-            tip = "재료 키·층 이름이 카탈로그 별칭과 같습니다. 두 번 눌러 고르면 확정됩니다(저장 전엔 검사하지 않음)."
+            tip = ("[재료 추천] 창과 같은 분류(재료 키·층 이름·입력한 값·적층 위치)로 확신도 높음·보통인 계열입니다. "
+                   "두 번 눌러 고르면 확정됩니다(저장 전엔 검사하지 않음).")
         else:
             text, tip = UNCLASSIFIED_TEXT, "분류하지 않으면 물리 타당성 검사를 하지 않습니다. 두 번 눌러 고릅니다."
         was = self._loading

@@ -8,17 +8,22 @@
   3자 이하 별칭은 유사·접두 일치가 없다. 이름의 연속 토큰 묶음(1~3개)을 `_`로 이어 별칭과 비교한다.
 - 가장 긴 정확 일치가 이긴다: 한 이름 안에서 정확 일치(짧은 정확·기억한 이름 = 이름 전체 포함)한 토큰 묶음 안쪽의
   더 짧은 정확 일치와, 그 묶음 안(같은 묶음 포함)의 유사·접두 일치는 점수가 되지 않는다(`die_attach` → die attach,
-  그 안의 `die` → Si 다이 아님). 더 긴 별칭이 앞부분 관계(접두, 점수 종류가 유사여도)로 일치하면 그 구간 안쪽(더 짧은
-  구간)의 더 짧은 별칭 일치(정확 포함, 기억한 이름 제외)도 점수가 되지 않는다(`die_attachment`·`die_attaching` → die attach 앞부분, 안쪽 `die` → Si 다이
-  아님). family의 `not_aliases`가 덮는 구간(접미·붙여 쓴 변형 포함, `catalog.excluded_spans`) 안 일치도 그 family
-  점수가 되지 않는다(`silicone`·`silicones`·`SiliconeGel` → Si 다이 아님). 일치 구간: 정확·유사 = 비교한 묶음,
-  접두(앞부분 관계) = 별칭이 묶음 앞부분이면 별칭 글자가 걸친 토큰까지, 아니면 묶음.
+  그 안의 `die` → Si 다이 아님). 일치 구간: 정확·유사 = 비교한 묶음, 접두(앞부분 관계) = 별칭이 묶음 앞부분이면 별칭
+  글자가 걸친 토큰까지, 아니면 묶음.
+- 앞부분 관계(K2 최종 검증): (i) 이름 묶음이 더 긴 별칭을 통째로 품으면(별칭이 묶음의 앞부분, `die_attachment` ⊇
+  `die_attach`) 그 구간 안쪽의 더 짧은 별칭 일치(정확 포함, 기억한 이름 제외)는 점수가 되지 않는다. (ii) 이름 묶음이 다른
+  family의 더 긴 별칭의 진부분 앞부분이고(`die_att`·`die_a` ⊂ `die_attach`) 그 안에 더 짧은 정확 일치(`die`)가 있으면
+  짧은 일치를 지우지 않는다 — 짧은 일치 뒤로 묶음에 3글자 이상 이어지면(`die_att`) 둘 다 앞부분 일치 점수(1.6 × 0.9)의
+  "이름 겹침" 후보(확신도 상한 medium), 1~2글자면(`die_a`·`solder_r`) 관계없는 조각이라 앞부분 일치를 버린다.
+- family의 `not_aliases`가 덮는 구간(접미·붙여 쓴 변형 포함, `catalog.excluded_spans`) 안 일치는 그 family 점수가 되지
+  않는다(`silicone`·`silicones`·`SiliconeGel` → Si 다이 아님). 그 family 일치가 구간 밖에 따로 있으면(`SiC_die`) "재료
+  토큰 다름", 다른 family의 not_aliases 구간 안 일치(`muf` ⊂ 언더필 not_aliases)는 "경계 이름" — 둘 다 확신도 상한 medium.
 - 근거(§6.4): 값 v_f(signature 파라미터마다 range 안 +1, limit 안 0, limit 밖 −1의 평균) + 위치 r_f(±0.5).
 - 확신도(§6.5): high·medium·low, 후보 = 점수 > 0인 상위 3개."""
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from typing import Iterable, Mapping, Sequence
 
@@ -30,6 +35,8 @@ SHORT_SCORE = 1.5
 SIMILAR_FACTOR = 1.6
 SIMILAR_MIN = 0.85            # 유사 일치 ratio 하한(포함)
 PREFIX_RATIO = 0.9
+PARTIAL_SCORE = SIMILAR_FACTOR * PREFIX_RATIO   # 앞부분 일치 점수 = 이름 겹침 후보 점수
+OVERLAP_TAIL_MIN = 3          # 짧은 정확 일치 뒤로 이 글자 수 이상 이어져야 더 긴 별칭의 앞부분으로 본다(이름 겹침)
 SHORT_ALIAS_MAX = 2           # 이 길이 이하 별칭의 정확 일치 = 짧은 정확(확신도 상한 medium)
 FUZZY_ALIAS_MIN = 4           # 유사·접두 일치는 이 길이 이상 별칭만
 MAX_GROUP = 3                 # 연속 토큰 묶음 최대 개수
@@ -42,6 +49,7 @@ _EPS = 1e-9
 NAME_KINDS = ("remembered", "exact", "short", "similar", "prefix", "")   # 같은 점수면 앞 종류를 기록
 NAME_KIND_KO = {"remembered": "기억한 이름", "exact": "별칭", "short": "짧은 별칭", "similar": "비슷한 이름",
                 "prefix": "앞부분 일치", "": ""}
+CAUTION_KO = {"overlap": "이름 겹침", "foreign": "재료 토큰 다름", "boundary": "경계 이름"}
 CONFIDENCES = ("high", "medium", "low", "assigned")
 
 
@@ -49,7 +57,10 @@ CONFIDENCES = ("high", "medium", "low", "assigned")
 class FamilyCandidate:
     """family 하나의 매칭 결과. `score` = 이름 점수 + 근거, `evidence` = 값 + 위치 근거(−1.5~1.5).
     `values_in`·`values_out` = 비교한 signature 값 중 range 안·밖 개수(`values_n` = 비교한 개수, 밖 중 limit 밖은
-    `values_unphysical`). `role_match` = "match" | "mismatch" | ""(모름·family가 정하지 않음)."""
+    `values_unphysical`). `role_match` = "match" | "mismatch" | ""(모름·family가 정하지 않음).
+    확인 필요 표시(K2 최종 검증, 하나라도 있으면 확신도 상한 medium — 기억한 이름 제외): `overlap` = 이름이 이 별칭과
+    다른 family 별칭(값)에 같이 걸림(짧은 정확 일치 ⊂ 더 긴 별칭의 앞부분), `foreign` = 이 family의 not_alias(값)가 재료
+    이름에 같이 있음(`SiC_die`), `boundary` = 이 일치가 다른 family(값)의 not_aliases 구간 안(경계 용어 `muf`)."""
     family_id: str
     score: float
     name_kind: str = ""
@@ -61,6 +72,21 @@ class FamilyCandidate:
     name_score: float = 0.0
     values_n: int = 0
     values_unphysical: int = 0
+    overlap: str = ""
+    foreign: str = ""
+    boundary: str = ""
+
+    @property
+    def capped(self) -> bool:
+        """확인 필요 표시가 있어 high가 될 수 없다(기억한 이름은 사람이 확정한 이름이라 제외)."""
+        return self.name_kind != "remembered" and bool(self.overlap or self.foreign or self.boundary)
+
+    def cautions(self) -> tuple[str, ...]:
+        """확인 필요 표시 종류("overlap"·"foreign"·"boundary") — 기억한 이름이면 없음."""
+        if self.name_kind == "remembered":
+            return ()
+        return tuple(k for k, v in (("overlap", self.overlap), ("foreign", self.foreign),
+                                     ("boundary", self.boundary)) if v)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,9 +150,13 @@ def _better(a: tuple[float, str], b: tuple[float, str]) -> tuple[float, str]:
 
 @dataclass(frozen=True, slots=True)
 class NameHit:
+    """family 하나의 이름 점수. `overlap`·`foreign`·`boundary` = 확인 필요 표시(`FamilyCandidate`와 같은 뜻)."""
     score: float = 0.0
     kind: str = ""
     alias: str = ""
+    overlap: str = ""
+    foreign: str = ""
+    boundary: str = ""
 
 
 EXACT_KINDS = ("remembered", "exact", "short")
@@ -158,49 +188,120 @@ def _hit_end(tokens: Sequence[str], i: int, j: int, r: str, alias: str, kind: st
     return j
 
 
+@dataclass(slots=True)
+class _Hit:
+    """이름 하나 안의 일치 하나(계산 중에만 쓴다). [i, j) = 일치 구간."""
+    family_id: str
+    score: float
+    kind: str
+    alias: str
+    i: int
+    j: int
+    overlap: str = ""
+    boundary: str = ""
+
+
+def _better_hit(cur: NameHit | None, new: NameHit) -> bool:
+    """new가 cur보다 낫다: 점수가 크고, 같으면 종류 순서(기억 > 정확 > 짧은 > 유사 > 접두), 같으면 확인 필요 표시 없는 쪽."""
+    if cur is None:
+        return True
+    if new.score > cur.score + _EPS:
+        return True
+    if abs(new.score - cur.score) > _EPS:
+        return False
+    a, b = NAME_KINDS.index(cur.kind), NAME_KINDS.index(new.kind)
+    if b != a:
+        return b < a
+    return bool(cur.overlap or cur.boundary) and not (new.overlap or new.boundary)
+
+
+def _overlaps(toks: Sequence[str], hits: list[_Hit], partial: Sequence[_Hit]) -> set[int]:
+    """규칙 (ii): 이름 묶음이 더 긴 별칭의 진부분 앞부분인 일치 P(`die_att` ⊂ `die_attach`) 안에 다른 family의 더 짧은
+    정확 일치 h(`die`)가 있으면 h를 지우지 않는다. h 뒤로 P 구간에 `OVERLAP_TAIL_MIN`글자 이상 이어지면 P와 h 모두
+    앞부분 일치 점수의 이름 겹침 후보, 아니면 P는 관계없는 조각(버림). 버릴 P의 id 집합을 돌려준다."""
+    drop: set[int] = set()
+    for p in partial:
+        inner = [h for h in hits if h.kind in ("exact", "short") and h.family_id != p.family_id
+                 and p.i <= h.i and h.j <= p.j and h.j - h.i < p.j - p.i]
+        if not inner:
+            continue                                         # 같은 family 안쪽 일치뿐이거나 없음 → 그대로
+        tail = sum(len(t) for t in toks[max(h.j for h in inner):p.j])
+        if tail < OVERLAP_TAIL_MIN:
+            drop.add(id(p))                                  # die_a·solder_r: 짧은 정확 일치가 원래대로 이긴다
+            continue
+        short = max(inner, key=lambda h: (h.j - h.i, len(h.alias)))
+        p.score, p.overlap = min(p.score, PARTIAL_SCORE), short.alias
+        for h in inner:
+            h.score, h.overlap = min(h.score, PARTIAL_SCORE), p.alias
+    return drop
+
+
 def name_scores(names: Iterable[str], catalog: Catalog, remembered: Mapping[str, str] | None = None
                 ) -> dict[str, NameHit]:
     """family ID → 이름 점수(모든 이름·별칭 중 최댓값). 기억한 이름은 이름 전체 토큰이 그 이름과 같을 때만.
-    한 이름 안에서 더 긴 정확 일치 묶음 안쪽의 일치, family `not_aliases` 묶음 안의 일치는 버린다."""
+    한 이름 안에서 더 긴 정확 일치 묶음 안쪽의 일치, 이름이 통째로 품은 더 긴 별칭 안쪽의 일치, family `not_aliases`
+    묶음 안의 일치는 버린다. 이름 겹침·재료 토큰 다름·경계 이름은 확인 필요 표시로 남긴다(§6.3)."""
     known = {f.family_id for f in catalog.families}
     forms = [normalize_name(n) for n in names]
     out: dict[str, NameHit] = {}
-
-    def offer(fid: str, score: float, kind: str, alias: str) -> None:
-        cur = out.get(fid, NameHit())
-        if _better((cur.score, cur.kind), (score, kind)) != (cur.score, cur.kind):
-            out[fid] = NameHit(score, kind, alias)
+    foreign: dict[str, str] = {}                                   # family → 재료 이름에 있는 그 family not_alias
 
     for toks in forms:
         full = "_".join(toks)
         fid = (remembered or {}).get(full) if full else None
-        hits: list[tuple[str, float, str, str, int, int]] = []      # (family, 점수, 종류, 별칭, 시작, 끝)
+        hits: list[_Hit] = []
         if fid in known:
-            hits.append((str(fid), REMEMBERED_SCORE, "remembered", full, 0, len(toks)))
+            hits.append(_Hit(str(fid), REMEMBERED_SCORE, "remembered", full, 0, len(toks)))
         spans = name_spans(toks)
-        longer: list[tuple[int, int, int]] = []                     # 앞부분 관계 일치(시작, 끝, 별칭 길이)
+        blocked_by: dict[str, tuple[tuple[int, int], ...]] = {}
+        terms: list[tuple[str, int, int, int]] = []                 # (family, 시작, 끝, not_alias 길이)
         for fam in catalog.families:
-            blocked = excluded_spans(toks, fam.not_aliases)
+            for na in fam.not_aliases:
+                got = excluded_spans(toks, (na,))
+                if got:
+                    blocked_by[fam.family_id] = blocked_by.get(fam.family_id, ()) + got
+                    terms += [(fam.family_id, a, b, len(na)) for a, b in got]
+                    foreign.setdefault(fam.family_id, na)
+        longer: list[tuple[int, int, int]] = []          # (i) 이름이 통째로 품은 더 긴 별칭(시작, 끝, 별칭 길이)
+        partial: list[_Hit] = []                         # (ii) 이름 묶음이 더 긴 별칭의 진부분 앞부분
+        for fam in catalog.families:
+            blocked = blocked_by.get(fam.family_id, ())
             for alias in fam.aliases:
                 for i, j, r in spans:
                     s, kind = alias_score(r, alias)
                     if s <= 0:
                         continue
-                    related = kind != "" and kind not in EXACT_KINDS and prefix_related(r, alias)
+                    related = kind not in EXACT_KINDS and prefix_related(r, alias)
                     j = _hit_end(toks, i, j, r, alias, "prefix" if related else kind)
                     if _inside(i, j, blocked):
                         continue
-                    hits.append((fam.family_id, s, kind, alias, i, j))
-                    if related:
+                    around = [(g, n) for g, a, b, n in terms if g != fam.family_id and a <= i and j <= b]
+                    if kind not in EXACT_KINDS and any(n > len(alias) for _g, n in around):
+                        continue        # 다른 family의 더 긴 not_alias(chip_capacitor) 안의 더 짧은 별칭 유사·접두(chip_attach)
+                    bnd = around[0][0] if around else ""
+                    h = _Hit(fam.family_id, s, kind, alias, i, j, boundary=bnd)
+                    hits.append(h)
+                    if related and len(r) < len(alias):
+                        partial.append(h)
+                    elif related:
                         longer.append((i, j, len(alias)))
-        # 더 긴 별칭의 앞부분 관계 일치(접두·토큰 경계) 구간 안쪽(더 짧은 구간)의 더 짧은 별칭 일치(정확 포함)는 버린다
-        # (die_attachment → die_attach 앞부분, 안쪽 die → Si 다이 아님). 남은 정확 일치가 가장 긴 정확 일치 규칙을 이룬다.
-        hits = [h for h in hits if h[2] == "remembered" or not any(
-            a <= h[4] and h[5] <= b and b - a > h[5] - h[4] and n > len(h[3]) for a, b, n in longer)]
-        exact = [(i, j) for _f, _s, kind, _a, i, j in hits if kind in EXACT_KINDS]
-        for f, s, kind, alias, i, j in hits:
-            if not _inside(i, j, exact, strict=kind in EXACT_KINDS):
-                offer(f, s, kind, alias)
+        # (i) 이름이 통째로 품은 더 긴 별칭 구간 안쪽(더 짧은 구간)의 더 짧은 별칭 일치(정확 포함)는 버린다
+        # (die_attachment → die_attach, 안쪽 die → Si 다이 아님). (ii) 이름 겹침은 남은 일치로 본다. 남은 정확 일치가
+        # 가장 긴 정확 일치 규칙을 이룬다.
+        hits = [h for h in hits if h.kind == "remembered" or not any(
+            a <= h.i and h.j <= b and b - a > h.j - h.i and n > len(h.alias) for a, b, n in longer)]
+        alive = {id(h) for h in hits}
+        drop = _overlaps(toks, hits, [p for p in partial if id(p) in alive])
+        hits = [h for h in hits if id(h) not in drop]
+        exact = [(h.i, h.j) for h in hits if h.kind in EXACT_KINDS]
+        for h in hits:
+            if not _inside(h.i, h.j, exact, strict=h.kind in EXACT_KINDS):
+                hit = NameHit(h.score, h.kind, h.alias, h.overlap, "", h.boundary)
+                if _better_hit(out.get(h.family_id), hit):
+                    out[h.family_id] = hit
+    for f, hit in list(out.items()):
+        if f in foreign and hit.kind != "remembered":
+            out[f] = replace(hit, foreign=foreign[f])            # SiC_die: 다이로 두되 확인 필요
     return out
 
 
@@ -252,7 +353,7 @@ def score_family(family: Family, hit: NameHit, values: Mapping[str, float],
     r, match = role_evidence(family, roles)
     e = v + r
     return FamilyCandidate(family.family_id, hit.score + e, hit.kind, hit.alias, e, n_in, n_out, match, hit.score,
-                           n, n_bad)
+                           n, n_bad, hit.overlap, hit.foreign, hit.boundary)
 
 
 # ---------------------------------------------------------------- 확신도(§6.5)
@@ -263,7 +364,8 @@ def rank(candidates: Iterable[FamilyCandidate]) -> tuple[FamilyCandidate, ...]:
 
 
 def confidence_of(ranked: Sequence[FamilyCandidate]) -> tuple[str, float]:
-    """(확신도 high|medium|low, margin). `ranked`는 `rank`의 결과(모든 family)."""
+    """(확신도 high|medium|low, margin). `ranked`는 `rank`의 결과(모든 family). 1위에 확인 필요 표시(이름 겹침·재료
+    토큰 다름·경계 이름, `FamilyCandidate.capped`)가 있으면 high가 되지 않는다(상한 medium)."""
     if not ranked:
         return "low", 0.0
     f = ranked[0]
@@ -271,7 +373,7 @@ def confidence_of(ranked: Sequence[FamilyCandidate]) -> tuple[str, float]:
     wide = margin + _EPS >= MARGIN_MIN
     strong = f.name_kind in ("remembered", "exact")
     rival = any(g.evidence + _EPS >= EVIDENCE_STRONG and g.evidence > f.evidence + _EPS for g in ranked[1:])
-    if strong and f.evidence + _EPS >= 0 and wide and not rival:
+    if strong and f.evidence + _EPS >= 0 and wide and not rival and not f.capped:
         return "high", margin
     named = f.name_score > _EPS
     if wide and ((named and f.evidence + _EPS >= 0) or (not named and f.evidence + _EPS >= EVIDENCE_STRONG)):
@@ -292,10 +394,12 @@ def classify(names: Iterable[str], values: Mapping[str, float], roles: Iterable[
 
 
 def evidence_text(c: FamilyCandidate | None) -> str:
-    """근거 한 줄(예 "별칭 emc · 값 2/2 · 위치 맞음"). 별칭·기억한 이름은 표시만 한다(신뢰하지 않는 입력)."""
+    """근거 한 줄(예 "별칭 emc · 값 2/2 · 위치 맞음", 확인 필요면 "별칭 die · 재료 토큰 다름 · 값 없음"). 별칭·기억한
+    이름은 표시만 한다(신뢰하지 않는 입력)."""
     if c is None:
         return "근거 없음"
     parts = [f"{NAME_KIND_KO[c.name_kind]} {c.alias}" if c.name_kind else "이름 근거 없음"]
+    parts += [CAUTION_KO[k] for k in c.cautions()]
     if c.values_n:
         txt = f"값 {c.values_in}/{c.values_n}"
         if c.values_unphysical:
@@ -310,7 +414,7 @@ def evidence_text(c: FamilyCandidate | None) -> str:
     return " · ".join(parts)
 
 
-__all__ = ["Classification", "FamilyCandidate", "NameHit", "alias_score", "classify", "confidence_of",
+__all__ = ["CAUTION_KO", "Classification", "FamilyCandidate", "NameHit", "alias_score", "classify", "confidence_of",
            "evidence_text", "name_groups", "name_scores", "name_spans", "prefix_related", "rank", "role_evidence",
            "score_family", "similarity",
            "value_evidence", "CONFIDENCES", "NAME_KINDS", "NAME_KIND_KO", "SIMILAR_MIN"]
