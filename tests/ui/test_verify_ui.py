@@ -14,17 +14,20 @@ from PySide6.QtWidgets import QAbstractItemView, QPushButton, QScrollArea, QTabW
 
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.run_service import RunRequest
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.verify import VerifyStudy, VerifyVariant, normalized
 from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions
 from ap_pkg_matfit.ui import verify_model as vm
 from ap_pkg_matfit.ui.pages.material_cards_page import VERIFY_RAW_USE, VERIFY_VALUE_USE, CardPickDialog
 from ap_pkg_matfit.ui.pages.verify_plan import C_CHECK, C_COMBO, COMBO_LINK, V_LABEL, V_PKG
+from ap_pkg_matfit.ui.pages.verify_result import T_STATUS
 from tests.fixtures.chit_project import register_truth
 from tests.fixtures.verify_project import A, B, copy_env, verify_template
 
 TITLES = ("1. 환경", "2. 모델(PKG·시험)", "3. 시험 케이스·데이터", "4. 해석 계획", "5. 실행·진행 상황", "6. 결과·리포트")
 MODE_TITLES = ["최적화", "가상검증"]
+MODE_KEYS = ("stage", "monitor", "report")
 DEFAULT_CASES = ("chit_25", "chit_32", "b_front", "b_rear", "c_new")
 DONE = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS, RunStatus.FAILED, RunStatus.CANCELLED)
 
@@ -130,6 +133,14 @@ def test_tabs_mode_tabs_linked_and_old_tabs_gone(window, env):
     win.pages["report"].mode_tabs.setCurrentIndex(0)                    # 6번에서 되돌림
     assert win.mode == "optimize"
     assert all(win.pages[k].mode_tabs.mode() == "optimize" for k in ("stage", "monitor", "report"))
+    win.pages["monitor"].mode_tabs.setCurrentIndex(1)                   # 5번에서도 셋이 함께
+    assert win.mode == "verify" and all(win.pages[k].mode_tabs.mode() == "verify" for k in MODE_KEYS)
+    seen: list[str] = []
+    win.pages["stage"].mode_tabs.mode_changed.connect(seen.append)
+    win.set_mode("optimize")                                            # 코드로 바꾼 것은 신호를 내지 않는다
+    assert seen == [] and all(win.pages[k].mode_tabs.mode() == "optimize" for k in MODE_KEYS)
+    with pytest.raises(ValueError):
+        win.set_mode("study")
     rep = win.pages["report"]
     assert not hasattr(rep, "library") and not hasattr(rep, "study")
     with pytest.raises(ImportError):
@@ -364,6 +375,68 @@ def test_verify_run_flow_grid_log_result_and_list_filtering(window, env, pump):
     assert runs.run_ids() == [rid]
 
 
+# ---------------------------------------------------------------- 1·7. 제출 → 5번 같은 모드, 감시는 모드를 따른다
+
+def test_submit_opens_tab5_in_run_mode_and_watch_follows_mode(window, env, pump):
+    app = env.app()
+    register_truth(app)                                                  # 최적화 레시피 검증용 CHIT 데이터(합성)
+    win = window(app)
+    vp = _open_verify_plan(win, pump)
+    vrid = vp.run_verify()
+    auto, runs = win.pages["auto"], win.pages["verify_runs"]
+    assert vrid and win.mode == "verify" and runs.run_id == vrid and win.event_bridge.run_id == vrid
+    assert auto.panel.run_id is None and vrid not in auto.run_ids()       # RunPanel은 가상검증 계획을 읽지 않는다
+    assert pump(lambda: "가상검증" in win.statusBar().currentMessage(), 10)
+    msg = win.statusBar().currentMessage()                              # 상태 표시줄: 실행 이름 + 설계안(단계 아님)
+    assert msg.startswith(runs.label_of(vrid)) and "단계" not in msg, msg
+    # 가상검증 모드인 채로 4 › 최적화 [이 계획으로 실행] → 5 › 최적화에서 그 실행
+    st = win.pages["stage"]
+    win.tabs.setCurrentWidget(st)
+    st.picker.choose(env.fx.recipe_path)
+    assert win.mode == "verify"
+    orid = st.run_plan()
+    assert orid, st.message.text() + st.result_label.text()
+    assert win.mode == "optimize" and all(win.pages[k].mode_tabs.mode() == "optimize" for k in MODE_KEYS)
+    assert win.tabs.currentWidget() is win.pages["monitor"] and "› 최적화" in st.message.text()
+    assert auto.panel.run_id == orid and auto.run_ids()[0] == orid and auto.run_table.item(0, 0).isSelected()
+    assert win.event_bridge.run_id == orid and runs.run_id == vrid       # 가상검증 쪽 선택은 그대로
+    assert win.pages["report"].run_id == orid and win.pages["report"].run_combo.findData(vrid) < 0
+    # 모드를 바꾸면 이벤트 감시가 그 모드에서 고른 실행으로 옮겨 간다
+    win.pages["monitor"].mode_tabs.setCurrentIndex(1)
+    assert win.mode == "verify" and win.event_bridge.run_id == vrid
+    win.pages["report"].mode_tabs.setCurrentIndex(0)
+    assert win.mode == "optimize" and win.event_bridge.run_id == orid
+    # 다른 모드의 실행을 보여 주면(show_run) 그 실행의 모드로 바뀐다
+    win.show_run(vrid)
+    assert win.mode == "verify" and win.tabs.currentWidget() is win.pages["monitor"]
+    assert runs.run_id == vrid and auto.panel.run_id == orid and win.pages["verify_result"].run_id == vrid
+
+
+# ---------------------------------------------------------------- 3·6. 미리보기 오류: 창 안 글, "—", 저장 없음
+
+def test_preview_error_is_inline_and_resets_counts(window, env, pump, monkeypatch):
+    app = env.app()
+    win = window(app)
+    vp = _open_verify_plan(win, pump)
+    assert vp.variant_runs_text("base") not in ("", "—") and vp.combo_text("b_front").startswith("✓")
+
+    def boom(_study):  # noqa: ANN001, ANN202
+        raise MatfitError(ErrorCode.INVALID_INPUT, "미리보기 실패(시험)")
+
+    monkeypatch.setattr(app.verify, "preview", boom)
+    vid = vp.add_variant()
+    assert vp.wait_preview()
+    assert vp.preview() is None and vp.count_label.text() == "해석 —"
+    assert vp.variant_runs_text("base") == "—" and vp.variant_runs_text(vid) == "—"
+    assert vp.combo_text("b_front") == "—"
+    assert "미리보기 실패(시험)" in vp.issues_label.text() and not vp.run_btn.isEnabled()
+    assert not (env.root / "verify" / "study.json").exists()               # 오류면 자동 저장하지 않는다
+    monkeypatch.undo()
+    vp.set_label(vid, "다시")                                            # 고치면 다시 계산·저장
+    assert vp.wait_preview() and vp.variant_runs_text(vid) not in ("", "—") and vp.issues_label.text() == ""
+    assert app.verify.load_study() == normalized(vp.study())
+
+
 # ---------------------------------------------------------------- 9. 취소·재개
 
 def test_cancel_and_resume_from_grid(window, env, pump):
@@ -437,7 +510,7 @@ def _fits(win, page, buttons: list[QPushButton], pump) -> None:  # noqa: ANN001
 
 
 def test_laptop_1280x720_no_clipping(window, env, pump):
-    app = env.app()
+    app = env.app(MockOptions(fail_jobs=((".v2.b_rear", ErrorCode.NUMERICAL_FAILURE),)))     # 6번 상태 칸 "실패 <code>"
     app.verify.save_study(VerifyStudy((VerifyVariant("base", "기본", A), VerifyVariant("v2", "PKG B", B)),
                                       ("b_front", "b_rear", "c_new")))
     win = window(app, (1280, 720))
@@ -465,6 +538,11 @@ def test_laptop_1280x720_no_clipping(window, env, pump):
     assert pump(lambda: res.run_id == rid and res.rows(), 10)
     _fits(win, win.pages["report"], [], pump)
     assert res.table.horizontalScrollBar().maximum() == 0
+    fm = res.table.fontMetrics()
+    assert any(r.status_text == "실패 NUMERICAL_FAILURE" for r in res.rows())
+    longest = "실패 LICENSE_UNAVAILABLE"                                  # 가장 긴 칸 오류 코드
+    for text in [r.status_text for r in res.rows()] + [longest]:        # 상태 칸은 줄임표 없이(칸 안쪽 여백 8 + 8)
+        assert fm.horizontalAdvance(text) + 16 <= res.table.columnWidth(T_STATUS), text
 
 
 # ---------------------------------------------------------------- 13. 카드 고르기 창 두 문맥

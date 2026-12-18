@@ -352,9 +352,11 @@ class MainWindow(QMainWindow):
             p.on_summary(s)
         self.pages["monitor"].on_summary(s)
         self.pages["verify_runs"].on_summary(s)
-        self.statusBar().showMessage(f"{s.run_id}: {format_summary(s)}")
+        verify = s.run_id in self.pages["verify_runs"].run_ids()
+        self.statusBar().showMessage(self.pages["verify_runs"].summary_text(s) if verify
+                                     else f"{s.run_id}: {format_summary(s)}")
         if is_terminal(str(s.status)):
-            if s.run_id in self.pages["verify_runs"].run_ids():
+            if verify:
                 self.pages["verify_result"].refresh_runs()
             else:
                 self.pages["report"].refresh_runs()

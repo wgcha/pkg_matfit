@@ -109,7 +109,7 @@ def test_agent_drives_model_to_results(tmp_path, monkeypatch):
     cs = write("case_set", {"case_ids": list(CASES), "velocity_mm_s": 100.0}, changes=False)
     assert cs["changed"] == [] and [r["case_id"] for r in cs["cases"]] == list(CASES)
 
-    # ---- 4. 최적화 계획
+    # ---- 4. 해석 계획 › 최적화
     keys = ok("fit_key_options", {"role": "static"})
     by_key = {k["key"]: k for k in keys["keys"]}
     assert {"die.static_e", "emc.static_e"} <= set(by_key)

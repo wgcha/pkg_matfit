@@ -12,8 +12,6 @@ class AppLike(Protocol):
     worker: Any
     approval_service: Any
     publish_service: Any
-    library: Any
-    virtual_test_service: Any
     profile_catalog: Any        # ExecutionProfile 조회(실행 프로필·가상검증)
     rigs: Any                   # 단계 8: RigService(시험기 가져오기·역할·인터페이스), 없을 수 있음(None)
     rig_recipes: Any            # 단계 8: RigRecipeService(CHIT 시험 레시피 초안·생성·확정)

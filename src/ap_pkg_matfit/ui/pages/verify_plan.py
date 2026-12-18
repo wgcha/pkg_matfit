@@ -933,8 +933,13 @@ class VerifyPlanPanel(QWidget):
     def _preview_failed(self, exc: object) -> None:
         if self._task_req != self._req:
             return
+        self._show_preview_error(exc, self._task_req)
+
+    def _show_preview_error(self, exc: object, req: int) -> None:
         self._preview = None
-        self._applied = self._task_req
+        self._applied = req
+        self._update_runs()                 # 미리보기 오류: 설계안 '해석' 칸·조합 칸은 "—"(옛 수를 남기지 않음)
+        self._update_combo_cells()
         self.count_label.setText("해석 —")
         self.issues_label.setText(describe_error(exc))  # type: ignore[arg-type]
         self.run_btn.setEnabled(False)
@@ -955,7 +960,7 @@ class VerifyPlanPanel(QWidget):
             try:
                 pv = self._svc.preview(self._study)
             except Exception as e:  # noqa: BLE001
-                self.issues_label.setText(describe_error(e))
+                self._show_preview_error(e, self._req)
                 return
             self._apply_preview(pv, self._req)
             return

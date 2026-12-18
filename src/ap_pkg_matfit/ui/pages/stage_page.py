@@ -72,7 +72,7 @@ class StagePage(QWidget):
         self.save_btn = QPushButton("저장")
         self.save_btn.setToolTip("레시피를 저장하고 바로 검증합니다(결과는 옆과 '검사' 카드에 표시).")
         self.run_btn = QPushButton("이 계획으로 실행")
-        self.run_btn.setToolTip("저장 → 검증(오류면 멈춤) → 제출 후 '5. 실행·진행 상황' 탭에서 진행을 보여 줍니다.")
+        self.run_btn.setToolTip("저장 → 검증(오류면 멈춤) → 제출 후 '5. 실행·진행 상황 › 최적화'에서 진행을 보여 줍니다.")
         theme.set_role("primary", self.run_btn)
         self.profile_combo = QComboBox()
         self.profile_combo.setToolTip("이 계획을 실행할 실행 프로필(레시피 execution_profile). 1. 환경에서 고른 프로필이 "
@@ -663,7 +663,7 @@ class StagePage(QWidget):
             self.message.setText(describe_error(e))
             theme.set_tone(self.message, "danger")
             return None
-        self.message.setText(f"제출됨: {run_id} ({self._saved_rel}). '5. 실행·진행 상황' 탭에서 진행을 봅니다.")
+        self.message.setText(f"제출됨: {run_id} ({self._saved_rel}). '5. 실행·진행 상황 › 최적화'에서 진행을 봅니다.")
         theme.set_tone(self.message, "success")
         self.plan_submitted.emit(run_id)
         return run_id

@@ -100,9 +100,10 @@ class VerifyResultPanel(QWidget):
         split.addWidget(right)
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 1)
-        # 처음 나눔: 표 쪽을 넓게(1280 폭에서 7열이 가로 스크롤·상태 줄임표 없이 들어가게). 곡선 그림의 크기 힌트가 커서
-        # 그냥 두면 오른쪽이 표를 최소 폭까지 밀어낸다. 그 뒤 창 크기 변화는 1 : 1로 나눈다.
-        split.setSizes([780, 460])
+        # 처음 나눔: 표 쪽을 넓게(1280 폭에서 7열이 가로 스크롤 없이, 상태 칸 "실패 <code>"가 가장 긴 오류 코드까지 줄임표
+        # 없이 들어가게). 곡선 그림의 크기 힌트가 커서 그냥 두면 오른쪽이 표를 최소 폭까지 밀어낸다. 그 뒤 창 크기 변화는
+        # 1 : 1로 나눈다.
+        split.setSizes([800, 440])
         left.setMinimumWidth(360)
         right.setMinimumWidth(320)
         self.canvas.setMinimumWidth(300)

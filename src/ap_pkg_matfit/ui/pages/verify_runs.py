@@ -449,6 +449,19 @@ class VerifyRunsPanel(QWidget):
         if not self._timer.isActive():
             self._timer.start()
 
+    def summary_text(self, s: Any) -> str:
+        """상태 표시줄 한 줄(가상검증 실행): '<label> · 가상검증: <상태> · 진행 d/p · 설계안 <이름>'. 실행 요약의 stage_id는
+        가상검증에서 설계안 ID라 '단계'로 쓰지 않는다(가상검증에는 Stage가 없다)."""
+        planned = "?" if s.planned_count is None else s.planned_count
+        txt = f"{self.label_of(s.run_id)} · 가상검증: {status_label(str(s.status))} · 진행 {s.done_count}/{planned}"
+        if s.stage_id:
+            g = self._grid
+            names = dict(g.variants) if g is not None and g.run_id == s.run_id else {}
+            txt += f" · 설계안 {names.get(s.stage_id, s.stage_id)}"
+        if s.error_code:
+            txt += f" · 오류 {s.error_code}"
+        return txt
+
     def _timed_refresh(self) -> None:
         self.refresh_grid()
         if self.status is not None and is_terminal(self.status):
