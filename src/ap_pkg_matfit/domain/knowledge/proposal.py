@@ -15,21 +15,22 @@
   적는다. 다른 경화 형식의 기준값은 `clears`로 지운다(`HARDENING_PARAMS`).
 - 원본 카드 재료: 분류만(값·범위 없음). 값 카드 재료: 값을 적용하면 카드 값과 달라진다는 `notes`.
 - 이름 확인 필요(K2 최종 검증, `name_notes`): 적용할 family(low면 1위 후보)의 이름 근거에 이름 겹침·재료 토큰 다름·경계
-  이름 표시가 있으면 그 이유를 `notes` 맨 앞에 적는다(확신도 상한 medium이라 "이 이름 기억" 기본값도 끔).
+  이름·모르는 옆 낱말 표시가 있거나 수식 토큰 규칙이 걸렸으면 그 이유를 `notes` 맨 앞에 적는다. 메모는 최종 결과(적용할
+  family·확신도·"이 이름 기억" 기본값)에서 만든다(K2 마지막 검증 — 메모가 결과와 어긋나지 않게).
 - 적용 계획(`apply_plan`): low 확신도는 사람이 family를 직접 고른 행(`chosen`)만. 별칭 기억은 사람이 확인한 규칙 행
   (`source == "rules"`)의 재료 키만 — 에이전트 제안(`source == "agent"`)·층 이름·`.k` 이름은 기억하지 않는다. 가져온 PKG의
   재료 키(`imported` — 기본 키가 `.k` 재료 제목·부품 이름에서 온다)도 기억하지 않는다."""
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable, Mapping, Sequence
 
 from ..materials import ParameterSpec
 from ..search_bounds import (Limit, auto_rule_text, key_bounds, legacy_log, limit_conflict, limit_text, merge_limit,
                              norm_limit)
 from .catalog import HARDENING_PARAMS, LAYER_KO, Catalog, Family, ParamEntry
-from .matching import CONFIDENCES, Classification, FamilyCandidate, classify, evidence_text
+from .matching import CONFIDENCES, NAME_KIND_KO, Classification, FamilyCandidate, classify, evidence_text
 from .plausibility import AT_LIMIT_FRACTION, position
 
 BASE_PARAMS = ("rho", "nu", "static_e", "dynamic_e")
@@ -47,12 +48,12 @@ NOTE_RAW_CARD = "원본 카드 재료 — 분류만 적용합니다(값·범위�
 NOTE_VALUE_CARD = "값 카드 연결 재료 — 값을 적용하면 카드 값과 달라져 '수정됨'이 됩니다"
 NOTE_NO_PARAMS = "이 계열은 카탈로그 값이 없습니다 — 분류만 적용합니다"
 LIMIT_SIDE_KO = {"user": "사용자 절대 한계", "catalog": "카탈로그 한계", "": "모델 한계"}
-NOTE_CHECK = "확신도는 보통 이하이고 '이 이름 기억'은 기본으로 끕니다. 계열을 확인하세요"
 _REL = 1e-9
 
 __all__ = ["ApplyPlan", "CardRef", "FamilyCandidate", "HistoryPrior", "MaterialInput", "MaterialProposal",
            "ProposedBound", "ProposedValue", "apply_plan", "changed_count", "evidence_text", "history_map",
-           "mode_allows", "name_notes", "near_edge", "propose", "propose_for", "proposal_values", "BASE_PARAMS",
+           "check_note", "mode_allows", "name_notes", "near_edge", "propose", "propose_for", "proposal_values",
+           "BASE_PARAMS",
            "CONFIDENCE_KO", "EROSION_PARAMS", "MODE_KO", "ORIGIN_KO"]
 
 
@@ -402,14 +403,32 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
 
 # ---------------------------------------------------------------- 이름 확인 필요 메모
 
-def name_notes(classification: Classification | None, family_id: str, catalog: Catalog) -> tuple[str, ...]:
-    """이름 근거의 확인 필요 표시(§6.3) → 메모. 적용할 family의 후보, family가 없으면(low) 1위 후보의 이름 겹침만. 수식
-    토큰 규칙으로 버린 일치(`Classification.modified`)가 있으면 그 이유도(low 포함 — 왜 그 계열이 아닌지).
-    별칭·not_alias·수식 토큰은 카탈로그 문자열이라 그대로 보인다(재료 이름 자체는 신뢰하지 않는 입력이라 메모에 넣지 않음)."""
+def check_note(confidence: str, remember: bool) -> str:
+    """확인 요청 꼬리 문구 — 최종 확신도와 "이 이름 기억" 기본값을 그대로 적는다(메모가 결과와 어긋나지 않게)."""
+    return (f"확신도는 {CONFIDENCE_KO.get(confidence, confidence)}이고 '이 이름 기억'은 기본으로 "
+            f"{'켭니다' if remember else '끕니다'}. 계열을 확인하세요")
+
+
+def name_notes(classification: Classification | None, family_id: str, catalog: Catalog, *,
+               confidence: str | None = None, remember: bool | None = None) -> tuple[str, ...]:
+    """이름 근거의 확인 필요 표시(§6.3) → 메모. 최종 결과에서 만든다(K2 마지막 검증): `family_id` = 적용할 family(없으면
+    low), `confidence` = 그 제안의 확신도, `remember` = "이 이름 기억" 기본값(`MaterialProposal.remember_default`). 둘을
+    주지 않으면 분류 결과로 본다(family가 분류 1위면 그 확신도, 아니면 low · 기억 기본값은 high + 1위 + 정확·기억한 이름).
+    적용할 family의 후보, family가 없으면(low) 1위 후보의 이름 겹침만. 수식 토큰 규칙으로 버린 일치(`Classification.modified`)가
+    있으면 그 이유도(low 포함 — 왜 그 계열이 아닌지, 버린 계열이 다른 근거로 최종 계열이면 그 근거), 옆 낱말 규칙이 걸린
+    일치(`Classification.neighbors`)가 최종 계열에 걸렸으면 그 이유도. 별칭·not_alias·수식 토큰은 카탈로그 문자열이라 그대로
+    보인다(재료 이름·옆 낱말·기억한 이름은 신뢰하지 않는 입력이라 메모에 넣지 않음)."""
     if classification is None:
         return ()
     c = classification.candidate(family_id) if family_id else \
         (classification.candidates[0] if classification.candidates else None)
+    top = classification.candidates[0] if classification.candidates else None
+    if confidence is None:
+        confidence = classification.confidence if family_id and family_id == classification.family_id else "low"
+    if remember is None:
+        remember = bool(family_id) and confidence == "high" and top is not None and top.family_id == family_id \
+            and top.name_kind in ("exact", "remembered")
+    tail = check_note(confidence, remember)
 
     def label(fid: str) -> str:
         f = catalog.family(fid)
@@ -425,22 +444,47 @@ def name_notes(classification: Classification | None, family_id: str, catalog: C
             other = _overlap_partner(classification, c, catalog)
             both = f"'{label(c.family_id)}'·'{label(other)}' " if other else ""
             head = f"이름 겹침: 이름이 별칭 {short}에도, 더 긴 별칭 {long_}의 앞부분에도 맞아 {both}두 계열이 모두 후보입니다"
-            out.append(f"{head} — {NOTE_CHECK}" if family_id else f"{head} — 값·위치 근거가 없어 계열을 직접 고르세요")
+            why = "값·위치 근거로도 가려지지 않아" if c.values_n or c.role_match else "값·위치 근거가 없어"
+            out.append(f"{head} — {tail}" if family_id else f"{head} — {why} 계열을 직접 고르세요")
         elif kind == "foreign" and family_id:
             out.append(f"재료 토큰이 '{label(c.family_id)}' 계열과 다름: 이름에 이 계열로 보지 않는 재료 이름"
-                       f"({c.foreign})이 같이 있습니다 — {NOTE_CHECK}")
+                       f"({c.foreign})이 같이 있습니다 — {tail}")
         elif kind == "boundary" and family_id:
             term = f" {c.boundary_term}" if c.boundary_term else ""
             out.append(f"경계 이름: '{label(c.boundary)}' 계열이 뺀 이름(not_aliases){term}({layer(c.boundary)}) 안에서 "
                        f"'{label(c.family_id)}' 계열 별칭 {c.alias}({layer(c.family_id)})가 맞았습니다 — "
-                       f"'{label(c.family_id)}' 계열로 두지만 {NOTE_CHECK}")
+                       f"'{label(c.family_id)}' 계열로 두지만 {tail}")
     for m in classification.modified[:1]:
-        why = f"'{label(m.family_id)}' 계열로 보지 않습니다"
-        if m.reads_as and family_id == m.reads_as:
-            why += f" — '{label(m.reads_as)}' 계열로 읽었습니다"
+        head = f"수식 토큰: 이름에서 별칭 {m.head} 옆에 수식 토큰 {m.token}이(가) 붙어"
         src = f"(수식 토큰 규칙: {LAYER_KO.get(m.layer, m.layer)})"
-        tail = NOTE_CHECK if family_id else "맞는 계열이 카탈로그에 없으면 분류하지 않고 두세요"
-        out.append(f"수식 토큰: 이름에서 별칭 {m.head} 옆에 수식 토큰 {m.token}이(가) 붙어 {why}{src} — {tail}")
+        if not family_id:
+            out.append(f"{head} '{label(m.family_id)}' 계열로 보지 않습니다{src} — 맞는 계열이 카탈로그에 없으면 분류하지 "
+                       "않고 두세요")
+        elif family_id == m.family_id:
+            # 버린 계열이 다른 근거로 최종 계열이 됐다(기억한 이름·남은 이름 근거·값·위치·사람이 고름) — 그 근거를 적는다
+            if family_id != classification.family_id or c is None:
+                why = "분류 결과가 아니라 고른 계열입니다"
+            elif c.name_kind == "remembered":
+                why = "기억한 이름으로 정했습니다"
+            elif c.name_score > 0:
+                why = f"남은 이름 근거({NAME_KIND_KO.get(c.name_kind, c.name_kind)} {c.alias})로 정했습니다"
+            else:
+                why = "값·위치 근거로 정했습니다"
+            out.append(f"{head} 그 이름은 '{label(m.family_id)}' 계열 근거로 쓰지 않았습니다{src} — "
+                       f"'{label(family_id)}' 계열은 {why} — {tail}")
+        elif m.reads_as and family_id == m.reads_as:
+            out.append(f"{head} '{label(m.family_id)}' 계열로 보지 않습니다 — '{label(m.reads_as)}' 계열로 읽었습니다"
+                       f"{src} — {tail}")
+        else:
+            out.append(f"{head} '{label(m.family_id)}' 계열로 보지 않습니다{src} — {tail}")
+    for nb in classification.neighbors[:1]:
+        if family_id and family_id != nb.family_id and not (c is not None and c.neighbor):
+            continue                                    # 최종 계열과 상관없는 이름의 옆 낱말
+        head = (f"모르는 옆 낱말: 이름에서 '{label(nb.family_id)}' 계열 별칭 {nb.head} 옆에 위치·번호·순서가 아닌 낱말이 "
+                f"붙어 철자가 비슷한 다른 재료(예: silicon ↔ silicone)일 수 있습니다"
+                f"(옆 낱말 규칙: {LAYER_KO.get(nb.layer, nb.layer)})")
+        out.append(f"{head} — '{label(family_id)}' 계열로 두지만 {tail}" if family_id
+                   else f"{head} — 맞는 계열을 직접 고르거나 분류하지 않고 두세요")
     return tuple(out)
 
 
@@ -477,8 +521,7 @@ def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Map
         raise ValueError(f"확신도는 high|medium|low|assigned: {conf!r}")
     fam = catalog.family(family_id) if family_id else None
     raw = inp.card is not None and inp.card.kind == "raw"
-    notes: list[str] = [] if conf == "assigned" else list(name_notes(cls, family_id if fam is not None else "",
-                                                                     catalog))
+    notes: list[str] = []
     values: tuple[ProposedValue, ...] = ()
     bounds: tuple[ProposedBound, ...] = ()
     clears: tuple[str, ...] = ()
@@ -498,9 +541,14 @@ def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Map
             notes.extend(pv.notes)
             if inp.card is not None and inp.card.kind == "value" and values:
                 notes.append(NOTE_VALUE_CARD)
-    return MaterialProposal(inp.material, inp.current_family, cands, family_id if fam is not None else "", conf,
-                            source, values, bounds, mode_hint, hardening, clears, tuple(notes), raw, note,
-                            inp.layer_names, chosen, inp.imported, held)
+    out = MaterialProposal(inp.material, inp.current_family, cands, family_id if fam is not None else "", conf,
+                           source, values, bounds, mode_hint, hardening, clears, tuple(notes), raw, note,
+                           inp.layer_names, chosen, inp.imported, held)
+    if conf == "assigned":
+        return out
+    # 이름 메모는 최종 결과(적용할 family·확신도·"이 이름 기억" 기본값)에서 만들어 맨 앞에 둔다(K2 마지막 검증)
+    named = name_notes(cls, out.family_id, catalog, confidence=out.confidence, remember=out.remember_default)
+    return replace(out, notes=named + out.notes) if named else out
 
 
 def propose(inp: MaterialInput, catalog: Catalog, specs: Mapping[str, ParameterSpec],

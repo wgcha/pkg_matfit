@@ -451,7 +451,7 @@ NAME_TABLE = [
     ('DAF', DA, H, DA), ('daf_01', DA, H, DA), ('L2_DAF', DA, H, DA), ('die attach film', DA, H, DA),
     ('Die-Attach', DA, H, DA), ('die_attach_paste', DA, H, DA), ('DIE_ATTACHMENT', DA, M_, S),
     ('die_attaching', DA, M_, S), ('die_att', None, L, S), ('DA', DA, M_, DA), ('adhesive', DA, H, DA),
-    ('접착', DA, M_, DA), ('DieAttachFilm', None, L, None), ('die adhesive', DA, M_, None), ('다이 접착', None, L, None),
+    ('접착', DA, M_, DA), ('DieAttachFilm', None, L, None), ('die adhesive', DA, M_, None), ('다이 접착', DA, M_, None),
     ('underfill', UF, H, UF), ('UF', UF, M_, UF), ('capillary underfill', UF, H, UF), ('CUF_underfill', UF, H, UF),
     ('언더필', UF, H, UF), ('under_fill', UF, M_, UF), ('underfills', UF, M_, UF), ('solder', SO, H, SO),
     ('SAC305', SO, H, SO), ('sac_305_ball', SO, H, SO), ('solder_ball', SO, H, SO), ('bump', SO, H, SO),
@@ -512,6 +512,24 @@ NAME_TABLE = [
     ('chip_caps', None, L, S), ('smd-chip', None, L, S), ('cap_chip', None, L, S), ('chip_inductor', None, L, S),
     # K2 최종 검증 잔여: 붙여 쓴 구간이 다른 낱말 첫 글자까지 걸친 not_alias(silicon + e… ≠ silicone)는 경계 이름이 아님
     ('silicon_emc', None, L, None), ('Silicon-EMC', None, L, None), ('silicon_encapsulant', None, L, None),
+    # K2 마지막 검증: silicon + e… 낱말(not_alias 경계 수정으로 풀린 Si 다이 high) — 수식 토큰(encap·epoxy 복수형·
+    # elastomer·emulsion·enamel)은 low, 모르는 옆 낱말(emcs·edge·etch·eq)은 상한 medium, 위치·번호·순서 낱말은 그대로 high
+    ('silicon_encap', None, L, S), ('Silicon Encapsulation', None, L, S), ('silicon_encaps', None, L, S),
+    ('silicon_epoxies', None, L, S), ('silicon_elastomeric', None, L, S), ('silicon_emcs', S, M_, S),
+    ('silicon emulsion', None, L, S), ('silicon enamel', None, L, S), ('SILICON-ENCAP', None, L, S),
+    ('silicon_encapsulated', None, L, S), ('silicon_encapsulating', None, L, S), ('Silicon_Elastomers', None, L, S),
+    ('silicon emulsions', None, L, S), ('silicon_enamel_1', None, L, S), ('si_emulsion', None, L, S),
+    ('Silicon Encap 2', None, L, S), ('ｓｉｌｉｃｏｎ＿ｅｎｃａｐ', None, L, S), ('silicon-epoxies', None, L, S),
+    ('silicon_epoxy', None, L, S), ('Silicon-EMCs', S, M_, S), ('silicon_emcs_1', S, M_, S), ('silicon_edge', S, M_, S),
+    ('silicon_etch', S, M_, S), ('silicon_eq', S, M_, S), ('si_encapsulant', E, M_, E),
+    ('top_silicon', S, H, S), ('silicon_1', S, H, S), ('silicon_top', S, H, S), ('bottom_silicon', S, H, S),
+    ('silicon_wafer', S, H, S), ('Silicon Interposer', S, H, S), ('silicon_a', S, H, S), ('main_silicon', S, H, S),
+    ('silicon_2_top', S, H, S), ('silicon_chip', S, H, S), ('upper_silicon', S, H, S), ('silicon 다이', S, H, S),
+    # 복수형 -ies·-es, tape, 한글 수식 토큰(다이 에폭시·본딩·접착 = 다이 접착 medium, 겔·젤·패드·테이프 = low)
+    ('die_epoxies', DA, M_, S), ('chip_epoxies', DA, M_, S), ('Die-Epoxies', DA, M_, S), ('die_tape', None, L, S),
+    ('chip_tape', None, L, S), ('die_tapes', None, L, S), ('다이 에폭시', DA, M_, S), ('다이 본딩', DA, M_, S),
+    ('다이 페이스트', DA, M_, S), ('다이 필름', DA, M_, S), ('다이_테이프', None, L, S), ('다이 겔', None, L, S),
+    ('다이 젤', None, L, S), ('다이 패드', None, L, S),
 ]
 # a04b21f 대비 family가 바뀐 이름 = 의도한 수정뿐(이유). 표의 family가 a04와 다르면 여기 있어야 하고, 여기 있으면 달라야 한다.
 _PREV = "K2 재검증(7f8e38e)"
@@ -542,6 +560,17 @@ INTENDED_CHANGES = {
     **{n: "수식 토큰: 칩·SMD + 부품 수식 = 칩 부품, 실리콘 다이 아님(low)"
        for n in ("chip_cap", "chip_res", "chip_C", "chip_R", "chip_ind", "SMD_chip", "Chip-Cap", "CHIP RES", "ｃｈｉｐ＿ｃａｐ",
                  "chip_cap_0402", "chip_C1", "chipcap", "chip_caps", "smd-chip", "cap_chip", "chip_inductor")},
+    **{n: "K2 마지막 검증 수식 토큰: silicon·si + encap·복수형 epoxy·elastomer·emulsion·enamel = silicone 오타(low)"
+       for n in ("silicon_encap", "Silicon Encapsulation", "silicon_encaps", "silicon_epoxies", "silicon_elastomeric",
+                 "silicon emulsion", "silicon enamel", "SILICON-ENCAP", "silicon_encapsulated", "silicon_encapsulating",
+                 "Silicon_Elastomers", "silicon emulsions", "silicon_enamel_1", "si_emulsion", "Silicon Encap 2",
+                 "ｓｉｌｉｃｏｎ＿ｅｎｃａｐ", "silicon-epoxies", "silicon_epoxy")},
+    **{n: "K2 마지막 검증 수식 토큰: 복수형 -ies(epoxies) = 다이 접착 읽기(medium)"
+       for n in ("die_epoxies", "chip_epoxies", "Die-Epoxies")},
+    **{n: "K2 마지막 검증 수식 토큰: 다이·칩 + 테이프·한글 형태 수식(겔·젤·패드) = 실리콘 다이 아님(low)"
+       for n in ("die_tape", "chip_tape", "die_tapes", "다이_테이프", "다이 겔", "다이 젤", "다이 패드")},
+    **{n: "K2 마지막 검증 한글 수식 토큰: 다이 + 에폭시·본딩·접착·페이스트·필름 = 다이 접착 읽기(medium)"
+       for n in ("다이 에폭시", "다이 본딩", "다이 페이스트", "다이 필름", "다이 접착")},
 }
 
 
@@ -556,12 +585,14 @@ def test_builtin_name_table(name, family, confidence, a04):
 
 def test_builtin_name_table_covers_the_reported_cases():
     names = [n for n, *_ in NAME_TABLE]
-    assert len(names) == len(set(names)) == 253          # m1 147 + K2 최종 검증 57 + 최종 검증 잔여 49
+    assert len(names) == len(set(names)) == 304   # m1 147 + K2 최종 검증 57 + 최종 검증 잔여 49 + 마지막 검증 51
     for n in ("die_a", "DIE_A", "Die A", "die_a1", "DIE_A_TOP", "top_die_a", "solder_r", "solder_m1", "die_a_emc",
               "SiC_die", "si3n4_die", "die_bond", "die_pad", "ccl", "chip_capacitor", "mlcc", "molded_underfill",
               "muf", "silicon_gel", "Silicon Gel", "silicon_pad", "silicon_glue", "silicon_oil", "silicon_tim",
               "die_epoxy", "die_paste", "die_glue", "die_film", "chip_cap", "chip_res", "chip_C", "chip_R", "chip_ind",
-              "SMD_chip", "silicon_encapsulant", "silicon_emc"):
+              "SMD_chip", "silicon_encapsulant", "silicon_emc", "silicon_encap", "Silicon Encapsulation",
+              "silicon_encaps", "silicon_epoxies", "silicon_elastomeric", "silicon_emcs", "silicon emulsion",
+              "silicon enamel", "die_epoxies", "다이 에폭시", "다이 본딩", "top_silicon", "silicon_1"):
         assert n in names, n
     assert set(INTENDED_CHANGES) <= set(names)
 
@@ -590,7 +621,8 @@ def test_not_alias_term_drops_shorter_fuzzy_alias_inside():
 @pytest.mark.parametrize("name, family, confidence", [
     ("si_die", S, H), ("silicon_die", S, H), ("die", S, H), ("die1", S, H), ("top_die", S, H), ("main_die", S, H),
     ("chip", S, H), ("Chip1", S, H), ("chip_1", S, H), ("die_top", S, H), ("logic_die", S, H), ("die_stack_1", S, H),
-    ("flip chip", S, H), ("die_r", S, H), ("die_l", S, H), ("die_a", S, H), ("silicon_eq", S, H),
+    ("flip chip", S, H), ("die_r", S, H), ("die_l", S, H), ("die_a", S, H), ("silicon", S, H), ("silicon_1", S, H),
+    ("top_silicon", S, H), ("Si_Die_2", S, H),
     ("die_attach", DA, H), ("die_attach_film", DA, H), ("die_attach_paste", DA, H), ("Die_Attach_Film_2", DA, H),
     ("die_bond", DA, H), ("die_bond_film", DA, H), ("chip_attach", DA, H), ("die_pad", CU, H),
     ("silicone_adhesive", DA, H), ("silicon_elastomer", None, L),
@@ -678,6 +710,19 @@ def test_modifier_rules_parse_and_apply_on_synthetic_catalog():
     ([{"heads": ["die"], "tokens": ["gel"], "reads_as": "semiconductor.syn_die"}], "reads_as는 다른 family"),
     ([{"heads": ["die"], "tokens": ["gel"], "note": "x"}], "모르는 칸 note"),
     ("die", "규칙 목록"),
+    # K2 마지막 검증: 빈 문자열 토큰은 거부(예전엔 층이 통과), 옆 낱말 규칙(known) 형식
+    ([{"heads": ["die"], "tokens": [""]}], "정규화 토큰 하나(비지 않은"),
+    ([{"heads": ["die"], "tokens": ["gel", ""]}], "정규화 토큰 하나(비지 않은"),
+    ([{"heads": [""], "tokens": ["gel"]}], "heads는 정규화 형식 별칭"),
+    ([{"heads": ["silicon"], "known": [""]}], "known은 정규화 토큰 하나"),
+    ([{"heads": ["silicon"], "known": ["Top"]}], "known은 정규화 토큰 하나"),
+    ([{"heads": ["silicon"], "known": ["1"]}], "known은 정규화 토큰 하나"),
+    ([{"heads": ["silicon"], "known": ["top_1"]}], "known은 정규화 토큰 하나"),
+    ([{"heads": ["silicon"], "known": []}], "known(옆 낱말 목록"),
+    ([{"heads": ["silicon"], "known": "top"}], "known(옆 낱말 목록"),
+    ([{"heads": ["silicon"], "known": ["top"], "tokens": ["gel"]}], "함께 줄 수 없다"),
+    ([{"heads": ["silicon"], "known": ["top"], "reads_as": "polymer.syn_da"}], "함께 줄 수 없다"),
+    ([{"heads": ["chip"], "known": ["top"]}], "별칭이 아니다"),
 ])
 def test_modifier_rule_schema_errors_reject_layer(rules, needle):
     pl, issues = C.parse_layer(_mod_layer(rules), "builtin", SPECS, TESTS)
@@ -736,6 +781,122 @@ def test_not_alias_does_not_bleed_into_next_word():
     assert (hits[E].boundary, hits[E].boundary_term) == (UF, "muf")
     hits = M.name_scores(["molded_underfills"], _BUILTIN)
     assert (hits[E].boundary, hits[E].boundary_term) == (UF, "molded_underfill")
+
+
+# ---------------------------------------------------------------- K2 마지막 검증: 옆 낱말 규칙·복수형·한글 수식 토큰
+
+@pytest.mark.parametrize("name", ["silicon_emcs", "Silicon-EMCs", "silicon_edge", "silicon_etch", "silicon_eq",
+                                  "silicon_x", "silicon_emcs_1", "etch_silicon", "silicon_2_edge", "SILICON ELECTRODE"])
+def test_unknown_word_next_to_silicon_caps_at_medium(name):
+    """silicon·si 옆(숫자 건너뜀)에 위치·번호·순서가 아닌 모르는 글자 낱말이 붙으면 silicone 오타일 수 있어 실리콘 다이
+    상한 medium("모르는 옆 낱말" — 기억 기본 끔). 수정 전(c86aea2): not_alias 붙여 쓰기 경계 수정으로 풀려 실리콘 다이 high."""
+    c = M.classify([name], {}, None, _BUILTIN)
+    assert (c.family_id, c.confidence) == (S, "medium"), c.candidates
+    top = c.candidates[0]
+    assert top.neighbor == "silicon" and top.cautions() == ("neighbor",) and top.capped
+    assert "모르는 옆 낱말" in M.evidence_text(top)
+    assert c.neighbors == (M.NeighborHit(S, "silicon", "builtin"),)
+    # 값·위치가 실리콘 다이와 맞아도 high는 아니다
+    c = M.classify([name], {"static_e": 1.69e5, "rho": 2.329e-9}, {"interlayer_thick"}, _BUILTIN)
+    assert (c.family_id, c.confidence) == (S, "medium")
+
+
+@pytest.mark.parametrize("name", ["si_die", "silicon_die", "silicon", "top_silicon", "silicon_1", "silicon_top",
+                                  "bottom_silicon", "silicon_wafer", "Silicon Interposer", "silicon_a", "main_silicon",
+                                  "silicon_2_top", "silicon_chip", "silicon_dies", "upper_silicon", "silicon 다이",
+                                  "SI_DIE_1", "Si die", "die_si", "silicon_wafers", "si_die_top"])
+def test_position_number_order_words_next_to_silicon_stay_high(name):
+    """위치·번호·순서·다이 형태 낱말(카탈로그 known, 복수형 포함)과 숫자는 옆 낱말 규칙에 걸리지 않는다."""
+    c = M.classify([name], {}, None, _BUILTIN)
+    assert (c.family_id, c.confidence) == (S, "high"), c.candidates
+    assert not c.neighbors and not c.candidates[0].cautions()
+
+
+def test_unknown_neighbor_flags_whole_name_and_other_names():
+    """옆 낱말 규칙이 걸린 이름의 다른 계열 일치도 확인 필요(si_encapsulant → EMC medium, 예전 high), silicon + 다른 계열
+    별칭은 두 계열이 맞서 low(silicon_encapsulant·silicon_emc). 실리콘 다이가 다른 이름(층 이름 die)에서 깨끗하게 맞아도
+    확인 필요(수식 토큰과 같은 규칙), 기억한 이름은 사람이 확정해서 high."""
+    c = M.classify(["si_encapsulant"], {}, None, _BUILTIN)
+    assert (c.family_id, c.confidence) == (E, "medium") and c.candidates[0].neighbor == "si", c.candidates
+    for name in ("silicon_encapsulant", "silicon_emc", "Silicon-EMC"):
+        c = M.classify([name], {}, None, _BUILTIN)
+        assert (c.family_id, c.confidence) == ("", "low"), (name, c.candidates)
+    for names in (["silicon_emcs", "die"], ["die", "silicon_emcs"]):
+        c = M.classify(names, {}, None, _BUILTIN)
+        assert (c.family_id, c.confidence) == (S, "medium") and c.candidates[0].neighbor == "silicon", names
+    c = M.classify(["silicon_emcs"], {}, None, _BUILTIN, {"silicon_emcs": S})
+    assert (c.family_id, c.confidence) == (S, "high") and not c.candidates[0].cautions()
+    assert M.classify(["si_die", "top_silicon"], {}, None, _BUILTIN).confidence == "high"
+
+
+def test_modifier_plurals_and_fuzzy_match_inside_modifier_span():
+    """복수형 -ies·-es도 수식 토큰(die_epoxies → 다이 접착 medium, silicon_epoxies → low). 읽기 없는 규칙도 머리+수식 구간
+    안의 다른 계열 유사·접두 일치를 버린다(silicon_encap의 encap ⊂ encapsulant, silicon_epoxy의 epoxy ⊂
+    epoxy_molding_compound → EMC medium 아님). 정확 일치는 남는다(si_adhesive → 다이 접착 medium)."""
+    assert M._plural("epoxies", ("epoxy",)) == "epoxy" and M._plural("glasses", ("glass",)) == "glass"
+    assert M._plural("gels", ("gel",)) == "gel" and M._plural("dies", ("epoxy",)) == "" and M._plural("es", ("e",)) == ""
+    for name in ("die_epoxies", "chip_epoxies", "Die-Epoxies", "epoxies_die"):
+        c = M.classify([name], {}, None, _BUILTIN)
+        assert (c.family_id, c.confidence) == (DA, "medium") and c.candidates[0].alias.endswith("+epoxy"), name
+    for name in ("silicon_epoxies", "silicon_encap", "silicon_encaps", "silicon_epoxy", "silicon_encapsulated",
+                 "silicon_encapsulation", "silicon_elastomeric", "silicon_emulsion", "silicon_enamel"):
+        c = M.classify([name], {}, None, _BUILTIN)
+        assert (c.family_id, c.confidence, c.candidates) == ("", "low", ()), (name, c.candidates)
+        assert c.modified and c.modified[0].family_id == S, name
+    c = M.classify(["si_adhesive"], {}, None, _BUILTIN)
+    assert (c.family_id, c.confidence) == (DA, "medium")
+
+
+@pytest.mark.parametrize("name, family, confidence", [
+    ("다이 에폭시", DA, M_), ("다이 본딩", DA, M_), ("다이 접착", DA, M_), ("다이 페이스트", DA, M_), ("다이 필름", DA, M_),
+    ("에폭시 다이", DA, M_), ("다이_에폭시_1", DA, M_), ("다이_테이프", None, L), ("다이 겔", None, L), ("다이 젤", None, L),
+    ("다이 패드", None, L), ("die 에폭시", DA, M_), ("silicon 겔", None, L), ("다이", S, M_), ("다이 1", S, M_),
+])
+def test_korean_modifier_tokens(name, family, confidence):
+    """한글 수식 토큰: 다이 + 에폭시·본딩·접착·페이스트·필름 = 다이 접착 읽기(medium), 겔·젤·패드·테이프 = 실리콘 다이 아님."""
+    c = M.classify([name], {}, None, _BUILTIN)
+    assert (c.family_id or None, c.confidence) == (family, confidence), c.candidates
+
+
+def test_neighbor_rule_parse_union_and_local_extension():
+    """옆 낱말 규칙(`known`)은 수식 토큰 규칙 목록에 둔다(지문: 옆 낱말이 없는 규칙은 칸 없음). 같은 머리의 규칙은 합치고,
+    팀·사용자 층은 `modifiers_add`로 옆 낱말을 늘린다. known에는 그 계열 별칭(die)도 둘 수 있다."""
+    rules = [{"heads": ["die", "silicon"], "tokens": ["gel"]}, {"heads": ["silicon"], "known": ["top", "die"]}]
+    pl, issues = C.parse_layer(_mod_layer(rules), "builtin", SPECS, TESTS)
+    assert pl is not None, issues
+    cat, issues = C.merge([pl], SPECS)
+    assert not issues, issues
+    fam = cat.family("semiconductor.syn_die")
+    assert fam.modifiers[1] == C.ModifierRule(("silicon",), (), "", "builtin", ("top", "die"))
+    from ap_pkg_matfit.domain.hashing import to_jsonable
+    assert "known" not in to_jsonable(fam.modifiers[0]) and to_jsonable(fam.modifiers[1])["known"] == ["top", "die"]
+    for name in ("top_silicon", "silicon_die", "silicon_3", "silicon"):
+        assert M.classify([name], {}, None, cat).confidence == "high", name
+    c = M.classify(["silicon_bulk"], {}, None, cat)
+    assert c.confidence == "medium" and c.candidates[0].neighbor == "silicon"
+    assert M.classify(["silicon_gel"], {}, None, cat).candidates == ()          # 수식 토큰이 먼저
+    team = ({"schema": 1, "units": "ton-mm-s", "overrides": {"semiconductor.syn_die": {"modifiers_add": [
+        {"heads": ["silicon"], "known": ["bulk"]}]}}}, "team")
+    pt, issues = C.parse_layer(team[0], "team", SPECS, TESTS)
+    assert pt is not None, issues
+    merged, issues = C.merge([pl, pt], SPECS)
+    assert not issues, issues
+    assert M.classify(["silicon_bulk"], {}, None, merged).confidence == "high"
+    c = M.classify(["silicon_x"], {}, None, merged)
+    assert c.confidence == "medium" and c.neighbors == (M.NeighborHit("semiconductor.syn_die", "silicon", "builtin"),)
+    # 아래 층 규칙이 없으면 팀 층 규칙의 층이 기록된다
+    only_team = C.merge([C.parse_layer(_mod_layer([{"heads": ["die"], "tokens": ["gel"]}]), "builtin", SPECS,
+                                       TESTS)[0], pt], SPECS)[0]
+    c = M.classify(["silicon_x"], {}, None, only_team)
+    assert c.confidence == "medium" and c.neighbors == (M.NeighborHit("semiconductor.syn_die", "silicon", "team"),)
+    assert M.classify(["silicon_bulk"], {}, None, only_team).confidence == "high"
+
+
+def test_builtin_modifier_tokens_reject_empty_string():
+    """기본 카탈로그 수식·옆 낱말 토큰에 빈 문자열이 없다(검사가 거부하므로 읽히면 없음)."""
+    for f in _BUILTIN.families:
+        for r in f.modifiers:
+            assert all(r.tokens + r.known) and all(r.heads), r
 
 
 # ---------------------------------------------------------------- 값·위치 근거(§6.4)

@@ -348,6 +348,16 @@ def test_remember_default_only_high_exact_top_family():
     ("die_epoxy", "polymer.die_attach", "medium", ("수식 토큰: 이름에서 별칭 die 옆에 수식 토큰 epoxy이(가) 붙어 '실리콘 "
                                                    "다이' 계열로 보지 않습니다 — '다이 접착재(DAF·페이스트)' 계열로 "
                                                    "읽었습니다")),
+    # K2 마지막 검증: 옆 낱말 규칙(silicone 오타 가능), 한글 수식 토큰, 복수형
+    ("silicon_emcs", "semiconductor.si_die", "medium", ("모르는 옆 낱말: 이름에서 '실리콘 다이' 계열 별칭 silicon 옆에 "
+                                                        "위치·번호·순서가 아닌 낱말이 붙어 철자가 비슷한 다른 재료(예: silicon "
+                                                        "↔ silicone)일 수 있습니다(옆 낱말 규칙: 기본 카탈로그) — '실리콘 "
+                                                        "다이' 계열로 두지만 확신도는 보통이고 '이 이름 기억'은 기본으로 "
+                                                        "끕니다")),
+    ("si_encapsulant", "polymer.emc", "medium", "모르는 옆 낱말: 이름에서 '실리콘 다이' 계열 별칭 si 옆에"),
+    ("silicon_encap", "", "low", "수식 토큰: 이름에서 별칭 silicon 옆에 수식 토큰 encap이(가) 붙어 '실리콘 다이' 계열로 보지"),
+    ("다이 에폭시", "polymer.die_attach", "medium", "수식 토큰: 이름에서 별칭 다이 옆에 수식 토큰 에폭시이(가) 붙어"),
+    ("die_epoxies", "polymer.die_attach", "medium", "'다이 접착재(DAF·페이스트)' 계열로 읽었습니다"),
 ])
 def test_name_caution_notes_and_remember_off(name, family, conf, needle):
     """K2 최종 검증: 이름 확인 필요(재료 토큰 다름·경계 이름·이름 겹침)는 확신도 상한 medium, 메모 맨 앞, 기억 기본 끔."""
@@ -363,14 +373,76 @@ def test_name_caution_notes_and_remember_off(name, family, conf, needle):
 
 
 def test_low_row_picked_as_dropped_family_keeps_modifier_note():
-    """silicon_gel(low)에서 사람이 실리콘 다이를 직접 골라도 수식 토큰 메모가 남는다(확인 요청)."""
+    """silicon_gel(low)에서 사람이 실리콘 다이를 직접 골라도 수식 토큰 메모가 남는다(확인 요청). 메모는 최종 결과대로 —
+    고른 계열이 버린 계열이면 "보지 않습니다"가 아니라 그 이름을 근거로 쓰지 않았고 고른 계열이라고 적는다."""
     cat = _builtin()
     i = inp("silicon_gel", names=("silicon_gel",), roles=None, mode="auto")
     cls = classify(i.names, i.value_map(), i.roles, cat)
     p = P.propose_for(i, "semiconductor.si_die", cat, SPECS, classification=cls, chosen=True)
     assert p.applicable and not p.remember_default
-    assert p.notes[0].startswith("수식 토큰: 이름에서 별칭 silicon 옆에 수식 토큰 gel이(가) 붙어 '실리콘 다이' 계열로 보지 "
-                                 "않습니다(수식 토큰 규칙: 기본 카탈로그) — 확신도는 보통 이하"), p.notes
+    assert p.notes[0] == ("수식 토큰: 이름에서 별칭 silicon 옆에 수식 토큰 gel이(가) 붙어 그 이름은 '실리콘 다이' 계열 근거로 "
+                          "쓰지 않았습니다(수식 토큰 규칙: 기본 카탈로그) — '실리콘 다이' 계열은 분류 결과가 아니라 고른 "
+                          "계열입니다 — 확신도는 낮음이고 '이 이름 기억'은 기본으로 끕니다. 계열을 확인하세요"), p.notes
+
+
+SI = "semiconductor.si_die"
+SI_VALUES = {"static_e": 1.6e5, "rho": 2.329e-9}
+
+
+def test_name_notes_follow_final_result():
+    """K2 마지막 검증: 메모는 최종 결과(계열·확신도·기억 기본값)에서 만든다. 재현 1 — 층 이름 chip을 실리콘 다이로 기억해 두고
+    재료 키 die_epoxy: 실리콘 다이 high·기억 켬, 메모도 그대로(예전: "보지 않습니다 … '이 이름 기억'은 기본으로 끕니다").
+    재현 2 — die_epoxy + 실리콘 값: 실리콘 다이 medium, 메모 "값·위치 근거로 정했습니다"(예전: "실리콘 다이로 보지
+    않습니다")."""
+    cat = _builtin()
+    p = P.propose(inp("die_epoxy", names=("die_epoxy", "chip"), roles=None, mode="auto"), cat, SPECS, {"chip": SI})
+    assert (p.family_id, p.confidence, p.remember_default) == (SI, "high", True)
+    assert p.notes[0] == ("수식 토큰: 이름에서 별칭 die 옆에 수식 토큰 epoxy이(가) 붙어 그 이름은 '실리콘 다이' 계열 근거로 "
+                          "쓰지 않았습니다(수식 토큰 규칙: 기본 카탈로그) — '실리콘 다이' 계열은 기억한 이름으로 정했습니다 "
+                          "— 확신도는 높음이고 '이 이름 기억'은 기본으로 켭니다. 계열을 확인하세요"), p.notes
+    p = P.propose(inp("die_epoxy", SI_VALUES, names=("die_epoxy",), roles=frozenset({"interlayer_thick"}), mode="auto"),
+                  cat, SPECS)
+    assert (p.family_id, p.confidence, p.remember_default) == (SI, "medium", False)
+    assert p.notes[0] == ("수식 토큰: 이름에서 별칭 die 옆에 수식 토큰 epoxy이(가) 붙어 그 이름은 '실리콘 다이' 계열 근거로 "
+                          "쓰지 않았습니다(수식 토큰 규칙: 기본 카탈로그) — '실리콘 다이' 계열은 값·위치 근거로 정했습니다 "
+                          "— 확신도는 보통이고 '이 이름 기억'은 기본으로 끕니다. 계열을 확인하세요"), p.notes
+    # 버린 계열이 같은 이름의 남은 일치로 최종 계열이 되면 그 별칭을 적는다(재료 이름 자체는 적지 않음)
+    p = P.propose(inp("silicon_encap", names=("silicon_encap", "die"), roles=None, mode="auto"), cat, SPECS)
+    assert (p.family_id, p.confidence) == (SI, "medium")
+    assert "'실리콘 다이' 계열은 남은 이름 근거(별칭 die)로 정했습니다 — 확신도는 보통이고" in p.notes[0], p.notes
+    # 사람이 직접 고른 계열(분류 결과 아님)
+    cls = classify(("die_epoxy",), {}, None, cat)
+    p = P.propose_for(inp("die_epoxy", names=("die_epoxy",), roles=None, mode="auto"), SI, cat, SPECS,
+                      classification=cls, confidence="medium", chosen=True)
+    assert "'실리콘 다이' 계열은 분류 결과가 아니라 고른 계열입니다 — 확신도는 보통이고" in p.notes[0], p.notes
+
+
+@pytest.mark.parametrize("names, values, roles, remembered", [
+    (("die_epoxy", "chip"), {}, None, {"chip": SI}), (("die_epoxy",), SI_VALUES, frozenset({"interlayer_thick"}), {}),
+    (("die_epoxy",), {}, None, {}), (("die_epoxy", "chip"), {}, frozenset({"interlayer_thick"}), {}),
+    (("silicon_gel",), SI_VALUES, frozenset({"interlayer_thick"}), {}), (("silicon_gel",), {}, None, {"chip": SI}),
+    (("silicon_emcs",), {}, None, {}), (("silicon_emcs",), SI_VALUES, None, {}), (("silicon_emcs", "die"), {}, None, {}),
+    (("silicon_emcs", "chip"), {}, None, {"chip": SI}), (("si_encapsulant",), {}, None, {}),
+    (("emc_chip_cap",), {}, None, {}), (("SiC_die",), SI_VALUES, None, {}), (("muf",), {}, None, {}),
+    (("die_att",), {"static_e": 3.0e3}, frozenset({"interlayer_thin"}), {}), (("silicon_encap", "die"), {}, None, {}),
+    (("다이 에폭시", "chip"), {}, None, {"chip": SI}), (("silicon_emc",), {}, None, {}),
+])
+def test_name_note_tail_matches_confidence_and_remember_default(names, values, roles, remembered):
+    """이름 메모의 확신도·"이 이름 기억" 문구는 제안의 확신도·기억 기본값과 같다. 버린 계열이 최종 계열이면 "그 계열로 보지
+    않습니다"라고 쓰지 않는다. 옆 낱말(입력)은 메모에 넣지 않는다."""
+    cat = _builtin()
+    p = P.propose(inp(names[0], values, names=names, roles=roles, mode="auto"), cat, SPECS, remembered)
+    cls = classify(names, values, roles, cat, remembered)
+    named = [n for n in p.notes if n.startswith(("수식 토큰", "모르는 옆 낱말", "재료 토큰", "경계 이름", "이름 겹침"))]
+    assert named, p.notes
+    for n in named:
+        if "확신도는" in n:
+            assert f"확신도는 {P.CONFIDENCE_KO[p.confidence]}이고" in n, (n, p.confidence)
+            assert ("기본으로 켭니다" in n) == p.remember_default, (n, p.remember_default)
+        for m in cls.modified:
+            if p.family_id == m.family_id:
+                assert f"'{cat.family(m.family_id).label_ko}' 계열로 보지 않습니다" not in n, n
+        assert "emcs" not in n and "encap " not in n
 
 
 def test_overlap_note_names_partner_outside_top_three():

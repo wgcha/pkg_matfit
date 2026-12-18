@@ -155,13 +155,19 @@ class ModelHint:
 @dataclass(frozen=True, slots=True)
 class ModifierRule:
     """수식 토큰 규칙(단계 22 K2 §3.2·§6.3): 이름에서 이 family 별칭 `heads` 중 하나에 맞은 일치 바로 앞·뒤 토큰(숫자 토큰은
-    건너뜀, 복수형 `s`, 붙여 쓴 꼬리 포함)이 `tokens`(형태·접착·부품 수식)에 있으면 그 일치는 이 family 점수가 되지 않는다
-    (`silicon_gel`·`chip_cap`·`die_epoxy` → 실리콘 다이 아님). `reads_as` = 그 이름을 이 family로 읽는다(수식 읽기, 확신도
-    상한 medium — `die_epoxy` → 다이 접착). `layer` = 규칙이 온 층(로컬 층은 `overrides.<family>.modifiers_add`로 늘린다)."""
+    건너뜀, 복수형 `s`·`es`·`ies`, 붙여 쓴 꼬리 포함)이 `tokens`(형태·접착·부품 수식)에 있으면 그 일치는 이 family 점수가
+    되지 않는다(`silicon_gel`·`chip_cap`·`die_epoxy` → 실리콘 다이 아님). `reads_as` = 그 이름을 이 family로 읽는다(수식
+    읽기, 확신도 상한 medium — `die_epoxy` → 다이 접착). `layer` = 규칙이 온 층(로컬 층은 `overrides.<family>.modifiers_add`로
+    늘린다).
+
+    옆 낱말 규칙(K2 마지막 검증, `tokens` 대신 `known`): `heads` 일치 바로 앞·뒤(숫자 토큰은 건너뜀)의 글자 토큰이 `known`
+    (위치·번호·순서 낱말, 복수형 포함 — 같은 머리의 모든 옆 낱말 규칙을 합친다)에 없으면 그 이름의 일치는 모두 "모르는 옆
+    낱말"(확신도 상한 medium) — `silicon_encap`(silicone 오타일 수 있음) → 실리콘 다이 high 아님."""
     heads: tuple[str, ...]
     tokens: tuple[str, ...]
     reads_as: str = field(default="", metadata={OMIT_DEFAULT: True})
     layer: str = "builtin"
+    known: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -582,11 +588,17 @@ MAX_MODIFIER_RULES = 50
 MAX_MODIFIER_TOKENS = 200
 
 
+def _single_token(t: Any) -> bool:
+    """수식·옆 낱말 토큰 형식: 비지 않은 정규화 토큰 하나(`_` 없음, 숫자만은 안 됨 — 숫자 토큰은 건너뛰고 옆을 본다)."""
+    return isinstance(t, str) and bool(t) and alias_form(t) == t and "_" not in t and not t.isdigit()
+
+
 def _parse_modifiers(v: Any, fid: str, aliases: Sequence[str] | None, layer: str, what: str,
                      bad: _Bad) -> tuple[ModifierRule, ...]:
     """수식 토큰 규칙 목록(§3.2 `modifiers`, 로컬 층 `overrides.<family>.modifiers_add`). `heads` = 그 family 별칭(정규화
-    형식, `aliases`가 None이면 병합 때 본다), `tokens` = 정규화 토큰 하나(`_` 없음, 숫자만은 안 됨 — 숫자 토큰은 건너뛰고
-    옆을 본다)이고 그 family 별칭·heads와 겹치지 않음, `reads_as` = 다른 family ID(있는지는 병합 때 본다)."""
+    형식, `aliases`가 None이면 병합 때 본다), `tokens` = 비지 않은 정규화 토큰 하나(`_` 없음, 숫자만은 안 됨 — 숫자 토큰은
+    건너뛰고 옆을 본다)이고 그 family 별칭·heads와 겹치지 않음, `reads_as` = 다른 family ID(있는지는 병합 때 본다).
+    옆 낱말 규칙은 `tokens` 대신 `known`(같은 토큰 형식, 그 family 별칭이어도 됨 — `die`·`chip`)을 준다(`reads_as` 없음)."""
     if v is None:
         return ()
     if not isinstance(v, (list, tuple)) or len(v) > MAX_MODIFIER_RULES:
@@ -598,7 +610,7 @@ def _parse_modifiers(v: Any, fid: str, aliases: Sequence[str] | None, layer: str
         if not isinstance(rd, Mapping):
             bad(f"{w}: 객체여야 한다")
             continue
-        _unknown_keys(rd, ("heads", "tokens", "reads_as"), w, bad)
+        _unknown_keys(rd, ("heads", "tokens", "reads_as", "known"), w, bad)
         before = len(bad.issues)
         heads: list[str] = []
         raw_heads = rd.get("heads")
@@ -613,13 +625,28 @@ def _parse_modifiers(v: Any, fid: str, aliases: Sequence[str] | None, layer: str
             elif h not in heads:
                 heads.append(h)
         tokens: list[str] = []
+        known: list[str] = []
         raw_tokens = rd.get("tokens")
-        if not isinstance(raw_tokens, (list, tuple)) or not raw_tokens or len(raw_tokens) > MAX_MODIFIER_TOKENS:
+        raw_known = rd.get("known")
+        if raw_known is not None:
+            # 옆 낱말 규칙: tokens·reads_as 없이 known(위치·번호·순서 낱말)만
+            if raw_tokens is not None or rd.get("reads_as"):
+                bad(f"{w}: known(옆 낱말 규칙)은 tokens·reads_as와 함께 줄 수 없다")
+            if not isinstance(raw_known, (list, tuple)) or not raw_known or len(raw_known) > MAX_MODIFIER_TOKENS:
+                bad(f"{w}: known(옆 낱말 목록, 1~{MAX_MODIFIER_TOKENS}개)이 필요하다")
+                raw_known = ()
+            for t in raw_known:
+                if not _single_token(t):
+                    bad(f"{w}: known은 정규화 토큰 하나(비지 않은 글자 덩어리, _ 없음)여야 한다: {_show(t)}")
+                elif t not in known:
+                    known.append(t)
+            raw_tokens = ()
+        elif not isinstance(raw_tokens, (list, tuple)) or not raw_tokens or len(raw_tokens) > MAX_MODIFIER_TOKENS:
             bad(f"{w}: tokens(수식 토큰 목록, 1~{MAX_MODIFIER_TOKENS}개)가 필요하다")
             raw_tokens = ()
         for t in raw_tokens:
-            if not isinstance(t, str) or alias_form(t) != t or "_" in t or t.isdigit():
-                bad(f"{w}: tokens는 정규화 토큰 하나(글자 덩어리, _ 없음)여야 한다: {_show(t)}")
+            if not _single_token(t):
+                bad(f"{w}: tokens는 정규화 토큰 하나(비지 않은 글자 덩어리, _ 없음)여야 한다: {_show(t)}")
             elif t in heads or (aliases is not None and t in aliases):
                 bad(f"{w}: tokens {_show(t)}가 {fid}의 별칭이다(수식 토큰은 별칭이 아닌 낱말)")
             elif t not in tokens:
@@ -629,7 +656,7 @@ def _parse_modifiers(v: Any, fid: str, aliases: Sequence[str] | None, layer: str
             bad(f"{w}: reads_as는 다른 family ID여야 한다: {_show(reads)}")
         if len(bad.issues) > before:
             continue
-        out.append(ModifierRule(tuple(heads), tuple(tokens), str(reads), layer))
+        out.append(ModifierRule(tuple(heads), tuple(tokens), str(reads), layer, tuple(known)))
     return tuple(out)
 
 

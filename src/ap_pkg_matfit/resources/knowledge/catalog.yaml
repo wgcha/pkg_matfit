@@ -101,20 +101,30 @@ families:
     # 토큰 다름"으로 확신도 상한 medium(계약 §6.3)
     not_aliases: [silicone, si_3_n_4, sio_2, si_c, sic, silicon_nitride, silicon_dioxide, silicon_oxide,
                   silicon_carbide, silicon_rubber, chip_capacitor, chip_resistor, mlcc]
-    # 수식 토큰(계약 §6.3): 다이·칩·실리콘 별칭(heads) 바로 앞·뒤(숫자 토큰은 건너뜀, 복수형 s·붙여 쓴 꼬리 포함)에 형태·
-    # 접착·부품 수식 토큰이 붙으면 그 일치는 실리콘 다이가 아니다. 첫 규칙 = 일반 규칙(실리콘 다이 high 없음, 확신도는
-    # 남은 일치로 상한 medium): silicon·si + gel·pad·oil·tim·grease·rubber·glue 등 = silicone(실리콘 고무·겔) 오타 — 그
-    # 계열이 카탈로그에 없어 low, chip + 부품(cap·res·ind·smd) = 칩 부품 low. 둘째 규칙 = 다이·칩 + 접착 수식은 다이 접착
-    # 계열로 읽는다(수식 읽기, 상한 medium). 셋째 = 칩 부품 기호(chip C·chip R). 로컬 층은 overrides.<family>.modifiers_add
+    # 수식 토큰(계약 §6.3): 다이·칩·실리콘 별칭(heads) 바로 앞·뒤(숫자 토큰은 건너뜀, 복수형 s·es·ies·붙여 쓴 꼬리 포함)에
+    # 형태·접착·부품 수식 토큰이 붙으면 그 일치는 실리콘 다이가 아니다. 첫 규칙 = 일반 규칙(실리콘 다이 high 없음, 확신도는
+    # 남은 일치로 상한 medium): silicon·si + gel·pad·oil·tim·grease·rubber·glue·encap·emulsion 등 = silicone(실리콘 고무·겔)
+    # 오타 — 그 계열이 카탈로그에 없어 low, chip + 부품(cap·res·ind·smd) = 칩 부품 low. 둘째 규칙 = 다이·칩 + 접착 수식은 다이
+    # 접착 계열로 읽는다(수식 읽기, 상한 medium). 셋째 = 칩 부품 기호(chip C·chip R). encapsulant는 EMC 별칭이라 넣지 않는다
+    # (silicon_encapsulant는 아래 옆 낱말 규칙으로 두 계열이 맞서 low). 로컬 층은 overrides.<family>.modifiers_add
+    # 넷째 = 옆 낱말 규칙(K2 마지막 검증): silicon·si 바로 앞·뒤(숫자 건너뜀)의 글자 토큰이 known(위치·번호·순서·다이 형태
+    # 낱말)에 없으면 silicone 오타일 수 있어 그 이름의 일치는 모두 상한 medium("모르는 옆 낱말", 기억 기본 끔). sub는 기판
+    # 별칭이라 넣지 않는다(넣으면 si_sub가 기판 high로 남는다 — si_core·si_pcb와 같이 medium)
     modifiers:
       - heads: [die, chip, si, silicon, 다이]
-        tokens: [epoxy, paste, glue, film, adhesive, bond, bonding, gel, pad, oil, tim, grease, rubber, elastomer, foam,
-                 potting, sealant, cap, res, ind, capacitor, resistor, inductor, smd]
+        tokens: [epoxy, paste, glue, film, adhesive, bond, bonding, gel, pad, oil, tim, grease, rubber, elastomer,
+                 elastomeric, foam, potting, sealant, tape, encap, encapsulation, encapsulating, encapsulated, emulsion,
+                 enamel, cap, res, ind, capacitor, resistor, inductor, smd, 에폭시, 본딩, 접착, 페이스트, 필름, 겔, 젤, 패드,
+                 테이프]
       - heads: [die, chip, 다이]
-        tokens: [epoxy, paste, glue, film, adhesive, bond, bonding]
+        tokens: [epoxy, paste, glue, film, adhesive, bond, bonding, 에폭시, 본딩, 접착, 페이스트, 필름]
         reads_as: polymer.die_attach
       - heads: [chip]
         tokens: [c, r]
+      - heads: [si, silicon]
+        known: [top, bottom, bot, btm, upper, lower, up, down, mid, middle, center, centre, left, right, inner, outer,
+                front, back, main, base, stack, stacked, first, second, third, a, b, bare, bulk, dummy, die, chip,
+                wafer, interposer, 상부, 하부, 메인, 서브, 다이, 칩, 웨이퍼]
     signature:
       params: [static_e, rho]
     params:

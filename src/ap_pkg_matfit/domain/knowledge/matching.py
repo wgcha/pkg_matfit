@@ -20,10 +20,14 @@
   토큰 다름", 다른 family의 not_aliases 구간 안 일치(`muf` ⊂ 언더필 not_aliases)는 "경계 이름"(그 not_alias를 함께 남김) —
   둘 다 확신도 상한 medium.
 - 수식 토큰(K2 최종 검증 잔여, `Family.modifiers`): 남은 일치의 별칭이 규칙 heads이고 바로 앞·뒤 토큰(숫자 토큰은 건너뜀,
-  복수형 `s`, 붙여 쓴 꼬리)이 규칙 tokens이면 그 일치는 그 family 점수가 되지 않는다(`silicon_gel`·`chip_cap`·`die_epoxy`
-  → Si 다이 아님). `reads_as`가 있으면 그 family의 "수식 읽기" 일치(2.0, 머리+수식 구간, 그 안의 다른 family 유사·접두
-  일치는 버림)를 더한다(`die_epoxy` → 다이 접착). 규칙이 걸린 이름의 남은 일치와, 버린 family가 다른 이름(층 이름 등)에서
-  맞은 일치는 모두 "수식 토큰"(확신도 상한 medium).
+  복수형 `s`·`es`·`ies`, 붙여 쓴 꼬리)이 규칙 tokens이면 그 일치는 그 family 점수가 되지 않는다(`silicon_gel`·`chip_cap`·
+  `die_epoxy`·`silicon_encap` → Si 다이 아님). `reads_as`가 있으면 그 family의 "수식 읽기" 일치(2.0, 머리+수식 구간)를
+  더한다(`die_epoxy` → 다이 접착). 수식 읽기는 머리+수식 구간, 읽기 없는 규칙은 수식 토큰 자리 안의 다른 family 유사·접두
+  일치를 버린다(`silicon_encap`의 encap ⊂ encapsulant). 규칙이 걸린 이름의 남은 일치와, 버린 family가 다른 이름(층 이름
+  등)에서 맞은 일치는 모두 "수식 토큰"(확신도 상한 medium).
+- 옆 낱말(K2 마지막 검증, 규칙 `known`): 남은 일치의 별칭이 옆 낱말 규칙 heads(`silicon`·`si`)이고 바로 앞·뒤 글자 토큰(숫자
+  건너뜀)이 known(위치·번호·순서·다이 형태 낱말, 복수형 포함)에 없으면 그 이름의 일치와, 그 family가 다른 이름에서 맞은
+  일치는 모두 "모르는 옆 낱말"(확신도 상한 medium — silicon이 silicone 오타일 수 있다: `silicon_emcs`·`silicon_edge`).
 - 근거(§6.4): 값 v_f(signature 파라미터마다 range 안 +1, limit 안 0, limit 밖 −1의 평균) + 위치 r_f(±0.5).
 - 확신도(§6.5): high·medium·low, 후보 = 점수 > 0인 상위 3개."""
 from __future__ import annotations
@@ -55,8 +59,9 @@ _EPS = 1e-9
 NAME_KINDS = ("remembered", "exact", "modifier", "short", "similar", "prefix", "")   # 같은 점수면 앞 종류를 기록
 NAME_KIND_KO = {"remembered": "기억한 이름", "exact": "별칭", "modifier": "수식 읽기", "short": "짧은 별칭",
                 "similar": "비슷한 이름", "prefix": "앞부분 일치", "": ""}
-CAUTION_KO = {"overlap": "이름 겹침", "foreign": "재료 토큰 다름", "boundary": "경계 이름", "modifier": "수식 토큰"}
-CAUTIONS = ("overlap", "foreign", "boundary", "modifier")
+CAUTION_KO = {"overlap": "이름 겹침", "foreign": "재료 토큰 다름", "boundary": "경계 이름", "modifier": "수식 토큰",
+              "neighbor": "모르는 옆 낱말"}
+CAUTIONS = ("overlap", "foreign", "boundary", "modifier", "neighbor")
 CONFIDENCES = ("high", "medium", "low", "assigned")
 
 
@@ -68,7 +73,8 @@ class FamilyCandidate:
     확인 필요 표시(K2 최종 검증, 하나라도 있으면 확신도 상한 medium — 기억한 이름 제외): `overlap` = 이름이 이 별칭과
     다른 family 별칭(값)에 같이 걸림(짧은 정확 일치 ⊂ 더 긴 별칭의 앞부분), `foreign` = 이 family의 not_alias(값)가 재료
     이름에 같이 있음(`SiC_die`), `boundary` = 이 일치가 다른 family(값)의 not_aliases 구간 안(경계 용어 `muf`, 그 not_alias =
-    `boundary_term`), `modifier` = 이 일치가 나온 이름에 수식 토큰 규칙이 걸림(값 "머리+수식", `die_epoxy` → "die+epoxy")."""
+    `boundary_term`), `modifier` = 이 일치가 나온 이름에 수식 토큰 규칙이 걸림(값 "머리+수식", `die_epoxy` → "die+epoxy"),
+    `neighbor` = 이 일치가 나온 이름에 옆 낱말 규칙이 걸림(값 = 그 머리 별칭, `silicon_encap` → "silicon")."""
     family_id: str
     score: float
     name_kind: str = ""
@@ -85,6 +91,7 @@ class FamilyCandidate:
     boundary: str = ""
     boundary_term: str = ""
     modifier: str = ""
+    neighbor: str = ""
 
     @property
     def capped(self) -> bool:
@@ -92,7 +99,7 @@ class FamilyCandidate:
         return bool(self.cautions())
 
     def cautions(self) -> tuple[str, ...]:
-        """확인 필요 표시 종류("overlap"·"foreign"·"boundary"·"modifier") — 기억한 이름이면 없음."""
+        """확인 필요 표시 종류("overlap"·"foreign"·"boundary"·"modifier"·"neighbor") — 기억한 이름이면 없음."""
         if self.name_kind == "remembered":
             return ()
         return tuple(k for k in CAUTIONS if getattr(self, k))
@@ -110,16 +117,26 @@ class ModifierHit:
 
 
 @dataclass(frozen=True, slots=True)
+class NeighborHit:
+    """옆 낱말 규칙이 걸린 일치(메모용 — 카탈로그 문자열만): `family_id` = 규칙의 family, `head` = 그 별칭, `layer` = 규칙이
+    온 층. 옆 낱말 자체는 신뢰하지 않는 입력이라 남기지 않는다."""
+    family_id: str
+    head: str
+    layer: str = "builtin"
+
+
+@dataclass(frozen=True, slots=True)
 class Classification:
     """재료 하나의 분류 제안. `family_id` = high·medium일 때 1위, low면 ""(사람이 직접 골라야 한다).
     `candidates` = 점수 > 0인 상위 3개, `ranked` = 모든 family(점수 내림차순, 같으면 ID 사전순),
-    `modified` = 수식 토큰 규칙으로 버린 일치(메모용)."""
+    `modified` = 수식 토큰 규칙으로 버린 일치(메모용), `neighbors` = 옆 낱말 규칙이 걸린 일치(메모용)."""
     family_id: str
     confidence: str
     candidates: tuple[FamilyCandidate, ...]
     margin: float
     ranked: tuple[FamilyCandidate, ...] = ()
     modified: tuple[ModifierHit, ...] = ()
+    neighbors: tuple[NeighborHit, ...] = ()
 
     def candidate(self, family_id: str) -> FamilyCandidate | None:
         return next((c for c in self.ranked if c.family_id == family_id), None)
@@ -172,7 +189,7 @@ def _better(a: tuple[float, str], b: tuple[float, str]) -> tuple[float, str]:
 
 @dataclass(frozen=True, slots=True)
 class NameHit:
-    """family 하나의 이름 점수. `overlap`·`foreign`·`boundary`(`boundary_term`)·`modifier` = 확인 필요 표시
+    """family 하나의 이름 점수. `overlap`·`foreign`·`boundary`(`boundary_term`)·`modifier`·`neighbor` = 확인 필요 표시
     (`FamilyCandidate`와 같은 뜻)."""
     score: float = 0.0
     kind: str = ""
@@ -182,9 +199,10 @@ class NameHit:
     boundary: str = ""
     boundary_term: str = ""
     modifier: str = ""
+    neighbor: str = ""
 
     def flagged(self) -> bool:
-        return bool(self.overlap or self.foreign or self.boundary or self.modifier)
+        return bool(self.overlap or self.foreign or self.boundary or self.modifier or self.neighbor)
 
 
 EXACT_KINDS = ("remembered", "exact", "short")
@@ -229,6 +247,7 @@ class _Hit:
     boundary: str = ""
     boundary_term: str = ""
     modifier: str = ""
+    neighbor: str = ""
 
 
 def _better_hit(cur: NameHit | None, new: NameHit) -> bool:
@@ -267,22 +286,22 @@ def _overlaps(toks: Sequence[str], hits: list[_Hit], partial: Sequence[_Hit]) ->
 
 
 def _plural(t: str, tokens: Iterable[str]) -> str:
-    """토큰 t가 수식 토큰(또는 그 복수형 `s`)이면 그 수식 토큰(규칙 글자), 아니면 ""."""
+    """토큰 t가 수식 토큰(또는 그 복수형 `s`·`es`·`ies` — `gels`·`glasses`·`epoxies`)이면 그 수식 토큰(규칙 글자),
+    아니면 ""."""
     toks = tuple(tokens)
     if t in toks:
         return t
     if len(t) > 2 and t.endswith("s") and t[:-1] in toks:
         return t[:-1]
+    if len(t) > 3 and t.endswith("es") and t[:-2] in toks:
+        return t[:-2]
+    if len(t) > 4 and t.endswith("ies") and t[:-3] + "y" in toks:
+        return t[:-3] + "y"
     return ""
 
 
-def _modifier_matches(toks: Sequence[str], h: _Hit, rules: Sequence[ModifierRule]
-                      ) -> list[tuple[str, ModifierRule, int, int]]:
-    """일치 h(별칭이 규칙 heads)에 붙은 수식 토큰: [(수식 토큰, 규칙, 머리+수식 구간 시작, 끝)]. 볼 곳 = 뒤 토큰, 앞 토큰
-    (숫자 토큰은 건너뜀), 붙여 쓴 꼬리(정확 일치가 아닌 머리 묶음이 별칭 + 수식이면 — `silicongel`·`chipcaps`)."""
-    mine = [r for r in rules if h.alias in r.heads]
-    if not mine:
-        return []
+def _beside(toks: Sequence[str], h: _Hit) -> list[tuple[str, int, int]]:
+    """일치 h 바로 뒤·앞의 토큰(숫자 토큰은 건너뜀): [(토큰, 머리+그 토큰 구간 시작, 끝)]."""
     places: list[tuple[str, int, int]] = []
     k = h.j
     while k < len(toks) and toks[k].isdigit():
@@ -294,6 +313,18 @@ def _modifier_matches(toks: Sequence[str], h: _Hit, rules: Sequence[ModifierRule
         k -= 1
     if k >= 0:
         places.append((toks[k], k, h.j))
+    return places
+
+
+def _modifier_matches(toks: Sequence[str], h: _Hit, rules: Sequence[ModifierRule]
+                      ) -> list[tuple[str, ModifierRule, int, int]]:
+    """일치 h(별칭이 규칙 heads)에 붙은 수식 토큰: [(수식 토큰, 규칙, 머리+수식 구간 시작, 끝)]. 볼 곳 = 뒤 토큰, 앞 토큰
+    (숫자 토큰은 건너뜀), 붙여 쓴 꼬리(정확 일치가 아닌 머리 묶음이 별칭 + 수식이면 — `silicongel`·`chipcaps`). 옆 낱말
+    규칙(`known`)은 여기서 보지 않는다(`_apply_neighbors`)."""
+    mine = [r for r in rules if h.alias in r.heads and r.tokens]
+    if not mine:
+        return []
+    places = _beside(toks, h)
     if h.kind not in EXACT_KINDS:
         joined, head = "".join(toks[h.i:h.j]), h.alias.replace("_", "")
         if joined.startswith(head) and len(joined) > len(head):
@@ -310,9 +341,11 @@ def _modifier_matches(toks: Sequence[str], h: _Hit, rules: Sequence[ModifierRule
 def _apply_modifiers(toks: Sequence[str], hits: list[_Hit], catalog: Catalog, known: set[str],
                      modified: list[ModifierHit]) -> list[_Hit]:
     """수식 토큰 규칙(§6.3): 남은 일치 중 규칙 heads 별칭에 수식 토큰이 붙은 일치를 버리고(기억한 이름 제외), `reads_as`가
-    있으면 그 family의 수식 읽기 일치를 더한다(머리+수식 구간 안의 다른 family 유사·접두 일치는 버림). 규칙이 걸리면 그
-    이름의 남은 일치에 모두 "수식 토큰" 표시."""
-    rules = {f.family_id: f.modifiers for f in catalog.families if f.modifiers}
+    있으면 그 family의 수식 읽기 일치를 더한다. 수식 읽기는 머리+수식 구간, 읽기 없는 규칙은 수식 토큰 자리(K2 마지막 검증)
+    안의 다른 family 유사·접두 일치를 버린다(수식 토큰은 재료 별칭이 아니다 — `die_epoxy`의 epoxy ⊂ epoxy_molding_compound,
+    `silicon_encap`의 encap ⊂ encapsulant). 정확 일치는 남는다(`si_adhesive` → 다이 접착). 규칙이 걸리면 그 이름의 남은
+    일치에 모두 "수식 토큰" 표시."""
+    rules = {f.family_id: f.modifiers for f in catalog.families if any(r.tokens for r in f.modifiers)}
     if not rules:
         return hits
     found: list[tuple[_Hit, list[tuple[str, ModifierRule, int, int]]]] = []
@@ -335,8 +368,14 @@ def _apply_modifiers(toks: Sequence[str], hits: list[_Hit], catalog: Catalog, kn
         tag = tag or f"{h.alias}+{token}"
         modified.append(ModifierHit(h.family_id, h.alias, token, rule.reads_as, rule.layer))
         if reading is not None:
-            kept = [x for x in kept if x.family_id == rule.reads_as or x.kind in EXACT_KINDS
-                    or not (a <= x.i and x.j <= b)]
+            spans, keep_fid = [(a, b)], rule.reads_as             # 수식 읽기: 머리+수식 구간
+        else:
+            # 읽기 없는 규칙: 수식 토큰 자리만(머리까지 덮는 더 긴 별칭 유사 일치는 남긴다 — die_1_pad ~ die_pad → 구리)
+            spans = [(x, x + 1) if x < h.i else (y - 1, y) for _t, _r, x, y in got if x < h.i or y > h.j]
+            keep_fid = ""
+        kept = [x for x in kept if x.family_id == keep_fid or x.kind in EXACT_KINDS
+                or not any(lo <= x.i and x.j <= hi for lo, hi in spans)]
+        if reading is not None:
             added.append(_Hit(rule.reads_as, EXACT_SCORE, "modifier", f"{h.alias}+{token}", a, b))
     out = kept + added
     for x in out:
@@ -345,14 +384,53 @@ def _apply_modifiers(toks: Sequence[str], hits: list[_Hit], catalog: Catalog, kn
     return out
 
 
+def _neighbor_rules(catalog: Catalog) -> dict[str, dict[str, tuple[tuple[str, ...], str]]]:
+    """옆 낱말 규칙(`ModifierRule.known`): family → 머리 별칭 → (그 머리의 모든 규칙 known 합집합, 첫 규칙의 층)."""
+    out: dict[str, dict[str, tuple[tuple[str, ...], str]]] = {}
+    for f in catalog.families:
+        for r in f.modifiers:
+            if not r.known:
+                continue
+            mine = out.setdefault(f.family_id, {})
+            for h in r.heads:
+                known, layer = mine.get(h, ((), r.layer))
+                mine[h] = (tuple(dict.fromkeys(known + r.known)), layer)
+    return out
+
+
+def _apply_neighbors(toks: Sequence[str], hits: list[_Hit],
+                     rules: Mapping[str, Mapping[str, tuple[tuple[str, ...], str]]],
+                     found: list[NeighborHit]) -> None:
+    """옆 낱말 규칙(§6.3, K2 마지막 검증): 남은 일치 중 별칭이 옆 낱말 규칙 머리(`silicon`·`si`)이고 바로 앞·뒤 토큰(숫자
+    토큰은 건너뜀)이 그 머리의 `known`(위치·번호·순서 낱말, 복수형 포함)에 없는 글자 토큰이면 그 이름의 일치에 모두
+    "모르는 옆 낱말" 표시(기억한 이름 제외 — 확신도 상한 medium). silicon이 silicone 오타일 수 있어서다(`silicon_encap`)."""
+    tag = ""
+    for h in hits:
+        if h.kind == "remembered":
+            continue
+        rule = rules.get(h.family_id, {}).get(h.alias)
+        if rule is None:
+            continue
+        if any(not _plural(t, rule[0]) for t, _a, _b in _beside(toks, h)):
+            tag = tag or h.alias
+            found.append(NeighborHit(h.family_id, h.alias, rule[1]))
+    if tag:
+        for x in hits:
+            if x.kind != "remembered":
+                x.neighbor = tag
+
+
 def name_detail(names: Iterable[str], catalog: Catalog, remembered: Mapping[str, str] | None = None
-                ) -> tuple[dict[str, NameHit], tuple[ModifierHit, ...]]:
-    """`name_scores`와 같고, 수식 토큰 규칙으로 버린 일치(`ModifierHit`, 메모용)도 돌려준다."""
+                ) -> tuple[dict[str, NameHit], tuple[ModifierHit, ...], tuple[NeighborHit, ...]]:
+    """`name_scores`와 같고, 수식 토큰 규칙으로 버린 일치(`ModifierHit`)·옆 낱말 규칙이 걸린 일치(`NeighborHit`)도
+    돌려준다(메모용)."""
     known = {f.family_id for f in catalog.families}
     forms = [normalize_name(n) for n in names]
     out: dict[str, NameHit] = {}
     foreign: dict[str, str] = {}                                   # family → 재료 이름에 있는 그 family not_alias
     modified: list[ModifierHit] = []
+    nb_rules = _neighbor_rules(catalog)
+    neighbors: list[NeighborHit] = []
 
     for toks in forms:
         full = "_".join(toks)
@@ -406,13 +484,18 @@ def name_detail(names: Iterable[str], catalog: Catalog, remembered: Mapping[str,
         exact = [(h.i, h.j) for h in hits if h.kind in EXACT_KINDS]
         hits = [h for h in hits if not _inside(h.i, h.j, exact, strict=h.kind in EXACT_KINDS)]
         hits = _apply_modifiers(toks, hits, catalog, known, modified)
+        if nb_rules:
+            _apply_neighbors(toks, hits, nb_rules, neighbors)
         for h in hits:
-            hit = NameHit(h.score, h.kind, h.alias, h.overlap, "", h.boundary, h.boundary_term, h.modifier)
+            hit = NameHit(h.score, h.kind, h.alias, h.overlap, "", h.boundary, h.boundary_term, h.modifier, h.neighbor)
             if _better_hit(out.get(h.family_id), hit):
                 out[h.family_id] = hit
     dropped: dict[str, str] = {}
     for m in modified:
         dropped.setdefault(m.family_id, f"{m.head}+{m.token}")
+    unknown_next: dict[str, str] = {}
+    for nb in neighbors:
+        unknown_next.setdefault(nb.family_id, nb.head)
     for f, hit in list(out.items()):
         if f in foreign and hit.kind != "remembered":
             out[f] = replace(hit, foreign=foreign[f])            # SiC_die: 다이로 두되 확인 필요
@@ -420,15 +503,19 @@ def name_detail(names: Iterable[str], catalog: Catalog, remembered: Mapping[str,
             # 수식 토큰으로 버린 family가 다른 이름(층 이름 chip 등)에서 맞았다: 그 family로 두되 확인 필요(재료 토큰
             # 다름과 같은 규칙 — 재료 키 die_epoxy + 층 이름 chip은 실리콘 다이 high가 아니다)
             out[f] = replace(out[f], modifier=dropped[f])
-    return out, tuple(dict.fromkeys(modified))
+        if f in unknown_next and hit.kind != "remembered" and not out[f].neighbor:
+            # 옆 낱말 규칙이 걸린 family가 다른 이름에서 깨끗하게 맞아도 확인 필요(같은 규칙 — 재료 키 silicon_encap +
+            # 층 이름 die는 실리콘 다이 high가 아니다)
+            out[f] = replace(out[f], neighbor=unknown_next[f])
+    return out, tuple(dict.fromkeys(modified)), tuple(dict.fromkeys(neighbors))
 
 
 def name_scores(names: Iterable[str], catalog: Catalog, remembered: Mapping[str, str] | None = None
                 ) -> dict[str, NameHit]:
     """family ID → 이름 점수(모든 이름·별칭 중 최댓값). 기억한 이름은 이름 전체 토큰이 그 이름과 같을 때만.
     한 이름 안에서 더 긴 정확 일치 묶음 안쪽의 일치, 이름이 통째로 품은 더 긴 별칭 안쪽의 일치, family `not_aliases`
-    묶음 안의 일치, 수식 토큰이 붙은 별칭 일치는 버린다. 이름 겹침·재료 토큰 다름·경계 이름·수식 토큰은 확인 필요
-    표시로 남긴다(§6.3)."""
+    묶음 안의 일치, 수식 토큰이 붙은 별칭 일치는 버린다. 이름 겹침·재료 토큰 다름·경계 이름·수식 토큰·모르는 옆 낱말은
+    확인 필요 표시로 남긴다(§6.3)."""
     return name_detail(names, catalog, remembered)[0]
 
 
@@ -480,7 +567,8 @@ def score_family(family: Family, hit: NameHit, values: Mapping[str, float],
     r, match = role_evidence(family, roles)
     e = v + r
     return FamilyCandidate(family.family_id, hit.score + e, hit.kind, hit.alias, e, n_in, n_out, match, hit.score,
-                           n, n_bad, hit.overlap, hit.foreign, hit.boundary, hit.boundary_term, hit.modifier)
+                           n, n_bad, hit.overlap, hit.foreign, hit.boundary, hit.boundary_term, hit.modifier,
+                           hit.neighbor)
 
 
 # ---------------------------------------------------------------- 확신도(§6.5)
@@ -492,7 +580,7 @@ def rank(candidates: Iterable[FamilyCandidate]) -> tuple[FamilyCandidate, ...]:
 
 def confidence_of(ranked: Sequence[FamilyCandidate]) -> tuple[str, float]:
     """(확신도 high|medium|low, margin). `ranked`는 `rank`의 결과(모든 family). 1위에 확인 필요 표시(이름 겹침·재료
-    토큰 다름·경계 이름, `FamilyCandidate.capped`)가 있으면 high가 되지 않는다(상한 medium)."""
+    토큰 다름·경계 이름·수식 토큰·모르는 옆 낱말, `FamilyCandidate.capped`)가 있으면 high가 되지 않는다(상한 medium)."""
     if not ranked:
         return "low", 0.0
     f = ranked[0]
@@ -513,12 +601,12 @@ def classify(names: Iterable[str], values: Mapping[str, float], roles: Iterable[
     """재료 하나의 분류 제안(§6.3~§6.5). `values` = 그 재료의 파라미터 → 값(입력한 값만), `roles` = 적층 위치 집합
     (None = 모름). low면 `family_id`는 비어 있다(후보만)."""
     roles_t = None if roles is None else frozenset(roles)
-    hits, modified = name_detail(list(names), catalog, remembered)
+    hits, modified, neighbors = name_detail(list(names), catalog, remembered)
     ranked = rank(score_family(f, hits.get(f.family_id, NameHit()), values, roles_t) for f in catalog.families)
     conf, margin = confidence_of(ranked)
     cands = tuple(c for c in ranked if c.score > _EPS)[:MAX_CANDIDATES]
     return Classification(ranked[0].family_id if conf in ("high", "medium") else "", conf, cands, margin, ranked,
-                          modified)
+                          modified, neighbors)
 
 
 def evidence_text(c: FamilyCandidate | None) -> str:
@@ -542,7 +630,8 @@ def evidence_text(c: FamilyCandidate | None) -> str:
     return " · ".join(parts)
 
 
-__all__ = ["CAUTION_KO", "CAUTIONS", "Classification", "FamilyCandidate", "ModifierHit", "NameHit", "alias_score",
+__all__ = ["CAUTION_KO", "CAUTIONS", "Classification", "FamilyCandidate", "ModifierHit", "NameHit", "NeighborHit",
+           "alias_score",
            "classify", "confidence_of", "evidence_text", "name_detail", "name_groups", "name_scores", "name_spans",
            "prefix_related", "rank", "role_evidence",
            "score_family", "similarity",
