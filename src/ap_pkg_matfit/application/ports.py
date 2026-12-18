@@ -921,3 +921,17 @@ class KnowledgeSource(Protocol):
     def history_stamp(self) -> str:
         """이력 파일 mtime·크기(집계 캐시 키, 카탈로그 `stamp`와 별개)."""
         ...
+
+
+class ProposalInbox(Protocol):
+    """에이전트 재료 제안함(단계 22 K5 §9.4): 사용자 설정 폴더 `agent/requests/`의 kind `material_proposal` 요청 중 이
+    프로젝트의 것. 에이전트 도구(`material_propose`)가 쓰고, 사람이 GUI [재료 추천] 창에서 적용·버린다 — 이 포트는
+    읽기와 상태 표시만 한다(기준값·분류·별칭은 쓰지 않음)."""
+
+    def pending(self, package_id: str | None = None) -> list[dict[str, Any]]:
+        """처리 전(`pending`) 제안 요청(최신 먼저). 못 읽으면 빈 목록."""
+        ...
+
+    def mark(self, request_id: str, state: str) -> None:
+        """사람이 처리함: pending → applied | dismissed."""
+        ...

@@ -289,6 +289,29 @@ class KnowledgeService:
         self._user_aliases: tuple[AliasEntry, ...] = ()
         self._user_alias_error = ""          # 사용자 별칭 파일을 못 읽음(이유) → 쓰지 않는다(파일을 지킨다)
         self._alias_write_error = ""         # 마지막 별칭 파일 쓰기 실패(사용자 층 상태 이슈로 보인다, 성공하면 지움)
+        self._proposals: Any = None          # 에이전트 재료 제안함(단계 22 K5 §9.4, ports.ProposalInbox)
+
+    # -------------------------------------------------------------- 에이전트 재료 제안함(단계 22 K5 §9.4)
+
+    def attach_proposals(self, inbox: Any) -> None:
+        """에이전트 재료 제안함(`ports.ProposalInbox`)을 연결한다(bootstrap). 없으면 알림 띠가 늘 0건."""
+        self._proposals = inbox
+
+    def agent_proposals(self, package_id: str | None = None) -> list[dict[str, Any]]:
+        """이 프로젝트(그 PKG)의 처리 전 에이전트 재료 제안 요청(최신 먼저). 제안함이 없거나 못 읽으면 빈 목록.
+        내용은 신뢰하지 않는 입력이다 — 적용하는 쪽(`MaterialAdvisor.agent_proposal`)이 지금 카탈로그·프로젝트로 다시
+        검사한다."""
+        if self._proposals is None:
+            return []
+        try:
+            return list(self._proposals.pending(package_id))
+        except Exception:  # noqa: BLE001 - 알림 보조: 못 읽으면 0건
+            return []
+
+    def mark_proposal(self, request_id: str, state: str) -> None:
+        """사람이 제안을 처리했다(applied | dismissed). 제안함이 없으면 아무것도 안 함."""
+        if self._proposals is not None:
+            self._proposals.mark(request_id, state)
 
     # -------------------------------------------------------------- 카탈로그
 

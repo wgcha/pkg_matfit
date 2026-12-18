@@ -58,6 +58,8 @@ MATERIAL_KEY_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")         # recipe-v1 ma
 LOCK_FROM_RE = re.compile(r"^(?:[a-z0-9_-]+\.[a-z0-9_]+|project:[^#]+#sha256=[0-9a-f]{64})$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
+BOUND_SOURCES = ("manual", "catalog", "history")      # bounds_set 범위 출처(단계 22 K5)
+SOURCE_REL_TOL = 1e-6
 PLAN_HINT = ("plan_validate",)
 INVALID_HINTS = ("fit_key_options", "request_human_action")
 
@@ -191,16 +193,50 @@ def _fit_key_options(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                           issues=(Issue(ErrorCode.NOT_FOUND, "package_id", f"프로젝트에 없는 PKG: {pkg}"),))
     specs = ps.material_specs()
     opts = ps.fit_key_options(str(args["role"]), pkg)
+    dl = ps.default_limits(m)
+    know = _knowledge_rows(app, m)
     rows = []
     for o in sorted(opts, key=lambda o: not o.enabled):       # 탐색 가능한 키 먼저(같은 묶음 안은 서비스 순서)
         spec = specs.get(o.key.partition(".")[2])
         rows.append({"key": o.key, "unit": o.unit, "lower": o.lower, "upper": o.upper, "enabled": o.enabled,
                      "reason": clip_text(o.reason, REASON_MAX), "has_baseline": o.has_baseline, "role": o.role,
                      "bounds_source": o.bounds_source,
-                     "nondefault": bool(spec is not None and bounds_nondefault(m, o.key, spec))})
+                     "nondefault": bool(spec is not None and bounds_nondefault(m, o.key, spec, dl.get(o.key))),
+                     **know(o.key)})
     data = {"role": args["role"], "package_id": pkg, "keys": rows[:MAX_KEYS],
             "keys_more": max(len(rows) - MAX_KEYS, 0)}
     return fit_budget(data, ("keys",))
+
+
+def _knowledge_rows(app: Any, m: Any) -> Any:
+    """키 → 카탈로그 칸(단계 22 K5 §9.3): family_id·catalog_range·catalog_limit·catalog_src·grade(지금 기준값 판정).
+    재료 지식이 없거나 못 읽으면 빈 칸(null·[])."""
+    kn = getattr(app, "knowledge", None)
+    fams = {f.material: f.family_id for f in m.material_families}
+    cat = None
+    grades: dict[str, str] = {}
+    unclassified: set[str] = set()
+    if kn is not None:
+        try:
+            cat = kn.catalog()
+            verdict = kn.check_baseline(m)
+            grades = {k: str(g) for k, g in verdict.key_grades().items()}
+            unclassified = set(verdict.unclassified)
+        except MatfitError:
+            cat, grades, unclassified = None, {}, set()
+
+    def row(key: str) -> dict[str, Any]:
+        mat, _, param = key.partition(".")
+        fid = fams.get(mat)
+        fam = cat.family(fid) if cat is not None and fid else None
+        e = fam.param(param) if fam is not None else None
+        plain = e is not None and not e.ratio_to
+        return {"family_id": fid or None,
+                "catalog_range": [float(e.range[0]), float(e.range[1])] if plain else None,
+                "catalog_limit": [float(e.limit[0]), float(e.limit[1])] if plain else None,
+                "catalog_src": list(dict.fromkeys((*e.src, *e.limit_src))) if e is not None else [],
+                "grade": grades.get(key) or ("unclassified" if mat in unclassified else None)}
+    return row
 
 
 FIT_KEY_OPTIONS = ToolSpec(
@@ -214,9 +250,11 @@ FIT_KEY_OPTIONS = ToolSpec(
         "단계: 4. 해석 계획. 피팅(탐색)할 수 있는 재료 키 후보를 준다: keys[{key(<재료>.<파라미터>), unit, lower, upper"
         "(지금 탐색 범위), enabled, reason(탐색할 수 없는 이유, enabled=false일 때), has_baseline(기준값 있음), role, "
         "bounds_source(auto 초기값 기준·manual 사용자 지정·model 모델 한계·limit 절대 한계), nondefault(탐색 범위가 자동 "
-        "범위와 다름 = 결과 요약 NONDEFAULT_BOUNDS 플래그)}]. 탐색 가능한 키가 먼저 온다. plan_draft의 material_keys와 "
-        "bounds_set의 key는 이 목록에서 고르고 지어내지 않는다. role은 첫 Stage면 static, Lock을 받는(lock_from) Stage면 "
-        "dynamic."))
+        "범위와 다름 = 결과 요약 NONDEFAULT_BOUNDS 플래그), family_id(재료 분류, 없으면 null), catalog_range·"
+        "catalog_limit(카탈로그 일반 범위·물리 한계, 비 항목은 null — 카탈로그 값은 출처 id catalog_src와 함께), grade"
+        "(지금 기준값 판정 ok·caution·at_limit·unphysical·unclassified)}]. lower·upper는 카탈로그 한계를 이미 반영한다. "
+        "탐색 가능한 키가 먼저 온다. plan_draft의 material_keys와 bounds_set의 key는 이 목록에서 고르고 지어내지 않는다. "
+        "role은 첫 Stage면 static, Lock을 받는(lock_from) Stage면 dynamic."))
 
 
 # ---------------------------------------------------------------- bounds_set (R1)
@@ -246,6 +284,8 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             if key not in known or specs.get(key.partition(".")[2]) is None:
                 bad(path, f"모르는 재료 키: {key} — fit_key_options 목록에서 고르세요")
 
+        dl = ps.default_limits(m)
+        origins: dict[str, str] = {}
         seen: dict[str, str] = {}
         for i, b in enumerate(bounds):
             k = str(b["key"])
@@ -255,6 +295,13 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             seen[k] = "bounds"
             if not float(b["lower"]) < float(b["upper"]):
                 bad(f"bounds.{i}", f"{k}: 하한 < 상한이어야 한다")
+            src = str(b.get("source") or "manual")
+            if src != "manual":
+                msg = _source_issue(app, m, k, src, float(b["lower"]), float(b["upper"]))
+                if msg:
+                    bad(f"bounds.{i}.source", msg)
+                else:
+                    origins[k] = src
         for i, k in enumerate(clear_b):
             if k in seen:
                 bad(f"clear_bounds.{i}", f"같은 키가 bounds와 clear_bounds에 다 있다: {k}")
@@ -273,6 +320,7 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         if issues:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"bounds_set 입력 오류 {len(issues)}건: {issues[0].message}",
                               issues=tuple(issues))
+        _refuse_wider_limits(app, m, limits)
 
         old_b = m.manual_bounds()
         old_l = m.limits()
@@ -299,31 +347,33 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             spec = specs.get(k.partition(".")[2])
             if spec is None:
                 continue                                     # 모르는 키를 지우기만 함(지금 프로젝트에 없는 재료)
-            for msg in check_bounds(k, spec, hyp.key_bounds(k, spec)):
+            for msg in check_bounds(k, spec, hyp.key_bounds(k, spec, dl.get(k)), _limit_src(app, m, k)):
                 bad(k, msg)
         if issues:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"탐색 범위·한계 검사 실패 {len(issues)}건: {issues[0].message}",
                               issues=tuple(issues))
         if touch_b:
-            ps.set_search_bounds(list(b_rows))
+            ps.set_search_bounds(list(b_rows), origins=origins)
         if touch_l:
             ps.set_search_limits(list(l_rows))
         m2 = ps.load()
+        dl2 = ps.default_limits(m2)
         rows = []
         for k in touched:
             spec = specs.get(k.partition(".")[2])
             if spec is None:
                 continue
-            kb = m2.key_bounds(k, spec)
+            kb = m2.key_bounds(k, spec, dl2.get(k))
             rows.append({"key": k, "unit": spec.unit, "lower": kb.lower, "upper": kb.upper, "initial": kb.initial,
                          "source": kb.source, "log": kb.log, "limit_lower": kb.limit[0], "limit_upper": kb.limit[1],
-                         "nondefault": bounds_nondefault(m2, k, spec)})
+                         "limit_origin": list(kb.limit_origin), "origin": m2.origins().get(k, ""),
+                         "nondefault": bounds_nondefault(m2, k, spec, dl2.get(k))})
         changed = [k for k in touched
                    if (old_b.get(k), old_l.get(k)) != (m2.manual_bounds().get(k), m2.limits().get(k))]
-        set_keys = sorted(set(m2.manual_bounds()) | set(m2.limits()))
+        set_keys = sorted(set(m2.manual_bounds()) | set(m2.limits()) | set(m2.origins()))
         flags = [bounds_flag(k) for k in set_keys
                  if specs.get(k.partition(".")[2]) is not None
-                 and bounds_nondefault(m2, k, specs[k.partition(".")[2]])]
+                 and bounds_nondefault(m2, k, specs[k.partition(".")[2]], dl2.get(k))]
         data = {"bounds": rows, "changed": changed, "flags": flags, **guard.result_meta(app)}
     return fit_budget(data, ("bounds", "flags", "changed"))
 
@@ -331,7 +381,11 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 _BOUND_ITEM = {"type": "object", "additionalProperties": False, "required": ["key", "lower", "upper"],
                "properties": {"key": {"type": "string", "maxLength": 80, "description": "<재료>.<파라미터>"},
                               "lower": {"type": "number", "description": "탐색 하한(그 키 단위)"},
-                              "upper": {"type": "number", "description": "탐색 상한(그 키 단위)"}}}
+                              "upper": {"type": "number", "description": "탐색 상한(그 키 단위)"},
+                              "source": {"type": "string", "enum": list(BOUND_SOURCES), "default": "manual",
+                                         "description": ("범위 출처: manual(직접), catalog(fit_key_options·"
+                                                         "material_knowledge의 카탈로그 range 그대로), history(이력 "
+                                                         "제안 범위 그대로). catalog·history는 서버가 같은지 확인")}}}
 _LIMIT_ITEM = {"type": "object", "additionalProperties": False, "required": ["key"],
                "properties": {"key": {"type": "string", "maxLength": 80, "description": "<재료>.<파라미터>"},
                               "lower": {"type": "number", "description": "절대 하한(생략 = 모델 한계)"},
@@ -354,9 +408,84 @@ BOUNDS_SET = ToolSpec(
         "한다(clear_* 먼저, 그다음 덮어쓰기; 준 키만 바뀜). 쓰기 전에 모두 검사하고 하나라도 틀리면(모르는 키·하한≥상한·"
         "모델 한계 밖·초기값이 범위 밖) 아무것도 쓰지 않는다. 기본 탐색 범위는 초기값(기준값) ×0.5~×2(비율 계수) 또는 "
         "±0.3(몫 계수)이다. 기본과 다른 범위·한계는 허용되지만 결과 요약에 NONDEFAULT_BOUNDS:<key>로 표시된다(사람이 "
-        "검토). data: bounds[{key, unit, lower, upper, initial, source, log, limit_lower, limit_upper, nondefault}](바꾼 "
-        "키), changed[], flags[NONDEFAULT_BOUNDS:<key>](사용자 범위·한계가 있는 모든 키 중 기본과 다른 것), "
-        "manifest_hash(다음 쓰기에 그대로), project_root. 키는 fit_key_options에서 고른다."))
+        "검토). 분류된 재료는 카탈로그 물리 한계가 기본 절대 한계다: 범위·초기값이 그 밖이면 INVALID_INPUT, 절대 한계를 "
+        "카탈로그보다 넓히면 POLICY_DENIED PLAUSIBILITY_LIMIT(사람만 — request_human_action). 카탈로그·이력 범위를 "
+        "source로 적용하면 출처가 남고 NONDEFAULT_BOUNDS로 표시된다. data: bounds[{key, unit, lower, upper, initial, "
+        "source, log, limit_lower, limit_upper, limit_origin, origin, nondefault}](바꾼 키), changed[], "
+        "flags[NONDEFAULT_BOUNDS:<key>], manifest_hash(다음 쓰기에 그대로), project_root. 키는 fit_key_options에서 "
+        "고른다."))
+
+
+def _entry(app: Any, m: Any, key: str) -> tuple[str, Any]:
+    """키 → (재료 분류 family ID, 병합 카탈로그 항목 | None). 분류·지식 없음 → ("", None)."""
+    mat, _, param = key.partition(".")
+    fid = m.family_of(mat) or ""
+    kn = getattr(app, "knowledge", None)
+    if not fid or kn is None:
+        return fid, None
+    try:
+        fam = kn.family(fid)
+    except MatfitError:
+        return fid, None
+    return fid, (fam.param(param) if fam is not None else None)
+
+
+def _limit_src(app: Any, m: Any, key: str) -> str:
+    _fid, e = _entry(app, m, key)
+    return ", ".join(e.limit_src or e.src) if e is not None else ""
+
+
+def _close(a: float, b: float) -> bool:
+    return abs(a - b) <= SOURCE_REL_TOL * max(abs(a), abs(b), 1e-300)
+
+
+def _source_issue(app: Any, m: Any, key: str, source: str, lower: float, upper: float) -> str:
+    """`bounds[].source`가 catalog·history면 그 범위가 정말 카탈로그 range·이력 제안 범위인지(상대 1e-6). 문제가 없으면 ""."""
+    fid, e = _entry(app, m, key)
+    if not fid:
+        return f"{key}: 재료가 분류되지 않아 {source} 범위가 없다 — source manual로 주세요"
+    if source == "catalog":
+        if e is None or e.ratio_to:
+            return f"{key}: {fid}에 이 파라미터의 카탈로그 범위가 없다(비 항목 포함) — source manual"
+        if not (_close(lower, float(e.range[0])) and _close(upper, float(e.range[1]))):
+            return (f"{key}: 카탈로그 범위 [{float(e.range[0]):g}, {float(e.range[1]):g}]와 다르다 — 그대로 쓰거나 "
+                    "source manual")
+        return ""
+    kn = getattr(app, "knowledge", None)
+    param = key.partition(".")[2]
+    stat = None
+    if kn is not None:
+        try:
+            stat = next((h for h in kn.history_stats(fid) if h.param == param), None)
+        except MatfitError:
+            stat = None
+    lo, hi = (getattr(stat, "lower", None), getattr(stat, "upper", None)) if stat is not None else (None, None)
+    if lo is None or hi is None:
+        return f"{key}: {fid} 피팅 이력 제안 범위가 없다 — source manual"
+    if not (_close(lower, float(lo)) and _close(upper, float(hi))):
+        return f"{key}: 이력 제안 범위 [{float(lo):g}, {float(hi):g}]와 다르다 — 그대로 쓰거나 source manual"
+    return ""
+
+
+def _refuse_wider_limits(app: Any, m: Any, limits: Sequence[Mapping[str, Any]]) -> None:
+    """분류된 재료 키의 사용자 절대 한계를 카탈로그 물리 한계보다 넓히면 거절(단계 22 K5 §9.3, 사람만 — 로컬 카탈로그 한계
+    변경도 사람만). 좁히기·한쪽 생략(그쪽은 카탈로그 기본)은 허용."""
+    for b in limits:
+        k = str(b["key"])
+        fid, e = _entry(app, m, k)
+        if e is None or e.ratio_to:
+            continue
+        lo, hi = float(e.limit[0]), float(e.limit[1])
+        ulo, uhi = _num(b.get("lower")), _num(b.get("upper"))
+        if (ulo is not None and ulo < lo) or (uhi is not None and uhi > hi):
+            src = ", ".join(e.limit_src or e.src)
+            raise guard.GuardError(
+                ErrorCode.POLICY_DENIED,
+                f"{k}: 절대 한계를 카탈로그 물리 한계 [{lo:g} ~ {hi:g}]({fid}, 출처 {src or '-'})보다 넓힐 수 없다 — "
+                "에이전트는 카탈로그 한계를 넘는 값을 쓰지 않는다. 정말 필요하면 사람에게 근거와 함께 요청하세요",
+                hint=("request_human_action",), retryable=False,
+                detail=(("reason", "PLAUSIBILITY_LIMIT"), ("key", k), ("catalog_limit", f"{lo:g} ~ {hi:g}"),
+                        ("limit_src", src)))
 
 
 # ---------------------------------------------------------------- plan_validate (R0, core)
