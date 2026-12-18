@@ -391,6 +391,11 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - z_n = Σ E_i b_i h_i z_i / Σ E_i b_i h_i, D = Σ E_i b_i [h_i³/12 + h_i (z_i − z_n)²], **s_i = E_i b_i I_i^(n) / D**(Σ s_i = 1), 재료별로 합침. 블록 PKG면 `BLOCK_PKG_APPROX`, 가져온 PKG면 사전 근거 없음.
 - 특징 = PKG마다 굽힘 강성(∝ D). S_kj = s_{k,j}·w_j/σ_k, w_j = 카탈로그 `range`의 ln 반폭(없으면 ln 2 = 자동 범위 반폭). `static_e` 키에만. 충격 시험은 사전 근거 없음(rule만).
 - **규칙**(basis `rule`): 카탈로그 `fix: always` → fix(`RULE_FIX_ALWAYS`), `identifiable_by`에 그 파라미터가 있는데 이 시험이 없음 → fix(`NOT_IDENTIFIABLE_BY_TEST`).
+- **DOE + 사전 섞임**(실행 DOE에 없는 `static_e` 후보 키가 있을 때, `identify.combine_sensitivity`): 행을 후보 키 열 하나에 **쌓는다(블록 대각 금지)** — 행이 의존하는 키의 칸을 0으로 두면 없는 방향이 생긴다.
+  - 사전 행(PKG 굽힘 강성 ln D)은 그 적층의 **모든** `static_e` 후보 키(실행 DOE 키 포함)에 대한 전 미분 s_j·w_j/σ. DOE 키 열의 w는 DOE 상자 반폭(u 한 단위의 ln θ 폭: 로그 키 = ln 반폭, 선형 키 = 반폭 ÷ 중심).
+  - **이중 계산·행 나눔 금지**: DOE가 그 PKG 케이스의 강성 특징(`<case>:stiffness`)을 가졌으면(DOE가 어느 키를 움직였든) 그 PKG 사전 행을 더하지 않는다 — 같은 관측을 두 행으로 나누면 교차항이 빠져 r_eff가 는다. 사전 행은 DOE가 재지 않은 PKG·시험 조합에만.
+  - 대신 그 PKG 케이스의 DOE 행은 실행에 없는 `static_e` 열 j′를 채운다(DOE가 움직인 칸은 DOE 값): S_kj′ = h_k·s_j′·w_j′, h_k = ∂z_k/∂ln D ÷ σ_k(굽힘 특징은 `static_e`에 D로만 의존 — 사전 근거와 같은 가정, 추정). DOE가 그 적층의 `static_e` 키를 움직였으면 DOE로 보정: a_j = s_j·w_j^DOE(DOE의 `static_e` 열), h_k = Σ_j S_kj a_j / Σ_j a_j². 움직이지 않았으면 강성 행만 h_k = 1/σ_k(= 사전 도함수 s_j′·w_j′/σ_k, σ_k = 그 DOE 특징의 ln 잡음 CoV — DOE 행과 같은 σ 스케일), 다른 행은 0. 그 밖의 칸(적층에 없는 재료, 굽힘 아닌 시험)은 0.
+  - 후보의 `static_e` 키가 모두 DOE에 있으면 사전 근거를 쓰지 않는다(DOE 그대로). Mock 굽힘에서 die만 탐색한 실행 + 후보 die·emc → r_eff 1, γ = ∞, emc만 fit(DOE만·사전만과 같은 판정).
 
 ### 7.4 판정 (S가 있는 키)
 | 양 | 정의 | 기준 |
@@ -399,7 +404,7 @@ overrides:                     # 아래 층의 family 값 바꾸기
 | γ_K | S̃(열 단위 정규화)의 1/√λ_min(S̃_Kᵀ S̃_K) | 쌍마다 계산, **γ > 10**인 쌍을 합집합으로 묶어 `CollinearGroup`(Brun 2001) |
 | r_eff | S의 특이값 중 ≥ 1인 개수 | 정해지는 방향 수 |
 | 탐욕 선택 | fix 아닌 키에서 잔차 열 노름이 가장 큰 열을 고르고 나머지를 직교화(열 피벗 QR, Golub 1965). 잔차 노름 ≥ 1이고 개수 < cap인 동안 | 고른 키 → `fit` |
-| cap | max(1, min(r_eff, ⌊budget / `EVALS_PER_KEY`⌋)), budget = Stage `max_evaluations`(자동이면 r_eff만) | 넘는 키 → `either`(`BUDGET`) |
+| cap | max(1, min(r_eff, ⌊budget / `EVALS_PER_KEY`⌋)), budget = Stage `max_evaluations`(자동이면 r_eff만) | 넘는 키 → `either`: 예산이 cap을 정했으면(⌊budget/10⌋ < r_eff) `BUDGET`, r_eff가 정했으면(예산 자동 또는 ⌊budget/10⌋ ≥ r_eff) `RANK`("데이터가 구별하는 방향 수 초과") |
 | Cramér–Rao | 고른 집합에서 CR_j = √((SᵀS)⁻¹)_jj | 최대 CR > 0.5면 그 키를 빼고 다시(1개 남을 때까지) → `either`(`POORLY_DETERMINED`) |
 | 부트스트랩(doe만) | DOE 행 복원 추출 B = 200, 시드 `derive_seed(StagePlan.seed, "fit_advise")` | 고른 비율 p_j. `fit`인데 p_j < 0.8, 또는 `INSENSITIVE` fix인데 δ_j 90% 분위 ≥ 0.5 → `either`(`UNSTABLE`) + `BOOTSTRAP_UNSTABLE`. δ_j 10~90% 구간을 결과에 |
 - 나머지 → `either`(같은 묶음에 고른 키가 있으면 `COLLINEAR`, 아니면 `WEAK`).
@@ -419,7 +424,7 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - `digest.identifiability`·`result_stage_digest`는 바꾸지 않는다(추가이지 대체 아님).
 
 ### 7.7 화면
-- **[변수 추천]**(`stage_pick.py`): 기존 [시험 맞춤 제안] 자리를 대신한다(버튼 수 그대로, §13 질문 1). 누르면 후보 = 지금 `suggest_keys(test, options)`(시험 기본 키) → `advise_plan` → `fit`만 체크, `fix`·`either`는 해제, 각 행 툴팁에 이유·고정값. 위 한 줄: "추천: 변수 {n}개(정해지는 방향 {r_eff}, 예산 기준 {cap}) · 고정 {m}개 · 함께 움직임 {묶음}" + 근거("최근 실행 DOE"/"카탈로그·적층, 추정"). 함수는 `stage_page.py`가 `StagePickDialog`에 넘긴다.
+- **[변수 추천]**(`stage_pick.py`): 기존 [시험 맞춤 제안] 자리를 대신한다(버튼 수 그대로, §13 질문 1). 누르면 후보 = 지금 `suggest_keys(test, options)`(시험 기본 키) → `advise_plan` → `fit`만 체크, `fix`·`either`는 해제, 각 행 툴팁에 이유·고정값. 위 한 줄: "추천: 변수 {n}개(정해지는 방향 {r_eff}, 예산 기준 {⌊budget/10⌋ 또는 '예산 자동'}) · 고정 {m}개 · 함께 움직임 {묶음}"(cap = min(두 값)이라 cap 값을 "예산 기준"으로 붙이지 않는다) + 근거("최근 실행 DOE"/"카탈로그·적층, 추정"). 함수는 `stage_page.py`가 `StagePickDialog`에 넘긴다.
 - **모니터 한 줄**(`run_panel.py`): DOE 표본이 다 차면 `advise_run` 결과를 (실행, Stage, 표본 수)로 캐시해 "변수 판별(추정, DOE n={n}): 정해지는 방향 {r_eff} / 변수 {p} · 고정 추천 {키들} · 함께 움직임 {a~b} — 바꾸려면 4. 해석 계획". 버튼 없음.
 
 ### 7.8 K3 시험 기준(요약, 자세히 §10.3)
@@ -427,7 +432,26 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - y = θ1·θ2(로그) 합성 → γ 무한대 쌍, 둔감 키 δ < 0.5 → fix, cap 공식, 같은 입력 두 번 같은 결과.
 
 ### 7.9 K3 구현 메모
-(K3 PR이 채운다.)
+- `DoeData`에 칸 셋을 더했다: `candidate_ids`, `complete`(Stage 결과가 있음 / 실행 종료 / lhs 예산 소진 / adaptive 첫 라운드 끝 또는 다음 라운드 시작), `search_box`(`box_of(state)`, 지금 탐색 상자). 표본은 A1과 같은 `doe_sample`(lhs = 전 후보, adaptive = 첫 라운드에서 초기점 제외)이고, 손실이 유한하며 모든 키 값이 유한한 후보만 센다. K1 `KnowledgeService._box`는 이제 내부 판독기(`_jobs`·`_Checkpoints`) 대신 `doe_data(...).search_box`를 쓴다(§5.11의 해당 메모를 대신함, 결과 같음 — 시험으로 `last_box`와 비교).
+- 모니터 연결: `monitor_page.py`(K1)를 건드리지 않으려고 `auto_page.py`가 `RunPanel(advisor=...)`에 `FitAdvisor.monitor_advice`를 넘긴다(`RunPanel.set_advisor`도 있음). `monitor_advice(run_id, stage_id)`는 `DoeData.complete`일 때만 답하고 (실행, Stage, 표본 수)로 캐시한다. 문구 끝은 실제 탭 이름을 따라 "바꾸려면 4. 최적화 계획"(계약 초안의 "4. 해석 계획" 대신). DOE 근거가 없으면 basis별 문구: 실제 이유 + prior면 " → 카탈로그·적층 기준 정해지는 방향 {r_eff} / 변수 {p}"(`IDENT_PRIOR`), rule이면 " → 카탈로그 규칙만(정해지는 방향 판정 안 함)"(`IDENT_RULE`). 이유는 표본이 모자라면 "표본 부족(필요 N)", 표본은 충분한데 특징이 없으면 서비스 note 그대로("DOE 특징 없음(지표 값이 유한하지 않음)", `WHY_NO_FEATURES`).
+- 더한 공개 이름: `FitAdvice.estimate`(늘 True, JSON `"estimate": true` — digest와 같음)·`FitAdvice.as_json`·`KeyAdvice.as_json`(유효숫자 4), `FitAdvice.key()`·`keys_with()`, `advisor_for(app)`(프로젝트·실행 판독기가 없으면 None, 지식 서비스는 선택). `advise()`는 계약 인자 외에 `others`(S 없는 키)·`fixed`·`shares`·`allow_insensitive`·표시용 칸을 키워드로 받는다. 플래그는 이름 그대로, 어휘 순서로 정렬.
+- S가 없는 키(사전·DOE 근거 둘 다 없음, 규칙 고정 아님)는 `fit`(`NO_ESTIMATE`)로 두되 S 키의 fit과 같은 예산 상한 ⌊budget/10⌋을 나눠 쓰고, 넘으면 `either`(`BUDGET`). 예산이 자동이면 상한 없음.
+- r_eff는 받은 S 전체(규칙 고정 열 포함)의 특이값으로 센다. 함께 움직임 묶음은 fix가 아닌 S 키 사이에서만, 노름 0 열은 뺀다. γ = ∞(λ_min ≤ 1e-12)는 JSON에서 null. Mock 굽힘(k = 48EI/L³)에서는 die·emc `static_e`가 정확히 공선이라 γ = ∞.
+- CR 가지치기는 탐욕 선택을 다시 돌리지 않고, 고른 집합에서 최대 CR 키를 빼고 CR만 다시 계산한다. 부트스트랩은 σ를 고정한 채 행을 복원 추출해 S를 다시 구하고 선택 전체(δ 판정·탐욕·CR)를 다시 돌린다. δ 10~90% 구간은 DOE 키에만(사전 S 키는 null).
+- DOE 키와 사전 근거 키가 섞이면 §7.3 섞임 규칙대로 행을 쌓는다(블록 대각 아님). `share`는 DOE에 없는 `static_e` 키에만(PKG 몫 최댓값), `DEFAULT_NOISE`는 사전 행을 실제로 더한 PKG의 잡음이 기본값일 때만. notes: "실행 {id} DOE 기준" / "최근 실행 {id} DOE 기준" / "실행에 없는 키 n개: 카탈로그·적층 기준(추정)" / "카탈로그·적층 기준(추정)". 출력 키 순서는 후보 순서.
+- DOE 특징: 케이스 × 지표, 비유한 값이 있는 특징은 뺀다. 충격 이벤트(`failure_*`)는 케이스마다 `failure_match`가 표본 사이에서 달라지면 그 케이스의 이벤트 특징만 빼고 `EVENT_FEATURES_EXCLUDED`. 모든 값이 양수면 ln 특징. 비선형 특징이 하나라도 있으면 그 Stage 전체에서 둔감 고정을 하지 않는다.
+- 잡음: 반복 CoV는 `projects.dataset_curves`를 단위 형상(`FlexureGeometry` 1)으로 읽어 구한다(`failure_stress` CoV는 형상에 무관한 비율이라 같음). 사전 근거의 σ는 PKG마다 케이스 굽힘 강성 CoV 평균(없으면 5%).
+- 사전 근거: 굽힘 = `rate == "static"`이고 `x_axis == "displacement"`인 시험. PKG는 케이스의 시편에서 고른다. 블록 PKG → `BLOCK_PKG_APPROX`, 가져온 PKG 또는 E 없음 → `NO_STACK` + notes "PKG {id}: …". 특징 이름 "{pkg}:bending_stiffness".
+- `advise_plan`은 최근 실행 50개(`MAX_RUNS_SCANNED`)를 훑어 stage_id·test_id·케이스 집합이 같은 가장 최근 실행 하나만 본다. 그 DOE가 모자라면 `INSUFFICIENT_SAMPLES` + notes "최근 실행 {id}: {이유}" 후 prior/rule. budget < 1 → INVALID_INPUT, validate Stage → INVALID_INPUT, 없는 Stage·실행 → NOT_FOUND.
+- 고정값의 이력 중앙값은 `knowledge.history_stats`가 있으면(덕 타이핑, K4가 채움) n ≥ 3일 때 중앙값. 카탈로그 대표값은 `ratio_to` 키면 대상 기준값 × 비율.
+- 화면: 창의 예산은 평가 횟수가 자동값(`suggested_evaluations`)과 같으면 None(자동), 아니면 그 값. 행 글에 "· {피팅|고정|선택} 추천(이유)"를 붙이고 fix 행은 흐린 글자색(`theme.TEXT_FAINT`), 묶음·불안정이 있으면 위 줄을 경고 색으로. 추천기가 없거나 오류면 예전처럼 시험 기본 키만 체크(버튼 문구는 [변수 추천] 그대로, 버튼 수 불변).
+- 시험(§10.3 파일 그대로): `tests/unit/test_identify.py` 28개, `tests/integration/test_fit_advisor.py` 11개(Mock 실행, 합성 사용자 카탈로그 `polymer.local_syn_k3`), `tests/ui/test_stage_pick_advice.py` 6개. 블록 PKG 플래그는 서비스가 붙이므로 통합 시험에서 본다. Stage 화면은 레시피를 adaptive_lhs@3으로 올리므로 UI 시험의 DOE는 예산 24로 돌린다.
+- 검증 지적 수정:
+  - M1(주요): 섞임 S가 블록 대각이라(사전 행을 실행에 없는 키로만 만듦) 교차 칸이 0 → 없는 방향이 생겨 die·emc 둘 다 fit(r_eff 2). §7.3 섞임 규칙으로 바꿈: 사전 행은 모든 `static_e` 키(DOE 키 포함)의 전 미분을 갖고 DOE 행 아래에 쌓는다(0으로 채운 블록 금지). 그 케이스·PKG의 강성을 DOE가 이미 쟀으면 그 사전 행은 넣지 않고 DOE 행을 몫으로 확장한다 — 그래서 γ·CR·r_eff·선택이 섞인 경우에도 공선을 잡는다. `identify.block_diag` 삭제, `combine_sensitivity`·`PkgPrior`·`doe_half_widths`·`is_prior_key` 추가. 시험: 도메인(전 미분 행 하나 → emc만 fit·γ = ∞, 확장 행 비율, 관측 안 한 PKG 사전 행, DOE 행 + 쌓은 사전 행 공선 예제 → die~emc γ > 10·블록 대각이면 놓침) + 서비스(병렬 충격 Mock 실행, die만 DOE → emc만 fit·die COLLINEAR·γ = ∞, 사전 특징 없음, DOE만·사전만과 같은 판정).
+  - L1: cap을 r_eff가 정했는데도(예산 자동) 넘는 키를 `BUDGET`으로 표시 → 이유 `RANK` 추가(§7.4 표). [변수 추천] 위 한 줄도 cap 값을 "예산 기준"으로 붙이던 것을 ⌊budget/10⌋로(§7.7).
+  - L2: 모니터 한 줄이 DOE가 아닌 근거를 모두 "표본 부족(필요 N) — 정해지는 방향 판정 안 함"으로 표시(사전 근거의 묶음을 보이면서) → 실제 이유 + basis별 문구(위 모니터 메모).
+  - L3: UI 시험의 버튼 검사가 없는 이름("ident")을 찾아 늘 통과 → 추천기 있는/없는 패널의 버튼 문구 목록이 같고 "변수·추천·판별" 버튼이 없음을 검사.
+- 재검증 지적 수정(낮음): DOE가 PKG 강성을 쟀지만 적층 `static_e` 키는 움직이지 않은 경우(예: `emc.nu`만 DOE) 사전 도함수가 별도 행으로 붙어 같은 관측이 두 행으로 나뉨 → 교차항이 빠져 r_eff +1(`emc.static_e`·`emc.nu` 둘 다 fit). §7.3대로 그 DOE 강성 행의 움직이지 않은 `static_e` 칸에 s·w/σ_k를 넣고 사전 행은 없앰(몫 보정 경로와 한 규칙 h_k). σ_k는 `combine_sensitivity(doe_ln_sigma=…)`로 받는 DOE 특징의 ln 잡음(서비스가 반복 CoV로 넘김, 없으면 PKG σ). 시험: `emc.nu`만 DOE·c1 강성 S = 3·몫 0.33/0.67 → 한 행, r_eff 1, `emc.static_e`만 fit. DOE만·사전만 출력은 그대로.
 
 ## 8. 피팅 이력 (K4)
 
@@ -519,9 +543,9 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - `tests/ui/test_material_propose.py`: 기본 체크(high·medium 켬, low 끔·분류 빈 칸이면 체크 불가, 지정됨 끔), "이 이름 기억" 기본 켬, [재료 추천]이 PKG 표의 유일한 새 버튼.
 
 ### 10.3 K3
-- `tests/unit/test_identify.py`: 몫(2층 대칭 0.5/0.5, 얇은 바깥층 손계산, Σ = 1, 블록 PKG 플래그), y = θ1·θ2 합성 → γ > 10 묶음, 둔감 키 δ < 0.5 → fix, r_eff, 탐욕 순서, cap = max(1, min(r_eff, ⌊budget/10⌋)), CR 가지치기, 부트스트랩 결정성(두 번 같은 바이트)·불안정 플래그, n < max(8, 3p) → `INSUFFICIENT_SAMPLES`, 비선형 플래그, 사건 특징 제외, `EVALS_PER_KEY == ui.stage_model.EVALS_PER_VARIABLE`, 임계값이 `DigestThresholds`와 같음.
-- `tests/integration/test_fit_advisor.py`: Mock `lhs_search`·`adaptive_lhs` 실행 → basis doe·표본 수 = A1 식별성 n; 실행 없음 → prior/rule; `test_digest.py`·`test_run_view.py` 그대로 통과(식별성 불변).
-- `tests/ui/test_stage_pick_advice.py`: [변수 추천] → fit만 체크, 툴팁 이유, 근거 줄; [시험 맞춤 제안] 없음(질문 1 기본대로일 때).
+- `tests/unit/test_identify.py`: 몫(2층 대칭 0.5/0.5, 얇은 바깥층 손계산, Σ = 1, 블록 PKG 플래그), y = θ1·θ2 합성 → γ > 10 묶음, 둔감 키 δ < 0.5 → fix, r_eff, 탐욕 순서, cap = max(1, min(r_eff, ⌊budget/10⌋))(넘는 키 이유 BUDGET/RANK), 섞임 S(전 미분 사전 행, 이중 계산 없음), CR 가지치기, 부트스트랩 결정성(두 번 같은 바이트)·불안정 플래그, n < max(8, 3p) → `INSUFFICIENT_SAMPLES`, 비선형 플래그, 사건 특징 제외, `EVALS_PER_KEY == ui.stage_model.EVALS_PER_VARIABLE`, 임계값이 `DigestThresholds`와 같음.
+- `tests/integration/test_fit_advisor.py`: Mock `lhs_search`·`adaptive_lhs` 실행 → basis doe·표본 수 = A1 식별성 n; 실행 없음 → prior/rule; DOE + 사전 섞임(die만 DOE, 후보 die·emc) → 쌓은 S, emc만 fit·γ = ∞(블록 대각 아님); `test_digest.py`·`test_run_view.py` 그대로 통과(식별성 불변).
+- `tests/ui/test_stage_pick_advice.py`: [변수 추천] → fit만 체크, 툴팁 이유, 근거 줄(예산 기준 = ⌊budget/10⌋); [시험 맞춤 제안] 없음(질문 1 기본대로일 때); 모니터 한 줄 basis별 문구(doe/prior/rule).
 
 ### 10.4 K4
 - `tests/unit/test_history.py`: 거르기(agent 분류·at_limit·unphysical·중복 event_id 제외, 최신 한 줄), n < 3 → 없음, 로그 중앙값·p10·p90, 제안 범위 공식·최소 ×1.4·limit으로 자름, 깨진 줄 건너뜀.

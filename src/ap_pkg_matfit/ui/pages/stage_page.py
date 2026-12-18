@@ -13,6 +13,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QWidget)
 
+from ap_pkg_matfit.application.fit_advisor import advisor_for
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.scatter_service import representative_tag
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -218,7 +219,22 @@ class StagePage(QWidget):
                                source_of=src, statuses=statuses,
                                case_packages={c.case_id: spec_pkg.get(c.specimen_id, "") for c in cases},
                                packages=[p.package_id for p in m.packages] if m is not None else (),
-                               plan_package=self.recipe_package())
+                               plan_package=self.recipe_package(), advise=self.advise_fn(row))
+
+    def advise_fn(self, row: int):  # noqa: ANN201 - (케이스, 후보 키) → FitAdvice | None
+        """[변수 추천] 함수(단계 22 K3): 행의 Stage ID·시험·평가 수로 `FitAdvisor.advise_plan`을 부른다. 평가 수가 변수 수
+        권장값(자동)이면 예산 None(상한 = 정해지는 방향 수). 프로젝트 서비스·실행 판독기가 없으면 None."""
+        advisor = advisor_for(self._app)
+        if advisor is None or not (0 <= row < len(self.model.rows)):
+            return None
+        r = self.model.rows[row]
+        spin = self.table.cellWidget(row, C_EVALS)
+        n = int(spin.value()) if spin is not None else int(r.max_evaluations)
+        budget = None if n == suggested_evaluations(len(r.material_keys)) else n
+
+        def advise(case_ids: tuple[str, ...], keys: tuple[str, ...]):  # noqa: ANN202
+            return advisor.advise_plan(r.stage_id, r.test, case_ids, keys, budget)
+        return advise
 
     def open_picker(self, row: int) -> bool:
         dlg = self.picker_dialog(row)

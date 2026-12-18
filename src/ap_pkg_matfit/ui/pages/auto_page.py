@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QAbstractItemView, QLabel, QSplitter, QTableWidgetItem, QWidget
 
+from ap_pkg_matfit.application.fit_advisor import advisor_for
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -40,7 +41,9 @@ class AutoPage(QWidget):
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
-        self.panel = RunPanel(app.run_service, root=app.project_root, monitor=True)
+        advisor = advisor_for(app)          # 변수 판별 한 줄(단계 22 K3)
+        self.panel = RunPanel(app.run_service, root=app.project_root, monitor=True,
+                              advisor=advisor.monitor_advice if advisor is not None else None)
         left, ll = theme.card("실행 목록", "최신순. 고르면 오른쪽에 그 실행의 진행·결과를 보여 줍니다.", spacing=6)
         ll.addWidget(self.run_table, 1)
         ll.addWidget(self.message)
