@@ -4,17 +4,21 @@
 
 - `approval_args_sha256`: 기본값을 채운 인자에서 `approval_id`·`rationale`·`expected_manifest_hash`를 뺀 canonical JSON
   SHA-256(감사 로그의 `args_sha256`과 다르다 — 승인을 받은 뒤 `approval_id`만 붙여 다시 부를 수 있게).
-- 서명: HMAC-SHA256(키, canonical_json({purpose, approval_id, tool, args_sha256, project_key, manifest_hash,
-  expires_utc})) hex. 키는 사용자 설정 폴더 `agent_approval.key`(GUI가 첫 승인 때 만든다, A4 — 서버는 읽기만).
-  CLI 승인은 없다(§9.0).
-- `check_approval`: §9.9.3 확인 순서(형식·요청 → 인자·프로젝트 → 결정 → 판정 → manifest → 만료 → 서명 → 사용 표시)."""
+- `scope_sha256`(검증 뒤 수정 2026-12-18): 사람이 본 **평가된 계획**(도구가 정한 `scope`: 레시피 내용 SHA-256·계획 해시·
+  해석한 프로필·solver_ref·executor·잡 수·Stage 평가 수 등)의 canonical JSON SHA-256. 인자가 같아도 레시피 내용·프로필·
+  잡 수가 바뀌면 다른 값이라 그 승인으로 제출할 수 없다(`plan_changed`).
+- 서명: HMAC-SHA256(키, canonical_json({purpose, `SIGNED_FIELDS`})) hex — 판정(`verdict`)·승인자·결정 시각·메모·
+  `scope_sha256`·승인한 사유 코드(`reasons`)까지 서명한다(용도 문자열 `/2`, `/1` 결정은 서명이 맞지 않아 거부). 키는
+  사용자 설정 폴더 `agent_approval.key`(GUI가 첫 승인 때 만든다, A4 — 서버는 읽기만). CLI 승인은 없다(§9.0).
+- `check_approval`: §9.9.3 확인 순서(형식·요청 → 프로젝트·인자 → 계획 → 결정 → 판정 → manifest → 만료 → 서명 → 사용 표시
+  → 지금 사유 ⊆ 승인한 사유)."""
 from __future__ import annotations
 
 import hashlib
 import hmac
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json
@@ -24,11 +28,13 @@ from .ports import Clock, ProjectFiles
 
 APPROVALS_DIR = "agent/approvals"
 REQUESTS_DIR = "agent/requests"
-PURPOSE = "matfit-agent-approval/1"
+PURPOSE = "matfit-agent-approval/2"
 APPROVAL_ID_RE = re.compile(r"^apr-\d{8}T\d{6}Z-[0-9a-f]{6}$")
 REQUEST_ID_RE = re.compile(r"^req-\d{8}T\d{6}Z-[0-9a-f]{6}$")
 EXCLUDED_ARGS = ("approval_id", "rationale", "expected_manifest_hash")
-SIGNED_FIELDS = ("approval_id", "tool", "args_sha256", "project_key", "manifest_hash", "expires_utc")
+SIGNED_FIELDS = ("approval_id", "verdict", "approver", "decided_utc", "note", "tool", "args_sha256", "project_key",
+                 "manifest_hash", "scope_sha256", "reasons", "expires_utc")
+BOUND_FIELDS = ("tool", "args_sha256", "project_key", "manifest_hash", "scope_sha256")   # 결정 == 요청이어야 하는 칸
 REQUEST_KINDS = ("approve_material", "publish_card", "confirm_lock_warning", "change_acceptance", "replace_data",
                  "delete", "policy_change", "setup", "other")
 MAX_REQUESTS_PER_SESSION = 20
@@ -41,9 +47,32 @@ def approval_args_sha256(args: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(kept)).hexdigest()
 
 
+def scope_sha256(scope: Mapping[str, Any]) -> str:
+    """승인 범위(평가된 계획) 해시: `scope`의 canonical JSON SHA-256."""
+    return hashlib.sha256(canonical_json(dict(scope))).hexdigest()
+
+
+def reason_codes(reasons: object) -> list[str]:
+    """요청 `reasons`([{code, …}]) 또는 코드 목록 → 정렬·중복 제거한 코드. 목록이 아니면 빈 것."""
+    if not isinstance(reasons, (list, tuple)):
+        return []
+    out = set()
+    for r in reasons:
+        code = r.get("code") if isinstance(r, Mapping) else r
+        if isinstance(code, str) and code:
+            out.add(code)
+    return sorted(out)
+
+
+def _signed(key: str, value: object) -> object:
+    if key == "reasons":
+        return reason_codes(value)
+    return "" if value is None else str(value)
+
+
 def payload(fields: Mapping[str, Any]) -> bytes:
-    """서명 대상 바이트: 용도 문자열 + `SIGNED_FIELDS`(값은 문자열)."""
-    return canonical_json({"purpose": PURPOSE, **{k: str(fields.get(k, "")) for k in SIGNED_FIELDS}})
+    """서명 대상 바이트: 용도 문자열 + `SIGNED_FIELDS`(값은 문자열, `reasons`는 정렬한 코드 목록)."""
+    return canonical_json({"purpose": PURPOSE, **{k: _signed(k, fields.get(k)) for k in SIGNED_FIELDS}})
 
 
 def sign(key: bytes, fields: Mapping[str, Any]) -> str:
@@ -68,8 +97,8 @@ def request_rel(request_id: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class ApprovalOutcome:
-    """`check_approval` 결과. status: ok | bad_id | missing | mismatch_args | mismatch_project | pending | rejected |
-    stale | expired | invalid | used."""
+    """`check_approval` 결과. status: ok | bad_id | missing | mismatch_args | mismatch_project | plan_changed | pending |
+    rejected | stale | expired | invalid | used | reasons_changed."""
     status: str
     request: Mapping[str, Any] | None = None
     decision: Mapping[str, Any] | None = None
@@ -123,13 +152,17 @@ class ApprovalStore:
                 out.append(name[:-5])
         return out
 
-    def find_pending(self, *, tool: str, args_sha256: str, project_key: str, manifest_hash: str,
-                     now_utc: str) -> dict[str, Any] | None:
-        """같은 호출(tool·args_sha256·project_key·manifest_hash)의 대기 중 요청(사용 표시 없음·요청 만료 전), 최신 먼저."""
+    def find_pending(self, *, tool: str, args_sha256: str, project_key: str, manifest_hash: str, scope_sha256: str,
+                     reasons: Sequence[str], now_utc: str) -> dict[str, Any] | None:
+        """같은 호출(tool·args_sha256·project_key·manifest_hash·scope_sha256·사유 코드)의 대기 중 요청(사용 표시 없음·요청
+        만료 전), 최신 먼저."""
+        want = (tool, args_sha256, project_key, manifest_hash, scope_sha256)
+        codes = reason_codes(list(reasons))
         for aid in sorted(self._request_ids(), reverse=True):
             req = self.read_request(aid)
-            if req is None or (req.get("tool"), req.get("args_sha256"), req.get("project_key"),
-                               req.get("manifest_hash")) != (tool, args_sha256, project_key, manifest_hash):
+            if req is None or tuple(req.get(k) for k in BOUND_FIELDS) != want:
+                continue
+            if reason_codes(req.get("reasons")) != codes:
                 continue
             if self.is_used(aid):
                 continue
@@ -143,13 +176,14 @@ class ApprovalStore:
 
     def create_request(self, *, now_utc: str, ttl_s: int, session_id: str, client: str, mode: str, tool: str,
                        args: object, args_sha256: str, project_root: str, project_key: str, manifest_hash: str,
-                       reasons: list[dict[str, Any]], cost: Mapping[str, Any], flags: list[str], rationale: str,
-                       toolset_version: str) -> dict[str, Any]:
+                       scope: Mapping[str, Any], reasons: list[dict[str, Any]], cost: Mapping[str, Any],
+                       flags: list[str], rationale: str, toolset_version: str) -> dict[str, Any]:
         aid = stamp_id("apr", now_utc)
         req = {"v": FORMAT_VERSION, "approval_id": aid, "kind": "tool_call", "state": "pending",
                "created_utc": now_utc, "expires_utc": add_seconds(now_utc, ttl_s), "session_id": session_id,
                "client": client, "mode": mode, "tool": tool, "args": args, "args_sha256": args_sha256,
                "project_root": project_root, "project_key": project_key, "manifest_hash": manifest_hash,
+               "scope": dict(scope), "scope_sha256": scope_sha256(scope),
                "reasons": list(reasons), "cost": dict(cost), "flags": sorted(flags), "rationale": rationale,
                "toolset_version": toolset_version}
         self._files.write_json_atomic(approval_rel(aid), req, kind="agent_approval_request")
@@ -177,8 +211,12 @@ class ApprovalStore:
 
 
 def check_approval(store: ApprovalStore, key: bytes | None, approval_id: str, *, tool: str, args_sha256: str,
-                   project_key: str, manifest_hash: str, now_utc: str) -> ApprovalOutcome:
-    """§9.9.3 확인 순서. 프로젝트가 다르면 인자보다 먼저 `mismatch_project`."""
+                   project_key: str, manifest_hash: str, scope_sha256: str, reasons: Sequence[str],
+                   now_utc: str) -> ApprovalOutcome:
+    """§9.9.3 확인 순서(검증 뒤 수정 2026-12-18). 프로젝트가 다르면 인자보다 먼저 `mismatch_project`. 인자가 같아도
+    평가된 계획(`scope_sha256`)이 요청과 다르면 결정을 보기 전에 `plan_changed`. 서명은 판정·승인자·결정 시각·메모·계획·
+    승인한 사유까지 덮고, 결정의 묶는 칸(`BOUND_FIELDS`)·사유 코드는 요청과 같아야 한다. 마지막으로 지금 사유(`reasons`)가
+    승인한 사유 안에 있어야 한다(아니면 `reasons_changed`)."""
     if not isinstance(approval_id, str) or not APPROVAL_ID_RE.fullmatch(approval_id):
         return ApprovalOutcome("bad_id")
     req = store.read_request(approval_id)
@@ -188,6 +226,8 @@ def check_approval(store: ApprovalStore, key: bytes | None, approval_id: str, *,
         return ApprovalOutcome("mismatch_project", req)
     if req.get("tool") != tool or req.get("args_sha256") != args_sha256:
         return ApprovalOutcome("mismatch_args", req)
+    if req.get("scope_sha256") != scope_sha256:
+        return ApprovalOutcome("plan_changed", req)
     dec = store.read_decision(approval_id)
     if dec is None:
         return ApprovalOutcome("pending", req)
@@ -201,9 +241,13 @@ def check_approval(store: ApprovalStore, key: bytes | None, approval_id: str, *,
         return ApprovalOutcome("invalid", req, dec)
     if not live:
         return ApprovalOutcome("expired", req, dec)
-    same = all(dec.get(k) == req.get(k) for k in ("tool", "args_sha256", "project_key", "manifest_hash"))
+    approved = dec.get("reasons")
+    same = (all(dec.get(k) == req.get(k) for k in BOUND_FIELDS) and isinstance(approved, list)
+            and reason_codes(approved) == reason_codes(req.get("reasons")) and len(reason_codes(approved)) > 0)
     if not same or dec.get("approval_id") != approval_id or not verify(key, dec):
         return ApprovalOutcome("invalid", req, dec)
     if store.is_used(approval_id):
         return ApprovalOutcome("used", req, dec)
+    if not set(reasons) <= set(reason_codes(approved)):
+        return ApprovalOutcome("reasons_changed", req, dec)
     return ApprovalOutcome("ok", req, dec)

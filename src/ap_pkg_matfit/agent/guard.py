@@ -7,7 +7,8 @@
   `manifest_hash()` == `expected_hash`. 블록(핸들러 본문)이 끝날 때까지 잠금을 쥔다(같은 프로세스 재진입 가능).
 - `budget(ctx, app, CostRequest)`(5~6단계, 비용 도구만): 사용자 설정 폴더 예산 잠금(`host.budget_lock`, 5 s) 안에서
   비용 추정 → 정책 판정(§9.8.4) → 승인 확인(§9.9.3) → 장부 `charge` → 블록(서비스 호출) → 성공이면 `bind`·승인 `used`,
-  실패면 `release`. `ensure_worker`는 블록 밖(예산 잠금 해제 뒤)에서 부른다.
+  실패면 `release`. `ensure_worker`는 블록 밖(예산 잠금 해제 뒤)에서 부른다. 승인은 인자만이 아니라 평가된 계획
+  (`approval_scope(req)`: 도구가 준 `scope` + 프로필·solver_ref·executor·잡 수·Stage 평가 수)에 묶인다.
 - 잠금 순서는 언제나 프로젝트 잠금 → 예산 잠금(예산 잠금을 쥔 채 프로젝트 잠금을 잡지 않는다).
 - `record_agent_run`·`add_agent_charge`·`require_agent_run`(7단계·§9.8.5): 실행 출처 `runs/<id>/agent.json`.
 - `input_path`(§9.8.6), `budget_status`(`server_info.budget`).
@@ -36,7 +37,7 @@ from typing import Any, Iterator, Mapping, Sequence
 
 from ap_pkg_matfit.application import agent_policy as P
 from ap_pkg_matfit.application.agent_approvals import (
-    ApprovalStore, approval_args_sha256, check_approval,
+    ApprovalStore, approval_args_sha256, check_approval, scope_sha256,
 )
 from ap_pkg_matfit.application.ports import ExecutionProfile
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -165,6 +166,18 @@ class CostRequest:
     run_id: str | None = None                # run_resume 대상(장부 charge.run_id, 동시 실행 셈에서 뺌)
     flags: tuple[str, ...] = ()
     profile_only: bool = False               # run_submit model_only: 허용 프로필 검사만(예산 검사 없음)
+    scope: Mapping[str, Any] = field(default_factory=dict)   # 승인을 묶는 계획 내용(레시피 SHA-256·동결 계획 해시 등)
+
+
+def approval_scope(req: CostRequest) -> dict[str, Any]:
+    """승인 범위 = 사람이 본 평가된 계획(검증 뒤 수정 2026-12-18): 도구가 준 `scope`(레시피 내용 SHA-256·부모·재개 실행
+    동결 계획 해시·연구 해시 등 — 프로젝트 상태는 `manifest_hash`가 따로 묶으므로 넣지 않는다) + 해석한 실행 프로필
+    (`profile_id`·`solver_ref`·`executor`)·잡 수·Stage 평가 수·`profile_only`. 요청의 `scope`로 남고 그 해시
+    (`scope_sha256`)를 결정이 서명한다 — 승인을 쓸 때 다시 계산해 같아야 한다."""
+    p = req.profile
+    return {**{str(k): v for k, v in dict(req.scope).items()}, "profile_id": p.profile_id,
+            "solver_ref": p.solver_ref, "executor": p.executor, "jobs": int(req.jobs),
+            "stage_evaluations": [int(x) for x in req.stage_evaluations], "profile_only": bool(req.profile_only)}
 
 
 @dataclass
@@ -234,9 +247,11 @@ def run_refs(ctx: ToolContext, app: Any, refs: Sequence[tuple[str, str]]) -> lis
 
 
 def _needs_approval(message: str, reason: str, approval_id: str, path: str, codes: Sequence[str],
-                    root: str, executor: str = "") -> GuardError:
+                    root: str, executor: str = "", previous: str | None = None) -> GuardError:
     detail: list[tuple[str, Any]] = [("reason", reason), ("approval_id", approval_id), ("request_path", path),
                                      ("reasons", list(codes)), ("project_root", root)]
+    if previous:
+        detail.append(("previous_approval_id", previous))
     if executor == P.REMOTE_EXECUTOR:
         detail.append(("executor", executor))
     return GuardError(ErrorCode.NEEDS_APPROVAL, message, hint=APPROVAL_HINT, retryable=False, detail=tuple(detail))
@@ -253,6 +268,8 @@ def _approve(ctx: ToolContext, app: Any, req: CostRequest, verdict: P.Verdict, c
     args_sha = approval_args_sha256(req.args)
     project_key = path_key(root)
     mhash = manifest_hash_of(app)
+    scope = approval_scope(req)
+    scope_sha = scope_sha256(scope)
     codes = [r.code for r in verdict.reasons]
     session = ctx.session
 
@@ -260,29 +277,44 @@ def _approve(ctx: ToolContext, app: Any, req: CostRequest, verdict: P.Verdict, c
         out = store.create_request(
             now_utc=now, ttl_s=load.policy.approval_ttl_s, session_id=session.session_id, client=session.client,
             mode=str(session.mode), tool=req.tool, args=truncate_args(dict(req.args)), args_sha256=args_sha,
-            project_root=root, project_key=project_key, manifest_hash=mhash,
+            project_root=root, project_key=project_key, manifest_hash=mhash, scope=scope,
             reasons=[r.as_dict() for r in verdict.reasons], cost=cost.as_dict(), flags=list(req.flags),
             rationale=str(req.args.get("rationale") or "")[:500], toolset_version=TOOLSET_VERSION)
         info.add_created("approval_request", out["approval_id"])
         return out
 
-    aid = req.args.get("approval_id")
-    if not aid:
+    def pending_or_new() -> dict[str, Any]:
         found = store.find_pending(tool=req.tool, args_sha256=args_sha, project_key=project_key, manifest_hash=mhash,
-                                   now_utc=now)
+                                   scope_sha256=scope_sha, reasons=codes, now_utc=now)
         rec = found or new_request()
         info.approval_id = rec["approval_id"]
+        return rec
+
+    def request_path(approval_id: str) -> str:
+        return store.abs_path(f"agent/approvals/{approval_id}.json")
+
+    aid = req.args.get("approval_id")
+    if not aid:
+        rec = pending_or_new()
         raise _needs_approval(
             f"정책 한도를 넘어 사람 승인이 필요합니다({', '.join(codes)}). 승인 요청 {rec['approval_id']}을 만들었습니다 — "
             "사람에게 알리고 기다리세요(승인은 GUI에서만)", "BUDGET", rec["approval_id"],
-            store.abs_path(f"agent/approvals/{rec['approval_id']}.json"), codes, root, verdict.executor)
+            request_path(rec["approval_id"]), codes, root, verdict.executor)
     key = key_store.read() if key_store is not None else None
     out = check_approval(store, key, str(aid), tool=req.tool, args_sha256=args_sha, project_key=project_key,
-                         manifest_hash=mhash, now_utc=now)
+                         manifest_hash=mhash, scope_sha256=scope_sha, reasons=codes, now_utc=now)
     info.approval_id = str(aid)
     st = out.status
     if st == "ok":
         return str(aid)
+    if st in ("plan_changed", "reasons_changed"):
+        rec = pending_or_new()
+        why = ("승인 요청 뒤 평가된 계획(레시피 내용·실행 프로필·잡 수·Stage 평가 수)이 바뀌어" if st == "plan_changed"
+               else f"승인하지 않은 정책 사유가 새로 생겨({', '.join(codes)})")
+        raise _needs_approval(
+            f"{why} 승인 {aid}으로 제출할 수 없습니다 — 지금 계획의 승인 요청 {rec['approval_id']}을 만들었습니다(사람에게 "
+            "다시 승인을 요청하세요)", "PLAN_CHANGED" if st == "plan_changed" else "REASONS_CHANGED",
+            rec["approval_id"], request_path(rec["approval_id"]), codes, root, verdict.executor, previous=str(aid))
     if st == "bad_id":
         raise GuardError(ErrorCode.INVALID_INPUT, f"approval_id 형식 오류: {aid!r}", hint=(),
                          issues=(Issue(ErrorCode.INVALID_INPUT, "approval_id", "apr-<yyyymmddThhmmss>Z-<6 hex>"),))
@@ -300,7 +332,7 @@ def _approve(ctx: ToolContext, app: Any, req: CostRequest, verdict: P.Verdict, c
                          issues=(Issue(ErrorCode.INVALID_INPUT, "approval_id", "도구·인자가 승인 요청과 다름"),))
     if st == "pending":
         raise _needs_approval(f"승인 {aid}을 아직 사람이 결정하지 않았습니다 — 기다리세요", "PENDING", str(aid),
-                              store.abs_path(f"agent/approvals/{aid}.json"), codes, root, verdict.executor)
+                              request_path(str(aid)), codes, root, verdict.executor)
     if st == "rejected":
         raise GuardError(ErrorCode.APPROVAL_DENIED, f"사람이 승인 {aid}을 거절했습니다", hint=HUMAN_HINT,
                          detail=(("reason", "APPROVAL_REJECTED"), ("approval_id", str(aid)), ("project_root", root)))
@@ -310,8 +342,7 @@ def _approve(ctx: ToolContext, app: Any, req: CostRequest, verdict: P.Verdict, c
         why = ("승인 뒤 프로젝트(project.json)가 바뀌어" if st == "stale" else "승인이 만료되어")
         raise _needs_approval(f"{why} 승인 {aid}을 쓸 수 없습니다 — 새 승인 요청 {rec['approval_id']}을 만들었습니다",
                               "APPROVAL_STALE" if st == "stale" else "APPROVAL_EXPIRED", rec["approval_id"],
-                              store.abs_path(f"agent/approvals/{rec['approval_id']}.json"), codes, root,
-                              verdict.executor)
+                              request_path(rec["approval_id"]), codes, root, verdict.executor)
     reason = "APPROVAL_USED" if st == "used" else "APPROVAL_INVALID"
     msg = (f"승인 {aid}은 이미 썼습니다(한 번만 쓸 수 있음)" if st == "used"
            else f"승인 {aid}의 서명·내용이 맞지 않습니다(결정 파일·project.json을 직접 고쳤거나 키가 없음)")

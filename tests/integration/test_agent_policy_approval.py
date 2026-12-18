@@ -3,7 +3,9 @@
 
 확인: 한도 초과 → NEEDS_APPROVAL + 사용자 설정 폴더 승인 요청(프로젝트 폴더에는 없음)·같은 인자 → 같은 ID·결정 전
 PENDING·승인 → 통과 + `used`·다시 쓰면 APPROVAL_USED; 결정 파일 변조(`args_sha256`·`expires_utc`·`sig`) →
-APPROVAL_INVALID, rejected → APPROVAL_DENIED, 승인 뒤 project.json 수정 → APPROVAL_STALE(새 요청); 허용 안 된 솔버
+APPROVAL_INVALID, rejected → APPROVAL_DENIED, 승인 뒤 project.json 수정 → APPROVAL_STALE(새 요청); 승인 = 평가된
+계획(검증 뒤 수정 2026-12-18): 인자가 같아도 레시피 내용·잡 수·실행 프로필이 바뀌면 PLAN_CHANGED, 승인하지 않은 사유가
+새로 생기면 REASONS_CHANGED(둘 다 새 요청), 그대로면 통과, 거절 결정의 verdict·승인자·시각·메모 변조 → APPROVAL_INVALID; 허용 안 된 솔버
 프로필(기본 정책 = Mock만) → PROFILE_NOT_ALLOWED, `remote_hpc`는 `solvers["lsdyna@1"]`가 있어도 PROFILE_NOT_ALLOWED;
 동시 실행 → CONCURRENT_RUNS; 연속 실패 → FAIL_STOP; 다른 프로젝트의 승인 → `approval_project_mismatch`; 프로젝트 두
 개가 세션·하루 한도와 동시 실행 수를 함께 씀; 두 프로세스 동시 `run_submit` → 한도를 넘는 쪽 하나만 NEEDS_APPROVAL;
@@ -23,7 +25,7 @@ from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions
 from tests.fixtures.agent_approval import approval_path, decide, make_key, read_request
 from tests.fixtures.agent_host import SESSION_ID
 from tests.fixtures.agent_project import agent_world
-from tests.fixtures.make_project import RECIPE_PATH, make_project
+from tests.fixtures.make_project import RECIPE_PATH, make_project, write_config_profile
 
 CTX = mp.get_context("spawn")
 OTHER = "ses-20261208T100000-fedcba"
@@ -136,6 +138,149 @@ def test_approval_from_other_project_is_refused(world, tmp_path):
     assert err["code"] == "INVALID_INPUT" and err["detail"] == {"reason": "approval_project_mismatch",
                                                                 "project_root": str(w.fx.root.resolve())}
     assert _runs(copy) == [] and w.hf.ledger() == []
+
+
+# ---------------------------------------------------------------- 승인 = 평가된 계획(검증 뒤 수정 2026-12-18)
+
+STAGE = {"stage_id": "static_fit", "test": "bending.3point@1", "material_keys": "die.static_e, emc.static_e",
+         "max_evaluations": 4}
+MOCK_ALT = {"solver_ref": "mock@1", "executor": "in_process", "max_parallel_jobs": 2, "job_timeout_s": 60.0,
+            "poll_interval_s": 0.1, "max_attempts": 3, "backoff_s": 1.0, "license_wait_s": 10.0,
+            "license_max_retries": 3, "lease_s": 60.0, "synthetic_allowed": True}
+
+
+def _approved_draft(w) -> tuple[str, dict, str, int, str]:
+    """에이전트 레시피(`plan_draft`, Mock) → 세션 한도 1 모자라게 → NEEDS_APPROVAL → 사람 승인. (레시피 경로, 인자,
+    approval_id, 잡 수, 레시피 SHA-256). 프로젝트에 사람이 둔 두 번째 Mock 프로필 `mock_alt`(같은 솔버)도 있다."""
+    write_config_profile(w.root, "execution", "mock_alt", MOCK_ALT)
+    d = w.ok("plan_draft", {"recipe_id": "scope", "stages": [STAGE], "expected_manifest_hash": w.hash()})
+    rel = d["recipe_path"]
+    jobs = int(w.ok("plan_validate", {"recipe_path": rel})["estimate"]["jobs"])
+    w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"session_max_jobs": jobs - 1}}, "max_concurrent_runs": 4})
+    args = {"recipe_path": rel, "expected_manifest_hash": w.hash()}
+    na = w.err("run_submit", args)
+    assert na["code"] == "NEEDS_APPROVAL" and na["detail"]["reasons"] == ["SESSION_JOBS"]
+    aid = na["detail"]["approval_id"]
+    req = read_request(w.settings_dir, aid)
+    assert req["scope"]["recipe_sha256"] == d["recipe_sha256"] and req["scope"]["jobs"] == jobs
+    assert (req["scope"]["profile_id"], req["scope"]["solver_ref"]) == ("mock_test", "mock@1")
+    decide(w.settings_dir, aid, make_key(w.settings_dir))
+    return rel, args, aid, jobs, d["recipe_sha256"]
+
+
+def _redraft(w, sha: str, **kw) -> dict:
+    """에이전트가 같은 recipe_id로 레시피를 다시 쓴다(project.json은 그대로)."""
+    stage = {**STAGE, **kw.pop("stage", {})}
+    out = w.ok("plan_draft", {"recipe_id": "scope", "stages": [stage], "expected_manifest_hash": w.hash(),
+                              "expected_recipe_sha256": sha, **kw})
+    return out
+
+
+@pytest.mark.parametrize("change", ["recipe_content", "jobs", "profile", "new_reason"])
+def test_approval_is_bound_to_evaluated_plan(world, change):
+    """승인 뒤 인자는 그대로 두고 계획을 바꾸면(레시피 내용·잡 수·실행 프로필 = 실제 솔버) 그 승인으로 제출할 수 없다
+    (NEEDS_APPROVAL PLAN_CHANGED + 지금 계획의 새 요청), 승인하지 않은 사유가 새로 생겨도(REASONS_CHANGED) 마찬가지."""
+    w = world
+    rel, args, aid, jobs, sha = _approved_draft(w)
+    h = w.hash()
+    if change == "recipe_content":                                    # 잡 수·프로필은 같고 내용만 다름
+        p = w.root / rel
+        p.write_text(p.read_text(encoding="utf-8") + "# 승인 뒤 고침\n", encoding="utf-8", newline="\n")
+    elif change == "jobs":
+        _redraft(w, sha, stage={"max_evaluations": 300})
+    elif change == "profile":                                         # 인자는 그대로, 레시피의 실행 프로필만
+        out = _redraft(w, sha, execution_profile="mock_alt")
+        assert out["valid"] and out["profile_id"] == "mock_alt"
+    else:                                                             # 정책이 바뀌어 하루 한도도 넘음
+        w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"session_max_jobs": jobs - 1, "daily_max_jobs": jobs - 1}},
+                           "max_concurrent_runs": 4})
+    assert w.hash() == h                                              # project.json은 그대로(STALE 아님)
+    err = w.err("run_submit", {**args, "approval_id": aid})
+    d = err["detail"]
+    assert err["code"] == "NEEDS_APPROVAL" and err["hint"] == ["journal_note", "request_human_action"]
+    assert d["reason"] == ("REASONS_CHANGED" if change == "new_reason" else "PLAN_CHANGED")
+    assert d["previous_approval_id"] == aid and d["approval_id"] != aid
+    new = read_request(w.settings_dir, d["approval_id"])
+    if change == "jobs":
+        assert new["scope"]["jobs"] > jobs and new["scope"]["stage_evaluations"] == [300]
+    if change == "profile":
+        assert (new["scope"]["profile_id"], new["scope"]["solver_ref"]) == ("mock_alt", "mock@1")
+    if change == "new_reason":
+        assert d["reasons"] == ["SESSION_JOBS", "DAILY_JOBS"] and new["scope"] == read_request(w.settings_dir,
+                                                                                               aid)["scope"]
+    assert w.hf.ledger() == [] and _runs(w.root) == []
+    assert not approval_path(w.settings_dir, aid, ".used").exists()
+    again = w.err("run_submit", {**args, "approval_id": aid})          # 다시 불러도 같은 새 요청(쌓이지 않음)
+    assert again["detail"]["approval_id"] == d["approval_id"]
+    decide(w.settings_dir, d["approval_id"], make_key(w.settings_dir))  # 사람이 지금 계획을 승인하면 통과
+    out = w.ok("run_submit", {**args, "approval_id": d["approval_id"]})
+    assert out["policy"]["approval_id"] == d["approval_id"] and _runs(w.root) == [out["run_id"]]
+
+
+def test_unchanged_plan_uses_approval(world):
+    w = world
+    rel, args, aid, jobs, sha = _approved_draft(w)
+    assert w.ok("plan_validate", {"recipe_path": rel})["recipe_sha256"] == sha
+    out = w.ok("run_submit", {**args, "approval_id": aid})
+    assert out["policy"] == {"verdict": "needs_approval", "approval_id": aid} and out["estimate"]["jobs"] == jobs
+    assert approval_path(w.settings_dir, aid, ".used").is_file() and _runs(w.root) == [out["run_id"]]
+
+
+def test_mock_budget_approval_cannot_submit_real_solver(tmp_path, monkeypatch):
+    """Mock 잡 수 초과로 받은 승인 뒤 에이전트가 같은 recipe_id를 실제 솔버 프로필(`local_dyna`)로 다시 쓰고(project.json
+    그대로) 같은 인자 + approval_id로 제출 → PLAN_CHANGED(새 요청 = local_dyna·PROFILE_NOT_ALLOWED), 실행 없음."""
+    from ap_pkg_matfit.application.rig_library import LIBRARY_ENV
+    from tests.fixtures.agent_project import bend_csvs
+
+    monkeypatch.setenv(LIBRARY_ENV, str(tmp_path / "global_library"))
+    parent = tmp_path / "projects"
+    parent.mkdir()
+    incoming = tmp_path / "incoming"
+    csvs = bend_csvs(incoming, tmp_path / "scratch")
+    base = {"v": 1, "project_dirs": [str(parent)], "input_dirs": [str(incoming)], "max_concurrent_runs": 4}
+    w = agent_world(tmp_path, monkeypatch, project=False, policy=base)
+    h = w.ok("project_create", {"parent_dir": str(parent), "project_id": "p1", "template_id": "bending_3point",
+                                "profile_id": "mock_test"})["manifest_hash"]
+    h = w.ok("combo_confirm", {"kind": "bend", "method_id": "bend_std", "package_ids": ["pkg_a"],
+                               "expected_manifest_hash": h})["manifest_hash"]
+    for cid in ("bend_a_front", "bend_a_rear"):
+        h = w.ok("data_import", {"case_id": cid, "paths": [str(p) for p in csvs[cid]],
+                                 "expected_manifest_hash": h})["manifest_hash"]
+    d1 = w.ok("plan_draft", {"recipe_id": "p", "stages": [STAGE], "expected_manifest_hash": h})
+    rel = d1["recipe_path"]
+    jobs = int(w.ok("plan_validate", {"recipe_path": rel})["estimate"]["jobs"])
+    w.hf.write_policy({**base, "solvers": {"mock@1": {"session_max_jobs": jobs - 1}}})
+    args = {"recipe_path": rel, "expected_manifest_hash": w.hash()}
+    aid = w.err("run_submit", args)["detail"]["approval_id"]
+    decide(w.settings_dir, aid, make_key(w.settings_dir))
+    d2 = w.ok("plan_draft", {"recipe_id": "p", "stages": [STAGE], "expected_manifest_hash": w.hash(),
+                             "expected_recipe_sha256": d1["recipe_sha256"], "execution_profile": "local_dyna"})
+    assert d2["valid"] and d2["profile_id"] == "local_dyna" and w.hash() == args["expected_manifest_hash"]
+    err = w.err("run_submit", {**args, "approval_id": aid})
+    assert err["code"] == "NEEDS_APPROVAL" and err["detail"]["reason"] == "PLAN_CHANGED"
+    assert err["detail"]["reasons"] == ["PROFILE_NOT_ALLOWED"] and err["detail"]["previous_approval_id"] == aid
+    new = read_request(w.settings_dir, err["detail"]["approval_id"])
+    assert (new["scope"]["profile_id"], new["scope"]["solver_ref"], new["scope"]["executor"]) == (
+        "local_dyna", "lsdyna@1", "local_process")
+    assert _runs(w.root) == [] and [r for r in w.hf.ledger() if r["kind"] == "charge"] == []
+
+
+def test_flipped_verdict_is_refused(world):
+    """사람이 거절(서명)한 결정 파일의 verdict만 approved로 고치면 APPROVAL_INVALID(판정도 서명 대상)."""
+    w = world
+    w.hf.write_policy({"v": 1, "solvers": {"mock@1": {"session_max_jobs": 1}}})
+    args = _args(w)
+    aid = w.err("run_submit", args)["detail"]["approval_id"]
+    key = make_key(w.settings_dir)
+    for tamper in ({"verdict": "approved"}, {"verdict": "approved", "approver": "someone-else"}):
+        decide(w.settings_dir, aid, key, verdict="rejected", tamper=tamper)
+        err = w.err("run_submit", {**args, "approval_id": aid})
+        assert err["code"] == "POLICY_DENIED" and err["detail"]["reason"] == "APPROVAL_INVALID"
+    for tamper in ({"approver": "someone-else"}, {"decided_utc": "2026-12-08T09:30:00.000000Z"}, {"note": "고침"}):
+        decide(w.settings_dir, aid, key, tamper=tamper)
+        err = w.err("run_submit", {**args, "approval_id": aid})
+        assert err["code"] == "POLICY_DENIED" and err["detail"]["reason"] == "APPROVAL_INVALID", tamper
+    assert w.hf.ledger() == [] and _runs(w.root) == []
 
 
 # ---------------------------------------------------------------- 정책 사유

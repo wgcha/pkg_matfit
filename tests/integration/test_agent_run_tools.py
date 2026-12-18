@@ -4,7 +4,8 @@
 POLICY_DENIED `HUMAN_ONLY`(실행·장부 없음), 없는 레시피·옛 해시·assist 모드(MODE_TIER); 사람이 제출한 실행의
 취소·재개·Lock 확정 → `NOT_AGENT_RUN`; 게이트 passed면 Lock 확정(검토자 `agent:<세션>`), continue_with_warning이면
 `GATE_NOT_PASSED`; 다른 에이전트 세션이 만든 실행도 취소·재개(중단 실행, 비용 = 남은 잡, charge 추가); `run_continue`
-비용(budget × 케이스 + 다시 도는 뒤 Stage)·`agent.json`·사람 실행을 부모로; `verify_grid`·`verify_submit` 비용(실행 칸
+비용(budget × 케이스 + 다시 도는 뒤 Stage)·`agent.json`·사람 실행을 부모로; 동결 레시피가 사전 승인 발행인 실행의
+`run_continue`·`run_resume`·`run_confirm_lock` → `HUMAN_ONLY`(검증 뒤 수정 2026-12-18); `verify_grid`·`verify_submit` 비용(실행 칸
 수)·`agent.json`; `result_export` 폴더·파일·`export.json`·번호; 프로젝트를 바꾸면 이전 run_id → NOT_FOUND."""
 from __future__ import annotations
 
@@ -244,6 +245,65 @@ def test_run_continue_from_human_run_costs_and_records(world):
     assert na["hint"] == ["journal_note", "request_human_action"]
     assert w.hf.files_under("agent/approvals") == [f"{na['detail']['approval_id']}.json"]
     assert len(_ledger(w, "charge")) == 1
+
+
+# ---------------------------------------------------------------- 사전 승인 발행 실행(검증 뒤 수정 2026-12-18)
+
+def _preauthorize(w) -> None:
+    """사람이 레시피 발행을 사전 승인(preauthorized)으로 바꾼다(정책 = 경고 허용) — worker `after_run`이 사람 없이 승인한다."""
+    from tests.fixtures.approval_helpers import make_preauthorized
+
+    make_preauthorized(w.fx, allow_warnings=True)
+
+
+def test_run_continue_of_preauthorized_run_is_human_only(world):
+    """사람이 제출한 사전 승인 발행 실행을 부모로 run_continue → POLICY_DENIED HUMAN_ONLY(장부·실행 없음). 막지 않으면
+    새 실행이 동결 레시피의 publish를 이어받아 worker가 사람 없이 승인·material.k를 발행한다."""
+    w = world
+    _preauthorize(w)
+    assert w.err("run_submit", {"recipe_path": w.fx.recipe_path,
+                                "expected_manifest_hash": w.hash()})["detail"]["reason"] == "HUMAN_ONLY"
+    parent = w.app.run_service.submit(RunRequest("recipe", w.fx.recipe_path))
+    assert w.run_once() == parent
+    before = sorted(p.name for p in (w.root / "runs").glob("run-*"))
+    err = w.err("run_continue", {"run_id": parent, "stage_id": "static_fit", "budget": 2,
+                                 "expected_manifest_hash": w.hash()})
+    assert err["code"] == "POLICY_DENIED" and err["hint"] == ["request_human_action"]
+    assert err["detail"] == {"reason": "HUMAN_ONLY", "run_id": parent, "project_root": str(w.root.resolve())}
+    assert sorted(p.name for p in (w.root / "runs").glob("run-*")) == before and w.hf.ledger() == []
+    assert w.run_once() is None
+
+
+def test_run_resume_of_preauthorized_run_is_human_only(world):
+    """동결 레시피가 사전 승인 발행인 에이전트 실행(예: 이 수정 전 run_continue로 생긴 것)이 중단되면 run_resume도
+    HUMAN_ONLY(장부 없음, 실행은 중단 그대로)."""
+    w = world
+    _preauthorize(w)
+    rid = w.app.run_service.submit(RunRequest("recipe", w.fx.recipe_path))
+    (w.run_dir(rid) / "agent.json").write_text(json.dumps({"v": 1, "run_id": rid, "created_by": f"agent:{OTHER}",
+                                                           "session_id": OTHER, "tool": "run_continue",
+                                                           "charge_ids": []}), encoding="utf-8")
+    crash = w.fx.app(MockOptions(crash_after_jobs=1))
+    with pytest.raises(InjectedCrash):
+        crash.worker.run_once()
+    assert w.app.run_service.status(rid).status == RunStatus.INTERRUPTED
+    err = w.err("run_resume", {"run_id": rid})
+    assert err["code"] == "POLICY_DENIED" and err["hint"] == ["request_human_action"]
+    assert err["detail"] == {"reason": "HUMAN_ONLY", "run_id": rid, "project_root": str(w.root.resolve())}
+    assert w.app.run_service.status(rid).status == RunStatus.INTERRUPTED and w.hf.ledger() == []
+
+
+def test_lock_confirm_of_preauthorized_run_is_human_only(manual):
+    """같은 규칙: 사전 승인 발행 동결 계획의 에이전트 실행은 Lock 확정(→ 끝까지 진행 → 자동 발행)도 HUMAN_ONLY."""
+    w = manual
+    _preauthorize(w)
+    rid = w.app.run_service.submit(RunRequest("recipe", w.fx.recipe_path))
+    (w.run_dir(rid) / "agent.json").write_text(json.dumps({"v": 1, "run_id": rid, "created_by": f"agent:{OTHER}",
+                                                           "charge_ids": []}), encoding="utf-8")
+    assert w.run_once() == rid and w.app.run_service.status(rid).status == RunStatus.AWAITING_LOCK
+    err = w.err("run_confirm_lock", {"run_id": rid, "stage_id": "static_fit"})
+    assert err["code"] == "POLICY_DENIED" and err["detail"]["reason"] == "HUMAN_ONLY"
+    assert w.app.run_service.status(rid).status == RunStatus.AWAITING_LOCK
 
 
 # ---------------------------------------------------------------- 가상검증

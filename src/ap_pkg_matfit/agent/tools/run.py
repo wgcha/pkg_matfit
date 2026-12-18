@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | `run_submit`(core) | R2, H·A | `compile_plan` → 사전 승인 발행이면 `HUMAN_ONLY` → 예산(§9.8)·승인(§9.9) → 종료시간 갱신 → `submit` |
 | `run_cancel` | R2 | 에이전트 실행만(`agent.json`, 아니면 `NOT_AGENT_RUN`) `cancel` |
-| `run_resume` | R2, A | 에이전트 실행만. 비용 = 계획 잡 − 끝난 잡 → `resume` |
+| `run_resume` | R2, A | 에이전트 실행만(사전 승인 발행 동결 계획 = `HUMAN_ONLY`). 비용 = 계획 잡 − 끝난 잡 → `resume` |
 | `run_continue_preview` | R0 | `preview_continue` + 비용·정책 미리보기 |
 | `run_continue` | R2, H·A | 비용 = budget × 그 Stage 케이스 수(+ 다시 도는 뒤 Wave) → `continue_run`(부모가 사람 실행이어도 됨) |
 | `run_confirm_lock` | R2 | 에이전트 실행이고 그 Stage 게이트가 passed일 때만 `confirm_lock(reviewer = agent:<세션>)` |
@@ -16,7 +16,11 @@
 (예산 잠금·정책·승인·장부) 블록 안에서 서비스 호출·`charge.bind`. 블록 밖에서 실행 출처 `agent.json`(`record_agent_run`·
 `add_agent_charge`)을 먼저 쓰고 `ensure_worker`(worker가 곧바로 집어도 출처가 이미 있다). 해시 없는 도구(`run_cancel`·
 `run_resume`·`run_confirm_lock`·`result_export`)는 프로젝트 잠금을 잡지 않는다(`run_resume`은 예산 잠금만).
-실제 솔버는 정책 기본으로 막힌다(§9.14 D1, `agent_policy` — 승인 없이는 Mock만). 등록은 `toolset.build_toolset()`."""
+동결 계획·레시피가 사전 승인 발행인 실행의 `run_continue`·`run_resume`·`run_confirm_lock`은 `HUMAN_ONLY`(검증 뒤 수정
+2026-12-18 — worker가 사람 없이 발행하는 경로). 실제 솔버는 정책 기본으로 막힌다(§9.14 D1, `agent_policy` — 승인 없이는
+Mock만). 승인은 인자와 함께 평가된 계획(`CostRequest.scope`: 레시피 내용 SHA-256·부모·재개 실행의 동결 계획 해시·가상검증
+연구 해시 + 해석한 프로필·잡 수·Stage 평가 수)에 묶인다(검증 뒤 수정 2026-12-18, `guard.approval_scope` — 프로젝트 상태는
+따로 `manifest_hash`가 묶는다). 등록은 `toolset.build_toolset()`."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -105,6 +109,38 @@ def _run_profile(app: Any, run_id: str) -> Any:
     return app.profile_catalog.execution(pid)
 
 
+def _publish_modes(app: Any, run_id: str) -> set[str]:
+    """실행의 동결 계획(`snapshot/plan.json`)과 동결 레시피(`snapshot/recipe_resolved.json`)의 `publish.approval_mode`."""
+    out: set[str] = set()
+    plan = _read(app, f"runs/{run_id}/snapshot/plan.json")
+    snap = _read(app, f"runs/{run_id}/snapshot/recipe_resolved.json")
+    for holder in ((plan or {}).get("plan") if isinstance(plan, Mapping) else None,
+                   (snap or {}).get("recipe") if isinstance(snap, Mapping) else None):
+        pub = holder.get("publish") if isinstance(holder, Mapping) else None
+        mode = pub.get("approval_mode") if isinstance(pub, Mapping) else None
+        if isinstance(mode, str) and mode:
+            out.add(mode)
+    return out
+
+
+def _refuse_preauthorized(app: Any, run_id: str, tool: str) -> None:
+    """§9.7.1(검증 뒤 수정 2026-12-18): 동결 계획·레시피가 사전 승인 발행(`preauthorized`)인 실행에서 새 실행을 만들거나
+    다시 돌리면 worker `after_run`이 사람 없이 승인·발행한다 → POLICY_DENIED `HUMAN_ONLY`(장부·승인 전에)."""
+    if "preauthorized" not in _publish_modes(app, run_id):
+        return
+    raise guard.GuardError(
+        ErrorCode.POLICY_DENIED,
+        f"실행 {run_id}의 동결 레시피가 사전 승인 발행(publish.approval_mode: preauthorized)이라 에이전트가 {tool}할 수 "
+        "없다 — 사람 승인 없이 물성을 발행하는 경로다. 사람이 GUI에서 하세요", hint=HUMAN_HINT,
+        detail=(("reason", "HUMAN_ONLY"), ("run_id", run_id), ("project_root", guard.root_of(app))))
+
+
+def _run_plan_hash(app: Any, run_id: str) -> str | None:
+    snap = _read(app, f"runs/{run_id}/snapshot/plan.json")
+    value = snap.get("plan_hash") if isinstance(snap, Mapping) else None
+    return value if isinstance(value, str) else None
+
+
 def _warn(ctx: ToolContext, issues: Sequence[Issue]) -> None:
     if ctx.call_info is None:
         return
@@ -152,7 +188,8 @@ def _run_submit(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         flags = sorted({*report.flags, *stale_flags(app, plan)})
         cases = list(dict.fromkeys(c.case_id for st in plan.stages for c in st.cases))
         req = guard.CostRequest("run_submit", args, profile, P.plan_jobs(plan, profile, lsdyna_verify),
-                                P.stage_evaluations(plan), flags=tuple(flags), profile_only=mode == "model_only")
+                                P.stage_evaluations(plan), flags=tuple(flags), profile_only=mode == "model_only",
+                                scope={"recipe_sha256": plan.recipe_sha256})
         with guard.budget(ctx, app, req) as charge:
             refreshed = list(app.project_service.refresh_auto_end_times(cases))
             request = RunRequest(mode, rel, profile_id, case_ids, lsdyna_verify=lsdyna_verify)  # type: ignore[arg-type]
@@ -191,7 +228,8 @@ RUN_SUBMIT = ToolSpec(
         "(잡 수·Stage 평가 수·허용 안 된 솔버 프로필 — 실제 솔버는 기본으로 막힘·연속 실패) NEEDS_APPROVAL이고 승인 "
         "요청이 만들어진다: journal_note로 남기고 request_human_action으로 사람에게 알린 뒤 GUI에서 승인되면 detail."
         "approval_id를 approval_id에 붙여 같은 인자로 다시 부른다. 끝나지 않은 에이전트 실행이 동시 실행 한도면 "
-        "POLICY_DENIED CONCURRENT_RUNS(run_wait). 사전 승인 발행 레시피는 POLICY_DENIED HUMAN_ONLY. data: run_id, "
+        "POLICY_DENIED CONCURRENT_RUNS(run_wait). 사전 승인 발행 레시피는 POLICY_DENIED HUMAN_ONLY. 승인은 그때 평가한 "
+        "계획(레시피 내용·실행 프로필·잡 수)에 묶여 레시피를 다시 쓰면 NEEDS_APPROVAL PLAN_CHANGED(새 요청). data: run_id, "
         "status, mode, recipe_path, profile_id, plan_hash, estimate{jobs, job_s, est_wall_s, basis}, "
         "flags(plan_validate와 같은 뜻), policy{verdict, approval_id}, end_times_refreshed(제출 전에 다시 계산한 자동 종료시간 케이스), "
         "manifest_hash, project_root. 다음: run_wait → result_run_digest."))
@@ -258,8 +296,10 @@ def _run_resume(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     allowed = _RESUMABLE_VERIFY if rs.run_mode(run_id) == "verify" else _RESUMABLE
     if RunStatus(str(s.status)) not in allowed:
         raise _state_error(f"재개할 수 없는 상태: {s.status} (중단·재시도 가능한 실패만, 가상검증은 실패·취소 칸)")
+    _refuse_preauthorized(app, run_id, "재개")
     profile = _run_profile(app, run_id)
-    req = guard.CostRequest("run_resume", args, profile, _resume_jobs(app, run_id, s), (), run_id=run_id)
+    req = guard.CostRequest("run_resume", args, profile, _resume_jobs(app, run_id, s), (), run_id=run_id,
+                            scope={"plan_hash": _run_plan_hash(app, run_id)})
     with guard.budget(ctx, app, req) as charge:
         rs.resume(run_id)
     guard.add_agent_charge(ctx, app, run_id, charge.charge_id)
@@ -275,7 +315,8 @@ RUN_RESUME = ToolSpec(
                  NEEDS_APPROVAL=APPROVAL_HINT, APPROVAL_DENIED=HUMAN_HINT),
     description=(
         "단계: 5. 실행(R2 operate 모드). 에이전트가 제출한 실행만 다시 큐에 넣는다(사람 실행은 POLICY_DENIED "
-        "NOT_AGENT_RUN). 대상: 중단(interrupted)·라이선스 대기 시간 초과 등 재시도 가능한 실패, 가상검증은 실패·취소 칸. "
+        "NOT_AGENT_RUN, 사전 승인 발행 레시피 실행은 HUMAN_ONLY). 대상: 중단(interrupted)·라이선스 대기 시간 초과 등 재시도 "
+        "가능한 실패, 가상검증은 실패·취소 칸. "
         "비용 = 남은 잡(계획 − 끝난 것)이라 정책을 넘으면 NEEDS_APPROVAL(run_submit과 같은 승인 흐름, approval_id). "
         "result_diagnose의 retry_resume 제안 뒤에 쓴다. data: run_id, status, estimate, policy{verdict, approval_id}, "
         "manifest_hash, project_root. 다음: run_wait."))
@@ -351,10 +392,12 @@ def _run_continue(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     rs = app.run_service
     with guard.hold(ctx, app, args[HASH_KEY]):
         _summary(app, run_id)
+        _refuse_preauthorized(app, run_id, "추가 탐색")
         p = rs.preview_continue(run_id, stage_id, None if budget is None else int(budget))
         profile = _run_profile(app, run_id)
         jobs, evals = _continue_cost(app, run_id, stage_id, int(p.budget))
-        req = guard.CostRequest("run_continue", args, profile, jobs, evals)
+        req = guard.CostRequest("run_continue", args, profile, jobs, evals,
+                                scope={"parent_plan_hash": _run_plan_hash(app, run_id), "budget": int(p.budget)})
         with guard.budget(ctx, app, req) as charge:
             new_id = str(rs.continue_run(run_id, stage_id, int(p.budget)))
             charge.bind(new_id)
@@ -381,7 +424,8 @@ RUN_CONTINUE = ToolSpec(
     description=(
         "단계: 5. 실행(R2 operate 모드, 기대 해시 필수). run_continue_preview의 새 범위로 그 Stage를 다시 탐색하는 새 "
         "실행을 제출한다(앞 Stage 결과·Lock은 이전 실행에서 가져오고, 뒤 Stage는 다시 푼다). 이전 실행은 바꾸지 않으므로 "
-        "사람이 제출한 실행도 부모로 쓸 수 있다. 비용·승인은 run_submit과 같다(NEEDS_APPROVAL이면 approval_id를 붙여 "
+        "사람이 제출한 실행도 부모로 쓸 수 있다(부모 동결 레시피가 사전 승인 발행이면 POLICY_DENIED HUMAN_ONLY). "
+        "비용·승인은 run_submit과 같다(NEEDS_APPROVAL이면 approval_id를 붙여 "
         "다시). data: run_id(새 실행), parent_run_id, stage_id, budget, status, estimate, flags(지금 프로젝트 기준 "
         "NONDEFAULT_*), policy{verdict, approval_id}, manifest_hash, project_root. 다음: run_wait → result_compare."))
 
@@ -408,6 +452,7 @@ def _run_confirm_lock(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     guard.require_agent_run(app, run_id)
     if RunStatus(str(s.status)) != RunStatus.AWAITING_LOCK:
         raise _state_error(f"Lock 확정 대기 상태가 아니다: {run_id} ({s.status})")
+    _refuse_preauthorized(app, run_id, "Lock 확정")
     outcome = _gate_outcome(app, run_id, stage_id)
     if outcome != "passed":
         raise guard.GuardError(
@@ -436,7 +481,8 @@ RUN_CONFIRM_LOCK = ToolSpec(
     description=(
         "단계: 5. 실행(R2 operate 모드). Lock 확정 대기(awaiting_lock, run_wait의 lock_awaiting) 실행에서 manual Stage의 "
         "Lock을 확정해 다음 Wave로 진행한다. 에이전트가 제출한 실행이고 그 Stage 게이트가 passed일 때만 된다: 사람 실행은 "
-        "NOT_AGENT_RUN, continue_with_warning·stop은 POLICY_DENIED GATE_NOT_PASSED(사람 검토 — request_human_action "
+        "NOT_AGENT_RUN, 사전 승인 발행 레시피 실행은 HUMAN_ONLY, continue_with_warning·stop은 POLICY_DENIED "
+        "GATE_NOT_PASSED(사람 검토 — request_human_action "
         "kind confirm_lock_warning). 먼저 result_stage_digest로 결과를 본다. 검토자는 agent:<세션 ID>로 남는다. data: "
         "run_id, stage_id, status, reviewer, manifest_hash, project_root. 다음: run_wait."))
 
@@ -520,7 +566,8 @@ def _verify_submit(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         if int(pv.runnable) <= 0:
             raise invalid("profile_id", "실행할 칸이 없다(모든 칸이 제외됨) — verify_grid로 제외 사유를 보세요")
         profile = app.profile_catalog.execution(pv.profile_id)
-        req = guard.CostRequest("verify_submit", args, profile, int(pv.runnable), ())
+        req = guard.CostRequest("verify_submit", args, profile, int(pv.runnable), (),
+                                scope={"study_hash": pv.study_hash, "excluded": int(pv.excluded)})
         with guard.budget(ctx, app, req) as charge:
             run_id = str(vs.submit(study, profile_id))
             charge.bind(run_id)
