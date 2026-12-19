@@ -137,6 +137,11 @@ class MaterialProposal:
     chosen: bool = False
     imported: bool = False
     held: tuple[str, ...] = ()           # 유효 한계가 뒤집혀(사용자·카탈로그 한계 충돌) 제안하지 않은 파라미터(지금 값 유지)
+    # 에이전트 제안이 이미 정한 분류를 바꾼다(단계 22 K5 검증 수정): 바뀌는 지금 family ID, 바뀐 계열 카탈로그 물리 한계가
+    # 더 넓은(또는 없어지는) 파라미터, 사람이 그 행을 켤 때 보일 확인 문구. 분류를 바꾸지 않으면 모두 빈 값
+    reclassify: str = ""
+    wider: tuple[str, ...] = ()
+    confirm: str = ""
 
     @property
     def applicable(self) -> bool:

@@ -260,17 +260,42 @@ def _patched(pkg: PackageSpec, args: Mapping[str, Any]) -> tuple[PackageSpec, li
     return new, list(dict.fromkeys(changed))
 
 
+def _classified_rekey(m: Any, old: PackageSpec, new: PackageSpec) -> None:
+    """분류된 재료 키를 쓰던 층의 재료 키를 바꾸면(단계 22 K5 검증 수정) POLICY_DENIED `MATERIAL_CLASSIFIED`.
+
+    바꾼 키가 분류되지 않았거나 다른 계열이면 그 층은 분류(물리 타당성 가드·카탈로그 기본 한계)를 잃는다 — 그 뒤 카탈로그
+    한계 밖 범위·한계가 NONDEFAULT·미판정으로만 드러났다. 분류를 새 키로 옮기지 않고 거절한다: 같은 재료인지(기준값·
+    범위·한계·카드 연결도 같이 옮길지, 옛 키를 다른 층·PKG가 쓰는지)는 사람이 판단할 일이라서다. 새 키가 같은 계열로
+    분류돼 있으면 가드가 그대로라 허용한다. 재료 키 바꾸기는 사람이 GUI에서 한다."""
+    fams = {f.material: f.family_id for f in getattr(m, "material_families", ())}
+    for i, (a, b) in enumerate(zip(old.layers, new.layers)):
+        fid = fams.get(a.material)
+        if a.material == b.material or not fid or fams.get(b.material) == fid:
+            continue
+        raise guard.GuardError(
+            ErrorCode.POLICY_DENIED,
+            f"layers[{i}].material: 분류된 재료 키 {a.material}({fid})를 {b.material}(으)로 바꿀 수 없다 — 바꾸면 그 층이 "
+            "재료 분류(물리 타당성 가드·카탈로그 물리 한계)를 잃는다. 재료 키 바꾸기는 사람이 GUI에서 한다"
+            "(request_human_action)", hint=HUMAN_HINT, retryable=False,
+            detail=(("reason", "MATERIAL_CLASSIFIED"), ("index", str(i)), ("material", a.material),
+                    ("family_id", fid), ("new_material", b.material)),
+            issues=(Issue(ErrorCode.POLICY_DENIED, f"layers[{i}].material",
+                          f"분류된 재료 키 {a.material}({fid})는 도구로 바꾸지 않는다"),))
+
+
 def _package_patch(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     with guard.write_project(ctx, args) as app:
         ps = app.project_service
         pid = str(args["package_id"])
-        pkg = ps.load().package(pid)
+        m = ps.load()
+        pkg = m.package(pid)
         if pkg is None:
             raise _not_found("package_id", f"PKG 없음: {pid}", hint=("package_get",))
         if pkg.kind == "imported":
             raise invalid("package_id", f"가져온 PKG(kind=imported) {pid}는 도구로 고치지 않는다 — 사람이 GUI에서 "
                           "가져오기를 다시 합니다(request_human_action kind setup)", hint=HUMAN_HINT)
         new, changed = _patched(pkg, args)
+        _classified_rekey(m, pkg, new)
         if changed:
             ps.update_package(new, allow_drop_blocks=False)
         after = ps.load().package(pid) or new
@@ -307,7 +332,9 @@ PACKAGE_PATCH = ToolSpec(
     description=(
         "단계: 2. 모델(PKG). 지금 PKG에 준 칸만 덮어 저장한다(길이·폭, 층 두께·재료·재료 모드, 블록 치수·오프셋). 층·"
         "블록의 추가·삭제·순서 변경은 하지 않는다(없는 index → INVALID_INPUT, 사람이 GUI에서). 가져온 PKG(imported)는 "
-        "고치지 않는다. 블록 PKG는 PKG 길이·폭과 바닥 블록(blocks[0])이 같이 바뀐다. 형상이 바뀌면 그 PKG가 든 시험 "
+        "고치지 않는다. 재료 분류된 층의 재료 키를 다른(같은 계열로 분류되지 않은) 키로 바꾸면 POLICY_DENIED "
+        "MATERIAL_CLASSIFIED(사람만 — request_human_action). 블록 PKG는 PKG 길이·폭과 바닥 블록(blocks[0])이 같이 "
+        "바뀐다. 형상이 바뀌면 그 PKG가 든 시험 "
         "레시피 조합은 재확정이 필요하다(stale_combos — combo_confirm). expected_manifest_hash 필수(project_overview·직전 "
         "쓰기 결과). data: package_id, changed(바뀐 칸 경로, 비면 쓰지 않음), height_mm, stale_combos, manifest_hash, "
         "project_root. 길이 mm."))

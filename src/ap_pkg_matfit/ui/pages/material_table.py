@@ -323,7 +323,7 @@ class MaterialTable(QWidget):
         self._suggest: dict[str, str] = {}
         self._user_fams: dict[str, str] = {}                    # 저장 전 분류 편집("" = 미분류로)
         self._user_fam_by: dict[str, str] = {}                  # 저장 전 분류의 주체(제안 적용: agent | user)
-        self._agent_n = 0                                       # 처리 전 에이전트 재료 제안 수(띠)
+        self._agent_n = 0                                       # 처리 전 에이전트 재료 제안 행 수(띠, 다시 검사한 뒤)
         self._default_limits: dict[str, Any] = {}               # 키 → CatalogLimit(지금 분류)
         self._origins: dict[str, str] = {}                      # 키 → catalog | history(범위 출처 표시)
         self._grade_marked: set[tuple[int, int]] = set()
@@ -452,11 +452,21 @@ class MaterialTable(QWidget):
         return self._user_fam_by.get(material, "user")
 
     # ---- 에이전트 재료 제안 띠(단계 22 K5 §9.4)
-    def set_agent_proposals(self, n: int) -> None:
-        """처리 전 에이전트 재료 제안 수(재료 행 기준). 0이면 띠를 숨긴다."""
+    def set_agent_proposals(self, n: int, *, skipped: int = 0, waiting: int = 0) -> None:
+        """처리 전 에이전트 재료 제안 띠(K5 검증 수정): `n` = 지금 상태로 다시 검사해 창에 보일 행 수, `skipped` = 다시
+        검사해 뺀 제안 수(창 위에 이유 — [보기]·[닫기]로 버린다), `waiting` = [적용]했지만 [PKG 저장] 전인 재료 수(적용
+        대기 — 저장하면 처리됨). 셋 다 0이면 띠를 숨기고, 볼 행·뺀 제안이 없으면 [보기]를 숨긴다."""
         self._agent_n = max(int(n), 0)
-        self.agent_band_text.setText(f"에이전트 재료 제안 {self._agent_n}건 — 사람 확인 필요")
-        self.agent_band.setVisible(self._agent_n > 0)
+        skipped, waiting = max(int(skipped), 0), max(int(waiting), 0)
+        extra = []
+        if skipped:
+            extra.append(f"다시 검사해 뺀 제안 {skipped}건")
+        if waiting:
+            extra.append(f"적용 대기 {waiting}건 — [PKG 저장]하면 처리됩니다")
+        head = f"에이전트 재료 제안 {self._agent_n}건 — 사람 확인 필요" if self._agent_n else "에이전트 재료 제안"
+        self.agent_band_text.setText(" · ".join([head, *extra]) if self._agent_n else f"{head} — {' · '.join(extra)}")
+        self.agent_band_btn.setVisible(bool(self._agent_n or skipped))
+        self.agent_band.setVisible(bool(self._agent_n or skipped or waiting))
 
     def agent_proposals_n(self) -> int:
         return self._agent_n

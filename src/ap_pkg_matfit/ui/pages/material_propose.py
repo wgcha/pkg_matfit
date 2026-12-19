@@ -4,7 +4,9 @@
 지금 값 | 제안 값 | 출처 | 지금 탐색 범위 | 제안 탐색 범위(+ 지울 값·메모). 지금 범위가 사용자 지정이면 바뀐다는 메모.
 
 - 기본 체크: 높음·보통 켬. 낮음은 끄고 분류 칸을 비운다 — 사람이 계열을 직접 골라야 체크할 수 있다. 이미 분류된 재료는
-  "지정됨"·끔(값을 덮어쓰므로).
+  "지정됨"·끔(값을 덮어쓰므로). 에이전트 제안 창(K5)도 같다 — 이미 분류된 재료의 행은 끔이고, 그 분류를 다른 계열로
+  바꾸는 행은 확신도 칸에 "분류 변경"을 붙이며 사람이 켜면 단추 위에 확인 문구(바뀐 계열 카탈로그 한계가 더 넓으면 그
+  파라미터)를 보인다.
 - "이 이름 기억": 사람이 확인하는 규칙 행에서 적용할 수 있을 때만 켜고 끌 수 있다. 기본값은 높음이면서 정확 별칭(또는
   기억한 이름) 일치로 나온 1위 계열일 때만 켬(`MaterialProposal.remember_default`) — 앞부분·비슷한 이름·짧은 별칭·
   이름 없음·직접 고른 계열은 끔. 사람이 칸을 건드리지 않았으면 계열을 바꿀 때 새 기본값을 따르고, 건드렸으면 그대로
@@ -54,7 +56,10 @@ HEAD_TEXT = ("재료 키·층 이름·입력한 값·적층 위치로 재료 분
 AGENT_TITLE = "에이전트 재료 제안"
 AGENT_HEAD_TEXT = ("에이전트가 제안한 재료 분류·값입니다 — 사람 확인 필요. 지금 프로젝트·카탈로그로 다시 검사한 제안만 "
                    "보입니다. 체크한 행을 [적용]하면 PKG 재료 표에 들어가고 [PKG 저장] 때 저장됩니다(분류 주체 '에이전트'). "
-                   "이름(별칭)은 기억하지 않습니다. [닫기]는 제안을 버립니다.")
+                   "이미 분류된 재료는 기본으로 꺼 둡니다. 이름(별칭)은 기억하지 않습니다. [닫기]는 제안을 버립니다.")
+RECLASS_TEXT = "분류 변경"
+RECLASS_TIP = ("에이전트가 이미 정한 분류를 다른 계열로 바꾸자고 제안했습니다. 기본으로 꺼 둡니다 — 켜면 분류와 값을 "
+               "덮어씁니다(아래 확인 문구).")
 
 _SCALE = {p: s for p, _h, s in PARAM_COLUMNS}
 _HEAD = {p: h for p, h, _s in PARAM_COLUMNS}
@@ -136,6 +141,12 @@ class MaterialProposeDialog(QDialog):
         split.addWidget(bottom)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
+        # 분류 변경 행(에이전트 제안이 이미 정한 분류를 바꿈, K5 검증 수정)을 켜면 보이는 확인 문구
+        self.confirm = QLabel("")
+        self.confirm.setWordWrap(True)
+        self.confirm.setTextFormat(Qt.PlainText)
+        theme.set_tone(self.confirm, "danger")
+        self.confirm.setVisible(False)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.apply_btn: QPushButton = self.buttons.button(QDialogButtonBox.Ok)
         self.apply_btn.setText("적용")
@@ -148,6 +159,7 @@ class MaterialProposeDialog(QDialog):
         lay.addWidget(self.skipped)
         lay.addWidget(self.temperature)
         lay.addWidget(split, 1)
+        lay.addWidget(self.confirm)
         lay.addWidget(self.buttons)
         self._fill()
         self.table.setColumnHidden(C_REMEMBER, self._agent)
@@ -223,15 +235,18 @@ class MaterialProposeDialog(QDialog):
                 check.setCheckState(Qt.Checked if on else Qt.Unchecked)
             elif not p.applicable:
                 check.setCheckState(Qt.Unchecked)
-            check.setToolTip(LOW_TIP if not p.applicable else (ASSIGNED_TIP if p.confidence == "assigned" else ""))
+            check.setToolTip(LOW_TIP if not p.applicable else RECLASS_TIP if p.reclassify else
+                             (ASSIGNED_TIP if p.confidence == "assigned" else ""))
             self.table.item(r, C_MAT).setText(p.material)
             layers = ", ".join(p.layer_names)
             self.table.item(r, C_LAYERS).setText(layers or "-")
             self.table.item(r, C_LAYERS).setToolTip(layers)
             conf = self.table.item(r, C_CONF)
-            conf.setText(CONFIDENCE_KO.get(p.confidence, p.confidence) + (" · 직접 고름" if p.chosen else ""))
-            conf.setForeground(QBrush(QColor(CONF_FG.get(p.confidence, theme.TEXT))))
-            conf.setToolTip(LOW_TIP if p.confidence == "low" else "")
+            conf.setText(CONFIDENCE_KO.get(p.confidence, p.confidence) + (" · 직접 고름" if p.chosen else "")
+                         + (f" · {RECLASS_TEXT}" if p.reclassify else ""))
+            conf.setForeground(QBrush(QColor(theme.DANGER if p.reclassify else
+                                             CONF_FG.get(p.confidence, theme.TEXT))))
+            conf.setToolTip(LOW_TIP if p.confidence == "low" else RECLASS_TIP if p.reclassify else "")
             ev = self.table.item(r, C_EVIDENCE)
             ev.setText(p.evidence())
             ev.setToolTip(ev.text())
@@ -318,9 +333,14 @@ class MaterialProposeDialog(QDialog):
             self._sync_apply()
 
     def _sync_apply(self) -> None:
-        n = len(self.selected())
+        sel = self.selected()
+        n = len(sel)
         self.apply_btn.setEnabled(n > 0)
         self.apply_btn.setText(f"적용({n})" if n else "적용")
+        # 분류 변경 행을 켰으면 확인 문구(바뀐 계열 한계가 더 넓으면 그 사실)를 단추 위에 보인다
+        texts = [f"{p.material}: {p.confirm}" for p in sel if p.reclassify and p.confirm]
+        self.confirm.setText("\n".join(texts))
+        self.confirm.setVisible(bool(texts))
 
     def _show_detail(self) -> None:
         r = self.table.currentRow()
@@ -458,4 +478,4 @@ class MaterialProposeDialog(QDialog):
                 for r in range(self.detail.rowCount())]
 
 
-__all__ = ["MaterialProposeDialog", "COLUMNS", "AGENT_TITLE", "origin_text"]
+__all__ = ["MaterialProposeDialog", "COLUMNS", "AGENT_TITLE", "RECLASS_TEXT", "origin_text"]

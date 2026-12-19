@@ -46,6 +46,26 @@ def fit_budget(data: dict[str, Any], keys: Sequence[str], limit: int = SOFT_RESU
     return data
 
 
+def fit_untrusted(data: dict[str, Any], keys: Sequence[str], limit: int = SOFT_RESULT_BYTES) -> dict[str, Any]:
+    """신뢰하지 않는 칸(`data["untrusted"]`, 로컬 층 글 등)부터 줄인다(단계 22 K5 검증 수정): 결과가 `limit`를 넘으면
+    `keys` 목록 중 바이트가 가장 큰 것을 반으로 줄이고 `untrusted["<key>_more"]`에 뺀 수를 더하며 `untrusted["truncated"]
+    = True`(잘렸다는 표시). 그래도 넘으면 부르는 쪽이 `fit_budget`으로 바깥 목록을 줄인다(결정적)."""
+    u = data.get("untrusted")
+    if not isinstance(u, dict):
+        return data
+    while size_of(data) > limit:
+        lists = [(size_of(u[k]), k) for k in keys if isinstance(u.get(k), list) and u.get(k)]
+        if not lists:
+            break
+        _n, key = max(lists)
+        n = len(u[key])
+        keep = n // 2
+        u[key] = u[key][:keep]
+        u[f"{key}_more"] = int(u.get(f"{key}_more") or 0) + (n - keep)
+        u["truncated"] = True
+    return data
+
+
 def id_prop(description: str) -> dict[str, Any]:
     return {"type": "string", "description": description, "maxLength": ID_MAX}
 

@@ -80,6 +80,10 @@ def test_toolset_registers_four_tools_core_two_and_human_check_phrase():
         assert HUMAN_CHECK in gemini_declaration(s)["description"]           # Gemini가 보는 설명 그대로
     text = instructions(AgentSession("ses-20261218T000000-abcdef", Mode.ASSIST, "gemini"), None, len(full))
     assert HUMAN_CHECK in text and "remember aliases" in text and "change local catalog limits" in text
+    # POLICY_DENIED 설명에 물리 타당성 가드 사유(K5 검증 수정)
+    policy = next(line for line in text.splitlines() if line.startswith("결과는 JSON 봉투"))
+    assert all(r in policy for r in ("PLAUSIBILITY(", "PLAUSIBILITY_LIMIT(", "MATERIAL_CLASSIFIED(",
+                                     "request_human_action"))
 
 
 # ---------------------------------------------------------------- material_knowledge (프로젝트 없이도)
@@ -94,9 +98,17 @@ def test_material_knowledge_list_and_detail_without_project(tmp_path, monkeypatc
     det = w.ok("material_knowledge", {"family_id": FAMILY, "include_sources": True}, mode=Mode.READ_ONLY)
     se = next(p for p in det["params"] if p["param"] == "static_e")
     assert se["range"] == [1.6e4, 3.0e4] and se["limit"] == [1.2e4, 6.0e4] and se["src"] == ["syn_src"]
-    assert se["limit_src"] == ["syn_src"] and se["layer"] == "user"
+    assert se["limit_src"] is None and se["layer"] == "user"                 # null = src와 같음
     assert det["untrusted"]["aliases"] == ["syn_kmold_x"] and "aliases" not in {k for k in det if k != "untrusted"}
     assert [s["source_id"] for s in det["sources"]] == ["syn_src"]
+    # 사용자 층 family 이름·출처 서지는 본문에 없고 untrusted에만(K5 검증 수정)
+    assert det["label_ko"] is None and det["untrusted"]["label_ko"] == "합성 K5 몰드"
+    assert det["sources"][0]["title"] is None and det["sources"][0]["layer"] == "user"
+    assert det["untrusted"]["sources"] == [{"source_id": "syn_src", "title": "", "doi": "", "url": ""}]
+    assert det["untrusted"]["truncated"] is False
+    row = next(f for f in d["families"] if f["family_id"] == FAMILY)
+    assert row["label_ko"] is None and {"family_id": FAMILY, "label_ko": "합성 K5 몰드"} in d["untrusted"]["labels"]
+    assert next(f for f in d["families"] if f["family_id"] == "polymer.emc")["label_ko"]      # 기본 카탈로그는 그대로
     err = w.err("material_knowledge", {"family_id": "polymer.nope"}, mode=Mode.READ_ONLY)
     assert err["code"] == "NOT_FOUND" and err["hint"] == ["material_knowledge"]
     # 프로젝트 도구는 프로젝트를 열고 나서
@@ -115,7 +127,7 @@ def test_plausibility_check_baseline_and_fit_advise_plan(tmp_path, monkeypatch):
     assert d["worst"] == "unclassified" and d["unclassified"] == ["die"]          # die는 분류 안 됨
     rows = {f["key"]: f for f in d["findings"]}
     assert rows["emc.static_e"]["grade"] == "ok" and rows["emc.static_e"]["limit_src"] == ["syn_src"]
-    assert d["untrusted"] == {"limit_reasons": []} and not any("이유:" in t for t in d["messages"])
+    assert d["untrusted"] == {"limit_reasons": [], "truncated": False} and not any("이유:" in t for t in d["messages"])
     assert rows["emc.static_e"]["limit"] == [1.2e4, 6.0e4]
     e = w.err("plausibility_check", {"stage_id": "static_fit"}, mode=Mode.READ_ONLY)
     assert e["code"] == "INVALID_INPUT"
