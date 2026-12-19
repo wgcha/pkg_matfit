@@ -205,6 +205,8 @@ QStatusBar::item {{ border:none; }}
 /* 데모 띠·KPI·접이식 */
 QLabel#demoBanner {{ background:#FFF7ED; color:#9A3412; border:1px solid #FDBA74; border-radius:6px;
                      padding:5px 12px; font-weight:700; }}
+QFrame#agentBand {{ background:#FFF7ED; border:1px solid #FDBA74; border-radius:6px; }}
+QLabel#agentBandText {{ color:#9A3412; font-weight:700; background:transparent; }}
 QFrame#kpiCard {{ background:{SURFACE}; border:1px solid {BORDER}; border-radius:8px; }}
 QLabel#kpiName {{ color:{TEXT_MUTED}; font-weight:600; }}
 QLabel#kpiValue {{ font-size:14pt; font-weight:700; color:{TEXT}; }}

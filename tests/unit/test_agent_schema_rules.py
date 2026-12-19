@@ -28,6 +28,9 @@ A2_TOOLS = {
     "run_resume": (Tier.R2, False), "run_continue": (Tier.R2, False), "run_confirm_lock": (Tier.R2, False),
     "verify_submit": (Tier.R2, False),
 }
+# 단계 22 K5(§9.1, since 0.6.0): 재료 지식 도구 → (등급, core). R0 3·R1 1 = 4
+K5_TOOLS = {"material_knowledge": (Tier.R0, False), "fit_advise": (Tier.R0, False),
+            "plausibility_check": (Tier.R0, True), "material_propose": (Tier.R1, True)}
 # 기대 해시(H)가 필수인 A2 도구 — project.json에 의존하는 쓰기 도구(§9.3.1 "해시" 열)
 A2_HASH = {"package_patch", "case_set", "bounds_set", "plan_draft", "data_import", "scatter_make_cases",
            "combo_confirm", "run_submit", "run_continue", "verify_submit"}
@@ -45,8 +48,8 @@ OK = {"type": "object", "additionalProperties": False, "required": ["run_id"],
 def test_all_registered_tools_pass_subset_rules():
     reg = build_toolset()
     names = {s.name for s in reg.specs()}
-    assert names == A1_TOOLS | set(A3_TOOLS) | PROGRAM_TOOLS | set(A2_TOOLS) and TOOLSET_VERSION == "0.5.0"
-    assert len(names) == 42 and len(A2_TOOLS) == 25
+    assert names == A1_TOOLS | set(A3_TOOLS) | PROGRAM_TOOLS | set(A2_TOOLS) | set(K5_TOOLS)
+    assert TOOLSET_VERSION == "0.6.0" and len(names) == 46 and len(A2_TOOLS) == 25
     assert sorted(t.name for t, _c in A2_TOOLS.values()) == sorted(["R0"] * 10 + ["R1"] * 8 + ["R2"] * 7)
     for s in reg.specs():
         assert schema_issues(s.input_schema) == (), s.name
@@ -60,6 +63,9 @@ def test_all_registered_tools_pass_subset_rules():
             props, req = s.input_schema["properties"], s.input_schema["required"]
             assert ("expected_manifest_hash" in req) == (s.name in A2_HASH), s.name
             assert ("approval_id" in props and "rationale" in props) == (s.name in A2_APPROVAL), s.name
+        elif s.name in K5_TOOLS:
+            assert (s.tier, s.core) == K5_TOOLS[s.name] and s.since == "0.6.0" and s.deprecated_by is None, s.name
+            assert "expected_manifest_hash" not in s.input_schema["properties"], s.name     # 프로젝트를 쓰지 않는다
             assert "approval_id" not in req and len(s.name) <= 50
         else:
             assert s.tier == A3_TOOLS[s.name] and s.since == "0.2.0" and s.deprecated_by is None

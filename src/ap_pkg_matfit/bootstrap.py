@@ -13,6 +13,8 @@ from typing import Any, Callable, Iterable, Mapping
 from ap_pkg_matfit.agent.workspace import ProjectPeek
 from ap_pkg_matfit.application.agent_journal import AgentJournal
 from ap_pkg_matfit.application.approval_service import ApprovalService
+from ap_pkg_matfit.application.agent_approvals import AgentProposalInbox
+from ap_pkg_matfit.application.agent_policy import path_key
 from ap_pkg_matfit.application.knowledge_service import KnowledgeService
 from ap_pkg_matfit.application.package_import import PackageImportService, package_mesh_loader
 from ap_pkg_matfit.application.pipeline import RunExecutor
@@ -250,6 +252,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     knowledge = KnowledgeService(knowledge_source(), projects, reader, registry, files=files)
     projects.attach_family_ids(knowledge.family_ids)
     projects.attach_default_limits(knowledge.manifest_default_limits)
+    # 단계 22 K5 §9.4: 에이전트 재료 제안함(사용자 설정 폴더 agent/requests/, 이 프로젝트 키) → PKG 표 알림 띠
+    knowledge.attach_proposals(AgentProposalInbox(LocalProjectFiles(user_settings_dir()), path_key(root), clock))
     runs = RunService(registry, files, store, catalog, YamlJsonRecipeReader(files), projects, clock,
                       default_profile=profile, launcher=launcher, project_root=str(root), links=links,
                       knowledge=knowledge)
@@ -265,6 +269,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     publisher = PublishService(files, store, registry, catalog, clock, HtmlReportRenderer(files), exporter,
                                ZipArchiver(files), remove_file=_remover(root))
     approvals.attach_plausibility(knowledge.check_run)
+    approvals.attach_history(knowledge.record_decision)     # 단계 22 K4: 사람 수동 승인 → 피팅 이력(사용자 설정 폴더)
     publisher.attach_plausibility(knowledge.report)
 
     def after_run(run_id: str) -> None:
@@ -365,6 +370,14 @@ class AgentProgram:
         self.approval_keys = FileApprovalKeyStore(self.settings_dir)
         self.agent_files: ProjectFiles = LocalProjectFiles(self.settings_dir)
         self.budget_lock: ProjectLock = OsProjectLock(self.settings_dir, label, BUDGET_LOCK_REL)
+        self._knowledge: KnowledgeService | None = None
+
+    def knowledge(self) -> KnowledgeService:
+        """프로젝트 없이 병합 카탈로그·피팅 이력만 읽는 서비스(단계 22 K5 `material_knowledge`, `build_knowledge`와 같음).
+        처음 부를 때 만들고 그 뒤 재사용한다(카탈로그 파일이 바뀌면 서비스가 다시 읽는다). 아무것도 쓰지 않는다."""
+        if self._knowledge is None:
+            self._knowledge = build_knowledge()
+        return self._knowledge
 
     @property
     def default_profile(self) -> str | None:

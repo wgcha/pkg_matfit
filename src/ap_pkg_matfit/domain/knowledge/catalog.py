@@ -153,6 +153,24 @@ class ModelHint:
 
 
 @dataclass(frozen=True, slots=True)
+class ModifierRule:
+    """수식 토큰 규칙(단계 22 K2 §3.2·§6.3): 이름에서 이 family 별칭 `heads` 중 하나에 맞은 일치 바로 앞·뒤 토큰(숫자 토큰은
+    건너뜀, 복수형 `s`·`es`·`ies`, 붙여 쓴 꼬리 포함)이 `tokens`(형태·접착·부품 수식)에 있으면 그 일치는 이 family 점수가
+    되지 않는다(`silicon_gel`·`chip_cap`·`die_epoxy` → 실리콘 다이 아님). `reads_as` = 그 이름을 이 family로 읽는다(수식
+    읽기, 확신도 상한 medium — `die_epoxy` → 다이 접착). `layer` = 규칙이 온 층(로컬 층은 `overrides.<family>.modifiers_add`로
+    늘린다).
+
+    옆 낱말 규칙(K2 마지막 검증, `tokens` 대신 `known`): `heads` 일치 바로 앞·뒤(숫자 토큰은 건너뜀)의 글자 토큰이 `known`
+    (위치·번호·순서 낱말, 복수형 포함 — 같은 머리의 모든 옆 낱말 규칙을 합친다)에 없으면 그 이름의 일치는 모두 "모르는 옆
+    낱말"(확신도 상한 medium) — `silicon_encap`(silicone 오타일 수 있음) → 실리콘 다이 high 아님."""
+    heads: tuple[str, ...]
+    tokens: tuple[str, ...]
+    reads_as: str = field(default="", metadata={OMIT_DEFAULT: True})
+    layer: str = "builtin"
+    known: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+
+
+@dataclass(frozen=True, slots=True)
 class Family:
     family_id: str
     group: str
@@ -165,6 +183,12 @@ class Family:
     relations: tuple[Relation, ...] = ()
     identifiable_by: tuple[tuple[str, tuple[str, ...]], ...] = ()
     layer: str = "builtin"
+    # 이 family로 매칭하지 않을 이름(정규화 형식, 단계 22 K2 §3.2): 이름 안에 이 토큰 묶음이 있으면 그 묶음 안의
+    # 별칭 일치(정확·유사·접두)는 이 family 점수가 되지 않는다(예 si_die: silicone·si_3_n_4). 빈 값은 지문에서 빠진다
+    not_aliases: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 수식 토큰 규칙(단계 22 K2 §3.2·§6.3, `ModifierRule`): 별칭 옆에 붙으면 이 family로 보지 않는 수식 토큰. 빈 값은 지문에서
+    # 빠진다
+    modifiers: tuple[ModifierRule, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     def param(self, name: str) -> ParamEntry | None:
         return next((p for p in self.params if p.name == name), None)
@@ -189,6 +213,7 @@ class FamilyOverride:
     family_id: str
     params: tuple[ParamOverride, ...] = ()
     relations_add: tuple[Relation, ...] = ()
+    modifiers_add: tuple[ModifierRule, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -559,6 +584,82 @@ def _parse_relation(d: Any, layer: str, specs: Mapping[str, ParameterSpec], what
         return None
 
 
+MAX_MODIFIER_RULES = 50
+MAX_MODIFIER_TOKENS = 200
+
+
+def _single_token(t: Any) -> bool:
+    """수식·옆 낱말 토큰 형식: 비지 않은 정규화 토큰 하나(`_` 없음, 숫자만은 안 됨 — 숫자 토큰은 건너뛰고 옆을 본다)."""
+    return isinstance(t, str) and bool(t) and alias_form(t) == t and "_" not in t and not t.isdigit()
+
+
+def _parse_modifiers(v: Any, fid: str, aliases: Sequence[str] | None, layer: str, what: str,
+                     bad: _Bad) -> tuple[ModifierRule, ...]:
+    """수식 토큰 규칙 목록(§3.2 `modifiers`, 로컬 층 `overrides.<family>.modifiers_add`). `heads` = 그 family 별칭(정규화
+    형식, `aliases`가 None이면 병합 때 본다), `tokens` = 비지 않은 정규화 토큰 하나(`_` 없음, 숫자만은 안 됨 — 숫자 토큰은
+    건너뛰고 옆을 본다)이고 그 family 별칭·heads와 겹치지 않음, `reads_as` = 다른 family ID(있는지는 병합 때 본다).
+    옆 낱말 규칙은 `tokens` 대신 `known`(같은 토큰 형식, 그 family 별칭이어도 됨 — `die`·`chip`)을 준다(`reads_as` 없음)."""
+    if v is None:
+        return ()
+    if not isinstance(v, (list, tuple)) or len(v) > MAX_MODIFIER_RULES:
+        bad(f"{what}: 규칙 목록({MAX_MODIFIER_RULES}개 이하)이어야 한다")
+        return ()
+    out: list[ModifierRule] = []
+    for k, rd in enumerate(v):
+        w = f"{what}[{k}]"
+        if not isinstance(rd, Mapping):
+            bad(f"{w}: 객체여야 한다")
+            continue
+        _unknown_keys(rd, ("heads", "tokens", "reads_as", "known"), w, bad)
+        before = len(bad.issues)
+        heads: list[str] = []
+        raw_heads = rd.get("heads")
+        if not isinstance(raw_heads, (list, tuple)) or not raw_heads:
+            bad(f"{w}: heads(이 계열 별칭 목록, 1개 이상)가 필요하다")
+            raw_heads = ()
+        for h in raw_heads:
+            if not isinstance(h, str) or alias_form(h) != h or len(h) < MIN_ALIAS:
+                bad(f"{w}: heads는 정규화 형식 별칭이어야 한다: {_show(h)}")
+            elif aliases is not None and h not in aliases:
+                bad(f"{w}: heads {_show(h)}가 {fid}의 별칭이 아니다")
+            elif h not in heads:
+                heads.append(h)
+        tokens: list[str] = []
+        known: list[str] = []
+        raw_tokens = rd.get("tokens")
+        raw_known = rd.get("known")
+        if raw_known is not None:
+            # 옆 낱말 규칙: tokens·reads_as 없이 known(위치·번호·순서 낱말)만
+            if raw_tokens is not None or rd.get("reads_as"):
+                bad(f"{w}: known(옆 낱말 규칙)은 tokens·reads_as와 함께 줄 수 없다")
+            if not isinstance(raw_known, (list, tuple)) or not raw_known or len(raw_known) > MAX_MODIFIER_TOKENS:
+                bad(f"{w}: known(옆 낱말 목록, 1~{MAX_MODIFIER_TOKENS}개)이 필요하다")
+                raw_known = ()
+            for t in raw_known:
+                if not _single_token(t):
+                    bad(f"{w}: known은 정규화 토큰 하나(비지 않은 글자 덩어리, _ 없음)여야 한다: {_show(t)}")
+                elif t not in known:
+                    known.append(t)
+            raw_tokens = ()
+        elif not isinstance(raw_tokens, (list, tuple)) or not raw_tokens or len(raw_tokens) > MAX_MODIFIER_TOKENS:
+            bad(f"{w}: tokens(수식 토큰 목록, 1~{MAX_MODIFIER_TOKENS}개)가 필요하다")
+            raw_tokens = ()
+        for t in raw_tokens:
+            if not _single_token(t):
+                bad(f"{w}: tokens는 정규화 토큰 하나(비지 않은 글자 덩어리, _ 없음)여야 한다: {_show(t)}")
+            elif t in heads or (aliases is not None and t in aliases):
+                bad(f"{w}: tokens {_show(t)}가 {fid}의 별칭이다(수식 토큰은 별칭이 아닌 낱말)")
+            elif t not in tokens:
+                tokens.append(t)
+        reads = rd.get("reads_as", "") or ""
+        if reads and (not isinstance(reads, str) or not _FAMILY_RE.match(reads) or reads == fid):
+            bad(f"{w}: reads_as는 다른 family ID여야 한다: {_show(reads)}")
+        if len(bad.issues) > before:
+            continue
+        out.append(ModifierRule(tuple(heads), tuple(tokens), str(reads), layer, tuple(known)))
+    return tuple(out)
+
+
 def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpec], test_ids: Collection[str],
                   bad: _Bad) -> Family | None:
     what = f"families.{fid}"
@@ -575,8 +676,8 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
     if not isinstance(d, Mapping):
         bad(f"{what}: 객체여야 한다")
         return None
-    _unknown_keys(d, ("label_ko", "aliases", "signature", "models", "params", "relations", "identifiable_by"),
-                  what, bad)
+    _unknown_keys(d, ("label_ko", "aliases", "not_aliases", "modifiers", "signature", "models", "params", "relations",
+                      "identifiable_by"), what, bad)
     label = d.get("label_ko")
     if not isinstance(label, str) or not label.strip() or len(label) > MAX_LABEL:
         bad(f"{what}: label_ko(1~{MAX_LABEL}자)가 필요하다")
@@ -587,6 +688,18 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
             bad(f"{what}: 별칭은 정규화 형식(토큰을 _로 이음, {MIN_ALIAS}자 이상)이어야 한다: {_show(a)}")
         elif a not in aliases:
             aliases.append(a)
+    not_aliases: list[str] = []
+    for a in d.get("not_aliases") or ():
+        if not isinstance(a, str) or alias_form(a) != a or len(a) < MIN_ALIAS:
+            bad(f"{what}: not_aliases는 정규화 형식(토큰을 _로 이음, {MIN_ALIAS}자 이상)이어야 한다: {_show(a)}")
+        elif a in aliases:
+            bad(f"{what}: {_show(a)}가 aliases와 not_aliases에 함께 있다")
+        elif own := _blocked_alias(a, aliases):
+            bad(f"{what}: not_aliases {_show(a)}가 이 family의 별칭 {_show(own)}를 통째로 막는다(not_aliases는 접미·"
+                "붙여 쓴 변형도 막는다)")
+        elif a not in not_aliases:
+            not_aliases.append(a)
+    modifiers = _parse_modifiers(d.get("modifiers"), fid, aliases, layer, f"{what}.modifiers", bad)
     params: list[ParamEntry] = []
     raw_params = d.get("params") or {}
     if not isinstance(raw_params, Mapping):
@@ -653,7 +766,8 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
     if len(bad.issues) > before:
         return None
     return Family(fid, group, label, tuple(aliases), sig_params, roles, tuple(models),
-                  tuple(sorted(params, key=lambda p: p.name)), tuple(relations), tuple(sorted(ident)), layer)
+                  tuple(sorted(params, key=lambda p: p.name)), tuple(relations), tuple(sorted(ident)), layer,
+                  tuple(not_aliases), modifiers)
 
 
 def _parse_source(sid: Any, d: Any, layer: str, bad: _Bad) -> Source | None:
@@ -692,7 +806,7 @@ def _parse_override(fid: Any, d: Any, layer: str, specs: Mapping[str, ParameterS
     if not isinstance(fid, str) or not _FAMILY_RE.match(fid) or not isinstance(d, Mapping):
         bad(f"{what}: family ID와 객체가 필요하다")
         return None
-    _unknown_keys(d, ("params", "relations_add"), what, bad)
+    _unknown_keys(d, ("params", "relations_add", "modifiers_add"), what, bad)
     out: list[ParamOverride] = []
     raw = d.get("params") or {}
     if not isinstance(raw, Mapping):
@@ -739,9 +853,10 @@ def _parse_override(fid: Any, d: Any, layer: str, specs: Mapping[str, ParameterS
         r = _parse_relation(rd, layer, specs, f"{what}.relations_add[{i}]", bad)
         if r is not None:
             rels.append(r)
+    mods = _parse_modifiers(d.get("modifiers_add"), fid, None, layer, f"{what}.modifiers_add", bad)
     if len(bad.issues) > before:
         return None
-    return FamilyOverride(fid, tuple(out), tuple(rels))
+    return FamilyOverride(fid, tuple(out), tuple(rels), mods)
 
 
 def parse_layer(data: Mapping, layer: str, specs: Mapping[str, ParameterSpec], test_ids: Collection[str],
@@ -872,8 +987,16 @@ def _apply_override(fam: Family, ov: FamilyOverride, layer: str, specs: Mapping[
         if "rule" in new.limit_basis and not new.note.strip():
             bad(f"{w}: limit_basis rule에는 근거 규칙 설명(note)이 필요하다")
         params[po.name] = new
+    for k, mr in enumerate(ov.modifiers_add):          # 수식 토큰 규칙 늘리기(§3.4): heads는 그 family 별칭, 토큰은 별칭 아님
+        w = f"overrides.{ov.family_id}.modifiers_add[{k}]"
+        for h in mr.heads:
+            if h not in fam.aliases:
+                bad(f"{w}: heads {_show(h)}가 {ov.family_id}의 별칭이 아니다")
+        for t in mr.tokens:
+            if t in fam.aliases:
+                bad(f"{w}: tokens {_show(t)}가 {ov.family_id}의 별칭이다(수식 토큰은 별칭이 아닌 낱말)")
     return replace(fam, params=tuple(sorted(params.values(), key=lambda p: p.name)),
-                   relations=fam.relations + ov.relations_add)
+                   relations=fam.relations + ov.relations_add, modifiers=fam.modifiers + ov.modifiers_add)
 
 
 def validate_merged(catalog: Catalog, specs: Mapping[str, ParameterSpec]) -> list[LayerIssue]:
@@ -894,6 +1017,11 @@ def validate_merged(catalog: Catalog, specs: Mapping[str, ParameterSpec]) -> lis
             if not p.src:
                 bad(f"{what}: src가 없다")
             out.extend(bad.issues)
+        for mr in f.modifiers:
+            if mr.reads_as and catalog.family(mr.reads_as) is None:
+                bad = _Bad(mr.layer, LAYER_KO.get(mr.layer, mr.layer))
+                bad(f"{f.family_id} 수식 토큰 규칙: reads_as {mr.reads_as!r} family를 찾지 못했다")
+                out.extend(bad.issues)
         for r in f.relations:
             bad = _Bad(r.layer, LAYER_KO.get(r.layer, r.layer))
             for s in r.src:
@@ -986,29 +1114,61 @@ def alias_index(catalog: Catalog) -> dict[str, str]:
     return out
 
 
+NOT_ALIAS_PREFIX_MIN = 4          # 붙여 쓴 길이가 이 이상인 not_aliases는 접미 변형(복수형·붙여 쓴 낱말)도 막는다
+
+
+def excluded_spans(tokens: Sequence[str], not_aliases: Iterable[str]) -> tuple[tuple[int, int], ...]:
+    """이름 토큰 안에서 `not_aliases`(정규화 형식)가 덮는 [시작, 끝) 구간(단계 22 K2). 토큰 경계에서 시작해 토큰을 `_`
+    없이 이어 붙인 글자가 not_alias(`_`를 뺀 글자)로 시작하면 그 글자가 걸친 토큰까지 — 붙여 쓰기·나눠 쓰기·접미 변형도
+    막는다(`silicone` → `silicones`·`SiliconeGel`·`silicone_rubber`, `sio_2` → `si_o_2`·`SiO2`). 붙여 쓴 길이가
+    `NOT_ALIAS_PREFIX_MIN` 미만이면 접미 없이 토큰 끝에서 끝날 때만(`si_c` → `SiC`·`si-c`, `sic_x`는 아님).
+    not_alias가 이름의 마지막 토큰 중간에서 끝나면(접미 변형) 그 토큰은 이름의 첫 토큰이거나 not_alias 자기 토큰 경계에서
+    시작해야 한다(`silicon_rubbers` ⊇ `silicon_rubber`) — 아니면 not_alias 낱말 하나가 이름의 다른 낱말 첫 글자까지 걸친
+    우연이라 막지 않는다(`silicon_emc`·`silicon_encapsulant`의 `silicon`+`e` ≠ `silicone`, K2 최종 검증 잔여)."""
+    out: list[tuple[int, int]] = []
+    for a in not_aliases:
+        c = a.replace("_", "")
+        if not c:
+            continue
+        cuts: set[int] = set()            # not_alias 자기 토큰 경계(붙여 쓴 글자 위치)
+        n = 0
+        for part in a.split("_")[:-1]:
+            n += len(part)
+            cuts.add(n)
+        for i in range(len(tokens)):
+            acc = ""
+            for j in range(i, len(tokens)):
+                start = len(acc)
+                acc += tokens[j]
+                if len(acc) >= len(c):
+                    partial = len(acc) > len(c)
+                    if acc.startswith(c) and (len(c) >= NOT_ALIAS_PREFIX_MIN or not partial) \
+                            and (not partial or j == i or start in cuts):
+                        out.append((i, j + 1))
+                    break
+                if not c.startswith(acc):
+                    break
+    return tuple(out)
+
+
+def _blocked_alias(not_alias: str, aliases: Iterable[str]) -> str:
+    """not_alias 하나가 통째로 막는(그 별칭 이름 전체가 막힌 구간 안인) 별칭, 없으면 ""."""
+    for x in aliases:
+        toks = x.split("_")
+        if (0, len(toks)) in excluded_spans(toks, (not_alias,)):
+            return x
+    return ""
+
+
 def exact_alias(catalog: Catalog, aliases: Mapping[str, str], names: Iterable[str]) -> str | None:
-    """정확한 이름 일치로 보이는 family(표시용 "제안", 확정 아님). 기억한 이름(전체 일치) → 카탈로그 별칭 전체 일치 →
-    연속 토큰 묶음(긴 것부터, 한 길이에서 family가 하나일 때만). 없거나 모호하면 None."""
-    idx = alias_index(catalog)
-    known = {f.family_id for f in catalog.families}
-    forms = [normalize_name(n) for n in names]
-    for toks in forms:
-        form = "_".join(toks)
-        if form and aliases.get(form) in known:
-            return aliases[form]
-    for toks in forms:
-        form = "_".join(toks)
-        if form in idx:
-            return idx[form]
-    for toks in forms:
-        for size in range(min(3, len(toks)), 0, -1):
-            hits = {idx["_".join(toks[i:i + size])] for i in range(len(toks) - size + 1)
-                    if "_".join(toks[i:i + size]) in idx}
-            if len(hits) == 1:
-                return next(iter(hits))
-            if len(hits) > 1:
-                return None
-    return None
+    """표의 분류 칸 "제안: … — 확인 필요"에 보일 family(표시용, 확정 아님). 재료 제안 창과 같은 이름 매칭
+    (`matching.classify`, 단계 22 K2 §6.3~§6.5)을 이름만으로(값·위치 없이) 돌려 확신도 high·medium의 1위, 아니면(low)
+    None. `aliases` = 기억한 이름(사용자·팀 별칭, 이름 전체 → family). 값·위치까지 창과 같게 보려면
+    `MaterialAdvisor.suggestions`를 쓴다(PKG 재료 표가 쓰는 쪽)."""
+    from .matching import classify          # matching이 이 모듈을 쓴다(순환 import 피함)
+
+    cls = classify(list(names), {}, None, catalog, aliases)
+    return cls.family_id if cls.confidence in ("high", "medium") and cls.family_id else None
 
 
 # ---------------------------------------------------------------- 계획 근거

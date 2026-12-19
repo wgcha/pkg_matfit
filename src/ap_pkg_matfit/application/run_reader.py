@@ -19,8 +19,8 @@ import numpy as np
 from ap_pkg_matfit.domain import digest as D
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.run_view import (
-    Observation, StageLive, align_for_display, best_of, curve_from_result, doe_sample, last_box,
-    last_optimizer_state, plan_stage, stage_live_from,
+    BASIS_UNKNOWN, Observation, StageLive, align_for_display, best_of, box_of, candidate_index, curve_from_result,
+    doe_sample, last_box, last_optimizer_state, plan_stage, stage_live_from,
 )
 
 from ._snapshot import run_dir, run_mode
@@ -29,7 +29,7 @@ from .nondefault import read_nondefault
 from .ports import JobRecord, ProjectFiles, RunStore, RunSummary
 from .project_service import load_observation
 
-__all__ = ["RunReader", "RESULT_MODES_REJECTED", "STAGE_STATUSES", "CaseCurve"]
+__all__ = ["CaseCurve", "DoeData", "RunReader", "RESULT_MODES_REJECTED", "STAGE_STATUSES"]
 
 EVENT_PAGE = 1000                                   # RunStore.events 한 번에 읽는 수(끝까지 넘겨 읽는다)
 RESULT_MODES_REJECTED = ("model_only", "verify")    # result_* 요약 대상이 아닌 실행 종류(INVALID_STATE)
@@ -70,6 +70,29 @@ class CaseCurve:
     y_unit: str
     obs: tuple[np.ndarray, np.ndarray] | None
     sim: tuple[np.ndarray, np.ndarray] | None
+
+
+@dataclass(frozen=True)
+class DoeData:
+    """식별성 표본(첫 DOE, `run_view.doe_sample`)의 판독 결과(단계 22 K3 §7.6). A1 식별성(`digest.sample_identifiability`)과
+    같은 표본: 표본 구간 안 후보 중 loss가 유한하고 모든 탐색 키 값이 유한한 것. `points`·`evaluations`·`candidate_ids`는
+    같은 순서(후보 ID 순), `evaluations` = 후보마다 케이스 평가 원본(JSON dict).
+    `box` = 표본을 뽑은 상자, `log_keys` = 그 상자를 로그 좌표로 나눈 키, `sample_basis` = lhs_all·initial_doe·unknown.
+    더한 칸: `complete` = 표본 구간의 후보가 모두 평가됨(Stage가 끝났거나 표본 구간 뒤 후보가 나옴),
+    `search_box` = 최적화기의 마지막 탐색 상자(`run_view.last_box`, 적응형 탐색만 — 물리 타당성 판정 상자)."""
+    keys: tuple[str, ...]
+    log_keys: frozenset[str]
+    box: Mapping[str, tuple[float, float]]
+    sample_basis: str
+    points: tuple[Mapping[str, float], ...]
+    evaluations: tuple[tuple[Mapping[str, Any], ...], ...]
+    candidate_ids: tuple[str, ...] = ()
+    complete: bool = False
+    search_box: Mapping[str, tuple[float, float]] = field(default_factory=dict)
+
+    @property
+    def n(self) -> int:
+        return len(self.points)
 
 
 @dataclass
@@ -412,6 +435,8 @@ class RunReader:
             lock_pending=summary.status == RunStatus.AWAITING_LOCK and sd.sid in facts.awaiting)
         if frozen is not None:                      # 제출 때 동결한 NONDEFAULT_*(그 Stage)
             flags = D.merge_flags(flags, (frozen.get("stages") or {}).get(sd.sid) or ())
+        # 단계 22 K5: worker Stage 끝 물리 타당성 판정(계획 근거, 표시용 — 못 읽으면 플래그 없음)
+        flags = D.merge_flags(flags, D.plausibility_flags(self._plausibility_record(run_id, stage)))
         gate = None
         if sd.gate is not None:
             reasons = [r for r in sd.gate.get("reasons") or [] if isinstance(r, Mapping)]
@@ -434,6 +459,17 @@ class RunReader:
                                                    "undetermined")} for r in sets[:MAX_RANK_SETS]]
         return out, sd
 
+    def _plausibility_record(self, run_id: str, stage: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        """`runs/<id>/<result_dir>/plausibility.json`(단계 22 K1 worker 기록). 없거나 못 읽으면 None."""
+        result_dir = stage.get("result_dir")
+        if not isinstance(result_dir, str) or not result_dir:
+            return None
+        try:
+            data = self.read_json(f"{run_dir(run_id)}/{result_dir}/plausibility.json")
+        except (MatfitError, ValueError, OSError):
+            return None
+        return data if isinstance(data, Mapping) else None
+
     def _context(self, run_id: str) -> tuple[RunSummary, dict[str, Any], _Checkpoints, dict[str, JobRecord], _Events]:
         s, _mode = self._result_run(run_id)
         plan = self.plan(run_id)
@@ -443,6 +479,46 @@ class RunReader:
     def frozen_flags(self, run_id: str) -> dict[str, Any] | None:
         """제출 때 동결한 `NONDEFAULT_*`(`snapshot/nondefault.json`, §9.7.2). 없거나 못 읽으면 None(예전 실행)."""
         return read_nondefault(self._files, run_id)
+
+    # -------------------------------------------------------------- 식별성 표본(단계 22 K3)
+
+    def doe_data(self, run_id: str, stage_id: str) -> DoeData:
+        """Stage의 식별성 표본(첫 DOE) 판독: 키·로그 키·표본 상자·표본 근거·점·케이스 평가(§7.6). 실행이 없으면
+        NOT_FOUND(run_id), Stage가 없으면 NOT_FOUND(stage_id). 검증 Stage·탐색 키 없음 → 표본 없음(unknown)."""
+        summary = self.summary(run_id)
+        plan = self.plan(run_id)
+        stage = self._stage_of(plan, stage_id)
+        sid = str(stage.get("stage_id"))
+        search = stage.get("search") or {}
+        keys_all = [str(k) for k in search.get("keys") or []]
+        lows, highs = list(search.get("lower") or []), list(search.get("upper") or [])
+        keys = tuple(sorted(k for i, k in enumerate(keys_all) if i < len(lows) and i < len(highs)))
+        if str(stage.get("kind", "fit")) == "validate" or not keys:
+            return DoeData(keys, frozenset(), {}, BASIS_UNKNOWN, (), ())
+        _jobs, last = self._jobs(run_id)
+        ckpts = _Checkpoints(self, run_id, last)
+        state = last_optimizer_state(sid, ckpts)
+        sample = doe_sample(stage, state)
+        base = f"{run_dir(run_id)}/{stage.get('result_dir', '')}"
+        result = self.read_json(f"{base}/stage_result.json")
+        live = stage_live_from(stage, self.read_json(f"{base}/evaluations.json"), ckpts,
+                               lambda: self.read_json(f"{run_dir(run_id)}/live/{sid}.json"))
+        in_sample = [c for c in live.cands if sample.has(c.candidate_id)]
+        picked = [c for c in in_sample if np.isfinite(c.loss)
+                  and all(k in c.params and np.isfinite(c.params[k]) for k in keys)]
+        idx = [i for c in live.cands if (i := candidate_index(c.candidate_id)) is not None]
+        if sample.basis == BASIS_UNKNOWN:
+            complete = False
+        elif isinstance(result, dict) or RunStatus(str(summary.status)) in TERMINAL:
+            complete = True
+        elif sample.stop is None:                                        # lhs_search: 후보 전부 = 예산 다 씀
+            complete = live.budget > 0 and live.used >= live.budget and not live.pending
+        else:                                                            # adaptive: 첫 라운드가 다 반영됨
+            want = sample.stop - sample.start - len([i for i in sample.skip if sample.start <= i < sample.stop])
+            complete = len(in_sample) >= want or any(i >= sample.stop for i in idx)
+        return DoeData(keys, frozenset(k for k in keys if k in sample.log_keys), dict(sample.box), sample.basis,
+                       tuple(dict(c.params) for c in picked), tuple(tuple(c.evaluations) for c in picked),
+                       tuple(c.candidate_id for c in picked), bool(complete), box_of(state) if state else {})
 
     # -------------------------------------------------------------- 공개 요약
 
