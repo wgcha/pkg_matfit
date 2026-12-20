@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import time
 from dataclasses import dataclass, replace
@@ -17,6 +18,12 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.knowledge.catalog import (
     LAYER_KO, MODEL_ID, AliasEntry, Catalog, Family, KnowledgeBasis, MaterialFamily, ParsedLayer,
     alias_form, basis_from, exact_alias, merge, parse_layer,
+)
+from ap_pkg_matfit import __version__ as APP_BUILD
+from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.knowledge.history import (  # 피팅 이력(단계 22 K4)
+    HISTORY_KINDS, MAX_LINE_BYTES, HistoryStat, aggregate, history_line, is_human, material_decisions, project_key,
+    with_range,
 )
 from ap_pkg_matfit.domain.knowledge.plausibility import (
     GRADE_KO, GUARD_GRADES, CauseFacts, Grade, SearchedKey, Verdict, check, explain, grade_rank, record_of,
@@ -38,6 +45,7 @@ from .run_reader import RunReader
 
 PLAUSIBILITY_FILE = "plausibility.json"
 MAX_ALIASES = 5000
+_log = logging.getLogger(__name__)
 GUARD_NOTE_REQUIRED = "물리 타당성 주의: 확정 이유를 적어 주세요"
 PREAUTH_HELD = "물리 타당성 주의 — 사람 승인 필요"
 UNPHYSICAL_GUIDE = ("비물리 값은 확정할 수 없습니다. 값이 맞다고 판단하면 사용자 카탈로그(설정 폴더 "
@@ -271,6 +279,9 @@ class KnowledgeService:
         self._registry = registry
         # 받은 Lock sha 검사 읽기(`read_received_lock`)용 프로젝트 파일. 없으면 판독기의 것
         self._files: ProjectFiles | None = files if files is not None else getattr(reader, "_files", None)
+        self._hist_key: tuple[str, str] | None = None          # 피팅 이력 집계 캐시(K4): (이력 stamp, 카탈로그 지문)
+        self._hist_stats: dict[str, tuple[HistoryStat, ...]] = {}
+        self._history_warnings: tuple[str, ...] = ()
         self._stamp: str | None = None
         self._catalog: Catalog | None = None
         self._status: tuple[LayerStatus, ...] = ()
@@ -941,15 +952,220 @@ class KnowledgeService:
             return "이 Stage 최선 결과(stage_result.json)를 읽지 못함"
         return ""
 
-    # -------------------------------------------------------------- K4가 채움
+    # -------------------------------------------------------------- 피팅 이력(단계 22 K4 §8)
 
-    def record_decision(self, kind: str, run_id: str, stage_id: str | None, reviewer: str) -> None:
-        """K1에선 아무것도 하지 않는다(K4 피팅 이력)."""
-        return None
+    @property
+    def last_history_warnings(self) -> tuple[str, ...]:
+        """마지막 `record_decision`·이력 읽기의 경고(쓰기 실패 등 — 결정 자체는 성공)."""
+        return self._history_warnings
 
-    def history_stats(self, family_id: str) -> tuple:
-        """K1에선 빈 튜플(K4 피팅 이력)."""
-        return ()
+    def record_decision(self, kind: str, run_id: str, stage_id: str | None, reviewer: str, *,
+                        decision_id: str | None = None) -> tuple[str, ...]:
+        """사람이 확정한 결정을 사용자 설정 폴더 `knowledge/history.jsonl`에 재료마다 한 줄씩 붙인다(§8.2).
+
+        - `lock`: `RunService.confirm_lock` 성공 뒤(확정 파일을 K1 `confirmation_valid`로 다시 확인 — Lock ID·sha·run_id·
+          조상 사슬·이유, 검토자가 같은 사람), 그 Stage Lock 키의 재료마다.
+        - `approval`: `ApprovalService.record`의 수동(`manual`) 승인(`approved`) 뒤(결정 파일·승인 물성 파일로 다시 확인),
+          승인 병합에서 피팅한 키의 재료마다.
+        - 쓰지 않음: 검토자가 사람이 아님(`agent:`·`policy:`), 사전 승인·보류·반려, 분류 없는 재료, 지금 판정에서 비물리인
+          재료. 검토자 이름·경로·프로젝트 이름은 줄에 없다.
+        결정은 이미 기록됐다: 여기서 난 오류는 모두 경고(반환값·`last_history_warnings`·로그)로만 남기고 예외를 내지 않는다."""
+        self._history_warnings = ()
+        if kind not in HISTORY_KINDS or not is_human(reviewer):
+            return ()
+        warns: list[str] = []
+        try:
+            lines, skipped, warns = self._decision_lines(kind, str(run_id), stage_id, reviewer, decision_id)
+        except Exception as e:  # noqa: BLE001 - 이력은 보조 기록: 결정을 막지 않는다
+            lines, skipped = [], ()
+            warns.append(f"피팅 이력을 만들지 못했습니다({type(e).__name__}: {e}) — 결정은 그대로 기록됐습니다")
+        for text in lines:
+            try:
+                self._source.append_history(text)  # type: ignore[attr-defined]
+            except Exception as e:  # noqa: BLE001
+                warns.append(f"피팅 이력을 쓰지 못했습니다({type(e).__name__}: {e}) — 결정은 그대로 기록됐습니다")
+                break
+        if lines:
+            self._hist_key = None
+        for w in warns:
+            _log.warning("%s", w)
+        _log.debug("피팅 이력 %s %s: %d줄, 건너뜀 %s", kind, run_id, len(lines), list(skipped))
+        self._history_warnings = tuple(warns)
+        return self._history_warnings
+
+    def _decision_lines(self, kind: str, run_id: str, stage_id: str | None, reviewer: str,
+                        decision_id: str | None) -> tuple[list[str], tuple[str, ...], list[str]]:
+        """결정 하나의 이력 줄(JSON 문자열), 건너뛴 이유, 경고. 결정 기록을 다시 읽어 사람 결정인지 확인한다(아니면
+        줄 없음)."""
+        plan = self._plan(run_id)
+        stages = self._stages(plan)
+        baseline = self._baseline(plan).as_dict()
+        if kind == "lock":
+            st = next((s for s in stages if s.get("stage_id") == stage_id), None)
+            conf = self._read(f"{run_dir(run_id)}/locks/{stage_id}.confirmed.json")
+            if (st is None or st.get("kind") != "fit" or not st.get("lock_output") or not isinstance(conf, dict)
+                    or str(conf.get("reviewer", "")) != reviewer or not is_human(str(conf.get("reviewer", "")))):
+                return [], ("Lock 확정 기록 없음",), []
+            lock, why = self._confirmed_lock(run_id, plan, st, conf)
+            if lock is None:
+                return [], (why,), []
+            fitted = lock.values.as_dict()
+            time_utc = str(conf.get("time_utc") or "")
+            verdict = self.check_stage(run_id, str(stage_id), with_causes=False)
+            tests = {k.partition(".")[0]: (str(st.get("test_id") or ""),) for k in fitted}
+        else:
+            dec = self._decision_record(run_id, decision_id)
+            if (dec is None or dec.get("mode") != "manual" or dec.get("verdict") != "approved"
+                    or str(dec.get("reviewer", "")) != reviewer or not is_human(str(dec.get("reviewer", "")))):
+                return [], ("수동 승인 기록 없음",), []
+            appr = self._read(f"{run_dir(run_id)}/publish/approved_material.json")
+            if not isinstance(appr, dict) or appr.get("decision_id") != dec.get("decision_id"):
+                return [], ("승인 물성 파일 없음",), []
+            approved = decode(ParameterSet, appr.get("parameters") or {"values": []}).as_dict()
+            fitted, tests_l = {}, {}
+            for st in stages:
+                if st.get("kind") != "fit" or not isinstance(st.get("search"), dict):
+                    continue
+                for k in SearchSpace.from_jsonable(st["search"]).keys:
+                    if k in approved:
+                        fitted[k] = approved[k]
+                        tests_l.setdefault(k.partition(".")[0], set()).add(str(st.get("test_id") or ""))
+            baseline = approved
+            time_utc = str(dec.get("time_utc") or "")
+            verdict = self.check_run(run_id)
+            tests = {m: tuple(sorted(t)) for m, t in tests_l.items()}
+            stage_id = None
+        if not fitted or not time_utc or verdict is None:
+            return [], ("피팅 값·시각·판정 없음",), []
+        mats = {k.partition(".")[0] for k in fitted}
+        present: dict[str, set[str]] = {}
+        for k in (*baseline, *fitted):
+            m, _, p = k.partition(".")
+            present.setdefault(m, set()).add(p)
+        modes = {str(m): str(md) for m, md in plan.get("material_modes") or [] if m in mats}
+        decisions, skipped = material_decisions(verdict, fitted, self._assignments(self._plan_basis(plan), mats),
+                                                modes=modes, present=present, test_ids=tests)
+        project_id = self._projects.load().project_id
+        pkg = plan.get("package")
+        pkg_hash = content_hash(pkg)[:16] if isinstance(pkg, dict) else ""
+        out: list[str] = []
+        more = list(skipped)
+        warns: list[str] = []
+        for d in decisions:
+            line = history_line(kind, d, time_utc=time_utc, run_id=run_id, stage_id=stage_id,
+                                project_key=project_key(project_id), package_hash=pkg_hash, app_build=APP_BUILD)
+            text = json.dumps(line, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            if len(text.encode("utf-8")) > MAX_LINE_BYTES:
+                warns.append(f"피팅 이력 줄이 {MAX_LINE_BYTES} B를 넘어 쓰지 않습니다: {d.material}")
+                more.append(f"{d.material}: 줄 길이")
+                continue
+            out.append(text)
+        return out, tuple(more), warns
+
+    def _confirmed_lock(self, run_id: str, plan: Mapping[str, Any], st: Mapping[str, Any],
+                        conf: Mapping[str, Any]) -> tuple[LockedMaterialSet | None, str]:
+        """(사람이 유효하게 확정한 그 Stage Lock, 아니면 건너뛴 이유). 확정 기록은 파이프라인 Wave 경계·`confirm_lock`
+        다시 큐 조건과 같은 K1 검사(`pipeline.confirmation_valid`)로 본다: 실행이 기록한 Lock ID·sha와 같고, `run_id`가
+        이 실행(가져온 Stage는 조상 실행 — `pipeline.run_ancestors`)이며, auto Lock Stage(물리 타당성 guard·파이프라인
+        대기 때문에만 사람 확정 대상 — K1이 사람·이유를 요구)는 `run_id`·이유·사람 검토자가 있어야 하고, 가져온 Stage의
+        조상 기록은 기록 당시 판정이 지금 요구 등급(`plan_guard_grade` — `confirm_lock` 다시 큐 조건과 같음, 없으면 주의)
+        이상이어야 한다. Lock 값은 실행이 기록한 sha로 검사해 읽는다(`read_received_lock`)."""
+        # pipeline이 이 모듈을 가져온다(순환 import 피함)
+        from .pipeline import confirmation_valid, run_ancestors
+
+        sid, out = str(st.get("stage_id")), str(st.get("lock_output"))
+        if self._files is None:
+            return None, "프로젝트 파일 없음"
+        shas = self._lock_shas(run_id)
+        sha = shas.get(f"{sid}.{out}")
+        if not sha:
+            return None, "Lock sha 기록 없음"
+        try:
+            lock = read_received_lock(self._files, run_id, "internal", f"{sid}.{out}", None,
+                                      {sid: str(st.get("result_dir"))}, shas)
+        except MatfitError:
+            return None, "Lock 파일 없음·sha 다름"
+        cont = plan.get("continuation")
+        carried = isinstance(cont, dict) and any(
+            isinstance(c, (list, tuple)) and c and c[0] == sid for c in cont.get("carried") or [])
+        store = getattr(self._reader, "_store", None)          # run_reader는 K3 소유 — 내부 저장소를 그대로 쓴다
+        ancestors = run_ancestors(self._files, store, run_id) if carried and store is not None else ()
+        need_reason = st.get("lock_confirmation", "auto") != "manual"
+        grade = self.plan_guard_grade(run_id, sid) if need_reason and ancestors else None
+        if not confirmation_valid(conf, run_id=run_id, stage_id=sid, lock_id=lock.lock_id, sha256=sha,
+                                  need_reason=need_reason, ancestors=ancestors, need_grade=grade):
+            return None, "유효한 Lock 확정 아님"
+        return lock, ""
+
+    def _decision_record(self, run_id: str, decision_id: str | None) -> dict[str, Any] | None:
+        """승인 결정 기록(`publish/reviews/<id>.json`). id가 없으면 기록 순서의 마지막."""
+        if not decision_id:
+            idx = self._read(f"{run_dir(run_id)}/publish/reviews/index.json")
+            ids = idx.get("decisions") if isinstance(idx, dict) else None
+            if not ids:
+                return None
+            decision_id = str(ids[-1])
+        d = self._read(f"{run_dir(run_id)}/publish/reviews/{decision_id}.json")
+        return d if isinstance(d, dict) else None
+
+    def _assignments(self, plan_basis: KnowledgeBasis | None, materials: Iterable[str]) -> dict[str, tuple[str, str]]:
+        """재료 → (family ID, by): 지금 manifest 분류, 없으면 계획 분류(`_current_basis`와 같은 선택)."""
+        cur = self.assigned()
+        out: dict[str, tuple[str, str]] = {}
+        for m in sorted(set(materials)):
+            if m in cur:
+                out[m] = (cur[m].family_id, cur[m].by)
+            elif plan_basis is not None:
+                f = next((x for x in plan_basis.families if x.material == m), None)
+                if f is not None:
+                    out[m] = (f.family_id, f.by)
+        return out
+
+    def _history_all(self) -> dict[str, tuple[HistoryStat, ...]]:
+        """이력 전체 집계(family → 사전값, 제안 범위 포함). 이력 파일·카탈로그가 그대로면 캐시."""
+        hist_stamp = getattr(self._source, "history_stamp", None)
+        if hist_stamp is None:
+            return {}
+        cat = self.catalog()
+        key = (str(hist_stamp()), cat.fingerprint)
+        if self._hist_key == key:
+            return self._hist_stats
+        lines: list[object] = []
+        for text in self._source.history_lines():  # type: ignore[attr-defined]
+            if len(text) > MAX_LINE_BYTES or len(text.encode("utf-8")) > MAX_LINE_BYTES:
+                continue                         # 쓰기 상한(§8.1 4 KiB)보다 긴 줄은 이 프로그램이 쓴 줄이 아니다
+            try:
+                lines.append(json.loads(text))
+            except (ValueError, RecursionError):
+                continue                         # 깨진 줄(깊게 중첩된 줄 포함)은 그 줄만 건너뛴다(고쳐 쓰지 않음)
+        specs = self.specs()
+        limits: dict[tuple[str, str], tuple[float, float]] = {}
+        for fam in cat.families:
+            for e in fam.params:
+                if not e.ratio_to:
+                    limits[(fam.family_id, e.name)] = (float(e.limit[0]), float(e.limit[1]))
+        fractions = {n for n, sp in specs.items() if sp.bound_rule == "fraction"}
+        out: dict[str, list[HistoryStat]] = {}
+        for stat in aggregate(lines, fractions=fractions, limits=limits):
+            sp = specs.get(stat.param)
+            hard = (float(sp.lower), float(sp.upper)) if sp is not None else None
+            out.setdefault(stat.family_id, []).append(
+                with_range(stat, limit=limits.get((stat.family_id, stat.param)), hard=hard))
+        self._hist_stats = {f: tuple(v) for f, v in out.items()}
+        self._hist_key = key
+        return self._hist_stats
+
+    def history_stats(self, family_id: str) -> tuple[HistoryStat, ...]:
+        """그 family의 피팅 이력 사전값(n ≥ 3, 파라미터 정렬). 제안 값·제안 범위(K2)와 고정값(K3)에만 쓴다 — 가드의
+        `range`·`limit`은 바꾸지 않는다. 이력 파일을 못 읽으면 빈 튜플 + 경고(`last_history_warnings`)."""
+        try:
+            return self._history_all().get(str(family_id), ())
+        except MatfitError:
+            raise
+        except Exception as e:  # noqa: BLE001 - 이력은 제안 보조: 못 읽으면 카탈로그만
+            self._history_warnings = (f"피팅 이력을 읽지 못했습니다({type(e).__name__}: {e})",)
+            _log.warning("%s", self._history_warnings[0])
+            return ()
 
 
 def _change_reason(rec: Mapping[str, Any], now: Verdict) -> str:
