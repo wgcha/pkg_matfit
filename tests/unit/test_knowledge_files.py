@@ -172,6 +172,113 @@ def test_write_aliases_uses_replace(tmp_path, monkeypatch):
     assert calls and calls[0][1] == KF.ALIASES_FILE and calls[0][0].endswith(".tmp")
 
 
+# ---------------------------------------------------------------- K2 재검증: 별칭 파일 쓰기 정리
+
+def _names(path: Path) -> dict[str, str]:
+    return {a["name"]: a["family"] for a in yaml.safe_load(path.read_text(encoding="utf-8"))["aliases"]}
+
+
+def test_alias_path_that_is_a_directory_is_a_layer_issue_and_never_written(tmp_path):
+    user = tmp_path / "user"
+    (user / KF.ALIASES_FILE).mkdir(parents=True)
+    (user / KF.ALIASES_FILE / "keep").write_text("x", encoding="utf-8")
+    svc = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
+    assert any("파일이 아니다" in m for m in svc.layers_status()[-1].issues)
+    with pytest.raises(MatfitError) as e:
+        svc.remember_aliases([("emc_new", "polymer.emc")])
+    assert e.value.code.value == "INVALID_STATE"
+    assert sorted(p.name for p in user.rglob("*")) == [KF.ALIASES_FILE, "keep"]           # 임시 파일 없음
+
+
+def test_alias_write_failure_removes_tmp_and_marks_layer_status(tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    src = KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user)
+    # 파일 자리가 폴더면 바꾸기(os.replace)가 실패한다 — 임시 파일은 지운다
+    (user / KF.ALIASES_FILE).mkdir(parents=True)
+    with pytest.raises(OSError):
+        src.write_aliases((AliasEntry("syn_name", "polymer.emc", "", "user"),))
+    assert sorted(p.name for p in user.iterdir()) == [KF.ALIASES_FILE]
+    (user / KF.ALIASES_FILE).rmdir()
+    # 서비스: 쓰기 OS 오류 → 임시 파일 지움, 사용자 층 상태 이슈, INVALID_STATE. 다음 성공 때 이슈를 지운다
+    svc = _service(src)
+    real = os.replace
+
+    def boom(a, b):
+        raise IsADirectoryError(21, "Is a directory")
+
+    monkeypatch.setattr(KF.os, "replace", boom)
+    with pytest.raises(MatfitError) as e:
+        svc.remember_aliases([("emc_new", "polymer.emc")])
+    assert e.value.code.value == "INVALID_STATE" and "쓰지 못해" in str(e.value)
+    assert list(user.iterdir()) == []
+    assert any("별칭 파일 쓰기 실패: IsADirectoryError" in m for m in svc.layers_status()[-1].issues)
+    assert "별칭 파일 쓰기 실패" in svc.status_line()[1]
+    monkeypatch.setattr(KF.os, "replace", real)
+    svc.remember_aliases([("emc_new", "polymer.emc")])
+    assert _names(user / KF.ALIASES_FILE) == {"emc_new": "polymer.emc"}
+    assert not any("쓰기 실패" in m for m in svc.layers_status()[-1].issues)
+
+
+@pytest.mark.parametrize("text", ["", "   \n\n", "# 주석만\n", "\ufeff"])
+def test_empty_alias_file_counts_as_no_aliases_and_can_be_written(tmp_path, text):
+    user = tmp_path / "user"
+    user.mkdir()
+    (user / KF.ALIASES_FILE).write_text(text, encoding="utf-8")
+    svc = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
+    assert svc.aliases() == {} and not svc.layers_status()[-1].issues
+    svc.remember_aliases([("emc_new", "polymer.emc")])
+    assert _names(user / KF.ALIASES_FILE) == {"emc_new": "polymer.emc"}
+
+
+def test_rewrite_keeps_unknown_top_level_keys_but_not_comments(tmp_path):
+    user = tmp_path / "user"
+    user.mkdir()
+    (user / KF.ALIASES_FILE).write_text(
+        "# 손으로 적은 주석\nschema: 1\nnote_by_team: {owner: syn, n: 2}\naliases:\n"
+        "  - {name: old_x, family: polymer.local_gone}\nextra_key: [1, 2]\n", encoding="utf-8")
+    svc = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
+    svc.remember_aliases([("emc_new", "polymer.emc")])
+    text = (user / KF.ALIASES_FILE).read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+    assert data["schema"] == 1 and data["note_by_team"] == {"owner": "syn", "n": 2} and data["extra_key"] == [1, 2]
+    assert _names(user / KF.ALIASES_FILE) == {"old_x": "polymer.local_gone", "emc_new": "polymer.emc"}
+    assert "주석" not in text                                                         # 주석은 남지 않는다(계약 메모)
+
+
+def test_remember_rereads_file_before_writing_so_other_writer_is_kept(tmp_path):
+    """다른 창·프로세스가 그 사이 기억한 이름을 잃지 않는다: 쓰기 직전에 다시 읽어 합친다."""
+    user = tmp_path / "user"
+    a = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
+    b = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
+    assert a.aliases() == {} and b.aliases() == {}                                    # 둘 다 빈 파일을 읽어 둠
+    b.remember_aliases([("from_b", "polymer.emc")])
+    a.remember_aliases([("from_a", "laminate.substrate")])
+    assert _names(user / KF.ALIASES_FILE) == {"from_b": "polymer.emc", "from_a": "laminate.substrate"}
+
+
+def test_remember_retries_when_file_changes_between_read_and_replace(tmp_path):
+    """다시 읽은 뒤 바꾸기 직전에 다른 쓰기가 끼어들면(파일 표시가 다름) 다시 읽어 합친다(잠금 파일 없음)."""
+    user = tmp_path / "user"
+    src = KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user)
+    other = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
+    svc = _service(src)
+    real_read = src.read_aliases
+    calls = []
+
+    def racing_read():
+        got = real_read()
+        calls.append(got[2])
+        if len(calls) == 1:                                      # 첫 읽기 뒤, 바꾸기 전에 다른 쓰기가 끼어든다
+            other.remember_aliases([("from_other", "polymer.emc")])
+        return got
+
+    src.read_aliases = racing_read  # type: ignore[method-assign]
+    svc.remember_aliases([("mine", "laminate.substrate")])
+    assert len(calls) == 2 and calls[0] != calls[1]
+    assert _names(user / KF.ALIASES_FILE) == {"from_other": "polymer.emc", "mine": "laminate.substrate"}
+    assert [p.name for p in user.iterdir()] == [KF.ALIASES_FILE]                     # 임시 파일 없음
+
+
 def test_bad_alias_file_drops_aliases_only(tmp_path):
     user = tmp_path / "user"
     _write(user, _local("user_syn", 2000.0, 120000.0, "합성"))
