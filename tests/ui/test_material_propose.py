@@ -198,9 +198,9 @@ def _alias_file():
 
 
 def _outside_buttons(mt) -> list[QPushButton]:
-    """표 칸 위젯(재료카드 칸 단추)을 뺀 재료 표의 단추."""
+    """표 칸 위젯(재료카드 칸 단추)·에이전트 제안 띠(단계 22 K5 §9.4 — 띠의 [보기]는 띠의 일부)를 뺀 재료 표의 단추."""
     return [b for b in mt.findChildren(QPushButton)
-            if not mt.table.isAncestorOf(b) and not mt.bounds.isAncestorOf(b)]
+            if not mt.table.isAncestorOf(b) and not mt.bounds.isAncestorOf(b) and not mt.agent_band.isAncestorOf(b)]
 
 
 def test_propose_button_is_the_only_new_button_on_pkg_table(make_window, project):

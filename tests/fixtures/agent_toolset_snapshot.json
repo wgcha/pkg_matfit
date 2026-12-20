@@ -43,6 +43,15 @@
         "lower": {
          "type": "number"
         },
+        "source": {
+         "default": "manual",
+         "enum": [
+          "manual",
+          "catalog",
+          "history"
+         ],
+         "type": "string"
+        },
         "upper": {
          "type": "number"
         }
@@ -385,6 +394,46 @@
    "since": "0.1.0",
    "tier": "R0"
   },
+  "fit_advise": {
+   "core": false,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "budget": {
+      "maximum": 2000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "case_ids": {
+      "maxLength": 4100,
+      "type": "string"
+     },
+     "keys": {
+      "maxLength": 3280,
+      "type": "string"
+     },
+     "run_id": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "stage_id": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "test": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [
+     "stage_id"
+    ],
+    "type": "object"
+   },
+   "since": "0.6.0",
+   "tier": "R0"
+  },
   "fit_key_options": {
    "core": true,
    "deprecated_by": null,
@@ -471,6 +520,86 @@
    },
    "since": "0.2.0",
    "tier": "R0"
+  },
+  "material_knowledge": {
+   "core": false,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "family_id": {
+      "maxLength": 60,
+      "type": "string"
+     },
+     "include_sources": {
+      "default": false,
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "since": "0.6.0",
+   "tier": "R0"
+  },
+  "material_propose": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "items": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "confidence": {
+         "default": "medium",
+         "enum": [
+          "high",
+          "medium",
+          "low"
+         ],
+         "type": "string"
+        },
+        "family_id": {
+         "maxLength": 60,
+         "type": "string"
+        },
+        "material": {
+         "maxLength": 40,
+         "type": "string"
+        },
+        "note": {
+         "maxLength": 300,
+         "type": "string"
+        },
+        "values": {
+         "maxLength": 800,
+         "type": "string"
+        }
+       },
+       "required": [
+        "material",
+        "family_id"
+       ],
+       "type": "object"
+      },
+      "maxItems": 40,
+      "type": "array"
+     },
+     "package_id": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [
+     "package_id",
+     "items"
+    ],
+    "type": "object"
+   },
+   "since": "0.6.0",
+   "tier": "R1"
   },
   "model_preview": {
    "core": false,
@@ -742,6 +871,27 @@
     "type": "object"
    },
    "since": "0.5.0",
+   "tier": "R0"
+  },
+  "plausibility_check": {
+   "core": true,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "run_id": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "stage_id": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "since": "0.6.0",
    "tier": "R0"
   },
   "project_create": {
@@ -1478,5 +1628,5 @@
    "tier": "R2"
   }
  },
- "toolset_version": "0.5.0"
+ "toolset_version": "0.6.0"
 }

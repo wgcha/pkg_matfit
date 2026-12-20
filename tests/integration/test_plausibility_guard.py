@@ -1108,9 +1108,9 @@ def test_confirmation_valid_guard_rules():
 
 def test_agent_tool_confirm_lock_on_guard_stage_is_human_only(tmp_path, monkeypatch):
     """A2 도구 경로(`run_confirm_lock`, 검토자 `agent:<세션>`)도 K1 규칙을 따른다: 에이전트가 제출한 실행이고 게이트가
-    passed라 A2 검사는 통과해도, 물리 타당성 guard Stage(자동 Lock → 사람 확정)는 서비스가 APPROVAL_DENIED
-    `PLAUSIBILITY_HUMAN_ONLY`로 거부한다(hint `request_human_action`, 확정 파일·감사 `created` 없음, 대기 그대로).
-    사람은 이유를 적어 확정한다."""
+    passed라 A2 검사는 통과해도, 물리 타당성 guard Stage(자동 Lock → 사람 확정)는 도구가 서비스보다 먼저 POLICY_DENIED
+    `PLAUSIBILITY`로 거부한다(단계 22 K5 §9.3, hint `request_human_action`, 확정 파일·감사 `created` 없음, 대기 그대로).
+    서비스 경로(같은 검토자)는 여전히 APPROVAL_DENIED `PLAUSIBILITY_HUMAN_ONLY`. 사람은 이유를 적어 확정한다."""
     from tests.fixtures.agent_project import agent_world
 
     w = agent_world(tmp_path, monkeypatch, n_cases=1, budgets=BUDGETS)      # 자동 Lock 레시피
@@ -1124,9 +1124,11 @@ def test_agent_tool_confirm_lock_on_guard_stage_is_human_only(tmp_path, monkeypa
     gate = json.loads((_run_dir(w.fx, rid) / "results/stage1/gate.json").read_bytes())
     assert gate["outcome"] == "passed"                       # A2 게이트 조건은 만족 — 막는 것은 K1 물리 타당성
     err = w.err("run_confirm_lock", {"run_id": rid, "stage_id": "static_fit", "note": "에이전트 확인"})
-    assert err["code"] == "APPROVAL_DENIED" and err["hint"] == ["request_human_action"]
-    assert err["detail"]["reason"] == "PLAUSIBILITY_HUMAN_ONLY" and err["detail"]["worst"] == "caution"
+    assert err["code"] == "POLICY_DENIED" and err["hint"] == ["request_human_action"]
+    assert err["detail"]["reason"] == "PLAUSIBILITY" and err["detail"]["worst"] == "caution"
     assert "emc.static_e" in err["detail"]["keys"]
+    e = _err(lambda: w.app.run_service.confirm_lock(rid, "static_fit", "agent:ses-x", "에이전트 확인"))
+    assert e.code == ErrorCode.APPROVAL_DENIED and dict(e.detail)["reason"] == "PLAUSIBILITY_HUMAN_ONLY"
     assert not (_run_dir(w.fx, rid) / "locks/static_fit.confirmed.json").exists()
     assert not w.end_line("run_confirm_lock").get("created")
     assert w.app.run_service.status(rid).status == RunStatus.AWAITING_LOCK

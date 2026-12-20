@@ -137,6 +137,11 @@ class MaterialProposal:
     chosen: bool = False
     imported: bool = False
     held: tuple[str, ...] = ()           # 유효 한계가 뒤집혀(사용자·카탈로그 한계 충돌) 제안하지 않은 파라미터(지금 값 유지)
+    # 에이전트 제안이 이미 정한 분류를 바꾼다(단계 22 K5 검증 수정): 바뀌는 지금 family ID, 바뀐 계열 카탈로그 물리 한계가
+    # 더 넓은(또는 없어지는) 파라미터, 사람이 그 행을 켤 때 보일 확인 문구. 분류를 바꾸지 않으면 모두 빈 값
+    reclassify: str = ""
+    wider: tuple[str, ...] = ()
+    confirm: str = ""
 
     @property
     def applicable(self) -> bool:
@@ -310,9 +315,11 @@ def proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Para
 
 def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, ParameterSpec], *,
                      history: Mapping[str, HistoryPrior] | None = None,
-                     limits: Mapping[str, Limit] | None = None) -> _Values:
+                     limits: Mapping[str, Limit] | None = None,
+                     overrides: Mapping[str, float] | None = None) -> _Values:
     history = history or {}
     limits = limits or {}
+    overrides = overrides or {}
     want, clears, mode_hint, hardening, notes = _plan_params(family, inp, specs)
     have = inp.value_map()
     values: dict[str, ProposedValue] = {}
@@ -349,7 +356,9 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
             pending_ratio.append((p, e))
             continue
         h = history.get(p)
-        if h is not None and h.n >= HISTORY_MIN and math.isfinite(h.median):
+        if p in overrides:
+            pv = ProposedValue(p, float(overrides[p]), "agent")
+        elif h is not None and h.n >= HISTORY_MIN and math.isfinite(h.median):
             pv = ProposedValue(p, float(h.median), "history", int(h.n))
         else:
             pv = ProposedValue(p, float(e.typical), e.layer)
@@ -359,14 +368,35 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
         if ref is None:
             notes.append(f"{p}: 기준 {e.ratio_to} 값이 없어 비 항목을 제안하지 않습니다")
             continue
-        fit(p, ProposedValue(p, float(e.typical) * ref, e.layer), (e.limit[0] * ref, e.limit[1] * ref), e)
+        pv = ProposedValue(p, float(overrides[p]), "agent") if p in overrides else \
+            ProposedValue(p, float(e.typical) * ref, e.layer)
+        fit(p, pv, (e.limit[0] * ref, e.limit[1] * ref), e)
+    for p in [q for q in specs if q in overrides and q not in want and q not in clears]:
+        # 에이전트가 카탈로그 권장 밖 파라미터(카탈로그 항목 없음·층 모드가 안 쓰는 키)에 값을 줬다: 사용자 한계·카탈로그
+        # 한계(항목이 있으면)로만 맞추고, 범위는 아래 자동 규칙
+        e = family.param(p)
+        cat = None if e is None or e.ratio_to else e.limit
+        win = _effective(specs.get(p), limits.get(p), cat)
+        if win is None:
+            held.append(p)
+            continue
+        x = float(overrides[p])
+        if not win.lo <= x <= win.hi:
+            clipped.add(p)
+            x = min(max(x, win.lo), win.hi)
+        values[p] = ProposedValue(p, x, "agent")
+        cat_limits[p] = cat
     for p in [q for q in specs if q in values]:
         spec = specs.get(p)
         if spec is None or spec.role == "fixed":
             continue
         e = family.param(p)
-        assert e is not None
         pv = values[p]
+        if e is None or p not in want:
+            # 카탈로그 권장 밖 에이전트 값: 제안 값 기준 자동 규칙(사용자 한계 + 카탈로그 기본 한계)
+            kb = key_bounds(spec, pv.value, None, limits.get(p), cat_limits.get(p))
+            bounds.append(ProposedBound(p, kb.lower, kb.upper, "auto"))
+            continue
         h = history.get(p)
         if pv.origin == "history" and h is not None and h.lower is not None and h.upper is not None:
             lo0, hi0, origin, what = float(h.lower), float(h.upper), "history", "이력 범위"
@@ -505,9 +535,13 @@ def _overlap_partner(classification: Classification, c: FamilyCandidate, catalog
 def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Mapping[str, ParameterSpec], *,
                 classification: Classification | None = None, confidence: str = "", source: str = "rules",
                 chosen: bool = False, history: Mapping[str, HistoryPrior] | None = None,
-                limits: Mapping[str, Limit] | None = None, note: str = ""
+                limits: Mapping[str, Limit] | None = None, note: str = "",
+                overrides: Mapping[str, float] | None = None
                 ) -> MaterialProposal:
-    """정해진 family(사람이 고름·이미 분류됨·에이전트)로 재료 하나의 제안을 만든다. family가 ""면 값 없는 제안."""
+    """정해진 family(사람이 고름·이미 분류됨·에이전트)로 재료 하나의 제안을 만든다. family가 ""면 값 없는 제안.
+    `overrides` = 에이전트가 준 값(파라미터 → 값, K5): 그 파라미터는 카탈로그·이력 값 대신 이 값(출처 "agent")을 같은
+    유효 한계 규칙으로 맞추고(맞췄으면 `notes` — 부르는 쪽이 값이 바뀌었는지 보고 거절한다), 범위는 같은 규칙(카탈로그
+    범위가 값을 담지 못하면 자동 규칙). 원본 카드 재료·값 없는 family에서는 쓰지 않는다."""
     if source not in SOURCES:
         raise ValueError(f"제안 출처는 rules|agent: {source!r}")
     cls = classification
@@ -535,7 +569,7 @@ def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Map
         elif not fam.params:
             notes.append(NOTE_NO_PARAMS)
         else:
-            pv = _proposal_values(fam, inp, specs, history=history, limits=limits)
+            pv = _proposal_values(fam, inp, specs, history=history, limits=limits, overrides=overrides)
             values, bounds, clears, mode_hint, hardening, held = (pv.values, pv.bounds, pv.clears, pv.mode_hint,
                                                                   pv.hardening, pv.held)
             notes.extend(pv.notes)

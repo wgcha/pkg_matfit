@@ -435,6 +435,8 @@ class RunReader:
             lock_pending=summary.status == RunStatus.AWAITING_LOCK and sd.sid in facts.awaiting)
         if frozen is not None:                      # 제출 때 동결한 NONDEFAULT_*(그 Stage)
             flags = D.merge_flags(flags, (frozen.get("stages") or {}).get(sd.sid) or ())
+        # 단계 22 K5: worker Stage 끝 물리 타당성 판정(계획 근거, 표시용 — 못 읽으면 플래그 없음)
+        flags = D.merge_flags(flags, D.plausibility_flags(self._plausibility_record(run_id, stage)))
         gate = None
         if sd.gate is not None:
             reasons = [r for r in sd.gate.get("reasons") or [] if isinstance(r, Mapping)]
@@ -456,6 +458,17 @@ class RunReader:
             out["rank"] = [{k: r.get(k) for k in ("set_id", "status", "comparable_pairs", "inversions", "ties",
                                                    "undetermined")} for r in sets[:MAX_RANK_SETS]]
         return out, sd
+
+    def _plausibility_record(self, run_id: str, stage: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        """`runs/<id>/<result_dir>/plausibility.json`(단계 22 K1 worker 기록). 없거나 못 읽으면 None."""
+        result_dir = stage.get("result_dir")
+        if not isinstance(result_dir, str) or not result_dir:
+            return None
+        try:
+            data = self.read_json(f"{run_dir(run_id)}/{result_dir}/plausibility.json")
+        except (MatfitError, ValueError, OSError):
+            return None
+        return data if isinstance(data, Mapping) else None
 
     def _context(self, run_id: str) -> tuple[RunSummary, dict[str, Any], _Checkpoints, dict[str, JobRecord], _Events]:
         s, _mode = self._result_run(run_id)

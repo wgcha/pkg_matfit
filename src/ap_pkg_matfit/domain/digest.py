@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Iterable, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -26,7 +26,12 @@ FLAG_NAMES: tuple[str, ...] = (
     "PLATEAU", "NOT_CONVERGED", "AT_BOUND", "SEARCH_STOPPED", "CURVE_TRUNCATED", "POST_PEAK_MISMATCH",
     "FAILURE_MISMATCH", "METRIC_NOT_EVALUATED", "TIME_SHIFT_LARGE", "JOB_FAILURES", "FLAT_KEY_EST",
     "CORRELATED_KEYS_EST", "RANK_INVERSIONS", "LOCK_PENDING",
+    # 단계 22 K5 §9.3: Stage 물리 타당성 판정(worker 계획 근거 `<result_dir>/plausibility.json`, 키마다 worst 하나)
+    "PLAUSIBILITY_CAUTION", "AT_PHYSICAL_LIMIT", "PLAUSIBILITY_UNPHYSICAL", "PLAUSIBILITY_UNCLASSIFIED",
 )
+PLAUSIBILITY_FLAG = {"caution": "PLAUSIBILITY_CAUTION", "at_limit": "AT_PHYSICAL_LIMIT",
+                     "unphysical": "PLAUSIBILITY_UNPHYSICAL"}
+_GRADE_RANK = {"ok": 0, "unclassified": 1, "caution": 2, "at_limit": 3, "unphysical": 4}
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,6 +439,26 @@ def merge_flags(*groups: Iterable[str]) -> tuple[str, ...]:
     """플래그 묶음 합치기(정렬·중복 제거, 문자열만). 요약 플래그에 제출 때 동결한 `NONDEFAULT_*`(단계 20 A2 §9.7.2
     `snapshot/nondefault.json`)를 더할 때 쓴다 — 값 추가라 기존 어휘의 뜻은 그대로다."""
     return tuple(sorted({f for g in groups for f in g if isinstance(f, str) and f}))
+
+
+def plausibility_flags(record: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """Stage 판정 파일(`plausibility.json`) → 요약 플래그(단계 22 K5): 주의 이상 키마다 worst 하나
+    (`PLAUSIBILITY_CAUTION:<key>`·`AT_PHYSICAL_LIMIT:<key>`·`PLAUSIBILITY_UNPHYSICAL:<key>`), 분류 없는 재료마다
+    `PLAUSIBILITY_UNCLASSIFIED:<재료>`. 형식이 아닌 칸은 건너뛴다(표시용 — 사람 결정 지점은 지금 근거로 다시 판정)."""
+    if not isinstance(record, Mapping):
+        return ()
+    worst: dict[str, str] = {}
+    for f in record.get("findings") or ():
+        if not isinstance(f, Mapping):
+            continue
+        key, grade = f.get("key"), f.get("grade")
+        if not isinstance(key, str) or grade not in _GRADE_RANK:
+            continue
+        if _GRADE_RANK[str(grade)] > _GRADE_RANK.get(worst.get(key, "ok"), 0):
+            worst[key] = str(grade)
+    out = [f"{PLAUSIBILITY_FLAG[g]}:{k}" for k, g in worst.items() if g in PLAUSIBILITY_FLAG]
+    out += [f"PLAUSIBILITY_UNCLASSIFIED:{m}" for m in record.get("unclassified") or () if isinstance(m, str) and m]
+    return tuple(sorted(set(out)))
 
 
 def flag_name(flag: str) -> str:

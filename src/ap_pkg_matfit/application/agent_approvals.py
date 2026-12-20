@@ -11,7 +11,11 @@
   `scope_sha256`·승인한 사유 코드(`reasons`)까지 서명한다(용도 문자열 `/2`, `/1` 결정은 서명이 맞지 않아 거부). 키는
   사용자 설정 폴더 `agent_approval.key`(GUI가 첫 승인 때 만든다, A4 — 서버는 읽기만). CLI 승인은 없다(§9.0).
 - `check_approval`: §9.9.3 확인 순서(형식·요청 → 프로젝트·인자 → 계획 → 결정 → 판정 → manifest → 만료 → 서명 → 사용 표시
-  → 지금 사유 ⊆ 승인한 사유)."""
+  → 지금 사유 ⊆ 승인한 사유).
+- 재료 제안(단계 22 K5 §9.2·§9.4): `material_propose`가 같은 `agent/requests/`에 kind `material_proposal` 요청을 쓰고
+  (`write_material_proposal`), GUI가 그 프로젝트·PKG의 `pending` 제안을 읽어(`material_proposals`) 사람이 적용·버리면
+  상태를 바꾼다(`mark_request`, pending → applied | dismissed만). `AgentProposalInbox`는 그 묶음을 프로젝트 하나에 묶은
+  포트 구현(`ports.ProposalInbox`, bootstrap이 `KnowledgeService.attach_proposals`로 연결)."""
 from __future__ import annotations
 
 import hashlib
@@ -20,7 +24,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
-from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json
 
 from .agent_policy import add_seconds, stamp_id, utc_before
@@ -39,6 +43,9 @@ REQUEST_KINDS = ("approve_material", "publish_card", "confirm_lock_warning", "ch
                  "delete", "policy_change", "setup", "other")
 MAX_REQUESTS_PER_SESSION = 20
 FORMAT_VERSION = 1
+PROPOSAL_KIND = "material_proposal"            # 단계 22 K5: 에이전트 재료 제안(사람이 [재료 추천] 창에서 적용)
+PROPOSAL_STATES = ("pending", "applied", "dismissed")
+MAX_PROPOSALS_LISTED = 200                    # GUI가 한 번에 읽는 최근 요청 파일 수(이름순 최신 먼저)
 
 
 def approval_args_sha256(args: Mapping[str, Any]) -> str:
@@ -216,6 +223,85 @@ class ApprovalStore:
                "created_by": f"agent:{session_id}", "state": "pending"}
         self._files.write_json_atomic(request_rel(rid), req, kind="agent_human_request")
         return req
+
+    # -------------------------------------------------------------- 재료 제안(단계 22 K5, material_propose)
+
+    def write_material_proposal(self, *, now_utc: str, project_root: str, project_key: str, manifest_hash: str,
+                                package_id: str, items: list[dict[str, Any]], session_id: str, client: str,
+                                toolset_version: str) -> dict[str, Any]:
+        """제안 요청 파일 하나(`agent/requests/<req-…>.json`, A2 사람 요청 형식 + kind `material_proposal`)."""
+        rid = stamp_id("req", now_utc)
+        mats = ", ".join(str(i.get("material")) for i in items[:5]) + (" …" if len(items) > 5 else "")
+        req = {"v": FORMAT_VERSION, "request_id": rid, "kind": PROPOSAL_KIND,
+               "summary": f"재료 제안 {len(items)}건({package_id}: {mats}) — 사람 확인 필요",
+               "details": "", "project_root": project_root, "project_key": project_key, "run_id": None,
+               "stage_id": None, "case_ids": [], "created_utc": now_utc, "session_id": session_id, "client": client,
+               "created_by": f"agent:{session_id}", "state": "pending", "package_id": package_id,
+               "manifest_hash": manifest_hash, "toolset_version": toolset_version, "items": list(items)}
+        self._files.write_json_atomic(request_rel(rid), req, kind="agent_human_request")
+        return req
+
+    def _request_files(self) -> list[str]:
+        lister = getattr(self._files, "list_names", None)
+        if lister is None:
+            return []
+        out = []
+        for rel in lister(REQUESTS_DIR, "req-"):
+            name = rel.rsplit("/", 1)[-1]
+            if name.endswith(".json") and REQUEST_ID_RE.fullmatch(name[:-5]):
+                out.append(name[:-5])
+        return out
+
+    def read_human_request(self, request_id: str) -> dict[str, Any] | None:
+        return self._read(request_rel(request_id)) if REQUEST_ID_RE.fullmatch(request_id or "") else None
+
+    def material_proposals(self, project_key: str, package_id: str | None = None,
+                           states: Sequence[str] = ("pending",)) -> list[dict[str, Any]]:
+        """그 프로젝트(`project_key`)의 재료 제안 요청(최신 먼저, 최근 `MAX_PROPOSALS_LISTED`개 파일 안에서). `package_id`를
+        주면 그 PKG만. 형식이 아닌 파일(kind·items 없음)은 건너뛴다 — 내용 검사는 적용하는 쪽이 다시 한다."""
+        out = []
+        for rid in sorted(self._request_files(), reverse=True)[:MAX_PROPOSALS_LISTED]:
+            req = self.read_human_request(rid)
+            if (req is None or req.get("kind") != PROPOSAL_KIND or req.get("project_key") != project_key
+                    or req.get("state") not in states or not isinstance(req.get("items"), list)):
+                continue
+            if package_id is not None and req.get("package_id") != package_id:
+                continue
+            out.append(req)
+        return out
+
+    def mark_request(self, request_id: str, state: str, *, now_utc: str, by: str = "user") -> dict[str, Any]:
+        """사람이 처리한 제안: pending → applied | dismissed(이미 처리된 요청·없는 요청은 MatfitError)."""
+        if state not in PROPOSAL_STATES[1:]:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"제안 상태는 applied|dismissed: {state!r}")
+        req = self.read_human_request(request_id)
+        if req is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, f"요청 없음: {request_id}")
+        if req.get("state") != "pending":
+            raise MatfitError(ErrorCode.INVALID_STATE, f"이미 처리된 요청: {request_id} ({req.get('state')})")
+        rec = {**req, "state": state, "decided_utc": now_utc, "decided_by": by}
+        self._files.write_json_atomic(request_rel(request_id), rec, kind="agent_human_request")
+        return rec
+
+
+class AgentProposalInbox:
+    """프로젝트 하나에 묶은 에이전트 재료 제안함(`ports.ProposalInbox` 구현, 단계 22 K5 §9.4). 파일은 사용자 설정 폴더
+    `agent/requests/`(에이전트 서버와 같은 곳). GUI·서비스는 이 객체만 본다."""
+
+    def __init__(self, files: ProjectFiles, project_key: str, clock: Clock | None = None) -> None:
+        self._store = ApprovalStore(files, clock)
+        self._key = project_key
+        self._clock = clock
+
+    def pending(self, package_id: str | None = None) -> list[dict[str, Any]]:
+        try:
+            return self._store.material_proposals(self._key, package_id)
+        except (MatfitError, OSError, ValueError):
+            return []
+
+    def mark(self, request_id: str, state: str) -> None:
+        now = str(self._clock.now_utc()) if self._clock is not None else ""
+        self._store.mark_request(request_id, state, now_utc=now)
 
 
 def check_approval(store: ApprovalStore, key: bytes | None, approval_id: str, *, tool: str, args_sha256: str,

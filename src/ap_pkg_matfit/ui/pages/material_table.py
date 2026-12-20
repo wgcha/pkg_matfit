@@ -31,8 +31,8 @@ from typing import Any, Callable
 
 from PySide6.QtCore import QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QStandardItemModel
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSplitter,
-                               QStyledItemDelegate, QStyleOptionViewItem, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton,
+                               QSplitter, QStyledItemDelegate, QStyleOptionViewItem, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.domain.hardening import law_from_params
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
@@ -187,6 +187,7 @@ class MaterialTable(QWidget):
     edited = Signal()                   # 사용자가 기준값이나 탐색 범위를 고쳤다(PKG 미저장)
     card_clicked = Signal(str)          # 재료카드 칸을 눌렀다(재료 키)
     propose_clicked = Signal()          # [재료 추천]을 눌렀다(단계 22 K2)
+    agent_proposals_clicked = Signal()  # 에이전트 재료 제안 띠의 [보기]를 눌렀다(단계 22 K5 §9.4)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -268,9 +269,26 @@ class MaterialTable(QWidget):
         self.split.setStretchFactor(0, 3)
         self.split.setStretchFactor(1, 2)
         self.split.setSizes([600, 400])                # 물성 표 : 탐색 범위 표 = 3 : 2(사용자가 끌어 바꿀 수 있다)
+        # 에이전트 재료 제안 알림 띠(단계 22 K5 §9.4): 처리 전 제안이 있을 때만 보인다. [보기] = 사람이 확인하는 창
+        self.agent_band = QFrame()
+        self.agent_band.setObjectName("agentBand")
+        band = QHBoxLayout(self.agent_band)
+        band.setContentsMargins(12, 4, 6, 4)
+        band.setSpacing(8)
+        self.agent_band_text = QLabel("")
+        self.agent_band_text.setObjectName("agentBandText")
+        self.agent_band_text.setTextFormat(Qt.PlainText)
+        self.agent_band_btn = QPushButton("보기")
+        self.agent_band_btn.setToolTip("에이전트가 제안한 재료 분류·값을 확인합니다. 적용하면 표에만 들어가고 [PKG 저장] 때 "
+                                       "저장됩니다. 닫으면 제안을 버립니다.")
+        self.agent_band_btn.clicked.connect(lambda _c=False: self.agent_proposals_clicked.emit())
+        band.addWidget(self.agent_band_text, 1)
+        band.addWidget(self.agent_band_btn)
+        self.agent_band.setVisible(False)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
+        lay.addWidget(self.agent_band)
         lay.addWidget(self.split, 1)
         # 상온 가정·카탈로그 층·미분류 줄(단계 22 K1). 카탈로그가 없으면 숨김
         self.knowledge_line = QLabel("")
@@ -304,6 +322,8 @@ class MaterialTable(QWidget):
         self._saved_fams: dict[str, str] = {}
         self._suggest: dict[str, str] = {}
         self._user_fams: dict[str, str] = {}                    # 저장 전 분류 편집("" = 미분류로)
+        self._user_fam_by: dict[str, str] = {}                  # 저장 전 분류의 주체(제안 적용: agent | user)
+        self._agent_n = 0                                       # 처리 전 에이전트 재료 제안 행 수(띠, 다시 검사한 뒤)
         self._default_limits: dict[str, Any] = {}               # 키 → CatalogLimit(지금 분류)
         self._origins: dict[str, str] = {}                      # 키 → catalog | history(범위 출처 표시)
         self._grade_marked: set[tuple[int, int]] = set()
@@ -352,6 +372,7 @@ class MaterialTable(QWidget):
         self._pending_cards.clear()
         self._saved_fams = self.families()
         self._user_fams.clear()
+        self._user_fam_by.clear()
         self._pending_origins.clear()
         self._remember.clear()
         was, self._loading = self._loading, True
@@ -418,10 +439,37 @@ class MaterialTable(QWidget):
         if family_id == self.family_of(material):
             return
         self._user_fams[material] = family_id
+        self._user_fam_by.pop(material, None)            # 사람이 고친 분류
         self._family_cell(self._row_of(material), material)
         self._fit_family_column()
         self._refresh_knowledge()
         self._user_edit()
+
+    def family_by(self, material: str) -> str | None:
+        """저장 전 분류 편집의 주체: 에이전트 제안을 적용했으면 "agent", 사람이 고쳤으면 "user", 편집 없음 None."""
+        if material not in self._user_fams:
+            return None
+        return self._user_fam_by.get(material, "user")
+
+    # ---- 에이전트 재료 제안 띠(단계 22 K5 §9.4)
+    def set_agent_proposals(self, n: int, *, skipped: int = 0, waiting: int = 0) -> None:
+        """처리 전 에이전트 재료 제안 띠(K5 검증 수정): `n` = 지금 상태로 다시 검사해 창에 보일 행 수, `skipped` = 다시
+        검사해 뺀 제안 수(창 위에 이유 — [보기]·[닫기]로 버린다), `waiting` = [적용]했지만 [PKG 저장] 전인 재료 수(적용
+        대기 — 저장하면 처리됨). 셋 다 0이면 띠를 숨기고, 볼 행·뺀 제안이 없으면 [보기]를 숨긴다."""
+        self._agent_n = max(int(n), 0)
+        skipped, waiting = max(int(skipped), 0), max(int(waiting), 0)
+        extra = []
+        if skipped:
+            extra.append(f"다시 검사해 뺀 제안 {skipped}건")
+        if waiting:
+            extra.append(f"적용 대기 {waiting}건 — [PKG 저장]하면 처리됩니다")
+        head = f"에이전트 재료 제안 {self._agent_n}건 — 사람 확인 필요" if self._agent_n else "에이전트 재료 제안"
+        self.agent_band_text.setText(" · ".join([head, *extra]) if self._agent_n else f"{head} — {' · '.join(extra)}")
+        self.agent_band_btn.setVisible(bool(self._agent_n or skipped))
+        self.agent_band.setVisible(bool(self._agent_n or skipped or waiting))
+
+    def agent_proposals_n(self) -> int:
+        return self._agent_n
 
     def family_text(self, material: str) -> str:
         it = self.table.item(self._row_of(material), C_FAM)
@@ -1191,9 +1239,13 @@ class MaterialTable(QWidget):
         바꾼 칸 수를 돌려준다."""
         rows = {m: i for i, (m, _md) in enumerate(self._rows)}
         n = 0
-        for mat, (fid, _by) in sorted(plan.families.items()):
+        for mat, (fid, by) in sorted(plan.families.items()):
             if mat in rows and fid and fid != self.family_of(mat):
                 self._user_fams[mat] = fid
+                if by == "agent":                       # 에이전트 제안을 사람이 적용(K5): 저장 때 by agent
+                    self._user_fam_by[mat] = "agent"
+                else:
+                    self._user_fam_by.pop(mat, None)
                 self._family_cell(rows[mat], mat)
         self._loading = True
         try:
