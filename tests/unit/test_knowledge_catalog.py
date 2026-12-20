@@ -470,10 +470,18 @@ def test_exact_alias_suggestion():
     cat, _ = merged((builtin_dict(), "builtin"))
     assert C.exact_alias(cat, {}, ["emc"]) == "polymer.emc"
     assert C.exact_alias(cat, {}, ["L2_DIE_ATTACH"]) == "polymer.die_attach"
-    assert C.exact_alias(cat, {}, ["da1"]) is None
+    assert C.exact_alias(cat, {}, ["x1"]) is None
+    assert C.exact_alias(cat, {}, ["da1"]) == "polymer.die_attach"   # 짧은 별칭 da(단계 22 K2)
     assert C.exact_alias(cat, {}, ["mold_die"]) is None          # 두 family가 같은 길이로 겹치면 모호
-    assert C.exact_alias(cat, {"da_1": "polymer.die_attach"}, ["DA1"]) == "polymer.die_attach"
-    assert C.exact_alias(cat, {"da_1": "polymer.nowhere"}, ["DA1"]) is None
+    assert C.exact_alias(cat, {"x_1": "polymer.die_attach"}, ["X1"]) == "polymer.die_attach"
+    assert C.exact_alias(cat, {"x_1": "polymer.nowhere"}, ["X1"]) is None
+    # 가장 긴 일치·not_aliases(단계 22 K2): die_attach 안의 die, Si3N4 안의 si는 Si 다이 아님
+    assert C.exact_alias(cat, {}, ["die_attach_film"]) == "polymer.die_attach"
+    assert C.exact_alias(cat, {}, ["Si3N4"]) is None and C.exact_alias(cat, {}, ["compound_x"]) is None
+    # K2 최종 검증: 재료 제안 창과 같은 분류(classify, high·medium만) — die_a는 다이, die_att(이름 겹침)는 제안 없음
+    assert C.exact_alias(cat, {}, ["die_a"]) == "semiconductor.si_die"
+    assert C.exact_alias(cat, {}, ["DIE_ATTACHMENT"]) == "polymer.die_attach"
+    assert C.exact_alias(cat, {}, ["die_att"]) is None and C.exact_alias(cat, {}, ["chip_capacitor"]) is None
 
 
 def test_hardening_params_match_law_from_params():
