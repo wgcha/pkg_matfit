@@ -13,6 +13,7 @@ from ap_pkg_matfit.domain.curves import (
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import build_geometry
 from ap_pkg_matfit.domain.hashing import sha256_bytes
+from ap_pkg_matfit.domain.knowledge.plausibility import Grade
 from ap_pkg_matfit.domain.objectives import GateDecision, RankSummary, align_simulated
 from ap_pkg_matfit.domain.optimization import CandidateEvaluation, SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
@@ -32,6 +33,7 @@ from .recipe_compiler import RunPlan, StagePlan
 from .recipe_links import builds_model, shared_card_context
 from .registry import Registry
 from .solver_check import StageCheck
+from .knowledge_service import PlausibilityReport
 
 
 def _card_context(plan: RunPlan, card_solver: str):  # noqa: ANN202
@@ -82,6 +84,7 @@ class ReportData:
     roles: tuple[tuple[str, str], ...] = ()      # 개정: parameters.csv role 열 (fixed|static|dynamic)
     demo: bool = False                           # Mock 솔버 또는 합성 관측 데이터 → 리포트 상단 '데모 데이터' 띠
     lsdyna_checks: tuple[StageCheck, ...] = ()   # GPU 최적화 확정 카드의 LS-DYNA 검증(고지 전용)
+    plausibility: PlausibilityReport | None = None   # 물리 타당성 절(단계 22 K1). 없으면 절 자체가 없다
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +151,11 @@ class PublishService:
         self._exporter = exporter
         self._archiver = archiver
         self._remove = remove_file
+        self._plausibility: Callable[[str], PlausibilityReport | None] | None = None
+
+    def attach_plausibility(self, fn: Callable[[str], PlausibilityReport | None]) -> None:
+        """실행 물리 타당성 리포트(지금 근거) 함수(단계 22 K1, bootstrap이 KnowledgeService.report로 연결)."""
+        self._plausibility = fn
 
     # -------------------------------------------------------------- 리포트 자료
 
@@ -214,6 +222,11 @@ class PublishService:
                 cand = decode(ApprovedMaterialSet, raw)
                 if cand.decision_id == decision.decision_id and cand.result_hash == result_hash:
                     approved = cand
+        # 물리 타당성(단계 22 K1 §5.6): 지금 근거로 비물리면 material.k를 만들지 않는다(승인 뒤 카탈로그가 바뀐 경우 포함)
+        pr = self._plausibility(str(run_id)) if self._plausibility is not None else None
+        guard_blocked = pr is not None and pr.verdict.worst == Grade.UNPHYSICAL and approved is not None
+        if guard_blocked:
+            approved = None
         if approved is not None:
             label = "approved"
         elif state.status in (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS):
@@ -239,6 +252,12 @@ class PublishService:
             warnings.append(f"approval:{decision.verdict}:{decision.decision_id}")
         # 원본 재료카드 재료(단계 18)는 고정 재료라 피팅 결과가 아니므로 발행 카드에서 뺀다
         warnings += [f"raw_card:{c.material}:{c.card_id}:발행 카드에서 제외(원본 카드 고정 재료)" for c in plan.raw_cards]
+        if pr is not None:
+            warnings += [f"plausibility:{x}" for x in pr.verdict.flagged()]
+            if pr.verdict.unclassified:
+                warnings.append(f"plausibility:unclassified:{','.join(pr.verdict.unclassified)}")
+            if pr.verdict.worst == Grade.UNPHYSICAL:
+                warnings.append("plausibility:unphysical:material.k를 만들지 않음(물리 한계 밖 값)")
         checks = self._lsdyna_checks(run_id, plan, frozen)
         inputs = sorted({r.path: r for st in plan.stages for r in st.observations}.values(), key=lambda r: r.path)
         model = self._registry.get("material", plan.material_model_ref)
@@ -247,7 +266,7 @@ class PublishService:
             run_id=run_id, status_label=label, run_status=state.status.value,  # type: ignore[arg-type]
             stages=stages, ranks=ranks, approval=decision, inputs=tuple(inputs), warnings=tuple(warnings),
             units=plan.units, roles=tuple(sorted((k, roles.get(k.partition(".")[2], "")) for k, _ in plan.units)),
-            demo=self._is_demo(plan.profile.solver_ref, inputs), lsdyna_checks=checks)
+            demo=self._is_demo(plan.profile.solver_ref, inputs), lsdyna_checks=checks, plausibility=pr)
         target = WorkspaceRef(f"{rd}/{PUBLISH_DIR}")
         written: list[ArtifactRef] = list(self._renderer.render(data, target))
         summ = self._store.summary(run_id)
@@ -261,7 +280,7 @@ class PublishService:
             self._remove(card_rel)   # 승인 철회(보류·반려) 뒤 이전 발행 카드 제거
         if approved is not None:
             written.append(_ref(self._files, f"{rd}/{APPROVED_FILE}", "approved_material"))  # type: ignore[arg-type]
-        elif self._files.exists(f"{rd}/{APPROVED_FILE}"):
+        elif self._files.exists(f"{rd}/{APPROVED_FILE}") and not guard_blocked:
             self._invalidate_approved(rd)
         if decision is not None:
             written.append(_ref(self._files, f"{rd}/{REVIEWS_DIR}/{decision.decision_id}.json",  # type: ignore[arg-type]

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Callable, Literal, Sequence
+from typing import Callable, Collection, Iterator, Literal, Sequence
 
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import (
@@ -14,6 +14,7 @@ from ap_pkg_matfit.domain.curves import (
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
+from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES, Grade, grade_rank
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, MaterialState, ParameterSet, check_key_overlap, make_lock, merge_with_lock,
     verify_lock, with_raw_cards,
@@ -27,14 +28,19 @@ from ap_pkg_matfit.domain.optimization import (
 )
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult, StageResult
+from ap_pkg_matfit.domain.run_view import box_of, last_optimizer_state
 from ap_pkg_matfit.domain.specimens import ObservationSet
 
 from ._codec import decode
 from . import verify_run
-from ._snapshot import load_any_plan, run_dir
+from ._snapshot import _raw_plan, load_any_plan, run_dir
 from .package_import import package_mesh_loader
 from .evaluations import (BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
                           material_rate)
+from .knowledge_service import (
+    PLAUSIBILITY_FILE, carried_record_need, join_needs, param_units, plan_guard_mode, plan_guard_verdict,
+    read_received_lock, read_record, record_json, stage_values, stage_verdict,
+)
 from .events import MessageCode, NewEvent, RunStatus
 from .ports import (
     CardContext, CheckpointPointer, Claim, Clock, JobHandle, JobRecord, JobState, ProfileCatalog,
@@ -53,6 +59,136 @@ LOCK_CONFIRM_DIR = "locks"   # 실행 폴더 기준: locks/<stage_id>.confirmed.
 
 def lock_confirmation_path(run_id: str, stage_id: str) -> str:
     return f"{run_dir(run_id)}/{LOCK_CONFIRM_DIR}/{stage_id}.confirmed.json"
+
+
+def _filled(v: object) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def confirmation_valid(data: object, *, run_id: str, stage_id: str, lock_id: str, sha256: str,
+                       need_reason: bool, parent_run_id: str | None = None,
+                       ancestors: Collection[str] = (), need_grade: str | None = None) -> bool:
+    """Lock 확정 기록(`locks/<stage>.confirmed.json`)이 이 실행·이 Stage·이 Lock의 사람 확정인가 — 파이프라인 Wave
+    경계와 `RunService.confirm_lock`(다시 큐에 넣는 조건)이 같이 쓴다(단계 22 K1 §5.6).
+
+    - `lock_id`·`sha256`이 그 Lock과 같고 `stage_id`가 이 Stage, `reviewer`가 비지 않음(예전 기록에도 늘 있던 칸).
+    - `run_id`: 있으면 이 실행이어야 한다(가져온 Stage는 조상 실행 `ancestors`(`run_ancestors` — 부모·조부모…)나
+      `parent_run_id`도 됨) — 같은 Lock 내용을 가진 다른 실행(형제 포함)의 확정 파일을 복사해도 지나가지 않는다. 없으면
+      예전(K1 전) 기록으로 보고 manual 확정에만 받는다.
+    - `need_reason`(물리 타당성 guard가 지금 사람 확정을 요구하는 Stage): `run_id`가 있고, `note`(이유)가 비지 않고,
+      `reviewer`가 사람(`agent:`로 시작하지 않음)이어야 한다 — 이 실행 기록이든 조상 기록이든.
+    - `need_reason` + 조상 실행 기록: 기록 당시 판정(`plausibility.worst`)이 지금 요구 등급(`need_grade`, 없거나 모르면
+      주의) 이상이어야 한다 — 정상일 때 미리 한 확정, 판정 없이 한 확정, 더 가벼운 등급의 확정은 받지 않는다. 이 실행
+      기록은 같은 동결 계획·자료로 `confirm_lock`이 그때 guard 규칙을 적용해 썼으므로 등급을 다시 견주지 않는다(지금
+      근거 판정이 계획 근거보다 가벼우면 끝없이 다시 기다리게 됨)."""
+    if not isinstance(data, dict):
+        return False
+    if data.get("lock_id") != lock_id or data.get("sha256") != sha256 or data.get("stage_id") != stage_id:
+        return False
+    if not _filled(data.get("reviewer")):
+        return False
+    rid = data.get("run_id")
+    if rid is None:
+        return not need_reason
+    if rid != run_id and (parent_run_id is None or rid != parent_run_id) and not (
+            isinstance(rid, str) and rid in ancestors):
+        return False
+    if not need_reason:
+        return True
+    if not _filled(data.get("note")) or str(data.get("reviewer")).strip().startswith("agent:"):
+        return False
+    return rid == run_id or _grade_covers(data.get("plausibility"), need_grade)
+
+
+def _grade_covers(block: object, need_grade: str | None) -> bool:
+    """확정 기록의 `plausibility` 칸(기록 당시 판정)이 지금 요구 등급(없거나 모르면 주의) 이상인가. 칸이 없거나 형식이
+    틀리면 아니다."""
+    need = need_grade if need_grade in GUARD_GRADES else Grade.CAUTION
+    worst = block.get("worst") if isinstance(block, dict) else None
+    try:
+        return isinstance(worst, str) and grade_rank(worst) >= grade_rank(str(need))
+    except ValueError:
+        return False
+
+
+ANCESTOR_DEPTH_MAX = 64   # 추가 탐색 사슬을 따라 올라가는 최대 깊이(확정 기록 run_id 검사)
+
+
+def run_ancestors(files: ProjectFiles, store: RunStore, run_id: str) -> tuple[str, ...]:
+    """추가 탐색 실행의 조상(부모 → 조부모 → …, 가까운 순): 각 실행의 동결 계획(실행 DB의 계획 해시로 확인한
+    `snapshot/plan.json`)의 `continuation.parent_run_id`를 따라 올라간다. 가져온 Stage의 확정 기록(`_carry_in`이 그대로
+    복사 — 손자 실행에는 조부모 run_id)을 받는 데만 쓴다. 깊이 상한 `ANCESTOR_DEPTH_MAX`, 이미 본 실행(이 실행 포함)이
+    다시 나오면(순환) 멈추고, 계획을 못 읽거나 해시가 다른 실행에서도 멈춘다(그 위 조상은 받지 않음). 추가 탐색이
+    아니면 ()."""
+    out: list[str] = []
+    seen = {run_id}
+    cur: object = run_id
+    while len(out) < ANCESTOR_DEPTH_MAX:
+        try:
+            raw = _raw_plan(files, str(cur), store.load(str(cur)).plan_hash)
+        except Exception:  # noqa: BLE001 - 못 읽는 실행에서 사슬이 끝난다
+            break
+        cont = raw.get("continuation")
+        cur = cont.get("parent_run_id") if isinstance(cont, dict) else None
+        if not isinstance(cur, str) or not cur or cur in seen:
+            break
+        out.append(cur)
+        seen.add(cur)
+    return tuple(out)
+
+
+def _carries(raw: dict, stage_id: str) -> bool:
+    cont = raw.get("continuation")
+    return isinstance(cont, dict) and any(
+        isinstance(c, (list, tuple)) and c and c[0] == stage_id for c in cont.get("carried") or [])
+
+
+def stage_origin_run(files: ProjectFiles, store: RunStore, run_id: str, stage_id: str) -> str | None:
+    """그 Stage 결과를 만든 실행: 이 실행부터 추가 탐색 사슬(`run_ancestors`와 같은 동결 계획·해시 확인)을 따라 올라가며
+    그 Stage를 가져오지 않은(직접 탐색한) 가장 가까운 실행. 사슬이 끊기면(계획 못 읽음·해시 다름·부모 없음·순환·깊이
+    상한 `ANCESTOR_DEPTH_MAX`) None."""
+    seen: set[str] = set()
+    cur = run_id
+    while len(seen) <= ANCESTOR_DEPTH_MAX and cur not in seen:
+        seen.add(cur)
+        try:
+            raw = _raw_plan(files, cur, store.load(cur).plan_hash)
+        except Exception:  # noqa: BLE001 - 못 읽는 실행에서 사슬이 끝난다
+            return None
+        if not _carries(raw, stage_id):
+            return cur
+        nxt = raw["continuation"].get("parent_run_id")
+        if not isinstance(nxt, str) or not nxt:
+            return None
+        cur = nxt
+    return None
+
+
+def carried_box(files: ProjectFiles, store: RunStore, run_id: str,
+                stage_id: str) -> dict[str, tuple[float, float]] | None:
+    """추가 탐색에서 가져온 Stage를 판정할 탐색 상자(단계 22 K1 §5.6): 그 결과를 만든 조상 실행(`stage_origin_run`)의
+    마지막 체크포인트 상자(`last_optimizer_state` → `box_of` — 적응형이 아니면 빈 dict = 계획 상자). 이 실행에는 그
+    Stage 커서가 없다. 만든 실행을 못 찾거나 그 실행 체크포인트에 그 Stage 최적화기 상태가 없으면 None(판정할 수 없음).
+    파이프라인 Wave 경계 다시 판정과 서비스(`KnowledgeService._box` — 확정 창·승인·리포트)가 같이 쓴다."""
+    origin = stage_origin_run(files, store, run_id, stage_id)
+    if origin is None:
+        return None
+    try:
+        ptr = store.load(origin).last_checkpoint
+    except Exception:  # noqa: BLE001
+        return None
+    if ptr is None:
+        return None
+
+    def checkpoints() -> Iterator[object]:
+        for seq in range(ptr.seq, 0, -1):
+            try:
+                yield files.read_json(f"{run_dir(origin)}/checkpoints/{seq:06d}.json")
+            except Exception:  # noqa: BLE001 - 못 읽은 체크포인트는 건너뛴다(표시용 판독과 같음)
+                yield None
+
+    state = last_optimizer_state(stage_id, checkpoints())
+    return None if state is None else box_of(state)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +238,43 @@ def manual_lock_stages(plan: RunPlan, wave: int) -> tuple[StagePlan, ...]:
     """그 Wave에서 Lock을 쓰는 manual 확정 fit Stage(index 순)."""
     return tuple(s for s in plan.stages if s.wave == wave and s.kind == "fit"
                  and s.lock_confirmation == "manual" and s.lock_output is not None)
+
+
+def guard_lock_stages(files: ProjectFiles, run_id: str, plan: RunPlan, wave: int) -> tuple[StagePlan, ...]:
+    """그 Wave에서 물리 타당성 판정으로 수동 확정이 된 auto Lock fit Stage(단계 22 K1): `plausibility.json`의
+    `lock_mode == "manual_by_guard"`. 계획 근거가 없는 실행(판정 파일 없음)은 빈 튜플.
+
+    판정 파일을 믿을 수 없으면 확정 필요로 본다(fail closed): 못 읽음·객체 아님, 다른 Stage·모르는 lock_mode,
+    `lock_mode`와 `worst`가 어긋남(주의 이상인데 auto), 이 실행에서 Lock을 썼는데 판정 파일이 없음.
+    추가 탐색에서 가져온 Stage는 여기서 보지 않는다 — 가져온 판정 파일은 표시용 사본이고, 확정 필요는 실행 자료로 다시
+    판정해 정한다(파이프라인 `_guard_recheck`·`KnowledgeService.plan_guard_required`)."""
+    if plan.knowledge is None:
+        return ()
+    carried = plan.carried_ids()
+    out = []
+    for s in plan.stages:
+        if (s.wave != wave or s.kind != "fit" or s.lock_confirmation != "auto" or s.lock_output is None
+                or s.stage_id in carried):
+            continue
+        if _guard_required(files, run_id, s):
+            out.append(s)
+    return tuple(out)
+
+
+def _guard_required(files: ProjectFiles, run_id: str, s: StagePlan) -> bool:
+    try:
+        rec = read_record(files, run_id, s.result_dir)
+    except MatfitError:
+        return True
+    if rec is None:          # Stage 끝에서 Lock 다음에 쓰는 파일: Lock만 있으면 판정이 빠진 것
+        try:
+            return files.exists(f"{run_dir(run_id)}/{s.result_dir}/locked_material.json")
+        except Exception:  # noqa: BLE001
+            return True
+    mode = rec.get("lock_mode")
+    if rec.get("stage_id") != s.stage_id or mode not in ("auto", "manual_by_guard"):
+        return True
+    return mode == "manual_by_guard" or str(rec.get("worst")) in GUARD_GRADES
 
 
 class _Cancelled(Exception):
@@ -479,6 +652,12 @@ class RunExecutor:
         carried = plan.carried_ids()
         if cp is None and plan.continuation is not None:
             pos = self._carry_in(ctx, plan, state, wave_ids)
+            # 가져온 앞 Wave의 경계(§5.6): 그 Wave 확정 대상(manual ∪ guard — 가져온 Stage도 이 실행 계획 근거로 다시 판정)이
+            # 유효하게 확정돼 있어야 다음 Wave가 그 Lock을 받는다. 없으면 여기서 기다린다(재개는 그 Wave 경계부터).
+            for w in wave_ids[:pos]:
+                pending = self._unconfirmed_locks(ctx, plan, w, state)
+                if pending:
+                    return self._await_lock(ctx, plan, state, pending, (), write_checkpoint=True)
         if cp is not None:
             w = wave_of_checkpoint(plan, cp)
             pos = wave_ids.index(w)
@@ -513,7 +692,7 @@ class RunExecutor:
                     break
             # Wave 경계: 다음 Wave가 있고 manual Lock이 확인되지 않았으면 멈춘다
             if pos + 1 < len(wave_ids):
-                pending = self._unconfirmed_locks(ctx, plan, w, state)
+                pending = self._unconfirmed_locks(ctx, plan, w, state, last_cursors)
                 if pending:
                     already = cp is not None and boundary and cp.phase == "awaiting_lock" \
                         and wave_of_checkpoint(plan, cp) == w
@@ -548,8 +727,9 @@ class RunExecutor:
                    events=(ctx.event(MessageCode.RUN_FINISHED, state=final.value),))
         return final
 
+    # `plausibility.json`은 표시용 사본(리포트·실행 때 판정): 가져온 Stage의 확정 필요는 실행 자료로 다시 판정한다
     _CARRY_FILES = ("stage_result.json", "evaluations.json", "gate.json", "best_curves.csv", "locked_material.json",
-                    "rank_summary.json", "lsdyna_check.json")
+                    "rank_summary.json", "lsdyna_check.json", PLAUSIBILITY_FILE)
 
     def _carry_in(self, ctx: _Ctx, plan: RunPlan, state: "_State", wave_ids: list[int]) -> int:
         """추가 탐색 실행 시작(stage17 B): 가져올 Stage의 이전 실행 결과·게이트·Lock(·확인 기록)을 이 실행 폴더로 복사하고
@@ -603,11 +783,27 @@ class RunExecutor:
 
     # ================================================================ manual Lock 확정
 
-    def _unconfirmed_locks(self, ctx: _Ctx, plan: RunPlan, wave: int,
-                           state: "_State") -> list[tuple[StagePlan, str, str]]:
-        """그 Wave의 manual Stage 중 확인 파일(Lock sha 일치)이 없는 것 (stage, lock_id, sha)."""
+    def _unconfirmed_locks(self, ctx: _Ctx, plan: RunPlan, wave: int, state: "_State",
+                           cursors: tuple[StageCursor, ...] = ()) -> list[tuple[StagePlan, str, str]]:
+        """그 Wave의 확정이 필요한 Stage(manual ∪ 물리 타당성 guard) 중 확인 파일(Lock sha 일치)이 없는 것
+        (stage, lock_id, sha). guard = 판정 파일(`guard_lock_stages`) ∪ 실행 자료로 다시 판정(`_guard_recheck` — 추가
+        탐색에서 가져온 Stage도). 확인 파일 검사는 `confirmation_valid`(이 실행 run_id — 가져온 Stage는 조상 실행
+        run_id도, guard Stage는 사람 검토자·이유 필수, 조상 기록은 기록 당시 등급 ≥ 지금 요구 등급)."""
         out = []
-        for st in manual_lock_stages(plan, wave):
+        carried = plan.carried_ids()
+        guard = list(guard_lock_stages(self._files, ctx.run_id, plan, wave))
+        need: dict[str, str] = {}
+        if plan.knowledge is not None:
+            for s in plan.stages:
+                if (s in guard or s.wave != wave or s.kind != "fit" or s.lock_confirmation != "auto"
+                        or s.lock_output is None or f"{s.stage_id}.{s.lock_output}" not in state.locks):
+                    continue
+                grade = self._guard_recheck(ctx, plan, s, state, cursors)
+                if grade is not None:
+                    guard.append(s)
+                    need[s.stage_id] = grade
+        ancestors = run_ancestors(self._files, self._store, ctx.run_id) if carried else ()
+        for st in manual_lock_stages(plan, wave) + tuple(sorted(guard, key=lambda s: s.index)):
             entry = state.locks.get(f"{st.stage_id}.{st.lock_output}")
             if entry is None:
                 continue
@@ -616,13 +812,63 @@ class RunExecutor:
             ok = False
             if self._files.exists(rel):
                 try:
-                    data = self._files.read_json(rel)
-                    ok = isinstance(data, dict) and data.get("sha256") == sha and data.get("lock_id") == lid
+                    ok = confirmation_valid(self._files.read_json(rel), run_id=ctx.run_id, stage_id=st.stage_id,
+                                            lock_id=lid, sha256=sha, need_reason=st in guard,
+                                            ancestors=ancestors if st.stage_id in carried else (),
+                                            need_grade=need.get(st.stage_id))
                 except (MatfitError, ValueError):
                     ok = False
             if not ok:
                 out.append((st, lid, sha))
         return out
+
+    def _guard_recheck(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State",
+                       cursors: tuple[StageCursor, ...]) -> str | None:
+        """Lock을 쓴 auto Stage를 실행 자료로 다시 판정해 사람 확정이 필요하면 그 요구 등급(주의 이상), 필요 없으면 None
+        (단계 22 K1 §5.6, fail closed — 판정할 자료를 못 읽거나 다시 내다 오류면 주의).
+        `plausibility.json`은 보지 않는다: 계획 근거 + 기준값 ← 앞 Lock ← 이 Stage 최선(`stage_result.json`) + 그 Stage
+        커서의 탐색 상자 — `_write_plausibility`와 같은 계산(`plan_guard_mode`, 등급은 `plan_guard_verdict`). 그래서
+        Stage 끝 체크포인트 뒤·awaiting_lock 커밋 전에 멈춘 실행의 판정 파일을 고치거나 지워도 재개 때 확정 없이 지나가지 않는다.
+        추가 탐색에서 가져온 Stage는 이 실행에 커서가 없으므로 그 결과를 만든 조상 실행의 마지막 체크포인트 상자로
+        판정하고(`carried_box`, 못 찾으면 판정할 수 없음 — 서비스 `_box`와 같음), 가져온 판정 파일(조상의 Stage 끝
+        판정 사본)이 주의 이상·`manual_by_guard`면 요구를 더한다(`carried_record_need` — 더하기만 함)."""
+        carried = st.stage_id in plan.carried_ids()
+        rec = carried_record_need(self._files, ctx.run_id, st.result_dir, st.stage_id) if carried else None
+        try:
+            assert plan.knowledge is not None and st.search is not None
+            got = state.results.get(st.stage_id)
+            if got is None or got[0].best_parameters is None:
+                return join_needs(rec, "")
+            if carried:
+                box = carried_box(self._files, self._store, ctx.run_id, st.stage_id)
+                if box is None:
+                    return join_needs(rec, "")
+            else:
+                cur = next((c for c in cursors if c.stage_id == st.stage_id), None)
+                if cur is None or cur.optimizer_state is None:
+                    return join_needs(rec, "")
+                box = box_of({"payload_json": cur.optimizer_state.payload_json})
+            lock = self._lock_values(ctx, plan, st, state) if st.lock_source is not None else None
+            args = (plan.knowledge, st.search, plan.baseline, lock, got[0].best_parameters, param_units(plan.units),
+                    box)
+            need = None
+            if plan_guard_mode(*args) == "manual_by_guard":
+                need = str(plan_guard_verdict(*args).worst)      # 요구 등급(주의 미만이면 join_needs가 주의로)
+        except Exception:  # noqa: BLE001 - 다시 판정할 수 없으면 확정 필요(fail closed)
+            return join_needs(rec, "")
+        return join_needs(rec, need)
+
+    def _received_lock(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State") -> LockedMaterialSet:
+        """Stage가 받은 Lock(`knowledge_service.read_received_lock` — 서비스 판정과 같은 파일·sha 검사)."""
+        src = st.lock_source
+        assert src is not None
+        return read_received_lock(self._files, ctx.run_id, src.kind, src.ref, src.sha256,
+                                  {s.stage_id: s.result_dir for s in plan.stages},
+                                  {o: sha for o, (_lid, sha) in state.locks.items()})
+
+    def _lock_values(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State") -> ParameterSet:
+        """Stage가 받은 Lock 값(`_load_lock`과 같은 파일·sha, 모델 검사 없이 값만)."""
+        return self._received_lock(ctx, plan, st, state).values
 
     def _await_lock(self, ctx: _Ctx, plan: RunPlan, state: "_State", pending: list[tuple[StagePlan, str, str]],
                     cursors: tuple[StageCursor, ...], *, write_checkpoint: bool) -> RunStatus:
@@ -682,16 +928,9 @@ class RunExecutor:
                    model: MaterialModel, units: dict[str, str]) -> LockedMaterialSet:
         src = st.lock_source
         assert src is not None
-        if src.kind == "internal":
-            sid, _, output = src.ref.partition(".")
-            source_stage = next(s for s in plan.stages if s.stage_id == sid)
-            if src.ref not in state.locks:
-                raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock {src.ref}가 아직 확정되지 않았다")
-            _, sha = state.locks[src.ref]
-            raw = self._files.read_bytes(ctx.path(f"{source_stage.result_dir}/locked_material.json"), sha)
-        else:
-            raw = self._files.read_bytes(src.ref, src.sha256)
-        lock = LockedMaterialSet.from_json(json.loads(raw))
+        if src.kind == "internal" and src.ref not in state.locks:
+            raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock {src.ref}가 아직 확정되지 않았다")
+        lock = self._received_lock(ctx, plan, st, state)
         issues = verify_lock(lock, model, units)
         if issues:
             raise MatfitError(ErrorCode.LOCK_MISMATCH, "Lock 검증 실패", issues=issues)
@@ -907,11 +1146,30 @@ class RunExecutor:
             lref = self._files.write_json_atomic(f"{rd}/locked_material.json", lock, kind="locked_material")
             state.locks[f"{st.stage_id}.{st.lock_output}"] = (lock.lock_id, lref.sha256)
             ctx.commit(events=(ctx.event(MessageCode.LOCK_WRITTEN, detail=lock.lock_id),))
+        if plan.knowledge is not None:
+            self._write_plausibility(ctx, plan, lv, best.parameters if best else None, rd)
         lv.done = True
         self._wave_checkpoint(ctx, state, lives, "stage_done", focus=lv)
         ctx.stage_id = st.stage_id
         ctx.commit(events=(ctx.event(MessageCode.STAGE_FINISHED, detail=f"{result.status} gate={decision.outcome}"),))
         return decision
+
+    def _write_plausibility(self, ctx: _Ctx, plan: RunPlan, lv: "_Live", best: ParameterSet | None,
+                            rd: str) -> None:
+        """Stage 끝 물리 타당성 판정(계획 근거, 단계 22 K1 §5.5): 값 = 기준값 ← 앞 Lock ← 이 Stage 최선.
+        `plausibility.json`을 원자적으로 쓰고 PLAUSIBILITY_CHECKED를 남긴다(결과 해시에는 넣지 않는다)."""
+        st = lv.st
+        values = stage_values(plan.baseline, lv.lock.values if lv.lock else None, best)
+        try:
+            box = box_of({"payload_json": lv.opt.snapshot().payload_json})
+        except (AttributeError, TypeError, ValueError):
+            box = {}
+        verdict = stage_verdict(plan.knowledge, st.search, values.as_dict(), param_units(plan.units), box=box)
+        rec = record_json(st.stage_id, verdict, st.lock_confirmation if st.lock_output is not None else "none")
+        self._files.write_json_atomic(f"{rd}/{PLAUSIBILITY_FILE}", rec, kind="plausibility")
+        ctx.commit(events=(ctx.event(MessageCode.PLAUSIBILITY_CHECKED,
+                                     detail=f"worst={rec['worst']} findings={len(rec.get('findings', []))} "
+                                            f"lock={rec['lock_mode']}"),))
 
     def _run_validation(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State", model: MaterialModel,
                         builder: ModelBuilder, ledger: _Ledger, runner: EvaluationRunner,

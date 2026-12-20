@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, replace
-from typing import Iterable, Literal, Sequence
+from typing import TYPE_CHECKING, Iterable, Literal, Sequence
 
 import numpy as np
 
@@ -23,7 +23,10 @@ from .nondefault import safe_plan_flags, snapshot_nondefault
 from ._codec import decode
 from ._snapshot import load_any_plan, load_plan, run_dir, run_mode, write_snapshot
 from .events import TERMINAL, MessageCode, NewEvent, RunEvent, RunStatus
-from .pipeline import RunCheckpoint, lock_confirmation_path, manual_lock_stages, wave_of_checkpoint
+from .pipeline import (
+    RunCheckpoint, confirmation_valid, guard_lock_stages, lock_confirmation_path, manual_lock_stages, run_ancestors,
+    wave_of_checkpoint,
+)
 from .ports import (
     Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary,
     RunUpdate, WorkerLauncher,
@@ -32,10 +35,21 @@ from .project_service import ProjectService
 from .recipe_compiler import Continuation, RecipeCompiler, RunPlan, StagePlan, stage_waves
 from .registry import Registry
 from .verify_plan import VerifyPlan
+from .knowledge_service import GUARD_NOTE_REQUIRED, confirmation_block, guard_denial
+
+if TYPE_CHECKING:
+    from ap_pkg_matfit.domain.knowledge.catalog import KnowledgeBasis
+    from ap_pkg_matfit.domain.knowledge.plausibility import Verdict
+
+    from .knowledge_service import KnowledgeService
 
 __all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves", "ContinueStage", "ContinuePreview"]
 
 _RETRYABLE = {str(ErrorCode.LICENSE_UNAVAILABLE), str(ErrorCode.SOLVER_TIMEOUT)}
+# Lock 확정 이유가 필요한 까닭(판정 등급과 별도, 단계 22 K1 §5.6)
+GUARD_STAGE_NOTE = "실행 때 물리 타당성 판정으로 사람 확정이 필요해진 Stage입니다"
+UNJUDGED_NOTE = "물리 타당성을 판정할 수 없습니다"
+_EVENT_PAGE = 1000
 # 추가 탐색(stage17 B)을 시작할 수 있는 끝난 실행
 _CONTINUABLE = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS, RunStatus.GATE_BLOCKED)
 
@@ -95,6 +109,16 @@ class ContinuePreview:
 
 
 @dataclass(frozen=True, slots=True)
+class _LockWave:
+    """대기 Wave의 확정 대상(`RunService._lock_wave`)."""
+    plan: "RunPlan"
+    wave: int
+    need: tuple["StagePlan", ...]          # 확정해야 다시 큐에 들어가는 Stage(index 순)
+    guard_ids: frozenset[str]              # 그 가운데 manual이 아닌 것(물리 타당성 guard·파이프라인 대기): 이유 필수
+    locks: dict[str, tuple[str, str]]
+
+
+@dataclass(frozen=True, slots=True)
 class StageRow:
     """동결 플랜의 Stage 행(UI 플로차트·Wave 표시용)."""
     stage_id: str
@@ -104,14 +128,18 @@ class StageRow:
     test_id: str
     lock_confirmation: str
     max_evaluations: int
+    guard_lock: bool = False      # 물리 타당성 판정으로 자동 Lock이 수동 확정이 됨(단계 22 K1, plausibility.json)
 
 
 class RunService:
     def __init__(self, registry: Registry, files: ProjectFiles, store: RunStore, catalog: ProfileCatalog,
                  recipes: RecipeReader, project_service: ProjectService, clock: Clock,
                  default_profile: str | None = None, launcher: WorkerLauncher | None = None,
-                 project_root: str = "", links: object | None = None) -> None:
+                 project_root: str = "", links: object | None = None, *,
+                 knowledge: "KnowledgeService | None" = None) -> None:
         # links: RecipeLinkService(연결 종류 → 확정 서비스). 컴파일러의 시험 레시피 연결 검사가 쓴다.
+        # knowledge(단계 22 K1): 컴파일 때 카탈로그 한계·계획 근거, Lock 확정 때 물리 타당성 판정. 없으면 예전과 같다.
+        self._knowledge = knowledge
         self._links = links
         self._migration = MigrationCache(files)     # v1 변환 기록(단계 18 D3 §4.8)
         self._registry = registry
@@ -125,6 +153,12 @@ class RunService:
         self._launcher = launcher
         self._root = project_root
         self._last_warnings: tuple[Issue, ...] = ()
+
+    def _basis(self, project) -> "KnowledgeBasis | None":  # noqa: ANN001
+        """지금 manifest 확정 분류 + 병합 카탈로그 → 계획 근거(분류가 없으면 None — 계획 바이트 불변)."""
+        if self._knowledge is None or not project.material_families:
+            return None
+        return self._knowledge.basis_for(project)
 
     def _profile(self, recipe: RecipeSpec, profile_id: str | None) -> ExecutionProfile:
         # 설계서 §6: 프로그램 기본(build_app profile) → 프로젝트 기본 → 레시피 → 실행 요청의 명시적 오버라이드.
@@ -145,7 +179,8 @@ class RunService:
         profile = self._profile(recipe, request.profile_id)
         project = self._projects.load()
         services = getattr(self._links, "services", None) or {}
-        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services)
+        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services,
+                                  knowledge=self._basis(project))
         plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode=request.mode, case_ids=request.case_ids)
         self._last_warnings = compiler.warnings
         verify = self._verify_profile(profile, request)
@@ -241,18 +276,73 @@ class RunService:
             self._store.load(str(run_id))       # 없으면 NOT_FOUND
             return ()
         plan = self._frozen_plan(str(run_id))
+        recompute = self._store.load(str(run_id)).status == RunStatus.AWAITING_LOCK
+        guard = {s.stage_id for w in {s.wave for s in plan.stages}
+                 for s in self._guard_stages(str(run_id), plan, w, recompute=recompute)}
+        if recompute:       # 안전망: 파이프라인이 실제로 기다리는 auto Lock Stage도 확정 줄(guard)이 된다
+            guard |= {s.stage_id for s in self._awaited_stages(str(run_id), plan) if s.lock_confirmation != "manual"}
         return tuple(StageRow(s.stage_id, s.index, s.wave, s.kind, s.test_id, s.lock_confirmation,
-                              s.max_evaluations) for s in plan.stages)
+                              s.max_evaluations, s.stage_id in guard) for s in plan.stages)
 
-    def confirm_lock(self, run_id: RunId, stage_id: str, reviewer: str, note: str = "") -> RunSummary:
-        """`awaiting_lock` 실행의 manual Stage Lock을 확인한다. 대기 Wave의 manual Stage가 모두 확인되면
-        실행을 다시 큐에 넣는다(세대 번호 증가, 워커가 다음 Wave부터 이어 간다)."""
-        rid = str(run_id)
+    def _awaited_ids(self, rid: str) -> tuple[str, ...]:
+        """파이프라인이 기다린다고 알린 Stage: 마지막 LOCK_AWAITING 묶음(`_await_lock`이 한 커밋에 쓴다)."""
+        group: list[str] = []
+        prev = False
+        after = 0
+        while True:
+            batch = self._store.events(rid, after, _EVENT_PAGE)
+            for e in batch:
+                if str(e.message_code) == MessageCode.LOCK_AWAITING:
+                    if not prev:
+                        group = []
+                    if e.stage_id and e.stage_id not in group:
+                        group.append(e.stage_id)
+                    prev = True
+                else:
+                    prev = False
+            if len(batch) < _EVENT_PAGE:
+                return tuple(group)
+            after = batch[-1].seq
+
+    def _awaited_stages(self, rid: str, plan: RunPlan, wave: int | None = None) -> tuple[StagePlan, ...]:
+        """대기 중인 실행에서 파이프라인이 실제로 기다리는(LOCK_AWAITING) Lock fit Stage(index 순, `wave`가 있으면 그
+        Wave만). 서비스 판정과 어긋나도(§5.6 안전망) 모니터·`confirm_lock`이 이 Stage를 확정 대상으로 본다."""
+        ids = set(self._awaited_ids(rid))
+        return tuple(s for s in plan.stages if s.stage_id in ids and s.kind == "fit" and s.lock_output is not None
+                     and (wave is None or s.wave == wave))
+
+    def _guard_stages(self, rid: str, plan: RunPlan, wave: int, *, recompute: bool = True) -> tuple[StagePlan, ...]:
+        """그 Wave에서 물리 타당성 때문에 사람 확정이 필요한 auto Lock Stage(단계 22 K1, fail closed): 판정 파일
+        (`guard_lock_stages` — 못 읽음·어긋남·빠짐도 확정 필요) ∪ Lock을 쓴 Stage를 실행 자료로 다시 판정한 것
+        (`KnowledgeService.plan_guard_required` — 판정 파일을 고쳐도 빠지지 않음, 추가 탐색에서 가져온 Stage도)."""
+        out = list(guard_lock_stages(self._files, rid, plan, wave))
+        if recompute and self._knowledge is not None and plan.knowledge is not None:
+            for s in plan.stages:
+                if (s in out or s.wave != wave or s.kind != "fit" or s.lock_confirmation != "auto"
+                        or s.lock_output is None
+                        or not self._files.exists(f"{run_dir(rid)}/{s.result_dir}/locked_material.json")):
+                    continue
+                if self._knowledge.plan_guard_required(rid, s.stage_id):
+                    out.append(s)
+        return tuple(sorted(out, key=lambda s: s.index))
+
+    def lock_verdict(self, run_id: RunId, stage_id: str) -> "Verdict | None":
+        """Lock 확정 창의 판정(지금 근거 + 원인). 분류·카탈로그가 없으면 None."""
+        if self._knowledge is None:
+            return None
+        return self._knowledge.check_stage(str(run_id), stage_id)
+
+    def value_verdict(self, run_id: RunId, stage_id: str, values: dict[str, float]) -> "Verdict | None":
+        """모니터 파라미터 카드의 등급 판정(계획 근거, 원인 없음). 계획 근거가 없으면 None."""
+        if self._knowledge is None:
+            return None
+        return self._knowledge.grade_details(str(run_id), stage_id, values)
+
+    def _lock_wave(self, rid: str) -> "_LockWave":
+        """대기 Wave의 확정 대상: manual ∪ guard(판정 파일·다시 판정) ∪ 파이프라인이 기다리는 Stage(LOCK_AWAITING)."""
         st = self._store.load(rid)
         if st.status != RunStatus.AWAITING_LOCK:
             raise MatfitError(ErrorCode.INVALID_STATE, f"Lock 확정 대기 상태가 아니다: {st.status}")
-        if not reviewer or not reviewer.strip():
-            raise MatfitError(ErrorCode.INVALID_INPUT, "검토자가 없다")
         if st.last_checkpoint is None:
             raise MatfitError(ErrorCode.INVALID_STATE, "대기 체크포인트가 없다")
         ptr = st.last_checkpoint
@@ -260,33 +350,127 @@ class RunService:
         plan = self._frozen_plan(rid)
         wave = wave_of_checkpoint(plan, cp)
         manual = manual_lock_stages(plan, wave)
-        locks = {o: (lid, sha) for o, lid, sha in cp.locks}
-        target = next((s for s in manual if s.stage_id == stage_id), None)
+        extra = {s.stage_id for s in (*self._guard_stages(rid, plan, wave), *self._awaited_stages(rid, plan, wave))
+                 if s not in manual}
+        need = manual + tuple(s for s in plan.stages if s.stage_id in extra)
+        return _LockWave(plan, wave, need, frozenset(extra), {o: (lid, sha) for o, lid, sha in cp.locks})
+
+    def _judge(self, rid: str, stage_id: str) -> "tuple[Verdict | None, str]":
+        """사람 확정 지점의 판정(지금 근거)과 판정할 수 없는 이유(`KnowledgeService.judge_stage` — 판정 불가 단일 상태,
+        §5.6). 분류·카탈로그가 없으면 (None, "")."""
+        if self._knowledge is None:
+            return None, ""
+        try:
+            return self._knowledge.judge_stage(rid, stage_id)
+        except Exception as e:  # noqa: BLE001 - 판정할 수 없음
+            return None, f"판정 중 오류({type(e).__name__})"
+
+    def _note_need(self, rid: str, stage: StagePlan, guard_ids: frozenset[str],
+                   problem: str | None = None) -> tuple[str, bool]:
+        """판정 등급(`guard_denial`)과 별도로 확정 이유가 필요한 까닭과 사람만인가(§5.6): 판정할 수 없음(`_judge` — 받은
+        Lock·최선을 못 읽음, 판정 오류, 계획 근거 다시 판정 오류; manual Stage도) → 이유 + 사람만, 파이프라인이 물리
+        타당성 때문에 기다리는 auto Lock Stage → 이유 + 사람만(파이프라인 `confirmation_valid`가 guard Stage에 사람
+        검토자·이유를 요구 — 지금 근거 판정이 정상이어도). `problem`이 None이면 여기서 판정한다."""
+        if problem is None:
+            problem = self._judge(rid, stage.stage_id)[1]
+        if problem:
+            return f"{UNJUDGED_NOTE} — {problem}", True
+        if stage.stage_id in guard_ids:
+            return GUARD_STAGE_NOTE, True
+        return "", False
+
+    def lock_targets(self, run_id: RunId) -> tuple[str, ...]:
+        """대기 Wave에서 확정해야 다시 큐에 들어가는 Stage(manual ∪ guard ∪ 파이프라인이 기다리는 Stage, index 순 —
+        `confirm_lock`과 같은 목록). 대기 중이 아니면 ()."""
+        try:
+            return tuple(s.stage_id for s in self._lock_wave(str(run_id)).need)
+        except MatfitError:
+            return ()
+
+    def lock_note_reason(self, run_id: RunId, stage_id: str) -> str:
+        """Lock 확정 창: 판정 등급과 별도로 이유가 필요한 까닭(guard Stage·판정할 수 없음, `confirm_lock`과 같은 규칙).
+        대기 중이 아니거나 대상이 아니거나 필요 없으면 ""."""
+        rid = str(run_id)
+        try:
+            lw = self._lock_wave(rid)
+        except MatfitError:
+            return ""
+        stage = next((s for s in lw.plan.stages if s.stage_id == stage_id and s.wave == lw.wave), None)
+        return "" if stage is None else self._note_need(rid, stage, lw.guard_ids)[0]
+
+    def confirm_lock(self, run_id: RunId, stage_id: str, reviewer: str, note: str = "") -> RunSummary:
+        """`awaiting_lock` 실행의 대기 Wave Lock을 확인한다(확정 기록에 이 실행 `run_id`). 대기 Wave의 확정 대상
+        (manual ∪ 물리 타당성 guard ∪ 파이프라인이 기다리는 Stage)이 모두 유효하게 확인되면(`confirmation_valid` —
+        파이프라인과 같은 검사, 가져온 Stage는 조상 실행 기록도) 실행을 다시 큐에 넣는다(세대 번호 증가, 워커가 다음
+        Wave부터 이어 간다)."""
+        rid = str(run_id)
+        st = self._store.load(rid)
+        if st.status != RunStatus.AWAITING_LOCK:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"Lock 확정 대기 상태가 아니다: {st.status}")
+        if not reviewer or not reviewer.strip():
+            raise MatfitError(ErrorCode.INVALID_INPUT, "검토자가 없다")
+        lw = self._lock_wave(rid)
+        plan, wave, need, locks = lw.plan, lw.wave, lw.need, lw.locks
+        # 판정 파일과 무관하게 그 Wave의 Lock Stage는 확정 대상이 될 수 있다(판정은 아래에서 지금 근거로 다시 한다)
+        lockable = need + tuple(s for s in plan.stages if s.wave == wave and s.kind == "fit"
+                                and s.lock_output is not None and s not in need)
+        target = next((s for s in lockable if s.stage_id == stage_id), None)
         if target is None or f"{target.stage_id}.{target.lock_output}" not in locks:
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"대기 Wave의 manual Stage가 아니다: {stage_id} "
-                              f"(대상: {', '.join(s.stage_id for s in manual) or '-'})")
+                              f"(대상: {', '.join(s.stage_id for s in need) or '-'})")
+        # 물리 타당성(단계 22 K1 §5.6): 지금 근거로 다시 판정한다(판정 파일을 고쳐도 우회되지 않음). 판정 계산이 실패한
+        # 모든 경로는 하나의 "판정 불가"(problem) — 아래 `_note_need`가 이유 필수 + 사람만으로 받는다(manual Stage도)
+        verdict, problem = self._judge(rid, stage_id)
+        denial = guard_denial(verdict, reviewer, note)
+        if denial is not None:
+            raise denial
+        why, human_only = self._note_need(rid, target, lw.guard_ids, problem)
+        if why and human_only and reviewer.strip().startswith("agent:"):
+            judged = None if problem else verdict
+            raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{why}: 사람만 Lock 확정할 수 있습니다",
+                              detail=(("reason", "PLAUSIBILITY_HUMAN_ONLY"),
+                                      ("worst", str(judged.worst) if judged is not None else "unjudged"),
+                                      ("keys", ",".join(judged.flagged()) if judged is not None else "")))
+        if why and not note.strip():
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{why}: 확정 이유를 적어 주세요",
+                              issues=(Issue(ErrorCode.INVALID_INPUT, "note", GUARD_NOTE_REQUIRED),),
+                              detail=(("reason", "PLAUSIBILITY_NOTE"),
+                                      ("worst", str(verdict.worst) if verdict is not None else "unjudged"),
+                                      ("keys", ",".join(verdict.flagged()) if verdict is not None else "")))
         lock_id, sha = locks[f"{target.stage_id}.{target.lock_output}"]
         now = self._clock.now_utc()
-        self._files.write_json_atomic(lock_confirmation_path(rid, stage_id), {
-            "stage_id": stage_id, "lock_id": lock_id, "sha256": sha, "reviewer": reviewer, "note": note,
-            "time_utc": now}, kind="lock_confirmation")
+        body: dict[str, object] = {"stage_id": stage_id, "lock_id": lock_id, "sha256": sha, "reviewer": reviewer,
+                                   "note": note, "time_utc": now, "run_id": rid}
+        if verdict is not None:
+            body["plausibility"] = confirmation_block(verdict)
+        self._files.write_json_atomic(lock_confirmation_path(rid, stage_id), body, kind="lock_confirmation")
         summ = self._store.summary(rid)
         self._store.commit(rid, RunUpdate(st.generation, events=(NewEvent(
             stage_id, None, st.status.value, summ.done_count, summ.planned_count, MessageCode.LOCK_CONFIRMED,
             f"{lock_id} reviewer={reviewer}"),)))
+        if self._knowledge is not None:
+            self._knowledge.record_decision("lock", rid, stage_id, reviewer)
+        carried = plan.carried_ids()
+        ancestors = run_ancestors(self._files, self._store, rid) if carried else ()
 
-        def confirmed(s) -> bool:  # noqa: ANN001
+        def confirmed(s: StagePlan) -> bool:
             entry = locks.get(f"{s.stage_id}.{s.lock_output}")
             if entry is None:
                 return True
             rel = lock_confirmation_path(rid, s.stage_id)
-            if not self._files.exists(rel):
+            try:
+                data = self._files.read_json(rel) if self._files.exists(rel) else None
+            except (MatfitError, ValueError):
                 return False
-            data = self._files.read_json(rel)
-            return isinstance(data, dict) and data.get("sha256") == entry[1] and data.get("lock_id") == entry[0]
+            grade = None              # 조상 기록은 기록 당시 등급 ≥ 지금 요구 등급(파이프라인 Wave 경계와 같은 검사)
+            if s.stage_id in carried and s.stage_id in lw.guard_ids and self._knowledge is not None:
+                grade = self._knowledge.plan_guard_grade(rid, s.stage_id)
+            return confirmation_valid(data, run_id=rid, stage_id=s.stage_id, lock_id=entry[0], sha256=entry[1],
+                                      need_reason=s.stage_id in lw.guard_ids,
+                                      ancestors=ancestors if s.stage_id in carried else (), need_grade=grade)
 
-        if all(confirmed(s) for s in manual):
+        if all(confirmed(s) for s in need):
             self._store.requeue(rid)
         return self._store.summary(rid)
 
@@ -345,7 +529,9 @@ class RunService:
         profile = self._catalog.execution(str(prof["profile_id"]))  # type: ignore[index]
         # 이전 실행의 레시피(동결본)를 지금 프로젝트(기준값·절대 한계·데이터)로 다시 컴파일한다
         services = getattr(self._links, "services", None) or {}
-        compiler = RecipeCompiler(self._registry, self._projects.load(), self._catalog, self._files, services)
+        project = self._projects.load()
+        compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services,
+                                  knowledge=self._basis(project))
         plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode="recipe")
         self._last_warnings = compiler.warnings
         verify = self._verify_profile(profile, RunRequest("recipe", recipe_path))

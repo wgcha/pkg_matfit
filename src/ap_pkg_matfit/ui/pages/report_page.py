@@ -1,5 +1,8 @@
 """리포트 페이지: 실행 선택(탭을 열면 자동 갱신), 오버레이 HTML 열기, 승인(승인/보류/반려), 물성 카드 내보내기(발행),
-설계안 비교 카드(프로젝트 라이브러리)·설계안 비교."""
+설계안 비교 카드(프로젝트 라이브러리)·설계안 비교.
+
+물리 타당성(단계 22 K1 §5.7): 판정이 있으면 승인 칸 위에 요약 한 줄, 주의 이상이면 사유 필수 표시, 비물리면 [승인]을
+끈다(보류·반려는 됨). 실제 거부는 ApprovalService가 한다."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -10,6 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, Q
                                QPushButton, QSizePolicy, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
+from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, GUARD_GRADES, Grade, summary_text, verdict_lines
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
@@ -52,6 +56,10 @@ class ReportPage(QWidget):
         self.gate_label = QLabel("")
         self.gate_label.setWordWrap(True)
         self.gate_label.setProperty("note", True)
+        self.plaus_label = QLabel("")            # 물리 타당성 요약(판정이 없으면 숨김)
+        self.plaus_label.setWordWrap(True)
+        self.plaus_label.setVisible(False)
+        self._plaus = None                       # 지금 실행의 판정(지금 근거)
         self.reviewer_edit = QLineEdit()
         self.reviewer_edit.setPlaceholderText("예: eng.kim")
         self.reason_edit = QPlainTextEdit()
@@ -100,6 +108,7 @@ class ReportPage(QWidget):
         form.setVerticalSpacing(8)
         form.addRow("검토자", self.reviewer_edit)
         form.addRow("사유", self.reason_edit)
+        al.addWidget(self.plaus_label)
         al.addLayout(form)
         b1 = QHBoxLayout()
         for b in (self.approve_btn, self.hold_btn, self.reject_btn):
@@ -225,6 +234,7 @@ class ReportPage(QWidget):
         if rid is None:
             self.status_label.setText("-")
             self.path_label.setText("-")
+            self._show_plausibility(None)
             self._set_buttons(None, None)
             self._plot("")
             self._draw_overlay()
@@ -238,6 +248,7 @@ class ReportPage(QWidget):
         self.status_label.setText(f"{status_label(str(s.status))} · {APPROVAL_LABELS.get(s.approval_state, s.approval_state)}")
         self.path_label.setText(str(paths.html) if paths.html else "리포트가 아직 없습니다(실행 종료 후 자동 생성)")
         self.path_label.setToolTip(self.path_label.text())
+        self._show_plausibility(rid)
         self._set_buttons(str(s.status), s.approval_state, paths.html is not None)
         self.gate_label.setText(
             "" if (s.approval_state == "approved" and paths.material_card is not None) else
@@ -271,10 +282,48 @@ class ReportPage(QWidget):
         self._draw_overlay()
         self._show_ranks()
 
+    def _show_plausibility(self, rid: str | None) -> None:
+        """승인 칸 위 요약 한 줄 + 사유 필수 표시(주의 이상)."""
+        v = None
+        fn = getattr(self._app.approval_service, "plausibility", None)
+        if rid is not None and fn is not None:
+            try:
+                v = fn(rid)
+            except Exception as e:  # noqa: BLE001 - 표시 보조(승인 때 서비스가 다시 판정): 못 낸 이유를 보인다
+                self._plaus = None
+                self.plaus_label.setText(f"물리 타당성: 판정하지 못했습니다 — {describe_error(e)} (승인할 때 다시 판정합니다)")
+                self.plaus_label.setToolTip("")
+                theme.set_tone(self.plaus_label, "danger")
+                self.plaus_label.setVisible(True)
+                self.reason_edit.setPlaceholderText("판단 근거(게이트·검증 결과 등)")
+                return
+        self._plaus = v
+        if v is None:
+            self.plaus_label.setText("")
+            self.plaus_label.setVisible(False)
+            self.reason_edit.setPlaceholderText("판단 근거(게이트·검증 결과 등)")
+            return
+        text = f"물리 타당성: {GRADE_KO[v.worst]} · {summary_text(v)}"
+        if v.worst == Grade.UNPHYSICAL:
+            text += " — 비물리 값은 승인할 수 없습니다(보류·반려는 됨)"
+        elif v.worst in GUARD_GRADES:
+            text += " — 승인하려면 사유를 적어 주세요(필수)"
+        self.plaus_label.setText(text)
+        self.plaus_label.setToolTip("\n".join(verdict_lines(v)) + "\n카탈로그 값은 상온 기준입니다.")
+        theme.set_tone(self.plaus_label, "danger" if v.worst == Grade.UNPHYSICAL else
+                       "warning" if v.worst in GUARD_GRADES else "")
+        self.plaus_label.setVisible(True)
+        self.reason_edit.setPlaceholderText("판단 근거(필수: 물리 타당성 주의)" if v.worst in GUARD_GRADES
+                                            else "판단 근거(게이트·검증 결과 등)")
+
     def _set_buttons(self, status: str | None, approval: str | None, has_report: bool = False) -> None:
         can = status in _APPROVABLE
         for b in (self.approve_btn, self.hold_btn, self.reject_btn):
             b.setEnabled(can)
+        blocked = self._plaus is not None and self._plaus.worst == Grade.UNPHYSICAL
+        if blocked:
+            self.approve_btn.setEnabled(False)
+        self.approve_btn.setToolTip("물리 타당성: 비물리 값은 승인할 수 없습니다(보류·반려는 됨)." if blocked else "")
         # 승인 대기(pending) 중에는 발행하지 않는다: 승인·보류·반려 결정 뒤, 또는 승인 대상이 아닌 종료 실행만.
         self.publish_btn.setEnabled(status is not None and status not in _NOT_PUBLISHABLE and approval != "pending")
         self.open_btn.setEnabled(has_report)
@@ -364,6 +413,9 @@ class ReportPage(QWidget):
             self.message.setText("검토자 이름을 입력하세요.")
             return
         reason = self.reason_edit.toPlainText().strip()
+        if verdict == "approved" and self._plaus is not None and self._plaus.worst in GUARD_GRADES and not reason:
+            self.message.setText("물리 타당성 주의: 승인 이유를 적어 주세요")
+            return
         try:
             svc = self._app.approval_service
             now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")

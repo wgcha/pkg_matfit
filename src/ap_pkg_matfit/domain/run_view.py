@@ -280,6 +280,8 @@ class ParamRow:
     box: tuple[float, float] | None = None          # 최적화기의 현재 탐색 상자(적응형 탐색, 실행 중)
     pending: tuple[float, ...] = ()                 # 지금 평가 중인 후보들의 값
     evaluating: bool = False                        # value가 최적값이 아니라 평가 중 후보 값(아직 반영된 후보 없음)
+    grade: str = ""                                 # 물리 타당성 등급(단계 22 K1): "" | caution | at_limit | unphysical
+    grade_tip: str = ""                             # 등급 툴팁(범위·한계·출처)
 
     def frac(self, v: float) -> float | None:
         return bound_fraction(v, self.lower, self.upper)

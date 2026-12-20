@@ -476,14 +476,16 @@ RUN_CONFIRM_LOCK = ToolSpec(
         "run_id": RUN_ID, "stage_id": STAGE_ID,
         "note": {"type": "string", "maxLength": NOTE_MAX, "description": "확정 메모(Lock 확정 기록에 남는다)"}},
         ["run_id", "stage_id"]),
+    # APPROVAL_DENIED: 물리 타당성 guard Stage·판정 불가는 사람만 확정(단계 22 K1 PLAUSIBILITY_HUMAN_ONLY)
     hints=_hints(NOT_FOUND=("run_status",), INVALID_STATE=("run_status",), INVALID_INPUT=("run_status",),
-                 POLICY_DENIED=HUMAN_HINT),
+                 POLICY_DENIED=HUMAN_HINT, APPROVAL_DENIED=HUMAN_HINT),
     description=(
         "단계: 5. 실행(R2 operate 모드). Lock 확정 대기(awaiting_lock, run_wait의 lock_awaiting) 실행에서 manual Stage의 "
         "Lock을 확정해 다음 Wave로 진행한다. 에이전트가 제출한 실행이고 그 Stage 게이트가 passed일 때만 된다: 사람 실행은 "
         "NOT_AGENT_RUN, 사전 승인 발행 레시피 실행은 HUMAN_ONLY, continue_with_warning·stop은 POLICY_DENIED "
         "GATE_NOT_PASSED(사람 검토 — request_human_action "
-        "kind confirm_lock_warning). 먼저 result_stage_digest로 결과를 본다. 검토자는 agent:<세션 ID>로 남는다. data: "
+        "kind confirm_lock_warning). 물리 타당성 판정으로 사람 확정이 필요한 Stage(주의 이상·판정 불가)는 APPROVAL_DENIED "
+        "PLAUSIBILITY_HUMAN_ONLY(사람 검토). 먼저 result_stage_digest로 결과를 본다. 검토자는 agent:<세션 ID>로 남는다. data: "
         "run_id, stage_id, status, reviewer, manifest_hash, project_root. 다음: run_wait."))
 
 

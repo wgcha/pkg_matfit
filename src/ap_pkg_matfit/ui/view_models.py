@@ -32,7 +32,7 @@ MESSAGE_LABELS: Mapping[str, str] = {
     "APPROVAL_RECORDED": "승인 기록", "PUBLISHED": "발행 완료",
     "LOCK_AWAITING": "Lock 확정 대기", "LOCK_CONFIRMED": "Lock 확정",
     "LSDYNA_CHECK_STARTED": "LS-DYNA 검증 시작", "LSDYNA_CHECK_FINISHED": "LS-DYNA 검증 (GPU 대비)",
-    "SEARCH_SHIFTED": "탐색 범위",
+    "SEARCH_SHIFTED": "탐색 범위", "PLAUSIBILITY_CHECKED": "물리 타당성 판정",
 }
 
 _FALLBACK_ID = "stage"

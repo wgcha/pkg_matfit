@@ -32,6 +32,10 @@ class SearchSpace:
     kinds: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
     # 사용자 절대 한계가 hard_*를 좁힌 쪽(stage17, 기록·안내용): "" | "lower" | "upper" | "both". 비면 hard = 모델 한계.
     limited: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 절대 한계 출처(단계 22 K1): 차원별 (하한, 상한) 각 "" | "user" | "catalog". 카탈로그 한계가 없으면 빈 튜플.
+    limit_origins: tuple[tuple[str, str], ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 탐색 범위 출처 표시(manifest `bound_origins`): 차원별 "" | "catalog" | "history". 모두 빈 값이면 빈 튜플.
+    origins: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     @classmethod
     def from_jsonable(cls, s: dict) -> "SearchSpace":
@@ -41,10 +45,12 @@ class SearchSpace:
                    tuple(float(v) for v in s.get("hard_upper", ())),
                    tuple(float(v) for v in s.get("initial", ())), tuple(bool(v) for v in s.get("log_scale", ())),
                    tuple(str(v) for v in s.get("sources", ())), tuple(str(v) for v in s.get("kinds", ())),
-                   tuple(str(v) for v in s.get("limited", ())))
+                   tuple(str(v) for v in s.get("limited", ())),
+                   tuple((str(v[0]), str(v[1])) for v in s.get("limit_origins", ())),
+                   tuple(str(v) for v in s.get("origins", ())))
 
     def limit_sides(self) -> tuple[tuple[bool, ...], tuple[bool, ...]]:
-        """(하한이 사용자 절대 한계인 차원, 상한이 사용자 절대 한계인 차원). 없으면 모두 False."""
+        """(하한이 절대 한계(사용자·카탈로그)인 차원, 상한이 절대 한계인 차원). 없으면 모두 False."""
         lim = self.limited if len(self.limited) == len(self.keys) else ("",) * len(self.keys)
         return (tuple(v in ("lower", "both") for v in lim), tuple(v in ("upper", "both") for v in lim))
 
