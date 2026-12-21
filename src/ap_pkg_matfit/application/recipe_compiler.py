@@ -656,7 +656,7 @@ class RecipeCompiler:
                 warn(f"knowledge.{k}", BASELINE_OUT_OF_LIMIT)
         self.warnings = tuple(warnings)
         if issues:
-            raise MatfitError(_single_code(issues), f"레시피 {recipe.id} 컴파일 실패 ({len(issues)}건)",
+            raise MatfitError(_single_code(issues), f"계획 파일 {recipe.id} 컴파일 실패 ({len(issues)}건)",
                               issues=tuple(issues))
         snapshots: dict[str, tuple[Any, ...]] = {}       # RunPlan 칸 → 쓰는 케이스의 스냅샷(recipe_hash 정렬)
         for link in RECIPE_LINKS.all():

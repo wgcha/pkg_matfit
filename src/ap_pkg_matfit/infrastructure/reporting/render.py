@@ -277,6 +277,12 @@ _CHECK_STATUS_KO = {"compared": "비교함", "lsdyna_failed": "LS-DYNA 해석 �
 _VARIANT_STATUS_KO = {"ok": "성공", "partial": "일부 성공", "failed": "실패", "not_evaluated": "계산 못 함"}
 
 
+def _gate_detail(detail: str) -> str:
+    """합격 판정 사유 설명(저장된 글)을 쉬운 말로 바꿔 보인다. 저장 값은 그대로."""
+    return (detail.replace(": 평가 없음", ": 시도 결과 없음").replace("status=not_evaluated", "계산하지 못함")
+            .replace("status=", "상태="))
+
+
 def _case_source(key: str) -> str:
     case, _, side = key.partition(":")
     return f"{case} · {'시험' if side == 'observed' else '해석' if side == 'simulated' else side}"
@@ -299,7 +305,7 @@ def _warning_text(w: str) -> str:
     if head == "plausibility" and len(parts) >= 2:
         if parts[1] == "unclassified" and len(parts) >= 3:
             return f"물리 타당성: 종류 미지정 재료 {parts[2]}"
-        if parts[1] == "unphysical" and len(parts) >= 3:
+        if parts[1] == "unphysical" and len(parts) >= 3 and "만들지 않음" in parts[2]:
             return f"물리 타당성: {':'.join(parts[2:])}"
         if len(parts) >= 3:
             return f"물리 타당성: {GRADE_KO.get(parts[1], parts[1])} · {':'.join(parts[2:])}"
@@ -432,7 +438,7 @@ def _report_html(data: ReportData) -> str:
                      f'{_esc(KO.label(KO.GATE_POLICY_KO, st.gate.policy))})</span></p>')
             if st.gate.reasons:
                 h.append("<ul>" + "".join(f"<li>{_esc(KO.label(KO.GATE_REASON_KO, r.code))} {_esc(r.case_id)} "
-                                          f"{_esc(r.detail)}</li>" for r in st.gate.reasons) + "</ul>")
+                                          f"{_esc(_gate_detail(r.detail))}</li>" for r in st.gate.reasons) + "</ul>")
         else:
             h.append('<p class="meta">합격 판정 없음(미완료 단계)</p>')
         if st.search is not None:

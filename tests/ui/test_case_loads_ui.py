@@ -115,7 +115,7 @@ def test_delete_case_used_by_stage_prunes_recipe(make_window, project):
     assert loads.delete_selected() == [victim]
     assert all(victim not in r.cases for r in stage.model.rows)
     assert victim not in (project.root / project.recipe_path).read_text(encoding="utf-8")
-    assert "레시피 단계에서도 뺐습니다" in bend.load_message.text()
+    assert "계획 파일의 단계에서도 뺐습니다" in bend.load_message.text()
 
 
 def test_timestep_column_bulk_edit_and_save(make_window, project):

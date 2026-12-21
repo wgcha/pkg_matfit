@@ -149,7 +149,7 @@ def test_model_error_keeps_log_tail_in_detail(project, gateway, monkeypatch):
     runner, _ = _runner(app, project, profile)
     (out,) = runner.run(_requests(project, app, cases=("bend_a_front",)))
     assert out.status == "failed" and out.error_code == ErrorCode.NUMERICAL_FAILURE
-    assert "원격 잡 FAILED 종료 코드 3" in out.detail and "slurm: job finished" in out.detail
+    assert "원격 작업 FAILED 종료 코드 3" in out.detail and "slurm: job finished" in out.detail
     assert gateway.count("POST", "/api/jobs") == 1
 
 

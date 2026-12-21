@@ -164,7 +164,7 @@ def test_cpu_profile_plan_unchanged(project):
     assert "verify_profile" not in plan and "gpu_device" not in plan["profile"]
 
 
-@pytest.mark.parametrize("verify, msg", [("", "LS-DYNA 검증 프로필이 없다"), ("mock_gpu", "CPU")])
+@pytest.mark.parametrize("verify, msg", [("", "LS-DYNA 검증용 솔버 실행 설정이 없다"), ("mock_gpu", "CPU")])
 def test_gpu_verify_profile_required_and_cpu(project, verify, msg):
     _mock_gpu(project, verify)
     app = project.app()

@@ -12,7 +12,7 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|12.5|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -75,7 +75,7 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|12.5|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -138,7 +138,7 @@
    "checks": [
     "scaled_jacobian|True|0.707106781|>= 0.2|bad_elements=0",
     "aspect_ratio|True|12.5|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -201,7 +201,7 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|12.5|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -264,7 +264,7 @@
    "checks": [
     "scaled_jacobian|True|0.707106781|>= 0.2|bad_elements=0",
     "aspect_ratio|True|12.5|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -327,7 +327,7 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|12.5|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -390,7 +390,7 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|12.5|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -453,7 +453,7 @@
    "checks": [
     "scaled_jacobian|True|0.705702915|>= 0.2|bad_elements=0",
     "aspect_ratio|True|4.525483391|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -516,7 +516,7 @@
    "checks": [
     "scaled_jacobian|True|0.707106781|>= 0.2|bad_elements=0",
     "aspect_ratio|True|12.5|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -579,7 +579,7 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|12.5|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -642,7 +642,7 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|12.5|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=package gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -705,7 +705,7 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|20.0|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -768,7 +768,7 @@
    "checks": [
     "scaled_jacobian|True|0.707106781|>= 0.2|bad_elements=0",
     "aspect_ratio|True|20.0|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -831,7 +831,7 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|16.129032258|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.01||gap - 0.01| <= 0.0001|target=pcb gap=0.01",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -894,7 +894,7 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|10.0|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -957,12 +957,12 @@
    "checks": [
     "scaled_jacobian|True|0.705003629|>= 0.2|bad_elements=0",
     "aspect_ratio|True|10.0|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=pcb gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
     "rig_clearance|False|0.3|겹침 깊이 <= 0.0001(장착면 면 접촉 허용)|die/6534847: 0.2;emc/6534847: 0.3",
-    "rear_clearance|True|None|>= 0.0001|시험기 지그: 간극 검사(rig_clearance)",
+    "rear_clearance|True|None|>= 0.0001|시험기 지그: rig_clearance로 검사",
     "shared_interface_nodes|True|0.0|접합 경계 절점 집합 일치|"
    ],
    "ids": {
@@ -1021,7 +1021,7 @@
    "checks": [
     "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
     "aspect_ratio|True|3.98418477|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -1046,7 +1046,7 @@
    "checks": [
     "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
     "aspect_ratio|True|3.98418477|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -1071,7 +1071,7 @@
    "checks": [
     "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
     "aspect_ratio|True|3.98418477|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=pcb gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -1096,7 +1096,7 @@
    "checks": [
     "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
     "aspect_ratio|True|3.98418477|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|jig_support_l–장착면=0;jig_support_r–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=pcb gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -1121,7 +1121,7 @@
    "checks": [
     "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
     "aspect_ratio|True|3.98418477|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -1146,7 +1146,7 @@
    "checks": [
     "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
     "aspect_ratio|True|3.98418477|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -1171,7 +1171,7 @@
    "checks": [
     "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
     "aspect_ratio|True|3.98418477|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=package gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -1196,7 +1196,7 @@
    "checks": [
     "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
     "aspect_ratio|True|3.98418477|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=pcb gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",
@@ -1221,7 +1221,7 @@
    "checks": [
     "scaled_jacobian|True|0.705654066|>= 0.2|bad_elements=0",
     "aspect_ratio|True|3.98418477|<= 20.0|",
-    "id_range|True|0.0|한도 안·시험기 ID와 겹침 0|",
+    "id_range|True|0.0|한도 안·rig ID와 겹침 0|",
     "tie_gap|True|0.0||Δn| <= 0.0001|bending_jig–장착면=0;pcb–고정구=0;패키지 바닥–pcb=0",
     "tip_gap|True|0.09||gap - 0.09| <= 0.0001|target=pcb gap=0.09",
     "penetration|True|0.0|겹침 깊이 <= 0.0001|",

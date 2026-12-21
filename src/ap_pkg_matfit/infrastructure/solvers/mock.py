@@ -68,7 +68,7 @@ def _deck_payload(case: SimulationCase, recipe: RigRecipe | dict | None = None) 
         assert isinstance(rec, dict)
         if rec and rec.get("recipe_hash") != case.case.test_recipe_hash:
             raise MatfitError(ErrorCode.HASH_MISMATCH,
-                              f"시험 레시피 해시 불일치: {rec.get('recipe_hash')!r} != {case.case.test_recipe_hash!r}")
+                              f"시험 레시피가 확정 당시와 다릅니다: {rec.get('recipe_hash')!r} != {case.case.test_recipe_hash!r}")
         payload["chit"] = to_jsonable({
             "asm": g.chit, "recipe_hash": case.case.test_recipe_hash,
             "rig_has_mesh": rec.get("rig_has_mesh"), "spec": rec.get("chit"),

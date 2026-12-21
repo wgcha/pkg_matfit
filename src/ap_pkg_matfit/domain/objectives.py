@@ -297,7 +297,7 @@ def check_gate(result: "StageResult", policy: GatePolicy) -> GateDecision:
             present = {m.name for m in ev.metrics}
             for name in policy.required_metrics:
                 if name not in present:  # 요구 지표가 평가에 없으면 통과로 치지 않는다
-                    reasons.append(GateReason("METRIC_NOT_EVALUATED", ev.case_id, f"{name}: 시도 결과 없음"))
+                    reasons.append(GateReason("METRIC_NOT_EVALUATED", ev.case_id, f"{name}: 평가 없음"))
             for m in ev.metrics:
                 if policy.required_metrics and m.name not in policy.required_metrics:
                     continue

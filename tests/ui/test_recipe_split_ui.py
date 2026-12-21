@@ -439,7 +439,7 @@ def test_add_case_for_unconfirmed_combo_says_todo(make_window, tmp_path):
     _press(loads.add_btn)
     c = app.project_service.load().case("front_pkg_a")
     assert c is not None and c.condition_id == "bend_std:front" and c.bend_recipe_id is None
-    assert "조합 bend_std--pkg_a 미확정 — [시험 레시피 확정]" in bend.load_message.text()
+    assert "PKG별 시험 모델 bend_std--pkg_a 미확정 — [시험 레시피 확정]" in bend.load_message.text()
 
 
 # ---------------------------------------------------------------- E0: PKG 고르기·복사
