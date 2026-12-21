@@ -37,7 +37,7 @@ class ZipArchiver:  # Archiver
             rel = path[len(prefix):]
             p = run_root.joinpath(*PurePosixPath(rel).parts)
             if not p.is_file() or sha256_bytes(p.read_bytes()) != f["sha256"]:
-                raise MatfitError(ErrorCode.HASH_MISMATCH, f"발행 매니페스트와 파일이 다르다: {path}")
+                raise MatfitError(ErrorCode.HASH_MISMATCH, f"내보낸 파일 목록과 파일이 다르다: {path}")
             out.append(rel)
         return out
 

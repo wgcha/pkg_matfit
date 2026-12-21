@@ -706,7 +706,7 @@ def test_modifier_rules_parse_and_apply_on_synthetic_catalog():
     ([{"heads": ["die"], "tokens": ["Gel"]}], "정규화 토큰 하나"),
     ([{"heads": ["die"], "tokens": ["12"]}], "정규화 토큰 하나"),
     ([{"heads": ["die"], "tokens": []}], "tokens(수식 토큰 목록"),
-    ([{"tokens": ["gel"]}], "heads(이 계열 별칭 목록"),
+    ([{"tokens": ["gel"]}], "heads(이 재료 종류 별칭 목록"),
     ([{"heads": ["die"], "tokens": ["gel"], "reads_as": "semiconductor.syn_die"}], "reads_as는 다른 family"),
     ([{"heads": ["die"], "tokens": ["gel"], "note": "x"}], "모르는 칸 note"),
     ("die", "규칙 목록"),
@@ -970,7 +970,7 @@ def test_same_input_same_output():
 
 def test_evidence_text():
     c = M.classify(["L1_EMC_A1"], EMC_VALUES, {"top_cover"}, CAT)
-    assert M.evidence_text(c.candidates[0]) == "별칭 emc · 값 2/2 · 위치 맞음"
+    assert M.evidence_text(c.candidates[0]) == "다른 이름 emc · 값 2/2 · 위치 맞음"
     c = M.classify(["X1"], {"static_e": 9.0e5}, {"interlayer_thick"}, CAT)
     assert M.evidence_text(c.candidate("semiconductor.syn_die")) == "이름 근거 없음 · 값 0/1(한계 밖 1) · 위치 맞음"
     assert M.evidence_text(None) == "근거 없음"

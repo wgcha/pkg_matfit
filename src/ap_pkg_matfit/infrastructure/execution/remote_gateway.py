@@ -196,7 +196,7 @@ class GatewayClient:
         j = self._json("POST", "/api/jobs", data=body, content_type="application/x-www-form-urlencoded")
         jid = str(j.get("id") or j.get("job_id") or "")
         if not jid:
-            raise GatewayHTTPError(200, f"제출 응답에 job id가 없다: {sorted(j)}")
+            raise GatewayHTTPError(200, f"실행 요청 응답에 job id가 없다: {sorted(j)}")
         return jid
 
     # 3. 대기·취소
@@ -229,7 +229,7 @@ def describe_gateway_error(e: BaseException) -> str:
     if isinstance(e, GatewayHTTPError):
         if e.status in (401, 403):
             return (f"게이트웨이가 토큰을 거부했다(HTTP {e.status}). 게이트웨이 포털 'API 토큰' 화면에서 PAT를 다시 발급해 "
-                    "1. 환경 > 솔버 실행 프로필에 넣으세요.")
+                    "1. 환경 > 솔버 실행 설정에 넣으세요.")
         return f"게이트웨이 오류 {e}"
     return f"게이트웨이 연결 실패: {e}"
 
@@ -406,9 +406,9 @@ class GatewayExecutor:  # JobExecutor
             job.auth_fail_since = now
         if now - job.auth_fail_since > job.spec.timeout_s:
             return self._done(job, JobStatus(JobState.FAILED, None, ErrorCode.INVALID_INPUT,
-                                             f"{describe_gateway_error(e)} 원격 잡 {job.remote_id}은 게이트웨이에 남아 있을 수 있다."))
+                                             f"{describe_gateway_error(e)} 원격 작업 {job.remote_id}은 게이트웨이에 남아 있을 수 있다."))
         return JobStatus(JobState.RUNNING, None, None,
-                         "토큰 거부: 솔버 실행 프로필에 새 PAT를 넣으면 이어서 확인합니다")
+                         "토큰 거부: 솔버 실행 설정에 새 PAT를 넣으면 이어서 확인합니다")
 
     def _params(self) -> dict:
         p: dict = {"ncpu": int(self._profile.ncpu)}
@@ -548,7 +548,7 @@ class GatewayExecutor:  # JobExecutor
             return self._done(job, JobStatus(JobState.FAILED, code, ErrorCode.LICENSE_UNAVAILABLE,
                                              f"라이선스 불가(원격 {state})"))
         last = _last_line(log) or _last_line(self._logs_text(job))
-        detail = f"원격 잡 {state}" + (f" 종료 코드 {code}" if code is not None else "") + (f": {last}" if last else "")
+        detail = f"원격 작업 {state}" + (f" 종료 코드 {code}" if code is not None else "") + (f": {last}" if last else "")
         return self._done(job, JobStatus(JobState.FAILED, code, ErrorCode.NUMERICAL_FAILURE, detail))
 
     def _on_completed(self, job: _Job, info: Mapping[str, object]) -> JobStatus:
@@ -589,10 +589,10 @@ class GatewayExecutor:  # JobExecutor
         self._wd(spec).mkdir(parents=True, exist_ok=True)
         if not self._profile.gateway_url:
             return self._failed_at_submit(spec, ErrorCode.INVALID_INPUT,
-                                          "게이트웨이 주소 미설정: 1. 환경 > 솔버 실행 프로필에서 등록")
+                                          "게이트웨이 주소 미설정: 1. 환경 > 솔버 실행 설정에서 등록")
         if not self._token:
             return self._failed_at_submit(spec, ErrorCode.INVALID_INPUT,
-                                          "게이트웨이 개인 토큰 없음: 1. 환경 > 솔버 실행 프로필에서 입력")
+                                          "게이트웨이 개인 토큰 없음: 1. 환경 > 솔버 실행 설정에서 입력")
         try:
             data = flatten_deck(self._files, spec.deck.main.path)
         except MatfitError as e:
@@ -635,7 +635,7 @@ class GatewayExecutor:  # JobExecutor
     def poll(self, handle: JobHandle) -> JobStatus:
         job = self._jobs.get((handle.job_id, handle.scheduler_id))
         if job is None:
-            return JobStatus(JobState.UNKNOWN, None, None, "이 실행기가 제출한 잡이 아니다")
+            return JobStatus(JobState.UNKNOWN, None, None, "이 실행기가 실행 요청한 해석이 아니다")
         if job.status is not None:
             return job.status
         now = self._mono()
@@ -687,7 +687,7 @@ class GatewayExecutor:  # JobExecutor
         job = self._jobs.get((handle.job_id, handle.scheduler_id))
         if job is None or job.status is not None:
             return
-        detail = "취소(원격 잡 취소 요청)"
+        detail = "취소(원격 작업 취소 요청)"
         try:
             self._client.cancel(job.remote_id)
         except (GatewayUnavailable, GatewayHTTPError) as e:

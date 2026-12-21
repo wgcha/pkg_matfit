@@ -113,7 +113,7 @@ def _raw_fields(card) -> dict[str, float]:  # noqa: ANN001 - RawMaterialCard
     """원본 재료카드(단계 18)의 Mock 물성: hint의 e(필수)·pr·ro."""
     hint = dict(card.hint)
     if not hint.get("e"):
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"원본 카드 {card.name or card.card_id}: Mock용 E 없음")
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"원본 카드 {card.name or card.card_id}: 시험용 가상 솔버용 E 없음")
     return {k: float(hint[k]) for k in ("e", "pr", "ro") if k in hint}
 
 
@@ -512,7 +512,7 @@ class MockDeckBuilder:  # DeckBuilder
             raise MatfitError(ErrorCode.MESH_INVALID, "메쉬 검사 실패 모델로 덱을 만들 수 없다")
         payload = _deck_payload(case, self._recipe(case))
         if case.lock_static_hash is not None and payload["static_hash"] != case.lock_static_hash:
-            raise MatfitError(ErrorCode.LOCK_MISMATCH, "덱 정적 필드 지문이 Lock과 다르다")
+            raise MatfitError(ErrorCode.LOCK_MISMATCH, "덱의 정적 값이 확정값과 다릅니다")
         payload["output_request"] = to_jsonable(request)
         bundle = self._encoder.encode(case.material, case.card_context)
         mat = self._files.write_json_atomic(f"{target.path}/material.json", bundle, kind="mock_material")
@@ -637,7 +637,7 @@ class MockSolverProvider:  # SolverProvider
 
     def components(self, profile: ExecutionProfile) -> SolverComponents:
         if profile.solver_ref != SOLVER_REF:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"mock@1 프로필이 아니다: {profile.solver_ref}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"mock@1 솔버 실행 설정이 아니다: {profile.solver_ref}")
         enc = MockMaterialEncoder()
         return SolverComponents(MockDeckBuilder(self._files, enc),
                                 MockExecutor(self._files, self._opt, self._state, self._clock),

@@ -847,8 +847,8 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
         if end > ID_LIMIT[kind]:
             bad_ids.append(f"{kind}: {end} > {ID_LIMIT[kind]}")
         if n > 0 and _overlaps(kind, base, n, [u for u in c.rig_use if u.kind == kind]):
-            bad_ids.append(f"{kind}: [{base}, {end}] rig와 겹침")
-    out.append(_res("id_range", not bad_ids, float(len(bad_ids)), "한도 안·rig ID와 겹침 0", ";".join(bad_ids)))
+            bad_ids.append(f"{kind}: [{base}, {end}] 시험기와 겹침")
+    out.append(_res("id_range", not bad_ids, float(len(bad_ids)), "한도 안·시험기 ID와 겹침 0", ";".join(bad_ids)))
 
     # 파트별 정준 범위(메쉬 절점)
     def pnodes(k: int) -> np.ndarray:
@@ -966,7 +966,7 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
                 sep = max(b.lo[1] - phi[1], plo[1] - b.hi[1], b.lo[2] - phi[2], plo[2] - b.hi[2])
                 clears.append((b.name, float(sep)))
         if not clears:
-            out.append(_res("rear_clearance", True, None, f">= {tol}", "시험기 지그: rig_clearance로 검사"))
+            out.append(_res("rear_clearance", True, None, f">= {tol}", "시험기 지그: 간극 검사(rig_clearance)"))
         else:
             worst_c = min(v for _, v in clears)
             out.append(_res("rear_clearance", worst_c >= tol, worst_c, f">= {tol}",

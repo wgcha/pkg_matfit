@@ -60,7 +60,7 @@ def parse_gpu_hist(text: str) -> GpuHist:
         try:
             rows.append([float(c) for c in r])
         except ValueError as e:
-            raise MatfitError(ErrorCode.OUTPUT_MISSING, f"GPU 이력 수치 판독 실패: {e}") from e
+            raise MatfitError(ErrorCode.OUTPUT_MISSING, f"GPU 이력 수치 읽기 실패: {e}") from e
     if not rows:
         raise MatfitError(ErrorCode.OUTPUT_MISSING, "GPU 이력 파일에 행이 없다")
     data = np.array(rows, dtype=float)

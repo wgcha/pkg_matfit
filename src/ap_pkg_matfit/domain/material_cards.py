@@ -93,7 +93,7 @@ def safe_card_name(text: str, fallback: str) -> str:
 
 def check_material_key(material: str) -> str:
     if not isinstance(material, str) or not _MATERIAL_RE.fullmatch(material):
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"재료 키 형식 오류: {material!r}",
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"재료 이름 형식 오류: {material!r}",
                           issues=(Issue(ErrorCode.INVALID_INPUT, "material", "^[a-z0-9_]+$"),))
     return material
 

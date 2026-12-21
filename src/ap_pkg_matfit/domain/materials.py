@@ -160,10 +160,10 @@ def static_field_hash(
     d = values.as_dict()
     missing = [k for k in ks if k not in d]
     if missing:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"정적 키 값 누락: {missing}")
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"정적 변수 값 누락: {missing}")
     missing_u = [k for k in ks if k not in units]
     if missing_u:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"정적 키 단위 누락: {missing_u}")
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"정적 변수 단위 누락: {missing_u}")
     return content_hash({
         "model_id": model_id,
         "schema_version": schema_version,
@@ -178,16 +178,16 @@ def make_lock(
     keys: Sequence[str], model: MaterialModel, units: Mapping[str, str],
 ) -> LockedMaterialSet:
     if not decision.lock_allowed:
-        raise MatfitError(ErrorCode.GATE_FAILED, f"게이트 {decision.outcome}: Lock 생성 불가")
+        raise MatfitError(ErrorCode.GATE_FAILED, f"합격 판정이 '{decision.outcome}'라 확정값을 만들 수 없다")
     if decision.stage_id != result.stage_id or decision.result_hash != content_hash(result):
-        raise MatfitError(ErrorCode.LOCK_MISMATCH, "게이트 결정이 이 StageResult의 것이 아니다")
+        raise MatfitError(ErrorCode.LOCK_MISMATCH, "합격 판정이 이 단계 결과의 것이 아니다")
     if result.best_parameters is None:
         raise MatfitError(ErrorCode.INVALID_INPUT, "최적 파라미터가 없다")
     ks = tuple(sorted(set(keys)))
     absent = [k for k in ks if result.best_parameters.get(k) is None]
     if absent:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"best_parameters에 키 누락: {absent}",
-                          issues=tuple(Issue(ErrorCode.INVALID_INPUT, k, "키 누락") for k in absent))
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"best_parameters에 변수 누락: {absent}",
+                          issues=tuple(Issue(ErrorCode.INVALID_INPUT, k, "변수 누락") for k in absent))
     values = result.best_parameters.subset(ks)
     sh = static_field_hash(values, ks, model.model_ref, model.schema_version, units)
     warnings = tuple(f"{r.code}:{r.case_id}" for r in decision.reasons) \
@@ -220,7 +220,7 @@ def verify_lock(
             issues.append(bad(f"units.{k}", f"{u} != {units.get(k)}"))
     extra = _extra_value_keys(lock)
     if extra:
-        issues.append(bad("values", f"keys 밖의 값(해시 미보호): {extra}"))
+        issues.append(bad("values", f"keys 밖의 값(확정 검사 대상 아님): {extra}"))
     try:
         recomputed = static_field_hash(lock.values, lock.keys, lock.model_id,
                                        lock.schema_version, dict(lock.units))
@@ -228,7 +228,7 @@ def verify_lock(
         issues.append(bad("static_hash", e.message))
     else:
         if recomputed != lock.static_hash:
-            issues.append(bad("static_hash", "정적 해시 불일치"))
+            issues.append(bad("static_hash", "정적 값이 확정 당시와 다릅니다"))
     return tuple(issues)
 
 
@@ -240,7 +240,7 @@ def _extra_value_keys(lock: LockedMaterialSet) -> list[str]:
 
 def check_key_overlap(lock: LockedMaterialSet, dynamic_keys: Sequence[str]) -> tuple[Issue, ...]:
     return tuple(
-        Issue(ErrorCode.KEY_OVERLAP, k, f"Lock 정적 키와 탐색 키 겹침: {k}")
+        Issue(ErrorCode.KEY_OVERLAP, k, f"확정된 정적 변수와 탐색 변수 겹침: {k}")
         for k in sorted(set(lock.keys) & set(dynamic_keys))
     )
 
@@ -250,12 +250,12 @@ def merge_with_lock(
 ) -> ParameterSet:
     issues = check_key_overlap(lock, [k for k, _ in candidate.values])
     if issues:
-        raise MatfitError(ErrorCode.KEY_OVERLAP, "candidate가 Lock 키를 포함", issues=issues)
+        raise MatfitError(ErrorCode.KEY_OVERLAP, "후보(candidate)가 확정값 변수를 포함", issues=issues)
     extra = _extra_value_keys(lock)
     if extra:
-        raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock values에 keys 밖의 값: {extra}")
+        raise MatfitError(ErrorCode.LOCK_MISMATCH, f"확정값 values에 keys 밖의 값: {extra}")
     merged = baseline.merged(lock.values).merged(candidate)
     if static_field_hash(merged, lock.keys, lock.model_id, lock.schema_version,
                          dict(lock.units)) != lock.static_hash:
-        raise MatfitError(ErrorCode.LOCK_MISMATCH, "병합 결과의 정적 해시가 Lock과 다르다")
+        raise MatfitError(ErrorCode.LOCK_MISMATCH, "병합 결과의 정적 값이 확정값과 다르다")
     return merged

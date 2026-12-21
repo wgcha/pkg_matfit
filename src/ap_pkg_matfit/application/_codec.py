@@ -15,6 +15,7 @@ from ap_pkg_matfit.domain import (
     curves, materials, objectives, optimization, results, specimens,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.labels import internal_error
 
 T = TypeVar("T")
 
@@ -39,7 +40,7 @@ def decode(tp: Any, data: Any) -> Any:
     except MatfitError:
         raise
     except (KeyError, TypeError, ValueError) as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"역직렬화 실패({tp}): {e}") from e
+        raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"역직렬화 실패({tp}): {e}")) from e
 
 
 def _decode(tp: Any, data: Any) -> Any:
@@ -58,7 +59,7 @@ def _decode(tp: Any, data: Any) -> Any:
                 return _decode(a, data)
             except (MatfitError, KeyError, TypeError, ValueError) as e:
                 last = e
-        raise TypeError(f"Union 해석 실패: {last}")
+        raise TypeError(internal_error(f"Union 해석 실패: {last}"))
     if origin is Literal:
         if data not in typing.get_args(tp):
             raise ValueError(f"{data!r} ∉ {typing.get_args(tp)}")

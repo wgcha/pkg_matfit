@@ -44,9 +44,9 @@ def _recipe_issues(case: CaseSpec) -> list[Issue]:
     elif not (isinstance(rid, str) and _ID_RE.fullmatch(rid)):
         bad("test_recipe_id", f"시험 레시피 ID 형식 오류: {rid!r}")
     if rhash is None:
-        bad("test_recipe_hash", "시험 레시피 해시 누락")
+        bad("test_recipe_hash", "시험 레시피 식별값 누락")
     elif not (isinstance(rhash, str) and _HASH_RE.fullmatch(rhash)):
-        bad("test_recipe_hash", f"시험 레시피 해시는 64자 소문자 hex여야 한다: {rhash!r}")
+        bad("test_recipe_hash", f"시험 레시피 식별값은 64자 소문자 hex여야 한다: {rhash!r}")
     if case.impactor is not None:
         bad("impactor", "impact.chit@1의 충격체 재질은 시험 레시피(팁)가 정한다")
     if case.jig_overrides:

@@ -37,6 +37,7 @@ from ap_pkg_matfit.domain.rig_surface import boundary_scene
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.tests import MetricProfile, TestSetup
+from ap_pkg_matfit.domain.labels import internal_error
 
 from ._codec import decode
 from .evaluations import BuiltModel, ModelBuilder, _mid_card_context, mesh_invalid
@@ -132,7 +133,7 @@ def load_recipe(files: ProjectFiles, recipe_id: str, recipe_hash_: str, *, check
     check_files=False면 recipe.json(확정 목록 sha·재해시)만 보고 rig_fixed.k·model.k sha는 건너뛴다(조합 상태 표시용)."""
     _check_id(recipe_id)
     if not isinstance(recipe_hash_, str) or not _HASH_RE.fullmatch(recipe_hash_):
-        raise _invalid(f"시험 레시피 해시 형식 오류: {recipe_hash_!r}", "recipe_hash")
+        raise _invalid(f"시험 레시피 식별값 형식 오류: {recipe_hash_!r}", "recipe_hash")
     base = snapshot_dir(recipe_id, recipe_hash_)
     rel = f"{base}/recipe.json"
     if not files.exists(rel):
@@ -143,16 +144,16 @@ def load_recipe(files: ProjectFiles, recipe_id: str, recipe_hash_: str, *, check
     try:
         r: RigRecipe = decode(RigRecipe, json.loads(raw))
     except (MatfitError, ValueError) as e:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"recipe.json 판독 실패(변조?): {e}") from e
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 파일을 읽지 못했습니다(손상되었거나 바깥에서 고쳐졌을 수 있음): {e}") from e
     if not r.method_id:
         raise not_combo_error(rel)
     again = recipe_hash(r.rig, r.rig_fixed_sha256, r.package_geometry_hash, r.chit, r.ids)
     if again != recipe_hash_ or r.recipe_hash != recipe_hash_ or r.recipe_id != recipe_id:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 해시 불일치: {recipe_id}@{recipe_hash_[:12]}")
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 {recipe_id}가 확정 당시와 다릅니다. 바깥에서 고쳤다면 [시험 레시피 확정]을 다시 하세요")
     if package_geometry_hash(r.package) != r.package_geometry_hash:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, "시험 레시피 패키지 형상 해시 불일치")
+        raise MatfitError(ErrorCode.HASH_MISMATCH, "시험 레시피의 패키지 형상이 확정 당시와 다릅니다. [시험 레시피 확정]을 다시 하세요")
     if _combo_of(r.method_id, r.package.package_id) != recipe_id:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 조합 ID 불일치: {recipe_id} ≠ "
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 모델 이름 불일치: {recipe_id} ≠ "
                                                    f"{r.method_id}--{r.package.package_id}")
     if not check_files:
         return r
@@ -284,7 +285,7 @@ class RigRecipeLink(RecipeLink):
                 pass        # 다른 PKG를 가리킨다(이슈 76): 조합 검사(check_combo_compile)가 한 번만 알린다(단계 18)
             else:
                 bad(rpath, f"케이스 {c.case_id}: 패키지 {package.package_id} 형상이 시험 레시피 {r.recipe_id} "
-                           f"확정 때와 다르다(레시피 재확정 필요)")
+                           f"확정 때와 다르다(시험 레시피 재확정 필요)")
         why = rig_config_change(self.rig_config(scope.env, r.rig.rig_id), r.rig)   # 서비스 없으면 None
         if why is not None:
             bad(rpath, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 재확정 필요")
@@ -300,11 +301,11 @@ class RigRecipeLink(RecipeLink):
             cur = data.get("model", {}).get("sha256") if isinstance(data, dict) else None
         # 전역 라이브러리 참조 rig는 프로젝트 rig.json이 없다(라이브러리 항목은 덮어쓰지 않으므로 비교 생략)
         if files.exists(rel) and cur != r.rig.rig_sha256:
-            warn("chit.rig_changed", f"케이스 {c.case_id}: 시험 레시피 {r.recipe_id}의 rig 원본 해시가 현재 "
-                                     f"{r.rig.rig_id} rig.json과 다르다(스냅샷으로 진행)")
+            warn("chit.rig_changed", f"케이스 {c.case_id}: 시험 레시피 {r.recipe_id}의 시험기 원본이 현재 "
+                                     f"{r.rig.rig_id} rig.json과 다르다(확정 당시 사본으로 진행)")
         if not r.rig_has_mesh:
             if profile.solver_ref == LSDYNA_SOLVER_REF:
-                bad(rpath, f"케이스 {c.case_id}: 시험기 메쉬 없음 — LS-DYNA 실행 불가(rig {r.rig.rig_id})")
+                bad(rpath, f"케이스 {c.case_id}: 시험기 메쉬 없음 — LS-DYNA 실행 불가(시험기 {r.rig.rig_id})")
             else:
                 warn("chit.rig_mesh_missing", f"케이스 {c.case_id}: 시험기 메쉬 없음 — {profile.solver_ref}로만 "
                                               f"진행(LS-DYNA 실행 불가)")
@@ -334,7 +335,7 @@ class RigRecipeLink(RecipeLink):
             imported_mesh = None
             if package.kind == "imported":
                 if builder.package_mesh is None:
-                    raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 패키지 메쉬 로더가 없다(내부 배선 오류)")
+                    raise MatfitError(ErrorCode.INVALID_INPUT, internal_error("가져온 패키지 메쉬 로더가 연결되지 않음"))
                 imported_mesh = builder.package_mesh(package)
             mesh, _ = mesh_chit(geo.chit, recipe.chit.mesh, recipe.ids, recipe.rig_id_use, recipe.rig_parts,
                                 package=package, chit=recipe.chit, imported_mesh=imported_mesh)
@@ -342,7 +343,7 @@ class RigRecipeLink(RecipeLink):
                 raise mesh_invalid(mesh)
             if _cached_mesh_fingerprint(mesh) != recipe.mesh_fingerprint:
                 raise MatfitError(ErrorCode.HASH_MISMATCH,
-                                  f"시험 레시피 {recipe.recipe_id} 메쉬 지문이 확정 값과 다르다")
+                                  f"시험 레시피 {recipe.recipe_id} 메쉬가 확정 당시와 다릅니다. 바깥에서 고쳤다면 [시험 레시피 확정]을 다시 하세요")
             return geo, mesh, content_hash({"key": key, "mesh": recipe.mesh_fingerprint})
 
         geo, mesh, fp = builder.cached(key, make)
@@ -427,7 +428,7 @@ class RigRecipeService:
         INVALID_STATE — 방법 없는 확정본은 만들지 않는다, 계약 stage18d3 §5.1). 같은 해시 폴더가 있으면 쓰지 않고 그것을
         반환. 동적 μd = 정적 μs는 비움(None)으로 확정한다(저장 경로와 같은 정규화, 단계 18 D2)."""
         if not method_id:
-            msg = f"시험 레시피(방법) 없이 확정할 수 없다: {draft.recipe_id} — 방법 × PKG 조합으로 확정한다(confirm_combo)"
+            msg = f"시험 레시피(방법) 없이 확정할 수 없다: {draft.recipe_id} — 시험 레시피(방법)와 PKG를 정해 확정한다(confirm_combo)"
             raise MatfitError(ErrorCode.INVALID_STATE, msg, issues=(Issue(ErrorCode.INVALID_STATE, "method_id", msg),))
         draft = replace(draft, chit=normalized_friction(draft.chit))
         recipe_id = draft.recipe_id
@@ -574,7 +575,7 @@ class RigRecipeService:
         combos = [rid for rid in self._index() if (split_combo(rid) or ("",))[0] == method_id]
         runs = tuple(dict.fromkeys(r for rid in combos for r in (self._run_usage(rid) if self._run_usage else ())))
         if runs:
-            raise _invalid(f"시험 레시피 {method_id}의 조합을 쓰는 끝나지 않은 실행이 있어 삭제할 수 없다: "
+            raise _invalid(f"시험 레시피 {method_id}의 PKG별 시험 모델을 쓰는 끝나지 않은 실행이 있어 삭제할 수 없다: "
                            f"{', '.join(runs)} — '5. 실행·진행 상황'에서 그 실행이 끝나거나 취소된 뒤 지운다", "method_id")
         self._files.remove_dir(recipe_dir(method_id), RECIPES_DIR)
         write_index_methods(self._files, INDEX_FILE, [x for x in self.methods() if x != method_id], "rig_recipe_index")
@@ -650,7 +651,7 @@ class RigRecipeService:
             try:
                 rec = load_recipe(self._files, rid, h, check_files=False)   # 표시용: recipe.json만(파일 sha는 컴파일 검사)
             except MatfitError as e:
-                first = first or f"확정본 {h[:8]}을 읽을 수 없다: {e.message}"
+                first = first or f"확정 모델 {h[:8]}을 읽을 수 없다: {e.message}"
                 continue
             why = _combo_mismatch(m, package_id, pgh, rec, cur)
             if why is None:
@@ -674,7 +675,7 @@ class RigRecipeService:
         except MatfitError as e:
             if src is None or src.rig == stored.rig:    # 갱신 못 함(그 오류에 사유가 있다)·갱신 없음: 그대로
                 raise
-            msg = (f"{rig_refresh_reason(src.rig, stored.rig)} — 지금 시험기 설정으로 조합 {rid}를 확정할 수 없다: "
+            msg = (f"{rig_refresh_reason(src.rig, stored.rig)} — 지금 시험기 설정으로 PKG별 시험 모델 {rid}를 확정할 수 없다: "
                    f"{e.message}")
             raise MatfitError(e.code, msg, issues=e.issues or (Issue(e.code, "rig", msg),)) from e
         if src != stored:
@@ -795,23 +796,23 @@ class RigRecipeService:
             issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
 
         if cfg.rig_sha256 != rec.model.sha256:
-            bad("rig.rig_sha256", "초안의 rig 해시가 가져온 rig 원본과 다르다")
+            bad("rig.rig_sha256", "초안의 시험기가 가져온 시험기 원본과 다르다")
         pids = sorted(p.pid for p in rec.model.parts)
         role_pids = [pid for pid, _ in cfg.roles]
         if sorted(role_pids) != pids or len(set(role_pids)) != len(role_pids):
-            bad("rig.roles", "역할은 rig의 모든 PID를 정확히 한 번씩 가져야 한다")
+            bad("rig.roles", "역할은 시험기의 모든 PID를 정확히 한 번씩 가져야 한다")
         roles = dict(cfg.roles)
         for pid, role in cfg.roles:
             if role not in PART_ROLES:
                 bad(f"rig.roles.{pid}", f"알 수 없는 역할: {role!r}")
         mount = cfg.interface.mount_pid
         if roles.get(mount) != "fixed":
-            bad("rig.interface.mount_pid", f"장착 파트 {mount}는 rig의 fixed 파트여야 한다")
+            bad("rig.interface.mount_pid", f"장착 파트 {mount}는 시험기의 고정(fixed) 파트여야 한다")
         f = cfg.interface.force
         if f.contact == "rig" and f.entity_id not in {c.cid for c in rec.model.contacts}:
-            bad("rig.interface.force.entity_id", f"rig에 없는 접촉 cid: {f.entity_id}")
+            bad("rig.interface.force.entity_id", f"시험기에 없는 접촉 ID(cid): {f.entity_id}")
         if f.contact == "section" and roles.get(f.entity_id) != "fixed":
-            bad("rig.interface.force.entity_id", f"단면 센서 파트 {f.entity_id}는 rig의 fixed 파트여야 한다")
+            bad("rig.interface.force.entity_id", f"단면 센서 파트 {f.entity_id}는 시험기의 고정(fixed) 파트여야 한다")
         pkg = None
         if package_id is not None:
             pkg = self._projects.load().package(package_id)

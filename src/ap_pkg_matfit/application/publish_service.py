@@ -204,12 +204,12 @@ class PublishService:
     def publish(self, run_id: RunId, archive: bool = False) -> PublishManifest:
         state = self._store.load(run_id)
         if state.status not in TERMINAL:
-            raise MatfitError(ErrorCode.INVALID_STATE, f"종료되지 않은 실행은 발행할 수 없다: {state.status.value}")
+            raise MatfitError(ErrorCode.INVALID_STATE, f"종료되지 않은 실행은 내보낼 수 없다: {state.status.value}")
         if run_mode(self._files, run_id) == "verify":     # 가상검증(단계 19): 계획을 읽지 못해도 발행 대상 아님
-            raise MatfitError(ErrorCode.INVALID_STATE, "가상검증 실행은 발행 대상이 아니다")
+            raise MatfitError(ErrorCode.INVALID_STATE, "가상검증 실행은 내보내기 대상이 아니다")
         plan = load_plan(self._files, self._registry, self._catalog, run_id, state.plan_hash)
         if plan.mode != "recipe":
-            raise MatfitError(ErrorCode.INVALID_STATE, "model_only 실행은 발행 대상이 아니다")
+            raise MatfitError(ErrorCode.INVALID_STATE, "모델 생성만 한 실행은 내보내기 대상이 아니다")
         rd = run_dir(run_id)
         frozen_ref = _ref(self._files, f"{rd}/{FROZEN}", "frozen_result")
         result_hash = frozen_ref.sha256 if frozen_ref else ""
@@ -251,7 +251,7 @@ class PublishService:
         if decision is not None and decision.verdict != "approved":
             warnings.append(f"approval:{decision.verdict}:{decision.decision_id}")
         # 원본 재료카드 재료(단계 18)는 고정 재료라 피팅 결과가 아니므로 발행 카드에서 뺀다
-        warnings += [f"raw_card:{c.material}:{c.card_id}:발행 카드에서 제외(원본 카드 고정 재료)" for c in plan.raw_cards]
+        warnings += [f"raw_card:{c.material}:{c.card_id}:내보낸 카드에서 제외(원본 카드 고정 재료)" for c in plan.raw_cards]
         if pr is not None:
             warnings += [f"plausibility:{x}" for x in pr.verdict.flagged()]
             if pr.verdict.unclassified:

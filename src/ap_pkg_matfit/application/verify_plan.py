@@ -57,7 +57,7 @@ from .recipe_compiler import RecipeCompiler
 from .recipe_links import RECIPE_LINKS, link_for
 from .registry import Registry
 
-SYNTHETIC_NOTE = "합성 데이터: 이 프로필에서 비교 안 함"
+SYNTHETIC_NOTE = "가상 시험 데이터: 이 솔버 실행 설정에서는 비교 안 함"
 QC_FAIL_NOTE = "장비 QC 실패 데이터"
 
 # card_id → (card.json 항목, card.k 텍스트). 덮어쓰기 카드를 읽는다(§2.2).
@@ -316,7 +316,7 @@ class VerifyCompiler:
         error = ""
         for o in v.overrides:
             if o.material not in mats:
-                error = f"재료 키 {o.material}가 PKG {pkg.package_id}에 없다"
+                error = f"재료 이름 {o.material}가 PKG {pkg.package_id}에 없다"
                 entries[o.material] = o.card_id
                 continue
             try:
@@ -410,24 +410,24 @@ class VerifyCompiler:
         if link is None:
             kind = TEST_KINDS.get(c.test_id)
             label = kind.label if kind is not None else c.test_id
-            return CellExclusion(v, c.case_id, "no_link", f"{label}: 시험 레시피 조합이 없는 시험"), CellInfo(), None
+            return CellExclusion(v, c.case_id, "no_link", f"{label}: PKG별 시험 모델이 없는 시험"), CellInfo(), None
         method: str | None = condition_method(c.condition_id) if c.condition_id else None
         if method is None:
             combo = linked_combo(self._files, link, c)
             method = combo[1] if combo is not None else None
         if method is None:           # 조건도 조합 연결도 없는 케이스(조건 없는 예전 연결 분기는 D3 뒤 없음)
             return (CellExclusion(v, c.case_id, "no_condition",
-                                  "시험 레시피 조건 없음 — 3단계에서 조건을 고르거나 2단계에서 확정"), CellInfo(), None)
+                                  "시험 레시피 조건 없음 — 3. 시험 케이스·데이터 탭에서 조건을 고르거나 2. 모델 탭에서 확정"), CellInfo(), None)
         try:
             rid = combo_id(method, p)
             st = self._combo_status(link.kind, method, p)
         except MatfitError as e:
-            return (CellExclusion(v, c.case_id, "combo", f"조합 {method}--{p}: {e.message}"),
+            return (CellExclusion(v, c.case_id, "combo", f"PKG별 시험 모델 {method}--{p}: {e.message}"),
                     CellInfo("미확정"), None)
         state = st.state
         if st.state != "확정" or not st.recipe_hash:
             why = st.reason or f"2. 모델에서 시험 레시피 {method}의 적용 PKG에 {p}를 넣고 확정"
-            return (CellExclusion(v, c.case_id, "combo", f"조합 {rid} {st.state}: {why}", rid),
+            return (CellExclusion(v, c.case_id, "combo", f"PKG별 시험 모델 {rid} {st.state}: {why}", rid),
                     CellInfo(state), None)
         combo_s = f"{rid}@{st.recipe_hash}"
         case = link.with_link(c, rid, st.recipe_hash)

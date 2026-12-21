@@ -99,8 +99,8 @@ def merge_limit(limit: "Limit | None", default_limit: "Limit | None" = None,
     return (out[0], out[1]), (origin[0], origin[1])
 
 
-LIMIT_CONFLICT_GUIDE = ("반대쪽 한계도 직접 넣거나, 로컬 카탈로그 한계를 근거와 함께 바꾸세요. "
-                        "카탈로그 범위 밖 값은 Lock·승인에서 비물리로 막힙니다")
+LIMIT_CONFLICT_GUIDE = ("반대쪽 한계도 직접 넣거나, 내 참고값표의 한계를 근거와 함께 바꾸세요. "
+                        "참고값표 범위 밖 값은 확정값·승인에서 물리적으로 불가능한 값으로 막힙니다")
 
 
 def limit_conflict(limit: "Limit | None", origin: tuple[str, str], src: str = "") -> str:
@@ -111,7 +111,7 @@ def limit_conflict(limit: "Limit | None", origin: tuple[str, str], src: str = ""
         return ""
     if any(not math.isfinite(v) for v in (lo, hi)):
         return ""
-    other = "카탈로그" if "catalog" in origin else "기본"
+    other = "참고값표" if "catalog" in origin else "기본"
     s = f"({src})" if src else ""
     if origin[1] == "user":
         cmp = "보다 낮음" if hi < lo else "보다 높지 않음"

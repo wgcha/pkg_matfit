@@ -38,7 +38,7 @@ class CsvCurveImporter:  # CurveImporter
             x = np.array([float(r[xi]) for r in rows])
             y = np.array([float(r[yi]) for r in rows])
         except (ValueError, IndexError) as e:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"수치 판독 실패: {source.path}: {e}") from e
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"수치 읽기 실패: {source.path}: {e}") from e
         try:
             x_kind = AxisKind(mapping.x_kind)
         except ValueError as e:

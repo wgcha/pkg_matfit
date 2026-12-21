@@ -295,7 +295,7 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
     if "id_range" in failed:
         out.append(CheckIssue("id_range", "ID 범위", None, None, None, (), (), (),
                               "생성 ID가 한도를 넘거나 시험기 ID와 겹칩니다. 상세 칸의 종류(node·element 등)를 보고 "
-                              "레시피의 ID 시작값을 시험기 최대 ID보다 크게 두세요."))
+                              "시험 레시피의 ID 시작값을 시험기 최대 ID보다 크게 두세요."))
     for name in sorted(failed - {"rig_clearance", "penetration", "tip_gap", "tie_gap", "rear_clearance",
                                   "scaled_jacobian", "aspect_ratio", "id_range", "tied_interface",
                                   "min_inplane_size"}):

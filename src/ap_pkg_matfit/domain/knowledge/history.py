@@ -119,7 +119,7 @@ def material_decisions(verdict: Verdict | None, fitted: Mapping[str, float],
         mine = {k: g for k, g in kg.items() if k.startswith(prefix)}
         w = worst(mine.values())
         if w == Grade.UNPHYSICAL:
-            skipped.append(f"{m}: 비물리")
+            skipped.append(f"{m}: 물리적으로 불가능")
             continue
         vals = {p: float(x) for p, x in sorted(by_mat[m].items())
                 if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))}

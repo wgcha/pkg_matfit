@@ -69,7 +69,7 @@ def read_package(data: bytes, name: str) -> RigReadResult:
                           issues=(Issue(ErrorCode.INVALID_INPUT, "package.import.elements", "고체 요소 0개"),))
     kinds = Counter(ELEMENT_KINDS[k] for k in mesh.kinds.tolist())
     if kinds.get("tet10"):
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"tet10 요소 {kinds['tet10']}개 — v1 미지원(8절점 슬롯만)",
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"tet10 요소 {kinds['tet10']}개 — tet10 요소는 아직 지원하지 않습니다(8절점 고체 요소만)",
                           issues=(Issue(ErrorCode.INVALID_INPUT, "package.import.elements", "tet10 미지원"),))
     extra: list[Issue] = []
     degen = {k: n for k, n in kinds.items() if k in ("penta6", "tet4")}

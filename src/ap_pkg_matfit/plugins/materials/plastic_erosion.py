@@ -94,7 +94,7 @@ class PlasticErosion:
             if m is not None and mode_of.get(m.group(1)) == _CARD:
                 continue
             if m is None or m.group(2) not in _BY_NAME:
-                bad(key, "알 수 없는 파라미터 키")
+                bad(key, "알 수 없는 파라미터 이름")
                 continue
             spec = _BY_NAME[m.group(2)]
             if not (math.isfinite(v) and spec.lower <= v <= spec.upper):

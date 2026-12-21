@@ -4,7 +4,7 @@ v1을 읽는 유일한 모듈이다. 원본 폴더에는 아무것도 쓰지 않
 `copier.files(src, read_only=True)`로 읽는다. 변환은 대상의 형제 tmp 폴더에서 한다 → v2 검사 → 원본 불변 재확인 → rename.
 
 매핑(§4) 요약:
-- 굽힘: 연결된 케이스를 (v1 레시피, 시험)으로 묶어 v1 레시피 1개 = 방법 1개. 방법 값은 기준 케이스(매니페스트 순서 첫
+- 굽힘: 연결된 케이스를 (예전 시험 레시피, 시험)으로 묶어 예전 시험 레시피 1개 = 방법 1개. 방법 값은 기준 케이스(매니페스트 순서 첫
   케이스), 케이스 서명(방향·굽힘선·스팬 이동·지그·재질·마찰)마다 조건 하나. 연결 안 된 케이스는 `bend3pt_v1`/`bend4pt_v1`.
 - CHIT: 초안에서 PKG를 뗀 방법 `<R>`. 연결 스냅샷이 초안과 다르면 그 스냅샷으로 `R_<h6>`. S9 파생본은 같은 사양이면 기준
   방법 applies_to에 PKG를 더한다. 연결 안 된 케이스는 (방향, PKG)가 맞는 방법이 정확히 하나일 때만 배정한다.
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 DEFAULT_MESH = "aligned_hexa_v1"
 PROJECT_V1_FILE = f"{LEGACY_DIR}/project.v1.json"
-RUN_CANCEL_DETAIL = "v1 변환: 복사본에서 취소(원본은 그대로)"
+RUN_CANCEL_DETAIL = "예전 버전 변환: 복사본에서 취소(원본은 그대로)"
 CANCEL_MSG = "변환을 취소했다(원본은 그대로)"
 SOURCE_CHANGED_MSG = "변환 중 원본이 바뀌었다(다른 프로그램이 쓰는 중) — 닫고 다시"
 ALREADY_V2_MSG = "이미 v2 프로젝트다 — 변환할 필요가 없다"
@@ -217,7 +217,7 @@ def _combo_ok(mid: str, pkg: str) -> bool:
 
 
 def v1_method_id(raw: str, taken: set[str] | frozenset[str], pkgs: Sequence[str]) -> tuple[str, str | None]:
-    """v1 레시피 ID → 방법 ID(§4.5). 그대로 쓸 수 있으면(방법 ID 규칙·겹치지 않음·모든 PKG 조합 ≤ 64자) (raw, None).
+    """예전 시험 레시피 ID → 방법 ID(§4.5). 그대로 쓸 수 있으면(방법 ID 규칙·겹치지 않음·모든 PKG 조합 ≤ 64자) (raw, None).
     아니면 `--` 정리·앞뒤 `-` 떼기·정규식 밖 글자 → `_`·길이 맞춰 자르기 + 접미사 `_v1`, `_v1_2`, `_v1_3`… 중 처음 빈 것.
     61자를 넘는 PKG는 계산에서 뺀다(호출자가 applies_to에서 뺀다). 만들 수 없으면 INVALID_INPUT."""
     ps = [p for p in dict.fromkeys(pkgs) if len(p) <= _MAX_PKG]
@@ -241,7 +241,7 @@ def v1_method_id(raw: str, taken: set[str] | frozenset[str], pkgs: Sequence[str]
         cand = s[:limit].rstrip("-") + suffix
         if fits(cand):
             return cand, raw
-    raise MatfitError(ErrorCode.INVALID_INPUT, f"v1 레시피 {raw}의 방법 ID를 만들 수 없다(PKG ID가 너무 김)")
+    raise MatfitError(ErrorCode.INVALID_INPUT, f"예전 시험 레시피 {raw}의 방법 ID를 만들 수 없다(PKG ID가 너무 김)")
 
 
 def _h12(h: str) -> str:
@@ -458,7 +458,7 @@ class _Mapper:
                 if snap is not None and snap.recipe_id == name and snap.recipe_hash == h:
                     f.v1[h] = snap
                 else:
-                    self.warn(f"v1 확정본을 읽지 못해 건너뜀: {base}/{name}@{h[:8]}")
+                    self.warn(f"예전 확정 모델을 읽지 못해 건너뜀: {base}/{name}@{h[:8]}")
             f.combo = with_m and not f.v1 and not f.draft
             out[name] = f
         return out
@@ -515,7 +515,7 @@ class _Mapper:
                 keep.remove(longest)
                 dropped.append(longest)
         for p in dropped:
-            self.warn(f"{what} {raw}: PKG ID {p}가 길어 조합을 만들 수 없음 — 그 PKG 케이스는 미배정")
+            self.warn(f"{what} {raw}: PKG ID {p}가 길어 PKG별 시험 모델을 만들 수 없음 — 그 PKG 케이스는 미배정")
         if old is not None:
             self.renamed.append((old, mid))
         taken.add(mid)
@@ -550,7 +550,7 @@ class _Mapper:
                 f = folders.get(pair[0])
                 snap = f.v1.get(pair[1]) if f is not None else None
                 if snap is None:
-                    self.warn(f"케이스 {c.case_id}: v1 굽힘 레시피 {pair[0]}@{pair[1][:8]} 확정본이 없어 연결 안 된 "
+                    self.warn(f"케이스 {c.case_id}: 예전 굽힘 시험 레시피 {pair[0]}@{pair[1][:8]} 확정 모델이 없어 연결 안 된 "
                               "케이스로 변환")
             key = (pair[0], c.test_id) if snap is not None else ("", c.test_id)
             if key not in groups:
@@ -560,13 +560,13 @@ class _Mapper:
                     tests.append(c.test_id)
                     raw = rid if len(tests) == 1 else f"{rid}_{_pt(c.test_id)}"
                     if len(tests) > 1:
-                        self.warn(f"v1 굽힘 레시피 {rid}에 시험이 둘 이상 — {raw}로 나눔")
+                        self.warn(f"예전 굽힘 시험 레시피 {rid}에 시험이 둘 이상 — {raw}로 나눔")
                     groups[key] = _BendGroup(raw, c.test_id, [], "bend_recipe", _ref(rid, pair[1]), snap)
                 else:
                     groups[key] = _BendGroup(f"bend{_pt(c.test_id)}_v1", c.test_id, [], "bend_unlinked", None, None)
                 order.append(key)
             groups[key].cases.append(c)
-        # 케이스 없는 v1 레시피: 마지막 확정본 조건으로
+        # 케이스 없는 예전 시험 레시피: 마지막 확정본 조건으로
         used = {k[0] for k in order if k[0]}
         for name in sorted(folders):
             f = folders[name]
@@ -585,8 +585,8 @@ class _Mapper:
             for i, (test_id, cs) in enumerate(by_test.items()):
                 raw = name if i == 0 else f"{name}_{_pt(test_id)}"
                 g = _BendGroup(raw, test_id, cs, "bend_recipe", _ref(name, h), snap, pseudo=True)
-                g.notes.append("연결된 케이스 없음 — 확정본 조건으로 만듦")
-                self.warn(f"v1 굽힘 레시피 {name}: 연결된 케이스 없음 — 확정본 조건으로 만듦")
+                g.notes.append("연결된 케이스 없음 — 확정 모델 조건으로 만듦")
+                self.warn(f"예전 굽힘 시험 레시피 {name}: 연결된 케이스 없음 — 확정 모델 조건으로 만듦")
                 key = (f"\0{name}", test_id)
                 groups[key] = g
                 order.append(key)
@@ -640,7 +640,7 @@ class _Mapper:
             if p not in pkgs:
                 pkgs.append(p)
             if snap_pkg is not None and p != snap_pkg:
-                self.warn(f"케이스 {c.case_id}의 PKG {p} ≠ v1 확정 PKG {snap_pkg} — 조합은 시편 PKG 기준")
+                self.warn(f"케이스 {c.case_id}의 PKG {p} ≠ 예전 확정 PKG {snap_pkg} — PKG별 시험 모델은 시편 PKG 기준")
         mid, applies, dropped = self.assign_ids(g.raw_id, pkgs, taken, "굽힘")
         method = BendMethod(mid, g.test_id, base.jig_profile_id, mov, mesh_id, tuple(conds), tuple(applies),
                             support_material=base.support_material, punch_material=base.punch_material,
@@ -678,7 +678,7 @@ class _Mapper:
                 try:
                     d = decode(RigRecipeDraft, self._json(f"{RECIPES_DIR}/{name}/draft.json"))
                 except (MatfitError, ValueError, TypeError, KeyError):
-                    self.warn(f"v1 CHIT 초안을 읽지 못해 건너뜀: {name}")
+                    self.warn(f"예전 CHIT 초안을 읽지 못해 건너뜀: {name}")
             drafts[name] = d
         derived: dict[str, tuple[str, str, str]] = {}
         for name, d in drafts.items():
@@ -708,10 +708,10 @@ class _Mapper:
             if not hs:
                 return None
             s: RigRecipe = f.v1[hs[-1]]
-            self.warn(f"v1 CHIT 레시피 {name}: 초안 없음 — 마지막 확정본으로 만듦")
+            self.warn(f"예전 CHIT 시험 레시피 {name}: 초안 없음 — 마지막 확정 모델로 만듦")
             p = _RigPlan(name, s.rig, s.chit, s.ids, "", [s.package.package_id], "rig_snapshot", _ref(name, hs[-1]))
             p.combo_refs[s.package.package_id] = _ref(name, hs[-1])
-            p.notes.append("초안 없음 — 마지막 확정본으로 만듦")
+            p.notes.append("초안 없음 — 마지막 확정 모델로 만듦")
             return p
 
         for name in sorted(n for n, f in folders.items() if f.is_v1 and n not in derived):
@@ -756,8 +756,8 @@ class _Mapper:
             f = folders.get(rid)
             snap = f.v1.get(h) if f is not None else None
             if snap is None:
-                self.warn(f"케이스 {c.case_id}: v1 CHIT 레시피 {rid}@{h[:8]} 확정본이 없어 조건 없음")
-                self.unassign(c, _ref(rid, h), "v1 확정본 없음")
+                self.warn(f"케이스 {c.case_id}: 예전 CHIT 시험 레시피 {rid}@{h[:8]} 확정 모델이 없어 조건 없음")
+                self.unassign(c, _ref(rid, h), "예전 확정 모델 없음")
                 continue
             target = merged.get(rid, rid)
             p = plans.get(target)
@@ -768,7 +768,7 @@ class _Mapper:
                     p = _RigPlan(key, snap.rig, snap.chit, snap.ids, "", [snap.package.package_id], "rig_snapshot",
                                  _ref(rid, h))
                     p.combo_refs[snap.package.package_id] = _ref(rid, h)
-                    p.notes.append(f"초안과 다른 확정본 {rid}@{h[:8]}에서 만듦")
+                    p.notes.append(f"초안과 다른 확정 모델 {rid}@{h[:8]}에서 만듦")
                     plans[key] = p
             p.cases.append(c.case_id)
             pk = self.pkg_of(c)
@@ -894,7 +894,7 @@ def _schema_gate(files: "ProjectFiles") -> int:
         raise MatfitError(ErrorCode.INVALID_STATE, ALREADY_V2_MSG)
     if schema != V1_SCHEMA:
         raise MatfitError(ErrorCode.INVALID_INPUT,
-                          f"알 수 없는 프로젝트 스키마: {schema}(이 버전은 {PROJECT_SCHEMA}까지 읽음)")
+                          f"알 수 없는 프로젝트 파일 형식 버전: {schema}(이 버전은 {PROJECT_SCHEMA}까지 읽음)")
     return schema
 
 
@@ -1154,7 +1154,7 @@ def _verify(env: MigrationEnv, src: str, tmp: str, mp: _Mapping, tmp_files: "Pro
             except MatfitError:
                 data = None
             if not isinstance(data, Mapping) or not data.get("method_id"):
-                bad.append(f"legacy_v1 밖에 method_id 없는 확정본이 남았다: {rel}")
+                bad.append(f"legacy_v1 밖에 method_id 없는 확정 모델이 남았다: {rel}")
     # 케이스: 굽힘 조건 사본·setup 같음, CHIT 방향 = 방법 방향, 값 같음
     old = {c.case_id: c for c in mp.manifest.cases}
     methods_r = {r.method_id: r for r, _ in mp.rig_methods}
@@ -1171,7 +1171,7 @@ def _verify(env: MigrationEnv, src: str, tmp: str, mp: _Mapping, tmp_files: "Pro
                 if case_from_condition(chk.bend.method(mid), key, c) != c:
                     bad.append(f"케이스 {c.case_id}: 조건 {mid}:{key} 사본과 다르다")
                 if setup_hash(registry, o) != setup_hash(registry, c):
-                    bad.append(f"케이스 {c.case_id}: 시험 설정 해시가 바뀌었다")
+                    bad.append(f"케이스 {c.case_id}: 시험 설정이 바뀌었다")
             except MatfitError as e:
                 bad.append(f"케이스 {c.case_id}: {e.message}")
         elif c.condition_id and condition_method(c.condition_id) in methods_r and c.case_id in {
@@ -1192,9 +1192,9 @@ def _verify(env: MigrationEnv, src: str, tmp: str, mp: _Mapping, tmp_files: "Pro
     for kind, rid in mp.combos:
         s = table.get((kind, rid))
         if s is None:
-            bad.append(f"조합 표에 없다: {rid}")
-        elif s.state != "재확정 필요" or not s.reason.startswith("v1 변환"):
-            bad.append(f"조합 {rid} 상태가 '재확정 필요'가 아니다: {s.state} {s.reason}")
+            bad.append(f"PKG별 시험 모델 표에 없다: {rid}")
+        elif s.state != "재확정 필요" or not s.reason.startswith("예전 버전 변환"):
+            bad.append(f"PKG별 시험 모델 {rid} 상태가 '재확정 필요'가 아니다: {s.state} {s.reason}")
     # 파일: 크기 같음, 16 MiB 이하는 sha 같음(하드링크는 같은 inode라 건너뜀)
     sizes = {f.rel: f.size for f in tree.files}
     for f in copied:
@@ -1448,7 +1448,7 @@ def plan_lines(plan: MigrationPlan, hardlink: bool = True, dest: DestCheck | Non
              f"(굽힘 {c.get('cases_bend', 0)} · CHIT {c.get('cases_chit', 0)} · 그 밖 {c.get('cases_other', 0)})"
              f" · 데이터 {c.get('datasets', 0)} · {runs}"]
     lines += [method_line(p) for p in plan.methods]
-    lines.append(f"다시 확정할 조합 {len(combo_pairs(plan.methods))}개")
+    lines.append(f"다시 확정할 PKG별 시험 모델 {len(combo_pairs(plan.methods))}개")
     lines.append(size_line(plan, hardlink, dest))
     return lines
 
@@ -1460,7 +1460,7 @@ def result_lines(result: MigrationResult, methods: Sequence[MethodPlan] = ()) ->
     n = len(result.combos_to_reconfirm)
     bend = sum(1 for k, c in pairs if k == "bend" and c in todo)
     rig = sum(1 for k, c in pairs if k == "rig" and c in todo)
-    lines = [f"변환 완료: {result.dest}", f"다시 확정할 조합 {n}개(굽힘 {bend} · CHIT {rig})"]
+    lines = [f"변환 완료: {result.dest}", f"다시 확정할 PKG별 시험 모델 {n}개(굽힘 {bend} · CHIT {rig})"]
     lines += [method_line(p) for p in methods]
     if result.unassigned_cases:
         lines.append(f"조건을 못 정한 CHIT 케이스 {len(result.unassigned_cases)}개: "
@@ -1469,7 +1469,7 @@ def result_lines(result: MigrationResult, methods: Sequence[MethodPlan] = ()) ->
         lines.append("이름을 바꾼 방법: " + ", ".join(f"{a} → {b}" for a, b in result.renamed_methods))
     if result.cancelled_runs:
         lines.append("복사본에서 취소한 실행: " + ", ".join(result.cancelled_runs))
-    lines.append(f"예전 확정본은 {LEGACY_DIR}/에 있습니다(보기만)")
+    lines.append(f"예전 확정 모델은 {LEGACY_DIR}/에 있습니다(보기만)")
     if result.linked_files:
         lines.append(f"runs/ 파일 {result.linked_files}개는 원본과 공유합니다")
     lines.append("원본은 그대로입니다 — 이전 버전에서 원본을 계속 고치면 복사본에 반영되지 않습니다")

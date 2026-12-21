@@ -183,10 +183,10 @@ class MaterialAdvisor:
                              package=package, materials=materials, cards=cards, imported=imported)
         inp = next((i for i in inputs if i.material == material), None)
         if inp is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"PKG에 없는 재료 키: {material}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"PKG에 없는 재료 이름: {material}")
         cat = self._knowledge.catalog()
         if family_id and cat.family(family_id) is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"카탈로그에 없는 재료 분류: {family_id}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"참고값표에 없는 재료 종류: {family_id}")
         specs = self._knowledge.specs()
         cls = classify(inp.names, inp.value_map(), inp.roles, cat, self._knowledge.aliases())
         conf = "assigned" if inp.current_family and cat.family(inp.current_family) else cls.confidence
@@ -214,16 +214,16 @@ class MaterialAdvisor:
         덮어쓰므로)이고, 다른 family를 제안하면 `reclassify`·`wider`·`confirm`("분류 변경" 확인 문구, 바뀐 계열 카탈로그
         한계가 더 넓으면 그 파라미터)을 채운다."""
         if confidence not in ("high", "medium", "low"):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"에이전트 제안 확신도는 high|medium|low: {confidence!r}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"에이전트 제안 일치 정도는 high|medium|low: {confidence!r}")
         inputs = self.inputs(package_id, pending_values=pending_values, pending_families=pending_families,
                              package=package, materials=materials, cards=cards, imported=imported)
         inp = next((i for i in inputs if i.material == material), None)
         if inp is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"PKG {package_id}에 없는 재료 키: {material}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"PKG {package_id}에 없는 재료 이름: {material}")
         cat = self._knowledge.catalog()
         fam = cat.family(family_id) if family_id else None
         if fam is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"카탈로그에 없는 재료 분류: {family_id or '(빈 값)'}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"참고값표에 없는 재료 종류: {family_id or '(빈 값)'}")
         specs = self._knowledge.specs()
         given = {str(k): float(v) for k, v in (values or {}).items()}
         if given and inp.card is not None and inp.card.kind == "raw":
@@ -256,11 +256,11 @@ class MaterialAdvisor:
         for p, v in given.items():
             if p in out.clears:
                 raise MatfitError(ErrorCode.INVALID_INPUT,
-                                  f"{material}.{p}: 이 계열 권장 경화 형식({out.hardening})이 쓰지 않는 파라미터입니다",
+                                  f"{material}.{p}: 이 재료 종류 권장 경화 형식({out.hardening})이 쓰지 않는 파라미터입니다",
                                   detail=(("param", p),))
             pv = got.get(p)
             if pv is None or pv.origin != "agent" or not math.isclose(pv.value, v, rel_tol=1e-12, abs_tol=0.0):
-                why = next((n for n in out.notes if n.startswith(f"{p}:")), "유효 한계(사용자 절대 한계·카탈로그 "
+                why = next((n for n in out.notes if n.startswith(f"{p}:")), "유효 한계(사용자 절대 한계·참고값표 "
                                                                             "한계·모델 한계) 밖입니다")
                 raise MatfitError(ErrorCode.INVALID_INPUT, f"{material}.{p} = {v:g}: 받아들일 수 없는 값 — {why}",
                                   detail=(("param", p),))
@@ -276,9 +276,9 @@ class MaterialAdvisor:
                 p = f.key[len(prefix):]
                 hit = p in given or (f.rule == "relation" and bool(set(_relation_names(f.relation)) & set(given)))
                 if hit and f.grade == "unphysical":
-                    what = f"관계 {f.relation}" if f.rule == "relation" else "카탈로그 물리 한계"
+                    what = f"관계 {f.relation}" if f.rule == "relation" else "참고값표 물리 한계"
                     raise MatfitError(ErrorCode.INVALID_INPUT,
-                                      f"{f.key} = {f.value:g}: {what}를 벗어난 비물리 값입니다(출처 "
+                                      f"{f.key} = {f.value:g}: {what}를 벗어난 물리적으로 불가능한 값입니다(출처 "
                                       f"{', '.join(f.limit_src) or '-'})", detail=(("param", p),))
         return out
 
@@ -316,9 +316,9 @@ def _reclassified(p: MaterialProposal, old: Family, new: Family, by: str) -> Mat
     wide = wider_limits(old, new)
     who = "지금 분류(에이전트 제안을 적용한 것)" if by == "agent" else "사람이 정한 분류"
     text = (f"{RECLASS_HEAD}: {who} '{old.label_ko}'({old.family_id})를 에이전트 제안 '{new.label_ko}'({new.family_id})"
-            "(으)로 바꿉니다 — [적용]하면 분류와 값을 덮어쓰고 [PKG 저장] 때 분류 주체가 에이전트가 됩니다.")
+            "(으)로 바꿉니다 — [적용]하면 분류와 값을 덮어쓰고 [PKG 저장] 때 지정한 쪽가 에이전트가 됩니다.")
     if wide:
-        text += (" 바뀐 계열의 카탈로그 물리 한계가 더 넓어 물리 타당성 가드가 느슨해집니다: "
+        text += (" 바뀐 재료 종류의 참고값표 물리 한계가 더 넓어 물리 타당성 가드가 느슨해집니다: "
                  + ", ".join(f"{name} {_pair_text(a)} → {_pair_text(b)}" for name, a, b in wide) + ".")
     return replace(p, reclassify=old.family_id, wider=tuple(w[0] for w in wide), confirm=text,
                    notes=(text, *p.notes))
