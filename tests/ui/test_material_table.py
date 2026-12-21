@@ -217,7 +217,7 @@ def test_family_column_suggestion_status_line_and_save(make_window, project):
     app = project.app()
     mp, mt = _model_page(make_window, app)
     hh = mt.table.horizontalHeader()
-    assert mt.table.horizontalHeaderItem(hh.logicalIndex(1)).text() == "재료 분류"
+    assert mt.table.horizontalHeaderItem(hh.logicalIndex(1)).text() == "재료 종류"
     # 정확 별칭 제안: 기울임·호박색, 확정 아님(저장하지 않음)
     assert mt.family_text("emc") == "제안: 몰드 수지(EMC) — 확인 필요" and mt.family_of("emc") == ""
     from ap_pkg_matfit.ui.pages.material_table import C_FAM
@@ -226,11 +226,11 @@ def test_family_column_suggestion_status_line_and_save(make_window, project):
     line = mt.knowledge_line.text()
     assert mt.knowledge_line.isVisibleTo(mt)
     assert line.startswith("카탈로그 값은 상온 기준입니다 · 카탈로그: 기본")
-    assert line.endswith("분류 안 된 재료 2개: 물리 타당성 검사를 하지 않습니다(Lock은 막지 않음)")
+    assert line.endswith("종류 미지정 재료 2개: 물리 타당성 검사를 하지 않습니다(결과 확정은 막지 않음)")
     mt.set_family("emc", "polymer.emc")
     assert mt.family_text("emc") == "몰드 수지(EMC)"
     assert not mt.table.item(mt.materials().index("emc"), C_FAM).font().italic()
-    assert mt.dirty and mp.unsaved and "분류 안 된 재료 1개" in mt.knowledge_line.text()
+    assert mt.dirty and mp.unsaved and "종류 미지정 재료 1개" in mt.knowledge_line.text()
     assert mp.save_package(), mp.pkg_message.text()
     fams = app.project_service.load().material_families
     assert [(f.material, f.family_id, f.by) for f in fams] == [("emc", "polymer.emc", "user")]
@@ -260,7 +260,7 @@ def test_family_combo_editor_lists_groups(make_window, project):
     idx = mt.table.model().index(mt.materials().index("die"), C_FAM)
     box = deleg.createEditor(mt.table.viewport(), None, idx)
     texts = [box.itemText(i) for i in range(box.count())]
-    assert texts[0] == "미분류" and "— 반도체 —" in texts and "  실리콘 다이" in texts
+    assert texts[0] == "미지정" and "— 반도체 —" in texts and "  실리콘 다이" in texts
     head = texts.index("— 반도체 —")
     assert not box.model().item(head).isEnabled()
     box.setCurrentIndex(texts.index("  실리콘 다이"))
@@ -301,7 +301,7 @@ def test_catalog_limit_grey_then_user_limit_wins_per_side(make_window, project, 
     lo_cell, hi_cell = mt.bounds.item(r, B_LIM_LO), mt.bounds.item(r, B_LIM_HI)
     assert (lo_cell.text(), hi_cell.text()) == ("5500", "60000")
     assert lo_cell.font().italic() and not lo_cell.font().bold()
-    assert lo_cell.toolTip().startswith("카탈로그 한계(몰드 수지(EMC), 기본 카탈로그) · 규칙 한계.")
+    assert lo_cell.toolTip().startswith("참고값표 한계(몰드 수지(EMC), 기본 카탈로그) · 규칙 한계.")
     mt.set_limit(key, "", "100000")                             # 상한만 사용자 한계
     pump(lambda: mt.key_bounds()[key][1].limit_origin == ("catalog", "user"))
     assert mt.key_bounds()[key][1].limit == (5500.0, 100000.0)
@@ -365,7 +365,7 @@ def test_range_source_shows_catalog_origin(make_window, project):
     ps.set_search_bounds(ps.load().search_bounds, origins={"emc.static_e": "catalog"})
     _mp, mt = _model_page(make_window, app)
     row = next(t for t in mt.bound_row_texts() if t.startswith("emc E"))
-    assert row.endswith("사용자 지정(카탈로그)")
+    assert row.endswith("사용자 지정(참고값표)")
 
 
 def test_broken_user_catalog_keeps_family_column_and_reports_layer(make_window, project):
@@ -394,5 +394,5 @@ def test_catalog_failure_is_shown_not_silently_dropped(make_window, project):
     mp, mt = _model_page(make_window, app)
     assert mt.table.isColumnHidden(C_FAM)
     assert mt.knowledge_line.isVisibleTo(mt)
-    assert mt.knowledge_line.text().startswith("재료 카탈로그를 읽지 못했습니다 — 재료 분류·물리 타당성 표시 없음")
+    assert mt.knowledge_line.text().startswith("재료 참고값표를 읽지 못했습니다 — 재료 종류·물리 타당성 표시 없음")
     assert "합성 카탈로그 오류" in mt.knowledge_line.text() and "합성 카탈로그 오류" in mp.pkg_message.text()

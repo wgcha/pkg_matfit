@@ -52,17 +52,17 @@ from ap_pkg_matfit.ui.view_models import describe_error
 
 STANDIN_ID = "chit_standin"
 KIND = cm.RIG_LINK_KIND                 # 이 패널이 다루는 시험 레시피 연결 종류("rig")
-PART_COLUMNS = ("PID", "이름", "요소", "절점", "외곽 상자(bbox) [mm]", "출처", "역할")
+PART_COLUMNS = ("PID", "이름", "요소", "절점", "외곽 크기(bbox) [mm]", "출처", "역할")
 C_ROLE = len(PART_COLUMNS) - 1
 # 칸 묶음 → 열(지그·위치 | PCB | 팁·메쉬). 지지/받침판은 하중 조건에 맞는 것만 보인다.
 _GROUP_COLUMN = {"supports": 0, "plate": 0, "placement": 0, "pcb": 1, "tip": 2, "mesh": 2}
 AUTOSAVE_MS = 400              # 인터페이스 값 변경 → 자동 저장까지 지연(연달아 바꿀 때 한 번만 저장)
-DESCRIPTION = ("시험기 .k는 그대로 두고 팁·지그·PCB 위치(시험 레시피)를 정한 뒤 적용 PKG마다 [미리보기]로 검사하고 "
-               "[시험 레시피 확정]으로 조합을 확정합니다.")
+DESCRIPTION = ("시험기 .k는 그대로 두고 팁·지그·PCB 위치(시험 레시피)를 정한 뒤 대상 PKG마다 [미리보기]로 검사하고 "
+               "[시험 레시피 확정]으로 PKG별 시험 모델을 확정합니다.")
 ID_TIP = "영문 소문자·숫자·_·-, 40자 이내, '--'·앞뒤 '-' 금지(비우면 자동)"
-DROP_TAB = "고정 파일(rig_fixed) 제외·삭제"
-CONFIRM_TIP = ("이 시험 레시피의 적용 PKG 중 확정이 아닌 조합을 확정합니다(검사는 확정 때도 합니다). 확정본에 model.k·"
-               "rig_fixed.k를 씁니다. 확정인데 연결 안 된 케이스가 있으면 확정본에 연결합니다.")
+DROP_TAB = "시험기 고정 파일(rig_fixed) 보고"
+CONFIRM_TIP = ("이 시험 레시피의 대상 PKG 중 확정 안 된 PKG별 시험 모델을 확정합니다(검사는 확정 때도 합니다). 확정 모델에 model.k·"
+               "rig_fixed.k를 씁니다. 확정했는데 확정 모델이 반영 안 된 케이스가 있으면 반영합니다.")
 
 
 @dataclass(frozen=True)
@@ -113,20 +113,20 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         # ---------------------------------------------------------- 시험 레시피 줄
         self.show_method_buttons()
         self.new_id_edit.setToolTip(ID_TIP)
-        self.new_btn.setToolTip("시험기 탭의 시험기·위치 조건 탭의 하중 조건·방향으로 새 시험 레시피를 만듭니다(대체 파트 "
+        self.new_btn.setToolTip("시험기 탭의 시험기·위치 조건 탭의 하중 조건·방향으로 새 시험 레시피를 만듭니다(새로 생성한 파트 "
                                 "치수로 채움, 프로젝트 PKG 전부 적용).")
         self.copy_btn.setToolTip("지금 시험 레시피를 새 ID로 복사합니다(비우면 <ID>_t2 …).")
         self.delete_btn.setToolTip("지금 시험 레시피를 지웁니다(쓰는 케이스가 있으면 거절).")
-        self.recipe_combo.setToolTip("시험 레시피(시험 방법, 조건 1개) · 적용 PKG 중 확정한 조합 수")
+        self.recipe_combo.setToolTip("시험 레시피(시험 방법, 조건 1개) · 대상 PKG 중 확정한 PKG 수")
 
         # ---------------------------------------------------------- 시험기
         self.rig_combo = QComboBox()
         self.rig_combo.setMinimumWidth(160)
         self.rig_id_edit = QLineEdit()
-        self.rig_id_edit.setPlaceholderText("새 rig ID(비우면 파일 이름)")
+        self.rig_id_edit.setPlaceholderText("새 시험기 ID(비우면 파일 이름)")
         self.import_btn = QPushButton("시험기 .k 라이브러리에 등록…")
-        self.standin_btn = QPushButton("대역 시험기 사용")
-        self.standin_badge = QLabel("대역 시험기")
+        self.standin_btn = QPushButton("내장 표준 시험기 쓰기")
+        self.standin_badge = QLabel("내장 표준 시험기")
         theme.set_badge(self.standin_badge, "info")
         self.mesh_badge = QLabel("메쉬 없음 — 검토만 가능, 실행 불가")
         theme.set_badge(self.mesh_badge, "danger")
@@ -150,9 +150,9 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         self._iface_timer.setSingleShot(True)
         self._iface_timer.setInterval(AUTOSAVE_MS)
         self._iface_timer.timeout.connect(self._flush_interface)
-        self.issue_table = theme.Table(["위치", "내용"], "판독 경고가 없습니다.")
+        self.issue_table = theme.Table(["위치", "내용"], "파일 읽기 경고가 없습니다.")
         self.drop_table = theme.Table(["종류", "ID", "사유"], "시험 레시피를 확정하면 시험기 고정 파일(rig_fixed.k)의 "
-                                                            "제외·삭제 보고가 표시됩니다.")
+                                                            "남긴 파트·뺀 항목 보고가 표시됩니다.")
         self.drop_label = QLabel("")
         theme.muted(self.drop_label)
         self.drop_label.setWordWrap(True)
@@ -186,7 +186,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
             crow.addWidget(QLabel(lab))
             crow.addWidget(sp, 1)
         il.addRow("장착 중심 [mm]", crow)
-        il.addRow("힘 채널", self.force_combo)
+        il.addRow("하중 측정 위치(센서)", self.force_combo)
         il.addRow("", self.iface_note)
         drop = QWidget()
         dl = QVBoxLayout(drop)
@@ -194,8 +194,8 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         dl.addWidget(self.drop_label)
         dl.addWidget(self.drop_table, 1)
         self.rig_sub = QTabWidget()
-        self.rig_sub.addTab(iface, "인터페이스")
-        self.rig_sub.addTab(self.issue_table, "판독 경고")
+        self.rig_sub.addTab(iface, "장착·측정 설정")
+        self.rig_sub.addTab(self.issue_table, "파일 읽기 경고")
         self.rig_sub.addTab(drop, DROP_TAB)
         rsplit = QSplitter(Qt.Vertical)
         rsplit.setChildrenCollapsible(False)
@@ -365,13 +365,13 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         self._diagram_widgets: dict[int, str] = {id(self.point_a): "point.a", id(self.point_b): "point.b",
                                                  id(self.load_combo): "load", id(self.side_combo): "side"}
         self.set_diagram(self.diagram)
-        self.generate_btn.setToolTip("PKG·폼 편집을 저장하고 적용 PKG마다 형상·메쉬를 만들어 검사합니다(확정하지 않음).")
+        self.generate_btn.setToolTip("PKG·폼 편집을 저장하고 대상 PKG마다 형상·메쉬를 만들어 검사합니다(확정하지 않음).")
         self.confirm_btn.setToolTip(CONFIRM_TIP)
-        self.deck_btn.setToolTip("고른 조합의 최신 확정본 폴더(model.k·rig_fixed.k)를 엽니다.")
+        self.deck_btn.setToolTip("고른 PKG의 최신 확정 모델 폴더(model.k·rig_fixed.k)를 엽니다.")
         self.issue_field_btn.setToolTip("지그·치수 탭에서 이 실패를 고칠 입력 칸으로 이동합니다(변수 도식에도 표시).")
-        self.issue_drop_btn = QPushButton("시험품으로 보이는 파트 제외")
-        self.issue_drop_btn.setToolTip("생성 팁·패키지가 두께 전체로 관통하는 시험기 고정 파트(시험기 파일에 남은 원래 "
-                                       "시험품으로 보임)의 역할을 '제외'로 바꿉니다. 역할 표에서 되돌릴 수 있습니다.")
+        self.issue_drop_btn = QPushButton("시험기 파일에 남은 시편 파트 빼기")
+        self.issue_drop_btn.setToolTip("새로 만든 팁·패키지가 두께 전체로 관통하는 시험기 고정 파트(시험기 파일에 남은 원래 "
+                                       "시험품으로 보임)의 역할을 '빼기'로 바꿉니다. 역할 표에서 되돌릴 수 있습니다.")
         self.add_issue_button(self.issue_drop_btn)
 
         self._issues: list[Any] = []
@@ -408,7 +408,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
             for w in (self.import_btn, self.standin_btn, self.generate_btn, self.confirm_btn, self.new_btn,
                       self.copy_btn, self.delete_btn, self.point_new_btn):
                 w.setEnabled(False)
-            self.say("이 앱 구성에는 시험기(CHIT) 서비스가 없습니다.")
+            self.say("이 설치본에는 소형충격 기능이 없습니다.")
             return
         self.reload()
 
@@ -735,7 +735,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
 
     @staticmethod
     def _mass_text(warn: list[str]) -> str:
-        return (f"⚠ 충격체 질량이 연결된 확정본 팁의 계산 질량과 10 % 넘게 다릅니다: {', '.join(warn)} — "
+        return (f"⚠ 충격체 질량이 케이스에 반영된 확정 모델 팁의 계산 질량과 10 % 넘게 다릅니다: {', '.join(warn)} — "
                 "해석에는 케이스 질량을 씁니다.")
 
     def save_loads(self) -> bool:
@@ -769,7 +769,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
             self.select_rig(rec.model.rig_id)  # type: ignore[attr-defined]
             self.show_tab("rig")
             n = len(rec.model.parts)  # type: ignore[attr-defined]
-            self._say(f"가져옴: {rig_id} · 파트 {n}개 · 원본 바이트 보존(sha {rec.model.sha256[:12]})",  # type: ignore[attr-defined]
+            self._say(f"가져옴: {rig_id} · 파트 {n}개 · 원본 파일 그대로 보관({rec.model.sha256[:12]})",  # type: ignore[attr-defined]
                       "success")
         return self.run_task("시험기 가져오기", lambda: rigs.import_rig(Path(path), rig_id), done,
                              buttons=(self.import_btn, self.standin_btn, self.new_btn, self.copy_btn, self.delete_btn,
@@ -781,7 +781,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         if any(r.model.rig_id == STANDIN_ID for r in self.rigs.list()):
             self.select_rig(STANDIN_ID)
             self.show_tab("rig")
-            self._say(f"대역 시험기 {STANDIN_ID}(이미 가져옴)", "success")
+            self._say(f"내장 표준 시험기 {STANDIN_ID}(이미 가져옴)", "success")
             return True
         return self.import_rig(str(self._app.standin_rig), STANDIN_ID)
 
@@ -808,7 +808,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         n_rep = sum(1 for r in roles.values() if r == "replace")
         n_drop = sum(1 for r in roles.values() if r == "drop")
         self.rig_info.setText(f"{m.source_name} · {m.size_bytes / 1024:,.0f} KB · sha {m.sha256[:12]} · 파트 {len(m.parts)}개 "
-                              f"(대체 {n_rep}, 제외 {n_drop}) · 재료 {len(m.materials)} · 접촉 {len(m.contacts)} · "
+                              f"(새로 생성 {n_rep}, 뺌 {n_drop}) · 재료 {len(m.materials)} · 접촉 {len(m.contacts)} · "
                               f"종료 시간 {m.end_time_s if m.end_time_s is not None else '-'} s")
         self._rig_pcb_hint = rig_board_candidate(m.parts, roles)
         self._fill_parts(rec)
@@ -818,7 +818,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         for r, iss in enumerate(m.issues):
             t.setItem(r, 0, QTableWidgetItem(iss.path))
             t.setItem(r, 1, QTableWidgetItem(iss.message))
-        self.rig_sub.setTabText(1, f"판독 경고 ({len(m.issues)})")
+        self.rig_sub.setTabText(1, f"파일 읽기 경고 ({len(m.issues)})")
         self._fill_drops(rig_id)
         self._update_visibility()
         if show:
@@ -907,7 +907,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
                                                 (ifc.force.contact == "section" and ifc.force.entity_id == p.pid)):
                 self.force_combo.addItem(f"센서 단면 {p.pid} {p.name.strip()}", f"section:{p.pid}")
         for c in sorted(m.contacts, key=lambda k: k.cid):
-            self.force_combo.addItem(f"rig 접촉 {c.cid} {c.title or c.keyword}", f"rig:{c.cid}")
+            self.force_combo.addItem(f"시험기 접촉 {c.cid} {c.title or c.keyword}", f"rig:{c.cid}")
         self.force_combo.addItem("팁 접촉(생성)", "tip:0")
         f = ifc.force
         key = f"{f.contact}:{f.entity_id}" if f.contact in ("rig", "section") else "tip:0"
@@ -962,7 +962,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
             return False
-        self._say("인터페이스 저장(시험 레시피에는 다음 미리보기·확정부터 반영)", "success")
+        self._say("장착·측정 설정 저장(시험 레시피에는 다음 미리보기·확정부터 반영)", "success")
         self._status_changed()
         return True
 
@@ -978,15 +978,15 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
                 continue
             rep = _files.read_project_json(self._app.project_root, f"{base}/rig_fixed.json") or {}
             rows = [tuple(d) for d in rep.get("dropped", [])]  # type: ignore[misc]
-            source = (f"{cm.recipe_label(st.combo_id, st.recipe_hash)} 확정 기준 · 유지 파트 "
-                      f"{len(rep.get('kept_parts', []))}개 · 삭제 {len(rows)}건. 원본 의도와 다를 수 있으니 검토하세요.")
+            source = (f"{cm.recipe_label(st.combo_id, st.recipe_hash)} 확정 때 남긴 파트 "
+                      f"{len(rep.get('kept_parts', []))}개 · 뺀 항목 {len(rows)}건. 원본 의도와 다를 수 있으니 검토하세요.")
             break
         t = self.drop_table
         t.setRowCount(len(rows))
         for r, (kind, eid, why) in enumerate(rows):
             for c, v in enumerate((kind, eid, why)):
                 t.setItem(r, c, QTableWidgetItem(str(v)))
-        self.drop_label.setText(source or "확정본이 없어 보고가 없습니다(확정 때 rig_fixed.k를 쓰며 보고를 남깁니다).")
+        self.drop_label.setText(source or "확정 모델이 없어 보고가 없습니다(확정 때 rig_fixed.k를 쓰며 보고를 남깁니다).")
         self.rig_sub.setTabText(2, f"{DROP_TAB} ({len(rows)})")
 
     def show_rig(self, rec: Any) -> None:
@@ -1004,7 +1004,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         colors = [ROLE_COLORS.get(roles.get(int(p), "fixed"), ROLE_COLORS["fixed"]) for p in pids]
         legend = [(f"{cm.ROLE_LABELS[k]} 파트", ROLE_COLORS[k]) for k in ("fixed", "replace", "drop")
                   if k in roles.values()]
-        kind = "경계면" if len(scene.quads) else "외곽 상자(bbox, 메쉬 없음)"
+        kind = "경계면" if len(scene.quads) else "외곽 크기(bbox, 메쉬 없음)"
         self.view_title.setText(f"시험기 {rec.model.rig_id} · 파트 역할")
         self.view_tabs.setCurrentWidget(self.viewer)
         if self._issues:                       # 3D가 시험기 보기로 바뀌면 실패 위치 강조는 맞지 않는다
@@ -1098,8 +1098,8 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         self._read()
         self._show()
         how = ("시험기 지그·PCB를 그대로 씁니다" if self._rig_pcb_hint
-               else f"{rec.model.rig_id}의 대체 파트 치수로 채웠습니다")
-        self._say(f"새 시험 레시피 {mid}: {how}. 적용 PKG {', '.join(m.applies_to) or '없음'} — [미리보기] 뒤 "
+               else f"{rec.model.rig_id}의 새로 생성한 파트 치수로 채웠습니다")
+        self._say(f"새 시험 레시피 {mid}: {how}. 대상 PKG {', '.join(m.applies_to) or '없음'} — [미리보기] 뒤 "
                   "[시험 레시피 확정].", "success")
         return mid
 
@@ -1120,7 +1120,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         self._method_id = c.method_id
         self._read()
         self._show()
-        self._say(f"{m.method_id} 복사 → {c.method_id} — 적용 PKG {', '.join(c.applies_to) or '없음'}.", "success")
+        self._say(f"{m.method_id} 복사 → {c.method_id} — 대상 PKG {', '.join(c.applies_to) or '없음'}.", "success")
         return str(c.method_id)
 
     def delete_method(self) -> bool:
@@ -1128,7 +1128,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         mid = self._method_id
         if not mid or self.svc is None or self.busy:
             return False
-        if not self.confirm_delete(f"시험 레시피(조건) '{mid}'을(를) 삭제할까요? 조합 확정본은 남고, 되돌릴 수 없습니다."):
+        if not self.confirm_delete(f"시험 레시피(조건) '{mid}'을(를) 삭제할까요? PKG별 확정 모델은 남고, 되돌릴 수 없습니다."):
             return False
         try:
             self.svc.delete_method(mid)
@@ -1214,7 +1214,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
             return False
         if self._rig_pcb_hint:
             self._say("시험기 지그·PCB를 그대로 쓰는 레시피는 지그·PCB를 옮길 수 없어 타점을 바꿀 수 없습니다. "
-                      "PCB를 '대체'로 바꿔 지그·PCB를 생성하세요.", "warning")
+                      "PCB를 '새로 생성'으로 바꿔 지그·PCB를 새로 만드세요.", "warning")
             return False
         self.set_values(cm.move_impact_point(self.values(), a, b))
         ta, tb = cm.tip_absolute(self.values())
@@ -1363,7 +1363,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
             return False
         m = self.method()
         if not m.applies_to:
-            self._say("적용 PKG가 없습니다 — 적용 PKG 탭에서 켜세요.", "danger")
+            self._say("대상 PKG가 없습니다 — 대상 PKG 탭에서 켜세요.", "danger")
             return False
         svc = self.svc
         mid = m.method_id
@@ -1460,7 +1460,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         loose = self.pending_links(mine)
         todo = [p for p in m.applies_to if getattr(mine.get(p), "state", "") != "확정" or p in loose]
         if not todo:
-            self._say("이 시험 레시피의 적용 PKG 조합은 모두 확정됐습니다.", "success")
+            self._say("이 시험 레시피의 대상 PKG는 모두 확정됐습니다.", "success")
             return False
         return self.confirm_cells([(m.method_id, p) for p in todo], prepared=True)
 
@@ -1526,12 +1526,12 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
     def _show_preview(self, pv: Any, arrays: Any, scene: Any) -> None:
         nodes, els, epids, parts = arrays
         sn, sq, _sp = scene
-        kind = "경계면" if len(pv.rig_scene.quads) else "외곽 상자(bbox)"
+        kind = "경계면" if len(pv.rig_scene.quads) else "외곽 크기(bbox)"
         axis = pv.assembly.axis
         self.view_title.setText(f"{pv.draft.recipe_id} · {cm.LOAD_LABELS[pv.draft.chit.load_type]} · "
                                 f"{cm.SIDE_LABELS.get(pv.draft.chit.side, pv.draft.chit.side)} · 충격 축 {axis}")
         self.viewer.set_chit(nodes, els, epids, parts, (sn, sq, _sp) if len(sq) else None,
-                             label=f"생성 요소 {len(els):,} · 고정 시험기 {kind} {len(sq):,}",
+                             label=f"새로 만든 요소 {len(els):,} · 고정 시험기 {kind} {len(sq):,}",
                              home=cm.default_view(axis), impact_dir=cm.impact_direction(axis),
                              back=cm.rear_view(axis))
         self.view_tabs.setCurrentWidget(self.viewer)
@@ -1565,7 +1565,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         on = bool(self._issues)
         n_drop = len(self.suggested_drops())
         self.issue_drop_btn.setVisible(n_drop > 0)
-        self.issue_drop_btn.setText(f"시험품으로 보이는 파트 {n_drop}개 제외")
+        self.issue_drop_btn.setText(f"시험기 파일에 남은 시편 파트 {n_drop}개 빼기")
         self.show_issue_widgets(on)
         self.issue_guide.setText("실패 위치를 누르면 3D에서 빨갛게 강조하고 수정 방법을 보여 줍니다." if on else "")
         theme.set_tone(self.issue_guide, "")
@@ -1589,7 +1589,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
             return False
         self.select_rig(rec.model.rig_id, show=True)
         self._status_changed()
-        self._say(f"시험기 파트 {', '.join(map(str, pids))}를 '제외'로 바꿨습니다. [미리보기]를 다시 누르세요 "
+        self._say(f"시험기 파트 {', '.join(map(str, pids))}를 '빼기'로 바꿨습니다. [미리보기]를 다시 누르세요 "
                   "(역할 표에서 되돌릴 수 있음).", "success")
         return True
 

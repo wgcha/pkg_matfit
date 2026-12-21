@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
@@ -21,7 +23,7 @@ _MARK = {DONE: "✓", TODO: "○", REDO: "⚠"}
 _BADGE = {DONE: "success", TODO: "neutral", REDO: "warning"}
 TITLES = ("① PKG", "② 미리보기·검사", "③ 시험 레시피 확정")
 UNCONFIRMED, REDO_MARK = "미확정", "⚠ 재확정 필요"          # 3·4번 상태 글 머리(`RecipeLinkService.case_status`)
-COMBO_TITLES = ("① 시험 조건", "② 적용 PKG 검사", "③ 조합 확정")      # 방법·조합 화면(단계 18 E, 굽힘·CHIT): 배지 두 줄
+COMBO_TITLES = ("① 시험 조건", "② 대상 PKG 검사", "③ PKG별 확정")      # 방법·조합 화면(단계 18 E, 굽힘·CHIT): 배지 두 줄
 
 
 class _Step(QLabel):
@@ -171,6 +173,12 @@ def case_status(app, case, stale: set[str] | frozenset[str] = frozenset()) -> st
     return recipe_status(case, stale)
 
 
+def status_display(status: str) -> str:
+    """상태 글의 화면 표시: 식별값(@해시) 빼기, 재확정 필요 → 다시 확정 필요, 미연결 → 반영 안 됨(판정에는 원문을 쓴다)."""
+    text = re.sub(r"@[0-9a-f]+", "", status)
+    return text.replace("재확정 필요", "다시 확정 필요").replace("미연결", "반영 안 됨")
+
+
 def needs_confirm(status: str) -> bool:
     """상태 글이 '미확정 …' 또는 '⚠ 재확정 필요 …'인가(3단계 [2단계에서 확정])."""
     return status.startswith((UNCONFIRMED, REDO_MARK))
@@ -205,4 +213,4 @@ def stale_cases(app) -> set[str]:  # noqa: ANN001 - AppLike
 
 
 __all__ = ["COMBO_TITLES", "RecipeSteps", "DONE", "TODO", "REDO", "REDO_MARK", "TITLES", "UNCONFIRMED", "case_status",
-           "combo_target", "needs_confirm", "recipe_status", "stale_cases"]
+           "combo_target", "needs_confirm", "recipe_status", "status_display", "stale_cases"]

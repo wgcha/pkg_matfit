@@ -20,14 +20,14 @@ from ap_pkg_matfit.ui.view_models import quality_text
 
 RIG_LINK_KIND = "rig"      # 이 패널이 다루는 시험 레시피 연결 종류(TestKind.recipe_link)
 
-ROLE_LABELS: Mapping[str, str] = {"fixed": "고정", "replace": "대체", "drop": "제외"}
+ROLE_LABELS: Mapping[str, str] = {"fixed": "그대로 사용", "replace": "새로 생성", "drop": "빼기"}
 LOAD_LABELS: Mapping[str, str] = {"compression": "압축(받침판)", "bending": "굽힘(지지 L/R)"}
 SIDE_LABELS: Mapping[str, str] = {"front": "전면(패키지 쪽 충격)", "rear": "후면(PCB 쪽 충격)"}
 TIP_MATERIALS: Mapping[str, str] = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane"}
-SOURCE_LABELS: Mapping[str, str] = {"mesh": "메쉬", "header": "주석", "none": "없음"}
+SOURCE_LABELS: Mapping[str, str] = {"mesh": "메쉬", "header": "파일 머리 주석(크기만)", "none": "없음"}
 CHECK_LABELS: Mapping[str, str] = {
     "scaled_jacobian": "야코비안(scaled Jacobian)", "aspect_ratio": "종횡비", "id_range": "ID 범위", "tie_gap": "TIED 간격",
-    "tip_gap": "팁 초기 간격", "penetration": "생성 파트 관통", "rig_clearance": "시험기 간섭",
+    "tip_gap": "팁 초기 간격", "penetration": "새로 만든 파트 관통", "rig_clearance": "시험기 간섭",
     "rear_clearance": "후면 여유", "shared_interface_nodes": "접합 경계 절점",
     "tied_interface": "블록 TIED 면", "min_inplane_size": "면내 최소 요소 폭",
 }

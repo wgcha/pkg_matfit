@@ -29,8 +29,8 @@ from ap_pkg_matfit.ui.view_models import describe_error
 KEY_FILTER = "LS-DYNA keyword (*.k *.key *.dyn);;모든 파일 (*)"
 # 카드 단위계 콤보: 이 프로그램 단위계(기본) + 흔한 LS-DYNA 단위계(고르면 모든 행이 '가져올 수 없음')
 UNIT_SYSTEMS = (U.REQUIRED_UNIT_SYSTEM, "kg-mm-ms-kN-GPa", "g-mm-ms-N-MPa", "kg-m-s-N-Pa")
-KIND_FILTERS = (("종류: 전체", ""), ("값 카드", "value"), ("원본 카드", "raw"))
-LIST_COLUMNS = ("이름", "키워드", "종류", "출처", "가져온 날", "이 프로젝트에서 쓰는 재료 키")
+KIND_FILTERS = (("종류: 전체", ""), ("값을 읽은 카드", "value"), ("원본 그대로 넣는 카드", "raw"))
+LIST_COLUMNS = ("이름", "키워드", "종류", "출처", "가져온 날", "이 프로젝트에서 쓰는 재료 이름")
 IMPORT_COLUMNS = ("", "MID", "키워드", "제목", "함께 묶는 것", "판정", "라이브러리 이름")
 PICK_COLUMNS = ("이름", "키워드", "종류")
 PICK_EMPTY_TEXT = "라이브러리에 카드가 없습니다. [라이브러리 열기]에서 .k를 가져오세요."
@@ -69,7 +69,7 @@ def value_kind(mode: str | None, values: Mapping[str, float]) -> str:
 
 
 def kind_text(kind: str, mode: str | None = None, values: Mapping[str, float] | None = None) -> str:
-    return f"값 카드 · {value_kind(mode, values or {})}" if kind == "value" else "원본 카드"
+    return f"값을 읽은 카드 · {value_kind(mode, values or {})}" if kind == "value" else "원본 그대로 넣는 카드"
 
 
 def list_keyword(entry: Any) -> str:
@@ -182,8 +182,8 @@ def card_problem(e: BaseException) -> str:
         return CARD_DAMAGED
     if "단위계" in e.message:
         return f"카드 단위계가 이 프로그램 단위계({U.REQUIRED_UNIT_SYSTEM})와 다릅니다"
-    if "PKG에 없는 재료 키" in e.message:
-        return "저장한 PKG에 이 재료 키가 없습니다"
+    if "PKG에 없는 재료 이름" in e.message:
+        return "저장한 PKG에 이 재료 이름이 없습니다"
     if "연결되지 않았다" in e.message:
         return "재료카드 라이브러리가 연결되지 않았습니다"
     return f"적용하지 못했습니다({e.message.splitlines()[0]})"
@@ -230,7 +230,7 @@ class CardImportDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
         self.table.setMinimumHeight(180)
-        rules = QLabel("값 카드: 값을 읽어 PKG 재료 표에 채울 수 있는 카드 · 원본 카드: 읽지 못해도 덱에 그대로 넣을 수 있는 "
+        rules = QLabel("값을 읽은 카드: 값을 읽어 PKG 재료 표에 채울 수 있는 카드 · 원본 그대로 넣는 카드: 읽지 못해도 덱에 그대로 넣을 수 있는 "
                        "카드(곡선·표 ID 위치를 아는 키워드) · 가져올 수 없음: 강체, 곡선·표 ID 위치를 모르는 키워드가 곡선을 "
                        "참조, 단위계 불일치 — 판정 칸에 마우스를 올리면 이유 전체가 보입니다.")
         rules.setWordWrap(True)
@@ -336,7 +336,7 @@ class CardImportDialog(QDialog):
                     self.table.setItem(r, col, _ro_item(text))
                 verdict = _ro_item(self._verdict(c, status))
                 color_chip(verdict, status)
-                why = "\n".join(c.reasons) or ("값을 손실 없이 판독했습니다." if c.status == "value" else "")
+                why = "\n".join(c.reasons) or ("값을 빠짐없이 읽었습니다." if c.status == "value" else "")
                 verdict.setToolTip(why)
                 self.table.setItem(r, I_VERDICT, verdict)
                 if status in ("value", "raw"):
@@ -354,7 +354,7 @@ class CardImportDialog(QDialog):
         if status == "value":
             return kind_text("value", c.mode, dict(c.values))
         if status == "raw":
-            return "원본 카드"
+            return "원본 그대로 넣는 카드"
         if status == "existing":
             name, hidden = self._existing_name(c.existing_card_id)
             return f"이미 있음 = {name}" + (" (숨김)" if hidden else "")
@@ -471,7 +471,7 @@ class MaterialCardsPanel(QWidget):
                  "값을 채움 · 고칠 수 있음", "초기값·피팅 가능"),
                 ("raw", "그 밖(예: MAT_024 LCSS 표·곡선, MAT_002)", "값 칸 잠금 · 원본 사용", "고정 재료(피팅 불가)"))):
             self.kinds_table.insertRow(r)
-            chip = _ro_item("값 카드" if k == "value" else "원본 카드")
+            chip = _ro_item("값을 읽은 카드" if k == "value" else "원본 그대로 넣는 카드")
             color_chip(chip, k)
             self.kinds_table.setItem(r, 0, chip)
             for c, text in enumerate((judge, pkg, opt), start=1):
@@ -624,7 +624,7 @@ class MaterialCardsPanel(QWidget):
         for w in (self.import_btn, self.search_edit, self.kind_combo, self.hidden_check, self.table, self.detail):
             w.setEnabled(on)
         self.reason_label.setVisible(not on)
-        self.reason_label.setText("" if on else "재료카드 라이브러리를 쓸 수 없습니다: 전역 라이브러리 폴더가 연결되지 "
+        self.reason_label.setText("" if on else "재료카드 라이브러리를 쓸 수 없습니다: 공용 라이브러리 폴더가 연결되지 "
                                                 "않았습니다(프로그램을 다시 시작하거나 AP_PKG_MATFIT_LIBRARY 확인).")
 
     def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
@@ -743,7 +743,7 @@ class MaterialCardsPanel(QWidget):
         self.source_label.setText(f"{source_text(e)} · {e.imported_utc[:10]} 가져옴 · {e.card_id}")
         self.use_chip.setText(VALUE_USE if e.kind == "value" else RAW_USE)
         set_chip(self.use_chip, e.kind)
-        why = " / ".join(e.reasons) if e.reasons else "값을 손실 없이 판독했습니다(값 카드)."
+        why = " / ".join(e.reasons) if e.reasons else "값을 빠짐없이 읽었습니다(값을 읽은 카드)."
         self.reasons_label.setText(f"판정 근거: {why}")
         self._show_values(e)
         self._show_curve(e, curves)

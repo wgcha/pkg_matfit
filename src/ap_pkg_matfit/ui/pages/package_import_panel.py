@@ -21,7 +21,7 @@ from ap_pkg_matfit.ui.mesh_view import CHIT_LAYER_COLORS, MeshViewer
 from ap_pkg_matfit.ui.view_models import describe_error
 
 KEEP = "keep"
-KEEP_TEXT = "원본 카드 유지"
+KEEP_TEXT = "원본 그대로 넣는 카드 유지"
 MOUNT_COLOR = "#F97316"
 FACE_KO = {"-z": "−z (아래)", "+z": "+z (위)", "-x": "−x", "+x": "+x", "-y": "−y", "+y": "+y"}
 PART_COLORS = CHIT_LAYER_COLORS + ("#14B8A6", "#F59E0B", "#84CC16", "#8B5CF6", "#0EA5E9")
@@ -157,7 +157,7 @@ class PackageImportPanel(QWidget):
     def import_file(self, path: str, package_id: str) -> bool:
         svc = getattr(self._app, "packages", None)
         if svc is None:
-            self._say("패키지 가져오기 서비스가 없습니다.", "danger")
+            self._say("이 설치본에는 패키지 가져오기 기능이 없습니다.", "danger")
             return False
         try:
             from pathlib import Path
@@ -205,8 +205,8 @@ class PackageImportPanel(QWidget):
             f"{imp.source_name} · sha {imp.source_sha256[:12]} · 파트 {len(imp.parts)}개 · "
             f"요소 {sum(p.n_elements for p in imp.parts):,} · 배치 뒤 {pkg.length_mm:.4g} × {pkg.width_mm:.4g} × "
             f"{imp.height_mm:.4g} mm · 연결 재료 {', '.join(imp.link_keys()) or '-'}")
-        self.warnings.setText(("판독 경고 " + str(len(warns)) + "건: " + " / ".join(w.message for w in warns[:4]))
-                              if warns else "판독 경고 없음")
+        self.warnings.setText(("파일 읽기 경고 " + str(len(warns)) + "건: " + " / ".join(w.message for w in warns[:4]))
+                              if warns else "파일 읽기 경고 없음")
         side = side_mount_suspect(pkg.length_mm, pkg.width_mm, imp.height_mm)
         self.mount_note.setText(f"높이 {imp.height_mm:.4g} mm가 가로·세로({pkg.length_mm:.4g} × {pkg.width_mm:.4g} mm)보다 "
                                 "큽니다 — 장착면이 옆면으로 잡힌 것 같습니다. '장착면'에서 두께 방향 면(솔더볼 쪽, "

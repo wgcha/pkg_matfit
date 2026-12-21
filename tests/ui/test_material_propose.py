@@ -74,7 +74,7 @@ def test_remember_default_on_rules_rows_only(qapp):
     # 낮음은 계열을 고르기 전엔 끈 채 비활성(사람이 확정하지 않은 행), 고르면 켤 수 있지만 기본 끔, 비우면 다시 비활성
     assert dlg.has_remember("x1") and not dlg.can_remember("x1") and not dlg.remember_checked("x1")
     assert dlg.cell_text("x1", C_REMEMBER) == "기억"
-    assert "계열을 고르면" in dlg.table.item(dlg.row_of("x1"), C_REMEMBER).toolTip()
+    assert "재료 종류를 고르면" in dlg.table.item(dlg.row_of("x1"), C_REMEMBER).toolTip()
     dlg.set_checked("x1", True)
     dlg.set_remember("x1", True)                                  # 강제로 켜도 고르기 전엔 기억하지 않는다
     assert "x1" not in dlg.remember()
@@ -421,7 +421,7 @@ def test_alias_write_failure_warns_keeps_file_and_still_notifies_panels(make_win
     assert page.save_package()
     assert sorted(called) == sorted(page.test_panels)                                  # 패널에 늘 알린다
     msg = page.pkg_message.text()
-    assert msg.startswith("PKG 저장됨") and "이름 기억(별칭 파일 쓰기) 실패" in msg and "그대로 둡니다" in msg
+    assert msg.startswith("PKG 저장됨") and "이름 기억(다른 이름 파일 쓰기) 실패" in msg and "그대로 둡니다" in msg
     assert f.read_text(encoding="utf-8") == text                                       # 못 읽은 파일은 덮지 않는다
     assert MaterialFamily("emc", "polymer.emc", "user") in app.project_service.load().material_families
     # 기억할 이름은 남아 있다: 파일을 고친 뒤 [PKG 저장]을 다시 누르면 쓰고, 맞던 항목은 그대로
@@ -488,11 +488,11 @@ def test_table_suggestion_is_the_window_classification(make_window, project, pum
     assert seen["die_attachment"] == ("polymer.die_attach", "medium")
     assert seen["die_a"] == ("semiconductor.si_die", "high") and seen["sic_die"] == ("semiconductor.si_die", "medium")
     for mat, (fid, conf) in seen.items():
-        want = f"제안: {labels[fid]} — 확인 필요" if conf in ("high", "medium") else "미분류"
+        want = f"제안: {labels[fid]} — 확인 필요" if conf in ("high", "medium") else "미지정"
         assert mt.family_text(mat) == want, (mat, mt.family_text(mat))
     # die_a에 다이 접착 E를 입력하면 창도 표도 다이가 아니다(근거 충돌 → low, 표 제안 없음)
     mt.set_value("die_a", "static_e", "5256")
-    pump(lambda: mt.family_text("die_a") == "미분류")
+    pump(lambda: mt.family_text("die_a") == "미지정")
     page.run_propose = run
     mt.propose_btn.click()
     assert seen["die_a"][1] == "low"
@@ -553,7 +553,7 @@ def test_layer_name_thickness_and_order_edits_refresh_table_suggestion(make_wind
     page.reload_project()
     page.select_package("pkg_n")
     assert pump(lambda: mt.materials() == ["sub", "mat_a", "emc"])
-    assert mt.family_text("mat_a") == "미분류"
+    assert mt.family_text("mat_a") == "미지정"
     # 층 이름(1열): mid → Die_Attach → 표 제안 = 다이 접착(창과 같음)
     pe.table.item(1, 1).setText("Die_Attach")
     assert pump(lambda: mt.family_text("mat_a") == "제안: 다이 접착재(DAF·페이스트) — 확인 필요", 3.0)
@@ -571,7 +571,7 @@ def test_layer_name_thickness_and_order_edits_refresh_table_suggestion(make_wind
     assert pump(lambda: len(calls) > n and calls[-1][1] == 0.05, 3.0)
     # 이름을 되돌리면 제안이 사라진다(근거 없음)
     pe.table.item(1, 1).setText("mid")
-    assert pump(lambda: mt.family_text("mat_a") == "미분류", 3.0)
+    assert pump(lambda: mt.family_text("mat_a") == "미지정", 3.0)
     # 순서(▲·▼): 층을 옮겨도 다시 만든다
     n = len(calls)
     assert pe.move_layer(1, +1)

@@ -143,7 +143,7 @@ def test_interface_change_is_saved_automatically(panel, chit_app, pump):
     assert panel.interface_pending
     want = float(before[0]) + 1.5
     assert pump(lambda: abs(chit_app.rigs.get(STANDIN_ID).config.interface.mount_center[0] - want) < 1e-6, 5)
-    assert not panel.interface_pending and "인터페이스 저장" in panel.message.text()
+    assert not panel.interface_pending and "장착·측정 설정 저장" in panel.message.text()
 
 
 def test_summary_rig_import_shows_no_mesh_badge(panel, chit_app, pump):
@@ -231,7 +231,7 @@ def test_chit_tab_is_method_screen_with_combo_tabs(qapp, tmp_path):
     try:
         assert [s.text().split(":")[0][2:] for s in p.steps.steps] == list(COMBO_TITLES)
         assert [p.tabs.tabText(i) for i in range(p.tabs.count())] == [
-            "시험기", "위치 조건", "지그·치수", "케이스별 하중", "적용 PKG", "조합 현황"]
+            "시험기", "위치 조건", "지그·치수", "케이스별 하중", "대상 PKG", "PKG별 확정 현황"]
         assert p.recipe_combo.itemText(0) == f"{CHIT_METHOD_ID} · 확정 0/2" and p.state_badge.text() == "미확정"
         assert p.new_btn.text() == "새로 만들기" and not p.copy_btn.isHidden() and not p.delete_btn.isHidden()
         assert not hasattr(p, "package_combo") and not hasattr(p, "confirm_list") and not hasattr(p, "point_del_btn")
@@ -392,7 +392,7 @@ def test_friction_edit_needs_reconfirm_only_for_that_method(qapp, tmp_path, pump
         assert [_cell(p, "chit_front", q) for q in ("pkg_a", "pkg_b")] == ["확정"] * 2
         assert p.state_badge.text() == "확정됨 · 2/2" and not p.unsaved
         _combo_to(p.recipe_combo, CHIT_METHOD_ID)                  # 다시 읽기: 저장 값이 칸에 그대로
-        assert p.friction.values() == (0.3, 0.2, 0.01) and p.state_badge.text() == "재확정 필요"
+        assert p.friction.values() == (0.3, 0.2, 0.01) and p.state_badge.text() == "다시 확정 필요"
         assert f"{CHIT_METHOD_ID}--pkg_a" in p.notice.text() and p.confirm_btn.isEnabled()
     finally:
         p.wait()
@@ -493,7 +493,7 @@ def test_confirm_then_pkg_change_flags_only_that_row(qapp, tmp_path, pump):
         _press(p.confirm_btn)                                       # 미리보기 없이 눌러도 된다(백엔드 검사)
         _idle(p, pump)
         msg = p.message.text()
-        assert f"✓ {CHIT_METHOD_ID}--pkg_a" in msg and f"✓ {CHIT_METHOD_ID}--pkg_b" in msg and "연결 chit_b1" in msg
+        assert f"✓ {CHIT_METHOD_ID}--pkg_a" in msg and f"✓ {CHIT_METHOD_ID}--pkg_b" in msg and "반영 chit_b1" in msg
         assert [_cell(p, CHIT_METHOD_ID, q) for q in ("pkg_a", "pkg_b")] == ["확정", "확정"]
         assert p.steps.states[2] == DONE and "확정 2/2" in p.steps.text()
         assert p.state_badge.text() == "확정됨 · 2/2" and not p.confirm_btn.isEnabled()
@@ -504,9 +504,9 @@ def test_confirm_then_pkg_change_flags_only_that_row(qapp, tmp_path, pump):
         assert p.package_saved() == (f"{CHIT_METHOD_ID}--pkg_b",)
         assert [_cell(p, CHIT_METHOD_ID, q) for q in ("pkg_a", "pkg_b")] == ["확정", "재확정 필요"]
         t = p.applies.table
-        assert t.item(_row(t, "pkg_a"), A_STATE).text().startswith("확정 ")
-        assert t.item(_row(t, "pkg_b"), A_STATE).text() == "재확정 필요"
-        assert "확정 1/2 (pkg_b 재확정)" in p.steps.text() and p.state_badge.text() == "재확정 필요"
+        assert t.item(_row(t, "pkg_a"), A_STATE).text() == "확정"
+        assert t.item(_row(t, "pkg_b"), A_STATE).text() == "다시 확정 필요"
+        assert "확정 1/2 (pkg_b 다시 확정 필요)" in p.steps.text() and p.state_badge.text() == "다시 확정 필요"
         assert f"{CHIT_METHOD_ID}--pkg_b" in p.notice.text() and p.confirm_btn.isEnabled()
         # 조합 현황: 화살표로 pkg_b 칸 → [선택 조합 확정], Enter = 적용 PKG 탭의 그 행
         p.show_tab("matrix")

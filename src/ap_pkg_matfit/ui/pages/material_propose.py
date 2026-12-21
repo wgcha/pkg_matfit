@@ -34,31 +34,31 @@ from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.material_table import COLUMNS as PARAM_COLUMNS
 
-COLUMNS = ("", "재료 키", "층 이름", "추천 분류", "확신도", "근거", "바꿀 값 수", "이 이름 기억")
+COLUMNS = ("", "재료 이름", "층 이름", "추천 종류", "일치 정도", "근거", "바꿀 값 수", "이 이름 기억")
 C_CHECK, C_MAT, C_LAYERS, C_FAMILY, C_CONF, C_EVIDENCE, C_COUNT, C_REMEMBER = range(len(COLUMNS))
 DETAIL_COLUMNS = ("파라미터", "지금 값", "제안 값", "출처", "지금 탐색 범위", "제안 탐색 범위")
-PICK_TEXT = "— 계열을 고르세요 —"
+PICK_TEXT = "— 재료 종류를 고르세요 —"
 CONF_FG = {"high": theme.SUCCESS, "medium": theme.WARNING, "low": theme.DANGER, "assigned": theme.TEXT_MUTED}
-LOW_TIP = "확신도가 낮습니다: 추천 분류 칸에서 계열을 직접 골라야 체크할 수 있습니다."
-ASSIGNED_TIP = "이미 분류된 재료입니다. 체크하면 지금 값을 카탈로그 값으로 덮어씁니다."
-REMEMBER_TIP = ("켜면 [PKG 저장] 때 이 재료 키(정규화)를 이 계열의 별칭으로 기억합니다(사용자 설정 폴더 knowledge/). "
+LOW_TIP = "일치 정도가 낮습니다: 추천 종류 칸에서 재료 종류를 직접 골라야 체크할 수 있습니다."
+ASSIGNED_TIP = "이미 종류가 지정된 재료입니다. 체크하면 지금 값을 참고값표 값으로 덮어씁니다."
+REMEMBER_TIP = ("켜면 [PKG 저장] 때 이 재료 이름을 이 재료 종류의 다른 이름으로 기억합니다(이 PC의 사용자 설정 폴더, knowledge/). "
                 "층 이름·.k 이름은 기억하지 않습니다.")
-REMEMBER_OFF_TIP = ("이름이 정확한 별칭으로 맞은 높음 행이 아니라(앞부분·비슷한 이름·짧은 별칭·직접 고름 등) 기본으로 "
-                    "끕니다. 이 재료 키가 이 계열이 맞으면 켜세요.")
-REMEMBER_PICK_TIP = "계열을 고르면 이 이름을 기억할 수 있습니다."
+REMEMBER_OFF_TIP = ("이름이 정확한 다른 이름으로 맞은 높음 행이 아니라(앞부분·비슷한 이름·짧은 다른 이름·직접 고름 등) 기본으로 "
+                    "끕니다. 이 재료 이름이 이 재료 종류가 맞으면 켜세요.")
+REMEMBER_PICK_TIP = "재료 종류를 고르면 이 이름을 기억할 수 있습니다."
 HELD_VALUE = "(제안 안 함)"
 HELD_ORIGIN = "한계 충돌"
-REMEMBER_IMPORT_TIP = "가져온 모델(.k)의 재료 키는 .k 이름에서 와서 기억하지 않습니다."
+REMEMBER_IMPORT_TIP = "가져온 모델(.k)의 재료 이름은 .k 이름에서 와서 기억하지 않습니다."
 REPLACE_NOTE = "적용하면 지금 사용자 지정 탐색 범위를 바꿉니다: "
-HEAD_TEXT = ("재료 키·층 이름·입력한 값·적층 위치로 재료 분류와 초기값·탐색 범위를 제안합니다. 체크한 행을 [적용]하면 "
+HEAD_TEXT = ("재료 이름·층 이름·입력한 값·적층 위치로 재료 종류와 초기값·탐색 범위를 제안합니다. 체크한 행을 [적용]하면 "
              "PKG 재료 표에 들어가고 [PKG 저장] 때 저장됩니다. 층 재료 모델은 바꾸지 않습니다.")
 
-AGENT_TITLE = "에이전트 재료 제안"
-AGENT_HEAD_TEXT = ("에이전트가 제안한 재료 분류·값입니다 — 사람 확인 필요. 지금 프로젝트·카탈로그로 다시 검사한 제안만 "
-                   "보입니다. 체크한 행을 [적용]하면 PKG 재료 표에 들어가고 [PKG 저장] 때 저장됩니다(분류 주체 '에이전트'). "
-                   "이미 분류된 재료는 기본으로 꺼 둡니다. 이름(별칭)은 기억하지 않습니다. [닫기]는 제안을 버립니다.")
-RECLASS_TEXT = "분류 변경"
-RECLASS_TIP = ("에이전트가 이미 정한 분류를 다른 계열로 바꾸자고 제안했습니다. 기본으로 꺼 둡니다 — 켜면 분류와 값을 "
+AGENT_TITLE = "AI 에이전트 재료 제안"
+AGENT_HEAD_TEXT = ("AI 에이전트가 제안한 재료 종류·값입니다 — 사람 확인 필요. 지금 프로젝트·참고값표로 다시 검사한 제안만 "
+                   "보입니다. 체크한 행을 [적용]하면 PKG 재료 표에 들어가고 [PKG 저장] 때 저장됩니다(지정한 쪽 'AI 에이전트'). "
+                   "이미 종류가 지정된 재료는 기본으로 꺼 둡니다. 이름(다른 이름)은 기억하지 않습니다. [닫기]는 제안을 버립니다.")
+RECLASS_TEXT = "재료 종류 바꾸기 제안"
+RECLASS_TIP = ("AI 에이전트가 이미 정한 재료 종류를 다른 재료 종류로 바꾸자고 제안했습니다. 기본으로 꺼 둡니다 — 켜면 재료 종류와 값을 "
                "덮어씁니다(아래 확인 문구).")
 
 _SCALE = {p: s for p, _h, s in PARAM_COLUMNS}
@@ -111,7 +111,7 @@ class MaterialProposeDialog(QDialog):
         self.skipped.setTextFormat(Qt.PlainText)
         theme.set_tone(self.skipped, "warning")
         self.skipped.setVisible(bool(skipped))
-        self.temperature = QLabel(f"{ROOM_TEMPERATURE_KO} · 절대 한계는 바꾸지 않습니다(분류하면 카탈로그 물리 한계가 "
+        self.temperature = QLabel(f"{ROOM_TEMPERATURE_KO} · 절대 한계는 바꾸지 않습니다(종류를 지정하면 참고값표의 물리 한계가 "
                                   "탐색 절대 한계 기본값이 됩니다).")
         theme.muted(self.temperature)
         self.table = theme.Table(list(COLUMNS), "제안할 재료가 없습니다.", max_widths={C_LAYERS: 220, C_EVIDENCE: 320})
@@ -123,7 +123,7 @@ class MaterialProposeDialog(QDialog):
         self.detail_title = QLabel("")
         self.detail_title.setObjectName("cardTitle")
         self.detail_title.setTextFormat(Qt.PlainText)
-        self.detail = theme.Table(list(DETAIL_COLUMNS), "제안 값이 없습니다(분류만 적용하거나 계열을 고르세요).")
+        self.detail = theme.Table(list(DETAIL_COLUMNS), "제안 값이 없습니다(종류만 적용하거나 재료 종류를 고르세요).")
         self.notes = QLabel("")
         self.notes.setWordWrap(True)
         self.notes.setTextFormat(Qt.PlainText)
@@ -217,7 +217,7 @@ class MaterialProposeDialog(QDialog):
             box.addItem(f"  {label}", fid)
         i = box.findData(p.family_id) if p.family_id else 0
         box.setCurrentIndex(max(i, 0))
-        box.setToolTip("계열을 고르면 그 계열 카탈로그 값으로 제안을 다시 만듭니다.")
+        box.setToolTip("재료 종류를 고르면 그 재료 종류 참고값표 값으로 제안을 다시 만듭니다.")
         return box
 
     def _fill_row(self, r: int, *, initial: bool = False) -> None:
@@ -252,7 +252,7 @@ class MaterialProposeDialog(QDialog):
             ev.setToolTip(ev.text())
             cnt = self.table.item(r, C_COUNT)
             if p.raw_card:
-                cnt.setText("분류만(원본 카드)")
+                cnt.setText("종류만(원본 그대로 넣는 카드)")
             elif not p.family_id:
                 cnt.setText("-")
             else:
@@ -350,7 +350,7 @@ class MaterialProposeDialog(QDialog):
             self.notes.setText("")
             return
         p = self._props[r]
-        fam = self._labels.get(p.family_id, p.family_id) if p.family_id else "계열을 고르지 않음"
+        fam = self._labels.get(p.family_id, p.family_id) if p.family_id else "재료 종류를 고르지 않음"
         hint = ""
         if p.mode_hint:
             hint = f" · 권장 모델 {p.mode_hint}/{p.hardening}"
@@ -392,7 +392,7 @@ class MaterialProposeDialog(QDialog):
         if replaced:
             notes.insert(0, REPLACE_NOTE + ", ".join(replaced))
         if p.note:
-            notes.append(f"에이전트 메모: {p.note}" if p.source == "agent" else p.note)
+            notes.append(f"AI 에이전트 메모: {p.note}" if p.source == "agent" else p.note)
         if p.confidence == "low" and not p.family_id:
             notes.insert(0, LOW_TIP)
         self.notes.setText("\n".join(notes))

@@ -521,5 +521,5 @@ def test_data_page_shows_recipe_status(make_window, project):
     page.refresh_cases()
     t = page.case_table
     col = {t.item(i, 0).text(): t.item(i, 5).text() for i in range(t.rowCount())}
-    assert col["bend_a_front"].startswith("✓ bend_std--pkg_a@") and col["bend_a_rear"] == "미연결"
+    assert col["bend_a_front"].startswith("✓ bend_std--pkg_a") and col["bend_a_rear"] == "반영 안 됨"
     assert not hasattr(page, "chit_links")                            # CHIT 연결 표는 없다(조건·PKG로 자동 연결)

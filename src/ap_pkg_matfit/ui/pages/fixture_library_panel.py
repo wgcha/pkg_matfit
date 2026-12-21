@@ -60,7 +60,7 @@ class FixtureLibraryPanel(QWidget):
         card, cl = theme.card(
             "시험기·지그 라이브러리",
             "이 컴퓨터의 모든 프로젝트가 함께 쓰는 시험기·지그입니다. 프로젝트는 여기 등록된 항목을 골라 쓰고, "
-            "역할·인터페이스 변경은 그 프로젝트에만 저장됩니다. .k만 등록할 수 있습니다(STEP은 전처리기에서 .k로 "
+            "역할·장착·측정 설정 변경은 그 프로젝트에만 저장됩니다. .k만 등록할 수 있습니다(STEP은 전처리기에서 .k로 "
             "메싱한 뒤 등록). 같은 ID로 다시 등록할 수 없고, 빼도 원본 파일은 지우지 않습니다.", spacing=8)
         cl.addWidget(self.table, 1)
         row = QHBoxLayout()
@@ -158,7 +158,7 @@ class FixtureLibraryPanel(QWidget):
             return False
         kind, _origin, item_id = cur
         if not self.confirm(f"{KIND_TEXT[kind]} '{item_id}'을(를) 라이브러리 목록에서 뺄까요?\n"
-                            "원본 파일은 남고, 이미 확정한 시험 레시피는 스냅샷으로 계속 쓸 수 있습니다. "
+                            "원본 파일은 남고, 이미 확정한 시험 레시피는 확정 당시 사본으로 계속 쓸 수 있습니다. "
                             "같은 ID로는 다시 등록할 수 없습니다."):
             return False
         try:

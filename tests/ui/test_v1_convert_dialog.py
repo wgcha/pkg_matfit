@@ -303,8 +303,8 @@ def test_open_v1_converts_opens_copy_and_records_recent(qapp, tmp_path, pump):
     assert cells
     m, p = cells[0]
     item = mx.table.item(mx.packages.index(p), mx.methods.index(m) + 1)
-    assert item.text() == "재확정 필요"
-    assert "v1 변환 — 다시 확정 (v1에서 확정한 적 없음)" in item.toolTip() and "해시 -" in item.toolTip()
+    assert item.text() == "다시 확정 필요"
+    assert "v1 변환 — 다시 확정 (v1에서 확정한 적 없음)" in item.toolTip() and "파일 식별값 -" in item.toolTip()
     assert tree_snapshot(src) == before and not (tmp_path / "lib").exists()
     op.stop()
 

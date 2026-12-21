@@ -18,11 +18,11 @@ from PySide6.QtGui import QBrush, QPainter, QPen
 from ap_pkg_matfit.ui.variable_diagram import ACCENT, COL, FAINT, INK, VariableDiagram
 
 DESCRIPTIONS: Mapping[str, str] = {
-    "support_span_mm": "두 지지 지그(원통) 중심 사이 거리(스팬). 0이면 프로필 기본값.",
-    "support_radius_mm": "지지 지그 원통의 반경 R. 0이면 프로필 기본값.",
-    "punch_radius_mm": "가압 지그 원통의 반경 R. 0이면 프로필 기본값.",
-    "load_span_mm": "4점 굽힘 두 가압 지그 중심 사이 거리. 0이면 프로필 기본값.",
-    "jig_length_mm": "지그 원통의 굽힘선 방향 길이(시편 폭보다 길게 둡니다). 0이면 프로필 기본값.",
+    "support_span_mm": "두 지지 지그(원통) 중심 사이 거리(스팬). 0이면 솔버 실행 설정 기본값.",
+    "support_radius_mm": "지지 지그 원통의 반경 R. 0이면 솔버 실행 설정 기본값.",
+    "punch_radius_mm": "가압 지그 원통의 반경 R. 0이면 솔버 실행 설정 기본값.",
+    "load_span_mm": "4점 굽힘 두 가압 지그 중심 사이 거리. 0이면 솔버 실행 설정 기본값.",
+    "jig_length_mm": "지그 원통의 굽힘선 방향 길이(시편 폭보다 길게 둡니다). 0이면 솔버 실행 설정 기본값.",
     "orientation": "전면/후면: 전면은 가압 지그가 패키지 쪽을, 후면은 PCB 쪽을 누릅니다.",
     "bend_line": "굽힘선(지그 원통 축) 방향: 폭(W) 방향이면 스팬이 길이(L) 방향, 길이(L) 방향이면 스팬이 폭(W) 방향.",
     "span_offset_mm": "스팬 이동: 패키지 중심에서 스팬 중심까지 스팬 방향 거리. 지지·가압 지그를 함께 옮깁니다.",
@@ -51,7 +51,7 @@ class BendDiagram(VariableDiagram):
             return _LINE.get(str(v), "")
         t = super().value_text(key)
         if t and key in set(self.values.get("defaults") or ()):
-            return f"기본(프로필) {t}"
+            return f"기본(솔버 실행 설정) {t}"
         return t
 
     @property

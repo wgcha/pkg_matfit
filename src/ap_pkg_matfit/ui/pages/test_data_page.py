@@ -22,7 +22,7 @@ from ap_pkg_matfit.application.curve_table import TableMapping
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
-from ap_pkg_matfit.ui.pages.recipe_steps import case_status, combo_target, needs_confirm, stale_cases
+from ap_pkg_matfit.ui.pages.recipe_steps import case_status, combo_target, needs_confirm, stale_cases, status_display
 from ap_pkg_matfit.ui.pages.scatter_panel import ScatterPanel
 from ap_pkg_matfit.ui.pages.test_panel import FitTable
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -64,7 +64,7 @@ def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int,
     end = max(0, min(int(end), n - 1))
     ax.plot(x[: end + 1], y[: end + 1], "--", color=VALID_COLOR, linewidth=1.9, zorder=3,
             label=f"미리보기(미등록) 0..{end}")
-    ax.plot(x[end:], y[end:], ":", color=CUT_COLOR, linewidth=1.3, zorder=2, label=f"잘린 구간 {end}..{n - 1}")
+    ax.plot(x[end:], y[end:], ":", color=CUT_COLOR, linewidth=1.3, zorder=2, label=f"버린 구간 {end}..{n - 1}")
     r = max(0, min(int(recommended), n - 1))
     ax.scatter([x[r]], [y[r]], s=46, marker="D", color="#F59E0B", zorder=5, label=f"추천 끝점 {r}")
     if failure_index is not None and 0 <= failure_index < n:
@@ -107,15 +107,15 @@ def draw_registered(fig, curves, title: str = "", message: str = "") -> None:
 
 
 CASES_EMPTY = "케이스가 없습니다. 2. 모델 > 시험 탭 > 케이스별 하중에서 [하중 추가]로 만드세요."
-CASE_COLUMNS = ("케이스", "시험", "역할", "데이터셋", "종료 시간 [s]", "시험 레시피")
-CASE_HEADS = ("케이스", "시험", "역할", "데이터셋", "종료\n시간 [s]", "시험 레시피")    # 머리글(좁은 열은 두 줄)
+CASE_COLUMNS = ("케이스", "시험", "역할", "시험 데이터", "종료 시간 [s]", "시험 레시피")
+CASE_HEADS = ("케이스", "시험", "역할", "시험 데이터", "종료\n시간 [s]", "시험 레시피")    # 머리글(좁은 열은 두 줄)
 C_CASE, C_TEST, C_ROLE, C_DATA, C_END, C_RECIPE = range(len(CASE_COLUMNS))
 # 1280 창에서 가로 스크롤 없음(긴 상태 글은 툴팁과 표 아래 상태 줄). 산포 분석 탭(넓은 오른쪽)에서도 상태 열이 남는다.
 CASE_CAPS = {C_CASE: 110, C_TEST: 82, C_ROLE: 56, C_DATA: 80, C_END: 70}
 ROLES = (("fit", "피팅"), ("validation", "검증"))
-ROLE_TIP = ("피팅 = 4. 최적화 계획 Stage가 맞추는 케이스, 검증 = 맞춘 물성을 확인만 하는 케이스. 칸을 더블클릭하거나 F2로 "
+ROLE_TIP = ("피팅 = 4. 최적화 계획 탭의 단계가 맞추는 케이스, 검증 = 맞춘 물성을 확인만 하는 케이스. 칸을 더블클릭하거나 F2로 "
             "고르면 바로 저장합니다.")
-JUMP_TEXT = "2단계에서 확정"
+JUMP_TEXT = "2. 모델 탭에서 확정"
 SPLIT = (660, 590)           # 왼쪽 케이스 표·오른쪽 데이터 등록 폭(산포 분석 탭은 오른쪽 최소 폭만큼 넓어진다)
 
 
@@ -201,7 +201,7 @@ class TestDataPage(QWidget):
         self.status_label.setWordWrap(True)
         self.status_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.jump_btn = QPushButton(JUMP_TEXT)
-        self.jump_btn.setToolTip("2. 모델 › 그 시험 탭 › 조합 현황에서 이 케이스의 조합(시험 레시피 × PKG) 칸을 고릅니다.")
+        self.jump_btn.setToolTip("2. 모델 › 그 시험 탭 › PKG별 확정 현황에서 이 케이스의 PKG별 시험 모델(시험 레시피 × PKG) 칸을 고릅니다.")
         self.jump_btn.setVisible(False)
         self.case_message = QLabel("")
         self.case_message.setWordWrap(True)
@@ -209,14 +209,14 @@ class TestDataPage(QWidget):
 
         # ---- 데이터 등록
         self.path_edit = QLineEdit()
-        self.path_edit.setPlaceholderText("시험 CSV/TXT 파일 (CP949·UTF-8, 쉼표·탭·공백 자동 판독)")
+        self.path_edit.setPlaceholderText("시험 CSV/TXT 파일 (CP949·UTF-8, 쉼표·탭·공백 자동 인식)")
         self.browse_btn = QPushButton("찾아보기...")
         self.browse_btn.setToolTip("파일을 여러 개 고르면(동일 조건 반복 시험) 한 번에 등록합니다.")
         self._sources: list[str] = []           # 등록할 파일(첫 파일로 미리보기)
         self.files_label = QLabel("")
         theme.muted(self.files_label)
         self._shown_path = ""                   # 마지막으로 미리보기를 띄운 파일(같은 경로면 다시 읽지 않음)
-        self.sniff_label = QLabel("판독 전")
+        self.sniff_label = QLabel("읽기 전")
         theme.set_badge(self.sniff_label, "neutral")
         self.x_col = QComboBox()
         self.y_col = QComboBox()
@@ -271,7 +271,7 @@ class TestDataPage(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(6)
-        for col, (lab, w) in enumerate((("x 열", self.x_col), ("x 종류", self.x_kind), ("x 단위", self.x_unit))):
+        for col, (lab, w) in enumerate((("x 열", self.x_col), ("가로축(변위·시간)", self.x_kind), ("x 단위", self.x_unit))):
             grid.addWidget(QLabel(lab), 0, 2 * col)
             grid.addWidget(w, 0, 2 * col + 1)
         for col, (lab, w) in enumerate((("하중 열", self.y_col), ("하중 단위", self.y_unit))):
@@ -301,7 +301,7 @@ class TestDataPage(QWidget):
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
         self.scatter = ScatterPanel(app)
-        scatter_card, sl = theme.card("산포 분석", "동일 조건 반복 시험의 특징량 분포를 맞추고 하한·중앙·상한 대표 커브를 "
+        scatter_card, sl = theme.card("산포 분석", "동일 조건 반복 시험의 곡선 지표 분포를 맞추고 하한·중앙·상한 대표 커브를 "
                                               "만듭니다. 대표 케이스마다 피팅하면 물성카드가 한 장씩 나옵니다.")
         sl.addWidget(self.scatter, 1)
         self.right_tabs = _CurrentPageTabs()
@@ -350,10 +350,10 @@ class TestDataPage(QWidget):
         for r, c in enumerate(cases):
             end_t = dict(c.load).get("end_time")
             owner = self.shared_from(c.case_id)
-            data = f"원본 데이터 공유({owner})" if owner else (c.dataset_id or "")[:16] or "없음"
+            data = f"원본 케이스와 같은 데이터 사용({owner})" if owner else (c.dataset_id or "")[:16] or "없음"
             status = self._status[c.case_id]
             vals = (c.case_id, _test_short(c.test_id), "피팅" if c.role == "fit" else "검증",
-                    data, "" if end_t is None else f"{end_t:.4g}", status)
+                    data, "" if end_t is None else f"{end_t:.4g}", status_display(status))
             for col, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if col == C_ROLE:
@@ -366,8 +366,8 @@ class TestDataPage(QWidget):
                 if col in (C_CASE, C_RECIPE):
                     it.setToolTip(v)
                 if col == C_DATA and owner:
-                    it.setToolTip(f"{owner}의 시험 데이터({c.dataset_id})를 그대로 씁니다(케이스 복제). 이 케이스에 "
-                                  "데이터를 등록하면 원본과 분리된 새 데이터셋을 만듭니다.")
+                    it.setToolTip(f"{owner}의 시험 데이터({c.dataset_id})를 그대로 씁니다(케이스 복사). 이 케이스에 "
+                                  "데이터를 등록하면 원본과 분리된 새 시험 데이터를 만듭니다.")
                     it.setForeground(QColor("#b26a00"))
                 if col == C_RECIPE and needs_confirm(status):
                     it.setForeground(QColor(theme.WARNING))
@@ -436,9 +436,9 @@ class TestDataPage(QWidget):
             self.status_label.setText("")
         else:
             again = "다시 " if status.startswith("⚠") else ""
-            more = (f" — 2. 모델 › 조합 현황에서 {target[0]}--{target[1]}을(를) {again}확정하면 이 케이스가 연결됩니다."
+            more = (f" — 2. 모델 › PKG별 확정 현황에서 {target[0]}--{target[1]}을(를) {again}확정하면 이 케이스에 반영됩니다."
                     if target is not None else "")
-            self.status_label.setText(f"{cid}: 시험 레시피 {status or '-'}{more}")
+            self.status_label.setText(f"{cid}: 시험 레시피 {status_display(status) or '-'}{more}")
             theme.set_tone(self.status_label, "warning" if needs_confirm(status) else "")
         self.jump_btn.setVisible(self._target is not None)
 
@@ -500,7 +500,7 @@ class TestDataPage(QWidget):
         self._sync_buttons(False)
         self.trim_label.setText("")
         if not self.path_edit.text().strip():   # 내려놓은 파일의 판독 결과가 남아 보이지 않게
-            self.sniff_label.setText("판독 전")
+            self.sniff_label.setText("읽기 전")
             theme.set_badge(self.sniff_label, "neutral")
         self._redraw()
         return bool(curves)
@@ -556,7 +556,7 @@ class TestDataPage(QWidget):
         self._sources = paths
         n = len(paths)
         self.files_label.setText("" if n <= 1 else
-                                 f"파일 {n}개 선택 · 첫 파일로 미리보기 · 매핑은 모두 같게, 끝점은 파일마다 추천 끝점")
+                                 f"파일 {n}개 선택 · 첫 파일로 미리보기 · 열 지정은 모두 같게, 끝점은 파일마다 추천 끝점")
 
     def _canvas_clicked(self, event) -> None:  # noqa: ANN001 - matplotlib MouseEvent
         """그래프 클릭 → 가장 가까운 점(유효 범위 안)으로 끝점을 옮긴다."""
@@ -600,7 +600,7 @@ class TestDataPage(QWidget):
         sn = pv.sniff
         self.sniff_label.setText(f"인코딩 {sn.encoding.upper()} · 구분자 {DELIM_KO.get(sn.delimiter, sn.delimiter)} · "
                                  f"{sn.data.shape[0]}행 × {sn.data.shape[1]}열 · 건너뛴 줄 {sn.skipped_lines}"
-                                 + (" · endcurve에서 멈춤" if sn.stopped_at_endcurve else ""))
+                                 + (" · 파일의 끝 표시(endcurve)에서 읽기를 멈춤" if sn.stopped_at_endcurve else ""))
         theme.set_badge(self.sniff_label, "info")
         self._fill_mapping(pv)
         if pv.trim is not None:
@@ -612,7 +612,7 @@ class TestDataPage(QWidget):
         self._sync_buttons(pv.trim is not None and self.case_id() is not None)
         errs = [i for i in pv.issues if i.severity == "error"]
         self.message.setText("; ".join(f"{i.path}: {i.message}" for i in pv.issues) if pv.issues else
-                             "판독 완료. 끝점은 추천 끝점이 기본입니다(칸이나 그래프 클릭으로 조정). "
+                             "읽기 완료. 끝점은 추천 끝점이 기본입니다(칸이나 그래프 클릭으로 조정). "
                              f"열·단위·부호를 확인하고 [{self.import_btn.text()}]을 누르세요.")
         theme.set_tone(self.message, "danger" if errs else "")
         self._redraw()
@@ -666,7 +666,7 @@ class TestDataPage(QWidget):
             if curves:
                 case = self._app.project_service.load().case(cid)
                 ds = (case.dataset_id or "")[:16] if case is not None else ""
-                self._set_view_badge(f"등록됨 · {cid} · 곡선 {len(curves)}개 · 데이터셋 {ds}", "success")
+                self._set_view_badge(f"등록됨 · {cid} · 곡선 {len(curves)}개 · 시험 데이터 {ds}", "success")
                 self.message.setText("이 케이스에 등록된 데이터입니다. 새 파일을 고르면 미리보기(미등록)로 바뀝니다.")
                 theme.set_tone(self.message, "")
             else:
@@ -697,7 +697,7 @@ class TestDataPage(QWidget):
         """교체 확인(시험에서 바꿔 끼운다)."""
         ans = QMessageBox.question(self, "등록 데이터 교체",
                                    f"{cid}에 등록된 곡선 {n_old}개를 새 파일로 바꿉니다. 계속할까요?\n"
-                                   "(이전 데이터셋 파일은 프로젝트에 남습니다.)",
+                                   "(이전 시험 데이터 파일은 프로젝트에 남습니다.)",
                                    QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
         return ans == QMessageBox.Yes
 
@@ -721,7 +721,7 @@ class TestDataPage(QWidget):
         mp = self.mapping()
         src = self.path_edit.text().strip()
         if not (cid and mp and src):
-            self.message.setText("케이스·파일·매핑을 확인하세요.")
+            self.message.setText("케이스·파일·열 지정을 확인하세요.")
             return
         many = len(self._sources) > 1
         try:
@@ -739,8 +739,8 @@ class TestDataPage(QWidget):
         ends = f"파일 {len(self._sources)}개(추천 끝점)" if many else f"끝점 {self.end_spin.value()}"
         how = (f"추가(기존 {n_old}개 + 새 {len(self._sources) if many else 1}개)" if append and n_old else
                f"교체(기존 {n_old}개)" if n_old else
-               f"새 데이터셋 등록({owner}와 공유하던 데이터에서 분리)" if owner else "등록")
-        self.message.setText(f"{how} 완료: {cid} ← 데이터셋 {obs.dataset_id[:16]} · {ends} · 파손 관측 "
+               f"새 시험 데이터로 등록({owner}와 공유하던 데이터에서 분리)" if owner else "등록")
+        self.message.setText(f"{how} 완료: {cid} ← 시험 데이터 {obs.dataset_id[:16]} · {ends} · 파손 관측 "
                              f"{'예' if obs.failure_observed else '아니오'} · 해석 종료 시간 {end_t:.4g} s"
                              + (" · [산포 분석] 탭에서 대표 커브를 만들 수 있습니다." if many else ""))
         theme.set_tone(self.message, "success")

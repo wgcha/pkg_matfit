@@ -231,7 +231,7 @@ def _layer_chips(pkg: PackageSpec, errs: Sequence[Issue]) -> tuple[Chip, ...]:
     dup = sorted({n for n in names if names.count(n) > 1})
     modes = [i.message for i in errs if (m := _LAYER_PATH.match(i.path)) and m.group(2) == "material_model"]
     return (Chip("층 이름 유일", not dup, ("중복: " + ", ".join(dup)) if dup else ""),
-            Chip("같은 재료 키 = 같은 재료 모델", not modes, "\n".join(modes)))
+            Chip("같은 재료 이름 = 같은 재료 모델", not modes, "\n".join(modes)))
 
 
 def z_exaggeration(rects: Sequence[BlockRect]) -> float:

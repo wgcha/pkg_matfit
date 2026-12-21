@@ -110,9 +110,9 @@ def test_import_dialog_row_states_and_unit_system(project, tmp_path, pump):
     assert dlg.status(101) == "existing" and not dlg.checkable(101) and not dlg.is_checked(101)
     assert dlg.table.item(dlg.row_of(101), 5).text() == "이미 있음 = elastic_a" and dlg.name_text(101) == "건너뜀"
     assert dlg.status(102) == "value" and dlg.checkable(102) and dlg.is_checked(102)
-    assert dlg.table.item(dlg.row_of(102), 5).text() == "값 카드 · 이선형"
-    assert dlg.table.item(dlg.row_of(104), 5).text() == "값 카드 · 경화식"
-    assert dlg.status(105) == "raw" and dlg.table.item(dlg.row_of(105), 5).text() == "원본 카드"
+    assert dlg.table.item(dlg.row_of(102), 5).text() == "값을 읽은 카드 · 이선형"
+    assert dlg.table.item(dlg.row_of(104), 5).text() == "값을 읽은 카드 · 경화식"
+    assert dlg.status(105) == "raw" and dlg.table.item(dlg.row_of(105), 5).text() == "원본 그대로 넣는 카드"
     assert dlg.table.item(dlg.row_of(105), 4).text() == "DEFINE_CURVE_TITLE 2001"          # 함께 묶는 것
     assert dlg.table.item(dlg.row_of(7001234), 3).text() == "Synthetic_JH1"                # $HMNAME 이름
     for mid in REJECTED_MIDS:
@@ -161,14 +161,14 @@ def test_library_import_rename_notes_hide_filter(make_window, project, tmp_path,
     assert panel.table.rowCount() == 8 and "8개 가져옴" in panel.message.text()
     first = panel.current()
     assert first is not None and first.source_mid == 101 and panel.detail.isVisible()       # 첫 새 항목을 고른다
-    assert panel.kind_chip.text() == "값 카드 · 탄성" and panel.use_chip.text() == "최적화: 초기값·피팅 가능"
+    assert panel.kind_chip.text() == "값을 읽은 카드 · 탄성" and panel.use_chip.text() == "최적화: 초기값·피팅 가능"
     assert panel.values_table.isVisibleTo(panel) and panel.values_table.rowCount() == 3
     assert {panel.values_table.item(r, 0).text() for r in range(3)} == {"rho", "nu", "static_e"}
     assert "*MAT_ELASTIC_TITLE" in panel.body.toPlainText() and panel.body.isReadOnly()
     # 원본 카드(곡선): 첫 곡선 미리보기 + 함께 보관한 곡선
     raw = next(e for e in panel.rows if e.source_mid == 105)
     assert panel.select(raw.card_id)
-    assert panel.kind_chip.text() == "원본 카드" and panel.use_chip.text() == "최적화: 고정 재료(피팅 불가)"
+    assert panel.kind_chip.text() == "원본 그대로 넣는 카드" and panel.use_chip.text() == "최적화: 고정 재료(피팅 불가)"
     assert not panel.values_table.isVisibleTo(panel) and panel.curve_box.isVisibleTo(panel)
     assert "*DEFINE_CURVE 2001" in panel.mid_label.text() and "LCSS" in panel.reasons_label.text()
     assert panel.curve_fig.axes[0].lines[0].get_xydata().tolist() == [[0.0, 300.0], [0.1, 380.0], [1.0, 450.0]]
@@ -224,7 +224,7 @@ def test_old_project_table_unchanged(make_window, project):
     hh = mt.table.horizontalHeader()
     # 단계 22 K1: 재료 키 다음에 "재료 분류"(논리 열은 맨 끝 — 물성 열 번호 불변)
     assert [mt.table.horizontalHeaderItem(hh.logicalIndex(v)).text() for v in range(4)] == [
-        "재료 키", "재료 분류", "재료카드", "모델"]
+        "재료 이름", "재료 종류", "재료카드", "모델"]
     assert mt.table.horizontalHeaderItem(2 + PARAMS.index("static_e")).text() == "E [MPa]"     # 물성 열 번호 불변
     assert [mt.card_text(m) for m in mt.materials()] == ["직접 입력", "직접 입력"]
     assert mt.link_changes() == {} and mt.raw_materials() == []
@@ -325,12 +325,12 @@ def test_raw_card_locks_row_bounds_and_save(make_window, project, tmp_path, pump
     assert mt.card_text("emc") == "curve_e · 원본"
     assert mt.raw_text("emc") == "카드 원본 사용 · MAT_024 (값 칸 잠금)"
     r = mt.materials().index("emc")
-    assert mt.table.item(r, 1).text() == "원본 카드" and mt.table.columnSpan(r, 2) == len(PARAMS)
+    assert mt.table.item(r, 1).text() == "원본 그대로 넣는 카드" and mt.table.columnSpan(r, 2) == len(PARAMS)
     assert not any(mt.table.item(r, 2 + k).flags() & Qt.ItemIsEditable for k in range(len(PARAMS)))
     vals, clear, errs = mt.values()
     assert not errs and not any(k.startswith("emc.") for k in (*vals, *clear))     # values()에서 빠짐
     assert not any(k.startswith("emc.") for k in mt.key_bounds())
-    assert any(t.startswith("emc.* | — 원본 카드 고정: 탐색 대상 아님") for t in mt.bound_row_texts())
+    assert any(t.startswith("emc.* | — 원본 그대로 넣는 카드 고정: 탐색 대상 아님") for t in mt.bound_row_texts())
     emc_layer = next(i for i, la in enumerate(ed.layers()) if la.material == "emc")
     assert ed.layers()[emc_layer].material_model == "auto"            # 층 표 모델은 그대로 + 툴팁
     assert ed.table.cellWidget(emc_layer, 4).toolTip() == CARD_MODE_TIP
