@@ -18,6 +18,7 @@ from ap_pkg_matfit.agent.registry import dumps as tool_dumps
 from ap_pkg_matfit.agent.spec import (
     RUN_WAIT_HARD_MAX_S, RUN_WAIT_MAX_DEFAULT_S, AgentSession, Mode, ServerSettings, ToolContext,
 )
+from ap_pkg_matfit.agent.messages import internal_error, mode_ko, tier_ko
 from ap_pkg_matfit.agent.toolset import TOOLSETS, build_toolset
 from ap_pkg_matfit.agent.workspace import AgentWorkspace
 from ap_pkg_matfit.application.agent_policy import load_policy
@@ -87,12 +88,47 @@ class _Out:
                     print(ln)
 
 
+# 사람이 읽는 출력용 한글 이름(저장 값·`--json` 값은 그대로). 통합 때 domain/labels로 바꾼다.
+_RUN_STATUS_KO: Mapping[str, str] = {
+    "queued": "대기 중", "running": "실행 중", "waiting_license": "라이선스 대기",
+    "interrupted": "중간에 멈춤(이어서 실행 가능)", "succeeded": "성공", "completed_with_warnings": "완료(경고 있음)",
+    "gate_blocked": "합격 기준 미달로 멈춤", "failed": "실패", "cancelled": "취소됨", "awaiting_lock": "결과 확정 대기"}
+_APPROVAL_KO: Mapping[str, str] = {"pending": "승인 대기", "none": "해당 없음", "approved": "승인됨", "held": "보류",
+                                   "rejected": "반려"}
+_MESSAGE_KO: Mapping[str, str] = {
+    "RUN_QUEUED": "실행 대기열 등록", "RUN_STARTED": "실행 시작", "MODEL_WRITTEN": "해석 모델 생성",
+    "STAGE_STARTED": "단계 시작", "BATCH_PROPOSED": "다음 시도값 생성", "JOB_STARTED": "해석 시작",
+    "JOB_REUSED": "같은 입력의 이전 해석 재사용", "JOB_FINISHED": "해석 완료", "JOB_FAILED": "해석 실패",
+    "LICENSE_WAIT": "라이선스 대기", "CHECKPOINT_COMMITTED": "중간 저장", "GATE_DECIDED": "합격 판정",
+    "LOCK_WRITTEN": "결과 확정 기록", "STAGE_FINISHED": "단계 완료", "VALIDATION_FINISHED": "검증 완료",
+    "RUN_FINISHED": "실행 종료", "RUN_CANCELLED": "실행 취소", "RUN_INTERRUPTED": "실행 중단",
+    "REPORT_WRITTEN": "리포트 작성", "APPROVAL_RECORDED": "승인 기록", "PUBLISHED": "물성 카드 내보내기 완료",
+    "LOCK_AWAITING": "결과 확정 대기", "LOCK_CONFIRMED": "결과 확정", "LSDYNA_CHECK_STARTED": "LS-DYNA 검증 시작",
+    "LSDYNA_CHECK_FINISHED": "LS-DYNA 검증(GPU 대비)", "SEARCH_SHIFTED": "탐색 범위 조정",
+    "PLAUSIBILITY_CHECKED": "물리 타당성 판정"}
+_ERROR_KO: Mapping[str, str] = {
+    "INVALID_INPUT": "입력 오류", "NOT_FOUND": "찾을 수 없음", "REGISTRY_CONFLICT": "이미 등록된 이름",
+    "INVALID_STATE": "지금 상태에서는 할 수 없음", "MESH_INVALID": "메쉬 검사 실패", "KEY_OVERLAP": "변수가 겹침",
+    "LOCK_MISMATCH": "앞 단계 확정값과 맞지 않음", "HASH_MISMATCH": "확정 당시와 파일이 다름",
+    "CARD_INVALID": "재료 카드 오류", "LICENSE_UNAVAILABLE": "라이선스 없음(잠시 뒤 다시 시도)",
+    "SOLVER_TIMEOUT": "해석 시간 초과", "NUMERICAL_FAILURE": "해석 수치 오류(발산 등)", "OUTPUT_MISSING": "결과 파일 없음",
+    "GATE_FAILED": "합격 기준 미달", "APPROVAL_DENIED": "승인 거절됨",
+    "STALE_WORKER": "백그라운드 실행기가 이전 버전(다시 시작 필요)", "OFFLINE_CACHE_MISS": "오프라인이라 카드를 가져올 수 없음",
+    "CANCELLED": "취소됨", "INTERNAL": "프로그램 내부 오류", "MIGRATION_REQUIRED": "예전 버전 프로젝트(변환 필요)",
+    "CONFLICT": "다른 곳에서 먼저 바뀜(다시 읽기 필요)", "POLICY_DENIED": "허용되지 않은 작업",
+    "NEEDS_APPROVAL": "사람 승인 필요"}
+
+
 def _issue_lines(issues: Sequence[Issue]) -> list[str]:
     return [f"{i.path}: {i.message}" for i in issues]
 
 
 def _err(code: ErrorCode | str, message: str, issues: Sequence[Issue] = ()) -> None:
-    print(f"{code}: {message}", file=sys.stderr)
+    name = _ERROR_KO.get(str(code))
+    if name and message.startswith(name):                # 이미 쉬운 말로 시작하는 내부 오류 문구
+        print(f"{message} ({code})", file=sys.stderr)
+    else:
+        print(f"{name}: {message} ({code})" if name else f"{code}: {message}", file=sys.stderr)
     for ln in _issue_lines(issues):
         print(ln, file=sys.stderr)
 
@@ -115,35 +151,35 @@ def _rel_recipe(root: Path, arg: str) -> str:
         except OSError:
             continue
     if p.is_absolute() or ".." in p.parts:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"레시피는 프로젝트 폴더 안에 있어야 한다: {arg}")
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 파일은 프로젝트 폴더 안에 있어야 합니다: {arg}")
     return PurePosixPath(*p.parts).as_posix()
 
 
 def _read_json_file(path: str) -> Any:
     p = Path(path)
     if not p.is_file():
-        raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {path}")
+        raise MatfitError(ErrorCode.NOT_FOUND, f"파일을 찾을 수 없습니다: {path}")
     try:
         return json.loads(p.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"JSON 형식 오류: {path}: {e}") from e
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"JSON 형식이 맞지 않습니다: {path}: {e}") from e
 
 
 def _import_spec(data: object) -> ImportSpec:
     if not isinstance(data, dict):
-        raise MatfitError(ErrorCode.INVALID_INPUT, "mapping.json은 객체여야 한다")
+        raise MatfitError(ErrorCode.INVALID_INPUT, "mapping.json은 객체여야 합니다")
     try:
         return ImportSpec(**data)
     except TypeError as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"mapping.json 항목 오류: {e}") from e
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"mapping.json 항목이 맞지 않습니다: {e}") from e
 
 
 def _card_meta(data: object) -> CardMeta:
     if not isinstance(data, dict):
-        raise MatfitError(ErrorCode.INVALID_INPUT, "meta.json은 객체여야 한다")
+        raise MatfitError(ErrorCode.INVALID_INPUT, "meta.json은 객체여야 합니다")
     missing = [k for k in ("name", "model_ref", "materials", "unit_system") if k not in data]
     if missing or not isinstance(data["materials"], dict):
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"meta.json 필수 키 누락 또는 형식 오류: {missing or 'materials'}")
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"meta.json의 필수 항목이 없거나 형식이 맞지 않습니다: {missing or 'materials'}")
     return CardMeta(name=str(data["name"]), model_ref=str(data["model_ref"]),
                     materials=tuple(sorted((str(k), v) for k, v in data["materials"].items())),
                     unit_system=str(data["unit_system"]), source=data.get("source", "local"),
@@ -161,7 +197,7 @@ def _study_spec(data: object) -> DesignStudySpec:
             mesh_id=d["mesh_id"], variants=variants, metrics=tuple(d["metrics"]),
             objective_id=d.get("objective_id"), profile_id=d.get("profile_id"))
     except (KeyError, TypeError, ValueError) as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"study.json 형식 오류: {e!r}") from e
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"study.json 형식이 맞지 않습니다: {e!r}") from e
 
 
 def _now() -> str:
@@ -212,7 +248,7 @@ def _cmd_project_convert_v1(args: argparse.Namespace, out: _Out) -> int:
         if args.dry_run:
             text = [f"원본: {plan.src}", f"복사본: {plan.dest}", *plan_lines(plan, hardlink)]
             if plan.dest_exists:
-                text.append(f"대상 폴더가 이미 있다 — 제안 {plan.suggestion}")
+                text.append(f"대상 폴더가 이미 있습니다 — 제안 {plan.suggestion}")
             text += [f"막음: {b}" for b in plan.blockers] + [f"경고: {w}" for w in plan.warnings]
             out.emit({"plan": plan}, text)
             return 0 if plan.ok else EXIT_CODES[ErrorCode.INVALID_STATE]
@@ -244,7 +280,7 @@ def _cmd_data_import(args: argparse.Namespace, out: _Out) -> int:
         try:
             qc_values = [float(v) for v in args.qc_values.split(",") if v.strip()]
         except ValueError as e:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"--qc-values 형식 오류: {e}") from e
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"--qc-values 형식이 맞지 않습니다: {e}") from e
     obs = app.project_service.import_dataset([Path(f) for f in args.files], spec, args.case, BandSpec(),
                                              args.qc_group, qc_values)
     out.emit({"case_id": args.case, "files": len(args.files), "observation": obs},
@@ -257,7 +293,7 @@ def _cmd_data_scatter(args: argparse.Namespace, out: _Out) -> int:
     try:
         qs = tuple(float(v) for v in args.quantiles.split(",") if v.strip())
     except ValueError as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"--quantiles 형식 오류: {e}") from e
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"--quantiles 형식이 맞지 않습니다: {e}") from e
     excl = tuple(v.strip() for v in (args.exclude or "").split(",") if v.strip())
     spec = ScatterSpec(quantiles=qs, family=args.family, exclude=excl)
     svc = app.scatter
@@ -290,9 +326,9 @@ def _cmd_recipe_validate(args: argparse.Namespace, out: _Out) -> int:
             out.emit({"valid": False, "issues": issues})
         missing = all(i.code == ErrorCode.NOT_FOUND and i.path == "recipe" for i in errors)
         code = ErrorCode.NOT_FOUND if missing else ErrorCode.INVALID_INPUT
-        _err(code, "레시피 검증 실패", issues)
+        _err(code, "계획 파일 검사 실패", issues)
         return EXIT_CODES[code]
-    out.emit({"valid": True, "issues": issues}, ["레시피 검증 통과"] + _issue_lines(issues))
+    out.emit({"valid": True, "issues": issues}, ["계획 파일 검사 통과"] + _issue_lines(issues))
     return 0
 
 
@@ -312,9 +348,11 @@ def _cmd_run_submit(args: argparse.Namespace, out: _Out) -> int:
 
 def _summary_text(s: Any) -> list[str]:
     planned = "?" if s.planned_count is None else s.planned_count
-    return [f"run_id: {s.run_id}", f"status: {s.status}", f"approval: {s.approval_state}",
-            f"stage: {s.stage_id or '-'}", f"progress: {s.done_count}/{planned}", f"last_seq: {s.last_seq}",
-            f"error_code: {s.error_code or '-'}", f"updated: {s.updated_utc}"]
+    status, approval = str(s.status), str(s.approval_state)
+    return [f"실행 ID: {s.run_id}", f"상태: {_RUN_STATUS_KO.get(status, status)} ({status})",
+            f"승인: {_APPROVAL_KO.get(approval, approval)} ({approval})",
+            f"단계: {s.stage_id or '-'}", f"진행: {s.done_count}/{planned}", f"마지막 기록 번호: {s.last_seq}",
+            f"오류 코드: {s.error_code or '-'}", f"갱신 시각: {s.updated_utc}"]
 
 
 def _cmd_run_status(args: argparse.Namespace, out: _Out) -> int:
@@ -327,8 +365,9 @@ def _cmd_run_events(args: argparse.Namespace, out: _Out) -> int:
     app = build_app(_project_root(args), args.profile)
     for e in app.run_service.events(args.run_id, args.after):  # type: ignore[arg-type]
         planned = "?" if e.planned_count is None else e.planned_count
-        out.emit(e, f"{e.seq} {e.time_utc} {e.state} {e.message_code} stage={e.stage_id or '-'} "
-                    f"job={e.job_id or '-'} {e.done_count}/{planned} {e.detail}".rstrip())
+        code = str(e.message_code)
+        out.emit(e, f"{e.seq} {e.time_utc} {e.state} {_MESSAGE_KO.get(code, code)}({code}) 단계={e.stage_id or '-'} "
+                    f"해석={e.job_id or '-'} {e.done_count}/{planned} {e.detail}".rstrip())
     return 0
 
 
@@ -349,7 +388,7 @@ def _cmd_run_resume(args: argparse.Namespace, out: _Out) -> int:
 def _cmd_run_confirm_lock(args: argparse.Namespace, out: _Out) -> int:
     app = build_app(_project_root(args), args.profile)
     s = app.run_service.confirm_lock(args.run_id, args.stage, args.reviewer, args.note)  # type: ignore[arg-type]
-    out.emit(s, [f"Lock 확정: {args.run_id} stage={args.stage}"] + _summary_text(s))
+    out.emit(s, [f"결과 확정: {args.run_id} 단계={args.stage}"] + _summary_text(s))
     return 0
 
 
@@ -360,7 +399,7 @@ def _cmd_worker(args: argparse.Namespace, out: _Out) -> int:
         out.emit({"run_id": None if ran is None else str(ran)},
                  f"처리 완료: {ran}" if ran else "대기 중인 실행 없음")
     elif not app.worker.serve(args.poll_interval, args.max_idle, args.generation):
-        out.emit({"run_id": None, "superseded": True}, "다른 worker 세대가 이미 등록되어 종료")
+        out.emit({"run_id": None, "superseded": True}, "다른 백그라운드 실행기가 이미 등록되어 있어 종료합니다")
     return 0
 
 
@@ -383,7 +422,7 @@ def _cmd_publish(args: argparse.Namespace, out: _Out) -> int:
     svc = app.publish_service
     assert svc is not None
     m = svc.publish(args.run_id, archive=args.archive)  # type: ignore[attr-defined]
-    out.emit(m, [f"발행 완료: {m.status_label}"] + [f"  {f.path}" for f in m.files])
+    out.emit(m, [f"물성 카드 내보내기 완료: {m.status_label}"] + [f"  {f.path}" for f in m.files])
     return 0
 
 
@@ -404,12 +443,12 @@ def _cmd_library_import(args: argparse.Namespace, out: _Out) -> int:
         rec = lib.import_folder(str(Path(args.folder).resolve()))  # type: ignore[attr-defined]
     elif args.card:
         if not args.meta:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "card.k를 가져오려면 --meta meta.json이 필요하다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, "card.k를 가져오려면 --meta meta.json이 필요합니다")
         meta = _card_meta(_read_json_file(args.meta))
         rec = lib.import_card(ArtifactRef("source", str(Path(args.card).resolve()),  # type: ignore[attr-defined]
                                           "material_card_source", 1, ""), meta)
     else:
-        raise MatfitError(ErrorCode.INVALID_INPUT, "card.k --meta, --folder, --from-run 중 하나가 필요하다")
+        raise MatfitError(ErrorCode.INVALID_INPUT, "card.k --meta, --folder, --from-run 중 하나가 필요합니다")
     out.emit(rec, f"라이브러리 등록: {rec.card_id} ({rec.name})")
     return 0
 
@@ -436,7 +475,7 @@ def _cmd_rig_import(args: argparse.Namespace, out: _Out) -> int:
     m = rec.model
     out.emit({"model": m, "config": rec.config},
              [f"시험기 가져오기: {m.rig_id} ({m.source_name}, 파트 {len(m.parts)}개, "
-              f"메쉬 {'있음' if m.has_mesh else '없음'}{', 대역' if m.standin else ''})"]
+              f"메쉬 {'있음' if m.has_mesh else '없음'}{', 내장 표준 시험기' if m.standin else ''})"]
              + [f"  {pid}\t{role}" for pid, role in rec.config.roles])
     return 0
 
@@ -452,7 +491,7 @@ def _cmd_rig_roles(args: argparse.Namespace, out: _Out) -> int:
                 raise ValueError(item)
             roles[int(pid)] = role.strip()
         except ValueError as e:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"역할 지정 형식은 PID=ROLE: {item!r}") from e
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"역할 지정 형식은 PID=ROLE입니다: {item!r}") from e
     rec = app.rigs.set_roles(args.id, roles)  # type: ignore[arg-type]
     out.emit({"config": rec.config}, [f"역할 저장: {args.id}"] + [f"  {p}\t{r}" for p, r in rec.config.roles])
     return 0
@@ -460,12 +499,12 @@ def _cmd_rig_roles(args: argparse.Namespace, out: _Out) -> int:
 
 def _cmd_recipe_combo_confirm(args: argparse.Namespace, out: _Out) -> int:
     """시험 레시피(방법) × PKG 조합 확정(`RecipeLinkService.confirm_combos`: 확정 → 조건 사본 → 자동 연결).
-    --package가 없으면 방법의 적용 PKG 중 확정이 아닌 조합. 줄마다 조합·결과·사유, 하나라도 실패하면 첫 실패 코드."""
+    --package가 없으면 방법의 대상 PKG 중 확정이 안 된 것. 줄마다 PKG별 확정·결과·사유, 하나라도 실패하면 첫 실패 코드."""
     app = build_app(_project_root(args), args.profile)
     links = app.recipe_links
     svc = links.service(args.kind)
     if svc is None or not callable(getattr(svc, "applies_to", None)):
-        raise MatfitError(ErrorCode.NOT_FOUND, f"시험 레시피 조합 서비스가 없는 연결 종류: {args.kind!r}")
+        raise MatfitError(ErrorCode.NOT_FOUND, f"PKG별 확정을 지원하지 않는 시험 종류입니다: {args.kind!r}")
     pkgs = list(dict.fromkeys(args.package or ()))
     if not pkgs:
         pkgs = [p for p in svc.applies_to(args.method)
@@ -479,12 +518,12 @@ def _cmd_recipe_combo_confirm(args: argparse.Namespace, out: _Out) -> int:
         rows.append({"combo_id": r.combo_id, "ok": r.error is None, "recipe_hash": h, "linked": list(r.linked),
                      "error": None if r.error is None else {"code": str(r.error.code), "message": r.error.message}})
         if r.error is None:
-            linked = f" · 연결 {', '.join(r.linked)}" if r.linked else ""
+            linked = f" · 케이스에 반영 {', '.join(r.linked)}" if r.linked else ""
             lines.append(f"{r.combo_id}\t확정 {str(h)[:12]}{linked}")
         else:
             lines.append(f"{r.combo_id}\t실패\t{r.error.code}: {r.error.message}")
     if not results:
-        lines.append(f"확정할 조합 없음: 시험 레시피 {args.method}의 적용 PKG 조합이 모두 확정이다")
+        lines.append(f"확정할 PKG 없음: 시험 레시피 {args.method}의 대상 PKG가 모두 확정되어 있습니다")
     out.emit({"kind": args.kind, "method_id": args.method, "results": rows}, lines)
     failed = [r.error for r in results if r.error is not None]
     if not failed:
@@ -496,7 +535,7 @@ def _cmd_recipe_combo_confirm(args: argparse.Namespace, out: _Out) -> int:
 def _package_lines(pkg: Any) -> list[str]:
     imp = pkg.imported
     pl = imp.placement
-    lines = [f"패키지 {pkg.package_id}: {imp.source_name} sha {imp.source_sha256[:12]}",
+    lines = [f"패키지 {pkg.package_id}: {imp.source_name} (파일 식별값 {imp.source_sha256[:12]})",
              f"  치수 {pkg.length_mm:.6g} x {pkg.width_mm:.6g} x {imp.height_mm:.6g} mm, 장착면 {imp.mount}"
              f"(자동 {imp.mount_auto}), 회전 {pl.rotation_deg}, 오프셋 ({pl.offset_x_mm:g}, {pl.offset_y_mm:g})"]
     links = {lk.pid: lk for lk in imp.links}
@@ -529,7 +568,7 @@ def _cmd_package_links(args: argparse.Namespace, out: _Out) -> int:
                 raise ValueError(item)
             p = int(pid)
         except ValueError as e:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"연결 지정 형식은 PID=재료키 또는 PID=keep: {item!r}") from e
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"재료 연결 지정 형식은 PID=재료이름 또는 PID=keep입니다: {item!r}") from e
         links[p] = PartLink(p, "keep", "") if val.strip() == "keep" else PartLink(p, "link", val.strip())
     pkg = app.packages.set_links(args.id, list(links.values()))
     out.emit({"package": pkg}, _package_lines(pkg))
@@ -569,7 +608,7 @@ def _picks(items: Sequence[str]) -> dict[int, str]:
         try:
             out[int(mid.strip())] = name.strip()
         except ValueError as e:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"--pick 형식은 MID 또는 MID=이름: {item!r}") from e
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"--pick 형식은 MID 또는 MID=이름입니다: {item!r}") from e
     return out
 
 
@@ -588,7 +627,7 @@ def _cmd_cards_import(args: argparse.Namespace, out: _Out) -> int:
             have = f" (이미 있음 {c.existing_card_id})" if c.existing_card_id else ""
             lines.append(f"MID {c.source_mid}\t{c.status}\t{c.keyword}\t{c.title or '-'}\t{c.default_name}"
                          f"\t{c.card_id or '-'}{have}")
-            lines += [f"  묶음: {b}" for b in c.bundle] + [f"  이유: {r}" for r in c.reasons]
+            lines += [f"  함께 가져옴: {b}" for b in c.bundle] + [f"  이유: {r}" for r in c.reasons]
         out.emit(list(cands), lines or ["(재료 없음)"])
         return 0
     entries = lib.commit(path, args.unit_system, _picks(args.pick) if args.pick else None)
@@ -667,8 +706,8 @@ def _layer_lines(svc: Any) -> list[str]:
         if st.layer != "builtin" and not st.present and not st.issues:
             state = "없음"
         else:
-            state = f"읽음(family·덮어쓰기 {st.n_families}개)" if st.loaded else "오류 — 무시됨"
-        name = f"{st.label} 카탈로그" if st.layer == "team" else LAYER_KO.get(st.layer, st.layer)
+            state = f"읽음(재료 종류·덮어쓴 항목 {st.n_families}개)" if st.loaded else "오류 — 무시됨"
+        name = f"{st.label} 참고값표" if st.layer == "team" else LAYER_KO.get(st.layer, st.layer)
         out.append(f"{name}: {state}")
         out += [f"  - {m}" for m in st.issues]
     return out
@@ -680,9 +719,9 @@ def _cmd_knowledge_families(args: argparse.Namespace, out: _Out) -> int:
     if args.family:
         fam = cat.family(args.family)
         if fam is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"카탈로그에 없는 family: {args.family}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"참고값표에 없는 재료 종류(family)입니다: {args.family}")
         lines = [f"{fam.family_id}\t{fam.label_ko}\t{cat.group_label(fam.group)}\t{LAYER_KO.get(fam.layer, fam.layer)}",
-                 f"별칭: {', '.join(fam.aliases) or '-'}"]
+                 f"다른 이름: {', '.join(fam.aliases) or '-'}"]
         for prm in fam.params:
             unit = f" (÷ {prm.ratio_to})" if prm.ratio_to else ""
             basis = "/".join(dict.fromkeys(prm.limit_basis))
@@ -690,7 +729,7 @@ def _cmd_knowledge_families(args: argparse.Namespace, out: _Out) -> int:
                          f"{prm.limit[0]:g}~{prm.limit[1]:g} ({LAYER_KO.get(prm.limit_layer, prm.limit_layer)}, "
                          f"{basis}, 출처 {', '.join(prm.limit_src or prm.src)})"
                          + (f" · 이유: {prm.limit_reason}" if prm.limit_reason else ""))
-        lines += [f"  관계식: {r.rule} ({r.grade}, 출처 {', '.join(r.src) or '-'})" for r in fam.relations]
+        lines += [f"  물성 간 조건: {r.rule} ({r.grade}, 출처 {', '.join(r.src) or '-'})" for r in fam.relations]
         lines.append(f"{ROOM_TEMPERATURE_KO}.")
         out.emit({"family": fam, "layers": svc.layers_status()}, lines + _layer_lines(svc))
         return 0
@@ -699,7 +738,7 @@ def _cmd_knowledge_families(args: argparse.Namespace, out: _Out) -> int:
     lines = [f"{r['family_id']}\t{r['label_ko']}\t{LAYER_KO.get(r['layer'], r['layer'])}\t파라미터 {r['params']}개"
              for r in rows]
     out.emit({"families": rows, "fingerprint": cat.fingerprint, "layers": svc.layers_status()},
-             lines + [f"카탈로그 지문: {cat.fingerprint[:12]} · {ROOM_TEMPERATURE_KO}"] + _layer_lines(svc))
+             lines + [f"참고값표 파일 식별값: {cat.fingerprint[:12]} · {ROOM_TEMPERATURE_KO}"] + _layer_lines(svc))
     return 0
 
 
@@ -710,34 +749,34 @@ def _cmd_knowledge_validate(args: argparse.Namespace, out: _Out) -> int:
             raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {args.file}")
         errs = svc.validate_file(str(Path(args.file).resolve()), args.layer)
         if errs:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"카탈로그 파일 검사 실패({len(errs)}건): {args.file}",
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"참고값표 파일 검사 실패({len(errs)}건): {args.file}",
                               issues=tuple(Issue(ErrorCode.INVALID_INPUT, args.file, m) for m in errs))
         out.emit({"valid": True, "file": args.file, "layer": args.layer},
-                 f"카탈로그 파일 검사 통과({LAYER_KO.get(args.layer, args.layer)} 자리): {args.file}")
+                 f"참고값표 파일 검사 통과({LAYER_KO.get(args.layer, args.layer)} 자리): {args.file}")
         return 0
     bad = [(st, m) for st in svc.layers_status() for m in st.issues]
     if bad:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"카탈로그 층 오류 {len(bad)}건(그 층은 무시됨)",
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"참고값표 층 오류 {len(bad)}건(그 층은 무시됨)",
                           issues=tuple(Issue(ErrorCode.INVALID_INPUT, st.label, m) for st, m in bad))
     out.emit({"valid": True, "layers": svc.layers_status(), "fingerprint": svc.catalog().fingerprint},
-             ["병합 카탈로그 검사 통과"] + _layer_lines(svc))
+             ["병합 참고값표 검사 통과"] + _layer_lines(svc))
     return 0
 
 
 def _verdict_text(v: Any, head: str) -> list[str]:
     lines = [f"{head}: {GRADE_KO[v.worst]} · {summary_text(v)}"] + [f"  {t}" for t in verdict_lines(v)]
     if v.unclassified:
-        lines.append(f"  미판정(분류 안 된 재료): {', '.join(v.unclassified)}")
+        lines.append(f"  판정 못 함(종류 미지정 재료): {', '.join(v.unclassified)}")
     return lines + [f"{ROOM_TEMPERATURE_KO}."]
 
 
 def _cmd_knowledge_check(args: argparse.Namespace, out: _Out) -> int:
     root = _project_root(args)
     if not (root / PROJECT_FILE).is_file():
-        raise MatfitError(ErrorCode.NOT_FOUND, f"project.json 없음: {root}")
+        raise MatfitError(ErrorCode.NOT_FOUND, f"프로젝트 파일(project.json)을 찾을 수 없습니다: {root}")
     svc = build_app(root, args.profile).knowledge
     if args.stage and not args.run:
-        raise MatfitError(ErrorCode.INVALID_INPUT, "--stage는 --run과 함께 준다")
+        raise MatfitError(ErrorCode.INVALID_INPUT, "--stage는 --run과 함께 써야 합니다")
     if not args.run:
         v = svc.check_baseline()
         out.emit({"scope": "baseline", "verdict": v}, _verdict_text(v, "기준값 물리 타당성"))
@@ -745,7 +784,7 @@ def _cmd_knowledge_check(args: argparse.Namespace, out: _Out) -> int:
     v = svc.check_stage(args.run, args.stage) if args.stage else svc.check_run(args.run)
     scope = f"{args.run} {args.stage}" if args.stage else args.run
     if v is None:
-        out.emit({"scope": scope, "verdict": None}, f"{scope}: 판정 없음(분류된 재료가 없거나 피팅 단계가 아님)")
+        out.emit({"scope": scope, "verdict": None}, f"{scope}: 판정 없음(종류가 지정된 재료가 없거나 피팅 단계가 아님)")
         return 0
     out.emit({"scope": scope, "verdict": v}, _verdict_text(v, f"{scope} 물리 타당성(지금 근거)"))
     return 0
@@ -773,8 +812,8 @@ def _tool_args(args: argparse.Namespace) -> object:
     try:
         return json.loads(args.args)
     except json.JSONDecodeError as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"--args JSON 형식 오류: {e}",
-                          issues=(Issue(ErrorCode.INVALID_INPUT, "args", f"JSON 형식 오류: {e}"),)) from e
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"--args JSON 형식이 맞지 않습니다: {e}",
+                          issues=(Issue(ErrorCode.INVALID_INPUT, "args", f"JSON 형식이 맞지 않습니다: {e}"),)) from e
 
 
 def _tools_workspace(args: argparse.Namespace) -> AgentWorkspace:
@@ -813,15 +852,15 @@ def _cmd_tools_call(args: argparse.Namespace, out: _Out) -> int:
 
 def _require_project_dir(root: Path) -> None:
     if not (root / PROJECT_FILE).is_file():
-        raise MatfitError(ErrorCode.NOT_FOUND, f"matfit 프로젝트 폴더가 아니다: {root}",
-                          issues=(Issue(ErrorCode.NOT_FOUND, "project", f"{PROJECT_FILE} 없음"),))
+        raise MatfitError(ErrorCode.NOT_FOUND, f"pkg_matfit 프로젝트 폴더가 아닙니다: {root}",
+                          issues=(Issue(ErrorCode.NOT_FOUND, "project", f"{PROJECT_FILE}를 찾을 수 없습니다"),))
 
 
 def _run_wait_max(text: str) -> float:
     try:
         v = float(text)
     except ValueError as e:
-        raise argparse.ArgumentTypeError(f"숫자가 아니다: {text}") from e
+        raise argparse.ArgumentTypeError(f"숫자가 아닙니다: {text}") from e
     if not 1.0 <= v <= RUN_WAIT_HARD_MAX_S:
         raise argparse.ArgumentTypeError(f"1~{RUN_WAIT_HARD_MAX_S:g} 초: {text}")
     return v
@@ -834,7 +873,7 @@ def _cmd_mcp(args: argparse.Namespace, out: _Out) -> int:
     root = None if args.project is None else _project_root(args)
     if args.print_config:
         if root is not None and not (root / PROJECT_FILE).is_file():
-            print(f"경고: {root}에 {PROJECT_FILE}가 없다(matfit 프로젝트 폴더인지 확인)", file=sys.stderr)
+            print(f"경고: {root}에 {PROJECT_FILE}가 없습니다(프로젝트 폴더가 맞는지 확인하세요)", file=sys.stderr)
         entry = {"command": agent_connect.console_python(),
                  "args": server_args(None if root is None else str(root), args.mode, args.client_name, args.toolset)}
         print(json.dumps({"mcpServers": {SERVER_KEY: entry}}, ensure_ascii=False, indent=2))
@@ -880,7 +919,7 @@ def _listed_projects() -> tuple[tuple[str, ...], str | None]:
         items = (*settings.recent_projects(), *settings.pinned_projects())
         note = settings.problem()
     except Exception as e:  # noqa: BLE001 - 설정 파일은 보조 정보
-        return (), f"사용자 설정을 읽지 못했다: {type(e).__name__}: {e}"[:300]
+        return (), f"사용자 설정을 읽지 못했습니다: {type(e).__name__}: {e}"[:300]
     return tuple(dict.fromkeys(str(p) for p in items)), note
 
 
@@ -888,8 +927,8 @@ def _workspace_root(args: argparse.Namespace) -> Path:
     """`--workspace`(주지 않으면 현재 폴더) — Gemini CLI 작업 폴더(설치 폴더, §10.4). 폴더가 없으면 NOT_FOUND."""
     root = Path(args.workspace if args.workspace is not None else ".").resolve()
     if not root.is_dir():
-        raise MatfitError(ErrorCode.NOT_FOUND, f"작업 폴더가 없다: {root}",
-                          issues=(Issue(ErrorCode.NOT_FOUND, "workspace", "폴더 없음"),))
+        raise MatfitError(ErrorCode.NOT_FOUND, f"작업 폴더를 찾을 수 없습니다: {root}",
+                          issues=(Issue(ErrorCode.NOT_FOUND, "workspace", "폴더를 찾을 수 없습니다"),))
     return root
 
 
@@ -912,7 +951,7 @@ def _ignored_note(options: Sequence[str]) -> str:
 
 def _internal(e: Exception) -> MatfitError:
     """agent connect·disconnect의 분류되지 않은 예외 → INTERNAL(`--json`이어도 §3 봉투로 내도록)."""
-    return MatfitError(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}"[:500])
+    return MatfitError(ErrorCode.INTERNAL, internal_error(f"{type(e).__name__}: {e}")[:500])
 
 
 def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = None) -> int:
@@ -960,7 +999,7 @@ def _connect_lines(d: Mapping[str, Any]) -> list[str]:
     lines = [f"Gemini CLI 연결{' 미리보기(쓰지 않음)' if d.get('dry_run') else ''}: {d['settings_path']}",
              f"  작업 폴더: {d['workspace']} (프로그램 단위 — 프로젝트는 Gemini에서 엽니다)",
              f"  변경: {changed}",
-             f"  모드: {d['mode']} (최고 등급 {d['max_tier']})",
+             f"  연결 모드: {mode_ko(d['mode'])}({d['mode']}), 최고 등급: {tier_ko(d['max_tier'])}({d['max_tier']})",
              f"  끈 Gemini 내장 도구: {', '.join(d['excluded_builtin']) or '없음'}"]
     if d.get("check"):
         c = d["check"]
@@ -978,8 +1017,8 @@ def _connect_quiet_lines(d: Mapping[str, Any]) -> list[str]:
     excluded = d["excluded_builtin"]
     lines = [f"Gemini CLI를 이 폴더에 연결했습니다(프로그램 단위): {d['settings_path']}"
              + (f" (백업 {d['backup_path']})" if d.get("backup_path") else ""),
-             f"  더한 것: MCP 서버 {SERVER_KEY}(mcpServers.{SERVER_KEY}, 프로젝트 없이 시작), 모드 {d['mode']}"
-             f"(최고 등급 {d['max_tier']})",
+             f"  더한 것: MCP 서버 {SERVER_KEY}(mcpServers.{SERVER_KEY}, 프로젝트 없이 시작), 연결 모드 "
+             f"{mode_ko(d['mode'])}({d['mode']}, 최고 등급 {tier_ko(d['max_tier'])} {d['max_tier']})",
              "  끈 Gemini 내장 도구: "
              + (f"{', '.join(excluded)}(이 폴더에서만, 켜려면 --allow-shell)" if excluded else "없음")]
     if d.get("check"):
@@ -996,8 +1035,8 @@ def _require_client(dry_run: bool) -> str:
     (설치는 하지 않는다)."""
     exe = agent_connect.gemini_command()
     if exe is None:
-        msg = "Gemini CLI(gemini 명령)를 PATH에서 찾지 못했다" + ("" if dry_run else ". 연결 설정은 끝났다")
-        raise MatfitError(ErrorCode.NOT_FOUND, msg, issues=(Issue(ErrorCode.NOT_FOUND, "client", "gemini 명령 없음"),),
+        msg = "Gemini CLI(gemini 명령)를 PATH에서 찾지 못했습니다" + ("" if dry_run else ". 연결 설정은 끝났습니다")
+        raise MatfitError(ErrorCode.NOT_FOUND, msg, issues=(Issue(ErrorCode.NOT_FOUND, "client", "gemini 명령을 찾을 수 없습니다"),),
                           detail=(("install_guide", tuple(agent_connect.install_guide_lines())),))
     return exe
 
@@ -1022,7 +1061,7 @@ def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
     exe: str | None = None
     try:
         if args.run_client and (out.as_json or args.dry_run):
-            msg = "--run-client는 --json·--dry-run과 함께 쓸 수 없다"
+            msg = "--run-client는 --json·--dry-run과 함께 쓸 수 없습니다"
             raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "run_client", msg),))
         workspace = _workspace_root(args)
         ignored = _ignored_project_options(args, project=True)
@@ -1062,7 +1101,7 @@ def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
 def _run_client(workspace: Path, mode: Mode, allow_shell: bool, exe: str) -> int:
     """`--run-client`: 한 줄 알리고 같은 창에서 gemini 실행(작업 폴더 = 연결한 폴더), 종료 코드 그대로."""
     shell = ", Gemini 셸·파일 쓰기 도구 켬" if allow_shell else ""
-    print(f"Gemini CLI를 엽니다 — 작업 폴더: {workspace}, 모드 {mode}{shell}")
+    print(f"Gemini CLI를 엽니다 — 작업 폴더: {workspace}, 연결 모드 {mode_ko(mode)}({mode}){shell}")
     print(f'  프로젝트는 Gemini에게 말하세요(예: "{agent_connect.OPEN_PROJECT_EXAMPLE}"). 서버 점검은 '
           f"{agent_connect.CONNECT_BAT} --check, 해제는 {agent_connect.DISCONNECT_BAT}")
     try:
@@ -1070,7 +1109,7 @@ def _run_client(workspace: Path, mode: Mode, allow_shell: bool, exe: str) -> int
     except MatfitError as e:
         return _agent_error(_Out(False), e)
     if code != 0:
-        print(f"Gemini CLI가 종료 코드 {code}로 끝났다", file=sys.stderr)
+        print(f"Gemini CLI가 종료 코드 {code}로 끝났습니다", file=sys.stderr)
     return code
 
 
@@ -1133,8 +1172,8 @@ def _cmd_gui(args: argparse.Namespace, out: _Out) -> int:
 def _common() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument("--project", default=argparse.SUPPRESS, help="프로젝트 폴더(기본: 현재 폴더)")
-    p.add_argument("--profile", default=argparse.SUPPRESS, help="실행 프로필 ID")
-    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="기계 판독 JSON 출력")
+    p.add_argument("--profile", default=argparse.SUPPRESS, help="솔버 실행 설정 ID")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="프로그램이 읽을 수 있는 JSON으로 출력")
     return p
 
 
@@ -1142,8 +1181,8 @@ def build_parser() -> argparse.ArgumentParser:
     common = _common()
     parser = argparse.ArgumentParser(prog="matfit", description="AP PKG 가상시험·재료물성 자동 역추정")
     parser.add_argument("--project", default=None, help="프로젝트 폴더(기본: 현재 폴더)")
-    parser.add_argument("--profile", default=None, help="실행 프로필 ID")
-    parser.add_argument("--json", action="store_true", help="기계 판독 JSON 출력")
+    parser.add_argument("--profile", default=None, help="솔버 실행 설정 ID")
+    parser.add_argument("--json", action="store_true", help="프로그램이 읽을 수 있는 JSON으로 출력")
     top = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def leaf(sub: Any, name: str, func: Callable[..., int], help_: str) -> argparse.ArgumentParser:
@@ -1160,8 +1199,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--id", required=True)
     sp.add_argument("--name", required=True)
     sp = leaf(proj, "convert-v1", _cmd_project_convert_v1,
-              "v1 프로젝트를 v2 복사본으로 변환(원본은 그대로)")
-    sp.add_argument("--dest", default=None, help="복사본 폴더(기본: <원본>_v2)")
+              "예전 버전(v1) 프로젝트를 새 형식 사본으로 변환(원본은 그대로)")
+    sp.add_argument("--dest", default=None, help="사본 폴더(기본: <원본>_v2)")
     sp.add_argument("--dry-run", action="store_true", help="계획만 출력")
     sp.add_argument("--no-hardlink", action="store_true", help="실행 결과 파일도 모두 복사")
 
@@ -1173,42 +1212,42 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--qc-values", default=None, help="쉼표로 구분한 장비 QC 값")
     sp.add_argument("files", nargs="+")
 
-    sp = leaf(data, "scatter", _cmd_data_scatter, "반복 시험 산포 분석(분포 맞춤·분위 대표 커브)")
+    sp = leaf(data, "scatter", _cmd_data_scatter, "반복 시험 산포 분석(분포 맞춤·분위 대표 곡선)")
     sp.add_argument("--case", required=True)
     sp.add_argument("--quantiles", default="0.05,0.5,0.95", help="쉼표로 구분한 분위(기본 0.05,0.5,0.95)")
     sp.add_argument("--family", choices=("normal", "lognormal", "weibull"), default=None,
-                    help="분포 고정(기본: 특징량별 AIC 최소)")
+                    help="분포 고정(기본: 곡선 지표별로 가장 잘 맞는 분포)")
     sp.add_argument("--exclude", default=None, help="제외할 시편 이름(쉼표 구분)")
     sp.add_argument("--make-cases", action="store_true", help="분위마다 <case>_pNN 대표 케이스 생성")
 
-    sp = leaf(group("recipe", "레시피"), "validate", _cmd_recipe_validate, "레시피 검증")
+    sp = leaf(group("recipe", "계획 파일"), "validate", _cmd_recipe_validate, "계획 파일 검사")
     sp.add_argument("recipe")
 
     run = group("run", "실행")
-    sp = leaf(run, "submit", _cmd_run_submit, "실행 제출")
+    sp = leaf(run, "submit", _cmd_run_submit, "실행 요청")
     sp.add_argument("recipe")
     sp.add_argument("--model-only", action="store_true")
     sp.add_argument("--cases", default=None, help="쉼표로 구분한 케이스 ID")
     sp.add_argument("--start-worker", action="store_true",
-                    help="제출 뒤 프로젝트 worker 프로세스가 없으면 분리 실행으로 띄운다")
+                    help="실행 요청 뒤 이 프로젝트의 백그라운드 실행기가 없으면 따로 띄운다")
     sp.add_argument("--no-lsdyna-verify", action="store_true",
-                    help="GPU 프로필 최적화의 확정 카드 LS-DYNA 검증을 생략한다(기본: 포함)")
+                    help="GPU 솔버 실행 설정 최적화의 확정 카드 LS-DYNA 검증을 생략한다(기본: 포함)")
     sp = leaf(run, "status", _cmd_run_status, "실행 상태")
     sp.add_argument("run_id")
-    sp = leaf(run, "events", _cmd_run_events, "실행 이벤트")
+    sp = leaf(run, "events", _cmd_run_events, "실행 진행 기록")
     sp.add_argument("run_id")
     sp.add_argument("--after", type=int, default=0)
     sp = leaf(run, "cancel", _cmd_run_cancel, "실행 취소")
     sp.add_argument("run_id")
-    sp = leaf(run, "resume", _cmd_run_resume, "실행 재개")
+    sp = leaf(run, "resume", _cmd_run_resume, "이어서 실행")
     sp.add_argument("run_id")
-    sp = leaf(run, "confirm-lock", _cmd_run_confirm_lock, "manual Lock 확정(awaiting_lock → 다음 Wave)")
+    sp = leaf(run, "confirm-lock", _cmd_run_confirm_lock, "결과 확정(검토 후 확정 단계: 결과 확정 대기 → 다음 차례)")
     sp.add_argument("run_id")
     sp.add_argument("--stage", required=True)
     sp.add_argument("--reviewer", required=True)
     sp.add_argument("--note", default="")
 
-    sp = leaf(top, "worker", _cmd_worker, "작업자 실행")
+    sp = leaf(top, "worker", _cmd_worker, "백그라운드 실행기 실행")
     sp.add_argument("--once", action="store_true")
     sp.add_argument("--poll-interval", type=float, default=2.0)
     sp.add_argument("--max-idle", type=float, default=None)
@@ -1221,7 +1260,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--reason", required=True)
     sp.add_argument("--result-hash", default=None)
 
-    sp = leaf(top, "publish", _cmd_publish, "리포트·카드 발행")
+    sp = leaf(top, "publish", _cmd_publish, "리포트·물성 카드 내보내기")
     sp.add_argument("run_id")
     sp.add_argument("--archive", action="store_true")
 
@@ -1239,27 +1278,27 @@ def build_parser() -> argparse.ArgumentParser:
     sp = leaf(group("study", "설계안 비교"), "run", _cmd_study_run, "설계안 가상 비교 실행")
     sp.add_argument("study", help="DesignStudySpec JSON")
 
-    rig = group("rig", "시험기(CHIT rig)")
-    sp = leaf(rig, "import", _cmd_rig_import, "rig .k 가져오기")
+    rig = group("rig", "시험기(CHIT)")
+    sp = leaf(rig, "import", _cmd_rig_import, "시험기 .k 가져오기")
     sp.add_argument("path")
     sp.add_argument("--id", required=True)
     sp.add_argument("--include", action="append", default=None, help="*INCLUDE 파일(여러 번)")
-    sp = leaf(rig, "roles", _cmd_rig_roles, "파트 역할 지정(PID=fixed|replace|drop)")
+    sp = leaf(rig, "roles", _cmd_rig_roles, "파트 역할 지정(PID=fixed 그대로 사용|replace 새로 생성|drop 빼기)")
     sp.add_argument("id")
     sp.add_argument("assign", nargs="+", metavar="PID=ROLE")
 
-    sp = leaf(group("recipe-combo", "시험 레시피(방법) × PKG 조합"), "confirm", _cmd_recipe_combo_confirm,
-              "조합 확정(→ 조건 케이스 자동 연결)")
-    sp.add_argument("--kind", required=True, choices=("bend", "rig"), help="연결 종류(bend = 굽힘, rig = CHIT)")
+    sp = leaf(group("recipe-combo", "시험 레시피(방법) × PKG별 확정"), "confirm", _cmd_recipe_combo_confirm,
+              "PKG별 확정(→ 조건별 케이스에 확정 모델 반영)")
+    sp.add_argument("--kind", required=True, choices=("bend", "rig"), help="시험 종류(bend = 굽힘, rig = CHIT)")
     sp.add_argument("method", metavar="METHOD", help="시험 레시피(방법) ID")
     sp.add_argument("--package", action="append", default=None, metavar="P",
-                    help="PKG ID(여러 번). 없으면 적용 PKG 중 확정이 아닌 조합")
+                    help="PKG ID(여러 번). 없으면 대상 PKG 중 확정이 안 된 것")
 
-    pk = group("package", "가져온 패키지(.k, 단계 9)")
+    pk = group("package", "가져온 패키지(.k)")
     sp = leaf(pk, "import", _cmd_package_import, "패키지 상세 .k 가져오기(kind=imported)")
     sp.add_argument("path")
     sp.add_argument("--id", required=True)
-    sp = leaf(pk, "links", _cmd_package_links, "파트 재료 연결(PID=재료키 | PID=keep)")
+    sp = leaf(pk, "links", _cmd_package_links, "파트 재료 연결(PID=재료이름 | PID=keep)")
     sp.add_argument("id")
     sp.add_argument("assign", nargs="+", metavar="PID=KEY")
     sp = leaf(pk, "place", _cmd_package_place, "장착면·배치(회전·오프셋)")
@@ -1270,11 +1309,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--offset-x", type=float, default=None)
     sp.add_argument("--offset-y", type=float, default=None)
 
-    cards = group("cards", "재료카드 라이브러리(전역, 단계 18)")
+    cards = group("cards", "재료카드 라이브러리(공용)")
 
     def card_leaf(name: str, func: Callable[..., int], help_: str) -> argparse.ArgumentParser:
         sp = leaf(cards, name, func, help_)
-        sp.add_argument("--library", default=None, help="전역 라이브러리 루트(기본: AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더)")
+        sp.add_argument("--library", default=None, help="공용 라이브러리 폴더(기본: 환경 변수 AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더)")
         return sp
 
     sp = card_leaf("import", _cmd_cards_import, ".k 파일을 재료마다 카드로 가져오기(--dry-run = 미리보기)")
@@ -1294,57 +1333,60 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("card_id")
 
     mat = group("material", "PKG 재료 ↔ 재료카드")
-    sp = leaf(mat, "apply", _cmd_material_apply, "재료 키에 카드 적용(그 재료 기준값을 카드 값으로 교체)")
+    sp = leaf(mat, "apply", _cmd_material_apply, "재료 이름에 카드 적용(그 재료 기준값을 카드 값으로 교체)")
     sp.add_argument("material")
     sp.add_argument("card_id")
     sp.add_argument("--library", default=None)
-    sp = leaf(mat, "unlink", _cmd_material_unlink, "재료 키의 카드 연결 해제(기준값 유지)")
+    sp = leaf(mat, "unlink", _cmd_material_unlink, "재료 이름의 카드 연결 해제(기준값 유지)")
     sp.add_argument("material")
     sp.add_argument("--library", default=None)
 
-    kn = group("knowledge", "재료 계열 카탈로그·물리 타당성(단계 22)")
-    sp = leaf(kn, "families", _cmd_knowledge_families, "병합 카탈로그 family 목록 또는 한 family 상세 + 층 상태")
-    sp.add_argument("--family", default=None, help="family ID(예: polymer.emc)")
-    sp = leaf(kn, "validate", _cmd_knowledge_validate, "병합 카탈로그 검사, 또는 로컬 파일 하나를 그 층 자리에 넣어 검사")
+    kn = group("knowledge", "재료 종류별 참고값표·물리 타당성")
+    sp = leaf(kn, "families", _cmd_knowledge_families, "재료 종류 목록(참고값표 합본) 또는 한 재료 종류 상세 + 참고값표 층 상태")
+    sp.add_argument("--family", default=None, help="재료 종류 ID(family, 예: polymer.emc)")
+    sp = leaf(kn, "validate", _cmd_knowledge_validate, "병합 참고값표 검사, 또는 로컬 파일 하나를 그 층 자리에 넣어 검사")
     sp.add_argument("--file", default=None, help="catalog.local.yaml 경로")
     sp.add_argument("--layer", default="user", choices=["user", "team"], help="파일을 넣을 층(기본 user)")
-    sp = leaf(kn, "check", _cmd_knowledge_check, "기준값 판정, 또는 실행·Stage 판정(지금 근거) + 원인")
+    sp = leaf(kn, "check", _cmd_knowledge_check, "기준값 판정, 또는 실행·단계 판정(지금 근거) + 원인")
     sp.add_argument("--run", default=None)
     sp.add_argument("--stage", default=None)
 
-    tools = group("tools", "에이전트 도구(단계 20): 목록·입력 스키마·호출")
-    sp = leaf(tools, "list", _cmd_tools_list, "도구 목록(이름·등급·since·제목)")
-    sp.add_argument("--toolset", choices=list(TOOLSETS), default="full", help="도구 묶음(기본 full, mcp와 같음)")
+    tools = group("tools", "에이전트 도구: 목록·입력 스키마·호출")
+    sp = leaf(tools, "list", _cmd_tools_list, "도구 목록(이름·등급·도입 버전·제목)")
+    sp.add_argument("--toolset", choices=list(TOOLSETS), default="full", help="도구 세트(기본 full 전체, mcp와 같음; core는 기본 도구만)")
     sp = leaf(tools, "schema", _cmd_tools_schema, "도구 입력 스키마(JSON 한 줄)")
     sp.add_argument("name")
-    sp = leaf(tools, "call", _cmd_tools_call, "도구 호출(결과 봉투 JSON 한 줄)")
+    sp = leaf(tools, "call", _cmd_tools_call, "도구 호출(결과 JSON 한 줄)")
     sp.add_argument("name")
     src = sp.add_mutually_exclusive_group()
     src.add_argument("--args", default=None, help="인자 JSON 객체(예: '{\"run_id\": \"run-…\"}')")
     src.add_argument("--args-file", default=None, help="인자 JSON 파일")
     sp.add_argument("--mode", choices=[m.value for m in Mode], default=Mode.READ_ONLY.value,
-                    help="세션 모드(기본 read_only)")
-    sp.add_argument("--client", default="cli", help="호출자 이름(감사 로그 표시용, ≤ 40자)")
+                    help="연결 모드(기본 read_only; read_only 읽기만 · assist 초안까지 · operate 실행까지)")
+    sp.add_argument("--client", default="cli", help="호출자 이름(에이전트 작업 기록 표시용, ≤ 40자)")
 
     modes = [m.value for m in Mode]
-    sp = leaf(top, "mcp", _cmd_mcp, "MCP stdio 서버(에이전트 도구, 단계 20 A3; 표준 출력 = 프로토콜)")
-    sp.add_argument("--mode", choices=modes, default=Mode.READ_ONLY.value, help="세션 모드(기본 read_only)")
-    sp.add_argument("--client-name", default=None, help="클라이언트 이름(감사 로그 표시용, 기본: MCP clientInfo)")
-    sp.add_argument("--toolset", choices=list(TOOLSETS), default="full", help="낼 도구 묶음(기본 full)")
+    sp = leaf(top, "mcp", _cmd_mcp, "MCP stdio 서버(에이전트 도구; 표준 출력 = 프로토콜)")
+    sp.add_argument("--mode", choices=modes, default=Mode.READ_ONLY.value,
+                    help="연결 모드(기본 read_only; read_only 읽기만 · assist 초안까지 · operate 실행까지)")
+    sp.add_argument("--client-name", default=None, help="클라이언트 이름(에이전트 작업 기록 표시용, 기본: MCP clientInfo)")
+    sp.add_argument("--toolset", choices=list(TOOLSETS), default="full", help="낼 도구 세트(기본 full 전체, core는 기본 도구만)")
     sp.add_argument("--run-wait-max-s", type=_run_wait_max, default=None,
-                    help=(f"run_wait 대기 상한 초(최대 {RUN_WAIT_HARD_MAX_S:g}; 안 주면 에이전트 정책 파일의 "
+                    help=(f"run_wait 대기 상한 초(최대 {RUN_WAIT_HARD_MAX_S:g}; 안 주면 에이전트 허용 기준 파일의 "
                           f"run_wait_max_s, 그것도 없으면 {RUN_WAIT_MAX_DEFAULT_S:g})"))
     sp.add_argument("--print-config", action="store_true",
                     help="서버를 띄우지 않고 클라이언트 등록용 JSON(mcpServers.matfit)만 출력")
 
-    agent = group("agent", "MCP 클라이언트 연결(단계 20 A3; 승인 명령은 없다 — 승인은 GUI에서만)")
+    agent = group("agent", "MCP 클라이언트 연결(승인 명령은 없다 — 승인은 GUI에서만)")
     sp = leaf(agent, "connect", _cmd_agent_connect,
               "작업 폴더(설치 폴더) Gemini 설정에 matfit 서버 등록(<workspace>/.gemini/settings.json 병합·백업; 프로젝트는 "
               "에이전트가 project_open으로 연다)")
     sp.add_argument("--client", required=True, choices=list(CLIENTS))
     sp.add_argument("--workspace", default=None,
                     help="Gemini CLI 작업 폴더(기본: 현재 폴더; connect_gemini.bat은 설치 폴더 \"%%~dp0.\")")
-    sp.add_argument("--mode", choices=modes, default=None, help="서버 세션 모드(기본 operate, --keep-mode면 기록된 모드)")
+    sp.add_argument("--mode", choices=modes, default=None,
+                    help="서버 연결 모드(기본 operate 실행까지, --keep-mode면 기록된 모드; read_only 읽기만 · "
+                         "assist 초안까지)")
     sp.add_argument("--allow-shell", action=argparse.BooleanOptionalAction, default=None,
                     help="클라이언트 내장 셸·파일 쓰기 도구를 끄지 않는다(기본 끔, --keep-mode면 기록된 값)")
     sp.add_argument("--keep-mode", action="store_true",
@@ -1399,7 +1441,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"matfit project convert-v1 --project {_project_root(args)}", file=sys.stderr)
         return EXIT_CODES.get(e.code, 1)
     except Exception as e:  # noqa: BLE001 - 분류되지 않은 예외는 INTERNAL(1)
-        _err(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}")
+        _err(ErrorCode.INTERNAL, internal_error(f"{type(e).__name__}: {e}"))
         return EXIT_CODES[ErrorCode.INTERNAL]
 
 

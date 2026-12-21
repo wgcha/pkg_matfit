@@ -63,15 +63,15 @@ RUN_WAIT = ToolSpec(
     input_schema=object_schema({
         "run_id": id_prop("실행 ID(run-…)"),
         "after_seq": {"type": "integer", "minimum": 0, "default": 0,
-                      "description": "이 번호 뒤 이벤트만 요약(이전 run_wait·run_events_digest의 last_seq)"},
+                      "description": "이 번호 뒤 진행 기록만 요약(이전 run_wait·run_events_digest의 last_seq)"},
         "timeout_s": {"type": "integer", "minimum": 0, "maximum": HARD_MAX_WAIT_S, "default": DEFAULT_WAIT_S,
                       "description": "최대 대기 초(기본 25). 서버 설정 상한(기본 50 s)을 넘으면 상한까지만 기다린다"}},
         ["run_id"]),
     hints=MappingProxyType({"NOT_FOUND": ("run_list",)}),
     description=(
-        "단계: 5. 실행·진행 상황. 실행이 끝나거나(finished) 사람 확인이 필요해질 때까지(awaiting_lock 사람의 Lock "
-        "확정, interrupted 재개 필요) 최대 timeout_s초 기다린 뒤 after_seq 뒤에 바뀐 것만 요약한다: status, "
-        "reason(finished·needs_attention·timeout), still_running, 진행 수(done/planned)·현재 Stage, last_seq(다음 "
-        "호출의 after_seq), 이벤트 코드별 수, 실패 잡(최신 20), 마지막 탐색 범위 기록, Lock 대기 Stage. 대기 상한은 서버 "
-        "설정(기본 50 s)이라 긴 실행은 still_running=true면 last_seq를 이어 붙여 다시 부른다. 기다리는 동안 다른 도구 "
-        "호출은 순서를 기다린다."))
+        "화면: 5. 실행·진행 상황. 실행이 끝나거나(finished) 사람 확인이 필요해질 때까지(awaiting_lock 사람의 결과 "
+        "확정 대기, interrupted 이어서 실행 필요) 최대 timeout_s초 기다린 뒤 after_seq 뒤에 바뀐 것만 요약한다: status, "
+        "reason(finished·needs_attention·timeout), still_running, 진행 수(done/planned)·현재 단계, last_seq(다음 "
+        "호출의 after_seq), 진행 기록 코드별 수, 실패한 해석(최신 20), 마지막 탐색 범위 조정 기록, 결과 확정 대기 단계. "
+        "대기 상한은 서버 설정(기본 50 s)이라 긴 실행은 still_running=true면 last_seq를 이어 붙여 다시 부른다. 기다리는 "
+        "동안 다른 도구 호출은 순서를 기다린다."))

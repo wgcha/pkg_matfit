@@ -282,10 +282,10 @@ def test_connect_gemini_bat_flow_runs_client_in_install_folder(cx, capsys, tmp_p
     assert first.returncode == 7, first.stderr
     lines = first.stdout.splitlines()
     assert lines[0].startswith("Gemini CLI를 이 폴더에 연결했습니다(프로그램 단위): "), first.stdout
-    assert "프로젝트 없이 시작" in lines[1] and "모드 read_only(최고 등급 R0)" in lines[1]
+    assert "프로젝트 없이 시작" in lines[1] and "연결 모드 읽기만(read_only, 최고 등급 읽기 R0)" in lines[1]
     assert lines[3] == f"  점검: MCP 서버 시작·도구 {len(FULL)}개 확인(toolset {TOOLSET_VERSION})"
     assert "project_recent" in lines[4] and "disconnect_gemini.bat" in lines[6]
-    assert lines[7] == f"Gemini CLI를 엽니다 — 작업 폴더: {ws}, 모드 read_only" and len(lines) == 9
+    assert lines[7] == f"Gemini CLI를 엽니다 — 작업 폴더: {ws}, 연결 모드 읽기만(read_only)" and len(lines) == 9
     assert "점검합니다" in first.stderr
     assert os.path.samefile(out_file.read_text(encoding="utf-8"), ws)    # 작업 폴더 = 설치 폴더
     out_file.unlink()
@@ -295,7 +295,7 @@ def test_connect_gemini_bat_flow_runs_client_in_install_folder(cx, capsys, tmp_p
     assert done.returncode == 7, done.stderr
     assert os.path.samefile(out_file.read_text(encoding="utf-8"), ws)
     lines = done.stdout.splitlines()
-    assert lines[0] == f"Gemini CLI를 엽니다 — 작업 폴더: {ws}, 모드 assist" and len(lines) == 2, done.stdout
+    assert lines[0] == f"Gemini CLI를 엽니다 — 작업 폴더: {ws}, 연결 모드 초안까지(assist)" and len(lines) == 2, done.stdout
     assert "최근 프로젝트 열어 줘" in lines[1]
     assert "종료 코드 7" in done.stderr and "점검" not in done.stderr     # 바뀐 것이 없으면 점검 없음
     entry = _entry(ws)

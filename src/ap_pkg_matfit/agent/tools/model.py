@@ -26,6 +26,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.tests import DT2MS_KEY, friction_allowed, friction_only_message
 
 from .. import guard
+from ..messages import internal_error
 from ..spec import Tier, ToolContext, ToolSpec
 from .common import ID_MAX, fit_budget, id_prop, invalid, object_schema, with_hash
 
@@ -69,7 +70,7 @@ _METHOD_FILES: Mapping[str, Any] = MappingProxyType({bend_recipes.BEND_LINK.kind
 def _links(app: Any) -> Any:
     links = getattr(app, "recipe_links", None)
     if links is None:
-        raise MatfitError(ErrorCode.INTERNAL, "App에 recipe_links가 조립되지 않았다")
+        raise MatfitError(ErrorCode.INTERNAL, internal_error("recipe_links 서비스가 없음"))
     return links
 
 
@@ -81,7 +82,7 @@ def _source(links: Any, kind: str, path: str = "kind") -> Any:
     """연결 종류의 조합 확정 서비스. 모르는 종류(또는 조합 서비스 없음) → INVALID_INPUT(hint combo_status)."""
     known = _combo_kinds(links)
     if kind not in known:
-        raise invalid(path, f"알 수 없는 연결 종류 {kind!r} — {', '.join(known) or '(없음)'} 중 하나", hint=COMBO_HINT)
+        raise invalid(path, f"알 수 없는 시험 종류 {kind!r} — {', '.join(known) or '(없음)'} 중 하나를 쓰세요", hint=COMBO_HINT)
     return links.service(kind)
 
 
@@ -94,7 +95,7 @@ def _positive(args: Mapping[str, Any], key: str, path: str | None = None) -> flo
     if v is None:
         return None
     if not (_finite(v) and float(v) > 0):
-        raise invalid(path or key, f"0보다 큰 유한한 수여야 한다: {v!r}")
+        raise invalid(path or key, f"0보다 큰 유한한 수여야 합니다: {v!r}")
     return float(v)
 
 
@@ -103,7 +104,7 @@ def _number(args: Mapping[str, Any], key: str, path: str | None = None) -> float
     if v is None:
         return None
     if not _finite(v):
-        raise invalid(path or key, f"유한한 수여야 한다: {v!r}")
+        raise invalid(path or key, f"유한한 수여야 합니다: {v!r}")
     return float(v)
 
 
@@ -157,7 +158,7 @@ def _package_get(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     if pid:
         pkg = m.package(str(pid))
         if pkg is None:
-            raise _not_found("package_id", f"PKG 없음: {pid} — project_overview의 packages에서 고르세요")
+            raise _not_found("package_id", f"PKG를 찾을 수 없습니다: {pid} — project_overview의 packages에서 고르세요")
         return fit_budget(_package_detail(pkg, combos.get(pkg.package_id, [])), ("combos", "blocks", "layers"))
     rows = [_package_row(p, combos.get(p.package_id, [])) for p in m.packages[:MAX_PACKAGES]]
     data = {"packages": rows, "packages_more": max(len(m.packages) - MAX_PACKAGES, 0)}
@@ -169,9 +170,9 @@ PACKAGE_GET = ToolSpec(
     input_schema=object_schema({"package_id": id_prop("PKG ID(안 주면 PKG 목록)")}),
     hints=_hints(NOT_FOUND=("project_overview",)),
     description=(
-        "단계: 2. 모델(PKG). PKG(패키지 시편) 형상을 읽는다. package_id를 안 주면 목록(최대 20): package_id, kind"
+        "화면: 2. 모델(PKG). PKG(패키지 시편) 형상을 읽는다. package_id를 안 주면 목록(최대 20): package_id, kind"
         "(layered|imported), length_mm·width_mm·height_mm, layers_n·blocks_n, materials, combos[{kind, method_id, state}]"
-        "(이 PKG가 든 시험 레시피 조합: confirmed|reconfirm|unconfirmed). 주면 그 PKG의 layers[{index, name, "
+        "(이 PKG의 시험 모델 확정 상태: confirmed 확정|reconfirm 다시 확정 필요|unconfirmed 미확정). 주면 그 PKG의 layers[{index, name, "
         "thickness_mm, material, material_model, block}]·blocks[{index, name, length_mm, width_mm, on_block, "
         "offset_x_mm, offset_y_mm}]까지 준다. 칸을 고치려면 이 index로 package_patch를 부른다. 길이 mm. 읽기만 한다."))
 
@@ -190,7 +191,7 @@ def _indexed(items: Sequence[Mapping[str, Any]], n: int, what: str) -> dict[int,
             raise invalid(f"{what}[{i}].index", f"지금 PKG에 없는 {what} index {idx!r}(0~{n - 1}) — 층·블록 추가·삭제·"
                           "순서 변경은 사람이 GUI에서 합니다", hint=HUMAN_HINT)
         if idx in out:
-            raise invalid(f"{what}[{i}].index", f"같은 {what} index {idx}가 두 번 있다")
+            raise invalid(f"{what}[{i}].index", f"같은 {what} index {idx}가 두 번 있습니다")
         out[idx] = it
     return out
 
@@ -211,7 +212,7 @@ def _patched(pkg: PackageSpec, args: Mapping[str, Any]) -> tuple[PackageSpec, li
             upd["material"] = str(it["material"])
         if it.get("material_model") is not None:
             if it["material_model"] not in LAYER_MATERIAL_MODES:
-                raise invalid(f"layers[{idx}].material_model", f"알 수 없는 재료 모드: {it['material_model']!r}")
+                raise invalid(f"layers[{idx}].material_model", f"알 수 없는 재료 모델 종류입니다: {it['material_model']!r}")
             upd["material_model"] = str(it["material_model"])
         for k, v in upd.items():
             if getattr(la, k) != v:
@@ -220,7 +221,7 @@ def _patched(pkg: PackageSpec, args: Mapping[str, Any]) -> tuple[PackageSpec, li
     blocks = list(pkg.blocks)
     raw_blocks = args.get("blocks") or ()
     if raw_blocks and not blocks:
-        raise invalid("blocks", f"PKG {pkg.package_id}는 블록(복합재) PKG가 아니다 — 블록 추가는 사람이 GUI에서 합니다",
+        raise invalid("blocks", f"PKG {pkg.package_id}는 블록(복합재) PKG가 아닙니다. 블록 추가는 사람이 GUI에서 합니다",
                       hint=HUMAN_HINT)
     by_block = _indexed(raw_blocks, len(blocks), "blocks")
     for idx, it in sorted(by_block.items()):
@@ -274,13 +275,13 @@ def _classified_rekey(m: Any, old: PackageSpec, new: PackageSpec) -> None:
             continue
         raise guard.GuardError(
             ErrorCode.POLICY_DENIED,
-            f"layers[{i}].material: 분류된 재료 키 {a.material}({fid})를 {b.material}(으)로 바꿀 수 없다 — 바꾸면 그 층이 "
-            "재료 분류(물리 타당성 가드·카탈로그 물리 한계)를 잃는다. 재료 키 바꾸기는 사람이 GUI에서 한다"
+            f"layers[{i}].material: 종류가 지정된 재료 이름 {a.material}({fid})를 {b.material}(으)로 바꿀 수 없습니다. 바꾸면 그 층이 "
+            "재료 종류(물리 타당성 검사·참고값표의 물리 한계)를 잃습니다. 재료 이름 바꾸기는 사람이 GUI에서 합니다"
             "(request_human_action)", hint=HUMAN_HINT, retryable=False,
             detail=(("reason", "MATERIAL_CLASSIFIED"), ("index", str(i)), ("material", a.material),
                     ("family_id", fid), ("new_material", b.material)),
             issues=(Issue(ErrorCode.POLICY_DENIED, f"layers[{i}].material",
-                          f"분류된 재료 키 {a.material}({fid})는 도구로 바꾸지 않는다"),))
+                          f"종류가 지정된 재료 이름 {a.material}({fid})는 도구로 바꾸지 않습니다"),))
 
 
 def _package_patch(ctx: ToolContext, args: Mapping[str, Any]) -> object:
@@ -290,9 +291,9 @@ def _package_patch(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         m = ps.load()
         pkg = m.package(pid)
         if pkg is None:
-            raise _not_found("package_id", f"PKG 없음: {pid}", hint=("package_get",))
+            raise _not_found("package_id", f"PKG를 찾을 수 없습니다: {pid}", hint=("package_get",))
         if pkg.kind == "imported":
-            raise invalid("package_id", f"가져온 PKG(kind=imported) {pid}는 도구로 고치지 않는다 — 사람이 GUI에서 "
+            raise invalid("package_id", f"가져온 PKG(kind=imported) {pid}는 도구로 고치지 않습니다. 사람이 GUI에서 "
                           "가져오기를 다시 합니다(request_human_action kind setup)", hint=HUMAN_HINT)
         new, changed = _patched(pkg, args)
         _classified_rekey(m, pkg, new)
@@ -308,8 +309,8 @@ def _package_patch(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 _LAYER_ITEM = {"type": "object", "additionalProperties": False, "required": ["index"], "properties": {
     "index": {"type": "integer", "minimum": 0, "description": "package_get layers[].index(지금 있는 층만)"},
     "thickness_mm": {"type": "number", "description": "두께 mm(> 0)"},
-    "material": {"type": "string", "maxLength": 32, "description": "재료 키(영문 소문자·숫자·_)"},
-    "material_model": {"type": "string", "enum": list(LAYER_MATERIAL_MODES), "description": "재료 모드"}}}
+    "material": {"type": "string", "maxLength": 32, "description": "재료 이름(영문 소문자·숫자·_)"},
+    "material_model": {"type": "string", "enum": list(LAYER_MATERIAL_MODES), "description": "재료 모델 종류"}}}
 _BLOCK_ITEM = {"type": "object", "additionalProperties": False, "required": ["index"], "properties": {
     "index": {"type": "integer", "minimum": 0, "description": "package_get blocks[].index(지금 있는 블록만)"},
     "length_mm": {"type": "number", "description": "블록 길이 mm(> 0)"},
@@ -330,12 +331,12 @@ PACKAGE_PATCH = ToolSpec(
     }, ["package_id"]),
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=("package_get",), INVALID_INPUT=("package_get",)),
     description=(
-        "단계: 2. 모델(PKG). 지금 PKG에 준 칸만 덮어 저장한다(길이·폭, 층 두께·재료·재료 모드, 블록 치수·오프셋). 층·"
+        "화면: 2. 모델(PKG). 지금 PKG에 준 칸만 덮어 저장한다(길이·폭, 층 두께·재료·재료 모델 종류, 블록 치수·오프셋). 층·"
         "블록의 추가·삭제·순서 변경은 하지 않는다(없는 index → INVALID_INPUT, 사람이 GUI에서). 가져온 PKG(imported)는 "
-        "고치지 않는다. 재료 분류된 층의 재료 키를 다른(같은 계열로 분류되지 않은) 키로 바꾸면 POLICY_DENIED "
-        "MATERIAL_CLASSIFIED(사람만 — request_human_action). 블록 PKG는 PKG 길이·폭과 바닥 블록(blocks[0])이 같이 "
-        "바뀐다. 형상이 바뀌면 그 PKG가 든 시험 "
-        "레시피 조합은 재확정이 필요하다(stale_combos — combo_confirm). expected_manifest_hash 필수(project_overview·직전 "
+        "고치지 않는다. 종류가 지정된 층의 재료 이름을 다른(같은 재료 종류로 지정되지 않은) 이름으로 바꾸면 POLICY_DENIED "
+        "MATERIAL_CLASSIFIED(사람만 가능 — request_human_action). 블록 PKG는 PKG 길이·폭과 바닥 블록(blocks[0])이 같이 "
+        "바뀐다. 형상이 바뀌면 그 PKG의 시험 모델은 "
+        "다시 확정해야 한다(stale_combos — combo_confirm). expected_manifest_hash 필수(project_overview·직전 "
         "쓰기 결과). data: package_id, changed(바뀐 칸 경로, 비면 쓰지 않음), height_mm, stale_combos, manifest_hash, "
         "project_root. 길이 mm."))
 
@@ -398,7 +399,7 @@ def _model_preview(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         warnings += [clip_text(w.message, 200) for w in pv.warnings]
         ok = bool(pv.ok)
     else:
-        raise invalid("kind", f"연결 종류 {kind}는 모델 미리보기를 지원하지 않는다", hint=COMBO_HINT)
+        raise invalid("kind", f"시험 종류 {kind}는 모델 미리보기를 지원하지 않습니다", hint=COMBO_HINT)
     failed_first = sorted(checks, key=lambda c: c["passed"])  # 실패한 검사를 앞에(줄일 때 남게)
     data = {"kind": kind, "method_id": method_id, "package_id": pid, "ok": ok, "models": models,
             "checks": failed_first[:MAX_CHECKS], "checks_more": max(len(failed_first) - MAX_CHECKS, 0),
@@ -409,13 +410,13 @@ def _model_preview(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 MODEL_PREVIEW = ToolSpec(
     name="model_preview", title="모델 미리보기", tier=Tier.R0, since=SINCE, handler=_model_preview,
     input_schema=object_schema({
-        "kind": {"type": "string", "maxLength": 20, "description": "연결 종류(combo_status의 kind, 예: bend·rig)"},
+        "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind, 예: bend 굽힘·rig 시험기)"},
         "method_id": id_prop("시험 레시피(방법) ID"),
         "package_id": id_prop("PKG ID"),
     }, ["kind", "method_id", "package_id"]),
     hints=_hints(NOT_FOUND=COMBO_HINT, INVALID_INPUT=COMBO_HINT),
     description=(
-        "단계: 2. 모델(조합 미리보기). 시험 레시피(방법) × PKG 조합의 해석 모델을 확정 없이 만들어 메쉬 검사를 본다(파일을 "
+        "화면: 2. 모델(미리보기). 시험 레시피(방법)와 PKG 한 쌍의 해석 모델을 확정 없이 만들어 메쉬 검사를 본다(파일을 "
         "쓰지 않는다, 몇 초 걸릴 수 있다). data: ok(모든 검사 통과), models[{model_id, case_id(굽힘 조건, 시험기는 null), "
         "nodes_n, elements_n}], checks[{name, passed, detail, limit, case_id}](실패한 것 먼저), warnings(형상 경고). "
         "메쉬 검사 실패는 오류가 아니라 ok: false — PKG·방법을 고친 뒤 다시 본다. 통과하면 combo_confirm으로 확정한다."))
@@ -464,16 +465,17 @@ def _combo_status(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 COMBO_STATUS = ToolSpec(
-    name="combo_status", title="시험 레시피 조합 상태", tier=Tier.R0, since=SINCE, handler=_combo_status, core=True,
+    name="combo_status", title="PKG별 시험 모델 확정 현황", tier=Tier.R0, since=SINCE, handler=_combo_status, core=True,
     input_schema=object_schema({"kind": {"type": "string", "maxLength": 20,
-                                         "description": "연결 종류(예: bend 굽힘, rig 시험기). 안 주면 전부"}}),
+                                         "description": "시험 종류(예: bend 굽힘, rig 시험기). 안 주면 전부"}}),
     hints=_hints(INVALID_INPUT=("project_overview",)),
     description=(
-        "단계: 2. 모델(시험 레시피 × PKG 조합). 조합 표를 준다: combos[{kind, method_id, package_id, combo_id, state: "
-        "confirmed|reconfirm|unconfirmed, reason, cases_n}](확정본이 지금 방법·PKG와 맞으면 confirmed, 확정 뒤 바뀌었으면 "
-        "reconfirm, 확정 전이면 unconfirmed), methods[{kind, method_id, applies_to, issues_n(오류 수)}], stale_cases"
-        "[{case_id, kind, reason}](연결된 확정본이 지금과 달라 재확정이 필요한 케이스), flags[STALE_RECIPE:<case>]. "
-        "실행(run_submit) 전에 계획 케이스의 조합이 confirmed인지 본다. 확정은 combo_confirm(R2)."))
+        "화면: 2. 모델(PKG별 확정 현황). 시험 레시피 × PKG 한 쌍마다 확정 상태를 준다: combos[{kind, method_id, "
+        "package_id, combo_id, state: confirmed 확정|reconfirm 다시 확정 필요|unconfirmed 미확정, reason, cases_n}]"
+        "(확정 모델이 지금 방법·PKG와 맞으면 confirmed, 확정 뒤 바뀌었으면 reconfirm, 확정 전이면 unconfirmed), "
+        "methods[{kind, method_id, applies_to 대상 PKG, issues_n(오류 수)}], stale_cases[{case_id, kind, reason}]"
+        "(반영된 확정 모델이 지금과 달라 다시 확정해야 하는 케이스), flags[STALE_RECIPE:<case>]. 실행(run_submit) "
+        "전에 계획 케이스의 PKG별 확정이 confirmed인지 본다. 확정은 combo_confirm(확정·실행 등급)."))
 
 
 # ---------------------------------------------------------------- combo_confirm
@@ -525,20 +527,21 @@ def _combo_confirm(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 COMBO_CONFIRM = ToolSpec(
-    name="combo_confirm", title="시험 레시피 조합 확정", tier=Tier.R2, since=SINCE, handler=_combo_confirm, core=True,
+    name="combo_confirm", title="PKG별 시험 모델 확정", tier=Tier.R2, since=SINCE, handler=_combo_confirm, core=True,
     input_schema=with_hash({
-        "kind": {"type": "string", "maxLength": 20, "description": "연결 종류(combo_status의 kind)"},
+        "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind)"},
         "method_id": id_prop("시험 레시피(방법) ID"),
         "package_ids": {"type": "array", "maxItems": MAX_PACKAGE_IDS, "items": {"type": "string", "maxLength": ID_MAX},
-                        "description": "확정할 PKG ID(1~20). 방법 적용 PKG에 없으면 더한다(빼지 않음)"},
+                        "description": "확정할 PKG ID(1~20). 방법의 대상 PKG에 없으면 더한다(빼지 않음)"},
     }, ["kind", "method_id", "package_ids"]),
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=COMBO_HINT, INVALID_INPUT=COMBO_HINT),
     description=(
-        "단계: 2. 모델(조합 확정, R2 operate 모드). 방법 × PKG 조합을 확정한다: 방법 적용 PKG에 없는 PKG만 더하고(빼지 "
-        "않음 — 빼기는 사람 전용), PKG마다 모델을 만들어 메쉬 검사 → 확정본 저장 → 조건 케이스에 조건 사본·연결. "
-        "메쉬를 만들어 오래 걸릴 수 있다(그동안 GUI 저장이 기다림). 조합별 실패는 오류가 아니라 results 행(ok false, "
-        "error_code·message). 먼저 model_preview로 검사를 본다. expected_manifest_hash 필수. data: results[{package_id, "
-        "combo_id, ok, error_code, message, linked_case_ids(이 조합 확정본에 연결된 케이스)}], added_applies_to, "
+        "화면: 2. 모델(PKG별 확정, R2 실행까지 모드). 시험 레시피 × PKG 한 쌍을 확정한다(= [시험 레시피 확정]): 방법의 대상 "
+        "PKG에 없는 PKG만 더하고(빼기는 사람만), PKG마다 모델을 만들어 메쉬 검사 → 확정 모델 저장 → 조건별 케이스에 "
+        "조건 사본을 만들어 반영. 메쉬를 만들어 오래 걸릴 수 있다(그동안 GUI 저장이 기다림). PKG별 실패는 오류가 아니라 "
+        "results 행(ok false, error_code·message). 먼저 model_preview로 검사를 본다. expected_manifest_hash 필수. "
+        "data: results[{package_id, combo_id, ok, error_code, message, linked_case_ids(이 확정 모델이 반영된 케이스)}], "
+        "added_applies_to, "
         "manifest_hash, project_root."))
 
 
@@ -567,32 +570,32 @@ def _check_case_set(args: Mapping[str, Any], cases: Sequence[Any]) -> None:
     """쓰기 전에 모든 입력을 검사한다(하나라도 틀리면 아무것도 쓰지 않는다)."""
     given = [k for k in (*_LOAD_KEYS, "end_time_s", *_FRICTION_KEYS) if args.get(k) not in (None, False)]
     if not given and not args.get("end_time_auto"):
-        raise invalid("case_ids", "바꿀 칸이 없다(velocity_mm_s·mass_g·dt2ms_s·end_time_s·end_time_auto·마찰 중 하나 이상)")
+        raise invalid("case_ids", "바꿀 칸이 없습니다(velocity_mm_s·mass_g·dt2ms_s·end_time_s·end_time_auto·마찰 중 하나 이상)")
     if args.get("end_time_s") is not None and args.get("end_time_auto"):
-        raise invalid("end_time_auto", "end_time_s와 end_time_auto를 함께 줄 수 없다")
+        raise invalid("end_time_auto", "end_time_s와 end_time_auto를 함께 줄 수 없습니다")
     if args.get("dt2ms_s") is not None and args.get("clear_dt2ms"):
-        raise invalid("clear_dt2ms", "dt2ms_s와 clear_dt2ms를 함께 줄 수 없다")
+        raise invalid("clear_dt2ms", "dt2ms_s와 clear_dt2ms를 함께 줄 수 없습니다")
     _positive(args, "velocity_mm_s")
     _positive(args, "mass_g")
     _number(args, "dt2ms_s")
     _positive(args, "end_time_s")
     fs = args.get("friction_static")
     if fs is None and (args.get("friction_dynamic") is not None or args.get("friction_decay") is not None):
-        raise invalid("friction_static", "friction_dynamic·friction_decay는 friction_static과 함께 준다")
+        raise invalid("friction_static", "friction_dynamic·friction_decay는 friction_static과 함께 줘야 합니다")
     if fs is not None:
         bad = [i for i in friction_issues(fs, args.get("friction_dynamic"), args.get("friction_decay") or 0.0,
                                           "friction") if i.severity == "error"]
         if bad:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "마찰 값 오류: " + "; ".join(i.message for i in bad),
+            raise MatfitError(ErrorCode.INVALID_INPUT, "마찰 값이 맞지 않습니다: " + "; ".join(i.message for i in bad),
                               issues=tuple(Issue(ErrorCode.INVALID_INPUT, "friction_static", i.message) for i in bad))
     default_friction = fs is not None and float(fs) == 0.0 and args.get("friction_dynamic") is None \
         and not args.get("friction_decay")
     for i, c in enumerate(cases):
         kind = TEST_KINDS.get(c.test_id)
         if args.get("mass_g") is not None and "mass" not in dict(c.load):
-            raise invalid(f"case_ids[{i}]", f"{c.case_id}: 질량 칸이 없는 시험이다({c.test_id}) — mass_g는 충격 시험만")
+            raise invalid(f"case_ids[{i}]", f"{c.case_id}: 질량 칸이 없는 시험입니다({c.test_id}). mass_g는 충격 시험만 쓸 수 있습니다")
         if (args.get("dt2ms_s") is not None or args.get("clear_dt2ms")) and not getattr(kind, "mass_scaling", False):
-            raise invalid(f"case_ids[{i}]", f"{c.case_id}: Time step(dt2ms)을 쓸 수 없는 시험이다({c.test_id})")
+            raise invalid(f"case_ids[{i}]", f"{c.case_id}: Time step(dt2ms)을 쓸 수 없는 시험입니다({c.test_id})")
         if fs is not None and not default_friction and not friction_allowed(c.test_id):
             raise invalid(f"case_ids[{i}]", f"{friction_only_message()}: {c.case_id}")
 
@@ -604,7 +607,7 @@ def _case_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         ids = list(dict.fromkeys(str(c) for c in args["case_ids"]))
         missing = [(i, c) for i, c in enumerate(ids) if before.case(c) is None]
         if missing:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {', '.join(c for _, c in missing)}",
+            raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스입니다: {', '.join(c for _, c in missing)}",
                               issues=tuple(Issue(ErrorCode.NOT_FOUND, f"case_ids[{i}]", c) for i, c in missing))
         cases = [before.case(c) for c in ids]
         _check_case_set(args, cases)
@@ -658,7 +661,7 @@ CASE_SET = ToolSpec(
     }, ["case_ids"]),
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=("project_overview",), INVALID_INPUT=("data_summary",)),
     description=(
-        "단계: 3. 케이스(하중). 케이스 하중(속도 mm/s·질량 g·Time step s), 종료 시간(직접 s 또는 자동), 지그 마찰을 한 "
+        "화면: 3. 시험 케이스·데이터(하중). 케이스 하중(속도 mm/s·질량 g·Time step s), 종료 시간(직접 s 또는 자동), 지그 마찰을 한 "
         "번에 쓴다. 준 칸만 바뀌고 같은 값이 모든 case_ids에 들어간다. 한 잠금 안에서 전부 쓰거나, 하나라도 틀리면 아무것도 "
         "쓰지 않는다. 자동 종료 시간 케이스는 하중이 바뀌면 다시 계산된다. 직접 정한 종료 시간이 자동값과 다르면 "
         "flags에 NONDEFAULT_END_TIME:<case>(경고, 결과 요약에도 남음). expected_manifest_hash 필수. data: cases[{case_id, "
