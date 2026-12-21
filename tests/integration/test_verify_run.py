@@ -206,7 +206,7 @@ def test_preview_grid_exclusions_read_only(env):
     assert len(cells) == 12 and pv.runnable == 10 and pv.excluded == 2
     x = cells[("pkg_b", "c_new")]
     assert (x.runnable, x.code, x.combo, x.combo_state) == (False, "combo", "chit_m--pkg_pop2", "미확정")
-    assert x.reason == "조합 chit_m--pkg_pop2 미확정: 2. 모델에서 시험 레시피 chit_m의 적용 PKG에 pkg_pop2를 넣고 확정"
+    assert x.reason == "PKG별 시험 모델 chit_m--pkg_pop2 미확정: 2. 모델에서 시험 레시피 chit_m의 적용 PKG에 pkg_pop2를 넣고 확정"
     # 템플릿 방법 조건 케이스: 그 방법 × 설계안 PKG 조합(적용 PKG 밖이면 미확정으로 제외)
     assert cells[("base", "chit_25")].runnable and cells[("base", "chit_25")].combo_state == "확정"
     lg = cells[("pkg_b", "chit_25")]

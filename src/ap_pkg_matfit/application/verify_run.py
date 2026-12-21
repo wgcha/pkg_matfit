@@ -53,7 +53,7 @@ from .verify_plan import (
 VERIFY_DIR = "verify"                                   # 실행 폴더 기준
 RESULT_FILE = f"{VERIFY_DIR}/result.json"
 METRICS_FILE = f"{VERIFY_DIR}/metrics.csv"
-CHANGED_NOTE = "시험 데이터가 제출 뒤 바뀌어 비교하지 않음"
+CHANGED_NOTE = "시험 데이터가 실행 요청 뒤 바뀌어 비교하지 않음"
 CellStatus = Literal["ok", "failed", "cancelled", "not_run"]
 WRITTEN = ("ok", "failed")                              # 칸 결과 파일을 쓰는 상태(§10)
 

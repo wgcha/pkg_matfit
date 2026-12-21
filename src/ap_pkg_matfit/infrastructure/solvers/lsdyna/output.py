@@ -38,7 +38,7 @@ def _float(s: str) -> float:
     try:
         return float(s)
     except ValueError as e:
-        raise MatfitError(ErrorCode.OUTPUT_MISSING, f"수치 판독 실패: {s!r}") from e
+        raise MatfitError(ErrorCode.OUTPUT_MISSING, f"수치 읽기 실패: {s!r}") from e
 
 
 def parse_rcforc(text: str) -> dict[tuple[str, int], np.ndarray]:

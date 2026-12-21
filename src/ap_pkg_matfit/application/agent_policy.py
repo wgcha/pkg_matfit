@@ -102,7 +102,7 @@ def _limits(raw: object, path: str) -> Limits:
         raise PolicyFormatError(path, "한도 object여야 한다")
     bad = sorted(str(k) for k in raw if k not in LIMIT_KEYS)
     if bad:
-        raise PolicyFormatError(f"{path}.{bad[0]}", f"모르는 한도 키: {bad[0]}(쓸 수 있는 키: {', '.join(LIMIT_KEYS)})")
+        raise PolicyFormatError(f"{path}.{bad[0]}", f"모르는 한도 항목: {bad[0]}(쓸 수 있는 항목: {', '.join(LIMIT_KEYS)})")
     values: dict[str, int | None] = {}
     for k in LIMIT_KEYS:
         if k not in raw:
@@ -119,11 +119,11 @@ def _limits(raw: object, path: str) -> Limits:
 
 def _limit_map(raw: object, path: str) -> tuple[tuple[str, Limits], ...]:
     if not isinstance(raw, Mapping):
-        raise PolicyFormatError(path, "object여야 한다(키 = 솔버 참조 또는 실행 프로필 ID)")
+        raise PolicyFormatError(path, "object여야 한다(이름 = 솔버 참조 또는 솔버 실행 설정 ID)")
     out = []
     for k in sorted(raw):
         if not isinstance(k, str) or not k.strip():
-            raise PolicyFormatError(path, f"빈 키: {k!r}")
+            raise PolicyFormatError(path, f"빈 항목 이름: {k!r}")
         out.append((k, _limits(raw[k], f"{path}.{k}")))
     return tuple(out)
 
@@ -146,9 +146,9 @@ def parse_policy(raw: object) -> AgentPolicy:
         raise PolicyFormatError("", "최상위가 JSON object가 아니다")
     bad = sorted(str(k) for k in raw if k not in _TOP_KEYS)
     if bad:
-        raise PolicyFormatError(bad[0], f"모르는 키: {bad[0]}")
+        raise PolicyFormatError(bad[0], f"모르는 항목: {bad[0]}")
     if "v" in raw and (isinstance(raw["v"], bool) or raw["v"] != POLICY_VERSION):
-        raise PolicyFormatError("v", f"정책 형식 버전은 {POLICY_VERSION}이어야 한다: {raw['v']!r}")
+        raise PolicyFormatError("v", f"허용 기준 형식 버전은 {POLICY_VERSION}이어야 한다: {raw['v']!r}")
     kw: dict[str, Any] = {}
     if "solvers" in raw:
         kw["solvers"] = _limit_map(raw["solvers"], "solvers")
@@ -184,7 +184,7 @@ class PolicyLoad:
 
     def denied(self) -> MatfitError:
         """비용 도구 거부(POLICY_DENIED `POLICY_INVALID`)."""
-        msg = f"에이전트 정책 파일 오류로 비용이 드는 도구를 막습니다: {self.error} ({self.path})"
+        msg = f"에이전트 허용 기준 파일 오류로 비용이 드는 도구를 막습니다: {self.error} ({self.path})"
         return MatfitError(ErrorCode.POLICY_DENIED, msg, retryable=False,
                            detail=(("reason", "POLICY_INVALID"), ("path", self.error_path),
                                    ("message", str(self.error)), ("policy_path", self.path)),
@@ -195,7 +195,7 @@ def load_policy(source: AgentPolicySource | None) -> PolicyLoad:
     """정책 원본 → `PolicyLoad`. 파일이 없으면 기본 정책(Mock만). 원본이 없거나(프로그램 호스트 없음) 읽기·형식 오류면
     닫힌 쪽(`error`)."""
     if source is None:
-        return PolicyLoad(CLOSED_POLICY, "", "정책을 읽을 수 없다(프로그램 호스트 없음)", "")
+        return PolicyLoad(CLOSED_POLICY, "", "허용 기준을 읽을 수 없다(앱에 연결되지 않은 상태)", "")
     path = str(getattr(source, "path", ""))
     try:
         data = source.read()
@@ -603,7 +603,7 @@ def check_input_path(raw: str, project_root: str | os.PathLike[str] | None, load
     if not ok:
         ok = any(_within(real, d) for d in input_roots(None, load))
     if not ok:
-        raise _input_denied(text, "열린 프로젝트 폴더·정책 input_dirs 밖")
+        raise _input_denied(text, "열린 프로젝트 폴더·허용 기준 input_dirs 밖")
     try:
         if not real.is_file():
             raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {text}",

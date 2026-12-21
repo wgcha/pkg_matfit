@@ -51,7 +51,7 @@ def test_default_checks_low_needs_pick_assigned_off(qapp):
     dlg.set_checked("x1", True)                                   # 계열을 고르기 전엔 체크되지 않는다
     assert not dlg.is_checked("x1")
     assert not dlg.is_checked("sub") and dlg.can_check("sub") and dlg.cell_text("sub", C_CONF) == "지정됨"
-    assert dlg.cell_text("l1_emc", C_EVIDENCE) == "별칭 emc · 값 2/2 · 위치 맞음"
+    assert dlg.cell_text("l1_emc", C_EVIDENCE) == "다른 이름 emc · 값 2/2 · 위치 맞음"
     assert [p.material for p in dlg.selected()] == ["l1_emc", "da1"]
     # 낮음: 계열을 직접 고르면 체크할 수 있고(골랐으니 켜짐), 비우면 다시 꺼진다
     dlg.pick("x1", "semiconductor.syn_die")
@@ -146,7 +146,7 @@ def test_detail_rows_show_current_proposed_origin_and_range(qapp):
     dlg = _dialog()
     dlg.select("l1_emc")
     rows = dlg.detail_texts()
-    assert "E [MPa] | 20000 | 20000 | 기본 | - | 15000 ~ 25000 (카탈로그)" in rows
+    assert "E [MPa] | 20000 | 20000 | 기본 | - | 15000 ~ 25000 (참고값표)" in rows
     assert "ρ [g/cm³] | 2.05 | 2 | 기본 | - | -" in rows          # 표와 같은 표시 단위, 고정 물성은 범위 없음
     assert any(r.startswith("Etan [MPa] | - | 500 | 기본") for r in rows)
     dlg.select("x1")
@@ -159,10 +159,10 @@ def test_detail_shows_current_range_and_warns_when_user_range_is_replaced(qapp):
     now = {"l1_emc.static_e": (1.2e4, 2.8e4, "manual"), "da1.static_e": (1.5e3, 6.0e3, "auto")}
     dlg = MaterialProposeDialog(props, OPTIONS, {}, None, current_bounds=now)
     dlg.select("l1_emc")
-    assert "E [MPa] | - | 20000 | 기본 | 12000 ~ 28000 (사용자 지정) | 15000 ~ 25000 (카탈로그)" in dlg.detail_texts()
+    assert "E [MPa] | - | 20000 | 기본 | 12000 ~ 28000 (사용자 지정) | 15000 ~ 25000 (참고값표)" in dlg.detail_texts()
     assert "적용하면 지금 사용자 지정 탐색 범위를 바꿉니다: E [MPa]" in dlg.notes.text()
     dlg.select("da1")
-    assert "E [MPa] | - | 3000 | 기본 | 1500 ~ 6000 (자동) | 1000 ~ 6000 (카탈로그)" in dlg.detail_texts()
+    assert "E [MPa] | - | 3000 | 기본 | 1500 ~ 6000 (자동) | 1000 ~ 6000 (참고값표)" in dlg.detail_texts()
     assert "사용자 지정 탐색 범위를 바꿉니다" not in dlg.notes.text()
 
 
@@ -175,7 +175,7 @@ def test_held_param_shows_limit_conflict_row_and_note(qapp):
     dlg.select("l1_emc")
     rows = dlg.detail_texts()
     assert "E [MPa] | 20000 | (제안 안 함) | 한계 충돌 | 10000 ~ 3000 (사용자 지정) | -" in rows
-    assert "사용자 상한 3000이 카탈로그 하한 5000(" in dlg.notes.text() and "지금 값을 둡니다" in dlg.notes.text()
+    assert "사용자 상한 3000이 참고값표 하한 5000(" in dlg.notes.text() and "지금 값을 둡니다" in dlg.notes.text()
     assert "한계 충돌 1" in dlg.cell_text("l1_emc", C_COUNT)
     assert not any(r.startswith("E [MPa]") and "카탈로그)" in r for r in rows)
 
@@ -235,7 +235,7 @@ def test_apply_goes_to_table_and_save_writes_families_origins_and_aliases(make_w
     assert float(mt.cell_text("emc", "static_e")) == e.typical
     assert mt.key_bounds()["emc.static_e"][1].source == "manual"
     assert mt.pending_origins()["emc.static_e"] == "catalog"
-    pump(lambda: any("사용자 지정(카탈로그)" in t for t in mt.bound_row_texts()))
+    pump(lambda: any("사용자 지정(참고값표)" in t for t in mt.bound_row_texts()))
     assert mt.dirty and page.unsaved and "재료 추천 2개 적용" in page.pkg_message.text()
     assert mt.remember_pairs() == [("emc", "polymer.emc")]
     assert not _alias_file().exists() and ps.load().material_families == ()
@@ -339,7 +339,7 @@ def test_saved_limit_below_typical_clips_value_and_save_passes(make_window, proj
 
 
 def test_si_die_initial_on_catalog_range_edge_gets_auto_range(make_window, project, pump):
-    """기본 카탈로그 Si 다이 typical = range 상한 → 제안 범위는 자동 규칙(×0.5~×2, 카탈로그 한계로 자름), 초기값이 끝이 아님."""
+    """기본 참고값표 Si 다이 typical = range 상한 → 제안 범위는 자동 규칙(×0.5~×2, 카탈로그 한계로 자름), 초기값이 끝이 아님."""
     app = project.app()
     win = make_window(app)
     page = win.pages["model"]
@@ -357,7 +357,7 @@ def test_si_die_initial_on_catalog_range_edge_gets_auto_range(make_window, proje
     e = app.knowledge.family("semiconductor.si_die").param("static_e")
     assert any(r == f"E [MPa] | 130000 | {e.typical:g} | 기본 | 100000 ~ 160000 (사용자 지정) | "
                f"{e.limit[0]:g} ~ {e.limit[1]:g} (자동 규칙)" for r in seen["rows"]), seen["rows"]
-    assert "제안 값이 카탈로그 범위 끝(1% 안)이라" in seen["notes"] and "바꿉니다: E [MPa]" in seen["notes"]
+    assert "제안 값이 참고값표 범위 끝(1% 안)이라" in seen["notes"] and "바꿉니다: E [MPa]" in seen["notes"]
     kb = mt.key_bounds()["die.static_e"][1]
     assert kb.source == "auto" and (kb.lower, kb.upper) == e.limit and kb.initial == e.typical
     from ap_pkg_matfit.domain.knowledge.plausibility import position
@@ -367,7 +367,7 @@ def test_si_die_initial_on_catalog_range_edge_gets_auto_range(make_window, proje
 
 
 def test_user_upper_below_catalog_lower_holds_e_and_keeps_table_value(make_window, project, pump):
-    """K2 재검증 2: EMC 분류 + 표에 사용자 상한 3000만 → 쪽별 병합 유효 한계 [카탈로그 하한 ~ 3000]이 뒤집힘. 제안 창은
+    """K2 재검증 2: EMC 분류 + 표에 사용자 상한 3000만 → 쪽별 병합 유효 한계 [참고값표 하한 ~ 3000]이 뒤집힘. 제안 창은
     E 값·범위를 제안하지 않고(한계 충돌 메모), 적용해도 표의 E 값·범위는 그대로다(예전엔 범위 [1500, 6000])."""
     app = project.app()
     ps = app.project_service
@@ -396,8 +396,8 @@ def test_user_upper_below_catalog_lower_holds_e_and_keeps_table_value(make_windo
     assert p.confidence == "assigned" and p.held == ("static_e",)
     assert all(v.param != "static_e" for v in p.values) and all(b.param != "static_e" for b in p.bounds)
     assert any(r.startswith("E [MPa] | 2500 | (제안 안 함) | 한계 충돌") for r in seen["rows"]), seen["rows"]
-    assert f"[{lo:g} ~ 3000]가 뒤집혔습니다" in seen["notes"] and f"사용자 상한 3000이 카탈로그 하한 {lo:g}(" in seen["notes"]
-    assert "반대쪽 한계도 직접 넣거나, 로컬 카탈로그 한계를 근거와 함께 바꾸세요" in seen["notes"]   # 표 오류와 같은 K1 문구
+    assert f"[{lo:g} ~ 3000]가 뒤집혔습니다" in seen["notes"] and f"사용자 상한 3000이 참고값표 하한 {lo:g}(" in seen["notes"]
+    assert "반대쪽 한계도 직접 넣거나, 내 참고값표의 한계를 근거와 함께 바꾸세요" in seen["notes"]   # 표 오류와 같은 K1 문구
     assert (mt.values()[0].get("emc.static_e"), dict(mt.manual_bounds()[0]).get("emc.static_e")) == before
     assert "emc.static_e" not in mt.pending_origins()
 
@@ -525,8 +525,8 @@ def test_material_token_note_in_window(make_window, project, pump, tmp_path):
     page.run_propose = run
     mt.propose_btn.click()
     assert seen["conf"] == "보통" and seen["remember"] is False
-    assert seen["ev"].startswith("별칭 die · 재료 토큰 다름")
-    assert str(seen["notes"]).startswith("재료 토큰이 '실리콘 다이' 계열과 다름: 이름에 이 계열로 보지 않는 재료 이름(si_c)")
+    assert seen["ev"].startswith("다른 이름 die · 재료 토큰 다름")
+    assert str(seen["notes"]).startswith("재료 토큰이 '실리콘 다이' 재료 종류와 다름: 이름에 이 재료 종류로 보지 않는 재료 이름(si_c)")
 
 
 # ---------------------------------------------------------------- K2 최종 검증 잔여: 층 표 편집 → 표 제안 다시 만듦

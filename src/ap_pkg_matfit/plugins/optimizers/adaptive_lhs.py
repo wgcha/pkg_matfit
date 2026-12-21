@@ -25,6 +25,7 @@ from ap_pkg_matfit.domain.optimization import (Candidate, CandidateEvaluation, O
                                                  with_initial)
 from ap_pkg_matfit.domain.prescale import (MAX_STEPS, MIN_PROBE_BUDGET, ShiftJudgement, ShiftPlan, judge_shift,
                                            metric_errors, plan_shift, shape_problem, stop_reason, widen_toward)
+from ap_pkg_matfit.domain.labels import internal_error
 
 OPTIMIZER_REF = "adaptive_lhs@1"
 EDGE_FRACTION = 0.1
@@ -72,7 +73,7 @@ class AdaptiveLhs:
         self._stage_id = stage_id
         self._rounds = tuple(int(n) for n in rounds) if rounds is not None else split_budget(self._budget)
         if not self._rounds or any(n < 1 for n in self._rounds) or sum(self._rounds) != self._budget:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "라운드 분할 오류")
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error("회차 분할 오류"))
         self._starts = tuple(int(s) for s in np.cumsum((0,) + self._rounds[:-1]))
         self._log = np.asarray(space.log_mask(), dtype=bool)
         self._hard_t = (self._t(hlo), self._t(hhi))
@@ -143,9 +144,9 @@ class AdaptiveLhs:
         told = set(self._told)
         for ce in batch:
             if ce.candidate_id not in proposed:
-                raise MatfitError(ErrorCode.INVALID_INPUT, f"제안되지 않은 후보: {ce.candidate_id}")
+                raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"제안되지 않은 후보: {ce.candidate_id}"))
             if ce.candidate_id in told:
-                raise MatfitError(ErrorCode.INVALID_INPUT, f"이미 tell된 후보: {ce.candidate_id}")
+                raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"이미 tell된 후보: {ce.candidate_id}"))
             told.add(ce.candidate_id)
         for ce in batch:
             ok = ce.status == "evaluated" and ce.loss is not None and math.isfinite(float(ce.loss))
@@ -241,7 +242,7 @@ class AdaptiveLhsFactory:
 
     def restore(self, state: OptimizerState) -> AdaptiveLhs:
         if state.optimizer_ref != OPTIMIZER_REF:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"다른 최적화기 상태: {state.optimizer_ref}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"다른 탐색 방법 상태: {state.optimizer_ref}"))
         p = json.loads(state.payload_json)
         s = p["space"]
         space = SearchSpace.from_jsonable(s)
@@ -250,7 +251,7 @@ class AdaptiveLhsFactory:
         history = [dict(h) for h in p["history"]]
         round_index = int(p["round_index"])
         if len(history) != round_index or not 0 <= round_index < len(opt._rounds):
-            raise MatfitError(ErrorCode.INVALID_INPUT, "적응 LHS 상태 불일치(라운드)")
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error("적응 LHS 상태 불일치(회차)"))
         # 지난 라운드 표본은 라운드별 상자(history)에서 다시 만든다.
         for r, h in enumerate(history):
             opt._box_lo = np.asarray(h["box_lower"], dtype=np.float64)
@@ -265,7 +266,7 @@ class AdaptiveLhsFactory:
         opt._told = {str(cid): (None if loss is None else float(loss)) for cid, loss in p["told"]}
         opt._samples[-1] = opt._make_samples(round_index)
         if content_hash(opt._samples[-1]) != p["samples_hash"]:
-            raise MatfitError(ErrorCode.HASH_MISMATCH, "적응 LHS 표본 해시 불일치")
+            raise MatfitError(ErrorCode.HASH_MISMATCH, internal_error("적응 LHS 표본 해시 불일치"))
         return opt
 
 
@@ -390,7 +391,7 @@ class AdaptiveLhs2Factory:
 
     def restore(self, state: OptimizerState) -> AdaptiveLhs2:
         if state.optimizer_ref != OPTIMIZER_REF_V2:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"다른 최적화기 상태: {state.optimizer_ref}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"다른 탐색 방법 상태: {state.optimizer_ref}"))
         p = json.loads(state.payload_json)
         inner = AdaptiveLhsFactory().restore(OptimizerState(OPTIMIZER_REF, state.seed, state.payload_json))
         opt = AdaptiveLhs2.__new__(AdaptiveLhs2)
@@ -522,7 +523,7 @@ class AdaptiveLhs3(AdaptiveLhs2):
         if self._steps == 0:
             if shape:
                 self._notes.append(f"범위 유지: 초기점 {shape} — 스케일로 고칠 문제가 아니라 옮기지 않습니다"
-                                   "(케이스·레시피 확인)")
+                                   "(케이스·계획 파일 확인)")
                 self._start_doe("shape")
                 return
             plan = self._plan(point_t, errors, step=1, check_stop=True)
@@ -607,7 +608,7 @@ class AdaptiveLhs3(AdaptiveLhs2):
     def _early_stop(self) -> bool:
         if super()._early_stop():
             self._round_boxes.append((self._box_lo.copy(), self._box_hi.copy()))
-            self._notes.append(f"조기 종료: 최선 후보가 모든 지표 기준을 통과하고 라운드 개선이 "
+            self._notes.append(f"조기 종료: 최적 후보가 모든 지표 기준을 통과하고 회차 개선이 "
                                f"{STALL_REL:.0%} 미만")
             return True
         return False
@@ -635,7 +636,7 @@ class AdaptiveLhs3(AdaptiveLhs2):
             return
         keys = ", ".join(f"{k} {'상한' if h else '하한'}" for k, lo_, h in zip(self._space.keys, at_lo, at_hi)
                          if lo_ or h)
-        self._notes.append(f"절대 한계에 붙음: {keys} — 그 방향으로는 더 옮기지 않습니다. 최선점이 계속 붙어 있으면 "
+        self._notes.append(f"절대 한계에 붙음: {keys} — 그 방향으로는 더 옮기지 않습니다. 현재 최적값이 계속 붙어 있으면 "
                            "한계 값이 맞는지 확인하세요")
 
     def _pan(self, tb: np.ndarray) -> bool:
@@ -668,7 +669,7 @@ class AdaptiveLhs3(AdaptiveLhs2):
         self._round_boxes.append((self._box_lo.copy(), self._box_hi.copy()))
         self._samples.append(self._make_samples(self._round))
         keys = ", ".join(f"{k} {'↑' if dv > 0 else '↓'}" for k, dv, e in zip(self._space.keys, dvec, edge) if e)
-        self._notes.append(f"DOE {self._round}라운드 끝: 최선점이 상자 가장자리({keys}) → 최선점 중심으로 이동"
+        self._notes.append(f"DOE {self._round}회차 끝: 현재 최적값이 탐색 범위 끝({keys}) → 현재 최적값 중심으로 이동"
                            + (f"(이동 방향 반전 → 진동 감쇠 축소 γ {GAMMA_OSC:g})" if osc else "(폭 유지)"))
         return True
 
@@ -716,7 +717,7 @@ class AdaptiveLhs3Factory:
 
     def restore(self, state: OptimizerState) -> AdaptiveLhs3:
         if state.optimizer_ref != OPTIMIZER_REF_V3:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"다른 최적화기 상태: {state.optimizer_ref}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"다른 탐색 방법 상태: {state.optimizer_ref}"))
         p = json.loads(state.payload_json)
         opt = AdaptiveLhs3(SearchSpace.from_jsonable(p["space"]), state.seed, int(p["budget"]), str(p["stage_id"]))
 
@@ -739,7 +740,7 @@ class AdaptiveLhs3Factory:
         opt._round = int(p["round_index"])
         opt._round_boxes = [(arr(lo), arr(hi)) for lo, hi in p["round_boxes"]]
         if len(opt._round_boxes) != opt._round + 1 or not 0 <= opt._round < len(opt._rounds):
-            raise MatfitError(ErrorCode.INVALID_INPUT, "적응 LHS@3 상태 불일치(라운드)")
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error("적응 LHS@3 상태 불일치(회차)"))
         opt._samples = []
         for r, (lo, hi) in enumerate(opt._round_boxes):
             opt._box_lo, opt._box_hi = lo, hi
@@ -752,5 +753,5 @@ class AdaptiveLhs3Factory:
         opt._round_best = [None if v is None else float(v) for v in p["round_best"]]
         opt._stopped = bool(p["stopped"])
         if content_hash(opt._samples[-1]) != p["samples_hash"]:
-            raise MatfitError(ErrorCode.HASH_MISMATCH, "적응 LHS@3 표본 해시 불일치")
+            raise MatfitError(ErrorCode.HASH_MISMATCH, internal_error("적응 LHS@3 표본 해시 불일치"))
         return opt

@@ -126,7 +126,7 @@ def test_history_value_outside_catalog_limit_is_clipped():
     hist = {"static_e": P.HistoryPrior("static_e", 7.0e4, 5, 6.5e4, 7.5e4)}
     p = P.propose_for(inp(), "polymer.syn_emc", CAT, SPECS, history=hist)
     assert vals(p)["static_e"] == (6.0e4, "history")                          # 카탈로그 한계 상한 6.0e4
-    assert any("카탈로그 한계 밖이라 한계 끝 60000" in n for n in p.notes)
+    assert any("참고값표 한계 밖이라 한계 끝 60000" in n for n in p.notes)
     assert bounds(p)["static_e"][2] == "auto"                                 # 이력 범위가 한계 밖 → 자동 규칙
     _saves(p, "polymer.syn_emc", CAT)
 
@@ -137,7 +137,7 @@ def test_initial_on_range_edge_uses_auto_rule_around_it():
     cat = dataclasses.replace(CAT, families=tuple(fam if f.family_id == fam.family_id else f for f in CAT.families))
     p = P.propose_for(inp("die", mode="auto"), fam.family_id, cat, SPECS, confidence="high")
     assert bounds(p)["static_e"] == (1.3e5, 1.88e5, "auto")                   # 1.69e5 × 0.5~2 를 카탈로그 한계로
-    assert any("static_e: 제안 값이 카탈로그 범위 끝(1% 안)이라" in n for n in p.notes)
+    assert any("static_e: 제안 값이 참고값표 범위 끝(1% 안)이라" in n for n in p.notes)
     pos = position(1.69e5, 1.3e5, 1.88e5, True)
     assert 0.01 < pos < 0.99
     assert P.apply_plan([p]).autos == ("die.static_e",) and "die.static_e" not in P.apply_plan([p]).bounds
@@ -182,7 +182,7 @@ def test_flipped_effective_limit_holds_value_and_range(fam_id):
     # 원인은 표·저장·컴파일 오류와 같은 K1 문구(search_bounds.limit_conflict, 카탈로그 한계 출처 id 포함)
     src = ", ".join(e.limit_src or e.src)
     assert note.endswith(limit_conflict((cat_lo, 3000.0), ("catalog", "user"), src))
-    assert f"사용자 상한 3000이 카탈로그 하한 {cat_lo:g}({src})보다 낮음 → 반대쪽 한계도 직접 넣거나" in note
+    assert f"사용자 상한 3000이 참고값표 하한 {cat_lo:g}({src})보다 낮음 → 반대쪽 한계도 직접 넣거나" in note
     assert check_bounds("", SPECS["static_e"], key_bounds(SPECS["static_e"], 2500.0, None, lim["static_e"], e.limit),
                         src) == [f": {limit_conflict((cat_lo, 3000.0), ('catalog', 'user'), src)}"]
     assert vals(p)["rho"][0] > 0                                             # 다른 파라미터는 그대로 제안
@@ -214,7 +214,7 @@ def test_effective_limit_matches_side_merge_of_table(user):
     assert win is not None and (win.lo, win.hi) == (kb.hard_lower, kb.hard_upper)
     # 사용자 하한만 카탈로그 하한보다 낮으면 사용자 쪽이 이긴다(예전 교집합은 카탈로그 하한)
     if user == (1.0e3, None):
-        assert win.lo == 1.0e3 and win.names == ("사용자 절대 한계", "카탈로그 한계")
+        assert win.lo == 1.0e3 and win.names == ("사용자 절대 한계", "참고값표 한계")
 
 
 def test_history_below_catalog_lower_kept_when_user_lower_wins():
@@ -249,11 +249,11 @@ def test_layer_mode_is_not_changed_and_other_hardening_is_cleared():
     # 층 모드가 명시되어 권장과 다르면 그 모드에 유효한 값만 + 메모, 층 모드는 그대로(제안에 모드 칸 없음)
     p = P.propose_for(inp("cu_trace", have, "elastic"), "metal.syn_cu", CAT, SPECS)
     assert [v.param for v in p.values] == ["static_e"] and p.clears == ()
-    assert p.notes == ("층 모델 탄성 — 카탈로그 권장 탄소성",)
+    assert p.notes == ("층 모델 탄성 — 참고값표 권장 탄소성",)
     assert not any(f.name in ("mode", "material_model") for f in dataclasses.fields(P.MaterialProposal))
     p = P.propose_for(inp("emc", {}, "plastic_erosion"), "polymer.syn_emc", CAT, SPECS)
     assert {"sigma_y", "etan"} <= {v.param for v in p.values}
-    assert p.notes == ("층 모델 탄소성+EROSION — 카탈로그 권장 탄소성",)
+    assert p.notes == ("층 모델 탄소성+EROSION — 참고값표 권장 탄소성",)
     # 자동 층은 권장 모델을 따른다
     p = P.propose_for(inp("cu_trace", have, "auto"), "metal.syn_cu", CAT, SPECS)
     assert p.clears == ("sigma_y", "etan", "hs_sat") and p.notes == ()
@@ -335,29 +335,29 @@ def test_remember_default_only_high_exact_top_family():
 
 
 @pytest.mark.parametrize("name, family, conf, needle", [
-    ("SiC_die", "semiconductor.si_die", "medium", "재료 토큰이 '실리콘 다이' 계열과 다름: 이름에 이 계열로 보지 않는 재료 이름(si_c)"),
+    ("SiC_die", "semiconductor.si_die", "medium", "재료 토큰이 '실리콘 다이' 재료 종류와 다름: 이름에 이 재료 종류로 보지 않는 재료 이름(si_c)"),
     ("si3n4_die", "semiconductor.si_die", "medium", "재료 이름(si_3_n_4)"),
-    ("muf", "polymer.emc", "medium", ("경계 이름: '언더필' 계열이 뺀 이름(not_aliases) muf(기본 카탈로그) 안에서 "
-                                      "'몰드 수지(EMC)' 계열 별칭 muf(기본 카탈로그)가 맞았습니다")),
-    ("die_att", "", "low", ("이름 겹침: 이름이 별칭 die에도, 더 긴 별칭 die_attach의 앞부분에도 맞아 '다이 접착재"
-                            "(DAF·페이스트)'·'실리콘 다이' 두 계열이 모두 후보입니다")),
+    ("muf", "polymer.emc", "medium", ("경계 이름: '언더필' 재료 종류가 뺀 이름(not_aliases) muf(기본 참고값표) 안에서 "
+                                      "'몰드 수지(EMC)' 재료 종류 다른 이름 muf(기본 참고값표)가 맞았습니다")),
+    ("die_att", "", "low", ("이름 겹침: 이름이 다른 이름 die에도, 더 긴 다른 이름 die_attach의 앞부분에도 맞아 '다이 접착재"
+                            "(DAF·페이스트)'·'실리콘 다이' 두 재료 종류가 모두 후보입니다")),
     # K2 최종 검증 잔여: 수식 토큰 — 실리콘 다이로 보지 않은 이유(low도), 다이 접착으로 읽음(상한 medium)
-    ("silicon_gel", "", "low", ("수식 토큰: 이름에서 별칭 silicon 옆에 수식 토큰 gel이(가) 붙어 '실리콘 다이' 계열로 보지 "
-                                "않습니다(수식 토큰 규칙: 기본 카탈로그) — 맞는 계열이 카탈로그에 없으면")),
-    ("chip_cap", "", "low", "수식 토큰: 이름에서 별칭 chip 옆에 수식 토큰 cap이(가) 붙어 '실리콘 다이' 계열로 보지 않습니다"),
-    ("die_epoxy", "polymer.die_attach", "medium", ("수식 토큰: 이름에서 별칭 die 옆에 수식 토큰 epoxy이(가) 붙어 '실리콘 "
-                                                   "다이' 계열로 보지 않습니다 — '다이 접착재(DAF·페이스트)' 계열로 "
+    ("silicon_gel", "", "low", ("수식 토큰: 이름에서 다른 이름 silicon 옆에 수식 토큰 gel이(가) 붙어 '실리콘 다이' 재료 종류로 보지 "
+                                "않습니다(수식 토큰 규칙: 기본 참고값표) — 맞는 재료 종류가 참고값표에 없으면")),
+    ("chip_cap", "", "low", "수식 토큰: 이름에서 다른 이름 chip 옆에 수식 토큰 cap이(가) 붙어 '실리콘 다이' 재료 종류로 보지 않습니다"),
+    ("die_epoxy", "polymer.die_attach", "medium", ("수식 토큰: 이름에서 다른 이름 die 옆에 수식 토큰 epoxy이(가) 붙어 '실리콘 "
+                                                   "다이' 재료 종류로 보지 않습니다 — '다이 접착재(DAF·페이스트)' 재료 종류로 "
                                                    "읽었습니다")),
     # K2 마지막 검증: 옆 낱말 규칙(silicone 오타 가능), 한글 수식 토큰, 복수형
-    ("silicon_emcs", "semiconductor.si_die", "medium", ("모르는 옆 낱말: 이름에서 '실리콘 다이' 계열 별칭 silicon 옆에 "
+    ("silicon_emcs", "semiconductor.si_die", "medium", ("모르는 옆 낱말: 이름에서 '실리콘 다이' 재료 종류 다른 이름 silicon 옆에 "
                                                         "위치·번호·순서가 아닌 낱말이 붙어 철자가 비슷한 다른 재료(예: silicon "
-                                                        "↔ silicone)일 수 있습니다(옆 낱말 규칙: 기본 카탈로그) — '실리콘 "
-                                                        "다이' 계열로 두지만 확신도는 보통이고 '이 이름 기억'은 기본으로 "
+                                                        "↔ silicone)일 수 있습니다(옆 낱말 규칙: 기본 참고값표) — '실리콘 "
+                                                        "다이' 재료 종류로 두지만 일치 정도는 보통이고 '이 이름을 이 재료 종류로 기억'은 기본으로 "
                                                         "끕니다")),
-    ("si_encapsulant", "polymer.emc", "medium", "모르는 옆 낱말: 이름에서 '실리콘 다이' 계열 별칭 si 옆에"),
-    ("silicon_encap", "", "low", "수식 토큰: 이름에서 별칭 silicon 옆에 수식 토큰 encap이(가) 붙어 '실리콘 다이' 계열로 보지"),
-    ("다이 에폭시", "polymer.die_attach", "medium", "수식 토큰: 이름에서 별칭 다이 옆에 수식 토큰 에폭시이(가) 붙어"),
-    ("die_epoxies", "polymer.die_attach", "medium", "'다이 접착재(DAF·페이스트)' 계열로 읽었습니다"),
+    ("si_encapsulant", "polymer.emc", "medium", "모르는 옆 낱말: 이름에서 '실리콘 다이' 재료 종류 다른 이름 si 옆에"),
+    ("silicon_encap", "", "low", "수식 토큰: 이름에서 다른 이름 silicon 옆에 수식 토큰 encap이(가) 붙어 '실리콘 다이' 재료 종류로 보지"),
+    ("다이 에폭시", "polymer.die_attach", "medium", "수식 토큰: 이름에서 다른 이름 다이 옆에 수식 토큰 에폭시이(가) 붙어"),
+    ("die_epoxies", "polymer.die_attach", "medium", "'다이 접착재(DAF·페이스트)' 재료 종류로 읽었습니다"),
 ])
 def test_name_caution_notes_and_remember_off(name, family, conf, needle):
     """K2 최종 검증: 이름 확인 필요(재료 토큰 다름·경계 이름·이름 겹침)는 확신도 상한 medium, 메모 맨 앞, 기억 기본 끔."""
@@ -380,9 +380,9 @@ def test_low_row_picked_as_dropped_family_keeps_modifier_note():
     cls = classify(i.names, i.value_map(), i.roles, cat)
     p = P.propose_for(i, "semiconductor.si_die", cat, SPECS, classification=cls, chosen=True)
     assert p.applicable and not p.remember_default
-    assert p.notes[0] == ("수식 토큰: 이름에서 별칭 silicon 옆에 수식 토큰 gel이(가) 붙어 그 이름은 '실리콘 다이' 계열 근거로 "
-                          "쓰지 않았습니다(수식 토큰 규칙: 기본 카탈로그) — '실리콘 다이' 계열은 분류 결과가 아니라 고른 "
-                          "계열입니다 — 확신도는 낮음이고 '이 이름 기억'은 기본으로 끕니다. 계열을 확인하세요"), p.notes
+    assert p.notes[0] == ("수식 토큰: 이름에서 다른 이름 silicon 옆에 수식 토큰 gel이(가) 붙어 그 이름은 '실리콘 다이' 재료 종류 근거로 "
+                          "쓰지 않았습니다(수식 토큰 규칙: 기본 참고값표) — '실리콘 다이' 재료 종류는 분류 결과가 아니라 고른 "
+                          "재료 종류입니다 — 일치 정도는 낮음이고 '이 이름을 이 재료 종류로 기억'은 기본으로 끕니다. 재료 종류를 확인하세요"), p.notes
 
 
 SI = "semiconductor.si_die"
@@ -397,24 +397,24 @@ def test_name_notes_follow_final_result():
     cat = _builtin()
     p = P.propose(inp("die_epoxy", names=("die_epoxy", "chip"), roles=None, mode="auto"), cat, SPECS, {"chip": SI})
     assert (p.family_id, p.confidence, p.remember_default) == (SI, "high", True)
-    assert p.notes[0] == ("수식 토큰: 이름에서 별칭 die 옆에 수식 토큰 epoxy이(가) 붙어 그 이름은 '실리콘 다이' 계열 근거로 "
-                          "쓰지 않았습니다(수식 토큰 규칙: 기본 카탈로그) — '실리콘 다이' 계열은 기억한 이름으로 정했습니다 "
-                          "— 확신도는 높음이고 '이 이름 기억'은 기본으로 켭니다. 계열을 확인하세요"), p.notes
+    assert p.notes[0] == ("수식 토큰: 이름에서 다른 이름 die 옆에 수식 토큰 epoxy이(가) 붙어 그 이름은 '실리콘 다이' 재료 종류 근거로 "
+                          "쓰지 않았습니다(수식 토큰 규칙: 기본 참고값표) — '실리콘 다이' 재료 종류는 기억한 이름으로 정했습니다 "
+                          "— 일치 정도는 높음이고 '이 이름을 이 재료 종류로 기억'은 기본으로 켭니다. 재료 종류를 확인하세요"), p.notes
     p = P.propose(inp("die_epoxy", SI_VALUES, names=("die_epoxy",), roles=frozenset({"interlayer_thick"}), mode="auto"),
                   cat, SPECS)
     assert (p.family_id, p.confidence, p.remember_default) == (SI, "medium", False)
-    assert p.notes[0] == ("수식 토큰: 이름에서 별칭 die 옆에 수식 토큰 epoxy이(가) 붙어 그 이름은 '실리콘 다이' 계열 근거로 "
-                          "쓰지 않았습니다(수식 토큰 규칙: 기본 카탈로그) — '실리콘 다이' 계열은 값·위치 근거로 정했습니다 "
-                          "— 확신도는 보통이고 '이 이름 기억'은 기본으로 끕니다. 계열을 확인하세요"), p.notes
+    assert p.notes[0] == ("수식 토큰: 이름에서 다른 이름 die 옆에 수식 토큰 epoxy이(가) 붙어 그 이름은 '실리콘 다이' 재료 종류 근거로 "
+                          "쓰지 않았습니다(수식 토큰 규칙: 기본 참고값표) — '실리콘 다이' 재료 종류는 값·위치 근거로 정했습니다 "
+                          "— 일치 정도는 보통이고 '이 이름을 이 재료 종류로 기억'은 기본으로 끕니다. 재료 종류를 확인하세요"), p.notes
     # 버린 계열이 같은 이름의 남은 일치로 최종 계열이 되면 그 별칭을 적는다(재료 이름 자체는 적지 않음)
     p = P.propose(inp("silicon_encap", names=("silicon_encap", "die"), roles=None, mode="auto"), cat, SPECS)
     assert (p.family_id, p.confidence) == (SI, "medium")
-    assert "'실리콘 다이' 계열은 남은 이름 근거(별칭 die)로 정했습니다 — 확신도는 보통이고" in p.notes[0], p.notes
+    assert "'실리콘 다이' 재료 종류는 남은 이름 근거(다른 이름 die)로 정했습니다 — 일치 정도는 보통이고" in p.notes[0], p.notes
     # 사람이 직접 고른 계열(분류 결과 아님)
     cls = classify(("die_epoxy",), {}, None, cat)
     p = P.propose_for(inp("die_epoxy", names=("die_epoxy",), roles=None, mode="auto"), SI, cat, SPECS,
                       classification=cls, confidence="medium", chosen=True)
-    assert "'실리콘 다이' 계열은 분류 결과가 아니라 고른 계열입니다 — 확신도는 보통이고" in p.notes[0], p.notes
+    assert "'실리콘 다이' 재료 종류는 분류 결과가 아니라 고른 재료 종류입니다 — 일치 정도는 보통이고" in p.notes[0], p.notes
 
 
 @pytest.mark.parametrize("names, values, roles, remembered", [
@@ -436,12 +436,12 @@ def test_name_note_tail_matches_confidence_and_remember_default(names, values, r
     named = [n for n in p.notes if n.startswith(("수식 토큰", "모르는 옆 낱말", "재료 토큰", "경계 이름", "이름 겹침"))]
     assert named, p.notes
     for n in named:
-        if "확신도는" in n:
-            assert f"확신도는 {P.CONFIDENCE_KO[p.confidence]}이고" in n, (n, p.confidence)
+        if "일치 정도는" in n:
+            assert f"일치 정도는 {P.CONFIDENCE_KO[p.confidence]}이고" in n, (n, p.confidence)
             assert ("기본으로 켭니다" in n) == p.remember_default, (n, p.remember_default)
         for m in cls.modified:
             if p.family_id == m.family_id:
-                assert f"'{cat.family(m.family_id).label_ko}' 계열로 보지 않습니다" not in n, n
+                assert f"'{cat.family(m.family_id).label_ko}' 재료 종류로 보지 않습니다" not in n, n
         assert "emcs" not in n and "encap " not in n
 
 
@@ -452,8 +452,8 @@ def test_overlap_note_names_partner_outside_top_three():
     assert "polymer.die_attach" not in {c.family_id for c in cls.candidates}
     assert "semiconductor.si_die" not in {c.family_id for c in cls.candidates}
     notes = P.name_notes(cls, "polymer.die_attach", cat)
-    assert notes[0].startswith("이름 겹침: 이름이 별칭 die에도, 더 긴 별칭 die_attach의 앞부분에도 맞아 '다이 접착재"
-                               "(DAF·페이스트)'·'실리콘 다이' 두 계열이 모두 후보입니다"), notes
+    assert notes[0].startswith("이름 겹침: 이름이 다른 이름 die에도, 더 긴 다른 이름 die_attach의 앞부분에도 맞아 '다이 접착재"
+                               "(DAF·페이스트)'·'실리콘 다이' 두 재료 종류가 모두 후보입니다"), notes
 
 
 def test_boundary_note_names_layers_of_team_alias_and_builtin_not_alias():
@@ -471,8 +471,8 @@ def test_boundary_note_names_layers_of_team_alias_and_builtin_not_alias():
     assert not issues, issues
     p = P.propose(inp("silicone", names=("silicone",), roles=None, mode="auto"), cat, SPECS)
     assert (p.family_id, p.confidence) == ("polymer.team_silicone", "medium")
-    assert p.notes[0].startswith("경계 이름: '실리콘 다이' 계열이 뺀 이름(not_aliases) silicone(기본 카탈로그) 안에서 "
-                                 "'팀 실리콘 고무' 계열 별칭 silicone(팀 카탈로그)가 맞았습니다"), p.notes
+    assert p.notes[0].startswith("경계 이름: '실리콘 다이' 재료 종류가 뺀 이름(not_aliases) silicone(기본 참고값표) 안에서 "
+                                 "'팀 실리콘 고무' 재료 종류 다른 이름 silicone(팀 참고값표)가 맞았습니다"), p.notes
 
 
 def test_die_with_short_fragment_is_si_die_high_and_remembered_by_default():

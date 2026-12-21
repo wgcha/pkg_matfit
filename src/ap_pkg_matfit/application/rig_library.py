@@ -131,7 +131,7 @@ class ProjectRigs:
             return "project"
         found = self.library.find_rig(rig_id)
         if found is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"rig 없음: {rig_id}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"시험기 없음: {rig_id}")
         return found[0]
 
     def exists(self, rig_id: str) -> bool:
@@ -140,7 +140,7 @@ class ProjectRigs:
     def _lib(self, rig_id: str) -> RigService:
         found = self.library.find_rig(rig_id)
         if found is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"rig 없음: {rig_id}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"시험기 없음: {rig_id}")
         return found[1]
 
     def list(self) -> tuple[RigRecord, ...]:
@@ -174,7 +174,7 @@ class ProjectRigs:
                 same = False
             if same:
                 return rec
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"이미 있는 rig ID: {rig_id}", detail=(("path", "rig_id"),))
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"이미 있는 시험기 ID: {rig_id}", detail=(("path", "rig_id"),))
         return self.library.register("rig", Path(source), rig_id, includes)
 
     # ---------------------------------------------------------------- 역할·인터페이스

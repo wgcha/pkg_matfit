@@ -115,7 +115,7 @@ def apply_jig_overrides(
     for key, value in overrides:
         path = f"jig_overrides.{key}"
         if key not in JIG_OVERRIDABLE:
-            issues.append(_issue(path, f"덮어쓸 수 없는 지그 키: {key!r}"))
+            issues.append(_issue(path, f"덮어쓸 수 없는 지그 항목: {key!r}"))
             continue
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value <= 0):
@@ -226,14 +226,14 @@ def validate_case(
     # 굽힘 시험 레시피 칸(bend_recipe_*)은 굽힘 레시피 연결 시험(TestKind.recipe_link == "bend")의 것
     rid, rh = case.bend_recipe_id, case.bend_recipe_hash
     if (rid is None) != (rh is None):
-        issues.append(_issue("bend_recipe", "굽힘 시험 레시피 ID와 해시는 함께 지정해야 한다"))
+        issues.append(_issue("bend_recipe", "굽힘 시험 레시피 ID와 식별값은 함께 지정해야 한다"))
     elif rid is not None and getattr(test_kind, "recipe_link", None) != "bend":
         issues.append(_issue("bend_recipe", "굽힘 시험 레시피는 bending.* 케이스에서만 쓸 수 있다"))
     load = dict(case.load)
     for key in load_keys:
         v = load.get(key)
         if v is None:
-            issues.append(_issue(f"load.{key}", "필수 load 키 누락"))
+            issues.append(_issue(f"load.{key}", "필수 load 항목 누락"))
         elif not (math.isfinite(v) and v > 0):
             issues.append(_issue(f"load.{key}", f"양수여야 한다: {v!r}"))
     issues += _dt2ms_issues(load, test_kind)

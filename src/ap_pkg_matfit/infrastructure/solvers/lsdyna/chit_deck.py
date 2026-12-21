@@ -129,7 +129,7 @@ class _Parts:
     def unbonded_pairs(self) -> list[tuple[PartInfo, PartInfo]]:
         layers = self.recipe.package.layers
         if [la.name for la in layers] != [p.name for p in self.layers]:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "레시피 패키지 층과 메쉬 층 이름·순서가 다르다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, "시험 레시피의 패키지 층과 메쉬 층 이름·순서가 다르다")
         return [(self.layers[i - 1], self.layers[i]) for i in range(1, len(layers))
                 if not layers[i].bonded_to_below and layers[i].block == layers[i - 1].block]
 
@@ -142,7 +142,7 @@ def _fixture_material(recipe: RigRecipe, part: PartInfo) -> ElasticSpec:
         return spec.supports.material
     if part.name == PLATE and spec.plate is not None:
         return spec.plate.material
-    raise MatfitError(ErrorCode.INVALID_INPUT, f"고정구 파트 재료를 레시피에서 찾을 수 없다: {part.name}")
+    raise MatfitError(ErrorCode.INVALID_INPUT, f"고정구 파트 재료를 시험 레시피에서 찾을 수 없다: {part.name}")
 
 
 def tip_elastic(recipe: RigRecipe) -> tuple[float, float, bool] | None:
@@ -377,7 +377,7 @@ def _imported_model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tup
     imp = recipe.package.imported
     assert imp is not None
     if sha256_bytes(source) != imp.source_sha256:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, "가져온 패키지 원본 sha가 패키지 사양과 다르다")
+        raise MatfitError(ErrorCode.HASH_MISMATCH, "가져온 패키지 원본이 패키지 사양과 다르다")
     lay = _Parts(recipe, mesh)
     mids = dict(mid_map)
     ids, spec = recipe.ids, recipe.chit
@@ -551,7 +551,7 @@ def _load_recipe(files: LocalProjectFiles, case: SimulationCase) -> RigRecipe:
         data = data["recipe"]
     recipe: RigRecipe = decode(RigRecipe, data)
     if recipe.recipe_hash != rh or recipe.recipe_id != rid:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 {rid} 해시가 케이스 고정값과 다르다")
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 {rid}가 케이스에 고정된 값과 다르다")
     return recipe
 
 
@@ -571,7 +571,7 @@ def _shared(files: LocalProjectFiles, target: WorkspaceRef, shared: str | None, 
     if check_existing and files.exists(shared):
         old = files.read_bytes(shared)
         if sha256_bytes(old) != sha256_bytes(data):
-            raise MatfitError(ErrorCode.HASH_MISMATCH, f"실행 공유 사본 sha 불일치: {shared}")
+            raise MatfitError(ErrorCode.HASH_MISMATCH, f"실행 공유 사본이 확정 당시와 다르다: {shared}")
         ref = ArtifactRef(f"{kind}-{sha256_bytes(data)[:12]}", shared, kind, 1, sha256_bytes(data))
     else:
         ref = _artifact(files, shared, data, kind)
@@ -673,13 +673,13 @@ def build(files: LocalProjectFiles, encoder: MaterialEncoder, case: SimulationCa
         src = files.read_bytes(rel, imp.source_sha256)
     model = model_text(recipe, case.mesh, case.card_context.mid_map, package_source=src).encode("utf-8")
     if sha256_bytes(model) != recipe.model_sha256:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"model.k sha가 시험 레시피 {recipe.recipe_id}와 다르다")
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"model.k가 시험 레시피 {recipe.recipe_id}의 확정 당시와 다릅니다. 바깥에서 고쳤다면 [시험 레시피 확정]을 다시 하세요")
     rig_rel_src = f"{recipe_dir(recipe.recipe_id, recipe.recipe_hash)}/{RIG_FILE}"
     if not files.exists(rig_rel_src):
         raise MatfitError(ErrorCode.NOT_FOUND, f"rig_fixed.k 없음: {rig_rel_src}")
     rig = files.read_bytes(rig_rel_src)
     if sha256_bytes(rig) != recipe.rig_fixed_sha256:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"rig_fixed.k sha가 시험 레시피 {recipe.recipe_id}와 다르다")
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"rig_fixed.k가 시험 레시피 {recipe.recipe_id}의 확정 당시와 다릅니다. 바깥에서 고쳤다면 [시험 레시피 확정]을 다시 하세요")
     dt2ms = case.setup.load.dt2ms_s          # 케이스 Time step: 잡 덱 사본의 시험기 카드만 바꾼다(레시피 해시 그대로)
     added_timestep = None
     if dt2ms is not None:

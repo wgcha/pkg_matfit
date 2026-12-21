@@ -179,15 +179,15 @@ class VirtualTestService:
             if case is None:
                 bad(f"case_ids.{cid}", f"알 수 없는 케이스: {cid}", ErrorCode.NOT_FOUND)
             elif case.test_id != spec.test_id:
-                bad(f"case_ids.{cid}", f"케이스 시험 {case.test_id} ≠ 스터디 시험 {spec.test_id}")
+                bad(f"case_ids.{cid}", f"케이스 시험 {case.test_id} ≠ 설계안 비교 시험 {spec.test_id}")
             elif any((lk.handles(case) or lk.fields(case)[0] is not None) and self._link_service(lk) is None
                      for lk in RECIPE_LINKS.all() if lk.builds_model):
-                bad(f"case_ids.{cid}", f"{case.test_id} 케이스는 설계안 비교(S9) 미지원(레시피 서비스 없음)")
+                bad(f"case_ids.{cid}", f"{case.test_id} 케이스는 설계안 비교를 지원하지 않는다(시험 레시피 서비스 없음)")
             elif (own := link_for(case)) is not None and own.builds_model and own.linked(case) is None:
                 bad(f"case_ids.{cid}", f"{case.test_id} 케이스에 확정 {own.label} 연결이 없다")
         spec_link = link_for(spec.test_id)
         if spec_link is not None and spec_link.builds_model and self._link_service(spec_link) is None:
-            bad("test_id", f"{spec.test_id}은 설계안 비교(S9) 미지원(레시피 서비스 없음)")
+            bad("test_id", f"{spec.test_id}은 설계안 비교를 지원하지 않는다(시험 레시피 서비스 없음)")
         pkg_paths = [("package_id", spec.package_id)] + [
             (f"variants.{v.variant_id}.package_id", v.package_id) for v in spec.variants if v.package_id is not None]
         for path, pid in pkg_paths:
@@ -217,7 +217,7 @@ class VirtualTestService:
                 bad(f"variants.{v.variant_id}", f"variant_id 중복: {v.variant_id}")
             seen.add(v.variant_id)
         if spec.profile_id is not None and spec.profile_id != profile.profile_id:
-            bad("profile_id", f"스터디 프로필 {spec.profile_id} ≠ 실행 프로필 {profile.profile_id}")
+            bad("profile_id", f"설계안 비교용 솔버 실행 설정 {spec.profile_id} ≠ 솔버 실행 설정 {profile.profile_id}")
         if profile.solver_ref not in self._registry.refs("solver"):
             bad("solver_ref", f"등록되지 않은 솔버: {profile.solver_ref}", ErrorCode.NOT_FOUND)
         elif spec.test_id in self._registry.refs("test"):
@@ -231,7 +231,7 @@ class VirtualTestService:
             except MatfitError as e:
                 bad("objective_id", e.message, e.code)
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"스터디 검증 실패 {len(issues)}건: {issues[0].message}",
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"설계안 비교 검증 실패 {len(issues)}건: {issues[0].message}",
                               issues=tuple(issues))
         return objective
 
@@ -261,7 +261,7 @@ class VirtualTestService:
             if r.unit_system != U.REQUIRED_UNIT_SYSTEM:
                 raise _VariantFailed(ErrorCode.INVALID_INPUT, f"카드 {r.card_id} 단위계 불일치: {r.unit_system}")
             if r.parameters is None:
-                why = next((h for h in r.validation_history if h.startswith("decode_failed")), "판독 불가")
+                why = next((h for h in r.validation_history if h.startswith("decode_failed")), "값을 읽을 수 없음")
                 raise _VariantFailed(ErrorCode.CARD_INVALID, f"카드 {r.card_id} 파라미터 없음: {why}")
             extra = sorted({k for k, _ in r.materials} - package_materials)
             if extra:
@@ -276,7 +276,7 @@ class VirtualTestService:
         try:
             return model.resolve(params, modes, material_rate(test_id))   # 굽힘 = static_e, 충격 = dynamic_e
         except MatfitError as e:
-            raise _VariantFailed(e.code, f"resolve 실패: {e.message}") from e
+            raise _VariantFailed(e.code, f"재료 값 계산 실패: {e.message}") from e
 
     # -------------------------------------------------------------- 5. 지표
 

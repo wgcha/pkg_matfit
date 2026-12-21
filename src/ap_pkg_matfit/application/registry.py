@@ -5,6 +5,7 @@ import re
 from typing import Literal, Sequence
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.labels import internal_error
 
 from .ports import ExecutionProfile
 
@@ -60,5 +61,5 @@ class Registry:
                 ExecutionProfile(profile_id="combination_check", solver_ref=solver_ref))
             if material_ref not in dict(comps.encoders):
                 issues.append(Issue(ErrorCode.INVALID_INPUT, "material",
-                                    f"솔버 {solver_ref}에 {material_ref} 인코더가 없다"))
+                                    internal_error(f"솔버 {solver_ref}에 {material_ref} 인코더가 없음")))
         return tuple(issues)

@@ -63,7 +63,7 @@ def test_search_range_outside_catalog_limit_is_compile_error_with_note(tmp_path)
     issues = app.run_service.validate_recipe(fx.recipe_path)
     errs = [i for i in issues if i.severity != "warning"]
     assert errs and all("die.static_e" in i.message for i in errs)
-    assert any(i.message.endswith(f"(카탈로그 한계: {label}, 기본 카탈로그 — 바꾸려면 절대 하한·상한 칸에 직접 입력)")
+    assert any(i.message.endswith(f"(참고값표 한계: {label}, 기본 참고값표 — 바꾸려면 절대 하한·상한 칸에 직접 입력)")
                for i in errs)
     # 사람이 절대 한계를 직접 넣으면(두 쪽 다 사용자) 탐색은 된다
     app.project_service.set_search_limits([("die.static_e", 9.0e4, 2.0e5)])

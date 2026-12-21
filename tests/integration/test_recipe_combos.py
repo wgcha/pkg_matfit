@@ -268,9 +268,9 @@ def test_compiler_combo_checks(env):
     # 시편이 계획 PKG면 그 PKG의 조합에 연결하라고(시편 오류를 따로 내지 않음)
     relink = [i.message for i in issues if i.severity == "error" and i.path == "cases.k_relink.bend_recipe"]
     assert len(relink) == 1 and f"≠ 계획·시편 spec_pop의 PKG {A}" in relink[0], relink
-    assert f"이 PKG의 조합(bend_m--{A})에 연결하세요" in relink[0] and "계획 패키지를" not in relink[0]
+    assert f"이 PKG의 PKG별 시험 모델(bend_m--{A})에 연결하세요" in relink[0] and "계획 패키지를" not in relink[0]
     assert any(p == "cases.k_spec.bend_recipe" and f"≠ 시편 spec_b의 PKG {B}" in msg for p, msg in errs)
-    assert any(p == "cases.k_cond.condition_id" and f"≠ 연결된 조합 bend_m2--{A}" in msg for p, msg in errs)
+    assert any(p == "cases.k_cond.condition_id" and f"≠ 연결된 PKG별 시험 모델 bend_m2--{A}" in msg for p, msg in errs)
     assert not any(p.startswith("cases.k_ok.") for p in paths)
     assert "cases.k_plan.condition_id" not in paths     # 조건의 조합 = 연결된 조합(bend_m--pkg_pop2)
     assert not any(p.startswith("stages[0].cases[") and "k_plan" in m for p, m in errs)
@@ -318,7 +318,7 @@ def test_compiler_combo_plan_package_follows_combo_chit(env):
     errs = errors("c_a")
     recipe = [msg for p, msg in errs if p == "cases.c_a.test_recipe"]
     assert len(recipe) == 1 and f"≠ 계획·시편 spec_pop의 PKG {A}" in recipe[0], errs
-    assert f"이 PKG의 조합(chit_m--{A})에 연결하세요" in recipe[0] and "계획 패키지를" not in recipe[0]
+    assert f"이 PKG의 PKG별 시험 모델(chit_m--{A})에 연결하세요" in recipe[0] and "계획 패키지를" not in recipe[0]
     assert {p for p, _ in errs} == {"cases.c_a.test_recipe", "cases.c_a.condition_id"}
 
 
@@ -537,7 +537,7 @@ def test_reconfirm_failure_after_rig_refresh_names_default_reason(env, monkeypat
     monkeypatch.setattr(rig, "_confirm", fail)
     e = _err(lambda: rig.confirm_combo("chit_m", B))
     assert e.code == ErrorCode.MESH_INVALID
-    assert e.message == f"{reason} — 지금 시험기 설정으로 조합 chit_m--{B}를 확정할 수 없다: 메쉬 검사 실패(시험)"
+    assert e.message == f"{reason} — 지금 시험기 설정으로 PKG별 시험 모델 chit_m--{B}를 확정할 수 없다: 메쉬 검사 실패(시험)"
     assert rig.method("chit_m") == stored                                       # 실패하면 방법을 저장하지 않는다
     monkeypatch.undo()
     files.write_json_atomic(rig_method_path("chit_m"), m0, kind="rig_method")   # 갱신할 것 없음: 오류 그대로
@@ -563,9 +563,9 @@ def test_v1_snapshot_in_combo_folder_is_not_a_combo(env):
     ci.write_text(json.dumps({"confirmed": [{"recipe_hash": h, "recipe_sha256": sha256_bytes(raw)}]}),
                   encoding="utf-8")
     e = _err(lambda: load_bend_recipe(files, rid, h))
-    assert e.code == ErrorCode.INVALID_STATE and f"조합 확정본이 아니다(v1 확정본): bend_recipes/{rid}/" in e.message
+    assert e.code == ErrorCode.INVALID_STATE and f"PKG별 확정 모델이 아니다(v1 확정 모델): bend_recipes/{rid}/" in e.message
     st = bend.combo_status("bend_m", A)
-    assert (st.state, st.recipe_hash) == ("재확정 필요", h) and "v1 확정본" in st.reason
+    assert (st.state, st.recipe_hash) == ("재확정 필요", h) and "v1 확정 모델" in st.reason
     assert _err(lambda: bend.confirm_combo("bend_m", A)).code == ErrorCode.INVALID_STATE
     [rb2] = links.confirm_combos("bend", "bend_m", [A])
     assert rb2.snapshot is None and rb2.error.code == ErrorCode.INVALID_STATE and rb2.linked == ()
@@ -579,9 +579,9 @@ def test_v1_snapshot_in_combo_folder_is_not_a_combo(env):
     (rp.parent.parent / "confirmed.json").write_text(json.dumps({"confirmed": [
         {"recipe_hash": rc.snapshot.recipe_hash}]}), encoding="utf-8")
     e = _err(lambda: load_recipe(files, rc.combo_id, rc.snapshot.recipe_hash))
-    assert e.code == ErrorCode.INVALID_STATE and "v1 확정본" in e.message
+    assert e.code == ErrorCode.INVALID_STATE and "v1 확정 모델" in e.message
     st = app.rig_recipes.combo_status("chit_m", B)
-    assert st.state == "재확정 필요" and "v1 확정본" in st.reason
+    assert st.state == "재확정 필요" and "v1 확정 모델" in st.reason
 
 
 def test_s9_combo_requests_method_ids_not_relocated_r0_ids(env):

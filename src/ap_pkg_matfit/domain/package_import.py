@@ -373,7 +373,7 @@ def default_links(model: RigModel, parts: Sequence[ImportedPart]) -> tuple[tuple
     issues: list[Issue] = []
     if len(keys) > MAX_LINK_KEYS:
         issues.append(Issue(ErrorCode.INVALID_INPUT, "package.imported.links",
-                            f"연결 재료 키 {len(keys)}개 > {MAX_LINK_KEYS}: {keys[MAX_LINK_KEYS:]}는 keep", "warning"))
+                            f"연결 재료 이름 {len(keys)}개 > {MAX_LINK_KEYS}: {keys[MAX_LINK_KEYS:]}는 keep", "warning"))
     links = tuple(PartLink(pid, "link", k) if k in allowed else PartLink(pid, "keep", "")  # type: ignore[arg-type]
                   for pid, k in sorted(proposed.items()))
     return links, tuple(issues)
@@ -394,12 +394,12 @@ def validate_imported_config(imp: ImportedPackage, length_mm: float, width_mm: f
         if lk.mode not in ("link", "keep"):
             bad(f"links.{lk.pid}", f"알 수 없는 연결 방식: {lk.mode!r}")
         elif lk.mode == "link" and not (isinstance(lk.material, str) and _KEY_RE.match(lk.material)):
-            bad(f"links.{lk.pid}", f"재료 키 형식 오류: {lk.material!r}")
+            bad(f"links.{lk.pid}", f"재료 이름 형식 오류: {lk.material!r}")
     keys = imp.link_keys()
     if not keys:
         bad("links", "최적화 대상 재료에 연결(link)된 파트가 1개 이상 필요하다")
     if len(keys) > MAX_LINK_KEYS:
-        bad("links", f"연결 재료 키는 최대 {MAX_LINK_KEYS}개: {len(keys)}")
+        bad("links", f"연결 재료 이름은 최대 {MAX_LINK_KEYS}개: {len(keys)}")
     if imp.mount not in MOUNT_FACES:
         bad("mount", f"알 수 없는 장착면: {imp.mount!r}")
     if not (isinstance(imp.mount_tol_mm, (int, float)) and math.isfinite(imp.mount_tol_mm)
@@ -416,7 +416,7 @@ def validate_imported_config(imp: ImportedPackage, length_mm: float, width_mm: f
         if not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
             bad(name, f"양수여야 한다(파생값): {v!r}")
     if not isinstance(imp.source_sha256, str) or not re.match(r"^[0-9a-f]{64}$", imp.source_sha256):
-        bad("source_sha256", "원본 sha256 형식 오류")
+        bad("source_sha256", "원본 파일 식별값(sha256) 형식 오류")
     return tuple(issues)
 
 

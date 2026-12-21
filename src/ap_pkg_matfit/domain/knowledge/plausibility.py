@@ -22,11 +22,12 @@ class Grade(StrEnum):
 
 
 GRADE_ORDER: tuple[Grade, ...] = (Grade.OK, Grade.UNCLASSIFIED, Grade.CAUTION, Grade.AT_LIMIT, Grade.UNPHYSICAL)
-GRADE_KO: Mapping[str, str] = {Grade.OK: "정상", Grade.UNCLASSIFIED: "미판정", Grade.CAUTION: "주의",
-                               Grade.AT_LIMIT: "한계에 붙음", Grade.UNPHYSICAL: "비물리"}
+GRADE_KO: Mapping[str, str] = {Grade.OK: "정상", Grade.UNCLASSIFIED: "판정 못 함(종류 미지정)",
+                               Grade.CAUTION: "주의(문헌 범위 밖)", Grade.AT_LIMIT: "한계에 닿음",
+                               Grade.UNPHYSICAL: "물리적으로 불가능"}
 GUARD_GRADES = frozenset({Grade.CAUTION, Grade.AT_LIMIT, Grade.UNPHYSICAL})   # 자동 Lock → 수동, 이유 필수
 AT_LIMIT_FRACTION = 0.01          # 상자·절대 한계 끝 1% 안 = 한계에 붙음(digest at_bound·run_view와 같은 값, 시험)
-ROOM_TEMPERATURE_KO = "카탈로그 값은 상온 기준입니다"
+ROOM_TEMPERATURE_KO = "참고값표 값은 상온 기준입니다"
 SIDE_KO = {"lower": "하한", "upper": "상한"}
 
 LockMode = str          # "auto" | "manual" | "manual_by_guard"
@@ -273,7 +274,7 @@ def _limit_source_text(f: Finding) -> str:
             return "사용자 지정"
         if f.origin == "catalog":
             mark = rule_limit_text(f.limit_basis, f.side)
-            return ("카탈로그" + (f", {', '.join(f.limit_src)}" if f.limit_src else "")
+            return ("참고값표" + (f", {', '.join(f.limit_src)}" if f.limit_src else "")
                     + (f" · {mark}" if mark else ""))
         return "모델 범위"
     return ", ".join(f.limit_src)

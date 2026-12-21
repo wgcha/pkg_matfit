@@ -48,7 +48,7 @@ MAX_ALIASES = 5000
 _log = logging.getLogger(__name__)
 GUARD_NOTE_REQUIRED = "물리 타당성 주의: 확정 이유를 적어 주세요"
 PREAUTH_HELD = "물리 타당성 주의 — 사람 승인 필요"
-UNPHYSICAL_GUIDE = ("비물리 값은 확정할 수 없습니다. 값이 맞다고 판단하면 사용자 카탈로그(설정 폴더 "
+UNPHYSICAL_GUIDE = ("물리적으로 불가능한 값은 확정할 수 없습니다. 값이 맞다고 판단하면 내 참고값표(설정 폴더 "
                     "knowledge/catalog.local.yaml)에서 그 한계를 이유·출처와 함께 바꾼 뒤 다시 여세요. 아니면 실행을 "
                     "취소하고 범위·모델·데이터를 확인하세요.")
 BASELINE_OUT_OF_LIMIT = "기준값이 물리 한계 밖 — 이 값으로는 결과를 확정·승인할 수 없습니다"
@@ -85,7 +85,7 @@ class PlausibilityReport:
     verdict: Verdict
     stages: tuple[tuple[str, Verdict], ...] = ()
     changes: tuple[str, ...] = ()
-    temperature_note: str = "카탈로그 값은 상온 기준입니다"
+    temperature_note: str = "참고값표 값은 상온 기준입니다"
 
 
 # ---------------------------------------------------------------- 공용 계산(파이프라인·서비스)
@@ -200,12 +200,12 @@ def read_received_lock(files: ProjectFiles, run_id: str, kind: str, ref: str, sh
         sid = str(ref).partition(".")[0]
         rd, sha = result_dir_of.get(sid), lock_sha.get(str(ref))
         if not rd or not sha:
-            raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock {ref}의 기록(sha)이 없다")
+            raise MatfitError(ErrorCode.LOCK_MISMATCH, f"받은 확정값 {ref}의 파일 식별값 기록이 없다")
         raw = files.read_bytes(f"{run_dir(run_id)}/{rd}/{LOCKED_MATERIAL_FILE}", sha)
     elif kind == "project":
         raw = files.read_bytes(str(ref), sha256 or None)
     else:
-        raise MatfitError(ErrorCode.LOCK_MISMATCH, f"모르는 Lock 출처: {kind}")
+        raise MatfitError(ErrorCode.LOCK_MISMATCH, f"모르는 확정값 출처: {kind}")
     try:
         data = json.loads(raw)
         if not isinstance(data, dict):
@@ -214,7 +214,7 @@ def read_received_lock(files: ProjectFiles, run_id: str, kind: str, ref: str, sh
     except MatfitError:
         raise
     except (ValueError, KeyError, TypeError, AttributeError) as e:
-        raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock {ref} 형식 오류({type(e).__name__})") from e
+        raise MatfitError(ErrorCode.LOCK_MISMATCH, f"받은 확정값 {ref} 형식 오류({type(e).__name__})") from e
 
 
 def record_json(stage_id: str, verdict: Verdict, plan_lock: str) -> dict[str, Any]:
@@ -244,7 +244,7 @@ def confirmation_block(verdict: Verdict) -> dict[str, Any]:
             "catalog_fingerprint": verdict.catalog_fingerprint, "limit_layers": list(verdict.limit_layers())}
 
 
-def guard_denial(verdict: Verdict | None, reviewer: str, note: str, *, what: str = "Lock 확정") -> MatfitError | None:
+def guard_denial(verdict: Verdict | None, reviewer: str, note: str, *, what: str = "결과 확정") -> MatfitError | None:
     """사람 결정 지점 규칙(§5.6): 비물리 → APPROVAL_DENIED, 주의·한계에 붙음 + 에이전트 → APPROVAL_DENIED
     PLAUSIBILITY_HUMAN_ONLY, 주의·한계에 붙음 + 이유 없음 → INVALID_INPUT(note). 문제없으면 None."""
     if verdict is None:
@@ -252,7 +252,7 @@ def guard_denial(verdict: Verdict | None, reviewer: str, note: str, *, what: str
     keys = ",".join(verdict.flagged())
     if verdict.worst == Grade.UNPHYSICAL:
         return MatfitError(ErrorCode.APPROVAL_DENIED,
-                           f"물리 타당성: 비물리 값은 {what}할 수 없습니다({keys}). {UNPHYSICAL_GUIDE}",
+                           f"물리 타당성: 물리적으로 불가능한 값은 {what}할 수 없습니다({keys}). {UNPHYSICAL_GUIDE}",
                            detail=(("reason", "PLAUSIBILITY"), ("worst", str(verdict.worst)), ("keys", keys)))
     if verdict.worst in (Grade.CAUTION, Grade.AT_LIMIT):
         if reviewer.strip().startswith("agent:"):
@@ -338,14 +338,14 @@ class KnowledgeService:
                 pl, li = _parse_isolated(lay.catalog, lay.layer, specs, tests, lay.label)
                 issues += li
             if lay.layer == "builtin" and (pl is None or issues):
-                raise MatfitError(ErrorCode.INTERNAL, "기본 카탈로그 오류(프로그램 오류): " + "; ".join(issues[:5]))
+                raise MatfitError(ErrorCode.INTERNAL, "기본 참고값표 오류(프로그램 오류): " + "; ".join(issues[:5]))
             parsed.append(pl)
             status.append(LayerStatus(lay.layer, lay.label, pl is not None, tuple(issues), 0,
                                       lay.catalog is not None or bool(lay.read_issues)))
         cat, merge_issues = merge(parsed, specs)
         builtin_bad = [i for i in merge_issues if i.layer == "builtin"]
         if builtin_bad:
-            raise MatfitError(ErrorCode.INTERNAL, "기본 카탈로그 오류(프로그램 오류): "
+            raise MatfitError(ErrorCode.INTERNAL, "기본 참고값표 오류(프로그램 오류): "
                               + "; ".join(i.message for i in builtin_bad[:5]))
         by_label: dict[str, list[str]] = {}
         for i in merge_issues:
@@ -410,7 +410,7 @@ class KnowledgeService:
         st = self.layers_status()
         teams = [s for s in st if s.layer == "team" and s.loaded and s.present]
         user = next((s for s in st if s.layer == "user"), None)
-        text = "카탈로그 값은 상온 기준입니다 · 카탈로그: 기본"
+        text = "참고값표 값은 상온 기준입니다 · 참고값표: 기본"
         if teams:
             text += f" + 팀 {len(teams)}"
         if user is not None and user.loaded and user.present:
@@ -418,9 +418,9 @@ class KnowledgeService:
         bad = [s for s in st if s.layer != "builtin" and s.issues]
         tips = [f"{s.label}: {m}" for s in bad for m in s.issues]
         if any(s.layer == "user" and not s.loaded for s in bad):
-            text += " (사용자 카탈로그 오류 — 무시됨)"
+            text += " (내 참고값표 오류 — 무시됨)"
         elif any(s.layer == "team" and not s.loaded for s in bad):
-            text += " (팀 카탈로그 오류 — 무시됨)"
+            text += " (팀 참고값표 오류 — 무시됨)"
         return text, "\n".join(tips)
 
     def validate_file(self, path: str, layer: str = "user") -> list[str]:
@@ -659,7 +659,7 @@ class KnowledgeService:
             return lock.values, ""
         except Exception as e:  # noqa: BLE001 - 못 읽으면 판정할 수 없음
             why = e.message if isinstance(e, MatfitError) else type(e).__name__
-            return None, f"받은 Lock {ref}을 확인할 수 없음({why})"
+            return None, f"받은 확정값 {ref}을 확인할 수 없음({why})"
 
     def _lock_values(self, run_id: str, plan: Mapping[str, Any], st: Mapping[str, Any]) -> ParameterSet | None:
         return self._lock_read(run_id, plan, st)[0]
@@ -948,7 +948,7 @@ class KnowledgeService:
                 return join_needs(rec, ""), ""      # 판정할 자료(이 Stage 최선·앞 Lock)를 못 읽음 → 확정 필요
             box = self._origin_box(run_id, stage_id) if carried else self._box(run_id, stage_id)
             if box is None:
-                return join_needs(rec, ""), "가져온 Stage의 결과를 만든 실행에서 탐색 상자를 읽지 못함"
+                return join_needs(rec, ""), "가져온 단계의 결과를 만든 실행에서 탐색 범위를 읽지 못함"
             args = (pb, SearchSpace.from_jsonable(st["search"]), self._baseline(plan), lock, best,
                     param_units(plan.get("units") or []), box)
             need = None
@@ -972,7 +972,7 @@ class KnowledgeService:
         if why:
             return why
         if self._stage_best(run_id, st) is None:
-            return "이 Stage 최선 결과(stage_result.json)를 읽지 못함"
+            return "이 단계 최적 결과(stage_result.json)를 읽지 못함"
         return ""
 
     # -------------------------------------------------------------- 피팅 이력(단계 22 K4 §8)
@@ -1028,7 +1028,7 @@ class KnowledgeService:
             conf = self._read(f"{run_dir(run_id)}/locks/{stage_id}.confirmed.json")
             if (st is None or st.get("kind") != "fit" or not st.get("lock_output") or not isinstance(conf, dict)
                     or str(conf.get("reviewer", "")) != reviewer or not is_human(str(conf.get("reviewer", "")))):
-                return [], ("Lock 확정 기록 없음",), []
+                return [], ("결과 확정 기록 없음",), []
             lock, why = self._confirmed_lock(run_id, plan, st, conf)
             if lock is None:
                 return [], (why,), []
@@ -1102,12 +1102,12 @@ class KnowledgeService:
         shas = self._lock_shas(run_id)
         sha = shas.get(f"{sid}.{out}")
         if not sha:
-            return None, "Lock sha 기록 없음"
+            return None, "확정값 파일 식별값 기록 없음"
         try:
             lock = read_received_lock(self._files, run_id, "internal", f"{sid}.{out}", None,
                                       {sid: str(st.get("result_dir"))}, shas)
         except MatfitError:
-            return None, "Lock 파일 없음·sha 다름"
+            return None, "확정값 파일이 없거나 확정 당시와 다름"
         cont = plan.get("continuation")
         carried = isinstance(cont, dict) and any(
             isinstance(c, (list, tuple)) and c and c[0] == sid for c in cont.get("carried") or [])
@@ -1117,7 +1117,7 @@ class KnowledgeService:
         grade = self.plan_guard_grade(run_id, sid) if need_reason and ancestors else None
         if not confirmation_valid(conf, run_id=run_id, stage_id=sid, lock_id=lock.lock_id, sha256=sha,
                                   need_reason=need_reason, ancestors=ancestors, need_grade=grade):
-            return None, "유효한 Lock 확정 아님"
+            return None, "유효한 결과 확정 아님"
         return lock, ""
 
     def _decision_record(self, run_id: str, decision_id: str | None) -> dict[str, Any] | None:
@@ -1196,10 +1196,10 @@ def _change_reason(rec: Mapping[str, Any], now: Verdict) -> str:
     layers = {f.limit_layer for f in now.findings if f.limit_layer in ("user", "team")}
     if rec.get("catalog_fingerprint") != now.catalog_fingerprint:
         if "user" in layers:
-            return "(사용자 카탈로그 한계 변경)"
+            return "(내 참고값표 한계 변경)"
         if "team" in layers:
-            return "(팀 카탈로그 한계 변경)"
-        return "(카탈로그 변경)"
+            return "(팀 참고값표 한계 변경)"
+        return "(참고값표 변경)"
     return "(분류 변경)"
 
 
@@ -1210,7 +1210,7 @@ def _parse_isolated(data: Any, layer: str, specs: Mapping[str, ParameterSpec], t
         pl, issues = parse_layer(data, layer, specs, tests, label=label)  # type: ignore[arg-type]
     except Exception as e:  # noqa: BLE001
         if layer == "builtin":
-            raise MatfitError(ErrorCode.INTERNAL, f"기본 카탈로그 오류(프로그램 오류): {type(e).__name__}: {e}") from e
+            raise MatfitError(ErrorCode.INTERNAL, f"기본 참고값표 오류(프로그램 오류): {type(e).__name__}: {e}") from e
         return None, [f"검사 중 오류 {type(e).__name__}: {e}"]
     return pl, [i.message for i in issues]
 

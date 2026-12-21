@@ -127,7 +127,7 @@ def study_issues(study: VerifyStudy) -> tuple[Issue, ...]:
                 bad(opath, e.message)
                 continue
             if o.material in seen_m:
-                bad(opath, f"덮어쓰기 재료 키 중복: {o.material}")
+                bad(opath, f"덮어쓰기 재료 이름 중복: {o.material}")
             seen_m.add(o.material)
     seen_c: set[str] = set()
     for cid in study.case_ids:

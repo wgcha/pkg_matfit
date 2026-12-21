@@ -138,12 +138,12 @@ def plan_continue(space: SearchSpace, explored_lower: Sequence[float], explored_
     stuck = [r for r in rows if r.status == "limit"]
     if moved:
         notes.append("추가 탐색: " + ", ".join(f"{r.key} {'↑' if r.direction > 0 else '↓'}" for r in moved)
-                     + " — 최선점이 이전 탐색 범위 가장자리라 그 방향으로 옮깁니다")
+                     + " — 현재 최적값이 이전 탐색 범위 가장자리라 그 방향으로 옮깁니다")
     if stuck:
         notes.append("추가 탐색: " + ", ".join(f"{r.key} {'상한' if r.direction > 0 else '하한'}" for r in stuck)
-                     + " 한계에 막힘 — 최선점이 한계에 붙어 있습니다. 절대 한계·모델 범위가 맞는지 확인하세요")
+                     + " 한계에 막힘 — 현재 최적값이 한계에 붙어 있습니다. 절대 한계·모델 범위가 맞는지 확인하세요")
     if not moved and not stuck:
-        notes.append("추가 탐색: 모든 계수의 최선점이 이전 탐색 범위 안쪽입니다 — 최선점 주변으로 좁혀 더 찾습니다. "
+        notes.append("추가 탐색: 모든 계수의 현재 최적값이 이전 탐색 범위 안쪽입니다 — 현재 최적값 주변으로 좁혀 더 찾습니다. "
                      "이미 충분히 찾았다면 범위보다 재료 모델·케이스·판정 기준 문제일 수 있습니다")
     notes.append("새 범위: " + ", ".join(f"{r.key} {_fmt(r.lower)}~{_fmt(r.upper)}" for r in rows))
     return ContinueBox(tuple(rows), tuple(notes))

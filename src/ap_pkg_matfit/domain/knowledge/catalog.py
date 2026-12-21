@@ -20,7 +20,7 @@ UNITS = "ton-mm-s"
 TEMPERATURE = "room"
 MODEL_ID = "plastic_erosion@1"
 LAYERS = ("builtin", "team", "user")
-LAYER_KO = {"builtin": "기본 카탈로그", "team": "팀 카탈로그", "user": "사용자 카탈로그"}
+LAYER_KO = {"builtin": "기본 참고값표", "team": "팀 참고값표", "user": "내 참고값표"}
 GROUPS = ("polymer", "laminate", "semiconductor", "metal", "ceramic_glass")
 STACK_ROLES = ("bottom", "top_cover", "interlayer_thin", "interlayer_thick")
 MODEL_MODES = ("elastic", "plastic", "plastic_erosion")
@@ -615,7 +615,7 @@ def _parse_modifiers(v: Any, fid: str, aliases: Sequence[str] | None, layer: str
         heads: list[str] = []
         raw_heads = rd.get("heads")
         if not isinstance(raw_heads, (list, tuple)) or not raw_heads:
-            bad(f"{w}: heads(이 계열 별칭 목록, 1개 이상)가 필요하다")
+            bad(f"{w}: heads(이 재료 종류 별칭 목록, 1개 이상)가 필요하다")
             raw_heads = ()
         for h in raw_heads:
             if not isinstance(h, str) or alias_form(h) != h or len(h) < MIN_ALIAS:

@@ -34,7 +34,7 @@ def test_dialog_requires_note(qapp):
     assert dlg.table.columnCount() == 6
     assert [dlg.table.horizontalHeaderItem(c).text() for c in range(6)] == ["키", "값", "범위", "한계(출처)", "등급", "원인"]
     (row,) = dlg.row_texts()
-    assert row.startswith("emc.static_e | 20000 MPa | 35000 ~ 45000 | 10000 ~ 100000 (사용자 카탈로그: syn_src) | 주의")
+    assert row.startswith("emc.static_e | 20000 MPa | 35000 ~ 45000 | 10000 ~ 100000 (내 참고값표: syn_src) | 주의")
     assert not dlg.confirm_btn.isEnabled() and not dlg.guide.isVisibleTo(dlg)
     assert "상온" in dlg.temperature.text() and "die" in dlg.unclassified.text()
     dlg.note_edit.setPlainText("  ")
@@ -115,7 +115,7 @@ def test_report_page_disables_approve_for_unphysical(make_window, project):
     win = make_window(app)
     page = win.pages["report"]
     page.set_run(rid)
-    assert page.plaus_label.isVisibleTo(page) and page.plaus_label.text().startswith("물리 타당성: 비물리")
+    assert page.plaus_label.isVisibleTo(page) and page.plaus_label.text().startswith("물리 타당성: 물리적으로 불가능")
     assert not page.approve_btn.isEnabled() and page.hold_btn.isEnabled()
     # 판정을 못 내면 줄을 숨기지 않고 이유를 보인다(승인 때 서비스가 다시 판정 — K1 수정)
 
@@ -136,7 +136,7 @@ def test_dialog_marks_rule_based_limit(qapp):
     v = replace(v, findings=tuple(replace(f, limit_basis=("rule", "rule"), limit_layer="builtin") for f in v.findings))
     dlg = LockConfirmDialog("static_fit", v)
     (row,) = dlg.row_texts()
-    assert "10000 ~ 100000 (기본 카탈로그: syn_src) · 규칙 한계 | 비물리" in row
+    assert "10000 ~ 100000 (기본 참고값표: syn_src) · 규칙 한계 | 물리적으로 불가능" in row
     dlg.deleteLater()
 
 

@@ -3,7 +3,7 @@
 - `advise_run(run_id, stage_id)`: 그 실행의 식별성 표본(첫 DOE, `RunReader.doe_data`)으로 회귀(basis `doe`). 표본이
   부족하면(`INSUFFICIENT_SAMPLES`) 카탈로그·적층(`prior`)·규칙(`rule`)으로 내려간다.
 - `advise_plan(stage_id, test_id, case_ids, keys, budget)`: 같은 Stage ID·시험·케이스 집합인 가장 최근 실행의 DOE가
-  충분하면 doe(그 실행에 없는 키는 prior/rule), 아니면 prior/rule. DOE와 사전 근거는 같은 열에 행으로 쌓는다
+  충분하면 doe(그 실행에 없는 변수는 prior/rule), 아니면 prior/rule. DOE와 사전 근거는 같은 열에 행으로 쌓는다
   (`identify.combine_sensitivity` — 블록 대각 아님, DOE가 강성을 잰 PKG는 사전 행 대신 그 DOE 강성 행에 넣음).
 - `monitor_advice(run_id, stage_id)`: 모니터 한 줄용 — DOE 표본이 다 찼을 때만 결과, (실행, Stage, 표본 수)로 캐시.
 
@@ -38,9 +38,9 @@ from .run_reader import DoeData, RunReader
 __all__ = ["FitAdvisor", "advisor_for", "MAX_RUNS_SCANNED", "NOTE_PRIOR", "WHY_NO_FEATURES", "WHY_NO_SAMPLE"]
 
 MAX_RUNS_SCANNED = 50                  # advise_plan: 최근 실행을 이만큼까지 본다(가장 최근 일치 실행 하나만 씀)
-NOTE_PRIOR = "카탈로그·적층 기준(추정)"
+NOTE_PRIOR = "참고값표·적층 계산 기준(추정)"
 # DOE 근거로 내려가지 못한 이유(notes 첫 줄, 모두 "DOE "로 시작 — 모니터 한 줄이 그대로 보인다)
-WHY_NO_SAMPLE = "DOE 표본 없음(식별성 표본을 정할 수 없는 최적화기)"
+WHY_NO_SAMPLE = "DOE 표본 없음(식별성 표본을 정할 수 없는 탐색 방법)"
 WHY_NO_FEATURES = "DOE 특징 없음(지표 값이 유한하지 않음)"
 STIFFNESS = I.STIFFNESS_METRIC
 _UNIT_GEOM = FlexureGeometry(span_mm=1.0, width_mm=1.0, thickness_mm=1.0)   # CoV는 상수배에 무관 — 파괴 응력 CoV용
@@ -108,7 +108,7 @@ class FitAdvisor:
         keys = tuple(dict.fromkeys(str(k) for k in keys))
         cases = tuple(dict.fromkeys(str(c) for c in case_ids))
         if budget is not None and int(budget) < 1:
-            raise _invalid(ErrorCode.INVALID_INPUT, "budget", f"평가 예산은 1 이상: {budget}")
+            raise _invalid(ErrorCode.INVALID_INPUT, "budget", f"시도 횟수 한도는 1 이상: {budget}")
         doe: _Doe | None = None
         notes: list[str] = []
         flags: set[str] = set()
@@ -154,9 +154,9 @@ class FitAdvisor:
         plan = self._reader.plan(run_id)
         st = plan_stage(plan, stage_id)
         if st is None:
-            raise _invalid(ErrorCode.NOT_FOUND, "stage_id", f"Stage 없음: {stage_id}")
+            raise _invalid(ErrorCode.NOT_FOUND, "stage_id", f"단계 없음: {stage_id}")
         if str(st.get("kind", "fit")) == "validate":
-            raise _invalid(ErrorCode.INVALID_INPUT, "stage_id", f"피팅 Stage가 아니다(검증 Stage): {stage_id}")
+            raise _invalid(ErrorCode.INVALID_INPUT, "stage_id", f"피팅 단계가 아니다(검증 단계): {stage_id}")
         keys = tuple(str(k) for k in (st.get("search") or {}).get("keys") or [])
         cases = tuple(str(c.get("case_id")) for c in st.get("cases") or [] if isinstance(c, Mapping))
         mx = st.get("max_evaluations")
@@ -485,7 +485,7 @@ class FitAdvisor:
         notes += [n for n in prior.notes if n not in notes]
         non_doe = tuple(k for k in s_keys if k not in doe_keys)
         if doe_keys and (non_doe or others):
-            notes.append(f"실행에 없는 키 {len(non_doe) + len(others)}개: {NOTE_PRIOR}")
+            notes.append(f"실행에 없는 변수 {len(non_doe) + len(others)}개: {NOTE_PRIOR}")
         elif not doe_keys:
             notes.append(NOTE_PRIOR)
         basis = "doe" if doe_keys else "prior" if s_keys else "rule"

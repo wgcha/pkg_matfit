@@ -21,7 +21,7 @@ _log = logging.getLogger(__name__)
 LEGACY_DIR = "legacy_v1"
 MIGRATION_FILE = f"{LEGACY_DIR}/migration.json"
 MIGRATION_FORMAT = 1
-V1_RUN_MESSAGE = "v1에서 변환한 실행은 보기만 됩니다 — 새로 실행하세요"
+V1_RUN_MESSAGE = "예전 버전에서 변환한 실행은 보기만 됩니다 — 새로 실행하세요"
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,9 +69,9 @@ class MigrationRecord:
 def reconfirm_reason(v1_ref: str | None) -> str:
     """변환 직후 조합(확정본 없음)의 "재확정 필요" 사유. v1_ref = "R@h12"이면 해시 8자로 줄인다."""
     if not v1_ref:
-        return "v1 변환 — 다시 확정 (v1에서 확정한 적 없음)"
+        return "예전 버전 변환 — 다시 확정 (예전 버전에서 확정한 적 없음)"
     rid, _, h = v1_ref.rpartition("@")
-    return f"v1 변환 — 다시 확정 (예전 확정 {rid}@{h[:8]})" if rid else f"v1 변환 — 다시 확정 (예전 확정 {v1_ref})"
+    return f"예전 버전 변환 — 다시 확정 (예전 확정 {rid}@{h[:8]})" if rid else f"예전 버전 변환 — 다시 확정 (예전 확정 {v1_ref})"
 
 
 def _strs(raw: object) -> tuple[str, ...]:
@@ -119,7 +119,7 @@ def read_migration(files: "ProjectFiles") -> MigrationRecord | None:
             return None
         return parse_migration(files.read_json(MIGRATION_FILE))
     except (MatfitError, ValueError, OSError) as e:
-        _log.warning("v1 변환 기록을 읽지 못했다(%s): %s", MIGRATION_FILE, getattr(e, "message", e))
+        _log.warning("예전 버전 변환 기록을 읽지 못했다(%s): %s", MIGRATION_FILE, getattr(e, "message", e))
         return None
 
 

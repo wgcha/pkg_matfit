@@ -43,9 +43,9 @@ def test_advice_button_replaces_test_suggestion_and_checks_fit_only(make_window,
     adv = dlg.advice
     assert adv is not None and adv.basis == "prior"
     die = _row(dlg, "die.static_e")
-    assert "선택 추천(함께 움직임)" in die.text()
+    assert "선택 추천(다른 변수와 효과가 겹침)" in die.text()
     tip = die.toolTip()
-    assert "함께 움직임" in tip and "고정값 130000 (기준값)" in tip and "추정" in tip
+    assert "다른 변수와 효과가 겹침" in tip and "고정값 130000 (기준값)" in tip and "추정" in tip
     assert "피팅 추천" in _row(dlg, "emc.static_e").text()
     line = dlg.advice_line.text()
     assert dlg.advice_line.isVisibleTo(dlg)
@@ -73,9 +73,9 @@ def test_insensitive_key_greyed_and_doe_basis_after_run(make_window, tmp_path):
     adv = dlg.advice
     daf = _row(dlg, "daf.static_e")
     assert adv.key("daf.static_e").action == "fix" and adv.key("daf.static_e").reasons == ("INSENSITIVE",)
-    assert daf.checkState() == Qt.Unchecked and "고정 추천(둔감)" in daf.text()
+    assert daf.checkState() == Qt.Unchecked and "고정 추천(영향 작음)" in daf.text()
     assert daf.foreground().color().name().lower() == "#9ca3af"          # 회색(theme.TEXT_FAINT)
-    assert "둔감" in daf.toolTip() and "고정값 200" in daf.toolTip()
+    assert "영향 작음" in daf.toolTip() and "고정값 200" in daf.toolTip()
     assert "고정 1개" in dlg.advice_line.text()
     dlg.close()
     # DOE 근거: 같은 Stage·시험·케이스로 실행한 뒤

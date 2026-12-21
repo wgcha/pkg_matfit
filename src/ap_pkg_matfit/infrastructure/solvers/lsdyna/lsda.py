@@ -33,7 +33,7 @@ _DTYPE = {1: "i1", 2: "i2", 3: "i4", 4: "i8", 5: "u1", 6: "u2", 7: "u4", 8: "u8"
 
 
 def _bad(msg: str) -> MatfitError:
-    return MatfitError(ErrorCode.OUTPUT_MISSING, f"binout 판독 실패: {msg}")
+    return MatfitError(ErrorCode.OUTPUT_MISSING, f"binout 읽기 실패: {msg}")
 
 
 class _File:

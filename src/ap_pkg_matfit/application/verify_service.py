@@ -213,7 +213,7 @@ class VerifyService:
             for o in v.overrides:
                 if o.material not in mats:
                     out.append(Issue(ErrorCode.INVALID_INPUT, f"variants.{v.variant_id}.overrides.{o.material}",
-                                     f"재료 키 {o.material}가 PKG {pkg.package_id}에 없다"))
+                                     f"재료 이름 {o.material}가 PKG {pkg.package_id}에 없다"))
         for cid in study.case_ids:
             if project.case(cid) is None:
                 nf("case_ids", f"알 수 없는 케이스: {cid}")
@@ -267,7 +267,7 @@ class VerifyService:
     def _resolve_profile(self, study: VerifyStudy, profile_id: str | None) -> ExecutionProfile:
         pid = profile_id or study.profile_id or self._projects.load().default_profile or self._default_profile
         if not pid:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "실행 프로필이 정해지지 않았다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, "솔버 실행 설정이 정해지지 않았다")
         bad = self._profile_issues(pid)
         if bad:
             raise MatfitError(ErrorCode.INVALID_INPUT, bad[0].message, issues=bad)

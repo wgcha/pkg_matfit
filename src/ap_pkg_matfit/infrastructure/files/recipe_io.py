@@ -37,7 +37,7 @@ def _invalid(msg: str, issues: tuple[Issue, ...] = ()) -> MatfitError:
     return MatfitError(ErrorCode.INVALID_INPUT, msg, issues=issues)
 
 
-MACHINE_PATH_MESSAGE = "solver_command(머신 경로)는 머신 프로필·내장 실행 프로필에서만 지정한다"
+MACHINE_PATH_MESSAGE = "solver_command(머신 경로)는 이 PC 설정·내장 솔버 실행 설정에서만 지정한다"
 
 
 def _machine_path_keys(data: object, path: str = "") -> list[str]:
@@ -67,12 +67,12 @@ def load_recipe_text(text: str, fmt: Literal["yaml", "json"]) -> RecipeSpec:
     try:
         data = yaml.safe_load(text) if fmt == "yaml" else json.loads(text)
     except (yaml.YAMLError, json.JSONDecodeError) as e:
-        raise _invalid(f"레시피 구문 오류: {e}") from e
+        raise _invalid(f"계획 파일 구문 오류: {e}") from e
     if fmt not in ("yaml", "json"):
-        raise _invalid(f"알 수 없는 레시피 형식: {fmt}")
+        raise _invalid(f"알 수 없는 계획 파일 형식: {fmt}")
     machine = tuple(Issue(ErrorCode.INVALID_INPUT, p, MACHINE_PATH_MESSAGE) for p in _machine_path_keys(data))
     if machine:
-        raise _invalid(f"레시피에 머신 경로 지정: {machine[0].path}", machine)
+        raise _invalid(f"계획 파일에 솔버 경로 지정: {machine[0].path}", machine)
     empty = _empty_stages(data)
     if empty:
         issues = tuple(Issue(ErrorCode.INVALID_INPUT, f"stages/{i}/cases", f"단계 {sid}에 케이스가 없다")
@@ -83,7 +83,7 @@ def load_recipe_text(text: str, fmt: Literal["yaml", "json"]) -> RecipeSpec:
     if errors:
         issues = tuple(Issue(ErrorCode.INVALID_INPUT, "/".join(map(str, e.absolute_path)) or "$", e.message)
                        for e in errors)
-        raise _invalid(f"레시피 스키마 오류 {len(issues)}건: {issues[0].path}: {issues[0].message}", issues)
+        raise _invalid(f"계획 파일 형식 오류 {len(issues)}건: {issues[0].path}: {issues[0].message}", issues)
     stages = tuple(StageSpec(
         id=s["id"], test=s["test"], cases=tuple(s["cases"]), material_keys=tuple(s["material_keys"]),
         optimizer=OptimizerSpec(s["optimizer"]["id"], int(s["optimizer"]["max_evaluations"]),
@@ -125,11 +125,11 @@ class YamlJsonRecipeReader:  # RecipeReader
         elif ext == "json":
             fmt = "json"
         else:
-            raise _invalid(f"레시피 확장자는 .yaml/.yml/.json: {rel_path}")
+            raise _invalid(f"계획 파일 확장자는 .yaml/.yml/.json: {rel_path}")
         try:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError as e:
-            raise _invalid(f"레시피는 UTF-8이어야 한다: {e}") from e
+            raise _invalid(f"계획 파일은 UTF-8이어야 한다: {e}") from e
         return load_recipe_text(text, fmt), sha256_bytes(data)
 
 
