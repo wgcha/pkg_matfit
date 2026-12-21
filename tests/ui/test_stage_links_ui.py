@@ -78,7 +78,7 @@ def test_shared_dataset_badge_in_case_table(make_window, project):
     page.refresh_cases()
     t = page.case_table
     row = next(r for r in range(t.rowCount()) if t.item(r, 0).text() == "bend_a_front_p2")
-    assert "원본 데이터 공유" in t.item(row, 3).text() and "bend_a_front" in t.item(row, 3).text()
+    assert "원본 케이스와 같은 데이터 사용" in t.item(row, 3).text() and "bend_a_front" in t.item(row, 3).text()
     orig = next(r for r in range(t.rowCount()) if t.item(r, 0).text() == "bend_a_front")
     assert "공유" not in t.item(orig, 3).text()
 

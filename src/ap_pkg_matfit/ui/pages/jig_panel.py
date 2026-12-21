@@ -35,7 +35,7 @@ from ap_pkg_matfit.ui.view_models import describe_error, quality_text, to_projec
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
 # 조합 API가 없는 시험의 확정 칸(버튼·레시피 고르기·새 ID) 툴팁·단계 ③ 안내(계약 stage18d3 §5.3)
-CONFIRM_OFF = ("이 시험({label})은 시험 레시피 조합(방법·PKG)을 지원하지 않아 확정할 수 없습니다 — "
+CONFIRM_OFF = ("이 시험({label})은 PKG별 시험 모델(방법·PKG)을 지원하지 않아 확정할 수 없습니다 — "
                "지그·하중 편집과 [미리보기]만 됩니다")
 NO_CONFIRM_STEP = "확정 없음"
 
@@ -60,11 +60,11 @@ FIXES: dict[str, tuple[str | None, str | None, str]] = {
     "initial_penetration": ("jig", "support_radius_mm", "지그가 처음부터 시편을 파고듭니다 — 지그·치수의 지지 R·"
                                                        "지지 스팬과 위치 조건의 스팬 이동을 확인하세요."),
     "contact_sets": ("jig", None, "접촉 면 세트가 비었습니다 — 지그가 시편 밖에 있는지 지그·치수를 확인하세요."),
-    "jacobian_positive": ("pkg", None, "찌그러진 요소가 있습니다 — PKG 층 두께(또는 레시피 메쉬 크기)를 확인하세요."),
-    "aspect_ratio": ("pkg", None, "가늘고 긴 요소가 있습니다 — PKG 층 두께(또는 레시피 메쉬 크기)를 확인하세요."),
+    "jacobian_positive": ("pkg", None, "찌그러진 요소가 있습니다 — PKG 층 두께(또는 계획 파일의 메쉬 크기)를 확인하세요."),
+    "aspect_ratio": ("pkg", None, "가늘고 긴 요소가 있습니다 — PKG 층 두께(또는 계획 파일의 메쉬 크기)를 확인하세요."),
     "shared_interface_nodes": ("pkg", None, "층 경계 절점이 맞지 않습니다 — PKG 층 접합 설정을 확인하세요."),
     "unique_ids": (None, None, "ID가 겹치거나 없는 절점을 가리킵니다 — 진행 로그를 확인하세요."),
-    "unit_system": (None, None, "단위계가 맞지 않습니다 — 1. 환경의 해석 프로필 단위계를 확인하세요."),
+    "unit_system": (None, None, "단위계가 맞지 않습니다 — 1. 환경의 솔버 실행 설정의 단위계를 확인하세요."),
     "tied_interface": ("pkg", None, "블록 사이 TIED 면이 맞지 않습니다 — PKG 탭 블록 크기·dx·dy 확인"),
     "min_inplane_size": ("conditions", None, "블록 엣지와 지그 선이 가까워 얇은 요소 — PKG dx·dy 또는 스팬 이동 조정"),
 }
@@ -283,8 +283,8 @@ class JigTestPanel(TestPanelFrame):
         gl = QVBoxLayout(log)
         gl.setContentsMargins(0, 4, 0, 0)
         gl.setSpacing(6)
-        lab = QLabel("레시피(프로젝트 입력·메쉬 크기 출처)")
-        lab.setToolTip("미리보기는 이 최적화 레시피의 프로젝트 입력(메쉬 크기 등)으로 모델을 만듭니다.")
+        lab = QLabel("계획 파일(프로젝트 입력·메쉬 크기 출처)")
+        lab.setToolTip("미리보기는 이 계획 파일의 프로젝트 입력(메쉬 크기 등)으로 모델을 만듭니다.")
         gl.addWidget(lab)
         gl.addWidget(self.picker)
         gl.addWidget(QLabel("미리보기할 케이스(비우면 첫 케이스)"))
@@ -320,7 +320,7 @@ class JigTestPanel(TestPanelFrame):
             w.setEnabled(False)
             w.setToolTip(self.confirm_off)
         self.generate_btn.setToolTip("고친 지그·하중(가져온 패키지면 연결·장착면·배치)을 프로젝트에 저장하고 "
-                                     "해석 모델(model_only)을 만들어 검사합니다.")
+                                     "해석 모델을 만들어 검사합니다.")
 
         # ---------------------------------------------------------- 3D 옆 단면, 모델 고르기, 검사 실패 위치
         self.section_canvas, self.section_fig = make_canvas(6, 3)
@@ -568,7 +568,7 @@ class JigTestPanel(TestPanelFrame):
         run_id = self.submit()
         if run_id is None:
             return False
-        self.say("저장: 패키지" + (" · " + " · ".join(done) if done else "") + f" → 미리보기 제출({run_id})", "success")
+        self.say("저장: 패키지" + (" · " + " · ".join(done) if done else "") + f" → 미리보기 실행({run_id})", "success")
         return True
 
     def compile_warnings(self) -> list[str]:

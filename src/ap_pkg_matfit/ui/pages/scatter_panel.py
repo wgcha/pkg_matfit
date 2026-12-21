@@ -18,7 +18,7 @@ from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
 FEATURE_KO = {"peak_load": "최대하중 [N]", "peak_x": "최대하중 위치", "end_x": "끝 위치",
               "stiffness": "초기강성 [N/mm]", "energy": "에너지"}
-FAMILY_KO = {None: "자동(AIC)", "normal": "정규", "lognormal": "로그정규", "weibull": "Weibull", "constant": "상수"}
+FAMILY_KO = {None: "자동(가장 잘 맞는 분포)", "normal": "정규", "lognormal": "로그정규", "weibull": "Weibull", "constant": "상수"}
 REP_COLORS = ("#2563EB", "#111827", "#DC2626")      # 하한·중앙·상한(3개 넘으면 순환)
 CLOUD_COLOR = "#CBD5E1"
 MAX_CLOUD = 300                                       # 곡선 무리 표시 상한(200회 시험 전부 그림)
@@ -109,7 +109,7 @@ class ScatterPanel(QWidget):
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
-        self.table = theme.Table(["특징량", "분포", "평균", "CoV [%]", "분위값", "KS p", "이상치"],
+        self.table = theme.Table(["곡선 지표", "분포", "평균", "CoV [%]", "분위값", "KS p", "이상치"],
                                  "분석 결과가 없습니다.")
         self.canvas, self.figure = make_canvas(8, 3.6)
         draw_scatter(self.figure, (), None)
@@ -205,7 +205,7 @@ class ScatterPanel(QWidget):
         self.summary.setText(f"{self._case}: 시편 {len(r.replicates)}개" +
                              (f"(제외 {len(r.excluded)}: {', '.join(r.excluded)})" if r.excluded else "") +
                              f" · {reps} · 최대하중 위치 {coup_ko}")
-        self.message.setText("대표 커브 = 정규화 중앙 형상 × 분위 특징량. [대표 케이스 만들기]로 저장하고 피팅 케이스를 만듭니다.")
+        self.message.setText("대표 커브 = 중앙 곡선 모양을 분위별 지표에 맞춰 늘이고 줄인 곡선. [대표 케이스 만들기]로 저장하고 피팅 케이스를 만듭니다.")
         theme.set_tone(self.message, "")
         self.make_btn.setEnabled(True)
         self._fill_table()

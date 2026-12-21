@@ -24,16 +24,17 @@ from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.test_panel import FitTable, say
 from ap_pkg_matfit.ui.view_models import describe_error
 
-APPLIES_COLUMNS = ("적용", "PKG", "구성", "미리보기·검사", "조합 상태", "케이스 수")
+APPLIES_COLUMNS = ("적용", "PKG", "구성", "미리보기·검사", "확정 상태", "케이스 수")
 A_ON, A_PKG, A_KIND, A_PREVIEW, A_STATE, A_CASES = range(6)
 APPLIES_CAPS = {A_ON: 52, A_PKG: 120, A_PREVIEW: 180}   # 긴 실패 사유는 툴팁으로(1280×720 가로 스크롤 없음)
 APPLIES_HINT = ("☑ = 이 시험 레시피를 그 PKG에 적용(바꾸면 바로 저장). 케이스가 있는 PKG는 뺄 수 없습니다. 행을 고르면 오른쪽에 "
-                "그 조합의 미리보기가 보입니다.")
+                "그 PKG의 미리보기가 보입니다.")
 _log = logging.getLogger(__name__)
+STATE_LABEL = {"재확정 필요": "다시 확정 필요"}     # 화면 표시 이름(저장·비교 값은 그대로)
 STATE_COLORS = {"확정": ("#DCFCE7", theme.SUCCESS), "재확정 필요": ("#FEF3C7", theme.WARNING),
                 "미확정": ("#F3F4F6", theme.TEXT_MUTED)}
 NOT_APPLIED = "—"
-MATRIX_HINT = "칸을 고르고 Enter(또는 더블클릭)하면 그 시험 레시피의 적용 PKG 행으로 갑니다. 여러 칸을 골라 확정할 수 있습니다."
+MATRIX_HINT = "칸을 고르고 Enter(또는 더블클릭)하면 그 시험 레시피의 대상 PKG 행으로 갑니다. 여러 칸을 골라 확정할 수 있습니다."
 
 
 def package_makeup(pkg: Any) -> str:
@@ -50,16 +51,14 @@ def state_text(st: Any) -> str:
     """조합 상태 칸 글: '확정 1a2b3c4d' / '재확정 필요' / '미확정'."""
     if st is None:
         return ""
-    if st.state == "확정" and st.recipe_hash:
-        return f"확정 {st.recipe_hash[:8]}"
-    return str(st.state)
+    return STATE_LABEL.get(str(st.state), str(st.state))
 
 
 def state_tip(st: Any) -> str:
     parts = [st.combo_id, str(st.state)]
     if st.reason:
         parts.append(st.reason)
-    parts.append(f"해시 {st.recipe_hash[:8] if st.recipe_hash else '-'}")   # v1 변환 직후 재확정 필요는 해시 없음
+    parts.append(f"파일 식별값 {st.recipe_hash[:8] if st.recipe_hash else '-'}")   # v1 변환 직후 재확정 필요는 해시 없음
     parts.append(f"케이스 {', '.join(st.cases)}" if st.cases else "케이스 없음")
     return " · ".join(parts)
 
@@ -193,7 +192,7 @@ class AppliesTable(QWidget):
             new = sorted([*new, p], key=lambda x: rank.get(x, len(rank)))
         try:
             if self.set_applies is None:
-                raise RuntimeError("적용 PKG를 저장할 곳이 없습니다")
+                raise RuntimeError("대상 PKG를 저장할 곳이 없습니다")
             saved = list(self.set_applies(new))
         except Exception as e:  # noqa: BLE001
             self._filling = True
@@ -204,7 +203,7 @@ class AppliesTable(QWidget):
             say(self.message, describe_error(e), "danger")
             return
         self.applies = saved
-        say(self.message, f"적용 PKG 저장: {', '.join(saved) or '없음'}", "success")
+        say(self.message, f"대상 PKG 저장: {', '.join(saved) or '없음'}", "success")
         self.changed.emit()
 
 
@@ -227,12 +226,12 @@ class ComboMatrix(QWidget):
         self.reason.setWordWrap(True)
         self.reason.setTextInteractionFlags(Qt.TextSelectableByMouse)
         theme.muted(self.reason)
-        self.confirm_sel_btn = QPushButton("선택 조합 확정")
-        self.confirm_sel_btn.setToolTip("고른 칸(적용한 조합) 중 확정이 아닌 것을 확정합니다(확정인데 연결 안 된 케이스가 "
-                                        "있으면 연결합니다).")
+        self.confirm_sel_btn = QPushButton("고른 PKG 확정")
+        self.confirm_sel_btn.setToolTip("고른 칸(대상으로 고른 PKG) 중 확정 안 된 것을 확정합니다(확정했는데 확정 모델이 반영 안 된 케이스가 "
+                                        "있으면 반영합니다).")
         self.confirm_all_btn = QPushButton("모두 확정")
-        self.confirm_all_btn.setToolTip("이 탭의 모든 시험 레시피 × 적용 PKG 중 확정이 아닌 조합을 확정합니다(확정인데 연결 안 된 "
-                                        "케이스가 있으면 연결합니다).")
+        self.confirm_all_btn.setToolTip("이 탭의 모든 시험 레시피 × 대상 PKG 중 확정 안 된 PKG별 시험 모델을 확정합니다(확정했는데 확정 모델이 반영 안 된 "
+                                        "케이스가 있으면 반영합니다).")
         hint = QLabel(MATRIX_HINT)
         hint.setWordWrap(True)
         theme.muted(hint)
@@ -271,14 +270,14 @@ class ComboMatrix(QWidget):
                 st = by.get((m, p))
                 loose = self._loose(st)
                 it = QTableWidgetItem(NOT_APPLIED if st is None else
-                                      f"확정 · 미연결 {len(loose)}" if loose else st.state)
+                                      f"확정 · 반영 안 됨 {len(loose)}" if loose else STATE_LABEL.get(st.state, st.state))
                 it.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
                 if st is not None:
                     bg, fg = STATE_COLORS.get("재확정 필요" if loose else st.state, ("", ""))
                     if bg:
                         it.setBackground(QColor(bg))
                         it.setForeground(QColor(fg))
-                    it.setToolTip(state_tip(st) + (f" · 연결 안 된 케이스 {', '.join(loose)}" if loose else ""))
+                    it.setToolTip(state_tip(st) + (f" · 확정 모델이 반영 안 된 케이스 {', '.join(loose)}" if loose else ""))
                     self._cells[(r, c)] = st
                 else:
                     it.setToolTip(f"{m}은(는) {p}에 적용하지 않습니다.")
@@ -335,12 +334,12 @@ class ComboMatrix(QWidget):
         if st is None:
             self.reason.setText("칸을 고르면 사유가 보입니다.")
         else:
-            why = st.reason or ("확정본과 지금 조건이 같습니다" if st.state == "확정" else "아직 확정하지 않았습니다")
-            h = f" · 해시 {st.recipe_hash[:8]}" if st.recipe_hash else ""
+            why = st.reason or ("확정 모델과 지금 조건이 같습니다" if st.state == "확정" else "아직 확정하지 않았습니다")
+            h = ""
             loose = self._loose(st)
             if loose:
-                h += f" · 연결 안 된 케이스 {', '.join(loose)} — [선택 조합 확정]으로 연결"
-            self.reason.setText(f"{st.combo_id}: {st.state} — {why}{h}")
+                h += f" · 확정 모델이 반영 안 된 케이스 {', '.join(loose)} — [고른 PKG 확정]으로 반영"
+            self.reason.setText(f"{st.combo_id}: {STATE_LABEL.get(st.state, st.state)} — {why}{h}")
         self.sync_buttons()
 
     def _request(self, cells: list[tuple[str, str]]) -> None:
@@ -366,7 +365,7 @@ class ComboLinkState:
         try:
             raw = links.unlinked_cases(statuses)
         except Exception:  # noqa: BLE001 - 표시는 보조
-            _log.exception("연결 안 된 케이스를 셀 수 없음")
+            _log.exception("확정 모델이 반영 안 된 케이스를 셀 수 없음")
             raw = {}
         h = {s.combo_id: s.recipe_hash or "" for s in statuses}
         for rid in self._link_pass:
@@ -395,13 +394,13 @@ class ComboLinkState:
                 return ""
             results = links.relink_combos(kind, list(pending))
         except Exception:  # noqa: BLE001 - 다시 읽기는 막지 않는다(버튼으로 이을 수 있다)
-            _log.exception("확정 조합 케이스 연결 복구 실패")
+            _log.exception("확정된 PKG 케이스 반영 복구 실패")
             return ""
         self.linked_pass(results)
         if not any(r.error is not None or r.linked for r in results):
             return ""  # 이을 수 없는 케이스뿐이면 열 때마다 안내하지 않는다
         lines, _ok = cm.confirm_lines(results, relinked=list(pending))
-        return "확정 조합에 연결 안 된 케이스가 있어 이었습니다(확정을 마치기 전에 앱이 닫힘 등):\n" + "\n".join(lines)
+        return "확정된 PKG에 확정 모델이 반영 안 된 케이스가 있어 이었습니다(확정을 마치기 전에 앱이 닫힘 등):\n" + "\n".join(lines)
 
     def pending_links(self, statuses: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
         """PKG → 확정인데 연결 안 된 케이스(`statuses` = PKG → ComboStatus, 이 방법 행)."""

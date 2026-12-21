@@ -58,19 +58,19 @@ COLUMNS: tuple[tuple[str, str, float], ...] = (
     ("dynamic_e", "동적 E [MPa]", 1.0),
     ("swift_k", "Swift K [MPa]", 1.0), ("swift_e0", "Swift ε0", 1.0), ("swift_n", "Swift n", 1.0),
     ("hs_sat", "HS σs [MPa]", 1.0), ("hs_m", "HS m", 1.0), ("hs_p", "HS p", 1.0),
-    ("hs_weight", "Swift 몫 α", 1.0), ("curve_eps_max", "곡선 끝 εp", 1.0),
+    ("hs_weight", "Swift 비중 α", 1.0), ("curve_eps_max", "곡선 끝 εp", 1.0),
 )
 PARAMS = tuple(p for p, _h, _s in COLUMNS)
 EROSION = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
 HARDENING = ("swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max")
 EXTRA = ("dynamic_e", *HARDENING)          # 접을 수 있는 열
-MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+EROSION"}
+MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+파단(요소 삭제)"}
 # 재료카드 열: 논리 위치는 맨 끝(물성 열 번호 2 + k 그대로), 화면에서는 재료 키 다음으로 옮긴다
 C_CARD = 2 + len(COLUMNS)
 C_FAM = C_CARD + 1                         # 재료 분류 열(단계 22 K1): 논리 위치는 맨 끝, 화면에서는 재료 키 다음
 FAM_ROLE = Qt.UserRole + 3                 # 분류 칸: 확정 family ID("" = 미분류)
 GRADE_TIP_ROLE = Qt.UserRole + 4           # 등급 표시 전 원래 툴팁(등급을 지우면 되돌림)
-UNCLASSIFIED_TEXT = "미분류"
+UNCLASSIFIED_TEXT = "미지정"
 GRADE_BG = {Grade.CAUTION: "#FEF3C7", Grade.AT_LIMIT: "#FEF3C7", Grade.UNPHYSICAL: "#FEE2E2"}
 RAW_MODE = "card"                          # 원본 카드 연결 행의 유효 모드(값 칸 잠금)
 EXACT_TEXT_ROLE = Qt.UserRole + 1          # 카드 연결 행 칸: 보인 글과 정확한 값(표시 자릿수 반올림 없이 저장·비교)
@@ -143,7 +143,7 @@ class _FullCellDelegate(theme.NumericDelegate):
 
 
 def _raw_tip(card: CardInfo) -> str:
-    return (f"{card.name}: 덱에 원본 카드(MID·곡선 ID만 바꿈)가 들어가고 최적화에서는 고정 재료입니다. "
+    return (f"{card.name}: 덱에 원본 그대로 넣는 카드(MID·곡선 ID만 바꿈)가 들어가고 최적화에서는 고정 재료입니다. "
             "값을 넣으려면 재료카드 칸 → [직접 입력으로].")
 
 
@@ -197,7 +197,7 @@ class MaterialTable(QWidget):
         self._bounds_timer.setSingleShot(True)
         self._bounds_timer.setInterval(0)
         self._bounds_timer.timeout.connect(self.refresh_bounds)
-        self.table = theme.Table(["재료 키", "모델", *(h for _p, h, _s in COLUMNS), "재료카드", "재료 분류"],
+        self.table = theme.Table(["재료 이름", "모델", *(h for _p, h, _s in COLUMNS), "재료카드", "재료 종류"],
                                  "패키지 재료가 없습니다.")
         self.table.verticalHeader().setDefaultSectionSize(30)
         hh = self.table.horizontalHeader()
@@ -205,7 +205,7 @@ class MaterialTable(QWidget):
         hh.moveSection(hh.visualIndex(C_FAM), 1)
         self.table.horizontalHeaderItem(C_CARD).setToolTip("칸을 누르면 재료카드를 고르거나 직접 입력으로 돌립니다.")
         self.table.horizontalHeaderItem(C_FAM).setToolTip(
-            "재료 계열(카탈로그). 칸을 두 번 눌러 고릅니다. 분류하면 기준값·피팅 결과의 물리 타당성을 검사하고 카탈로그 "
+            "재료 종류(참고값표). 칸을 두 번 눌러 고릅니다. 종류를 지정하면 기준값·피팅 결과의 물리 타당성을 검사하고 참고값표 "
             "물리 한계가 탐색 절대 한계 기본값이 됩니다. [PKG 저장] 때 저장됩니다.")
         self.table.setItemDelegateForColumn(C_CARD, _FullCellDelegate(self.table))
         self.table.setItemDelegateForColumn(C_FAM, _FamilyDelegate(self))
@@ -215,7 +215,7 @@ class MaterialTable(QWidget):
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
         self.note = QLabel("칸을 두 번 눌러 초기값(기준값)을 고치고 [PKG 저장]을 누르면 저장됩니다. 최적화는 이 값에서 "
-                           "출발하며 시험 레시피 재확정은 필요 없습니다. 기울임 흐린 값은 기본값, 회색 칸은 고른 재료 "
+                           "출발하며 시험 레시피를 다시 확정할 필요는 없습니다. 기울임 흐린 값은 기본값, 회색 칸은 고른 재료 "
                            "모델이 쓰지 않는 값, 빈 칸은 쓰지 않습니다. 경화식은 Swift(K·ε0·n), HS(σs·m·p, 초기 항복 σy) "
                            "또는 둘 다(+α)를 주고 Etan은 비웁니다.")
         self.extra_check = QCheckBox("경화식·동적 계수 열 보기")
@@ -223,7 +223,7 @@ class MaterialTable(QWidget):
         self.extra_check.toggled.connect(self._show_extra)
         # [재료 추천](단계 22 K2): 카탈로그(set_knowledge)가 있을 때만 보인다
         self.propose_btn = QPushButton("재료 추천")
-        self.propose_btn.setToolTip("재료 키·층 이름·값·적층 위치로 재료 분류와 초기값·탐색 범위를 "
+        self.propose_btn.setToolTip("재료 이름·층 이름·값·적층 위치로 재료 종류와 초기값·탐색 범위를 "
                                     "제안합니다. 고른 제안은 표에만 들어가고 [PKG 저장] 때 저장됩니다.")
         self.propose_btn.setVisible(False)
         self.propose_btn.clicked.connect(lambda _c=False: self.propose_clicked.emit())
@@ -239,7 +239,7 @@ class MaterialTable(QWidget):
         self.bounds.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                     | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
         tip = ("최적화 스터디는 첫 후보로 초기값을 평가하고 이 범위를 탐색합니다. 자동 = 초기값 ×0.5~×2(log 눈금), "
-               "Swift 몫 α는 ±0.3, 재료 모델 한계 안으로 자름. 동적 E가 비면 정적 E에서 탐색합니다. 하한·상한을 고치면 "
+               "Swift 비중 α는 ±0.3, 재료 모델 한계 안으로 자름. 동적 E가 비면 정적 E에서 탐색합니다. 하한·상한을 고치면 "
                "사용자 지정(굵게)으로 고정되고, 두 칸을 비우면 자동으로 돌아갑니다. 절대 하한·상한(선택, 한쪽만 가능)은 "
                "적응형 탐색이 범위를 옮기거나 넓혀도 절대 넘지 않는 선이고 자동 범위도 이 선으로 자릅니다. 비우면 재료 "
                "모델 한계. [PKG 저장] 때 저장됩니다.")
@@ -279,7 +279,7 @@ class MaterialTable(QWidget):
         self.agent_band_text.setObjectName("agentBandText")
         self.agent_band_text.setTextFormat(Qt.PlainText)
         self.agent_band_btn = QPushButton("보기")
-        self.agent_band_btn.setToolTip("에이전트가 제안한 재료 분류·값을 확인합니다. 적용하면 표에만 들어가고 [PKG 저장] 때 "
+        self.agent_band_btn.setToolTip("AI 에이전트가 제안한 재료 종류·값을 확인합니다. 적용하면 표에만 들어가고 [PKG 저장] 때 "
                                        "저장됩니다. 닫으면 제안을 버립니다.")
         self.agent_band_btn.clicked.connect(lambda _c=False: self.agent_proposals_clicked.emit())
         band.addWidget(self.agent_band_text, 1)
@@ -463,7 +463,7 @@ class MaterialTable(QWidget):
             extra.append(f"다시 검사해 뺀 제안 {skipped}건")
         if waiting:
             extra.append(f"적용 대기 {waiting}건 — [PKG 저장]하면 처리됩니다")
-        head = f"에이전트 재료 제안 {self._agent_n}건 — 사람 확인 필요" if self._agent_n else "에이전트 재료 제안"
+        head = f"AI 에이전트 재료 제안 {self._agent_n}건 — 사람 확인 필요" if self._agent_n else "AI 에이전트 재료 제안"
         self.agent_band_text.setText(" · ".join([head, *extra]) if self._agent_n else f"{head} — {' · '.join(extra)}")
         self.agent_band_btn.setVisible(bool(self._agent_n or skipped))
         self.agent_band.setVisible(bool(self._agent_n or skipped or waiting))
@@ -483,10 +483,10 @@ class MaterialTable(QWidget):
             text, tip = self._fam_labels.get(fid, fid), f"{fid} · 두 번 눌러 바꿉니다."
         elif sug:
             text = f"제안: {self._fam_labels.get(sug, sug)} — 확인 필요"
-            tip = ("[재료 추천] 창과 같은 분류(재료 키·층 이름·입력한 값·적층 위치)로 확신도 높음·보통인 계열입니다. "
+            tip = ("[재료 추천] 창과 같은 기준(재료 이름·층 이름·입력한 값·적층 위치)로 일치 정도 높음·보통인 재료 종류입니다. "
                    "두 번 눌러 고르면 확정됩니다(저장 전엔 검사하지 않음).")
         else:
-            text, tip = UNCLASSIFIED_TEXT, "분류하지 않으면 물리 타당성 검사를 하지 않습니다. 두 번 눌러 고릅니다."
+            text, tip = UNCLASSIFIED_TEXT, "종류를 지정하지 않으면 물리 타당성 검사를 하지 않습니다. 두 번 눌러 고릅니다."
         was = self._loading
         self._loading = True
         try:
@@ -509,7 +509,7 @@ class MaterialTable(QWidget):
         if self.table.isColumnHidden(C_FAM):
             return
         hh = self.table.horizontalHeader()
-        w = hh.fontMetrics().horizontalAdvance("재료 분류") + 28
+        w = hh.fontMetrics().horizontalAdvance("재료 종류") + 28
         for r in range(self.table.rowCount()):
             it = self.table.item(r, C_FAM)
             if it is not None:
@@ -536,7 +536,7 @@ class MaterialTable(QWidget):
             return
         n = sum(1 for m in self.materials() if not self.family_of(m)) if self._fam_options else 0
         if n:            # family 목록이 없으면(카탈로그 오류) 그 줄만 보인다
-            text += f" · 분류 안 된 재료 {n}개: 물리 타당성 검사를 하지 않습니다(Lock은 막지 않음)"
+            text += f" · 종류 미지정 재료 {n}개: 물리 타당성 검사를 하지 않습니다(결과 확정은 막지 않음)"
         self.knowledge_line.setText(text)
         self.knowledge_line.setToolTip(tip)
         self.knowledge_line.setVisible(True)
@@ -597,7 +597,7 @@ class MaterialTable(QWidget):
             parts.append(f"한계 {f.limit[0] * k:g}~{f.limit[1] * k:g}{u} "
                          f"({LAYER_KO.get(f.limit_layer, f.limit_layer)}: {', '.join(f.limit_src)}){limit_mark(f)}")
         if f.relation:
-            parts.append(f"관계식 {f.relation}")
+            parts.append(f"물성 간 조건 {f.relation}")
         return " · ".join(parts) + f"\n{ROOM_TEMPERATURE_KO}."
 
     def grade_of(self, material: str, param: str) -> str:
@@ -803,7 +803,7 @@ class MaterialTable(QWidget):
             for r, (mat, mode) in enumerate(self._rows):
                 self.table.insertRow(r)
                 card = self.card_of(mat)
-                model = "원본 카드" if mode == RAW_MODE else MODE_NAMES.get(mode, mode)
+                model = "원본 그대로 넣는 카드" if mode == RAW_MODE else MODE_NAMES.get(mode, mode)
                 for c, text in ((0, mat), (1, model)):
                     it = QTableWidgetItem(text)
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
@@ -974,7 +974,7 @@ class MaterialTable(QWidget):
                 for _name, msg in law_from_params(law_in)[1]:
                     errs.append(f"{mat} 경화식: {msg}")
             if mode == "plastic_erosion" and not has_erosion:
-                errs.append(f"{mat}: 탄소성+EROSION에는 파단 값(인장·압축) 중 하나 이상이 필요합니다")
+                errs.append(f"{mat}: 탄소성+파단(요소 삭제)에는 파단 값(인장·압축) 중 하나 이상이 필요합니다")
         return vals, clear, errs
 
     # ---- 탐색 범위
@@ -1029,7 +1029,7 @@ class MaterialTable(QWidget):
                 src = SOURCE_KO[b.source] + (f" {auto_rule_text(spec)}" if b.source == "auto" else "")
                 origin = self.origin_of(key) if b.source == "manual" else ""
                 if origin:
-                    src += {"catalog": "(카탈로그)", "history": "(이력)"}.get(origin, "")
+                    src += {"catalog": "(참고값표)", "history": "(과거 피팅 기록)"}.get(origin, "")
                 cells = (f"{mat} {_head(p)}" + (f" [{unit}]" if unit else ""), x0, f"{b.lower:g}", f"{b.upper:g}",
                          "" if lim_lo is None else f"{lim_lo:g}", "" if lim_hi is None else f"{lim_hi:g}", src)
                 errs = check_bounds(key, spec, b, self._limit_src(key))
@@ -1064,9 +1064,9 @@ class MaterialTable(QWidget):
                         dl = self._default_limits.get(key)
                         fam = self._fam_labels.get(getattr(dl, "family_id", ""), getattr(dl, "family_id", ""))
                         mark = rule_limit_text(getattr(dl, "basis", ()), "lower" if side == 0 else "upper")
-                        it.setToolTip(f"카탈로그 한계({fam}, {LAYER_KO.get(getattr(dl, 'layer', ''), '')})"
+                        it.setToolTip(f"참고값표 한계({fam}, {LAYER_KO.get(getattr(dl, 'layer', ''), '')})"
                                       f"{' · ' + mark if mark else ''}. "
-                                      "입력하면 사용자 한계, 지우면 카탈로그 한계로 돌아갑니다.")
+                                      "입력하면 사용자 한계, 지우면 참고값표 한계로 돌아갑니다.")
                     elif c in (B_LIM_LO, B_LIM_HI):
                         side_ko = "하한" if c == B_LIM_LO else "상한"
                         model = spec.lower if c == B_LIM_LO else spec.upper
@@ -1076,7 +1076,7 @@ class MaterialTable(QWidget):
             for mat in self.raw_materials():               # 원본 카드 재료: 행 대신 회색 한 줄
                 r = self.bounds.rowCount()
                 self.bounds.insertRow(r)
-                for c, text in ((0, f"{mat}.*"), (1, "— 원본 카드 고정: 탐색 대상 아님(최적화 피팅 키에서도 회색)")):
+                for c, text in ((0, f"{mat}.*"), (1, "— 원본 그대로 넣는 카드 고정: 탐색 대상 아님(최적화 피팅 변수에서도 회색)")):
                     it = QTableWidgetItem(text)
                     it.setFlags(Qt.NoItemFlags)
                     it.setForeground(QBrush(QColor(theme.TEXT_FAINT)))

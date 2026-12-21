@@ -10,7 +10,7 @@
 - 방법 화면(`combo=True`): 조건("key · m")·PKG 칸 콤보(`CellCombo`) — 목록에서 고르면 바로, 키·휠로 옮기면 Enter·초점
   이동·잠시 멈춤 때 한 번 `assign_case`. 표를 다시 채울 때 칸 콤보를 다시 써 초점을 지킨다.
 - Time step = 하중 키 `dt2ms`(*CONTROL_TIMESTEP DT2MS, s). 음수 = mass scaling. 비우면 지정 안 함(굽힘 덱 0,
-  소형충격은 시험기 .k 값 그대로). 시험 레시피와 무관(재확정 불필요).
+  소형충격은 시험기 .k 값 그대로). 시험 레시피와 무관(다시 확정 불필요).
 """
 from __future__ import annotations
 
@@ -137,7 +137,7 @@ class CaseLoadTable(QWidget):
         self.add_btn.setToolTip("고른 행의 케이스(위치 조건·시험 레시피 연결)를 복사해 새 하중 케이스를 만듭니다. 시험 데이터는 "
                                 "비어 있으니 3. 시험 케이스·데이터에서 할당하세요. 표가 비었으면 기본 하중으로 만듭니다.")
         self.delete_btn = QPushButton("하중 삭제")
-        self.delete_btn.setToolTip("고른 행의 케이스를 삭제합니다(여러 행 가능, 레시피 단계에서도 뺍니다).")
+        self.delete_btn.setToolTip("고른 행의 케이스를 삭제합니다(여러 행 가능, 최적화 계획의 단계에서도 뺍니다).")
         self.edit_row = QWidget()
         er = QHBoxLayout(self.edit_row)
         er.setContentsMargins(0, 0, 0, 0)
@@ -175,7 +175,7 @@ class CaseLoadTable(QWidget):
         bulk.addWidget(self.bulk_key)
         bulk.addWidget(self.bulk_value, 1)
         bulk.addWidget(self.bulk_btn)
-        hint = QLabel("속도·질량·Time step은 케이스별 하중 조건입니다(시험 레시피와 무관, 재확정 불필요). 질량은 g으로 "
+        hint = QLabel("속도·질량·Time step은 케이스별 하중 조건입니다(시험 레시피와 무관, 다시 확정 불필요). 질량은 g으로 "
                       "넣고 해석에는 ton으로 들어갑니다. Time step은 "
                       "DT2MS로, 음수면 mass scaling이 걸립니다(비우면 굽힘 0, 소형충격은 시험기 .k 값). 종료 시간은 시험 "
                       "데이터가 있으면 저장할 때 끝점으로 다시 계산합니다(굽힘 δ_end / v, 충격 시험 시간폭 + gap / v0). "
@@ -377,10 +377,10 @@ class CaseLoadTable(QWidget):
         ok = self._linkable(case) and bool(conds)
         cond.setEnabled(ok)
         pkg.setEnabled(ok and bool(case.condition_id))
-        tip = ("조건(조건 · 시험 레시피)을 바꾸면 그 조건 값을 이 케이스에 쓰고, 확정된 조합이면 바로 연결합니다(화살표로 "
+        tip = ("조건(조건 · 시험 레시피)을 바꾸면 그 조건 값을 이 케이스에 쓰고, 확정된 PKG이면 확정 모델을 바로 반영합니다(화살표로 "
                "옮기면 Enter·다른 칸으로 옮길 때 저장)." if ok else "이 시험은 시험 레시피 조건을 쓰지 않습니다.")
         cond.set_hint(tip)
-        pkg.set_hint("PKG를 바꾸면 그 PKG 시편으로 옮기고, 확정된 조합이면 바로 연결합니다(화살표로 옮기면 Enter·다른 칸으로 "
+        pkg.set_hint("PKG를 바꾸면 그 PKG 시편으로 옮기고, 확정된 PKG이면 확정 모델을 바로 반영합니다(화살표로 옮기면 Enter·다른 칸으로 "
                      "옮길 때 저장)." if ok else tip)
 
     def _fill_pkg_combo(self, combo: QComboBox, condition_id: str | None, current: str | None) -> None:
@@ -444,7 +444,7 @@ class CaseLoadTable(QWidget):
         if col == C_COND or p not in pkgs:      # 조건을 바꾸면 그 방법 적용 PKG 중 지금 PKG(없으면 첫 PKG)
             p = p if p in pkgs else (pkgs[0] if pkgs else None)
         if p is None:
-            self.notice.emit(f"조건 {cond}의 시험 레시피에 적용 PKG가 없습니다 — 적용 PKG 탭에서 켜세요.", "danger")
+            self.notice.emit(f"조건 {cond}의 시험 레시피에 대상 PKG가 없습니다 — 대상 PKG 탭에서 켜세요.", "danger")
             if reload:
                 self._reload_keep_typed()
             return False
@@ -729,7 +729,7 @@ class CaseLoadTable(QWidget):
                 self._undo_add(svc, copied, specs)       # 옛 조건·PKG 그대로인 복사본·새 빈 시편을 남기지 않는다
                 self.notice.emit(f"하중을 추가하지 않았습니다 — {describe_error(e)}", "danger")
                 return None
-            note = f"자동 연결 못 함: {describe_error(e)}"     # 케이스는 조건 케이스로 남는다(미연결)
+            note = f"확정 모델 자동 반영 못 함: {describe_error(e)}"     # 케이스는 조건 케이스로 남는다(미연결)
         self.new_id.clear()
         self.sync_cases(svc.load().cases)
         self.select_case(cid)
@@ -746,7 +746,7 @@ class CaseLoadTable(QWidget):
             joined = svc.join_stages(case_id).strip()
         except Exception as e:  # noqa: BLE001
             from ap_pkg_matfit.ui.view_models import describe_error
-            joined = f"레시피 단계에 넣지 못함: {describe_error(e)}"
+            joined = f"최적화 계획의 단계에 넣지 못함: {describe_error(e)}"
         return " ".join(x for x in (note, joined) if x)
 
     @staticmethod
@@ -773,7 +773,7 @@ class CaseLoadTable(QWidget):
         if not ids:
             self.notice.emit("삭제할 행을 고르세요.", "neutral")
             return []
-        if not self.confirm(f"케이스 {', '.join(ids)}을(를) 삭제할까요? 이 케이스를 쓰는 레시피 단계에서도 함께 뺍니다"
+        if not self.confirm(f"케이스 {', '.join(ids)}을(를) 삭제할까요? 이 케이스를 쓰는 최적화 계획의 단계에서도 함께 뺍니다"
                             "(시험 데이터 파일은 남습니다)."):
             return []
         svc = self._app.project_service

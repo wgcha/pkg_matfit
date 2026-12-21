@@ -72,7 +72,7 @@ def test_jig_default_hint_comes_from_profile(project):
     assert ps.jig_defaults("impact.chit@1") == {} and ps.jig_defaults("no.such@1") == {}
     groups = jig_groups(lambda t: t == "bending.3point@1")
     assert jig_default_hint(groups, ps.jig_defaults) == \
-        "지그 값 0은 프로필 기본값(지지 스팬 10 mm · 지지 R 1 mm · 가압 R 1 mm)입니다."
+        "지그 값 0은 솔버 실행 설정 기본값(지지 스팬 10 mm · 지지 R 1 mm · 가압 R 1 mm)입니다."
     impact = jig_groups(lambda t: t == "impact.compact@1")
     text = jig_default_hint(impact, ps.jig_defaults)
     want = ps.jig_defaults("impact.compact@1")

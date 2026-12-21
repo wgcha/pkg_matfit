@@ -449,10 +449,10 @@ class MeshViewer(QWidget):
         self.rig_check = QCheckBox("시험기 표시")
         self.rig_check.setChecked(True)
         self.rig_check.toggled.connect(self.canvas.set_background_visible)
-        self.focus_check = QCheckBox("생성 파트만 확대")
+        self.focus_check = QCheckBox("새로 만든 파트만 확대")
         self.focus_check.toggled.connect(self.canvas.set_focus)
         self.explode_check = QCheckBox("분해 보기")
-        self.explode_check.setToolTip("생성 파트를 충격 축 방향으로 띄워 층·지그·팁 메쉬를 보이게 한다(표시 전용)")
+        self.explode_check.setToolTip("새로 만든 파트를 충격 축 방향으로 띄워 층·지그·팁 메쉬를 보이게 한다(표시 전용)")
         self.explode_check.toggled.connect(self.canvas.set_explode)
         bar.addStretch(1)
         bar2 = QHBoxLayout()                # CHIT 보기 선택(배경·확대·분해): 둘째 줄, 해당 없으면 숨김

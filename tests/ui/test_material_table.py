@@ -217,7 +217,7 @@ def test_family_column_suggestion_status_line_and_save(make_window, project):
     app = project.app()
     mp, mt = _model_page(make_window, app)
     hh = mt.table.horizontalHeader()
-    assert mt.table.horizontalHeaderItem(hh.logicalIndex(1)).text() == "재료 분류"
+    assert mt.table.horizontalHeaderItem(hh.logicalIndex(1)).text() == "재료 종류"
     # 정확 별칭 제안: 기울임·호박색, 확정 아님(저장하지 않음)
     assert mt.family_text("emc") == "제안: 몰드 수지(EMC) — 확인 필요" and mt.family_of("emc") == ""
     from ap_pkg_matfit.ui.pages.material_table import C_FAM
@@ -225,12 +225,12 @@ def test_family_column_suggestion_status_line_and_save(make_window, project):
     assert it.font().italic()
     line = mt.knowledge_line.text()
     assert mt.knowledge_line.isVisibleTo(mt)
-    assert line.startswith("참고값표 값은 상온 기준입니다 · 참고값표: 기본")
-    assert line.endswith("분류 안 된 재료 2개: 물리 타당성 검사를 하지 않습니다(Lock은 막지 않음)")
+    assert line.startswith("카탈로그 값은 상온 기준입니다 · 카탈로그: 기본")
+    assert line.endswith("종류 미지정 재료 2개: 물리 타당성 검사를 하지 않습니다(결과 확정은 막지 않음)")
     mt.set_family("emc", "polymer.emc")
     assert mt.family_text("emc") == "몰드 수지(EMC)"
     assert not mt.table.item(mt.materials().index("emc"), C_FAM).font().italic()
-    assert mt.dirty and mp.unsaved and "분류 안 된 재료 1개" in mt.knowledge_line.text()
+    assert mt.dirty and mp.unsaved and "종류 미지정 재료 1개" in mt.knowledge_line.text()
     assert mp.save_package(), mp.pkg_message.text()
     fams = app.project_service.load().material_families
     assert [(f.material, f.family_id, f.by) for f in fams] == [("emc", "polymer.emc", "user")]
@@ -260,7 +260,7 @@ def test_family_combo_editor_lists_groups(make_window, project):
     idx = mt.table.model().index(mt.materials().index("die"), C_FAM)
     box = deleg.createEditor(mt.table.viewport(), None, idx)
     texts = [box.itemText(i) for i in range(box.count())]
-    assert texts[0] == "미분류" and "— 반도체 —" in texts and "  실리콘 다이" in texts
+    assert texts[0] == "미지정" and "— 반도체 —" in texts and "  실리콘 다이" in texts
     head = texts.index("— 반도체 —")
     assert not box.model().item(head).isEnabled()
     box.setCurrentIndex(texts.index("  실리콘 다이"))
@@ -277,7 +277,7 @@ def test_baseline_cell_grade_colors_and_tooltip(make_window, project):
     mt.set_value("emc", "static_e", "50000")                    # 범위 밖·한계 안 = 주의
     assert mt.grade_of("emc", "static_e") == "caution"
     tip = mt.table.item(mt.materials().index("emc"), 2 + PARAMS.index("static_e")).toolTip()
-    assert "범위 11000~30000 MPa" in tip and "한계 5500~60000 MPa (기본 참고값표:" in tip and "상온" in tip
+    assert "범위 11000~30000 MPa" in tip and "한계 5500~60000 MPa (기본 카탈로그:" in tip and "상온" in tip
     assert "rule_half_double) · 규칙 한계" in tip                 # 규칙(범위 ÷2·×2)으로 정한 한계 표시
     mt.set_value("emc", "static_e", "100000")                   # 한계 밖 = 비물리
     assert mt.grade_of("emc", "static_e") == "unphysical"
@@ -301,7 +301,7 @@ def test_catalog_limit_grey_then_user_limit_wins_per_side(make_window, project, 
     lo_cell, hi_cell = mt.bounds.item(r, B_LIM_LO), mt.bounds.item(r, B_LIM_HI)
     assert (lo_cell.text(), hi_cell.text()) == ("5500", "60000")
     assert lo_cell.font().italic() and not lo_cell.font().bold()
-    assert lo_cell.toolTip().startswith("카탈로그 한계(몰드 수지(EMC), 기본 참고값표) · 규칙 한계.")
+    assert lo_cell.toolTip().startswith("참고값표 한계(몰드 수지(EMC), 기본 카탈로그) · 규칙 한계.")
     mt.set_limit(key, "", "100000")                             # 상한만 사용자 한계
     pump(lambda: mt.key_bounds()[key][1].limit_origin == ("catalog", "user"))
     assert mt.key_bounds()[key][1].limit == (5500.0, 100000.0)
@@ -313,8 +313,8 @@ def test_catalog_limit_grey_then_user_limit_wins_per_side(make_window, project, 
 
 
 def test_flipped_user_and_catalog_limit_names_cause_and_auto_range_stays_inside(make_window, project, pump):
-    """단계 22 K1 재검증 메모3: 분류된 재료에 사용자 상한만 참고값표 하한보다 낮게 넣으면 쪽별 병합(사용자 쪽이 이김)은
-    [참고값표 하한 ~ 사용자 상한]으로 뒤집힌다. 병합 규칙은 그대로, 표·저장 오류는 원인을 말하고(사용자가 넣지 않은
+    """단계 22 K1 재검증 메모3: 분류된 재료에 사용자 상한만 카탈로그 하한보다 낮게 넣으면 쪽별 병합(사용자 쪽이 이김)은
+    [카탈로그 하한 ~ 사용자 상한]으로 뒤집힌다. 병합 규칙은 그대로, 표·저장 오류는 원인을 말하고(사용자가 넣지 않은
     숫자만 보이는 "하한 < 상한" 대신), 자동 범위는 사용자 상한을 넘지 않는다. 합성 사용자 카탈로그."""
     import yaml
 
@@ -345,7 +345,7 @@ def test_flipped_user_and_catalog_limit_names_cause_and_auto_range_stays_inside(
     b = mt.key_bounds()[key][1]
     assert b.limit == (4800.0, 3000.0) and b.limit_origin == ("catalog", "user")       # 병합 규칙 그대로
     assert b.source == "auto" and (b.lower, b.upper) == (1250.0, 3000.0)                 # 자동 범위 ≤ 사용자 상한
-    cause = f"{key}: 사용자 상한 3000이 참고값표 하한 4800(syn_src_flip)보다 낮음 → {LIMIT_CONFLICT_GUIDE}"
+    cause = f"{key}: 사용자 상한 3000이 카탈로그 하한 4800(syn_src_flip)보다 낮음 → {LIMIT_CONFLICT_GUIDE}"
     assert mt.search_limits()[1] == [cause]
     row = next(t for t in mt.bound_row_texts() if t.startswith("emc E"))
     assert row.split(" | ")[2:6] == ["1250", "3000", "4800", "3000"]
@@ -353,7 +353,7 @@ def test_flipped_user_and_catalog_limit_names_cause_and_auto_range_stays_inside(
     assert cause in mt.bounds.item(r, B_LIM_HI).toolTip()
     assert not mp.save_package()
     msg = mp.pkg_message.text()
-    assert "사용자 상한 3000이 참고값표 하한 4800(syn_src_flip)보다 낮음" in msg and "하한 < 상한" not in msg
+    assert "사용자 상한 3000이 카탈로그 하한 4800(syn_src_flip)보다 낮음" in msg and "하한 < 상한" not in msg
     mt.set_limit(key, "1000", "3000")                          # 반대쪽 한계도 직접 넣으면 저장된다
     assert pump(lambda: mt.search_limits()[0].get(key) == (1000.0, 3000.0))
     assert mt.search_limits()[1] == [] and mp.save_package(), mp.pkg_message.text()
@@ -365,12 +365,12 @@ def test_range_source_shows_catalog_origin(make_window, project):
     ps.set_search_bounds(ps.load().search_bounds, origins={"emc.static_e": "catalog"})
     _mp, mt = _model_page(make_window, app)
     row = next(t for t in mt.bound_row_texts() if t.startswith("emc E"))
-    assert row.endswith("사용자 지정(카탈로그)")
+    assert row.endswith("사용자 지정(참고값표)")
 
 
 def test_broken_user_catalog_keeps_family_column_and_reports_layer(make_window, project):
-    """검증 재현(K1 수정): 사용자 catalog.local.yaml에 `note: 2026-02-30`(yaml 값 오류) → 분류 칸은 기본 참고값표로
-    그대로, 표 아래 줄에 "(내 참고값표 오류 — 무시됨)"."""
+    """검증 재현(K1 수정): 사용자 catalog.local.yaml에 `note: 2026-02-30`(yaml 값 오류) → 분류 칸은 기본 카탈로그로
+    그대로, 표 아래 줄에 "(사용자 카탈로그 오류 — 무시됨)"."""
     from ap_pkg_matfit.bootstrap import user_settings_dir
     d = user_settings_dir() / "knowledge"
     d.mkdir(parents=True, exist_ok=True)
@@ -379,7 +379,7 @@ def test_broken_user_catalog_keeps_family_column_and_reports_layer(make_window, 
     _mp, mt = _model_page(make_window, project.app())
     assert not mt.table.isColumnHidden(C_FAM) and mt.family_options()
     line = mt.knowledge_line.text()
-    assert "(내 참고값표 오류 — 무시됨)" in line and "yaml 값 오류" in mt.knowledge_line.toolTip()
+    assert "(사용자 카탈로그 오류 — 무시됨)" in line and "yaml 값 오류" in mt.knowledge_line.toolTip()
 
 
 def test_catalog_failure_is_shown_not_silently_dropped(make_window, project):
@@ -394,5 +394,5 @@ def test_catalog_failure_is_shown_not_silently_dropped(make_window, project):
     mp, mt = _model_page(make_window, app)
     assert mt.table.isColumnHidden(C_FAM)
     assert mt.knowledge_line.isVisibleTo(mt)
-    assert mt.knowledge_line.text().startswith("재료 카탈로그를 읽지 못했습니다 — 재료 분류·물리 타당성 표시 없음")
+    assert mt.knowledge_line.text().startswith("재료 참고값표를 읽지 못했습니다 — 재료 종류·물리 타당성 표시 없음")
     assert "합성 카탈로그 오류" in mt.knowledge_line.text() and "합성 카탈로그 오류" in mp.pkg_message.text()
