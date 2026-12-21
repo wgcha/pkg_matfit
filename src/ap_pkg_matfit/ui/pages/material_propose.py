@@ -47,7 +47,7 @@ REMEMBER_OFF_TIP = ("이름이 정확한 다른 이름으로 맞은 높음 행�
                     "끕니다. 이 재료 이름이 이 재료 종류가 맞으면 켜세요.")
 REMEMBER_PICK_TIP = "재료 종류를 고르면 이 이름을 기억할 수 있습니다."
 HELD_VALUE = "(제안 안 함)"
-HELD_ORIGIN = "한계 충돌"
+HELD_ORIGIN = "탐색 범위가 한계와 맞지 않음"
 REMEMBER_IMPORT_TIP = "가져온 모델(.k)의 재료 이름은 .k 이름에서 와서 기억하지 않습니다."
 REPLACE_NOTE = "적용하면 지금 사용자 지정 탐색 범위를 바꿉니다: "
 HEAD_TEXT = ("재료 이름·층 이름·입력한 값·적층 위치로 재료 종류와 초기값·탐색 범위를 제안합니다. 체크한 행을 [적용]하면 "
@@ -72,7 +72,7 @@ def _num(param: str, v: float | None) -> str:
 def origin_text(origin: str, n_history: int = 0) -> str:
     """출처 칸: 이력 n건(중앙값)·사용자·팀·기본·에이전트·카탈로그."""
     if origin == "history":
-        return f"이력 {n_history}건(중앙값)"
+        return f"과거 피팅 {n_history}건 중앙값"
     return ORIGIN_KO.get(origin, origin)
 
 

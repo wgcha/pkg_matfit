@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLin
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.view_models import describe_error
 
-COLUMNS = ("ID", "종류", "출처", "파트", "메쉬", "원본 파일", "sha")
+COLUMNS = ("ID", "종류", "출처", "파트", "메쉬", "원본 파일")
 KIND_TEXT = {"rig": "시험기", "jig": "지그"}
 ORIGIN_TEXT = {"builtin": "내장", "library": "등록"}
 KEY_FILTER = "LS-DYNA keyword (*.k *.key *.dyn);;모든 파일 (*)"
@@ -108,13 +108,15 @@ class FixtureLibraryPanel(QWidget):
             m = e.record.model
             self.rows.append((e.kind, e.origin, m.rig_id))
             cells = (m.rig_id, KIND_TEXT[e.kind], ORIGIN_TEXT.get(e.origin, e.origin), str(len(m.parts)),
-                     "있음" if m.has_mesh else "없음", m.source_name, m.sha256[:12])
+                     "있음" if m.has_mesh else "없음", m.source_name)
             for c, text in enumerate(cells):
                 it = QTableWidgetItem(text)
                 if c == 0:
                     f = it.font()
                     f.setBold(True)
                     it.setFont(f)
+                if c == 5:
+                    it.setToolTip(f"파일 식별값(sha256): {m.sha256}")
                 self.table.setItem(r, c, it)
             if select == (e.kind, m.rig_id):
                 self.table.selectRow(r)
@@ -145,8 +147,7 @@ class FixtureLibraryPanel(QWidget):
             theme.set_tone(self.message, "danger")
             return False
         self.id_edit.clear()
-        self.message.setText(f"등록: {KIND_TEXT[kind]} {item_id} · 파트 {len(rec.model.parts)}개 "
-                             f"· sha {rec.model.sha256[:12]}")
+        self.message.setText(f"등록: {KIND_TEXT[kind]} {item_id} · 파트 {len(rec.model.parts)}개")
         theme.set_tone(self.message, "success")
         self.refresh(select=(kind, item_id))
         self.changed.emit()

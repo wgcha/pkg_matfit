@@ -202,7 +202,7 @@ class PackageImportPanel(QWidget):
         imp = pkg.imported
         warns = [w for w in model.issues if w.severity == "warning"]
         self.summary.setText(
-            f"{imp.source_name} · sha {imp.source_sha256[:12]} · 파트 {len(imp.parts)}개 · "
+            f"{imp.source_name} · 파트 {len(imp.parts)}개 · "
             f"요소 {sum(p.n_elements for p in imp.parts):,} · 배치 뒤 {pkg.length_mm:.4g} × {pkg.width_mm:.4g} × "
             f"{imp.height_mm:.4g} mm · 연결 재료 {', '.join(imp.link_keys()) or '-'}")
         self.warnings.setText(("파일 읽기 경고 " + str(len(warns)) + "건: " + " / ".join(w.message for w in warns[:4]))

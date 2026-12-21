@@ -769,7 +769,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
             self.select_rig(rec.model.rig_id)  # type: ignore[attr-defined]
             self.show_tab("rig")
             n = len(rec.model.parts)  # type: ignore[attr-defined]
-            self._say(f"가져옴: {rig_id} · 파트 {n}개 · 원본 파일 그대로 보관({rec.model.sha256[:12]})",  # type: ignore[attr-defined]
+            self._say(f"가져옴: {rig_id} · 파트 {n}개 · 원본 파일 그대로 보관",  # type: ignore[attr-defined]
                       "success")
         return self.run_task("시험기 가져오기", lambda: rigs.import_rig(Path(path), rig_id), done,
                              buttons=(self.import_btn, self.standin_btn, self.new_btn, self.copy_btn, self.delete_btn,
@@ -807,7 +807,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         roles = dict(rec.config.roles)
         n_rep = sum(1 for r in roles.values() if r == "replace")
         n_drop = sum(1 for r in roles.values() if r == "drop")
-        self.rig_info.setText(f"{m.source_name} · {m.size_bytes / 1024:,.0f} KB · sha {m.sha256[:12]} · 파트 {len(m.parts)}개 "
+        self.rig_info.setText(f"{m.source_name} · {m.size_bytes / 1024:,.0f} KB · 파트 {len(m.parts)}개 "
                               f"(새로 생성 {n_rep}, 뺌 {n_drop}) · 재료 {len(m.materials)} · 접촉 {len(m.contacts)} · "
                               f"종료 시간 {m.end_time_s if m.end_time_s is not None else '-'} s")
         self._rig_pcb_hint = rig_board_candidate(m.parts, roles)
@@ -978,7 +978,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
                 continue
             rep = _files.read_project_json(self._app.project_root, f"{base}/rig_fixed.json") or {}
             rows = [tuple(d) for d in rep.get("dropped", [])]  # type: ignore[misc]
-            source = (f"{cm.recipe_label(st.combo_id, st.recipe_hash)} 확정 때 남긴 파트 "
+            source = (f"{st.combo_id} 확정 때 남긴 파트 "
                       f"{len(rep.get('kept_parts', []))}개 · 뺀 항목 {len(rows)}건. 원본 의도와 다를 수 있으니 검토하세요.")
             break
         t = self.drop_table

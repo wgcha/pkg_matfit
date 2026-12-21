@@ -173,10 +173,13 @@ def case_status(app, case, stale: set[str] | frozenset[str] = frozenset()) -> st
     return recipe_status(case, stale)
 
 
+_STATUS_SHOWN = {"재확정 필요": "다시 확정 필요", "미연결": "반영 안 됨"}
+
+
 def status_display(status: str) -> str:
     """상태 글의 화면 표시: 식별값(@해시) 빼기, 재확정 필요 → 다시 확정 필요, 미연결 → 반영 안 됨(판정에는 원문을 쓴다)."""
     text = re.sub(r"@[0-9a-f]+", "", status)
-    return text.replace("재확정 필요", "다시 확정 필요").replace("미연결", "반영 안 됨")
+    return re.sub("재확정 필요|미연결", lambda m: _STATUS_SHOWN[m.group(0)], text)
 
 
 def needs_confirm(status: str) -> bool:
