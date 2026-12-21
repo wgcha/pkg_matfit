@@ -32,7 +32,7 @@ def _verdict(grade: Grade, value: float) -> Verdict:
 def test_dialog_requires_note(qapp):
     dlg = LockConfirmDialog("static_fit", _verdict(Grade.CAUTION, 2.0e4))
     assert dlg.table.columnCount() == 6
-    assert [dlg.table.horizontalHeaderItem(c).text() for c in range(6)] == ["키", "값", "범위", "한계(출처)", "등급", "원인"]
+    assert [dlg.table.horizontalHeaderItem(c).text() for c in range(6)] == ["변수", "값", "범위", "한계(출처)", "판정", "원인"]
     (row,) = dlg.row_texts()
     assert row.startswith("emc.static_e | 20000 MPa | 35000 ~ 45000 | 10000 ~ 100000 (내 참고값표: syn_src) | 주의")
     assert not dlg.confirm_btn.isEnabled() and not dlg.guide.isVisibleTo(dlg)

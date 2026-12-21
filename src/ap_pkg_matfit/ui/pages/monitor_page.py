@@ -22,7 +22,7 @@ from ap_pkg_matfit.ui.pages.lock_confirm import LockConfirmDialog
 from ap_pkg_matfit.ui.run_data import AWAITING
 from ap_pkg_matfit.ui.view_models import describe_error, status_label
 
-CONFIRM_TEXT = "결과 확정 → 다음 Stage"
+CONFIRM_TEXT = "결과 확정 → 다음 단계"
 GUARD_TEXT = "물리 타당성 확인 필요"
 
 
@@ -54,10 +54,10 @@ class MonitorPage(QWidget):
         self.message.setWordWrap(True)
         self.message.setVisible(False)
         theme.muted(self.message)
-        title = QLabel("수동 Lock 확정")
+        title = QLabel("결과 확정")
         title.setObjectName("cardTitle")
-        title.setToolTip("Lock 확정 방식이 manual인 Stage와 물리 타당성 판정이 주의 이상인 자동 Lock Stage는 결과를 "
-                         "검토·확정해야 다음 Wave로 진행합니다.")
+        title.setToolTip("결과 확정을 '검토 후 확정'으로 둔 단계와, 자동 확정이지만 물리 타당성 판정이 주의 이상인 단계는 "
+                         "결과를 검토·확정해야 다음 차례로 진행합니다.")
         self.note_edit.setMinimumWidth(360)
         head = QHBoxLayout()
         head.setSpacing(8)
@@ -145,12 +145,12 @@ class MonitorPage(QWidget):
             name = QLabel(f"{r.stage_id}")
             name.setStyleSheet("font-weight:700;")
             guard = r.lock_confirmation != "manual"
-            info = QLabel(f"Wave {r.wave} · {r.test_id} · 평가 {r.max_evaluations}회"
+            info = QLabel(f"{r.wave + 1}번째 차례 · {r.test_id} · 시도 {r.max_evaluations}회"
                           + (f" · {GUARD_TEXT}" if guard else ""))
             theme.muted(info)
             if guard:
-                info.setToolTip("자동 Lock Stage지만 물리 타당성 판정이 주의 이상이거나 판정할 수 없어 사람이 이유를 "
-                                "적어 확정해야 다음 Wave로 진행합니다.")
+                info.setToolTip("자동 확정 단계지만 물리 타당성 판정이 주의 이상이거나 판정할 수 없어 사람이 이유를 "
+                                "적어 확정해야 다음 차례로 진행합니다.")
             state = QLabel("대기 전")
             theme.set_badge(state, "neutral")
             btn = QPushButton(CONFIRM_TEXT)
@@ -209,7 +209,7 @@ class MonitorPage(QWidget):
             btn.setEnabled(sid in wait)
             lab = self._labels[sid]
             if sid in wait:
-                lab.setText("확정 대기")
+                lab.setText("결과 확정 대기")
                 theme.set_badge(lab, "warning")
             elif sid in confirmed:
                 lab.setText("확정됨")
@@ -218,7 +218,7 @@ class MonitorPage(QWidget):
                 lab.setText("대기 전")
                 theme.set_badge(lab, "neutral")
         if wait:
-            self.lock_state.setText(f"확정 대기 {len(wait)}건")
+            self.lock_state.setText(f"결과 확정 대기 {len(wait)}건")
             theme.set_badge(self.lock_state, "warning")
         else:
             self.lock_state.setText("대기 없음")
@@ -244,7 +244,7 @@ class MonitorPage(QWidget):
             got = self.open_dialog(dlg)
             dlg.deleteLater()
             if got is None:
-                self._say("확정을 취소했습니다.")
+                self._say("결과 확정을 취소했습니다.")
                 return
             note = got
         try:
@@ -255,7 +255,7 @@ class MonitorPage(QWidget):
             return
         self.status = str(s.status)
         self._confirmed.add(stage_id)
-        self._say(f"{stage_id} Lock을 확정했습니다. 상태: {status_label(str(s.status))}")
+        self._say(f"{stage_id}의 결과를 확정했습니다. 상태: {status_label(str(s.status))}")
         btn = self.confirm_buttons.get(stage_id)
         if btn is not None:
             btn.setEnabled(False)

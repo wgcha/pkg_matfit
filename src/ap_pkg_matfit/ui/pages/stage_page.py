@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 from ap_pkg_matfit.application.fit_advisor import advisor_for
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.scatter_service import representative_tag
+from ap_pkg_matfit.domain.labels import GATE_POLICY_KO, LOCK_MODE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -29,12 +30,13 @@ from ap_pkg_matfit.ui.stage_model import (suggested_evaluations, ADAPTIVE_OPTIMI
 from ap_pkg_matfit.ui.view_models import describe_error, dump_recipe, load_recipe_dict, to_project_relative
 from ap_pkg_matfit.ui.widgets import FlowChart
 
-COLUMNS = ("ID", "시험", "케이스", "피팅 키", "평가 횟수", "게이트", "실행", "Lock 출력", "Lock 참조", "Lock 확정")
+COLUMNS = ("ID", "시험", "케이스", "피팅 변수", "시도 횟수", "기준 미달 시", "실행 순서", "넘길 값 이름", "앞 단계 확정값 받기",
+           "결과 확정")
 C_ID, C_TEST, C_CASES, C_KEYS, C_EVALS, C_GATE, C_EXEC, C_LOCK, C_FROM, C_CONFIRM = range(len(COLUMNS))
-EXEC_LABELS = ("직렬", "병렬")
+EXEC_LABELS = ("앞 단계 다음", "앞 단계와 동시에")
 BAD_ROW_BG = QColor("#fdecea")          # Lock 참조 순서 오류 행 바탕
 BAD_FG = "#c62828"
-GATE_LABELS = {"stop": "중단", "continue_with_warning": "경고 후 계속"}
+GATE_LABELS = dict(GATE_POLICY_KO)
 
 
 def _defaults(test: str) -> tuple[str, str]:
@@ -59,35 +61,34 @@ class StagePage(QWidget):
         self.fit = fit or FitPage(app)
 
         self.picker = RecipePicker(app.project_root)
-        self.picker.setToolTip("레시피를 고르면 바로 불러옵니다.")
+        self.picker.setToolTip("계획 파일을 고르면 바로 불러옵니다.")
         self.save_path = QLineEdit()
-        self.save_path.setPlaceholderText("저장 경로(비우면 불러온 레시피에 덮어쓰기)")
+        self.save_path.setPlaceholderText("저장 경로(비우면 불러온 계획 파일에 덮어쓰기)")
         self.save_btn = QPushButton("저장")
-        self.save_btn.setToolTip("레시피를 저장하고 바로 검증합니다(결과는 옆과 '검사' 카드에 표시).")
+        self.save_btn.setToolTip("계획 파일을 저장하고 바로 검사합니다(결과는 옆과 '검사' 카드에 표시).")
         self.run_btn = QPushButton("이 계획으로 실행")
-        self.run_btn.setToolTip("저장 → 검증(오류면 멈춤) → 제출 후 '5. 실행·진행 상황' 탭에서 진행을 보여 줍니다.")
+        self.run_btn.setToolTip("저장 → 검사(오류면 멈춤) → 실행 요청 후 '5. 실행·진행 상황' 탭에서 진행을 보여 줍니다.")
         theme.set_role("primary", self.run_btn)
         self.profile_combo = QComboBox()
-        self.profile_combo.setToolTip("이 계획을 실행할 실행 프로필(레시피 execution_profile). 1. 환경에서 고른 프로필이 "
-                                      "기본입니다.")
+        self.profile_combo.setToolTip("이 계획을 실행할 솔버 실행 설정. 1. 환경에서 고른 설정이 기본입니다(계획 파일의 execution_profile).")
         self.profile_combo.setMinimumWidth(170)
         self.lsdyna_check = QCheckBox("LS-DYNA 검증 포함")
         self.lsdyna_check.setChecked(True)
         self.lsdyna_check.setToolTip("GPU 솔버로 최적화하면 확정 재료카드를 LS-DYNA로 다시 풀어 GPU 결과와의 차이를 "
                                      "알려 줍니다(재최적화는 하지 않음). GPU 프로필일 때만 보입니다.")
         self.lsdyna_check.setVisible(False)
-        self.verdict = QLabel("레시피 없음")
+        self.verdict = QLabel("계획 파일 없음")
         theme.set_badge(self.verdict, "neutral")
-        self.add_btn = QPushButton("+ Stage 추가")
+        self.add_btn = QPushButton("+ 단계 추가")
         self.remove_btn = QPushButton("삭제")
         self.up_btn = QPushButton("위로")
         self.down_btn = QPushButton("아래로")
-        self.pick_btn = QPushButton("케이스·피팅 키 고르기")
-        self.pick_btn.setToolTip("선택한 Stage의 케이스(3단계)와 피팅 키(PKG 재료 × 재료 모델 파라미터)를 체크로 고릅니다. "
-                                 "표의 케이스·피팅 키 칸을 두 번 눌러도 열립니다.")
-        self.adaptive_check = QCheckBox("적응형 탐색(adaptive_lhs@3: 초기점 재중심·가장자리 패닝·조기 종료) 사용")
+        self.pick_btn = QPushButton("케이스·피팅 변수 고르기")
+        self.pick_btn.setToolTip("선택한 단계의 케이스(3. 시험 케이스·데이터 탭)와 피팅 변수(PKG 재료 × 재료 모델 파라미터)를 체크로 고릅니다. "
+                                 "표의 케이스·피팅 변수 칸을 두 번 눌러도 열립니다.")
+        self.adaptive_check = QCheckBox("적응형 탐색(첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄) 사용")
         self.adaptive_check.setChecked(adaptive_default)
-        self.table = theme.Table(COLUMNS, "레시피를 불러오면 Stage가 표시됩니다.")
+        self.table = theme.Table(COLUMNS, "계획 파일을 불러오면 단계가 표시됩니다.")
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed)
         self.table.verticalHeader().setDefaultSectionSize(42)
@@ -95,7 +96,7 @@ class StagePage(QWidget):
         self.wave_label = QLabel("")
         theme.muted(self.wave_label)
         self.issue_table = theme.Table(["행", "내용"], "편집 중 발견된 문제가 없습니다.")
-        self.result_label = QLabel("레시피를 고르면 불러와 검증합니다.")
+        self.result_label = QLabel("계획 파일을 고르면 불러와 검사합니다.")
         self.result_label.setWordWrap(True)
         self.message = QLabel("")
         self.message.setWordWrap(True)
@@ -105,9 +106,9 @@ class StagePage(QWidget):
         theme.set_tone(self.keys_warn, "danger")
         self.keys_warn.setVisible(False)
 
-        top, tl = theme.card("Stage 편집기", "행마다 시험·케이스·피팅 키·평가 횟수·게이트를 정하고, 앞 Stage와 같은 "
-                                         "Wave에서 동시에 돌릴 Stage는 실행을 '병렬'로 둡니다. Lock 확정 manual은 "
-                                         "결과를 검토·확정해야 다음 Wave로 넘어갑니다.")
+        top, tl = theme.card("최적화 단계 표", "행마다 시험·케이스·피팅 변수·시도 횟수·기준 미달 시 동작을 정하고, 앞 단계와 같은 "
+                                         "실행 차례에서 동시에 돌릴 단계는 실행 순서를 '앞 단계와 동시에'로 둡니다. 결과 확정이 '검토 후 확정'이면 "
+                                         "결과를 검토·확정해야 다음 차례로 넘어갑니다.")
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addWidget(self.picker, 1)
@@ -129,7 +130,7 @@ class StagePage(QWidget):
         tl.addWidget(self.table, 1)
         tl.addWidget(self.keys_warn)
         tl.addWidget(self.message)
-        wave, wl = theme.card("Wave 미리보기", "같은 열의 Stage는 한 Wave에서 라운드를 맞춰 동시에 평가합니다.",
+        wave, wl = theme.card("실행 순서 미리보기", "같은 열의 단계는 회차를 맞춰 동시에 실행합니다.",
                               spacing=6)
         wl.addWidget(self.wave_chart)
         wl.addWidget(self.wave_label)
@@ -153,8 +154,8 @@ class StagePage(QWidget):
         self._vsplit, self._bottom = split, bottom
 
         self.sub_tabs = QTabWidget()
-        self.sub_tabs.addTab(editor, "Stage 편집기")
-        self.sub_tabs.addTab(self.fit, "단독 Stage 실행")
+        self.sub_tabs.addTab(editor, "최적화 단계 표")
+        self.sub_tabs.addTab(self.fit, "이 단계만 실행")
         lay = theme.page_layout(self)
         lay.addWidget(self.sub_tabs, 1)
 
@@ -239,7 +240,7 @@ class StagePage(QWidget):
     def open_picker(self, row: int) -> bool:
         dlg = self.picker_dialog(row)
         if dlg is None:
-            self.message.setText("Stage 행을 고르세요.")
+            self.message.setText("단계 행을 고르세요.")
             return False
         if dlg.exec() != StagePickDialog.Accepted:
             return False
@@ -283,7 +284,7 @@ class StagePage(QWidget):
             return ""
         if pick.conflict:
             used = ", ".join(f"{pid}({', '.join(cs)})" for pid, cs in pick.cases.items())
-            return (f"⚠ Stage 케이스의 시험 레시피 PKG가 서로 다릅니다: {used}. 한 계획은 PKG 하나만 씁니다 — "
+            return (f"⚠ 단계 케이스의 시험 레시피 PKG가 서로 다릅니다: {used}. 한 계획은 PKG 하나만 씁니다 — "
                     f"같은 PKG로 확정한 케이스만 고르세요.")
         old = pi.get("package")
         if pick.package_id is None or pick.package_id == old:
@@ -346,7 +347,8 @@ class StagePage(QWidget):
             for k in r.material_keys:
                 spec = o.get(k)
                 if k in locked:            # 컴파일러 KEY_OVERLAP과 같은 규칙: Lock으로 받은 키는 다시 탐색할 수 없다
-                    bad[k] = f"Lock {r.lock_from}으로 고정된 키(탐색 불가)"
+                    src_name = "프로젝트의 확정값 파일" if r.lock_from.startswith("project:") else f"앞 단계 {r.lock_from.partition('.')[0]}"
+                    bad[k] = f"{src_name}에서 확정된 값이라 탐색하지 않음"
                 elif spec is None:
                     bad[k] = "PKG 재료·재료 모델에 없음"
                 elif not spec.enabled:  # type: ignore[attr-defined]
@@ -380,9 +382,9 @@ class StagePage(QWidget):
             mats = ", ".join(sorted(self._pkg_materials() or ()))
             rows = "; ".join(f"{self.model.rows[i].stage_id}: " + ", ".join(f"{k}({why})" for k, why in d.items())
                              for i, d in bad.items())
-            self.keys_warn.setText(f"⚠ 지금 PKG 재료 모델로 탐색할 수 없는 피팅 키 — {rows}. PKG의 재료 키·재료 모델이 "
-                                   f"바뀌었을 수 있습니다(지금 재료 키: {mats}). [케이스·피팅 키 고르기]로 고친 뒤 [저장]하세요. "
-                                   "그대로면 실행 전 검증에서 막힙니다.")
+            self.keys_warn.setText(f"⚠ 지금 PKG 재료 모델로 탐색할 수 없는 피팅 변수 — {rows}. PKG의 재료 이름·재료 모델이 "
+                                   f"바뀌었을 수 있습니다(지금 재료 이름: {mats}). [케이스·피팅 변수 고르기]로 고친 뒤 [저장]하세요. "
+                                   "그대로면 실행 전 검사에서 막힙니다.")
         self.keys_warn.setVisible(bool(bad))
 
     def cases_changed(self) -> None:
@@ -407,7 +409,7 @@ class StagePage(QWidget):
             r.cases = tuple(c for c in r.cases if c in known)
         self.rebuild_table()
         self._mark_dirty()
-        self.message.setText(f"삭제된 케이스를 Stage 케이스 열에서 뺐습니다: {', '.join(gone)} — 저장하세요.")
+        self.message.setText(f"삭제된 케이스를 단계의 케이스 열에서 뺐습니다: {', '.join(gone)} — 저장하세요.")
 
     # ---- 불러오기·저장
     def _rel(self) -> str:
@@ -434,10 +436,10 @@ class StagePage(QWidget):
         upgraded = self.model.upgrade_objectives()       # 예전 기본 충격 목적함수 → v2(이슈 88)
         note = self.sync_package()        # 계획 PKG를 연결 레시피 PKG로(이슈 76)
         if upgraded and not note.startswith("⚠"):
-            note = " ".join(n for n in (note, f"충격 목적함수를 시작점 정렬판(impact_curve_damage_v2)으로 바꿨습니다"
+            note = " ".join(n for n in (note, f"충격 목적함수를 시작점 맞춤 방식으로 바꿨습니다"
                                               f"({', '.join(upgraded)})") if n)
         self.rebuild_table()
-        loaded = f"{rel}: Stage {len(self.model.rows)}개를 불러왔습니다."
+        loaded = f"{rel}: 단계 {len(self.model.rows)}개를 불러왔습니다."
         if note and not note.startswith("⚠"):
             self.save_and_validate()      # 맞춘 PKG를 파일에도 바로 써서 검증이 그 PKG를 본다
             self.message.setText(f"{loaded} {note} — 저장했습니다.")
@@ -455,14 +457,14 @@ class StagePage(QWidget):
         try:
             issues = list(self._app.run_service.validate_recipe(rel, None, self.lsdyna_check.isChecked()))
         except Exception as e:  # noqa: BLE001
-            self._show_verdict(f"{rel} {what} · {describe_error(e)}", "검증 오류", "danger")
+            self._show_verdict(f"{rel} {what} · {describe_error(e)}", "검사 오류", "danger")
             self.issue_table.setRowCount(0)
             return False
         errors = [i for i in issues if i.severity == "error"]
         if errors:
-            self._show_verdict(f"{rel} {what} · 검증 실패: 오류 {len(errors)}건", f"오류 {len(errors)}건", "danger")
+            self._show_verdict(f"{rel} {what} · 검사 실패: 오류 {len(errors)}건", f"오류 {len(errors)}건", "danger")
         else:
-            self._show_verdict(f"{rel} {what} · 검증 통과", "검증 통과", "success")
+            self._show_verdict(f"{rel} {what} · 검사 통과", "검사 통과", "success")
         self.issue_table.setRowCount(len(issues))
         for r, i in enumerate(issues):
             self.issue_table.setItem(r, 0, QTableWidgetItem(i.path))
@@ -515,14 +517,14 @@ class StagePage(QWidget):
 
     def _profile_tip(self) -> None:
         pid = str(self.profile_combo.currentData() or "")
-        tip = "이 계획을 실행할 실행 프로필(레시피 execution_profile). 1. 환경에서 고른 프로필이 기본입니다."
+        tip = "이 계획을 실행할 솔버 실행 설정. 1. 환경에서 고른 설정이 기본입니다(계획 파일의 execution_profile)."
         cat = getattr(self._app, "profile_catalog", None)
         try:
             p = cat.execution(pid) if cat is not None and pid else None
         except Exception:  # noqa: BLE001
             p = None
         if p is not None:   # ncpu·동시 작업은 이 프로필 기준(1. 환경 고급 설정의 덮어쓰기 포함)
-            tip += f"\n{pid}: 솔버 {p.solver_ref} · ncpu {p.ncpu} · 동시 작업 {p.max_parallel_jobs}"
+            tip += f"\n{pid}: 솔버 {p.solver_ref} · ncpu {p.ncpu} · 동시 해석 {p.max_parallel_jobs}"
         self.profile_combo.setToolTip(tip)
         self.lsdyna_check.setVisible(bool(p is not None and p.solver_mode == "gpu"))
 
@@ -588,10 +590,10 @@ class StagePage(QWidget):
     def run_plan(self) -> str | None:
         """[이 계획으로 실행]: 저장 → 검증(오류면 멈추고 이 탭에 표시) → 제출. 제출한 run_id(실패면 None)."""
         if not self.model.rows:
-            self._show_verdict("실행할 Stage가 없습니다. 레시피를 고르세요.", "레시피 없음", "warning")
+            self._show_verdict("실행할 단계가 없습니다. 계획 파일을 고르세요.", "계획 파일 없음", "warning")
             return None
         if not self.save_and_validate():
-            self.message.setText("검증 오류가 있어 실행하지 않았습니다. 아래 '검사'의 문제를 고친 뒤 다시 누르세요.")
+            self.message.setText("검사 오류가 있어 실행하지 않았습니다. 아래 '검사'의 문제를 고친 뒤 다시 누르세요.")
             theme.set_tone(self.message, "danger")
             return None
         try:
@@ -602,7 +604,7 @@ class StagePage(QWidget):
             self.message.setText(describe_error(e))
             theme.set_tone(self.message, "danger")
             return None
-        self.message.setText(f"제출됨: {run_id} ({self._saved_rel}). '5. 실행·진행 상황' 탭에서 진행을 봅니다.")
+        self.message.setText(f"실행 요청됨: {run_id} ({self._saved_rel}). '5. 실행·진행 상황' 탭에서 진행을 봅니다.")
         theme.set_tone(self.message, "success")
         self.plan_submitted.emit(run_id)
         return run_id
@@ -678,7 +680,7 @@ class StagePage(QWidget):
                     it.setToolTip("두 번 누르면 체크로 고릅니다.")
                 t.setItem(i, c, it)
             test = self._combo(TEST_KINDS.ids(), r.test)       # 시험 목록 = 등록된 시험 종류
-            test.setToolTip(f"목적함수 {r.objective} · 게이트 프로필 {r.gate_profile} · 최적화기 {r.optimizer}")
+            test.setToolTip(f"목적함수 {r.objective} · 합격 기준 세트 {r.gate_profile} · 탐색 방법 {r.optimizer}")
             t.setCellWidget(i, C_TEST, test)
             spin = QSpinBox()
             spin.setRange(1, 100000)
@@ -689,9 +691,9 @@ class StagePage(QWidget):
             ex = self._combo(("serial", "parallel"), "parallel" if r.parallel else "serial",
                              {"serial": EXEC_LABELS[0], "parallel": EXEC_LABELS[1]})
             if i == 0:
-                ex.model().item(1).setEnabled(False)       # 첫 Stage는 병렬 불가
+                ex.model().item(1).setEnabled(False)       # 첫 단계는 병렬 불가
             t.setCellWidget(i, C_EXEC, ex)
-            t.setCellWidget(i, C_CONFIRM, self._combo(LOCK_MODES, r.lock_confirmation))
+            t.setCellWidget(i, C_CONFIRM, self._combo(LOCK_MODES, r.lock_confirmation, LOCK_MODE_KO))
             t.setCellWidget(i, C_FROM, self._lock_combo(i, r.lock_from))
         for i in range(t.rowCount()):
             t.setRowHeight(i, 42)
@@ -730,7 +732,7 @@ class StagePage(QWidget):
             r.material_keys = keys
             if spin is not None:
                 spin.setToolTip(f"권장: max(12, 변수 {len(keys)}개 × 10) = {suggested_evaluations(len(keys))}회. "
-                                "적응형 LHS는 이 횟수를 1/2 → 1/4 → 1/4 라운드로 나눕니다.")
+                                "적응형 LHS는 이 횟수를 세 회차(1/2·1/4·1/4)로 나눠 진행합니다.")
             r.lock_output = txt(C_LOCK)
             fw = t.cellWidget(i, C_FROM)
             r.lock_from = str(fw.currentData() or "") if fw is not None else txt(C_FROM)
@@ -792,7 +794,7 @@ class StagePage(QWidget):
         for ref in self.lock_choices(i):
             c.addItem(ref, ref)
         if current and c.findData(current) < 0:          # project: 참조 등 목록 밖 값은 그대로 보존
-            c.addItem(f"{current} (앞 Stage 아님)", current)
+            c.addItem(f"{current} (앞 단계 아님)", current)
         c.setCurrentIndex(max(0, c.findData(current)))
         c.setToolTip(self.lock_tooltip(i, current))
         c.currentIndexChanged.connect(self._widget_changed)
@@ -863,17 +865,22 @@ class StagePage(QWidget):
                 return {k: v for k, v in lock.values.as_dict().items() if k in lock.keys}
         return {}
 
+    @staticmethod
+    def _ref_text(ref: str) -> str:
+        """확정값 참조의 화면 표기: `project:<경로>#sha256=…` → 경로만(파일 식별값은 뺀다)."""
+        return ref[len("project:"):].partition("#")[0] if ref.startswith("project:") else ref
+
     def lock_tooltip(self, i: int, ref: str) -> str:
         if not ref:
-            return "앞 Stage의 Lock 출력을 고르면 그 피팅 키를 확정 값으로 고정해 받습니다(이 Stage에서는 탐색하지 않음)."
+            return "앞 단계의 넘길 값을 고르면 그 피팅 변수를 확정값으로 고정해 받습니다(이 단계에서는 탐색하지 않음)."
         keys = self.locked_keys(i) if i < len(self.model.rows) else ()
         vals = self._lock_values(ref)
         if vals:
             body = ", ".join(f"{k} = {v:.6g}" for k, v in sorted(vals.items()))
-            return f"Lock {ref} 고정 값(읽기 전용, 마지막 확정): {body}"
+            return f"앞 단계 확정값 {self._ref_text(ref)}(읽기 전용, 마지막 확정): {body}"
         if keys:
-            return f"Lock {ref} 고정 키(읽기 전용): {', '.join(keys)} — 값은 실행에서 앞 Stage가 확정합니다."
-        return f"Lock {ref}"
+            return f"앞 단계 확정값 {self._ref_text(ref)}의 고정 변수(읽기 전용): {', '.join(keys)} — 값은 실행에서 앞 단계가 확정합니다."
+        return f"앞 단계 확정값 {self._ref_text(ref)}"
 
     def lock_problems(self) -> dict[int, str]:
         """Lock 참조가 앞 Stage의 Lock 출력이 아닌 행 → 사유(컴파일러와 같은 규칙, `StageModel.lock_order_issues`)."""
@@ -924,7 +931,7 @@ class StagePage(QWidget):
         """편집 뒤: 버튼 옆 배지를 '저장 안 됨'으로(검증은 [저장]·[이 계획으로 실행] 때 자동)."""
         self._dirty = True
         self.verdict.setText("저장 안 된 변경")
-        self.verdict.setToolTip("[저장]하면 바로 검증합니다. [이 계획으로 실행]도 먼저 저장·검증합니다.")
+        self.verdict.setToolTip("[저장]하면 바로 검사합니다. [이 계획으로 실행]도 먼저 저장·검사합니다.")
         theme.set_badge(self.verdict, "warning")
 
     # ---- 미리보기
@@ -935,15 +942,15 @@ class StagePage(QWidget):
         for i, (r, w) in enumerate(zip(rows, waves)):
             same = sum(1 for x in waves if x == w) > 1
             sub = f"{test_label(r.test)} · {r.max_evaluations}회"
-            nodes.append(Node(f"s{i}", f"W{w} · {r.stage_id or '?'}", sub + (" · 병렬" if same else ""),
+            nodes.append(Node(f"s{i}", f"{w + 1}번째 차례 · {r.stage_id or '?'}", sub + (" · 동시 실행" if same else ""),
                               column=2 * w))
             if r.lock_output:
-                nodes.append(Node(f"lock{i}", "Lock" + (" (manual)" if r.lock_confirmation == "manual" else ""),
+                nodes.append(Node(f"lock{i}", "결과 확정" + (" (검토 후)" if r.lock_confirmation == "manual" else ""),
                                   r.lock_output, column=2 * w + 1))
         nodes.sort(key=lambda n: n.column)
         self.wave_chart.set_nodes(nodes)
         n_w = (max(waves) + 1) if waves else 0
-        self.wave_label.setText(f"Stage {len(rows)}개 · Wave {n_w}개" if rows else "Stage가 없습니다.")
+        self.wave_label.setText(f"단계 {len(rows)}개 · 실행 차례 {n_w}개" if rows else "단계가 없습니다.")
         problems = self.model.issues()
         self.table.setToolTip("\n".join(f"행 {i + 1}: {m}" for i, m in problems))
         self.mark_lock_rows()
@@ -951,7 +958,7 @@ class StagePage(QWidget):
             self.message.setText("편집 중 문제: " + " / ".join(f"행 {i + 1} {m}" for i, m in problems[:3]))
             theme.set_tone(self.message, "warning")
         elif rows:
-            self.message.setText(f"편집 중 문제 없음 · Wave {n_w}개(최종 판정은 [저장] 때 자동 검증)")
+            self.message.setText(f"편집 중 문제 없음 · 실행 차례 {n_w}개(최종 판정은 [저장] 때 자동 검사)")
             theme.set_tone(self.message, "success")
 
 

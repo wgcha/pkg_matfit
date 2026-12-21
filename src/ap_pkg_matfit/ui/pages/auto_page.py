@@ -1,6 +1,8 @@
 """실행·진행 상황 화면: 실행 목록(진행 중·끝난 실행, 최신순)에서 고르면 진행(플로차트·오버레이·수렴·최적 파라미터)과
-취소·이어서 실행을 보여 준다. 새 실행은 '4. 최적화 계획' 탭의 [이 계획으로 실행]으로 제출한다."""
+취소·이어서 실행을 보여 준다. 새 실행은 '4. 최적화 계획' 탭의 [이 계획으로 실행]으로 요청한다."""
 from __future__ import annotations
+
+from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QAbstractItemView, QLabel, QSplitter, QTableWidgetItem, QWidget
@@ -13,17 +15,27 @@ from ap_pkg_matfit.ui.pages.run_panel import RunPanel
 from ap_pkg_matfit.ui.view_models import describe_error, status_label
 
 MODE_KO = {"recipe": "최적화", "model_only": "모델 생성"}
-RUN_COLUMNS = ("시작(UTC)", "레시피", "종류", "상태")
+RUN_COLUMNS = ("시작 시각", "계획 파일", "종류", "상태")
 C_TIME, C_RECIPE, C_MODE, C_STATUS = range(len(RUN_COLUMNS))
 
 
+def _local(dt):  # noqa: ANN001, ANN202 - datetime(UTC) → 현지 시각 글
+    return dt.replace(tzinfo=timezone.utc).astimezone().strftime("%m-%d %H:%M")
+
+
 def _time_text(utc: str, run_id: str) -> str:
-    """'2026-12-11T09:00:00...Z' → '12-11 09:00'. 없으면 run_id의 시각 부분."""
+    """'2026-12-11T09:00:00...Z'(UTC) → 현지 시각 '12-11 18:00'. 없으면 run_id의 시각 부분. 읽지 못하면 UTC 그대로."""
     if len(utc) >= 16:
-        return f"{utc[5:10]} {utc[11:16]}"
+        try:
+            return _local(datetime.strptime(utc[:16], "%Y-%m-%dT%H:%M"))
+        except ValueError:
+            return f"{utc[5:10]} {utc[11:16]}"
     part = run_id.split("-")[1] if run_id.count("-") >= 2 else ""
     if len(part) >= 13:                                  # 20261211T090000Z
-        return f"{part[4:6]}-{part[6:8]} {part[9:11]}:{part[11:13]}"
+        try:
+            return _local(datetime.strptime(part[:13], "%Y%m%dT%H%M"))
+        except ValueError:
+            return f"{part[4:6]}-{part[6:8]} {part[9:11]}:{part[11:13]}"
     return run_id
 
 
@@ -41,7 +53,7 @@ class AutoPage(QWidget):
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
-        advisor = advisor_for(app)          # 변수 판별 한 줄(단계 22 K3)
+        advisor = advisor_for(app)          # 변수 판별 한 줄
         self.panel = RunPanel(app.run_service, root=app.project_root, monitor=True,
                               advisor=advisor.monitor_advice if advisor is not None else None)
         left, ll = theme.card("실행 목록", "최신순. 고르면 오른쪽에 그 실행의 진행·결과를 보여 줍니다.", spacing=6)
@@ -70,7 +82,7 @@ class AutoPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
             return
-        rows = [(rd.run_brief(root, s.run_id), s) for s in reversed(runs)]   # list_runs는 제출 순 → 최신이 위
+        rows = [(rd.run_brief(root, s.run_id), s) for s in reversed(runs)]   # list_runs는 요청 순 → 최신이 위
         t = self.run_table
         t.blockSignals(True)
         t.setRowCount(len(rows))
@@ -136,7 +148,7 @@ class AutoPage(QWidget):
                 it.setText(status_label(str(s.status)))
 
     def attach_run(self, run_id: str) -> None:
-        """제출·재접속·목록 선택으로 정해진 실행을 이 화면에 연결한다(목록 선택도 맞춘다)."""
+        """실행 요청·재접속·목록 선택으로 정해진 실행을 이 화면에 연결한다(목록 선택도 맞춘다)."""
         self.panel.set_run(run_id)
         if run_id not in self.run_ids():
             self.refresh_runs()

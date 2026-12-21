@@ -49,8 +49,8 @@ def test_advice_button_replaces_test_suggestion_and_checks_fit_only(make_window,
     assert "피팅 추천" in _row(dlg, "emc.static_e").text()
     line = dlg.advice_line.text()
     assert dlg.advice_line.isVisibleTo(dlg)
-    assert line.startswith("추천: 변수 1개(정해지는 방향 1, 예산 기준 1)")  # 계획 평가 수 6 → ⌊6/10⌋ → 1
-    assert "함께 움직임 die.static_e~emc.static_e" in line and "근거: 카탈로그·적층, 추정" in line
+    assert line.startswith("추천: 변수 1개(데이터로 정할 수 있는 변수 1개, 시도 횟수 기준 1)")  # 계획 평가 수 6 → ⌊6/10⌋ → 1
+    assert "효과가 겹침 die.static_e~emc.static_e" in line and "근거: 참고값표·적층 계산, 추정" in line
     assert page.apply_pick(0, dlg.checked_cases(), dlg.checked_keys())
     assert page.model.rows[0].material_keys == ("emc.static_e",)
     dlg.close()
@@ -83,7 +83,7 @@ def test_insensitive_key_greyed_and_doe_basis_after_run(make_window, tmp_path):
     page, dlg = _dialog(win, project)
     dlg.apply_suggestion()
     assert dlg.advice.basis == "doe" and dlg.advice.notes[0] == f"최근 실행 {rid} DOE 기준"
-    assert "근거: 최근 실행 DOE n=" in dlg.advice_line.text()
+    assert "근거: 최근 실행의 첫 DOE 결과 n=" in dlg.advice_line.text()
     dlg.close()
 
 
@@ -126,12 +126,12 @@ def test_monitor_identifiability_line(qapp, project):
     # 굽힘 6회 < 8 → 사전(카탈로그·적층) 근거: 문구가 그 근거를 밝히고 사전 근거의 방향 수를 보인다(검증 지적 L2)
     adv = fa.advise_run(rid, "static_fit")
     assert n < min_samples(2) and adv.basis == "prior" and adv.r_eff == 1
-    assert f"표본 부족(필요 8) → {IDENT_PRIOR} 정해지는 방향 1 / 변수 2 · " in text and IDENT_RULE not in text
-    assert "함께 움직임 die.static_e~emc.static_e" in text
+    assert f"DOE 점 부족(필요 8) → {IDENT_PRIOR} 데이터로 정할 수 있는 변수 1개 / 전체 2개 · " in text and IDENT_RULE not in text
+    assert "효과가 겹침 die.static_e~emc.static_e" in text
     # 충격 4회 < 8, 충격은 사전 근거 없음 → 규칙만: 방향 판정 안 함, 카탈로그·적층 문구 없음
     imp = fa.monitor_advice(rid, "impact_fit")
     assert imp is not None and imp.basis == "rule"
-    assert f"표본 부족(필요 8) → {IDENT_RULE}" in ident_text(imp) and IDENT_PRIOR not in ident_text(imp)
+    assert f"DOE 점 부족(필요 8) → {IDENT_RULE}" in ident_text(imp) and IDENT_PRIOR not in ident_text(imp)
     # 버튼 없음: 추천기가 있어도 버튼(개수·문구)이 추천기 없는 패널과 같다
     labels = [b.text() for b in panel.findChildren(QPushButton)]
     assert labels and labels == [b.text() for b in plain.findChildren(QPushButton)]
@@ -156,8 +156,8 @@ def test_monitor_line_shows_actual_fallback_reason(qapp, project, monkeypatch):
     assert adv is not None and adv.basis == "prior" and adv.n_samples >= need and adv.notes[0] == WHY_NO_FEATURES
     panel = _monitor(app, rid, fa.monitor_advice)
     text = panel.ident_label.text()
-    assert text == ident_text(adv) and f"{WHY_NO_FEATURES} → {IDENT_PRIOR} 정해지는 방향" in text
-    assert "표본 부족" not in text
+    assert text == ident_text(adv) and f"{WHY_NO_FEATURES} → {IDENT_PRIOR} 데이터로 정할 수 있는 변수" in text
+    assert "DOE 점 부족" not in text
 
 
 def test_advice_line_labels_cap_by_its_source():
@@ -166,9 +166,9 @@ def test_advice_line_labels_cap_by_its_source():
     S = np.array([[10.0, 10.0], [0.0, 1.2]])                      # r_eff 1, 두 키 모두 잔차 ≥ 1 (합성)
     rank = I.advise(S, ["m.p", "m.q"], budget=40, basis="prior")
     assert rank.cap == rank.r_eff == 1 and rank.key("m.p").reasons[0] == "RANK"
-    assert advice_summary(rank).startswith("추천: 변수 1개(정해지는 방향 1, 예산 기준 4)")
+    assert advice_summary(rank).startswith("추천: 변수 1개(데이터로 정할 수 있는 변수 1개, 시도 횟수 기준 4)")
     auto = I.advise(S, ["m.p", "m.q"], budget=None, basis="prior")
-    assert advice_summary(auto).startswith("추천: 변수 1개(정해지는 방향 1, 예산 자동)")
+    assert advice_summary(auto).startswith("추천: 변수 1개(데이터로 정할 수 있는 변수 1개, 시도 횟수 자동)")
     tight = I.advise(np.diag([5.0, 4.0, 3.0]), ["a.x", "b.x", "c.x"], budget=20, basis="prior")
     assert tight.cap == 2 < tight.r_eff and tight.key("c.x").reasons == ("BUDGET",)
-    assert advice_summary(tight).startswith("추천: 변수 2개(정해지는 방향 3, 예산 기준 2)")
+    assert advice_summary(tight).startswith("추천: 변수 2개(데이터로 정할 수 있는 변수 3개, 시도 횟수 기준 2)")

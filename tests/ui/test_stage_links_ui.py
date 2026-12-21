@@ -106,12 +106,12 @@ def test_lock_reference_combo_shows_locked_keys_and_matches_compiler(make_window
     # Lock으로 받은 키를 다시 탐색하면: 화면 검사와 컴파일러가 같은 판정(오류)
     page.table.item(1, C_KEYS).setText("emc.dynamic_e, emc.static_e")
     assert "emc.static_e" in page.key_problems().get(1, {})
-    assert "Lock" in page.key_problems()[1]["emc.static_e"]
+    assert "확정된 값이라 탐색하지 않음" in page.key_problems()[1]["emc.static_e"]
     page.save_path.setText("recipes/lock_overlap.yaml")
     assert not page.save_and_validate()
     issues = app.run_service.validate_recipe("recipes/lock_overlap.yaml", None)
     assert any(i.severity == "error" and "emc.static_e" in (i.path + i.message) for i in issues), issues
-    # Lock 출력 이름을 바꾸면 참조 목록이 따라간다
+    # 넘길 값 이름을 바꾸면 참조 목록이 따라간다
     page.table.item(1, C_KEYS).setText("emc.dynamic_e")
     page.table.item(0, 7).setText("props")
     combo = page.table.cellWidget(1, C_FROM)
@@ -123,7 +123,7 @@ def test_lock_reference_combo_shows_locked_keys_and_matches_compiler(make_window
     submit_and_run(app, project.recipe_path)
     page.picker.choose(project.recipe_path)
     tip = page.table.cellWidget(1, C_FROM).toolTip()
-    assert "고정 값" in tip and "die.static_e =" in tip, tip
+    assert "앞 단계 확정값" in tip and "die.static_e =" in tip, tip
 
 
 # ---------------------------------------------------------------- 2. 1. 환경 프로필 → 4번 계획 → 실행
@@ -344,7 +344,7 @@ def test_project_lock_reference_keys_match_compiler(make_window, project):
     page.rebuild_table()
     assert page.locked_keys(1) == ("die.static_e", "emc.static_e")      # 파일의 keys
     page.table.item(1, C_KEYS).setText("emc.dynamic_e, emc.static_e")
-    assert "Lock" in page.key_problems().get(1, {}).get("emc.static_e", "")
+    assert "확정된 값이라 탐색하지 않음" in page.key_problems().get(1, {}).get("emc.static_e", "")
     page.save_path.setText("recipes/project_lock.yaml")
     assert not page.save_and_validate()
     issues = app.run_service.validate_recipe("recipes/project_lock.yaml", None)
@@ -354,7 +354,7 @@ def test_project_lock_reference_keys_match_compiler(make_window, project):
     page.save_and_validate()
     issues = app.run_service.validate_recipe("recipes/project_lock.yaml", None)
     assert not any(i.code == "KEY_OVERLAP" for i in issues), issues
-    assert "고정 값" in page.lock_tooltip(1, page.model.rows[1].lock_from)
+    assert "앞 단계 확정값" in page.lock_tooltip(1, page.model.rows[1].lock_from)
 
 
 
@@ -495,6 +495,6 @@ def test_stage_plan_package_conflict_warns_without_change(make_window, tmp_path)
     page.picker.choose(fx.recipe_path)
     assert page.recipe_package() == "pkg_pop"
     assert "package: pkg_pop" in (fx.root / fx.recipe_path).read_text(encoding="utf-8")
-    assert "⚠ Stage 케이스의 시험 레시피 PKG가 서로 다릅니다" in page.message.text()
+    assert "⚠ 단계 케이스의 시험 레시피 PKG가 서로 다릅니다" in page.message.text()
     rows = _recipe_issue_rows(page)
     assert len(rows) == 1 and "pkg_imp_a로 확정" in rows[0]
