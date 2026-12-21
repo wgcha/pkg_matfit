@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLin
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.ports import MaterialQuery
+from ap_pkg_matfit.domain.labels import ERROR_CODE_KO, label
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
@@ -16,6 +17,8 @@ from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.view_models import describe_error, parse_study_spec
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
+
+_VARIANT_STATUS_KO = {"ok": "성공", "partial": "일부 성공", "failed": "실패", "not_evaluated": "계산 못 함"}
 
 class LibraryPanel(QWidget):
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
@@ -27,10 +30,10 @@ class LibraryPanel(QWidget):
         self.refresh_btn = QPushButton("검색")
         self.import_btn = QPushButton("폴더에서 가져오기...")
         self.register_btn = QPushButton("승인 결과를 라이브러리에 등록")
-        self.register_btn.setToolTip("'승인·발행' 탭에서 고른 실행의 승인된 물성을 라이브러리 카드로 등록합니다.")
+        self.register_btn.setToolTip("'승인·내보내기' 탭에서 고른 실행의 승인된 물성을 라이브러리 카드로 등록합니다.")
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.table = theme.Table(["카드 ID", "이름", "모델", "출처", "판독"],
+        self.table = theme.Table(["카드 ID", "이름", "모델", "출처", "읽기"],
                                  "라이브러리가 비어 있습니다. 폴더에서 가져오거나 승인 결과를 등록하세요.")
         theme.set_role("primary", self.register_btn)
         theme.muted(self.message)
@@ -39,14 +42,14 @@ class LibraryPanel(QWidget):
         self.detail_meta = QLabel("")
         self.detail_meta.setWordWrap(True)
         theme.muted(self.detail_meta)
-        self.detail_table = theme.Table(["파라미터", "값"], "판독 가능한 파라미터가 없습니다.")
+        self.detail_table = theme.Table(["파라미터", "값"], "읽은 값이 없습니다.")
         self.detail_canvas, self.detail_fig = make_canvas(3, 2.4)
         row = QHBoxLayout()
         for w in (self.filter_edit, self.refresh_btn, self.import_btn, self.register_btn):
             row.addWidget(w)
         main, ml = theme.card("설계안 비교 카드(이 프로젝트)")
         # 단계 18 L2 §9.4: 전역 재료카드 라이브러리(1번 탭)와 이름이 겹치지 않게 한 줄 안내
-        self.pointer = QLabel("전역 재료카드 라이브러리는 1. 환경 › 재료카드 라이브러리")
+        self.pointer = QLabel("공용 재료카드 라이브러리는 1. 환경 › 재료카드 라이브러리")
         theme.muted(self.pointer)
         ml.addWidget(self.pointer)
         ml.addLayout(row)
@@ -83,7 +86,7 @@ class LibraryPanel(QWidget):
         self.table.setRowCount(len(recs))
         for r, rec in enumerate(recs):
             vals = (rec.card_id, rec.name, rec.model_ref, rec.source,
-                    "판독 가능" if rec.parameters is not None else "판독 불가")
+                    "읽음" if rec.parameters is not None else "값을 읽을 수 없음")
             for c, v in enumerate(vals):
                 self.table.setItem(r, c, QTableWidgetItem(v))
 
@@ -117,7 +120,7 @@ class LibraryPanel(QWidget):
         keys = sorted({k for x in recs if x.parameters is not None for k, v in x.parameters.values
                        if k.endswith("_e")})
         if not keys:
-            empty_axes(ax, "비교할 탄성계수 키가 없습니다.")
+            empty_axes(ax, "비교할 탄성계수 변수가 없습니다.")
         else:
             theme.style_axes(ax, grid_axis="x")
             h = 0.8 / len(recs)
@@ -176,7 +179,7 @@ class StudyPanel(QWidget):
         self.open_btn.setEnabled(False)
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.table = theme.Table(["설계안", "상태", "오류 코드", "카드", "패키지"],
+        self.table = theme.Table(["설계안", "상태", "오류", "카드", "패키지"],
                                  "study.json을 고르면 설계안이 표시됩니다(설계안별 패키지 선택 가능).")
         self._spec = None                      # 불러온 DesignStudySpec(설계안별 패키지 편집 대상)
         self.load_btn = QPushButton("불러오기")
@@ -240,7 +243,7 @@ class StudyPanel(QWidget):
             combo.setCurrentIndex(max(0, combo.findData(v.package_id)) if v.package_id else 0)
             self.table.setItem(r, 0, QTableWidgetItem(v.variant_id))
             self.table.setCellWidget(r, 4, combo)
-            for c, val in ((1, "대기"), (2, ""), (3, ", ".join(v.card_ids))):
+            for c, val in ((1, "대기 중"), (2, ""), (3, ", ".join(v.card_ids))):
                 self.table.setItem(r, c, QTableWidgetItem(val))
         self.message.setText(f"불러옴: {spec.study_id} · 설계안 {len(spec.variants)}개")
         return True
@@ -298,7 +301,7 @@ class StudyPanel(QWidget):
         for r, v in enumerate(variants):
             self.table.removeCellWidget(r, 4)
             pkg = getattr(v, "package_id", None) or base_pkg
-            for c, val in enumerate((v.variant_id, v.status, ", ".join(v.error_codes), ", ".join(v.card_ids), pkg)):
+            for c, val in enumerate((v.variant_id, label(_VARIANT_STATUS_KO, v.status), ", ".join(label(ERROR_CODE_KO, e) for e in v.error_codes), ", ".join(v.card_ids), pkg)):
                 self.table.setItem(r, c, QTableWidgetItem(val))
         self.open_btn.setEnabled(_files.study_report_path(self._app.project_root, self._study_id or "") is not None)
         try:

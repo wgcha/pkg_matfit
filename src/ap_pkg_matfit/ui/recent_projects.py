@@ -23,7 +23,7 @@ class RecentEntry:
         if not self.exists:
             return "(없음)"
         if self.schema == V1_SCHEMA:
-            return "(v1 — 열면 변환)"
+            return "(예전 버전 — 열면 변환)"
         if self.schema != PROJECT_SCHEMA:
             return "(열 수 없음)"
         return ""

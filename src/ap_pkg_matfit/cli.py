@@ -37,6 +37,7 @@ from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import to_jsonable
+from ap_pkg_matfit.domain.labels import APPROVAL_KO, ERROR_CODE_KO, MESSAGE_KO, RUN_STATUS_KO, label
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, ROOM_TEMPERATURE_KO, summary_text, verdict_lines
 from ap_pkg_matfit.domain.refs import ArtifactRef
@@ -88,43 +89,12 @@ class _Out:
                     print(ln)
 
 
-# 사람이 읽는 출력용 한글 이름(저장 값·`--json` 값은 그대로). 통합 때 domain/labels로 바꾼다.
-_RUN_STATUS_KO: Mapping[str, str] = {
-    "queued": "대기 중", "running": "실행 중", "waiting_license": "라이선스 대기",
-    "interrupted": "중간에 멈춤(이어서 실행 가능)", "succeeded": "성공", "completed_with_warnings": "완료(경고 있음)",
-    "gate_blocked": "합격 기준 미달로 멈춤", "failed": "실패", "cancelled": "취소됨", "awaiting_lock": "결과 확정 대기"}
-_APPROVAL_KO: Mapping[str, str] = {"pending": "승인 대기", "none": "해당 없음", "approved": "승인됨", "held": "보류",
-                                   "rejected": "반려"}
-_MESSAGE_KO: Mapping[str, str] = {
-    "RUN_QUEUED": "실행 대기열 등록", "RUN_STARTED": "실행 시작", "MODEL_WRITTEN": "해석 모델 생성",
-    "STAGE_STARTED": "단계 시작", "BATCH_PROPOSED": "다음 시도값 생성", "JOB_STARTED": "해석 시작",
-    "JOB_REUSED": "같은 입력의 이전 해석 재사용", "JOB_FINISHED": "해석 완료", "JOB_FAILED": "해석 실패",
-    "LICENSE_WAIT": "라이선스 대기", "CHECKPOINT_COMMITTED": "중간 저장", "GATE_DECIDED": "합격 판정",
-    "LOCK_WRITTEN": "결과 확정 기록", "STAGE_FINISHED": "단계 완료", "VALIDATION_FINISHED": "검증 완료",
-    "RUN_FINISHED": "실행 종료", "RUN_CANCELLED": "실행 취소", "RUN_INTERRUPTED": "실행 중단",
-    "REPORT_WRITTEN": "리포트 작성", "APPROVAL_RECORDED": "승인 기록", "PUBLISHED": "물성 카드 내보내기 완료",
-    "LOCK_AWAITING": "결과 확정 대기", "LOCK_CONFIRMED": "결과 확정", "LSDYNA_CHECK_STARTED": "LS-DYNA 검증 시작",
-    "LSDYNA_CHECK_FINISHED": "LS-DYNA 검증(GPU 대비)", "SEARCH_SHIFTED": "탐색 범위 조정",
-    "PLAUSIBILITY_CHECKED": "물리 타당성 판정"}
-_ERROR_KO: Mapping[str, str] = {
-    "INVALID_INPUT": "입력 오류", "NOT_FOUND": "찾을 수 없음", "REGISTRY_CONFLICT": "이미 등록된 이름",
-    "INVALID_STATE": "지금 상태에서는 할 수 없음", "MESH_INVALID": "메쉬 검사 실패", "KEY_OVERLAP": "변수가 겹침",
-    "LOCK_MISMATCH": "앞 단계 확정값과 맞지 않음", "HASH_MISMATCH": "확정 당시와 파일이 다름",
-    "CARD_INVALID": "재료 카드 오류", "LICENSE_UNAVAILABLE": "라이선스 없음(잠시 뒤 다시 시도)",
-    "SOLVER_TIMEOUT": "해석 시간 초과", "NUMERICAL_FAILURE": "해석 수치 오류(발산 등)", "OUTPUT_MISSING": "결과 파일 없음",
-    "GATE_FAILED": "합격 기준 미달", "APPROVAL_DENIED": "승인 거절됨",
-    "STALE_WORKER": "백그라운드 실행기가 이전 버전(다시 시작 필요)", "OFFLINE_CACHE_MISS": "오프라인이라 카드를 가져올 수 없음",
-    "CANCELLED": "취소됨", "INTERNAL": "프로그램 내부 오류", "MIGRATION_REQUIRED": "예전 버전 프로젝트(변환 필요)",
-    "CONFLICT": "다른 곳에서 먼저 바뀜(다시 읽기 필요)", "POLICY_DENIED": "허용되지 않은 작업",
-    "NEEDS_APPROVAL": "사람 승인 필요"}
-
-
 def _issue_lines(issues: Sequence[Issue]) -> list[str]:
     return [f"{i.path}: {i.message}" for i in issues]
 
 
 def _err(code: ErrorCode | str, message: str, issues: Sequence[Issue] = ()) -> None:
-    name = _ERROR_KO.get(str(code))
+    name = ERROR_CODE_KO.get(str(code))
     if name and message.startswith(name):                # 이미 쉬운 말로 시작하는 내부 오류 문구
         print(f"{message} ({code})", file=sys.stderr)
     else:
@@ -349,8 +319,8 @@ def _cmd_run_submit(args: argparse.Namespace, out: _Out) -> int:
 def _summary_text(s: Any) -> list[str]:
     planned = "?" if s.planned_count is None else s.planned_count
     status, approval = str(s.status), str(s.approval_state)
-    return [f"실행 ID: {s.run_id}", f"상태: {_RUN_STATUS_KO.get(status, status)} ({status})",
-            f"승인: {_APPROVAL_KO.get(approval, approval)} ({approval})",
+    return [f"실행 ID: {s.run_id}", f"상태: {label(RUN_STATUS_KO, status)} ({status})",
+            f"승인: {label(APPROVAL_KO, approval)} ({approval})",
             f"단계: {s.stage_id or '-'}", f"진행: {s.done_count}/{planned}", f"마지막 기록 번호: {s.last_seq}",
             f"오류 코드: {s.error_code or '-'}", f"갱신 시각: {s.updated_utc}"]
 
@@ -366,7 +336,7 @@ def _cmd_run_events(args: argparse.Namespace, out: _Out) -> int:
     for e in app.run_service.events(args.run_id, args.after):  # type: ignore[arg-type]
         planned = "?" if e.planned_count is None else e.planned_count
         code = str(e.message_code)
-        out.emit(e, f"{e.seq} {e.time_utc} {e.state} {_MESSAGE_KO.get(code, code)}({code}) 단계={e.stage_id or '-'} "
+        out.emit(e, f"{e.seq} {e.time_utc} {e.state} {label(MESSAGE_KO, code)}({code}) 단계={e.stage_id or '-'} "
                     f"해석={e.job_id or '-'} {e.done_count}/{planned} {e.detail}".rstrip())
     return 0
 

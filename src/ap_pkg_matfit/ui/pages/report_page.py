@@ -14,11 +14,12 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, Q
 
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, GUARD_GRADES, Grade, summary_text, verdict_lines
+from ap_pkg_matfit.domain.labels import APPROVAL_KO, REPORT_STATUS_KO, label
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.library_page import LibraryPanel, StudyPanel
-from ap_pkg_matfit.ui.view_models import (APPROVAL_LABELS, best_candidate_errors, describe_error, parse_csv,
+from ap_pkg_matfit.ui.view_models import (best_candidate_errors, describe_error, parse_csv,
                                           status_label)
 from ap_pkg_matfit.ui.widgets import KpiCard, OverlayChart, Stepper, demo_banner, empty_axes, make_canvas
 
@@ -64,7 +65,7 @@ class ReportPage(QWidget):
         self.reviewer_edit.setPlaceholderText("예: eng.kim")
         self.reason_edit = QPlainTextEdit()
         self.reason_edit.setMaximumHeight(64)
-        self.reason_edit.setPlaceholderText("판단 근거(게이트·검증 결과 등)")
+        self.reason_edit.setPlaceholderText("판단 근거(합격 판정·검증 결과 등)")
         self.approve_btn = QPushButton("승인")
         self.hold_btn = QPushButton("보류")
         self.reject_btn = QPushButton("반려")
@@ -73,18 +74,18 @@ class ReportPage(QWidget):
                                     "(보류·반려면 결정 기록만).")
         theme.set_role("primary", self.approve_btn, self.publish_btn)
         theme.set_role("danger", self.reject_btn)
-        self.archive_check = QCheckBox("아카이브 포함")
+        self.archive_check = QCheckBox("실행 기록 압축본(zip) 포함")
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
         self.demo_banner = demo_banner()
-        self.stepper = Stepper(("검토", "승인", "발행"))
+        self.stepper = Stepper(("검토", "승인", "내보내기"))
         self.kpi_cards = [KpiCard(m) for m in rd.FIVE_METRICS]
         self.canvas, self.figure = make_canvas(5, 3)
         self.overlay = OverlayChart("단계별 시험 vs 해석")
         self.stage_combo = QComboBox()
         self.stage_combo.setMinimumWidth(110)
-        self.rank_label = QLabel("독립 검증 결과가 아직 없습니다.")
+        self.rank_label = QLabel("검증 케이스 순위 비교 결과가 아직 없습니다.")
         self.rank_label.setWordWrap(True)
         self.rank_badge = QLabel("-")
         theme.set_badge(self.rank_badge, "neutral")
@@ -123,7 +124,7 @@ class ReportPage(QWidget):
         al.addWidget(self.message)
         rk_card, kl = theme.card(spacing=6)
         rh = QHBoxLayout()
-        rt = QLabel("독립 순위 검증")
+        rt = QLabel("검증 케이스 순위 비교")
         rt.setObjectName("cardTitle")
         rh.addWidget(rt)
         rh.addStretch(1)
@@ -173,7 +174,7 @@ class ReportPage(QWidget):
         rvl.addWidget(left, 1)
         rvl.addWidget(right)
         self.tabs = QTabWidget()
-        self.tabs.addTab(review, "승인·발행")
+        self.tabs.addTab(review, "승인·내보내기")
         self.tabs.addTab(self.library, "설계안 비교 카드")      # 전역 재료카드 라이브러리(1번 탭)와 구분(단계 18 §9.4)
         self.tabs.addTab(self.study, "설계안 비교")
         lay = theme.page_layout(self)
@@ -245,14 +246,14 @@ class ReportPage(QWidget):
             self.message.setText(describe_error(e))
             return
         paths = _files.report_paths(self._app.project_root, rid)
-        self.status_label.setText(f"{status_label(str(s.status))} · {APPROVAL_LABELS.get(s.approval_state, s.approval_state)}")
+        self.status_label.setText(f"{status_label(str(s.status))} · {label(APPROVAL_KO, s.approval_state)}")
         self.path_label.setText(str(paths.html) if paths.html else "리포트가 아직 없습니다(실행 종료 후 자동 생성)")
         self.path_label.setToolTip(self.path_label.text())
         self._show_plausibility(rid)
         self._set_buttons(str(s.status), s.approval_state, paths.html is not None)
         self.gate_label.setText(
             "" if (s.approval_state == "approved" and paths.material_card is not None) else
-            "승인 전에는 물성 카드(material.k)가 발행되지 않습니다. 검토용 리포트만 만들어집니다.")
+            "승인 전에는 물성 카드(material.k)를 내보내지 않습니다. 검토용 리포트만 만들어집니다.")
         theme.set_badge(self.status_label, theme.status_kind(s.approval_state if s.approval_state != "none"
                                                              else str(s.status)))
         self.gate_label.setVisible(bool(self.gate_label.text()))
@@ -295,26 +296,26 @@ class ReportPage(QWidget):
                 self.plaus_label.setToolTip("")
                 theme.set_tone(self.plaus_label, "danger")
                 self.plaus_label.setVisible(True)
-                self.reason_edit.setPlaceholderText("판단 근거(게이트·검증 결과 등)")
+                self.reason_edit.setPlaceholderText("판단 근거(합격 판정·검증 결과 등)")
                 return
         self._plaus = v
         if v is None:
             self.plaus_label.setText("")
             self.plaus_label.setVisible(False)
-            self.reason_edit.setPlaceholderText("판단 근거(게이트·검증 결과 등)")
+            self.reason_edit.setPlaceholderText("판단 근거(합격 판정·검증 결과 등)")
             return
         text = f"물리 타당성: {GRADE_KO[v.worst]} · {summary_text(v)}"
         if v.worst == Grade.UNPHYSICAL:
-            text += " — 비물리 값은 승인할 수 없습니다(보류·반려는 됨)"
+            text += " — 물리적으로 불가능한 값은 승인할 수 없습니다(보류·반려는 됨)"
         elif v.worst in GUARD_GRADES:
             text += " — 승인하려면 사유를 적어 주세요(필수)"
         self.plaus_label.setText(text)
-        self.plaus_label.setToolTip("\n".join(verdict_lines(v)) + "\n카탈로그 값은 상온 기준입니다.")
+        self.plaus_label.setToolTip("\n".join(verdict_lines(v)) + "\n참고값표의 값은 상온 기준입니다.")
         theme.set_tone(self.plaus_label, "danger" if v.worst == Grade.UNPHYSICAL else
                        "warning" if v.worst in GUARD_GRADES else "")
         self.plaus_label.setVisible(True)
         self.reason_edit.setPlaceholderText("판단 근거(필수: 물리 타당성 주의)" if v.worst in GUARD_GRADES
-                                            else "판단 근거(게이트·검증 결과 등)")
+                                            else "판단 근거(합격 판정·검증 결과 등)")
 
     def _set_buttons(self, status: str | None, approval: str | None, has_report: bool = False) -> None:
         can = status in _APPROVABLE
@@ -323,7 +324,7 @@ class ReportPage(QWidget):
         blocked = self._plaus is not None and self._plaus.worst == Grade.UNPHYSICAL
         if blocked:
             self.approve_btn.setEnabled(False)
-        self.approve_btn.setToolTip("물리 타당성: 비물리 값은 승인할 수 없습니다(보류·반려는 됨)." if blocked else "")
+        self.approve_btn.setToolTip("물리 타당성: 물리적으로 불가능한 값은 승인할 수 없습니다(보류·반려는 됨)." if blocked else "")
         # 승인 대기(pending) 중에는 발행하지 않는다: 승인·보류·반려 결정 뒤, 또는 승인 대상이 아닌 종료 실행만.
         self.publish_btn.setEnabled(status is not None and status not in _NOT_PUBLISHABLE and approval != "pending")
         self.open_btn.setEnabled(has_report)
@@ -381,7 +382,7 @@ class ReportPage(QWidget):
     def _show_ranks(self) -> None:
         ranks = rd.rank_summary(self._app.project_root, self.run_id) if self.run_id else []
         if not ranks:
-            self.rank_label.setText("독립 검증 결과가 아직 없습니다.")
+            self.rank_label.setText("검증 케이스 순위 비교 결과가 아직 없습니다.")
             self.rank_badge.setText("-")
             theme.set_badge(self.rank_badge, "neutral")
             return
@@ -389,10 +390,10 @@ class ReportPage(QWidget):
         for r in ranks:
             inv = int(r.get("inversions", 0))
             bad += inv
-            lines.append(f"{r.get('set_id')}: 비교 가능 {r.get('comparable_pairs', 0)}쌍 · 역전 {inv} · "
-                         f"동률 {r.get('ties', 0)} · 미결정 {r.get('undetermined', 0)}")
+            lines.append(f"{r.get('set_id')}: 비교한 쌍 {r.get('comparable_pairs', 0)} · 순서 뒤바뀜 {inv} · "
+                         f"같음 {r.get('ties', 0)} · 판정 못 함 {r.get('undetermined', 0)}")
         self.rank_label.setText("\n".join(lines))
-        self.rank_badge.setText("순위 일치" if bad == 0 else f"역전 {bad}")
+        self.rank_badge.setText("순위 일치" if bad == 0 else f"순서 뒤바뀜 {bad}")
         theme.set_badge(self.rank_badge, "success" if bad == 0 else "danger")
 
     # ---- 동작
@@ -424,7 +425,7 @@ class ReportPage(QWidget):
                                          "reason": reason})
             dec = svc.record(self.run_id, ApprovalDecision(did, self.run_id, "manual", verdict,  # type: ignore[arg-type]
                                                            reviewer, now, reason, h))
-            self.message.setText(f"결정 기록: {dec.decision_id} ({dec.verdict}). [물성 카드 내보내기]하면 리포트에 반영됩니다.")
+            self.message.setText(f"결정 기록: {dec.decision_id} ({label(APPROVAL_KO, dec.verdict)}). [물성 카드 내보내기]하면 리포트에 반영됩니다.")
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
         self.refresh()
@@ -434,7 +435,7 @@ class ReportPage(QWidget):
             return
         try:
             m = self._app.publish_service.publish(self.run_id, archive=self.archive_check.isChecked())
-            self.message.setText(f"물성 카드 내보내기 완료({m.status_label}): 파일 {len(m.files)}개")
+            self.message.setText(f"물성 카드 내보내기 완료({label(REPORT_STATUS_KO, m.status_label)}): 파일 {len(m.files)}개")
             self.published.emit(self.run_id)
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))

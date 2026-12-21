@@ -47,7 +47,7 @@ def _ensure_worker_for_pending(app: App) -> None:
         if any(str(s.status) in _PENDING for s in app.run_service.list_runs()):
             app.run_service.ensure_worker()
     except Exception as e:  # noqa: BLE001 - 창은 열고 상태 표시줄로 알린다
-        print(f"worker 시작 확인 실패: {e}", file=sys.stderr)
+        print(f"백그라운드 실행기를 시작하지 못했습니다: {e}", file=sys.stderr)
 
 
 OPEN_ERROR = "이 프로젝트를 열 수 없습니다: {message}"
@@ -163,7 +163,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                              "아니면 최근 목록에서 project.json이 있는 가장 최근 프로젝트")
     parser.add_argument("--profile", default=None)
     parser.add_argument("--no-worker", action="store_true",
-                        help="worker를 자동으로 띄우지 않는다(`matfit worker --project P`를 따로 실행)")
+                        help="백그라운드 실행기를 자동으로 띄우지 않는다(`matfit worker --project P`를 따로 실행)")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     from PySide6.QtWidgets import QApplication
