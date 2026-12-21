@@ -42,11 +42,11 @@ BOUND_ORIGINS = ("catalog", "history", "auto")       # auto = 제안 값 기준 
 SOURCES = ("rules", "agent")
 MODE_KO = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+EROSION"}
 CONFIDENCE_KO = {"high": "높음", "medium": "보통", "low": "낮음", "assigned": "지정됨"}
-ORIGIN_KO = {"history": "이력", "user": "사용자", "team": "팀", "builtin": "기본", "agent": "에이전트",
+ORIGIN_KO = {"history": "과거 피팅 기록", "user": "사용자", "team": "팀", "builtin": "기본", "agent": "AI 에이전트",
              "catalog": "참고값표", "auto": "자동 규칙"}
-NOTE_RAW_CARD = "원본 카드 재료 — 분류만 적용합니다(값·범위는 카드 원본)"
+NOTE_RAW_CARD = "원본 카드 재료 — 재료 종류만 적용합니다(값·범위는 카드 원본)"
 NOTE_VALUE_CARD = "값 카드 연결 재료 — 값을 적용하면 카드 값과 달라져 '수정됨'이 됩니다"
-NOTE_NO_PARAMS = "이 재료 종류는 참고값표 값이 없습니다 — 분류만 적용합니다"
+NOTE_NO_PARAMS = "이 재료 종류는 참고값표 값이 없습니다 — 재료 종류만 적용합니다"
 LIMIT_SIDE_KO = {"user": "사용자 절대 한계", "catalog": "참고값표 한계", "": "모델 한계"}
 _REL = 1e-9
 
@@ -488,12 +488,12 @@ def name_notes(classification: Classification | None, family_id: str, catalog: C
         head = f"수식 토큰: 이름에서 다른 이름 {m.head} 옆에 수식 토큰 {m.token}이(가) 붙어"
         src = f"(수식 토큰 규칙: {LAYER_KO.get(m.layer, m.layer)})"
         if not family_id:
-            out.append(f"{head} '{label(m.family_id)}' 재료 종류로 보지 않습니다{src} — 맞는 재료 종류가 참고값표에 없으면 분류하지 "
-                       "않고 두세요")
+            out.append(f"{head} '{label(m.family_id)}' 재료 종류로 보지 않습니다{src} — 맞는 재료 종류가 참고값표에 없으면 종류 미지정으로 "
+                       "두세요")
         elif family_id == m.family_id:
             # 버린 계열이 다른 근거로 최종 계열이 됐다(기억한 이름·남은 이름 근거·값·위치·사람이 고름) — 그 근거를 적는다
             if family_id != classification.family_id or c is None:
-                why = "분류 결과가 아니라 고른 재료 종류입니다"
+                why = "자동으로 정한 결과가 아니라 고른 재료 종류입니다"
             elif c.name_kind == "remembered":
                 why = "기억한 이름으로 정했습니다"
             elif c.name_score > 0:
@@ -514,7 +514,7 @@ def name_notes(classification: Classification | None, family_id: str, catalog: C
                 f"붙어 철자가 비슷한 다른 재료(예: silicon ↔ silicone)일 수 있습니다"
                 f"(옆 낱말 규칙: {LAYER_KO.get(nb.layer, nb.layer)})")
         out.append(f"{head} — '{label(family_id)}' 재료 종류로 두지만 {tail}" if family_id
-                   else f"{head} — 맞는 재료 종류를 직접 고르거나 분류하지 않고 두세요")
+                   else f"{head} — 맞는 재료 종류를 직접 고르거나 종류 미지정으로 두세요")
     return tuple(out)
 
 

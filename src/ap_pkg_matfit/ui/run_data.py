@@ -13,6 +13,7 @@ from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.domain import labels as _labels
 from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시험이 이 이름들을 run_data에서 import한다
     AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
     candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
@@ -25,7 +26,7 @@ METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy
              "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위",
              "peak_force": "최대 충격력", "peak_time": "최대 시각", "impulse": "충격량", "rise_time": "상승 시간",
              "contact_time": "접촉 시간", "loading_slope": "상승 기울기"}
-DEMO_TEXT = "시험용 데이터(가상 솔버·가상 시험 데이터) — 실제 물성 아님"
+DEMO_TEXT = _labels.DEMO_TEXT
 
 
 def _read_json(p: Path) -> Any:

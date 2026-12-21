@@ -37,7 +37,7 @@ def _invalid(msg: str, issues: tuple[Issue, ...] = ()) -> MatfitError:
     return MatfitError(ErrorCode.INVALID_INPUT, msg, issues=issues)
 
 
-MACHINE_PATH_MESSAGE = "solver_command(머신 경로)는 이 PC 설정·내장 솔버 실행 설정에서만 지정한다"
+MACHINE_PATH_MESSAGE = "solver_command(실행 파일 경로)는 이 PC 설정·내장 솔버 실행 설정에서만 지정한다"
 
 
 def _machine_path_keys(data: object, path: str = "") -> list[str]:

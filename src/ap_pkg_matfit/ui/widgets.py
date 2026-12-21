@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QSizePoli
                                QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.ui import theme
-from ap_pkg_matfit.ui.run_data import (AWAITING, BLOCKED, CANCELLED, DONE, FAILED, METRIC_KO, PENDING, RUNNING,
+from ap_pkg_matfit.ui.run_data import (AWAITING, BLOCKED, CANCELLED, DEMO_TEXT, DONE, FAILED, METRIC_KO, PENDING, RUNNING,
                                        Candidate, Kpi, Node, Observation, ParamRow, best_so_far)
 
 # 노드 상태 → (테두리, 배경, 글자, 아이콘)
@@ -30,7 +30,7 @@ _NODE_STYLE = {
 }
 
 
-DEMO_BANNER_TEXT = "시험용 데이터(가상 솔버·가상 시험 데이터) — 실제 물성 아님"
+DEMO_BANNER_TEXT = DEMO_TEXT
 
 
 def demo_banner() -> QLabel:

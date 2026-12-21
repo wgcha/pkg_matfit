@@ -214,7 +214,7 @@ class MaterialAdvisor:
         덮어쓰므로)이고, 다른 family를 제안하면 `reclassify`·`wider`·`confirm`("분류 변경" 확인 문구, 바뀐 계열 카탈로그
         한계가 더 넓으면 그 파라미터)을 채운다."""
         if confidence not in ("high", "medium", "low"):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"에이전트 제안 일치 정도는 high|medium|low: {confidence!r}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"AI 에이전트 제안 일치 정도는 high|medium|low: {confidence!r}")
         inputs = self.inputs(package_id, pending_values=pending_values, pending_families=pending_families,
                              package=package, materials=materials, cards=cards, imported=imported)
         inp = next((i for i in inputs if i.material == material), None)
@@ -227,7 +227,7 @@ class MaterialAdvisor:
         specs = self._knowledge.specs()
         given = {str(k): float(v) for k, v in (values or {}).items()}
         if given and inp.card is not None and inp.card.kind == "raw":
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"{material}: 원본 카드 재료는 분류만 제안할 수 있습니다(값은 카드 "
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{material}: 원본 카드 재료는 재료 종류만 제안할 수 있습니다(값은 카드 "
                                                        "원본) — values를 비우세요")
         for p, v in given.items():
             spec = specs.get(p)
@@ -290,7 +290,7 @@ class MaterialAdvisor:
         return apply_plan(proposals, remember)
 
 
-RECLASS_HEAD = "분류 변경"
+RECLASS_HEAD = "재료 종류 바꾸기 제안"
 
 
 def wider_limits(old: Family, new: Family) -> tuple[tuple[str, Pair, Pair | None], ...]:
@@ -314,9 +314,9 @@ def _pair_text(p: Pair | None) -> str:
 def _reclassified(p: MaterialProposal, old: Family, new: Family, by: str) -> MaterialProposal:
     """에이전트 제안이 이미 정한 분류를 바꾼다: "분류 변경" 표시·확인 문구(바뀐 계열 한계가 더 넓으면 그 사실)."""
     wide = wider_limits(old, new)
-    who = "지금 분류(에이전트 제안을 적용한 것)" if by == "agent" else "사람이 정한 분류"
-    text = (f"{RECLASS_HEAD}: {who} '{old.label_ko}'({old.family_id})를 에이전트 제안 '{new.label_ko}'({new.family_id})"
-            "(으)로 바꿉니다 — [적용]하면 분류와 값을 덮어쓰고 [PKG 저장] 때 지정한 쪽가 에이전트가 됩니다.")
+    who = "지금 재료 종류(AI 에이전트 제안을 적용한 것)" if by == "agent" else "사람이 정한 재료 종류"
+    text = (f"{RECLASS_HEAD}: {who} '{old.label_ko}'({old.family_id})를 AI 에이전트 제안 '{new.label_ko}'({new.family_id})"
+            "(으)로 바꿉니다 — [적용]하면 재료 종류와 값을 덮어쓰고 [PKG 저장] 때 지정한 쪽가 AI 에이전트가 됩니다.")
     if wide:
         text += (" 바뀐 재료 종류의 참고값표 물리 한계가 더 넓어 물리 타당성 가드가 느슨해집니다: "
                  + ", ".join(f"{name} {_pair_text(a)} → {_pair_text(b)}" for name, a, b in wide) + ".")

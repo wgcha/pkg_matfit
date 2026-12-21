@@ -262,7 +262,7 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[object]], left: int = 
 
 _RUN_KIND = {"succeeded": "ok", "completed_with_warnings": "warn", "gate_blocked": "bad", "failed": "bad",
              "cancelled": "neutral", "interrupted": "warn"}
-DEMO_TEXT = "시험용 데이터(가상 솔버·가상 시험 데이터) — 실제 물성 아님"
+DEMO_TEXT = KO.DEMO_TEXT
 _METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy": "파괴 에너지",
               "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위", "peak_force": "최대 힘",
               "peak_time": "최대 힘 시각", "impulse": "충격량", "rise_time": "상승 시간",

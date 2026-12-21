@@ -314,7 +314,7 @@ def explain(verdict: Verdict, facts: CauseFacts) -> Verdict:
                                  f"{key}는 {other}와 함께 움직임(추정)"))
         if key in facts.flat_keys:
             out.append(Cause("NOT_IDENTIFIED", (key,),
-                             f"{key}를 바꿔도 손실이 거의 변하지 않습니다(추정) — 이 데이터로는 정해지지 않습니다",
+                             f"{key}를 바꿔도 목적함수 값이 거의 변하지 않습니다(추정) — 이 데이터로는 정해지지 않습니다",
                              f"{key}는 이 데이터로 정해지지 않음(추정)"))
         for flag, part in MODEL_FORM_FLAGS.items():
             if flag in flags:

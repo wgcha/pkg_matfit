@@ -98,7 +98,7 @@ class ModelBuilder:
         test: TestDefinition = self._registry.get("test", case.test_id)  # type: ignore[assignment]
         issues = tuple(test.validate(case))
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검증 실패", issues=issues)
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검사 실패", issues=issues)
         setup = test.setup(case)
         profile = test.profile(case)
         link = link_for(case)

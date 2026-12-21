@@ -56,7 +56,7 @@ class ThreePointBending:
     def setup(self, case: CaseSpec) -> TestSetup:
         issues = self.validate(case)
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검증 실패", issues=tuple(issues))
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검사 실패", issues=tuple(issues))
         jig = _jig(case)[0]
         assert jig is not None
         load = dict(case.load)

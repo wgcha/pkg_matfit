@@ -636,7 +636,7 @@ class AdaptiveLhs3(AdaptiveLhs2):
             return
         keys = ", ".join(f"{k} {'상한' if h else '하한'}" for k, lo_, h in zip(self._space.keys, at_lo, at_hi)
                          if lo_ or h)
-        self._notes.append(f"절대 한계에 붙음: {keys} — 그 방향으로는 더 옮기지 않습니다. 현재 최적값이 계속 붙어 있으면 "
+        self._notes.append(f"절대 한계에 닿음: {keys} — 그 방향으로는 더 옮기지 않습니다. 현재 최적값이 계속 닿아 있으면 "
                            "한계 값이 맞는지 확인하세요")
 
     def _pan(self, tb: np.ndarray) -> bool:

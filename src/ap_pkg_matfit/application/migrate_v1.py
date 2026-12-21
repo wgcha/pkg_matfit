@@ -550,7 +550,7 @@ class _Mapper:
                 f = folders.get(pair[0])
                 snap = f.v1.get(pair[1]) if f is not None else None
                 if snap is None:
-                    self.warn(f"케이스 {c.case_id}: 예전 굽힘 시험 레시피 {pair[0]}@{pair[1][:8]} 확정 모델이 없어 연결 안 된 "
+                    self.warn(f"케이스 {c.case_id}: 예전 굽힘 시험 레시피 {pair[0]}@{pair[1][:8]} 확정 모델이 없어 반영 안 된 "
                               "케이스로 변환")
             key = (pair[0], c.test_id) if snap is not None else ("", c.test_id)
             if key not in groups:
@@ -585,8 +585,8 @@ class _Mapper:
             for i, (test_id, cs) in enumerate(by_test.items()):
                 raw = name if i == 0 else f"{name}_{_pt(test_id)}"
                 g = _BendGroup(raw, test_id, cs, "bend_recipe", _ref(name, h), snap, pseudo=True)
-                g.notes.append("연결된 케이스 없음 — 확정 모델 조건으로 만듦")
-                self.warn(f"예전 굽힘 시험 레시피 {name}: 연결된 케이스 없음 — 확정 모델 조건으로 만듦")
+                g.notes.append("반영된 케이스 없음 — 확정 모델 조건으로 만듦")
+                self.warn(f"예전 굽힘 시험 레시피 {name}: 반영된 케이스 없음 — 확정 모델 조건으로 만듦")
                 key = (f"\0{name}", test_id)
                 groups[key] = g
                 order.append(key)
@@ -1186,7 +1186,7 @@ def _verify(env: MigrationEnv, src: str, tmp: str, mp: _Mapping, tmp_files: "Pro
         if tuple(a) != tuple(b):
             bad.append(f"{what}가 바뀌었다")
     if replace(mp.manifest, schema_version=PROJECT_SCHEMA, cases=m2.cases) != m2:
-        bad.append("프로젝트 칸(기준값·탐색 범위·프로필 등)이 바뀌었다")
+        bad.append("프로젝트 칸(기준값·탐색 범위·솔버 실행 설정 등)이 바뀌었다")
     # 조합 상태: migration 조합 전부 "재확정 필요"
     table = {(s.kind, s.combo_id): s for k in ("bend", "rig") for s in chk.links.combo_table(k)}
     for kind, rid in mp.combos:
@@ -1194,7 +1194,7 @@ def _verify(env: MigrationEnv, src: str, tmp: str, mp: _Mapping, tmp_files: "Pro
         if s is None:
             bad.append(f"PKG별 시험 모델 표에 없다: {rid}")
         elif s.state != "재확정 필요" or not s.reason.startswith("예전 버전 변환"):
-            bad.append(f"PKG별 시험 모델 {rid} 상태가 '재확정 필요'가 아니다: {s.state} {s.reason}")
+            bad.append(f"PKG별 시험 모델 {rid} 상태가 '다시 확정 필요'가 아니다: {s.state} {s.reason}")
     # 파일: 크기 같음, 16 MiB 이하는 sha 같음(하드링크는 같은 inode라 건너뜀)
     sizes = {f.rel: f.size for f in tree.files}
     for f in copied:
@@ -1435,8 +1435,8 @@ def combo_pairs(methods: Sequence[MethodPlan]) -> set[tuple[str, str]]:
 def size_line(plan: MigrationPlan, hardlink: bool, dest: DestCheck | None = None) -> str:
     same, free = (plan.same_volume, plan.free_bytes) if dest is None else (dest.same_volume, dest.free_bytes)
     shared = plan.bytes_linkable if (hardlink and same) else 0
-    return (f"크기 {_gb(plan.bytes_total)}(하드링크로 공유 {_gb(shared)} · 새로 복사 {_gb(plan.bytes_total - shared)})"
-            f" · 남은 공간 {_gb(free)}")
+    return (f"크기 {_gb(plan.bytes_total)} · 복사하지 않고 같은 파일을 함께 씀(하드링크) {_gb(shared)}"
+            f" · 새로 복사 {_gb(plan.bytes_total - shared)} · 남은 공간 {_gb(free)}")
 
 
 def plan_lines(plan: MigrationPlan, hardlink: bool = True, dest: DestCheck | None = None) -> list[str]:

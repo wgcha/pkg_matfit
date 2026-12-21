@@ -35,10 +35,10 @@ def identifiability_warning(test: str, key: str) -> str:
         if n in _RATE_FAIL:
             return "정적 굽힘으로는 변형률 속도·파손 변수를 정할 수 없음"
         if n in _HARDENING:
-            return "굽힘 하중이 항복을 넘어야 정해짐(탄성 범위 시험이면 식별 안 됨)"
+            return "굽힘 하중이 항복을 넘어야 정해짐(탄성 범위 시험이면 데이터로 정할 수 없음)"
     else:
         if n in _CURVE_FORM:
-            return "충격 곡선만으로는 경화 곡선 계수 식별이 약함(정적 시험에서 먼저 맞추길 권장)"
+            return "충격 곡선만으로는 경화 곡선 계수를 정하기 어려움(정적 시험에서 먼저 맞추길 권장)"
         if n == "static_e":
             return "정적 탄성계수는 정적 시험에서 정하는 것이 안정적"
     return ""

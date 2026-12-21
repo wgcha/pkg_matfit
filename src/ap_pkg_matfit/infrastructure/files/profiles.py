@@ -164,7 +164,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
             raise MatfitError(ErrorCode.INVALID_INPUT, "이 PC 설정 형식 오류(defaults·execution·limits만 허용)")
         bad = sorted(set(data.get("limits", {})) - set(_LIMIT_FIELDS))
         if bad:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"머신 한도로 쓸 수 없는 필드: {bad}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"이 PC 설정의 한도로 쓸 수 없는 필드: {bad}")
         return data
 
     def _file(self, base: Path, kind: str, pid: str) -> dict | None:
@@ -210,7 +210,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"{path}: 프로젝트 솔버 실행 설정에 {MACHINE_PATH_FIELD} 지정 불가(이 PC 설정에서 지정)",
                               issues=(Issue(ErrorCode.INVALID_INPUT, MACHINE_PATH_FIELD,
-                                            f"config/profiles/{path}.json: 머신 경로는 이 PC 설정에서만 지정한다"),))
+                                            f"config/profiles/{path}.json: 실행 파일 경로는 이 PC 설정에서만 지정한다"),))
         if project is not None and GATEWAY_URL_FIELD in project:
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"{path}: 프로젝트 솔버 실행 설정에 {GATEWAY_URL_FIELD} 지정 불가(이 PC 설정에서 지정)",

@@ -305,7 +305,7 @@ def check_applies_to(link: "RecipeLink", project: "ProjectManifest", method_id: 
             continue
         blocked += [cid for cid in combo_cases(link, project, method_id, p) if cid not in blocked]
     if blocked:
-        raise _invalid(f"시험 레시피 {method_id}의 적용 PKG에서 뺄 수 없다 — 그 PKG별 시험 모델에 연결됐거나 그 조건의 케이스가 "
+        raise _invalid(f"시험 레시피 {method_id}의 적용 PKG에서 뺄 수 없다 — 그 PKG별 시험 모델에 반영됐거나 그 조건의 케이스가 "
                        f"있다: {', '.join(blocked)}", "applies_to")
     return clean
 
@@ -346,7 +346,7 @@ def check_combo_compile(scope: "CompileScope", link: "RecipeLink", case: CaseSpe
     if plan is not None and plan != p:
         if spec_pkg == plan:        # 계획·시편은 같은 PKG인데 다른 PKG의 조합에 연결했다
             scope.bad(rpath, f"케이스 {cid}: PKG별 시험 모델 {rid}의 PKG {p} ≠ 계획·시편 {case.specimen_id}의 PKG {plan} — "
-                             f"이 PKG의 PKG별 시험 모델({m}{COMBO_SEP}{plan})에 연결하세요")
+                             f"이 PKG의 PKG별 시험 모델({m}{COMBO_SEP}{plan})를 쓰세요")
         else:                       # 계획 PKG가 조합 PKG를 따르지 않았다(이슈 76)
             scope.bad(rpath, plan_package_message(cid, rid, p, plan))
     if spec_pkg is not None and spec_pkg != p and spec_pkg != plan:
@@ -356,7 +356,7 @@ def check_combo_compile(scope: "CompileScope", link: "RecipeLink", case: CaseSpe
         if condition_method(case.condition_id) != m or (mine is not None and mine != rid):
             scope.bad(f"cases.{cid}.condition_id",
                       f"케이스 {cid}: 조건 {case.condition_id}의 PKG별 시험 모델({mine or condition_method(case.condition_id)})"
-                      f" ≠ 연결된 PKG별 시험 모델 {rid}")
+                      f" ≠ 반영된 PKG별 시험 모델 {rid}")
 
 
 __all__ = ["COMBO_SEP", "METHOD_ID_MAX", "CONDITION_SEP", "COMBO_STATES", "ComboState", "ComboStatus", "ComboResult",

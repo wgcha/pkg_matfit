@@ -110,7 +110,7 @@ class ApprovalService:
                     raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "reason", msg),))
         lines = [f"물리 타당성 {GRADE_KO[v.worst]}: {t}" for t in verdict_lines(v)]
         if v.unclassified:
-            lines.append(f"물리 타당성 미판정(종류 미지정 재료 {len(v.unclassified)}개: {', '.join(v.unclassified)})")
+            lines.append(f"물리 타당성 판정 못 함(종류 미지정 재료 {len(v.unclassified)}개: {', '.join(v.unclassified)})")
         warnings = tuple(dict.fromkeys((*decision.warnings, *lines)))
         return replace(decision, warnings=warnings, plausibility=v.flagged())
 
@@ -149,7 +149,7 @@ class ApprovalService:
                 reasons.append("필수 독립 검증 결과 없음")
             for r in ranks:
                 if r.status != "evaluated":
-                    reasons.append(f"필수 독립 검증 미판정: {r.set_id}")
+                    reasons.append(f"필수 독립 검증 판정 못 함: {r.set_id}")
         return reasons
 
     def _snapshot_policy(self, run_id: str, policy_id: str) -> tuple[dict | None, str | None]:

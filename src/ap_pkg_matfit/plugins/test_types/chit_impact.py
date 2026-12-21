@@ -68,7 +68,7 @@ class ChitImpact:
     def setup(self, case: CaseSpec) -> TestSetup:
         issues = self.validate(case)
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검증 실패", issues=tuple(issues))
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검사 실패", issues=tuple(issues))
         jig = JIG_PROFILES[case.jig_profile_id]
         load = dict(case.load)
         end = float(load["end_time"])

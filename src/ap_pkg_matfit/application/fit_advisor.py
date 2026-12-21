@@ -40,7 +40,7 @@ __all__ = ["FitAdvisor", "advisor_for", "MAX_RUNS_SCANNED", "NOTE_PRIOR", "WHY_N
 MAX_RUNS_SCANNED = 50                  # advise_plan: 최근 실행을 이만큼까지 본다(가장 최근 일치 실행 하나만 씀)
 NOTE_PRIOR = "참고값표·적층 계산 기준(추정)"
 # DOE 근거로 내려가지 못한 이유(notes 첫 줄, 모두 "DOE "로 시작 — 모니터 한 줄이 그대로 보인다)
-WHY_NO_SAMPLE = "DOE 표본 없음(식별성 표본을 정할 수 없는 탐색 방법)"
+WHY_NO_SAMPLE = "DOE 표본 없음(분석에 쓸 DOE 점을 고를 수 없는 탐색 방법)"
 WHY_NO_FEATURES = "DOE 특징 없음(지표 값이 유한하지 않음)"
 STIFFNESS = I.STIFFNESS_METRIC
 _UNIT_GEOM = FlexureGeometry(span_mm=1.0, width_mm=1.0, thickness_mm=1.0)   # CoV는 상수배에 무관 — 파괴 응력 CoV용

@@ -933,7 +933,7 @@ class RunExecutor:
         lock = self._received_lock(ctx, plan, st, state)
         issues = verify_lock(lock, model, units)
         if issues:
-            raise MatfitError(ErrorCode.LOCK_MISMATCH, "확정값 검증 실패", issues=issues)
+            raise MatfitError(ErrorCode.LOCK_MISMATCH, "확정값 검사 실패", issues=issues)
         assert st.search is not None
         overlap = check_key_overlap(lock, st.search.keys)
         if overlap:

@@ -615,13 +615,13 @@ def _parse_modifiers(v: Any, fid: str, aliases: Sequence[str] | None, layer: str
         heads: list[str] = []
         raw_heads = rd.get("heads")
         if not isinstance(raw_heads, (list, tuple)) or not raw_heads:
-            bad(f"{w}: heads(이 재료 종류 별칭 목록, 1개 이상)가 필요하다")
+            bad(f"{w}: heads(이 재료 종류 다른 이름 목록, 1개 이상)가 필요하다")
             raw_heads = ()
         for h in raw_heads:
             if not isinstance(h, str) or alias_form(h) != h or len(h) < MIN_ALIAS:
-                bad(f"{w}: heads는 정규화 형식 별칭이어야 한다: {_show(h)}")
+                bad(f"{w}: heads는 정규화 형식 다른 이름이어야 한다: {_show(h)}")
             elif aliases is not None and h not in aliases:
-                bad(f"{w}: heads {_show(h)}가 {fid}의 별칭이 아니다")
+                bad(f"{w}: heads {_show(h)}가 {fid}의 다른 이름이 아니다")
             elif h not in heads:
                 heads.append(h)
         tokens: list[str] = []
@@ -648,7 +648,7 @@ def _parse_modifiers(v: Any, fid: str, aliases: Sequence[str] | None, layer: str
             if not _single_token(t):
                 bad(f"{w}: tokens는 정규화 토큰 하나(비지 않은 글자 덩어리, _ 없음)여야 한다: {_show(t)}")
             elif t in heads or (aliases is not None and t in aliases):
-                bad(f"{w}: tokens {_show(t)}가 {fid}의 별칭이다(수식 토큰은 별칭이 아닌 낱말)")
+                bad(f"{w}: tokens {_show(t)}가 {fid}의 다른 이름이다(수식 토큰은 다른 이름이 아닌 낱말)")
             elif t not in tokens:
                 tokens.append(t)
         reads = rd.get("reads_as", "") or ""
@@ -685,7 +685,7 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
     aliases: list[str] = []
     for a in d.get("aliases") or ():
         if not isinstance(a, str) or alias_form(a) != a or len(a) < MIN_ALIAS:
-            bad(f"{what}: 별칭은 정규화 형식(토큰을 _로 이음, {MIN_ALIAS}자 이상)이어야 한다: {_show(a)}")
+            bad(f"{what}: 다른 이름은 정규화 형식(토큰을 _로 이음, {MIN_ALIAS}자 이상)이어야 한다: {_show(a)}")
         elif a not in aliases:
             aliases.append(a)
     not_aliases: list[str] = []
@@ -695,7 +695,7 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
         elif a in aliases:
             bad(f"{what}: {_show(a)}가 aliases와 not_aliases에 함께 있다")
         elif own := _blocked_alias(a, aliases):
-            bad(f"{what}: not_aliases {_show(a)}가 이 family의 별칭 {_show(own)}를 통째로 막는다(not_aliases는 접미·"
+            bad(f"{what}: not_aliases {_show(a)}가 이 family의 다른 이름 {_show(own)}를 통째로 막는다(not_aliases는 접미·"
                 "붙여 쓴 변형도 막는다)")
         elif a not in not_aliases:
             not_aliases.append(a)
@@ -918,7 +918,7 @@ def parse_layer(data: Mapping, layer: str, specs: Mapping[str, ParameterSpec], t
     for f in families:                      # §3.5-5: 한 층 안 별칭은 family 사이에서 겹치지 않는다
         for a in f.aliases:
             if a in seen and seen[a] != f.family_id:
-                bad(f"별칭 {a!r}가 {seen[a]}와 {f.family_id}에 겹친다")
+                bad(f"다른 이름 {a!r}가 {seen[a]}와 {f.family_id}에 겹친다")
             seen.setdefault(a, f.family_id)
     overrides: list[FamilyOverride] = []
     raw_ov = data.get("overrides") or {}
@@ -991,10 +991,10 @@ def _apply_override(fam: Family, ov: FamilyOverride, layer: str, specs: Mapping[
         w = f"overrides.{ov.family_id}.modifiers_add[{k}]"
         for h in mr.heads:
             if h not in fam.aliases:
-                bad(f"{w}: heads {_show(h)}가 {ov.family_id}의 별칭이 아니다")
+                bad(f"{w}: heads {_show(h)}가 {ov.family_id}의 다른 이름이 아니다")
         for t in mr.tokens:
             if t in fam.aliases:
-                bad(f"{w}: tokens {_show(t)}가 {ov.family_id}의 별칭이다(수식 토큰은 별칭이 아닌 낱말)")
+                bad(f"{w}: tokens {_show(t)}가 {ov.family_id}의 다른 이름이다(수식 토큰은 다른 이름이 아닌 낱말)")
     return replace(fam, params=tuple(sorted(params.values(), key=lambda p: p.name)),
                    relations=fam.relations + ov.relations_add, modifiers=fam.modifiers + ov.modifiers_add)
 

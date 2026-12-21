@@ -285,7 +285,7 @@ class RigRecipeLink(RecipeLink):
                 pass        # 다른 PKG를 가리킨다(이슈 76): 조합 검사(check_combo_compile)가 한 번만 알린다(단계 18)
             else:
                 bad(rpath, f"케이스 {c.case_id}: 패키지 {package.package_id} 형상이 시험 레시피 {r.recipe_id} "
-                           f"확정 때와 다르다(시험 레시피 재확정 필요)")
+                           f"확정 때와 다르다(시험 레시피를 다시 확정하세요)")
         why = rig_config_change(self.rig_config(scope.env, r.rig.rig_id), r.rig)   # 서비스 없으면 None
         if why is not None:
             bad(rpath, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 재확정 필요")
@@ -319,7 +319,7 @@ class RigRecipeLink(RecipeLink):
         package = builder.package
         if package_geometry_hash(package) != recipe.package_geometry_hash:
             raise MatfitError(ErrorCode.INVALID_INPUT,
-                              f"케이스 {case.case_id}: 패키지 형상이 시험 레시피 확정 때와 다르다(재확정 필요)")
+                              f"케이스 {case.case_id}: 패키지 형상이 시험 레시피 확정 때와 다르다(다시 확정하세요)")
         if case.orientation != recipe.chit.side:
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"케이스 {case.case_id}: 방향(orientation) {side_name(case.orientation)} ≠ 시험 "
@@ -360,7 +360,7 @@ class RigRecipeLink(RecipeLink):
         """시험 레시피 팁 초기 간극. 연결이 없으면 INVALID_INPUT."""
         pair = self.linked(case)
         if pair is None:
-            raise _invalid(f"케이스 {case.case_id}에 시험 레시피가 연결되지 않았다", "test_recipe")
+            raise _invalid(f"케이스 {case.case_id}에 시험 레시피가 반영되지 않았다", "test_recipe")
         return float(load_recipe(files, *pair).chit.tip.initial_gap_mm)
 
     def for_package(self, service: object, case: CaseSpec, package_id: str) -> tuple[CaseSpec, RigRecipe]:
@@ -570,7 +570,7 @@ class RigRecipeService:
         m = self.method(method_id)
         cases = method_cases(RIG_LINK, self._projects.load(), method_id)
         if cases:
-            raise _invalid(f"시험 레시피 {method_id}에 연결됐거나 그 조건을 쓰는 케이스가 있어 삭제할 수 없다: "
+            raise _invalid(f"시험 레시피 {method_id}에 반영됐거나 그 조건을 쓰는 케이스가 있어 삭제할 수 없다: "
                            f"{', '.join(cases)} — '3. 시험 케이스·데이터'에서 그 케이스를 정리한 뒤 지운다", "method_id")
         combos = [rid for rid in self._index() if (split_combo(rid) or ("",))[0] == method_id]
         runs = tuple(dict.fromkeys(r for rid in combos for r in (self._run_usage(rid) if self._run_usage else ())))

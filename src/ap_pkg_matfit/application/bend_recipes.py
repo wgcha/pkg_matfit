@@ -359,8 +359,8 @@ class BendRecipeLink(RecipeLink):
         pair = self.linked(c)
         if pair is None:
             if scope.mode != "model_only":
-                warn("bend.recipe_unlinked", f"케이스 {c.case_id}: 확정 시험 레시피에 연결되지 않았다"
-                                             f"(3점굽힘 탭에서 [시험 레시피 확정] 후 연결 권장)")
+                warn("bend.recipe_unlinked", f"케이스 {c.case_id}: 확정 시험 레시피가 반영되지 않았다"
+                                             f"(3점굽힘 탭에서 [시험 레시피 확정] 후 반영 권장)")
             return None
         try:
             r = load_bend_recipe(scope.env.files, *pair)
@@ -490,7 +490,7 @@ class BendRecipeService:
         m = self.method(method_id)
         cases = method_cases(BEND_LINK, self._project(), method_id)
         if cases:
-            raise _invalid(f"시험 레시피 {method_id}에 연결됐거나 그 조건을 쓰는 케이스가 있어 삭제할 수 없다: "
+            raise _invalid(f"시험 레시피 {method_id}에 반영됐거나 그 조건을 쓰는 케이스가 있어 삭제할 수 없다: "
                            f"{', '.join(cases)} — '3. 시험 케이스·데이터'에서 그 케이스를 정리한 뒤 지운다", "method_id")
         self._files.remove_dir(recipe_dir(method_id), BEND_RECIPES_DIR)
         write_index_methods(self._files, INDEX_FILE, [x for x in self.methods() if x != method_id],

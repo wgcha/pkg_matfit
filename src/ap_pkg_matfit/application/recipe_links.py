@@ -27,10 +27,10 @@ from .recipe_combos import (
     sync_targets,
 )
 
-ASSIGN_LINKED = "PKG별 시험 모델 {rid}에 연결했습니다."
-ASSIGN_REDO = "PKG별 시험 모델 {rid} 재확정 필요 — [시험 레시피 확정]"
+ASSIGN_LINKED = "PKG별 시험 모델 {rid}를 케이스에 반영했습니다."
+ASSIGN_REDO = "PKG별 시험 모델 {rid} 다시 확정 필요 — [시험 레시피 확정]"
 ASSIGN_TODO = "PKG별 시험 모델 {rid} 미확정 — [시험 레시피 확정]"
-ASSIGN_KEPT = "PKG별 시험 모델 {rid} 확정 모델과 케이스 조건이 달라 연결하지 않았습니다"
+ASSIGN_KEPT = "PKG별 시험 모델 {rid} 확정 모델과 케이스 조건이 달라 케이스에 반영하지 않았습니다"
 
 _log = logging.getLogger(__name__)
 

@@ -97,7 +97,7 @@ class CaseLoadTable(QWidget):
     cases_changed = Signal(str)          # 케이스를 추가·삭제함(인자 = 고를 케이스 ID, 없으면 "")
     notice = Signal(str, str)            # 안내 한 줄(글, 색: success·warning·danger·neutral)
     END_TIP_AUTO = "자동: 시험 데이터 끝점으로 계산합니다. 값을 넣으면 그 값으로 고정합니다."
-    END_TIP_MANUAL = "직접 정한 값(데이터 등록·레시피 연결 때 다시 계산하지 않음). 칸을 비우면 자동으로 돌아갑니다."
+    END_TIP_MANUAL = "직접 정한 값(데이터 등록·시험 레시피 반영 때 다시 계산하지 않음). 칸을 비우면 자동으로 돌아갑니다."
 
     assigned = Signal(str)               # 조건·PKG 칸을 바꿔 케이스를 저장함(방법 화면, 인자 = 케이스 ID)
 

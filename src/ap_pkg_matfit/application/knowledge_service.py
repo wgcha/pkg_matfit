@@ -369,7 +369,7 @@ class KnowledgeService:
             except Exception as e:  # noqa: BLE001 - 별칭 파일 오류는 그 별칭만 버린다
                 entries, bad = [], f"{type(e).__name__}: {e}"
             if bad:
-                out[st_i] = replace(out[st_i], issues=out[st_i].issues + (f"별칭 파일: {bad}",))
+                out[st_i] = replace(out[st_i], issues=out[st_i].issues + (f"다른 이름 파일: {bad}",))
                 if lay.layer == "user":
                     user_error = bad
                 continue
@@ -515,22 +515,22 @@ class KnowledgeService:
             try:
                 done = self._source.write_aliases(tuple(list(cur.values())[-MAX_ALIASES:]), extra, expect=mark)
             except OSError as e:
-                self._alias_write_error = (f"별칭 파일 쓰기 실패: {type(e).__name__}"
+                self._alias_write_error = (f"다른 이름 파일 쓰기 실패: {type(e).__name__}"
                                            f"{f' ({e.strerror})' if e.strerror else ''}")
                 raise MatfitError(ErrorCode.INVALID_STATE,
-                                  "사용자 별칭 파일(사용자 설정 폴더 knowledge/aliases.local.yaml)을 쓰지 못해 이름을 "
+                                  "사용자 다른 이름 파일(사용자 설정 폴더 knowledge/aliases.local.yaml)을 쓰지 못해 이름을 "
                                   f"기억하지 않았습니다 — 파일은 그대로 둡니다: {self._alias_write_error}") from e
             if done:
                 self._alias_write_error = ""
                 self._stamp = None
                 return
-        raise MatfitError(ErrorCode.CONFLICT, "다른 창·프로세스가 사용자 별칭 파일을 계속 바꾸고 있어 이름을 기억하지 "
+        raise MatfitError(ErrorCode.CONFLICT, "다른 창·프로세스가 사용자 다른 이름 파일을 계속 바꾸고 있어 이름을 기억하지 "
                           "않았습니다 — 잠시 뒤 다시 저장하세요")
 
     @staticmethod
     def _alias_refusal(why: str) -> MatfitError:
         return MatfitError(ErrorCode.INVALID_STATE,
-                           "사용자 별칭 파일(사용자 설정 폴더 knowledge/aliases.local.yaml)을 읽지 못해 이름을 기억하지 "
+                           "사용자 다른 이름 파일(사용자 설정 폴더 knowledge/aliases.local.yaml)을 읽지 못해 이름을 기억하지 "
                            f"않았습니다 — 파일은 그대로 둡니다. 파일을 고친 뒤 다시 저장하세요: {why}")
 
     def default_limits(self, families: Mapping[str, str]) -> dict[str, CatalogLimit]:
@@ -1200,7 +1200,7 @@ def _change_reason(rec: Mapping[str, Any], now: Verdict) -> str:
         if "team" in layers:
             return "(팀 참고값표 한계 변경)"
         return "(참고값표 변경)"
-    return "(분류 변경)"
+    return "(재료 종류 바꾸기)"
 
 
 def _parse_isolated(data: Any, layer: str, specs: Mapping[str, ParameterSpec], tests: Iterable[str],
@@ -1226,7 +1226,7 @@ def _parse_aliases(data: Any) -> tuple[list[AliasEntry], str]:
         return [], "형식 오류({schema: 1, aliases: [...]})"
     items = data.get("aliases") or []
     if len(items) > MAX_ALIASES:
-        return [], f"별칭이 {MAX_ALIASES}개를 넘는다"
+        return [], f"다른 이름이 {MAX_ALIASES}개를 넘는다"
     out: dict[str, AliasEntry] = {}
     for it in items:
         if not isinstance(it, Mapping) or not isinstance(it.get("name"), str) or not isinstance(it.get("family"), str):

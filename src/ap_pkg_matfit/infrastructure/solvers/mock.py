@@ -637,7 +637,7 @@ class MockSolverProvider:  # SolverProvider
 
     def components(self, profile: ExecutionProfile) -> SolverComponents:
         if profile.solver_ref != SOLVER_REF:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"mock@1 솔버 실행 설정이 아니다: {profile.solver_ref}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"시험용 가상 솔버(mock@1) 설정이 아니다: {profile.solver_ref}")
         enc = MockMaterialEncoder()
         return SolverComponents(MockDeckBuilder(self._files, enc),
                                 MockExecutor(self._files, self._opt, self._state, self._clock),

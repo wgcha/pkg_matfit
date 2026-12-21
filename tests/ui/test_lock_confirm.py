@@ -59,7 +59,7 @@ def test_param_card_grade_marks(qapp):
     card.set_rows([ParamRow("emc.static_e", 2.0e4, "MPa", 1.5e4, 2.5e4, grade="caution", grade_tip="tip"),
                    ParamRow("die.static_e", 1.3e5, "MPa", 1.0e5, 1.6e5, grade="unphysical"),
                    ParamRow("emc.dynamic_e", 3.0e4, "MPa", 2.0e4, 4.0e4)], "c0001")
-    assert card.grade_marks() == [("emc.static_e", "주의"), ("die.static_e", "비물리")]
+    assert card.grade_marks() == [("emc.static_e", "주의"), ("die.static_e", "물리적으로 불가능")]
     assert not card.grab().isNull()                         # 그리기(테두리·등급 글)
     card.deleteLater()
 

@@ -231,7 +231,7 @@ class VirtualTestService:
             except MatfitError as e:
                 bad("objective_id", e.message, e.code)
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"설계안 비교 검증 실패 {len(issues)}건: {issues[0].message}",
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"설계안 비교 검사 실패 {len(issues)}건: {issues[0].message}",
                               issues=tuple(issues))
         return objective
 

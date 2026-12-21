@@ -372,13 +372,13 @@ class RecipeCompiler:
 
         def observation_ref(c: CaseSpec, path: str) -> ArtifactRef | None:
             if c.dataset_id is None or not self._files.exists(dataset_meta_path(c.dataset_id)):
-                bad(path, f"케이스 {c.case_id}의 관측 데이터셋 없음")
+                bad(path, f"케이스 {c.case_id}의 관측 시험 데이터 없음")
                 return None
             rel = dataset_meta_path(c.dataset_id)
             data = self._files.read_bytes(rel)
             meta = json.loads(data)
             if meta.get("synthetic") and not profile.synthetic_allowed:
-                bad(path, f"합성 데이터셋 {c.dataset_id}는 프로필 {profile.profile_id}에서 쓸 수 없다")
+                bad(path, f"가상 시험 데이터 {c.dataset_id}는 솔버 실행 설정 {profile.profile_id}에서 쓸 수 없다")
             qc = meta.get("qc")
             if qc is not None and qc.get("verdict") == "fail":
                 bad(path, f"데이터셋 {c.dataset_id} 장비 QC 실패: {qc.get('reason', '')}")

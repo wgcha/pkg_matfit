@@ -556,7 +556,7 @@ class ProjectService:
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
-            raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 데이터셋 없음")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 시험 데이터 없음")
         meta_rel = dataset_meta_path(case.dataset_id)
         meta = json.loads(self._files.read_bytes(meta_rel))
         base = meta_rel.rsplit("/", 1)[0]
@@ -591,7 +591,7 @@ class ProjectService:
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
-            raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 데이터셋 없음")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 시험 데이터 없음")
         return load_observation(self._files, dataset_meta_path(case.dataset_id))
 
     # -------------------------------------------------------------- 케이스·편집
@@ -759,7 +759,7 @@ class ProjectService:
         except MatfitError as e:
             issues.extend(e.issues or (Issue(e.code, "package", e.message),))
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "패키지 검증 실패: " + "; ".join(i.message for i in issues),
+            raise MatfitError(ErrorCode.INVALID_INPUT, "패키지 검사 실패: " + "; ".join(i.message for i in issues),
                               issues=tuple(issues))
 
         def fn(m: ProjectManifest) -> ProjectManifest:
@@ -1498,7 +1498,7 @@ class ProjectService:
                 issues.append(Issue(e.code, "project_defaults", e.message))
             if _has_key(defaults, "solver_command"):   # 머신 경로는 프로젝트 기본에서 받지 않는다
                 issues.append(Issue(ErrorCode.INVALID_INPUT, "project_defaults.solver_command",
-                                    "solver_command(머신 경로)는 이 PC 설정에서만 지정한다(프로젝트 기본 지정 불가)"))
+                                    "solver_command(실행 파일 경로)는 이 PC 설정에서만 지정한다(프로젝트 기본 지정 불가)"))
         try:
             p = self._catalog.execution(profile_id)
         except MatfitError as e:
