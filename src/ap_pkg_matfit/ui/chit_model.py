@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
@@ -26,14 +27,14 @@ SIDE_LABELS: Mapping[str, str] = {"front": "전면(패키지 쪽 충격)", "rear
 TIP_MATERIALS: Mapping[str, str] = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane"}
 SOURCE_LABELS: Mapping[str, str] = {"mesh": "메쉬", "header": "파일 머리 주석(크기만)", "none": "없음"}
 # 메쉬 검사 결과에 저장돼 들어오는 옛 표기(recipe.json에 남는 글이라 저장 값은 그대로) → 화면 표기
-_MESH_TEXT_KO = (("rig ID", "시험기 ID"), ("rig와", "시험기와"), ("rig_clearance", "시험기 간섭"), ("rig", "시험기"))
+_MESH_TEXT_KO = (("rig_clearance로 검사", "시험기 간섭 항목으로 확인"), ("rig ID", "시험기 ID"), ("rig와", "시험기와"), ("rig_clearance", "시험기 간섭 검사"), ("rig", "시험기"))
 
 
 def plain_mesh_text(text: object) -> str:
     """메쉬 검사 한 행의 기준·상세 글을 화면 표기로(rig → 시험기). 저장된 글은 바꾸지 않는다."""
     out = str(text)
     for old, new in _MESH_TEXT_KO:
-        out = out.replace(old, new)
+        out = re.sub(re.escape(old), new, out)
     return out
 
 

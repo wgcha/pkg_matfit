@@ -121,3 +121,10 @@ def test_allowed_list_has_no_stale_entries():
 
 def test_allowed_entries_have_reasons():
     assert all(why.strip() for _f, _s, why in ALLOWED)
+
+
+def test_mesh_check_text_shows_plain_rig_name():
+    from ap_pkg_matfit.ui.chit_model import plain_mesh_text
+    assert plain_mesh_text("한도 안·rig ID와 겹침 0") == "한도 안·시험기 ID와 겹침 0"
+    assert plain_mesh_text("node: [1, 9] rig와 겹침") == "node: [1, 9] 시험기와 겹침"
+    assert plain_mesh_text("시험기 지그: rig_clearance로 검사") == "시험기 지그: 시험기 간섭 항목으로 확인"
