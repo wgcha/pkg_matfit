@@ -539,7 +539,7 @@ _ITEM = {"type": "object", "additionalProperties": False, "required": ["material
              "confidence": {"type": "string", "enum": list(CONFIDENCES), "default": "medium",
                             "description": "에이전트가 본 일치 정도(low는 사람이 재료 종류를 고른 뒤에만 적용된다)"},
              "values": {"type": "string", "maxLength": VALUES_MAX,
-                        "description": ("값 제안 'param=값' 쉼표 목록(예: static_e=3.1e3,nu=0.3, 그 키 단위). 생략하면 "
+                        "description": ("값 제안 'param=값' 쉼표 목록(예: static_e=3.1e3,nu=0.3, 그 변수의 단위). 생략하면 "
                                         "참고값표·과거 피팅 기록 값 그대로. 물리 한계 밖이면 거절")},
              "note": {"type": "string", "maxLength": NOTE_MAX, "description": "사람이 볼 근거 한두 문장(일반 글)"}}}
 

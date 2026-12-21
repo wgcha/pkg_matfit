@@ -683,7 +683,7 @@ def test_cli_recipe_combo_confirm_after_convert(built, tmp_path, capsys):
     assert linked and all(app.project_service.load().case(c).test_recipe_id == f"{mid}--{pkgs[0]}" for c in linked)
     assert {app.recipe_links.combo_status("rig", mid, p).state for p in pkgs} == {"확정"}
     code, out, _ = _cli(capsys, "--project", root, "recipe-combo", "confirm", "--kind", "rig", mid)
-    assert code == 0 and out.startswith(f"확정할 조합 없음: 시험 레시피 {mid}")
+    assert code == 0 and out.startswith(f"확정할 PKG 없음: 시험 레시피 {mid}")
     code, out, _ = _cli(capsys, "--project", root, "recipe-combo", "confirm", "--kind", "rig", mid,
                         "--package", pkgs[0])
     assert code == 0 and out.startswith(f"{mid}--{pkgs[0]}\t확정 {rows[0]['recipe_hash'][:12]}")

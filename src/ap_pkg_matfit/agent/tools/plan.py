@@ -420,7 +420,7 @@ BOUNDS_SET = ToolSpec(
         "INVALID_INPUT, 절대 한계를 참고값표보다 넓히면 POLICY_DENIED PLAUSIBILITY_LIMIT(사람만 가능 — "
         "request_human_action). 참고값표·과거 피팅 기록의 범위를 source로 적용하면 출처가 남고 NONDEFAULT_BOUNDS로 "
         "표시된다. data: bounds[{key, unit, lower, upper, initial, "
-        "source, log, limit_lower, limit_upper, limit_origin, origin, nondefault}](바꾼 키), changed[], "
+        "source, log, limit_lower, limit_upper, limit_origin, origin, nondefault}](바꾼 변수), changed[], "
         "flags[NONDEFAULT_BOUNDS:<key>], manifest_hash(다음 쓰기에 그대로), project_root. 변수는 fit_key_options에서 "
         "고른다."))
 

@@ -231,7 +231,7 @@ RUN_SUBMIT = ToolSpec(
         "막힘·연속 실패) NEEDS_APPROVAL이고 승인 요청이 만들어진다: journal_note로 남기고 request_human_action으로 사람에게 "
         "알린 뒤 GUI에서 승인되면 detail.approval_id를 approval_id에 붙여 같은 인자로 다시 부른다. 끝나지 않은 에이전트 "
         "실행이 동시 실행 한도면 POLICY_DENIED CONCURRENT_RUNS(run_wait). 자동 승인 내보내기 계획 파일은 POLICY_DENIED "
-        "HUMAN_ONLY. 승인은 그때 평가한 계획(계획 파일 내용·솔버 실행 설정·해석 수)에 묶여 계획 파일을 다시 쓰면 "
+        "HUMAN_ONLY. 승인은 그때 확인한 계획(계획 파일 내용·솔버 실행 설정·해석 수)에 묶여 계획 파일을 다시 쓰면 "
         "NEEDS_APPROVAL PLAN_CHANGED(새 요청). data: run_id, status, mode, recipe_path, profile_id, plan_hash, "
         "estimate{jobs, job_s, est_wall_s, basis}, flags(plan_validate와 같은 뜻), policy{verdict, approval_id}, "
         "end_times_refreshed(요청 전에 다시 계산한 자동 종료 시간 케이스), manifest_hash, project_root. 다음: run_wait → "
@@ -663,7 +663,7 @@ RESULT_EXPORT = ToolSpec(
     description=(
         "화면: 6. 결과·리포트(R1). 끝난 최적화 실행의 리포트·결과 파일(report.html·parameters.csv·metrics.csv)과 케이스 곡선 "
         "CSV(curves/<케이스>.csv: stage_id, candidate_id, series obs|sim, x, y, x_unit, y_unit)를 실행 폴더 안 새 "
-        "내보내기 폴더 runs/<id>/exports/<NNNN>/에 모으고 export.json(created_by = agent:<세션>)을 남긴다. project.json은 "
+        "내보내기 폴더 runs/<id>/exports/<NNNN>/에 모으고 export.json(created_by = agent:<연결 ID>)을 남긴다. project.json은 "
         "바꾸지 않는다. 승인 물성 카드는 복사하지 않는다(물성 승인·내보내기는 사람 일). 끝나지 않았거나 리포트가 없는 "
         "실행·모델 생성·가상검증 실행은 INVALID_STATE. data: run_id, export_dir(프로젝트 상대), files[{path(내보내기 "
         "폴더 상대), bytes}], created_by, manifest_hash, project_root."))

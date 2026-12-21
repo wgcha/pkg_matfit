@@ -85,7 +85,7 @@ def instructions(session: AgentSession, project_folder: str | None, tool_count: 
         "project_overview again before retrying; after switching projects call project_overview first.",
         "NEEDS_APPROVAL(허용 한도 초과로 사람 승인 필요): 같은 호출을 되풀이하지 말고 journal_note로 이유를 남긴 뒤 "
         "request_human_action으로 요청하고, 사용자에게 GUI(에이전트 승인)에서 승인해 달라고 말한다. 승인되면 "
-        "detail.approval_id를 approval_id에 붙여 같은 인자로 다시 부른다. 승인은 그때 평가한 계획(계획 파일 내용·솔버 실행 "
+        "detail.approval_id를 approval_id에 붙여 같은 인자로 다시 부른다. 승인은 그때 확인한 계획(계획 파일 내용·솔버 실행 "
         "설정·해석 수)에 묶이므로 승인 뒤 계획 파일을 바꾸면 detail.reason PLAN_CHANGED(새 approval_id로 다시 승인 요청). "
         "On NEEDS_APPROVAL: journal_note + request_human_action, then ask the human to approve in the GUI; an approval "
         "covers only the plan it was requested for.",

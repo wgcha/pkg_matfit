@@ -280,5 +280,5 @@ class ToolRegistry:
         except (MatfitError, TypeError, ValueError) as e:
             raise MatfitError(ErrorCode.INTERNAL, internal_error(f"결과 직렬화 실패: {name}: {e}")[:MAX_INTERNAL_MESSAGE]) from e
         if size > MAX_RESULT_BYTES:
-            raise MatfitError(ErrorCode.INTERNAL, internal_error(f"결과 크기 초과: {name} {size} B > {MAX_RESULT_BYTES} B"))
+            raise MatfitError(ErrorCode.INTERNAL, internal_error(f"결과 상한 초과: {name} {size} B > {MAX_RESULT_BYTES} B"))
         return payload
