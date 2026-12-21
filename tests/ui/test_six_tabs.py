@@ -287,7 +287,7 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
     assert app.project_service.execution_overrides("mock_test")["max_parallel_jobs"] == 3, \
         env.advanced_message.text()
     assert "adaptive_lhs@3" in (project.root / project.recipe_path).read_text(encoding="utf-8")
-    assert "실행 설정" in env.advanced_message.text() and "최적화기" in env.advanced_message.text()
+    assert "실행 설정" in env.advanced_message.text() and "탐색 방법" in env.advanced_message.text()
     # 템플릿으로 새 프로젝트(app_factory가 있는 창에서만)
     win2 = MainWindow(app, poll_interval_ms=50,
                       app_factory=lambda p: build_app(p, "mock_test", AppOverrides(launch_worker=False)))

@@ -129,7 +129,7 @@ def test_submit_events_and_completion(make_window, project, pump):
     assert rep.publish_btn.isEnabled()
     assert rep.publish_btn.text() == "물성 카드 내보내기"
     rep.publish_btn.click()
-    assert "내보내기 완료(approved)" in rep.message.text(), rep.message.text()
+    assert "내보내기 완료(승인됨)" in rep.message.text(), rep.message.text()
     assert (project.root / "runs" / rid / "publish" / "material.k").is_file()
     assert rep.gate_label.text() == ""
     assert rep.library.register_btn.isEnabled()
@@ -417,7 +417,7 @@ def test_library_import_and_study_panel(make_window, project, tmp_path, pump):
     rep.study.path_edit.setText(str(sp))
     rep.study.run_btn.click()
     assert pump(lambda: rep.study.table.rowCount() == 1, 20.0)
-    assert rep.study.table.item(0, 1).text() == "ok" and rep.study.open_btn.isEnabled()
+    assert rep.study.table.item(0, 1).text() == "성공" and rep.study.open_btn.isEnabled()
 
 
 def test_ui_and_service_submit_same_plan(make_window, project):

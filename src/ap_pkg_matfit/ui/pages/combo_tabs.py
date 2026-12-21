@@ -55,7 +55,7 @@ def state_text(st: Any) -> str:
 
 
 def state_tip(st: Any) -> str:
-    parts = [st.combo_id, str(st.state)]
+    parts = [st.combo_id, state_text(st)]
     if st.reason:
         parts.append(st.reason)
     parts.append(f"파일 식별값 {st.recipe_hash[:8] if st.recipe_hash else '-'}")   # v1 변환 직후 재확정 필요는 해시 없음
