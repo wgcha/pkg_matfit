@@ -57,8 +57,10 @@ from .specimens import ImpactorSpec
 from .tests import TestSetup
 from .package_import import side_mount_suspect
 
-# 재료 카드가 없을 때 쓰는 알루미늄(E MPa, ν, ρ t/mm^3)
+# 재료 카드가 없을 때 쓰는 알루미늄(E MPa, ν, ρ t/mm^3) — 지그 지지·받침판
 DEFAULT_ELASTIC = ElasticSpec(7.0e4, 0.33, 2.7e-9)
+# 재료 카드가 없을 때 쓰는 PCB(적층 기판) — 재료 지식 카탈로그 laminate.substrate 대표값(typical)
+DEFAULT_PCB_ELASTIC = ElasticSpec(2.4e4, 0.2, 1.95e-9)
 DEFAULT_GAP_MM = 0.01
 
 # 파트 이름(모델 안 PartInfo.name·BoxPart.name). 층은 패키지 층 이름을 그대로 쓴다.
@@ -182,12 +184,12 @@ def default_spec(rig_parts: Sequence[RigPart], config: RigConfig, load_type: Loa
     def find(prefix: str) -> list[RigPart]:
         return [p for p in replace if p.name.strip().upper().startswith(prefix)]
 
-    def mat(part: RigPart) -> ElasticSpec:
+    def mat(part: RigPart, fallback: ElasticSpec = DEFAULT_ELASTIC) -> ElasticSpec:
         m = mats.get(part.mid)
         if (m is not None and m.keyword.strip().upper().startswith("*MAT_ELASTIC")
                 and _pos(m.e) and _fin(m.pr) and 0 <= m.pr < 0.5 and _pos(m.ro)):  # type: ignore[operator]
             return ElasticSpec(float(m.e), float(m.pr), float(m.ro))  # type: ignore[arg-type]
-        return DEFAULT_ELASTIC
+        return fallback
 
     def box(part: RigPart) -> tuple[np.ndarray, np.ndarray]:
         return canonical_bbox(axis, origin, part.bbox)  # type: ignore[arg-type]
@@ -222,11 +224,11 @@ def default_spec(rig_parts: Sequence[RigPart], config: RigConfig, load_type: Loa
     if pcbs:
         lo, hi = box(pcbs[0])
         pcb = PcbSpec(thickness_mm=_r6(hi[0] - lo[0]), size_a_mm=_r6(hi[1] - lo[1]),
-                      size_b_mm=_r6(hi[2] - lo[2]), material=mat(pcbs[0]),
+                      size_b_mm=_r6(hi[2] - lo[2]), material=mat(pcbs[0], DEFAULT_PCB_ELASTIC),
                       offset_a_mm=_r6((lo[1] + hi[1]) / 2), offset_b_mm=_r6((lo[2] + hi[2]) / 2))
         pcb_front = float(hi[0])
     else:
-        pcb = PcbSpec(0.8, 50.0, 60.0, DEFAULT_ELASTIC)
+        pcb = PcbSpec(0.8, 50.0, 60.0, DEFAULT_PCB_ELASTIC)
 
     tips = find("TIP")
     if tips:
