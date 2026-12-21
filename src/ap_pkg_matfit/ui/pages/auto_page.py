@@ -2,7 +2,7 @@
 취소·이어서 실행을 보여 준다. 새 실행은 '4. 최적화 계획' 탭의 [이 계획으로 실행]으로 요청한다."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QAbstractItemView, QLabel, QSplitter, QTableWidgetItem, QWidget
@@ -19,21 +19,22 @@ RUN_COLUMNS = ("시작 시각", "계획 파일", "종류", "상태")
 C_TIME, C_RECIPE, C_MODE, C_STATUS = range(len(RUN_COLUMNS))
 
 
-def _local(dt):  # noqa: ANN001, ANN202 - datetime(UTC) → 현지 시각 글
-    return dt.replace(tzinfo=timezone.utc).astimezone().strftime("%m-%d %H:%M")
+def _local(utc_text: str, fmt: str) -> str:
+    """UTC 시각 글 → 현지 시각 글('12-11 18:00')."""
+    return datetime.strptime(utc_text + "+0000", fmt + "%z").astimezone().strftime("%m-%d %H:%M")
 
 
 def _time_text(utc: str, run_id: str) -> str:
     """'2026-12-11T09:00:00...Z'(UTC) → 현지 시각 '12-11 18:00'. 없으면 run_id의 시각 부분. 읽지 못하면 UTC 그대로."""
     if len(utc) >= 16:
         try:
-            return _local(datetime.strptime(utc[:16], "%Y-%m-%dT%H:%M"))
+            return _local(utc[:16], "%Y-%m-%dT%H:%M")
         except ValueError:
             return f"{utc[5:10]} {utc[11:16]}"
     part = run_id.split("-")[1] if run_id.count("-") >= 2 else ""
     if len(part) >= 13:                                  # 20261211T090000Z
         try:
-            return _local(datetime.strptime(part[:13], "%Y%m%dT%H%M"))
+            return _local(part[:13], "%Y%m%dT%H%M")
         except ValueError:
             return f"{part[4:6]}-{part[6:8]} {part[9:11]}:{part[11:13]}"
     return run_id

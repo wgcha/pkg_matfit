@@ -75,7 +75,7 @@ class StagePage(QWidget):
         self.lsdyna_check = QCheckBox("LS-DYNA 검증 포함")
         self.lsdyna_check.setChecked(True)
         self.lsdyna_check.setToolTip("GPU 솔버로 최적화하면 확정 재료카드를 LS-DYNA로 다시 풀어 GPU 결과와의 차이를 "
-                                     "알려 줍니다(재최적화는 하지 않음). GPU 프로필일 때만 보입니다.")
+                                     "알려 줍니다(재최적화는 하지 않음). GPU 솔버 실행 설정일 때만 보입니다.")
         self.lsdyna_check.setVisible(False)
         self.verdict = QLabel("계획 파일 없음")
         theme.set_badge(self.verdict, "neutral")
