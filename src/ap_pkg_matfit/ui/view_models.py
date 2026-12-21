@@ -13,27 +13,11 @@ from ap_pkg_matfit.application.events import TERMINAL, MessageCode, RunEvent, Ru
 from ap_pkg_matfit.application.ports import RunSummary
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.labels import APPROVAL_KO, ERROR_CODE_KO, MESSAGE_KO, RUN_STATUS_KO, SEVERITY_KO, error_text, label
 
-STATUS_LABELS: Mapping[str, str] = {
-    "queued": "대기 중", "running": "실행 중", "waiting_license": "라이선스 대기", "interrupted": "중단됨",
-    "succeeded": "성공", "completed_with_warnings": "경고와 함께 완료", "gate_blocked": "게이트 차단",
-    "failed": "실패", "cancelled": "취소됨", "awaiting_lock": "Lock 확정 대기",
-}
-APPROVAL_LABELS: Mapping[str, str] = {
-    "pending": "승인 대기", "none": "해당 없음", "approved": "승인됨", "held": "보류", "rejected": "반려",
-}
-MESSAGE_LABELS: Mapping[str, str] = {
-    "RUN_QUEUED": "실행 대기열 등록", "RUN_STARTED": "실행 시작", "MODEL_WRITTEN": "모델 작성",
-    "STAGE_STARTED": "단계 시작", "BATCH_PROPOSED": "후보 제안", "JOB_STARTED": "잡 시작", "JOB_REUSED": "잡 재사용",
-    "JOB_FINISHED": "잡 완료", "JOB_FAILED": "잡 실패", "LICENSE_WAIT": "라이선스 대기",
-    "CHECKPOINT_COMMITTED": "체크포인트 기록", "GATE_DECIDED": "게이트 판정", "LOCK_WRITTEN": "Lock 기록",
-    "STAGE_FINISHED": "단계 완료", "VALIDATION_FINISHED": "검증 완료", "RUN_FINISHED": "실행 종료",
-    "RUN_CANCELLED": "실행 취소", "RUN_INTERRUPTED": "실행 중단", "REPORT_WRITTEN": "리포트 작성",
-    "APPROVAL_RECORDED": "승인 기록", "PUBLISHED": "발행 완료",
-    "LOCK_AWAITING": "Lock 확정 대기", "LOCK_CONFIRMED": "Lock 확정",
-    "LSDYNA_CHECK_STARTED": "LS-DYNA 검증 시작", "LSDYNA_CHECK_FINISHED": "LS-DYNA 검증 (GPU 대비)",
-    "SEARCH_SHIFTED": "탐색 범위", "PLAUSIBILITY_CHECKED": "물리 타당성 판정",
-}
+STATUS_LABELS: Mapping[str, str] = RUN_STATUS_KO
+APPROVAL_LABELS: Mapping[str, str] = APPROVAL_KO
+MESSAGE_LABELS: Mapping[str, str] = MESSAGE_KO
 
 _FALLBACK_ID = "stage"
 
@@ -67,7 +51,8 @@ def format_summary(s: RunSummary) -> str:
     if s.stage_id:
         txt += f" · 단계 {s.stage_id}"
     if s.error_code:
-        txt += f" · 오류 {s.error_code}"
+        name = label(ERROR_CODE_KO, s.error_code)
+        txt += f" · 오류 {name} ({s.error_code})" if name != str(s.error_code) else f" · 오류 {s.error_code}"
     return txt
 
 
@@ -93,10 +78,10 @@ def quality_text(n_nodes: Any, n_elements: Any, min_sj: Any, max_ar: Any) -> str
 
 def describe_error(exc: BaseException) -> str:
     if isinstance(exc, MatfitError):
-        lines = [f"{exc.code}: {exc.message}"] + [f"  {i.path}: {i.message}" for i in exc.issues
+        lines = [error_text(exc.code, exc.message)] + [f"  {i.path}: {i.message}" for i in exc.issues
                                                   if i.message not in exc.message]   # 본문에 이미 쓴 항목은 다시 안 씀
         return "\n".join(lines)
-    return f"{ErrorCode.INTERNAL}: {type(exc).__name__}: {exc}"
+    return error_text(ErrorCode.INTERNAL, f"{type(exc).__name__}: {exc}")
 
 
 def to_project_relative(root: Path, path: str) -> str:

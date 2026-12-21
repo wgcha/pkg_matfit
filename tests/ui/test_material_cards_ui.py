@@ -694,5 +694,5 @@ def test_laptop_window_fits(make_window, project, tmp_path, pump):
 
 def test_report_library_tab_renamed_with_pointer(make_window, project):
     rep = make_window(project.app()).pages["report"]
-    assert [rep.tabs.tabText(i) for i in range(rep.tabs.count())] == ["승인·발행", "설계안 비교 카드", "설계안 비교"]
-    assert rep.library.pointer.text() == "전역 재료카드 라이브러리는 1. 환경 › 재료카드 라이브러리"
+    assert [rep.tabs.tabText(i) for i in range(rep.tabs.count())] == ["승인·내보내기", "설계안 비교 카드", "설계안 비교"]
+    assert rep.library.pointer.text() == "공용 재료카드 라이브러리는 1. 환경 › 재료카드 라이브러리"

@@ -170,8 +170,8 @@ def test_study_panel_variant_package_combo(qapp, chit_app, tmp_path, pump):
     assert w.load_spec() and w.table.rowCount() == 2
     w.set_variant_package(1, "pkg_imp_b")
     w.run_study()
-    assert pump(lambda: w.table.item(0, 1) is not None and w.table.item(0, 1).text() == "ok", 120)
+    assert pump(lambda: w.table.item(0, 1) is not None and w.table.item(0, 1).text() == "성공", 120)
     assert [w.table.item(r, 4).text() for r in range(2)] == ["pkg_imp_a", "pkg_imp_b"]
-    assert w.table.item(1, 1).text() == "ok"
+    assert w.table.item(1, 1).text() == "성공"
     w.wait()
     w.close()

@@ -1,10 +1,7 @@
 """에이전트 도구가 사람에게 보여 주는 공통 문장(코드·키는 바꾸지 않는다, 단계 23 §4)."""
 from __future__ import annotations
 
-
-def internal_error(detail: str) -> str:
-    """사용자가 고칠 수 없는 내부 오류 문구(원문은 괄호에 남긴다)."""
-    return f"프로그램 내부 오류입니다({detail}). 프로그램을 다시 시작하고, 계속되면 진행 로그와 함께 알려 주세요."
+from ap_pkg_matfit.domain.labels import internal_error  # noqa: F401  (기존 import 호환)
 
 
 # 연결 모드·도구 등급의 화면 표현(코드 값은 그대로 두고 문장에서만 쓴다)
