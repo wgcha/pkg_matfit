@@ -140,7 +140,7 @@ def test_no_candidate_ever_crosses_user_limit(cls, seed):
 def test_adaptive3_notes_user_limit_hits():
     _seen, notes = _drive(AdaptiveLhs3(_space(CAP), 5, 24, "s1"), TRUTH)
     assert any(n.startswith("절대 한계 도달") for n in notes)                # 재중심이 한계에 막힘
-    assert any(n.startswith("절대 한계에 붙음") for n in notes)             # 라운드 끝 최선점이 한계에 붙음
+    assert any(n.startswith("절대 한계에 닿음") for n in notes)             # 라운드 끝 최선점이 한계에 붙음
     assert not any(n.startswith("물리 한계") for n in notes)
 
 

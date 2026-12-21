@@ -168,7 +168,7 @@ def test_flagged_counts_and_summary():
 
 CAUSE_TEXTS = {
     "COLLINEAR": "emc.static_e는 sub.static_e와 함께 움직입니다(상관 0.95, 추정) — 둘 중 하나를 고정하면 정해질 수 있습니다",
-    "NOT_IDENTIFIED": "emc.static_e를 바꿔도 손실이 거의 변하지 않습니다(추정) — 이 데이터로는 정해지지 않습니다",
+    "NOT_IDENTIFIED": "emc.static_e를 바꿔도 목적함수 값이 거의 변하지 않습니다(추정) — 이 데이터로는 정해지지 않습니다",
     "AT_SEARCH_BOUND": "탐색 범위 상한에 붙었습니다 — 범위를 넓히기 전에 물리 범위부터 확인하세요",
     "MODEL_FORM": "곡선 피크 뒤 불일치 — 모델 형식(경화·파손)이 데이터와 맞지 않아 값이 대신 보상하고 있을 수 있습니다",
     "INPUT_SCALE": "초기점 지표비 ×6.2 — 시험 데이터 단위·형상·지그 입력을 먼저 확인하세요",

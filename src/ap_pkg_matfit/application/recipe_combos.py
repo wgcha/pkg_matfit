@@ -346,7 +346,7 @@ def check_combo_compile(scope: "CompileScope", link: "RecipeLink", case: CaseSpe
     if plan is not None and plan != p:
         if spec_pkg == plan:        # 계획·시편은 같은 PKG인데 다른 PKG의 조합에 연결했다
             scope.bad(rpath, f"케이스 {cid}: PKG별 시험 모델 {rid}의 PKG {p} ≠ 계획·시편 {case.specimen_id}의 PKG {plan} — "
-                             f"이 PKG의 PKG별 시험 모델({m}{COMBO_SEP}{plan})를 쓰세요")
+                             f"이 PKG의 PKG별 시험 모델({m}{COMBO_SEP}{plan})에 반영하세요")
         else:                       # 계획 PKG가 조합 PKG를 따르지 않았다(이슈 76)
             scope.bad(rpath, plan_package_message(cid, rid, p, plan))
     if spec_pkg is not None and spec_pkg != p and spec_pkg != plan:

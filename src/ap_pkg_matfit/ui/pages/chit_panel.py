@@ -1386,7 +1386,8 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
                 issues = () if pv.ok else tuple(diagnose(pv.checks, pv.assembly, pv.mesh, pv.rig_parts, pv.rig_scene,
                                                          pv.draft.chit.load_type, float(me.gap_tolerance_mm),
                                                          float(me.min_scaled_jacobian), float(me.max_aspect_ratio)))
-                lines = tuple(km.CheckLine(c.name, bool(c.passed), c.value, str(c.limit), str(c.detail))
+                lines = tuple(km.CheckLine(c.name, bool(c.passed), c.value, cm.plain_mesh_text(c.limit),
+                                            cm.plain_mesh_text(c.detail))
                               for c in pv.checks)
                 res = km.ConditionPreview(mid, lines, "" if pv.ok or lines else "검사 실패")
                 out.append(ComboPreview(p, km.PackagePreview(p, (res,), keys[p]), pv, cm.mesh_arrays(pv.mesh),
@@ -1546,7 +1547,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
             return
         self.show_checks(cm.check_summary(mesh.quality),
                          [CheckRow(c.name, cm.CHECK_LABELS.get(c.name, c.name), bool(c.passed), fmt_value(c.value),
-                                   str(c.limit), str(c.detail)) for c in mesh.checks])
+                                   cm.plain_mesh_text(c.limit), cm.plain_mesh_text(c.detail)) for c in mesh.checks])
 
     # ------------------------------------------------------------ 검사 실패 위치·가이드
 

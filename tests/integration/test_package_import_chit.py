@@ -298,7 +298,7 @@ def test_plan_package_differs_from_recipe_package_issue76(chit):
     # 같은 PKG의 형상이 확정 뒤 바뀐 경우는 예전처럼 재확정 안내
     app.packages.set_placement("pkg_imp_a", ImportedPlacement(0, 0.5, 0.0))
     errs = _recipe_errors(app, chit.recipe_path)
-    assert errs and all("형상이 시험 레시피 imp_rear--pkg_imp_a 확정 때와 다르다(시험 레시피 재확정 필요)" in i.message
+    assert errs and all("형상이 시험 레시피 imp_rear--pkg_imp_a 확정 때와 다르다(시험 레시피를 다시 확정하세요)" in i.message
                         for i in errs)
 
 

@@ -176,7 +176,7 @@ def test_malformed_user_alias_file_is_never_overwritten(tmp_path):
     text = "schema: 1\naliases:\n  - {name: keep_me, family: polymer.emc}\n  - {name: broken}\n"
     f.write_text(text, encoding="utf-8")
     kn = app.knowledge
-    assert any("별칭 파일" in i for s in kn.layers_status() if s.layer == "user" for i in s.issues)
+    assert any("다른 이름 파일" in i for s in kn.layers_status() if s.layer == "user" for i in s.issues)
     with pytest.raises(MatfitError) as e:
         kn.remember_aliases([("emc_new", "polymer.emc")])
     assert e.value.code == ErrorCode.INVALID_STATE and "그대로 둡니다" in str(e.value)

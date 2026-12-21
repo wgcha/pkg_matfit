@@ -381,7 +381,7 @@ def test_low_row_picked_as_dropped_family_keeps_modifier_note():
     p = P.propose_for(i, "semiconductor.si_die", cat, SPECS, classification=cls, chosen=True)
     assert p.applicable and not p.remember_default
     assert p.notes[0] == ("수식 토큰: 이름에서 다른 이름 silicon 옆에 수식 토큰 gel이(가) 붙어 그 이름은 '실리콘 다이' 재료 종류 근거로 "
-                          "쓰지 않았습니다(수식 토큰 규칙: 기본 참고값표) — '실리콘 다이' 재료 종류는 분류 결과가 아니라 고른 "
+                          "쓰지 않았습니다(수식 토큰 규칙: 기본 참고값표) — '실리콘 다이' 재료 종류는 자동으로 정한 결과가 아니라 고른 "
                           "재료 종류입니다 — 일치 정도는 낮음이고 '이 이름을 이 재료 종류로 기억'은 기본으로 끕니다. 재료 종류를 확인하세요"), p.notes
 
 
@@ -414,7 +414,7 @@ def test_name_notes_follow_final_result():
     cls = classify(("die_epoxy",), {}, None, cat)
     p = P.propose_for(inp("die_epoxy", names=("die_epoxy",), roles=None, mode="auto"), SI, cat, SPECS,
                       classification=cls, confidence="medium", chosen=True)
-    assert "'실리콘 다이' 재료 종류는 분류 결과가 아니라 고른 재료 종류입니다 — 일치 정도는 보통이고" in p.notes[0], p.notes
+    assert "'실리콘 다이' 재료 종류는 자동으로 정한 결과가 아니라 고른 재료 종류입니다 — 일치 정도는 보통이고" in p.notes[0], p.notes
 
 
 @pytest.mark.parametrize("names, values, roles, remembered", [

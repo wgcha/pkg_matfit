@@ -211,8 +211,8 @@ def test_alias_write_failure_removes_tmp_and_marks_layer_status(tmp_path, monkey
         svc.remember_aliases([("emc_new", "polymer.emc")])
     assert e.value.code.value == "INVALID_STATE" and "쓰지 못해" in str(e.value)
     assert list(user.iterdir()) == []
-    assert any("별칭 파일 쓰기 실패: IsADirectoryError" in m for m in svc.layers_status()[-1].issues)
-    assert "별칭 파일 쓰기 실패" in svc.status_line()[1]
+    assert any("다른 이름 파일 쓰기 실패: IsADirectoryError" in m for m in svc.layers_status()[-1].issues)
+    assert "다른 이름 파일 쓰기 실패" in svc.status_line()[1]
     monkeypatch.setattr(KF.os, "replace", real)
     svc.remember_aliases([("emc_new", "polymer.emc")])
     assert _names(user / KF.ALIASES_FILE) == {"emc_new": "polymer.emc"}
@@ -286,7 +286,7 @@ def test_bad_alias_file_drops_aliases_only(tmp_path):
     svc = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
     assert svc.aliases() == {}
     assert svc.family("polymer.emc").param("static_e").limit_layer == "user"
-    assert any("별칭 파일" in m for m in svc.layers_status()[-1].issues)
+    assert any("다른 이름 파일" in m for m in svc.layers_status()[-1].issues)
 
 
 def test_validate_file_reports_errors_of_that_layer(tmp_path):

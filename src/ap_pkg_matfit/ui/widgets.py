@@ -563,7 +563,7 @@ class Collapsible(QWidget):
 class Stepper(QWidget):
     """승인 상태 스테퍼: 검토 → 승인 → 발행. state: 각 단계 'done'·'current'·'todo'·'failed'."""
 
-    def __init__(self, steps: Sequence[str] = ("검토", "승인", "발행"), parent: QWidget | None = None) -> None:
+    def __init__(self, steps: Sequence[str] = ("검토", "승인", "내보내기"), parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.steps = list(steps)
         self.states = ["todo"] * len(self.steps)

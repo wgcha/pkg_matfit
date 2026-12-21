@@ -159,7 +159,7 @@ def test_material_decisions_skip_unclassified_and_unphysical():
     assert dict(a.params) == {"dynamic_e": 2.0e4, "sigma_y": 50.0, "static_e": 1.0e4}
     assert dict(a.grades) == {"dynamic_e": H.UNCHECKED, "sigma_y": "caution", "static_e": "ok"}
     assert (a.worst, a.mode, a.hardening, a.test_ids) == ("caution", "plastic", "bilinear", ("bending.3point@1",))
-    assert sorted(skipped) == ["b: 물리적으로 불가능", "c: 분류 없음", "d: 분류 없음"]
+    assert sorted(skipped) == ["b: 물리적으로 불가능", "c: 재료 종류 미지정", "d: 재료 종류 미지정"]
     # 판정이 없으면(분류가 하나도 없음) 아무것도 쓰지 않는다
     assert H.material_decisions(None, fitted, fams)[0] == ()
 
