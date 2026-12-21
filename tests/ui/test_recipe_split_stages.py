@@ -161,12 +161,12 @@ def test_stage4_pick_dialog_pkg_filter_status_and_plan_package(make_window, tmp_
         assert f.currentData() == "pkg_a"                              # 기본 = 계획 PKG
         assert dlg.visible_cases() == ("bend_a_front", "bend_a_rear")
         text = dlg.case_text("bend_a_front")
-        assert "  ·  pkg_a  ·  " in text and "레시피 ✓ bend_std--pkg_a@" in text
+        assert "  ·  pkg_a  ·  " in text and "시험 레시피 ✓ bend_std--pkg_a" in text
         # [PKG ▾] 키로 pkg_b: 골라 둔 pkg_a 케이스는 보이되 "⚠ 다른 PKG"
         _combo_to(f, "pkg_b")
         assert dlg.visible_cases() == ("bend_a_front", "bend_a_rear", "bend_b_front")
         assert OTHER_PKG in dlg.case_text("bend_a_front") and OTHER_PKG not in dlg.case_text("bend_b_front")
-        assert "레시피 ✓ bend_std--pkg_b@" in dlg.case_text("bend_b_front")
+        assert "시험 레시피 ✓ bend_std--pkg_b" in dlg.case_text("bend_b_front")
         # 목록 키 입력: pkg_b 케이스 Space 체크, pkg_a 케이스 Space 해제(행은 그대로 보이고 표시만 빠짐)
         ids = list(dlg.case_ids())
         for cid in ("bend_b_front", "bend_a_front", "bend_a_rear"):
@@ -188,6 +188,6 @@ def test_stage4_pick_dialog_pkg_filter_status_and_plan_package(make_window, tmp_
     dlg = st.picker_dialog(0)
     try:
         assert dlg.pkg_filter.currentData() == "pkg_b"
-        assert "레시피 ⚠ 재확정 필요 bend_std--pkg_b@" in dlg.case_text("bend_b_front")
+        assert "시험 레시피 ⚠ 다시 확정 필요 bend_std--pkg_b" in dlg.case_text("bend_b_front")
     finally:
         dlg.close()

@@ -25,12 +25,12 @@ from ap_pkg_matfit.domain.knowledge.identify import ACTION_KO, FIXED_SOURCE_KO, 
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.fit_keys import identifiability_warning, suggest_keys, warnings_for
-from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status
+from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status, status_display
 
 ALL_PKGS = "모든 PKG"
 OTHER_PKG = "⚠ 다른 PKG"
 ADVICE_TEXT = "변수 추천"
-BASIS_KO = {"doe": "최근 실행 DOE", "prior": "카탈로그·적층", "rule": "카탈로그 규칙"}
+BASIS_KO = {"doe": "최근 실행의 첫 DOE 결과", "prior": "참고값표·적층 계산", "rule": "참고값표 규칙"}
 FIX_FG = QColor(theme.TEXT_FAINT)          # 고정 추천 키(회색 — 체크는 직접 다시 켤 수 있다)
 
 
@@ -45,28 +45,28 @@ def advice_summary(adv: Any) -> str:
     fit, fix = adv.keys_with("fit"), adv.keys_with("fix")
     by_budget = budget_cap(adv.budget)
     if adv.basis == "rule":
-        why = "수치 근거 없음" + (f", 예산 기준 {by_budget}" if by_budget is not None else "")
+        why = "수치 근거 없음" + (f", 시도 횟수 기준 {by_budget}" if by_budget is not None else "")
     else:
-        why = f"정해지는 방향 {adv.r_eff}, " + (f"예산 기준 {by_budget}" if by_budget is not None else "예산 자동")
+        why = f"데이터로 정할 수 있는 변수 {adv.r_eff}개, " + (f"시도 횟수 기준 {by_budget}" if by_budget is not None else "시도 횟수 자동")
     parts = [f"추천: 변수 {len(fit)}개({why})", f"고정 {len(fix)}개"]
     if adv.groups:
-        parts.append("함께 움직임 " + ", ".join("~".join(g.keys) for g in adv.groups))
+        parts.append("효과가 겹침 " + ", ".join("~".join(g.keys) for g in adv.groups))
     basis = BASIS_KO.get(adv.basis, adv.basis) + (f" n={adv.n_samples}" if adv.basis == "doe" else "")
     flags = " · ".join(FLAG_KO.get(f, f) for f in adv.flags)
     return " · ".join(parts) + f"\n근거: {basis}, 추정" + (f" · {flags}" if flags else "")
 
 
 def advice_tip(ka: Any) -> str:
-    """키 행 툴팁의 추천 부분: 판정·이유·δ·CR·몫·고정값."""
+    """변수 행 툴팁의 추천 부분: 판정·이유·δ·불확도·기여도·고정값."""
     lines = [f"추천: {ACTION_KO.get(ka.action, ka.action)} — " + " / ".join(REASON_KO.get(r, r) for r in ka.reasons)]
     nums = []
     if ka.delta is not None:
         nums.append(f"민감도 δ {sig4(ka.delta):g}" + (f" (부트스트랩 10~90% {sig4(ka.delta_ci[0]):g}~"
                                                     f"{sig4(ka.delta_ci[1]):g})" if ka.delta_ci else ""))
     if ka.cr is not None:
-        nums.append(f"Cramér–Rao {sig4(ka.cr):g}(반폭 단위)")
+        nums.append(f"추정 불확도 {sig4(ka.cr):g}(탐색 범위 절반 대비, Cramér–Rao)")
     if ka.share is not None:
-        nums.append(f"굽힘 강성 몫 {sig4(ka.share):g}")
+        nums.append(f"굽힘 강성 기여도 {sig4(ka.share):g}")
     if nums:
         lines.append(" · ".join(nums) + " — 추정")
     if ka.fixed_value is not None:
@@ -118,7 +118,7 @@ class StagePickDialog(QDialog):
         self._case_pkg = dict(case_packages or {})
         self._texts: dict[str, str] = {}
         self._heads: dict[str, str] = {}        # "케이스  ·  PKG" (다른 PKG 표시는 PKG 바로 뒤)
-        self.setWindowTitle(f"{stage_id} · 케이스·피팅 키")
+        self.setWindowTitle(f"{stage_id} · 케이스·피팅 변수")
         self.suggested = suggest_keys(test, options)
         if not picked_keys:                  # 처음 고를 때는 시험에 맞춘 제안을 기본 체크로
             picked_keys = self.suggested
@@ -127,18 +127,18 @@ class StagePickDialog(QDialog):
         rows = []
         for c in cases:
             data = "데이터 ✓" if c.dataset_id else "데이터 없음"
-            rec = statuses.get(c.case_id, "-") if statuses is not None else recipe_status(c, stale)
+            rec = status_display(statuses.get(c.case_id, "-") if statuses is not None else recipe_status(c, stale))
             role_ko = "피팅" if c.role == "fit" else "검증"
             tag = representative_tag(c.case_id, known, source_of)
             rep = f"  ·  대표({tag})" if tag else ""
             pkg = self._case_pkg.get(c.case_id) or "PKG ?"
             tip = f"시험 {c.test_id} · PKG {pkg}" + (" · 산포 분석 대표 케이스(원본과 함께 넣으면 같은 시험을 겹쳐 맞춥니다)"
-                                                    if tag else "") + (" · 검증 역할: 피팅 Stage에 넣으면 경고가 납니다"
+                                                    if tag else "") + (" · 검증 역할: 피팅 단계에 넣으면 경고가 납니다"
                                                                        if c.role != "fit" else "")
             self._heads[c.case_id] = f"{c.case_id}  ·  {pkg}"
-            self._texts[c.case_id] = f"{self._heads[c.case_id]}  ·  {role_ko}{rep}  ·  {data}\n레시피 {rec}"   # 두 줄
+            self._texts[c.case_id] = f"{self._heads[c.case_id]}  ·  {role_ko}{rep}  ·  {data}\n시험 레시피 {rec}"   # 두 줄
             rows.append((c.case_id, self._texts[c.case_id], c.case_id in picked_cases, tip))
-        rows += [(cid, f"{cid}  ·  ⚠ 이 시험의 케이스가 아님(3단계에서 삭제·변경됨)", True, "")
+        rows += [(cid, f"{cid}  ·  ⚠ 이 시험의 케이스가 아님(3. 시험 케이스·데이터 탭에서 삭제·변경됨)", True, "")
                  for cid in picked_cases if cid not in known]
         self.case_list = _check_list(rows)
         # 거름: [PKG ▾](프로젝트 PKG + "모든 PKG", 기본 = 계획 PKG)
@@ -162,20 +162,20 @@ class StagePickDialog(QDialog):
 
         def tip(o: Any) -> str:
             w = identifiability_warning(test, o.key)
-            return " / ".join(x for x in (o.description, f"식별 주의: {w}" if w else "",
+            return " / ".join(x for x in (o.description, f"정하기 어려움 주의: {w}" if w else "",
                                          "" if o.has_baseline else "PKG 재료 물성 표에 기준값 없음") if x)
         self._labels = {o.key: label(o) for o in ok}
         self._tips = {o.key: tip(o) for o in ok}
         krows = [(o.key, label(o), o.key in picked_keys, tip(o), True) for o in ok]
         krows += [(o.key, f"{o.key}  —  {o.reason}" + ("  ⚠ 계획에 있음: 체크를 푸세요" if o.key in picked_keys else ""),
                    o.key in picked_keys, o.description or "", False) for o in off]   # 회색(탐색 불가) 맨 아래
-        krows += [(k, f"{k}  —  ⚠ PKG에 없음(재료 키·재료 모델이 바뀜)", True, "체크를 풀면 계획에서 뺍니다.")
+        krows += [(k, f"{k}  —  ⚠ PKG에 없음(재료 이름·재료 모델이 바뀜)", True, "체크를 풀면 계획에서 뺍니다.")
                   for k in picked_keys if k not in opt_keys]
         self.key_list = _check_list(krows)
-        self.case_hint = QLabel(f"시험 {test}의 케이스(3. 시험 케이스·데이터). 레시피는 2. 모델에서 확정하면 자동 연결됩니다.")
-        self.key_hint = QLabel("PKG 재료 × 재료 모델의 모든 파라미터(시험과 무관, PKG를 바꾸면 갱신). 이 Stage"
-                               f"({'정적 1단계' if role == 'static' else 'Lock 다음 동적 단계'})에서 탐색할 수 없는 "
-                               "키는 회색으로 이유와 함께 보입니다.")
+        self.case_hint = QLabel(f"시험 {test}의 케이스(3. 시험 케이스·데이터 탭). 시험 레시피는 2. 모델 탭에서 확정하면 자동으로 반영됩니다.")
+        self.key_hint = QLabel("PKG 재료 × 재료 모델의 모든 파라미터(시험과 무관, PKG를 바꾸면 갱신). 이 단계"
+                               f"({'정적(1단계)' if role == 'static' else '정적 결과 확정 뒤 동적 단계'})에서 탐색할 수 없는 "
+                               "변수는 회색으로 이유와 함께 보입니다.")
         for lab in (self.case_hint, self.key_hint):
             lab.setWordWrap(True)
             theme.muted(lab)
@@ -186,8 +186,8 @@ class StagePickDialog(QDialog):
         self.advice_line.setWordWrap(True)
         self.advice_line.setVisible(False)
         self.suggest_btn = QPushButton(ADVICE_TEXT)
-        self.suggest_btn.setToolTip("시험 기본 키(" + (", ".join(self.suggested) or "없음") + ")에서 출발해 데이터로 정해지는 "
-                                    "키만 체크합니다(최근 실행 DOE 또는 카탈로그·적층 기준, 추정). 고정 추천 키는 회색, "
+        self.suggest_btn.setToolTip("시험별 기본 피팅 변수(" + (", ".join(self.suggested) or "없음") + ")에서 출발해 데이터로 정해지는 "
+                                    "변수만 체크합니다(최근 실행의 첫 DOE 결과 또는 참고값표·적층 계산 기준, 추정). 고정 추천 변수는 회색, "
                                     "이유·고정값은 행 툴팁에 있습니다.")
         self.suggest_btn.clicked.connect(self.apply_suggestion)
         self.key_list.itemChanged.connect(lambda _it: self._update_warn())
@@ -212,7 +212,7 @@ class StagePickDialog(QDialog):
         left.addWidget(self.case_list, 1)
         left.addWidget(self.all_cases_btn)
         right = QVBoxLayout()
-        t2 = QLabel("피팅 키")
+        t2 = QLabel("피팅 변수")
         t2.setObjectName("cardTitle")
         right.addWidget(t2)
         right.addWidget(self.key_hint)
@@ -267,7 +267,7 @@ class StagePickDialog(QDialog):
 
     def _update_warn(self) -> None:
         w = warnings_for(self._test, self.checked_keys())
-        self.warn.setText("⚠ 식별이 어려운 조합: " + " / ".join(f"{k}: {why}" for k, why in w.items()) if w else "")
+        self.warn.setText("⚠ 함께 정하기 어려운 변수: " + " / ".join(f"{k}: {why}" for k, why in w.items()) if w else "")
         self.warn.setVisible(bool(w))
 
     def apply_suggestion(self) -> None:
@@ -309,7 +309,7 @@ class StagePickDialog(QDialog):
             theme.set_tone(self.advice_line, "warning" if adv.groups or "BOOTSTRAP_UNSTABLE" in adv.flags else "")
             self.advice_line.setVisible(True)
         elif err:
-            self.advice_line.setText(f"변수 추천을 계산하지 못했습니다({err}) — 시험 기본 키를 체크했습니다.")
+            self.advice_line.setText(f"변수 추천을 계산하지 못했습니다({err}) — 시험별 기본 피팅 변수를 체크했습니다.")
             theme.set_tone(self.advice_line, "warning")
             self.advice_line.setVisible(True)
         else:

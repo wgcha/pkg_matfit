@@ -17,7 +17,7 @@ def submit_auto(win, recipe_path: str) -> str:
     """'4. 최적화 계획'에서 레시피를 고르고 [이 계획으로 실행] → 5번 탭으로 옮겨 그 실행을 보여 준다."""
     st = win.pages["stage"]
     st.picker.choose(recipe_path)                       # 고르면 바로 불러와 검증
-    assert st.verdict.text() == "검증 통과", st.result_label.text()
+    assert st.verdict.text() == "검사 통과", st.result_label.text()
     st.run_btn.click()
     page = win.pages["auto"]
     assert page.panel.run_id, st.message.text()
@@ -62,7 +62,7 @@ def test_plan_run_stops_on_validation_error(make_window, project):
     win.tabs.setCurrentWidget(st)
     st.picker.choose(project.recipe_path)
     # 굽힘 시험 레시피 미연결 경고 2건(단계 13)은 검증 통과
-    assert st.table.rowCount() == 2 and st.verdict.text() == "검증 통과" and st.issue_table.rowCount() == 2
+    assert st.table.rowCount() == 2 and st.verdict.text() == "검사 통과" and st.issue_table.rowCount() == 2
     st.table.item(0, 0).setText("static_fit_x")
     assert st.verdict.text() == "저장 안 된 변경"
     bad = (project.root / project.recipe_path).read_text(encoding="utf-8").replace("id: standard_2stage", "id: Bad Id!")
@@ -70,7 +70,7 @@ def test_plan_run_stops_on_validation_error(make_window, project):
     st.picker.choose("recipes/bad.yaml")
     assert "오류" in st.verdict.text() and st.issue_table.rowCount() > 0, st.result_label.text()
     assert st.run_plan() is None
-    assert win.tabs.currentWidget() is st and "검증 오류" in st.message.text()
+    assert win.tabs.currentWidget() is st and "검사 오류" in st.message.text()
     assert list(app.run_service.list_runs()) == [] and win.pages["auto"].panel.run_id is None
 
 

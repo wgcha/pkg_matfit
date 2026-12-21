@@ -137,7 +137,7 @@ def test_step3_status_and_step4_warning_pick_up_new_link(probe, project, make_wi
     dlg = page.picker_dialog(0)
     texts = {dlg.case_list.item(i).data(0x0100): dlg.case_list.item(i).text() for i in range(dlg.case_list.count())}
     dlg.close()
-    assert "레시피 ⚠ 재확정 필요 probe_std@cccccccc" in texts["probe_a"]
+    assert "시험 레시피 ⚠ 다시 확정 필요 probe_std" in texts["probe_a"]
 
 
 def test_compiler_runs_new_link_check(probe, project):

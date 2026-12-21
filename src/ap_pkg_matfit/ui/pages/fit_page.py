@@ -30,12 +30,12 @@ class FitPage(QWidget):
             cases = []
         self.cases = case_list(cases)
         self.keys_edit = QLineEdit()
-        self.keys_edit.setPlaceholderText("비우면 레시피 값: die.static_e, emc.static_e")
+        self.keys_edit.setPlaceholderText("비우면 계획 파일 값: die.static_e, emc.static_e")
         self.evals_spin = QSpinBox()
         self.evals_spin.setRange(0, 100000)
-        self.evals_spin.setSpecialValueText("레시피 값")
-        self.validate_btn = QPushButton("저장 후 검증")
-        self.submit_btn = QPushButton("저장 후 제출")
+        self.evals_spin.setSpecialValueText("계획 파일 값")
+        self.validate_btn = QPushButton("저장 후 검사")
+        self.submit_btn = QPushButton("저장 후 실행")
         theme.set_role("primary", self.submit_btn)
         self.cases.setMaximumHeight(130)
         self.evals_spin.setButtonSymbols(QSpinBox.NoButtons)
@@ -43,15 +43,15 @@ class FitPage(QWidget):
         self.message.setWordWrap(True)
         theme.muted(self.message)
         self.panel = RunPanel(app.run_service, root=app.project_root, monitor=True)
-        setup, sl = theme.card("개별 단계 피팅", "레시피에서 한 단계만 골라 따로 실행합니다.")
+        setup, sl = theme.card("개별 단계 피팅", "계획 파일에서 한 단계만 골라 따로 실행합니다.")
         sl.addWidget(self.picker)
         form = QFormLayout()
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
         form.addRow("단계", self.stage_combo)
-        form.addRow("케이스(비우면 레시피 값)", self.cases)
-        form.addRow("재료 키", self.keys_edit)
-        form.addRow("최대 평가 횟수", self.evals_spin)
+        form.addRow("케이스(비우면 계획 파일 값)", self.cases)
+        form.addRow("피팅 변수", self.keys_edit)
+        form.addRow("최대 시도 횟수", self.evals_spin)
         sl.addLayout(form)
         row = QHBoxLayout()
         for b in (self.load_btn, self.validate_btn, self.submit_btn):
@@ -103,8 +103,8 @@ class FitPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
             return False
-        self.message.setText("검증 통과" if not issues else
-                             "검증 실패:\n" + "\n".join(f"{i.path}: {i.message}" for i in issues))
+        self.message.setText("검사 통과" if not issues else
+                             "검사 실패:\n" + "\n".join(f"{i.path}: {i.message}" for i in issues))
         return not issues
 
     def submit(self) -> None:
@@ -116,6 +116,6 @@ class FitPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
             return
-        self.message.setText(f"제출됨: {run_id}")
+        self.message.setText(f"실행 요청됨: {run_id}")
         self.panel.set_run(run_id)
         self.run_submitted.emit(run_id)
