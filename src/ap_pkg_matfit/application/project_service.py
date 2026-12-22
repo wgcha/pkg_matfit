@@ -38,7 +38,10 @@ from .material_card_library import (
     CARD_FILE, LIBRARY_DAMAGED, META_FILE, PROJECT_CARDS_DIR, CardEntry, MaterialCardLibrary, card_rel,
     read_project_card, values_match,
 )
-from .ports import CurveImporter, ImportSpec, NullProjectLock, ProfileCatalog, ProjectFiles, ProjectLock, command_target
+from .ports import (
+    CurveImporter, ImportSpec, NullProjectLock, ProfileCatalog, ProjectFiles, ProjectLock, command_target,
+    watch_profile_issues,
+)
 from .recipe_links import RECIPE_LINKS, link_for
 from .registry import Registry
 
@@ -1518,6 +1521,7 @@ class ProjectService:
                                     "원격 HPC 개인 토큰(PAT) 없음: 1. 환경 > 솔버 실행 프로필 [수정]에서 입력"))
         if not (10.0 <= p.license_wait_s <= 600.0):
             issues.append(Issue(ErrorCode.INVALID_INPUT, "license_wait_s", "10 ≤ license_wait_s ≤ 600"))
+        issues.extend(Issue(ErrorCode.INVALID_INPUT, f, m) for f, m in watch_profile_issues(p))   # 단계 23
         for f in ("max_parallel_jobs", "max_attempts", "ncpu"):
             if getattr(p, f) < 1:
                 issues.append(Issue(ErrorCode.INVALID_INPUT, f, "1 이상이어야 한다"))

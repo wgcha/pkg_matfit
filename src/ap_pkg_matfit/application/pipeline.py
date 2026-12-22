@@ -370,6 +370,13 @@ class _Ledger:
         rec = self._records.get(job_id)
         return None if rec is None else (rec.attempt, rec.state, rec.input_fingerprint)
 
+    def note(self, job_id: str, text: str) -> None:
+        """실행기 감시 메모(선택 메서드, 단계 23 원격 HPC 감시자) → `REMOTE_WATCH` 이벤트(detail = 메모 한 줄)."""
+        meta = self._meta.get(job_id)
+        self._ctx.commit(events=(self._ctx.event(
+            MessageCode.REMOTE_WATCH, job_id=job_id, detail=text,
+            **({"stage_id": meta[0]} if meta is not None else {})),))
+
     def record(self, job_id: str, state: JobState, attempt: int, fingerprint: str,
                handle: JobHandle | None = None, outcome: EvalOutcome | None = None) -> None:
         ctx = self._ctx
