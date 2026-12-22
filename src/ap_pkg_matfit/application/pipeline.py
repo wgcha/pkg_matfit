@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Callable, Collection, Iterator, Literal, Sequence
 
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.continuation import plain_note
 from ap_pkg_matfit.domain.curves import (
     AxisKind, CurveSeries, FailureRule, feature_value, impact_features, metric_summary,
 )
@@ -1011,7 +1012,7 @@ class RunExecutor:
                 # 추가 탐색(stage17 B): 새 범위 판정을 모니터·리포트 "탐색 범위"에 남긴다
                 head = f"추가 탐색: 이전 실행 {cont.parent_run_id}의 최적 후보 {cont.parent_candidate_id}에서 시작"
                 ctx.commit(events=tuple(ctx.event(MessageCode.SEARCH_SHIFTED, detail=n)
-                                        for n in (head, *cont.notes)))
+                                        for n in (head, *map(plain_note, cont.notes))))
         base = plan.baseline
         pending = any(lv.batch for lv in lives)
 

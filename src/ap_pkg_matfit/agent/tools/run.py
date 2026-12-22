@@ -32,6 +32,7 @@ from ap_pkg_matfit.application.events import TERMINAL, RunStatus
 from ap_pkg_matfit.application.nondefault import read_nondefault
 from ap_pkg_matfit.application.result_export import ResultExporter
 from ap_pkg_matfit.application.run_service import RunRequest
+from ap_pkg_matfit.domain.continuation import plain_note
 from ap_pkg_matfit.domain.digest import clip_text, sig4
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 
@@ -367,7 +368,7 @@ def _run_continue_preview(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     data = {"parent_run_id": p.parent_run_id, "stage_id": p.stage_id, "best_candidate_id": p.best_candidate_id,
             "budget": int(p.budget), "profile_id": profile.profile_id, "keys": rows[:MAX_KEYS],
             "keys_more": max(len(rows) - MAX_KEYS, 0), "carried": list(p.carried),
-            "notes": [clip_text(n, WARNING_MAX) for n in p.box.notes][:10], "estimate": cost.estimate(),
+            "notes": [clip_text(plain_note(n), WARNING_MAX) for n in p.box.notes][:10], "estimate": cost.estimate(),
             "policy": policy_preview(ctx, app, profile, cost, evals, False)}
     return fit_budget(data, ("keys", "notes"))
 

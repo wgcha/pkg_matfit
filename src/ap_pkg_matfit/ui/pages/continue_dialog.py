@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QSpinBox, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.domain.continuation import STATUS_KO
+from ap_pkg_matfit.domain.continuation import STATUS_KO, plain_note
 from ap_pkg_matfit.domain.labels import GATE_OUTCOME_KO
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -119,7 +119,7 @@ class ContinueDialog(QDialog):
                 if k.status == "limit" and c == 5:
                     it.setToolTip("최적값이 절대 한계·모델 범위에 붙어 있어 더 옮길 수 없습니다. 한계 값이 맞는지 확인하세요.")
                 self.table.setItem(r, c, it)
-        lines = [n.removeprefix("추가 탐색: ") for n in pv.box.notes if not n.startswith("새 범위:")]
+        lines = [plain_note(n).removeprefix("추가 탐색: ") for n in pv.box.notes if not n.startswith("새 범위:")]
         lines.append(f"첫 후보 = 이전 {pv.best_candidate_id}")
         if pv.carried:
             lines.append("다시 풀지 않고 가져오는 단계: " + ", ".join(pv.carried))

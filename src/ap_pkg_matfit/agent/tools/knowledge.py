@@ -26,6 +26,7 @@ from ap_pkg_matfit.application.material_advisor import MaterialAdvisor
 from ap_pkg_matfit.application.pipeline import lock_confirmation_path
 from ap_pkg_matfit.domain.digest import clip_text, sig4
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.knowledge.catalog import plain_note
 from ap_pkg_matfit.domain.knowledge.plausibility import verdict_lines
 
 from .. import guard
@@ -139,7 +140,7 @@ def _family_detail(kn: Any, fam: Any, include_sources: bool) -> dict[str, Any]:
         "label_ko": clip_text(fam.label_ko, 80) if local else None,
         "aliases": [clip_text(a, 60) for a in fam.aliases[:30]],
         "not_aliases": [clip_text(a, 60) for a in fam.not_aliases[:30]],
-        "notes": [{"param": e.name, "note": clip_text(e.note, 160), "limit_reason": clip_text(e.limit_reason, 160)}
+        "notes": [{"param": e.name, "note": clip_text(plain_note(e.note), 160), "limit_reason": clip_text(e.limit_reason, 160)}
                   for e in fam.params if e.note or e.limit_reason]}
     if include_sources:
         rows = []

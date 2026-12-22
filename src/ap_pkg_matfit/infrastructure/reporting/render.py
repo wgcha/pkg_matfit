@@ -301,7 +301,8 @@ def _warning_text(w: str) -> str:
     if head == "approval" and len(parts) >= 3:
         return f"승인 상태: {KO.label(KO.APPROVAL_KO, parts[1])} (결정 {parts[2]})"
     if head == "raw_card" and len(parts) >= 4:
-        return f"재료카드 {parts[1]}({parts[2]}): {':'.join(parts[3:])}"
+        why = ":".join(parts[3:]).replace("발행 카드에서 제외", "내보낸 카드에서 제외")     # 저장 글은 그대로
+        return f"재료카드 {parts[1]}({parts[2]}): {why}"
     if head == "plausibility" and len(parts) >= 2:
         if parts[1] == "unclassified" and len(parts) >= 3:
             return f"물리 타당성: 종류 미지정 재료 {parts[2]}"

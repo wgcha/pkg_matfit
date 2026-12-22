@@ -31,7 +31,7 @@ families:
         limit: [1.8e-09, 2.2e-09]
         limit_basis: source
         src: [chuang2022_strip_warpage, chuang2023_fowlp_emc, sumitomo_eme_g700_sds]
-        note: 실리카 충전 EMC(용융 실리카 밀도가 위 한계). 알루미나 등 고열전도 충전 EMC는 이 재료 종류 밖
+        note: 실리카 충전 EMC(용융 실리카 밀도가 위 한계). 알루미나 등 고열전도 충전 EMC는 이 계열 밖
       nu:
         typical: 0.3
         range: [0.3, 0.3]
@@ -148,7 +148,7 @@ families:
         limit: [130000, 188000]
         limit_basis: source
         src: [hopcroft2010_academia, hopcroft2007_summary, wiki_silicon]
-        note: 단결정 방향별 E 130(<100>)~188(<111>) GPa(출처 한계). 130 GPa 미만 등방 맞춤은 벌크 Si로는 물리적으로 불가능한 값 — BEOL 등을 포함한 등가 다이는 모델링 선택
+        note: 단결정 방향별 E 130(<100>)~188(<111>) GPa(출처 한계). 130 GPa 미만 등방 맞춤은 벌크 Si로는 비물리 — BEOL 등을 포함한 등가 다이는 모델링 선택
       tens_stress:
         typical: 400
         range: [144, 1129]
@@ -169,7 +169,7 @@ families:
         limit: [638.5, 13324]
         limit_basis: rule
         src: [henkel_atb_f100e1_ds, henkel_atb_120us1_ds, henkel_8008ht_ds, rule_half_double]
-        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 25 °C DMTA 인장 탄성률(필름·은 충전 페이스트). Tg가 상온 근처면 값이 크게 달라진다. 소결 은·솔더 접착은 이 재료 종류 밖
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 25 °C DMTA 인장 탄성률(필름·은 충전 페이스트). Tg가 상온 근처면 값이 크게 달라진다. 소결 은·솔더 접착은 이 계열 밖
   polymer.underfill:
     label_ko: 언더필
     aliases: [uf, underfill, 언더필]
@@ -307,7 +307,7 @@ families:
         limit: [10, 64]
         limit_basis: rule
         src: [nist_leadfree_v4, rule_half_double]
-        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 준정적 값(출처 하나, 신뢰도 낮음). 낙하·충격 속도에서는 몇 배 오를 수 있어 상한에 걸릴 수 있다 — 충격 맞춤이면 내 참고값표에서
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 준정적 값(출처 하나, 신뢰도 낮음). 낙하·충격 속도에서는 몇 배 오를 수 있어 상한에 걸릴 수 있다 — 충격 맞춤이면 사용자 카탈로그에서
           근거와 함께 넓히세요
       tens_strain:
         typical: 0.22

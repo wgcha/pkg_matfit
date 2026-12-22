@@ -28,6 +28,17 @@ SPAN_PAD = 1.5
 MIN_WIDTH = 0.5           # 안쪽 키 최소 폭(기준 폭 대비): 평가점이 적어 상위 점 퍼짐이 우연히 좁아도 너무 좁히지 않는다
 NO_TOP_WIDTH = 0.5
 
+# 판정 글(`ContinueBox.notes`)은 실행 계획(`RunPlan.continuation`)에 저장되어 계획 해시에 들어가므로 저장 글은 그대로 두고
+# 화면·진행 기록·에이전트에 보일 때만 바꾼다.
+_PLAIN_NOTE = (("최선점이 한계에 붙어 있습니다", "현재 최적값이 한계에 닿아 있습니다"), ("최선점", "현재 최적값"))
+
+
+def plain_note(text: str) -> str:
+    """추가 탐색 판정 글의 표시 글(저장 값은 그대로)."""
+    for old, new in _PLAIN_NOTE:
+        text = text.replace(old, new)
+    return text
+
 Status = Literal["edge", "inside", "limit"]
 STATUS_KO = {"edge": "가장자리 → 이동", "inside": "안쪽 → 좁힘", "limit": "한계에 막힘"}
 
@@ -138,12 +149,12 @@ def plan_continue(space: SearchSpace, explored_lower: Sequence[float], explored_
     stuck = [r for r in rows if r.status == "limit"]
     if moved:
         notes.append("추가 탐색: " + ", ".join(f"{r.key} {'↑' if r.direction > 0 else '↓'}" for r in moved)
-                     + " — 현재 최적값이 이전 탐색 범위 가장자리라 그 방향으로 옮깁니다")
+                     + " — 최선점이 이전 탐색 범위 가장자리라 그 방향으로 옮깁니다")
     if stuck:
         notes.append("추가 탐색: " + ", ".join(f"{r.key} {'상한' if r.direction > 0 else '하한'}" for r in stuck)
-                     + " 한계에 막힘 — 현재 최적값이 한계에 닿아 있습니다. 절대 한계·모델 범위가 맞는지 확인하세요")
+                     + " 한계에 막힘 — 최선점이 한계에 붙어 있습니다. 절대 한계·모델 범위가 맞는지 확인하세요")
     if not moved and not stuck:
-        notes.append("추가 탐색: 모든 계수의 현재 최적값이 이전 탐색 범위 안쪽입니다 — 현재 최적값 주변으로 좁혀 더 찾습니다. "
+        notes.append("추가 탐색: 모든 계수의 최선점이 이전 탐색 범위 안쪽입니다 — 최선점 주변으로 좁혀 더 찾습니다. "
                      "이미 충분히 찾았다면 범위보다 재료 모델·케이스·판정 기준 문제일 수 있습니다")
     notes.append("새 범위: " + ", ".join(f"{r.key} {_fmt(r.lower)}~{_fmt(r.upper)}" for r in rows))
     return ContinueBox(tuple(rows), tuple(notes))

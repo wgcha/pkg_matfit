@@ -62,8 +62,18 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("application/project_templates.py", "표준 2단계", "프로젝트 템플릿 이름: 최적화 단계 2개(정적 굽힘 → CHIT 충격)"),
     ("agent/tools/project.py", "굽힘+CHIT 2단계", "템플릿 설명: 최적화 단계 2개"),
     ("ui/__main__.py", "matfit worker", "CLI 하위 명령 이름(바꾸지 않음)"),
-    ("infrastructure/execution/local_worker.py", "worker", "SQLite 표·파일 이름(저장 값)"),
+    ("infrastructure/execution/local_worker.py", "EXISTS worker", "SQLite 표 이름을 쓰는 SQL(저장 값)"),
+    ("infrastructure/execution/local_worker.py", "table_info(worker)", "SQLite 표 이름을 쓰는 SQL(저장 값)"),
+    ("infrastructure/execution/local_worker.py", "TABLE worker", "SQLite 표 이름을 쓰는 SQL(저장 값)"),
+    ("infrastructure/execution/local_worker.py", "FROM worker", "SQLite 표 이름을 쓰는 SQL(저장 값)"),
+    ("infrastructure/execution/local_worker.py", "INTO worker", "SQLite 표 이름을 쓰는 SQL(저장 값)"),
+    ("infrastructure/execution/local_worker.py", "UPDATE worker", "SQLite 표 이름을 쓰는 SQL(저장 값)"),
     ("infrastructure/files/tree_copier.py", "worker", "SQLite 표·파일 이름(저장 값)"),
+    ("application/publish_service.py", "발행 카드에서 제외", "리포트 데이터 저장 값(리포트에서 '내보낸 카드'로 바꿔 보임)"),
+    ("infrastructure/reporting/render.py", "발행 카드에서 제외", "위 저장 글의 표시 변환표"),
+    ("domain/continuation.py", "최선점", "실행 계획에 저장되는 글(계획 해시)과 표시 변환표(plain_note)"),
+    ("domain/knowledge/catalog.py", "로는 비물리 —", "참고값표 note 표시 변환표(plain_note)"),
+    ("domain/knowledge/catalog.py", "사용자 카탈로그에서", "참고값표 note 표시 변환표(plain_note)"),
 )
 
 _HANGUL = re.compile(r"[가-힣]")

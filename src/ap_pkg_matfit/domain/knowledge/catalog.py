@@ -1171,6 +1171,21 @@ def exact_alias(catalog: Catalog, aliases: Mapping[str, str], names: Iterable[st
     return cls.family_id if cls.confidence in ("high", "medium") and cls.family_id else None
 
 
+# ---------------------------------------------------------------- 표시
+
+# 기본 참고값표(resources/knowledge/catalog.yaml) note의 옛 표현 → 화면·MCP 표시. note는 참고값표 지문(→ 계획 해시·판정
+# 기록)에 들어가므로 파일은 그대로 두고 보일 때만 바꾼다. 문장 조각으로 맞춰 팀·사용자 글의 다른 표현은 건드리지 않는다.
+_PLAIN_NOTE = (("이 계열 밖", "이 재료 종류 밖"), ("로는 비물리 —", "로는 물리적으로 불가능한 값 —"),
+               ("사용자 카탈로그에서", "내 참고값표에서"))
+
+
+def plain_note(text: str) -> str:
+    """참고값표 note의 표시 글(저장 값은 그대로)."""
+    for old, new in _PLAIN_NOTE:
+        text = text.replace(old, new)
+    return text
+
+
 # ---------------------------------------------------------------- 계획 근거
 
 def basis_from(catalog: Catalog, families: Iterable[MaterialFamily],
