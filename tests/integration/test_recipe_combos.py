@@ -270,7 +270,7 @@ def test_compiler_combo_checks(env):
     assert len(relink) == 1 and f"≠ 계획·시편 spec_pop의 PKG {A}" in relink[0], relink
     assert f"이 PKG의 PKG별 시험 모델(bend_m--{A})에 반영하세요" in relink[0] and "계획 패키지를" not in relink[0]
     assert any(p == "cases.k_spec.bend_recipe" and f"≠ 시편 spec_b의 PKG {B}" in msg for p, msg in errs)
-    assert any(p == "cases.k_cond.condition_id" and f"≠ 연결된 PKG별 시험 모델 bend_m2--{A}" in msg for p, msg in errs)
+    assert any(p == "cases.k_cond.condition_id" and f"≠ 반영된 PKG별 시험 모델 bend_m2--{A}" in msg for p, msg in errs)
     assert not any(p.startswith("cases.k_ok.") for p in paths)
     assert "cases.k_plan.condition_id" not in paths     # 조건의 조합 = 연결된 조합(bend_m--pkg_pop2)
     assert not any(p.startswith("stages[0].cases[") and "k_plan" in m for p, m in errs)

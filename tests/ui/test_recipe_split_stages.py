@@ -147,7 +147,7 @@ def test_stage4_pick_dialog_pkg_filter_status_and_plan_package(make_window, tmp_
     assert all(r.error is None for r in links.confirm_combos("bend", "bend_std", ["pkg_a", "pkg_b"]))
     ps.add_case(links.case_for_condition("bend", "bend_std:front", "bend_b_front", ps.specimen_for("pkg_b")),
                 join_stages=False)
-    assert "연결했습니다" in links.autolink_new_case("bend_b_front")
+    assert "케이스에 반영했습니다" in links.autolink_new_case("bend_b_front")
     win = _window(make_window, app)
     st = win.pages["stage"]
     win.tabs.setCurrentWidget(st)

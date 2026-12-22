@@ -408,7 +408,7 @@ def test_load_table_condition_pkg_keys_and_add_case_autolinks(make_window, tmp_p
     QTest.keyClick(cond, Qt.Key_Return)
     c = ps.load().case("bend_a_rear")
     assert (c.condition_id, c.orientation, c.bend_recipe_id) == ("bend_std:front", "front", "bend_std--pkg_a")
-    assert "연결했습니다" in bend.load_message.text()
+    assert "케이스에 반영했습니다" in bend.load_message.text()
     pkg = loads.table.cellWidget(r, C_PKG)
     pkg.setFocus()
     QTest.keyClick(pkg, Qt.Key_Down)                                 # pkg_b → 그 PKG 시편, 그 조합에 연결
@@ -425,7 +425,7 @@ def test_load_table_condition_pkg_keys_and_add_case_autolinks(make_window, tmp_p
     _press(loads.add_btn)
     c = ps.load().case("rear_b1")
     assert c is not None and (c.condition_id, c.specimen_id, c.orientation) == ("bend_std:rear", "spec_b", "rear")
-    assert c.bend_recipe_id == "bend_std--pkg_b" and "연결했습니다" in bend.load_message.text()
+    assert c.bend_recipe_id == "bend_std--pkg_b" and "케이스에 반영했습니다" in bend.load_message.text()
     assert "rear_b1" in [x.case_id for x in loads.cases]
     assert bend.conditions.cases["rear"] == ("rear_b1",)            # 위치 조건 표 케이스 수도 갱신
 

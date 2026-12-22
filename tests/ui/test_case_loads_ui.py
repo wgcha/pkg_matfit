@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 
+from ap_pkg_matfit.application.recipe_links import ASSIGN_LINKED, ASSIGN_REDO, ASSIGN_TODO
 from ap_pkg_matfit.domain.tests import DT2MS_KEY
 from ap_pkg_matfit.ui.pages.case_loads import COL as PLAIN_COL
 from ap_pkg_matfit.ui.pages.case_loads import COLUMNS as PLAIN_COLUMNS
@@ -69,6 +70,30 @@ def test_bend_add_load_case_copies_load_and_takes_condition(make_window, project
     # 잘못된 ID는 만들지 않고 안내
     loads.new_id.setText("Bad Id!")
     assert loads.add_load_case() is None and "INVALID_INPUT" in bend.load_message.text()
+
+
+def test_assign_notice_tone_follows_recipe_link_message(make_window, project, monkeypatch):
+    """조건·PKG 적용과 [하중 추가] 안내: 다시 확정·확정이 필요하면 경고 색, 케이스에 반영했으면 성공 색."""
+    app = project.app()
+    win = make_window(app)
+    bend = win.pages["model"].bend
+    loads = bend.loads
+    assert bend.new_method() == "bend_std"
+    tones: list[tuple[str, str]] = []
+    loads.notice.connect(lambda text, tone: tones.append((text, tone)))
+    for template, want in ((ASSIGN_REDO, "warning"), (ASSIGN_TODO, "warning"), (ASSIGN_LINKED, "success")):
+        note = template.format(rid="bend_std--pkg_a")
+        monkeypatch.setattr(app.recipe_links, "assign_case", lambda *_a, note=note: note)
+        monkeypatch.setattr(app.recipe_links, "autolink_new_case", lambda *_a, note=note: f" {note}")
+        tones.clear()
+        cid = loads.add_load_case()
+        assert cid
+        assert [t for text, t in tones if note.rstrip(".") in text] == [want], (note, tones)
+        tones.clear()
+        # 조건이 아직 없는 케이스의 조건 칸에서 조건을 고르면 바로 적용(`assign_case`)
+        combo = loads.table.cellWidget(_ids(loads).index("bend_a_front"), COLUMNS.index("조건"))
+        combo.setCurrentIndex(combo.findData("bend_std:front"))
+        assert [t for text, t in tones if note in text] == [want], (note, tones)
 
 
 def test_delete_load_cases_removes_from_stage_and_data(make_window, project):
@@ -183,7 +208,7 @@ def test_chit_add_load_case_from_template_links_and_joins_stage(make_window, tmp
     loads.new_id.setText("cond_a")
     assert loads.add_load_case() == "cond_a"
     msg = chit.load_message.text()
-    assert pt.CHIT_COMBO_ID in msg and "연결" in msg, msg
+    assert pt.CHIT_COMBO_ID in msg and "케이스에 반영했습니다" in msg, msg
     case = app.project_service.load().case("cond_a")
     assert case.orientation == "rear" and case.test_recipe_id == pt.CHIT_COMBO_ID and case.condition_id == pt.CHIT_METHOD_ID
     assert _data_ids(data) == ["cond_a"]

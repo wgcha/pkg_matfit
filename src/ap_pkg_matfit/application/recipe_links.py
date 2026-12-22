@@ -32,6 +32,13 @@ ASSIGN_REDO = "PKG별 시험 모델 {rid} 다시 확정 필요 — [시험 레�
 ASSIGN_TODO = "PKG별 시험 모델 {rid} 미확정 — [시험 레시피 확정]"
 ASSIGN_KEPT = "PKG별 시험 모델 {rid} 확정 모델과 케이스 조건이 달라 케이스에 반영하지 않았습니다"
 
+
+
+def assign_needs_confirm(note: str) -> bool:
+    """`assign_case`·`autolink_new_case` 안내 글이 확정(다시 확정 포함)이 필요하다는 안내인가(화면의 경고 색 판정)."""
+    return any(t.partition("{rid}")[2] in note for t in (ASSIGN_REDO, ASSIGN_TODO))
+
+
 _log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -608,7 +615,7 @@ class RecipeLinkService:
         return svc.case_for_condition(condition_id, case_id, specimen_id)  # type: ignore[no-any-return]
 
 
-__all__ = ["ASSIGN_LINKED", "ASSIGN_REDO", "ASSIGN_TODO", "ASSIGN_KEPT", "RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
+__all__ = ["ASSIGN_LINKED", "ASSIGN_REDO", "ASSIGN_TODO", "ASSIGN_KEPT", "assign_needs_confirm", "RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
            "ComboStatus", "ComboResult", "PlanPackage", "SIDE_NAMES", "link_kind", "link_for", "link_of_kind",
            "plan_package", "plan_package_message", "side_name", "builds_model", "case_card_context",
            "shared_card_context"]

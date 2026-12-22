@@ -555,7 +555,7 @@ def test_load_table_condition_pkg_keys_and_add_case_autolinks(qapp, tmp_path):
         c = ps.load().case("rear_b1")
         assert c is not None and (c.condition_id, c.specimen_id, c.orientation, c.test_id) == (
             CHIT_METHOD_ID, "spec_b", "rear", CHIT)
-        assert c.test_recipe_id == f"{CHIT_METHOD_ID}--pkg_b" and "연결했습니다" in p.load_message.text()
+        assert c.test_recipe_id == f"{CHIT_METHOD_ID}--pkg_b" and "케이스에 반영했습니다" in p.load_message.text()
         assert p.matrix.cell(CHIT_METHOD_ID, "pkg_b").cases == ("rear_b1",)
         r = [x.case_id for x in loads.cases].index("rear_b1")
         pkg = loads.table.cellWidget(r, C_PKG)

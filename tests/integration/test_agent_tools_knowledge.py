@@ -81,7 +81,7 @@ def test_toolset_registers_four_tools_core_two_and_human_check_phrase():
     text = instructions(AgentSession("ses-20261218T000000-abcdef", Mode.ASSIST, "gemini"), None, len(full))
     assert HUMAN_CHECK in text and "remember other names" in text and "change local reference-table limits" in text
     # POLICY_DENIED 설명에 물리 타당성 가드 사유(K5 검증 수정)
-    policy = next(line for line in text.splitlines() if line.startswith("결과는 JSON 봉투"))
+    policy = next(line for line in text.splitlines() if line.startswith("결과는 JSON {ok"))
     assert all(r in policy for r in ("PLAUSIBILITY(", "PLAUSIBILITY_LIMIT(", "MATERIAL_CLASSIFIED(",
                                      "request_human_action"))
 

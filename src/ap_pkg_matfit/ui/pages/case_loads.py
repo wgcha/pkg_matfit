@@ -25,6 +25,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.application.recipe_links import assign_needs_confirm
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -459,7 +460,7 @@ class CaseLoadTable(QWidget):
         if reload:
             self._reload_keep_typed()
         self.notice.emit(f"{case_id}: 조건 {condition_text(cond)} · PKG {p}" + (f" — {note}" if note else ""),
-                         "warning" if "미확정" in note or "재확정" in note else "success")
+                         "warning" if assign_needs_confirm(note) else "success")
         return True
 
     def _reload_keep_typed(self) -> None:
@@ -735,7 +736,7 @@ class CaseLoadTable(QWidget):
         self.select_case(cid)
         head = f"하중 추가: {cid}(조건 {condition_text(cond)} · PKG {p})" + (f" — {note}" if note else "")
         self.notice.emit(head.rstrip(".") + ". 시험 데이터는 3. 시험 케이스·데이터에서 할당하세요.",
-                         "warning" if "미확정" in note or "재확정" in note or "못 함" in note else "success")
+                         "warning" if assign_needs_confirm(note) or "못 함" in note else "success")
         self.cases_changed.emit(cid)
         return cid
 
