@@ -175,7 +175,10 @@ class MaterialProposeDialog(QDialog):
     # ---- 채우기
     def _text(self, text: str) -> str:
         """안내 글의 저장 단추 이름을 지금 화면의 것으로."""
-        return text if self._save == "PKG 저장" else text.replace("PKG 재료 표", "재료 표").replace("PKG 저장", self._save)
+        if self._save != "PKG 저장":
+            text = text.replace("PKG 재료 표", "재료 표")
+            text = text.replace("PKG 저장", self._save)
+        return text
 
     def _fill(self) -> None:
         self._syncing = True

@@ -16,8 +16,10 @@ from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS, default_coupon
 from ap_pkg_matfit.ui import help_content
 from ap_pkg_matfit.ui.coupon_diagram import DESCRIPTIONS, CouponDiagram
 from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS, DUPONT_TIP
+from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo
 from ap_pkg_matfit.ui.pages.material_table import COHESIVE_COLUMNS, COLUMNS, PARAMS
 from ap_pkg_matfit.ui.variable_diagram import ACCENT, CAPTION_HEIGHT, VariableDiagram
+from tests.fixtures.material_card_files import CURVE_E, ERODING_C
 from tests.fixtures.package_models import synthetic_package_bytes
 
 
@@ -259,6 +261,38 @@ def test_tape_material_has_no_card_and_shared_name_is_told(tape):
     ce.sync_materials()
     base = app.project_service.load().baseline.as_dict()                         # PKG와 함께 쓰는 값이 보인다
     assert float(mt.cell_text("die", "static_e")) == pytest.approx(base["die.static_e"])
+
+
+def test_plate_takes_value_card_but_not_raw_card(tape, tmp_path):
+    app, mp, _ce, mt = tape
+    cards = []
+    for name, text in (("e.k", CURVE_E), ("c.k", ERODING_C)):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        cards += app.material_cards.commit(tmp_path / name)
+    raw, val = (CardInfo.from_entry(c) for c in cards)
+    assert (raw.kind, val.kind) == ("raw", "value")
+    mp.apply_card("arm", raw)
+    assert "원본 카드를 쓸 수 없습니다" in mp.pkg_message.text() and mt.card_of("arm") is None and not mp.unsaved_package()
+    mp.apply_card("arm", val)
+    assert mt.card_of("arm") is not None and "[시편 저장]을 누르면" in mp.pkg_message.text()
+    assert mp.save_package(), mp.pkg_message.text()
+    assert app.project_service.load().card_link("arm").kind == "value"
+
+
+def test_propose_window_uses_coupon_materials(tape):
+    """[재료 추천]: 테이프는 이름으로 점접착제 제안이 뜨고 [적용] → [시편 저장]으로 종류가 저장된다. 안내 글도 [시편 저장]."""
+    app, mp, _ce, mt = tape
+    seen = []
+
+    def run(dlg) -> None:
+        seen.append((dlg.proposal("tape").family_id, dlg.head.text()))
+        dlg.apply()
+    mp.run_propose = run
+    mt.propose_btn.click()
+    assert seen[0][0] == "polymer.psa" and "[시편 저장]" in seen[0][1] and "PKG 저장" not in seen[0][1]
+    assert mt.families()["tape"] == "polymer.psa" and "[시편 저장]을 누르면" in mp.pkg_message.text()
+    assert mp.save_package(), mp.pkg_message.text()
+    assert {f.material: f.family_id for f in app.project_service.load().material_families}["tape"] == "polymer.psa"
 
 
 # ------------------------------------------------------------------------------ 시험 화면 목록
