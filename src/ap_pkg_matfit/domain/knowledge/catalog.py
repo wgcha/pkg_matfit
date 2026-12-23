@@ -13,7 +13,7 @@ from typing import Any, Collection, Iterable, Mapping, Sequence
 
 from ..hardening import HS_KEYS, SWIFT_KEYS, WEIGHT_KEY
 from ..hashing import OMIT_DEFAULT, content_hash
-from ..materials import ParameterSpec
+from ..materials import SOFT_NU_MIN, ParameterSpec
 
 SCHEMA = 1
 UNITS = "ton-mm-s"
@@ -517,10 +517,23 @@ def _check_values(name: str, typical: float, rng: Pair, lim: Pair, ratio: bool, 
         bad(f"{what}: range [{rng[0]:g}, {rng[1]:g}]가 limit [{lim[0]:g}, {lim[1]:g}] 안에 있지 않다")
     if ratio or spec is None:
         return
-    if rng[0] < spec.lower or rng[1] > spec.upper:
-        bad(f"{what}: range [{rng[0]:g}, {rng[1]:g}]가 모델 범위 [{spec.lower:g}, {spec.upper:g}] 밖")
-    if not (lim[0] < spec.upper and lim[1] > spec.lower):
-        bad(f"{what}: limit [{lim[0]:g}, {lim[1]:g}]가 모델 범위 [{spec.lower:g}, {spec.upper:g}]와 겹치지 않는다")
+    if rng[0] < spec.floor or rng[1] > spec.upper:
+        bad(f"{what}: range [{rng[0]:g}, {rng[1]:g}]가 모델 범위 [{spec.floor:g}, {spec.upper:g}] 밖")
+    if not (lim[0] < spec.upper and lim[1] > spec.floor):
+        bad(f"{what}: limit [{lim[0]:g}, {lim[1]:g}]가 모델 범위 [{spec.floor:g}, {spec.upper:g}]와 겹치지 않는다")
+
+
+def _check_soft(params: Iterable[ParamEntry], specs: Mapping[str, ParameterSpec], what: str, bad: _Bad) -> None:
+    """모델 범위 아래(연질 하한까지)를 쓰는 family는 재료 모델이 그 값을 받는 조건(ν ≥ SOFT_NU_MIN)을 카탈로그에도 둬야 한다."""
+    params = tuple(params)
+    nu = next((p for p in params if p.name == "nu"), None)
+    if nu is not None and nu.limit[0] >= SOFT_NU_MIN:
+        return
+    for p in params:
+        spec = specs.get(p.name)
+        if spec is not None and not p.ratio_to and spec.floor <= p.range[0] < spec.lower:
+            bad(f"{what}.{p.name}: range 하한 {p.range[0]:g}이 모델 범위 하한 {spec.lower:g} 아래 — 연질 재료(점접착제·테이프) "
+                f"계열만 되고, 그 계열은 nu limit 하한이 {SOFT_NU_MIN:g} 이상이어야 한다")
 
 
 _PARAM_KEYS = ("typical", "range", "limit", "limit_basis", "src", "fix", "ratio_to", "note")
@@ -709,6 +722,7 @@ def _parse_family(fid: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
         pe = _parse_param(str(name), pd, layer, specs, f"{what}.params.{name}", bad)
         if pe is not None:
             params.append(pe)
+    _check_soft(params, specs, f"{what}.params", bad)
     pnames = {p.name for p in params} | {str(n) for n in raw_params}
     for p in params:
         if p.ratio_to and p.ratio_to not in pnames:
@@ -1017,6 +1031,9 @@ def validate_merged(catalog: Catalog, specs: Mapping[str, ParameterSpec]) -> lis
             if not p.src:
                 bad(f"{what}: src가 없다")
             out.extend(bad.issues)
+        bad = _Bad(f.layer, LAYER_KO.get(f.layer, f.layer))
+        _check_soft(f.params, specs, f.family_id, bad)
+        out.extend(bad.issues)
         for mr in f.modifiers:
             if mr.reads_as and catalog.family(mr.reads_as) is None:
                 bad = _Bad(mr.layer, LAYER_KO.get(mr.layer, mr.layer))
