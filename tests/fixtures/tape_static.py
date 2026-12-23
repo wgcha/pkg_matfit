@@ -6,10 +6,11 @@
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 import numpy as np
 
@@ -21,9 +22,13 @@ from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec, tape_package
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.specimens import Specimen
+from ap_pkg_matfit.domain.tape_case import curve_of, laws_of
 from ap_pkg_matfit.domain.tape_coupon import default_coupon, new_coupon
+from ap_pkg_matfit.domain.tape_plan import plan_load
+from ap_pkg_matfit.domain.tape_static import TapeStaticJig, build_assembly
 from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC, TEST_KINDS
 from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions
+from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 from ap_pkg_matfit.plugins.test_types.tape_static import TapeStatic
 from tests.fixtures.make_project import FakeClock, Sleeper
 
@@ -110,5 +115,62 @@ def add_line_dataset(app: App, case_id: str, end_mm: float) -> None:
     app.project_service._register_dataset(case_id, curves, BandSpec())  # noqa: SLF001 - 시험 보조
 
 
-__all__ = ["BASELINE", "CASES", "DCB", "ENF", "METHOD", "TapeProject", "add_line_dataset", "attach_tape",
-           "make_tape_project", "tape_static_registered"]
+TRUTH = {"tape.coh_t0": 5.0, "tape.coh_g1c": 0.4, "tape.coh_s0": 10.0, "tape.coh_g2c": 1.0}     # 가상 측정 데이터를 만든 값
+RECIPE = "recipes/tape.yaml"
+
+
+def measured(kind: str, end_mm: float, truth: Mapping[str, float] = MappingProxyType(TRUTH)) -> tuple[np.ndarray, np.ndarray]:
+    """기본 지그의 기본 시편을 1차원 계산기로 푼 하중–변위(변위 mm, 시편 전체 폭 하중 N)."""
+    asm = build_assembly(new_coupon(kind, like=default_coupon("dcb")), TapeStaticJig())       # type: ignore[arg-type]
+    model = PlasticErosion().resolve(ParameterSet.of({**BASELINE, **truth}), (("arm", "elastic"), ("tape", "cohesive")), "static")
+    arm, law = laws_of(asm, {m.material: dict(m.fields) for m in model.materials})
+    curve = curve_of(asm, arm, law, plan_load(asm, arm, end_mm))
+    return curve.displacement, curve.force
+
+
+def add_measured_dataset(app: App, case_id: str, end_mm: float, kind: str) -> None:
+    """`TRUTH`로 만든 반복 곡선 2개(±1 %, 합성)를 등록하고 하중을 맞춘다."""
+    x, y = measured(kind, end_mm)
+    curves = [CurveSeries(x, y * s, AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N", source_sha256=None,
+                          synthetic=True, label=f"r{k + 1:02d}") for k, s in enumerate((0.99, 1.01))]
+    app.project_service._register_dataset(case_id, curves, BandSpec())  # noqa: SLF001 - 시험 보조
+    app.project_service.apply_auto_end_time(case_id)
+
+
+def write_tape_recipe(root: Path, cases: Sequence[str] = tuple(CASES), *, keys: Sequence[str] = tuple(TRUTH),
+                      evaluations: int = 12, package: str = DCB, profile: str = "mock_test", batch: int = 4,
+                      lock_confirmation: str = "auto") -> str:
+    """단계 하나(테이프 정적)의 계획 파일을 쓰고 경로를 돌려준다."""
+    text = f"""schema_version: 1
+id: tape
+revision: 1
+seed: 3
+execution_profile: {profile}
+project_inputs:
+  package: {package}
+  material_model: plastic_erosion@1
+  mesh: aligned_hexa_v1
+stages:
+  - id: tape_fit
+    test: tape.static@1
+    cases: [{", ".join(cases)}]
+    material_keys: [{", ".join(keys)}]
+    optimizer: {{id: lhs_search@1, max_evaluations: {evaluations}, batch_size: {batch}}}
+    objective: tape_static_v1
+    gate: {{policy: stop, profile: tape_static_qualification_v1}}
+    outputs: {{lock: tape_static}}
+    lock_confirmation: {lock_confirmation}
+publish:
+  approval_mode: manual
+  outputs: [html, csv, lsdyna_mat]
+  retention_profile: keep_best_and_failed
+"""
+    path = root / RECIPE
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return RECIPE
+
+
+__all__ = ["BASELINE", "CASES", "DCB", "ENF", "METHOD", "RECIPE", "TRUTH", "TapeProject", "add_line_dataset",
+           "add_measured_dataset", "attach_tape", "make_tape_project", "measured", "tape_static_registered",
+           "write_tape_recipe"]

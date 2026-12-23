@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Collection, Iterator, Literal, Sequence
 
 from ap_pkg_matfit.domain import units as U
@@ -13,6 +13,7 @@ from ap_pkg_matfit.domain.continuation import plain_note
 from ap_pkg_matfit.domain.curves import (
     AxisKind, CurveSeries, FailureRule, feature_value, impact_features, metric_summary,
 )
+from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES, Grade, grade_rank
@@ -49,7 +50,7 @@ from .ports import (
 )
 from .project_service import load_observation
 from .recipe_compiler import RunPlan, StagePlan, in_comparison_set, rank_label
-from .recipe_links import case_card_context
+from .recipe_links import case_card_context, link_for
 from .registry import Registry
 from .solver_check import CaseCheck, StageCheck, compare_curves, metric_pairs
 
@@ -457,8 +458,8 @@ def _metric_of(curve: CurveSeries | None, metric: str, geom) -> float | None:
         return None
     try:
         if curve.x_kind == AxisKind.TIME:
-            return feature_value(metric, None, impact_features(curve))
-        return feature_value(metric, metric_summary(curve, geom, FailureRule()), None)
+            return feature_value(metric, None, impact_features(curve), curve)
+        return feature_value(metric, metric_summary(curve, geom, FailureRule()), None, curve)
     except MatfitError:
         return None
 
@@ -554,9 +555,11 @@ class RunExecutor:
             built = builder.build(st.cases[0])
             target = ctx.path(f"{st.result_dir}/{built.model_id}")
             mesh = built.mesh
+            link = link_for(built.case)       # 케이스마다 시편이 다를 수 있는 연결이면 그 케이스의 시편을 적는다
+            own = builder.snapshot_for(built.case).package if link is not None and link.by_materials else plan.package
             summary = {
                 "model_id": built.model_id, "fingerprint": built.fingerprint, "case": built.case,
-                "setup": built.setup, "package": plan.package, "mesh_spec": plan.mesh,
+                "setup": built.setup, "package": own, "mesh_spec": plan.mesh,
                 "mesh_fingerprint": _cached_mesh_fingerprint(mesh), "quality": mesh.quality, "checks": mesh.checks,
                 "parts": mesh.parts, "layer_z": built.geometry.layer_z, "jigs": built.geometry.jigs,
                 "flexure": built.geometry.flexure,
@@ -1102,8 +1105,9 @@ class RunExecutor:
         codes: list[str] = []
         for case, o in zip(st.cases, outcomes):
             if o.status == "finished" and o.result is not None:
-                evs.append(evaluate(lv.obs[case.case_id], o.result, st.objective,
-                                    lv.models[case.case_id].geometry.flexure))
+                ev = evaluate(lv.obs[case.case_id], o.result, st.objective, lv.models[case.case_id].geometry.flexure)
+                marks = tuple(f for f in o.result.quality_flags if f in FLAG_NOTES)     # 정적인지 의심되는 해석(테이프만)
+                evs.append(replace(ev, notes=ev.notes + marks) if marks else ev)
             else:
                 code = str(o.error_code or ErrorCode.INTERNAL)
                 codes.append(code)
@@ -1204,7 +1208,7 @@ class RunExecutor:
         for cs in plan.comparison_sets:
             entries = []
             for c, o in by_case.values():
-                if not in_comparison_set(c, cs.set_id):
+                if not in_comparison_set(c, cs):
                     continue
                 geom = models[c.case_id].geometry.flexure
                 curve_name = models[c.case_id].profile.curve

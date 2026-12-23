@@ -68,7 +68,8 @@ class LinkEnv:
 @dataclass(frozen=True, slots=True)
 class CompileScope:
     """컴파일러가 케이스 연결 검사(`RecipeLink.check_compile`)에 넘기는 값.
-    `bad(path, msg[, code])` = 오류, `warn(path, msg)` = 경고. mode = "recipe"(최적화) | "model_only"([모델 생성])."""
+    `bad(path, msg[, code])` = 오류, `warn(path, msg)` = 경고. mode = "recipe"(최적화) | "model_only"([모델 생성]).
+    `material_fields("static"|"dynamic")` = 기준값으로 푼 {재료: 필드}, 풀 수 없으면 None(빠진 값은 컴파일러가 알린다)."""
     env: LinkEnv
     package: "PackageSpec | None"
     mesh: "MeshSpec | None"
@@ -76,6 +77,7 @@ class CompileScope:
     mode: str
     bad: Callable[..., None]
     warn: Callable[[str, str], None]
+    material_fields: Callable[[str], Mapping[str, Mapping[str, float]] | None] = lambda _rate: None
 
 
 class RecipeLink:
@@ -91,6 +93,7 @@ class RecipeLink:
     builds_model: bool = False           # 모델(형상·메쉬)을 확정 스냅샷에서 만든다: 플랜에 스냅샷을 싣고 평가·발행·S9가 쓴다
     plan_field: str | None = None        # builds_model: 스냅샷을 싣는 RunPlan 칸(recipe_hash 정렬)
     recompute_end_time: bool = False     # 연결하면 데이터가 있는 케이스의 종료 시간을 다시 계산(스냅샷이 초기 간극을 정한다)
+    auto_velocity: bool = False          # 속도도 데이터 끝 변위에서 정한다(`auto_load`): 속도를 직접 고칠 수 없다
     by_materials: bool = False           # 재료 이름이 같으면 대상이 여럿이어도 한 계획에 쓴다(계획의 대상은 재료 번호·카드만 정한다)
 
     # -------------------------------------------------------------- 케이스 칸
@@ -171,7 +174,8 @@ class RecipeLink:
 
     def auto_load(self, files: "ProjectFiles", project: "ProjectManifest", case: CaseSpec,
                   end_mm: float) -> Mapping[str, float] | None:
-        """데이터 끝 값 `end_mm`까지 가는 하중(`load`에 덮어쓸 칸, 예: end_time·velocity). None = 시험 종류의 종료 시간 식."""
+        """데이터 끝 값 `end_mm`까지 가는 하중(`load`에 덮어쓸 칸, 예: end_time·velocity). None = 시험 종류의 종료 시간 식.
+        종료 시간을 직접 정한 케이스에서는 `auto_velocity`인 연결만 부른다(그 시간에 맞는 속도를 구한다)."""
         return None
 
     def rank_group(self, snapshot: Any) -> str:

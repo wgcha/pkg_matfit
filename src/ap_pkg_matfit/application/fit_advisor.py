@@ -51,11 +51,12 @@ def _invalid(code: ErrorCode, path: str, message: str) -> MatfitError:
 
 
 def _is_bending(test_id: str) -> bool:
+    """굽힘 시험인가(적층 굽힘 강성의 사전 근거를 쓸 수 있는가). 같은 정적 시험이라도 테이프 시편은 아니다."""
     try:
         k = TEST_KINDS.resolve(str(test_id))
     except MatfitError:
         return False
-    return k.rate == "static" and k.x_axis == "displacement"
+    return k.family == "bending" and k.rate == "static" and k.x_axis == "displacement"
 
 
 @dataclass(frozen=True)
@@ -280,11 +281,11 @@ class FitAdvisor:
             if curve == "force_time":
                 if c.x_kind != AxisKind.TIME:
                     return None
-                v = feature_value(metric, None, impact_features(c))
+                v = feature_value(metric, None, impact_features(c), c)
             else:
                 if c.x_kind != AxisKind.DISPLACEMENT:
                     return None
-                v = feature_value(metric, metric_summary(c, _UNIT_GEOM, FailureRule(drop), frac), None)
+                v = feature_value(metric, metric_summary(c, _UNIT_GEOM, FailureRule(drop), frac), None, c)
         except (MatfitError, ValueError, IndexError, FloatingPointError):
             return None
         return float(v) if v is not None and math.isfinite(float(v)) else None

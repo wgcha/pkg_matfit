@@ -21,7 +21,7 @@ from ap_pkg_matfit.domain.curves import (
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    PackageSpec, is_tape, material_modes, validate_package, validate_setup,
+    PackageSpec, is_tape, material_modes, package_test_issue, validate_package, validate_setup,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.material_cards import (
@@ -217,6 +217,11 @@ def _is_dynamic(test_id: str) -> bool:
     """충격(동적) 시험인가(같은 계열의 설명서로 판단)."""
     k = TEST_KINDS.match(test_id)
     return k is not None and k.rate == "dynamic"
+
+
+def _first_fit(m: "ProjectManifest", test_id: str) -> PackageSpec:
+    """그 시험에 쓸 수 있는 첫 PKG·시편(없으면 첫 PKG — 맞지 않는 까닭은 컴파일이 알린다)."""
+    return next((p for p in m.packages if package_test_issue(p, test_id) is None), m.packages[0])
 
 
 @dataclass(frozen=True, slots=True)
@@ -674,7 +679,7 @@ class ProjectService:
             if not any(s.specimen_id == case.specimen_id for s in specimens):
                 if not m.packages:
                     raise MatfitError(ErrorCode.NOT_FOUND, "패키지가 없어 시편을 만들 수 없다")
-                specimens = specimens + (Specimen(case.specimen_id, m.packages[0].package_id),)
+                specimens = specimens + (Specimen(case.specimen_id, _first_fit(m, case.test_id).package_id),)
             return replace(m, specimens=specimens, cases=m.cases + (case,))
         m = self._mutate(fn)
         self._join(case, join_stages)
@@ -790,13 +795,13 @@ class ProjectService:
 
     def case_geometry_issues(self, case_id: str) -> tuple[Issue, ...]:
         """케이스 시험 설정(지그·span·스팬 이동)이 그 PKG에 맞는지 메쉬 없이 검사한다(저장 때 바로 알림용).
-        PKG = 케이스 시편의 패키지(없으면 첫 패키지)."""
+        PKG = 케이스 시편의 패키지(없으면 그 시험에 쓸 수 있는 첫 패키지)."""
         m = self.load()
         c = m.case(case_id)
         if c is None or not m.packages:
             return ()
         sp = next((s for s in m.specimens if s.specimen_id == c.specimen_id), None)
-        pkg = (m.package(sp.package_id) if sp is not None else None) or m.packages[0]
+        pkg = (m.package(sp.package_id) if sp is not None else None) or _first_fit(m, c.test_id)
         try:
             setup = self._registry.get("test", c.test_id).setup(c)  # type: ignore[attr-defined]
         except MatfitError as e:
@@ -974,13 +979,14 @@ class ProjectService:
         if not link.recompute_end_time:
             return m
         # 데이터가 있으면 새 레시피(초기 간극)로 종료 시간을 다시 계산한다(속도가 없는 등 계산할 수 없으면 그대로).
-        # 사용자가 직접 정한 종료 시간(end_time_manual)은 그대로 둔다(`last_end_time_kept`).
+        # 사용자가 직접 정한 종료 시간(end_time_manual)은 그대로 둔다(`last_end_time_kept`) — 속도도 데이터에서 정하는
+        # 시험이면 그 시간에 맞는 속도만 다시 계산한다.
         kept: list[str] = []
         for cid in case_ids:
             c = m.case(cid)
             if c is not None and c.end_time_manual:
                 kept.append(cid)
-            elif c is not None and c.dataset_id is not None:
+            if c is not None and c.dataset_id is not None and (link.auto_velocity or not c.end_time_manual):
                 try:
                     self.apply_auto_end_time(cid)
                 except MatfitError:
@@ -1455,13 +1461,21 @@ class ProjectService:
         if not (math.isfinite(t) and t > 0):
             raise _invalid(f"{case_id}: 종료 시간은 0보다 큰 숫자여야 한다: {end_time!r}", "load.end_time")
         load = {**dict(case.load), "end_time": t}
-        return self.update_case(replace(case, load=tuple(sorted(load.items())), end_time_manual=True))
+        m = self.update_case(replace(case, load=tuple(sorted(load.items())), end_time_manual=True))
+        link = link_for(case)
+        if link is None or not link.auto_velocity or case.dataset_id is None:
+            return m
+        try:
+            self.apply_auto_end_time(case_id)       # 속도만 이 시간에 맞춘다
+        except MatfitError:
+            pass
+        return self.load()
 
     def auto_end_time(self, case_id: str) -> float | None:
         """자동 종료 시간 계산값(쓰지 않음, 단계 20 A2 §9.7 기본값 출처). 케이스가 없거나 계산할 수 없으면 None."""
         try:
             case = self.load().case(case_id)
-            return None if case is None else float(self._auto_end_time(case))
+            return None if case is None else self._auto_load(replace(case, end_time_manual=False))["end_time"]
         except MatfitError:
             return None
 
@@ -1494,6 +1508,9 @@ class ProjectService:
             for cid in ids:
                 c = by_id[cid]
                 load = dict(c.load)
+                link = link_for(c)
+                if velocity is not None and link is not None and link.auto_velocity:
+                    raise _invalid(f"{cid}: 속도는 끝 변위와 종료 시간에서 계산합니다 — 종료 시간을 바꾸세요", "load.velocity")
                 if velocity is not None:
                     load["velocity"] = float(velocity)
                 if mass is not None:
@@ -1517,53 +1534,59 @@ class ProjectService:
         return self.load()
 
     def apply_auto_end_time(self, case_id: str) -> float:
-        """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다.
-        사용자가 직접 정한 종료 시간(`end_time_manual`)이면 바꾸지 않고 그 값을 돌려준다(`set_end_time(.., None)`로 자동)."""
+        """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다(속도도 데이터에서
+        정하는 시험은 속도까지). 사용자가 직접 정한 종료 시간(`end_time_manual`)이면 바꾸지 않고 그 값을 돌려준다
+        (`set_end_time(.., None)`로 자동)."""
         case = self.load().case(case_id)
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
-        if case.end_time_manual and "end_time" in dict(case.load):
-            return float(dict(case.load)["end_time"])
-        t = self._auto_end_time(case)
-        load = dict(case.load)
-        load["end_time"] = t
-        self.update_case(replace(case, load=tuple(sorted(load.items()))))
-        return t
+        auto = self._auto_load(case)
+        load = {**dict(case.load), **auto}
+        if auto:
+            self.update_case(replace(case, load=tuple(sorted(load.items()))))
+        return float(load["end_time"])
 
-    def _auto_end_time(self, case: CaseSpec) -> float:
+    def _auto_load(self, case: CaseSpec) -> dict[str, float]:
+        """자동으로 정하는 하중 칸(쓰지 않음): 종료 시간, 속도도 데이터에서 정하는 시험(`RecipeLink.auto_velocity`)은 속도까지.
+        종료 시간을 직접 정한 케이스면 그 시간은 그대로 두므로, 속도를 정하지 않는 시험에서는 빈 dict다."""
+        link = link_for(case)
+        if case.end_time_manual and "end_time" in dict(case.load) and not (link is not None and link.auto_velocity):
+            return {}
         obs = self.observation(case.case_id)
         test_kind = _test_kind(case.test_id)
         kind = test_kind.jig_kind
         want = AxisKind(test_kind.x_axis)
         if obs.target.x_kind != want:
             raise _invalid(f"{case.test_id} 케이스의 관측 x 종류가 {want.value}이 아니다", "dataset")
+        first, last = float(obs.target.x[0]), float(obs.target.x[-1])
+        load = link.auto_load(self._files, self.load(), case, last) if link is not None else None
+        if load is not None:
+            return {k: float(x) for k, x in load.items()}
         v = dict(case.load).get("velocity")
         if v is None:
             raise _invalid("load.velocity가 없어 종료 시간을 계산할 수 없다", "load.velocity")
-        link = link_for(case)         # 시험 레시피가 초기 간극을 정하는 연결(예: chit 팁 간극)
+        # 시험 레시피가 초기 간극을 정하는 연결(예: chit 팁 간극)
         recipe_gap = link.initial_gap(self._files, case) if link is not None else None
         gap = _STANDARD_GAP_MM if recipe_gap is None else recipe_gap
-        return auto_end_time_s(kind, float(obs.target.x[0]), float(obs.target.x[-1]), float(v), gap)
+        return {"end_time": auto_end_time_s(kind, first, last, float(v), gap)}
 
     def refresh_auto_end_times(self, case_ids: Sequence[str]) -> tuple[str, ...]:
-        """자동 종료 시간 케이스(직접 정하지 않음 + 시험 데이터 있음) 중 지금 공식과 값이 다른 것만 다시 계산해
-        기록하고 그 케이스 ID를 돌려준다. 공식이 바뀐 뒤(예: 충격 해석 창 1.5배, 이슈 88) 실행 전에 맞추는 용도.
-        계산할 수 없는 케이스(레시피 미연결 등)는 건너뛴다."""
+        """자동 하중 칸(`_auto_load`: 종료 시간, 테이프는 속도까지)이 지금 공식과 다른 케이스만 다시 계산해 기록하고 그 케이스
+        ID를 돌려준다(시험 데이터가 있는 케이스). 공식이 바뀐 뒤(예: 충격 해석 창 1.5배, 이슈 88)나 판의 재료 값을 고친 뒤
+        실행 전에 맞추는 용도. 계산할 수 없는 케이스(레시피 미연결 등)는 건너뛴다."""
         changed: list[str] = []
         for cid in dict.fromkeys(case_ids):
             case = self.load().case(cid)
-            if case is None or case.end_time_manual or not case.dataset_id:
+            if case is None or not case.dataset_id:
                 continue
             try:
-                t = self._auto_end_time(case)
+                auto = self._auto_load(case)
             except MatfitError:
                 continue
-            old = dict(case.load).get("end_time")
-            if old is not None and math.isclose(float(old), t, rel_tol=1e-9, abs_tol=0.0):
-                continue
             load = dict(case.load)
-            load["end_time"] = t
-            self.update_case(replace(case, load=tuple(sorted(load.items()))))
+            if all(k in load and math.isclose(float(load[k]), v, rel_tol=1e-9, abs_tol=0.0) for k, v in auto.items()):
+                continue
+            self.update_case(replace(case, load=tuple(sorted({**load, **auto}.items()))))
             changed.append(cid)
         return tuple(changed)
 

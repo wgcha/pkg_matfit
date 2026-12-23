@@ -88,7 +88,7 @@ def compile_case(env, case_id: str, plan: str):  # noqa: ANN001, ANN201
     """컴파일러가 케이스 하나에 하는 연결 검사 둘. (오류, 경고, 확정본)."""
     m, errors, warnings = env.ps.load(), [], []
     scope = CompileScope(LinkEnv(env.app.project_files, env.app.registry, m, env.links.services), m.package(plan), None,
-                         None, "recipe", lambda path, msg, *_code: errors.append((path, msg)),
+                         FileProfileCatalog(env.root).execution("mock_test"), "recipe", lambda path, msg, *_code: errors.append((path, msg)),
                          lambda path, msg: warnings.append((path, msg)))
     case = m.case(case_id)
     snap = TAPE_LINK.check_compile(scope, case, "stages[0].cases[0]")

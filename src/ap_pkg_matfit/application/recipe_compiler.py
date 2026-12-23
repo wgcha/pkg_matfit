@@ -26,6 +26,7 @@ from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.search_bounds import check_bounds, limit_side, model_lower
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.tape_case import empty_value_text
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .material_card_library import CardEntry, read_project_card
@@ -35,24 +36,29 @@ from .bend_recipes import BLOCK_BEND_WARNING  # noqa: F401 - 예전 경로(recip
 from .recipe_combos import check_combo_compile, linked_combo
 from .recipe_links import RECIPE_LINKS, CompileScope, LinkEnv, link_for
 from .registry import Registry
+from .tape_recipes import TapeRecipe
 
 VALIDATION_STAGE_ID = "validation"
 # 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
 BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
-# 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`)
+# 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`, 한 시험 안에서
+# 서로 견줄 수 없는 케이스가 있으면 묶음마다 `role.<test_id>/<묶음>` — `RecipeLink.rank_group`)
 ROLE_SET_PREFIX = "role."
 # 역할 기반 검증의 비교 지표는 시험 종류별(TestKind.role_metric: 굽힘 최대 하중, 충격 최대 힘). 높을수록 우세, 동률 허용 3 %.
 
 
-def in_comparison_set(case: CaseSpec, set_id: str) -> bool:
-    """케이스가 비교 세트에 드는가: `role.<test_id>` 세트는 그 시험의 검증 역할 케이스, 그 밖은 comparison_group."""
-    if set_id.startswith(ROLE_SET_PREFIX):
-        return case.role == "validation" and case.test_id == set_id[len(ROLE_SET_PREFIX):]
-    return case.comparison_group == set_id
+def in_comparison_set(case: CaseSpec, group: ComparisonSet) -> bool:
+    """케이스가 비교 세트에 드는가: `role.<test_id>`는 그 시험의 검증 역할 케이스(`/<묶음>`이 붙으면 그 가운데 세트에 적힌
+    케이스), 그 밖은 comparison_group."""
+    if not group.set_id.startswith(ROLE_SET_PREFIX):
+        return case.comparison_group == group.set_id
+    test, split, _name = group.set_id[len(ROLE_SET_PREFIX):].partition("/")
+    return (case.role == "validation" and case.test_id == test
+            and (not split or any(e.specimen_id == case.case_id for e in group.entries)))
 
 
 def rank_label(case: CaseSpec, set_id: str) -> str:
-    """순위 비교 항목 이름(`RankEntry.specimen_id`): `role.<test_id>` 세트는 케이스 ID(3단계가 케이스를 한 시편에
+    """순위 비교 항목 이름(`RankEntry.specimen_id`): 역할 세트(`role.…`)는 케이스 ID(3단계가 케이스를 한 시편에
     모아 두면 시편 ID로는 'spec_a vs spec_a'가 된다), 그 밖(comparison_group 세트)은 시편 ID."""
     return case.case_id if set_id.startswith(ROLE_SET_PREFIX) else case.specimen_id
 
@@ -149,6 +155,8 @@ class RunPlan:
     raw_cards: tuple[RawMaterialCard, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
     # 물리 타당성 계획 근거(단계 22 K1): 확정 분류가 있는 재료의 카탈로그 값. 없으면 해시에서 빠진다.
     knowledge: KnowledgeBasis | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    # 테이프 시험 레시피 연결("tape") 케이스의 확정본(단계 27c, recipe_hash 정렬). 없으면 해시에서 빠진다.
+    tape_recipes: tuple[TapeRecipe, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     def plan_hash(self) -> str:
         return content_hash(self)
@@ -322,10 +330,20 @@ class RecipeCompiler:
                 model.resolve(self._project.baseline, modes)
             except MatfitError as e:
                 for i in e.issues or (Issue(e.code, "baseline", e.message),):
-                    bad(f"baseline.{i.path}", i.message, i.code)
+                    empty = empty_value_text(package.tape, i.path) \
+                        if package is not None and package.tape is not None and i.path not in base_keys else None
+                    bad(f"baseline.{i.path}", empty or i.message, i.code)
+
+        def material_fields(rate: str) -> dict[str, dict[str, float]] | None:
+            """기준값으로 푼 재료 필드. 풀 수 없으면 None(빠진 값은 위에서 알렸다)."""
+            try:
+                state = model.resolve(self._project.baseline, modes, rate) if model is not None else None
+            except MatfitError:
+                return None
+            return None if state is None else {m.material: dict(m.fields) for m in state.materials}
 
         scope = CompileScope(LinkEnv(self._files, reg, self._project, self._link_services), package, mesh, profile,
-                             mode, bad, warn)
+                             mode, bad, warn, material_fields)
 
         def resolve_case(cid: str, path: str) -> CaseSpec | None:
             c = self._project.case(cid)
@@ -620,13 +638,16 @@ class RecipeCompiler:
                     continue
                 vcases.append(c)
                 vobs.append(ref)
-            for test in fit_tests:
-                members = [c for c in vcases if c.test_id == test]
-                if not members:
-                    continue
+            groups: dict[tuple[str, str], list[CaseSpec]] = {}     # (시험, 그 안에서 견줄 수 있는 묶음) → 케이스
+            for c in sorted(vcases, key=lambda c: fit_tests.index(c.test_id)):
+                link = link_for(c)
+                snap = None if link is None else link_snaps.get(link.kind, {}).get(link.fields(c)[1] or "")
+                group = link.rank_group(snap) if link is not None and snap is not None else ""
+                groups.setdefault((c.test_id, group), []).append(c)
+            for (test, group), members in groups.items():
                 comparison_sets.append(ComparisonSet(
-                    set_id=f"{ROLE_SET_PREFIX}{test}", condition_id=test, metric=TEST_KINDS.resolve(test).role_metric,
-                    better="higher",
+                    set_id=f"{ROLE_SET_PREFIX}{test}" + (f"/{group}" if group else ""), condition_id=test,
+                    metric=TEST_KINDS.resolve(test).role_metric, better="higher",
                     entries=tuple(RankEntry(c.case_id, None, None) for c in members), tie_tolerance=0.03))
             if vcases:
                 stages.append(StagePlan(

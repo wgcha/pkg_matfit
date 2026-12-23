@@ -302,7 +302,8 @@ class VirtualTestService:
                     impact = impact_features(c)
             except MatfitError:
                 continue
-        values = tuple((m, feature_value(m, summary, impact)) for m in spec.metrics)
+        moved = next((c for _, c in result.curves if c.x_kind == AxisKind.DISPLACEMENT), None)
+        values = tuple((m, feature_value(m, summary, impact, moved)) for m in spec.metrics)
         ev: Evaluation | None = None
         case = built.case
         if objective is not None and case.dataset_id is not None \

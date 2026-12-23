@@ -18,21 +18,22 @@ from ap_pkg_matfit.domain.geometry import Geometry, PackageSpec, package_test_is
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, to_jsonable
 from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
 from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.tape_case import GPU_MSG, laws_of, load_of
 from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
 from ap_pkg_matfit.domain.tape_mesh import mesh_assembly
-from ap_pkg_matfit.domain.tape_plan import ArmElastic, plan_load
+from ap_pkg_matfit.domain.tape_plan import ArmElastic, deck_issues, plan_load
 from ap_pkg_matfit.domain.tape_static import (
     DcbJig, TapeAssembly, TapeStaticJig, build_assembly, jig_issues, validate_assembly,
 )
 from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC
-from ap_pkg_matfit.domain.tests import MetricProfile, TestSetup
+from ap_pkg_matfit.domain.tests import MetricProfile, TestSetup, load_dt2ms
 
 from ._codec import decode
 from .evaluations import BuiltModel, ModelBuilder, mesh_invalid
 from .method_store import MethodStore, RecipeFolder, check_recipe_target, invalid
 from .ports import ProjectFiles
 from .recipe_combos import check_applies_to, check_method_id, combo_id
-from .recipe_links import CompileScope, LinkEnv, RecipeLink
+from .recipe_links import CompileScope, LinkEnv, RecipeLink, material_names
 
 if TYPE_CHECKING:
     from .project_service import ProjectManifest
@@ -177,6 +178,7 @@ class TapeRecipeLink(RecipeLink):
     builds_model = True
     plan_field = "tape_recipes"
     recompute_end_time = True           # 하중 시간이 확정한 시편·지그의 진동 주기로 정해진다
+    auto_velocity = True
     by_materials = True
 
     def latest_hash(self, files: ProjectFiles, recipe_id: str) -> str | None:
@@ -216,11 +218,14 @@ class TapeRecipeLink(RecipeLink):
         return out
 
     def check_compile(self, scope: CompileScope, case: CaseSpec, path: str) -> TapeRecipe | None:
-        """확정본이 있고 지금 시편·지그·메쉬와 맞는가. 오류 경로 `cases.<id>.test_recipe`."""
+        """확정본이 있고 지금 시편·지그·메쉬와 맞는가(오류 경로 `cases.<id>.test_recipe`), 이 솔버와 기준값·하중으로 덱을 풀 수
+        있는가(`deck_issues`, 경로 `cases.<id>.deck` — 오류는 막고 경고는 4번 경고로)."""
         pair = self.linked(case)
         if pair is None:
             return None                     # 시험 정의 validate가 알린다
         rpath = f"cases.{case.case_id}.test_recipe"
+        if scope.profile.solver_mode == "gpu":
+            scope.bad("execution_profile.solver_mode", f"케이스 {case.case_id}: {GPU_MSG}")
         try:
             r = self.load(scope.env.files, *pair)
             why = self._changed(scope.env, r)
@@ -233,7 +238,31 @@ class TapeRecipeLink(RecipeLink):
         for i in validate_assembly(_coupon(r), r.jig):
             if i.severity == "warning":
                 scope.warn(f"{rpath}.{i.path}", f"케이스 {case.case_id}: {i.message}")
+        self._check_deck(scope, case, r)
         return r
+
+    @staticmethod
+    def _check_deck(scope: CompileScope, case: CaseSpec, recipe: TapeRecipe) -> None:
+        """기준값으로 만든 법칙과 케이스 하중으로 덱 점검을 한 번 한다. 빠진 재료 값·하중과 계획에 함께 쓸 수 없는 시편은 다른
+        검사가 알리므로 넘어간다."""
+        if scope.package is None or material_names(scope.package) != material_names(recipe.package):
+            return
+        fields = scope.material_fields(TAPE_STATIC.rate)
+        load = dict(case.load)
+        if fields is None or not all(load.get(k, 0.0) > 0 for k in ("velocity", "end_time")):
+            return
+        path = f"cases.{case.case_id}.deck"
+        try:
+            asm = build_assembly(_coupon(recipe), recipe.jig)
+            arm, law = laws_of(asm, fields)
+            found = deck_issues(asm, mesh_assembly(asm), arm, law, load_of(asm, arm, load["velocity"], load["end_time"]),
+                                load_dt2ms(load))
+        except MatfitError as e:
+            scope.bad(path, f"케이스 {case.case_id}: {e.message}", e.code)
+            return
+        for i in found:
+            tell = scope.warn if i.severity == "warning" else scope.bad
+            tell(f"{path}.{i.path}", f"케이스 {case.case_id}: {i.message}")
 
     def build_model(self, builder: ModelBuilder, case: CaseSpec, setup: TestSetup,
                     profile: MetricProfile) -> BuiltModel:

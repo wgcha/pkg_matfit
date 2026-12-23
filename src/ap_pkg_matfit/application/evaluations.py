@@ -398,7 +398,7 @@ class EvaluationRunner:
                     deck = self._c.deck_builder.build(simulation_case(req), req.model.setup.output_request,
                                                       workdir)
                 except MatfitError as e:
-                    outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code)
+                    outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code, detail=e.message)
                     progressed = True
                     continue
                 mappings[i] = deck.output_mapping
@@ -408,7 +408,7 @@ class EvaluationRunner:
                 try:
                     handle = self._c.executor.submit(spec)
                 except MatfitError as e:
-                    outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code)
+                    outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code, detail=e.message)
                     progressed = True
                     continue
                 self._record(req, JobState.RUNNING, attempt, fps[i], handle)

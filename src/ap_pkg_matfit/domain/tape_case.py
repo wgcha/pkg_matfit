@@ -10,10 +10,27 @@ from collections.abc import Mapping
 from .cohesive import CohesiveLaw, ModeLaw, law_from_fields
 from .errors import ErrorCode, MatfitError
 from .tape_beam import BeamCurve, beam_curve
+from .tape_coupon import TapeCoupon
 from .tape_plan import RAMP, ArmElastic, TapeLoad, _rated, arm_period, beam_case, law_issues
 from .tape_static import TapeAssembly
 
 GPU_MSG = "테이프 요소는 GPU Dyna가 지원하지 않습니다 — LS-DYNA 프로필을 고르세요"
+
+
+_EMPTY_TAPE = {"coh_t0": "수직 강도가", "coh_s0": "전단 강도가", "coh_g1c": "파괴에너지 I이", "coh_g2c": "파괴에너지 II가"}
+_EMPTY_BASE = {"static_e": "탄성계수가", "nu": "푸아송비가", "rho": "밀도가"}
+_G2C_HINT = " DCB만 할 때는 결과에 거의 영향이 없으니 파괴에너지 I과 같은 값으로 시작해도 됩니다"
+
+
+def empty_value_text(coupon: TapeCoupon, key: str) -> str | None:
+    """시편 재료의 빈 기준값 `<재료>.<이름>`을 채우라는 글. 이 시편이 꼭 필요로 하는 값이 아니면 None."""
+    material, _, name = key.partition(".")
+    tape = material == coupon.tape_material
+    what = _EMPTY_BASE.get(name) or (_EMPTY_TAPE.get(name) if tape else None)
+    if what is None or not (tape or material == coupon.arm_material):
+        return None
+    return (f"{'테이프' if tape else '판'} 재료의 {what} 비어 있습니다 — 시편 설계 탭에서 넣으세요"
+            + ("." + _G2C_HINT if name == "coh_g2c" else ""))
 
 
 def arm_of(fields: Mapping[str, float]) -> ArmElastic:
@@ -65,4 +82,4 @@ def curve_of(asm: TapeAssembly, arm: ArmElastic, law: CohesiveLaw, load: TapeLoa
     return beam_curve(beam_case(asm, arm), mode_of(asm, law), load.end_mm)
 
 
-__all__ = ["GPU_MSG", "arm_of", "curve_of", "laws_of", "load_of", "mode_of", "require_valid", "tape_law"]
+__all__ = ["GPU_MSG", "arm_of", "curve_of", "empty_value_text", "laws_of", "load_of", "mode_of", "require_valid", "tape_law"]
