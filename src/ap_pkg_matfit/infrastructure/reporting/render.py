@@ -274,7 +274,6 @@ _RANK_STATUS_KO = {"evaluated": "비교함", "not_evaluated": "비교 못 함"}
 _VERDICT_KO = {"challenge_pass": "엄격 기준 통과", "pass": "통과", "fail": "기준 초과", "not_evaluated": "계산 못 함",
                "summary": "요약"}
 _CHECK_STATUS_KO = {"compared": "비교함", "lsdyna_failed": "LS-DYNA 해석 실패", "gpu_missing": "GPU 결과 없음"}
-_VARIANT_STATUS_KO = {"ok": "성공", "partial": "일부 성공", "failed": "실패", "not_evaluated": "계산 못 함"}
 
 
 def _gate_detail(detail: str) -> str:
@@ -546,7 +545,7 @@ def _study_html(result: DesignStudyResult, curves: Mapping[tuple[str, str], Curv
              f"</div></section>")
     h.append('<section class="card"><h2>설계안</h2>' + _table(
         ("설계안 ID", "상태", "오류", "재료카드"),
-        [(v.variant_id, _VARIANT_STATUS_KO.get(v.status, v.status),
+        [(v.variant_id, KO.label(KO.VARIANT_STATUS_KO, v.status),
           " ".join(KO.label(KO.ERROR_CODE_KO, c) for c in v.error_codes) or "-", " ".join(v.card_ids))
          for v in result.variants],
         left=4) + "</section>")
@@ -559,11 +558,11 @@ def _study_html(result: DesignStudyResult, curves: Mapping[tuple[str, str], Curv
             if c is None:
                 continue
             if c.status != "ok":   # 실패 설계안: 오류 코드 행
-                rows.append((v.variant_id, _VARIANT_STATUS_KO.get(c.status, c.status), "오류", "",
+                rows.append((v.variant_id, KO.label(KO.VARIANT_STATUS_KO, c.status), "오류", "",
                              KO.label(KO.ERROR_CODE_KO, c.error_code) if c.error_code else "-"))
                 continue
             for name, val in c.values:
-                rows.append((v.variant_id, _VARIANT_STATUS_KO.get(c.status, c.status), _METRIC_KO.get(name, name),
+                rows.append((v.variant_id, KO.label(KO.VARIANT_STATUS_KO, c.status), _METRIC_KO.get(name, name),
                              METRIC_UNITS.get(name, ""), _cell(val)))
         lines = [(f"v{color[v.variant_id]}", curves.get((v.variant_id, cid))) for v in result.variants]
         fig = ""
@@ -580,7 +579,7 @@ def _study_html(result: DesignStudyResult, curves: Mapping[tuple[str, str], Curv
         if evs:
             h.append("<h3>기준 시험 곡선 대비 시도 결과</h3>" + _table(
                 ("설계안 ID", "상태", "목적함수", "R²"),
-                [(vid, _VARIANT_STATUS_KO.get(e.status, e.status), _cell(e.loss), _cell(e.r2)) for vid, e in evs],
+                [(vid, KO.label(KO.VARIANT_STATUS_KO, e.status), _cell(e.loss), _cell(e.r2)) for vid, e in evs],
                 left=2))
         h.append("</section>")
     h.append("</div></body></html>")

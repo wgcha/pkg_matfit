@@ -35,6 +35,7 @@ from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.domain.continuation import plain_note
 from ap_pkg_matfit.domain.digest import clip_text, sig4
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO
 
 from .. import guard
 from ..messages import internal_error
@@ -449,8 +450,6 @@ def _gate_outcome(app: Any, run_id: str, stage_id: str) -> str:
 
 
 GUARD_GRADES = ("caution", "at_limit", "unphysical")      # 단계 22 K1 가드 등급(이 이상이면 사람만 Lock 확정)
-GRADE_KO = {"ok": "정상", "unclassified": "판정 못 함(종류 미지정)", "caution": "주의", "at_limit": "한계에 닿음",
-            "unphysical": "물리적으로 불가능"}
 
 
 def plausibility_block(app: Any, run_id: str, stage_id: str) -> dict[str, Any] | None:

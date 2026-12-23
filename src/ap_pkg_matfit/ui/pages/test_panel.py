@@ -169,7 +169,7 @@ class TestPanelFrame(QWidget):
         self.recipe_combo = QComboBox()
         self.recipe_combo.setMinimumWidth(170)
         self.new_id_edit = QLineEdit()
-        self.new_id_edit.setPlaceholderText("새 레시피 ID (비우면 자동)")
+        self.new_id_edit.setPlaceholderText("새 시험 레시피 ID (비우면 자동)")
         self.new_id_edit.setMinimumWidth(150)
         self.new_id_edit.setToolTip("영문 소문자·숫자·_·-만, 첫 글자는 소문자나 숫자, 64자 이내")
         self.new_btn = QPushButton("새 시험 레시피")

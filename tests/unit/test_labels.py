@@ -14,10 +14,14 @@ def test_every_enum_value_has_korean_name():
 
 def test_other_tables_nonempty_and_translated():
     for table in (L.APPROVAL_KO, L.GATE_OUTCOME_KO, L.GATE_POLICY_KO, L.GATE_REASON_KO, L.RANK_OUTCOME_KO,
-                  L.LOCK_MODE_KO, L.SEVERITY_KO, L.REPORT_STATUS_KO):
+                  L.LOCK_MODE_KO, L.SEVERITY_KO, L.REPORT_STATUS_KO, L.VARIANT_STATUS_KO):
         assert table and all(k != v for k, v in table.items())
     assert set(L.RANK_OUTCOME_KO) == {"agree", "inversion", "tie", "undetermined"}
     assert L.RUN_STATUS_KO["gate_blocked"] == "합격 기준 미달로 멈춤"
+
+
+def test_variant_status_covers_every_design_study_status():
+    assert set(L.VARIANT_STATUS_KO) == {"ok", "partial", "failed", "not_evaluated"}
 
 
 def test_label_fallback():

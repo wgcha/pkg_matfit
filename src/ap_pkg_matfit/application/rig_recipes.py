@@ -288,7 +288,7 @@ class RigRecipeLink(RecipeLink):
                            f"확정 때와 다르다(시험 레시피를 다시 확정하세요)")
         why = rig_config_change(self.rig_config(scope.env, r.rig.rig_id), r.rig)   # 서비스 없으면 None
         if why is not None:
-            bad(rpath, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 재확정 필요")
+            bad(rpath, f"케이스 {c.case_id}: {why} — 시험 레시피 {r.recipe_id} 다시 확정 필요")
         if c.orientation != r.chit.side:
             bad(rpath, f"케이스 {c.case_id}: 방향(orientation) {side_name(c.orientation)} ≠ 시험 레시피 "
                        f"{r.recipe_id} 방향(side) {side_name(r.chit.side)}")

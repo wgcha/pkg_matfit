@@ -40,7 +40,7 @@ HISTORY_MIN = 3                    # 이력 중앙값을 쓰는 최소 건수(K4
 VALUE_ORIGINS = ("history", "user", "team", "builtin", "agent")
 BOUND_ORIGINS = ("catalog", "history", "auto")       # auto = 제안 값 기준 자동 규칙(사용자 지정 범위를 지움)
 SOURCES = ("rules", "agent")
-MODE_KO = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+EROSION"}
+MODE_KO = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+파단(요소 삭제)"}
 CONFIDENCE_KO = {"high": "높음", "medium": "보통", "low": "낮음", "assigned": "지정됨"}
 ORIGIN_KO = {"history": "과거 피팅 기록", "user": "사용자", "team": "팀", "builtin": "기본", "agent": "AI 에이전트",
              "catalog": "참고값표", "auto": "자동 규칙"}

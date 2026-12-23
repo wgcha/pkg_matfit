@@ -381,7 +381,7 @@ class RecipeCompiler:
                 bad(path, f"가상 시험 데이터 {c.dataset_id}는 솔버 실행 설정 {profile.profile_id}에서 쓸 수 없다")
             qc = meta.get("qc")
             if qc is not None and qc.get("verdict") == "fail":
-                bad(path, f"데이터셋 {c.dataset_id} 장비 QC 실패: {qc.get('reason', '')}")
+                bad(path, f"시험 데이터 {c.dataset_id} 장비 QC 실패: {qc.get('reason', '')}")
             return ArtifactRef(c.dataset_id, rel, "dataset_meta", 1, sha256_bytes(data))
 
         stages: list[StagePlan] = []

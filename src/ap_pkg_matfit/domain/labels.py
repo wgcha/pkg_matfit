@@ -53,6 +53,9 @@ SEVERITY_KO: Mapping[str, str] = {"error": "오류", "warning": "경고"}
 
 REPORT_STATUS_KO: Mapping[str, str] = {"approved": "승인됨", "review": "검토 대기", "partial": "부분 결과"}
 
+# 설계안 비교의 설계안·케이스 상태
+VARIANT_STATUS_KO: Mapping[str, str] = {"ok": "성공", "partial": "일부 성공", "failed": "실패", "not_evaluated": "계산 못 함"}
+
 ERROR_CODE_KO: Mapping[str, str] = {
     "INVALID_INPUT": "입력 오류", "NOT_FOUND": "찾을 수 없음", "REGISTRY_CONFLICT": "이미 등록된 이름",
     "INVALID_STATE": "지금 상태에서는 할 수 없음", "MESH_INVALID": "메쉬 검사 실패",

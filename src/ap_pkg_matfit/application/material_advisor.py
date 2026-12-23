@@ -316,7 +316,7 @@ def _reclassified(p: MaterialProposal, old: Family, new: Family, by: str) -> Mat
     wide = wider_limits(old, new)
     who = "지금 재료 종류(AI 에이전트 제안을 적용한 것)" if by == "agent" else "사람이 정한 재료 종류"
     text = (f"{RECLASS_HEAD}: {who} '{old.label_ko}'({old.family_id})를 AI 에이전트 제안 '{new.label_ko}'({new.family_id})"
-            "(으)로 바꿉니다 — [적용]하면 재료 종류와 값을 덮어쓰고 [PKG 저장] 때 지정한 쪽가 AI 에이전트가 됩니다.")
+            "(으)로 바꿉니다 — [적용]하면 재료 종류와 값을 덮어쓰고 [PKG 저장] 때 지정한 쪽이 AI 에이전트가 됩니다.")
     if wide:
         text += (" 바뀐 재료 종류의 참고값표 물리 한계가 더 넓어 물리 타당성 가드가 느슨해집니다: "
                  + ", ".join(f"{name} {_pair_text(a)} → {_pair_text(b)}" for name, a, b in wide) + ".")

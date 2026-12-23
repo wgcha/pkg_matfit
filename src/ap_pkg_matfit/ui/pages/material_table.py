@@ -238,7 +238,7 @@ class MaterialTable(QWidget):
         self.bounds.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.bounds.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                     | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
-        tip = ("최적화 스터디는 첫 후보로 초기값을 평가하고 이 범위를 탐색합니다. 자동 = 초기값 ×0.5~×2(log 눈금), "
+        tip = ("최적화는 첫 후보를 초기값으로 시도하고 이 범위를 탐색합니다. 자동 = 초기값 ×0.5~×2(log 눈금), "
                "Swift 비중 α는 ±0.3, 재료 모델 한계 안으로 자름. 동적 E가 비면 정적 E에서 탐색합니다. 하한·상한을 고치면 "
                "사용자 지정(굵게)으로 고정되고, 두 칸을 비우면 자동으로 돌아갑니다. 절대 하한·상한(선택, 한쪽만 가능)은 "
                "적응형 탐색이 범위를 옮기거나 넓혀도 절대 넘지 않는 선이고 자동 범위도 이 선으로 자릅니다. 비우면 재료 "

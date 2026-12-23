@@ -66,7 +66,7 @@ def list_recipes(root: Path) -> list[str]:
 def read_recipe_text(root: Path, rel: str) -> str:
     p = Path(root).joinpath(*rel.split("/"))
     if not p.is_file():
-        raise MatfitError(ErrorCode.NOT_FOUND, f"레시피 파일 없음: {rel}")
+        raise MatfitError(ErrorCode.NOT_FOUND, f"계획 파일 없음: {rel}")
     return read_text(p)
 
 

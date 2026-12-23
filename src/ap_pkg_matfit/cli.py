@@ -37,7 +37,7 @@ from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import to_jsonable
-from ap_pkg_matfit.domain.labels import APPROVAL_KO, ERROR_CODE_KO, MESSAGE_KO, RUN_STATUS_KO, label
+from ap_pkg_matfit.domain.labels import APPROVAL_KO, ERROR_CODE_KO, MESSAGE_KO, REPORT_STATUS_KO, RUN_STATUS_KO, label
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, ROOM_TEMPERATURE_KO, summary_text, verdict_lines
 from ap_pkg_matfit.domain.refs import ArtifactRef
@@ -392,7 +392,7 @@ def _cmd_publish(args: argparse.Namespace, out: _Out) -> int:
     svc = app.publish_service
     assert svc is not None
     m = svc.publish(args.run_id, archive=args.archive)  # type: ignore[attr-defined]
-    out.emit(m, [f"물성 카드 내보내기 완료: {m.status_label}"] + [f"  {f.path}" for f in m.files])
+    out.emit(m, [f"물성 카드 내보내기 완료: {label(REPORT_STATUS_KO, m.status_label)}"] + [f"  {f.path}" for f in m.files])
     return 0
 
 

@@ -253,7 +253,7 @@ def test_layer_mode_is_not_changed_and_other_hardening_is_cleared():
     assert not any(f.name in ("mode", "material_model") for f in dataclasses.fields(P.MaterialProposal))
     p = P.propose_for(inp("emc", {}, "plastic_erosion"), "polymer.syn_emc", CAT, SPECS)
     assert {"sigma_y", "etan"} <= {v.param for v in p.values}
-    assert p.notes == ("층 모델 탄소성+EROSION — 참고값표 권장 탄소성",)
+    assert p.notes == ("층 모델 탄소성+파단(요소 삭제) — 참고값표 권장 탄소성",)
     # 자동 층은 권장 모델을 따른다
     p = P.propose_for(inp("cu_trace", have, "auto"), "metal.syn_cu", CAT, SPECS)
     assert p.clears == ("sigma_y", "etan", "hs_sat") and p.notes == ()

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLin
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.ports import MaterialQuery
-from ap_pkg_matfit.domain.labels import ERROR_CODE_KO, label
+from ap_pkg_matfit.domain.labels import ERROR_CODE_KO, VARIANT_STATUS_KO, label
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
@@ -17,8 +17,6 @@ from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.view_models import describe_error, parse_study_spec
 from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
-
-_VARIANT_STATUS_KO = {"ok": "성공", "partial": "일부 성공", "failed": "실패", "not_evaluated": "계산 못 함"}
 
 class LibraryPanel(QWidget):
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
@@ -301,7 +299,7 @@ class StudyPanel(QWidget):
         for r, v in enumerate(variants):
             self.table.removeCellWidget(r, 4)
             pkg = getattr(v, "package_id", None) or base_pkg
-            for c, val in enumerate((v.variant_id, label(_VARIANT_STATUS_KO, v.status), ", ".join(label(ERROR_CODE_KO, e) for e in v.error_codes), ", ".join(v.card_ids), pkg)):
+            for c, val in enumerate((v.variant_id, label(VARIANT_STATUS_KO, v.status), ", ".join(label(ERROR_CODE_KO, e) for e in v.error_codes), ", ".join(v.card_ids), pkg)):
                 self.table.setItem(r, c, QTableWidgetItem(val))
         self.open_btn.setEnabled(_files.study_report_path(self._app.project_root, self._study_id or "") is not None)
         try:

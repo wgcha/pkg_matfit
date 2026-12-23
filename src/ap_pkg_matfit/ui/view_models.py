@@ -115,9 +115,9 @@ def load_recipe_dict(text: str) -> dict[str, Any]:
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"레시피 YAML 오류: {e}") from e
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 파일 YAML 오류: {e}") from e
     if not isinstance(data, dict):
-        raise MatfitError(ErrorCode.INVALID_INPUT, "레시피는 객체여야 한다")
+        raise MatfitError(ErrorCode.INVALID_INPUT, "계획 파일은 객체여야 한다")
     return data
 
 
@@ -130,7 +130,7 @@ def build_stage_recipe(recipe: Mapping[str, Any], draft: RecipeDraft) -> dict[st
     stage = next((dict(s) for s in recipe.get("stages", []) if isinstance(s, dict) and s.get("id") == draft.stage_id),
                  None)
     if stage is None:
-        raise MatfitError(ErrorCode.NOT_FOUND, f"레시피에 단계가 없다: {draft.stage_id}")
+        raise MatfitError(ErrorCode.NOT_FOUND, f"계획 파일에 단계가 없다: {draft.stage_id}")
     if draft.case_ids:
         stage["cases"] = list(draft.case_ids)
     if draft.material_keys:
