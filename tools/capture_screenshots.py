@@ -1235,7 +1235,7 @@ def coupon_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     ce.crack_spin.setValue(50.0)
     assert mp.save_package(), mp.pkg_message.text()
     mt.extra_check.setChecked(True)
-    _scroll_top(qapp, mt.propose_btn, 50)
+    _scroll_top(qapp, mt.propose_btn, 64)
     mt.table.horizontalScrollBar().setValue(mt.table.horizontalScrollBar().maximum())
     snap("48j_material_columns")
     top()
