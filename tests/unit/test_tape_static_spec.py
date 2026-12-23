@@ -7,12 +7,16 @@ import math
 import pytest
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.tape_mesh import MAX_BLOCK_SIZE_Z_MM, mesh_assembly
 from ap_pkg_matfit.domain.tape_static import (
+    _BLOCK_SIZE_Z_MM,
+    MAX_ELEMENTS,
     DcbJig,
     EnfJig,
     TapeCoupon,
     TapeMeshSpec,
     TapeStaticJig,
+    _element_estimate,
     build_assembly,
     default_coupon,
     validate_assembly,
@@ -155,3 +159,34 @@ def test_each_warning_does_not_block(c, j, path, text):
     assert [(i.code, i.path, i.severity) for i in issues] == [(ErrorCode.INVALID_INPUT, path, "warning")]
     assert text in issues[0].message
     assert build_assembly(c, j).coupon == c
+
+
+# ---------------------------------------------------------------- 요소 수 한도
+
+@pytest.mark.parametrize(("c", "j", "text"), [
+    (DCB, mesh(size_x_mm=0.001), "만 개"),
+    (ENF, mesh(size_x_mm=0.05, size_y_mm=0.05), "0.05 mm"),
+    (DCB, mesh(size_x_mm=1e-300), "만 개"),                                        # 넘침 없이 오류로 끝난다
+    (coupon("dcb", length_mm=1e9), JIG, "시편·지그 치수를 확인"),
+    (ENF, enf(roller_length_mm=1e8), "시편·지그 치수를 확인"),
+    (DCB, dcb(block_height_mm=1e6), "시편·지그 치수를 확인"),
+])
+def test_too_many_elements_is_an_error(c, j, text):
+    (issue,) = validate_assembly(c, j)
+    assert (issue.code, issue.path, issue.severity) == (ErrorCode.INVALID_INPUT, "jig.mesh.size_x_mm", "error")
+    assert "200만 개" in issue.message and text in issue.message
+
+
+def test_element_count_on_both_sides_of_the_limit():
+    """기본 ENF에서 길이 방향 52,000개면 롤러까지 198만 개, 53,000개면 202만 개."""
+    assert _element_estimate(ENF, mesh(size_x_mm=120.0 / 52_000)) < MAX_ELEMENTS
+    assert validate_assembly(ENF, mesh(size_x_mm=120.0 / 52_000)) == ()
+    (issue,) = validate_assembly(ENF, mesh(size_x_mm=120.0 / 53_000))
+    assert issue.path == "jig.mesh.size_x_mm" and "약 202만 개" in issue.message
+
+
+@pytest.mark.parametrize("c", [DCB, ENF])
+def test_element_estimate_matches_the_mesh(c):
+    real = mesh_assembly(build_assembly(c, JIG)).quality.n_elements
+    assert _element_estimate(c, JIG) == pytest.approx(real, rel=0.02)
+    assert _BLOCK_SIZE_Z_MM == MAX_BLOCK_SIZE_Z_MM

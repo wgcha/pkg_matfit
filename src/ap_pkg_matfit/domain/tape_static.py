@@ -21,6 +21,8 @@ BLOCK_MATERIALS: tuple[str, ...] = ("steel", "aluminum")   # 블록은 팔과 �
 ARM_ELEMENTS_RANGE: tuple[int, int] = (2, 8)
 STABLE_CRACK_RATIO = 0.7        # ENF: a/(스팬/2)가 이보다 작으면 균열이 한 번에 자란다
 MIN_BONDED_MM = 20.0            # 붙은 길이 권장 하한
+MAX_ELEMENTS = 2_000_000        # 어림한 요소 수의 한도(잘못 넣은 크기로 메모리를 다 쓰지 않게 메쉬를 만들기 전에 막는다)
+_BLOCK_SIZE_Z_MM = 2.0          # 어림에 쓰는 블록 높이 방향 요소 크기(= tape_mesh.MAX_BLOCK_SIZE_Z_MM, 시험으로 고정)
 _TOL = 1e-9
 
 
@@ -157,11 +159,12 @@ def validate_assembly(coupon: TapeCoupon, jig: TapeStaticJig) -> tuple[Issue, ..
     sized = out.sizes(coupon, "coupon", _COUPON_SIZES)
     if coupon.arm_material == coupon.tape_material:
         out.bad("coupon.tape_material", f"팔과 테이프의 재료 이름은 서로 달라야 합니다(둘 다 {coupon.tape_material!r})")
-    out.sizes(jig.mesh, "jig.mesh", _MESH_SIZES)
+    meshed = out.sizes(jig.mesh, "jig.mesh", _MESH_SIZES)
     lo, hi = ARM_ELEMENTS_RANGE
     n = jig.mesh.arm_elements
     if not (isinstance(n, int) and not isinstance(n, bool) and lo <= n <= hi):
         out.bad("jig.mesh.arm_elements", f"팔 두께 방향 요소 수는 {lo} ~ {hi} 사이의 정수여야 합니다(넣은 값 {_show(n)})")
+        meshed = False
     if sized and coupon.crack_length_mm >= coupon.length_mm - _TOL:
         out.bad("coupon.crack_length_mm", f"균열 길이 {_show(coupon.crack_length_mm)} mm는 시편 길이 "
                                           f"{_show(coupon.length_mm)} mm보다 짧아야 합니다")
@@ -170,11 +173,37 @@ def validate_assembly(coupon: TapeCoupon, jig: TapeStaticJig) -> tuple[Issue, ..
         sized = _check_dcb(out, coupon, jig.dcb, sized)
     elif coupon.kind == "enf":
         sized = _check_enf(out, coupon, jig, sized)
+    count = _element_estimate(coupon, jig) if sized and meshed else 0.0
+    if count > MAX_ELEMENTS:
+        out.bad("jig.mesh.size_x_mm", f"요소가 약 {min(count, 1e15) / 1e4:,.0f}만 개로 {MAX_ELEMENTS // 10_000}만 개를 "
+                                      f"넘습니다 — 요소 크기(길이 방향 {_show(jig.mesh.size_x_mm)} mm, 폭 방향 "
+                                      f"{_show(jig.mesh.size_y_mm)} mm)를 키우거나 시편·지그 치수를 확인하세요")
     bonded = coupon.length_mm - coupon.crack_length_mm if sized else MIN_BONDED_MM
     if bonded < MIN_BONDED_MM - _TOL:
         out.warn("coupon.crack_length_mm", f"붙은 길이가 {_show(bonded)} mm로 {MIN_BONDED_MM:g} mm보다 짧아 균열이 금방 "
                                            "끝까지 갈 수 있습니다 — 시편을 늘리거나 균열 길이를 줄이세요")
     return tuple(out.items)
+
+
+def _element_estimate(coupon: TapeCoupon, jig: TapeStaticJig) -> float:
+    """메쉬를 만들지 않고 어림한 요소 수(끊는 자리마다 더해지는 몇 줄은 빼고 센다). 값은 모두 양수여야 한다."""
+    m = jig.mesh
+
+    def cells(length: float, size: float) -> float:
+        n = length / size
+        return float(math.ceil(n - _TOL)) if n < 1e9 else n
+
+    ny = cells(coupon.width_mm / 2.0, m.size_y_mm)
+    arms = 2.0 * m.arm_elements * cells(coupon.length_mm, m.size_x_mm) * ny
+    if coupon.kind == "dcb":
+        d = jig.dcb
+        tape = cells(coupon.length_mm - coupon.crack_length_mm, m.size_x_mm) * ny
+        return arms + tape + 2.0 * (cells(d.block_length_mm, m.size_x_mm) * ny
+                                    * cells(d.block_height_mm, _BLOCK_SIZE_Z_MM))
+    e = jig.enf
+    rollers = cells(math.pi * (2.0 * e.support_radius_mm + e.load_radius_mm), m.size_x_mm) * cells(
+        e.roller_length_mm / 2.0, m.size_y_mm)
+    return arms + cells(coupon.length_mm, m.size_x_mm) * ny + rollers      # 테이프와 필름이 한 층을 채운다
 
 
 def _check_dcb(out: _Issues, coupon: TapeCoupon, d: DcbJig, sized: bool) -> bool:
@@ -264,6 +293,6 @@ def build_assembly(coupon: TapeCoupon, jig: TapeStaticJig) -> TapeAssembly:
     return TapeAssembly(coupon, jig, tip, tip - left, 0.0, 0.0, rollers)
 
 
-__all__ = ["ARM_ELEMENTS_RANGE", "BLOCK_MATERIALS", "LOAD_MODES", "MIN_BONDED_MM", "STABLE_CRACK_RATIO", "TAPE_KINDS",
-           "DcbJig", "EnfJig", "TapeAssembly", "TapeCoupon", "TapeKind", "TapeMeshSpec", "TapeStaticJig",
+__all__ = ["ARM_ELEMENTS_RANGE", "BLOCK_MATERIALS", "LOAD_MODES", "MAX_ELEMENTS", "MIN_BONDED_MM", "STABLE_CRACK_RATIO",
+           "TAPE_KINDS", "DcbJig", "EnfJig", "TapeAssembly", "TapeCoupon", "TapeKind", "TapeMeshSpec", "TapeStaticJig",
            "build_assembly", "default_coupon", "validate_assembly"]
