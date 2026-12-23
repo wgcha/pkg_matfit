@@ -158,7 +158,9 @@ families:
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 3점 굽힘 파괴 강도 — 재료 상수가 아니고 연삭·다이싱 손상과 두께에 좌우
   polymer.die_attach:
     label_ko: 다이 접착재(DAF·페이스트)
-    aliases: [da, daf, die_attach, die_bond, die_bonding, chip_attach, adhesive, 접착]
+    # 다이 접착 테이프(DAF)는 점접착제 계열의 tape가 아니라 이 계열(가장 긴 정확 일치)
+    aliases: [da, daf, die_attach, die_bond, die_bonding, chip_attach, adhesive, 접착, da_tape, daf_tape,
+      die_attach_tape, die_bonding_tape]
     signature:
       params: [static_e]
       stack_role: [interlayer_thin]
@@ -229,6 +231,111 @@ families:
         limit_basis: rule
         src: [taiyo_jpca2023, rule_half_double]
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+  polymer.psa:
+    label_ko: 점접착제·양면테이프(PSA)
+    # 점착층만으로 된 테이프(전사 테이프·OCA)와 아크릴 폼 테이프. 기재(PET·폴리이미드·금속박)가 있는 테이프는 기재 층과 점착층을
+    # 나누어 넣는다 — 기재 E(GPa대)가 점착층의 10^3배 이상이라 한 층 등가로 묶으면 이 계열 한계 밖
+    aliases: [psa, tape, adhesive_tape, psa_adhesive, pressure_sensitive, pressure_sensitive_adhesive,
+      pressure_sensitive_tape, double_sided, double_sided_tape, double_sided_adhesive, transfer_tape, mounting_tape,
+      foam_tape, acrylic_foam, acrylic_foam_tape, vhb, oca, optically_clear_adhesive, 점착, 점착제, 점착층, 점착_테이프,
+      점착테이프, 점착필름, 점접착, 점접착제, 테이프, 접착_테이프, 접착테이프, 양면_테이프, 양면테이프, 폼_테이프, 폼테이프]
+    # 첫 규칙 = 전기박리 수식(electric debonding tape 등)은 전기박리 테이프 계열로 읽는다. 둘째 = 기재·기능이 앞서는 테이프
+    # (폴리이미드·구리박·차폐·방열·다이싱 등)는 점착층 E가 아니라 기재가 강성을 정하므로 이 계열로 보지 않는다. 셋째 = 모르는
+    # 옆 낱말이 붙은 tape는 상한 medium
+    modifiers:
+      - heads: [tape, adhesive_tape, double_sided_tape, psa, pressure_sensitive_adhesive, 테이프, 점착제, 점접착제,
+                양면테이프, 양면_테이프, 점착테이프]
+        tokens: [electric, electrical, electrically, electro, debond, debonding, debondable, 전기, 전기박리, 전기박리형,
+                 전기박리성, 전기분해, 전기분해형, 전기탈착, 통전박리]
+        reads_as: polymer.edt
+      - heads: [tape, adhesive_tape, 테이프]
+        tokens: [pi, polyimide, kapton, pet, ptfe, teflon, film, foil, copper, cu, al, aluminum, aluminium, metal,
+                 graphite, glass, cloth, paper, emi, shield, shielding, thermal, tim, conductive, insulation, insulating,
+                 dicing, grinding, backgrinding, bg, uv, masking, wafer, die, chip, carrier, lead, 폴리이미드, 구리, 동박,
+                 알루미늄, 금속, 그라파이트, 차폐, 방열, 절연, 다이싱, 필름, 웨이퍼, 다이, 칩]
+      - heads: [tape, 테이프]
+        known: [top, bottom, bot, btm, upper, lower, mid, middle, center, left, right, inner, outer, front, back, rear,
+                main, first, second, third, a, b, psa, adhesive, double, sided, side, both, foam, acrylic, transfer,
+                mounting, battery, display, pcb, pkg, package, 상부, 하부, 양면, 폼, 아크릴, 점착, 배터리]
+    signature:
+      params: [static_e, rho]
+    params:
+      rho:
+        typical: 1.012e-09
+        range: [5.9e-10, 1.012e-09]
+        limit: [2.95e-10, 2.024e-09]
+        limit_basis: rule
+        src: [mmm_200mp_tds, mmm_vhb_5952_tds, rudawska2021_psa_joints, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 점착층만 1.012, 아크릴 폼 테이프 0.59~0.72 g/cm³
+      nu:
+        typical: 0.49
+        range: [0.49, 0.49]
+        limit: [0.45, 0.49]
+        limit_basis: rule
+        src: [mmm_vhb_tds, simoes2023_acrylic_psa, rule_soft_incompressible, rule_poisson_isotropic]
+        note: 거의 비압축(출처 0.49·0.499를 모델 상한 0.49로 자름), 한계 하한 = 연질 재료 규칙 0.45 · ν 0.49면 체적탄성률이 E의 약 17배뿐이라 얇은
+          층의 눌림 강성이 실제보다 낮게 나올 수 있다
+      static_e:
+        typical: 0.45
+        range: [0.06, 1.8]
+        limit: [0.003, 30]
+        limit_basis: source
+        src: [tesa_ep4592370, ta_rh026_psa, simoes2023_acrylic_psa, mmm_vhb_tds, han2023_rollable_oca]
+        note: 상온 1 Hz 안팎의 느린 값(E ≈ 3G). 변형 속도에 크게 좌우되어 충격 값은 훨씬 크다 — 소형충격은 동적 E를 따로 맞추고, 점탄성·초탄성이 필요하면 원본 재료카드를
+          쓴다. 굽힘에서는 이 층의 전단 미끄럼이 강성을 낮추므로 완전 접합 가정의 굽힘 강성 몫은 맞지 않는다. 한계 = 점착제 정의 G′ 10^3~10^7 Pa(23 °C)의 3배
+      tens_stress:
+        typical: 0.48
+        range: [0.34, 1.1]
+        limit: [0.17, 2.2]
+        limit_basis: rule
+        src: [rudawska2021_psa_joints, mmm_vhb_5952_tds, mmm_vhb_tds, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 필름 인장·맞대기(T-block) 강도, 준정적. 실제 박리는 계면에서 나고 연신율이 700%대라 요소 삭제보다 접착 접촉 파단·점착 요소가
+          맞다
+  polymer.edt:
+    label_ko: 전기박리 테이프(EDT)
+    # 전압(약 10~30 V)을 걸면 계면 접착력이 떨어지는 이온성 아크릴 점접착제(electrically debondable tape). '전기분해 테이프'로도
+    # 부른다. 시험 전 물성은 일반 아크릴 점접착제와 같은 급
+    aliases: [edt, edt_tape, edt_psa, edpsa, e_debond, e_debonding, debond_tape, debonding_tape, debondable_tape, electric_debonding,
+      electric_debonding_tape, electrical_debonding, electrical_debonding_tape, electrically_debondable,
+      electrically_debondable_tape, electrically_debondable_adhesive, electrically_peelable, electro_debonding, 전기박리,
+      전기박리형, 전기박리_테이프, 전기박리테이프, 전기박리_점착제, 전기박리점착제, 전기_박리, 전기_박리_테이프, 전기분해, 전기분해_테이프, 전기분해테이프,
+      전기_분해, 전기_분해_테이프, 전기탈착, 전기탈착_테이프, 전기탈착테이프]
+    # edt_tape와 한 글자 차이인 PET 기재 테이프
+    not_aliases: [pet_tape]
+    # 밀도는 공개 값이 한 점뿐이라 이름 판정의 값 근거로 쓰지 않는다
+    signature:
+      params: [static_e]
+    params:
+      rho:
+        typical: 1.012e-09
+        range: [1.012e-09, 1.012e-09]
+        limit: [5.06e-10, 2.024e-09]
+        limit_basis: rule
+        src: [mmm_200mp_tds, tesa_ep4592370, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 전기박리 테이프 자체의 공개 밀도는 찾지 못해 일반 아크릴 점착층 값을 썼다(전해질 2~10 wt%). 제품 값이 있으면 바꾸세요
+      nu:
+        typical: 0.49
+        range: [0.49, 0.49]
+        limit: [0.45, 0.49]
+        limit_basis: rule
+        src: [mmm_vhb_tds, simoes2023_acrylic_psa, rule_soft_incompressible, rule_poisson_isotropic]
+        note: 일반 아크릴 점접착제 값(거의 비압축), 한계 하한 = 연질 재료 규칙 0.45
+      static_e:
+        typical: 0.45
+        range: [0.06, 0.9]
+        limit: [0.003, 30]
+        limit_basis: source
+        src: [tesa_ep4592370, simoes2023_acrylic_psa, ta_rh026_psa, mmm_edt_1200_tds]
+        note: 신뢰도 낮음 — 전기박리 테이프 자체의 공개 탄성률은 찾지 못해 같은 구성(아크릴 단층 전사 테이프)의 값과 점착 조건(G′ ≤ 3×10^5 Pa)을 썼다. 시험·제품 값으로 바꾸세요. 변형
+          속도 의존이 커서 소형충격은 동적 E를 따로 맞춘다. 기재(PET·금속박)가 있는 제품은 층을 나누어 넣는다
+      tens_stress:
+        typical: 1.0
+        range: [1.0, 1.0]
+        limit: [0.5, 2.0]
+        limit_basis: rule
+        src: [mmm_edt_1200_tds, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 전압을 걸기 전 맞대기 인장(스테인리스, 출처 하나). 전압을 건 뒤에는 0.3 MPa 아래로 떨어진다 — 떨어진 상태는 물성이 아니라 접착 접촉을
+          없애서 본다
   metal.copper:
     label_ko: 구리(배선·도금)
     # 다이 패드(die pad·paddle·flag)는 리드프레임의 다이 자리 — 리드프레임 계열이 따로 없어 구리 계열(다이 아님)

@@ -51,6 +51,7 @@ IDENT_MIN = _THR.ident_min         # DOE 표본 n ≥ max(8, 3p) — A1 식별�
 IDENT_PER_KEY = _THR.ident_per_key
 PRIOR_PARAM = "static_e"           # 사전 근거(굽힘 강성 몫)가 덮는 파라미터
 STIFFNESS_METRIC = "stiffness"     # DOE 특징 중 사전 근거와 같은 양(케이스 굽힘 강성)
+SOFT_E_MAX = 100.0                 # 연질층 E 상한(MPa) = 재료 모델 static_e의 보통 하한
 _LAMBDA_EPS = 1e-12                # λ_min ≤ 이 값이면 γ = ∞(정확히 비례하는 열)
 _TIE = 1e-9                        # 탐욕 선택 동률(상대) — 앞 키가 이긴다
 
@@ -58,7 +59,8 @@ BASES = ("doe", "prior", "rule")
 ACTIONS = ("fit", "fix", "either")
 ACTION_KO = {"fit": "피팅", "fix": "고정", "either": "선택"}
 FLAGS: tuple[str, ...] = ("INSUFFICIENT_SAMPLES", "BLOCK_PKG_APPROX", "NONLINEAR_FEATURE_EST",
-                          "EVENT_FEATURES_EXCLUDED", "DEFAULT_NOISE", "BOOTSTRAP_UNSTABLE", "NO_STACK")
+                          "EVENT_FEATURES_EXCLUDED", "DEFAULT_NOISE", "BOOTSTRAP_UNSTABLE", "NO_STACK",
+                          "SOFT_LAYER")
 FLAG_KO = {
     "INSUFFICIENT_SAMPLES": "DOE 표본 부족(카탈로그·적층 기준으로 내려감)",
     "BLOCK_PKG_APPROX": "블록 PKG — 중심 단면 근사",
@@ -67,6 +69,7 @@ FLAG_KO = {
     "DEFAULT_NOISE": "반복 시험 3개 미만 — 잡음 5% 가정",
     "BOOTSTRAP_UNSTABLE": "부트스트랩에서 선택이 흔들림",
     "NO_STACK": "적층 근거 없음(가져온 PKG 또는 탄성계수 없음)",
+    "SOFT_LAYER": "층 사이 테이프·점접착제가 미끄러져 적층 근거를 쓰지 않음",
 }
 REASONS: tuple[str, ...] = ("IDENTIFIED", "NO_ESTIMATE", "INSENSITIVE", "COLLINEAR", "WEAK", "BUDGET", "RANK",
                             "POORLY_DETERMINED", "UNSTABLE", "RULE_FIX_ALWAYS", "NOT_IDENTIFIABLE_BY_TEST")
@@ -189,6 +192,13 @@ def bending_shares(stack: Sequence[StackLayer], moduli: Mapping[str, float]) -> 
     for s, p in zip(layers, parts):
         out[s.material] = out.get(s.material, 0.0) + p / d
     return dict(sorted(out.items()))
+
+
+def soft_interlayers(stack: Sequence[StackLayer], moduli: Mapping[str, float]) -> tuple[str, ...]:
+    """다른 층 사이에 낀 연질층(E < SOFT_E_MAX: 테이프·점접착제)의 재료. 이런 층은 전단으로 미끄러져 위·아래 층이 따로
+    굽으므로 완전 접합을 가정한 `bending_shares`를 쓰면 안 된다 — 몫은 0에 가깝지만 실제 굽힘 강성에는 크게 듣는다."""
+    return tuple(dict.fromkeys(s.material for s in stack[1:-1]
+                               if (e := moduli.get(s.material)) is not None and float(e) < SOFT_E_MAX))
 
 
 def log_half_width(lo: float, hi: float) -> float | None:
@@ -713,10 +723,10 @@ __all__ = [
     "ACTIONS", "ACTION_KO", "AUTO_HALF_WIDTH", "BASES", "BOOTSTRAP_B", "CI_PERCENTILES", "CR_MAX", "DEFAULT_NOISE",
     "DELTA_MIN", "EVALS_PER_KEY", "FIXED_SOURCES", "FIXED_SOURCE_KO", "FLAGS", "FLAG_KO", "GAMMA_MAX", "IDENT_MIN",
     "IDENT_PER_KEY", "MIN_NOISE", "NONLINEAR_R2", "NONLINEAR_RESID", "REASONS", "REASON_KO", "RESIDUAL_MIN",
-    "PRIOR_PARAM", "SEED_TAG", "SINGULAR_MIN", "STABLE_MIN", "STIFFNESS_METRIC", "CollinearGroup", "Combined",
+    "PRIOR_PARAM", "SEED_TAG", "SINGULAR_MIN", "SOFT_E_MAX", "STABLE_MIN", "STIFFNESS_METRIC", "CollinearGroup", "Combined",
     "FeatureTable", "FitAdvice", "KeyAdvice", "PkgPrior", "SensitivityFit", "advise", "bending_shares",
     "bootstrap_sensitivities", "budget_cap", "collinear_groups", "collinearity_index", "combine_sensitivity",
     "cramer_rao", "doe_features", "doe_half_widths", "doe_sensitivity", "effective_rank", "feature_noise",
     "importance", "is_prior_key", "log_features", "log_half_width", "min_samples", "normalize_points",
-    "ordered_flags", "prior_sensitivity",
+    "ordered_flags", "prior_sensitivity", "soft_interlayers",
 ]

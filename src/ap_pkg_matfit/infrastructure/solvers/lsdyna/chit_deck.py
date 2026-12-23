@@ -515,7 +515,7 @@ def case_text(case: SimulationCase, recipe: RigRecipe, request: OutputRequest,
 
 def output_mapping(case: SimulationCase, recipe: RigRecipe) -> OutputMapping:
     """contact_force = rcforc(rig 센서 cid 또는 k3 팁 접촉) 또는 secforc(센서 단면),
-    impactor_displacement = nodout tip_history."""
+    impactor_displacement = nodout tip_history(강체 팁이면 rigid_pid = 팁 PID)."""
     lay = _Parts(recipe, case.mesh)
     iface = recipe.rig.interface
     force = iface.force
@@ -526,9 +526,10 @@ def output_mapping(case: SimulationCase, recipe: RigRecipe) -> OutputMapping:
         fch = ChannelMap("contact_force", "rcforc", cid, force.component, float(force.sign))
     axis = iface.impact_axis
     sign = -1.0 if axis.startswith("-") else 1.0
+    rigid = lay.tip.part_id if tip_elastic(recipe) is None else 0   # 강체 팁: 팁 절점 변위 = 강체 변위(GPU rbdout)
     return OutputMapping(
         (fch,
-         ChannelMap("impactor_displacement", "nodout", lay.tip_node(), axis[1], sign)),
+         ChannelMap("impactor_displacement", "nodout", lay.tip_node(), axis[1], sign, rigid_pid=rigid)),
         (("force_time", "time", "contact_force"),
          ("force_displacement", "impactor_displacement", "contact_force")))
 

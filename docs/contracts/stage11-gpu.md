@@ -22,7 +22,13 @@ GPU가 비0으로 끝나면 콘솔 마지막 줄(지원하지 않는 키워드 �
 - nodout 절점 ↔ `pm<k>_set<sid>_dof<d>_disp`(`*BOUNDARY_PRESCRIBED_MOTION_SET` 절점 세트 sid의 d 방향 변위, d = 1·2·3
   → x·y·z, LS-DYNA 부호 그대로). 세트 절점은 잡 덱(`main.k`와 `*INCLUDE`, 공유 `model.k` 포함)의 `*SET_NODE_LIST`에서
   읽고, 세트의 모든 절점이 그 변위를 갖는다. 탄성(Steel·Al) 압자의 변위 기록 절점(안쪽 면 = 처방 세트 `301 + 지그 순번`)이
-  여기에 해당한다. 세트 밖 절점·처방되지 않은 방향 → `OUTPUT_MISSING`(채널·절점·방향을 사유에 적음).
+  여기에 해당한다. 세트 밖 절점·처방되지 않은 방향이면: 채널의 `ChannelMap.rigid_pid`(> 0, 절점이 속한 강체 PID)가 있으면
+  `rb<pid>_d*`로 읽는다(CHIT 강체 팁). 그래도 없으면 그 채널을 쓰는 곡선만 빼고 품질 플래그 `gpu_displacement_missing`을
+  단다(CHIT 탄성 팁은 초기 속도로 나가 GPU 변위 출력이 없다 → 하중-시간만, 하중-변위 없음). 남는 곡선이 없으면
+  `OUTPUT_MISSING`(채널·절점·방향을 사유에 적음, 예: 3점굽힘 탄성 압자에 pm 열이 없을 때).
+- secforc 단면 ↔ `gpu_secforc.csv`(`time_s, fx_N, fy_N, fz_N[, fres_N]`, 단면 1개). 부호는 LS-DYNA SECFORC와 같다고
+  본다(`chit_deck.section_sign` 적용, GPU 실파일 피크 부호 미검증). 덱이 단면 2개 이상을 요구하면 `OUTPUT_MISSING`.
+  덱이 secforc를 요구하면 실행기의 필수 출력에 `gpu_secforc.csv`가 더해진다.
 - `gpu_meta.json`의 `candidate_overflow > 0` → 품질 플래그 `gpu_candidate_overflow`(판정에는 쓰지 않음).
 - 확인(2026-12-15, 이슈 #34 실파일): 3점굽힘 탄성 지그 덱에서 c3 = 압자 접촉(지그 순번 3), 압자 하중 = c3_fz(슬레이브),
   압자 변위 = −pm 변위가 `gpu_fd.csv`의 `punch_force_N`·`punch_disp_mm`과 같다.
@@ -40,5 +46,5 @@ GPU가 비0으로 끝나면 콘솔 마지막 줄(지원하지 않는 키워드 �
 - 고지 전용: 게이트·Lock·카드·실행 상태를 바꾸지 않고 재최적화하지 않는다. LS-DYNA 잡 실패도 실행을 실패시키지 않는다.
 
 ## 4. 테스트
-`tests/unit/test_gpu_output.py`, `tests/integration/test_gpu_solver.py`(가짜 GPU `tests/fixtures/fake_gpu_dyna.py`),
+`tests/unit/test_gpu_output.py`, `tests/unit/test_gpu_chit_output.py`(CHIT 단면력·팁 변위), `tests/integration/test_gpu_solver.py`(가짜 GPU `tests/fixtures/fake_gpu_dyna.py`),
 `tests/ui/test_solver_profiles.py::test_gpu_profile_dialog_register_and_edit`.

@@ -177,6 +177,9 @@ class ChannelMap:
     component: str
     sign: float = 1.0
     scale: float = 1.0
+    # nodout 절점이 강체 파트에 속하면 그 PID(0 = 변형체·미상). nodout이 없는 GPU 판독기는 rbdout으로 읽는다.
+    # 기본값이면 JSON·해시에서 빠진다(예전 매핑 해시 불변)
+    rigid_pid: int = field(default=0, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
