@@ -220,21 +220,7 @@ A부 완료 기준: 위 시험 + 기존 전체 시험 + `test_layering.py` 통�
 공통 불변식: 기존 PKG 프로젝트의 저장 파일·해시·덱은 **바이트까지 같다**. 새 필드는 모두 `OMIT_DEFAULT`이고, 병합 전에 만든 golden 프로젝트로 고정한다.
 
 ## B1. T2-1 — 시편 저장과 시편 설계 탭
-결정: `PackageSpec.kind`에 `"tape"`, `tape: TapeCoupon | None`을 더한다(`packages` 저장소를 같이 써서 프로젝트·방법·선택 화면을 새로 만들지 않는다). `layers`는 치수에서 만드는 파생 재료 슬롯 3개(팔·테이프·팔)이고 직접 고칠 수 없다. `Geometry.tape: TapeAssembly | None`을 더하고 `deck.build`가 `chit`과 같은 자리에서 가른다.
-
-`kind`로 갈리는 곳 전수와 처리(줄 번호는 커밋 947d5f1 기준):
-
-| 처리 | 위치 |
-| --- | --- |
-| tape 가지 추가 | `geometry.py` 77(외곽)·215~230(검증)·213·354(`cohesive` 모드는 tape 시편의 테이프 층에만 허용)·418·427·567(적층 굽힘 전용, tape는 자기 문구로 거절), `chit_spec.py` 239(형상 해시, layered·imported 바이트 불변), `knowledge/stack.py` 33(None), `agent/tools/model.py` 152·213·294·312(get·patch·모드 목록) |
-| 시험–시편 짝 거절 문구 | `recipe_compiler.py` 356, `virtual_test_service.py` 197, `bend_recipes.py` 822 — `IMPORTED_UNSUPPORTED_MSG`는 tape에 맞지 않으므로 `package_test_issue(pkg, test_id)` 한 함수로 모은다. PKG를 테이프 시험에 쓰는 것도 같은 함수가 막는다 |
-| 소형충격에서 거절 | `chit_geometry.py` 119·390·437·477·492·529·540·544·667, `chit_mesh.py` 506, `rig_recipes.py` 335·415·459, `chit_deck.py` 322·670 — 입구(`rig_recipes`, 위 함수)에서 한 번 막고 안쪽은 고치지 않는다 |
-| 그대로 | `package_import.py` 99·159, `package_import_panel.py` 136, `project_service.py` 134·1090, `verify_plan.py` 197, `knowledge_service.py` 588, `material_advisor.py` 83·95(파생 `layers`로 충분), `mock.py` 70·331 |
-| 화면 | `model_page.py` 174·323·328·385·399·406·503·547·556·582·641·842·956·965, `stage_page.py` 334, `combo_tabs.py` 41, `method_panel.py` 524, `model_editors.py` 152·1104 — "layered가 아니면 가져온 모델"로 읽는 곳을 모두 고친다 |
-
-- 화면: 탭 이름 "시편 설계"(내부 키·저장된 화면 상태는 그대로), 위쪽 [PKG | 테이프 시편]. 듀폰 프레임은 T3까지 고를 수 없는 항목과 이유로 보인다. 그림은 `TapeAssembly` 옆면(하중점·a·테이프)에 치수를 적는다.
-- 위험: 화면 14곳을 놓치면 테이프 시편이 "가져온 모델"로 보인다 → `kind` 비교를 `geometry.py`의 판정 함수로 모으고 문자열 비교가 남지 않음을 시험으로 고정한다. "PKG"라는 말은 결과·리포트에 남겨도 되는 곳과 "시편"으로 바꿀 곳을 병합 뒤 목록으로 정한다.
-- 완료 기준: 테이프 시편 만들기·저장·다시 열기·재료 지정(테이프 = cohesive 하나), `package_get`·`package_patch` 왕복, 기존 golden 불변.
+상세는 [stage27b-coupon-tab.md](stage27b-coupon-tab.md).
 
 ## B2. T2-2 — 시험·레시피·실행 연결
 - **TestKind** `tape.dcb@1`·`tape.enf@1`(`model_tab` 하나 "테이프 정적", `rate` static, `curve` force_displacement, `mass_scaling` 참, `fit_keys` = 모드별 G·강도), `recipe_link` 새 종류 `"tape"`. 종료 시간 = `plan_load`. 시편 `kind`와 시험이 다르면 `package_test_issue`가 막는다.
