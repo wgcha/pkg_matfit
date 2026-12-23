@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
@@ -72,10 +72,11 @@ def attach_tape(app: App) -> TapeRecipeService:
 @dataclass
 class TapeProject:
     root: Path
+    clock: FakeClock = field(default_factory=FakeClock)         # 앱을 다시 열어도 이어지는 시계(실행 ID가 시각에서 나온다)
 
     def app(self, mock_options: MockOptions | None = None) -> App:
         """새로 연 앱(테이프 연결까지 붙인 것)."""
-        app = build_app(self.root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False,
+        app = build_app(self.root, "mock_test", AppOverrides(clock=self.clock, sleep=Sleeper(), launch_worker=False,
                                                              mock_options=mock_options))
         attach_tape(app)
         return app

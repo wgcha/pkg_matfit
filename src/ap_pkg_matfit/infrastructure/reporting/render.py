@@ -328,16 +328,30 @@ def _kpis(st: StageReport) -> str:
         if o is None or s is None:
             continue
         cards = []
-        for name in FIVE_METRICS:
-            ov, sv = getattr(o, name), getattr(s, name)
+        for (name, unit, ov), (_n, _u, sv) in zip(_shown_metrics(st, cid, "observed", o), _shown_metrics(st, cid, "simulated", s)):
             e = _rel(ov, sv)
             kind = "neutral" if e is None else ("ok" if e <= 5.0 else ("warn" if e <= 10.0 else "bad"))
             et = "-" if e is None else f"{e:.1f}%"
             cards.append(f'<div class="kpi"><div class="n">{_esc(_METRIC_KO[name])} '
                          f'<span class="badge {kind}">{et}</span></div><div class="v">{_cell(sv)} '
-                         f'<small>{_esc(_FIVE_UNITS[name])}</small></div><div class="o">시험 {_cell(ov)}</div></div>')
-        return f'<h3>5대 지표 · {_esc(cid)}</h3><div class="kpis">' + "".join(cards) + "</div>"
+                         f'<small>{_esc(unit)}</small></div><div class="o">시험 {_cell(ov)}</div></div>')
+        return f'<h3>{_metrics_title(len(cards))} · {_esc(cid)}</h3><div class="kpis">' + "".join(cards) + "</div>"
     return ""
+
+
+def _metrics_title(n: int) -> str:
+    return "5대 지표" if n == len(FIVE_METRICS) else "지표"
+
+
+def _shown_metrics(st: StageReport, case_id: str, side: str, m: MetricSummary) -> list[tuple[str, str, float | None]]:
+    """케이스 하나의 (지표, 단위, 값). 흡수 에너지로 평가한 케이스(테이프 정적 시험)는 이 시험에 없는 파괴 지표 셋 대신 그 값을
+    보인다. 요약에는 흡수 에너지가 없어 최적 후보의 평가 결과에서 읽는다."""
+    energy = [x for ev in (st.best.evaluations if st.best is not None else ()) if ev.case_id == case_id
+              for x in ev.metrics if x.name == ABSORBED_ENERGY]
+    if not energy:
+        return [(name, _FIVE_UNITS[name], getattr(m, name)) for name in FIVE_METRICS]
+    return [*((name, _FIVE_UNITS[name], getattr(m, name)) for name in FIVE_METRICS[:2]),
+            *((x.name, x.unit, getattr(x, side, None)) for x in energy)]
 
 
 def _search_table(sp: SearchSpace) -> str:
@@ -454,12 +468,11 @@ def _report_html(data: ReportData) -> str:
             h += [f'<p><span class="badge warn">주의</span> {_esc(ev.case_id)}: {_esc(FLAG_NOTES[n])}</p>'
                   for ev in st.best.evaluations for n in ev.notes if n in FLAG_NOTES]
         h.append(_kpis(st))
-        rows = []
-        for key, m in st.summaries:
-            for name in FIVE_METRICS:
-                rows.append((_case_source(key), _METRIC_KO[name], _FIVE_UNITS[name], _cell(getattr(m, name))))
+        shown = [(key, _shown_metrics(st, *key.partition(":")[::2], m)) for key, m in st.summaries]
+        rows = [(_case_source(key), _METRIC_KO[name], unit, _cell(v)) for key, values in shown for name, unit, v in values]
         if rows:
-            h.append("<h3>5대 지표</h3>" + _table(("케이스·출처", "지표", "단위", "값"), rows, left=3))
+            h.append(f"<h3>{_metrics_title(max(len(v) for _k, v in shown))}</h3>"
+                     + _table(("케이스·출처", "지표", "단위", "값"), rows, left=3))
         if st.overlays:
             h.append('<h3>시험·해석 곡선 겹쳐 보기</h3><div class="figs">' + "".join(
                 f"<figure>{_overlay_svg(ov)}<figcaption>{_esc(ov.case_id)}</figcaption></figure>"
