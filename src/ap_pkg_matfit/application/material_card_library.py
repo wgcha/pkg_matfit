@@ -28,9 +28,9 @@ from typing import Literal
 
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.hashing import sha256_bytes
+from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.domain.material_cards import (
-    CARD_MODE, VALUE_MODES, MaterialCardLink, check_card_id, check_card_name, safe_card_name,
+    CARD_MODE, ELASTIC_EROSION_MODE, VALUE_MODES, MaterialCardLink, check_card_id, check_card_name, safe_card_name,
 )
 from ap_pkg_matfit.domain.materials import MaterialModel, ParameterSet, RawMaterialCard
 
@@ -46,6 +46,8 @@ REL_TOL = 1e-9
 Status = Literal["value", "raw", "rejected"]
 _PARAM_RE = re.compile(r"^[a-z0-9_]+$")
 LIBRARY_DAMAGED = "재료카드 라이브러리 card.json 손상"
+# 단계 27 전 판독기가 원본으로 저장했을 수 있는 키워드(탄성 + 침식): 읽을 때 다시 판정한다(§4.1)
+_REJUDGE_BASES = ("*MAT_ELASTIC", "*MAT_001")
 
 
 def card_rel(card_id: str, name: str, base: str = CARDS_DIR) -> str:
@@ -422,7 +424,13 @@ class MaterialCardLibrary:
         return self._entry(card_id, self._files.read_bytes(rel))
 
     def _entry(self, card_id: str, meta: bytes) -> CardEntry:
-        """card.json 바이트 → 항목. 형식 오류·ID 불일치는 INVALID_STATE(라이브러리 card.json 손상)."""
+        """card.json 바이트 → 항목(지금 규칙으로 다시 판정한 메모리 항목, `_load`). 디스크는 바꾸지 않는다."""
+        return self._load(card_id, meta)[1]
+
+    def _load(self, card_id: str, meta: bytes) -> tuple[CardEntry, CardEntry]:
+        """card.json 바이트 → (저장된 항목, 쓸 항목). 형식 오류·ID 불일치는 INVALID_STATE(라이브러리 card.json 손상).
+        쓸 항목 = 저장된 항목을 지금 규칙으로 다시 판정한 것(`_rejudge`, 단계 27 §4.1). 읽기만으로는 쓰지 않고, 그 항목의
+        card.json을 다른 이유로 쓸 때(`_save`: 이름·메모·숨김, 숨긴 항목 다시 가져오기) 새 판정이 기록된다."""
         try:
             e = CardEntry.from_json(json.loads(meta))
             if e.card_id != card_id:
@@ -430,7 +438,29 @@ class MaterialCardLibrary:
         except (MatfitError, ValueError) as err:       # json.JSONDecodeError·UnicodeDecodeError는 ValueError
             why = err.message if isinstance(err, MatfitError) else f"JSON 형식 오류: {err}"
             raise _damaged(card_id, why) from err
-        return e
+        return e, self._rejudge(e)
+
+    def _rejudge(self, e: CardEntry) -> CardEntry:
+        """단계 27 전 판독기가 원본으로 저장한 탄성 + 침식 항목을 지금 규칙으로 다시 판정한다(메모리, §4.1).
+        대상은 kind raw이고 base_keyword가 `*MAT_ELASTIC`/`*MAT_001`인 항목만(그 밖은 card.k를 읽지 않는다). card.k를 sha
+        확인으로 읽어 판독기 + 재료 모델 검사로 다시 판정하고, 재료 1개·value·mode auto이며 keyword·base_keyword·
+        source_mid·curves·hint가 같으면 kind·mode·values·reasons만 바꾼 항목을 돌려준다. 그 밖(card.k 없음·sha 불일치·
+        판독 오류·다른 결과)은 그대로(손상 판정은 `card_files`가 한다). 같은 card.k → 같은 결과(결정적)."""
+        if e.kind != "raw" or e.base_keyword not in _REJUDGE_BASES or e.unit_system != U.REQUIRED_UNIT_SYSTEM:
+            return e
+        try:
+            data = self._files.read_bytes(card_rel(e.card_id, CARD_FILE), e.sha256)
+            parsed = [self._model_check(c) for c in self._reader.split(data, CARD_FILE)]
+        except (MatfitError, OSError, ValueError):
+            return e
+        if len(parsed) != 1:
+            return e
+        c = parsed[0]
+        same = ((c.keyword, c.base_keyword, c.source_mid, tuple(c.curves))
+                == (e.keyword, e.base_keyword, e.source_mid, tuple(e.curves)) and values_match(dict(c.hint), dict(e.hint)))
+        if c.status != "value" or c.mode != ELASTIC_EROSION_MODE or not same:
+            return e
+        return _replace(e, kind="value", mode=c.mode, values=tuple(sorted(c.values)), reasons=tuple(c.reasons))
 
     def card_text(self, card_id: str) -> str:
         e = self.get(card_id)
@@ -438,12 +468,16 @@ class MaterialCardLibrary:
 
     def card_files(self, card_id: str) -> tuple[CardEntry, bytes, bytes]:
         """(항목, card.k 바이트, card.json 바이트) — 프로젝트 사본용(적용). card.k sha를 확인하고, card.k를 다시 판독한
-        판정 필드(kind·mode·values·hint·curves·키워드)가 card.json과 같은지 본다(card.json은 sha 밖이라 캐시로 본다)."""
+        판정 필드(kind·mode·values·hint·curves·키워드)가 card.json과 같은지 본다(card.json은 sha 밖이라 캐시로 본다).
+        읽을 때 다시 판정한 항목(단계 27 §4.1)이면 세 번째 값은 저장된 바이트가 아니라 `_save`가 쓸 바이트
+        (`canonical_json(항목) + "\n"`)다 — 사본 card.json과 연결이 같은 판정을 갖도록."""
         rel = card_rel(card_id, META_FILE)
         if not self._files.exists(rel):
             raise MatfitError(ErrorCode.NOT_FOUND, f"재료카드 없음: {card_id}")
         meta = self._files.read_bytes(rel)
-        e = self._entry(card_id, meta)
+        stored, e = self._load(card_id, meta)
+        if e != stored:
+            meta = canonical_json(e.as_json()) + b"\n"
         data = self._files.read_bytes(card_rel(card_id, CARD_FILE), e.sha256)
         parsed = [self._model_check(c) for c in self._reader.split(data, CARD_FILE)]
         if len(parsed) != 1:
