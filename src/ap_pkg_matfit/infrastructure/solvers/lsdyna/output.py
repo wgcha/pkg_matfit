@@ -5,21 +5,27 @@ secforc(센서 단면력)는 항상 `binout*`에서 읽는다(덱이 binary 3으
 출력 파일로 검증하지 않았다: 블록 머리의 `at time <t>`와 `<절점 ID> <x-disp> <y-disp> <z-disp> …` 행만 읽는다.
 CHIT(단계 8)은 충격 축이 x·y·z 어느 것이든 될 수 있어 rcforc·nodout의 x·y·z 성분을 모두 읽는다
 (`ChannelMap.component`). `_ID` 접촉의 rcforc 행 번호가 cid인지는 합성 fixture 기준이며 실파일 미검증이다.
+테이프 정적 시험(단계 27c §4.3)은 `deck_meta.json`의 `tape_load`로 알아보고, 에너지 점검과 쉬운 말의 실패 이유를 더한다.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 
 import numpy as np
 
-from ap_pkg_matfit.application.ports import OutputMapping, RawResultRef
+from ap_pkg_matfit.application._codec import decode
+from ap_pkg_matfit.application.ports import ChannelMap, OutputMapping, RawResultRef
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
+from ap_pkg_matfit.domain.energy_check import INVALID_FLAG, UNCHECKED_FLAG, EnergyHistory, energy_flags, kinetic_ratio
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.tape_plan import TapeLoad, carried_energy
 
 from ...files.project_files import LocalProjectFiles
+from .energies import binout_energies, parse_glstat_energies
 from .lsda import binout_nodout, binout_rcforc, binout_secforc, read_lsda
 
 _RCFORC_RE = re.compile(r"^\s*(master|slave)\s+(\d+)\s+time\s+(\S+)\s+x\s+(\S+)\s+y\s+(\S+)\s+z\s+(\S+)")
@@ -123,6 +129,31 @@ def _increasing(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return x[keep], y[keep]
 
 
+# ---------------------------------------------------------------- 테이프 정적 시험의 실패 이유(계약 stage27c §4.3)
+
+_SEE_LOG = "작업 폴더의 messag에서 LS-DYNA가 멈춘 이유를 확인하세요"
+_TAPE_CHANNELS = (("punch_force", "하중"), ("punch_displacement", "변위"))
+
+
+def _tape_values(merged: dict[str, tuple[np.ndarray, np.ndarray]], end: float) -> None:
+    """곡선을 만들기 전에 하중·변위 기록이 쓸 만한지 본다. `end` = 덱의 종료 시간 s."""
+    if not all(np.isfinite(a).all() for pair in merged.values() for a in pair):
+        raise MatfitError(ErrorCode.NUMERICAL_FAILURE,
+                          "하중이나 변위에 숫자가 아닌 값(NaN·무한대)이 있습니다 — 계산이 발산했습니다")
+    last = min(float(t[-1]) for t, _ in merged.values())
+    if last < _EARLY_FRACTION * end:
+        raise MatfitError(ErrorCode.OUTPUT_MISSING, f"계산이 끝까지 가지 않았습니다(기록 {last:.4g} s까지, 종료 시간 {end:.4g} s) — "
+                                                    "테이프가 모두 떨어졌거나 요소가 심하게 찌그러졌을 수 있습니다. " + _SEE_LOG)
+    for name, what in _TAPE_CHANNELS:
+        low, high = float(merged[name][1].min()), float(merged[name][1].max())
+        if low == high == 0.0:
+            raise MatfitError(ErrorCode.OUTPUT_MISSING, f"{what} 기록이 처음부터 끝까지 0입니다 — 덱의 {what} 출력 자리가 결과와 맞지 "
+                                                        "않습니다. 프로그램 담당자에게 알려 주세요")
+        if -low > high:
+            raise MatfitError(ErrorCode.OUTPUT_MISSING, f"{what} 부호가 반대로 기록됐습니다(최소 {low:.4g}, 최대 {high:.4g}) — 이 "
+                                                        "LS-DYNA의 출력 규칙이 덱과 달라 쓸 수 없습니다. 프로그램 담당자에게 알려 주세요")
+
+
 class LsDynaResultReader:  # ResultReader
     def __init__(self, files: LocalProjectFiles) -> None:
         self._files = files
@@ -133,14 +164,20 @@ class LsDynaResultReader:  # ResultReader
             return None
         return self._files.read_bytes(rel).decode("utf-8", errors="replace")
 
-    def _from_binout(self, base: str, source: str) -> dict:
-        """ASCII 파일이 없으면 MPP `binout*`(LSDA)에서 읽는다(이슈 #15)."""
+    def _binout(self, base: str) -> dict | None:
+        """`binout*` 조각을 합친 트리(한 번만 읽는다). 파일이 없으면 None."""
         if self._tree is None or self._tree[0] != base:
             names = [n for n in self._files.list_names(base, "binout") if not n.endswith((".tmp", ".lock"))]
             if not names:
-                raise MatfitError(ErrorCode.OUTPUT_MISSING, f"출력 파일 없음: {base}/{source} (binout도 없음)")
+                return None
             self._tree = (base, read_lsda(self._files.read_bytes(n) for n in names))
-        tree = self._tree[1]
+        return self._tree[1]
+
+    def _from_binout(self, base: str, source: str) -> dict:
+        """ASCII 파일이 없으면 MPP `binout*`(LSDA)에서 읽는다(이슈 #15)."""
+        tree = self._binout(base)
+        if tree is None:
+            raise MatfitError(ErrorCode.OUTPUT_MISSING, f"출력 파일 없음: {base}/{source} (binout도 없음)")
         if source == "secforc":
             return binout_secforc(tree)
         return binout_rcforc(tree) if source == "rcforc" else binout_nodout(tree)
@@ -168,25 +205,76 @@ class LsDynaResultReader:  # ResultReader
             if text is not None and _ERROR_TERM in text:
                 raise MatfitError(ErrorCode.NUMERICAL_FAILURE, f"솔버 오류 종료({log})")
 
+    def _tape_meta(self, base: str) -> dict | None:
+        """테이프 정적 시험의 덱이면 `deck_meta.json`, 아니면 None(PKG 시험은 지금 그대로 읽는다)."""
+        text = self._text(f"{base}/deck_meta.json")
+        meta = None if text is None else json.loads(text)
+        return meta if meta is not None and "tape_load" in meta else None
+
+    def _energies(self, base: str) -> EnergyHistory | None:
+        """에너지 이력: `binout*`의 glstat, 없으면 ASCII glstat. 쓸 기록이 없으면 None."""
+        def binout() -> EnergyHistory | None:
+            tree = self._binout(base)
+            return None if tree is None else binout_energies(tree)
+
+        def ascii_file() -> EnergyHistory | None:
+            text = self._text(f"{base}/glstat")
+            return None if text is None else parse_glstat_energies(text)
+
+        for read in (binout, ascii_file):
+            with contextlib.suppress(MatfitError):       # 이름이 다르거나 기록이 비어 있음
+                hist = read()
+                if hist is not None:
+                    return hist
+        return None
+
     def _extra_flags(self, base: str) -> tuple[str, ...]:
-        return ()
+        """테이프 정적 시험만: 하중을 너무 빠르게 줬는지 에너지로 점검한다. 발산한 에너지는 결과를 믿을 수 없어 실패다."""
+        meta = self._tape_meta(base)
+        if meta is None:
+            return ()
+        hist = self._energies(base)
+        if hist is None:
+            return (UNCHECKED_FLAG,)
+        load = decode(TapeLoad, meta["tape_load"])
+        start, carried = load.time_at(0.1), carried_energy(load, float(meta["carried_mass_t"]), hist.time)
+        flags = energy_flags(hist, start, carried=carried)
+        if INVALID_FLAG in flags:
+            raise MatfitError(ErrorCode.NUMERICAL_FAILURE,
+                              "에너지 기록에 숫자가 아닌 값(NaN·무한대)이 있습니다 — 계산이 발산했습니다")
+        return (UNCHECKED_FLAG,) if kinetic_ratio(hist, start, carried) is None else flags
+
+    def _channel(self, base: str, ch: ChannelMap, parsed: dict[str, dict]) -> tuple[np.ndarray, np.ndarray]:
+        """(시각, 부호·배율을 곱한 값). `parsed`에는 읽은 원천을 모아 둔다."""
+        if ch.source not in parsed:
+            parsed[ch.source] = self._parse_source(base, ch.source)
+        key = (_SIDE, ch.entity_id) if ch.source == "rcforc" else ch.entity_id
+        arr = parsed[ch.source].get(key)
+        if arr is None or arr.shape[0] < 2:
+            raise MatfitError(ErrorCode.OUTPUT_MISSING, f"채널 {ch.channel}: {ch.source} 엔티티 {ch.entity_id} 없음")
+        return _unique_time(arr[:, 0], ch.sign * ch.scale * arr[:, _COMPONENT[ch.component]])
 
     def read(self, raw: RawResultRef, mapping: OutputMapping) -> SimulationResult:
         base = raw.workdir.path
         self._tree = None
-        self._check_logs(base)
+        tape = self._tape_meta(base)
+        try:
+            self._check_logs(base)
+        except MatfitError as e:
+            if tape is None:
+                raise
+            raise MatfitError(e.code, "LS-DYNA가 오류로 멈췄습니다 — 테이프나 판의 요소가 심하게 찌그러졌을 수 있습니다. "
+                                      f"{_SEE_LOG}({e.message})") from e
         parsed: dict[str, dict] = {}
         channels: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
         for ch in mapping.channels:
-            if ch.source not in parsed:
-                parsed[ch.source] = self._parse_source(base, ch.source)
-            data = parsed[ch.source]
-            key = (_SIDE, ch.entity_id) if ch.source == "rcforc" else ch.entity_id
-            arr = data.get(key)
-            if arr is None or arr.shape[0] < 2:
-                raise MatfitError(ErrorCode.OUTPUT_MISSING, f"채널 {ch.channel}: {ch.source} 엔티티 {ch.entity_id} 없음")
-            t, y = _unique_time(arr[:, 0], ch.sign * ch.scale * arr[:, _COMPONENT[ch.component]])
-            channels.setdefault(ch.channel, []).append((t, y))
+            try:
+                channels.setdefault(ch.channel, []).append(self._channel(base, ch, parsed))
+            except MatfitError as e:
+                if tape is None:
+                    raise
+                raise MatfitError(e.code, f"{dict(_TAPE_CHANNELS)[ch.channel]} 기록을 읽지 못했습니다 — 계산이 시작하자마자 멈췄을 수 "
+                                          f"있습니다. {_SEE_LOG}({e.message})") from e
         merged: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         for name, parts in channels.items():
             if len(parts) == 1:
@@ -194,6 +282,8 @@ class LsDynaResultReader:  # ResultReader
             else:  # 같은 채널의 여러 엔티티(4점 두 가압 접촉)는 합산
                 grid, ys = _common(parts)
                 merged[name] = (grid, np.sum(ys, axis=0))
+        if tape is not None:
+            _tape_values(merged, float(tape["end_time_s"]))
         curves: list[tuple[str, CurveSeries]] = []
         t_end = 0.0
         for cname, xch, ych in mapping.curves:

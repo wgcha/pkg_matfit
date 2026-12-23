@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import numpy as np
 
@@ -15,6 +17,11 @@ from .errors import ErrorCode, MatfitError
 KINETIC_LIMIT = 0.05
 KINETIC_FLAG = "kinetic_energy_high"
 INVALID_FLAG = "energy_invalid"        # 에너지나 시각에 NaN·무한대가 있음(발산한 계산)
+UNCHECKED_FLAG = "energy_unchecked"    # 볼 에너지 기록이 없어 점검하지 못함(판독기가 붙인다)
+FLAG_NOTES: Mapping[str, str] = MappingProxyType({     # 결과에 남는 표시 → 사람에게 보일 글
+    KINETIC_FLAG: "하중을 너무 빠르게 주어 정적 결과로 보기 어렵습니다 — 종료 시간을 늘리세요",
+    UNCHECKED_FLAG: "해석 결과에 에너지 기록이 없어 하중을 너무 빠르게 주었는지 점검하지 못했습니다",
+})
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -64,4 +71,5 @@ def energy_flags(hist: EnergyHistory, t_from: float, limit: float = KINETIC_LIMI
     return (KINETIC_FLAG,) if ratio is not None and ratio > limit else ()
 
 
-__all__ = ["INVALID_FLAG", "KINETIC_FLAG", "KINETIC_LIMIT", "EnergyHistory", "energy_flags", "kinetic_ratio"]
+__all__ = ["FLAG_NOTES", "INVALID_FLAG", "KINETIC_FLAG", "KINETIC_LIMIT", "UNCHECKED_FLAG", "EnergyHistory", "energy_flags",
+           "kinetic_ratio"]

@@ -226,6 +226,18 @@ def _rated(m: ModeLaw) -> bool:
     return m.strength_rate > 0 or m.energy_inf is not None
 
 
+def _directions(law: CohesiveLaw) -> tuple[tuple[str, ModeLaw], ...]:
+    return ("두께 방향(모드 I)", law.mode1), ("전단 방향(모드 II)", law.mode2)
+
+
+def law_issues(asm: TapeAssembly, law: CohesiveLaw) -> tuple[Issue, ...]:
+    """이 시편의 테이프 두께에서 법칙이 성립하지 않는 방향마다 오류 하나."""
+    tape, thickness = asm.coupon.tape_material, float(asm.coupon.tape_thickness_mm)
+    return tuple(Issue(ErrorCode.INVALID_INPUT, tape, f"테이프 재료 {tape!r}의 {what} 법칙이 두께 {thickness:g} mm에서 "
+                                                      f"성립하지 않습니다: {why}")
+                 for what, mode in _directions(law) if (why := mode.issue(thickness)))
+
+
 def _warn(path: str, msg: str) -> Issue:
     return Issue(ErrorCode.INVALID_INPUT, path, msg, "warning")
 
@@ -233,7 +245,7 @@ def _warn(path: str, msg: str) -> Issue:
 def deck_issues(asm: TapeAssembly, mesh: MeshResult, arm: ArmElastic, law: CohesiveLaw | None, load: TapeLoad,
                 dt2ms: float | None = None) -> tuple[Issue, ...]:
     """덱을 쓰기 전 점검. 오류가 있으면 오류만, 없으면 경고를 낸다(1차원 계산을 한 번 해서 1초 안팎)."""
-    tape, thickness = asm.coupon.tape_material, float(asm.coupon.tape_thickness_mm)
+    tape = asm.coupon.tape_material
     errors: list[Issue] = []
 
     def bad(path: str, msg: str) -> None:
@@ -251,9 +263,8 @@ def deck_issues(asm: TapeAssembly, mesh: MeshResult, arm: ArmElastic, law: Cohes
     if law is None:
         bad(f"{tape}.mode", f"테이프 재료 {tape!r}가 점착 요소 재료가 아닙니다 — 재료 모드를 cohesive로 바꾸세요")
     else:
-        for what, mode in (("두께 방향(모드 I)", law.mode1), ("전단 방향(모드 II)", law.mode2)):
-            if why := mode.issue(thickness):
-                bad(tape, f"테이프 재료 {tape!r}의 {what} 법칙이 두께 {thickness:g} mm에서 성립하지 않습니다: {why}")
+        errors += law_issues(asm, law)
+        for what, mode in _directions(law):
             if _rated(mode):
                 bad(tape, f"테이프 재료 {tape!r}의 {what} 속도 항이 켜져 있습니다 — 정적 시험은 속도 항을 끄고 풀어야 합니다")
     if errors or law is None:
@@ -354,4 +365,4 @@ def _beam_warnings(asm: TapeAssembly, arm: ArmElastic, law: ModeLaw, load: TapeL
 
 __all__ = ["FILM", "JIG_DENSITY", "LOAD_PERIODS", "MASS_LIMIT", "MAX_STEPS", "TSSFAC", "ArmElastic", "StepEstimate",
            "TapeLoad", "arm_period", "beam_case", "carried_energy", "carried_mass", "deck_issues", "element_length_limit",
-           "estimate_steps", "jig_material", "plan_load", "velocity_curve"]
+           "estimate_steps", "jig_material", "law_issues", "plan_load", "velocity_curve"]
