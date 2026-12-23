@@ -20,9 +20,10 @@ import pytest
 
 from ap_pkg_matfit import agent_connect as AC
 from ap_pkg_matfit.agent.client_config import (
-    CLAUDE_SHELL_WRITE_TOOLS, CLIENT_SPECS, CLIENTS, CODEX_ENV_VARS, CODEX_SHELL_FEATURES,
-    codex_config, codex_config_text, codex_file_state, codex_server_entry, merge_claude_local, merge_mcp_json,
-    toml_string, unmerge_claude_local, unmerge_mcp_json,
+    CLAUDE_SHELL_WRITE_TOOLS, CLIENT_SPECS, CLIENTS, CODEX_ENV_VARS, CODEX_PROGRAM_ENV_VARS, CODEX_SHELL_FEATURES,
+    CODEX_SOLVER_ENV_VARS, codex_config, codex_config_text, codex_file_state, codex_managed_diff, codex_server_entry,
+    codex_strip_managed, merge_claude_local, merge_mcp_json, toml_document, toml_string, unmerge_claude_local,
+    unmerge_mcp_json,
 )
 from ap_pkg_matfit.cli import build_parser, main
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -156,6 +157,74 @@ def test_codex_file_state_ownership_rules():
     assert codex_file_state(old, text, {"written_sha256": 5}) == "foreign"
 
 
+def test_codex_env_vars_pass_program_and_public_solver_license_mpi_names_only():
+    """Codex는 stdio 서버에 기본 몇 개 + `env_vars`만 넘기고, 서버가 띄운 worker·솔버는 그 환경을 물려받는다(§10.6 메모)."""
+    assert CODEX_ENV_VARS == (*CODEX_PROGRAM_ENV_VARS, *CODEX_SOLVER_ENV_VARS)
+    assert {"LSTC_LICENSE", "LSTC_LICENSE_SERVER", "ANSYSLMD_LICENSE_FILE", "ANSYSLI_SERVERS", "LM_LICENSE_FILE",
+            "I_MPI_ROOT", "MSMPI_BIN", "MPI_ROOT"} <= set(CODEX_SOLVER_ENV_VARS)
+    assert len(set(CODEX_ENV_VARS)) == len(CODEX_ENV_VARS)
+    assert all(re.fullmatch(r"[A-Z][A-Z0-9_]*", n) for n in CODEX_ENV_VARS)        # 이름만(값·= 없음)
+    assert not any("TOKEN" in n or "SECRET" in n or "PASSWORD" in n for n in CODEX_ENV_VARS)
+    entry = codex_server_entry(PY, "/w", "operate")
+    assert entry["env_vars"] == list(CODEX_ENV_VARS)
+    assert tomllib.loads(codex_config_text(entry, allow_shell=False))["mcp_servers"]["matfit"]["env_vars"] == list(
+        CODEX_ENV_VARS)
+
+
+def test_codex_managed_diff_rules():
+    entry = codex_server_entry(PY, "/w", "operate")
+    ours = codex_config(entry, allow_shell=False)
+    assert codex_managed_diff(ours, entry, allow_shell=False) == []
+    extra = json.loads(json.dumps(ours))
+    extra.update(model="gpt-5", profiles={"x": {"model": "o3"}})
+    extra["features"]["web_search"] = True
+    extra["mcp_servers"]["matfit"]["tools"] = {"run_submit": {"approval_mode": "approve"}}     # Codex가 더한 것 같은 덤
+    extra["mcp_servers"]["matfit"]["env_vars"] = ["SITE_LICENSE", *CODEX_ENV_VARS]           # 이름 더하기는 덤
+    extra["mcp_servers"]["other"] = {"command": "node"}
+    assert codex_managed_diff(extra, entry, allow_shell=False) == []
+    bad = json.loads(json.dumps(extra))
+    bad["mcp_servers"]["matfit"]["env_vars"] = ["APPDATA"]
+    bad["mcp_servers"]["matfit"]["startup_timeout_sec"] = True                                # 참/거짓 ≠ 숫자
+    bad["features"]["shell_tool"] = 0
+    assert [k for k, _, _ in codex_managed_diff(bad, entry, allow_shell=False)] == [
+        "mcp_servers.matfit.env_vars", "mcp_servers.matfit.startup_timeout_sec", "features.shell_tool"]
+    assert codex_managed_diff({"model": "x"}, entry, allow_shell=False) == [("mcp_servers.matfit", None, entry)]
+    shell = codex_config(entry, allow_shell=True)
+    assert codex_managed_diff(shell, entry, allow_shell=True) == []
+    assert codex_managed_diff({**shell, "sandbox_mode": "workspace-write"}, entry, allow_shell=True) == []  # 사람 선택
+    assert [k for k, _, _ in codex_managed_diff(ours, entry, allow_shell=True)] == [          # 켜 달라는데 꺼진 채
+        "sandbox_mode", "features.shell_tool", "features.unified_exec"]
+    assert [k for k, _, _ in codex_managed_diff(shell, entry, allow_shell=False)] == [
+        "sandbox_mode", "features.shell_tool", "features.unified_exec"]
+    text = codex_config_text(entry, allow_shell=False)
+    with_extra = (text + '\n[profiles.x]\nmodel = "o3"\n').encode()
+    assert codex_file_state(with_extra, text, None) == "foreign"                             # entry 없이는 예전 규칙
+    assert codex_file_state(with_extra, text, None, entry=entry) == "ours_with_extras"
+    assert codex_file_state(with_extra, text, None, entry=entry, allow_shell=True) == "foreign"
+    assert codex_file_state(b"\xef\xbb\xbf" + with_extra, text, None, entry=entry) == "ours_with_extras"   # BOM
+    assert codex_file_state(with_extra + b"[[[\n", text, None, entry=entry) == "foreign"     # TOML 아님
+    rest = codex_strip_managed(extra, allow_shell=False)
+    assert rest == {"model": "gpt-5", "profiles": {"x": {"model": "o3"}}, "features": {"web_search": True},
+                    "mcp_servers": {"other": {"command": "node"}}}
+    assert codex_strip_managed(ours, allow_shell=False) == {}
+    assert codex_strip_managed({**shell, "sandbox_mode": "workspace-write"}, allow_shell=True) == {
+        "sandbox_mode": "workspace-write"}
+
+
+def test_toml_document_round_trips_simple_types_and_refuses_the_rest():
+    data = {"model": "gpt-5", "n": -3, "x": 0.25, "big": 1e300, "on": False, "names": ["a", "김 \"b\"", "c\\d"],
+            "nested": [[1, 2], ["x"]], "rows": [{"a": 1, "b": {"c": "d"}}, {}],
+            "profiles": {"fast lane": {"model": "o3", "deep": {"k": True}}, "empty": {}},
+            "mcp_servers": {"other": {"command": "C:\\Program Files\\node.exe", "args": []}}}
+    text = toml_document(data, "# 머리\n")
+    assert text.startswith("# 머리\n") and tomllib.loads(text) == data
+    assert '[profiles."fast lane"]' in text and "[profiles.empty]" in text
+    assert toml_document({}) == ""
+    for bad in ({"when": datetime(2026, 12, 23)}, {"x": float("nan")}, {"s": "\udcff"}):
+        with pytest.raises(ValueError):
+            toml_document(bad)
+
+
 # ---------------------------------------------------------------- Codex connect·disconnect
 
 def test_connect_codex_creates_owned_file_and_record_and_is_idempotent(ws, rec_dir):
@@ -200,13 +269,18 @@ def test_connect_codex_leaves_user_or_hand_edited_file_alone_with_snippet(ws, re
     assert detail["snippet_file"] == ".codex/config.toml"
     assert tomllib.loads(detail["manual_snippet"])["mcp_servers"]["matfit"]["command"] == PY
     assert _cfg(ws).read_bytes() == user and not AC.record_path(rec_dir, "codex").exists()
+    assert [i.path for i in e.value.issues] == [".codex/config.toml"]          # matfit 항목 없는 사용자 파일: 예전 문구
     _cfg(ws).unlink()
     _codex(ws, rec_dir)
-    edited = _cfg(ws).read_bytes() + b'\nmodel = "mine"\n'
-    _cfg(ws).write_bytes(edited)                                                 # 사람이 고침
+    edited = _cfg(ws).read_bytes().replace(b"tool_timeout_sec = 600", b"tool_timeout_sec = 30")
+    _cfg(ws).write_bytes(edited)                                                 # 사람이 관리 값을 고침
     for mode in ("operate", "assist"):
-        with pytest.raises(MatfitError):
+        with pytest.raises(MatfitError) as e:
             _codex(ws, rec_dir, mode=mode)
+        paths = [i.path for i in e.value.issues]
+        assert ".codex/config.toml:mcp_servers.matfit.tool_timeout_sec" in paths
+        assert ("mcp_servers.matfit.args" in e.value.message) is (mode == "assist")
+    assert e.value.issues[-1].message == "지금 30 · 이 연결 값 600"
     assert _cfg(ws).read_bytes() == edited
     d = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
     assert (d["kept"], d["changed"], d["removed_server"]) == ("modified", False, False)
@@ -243,6 +317,98 @@ def test_codex_allow_shell_and_dry_run(ws, rec_dir):
     assert undo["changed"] and _tree(ws) == before and AC.record_path(rec_dir, "codex").exists()
 
 
+def _with_extras(raw: bytes) -> bytes:
+    """우리 파일에 사람·Codex가 더한 것: 최상위 키(첫 [ ] 줄 위), [features] 덤, matfit 표 안 덤(도구 승인처럼),
+    env_vars 이름 더하기, 다른 표·주석."""
+    text = raw.decode("utf-8")
+    text = text.replace('sandbox_mode = "read-only"\n', 'model = "gpt-5"\nsandbox_mode = "read-only"\n', 1)
+    text = text.replace("[features]\n", "[features]\nweb_search = true\n", 1)
+    text = text.replace('env_vars = ["APPDATA", ', 'env_vars = ["SITE_LICENSE_SERVER", "APPDATA", ', 1)
+    text += ('\n# 내가 더한 주석\n[mcp_servers.matfit.tools.result_run_digest]\napproval_mode = "approve"\n\n'
+             '[profiles.fast]\nmodel = "o3"\n')
+    return text.encode("utf-8")
+
+
+def test_codex_extras_with_same_managed_values_are_kept_and_disconnect_strips_only_ours(ws, rec_dir):
+    _codex(ws, rec_dir)
+    rec_raw = AC.record_path(rec_dir, "codex").read_bytes()
+    raw = _with_extras(_cfg(ws).read_bytes())
+    _cfg(ws).write_bytes(raw)
+    d = _codex(ws, rec_dir, now=T2)
+    assert (d["codex_file"], d["changed"], d["backup_path"]) == ("ours_with_extras", False, None)
+    assert _cfg(ws).read_bytes() == raw and sorted(p.name for p in _cfg(ws).parent.iterdir()) == ["config.toml"]
+    assert AC.record_path(rec_dir, "codex").read_bytes() == rec_raw                   # 기록도 그대로
+    assert _codex(ws, rec_dir, dry_run=True)["codex_file"] == "ours_with_extras"
+    preview = AC.disconnect_codex(ws, record_dir=rec_dir, dry_run=True, now=T2)
+    assert preview["changed"] and preview["codex_file"] == "ours_with_extras" and _cfg(ws).read_bytes() == raw
+    undo = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
+    assert (undo["codex_file"], undo["kept"], undo["changed"], undo["removed_server"]) == (
+        "ours_with_extras", None, True, True)
+    assert undo["removed_files"] == [] and undo["restored_builtin"] == list(CODEX_SHELL_FEATURES)
+    assert Path(undo["backup_path"]).read_bytes() == raw                                 # 원래 글·주석은 백업에
+    left = _cfg(ws).read_text(encoding="utf-8")
+    assert tomllib.loads(left) == {"model": "gpt-5", "features": {"web_search": True},
+                                   "profiles": {"fast": {"model": "o3"}}}
+    assert left.startswith("# matfit 연결 해제(disconnect_codex.bat)가 matfit 관리 값만 빼고 다시 쓴 파일입니다.")
+    assert not AC.record_path(rec_dir, "codex").exists()
+    with pytest.raises(MatfitError) as e:                                                 # 남은 것은 사용자 파일
+        _codex(ws, rec_dir, now=T2)
+    assert [i.path for i in e.value.issues] == [".codex/config.toml"]
+
+
+def test_codex_extras_only_inside_matfit_table_are_removed_with_the_file(ws, rec_dir):
+    _codex(ws, rec_dir)
+    raw = _cfg(ws).read_bytes() + b'\nmodel = "mine"\n# mine\n'                       # 끝에 더한 키는 matfit 표 안
+    _cfg(ws).write_bytes(raw)
+    assert _codex(ws, rec_dir, now=T2)["codex_file"] == "ours_with_extras"
+    undo = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
+    assert undo["removed_files"] == [".codex/config.toml"] and undo["codex_file"] == "ours_with_extras"
+    assert not _cfg(ws).exists() and Path(undo["backup_path"]).read_bytes() == raw
+
+
+def test_codex_extras_with_changed_managed_values_are_refused_with_the_difference(ws, rec_dir):
+    _codex(ws, rec_dir)
+    raw = _with_extras(_cfg(ws).read_bytes())
+    _cfg(ws).write_bytes(raw)
+    with pytest.raises(MatfitError) as e:                                                  # 모드 변경
+        _codex(ws, rec_dir, mode="assist", now=T2)
+    assert e.value.code == ErrorCode.INVALID_STATE and "mcp_servers.matfit.args" in e.value.message
+    (issue,) = e.value.issues
+    assert issue.path == ".codex/config.toml:mcp_servers.matfit.args" and '"assist"' in issue.message
+    assert dict(e.value.detail)["snippet_file"] == ".codex/config.toml"
+    with pytest.raises(MatfitError) as e:                                                  # --allow-shell 켜기
+        _codex(ws, rec_dir, allow_shell=True, now=T2)
+    assert [i.path.split(":")[1] for i in e.value.issues] == ["sandbox_mode", "features.shell_tool",
+                                                               "features.unified_exec"]
+    with pytest.raises(MatfitError) as e:                                                  # 설치 위치 변경
+        AC.connect_codex(ws, "operate", record_dir=rec_dir, python="/새 위치/python", now=T2, **NO_CLIENT)
+    assert [i.path for i in e.value.issues] == [".codex/config.toml:mcp_servers.matfit.command"]
+    assert _cfg(ws).read_bytes() == raw and AC.recorded_mode(rec_dir, ws, "codex") == ("operate", False)
+
+
+def test_codex_unparsable_or_unwritable_extras_keep_the_old_behaviour(ws, rec_dir):
+    _codex(ws, rec_dir)
+    broken = _cfg(ws).read_bytes() + b"\n[[[ \n"
+    _cfg(ws).write_bytes(broken)
+    with pytest.raises(MatfitError) as e:
+        _codex(ws, rec_dir, now=T2)
+    assert [i.path for i in e.value.issues] == [".codex/config.toml"] and "다시 연결할 값과 달라" not in e.value.message
+    d = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
+    assert (d["kept"], d["codex_file"], d["changed"]) == ("modified", "modified", False)
+    assert _cfg(ws).read_bytes() == broken
+    _cfg(ws).unlink()
+    _codex(ws, rec_dir)
+    dated = _cfg(ws).read_bytes().replace(b'sandbox_mode = "read-only"\n',
+                                          b'sandbox_mode = "read-only"\nupdated = 2026-12-23T10:00:00Z\n', 1)
+    _cfg(ws).write_bytes(dated)                                                            # 날짜는 다시 쓰지 않는 값
+    assert _codex(ws, rec_dir, now=T2)["codex_file"] == "ours_with_extras"
+    d = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
+    assert (d["kept"], d["codex_file"], d["changed"], d["removed_server"]) == ("ours_with_extras", "ours_with_extras",
+                                                                              False, False)
+    assert d["manual_remove"][0].startswith("[mcp_servers.matfit] 표 전체") and len(d["manual_remove"]) == 3
+    assert _cfg(ws).read_bytes() == dated and d["backup_path"] is None
+
+
 def _codex_home(tmp_path: Path, body: str) -> Path:
     home = tmp_path / "codex home"
     home.mkdir(exist_ok=True)
@@ -271,6 +437,20 @@ def test_codex_trust_reads_codex_home_without_changing_it(tmp_path, ws):
     assert AC.codex_trust(Path("c:\\users\\me\\ap_pkg_matfit"), home=win, windows=False) == "unknown"
     assert AC.codex_home({"CODEX_HOME": str(home)}) == home
     assert AC.codex_home({}) == Path(os.path.expanduser("~")) / ".codex"
+
+
+def test_codex_trust_of_a_git_worktree_is_the_main_repository_root(tmp_path):
+    """Codex 0.180.0 실측: worktree(`.git` 파일)에는 주 저장소 최상위의 신뢰가 적용된다."""
+    main_repo = tmp_path / "주 저장소"
+    (main_repo / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    wt = tmp_path / "wt"
+    (wt / "설치").mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {main_repo / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    home = _codex_home(tmp_path, f'[projects.{toml_string(str(main_repo))}]\ntrust_level = "trusted"\n')
+    assert AC.codex_trust(wt, home=home) == "trusted" and AC.codex_trust(wt / "설치", home=home) == "trusted"
+    assert AC._trust_candidates(wt / "설치") == [wt / "설치", main_repo]
+    (wt / ".git").write_text("gitdir: ../주 저장소/.git/modules/sub\n", encoding="utf-8")      # 서브모듈 모양: 그 폴더
+    assert AC._trust_candidates(wt / "설치") == [wt / "설치", wt]
 
 
 # ---------------------------------------------------------------- Claude 병합 규칙(순수)
@@ -354,6 +534,43 @@ def test_connect_claude_keeps_user_files_and_entries_and_backs_up(ws, rec_dir):
     undo = AC.disconnect_claude(ws, record_dir=rec_dir, now=T2)
     assert undo["changed"] and undo["removed_files"] == []
     assert _json(_mcp(ws)) == mcp0 and _json(_local(ws)) == local0               # 사용자 항목·파일은 남음
+
+
+def test_claude_allow_shell_reconnect_then_disconnect_leaves_nothing_behind(ws, rec_dir):
+    """Verifier 재현: 빈 폴더 → connect → connect --allow-shell → disconnect 뒤 이 연결이 만든 파일이 남지 않는다."""
+    _claude(ws, rec_dir)
+    shell = _claude(ws, rec_dir, allow_shell=True, now=T2)
+    assert _json(_local(ws)) == {"enabledMcpjsonServers": ["matfit"]}             # 우리가 만든 빈 deny 컨테이너 없음
+    assert shell["local_backup_path"] is None and shell["backup_path"] is None      # 모두 우리 것인 파일: 백업 없음
+    (rec,) = _records(rec_dir, "claude").values()
+    assert rec["local_created"] == ["enabledMcpjsonServers"] and rec["excluded_builtin"] == []
+    assert sorted(p.name for p in (ws / ".claude").iterdir()) == ["settings.local.json"]
+    back = _claude(ws, rec_dir, now=T2)                                            # 다시 끄기: 우리 것만 → 백업 없음
+    assert back["local_backup_path"] is None and _json(_local(ws))["permissions"]["deny"] == DENY
+    _claude(ws, rec_dir, allow_shell=True, mode="assist", now=T2)                  # 모드 변경도 .mcp.json 백업 없음
+    assert sorted(p.name for p in ws.iterdir()) == [".claude", ".mcp.json"]
+    undo = AC.disconnect_claude(ws, record_dir=rec_dir, now=T2)
+    assert undo["removed_files"] == [".mcp.json", ".claude/settings.local.json", ".claude"]
+    assert list(ws.iterdir()) == [] and not AC.record_path(rec_dir, "claude").exists()
+
+
+def test_claude_empty_containers_we_made_are_removed_even_without_our_names():
+    """예전 판이 남긴 `{"permissions": {"deny": []}}`(기록의 excluded_builtin이 빔)도 해제가 지운다. Gemini 규칙은 그대로."""
+    rec = {"excluded_builtin": [], "enabled_mcpjson": True,
+           "local_created": ["enabledMcpjsonServers", "permissions", "permissions.deny"]}
+    left = {"permissions": {"deny": []}, "enabledMcpjsonServers": ["matfit"]}
+    out, changed, restored = unmerge_claude_local(left, rec)
+    assert (out, changed, restored) == ({}, True, [])
+    mine = {"permissions": {"deny": [], "allow": ["Read"]}, "enabledMcpjsonServers": ["matfit", "x"], "deny": []}
+    out, _, _ = unmerge_claude_local(mine, rec)
+    assert out == {"permissions": {"allow": ["Read"]}, "enabledMcpjsonServers": ["x"], "deny": []}
+    user_made = merge_claude_local({"permissions": {"deny": []}}, allow_shell=True)  # 사용자가 만든 빈 목록은 둠
+    assert user_made.settings["permissions"] == {"deny": []}
+    from ap_pkg_matfit.agent.client_config import merge_gemini, unmerge_gemini
+    g = merge_gemini({}, {"command": "x"}, allow_shell=False)
+    g2 = merge_gemini(g.settings, {"command": "x"}, allow_shell=True,
+                      record={"excluded_builtin": list(g.excluded), "created": list(g.created)})
+    assert g2.settings["tools"] == {"exclude": []}                                 # Gemini: 예전 동작 그대로
 
 
 def test_claude_non_json_or_wrong_type_changes_nothing_and_gives_snippets(ws, rec_dir):
@@ -591,11 +808,50 @@ def test_disconnect_bat_flow_and_ignored_project_option(cli_env, capsys, client)
 def test_codex_disconnect_reports_hand_edited_file(cli_env, capsys):
     install = cli_env["install"]
     assert main(["agent", "connect", "--client", "codex", "--workspace", str(install), "--json"]) == 0
-    _cfg(install).write_bytes(_cfg(install).read_bytes() + b"# mine\n")
+    _cfg(install).write_bytes(_cfg(install).read_bytes().replace(b'sandbox_mode = "read-only"',
+                                                                 b'sandbox_mode = "workspace-write"'))
     capsys.readouterr()
     assert main(["agent", "disconnect", "--client", "codex", "--workspace", str(install)]) == 0
     out = capsys.readouterr().out
     assert "사람이 고친 파일이라 그대로 둠" in out and _cfg(install).is_file()
+
+
+def test_codex_bat_keeps_working_with_extras_and_disconnect_says_what_it_did(cli_env, capsys):
+    install = cli_env["install"]
+    run = _bat_argv("connect_codex.bat", install)
+    assert main(run) == 0
+    raw = _with_extras(_cfg(install).read_bytes())
+    _cfg(install).write_bytes(raw)
+    capsys.readouterr()
+    cli_env["run"].code = 3
+    assert main(run) == 3                                                         # 바뀐 것 없음 → 그대로 실행
+    out = capsys.readouterr()
+    assert len(cli_env["calls"]) == 2 and _cfg(install).read_bytes() == raw
+    assert out.err == "Codex CLI가 종료 코드 3로 끝났습니다\n" and len(out.out.splitlines()) == 2   # 요약·점검 없음
+    base = ["agent", "connect", "--client", "codex", "--workspace", str(install)]
+    assert main([*base, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["codex_file"] == "ours_with_extras"
+    assert main(base) == 0
+    assert "  변경: 없음(matfit 관리 값이 같음 — 파일에 더한 다른 설정은 그대로 둠)" in capsys.readouterr().out.splitlines()
+    assert main([*base, "--mode", "assist", "--json"]) == 5
+    err = json.loads(capsys.readouterr().out)["error"]
+    assert [i["path"] for i in err["issues"]] == [".codex/config.toml:mcp_servers.matfit.args"]
+    assert err["snippet_file"] == ".codex/config.toml" and "mcp_servers.matfit.args" in err["message"]
+    undo = ["agent", "disconnect", "--client", "codex", "--workspace", str(install)]
+    assert main(undo) == 0
+    out = capsys.readouterr().out
+    assert "matfit 관리 값만 빼고 다시 씀(다른 설정은 남김, 주석·줄 모양은 백업에)" in out
+    assert "  다시 켠 Codex 내장 도구: shell_tool, unified_exec" in out.splitlines()
+    assert "model" in tomllib.loads(_cfg(install).read_text(encoding="utf-8"))
+    _cfg(install).unlink()
+    assert main([*base, "--json"]) == 0
+    _cfg(install).write_bytes(b"updated = 2026-12-23\n" + _cfg(install).read_bytes())   # 다시 쓸 수 없는 최상위 덤
+    capsys.readouterr()
+    assert main(undo) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert any(ln.startswith("  변경: 없음(다른 설정이 함께 있는데 자동으로 다시 쓰지 못해 그대로 둠)") for ln in lines)
+    assert "    - [mcp_servers.matfit] 표 전체(그 머리 줄부터 다음 [ ] 머리 줄 전까지)" in lines
+    assert '    - sandbox_mode = "read-only"' in lines and _cfg(install).is_file()
 
 
 def test_open_client_offers_new_window_or_install_guide(tmp_path):

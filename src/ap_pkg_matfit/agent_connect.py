@@ -34,10 +34,11 @@ from ap_pkg_matfit import __version__
 from ap_pkg_matfit.agent import TOOLSET_VERSION
 from ap_pkg_matfit.agent.client_config import (
     CLAUDE_LOCAL_REL, CLAUDE_MCP_REL, CLAUDE_SHELL_WRITE_TOOLS, CLIENT_RECORD_LISTS, CLIENT_SPECS, CODEX_CONFIG_REL,
-    CODEX_SANDBOX_MODE, CODEX_SHELL_FEATURES, GEMINI_RECORD_REL, GEMINI_SETTINGS_REL, GEMINI_SHELL_WRITE_TOOLS,
-    RECORD_NAME_LISTS, SERVER_KEY, claude_server_entry, claude_snippets, codex_config_text,
-    codex_file_state, codex_server_entry, manual_snippet, mcpjson_disabled, merge_claude_local, merge_gemini,
-    merge_mcp_json, parse_settings, record_problem, server_entry, settings_text, sha256_hex, unmerge_claude_local,
+    CODEX_REWRITE_HEADER, CODEX_SANDBOX_MODE, CODEX_SHELL_FEATURES, GEMINI_RECORD_REL, GEMINI_SETTINGS_REL,
+    GEMINI_SHELL_WRITE_TOOLS, RECORD_NAME_LISTS, SERVER_KEY, claude_server_entry, claude_snippets, codex_config_text,
+    codex_file_state, codex_managed_diff, codex_manual_remove, codex_matfit_table, codex_parse, codex_server_entry,
+    codex_strip_managed, manual_snippet, mcpjson_disabled, merge_claude_local, merge_gemini, merge_mcp_json,
+    parse_settings, record_problem, server_entry, settings_text, sha256_hex, toml_document, unmerge_claude_local,
     unmerge_gemini, unmerge_mcp_json,
 )
 from ap_pkg_matfit.agent.mcp_server import require_mcp
@@ -484,8 +485,10 @@ def connect_codex(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_
                   dry_run: bool = False, python: str | None = None, now: datetime | None = None,
                   which: Callable[[str], str | None] = shutil.which) -> dict[str, Any]:
     """`<workspace>/.codex/config.toml`을 이 연결의 고정 틀로 쓴다(§10.6 소유 규칙: 없거나, 기록의 `written_sha256`과
-    같거나, 새 글과 같을 때만; 사용자 파일·사람이 고친 파일이면 쓰지 않고 INVALID_STATE + 넣을 조각). 내용이 같으면
-    쓰지도 백업하지도 않는다. 기록은 사용자 설정 폴더 `agent/connect_codex.json`."""
+    같거나, 새 글과 같을 때만). 사람·Codex가 다른 설정을 더했어도 관리 값이 모두 같으면 쓰지 않고 그대로 쓴다
+    (`codex_file`: "ours_with_extras"). 사용자 파일·관리 값이 다른 고친 파일·읽을 수 없는 파일이면 쓰지 않고
+    INVALID_STATE + 넣을 조각(관리 값이 다르면 어느 값인지). 내용이 같으면 쓰지도 백업하지도 않는다. 기록은 사용자 설정
+    폴더 `agent/connect_codex.json`."""
     ws, when, records, key = _client_base("codex", workspace, record_dir, now)
     mode = Mode(mode)
     entry = codex_server_entry(console_python(python), str(ws), mode, frozen=python is None and is_frozen())
@@ -493,13 +496,9 @@ def connect_codex(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_
     record = records.get(key)
     text = codex_config_text(entry, allow_shell=allow_shell)
     current = path.read_bytes() if path.is_file() else None
-    state = codex_file_state(current, text, record)
+    state = codex_file_state(current, text, record, entry=entry, allow_shell=allow_shell)
     if state == "foreign":
-        msg = (f"{path}는 이 연결이 쓴 파일이 아니거나 그 뒤 고친 파일이라 자동으로 바꾸지 않습니다. 직접 "
-               f"[mcp_servers.{SERVER_KEY}]를 넣거나, 이 파일을 다른 이름으로 옮긴 뒤 다시 연결하세요")
-        raise _with_text_snippet(MatfitError(ErrorCode.INVALID_STATE, msg, issues=(
-            Issue(ErrorCode.INVALID_STATE, CODEX_CONFIG_REL, "이 연결이 쓴 내용과 다름(사용자 파일)"),)),
-            text, CODEX_CONFIG_REL)
+        raise _codex_foreign(path, current or b"", entry, text, allow_shell=allow_shell)
     changed = state in ("absent", "ours")
     excluded = [] if allow_shell else list(CODEX_SHELL_FEATURES)
     sandbox = None if allow_shell else CODEX_SANDBOX_MODE
@@ -519,7 +518,7 @@ def connect_codex(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_
         "client": "codex", "settings_path": str(path), "backup_path": None if backup is None else str(backup),
         "changed": changed, "mode": str(mode), "max_tier": MODE_MAX_TIER[mode].name, "excluded_builtin": excluded,
         "sandbox_mode": sandbox, "check": None, "client_trust": None, "dry_run": bool(dry_run), "server": entry,
-        "workspace": str(ws), "record_path": str(record_path(record_dir, "codex")),
+        "codex_file": state, "workspace": str(ws), "record_path": str(record_path(record_dir, "codex")),
         "files": [_file_result(path, backup, changed)], "legacy_cleaned": [], "legacy_failed": [],
         "next": client_next_steps("codex", ws, excluded, find_client("codex", which) is not None,
                                   sandbox_mode=sandbox)}
@@ -528,14 +527,44 @@ def connect_codex(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_
     return data
 
 
-def _write_json(path: Path, settings: Mapping[str, Any], changed: bool, *, existed: bool, dry_run: bool,
+def _show(value: object) -> str:
+    """관리 값 차이 안내의 값(짧게). 없으면 "없음"."""
+    return "없음" if value is None else json.dumps(value, ensure_ascii=False)[:160]
+
+
+def _codex_foreign(path: Path, current: bytes, entry: Mapping[str, Any], text: str, *, allow_shell: bool
+                   ) -> MatfitError:
+    """`.codex/config.toml`을 바꾸지 않는 경우의 INVALID_STATE + 조각. `[mcp_servers.matfit]`이 있는 TOML이면 관리 값 중
+    무엇이 다른지(점 경로마다 issue: 지금 값 · 이 연결 값) 알린다. 읽을 수 없거나 matfit 항목이 없으면 예전 문구 그대로."""
+    msg = (f"{path}는 이 연결이 쓴 파일이 아니거나 그 뒤 고친 파일이라 자동으로 바꾸지 않습니다. 직접 "
+           f"[mcp_servers.{SERVER_KEY}]를 넣거나, 이 파일을 다른 이름으로 옮긴 뒤 다시 연결하세요")
+    data = codex_parse(current)
+    diffs = codex_managed_diff(data, entry, allow_shell=allow_shell) if data and codex_matfit_table(data) else []
+    if not diffs:
+        issues = (Issue(ErrorCode.INVALID_STATE, CODEX_CONFIG_REL, "이 연결이 쓴 내용과 다름(사용자 파일)"),)
+    else:
+        msg = (f"{path}에서 이 연결이 관리하는 값이 다시 연결할 값과 달라 자동으로 바꾸지 않습니다(다른 설정이 함께 있거나 "
+               f"사람이 고친 파일): {', '.join(k for k, _, _ in diffs)}. 모드·설치 위치·--allow-shell을 바꿨다면 그 값만 "
+               "조각대로 고치거나, 이 파일을 다른 이름으로 옮긴 뒤 다시 연결하세요")
+        issues = tuple(Issue(ErrorCode.INVALID_STATE, f"{CODEX_CONFIG_REL}:{k}",
+                             f"지금 {_show(now)} · 이 연결 값 {_show(want)}") for k, now, want in diffs)
+    return _with_text_snippet(MatfitError(ErrorCode.INVALID_STATE, msg, issues=issues), text, CODEX_CONFIG_REL)
+
+
+def _write_json(path: Path, settings: Mapping[str, Any], changed: bool, *, backup: bool, dry_run: bool,
                 when: datetime) -> Path | None:
-    """바뀌었으면 (있던 파일은 백업 후) 원자적 쓰기. 백업 경로."""
+    """바뀌었으면 (`backup`이면 지금 파일을 백업한 뒤) 원자적 쓰기. 백업 경로."""
     if not changed or dry_run:
         return None
-    backup = _backup(path, when) if existed else None
+    saved = _backup(path, when) if backup else None
     _write_atomic(path, settings_text(settings))
-    return backup
+    return saved
+
+
+def _only_ours(rel: str, made: set[str], unmerged: Mapping[str, Any]) -> bool:
+    """이 연결이 만든 파일이고 지금 내용이 모두 이 연결이 넣은 것(기록대로 해제하면 `{}`) — 다시 쓸 때 백업하지 않는다
+    (잃을 것이 없고, 백업이 남으면 해제가 만든 `.claude/`를 지울 수 없다 — 해제의 `{}` 규칙과 같음)."""
+    return rel in made and not unmerged
 
 
 def connect_claude(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_shell: bool = False,
@@ -544,7 +573,8 @@ def connect_claude(workspace: Path, mode: Mode | str, *, record_dir: Path, allow
     """`<workspace>/.mcp.json`에 `mcpServers.matfit`(type stdio)을, `.claude/settings.local.json`에 내장 셸·파일 쓰기
     도구 deny와 `enabledMcpjsonServers`의 `matfit`을 병합한다(§10.6). 두 파일을 모두 읽고 병합한 뒤에만 쓰고(하나가
     JSON이 아니면 아무것도 쓰지 않음), deny가 있는 개인 설정을 먼저 쓴다(서버만 켜지고 deny가 빠진 상태를 남기지
-    않게). 기록은 사용자 설정 폴더 `agent/connect_claude.json`."""
+    않게). 이 연결이 만든 파일의 내용이 모두 이 연결이 넣은 것이면 다시 쓸 때 백업하지 않는다(`_only_ours`). 기록은
+    사용자 설정 폴더 `agent/connect_claude.json`."""
     ws, when, records, key = _client_base("claude", workspace, record_dir, now)
     mode = Mode(mode)
     entry = claude_server_entry(console_python(python), mode, frozen=python is None and is_frozen())
@@ -554,7 +584,8 @@ def connect_claude(workspace: Path, mode: Mode | str, *, record_dir: Path, allow
     snippet = claude_snippets(entry, want)
     where = f"{CLAUDE_MCP_REL} · {CLAUDE_LOCAL_REL}"
     try:
-        merged = merge_mcp_json(parse_settings(_read_text(mcp_path, CLAUDE_MCP_REL), CLAUDE_MCP_REL), entry, record)
+        mcp_now = parse_settings(_read_text(mcp_path, CLAUDE_MCP_REL), CLAUDE_MCP_REL)
+        merged = merge_mcp_json(mcp_now, entry, record)
     except MatfitError as e:
         raise _with_text_snippet(_at(e, mcp_path), snippet, where) from e
     try:
@@ -569,10 +600,13 @@ def connect_claude(workspace: Path, mode: Mode | str, *, record_dir: Path, allow
                   "created": list(merged.created), "local_created": list(local.created),
                   "created_files": _created_files(ws, record, (CLAUDE_MCP_REL, ".claude", CLAUDE_LOCAL_REL)),
                   "mode": str(mode), "allow_shell": bool(allow_shell)}
-    local_backup = _write_json(local_path, local.settings, local.changed, existed=local_path.is_file(),
-                               dry_run=dry_run, when=when)
-    backup = _write_json(mcp_path, merged.settings, merged.changed, existed=mcp_path.is_file(), dry_run=dry_run,
-                         when=when)
+    made = {x for x in (record or {}).get("created_files") or () if isinstance(x, str)}
+    local_backup = _write_json(local_path, local.settings, local.changed, dry_run=dry_run, when=when,
+                               backup=local_path.is_file() and not _only_ours(
+                                   CLAUDE_LOCAL_REL, made, unmerge_claude_local(local_now, record)[0]))
+    backup = _write_json(mcp_path, merged.settings, merged.changed, dry_run=dry_run, when=when,
+                         backup=mcp_path.is_file() and not _only_ours(CLAUDE_MCP_REL, made,
+                                                                      unmerge_mcp_json(mcp_now, record)[0]))
     if not dry_run:
         _keep_record(records, key, record, record_new, when, changed=changed, record_dir=record_dir, client="claude")
     off = mcpjson_disabled(local.settings)
@@ -594,35 +628,57 @@ def connect_claude(workspace: Path, mode: Mode | str, *, record_dir: Path, allow
 
 def disconnect_codex(workspace: Path, *, record_dir: Path, dry_run: bool = False, now: datetime | None = None
                      ) -> dict[str, Any]:
-    """Codex 해제: `.codex/config.toml`의 sha256이 기록과 같을 때만 백업 뒤 지운다(`.codex/`와 백업은 남김). 기록이
-    없거나 사람이 고친 파일이면 지우지 않고 `kept`(`no_record`·`modified`)로 알린다. 기록 항목은 지운다."""
+    """Codex 해제(`codex_file`로 알림): `.codex/config.toml`의 sha256이 기록과 같으면(`ours`) 백업 뒤 지운다(`.codex/`와
+    백업은 남김). 다른 설정이 더해졌어도 관리 값이 기록대로면(`ours_with_extras`) 관리 값만 빼고 다시 쓴다(백업 후,
+    남는 것이 없으면 지움; `toml_document`가 되읽기 확인에 실패하면 그대로 두고 `kept: "ours_with_extras"` +
+    `manual_remove`). 기록이 없거나 관리 값을 사람이 고친 파일이면 지우지 않고 `kept`(`no_record`·`modified`). 기록
+    항목은 지운다."""
     ws, when, records, key = _client_base("codex", workspace, record_dir, now)
     path = _settings_path(ws, CODEX_CONFIG_REL)
     record = records.get(key)
     current = path.read_bytes() if path.is_file() else None
     kept: str | None = None
     backup: Path | None = None
-    removed = False
+    removed = rewritten = False
+    state = "absent"
+    manual: list[str] = []
     if current is not None:
         written = (record or {}).get("written_sha256")
+        shell = (record or {}).get("allow_shell") is True
+        server = (record or {}).get("server")
+        data = codex_parse(current)
         if record is None:
-            kept = "no_record"
-        elif written != sha256_hex(current):
-            kept = "modified"
+            kept = state = "no_record"
+        elif written == sha256_hex(current):
+            removed, state = True, "ours"
+        elif (data is not None and isinstance(server, dict)
+              and not codex_managed_diff(data, server, allow_shell=shell)):
+            state = "ours_with_extras"
+            rest = codex_strip_managed(data, allow_shell=shell)
+            try:
+                text = toml_document(rest, CODEX_REWRITE_HEADER) if rest else ""
+            except ValueError:
+                kept, manual = "ours_with_extras", codex_manual_remove(allow_shell=shell)
+            else:
+                removed, rewritten = not rest, bool(rest)
+                if rewritten and not dry_run:
+                    backup = _backup(path, when)
+                    _write_atomic(path, text)
         else:
-            removed = True
-            if not dry_run:
-                backup = _backup(path, when)
-                path.unlink()
+            kept = state = "modified"
+        if removed and not dry_run:
+            backup = _backup(path, when)
+            path.unlink()
     if not dry_run and key in records:
         del records[key]
         _write_records(record_dir, records, "codex")
-    restored = [n for n in (record or {}).get("excluded_builtin") or () if isinstance(n, str)] if removed else []
+    gone = removed or rewritten
+    restored = [n for n in (record or {}).get("excluded_builtin") or () if isinstance(n, str)] if gone else []
     return {"client": "codex", "settings_path": str(path), "backup_path": None if backup is None else str(backup),
-            "changed": removed, "removed_server": removed, "restored_builtin": restored,
+            "changed": gone, "removed_server": gone, "restored_builtin": restored,
             "had_record": record is not None, "dry_run": bool(dry_run), "workspace": str(ws),
-            "removed_files": [CODEX_CONFIG_REL] if removed else [], "kept": kept,
-            "files": [_file_result(path, backup, removed)]}
+            "removed_files": [CODEX_CONFIG_REL] if removed else [], "kept": kept, "codex_file": state,
+            "manual_remove": manual, "files": [_file_result(path, backup, gone)]}
 
 
 def _apply_unmerge(path: Path, settings: Mapping[str, Any], changed: bool, *, ours: bool, dry_run: bool,
@@ -717,13 +773,29 @@ def _trust_key(path: str, windows: bool) -> str:
     return ntpath.normpath(p).lower() if windows else posixpath.normpath(p)
 
 
+def _worktree_main_root(dot_git: Path) -> Path | None:
+    """git worktree의 `.git` 파일(`gitdir: <주 저장소>/.git/worktrees/<이름>`) → 주 저장소 최상위(Codex는 worktree에
+    주 저장소의 신뢰를 적용 — 0.180.0 실측). 그 밖(폴더·서브모듈·못 읽음)은 None."""
+    try:
+        line = dot_git.read_text(encoding="utf-8").strip() if dot_git.is_file() else ""
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not line.startswith("gitdir:"):
+        return None
+    gitdir = Path(line[len("gitdir:"):].strip())
+    gitdir = gitdir if gitdir.is_absolute() else dot_git.parent / gitdir
+    return gitdir.parent.parent.parent if gitdir.parent.name == "worktrees" else None
+
+
 def _trust_candidates(workspace: Path) -> list[Path]:
-    """신뢰를 찾을 폴더: 작업 폴더, 그 다음 Codex가 신뢰를 적용하는 git 최상위(`.git`이 있는 가장 가까운 위 폴더)."""
+    """신뢰를 찾을 폴더: 작업 폴더, 그 다음 Codex가 신뢰를 적용하는 git 최상위(`.git`이 있는 가장 가까운 위 폴더,
+    git worktree면 주 저장소 최상위)."""
     out = [workspace]
     for folder in (workspace, *workspace.parents):
         if (folder / ".git").exists():
-            if folder != workspace:
-                out.append(folder)
+            root = _worktree_main_root(folder / ".git") or folder
+            if root != workspace:
+                out.append(root)
             break
     return out
 

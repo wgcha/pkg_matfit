@@ -1050,6 +1050,8 @@ def _check_lines(d: Mapping[str, Any]) -> list[str]:
 
 def _connect_lines(d: Mapping[str, Any], spec: ClientSpec = CLIENT_SPECS["gemini"]) -> list[str]:
     changed = "없음(이미 같은 설정)"
+    if d.get("codex_file") == "ours_with_extras":
+        changed = "없음(matfit 관리 값이 같음 — 파일에 더한 다른 설정은 그대로 둠)"
     if d["changed"]:
         changed = "예" + (f" (백업 {d['backup_path']})" if d.get("backup_path") else "")
     lines = [f"{spec.display} 연결{' 미리보기(쓰지 않음)' if d.get('dry_run') else ''}: {d['settings_path']}"]
@@ -1220,6 +1222,13 @@ def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
         print(f"  변경: 없음(사람이 고친 파일이라 그대로 둠 — 직접 [mcp_servers.{SERVER_KEY}]를 지우거나 파일을 지우세요)")
     elif kept == "no_record":
         print("  변경: 없음(연결 기록이 없어 이 연결이 쓴 파일인지 몰라 그대로 둠 — 필요하면 직접 지우세요)")
+    elif kept == "ours_with_extras":
+        print(f"  변경: 없음(다른 설정이 함께 있는데 자동으로 다시 쓰지 못해 그대로 둠) — matfit 서버 항목이 아직 이 파일에 "
+              "있습니다. 직접 지울 줄(또는 파일을 지우세요):")
+        for line in data.get("manual_remove") or ():
+            print(f"    - {line}")
+    elif data.get("codex_file") == "ours_with_extras" and not data.get("removed_files"):
+        print(f"  변경: {changed(data, '없음')} — matfit 관리 값만 빼고 다시 씀(다른 설정은 남김, 주석·줄 모양은 백업에)")
     else:
         print(f"  변경: {changed(data, '없음(matfit 항목이 없음)')}")
     if data.get("local_backup_path"):

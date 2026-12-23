@@ -6,9 +6,10 @@
 
 - Gemini CLI: `<workspace>/.gemini/settings.json`에 `mcpServers.matfit`, 기본으로 내장 셸·파일 쓰기 도구를
   `tools.exclude`에 더한다. 예전 프로젝트 단위 연결(§10.1)의 기록은 `<project>/agent/connect_gemini.json`이었다.
-- Codex CLI(§10.6): `<workspace>/.codex/config.toml` 파일 전체를 이 연결이 소유한다. TOML 쓰기 라이브러리 없이 고정
-  틀을 쓰고 `tomllib`로 다시 읽어 확인한다(`codex_config_text`). 기본으로 `sandbox_mode = "read-only"`와
-  `[features] shell_tool = false`·`unified_exec = false`.
+- Codex CLI(§10.6): `<workspace>/.codex/config.toml`을 이 연결이 쓴다. TOML 쓰기 라이브러리 없이 고정 틀을 쓰고
+  `tomllib`로 다시 읽어 확인한다(`codex_config_text`). 기본으로 `sandbox_mode = "read-only"`와 `[features]
+  shell_tool = false`·`unified_exec = false`. 사람·Codex가 다른 설정을 더해도 관리 값이 같으면 우리 파일로 본다
+  (`codex_file_state` "ours_with_extras", `codex_managed_diff`), 해제는 관리 값만 빼고 다시 쓴다(`toml_document`).
 - Claude Code(§10.6): `<workspace>/.mcp.json`에 `mcpServers.matfit`(type stdio), `.claude/settings.local.json`의
   `permissions.deny`에 내장 셸·파일 쓰기 도구, `enabledMcpjsonServers`에 `matfit`.
 """
@@ -17,6 +18,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
+import re
 import tomllib
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
@@ -44,12 +47,23 @@ CODEX_STARTUP_TIMEOUT_S = 60
 CODEX_TOOL_TIMEOUT_S = 600
 CODEX_SANDBOX_MODE = "read-only"
 CODEX_SHELL_FEATURES = ("shell_tool", "unified_exec")     # 끄는 셸 도구(feature 이름)
-# Codex는 stdio 서버에 정해진 환경 변수만 넘긴다. GUI와 같은 사용자 설정·라이브러리를 보도록 프로그램이 읽는 위치
-# 변수를 더 넘긴다(`env_vars`, 부모에 없으면 넘기지 않음). 토큰 변수는 넣지 않는다(§10.1 — 서버는 그런 변수에 기대지 않음).
-CODEX_ENV_VARS = ("APPDATA", "LOCALAPPDATA", "AP_PKG_MATFIT_SETTINGS", "AP_PKG_MATFIT_MACHINE_PROFILE",
-                  "AP_PKG_MATFIT_LIBRARY")
+# Codex는 stdio 서버에 정해진 환경 변수만 넘긴다(0.180.0 실측: 기본 몇 개 + `env_vars`). GUI와 같은 사용자 설정·
+# 라이브러리를 보도록 프로그램이 읽는 위치 변수를 더 넘긴다(`env_vars`는 이름만, 부모에 없으면 넘기지 않음). 토큰 변수는
+# 넣지 않는다(§10.1 — 서버는 그런 변수에 기대지 않음).
+CODEX_PROGRAM_ENV_VARS = ("APPDATA", "LOCALAPPDATA", "AP_PKG_MATFIT_SETTINGS", "AP_PKG_MATFIT_MACHINE_PROFILE",
+                          "AP_PKG_MATFIT_LIBRARY")
+# 이 서버가 띄우는 worker와 그 솔버는 서버 환경을 물려받는다(`external_env`). 솔버 라이선스·MPI가 쓰는 잘 알려진 공개
+# 변수 이름(LS-DYNA LSTC·Ansys·FlexNet 라이선스, Intel MPI·MS-MPI·Platform MPI)도 넘긴다 — 값은 쓰지 않는다. 사내 이름은
+# 여기 두지 않고 사람이 `env_vars`에 더한다(우리 이름이 다 있으면 다시 연결이 그대로 둠, `codex_managed_diff`).
+CODEX_SOLVER_ENV_VARS = ("LSTC_LICENSE", "LSTC_LICENSE_SERVER", "LSTC_LICENSE_SERVER_PORT", "LSTC_FILE",
+                         "ANSYSLMD_LICENSE_FILE", "ANSYSLI_SERVERS", "LM_LICENSE_FILE",
+                         "I_MPI_ROOT", "MSMPI_BIN", "MPI_ROOT")
+CODEX_ENV_VARS = (*CODEX_PROGRAM_ENV_VARS, *CODEX_SOLVER_ENV_VARS)
 CODEX_HEADER = ("# pkg_matfit 연결이 쓴 Codex CLI 작업 폴더 설정입니다(matfit agent connect --client codex).\n"
-                "# 이 파일을 고치면 다시 연결할 때 덮어쓰지 않고 해제할 때 지우지 않습니다. 되돌리기: disconnect_codex.bat\n")
+                "# 다른 설정을 더해도 됩니다(최상위 키는 첫 [ ] 줄 위에). 다시 연결·해제는 matfit 관리 값만 봅니다. "
+                "되돌리기: disconnect_codex.bat\n")
+CODEX_REWRITE_HEADER = ("# matfit 연결 해제(disconnect_codex.bat)가 matfit 관리 값만 빼고 다시 쓴 파일입니다. 원래 글·주석은 "
+                        "같은 폴더의 config.toml.bak-* 백업에 있습니다.\n")
 
 # Claude Code(§10.6): `.mcp.json`(프로젝트 MCP 서버)과 `.claude/settings.local.json`(git에 안 올라가는 개인 설정).
 CLAUDE_MCP_REL = ".mcp.json"
@@ -372,16 +386,162 @@ def sha256_hex(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def codex_file_state(current: bytes | None, text: str, record: Mapping[str, Any] | None) -> str:
+def codex_file_state(current: bytes | None, text: str, record: Mapping[str, Any] | None, *,
+                     entry: Mapping[str, Any] | None = None, allow_shell: bool = False) -> str:
     """`.codex/config.toml`을 바꿔도 되는가(§10.6 소유 규칙): `absent`(없음 → 만든다) · `same`(새로 쓸 글과 바이트가
-    같음 → 쓰지 않음) · `ours`(지금 글의 sha256이 기록의 `written_sha256`과 같음 → 바꾼다) · `foreign`(사용자 파일이나
-    사람이 고친 파일 → 쓰지 않는다)."""
+    같음 → 쓰지 않음) · `ours`(지금 글의 sha256이 기록의 `written_sha256`과 같음 → 바꾼다) · `ours_with_extras`(`entry`를
+    주었을 때: TOML로 읽히고 관리 값이 모두 쓸 값과 같음 — 사람·Codex가 다른 설정을 더함 → 쓰지 않고 그대로 씀) ·
+    `foreign`(사용자 파일, 관리 값이 다른 고친 파일, 읽을 수 없는 파일 → 쓰지 않는다)."""
     if current is None:
         return "absent"
     if current == text.encode("utf-8"):
         return "same"
     written = (record or {}).get("written_sha256")
-    return "ours" if isinstance(written, str) and written == sha256_hex(current) else "foreign"
+    if isinstance(written, str) and written == sha256_hex(current):
+        return "ours"
+    if entry is not None:
+        data = codex_parse(current)
+        if data is not None and not codex_managed_diff(data, entry, allow_shell=allow_shell):
+            return "ours_with_extras"
+    return "foreign"
+
+
+def codex_parse(raw: bytes) -> dict[str, Any] | None:
+    """`.codex/config.toml` 바이트 → TOML 표(UTF-8, BOM 허용 — 신뢰 점검과 같음). 읽을 수 없으면 None."""
+    try:
+        return tomllib.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+
+
+def _same(a: object, b: object) -> bool:
+    """TOML 값 비교(참/거짓과 1/0을 구분, 목록은 원소마다)."""
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    return a == b
+
+
+def codex_matfit_table(data: Mapping[str, Any]) -> dict[str, Any] | None:
+    servers = data.get("mcp_servers")
+    table = servers.get(SERVER_KEY) if isinstance(servers, dict) else None
+    return table if isinstance(table, dict) else None
+
+
+def codex_managed_diff(data: Mapping[str, Any], entry: Mapping[str, Any], *, allow_shell: bool
+                       ) -> list[tuple[str, object, object]]:
+    """이 연결이 관리하는 값 중 지금 파일(`tomllib`로 읽은 표)이 이 연결이 쓸 값과 다른 것: [(점 경로, 지금 값, 쓸
+    값)], 없는 값은 None. 관리 값 = `[mcp_servers.matfit]`의 우리 키(`env_vars`는 우리 이름이 모두 있으면 같음 — 사람이
+    이름을 더해도 됨; 표에 더한 다른 키는 덤), 그리고 `--allow-shell`이 아니면 최상위 `sandbox_mode = "read-only"`와
+    `[features]`의 `shell_tool`·`unified_exec` = false. `--allow-shell`이면 그 세 값이 우리 제한 값 그대로 남아 있을 때만
+    다르다(켜 달라고 했는데 꺼진 채 — 사람이 고른 다른 값은 덤). 빈 목록이면 우리 파일 + 덤."""
+    out: list[tuple[str, object, object]] = []
+    table = codex_matfit_table(data)
+    if table is None:
+        return [(f"mcp_servers.{SERVER_KEY}", None, dict(entry))]
+    for key, want in entry.items():
+        now = table.get(key)
+        if key == "env_vars" and isinstance(now, list) and isinstance(want, (list, tuple)):
+            ok = all(isinstance(n, str) for n in now) and set(want) <= set(now)
+        else:
+            ok = key in table and _same(now, want)
+        if not ok:
+            out.append((f"mcp_servers.{SERVER_KEY}.{key}", now, want))
+    features = data.get("features") if isinstance(data.get("features"), dict) else {}
+    if not allow_shell:
+        if not _same(data.get("sandbox_mode"), CODEX_SANDBOX_MODE):
+            out.append(("sandbox_mode", data.get("sandbox_mode"), CODEX_SANDBOX_MODE))
+        out += [(f"features.{n}", features.get(n), False) for n in CODEX_SHELL_FEATURES if features.get(n) is not False]
+    else:
+        if _same(data.get("sandbox_mode"), CODEX_SANDBOX_MODE):
+            out.append(("sandbox_mode", CODEX_SANDBOX_MODE, None))
+        out += [(f"features.{n}", False, None) for n in CODEX_SHELL_FEATURES if features.get(n) is False]
+    return out
+
+
+def codex_strip_managed(data: Mapping[str, Any], *, allow_shell: bool) -> dict[str, Any]:
+    """해제: 관리 값을 뺀 나머지 — `[mcp_servers.matfit]` 표 전체(Codex·사람이 그 안에 더한 키 포함), `--allow-shell`이
+    아니었으면 `sandbox_mode`와 `[features]`의 우리 두 키. 그래서 빈 표가 되면 그 표도 뺀다."""
+    out = copy.deepcopy(dict(data))
+    servers = out.get("mcp_servers")
+    if isinstance(servers, dict) and SERVER_KEY in servers:
+        del servers[SERVER_KEY]
+        if not servers:
+            del out["mcp_servers"]
+    if not allow_shell:
+        out.pop("sandbox_mode", None)
+        features = out.get("features")
+        if isinstance(features, dict):
+            for name in CODEX_SHELL_FEATURES:
+                features.pop(name, None)
+            if not features:
+                del out["features"]
+    return out
+
+
+def codex_manual_remove(*, allow_shell: bool) -> list[str]:
+    """자동으로 다시 쓰지 못할 때 사람이 지울 줄(사람용)."""
+    lines = [f"[mcp_servers.{SERVER_KEY}] 표 전체(그 머리 줄부터 다음 [ ] 머리 줄 전까지)"]
+    if not allow_shell:
+        lines += [f'sandbox_mode = "{CODEX_SANDBOX_MODE}"',
+                  "[features] 아래 " + "·".join(f"{n} = false" for n in CODEX_SHELL_FEATURES)]
+    return lines
+
+
+_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _toml_key(key: str) -> str:
+    return key if _BARE_KEY.fullmatch(key) else toml_string(key)
+
+
+def _toml_inline(value: object) -> str:
+    """`toml_document`의 값(줄 안): 문자열·정수·실수·참거짓·배열·(배열 안) 인라인 표. 날짜·시각 등은 TypeError."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
+        return repr(value)                                  # nan은 다시 읽어 같지 않아 되읽기 확인에서 걸린다
+    if isinstance(value, str):
+        return toml_string(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_inline(x) for x in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_toml_key(str(k))} = {_toml_inline(v)}" for k, v in value.items()) + "}"
+    raise TypeError(f"TOML로 다시 쓰지 않는 값: {type(value).__name__}")
+
+
+def toml_document(data: Mapping[str, Any], header: str = "") -> str:
+    """`tomllib`로 읽은 표를 TOML 글로(해제 때 관리 값만 뺀 Codex 설정을 다시 쓰는 데만 씀). 최상위 값 → 표(`[a.b]`)
+    순서, 배열 안의 표는 인라인. 주석·줄 모양은 남지 않는다(백업에 있음). 쓴 글을 `tomllib`로 다시 읽어 `data`와
+    같지 않거나 쓸 수 없는 값(날짜·시각·nan)·UTF-8로 쓸 수 없는 글이면 ValueError — 호출하는 쪽은 파일을 그대로 둔다."""
+    lines = header.splitlines()
+
+    def table(path: list[str], node: Mapping[str, Any]) -> None:
+        plain = [(k, v) for k, v in node.items() if not isinstance(v, dict)]
+        subs = [(k, v) for k, v in node.items() if isinstance(v, dict)]
+        if path and (plain or not subs):
+            if lines:
+                lines.append("")
+            lines.append("[" + ".".join(_toml_key(p) for p in path) + "]")
+        lines.extend(f"{_toml_key(str(k))} = {_toml_inline(v)}" for k, v in plain)
+        for k, v in subs:
+            table([*path, str(k)], v)
+
+    try:
+        table([], data)
+        text = "\n".join(lines) + "\n" if lines else ""
+        text.encode("utf-8")
+        same = tomllib.loads(text) == dict(data)
+    except (TypeError, UnicodeError, tomllib.TOMLDecodeError) as e:
+        raise ValueError(f"TOML로 다시 쓸 수 없음: {type(e).__name__}: {e}") from e
+    if not same:
+        raise ValueError("다시 읽은 값이 원래 값과 다름")
+    return text
 
 
 # ---------------------------------------------------------------- Claude Code(§10.6): 두 JSON 파일 병합
@@ -413,11 +573,23 @@ class LocalMergeResult:
     created: tuple[str, ...]                # 우리가 새로 만든 컨테이너 키
 
 
+def _prune_created(out: dict[str, Any], created: Sequence[str]) -> None:
+    """(Claude만) 우리가 만든 컨테이너(점 경로) 중 빈 목록·빈 객체가 된 것을 깊은 것부터 지운다 — `--allow-shell`로
+    우리 deny를 다 빼서 비었거나, 해제에서 지울 우리 이름이 없어도 남은 빈 컨테이너. Gemini는 쓰지 않는다(동작 그대로)."""
+    for dotted in sorted(set(created), key=lambda c: c.count("."), reverse=True):
+        *parents, last = dotted.split(".")
+        node: object = out
+        for part in parents:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, dict) and isinstance(node.get(last), (list, dict)) and not node[last]:
+            del node[last]
+
+
 def merge_claude_local(settings: Mapping[str, Any], *, allow_shell: bool,
                        record: Mapping[str, Any] | None = None) -> LocalMergeResult:
     """`.claude/settings.local.json`: `permissions.deny`에 셸·파일 쓰기 도구 중 없는 것만 더하고(`--allow-shell`이면
     전에 우리가 더한 것만 뺌), `enabledMcpjsonServers`에 `matfit`이 없으면 더한다. 사용자가 원래 가진 항목은 관리
-    목록에 넣지 않는다(해제해도 남음). 다른 키는 그대로."""
+    목록에 넣지 않는다(해제해도 남음). 다른 키는 그대로. 우리가 만든 컨테이너가 비면(`--allow-shell`) 지운다."""
     before = copy.deepcopy(dict(settings))
     out = copy.deepcopy(dict(settings))
     created: list[str] = []
@@ -425,14 +597,15 @@ def merge_claude_local(settings: Mapping[str, Any], *, allow_shell: bool,
                           _names(record, "excluded_builtin"), created)
     ours_enabled = (SERVER_KEY,) if (record or {}).get("enabled_mcpjson") is True else ()
     enabled = _merge_names(out, None, "enabledMcpjsonServers", (SERVER_KEY,), ours_enabled, created)
+    _prune_created(out, [*_names(record, "local_created"), *created])
     return LocalMergeResult(out, out != before, tuple(sorted(dict.fromkeys(denied))), bool(enabled),
-                            _created(out, _names(record, "local_created"), created))
+                            _created(out, _names(record, "local_created"), [c for c in created if _present(out, c)]))
 
 
 def unmerge_claude_local(settings: Mapping[str, Any], record: Mapping[str, Any] | None
                          ) -> tuple[dict[str, Any], bool, list[str]]:
     """`.claude/settings.local.json` 해제: 기록에 있는 deny 이름과(우리가 더했으면) `enabledMcpjsonServers`의 `matfit`만
-    지우고, 우리가 만든 컨테이너가 비면 지운다. 돌려주는 값 = (설정, 바뀜, 다시 켠 내장 도구)."""
+    지우고, 우리가 만든 컨테이너가 비면(지울 우리 이름이 없었어도) 지운다. 돌려주는 값 = (설정, 바뀜, 다시 켠 내장 도구)."""
     out = copy.deepcopy(dict(settings))
     before = copy.deepcopy(out)
     created = set(_names(record, "local_created"))
@@ -443,6 +616,7 @@ def unmerge_claude_local(settings: Mapping[str, Any], record: Mapping[str, Any] 
     _unmerge_names(out, "permissions", "deny", ours, created)
     if (record or {}).get("enabled_mcpjson") is True:
         _unmerge_names(out, None, "enabledMcpjsonServers", {SERVER_KEY}, created)
+    _prune_created(out, sorted(created))
     return out, out != before, restored
 
 
