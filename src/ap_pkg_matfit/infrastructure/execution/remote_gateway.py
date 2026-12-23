@@ -698,7 +698,8 @@ class GatewayExecutor:  # JobExecutor
             if secret and len(secret) >= 4:
                 out = out.replace(secret, "<비공개>")
         for host in _host_forms(url):
-            out = re.sub(rf"(?<![A-Za-z0-9_.-]){re.escape(host)}(?![A-Za-z0-9_-])", "<비공개>", out)
+            out = re.sub(rf"(?<![A-Za-z0-9_.-]){re.escape(host)}(?![A-Za-z0-9_-])", "<비공개>", out,
+                         flags=re.IGNORECASE if "." in host else 0)   # 점 없는 짧은 이름은 앱 문구(예: HPC)와 겹치지 않게
         return out
 
     def _note(self, job: _Job, text: str) -> None:
@@ -841,7 +842,7 @@ class GatewayExecutor:  # JobExecutor
     def _retry_later(self, job: _Job, e: GatewayUnavailable) -> JobStatus:
         """폴링 중 (재)제출의 POST 전 일시 장애(T4): 재제출 횟수는 쓰지 않고 마지막 재제출 대기 값 뒤 다시.
         첫 실패부터 job_timeout_s를 넘으면 `LICENSE_UNAVAILABLE`(공통 루프의 자원 대기·새 시도 — 옛 id는 이미 취소를
-        요청했고 새 POST는 없었으므로 중복 없음)."""
+        요청했고 새 POST는 없었다. 취소 요청이 실패했으면 옛 잡이 남을 수 있음은 일반 재제출과 같다)."""
         now = self._mono()
         w = job.watch
         first = w.retry_since is None

@@ -677,7 +677,7 @@ def test_scrub_removes_bare_hostname_host_port_and_url(tmp_path, gateway):
                              client=rg.GatewayClient(gateway.url, PAT), monotonic=mono, sleep=mono.sleep,
                              rand=lambda: 0.5)
     msg = (f"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch, certificate is not valid "
-           f"for '{host}'. ({host}:8443 {host.lower()} https://{host}:8443/gw/api/uploads)")
+           f"for '{host}'. ({host}:8443 {host.lower()} {host.upper()} https://{host}:8443/gw/api/uploads)")
     out = exe._scrub(msg)
     assert "example.com" not in out.lower() and "8443" not in out and "<비공개>" in out
     keep = "HPC 등록 확인(원격 PENDING) hpc-gw.example.company"           # 다른 이름의 일부·문구는 그대로
