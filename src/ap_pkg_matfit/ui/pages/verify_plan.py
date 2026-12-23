@@ -32,7 +32,7 @@ from ap_pkg_matfit.ui.pages.material_table import FullCellDelegate
 from ap_pkg_matfit.ui.view_models import describe_error
 
 VARIANT_COLUMNS = ("설계안", "PKG", "재료", "해석")
-MATERIAL_COLUMNS = ("재료 키", "PKG 기본", "이 설계안")
+MATERIAL_COLUMNS = ("재료 이름", "PKG 기본", "이 설계안")
 CASE_COLUMNS = ("", "케이스", "시험", "조건", "하중", "시험 데이터", "PKG별 확정")
 V_LABEL, V_PKG, V_MAT, V_RUNS = range(4)
 M_KEY, M_DEFAULT, M_VARIANT = range(3)
@@ -738,7 +738,7 @@ class VerifyPlanPanel(QWidget):
             return True
         self._study, dropped = vm.set_package(self._study, vid, package_id, self._pkg_materials(package_id))
         if dropped:
-            self._say(f"PKG에 없는 재료 키 덮어쓰기를 뺐습니다: {', '.join(dropped)}", "warning")
+            self._say(f"PKG에 없는 재료 이름의 덮어쓰기를 뺐습니다: {', '.join(dropped)}", "warning")
         self._vid = vid
         self._fill_variants()
         self._fill_materials()

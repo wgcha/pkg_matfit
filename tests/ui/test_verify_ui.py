@@ -232,7 +232,7 @@ def test_variant_edit_override_label_and_library(window, env, pump):
     assert vp.study().variants[-1].package_id == B and vp.study().variants[-1].overrides
     combo = vp.variant_table.cellWidget(_variant_row(vp, "v2"), V_PKG)
     combo.setCurrentIndex(combo.findData("pkg_mini"))
-    assert "PKG에 없는 재료 키 덮어쓰기를 뺐습니다: emc" in vp.message.text()
+    assert "PKG에 없는 재료 이름의 덮어쓰기를 뺐습니다: emc" in vp.message.text()
     assert vp.study().variants[-1].overrides == ()
     combo = vp.variant_table.cellWidget(_variant_row(vp, "v2"), V_PKG)
     combo.setCurrentIndex(combo.findData(A))
