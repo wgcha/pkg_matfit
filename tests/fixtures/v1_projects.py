@@ -201,6 +201,7 @@ class _Backend:
             cases.append(c)
         self.ps._files.write_json_atomic(PROJECT_FILE, replace(m, schema_version=1, cases=tuple(cases)),  # noqa: SLF001
                                          kind="project")
+        (self.root / "config" / "app_version.json").unlink()       # v1 시절 프로그램은 버전을 적지 않았다
 
 
 class _Builder(_Backend):
