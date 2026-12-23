@@ -12,6 +12,7 @@ stage8-chit.md §Q5·stage18-recipe-combos.md).
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -32,7 +33,7 @@ from ap_pkg_matfit.domain.geometry import PackageSpec
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
 from ap_pkg_matfit.domain.refs import ArtifactRef
-from ap_pkg_matfit.domain.rig import PART_ROLES, RigConfig, RigPart, RigScene
+from ap_pkg_matfit.domain.rig import RigConfig, RigPart, RigScene, rig_config_issues
 from ap_pkg_matfit.domain.rig_surface import boundary_scene
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -392,6 +393,13 @@ class RigRecipeService:
         self._run_usage: Callable[[str], Sequence[str]] | None = None
         self._migration = MigrationCache(files)     # v1 변환 기록(단계 18 D3, 한 번 읽기)
 
+    def with_rigs(self, rigs: RigService) -> "RigRecipeService":
+        """같은 프로젝트를 다른 시험기 목록으로 보는 서비스(쓰기 없는 계획용: `ProjectRigs.trial()`). 방법 초안·검사·조합
+        상태가 그 목록의 시험기 설정을 읽는다."""
+        out = copy.copy(self)
+        out._rigs = rigs
+        return out
+
     def attach_run_usage(self, runs_using: Callable[[str], Sequence[str]]) -> None:
         """조합 ID → 그 확정 스냅샷을 쓰는 끝나지 않은(이어서 실행할 수 있는) 실행 id(방법 삭제 거절에 쓴다)."""
         self._run_usage = runs_using
@@ -517,36 +525,48 @@ class RigRecipeService:
         같은 ID의 예전 레시피·방법이 있으면 INVALID_INPUT(목록에 없는 method.json만 남았어도 그 폴더를 밝혀 거절)."""
         check_method_id(method_id)
         self._check_free_id(method_id)
+        draft = self.draft_method(method_id, rig_id, load_type, side)
+        return replace(draft, applies_to=check_applies_to(RIG_LINK, self._projects.load(), method_id, (), applies_to))
+
+    def draft_method(self, method_id: str, rig_id: str, load_type: LoadType, side: Side) -> RigMethod:
+        """`new_method`의 계산만: ID 중복 검사·적용 PKG 없이 rig의 현재 역할·인터페이스와 replace 파트 bbox에서 만든
+        초안(쓰기 없음). 저장된 방법과 견주거나 저장하기 전에 미리 볼 때 쓴다."""
+        check_method_id(method_id)
         if load_type not in ("compression", "bending"):
             raise _invalid(f"하중 종류(load_type) 오류: {load_type!r}", "load_type")
         if side not in ("front", "rear"):
             raise _invalid(f"방향(side) 오류: {side!r}", "side")
         rec = self._rigs.get(rig_id)
-        applies = check_applies_to(RIG_LINK, self._projects.load(), method_id, (), applies_to)
         chit = default_spec(rec.model.parts, rec.config, load_type, side, rec.model.materials)
         chit = replace(chit, mesh=NEW_DRAFT_MESH)       # 새 방법: 팁 곡면 매끄러운 메쉬 기본값
-        return RigMethod(method_id, rec.config, chit, applies_to=applies)
+        return RigMethod(method_id, rec.config, chit)
 
     def save_method(self, method: RigMethod) -> ArtifactRef:
         """방법 저장(확정본·해시는 그대로). rig·역할·ID 기저 오류 → INVALID_INPUT(issues). 적용 PKG는 `set_applies_to`와
         같은 규칙(빼는 PKG에 케이스가 있으면 거절). 목록에 없는 method.json(고아)이 있으면 그 적용 PKG를 기준으로 검사하고
         목록에 넣는다(경고 로그). 동적 μd가 정적 μs와 같으면 비움(None)으로 저장한다(단계 18 D2)."""
+        clean = self.check_method(method)
+        mid = clean.method_id
+        orphan = self._orphan(mid)
+        ref = self._files.write_json_atomic(method_path(mid), clean, kind="rig_method")
+        if mid not in self.methods():
+            write_index_methods(self._files, INDEX_FILE, (*self.methods(), mid), "rig_recipe_index")
+            if orphan:
+                _log.warning(orphan_adopted_message(recipe_dir(mid), mid))
+        return ref
+
+    def check_method(self, method: RigMethod) -> RigMethod:
+        """`save_method`가 쓸 방법(쓰기 없음): 저장 검사를 모두 하고 적용 PKG·마찰을 정리한 값. 어기면 INVALID_INPUT."""
         mid = method.method_id
         check_method_id(mid)
         method = replace(method, chit=normalized_friction(method.chit))
         _rec, _pkg, issues = self._issues(method.rig, None, method.chit, method.ids)
         if issues:
             raise _invalid(f"시험 레시피 {mid} 검사 실패 ({len(issues)}건): {issues[0].message}", issues=issues)
-        orphan = self._orphan(mid)
-        old = self._orphan_or_none(mid) if orphan else self._method_or_none(mid)
+        old = self._orphan_or_none(mid) if self._orphan(mid) else self._method_or_none(mid)
         applies = check_applies_to(RIG_LINK, self._projects.load(), mid,
                                    old.applies_to if old is not None else (), method.applies_to)
-        ref = self._files.write_json_atomic(method_path(mid), replace(method, applies_to=applies), kind="rig_method")
-        if mid not in self.methods():
-            write_index_methods(self._files, INDEX_FILE, (*self.methods(), mid), "rig_recipe_index")
-            if orphan:
-                _log.warning(orphan_adopted_message(recipe_dir(mid), mid))
-        return ref
+        return replace(method, applies_to=applies)
 
     def copy_method(self, method_id: str, new_id: str | None = None) -> RigMethod:
         """방법 복사본 저장(조건 추가): ID 기본 `<m>_tN`(N = 2부터 비어 있는 번호). 40자를 넘으면 INVALID_INPUT,
@@ -617,15 +637,22 @@ class RigRecipeService:
                 combo_id(method_id, p)
             except MatfitError as e:
                 out.append(Issue(e.code, f"applies_to.{p}", e.message))
-            out += [replace(i, path=f"applies_to.{p}.{i.path}", message=f"PKG {p}: {i.message}")
-                    for i in validate_chit(m.chit, pkg) if i.path != FRICTION_PATH]   # 마찰은 위에서 한 번
+            out += self.package_issues(m, pkg)
         return tuple(out)
 
-    def combo_status(self, method_id: str, package_id: str) -> ComboStatus:
+    def package_issues(self, method: RigMethod, package: PackageSpec) -> tuple[Issue, ...]:
+        """저장하지 않은 방법 × PKG 치수 검사(메쉬 없이, 쓰기 없음): `validate_chit` 오류·경고, path applies_to.<p>.….
+        마찰은 PKG와 무관한 방법 값이라 여기서 보지 않는다(방법 검사가 한 번 본다, D2)."""
+        p = package.package_id
+        return tuple(replace(i, path=f"applies_to.{p}.{i.path}", message=f"PKG {p}: {i.message}")
+                     for i in validate_chit(method.chit, package) if i.path != FRICTION_PATH)
+
+    def combo_status(self, method_id: str, package_id: str, method: RigMethod | None = None) -> ComboStatus:
         """조합 상태: 최신 확정본부터, PKG 형상 같음 ∧ CHIT 사양·시험기 설정 같음 ∧ 방법 ID 기저의 0이 아닌 칸 = 확정본
         ID ∧ 지금 시험기 설정 변경 없음(`rig_config_change`)을 모두 만족하는 확정본이 있으면 확정. 없으면 최신 확정본에
-        같은 순서로 사유를 단다(재확정 필요). 확정본이 없으면 미확정."""
-        m = self.method(method_id)
+        같은 순서로 사유를 단다(재확정 필요). 확정본이 없으면 미확정. `method`를 주면 저장본 대신 그 값으로 본다(이미 읽은
+        저장본, 저장할 값)."""
+        m = method if method is not None else self.method(method_id)
         rid = combo_id(method_id, package_id)
         hs = confirmed_hashes(self._files, rid)
         project = self._projects.load()
@@ -789,29 +816,11 @@ class RigRecipeService:
         """초안·방법 검사 오류(역할·rig → 패키지·validate_chit → ID 기저 순). package_id None = PKG 검사 생략(방법).
         rig가 없으면 NOT_FOUND."""
         rec = self._rigs.get(cfg.rig_id)
-        issues: list[Issue] = []
+        issues = [replace(i, path=f"rig.{i.path}") for i in rig_config_issues(rec.model, cfg)]
 
         def bad(path: str, msg: str) -> None:
             issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
 
-        if cfg.rig_sha256 != rec.model.sha256:
-            bad("rig.rig_sha256", "초안의 rig 해시가 가져온 rig 원본과 다르다")
-        pids = sorted(p.pid for p in rec.model.parts)
-        role_pids = [pid for pid, _ in cfg.roles]
-        if sorted(role_pids) != pids or len(set(role_pids)) != len(role_pids):
-            bad("rig.roles", "역할은 rig의 모든 PID를 정확히 한 번씩 가져야 한다")
-        roles = dict(cfg.roles)
-        for pid, role in cfg.roles:
-            if role not in PART_ROLES:
-                bad(f"rig.roles.{pid}", f"알 수 없는 역할: {role!r}")
-        mount = cfg.interface.mount_pid
-        if roles.get(mount) != "fixed":
-            bad("rig.interface.mount_pid", f"장착 파트 {mount}는 rig의 fixed 파트여야 한다")
-        f = cfg.interface.force
-        if f.contact == "rig" and f.entity_id not in {c.cid for c in rec.model.contacts}:
-            bad("rig.interface.force.entity_id", f"rig에 없는 접촉 cid: {f.entity_id}")
-        if f.contact == "section" and roles.get(f.entity_id) != "fixed":
-            bad("rig.interface.force.entity_id", f"단면 센서 파트 {f.entity_id}는 rig의 fixed 파트여야 한다")
         pkg = None
         if package_id is not None:
             pkg = self._projects.load().package(package_id)

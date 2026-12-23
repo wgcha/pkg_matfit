@@ -94,7 +94,9 @@ def test_project_import_registers_globally_and_is_idempotent(env):
 def test_legacy_project_copy_wins_and_migrates(env):
     lib, rigs, root, proj, io = env
     legacy = RigService(LocalProjectFiles(proj), io)
-    legacy.import_rig(FULL_RIG, "old_rig")
+    own = proj / "own.k"                                       # 라이브러리에 없는 원본(같은 원본이면 복사하지 않는다)
+    own.write_bytes(b"$ own rig\n" + FULL_RIG.read_bytes())
+    legacy.import_rig(own, "old_rig")
     legacy.import_rig(STANDIN, "clash")
     lib.register("rig", FULL_RIG, "clash")                     # 같은 ID, 다른 원본
     assert rigs.origin("old_rig") == "project" and rigs.origin("clash") == "project"
@@ -105,3 +107,15 @@ def test_legacy_project_copy_wins_and_migrates(env):
     again = {m.rig_id: m.status for m in rigs.migrate_to_library()}
     assert again == {"old_rig": "same", "clash": "same"}
     assert rigs.get("clash").model.sha256 == legacy.get("clash").model.sha256   # 프로젝트 복사본 우선
+
+
+def test_migrate_skips_copy_when_library_has_same_source_under_another_id(env):
+    """원본 sha256이 같은 시험기가 라이브러리에 있으면 다른 ID라도 복사하지 않는다(단계 25 §6, `add_variant` 사본이
+    라이브러리를 늘리지 않게). 프로젝트 복사본은 그대로 쓴다."""
+    lib, rigs, root, proj, io = env
+    lib.register("rig", FULL_RIG, "rig_a")
+    legacy = RigService(LocalProjectFiles(proj), io)
+    legacy.import_rig(FULL_RIG, "old_rig")
+    [item] = rigs.migrate_to_library()
+    assert (item.rig_id, item.library_id, item.status) == ("old_rig", "rig_a", "same")
+    assert not (root / "rigs/old_rig").exists() and rigs.origin("old_rig") == "project"
