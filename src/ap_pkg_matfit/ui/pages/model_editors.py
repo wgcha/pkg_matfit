@@ -14,13 +14,14 @@ from PySide6.QtCore import QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.application.method_fields import JIG_LIMITS
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_layer_indices,
                                            material_modes, package_height, validate_package)
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
-from ap_pkg_matfit.ui.pages.friction_box import FrictionBox, align_form_labels
+from ap_pkg_matfit.ui.pages.friction_box import FrictionBox, align_form_labels, in_range
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH
 from ap_pkg_matfit.ui.pkg_preview import fmt_mm, overlap_targets
 from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable  # noqa: E402 - 예전 import 경로 호환
@@ -1174,7 +1175,7 @@ class JigEditor(QWidget):
             form.setHorizontalSpacing(8)
             self.spins[kind] = {}
             for (key, _lab), lab in zip(keys, labels):
-                sp = _dspin(0.0, 1000.0, 3, DEFAULT_TEXT)
+                sp = _dspin(*JIG_LIMITS, 3, DEFAULT_TEXT)
                 sp.setFixedWidth(FIELD_WIDTH)
                 self.spins[kind][key] = sp
                 form.addRow(lab, sp)
@@ -1375,7 +1376,7 @@ class BendMethodEditor(QWidget):
             form.setHorizontalSpacing(8)
             self.spins[tid] = {}
             for (key, _lab), lab in zip(keys, labs):
-                sp = _dspin(0.0, 1000.0, 3, DEFAULT_TEXT)
+                sp = _dspin(*JIG_LIMITS, 3, DEFAULT_TEXT)
                 sp.setFixedWidth(FIELD_WIDTH)
                 self.spins[tid][key] = sp
                 form.addRow(lab, sp)
@@ -1488,7 +1489,7 @@ class BendMethodEditor(QWidget):
             if v <= 0:
                 continue
             o = old.get(key)
-            ov[key] = float(o) if o is not None and abs(float(o) - v) <= 5e-4 else v
+            ov[key] = float(o) if o is not None and abs(in_range(sp, float(o)) - v) <= 5e-4 else v
         if tid == self._material_group:
             sm, pm = str(self.support_mat_combo.currentData()), str(self.punch_mat_combo.currentData())
         else:

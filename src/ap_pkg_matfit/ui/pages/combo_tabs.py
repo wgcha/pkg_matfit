@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
@@ -21,6 +22,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
+from ap_pkg_matfit.application.method_fields import merge_edits
 from ap_pkg_matfit.domain.geometry import is_imported, is_tape
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
@@ -410,6 +412,17 @@ class ComboLinkState:
         lines, _ok = cm.confirm_lines(results, relinked=list(pending))
         return (f"확정된 {self.noun}에 확정 모델이 반영 안 된 케이스가 있어 이었습니다(확정을 마치기 전에 앱이 닫힘 등):\n"
                 + "\n".join(lines))
+
+    def save_applies(self, links: Any, kind: str, method_id: str, packages: Sequence[str]) -> Sequence[str]:
+        """대상 표의 저장: 표에 보이던 목록에서 사람이 켜고 끈 것만 지금 파일의 목록에 얹는다(다른 곳에서 바꾼 대상을 되돌리지
+        않는다). 이 화면이 다루지 않는 대상(`takes`: 테이프 시편, 지운 PKG)은 이때 파일에서도 빠진다."""
+        ps = self._app.project_service  # type: ignore[attr-defined]
+        with ps.hold_lock():
+            known = [p for p in ps.load().packages if self.takes(p)]  # type: ignore[attr-defined]
+            now = cm.keep_known({method_id: links.service(kind).method(method_id)}, (), known)[0][method_id]
+            shown, mine = (replace(now, applies_to=tuple(x))
+                           for x in (self.applies.applies, packages))  # type: ignore[attr-defined]
+            return links.set_applies_to(kind, method_id, list(merge_edits(shown, mine, now)[0].applies_to))
 
     def pending_links(self, statuses: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
         """PKG → 확정인데 연결 안 된 케이스(`statuses` = PKG → ComboStatus, 이 방법 행)."""

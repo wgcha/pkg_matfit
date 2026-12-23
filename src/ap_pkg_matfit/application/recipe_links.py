@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import package_test_issue
+from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
@@ -669,6 +670,25 @@ class RecipeLinkService:
         for p in svc.applies_to(mid):
             out += [cid for cid in svc.sync_cases(mid, p) if cid not in out]
         return tuple(out)
+
+    def method_files(self) -> dict[str, str]:
+        """방법 파일(프로젝트 상대 경로) → 내용의 SHA-256("" = 목록에만 있고 파일이 없음). 파일 자리를 아는 종류만
+        (`method_fields.METHOD_RULES`). 화면이 다른 프로그램이 바꾼 방법을 알아볼 때 쓴다(`written_here`)."""
+        from .method_fields import rules_for
+
+        out: dict[str, str] = {}
+        for kind in self.kinds():
+            path_of, svc = rules_for(kind).method_path, self.service(kind)
+            if path_of is None or not callable(getattr(svc, "methods", None)):
+                continue
+            for rel in map(path_of, svc.methods()):  # type: ignore[attr-defined]
+                out[rel] = sha256_bytes(self._files.read_bytes(rel)) if self._files.exists(rel) else ""
+        return out
+
+    def written_here(self, rel: str, sha256: str) -> bool:
+        """`rel`의 지금 내용(`sha256`, "" = 없음)이 이 프로그램이 마지막으로 쓴(지운) 것인가."""
+        last = getattr(self._files, "last_written", None)
+        return callable(last) and last(rel) == sha256
 
     def assign_case(self, case_id: str, condition_id: str, package_id: str) -> str:
         """케이스를 방법 조건 × PKG에 맞춘다(B2, 단계 18 E): 시편 = 그 PKG의 시편(`specimen_for`), 조건 사본(굽힘 조건 칸,

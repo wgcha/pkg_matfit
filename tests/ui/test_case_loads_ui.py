@@ -306,3 +306,56 @@ def test_sync_keeps_only_typed_cells(qapp):  # noqa: ANN001
         "3000", "7", "0.0005", "-1e-08"]
     (new,) = t.changed_cases()
     assert dict(new.load) == {**dict(after.load), "velocity": 3000.0} and not new.end_time_manual
+
+
+def _bend_loads(make_window, tmp_path):  # noqa: ANN001, ANN202
+    """(이 창의 App, 같은 프로젝트를 연 다른 프로그램, 3점굽힘 패널). 케이스 bend_a_front·bend_a_rear."""
+    from tests.fixtures.combo_project import make_combo_project
+
+    fx = make_combo_project(tmp_path, rig=False)
+    app = fx.app()
+    win = make_window(app)
+    win._external_timer.stop()
+    return win, fx.app(), win.pages["model"].bend
+
+
+@pytest.mark.parametrize("way", ["save", "reload"])
+def test_saving_one_load_cell_keeps_loads_changed_elsewhere(make_window, tmp_path, way):
+    """종료 시간만 고쳐 [하중 저장]·[다시 읽기]해도, 그사이 도구나 다른 창이 바꾼 속도·Time step이 표의 옛 값으로 돌아가지 않는다."""
+    win, other, panel = _bend_loads(make_window, tmp_path)
+    ps, cid = other.project_service, "bend_a_rear"
+    ps.set_case_loads([cid], velocity=250.0, dt2ms=-1e-6)
+    panel.loads.set_cell(cid, "end_time", "0.02")
+    if way == "save":
+        assert panel.save_loads()
+    else:
+        win.reload_external()
+    case = ps.load().case(cid)
+    assert dict(case.load) == {"dt2ms": -1e-6, "end_time": 0.02, "velocity": 250.0} and case.end_time_manual
+    row = _ids(panel.loads).index(cid)
+    assert [panel.loads.table.item(row, COL[k]).text() for k in ("velocity", "end_time", "dt2ms")] == [
+        "250", "0.02", "-1e-06"]
+
+
+def test_same_load_cell_changed_on_both_sides_is_told(make_window, tmp_path):
+    _win, other, panel = _bend_loads(make_window, tmp_path)
+    ps, cid = other.project_service, "bend_a_rear"
+    ps.set_case_loads([cid], velocity=250.0, dt2ms=-1e-6)
+    panel.loads.set_cell(cid, "velocity", "300")
+    assert panel.save_loads()
+    assert dict(ps.load().case(cid).load) == {**dict(ps.load().case(cid).load), "velocity": 300.0, "dt2ms": -1e-6}
+    text = panel.load_message.text()
+    assert "다른 곳에서도 바꾼" in text and "속도" in text and "Time step" not in text
+
+
+@pytest.mark.parametrize("key", ["velocity", "end_time", "dt2ms"])
+@pytest.mark.parametrize("text", ["inf", "-inf", "1e999", "nan"])
+def test_loads_refuse_infinite_values(make_window, tmp_path, key, text):
+    """무한대·숫자 아님은 저장하지 않는다(파일에 NaN이 남지 않는다). 일괄 편집도 같다."""
+    _win, other, panel = _bend_loads(make_window, tmp_path)
+    before = other.project_service.manifest_hash()
+    panel.loads.set_cell("bend_a_front", key, text)
+    assert not panel.save_loads() and "숫자여야 합니다" in panel.load_message.text()
+    assert other.project_service.manifest_hash() == before
+    _select(panel.loads, "bend_a_rear")
+    assert panel.loads.bulk_apply(key, text) == 0

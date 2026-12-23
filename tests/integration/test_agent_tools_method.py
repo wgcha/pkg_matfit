@@ -149,6 +149,18 @@ def test_long_methods_are_cut_and_can_be_read_in_parts(world):
     assert len(part["values"]) == 3 and "values_more" not in part and part["base_hash"] == got["base_hash"]
 
 
+def test_long_method_list_is_read_by_the_start_of_the_name(world):
+    ctx, app, _root = world
+    m = app.bend_recipes.method("bend_std")
+    for i in range(24):
+        app.recipe_links.save_method("bend", replace(m, method_id=f"jig_{i:02d}", applies_to=()))
+    got = _ok(ctx, "method_get", {"kind": "bend"})
+    assert got["methods_more"] > 0 and "jig_23" not in [r["method_id"] for r in got["methods"]]
+    part = _ok(ctx, "method_get", {"kind": "bend", "prefix": "jig_2"})
+    assert [r["method_id"] for r in part["methods"]] == ["jig_20", "jig_21", "jig_22", "jig_23"]
+    assert part["methods_more"] == 0
+
+
 def test_unknown_kind_lists_the_known_ones(world):
     ctx, app, _root = world
     err = _err(ctx, "method_get", {"kind": "nope"})
@@ -174,7 +186,7 @@ def test_values_round_trip_to_the_same_bytes(world, kind):
     _confirm(app, kind, TARGETS[kind][0])
     before = _state(root)
     rows = _get(ctx, kind)["values"]
-    same = [(v["path"], "" if v["value"] is None else str(v["value"])) for v in rows]
+    same = [(v["path"], "" if v["value"] is None else str(v["value"])) for v in rows if "read_only" not in v]
     for i in range(0, len(same), 40):
         data = _ok(ctx, "method_patch", _patch_args(ctx, app, kind, *same[i:i + 40]))
         assert data["changed"] == [] and data["reconfirm_packages"] == [] and data["updated_cases"] == []
@@ -231,6 +243,17 @@ def test_one_wrong_value_writes_nothing(world, kind):
         err = _err(ctx, "method_patch", _patch_args(ctx, app, kind, *changes))
         assert err["code"] == "INVALID_INPUT" and err["issues"] and err["hint"] == ["method_get"], bad
     assert _err(ctx, "method_patch", _patch_args(ctx, app, kind))["code"] == "INVALID_INPUT"
+    assert _state(root) == before
+
+
+@pytest.mark.parametrize("kind", ["bend", "rig"])
+def test_values_out_of_the_screen_range_are_refused(world, kind):
+    """화면 칸에 넣을 수 없는 크기와 메모의 널 문자는 도구로도 저장할 수 없다. 범위를 적어 준다."""
+    ctx, app, root = world
+    before = _state(root)
+    for path, text, why in ((EDIT[kind][0], "5000", "0 ~ 1,000 mm 사이의 값"), ("note", "a\x00b", "널 문자")):
+        err = _err(ctx, "method_patch", _patch_args(ctx, app, kind, (path, text)))
+        assert err["code"] == "INVALID_INPUT" and why in err["message"] and err["issues"][0]["path"] == "changes[0].value"
     assert _state(root) == before
 
 
@@ -304,6 +327,86 @@ def test_failure_after_the_file_was_written_restores_everything(world, kind, mon
     assert _state(root) == before
 
 
+def _block_writes(monkeypatch, app, *names: str) -> None:
+    """다른 프로그램이 파일을 쥐고 있어 계속 못 쓰는 상태(이름이 `names`로 끝나는 파일만)."""
+    cls = type(app.project_files)
+    real = cls.write_bytes_atomic
+
+    def write(self, rel, *args, **kw):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if str(rel).endswith(names):
+            raise PermissionError(13, "다른 프로그램이 사용 중")
+        return real(self, rel, *args, **kw)
+
+    monkeypatch.setattr(cls, "write_bytes_atomic", write)
+
+
+def test_undo_restores_the_method_even_if_project_json_stays_locked(world, monkeypatch):
+    """project.json을 끝까지 못 써도 방법 파일은 따로 되돌린다: 확정한 대상이 그대로 남는다."""
+    ctx, app, root = world
+    _confirm(app, "bend", "pkg_a")
+    before = _state(root)
+    args = _patch_args(ctx, app, "bend", ("conditions.rear.span_offset_mm", "0.5"), reconfirm=True)
+    with monkeypatch.context() as mp:
+        _block_writes(mp, app, "project.json")
+        err = _err(ctx, "method_patch", args)
+    assert err["code"] == "INTERNAL" and "되돌리지 못한" not in err["message"]
+    assert _state(root) == before and _get(ctx, "bend")["confirmed"] == ["pkg_a"]
+
+
+def test_undo_tells_what_it_could_not_restore(world, monkeypatch):
+    ctx, app, root = world
+    args = _patch_args(ctx, app, "bend", EDIT["bend"])
+
+    def boom(_self, _method_id, _package_id):  # noqa: ANN001, ANN202
+        _block_writes(monkeypatch, app, _file(root, "bend").name)
+        raise OSError("디스크 오류")
+
+    monkeypatch.setattr(type(app.bend_recipes), "sync_cases", boom)
+    err = _err(ctx, "method_patch", args)
+    assert err["code"] == "INTERNAL" and "되돌리지 못한 파일" in err["message"]
+    assert METHOD_RULES["bend"].method_path("bend_std") in err["message"] and "project.json" not in err["message"]
+
+
+def test_case_set_failure_restores_the_friction_of_the_method(world, monkeypatch):
+    """마찰은 시험 레시피 파일에도 쓴다: 뒤에서 실패하면 그 파일도 처음 내용으로 돌아온다."""
+    ctx, app, root = world
+    ps = app.project_service
+    before, follow = _state(root), ps._method_friction
+
+    def boom(*args):  # noqa: ANN002, ANN202
+        assert follow(*args)[0] == ("bend_std",) and _state(root) != before
+        raise OSError("디스크 오류")
+
+    monkeypatch.setattr(ps, "_method_friction", boom)
+    err = _err(ctx, "case_set", {"case_ids": ["bend_a_front"], "friction_static": 0.2,
+                                 "expected_manifest_hash": ps.manifest_hash()})
+    assert err["code"] == "INTERNAL" and _state(root) == before
+
+
+def test_mesh_checks_are_read_only(world):
+    """메쉬 검사 기준은 합격 여부를 정한다: 읽을 수는 있지만 도구로 느슨하게 할 수 없다."""
+    ctx, app, root = world
+    before = _state(root)
+    names = ("max_aspect_ratio", "min_scaled_jacobian", "gap_tolerance_mm")
+    locked = {v["path"]: v["read_only"] for v in _get(ctx, "rig")["values"] if "read_only" in v}
+    assert sorted(locked) == sorted(f"chit.mesh.{n}" for n in names)
+    for path, value in zip(locked, ("1000000", "-1", "100")):
+        err = _err(ctx, "method_patch", _patch_args(ctx, app, "rig", ("note", "x"), (path, value)))
+        assert err["code"] == "INVALID_INPUT" and "검사 기준은 사람이 화면이나 파일에서 정합니다" in err["message"]
+    assert _state(root) == before
+
+
+def test_too_many_elements_are_stopped_before_the_mesh_is_made(world):
+    """범위 안이어도 요소가 너무 많을 값은 미리보기·확정이 메쉬를 만들기 전에 막고 고칠 칸을 알려 준다."""
+    ctx, app, _root = world
+    _ok(ctx, "method_patch", _patch_args(ctx, app, "rig", ("chit.mesh.pkg_size_mm", "0.0001")))
+    err = _err(ctx, "model_preview", {"kind": "rig", "method_id": CHIT_METHOD_ID, "package_id": "pkg_a"})
+    assert err["code"] == "INVALID_INPUT" and err["issues"][0]["path"] == "chit.mesh.pkg_size_mm"
+    assert "요소가 약" in err["message"] and "패키지" in err["message"]
+    [res] = app.recipe_links.confirm_combos("rig", CHIT_METHOD_ID, ("pkg_a",))
+    assert res.error is not None and "요소가 약" in res.error.message
+
+
 # ---------------------------------------------------------------- case_add
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -338,6 +441,8 @@ def test_case_add_refuses_duplicates_and_non_targets(world, kind):
     assert _err(ctx, "case_add", _add_args(app, kind, package_id="nope"))["code"] == "NOT_FOUND"
     assert _err(ctx, "case_add", _add_args(app, kind, condition_id="nope"))["code"] == "NOT_FOUND"
     assert _err(ctx, "case_add", _add_args(app, kind, case_id="대문자 아님"))["code"] == "INVALID_INPUT"
+    err = _err(ctx, "case_add", _add_args(app, kind, case_id="nul"))       # Windows에서 폴더를 만들 수 없는 이름
+    assert err["code"] == "INVALID_INPUT" and err["issues"][0]["path"] == "case_id" and "nul" in err["message"]
     err = _err(ctx, "case_add", _add_args(app, kind, condition_id=f"{METHODS[kind]}:none"))
     assert err["code"] == "INVALID_INPUT" and CONDITION[kind] in err["message"]
     assert _err(ctx, "case_add", {**_add_args(app, kind), "expected_manifest_hash": "0" * 64})["code"] == "CONFLICT"

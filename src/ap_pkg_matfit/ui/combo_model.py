@@ -31,6 +31,11 @@ def josa(word: str, pair: str) -> str:
     return word + pair.split("/")[0 if batchim else 1]
 
 
+def gone_text(method_id: str) -> str:
+    """고치던 시험 레시피가 그사이 다른 창이나 도구에서 지워졌을 때."""
+    return f"시험 레시피 {method_id}이(가) 다른 곳에서 지워져 고친 값을 저장하지 못했습니다. [다시 읽기]를 누르세요."
+
+
 def step_titles(noun: str = "PKG") -> tuple[str, str, str]:
     """방법·조합 화면의 단계 이름."""
     return "① 시험 조건", f"② 대상 {noun} 검사", f"③ {noun}별 확정"

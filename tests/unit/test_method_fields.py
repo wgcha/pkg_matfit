@@ -75,7 +75,7 @@ def test_paths_are_the_same_as_the_library_comparison():
 def test_every_listed_value_reads_back_to_itself():
     for kind, method in ALL:
         rows = mf.method_fields(kind, method)
-        texts = [(f.path, "" if f.value is None else str(f.value)) for f in rows]
+        texts = [(f.path, "" if f.value is None else str(f.value)) for f in rows if not f.read_only]
         assert mf.apply_changes(kind, method, texts) == method
         assert mf.changed_values(kind, method, method) == ()
 
@@ -180,15 +180,54 @@ def test_rig_values_are_checked_without_a_target():
         return [i.path for i in mf.new_value_issues("rig", method, mf.apply_changes("rig", method, changes))]
 
     assert issues(old, ("chit.tip.diameter_mm", "10")) == []
-    assert issues(old, ("chit.tip.diameter_mm", "-1")) == ["chit.tip.diameter_mm"]
+    assert issues(old, ("chit.tip.diameter_mm", "0")) == ["chit.tip.diameter_mm"]
     assert issues(old, ("chit.supports.span_mm", "8")) == ["chit.supports.span_mm"]
     assert issues(old, ("chit.supports.span_mm", "8"), ("chit.supports.width_mm", "4")) == []      # 마지막 상태로 본다
     assert issues(old, ("chit.tip.material.material", "custom")) == ["chit.tip.material.e_mpa", "chit.tip.material.nu"]
     assert issues(old, ("chit.tip.material.nu", "0.6")) == ["chit.tip.material.nu"]
     broken = replace(old, chit=replace(CHIT, tip=replace(CHIT.tip, diameter_mm=-1.0)))
     assert issues(broken, ("chit.pcb.thickness_mm", "1")) == []
-    assert issues(broken, ("chit.tip.diameter_mm", "-2")) == ["chit.tip.diameter_mm"]
+    assert issues(broken, ("chit.tip.diameter_mm", "0")) == ["chit.tip.diameter_mm"]
     assert issues(broken, ("chit.tip.diameter_mm", "20")) == []
+
+
+@pytest.mark.parametrize("kind,path,text,want", [
+    ("rig", "chit.mesh.pkg_size_mm", "100.5", "0 ~ 100 mm"), ("rig", "chit.mesh.pkg_max_size_n_mm", "11", "0 ~ 10 mm"),
+    ("rig", "chit.tip.offset_a_mm", "-501", "-500 ~ 1,000 mm"), ("rig", "chit.mesh.tip_radial_divisions", "65", "1 ~ 64"),
+    ("rig", "chit.pcb.material.rho", "1.95", "0 ~ 1e-07"), ("rig", "chit.contacts.friction", "1.5", "0 ~ 1"),
+    ("bend", "jig_overrides.jig_length_mm", "1500", "0 ~ 1,000 mm"), ("bend", "friction_decay", "2000", "0 ~ 1,000 s/mm"),
+    ("bend", "conditions.rear.span_offset_mm", "-1001", "-1,000 ~ 1,000 mm"),
+    ("bend", "conditions.rear.friction_static", "1.1", "0 ~ 1")])
+def test_values_out_of_range_say_the_range(kind, path, text, want):
+    [(where, message)] = _refuse(kind, BEND if kind == "bend" else RIG, (path, text))
+    assert where == "changes[0].value" and f": {want} " in message and "사이의 값을 넣으세요" in message
+
+
+def test_every_limit_points_at_a_real_value():
+    """범위 표의 경로가 모두 실제 칸이고(오타 없음), 처음 값은 모두 범위 안이다."""
+    both = replace(BEND, conditions=tuple(replace(c, friction_static=0.1, friction_dynamic=0.1, friction_decay=1.0,
+                                                  jig_overrides=(("support_span_mm", 9.0),)) for c in BEND.conditions))
+    for kind, method in (("bend", both), ("rig", RIG)):
+        limits, rows = mf.METHOD_RULES[kind].limits, _values(kind, method)
+        used = {p for p in limits for f in rows if mf._match(p, f) is not None}
+        assert used == set(limits)
+        assert mf.apply_changes(kind, method, [(p, str(v)) for p, v in rows.items() if v is not None
+                                               and mf._under(limits, p) is not None]) == method
+
+
+def test_mesh_checks_can_be_read_but_not_changed():
+    rows = {f.path: f for f in mf.method_fields("rig", RIG)}
+    for name, value in (("max_aspect_ratio", "100"), ("min_scaled_jacobian", "0"), ("gap_tolerance_mm", "1")):
+        assert rows[f"chit.mesh.{name}"].value is not None and rows[f"chit.mesh.{name}"].read_only
+        [(where, message)] = _refuse("rig", RIG, (f"chit.mesh.{name}", value))
+        assert where == "changes[0].path" and "검사 기준은 사람이 화면이나 파일에서 정합니다" in message
+    assert not rows["chit.mesh.pkg_size_mm"].read_only
+
+
+def test_note_refuses_a_null_character():
+    [(where, message)] = _refuse("bend", BEND, ("note", "a\x00b"))
+    assert where == "changes[0].value" and "널 문자" in message
+    assert mf.apply_changes("bend", BEND, [("note", "두 줄\n글")]).note == "두 줄\n글"
 
 
 def test_defaults_only_for_the_default_jig():
@@ -205,6 +244,67 @@ def test_unused_groups_follow_the_load_and_the_rig_board():
     assert unused(replace(RIG, chit=replace(CHIT, load_type="bending"))) == ("chit.plate",)
     assert unused(replace(RIG, chit=replace(CHIT, rig_board_pid=7))) == ("chit.supports", "chit.plate", "chit.pcb")
     assert mf.rules_for("bend").unused(BEND) == ()
+
+
+# ---------------------------------------------------------------- 합치기(고친 칸만 저장)
+
+def _bend(method: BendMethod = BEND, note: str | None = None, *, conditions=(), **jig) -> BendMethod:
+    """`method`에서 지그 값·조건의 스팬 이동·메모를 바꾼 것."""
+    offsets = dict(conditions)
+    return replace(method, note=method.note if note is None else note,
+                   jig_overrides=tuple({**dict(method.jig_overrides), **jig}.items()),
+                   conditions=tuple(replace(c, span_offset_mm=offsets.get(c.key, c.span_offset_mm))
+                                    for c in method.conditions))
+
+
+def test_only_the_edited_values_go_onto_the_file():
+    """사람은 지그 값 하나와 front를, 밖에서는 다른 지그 값·rear·메모·마찰을 바꿨다: 둘 다 남는다."""
+    mine = _bend(punch_radius_mm=1.5, conditions={"front": 0.1}.items())
+    theirs = replace(_bend(note="밖에서", support_span_mm=10.0, conditions={"rear": 0.7}.items()), friction_static=0.3)
+    merged, clashes = mf.merge_edits(BEND, mine, theirs)
+    assert clashes == ()
+    assert dict(merged.jig_overrides) == {"support_span_mm": 10.0, "punch_radius_mm": 1.5}
+    assert [c.span_offset_mm for c in merged.conditions] == [0.1, 0.7]
+    assert (merged.note, merged.friction_static) == ("밖에서", 0.3)
+    assert mf.merge_edits(BEND, BEND, theirs) == (theirs, ()) and mf.merge_edits(BEND, mine, BEND) == (mine, ())
+
+
+def test_nested_values_and_targets_merge():
+    """소형충격: 치수 묶음 안의 칸마다. 대상 목록은 넣고 뺀 이름마다."""
+    mine = replace(RIG, chit=replace(CHIT, tip=replace(CHIT.tip, initial_gap_mm=0.05)), applies_to=("pkg_a", "pkg_b"))
+    theirs = replace(RIG, chit=replace(CHIT, tip=replace(CHIT.tip, diameter_mm=18.0),
+                                       mesh=replace(CHIT.mesh, pcb_min_layers=4)), applies_to=("pkg_a", "pkg_c"))
+    merged, clashes = mf.merge_edits(RIG, mine, theirs)
+    assert clashes == () and merged.applies_to == ("pkg_a", "pkg_c", "pkg_b")
+    assert (merged.chit.tip.initial_gap_mm, merged.chit.tip.diameter_mm, merged.chit.mesh.pcb_min_layers) == (0.05, 18.0, 4)
+    assert mf.merge_edits(RIG, replace(RIG, applies_to=()), theirs)[0].applies_to == ("pkg_c",)
+
+
+def test_both_sides_changed_the_same_value():
+    """같은 칸을 양쪽에서 다르게 바꿨으면 사람이 고친 값을 쓰고 경로를 돌려준다. 같은 값으로 바꿨으면 알릴 것이 없다."""
+    mine = replace(_bend(support_span_mm=11.0, conditions={"rear": 0.1}.items()), support_material="steel")
+    theirs = replace(_bend(support_span_mm=10.0, conditions={"rear": 0.7}.items()), support_material="steel")
+    merged, clashes = mf.merge_edits(BEND, mine, theirs)
+    assert merged == mine and clashes == ("jig_overrides.support_span_mm", "conditions.rear.span_offset_mm")
+    note = mf.clash_note("bend", clashes)
+    assert note == "다른 곳에서도 바꾼 값은 화면 값으로 저장했습니다: 지지 스팬, 조건 rear 스팬 이동"
+    assert mf.clash_note("bend", ()) == "" and "외 2개" in mf.clash_note("rig", [
+        f"chit.{p}" for p in ("tip.diameter_mm", "tip.length_mm", "pcb.thickness_mm", "pcb.size_a_mm", "pcb.size_b_mm")])
+
+
+def test_removed_and_added_items_merge():
+    """지그 값을 비우거나 조건을 빼고 더한 것도 그 항목만: 밖에서 고친 항목을 뺐으면 알린다."""
+    third = BendMethodCondition("front_2", "front")
+    added = replace(BEND, conditions=(*BEND.conditions, third))
+    outside = replace(BEND, conditions=(BEND.conditions[0], replace(BEND.conditions[1], span_offset_mm=0.7)))
+    merged, clashes = mf.merge_edits(BEND, added, outside)
+    assert [c.key for c in merged.conditions] == ["front", "rear", "front_2"] and clashes == ()
+    assert merged.conditions[1].span_offset_mm == 0.7
+    dropped = replace(BEND, conditions=BEND.conditions[:1], jig_overrides=())
+    merged, clashes = mf.merge_edits(BEND, dropped, added)
+    assert [c.key for c in merged.conditions] == ["front", "front_2"] and merged.jig_overrides == () and clashes == ()
+    merged, clashes = mf.merge_edits(BEND, dropped, outside)
+    assert [c.key for c in merged.conditions] == ["front"] and clashes == ("conditions.rear",)
 
 
 # ---------------------------------------------------------------- 표에 없는 종류(새 시험)

@@ -307,11 +307,12 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 
 | 도구 | 입력 | 출력 `data` | 오류 (hint) |
 | --- | --- | --- | --- |
-| `method_get` | **`kind`**, `method_id`(안 줌 = 목록), `prefix: string`(path 앞부분, 길 때 나눠 읽기) | 목록: `methods[{method_id, applies_to[], confirmed[], condition_ids[], error}]`(≤20). 하나: `{kind, method_id, applies_to[], confirmed[], condition_ids[], base_hash, values[{path, value, unit, label, choices?, default?}], unused[](지금 값에서는 모델에 쓰지 않는 묶음), issues[{path, message, severity}]}`(issues ≤10). 못 고치는 칸(시험 종류·시험기·번호 시작값·대상·라이브러리 참조)은 `values`에 없다 | NOT_FOUND, INVALID_INPUT (`combo_status`) |
+| `method_get` | **`kind`**, `method_id`(안 줌 = 목록), `prefix: string`(path 앞부분, 길 때 나눠 읽기. 목록에서는 method_id 앞부분) | 목록: `methods[{method_id, applies_to[], confirmed[], condition_ids[], error}]`(≤20). 하나: `{kind, method_id, applies_to[], confirmed[], condition_ids[], base_hash, values[{path, value, unit, label, choices?, default?, read_only?}], unused[](지금 값에서는 모델에 쓰지 않는 묶음), issues[{path, message, severity}]}`(issues ≤10). 못 고치는 칸(시험 종류·시험기·번호 시작값·대상·라이브러리 참조)은 `values`에 없다 | NOT_FOUND, INVALID_INPUT (`combo_status`) |
 | `method_patch` | **`kind`**, **`method_id`**, **`base_hash`**, **`changes: array`**(1–40)`<{`**`path`**`, `**`value: string`**`}>`, `reconfirm: boolean =false`, H | `{kind, method_id, changed[{path, old, new}], reconfirm_packages[], updated_cases[], issues[], base_hash, manifest_hash}`. 모두 넣은 마지막 상태로 검사하고 하나라도 틀리면 쓰지 않는다. 값이 그대로면 파일을 쓰지 않는다 | CONFLICT `method_changed`(`method_get`)·`hash_mismatch`, INVALID_INPUT (`method_get`, issues path = `changes[i].path\|value` 또는 값의 경로), INVALID_STATE `reconfirm_needed` + `package_ids`(`method_patch`·`combo_confirm`), NOT_FOUND |
 | `case_add` | **`kind`**, **`condition_id`**, **`package_id`**, `case_id`(안 줌 = `<조건>_<PKG>`, 있으면 `_l2` …), `role: enum fit\|validation =fit`, H | `{case_id, kind, condition_id, package_id, specimen_id, test_id, role, velocity_mm_s, mass_g, dt2ms_s, end_time_s, …, linked, combo_state, manifest_hash}`. 해석 계획 파일에는 넣지 않는다 | CONFLICT, NOT_FOUND, INVALID_INPUT(이미 있는 ID, 없는 조건, 대상이 아닌 PKG → `combo_confirm`) |
 
 - 시험 종류마다 다른 것(값 이름, 못 고치는 칸, 지그 항목, 값 검사, 방법 파일 위치)은 `application/method_fields.METHOD_RULES` 한 줄이다. 도구 코드에는 종류 이름이 없고, 표에 없는 종류도 이름 없이 경로만으로 동작한다.
+- 메쉬 검사 기준(소형충격 `chit.mesh.max_aspect_ratio·min_scaled_jacobian·gap_tolerance_mm`)은 `method_get`에 보이지만(`read_only` = 까닭) `method_patch`로 고칠 수 없다: 합격 여부를 정하는 값은 사람이 화면이나 파일에서 정한다. 값의 상·하한은 같은 표의 `limits`이고 화면 칸의 범위도 이 값을 쓴다.
 - 값은 글로 받는다(§4: 타입 배열 금지). 저장 검사(`check_method`)가 보지 않는 값(소형충격 치수·재료·메쉬)은 종류 규칙의 `check`가 보고, 이번에 새로 생긴 오류만 거절한다. 대상 하나하나와 맞는지는 막지 않고 `issues`로 알린다(확정이 거절한다).
 
 **0.10.0(같은 단계, `stage27c-tape-tab.md` §6·§9)**: 도구와 입력은 그대로이고 `fit_advise` 응답에 선택 칸 하나를 더했다.

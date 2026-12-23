@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.application.method_fields import METHOD_RULES
 from ap_pkg_matfit.domain.chit_spec import (ChitMeshSpec, ChitSpec, ElasticSpec, PcbSpec, PlacementSpec, PlateSpec,
                                             RigRecipeDraft, SupportSpec, TipSpec)
 from ap_pkg_matfit.domain.friction import normalize_friction
@@ -149,8 +150,17 @@ class Field:
     integer: bool = False
 
 
-def _f(key: str, label: str, lo: float = 0.0, hi: float = 1000.0, decimals: int = 3) -> Field:
-    return Field(key, label, lo, hi, decimals)
+def value_path(key: str) -> str:
+    """폼 칸 키 → 방법 값의 경로(`application.method_fields`)."""
+    group, _, name = key.partition(".")
+    return f"chit.pcb.material.{name}" if group == "pcb" and name in ("e_mpa", "nu", "rho") else f"chit.{key}"
+
+
+def _f(key: str, label: str, decimals: int = 3, integer: bool = False) -> Field:
+    """숫자 칸. 범위는 도구와 같은 `METHOD_RULES`의 값을 화면 단위로."""
+    scale = RHO_SCALE if key == "pcb.rho" else 1.0
+    lo, hi = (round(v * scale, 6) for v in METHOD_RULES[RIG_LINK_KIND].limits[value_path(key)])
+    return Field(key, label, lo, hi, decimals, integer)
 
 
 # 그룹 → (제목, 숫자 칸). 선택 칸(load_type·side·rotation·tip.material·plate.pocket)은 패널이 따로 둔다.
@@ -158,38 +168,33 @@ GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
     ("supports", "지그 지지 L/R [mm]", (
         _f("supports.thickness_mm", "두께"), _f("supports.width_mm", "폭 a"),
         _f("supports.length_mm", "길이 b"), _f("supports.span_mm", "간격(중심)"),
-        _f("supports.offset_a_mm", "오프셋 a", -500.0), _f("supports.offset_b_mm", "오프셋 b", -500.0))),
+        _f("supports.offset_a_mm", "오프셋 a"), _f("supports.offset_b_mm", "오프셋 b"))),
     ("plate", "받침판 [mm]", (
         _f("plate.thickness_mm", "두께"), _f("plate.size_a_mm", "크기 a"),
-        _f("plate.size_b_mm", "크기 b"), _f("plate.offset_a_mm", "오프셋 a", -500.0),
-        _f("plate.offset_b_mm", "오프셋 b", -500.0), _f("plate.groove_width_mm", "홈 폭 a"))),
+        _f("plate.size_b_mm", "크기 b"), _f("plate.offset_a_mm", "오프셋 a"),
+        _f("plate.offset_b_mm", "오프셋 b"), _f("plate.groove_width_mm", "홈 폭 a"))),
     ("pcb", "PCB [mm]", (
         _f("pcb.thickness_mm", "두께"), _f("pcb.size_a_mm", "크기 a"), _f("pcb.size_b_mm", "크기 b"),
-        _f("pcb.offset_a_mm", "오프셋 a", -500.0), _f("pcb.offset_b_mm", "오프셋 b", -500.0),
-        Field("pcb.e_mpa", "E [MPa]", 0.0, 1.0e7, 0), _f("pcb.nu", "ν", 0.0, 0.499),
-        _f("pcb.rho", "ρ [g/cm³]", 0.0, 100.0))),
+        _f("pcb.offset_a_mm", "오프셋 a"), _f("pcb.offset_b_mm", "오프셋 b"),
+        _f("pcb.e_mpa", "E [MPa]", 0), _f("pcb.nu", "ν"), _f("pcb.rho", "ρ [g/cm³]"))),
     ("placement", "패키지 위치 [mm]", (
-        _f("placement.offset_a_mm", "오프셋 a", -500.0), _f("placement.offset_b_mm", "오프셋 b", -500.0))),
+        _f("placement.offset_a_mm", "오프셋 a"), _f("placement.offset_b_mm", "오프셋 b"))),
     ("tip", "충격체 팁 [mm]", (
         _f("tip.diameter_mm", "지름"), _f("tip.length_mm", "길이"),
-        _f("tip.cap_radius_mm", "곡률 R (0=평팁)", 0.0, 10000.0),
-        _f("tip.initial_gap_mm", "초기 간격", 0.0, 100.0, 4),
-        _f("tip.offset_a_mm", "오프셋 a", -500.0), _f("tip.offset_b_mm", "오프셋 b", -500.0))),
+        _f("tip.cap_radius_mm", "곡률 R (0=평팁)"), _f("tip.initial_gap_mm", "초기 간격", 4),
+        _f("tip.offset_a_mm", "오프셋 a"), _f("tip.offset_b_mm", "오프셋 b"))),
     ("mesh", "메쉬 크기 [mm]", (
-        _f("mesh.fixture_size_mm", "지그", 0.0, 100.0), _f("mesh.pcb_size_mm", "PCB", 0.0, 100.0),
-        _f("mesh.pkg_size_mm", "패키지", 0.0, 100.0),
-        _f("mesh.pkg_max_size_n_mm", "패키지 n 최대", 0.0, 10.0),
-        _f("mesh.tip_axial_size_mm", "팁 축 방향", 0.0, 100.0),
-        Field("mesh.tip_quadrant_divisions", "팁 사분면 분할", 1, 64, 0, True),
-        Field("mesh.tip_radial_divisions", "팁 반경 분할", 1, 64, 0, True),
-        _f("mesh.tip_cap_size_mm", "팁 곡면 요소 (0=끔)", 0.0, 100.0),
-        Field("mesh.tip_cap_angle_deg", "팁 곡면 각도 [°] (0=끔)", 0.0, 44.0, 2),
-        _f("mesh.tip_front_size_mm", "팁 앞면 첫 층 (0=끔)", 0.0, 100.0))),
+        _f("mesh.fixture_size_mm", "지그"), _f("mesh.pcb_size_mm", "PCB"), _f("mesh.pkg_size_mm", "패키지"),
+        _f("mesh.pkg_max_size_n_mm", "패키지 n 최대"), _f("mesh.tip_axial_size_mm", "팁 축 방향"),
+        _f("mesh.tip_quadrant_divisions", "팁 사분면 분할", 0, True),
+        _f("mesh.tip_radial_divisions", "팁 반경 분할", 0, True),
+        _f("mesh.tip_cap_size_mm", "팁 곡면 요소 (0=끔)"), _f("mesh.tip_cap_angle_deg", "팁 곡면 각도 [°] (0=끔)", 2),
+        _f("mesh.tip_front_size_mm", "팁 앞면 첫 층 (0=끔)"))),
 )
 # 지그↔시편 마찰(단계 18 D2, `ContactOptions`): 패널 '지그↔시편 마찰' 묶음(FrictionBox)이 채운다. 동적 μd는 None = μs
 FRICTION_FIELDS: tuple[Field, ...] = (
-    Field("contacts.friction", "정적 μs", 0.0, 1.0, 3), Field("contacts.friction_dynamic", "동적 μd", 0.0, 1.0, 3),
-    Field("contacts.friction_decay", "감쇠 DC", 0.0, 1000.0, 6))
+    _f("contacts.friction", "정적 μs"), _f("contacts.friction_dynamic", "동적 μd"),
+    _f("contacts.friction_decay", "감쇠 DC", 6))
 FRICTION_KEYS = tuple(f.key for f in FRICTION_FIELDS)
 FIELDS: dict[str, Field] = {f.key: f for _, _, fs in GROUPS for f in fs}
 FIELDS.update({f.key: f for f in FRICTION_FIELDS})
@@ -321,20 +326,20 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
     return replace(draft, chit=chit)
 
 
+def _same_value(key: str, a: Any, b: Any) -> bool:
+    f = FIELDS.get(key)
+    return a == b or (f is not None and _close(a, b, f.decimals))       # a == b: None(동적 μd 비움)도 같은 값
+
+
 def same_values(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     """폼 값 두 벌이 표시 정밀도 안에서 같은가(미확정 변경 표시용)."""
-    for k in set(a) | set(b):
-        if k not in a or k not in b:
-            return False
-        if a[k] == b[k]:            # 같은 값(None 포함: 동적 μd 비움)
-            continue
-        f = FIELDS.get(k)
-        if f is None:
-            if a[k] != b[k]:
-                return False
-        elif not _close(a[k], b[k], f.decimals):
-            return False
-    return True
+    return set(a) == set(b) and all(_same_value(k, a[k], b[k]) for k in a)
+
+
+def edited_values(values: Mapping[str, Any], shown: Mapping[str, Any]) -> dict[str, Any]:
+    """폼을 채운 직후에 보이던 값(`shown`)과 달라진 칸만. 저장된 값이 칸 범위 밖이거나 목록에 없어 화면에 다르게 보인 칸은
+    사람이 고친 것이 아니므로 빠진다."""
+    return {k: v for k, v in values.items() if k not in shown or not _same_value(k, v, shown[k])}
 
 
 def check_values(values: Mapping[str, Any]) -> list[tuple[str, str]]:
