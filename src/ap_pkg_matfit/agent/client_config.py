@@ -30,10 +30,10 @@ RECORD_NAME_LISTS = ("excluded_builtin", "created")     # 기록에서 해제에
 
 
 def server_args(project: str | None, mode: Mode | str, client_name: str | None = None,
-                toolset: str | None = None) -> list[str]:
-    """`python <args>`로 MCP stdio 서버를 띄우는 인자(`-m ap_pkg_matfit.cli mcp …`). `project`가 None이면 프로젝트 없이
-    시작한다(프로그램 단위, §10.4)."""
-    args = ["-m", "ap_pkg_matfit.cli", "mcp"]
+                toolset: str | None = None, frozen: bool = False) -> list[str]:
+    """`python <args>`로 MCP stdio 서버를 띄우는 인자(`-m ap_pkg_matfit.cli mcp …`, 설치본 `matfit.exe`면 `mcp …`).
+    `project`가 None이면 프로젝트 없이 시작한다(프로그램 단위, §10.4)."""
+    args = ["mcp"] if frozen else ["-m", "ap_pkg_matfit.cli", "mcp"]
     if project is not None:
         args += ["--project", str(project)]
     args += ["--mode", str(Mode(mode))]
@@ -44,11 +44,11 @@ def server_args(project: str | None, mode: Mode | str, client_name: str | None =
     return args
 
 
-def server_entry(python: str, workspace: str, mode: Mode | str, client_name: str | None = GEMINI_CLIENT_NAME
-                 ) -> dict[str, Any]:
+def server_entry(python: str, workspace: str, mode: Mode | str, client_name: str | None = GEMINI_CLIENT_NAME,
+                 frozen: bool = False) -> dict[str, Any]:
     """`mcpServers.matfit` 항목(Gemini CLI 형식: command·args·cwd·timeout·trust·description). 서버는 프로젝트 없이
     시작하고(args에 `--project` 없음) 작업 폴더(`cwd`)는 workspace다(§10.4)."""
-    return {"command": str(python), "args": server_args(None, mode, client_name), "cwd": str(workspace),
+    return {"command": str(python), "args": server_args(None, mode, client_name, frozen=frozen), "cwd": str(workspace),
             "timeout": GEMINI_TIMEOUT_MS, "trust": False, "description": SERVER_DESCRIPTION}
 
 

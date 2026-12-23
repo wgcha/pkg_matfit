@@ -47,6 +47,7 @@ from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.infrastructure.execution.frozen_app import is_frozen, update_waiting  # noqa: F401 - cli가 쓴다
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.agent_settings import (
     FileAgentPolicySource, FileApprovalKeyStore, read_run_statuses,

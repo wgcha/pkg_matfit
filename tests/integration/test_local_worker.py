@@ -145,6 +145,7 @@ def test_worker_command_dev_and_frozen(monkeypatch, tmp_path):
     assert cmd[:4] == [sys.executable, "-m", "ap_pkg_matfit", "worker"]
     assert cmd[cmd.index("--generation") + 1] == "3" and "--project" in cmd and "--profile" in cmd
     monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "AP_PKG_MatFit.exe"))
     cmd = worker_command(str(tmp_path), 4)
     assert cmd[:2] == [sys.executable, "worker"] and "-m" not in cmd
     assert lw._child_env()["PYINSTALLER_RESET_ENVIRONMENT"] == "1"

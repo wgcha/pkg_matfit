@@ -25,7 +25,7 @@ from ap_pkg_matfit.cli import main
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
 ROOT = Path(__file__).resolve().parents[2]
-PY = "/opt/py/bin/python"
+PY = os.path.abspath("/opt/py/bin/python")     # Windows에서는 드라이브가 붙는다(console_python이 절대 경로로 만든다)
 T1 = datetime(2026, 12, 16, 10, 0, 0)
 T2 = datetime(2026, 12, 16, 10, 0, 5)
 NO_GEMINI = {"which": lambda name: None}
@@ -513,7 +513,7 @@ def test_run_flow_connects_install_folder_and_runs_client_there(tmp_path, capsys
     assert main(RUN) == 7                                              # gemini 종료 코드 그대로
     out = capsys.readouterr()
     (call,) = cli_env["calls"]
-    assert call["cmd"] == ["/opt/bin/gemini"] and call["cwd"] == str(install) and not call["kw"]   # 작업 폴더 = 설치
+    assert call["cmd"] == ["/opt/bin/gemini"] and call["cwd"] == str(install) and set(call["kw"]) == {"env"}   # 작업 폴더 = 설치
     assert call["sigint"] is AC._ignore_sigint                         # 실행 중에는 Ctrl+C를 gemini에 맡김
     assert signal.getsignal(signal.SIGINT) is sigint_before           # 끝나면 되돌림
     entry = _read(install)["mcpServers"][SERVER_KEY]
