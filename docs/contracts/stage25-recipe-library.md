@@ -92,24 +92,33 @@ class RecipeLibraryKind:                      # application/recipe_library_kinds
     method_type: type
     subject: str = "PKG"                      # 화면 글: 테이프는 "시편"
     skip: tuple[str, ...] = ("method_id", "applies_to", "library_ref", "note")     # body·비교에서 빼는 칸
+    hidden: tuple[str, ...] = ()              # body에는 넣지만 비교·표시에서 빼는 경로(rig: "rig.rig_id")
 
     def body(self, method) -> dict: ...                                  # to_jsonable − skip
     def method(self, body: Mapping, method_id: str): ...                 # decode(applies_to=(), library_ref="", note="")
     def draft(self, service, template: Mapping, rig_id: str | None): ... # template → 방법(없는 종류는 INVALID_INPUT)
     def rig(self, method) -> RigConfig | None: return None               # 시험기를 쓰는 종류만
     def with_rig(self, method, config: RigConfig): ...
-    def values(self, method) -> Mapping[str, object]: ...                # flatten − skip − 표시용이 아닌 칸(rig.rig_id)
+    def with_rigs(self, service, rigs): return service                   # 시험기 목록 rigs(해 보는 사본)를 보는 확정 서비스
+    def values(self, method) -> Mapping[str, object]: ...                # flatten − skip − hidden
     def summary(self, method) -> tuple[str, str]: ...                    # 목록의 "시험"·"방향" 글
+    def template_summary(self, template) -> tuple[str, str]: ...         # 같은 글을 시험기 없이 template에서(목록용)
     def supports(self, package) -> bool: ...                             # 이 종류를 적용할 수 있는 대상(PKG·시편)
     def package_issues(self, service, method, package) -> tuple[Issue, ...]: ...    # 치수 검사(메쉬 없이, 쓰기 없음)
     def context(self, service, method) -> dict[str, str]: ...            # 등록 때 함께 남길 외부 설정 해시
+    def context_warnings(self, service, method, context) -> tuple[str, ...]: ...    # 그 해시가 이 프로젝트와 다를 때 글
 ```
+
+`method(body, …)`는 이 프로그램의 DTO에 없는 칸이 있으면 INVALID_INPUT이다(새 프로그램에서 등록한 값을 조용히 버리지 않는다).
 
 `service` = 그 종류 확정 서비스(`RecipeLinkService.service(kind)`).
 
 확정 서비스에 더하는 공개 메서드(지금 계산을 밖으로 낸 것, 동작 불변):
 - `RigRecipeService.draft_method(method_id, rig_id, load_type, side) -> RigMethod`: ID 중복 검사·적용 PKG 없이 초안(쓰기 없음). `new_method`가 이것을 쓴다.
 - `BendRecipeService.package_issues(method, package)`·`RigRecipeService.package_issues(method, package) -> tuple[Issue, ...]`: 저장하지 않은 방법 × PKG 치수 검사. `method_issues`가 이것을 쓴다(결과 글·경로 불변).
+- `check_method(method) -> method`(두 서비스, `ComboSource`): `save_method`의 저장 검사와 정리만(쓰기 없음). `save_method`가 이것을 쓴다. 계획이 저장 거절(없는 메쉬 설정, 케이스가 쓰는 조건 지우기 등)을 미리 같은 글로 알린다.
+- `combo_status(method_id, package_id, method=None)`: `method`를 주면 저장본 대신 그 값으로 본다(등록은 한 번 읽은 저장본, 바꾸기 계획은 저장할 값).
+- `RigRecipeService.with_rigs(rigs)`: 다른 시험기 목록(`ProjectRigs.trial()`)을 보는 사본. `BendRecipeService.mesh_hash(mesh_id)`: 메쉬 설정 내용 해시.
 
 ## 5. 저장소 API
 
@@ -143,6 +152,9 @@ def apply_config(self, want: RigConfig, rig_id: str) -> RigRecord               
 def add_variant(self, want: RigConfig, source_id: str) -> RigRecord                  # 같은 .k를 새 ID로 프로젝트에 추가하고 설정 적용
 def restore_config(self, config: RigConfig) -> RigRecord                             # 불러오기 실패 때 되돌리기
 def global_rig_id(self, rig_id: str) -> str | None                                   # 원본이 같은 내장·라이브러리 시험기 ID(등록 때)
+def global_config(self, rig_id: str) -> RigConfig | None                             # 그 시험기의 전역 설정(프로젝트에서 바꾸기 전 값)
+def trial(self) -> TrialRigs                                                         # 쓰지 않고 해 보는 사본: 위 판정·맞춤과 같은 코드
+def drop_variant(self, rig_id: str) -> None                                          # 불러오기 실패 때 방금 추가한 시험기 지우기
 ```
 
 `match_config` 판정(원본 sha256이 같은 시험기만 후보, 같은 ID 먼저):
@@ -194,13 +206,16 @@ def register(self, kind, method_id, recipe_id, new: bool, base_rev, note="") -> 
 ```
 
 - **불러오기.** 새 방법으로 저장한다(기존 방법을 덮어쓰지 않는다). ID는 `pick.method_id` → 레시피 ID → `<id>_2` …. 적용 PKG = 고른 PKG 중 `supports`를 통과하고 조합 ID 규칙에 맞는 것. 치수 검사에 걸린 PKG도 적용은 하고 사유만 알린다(불러온 뒤 고친다). `template` 레시피는 `rig_id`(없으면 `chit_standin`)로 채운다. `body` 레시피는 `rig_id`를 무시하고 저장된 시험기를 쓴다.
-- 여러 개를 한 번에 불러올 때 계획은 앞 레시피가 바꿀 시험기 설정·새 ID까지 반영해 순서대로 계산한다. 하나가 실패해도 나머지는 계속한다(실패 = `error`). 실패한 레시피가 바꾼 시험기 설정은 되돌린다.
+- `pick.method_id`를 직접 주었는데 이미 있는 ID면 오류다(번호를 붙이지 않는다). 적용하지 않은 PKG는 `warnings`에 사유를 넣는다.
+- `affected`는 고른 `rig_choice` 기준이다: `conflict`에서 `add`면 비고, `replace`면 그 시험기를 쓰는 다른 방법의 확정 조합이 든다. `error`가 있으면 비운다.
+- 여러 개를 한 번에 불러올 때 계획은 앞 레시피가 바꿀 시험기 설정·새 ID까지 반영해 순서대로 계산한다. 하나가 실패해도 나머지는 계속한다(실패 = `error`). 실패한 레시피가 바꾼 시험기 설정은 되돌린다(새로 추가한 시험기·저장된 방법은 지운다).
 - `context`의 메쉬 설정 해시가 이 프로젝트와 다르면 경고("메쉬 설정 X의 내용이 등록 때와 다릅니다").
 - 저장은 `RecipeLinkService.save_method`로만 한다(조건 사본 동기화). 라이브러리는 케이스를 만들거나 고치지 않는다.
-- **상태.** `same`/`changed` = 참조 버전의 값과 저장된 방법의 값 비교. `template` 버전은 방법의 시험기로 채워 비교한다. 참조한 레시피·버전이 이 PC에 없거나 sha가 다르면 `unknown`. `newer` = 최신 버전 번호가 참조보다 크거나, 같은 번호의 기본 레시피 sha가 달라졌다. 자동으로 바꾸지 않는다.
-- **바꾸기(`update`).** 방법 값을 그 버전으로 바꾼다(ID·적용 PKG·`note`는 유지). 케이스가 쓰는 조건 키를 지우게 되면 확정 서비스가 거절한다(그 글 그대로). `affected` = 재확정이 필요해지는 조합 ID(확정 상태인 것만).
+- **상태.** `same`/`changed` = 참조 버전의 값과 저장된 방법의 값 비교. `template` 버전은 방법의 시험기로 채워 비교한다(시험기 설정이 없는 레시피이므로 설정 차이는 바뀐 값이 아니다). 참조한 레시피·버전이 이 PC에 없거나 sha가 다르면 `unknown`. `newer` = 최신 버전 번호가 참조보다 크거나, 같은 번호의 기본 레시피 sha가 달라졌다. 자동으로 바꾸지 않는다.
+- **바꾸기(`update`).** 방법 값을 그 버전으로 바꾼다(ID·적용 PKG·`note`는 유지). 케이스가 쓰는 조건 키를 지우게 되면 확정 서비스가 거절한다(그 글 그대로). `affected` = 재확정이 필요해지는 조합 ID(확정 상태인 것만. 그 값의 예전 확정본이 남아 있으면 빠진다). 원본이 같으면 지금 쓰는 시험기를 먼저 후보로 본다(시험기 이름만 바뀌어 재확정하는 일이 없게).
 - **등록.** 조건: 그 방법의 조합 중 상태가 `확정`인 것이 하나 이상(`combo_status`). 확정 뒤 값·시험기 설정·PKG가 바뀌면 확정이 아니므로 따로 검사하지 않는다. 확정된 조합이 없으면 INVALID_STATE. 최신 버전과 값이 같으면 새 버전을 만들지 않고 참조만 그 버전으로 바꾼다. 등록하면 `library_ref`를 새 버전으로 쓴다.
-- 참조 버전이 최신보다 오래됐는데 갱신하면 `notes`에 "지금 레시피는 v2에서 시작했습니다. v3에서 바뀐 값도 지금 값으로 바뀝니다"를 넣는다. 비교 표는 늘 **최신 버전** 대비다.
+- 참조 버전이 최신보다 오래됐는데 갱신하면 `notes`에 "지금 레시피는 v2에서 시작했습니다. v3에서 바뀐 값도 지금 값으로 바뀝니다"를 넣는다. 비교 표는 늘 **최신 버전** 대비다. 최신이 `template`이면 방법 시험기의 **전역 설정**으로 채워 비교한다: 프로젝트에서 바꾼 시험기 설정은 v1을 다시 불러와도 따라오지 않으므로 바뀐 값이고, 새 버전에 담긴다.
+- 등록은 됐는데 방법의 `library_ref` 저장이 실패하면 버전은 그대로 두고 INVALID_STATE(detail `reason=ref_not_saved`)로 알린다. 다시 갱신하면 값이 같으므로 연결만 한다.
 - 라이브러리에 쓰는 것은 `register`·`set_hidden`뿐이다. 프로젝트 저장은 지금 잠금 규칙을 따른다.
 
 ## 8. 화면 (2. 모델 › 3점굽힘·소형충격)

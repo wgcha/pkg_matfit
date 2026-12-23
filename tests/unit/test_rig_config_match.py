@@ -248,3 +248,75 @@ def test_migrate_copies_one_of_several_same_source_copies(env):
     got = [(m.rig_id, m.library_id, m.status) for m in env.rigs.migrate_to_library()]
     assert got == [("old_rig", "old_rig", "copied"), ("old_rig_2", "old_rig", "same")]
     assert [r.model.rig_id for r in env.lib.rigs.list()] == ["old_rig"]
+
+
+# ---------------------------------------------------------------- 쓰지 않고 해 보기(trial)
+
+def _both(env, act) -> None:  # noqa: ANN001
+    """사본에 해 본 결과(목록·판정)와 실제로 한 결과가 같고, 사본은 파일을 쓰지 않는다."""
+    trial, before = env.rigs.trial(), env.snapshot()
+    act(trial)
+    assert env.snapshot() == before
+    want = [(r.model, r.config) for r in trial.list()]
+    act(env.rigs)
+    assert [(r.model, r.config) for r in env.rigs.list()] == want
+
+
+def test_trial_gives_the_same_list_as_the_real_thing_without_writing(env):
+    env.lib.register("rig", FULL_RIG, "rig_a")
+    cur, full = env.rigs.get(SID).config, env.rigs.get("rig_a").config
+    env.rigs.add_variant(_bump(full, 1.0), "rig_a")                 # 이미 있는 프로젝트 복사본 rig_a_2
+
+    def act(rigs) -> None:  # noqa: ANN001
+        rigs.apply_config(_flip(cur), SID)
+        assert rigs.add_variant(_bump(cur, 1.0), SID).config.rig_id == f"{SID}_2"
+        assert rigs.add_variant(_bump(cur, 2.0), SID).config.rig_id == f"{SID}_3"
+        assert rigs.add_variant(_bump(cur, 3.0), f"{SID}_2").config.rig_id == f"{SID}_2_2"      # 사본의 사본
+        assert rigs.add_variant(_bump(full, 3.0), "rig_a").config.rig_id == "rig_a_3"   # 이미 있는 이름은 건너뛴다
+        rigs.apply_config(_bump(full, 2.0), "rig_a_2")
+        rigs.restore_config(_bump(cur, 4.0))
+        m = rigs.match_config(_bump(cur, 9.0), {SID, f"{SID}_2"})
+        assert (m.action, m.rig_id) == ("apply", f"{SID}_2_2")
+
+    _both(env, act)
+
+
+def test_trial_branches_do_not_leak(env):
+    cur = env.rigs.get(SID).config
+    base = env.rigs.trial()
+    base.apply_config(_bump(cur, 1.0), SID)
+    branch = base.trial()
+    branch.apply_config(_bump(cur, 2.0), SID)
+    branch.add_variant(_bump(cur, 3.0), SID)
+    assert base.get(SID).config == _bump(cur, 1.0) and len(base.list()) == 1 and len(branch.list()) == 2
+    assert env.rigs.get(SID).config == cur
+    _raises(ErrorCode.INVALID_INPUT, lambda: branch.apply_config(replace(cur, roles=cur.roles[1:]), SID))
+    _raises(ErrorCode.NOT_FOUND, lambda: base.get(f"{SID}_2"))
+
+
+def test_drop_variant_frees_the_name_and_global_config_ignores_project_changes(env):
+    cur = env.rigs.get(SID).config
+    env.rigs.apply_config(_flip(cur), SID)
+    env.rigs.add_variant(_bump(cur, 1.0), SID)
+    assert env.rigs.global_config(SID) == cur
+    assert env.rigs.global_config(f"{SID}_2") == replace(cur, rig_id=f"{SID}_2")
+    env.rigs.drop_variant(f"{SID}_2")
+    assert not (env.proj / "inputs/fixtures" / f"{SID}_2").exists() and len(env.rigs.list()) == 1
+    assert env.rigs.add_variant(_bump(cur, 2.0), SID).model.rig_id == f"{SID}_2"
+    _raises(ErrorCode.INVALID_INPUT, lambda: env.rigs.drop_variant(SID))        # 전역 시험기는 지우지 않는다
+    env.rigs.project.import_rig(FULL_RIG, "only_here")
+    assert env.rigs.global_config("only_here") is None
+
+
+def test_add_variant_leaves_nothing_when_the_setting_cannot_be_written(env, monkeypatch):
+    cur = env.rigs.get(SID).config
+    before = {k for k in env.snapshot() if not k.endswith("index.json")}
+
+    def fail(*_a):  # noqa: ANN002, ANN202
+        raise OSError("disk")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(env.rigs, "_write_config", fail)
+        with pytest.raises(OSError):
+            env.rigs.add_variant(_flip(cur), SID)
+    assert {k for k in env.snapshot() if not k.endswith("index.json")} == before and len(env.rigs.list()) == 1
