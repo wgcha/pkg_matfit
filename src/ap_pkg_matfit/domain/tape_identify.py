@@ -8,13 +8,14 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from itertools import product
 from typing import Literal
 
 import numpy as np
 
 from .cohesive import ModeLaw
 from .errors import ErrorCode, MatfitError
-from .tape_beam import BeamCase, beam_curve, initial_stiffness, support_length
+from .tape_beam import BeamCase, beam_curve, initial_stiffness
 
 NAMES: tuple[str, ...] = ("modulus", "strength", "energy", "fg")
 _LABELS = {"modulus": "강성 계수", "strength": "최대 응력", "energy": "파괴 에너지", "fg": "평탄 구간 몫 fg"}
@@ -22,14 +23,27 @@ _LABELS = {"modulus": "강성 계수", "strength": "최대 응력", "energy": "�
 IDENTIFY_STEPS = 40                # 분할은 계산기 기본값(60분할은 뻣뻣한 접착제에서 분할 오차가 민감도로 보인다)
 CHANGE = 1.1                       # 민감도를 볼 때 값에 곱하고 나누는 비
 
-FIT_ELEMENTS, FIT_STEPS = 60, 30   # 추정에서 되풀이하는 계산의 분할·변위 스텝
+SCAN, FINE = (120, 30), (120, 60)  # 추정에서 되풀이하는 계산의 (분할, 변위 스텝): 출발값 고르기와 첫 맞춤, 마무리
 STIFFNESS_RANGE = (0.1, 1e5)       # 강성 계수/두께 N/mm³를 찾는 범위
 SLOPE_PART = 0.2                   # 초기 강성을 재는 구간(최대 하중의 비율)
 MIN_POINTS = 10
-GOOD_FIT, POOR_START, REFERENCE_ONLY = 0.003, 0.015, 0.05        # 하중 차이 rms / 최대 하중
-STRENGTH_STARTS = (0.2, 1.0)       # 강도 출발값 √(K·G)의 배수. 1.0은 법칙이 성립하는 한도에 가까워 엉뚱한 골에 잘 빠진다
-MAX_ROUNDS = 8
+OFF_LINE = 0.95                    # 초기 직선의 이 몫 아래로 내려가면 직선에서 벗어난 것으로 본다
+GROWING = (0.3, 0.95)              # DCB에서 최대 하중 뒤 하중이 이 몫 안인 점은 균열이 자라는 중이다
+MODULUS_STARTS = (1.0, 4.0)        # 출발값 묶음: 초기 강성으로 구한 강성 계수의 배수(곡선이 일찍 휘면 작게 나온다)
+STRENGTH_STARTS = (0.06, 0.16, 0.4, 1.0)      # √(K·G)의 배수
+ENERGY_STARTS = (1.0, 3.0)         # 파괴 에너지 출발값이 하한뿐일 때(ENF, 균열이 자라지 않은 DCB)의 배수
+TRY_BEST = 2                       # 끝까지 맞춰 보는 출발값 수
+HOP_STRENGTH = (0.7, 1.4)
+WELL_FIT = 0.003                   # 오차가 이것과 잡음을 합친 값의 1.2배 아래면 다른 출발값을 끝까지 맞춰 보지 않는다
+ROUGH_STOP, FINE_STOP = 0.05, 0.01 # 한 번에 오차가 이 비율보다 적게 줄면 멈춘다
+MAX_ROUNDS = 10
 LOG_STEP, LOG_LIMIT = 0.05, 1.1    # 로그 공간의 차분 간격, 한 걸음 한도
+REFERENCE_ONLY = 0.05              # 하중 차이 rms / 최대 하중: 넘으면 추정값은 참고용
+
+TOO_STIFF = 1.1                    # 측정 초기 강성 / 테이프가 아주 뻣뻣할 때의 강성: 넘으면 자료나 팔 값이 틀린 것
+TOO_SOFT = 0.9                     # 가장 연한 점착제에서 나올 강성의 이 몫보다 낮아도 틀린 것
+# 연한 점착제의 강성 계수 MPa(E 0.06 ~ 1.8, ν 0.49). 아래쪽은 옆으로 자유로울 때의 E·G, 위쪽은 판 사이에 갇혀 17배 뻣뻣해진 값
+SOFT_TAPE = {"dcb": (0.06, 31.0), "enf": (0.02, 10.0)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +65,7 @@ class BeamEstimate:
     fit_error: float               # 하중 차이 rms ÷ 최대 하중
     senses: tuple[ParamSense, ...]
     notes: tuple[str, ...]
+    stiffness_ratio: float         # 측정한 초기 강성 ÷ 테이프가 아주 뻣뻣할 때의 계산 초기 강성(1을 넘을 수 없는 값)
 
 
 def _invalid(msg: str) -> MatfitError:
@@ -116,32 +131,42 @@ def _first_slope(d: np.ndarray, p: np.ndarray) -> float:
     return float(d[use] @ p[use] / (d[use] @ d[use]))
 
 
-def _modulus_from_slope(case: BeamCase, slope: float) -> tuple[float, tuple[float, float]]:
-    """초기 강성이 slope가 되는 강성 계수(범위를 넘으면 끝값)와, 범위 양 끝의 초기 강성."""
-    def stiffness(per_mm: float) -> float:
-        return initial_stiffness(case, ModeLaw(per_mm * case.tape_mm, 1e-3, 1.0))
+def _stiffness(case: BeamCase, modulus: float) -> float:
+    return initial_stiffness(case, ModeLaw(modulus, 1e-6 * modulus, 1.0))
 
-    low, high = STIFFNESS_RANGE
-    ends = stiffness(low), stiffness(high)
-    if slope <= ends[0]:
-        return low * case.tape_mm, ends
-    if slope >= ends[1]:
-        return high * case.tape_mm, ends
+
+def _modulus_from_slope(case: BeamCase, slope: float) -> float:
+    """초기 강성이 slope가 되는 강성 계수. 찾는 범위를 넘으면 끝값."""
+    low, high = (k * case.tape_mm for k in STIFFNESS_RANGE)
+    if slope <= _stiffness(case, low):
+        return low
+    if slope >= _stiffness(case, high):
+        return high
     for _ in range(24):
         middle = math.sqrt(low * high)
-        low, high = (middle, high) if stiffness(middle) < slope else (low, middle)
-    return math.sqrt(low * high) * case.tape_mm, ends
+        low, high = (middle, high) if _stiffness(case, middle) < slope else (low, middle)
+    return math.sqrt(low * high)
 
 
-def _first_energy(case: BeamCase, d: np.ndarray, p: np.ndarray, slope: float, modulus: float) -> float:
-    """단순 보 이론의 파괴 에너지: DCB는 최대 하중점, ENF는 초기 직선에서 5 % 벗어난 점(앞 3점 제외)."""
+def _first_energy(case: BeamCase, d: np.ndarray, p: np.ndarray, slope: float) -> tuple[float, bool]:
+    """단순 보 이론의 파괴 에너지와, 그것이 참값에 가까운지(아니면 하한일 뿐이다).
+
+    DCB는 점마다 하중/변위로 유효 균열 길이 L = (1.5·E·I·δ/P)^⅓를 구하면 P²L²/(b·E·I)가 그때의 에너지 해방률이다. 균열이
+    자라는 동안 일정하므로 그 점들의 중앙값을 쓴다(최대 하중에서의 값은 0.55 ~ 0.95배). ENF는 초기 직선에서 벗어나 다시
+    돌아오지 않는 첫 점의 하중을 쓴다(처음 벗어난 점은 잡음에 걸린다)."""
     b, e, h, a = case.width_mm, case.e_mpa, case.arm_mm, case.crack_mm
-    if case.kind == "dcb":
-        reach = a + support_length(case, ModeLaw(modulus, 1.0, 1.0))      # 균열 끝 회전 보정
-        return float(p.max()) ** 2 * reach ** 2 / (b * e * b * h ** 3 / 12)
-    off = np.nonzero(p[3:] < 0.95 * slope * d[3:])[0]
-    load = p[off[0] + 3] if off.size else p[-1]
-    return 9 * float(load) ** 2 * a ** 2 / (16 * b ** 2 * e * h ** 3)
+    if case.kind == "enf":
+        on_line = np.nonzero(p >= OFF_LINE * slope * d)[0]
+        load = float(p[min(on_line[-1] + 1, p.size - 1) if on_line.size else 0])
+        return 9 * load ** 2 * a ** 2 / (16 * b ** 2 * e * h ** 3), False
+    bending, top = e * b * h ** 3 / 12, int(p.argmax())
+    share = p / p[top]
+    use = (np.arange(p.size) > top) & (share > GROWING[0]) & (share < GROWING[1])
+    grown = int(use.sum()) >= 3
+    if not grown:
+        use = np.arange(p.size) == top
+    release = p[use] ** 2 * (1.5 * bending * np.maximum(d[use], 0.0) / p[use]) ** (2 / 3) / (b * bending)
+    return float(np.median(release)), grown
 
 
 def _law(case: BeamCase, x: np.ndarray, fg: float) -> ModeLaw:
@@ -151,39 +176,71 @@ def _law(case: BeamCase, x: np.ndarray, fg: float) -> ModeLaw:
     return ModeLaw(modulus, strength, max(energy, 1.05 * lowest), fg)
 
 
-def _least_squares(residual: Callable[[np.ndarray], np.ndarray], x: np.ndarray,
-                   limits: tuple[float, float]) -> tuple[np.ndarray, float]:
-    """로그 공간의 감쇠 최소제곱(LM). 첫 값(강성 계수)은 limits 안에 둔다. 결과 (x, 오차 rms)."""
+def _rms(r: np.ndarray) -> float:
+    return float(np.sqrt((r ** 2).mean()))
+
+
+def _noise(p: np.ndarray) -> float:
+    """이웃한 세 점의 꺾임으로 어림한 측정 잡음의 표준편차."""
+    return float(np.median(np.abs(np.diff(p, 2)))) / (0.6745 * math.sqrt(6.0))
+
+
+def _least_squares(residual: Callable[[np.ndarray], np.ndarray], x: np.ndarray, limits: tuple[float, float], stop: float,
+                   slopes: np.ndarray | None = None) -> tuple[np.ndarray, float, np.ndarray]:
+    """로그 공간의 감쇠 최소제곱(LM). 첫 값(강성 계수)은 limits 안에 둔다. 결과 (x, 오차 rms, 기울기 행렬).
+
+    기울기는 차분으로 구한 뒤 걸음마다 실제 변화로 고쳐 쓰고(Broyden), 오차가 `stop` 비율보다 적게 줄면 차분으로 다시 구해
+    본다. 새로 구한 기울기로도 줄지 않을 때만 멈춘다."""
     r = residual(x)
-    error, damping = float(np.sqrt((r ** 2).mean())), 1e-2
+    error, damping, fresh, renew = _rms(r), 1e-2, False, slopes is None
     for _ in range(MAX_ROUNDS):
-        slope = np.stack([(residual(x + LOG_STEP * axis) - r) / LOG_STEP for axis in np.eye(x.size)], axis=1)
-        normal, pull = slope.T @ slope, slope.T @ r
+        if renew:
+            slopes = np.stack([(residual(x + LOG_STEP * axis) - r) / LOG_STEP for axis in np.eye(x.size)], axis=1)
+            fresh, renew = True, False
+        normal, pull = slopes.T @ slopes, slopes.T @ r
         before = error
-        for _ in range(4):
+        for _ in range(3 if fresh else 1):
             move = np.linalg.solve(normal + damping * np.diag(np.diag(normal) + 1e-9), -pull)
             trial = x + np.clip(move, -LOG_LIMIT, LOG_LIMIT)
             trial[0] = np.clip(trial[0], *limits)
             left = residual(trial)
-            now = float(np.sqrt((left ** 2).mean()))
+            now = _rms(left)
             if now < error:
+                moved = trial - x
+                slopes = slopes + np.outer(left - r - slopes @ moved, moved) / (moved @ moved)
                 x, r, error, damping = trial, left, now, max(damping / 5, 1e-6)
                 break
             damping *= 8
-        if error <= GOOD_FIT or before - error < 0.02 * before:
+        if before - error >= stop * before:
+            fresh = False
+        elif fresh:
             break
-    return x, error
+        else:
+            renew = True
+    return x, error, slopes
 
 
-def _notes(senses: tuple[ParamSense, ...], fit_error: float, fg: float, slope: float,
-           reachable: tuple[float, float]) -> tuple[str, ...]:
+def _stiffness_note(case: BeamCase, ratio: float, rigid: float) -> str:
+    """측정한 초기 강성이 이상하면 볼 것. 곡선만으로는 틀린 자료와 연한 테이프를 가를 수 없어 조건을 붙여 알린다."""
+    said = f"측정한 초기 강성이 테이프가 아주 뻣뻣할 때({rigid:.4g} N/mm)의 {ratio:.2f}배입니다"
+    if ratio > TOO_STIFF:
+        return f"{said}. 1배를 넘을 수 없으니 팔 치수와 재료, 하중 단위, 하중이 시편 전체 폭의 값인지 확인하세요"
+    check = "하중이 반폭 값이거나 변위에 기계가 늘어난 양이 섞였는지 확인하세요"
+    softest, soft = (_stiffness(case, modulus) / rigid for modulus in SOFT_TAPE[case.kind])
+    if ratio < TOO_SOFT * softest:
+        return f"{said}. 가장 연한 점착제({softest:.2f}배)보다도 낮으니 {check}"
+    if ratio < soft:
+        return f"{said}. 연한 점착제라면 정상이지만 구조용 접착제라면 {check}"
+    return ""
+
+
+def _notes(senses: tuple[ParamSense, ...], fit_error: float, fg: float, stiffness: str, grown: bool) -> tuple[str, ...]:
     out = []
     if fit_error > REFERENCE_ONLY:
         out.append(f"계산 곡선과 측정 곡선의 차이가 최대 하중의 {100 * fit_error:.1f} %로 큽니다. "
                    f"추정값은 참고용으로만 보세요")
-    if not 0.95 * reachable[0] <= slope <= 1.05 * reachable[1]:
-        out.append(f"측정한 초기 강성 {slope:.4g} N/mm는 이 시편에서 나올 수 있는 범위 {reachable[0]:.4g} ~ "
-                   f"{reachable[1]:.4g} N/mm를 벗어납니다. 팔의 탄성계수와 치수, 지그가 늘어난 양을 확인하세요")
+    if stiffness:
+        out.append(stiffness)
     for s in senses:
         if s.name == "fg" or s.status == "fit":
             continue
@@ -192,8 +249,22 @@ def _notes(senses: tuple[ParamSense, ...], fit_error: float, fg: float, slope: f
         else:
             why = f"{_LABELS[s.partner]} 값을 바꿀 때와 하중이 거의 같은 모양으로 변합니다(상관 {s.correlation:.2f})"
         out.append(f"{_LABELS[s.name]}: 이 시험 곡선으로는 정할 수 없음 — {why}. 다른 자료의 값을 쓰세요")
+    if not grown and any(s.name == "energy" and s.status == "fit" for s in senses):
+        out.append(f"{_LABELS['energy']}: 균열이 자라기 전에 측정이 끝나 fg를 어떻게 두느냐에 따라 값이 달라집니다. "
+                   f"더 큰 변위까지 재세요")
     out.append(f"{_LABELS['fg']}는 맞추지 않고 {fg:g}에 고정했습니다")
     return tuple(out)
+
+
+def _starts(case: BeamCase, d: np.ndarray, p: np.ndarray, slope: float) -> list[np.ndarray]:
+    """로그 값 (강성 계수, 최대 응력, 파괴 에너지)의 출발값 묶음."""
+    first, highest = _modulus_from_slope(case, slope), STIFFNESS_RANGE[1] * case.tape_mm
+    energy, sure = _first_energy(case, d, p, slope)
+    out = []
+    for m, s, g in product(MODULUS_STARTS, STRENGTH_STARTS, (1.0,) if sure else ENERGY_STARTS):
+        modulus, start = min(m * first, highest), g * max(energy, 1e-6)
+        out.append(np.log([modulus, s * math.sqrt(modulus / case.tape_mm * start), start]))
+    return out
 
 
 def estimate(case: BeamCase, displacement: np.ndarray, force: np.ndarray, *, fg: float = 0.3) -> BeamEstimate:
@@ -203,26 +274,41 @@ def estimate(case: BeamCase, displacement: np.ndarray, force: np.ndarray, *, fg:
     d, p = _measured(displacement, force)
     peak, end = float(p.max()), float(d[-1])
     slope = _first_slope(d, p)
-    modulus, reachable = _modulus_from_slope(case, slope)
-    energy = max(_first_energy(case, d, p, slope, modulus), 1e-6)
-    strength = math.sqrt(modulus / case.tape_mm * energy)
 
-    def residual(x: np.ndarray) -> np.ndarray:
-        curve = beam_curve(case, _law(case, x, fg), end, steps=FIT_STEPS, elements=FIT_ELEMENTS)
-        return (np.interp(d, curve.displacement, curve.force) - p) / peak
+    def residual(size: tuple[int, int]) -> Callable[[np.ndarray], np.ndarray]:
+        def of(x: np.ndarray) -> np.ndarray:
+            curve = beam_curve(case, _law(case, x, fg), end, steps=size[1], elements=size[0])
+            return (np.interp(d, curve.displacement, curve.force) - p) / peak
+        return of
 
     low, high = (math.log(k * case.tape_mm) for k in STIFFNESS_RANGE)
-    best, fit_error = np.zeros(3), math.inf
-    for share in STRENGTH_STARTS:                            # 첫 출발값에서 잘 맞지 않으면 다른 골에 빠진 것일 수 있다
-        x, error = _least_squares(residual, np.log([modulus, share * strength, energy]), (low, high))
-        if error < fit_error:
-            best, fit_error = x, error
-        if fit_error <= POOR_START:
+    rough = residual(SCAN)
+    starts = sorted(_starts(case, d, p, slope), key=lambda x: _rms(rough(x)))
+    enough = 1.2 * math.hypot(WELL_FIT, _noise(p) / peak)
+    found = []
+    for x in starts[:TRY_BEST]:                              # 다른 골에 빠지는 출발값이 있어 둘을 맞춰 보고 나은 쪽을 쓴다
+        found.append(_least_squares(rough, x, (low, high), ROUGH_STOP))
+        if found[-1][1] <= enough:
             break
-    law = _law(case, best, fg)
+    x, error, slopes = min(found, key=lambda f: f[1])
+    fine = residual(FINE)
+    x, fit_error, slopes = _least_squares(fine, x, (low, high), FINE_STOP, slopes)
+    for ratio in HOP_STRENGTH:                               # 최대 응력만 옮기고 나머지 둘을 맞춰 더 나으면 다른 골이다
+        away = x + math.log(ratio) * np.eye(3)[1]
+        left = fine(away)
+        others = np.linalg.lstsq(slopes[:, [0, 2]], -left, rcond=None)[0].clip(-LOG_LIMIT, LOG_LIMIT)
+        away[[0, 2]] += others
+        if _rms(left + slopes[:, [0, 2]] @ others) < fit_error:
+            again = _least_squares(fine, away, (low, high), FINE_STOP)
+            if again[1] < fit_error:
+                x, fit_error, slopes = again
+    law = _law(case, x, fg)
     senses = identify(case, law, end)
+    last = beam_curve(case, law, end, steps=IDENTIFY_STEPS)
+    rigid = _stiffness(case, STIFFNESS_RANGE[1] * case.tape_mm)
     return BeamEstimate(law.modulus, law.strength, law.energy, fg, fit_error, senses,
-                        _notes(senses, fit_error, fg, slope, reachable))
+                        _notes(senses, fit_error, fg, _stiffness_note(case, slope / rigid, rigid),
+                               bool(last.tip_separation[-1] >= law.points(case.tape_mm)[3])), slope / rigid)
 
 
 __all__ = ["BeamEstimate", "NAMES", "ParamSense", "estimate", "identify"]
