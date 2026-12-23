@@ -16,7 +16,9 @@ from .geometry import PackageSpec, material_modes
 from .hashing import OMIT_DEFAULT
 
 CARD_MODE = "card"                       # 원본 카드 재료의 유효 모드(파라미터 없음, 덱에 카드 그대로)
-VALUE_MODES = ("elastic", "plastic", "plastic_erosion")
+# 탄성 + 침식 값 카드의 mode — 최적화기가 같은 덱(*MAT_ELASTIC_TITLE + *MAT_ADD_EROSION)을 쓰는 층 모드 auto(단계 27 §1.2)
+ELASTIC_EROSION_MODE = "auto"
+VALUE_MODES = ("elastic", "plastic", "plastic_erosion", ELASTIC_EROSION_MODE)
 RAW_CURVE_BASE = 8_100_000               # 원본 카드 곡선·표 ID = RAW_CURVE_BASE + MID*100 + j (j = 1..99)
 RAW_CURVE_MAX = 99
 CURVE_ID_LIMIT = 2_147_483_647           # 곡선·표 ID 상한(int32). 굽힘 MID ≤ 999, CHIT MID는 기본 9_000_001부터
@@ -30,7 +32,8 @@ CardKind = Literal["value", "raw"]
 
 @dataclass(frozen=True, slots=True)
 class MaterialCardLink:
-    """PKG 재료 키 → 적용한 재료카드. `mode` = 카드 mode(값 카드 elastic|plastic|plastic_erosion, 원본 카드 "card").
+    """PKG 재료 키 → 적용한 재료카드. `mode` = 카드 mode(값 카드 elastic|plastic|plastic_erosion|auto(탄성 + 침식,
+    단계 27), 원본 카드 "card").
     `edited` = 값 카드 적용 뒤 기준값이 카드 값과 달라졌다(같게 되돌리면 False)."""
     material: str
     card_id: str
@@ -118,5 +121,5 @@ def effective_material_modes(package: PackageSpec, material_cards: Sequence[Mate
 
 
 __all__ = ["MaterialCardLink", "effective_material_modes", "raw_curve_id", "check_card_id", "check_card_name",
-           "safe_card_name", "check_material_key", "link_of", "CARD_MODE", "VALUE_MODES", "RAW_CURVE_BASE",
-           "RAW_CURVE_MAX", "CURVE_ID_LIMIT", "CARD_ID_RE", "CardKind"]
+           "safe_card_name", "check_material_key", "link_of", "CARD_MODE", "VALUE_MODES", "ELASTIC_EROSION_MODE",
+           "RAW_CURVE_BASE", "RAW_CURVE_MAX", "CURVE_ID_LIMIT", "CARD_ID_RE", "CardKind"]

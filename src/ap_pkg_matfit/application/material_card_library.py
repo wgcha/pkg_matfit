@@ -85,7 +85,8 @@ class CardEntry:
     @classmethod
     def from_json(cls, data: object) -> "CardEntry":
         """card.json → 항목. values·hint 이름은 `^[a-z0-9_]+$`, 값은 유한 실수, mode는 값 카드면 elastic|plastic|
-        plastic_erosion·원본 카드면 null, 곡선 ID는 양의 정수. 어긋나면 INVALID_INPUT("card.json 형식 오류")."""
+        plastic_erosion|auto(탄성 + 침식, 단계 27)·원본 카드면 null, 곡선 ID는 양의 정수. 어긋나면 INVALID_INPUT
+        ("card.json 형식 오류")."""
         if not isinstance(data, Mapping):
             raise MatfitError(ErrorCode.INVALID_INPUT, "card.json이 객체가 아니다")
         try:
