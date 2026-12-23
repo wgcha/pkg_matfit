@@ -398,6 +398,73 @@ sources:
     title: 'Corning TIP 203: Edge and Intrinsic Strength Data for AMLCD Display Glass'
     url: https://www.corning.com/media/worldwide/cdt/documents/5_TIP_203.pdf
     quote: Code 1737 has a density of 2.545 g/cm3; fracture toughness in the range of 0.6 to 0.8 MPa.m1/2
+  mmm_vhb_tds:
+    kind: datasheet_range
+    title: 3M VHB Tapes Technical Data Sheet, typical properties for modeling (hosted by Digi-Key)
+    url: https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/2605/VHB Tape Data Sheet.pdf
+    quote: 'Shear Modulus (@25C, 1 Hz) 4950 Family: 6 x 10^5 Pa; 4941 Family: 3 x 10^5 Pa. ... the Youngs Modulus will
+      be about 3 times the Shear Modulus. Poisson''s Ratio 0.49. Normal tensile (T-block) 380-1100 kPa across the
+      range.'
+  mmm_vhb_5952_tds:
+    kind: datasheet_range
+    title: 3M VHB Tape 5952 Technical Data Sheet
+    url: https://multimedia.3m.com/mws/media/2369604O/3m-vhb-tape-5952-technical-data-sheet.pdf
+    quote: Density 590 kg/m3 (foam with adhesive); Shear Modulus 3 x 10^5 Pa; Normal Tensile 480 kPa (ASTM D897)
+  mmm_200mp_tds:
+    kind: datasheet_range
+    title: 3M High Performance Acrylic Adhesive 200MP transfer tapes (467MP/468MP) technical data sheet
+    url: https://multimedia.3m.com/mws/media/2326492O/3m-high-performance-acrylic-adhesive-200mp-transfer-tapes-tds-multilingual.pdf
+    quote: using a density of 1.012 g/cm3
+  mmm_edt_1200_tds:
+    kind: datasheet_range
+    title: 3M Electrically Debondable Tape 1200-100 preliminary technical data sheet (2025)
+    year: 2025
+    url: https://multimedia.3m.com/mws/media/2634359O/preliminary-3m-electrically-debondable-tape-1200-100.pdf?fn=Preliminary-3M-Electrically-Debondable-Tape-1200-100.pdf
+    quote: 'Single-layer adhesive transfer tape, specialty acrylic PSA, 0.1 mm; Tensile Strength (ASTM D897, stainless
+      steel) 1 MPa; 180 deg peel 0.95 N/mm; peel falls below 0.1 N/mm after 90 s at 9 V; pushout falls below 0.3 MPa
+      after 120 s at 30 V'
+  tesa_ep4592370:
+    kind: datasheet_range
+    title: tesa SE (2025) EP4592370A1 Adhesive tape, bonded composite, and method for electrically releasing bonded
+      composite
+    year: 2025
+    url: https://patents.google.com/patent/EP4592370A1/en
+    note: '점착제 정의(요약): 23 °C, 10^0~10^1 rad/s에서 G′·G″이 적어도 일부 10^3~10^7 Pa. 전기박리 점착층의 전해질 2~10 wt%'
+  ta_rh026_psa:
+    kind: handbook
+    title: TA Instruments application note RH026 Pressure Sensitive Adhesives
+    url: https://www.tainstruments.com/pdf/literature/RH026.pdf
+    quote: a PSA should have an elastic (storage) modulus (G') between 2x10^4 and 2x10^5 Pa at 1 rad/s at application
+      temperature
+  simoes2023_acrylic_psa:
+    kind: paper
+    title: Simoes et al. (2023) Rheological and Mechanical Properties of an Acrylic PSA. Polymers 15:3843
+    year: 2023
+    doi: 10.3390/polym15183843
+    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC10537401/
+    quote: The manufacturer's datasheet indicates a Young's modulus of 4.5x10^-1 MPa and a Poisson's ratio of 0.499 for
+      this adhesive. ... the Dahlquist criterion, which establishes that the limit for G' in bonding is 3 x 10^5 Pa
+  rudawska2021_psa_joints:
+    kind: paper
+    title: Rudawska & Wahab (2021) Mechanical Properties of Adhesive Joints Made with Pressure-Sensitive Adhesives.
+      Strojniski vestnik - J. Mech. Eng. 67(7-8):380-388
+    year: 2021
+    doi: 10.5545/sv-jme.2021.7253
+    quote: 'Tensile strength 0.43+-0.03 MPa (3M VHB) and 0.34+-0.06 MPa (3M Scotch); elongation at break 720% and 733%;
+      Density 720 kg/m3 (VHB)'
+  han2023_rollable_oca:
+    kind: paper
+    title: Han, Shin, Choi (2023) Analytical investigation of multi-layered rollable displays considering nonlinear
+      elastic adhesive interfaces. Scientific Reports 13:5697
+    year: 2023
+    doi: 10.1038/s41598-023-31936-7
+    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC10082164/
+    quote: 'Table 2, OCA Yeoh C10: 15,021 / 22,532 / 33,797 Pa (low / medium / high modulus)'
+    note: 초기 E = 6·C10 = 0.09~0.20 MPa(비압축 Yeoh)
+  rule_soft_incompressible:
+    kind: rule
+    title: '규칙: 연질(E < 100 MPa) 고분자는 거의 비압축, ν ≥ 0.45'
+    note: 재료 모델이 E 100 MPa 미만을 받는 조건과 같다(domain/materials.py SOFT_NU_MIN). 체적탄성률이 E보다 훨씬 큰 점착제의 느슨한 하한
   rule_half_double:
     kind: rule
     title: '규칙: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]'
