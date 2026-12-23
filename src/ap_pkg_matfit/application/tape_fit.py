@@ -56,9 +56,10 @@ def _invalid(msg: str) -> MatfitError:
 
 @dataclass(frozen=True, slots=True)
 class KeyNote:
-    """변수 하나의 판정. `reason` = 정하기 어려운 이유(정할 수 있으면 "")."""
+    """변수 하나의 판정. `reason` = 정하기 어려운 이유(정할 수 있으면 ""), `status` = `ParamSense.status`."""
     key: str
     reason: str = ""
+    status: str = "fit"
 
     @property
     def can_fit(self) -> bool:
@@ -180,7 +181,7 @@ def combine_senses(found: Iterable[CaseSenses]) -> dict[str, KeyNote]:
                 continue
             key, why = f"{c.material}.{PARAM_OF[c.kind][s.name]}", _why(c.kind, s)
             if key not in out or not why:
-                out[key] = KeyNote(key, f"{KIND_TEXT[c.kind]}로 정하기 어려움: {why}" if why else "")
+                out[key] = KeyNote(key, f"{KIND_TEXT[c.kind]}로 정하기 어려움: {why}" if why else "", s.status)
     return out
 
 

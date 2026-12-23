@@ -8,6 +8,9 @@
 - [변수 추천](단계 22 K3 §7.7, 예전 [시험 맞춤 제안] 자리): 시험 기본 키(`suggest_keys`)에서 출발해 `advise`
   (`stage_page`가 넘기는 `FitAdvisor.advise_plan`)로 정해지는 키(fit)만 체크한다. 고정 추천 키는 회색, 행 툴팁에
   이유·고정값, 위 한 줄에 변수 수·정해지는 방향·예산 기준·함께 움직이는 묶음·근거. 추천 함수가 없으면 시험 기본 키만 체크.
+- 테이프 시험(단계 27c, 계약 §6.2): 체크한 케이스의 시편 종류로 기본 체크를 정하고, 창을 연 뒤 배경에서 케이스마다 곡선을 계산해
+  (`tape_fit.TapeFit.judge`) 정하기 어려운 변수에 이유를 붙이고 체크를 푼다. 계획에 저장된 변수가 있거나 사람이 손댄 칸은 그대로
+  둔다. 케이스를 바꾸면 다시 맞춘다. 한 계획이 여러 시편을 함께 쓰므로 거름의 처음 값은 "모든 시편"이다.
 """
 from __future__ import annotations
 
@@ -19,16 +22,21 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListView, QListWidget,
                                QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.application.recipe_links import link_for
 from ap_pkg_matfit.application.scatter_service import representative_tag
+from ap_pkg_matfit.application.tape_fit import KIND_TEXT, CaseSenses, KeyNote, combine_senses, missing_coupon
 from ap_pkg_matfit.domain.digest import sig4
 from ap_pkg_matfit.domain.knowledge.identify import ACTION_KO, FIXED_SOURCE_KO, FLAG_KO, REASON_KO, budget_cap
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui._tasks import start_task
 from ap_pkg_matfit.ui.fit_keys import identifiability_warning, suggest_keys, warnings_for
 from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status, status_display
 
 ALL_PKGS = "모든 PKG"
 OTHER_PKG = "⚠ 다른 PKG"
+START_VALUE_HINT = "시작값은 시편 설계 탭의 [초기값 추정]으로 맞추면 최대 응력을 더 잘 찾습니다."
+JUDGING = "이 데이터로 정할 수 있는 변수인지 계산하고 있습니다…"
 ADVICE_TEXT = "변수 추천"
 BASIS_KO = {"doe": "최근 실행의 첫 DOE 결과", "prior": "참고값표·적층 계산", "rule": "참고값표 규칙"}
 FIX_FG = QColor(theme.TEXT_FAINT)          # 고정 추천 키(회색 — 체크는 직접 다시 켤 수 있다)
@@ -106,20 +114,33 @@ class StagePickDialog(QDialog):
                  parent: QWidget | None = None, source_of: Any = None, *,
                  statuses: Mapping[str, str] | None = None, case_packages: Mapping[str, str] | None = None,
                  packages: Sequence[str] = (), plan_package: str | None = None,
-                 advise: Callable[[tuple[str, ...], tuple[str, ...]], Any] | None = None) -> None:
+                 advise: Callable[[tuple[str, ...], tuple[str, ...]], Any] | None = None,
+                 coupons: Mapping[str, str] | None = None,
+                 judge: Callable[[tuple[str, ...]], Sequence[CaseSenses]] | None = None) -> None:
         """statuses = 케이스 → 시험 레시피 상태 글(`case_status`, 없으면 `recipe_status`), case_packages = 케이스 →
         시편 PKG, packages = 프로젝트 PKG(거름 콤보), plan_package = 계획 PKG(거름 기본값),
-        advise = (고른 케이스, 후보 키) → `FitAdvice`([변수 추천], 없으면 시험 기본 키만 체크)."""
+        advise = (고른 케이스, 후보 키) → `FitAdvice`([변수 추천], 없으면 시험 기본 키만 체크),
+        coupons = 테이프 케이스 → 시편 종류("dcb"|"enf"), judge = 케이스 → 곡선으로 정할 수 있는 변수(배경 스레드에서 부른다)."""
         super().__init__(parent)
         self._test = test
         self._advise = advise
         self.advice: Any = None
         self._options = tuple(options)
+        link = link_for(test)
+        self._noun = noun = link.noun if link is not None else "PKG"
+        self._tape = noun != "PKG"
+        self._coupons = dict(coupons or {})
+        self._judge = judge
+        self._judged: dict[str, CaseSenses] = {}
+        self._notes: dict[str, KeyNote] = {}
+        self._judging: tuple[str, ...] = ()     # 지금 배경에서 계산하는 케이스
+        self._follow = self._tape and not picked_keys       # 기본 체크가 케이스와 계산 결과를 따라간다
+        self._touched: set[str] = set()         # 사람이 켜거나 끈 변수(기본 체크를 다시 맞춰도 그대로)
         self._case_pkg = dict(case_packages or {})
         self._texts: dict[str, str] = {}
         self._heads: dict[str, str] = {}        # "케이스  ·  PKG" (다른 PKG 표시는 PKG 바로 뒤)
         self.setWindowTitle(f"{stage_id} · 케이스·피팅 변수")
-        self.suggested = suggest_keys(test, options)
+        self.suggested = suggest_keys(test, options, self._coupon_kinds(picked_cases))
         if not picked_keys:                  # 처음 고를 때는 시험에 맞춘 제안을 기본 체크로
             picked_keys = self.suggested
         self.resize(980, 560)                # 1280×720 창 안에 들어가는 크기
@@ -131,8 +152,10 @@ class StagePickDialog(QDialog):
             role_ko = "피팅" if c.role == "fit" else "검증"
             tag = representative_tag(c.case_id, known, source_of)
             rep = f"  ·  대표({tag})" if tag else ""
-            pkg = self._case_pkg.get(c.case_id) or "PKG ?"
-            tip = f"시험 {c.test_id} · PKG {pkg}" + (" · 산포 분석 대표 케이스(원본과 함께 넣으면 같은 시험을 겹쳐 맞춥니다)"
+            pkg = self._case_pkg.get(c.case_id) or f"{noun} ?"
+            if c.case_id in self._coupons:
+                pkg += f" ({KIND_TEXT[self._coupons[c.case_id]]})"
+            tip = f"시험 {c.test_id} · {noun} {pkg}" + (" · 산포 분석 대표 케이스(원본과 함께 넣으면 같은 시험을 겹쳐 맞춥니다)"
                                                     if tag else "") + (" · 검증 역할: 피팅 단계에 넣으면 경고가 납니다"
                                                                        if c.role != "fit" else "")
             self._heads[c.case_id] = f"{c.case_id}  ·  {pkg}"
@@ -141,13 +164,15 @@ class StagePickDialog(QDialog):
         rows += [(cid, f"{cid}  ·  ⚠ 이 시험의 케이스가 아님(3. 시험 케이스·데이터 탭에서 삭제·변경됨)", True, "")
                  for cid in picked_cases if cid not in known]
         self.case_list = _check_list(rows)
-        # 거름: [PKG ▾](프로젝트 PKG + "모든 PKG", 기본 = 계획 PKG)
+        # 거름: [PKG ▾](프로젝트 PKG + "모든 PKG", 기본 = 계획 PKG, 테이프 시편은 여럿을 함께 써서 "모든 시편")
         self.pkg_filter = QComboBox()
-        self.pkg_filter.setToolTip("이 PKG의 케이스만 보입니다(골라 둔 케이스는 늘 보임). 한 계획은 PKG 하나만 씁니다.")
+        self.pkg_filter.setToolTip("이 시편의 케이스만 보입니다(골라 둔 케이스는 늘 보임). 재료 이름이 같은 시편은 한 계획에 함께 씁니다."
+                                   if self._tape else
+                                   "이 PKG의 케이스만 보입니다(골라 둔 케이스는 늘 보임). 한 계획은 PKG 하나만 씁니다.")
         for pid in dict.fromkeys([*packages, *(p for p in self._case_pkg.values() if p)]):
             self.pkg_filter.addItem(pid, pid)
-        self.pkg_filter.addItem(ALL_PKGS, None)
-        i = self.pkg_filter.findData(plan_package) if plan_package else -1
+        self.pkg_filter.addItem(f"모든 {noun}", None)
+        i = self.pkg_filter.findData(plan_package) if plan_package and not self._tape else -1
         self.pkg_filter.setCurrentIndex(i if i >= 0 else self.pkg_filter.count() - 1)
         self.filter_note = QLabel("")
         theme.muted(self.filter_note)
@@ -163,17 +188,18 @@ class StagePickDialog(QDialog):
         def tip(o: Any) -> str:
             w = identifiability_warning(test, o.key)
             return " / ".join(x for x in (o.description, f"정하기 어려움 주의: {w}" if w else "",
-                                         "" if o.has_baseline else "PKG 재료 물성 표에 기준값 없음") if x)
+                                         "" if o.has_baseline else f"{noun} 재료 물성 표에 기준값 없음") if x)
         self._labels = {o.key: label(o) for o in ok}
         self._tips = {o.key: tip(o) for o in ok}
         krows = [(o.key, label(o), o.key in picked_keys, tip(o), True) for o in ok]
         krows += [(o.key, f"{o.key}  —  {o.reason}" + ("  ⚠ 계획에 있음: 체크를 푸세요" if o.key in picked_keys else ""),
                    o.key in picked_keys, o.description or "", False) for o in off]   # 회색(탐색 불가) 맨 아래
-        krows += [(k, f"{k}  —  ⚠ PKG에 없음(재료 이름·재료 모델이 바뀜)", True, "체크를 풀면 계획에서 뺍니다.")
+        krows += [(k, f"{k}  —  ⚠ {noun}에 없음(재료 이름·재료 모델이 바뀜)", True, "체크를 풀면 계획에서 뺍니다.")
                   for k in picked_keys if k not in opt_keys]
         self.key_list = _check_list(krows)
         self.case_hint = QLabel(f"시험 {test}의 케이스(3. 시험 케이스·데이터 탭). 시험 레시피는 2. 모델 탭에서 확정하면 자동으로 반영됩니다.")
-        self.key_hint = QLabel("PKG 재료 × 재료 모델의 모든 파라미터(시험과 무관, PKG를 바꾸면 갱신). 이 단계"
+        self.key_hint = QLabel(f"탐색할 수 없는 변수는 회색으로 이유와 함께 보입니다. {START_VALUE_HINT}" if self._tape else
+                               "PKG 재료 × 재료 모델의 모든 파라미터(시험과 무관, PKG를 바꾸면 갱신). 이 단계"
                                f"({'정적(1단계)' if role == 'static' else '정적 결과 확정 뒤 동적 단계'})에서 탐색할 수 없는 "
                                "변수는 회색으로 이유와 함께 보입니다.")
         for lab in (self.case_hint, self.key_hint):
@@ -190,7 +216,10 @@ class StagePickDialog(QDialog):
                                     "변수만 체크합니다(최근 실행의 첫 DOE 결과 또는 참고값표·적층 계산 기준, 추정). 고정 추천 변수는 회색, "
                                     "이유·고정값은 행 툴팁에 있습니다.")
         self.suggest_btn.clicked.connect(self.apply_suggestion)
-        self.key_list.itemChanged.connect(lambda _it: self._update_warn())
+        self.key_list.itemChanged.connect(self._key_changed)
+        self.judge_line = QLabel("")            # 테이프: 계산 중·체크를 푼 변수 수·판정하지 못한 케이스
+        self.judge_line.setWordWrap(True)
+        self.judge_line.setVisible(False)
         self.all_cases_btn = QPushButton("케이스 모두")
         self.all_cases_btn.setToolTip("보이는 케이스(거른 PKG)를 모두 체크합니다.")
         self.all_cases_btn.clicked.connect(lambda: self._set_all(self.case_list, True, visible_only=True))
@@ -199,7 +228,7 @@ class StagePickDialog(QDialog):
         buttons.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
         frow = QHBoxLayout()
-        frow.addWidget(QLabel("PKG"))
+        frow.addWidget(QLabel(noun))
         frow.addWidget(self.pkg_filter)
         frow.addWidget(self.filter_note, 1)
         lay.addLayout(frow)
@@ -218,6 +247,7 @@ class StagePickDialog(QDialog):
         right.addWidget(self.key_hint)
         right.addWidget(self.advice_line)
         right.addWidget(self.key_list, 1)
+        right.addWidget(self.judge_line)
         right.addWidget(self.warn)
         right.addWidget(self.suggest_btn)
         cols.addLayout(left, 1)
@@ -225,9 +255,96 @@ class StagePickDialog(QDialog):
         lay.addLayout(cols, 1)
         lay.addWidget(buttons)
         self.pkg_filter.currentIndexChanged.connect(lambda _i: self.apply_filter())
-        self.case_list.itemChanged.connect(lambda _it: self.apply_filter(hide=False))
+        self.case_list.itemChanged.connect(lambda _it: self._cases_changed())
         self._update_warn()
         self.apply_filter()
+        if self._tape:
+            self._cases_changed()
+
+    # ---- 테이프: 시편 종류와 곡선 계산으로 변수 고르기
+    def _coupon_kinds(self, cases: Iterable[str]) -> set[str] | None:
+        """이 케이스들의 시편 종류. 테이프 시험이 아니거나 고른 케이스가 없으면 None(거르지 않음)."""
+        return {self._coupons[c] for c in cases if c in self._coupons} or None
+
+    def _cases_changed(self) -> None:
+        self.apply_filter(hide=False)
+        if self._tape:
+            self.suggested = suggest_keys(self._test, self._options, self._coupon_kinds(self.checked_cases()))
+            self._start_judge()
+            self._show_notes()
+
+    def _key_changed(self, it: QListWidgetItem) -> None:
+        self._touched.add(str(it.data(Qt.UserRole)))
+        self._update_warn()
+
+    def _start_judge(self) -> None:
+        """아직 계산하지 않은 케이스를 배경에서 계산한다. 한 번에 하나만 돌리고 끝나면 남은 케이스를 이어서 한다."""
+        todo = tuple(c for c in self.checked_cases() if c in self._coupons and c not in self._judged)
+        if self._judge is None or self._judging or not todo:
+            return
+        self._judging, judge = todo, self._judge
+        start_task(lambda: judge(todo), self.parent() or self, self._judge_done, self._judge_failed)
+
+    def _judge_done(self, found: Sequence[CaseSenses]) -> None:
+        self._judged.update({c.case_id: c for c in found})
+        self._judge_ended()
+
+    def _judge_failed(self, exc: object) -> None:
+        why = str(getattr(exc, "message", exc))
+        self._judged.update({c: CaseSenses(c, error=why) for c in self._judging})
+        self._judge_ended()
+
+    def _judge_ended(self) -> None:
+        for c in self._judging:                 # 그사이 없어진 케이스: 다시 묻지 않는다
+            self._judged.setdefault(c, CaseSenses(c, error="케이스를 읽을 수 없습니다"))
+        self._judging = ()
+        self._start_judge()
+        self._show_notes()
+
+    def _key_reason(self, key: str) -> str:
+        """정하기 어려운 이유(정할 수 있거나 아직 모르면 "")."""
+        kinds = self._coupon_kinds(self.checked_cases())
+        note = self._notes.get(key)
+        return (missing_coupon(key, kinds) if kinds else "") or (note.reason if note is not None else "")
+
+    def _show_notes(self) -> None:
+        """변수마다 이유를 붙이고, 사람이 손대지 않은 기본 체크를 케이스와 판정에 맞춘다."""
+        picked = [self._judged[c] for c in self.checked_cases() if c in self._judged]
+        self._notes = combine_senses(picked)
+        freed = []
+        self.key_list.blockSignals(True)
+        try:
+            for i in range(self.key_list.count()):
+                it = self.key_list.item(i)
+                key = str(it.data(Qt.UserRole))
+                if key not in self._labels:
+                    continue
+                if self._follow and key not in self._touched:
+                    hard = key in self.suggested and bool(self._key_reason(key))
+                    it.setCheckState(Qt.Checked if key in self.suggested and not hard else Qt.Unchecked)
+                    freed += [key] if hard else []
+                if self.advice is None:
+                    it.setText(self._key_text(key))
+                    it.setToolTip(self._key_tip(key))
+        finally:
+            self.key_list.blockSignals(False)
+        lines = [JUDGING] if self._judging else []
+        if freed:
+            lines.append(f"정하기 어려운 변수 {len(freed)}개의 체크를 풀었습니다. 필요하면 다시 켜세요.")
+        lines += [f"{c.case_id}: 정할 수 있는 변수를 계산하지 못했습니다 — {c.error}" for c in picked if c.error]
+        self.judge_line.setText("\n".join(lines))
+        self.judge_line.setVisible(bool(lines))
+        theme.set_tone(self.judge_line, "warning" if freed or any(c.error for c in picked) else "")
+        self.suggest_btn.setEnabled(not self._judging)      # 추천도 같은 계산을 쓴다: 끝나면 바로 나온다
+        self._update_warn()
+
+    def _key_text(self, key: str) -> str:
+        why, text = self._key_reason(key), self._labels[key]
+        return f"⚠ {text}  ·  {why}" if why else text
+
+    def _key_tip(self, key: str) -> str:
+        why = self._key_reason(key)
+        return " / ".join(x for x in (self._tips.get(key, ""), f"{why}. 고를 수는 있지만 값을 믿기 어렵습니다" if why else "") if x)
 
     def filter_package(self) -> str | None:
         """거름 PKG(None = 모든 PKG)."""
@@ -250,11 +367,11 @@ class StagePickDialog(QDialog):
                 if hide:
                     it.setHidden(other and not on)
                 head, text = self._heads[cid], self._texts[cid]
-                it.setText(f"{head}  {OTHER_PKG}{text[len(head):]}" if other and on else text)
+                it.setText(f"{head}  {OTHER_PKG}{text[len(head):]}" if other and on and not self._tape else text)
         finally:
             w.blockSignals(False)
         shown = sum(1 for cid in self.visible_cases() if cid in self._texts)
-        self.filter_note.setText(f"케이스 {shown}/{len(self._texts)}개" + ("" if want is None else f" · PKG {want}"))
+        self.filter_note.setText(f"케이스 {shown}/{len(self._texts)}개" + ("" if want is None else f" · {self._noun} {want}"))
 
     def visible_cases(self) -> tuple[str, ...]:
         """지금 보이는 케이스(거름 뒤, 시험용)."""
@@ -266,7 +383,10 @@ class StagePickDialog(QDialog):
         return next((w.item(i).text() for i in range(w.count()) if w.item(i).data(Qt.UserRole) == case_id), "")
 
     def _update_warn(self) -> None:
-        w = warnings_for(self._test, self.checked_keys())
+        if self._tape:
+            w = {k: why for k in self.checked_keys() if (why := self._key_reason(k))}
+        else:
+            w = warnings_for(self._test, self.checked_keys())
         self.warn.setText("⚠ 함께 정하기 어려운 변수: " + " / ".join(f"{k}: {why}" for k, why in w.items()) if w else "")
         self.warn.setVisible(bool(w))
 
@@ -281,6 +401,7 @@ class StagePickDialog(QDialog):
             except Exception as e:  # noqa: BLE001 - 추천은 보조 기능: 실패하면 시험 기본 키로
                 err = str(getattr(e, "message", e))
         self.advice = adv
+        self._follow = False                    # 이제부터 체크는 추천과 사람이 정한다
         self.key_list.blockSignals(True)
         try:
             for i in range(self.key_list.count()):
@@ -291,7 +412,7 @@ class StagePickDialog(QDialog):
                 ka = adv.key(key) if adv is not None else None
                 on = (ka.action == "fit") if ka is not None else (adv is None and key in self.suggested)
                 it.setCheckState(Qt.Checked if on else Qt.Unchecked)
-                base = self._labels.get(key, it.text())
+                base = self._key_text(key) if key in self._labels else it.text()
                 if ka is None:
                     it.setText(base)
                     it.setToolTip(self._tips.get(key, ""))

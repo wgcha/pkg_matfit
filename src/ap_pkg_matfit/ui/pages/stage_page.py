@@ -12,15 +12,22 @@
 """
 from __future__ import annotations
 
+import re
+from dataclasses import replace
+from typing import Any
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSpinBox, QSplitter, QTableWidgetItem, QWidget)
 
 from ap_pkg_matfit.application.fit_advisor import advisor_for
+from ap_pkg_matfit.application.recipe_combos import specimen_package
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.scatter_service import representative_tag
-from ap_pkg_matfit.domain.geometry import is_tape
+from ap_pkg_matfit.application.tape_fit import tape_fit_for
+from ap_pkg_matfit.domain.errors import Issue
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_tape
 from ap_pkg_matfit.domain.labels import GATE_POLICY_KO, LOCK_MODE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
@@ -48,6 +55,8 @@ RUN_STAGE_TIP = ("고른 단계 행을 그 행의 케이스·피팅 변수·시�
                  "누르세요.")
 RUN_STAGE_LOCKED_TIP = ("앞 단계 확정값을 받는 단계는 따로 실행할 수 없습니다 — [이 계획으로 실행]으로 전체를 "
                         "돌리세요.")
+# 테이프 케이스의 판 항복 응력 확인 안내(`tape_plan._beam_warnings`, 컴파일러가 앞에 케이스를 붙인다)
+_YIELD_NOTE = re.compile(r"케이스 (\S+): 판의 최대 응력이 약 (\d+) MPa로 계산됩니다 — .*")
 ADAPTIVE_TIP = "첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄"
 
 
@@ -56,6 +65,11 @@ def _defaults(test: str) -> tuple[str, str]:
     사용자가 YAML에서 바꿀 수 있다."""
     k = TEST_KINDS.resolve(test)
     return k.objective, k.gate_profile
+
+
+def spec_pkg_ids(cases: list[Any], packages: dict[str, str]) -> list[str]:
+    """케이스들의 시편·PKG ID(케이스 순서, 겹침 없이)."""
+    return list(dict.fromkeys(p for c in cases if (p := packages.get(c.specimen_id))))
 
 
 class StagePage(QWidget):
@@ -227,16 +241,23 @@ class StagePage(QWidget):
         stale = stale_cases(self._app)          # 4번 ⚠ 재확정 필요: 등록된 모든 시험 레시피 연결
         statuses = {c.case_id: case_status(self._app, c, stale) for c in cases}     # 조합 상태(단계 18 E3)
         role = "dynamic" if r.lock_from else "static"
+        tape = r.test in TAPE_TESTS             # 테이프 단계에는 테이프 시편만, 다른 단계에는 PKG만
+        target = self.recipe_package()
+        if tape and target not in spec_pkg_ids(cases, spec_pkg):    # 새 테이프 단계: 계획 대상이 아직 PKG다
+            target = next(iter(spec_pkg_ids([c for c in cases if c.case_id in r.cases] or cases, spec_pkg)), target)
         try:
-            options = tuple(ps.fit_key_options(role, self.recipe_package()))
+            options = tuple(ps.fit_key_options(role, target))
         except Exception:  # noqa: BLE001
             options = ()
         src = getattr(getattr(self._app, "scatter", None), "source_of", None)
+        fit = tape_fit_for(self._app) if tape else None
         return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self,
                                source_of=src, statuses=statuses,
                                case_packages={c.case_id: spec_pkg.get(c.specimen_id, "") for c in cases},
-                               packages=[p.package_id for p in m.packages if not is_tape(p)] if m is not None else (),
-                               plan_package=self.recipe_package(), advise=self.advise_fn(row))
+                               packages=[p.package_id for p in m.packages if is_tape(p) == tape] if m is not None else (),
+                               plan_package=self.recipe_package(), advise=self.advise_fn(row),
+                               coupons=fit.coupon_kinds([c.case_id for c in cases]) if fit is not None else None,
+                               judge=fit.judge if fit is not None else None)
 
     def advise_fn(self, row: int):  # noqa: ANN201 - (케이스, 후보 키) → FitAdvice | None
         """[변수 추천] 함수(단계 22 K3): 행의 Stage ID·시험·평가 수로 `FitAdvisor.advise_plan`을 부른다. 평가 수가 변수 수
@@ -298,6 +319,8 @@ class StagePage(QWidget):
             pick = fn(tuple(c for r in self.model.rows for c in r.cases))
         except Exception:  # noqa: BLE001 - 보조 동작: 실패하면 컴파일 검사가 알린다
             return ""
+        if pick.message:
+            return f"⚠ {pick.message}"
         if pick.conflict:
             used = ", ".join(f"{pid}({', '.join(cs)})" for pid, cs in pick.cases.items())
             return (f"⚠ 단계 케이스의 시험 레시피 PKG가 서로 다릅니다: {used}. 한 계획은 PKG 하나만 씁니다 — "
@@ -306,6 +329,9 @@ class StagePage(QWidget):
         if pick.package_id is None or pick.package_id == old:
             return ""
         pi["package"] = pick.package_id
+        pkg = self._app.project_service.load().package(pick.package_id)
+        if pkg is not None and is_tape(pkg):
+            return f"계획 대상을 확정한 시편 {pick.package_id}(으)로 맞췄습니다(이전 {old})"
         return f"계획 PKG를 시험 레시피 확정 PKG {pick.package_id}로 맞췄습니다(이전 {old})"
 
     def refresh_end_times(self) -> str:
@@ -482,11 +508,35 @@ class StagePage(QWidget):
             self._show_verdict(f"{rel} {what} · 검사 실패: 오류 {len(errors)}건", f"오류 {len(errors)}건", "danger")
         else:
             self._show_verdict(f"{rel} {what} · 검사 통과", "검사 통과", "success")
+        issues = self._merged_yield_notes(issues)
         self.issue_table.setRowCount(len(issues))
         for r, i in enumerate(issues):
             self.issue_table.setItem(r, 0, QTableWidgetItem(i.path))
             self.issue_table.setItem(r, 1, QTableWidgetItem(i.message))
         return not errors
+
+    def _merged_yield_notes(self, issues: list[Issue]) -> list[Issue]:
+        """"판의 항복 응력을 확인하세요"는 시편마다 나오지만 볼 값은 판 재료 하나다: 같은 판 재료끼리 응력이 가장 큰 한 줄로 합친다."""
+        found = {i: (m, int(m[2])) for i in issues if (m := _YIELD_NOTE.fullmatch(i.message)) is not None}
+        if len(found) < 2:
+            return issues
+        try:
+            project = self._app.project_service.load()
+        except Exception:  # noqa: BLE001 - 보조 표시: 합치지 않고 그대로 보인다
+            return issues
+        groups: dict[str, list[Issue]] = {}
+        for i, (m, _stress) in found.items():
+            case = project.case(m[1])
+            pkg = project.package(specimen_package(project, case) or "") if case is not None else None
+            groups.setdefault(pkg.tape.arm_material if pkg is not None and pkg.tape is not None else m[1], []).append(i)
+        out = list(issues)
+        for same in groups.values():
+            top = max(same, key=lambda i: found[i][1])
+            cases = ", ".join(found[i][0][1] for i in same)
+            out[out.index(same[0])] = replace(top, message=top.message.replace(found[top][0][1], cases, 1))
+            for i in same[1:]:
+                out.remove(i)
+        return out
 
     def _update_gpu_option(self, rel: str) -> None:
         """실행 프로필이 GPU일 때만 'LS-DYNA 검증 포함'을 보인다."""

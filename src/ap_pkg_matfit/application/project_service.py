@@ -1208,7 +1208,8 @@ class ProjectService:
                 if mat in raw_names:
                     why = f"원본 카드 고정({raw_names[mat]})"
                 elif modes.get(mat) == "elastic":
-                    why = "탄성 모드 재료는 탐색 불가(PKG에서 재료 모델을 탄소성으로)"
+                    why = ("시편의 판은 탄성으로 계산해 탐색하지 않음" if all(is_tape(p) for p in pkgs) else
+                           "탄성 모드 재료는 탐색 불가(PKG에서 재료 모델을 탄소성으로)")
                 elif sr == "fixed":
                     why = "고정 물성(기준값으로만 씀)"
                 elif sr != role:
