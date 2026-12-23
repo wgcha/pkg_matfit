@@ -15,7 +15,7 @@ from tests.fixtures.make_project import make_project
 from tests.ui.conftest import BUDGETS
 from tests.ui.test_ui_smoke import run_worker_thread, submit_auto
 
-TITLES = ("1. 환경", "2. 모델(PKG·시험)", "3. 시험 케이스·데이터", "4. 최적화 계획", "5. 실행·진행 상황", "6. 결과·리포트")
+TITLES = ("1. 환경", "2. 모델(PKG·시험)", "3. 시험 케이스·데이터", "4. 해석 계획", "5. 실행·진행 상황", "6. 결과·리포트")
 OK = ("succeeded", "completed_with_warnings")
 
 
@@ -43,7 +43,9 @@ def test_six_tabs_titles_order_and_unit_label(make_window, recwarn):
         win.tabs.setCurrentIndex(i)
         assert win.tabs.currentWidget() is win.pages[key]
     assert win.unit_label.text().endswith(UNIT_SYSTEM_LABEL) and UNIT_SYSTEM_LABEL == "ton-mm-s-N-MPa-mJ"
-    assert win.pages["stage"].fit is win.pages["fit"] and win.pages["monitor"].auto is win.pages["auto"]
+    assert "fit" not in win.pages and win.pages["monitor"].auto is win.pages["auto"]
+    for key, sub in (("stage", "verify_plan"), ("monitor", "verify_runs"), ("report", "verify_result")):
+        assert win.pages[key].verify is win.pages[sub]
     _no_findfont(recwarn)
 
 
@@ -68,8 +70,10 @@ def test_button_names_follow_results(make_window):
     assert auto.panel.resume_btn.text() == "이어서 실행"
     rep = p["report"]
     assert not hasattr(rep, "refresh_btn") and rep.publish_btn.text() == "물성 카드 내보내기"
-    assert rep.library.register_btn.text() == "승인 결과를 라이브러리에 등록"
-    assert rep.study.run_btn.text() == "설계안 비교 실행"
+    assert not hasattr(rep, "library") and not hasattr(rep, "study")          # 옛 6번 하위 탭(19b §5.3)
+    assert p["stage"].run_stage_btn.text() == "선택 Stage만 실행"
+    assert (p["verify_plan"].run_btn.text(), p["verify_runs"].cancel_btn.text(), p["verify_runs"].resume_btn.text()) \
+        == ("가상검증 실행", "취소", "재개")
 
 
 def test_data_tab_cp949_trim_preview_and_import(make_window, project, tmp_path, recwarn):

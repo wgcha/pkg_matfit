@@ -78,6 +78,33 @@ def test_bounds_follow_initial_manual_and_save(make_window, project, pump):
     assert page.save_package() and ps.load().manual_bounds() == {}
 
 
+def test_clearing_bound_cells_one_by_one_returns_to_auto(make_window, project, pump):
+    """한 칸을 비우면 표가 바로 다시 채워진다: 그 칸은 자동 값, 남은 칸도 비우면 자동으로 돌아간다(사용자 지정으로 굳지 않음)."""
+    from ap_pkg_matfit.ui.pages.material_table import B_HI, B_LO, B_SRC
+
+    w = make_window()
+    mt = w.pages["model"].material_table
+    key = "die.static_e"
+    r = mt._bound_keys.index(key)
+
+    def cells() -> tuple[str, str, bool]:
+        pump(lambda: not mt._bounds_timer.isActive())
+        return mt.bounds.item(r, B_LO).text(), mt.bounds.item(r, B_HI).text(), mt.bounds.item(r, B_SRC).text().startswith("자동")
+
+    for first, second in ((B_LO, B_HI), (B_HI, B_LO)):
+        mt.set_bound(key, "100000", "160000")
+        assert cells() == ("100000", "160000", False)
+        mt.bounds.item(r, first).setText("")
+        assert cells() == (("65000", "160000", False) if first == B_LO else ("100000", "260000", False))
+        mt.bounds.item(r, second).setText("")
+        assert cells() == ("65000", "260000", True)
+        assert key not in mt.manual_bounds()[0]
+    mt.set_bound(key, "100000", "160000")
+    assert cells()[2] is False
+    mt.bounds.item(r, B_LO).setText("글자")                 # 숫자가 아니면 고치기 전 범위 그대로
+    assert cells() == ("100000", "160000", False)
+
+
 def test_bounds_initial_outside_manual_blocks_save(make_window, project, pump):
     app = project.app()
     win = make_window(app)
@@ -396,6 +423,14 @@ def test_catalog_failure_is_shown_not_silently_dropped(make_window, project):
     assert mt.knowledge_line.isVisibleTo(mt)
     assert mt.knowledge_line.text().startswith("재료 카탈로그를 읽지 못했습니다 — 재료 분류·물리 타당성 표시 없음")
     assert "합성 카탈로그 오류" in mt.knowledge_line.text() and "합성 카탈로그 오류" in mp.pkg_message.text()
+
+
+def test_cohesive_cells_belong_to_the_cohesive_mode_only():
+    """점착 요소 값은 다른 모델의 칸이 아니고, 점착 요소는 경화·침식 칸을 쓰지 않는다(표에 열은 더하지 않았다)."""
+    assert not any(applicable(m, "coh_t0") for m in ("auto", "elastic", "plastic", "plastic_erosion"))
+    assert applicable("cohesive", "coh_t0") and applicable("cohesive", "static_e")
+    assert not applicable("cohesive", "sigma_y") and not applicable("cohesive", "tens_stress")
+    assert not [p for p in PARAMS if p.startswith("coh_")]
 
 
 def test_tape_layer_takes_mpa_modulus_and_flags_unit_mistake(make_window, project, pump):

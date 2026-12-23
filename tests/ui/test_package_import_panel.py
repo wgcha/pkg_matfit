@@ -1,16 +1,14 @@
-"""단계 9 GUI: 가져온 패키지 패널(가져오기·연결 표·장착면·배치·3D 장착면 강조), CHIT 패키지 선택, S9 설계안 패키지.
+"""단계 9 GUI: 가져온 패키지 패널(가져오기·연결 표·장착면·배치·3D 장착면 강조), CHIT 패키지 선택(S9 설계안 패키지 화면은 단계 19 B에서 4 › 가상검증으로 바뀜).
 
 합성 모델은 가상 치수·가상 물성이다(실제 제품 치수가 아님).
 """
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from ap_pkg_matfit.ui.pages.chit_panel import STANDIN_ID, ChitPanel
 from ap_pkg_matfit.ui.pages.package_import_panel import KEEP_TEXT, MOUNT_COLOR, PackageImportPanel
-from tests.fixtures.chit_project import confirm_chit_method, make_chit_project
+from tests.fixtures.chit_project import make_chit_project
 from tests.fixtures.package_models import synthetic_package_bytes
 
 
@@ -144,34 +142,3 @@ def test_chit_panel_previews_imported_package(qapp, chit_app, pkg_file, pump):
     finally:
         p.wait()
         p.close()
-
-
-def test_study_panel_variant_package_combo(qapp, chit_app, tmp_path, pump):
-    from ap_pkg_matfit.ui.pages.library_page import StudyPanel
-    from ap_pkg_matfit.domain.package_import import PartLink
-    from tests.fixtures.cards import EMC, card_text, write_card_folder
-
-    for pid, var in (("pkg_imp_a", "a"), ("pkg_imp_b", "b")):
-        pkg = chit_app.packages.import_package(synthetic_package_bytes(var), pid, name=f"{var}.k")
-        chit_app.packages.set_links(pid, [PartLink(q.pid, "link", {31: "die", 32: "emc"}[q.pid])
-                                          if q.pid in (31, 32) else PartLink(q.pid, "keep", "")
-                                          for q in pkg.imported.parts])
-    confirm_chit_method(chit_app, "imp_rear", packages=("pkg_imp_a",), rig=STANDIN_ID, cases=("chit_25",))
-    folder = write_card_folder(tmp_path / "dl" / "emc", card_text(EMC), name="emc", materials={"emc": 1})
-    card = chit_app.library.import_folder(str(folder)).card_id
-    study = {"study_id": "ui_pkg", "test_id": "impact.chit@1", "case_ids": ["chit_25"], "package_id": "pkg_imp_a",
-             "mesh_id": "aligned_hexa_v1", "metrics": ["peak_force", "max_load"], "profile_id": "mock_test",
-             "variants": [{"variant_id": "pop_a", "card_ids": [card]}, {"variant_id": "pop_b", "card_ids": [card]}]}
-    sp = tmp_path / "study.json"
-    sp.write_text(json.dumps(study), encoding="utf-8")
-    w = StudyPanel(chit_app)
-    w.show()
-    w.path_edit.setText(str(sp))
-    assert w.load_spec() and w.table.rowCount() == 2
-    w.set_variant_package(1, "pkg_imp_b")
-    w.run_study()
-    assert pump(lambda: w.table.item(0, 1) is not None and w.table.item(0, 1).text() == "ok", 120)
-    assert [w.table.item(r, 4).text() for r in range(2)] == ["pkg_imp_a", "pkg_imp_b"]
-    assert w.table.item(1, 1).text() == "ok"
-    w.wait()
-    w.close()

@@ -29,6 +29,8 @@ from ap_pkg_matfit.domain.tests import OutputRequest, TestSetup
 from .events import NewEvent, RunEvent, RunStatus
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from ap_pkg_matfit.domain.knowledge.catalog import AliasEntry
 
     from .approval_service import ApprovedMaterialSet
@@ -937,4 +939,38 @@ class ProposalInbox(Protocol):
 
     def mark(self, request_id: str, state: str) -> None:
         """사람이 처리함: pending → applied | dismissed."""
+        ...
+
+
+# ---------------------------------------------------------------- 점착 요소 확인 덱(단계 26 §9)
+
+@dataclass(frozen=True, slots=True)
+class CohesiveCheckRun:
+    """요소 1개(1 × 1 mm × 두께) 확인 계산 하나: 아래 면 고정, 위 면을 `axis` 방향으로 등속 이동."""
+    name: str                                          # 케이스 폴더 이름
+    axis: Literal["x", "z"]                            # z = 인장(모드 I), x = 전단(모드 II)
+    thickness_mm: float
+    velocity_mm_s: float
+    end_time_s: float
+    history_dt_s: float                                # `glstat` 출력 간격
+    tssfac: float                                      # 시간 간격 배율(*CONTROL_TIMESTEP)
+
+
+class CohesiveCheckIO(Protocol):
+    """확인 덱 글과 결과 판독. 구현: infrastructure.solvers.lsdyna.cohesive_check.LsDynaCohesiveCheck(확인 폴더 하나)."""
+
+    def deck_text(self, run: CohesiveCheckRun) -> str:
+        """`main.k` 본문(재료 카드는 같은 폴더의 `material.k`, 재료 번호 1)."""
+        ...
+
+    def occupied(self) -> bool:
+        """확인 폴더에 파일이나 폴더가 하나라도 있는가(없는 폴더는 False)."""
+        ...
+
+    def result_files(self, name: str) -> tuple[str, ...]:
+        """케이스 폴더의 결과 파일(`binout*`·`glstat`) 상대 경로."""
+        ...
+
+    def external_work(self, name: str) -> np.ndarray | None:
+        """[[시각 s, 외부 일 N·mm], …](시각 순). 결과 파일이 없으면 None, 못 읽으면 OUTPUT_MISSING."""
         ...

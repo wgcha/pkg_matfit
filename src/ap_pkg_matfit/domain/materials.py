@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Iterable, Literal, Mapping, Protocol, Self, Sequence
 
 from . import units as U
@@ -16,6 +17,23 @@ if TYPE_CHECKING:
 # 연질 재료(점접착제·테이프): `ParameterSpec.lower` 아래 값(`soft_lower`까지)은 거의 비압축(ν ≥ SOFT_NU_MIN)일 때만 받는다.
 # GPa로 잘못 넣은 단단한 재료 값(E 22, ν 0.3)은 계속 막는다.
 SOFT_NU_MIN = 0.45
+
+# plastic_erosion@1 파라미터 이름 → 단위. 솔버 덱(LS-DYNA·Mock)이 Lock 정적 필드 지문을 다시 계산할 때 쓴다
+# (솔버 어댑터는 재료 모델을 import하지 못한다). 재료 모델의 단위와 같아야 한다(시험으로 고정).
+PARAM_UNITS: Mapping[str, str] = MappingProxyType({
+    "rho": U.DENSITY, "nu": U.DIMENSIONLESS, "static_e": U.STRESS, "sigma_y": U.STRESS, "etan": U.STRESS,
+    "dynamic_e": U.STRESS, "tens_stress": U.STRESS, "tens_strain": U.DIMENSIONLESS,
+    "comp_pressure": U.STRESS, "comp_strain": U.DIMENSIONLESS,
+    "swift_k": U.STRESS, "swift_e0": U.DIMENSIONLESS, "swift_n": U.DIMENSIONLESS,
+    "hs_sat": U.STRESS, "hs_m": U.DIMENSIONLESS, "hs_p": U.DIMENSIONLESS, "hs_weight": U.DIMENSIONLESS,
+    "curve_eps_max": U.DIMENSIONLESS,
+    "coh_e": U.STRESS, "coh_g": U.STRESS, "coh_t0": U.STRESS, "coh_s0": U.STRESS,
+    "coh_g1c": U.FRACTURE_ENERGY, "coh_g2c": U.FRACTURE_ENERGY,
+    "coh_fg1": U.DIMENSIONLESS, "coh_fg2": U.DIMENSIONLESS, "coh_t1": U.STRESS, "coh_s1": U.STRESS,
+    "coh_edot_t": U.STRAIN_RATE, "coh_edot_s": U.STRAIN_RATE,
+    "coh_g1c_inf": U.FRACTURE_ENERGY, "coh_g2c_inf": U.FRACTURE_ENERGY,
+    "coh_edot_g1": U.STRAIN_RATE, "coh_edot_g2": U.STRAIN_RATE,
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,7 +150,7 @@ class MaterialModel(Protocol):
 
     def resolve(self, values: ParameterSet, modes: tuple[tuple[str, str], ...] = (),
                 rate: str = "dynamic") -> MaterialState:
-        """modes: 재료 키 → 모드("elastic"|"plastic"|"plastic_erosion") 정렬 쌍. 빠진 재료는 auto.
+        """modes: 재료 키 → 모드("elastic"|"plastic"|"plastic_erosion"|"cohesive") 정렬 쌍. 빠진 재료는 auto.
         rate: 시험 속도 구분("static" 준정적 | "dynamic" 충격). 속도별 물성(예: 탄성계수)을 고른다."""
         ...
 

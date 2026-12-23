@@ -26,6 +26,7 @@ import math
 from dataclasses import dataclass, field, replace
 from typing import Iterable, Mapping, Sequence
 
+from ..cohesive import COH_REQUIRED, COHESIVE, uses_param
 from ..materials import ParameterSpec
 from ..search_bounds import (Limit, auto_rule_text, key_bounds, legacy_log, limit_conflict, limit_text, merge_limit,
                              model_lower, norm_limit)
@@ -40,7 +41,8 @@ HISTORY_MIN = 3                    # 이력 중앙값을 쓰는 최소 건수(K4
 VALUE_ORIGINS = ("history", "user", "team", "builtin", "agent")
 BOUND_ORIGINS = ("catalog", "history", "auto")       # auto = 제안 값 기준 자동 규칙(사용자 지정 범위를 지움)
 SOURCES = ("rules", "agent")
-MODE_KO = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+EROSION"}
+MODE_KO = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+EROSION",
+           "cohesive": "점착 요소"}
 CONFIDENCE_KO = {"high": "높음", "medium": "보통", "low": "낮음", "assigned": "지정됨"}
 ORIGIN_KO = {"history": "이력", "user": "사용자", "team": "팀", "builtin": "기본", "agent": "에이전트",
              "catalog": "카탈로그", "auto": "자동 규칙"}
@@ -194,7 +196,9 @@ class ApplyPlan:
 
 def mode_allows(mode: str, param: str) -> bool:
     """이 재료 모드가 쓰는 파라미터(표의 `applicable`과 같은 규칙): 탄성 = ρ·ν·E·동적 E, 탄소성 = 침식 키 제외,
-    탄소성+EROSION·자동 = 전부."""
+    탄소성+EROSION·자동 = 전부, 점착 요소 = ρ·ν·E·동적 E와 `coh_*`(그 밖의 모드는 `coh_*`를 쓰지 않는다)."""
+    if not uses_param(mode, param):
+        return False
     if mode == "elastic":
         return param in BASE_PARAMS
     if mode == "plastic":
@@ -209,7 +213,7 @@ def _plan_params(family: Family, inp: MaterialInput, specs: Mapping[str, Paramet
     layer = inp.mode if inp.mode in MODE_KO else "auto"
     notes: list[str] = []
     have = inp.value_map()
-    entries = [p for p in specs if family.param(p) is not None]
+    entries = [p for p in specs if family.param(p) is not None and uses_param(layer, p)]
     if hint is None:
         # 권장 모델이 없으면 층 모드에 유효한 카탈로그 값만. 자동 모드는 기본 물성 + 이미 값이 있는 파라미터만
         # (새 경화·침식 값을 더하면 자동 모드의 실제 모델이 바뀐다).
@@ -222,8 +226,8 @@ def _plan_params(family: Family, inp: MaterialInput, specs: Mapping[str, Paramet
         # 탄성: 경화 값을 쓰지 않는다. 층이 자동이고 권장이 탄성이면 다른 경화 형식 값을 지운다(권장 모델을 따름).
         clears = tuple(p for p in ALL_HARDENING if p in have) if layer == "auto" else ()
         return [p for p in entries if p in BASE_PARAMS], clears, hint.mode, hint.hardening, notes
-    if hint.hardening == "none":
-        # 층이 탄소성인데 권장이 탄성(경화 없음): 경화 값은 건드리지 않는다
+    if hint.hardening == "none" or eff == COHESIVE:
+        # 층이 탄소성인데 권장이 탄성(경화 없음)이거나 점착 요소: 경화 값은 건드리지 않는다
         return ([p for p in entries if mode_allows(eff, p) and p not in ALL_HARDENING], (), hint.mode, hint.hardening,
                 notes)
     keep = set(HARDENING_PARAMS.get(hint.hardening, ()))
@@ -324,6 +328,10 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
     overrides = overrides or {}
     want, clears, mode_hint, hardening, notes = _plan_params(family, inp, specs)
     have = inp.value_map()
+    if inp.mode == COHESIVE:
+        need = [p for p in COH_REQUIRED if family.param(p) is None and p not in have and p not in overrides]
+        if need:
+            notes.append(f"카탈로그에 값이 없는 필수 항목: {', '.join(need)} — 시험이나 제품 자료의 값을 직접 넣으세요")
     values: dict[str, ProposedValue] = {}
     bounds: list[ProposedBound] = []
     pending_ratio: list[tuple[str, ParamEntry]] = []
@@ -373,7 +381,7 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
         pv = ProposedValue(p, float(overrides[p]), "agent") if p in overrides else \
             ProposedValue(p, float(e.typical) * ref, e.layer)
         fit(p, pv, (e.limit[0] * ref, e.limit[1] * ref), e)
-    for p in [q for q in specs if q in overrides and q not in want and q not in clears]:
+    for p in [q for q in specs if q in overrides and q not in want and q not in clears and uses_param(inp.mode, q)]:
         # 에이전트가 카탈로그 권장 밖 파라미터(카탈로그 항목 없음·층 모드가 안 쓰는 키)에 값을 줬다: 사용자 한계·카탈로그
         # 한계(항목이 있으면)로만 맞추고, 범위는 아래 자동 규칙
         e = family.param(p)

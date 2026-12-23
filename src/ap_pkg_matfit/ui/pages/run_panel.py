@@ -36,7 +36,7 @@ _REFRESH_CODES = ("JOB_FINISHED", "JOB_FAILED", "JOB_REUSED", "CHECKPOINT_COMMIT
 
 # [추가 탐색…]을 켤 끝난 실행 상태(stage17 B)
 _CONTINUABLE = ("succeeded", "completed_with_warnings", "gate_blocked")
-IDENT_TAIL = "바꾸려면 4. 최적화 계획"
+IDENT_TAIL = "바꾸려면 4. 해석 계획 › 최적화"
 
 
 def _fallback_reason(adv: Any, n_keys: int) -> str:
@@ -120,7 +120,7 @@ class RunPanel(QWidget):
         self.ident_label.setVisible(False)
         self.ident_label.setToolTip("첫 DOE 표본으로 본 변수 판별(선형 근사 추정): 정해지는 방향 수, 둔감해서 고정해도 되는 키, "
                                     "함께 움직여 구별되지 않는 키. 이 실행은 그대로 진행되고, 다음 계획의 피팅 키는 "
-                                    "4. 최적화 계획의 [변수 추천]으로 고릅니다.")
+                                    "4. 해석 계획 › 최적화의 [변수 추천]으로 고릅니다.")
         theme.muted(self.ident_label)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)

@@ -1,5 +1,8 @@
-"""실행·진행 상황 탭: 실행 목록에서 고른 실행의 진행(`AutoPage`: 플로차트·오버레이·수렴·최적 파라미터)
-+ 수동 Lock 확정.
+"""5. 실행·진행 상황 탭: 하위 탭 [최적화 | 가상검증](4·5·6번 연동, `ui/modes.py`).
+
+- 최적화: 실행 목록에서 고른 실행의 진행(`AutoPage`: 플로차트·오버레이·수렴·최적 파라미터) + 수동 Lock 확정.
+  가상검증 실행은 이 목록에 나오지 않는다.
+- 가상검증: 가상검증 실행 목록 + 설계안 × 케이스 진행 격자 + 칸 잡 로그(`VerifyRunsPanel`).
 
 플로차트는 같은 Wave의 병렬 Stage를 한 열에 세로로 나란히 그린다(`run_data.pipeline_nodes`).
 `awaiting_lock` 상태에서만 대기 Stage마다 [결과 확정 → 다음 Stage] 버튼이 켜진다(`RunService.confirm_lock`).
@@ -17,7 +20,9 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPush
 from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui.modes import ModeTabs
 from ap_pkg_matfit.ui.pages.auto_page import AutoPage
+from ap_pkg_matfit.ui.pages.verify_runs import VerifyRunsPanel
 from ap_pkg_matfit.ui.pages.lock_confirm import LockConfirmDialog
 from ap_pkg_matfit.ui.run_data import AWAITING
 from ap_pkg_matfit.ui.view_models import describe_error, status_label
@@ -81,11 +86,22 @@ class MonitorPage(QWidget):
         hl.addWidget(card)
         self.lock_card.setVisible(False)
 
+        optimize = QWidget()
+        ol = QVBoxLayout(optimize)
+        ol.setContentsMargins(0, 0, 0, 0)
+        ol.setSpacing(0)
+        hl.setContentsMargins(0, 12, 0, 0)
+        ol.addWidget(self.lock_card)
+        auto_lay = self.auto.layout()
+        if auto_lay is not None:
+            auto_lay.setContentsMargins(0, 12, 0, 0)
+        ol.addWidget(self.auto, 1)
+        self.verify = VerifyRunsPanel(app)
+        self.mode_tabs = ModeTabs(optimize, self.verify)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setContentsMargins(16, 8, 16, 16)
         lay.setSpacing(0)
-        lay.addWidget(self.lock_card)
-        lay.addWidget(self.auto, 1)
+        lay.addWidget(self.mode_tabs, 1)
 
     def _say(self, text: str) -> None:
         self.message.setText(text)
@@ -94,6 +110,10 @@ class MonitorPage(QWidget):
     @property
     def panel(self):  # noqa: ANN201 - RunPanel
         return self.auto.panel
+
+    def selected_run(self, mode: str) -> str | None:
+        """그 모드 하위 탭에서 고른 실행(최적화 = RunPanel 실행, 가상검증 = 가상검증 실행)."""
+        return self.verify.run_id if mode == "verify" else self.auto.panel.run_id
 
     # ---- 실행 연결
     def set_run(self, run_id: str | None) -> None:
