@@ -5,6 +5,7 @@ from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtWidgets import (QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout,
                                QWidget)
 
+from ap_pkg_matfit import __version__
 from ap_pkg_matfit.ui import help_content as hc
 
 GUIDE, FEATURES, CHANGES = range(3)
@@ -24,7 +25,7 @@ class HelpWindow(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.Window)
-        self.setWindowTitle(f"도움말 — AP PKG MatFit {hc.current_version()}")
+        self.setWindowTitle(f"도움말 — AP PKG MatFit {__version__}")
         self.resize(900, 680)
         self.guide, self.features, self.changes = _browser(), _browser(), _browser()
         self.guide.setHtml(hc.guide_html())

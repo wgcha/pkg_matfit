@@ -19,6 +19,8 @@ from typing import Any
 
 import yaml
 
+from ap_pkg_matfit import __version__
+
 _UNIT = re.compile(r"\s*\[[^\]]*\]")
 
 
@@ -111,8 +113,8 @@ def releases() -> tuple[Release, ...]:
                  for r in _read("changelog.yaml")["releases"])
 
 
-def current_version() -> str:
-    """화면에 보이는 버전 = 업데이트 이력 맨 위(설치된 코드에 들어 있는 마지막 바뀐 점)."""
+def last_update() -> str:
+    """마지막 업데이트 날짜 = 업데이트 이력 맨 위. 프로그램 버전 번호는 `__version__`(창 제목과 같다)."""
     return releases()[0].version
 
 
@@ -204,7 +206,7 @@ def guide_html() -> str:
 
 def changelog_html() -> str:
     out = [f'<h2 style="color:{INK};">버전 업데이트 이력</h2>'
-           f'<p style="color:{MUTED};">지금 버전 <b>{escape(current_version())}</b> · 버전은 업데이트한 날짜입니다.</p>']
+           f'<p style="color:{MUTED};">지금 버전 <b>{escape(__version__)}</b> · 마지막 업데이트 {escape(last_update())}</p>']
     for r in releases():
         rows = "".join(f'<tr><td width="52" align="center" valign="top" bgcolor="{_KIND[k][0]}" '
                        f'style="color:{_KIND[k][1]};"><b>{escape(k)}</b></td><td>{_p(t)}</td></tr>' for k, t in r.changes)
@@ -214,4 +216,4 @@ def changelog_html() -> str:
 
 
 __all__ = ["HelpGroup", "HelpItem", "HelpTab", "Release", "all_items", "bubble_html", "caption", "changelog_html",
-           "current_version", "feature_tabs", "features_html", "guide_html", "items_by_id", "releases", "search_html"]
+           "feature_tabs", "features_html", "guide_html", "items_by_id", "last_update", "releases", "search_html"]

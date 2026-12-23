@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from ap_pkg_matfit import __version__
 from ap_pkg_matfit.ui import help_content as hc
 
 SRC = Path(hc.__file__).resolve().parents[1]
@@ -90,7 +91,8 @@ def test_releases_newest_first_and_html():
     versions = [r.version for r in hc.releases()]
     assert versions == sorted(versions, reverse=True) and len(set(versions)) == len(versions)
     assert all(k in hc._KIND and t for r in hc.releases() for k, t in r.changes)
-    assert hc.current_version() == versions[0] and versions[0] in hc.changelog_html()
+    assert hc.last_update() == versions[0] and versions[0] in hc.changelog_html()
+    assert f"지금 버전 <b>{__version__}</b>" in hc.changelog_html()       # 창 제목과 같은 번호
 
 
 def test_guide_links_use_page_keys():
