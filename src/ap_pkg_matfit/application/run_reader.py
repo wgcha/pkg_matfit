@@ -219,7 +219,7 @@ class RunReader:
         mode = self.mode(run_id)
         if mode in RESULT_MODES_REJECTED:
             raise _invalid_ref(ErrorCode.INVALID_STATE, "run_id",
-                               f"{mode} 실행에는 Stage 결과 요약이 없다(최적화 실행만): {run_id}")
+                               f"{mode} 실행에는 단계 결과 요약이 없다(최적화 실행만): {run_id}")
         return s, mode
 
     @staticmethod
@@ -227,7 +227,7 @@ class RunReader:
         st = plan_stage(plan, stage_id)
         if st is None:
             ids = ", ".join(str(s.get("stage_id")) for s in plan.get("stages") or []) or "-"
-            raise _invalid_ref(ErrorCode.NOT_FOUND, path, f"Stage 없음: {stage_id} (있는 Stage: {ids})")
+            raise _invalid_ref(ErrorCode.NOT_FOUND, path, f"단계 없음: {stage_id} (있는 단계: {ids})")
         return st
 
     # -------------------------------------------------------------- 목록·상태
@@ -553,7 +553,7 @@ class RunReader:
         stage = self._stage_of(plan, stage_id)
         if case_id not in [str(c.get("case_id")) for c in stage.get("cases") or [] if isinstance(c, Mapping)]:
             ids = ", ".join(str(c.get("case_id")) for c in stage.get("cases") or [] if isinstance(c, Mapping))
-            raise _invalid_ref(ErrorCode.NOT_FOUND, "case_id", f"Stage {stage_id}에 케이스 없음: {case_id} (있는 케이스: "
+            raise _invalid_ref(ErrorCode.NOT_FOUND, "case_id", f"단계 {stage_id}에 케이스 없음: {case_id} (있는 케이스: "
                                                               f"{ids or '-'})")
         sd = self._stage_data(run_id, s, stage, ckpts)
         row, flags, obs, sim = self._case_parts(run_id, sd, jobs, case_id)

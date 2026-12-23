@@ -163,9 +163,9 @@ def test_damaged_version_marks_only_its_row(pc):
     f.write_bytes(f.read_bytes().replace(b'"rear"', b'"front"', 1))
     lib = app.recipe_library
     rows = {r.entry.recipe_id: r for r in lib.recipes("rig")}
-    assert "해시 불일치" in rows["comp_rear"].error and all(not r.error for i, r in rows.items() if i != "comp_rear")
+    assert "등록 때와 다릅니다" in rows["comp_rear"].error and all(not r.error for i, r in rows.items() if i != "comp_rear")
     [plan] = lib.plan_load("rig", [LoadPick("comp_rear")], [A])
-    assert "해시 불일치" in plan.error
+    assert "등록 때와 다릅니다" in plan.error
     assert lib.plan_load("rig", [LoadPick("comp_rear", rev=1)], [A])[0].error == ""      # 다른 버전은 쓸 수 있다
     assert lib.status("rig", "comp_rear").state == "unknown"
 

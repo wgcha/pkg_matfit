@@ -32,10 +32,13 @@ from ap_pkg_matfit.application.events import TERMINAL, RunStatus
 from ap_pkg_matfit.application.nondefault import read_nondefault
 from ap_pkg_matfit.application.result_export import ResultExporter
 from ap_pkg_matfit.application.run_service import RunRequest
+from ap_pkg_matfit.domain.continuation import plain_note
 from ap_pkg_matfit.domain.digest import clip_text, sig4
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO
 
 from .. import guard
+from ..messages import internal_error
 from ..spec import Tier, ToolContext, ToolSpec
 from .common import (
     HASH_KEY, fit_budget, id_prop, invalid, object_schema, recipe_rel, with_approval,
@@ -64,7 +67,7 @@ def _hints(**by_code: tuple[str, ...]) -> Mapping[str, tuple[str, ...]]:
 
 
 RUN_ID = id_prop("실행 ID(run-…, run_list·run_submit 결과)")
-STAGE_ID = id_prop("Stage ID(run_status의 stages[].stage_id)")
+STAGE_ID = id_prop("단계 ID(run_status의 stages[].stage_id)")
 
 
 def _now(ctx: ToolContext, app: Any) -> str:
@@ -105,7 +108,7 @@ def _run_profile(app: Any, run_id: str) -> Any:
             pid = data["profile_id"]
             break
     if pid is None:
-        raise _state_error(f"실행 {run_id}의 실행 프로필을 읽을 수 없다(스냅샷 없음)")
+        raise _state_error(f"실행 {run_id}의 솔버 실행 설정을 읽을 수 없습니다(실행 시작 때 저장한 사본이 없음)")
     return app.profile_catalog.execution(pid)
 
 
@@ -130,8 +133,8 @@ def _refuse_preauthorized(app: Any, run_id: str, tool: str) -> None:
         return
     raise guard.GuardError(
         ErrorCode.POLICY_DENIED,
-        f"실행 {run_id}의 동결 레시피가 사전 승인 발행(publish.approval_mode: preauthorized)이라 에이전트가 {tool}할 수 "
-        "없다 — 사람 승인 없이 물성을 발행하는 경로다. 사람이 GUI에서 하세요", hint=HUMAN_HINT,
+        f"실행 {run_id}의 계획이 자동 승인 내보내기(publish.approval_mode: preauthorized)라 에이전트가 {tool}할 수 "
+        "없습니다. 사람 승인 없이 물성 카드를 내보내는 경로이므로 사람이 GUI에서 하세요", hint=HUMAN_HINT,
         detail=(("reason", "HUMAN_ONLY"), ("run_id", run_id), ("project_root", guard.root_of(app))))
 
 
@@ -173,15 +176,16 @@ def _run_submit(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     rs = app.run_service
     with guard.hold(ctx, app, args[HASH_KEY]):
         if not app.project_files.exists(rel):
-            raise MatfitError(ErrorCode.NOT_FOUND, f"레시피 없음: {rel}",
-                              issues=(Issue(ErrorCode.NOT_FOUND, "recipe_path", f"파일 없음: {rel}"),))
+            raise MatfitError(ErrorCode.NOT_FOUND, f"계획 파일을 찾을 수 없습니다: {rel}",
+                              issues=(Issue(ErrorCode.NOT_FOUND, "recipe_path", f"파일을 찾을 수 없습니다: {rel}"),))
         plan, profile, warnings = rs.compile_plan(rel, profile_id, case_ids, mode,  # type: ignore[arg-type]
                                                   lsdyna_verify)
         if plan.publish.approval_mode == "preauthorized":
             raise guard.GuardError(
                 ErrorCode.POLICY_DENIED,
-                f"레시피 {rel}은 사전 승인 발행(publish.approval_mode: preauthorized)이라 에이전트가 제출할 수 없다 — "
-                "사람 승인 없이 물성을 발행하는 경로다. 사람이 GUI에서 제출하거나 manual로 바꿔야 한다",
+                f"계획 파일 {rel}은 자동 승인 내보내기(publish.approval_mode: preauthorized)라 에이전트가 실행을 요청할 수 "
+                "없습니다. 사람 승인 없이 물성 카드를 내보내는 경로이므로 사람이 GUI에서 실행하거나 수동 승인(manual)으로 "
+                "바꿔야 합니다",
                 hint=HUMAN_HINT, detail=(("reason", "HUMAN_ONLY"), ("path", rel), ("project_root", guard.root_of(app))))
         _warn(ctx, warnings)
         report = rs.plan_flags(plan)
@@ -208,31 +212,32 @@ def _run_submit(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 RUN_SUBMIT = ToolSpec(
-    name="run_submit", title="실행 제출", tier=Tier.R2, since=SINCE, handler=_run_submit, core=True,
+    name="run_submit", title="실행 요청", tier=Tier.R2, since=SINCE, handler=_run_submit, core=True,
     input_schema=with_approval({
         "recipe_path": {"type": "string", "maxLength": RECIPE_PATH_MAX,
-                        "description": "프로젝트 상대 레시피 경로 recipes/<이름>.yaml(plan_draft 결과의 recipe_path)"},
-        "profile_id": id_prop("실행 프로필 ID(생략하면 레시피 → 프로젝트 기본 → 서버 기본)"),
+                        "description": "프로젝트 안의 계획 파일 경로 recipes/<이름>.yaml(plan_draft 결과의 recipe_path)"},
+        "profile_id": id_prop("솔버 실행 설정 ID(생략하면 계획 파일 → 프로젝트 기본 → 서버 기본)"),
         "case_ids": {"type": "array", "maxItems": MAX_CASE_IDS, "items": {"type": "string", "maxLength": 80},
-                     "description": "model_only에서 모델을 만들 케이스(생략 = 계획 케이스 전부)"},
+                     "description": "model_only(모델 생성만)에서 모델을 만들 케이스(생략 = 계획 케이스 전부)"},
         "mode": {"type": "string", "enum": ["recipe", "model_only"], "default": "recipe",
-                 "description": "recipe = 최적화 실행, model_only = 모델 생성만(잡 0)"},
+                 "description": "recipe = 최적화 실행, model_only = 모델 생성만(해석 0건)"},
         "lsdyna_verify": {"type": "boolean", "default": True,
-                          "description": "GPU 프로필이면 확정 카드를 LS-DYNA로 검증(기본 켬, 그만큼 잡 추가)"},
+                          "description": "GPU 솔버 실행 설정이면 확정 카드를 LS-DYNA로 검증(기본 켬, 그만큼 해석 추가)"},
     }, ["recipe_path"]),
     hints=_hints(CONFLICT=("project_overview",), INVALID_INPUT=("plan_validate",), NOT_FOUND=("plan_draft",),
                  POLICY_DENIED=HUMAN_HINT, NEEDS_APPROVAL=APPROVAL_HINT, APPROVAL_DENIED=HUMAN_HINT),
     description=(
-        "단계: 5. 실행(R2 operate 모드, 기대 해시 필수). 레시피를 제출과 같은 컴파일로 확인한 뒤 실행을 제출하고 worker를 "
-        "띄운다. 먼저 plan_validate로 valid·estimate·policy를 본다. 에이전트 정책(사람이 정한 사용자 설정 파일)을 넘으면"
-        "(잡 수·Stage 평가 수·허용 안 된 솔버 프로필 — 실제 솔버는 기본으로 막힘·연속 실패) NEEDS_APPROVAL이고 승인 "
-        "요청이 만들어진다: journal_note로 남기고 request_human_action으로 사람에게 알린 뒤 GUI에서 승인되면 detail."
-        "approval_id를 approval_id에 붙여 같은 인자로 다시 부른다. 끝나지 않은 에이전트 실행이 동시 실행 한도면 "
-        "POLICY_DENIED CONCURRENT_RUNS(run_wait). 사전 승인 발행 레시피는 POLICY_DENIED HUMAN_ONLY. 승인은 그때 평가한 "
-        "계획(레시피 내용·실행 프로필·잡 수)에 묶여 레시피를 다시 쓰면 NEEDS_APPROVAL PLAN_CHANGED(새 요청). data: run_id, "
-        "status, mode, recipe_path, profile_id, plan_hash, estimate{jobs, job_s, est_wall_s, basis}, "
-        "flags(plan_validate와 같은 뜻), policy{verdict, approval_id}, end_times_refreshed(제출 전에 다시 계산한 자동 종료시간 케이스), "
-        "manifest_hash, project_root. 다음: run_wait → result_run_digest."))
+        "화면: 5. 실행(R2 확정·실행, 실행까지 모드, 기대 해시 필수). 계획 파일을 실행 요청과 같은 검사로 확인한 뒤 실행을 "
+        "요청하고 백그라운드 실행기를 띄운다. 먼저 plan_validate로 valid·estimate·policy를 본다. 에이전트 허용 기준(사람이 "
+        "정한 사용자 설정 파일)을 넘으면(해석 수·단계별 시도 횟수·허용되지 않은 솔버 실행 설정 — 실제 솔버는 기본으로 "
+        "막힘·연속 실패) NEEDS_APPROVAL이고 승인 요청이 만들어진다: journal_note로 남기고 request_human_action으로 사람에게 "
+        "알린 뒤 GUI에서 승인되면 detail.approval_id를 approval_id에 붙여 같은 인자로 다시 부른다. 끝나지 않은 에이전트 "
+        "실행이 동시 실행 한도면 POLICY_DENIED CONCURRENT_RUNS(run_wait). 자동 승인 내보내기 계획 파일은 POLICY_DENIED "
+        "HUMAN_ONLY. 승인은 그때 확인한 계획(계획 파일 내용·솔버 실행 설정·해석 수)에 묶여 계획 파일을 다시 쓰면 "
+        "NEEDS_APPROVAL PLAN_CHANGED(새 요청). data: run_id, status, mode, recipe_path, profile_id, plan_hash, "
+        "estimate{jobs, job_s, est_wall_s, basis}, flags(plan_validate와 같은 뜻), policy{verdict, approval_id}, "
+        "end_times_refreshed(요청 전에 다시 계산한 자동 종료 시간 케이스), manifest_hash, project_root. 다음: run_wait → "
+        "result_run_digest."))
 
 
 # ---------------------------------------------------------------- run_cancel (R2)
@@ -243,7 +248,7 @@ def _run_cancel(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     s = _summary(app, run_id)
     guard.require_agent_run(app, run_id)
     if RunStatus(str(s.status)) in TERMINAL:
-        raise _state_error(f"이미 끝난 실행이다: {run_id} ({s.status})")
+        raise _state_error(f"이미 끝난 실행입니다: {run_id} ({s.status})")
     app.run_service.cancel(run_id)
     status = _status(app, run_id)
     return {"run_id": run_id, "status": status, "cancel_requested": status != RunStatus.CANCELLED.value,
@@ -255,9 +260,9 @@ RUN_CANCEL = ToolSpec(
     input_schema=object_schema({"run_id": RUN_ID}, ["run_id"]),
     hints=_hints(NOT_FOUND=("run_list",), INVALID_STATE=("run_status",), POLICY_DENIED=HUMAN_HINT),
     description=(
-        "단계: 5. 실행(R2 operate 모드). 에이전트가 제출한 실행만 취소한다(사람이 제출한 실행은 POLICY_DENIED "
-        "NOT_AGENT_RUN — 사람에게 request_human_action). 대기·중단·Lock 대기 실행은 바로 cancelled, 실행 중이면 취소 "
-        "요청만 남기고 worker가 멈춘다(cancel_requested true). 이미 끝난 실행은 INVALID_STATE. data: run_id, status, "
+        "화면: 5. 실행(R2 확정·실행, 실행까지 모드). 에이전트가 시작한 실행만 취소한다(사람이 시작한 실행은 POLICY_DENIED "
+        "NOT_AGENT_RUN — 사람에게 request_human_action). 대기·중간에 멈춤·결과 확정 대기 실행은 바로 cancelled, 실행 중이면 "
+        "취소 요청만 남기고 백그라운드 실행기가 멈춘다(cancel_requested true). 이미 끝난 실행은 INVALID_STATE. data: run_id, status, "
         "cancel_requested, manifest_hash, project_root."))
 
 
@@ -295,8 +300,8 @@ def _run_resume(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     guard.require_agent_run(app, run_id)
     allowed = _RESUMABLE_VERIFY if rs.run_mode(run_id) == "verify" else _RESUMABLE
     if RunStatus(str(s.status)) not in allowed:
-        raise _state_error(f"재개할 수 없는 상태: {s.status} (중단·재시도 가능한 실패만, 가상검증은 실패·취소 칸)")
-    _refuse_preauthorized(app, run_id, "재개")
+        raise _state_error(f"이어서 실행할 수 없는 상태입니다: {s.status} (중간에 멈춤·재시도할 수 있는 실패만, 가상검증은 실패·취소 칸)")
+    _refuse_preauthorized(app, run_id, "이어서 실행")
     profile = _run_profile(app, run_id)
     req = guard.CostRequest("run_resume", args, profile, _resume_jobs(app, run_id, s), (), run_id=run_id,
                             scope={"plan_hash": _run_plan_hash(app, run_id)})
@@ -309,15 +314,15 @@ def _run_resume(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 RUN_RESUME = ToolSpec(
-    name="run_resume", title="실행 재개", tier=Tier.R2, since=SINCE, handler=_run_resume,
+    name="run_resume", title="이어서 실행", tier=Tier.R2, since=SINCE, handler=_run_resume,
     input_schema=with_approval({"run_id": RUN_ID}, ["run_id"], expected_hash=False),
     hints=_hints(NOT_FOUND=("run_list",), INVALID_STATE=("run_status",), POLICY_DENIED=HUMAN_HINT,
                  NEEDS_APPROVAL=APPROVAL_HINT, APPROVAL_DENIED=HUMAN_HINT),
     description=(
-        "단계: 5. 실행(R2 operate 모드). 에이전트가 제출한 실행만 다시 큐에 넣는다(사람 실행은 POLICY_DENIED "
-        "NOT_AGENT_RUN, 사전 승인 발행 레시피 실행은 HUMAN_ONLY). 대상: 중단(interrupted)·라이선스 대기 시간 초과 등 재시도 "
-        "가능한 실패, 가상검증은 실패·취소 칸. "
-        "비용 = 남은 잡(계획 − 끝난 것)이라 정책을 넘으면 NEEDS_APPROVAL(run_submit과 같은 승인 흐름, approval_id). "
+        "화면: 5. 실행(R2 확정·실행, 실행까지 모드). 에이전트가 시작한 실행만 이어서 실행한다(사람 실행은 POLICY_DENIED "
+        "NOT_AGENT_RUN, 자동 승인 내보내기 계획의 실행은 HUMAN_ONLY). 대상: 중간에 멈춤(interrupted)·라이선스 대기 시간 "
+        "초과 등 재시도할 수 있는 실패, 가상검증은 실패·취소 칸. "
+        "비용 = 남은 해석 수(계획 − 끝난 것)라 허용 기준을 넘으면 NEEDS_APPROVAL(run_submit과 같은 승인 흐름, approval_id). "
         "result_diagnose의 retry_resume 제안 뒤에 쓴다. data: run_id, status, estimate, policy{verdict, approval_id}, "
         "manifest_hash, project_root. 다음: run_wait."))
 
@@ -364,25 +369,25 @@ def _run_continue_preview(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     data = {"parent_run_id": p.parent_run_id, "stage_id": p.stage_id, "best_candidate_id": p.best_candidate_id,
             "budget": int(p.budget), "profile_id": profile.profile_id, "keys": rows[:MAX_KEYS],
             "keys_more": max(len(rows) - MAX_KEYS, 0), "carried": list(p.carried),
-            "notes": [clip_text(n, WARNING_MAX) for n in p.box.notes][:10], "estimate": cost.estimate(),
+            "notes": [clip_text(plain_note(n), WARNING_MAX) for n in p.box.notes][:10], "estimate": cost.estimate(),
             "policy": policy_preview(ctx, app, profile, cost, evals, False)}
     return fit_budget(data, ("keys", "notes"))
 
 
 _BUDGET = {"type": "integer", "minimum": 1, "maximum": MAX_CONTINUE_BUDGET,
-           "description": "새 탐색 평가 수(1~500, 생략 = 이전 실행 그 Stage의 예산)"}
+           "description": "새 탐색의 시도 횟수(1~500, 생략 = 이전 실행 그 단계의 시도 횟수 한도)"}
 
 RUN_CONTINUE_PREVIEW = ToolSpec(
     name="run_continue_preview", title="추가 탐색 미리보기", tier=Tier.R0, since=SINCE, handler=_run_continue_preview,
     input_schema=object_schema({"run_id": RUN_ID, "stage_id": STAGE_ID, "budget": _BUDGET}, ["run_id", "stage_id"]),
     hints=_hints(NOT_FOUND=("run_list",), INVALID_STATE=("run_status",), INVALID_INPUT=("result_run_digest",)),
     description=(
-        "단계: 5·6. 끝난 실행(succeeded·completed_with_warnings·gate_blocked)의 fit Stage를 이전 최선점 중심 새 범위로 "
-        "다시 탐색할 때의 미리보기(제출 안 함). result_stage_digest에 NOT_CONVERGED·AT_BOUND가 있을 때 본다. data: "
-        "parent_run_id, stage_id, best_candidate_id, budget, profile_id, keys[{key, unit, explored_lower, "
-        "explored_upper(이전 탐색 범위), best, lower, upper(새 범위), status: edge(가장자리 → 이동)|inside(안쪽 → 좁힘)|limit(한계에 "
-        "막힘)}], carried(이전 결과를 가져오는 Stage), notes, estimate{jobs(= budget × 케이스 수 + 다시 도는 뒤 Stage)}, "
-        "policy{verdict, reasons}(needs_approval이면 run_continue가 승인을 요청). 제출은 run_continue."))
+        "화면: 5·6. 끝난 실행(succeeded·completed_with_warnings·gate_blocked)의 피팅 단계를 이전 최적 후보 중심의 새 범위로 "
+        "다시 탐색할 때의 미리보기(실행 요청 안 함). result_stage_digest에 NOT_CONVERGED·AT_BOUND가 있을 때 본다. data: "
+        "parent_run_id, stage_id, best_candidate_id, budget(시도 횟수), profile_id, keys[{key 변수, unit, explored_lower, "
+        "explored_upper(이전 탐색 범위), best, lower, upper(새 범위), status: edge(범위 끝 → 이동)|inside(안쪽 → 좁힘)|limit"
+        "(한계에 막힘)}], carried(이전 결과를 가져오는 단계), notes, estimate{jobs(= budget × 케이스 수 + 다시 도는 뒤 "
+        "단계)}, policy{verdict, reasons}(needs_approval이면 run_continue가 승인을 요청). 실행 요청은 run_continue."))
 
 
 def _run_continue(ctx: ToolContext, args: Mapping[str, Any]) -> object:
@@ -416,17 +421,17 @@ def _run_continue(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 RUN_CONTINUE = ToolSpec(
-    name="run_continue", title="추가 탐색 제출", tier=Tier.R2, since=SINCE, handler=_run_continue,
+    name="run_continue", title="추가 탐색 실행 요청", tier=Tier.R2, since=SINCE, handler=_run_continue,
     input_schema=with_approval({"run_id": RUN_ID, "stage_id": STAGE_ID, "budget": _BUDGET}, ["run_id", "stage_id"]),
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=("run_list",), INVALID_STATE=("run_status",),
                  INVALID_INPUT=("run_continue_preview",), POLICY_DENIED=HUMAN_HINT, NEEDS_APPROVAL=APPROVAL_HINT,
                  APPROVAL_DENIED=HUMAN_HINT),
     description=(
-        "단계: 5. 실행(R2 operate 모드, 기대 해시 필수). run_continue_preview의 새 범위로 그 Stage를 다시 탐색하는 새 "
-        "실행을 제출한다(앞 Stage 결과·Lock은 이전 실행에서 가져오고, 뒤 Stage는 다시 푼다). 이전 실행은 바꾸지 않으므로 "
-        "사람이 제출한 실행도 부모로 쓸 수 있다(부모 동결 레시피가 사전 승인 발행이면 POLICY_DENIED HUMAN_ONLY). "
+        "화면: 5. 실행(R2 확정·실행, 실행까지 모드, 기대 해시 필수). run_continue_preview의 새 범위로 그 단계를 다시 탐색하는 "
+        "새 실행을 요청한다(앞 단계 결과·확정값은 이전 실행에서 가져오고, 뒤 단계는 다시 푼다). 이전 실행은 바꾸지 않으므로 "
+        "사람이 시작한 실행도 부모로 쓸 수 있다(부모 실행의 계획이 자동 승인 내보내기면 POLICY_DENIED HUMAN_ONLY). "
         "비용·승인은 run_submit과 같다(NEEDS_APPROVAL이면 approval_id를 붙여 "
-        "다시). data: run_id(새 실행), parent_run_id, stage_id, budget, status, estimate, flags(지금 프로젝트 기준 "
+        "다시). data: run_id(새 실행), parent_run_id, stage_id, budget(시도 횟수), status, estimate, flags(지금 프로젝트 기준 "
         "NONDEFAULT_*), policy{verdict, approval_id}, manifest_hash, project_root. 다음: run_wait → result_compare."))
 
 
@@ -438,14 +443,13 @@ def _gate_outcome(app: Any, run_id: str, stage_id: str) -> str:
                   and str(st.get("stage_id")) == stage_id), None)
     if stage is None:
         ids = ", ".join(str(st.get("stage_id")) for st in plan.get("stages") or [] if isinstance(st, Mapping))
-        raise MatfitError(ErrorCode.NOT_FOUND, f"Stage 없음: {stage_id} (있는 Stage: {ids or '-'})",
-                          issues=(Issue(ErrorCode.NOT_FOUND, "stage_id", f"Stage 없음: {stage_id}"),))
+        raise MatfitError(ErrorCode.NOT_FOUND, f"단계를 찾을 수 없습니다: {stage_id} (있는 단계: {ids or '-'})",
+                          issues=(Issue(ErrorCode.NOT_FOUND, "stage_id", f"단계를 찾을 수 없습니다: {stage_id}"),))
     gate = _read(app, f"runs/{run_id}/{stage.get('result_dir', '')}/gate.json")
     return str(gate.get("outcome") or "") if isinstance(gate, Mapping) else ""
 
 
 GUARD_GRADES = ("caution", "at_limit", "unphysical")      # 단계 22 K1 가드 등급(이 이상이면 사람만 Lock 확정)
-GRADE_KO = {"ok": "정상", "unclassified": "미판정", "caution": "주의", "at_limit": "한계에 붙음", "unphysical": "비물리"}
 
 
 def plausibility_block(app: Any, run_id: str, stage_id: str) -> dict[str, Any] | None:
@@ -475,23 +479,24 @@ def _run_confirm_lock(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     s = _summary(app, run_id)
     guard.require_agent_run(app, run_id)
     if RunStatus(str(s.status)) != RunStatus.AWAITING_LOCK:
-        raise _state_error(f"Lock 확정 대기 상태가 아니다: {run_id} ({s.status})")
-    _refuse_preauthorized(app, run_id, "Lock 확정")
+        raise _state_error(f"결과 확정 대기 상태가 아닙니다: {run_id} ({s.status})")
+    _refuse_preauthorized(app, run_id, "결과 확정")
     outcome = _gate_outcome(app, run_id, stage_id)
     if outcome != "passed":
         raise guard.GuardError(
             ErrorCode.POLICY_DENIED,
-            f"{stage_id} 게이트가 passed가 아니라({outcome or '결과 없음'}) 에이전트가 Lock을 확정할 수 없다 — 사람 검토 "
-            "필요(request_human_action kind confirm_lock_warning)", hint=HUMAN_HINT,
+            f"{stage_id} 단계의 합격 판정이 통과(passed)가 아니라({outcome or '결과 없음'}) 에이전트가 결과를 확정할 수 "
+            "없습니다. 사람 검토가 필요합니다(request_human_action kind confirm_lock_warning)", hint=HUMAN_HINT,
             detail=(("reason", "GATE_NOT_PASSED"), ("outcome", outcome), ("stage_id", stage_id), ("run_id", run_id),
                     ("project_root", guard.root_of(app))))
     block = plausibility_block(app, run_id, stage_id)
     if block is not None:
-        what = GRADE_KO.get(str(block["worst"]), "판정 불가") if block["worst"] in GUARD_GRADES else "판정 불가·guard 확정"
+        what = GRADE_KO.get(str(block["worst"]), "판정 못 함") if block["worst"] in GUARD_GRADES else "판정 못 함·사람 확인 대상 단계"
         raise guard.GuardError(
             ErrorCode.POLICY_DENIED,
-            f"{stage_id} 물리 타당성 판정({what})으로 사람만 Lock을 확정할 수 있다 — 에이전트는 주의 이상 Lock을 확정하지 "
-            "않는다(제안은 사람 확인 필요: request_human_action kind confirm_lock_warning, 근거는 plausibility_check)",
+            f"{stage_id} 단계는 물리 타당성 판정({what})이라 사람만 결과를 확정할 수 있습니다. 에이전트는 주의 이상인 결과를 "
+            "확정하지 않습니다(제안은 사람 확인 필요: request_human_action kind confirm_lock_warning, 근거는 "
+            "plausibility_check)",
             hint=HUMAN_HINT, retryable=False,
             detail=(("reason", "PLAUSIBILITY"), ("worst", str(block["worst"] or "")),
                     ("keys", clip_text(", ".join(block["keys"]), 300)), ("why", clip_text(block["why"], 300)),
@@ -506,22 +511,22 @@ def _run_confirm_lock(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 RUN_CONFIRM_LOCK = ToolSpec(
-    name="run_confirm_lock", title="Lock 확정", tier=Tier.R2, since=SINCE, handler=_run_confirm_lock,
+    name="run_confirm_lock", title="결과 확정", tier=Tier.R2, since=SINCE, handler=_run_confirm_lock,
     input_schema=object_schema({
         "run_id": RUN_ID, "stage_id": STAGE_ID,
-        "note": {"type": "string", "maxLength": NOTE_MAX, "description": "확정 메모(Lock 확정 기록에 남는다)"}},
+        "note": {"type": "string", "maxLength": NOTE_MAX, "description": "확정 메모(결과 확정 기록에 남는다)"}},
         ["run_id", "stage_id"]),
     # APPROVAL_DENIED: 물리 타당성 guard Stage·판정 불가는 사람만 확정(단계 22 K1 PLAUSIBILITY_HUMAN_ONLY)
     hints=_hints(NOT_FOUND=("run_status",), INVALID_STATE=("run_status",), INVALID_INPUT=("run_status",),
                  POLICY_DENIED=HUMAN_HINT, APPROVAL_DENIED=HUMAN_HINT),
     description=(
-        "단계: 5. 실행(R2 operate 모드). Lock 확정 대기(awaiting_lock, run_wait의 lock_awaiting) 실행에서 manual Stage의 "
-        "Lock을 확정해 다음 Wave로 진행한다. 에이전트가 제출한 실행이고 그 Stage 게이트가 passed일 때만 된다: 사람 실행은 "
-        "NOT_AGENT_RUN, 사전 승인 발행 레시피 실행은 HUMAN_ONLY, continue_with_warning·stop은 POLICY_DENIED "
-        "GATE_NOT_PASSED(사람 검토 — request_human_action "
-        "kind confirm_lock_warning). 물리 타당성 판정(지금 근거)이 주의 이상이거나 판정 불가·guard 확정 Stage면 POLICY_DENIED "
-        "PLAUSIBILITY(사람만 — 제안은 사람 확인 필요). 먼저 result_stage_digest·plausibility_check(lock.agent_may_confirm)로 "
-        "본다. 검토자는 agent:<세션 ID>로 남는다. data: "
+        "화면: 5. 실행(R2 확정·실행, 실행까지 모드). 결과 확정 대기(awaiting_lock, run_wait의 lock_awaiting) 실행에서 "
+        "검토 후 확정(manual) 단계의 결과를 확정해 다음 차례로 진행한다. 에이전트가 시작한 실행이고 그 단계의 합격 판정이 "
+        "통과(passed)일 때만 된다: 사람 실행은 NOT_AGENT_RUN, 자동 승인 내보내기 계획의 실행은 HUMAN_ONLY, "
+        "continue_with_warning(경고 후 계속)·stop(멈춤)은 POLICY_DENIED GATE_NOT_PASSED(사람 검토 — request_human_action "
+        "kind confirm_lock_warning). 물리 타당성 판정(지금 근거)이 주의 이상이거나 판정 못 함·사람 확인 대상 단계면 "
+        "POLICY_DENIED PLAUSIBILITY(사람만 — 제안은 사람 확인 필요). 먼저 result_stage_digest·plausibility_check"
+        "(lock.agent_may_confirm)로 본다. 검토자는 agent:<연결 ID>로 남는다. data: "
         "run_id, stage_id, status, reviewer, manifest_hash, project_root. 다음: run_wait."))
 
 
@@ -530,7 +535,7 @@ RUN_CONFIRM_LOCK = ToolSpec(
 def _verify_service(app: Any) -> Any:
     vs = getattr(app, "verify", None)
     if vs is None:
-        raise MatfitError(ErrorCode.INTERNAL, "App에 verify가 조립되지 않았다")
+        raise MatfitError(ErrorCode.INTERNAL, internal_error("verify 서비스가 없음"))
     return vs
 
 
@@ -545,7 +550,7 @@ def _verify_grid(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     if run_id is not None:
         _summary(app, run_id)
         if app.run_service.run_mode(run_id) != "verify":
-            raise invalid("run_id", f"가상검증 실행이 아니다: {run_id} (최적화 실행은 result_run_digest)")
+            raise invalid("run_id", f"가상검증 실행이 아닙니다: {run_id} (최적화 실행은 result_run_digest)")
         g = vs.grid(run_id)
         cells = [{"variant_id": c.variant_id, "case_id": c.case_id, "state": c.state,
                   "metric": None if c.headline is None else c.headline[0],
@@ -582,11 +587,11 @@ VERIFY_GRID = ToolSpec(
     input_schema=object_schema({"run_id": id_prop("가상검증 실행 ID(생략하면 저장된 가상검증 연구의 미리보기)")}),
     hints=_hints(NOT_FOUND=("run_list",), INVALID_INPUT=("run_list",)),
     description=(
-        "단계: 6. 가상검증(설계안 × 케이스 격자). run_id를 주면 그 가상검증 실행의 칸 상태: run_id, status, done, "
+        "화면: 6. 가상검증(설계안 × 케이스 격자). run_id를 주면 그 가상검증 실행의 칸 상태: run_id, status, done, "
         "planned, variants[{variant_id, label}], cases, cells[{variant_id, case_id, state: ok|failed|running|"
         "waiting_license|cancelled|not_run|pending|excluded, metric, value(대표 지표), error_code}](≤60). 생략하면 사람이 "
-        "GUI에서 저장한 가상검증 연구의 미리보기(제출 안 함): study_hash, profile_id, runnable(실행할 칸 수), excluded, "
-        "issues, variants, cases, estimate{jobs = runnable}, policy{verdict, reasons}. 제출은 verify_submit."))
+        "GUI에서 저장한 가상검증 연구의 미리보기(실행 요청 안 함): study_hash, profile_id, runnable(실행할 칸 수), excluded, "
+        "issues, variants, cases, estimate{jobs = runnable}, policy{verdict, reasons}. 실행 요청은 verify_submit."))
 
 
 def _verify_submit(ctx: ToolContext, args: Mapping[str, Any]) -> object:
@@ -599,10 +604,10 @@ def _verify_submit(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         pv = vs.preview(study, profile_id)
         errors = tuple(i for i in pv.issues if i.severity == "error")
         if errors:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"가상검증 연구 오류 {len(errors)}건: {errors[0].message}",
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"가상검증 연구에 문제가 {len(errors)}건 있습니다: {errors[0].message}",
                               issues=errors)
         if int(pv.runnable) <= 0:
-            raise invalid("profile_id", "실행할 칸이 없다(모든 칸이 제외됨) — verify_grid로 제외 사유를 보세요")
+            raise invalid("profile_id", "실행할 칸이 없습니다(모든 칸이 제외됨). verify_grid로 제외 사유를 보세요")
         profile = app.profile_catalog.execution(pv.profile_id)
         req = guard.CostRequest("verify_submit", args, profile, int(pv.runnable), (),
                                 scope={"study_hash": pv.study_hash, "excluded": int(pv.excluded)})
@@ -617,14 +622,14 @@ def _verify_submit(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 VERIFY_SUBMIT = ToolSpec(
-    name="verify_submit", title="가상검증 제출", tier=Tier.R2, since=SINCE, handler=_verify_submit,
-    input_schema=with_approval({"profile_id": id_prop("실행 프로필 ID(생략하면 연구 → 프로젝트 기본 → 서버 기본)")}),
+    name="verify_submit", title="가상검증 실행 요청", tier=Tier.R2, since=SINCE, handler=_verify_submit,
+    input_schema=with_approval({"profile_id": id_prop("솔버 실행 설정 ID(생략하면 연구 → 프로젝트 기본 → 서버 기본)")}),
     hints=_hints(CONFLICT=("project_overview",), INVALID_INPUT=("verify_grid",), NOT_FOUND=("verify_grid",),
                  POLICY_DENIED=HUMAN_HINT, NEEDS_APPROVAL=APPROVAL_HINT, APPROVAL_DENIED=HUMAN_HINT),
     description=(
-        "단계: 6. 가상검증(R2 operate 모드, 기대 해시 필수). 사람이 GUI에서 저장한 가상검증 연구(설계안 × 케이스)를 "
-        "그대로 제출한다(연구 편집은 사람 일). 먼저 verify_grid(run_id 없이)로 runnable·issues·policy를 본다. 비용 = "
-        "실행할 칸 수, 정책·승인은 run_submit과 같다(NEEDS_APPROVAL이면 approval_id를 붙여 다시). 연구 오류·실행할 칸 "
+        "화면: 6. 가상검증(R2 확정·실행, 실행까지 모드, 기대 해시 필수). 사람이 GUI에서 저장한 가상검증 연구(설계안 × 케이스)를 "
+        "그대로 실행 요청한다(연구 편집은 사람 일). 먼저 verify_grid(run_id 없이)로 runnable·issues·policy를 본다. 비용 = "
+        "실행할 칸 수, 허용 기준·승인은 run_submit과 같다(NEEDS_APPROVAL이면 approval_id를 붙여 다시). 연구 오류·실행할 칸 "
         "없음은 INVALID_INPUT. data: run_id, status, runnable, excluded, profile_id, estimate, policy{verdict, "
         "approval_id}, manifest_hash, project_root. 다음: run_wait → verify_grid(run_id)."))
 
@@ -651,15 +656,15 @@ RESULT_EXPORT = ToolSpec(
     input_schema=object_schema({
         "run_id": RUN_ID,
         "curves": {"type": "boolean", "default": True,
-                   "description": "케이스별 곡선 CSV(관측 대표 곡선 obs·최선 후보 해석 곡선 sim)도 쓴다"},
+                   "description": "케이스별 곡선 CSV(시험 대표 곡선 obs·최적 후보 해석 곡선 sim)도 쓴다"},
         "case_ids": {"type": "array", "maxItems": MAX_EXPORT_CASES, "items": {"type": "string", "maxLength": 80},
                      "description": "곡선을 쓸 케이스(생략 = 계획 케이스 전부)"}}, ["run_id"]),
     hints=_hints(NOT_FOUND=("run_list",), INVALID_STATE=("run_wait",)),
     description=(
-        "단계: 6. 결과·리포트(R1). 끝난 최적화 실행의 발행 파일(report.html·parameters.csv·metrics.csv)과 케이스 곡선 "
+        "화면: 6. 결과·리포트(R1). 끝난 최적화 실행의 리포트·결과 파일(report.html·parameters.csv·metrics.csv)과 케이스 곡선 "
         "CSV(curves/<케이스>.csv: stage_id, candidate_id, series obs|sim, x, y, x_unit, y_unit)를 실행 폴더 안 새 "
-        "내보내기 폴더 runs/<id>/exports/<NNNN>/에 모으고 export.json(created_by = agent:<세션>)을 남긴다. project.json은 "
-        "바꾸지 않는다. 승인 물성 카드는 복사하지 않는다(물성 승인·발행은 사람 일). 끝나지 않았거나 발행 리포트가 없는 "
+        "내보내기 폴더 runs/<id>/exports/<NNNN>/에 모으고 export.json(created_by = agent:<연결 ID>)을 남긴다. project.json은 "
+        "바꾸지 않는다. 승인 물성 카드는 복사하지 않는다(물성 승인·내보내기는 사람 일). 끝나지 않았거나 리포트가 없는 "
         "실행·모델 생성·가상검증 실행은 INVALID_STATE. data: run_id, export_dir(프로젝트 상대), files[{path(내보내기 "
         "폴더 상대), bytes}], created_by, manifest_hash, project_root."))
 

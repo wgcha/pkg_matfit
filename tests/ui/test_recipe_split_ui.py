@@ -137,7 +137,7 @@ def test_bend_tab_is_method_panel_with_combo_tabs(make_window, tmp_path):
     assert isinstance(bend, MethodTestPanel)
     assert [s.text().split(":")[0][2:] for s in bend.steps.steps] == list(COMBO_TITLES)
     assert [bend.tabs.tabText(i) for i in range(bend.tabs.count())] == [
-        "위치 조건", "지그·치수", "케이스별 하중", "적용 PKG", "조합 현황"]
+        "위치 조건", "지그·치수", "케이스별 하중", "대상 PKG", "PKG별 확정 현황"]
     assert bend.recipe_combo.itemText(0) == "bend_std · 확정 0/2" and bend.state_badge.text() == "미확정"
     assert bend.deck_btn.isHidden()                                  # 굽힘 미리보기는 덱을 만들지 않는다
     heads = [bend.loads.table.horizontalHeaderItem(c).text() for c in range(len(COMBO_COLUMNS))]
@@ -204,7 +204,7 @@ def test_condition_keys_save_method_and_flag_linked_cases(make_window, tmp_path)
     assert links.case_status(case, links.stale_cases("bend")).startswith("⚠ 재확정 필요 bend_std--pkg_a")
     assert _cell(bend, "bend_std", "pkg_a") == "재확정 필요" and bend.steps.states[2] == REDO
     assert not bend.notice.isHidden() and "bend_std--pkg_a" in bend.notice.text()
-    assert bend.state_badge.text() == "재확정 필요"
+    assert bend.state_badge.text() == "다시 확정 필요"
 
 
 # ---------------------------------------------------------------- 지그·마찰 → 그 방법 열만 재확정 필요
@@ -342,9 +342,9 @@ def test_confirm_then_pkg_thickness_flags_only_that_row(make_window, tmp_path, p
     assert "3점굽힘" in mp.pkg_message.text()
     assert [_cell(bend, "bend_std", p) for p in ("pkg_a", "pkg_b")] == ["확정", "재확정 필요"]
     t = bend.applies.table
-    assert t.item(_row(t, "pkg_a"), A_STATE).text().startswith("확정 ")
-    assert t.item(_row(t, "pkg_b"), A_STATE).text() == "재확정 필요"
-    assert "확정 1/2 (pkg_b 재확정)" in bend.steps.text() and bend.state_badge.text() == "재확정 필요"
+    assert t.item(_row(t, "pkg_a"), A_STATE).text() == "확정"
+    assert t.item(_row(t, "pkg_b"), A_STATE).text() == "다시 확정 필요"
+    assert "확정 1/2 (pkg_b 다시 확정 필요)" in bend.steps.text() and bend.state_badge.text() == "다시 확정 필요"
     assert "bend_std--pkg_b" in bend.notice.text() and bend.confirm_btn.isEnabled()
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
     _press(bend.confirm_btn)                                        # 확정 아닌 것(pkg_b)만 다시
@@ -408,7 +408,7 @@ def test_load_table_condition_pkg_keys_and_add_case_autolinks(make_window, tmp_p
     QTest.keyClick(cond, Qt.Key_Return)
     c = ps.load().case("bend_a_rear")
     assert (c.condition_id, c.orientation, c.bend_recipe_id) == ("bend_std:front", "front", "bend_std--pkg_a")
-    assert "연결했습니다" in bend.load_message.text()
+    assert "케이스에 반영했습니다" in bend.load_message.text()
     pkg = loads.table.cellWidget(r, C_PKG)
     pkg.setFocus()
     QTest.keyClick(pkg, Qt.Key_Down)                                 # pkg_b → 그 PKG 시편, 그 조합에 연결
@@ -425,7 +425,7 @@ def test_load_table_condition_pkg_keys_and_add_case_autolinks(make_window, tmp_p
     _press(loads.add_btn)
     c = ps.load().case("rear_b1")
     assert c is not None and (c.condition_id, c.specimen_id, c.orientation) == ("bend_std:rear", "spec_b", "rear")
-    assert c.bend_recipe_id == "bend_std--pkg_b" and "연결했습니다" in bend.load_message.text()
+    assert c.bend_recipe_id == "bend_std--pkg_b" and "케이스에 반영했습니다" in bend.load_message.text()
     assert "rear_b1" in [x.case_id for x in loads.cases]
     assert bend.conditions.cases["rear"] == ("rear_b1",)            # 위치 조건 표 케이스 수도 갱신
 
@@ -439,7 +439,7 @@ def test_add_case_for_unconfirmed_combo_says_todo(make_window, tmp_path):
     _press(loads.add_btn)
     c = app.project_service.load().case("front_pkg_a")
     assert c is not None and c.condition_id == "bend_std:front" and c.bend_recipe_id is None
-    assert "조합 bend_std--pkg_a 미확정 — [시험 레시피 확정]" in bend.load_message.text()
+    assert "PKG별 시험 모델 bend_std--pkg_a 미확정 — [시험 레시피 확정]" in bend.load_message.text()
 
 
 # ---------------------------------------------------------------- E0: PKG 고르기·복사
@@ -550,7 +550,7 @@ def test_confirm_links_on_ui_thread_while_other_edit_saves(make_window, tmp_path
     assert m.case("bend_a_rear").role == "validation"               # 작업 중 편집이 남고
     assert m.case("bend_a_front").bend_recipe_id == "bend_std--pkg_a"   # 확정 연결도 남는다
     assert m.case("bend_a_rear").bend_recipe_id == "bend_std--pkg_a"
-    assert "연결 bend_a_front, bend_a_rear" in bend.message.text()
+    assert "반영 bend_a_front, bend_a_rear" in bend.message.text()
     assert on_ui and all(on_ui)                                      # project.json은 모두 UI 스레드에서 썼다
     assert all(w.isEnabled() for w in pages)                         # 끝나면 다시 켬
     assert _cell(bend, "bend_std", "pkg_a") == "확정"
@@ -745,8 +745,8 @@ def test_step_status_and_condition_keys_readable_at_1280(make_window, tmp_path, 
     s2, s3 = bend.steps.steps[1], bend.steps.steps[2]
     shown = [s.displayed().split("\n") for s in bend.steps.steps]
     assert [x[0][2:] for x in shown] == list(COMBO_TITLES)          # 1줄 = 제목, 2줄 = 상태 글
-    assert shown[1][1] == "통과 0/2" and s2.text() == "○ ② 적용 PKG 검사: 통과 0/2"
-    assert shown[2][1].startswith("확정 0/2") and s3.text().startswith("○ ③ 조합 확정: 확정 0/2 (")
+    assert shown[1][1] == "통과 0/2" and s2.text() == "○ ② 대상 PKG 검사: 통과 0/2"
+    assert shown[2][1].startswith("확정 0/2") and s3.text().startswith("○ ③ PKG별 확정: 확정 0/2 (")
     mp.test_tabs.enable("impact")                                   # CHIT 탭도 같은 단계 표시줄
     mp.sub_tabs.setCurrentIndex(mp.impact_tab_index)
     pump(lambda: False, 0.3)
@@ -809,7 +809,7 @@ def test_close_during_confirm_links_cases_after_event_loop_ends(make_window, tmp
     mw.wait_deferred_windows()                                    # 루프 없이: 작업을 기다리고 결과 처리
     assert _links(ps) == {"bend_a_front": "bend_std--pkg_a", "bend_a_rear": "bend_std--pkg_a"}
     assert all(links.case_status(c).startswith("✓ bend_std--pkg_a@") for c in ps.load().cases)
-    assert not bend.task_busy() and "연결 bend_a_front, bend_a_rear" in bend.message.text()
+    assert not bend.task_busy() and "반영 bend_a_front, bend_a_rear" in bend.message.text()
     assert pump(lambda: id(win) not in mw._DEFERRED, 10)          # noqa: SLF001 - 루프가 다시 돌면 창도 지운다
 
 
@@ -880,10 +880,10 @@ def test_confirmed_but_unlinked_cases_are_linked_when_panel_loads(make_window, t
     assert links.unlinked_cases(links.combo_table("bend")) == {"bend_std--pkg_a": ("bend_a_front", "bend_a_rear")}
     _win, _mp, bend = _window(make_window, app)
     assert _links(ps) == {"bend_a_front": "bend_std--pkg_a", "bend_a_rear": "bend_std--pkg_a"}
-    assert "연결 안 된 케이스가 있어 이었습니다" in bend.message.text()
-    assert "연결 bend_a_front, bend_a_rear" in bend.message.text()
+    assert "확정 모델이 반영 안 된 케이스가 있어 이었습니다" in bend.message.text()
+    assert "반영 bend_a_front, bend_a_rear" in bend.message.text()
     assert not bend.confirm_btn.isEnabled() and not bend.matrix.confirm_all_btn.isEnabled()
-    assert bend.steps.steps[2].text() == "✓ ③ 조합 확정: 확정 2/2" and not bend.notice.isVisible()
+    assert bend.steps.steps[2].text() == "✓ ③ PKG별 확정: 확정 2/2" and not bend.notice.isVisible()
 
 
 def test_confirmed_but_unlinked_cases_are_linked_by_confirm_button(make_window, tmp_path):
@@ -895,21 +895,21 @@ def test_confirmed_but_unlinked_cases_are_linked_by_confirm_button(make_window, 
     assert all(r.error is None for r in links.confirm_snapshots("bend", "bend_std", ["pkg_a", "pkg_b"]))
     mp.reload_project()
     s3 = bend.steps.steps[2]
-    assert s3.text() == "○ ③ 조합 확정: 확정 2/2 · 미연결 2"
-    assert "연결 안 된 케이스 2개 — [시험 레시피 확정]으로 연결" in s3.toolTip()
+    assert s3.text() == "○ ③ PKG별 확정: 확정 2/2 · 반영 안 됨 2"
+    assert "확정 모델이 반영 안 된 케이스 2개 — [시험 레시피 확정]으로 반영" in s3.toolTip()
     assert "bend_std--pkg_a: bend_a_front, bend_a_rear" in bend.notice.text() and not bend.notice.isHidden()
-    assert bend.confirm_btn.isEnabled() and "연결 안 된 케이스 2개" in bend.confirm_btn.toolTip()
+    assert bend.confirm_btn.isEnabled() and "확정 모델이 반영 안 된 케이스 2개" in bend.confirm_btn.toolTip()
     bend.show_tab("matrix")
     t = bend.matrix.table
-    assert t.item(_row_of(t, "pkg_a"), 1).text() == "확정 · 미연결 2" and t.item(_row_of(t, "pkg_b"), 1).text() == "확정"
+    assert t.item(_row_of(t, "pkg_a"), 1).text() == "확정 · 반영 안 됨 2" and t.item(_row_of(t, "pkg_b"), 1).text() == "확정"
     assert bend.matrix.confirm_all_btn.isEnabled() and bend.matrix.all_cells() == [("bend_std", "pkg_a")]
     snaps = sorted(p.name for p in (app.project_root / "recipes").rglob("*") if p.is_file())
     _press(bend.confirm_btn)
     assert not bend.task_busy()                                    # 연결만: 배경 작업 없이 바로
     assert _links(ps) == {"bend_a_front": "bend_std--pkg_a", "bend_a_rear": "bend_std--pkg_a"}
     assert sorted(p.name for p in (app.project_root / "recipes").rglob("*") if p.is_file()) == snaps   # 스냅샷 그대로
-    assert "✓ bend_std--pkg_a 확정" in bend.message.text() and "연결 bend_a_front, bend_a_rear" in bend.message.text()
-    assert s3.text() == "✓ ③ 조합 확정: 확정 2/2" and not bend.confirm_btn.isEnabled()
+    assert "✓ bend_std--pkg_a 확정" in bend.message.text() and "반영 bend_a_front, bend_a_rear" in bend.message.text()
+    assert s3.text() == "✓ ③ PKG별 확정: 확정 2/2" and not bend.confirm_btn.isEnabled()
     assert not bend.matrix.confirm_all_btn.isEnabled() and t.item(_row_of(t, "pkg_a"), 1).text() == "확정"
 
 
@@ -924,8 +924,8 @@ def test_unlinkable_cases_do_not_keep_confirm_button_on(make_window, tmp_path):
     mp.reload_project()
     assert bend.confirm_btn.isEnabled()
     _press(bend.confirm_btn)
-    assert "새로 연결한 케이스 없음" in bend.message.text()
-    assert not bend.confirm_btn.isEnabled() and "미연결" not in bend.steps.steps[2].text()
+    assert "새로 반영한 케이스 없음" in bend.message.text()
+    assert not bend.confirm_btn.isEnabled() and "반영 안 됨" not in bend.steps.steps[2].text()
     mp.reload_project()
     assert not bend.confirm_btn.isEnabled()
 
@@ -946,14 +946,14 @@ def test_chit_confirmed_but_unlinked_case_is_linked_by_confirm_all(make_window, 
     ch.show_tab("matrix")
     assert ch.matrix.all_cells() == [(CHIT_METHOD_ID, "pkg_a"), (CHIT_METHOD_ID, "pkg_b")]   # pkg_a 미확정 + pkg_b 연결
     t = ch.matrix.table
-    assert t.item(_row_of(t, "pkg_b"), 1).text() == "확정 · 미연결 1"
+    assert t.item(_row_of(t, "pkg_b"), 1).text() == "확정 · 반영 안 됨 1"
     t.setFocus()
     t.setCurrentCell(_row_of(t, "pkg_a"), 1)
     QTest.keyClick(t, Qt.Key_Down)                                  # → pkg_b × chit_rear
     assert ch.matrix.selected_cells() == [(CHIT_METHOD_ID, "pkg_b")]
     _press(ch.matrix.confirm_sel_btn)
     assert not ch.busy and ps.load().case("chit_b").test_recipe_id == f"{CHIT_METHOD_ID}--pkg_b"
-    assert "연결 chit_b" in ch.message.text() and t.item(_row_of(t, "pkg_b"), 1).text() == "확정"
+    assert "반영 chit_b" in ch.message.text() and t.item(_row_of(t, "pkg_b"), 1).text() == "확정"
 
 
 def _row_of(table, pkg: str) -> int:  # noqa: ANN001 - 조합 현황 행(PKG)

@@ -206,7 +206,7 @@ def _catalog_note(basis: KnowledgeBasis | None, key: str, origin: tuple[str, str
     e = basis.entry(key)
     if e is None:
         return ""
-    return (f" (카탈로그 한계: {basis.label(e.family_id)}, {LAYER_KO.get(e.limit_layer, e.limit_layer)} — "
+    return (f" (참고값표 한계: {basis.label(e.family_id)}, {LAYER_KO.get(e.limit_layer, e.limit_layer)} — "
             "바꾸려면 절대 하한·상한 칸에 직접 입력)")
 
 
@@ -310,7 +310,7 @@ class RecipeCompiler:
 
         def raw_key(k: str) -> str:
             name = raw_names.get(k.partition(".")[0])
-            return "" if name is None else f"{k}: 원본 카드 고정({name}) — 탐색·Lock 키로 쓸 수 없다(연결 해제 후 입력)"
+            return "" if name is None else f"{k}: 원본 카드 고정({name}) — 탐색·확정값 변수로 쓸 수 없다(연결 해제 후 입력)"
         for mat, md in modes:
             if (md in ("plastic", "plastic_erosion") and f"{mat}.sigma_y" not in base_keys
                     and f"{mat}.swift_k" not in base_keys):
@@ -344,14 +344,14 @@ class RecipeCompiler:
             plugin_refs.add(c.test_id)
             link = link_for(c)
             combo = linked_combo(self._files, link, c) if link is not None else None   # 조합 연결(단계 18)
-            # 시편 패키지 ≠ 레시피 패키지: 경고만 한다. 3단계는 새 케이스 시편을 첫 PKG로 자동 지정하고 설계안별
+            # 시편 패키지 ≠ 계획 파일의 패키지: 경고만 한다. 3단계는 새 케이스 시편을 첫 PKG로 자동 지정하고 설계안별
             # PKG 레시피가 같은 케이스를 다른 PKG로 돌리므로 오류로 막으면 정상 흐름이 막힌다. 모델을 시험 레시피
             # 스냅샷에서 만드는 케이스(예: chit)는 그 연결의 PKG 형상 검사(check_compile)가 따로 막는다.
             # 조합(<방법>--<PKG>)에 연결된 케이스는 조합 검사가 오류로 막는다(check_combo_compile).
             spec_pkg = next((s.package_id for s in self._project.specimens if s.specimen_id == c.specimen_id), None)
             if package is not None and spec_pkg is not None and spec_pkg != package.package_id \
                     and not (link is not None and link.builds_model) and combo is None:
-                warn(path, f"케이스 {c.case_id}의 시편 {c.specimen_id}는 패키지 {spec_pkg} — 레시피 패키지 "
+                warn(path, f"케이스 {c.case_id}의 시편 {c.specimen_id}는 패키지 {spec_pkg} — 계획 파일의 패키지 "
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
             if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
                 bad("package.kind", f"케이스 {c.case_id}({c.test_id}): {IMPORTED_UNSUPPORTED_MSG}")
@@ -376,16 +376,16 @@ class RecipeCompiler:
 
         def observation_ref(c: CaseSpec, path: str) -> ArtifactRef | None:
             if c.dataset_id is None or not self._files.exists(dataset_meta_path(c.dataset_id)):
-                bad(path, f"케이스 {c.case_id}의 관측 데이터셋 없음")
+                bad(path, f"케이스 {c.case_id}의 관측 시험 데이터 없음")
                 return None
             rel = dataset_meta_path(c.dataset_id)
             data = self._files.read_bytes(rel)
             meta = json.loads(data)
             if meta.get("synthetic") and not profile.synthetic_allowed:
-                bad(path, f"합성 데이터셋 {c.dataset_id}는 프로필 {profile.profile_id}에서 쓸 수 없다")
+                bad(path, f"가상 시험 데이터 {c.dataset_id}는 솔버 실행 설정 {profile.profile_id}에서 쓸 수 없다")
             qc = meta.get("qc")
             if qc is not None and qc.get("verdict") == "fail":
-                bad(path, f"데이터셋 {c.dataset_id} 장비 QC 실패: {qc.get('reason', '')}")
+                bad(path, f"시험 데이터 {c.dataset_id} 장비 QC 실패: {qc.get('reason', '')}")
             return ArtifactRef(c.dataset_id, rel, "dataset_meta", 1, sha256_bytes(data))
 
         stages: list[StagePlan] = []
@@ -402,7 +402,7 @@ class RecipeCompiler:
             if st.test not in reg.refs("test"):
                 bad(f"{path}.test", f"등록되지 않은 시험: {st.test}", ErrorCode.NOT_FOUND)
             if st.optimizer.id not in reg.refs("optimizer"):
-                bad(f"{path}.optimizer.id", f"등록되지 않은 최적화기: {st.optimizer.id}", ErrorCode.NOT_FOUND)
+                bad(f"{path}.optimizer.id", f"등록되지 않은 탐색 방법: {st.optimizer.id}", ErrorCode.NOT_FOUND)
             plugin_refs.update({st.test, st.optimizer.id})
             if not st.cases:
                 bad(f"{path}.cases", "케이스가 없다")
@@ -416,8 +416,8 @@ class RecipeCompiler:
                 all_stage_cases.append(cid)
                 fit_case_ids.add(cid)
                 if c.role == "validation" and mode == "recipe":
-                    warn(f"{path}.cases[{ci}]", f"케이스 {cid}는 검증 역할인데 피팅 Stage {st.id}에 들어 있어 피팅에 "
-                                                f"쓰인다(3단계에서 역할을 피팅으로 바꾸거나 Stage에서 빼세요)")
+                    warn(f"{path}.cases[{ci}]", f"케이스 {cid}는 검증 역할인데 피팅 단계 {st.id}에 들어 있어 피팅에 "
+                                                f"쓰인다(3. 시험 케이스·데이터 탭에서 역할을 피팅으로 바꾸거나 단계에서 빼세요)")
                 check_case(c, f"{path}.cases[{ci}]", st.test)
                 if mode == "recipe":
                     ref = observation_ref(c, f"{path}.cases[{ci}]")
@@ -432,7 +432,7 @@ class RecipeCompiler:
                     rel, _, sha = body.partition("#sha256=")
                     lock_source = LockSource("project", rel, sha)
                     if not self._files.exists(rel):
-                        bad(f"{path}.lock_from", f"Lock 파일 없음: {rel}", ErrorCode.NOT_FOUND)
+                        bad(f"{path}.lock_from", f"확정값 파일 없음: {rel}", ErrorCode.NOT_FOUND)
                     else:
                         try:
                             raw = self._files.read_bytes(rel, sha)
@@ -479,7 +479,7 @@ class RecipeCompiler:
             limit_origins: list[tuple[str, str]] = []
             origins: list[str] = []
             if not st.material_keys:
-                bad(f"{path}.material_keys", "탐색 키가 없다")
+                bad(f"{path}.material_keys", "탐색 변수가 없다")
             for k in st.material_keys:
                 mat, _, name = k.partition(".")
                 if raw_key(k):
@@ -534,9 +534,9 @@ class RecipeCompiler:
                 gate = replace(gate, policy=st.gate.policy)
             lock_output = dict(st.outputs).get("lock")
             if st.lock_confirmation not in ("auto", "manual"):
-                bad(f"{path}.lock_confirmation", f"알 수 없는 Lock 확정 방식: {st.lock_confirmation!r}")
+                bad(f"{path}.lock_confirmation", f"알 수 없는 결과 확정 방식: {st.lock_confirmation!r}")
             elif st.lock_confirmation == "manual" and lock_output is None:
-                bad(f"{path}.lock_confirmation", "manual Lock 확정에는 outputs.lock이 필요하다")
+                bad(f"{path}.lock_confirmation", "검토 후 확정(manual)에는 넘길 값 이름(outputs.lock)이 필요하다")
             if lock_output is not None:
                 lock_outputs[f"{st.id}.{lock_output}"] = (si, tuple(st.material_keys))
             batch = st.optimizer.batch_size or profile.max_parallel_jobs
@@ -552,19 +552,19 @@ class RecipeCompiler:
         for si, st in enumerate(recipe.stages):
             path = f"stages[{si}]"
             if si == 0 and st.parallel:
-                bad(f"{path}.parallel", "첫 Stage는 parallel일 수 없다")
+                bad(f"{path}.parallel", "첫 단계는 parallel일 수 없다")
             if st.lock_from is not None and not st.lock_from.startswith("project:"):
                 src_id = st.lock_from.partition(".")[0]
                 src_i = seen.get(src_id)
                 if src_i is not None and src_i < si and waves[src_i] == waves[si]:
-                    bad(f"{path}.lock_from", f"같은 Wave의 Stage Lock은 참조할 수 없다: {st.lock_from}")
+                    bad(f"{path}.lock_from", f"같은 실행 차례의 단계 확정값은 참조할 수 없다: {st.lock_from}")
             for sj in range(si):
                 if waves[sj] != waves[si]:
                     continue
                 common = sorted(set(recipe.stages[sj].material_keys) & set(st.material_keys))
                 if common:
                     bad(f"{path}.material_keys",
-                        f"같은 Wave의 Stage {recipe.stages[sj].id}와 탐색 키 겹침: {', '.join(common)}")
+                        f"같은 실행 차례의 단계 {recipe.stages[sj].id}와 탐색 변수 겹침: {', '.join(common)}")
 
         # 독립 검증
         comparison_sets: list[ComparisonSet] = []
@@ -660,7 +660,7 @@ class RecipeCompiler:
                 warn(f"knowledge.{k}", BASELINE_OUT_OF_LIMIT)
         self.warnings = tuple(warnings)
         if issues:
-            raise MatfitError(_single_code(issues), f"레시피 {recipe.id} 컴파일 실패 ({len(issues)}건)",
+            raise MatfitError(_single_code(issues), f"계획 파일 {recipe.id} 컴파일 실패 ({len(issues)}건)",
                               issues=tuple(issues))
         snapshots: dict[str, tuple[Any, ...]] = {}       # RunPlan 칸 → 쓰는 케이스의 스냅샷(recipe_hash 정렬)
         for link in RECIPE_LINKS.all():

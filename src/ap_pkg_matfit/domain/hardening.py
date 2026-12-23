@@ -96,7 +96,7 @@ def law_from_params(p: Mapping[str, float]) -> tuple[HardeningLaw | None, list[t
     if sw and not hs and "sigma_y" in p:
         errs.append(("sigma_y", "Swift만 쓸 때 초기 항복은 K·ε0^n이다: sigma_y를 빼라"))
     if sw and hs and WEIGHT_KEY not in p:
-        errs.append((WEIGHT_KEY, "Swift와 Hockett-Sherby를 함께 쓰면 가중치 hs_weight(Swift 몫)가 필요하다"))
+        errs.append((WEIGHT_KEY, "Swift와 Hockett-Sherby를 함께 쓰면 가중치 hs_weight(Swift 비중)가 필요하다"))
     if WEIGHT_KEY in p and not (sw and hs):
         errs.append((WEIGHT_KEY, "hs_weight는 Swift와 Hockett-Sherby 계수를 모두 줄 때만 쓴다"))
     if hs and "sigma_y" in p and p["hs_sat"] < p["sigma_y"]:

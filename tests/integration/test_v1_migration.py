@@ -491,10 +491,10 @@ def test_same_method_id_in_bend_and_chit_keeps_both_combos(tmp_path):
     plan = migration().plan(info.root, tmp_path / "v2")
     assert sorted((p.kind, p.method_id, p.renamed_from) for p in plan.methods) == [("bend", "dup", None),
                                                                                    ("rig", "dup", None)]
-    assert "다시 확정할 조합 2개" in mv.plan_lines(plan)
+    assert "다시 확정할 PKG별 시험 모델 2개" in mv.plan_lines(plan)
     res = _convert(info, tmp_path / "v2")
     assert res.combos_to_reconfirm == ("dup--pkg_pop", "dup--pkg_pop")
-    assert mv.result_lines(res, plan.methods)[1] == "다시 확정할 조합 2개(굽힘 1 · CHIT 1)"
+    assert mv.result_lines(res, plan.methods)[1] == "다시 확정할 PKG별 시험 모델 2개(굽힘 1 · CHIT 1)"
     rec = json.loads((Path(res.dest) / "legacy_v1" / "migration.json").read_text(encoding="utf-8"))
     assert rec["combos"] == {}
     assert rec["combos_by_kind"] == {"bend": {"dup--pkg_pop": f"dup@{hb[:12]}"}, "rig": {"dup--pkg_pop": f"dup@{hr[:12]}"}}
@@ -503,8 +503,8 @@ def test_same_method_id_in_bend_and_chit_keeps_both_combos(tmp_path):
         table = {(st.kind, st.combo_id): st for st in app.recipe_links.combo_table() if st.package_id}
         assert set(table) == {("bend", "dup--pkg_pop"), ("rig", "dup--pkg_pop")}
         assert table[("bend", "dup--pkg_pop")].state == table[("rig", "dup--pkg_pop")].state == "재확정 필요"
-        assert table[("bend", "dup--pkg_pop")].reason == f"v1 변환 — 다시 확정 (예전 확정 dup@{hb[:8]})"
-        assert table[("rig", "dup--pkg_pop")].reason == f"v1 변환 — 다시 확정 (예전 확정 dup@{hr[:8]})"
+        assert table[("bend", "dup--pkg_pop")].reason == f"예전 버전 변환 — 다시 확정 (예전 확정 dup@{hb[:8]})"
+        assert table[("rig", "dup--pkg_pop")].reason == f"예전 버전 변환 — 다시 확정 (예전 확정 dup@{hr[:8]})"
         m = app.project_service.load()
         assert {c.case_id: c.condition_id for c in m.cases} == {"dup_front": "dup:front", "dup_rear": "dup"}
         assert confirm_all(app) == []
@@ -657,7 +657,7 @@ def test_plan_and_dest_check_rules_for_dialog(built, tmp_path):
     assert any("상위 폴더가 없다" in p for p in mig.check_dest(plan, tmp_path / "no" / "x").problems)
     assert any("원본 폴더 안" in p for p in mig.check_dest(plan, info.root / "x").problems)
     lines = mv.plan_lines(plan, True, dc)
-    assert lines[0].startswith("PKG 1 · 시편 1 · 케이스 2(굽힘 2 · CHIT 0 · 그 밖 0)") and "다시 확정할 조합" in lines[-2]
+    assert lines[0].startswith("PKG 1 · 시편 1 · 케이스 2(굽힘 2 · CHIT 0 · 그 밖 0)") and "다시 확정할 PKG별 시험 모델" in lines[-2]
     assert replace(plan, blockers=("x",)).ok is False
 
 
@@ -683,7 +683,7 @@ def test_cli_recipe_combo_confirm_after_convert(built, tmp_path, capsys):
     assert linked and all(app.project_service.load().case(c).test_recipe_id == f"{mid}--{pkgs[0]}" for c in linked)
     assert {app.recipe_links.combo_status("rig", mid, p).state for p in pkgs} == {"확정"}
     code, out, _ = _cli(capsys, "--project", root, "recipe-combo", "confirm", "--kind", "rig", mid)
-    assert code == 0 and out.startswith(f"확정할 조합 없음: 시험 레시피 {mid}")
+    assert code == 0 and out.startswith(f"확정할 PKG 없음: 시험 레시피 {mid}")
     code, out, _ = _cli(capsys, "--project", root, "recipe-combo", "confirm", "--kind", "rig", mid,
                         "--package", pkgs[0])
     assert code == 0 and out.startswith(f"{mid}--{pkgs[0]}\t확정 {rows[0]['recipe_hash'][:12]}")

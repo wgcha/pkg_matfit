@@ -24,6 +24,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.materials import MaterialModel, ParameterSet
 from ap_pkg_matfit.domain.refs import ArtifactRef, RunId
+from ap_pkg_matfit.domain.labels import internal_error
 
 from ..files.project_files import LocalProjectFiles
 from ..solvers.lsdyna.material_cards import (
@@ -80,7 +81,7 @@ def _normalize_keywords(text: str) -> str:
 def decode_card_text(text: str, meta: CardMeta) -> tuple[ParameterSet, tuple[str, ...]]:
     """키워드 파싱 → MID 대조(meta.materials) → `<재료>.<파라미터>`. 실패는 CARD_INVALID/NOT_FOUND."""
     if meta.model_ref != LSDYNA_CARD_MODEL:
-        raise MatfitError(ErrorCode.CARD_INVALID, f"모델 {meta.model_ref}의 카드 판독기가 없다")
+        raise MatfitError(ErrorCode.CARD_INVALID, f"모델 {meta.model_ref}의 카드 읽기 도구가 없다")
     cards = decode_cards(_normalize_keywords(text))
     mids = dict(meta.materials)
     by_mid = {v: k for k, v in mids.items()}
@@ -109,7 +110,7 @@ def _check_meta(meta: CardMeta) -> None:
         raise MatfitError(ErrorCode.INVALID_INPUT,
                           f"단위계 불일치: {meta.unit_system!r} (필수 {U.REQUIRED_UNIT_SYSTEM!r})")
     if not meta.materials:
-        raise MatfitError(ErrorCode.INVALID_INPUT, "materials(재료 키 → MID)가 비어 있다")
+        raise MatfitError(ErrorCode.INVALID_INPUT, "materials(재료 이름 → MID)가 비어 있다")
     for k, mid in meta.materials:
         if not _MAT_RE.match(k) or not isinstance(mid, int) or isinstance(mid, bool) or mid < 1:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"materials 항목 오류: {k!r} → {mid!r}")
@@ -123,7 +124,7 @@ def read_card_meta(data: object) -> CardMeta:
         raise MatfitError(ErrorCode.INVALID_INPUT, "meta.json은 객체여야 한다")
     missing = [k for k in ("name", "model_ref", "materials", "unit_system") if k not in data]
     if missing:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"meta.json 필수 키 누락: {missing}")
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"meta.json 필수 항목 누락: {missing}")
     mats = data["materials"]
     if not isinstance(mats, dict):
         raise MatfitError(ErrorCode.INVALID_INPUT, "meta.json materials는 {재료: MID} 객체여야 한다")
@@ -205,7 +206,7 @@ class LocalMaterialLibrary:  # MaterialLibrary
         data = p.read_bytes()
         sha = sha256_bytes(data)
         if source.sha256 and source.sha256 != sha:
-            raise MatfitError(ErrorCode.HASH_MISMATCH, f"카드 파일 해시 불일치: {source.path}")
+            raise MatfitError(ErrorCode.HASH_MISMATCH, f"카드 파일이 확정 당시와 다릅니다: {source.path}")
         card_id = "mc-" + sha[:12]
         hit = self._existing(card_id)
         if hit is not None:   # 멱등: 같은 바이트는 같은 카드
@@ -256,7 +257,7 @@ class LocalMaterialLibrary:  # MaterialLibrary
         if latest is None or latest.verdict != "approved" or latest.decision_id != approved.decision_id \
                 or approved.result_hash != current:
             raise MatfitError(ErrorCode.APPROVAL_DENIED,
-                              f"유효한 승인이 아니다(최신 결정·결과 해시 불일치): {run_id}")
+                              f"유효한 승인이 아니다(최신 결정·결과가 승인 당시와 다름): {run_id}")
         U.require_unit_system(approved.unit_system)
         model = self._model(approved.model_ref)
         data, materials = self._approved_card(rd, approved, model)
@@ -292,7 +293,7 @@ class LocalMaterialLibrary:  # MaterialLibrary
                 data = self._files.read_bytes(card_rel, entry["sha256"])
         if data is None:
             if approved.model_ref != LSDYNA_CARD_MODEL:
-                raise MatfitError(ErrorCode.NOT_FOUND, f"{approved.model_ref} 카드 인코더가 없다")
+                raise MatfitError(ErrorCode.NOT_FOUND, internal_error(f"{approved.model_ref} 카드 인코더가 없음"))
             mats = sorted({k.partition(".")[0] for k, _ in approved.parameters.values})
             ctx = CardContext("lsdyna@1", U.REQUIRED_UNIT_SYSTEM, tuple((m, i + 1) for i, m in enumerate(mats)))
             modes = tuple(getattr(approved, "material_modes", ()) or ())   # 발행 카드와 같은 모드

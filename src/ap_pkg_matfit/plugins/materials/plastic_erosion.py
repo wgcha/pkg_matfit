@@ -23,7 +23,7 @@ _KEY_RE = re.compile(r"^([a-z0-9_]+)\.([a-z0-9_]+)$")
 _SPECS: tuple[ParameterSpec, ...] = (
     ParameterSpec("rho", U.DENSITY, 1e-10, 1e-7, None, "fixed", description="ro"),
     ParameterSpec("nu", U.DIMENSIONLESS, 0.0, 0.49, None, "fixed", description="pr"),
-    ParameterSpec("static_e", U.STRESS, 1e2, 5e5, None, "static", description="e (Stage 1)", scale_kind="modulus",
+    ParameterSpec("static_e", U.STRESS, 1e2, 5e5, None, "static", description="e (1단계)", scale_kind="modulus",
                   soft_lower=1e-3),
     ParameterSpec("sigma_y", U.STRESS, 1.0, 1e4, None, "static", optional=True, description="sigy",
                   scale_kind="strength"),
@@ -52,7 +52,7 @@ _SPECS: tuple[ParameterSpec, ...] = (
     ParameterSpec("hs_p", U.DIMENSIONLESS, 0.05, 3.0, None, "static", optional=True,
                   description="Hockett-Sherby p"),
     ParameterSpec("hs_weight", U.DIMENSIONLESS, 0.0, 1.0, None, "static", optional=True,
-                  description="조합 Swift 몫 α: σ = α·Swift + (1−α)·HS", bound_rule="fraction"),
+                  description="Swift 비중 α: σ = α·Swift + (1−α)·HS", bound_rule="fraction"),
     ParameterSpec("curve_eps_max", U.DIMENSIONLESS, 0.05, 5.0, None, "fixed", optional=True,
                   description="경화 곡선 표 끝 소성변형률(기본 1.0)"),
     # 점착 요소(cohesive 모드 전용, 계약 stage26). 필수 여부·속도 계수 짝은 resolve가 본다.
@@ -67,9 +67,9 @@ _SPECS: tuple[ParameterSpec, ...] = (
     ParameterSpec("coh_g2c", U.FRACTURE_ENERGY, 1e-5, 1e3, None, "static", optional=True,
                   description="모드 II 파괴 에너지 G2C"),
     ParameterSpec("coh_fg1", U.DIMENSIONLESS, 0.0, 0.99, None, "fixed", optional=True,
-                  description="모드 I 평탄 구간 에너지 몫 FG1(비우면 0)", bound_rule="fraction"),
+                  description="모드 I 평탄 구간 에너지 비율 FG1(비우면 0)", bound_rule="fraction"),
     ParameterSpec("coh_fg2", U.DIMENSIONLESS, 0.0, 0.99, None, "fixed", optional=True,
-                  description="모드 II 평탄 구간 에너지 몫 FG2(비우면 0)", bound_rule="fraction"),
+                  description="모드 II 평탄 구간 에너지 비율 FG2(비우면 0)", bound_rule="fraction"),
     ParameterSpec("coh_t1", U.STRESS, 0.0, 1e3, None, "dynamic", optional=True,
                   description="T0 속도 계수: T = T0 + T1·ln(ε̇/EDOT_T)"),
     ParameterSpec("coh_s1", U.STRESS, 0.0, 1e3, None, "dynamic", optional=True,
@@ -156,7 +156,7 @@ class PlasticErosion:
             if m is not None and mode_of.get(m.group(1)) == _CARD:
                 continue
             if m is None or m.group(2) not in _BY_NAME:
-                bad(key, "알 수 없는 파라미터 키")
+                bad(key, "알 수 없는 파라미터 이름")
                 continue
             spec = _BY_NAME[m.group(2)]
             if not (math.isfinite(v) and spec.floor <= v <= spec.upper):

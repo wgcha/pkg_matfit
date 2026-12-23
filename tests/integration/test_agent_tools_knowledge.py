@@ -79,9 +79,9 @@ def test_toolset_registers_four_tools_core_two_and_human_check_phrase():
         assert s.since == "0.6.0" and HUMAN_CHECK in s.description and len(s.description) <= 1024
         assert HUMAN_CHECK in gemini_declaration(s)["description"]           # Gemini가 보는 설명 그대로
     text = instructions(AgentSession("ses-20261218T000000-abcdef", Mode.ASSIST, "gemini"), None, len(full))
-    assert HUMAN_CHECK in text and "remember aliases" in text and "change local catalog limits" in text
+    assert HUMAN_CHECK in text and "remember other names" in text and "change local reference-table limits" in text
     # POLICY_DENIED 설명에 물리 타당성 가드 사유(K5 검증 수정)
-    policy = next(line for line in text.splitlines() if line.startswith("결과는 JSON 봉투"))
+    policy = next(line for line in text.splitlines() if line.startswith("결과는 JSON {ok"))
     assert all(r in policy for r in ("PLAUSIBILITY(", "PLAUSIBILITY_LIMIT(", "MATERIAL_CLASSIFIED(",
                                      "request_human_action"))
 

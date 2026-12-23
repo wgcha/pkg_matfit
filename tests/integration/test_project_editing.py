@@ -234,7 +234,7 @@ def test_delete_case_prunes_recipe_stage_refs(tmp_path):
     text = (fx.root / fx.recipe_path).read_text(encoding="utf-8")
     assert "chit_32" not in text and "chit_25" in text
     assert ps.last_recipe_refs and ps.last_recipe_refs[0][1] == ("chit_fit",)
-    assert "레시피 단계에서도 뺐습니다" in ps.recipe_refs_note()
+    assert "계획 파일의 단계에서도 뺐습니다" in ps.recipe_refs_note()
     msgs = [i.message for i in app.run_service.validate_recipe(fx.recipe_path, None)]
     assert not any("알 수 없는 케이스" in m for m in msgs), msgs
     # 마지막 케이스까지 지우면 빈 단계를 알려 준다

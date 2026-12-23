@@ -28,7 +28,7 @@ def _make(cls, data: dict, path: str):
     names = {f.name: f for f in dataclasses.fields(cls)}
     extra = sorted(set(data) - set(names))
     if extra:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 알 수 없는 키 {extra}")
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: 알 수 없는 항목 {extra}")
     kw = {k: tuple(v) if isinstance(v, list) else v for k, v in data.items()}
     try:
         return cls(**kw)
@@ -85,7 +85,7 @@ def default_machine_profile_path() -> Path:
 
 
 def machine_profile_explicit() -> bool:
-    """환경 변수로 머신 프로필을 지정했는가(지정했는데 파일이 없으면 오류, 기본 파일이 없으면 '머신 프로필 없음')."""
+    """환경 변수로 머신 프로필을 지정했는가(지정했는데 파일이 없으면 오류, 기본 파일이 없으면 '머신 솔버 실행 설정 없음')."""
     return bool(os.environ.get(MACHINE_PROFILE_ENV))
 
 
@@ -129,7 +129,7 @@ def _gate(data: dict, profile_id: str, policy: str, path: str) -> GatePolicy:
     data.setdefault("profile_id", profile_id)
     data["policy"] = policy
     if policy not in ("stop", "continue_with_warning"):
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 게이트 정책: {policy}")
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 기준 미달 시 처리: {policy}")
     return _make(GatePolicy, data, path)
 
 
@@ -139,7 +139,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
     프로필 ID를 고른다. 머신 `limits`는 상한이며 어떤 상위 단계도 넘을 수 없다(넘으면 한도로 낮춤).
 
     머신 프로필 형식: `{"defaults": {필드: 값}, "execution": {"<id>": {필드: 값}}, "limits": {필드: 상한}}`.
-    `machine_optional`이면 머신 프로필 파일이 없을 때 '머신 프로필 없음'으로 본다(사용자별 기본 파일).
+    `machine_optional`이면 머신 프로필 파일이 없을 때 '머신 솔버 실행 설정 없음'으로 본다(사용자별 기본 파일).
     `default_mpp_command`는 `local_dyna_mpp`에 명령이 없을 때 쓰는 기본 명령(저장소 MPP 배치).
     """
 
@@ -159,16 +159,16 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
         if not p.is_file():
             if self._machine_optional:
                 return {}
-            raise MatfitError(ErrorCode.NOT_FOUND, f"머신 프로필 없음: {p}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"이 PC 설정 없음: {p}")
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
         except json.JSONDecodeError as e:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"머신 프로필 JSON 오류: {e}") from e
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"이 PC 설정 JSON 오류: {e}") from e
         if not isinstance(data, dict) or set(data) - {"defaults", "execution", "limits"}:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "머신 프로필 형식 오류(defaults·execution·limits만 허용)")
+            raise MatfitError(ErrorCode.INVALID_INPUT, "이 PC 설정 형식 오류(defaults·execution·limits만 허용)")
         bad = sorted(set(data.get("limits", {})) - set(_LIMIT_FIELDS))
         if bad:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"머신 한도로 쓸 수 없는 필드: {bad}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"이 PC 설정의 한도로 쓸 수 없는 필드: {bad}")
         return data
 
     def _file(self, base: Path, kind: str, pid: str) -> dict | None:
@@ -185,7 +185,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
 
     def _load(self, kind: str, pid: str) -> tuple[dict, str]:
         if not isinstance(pid, str) or not _ID_RE.fullmatch(pid):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"프로필 ID 형식 오류: {pid!r}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"솔버 실행 설정 ID 형식 오류: {pid!r}")
         for base in (self._root / "config" / "profiles", self._builtin):
             p = base / kind / f"{pid}.json"
             if p.is_file():
@@ -196,30 +196,30 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
                 if not isinstance(data, dict):
                     raise MatfitError(ErrorCode.INVALID_INPUT, f"{kind}/{pid}: 객체가 아니다")
                 return data, f"{kind}/{pid}"
-        raise MatfitError(ErrorCode.NOT_FOUND, f"프로필 없음: {kind}/{pid}", detail=(("kind", kind), ("id", pid)))
+        raise MatfitError(ErrorCode.NOT_FOUND, f"솔버 실행 설정 없음: {kind}/{pid}", detail=(("kind", kind), ("id", pid)))
 
     def execution(self, profile_id: str) -> ExecutionProfile:
         if not isinstance(profile_id, str) or not _ID_RE.fullmatch(profile_id):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"프로필 ID 형식 오류: {profile_id!r}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"솔버 실행 설정 ID 형식 오류: {profile_id!r}")
         path = f"execution/{profile_id}"
         machine = self._machine()
         builtin = self._file(self._builtin, "execution", profile_id)
         mine = machine.get("execution", {}).get(profile_id)
         project = self._file(self._root / "config" / "profiles", "execution", profile_id)
         if builtin is None and mine is None and project is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"프로필 없음: {path}",
+            raise MatfitError(ErrorCode.NOT_FOUND, f"솔버 실행 설정 없음: {path}",
                               detail=(("kind", "execution"), ("id", profile_id)))
         if project is not None and MACHINE_PATH_FIELD in project:
             # 머신 경로는 머신 프로필(또는 내장 실행 프로필)에서만 해석한다(설계서 §6). 프로젝트 설정은 거부.
             raise MatfitError(ErrorCode.INVALID_INPUT,
-                              f"{path}: 프로젝트 실행 프로필에 {MACHINE_PATH_FIELD} 지정 불가(머신 프로필에서 지정)",
+                              f"{path}: 프로젝트 솔버 실행 설정에 {MACHINE_PATH_FIELD} 지정 불가(이 PC 설정에서 지정)",
                               issues=(Issue(ErrorCode.INVALID_INPUT, MACHINE_PATH_FIELD,
-                                            f"config/profiles/{path}.json: 머신 경로는 머신 프로필에서만 지정한다"),))
+                                            f"config/profiles/{path}.json: 실행 파일 경로는 이 PC 설정에서만 지정한다"),))
         if project is not None and GATEWAY_URL_FIELD in project:
             raise MatfitError(ErrorCode.INVALID_INPUT,
-                              f"{path}: 프로젝트 실행 프로필에 {GATEWAY_URL_FIELD} 지정 불가(머신 프로필에서 지정)",
+                              f"{path}: 프로젝트 솔버 실행 설정에 {GATEWAY_URL_FIELD} 지정 불가(이 PC 설정에서 지정)",
                               issues=(Issue(ErrorCode.INVALID_INPUT, GATEWAY_URL_FIELD,
-                                            f"config/profiles/{path}.json: 게이트웨이 주소는 머신 프로필에서만 지정한다"),))
+                                            f"config/profiles/{path}.json: 게이트웨이 주소는 이 PC 설정에서만 지정한다"),))
         data: dict = {}
         for layer in (builtin, machine.get("defaults"), mine, project):
             if layer:
@@ -294,7 +294,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
 
     def _write_machine(self, data: dict) -> None:
         if self._machine_file is None:
-            raise MatfitError(ErrorCode.INVALID_STATE, "머신 프로필 경로가 없다")
+            raise MatfitError(ErrorCode.INVALID_STATE, "이 PC 설정 경로가 없다")
         p = Path(self._machine_file)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
@@ -303,13 +303,13 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
 
     def save_machine_execution(self, profile_id: str, fields: Mapping[str, object]) -> None:
         if not isinstance(profile_id, str) or not _ID_RE.fullmatch(profile_id):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"프로필 ID 형식 오류: {profile_id!r}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"솔버 실행 설정 ID 형식 오류: {profile_id!r}")
         if self._machine_file is None:
-            raise MatfitError(ErrorCode.INVALID_STATE, "머신 프로필 경로가 없다")
+            raise MatfitError(ErrorCode.INVALID_STATE, "이 PC 설정 경로가 없다")
         allowed = {f.name for f in dataclasses.fields(ExecutionProfile)} - {"profile_id"}
         extra = sorted(set(fields) - allowed)
         if extra:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"실행 프로필에 없는 필드: {extra}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"솔버 실행 설정에 없는 필드: {extra}")
         mode = fields.get("solver_mode")
         if mode is not None and mode not in _TEMPLATE_BY_MODE:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"solver_mode는 smp·mpp·gpu: {mode!r}")
@@ -338,14 +338,14 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
             return
         if isinstance(profile_id, str) and _ID_RE.fullmatch(profile_id) and \
                 self._file(self._builtin, "execution", profile_id) is not None:
-            raise MatfitError(ErrorCode.INVALID_STATE, f"내장 프로필은 삭제할 수 없다: {profile_id}")
-        raise MatfitError(ErrorCode.NOT_FOUND, f"머신 프로필에 등록되지 않은 프로필: {profile_id}")
+            raise MatfitError(ErrorCode.INVALID_STATE, f"내장 솔버 실행 설정은 삭제할 수 없다: {profile_id}")
+        raise MatfitError(ErrorCode.NOT_FOUND, f"이 PC 설정에 등록되지 않은 솔버 실행 설정: {profile_id}")
 
     # -------------------------------------------------------------- 원격 HPC 게이트웨이(단계 21)
 
     def save_gateway_token(self, profile_id: str, token: str) -> None:
         if not isinstance(profile_id, str) or not _ID_RE.fullmatch(profile_id):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"프로필 ID 형식 오류: {profile_id!r}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"솔버 실행 설정 ID 형식 오류: {profile_id!r}")
         remote_gateway.save_token(profile_id, token)
 
     def check_gateway(self, url: str, app: str, token: str, profile_id: str = "") -> str:

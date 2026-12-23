@@ -274,7 +274,7 @@ RECIPE_LIBRARY_LOAD = ToolSpec(
                     "description": "불러올 레시피 1~8개(같은 것 두 번 안 됨)"},
         "package_ids": {"type": "array", "maxItems": MAX_PACKAGE_IDS, "items": {"type": "string", "maxLength": ID_MAX},
                         "description": "적용할 PKG ID 1~20"},
-        "rig_id": id_prop("시험기 ID. recipe_library_list의 rig_id가 null인 시험기 종류 레시피에만 쓴다(안 주면 대역 시험기 "
+        "rig_id": id_prop("시험기 ID. recipe_library_list의 rig_id가 null인 시험기 종류 레시피에만 쓴다(안 주면 내장 표준 시험기 "
                           "chit_standin). 시험기가 저장된 레시피에는 쓰지 않고 warnings에 적는다"),
     }, ["kind", "recipes", "package_ids"]),
     hints={"CONFLICT": ("project_overview",), "NOT_FOUND": ("recipe_library_list",),

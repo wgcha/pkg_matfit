@@ -24,10 +24,10 @@ RUN_COLUMNS = ("실행", "상태", "진행", "설계안 × 케이스", "시작")
 R_LABEL, R_STATUS, R_DONE, R_SHAPE, R_TIME = range(5)
 CORNER = "설계안 \\ 케이스"
 SUBTITLE = "이 탭에는 가상검증 실행만 보입니다. 최적화·미리보기 실행은 [최적화] 탭에 있습니다."
-WORKER_NOTE = "최적화와 같은 실행기(worker)라 창을 닫아도 계속 돌고, 다시 열면 이어서 보입니다."
+WORKER_NOTE = "최적화와 같은 백그라운드 실행기라 창을 닫아도 계속 돌고, 다시 열면 이어서 보입니다."
 EMPTY_TEXT = "아직 가상검증 실행이 없습니다. '4. 해석 계획 › 가상검증'에서 [가상검증 실행]을 누르세요."
-LOG_EMPTY = "칸을 고르면 그 칸의 잡 로그를 봅니다."
-FOOT_NOTE = "끝나면 6. 결과·리포트 › 가상검증에서 곡선·표를 봅니다. 실패·취소 칸만 다시 돌리려면 [재개]."
+LOG_EMPTY = "칸을 고르면 그 칸의 해석 기록을 봅니다."
+FOOT_NOTE = "끝나면 6. 결과·리포트 › 가상검증에서 곡선·표를 봅니다. 실패·취소 칸만 다시 돌리려면 [이어서 실행]."
 RESUME_TIP = "실패·취소·미실행 칸만 다시 풉니다(끝난 칸은 그대로 씀)"
 RESUMABLE = ("interrupted", "failed", "cancelled", "completed_with_warnings")
 TONE_ROLE = Qt.UserRole + 7
@@ -133,7 +133,7 @@ class VerifyRunsPanel(QWidget):
         self.cancel_btn = QPushButton("취소")
         self.cancel_btn.setToolTip("실행을 취소합니다(끝난 칸 결과는 남습니다).")
         theme.set_role("danger", self.cancel_btn)
-        self.resume_btn = QPushButton("재개")
+        self.resume_btn = QPushButton("이어서 실행")
         self.resume_btn.setToolTip(RESUME_TIP)
         for b in (self.cancel_btn, self.resume_btn):
             b.setEnabled(False)
@@ -144,7 +144,7 @@ class VerifyRunsPanel(QWidget):
         self.grid.setItemDelegateForColumn(0, theme.NumericDelegate(self.grid))     # 설계안 이름 칸(보통 글)
         self.grid.verticalHeader().setDefaultSectionSize(50)
         self.grid.setMinimumHeight(140)
-        self.log_title = QLabel("잡 로그")
+        self.log_title = QLabel("해석 기록")
         self.log_title.setStyleSheet("font-weight:700;")
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -324,7 +324,7 @@ class VerifyRunsPanel(QWidget):
                     it = _ro(f"{first}\n{second}" if second else first)
                     it.setData(TONE_ROLE, vm.cell_tone(c.state))
                     it.setData(KEY_ROLE, (vid, cid))
-                    tip = [x for x in (c.reason, c.job_id and f"잡 {c.job_id}") if x]
+                    tip = [x for x in (c.reason, c.job_id and f"해석 {c.job_id}") if x]
                     it.setToolTip("\n".join(tip) or first)
                     t.setItem(r, 1 + k, it)
         finally:
@@ -362,7 +362,7 @@ class VerifyRunsPanel(QWidget):
                 p = cat.execution(pid) if cat is not None else None
             except Exception:  # noqa: BLE001
                 p = None
-            meta += f" · 프로필 {pid}" + (f" (ncpu {p.ncpu}) · 동시 {p.max_parallel_jobs}" if p is not None else "")
+            meta += f" · 솔버 실행 설정 {pid}" + (f" (ncpu {p.ncpu}) · 동시 {p.max_parallel_jobs}" if p is not None else "")
         self.meta_label.setText(meta)
 
     def _set_status(self, status: str, done: int | None = None, planned: int | None = None) -> None:
@@ -414,12 +414,12 @@ class VerifyRunsPanel(QWidget):
 
     def _show_log(self) -> None:
         if self.run_id is None or self._cell is None or self._svc is None or self._grid is None:
-            self.log_title.setText("잡 로그")
+            self.log_title.setText("해석 기록")
             self.log.setPlainText("")
             return
         vid, cid = self._cell
         label = dict(self._grid.variants).get(vid, vid)
-        self.log_title.setText(f"잡 로그 — {label} · {cid}")
+        self.log_title.setText(f"해석 기록 — {label} · {cid}")
         try:
             events = self._svc.cell_events(self.run_id, vid, cid)
         except Exception as e:  # noqa: BLE001
@@ -514,7 +514,7 @@ class VerifyRunsPanel(QWidget):
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
             return False
-        self._say(f"재개했습니다: {self.label_of(self.run_id)} — 실패·취소·미실행 칸만 다시 풉니다.", "success")
+        self._say(f"이어서 실행을 요청했습니다: {self.label_of(self.run_id)} — 실패·취소·미실행 칸만 다시 풉니다.", "success")
         self._set_status(str(s.status))
         self.refresh_grid()
         self.refresh_runs()

@@ -44,11 +44,11 @@ from ap_pkg_matfit.ui.pages.test_panel import (CheckRow, PanelContext, TestPanel
 from ap_pkg_matfit.ui.view_models import describe_error, quality_text
 from ap_pkg_matfit.ui.widgets import make_canvas
 
-DESCRIPTION = ("시험 레시피(시험 방법)의 위치 조건·지그를 정하고 적용 PKG를 고른 뒤 [미리보기]로 조합마다 메쉬를 검사하고 "
-               "[시험 레시피 확정]으로 조합을 확정합니다.")
+DESCRIPTION = ("시험 레시피(시험 방법)의 위치 조건·지그를 정하고 대상 PKG를 고른 뒤 [미리보기]로 PKG마다 메쉬를 검사하고 "
+               "[시험 레시피 확정]으로 PKG별 시험 모델을 확정합니다.")
 ID_TIP = "영문 소문자·숫자·_·-, 40자 이내, '--'·앞뒤 '-' 금지(비우면 자동)"
-CONFIRM_TIP = ("이 시험 레시피의 적용 PKG 중 확정이 아닌 조합을 확정합니다(검사는 확정 때도 합니다). 확정인데 연결 안 된 "
-               "케이스가 있으면 확정본에 연결합니다.")
+CONFIRM_TIP = ("이 시험 레시피의 대상 PKG 중 확정 안 된 PKG별 시험 모델을 확정합니다(검사는 확정 때도 합니다). 확정했는데 확정 모델이 반영 안 된 "
+               "케이스가 있으면 반영합니다.")
 LEGACY_TITLE = "예전 시험(케이스 단위 지그)"
 
 
@@ -114,10 +114,10 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.show_method_buttons()
         self.init_library(self.link_kind, getattr(app, "recipe_library", None))
         self.new_id_edit.setToolTip(ID_TIP)
-        self.new_btn.setToolTip("새 시험 레시피(조건 front 하나, 적층 PKG 전부 적용)를 만듭니다.")
+        self.new_btn.setToolTip("새 시험 레시피(전면 조건 하나, 적층 PKG 전부 적용)를 만듭니다.")
         self.copy_btn.setToolTip("지금 시험 레시피를 새 ID로 복사합니다(비우면 <ID>_2 …).")
         self.delete_btn.setToolTip("지금 시험 레시피를 지웁니다(쓰는 케이스가 있으면 거절).")
-        self.recipe_combo.setToolTip("시험 레시피(시험 방법) · 적용 PKG 중 확정한 조합 수")
+        self.recipe_combo.setToolTip("시험 레시피(시험 방법) · 대상 PKG 중 확정한 PKG 수")
 
         # ---------------------------------------------------------- 위치 조건
         self.conditions = MethodConditionTable()
@@ -173,11 +173,11 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         draw_section(self.section_fig, None)
         self.set_side_view(self.section_canvas, "단면")
         self.model_combo.setVisible(True)
-        self.model_combo.setToolTip("고른 조합의 조건(모델)을 고릅니다.")
+        self.model_combo.setToolTip("고른 PKG의 조건(모델)을 고릅니다.")
         self.deck_btn.setVisible(False)                 # 굽힘 미리보기는 해석 덱을 만들지 않는다(덱은 실행 때)
         self.issue_clear_btn.setVisible(False)
         self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(위치 조건·지그·치수 또는 PKG 탭)으로 이동합니다.")
-        self.generate_btn.setToolTip("PKG·지그 편집을 저장하고 적용 PKG × 조건마다 메쉬를 만들어 검사합니다(덱은 만들지 "
+        self.generate_btn.setToolTip("PKG·지그 편집을 저장하고 대상 PKG × 조건마다 메쉬를 만들어 검사합니다(덱은 만들지 "
                                      "않습니다).")
         self.confirm_btn.setToolTip(CONFIRM_TIP)
 
@@ -568,7 +568,7 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self._method_id = method.method_id
         self._read()
         self._show()
-        self.say(f"{done} — 적용 PKG {', '.join(method.applies_to) or '없음'}. [미리보기] 뒤 [시험 레시피 확정].",
+        self.say(f"{done} — 대상 PKG {', '.join(method.applies_to) or '없음'}. [미리보기] 뒤 [시험 레시피 확정].",
                  "success")
         return method.method_id
 
@@ -668,7 +668,7 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             return False
         m = self.method()
         if not m.applies_to:
-            self.say("적용 PKG가 없습니다 — 적용 PKG 탭에서 켜세요.", "danger")
+            self.say("대상 PKG가 없습니다 — 대상 PKG 탭에서 켜세요.", "danger")
             return False
         svc = self.svc
         mid = m.method_id
@@ -870,7 +870,7 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         loose = self.pending_links(mine)
         todo = [p for p in m.applies_to if getattr(mine.get(p), "state", "") != "확정" or p in loose]
         if not todo:
-            self.say("이 시험 레시피의 적용 PKG 조합은 모두 확정됐습니다.", "success")
+            self.say("이 시험 레시피의 대상 PKG는 모두 확정됐습니다.", "success")
             return False
         return self.confirm_cells([(m.method_id, p) for p in todo], prepared=True)
 

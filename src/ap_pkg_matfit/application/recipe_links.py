@@ -27,10 +27,17 @@ from .recipe_combos import (
     sync_targets,
 )
 
-ASSIGN_LINKED = "조합 {rid}에 연결했습니다."
-ASSIGN_REDO = "조합 {rid} 재확정 필요 — [시험 레시피 확정]"
-ASSIGN_TODO = "조합 {rid} 미확정 — [시험 레시피 확정]"
-ASSIGN_KEPT = "조합 {rid} 확정본과 케이스 조건이 달라 연결하지 않았습니다"
+ASSIGN_LINKED = "PKG별 시험 모델 {rid}를 케이스에 반영했습니다."
+ASSIGN_REDO = "PKG별 시험 모델 {rid} 다시 확정 필요 — [시험 레시피 확정]"
+ASSIGN_TODO = "PKG별 시험 모델 {rid} 미확정 — [시험 레시피 확정]"
+ASSIGN_KEPT = "PKG별 시험 모델 {rid} 확정 모델과 케이스 조건이 달라 케이스에 반영하지 않았습니다"
+
+
+
+def assign_needs_confirm(note: str) -> bool:
+    """`assign_case`·`autolink_new_case` 안내 글이 확정(다시 확정 포함)이 필요하다는 안내인가(화면의 경고 색 판정)."""
+    return any(t.partition("{rid}")[2] in note for t in (ASSIGN_REDO, ASSIGN_TODO))
+
 
 _log = logging.getLogger(__name__)
 
@@ -142,7 +149,7 @@ class RecipeLink:
 
     def build_model(self, builder: "ModelBuilder", case: CaseSpec, setup: "TestSetup",
                     profile: "MetricProfile") -> "BuiltModel":
-        raise NotImplementedError(f"{self.kind}: 모델을 스냅샷에서 만들지 않는 연결")
+        raise NotImplementedError(f"{self.kind}: 모델을 확정 당시 사본에서 만들지 않는 연결")
 
     def card_context(self, base: "CardContext", snapshot: Any | None) -> "CardContext":
         """케이스 재료 카드 컨텍스트(예: 스냅샷의 MID 기저). 기본은 base 그대로."""
@@ -187,7 +194,7 @@ class RecipeLinkCatalog:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"RecipeLink가 아니거나 연결 종류가 없다: {link!r}")
         old = links.get(link.kind)
         if old is not None and old is not link:
-            raise MatfitError(ErrorCode.REGISTRY_CONFLICT, f"이미 다른 어댑터로 등록된 시험 레시피 연결: {link.kind}")
+            raise MatfitError(ErrorCode.REGISTRY_CONFLICT, f"이미 다른 방식으로 등록된 시험 레시피 연결: {link.kind}")
         links[link.kind] = link
 
     def unregister(self, kind: str) -> None:
@@ -411,7 +418,7 @@ class RecipeLinkService:
         RECIPE_LINKS.require(kind)
         svc = self.service(kind)
         if svc is None or not callable(getattr(svc, "combo_status", None)):
-            raise MatfitError(ErrorCode.NOT_FOUND, f"시험 레시피 조합 서비스가 없는 연결 종류: {kind!r}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"PKG별 시험 모델 서비스가 없는 연결 종류: {kind!r}")
         return svc
 
     def _combo_kinds(self, kind: str | None) -> tuple[str, ...]:
@@ -516,10 +523,10 @@ class RecipeLinkService:
             try:
                 parts = split_combo(rid)
                 if parts is None:
-                    raise MatfitError(ErrorCode.INVALID_INPUT, f"조합 ID가 아니다: {rid}")
+                    raise MatfitError(ErrorCode.INVALID_INPUT, f"시험 모델 이름이 아니다: {rid}")
                 st = svc.combo_status(*parts)
                 if st.state != "확정" or not st.recipe_hash:
-                    raise MatfitError(ErrorCode.INVALID_STATE, f"조합 {rid}은(는) {st.state} — [시험 레시피 확정]으로 확정하세요")
+                    raise MatfitError(ErrorCode.INVALID_STATE, f"PKG별 시험 모델 {rid}은(는) {st.state} — [시험 레시피 확정]으로 확정하세요")
                 out.append(ComboResult(rid, svc.confirmed(rid, st.recipe_hash), None, ()))
             except Exception as e:  # noqa: BLE001 - 한 조합의 예외가 다른 조합으로 번지지 않게
                 out.append(ComboResult(rid, None, self._combo_error(rid, e), ()))
@@ -529,7 +536,7 @@ class RecipeLinkService:
     def _combo_error(rid: str, e: Exception) -> Issue:
         if isinstance(e, MatfitError):
             return Issue(e.code, f"combos.{rid}", e.message)
-        _log.exception("조합 %s 확정 중 예기치 않은 오류", rid)     # 추적 정보는 로그에 남긴다
+        _log.exception("PKG별 시험 모델 %s 확정 중 예기치 않은 오류", rid)     # 추적 정보는 로그에 남긴다
         return Issue(ErrorCode.INTERNAL, f"combos.{rid}", f"{type(e).__name__}: {e}")
 
     def case_combo(self, case: CaseSpec) -> str | None:
@@ -608,7 +615,7 @@ class RecipeLinkService:
         return svc.case_for_condition(condition_id, case_id, specimen_id)  # type: ignore[no-any-return]
 
 
-__all__ = ["ASSIGN_LINKED", "ASSIGN_REDO", "ASSIGN_TODO", "ASSIGN_KEPT", "RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
+__all__ = ["ASSIGN_LINKED", "ASSIGN_REDO", "ASSIGN_TODO", "ASSIGN_KEPT", "assign_needs_confirm", "RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
            "ComboStatus", "ComboResult", "PlanPackage", "SIDE_NAMES", "link_kind", "link_for", "link_of_kind",
            "plan_package", "plan_package_message", "side_name", "builds_model", "case_card_context",
            "shared_card_context"]

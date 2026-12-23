@@ -315,7 +315,7 @@ class LocalWorkerLauncher:
             pid = _spawn(cmd, root, root / ".runtime" / "worker.log")
         except OSError as e:
             reg.abandon(gen)
-            raise MatfitError(ErrorCode.INTERNAL, f"worker 프로세스 시작 실패: {e}") from e
+            raise MatfitError(ErrorCode.INTERNAL, f"백그라운드 실행기를 시작하지 못했습니다: {e}") from e
         reg.set_pid(gen, pid)
 
     def wait_until_registered(self, timeout_s: float = 30.0) -> WorkerRecord | None:

@@ -52,9 +52,9 @@ def check_method_id(method_id: str) -> None:
         raise _invalid(f"시험 레시피 ID는 {METHOD_ID_MAX}자 이내여야 한다: {method_id!r}({len(method_id)}자)",
                        "method_id")
     if COMBO_SEP in method_id:
-        raise _invalid(f"시험 레시피 ID에는 '{COMBO_SEP}'를 쓸 수 없다(조합 ID 구분자): {method_id!r}", "method_id")
+        raise _invalid(f"시험 레시피 ID에는 '{COMBO_SEP}'를 쓸 수 없다(시험 모델 이름 구분자): {method_id!r}", "method_id")
     if method_id.startswith("-") or method_id.endswith("-"):
-        raise _invalid(f"시험 레시피 ID는 '-'로 시작하거나 끝날 수 없다(조합 ID 구분자 '{COMBO_SEP}'와 붙는다): "
+        raise _invalid(f"시험 레시피 ID는 '-'로 시작하거나 끝날 수 없다(시험 모델 이름 구분자 '{COMBO_SEP}'와 붙는다): "
                        f"{method_id!r}", "method_id")
 
 
@@ -70,7 +70,7 @@ def is_method_id(method_id: object) -> bool:
 def check_condition_key(key: str, path: str = "conditions") -> None:
     """굽힘 조건 키 = 사용자 ID 정규식(':' 없음). 어기면 INVALID_INPUT."""
     if not isinstance(key, str) or not _ID_RE.fullmatch(key):
-        raise _invalid(f"조건 키 형식 오류: {key!r} — 영문 소문자·숫자·_·-만 쓰고, 첫 글자는 소문자나 숫자"
+        raise _invalid(f"조건 이름 형식 오류: {key!r} — 영문 소문자·숫자·_·-만 쓰고, 첫 글자는 소문자나 숫자"
                        "(예: front)", path)
 
 
@@ -82,8 +82,8 @@ def combo_id(method_id: str, package_id: str) -> str:
         raise _invalid(f"PKG ID 형식 오류: {package_id!r}", "package_id")
     rid = f"{method_id}{COMBO_SEP}{package_id}"
     if not _ID_RE.fullmatch(rid):
-        raise _invalid(f"조합 ID {rid}가 64자를 넘는다({len(rid)}자) — 시험 레시피 ID나 PKG ID를 줄이세요"
-                       "(조합 ID는 자르지 않는다)", "package_id")
+        raise _invalid(f"시험 모델 이름 {rid}가 64자를 넘는다({len(rid)}자) — 시험 레시피 ID나 PKG ID를 줄이세요"
+                       "(시험 모델 이름은 자르지 않는다)", "package_id")
     return rid
 
 
@@ -215,7 +215,7 @@ def write_index_methods(files: "ProjectFiles", rel: str, methods: Iterable[str],
 def not_combo_error(rel: str) -> MatfitError:
     """method_id 없는 확정본(v1)을 읽으려 함 → INVALID_STATE(계약 stage18d3 §1.2). 두 연결 종류의 로더가 쓴다.
     v1 확정본은 변환 복사본의 변환 기록 폴더에만 있고, 앱은 그것을 해석하지 않는다."""
-    msg = f"조합 확정본이 아니다(v1 확정본): {rel}"
+    msg = f"PKG별 확정 모델이 아니다(v1 확정 모델): {rel}"
     return MatfitError(ErrorCode.INVALID_STATE, msg, detail=(("path", rel),),
                        issues=(Issue(ErrorCode.INVALID_STATE, "recipe_id", msg),))
 
@@ -307,7 +307,7 @@ def check_applies_to(link: "RecipeLink", project: "ProjectManifest", method_id: 
             continue
         blocked += [cid for cid in combo_cases(link, project, method_id, p) if cid not in blocked]
     if blocked:
-        raise _invalid(f"시험 레시피 {method_id}의 적용 PKG에서 뺄 수 없다 — 그 조합에 연결됐거나 그 조건의 케이스가 "
+        raise _invalid(f"시험 레시피 {method_id}의 적용 PKG에서 뺄 수 없다 — 그 PKG별 시험 모델에 반영됐거나 그 조건의 케이스가 "
                        f"있다: {', '.join(blocked)}", "applies_to")
     return clean
 
@@ -347,18 +347,18 @@ def check_combo_compile(scope: "CompileScope", link: "RecipeLink", case: CaseSpe
     plan = scope.package.package_id if scope.package is not None else None
     if plan is not None and plan != p:
         if spec_pkg == plan:        # 계획·시편은 같은 PKG인데 다른 PKG의 조합에 연결했다
-            scope.bad(rpath, f"케이스 {cid}: 조합 {rid}의 PKG {p} ≠ 계획·시편 {case.specimen_id}의 PKG {plan} — "
-                             f"이 PKG의 조합({m}{COMBO_SEP}{plan})에 연결하세요")
+            scope.bad(rpath, f"케이스 {cid}: PKG별 시험 모델 {rid}의 PKG {p} ≠ 계획·시편 {case.specimen_id}의 PKG {plan} — "
+                             f"이 PKG의 PKG별 시험 모델({m}{COMBO_SEP}{plan})에 반영하세요")
         else:                       # 계획 PKG가 조합 PKG를 따르지 않았다(이슈 76)
             scope.bad(rpath, plan_package_message(cid, rid, p, plan))
     if spec_pkg is not None and spec_pkg != p and spec_pkg != plan:
-        scope.bad(rpath, f"케이스 {cid}: 조합 {rid}의 PKG {p} ≠ 시편 {case.specimen_id}의 PKG {spec_pkg}")
+        scope.bad(rpath, f"케이스 {cid}: PKG별 시험 모델 {rid}의 PKG {p} ≠ 시편 {case.specimen_id}의 PKG {spec_pkg}")
     if case.condition_id:
         mine = f"{condition_method(case.condition_id)}{COMBO_SEP}{spec_pkg}" if spec_pkg is not None else None
         if condition_method(case.condition_id) != m or (mine is not None and mine != rid):
             scope.bad(f"cases.{cid}.condition_id",
-                      f"케이스 {cid}: 조건 {case.condition_id}의 조합({mine or condition_method(case.condition_id)})"
-                      f" ≠ 연결된 조합 {rid}")
+                      f"케이스 {cid}: 조건 {case.condition_id}의 PKG별 시험 모델({mine or condition_method(case.condition_id)})"
+                      f" ≠ 반영된 PKG별 시험 모델 {rid}")
 
 
 __all__ = ["COMBO_SEP", "METHOD_ID_MAX", "CONDITION_SEP", "COMBO_STATES", "ComboState", "ComboStatus", "ComboResult",

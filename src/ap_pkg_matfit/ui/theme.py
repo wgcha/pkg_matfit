@@ -100,7 +100,7 @@ def stylesheet() -> str:
     return f"""
 QWidget {{ color:{TEXT}; }}
 QMainWindow, QWidget#appBody {{ background:{BG}; }}
-QToolTip {{ background:{TEXT}; color:white; border:none; padding:4px 8px; }}
+QToolTip {{ background:{SURFACE}; color:{TEXT}; border:1px solid {BORDER_STRONG}; padding:4px 8px; }}
 
 /* 헤더 바 */
 QFrame#appHeader {{ background:{SURFACE}; border:none; border-bottom:1px solid {BORDER}; }}
@@ -109,6 +109,13 @@ QLabel#appMark {{ background:{ACCENT}; color:white; border-radius:6px; font-weig
                   min-width:28px; max-width:28px; min-height:28px; max-height:28px; qproperty-alignment:AlignCenter; }}
 QLabel#appProject {{ font-size:10pt; font-weight:600; color:{TEXT}; }}
 QLabel#appPath {{ color:{TEXT_MUTED}; font-size:9pt; }}
+QToolButton#helpButton {{ background:{SURFACE}; color:{TEXT}; border:1px solid {BORDER_STRONG}; border-radius:6px;
+                         padding:6px 22px 6px 12px; font-weight:600; }}
+QToolButton#helpButton:hover {{ background:{SURFACE_ALT}; border-color:{TEXT_FAINT}; }}
+QToolButton#helpButton::menu-indicator {{ subcontrol-position:right center; right:8px; }}
+QMenu#helpMenu {{ background:{SURFACE}; border:1px solid {BORDER_STRONG}; padding:4px; }}
+QMenu#helpMenu::item {{ padding:6px 18px; border-radius:4px; }}
+QMenu#helpMenu::item:selected {{ background:{ACCENT_SOFT2}; color:{TEXT}; }}
 
 /* 탭(밑줄 강조형) */
 QTabWidget::pane {{ border:none; background:transparent; }}
@@ -231,8 +238,8 @@ def _palette() -> QPalette:
     p.setColor(QPalette.Highlight, QColor(ACCENT))
     p.setColor(QPalette.HighlightedText, QColor("#FFFFFF"))
     p.setColor(QPalette.PlaceholderText, QColor(TEXT_FAINT))
-    p.setColor(QPalette.ToolTipBase, QColor(TEXT))
-    p.setColor(QPalette.ToolTipText, QColor("#FFFFFF"))
+    p.setColor(QPalette.ToolTipBase, QColor(SURFACE))
+    p.setColor(QPalette.ToolTipText, QColor(TEXT))
     p.setColor(QPalette.Link, QColor(ACCENT))
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
         p.setColor(QPalette.Disabled, role, QColor(TEXT_FAINT))
@@ -389,10 +396,10 @@ class Table(QTableWidget):
 
 # 주요 이벤트(단계 시작·게이트 판정·완료 등)만 색으로 강조한다. 텍스트는 바꾸지 않는다.
 _LOG_RULES: tuple[tuple[tuple[str, ...], str, bool], ...] = (
-    (("잡 실패", "실행 중단", "실행 취소"), DANGER, True),
-    (("게이트 판정",), "#7C3AED", True),
+    (("해석 실패", "실행 중단", "실행 취소"), DANGER, True),
+    (("합격 판정",), "#7C3AED", True),
     (("단계 시작", "실행 시작"), ACCENT, True),
-    (("단계 완료", "실행 종료", "검증 완료", "리포트 작성", "발행 완료", "승인 기록"), SUCCESS, True),
+    (("단계 완료", "실행 종료", "검증 완료", "리포트 작성", "물성 카드 내보내기 완료", "승인 기록"), SUCCESS, True),
     (("라이선스 대기",), WARNING, False),
 )
 

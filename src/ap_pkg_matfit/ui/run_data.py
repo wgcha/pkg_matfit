@@ -13,6 +13,7 @@ from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.domain import labels as _labels
 from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시험이 이 이름들을 run_data에서 import한다
     AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
     candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
@@ -25,7 +26,7 @@ METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy
              "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위",
              "peak_force": "최대 충격력", "peak_time": "최대 시각", "impulse": "충격량", "rise_time": "상승 시간",
              "contact_time": "접촉 시간", "loading_slope": "상승 기울기"}
-DEMO_TEXT = "데모 데이터(Mock/합성) — 실제 물성 아님"
+DEMO_TEXT = _labels.DEMO_TEXT
 
 
 def _read_json(p: Path) -> Any:
@@ -102,7 +103,7 @@ class Node:
 
 
 def _test_label(test_id: str) -> str:
-    """Stage 부제: 시험(또는 같은 계열)의 곡선 이름(TestKind.curve_label), 모르면 ID 앞부분."""
+    """단계 부제: 시험(또는 같은 계열)의 곡선 이름(TestKind.curve_label), 모르면 ID 앞부분."""
     k = TEST_KINDS.match(test_id)
     return k.curve_label if k is not None else test_id.partition("@")[0]
 
@@ -112,7 +113,7 @@ test_label = _test_label
 
 def pipeline_nodes(plan: Mapping[str, Any] | None) -> list[Node]:
     """환경 → 모델·메쉬 → Wave별 Stage(같은 Wave는 같은 열) → Lock → … → 검증 → 승인·발행."""
-    nodes = [Node("env", "환경", "프로필·입력", column=0), Node("model", "모델·메쉬", "덱 생성", column=1)]
+    nodes = [Node("env", "환경", "솔버 설정·입력", column=0), Node("model", "모델·메쉬", "덱 생성", column=1)]
     stages = (plan or {}).get("stages") or [
         {"stage_id": "static_fit", "kind": "fit", "test_id": "bending", "lock_output": "static_properties"},
         {"stage_id": "impact_fit", "kind": "fit", "test_id": "impact"},
@@ -134,23 +135,23 @@ def pipeline_nodes(plan: Mapping[str, Any] | None) -> list[Node]:
         for st in grp:
             sid = str(st.get("stage_id"))
             if st.get("kind") == "validate":
-                nodes.append(Node(sid, "검증", "독립 순위", column=col))
+                nodes.append(Node(sid, "검증", "검증 케이스 순위 비교", column=col))
                 continue
             fit_no += 1
             sub = _test_label(str(st.get("test_id", "")))
             if len(grp) > 1:
-                sub = f"{sub} · 병렬"
-            nodes.append(Node(sid, f"Stage {fit_no}", sub, column=col))
+                sub = f"{sub} · 동시 실행"
+            nodes.append(Node(sid, f"단계 {fit_no}", sub, column=col))
             if st.get("lock_output"):
                 manual = st.get("lock_confirmation") == "manual"
-                locks.append(Node(f"lock:{sid}", "Lock", f"{st.get('lock_output')}{' · 수동 확정' if manual else ''}"))
+                locks.append(Node(f"lock:{sid}", "결과 확정", f"{st.get('lock_output')}{' · 검토 후 확정' if manual else ''}"))
         col += 1
         for n in locks:
             n.column = col
             nodes.append(n)
         if locks:
             col += 1
-    nodes.append(Node("approve", "승인·발행", "검토", column=col))
+    nodes.append(Node("approve", "승인·내보내기", "검토", column=col))
     return nodes
 
 
@@ -250,7 +251,7 @@ class PipelineTracker:
             a.subtitle = "승인 기록" if self._approved else "결정 기록"
         elif code == "PUBLISHED" and (a := self._by.get("approve")) is not None:
             a.state = DONE if self._approved else RUNNING   # 승인 전 발행은 검토용 리포트뿐
-            a.subtitle = "발행 완료" if self._approved else "검토 대기"
+            a.subtitle = "내보내기 완료" if self._approved else "검토 대기"
         elif code == "REPORT_WRITTEN" and (a := self._by.get("approve")) is not None and a.state == PENDING:
             a.state = RUNNING
             a.subtitle = "검토 대기"
@@ -412,7 +413,7 @@ ENV_GROUPS = (("solver", "솔버", ("solver_ref", "solver_command", "solver_mode
               ("mpi", "MPI·병렬", ("ncpu", "max_parallel_jobs", "mpi", "memory")),
               ("license", "라이선스", ("license",)),
               ("workdir", "작업 폴더", ("work", "folder", "path", "runs", "inputs", "project_defaults")),
-              ("profile", "프로필", ("profile", "timeout", "lease", "poll", "backoff", "attempt")))
+              ("profile", "솔버 실행 설정", ("profile", "timeout", "lease", "poll", "backoff", "attempt")))
 
 
 def env_groups(issues: Sequence[Any]) -> list[tuple[str, str, list[Any]]]:

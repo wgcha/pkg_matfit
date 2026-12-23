@@ -91,8 +91,8 @@ def test_dropped_fields_downgrade_to_raw_with_field_names():
     assert "LCSR" in got[202].reasons[0] and got[202].curves == (9001,)
     assert "C, P" in got[203].reasons[0]
     assert "DA" in got[204].reasons[0]
-    assert got[205].reasons == ("판독기가 버리는 칸 값 있음: VP",)
-    assert got[206].reasons == ("판독기가 버리는 칸 값 있음: EPS1, EPS2, ES1, ES2",)
+    assert got[205].reasons == ("읽기 도구가 버리는 칸 값 있음: VP",)
+    assert got[206].reasons == ("읽기 도구가 버리는 칸 값 있음: EPS1, EPS2, ES1, ES2",)
     assert all(got[m].values == () and got[m].mode is None for m in DROPPED_MIDS)
 
 
@@ -165,7 +165,7 @@ def test_more_rejections():
     orphan = _split("*MAT_ADD_EROSION\n       401       0.0       0.0      -0.1\n")[401]
     assert orphan.status == "rejected" and "단독" in orphan.reasons[0]
     bad_num = _split("*MAT_ELASTIC\n       402   7.8e-09     abcde       0.3\n")[402]
-    assert bad_num.status == "rejected" and "숫자 판독 실패" in bad_num.reasons[0]
+    assert bad_num.status == "rejected" and "숫자 읽기 실패" in bad_num.reasons[0]
     param = _split("*PARAMETER\nR ee      210000.0\n*MAT_ELASTIC\n       403   7.8e-09    &ee         0.3\n")[403]
     assert param.status == "rejected" and "파라미터 참조" in param.reasons[0]
     card3 = _split("*MAT_ELASTIC\n       404   7.8e-09  210000.0       0.3\n*MAT_ADD_EROSION\n"

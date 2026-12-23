@@ -75,7 +75,7 @@ def metric_errors(evaluations: Sequence[Evaluation]) -> dict[str, float]:
 def shape_problem(status: str, evaluations: Sequence[Evaluation]) -> str:
     """스케일로 고칠 수 없는 불일치면 사유(한국어), 아니면 빈 문자열."""
     if status != "evaluated" or not evaluations or any(e.status != "evaluated" for e in evaluations):
-        return "해석 실패 또는 미평가"
+        return "해석 실패 또는 계산 못 함"
     if any(e.failure_match is False for e in evaluations):
         return "파손 유무가 시험과 다름"
     if any("insufficient_overlap" in e.notes for e in evaluations):
@@ -210,7 +210,7 @@ def plan_shift(keys: Sequence[str], kinds: Sequence[str], logs: Sequence[bool], 
     moved = ", ".join(f"{keys[j]} {_factor_text(applied[j])}" for j in eligible if applied[j] != 0.0)
     why = ", ".join(f"{METRIC_KO.get(m, m)} 비 {_ratio_text(e)}" for m, e in errors.items()
                     if METRIC_SCALING[m][0] in move_kinds)
-    notes.insert(0, f"범위 이동 {step}단계: {moved or '한계에 막혀 이동 없음'} ({why}) — 새 중심 확인 평가")
+    notes.insert(0, f"범위 이동 {step}단계: {moved or '한계에 막혀 이동 없음'} ({why}) — 새 중심 확인 시도")
     if hit:
         notes.append(f"물리 한계 도달: {', '.join(hit)} — 모델 범위 끝까지만 옮겼습니다")
     if hit_user:

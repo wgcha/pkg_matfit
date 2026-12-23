@@ -10,6 +10,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 
 from .errors import ErrorCode, Issue, MatfitError
+from .labels import internal_error
 
 SHA_CHARS = 12                          # 참조에 남기는 버전 sha256 앞 글자 수
 _REF_RE = re.compile(r"([a-z0-9][a-z0-9_-]{0,63})@([1-9][0-9]{0,8}):([0-9a-f]{12})")
@@ -60,7 +61,7 @@ def flatten(obj: object, skip: Collection[str] = ()) -> dict[str, object]:
 
     `skip` = 뺄 경로(그 아래까지). `note`는 맨 위 칸만, `rig.rig_id`는 그 칸만 뺀다."""
     if not _is_dto(obj):
-        raise TypeError(f"데이터클래스만 펼 수 있다: {type(obj).__name__}")
+        raise TypeError(internal_error(f"데이터클래스만 펼 수 있음: {type(obj).__name__}"))
     out: dict[str, object] = {}
     _walk(obj, "", frozenset(skip), out)
     return out

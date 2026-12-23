@@ -1,4 +1,4 @@
-"""단계 22 K5 §9.4 에이전트 재료 제안 알림 띠: PKG 재료 표 위 "에이전트 재료 제안 {n}건 — 사람 확인 필요" + [보기].
+"""단계 22 K5 §9.4 에이전트 재료 제안 알림 띠: PKG 재료 표 위 "AI 에이전트 재료 제안 {n}건 — 사람 확인 필요" + [보기].
 
 - 처리 전 제안이 없으면 띠가 없다. 에이전트 제안 파일(사용자 설정 폴더 `agent/requests/`, `material_propose`와 같은 형식)이
   생기면 PKG를 다시 그릴 때 센다.
@@ -58,7 +58,7 @@ def test_band_hidden_without_proposals_and_counts_pending_rows(make_window, proj
                     "note": ""}], now="2026-12-18T09:00:01.000000Z")
     page.reload_project()
     assert mt.agent_band.isVisibleTo(mt) and mt.agent_proposals_n() == 2
-    assert mt.agent_band_text.text() == "에이전트 재료 제안 2건 — 사람 확인 필요"
+    assert mt.agent_band_text.text() == "AI 에이전트 재료 제안 2건 — 사람 확인 필요"
 
 
 def test_view_applies_agent_rows_saves_by_agent_and_never_remembers(make_window, project, pump):
@@ -117,14 +117,14 @@ def test_close_dismisses_and_out_of_limit_rows_are_skipped(make_window, project)
     mt = page.material_table
     # 띠 건수 = 다시 검사한 뒤 창에 보일 행 수(die), 뺀 제안은 따로 센다
     assert mt.agent_proposals_n() == 1 and mt.agent_band_btn.isVisibleTo(mt)
-    assert mt.agent_band_text.text() == "에이전트 재료 제안 1건 — 사람 확인 필요 · 다시 검사해 뺀 제안 2건"
+    assert mt.agent_band_text.text() == "AI 에이전트 재료 제안 1건 — 사람 확인 필요 · 다시 검사해 뺀 제안 2건"
     seen: list[MaterialProposeDialog] = []
 
     def run(dlg: MaterialProposeDialog) -> None:
         seen.append(dlg)
         assert dlg.materials() == ["die"]                          # 한계 밖 emc·표에 없는 zzz는 뺌
         text = dlg.skipped.text()
-        assert "emc" in text and "zzz: 지금 PKG 표에 없는 재료 키" in text
+        assert "emc" in text and "zzz: 지금 PKG 표에 없는 재료 이름" in text
         assert any("제안 뒤 프로젝트가 바뀜" in n for n in dlg.proposal("die").notes)
         dlg.reject()
 
@@ -156,7 +156,7 @@ def test_apply_without_save_stays_pending_until_saved_or_discarded(make_window, 
     assert page.select_package("pkg_b")
     assert page.select_package("pkg_a")
     assert _req(rec)["state"] == "pending" and mt.agent_proposals_n() == 1
-    assert mt.agent_band_text.text() == "에이전트 재료 제안 1건 — 사람 확인 필요"
+    assert mt.agent_band_text.text() == "AI 에이전트 재료 제안 1건 — 사람 확인 필요"
 
 
 def _classified_window(make_window, project, assign: dict, items):

@@ -122,7 +122,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--poll-interval", type=float, default=2.0)
     parser.add_argument("--max-idle", type=float, default=None)
     parser.add_argument("--once", action="store_true")
-    parser.add_argument("--generation", type=int, default=None, help="launcher가 예약한 worker 세대(내부용)")
+    parser.add_argument("--generation", type=int, default=None, help="실행기 시작 프로그램이 예약한 백그라운드 실행기 세대(내부용)")
     args = parser.parse_args(argv)
     from pathlib import Path
 

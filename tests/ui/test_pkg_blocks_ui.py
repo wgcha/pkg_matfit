@@ -248,7 +248,7 @@ def test_duplicate_layer_name_and_material_mode_across_blocks(make_window, proje
     _settle(pump)
     assert [i.path for i in ed.issues] == ["package.layers[2].material_model"]
     assert "모드" in ed.table.cellWidget(0, 4).toolTip()                 # 콤보는 툴팁·칩으로만
-    assert dict(mp.pkg_preview.chips())["✕ 같은 재료 키 = 같은 재료 모델"] is False
+    assert dict(mp.pkg_preview.chips())["✕ 같은 재료 이름 = 같은 재료 모델"] is False
     assert not mp.pkg_save_btn.isEnabled()
     ed.set_mode(0, "auto")
     _settle(pump)
@@ -497,7 +497,7 @@ def test_single_block_preview_follows_typed_edits(make_window, project, pump):
     assert layers == [la.thickness_mm for la in ed.layers()]
     assert prev.chips() == [("✓ 블록 엣지 ⊂ 놓이는 블록 윗면 · 해당 없음", True),
                             ("✓ 블록 크기 ≤ 놓이는 블록 · 해당 없음", True), ("✓ 같은 윗면 겹침 없음 · 해당 없음", True),
-                            ("✓ 층 이름 유일", True), ("✓ 같은 재료 키 = 같은 재료 모델", True)]
+                            ("✓ 층 이름 유일", True), ("✓ 같은 재료 이름 = 같은 재료 모델", True)]
     assert [lab.property("badge") for lab in prev.chip_labels] == ["neutral"] * 3 + ["success"] * 2
     legend = [t.get_text() for t in prev.fig.axes[0].get_legend().get_texts()]
     assert not any("TIED" in t for t in legend)                          # 1블록은 블록 사이 TIED 없음
@@ -597,12 +597,12 @@ def test_single_block_rects_and_chips():
     assert r.layers == (("a", "sub", 0.0, 0.3), ("b", "emc", 0.3, 0.5))
     chips = chip_states(one, validate_package(one))
     assert [c.label for c in chips] == ["블록 엣지 ⊂ 놓이는 블록 윗면", "블록 크기 ≤ 놓이는 블록", "같은 윗면 겹침 없음",
-                                        "층 이름 유일", "같은 재료 키 = 같은 재료 모델"]
+                                        "층 이름 유일", "같은 재료 이름 = 같은 재료 모델"]
     assert [c.na for c in chips] == [True, True, True, False, False] and all(c.ok for c in chips)
     dup = replace(one, layers=(one.layers[0], replace(one.layers[1], name="a")))
     assert not {c.label: c for c in chip_states(dup, validate_package(dup))}["층 이름 유일"].ok
     mode = Issue(ErrorCode.INVALID_INPUT, "package.layers[1].material_model", "아무 글")
-    assert not {c.label: c for c in chip_states(one, (mode,))}["같은 재료 키 = 같은 재료 모델"].ok
+    assert not {c.label: c for c in chip_states(one, (mode,))}["같은 재료 이름 = 같은 재료 모델"].ok
 
 
 # ================================================================ 12. 1280×720, 순수 함수
@@ -655,7 +655,7 @@ def test_chip_states_from_paths():
     chips = chip_states(ok, validate_package(ok))
     assert [c.label for c in chips] == ["블록 2 엣지 ⊂ 블록 1 윗면", "블록 3 엣지 ⊂ 블록 1 윗면",
                                         "블록 크기 ≤ 놓이는 블록", "같은 윗면 겹침 없음", "층 이름 유일",
-                                        "같은 재료 키 = 같은 재료 모델"]
+                                        "같은 재료 이름 = 같은 재료 모델"]
     assert all(c.ok for c in chips)
     over = replace(ok, blocks=(ok.blocks[0], replace(ok.blocks[1], offset_x_mm=-8.5), ok.blocks[2]))
     c = {x.label: x for x in chip_states(over, validate_package(over))}
@@ -670,7 +670,7 @@ def test_chip_states_from_paths():
     assert "같은 윗면 겹침 없음" not in [x.label for x in chip_states(stack, ())]   # 형제가 없으면 칩 없음
     # 검사 문구가 아니라 경로로 판정한다: 같은 재료 키 다른 모델
     mode = Issue(ErrorCode.INVALID_INPUT, "package.layers[2].material_model", "아무 글")
-    assert not {x.label: x for x in chip_states(ok, (mode,))}["같은 재료 키 = 같은 재료 모델"].ok
+    assert not {x.label: x for x in chip_states(ok, (mode,))}["같은 재료 이름 = 같은 재료 모델"].ok
     dup = replace(ok, layers=(ok.layers[0], replace(ok.layers[1], name="a"), ok.layers[2]))
     assert not {x.label: x for x in chip_states(dup, ())}["층 이름 유일"].ok
 

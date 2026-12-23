@@ -21,6 +21,7 @@ from ap_pkg_matfit.ui.pages.fixture_library_panel import FixtureLibraryPanel
 from ap_pkg_matfit.ui.pages.material_cards_page import MaterialCardsPanel
 from ap_pkg_matfit.ui.pages.solver_profiles import SolverProfilePanel, kind_text, source_text
 from ap_pkg_matfit.ui.recent_projects import list_entries
+from ap_pkg_matfit.domain.labels import ERROR_CODE_KO, SEVERITY_KO, label
 from ap_pkg_matfit.ui.stage_model import ADAPTIVE_OPTIMIZER, DEFAULT_OPTIMIZER, StageModel
 from ap_pkg_matfit.ui.view_models import describe_error, dump_recipe, load_recipe_dict, to_project_relative
 from ap_pkg_matfit.ui.widgets import check_icon
@@ -52,7 +53,7 @@ class EnvPage(QWidget):
         self.open_btn = QPushButton("프로젝트 열기...")
         self.result_label = QLabel("아직 점검하지 않았습니다.")
         theme.set_badge(self.result_label, "neutral")
-        self.table = theme.Table(["수준", "코드", "항목", "내용"], "점검에서 발견된 문제가 여기에 표시됩니다.")
+        self.table = theme.Table(["수준", "항목 종류", "항목", "내용"], "점검에서 발견된 문제가 여기에 표시됩니다.")
         theme.muted(self.path_label)
         self.path_label.setToolTip(str(app.project_root))
         self.path_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -65,7 +66,7 @@ class EnvPage(QWidget):
         form.setVerticalSpacing(8)
         form.addRow("프로젝트 폴더", self.path_label)
         form.addRow("프로젝트", self.project_label)
-        form.addRow("실행 프로필", self.profile_combo)
+        form.addRow("솔버 실행 설정", self.profile_combo)
         pl.addLayout(form)
         row = QHBoxLayout()
         row.addWidget(self.check_btn)
@@ -113,7 +114,7 @@ class EnvPage(QWidget):
         self.new_location.setToolTip("이 위치 아래에 ID 이름의 폴더를 만듭니다. 없는 폴더면 함께 만듭니다.")
         self.new_browse = QPushButton("...")
         self.new_id = QLineEdit()
-        self.new_id.setPlaceholderText("project_id (예: pkg_b_2026) — 폴더 이름으로도 씀")
+        self.new_id.setPlaceholderText("프로젝트 ID (예: pkg_b_2026) — 폴더 이름으로도 씀")
         self.new_name = QLineEdit()
         self.new_name.setPlaceholderText("프로젝트 이름")
         self.new_target = QLabel("-")
@@ -143,7 +144,7 @@ class EnvPage(QWidget):
         tl.addWidget(self.template_message)
 
         # ---- 점검 항목
-        checklist, cl = theme.card("점검 항목", "프로필이 이 컴퓨터에서 실행 가능한지 항목별로 확인합니다.")
+        checklist, cl = theme.card("점검 항목", "솔버 실행 설정이 이 컴퓨터에서 실행 가능한지 항목별로 확인합니다.")
         grid = QHBoxLayout()
         grid.setSpacing(10)
         self.check_items: dict[str, tuple[QFrame, QLabel, QLabel]] = {}
@@ -193,16 +194,16 @@ class EnvPage(QWidget):
         theme.muted(self.effective_label)
         self.save_btn = QPushButton("설정 저장")
         theme.set_role("primary", self.save_btn)
-        self.save_btn.setToolTip("실행 프로필 값(ncpu·동시 작업 수)을 저장하고, 레시피를 골랐으면 그 레시피의 "
-                                 "모든 Stage 최적화기도 바꿔 저장합니다.")
-        self.adaptive_check = QCheckBox("적응형 탐색 사용(adaptive_lhs@3: 초기점 재중심·가장자리 패닝·조기 종료, 기본 켬)")
+        self.save_btn.setToolTip("솔버 실행 설정 값(ncpu·동시 작업 수)을 저장하고, 계획 파일을 골랐으면 그 계획 파일의 "
+                                 "모든 단계의 탐색 방법도 바꿔 저장합니다.")
+        self.adaptive_check = QCheckBox("적응형 탐색 사용(첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄, 기본 켬)")
         self.adaptive_check.setChecked(self.adaptive_default())
         self.recipe_picker = RecipePicker(app.project_root)
         self.advanced_message = QLabel("")
         self.advanced_message.setWordWrap(True)
         theme.muted(self.advanced_message)
-        exe, el = theme.card("실행 프로필 고급", "선택한 실행 프로필에 이 프로젝트 전용 값을 덮어씁니다"
-                                            "(config/profiles/execution/<프로필>.json). 머신 프로필 한도가 우선합니다.")
+        exe, el = theme.card("솔버 실행 설정 고급(이 프로젝트 전용 값)", "선택한 솔버 실행 설정에 이 프로젝트 전용 값을 덮어씁니다. "
+                                            "이 PC 설정의 한도가 우선합니다.")
         eform = QFormLayout()
         eform.setHorizontalSpacing(16)
         eform.setVerticalSpacing(8)
@@ -210,9 +211,9 @@ class EnvPage(QWidget):
         eform.addRow("최대 동시 작업 수", self.jobs_spin)
         el.addLayout(eform)
         el.addWidget(self.effective_label)
-        opt, ol = theme.card("탐색 방식", "체크하면 Stage 편집기의 새 Stage가 adaptive_lhs@3을 씁니다(끄면 "
-                                       "lhs_search@1). 아래에서 레시피를 고르면 [설정 저장] 때 그 레시피의 모든 "
-                                       "Stage에도 반영합니다(비우면 레시피는 그대로).")
+        opt, ol = theme.card("탐색 방법", "체크하면 최적화 단계 표의 새 단계가 적응형 LHS(adaptive_lhs@3)를 씁니다(끄면 "
+                                       "기본 LHS, lhs_search@1). 아래에서 계획 파일을 고르면 [설정 저장] 때 그 계획 파일의 모든 "
+                                       "단계에도 반영합니다(비우면 계획 파일은 그대로).")
         ol.addWidget(self.adaptive_check)
         ol.addWidget(self.recipe_picker)
         srow = QHBoxLayout()
@@ -249,7 +250,7 @@ class EnvPage(QWidget):
 
         self.sub_tabs = QTabWidget()
         self.sub_tabs.addTab(basic, "프로젝트·점검")
-        self.sub_tabs.addTab(solver, "솔버 실행 프로필")
+        self.sub_tabs.addTab(solver, "솔버 실행 설정")
         self.sub_tabs.addTab(adv, "고급")
         self.sub_tabs.addTab(fixtures, "시험기·지그 라이브러리")
         self.cards_tab_index = self.sub_tabs.addTab(cards, "재료카드 라이브러리")
@@ -345,7 +346,7 @@ class EnvPage(QWidget):
         self.profile_combo.setCurrentText(profile_id)
         self.set_project_profile()
         self.sub_tabs.setCurrentIndex(0)
-        self.result_label.setText(f"실행 프로필 {profile_id}을(를) 골랐습니다. [환경 점검]으로 확인하세요.")
+        self.result_label.setText(f"솔버 실행 설정 {profile_id}을(를) 골랐습니다. [환경 점검]으로 확인하세요.")
         theme.set_badge(self.result_label, "info")
 
     def show_material_cards(self) -> None:
@@ -367,7 +368,7 @@ class EnvPage(QWidget):
             it.setData(EXISTS_ROLE, e.exists)
             it.setToolTip(e.path if e.exists else f"{e.path}\nproject.json이 없어 열 수 없습니다.")
             if e.exists and e.suffix:
-                it.setToolTip(f"{e.path}\n" + ("예전 형식(v1) — 열면 v2 복사본으로 변환합니다(원본은 그대로)."
+                it.setToolTip(f"{e.path}\n" + ("예전 버전 프로젝트 — 열면 새 형식 사본으로 변환합니다(원본은 그대로)."
                                                 if e.schema == 1 else "이 버전에서 열 수 없는 프로젝트입니다."))
             if e.pinned:
                 f = it.font()
@@ -449,8 +450,11 @@ class EnvPage(QWidget):
                                   f"문제 {len(errors)}건, 경고 {len(issues) - len(errors)}건")
         self.table.setRowCount(len(issues))
         for r, i in enumerate(issues):
-            for c, v in enumerate((i.severity, str(i.code), i.path, i.message)):
-                self.table.setItem(r, c, QTableWidgetItem(v))
+            for c, v in enumerate((label(SEVERITY_KO, i.severity), label(ERROR_CODE_KO, i.code), i.path, i.message)):
+                item = QTableWidgetItem(v)
+                if c == 1:
+                    item.setToolTip(str(i.code))
+                self.table.setItem(r, c, item)
 
     def _show_groups(self, issues: list) -> None:
         for key, _title, items in rd.env_groups(issues):
@@ -500,7 +504,7 @@ class EnvPage(QWidget):
         """위치 아래에 ID 이름의 폴더를 만들고(없으면 상위 폴더까지) 템플릿 프로젝트를 만든 뒤 열기를 요청한다.
         만든 폴더 경로를 돌려준다. 폴더 규칙은 `application/project_folder.py`."""
         if self._factory is None:
-            self.template_message.setText("이 창에서는 새 프로젝트를 만들 수 없습니다(matfit-gui로 실행하세요).")
+            self.template_message.setText("이 창에서는 새 프로젝트를 만들 수 없습니다(바탕화면의 프로그램 아이콘으로 실행하세요).")
             return None
         pid = self.new_id.text().strip()
         try:
@@ -551,7 +555,7 @@ class EnvPage(QWidget):
         self.jobs_spin.setValue(int(ov.get("max_parallel_jobs", eff.max_parallel_jobs if eff else 1)))
         self.effective_label.setText(
             f"{pid}: 적용 값 ncpu {eff.ncpu} · 동시 작업 {eff.max_parallel_jobs} · 솔버 {eff.solver_ref}"
-            + (" (프로젝트 덮어쓰기 있음)" if ov else "") if eff else f"{pid}: 프로필을 찾을 수 없습니다.")
+            + (" (이 프로젝트 전용 값 있음)" if ov else "") if eff else f"{pid}: 솔버 실행 설정을 찾을 수 없습니다.")
 
     def save_settings(self) -> bool:
         """[설정 저장]: 실행 프로필 덮어쓰기 저장 + (레시피를 골랐으면) 레시피 최적화기 반영·저장."""
@@ -600,4 +604,4 @@ class EnvPage(QWidget):
             self.advanced_message.setText(describe_error(e))
             theme.set_tone(self.advanced_message, "danger")
             return None
-        return f"{rel}: 모든 Stage 최적화기를 {ref}로 저장했습니다."
+        return f"{rel}: 모든 단계의 탐색 방법을 {ref}로 저장했습니다."

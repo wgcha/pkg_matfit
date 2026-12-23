@@ -200,7 +200,7 @@ class CohesiveCheckService:
         if family:
             fam = self._knowledge.catalog().family(family)
             if fam is None:
-                raise MatfitError(ErrorCode.NOT_FOUND, f"카탈로그에 없는 재료 계열: {family} — matfit knowledge families로 "
+                raise MatfitError(ErrorCode.NOT_FOUND, f"참고값표에 없는 재료 종류: {family} — matfit knowledge families로 "
                                                        "목록을 보세요")
             out = {p.name: float(p.typical) for p in fam.params
                    if p.name in ("rho", "nu", "static_e", *COH_PARAMS) and not p.ratio_to}

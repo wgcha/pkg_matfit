@@ -82,9 +82,9 @@ def _raw_plan(files: ProjectFiles, run_id: str, expect_plan_hash: str) -> dict:
     data = files.read_json(f"{run_dir(run_id)}/snapshot/plan.json")
     raw = data.get("plan") if isinstance(data, dict) else None
     if not isinstance(raw, dict):
-        raise MatfitError(ErrorCode.HASH_MISMATCH, "동결 계획(snapshot/plan.json)의 형식이 올바르지 않다")
+        raise MatfitError(ErrorCode.HASH_MISMATCH, "실행 시작 때 저장한 계획(snapshot/plan.json)의 형식이 올바르지 않다")
     if content_hash(raw) != expect_plan_hash:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, "동결 계획의 해시가 제출 때와 다르다")
+        raise MatfitError(ErrorCode.HASH_MISMATCH, "실행 시작 때 저장한 계획이 실행 요청 때와 다릅니다")
     return raw
 
 
