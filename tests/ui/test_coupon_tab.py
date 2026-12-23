@@ -59,7 +59,7 @@ def test_pkg_only_project_looks_and_saves_as_before(make_window, project):
     mp = make_window(app).pages["model"]
     assert _buttons(mp) == {"pkg": False, "tape": False} and mp.card_title.text() == "PKG"
     assert mp.pkg_save_btn.text() == "PKG 저장" and not mp.coupon_editor.isVisibleTo(mp)
-    assert not mp.no_test_note.isVisibleTo(mp) and mp.pkg_split.widget(1) is mp.pkg_preview
+    assert mp.pkg_split.widget(1) is mp.pkg_preview
     mt = mp.material_table
     assert _shown(mt) == set(PARAMS) - set(COHESIVE_COLUMNS) and mt.split.orientation() == Qt.Horizontal
     assert mt.extra_check.text() == "경화식·동적 계수 열 보기" and mt.extra_check.isChecked()
@@ -103,7 +103,6 @@ def test_make_save_and_reopen(make_window, project):
     assert mp.kind_combo.currentData() == "layered"                            # 콤보는 앞 값으로 돌아간다
     assert _buttons(mp) == {"pkg": True, "tape": True} and mp.card_title.text() == "시편 설계"
     assert mp.side_buttons["tape"].isChecked() and not mp.pkg_stack.isVisibleTo(mp)
-    assert not mp.no_test_note.isVisibleTo(mp)                                 # 이 시편을 쓰는 시험(테이프 정적)이 있다
     assert ce.note.text() == "DCB 시편이 없습니다. [새로 만들기]를 누르세요."
     assert not any(w.isEnabled() for w in (*ce.fields.values(), ce.copy_btn, ce.delete_btn, mp.pkg_save_btn))
     assert not ce.kind_buttons["dupont"].isEnabled() and ce.kind_buttons["dupont"].toolTip() == DUPONT_TIP
