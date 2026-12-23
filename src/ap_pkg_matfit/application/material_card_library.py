@@ -204,15 +204,15 @@ class MaterialCardLibrary:
 
     def _parse(self, path: Path, unit_system: str) -> tuple[str, tuple[ParsedMaterialCard, ...]]:
         p = Path(path)
-        try:
-            data = p.read_bytes()
-        except OSError as e:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {path}") from e
-        parsed = self._reader.split(data, p.name)
+        return p.name, self._parse_data(_read_file(p), p.name, unit_system)
+
+    def _parse_data(self, data: bytes, name: str, unit_system: str) -> tuple[ParsedMaterialCard, ...]:
+        """.k 바이트 → 판정한 재료 묶음(`_parse`의 바이트 판, 동작 같음). `name`은 판독기 오류 문구용 파일 이름."""
+        parsed = self._reader.split(data, name)
         if unit_system != U.REQUIRED_UNIT_SYSTEM:
             why = f"단위계 {unit_system}는 가져올 수 없음({U.REQUIRED_UNIT_SYSTEM}만)"
             parsed = tuple(_reject(c, why) for c in parsed)
-        return p.name, tuple(self._model_check(c) for c in parsed)
+        return tuple(self._model_check(c) for c in parsed)
 
     def _model_check(self, c: ParsedMaterialCard) -> ParsedMaterialCard:
         """값 카드: 재료 모델이 그 값·mode를 받는지(범위 등). 아니면 원본 카드로 내린다(이유에 모델 문구)."""
@@ -240,8 +240,21 @@ class MaterialCardLibrary:
     def commit(self, path: Path, unit_system: str = U.REQUIRED_UNIT_SYSTEM,
                picks: Mapping[int, str] | None = None) -> tuple[CardEntry, ...]:
         """고른 MID만 등록한다(`picks`: MID → 이름, 빈 이름 = 기본 이름). None이면 등록 가능한 것 전부.
-        거부된 MID·파일에 없는 MID를 고르면 INVALID_INPUT(아무것도 등록하지 않음)."""
-        source_file, parsed = self._parse(path, unit_system)
+        거부된 MID·파일에 없는 MID를 고르면 INVALID_INPUT(아무것도 등록하지 않음). 고른 재료 중 하나라도 라이브러리와
+        부딪히면(같은 card_id 폴더에 다른 내용 등) 아무것도 쓰지 않는다(`commit_data`). = `commit_data(파일 바이트, 파일 이름)`."""
+        p = Path(path)
+        return self.commit_data(_read_file(p), p.name, unit_system, picks)
+
+    def commit_data(self, data: bytes, source_file: str, unit_system: str = U.REQUIRED_UNIT_SYSTEM,
+                    picks: Mapping[int, str] | None = None) -> tuple[CardEntry, ...]:
+        """`commit`의 바이트 판(19b §8.1): `source_file`은 card.json 출처 칸(파일 이름 또는 "최적화 승인 <run>")이다.
+        판정·멱등·덮어쓰기 거부 규칙은 `commit`과 같다.
+
+        쓰기 전에 고른 재료를 모두 읽기만으로 확인한다(19b §15 보완, `_existing`): 하나라도 막히면(같은 card_id 폴더에 다른
+        내용·손상된 card.json이 다른 내용을 가리킴·쓸 자리에 파일이 아닌 것) 아무것도 쓰지 않고 막힌 재료의 이유를 한
+        오류에 모두 쓴다(재료가 하나면 그 오류 그대로). 같은 내용은 그대로 둔다(쓰지 않음). 확인 뒤에도 쓰기가 도중에
+        실패하면(I/O) 그때까지 등록한 항목을 `PartialCommitError.written`에 담아 알린다."""
+        parsed = self._parse_data(data, source_file, unit_system)
         by_mid: dict[int, list[ParsedMaterialCard]] = {}
         for c in parsed:
             by_mid.setdefault(c.source_mid, []).append(c)
@@ -261,11 +274,54 @@ class MaterialCardLibrary:
                 chosen.append((hits[0], name))
             if issues:
                 raise MatfitError(ErrorCode.INVALID_INPUT, issues[0].message, issues=tuple(issues))
-        return tuple(self._store(c, name, source_file, unit_system) for c, name in chosen)
+        self._precheck(chosen)
+        written: list[CardEntry] = []
+        for c, name in chosen:
+            try:
+                written.append(self._store(c, name, source_file, unit_system))
+            except (MatfitError, OSError) as e:
+                if not written:
+                    raise
+                raise PartialCommitError(tuple(written), _label(c, name), e) from e
+        return tuple(written)
 
-    def _store(self, c: ParsedMaterialCard, name: str, source_file: str, unit_system: str) -> CardEntry:
-        """등록. 폴더가 이미 있으면 내용(`card.k`)은 절대 바꾸지 않는다: 전체 sha256이 다르면(12자 접두 충돌)
-        INVALID_STATE. 같은 내용이면 이름·메모를 유지하고(숨김은 해제), card.json 판정 필드가 손상됐으면 새로 쓴다."""
+    def _precheck(self, chosen: list[tuple[ParsedMaterialCard, str]]) -> None:
+        """`commit_data`의 쓰기 전 확인(읽기만). 막힌 재료가 있으면 이유를 모두 모아 오류 하나로 낸다."""
+        blocked: list[tuple[str, MatfitError]] = []
+        for c, name in chosen:
+            try:
+                self._existing(c)
+            except MatfitError as e:
+                if len(chosen) == 1:
+                    raise
+                blocked.append((_label(c, name), e))
+        if blocked:
+            parts = [f"{label}: {e.message}" for label, e in blocked]
+            raise MatfitError(
+                blocked[0][1].code,
+                f"재료 {len(chosen)}개 중 {len(blocked)}개를 등록할 수 없어 아무것도 등록하지 않았다 — " + "; ".join(parts),
+                issues=tuple(Issue(e.code, f"materials.{label}", part) for (label, e), part in zip(blocked, parts)))
+
+    def register_approved(self, data: bytes, run_id: str) -> tuple[CardEntry, ...]:
+        """승인·발행된 물성 카드(`publish/material.k` 바이트, `ApprovalService.approved_card`)를 재료마다 등록한다(19b §8.1):
+        `commit_data(data, "최적화 승인 <run_id>", picks=모든 MID)`. 새 항목 이름 = "<재료 제목>_fit_<MMDD>"(run_id 날짜).
+        같은 내용은 같은 card_id라 다시 불러도 항목 수가 같다(이미 있으면 이름·메모 유지, 숨김이면 다시 보임). 값/원본 판정은
+        가져오기 규칙 그대로다(§2: 손실 없이 값으로 못 바꾸는 재료는 원본 카드). 등록할 수 없는 재료가 하나라도 있으면
+        INVALID_INPUT(아무것도 등록하지 않음)."""
+        mmdd = _run_mmdd(run_id)
+        source = f"최적화 승인 {run_id}"
+        picks: dict[int, str] = {}
+        for c in self._parse_data(data, source, U.REQUIRED_UNIT_SYSTEM):
+            base = c.title.strip() or _default_name(c)
+            picks.setdefault(c.source_mid, safe_card_name(f"{base}_fit_{mmdd}", f"MID {c.source_mid}_fit_{mmdd}"))
+        if not picks:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"승인 물성 카드에 재료가 없다: {run_id}")
+        return self.commit_data(data, source, U.REQUIRED_UNIT_SYSTEM, picks)
+
+    def _existing(self, c: ParsedMaterialCard) -> tuple[str, str, bytes, CardEntry | None]:
+        """`_store`의 읽기 단계(아무것도 쓰지 않는다) → (card_id, sha256, card.k 바이트, 같은 내용의 기존 항목 또는 None).
+        폴더가 이미 있으면 내용(`card.k`)은 절대 바꾸지 않는다: 전체 sha256이 다르면(12자 접두 충돌) INVALID_STATE.
+        손상된 card.json의 읽히는 sha256 칸이 다른 내용을 가리키거나 쓸 자리에 파일이 아닌 것이 있어도 INVALID_STATE."""
         data = c.text.encode("utf-8")
         sha = sha256_bytes(data)
         cid = "mc-" + sha[:12]
@@ -277,6 +333,10 @@ class MaterialCardLibrary:
                                "카드 내용은 바꾸지 않는다(덮어쓰기 거부)",
                                issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{cid}", "card_id 충돌"),))
 
+        blocked = self._not_a_file(cid)
+        if blocked:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"재료카드 {cid}: {blocked} — 쓰지 않는다",
+                              issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{cid}", blocked),))
         if self._files.exists(card_p):
             have = sha256_bytes(self._files.read_bytes(card_p))
             if have != sha:
@@ -294,6 +354,27 @@ class MaterialCardLibrary:
                 old = None
             if old is not None and old.sha256 != sha:
                 raise collision(old.sha256)
+        return cid, sha, data, old
+
+    def _not_a_file(self, cid: str) -> str:
+        """쓸 자리(`materials/`·`materials/<cid>/`·card.k·card.json)에 폴더·파일이 아닌 것이 있으면 그 이유(읽기만).
+        루트를 모르는 ProjectFiles면 확인하지 않는다("")."""
+        root = getattr(self._files, "root", None)
+        if root is None:
+            return ""
+        base = Path(root) / CARDS_DIR
+        for p, want_dir in ((base, True), (base / cid, True), (base / cid / CARD_FILE, False),
+                            (base / cid / META_FILE, False)):
+            if p.exists() and (p.is_dir() != want_dir):
+                rel = p.relative_to(root).as_posix()
+                return f"{rel} 자리에 {'폴더가 아닌 것' if want_dir else '파일이 아닌 것'}이 있다"
+        return ""
+
+    def _store(self, c: ParsedMaterialCard, name: str, source_file: str, unit_system: str) -> CardEntry:
+        """등록(`_existing`으로 확인한 뒤 쓴다). 같은 내용이면 이름·메모를 유지하고(숨김은 해제), card.json 판정 필드가
+        손상됐으면 새로 쓴다."""
+        cid, sha, data, old = self._existing(c)
+        card_p = card_rel(cid, CARD_FILE)
         if not self._files.exists(card_p):
             self._files.write_bytes_atomic(card_p, data, kind="material_card_source")
         if old is not None and not judged_differences(old, c):
@@ -387,6 +468,24 @@ class MaterialCardLibrary:
     def hide(self, card_id: str, hidden: bool = True) -> CardEntry:
         """삭제 = 목록에서만 뺀다(`hidden`). 파일은 그대로(적용한 프로젝트는 사본을 쓴다)."""
         return self._save(_replace(self.get(card_id), hidden=bool(hidden)))
+
+
+class PartialCommitError(MatfitError):
+    """`commit_data` 쓰기가 도중에 실패함(쓰기 전 확인은 통과, I/O 등): `written`은 그때까지 등록한 항목(19b §15 보완).
+    화면은 이 항목으로 목록을 다시 읽고 실패를 알린다."""
+
+    def __init__(self, written: tuple[CardEntry, ...], failed: str, cause: BaseException) -> None:
+        why = cause.message if isinstance(cause, MatfitError) else f"{type(cause).__name__}: {cause}"
+        code = cause.code if isinstance(cause, MatfitError) else ErrorCode.INTERNAL
+        names = ", ".join(e.name for e in written)
+        super().__init__(code, f"재료카드 일부만 등록했다: {names} — {failed}에서 쓰기 실패: {why}",
+                         issues=(Issue(code, f"materials.{failed}", why),))
+        self.written = tuple(written)
+
+
+def _label(c: ParsedMaterialCard, name: str) -> str:
+    """오류 글의 재료 이름: "<항목 이름>(MID n)"."""
+    return f"{name or _default_name(c)}(MID {c.source_mid})"
 
 
 def _damaged(card_id: str, why: str) -> MatfitError:
@@ -547,6 +646,25 @@ def card_curves(text: str) -> tuple[CardCurve, ...]:
     return tuple(out)
 
 
+def _read_file(p: Path) -> bytes:
+    try:
+        return p.read_bytes()
+    except OSError as e:
+        raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {p}") from e
+
+
+_RUN_ID_RE = re.compile(r"^run-\d{4}(\d{4})T\d{6}Z-[0-9a-z]+$")
+
+
+def _run_mmdd(run_id: str) -> str:
+    """실행 ID(`run-YYYYMMDDTHHMMSSZ-xxxxxx`)의 MMDD. 형식이 다르면 INVALID_INPUT."""
+    m = _RUN_ID_RE.fullmatch(str(run_id))
+    if m is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"실행 ID 형식 오류: {run_id!r}",
+                          issues=(Issue(ErrorCode.INVALID_INPUT, "run_id", "run-YYYYMMDDTHHMMSSZ-…"),))
+    return m.group(1)
+
+
 def _is_card_id(name: str) -> bool:
     try:
         check_card_id(name)
@@ -570,7 +688,7 @@ def _default_name(c: ParsedMaterialCard) -> str:
     return safe_card_name(c.title, fallback)
 
 
-__all__ = ["MaterialCardLibrary", "CardEntry", "ImportCandidate", "CardCurve", "read_project_card", "card_rel",
+__all__ = ["MaterialCardLibrary", "PartialCommitError", "CardEntry", "ImportCandidate", "CardCurve", "read_project_card", "card_rel",
            "card_id_of", "card_curves", "values_match", "judged_differences", "apply_card_values", "card_link",
            "copy_project_card", "library_card", "project_card", "CARDS_DIR", "PROJECT_CARDS_DIR", "CARD_FILE",
            "META_FILE", "LIBRARY_DAMAGED"]

@@ -8,6 +8,7 @@ import numpy as np
 
 from ap_pkg_matfit.application.ports import ProjectFiles
 from ap_pkg_matfit.application.publish_service import CurveOverlay, ReportData, StageReport
+from ap_pkg_matfit.application.verify_service import CellCurve, VerifyRunResult
 from ap_pkg_matfit.application.virtual_test_service import DesignStudyResult
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain import labels as KO
@@ -586,6 +587,145 @@ def _study_html(result: DesignStudyResult, curves: Mapping[tuple[str, str], Curv
     return "\n".join(h) + "\n"
 
 
+# ---------------------------------------------------------------- 가상검증 리포트(19b §8.2)
+
+VERIFY_REPORT = "report.html"
+_VERIFY_METRIC_KO = {"max_load": "최대 하중", "stiffness": "초기 강성", "failure_displacement": "파손 변위",
+                     "peak_force": "최대 힘", "impulse": "충격량"}
+_CELL_STATUS_KO = {"ok": "완료", "failed": "실패", "cancelled": "취소", "not_run": "미실행"}
+_SOURCE_KO = {"input": "직접 입력", "default": "PKG 기본", "override": "이 설계안"}
+_KIND_KO = {"value": "값 카드", "raw": "원본 카드"}
+# 케이스 절: 표는 글이 줄바꿈되지 않는 제 폭, 곡선은 옆(자리가 없으면 아래)
+_VERIFY_CSS = (_STUDY_CSS + "\n.vcase{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}"
+               ".nw td,.nw th{white-space:nowrap}")
+# 제외 사유 짧은 이름: 화면(`ui/verify_model.short_reason`)과 같은 말(단계 23 §7.1)
+_EXCL_KO = {"card": "카드", "material": "재료", "no_link": "확정 모델이 없는 시험", "no_condition": "조건 없음",
+            "combo": "PKG 미확정", "compile": "모델 생성 오류"}
+
+
+class _Line:
+    """`_plot_svg`가 읽는 곡선 칸(x·y·x_kind·x_unit)만 가진 표시용 곡선(CurveSeries의 x 증가 검사 없이)."""
+    __slots__ = ("x", "y", "x_kind", "x_unit")
+
+    def __init__(self, c: CellCurve) -> None:
+        ms = c.x_kind == AxisKind.TIME and c.x_unit == "s"
+        self.x = np.asarray(c.x, dtype=np.float64) * (1000.0 if ms else 1.0)
+        self.y = np.asarray(c.y, dtype=np.float64)
+        self.x_kind = c.x_kind
+        self.x_unit = "ms" if ms else c.x_unit
+
+
+def _excl_text(x: object) -> str:
+    """제외 칸 사유 짧은 이름. PKG별 확정이 바뀌어 다시 확정해야 하면 '다시 확정 필요'(화면과 같게)."""
+    code, reason = str(getattr(x, "code", "")), str(getattr(x, "reason", ""))
+    if code == "combo" and "재확정" in reason:
+        return "다시 확정 필요"
+    return _EXCL_KO.get(code, code)
+
+
+def _short(v: float | None) -> str:
+    """지표 값(유효 숫자 4자리, 화면 표와 같은 정도)."""
+    return "-" if v is None else f"{float(v):.4g}"
+
+
+def _diff_text(v: float | None) -> str:
+    return "-" if v is None else f"{float(v):+.1f}%"
+
+
+def _verify_materials(result: VerifyRunResult) -> list[tuple[object, ...]]:
+    rows: list[tuple[object, ...]] = []
+    for v in result.variants:
+        first = True
+        if v.error:
+            rows.append((v.label, v.package_id, "-", f"설계안 제외: {v.error}", "-", "-", "-"))
+            first = False
+        for m in v.materials:
+            card = "직접 입력" if m.source == "input" else (m.name or m.card_id) + (" (수정됨)" if m.edited else "")
+            rows.append((v.label if first else "", v.package_id if first else "", m.material, card,
+                         _SOURCE_KO.get(m.source, m.source), _KIND_KO.get(m.kind, m.kind or "-"),
+                         m.sha256[:8] if m.sha256 else "-"))
+            first = False
+        if first:
+            rows.append((v.label, v.package_id, "-", "-", "-", "-", "-"))
+    return rows
+
+
+def _verify_html(result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurve]]) -> str:
+    """가상검증 리포트(결정적: 시각·run_id 없음 — 같은 result·곡선이면 같은 바이트). S9 `_study_html` 틀 재사용."""
+    color = {v.variant_id: i % len(_VARIANT_COLORS) for i, v in enumerate(result.variants)}
+    labels = {v.variant_id: v.label for v in result.variants}
+    h = _head("가상검증 리포트")
+    h[-1] = h[-1].replace(_CSS, _VERIFY_CSS)
+    if result.demo:
+        h.append(f'<div class="banner">⚠ {_esc(DEMO_TEXT)}</div>')
+    n = result.counts
+    kind = "ok" if n.ok == n.planned and n.planned else ("warn" if n.ok else "bad")
+    h.append('<section class="card hero"><div><h1>가상검증 리포트</h1><p class="meta">최적화 없이 고른 재료로 바로 해석한 '
+             f'설계안 × 케이스 결과 · 솔버 실행 설정 <code>{_esc(result.profile_id)}</code> · 솔버 '
+             f'<code>{_esc(result.solver_ref)}</code></p><p class="meta">계획 <code>{_esc(result.plan_hash[:8])}</code> · '
+             f'설정 <code>{_esc(result.study_hash[:8])}</code> (실행할 때 고정 — 라이브러리·PKG를 나중에 바꿔도 이 결과는 '
+             f'그대로)</p></div><div><dl class="kv"><dt>설계안 × 케이스</dt><dd><b>{len(result.variants)} × '
+             f'{len(result.cases)}</b></dd><dt>해석</dt><dd>{n.planned}회</dd><dt>완료</dt><dd><span class="badge {kind}">'
+             f'{n.ok}/{n.planned}</span></dd><dt>실패 · 취소 · 미실행</dt><dd>{n.failed} · {n.cancelled} · {n.not_run}</dd>'
+             f'<dt>제외</dt><dd>{n.excluded}칸</dd></dl></div></section>')
+    h.append('<section class="card nw"><h2>설계안</h2>' + _table(
+        ("설계안", "PKG", "재료 이름", "카드", "출처", "종류", "파일 식별값"), _verify_materials(result), left=7) + "</section>")
+    cells = {(c.variant_id, c.case_id): c for c in result.cells}
+    excl = {(x.variant_id, x.case_id): x for x in result.excluded}
+    for case in result.cases:
+        units = dict(zip(case.metrics, case.units))
+        head = f"케이스 {case.case_id} · {case.test_id}" + (f" · 조건 {case.condition_id}" if case.condition_id else "")
+        h.append(f'<section class="card"><h2>{_esc(head)}</h2>')
+        rows: list[tuple[object, ...]] = []
+        for v in result.variants:
+            key = (v.variant_id, case.case_id)
+            x = excl.get(key)
+            if x is not None:
+                rows.append((v.label, f"제외({_excl_text(x)})", "-", "-", "-", "-", "-"))
+                continue
+            c = cells.get(key)
+            if c is None:
+                continue
+            status = _CELL_STATUS_KO.get(c.status, c.status) + (f" {c.error_code}" if c.error_code else "")
+            if c.status != "ok":
+                rows.append((v.label, status, "-", "-", "-", "-", "-"))
+                continue
+            obs, diff = dict(c.observed), dict(c.diff_pct)
+            for i, (name, val) in enumerate(c.metrics):
+                rows.append((v.label if i == 0 else "", status if i == 0 else "", _VERIFY_METRIC_KO.get(name, name),
+                             units.get(name, METRIC_UNITS.get(name, "")), _short(val), _short(obs.get(name)),
+                             _diff_text(diff.get(name))))
+        table = _table(("설계안", "상태", "지표", "단위", "해석", "시험", "차이"), rows, left=4)
+        lines: list[tuple[str, object]] = []
+        names: dict[str, str] = {}
+        for c in curves.get(case.case_id, ()):
+            cls = "obs" if c.source == "observed" else f"v{color.get(c.variant_id, 0)}"
+            names[cls] = "시험" if c.source == "observed" else (c.label or labels.get(c.variant_id, c.variant_id))
+            lines.append((cls, _Line(c)))
+        fig = ""
+        if lines:
+            what = "하중–시간" if any(ln.x_kind == AxisKind.TIME for _, ln in lines) else "하중–변위"  # type: ignore[attr-defined]
+            cap = "설계안 = 실선, 시험 = 회색 점선" if any(cls == "obs" for cls, _ in lines) else "설계안 = 실선"
+            fig = (f"<figure>{_plot_svg(case.case_id, lines, None, title=f'{case.case_id} · {what}', names=names)}"  # type: ignore[arg-type]
+                   f"<figcaption>{cap}</figcaption></figure>")
+        h.append(f'<div class="vcase nw"><div>{table}</div>{fig}</div>')
+        notes = sorted({c.note for (vid, cid), c in cells.items() if cid == case.case_id and c.note})
+        notes += [f"{labels.get(c.variant_id, c.variant_id)}: {c.detail}" for c in result.cells
+                  if c.case_id == case.case_id and c.status != "ok" and c.detail]
+        if notes:
+            h.append("<ul>" + "".join(f"<li>{_esc(t)}</li>" for t in notes) + "</ul>")
+        h.append("</section>")
+    if result.excluded:
+        h.append('<section class="card"><h2>제외한 칸</h2><p class="meta">제외 칸은 실행하지 않았습니다(실행을 막지 않음).'
+                 '</p><div class="nw">' + _table(("설계안", "케이스", "사유", "내용"),
+                                 [(labels.get(x.variant_id, x.variant_id), x.case_id, _excl_text(x),
+                                   x.reason) for x in result.excluded], left=4) + "</div></section>")
+    h.append('<p class="meta">지표는 시험 종류별 자동: 굽힘 = 최대 하중·초기 강성·파손 변위, 충격 = 최대 힘·충격량. '
+             "시험 데이터가 있는 케이스만 '시험'·'차이'를 채웁니다.</p>")
+    h.append("</div></body></html>")
+    return "\n".join(h) + "\n"
+
+
 class HtmlReportRenderer:  # ReportRenderer
     def __init__(self, files: ProjectFiles) -> None:
         self._files = files
@@ -611,3 +751,9 @@ class HtmlReportRenderer:  # ReportRenderer
             self._files.write_bytes_atomic(f"{base}/curves_overlay.csv",
                                            _study_curves_csv(curves).encode("utf-8"), kind="study_curves_csv"),
         ]
+
+    def render_verify(self, result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurve]],
+                      target: WorkspaceRef) -> Sequence[ArtifactRef]:
+        """가상검증 리포트 `<target>/report.html`(19b §8.2, 결정적)."""
+        return [self._files.write_bytes_atomic(f"{target.path}/{VERIFY_REPORT}",
+                                               _verify_html(result, curves).encode("utf-8"), kind="verify_report")]
