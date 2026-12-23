@@ -16,6 +16,7 @@ from .tests import JigProfile, TestSetup
 
 if TYPE_CHECKING:   # chit_spec이 이 모듈(PackageSpec)을 import하므로 순환을 피한다
     from .chit_spec import ChitAssembly
+    from .tape_static import TapeAssembly
 
 _MATERIAL_RE = re.compile(r"^[a-z0-9_]+$")
 _COUPON_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -227,6 +228,7 @@ class Geometry:
     span_offset_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
     # 다단 블록(단계 16). 있으면 layers·layer_z는 블록 1(바닥 블록)의 층·경계이고 나머지 블록은 여기로만 본다
     blocks: tuple[BlockGeom, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    tape: TapeAssembly | None = field(default=None, metadata={OMIT_DEFAULT: True})   # tape.static@1 조립 형상
 
 
 def _pos(x: object) -> bool:
