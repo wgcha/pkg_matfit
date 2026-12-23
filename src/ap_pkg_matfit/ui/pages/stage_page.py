@@ -86,7 +86,8 @@ class StagePage(QWidget):
         self.pick_btn = QPushButton("케이스·피팅 변수 고르기")
         self.pick_btn.setToolTip("선택한 단계의 케이스(3. 시험 케이스·데이터 탭)와 피팅 변수(PKG 재료 × 재료 모델 파라미터)를 체크로 고릅니다. "
                                  "표의 케이스·피팅 변수 칸을 두 번 눌러도 열립니다.")
-        self.adaptive_check = QCheckBox("적응형 탐색(첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄) 사용")
+        self.adaptive_check = QCheckBox("적응형 탐색 사용")     # 긴 설명은 툴팁(1280 폭 가로 스크롤 방지)
+        self.adaptive_check.setToolTip("첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄")
         self.adaptive_check.setChecked(adaptive_default)
         self.table = theme.Table(COLUMNS, "계획 파일을 불러오면 단계가 표시됩니다.")
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
@@ -706,8 +707,8 @@ class StagePage(QWidget):
     def _apply_widths(self) -> None:
         hh = self.table.horizontalHeader()
         # 1280×720 창에서 마지막 열(Lock 확정)까지 가로 스크롤 없이 보이는 폭(긴 값은 콤보 목록·툴팁)
-        for c, w in ((C_ID, 100), (C_TEST, 150), (C_CASES, 150), (C_KEYS, 140), (C_EVALS, 80), (C_GATE, 105),
-                     (C_EXEC, 75), (C_LOCK, 120), (C_FROM, 170)):
+        for c, w in ((C_ID, 90), (C_TEST, 150), (C_CASES, 125), (C_KEYS, 125), (C_EVALS, 80), (C_GATE, 105),
+                     (C_EXEC, 143), (C_LOCK, 110), (C_FROM, 150)):     # 1280 폭에서 표 가로 스크롤 없음
             hh.resizeSection(c, w)
 
     def sync_from_table(self) -> None:

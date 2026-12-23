@@ -95,6 +95,8 @@ class RunPanel(QWidget):
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
         self.demo_banner = demo_banner()
+        self.demo_banner.setWordWrap(True)      # 1280 폭 가로 스크롤 방지: 좁으면 두 줄
+        self.demo_banner.setMinimumWidth(240)
         self.cancel_btn = QPushButton("취소")
         self.resume_btn = QPushButton("이어서 실행")
         self.resume_btn.setToolTip("중간에 멈추거나 실패한 실행을 마지막 중간 저장 지점부터 이어서 실행합니다.")

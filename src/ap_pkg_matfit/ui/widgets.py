@@ -302,10 +302,11 @@ class ConvergenceChart(QWidget):
         t.setObjectName("cardTitle")
         hint = QLabel("점을 누르면 시험·해석 곡선 겹쳐 보기에서 그 후보가 강조됩니다")
         theme.muted(hint)
+        hint.setWordWrap(True)                  # 1280 폭 가로 스크롤 방지: 좁으면 두 줄
+        hint.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         head = QHBoxLayout()
         head.addWidget(t)
-        head.addStretch(1)
-        head.addWidget(hint)
+        head.addWidget(hint, 1)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)

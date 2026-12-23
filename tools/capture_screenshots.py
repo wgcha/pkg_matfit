@@ -6,25 +6,25 @@
 
 장면
   01a 환경: 최근 프로젝트·템플릿(새 프로젝트 만들기)·환경 점검     01b 환경 > 고급(ncpu·동시 작업·적응형 탐색·설정 저장)
-  02a 모델: 4층 + 층별 재료 모델 + 3D 메쉬([모델 생성])     02b 모델: 지그·하중 + xz 단면
+  02a 모델: PKG 4층 + 층별 재료 모델     02b 3점굽힘 지그·치수 + xz 단면     02c 미리보기 3D(대상 PKG)\n  02d 예전 소형충격 지그·충격체 칸
   03  시험 데이터: CP949 CSV(파손 후 변위 역전) 파일을 고르면 자동 미리보기(실선/점선·추천 끝점·파손점)
-  04  최적화 계획: 직렬+병렬 Stage 표, Wave 미리보기, [저장] 뒤 자동 검증 통과(버튼 옆 배지)
-  05  실행·진행 상황: [이 계획으로 실행] 뒤 실행 목록·수동 Lock 확정 대기, [결과 확정 → 다음 Stage] 활성
-  06  실행·진행 상황: 확정 후 완료, 병렬 Wave 플로차트·오버레이·수렴 그래프
-  07  결과·리포트: 시험 vs 해석·KPI·확정 재료 승인·발행 (07b HTML 리포트: 브라우저가 있을 때)
+  04  최적화 계획: 앞 단계 다음·동시에 섞은 최적화 단계 표, 실행 순서 미리보기, [저장] 뒤 자동 검사 통과(버튼 옆 배지)
+  05  실행·진행 상황: [이 계획으로 실행] 뒤 실행 목록·결과 확정 대기, [결과 확정 → 다음 단계] 활성
+  06  실행·진행 상황: 확정 후 완료, 동시 실행 차례 플로차트·오버레이·수렴 그래프
+  07  결과·리포트: 시험 vs 해석·KPI·확정 재료 승인·내보내기 (07b HTML 리포트: 브라우저가 있을 때)
   08  CHIT(템플릿 chit_impact, 대역 시험기): 08a 시험기 가져오기·파트 역할·rig_fixed 보고, 08a2 요약본(메쉬 없음),
       08b 굽힘·후면 방법 새로 만들기 + 미리보기(시험기 회색 + 생성 파트), 08c 생성 파트 확대·분해 보기 + 메쉬 검사,
-      08d 지지 간격·두께 변경 후 재생성, 08e 조합 확정(조합 현황), 08f 최적화 계획(케이스는 조건·PKG로 자동 연결),
-      08g 확정 조합으로 물성 최적화 완료(F–t 오버레이·수렴)
+      08d 지지 간격·두께 변경 후 재생성, 08e PKG별 확정(확정 현황), 08f 최적화 계획(케이스는 조건·PKG로 자동 연결),
+      08g 확정 모델로 물성 최적화 완료(F–t 오버레이·수렴)
   09  최근·고정 프로젝트: 09a 1번 탭 카드(고정 2·최근 3·없는 경로 1)
-  10  솔버 실행 프로필: 10a 목록(내장 3 + 등록 2), 10b 등록 대화상자(배치 선택 + 명령 미리보기)
+  10  솔버 실행 설정: 10a 목록(내장 3 + 등록 2), 10b 등록 대화상자(배치 선택 + 명령 미리보기)
   11  가져온 패키지(합성 .k, 가상 치수): 11a 파트·재료 연결 + 장착면, 11b CHIT 미리보기, 11c 설계안별 패키지 비교
   31  다단 블록(복합재, 1280×720): 31a PKG 탭 블록 표·층 표·미리보기, 31b dx 허용 범위 밖, 31c 미리보기 3D 탭,
       31d 나란히 3블록, 31e 3점굽힘 블록 단면 + 검사, 31f CHIT 블록 미리보기, 31g 1블록 PKG 탭(왼쪽 폼 지금 그대로),
       31h 1블록 미리보기(블록 모드와 같은 미리보기·배치 검사 카드, 블록 사이 검사 = 해당 없음)
   32  지그↔시편 마찰(1280×720): 32a 굽힘 지그·치수 탭 마찰 묶음, 32b 소형충격 지그·치수 탭 마찰 묶음
   33  시험 레시피(방법)·PKG 분리(1280×720, 가로 스크롤 없음 단정): 33a 위치 조건(방법), 33b 지그·치수 + 마찰,
-      33c 적용 PKG(통과 2·실패 1 + 3D), 33d 조합 현황(사유 줄), 33e CHIT 적용 PKG, 33f 케이스별 하중(조건·PKG),
+      33c 대상 PKG(통과 2·실패 1 + 3D), 33d PKG별 확정 현황(사유 줄), 33e CHIT 대상 PKG, 33f 케이스별 하중(조건·PKG),
       33g 3단계 상태 + [2단계에서 확정], 33h 4단계 PKG 거름(고르기 창), 33i PKG 고르기·복사(E0)
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
 =pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만, =recipe-split 이면 33 장면만 만든다
@@ -162,6 +162,7 @@ def main() -> int:
     from ap_pkg_matfit.ui.theme import apply_theme
 
     apply_theme(qapp)
+    _korean_matplotlib()                                      # 리눅스 캡처 환경: ~/.fonts의 한글 폰트를 그래프에 씀
     shots: list[str] = []
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "chit":       # CHIT 장면만(개발 중 빠른 확인용)
         def make_chit_win(a) -> MainWindow:  # noqa: ANN001
@@ -248,44 +249,35 @@ def main() -> int:
         ed.set_cell(row, 2, th)
         ed.set_cell(row, 3, mat)
         ed.set_mode(row, "plastic_erosion" if mat == "emc" else "elastic")
-    mp.jig_editor.spins["3point"]["support_span_mm"].setValue(10.0)
-    mp.jig_editor.spins["3point"]["punch_radius_mm"].setValue(1.5)
-    mp.picker.set_path("recipes/model_demo.yaml")
-    for i in range(mp.cases.count()):
-        mp.cases.item(i).setCheckState(Qt.Checked if mp.cases.item(i).text() in ("bend_a_front", "impact_a_30")
-                                       else Qt.Unchecked)
-    if not mp.apply_and_generate():
-        print("모델 적용 실패:", mp.apply_message.text(), mp.message.text())
-    run_worker(mapp).join(180)
-    pump(qapp, lambda: mp.table.rowCount() >= 1 and mp.viewer.canvas.faces.shape[0] > 0, 60)
-    bend = next((i for i in range(mp.model_combo.count()) if mp.model_combo.itemText(i).startswith("bend")), 0)
-    mp.model_combo.setCurrentIndex(bend)
-    mp.show_model(bend)
-    mp.edit_tabs.setCurrentIndex(0)
-    mp.view_tabs.setCurrentIndex(0)
-    snap(mwin, "02a_model_layers_3d", 1.0)
-    mp.edit_tabs.setCurrentIndex(1)
-    mp.view_tabs.setCurrentIndex(1)
+    mwin_tabs = mp.sub_tabs
+    mwin_tabs.setCurrentIndex(mp.pkg_tab_index)
+    snap(mwin, "02a_model_layers", 1.0)
+    # 3점굽힘: 시험 레시피(방법)를 만들고 지그 치수를 바꿔 [미리보기] → 3D·단면
+    mwin_tabs.setCurrentIndex(mp.bend_tab_index)
+    bend = mp.bend
+    if bend.method_id is None:
+        print("굽힘 방법:", bend.new_method(), bend.message.text())
+    spins = bend.method_editor.spins["bending.3point@1"]
+    spins["support_span_mm"].setValue(10.0)
+    spins["punch_radius_mm"].setValue(1.5)
+    if not bend.apply_and_generate():
+        print("모델 적용 실패:", bend.message.text())
+    pump(qapp, lambda: not bend.task_busy() and bend.viewer.canvas.faces.shape[0] > 0, 180)
+    bend.show_tab("jig")
+    bend.view_tabs.setCurrentIndex(1)
     snap(mwin, "02b_model_jig_section", 1.0)
-    # 소형 충격: 충격체 반경·재질(Urethane 변형체)을 바꿔 다시 생성하고 충격 모델을 본다
-    je = mp.jig_editor
-    if "punch_radius_mm" in je.spins["impact"]:
-        je.spins["impact"]["punch_radius_mm"].setValue(1.2)
+    bend.view_tabs.setCurrentIndex(0)
+    bend.show_tab("applies")
+    snap(mwin, "02c_model_preview_3d", 1.0)
+    # 소형 충격(예전 방식 시험): 충격체 반경·재질(Urethane 변형체) 칸
+    je = bend.jig_editor
+    impact = je.spins.get("impact.compact@1", {})
+    if "punch_radius_mm" in impact:
+        impact["punch_radius_mm"].setValue(1.2)
     je.impactor_combo.setCurrentIndex(max(0, je.impactor_combo.findData("urethane")))
-    if not mp.apply_and_generate():
-        print("충격 모델 적용 실패:", mp.apply_message.text(), mp.message.text())
-    rid = mp.panel.run_id
-    run_worker(mapp).join(180)
-    pump(qapp, lambda: str(mapp.run_service.status(rid).status) in ("succeeded", "failed", "awaiting_approval"), 60)
-    settle(qapp, 1.0)
-    imp = next((i for i in range(mp.model_combo.count()) if mp.model_combo.itemText(i).startswith("impact")), 0)
-    mp.model_combo.setCurrentIndex(imp)
-    mp.show_model(imp)
-    mp.edit_tabs.setCurrentIndex(1)
-    mp.view_tabs.setCurrentIndex(0)
-    snap(mwin, "02c_impact_impactor_3d", 1.0)
-    mp.view_tabs.setCurrentIndex(1)
-    snap(mwin, "02d_impact_section", 1.0)
+    bend.show_tab("jig")
+    _scroll_to(qapp, je)
+    snap(mwin, "02d_model_legacy_impactor", 1.0)
     mwin.close()
 
     # ------------------------------------------------------------ 01 환경
@@ -310,14 +302,15 @@ def main() -> int:
 
     # ------------------------------------------------------------ 03 시험 데이터
     data = win.pages["data"]
-    loads = win.pages["model"].bend.jig_editor.loads          # 케이스(하중)는 2단계 케이스별 하중에서 만든다
-    loads.select_case("bend_a_front")
-    loads.new_id.setText("bend_a_front_t3")
-    loads.add_load_case()                                     # 같은 위치 조건·레시피 연결, 데이터는 비움
+    ps = app.project_service                                  # 새 케이스(데이터 없음): bend_a_front와 같은 하중
+    src_case = ps.load().case("bend_a_front")
+    ps.add_case(replace(src_case, case_id="bend_a_front_t3", dataset_id=None), join_stages=False)
+    win.pages["model"].cases_changed.emit()
     win.tabs.setCurrentWidget(data)
     csv = WORK / "bend_a_front_t3_cp949.csv"
     reversal_csv(csv)
     data.select_case("bend_a_front_t3")
+    assert data.case_id() == "bend_a_front_t3", data.case_id()
     data.set_source(str(csv))                                 # 파일을 고르면 자동 미리보기(끝점 = 추천 끝점)
     snap(win, "03_test_data_trim_preview", 0.8)
     data.import_selected(append=False)                        # 새 케이스에 시험 데이터 할당
@@ -341,7 +334,7 @@ def main() -> int:
     st.table.cellWidget(1, 4).setValue(8)
     st.set_parallel(1, True)
     st.table.item(1, C_LOCK).setText("")
-    st.table.item(1, C_FROM).setText("")
+    st.set_lock_from(1, "")                                    # 앞 단계 확정값 받기 = 없음(콤보 칸)
     st.save_path.setText("recipes/demo_wave.yaml")
     st.save_btn.click()                                       # [저장] = 저장 + 자동 검증
     print("Stage 검증:", st.verdict.text(), st.result_label.text())
@@ -380,7 +373,7 @@ def main() -> int:
     win.tabs.setCurrentWidget(rp)
     pump(qapp, lambda: rp.run_id == rid, 30)
     rp.reviewer_edit.setText("eng.kim")
-    rp.reason_edit.setPlainText("Stage 1(수동 확정)·병렬 Wave·Stage 2 게이트 통과, 독립 순위 검증 확인")
+    rp.reason_edit.setPlainText("1차 단계(검토 후 확정)·동시 실행·2차 단계 합격 판정 통과, 검증 케이스 순위 비교 확인")
     rp.approve_btn.click()
     rp.publish_btn.click()
     snap(win, "07_report_approved_published", 1.0)
