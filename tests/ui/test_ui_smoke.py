@@ -134,6 +134,7 @@ def test_submit_events_and_completion(make_window, project, pump):
     # 승인·발행 물성 → 전역 재료카드 라이브러리(1. 환경 목록, 재료마다 한 항목)
     assert rep.register_btn.isEnabled()
     rep.register_btn.click()
+    assert rep.wait_register()                             # 배경 작업(19b §15 보완)
     assert "재료카드 라이브러리에 등록" in rep.message.text(), rep.message.text()
     lib_rows = win.pages["env"].material_cards.rows
     assert len(lib_rows) == 2 and {e.source_file for e in lib_rows} == {f"최적화 승인 {rid}"}

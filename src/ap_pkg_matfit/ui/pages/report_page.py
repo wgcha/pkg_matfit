@@ -10,19 +10,21 @@
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-                               QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, GUARD_GRADES, Grade, summary_text, verdict_lines
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.modes import ModeTabs
 from ap_pkg_matfit.ui.pages.verify_result import VerifyResultPanel
 from ap_pkg_matfit.ui.view_models import (APPROVAL_LABELS, best_candidate_errors, describe_error, parse_csv,
@@ -37,6 +39,7 @@ REGISTER_NO_LIBRARY = "재료카드 라이브러리를 쓸 수 없습니다(전�
 REGISTER_UNPHYSICAL = "물리 타당성: 비물리 값은 재료카드 라이브러리에 등록할 수 없습니다."
 REGISTER_DONE = ("재료카드 라이브러리에 등록: {names} — 2. 모델 › PKG 재료카드 칸이나 4 › 가상검증 설계안에서 고를 수 "
                  "있습니다.")
+REGISTER_BUSY = "등록하는 중…"
 
 
 def _stepper_states(status: str, approval: str, published: bool) -> list[str]:
@@ -89,6 +92,9 @@ class ReportPage(QWidget):
         self.register_btn = QPushButton("재료카드 라이브러리에 등록")
         self.register_btn.setToolTip(REGISTER_TIP)
         self.register_btn.setEnabled(False)
+        self._register_why = REGISTER_NO_CARD          # 버튼이 꺼진 이유("" = 켤 수 있음)
+        self._register_task: BackgroundTask | None = None
+        self.registered: list[Any] = []                # 마지막 등록 결과(일부만 등록됐으면 그 항목)
         theme.set_role("primary", self.approve_btn, self.publish_btn)
         theme.set_role("danger", self.reject_btn)
         self.archive_check = QCheckBox("아카이브 포함")
@@ -357,8 +363,13 @@ class ReportPage(QWidget):
             why = REGISTER_UNPHYSICAL
         else:
             why = ""
-        self.register_btn.setEnabled(not why)
-        self.register_btn.setToolTip(why or REGISTER_TIP)
+        self._register_why = why
+        self._update_register_btn()
+
+    def _update_register_btn(self) -> None:
+        """등록 중에는 끈다(배경 작업). 툴팁은 꺼진 이유 또는 설명."""
+        self.register_btn.setEnabled(not self._register_why and self._register_task is None)
+        self.register_btn.setToolTip(self._register_why or REGISTER_TIP)
 
     def _plot(self, csv_text: str) -> None:
         """단계별 최적 후보의 지표 오차: 가로 막대(라벨 겹침 없음), 5%·10% 기준선."""
@@ -474,21 +485,60 @@ class ReportPage(QWidget):
             self.message.setText(describe_error(e))
         self.refresh()
 
-    def register_cards(self) -> list[Any]:
-        """[재료카드 라이브러리에 등록](19b §8.1): 승인·발행된 material.k를 재료마다 전역 라이브러리에 등록하고 결과를 한 줄로
-        보인다(같은 내용은 한 항목). 거부(승인·발행 전, 결정 뒤 결과 변경, 비물리)는 사유를 같은 줄에 쓴다. → 등록 항목."""
+    def register_cards(self) -> bool:
+        """[재료카드 라이브러리에 등록](19b §8.1): 승인·발행된 material.k를 재료마다 전역 라이브러리에 등록한다(같은 내용은
+        한 항목). 배경 작업(`BackgroundTask`)에서 `approved_card`(K1 포함)와 라이브러리 쓰기를 하고, 그동안 버튼을 끄고
+        아래 줄에 "등록하는 중…"을 보인다. 끝나면 결과 한 줄: 성공이면 이름, 거부(승인·발행 전, 결정 뒤 결과 변경,
+        비물리, 라이브러리 충돌 — 아무것도 쓰지 않음)는 사유. 도중 쓰기 실패로 일부만 등록됐으면 그 사실을 쓰고 목록은
+        다시 읽게 한다(`cards_registered`). 시작했으면 True(결과는 `registered`, 기다리기는 `wait_register`)."""
         lib = getattr(self._app, "material_cards", None)
-        if self.run_id is None or lib is None:
-            return []
-        try:
-            card = self._app.approval_service.approved_card(self.run_id)
-            entries = list(lib.register_approved(card.data, self.run_id))
-        except Exception as e:  # noqa: BLE001
-            self.message.setText(describe_error(e))
-            theme.set_tone(self.message, "danger")
-            return []
-        names = ", ".join(e.name + (" (원본 카드)" if e.kind == "raw" else "") for e in entries)
+        if self.run_id is None or lib is None or self._register_task is not None:
+            return False
+        rid, svc = self.run_id, self._app.approval_service
+
+        def work() -> list[Any]:
+            card = svc.approved_card(rid)
+            return list(lib.register_approved(card.data, rid))
+
+        task = BackgroundTask(work, self)
+        task.succeeded.connect(self._register_ok)
+        task.failed.connect(self._register_failed)
+        task.finished.connect(self._register_done)
+        self._register_task = task
+        self.registered = []
+        self._update_register_btn()
+        theme.set_tone(self.message, "")
+        self.message.setText(REGISTER_BUSY)
+        task.start()
+        return True
+
+    def _register_ok(self, entries: object) -> None:
+        self.registered = list(entries)  # type: ignore[call-overload]
+        names = ", ".join(e.name + (" (원본 카드)" if e.kind == "raw" else "") for e in self.registered)
         self.message.setText(REGISTER_DONE.format(names=names))
         theme.set_tone(self.message, "success")
         self.cards_registered.emit()
-        return entries
+
+    def _register_failed(self, exc: object) -> None:
+        written = list(getattr(exc, "written", ()) or ())     # PartialCommitError: 도중 실패 전에 등록한 항목
+        self.registered = written
+        self.message.setText(describe_error(exc))  # type: ignore[arg-type]
+        theme.set_tone(self.message, "warning" if written else "danger")
+        if written:
+            self.cards_registered.emit()
+
+    def _register_done(self) -> None:
+        task, self._register_task = self._register_task, None
+        if task is not None:
+            task.deleteLater()
+        self._update_register_btn()
+
+    def wait_register(self, timeout_ms: int = 15000) -> bool:
+        """등록 작업이 끝날 때까지 이벤트를 돌린다(시험·캡처용). 끝났으면 True."""
+        end = time.monotonic() + timeout_ms / 1000.0
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            if self._register_task is None:
+                return True
+            time.sleep(0.005)
+        return self._register_task is None

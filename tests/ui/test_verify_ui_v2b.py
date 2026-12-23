@@ -1,6 +1,6 @@
 """단계 19 B V2b 화면(계약 stage19b-verify-ui.md §8·§9.3, offscreen, Mock 솔버, 합성 데이터):
 6 › 최적화 [재료카드 라이브러리에 등록](승인·발행 뒤에만 켜짐 → 1번 목록·2번 카드 고르기 창에 새 카드, 같은 내용은 한 항목,
-비물리면 꺼짐·인라인 사유)과 6 › 가상검증 [리포트 열기](결과가 있을 때만 켜짐, 배경에서 만든 뒤 QDesktopServices.openUrl)."""
+비물리면 꺼짐·인라인 사유, 배경 작업, 충돌이면 아무것도 쓰지 않음)과 6 › 가상검증 [리포트 열기](결과가 있을 때만 켜짐, 배경에서 만든 뒤 QDesktopServices.openUrl)."""
 from __future__ import annotations
 
 import threading
@@ -11,7 +11,9 @@ from PySide6.QtGui import QDesktopServices
 from ap_pkg_matfit.application.events import MessageCode, RunStatus
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, Verdict
 from ap_pkg_matfit.domain.verify import VerifyStudy, VerifyVariant
-from ap_pkg_matfit.ui.pages.report_page import REGISTER_NO_CARD, REGISTER_TIP, REGISTER_UNPHYSICAL
+from ap_pkg_matfit.application.material_card_library import CARDS_DIR, card_id_of
+from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.ui.pages.report_page import REGISTER_BUSY, REGISTER_NO_CARD, REGISTER_TIP, REGISTER_UNPHYSICAL
 from ap_pkg_matfit.ui.pages.verify_result import OPEN_TEXT
 from tests.fixtures.verify_project import A, B, copy_env, verify_template
 
@@ -54,7 +56,7 @@ def _finished_optimize_run(win, app, recipe_path: str, pump) -> str:  # noqa: AN
 
 # ---------------------------------------------------------------- 8.1 [재료카드 라이브러리에 등록]
 
-def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, project, pump):
+def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, project, pump, monkeypatch):
     app = project.app()
     win = make_window(app)
     rid = _finished_optimize_run(win, app, project.recipe_path, pump)
@@ -70,8 +72,43 @@ def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, pro
     assert rep.register_btn.isEnabled() and rep.register_btn.toolTip() == REGISTER_TIP
     _fits_1280x720(win, rep, rep.register_btn, pump)
     assert env.material_cards.rows == []                                        # 빈 라이브러리
-    rep.register_btn.click()
     mmdd = rid[8:12]
+    lib = app.material_cards
+    lib_root = lib._files.root                                                   # noqa: SLF001
+    data = app.approval_service.approved_card(rid).data
+    die_id, emc_id = (card_id_of(c.text) for c in lib._parse_data(data, "x", U.REQUIRED_UNIT_SYSTEM))  # noqa: SLF001
+    seen_signal: list[int] = []
+    rep.cards_registered.connect(lambda: seen_signal.append(1))
+    # (19b §15 보완) 두 번째 재료의 card_id 폴더에 다른 card.k → 아무것도 쓰지 않고 인라인 사유, 목록 그대로
+    blocked = lib_root / CARDS_DIR / emc_id
+    blocked.mkdir(parents=True)
+    (blocked / "card.k").write_bytes(b"*MAT_ELASTIC\n$ other\n")
+    rep.register_btn.click()
+    assert rep.message.text() == REGISTER_BUSY and not rep.register_btn.isEnabled()   # 배경 작업 중
+    assert rep.wait_register() and rep.register_btn.isEnabled()
+    msg = rep.message.text()
+    assert "아무것도 등록하지 않았다" in msg and f"emc_fit_{mmdd}(MID 2)" in msg and emc_id in msg, msg
+    assert msg.count("\n") == 0 and rep.message.property("tone") == "danger"
+    assert rep.registered == [] and seen_signal == [] and env.material_cards.rows == []
+    assert not (lib_root / CARDS_DIR / die_id).exists() and not list(lib_root.rglob(".tmp-*"))
+    (blocked / "card.k").unlink()
+    # 확인 뒤 도중 쓰기 실패(I/O) → 등록된 첫 재료는 목록에 보이고(신호), 실패는 경고 한 줄
+    files, real = lib._files, lib._files.write_json_atomic                       # noqa: SLF001
+
+    def disk_full(rel, obj, kind):  # noqa: ANN001
+        if emc_id in rel:
+            raise OSError(28, "No space left on device")
+        return real(rel, obj, kind)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(files, "write_json_atomic", disk_full)
+        assert rep.register_cards() and rep.wait_register()
+    assert rep.message.text().startswith(f"INTERNAL: 재료카드 일부만 등록했다: die_fit_{mmdd} — "), rep.message.text()
+    assert rep.message.property("tone") == "warning" and seen_signal == [1]
+    assert [e.name for e in rep.registered] == [f"die_fit_{mmdd}"]
+    assert [e.name for e in env.material_cards.rows] == [f"die_fit_{mmdd}"]
+    rep.register_btn.click()
+    assert rep.wait_register()
     msg = rep.message.text()
     assert msg.startswith("재료카드 라이브러리에 등록: ") and f"die_fit_{mmdd}" in msg and f"emc_fit_{mmdd}" in msg, msg
     assert "2. 모델 › PKG 재료카드 칸이나 4 › 가상검증 설계안에서 고를 수 있습니다" in msg
@@ -91,12 +128,14 @@ def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, pro
     # 같은 내용은 한 항목
     win.tabs.setCurrentWidget(rep)
     rep.register_btn.click()
+    assert rep.wait_register()
     assert rep.message.text() == msg and len(app.material_cards.list()) == 2
     # 물리 타당성: 지금 근거로 비물리면 꺼지고(툴팁 사유) 서비스도 거부한다(인라인 사유)
     app.approval_service.attach_plausibility(lambda _rid: Verdict(Grade.UNPHYSICAL))
     rep.refresh()
     assert not rep.register_btn.isEnabled() and rep.register_btn.toolTip() == REGISTER_UNPHYSICAL
-    assert rep.register_cards() == [] and "물리 타당성" in rep.message.text()
+    assert rep.register_cards() and rep.wait_register()
+    assert rep.registered == [] and "물리 타당성" in rep.message.text()
     assert rep.message.property("tone") == "danger"
     app.approval_service.attach_plausibility(lambda _rid: None)
     # 반려 → 다시 발행하면 material.k가 지워져 꺼진다
@@ -104,7 +143,8 @@ def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, pro
     rep.reject_btn.click()
     rep.publish_btn.click()
     assert not rep.register_btn.isEnabled() and rep.register_btn.toolTip() == REGISTER_NO_CARD
-    assert rep.register_cards() == [] and "[물성 카드 내보내기]" in rep.message.text()
+    assert rep.register_cards() and rep.wait_register()
+    assert rep.registered == [] and "[물성 카드 내보내기]" in rep.message.text()
 
 
 # ---------------------------------------------------------------- 8.2 [리포트 열기]

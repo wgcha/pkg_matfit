@@ -1463,7 +1463,9 @@ def verify_register_scenes(qapp: QApplication, out: Path, shots: list[str], size
     rep.reason_edit.setPlainText("게이트 통과 · 독립 순위 검증 일치")
     rep.approve_btn.click()
     rep.publish_btn.click()
-    entries = rep.register_cards()
+    rep.register_cards()                    # 배경 작업(19b §15 보완) — 끝날 때까지 기다린다
+    rep.wait_register(60000)
+    entries = rep.registered
     print("47i 등록:", [(e.name, e.kind) for e in entries], "|", rep.message.text())
     settle(qapp, 0.5)
     _scroll_to(qapp, rep.message, 20)
