@@ -138,7 +138,7 @@ class CardEntry:
                 curves=curves,
                 reasons=tuple(str(r) for r in data.get("reasons") or ()), schema=int(data.get("schema", SCHEMA)),
                 fit_values=_number_pairs(data.get("fit_values") or {}, "fit_values"))
-        except (KeyError, TypeError, ValueError) as e:
+        except (KeyError, TypeError, ValueError, OverflowError) as e:   # OverflowError: int(inf) 등
             raise MatfitError(ErrorCode.INVALID_INPUT, f"card.json 형식 오류: {e}") from e
 
     def raw_card(self, material: str, text: str) -> RawMaterialCard:
@@ -164,17 +164,29 @@ class ImportCandidate:
 
 
 def _number_pairs(obj: object, what: str) -> tuple[tuple[str, float], ...]:
-    """{이름: 값} → 정렬 쌍. 이름 `^[a-z0-9_]+$`(재료 키 접두사 없음), 값 유한 실수만(bool·NaN·inf 거부)."""
+    """{이름: 값} → 정렬 쌍. 이름 `^[a-z0-9_]+$`(재료 키 접두사 없음), 값 유한 실수만(bool·NaN·inf·실수 범위를 넘는
+    정수 거부 — 그 항목만 card.json 손상)."""
     if not isinstance(obj, Mapping):
         raise ValueError(f"{what}가 객체가 아니다")
     out: list[tuple[str, float]] = []
     for k, v in obj.items():
         if not isinstance(k, str) or not _PARAM_RE.fullmatch(k):
             raise ValueError(f"{what} 이름 {k!r}")
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise ValueError(f"{what}.{k} 값 {v!r}")
-        out.append((k, float(v)))
+        f = _as_float(v)
+        if not math.isfinite(f):
+            raise ValueError(f"{what}.{k} 값 {v!r}" if isinstance(v, float) else f"{what}.{k} 값이 실수 범위 밖(너무 큰 정수)")
+        out.append((k, f))
     return tuple(sorted(out))
+
+
+def _as_float(v: int | float) -> float:
+    """실수로 바꾼다. 실수 범위를 넘는 정수(예: 1 뒤에 0이 400개)는 inf(유한 값 검사에서 NaN·inf와 같이 거부)."""
+    try:
+        return float(v)
+    except OverflowError:
+        return math.inf
 
 
 def _close(a: float, b: float) -> bool:
