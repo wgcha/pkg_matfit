@@ -32,6 +32,7 @@
 | 23 | [stage23-ui-terms.md](stage23-ui-terms.md) | 화면·메시지·리포트·MCP 문구의 개발 용어를 쉬운 말로(표시만, 저장 값·코드 불변), 공용 표시 이름 `domain/labels.py` |
 | 22 | [stage22-material-knowledge.md](stage22-material-knowledge.md) | 재료 지식: 계열 카탈로그(기본 < 팀 < 사용자)·물리 타당성 가드(Lock·승인·발행)·카탈로그 탐색 한계(K1), 재료 추천(K2), 변수 선택(K3), 피팅 이력(K4), 에이전트 도구(K5) |
 | 23 | [stage23-remote-watchdog.md](stage23-remote-watchdog.md) | 원격 HPC 잡 전달 감시자: 등록 확인(3분·연속 부재)·안전한 재제출(옛 잡 취소, 최대 2회)·진척·회로 차단·POST 전 기록 |
+| 24 | [stage24-help.md](stage24-help.md) | 도움말 메뉴(간단 사용 가이드·기능 설명·업데이트 이력)와 말풍선 설명: 설명 자료 `resources/help/*.yaml`, 자리 이름 규칙, 새 버튼·변경 이력을 함께 적는 규칙 |
 | 25 | [stage25-recipe-library.md](stage25-recipe-library.md) | 시험 레시피 라이브러리(전역): 조건만 버전으로 저장, 기본 레시피 5개, 불러오기·등록(갱신)·새 버전 바꾸기, 시험기 설정 맞춤, 종류별 어댑터 |
 | 26 | [stage26-tape-cohesive.md](stage26-tape-cohesive.md) | 테이프 cohesive 재료(T1): `plastic_erosion@1`의 `cohesive` 모드(`coh_*`)·`*MAT_240` 카드·점착제 공개 값·요소 1개 확인 덱(`matfit cohesive deck`·`compare`) |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
