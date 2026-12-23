@@ -193,7 +193,7 @@ _RECIPE_LIBRARY = tuple(f"{_APP}.{m}" for m in ("recipe_library", "recipe_librar
 
 
 def test_recipe_library_modules_independent():
-    methods = (f"{_APP}.bend_recipes", f"{_APP}.rig_recipes")
+    methods = tuple(f"{_APP}.{m}" for m in ("bend_recipes", "rig_recipes", "tape_recipes"))
     v = _violations(lambda m: m in (f"{_APP}.recipe_library", f"{_APP}.recipe_library_store"),
                     lambda m, n: any(_hits(n, b) for b in (*methods, "ap_pkg_matfit.domain.chit_spec")))
     v += _violations(lambda m: m == f"{_APP}.recipe_library_store",         # 저장소는 방법·프로젝트·어댑터를 모른다
@@ -201,8 +201,9 @@ def test_recipe_library_modules_independent():
                          "recipe_library", "recipe_library_kinds", "project_service", "recipe_links", "rig_library")))
     v += _violations(lambda m: m == f"{_APP}.recipe_library_kinds",         # 어댑터는 저장소·서비스를 모른다
                      lambda m, n: any(_hits(n, b) for b in _RECIPE_LIBRARY[:2]))
-    known = (*methods, *(f"{_APP}.{m}" for m in ("recipe_links", "recipe_combos", "rig_library", "rig_service")))
+    known = (*methods, *(f"{_APP}.{m}" for m in ("method_store", "recipe_links", "recipe_combos", "rig_library", "rig_service")))
     v += _violations(lambda m: m in known, lambda m, n: any(_hits(n, b) for b in _RECIPE_LIBRARY))
+    v += _violations(lambda m: m == f"{_APP}.method_store", lambda m, n: any(_hits(n, b) for b in methods))  # 종류를 모른다
     assert not v, v
 
 
