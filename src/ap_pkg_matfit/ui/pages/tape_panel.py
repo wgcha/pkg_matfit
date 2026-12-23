@@ -12,7 +12,7 @@ from typing import Any
 
 from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 
-from ap_pkg_matfit.application.tape_recipes import TapeMethod
+from ap_pkg_matfit.application.tape_recipes import TapeMethod, missing_arm_text
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.geometry import is_tape
 from ap_pkg_matfit.ui import combo_model as cm
@@ -94,6 +94,26 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
         self.setMinimumHeight(PANEL_MIN_HEIGHT)
         self.method_editor.edited.connect(self.refresh_diagram)
         self.start_flow()
+
+    def _read(self) -> None:
+        super()._read()
+        self.loads.hint.setText("\n".join([*self._load_gaps(), LOAD_HINT]))
+
+    def _load_gaps(self) -> list[str]:
+        """데이터가 있는데 판의 재료 값이 비어 하중이 처음 값으로 남은 케이스의 안내(재료마다 한 줄)."""
+        try:
+            m = self._app.project_service.load()
+        except MatfitError:
+            return []
+        arm_of = {p.package_id: p.tape.arm_material for p in m.packages if is_tape(p)}
+        arms = {sp.specimen_id: arm_of[sp.package_id] for sp in m.specimens if sp.package_id in arm_of}
+        waiting: dict[str, list[str]] = {}
+        for c in m.cases:
+            if c.dataset_id and c.specimen_id in arms:
+                waiting.setdefault(arms[c.specimen_id], []).append(c.case_id)
+        values = m.baseline.as_dict()
+        return [f"⚠ {why}. 그때까지 {', '.join(ids)}의 하중은 처음 값입니다."
+                for arm, ids in waiting.items() if (why := missing_arm_text(values, arm))]
 
     # ================================================================ 대상·새 방법·미리보기 모델
     def takes(self, package: Any) -> bool:

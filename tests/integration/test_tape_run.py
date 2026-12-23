@@ -246,7 +246,7 @@ def test_data_that_never_opens_the_coupon_is_stopped_before_the_run(env, end):
     """끝 변위가 0 이하면 하중을 정하지 못해 처음 값이 남는다: 실행하지 않고 컴파일이 이유와 고칠 곳을 알린다."""
     kept = load_now(env, "dcb_1")
     x = np.linspace(-6.0, end, 21)
-    env.ps._register_dataset("dcb_1", [CurveSeries(x, x * 50, AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N",  # noqa: SLF001
+    env.ps._register_dataset("dcb_1", [CurveSeries(x, -x * 50, AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N",  # noqa: SLF001
                                                    source_sha256=None, synthetic=True)], BandSpec())
     assert "0보다 커야" in rejected(env.ps.apply_auto_end_time, "dcb_1").message
     assert load_now(env, "dcb_1") == kept
@@ -256,6 +256,16 @@ def test_data_that_never_opens_the_coupon_is_stopped_before_the_run(env, end):
     assert "'3. 시험 케이스·데이터'에서 'x 부호 반전'" in issue.message
     write_tape_recipe(env.root, ("enf_1",), keys=("tape.coh_s0",))                # 그 케이스를 쓰지 않는 계획은 막지 않는다
     env.runs.compile_plan(RECIPE)
+
+
+def test_negative_force_is_stopped_before_the_run(env):
+    """압축을 음수로 적는 장비의 데이터: 실행한 뒤 합격 기준 미달로 끝나지 않고, 컴파일이 이유와 고칠 곳을 알린다."""
+    x = np.linspace(0.0, 6.0, 21)
+    env.ps._register_dataset("dcb_1", [CurveSeries(x, 0.4 - x * 50, AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N",  # noqa: SLF001
+                                                   source_sha256=None, synthetic=True)], BandSpec())
+    (issue,) = rejected(env.runs.compile_plan, RECIPE).issues
+    assert issue.path == "stages[0].cases[0]" and "케이스 dcb_1: 데이터의 하중이 음수라(최대 크기 -299.6 N)" in issue.message
+    assert "'3. 시험 케이스·데이터'에서 '하중 부호 반전'" in issue.message
 
 
 def test_empty_fracture_energy_is_explained(env):

@@ -197,9 +197,11 @@ def test_rig_values_are_checked_without_a_target():
     ("rig", "chit.pcb.material.rho", "1.95", "0 ~ 1e-07"), ("rig", "chit.contacts.friction", "1.5", "0 ~ 1"),
     ("bend", "jig_overrides.jig_length_mm", "1500", "0 ~ 1,000 mm"), ("bend", "friction_decay", "2000", "0 ~ 1,000 s/mm"),
     ("bend", "conditions.rear.span_offset_mm", "-1001", "-1,000 ~ 1,000 mm"),
-    ("bend", "conditions.rear.friction_static", "1.1", "0 ~ 1")])
+    ("bend", "conditions.rear.friction_static", "1.1", "0 ~ 1"), ("tape", "jig.enf.span_mm", "1000.5", "0.1 ~ 1,000 mm"),
+    ("tape", "jig.enf.specimen_offset_mm", "-501", "-500 ~ 500 mm"), ("tape", "jig.mesh.arm_elements", "9", "2 ~ 8"),
+    ("tape", "jig.crack_friction", "2", "0 ~ 1")])
 def test_values_out_of_range_say_the_range(kind, path, text, want):
-    [(where, message)] = _refuse(kind, BEND if kind == "bend" else RIG, (path, text))
+    [(where, message)] = _refuse(kind, dict(ALL)[kind], (path, text))
     assert where == "changes[0].value" and f": {want} " in message and "사이의 값을 넣으세요" in message
 
 
@@ -207,7 +209,7 @@ def test_every_limit_points_at_a_real_value():
     """범위 표의 경로가 모두 실제 칸이고(오타 없음), 처음 값은 모두 범위 안이다."""
     both = replace(BEND, conditions=tuple(replace(c, friction_static=0.1, friction_dynamic=0.1, friction_decay=1.0,
                                                   jig_overrides=(("support_span_mm", 9.0),)) for c in BEND.conditions))
-    for kind, method in (("bend", both), ("rig", RIG)):
+    for kind, method in (("bend", both), ("rig", RIG), ("tape", TAPE)):
         limits, rows = mf.METHOD_RULES[kind].limits, _values(kind, method)
         used = {p for p in limits for f in rows if mf._match(p, f) is not None}
         assert used == set(limits)

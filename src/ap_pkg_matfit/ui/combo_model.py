@@ -14,6 +14,7 @@ from typing import Any
 
 import numpy as np
 
+from ap_pkg_matfit.application.tape_recipes import TapeMethod, used_jig
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import Issue
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
@@ -116,7 +117,10 @@ def method_key(method: Any) -> str:
 
 
 def change_key(method: Any, package: Any) -> str:
-    """미리보기 '변경됨' 판정 키 = 방법 해시 + PKG 형상 해시. PKG를 모르면 방법 해시만."""
+    """미리보기 '변경됨' 판정 키 = 방법 해시 + PKG 형상 해시. PKG를 모르면 방법 해시만. 테이프 시편은 그 종류가 쓰는 지그
+    값만 본다: ENF 값을 고쳐도 DCB 미리보기는 그대로다(확정본의 해시와 같은 규칙)."""
+    if isinstance(method, TapeMethod) and (coupon := getattr(package, "tape", None)) is not None:
+        method = replace(method, jig=used_jig(coupon.kind, method.jig))
     pgh = package_geometry_hash(package) if package is not None else ""
     return f"{method_key(method)}:{pgh}"
 
@@ -273,11 +277,11 @@ def keep_known(methods: Mapping[str, Any], statuses: Sequence[Any],
     return keep, tuple(s for s in statuses if not s.package_id or s.package_id in known)
 
 
-def method_label(method_id: str, statuses: Sequence[Any], noun: str = "PKG") -> str:
-    """방법 콤보 글: 'bend_std · 확정 2/3'(대상이 없으면 'bend_std · 대상 PKG 없음')."""
+def method_label(method_id: str, statuses: Sequence[Any]) -> str:
+    """방법 콤보 글: 'bend_std · 확정 2/3'(대상이 없으면 'bend_std · 대상 없음')."""
     mine = [s for s in statuses if s.method_id == method_id and s.package_id]
     if not mine:
-        return f"{method_id} · 대상 {noun} 없음"
+        return f"{method_id} · 대상 없음"             # 콤보가 좁아 무엇의 대상인지는 적지 않는다
     k = sum(1 for s in mine if s.state == "확정")
     return f"{method_id} · 확정 {k}/{len(mine)}"
 

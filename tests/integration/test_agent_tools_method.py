@@ -246,12 +246,13 @@ def test_one_wrong_value_writes_nothing(world, kind):
     assert _state(root) == before
 
 
-@pytest.mark.parametrize("kind", ["bend", "rig"])
+@pytest.mark.parametrize("kind", KINDS)
 def test_values_out_of_the_screen_range_are_refused(world, kind):
     """화면 칸에 넣을 수 없는 크기와 메모의 널 문자는 도구로도 저장할 수 없다. 범위를 적어 준다."""
     ctx, app, root = world
     before = _state(root)
-    for path, text, why in ((EDIT[kind][0], "5000", "0 ~ 1,000 mm 사이의 값"), ("note", "a\x00b", "널 문자")):
+    span = "0.1 ~ 500" if kind == "tape" else "0 ~ 1,000"
+    for path, text, why in ((EDIT[kind][0], "5000", f"{span} mm 사이의 값"), ("note", "a\x00b", "널 문자")):
         err = _err(ctx, "method_patch", _patch_args(ctx, app, kind, (path, text)))
         assert err["code"] == "INVALID_INPUT" and why in err["message"] and err["issues"][0]["path"] == "changes[0].value"
     assert _state(root) == before

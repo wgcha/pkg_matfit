@@ -23,6 +23,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.recipe_library import ValueChange, diff_values
+from ap_pkg_matfit.domain.tape_static import ARM_ELEMENTS_RANGE
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ._codec import _hints
@@ -204,8 +205,18 @@ def _rig_rules() -> MethodRules:
         _rig_limits(), check=_rig_value_issues, unused=_rig_unused)
 
 
+def _tape_limits() -> dict[str, tuple[float, float]]:
+    """테이프 정적 화면 칸의 범위."""
+    block, roller, size = (0.1, 500.0), (0.1, 1000.0), (0.05, 50.0)
+    return {**{f"jig.dcb.{k}": block for k in ("block_length_mm", "block_height_mm", "pin_height_mm")},
+            **{f"jig.enf.{k}": roller for k in ("span_mm", "support_radius_mm", "load_radius_mm", "roller_length_mm")},
+            "jig.enf.specimen_offset_mm": (-500.0, 500.0),
+            "jig.mesh.size_x_mm": size, "jig.mesh.size_y_mm": size, "jig.mesh.arm_elements": ARM_ELEMENTS_RANGE,
+            **{f"jig.{k}": v for k, v in FRICTION_LIMITS.items()}, "jig.crack_friction": FRICTION_LIMITS["friction_static"]}
+
+
 def _tape_rules() -> MethodRules:
-    """값 검사는 저장 검사(`TapeRecipeService`)가 모두 하고, 못 고치는 칸은 공통 칸뿐이다."""
+    """값 사이의 관계는 저장 검사(`TapeRecipeService`)가 본다. 못 고치는 칸은 공통 칸뿐이다(검사 기준 값이 없다)."""
     parts = {
         "dcb": ("DCB", {"load_mode": "하중 전달", "material": "블록 재질", "block_length_mm": "블록 길이",
                         "block_height_mm": "블록 높이", "pin_height_mm": "핀 높이(판 표면에서)"}),
@@ -217,7 +228,7 @@ def _tape_rules() -> MethodRules:
     labels |= {"note": "메모", "jig.friction_static": "ENF 롤러 정지 마찰 μs",
                "jig.friction_dynamic": "ENF 롤러 운동 마찰 μd(비우면 정지와 같음)", "jig.friction_decay": "ENF 롤러 마찰 감쇠",
                "jig.crack_friction": "ENF 균열면 마찰"}
-    return MethodRules(TAPE_LINK.kind, tape_method_path, labels, _COMMON_LOCKED)
+    return MethodRules(TAPE_LINK.kind, tape_method_path, labels, _COMMON_LOCKED, limits=_tape_limits())
 
 
 METHOD_RULES: Mapping[str, MethodRules] = {r.kind: r for r in (_bend_rules(), _rig_rules(), _tape_rules())}

@@ -12,35 +12,36 @@ from typing import Any
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
 
-from ap_pkg_matfit.application.tape_recipes import TapeMethod
+from ap_pkg_matfit.application.method_fields import METHOD_RULES
+from ap_pkg_matfit.application.tape_recipes import TAPE_LINK, TapeMethod
 from ap_pkg_matfit.domain.specimens import JIG_MATERIALS
-from ap_pkg_matfit.domain.tape_static import (ARM_ELEMENTS_RANGE, BLOCK_MATERIALS, LOAD_MODES, TapeStaticJig,
-                                              jig_issues)
+from ap_pkg_matfit.domain.tape_static import BLOCK_MATERIALS, LOAD_MODES, TapeStaticJig, jig_issues
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.friction_box import FrictionBox, align_form_labels
 from ap_pkg_matfit.ui.pages.model_editors import _dspin
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH, say
 from ap_pkg_matfit.ui.recipe_library_model import TAPE_CHOICES
 
+_LIMITS = METHOD_RULES[TAPE_LINK.kind].limits
+
+
+def _num(key: str, label: str) -> tuple[str, str, tuple[Any, ...]]:
+    """숫자 칸. 범위는 도구와 같은 `METHOD_RULES`의 값."""
+    return key, label, _LIMITS[f"jig.{key}"]
+
+
 # 묶음(자리 앞부분) → (제목, ((칸 이름, 글, 고를 수 있는 값 또는 (최소, 최대)), …))
 GROUPS: dict[str, tuple[str, tuple[tuple[str, str, tuple[Any, ...]], ...]]] = {
     "dcb": ("DCB 지그 [mm]", (
-        ("dcb.load_mode", "하중 전달", LOAD_MODES),
-        ("dcb.block_length_mm", "블록 길이", (0.1, 500.0)),
-        ("dcb.block_height_mm", "블록 높이", (0.1, 500.0)),
-        ("dcb.pin_height_mm", "핀 높이", (0.1, 500.0)),
+        ("dcb.load_mode", "하중 전달", LOAD_MODES), _num("dcb.block_length_mm", "블록 길이"),
+        _num("dcb.block_height_mm", "블록 높이"), _num("dcb.pin_height_mm", "핀 높이"),
         ("dcb.material", "재질", BLOCK_MATERIALS))),
     "enf": ("ENF 지그 [mm]", (
-        ("enf.span_mm", "스팬", (0.1, 1000.0)),
-        ("enf.support_radius_mm", "받침 R", (0.1, 1000.0)),
-        ("enf.load_radius_mm", "누름 R", (0.1, 1000.0)),
-        ("enf.roller_length_mm", "롤러 길이", (0.1, 1000.0)),
-        ("enf.specimen_offset_mm", "시편 민 거리", (-500.0, 500.0)),
+        _num("enf.span_mm", "스팬"), _num("enf.support_radius_mm", "받침 R"), _num("enf.load_radius_mm", "누름 R"),
+        _num("enf.roller_length_mm", "롤러 길이"), _num("enf.specimen_offset_mm", "시편 민 거리"),
         ("enf.material", "재질", tuple(JIG_MATERIALS)))),
     "mesh": ("메쉬 크기 [mm]", (
-        ("mesh.size_x_mm", "길이 방향", (0.05, 50.0)),
-        ("mesh.size_y_mm", "폭 방향", (0.05, 50.0)),
-        ("mesh.arm_elements", "판 두께 요소 수", ARM_ELEMENTS_RANGE))),
+        _num("mesh.size_x_mm", "길이 방향"), _num("mesh.size_y_mm", "폭 방향"), _num("mesh.arm_elements", "판 두께 요소 수"))),
 }
 USE_HINT = "DCB 시편에는 DCB 지그와 메쉬를, ENF 시편에는 ENF 지그와 마찰·메쉬를 씁니다."
 HINGE_NOTE = "힌지에서는 블록 길이·높이가 힌지 판의 길이·두께이고, 핀은 시편 끝 모서리 위에 있습니다."
@@ -79,7 +80,7 @@ class TapeJigEditor(QWidget):
         self.friction = FrictionBox(title="마찰(ENF)")
         for w in (self.friction, self.friction.hint):
             w.setToolTip(FRICTION_TIP)
-        self.friction.form.insertRow(3, "균열면", self._add_field("crack_friction", (0.0, 1.0)))
+        self.friction.form.insertRow(3, "균열면", self._add_field("crack_friction", _LIMITS["jig.crack_friction"]))
         self.fields |= {"friction_static": self.friction.fs_spin, "friction_dynamic": self.friction.fd_spin,
                         "friction_decay": self.friction.dc_spin}
         self.hint = QLabel(USE_HINT)

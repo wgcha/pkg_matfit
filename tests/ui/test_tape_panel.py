@@ -17,9 +17,10 @@ from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
 from ap_pkg_matfit.domain.tape_static import TapeStaticJig, jig_issues
 from ap_pkg_matfit.ui.pages import recipe_library_dialogs as rd
+from ap_pkg_matfit.ui.pages.combo_tabs import A_PKG, A_PREVIEW
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from ap_pkg_matfit.ui.pages.tape_jig_editor import HINGE_NOTE, TapeJigEditor
-from ap_pkg_matfit.ui.pages.tape_panel import EMPTY_TEXT, TapePanel
+from ap_pkg_matfit.ui.pages.tape_panel import EMPTY_TEXT, LOAD_HINT, TapePanel
 from ap_pkg_matfit.ui.tape_jig_diagram import PLAN_KEYS, TapeJigDiagram
 from tests.fixtures.make_project import FakeClock, Sleeper
 from tests.fixtures.tape_static import BASELINE, add_line_dataset
@@ -124,6 +125,19 @@ def test_preview_shows_both_kinds(tape, pump):
         assert _checks(tp) and all(r == "통과" for _n, r in _checks(tp))
         assert not any(n in _texts(tp.check_table.parentWidget()) for n in ("roller_gap", "tape_one_element"))
     assert _states(tp) == {"dcb_demo": "확정", "enf_demo": "확정"}                         # 미리보기는 확정을 건드리지 않는다
+
+
+def test_enf_edit_keeps_the_dcb_preview(tape, pump):
+    """DCB가 쓰지 않는 값을 고치면 DCB의 미리보기 결과는 그대로 남는다."""
+    _app, _mp, tp = tape
+    _run(tp, pump, tp.apply_and_generate)
+    t = tp.applies.table
+
+    def shown() -> list[tuple[str, str]]:
+        return [(t.item(r, A_PKG).text(), t.item(r, A_PREVIEW).text()) for r in range(t.rowCount())]
+    assert shown() == [("dcb_demo", "통과 1/1"), ("enf_demo", "통과 1/1")]
+    tp.method_editor.fields[SPAN].setValue(90.0)
+    assert shown() == [("dcb_demo", "통과 1/1"), ("enf_demo", "변경됨")]
 
 
 # ---------------------------------------------------------------- 지그 폼
@@ -258,12 +272,15 @@ def test_from_pkg_project_to_case_with_data(make_window, project, pump, kinds):
         t, r = tp.loads.table, [c.case_id for c in tp.loads.cases].index(cid)
         return tuple(float(t.item(r, tp.loads.col[k]).text()) for k in ("velocity", "end_time"))   # type: ignore[return-value]
     ps = app.project_service
-    ps.update_baseline(BASELINE)                                                                      # 판·테이프의 재료 값
     add_line_dataset(app, cid, 2.0)
+    mp.reload_project()
+    first = tp.loads.hint.text().partition("\n")[0]                          # 판의 재료 값이 없어 하중이 처음 값으로 남은 이유
+    assert first.startswith("⚠ 판 재료 'arm'의 ") and first.endswith(f"그때까지 {cid}의 하중은 처음 값입니다.")
+    ps.update_baseline(BASELINE)                                                                      # 판·테이프의 재료 값
     assert ps.refresh_auto_end_times([cid]) == (cid,)
     mp.reload_project()
     v, end = shown()
-    assert 0.95 * v * end == pytest.approx(2.0, rel=1e-3)
+    assert 0.95 * v * end == pytest.approx(2.0, rel=1e-3) and tp.loads.hint.text() == LOAD_HINT
     velocity = tp.loads.table.item(0, tp.loads.col["velocity"])
     assert not velocity.flags() & Qt.ItemIsEditable
     # 종료 시간을 넣으면 그 값으로 두고 속도만 다시 계산한다

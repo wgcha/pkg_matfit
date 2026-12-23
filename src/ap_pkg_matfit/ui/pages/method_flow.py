@@ -296,7 +296,7 @@ class MethodFlow:
         cb.blockSignals(True)
         cb.clear()
         for mid in self._methods:
-            cb.addItem(cm.method_label(mid, self._statuses, self.noun), mid)
+            cb.addItem(cm.method_label(mid, self._statuses), mid)
         if self._method_id:
             cb.setCurrentIndex(cb.findData(self._method_id))
         cb.blockSignals(False)

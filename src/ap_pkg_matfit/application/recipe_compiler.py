@@ -406,13 +406,17 @@ class RecipeCompiler:
             link = link_for(c)
             if link is not None and link.auto_velocity:      # 하중을 데이터 끝 변위에서 정하는 연결: 끝이 0 이하면 처음 값이 남는다
                 try:
-                    end = float(load_observation(self._files, rel).target.x[-1])
+                    curve = load_observation(self._files, rel).target
+                    end, peak = float(curve.x[-1]), float(max(curve.y, key=abs))
                 except MatfitError as e:
                     bad(path, f"케이스 {c.case_id}의 시험 데이터를 읽지 못했습니다: {e.message}", e.code)
                 else:
                     if not end > 0:
                         bad(path, f"케이스 {c.case_id}: 데이터의 끝 변위가 {end:g} mm라 하중을 정할 수 없습니다 — 변위가 0보다 커지게 "
                                   "'3. 시험 케이스·데이터'에서 'x 부호 반전'을 켜고 다시 등록하세요")
+                    if peak < 0:                         # 압축을 음수로 적는 장비: 해석 하중은 양수라 비교할 수 없다
+                        bad(path, f"케이스 {c.case_id}: 데이터의 하중이 음수라(최대 크기 {peak:g} N) 해석과 비교할 수 없습니다 — 하중이 "
+                                  "0보다 커지게 '3. 시험 케이스·데이터'에서 '하중 부호 반전'을 켜고 다시 등록하세요")
             return ArtifactRef(c.dataset_id, rel, "dataset_meta", 1, sha256_bytes(data))
 
         stages: list[StagePlan] = []

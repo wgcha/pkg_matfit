@@ -312,13 +312,20 @@ class TapeRecipeLink(RecipeLink):
         return self.with_link(case, r.recipe_id, r.recipe_hash), r
 
 
+_ARM_VALUES = (("static_e", "탄성계수"), ("nu", "푸아송비"), ("rho", "밀도"))
+
+
+def missing_arm_text(values: Mapping[str, float], material: str) -> str:
+    """판의 재료 값이 비어 하중을 계산하지 못하는 이유(다 있으면 빈 글)."""
+    missing = [label for name, label in _ARM_VALUES if f"{material}.{name}" not in values]
+    return "" if not missing else (f"판 재료 {material!r}의 {'·'.join(missing)} 값이 없어 하중을 계산할 수 없습니다 — "
+                                   "시편 설계 탭에서 넣으세요")
+
+
 def _arm(values: Mapping[str, float], material: str) -> ArmElastic:
-    names = (("static_e", "탄성계수"), ("nu", "푸아송비"), ("rho", "밀도"))
-    missing = [label for name, label in names if f"{material}.{name}" not in values]
-    if missing:
-        raise invalid(f"판 재료 {material!r}의 {'·'.join(missing)} 값이 없어 하중을 계산할 수 없습니다 — 시편 설계 탭에서 넣으세요",
-                      f"baseline.{material}")
-    e, nu, rho = (float(values[f"{material}.{name}"]) for name, _label in names)
+    if why := missing_arm_text(values, material):
+        raise invalid(why, f"baseline.{material}")
+    e, nu, rho = (float(values[f"{material}.{name}"]) for name, _label in _ARM_VALUES)
     return ArmElastic(e, nu, rho)
 
 
@@ -424,4 +431,4 @@ class TapeRecipeService(MethodStore[TapeMethod, TapeRecipe]):
 
 
 __all__ = ["TAPE_FOLDER", "TAPE_LINK", "TapeMethod", "TapePreview", "TapeRecipe", "TapeRecipeLink", "TapeRecipeService",
-           "changed_reason", "load_tape_recipe", "method_path", "tape_geometry", "tape_recipe_hash", "used_jig"]
+           "changed_reason", "load_tape_recipe", "method_path", "missing_arm_text", "tape_geometry", "tape_recipe_hash", "used_jig"]
