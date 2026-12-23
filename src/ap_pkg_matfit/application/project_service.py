@@ -14,6 +14,7 @@ from typing import Iterable, Iterator, Mapping, Sequence
 import numpy as np
 
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.cohesive import COHESIVE, uses_param
 from ap_pkg_matfit.domain.curves import (
     AxisKind, BandSpec, CurveBand, CurveSeries, FailureRule, InstrumentQC, build_band,
     compute_instrument_qc, detect_failure,
@@ -83,14 +84,17 @@ def fit_key_conflicts(model: object, baseline: ParameterSet, modes: Mapping[str,
                       probe: Mapping[str, float]) -> dict[str, str]:
     """탐색해도 소용없거나 실행에서 실패할 피팅 키 → 이유. 탐색 범위 계산과 무관한 판정 전용 검사다.
 
-    - plastic 모드 재료의 침식 키: 카드에 쓰이지 않는다(규칙 검사).
+    - plastic 모드 재료의 침식 키, 그 모드가 쓰지 않는 점착 요소 키(`uses_param`): 카드에 쓰이지 않는다(규칙 검사).
     - 기준값에 후보 값(`probe`: 기준값 또는 범위 가운데)을 넣어 재료 모델로 한 번 해석해, 그 키 자체가 원인인
       오류(예: 경화식 재료의 sigma_y·etan)가 나면 그 메시지. 기준값만으로도 나는 오류는 키 탓으로 보지 않는다.
       `probe`에는 `keys` 밖의 함께 탐색할 키 값을 넣어도 된다(판정은 `keys`만)."""
     out: dict[str, str] = {}
     for k in keys:
         mat, _, name = k.partition(".")
-        if modes.get(mat) == "plastic" and name in EROSION_PARAMS:
+        if not uses_param(modes.get(mat, "auto"), name):
+            out[k] = ("점착 요소(cohesive) 재료의 카드에 쓰이지 않는 값" if modes.get(mat) == COHESIVE
+                      else "점착 요소(cohesive) 재료에만 쓰는 값")
+        elif modes.get(mat) == "plastic" and name in EROSION_PARAMS:
             out[k] = "plastic 모드 재료는 침식 키가 카드에 쓰이지 않음(PKG 재료 모드를 plastic_erosion으로)"
     rest = [k for k in keys if k not in out and k in probe]
     resolve = getattr(model, "resolve", None)
@@ -1074,8 +1078,9 @@ class ProjectService:
     def fit_key_options(self, role: str, package_id: str | None = None) -> tuple["FitKeyOption", ...]:
         """4번 피팅 키 목록: 시험 조합과 무관하게 항상 PKG 재료(적층 층·가져온 모델 연결) × 재료 모델의 모든 파라미터.
         재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic)에서 탐색할 수 없는 키는 빼지 않고
-        `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 범위 = 탐색 범위 또는
-        모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의 재료만 후보로 낸다(다른 PKG 재료는 숨김)."""
+        `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 점착 요소 `coh_*`는
+        cohesive 재료에만 낸다. 범위 = 탐색 범위 또는 모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의
+        재료만 후보로 낸다(다른 PKG 재료는 숨김)."""
         m = self.load()
         specs = self.material_specs()
         mats: set[str] = set()
@@ -1099,6 +1104,8 @@ class ProjectService:
         raw_names = {lk.material: self._card_name(lk) for lk in m.material_cards if lk.kind == "raw"}
         for mat in sorted(mats):
             for name, spec in specs.items():
+                if not uses_param(modes.get(mat, "auto"), name):
+                    continue            # 이 재료 모드에 없는 파라미터(점착 요소 `coh_*` 등)는 행으로도 내지 않는다
                 k = f"{mat}.{name}"
                 sr = spec.role  # type: ignore[attr-defined]
                 if mat in raw_names:

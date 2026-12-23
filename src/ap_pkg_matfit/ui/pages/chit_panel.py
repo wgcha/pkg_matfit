@@ -2,7 +2,8 @@
 stage18e-recipe-split-ui.md §2).
 
 화면은 2단계 공통 틀(`test_panel.TestPanelFrame`: 단계 표시줄·시험 레시피 줄·하위 탭 순서·버튼·배지·3D·메쉬 검사)
-위에 소형충격 칸만 채운다. 위 줄: [방법 ▾ "chit_rear · 확정 1/2"] [새 ID] [새로 만들기] [복사] [삭제].
+위에 소형충격 칸만 채운다. 위 줄: [방법 ▾ "chit_rear · 확정 1/2"] [새 ID] [새로 만들기] [복사] [삭제],
+그 아래 라이브러리 상태 줄(단계 25, `RecipeLibraryActions`).
 하위 탭: 시험기(가져오기·파트 역할·인터페이스, 둘 다 바꾸면 바로 저장) → 위치 조건(조건 1개 = 방법 1개: 하중 조건·방향·
 타점, [타점 적용]·[조건 추가] = `copy_method` 후 타점 적용·저장) → 지그·치수(받침판/지지·PCB·팁·메쉬·마찰 = 방법 값)
 → 케이스별 하중(조건 = 방법 ID, PKG = 그 방법 적용 PKG) → 적용 PKG(☑ 바꾸면 바로 저장) → 조합 현황(행 PKG × 열 방법).
@@ -37,6 +38,7 @@ from ap_pkg_matfit.application.rig_service import section_force
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, chit_model as cm, combo_model as km, theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -45,12 +47,12 @@ from ap_pkg_matfit.ui.mesh_view import ROLE_COLORS
 from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable
 from ap_pkg_matfit.ui.pages.combo_tabs import AppliesTable, ComboLinkState, ComboMatrix
 from ap_pkg_matfit.ui.pages.friction_box import FrictionBox
+from ap_pkg_matfit.ui.pages.recipe_library_actions import RecipeLibraryActions
 from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, REDO
 from ap_pkg_matfit.ui.pages.test_panel import (FIELD_WIDTH, CheckRow, PanelContext, TestPanelFrame, ask,
                                                fmt_value, load_tab_widgets, pkg_step_or_todo, say)
 from ap_pkg_matfit.ui.view_models import describe_error
 
-STANDIN_ID = "chit_standin"
 KIND = cm.RIG_LINK_KIND                 # 이 패널이 다루는 시험 레시피 연결 종류("rig")
 PART_COLUMNS = ("PID", "이름", "요소", "절점", "외곽 상자(bbox) [mm]", "출처", "역할")
 C_ROLE = len(PART_COLUMNS) - 1
@@ -77,7 +79,7 @@ class ComboPreview:
     issues: tuple[Any, ...] = ()
 
 
-class ChitPanel(ComboLinkState, TestPanelFrame):
+class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
     """소형충격(CHIT) 서브탭: 공통 틀(`TestPanelFrame`)을 시험기·위치 조건(타점)·지그·PCB·팁·하중·적용 PKG·조합 현황으로
     채운다(방법·조합 화면)."""
 
@@ -112,6 +114,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
 
         # ---------------------------------------------------------- 시험 레시피 줄
         self.show_method_buttons()
+        self.init_library(KIND, getattr(app, "recipe_library", None) if self.svc is not None else None)
         self.new_id_edit.setToolTip(ID_TIP)
         self.new_btn.setToolTip("시험기 탭의 시험기·위치 조건 탭의 하중 조건·방향으로 새 시험 레시피를 만듭니다(대체 파트 "
                                 "치수로 채움, 프로젝트 PKG 전부 적용).")
@@ -487,6 +490,7 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
                 self._issues_by = tuple(self.svc.method_issues(self._method_id))
             except MatfitError:
                 self._issues_by = ()
+        self.read_library()
 
     def _mine(self) -> dict[str, Any]:
         """지금 방법의 조합 상태(PKG → ComboStatus)."""
@@ -778,12 +782,12 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
     def use_standin(self) -> bool:
         """내장 대역 시험기(`App.standin_rig`). 이미 가져왔으면 그것을 고른다."""
         assert self.rigs is not None
-        if any(r.model.rig_id == STANDIN_ID for r in self.rigs.list()):
-            self.select_rig(STANDIN_ID)
+        if any(r.model.rig_id == STANDIN_RIG_ID for r in self.rigs.list()):
+            self.select_rig(STANDIN_RIG_ID)
             self.show_tab("rig")
-            self._say(f"대역 시험기 {STANDIN_ID}(이미 가져옴)", "success")
+            self._say(f"대역 시험기 {STANDIN_RIG_ID}(이미 가져옴)", "success")
             return True
-        return self.import_rig(str(self._app.standin_rig), STANDIN_ID)
+        return self.import_rig(str(self._app.standin_rig), STANDIN_RIG_ID)
 
     def current_rig(self) -> Any:
         rid = self.rig_combo.currentData()
@@ -1319,6 +1323,22 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
                                                    if loose and not todo else ""))
         self.point_new_btn.setEnabled(m is not None and not busy)
         self.sync_primary()
+        self.sync_library_bar()
+
+    # ---- 라이브러리(`RecipeLibraryActions`)
+    def library_dirty(self) -> bool:
+        return self.form_dirty or self.interface_pending    # 하중 편집은 시험 레시피 값이 아니다
+
+    def flush_library(self, why: str) -> bool:
+        return self._flush_interface() and self.flush(why)
+
+    def library_rigs(self) -> tuple[list[tuple[str, str]], str]:
+        cb = self.rig_combo
+        return [(cb.itemData(i), cb.itemText(i)) for i in range(cb.count())], str(cb.currentData() or "")
+
+    def show_library_method(self, method_id: str) -> None:
+        self._method_id = method_id
+        self.reload()                                   # 시험기가 늘었거나 설정이 바뀌었을 수 있어 시험기 목록부터
 
     def task_finished(self) -> None:
         """배경 작업이 켜 둔 버튼을 지금 상태로 다시 맞춘다(확정할 것이 없으면 끔)."""
@@ -1650,5 +1670,5 @@ class ChitPanel(ComboLinkState, TestPanelFrame):
         return self._diagram_widgets.get(id(widget))
 
 
-__all__ = ["ChitPanel", "STANDIN_ID"]
+__all__ = ["ChitPanel"]
 

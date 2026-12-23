@@ -7,7 +7,7 @@ import pytest
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.ui.view_models import (RecipeDraft, best_candidate_errors, build_stage_recipe, load_recipe_dict,
-                                          parse_study_spec, stage_ids, status_label, to_project_relative)
+                                          run_time_text, stage_ids, status_label, to_project_relative)
 from tests.fixtures.make_project import recipe_text
 
 
@@ -40,5 +40,4 @@ def test_misc_helpers(tmp_path):
     assert to_project_relative(tmp_path, "recipes/a.yaml") == "recipes/a.yaml"
     with pytest.raises(MatfitError):
         to_project_relative(tmp_path, str(Path(tmp_path).parent / "other.yaml"))
-    with pytest.raises(MatfitError):
-        parse_study_spec({"study_id": "x"})
+    assert run_time_text("", "run-20261208T090000Z-ab12cd") == run_time_text("2026-12-08T09:00:00Z", "x")

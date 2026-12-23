@@ -26,6 +26,7 @@ IMPACT_AXES: tuple[str, ...] = ("-x", "+x", "-y", "+y", "-z", "+z")
 ELEMENT_KINDS: tuple[str, ...] = ("hex8", "penta6", "tet4", "tet10")
 
 REPLACE_PATTERNS: tuple[str, ...] = (r"^JIG_SUPPORT", r"^BENDING_JIG", r"^PCB", r"^TIP")   # IGNORECASE, 이름 strip 후
+STANDIN_RIG_ID = "chit_standin"             # 프로그램 내장 대역 시험기의 ID(내장 원본 resources/rigs/<ID>/rig.k)
 OWNED_KEYWORD_PREFIXES: tuple[str, ...] = ("*CONTROL_TERMINATION", "*DATABASE_", "*TITLE", "*KEYWORD", "*END")
 
 # 시편 패키지 파트(프로그램이 새로 만든다): 치수 유도에 쓰지 않도록 replace가 아니라 drop(이슈 #15)
@@ -207,6 +208,35 @@ def suggest_roles(parts: Sequence[RigPart]) -> tuple[tuple[int, PartRole], ...]:
                           else "drop" if any(r.match(name) for r in _DROP_RE) else "fixed")
         out.append((int(p.pid), role))
     return tuple(out)
+
+
+def rig_config_issues(model: RigModel, config: RigConfig) -> tuple[Issue, ...]:
+    """시험기 설정이 이 시험기 원본에 맞는지 검사(역할 = 모든 PID 한 번씩, 장착 파트·단면 센서 = fixed, 접촉 = 있는 cid).
+    path는 `RigConfig` 기준. 시험 레시피 검사와 시험기 설정 맞춤(다른 원본에서 온 설정)이 같이 쓴다."""
+    issues: list[Issue] = []
+
+    def bad(path: str, msg: str) -> None:
+        issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
+
+    if config.rig_sha256 != model.sha256:
+        bad("rig_sha256", "초안의 rig 해시가 가져온 rig 원본과 다르다")
+    pids = sorted(p.pid for p in model.parts)
+    role_pids = [pid for pid, _ in config.roles]
+    if sorted(role_pids) != pids or len(set(role_pids)) != len(role_pids):
+        bad("roles", "역할은 rig의 모든 PID를 정확히 한 번씩 가져야 한다")
+    roles = dict(config.roles)
+    for pid, role in config.roles:
+        if role not in PART_ROLES:
+            bad(f"roles.{pid}", f"알 수 없는 역할: {role!r}")
+    mount = config.interface.mount_pid
+    if roles.get(mount) != "fixed":
+        bad("interface.mount_pid", f"장착 파트 {mount}는 rig의 fixed 파트여야 한다")
+    f = config.interface.force
+    if f.contact == "rig" and f.entity_id not in {c.cid for c in model.contacts}:
+        bad("interface.force.entity_id", f"rig에 없는 접촉 cid: {f.entity_id}")
+    if f.contact == "section" and roles.get(f.entity_id) != "fixed":
+        bad("interface.force.entity_id", f"단면 센서 파트 {f.entity_id}는 rig의 fixed 파트여야 한다")
+    return tuple(issues)
 
 
 # ---------------------------------------------------------------- 정준 좌표

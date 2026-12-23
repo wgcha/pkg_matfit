@@ -26,9 +26,13 @@
 | 18 E | [stage18e-recipe-split-ui.md](stage18e-recipe-split-ui.md) | 분리 화면(E): PKG 고르기·복사(E0), 방법 줄·적용 PKG·조합 현황 탭, 조건·PKG 하중 표, 3단계 조합 상태·4단계 PKG 거름 |
 | 18 D | [stage18d3-v1-migration.md](stage18d3-v1-migration.md) | v1→v2 한 번 변환(복사본·legacy_v1·조합 재확정·원본 불변), schema 2·MIGRATION_REQUIRED, 옛 시험 레시피 API·화면 삭제(D3a·D3b) |
 | 19 | [stage19-virtual-verify.md](stage19-virtual-verify.md) | 가상검증 백엔드(V1): 설계안(PKG + 재료 키별 카드 바꿔 끼우기) × 케이스, 확정 조합 칸만 실행·제외 사유, 실행 모드 verify(같은 RunService·분리 worker·실패 칸만 재개), 결과 파일·조회 API |
+| 19 B | [stage19b-verify-ui.md](stage19b-verify-ui.md) | 가상검증 화면(V2): '4. 해석 계획', 4·5·6번 하위 탭 [최적화 \| 가상검증] 연동, 설계안·설계안별 카드 덮어쓰기·케이스·실행(45f), 진행 격자·잡 로그(45g), 결과 표·겹친 곡선(45h), [선택 Stage만 실행], 6번 옛 하위 탭 삭제, 격자 표시 수정(V2a) · 재료카드 라이브러리에 등록·가상검증 리포트(V2b) |
 | 20 | [stage20-agent-tools.md](stage20-agent-tools.md) | 에이전트 도구(MCP): 도구 계층·등급·봉투·감사 로그, 결과 요약(digest·플래그), `matfit tools` CLI(A1), 쓰기 도구·정책(A2), `matfit mcp` 서버·하위 호환(A3) |
 | 21 | [stage21-remote-gateway.md](stage21-remote-gateway.md) | 원격 HPC 게이트웨이 실행기(SLURM, REST 업로드·제출·폴링·결과), 토큰 보관, 재시작 시 원격 잡 다시 붙잡기 |
 | 22 | [stage22-material-knowledge.md](stage22-material-knowledge.md) | 재료 지식: 계열 카탈로그(기본 < 팀 < 사용자)·물리 타당성 가드(Lock·승인·발행)·카탈로그 탐색 한계(K1), 재료 추천(K2), 변수 선택(K3), 피팅 이력(K4), 에이전트 도구(K5) |
+| 23 | [stage23-remote-watchdog.md](stage23-remote-watchdog.md) | 원격 HPC 잡 전달 감시자: 등록 확인(3분·연속 부재)·안전한 재제출(옛 잡 취소, 최대 2회)·진척·회로 차단·POST 전 기록 |
+| 25 | [stage25-recipe-library.md](stage25-recipe-library.md) | 시험 레시피 라이브러리(전역): 조건만 버전으로 저장, 기본 레시피 5개, 불러오기·등록(갱신)·새 버전 바꾸기, 시험기 설정 맞춤, 종류별 어댑터 |
+| 26 | [stage26-tape-cohesive.md](stage26-tape-cohesive.md) | 테이프 cohesive 재료(T1): `plastic_erosion@1`의 `cohesive` 모드(`coh_*`)·`*MAT_240` 카드·점착제 공개 값·요소 1개 확인 덱(`matfit cohesive deck`·`compare`) |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 
 ## 1. 레이어 위치와 import 규칙

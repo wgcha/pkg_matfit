@@ -77,9 +77,15 @@ def test_decks_equal_after_conversion_and_source_untouched(tmp_path, scenario):
 
 
 @pytest.mark.parametrize("template_id", V.TEMPLATES)
-def test_new_v2_template_decks_equal_v1_template(tmp_path, template_id):
-    """"새 템플릿" 열: v2 템플릿(방법·조합) + 예시 CHIT 케이스의 덱 == v1 템플릿 덱."""
+def test_new_v2_template_decks_equal_v1_template(tmp_path, template_id, monkeypatch):
+    """"새 템플릿" 열: v2 템플릿(방법·조합) + 예시 CHIT 케이스의 덱 == v1 템플릿 덱.
+
+    PCB 기본 물성은 2026-12-21에 Al → PCB 대표값으로 바뀌었다. v1 빌더는 옛 Al을 쓰므로 여기서는 v1 시절 기본값으로
+    맞춰 템플릿 구조(방법·조합·예시 케이스)의 덱 동등성만 본다."""
     from ap_pkg_matfit.application import project_templates as pt
+    from ap_pkg_matfit.domain import chit_geometry
+
+    monkeypatch.setattr(chit_geometry, "DEFAULT_PCB_ELASTIC", chit_geometry.DEFAULT_ELASTIC)
 
     info = V.build_v1(tmp_path / "v1", f"tpl_{template_id}")
     app = v2_app(tmp_path / "v2")

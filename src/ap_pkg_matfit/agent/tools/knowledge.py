@@ -17,7 +17,7 @@ import math
 import re
 from dataclasses import replace
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from ap_pkg_matfit.application.agent_approvals import MAX_REQUESTS_PER_SESSION, ApprovalStore, request_rel
 from ap_pkg_matfit.application.events import RunStatus
@@ -40,6 +40,8 @@ FAMILY_ID_MAX = 60
 MAX_FAMILIES = 60
 MAX_PARAMS = 30
 MAX_SOURCES = 40
+MAX_ALIASES = 40
+TITLE_MAX = 80                     # 출처 제목(서지 전체는 카탈로그 파일에 있다)
 MAX_FIT_KEYS = 40
 MAX_CASE_IDS = 50
 MAX_GROUPS = 8
@@ -50,6 +52,7 @@ MAX_CAUSES = 12
 MAX_ITEMS = 40
 VALUES_MAX = 800
 NOTE_MAX = 300
+MAX_LIMIT_REASONS = 10
 MAX_BUDGET = 2000
 KEYS_TEXT_MAX = 40 * 82
 CASES_TEXT_MAX = 50 * 82
@@ -57,6 +60,7 @@ CONFIDENCES = ("high", "medium", "low")
 PARAM_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 GRADE_RANK = {"ok": 0, "unclassified": 1, "caution": 2, "at_limit": 3, "unphysical": 4}
 HUMAN_HINT = ("request_human_action",)
+RULE_NOTE = "한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · "
 
 
 def _hints(**by_code: tuple[str, ...]) -> Mapping[str, tuple[str, ...]]:
@@ -67,6 +71,21 @@ def _pair(p: object) -> list[float] | None:
     if not isinstance(p, (tuple, list)) or len(p) != 2:
         return None
     return [float(p[0]), float(p[1])]
+
+
+class _Clip:
+    """신뢰하지 않는 칸의 글·목록 자르기: 하나라도 잘리면 `cut`이 True(그 칸의 `untrusted.truncated`)."""
+
+    def __init__(self) -> None:
+        self.cut = False
+
+    def text(self, text: object, limit: int) -> str:
+        self.cut |= len(" ".join(str(text or "").split())) > limit
+        return clip_text(text, limit)
+
+    def items(self, items: Sequence[Any], limit: int) -> list[Any]:
+        self.cut |= len(items) > limit
+        return list(items[:limit])
 
 
 def _knowledge(ctx: ToolContext) -> Any:
@@ -134,11 +153,14 @@ def _family_detail(kn: Any, fam: Any, include_sources: bool) -> dict[str, Any]:
         "identifiable_by": [{"param": p, "tests": list(t)} for p, t in fam.identifiable_by],
         "history": _history_rows(kn, fam.family_id)}
     # 로컬 층에서 올 수 있는 글(이름·별칭·not_aliases·메모·한계 변경 이유·출처 서지)은 신뢰하지 않는 칸에만
+    clip = _Clip()
     untrusted: dict[str, Any] = {
-        "label_ko": clip_text(fam.label_ko, 80) if local else None,
-        "aliases": [clip_text(a, 60) for a in fam.aliases[:30]],
-        "not_aliases": [clip_text(a, 60) for a in fam.not_aliases[:30]],
-        "notes": [{"param": e.name, "note": clip_text(e.note, 160), "limit_reason": clip_text(e.limit_reason, 160)}
+        "label_ko": clip.text(fam.label_ko, 80) if local else None,
+        "aliases": [clip.text(a, 60) for a in clip.items(fam.aliases, MAX_ALIASES)],
+        "not_aliases": [clip.text(a, 60) for a in clip.items(fam.not_aliases, MAX_ALIASES)],
+        # 규칙 한계를 풀어 쓴 앞머리는 src의 rule_half_double 제목과 같은 말이라 뺀다
+        "notes": [{"param": e.name, "note": clip.text(e.note.removeprefix(RULE_NOTE), 160),
+                   "limit_reason": clip.text(e.limit_reason, 160)}
                   for e in fam.params if e.note or e.limit_reason]}
     if include_sources:
         rows = []
@@ -148,16 +170,17 @@ def _family_detail(kn: Any, fam: Any, include_sources: bool) -> dict[str, Any]:
             if s is None:
                 continue
             shown = _trusted(s.layer)
-            rows.append({"source_id": s.source_id, "kind": s.kind, "title": clip_text(s.title, 120) if shown else None,
+            rows.append({"source_id": s.source_id, "kind": s.kind, "title": clip_text(s.title, TITLE_MAX) if shown else None,
                          "year": s.year, "doi": clip_text(s.doi, 100) if shown else None,
-                         "url": clip_text(s.url, 200) if shown else None, "layer": s.layer})
+                         # DOI가 있으면 주소는 비운다(같은 문헌)
+                         "url": clip_text("" if s.doi else s.url, 200) if shown else None, "layer": s.layer})
             if not shown:
-                texts.append({"source_id": s.source_id, "title": clip_text(s.title, 120), "doi": clip_text(s.doi, 100),
-                              "url": clip_text(s.url, 200)})
+                texts.append({"source_id": s.source_id, "title": clip.text(s.title, TITLE_MAX), "doi": clip.text(s.doi, 100),
+                              "url": clip.text(s.url, 200)})
         data["sources"] = rows[:MAX_SOURCES]
         data["sources_more"] = max(len(rows) - MAX_SOURCES, 0)
-        untrusted["sources"] = texts[:MAX_SOURCES]
-    untrusted["truncated"] = False
+        untrusted["sources"] = clip.items(texts, MAX_SOURCES)
+    untrusted["truncated"] = clip.cut
     data["untrusted"] = untrusted
     # 신뢰하지 않는 칸부터 줄이고(잘리면 truncated·<key>_more), 그래도 넘으면 바깥 목록
     fit_untrusted(data, ("notes", "sources", "aliases", "not_aliases"))
@@ -178,12 +201,13 @@ def _material_knowledge(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     shown = list(cat.families)[:MAX_FAMILIES]
     fams = [{"family_id": f.family_id, "label_ko": clip_text(f.label_ko, 80) if _trusted(f.layer) else None,
              "group": f.group, "layer": f.layer, "params_n": len(f.params)} for f in shown]
+    clip = _Clip()
+    labels = [{"family_id": f.family_id, "label_ko": clip.text(f.label_ko, 80)} for f in shown if not _trusted(f.layer)]
     data = {"catalog_fingerprint": cat.fingerprint, "temperature": cat.temperature, "units": cat.units,
             "layers": layers, "groups": [{"group": g, "label": clip_text(lbl, 40)} for g, lbl in cat.groups],
             "families": fams, "families_more": max(len(cat.families) - MAX_FAMILIES, 0),
             # 팀·사용자 층 family 이름은 신뢰하지 않는 칸에만(K5 검증 수정)
-            "untrusted": {"labels": [{"family_id": f.family_id, "label_ko": clip_text(f.label_ko, 80)}
-                                     for f in shown if not _trusted(f.layer)], "truncated": False}}
+            "untrusted": {"labels": labels, "truncated": clip.cut}}
     fit_untrusted(data, ("labels",))
     return fit_budget(data, ("families",))
 
@@ -321,14 +345,15 @@ def _verdict_rows(verdict: Any) -> dict[str, Any]:
     # 로컬 층의 한계 변경 이유(사람이 쓴 글)는 문장에서 빼고 untrusted 아래에만. 계열 이름(로컬 층 family는 사람이 쓴
     # 글)도 문장에 넣지 않는다 — 판정 문장은 family ID만(K5 검증 수정)
     clean = replace(verdict, labels=(), findings=tuple(replace(f, limit_reason="") for f in verdict.findings))
-    reasons = list({f.key: clip_text(f.limit_reason, 160) for f in fs if f.limit_reason}.items())
+    clip = _Clip()
+    reasons = [{"key": k, "limit_reason": clip.text(r, 160)} for k, r in clip.items(
+        list({f.key: f.limit_reason for f in fs if f.limit_reason}.items()), MAX_LIMIT_REASONS)]
     return {"worst": str(verdict.worst), "catalog_fingerprint": verdict.catalog_fingerprint,
             "temperature": verdict.temperature, "findings": rows[:MAX_FINDINGS],
             "findings_more": max(len(rows) - MAX_FINDINGS, 0), "unclassified": list(verdict.unclassified)[:MAX_UNCLASSIFIED],
             "unchecked_n": len(verdict.unchecked), "causes": causes[:MAX_CAUSES],
             "messages": [clip_text(t, 240) for t in verdict_lines(clean)[:MAX_NOTES]],
-            "untrusted": {"limit_reasons": [{"key": k, "limit_reason": r} for k, r in reasons[:10]],
-                          "truncated": False}}
+            "untrusted": {"limit_reasons": reasons, "truncated": clip.cut}}
 
 
 def _lock_block(app: Any, run_id: str, stage_id: str, verdict: Any, problem: str) -> dict[str, Any] | None:

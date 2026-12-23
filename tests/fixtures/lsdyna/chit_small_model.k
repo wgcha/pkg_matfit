@@ -1328,7 +1328,7 @@ $#     mid        ro         e        pr        da        db         k
 *MAT_ELASTIC_TITLE
 matfit_pcb
 $#     mid        ro         e        pr        da        db         k
-   9000102    2.7e-9   70000.0      0.33       0.0       0.0       0.0
+   9000102   1.95e-9   24000.0       0.2       0.0       0.0       0.0
 *SET_PART_LIST
 $# fixtures
 $#     sid       da1       da2       da3       da4    solver
