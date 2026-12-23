@@ -108,13 +108,15 @@ def is_tape(pkg: PackageSpec) -> bool:
 IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1",)
 IMPORTED_UNSUPPORTED_MSG = ("가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 "
                             "지지·압자 접촉면과 스팬 검사가 정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
+TAPE_TESTS: tuple[str, ...] = ("tape.static@1",)
 TAPE_UNSUPPORTED_MSG = "테이프 시편은 이 시험에 쓸 수 없습니다 — PKG를 고르세요"
+TAPE_ONLY_MSG = "PKG는 이 시험에 쓸 수 없습니다 — 테이프 시편(DCB·ENF)을 고르세요"
 
 
 def package_test_issue(pkg: PackageSpec, test_id: str) -> Issue | None:
     """이 PKG·시편을 그 시험에 쓸 수 있으면 None, 없으면 이유(시험과 시편의 짝은 이 함수만 정한다)."""
-    if is_tape(pkg):
-        msg = TAPE_UNSUPPORTED_MSG
+    if is_tape(pkg) != (test_id in TAPE_TESTS):
+        msg = TAPE_UNSUPPORTED_MSG if is_tape(pkg) else TAPE_ONLY_MSG
     elif is_imported(pkg) and test_id not in IMPORTED_TESTS:
         msg = IMPORTED_UNSUPPORTED_MSG
     else:
@@ -220,7 +222,7 @@ class Geometry:
     width_mm: float
     jigs: tuple[RigidCylinder, ...]
     initial_gap_mm: float
-    flexure: FlexureGeometry
+    flexure: FlexureGeometry | None          # None = 보의 굽힘 응력 식이 맞지 않는 시편(테이프)
     jig: JigProfile                          # 사용한 지그 프로필: 메쉬 분할·검사 허용차의 출처
     chit: ChitAssembly | None = None         # impact.chit@1 조립 형상(정준 좌표). 그 외 None
     # 3점굽힘 안착: along_length면 length_mm·width_mm가 PKG 폭·길이(span 방향이 x). 지그 x = span_offset_mm 기준

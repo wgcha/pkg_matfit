@@ -95,12 +95,7 @@ def validate_assembly(coupon: TapeCoupon, jig: TapeStaticJig) -> tuple[Issue, ..
     own = coupon_issues(coupon)
     out.items += [i for i in own if i.severity == "error"]
     sized = not {i.path for i in out.items} & {f"coupon.{name}" for name, _label in COUPON_SIZES}
-    meshed = out.sizes(jig.mesh, "jig.mesh", _MESH_SIZES)
-    lo, hi = ARM_ELEMENTS_RANGE
-    n = jig.mesh.arm_elements
-    if not (isinstance(n, int) and not isinstance(n, bool) and lo <= n <= hi):
-        out.bad("jig.mesh.arm_elements", f"판 두께 방향 요소 수는 {lo} ~ {hi} 사이의 정수여야 합니다(넣은 값 {_show(n)})")
-        meshed = False
+    meshed = _check_mesh(out, jig.mesh)
     if coupon.kind == "dcb":
         sized = _check_dcb(out, coupon, jig.dcb, sized)
     elif coupon.kind == "enf":
@@ -113,6 +108,24 @@ def validate_assembly(coupon: TapeCoupon, jig: TapeStaticJig) -> tuple[Issue, ..
     if sized:
         out.items += [i for i in own if i.severity == "warning"]
     return tuple(out.items)
+
+
+def jig_issues(jig: TapeStaticJig) -> tuple[Issue, ...]:
+    """시편 없이 볼 수 있는 지그·마찰·메쉬 값의 오류·경고(DCB·ENF 모두). 시편 치수와의 관계는 `validate_assembly`가 본다."""
+    out = _Issues()
+    _check_mesh(out, jig.mesh)
+    _check_dcb_jig(out, jig.dcb)
+    _check_enf_jig(out, jig)
+    return tuple(out.items)
+
+
+def _check_mesh(out: _Issues, m: TapeMeshSpec) -> bool:
+    ok = out.sizes(m, "jig.mesh", _MESH_SIZES)
+    (lo, hi), n = ARM_ELEMENTS_RANGE, m.arm_elements
+    if not (isinstance(n, int) and not isinstance(n, bool) and lo <= n <= hi):
+        out.bad("jig.mesh.arm_elements", f"판 두께 방향 요소 수는 {lo} ~ {hi} 사이의 정수여야 합니다(넣은 값 {_show(n)})")
+        ok = False
+    return ok
 
 
 def _element_estimate(coupon: TapeCoupon, jig: TapeStaticJig) -> float:
@@ -136,8 +149,8 @@ def _element_estimate(coupon: TapeCoupon, jig: TapeStaticJig) -> float:
     return arms + cells(coupon.length_mm, m.size_x_mm) * ny + rollers      # 테이프와 필름이 한 층을 채운다
 
 
-def _check_dcb(out: _Issues, coupon: TapeCoupon, d: DcbJig, sized: bool) -> bool:
-    """DCB 지그 검사. 치수에 오류가 없으면 참."""
+def _check_dcb_jig(out: _Issues, d: DcbJig) -> bool:
+    """시편과 무관한 DCB 지그 검사. 치수에 오류가 없으면 참."""
     out.choice("jig.dcb.load_mode", "하중 방식", d.load_mode, LOAD_MODES)
     out.choice("jig.dcb.material", "블록 재질", d.material, BLOCK_MATERIALS)
     jig_ok = out.sizes(d, "jig.dcb", _DCB_SIZES)
@@ -148,6 +161,12 @@ def _check_dcb(out: _Issues, coupon: TapeCoupon, d: DcbJig, sized: bool) -> bool
             out.bad("jig.dcb.pin_height_mm", f"핀 높이 {_show(d.pin_height_mm)} mm는 블록 높이 "
                                              f"{_show(d.block_height_mm)} mm{limit} 합니다")
             jig_ok = False
+    return jig_ok
+
+
+def _check_dcb(out: _Issues, coupon: TapeCoupon, d: DcbJig, sized: bool) -> bool:
+    """DCB 지그 검사. 치수에 오류가 없으면 참."""
+    jig_ok = _check_dcb_jig(out, d)
     if jig_ok and sized and d.block_length_mm >= coupon.crack_length_mm - _TOL:
         out.bad("jig.dcb.block_length_mm", f"블록 길이 {_show(d.block_length_mm)} mm는 균열 길이 "
                                            f"{_show(coupon.crack_length_mm)} mm보다 짧아야 합니다")
@@ -159,8 +178,8 @@ def _left_support_x(coupon: TapeCoupon, e: EnfJig) -> float:
     return (float(coupon.length_mm) - float(e.span_mm)) / 2.0 - float(e.specimen_offset_mm)
 
 
-def _check_enf(out: _Issues, coupon: TapeCoupon, jig: TapeStaticJig, sized: bool) -> bool:
-    """ENF 지그·마찰 검사. 치수에 오류가 없으면 참(이때만 경고를 낸다)."""
+def _check_enf_jig(out: _Issues, jig: TapeStaticJig) -> bool:
+    """시편과 무관한 ENF 지그·마찰 검사. 치수에 오류가 없으면 참."""
     e = jig.enf
     out.choice("jig.enf.material", "롤러 재질", e.material, JIG_MATERIALS)
     out.items += friction_issues(jig.friction_static, jig.friction_dynamic, jig.friction_decay, "jig.friction")
@@ -173,7 +192,13 @@ def _check_enf(out: _Issues, coupon: TapeCoupon, jig: TapeStaticJig, sized: bool
         out.bad("jig.enf.support_radius_mm", f"두 받침 롤러가 겹칩니다: 반지름 {_show(e.support_radius_mm)} mm는 스팬 "
                                              f"{_show(e.span_mm)} mm의 절반보다 작아야 합니다")
         jig_ok = False
-    if not (jig_ok and sized):
+    return jig_ok
+
+
+def _check_enf(out: _Issues, coupon: TapeCoupon, jig: TapeStaticJig, sized: bool) -> bool:
+    """ENF 지그·마찰 검사. 치수에 오류가 없으면 참(이때만 경고를 낸다)."""
+    e = jig.enf
+    if not (_check_enf_jig(out, jig) and sized):
         return False
     room = (coupon.length_mm - e.span_mm) / 2.0
     if room <= _TOL:
@@ -225,4 +250,4 @@ def build_assembly(coupon: TapeCoupon, jig: TapeStaticJig) -> TapeAssembly:
 
 __all__ = ["ARM_ELEMENTS_RANGE", "BLOCK_MATERIALS", "LOAD_MODES", "MAX_ELEMENTS", "MIN_BONDED_MM", "STABLE_CRACK_RATIO",
            "TAPE_KINDS", "DcbJig", "EnfJig", "TapeAssembly", "TapeCoupon", "TapeKind", "TapeMeshSpec", "TapeStaticJig",
-           "build_assembly", "default_coupon", "validate_assembly"]
+           "build_assembly", "default_coupon", "jig_issues", "validate_assembly"]

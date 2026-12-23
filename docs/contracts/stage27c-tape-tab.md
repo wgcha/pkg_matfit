@@ -76,34 +76,36 @@ grep으로 세고(`"bend"`·`"rig"`·`BEND_LINK`·`RIG_LINK`, `test_id`·`jig_ki
 ### 3.1 시험 종류
 `TAPE_STATIC = TestKind(test_id="tape.static@1", label="테이프 정적", model_tab="tape", model_tab_label="테이프 정적", jig_kind="tape_static", default_jig="jig.tape.std@1", x_axis="displacement", rate="static", load_defaults=(("end_time", 0.03), ("velocity", 100.0)), curve_label="테이프 F–δ", fit_keys=(("coh_t0", "coh_g1c", "coh_s0", "coh_g2c"), ()), objective="tape_static_v1", gate_profile="tape_static_qualification_v1", role_metric="max_load", input_panel="tape", recipe_link="tape", mass_scaling=True)`. 필수 칸 `end_time`에는 `end_time_by_displacement`를 넣지만 §4.1의 계산이 대신하므로 쓰이지 않는다.
 
-플러그인은 `plugins/test_types/tape_static.py`이고, 케이스에 지그 덮어쓰기·충격체·케이스 마찰이 있으면 거절한다. 지그 프로필은 자리만 채우며 값은 확정본에서 온다. `TestKind`에 `data_note: str = ""`를 더해 3번 데이터 등록 자리의 한 줄 안내로 쓴다(빈 글이면 아무것도 보이지 않는다). 테이프의 글은 "하중은 시편 전체 폭 값, 변위는 하중점 사이가 벌어진 거리(DCB)·누른 거리(ENF)입니다. 장비가 휜 양이 섞이면 처음 기울기가 낮게 나옵니다"이다.
+플러그인은 `plugins/test_types/tape_static.py`이고, 케이스에 지그 덮어쓰기·충격체·케이스 마찰이 있으면 거절한다. 지그 프로필은 자리만 채우며 값은 확정본에서 온다. 갈라지는 두 판에는 보의 굽힘 응력 식이 맞지 않으므로 `flexure`는 None이고 "파괴 응력" 지표는 빈 값이다. `TestKind`에 `data_note: str = ""`를 더해 3번 데이터 등록 자리의 한 줄 안내로 쓴다(빈 글이면 아무것도 보이지 않는다). 테이프의 글은 "하중은 시편 전체 폭 값, 변위는 하중점 사이가 벌어진 거리(DCB)·누른 거리(ENF)입니다. 장비가 휜 양이 섞이면 처음 기울기가 낮게 나옵니다"이다.
 
 ### 3.2 DTO와 파일 — `application/tape_recipes.py`
 
 ```python
-class TapeMethod:   method_id: str; jig: TapeStaticJig; applies_to: tuple[str, ...]; note: str = ""
+class TapeMethod:   method_id: str; jig: TapeStaticJig = TapeStaticJig(); applies_to: tuple[str, ...] = (); note: str = ""
                     library_ref: str = ""     # OMIT_DEFAULT
 class TapeRecipe:   recipe_id: str; method_id: str; package: PackageSpec; package_geometry_hash: str
                     jig: TapeStaticJig; mesh_fingerprint: str; mesh_checks: tuple[CheckResult, ...]; recipe_hash: str
 class TapeRecipeLink(RecipeLink):  kind="tape"; id_field="test_recipe_id"; hash_field="test_recipe_hash"
-                    builds_model=True; plan_field="tape_recipes"; recompute_end_time=True; by_materials=True
+                    builds_model=True; plan_field="tape_recipes"; recompute_end_time=True; by_materials=True; noun="시편"
 class TapeRecipeService: ...   # ComboSource 전부, RigRecipeService와 같은 이름의 메서드
 ```
 
 - **저장 위치**는 `tape_recipes/`이고 배치는 `test_recipes/`와 같다(`index.json`, `<방법>/method.json`, `<방법>--<시편>/confirmed.json`, `<방법>--<시편>/<해시 12자>/recipe.json`). 옛 형식 변환과 덱 작성기가 `test_recipes/`를 시험기 레시피로 읽으므로 폴더를 섞지 않는다. 케이스의 칸은 `test_recipe_id`·`test_recipe_hash`를 그대로 쓴다.
 - **확정이 굳히는 것**: 시편 형상 해시(치수·종류·재료 이름), 지그·마찰·메쉬 값, 메쉬 지문이다. `recipe_hash`는 시편 형상 해시와 **그 시편 종류가 쓰는 값만** 담는다. 즉 DCB는 `jig.dcb`와 메쉬, ENF는 `jig.enf`와 마찰·메쉬다. 그래야 ENF 스팬을 고쳐도 DCB 확정이 풀리지 않는다. 메쉬 지문은 확정과 컴파일에서 다시 만들어 비교한다(DCB 0.10 s, ENF 0.05 s, 확인).
-- **다시 확정해야 하는 때**: 시편 치수나 재료 이름, 그 종류의 지그·마찰·메쉬 값이 바뀌었을 때다. 재료 값·하중·메모·대상 시편 목록이 바뀐 때는 아니다. 위치 조건은 없으므로 `condition_id`는 소형충격처럼 방법 ID이고 `sync_cases`는 빈 목록을 돌려준다.
+- **다시 확정해야 하는 때**: 시편 치수나 재료 이름, 그 종류의 지그·마찰·메쉬 값이 바뀌었을 때, 또는 프로그램이 같은 값으로 만드는 메쉬가 바뀌었을 때다. 같은 값을 다시 확정하면 파일을 쓰지 않는다. 다만 해시에는 메쉬 지문이 들어가지 않으므로, 확정본의 메쉬 지문이 지금과 다르거나 파일이 손상됐으면 같은 폴더에 새로 쓴다. 재료 값·하중·메모·대상 시편 목록이 바뀐 때는 아니다. 위치 조건은 없으므로 `condition_id`는 소형충격처럼 방법 ID이고 `sync_cases`는 빈 목록을 돌려준다.
+- **지그만의 검사**: 시편 없이 볼 수 있는 지그·마찰·메쉬 값은 `domain/tape_static.py`의 `jig_issues(jig)`가 보고, 틀리면 저장을 막는다. 시편 치수와의 관계는 대상 시편마다 방법 검사와 확정이 알린다(저장은 막지 않는다).
 - **공용으로 뺄 것**: 목록 파일, 방법 저장·복사·삭제, 대상 켜기·끄기, 고아 폴더, 확정 상태 계산은 `rig_recipes.py`와 글자까지 거의 같다(확인). `application/method_store.py`의 `MethodStore[M, R]`로 빼고 소형충격과 테이프가 쓴다. 굽힘은 조건 사본과 연결 순서가 달라 이번에는 옮기지 않는다. 소형충격의 파일 바이트는 `legacy_chit_goldens.json`과 기존 시험으로 고정한다.
 
 ### 3.3 어댑터에 더하는 것(기본값이면 굽힘·소형충격은 지금과 같다)
 
 ```python
+noun: str = "PKG"                                                # 안내 글의 대상 이름("PKG별 시험 모델"), 테이프는 "시편"
 by_materials: bool = False                                       # D4
 def auto_load(self, files, project, case, end_mm: float) -> Mapping[str, float] | None: return None      # §4.1
 def rank_group(self, snapshot) -> str: return ""                 # §2 검증 순위 묶음
 ```
 
-`plan_package`는 모든 케이스의 어댑터가 `by_materials`이고 시편들의 재료 이름 짝(판, 테이프)이 같으면 매니페스트 순서의 첫 시편을 고르고 충돌로 보지 않는다. 이름이 다르면 "단계의 시편들이 서로 다른 재료 이름을 씁니다: … . 시편 설계 탭에서 판·테이프 재료 이름을 맞추세요"로 막는다. 화면(`sync_package`)과 에이전트(`_plan_package`)는 이 함수만 부르므로 함께 고쳐진다.
+`plan_package`는 모든 케이스의 어댑터가 `by_materials`이고 시편들의 재료 이름 짝(판, 테이프)이 같으면 매니페스트 순서의 첫 시편을 고르고 충돌로 보지 않는다. 이름이 다르면 "단계의 시편들이 서로 다른 재료 이름을 씁니다: … . 시편 설계 탭에서 판·테이프 재료 이름을 맞추세요"로 막는다. 화면(`sync_package`)과 에이전트(`_plan_package`)는 이 함수만 부르므로 고른 시편은 그대로 따라온다. 충돌 글은 두 곳이 `cases`로 직접 만들므로, `PlanPackage.message`가 비어 있지 않으면 그 글을 쓰도록 한 줄씩 고친다(화면 3-다, 에이전트 3-나).
 
 ## 4. 실행 연결
 
@@ -111,11 +113,11 @@ def rank_group(self, snapshot) -> str: return ""                 # §2 검증 �
 
 ### 4.1 하중
 - `_auto_end_time`은 먼저 `link.auto_load`를 부른다. 값이 있으면 그 사전(`end_time`, `velocity`)을 케이스에 쓰고, None이면 지금 식을 쓴다. 테이프는 데이터의 마지막 변위와 확정본으로 `plan_load`를 불러 시간 T = 30·T1(DCB)·15·T1(ENF), 속도 v = 끝 변위 / (0.95·T)를 준다.
-- 확정본이 아직 없으면 계산하지 않고 그대로 둔다. 확정하면 `recompute_end_time`으로 다시 계산된다. 판의 E·밀도를 고친 뒤에는 실행 전의 `refresh_auto_end_times`가 맞춘다.
+- 확정본이나 판의 E·푸아송비·밀도가 아직 없으면 `auto_load`가 INVALID_INPUT을 내고, 부르는 쪽은 지금처럼 예전 값을 그대로 둔다(소형충격의 미연결 케이스와 같다). 확정하면 `recompute_end_time`으로 다시 계산된다. 판의 E·밀도를 고친 뒤에는 실행 전의 `refresh_auto_end_times`가 맞춘다.
 - 종료 시간을 직접 정하면 속도만 다시 계산한다. 속도 칸은 테이프 케이스에서 읽기 전용이고(질량 칸과 같은 방식) 툴팁은 "끝 변위와 종료 시간에서 계산합니다"이다. `case_set`의 `velocity_mm_s`는 INVALID_INPUT으로 거절한다. 실행할 때는 끝 변위 = 0.95·v·T로 되돌려 `TapeLoad`를 만든다. 데이터가 없는 케이스는 기본 하중으로 미리보기만 된다.
 
 ### 4.2 덱과 컴파일
-- `Geometry.tape: TapeAssembly | None`(`OMIT_DEFAULT`)을 더한다. 어댑터의 `build_model`은 소형충격처럼 `builder.package`로 조립하지 않고 **확정본의 `package`**로 조립한다(D4). `LsDynaDeckBuilder.build`는 `geometry.chit` 다음에 `geometry.tape`를 보고 `tape_deck`으로 간다. `model.k` 공유와 `deck_meta.json`은 지금 경로를 쓰고, meta에는 테이프일 때만 `tape_load`와 `carried_mass_t`를 더한다. 완성 예는 `tools/tape_static_decks.py`의 `_case`다.
+- `Geometry.tape: TapeAssembly | None`(`OMIT_DEFAULT`)을 더하고 `Geometry.flexure`는 None을 받는다(지표 계산은 이미 None을 받는다). 어댑터의 `build_model`은 소형충격처럼 `builder.package`로 조립하지 않고 **확정본의 `package`**로 조립한다(D4). `LsDynaDeckBuilder.build`는 `geometry.chit` 다음에 `geometry.tape`를 보고 `tape_deck`으로 간다. `model.k` 공유와 `deck_meta.json`은 지금 경로를 쓰고, meta에는 테이프일 때만 `tape_load`와 `carried_mass_t`를 더한다. 완성 예는 `tools/tape_static_decks.py`의 `_case`다.
 - 하중 ×2와 부호는 `tape_deck.output_mapping`이 이미 정한다. 받는 쪽에서 다시 곱하지 않는다. 채널 이름은 굽힘과 같아(`punch_force`·`punch_displacement`) 판독 코드는 그대로 된다.
 - `deck_issues`는 컴파일(`check_compile`)에서 케이스마다 한 번 부른다. 기준값으로 만든 법칙을 쓰고, 오류는 막고 경고는 4번 경고로 보낸다. 너무 작은 시간 간격과 권장 DT2MS도 여기서 나온다. DT2MS는 비워 두면 쓰지 않는다.
 - **성립하지 않는 후보**(예: 최대 응력에 비해 파괴 에너지가 작음)는 덱 작성기와 Mock이 모두 `NUMERICAL_FAILURE`로 낸다. 그래야 탐색이 벌점으로 처리한다(확인: 다른 코드는 "평가 안 함"이 된다). 글은 `ModeLaw.issue`의 문장을 쓴다.

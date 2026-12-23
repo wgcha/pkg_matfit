@@ -29,7 +29,7 @@ from .ports import ProjectFiles
 from .recipe_combos import (
     ComboStatus, check_applies_to, check_method_id, combo_cases, combo_id, index_methods, index_payload, method_cases,
     method_changed_reason, not_combo_error, orphan_adopted_message, orphan_method_error, split_combo, sync_targets,
-    write_index_methods,
+    unknown_package, write_index_methods,
 )
 
 if TYPE_CHECKING:
@@ -290,7 +290,7 @@ class MethodStore(Generic[M, R]):
         combos = [rid for rid in self.folder.recipe_ids(self._files) if (split_combo(rid) or ("",))[0] == method_id]
         runs = tuple(dict.fromkeys(r for rid in combos for r in (self._run_usage(rid) if self._run_usage else ())))
         if runs:
-            raise invalid(f"시험 레시피 {method_id}의 PKG별 시험 모델을 쓰는 끝나지 않은 실행이 있어 삭제할 수 없다: "
+            raise invalid(f"시험 레시피 {method_id}의 {self.link.noun}별 시험 모델을 쓰는 끝나지 않은 실행이 있어 삭제할 수 없다: "
                           f"{', '.join(runs)} — '5. 실행·진행 상황'에서 그 실행이 끝나거나 취소된 뒤 지운다", "method_id")
         self._files.remove_dir(self.folder.recipe_dir(method_id), self.folder.root)
         write_index_methods(self._files, self.folder.index_file, [x for x in self.methods() if x != method_id],
@@ -318,7 +318,7 @@ class MethodStore(Generic[M, R]):
         for p in method.applies_to:
             pkg = project.package(p)
             if pkg is None:
-                out.append(Issue(ErrorCode.INVALID_INPUT, f"applies_to.{p}", f"알 수 없는 패키지: {p}"))
+                out.append(Issue(ErrorCode.INVALID_INPUT, f"applies_to.{p}", f"{unknown_package(self.link)}: {p}"))
                 continue
             try:
                 combo_id(method.method_id, p)
@@ -346,7 +346,8 @@ class MethodStore(Generic[M, R]):
             return status("재확정 필요", why, None)
         pkg = project.package(package_id)
         if pkg is None:
-            return status("재확정 필요" if hs else "미확정", f"알 수 없는 패키지: {package_id}", hs[-1] if hs else None)
+            return status("재확정 필요" if hs else "미확정", f"{unknown_package(self.link)}: {package_id}",
+                          hs[-1] if hs else None)
         if not hs:
             return status("미확정", "", None)
         mismatch = self._matcher(m, pkg)
