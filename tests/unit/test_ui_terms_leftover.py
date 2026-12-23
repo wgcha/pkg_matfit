@@ -21,7 +21,9 @@ FORBIDDEN: dict[str, str] = {
     "최적화기": r"최적화기",
     "판독": r"판독",
     "확정본": r"확정본",
-    "조합 확정": r"조합 확정",
+    "조합": r"조합",
+    "대역 시험기": r"대역 시험기",
+    "재확정": r"재확정",
     "피팅 키": r"피팅 키",
     "평가 횟수": r"평가 횟수",
     "예산": r"예산",
@@ -52,6 +54,7 @@ FORBIDDEN: dict[str, str] = {
 
 # (상대 경로, 문자열 속에 들어 있어야 하는 글, 허용 이유). 이 글을 포함한 문자열만 모든 금지 낱말을 면제받는다.
 ALLOWED: tuple[tuple[str, str, str], ...] = (
+    ("ui/pages/verify_plan.py", "PKG + 재료 조합", "일반 뜻의 조합(PKG와 재료의 짝): 시험 레시피 × PKG 용어가 아님"),
     ("agent/mcp_server.py", "대응표:", "서버 안내문의 옛 용어 ↔ 쉬운 말 대응표: 에이전트가 옛 용어를 알아보도록 괄호에 일부러 남김"),
     ("agent/mcp_server.py", "'단계'(Stage)", "대응표 안내: 탭 번호와 최적화 단계를 구분하는 설명"),
     ("agent/mcp_server.py", "(Lock)", "영문 안내 한 줄의 결과 확정 풀이(에이전트용 용어 연결)"),
@@ -77,6 +80,9 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("domain/knowledge/catalog.py", "사용자 카탈로그에서", "참고값표 note 표시 변환표(plain_note)"),
     ("domain/knowledge/catalog.py", "굽힘 강성 몫은", "참고값표 note 표시 변환표(plain_note)"),
 )
+
+# 서비스가 == 로 비교하는 상태 값(화면에서만 "다시 확정 …"으로 바꿔 보임, 계약 §7). 문자열 전체가 같을 때만 면제한다.
+STATE_VALUES = frozenset({"재확정", "재확정 필요", "⚠ 재확정 필요", "⚠ 재확정 필요 ", "재확정 필요|미연결"})
 
 _HANGUL = re.compile(r"[가-힣]")
 
@@ -109,7 +115,7 @@ def _scan():
     hits: list[str] = []
     for rel, line, s in _literals():
         for name, rx in FORBIDDEN.items():
-            if not re.search(rx, s):
+            if not re.search(rx, s) or (name == "재확정" and s in STATE_VALUES):
                 continue
             ok = [i for i, (f, sub, _why) in enumerate(ALLOWED) if f == rel and sub in s]
             if ok:
