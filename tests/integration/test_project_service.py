@@ -53,7 +53,7 @@ def test_check_environment_and_validate_recipe(project):
     # 오류 없음. 굽힘 시험 레시피 미연결은 경고만(단계 13)
     assert {i.path for i in app.run_service.validate_recipe(project.recipe_path)} <= {"bend.recipe_unlinked"}
     bad = app.run_service.validate_recipe(project.recipe_path, profile_id="local_dyna")
-    assert any("합성" in i.message for i in bad)  # 실해석 프로필은 합성 데이터셋 거부
+    assert any("가상 시험 데이터" in i.message for i in bad)  # 실해석 프로필은 합성 데이터셋 거부
     with pytest.raises(MatfitError) as e:
         app.run_service.status("run-x")
     assert e.value.code == ErrorCode.NOT_FOUND

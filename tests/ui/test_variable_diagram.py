@@ -43,7 +43,7 @@ def test_bend_diagram_follows_jig_and_condition_fields(make_window):
     assert d.focus_key == "support_span_mm" and d.values["kind"] == "three_point"
     # 0 = 프로필 기본값: 도식은 기본값(10 mm)을 보이고 설명 줄에 '기본(프로필)'
     assert spins["support_span_mm"].value() == 0 and d.values["support_span_mm"] == 10.0
-    assert d.value_text("support_span_mm") == "기본(프로필) 10"
+    assert d.value_text("support_span_mm") == "기본(솔버 실행 설정) 10"
     spins["support_span_mm"].setValue(12.5)                              # 고치면 바로 따라온다
     assert d.values["support_span_mm"] == 12.5 and d.value_text("support_span_mm") == "12.5"
     d.grab()
@@ -81,7 +81,7 @@ def test_bend_diagram_draws_every_key(qapp, kind, line):
         d.set_focus_key(key)
         assert d.grab().width() == 640
         assert not key or d.describe(key)
-    assert d.value_text("support_radius_mm") == "기본(프로필) 1"
+    assert d.value_text("support_radius_mm") == "기본(솔버 실행 설정) 1"
 
 
 def test_chit_diagram_explains_position_fields(make_window):

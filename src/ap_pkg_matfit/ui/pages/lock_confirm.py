@@ -17,7 +17,7 @@ from ap_pkg_matfit.domain.knowledge.plausibility import (
 )
 from ap_pkg_matfit.ui import theme
 
-COLUMNS = ("키", "값", "범위", "한계(출처)", "등급", "원인")
+COLUMNS = ("변수", "값", "범위", "한계(출처)", "판정", "원인")
 UNPHYSICAL_TEXT = UNPHYSICAL_GUIDE
 NOTE_HINT = "확정 이유(필수): 값이 맞다고 본 근거를 적어 주세요"
 # 등급 색(칸 배경): 주의 호박, 한계에 붙음 주황, 비물리 빨강
@@ -73,7 +73,7 @@ class LockConfirmDialog(QDialog):
         self.why.setWordWrap(True)
         self.why.setVisible(bool(why))
         theme.set_tone(self.why, "warning")
-        self.table = theme.Table(list(COLUMNS), "주의 이상 키가 없습니다.")
+        self.table = theme.Table(list(COLUMNS), "주의 이상인 변수가 없습니다.")
         self.table.setWordWrap(True)
         for r, (key, val, rng, lim, g, cause) in enumerate(rows_of(verdict)):
             self.table.insertRow(r)
@@ -90,7 +90,7 @@ class LockConfirmDialog(QDialog):
         self.temperature = QLabel(f"{ROOM_TEMPERATURE_KO}(온도에 따른 변화는 판정하지 않습니다).")
         theme.muted(self.temperature)
         unc = ", ".join(verdict.unclassified)
-        self.unclassified = QLabel(f"분류 안 된 재료(판정 안 함): {unc}" if unc else "")
+        self.unclassified = QLabel(f"종류 미지정 재료(판정 안 함): {unc}" if unc else "")
         self.unclassified.setVisible(bool(unc))
         theme.muted(self.unclassified)
         self.guide = QLabel(UNPHYSICAL_TEXT)
@@ -104,7 +104,7 @@ class LockConfirmDialog(QDialog):
         self.note_edit.setEnabled(not self.unphysical)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.confirm_btn: QPushButton = self.buttons.button(QDialogButtonBox.Ok)
-        self.confirm_btn.setText("확정")
+        self.confirm_btn.setText("결과 확정")
         self.buttons.button(QDialogButtonBox.Cancel).setText("취소")
         theme.set_role("primary", self.confirm_btn)
         self.buttons.accepted.connect(self.accept)
@@ -127,7 +127,7 @@ class LockConfirmDialog(QDialog):
     def _sync(self) -> None:
         ok = not self.unphysical and bool(self.note())
         self.confirm_btn.setEnabled(ok)
-        self.confirm_btn.setToolTip("" if ok else ("비물리 값은 확정할 수 없습니다." if self.unphysical
+        self.confirm_btn.setToolTip("" if ok else ("물리적으로 불가능한 값은 확정할 수 없습니다." if self.unphysical
                                                    else "확정 이유를 적어야 확정할 수 있습니다."))
 
     def row_texts(self) -> list[str]:

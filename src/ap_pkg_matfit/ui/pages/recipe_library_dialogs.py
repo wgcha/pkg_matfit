@@ -145,7 +145,7 @@ class ChangeTable(WrapTable):
 
 
 class RigChoice(QFrame):
-    """시험기 설정이 다를 때 고르기: [새 시험기로 추가](기본) / [지금 시험기 설정 바꾸기 — 조합 n개 재확정 필요]. 두 창이 같이
+    """시험기 설정이 다를 때 고르기: [새 시험기로 추가](기본) / [지금 시험기 설정 바꾸기 — PKG별 시험 모델 n개 다시 확정]. 두 창이 같이
     쓴다. 바꾸기를 고르면 시험기 설정이 함께 바뀌는 다른 시험 레시피와 다시 확정해야 하는 조합을 이름으로 보인다."""
     changed = Signal(str)                                # "add" | "replace"
 
@@ -158,7 +158,7 @@ class RigChoice(QFrame):
         self.replace_radio = QRadioButton(rm.replace_rig(()))
         self.add_radio.setToolTip("같은 시험기를 새 이름으로 이 프로젝트에 하나 더 두고 레시피 설정을 씁니다. 지금 시험기와 그 "
                                   "시험기를 쓰는 시험 레시피는 그대로입니다.")
-        self.replace_radio.setToolTip("지금 시험기의 파트 역할·인터페이스를 레시피 값으로 바꿉니다. 그 시험기를 쓰는 다른 시험 "
+        self.replace_radio.setToolTip("지금 시험기의 파트 역할·장착·측정 설정을 레시피 값으로 바꿉니다. 그 시험기를 쓰는 다른 시험 "
                                       "레시피는 다시 확정해야 합니다.")
         self.add_radio.setChecked(True)
         self._group = QButtonGroup(self)
@@ -655,7 +655,7 @@ class RecipeLoadDialog(_FitDialog):
         if not ids:
             return False
         affected = self.affected()
-        if affected and not self.confirm(f"시험기 설정을 바꾸면 확정한 조합을 다시 확정해야 합니다.\n\n"
+        if affected and not self.confirm(f"시험기 설정을 바꾸면 확정한 PKG별 시험 모델을 다시 확정해야 합니다.\n\n"
                                          f"{rm.affected_text(affected)}\n\n바꾸고 불러올까요?"):
             return False
         try:

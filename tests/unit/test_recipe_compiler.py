@@ -97,7 +97,7 @@ def test_synthetic_rejected_for_non_synthetic_profile(proj, tmp_path):
     with pytest.raises(MatfitError) as e:
         compiler.compile(_spec(), prof, recipe_sha256="0" * 64)
     assert e.value.code == ErrorCode.INVALID_INPUT
-    assert any("합성" in i.message for i in e.value.issues)
+    assert any("가상 시험 데이터" in i.message for i in e.value.issues)
 
 
 def test_validation_overlap_with_fit_cases(proj):

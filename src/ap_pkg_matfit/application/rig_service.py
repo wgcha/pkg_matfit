@@ -51,7 +51,7 @@ def _invalid(msg: str, path: str = "") -> MatfitError:
 
 def _check_id(rig_id: str) -> None:
     if not isinstance(rig_id, str) or not _ID_RE.fullmatch(rig_id):
-        raise _invalid(f"rig ID 형식 오류: {rig_id!r}", "rig_id")
+        raise _invalid(f"시험기 ID 형식 오류: {rig_id!r}", "rig_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,7 +164,7 @@ class RigService:
         """`overwrite`는 프로그램 내장 항목 갱신 전용(사용자 등록은 같은 ID 덮어쓰기 금지)."""
         _check_id(rig_id)
         if not overwrite and (self._files.exists(self._json(rig_id)) or self._files.exists(self._src(rig_id))):
-            raise _invalid(f"이미 있는 rig ID: {rig_id}", "rig_id")
+            raise _invalid(f"이미 있는 시험기 ID: {rig_id}", "rig_id")
         data = _read_file(Path(source))
         inc: dict[str, bytes] = {}
         for p in includes:
@@ -197,10 +197,10 @@ class RigService:
         _check_id(rig_id)
         rel = self._json(rig_id)
         if not self._files.exists(rel):
-            raise MatfitError(ErrorCode.NOT_FOUND, f"rig 없음: {rig_id}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"시험기 없음: {rig_id}")
         data = self._files.read_json(rel)
         if not isinstance(data, Mapping) or "model" not in data or "config" not in data:
-            raise _invalid(f"rig.json 형식 오류: {rig_id}", rel)
+            raise _invalid(f"시험기 파일(rig.json) 형식 오류: {rig_id}", rel)
         model: RigModel = decode(RigModel, data["model"])
         config: RigConfig = decode(RigConfig, data["config"])
         sha = model.sha256
@@ -254,7 +254,7 @@ class RigService:
         치우고 그 오류를 그대로 낸다."""
         _check_id(rig_id)
         if self._files.exists(self._json(rig_id)) or self._files.exists(self._src(rig_id)):
-            raise _invalid(f"이미 있는 rig ID: {rig_id}", "rig_id")
+            raise _invalid(f"이미 있는 시험기 ID: {rig_id}", "rig_id")
         rec = other.get(src_id)
         data, inc = other.source(src_id)
         model = replace(rec.model, rig_id=rig_id)
@@ -286,7 +286,7 @@ class RigService:
         _check_id(rig_id)
         ids = set(self._index())
         if rig_id not in ids:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"rig 없음: {rig_id}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"시험기 없음: {rig_id}")
         ids.discard(rig_id)
         self._files.write_json_atomic(self._index_file, {"rigs": sorted(ids)}, kind="rig_index")
 
@@ -324,7 +324,7 @@ def apply_roles(rec: RigRecord, roles: Mapping[int, PartRole]) -> RigConfig:
     cur = dict(rec.config.roles)
     for pid, role in roles.items():
         if not isinstance(pid, int) or pid not in cur:
-            raise _invalid(f"rig에 없는 PID: {pid}", f"roles.{pid}")
+            raise _invalid(f"시험기에 없는 PID: {pid}", f"roles.{pid}")
         if role not in PART_ROLES:
             raise _invalid(f"알 수 없는 역할: {role!r}", f"roles.{pid}")
         cur[pid] = role
@@ -348,7 +348,7 @@ def apply_interface(rec: RigRecord, interface: RigInterface) -> RigConfig:
     if interface.impact_axis not in IMPACT_AXES:
         raise _invalid(f"알 수 없는 충격 축: {interface.impact_axis!r}", "interface.impact_axis")
     if interface.mount_pid not in roles:
-        raise _invalid(f"장착 파트가 rig에 없다: {interface.mount_pid}", "interface.mount_pid")
+        raise _invalid(f"장착 파트가 시험기에 없다: {interface.mount_pid}", "interface.mount_pid")
     if roles[interface.mount_pid] != "fixed":
         raise _invalid(f"장착 파트 {interface.mount_pid}는 fixed여야 한다", "interface.mount_pid")
     c = interface.mount_center
@@ -358,9 +358,9 @@ def apply_interface(rec: RigRecord, interface: RigInterface) -> RigConfig:
     if f.contact not in ("rig", "tip", "section"):
         raise _invalid(f"힘 채널 접촉 종류 오류: {f.contact!r}", "interface.force.contact")
     if f.contact == "rig" and f.entity_id not in {k.cid for k in rec.model.contacts}:
-        raise _invalid(f"rig에 없는 접촉 cid: {f.entity_id}", "interface.force.entity_id")
+        raise _invalid(f"시험기에 없는 접촉 ID(cid): {f.entity_id}", "interface.force.entity_id")
     if f.contact == "section" and roles.get(f.entity_id) != "fixed":
-        raise _invalid(f"단면 센서 파트 {f.entity_id}는 rig의 fixed 파트여야 한다", "interface.force.entity_id")
+        raise _invalid(f"단면 센서 파트 {f.entity_id}는 시험기의 고정(fixed) 파트여야 한다", "interface.force.entity_id")
     if f.section_plane and (len(f.section_plane) != 9 or not all(math.isfinite(float(v)) for v in f.section_plane)):
         raise _invalid("단면 평면은 유한한 9성분", "interface.force.section_plane")
     if f.component not in ("x", "y", "z"):

@@ -18,9 +18,9 @@ from ap_pkg_matfit.domain.errors import Issue
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 
 DONE, TODO, REDO = "done", "todo", "redo"
-STEP_TITLES = ("① 시험 조건", "② 적용 PKG 검사", "③ 조합 확정")
+STEP_TITLES = ("① 시험 조건", "② 대상 PKG 검사", "③ PKG별 확정")
 DEFAULT_MESH_ID = "aligned_hexa_v1"          # 새 시험 레시피의 메쉬 설정(계획 기본 메쉬와 같다)
-STATE_SHORT = {"확정": "확정", "재확정 필요": "재확정", "미확정": "미확정"}
+STATE_SHORT = {"확정": "확정", "재확정 필요": "다시 확정 필요", "미확정": "미확정"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,9 +148,9 @@ def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], 
     if pkg_dirty:
         s2 = Step(REDO, "PKG 미저장", "PKG 탭에서 [PKG 저장]")
     elif not n:
-        s2 = Step(TODO, "적용 PKG 없음", "적용 PKG 탭에서 켜세요")
+        s2 = Step(TODO, "대상 PKG 없음", "대상 PKG 탭에서 켜세요")
     elif bad:
-        s2 = Step(REDO, f"통과 {ok}/{n} · 실패 {bad}", "실패한 PKG는 적용 PKG 탭에서 확인")
+        s2 = Step(REDO, f"통과 {ok}/{n} · 실패 {bad}", "실패한 PKG는 대상 PKG 탭에서 확인")
     else:
         s2 = Step(DONE if ok == n else TODO, f"통과 {ok}/{n}")
     k = sum(1 for p in applies if getattr(statuses.get(p), "state", "") == "확정")
@@ -161,7 +161,7 @@ def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], 
     u = sum(len(v) for p, v in (unlinked or {}).items() if p in applies
             and getattr(statuses.get(p), "state", "") == "확정")
     if n and k == n and u:
-        s3 = Step(TODO, f"{text} · 미연결 {u}", relink_hint(u))
+        s3 = Step(TODO, f"{text} · 반영 안 됨 {u}", relink_hint(u))
     elif n and k == n:
         s3 = Step(DONE, text)
     else:
@@ -171,7 +171,7 @@ def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], 
 
 def relink_hint(n: int) -> str:
     """확정 조합인데 연결 안 된 케이스가 있을 때의 안내(단계 표시줄 툴팁·[시험 레시피 확정] 툴팁)."""
-    return f"연결 안 된 케이스 {n}개 — [시험 레시피 확정]으로 연결"
+    return f"확정 모델이 반영 안 된 케이스 {n}개 — [시험 레시피 확정]으로 반영"
 
 
 def unlinked_notice(unlinked: Mapping[str, Sequence[str]]) -> str:
@@ -208,12 +208,11 @@ def confirm_lines(results: Sequence[Any], relinked: Sequence[str] = ()) -> tuple
             lines.append(f"✕ {r.combo_id}: {r.error.message}")
             continue
         ok += 1
-        h = getattr(r.snapshot, "recipe_hash", "") or ""
         if r.combo_id in again:
-            lines.append(f"✓ {r.combo_id} 확정 {h[:8]} · " + (f"연결 {', '.join(r.linked)}" if r.linked else
-                                                               "새로 연결한 케이스 없음"))
+            lines.append(f"✓ {r.combo_id} 확정 · " + (f"반영 {', '.join(r.linked)}" if r.linked else
+                                                               "새로 반영한 케이스 없음"))
         else:
-            lines.append(f"✓ {r.combo_id} 확정 {h[:8]}" + (f" · 연결 {', '.join(r.linked)}" if r.linked else ""))
+            lines.append(f"✓ {r.combo_id} 확정" + (f" · 반영 {', '.join(r.linked)}" if r.linked else ""))
     return lines, ok
 
 
@@ -240,14 +239,14 @@ def redo_notice(statuses: Sequence[Any]) -> str:
     parts = [f"{s.combo_id}: {s.reason}" if s.reason else s.combo_id for s in statuses if s.state == "재확정 필요"]
     if not parts:
         return ""
-    return "⚠ 재확정 필요 — " + "; ".join(parts) + ". [시험 레시피 확정]으로 다시 확정하세요(그 전에는 실행이 막힙니다)."
+    return "⚠ 다시 확정 필요 — " + "; ".join(parts) + ". [시험 레시피 확정]으로 다시 확정하세요(그 전에는 실행이 막힙니다)."
 
 
 def method_label(method_id: str, statuses: Sequence[Any]) -> str:
     """방법 콤보 글: 'bend_std · 확정 2/3'(적용 PKG가 없으면 'bend_std · 적용 PKG 없음')."""
     mine = [s for s in statuses if s.method_id == method_id and s.package_id]
     if not mine:
-        return f"{method_id} · 적용 PKG 없음"
+        return f"{method_id} · 대상 PKG 없음"
     k = sum(1 for s in mine if s.state == "확정")
     return f"{method_id} · 확정 {k}/{len(mine)}"
 

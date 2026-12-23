@@ -57,7 +57,7 @@ MAX_CANDIDATES = 3
 _EPS = 1e-9
 
 NAME_KINDS = ("remembered", "exact", "modifier", "short", "similar", "prefix", "")   # 같은 점수면 앞 종류를 기록
-NAME_KIND_KO = {"remembered": "기억한 이름", "exact": "별칭", "modifier": "수식 읽기", "short": "짧은 별칭",
+NAME_KIND_KO = {"remembered": "기억한 이름", "exact": "다른 이름", "modifier": "수식 읽기", "short": "짧은 다른 이름",
                 "similar": "비슷한 이름", "prefix": "앞부분 일치", "": ""}
 CAUTION_KO = {"overlap": "이름 겹침", "foreign": "재료 토큰 다름", "boundary": "경계 이름", "modifier": "수식 토큰",
               "neighbor": "모르는 옆 낱말"}

@@ -112,15 +112,15 @@ def test_flipped_per_side_merge_names_cause_and_auto_range_stays_inside_user_lim
     assert b.source == "auto" and (b.lower, b.upper) == (1250.0, 3000.0)               # 자동 범위 ≤ 사용자 상한
     assert b.hard_upper == 3000.0 and b.hard_lower == spec.lower
     errs = check_bounds("emc.static_e", spec, b, "syn_src_a, syn_src_b")
-    assert errs == ["emc.static_e: 사용자 상한 3000이 카탈로그 하한 4800(syn_src_a, syn_src_b)보다 낮음 → "
+    assert errs == ["emc.static_e: 사용자 상한 3000이 참고값표 하한 4800(syn_src_a, syn_src_b)보다 낮음 → "
                     + LIMIT_CONFLICT_GUIDE]
-    assert "하한 < 상한" not in errs[0] and "Lock·승인에서 비물리로 막힙니다" in LIMIT_CONFLICT_GUIDE
-    # 반대쪽: 사용자 하한이 카탈로그 상한보다 높음, 출처 없으면 괄호 없음
+    assert "하한 < 상한" not in errs[0] and "확정값·승인에서 물리적으로 불가능한 값으로 막힙니다" in LIMIT_CONFLICT_GUIDE
+    # 반대쪽: 사용자 하한이 참고값표 상한보다 높음, 출처 없으면 괄호 없음
     b = key_bounds(spec, 2.0e5, None, (1.5e5, None), (5.0e3, 1.0e5))
     assert b.limit == (1.5e5, 1.0e5) and b.lower >= 1.5e5 and b.hard_lower == 1.5e5
-    assert check_bounds("k", spec, b) == [f"k: 사용자 하한 150000이 카탈로그 상한 100000보다 높음 → {LIMIT_CONFLICT_GUIDE}"]
+    assert check_bounds("k", spec, b) == [f"k: 사용자 하한 150000이 참고값표 상한 100000보다 높음 → {LIMIT_CONFLICT_GUIDE}"]
     # 같은 값(하한 = 상한)도 원인 문구
-    assert limit_conflict((3000.0, 3000.0), ("catalog", "user")).startswith("사용자 상한 3000이 카탈로그 하한 3000보다 높지 않음")
+    assert limit_conflict((3000.0, 3000.0), ("catalog", "user")).startswith("사용자 상한 3000이 참고값표 하한 3000보다 높지 않음")
     # 사용자 한계끼리 뒤집힘·카탈로그끼리는 예전 문구 그대로
     assert limit_conflict((5.0e3, 3.0e3), ("user", "user")) == ""
     assert check_limit("k", spec, (5.0e3, 3.0e3), ("user", "user")) == ["k: 절대 한계는 하한 < 상한이어야 합니다 [5000 ~ 3000]"]

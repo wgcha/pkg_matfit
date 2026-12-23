@@ -45,12 +45,12 @@ def _int_lines(values: list[int], eol: bytes) -> list[bytes]:
 def write_fixed(data: bytes, includes: Mapping[str, bytes], config: RigConfig) -> tuple[bytes, RigFixedReport]:
     src_sha = sha256_bytes(data)
     if config.rig_sha256 and config.rig_sha256 != src_sha:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, "rig 원본 sha256이 RigConfig와 다르다",
+        raise MatfitError(ErrorCode.HASH_MISMATCH, "시험기 원본이 확정 당시와 다르다",
                           detail=(("expected", config.rig_sha256), ("actual", src_sha)))
     deck = parse_deck(data, "rig.k", includes)
     roles = dict(config.roles)
     if len(roles) != len(config.roles) or set(roles) != set(deck.parts):
-        raise MatfitError(ErrorCode.INVALID_INPUT, "RigConfig.roles가 rig의 PID 집합과 다르다",
+        raise MatfitError(ErrorCode.INVALID_INPUT, "시험기 설정의 역할이 시험기의 PID 집합과 다르다",
                           detail=(("missing", str(sorted(set(deck.parts) - set(roles)))),
                                   ("unknown", str(sorted(set(roles) - set(deck.parts))))))
     bad = sorted({r for r in roles.values() if r not in PART_ROLES})

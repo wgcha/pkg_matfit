@@ -44,6 +44,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 
 from . import TOOLSET_VERSION
 from .audit import truncate_args
+from .messages import internal_error
 from .registry import manifest_hash_of
 from .spec import CallInfo, ToolContext
 from .workspace import path_key
@@ -98,7 +99,7 @@ def root_of(app: Any) -> str:
 def check_hash_arg(value: object, path: str = HASH_KEY) -> str:
     """`expected_manifest_hash` 형식(64 hex, 소문자). 아니면 INVALID_INPUT."""
     if not isinstance(value, str) or not HASH_RE.fullmatch(value):
-        msg = "64자리 hex(소문자) manifest_hash여야 한다 — project_open·project_overview·직전 쓰기 결과의 값"
+        msg = "64자리 소문자 16진수여야 합니다(manifest_hash) — project_open·project_overview·직전 쓰기 결과의 값을 쓰세요"
         raise GuardError(ErrorCode.INVALID_INPUT, f"{path}: {msg}", hint=CONFLICT_HINT,
                          issues=(Issue(ErrorCode.INVALID_INPUT, path, msg),))
     return value
@@ -108,8 +109,8 @@ def _switched(ctx: ToolContext, app: Any, expected_hash: str) -> MatfitError:
     ws = ctx.workspace
     return GuardError(
         ErrorCode.CONFLICT,
-        "세션 안에서 프로젝트를 바꾼 뒤에는 지금 프로젝트를 연 뒤 받은 manifest_hash만 쓴다 — project_overview로 이 "
-        "프로젝트의 해시를 받으세요", hint=CONFLICT_HINT, retryable=False,
+        "이번 대화에서 프로젝트를 바꾼 뒤에는 지금 프로젝트를 연 뒤 받은 값(manifest_hash)만 쓸 수 있습니다. "
+        "project_overview로 이 프로젝트의 값을 다시 받으세요", hint=CONFLICT_HINT, retryable=False,
         detail=(("reason", "project_switched"), ("expected_hash", expected_hash), ("project_root", root_of(app)),
                 ("opened_epoch", str(ws.epoch))))
 
@@ -133,7 +134,7 @@ def hold(ctx: ToolContext, app: Any, expected_hash: str | None) -> Iterator[None
             if current != expected_hash:
                 raise GuardError(
                     ErrorCode.CONFLICT,
-                    "project.json이 기대 해시와 다르다(그사이 다른 곳에서 바뀜) — project_overview로 다시 읽으세요",
+                    "그사이 GUI 등에서 프로젝트가 바뀌었습니다(expected_manifest_hash 불일치). project_overview로 다시 읽은 뒤 하세요",
                     hint=CONFLICT_HINT, retryable=False,
                     detail=(("reason", "hash_mismatch"), ("expected_hash", expected_hash),
                             ("current_hash", current), ("path", "project.json"), ("project_root", root_of(app))))
@@ -208,7 +209,7 @@ def _budget_lock(lock: Any, app: Any) -> Iterator[None]:
             if e.code != ErrorCode.CONFLICT:
                 raise
             d = dict(e.detail)
-            raise GuardError(ErrorCode.CONFLICT, f"예산 잠금 대기 초과(다른 에이전트 서버가 제출 중): {e.message}",
+            raise GuardError(ErrorCode.CONFLICT, f"다른 AI 에이전트 서버가 실행을 요청하는 중이라 기다리다 시간이 지났습니다(허용 한도 기록 잠금): {e.message}",
                              hint=(), retryable=True,
                              detail=(("reason", "budget_lock_timeout"), ("waited_s", str(d.get("waited_s", ""))),
                                      ("lock_path", str(d.get("lock_path", P.BUDGET_LOCK_REL))),
@@ -297,8 +298,8 @@ def _approve(ctx: ToolContext, app: Any, req: CostRequest, verdict: P.Verdict, c
     if not aid:
         rec = pending_or_new()
         raise _needs_approval(
-            f"정책 한도를 넘어 사람 승인이 필요합니다({', '.join(codes)}). 승인 요청 {rec['approval_id']}을 만들었습니다 — "
-            "사람에게 알리고 기다리세요(승인은 GUI에서만)", "BUDGET", rec["approval_id"],
+            f"허용 한도를 넘어 사람 승인이 필요합니다({', '.join(codes)}). 승인 요청 {rec['approval_id']}을 만들었습니다. "
+            "사람에게 알리고 기다리세요(승인은 GUI에서만 할 수 있습니다)", "BUDGET", rec["approval_id"],
             request_path(rec["approval_id"]), codes, root, verdict.executor)
     key = key_store.read() if key_store is not None else None
     out = check_approval(store, key, str(aid), tool=req.tool, args_sha256=args_sha, project_key=project_key,
@@ -309,25 +310,25 @@ def _approve(ctx: ToolContext, app: Any, req: CostRequest, verdict: P.Verdict, c
         return str(aid)
     if st in ("plan_changed", "reasons_changed"):
         rec = pending_or_new()
-        why = ("승인 요청 뒤 평가된 계획(레시피 내용·실행 프로필·잡 수·Stage 평가 수)이 바뀌어" if st == "plan_changed"
-               else f"승인하지 않은 정책 사유가 새로 생겨({', '.join(codes)})")
+        why = ("승인 요청 뒤 계획(계획 파일 내용·솔버 실행 설정·해석 수·단계별 시도 횟수)이 바뀌어" if st == "plan_changed"
+               else f"승인하지 않은 허용 한도 사유가 새로 생겨({', '.join(codes)})")
         raise _needs_approval(
-            f"{why} 승인 {aid}으로 제출할 수 없습니다 — 지금 계획의 승인 요청 {rec['approval_id']}을 만들었습니다(사람에게 "
+            f"{why} 승인 {aid}으로 실행할 수 없습니다. 지금 계획의 승인 요청 {rec['approval_id']}을 만들었습니다(사람에게 "
             "다시 승인을 요청하세요)", "PLAN_CHANGED" if st == "plan_changed" else "REASONS_CHANGED",
             rec["approval_id"], request_path(rec["approval_id"]), codes, root, verdict.executor, previous=str(aid))
     if st == "bad_id":
-        raise GuardError(ErrorCode.INVALID_INPUT, f"approval_id 형식 오류: {aid!r}", hint=(),
+        raise GuardError(ErrorCode.INVALID_INPUT, f"승인 번호(approval_id) 형식이 맞지 않습니다: {aid!r}", hint=(),
                          issues=(Issue(ErrorCode.INVALID_INPUT, "approval_id", "apr-<yyyymmddThhmmss>Z-<6 hex>"),))
     if st == "missing":
-        raise GuardError(ErrorCode.NOT_FOUND, f"승인 요청 없음: {aid}", hint=(),
+        raise GuardError(ErrorCode.NOT_FOUND, f"승인 요청을 찾을 수 없습니다: {aid}", hint=(),
                          issues=(Issue(ErrorCode.NOT_FOUND, "approval_id", "승인 요청 파일 없음"),))
     if st == "mismatch_project":
         other = str((out.request or {}).get("project_root") or "")
-        raise GuardError(ErrorCode.INVALID_INPUT, f"승인 {aid}은 다른 프로젝트의 요청이다: {other}", hint=(),
+        raise GuardError(ErrorCode.INVALID_INPUT, f"승인 {aid}은 다른 프로젝트의 요청입니다: {other}", hint=(),
                          detail=(("reason", "approval_project_mismatch"), ("project_root", other)),
                          issues=(Issue(ErrorCode.INVALID_INPUT, "approval_id", "다른 프로젝트의 승인"),))
     if st == "mismatch_args":
-        raise GuardError(ErrorCode.INVALID_INPUT, f"승인 {aid}은 이 호출(도구·인자)에 대한 것이 아니다", hint=(),
+        raise GuardError(ErrorCode.INVALID_INPUT, f"승인 {aid}은 이 호출(도구·인자)에 대한 것이 아닙니다", hint=(),
                          detail=(("reason", "approval_args_mismatch"), ("project_root", root)),
                          issues=(Issue(ErrorCode.INVALID_INPUT, "approval_id", "도구·인자가 승인 요청과 다름"),))
     if st == "pending":
@@ -338,13 +339,13 @@ def _approve(ctx: ToolContext, app: Any, req: CostRequest, verdict: P.Verdict, c
                          detail=(("reason", "APPROVAL_REJECTED"), ("approval_id", str(aid)), ("project_root", root)))
     if st in ("stale", "expired"):
         rec = pending_or_new(undecided_only=True)      # 같은 옛 ID로 거듭 불러도 새 요청은 하나(검증 뒤 수정 2026-12-18)
-        why = ("승인 뒤 프로젝트(project.json)가 바뀌어" if st == "stale" else "승인이 만료되어")
+        why = ("승인 뒤 프로젝트가 바뀌어" if st == "stale" else "승인 기한이 지나")
         raise _needs_approval(f"{why} 승인 {aid}을 쓸 수 없습니다 — 새 승인 요청 {rec['approval_id']}을 만들었습니다",
                               "APPROVAL_STALE" if st == "stale" else "APPROVAL_EXPIRED", rec["approval_id"],
                               request_path(rec["approval_id"]), codes, root, verdict.executor)
     reason = "APPROVAL_USED" if st == "used" else "APPROVAL_INVALID"
     msg = (f"승인 {aid}은 이미 썼습니다(한 번만 쓸 수 있음)" if st == "used"
-           else f"승인 {aid}의 서명·내용이 맞지 않습니다(결정 파일·project.json을 직접 고쳤거나 키가 없음)")
+           else f"승인 {aid}의 서명·내용이 맞지 않습니다(승인 결정 파일이나 프로젝트 파일을 직접 고쳤거나 승인 키가 없음)")
     raise GuardError(ErrorCode.POLICY_DENIED, msg, hint=HUMAN_HINT,
                      detail=(("reason", reason), ("approval_id", str(aid)), ("project_root", root)))
 
@@ -395,7 +396,7 @@ def budget(ctx: ToolContext, app: Any, req: CostRequest) -> Iterator[Charge]:
             appender.append_line(P.LEDGER_REL, P.ledger_line(rec))
         except Exception as e:  # noqa: BLE001 - 장부를 못 쓰면 제출하지 않는다(닫힌 쪽)
             why = e.message if isinstance(e, MatfitError) else f"{type(e).__name__}: {e}"
-            raise MatfitError(ErrorCode.INTERNAL, f"ledger_write_failed: {why}"[:300]) from e
+            raise MatfitError(ErrorCode.INTERNAL, internal_error(f"ledger_write_failed: {why}")[:300]) from e
         info.charge_id = charge_id
         charge = Charge(charge_id, cost, verdict, approval_id, policy=dict(info.policy or {}))
         try:
@@ -419,8 +420,8 @@ def budget(ctx: ToolContext, app: Any, req: CostRequest) -> Iterator[Charge]:
                 ApprovalStore(files).mark_used(approval_id, now_utc=_now(ctx), session_id=ctx.session.session_id,
                                                project_root=root, run_id=charge.run_id or req.run_id)
             except Exception as e:  # noqa: BLE001
-                raise MatfitError(ErrorCode.INTERNAL, f"approval_used_write_failed: {getattr(e, 'message', e)} "
-                                  f"(서비스 결과는 이미 반영: run_id={charge.run_id or req.run_id})"[:300]) from e
+                raise MatfitError(ErrorCode.INTERNAL, internal_error(f"approval_used_write_failed: {getattr(e, 'message', e)}; "
+                                                 f"작업 결과는 이미 반영됨: run_id={charge.run_id or req.run_id}")[:300]) from e
 
 
 # ---------------------------------------------------------------- 7단계: 에이전트 실행 기록(§9.8.5)
@@ -432,7 +433,7 @@ def agent_run_rel(run_id: str) -> str:
 def _files(app: Any) -> Any:
     files = getattr(app, "project_files", None)
     if files is None:
-        raise MatfitError(ErrorCode.INTERNAL, "App에 project_files가 조립되지 않았다")
+        raise MatfitError(ErrorCode.INTERNAL, internal_error("project_files가 없음"))
     return files
 
 
@@ -452,7 +453,7 @@ def require_agent_run(app: Any, run_id: str) -> dict[str, Any]:
     rec = read_agent_run(app, run_id)
     if rec is None:
         raise GuardError(ErrorCode.POLICY_DENIED,
-                         f"{run_id}은 사람이 제출한 실행이라 에이전트가 취소·재개·Lock 확정할 수 없다",
+                         f"{run_id}은 사람이 시작한 실행이라 에이전트가 취소·재개·결과 확정을 할 수 없습니다",
                          hint=HUMAN_HINT, detail=(("reason", "NOT_AGENT_RUN"), ("run_id", run_id)))
     return rec
 
@@ -473,7 +474,7 @@ def record_agent_run(ctx: ToolContext, app: Any, run_id: str, *, tool: str, char
     try:
         _files(app).write_json_atomic(agent_run_rel(run_id), rec, kind="agent_run")
     except MatfitError as e:
-        raise MatfitError(ErrorCode.INTERNAL, f"agent_run_write_failed: {e.message} (실행 {run_id}은 이미 있음)"[:300]) \
+        raise MatfitError(ErrorCode.INTERNAL, internal_error(f"agent_run_write_failed: {e.message}; 실행 {run_id}은 이미 만들어짐")[:300]) \
             from e
     return rec
 
@@ -488,7 +489,7 @@ def add_agent_charge(ctx: ToolContext, app: Any, run_id: str, charge_id: str) ->
     try:
         _files(app).write_json_atomic(agent_run_rel(run_id), rec, kind="agent_run")
     except MatfitError as e:
-        raise MatfitError(ErrorCode.INTERNAL, f"agent_run_write_failed: {e.message}"[:300]) from e
+        raise MatfitError(ErrorCode.INTERNAL, internal_error(f"agent_run_write_failed: {e.message}")[:300]) from e
     return rec
 
 
@@ -515,7 +516,7 @@ def budget_status(ctx: ToolContext) -> dict[str, Any]:
     host = ctx.workspace.host
     st = P.BudgetStatus()
     if host is None:
-        st.error = "정책·장부를 읽을 수 없다(프로그램 호스트 없음)"
+        st.error = "허용 기준·사용 기록을 읽을 수 없습니다(앱에 연결되지 않은 상태)"
         return st.as_dict()
     load = policy(ctx)
     settings_dir = getattr(host, "settings_dir", None)

@@ -93,8 +93,8 @@ def test_bend_and_impact_share_one_frame(make_window):
     for p in (bend, chit):
         assert list(p.tab_keys()) == [k for k in TAB_ORDER if k in p.tab_keys()]
         assert p.tab_index("loads") >= 0 and p.tab_index("confirmed") < 0
-    assert _tabs(bend) == ["위치 조건", "지그·치수", "케이스별 하중", "적용 PKG", "조합 현황"]
-    assert _tabs(chit) == ["시험기", "위치 조건", "지그·치수", "케이스별 하중", "적용 PKG", "조합 현황"]
+    assert _tabs(bend) == ["위치 조건", "지그·치수", "케이스별 하중", "대상 PKG", "PKG별 확정 현황"]
+    assert _tabs(chit) == ["시험기", "위치 조건", "지그·치수", "케이스별 하중", "대상 PKG", "PKG별 확정 현황"]
     assert bend.load_save_btn.text() == chit.load_save_btn.text() == "하중 저장"
     assert bend.conditions.add_btn.text() == chit.point_new_btn.text() == "조건 추가"
     assert bend.conditions.delete_btn.text() == "조건 삭제"
@@ -158,7 +158,7 @@ def test_jig_kind_without_combo_api_edits_and_previews_but_cannot_confirm(tensio
     off = CONFIRM_OFF.format(label="인장")
     for w in (panel.confirm_btn, panel.recipe_combo, panel.new_id_edit, panel.new_btn):
         assert not w.isEnabled() and w.toolTip() == off
-    assert "시험 레시피 조합" in off and "[미리보기]" in off
+    assert "PKG별 시험 모델" in off and "[미리보기]" in off
     assert NO_CONFIRM_STEP in panel.steps.steps[2].text() and panel.steps.states[2] != "done"
     assert panel.state_badge.state != "confirmed" and _primary(panel) == ["미리보기"]
     # 지그 칸을 키로 고친다 → 미저장, [미리보기](Space) → 지그 저장 + model_only 제출(가짜 시험이라 해석 플러그인이

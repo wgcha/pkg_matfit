@@ -63,7 +63,7 @@ class MethodConditionTable(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)      # 칸 위젯으로만 고친다(키·케이스 수는 읽기)
         self.add_btn = QPushButton("조건 추가")
-        self.add_btn.setToolTip("고른 조건을 복사해 새 조건을 만듭니다(키는 자동).")
+        self.add_btn.setToolTip("고른 조건을 복사해 새 조건을 만듭니다(ID는 자동).")
         self.delete_btn = QPushButton("조건 삭제")
         self.delete_btn.setToolTip("고른 조건을 지웁니다. 이 조건을 쓰는 케이스가 있으면 지울 수 없습니다.")
         self.message = QLabel("")

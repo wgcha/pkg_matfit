@@ -159,7 +159,7 @@ def test_run_selected_stage(make_window, project, pump):
     st.picker.choose(project.recipe_path)
     assert not st.run_stage_btn.isEnabled()                             # 행을 고르기 전
     st.table.selectRow(1)                                               # impact_fit: 앞 Stage Lock 참조
-    assert not st.run_stage_btn.isEnabled() and "Lock" in st.run_stage_btn.toolTip()
+    assert not st.run_stage_btn.isEnabled() and "확정값" in st.run_stage_btn.toolTip()
     st.table.selectRow(0)                                               # static_fit
     assert st.run_stage_btn.isEnabled()
     st.run_stage_btn.click()
@@ -177,7 +177,7 @@ def test_run_selected_stage(make_window, project, pump):
     st.table.item(0, 2).setText("")
     assert st.run_selected_stage() is None
     assert "오류" in st.verdict.text() and st.issue_table.rowCount() > 0, st.result_label.text()
-    assert "검증 오류" in st.message.text() and win.tabs.currentWidget() is st
+    assert "검사 오류" in st.message.text() and win.tabs.currentWidget() is st
     assert list(app.run_service.list_runs()) == before
 
 
@@ -232,7 +232,7 @@ def test_variant_edit_override_label_and_library(window, env, pump):
     assert vp.study().variants[-1].package_id == B and vp.study().variants[-1].overrides
     combo = vp.variant_table.cellWidget(_variant_row(vp, "v2"), V_PKG)
     combo.setCurrentIndex(combo.findData("pkg_mini"))
-    assert "PKG에 없는 재료 키 덮어쓰기를 뺐습니다: emc" in vp.message.text()
+    assert "PKG에 없는 재료 이름의 덮어쓰기를 뺐습니다: emc" in vp.message.text()
     assert vp.study().variants[-1].overrides == ()
     combo = vp.variant_table.cellWidget(_variant_row(vp, "v2"), V_PKG)
     combo.setCurrentIndex(combo.findData(A))
@@ -431,7 +431,7 @@ def test_verify_run_flow_grid_log_result_and_list_filtering(window, env, pump):
     assert pump(lambda: app.run_service.status(rid).status in DONE, 30)
     assert pump(lambda: runs.status is not None and runs.cell_text(vid, "b_front").startswith("✓"), 15)
     assert runs.cell_text("base", "b_front").startswith("✓ 완료\n최대 ")
-    assert runs.cell_text(vid, "c_new") == "— 제외\n조합 미확정"
+    assert runs.cell_text(vid, "c_new") == "— 제외\nPKG 미확정"
     states = {(c.variant_id, c.case_id): c.state for c in app.verify.grid(rid).cells}
     assert sorted(set(states.values())) == ["excluded", "ok"]
     assert runs.select_cell("base", "b_rear")
@@ -605,7 +605,7 @@ def test_cancel_and_resume_from_grid(window, env, pump):
     assert pump(lambda: runs.resume_btn.isEnabled(), 15)
     assert not runs.cancel_btn.isEnabled()
     runs.resume_btn.click()
-    assert "재개" in runs.message.text() and app.run_service.status(rid).status == RunStatus.QUEUED
+    assert "이어서 실행" in runs.message.text() and app.run_service.status(rid).status == RunStatus.QUEUED
     _run_worker(app).join(120)
     assert pump(lambda: app.run_service.status(rid).status == RunStatus.SUCCEEDED, 30)
     assert pump(lambda: runs.cell_text("base", "b_rear").startswith("✓"), 15)

@@ -149,7 +149,7 @@ def test_stage_check_summary():
     chk = StageCheck("s1", "bending.3point@1", "c0007", "gpu", "dyna", "force_displacement",
                      (CaseCheck("a", "compared", "", 0.01, 0.03, big), CaseCheck("b", "lsdyna_failed", "X")))
     s = chk.summary()
-    assert s.startswith("s1 c0007: NRMSE 최대") and "차이 큼" in s and "비교 못함 b" in s and "손실 GPU 0.01" in s
+    assert s.startswith("s1 c0007: NRMSE 최대") and "차이 큼" in s and "비교 못함 b" in s and "목적함수 GPU 0.01" in s
 
 
 def test_gpu_command_placeholders_and_args():

@@ -25,6 +25,7 @@ import numpy as np
 from ap_pkg_matfit.application.ports import RigFixedReport, RigReadResult
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
+from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.domain.rig import (
     ELEMENT_KINDS, Bbox, IdUse, RigConfig, RigContact, RigCrossSection, RigMaterial, RigMesh, RigModel, RigPart, RigSet,
 )
@@ -734,7 +735,7 @@ def _parse_blocks(deck: RigDeck, blocks: list[Block]) -> None:
         elif kw in ("*ELEMENT_SOLID", "*ELEMENT_SOLID_TET4TOTET10"):
             _parse_elements(deck, bi, b)
         elif kw.startswith("*ELEMENT_SOLID"):
-            deck.warn(f"keywords.{kw}", f"{kw} 미판독(보존만) ({b.src}:{b.line0})")
+            deck.warn(f"keywords.{kw}", f"{kw} 읽지 않음(보존만) ({b.src}:{b.line0})")
         elif kw == "*PART" or kw.startswith("*PART_"):
             _parse_part(deck, bi, b)
         elif kw.startswith("*SECTION_"):
@@ -837,7 +838,7 @@ def build_model(deck: RigDeck, data: bytes, name: str) -> RigReadResult:
         if kind == "part":
             miss = sorted(set(s.members) - part_ids)
             if miss:
-                deck.warn(f"sets.part.{sid}", f"파트 세트 {sid}가 rig에 없는 PID {miss} 참조")
+                deck.warn(f"sets.part.{sid}", f"파트 세트 {sid}가 시험기에 없는 PID {miss} 참조")
         elif node_ids.size and s.members:
             mem = np.unique(np.asarray(s.members, dtype=np.int64))
             ok = _member(sorted_ids, mem)
@@ -907,7 +908,7 @@ class LsDynaRigIO:  # RigKeywordIO
         try:
             from . import chit_deck  # type: ignore[attr-defined]
         except ImportError as e:
-            raise NotImplementedError("chit_deck.model_text 없음(Q4 병합 전)") from e
+            raise NotImplementedError(internal_error("chit_deck.model_text 없음")) from e
         if package_source is not None:      # 단계 9: 가져온 패키지
             text = chit_deck.model_text(recipe, mesh, mid_map, package_source=package_source)
         else:

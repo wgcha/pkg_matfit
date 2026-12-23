@@ -164,7 +164,7 @@ class StageModel:
 
     def set_parallel(self, i: int, value: bool) -> None:
         if i == 0 and value:
-            raise ValueError("첫 Stage는 병렬로 둘 수 없다(앞 Stage가 없음)")
+            raise ValueError("첫 단계는 병렬로 둘 수 없다(앞 단계가 없음)")
         self.rows[i].parallel = bool(value)
 
     def set_optimizer(self, ref: str) -> None:
@@ -189,12 +189,12 @@ class StageModel:
             later = next((j for j, x in enumerate(self.rows) if j >= i and x.lock_output
                           and f"{x.stage_id}.{x.lock_output}" == ref), None)
             if later == i:
-                out[i] = f"Lock 참조 {ref}는 이 Stage 자신의 Lock 출력입니다 — 앞 Stage의 Lock만 받을 수 있습니다."
+                out[i] = f"앞 단계 확정값 받기 {ref}는 이 단계 자신의 넘길 값 이름입니다 — 앞 단계의 확정값만 받을 수 있습니다."
             elif later is not None:
-                out[i] = (f"Lock 참조 {ref}는 뒤(행 {later + 1})의 Stage입니다 — 앞 Stage의 Lock만 받을 수 있습니다"
+                out[i] = (f"앞 단계 확정값 받기 {ref}는 뒤(행 {later + 1})의 단계입니다 — 앞 단계의 확정값만 받을 수 있습니다"
                           "(순서를 바꾸거나 참조를 고르세요).")
             else:
-                out[i] = f"Lock 참조 {ref}는 앞 Stage의 Lock 출력이 아닙니다(Stage ID·Lock 출력 이름을 확인하세요)."
+                out[i] = f"앞 단계 확정값 받기 {ref}는 앞 단계의 넘길 값 이름이 아닙니다(단계 ID·넘길 값 이름을 확인하세요)."
         return out
 
     def issues(self) -> list[tuple[int, str]]:
@@ -208,17 +208,17 @@ class StageModel:
             if i in lock_order:
                 out.append((i, lock_order[i]))
             if not r.stage_id.strip():
-                out.append((i, "Stage ID가 비어 있습니다."))
+                out.append((i, "단계 ID가 비어 있습니다."))
             elif r.stage_id in seen:
-                out.append((i, f"Stage ID 중복: {r.stage_id} (행 {seen[r.stage_id] + 1})"))
+                out.append((i, f"단계 ID 중복: {r.stage_id} (행 {seen[r.stage_id] + 1})"))
             else:
                 seen[r.stage_id] = i
             if i == 0 and r.parallel:
-                out.append((i, "첫 Stage는 병렬로 둘 수 없습니다."))
+                out.append((i, "첫 단계는 병렬로 둘 수 없습니다."))
             if r.lock_confirmation == "manual" and not r.lock_output:
-                out.append((i, "Lock 확정 manual은 Lock 출력이 있어야 합니다."))
+                out.append((i, "검토 후 확정(manual)에는 넘길 값 이름이 있어야 합니다."))
             if not r.material_keys:
-                out.append((i, "피팅 키가 없습니다."))
+                out.append((i, "피팅 변수가 없습니다."))
         for i, r in enumerate(self.rows):
             for j in range(i):
                 o = self.rows[j]
@@ -226,9 +226,9 @@ class StageModel:
                     continue
                 both = sorted(set(r.material_keys) & set(o.material_keys))
                 if both:
-                    out.append((i, f"같은 Wave의 {o.stage_id}와 피팅 키가 겹칩니다: {', '.join(both)}"))
+                    out.append((i, f"같은 실행 차례의 {o.stage_id}와 피팅 변수가 겹칩니다: {', '.join(both)}"))
                 if r.lock_from.split(".")[0] == o.stage_id:
-                    out.append((i, f"같은 Wave의 {o.stage_id} Lock을 참조할 수 없습니다(직렬로 바꾸세요)."))
+                    out.append((i, f"같은 실행 차례의 {o.stage_id} 확정값을 참조할 수 없습니다(직렬로 바꾸세요)."))
         return out
 
 
@@ -323,7 +323,7 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
         keys = _keys_text(d.material_keys)
         cases = _keys_text(d.cases) or fit_cases(manifest, d.test, source_of)
         if TEST_KINDS.match(d.test) is None:
-            issues.append((i, f"시험 {d.test}에 시험 종류 기본(목적함수·게이트)이 없습니다 — 등록된 시험 ID를 쓰세요."))
+            issues.append((i, f"시험 {d.test}에 시험 종류 기본(목적함수·합격 기준)이 없습니다 — 등록된 시험 ID를 쓰세요."))
         if not cases:
             issues.append((i, f"시험 {d.test}의 fit 케이스가 없습니다 — 케이스를 직접 주거나 데이터를 먼저 등록하세요."))
         objective, gate_profile = stage_defaults(d.test)
@@ -337,7 +337,7 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
     profile = execution_profile or str(base.get("execution_profile") or "") or \
         str(getattr(manifest, "default_profile", "") or "")
     if not profile:
-        issues.append((RECIPE_ISSUE_ROW, "실행 프로필이 정해지지 않았습니다(execution_profile·프로젝트 기본 프로필)."))
+        issues.append((RECIPE_ISSUE_ROW, "솔버 실행 설정이 정해지지 않았습니다(계획 파일·프로젝트 기본값)."))
     seed = base.get("seed")
     head: dict[str, Any] = {
         "schema_version": 1, "id": agent_recipe_id(recipe_id), "revision": int(revision), "created_by": created_by,

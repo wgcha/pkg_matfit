@@ -139,7 +139,7 @@ def test_split_flow_confirm_cases_data_plan_package_run_and_reconfirm(flow):
     spec = ps.specimen_for("pkg_b")
     for cid, kind, cond in PKG_B_CASES:
         ps.add_case(links.case_for_condition(kind, cond, cid, spec), join_stages=False)
-        assert "연결했습니다" in links.autolink_new_case(cid), cid
+        assert "반영했습니다" in links.autolink_new_case(cid), cid
     m = ps.load()
     assert {cid: links.case_combo(m.case(cid)) for cid, _k, _c in PKG_B_CASES} == {
         "bend_b_front": "bend_std--pkg_b", "bend_b_rear": "bend_std--pkg_b", "chit_b_rear": "chit_rear--pkg_b"}

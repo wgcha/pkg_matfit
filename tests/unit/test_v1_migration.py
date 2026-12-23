@@ -148,8 +148,8 @@ def test_legacy_record_missing_broken_and_valid(tmp_path):
     assert cache.get() == rec
     (tmp_path / MIGRATION_FILE).unlink()
     assert cache.get() == rec                                            # 한 번만 읽는다
-    assert reconfirm_reason("R@0123456789ab") == "v1 변환 — 다시 확정 (예전 확정 R@01234567)"
-    assert reconfirm_reason(None) == "v1 변환 — 다시 확정 (v1에서 확정한 적 없음)"
+    assert reconfirm_reason("R@0123456789ab") == "예전 버전 변환 — 다시 확정 (예전 확정 R@01234567)"
+    assert reconfirm_reason(None) == "예전 버전 변환 — 다시 확정 (예전 버전에서 확정한 적 없음)"
     assert parse_migration({"format": 1, "combos": {}}).combos == {}
     with pytest.raises(ValueError):
         parse_migration({"format": 2})
@@ -183,7 +183,7 @@ def test_migration_combos_are_kept_per_kind():
     rp = MethodPlan("rig", "dup", "rig_draft", "impact.chit@1", (), ("pkg_a",), ("k1",), None, None, ())
     assert mv.combo_pairs((mp, rp)) == {("bend", "dup--pkg_a"), ("rig", "dup--pkg_a")}
     res = MigrationResult("/d", 0, 1, ("dup--pkg_a", "dup--pkg_a"), (), (), (), ())
-    assert mv.result_lines(res, (mp, rp))[1] == "다시 확정할 조합 2개(굽힘 1 · CHIT 1)"
+    assert mv.result_lines(res, (mp, rp))[1] == "다시 확정할 PKG별 시험 모델 2개(굽힘 1 · CHIT 1)"
 
 
 # ---------------------------------------------------------------- append_line: 하드링크 분리(§3.2)
@@ -507,7 +507,7 @@ def test_plan_and_result_lines():
     res = MigrationResult("/d", 3, 4, ("bend_std_v1--pkg_a", "chit_x--pkg_a", "chit_x--pkg_b"), ("k9",),
                           (("bend_std", "bend_std_v1"),), ("r1",), ())
     lines = mv.result_lines(res, (mp, rp))
-    assert lines[0] == "변환 완료: /d" and lines[1] == "다시 확정할 조합 3개(굽힘 1 · CHIT 2)"
+    assert lines[0] == "변환 완료: /d" and lines[1] == "다시 확정할 PKG별 시험 모델 3개(굽힘 1 · CHIT 2)"
     assert any(x.startswith("조건을 못 정한 CHIT 케이스 1개: k9") for x in lines)
     assert "이름을 바꾼 방법: bend_std → bend_std_v1" in lines and "복사본에서 취소한 실행: r1" in lines
     assert "runs/ 파일 3개는 원본과 공유합니다" in lines

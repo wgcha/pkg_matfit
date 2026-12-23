@@ -153,8 +153,8 @@ def test_draft_issues_unknown_test_empty_cases_and_stage_model_issues():
         rows.setdefault(row, []).append(msg)
     assert any("시험 종류 기본" in m for m in rows[0])
     assert any("fit 케이스가 없습니다" in m for m in rows[1])
-    assert any("중복" in m for m in rows[1]) and any("피팅 키" in m for m in rows[1])
-    assert any("피팅 키가 겹칩니다" in m for m in rows[2])
+    assert any("중복" in m for m in rows[1]) and any("피팅 변수" in m for m in rows[1])
+    assert any("피팅 변수가 겹칩니다" in m for m in rows[2])
     assert [r for r, _ in issues] == sorted(r for r, _ in issues)
 
 

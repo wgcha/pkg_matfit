@@ -89,7 +89,7 @@ def _mount_part(config: RigConfig, rig_parts: Sequence[RigPart]) -> RigPart:
             if p.bbox is None:
                 raise MatfitError(ErrorCode.INVALID_INPUT, f"장착 파트 {pid}에 bbox가 없다")
             return p
-    raise MatfitError(ErrorCode.INVALID_INPUT, f"장착 파트 {pid}가 rig 파트 목록에 없다")
+    raise MatfitError(ErrorCode.INVALID_INPUT, f"장착 파트 {pid}가 시험기 파트 목록에 없다")
 
 
 def assembly_origin(config: RigConfig, mount: RigPart) -> Vec3:

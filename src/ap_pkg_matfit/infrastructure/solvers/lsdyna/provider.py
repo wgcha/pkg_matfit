@@ -36,7 +36,7 @@ class LsDynaProvider:  # SolverProvider
 
     def components(self, profile: ExecutionProfile) -> SolverComponents:
         if profile.solver_ref != SOLVER_REF:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"lsdyna@1 프로필이 아니다: {profile.solver_ref}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"lsdyna@1 솔버 실행 설정이 아니다: {profile.solver_ref}")
         if profile.executor not in ("local_process", "remote_gateway"):
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"lsdyna@1은 local_process·remote_gateway 실행기만 지원한다: {profile.executor}")

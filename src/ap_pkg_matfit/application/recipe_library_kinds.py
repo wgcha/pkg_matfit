@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.chit_spec import RigMethod
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.recipe_library import flatten
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
@@ -79,7 +80,7 @@ class RecipeLibraryKind:
 
     def draft(self, service: Any, template: Mapping, rig_id: str | None) -> Any:
         """만드는 법만 적힌 기본 레시피(`template`) → 방법. 그런 기본 레시피가 없는 종류는 INVALID_INPUT."""
-        raise _invalid(f"만드는 법만 적힌 시험 레시피를 쓸 수 없는 종류입니다: {self.kind}")
+        raise _invalid(internal_error(f"만드는 법만 적힌 시험 레시피를 쓸 수 없는 종류: {self.kind}"))
 
     # -------------------------------------------------------------- 값·글
 
@@ -103,7 +104,7 @@ class RecipeLibraryKind:
 
     def with_rig(self, method: Any, config: "RigConfig") -> Any:
         """시험기 설정만 바꾼 방법."""
-        raise _invalid(f"시험기를 쓰지 않는 종류입니다: {self.kind}")
+        raise _invalid(internal_error(f"시험기를 쓰지 않는 종류: {self.kind}"))
 
     def with_rigs(self, service: Any, rigs: Any) -> Any:
         """시험기 목록 `rigs`(쓰지 않고 해 보는 사본)를 보는 확정 서비스. 시험기를 쓰지 않는 종류는 그대로."""
@@ -217,10 +218,10 @@ class RecipeLibraryKinds:
 
     def register(self, kind: RecipeLibraryKind) -> None:
         if not isinstance(kind, RecipeLibraryKind) or not kind.kind:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"RecipeLibraryKind가 아니거나 종류 이름이 없다: {kind!r}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"RecipeLibraryKind가 아니거나 종류 이름이 없음: {kind!r}"))
         old = self._kinds.get(kind.kind)
         if old is not None and old is not kind:
-            raise MatfitError(ErrorCode.REGISTRY_CONFLICT, f"이미 다른 어댑터로 등록된 라이브러리 종류: {kind.kind}")
+            raise MatfitError(ErrorCode.REGISTRY_CONFLICT, internal_error(f"이미 다른 어댑터로 등록된 라이브러리 종류: {kind.kind}"))
         self._kinds[kind.kind] = kind
 
     def unregister(self, kind: str) -> None:

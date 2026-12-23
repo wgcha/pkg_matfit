@@ -597,7 +597,7 @@ class ModelPage(QWidget):
         self.pkg_new_id.clear()
         self._pkg_id = new
         self.reload_project()
-        say(self.pkg_message, f"PKG 복사: {src.package_id} → {new}(저장됨). 시험 탭 '적용 PKG'에서 켜세요.", "success")
+        say(self.pkg_message, f"PKG 복사: {src.package_id} → {new}(저장됨). 시험 탭 '대상 PKG'에서 켜세요.", "success")
         return new
 
     def _save_families(self, ps: Any) -> None:
@@ -630,7 +630,7 @@ class ModelPage(QWidget):
         try:
             kn.remember_aliases(pairs)
         except Exception as e:  # noqa: BLE001
-            self._alias_note = f"이름 기억(별칭 파일 쓰기) 실패: {describe_error(e)}"
+            self._alias_note = f"이름 기억(다른 이름 파일 쓰기) 실패: {describe_error(e)}"
             return pairs
         return []
 
@@ -653,7 +653,7 @@ class ModelPage(QWidget):
         from ap_pkg_matfit.ui.pages.material_propose import MaterialProposeDialog
         kn = getattr(self._app, "knowledge", None)
         if kn is None:
-            say(self.pkg_message, "재료 카탈로그를 쓸 수 없습니다.", "danger")
+            say(self.pkg_message, "재료 참고값표를 쓸 수 없습니다.", "danger")
             return None
         mt = self.material_table
         advisor = MaterialAdvisor(kn, self._app.project_service)
@@ -665,7 +665,7 @@ class ModelPage(QWidget):
             say(self.pkg_message, describe_error(e), "danger")
             return None
         if not proposals:
-            say(self.pkg_message, "제안할 재료가 없습니다(PKG에 재료 키가 없습니다).", "warning")
+            say(self.pkg_message, "제안할 재료가 없습니다(PKG에 재료 이름이 없습니다).", "warning")
             return None
         options = list(mt.family_options())
         values, _clear, _errs = mt.values()
@@ -714,7 +714,7 @@ class ModelPage(QWidget):
                 seen.add(mat)
                 by_mat[mat] = str(req.get("request_id") or "")
                 if mat not in shown:
-                    skipped.append(f"{mat}: 지금 PKG 표에 없는 재료 키")
+                    skipped.append(f"{mat}: 지금 PKG 표에 없는 재료 이름")
                     continue
                 vals = it.get("values") if isinstance(it.get("values"), Mapping) else {}
                 note = " ".join(str(it.get("note") or "").split())[:300]
@@ -807,7 +807,7 @@ class ModelPage(QWidget):
             if plan.families:
                 n = mt.apply_plan(plan) + len(plan.bounds) + len(plan.autos)
                 applied = list(plan.families)
-                say(self.pkg_message, f"에이전트 재료 제안 {len(plan.families)}개 적용(값·범위 {n}칸) — "
+                say(self.pkg_message, f"AI 에이전트 재료 제안 {len(plan.families)}개 적용(값·범위 {n}칸) — "
                                       "[PKG 저장]을 누르면 저장되고 제안이 처리됩니다(그 전에는 적용 대기).", "warning")
         self._mark_requests(kn, rids, reqs_by_mat, applied)
         self.refresh_agent_band()
@@ -831,7 +831,7 @@ class ModelPage(QWidget):
             # 제안 표시는 행을 채운 뒤 재료 제안 창과 같은 입력으로 만든다(`_refresh_suggestions`)
             self.material_table.set_families(assigned, self.material_table.suggestions())
         except Exception as e:  # noqa: BLE001 - 카탈로그 오류는 분류 칸만 잃는다(기본 카탈로그 오류는 프로그램 오류)
-            msg = f"재료 카탈로그를 읽지 못했습니다 — 재료 분류·물리 타당성 표시 없음: {describe_error(e)}"
+            msg = f"재료 참고값표를 읽지 못했습니다 — 재료 종류·물리 타당성 표시 없음: {describe_error(e)}"
             self.material_table.set_knowledge((), status=(msg, ""))      # 표 아래 줄에 이유를 남긴다
             say(self.pkg_message, msg, "danger")
 

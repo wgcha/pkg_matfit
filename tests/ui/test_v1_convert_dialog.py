@@ -57,7 +57,7 @@ def test_plan_page_dest_exists_suggest_and_return_converts(qapp, v1_src, tmp_pat
     dlg = _dialog(v1_src, pump)
     assert dlg.windowTitle() == TITLE and dlg.width() <= 1280 and dlg.height() <= 720
     assert dlg.summary.text().startswith("PKG 1 · 시편 1 · 케이스 2(굽힘 2 · CHIT 0 · 그 밖 0)")
-    assert "다시 확정할 조합 1개" in dlg.summary.text() and "남은 공간" in dlg.summary.text()
+    assert "다시 확정할 PKG별 시험 모델 1개" in dlg.summary.text() and "남은 공간" in dlg.summary.text()
     assert dlg.dest() == f"{v1_src}_v2" and dlg.convert_btn.isEnabled() and dlg.hardlink_check.text() == HARDLINK_TEXT
     taken = tmp_path / "taken"
     taken.mkdir()
@@ -70,7 +70,7 @@ def test_plan_page_dest_exists_suggest_and_return_converts(qapp, v1_src, tmp_pat
     assert pump(lambda: dlg.outcome is not None or dlg.pages.currentIndex() == _FAIL, 120), dlg.phase_label.text()
     assert dlg.pages.currentIndex() == _DONE, dlg.fail_text.text()
     assert dlg.done_title.text() == f"변환 완료: {taken}_2"
-    assert "다시 확정할 조합 1개(굽힘 1 · CHIT 0)" in dlg.done_text.text()
+    assert "다시 확정할 PKG별 시험 모델 1개(굽힘 1 · CHIT 0)" in dlg.done_text.text()
     assert "원본은 그대로입니다" in dlg.done_text.text()
     QTest.keyClick(dlg.open_btn, Qt.Key_Return)                     # [복사본 열기](기본)
     assert dlg.result() == QDialog.Accepted and dlg.dest_path == f"{taken}_2"
@@ -303,8 +303,8 @@ def test_open_v1_converts_opens_copy_and_records_recent(qapp, tmp_path, pump):
     assert cells
     m, p = cells[0]
     item = mx.table.item(mx.packages.index(p), mx.methods.index(m) + 1)
-    assert item.text() == "재확정 필요"
-    assert "v1 변환 — 다시 확정 (v1에서 확정한 적 없음)" in item.toolTip() and "해시 -" in item.toolTip()
+    assert item.text() == "다시 확정 필요"
+    assert "예전 버전 변환 — 다시 확정 (예전 버전에서 확정한 적 없음)" in item.toolTip() and "파일 식별값 -" in item.toolTip()
     assert tree_snapshot(src) == before and not (tmp_path / "lib").exists()
     op.stop()
 
@@ -349,13 +349,13 @@ def test_env_page_v1_cancel_keeps_window_and_unknown_schema_errors(qapp, tmp_pat
     env.refresh_recent()
     texts = {env.recent_list.item(i).data(Qt.UserRole): env.recent_list.item(i).text()
              for i in range(env.recent_list.count())}
-    assert "(v1 — 열면 변환)" in texts[str(src)] and "(열 수 없음)" in texts[str(odd)]
+    assert "(예전 버전 — 열면 변환)" in texts[str(src)] and "(열 수 없음)" in texts[str(odd)]
     win.project_open_requested.emit(str(src))                    # [폴더 열기]·최근 목록과 같은 흐름 → 취소
     assert op.window is win and win.isVisible() and len(op.run_dialog.seen) == 1
     win.project_open_requested.emit(str(odd))
     win.project_open_requested.emit(str(broken))
     assert op.window is win and win.isVisible()
-    assert len(op.errors) == 2 and "알 수 없는 프로젝트 스키마: 9" in op.errors[0]
+    assert len(op.errors) == 2 and "알 수 없는 프로젝트 파일 형식 버전: 9" in op.errors[0]
     assert gui.OPEN_ERROR.format(message="x") == "이 프로젝트를 열 수 없습니다: x"
     assert tree_snapshot(src) == before
     op.stop()

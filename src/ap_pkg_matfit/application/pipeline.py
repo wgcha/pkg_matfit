@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Callable, Collection, Iterator, Literal, Sequence
 
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.continuation import plain_note
 from ap_pkg_matfit.domain.curves import (
     AxisKind, CurveSeries, FailureRule, feature_value, impact_features, metric_summary,
 )
@@ -490,7 +491,7 @@ class RunExecutor:
             ptr = state.last_checkpoint
             cp = decode(RunCheckpoint, json.loads(self._files.read_bytes(ptr.path, ptr.sha256)))
             if cp.plan_hash != state.plan_hash:
-                return self._fail(ctx, ErrorCode.HASH_MISMATCH, "체크포인트 계획 해시 불일치")
+                return self._fail(ctx, ErrorCode.HASH_MISMATCH, "중간 저장 지점의 계획이 실행 때와 다릅니다")
         try:
             if isinstance(plan, verify_run.VerifyPlan):
                 return self._run_verify(ctx, plan, state.plan_hash)
@@ -936,15 +937,15 @@ class RunExecutor:
         src = st.lock_source
         assert src is not None
         if src.kind == "internal" and src.ref not in state.locks:
-            raise MatfitError(ErrorCode.LOCK_MISMATCH, f"Lock {src.ref}가 아직 확정되지 않았다")
+            raise MatfitError(ErrorCode.LOCK_MISMATCH, f"앞 단계 확정값 {src.ref}가 아직 확정되지 않았다")
         lock = self._received_lock(ctx, plan, st, state)
         issues = verify_lock(lock, model, units)
         if issues:
-            raise MatfitError(ErrorCode.LOCK_MISMATCH, "Lock 검증 실패", issues=issues)
+            raise MatfitError(ErrorCode.LOCK_MISMATCH, "확정값 검사 실패", issues=issues)
         assert st.search is not None
         overlap = check_key_overlap(lock, st.search.keys)
         if overlap:
-            raise MatfitError(ErrorCode.KEY_OVERLAP, "Lock 키와 탐색 키 겹침", issues=overlap)
+            raise MatfitError(ErrorCode.KEY_OVERLAP, "확정값 변수와 탐색 변수 겹침", issues=overlap)
         return lock
 
     def _requests(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, candidate_id: str, params: ParameterSet,
@@ -1016,9 +1017,9 @@ class RunExecutor:
             ctx.commit(events=(ctx.event(MessageCode.STAGE_STARTED, detail=f"{lv.st.test_id} wave={lv.st.wave}"),))
             if cont is not None and lv.st.stage_id == cont.stage_id and cont.notes:
                 # 추가 탐색(stage17 B): 새 범위 판정을 모니터·리포트 "탐색 범위"에 남긴다
-                head = f"추가 탐색: 이전 실행 {cont.parent_run_id}의 최선 후보 {cont.parent_candidate_id}에서 시작"
+                head = f"추가 탐색: 이전 실행 {cont.parent_run_id}의 최적 후보 {cont.parent_candidate_id}에서 시작"
                 ctx.commit(events=tuple(ctx.event(MessageCode.SEARCH_SHIFTED, detail=n)
-                                        for n in (head, *cont.notes)))
+                                        for n in (head, *map(plain_note, cont.notes))))
         base = plan.baseline
         pending = any(lv.batch for lv in lives)
 

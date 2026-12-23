@@ -95,10 +95,10 @@ def test_loader_rejects_v1_snapshot(project):
     p.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(MatfitError) as e:
         load_bend_recipe(files, COMBO, r.recipe_hash)
-    assert e.value.code == ErrorCode.INVALID_STATE and "조합 확정본이 아니다(v1 확정본)" in e.value.message
+    assert e.value.code == ErrorCode.INVALID_STATE and "PKG별 확정 모델이 아니다(v1 확정 모델)" in e.value.message
     bad = [i for i in app.run_service.validate_recipe(project.recipe_path)
            if i.path == "cases.bend_a_front.bend_recipe" and i.severity == "error"]
-    assert bad and "v1 확정본" in bad[0].message
+    assert bad and "v1 확정 모델" in bad[0].message
 
 
 def test_unlink_and_old_projects_unchanged(project):

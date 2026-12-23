@@ -11,12 +11,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QSpinBox, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.domain.continuation import STATUS_KO
+from ap_pkg_matfit.domain.continuation import STATUS_KO, plain_note
+from ap_pkg_matfit.domain.labels import GATE_OUTCOME_KO
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.view_models import describe_error
 
-GATE_KO = {"pass": "통과", "passed": "통과", "warn": "경고", "warning": "경고", "continue_with_warning": "경고 통과",
-           "stop": "미통과", "-": "-"}
+GATE_KO = {**GATE_OUTCOME_KO, "pass": "통과", "warn": "경고", "warning": "경고", "-": "-"}
 _STOP = ("stop",)
 
 
@@ -27,13 +27,13 @@ def _g(v: float) -> str:
 class ContinueDialog(QDialog):
     def __init__(self, run_service, parent_run_id: str, parent: QWidget | None = None) -> None:  # noqa: ANN001
         super().__init__(parent)
-        self.setWindowTitle("추가 탐색 — 이전 최선점 중심 새 범위로 이어서 실행")
+        self.setWindowTitle("추가 탐색 — 이전 최적값 중심 새 범위로 이어서 실행")
         self.setMinimumWidth(760)
         self._svc = run_service
         self._parent_run = parent_run_id
         self.run_id: str | None = None
-        intro = QLabel("이전 실행의 최선점을 새 실행의 첫 후보로 삼고, 최선점이 탐색 범위 가장자리였던 계수는 그 방향으로 "
-                       "옮기고 안쪽이었던 계수는 좁힙니다. 절대 한계는 넘지 않습니다. 앞 단계 결과·Lock은 다시 풀지 않고 "
+        intro = QLabel("이전 실행의 최적값을 새 실행의 첫 후보로 삼고, 최적값이 탐색 범위 가장자리였던 계수는 그 방향으로 "
+                       "옮기고 안쪽이었던 계수는 좁힙니다. 절대 한계는 넘지 않습니다. 앞 단계 결과·확정값은 다시 풀지 않고 "
                        "가져오며, 해석 입력이 같으면 첫 후보도 다시 풀지 않습니다.")
         intro.setWordWrap(True)
         theme.muted(intro)
@@ -41,7 +41,7 @@ class ContinueDialog(QDialog):
         self.budget_spin = QSpinBox()
         self.budget_spin.setRange(1, 9999)
         self.budget_spin.setMaximumWidth(120)
-        self.table = theme.Table(["계수", "이전 탐색 범위", "최선값(첫 후보)", "새 하한", "새 상한", "판정"],
+        self.table = theme.Table(["계수", "이전 탐색 범위", "최적값(첫 후보)", "새 하한", "새 상한", "판정"],
                                  "추가 탐색할 수 있는 단계가 없습니다.")
         self.notes = QLabel("")
         self.notes.setWordWrap(True)
@@ -58,7 +58,7 @@ class ContinueDialog(QDialog):
         row.addWidget(QLabel("단계"))
         row.addWidget(self.stage_combo, 1)
         row.addSpacing(16)
-        row.addWidget(QLabel("예산(평가 수)"))
+        row.addWidget(QLabel("시도 횟수 한도"))
         row.addWidget(self.budget_spin)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 16)
@@ -82,7 +82,7 @@ class ContinueDialog(QDialog):
             self.error.setText(describe_error(e))
         self.stage_combo.blockSignals(True)
         for st in stages:
-            self.stage_combo.addItem(f"{st.stage_id} · {st.test_id} · 게이트 {GATE_KO.get(st.gate, st.gate)}",
+            self.stage_combo.addItem(f"{st.stage_id} · {st.test_id} · 합격 판정 {GATE_KO.get(st.gate, st.gate)}",
                                      (st.stage_id, st.budget))
         failed = next((i for i, st in enumerate(stages) if st.gate in _STOP), len(stages) - 1)
         self.stage_combo.setCurrentIndex(max(failed, 0) if stages else -1)
@@ -117,9 +117,9 @@ class ContinueDialog(QDialog):
                 if c in (2, 3, 4):
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if k.status == "limit" and c == 5:
-                    it.setToolTip("최선점이 절대 한계·모델 범위에 붙어 있어 더 옮길 수 없습니다. 한계 값이 맞는지 확인하세요.")
+                    it.setToolTip("최적값이 절대 한계·모델 범위에 붙어 있어 더 옮길 수 없습니다. 한계 값이 맞는지 확인하세요.")
                 self.table.setItem(r, c, it)
-        lines = [n.removeprefix("추가 탐색: ") for n in pv.box.notes if not n.startswith("새 범위:")]
+        lines = [plain_note(n).removeprefix("추가 탐색: ") for n in pv.box.notes if not n.startswith("새 범위:")]
         lines.append(f"첫 후보 = 이전 {pv.best_candidate_id}")
         if pv.carried:
             lines.append("다시 풀지 않고 가져오는 단계: " + ", ".join(pv.carried))

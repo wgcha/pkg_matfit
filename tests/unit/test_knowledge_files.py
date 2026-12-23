@@ -56,7 +56,7 @@ def test_builtin_only_when_no_local_files(tmp_path):
     svc = _service(src)
     st = svc.layers_status()
     assert st[0].loaded and st[0].n_families >= 9 and not st[1].present
-    assert svc.status_line()[0] == "카탈로그 값은 상온 기준입니다 · 카탈로그: 기본"
+    assert svc.status_line()[0] == "참고값표 값은 상온 기준입니다 · 참고값표: 기본"
 
 
 def test_three_layers_merge_in_order_with_reason_and_source(tmp_path):
@@ -69,7 +69,7 @@ def test_three_layers_merge_in_order_with_reason_and_source(tmp_path):
     assert p.limit == (2000.0, 120000.0) and p.limit_layer == "user"
     assert p.limit_src == ("user_syn",) and p.limit_reason == "사용자 합성 이유"
     assert [s.layer for s in svc.layers_status()] == ["builtin", "team", "user"]
-    assert svc.status_line()[0] == "카탈로그 값은 상온 기준입니다 · 카탈로그: 기본 + 팀 1 + 사용자"
+    assert svc.status_line()[0] == "참고값표 값은 상온 기준입니다 · 참고값표: 기본 + 팀 1 + 사용자"
     lim = svc.default_limits({"mold": "polymer.emc"})["mold.static_e"]
     assert lim.pair == (2000.0, 120000.0) and lim.layer == "user" and lim.family_id == "polymer.emc"
     # 사용자 층을 지우면 팀 값
@@ -91,7 +91,7 @@ def test_team_dirs_relative_missing_and_over_ten_are_ignored_with_issue(tmp_path
     assert all("10개까지" in t.read_issues[0] for t in teams[10:])
     svc = _service(src)
     text, tip = svc.status_line()
-    assert "팀 카탈로그 오류" in text and "relative/team" in tip
+    assert "팀 참고값표 오류" in text and "relative/team" in tip
     assert svc.family("polymer.emc") is not None
 
 
@@ -114,7 +114,7 @@ def test_bad_user_layer_ignored_and_reported(tmp_path):
     svc = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
     assert svc.family("polymer.emc").param("static_e").limit_layer == "builtin"
     text, tip = svc.status_line()
-    assert text.endswith("(사용자 카탈로그 오류 — 무시됨)") and tip.startswith("사용자:")
+    assert text.endswith("(내 참고값표 오류 — 무시됨)") and tip.startswith("사용자:")
     st = svc.layers_status()[-1]
     assert not st.loaded and st.present and st.issues
 
@@ -211,8 +211,8 @@ def test_alias_write_failure_removes_tmp_and_marks_layer_status(tmp_path, monkey
         svc.remember_aliases([("emc_new", "polymer.emc")])
     assert e.value.code.value == "INVALID_STATE" and "쓰지 못해" in str(e.value)
     assert list(user.iterdir()) == []
-    assert any("별칭 파일 쓰기 실패: IsADirectoryError" in m for m in svc.layers_status()[-1].issues)
-    assert "별칭 파일 쓰기 실패" in svc.status_line()[1]
+    assert any("다른 이름 파일 쓰기 실패: IsADirectoryError" in m for m in svc.layers_status()[-1].issues)
+    assert "다른 이름 파일 쓰기 실패" in svc.status_line()[1]
     monkeypatch.setattr(KF.os, "replace", real)
     svc.remember_aliases([("emc_new", "polymer.emc")])
     assert _names(user / KF.ALIASES_FILE) == {"emc_new": "polymer.emc"}
@@ -286,7 +286,7 @@ def test_bad_alias_file_drops_aliases_only(tmp_path):
     svc = _service(KF.FileKnowledgeSource(KF.builtin_knowledge_dir(), user))
     assert svc.aliases() == {}
     assert svc.family("polymer.emc").param("static_e").limit_layer == "user"
-    assert any("별칭 파일" in m for m in svc.layers_status()[-1].issues)
+    assert any("다른 이름 파일" in m for m in svc.layers_status()[-1].issues)
 
 
 def test_validate_file_reports_errors_of_that_layer(tmp_path):
@@ -354,7 +354,7 @@ def test_yaml_value_errors_reject_only_that_layer(tmp_path, text, where):
     st = next(s for s in svc.layers_status() if s.layer == where)
     assert not st.loaded and st.present and "yaml 값 오류" in st.issues[0]
     line, tip = svc.status_line()
-    assert line.endswith("카탈로그 오류 — 무시됨)") and "yaml 값 오류" in tip
+    assert line.endswith("참고값표 오류 — 무시됨)") and "yaml 값 오류" in tip
     errs = svc.validate_file(str(bad), where)                    # 예외가 아니라 오류 목록
     assert errs and "yaml 값 오류" in errs[0]
 
@@ -436,7 +436,7 @@ def test_local_ratio_to_without_reason_cannot_turn_unphysical_into_caution(tmp_p
     st = svc.layers_status()[-1]
     assert not st.loaded and any("ratio_to" in m and "reason" in m for m in st.issues)
     assert any("ratio_to" in m and "src" in m for m in st.issues)
-    assert svc.status_line()[0].endswith("(사용자 카탈로그 오류 — 무시됨)")
+    assert svc.status_line()[0].endswith("(내 참고값표 오류 — 무시됨)")
 
 
 # ---------------------------------------------------------------- 재검증 D1 잔여: 거대 정수 year, NUL 팀 경로
@@ -460,7 +460,7 @@ def test_huge_int_year_rejects_only_that_layer(tmp_path, where):
     assert cat.fingerprint == base and cat.family(f"polymer.{pre}_x") is None
     st = next(s for s in svc.layers_status() if s.layer == where)
     assert not st.loaded and st.present and any("year는 1900~2100 정수" in m for m in st.issues)
-    assert svc.status_line()[0].endswith("카탈로그 오류 — 무시됨)")
+    assert svc.status_line()[0].endswith("참고값표 오류 — 무시됨)")
     errs = svc.validate_file(str(p), where)
     assert errs and "year는 1900~2100 정수" in errs[0]
 
@@ -495,4 +495,4 @@ def test_invalid_team_path_string_is_unreadable_layer_only(tmp_path, bad):
     st = svc.layers_status()
     assert [(s.label, s.loaded) for s in st if s.layer == "team"] == [("팀 1", False), ("팀 2", True)]
     line, tip = svc.status_line()
-    assert line.endswith("+ 팀 1 (팀 카탈로그 오류 — 무시됨)") and "팀 1: 읽을 수 없는 경로(" in tip
+    assert line.endswith("+ 팀 1 (팀 참고값표 오류 — 무시됨)") and "팀 1: 읽을 수 없는 경로(" in tip

@@ -29,6 +29,7 @@ from ap_pkg_matfit.domain.geometry import (
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash
 from ap_pkg_matfit.domain.specimens import BendLine, CaseSpec, JigMaterial
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.labels import internal_error
 
 from ._codec import decode
 from .ports import ProjectFiles
@@ -175,7 +176,7 @@ def _invalid(msg: str, path: str = "bend_recipe") -> MatfitError:
 def _check_recipe_id(recipe_id: str) -> None:
     """확정본 폴더 ID(조합 ID) 형식. 어기면 INVALID_INPUT."""
     if not isinstance(recipe_id, str) or not _ID_RE.fullmatch(recipe_id):
-        raise _invalid(f"시험 레시피 조합 ID 형식 오류: {recipe_id!r}", "recipe_id")
+        raise _invalid(f"시험 모델 이름 형식 오류: {recipe_id!r}", "recipe_id")
 
 
 def _entries(files: ProjectFiles, recipe_id: str) -> list[dict]:
@@ -201,7 +202,7 @@ def load_bend_recipe(files: ProjectFiles, recipe_id: str, recipe_hash: str) -> B
     HASH_MISMATCH."""
     _check_recipe_id(recipe_id)
     if not isinstance(recipe_hash, str) or not _HASH_RE.fullmatch(recipe_hash):
-        raise _invalid(f"시험 레시피 해시 형식 오류: {recipe_hash!r}", "recipe_hash")
+        raise _invalid(f"시험 레시피 식별값 형식 오류: {recipe_hash!r}", "recipe_hash")
     rel = snapshot_path(recipe_id, recipe_hash)
     if not files.exists(rel):
         raise MatfitError(ErrorCode.NOT_FOUND, f"확정 굽힘 시험 레시피 없음: {recipe_id}@{recipe_hash[:12]}",
@@ -211,14 +212,14 @@ def load_bend_recipe(files: ProjectFiles, recipe_id: str, recipe_hash: str) -> B
     try:
         r: BendRecipe = decode(BendRecipe, json.loads(raw))
     except (MatfitError, ValueError) as e:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"recipe.json 판독 실패(변조?): {e}") from e
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 파일을 읽지 못했습니다(손상되었거나 바깥에서 고쳐졌을 수 있음): {e}") from e
     if not r.method_id:
         raise not_combo_error(rel)
     again = bend_recipe_hash(r.package_geometry_hash, r.mesh_spec_hash, [c.setup_hash for c in r.conditions])
     if again != recipe_hash or r.recipe_hash != recipe_hash or r.recipe_id != recipe_id:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"굽힘 시험 레시피 해시 불일치: {recipe_id}@{recipe_hash[:12]}")
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"굽힘 시험 레시피 {recipe_id}가 확정 당시와 다릅니다. 바깥에서 고쳤다면 [시험 레시피 확정]을 다시 하세요")
     if _combo_of(r.method_id, r.package_id) != recipe_id:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"굽힘 시험 레시피 조합 ID 불일치: {recipe_id} ≠ "
+        raise MatfitError(ErrorCode.HASH_MISMATCH, f"굽힘 시험 모델 이름 불일치: {recipe_id} ≠ "
                                                    f"{r.method_id}--{r.package_id}")
     return r
 
@@ -360,8 +361,8 @@ class BendRecipeLink(RecipeLink):
         pair = self.linked(c)
         if pair is None:
             if scope.mode != "model_only":
-                warn("bend.recipe_unlinked", f"케이스 {c.case_id}: 확정 시험 레시피에 연결되지 않았다"
-                                             f"(3점굽힘 탭에서 [시험 레시피 확정] 후 연결 권장)")
+                warn("bend.recipe_unlinked", f"케이스 {c.case_id}: 확정 시험 레시피가 반영되지 않았다"
+                                             f"(3점굽힘 탭에서 [시험 레시피 확정] 후 반영 권장)")
             return None
         try:
             r = load_bend_recipe(scope.env.files, *pair)
@@ -497,7 +498,7 @@ class BendRecipeService:
         m = self.method(method_id)
         cases = method_cases(BEND_LINK, self._project(), method_id)
         if cases:
-            raise _invalid(f"시험 레시피 {method_id}에 연결됐거나 그 조건을 쓰는 케이스가 있어 삭제할 수 없다: "
+            raise _invalid(f"시험 레시피 {method_id}에 반영됐거나 그 조건을 쓰는 케이스가 있어 삭제할 수 없다: "
                            f"{', '.join(cases)} — '3. 시험 케이스·데이터'에서 그 케이스를 정리한 뒤 지운다", "method_id")
         self._files.remove_dir(recipe_dir(method_id), BEND_RECIPES_DIR)
         write_index_methods(self._files, INDEX_FILE, [x for x in self.methods() if x != method_id],
@@ -587,14 +588,14 @@ class BendRecipeService:
             try:                    # 그 확정본이 조합 확정본으로 읽혀야 확정(v1 모양·변조 → 재확정 필요 + 사유, D3 §1.2)
                 load_bend_recipe(self._files, rid, expected)
             except MatfitError as e:
-                return status("재확정 필요", f"확정본을 읽을 수 없다: {e.message}", expected)
+                return status("재확정 필요", f"확정 모델을 읽을 수 없다: {e.message}", expected)
             return status("확정", "", expected)
         if not hs:
             return status("미확정", "", None)
         try:
             latest = load_bend_recipe(self._files, rid, hs[-1])
         except MatfitError as e:
-            return status("재확정 필요", f"확정본을 읽을 수 없다: {e.message}", hs[-1])
+            return status("재확정 필요", f"확정 모델을 읽을 수 없다: {e.message}", hs[-1])
         if latest.package_geometry_hash != pgh:
             return status("재확정 필요", pkg_changed_reason(package_id), hs[-1])
         return status("재확정 필요", method_changed_reason(method_id), hs[-1])
@@ -613,7 +614,7 @@ class BendRecipeService:
             bad.append(Issue(ErrorCode.INVALID_INPUT, "conditions", f"시험 레시피 {method_id}에 조건이 없다"))
         bad += [i for i in self.package_issues(m, pkg) if i.severity == "error"]
         if bad:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"조합 {rid} 확정 불가 ({len(bad)}건): {bad[0].message}",
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"PKG별 시험 모델 {rid} 확정 불가 ({len(bad)}건): {bad[0].message}",
                               issues=tuple(bad))
         conds = self._conditions([condition_case(m, c.key) for c in m.conditions], pkg, mesh)
         pgh = package_geometry_hash(pkg)
@@ -763,7 +764,7 @@ class BendRecipeService:
 
     def _project(self) -> "ProjectManifest":
         if self._projects is None:
-            raise MatfitError(ErrorCode.INVALID_STATE, "프로젝트 서비스가 연결되지 않았다(내부 배선 오류)")
+            raise MatfitError(ErrorCode.INVALID_STATE, internal_error("프로젝트 서비스가 연결되지 않음"))
         return self._projects.load()
 
     def mesh_hash(self, mesh_id: str) -> str:
@@ -772,7 +773,7 @@ class BendRecipeService:
 
     def _mesh(self, mesh_id: str) -> "MeshSpec":
         if self._catalog is None:
-            raise MatfitError(ErrorCode.INVALID_STATE, "프로필 카탈로그가 연결되지 않아 메쉬 설정을 읽을 수 없다(내부 배선 오류)")
+            raise MatfitError(ErrorCode.INVALID_STATE, internal_error("솔버 실행 설정 목록이 연결되지 않아 메쉬 설정을 읽을 수 없음"))
         return self._catalog.mesh(mesh_id)
 
     def _orphan(self, method_id: str) -> bool:
@@ -839,7 +840,7 @@ class BendRecipeService:
                 issues.extend(e.issues)
                 continue
             if c.key in seen:
-                bad(f"conditions.{c.key}", f"조건 키 중복: {c.key}")
+                bad(f"conditions.{c.key}", f"조건 이름 중복: {c.key}")
                 continue
             seen.add(c.key)
             for i in test.validate(condition_case(m, c.key)):  # type: ignore[attr-defined]

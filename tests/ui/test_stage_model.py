@@ -70,7 +70,7 @@ def test_issues_flag_duplicates_overlap_same_wave_lock_and_manual_without_lock()
     assert m.issues() == []
     m.rows[1].parallel = True                     # 같은 Wave에서 static_fit Lock 참조
     msgs = " ".join(t for _, t in m.issues())
-    assert "Lock을 참조" in msgs
+    assert "확정값을 참조" in msgs
     m.rows[1].lock_from = ""
     m.rows[1].material_keys = ("emc.static_e",)   # 굽힘 키와 겹침
     assert any("겹칩니다" in t for _, t in m.issues())
@@ -95,7 +95,7 @@ def test_lock_order_issue_matches_compiler_rule():
     m.move(0, 1)
     assert m.lock_order_issues() == {}
     m.rows[1].lock_from = "nowhere.lock"           # 없는 Stage
-    assert "앞 Stage의 Lock 출력이 아닙니다" in m.lock_order_issues()[1]
+    assert "앞 단계의 넘길 값 이름이 아닙니다" in m.lock_order_issues()[1]
     m.rows[1].lock_from = f"{m.rows[1].stage_id}.x"
     m.rows[1].lock_output = "x"                     # 자기 자신
     assert "자신" in m.lock_order_issues()[1]

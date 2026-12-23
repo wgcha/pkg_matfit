@@ -84,7 +84,7 @@ class StageCheck:
             if losses:
                 g = sum(a for a, _ in losses) / len(losses)
                 d = sum(b for _, b in losses) / len(losses)
-                parts.append(f"손실 GPU {g:.4g} → LS-DYNA {d:.4g}")
+                parts.append(f"목적함수 GPU {g:.4g} → LS-DYNA {d:.4g}")
             if worst > NOTICE_NRMSE_PCT:
                 parts.append("차이 큼")
         if failed:

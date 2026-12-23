@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Literal
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
 
 from .ports import Clock, ProjectFiles, ProjectLock
@@ -121,8 +122,8 @@ class _Builtin:
         shape = next((n for n in ("template", "body") if n in row), "")
         if not _is_recipe_id(rid) or not _is_kind(kind) or set(row) != {"recipe_id", "kind", shape} \
                 or not isinstance(row[shape], Mapping):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"기본 시험 레시피 형식 오류: {rid!r} — recipe_id·kind와 "
-                              "template·body 중 하나(객체)만 쓴다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"기본 시험 레시피 형식 오류: {rid!r} — recipe_id·kind와 "
+                              "template·body 중 하나(객체)만 쓴다"))
         value = to_jsonable(dict(row[shape]))
         sha = content_hash({"kind": kind, shape: value})
         return cls(str(rid), str(kind), {shape: value} if shape == "template" else {shape: value, "context": {}},
@@ -148,25 +149,25 @@ class _Meta:
     def from_json(cls, data: object, recipe_id: str) -> "_Meta":
         """형식이 틀리면 ValueError(부르는 쪽이 손상 오류로 바꾼다)."""
         if not isinstance(data, Mapping):
-            raise ValueError("객체가 아니다")
+            raise ValueError("내용 형식이 다릅니다")
         if data.get("schema") != SCHEMA:
-            raise ValueError(f"schema {data.get('schema')!r}(이 프로그램은 {SCHEMA}만 읽는다)")
+            raise ValueError(f"파일 형식 버전 {data.get('schema')!r}(이 프로그램은 {SCHEMA}만 읽습니다)")
         if data.get("recipe_id") != recipe_id:
-            raise ValueError(f"recipe_id {data.get('recipe_id')!r}가 폴더 이름과 다르다")
+            raise ValueError(f"시험 레시피 ID {data.get('recipe_id')!r}가 폴더 이름과 다릅니다")
         kind, base, hidden, rows = (data.get(k) for k in ("kind", "base", "hidden", "versions"))
         if not _is_kind(kind):
-            raise ValueError(f"kind {kind!r}")
+            raise ValueError(f"시험 종류 값 오류: {kind!r}")
         if base not in ("builtin", "user"):
-            raise ValueError(f"base {base!r}")
+            raise ValueError(f"기본·등록 구분 값 오류: {base!r}")
         if not isinstance(hidden, bool):
-            raise ValueError(f"hidden {hidden!r}")
+            raise ValueError(f"숨김 표시 값 오류: {hidden!r}")
         if not isinstance(rows, list) or (base == "user" and not rows):
-            raise ValueError("versions가 비었거나 목록이 아니다")
+            raise ValueError("버전 목록이 비었거나 형식이 다릅니다")
         versions = tuple(_version(r) for r in rows)
         first = BUILTIN_REV + 1 if base == "builtin" else 1
         revs = [first - 1, *(v.rev for v in versions)]
         if any(b <= a for a, b in zip(revs, revs[1:])):
-            raise ValueError(f"버전 번호가 v{first}부터 오름차순이 아니다: {revs[1:]}")
+            raise ValueError(f"버전 번호가 v{first}부터 오름차순이 아닙니다: {revs[1:]}")
         return cls(recipe_id, str(kind), base, hidden, versions)
 
 
@@ -176,14 +177,14 @@ def _is_kind(kind: object) -> bool:
 
 def _version(row: object) -> LibraryVersion:
     if not isinstance(row, Mapping):
-        raise ValueError("versions 항목이 객체가 아니다")
+        raise ValueError("버전 항목 형식이 다릅니다")
     rev, sha, utc, note = (row.get(k) for k in ("rev", "sha256", "registered_utc", "note"))
     if isinstance(rev, bool) or not isinstance(rev, int):
         raise ValueError(f"버전 번호 {rev!r}")
     if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
-        raise ValueError(f"v{rev} sha256 {sha!r}")
+        raise ValueError(f"v{rev} 파일 식별값 오류: {sha!r}")
     if not isinstance(utc, str) or not isinstance(note, str):
-        raise ValueError(f"v{rev} registered_utc·note가 글이 아니다")
+        raise ValueError(f"v{rev} 등록 시각·메모 형식이 다릅니다")
     return LibraryVersion(rev, sha, utc, note, False)
 
 
@@ -226,7 +227,7 @@ class RecipeLibraryStore:
         rows = [_Builtin.of(b) for b in builtins]
         self._builtins = {b.recipe_id: b for b in rows}      # 리소스 순서
         if len(self._builtins) != len(rows):
-            raise MatfitError(ErrorCode.INVALID_INPUT, "기본 시험 레시피의 recipe_id가 겹친다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error("기본 시험 레시피의 recipe_id가 겹침"))
 
     @property
     def root(self) -> Path | None:
@@ -271,7 +272,7 @@ class RecipeLibraryStore:
         data = self._files.read_bytes(rel)
         if sha256_bytes(data) != v.sha256:
             raise _error(ErrorCode.HASH_MISMATCH, f"라이브러리의 시험 레시피 {recipe_id} v{rev} 파일이 등록 때와 "
-                         "다릅니다(해시 불일치)", (("path", rel), ("expected", v.sha256)))
+                         "다릅니다", (("path", rel), ("expected", v.sha256)))
         try:
             obj = json.loads(data)
             body, context = obj["body"], obj["context"]
@@ -290,9 +291,9 @@ class RecipeLibraryStore:
         갱신하면 숨김을 푼다. 손상된 항목에는 쓰지 않는다(INVALID_STATE)."""
         check_recipe_id(recipe_id)
         if not _is_kind(kind):
-            raise _error(ErrorCode.INVALID_INPUT, f"시험 레시피 종류 형식 오류: {kind!r}")
+            raise _error(ErrorCode.INVALID_INPUT, internal_error(f"시험 레시피 종류 형식 오류: {kind!r}"))
         if not isinstance(body, Mapping) or not isinstance(context, Mapping):
-            raise _error(ErrorCode.INVALID_INPUT, "시험 레시피 내용(body·context)은 객체여야 한다")
+            raise _error(ErrorCode.INVALID_INPUT, internal_error("시험 레시피 내용(body·context)이 객체가 아님"))
         if not isinstance(note, str) or len(note) > NOTE_MAX:
             raise _error(ErrorCode.INVALID_INPUT, f"메모는 {NOTE_MAX}자 이하여야 합니다")
         with self._lock.hold(LOCK_TIMEOUT_S):

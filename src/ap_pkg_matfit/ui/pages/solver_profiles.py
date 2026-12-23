@@ -23,7 +23,8 @@ from ap_pkg_matfit.ui.view_models import describe_error
 ID_PATTERN = r"[a-z0-9][a-z0-9_]{0,63}"
 SOLVER_FILTER = "솔버 실행 파일 또는 배치 (*.exe *.bat *.cmd);;모든 파일 (*)"
 MPIEXEC_FILTER = "mpiexec (mpiexec*.exe);;실행 파일 (*.exe);;모든 파일 (*)"
-COLUMNS = ("프로필", "종류", "출처", "상태", "명령")
+MOCK_KIND = "시험용 가상 솔버"
+COLUMNS = ("이름", "종류", "출처", "상태", "명령")
 STATUS_TEXT = {"set": ("명령 설정됨", "success"), "unset": ("미설정", "warning"),
                "missing": ("파일 없음", "danger"), "none": ("필요 없음", "neutral")}
 REMOTE_STATUS_TEXT = {"set": ("연결 설정됨", "success"), "unset": ("주소·토큰 미설정", "warning")}
@@ -70,7 +71,7 @@ def split_command(command: Sequence[str]) -> tuple[str, str]:
 
 def kind_text(info: ExecutionProfileInfo) -> str:
     if info.executor == "in_process" or info.solver_ref.startswith("mock"):
-        return "Mock"
+        return MOCK_KIND
     if info.executor == REMOTE:
         return "원격 HPC"
     return info.solver_mode.upper() if info.solver_mode else "-"
@@ -78,7 +79,7 @@ def kind_text(info: ExecutionProfileInfo) -> str:
 
 def source_text(info: ExecutionProfileInfo) -> str:
     if info.source == "builtin":
-        return "내장 · 머신 덮어씀" if info.machine_override else "내장"
+        return "기본값(이 PC에서 바꿈)" if info.machine_override else "기본값"
     return "등록" if info.source == "machine" else "프로젝트"
 
 
@@ -101,7 +102,7 @@ class SolverProfileDialog(QDialog):
                  on_check: Callable[[str, str, str, str], str] | None = None,
                  token_set: bool = False) -> None:
         super().__init__(parent)
-        self.setWindowTitle("솔버 실행 프로필 수정" if editing else "솔버 실행 프로필 등록")
+        self.setWindowTitle("솔버 실행 설정 수정" if editing else "솔버 실행 설정 등록")
         self.setMinimumWidth(720)
         self._on_save = on_save
         self._on_token = on_token
@@ -114,7 +115,7 @@ class SolverProfileDialog(QDialog):
         self.where_combo.addItem("이 PC", "local_process")
         self.where_combo.addItem("원격 HPC 게이트웨이(SLURM)", REMOTE)
         self.url_edit = QLineEdit(str(v.get("gateway_url", "") or ""))
-        self.url_edit.setPlaceholderText("https://<게이트웨이 주소> (이 PC의 머신 프로필에만 저장)")
+        self.url_edit.setPlaceholderText("https://<게이트웨이 주소> (이 PC 설정에만 저장)")
         self.app_edit = QLineEdit(str(v.get("gateway_app", "") or "lsdyna"))
         self.app_edit.setMaximumWidth(200)
         self.token_edit = QLineEdit()
@@ -175,7 +176,7 @@ class SolverProfileDialog(QDialog):
         form = QFormLayout()
         form.setHorizontalSpacing(14)
         form.setVerticalSpacing(8)
-        form.addRow("프로필 ID", self.id_edit)
+        form.addRow("설정 ID", self.id_edit)
         form.addRow("실행 위치", self.where_combo)
         form.addRow("게이트웨이 주소", self.url_edit)
         form.addRow("앱", self.app_edit)
@@ -200,7 +201,7 @@ class SolverProfileDialog(QDialog):
         form.addRow("메모리(memory)", self.memory_edit)
         form.addRow("GPU 장치(--device)", self.device_edit)
         form.addRow("GPU 정밀도", self.precision_combo)
-        form.addRow("LS-DYNA 검증 프로필", self.verify_combo)
+        form.addRow("LS-DYNA 검증용 설정", self.verify_combo)
         form.addRow("최대 동시 작업 수", self.jobs_spin)
         self._form = form
         lay = QVBoxLayout(self)
@@ -293,15 +294,15 @@ class SolverProfileDialog(QDialog):
             self._form.setRowVisible(row, show)
         for w in (self._command_cap, self.manual_check, self.command_edit):
             w.setVisible(local)
-        self._form.labelForField(self.jobs_spin).setText("동시 잡 수(= 점유 노드 수)" if remote else "최대 동시 작업 수")
+        self._form.labelForField(self.jobs_spin).setText("동시 해석 수(= 점유 노드 수)" if remote else "최대 동시 작업 수")
         if remote:
-            hint = ("원격 HPC: 덱을 main.k 하나로 합쳐 게이트웨이에 올리고 SLURM 잡으로 제출한 뒤 20초마다 상태를 확인합니다. "
-                    "끝나면 판독에 필요한 결과 파일(binout·d3hsp 등)만 받아 옵니다(d3plot은 받지 않음). "
-                    "개인 토큰은 처음 한 번만 넣으면 되고, 잡마다 필요한 업로드 티켓은 자동으로 발급받습니다. "
-                    "실행 중 토큰이 만료되면 여기서 새 PAT를 넣으면 진행 중인 잡을 이어서 받습니다.")
+            hint = ("원격 HPC: 해석 입력 파일을 main.k 하나로 합쳐 게이트웨이에 올리고 SLURM 작업으로 실행 요청한 뒤 20초마다 상태를 확인합니다. "
+                    "끝나면 결과를 읽는 데 필요한 파일(binout·d3hsp 등)만 받아 옵니다(d3plot은 받지 않음). "
+                    "개인 토큰은 처음 한 번만 넣으면 되고, 작업마다 필요한 업로드 허가는 자동으로 발급받습니다. "
+                    "실행 중 토큰이 만료되면 여기서 새 PAT를 넣으면 진행 중인 SLURM 작업을 이어서 받습니다.")
         elif gpu:
             hint = ("GPU Dyna는 <배치> {input} --out {out}으로 실행하고 결과(gpu_hist.csv)를 접촉력·강체 변위로 읽습니다. "
-                    "장치·정밀도 인자는 실행 때 붙습니다. 최적화가 끝나면 확정 카드를 'LS-DYNA 검증 프로필'로 다시 풀어 "
+                    "장치·정밀도 인자는 실행 때 붙습니다. 최적화가 끝나면 확정 카드를 'LS-DYNA 검증용 설정'으로 다시 풀어 "
                     "GPU 결과와의 차이를 알려 줍니다(실행 화면에서 끌 수 있음).")
         elif batch:
             hint = (f"배치 파일은 cmd /c <배치> i={{input}}으로 실행합니다. 코어 수(ncpu)는 환경 변수 {NCPU_ENV}로 "
@@ -392,7 +393,7 @@ class SolverProfileDialog(QDialog):
         """저장. 솔버 파일이 없으면 한 번 경고하고, 다시 누르면 그대로 저장한다."""
         pid = self.id_edit.text().strip()
         if not re.fullmatch(ID_PATTERN, pid):
-            self.error_label.setText("프로필 ID를 영소문자·숫자·_로 입력하세요(첫 글자는 영소문자·숫자).")
+            self.error_label.setText("설정 ID를 영소문자·숫자·_로 입력하세요(첫 글자는 영소문자·숫자).")
             return False
         if self.remote():
             return self._save_remote(pid)
@@ -430,14 +431,14 @@ class SolverProfilePanel(QWidget):
         self.infos: list[ExecutionProfileInfo] = []
         # 확인 대화상자(시험에서 바꿔 끼운다): 질문 → 예/아니오
         self.confirm: Callable[[str], bool] = lambda text: QMessageBox.question(
-            self, "솔버 실행 프로필", text) == QMessageBox.Yes
+            self, "솔버 실행 설정", text) == QMessageBox.Yes
         self.dialog: SolverProfileDialog | None = None
-        self.table = theme.Table(COLUMNS, "실행 프로필이 없습니다.")
+        self.table = theme.Table(COLUMNS, "솔버 실행 설정이 없습니다.")
         self.table.setMinimumHeight(260)
         self.add_btn = QPushButton("등록...")
         self.edit_btn = QPushButton("수정...")
         self.delete_btn = QPushButton("삭제")
-        self.use_btn = QPushButton("이 프로필 사용")
+        self.use_btn = QPushButton("이 설정 사용")
         theme.set_role("primary", self.add_btn)
         self.location_label = QLabel("")
         self.location_label.setWordWrap(True)
@@ -446,10 +447,10 @@ class SolverProfilePanel(QWidget):
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
-        card, cl = theme.card("솔버 실행 프로필",
+        card, cl = theme.card("솔버 실행 설정",
                               "LS-DYNA 실행 방법(이 PC의 실행 파일·배치·코어 수, 또는 원격 HPC 게이트웨이)을 이름을 붙여 등록하고 "
                               "목록에서 골라 씁니다. "
-                              "내장 프로필은 지울 수 없고, 내장 이름으로 등록한 값은 [초기화]로 되돌립니다.", spacing=8)
+                              "기본 제공 설정은 지울 수 없고, 같은 이름으로 등록한 값은 [초기화]로 되돌립니다.", spacing=8)
         cl.addWidget(self.table, 1)
         row = QHBoxLayout()
         row.addWidget(self.add_btn)
@@ -491,8 +492,8 @@ class SolverProfilePanel(QWidget):
         loc = ""
         if hasattr(self._catalog, "machine_profile_location"):
             loc = str(self._catalog.machine_profile_location())               # type: ignore[attr-defined]
-        self.location_label.setText(f"등록 위치(이 컴퓨터의 머신 프로필): {loc}" if loc else
-                                    "머신 프로필 경로가 없어 등록할 수 없습니다.")
+        self.location_label.setText(f"등록 위치(이 PC 설정): {loc}" if loc else
+                                    "이 PC 설정 파일 위치를 알 수 없어 등록할 수 없습니다.")
         self.table.setRowCount(len(self.infos))
         faint = QColor(theme.TEXT_FAINT)
         for r, info in enumerate(self.infos):
@@ -504,10 +505,10 @@ class SolverProfilePanel(QWidget):
             else:
                 status, kind = STATUS_TEXT.get(info.command_status, (info.command_status, "neutral"))
             if remote:
-                cmd = f"게이트웨이 앱 {info.gateway_app} · {info.ncpu}코어 · 동시 {info.max_parallel_jobs}잡"
+                cmd = f"게이트웨이 앱 {info.gateway_app} · {info.ncpu}코어 · 동시 해석 {info.max_parallel_jobs}개"
             else:
                 cmd = command_summary(info.solver_command) if info.solver_command else (
-                    "(Mock: 명령 없음)" if info.command_status == "none" else "(명령 없음)")
+                    "(시험용 가상 솔버: 명령 없음)" if info.command_status == "none" else "(명령 없음)")
             cells = (info.profile_id, kind_text(info) if not info.error else "-", source_text(info), status, cmd)
             for c, text in enumerate(cells):
                 it = QTableWidgetItem(text)
@@ -551,7 +552,7 @@ class SolverProfilePanel(QWidget):
         cur = self.current()
         can = self.available() and hasattr(self._catalog, "save_machine_execution")
         self.add_btn.setEnabled(can)
-        self.edit_btn.setEnabled(can and cur is not None and kind_text(cur) != "Mock")
+        self.edit_btn.setEnabled(can and cur is not None and kind_text(cur) != MOCK_KIND)
         self.use_btn.setEnabled(cur is not None)
         if cur is not None and cur.source == "builtin":
             self.delete_btn.setText("초기화")
@@ -617,8 +618,8 @@ class SolverProfilePanel(QWidget):
         if cur is None:
             return False
         reset = cur.source == "builtin"
-        q = (f"내장 프로필 {cur.profile_id}에 등록한 값을 지우고 내장 값으로 되돌릴까요?" if reset else
-             f"등록한 프로필 {cur.profile_id}을(를) 삭제할까요? (솔버 파일은 지우지 않습니다)")
+        q = (f"기본 제공 설정 {cur.profile_id}에 등록한 값을 지우고 내장 값으로 되돌릴까요?" if reset else
+             f"등록한 설정 {cur.profile_id}을(를) 삭제할까요? (솔버 파일은 지우지 않습니다)")
         if not self.confirm(q):
             return False
         try:
