@@ -12,6 +12,7 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -47,6 +48,7 @@ LABELS: Mapping[str, str] = {
     "coh_g": "전단 강성", "coh_s0": "전단 강도", "coh_g2c": "파괴에너지 II", "coh_fg2": "평탄 비율 II"}
 _DOMAIN_WORDS = {"modulus": "강성 계수", "strength": "최대 응력", "energy": "파괴 에너지", "fg": "평탄 구간 비율 fg"}
 _KIND_OF_KEY = {PARAM_OF[kind][name]: kind for kind in PARAM_OF for name in ("strength", "energy")}
+_ONE_AT_A_TIME = Lock()                # 닫았다 바로 다시 연 창이 앞 창이 하던 계산을 기다려 그 결과를 쓴다
 SPREAD = 1.5                           # 케이스별 추정값이 이 비를 넘게 다르면 알린다
 
 
@@ -302,7 +304,8 @@ class TapeFit:
             if stopped():
                 break
             try:
-                found.append((c, _estimated(c.beam, c.curve, c.fg)))
+                with _ONE_AT_A_TIME:
+                    found.append((c, _estimated(c.beam, c.curve, c.fg)))
             except MatfitError as e:
                 failed.append(f"{c.case_id}: {e.message}")
         return TapeEstimate(_merged(found), _notes(found, len(cases) > 1), tuple(failed))
