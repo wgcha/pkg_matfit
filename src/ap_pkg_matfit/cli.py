@@ -1218,16 +1218,18 @@ def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
     print(f"{spec.display} 연결 해제{' 미리보기(쓰지 않음)' if data['dry_run'] else ''}: {data['settings_path']}")
     print(f"  작업 폴더: {workspace}")
     kept = data.get("kept")
+    rewritten = (kept is None and data.get("codex_file") in ("ours_with_extras", "user_edited")
+                 and not data.get("removed_files"))
     if kept == "modified":
         print(f"  변경: 없음(사람이 고친 파일이라 그대로 둠 — 직접 [mcp_servers.{SERVER_KEY}]를 지우거나 파일을 지우세요)")
     elif kept == "no_record":
         print("  변경: 없음(연결 기록이 없어 이 연결이 쓴 파일인지 몰라 그대로 둠 — 필요하면 직접 지우세요)")
-    elif kept == "ours_with_extras":
+    elif kept in ("ours_with_extras", "user_edited"):
         print(f"  변경: 없음(다른 설정이 함께 있는데 자동으로 다시 쓰지 못해 그대로 둠) — matfit 서버 항목이 아직 이 파일에 "
               "있습니다. 직접 지울 줄(또는 파일을 지우세요):")
         for line in data.get("manual_remove") or ():
             print(f"    - {line}")
-    elif data.get("codex_file") == "ours_with_extras" and not data.get("removed_files"):
+    elif rewritten:
         print(f"  변경: {changed(data, '없음')} — matfit 관리 값만 빼고 다시 씀(다른 설정은 남김, 주석·줄 모양은 백업에)")
     else:
         print(f"  변경: {changed(data, '없음(matfit 항목이 없음)')}")
@@ -1245,7 +1247,11 @@ def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
               f"{lp['error']['message']}")
     elif lp is not None:
         print(f"  예전 프로젝트 연결: {lp['project']} — 변경: {changed(lp, '없음')}")
-    print(f"  다시 연결은 {spec.connect_bat}")
+    if rewritten:       # 남은 파일은 사용자 파일이라 다시 연결은 쓰지 않고 넣을 줄을 보인다(§10.6 메모)
+        print(f"  다시 연결: 이 파일에는 이제 사람이 더한 설정만 남아 {spec.connect_bat}이 파일을 바꾸지 않고 넣을 줄을 "
+              "보입니다 — 그 줄을 넣거나, 남은 설정이 필요 없으면 이 파일을 지운 뒤 다시 연결하세요")
+    else:
+        print(f"  다시 연결은 {spec.connect_bat}")
     return 0
 
 

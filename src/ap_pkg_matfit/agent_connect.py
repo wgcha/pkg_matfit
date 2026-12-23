@@ -34,12 +34,12 @@ from ap_pkg_matfit import __version__
 from ap_pkg_matfit.agent import TOOLSET_VERSION
 from ap_pkg_matfit.agent.client_config import (
     CLAUDE_LOCAL_REL, CLAUDE_MCP_REL, CLAUDE_SHELL_WRITE_TOOLS, CLIENT_RECORD_LISTS, CLIENT_SPECS, CODEX_CONFIG_REL,
-    CODEX_REWRITE_HEADER, CODEX_SANDBOX_MODE, CODEX_SHELL_FEATURES, GEMINI_RECORD_REL, GEMINI_SETTINGS_REL,
-    GEMINI_SHELL_WRITE_TOOLS, RECORD_NAME_LISTS, SERVER_KEY, claude_server_entry, claude_snippets, codex_config_text,
-    codex_file_state, codex_managed_diff, codex_manual_remove, codex_matfit_table, codex_parse, codex_server_entry,
-    codex_strip_managed, manual_snippet, mcpjson_disabled, merge_claude_local, merge_gemini, merge_mcp_json,
-    parse_settings, record_problem, server_entry, settings_text, sha256_hex, toml_document, unmerge_claude_local,
-    unmerge_gemini, unmerge_mcp_json,
+    CODEX_EXTRAS_ALLOWED, CODEX_REWRITE_HEADER, CODEX_SANDBOX_MODE, CODEX_SHELL_FEATURES, GEMINI_RECORD_REL,
+    GEMINI_SETTINGS_REL, GEMINI_SHELL_WRITE_TOOLS, RECORD_NAME_LISTS, SERVER_KEY, claude_server_entry, claude_snippets,
+    codex_config_text, codex_extra_keys, codex_file_state, codex_managed_diff, codex_manual_remove, codex_matfit_table,
+    codex_parse, codex_server_entry, codex_strip_managed, manual_snippet, mcpjson_disabled, merge_claude_local,
+    merge_gemini, merge_mcp_json, parse_settings, record_problem, server_entry, settings_text, sha256_hex, toml_document,
+    unmerge_claude_local, unmerge_gemini, unmerge_mcp_json,
 )
 from ap_pkg_matfit.agent.mcp_server import require_mcp
 from ap_pkg_matfit.agent.spec import MODE_MAX_TIER, Mode
@@ -485,10 +485,10 @@ def connect_codex(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_
                   dry_run: bool = False, python: str | None = None, now: datetime | None = None,
                   which: Callable[[str], str | None] = shutil.which) -> dict[str, Any]:
     """`<workspace>/.codex/config.toml`을 이 연결의 고정 틀로 쓴다(§10.6 소유 규칙: 없거나, 기록의 `written_sha256`과
-    같거나, 새 글과 같을 때만). 사람·Codex가 다른 설정을 더했어도 관리 값이 모두 같으면 쓰지 않고 그대로 쓴다
-    (`codex_file`: "ours_with_extras"). 사용자 파일·관리 값이 다른 고친 파일·읽을 수 없는 파일이면 쓰지 않고
-    INVALID_STATE + 넣을 조각(관리 값이 다르면 어느 값인지). 내용이 같으면 쓰지도 백업하지도 않는다. 기록은 사용자 설정
-    폴더 `agent/connect_codex.json`."""
+    같거나, 새 글과 같을 때만). 관리 값이 모두 같고 더한 것이 허용 덤(다른 MCP 서버 표·matfit 도구별 승인 설정)뿐이면
+    쓰지 않고 그대로 쓴다(`codex_file`: "ours_with_extras"). 사용자 파일·관리 값이 다르거나 허용 덤 밖의 설정이 있는
+    고친 파일·읽을 수 없는 파일이면 쓰지 않고 INVALID_STATE + 넣을 조각(어느 값·키인지 issue로). 내용이 같으면 쓰지도
+    백업하지도 않는다. 기록은 사용자 설정 폴더 `agent/connect_codex.json`."""
     ws, when, records, key = _client_base("codex", workspace, record_dir, now)
     mode = Mode(mode)
     entry = codex_server_entry(console_python(python), str(ws), mode, frozen=python is None and is_frozen())
@@ -529,25 +529,36 @@ def connect_codex(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_
 
 def _show(value: object) -> str:
     """관리 값 차이 안내의 값(짧게). 없으면 "없음"."""
-    return "없음" if value is None else json.dumps(value, ensure_ascii=False)[:160]
+    return "없음" if value is None else json.dumps(value, ensure_ascii=False, default=str)[:160]   # TOML 날짜·시각은 글로
 
 
 def _codex_foreign(path: Path, current: bytes, entry: Mapping[str, Any], text: str, *, allow_shell: bool
                    ) -> MatfitError:
     """`.codex/config.toml`을 바꾸지 않는 경우의 INVALID_STATE + 조각. `[mcp_servers.matfit]`이 있는 TOML이면 관리 값 중
-    무엇이 다른지(점 경로마다 issue: 지금 값 · 이 연결 값) 알린다. 읽을 수 없거나 matfit 항목이 없으면 예전 문구 그대로."""
+    무엇이 다른지(점 경로마다 issue: 지금 값 · 이 연결 값)와 허용 덤 밖의 설정(점 경로마다 issue: 허용 덤 안내 · 지금
+    값)을 알린다. 읽을 수 없거나 matfit 항목이 없으면 예전 문구 그대로."""
     msg = (f"{path}는 이 연결이 쓴 파일이 아니거나 그 뒤 고친 파일이라 자동으로 바꾸지 않습니다. 직접 "
            f"[mcp_servers.{SERVER_KEY}]를 넣거나, 이 파일을 다른 이름으로 옮긴 뒤 다시 연결하세요")
     data = codex_parse(current)
-    diffs = codex_managed_diff(data, entry, allow_shell=allow_shell) if data and codex_matfit_table(data) else []
-    if not diffs:
+    found = bool(data) and codex_matfit_table(data) is not None
+    diffs = codex_managed_diff(data, entry, allow_shell=allow_shell) if found else []
+    extras = codex_extra_keys(data, entry, allow_shell=allow_shell) if found else []
+    if not diffs and not extras:
         issues = (Issue(ErrorCode.INVALID_STATE, CODEX_CONFIG_REL, "이 연결이 쓴 내용과 다름(사용자 파일)"),)
-    else:
-        msg = (f"{path}에서 이 연결이 관리하는 값이 다시 연결할 값과 달라 자동으로 바꾸지 않습니다(다른 설정이 함께 있거나 "
-               f"사람이 고친 파일): {', '.join(k for k, _, _ in diffs)}. 모드·설치 위치·--allow-shell을 바꿨다면 그 값만 "
-               "조각대로 고치거나, 이 파일을 다른 이름으로 옮긴 뒤 다시 연결하세요")
-        issues = tuple(Issue(ErrorCode.INVALID_STATE, f"{CODEX_CONFIG_REL}:{k}",
-                             f"지금 {_show(now)} · 이 연결 값 {_show(want)}") for k, now, want in diffs)
+        return _with_text_snippet(MatfitError(ErrorCode.INVALID_STATE, msg, issues=issues), text, CODEX_CONFIG_REL)
+    parts = []
+    if diffs:
+        parts.append(f"이 연결이 관리하는 값이 다시 연결할 값과 다릅니다: {', '.join(k for k, _, _ in diffs)}")
+    if extras:
+        parts.append(f"이 연결이 쓰지 않는 설정이 있습니다 — {CODEX_EXTRAS_ALLOWED}: {', '.join(k for k, _ in extras)}")
+    msg = (f"{path}는 사람이 고친 파일이라 자동으로 바꾸지 않고 이대로 실행하지도 않습니다. {'. '.join(parts)}. "
+           + ("모드·설치 위치·--allow-shell을 바꿨다면 그 값만 조각대로 고치고, " if diffs else "")
+           + ("덤이 아닌 설정은 지우고, " if extras else "")
+           + "아니면 이 파일을 다른 이름으로 옮긴 뒤 다시 연결하세요")
+    issues = (*(Issue(ErrorCode.INVALID_STATE, f"{CODEX_CONFIG_REL}:{k}", f"지금 {_show(now)} · 이 연결 값 {_show(want)}")
+                for k, now, want in diffs),
+              *(Issue(ErrorCode.INVALID_STATE, f"{CODEX_CONFIG_REL}:{k}",
+                      f"이 연결이 쓰지 않는 설정 — {CODEX_EXTRAS_ALLOWED} · 지금 {_show(now)}") for k, now in extras))
     return _with_text_snippet(MatfitError(ErrorCode.INVALID_STATE, msg, issues=issues), text, CODEX_CONFIG_REL)
 
 
@@ -629,10 +640,10 @@ def connect_claude(workspace: Path, mode: Mode | str, *, record_dir: Path, allow
 def disconnect_codex(workspace: Path, *, record_dir: Path, dry_run: bool = False, now: datetime | None = None
                      ) -> dict[str, Any]:
     """Codex 해제(`codex_file`로 알림): `.codex/config.toml`의 sha256이 기록과 같으면(`ours`) 백업 뒤 지운다(`.codex/`와
-    백업은 남김). 다른 설정이 더해졌어도 관리 값이 기록대로면(`ours_with_extras`) 관리 값만 빼고 다시 쓴다(백업 후,
-    남는 것이 없으면 지움; `toml_document`가 되읽기 확인에 실패하면 그대로 두고 `kept: "ours_with_extras"` +
-    `manual_remove`). 기록이 없거나 관리 값을 사람이 고친 파일이면 지우지 않고 `kept`(`no_record`·`modified`). 기록
-    항목은 지운다."""
+    백업은 남김). 다른 설정이 더해졌어도 관리 값이 기록대로면 관리 값만 빼고 다시 쓴다 — 더한 것이 허용 덤뿐이면
+    `ours_with_extras`, 허용 덤 밖의 설정도 있으면(연결은 거절하는 파일) `user_edited`(백업 후, 남는 것이 없으면 지움;
+    `toml_document`가 되읽기 확인에 실패하면 그대로 두고 `kept`에 그 상태 + `manual_remove`). 기록이 없거나 관리 값을
+    사람이 고친 파일이면 지우지 않고 `kept`(`no_record`·`modified`). 기록 항목은 지운다."""
     ws, when, records, key = _client_base("codex", workspace, record_dir, now)
     path = _settings_path(ws, CODEX_CONFIG_REL)
     record = records.get(key)
@@ -653,12 +664,12 @@ def disconnect_codex(workspace: Path, *, record_dir: Path, dry_run: bool = False
             removed, state = True, "ours"
         elif (data is not None and isinstance(server, dict)
               and not codex_managed_diff(data, server, allow_shell=shell)):
-            state = "ours_with_extras"
+            state = "user_edited" if codex_extra_keys(data, server, allow_shell=shell) else "ours_with_extras"
             rest = codex_strip_managed(data, allow_shell=shell)
             try:
                 text = toml_document(rest, CODEX_REWRITE_HEADER) if rest else ""
             except ValueError:
-                kept, manual = "ours_with_extras", codex_manual_remove(allow_shell=shell)
+                kept, manual = state, codex_manual_remove(allow_shell=shell)
             else:
                 removed, rewritten = not rest, bool(rest)
                 if rewritten and not dry_run:

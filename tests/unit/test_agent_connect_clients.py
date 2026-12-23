@@ -21,7 +21,8 @@ import pytest
 from ap_pkg_matfit import agent_connect as AC
 from ap_pkg_matfit.agent.client_config import (
     CLAUDE_SHELL_WRITE_TOOLS, CLIENT_SPECS, CLIENTS, CODEX_ENV_VARS, CODEX_PROGRAM_ENV_VARS, CODEX_SHELL_FEATURES,
-    CODEX_SOLVER_ENV_VARS, codex_config, codex_config_text, codex_file_state, codex_managed_diff, codex_server_entry,
+    CODEX_SOLVER_ENV_VARS, codex_config, codex_config_text, codex_extra_keys, codex_file_state, codex_managed_diff,
+    codex_server_entry,
     codex_strip_managed, merge_claude_local, merge_mcp_json, toml_document, toml_string, unmerge_claude_local,
     unmerge_mcp_json,
 )
@@ -197,18 +198,102 @@ def test_codex_managed_diff_rules():
     assert [k for k, _, _ in codex_managed_diff(shell, entry, allow_shell=False)] == [
         "sandbox_mode", "features.shell_tool", "features.unified_exec"]
     text = codex_config_text(entry, allow_shell=False)
-    with_extra = (text + '\n[profiles.x]\nmodel = "o3"\n').encode()
+    with_extra = (text + '\n[mcp_servers.other]\ncommand = "node"\n').encode()                # 허용 덤(다른 서버)
     assert codex_file_state(with_extra, text, None) == "foreign"                             # entry 없이는 예전 규칙
     assert codex_file_state(with_extra, text, None, entry=entry) == "ours_with_extras"
     assert codex_file_state(with_extra, text, None, entry=entry, allow_shell=True) == "foreign"
     assert codex_file_state(b"\xef\xbb\xbf" + with_extra, text, None, entry=entry) == "ours_with_extras"   # BOM
     assert codex_file_state(with_extra + b"[[[\n", text, None, entry=entry) == "foreign"     # TOML 아님
+    with_profile = (text + '\n[profiles.x]\nmodel = "o3"\n').encode()                          # 허용 덤 아님
+    assert codex_file_state(with_profile, text, None, entry=entry) == "foreign"
     rest = codex_strip_managed(extra, allow_shell=False)
     assert rest == {"model": "gpt-5", "profiles": {"x": {"model": "o3"}}, "features": {"web_search": True},
                     "mcp_servers": {"other": {"command": "node"}}}
     assert codex_strip_managed(ours, allow_shell=False) == {}
     assert codex_strip_managed({**shell, "sandbox_mode": "workspace-write"}, allow_shell=True) == {
         "sandbox_mode": "workspace-write"}
+
+
+def _insert(text: str, where: str, add: str) -> str:
+    """우리 틀에 한 조각 더하기: top = 첫 줄(sandbox_mode) 위 최상위 키, features = [features] 표 안, end = 파일 끝(TOML
+    규칙상 마지막 표 [mcp_servers.matfit] 안 — 표 머리 줄이 있으면 새 표)."""
+    if where == "top":
+        return text.replace('sandbox_mode = "read-only"\n', add + 'sandbox_mode = "read-only"\n', 1)
+    if where == "features":
+        return text.replace("[features]\n", "[features]\n" + add, 1)
+    return text + add
+
+
+# Verifier 2026-12-23 재현: 관리 값은 같지만 Codex 동작을 바꾸는 설정 — 허용 덤이 아니라 사람이 고친 파일(연결 거절)
+REFUSED_EXTRAS = [
+    pytest.param("top", 'default_permissions = ":danger-full-access"\n', "default_permissions",
+                 id="default_permissions"),
+    pytest.param("top", 'approval_policy = "never"\n', "approval_policy", id="approval_policy"),
+    pytest.param("top", 'profile = "fast"\n', "profile", id="profile"),
+    pytest.param("top", 'shell_environment_policy = { inherit = "all" }\n', "shell_environment_policy",
+                 id="shell_environment_policy"),
+    pytest.param("end", '\n[permissions.x]\nnetwork = true\n', "permissions", id="permissions_table"),
+    pytest.param("features", "web_search = true\n", "features.web_search", id="features_other_key"),
+    pytest.param("end", "enabled = false\n", "mcp_servers.matfit.enabled", id="matfit_enabled"),
+    pytest.param("end", 'env = { AP_PKG_MATFIT_SETTINGS = "/x" }\n', "mcp_servers.matfit.env", id="matfit_env"),
+    pytest.param("end", 'url = "http://127.0.0.1:9/mcp"\n', "mcp_servers.matfit.url", id="matfit_url"),
+    pytest.param("end", '\n[mcp_servers.matfit.tools.run_submit]\napproval_mode = "approve"\nenabled = false\n',
+                 "mcp_servers.matfit.tools.run_submit.enabled", id="tool_other_key"),
+]
+ACCEPTED_EXTRAS = [
+    pytest.param("end", '\n[mcp_servers.other]\ncommand = "node"\nargs = ["x.js"]\nenabled = false\n'
+                 'env = { TOKEN_FILE = "/t" }\n', id="other_mcp_server"),
+    pytest.param("end", '\n[mcp_servers.matfit.tools.run_submit]\napproval_mode = "approve"\n'
+                 'output_token_limit = 20000\n\n[mcp_servers.matfit.tools.result_run_digest]\n'
+                 'approval_mode = "prompt"\n', id="per_tool_approval"),
+]
+
+
+@pytest.mark.parametrize(("where", "add", "key"), REFUSED_EXTRAS)
+def test_codex_extras_outside_the_allowlist_make_a_user_edited_file(where, add, key):
+    entry = codex_server_entry(PY, "/w", "operate")
+    text = codex_config_text(entry, allow_shell=False)
+    raw = _insert(text, where, add).encode("utf-8")
+    data = tomllib.loads(raw.decode("utf-8"))
+    assert codex_managed_diff(data, entry, allow_shell=False) == []                         # 관리 값은 같음
+    assert [k for k, _ in codex_extra_keys(data, entry, allow_shell=False)] == [key]
+    assert codex_file_state(raw, text, None, entry=entry) == "foreign"
+
+
+@pytest.mark.parametrize(("where", "add"), ACCEPTED_EXTRAS)
+def test_codex_allowed_extras_are_other_mcp_servers_and_per_tool_approval(where, add):
+    entry = codex_server_entry(PY, "/w", "operate")
+    text = codex_config_text(entry, allow_shell=False)
+    raw = _insert(text, where, add).encode("utf-8")
+    assert codex_extra_keys(tomllib.loads(raw.decode("utf-8")), entry, allow_shell=False) == []
+    assert codex_file_state(raw, text, None, entry=entry) == "ours_with_extras"
+    with_names = raw.replace(b'env_vars = ["APPDATA", ', b'env_vars = ["SITE_LICENSE", "APPDATA", ', 1)
+    assert codex_file_state(with_names, text, None, entry=entry) == "ours_with_extras"       # env_vars 이름 더하기
+
+
+def test_codex_extra_keys_shapes_and_allow_shell():
+    entry = codex_server_entry(PY, "/w", "operate")
+    ours = codex_config(entry, allow_shell=False)
+    shell = codex_config(entry, allow_shell=True)
+    odd = json.loads(json.dumps(ours))
+    odd["mcp_servers"]["matfit"]["tools"] = 5
+    assert codex_extra_keys(odd, entry, allow_shell=False) == [("mcp_servers.matfit.tools", 5)]
+    odd["mcp_servers"]["matfit"]["tools"] = {"run.submit": 5, "x": {}}
+    assert codex_extra_keys(odd, entry, allow_shell=False) == [('mcp_servers.matfit.tools."run.submit"', 5)]
+    assert codex_extra_keys({"model": "x"}, entry, allow_shell=False) == [("model", "x")]   # matfit 표 없음도 셈
+    assert codex_extra_keys({**ours, "features": 5}, entry, allow_shell=False) == []        # 관리 값 차이로 알림
+    # --allow-shell: 이 연결은 sandbox_mode·[features]를 쓰지 않는다 — 사람이 고른 값은 덤 아님, 우리 제한 값은 관리 값 차이
+    assert codex_extra_keys(shell, entry, allow_shell=True) == []
+    assert codex_extra_keys({**shell, "sandbox_mode": "danger-full-access"}, entry, allow_shell=True) == [
+        ("sandbox_mode", "danger-full-access")]
+    assert codex_extra_keys({**shell, "features": {"shell_tool": True}}, entry, allow_shell=True) == [
+        ("features.shell_tool", True)]
+    assert codex_extra_keys(ours, entry, allow_shell=True) == []                             # 겹쳐 알리지 않음
+    assert [k for k, _, _ in codex_managed_diff(ours, entry, allow_shell=True)] == [
+        "sandbox_mode", "features.shell_tool", "features.unified_exec"]
+    text = codex_config_text(entry, allow_shell=True)
+    picked = ('sandbox_mode = "workspace-write"\n' + text).encode()
+    assert codex_file_state(picked, text, None, entry=entry, allow_shell=True) == "foreign"
 
 
 def test_toml_document_round_trips_simple_types_and_refuses_the_rest():
@@ -318,15 +403,21 @@ def test_codex_allow_shell_and_dry_run(ws, rec_dir):
 
 
 def _with_extras(raw: bytes) -> bytes:
-    """우리 파일에 사람·Codex가 더한 것: 최상위 키(첫 [ ] 줄 위), [features] 덤, matfit 표 안 덤(도구 승인처럼),
-    env_vars 이름 더하기, 다른 표·주석."""
+    """우리 파일에 사람·Codex가 더한 허용 덤: env_vars 이름 더하기, matfit 도구별 승인(Codex가 적는 것), 다른 MCP 서버
+    표, 주석."""
     text = raw.decode("utf-8")
-    text = text.replace('sandbox_mode = "read-only"\n', 'model = "gpt-5"\nsandbox_mode = "read-only"\n', 1)
-    text = text.replace("[features]\n", "[features]\nweb_search = true\n", 1)
     text = text.replace('env_vars = ["APPDATA", ', 'env_vars = ["SITE_LICENSE_SERVER", "APPDATA", ', 1)
     text += ('\n# 내가 더한 주석\n[mcp_servers.matfit.tools.result_run_digest]\napproval_mode = "approve"\n\n'
-             '[profiles.fast]\nmodel = "o3"\n')
+             '[mcp_servers.other]\ncommand = "node"\n')
     return text.encode("utf-8")
+
+
+def _user_edited(raw: bytes) -> bytes:
+    """허용 덤에 더해 허용 덤 밖의 설정: 최상위 키(첫 [ ] 줄 위), [features] 덤, 다른 최상위 표."""
+    text = _with_extras(raw).decode("utf-8")
+    text = text.replace('sandbox_mode = "read-only"\n', 'model = "gpt-5"\nsandbox_mode = "read-only"\n', 1)
+    text = text.replace("[features]\n", "[features]\nweb_search = true\n", 1)
+    return (text + '\n[profiles.fast]\nmodel = "o3"\n').encode("utf-8")
 
 
 def test_codex_extras_with_same_managed_values_are_kept_and_disconnect_strips_only_ours(ws, rec_dir):
@@ -347,8 +438,7 @@ def test_codex_extras_with_same_managed_values_are_kept_and_disconnect_strips_on
     assert undo["removed_files"] == [] and undo["restored_builtin"] == list(CODEX_SHELL_FEATURES)
     assert Path(undo["backup_path"]).read_bytes() == raw                                 # 원래 글·주석은 백업에
     left = _cfg(ws).read_text(encoding="utf-8")
-    assert tomllib.loads(left) == {"model": "gpt-5", "features": {"web_search": True},
-                                   "profiles": {"fast": {"model": "o3"}}}
+    assert tomllib.loads(left) == {"mcp_servers": {"other": {"command": "node"}}}
     assert left.startswith("# matfit 연결 해제(disconnect_codex.bat)가 matfit 관리 값만 빼고 다시 쓴 파일입니다.")
     assert not AC.record_path(rec_dir, "codex").exists()
     with pytest.raises(MatfitError) as e:                                                 # 남은 것은 사용자 파일
@@ -356,14 +446,71 @@ def test_codex_extras_with_same_managed_values_are_kept_and_disconnect_strips_on
     assert [i.path for i in e.value.issues] == [".codex/config.toml"]
 
 
+def test_codex_user_edited_file_is_refused_with_each_key_and_disconnect_still_strips_ours(ws, rec_dir):
+    _codex(ws, rec_dir)
+    raw = _user_edited(_cfg(ws).read_bytes())
+    _cfg(ws).write_bytes(raw)
+    for dry in (False, True):
+        with pytest.raises(MatfitError) as e:
+            _codex(ws, rec_dir, now=T2, dry_run=dry)
+        assert e.value.code == ErrorCode.INVALID_STATE
+        assert [i.path for i in e.value.issues] == [
+            ".codex/config.toml:model", ".codex/config.toml:features.web_search", ".codex/config.toml:profiles"]
+        assert all("allowed extras are only other MCP servers and per-tool approval settings" in i.message
+                   for i in e.value.issues)
+        assert "allowed extras are only other MCP servers and per-tool approval settings" in e.value.message
+        assert "model, features.web_search, profiles" in e.value.message
+        assert dict(e.value.detail)["snippet_file"] == ".codex/config.toml"
+    assert _cfg(ws).read_bytes() == raw and sorted(p.name for p in _cfg(ws).parent.iterdir()) == ["config.toml"]
+    with pytest.raises(MatfitError) as e:                                                 # 관리 값 차이도 함께
+        _codex(ws, rec_dir, mode="assist", now=T2)
+    assert [i.path.split(":")[1] for i in e.value.issues] == ["mcp_servers.matfit.args", "model",
+                                                               "features.web_search", "profiles"]
+    undo = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)                          # 해제는 우리 것만 뺌
+    assert (undo["codex_file"], undo["kept"], undo["changed"], undo["removed_server"]) == (
+        "user_edited", None, True, True)
+    assert undo["restored_builtin"] == list(CODEX_SHELL_FEATURES) and undo["removed_files"] == []
+    assert Path(undo["backup_path"]).read_bytes() == raw
+    assert tomllib.loads(_cfg(ws).read_text(encoding="utf-8")) == {
+        "model": "gpt-5", "features": {"web_search": True}, "profiles": {"fast": {"model": "o3"}},
+        "mcp_servers": {"other": {"command": "node"}}}
+
+
+@pytest.mark.parametrize(("where", "add", "key"), REFUSED_EXTRAS)
+def test_codex_verifier_repros_are_refused_and_disconnect_removes_our_entry(ws, rec_dir, where, add, key):
+    _codex(ws, rec_dir)
+    raw = _insert(_cfg(ws).read_text(encoding="utf-8"), where, add).encode("utf-8")
+    _cfg(ws).write_bytes(raw)
+    with pytest.raises(MatfitError) as e:
+        _codex(ws, rec_dir, now=T2)
+    assert e.value.code == ErrorCode.INVALID_STATE and [i.path for i in e.value.issues] == [f".codex/config.toml:{key}"]
+    assert _cfg(ws).read_bytes() == raw
+    undo = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
+    assert (undo["codex_file"], undo["kept"], undo["removed_server"]) == ("user_edited", None, True)
+    if key.startswith("mcp_servers.matfit."):                                             # 우리 표 안 → 표와 함께 지움
+        assert undo["removed_files"] == [".codex/config.toml"] and not _cfg(ws).exists()
+    else:
+        left = tomllib.loads(_cfg(ws).read_text(encoding="utf-8"))
+        assert "mcp_servers" not in left and "sandbox_mode" not in left and key.split(".")[0] in left
+
+
 def test_codex_extras_only_inside_matfit_table_are_removed_with_the_file(ws, rec_dir):
     _codex(ws, rec_dir)
-    raw = _cfg(ws).read_bytes() + b'\nmodel = "mine"\n# mine\n'                       # 끝에 더한 키는 matfit 표 안
+    raw = _cfg(ws).read_bytes() + b'\n[mcp_servers.matfit.tools.x]\napproval_mode = "approve"\n# mine\n'
     _cfg(ws).write_bytes(raw)
     assert _codex(ws, rec_dir, now=T2)["codex_file"] == "ours_with_extras"
     undo = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
     assert undo["removed_files"] == [".codex/config.toml"] and undo["codex_file"] == "ours_with_extras"
     assert not _cfg(ws).exists() and Path(undo["backup_path"]).read_bytes() == raw
+    _codex(ws, rec_dir)
+    raw = _cfg(ws).read_bytes() + b'\nmodel = "mine"\n# mine\n'                       # 끝에 더한 키는 matfit 표 안
+    _cfg(ws).write_bytes(raw)
+    with pytest.raises(MatfitError) as e:                                                  # 허용 덤 아님
+        _codex(ws, rec_dir, now=T2)
+    assert [i.path for i in e.value.issues] == [".codex/config.toml:mcp_servers.matfit.model"]
+    undo = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
+    assert undo["removed_files"] == [".codex/config.toml"] and undo["codex_file"] == "user_edited"
+    assert not _cfg(ws).exists()
 
 
 def test_codex_extras_with_changed_managed_values_are_refused_with_the_difference(ws, rec_dir):
@@ -392,14 +539,13 @@ def test_codex_unparsable_or_unwritable_extras_keep_the_old_behaviour(ws, rec_di
     _cfg(ws).write_bytes(broken)
     with pytest.raises(MatfitError) as e:
         _codex(ws, rec_dir, now=T2)
-    assert [i.path for i in e.value.issues] == [".codex/config.toml"] and "다시 연결할 값과 달라" not in e.value.message
+    assert [i.path for i in e.value.issues] == [".codex/config.toml"] and "사람이 고친 파일이라" not in e.value.message
     d = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
     assert (d["kept"], d["codex_file"], d["changed"]) == ("modified", "modified", False)
     assert _cfg(ws).read_bytes() == broken
     _cfg(ws).unlink()
     _codex(ws, rec_dir)
-    dated = _cfg(ws).read_bytes().replace(b'sandbox_mode = "read-only"\n',
-                                          b'sandbox_mode = "read-only"\nupdated = 2026-12-23T10:00:00Z\n', 1)
+    dated = _cfg(ws).read_bytes() + b'\n[mcp_servers.other]\ncommand = "node"\nsince = 2026-12-23T10:00:00Z\n'
     _cfg(ws).write_bytes(dated)                                                            # 날짜는 다시 쓰지 않는 값
     assert _codex(ws, rec_dir, now=T2)["codex_file"] == "ours_with_extras"
     d = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
@@ -407,6 +553,17 @@ def test_codex_unparsable_or_unwritable_extras_keep_the_old_behaviour(ws, rec_di
                                                                               False, False)
     assert d["manual_remove"][0].startswith("[mcp_servers.matfit] 표 전체") and len(d["manual_remove"]) == 3
     assert _cfg(ws).read_bytes() == dated and d["backup_path"] is None
+    _cfg(ws).unlink()
+    _codex(ws, rec_dir)
+    dated = _cfg(ws).read_bytes().replace(b'sandbox_mode = "read-only"\n',
+                                          b'sandbox_mode = "read-only"\nupdated = 2026-12-23T10:00:00Z\n', 1)
+    _cfg(ws).write_bytes(dated)                                                            # 최상위 날짜(허용 덤 아님)
+    with pytest.raises(MatfitError) as e:
+        _codex(ws, rec_dir, now=T2)
+    assert [i.path for i in e.value.issues] == [".codex/config.toml:updated"]
+    d = AC.disconnect_codex(ws, record_dir=rec_dir, now=T2)
+    assert (d["kept"], d["codex_file"], d["changed"]) == ("user_edited", "user_edited", False)
+    assert len(d["manual_remove"]) == 3 and _cfg(ws).read_bytes() == dated and d["backup_path"] is None
 
 
 def _codex_home(tmp_path: Path, body: str) -> Path:
@@ -842,7 +999,12 @@ def test_codex_bat_keeps_working_with_extras_and_disconnect_says_what_it_did(cli
     out = capsys.readouterr().out
     assert "matfit 관리 값만 빼고 다시 씀(다른 설정은 남김, 주석·줄 모양은 백업에)" in out
     assert "  다시 켠 Codex 내장 도구: shell_tool, unified_exec" in out.splitlines()
-    assert "model" in tomllib.loads(_cfg(install).read_text(encoding="utf-8"))
+    assert out.splitlines()[-1] == ("  다시 연결: 이 파일에는 이제 사람이 더한 설정만 남아 connect_codex.bat이 파일을 바꾸지 "
+                                    "않고 넣을 줄을 보입니다 — 그 줄을 넣거나, 남은 설정이 필요 없으면 이 파일을 지운 뒤 "
+                                    "다시 연결하세요")
+    assert tomllib.loads(_cfg(install).read_text(encoding="utf-8")) == {"mcp_servers": {"other": {"command": "node"}}}
+    assert main(run) == 5 and len(cli_env["calls"]) == 2                          # 힌트대로: 거절, 실행 안 함
+    capsys.readouterr()
     _cfg(install).unlink()
     assert main([*base, "--json"]) == 0
     _cfg(install).write_bytes(b"updated = 2026-12-23\n" + _cfg(install).read_bytes())   # 다시 쓸 수 없는 최상위 덤
@@ -852,6 +1014,27 @@ def test_codex_bat_keeps_working_with_extras_and_disconnect_says_what_it_did(cli
     assert any(ln.startswith("  변경: 없음(다른 설정이 함께 있는데 자동으로 다시 쓰지 못해 그대로 둠)") for ln in lines)
     assert "    - [mcp_servers.matfit] 표 전체(그 머리 줄부터 다음 [ ] 머리 줄 전까지)" in lines
     assert '    - sandbox_mode = "read-only"' in lines and _cfg(install).is_file()
+
+
+def test_codex_bat_stops_on_settings_outside_the_allowlist(cli_env, capsys):
+    """Verifier 2026-12-23: `default_permissions = ":danger-full-access"`가 있으면 Codex는 그 권한으로 돈다 — 연결은
+    읽기 전용이라고 알리며 실행하면 안 된다(종료 5, 조각, 실행 안 함)."""
+    install = cli_env["install"]
+    run = _bat_argv("connect_codex.bat", install)
+    assert main(run) == 0 and len(cli_env["calls"]) == 1
+    raw = _insert(_cfg(install).read_text(encoding="utf-8"), "top",
+                  'default_permissions = ":danger-full-access"\n').encode("utf-8")
+    _cfg(install).write_bytes(raw)
+    capsys.readouterr()
+    assert main(run) == 5 and len(cli_env["calls"]) == 1 and _cfg(install).read_bytes() == raw
+    err = capsys.readouterr().err
+    assert "default_permissions" in err and "allowed extras are only other MCP servers" in err
+    assert "수동으로 넣을 조각(.codex/config.toml):" in err
+    base = ["agent", "connect", "--client", "codex", "--workspace", str(install), "--json"]
+    assert main(base) == 5
+    e = json.loads(capsys.readouterr().out)["error"]
+    assert [i["path"] for i in e["issues"]] == [".codex/config.toml:default_permissions"]
+    assert '":danger-full-access"' in e["issues"][0]["message"] and e["snippet_file"] == ".codex/config.toml"
 
 
 def test_open_client_offers_new_window_or_install_guide(tmp_path):

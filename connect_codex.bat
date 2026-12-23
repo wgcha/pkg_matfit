@@ -4,9 +4,11 @@ rem Double-click, or run from a terminal. There is no project or folder to pick:
 rem this install folder and the matfit server starts without a project. Ask it to open a project,
 rem for example the most recent one. It finds it in the GUI recent list (project_recent) and opens it
 rem (project_open). The GUI recent list is not changed.
-rem It writes .codex\config.toml in this folder (the whole file belongs to this connect, backup first;
-rem a file you wrote or edited yourself is left alone) with the matfit server [mcp_servers.matfit],
-rem and turns off the Codex shell tools in this folder (read-only sandbox, shell_tool off).
+rem It writes .codex\config.toml in this folder (backup first) with the matfit server [mcp_servers.matfit]
+rem and turns off the Codex shell tools in this folder (read-only sandbox, shell_tool off). In that file
+rem you may add only other MCP servers and per-tool approval settings of the matfit tools. If it has
+rem anything else, or it is a file you wrote yourself, it changes nothing, shows the lines to paste and
+rem does not start codex.
 rem The connect record is kept in the user settings folder. Your global settings are not changed.
 rem When the settings change (first connect, other mode, program moved or reinstalled) it shows what was
 rem added, starts the matfit server once to check it and tells how to undo. --check always checks.

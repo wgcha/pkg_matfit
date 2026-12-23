@@ -1,9 +1,11 @@
 @echo off
 rem AP PKG MatFit: disconnect Codex CLI from this program (one click). Double-click, or run from a terminal.
-rem Deletes .codex\config.toml in this install folder only if it is exactly what connect_codex.bat wrote
-rem (backup first). A file you edited is left as it is.
+rem Removes only what connect_codex.bat added to .codex\config.toml in this install folder (backup first):
+rem [mcp_servers.matfit] and the shell limits it set. Your other settings stay (comments only in the
+rem backup) and the file is deleted when nothing else is left. If you changed the matfit values
+rem yourself, the file is left as it is.
 rem Old options --pick, --recent-project and --project are accepted and ignored.
-rem connect_codex.bat connects again.
+rem connect_codex.bat connects again. If your own settings stayed in the file, it shows the lines to paste.
 rem Usage: disconnect_codex.bat
 rem Messages are in Korean.
 setlocal

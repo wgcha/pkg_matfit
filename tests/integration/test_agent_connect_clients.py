@@ -8,7 +8,8 @@
   GUI 최근 목록 불변.
 - 실제 클라이언트 점검(선택, `MATFIT_REAL_CLIENTS=1`이고 PATH에 `codex`·`claude`가 있을 때만): 연결 뒤 `codex mcp list
   --json`(가짜 CODEX_HOME에 신뢰 항목)·`claude mcp get matfit`(가짜 HOME·CLAUDE_CONFIG_DIR)에 matfit 서버가 적힌 명령대로
-  보인다. CI에는 넣지 않는다.
+  보인다. Codex 덤 허용 목록: 다른 MCP 서버·도구별 승인은 Codex가 읽고 연결도 받아들이며, `default_permissions`가 있으면
+  Codex가 danger-full-access로 돌아 연결이 거절한다. CI에는 넣지 않는다.
 """
 from __future__ import annotations
 
@@ -253,6 +254,43 @@ def test_real_codex_lists_matfit_server_as_written(cx, capsys, tmp_path):
     capsys.readouterr()
     assert main(["agent", "connect", "--client", "codex", "--workspace", str(ws), "--check", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["client_trust"] == "unknown"   # 이 시험의 CODEX_HOME은 따로
+
+
+def test_real_codex_reads_allowed_extras_and_connect_refuses_the_rest(cx, capsys, tmp_path):
+    """덤 허용 목록(§10.6 메모 보완 2026-12-23): 다른 MCP 서버·도구별 승인은 Codex가 읽고 연결도 받아들인다; 최상위
+    `default_permissions = ":danger-full-access"`는 Codex가 실제로 그 샌드박스로 돌게 하므로 연결이 거절한다(종료 5)."""
+    exe = _real("codex")
+    ws = cx["install"]
+    _connect_json(capsys, "codex", ws, "--mode", "operate")
+    cfg = ws / ".codex" / "config.toml"
+    original = cfg.read_bytes()
+    home = tmp_path / "home"
+    codex_home = home / ".codex"
+    codex_home.mkdir(parents=True)
+    (codex_home / "config.toml").write_text(f'[projects.{toml_string(str(ws))}]\ntrust_level = "trusted"\n',
+                                            encoding="utf-8")
+    env = {**_quiet_env(home, cx), "CODEX_HOME": str(codex_home)}
+    try:
+        cfg.write_bytes(original + b'\n[mcp_servers.matfit.tools.result_run_digest]\napproval_mode = "approve"\n'
+                        b'output_token_limit = 20000\n\n[mcp_servers.other]\ncommand = "node"\nargs = ["x.js"]\n')
+        assert _connect_json(capsys, "codex", ws, "--mode", "operate")["codex_file"] == "ours_with_extras"
+        listed = subprocess.run([exe, "mcp", "list", "--json"], cwd=ws, env=env, capture_output=True, text=True,
+                                encoding="utf-8", timeout=120)
+        assert listed.returncode == 0, listed.stderr
+        assert sorted(s["name"] for s in json.loads(listed.stdout)) == ["matfit", "other"]
+        text = original.decode("utf-8").replace(
+            'sandbox_mode = "read-only"\n', 'default_permissions = ":danger-full-access"\nsandbox_mode = "read-only"\n')
+        cfg.write_text(text, encoding="utf-8")
+        shown = subprocess.run([exe, "debug", "prompt-input", "hi"], cwd=ws, env=env, capture_output=True, text=True,
+                               encoding="utf-8", timeout=180)
+        assert shown.returncode == 0, shown.stderr
+        assert "`sandbox_mode` is `danger-full-access`" in shown.stdout                  # Codex는 그 권한으로 돎
+        capsys.readouterr()
+        assert main(["agent", "connect", "--client", "codex", "--workspace", str(ws), "--json"]) == 5
+        err = json.loads(capsys.readouterr().out)["error"]
+        assert [i["path"] for i in err["issues"]] == [".codex/config.toml:default_permissions"]
+    finally:
+        cfg.write_bytes(original)
 
 
 def test_real_claude_shows_matfit_project_server_as_written(cx, capsys, tmp_path):

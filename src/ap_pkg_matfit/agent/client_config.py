@@ -8,8 +8,9 @@
   `tools.exclude`에 더한다. 예전 프로젝트 단위 연결(§10.1)의 기록은 `<project>/agent/connect_gemini.json`이었다.
 - Codex CLI(§10.6): `<workspace>/.codex/config.toml`을 이 연결이 쓴다. TOML 쓰기 라이브러리 없이 고정 틀을 쓰고
   `tomllib`로 다시 읽어 확인한다(`codex_config_text`). 기본으로 `sandbox_mode = "read-only"`와 `[features]
-  shell_tool = false`·`unified_exec = false`. 사람·Codex가 다른 설정을 더해도 관리 값이 같으면 우리 파일로 본다
-  (`codex_file_state` "ours_with_extras", `codex_managed_diff`), 해제는 관리 값만 빼고 다시 쓴다(`toml_document`).
+  shell_tool = false`·`unified_exec = false`. 관리 값이 같고 더한 것이 허용 덤(다른 MCP 서버 표, matfit 도구별
+  `approval_mode`·`output_token_limit`)뿐이면 우리 파일로 본다(`codex_file_state` "ours_with_extras",
+  `codex_managed_diff`·`codex_extra_keys`), 해제는 관리 값만 빼고 다시 쓴다(`toml_document`).
 - Claude Code(§10.6): `<workspace>/.mcp.json`에 `mcpServers.matfit`(type stdio), `.claude/settings.local.json`의
   `permissions.deny`에 내장 셸·파일 쓰기 도구, `enabledMcpjsonServers`에 `matfit`.
 """
@@ -60,8 +61,13 @@ CODEX_SOLVER_ENV_VARS = ("LSTC_LICENSE", "LSTC_LICENSE_SERVER", "LSTC_LICENSE_SE
                          "I_MPI_ROOT", "MSMPI_BIN", "MPI_ROOT")
 CODEX_ENV_VARS = (*CODEX_PROGRAM_ENV_VARS, *CODEX_SOLVER_ENV_VARS)
 CODEX_HEADER = ("# pkg_matfit 연결이 쓴 Codex CLI 작업 폴더 설정입니다(matfit agent connect --client codex).\n"
-                "# 다른 설정을 더해도 됩니다(최상위 키는 첫 [ ] 줄 위에). 다시 연결·해제는 matfit 관리 값만 봅니다. "
-                "되돌리기: disconnect_codex.bat\n")
+                "# 더해도 되는 것은 다른 MCP 서버 표와 matfit 도구별 승인 설정([mcp_servers.matfit.tools.<도구>])뿐 — "
+                "그 밖의 설정을 더하면 다시 연결이 멈추고 넣을 줄을 보입니다. 되돌리기: disconnect_codex.bat\n")
+# 덤 허용 목록(§10.6 메모, Verifier 2026-12-23): 관리 값 말고 파일에 있어도 되는 것은 다른 MCP 서버 표
+# `[mcp_servers.<matfit 아닌 이름>]`과 matfit 표 안 도구별 설정 `tools.<도구>.<아래 키>`뿐(Codex·사람이 도구 승인을 적음).
+CODEX_TOOL_EXTRA_KEYS = ("approval_mode", "output_token_limit")
+CODEX_EXTRAS_ALLOWED = "허용되는 덤은 다른 MCP 서버와 도구별 승인 설정뿐(allowed extras are only other MCP servers and " \
+                       "per-tool approval settings)"
 CODEX_REWRITE_HEADER = ("# matfit 연결 해제(disconnect_codex.bat)가 matfit 관리 값만 빼고 다시 쓴 파일입니다. 원래 글·주석은 "
                         "같은 폴더의 config.toml.bak-* 백업에 있습니다.\n")
 
@@ -390,8 +396,9 @@ def codex_file_state(current: bytes | None, text: str, record: Mapping[str, Any]
                      entry: Mapping[str, Any] | None = None, allow_shell: bool = False) -> str:
     """`.codex/config.toml`을 바꿔도 되는가(§10.6 소유 규칙): `absent`(없음 → 만든다) · `same`(새로 쓸 글과 바이트가
     같음 → 쓰지 않음) · `ours`(지금 글의 sha256이 기록의 `written_sha256`과 같음 → 바꾼다) · `ours_with_extras`(`entry`를
-    주었을 때: TOML로 읽히고 관리 값이 모두 쓸 값과 같음 — 사람·Codex가 다른 설정을 더함 → 쓰지 않고 그대로 씀) ·
-    `foreign`(사용자 파일, 관리 값이 다른 고친 파일, 읽을 수 없는 파일 → 쓰지 않는다)."""
+    주었을 때: TOML로 읽히고 관리 값이 모두 쓸 값과 같고 더한 것이 허용 덤뿐 — `codex_extra_keys`가 빈 목록 → 쓰지 않고
+    그대로 씀) · `foreign`(사용자 파일, 관리 값이 다르거나 허용 덤 밖의 설정이 있는 고친 파일, 읽을 수 없는 파일 →
+    쓰지 않는다)."""
     if current is None:
         return "absent"
     if current == text.encode("utf-8"):
@@ -401,7 +408,8 @@ def codex_file_state(current: bytes | None, text: str, record: Mapping[str, Any]
         return "ours"
     if entry is not None:
         data = codex_parse(current)
-        if data is not None and not codex_managed_diff(data, entry, allow_shell=allow_shell):
+        if (data is not None and not codex_managed_diff(data, entry, allow_shell=allow_shell)
+                and not codex_extra_keys(data, entry, allow_shell=allow_shell)):
             return "ours_with_extras"
     return "foreign"
 
@@ -433,9 +441,10 @@ def codex_managed_diff(data: Mapping[str, Any], entry: Mapping[str, Any], *, all
                        ) -> list[tuple[str, object, object]]:
     """이 연결이 관리하는 값 중 지금 파일(`tomllib`로 읽은 표)이 이 연결이 쓸 값과 다른 것: [(점 경로, 지금 값, 쓸
     값)], 없는 값은 None. 관리 값 = `[mcp_servers.matfit]`의 우리 키(`env_vars`는 우리 이름이 모두 있으면 같음 — 사람이
-    이름을 더해도 됨; 표에 더한 다른 키는 덤), 그리고 `--allow-shell`이 아니면 최상위 `sandbox_mode = "read-only"`와
-    `[features]`의 `shell_tool`·`unified_exec` = false. `--allow-shell`이면 그 세 값이 우리 제한 값 그대로 남아 있을 때만
-    다르다(켜 달라고 했는데 꺼진 채 — 사람이 고른 다른 값은 덤). 빈 목록이면 우리 파일 + 덤."""
+    이름을 더해도 됨), 그리고 `--allow-shell`이 아니면 최상위 `sandbox_mode = "read-only"`와 `[features]`의
+    `shell_tool`·`unified_exec` = false. `--allow-shell`이면 그 세 값이 우리 제한 값 그대로 남아 있을 때만 다르다(켜
+    달라고 했는데 꺼진 채). 관리 값이 아닌 키는 보지 않는다 — 연결은 `codex_extra_keys`도 보고(허용 덤만), 해제는 이
+    함수만 본다(관리 값이 기록대로면 사람이 더한 설정이 있어도 우리 것만 빼고 다시 씀)."""
     out: list[tuple[str, object, object]] = []
     table = codex_matfit_table(data)
     if table is None:
@@ -457,6 +466,49 @@ def codex_managed_diff(data: Mapping[str, Any], entry: Mapping[str, Any], *, all
         if _same(data.get("sandbox_mode"), CODEX_SANDBOX_MODE):
             out.append(("sandbox_mode", CODEX_SANDBOX_MODE, None))
         out += [(f"features.{n}", False, None) for n in CODEX_SHELL_FEATURES if features.get(n) is False]
+    return out
+
+
+def _dotted(*parts: object) -> str:
+    return ".".join(_toml_key(str(p)) for p in parts)
+
+
+def codex_extra_keys(data: Mapping[str, Any], entry: Mapping[str, Any], *, allow_shell: bool
+                     ) -> list[tuple[str, object]]:
+    """관리 값도 허용 덤도 아닌 설정: [(점 경로, 지금 값)] — 연결은 하나라도 있으면 사람이 고친 파일로 본다(쓰지 않음,
+    INVALID_STATE + 조각, 경로마다 issue). 허용 덤 = (a) 다른 MCP 서버 표 `[mcp_servers.<matfit 아닌 이름>]`(안의 값은
+    보지 않음), (b) `[mcp_servers.matfit]` 안 `tools.<도구>`의 `approval_mode`·`output_token_limit`. 그 밖은 모두 덤
+    아님: 최상위 키·표(`default_permissions`·`approval_policy`·`profile`·`[permissions.x]` 등 — 최상위 이름 하나로),
+    matfit 표의 다른 키(`enabled`·`env`·`url` 등), `[features]`의 우리 것 아닌 키, `--allow-shell`이면 최상위
+    `sandbox_mode`·`[features]` 키 전부(이 연결은 쓰지 않음). `codex_managed_diff`가 알리는 값(우리 키·제한 값이 다름)은
+    겹쳐 넣지 않는다."""
+    out: list[tuple[str, object]] = []
+    for key, value in data.items():
+        if key == "mcp_servers":
+            table = value.get(SERVER_KEY) if isinstance(value, dict) else None
+            if not isinstance(table, dict):
+                continue                                    # 다른 서버만(허용) · matfit 표 없음은 관리 값 차이
+            for k, v in table.items():
+                if k in entry:
+                    continue
+                if k != "tools" or not isinstance(v, dict):
+                    out.append((_dotted("mcp_servers", SERVER_KEY, k), v))
+                    continue
+                for tool, conf in v.items():
+                    if not isinstance(conf, dict):
+                        out.append((_dotted("mcp_servers", SERVER_KEY, "tools", tool), conf))
+                        continue
+                    out += [(_dotted("mcp_servers", SERVER_KEY, "tools", tool, n), x) for n, x in conf.items()
+                            if n not in CODEX_TOOL_EXTRA_KEYS]
+        elif key == "sandbox_mode" and (not allow_shell or _same(value, CODEX_SANDBOX_MODE)):
+            continue                                        # 관리 값(다르면 codex_managed_diff)
+        elif key == "features" and isinstance(value, dict):
+            out += [(_dotted("features", n), x) for n, x in value.items()
+                    if not (n in CODEX_SHELL_FEATURES and (not allow_shell or x is False))]
+        elif key == "features" and not allow_shell:
+            continue                                        # 표가 아님 → codex_managed_diff가 우리 두 키를 알림
+        else:
+            out.append((_dotted(key), value))
     return out
 
 
