@@ -33,11 +33,11 @@ from ap_pkg_matfit.ui.view_models import (best_candidate_errors, describe_error,
 from ap_pkg_matfit.ui.widgets import KpiCard, OverlayChart, Stepper, demo_banner, empty_axes, make_canvas
 
 _APPROVABLE = ("succeeded", "completed_with_warnings")
-REGISTER_TIP = ("발행된 승인 물성 카드(material.k)를 재료마다 1. 환경 › 재료카드 라이브러리에 값 카드로 등록합니다(값으로 손실 "
+REGISTER_TIP = ("승인 뒤 내보낸 물성 카드(material.k)를 재료마다 1. 환경 › 재료카드 라이브러리에 값 카드로 등록합니다(값으로 손실 "
                 "없이 못 바꾸는 재료는 원본 카드). 같은 내용은 한 항목입니다.")
-REGISTER_NO_CARD = "승인·발행된 물성 카드가 없습니다 — [승인] 뒤 [물성 카드 내보내기]를 먼저 누르세요."
+REGISTER_NO_CARD = "승인 뒤 내보낸 물성 카드가 없습니다 — [승인] 뒤 [물성 카드 내보내기]를 먼저 누르세요."
 REGISTER_NO_LIBRARY = "재료카드 라이브러리를 쓸 수 없습니다(전역 라이브러리 폴더가 연결되지 않음)."
-REGISTER_UNPHYSICAL = "물리 타당성: 비물리 값은 재료카드 라이브러리에 등록할 수 없습니다."
+REGISTER_UNPHYSICAL = "물리 타당성: 물리적으로 불가능한 값은 재료카드 라이브러리에 등록할 수 없습니다."
 REGISTER_DONE = ("재료카드 라이브러리에 등록: {names} — 2. 모델 › PKG 재료카드 칸이나 4 › 가상검증 설계안에서 고를 수 "
                  "있습니다.")
 REGISTER_BUSY = "등록하는 중…"

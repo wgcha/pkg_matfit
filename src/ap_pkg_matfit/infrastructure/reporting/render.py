@@ -598,8 +598,9 @@ _KIND_KO = {"value": "값 카드", "raw": "원본 카드"}
 # 케이스 절: 표는 글이 줄바꿈되지 않는 제 폭, 곡선은 옆(자리가 없으면 아래)
 _VERIFY_CSS = (_STUDY_CSS + "\n.vcase{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}"
                ".nw td,.nw th{white-space:nowrap}")
-_EXCL_KO = {"card": "카드", "material": "재료", "no_link": "연결 없음", "no_condition": "조건 없음", "combo": "조합 미확정",
-            "compile": "컴파일 오류"}
+# 제외 사유 짧은 이름: 화면(`ui/verify_model.short_reason`)과 같은 말(단계 23 §7.1)
+_EXCL_KO = {"card": "카드", "material": "재료", "no_link": "확정 모델이 없는 시험", "no_condition": "조건 없음",
+            "combo": "PKG 미확정", "compile": "모델 생성 오류"}
 
 
 class _Line:
@@ -612,6 +613,14 @@ class _Line:
         self.y = np.asarray(c.y, dtype=np.float64)
         self.x_kind = c.x_kind
         self.x_unit = "ms" if ms else c.x_unit
+
+
+def _excl_text(x: object) -> str:
+    """제외 칸 사유 짧은 이름. PKG별 확정이 바뀌어 다시 확정해야 하면 '다시 확정 필요'(화면과 같게)."""
+    code, reason = str(getattr(x, "code", "")), str(getattr(x, "reason", ""))
+    if code == "combo" and "재확정" in reason:
+        return "다시 확정 필요"
+    return _EXCL_KO.get(code, code)
 
 
 def _short(v: float | None) -> str:
@@ -652,7 +661,7 @@ def _verify_html(result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurv
     n = result.counts
     kind = "ok" if n.ok == n.planned and n.planned else ("warn" if n.ok else "bad")
     h.append('<section class="card hero"><div><h1>가상검증 리포트</h1><p class="meta">최적화 없이 고른 재료로 바로 해석한 '
-             f'설계안 × 케이스 결과 · 프로필 <code>{_esc(result.profile_id)}</code> · 솔버 '
+             f'설계안 × 케이스 결과 · 솔버 실행 설정 <code>{_esc(result.profile_id)}</code> · 솔버 '
              f'<code>{_esc(result.solver_ref)}</code></p><p class="meta">계획 <code>{_esc(result.plan_hash[:8])}</code> · '
              f'설정 <code>{_esc(result.study_hash[:8])}</code> (실행할 때 고정 — 라이브러리·PKG를 나중에 바꿔도 이 결과는 '
              f'그대로)</p></div><div><dl class="kv"><dt>설계안 × 케이스</dt><dd><b>{len(result.variants)} × '
@@ -660,7 +669,7 @@ def _verify_html(result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurv
              f'{n.ok}/{n.planned}</span></dd><dt>실패 · 취소 · 미실행</dt><dd>{n.failed} · {n.cancelled} · {n.not_run}</dd>'
              f'<dt>제외</dt><dd>{n.excluded}칸</dd></dl></div></section>')
     h.append('<section class="card nw"><h2>설계안</h2>' + _table(
-        ("설계안", "PKG", "재료 키", "카드", "출처", "종류", "sha256"), _verify_materials(result), left=7) + "</section>")
+        ("설계안", "PKG", "재료 이름", "카드", "출처", "종류", "파일 식별값"), _verify_materials(result), left=7) + "</section>")
     cells = {(c.variant_id, c.case_id): c for c in result.cells}
     excl = {(x.variant_id, x.case_id): x for x in result.excluded}
     for case in result.cases:
@@ -672,7 +681,7 @@ def _verify_html(result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurv
             key = (v.variant_id, case.case_id)
             x = excl.get(key)
             if x is not None:
-                rows.append((v.label, f"제외({_EXCL_KO.get(x.code, x.code)})", "-", "-", "-", "-", "-"))
+                rows.append((v.label, f"제외({_excl_text(x)})", "-", "-", "-", "-", "-"))
                 continue
             c = cells.get(key)
             if c is None:
@@ -709,7 +718,7 @@ def _verify_html(result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurv
     if result.excluded:
         h.append('<section class="card"><h2>제외한 칸</h2><p class="meta">제외 칸은 실행하지 않았습니다(실행을 막지 않음).'
                  '</p><div class="nw">' + _table(("설계안", "케이스", "사유", "내용"),
-                                 [(labels.get(x.variant_id, x.variant_id), x.case_id, _EXCL_KO.get(x.code, x.code),
+                                 [(labels.get(x.variant_id, x.variant_id), x.case_id, _excl_text(x),
                                    x.reason) for x in result.excluded], left=4) + "</div></section>")
     h.append('<p class="meta">지표는 시험 종류별 자동: 굽힘 = 최대 하중·초기 강성·파손 변위, 충격 = 최대 힘·충격량. '
              "시험 데이터가 있는 케이스만 '시험'·'차이'를 채웁니다.</p>")

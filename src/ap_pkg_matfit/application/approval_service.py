@@ -66,7 +66,7 @@ class ApprovedCard:
     data: bytes
 
 
-NO_APPROVED_CARD = "승인·발행된 물성 카드가 없다 — [승인] 뒤 [물성 카드 내보내기]를 먼저 누르세요"
+NO_APPROVED_CARD = "승인 뒤 내보낸 물성 카드가 없습니다 — [승인] 뒤 [물성 카드 내보내기]를 먼저 누르세요"
 PUBLISH_MANIFEST = "publish/manifest.json"
 PUBLISHED_CARD = "publish/material.k"
 
@@ -266,20 +266,20 @@ class ApprovalService:
             except (KeyError, TypeError, AttributeError, ValueError):
                 entry = None
         if entry is None:
-            raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{NO_APPROVED_CARD} (발행 전)",
+            raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{NO_APPROVED_CARD} (내보내기 전)",
                               detail=(("reason", "NOT_PUBLISHED"),))
         v = self.plausibility(rid)
         if v is not None and v.worst == Grade.UNPHYSICAL:
             keys = ",".join(v.flagged())
             raise MatfitError(ErrorCode.APPROVAL_DENIED,
-                              f"물리 타당성: 비물리 값은 재료카드 라이브러리에 등록할 수 없습니다({keys})",
+                              f"물리 타당성: 물리적으로 불가능한 값은 재료카드 라이브러리에 등록할 수 없습니다({keys})",
                               detail=(("reason", "PLAUSIBILITY"), ("keys", keys)))
         try:
             data = self._files.read_bytes(card_rel, str(entry.get("sha256") or "-"))
         except MatfitError as e:
             if e.code != ErrorCode.HASH_MISMATCH:
                 raise
-            raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{NO_APPROVED_CARD} (발행 뒤 material.k가 바뀜)",
+            raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{NO_APPROVED_CARD} (내보낸 뒤 material.k가 바뀜)",
                               detail=(("reason", "CARD_CHANGED"),)) from e
         return ApprovedCard(rid, latest.decision_id, data)
 

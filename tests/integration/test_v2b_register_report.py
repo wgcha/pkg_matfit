@@ -110,7 +110,7 @@ def test_register_from_approved_published_run(tmp_path, lib_root):
     assert e.code == ErrorCode.APPROVAL_DENIED and "[물성 카드 내보내기]" in e.message
     svc.record(rid, decision(app, rid, "approved", fx.clock))
     e = _err(lambda: svc.approved_card(rid))                                    # 발행 전
-    assert e.code == ErrorCode.APPROVAL_DENIED and "발행 전" in e.message
+    assert e.code == ErrorCode.APPROVAL_DENIED and "내보내기 전" in e.message
     app.publish_service.publish(rid)
     project_before = _tree(fx.root)
     card = svc.approved_card(rid)
@@ -257,7 +257,7 @@ def test_verify_report_deterministic_contents_and_states(template, tmp_path, mon
     html = first.decode("utf-8")
     assert rid not in html                                                      # 시각·run_id 없음(결정적)
     for text in ("기본", "EMC C", "PKG B", "b_front", "b_rear", "c_new", "eroding_c", DEMO_TEXT, "제외한 칸",
-                 "조합 미확정", "<svg", "시험"):
+                 "PKG 미확정", "<svg", "시험"):
         assert text in html, text
     res = vs.result(rid)
     assert next(x for x in res.excluded if x.case_id == "c_new").reason in html

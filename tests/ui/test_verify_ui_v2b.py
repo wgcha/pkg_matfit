@@ -68,7 +68,7 @@ def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, pro
     assert "결정 기록" in rep.message.text(), rep.message.text()
     assert not rep.register_btn.isEnabled()                                     # 승인했지만 발행 전
     rep.publish_btn.click()
-    assert "내보내기 완료(approved)" in rep.message.text(), rep.message.text()
+    assert "내보내기 완료(승인됨)" in rep.message.text(), rep.message.text()
     assert rep.register_btn.isEnabled() and rep.register_btn.toolTip() == REGISTER_TIP
     _fits_1280x720(win, rep, rep.register_btn, pump)
     assert env.material_cards.rows == []                                        # 빈 라이브러리
@@ -103,7 +103,8 @@ def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, pro
     with monkeypatch.context() as mp:
         mp.setattr(files, "write_json_atomic", disk_full)
         assert rep.register_cards() and rep.wait_register()
-    assert rep.message.text().startswith(f"INTERNAL: 재료카드 일부만 등록했다: die_fit_{mmdd} — "), rep.message.text()
+    text = rep.message.text()                                                   # 오류 표시 = 쉬운 말 + 괄호 코드
+    assert f"재료카드 일부만 등록했다: die_fit_{mmdd} — " in text and text.endswith("(INTERNAL)"), text
     assert rep.message.property("tone") == "warning" and seen_signal == [1]
     assert [e.name for e in rep.registered] == [f"die_fit_{mmdd}"]
     assert [e.name for e in env.material_cards.rows] == [f"die_fit_{mmdd}"]
