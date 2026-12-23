@@ -1,5 +1,5 @@
 """테이프 정적 시험을 화면으로 처음부터 끝까지(계약 stage27c-tape-tab §10 완료 기준 ①): 템플릿 → 지그 고침 → 확정 → 실행 → 합격 →
-승인·발행, 그리고 빈 프로젝트에서 시편·시험 레시피·케이스·CSV 데이터·초기값 추정까지. 치수·재료 값은 예시 값이고 솔버는 Mock이다."""
+승인·발행, 그리고 빈 프로젝트에서 시편·시험 레시피·케이스·CSV 데이터·초기값 추정·새 계획·실행까지. 치수·재료 값은 예시 값이고 솔버는 Mock이다."""
 from __future__ import annotations
 
 import threading
@@ -97,7 +97,7 @@ def test_template_to_published_card(make_window, tmp_path, pump):
     assert "*MAT_COHESIVE" in (Path(root) / "runs" / rid / "publish" / "material.k").read_text(encoding="utf-8")
 
 
-def test_from_nothing_to_estimated_start_values(make_window, tmp_path, pump):
+def test_from_nothing_to_a_finished_run(make_window, tmp_path, pump):
     app = _open(tmp_path / "blank")
     app.project_service.init_project("blank", "Blank")
     app.project_service.enable_test("bending")                   # 3점굽힘만 켠 빈 프로젝트(아무 시험도 없으면 탭을 모두 보인다)
@@ -110,7 +110,7 @@ def test_from_nothing_to_estimated_start_values(make_window, tmp_path, pump):
     (coupon,) = app.project_service.load().packages
     table = mp.material_table
     for key, value in BASELINE.items():
-        table.set_value(*key.split("."), f"{value:g}")
+        table.set_value(*key.split("."), f"{value * 1e9 if key.endswith('.rho') else value:g}")       # 표의 밀도 단위는 g/cm³
     assert mp.save_package(), mp.pkg_message.text()
 
     # [+ 시험] → 시험 레시피 → 확정 → 하중 케이스
@@ -156,3 +156,27 @@ def test_from_nothing_to_estimated_start_values(make_window, tmp_path, pump):
     assert base["tape.coh_g1c"] == pytest.approx(TRUTH["tape.coh_g1c"], rel=0.05)
     assert base["tape.coh_t0"] == pytest.approx(TRUTH["tape.coh_t0"], rel=0.10)
     assert base["tape.coh_s0"] == BASELINE["tape.coh_s0"]                                         # DCB로 정하지 못하는 값은 그대로
+
+    # 4번: 계획 파일이 없는 프로젝트에서 [+ 단계 추가]로 새 계획을 만들어 저장하고 실행
+    st = _go(win, "stage")
+    st.add_btn.click()
+    assert [(r.test, r.cases) for r in st.model.rows] == [("tape.static@1", (case.case_id,))]
+    dlg = st.picker_dialog(0)
+    assert pump(lambda: not dlg._judging, 60)                                                    # noqa: SLF001
+    assert st.apply_pick(0, dlg.checked_cases(), ("tape.coh_t0", "tape.coh_g1c"))
+    dlg.reject()
+    assert not st.keys_warn.isVisible()
+    assert st.set_profile("mock_test")
+    st.save_btn.click()
+    assert st.verdict.text() == "검사 통과", [st.issue_table.item(r, 1).text() for r in range(st.issue_table.rowCount())]
+    st.table.cellWidget(0, C_EVALS).setValue(12)
+    st.run_btn.click()
+    rid = win.pages["auto"].panel.run_id
+    assert rid, st.message.text() + st.result_label.text()
+    row = next(r for r, c in enumerate(tp.loads.cases) if c.case_id == case.case_id)             # 2번 하중 표도 파일과 같다
+    assert float(tp.loads.table.item(row, tp.loads.col["velocity"]).text()) == pytest.approx(
+        _loads(app)[case.case_id]["velocity"], rel=1e-3)
+    worker = threading.Thread(target=app.worker.run_once, daemon=True)
+    worker.start()
+    assert pump(lambda: not worker.is_alive(), 60)
+    assert app.run_service.status(rid).status == RunStatus.SUCCEEDED

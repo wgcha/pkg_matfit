@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
                                QSpinBox, QSplitter, QTableWidgetItem, QWidget)
 
 from ap_pkg_matfit.application.fit_advisor import advisor_for
+from ap_pkg_matfit.application.plan_builder import new_plan_path, plan_head, plan_id, plan_target
 from ap_pkg_matfit.application.recipe_combos import specimen_package
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.scatter_service import representative_tag
@@ -74,6 +75,7 @@ def spec_pkg_ids(cases: list[Any], packages: dict[str, str]) -> list[str]:
 
 class StagePage(QWidget):
     plan_submitted = Signal(str)       # 세 실행 버튼 중 하나로 요청 → 메인 창이 5번 탭(같은 모드)에서 보여 준다
+    loads_changed = Signal()           # 저장하면서 케이스의 자동 하중을 다시 계산해 썼다 → 2번 하중 표가 다시 읽는다
 
     def __init__(self, app: AppLike, parent: QWidget | None = None, adaptive_default: bool = True) -> None:
         super().__init__(parent)
@@ -82,6 +84,7 @@ class StagePage(QWidget):
         self._loading = False
         self._dirty = False                 # 저장 안 된 편집
         self._saved_rel = ""                # 마지막으로 저장한 레시피 경로
+        self._new_plan = False              # 이 화면에서 새로 만드는 계획(첫 저장 전): 저장 경로·ID·대상을 화면이 정한다
 
         self.picker = RecipePicker(app.project_root)
         self.picker.setToolTip("계획 파일을 고르면 바로 불러옵니다.")
@@ -315,8 +318,12 @@ class StagePage(QWidget):
         fn = getattr(getattr(self._app, "recipe_links", None), "plan_package", None)
         if not isinstance(pi, dict) or fn is None:
             return ""
+        cases = tuple(c for r in self.model.rows for c in r.cases)
+        old = pi.get("package")
         try:
-            pick = fn(tuple(c for r in self.model.rows for c in r.cases))
+            if self._new_plan or not old:
+                pi["package"] = plan_target(self._app.project_service.load(), [r.test for r in self.model.rows], cases)
+            pick = fn(cases)
         except Exception:  # noqa: BLE001 - 보조 동작: 실패하면 컴파일 검사가 알린다
             return ""
         if pick.message:
@@ -325,14 +332,18 @@ class StagePage(QWidget):
             used = ", ".join(f"{pid}({', '.join(cs)})" for pid, cs in pick.cases.items())
             return (f"⚠ 단계 케이스의 시험 레시피 PKG가 서로 다릅니다: {used}. 한 계획은 PKG 하나만 씁니다 — "
                     f"같은 PKG로 확정한 케이스만 고르세요.")
-        old = pi.get("package")
-        if pick.package_id is None or pick.package_id == old:
+        new = pick.package_id or pi.get("package")
+        if new == old:
             return ""
-        pi["package"] = pick.package_id
-        pkg = self._app.project_service.load().package(pick.package_id)
+        pi["package"] = new
+        if self._new_plan or not new:
+            return ""
+        if not old:
+            return f"계획 대상을 {new}(으)로 정했습니다"
+        pkg = self._app.project_service.load().package(new)
         if pkg is not None and is_tape(pkg):
-            return f"계획 대상을 확정한 시편 {pick.package_id}(으)로 맞췄습니다(이전 {old})"
-        return f"계획 PKG를 시험 레시피 확정 PKG {pick.package_id}로 맞췄습니다(이전 {old})"
+            return f"계획 대상을 확정한 시편 {new}(으)로 맞췄습니다(이전 {old})"
+        return f"계획 PKG를 시험 레시피 확정 PKG {new}로 맞췄습니다(이전 {old})"
 
     def refresh_end_times(self) -> str:
         """Stage 케이스 중 자동 종료 시간이 지금 공식과 다른 케이스를 다시 계산한다(충격 해석 창 1.5배, 이슈 88).
@@ -344,7 +355,10 @@ class StagePage(QWidget):
             changed = fn(tuple(c for r in self.model.rows for c in r.cases))
         except Exception:  # noqa: BLE001 - 보조 동작: 실패하면 종료 시간은 그대로
             return ""
-        return f"자동 종료 시간을 다시 계산했습니다({', '.join(changed)})" if changed else ""
+        if not changed:
+            return ""
+        self.loads_changed.emit()
+        return f"자동 종료 시간을 다시 계산했습니다({', '.join(changed)})"
 
     # ---- PKG에 없는 탐색 키
     def _pkg_materials(self) -> set[str] | None:
@@ -467,7 +481,11 @@ class StagePage(QWidget):
             self.message.setText(describe_error(e))
             return
         self.model = StageModel.from_recipe(recipe)
+        self._new_plan = False
         self.save_path.setText(rel)
+        bare = "stages" in recipe and len(recipe) == 1      # 머리말 없이 단계만 저장된 파일: 새 계획처럼 채운다
+        if bare:
+            self._start_plan()
         if self.adaptive_check.isChecked():
             self.model.set_optimizer(ADAPTIVE_OPTIMIZER)
         else:
@@ -481,6 +499,8 @@ class StagePage(QWidget):
         if upgraded and not note.startswith("⚠"):
             note = " ".join(n for n in (note, f"충격 목적함수를 시작점 맞춤 방식으로 바꿨습니다"
                                               f"({', '.join(upgraded)})") if n)
+        if bare and not note:
+            note = "빠져 있던 계획 정보(버전·ID·대상·솔버 실행 설정)를 채웠습니다"
         self.rebuild_table()
         loaded = f"{rel}: 단계 {len(self.model.rows)}개를 불러왔습니다."
         if note and not note.startswith("⚠"):
@@ -492,7 +512,29 @@ class StagePage(QWidget):
         self._dirty = False
 
     def target_path(self) -> str:
-        return self.save_path.text().strip() or self._rel()
+        return self.save_path.text().strip() or (self._new_path() if self._new_plan else self._rel())
+
+    # ---- 새 계획(계획 파일을 불러오지 않고 [+ 단계 추가])
+    def _start_plan(self) -> None:
+        """새 계획의 머리말(버전·ID·솔버 실행 설정 등)과 저장할 곳을 채운다. 대상은 케이스를 따라간다(`sync_package`)."""
+        if not self.save_path.text().strip():
+            self.save_path.setText(self._new_path())
+        self.model.recipe = plan_head(plan_id(self.save_path.text()), "", self._project_default())
+        self._new_plan = True
+        self.fill_profiles()
+
+    def _new_path(self) -> str:
+        return new_plan_path(_files.list_recipes(self._app.project_root), self.picker.path())
+
+    def _aim_new_plan(self) -> None:
+        """새 계획의 대상을 지금 단계들의 케이스에 맞춘다(피팅 변수 후보와 검사가 그 대상의 재료를 본다)."""
+        if self._new_plan:
+            self.sync_package()
+
+    def _first_test(self) -> str:
+        """새 계획의 첫 단계 시험: 케이스가 있는 첫 시험."""
+        ids = TEST_KINDS.ids()
+        return next((t for t in ids if self._new_plan and self.cases_for(t)), ids[0])
 
     def _validate(self, rel: str, what: str) -> bool:
         """`RunService.validate_recipe` 결과를 검사 카드와 버튼 옆 배지에 바로 보인다."""
@@ -646,11 +688,17 @@ class StagePage(QWidget):
             self.message.setText(note)
         try:
             rel = to_project_relative(self._app.project_root, self.target_path())
+            if self._new_plan:
+                self.model.recipe["id"] = plan_id(rel)
             self._app.project_service.save_recipe(rel, dump_recipe(self.model.to_recipe()))
         except Exception as e:  # noqa: BLE001
             self._show_verdict(describe_error(e), "저장 실패", "danger")
             return None
         self._dirty = False
+        if self._new_plan:                # 이제부터는 이 파일을 불러온 것과 같다
+            self._new_plan = False
+            self.save_path.setText(rel)
+            self.picker.set_path(rel)
         self.picker.reload()
         self._saved_rel = rel
         return rel
@@ -741,14 +789,17 @@ class StagePage(QWidget):
     # ---- 편집
     def add_stage(self) -> None:
         self.sync_from_table()
+        if not self.model.recipe:
+            self._start_plan()
         prev = self.model.rows[-1] if self.model.rows else None
-        test = prev.test if prev else TEST_KINDS.ids()[0]
+        test = prev.test if prev else self._first_test()
         obj, gate = _defaults(test)
         row = StageRow(stage_id=self.model.new_id(), test=test, cases=self.cases_for(test), material_keys=(),
                        max_evaluations=suggested_evaluations(0),          # 재료 키를 넣으면 변수 수 × 10으로 따라감
                        optimizer=ADAPTIVE_OPTIMIZER if self.adaptive_check.isChecked() else DEFAULT_OPTIMIZER,
                        objective=obj, gate_profile=gate)
         i = self.model.add(row)
+        self._aim_new_plan()
         self.rebuild_table()
         self.table.selectRow(i)
         self._mark_dirty()
@@ -900,6 +951,7 @@ class StagePage(QWidget):
     def _item_changed(self, _item) -> None:  # noqa: ANN001
         if not self._loading:
             self.sync_from_table()
+            self._aim_new_plan()
             self._refresh_lock_combos()
             self._refresh_preview()
             self._mark_dirty()
@@ -908,6 +960,7 @@ class StagePage(QWidget):
     def _widget_changed(self, *_a) -> None:  # noqa: ANN002
         if not self._loading:
             self.sync_from_table()
+            self._aim_new_plan()
             self._refresh_lock_combos()
             self._refresh_preview()
             self._mark_dirty()

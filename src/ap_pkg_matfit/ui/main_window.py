@@ -155,6 +155,7 @@ class MainWindow(QMainWindow):
         self._panels = [*self.pages["model"].run_panels(), self.pages["auto"].panel]
         self.pages["model"].run_submitted.connect(self.watch_run)
         self.pages["stage"].plan_submitted.connect(self.show_run)
+        self.pages["stage"].loads_changed.connect(self.pages["model"].sync_loads)
         for k in MODE_PAGES:
             self.pages[k].mode_tabs.mode_changed.connect(self.set_mode)
         self.pages["verify_plan"].combo_requested.connect(self.show_combo)

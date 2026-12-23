@@ -291,9 +291,7 @@ class MethodFlow:
             self._form_base = m
         else:
             self._sync_form()
-        self.loads.sync_cases(self._cases)
-        self._loads_touched = self._loads_touched and bool(self.loads.changed_cases())
-        self.load_save_btn.setEnabled(self._loads_touched)
+        self._fill_loads()
         self._fill_applies()
         self._fill_matrix()
         for w in (self.copy_btn, self.delete_btn):
@@ -384,6 +382,16 @@ class MethodFlow:
     def packages_changed(self) -> None:
         self._read()
         self._show(form=False)
+
+    def _fill_loads(self) -> None:
+        self.loads.sync_cases(self._cases)
+        self._loads_touched = self._loads_touched and bool(self.loads.changed_cases())
+        self.load_save_btn.setEnabled(self._loads_touched)
+
+    def sync_loads(self) -> None:
+        """다른 탭이 케이스 하중을 다시 계산해 저장했다: 하중 표만 다시 읽는다(고치고 있는 칸의 글은 그대로 둔다)."""
+        self._cases = tuple(self._app.project_service.load().cases)
+        self._fill_loads()
 
     def package_saved(self) -> tuple[str, ...]:
         """[PKG 저장]·[시편 저장] 뒤: 재확정 필요 조합(이 탭 모든 방법)."""

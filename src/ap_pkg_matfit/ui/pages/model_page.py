@@ -1202,6 +1202,10 @@ class ModelPage(QWidget):
         self.test_tabs.sync()
         self.refresh_steps()
 
+    def sync_loads(self) -> None:
+        """4번 탭이 자동 하중(종료 시간·속도)을 다시 계산해 저장했다: 시험 탭의 하중 표를 파일에 맞춘다."""
+        self._each("sync_loads")
+
     def _load_side(self, m: Any) -> None:
         """시편 설계 탭을 프로젝트 `m`으로 채운다: 쪽 단추, 지금 쪽의 편집기(저장 안 한 편집은 둔다), 재료 표, 그림."""
         pkgs = [p for p in m.packages if not is_tape(p)]

@@ -209,3 +209,28 @@ def test_plan_builder_has_no_qt_ui_or_run_service_import():
     assert not [n for n in names if "PySide" in n or "Qt" in n or n.startswith("ap_pkg_matfit.ui")]
     assert not [n for n in names if n.endswith("run_service")]
     assert "recipe_compiler" in names
+
+
+def test_new_plan_head_is_what_templates_and_agent_drafts_write():
+    """4번 탭의 새 계획 머리말 = 템플릿 레시피의 머리말(에이전트 초안은 여기에 만든 이만 더한다)."""
+    tmpl = yaml.safe_load(template_recipe("plan", "  []\n", "mock_test"))
+    assert PB.plan_head("plan", "pkg_a", "mock_test") == {**tmpl, "stages": []}
+    assert list(PB.plan_head("plan", "pkg_a", "mock_test")) == list(tmpl)
+    agent, _issues = _draft()
+    head = PB.plan_head("agent_r1", "pkg_a", "mock_test", created_by=CREATED_BY)
+    assert list(agent) == list(head) and {**agent, "stages": []} == head
+
+
+@pytest.mark.parametrize("path,want", [("recipes/plan.yaml", "plan"), ("recipes/My Plan-2.yaml", "my_plan-2"),
+                                       ("recipes\\tape.yml", "tape"), ("recipes/굽힘.yaml", "plan"),
+                                       ("recipes/_x.yaml", "x"), ("recipes/" + "a" * 80 + ".yaml", "a" * 64)])
+def test_plan_id_is_the_file_stem_in_id_letters(path, want):
+    assert PB.plan_id(path) == want
+
+
+def test_new_plan_path_never_names_an_existing_file():
+    assert PB.new_plan_path([]) == "recipes/plan.yaml"
+    assert PB.new_plan_path(["recipes/Plan.yaml", "recipes/plan_2.yaml"]) == "recipes/plan_3.yaml"
+    assert PB.new_plan_path(["recipes/a.yaml"], "recipes\\b.yaml") == "recipes/b.yaml"
+    assert PB.new_plan_path(["recipes/a.yaml"], "recipes/A.yaml") == "recipes/plan.yaml"
+    assert PB.new_plan_path([], "other/a.yaml") == "recipes/plan.yaml"

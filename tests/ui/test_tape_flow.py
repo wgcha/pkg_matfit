@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 from ap_pkg_matfit.domain.materials import ParameterSet
-from tests.fixtures.tape_static import BASELINE, make_tape_project, measured
+from tests.fixtures.chit_project import make_chit_project
+from tests.fixtures.tape_static import make_tape_project, measured, write_tape_recipe
 
 
 def _go(win, key: str):  # noqa: ANN001, ANN202
@@ -78,3 +79,62 @@ def test_import_without_arm_values_registers_and_says_why_the_load_stayed(make_w
     _go(win, "data")
     qapp.processEvents()
     assert "예전 값 그대로" not in data.message.text() and data.message.text().startswith("등록 완료")
+
+
+# ---------------------------------------------------------------- 하중 표와 파일
+def _tape_plan(tmp_path):  # noqa: ANN001, ANN202
+    fx, app = make_tape_project(tmp_path)
+    return app, "tape", write_tape_recipe(fx.root), ("dcb_1", "enf_1")
+
+
+def _chit_plan(tmp_path):  # noqa: ANN001, ANN202
+    app = make_chit_project(tmp_path).app()
+    return app, "impact", "recipes/chit_impact.yaml", ("chit_25", "chit_32")
+
+
+def _bend_plan(tmp_path):  # noqa: ANN001, ANN202
+    from tests.fixtures.make_project import make_project
+    fx = make_project(tmp_path / "bend", budgets=(4, 4), validation=False)
+    return fx.app(), "bending", fx.recipe_path, ("bend_a_front", "bend_a_rear")
+
+
+@pytest.mark.parametrize("plan", [_tape_plan, _bend_plan, _chit_plan])
+def test_load_table_follows_the_end_time_recalculated_by_the_plan(make_window, tmp_path, plan):
+    app, tab, recipe, (one, two) = plan(tmp_path)
+    ps = app.project_service
+    for cid in (one, two):                                  # 예전에 계산한 종료 시간이 남아 있는 케이스
+        case = ps.load().case(cid)
+        ps.update_case(replace(case, load=tuple(sorted({**dict(case.load), "end_time": 0.5}.items()))))
+    win = make_window(app)
+    panel = win.pages["model"].test_panels[tab]
+    table, col = panel.loads.table, panel.loads.col["end_time"]
+    row = {c.case_id: r for r, c in enumerate(panel.loads.cases)}
+    old = table.item(row[one], col).text()
+
+    st = _go(win, "stage")
+    st.picker.choose(recipe)
+    st.save_btn.click()
+
+    new = dict(ps.load().case(one).load)["end_time"]
+    assert new != 0.5
+    assert table.item(row[one], col).text() != old
+    shown = table.item(row[one], col).text()
+    panel.loads.load(ps.load().cases)                       # 파일을 새로 읽은 글과 같다
+    assert table.item(row[one], col).text() == shown
+
+
+def test_load_cell_being_edited_survives_the_refresh(make_window, tmp_path):
+    app, tab, recipe, (one, two) = _tape_plan(tmp_path)
+    ps = app.project_service
+    for cid in (one, two):
+        case = ps.load().case(cid)
+        ps.update_case(replace(case, load=tuple(sorted({**dict(case.load), "end_time": 0.5}.items()))))
+    win = make_window(app)
+    panel = win.pages["model"].test_panels[tab]
+    panel.loads.set_cell(two, "end_time", "0.77")
+    st = _go(win, "stage")
+    st.picker.choose(recipe)
+    st.save_btn.click()
+    r = next(i for i, c in enumerate(panel.loads.cases) if c.case_id == two)
+    assert panel.loads.table.item(r, panel.loads.col["end_time"]).text() == "0.77"
+    assert panel.load_save_btn.isEnabled() and [c.case_id for c in panel.loads.changed_cases()] == [two]

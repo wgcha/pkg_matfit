@@ -544,10 +544,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             self._load_form(m)
         else:
             self._sync_form()
-        self.loads.sync_cases(self._cases)
-        self.mass_warnings()
-        self._loads_touched = self._loads_touched and bool(self.loads.changed_cases())
-        self.load_save_btn.setEnabled(self._loads_touched)
+        self._fill_loads()
         self._fill_applies()
         self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses, self._unlinked)
         on = m is not None
@@ -556,6 +553,17 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         applies = tuple(m.applies_to) if on else ()
         self.show_package(self._shown_pkg if self._shown_pkg in applies else (applies[0] if applies else None))
         self.refresh_steps()
+
+    def _fill_loads(self) -> None:
+        self.loads.sync_cases(self._cases)
+        self.mass_warnings()
+        self._loads_touched = self._loads_touched and bool(self.loads.changed_cases())
+        self.load_save_btn.setEnabled(self._loads_touched)
+
+    def sync_loads(self) -> None:
+        """다른 탭이 케이스 하중을 다시 계산해 저장했다: 하중 표만 다시 읽는다(고치고 있는 칸의 글은 그대로 둔다)."""
+        self._cases = tuple(self._app.project_service.load().cases)
+        self._fill_loads()
 
     def _load_form(self, m: Any) -> None:
         """폼을 저장된 방법 값으로 채운다(방법의 시험기를 시험기 탭에서도 고른다). 방법이 없으면 폼은 그대로."""
