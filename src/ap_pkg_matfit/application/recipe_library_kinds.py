@@ -17,12 +17,13 @@ from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.recipe_library import flatten
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
-from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC, TEST_KINDS
 
 from ._codec import decode
 from .bend_recipes import BEND_LINK, BendMethod, BendRecipeService
 from .recipe_links import side_name
 from .rig_recipes import RIG_LINK, RigRecipeService
+from .tape_recipes import TAPE_LINK, TapeMethod
 
 if TYPE_CHECKING:
     from ap_pkg_matfit.domain.rig import RigConfig
@@ -53,6 +54,7 @@ class RecipeLibraryKind:
     kind: str = ""                                  # TestKind.recipe_link 값
     method_type: type
     subject: str = "PKG"                            # 화면 글의 대상 이름(테이프는 "시편")
+    confirm_all: bool = False                       # 대상마다 방법의 일부 값만 쓴다: 모든 대상을 확정해야 등록할 수 있다
     skip: tuple[str, ...] = ("method_id", "applies_to", "library_ref", "note")      # 라이브러리에 넣지 않는 칸
     hidden: tuple[str, ...] = ()                    # body에는 넣지만 값 비교·표시에서 빼는 경로
 
@@ -189,6 +191,18 @@ class RigLibraryKind(RecipeLibraryKind):
         return service.with_rigs(rigs)
 
 
+class TapeLibraryKind(RecipeLibraryKind):
+    """테이프 정적 시험 레시피 `TapeMethod`: DCB·ENF 지그, 마찰, 메쉬. 시험기와 방향이 없다. 시편 치수는 프로젝트의 시편이 갖는다."""
+
+    kind = TAPE_LINK.kind
+    method_type = TapeMethod
+    subject = TAPE_LINK.noun
+    confirm_all = True                              # DCB 확정은 ENF 지그 값을 보지 않는다
+
+    def summary(self, method: TapeMethod) -> tuple[str, str]:
+        return TAPE_STATIC.label, ""
+
+
 def _unknown_fields(data: object, value: object, path: str = "") -> Iterator[str]:
     """JSON에는 있는데 DTO에는 없는 칸의 경로."""
     if isinstance(data, Mapping) and dataclasses.is_dataclass(value):
@@ -233,8 +247,8 @@ class RecipeLibraryKinds:
         return tuple(self._kinds.values())
 
 
-RECIPE_LIBRARY_KINDS = RecipeLibraryKinds((BendLibraryKind(), RigLibraryKind()))
+RECIPE_LIBRARY_KINDS = RecipeLibraryKinds((BendLibraryKind(), RigLibraryKind(), TapeLibraryKind()))
 
 
-__all__ = ["RecipeLibraryKind", "BendLibraryKind", "RigLibraryKind", "RecipeLibraryKinds", "RECIPE_LIBRARY_KINDS",
-           "missing_rig_error", "unfit_rig_error", "MESH_HASH_KEY", "LOAD_TEXTS"]
+__all__ = ["RecipeLibraryKind", "BendLibraryKind", "RigLibraryKind", "TapeLibraryKind", "RecipeLibraryKinds",
+           "RECIPE_LIBRARY_KINDS", "missing_rig_error", "unfit_rig_error", "MESH_HASH_KEY", "LOAD_TEXTS"]

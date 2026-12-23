@@ -31,7 +31,7 @@ test_recipes/.lock                 쓰기 잠금(OsProjectLock(library_root, lab
 - `index.json`이 없거나 깨졌으면 `recipe.json`이 있는 폴더를 훑어 목록을 만들고 다음 쓰기 때 다시 쓴다. 처음 쓰는 라이브러리(폴더 없음)는 빈 목록이다. 형식이 맞는 색인은 비어 있어도 그대로 믿는다.
 - 레시피 ID는 폴더 이름이므로 Windows 예약어(`con`·`prn`·`aux`·`nul`·`com1`~`com9`·`lpt1`~`lpt9`)를 거절한다(`check_recipe_id` = `check_method_id` + `project_folder.folder_name_problem`). 방법 ID 규칙(`check_method_id`)은 그대로다.
 
-### 2.1 기본 레시피 5개
+### 2.1 기본 레시피 6개
 
 ```yaml
 schema: 1
@@ -44,6 +44,7 @@ recipes:
     kind: bend
     body: {test_id: "bending.3point@1", jig_profile_id: "jig.3pt.std@1", jig_overrides: [], mesh_id: aligned_hexa_v1,
            support_material: steel, punch_material: steel, conditions: [{key: front, orientation: front}, {key: rear, orientation: rear}]}
+  - {recipe_id: tape_static_std, kind: tape, body: {jig: …}}      # 단계 27 T2-2: `TapeStaticJig`의 처음 값 전부
 ```
 
 - `template` = 값을 적지 않고 만드는 법만 적은 기본 레시피. 불러올 때 고른 시험기의 대체 파트 치수로 채운다(`RigRecipeService.draft_method`, 지금 [새로 만들기]와 같은 계산). 고른 시험기가 없으면 `chit_standin`(`domain/rig.py`의 `STANDIN_RIG_ID`. 이 이름은 한 곳에만 적는다).
@@ -221,7 +222,7 @@ def register(self, kind, method_id, recipe_id, new: bool, base_rev, note="") -> 
 - 저장은 `RecipeLinkService.save_method`로만 한다(조건 사본 동기화). 라이브러리는 케이스를 만들거나 고치지 않는다.
 - **상태.** `same`/`changed` = 참조 버전의 값과 저장된 방법의 값 비교. `template` 버전은 방법의 시험기로 채워 비교한다(시험기 설정이 없는 레시피이므로 설정 차이는 바뀐 값이 아니다). 참조한 레시피·버전이 이 PC에 없거나 sha가 다르면 `unknown`(`error` 비움). 라이브러리 파일을 읽지 못했거나 손상됐으면 `unknown`에 `error` = 사유. `newer` = 최신 버전 번호가 참조보다 크거나, 같은 번호의 기본 레시피 sha가 달라졌다. 자동으로 바꾸지 않는다.
 - **바꾸기(`update`).** 방법 값을 그 버전으로 바꾼다(ID·적용 PKG·`note`는 유지). 케이스가 쓰는 조건 키를 지우게 되면 확정 서비스가 거절한다(그 글 그대로). `affected` = 재확정이 필요해지는 조합 ID(확정 상태인 것만. 그 값의 예전 확정본이 남아 있으면 빠진다). 원본이 같으면 지금 쓰는 시험기를 먼저 후보로 본다(시험기 이름만 바뀌어 재확정하는 일이 없게).
-- **등록.** 조건: 그 방법의 조합 중 상태가 `확정`인 것이 하나 이상(`combo_status`). 확정 뒤 값·시험기 설정·PKG가 바뀌면 확정이 아니므로 그것은 따로 검사하지 않는다. 확정된 조합이 없으면 INVALID_STATE. 최신 버전과 값이 같으면 새 버전을 만들지 않고 참조만 그 버전으로 바꾼다. 등록하면 `library_ref`를 새 버전으로 쓴다.
+- **등록.** 조건: 그 방법의 조합 중 상태가 `확정`인 것이 하나 이상(`combo_status`). 대상마다 방법의 일부 값만 쓰는 종류(`RecipeLibraryKind.confirm_all`, 테이프)는 모든 대상이 확정이어야 한다: DCB 확정은 ENF 지그 값을 보지 않는다. 확정 뒤 값·시험기 설정·PKG가 바뀌면 확정이 아니므로 그것은 따로 검사하지 않는다. 확정된 조합이 없으면 INVALID_STATE. 최신 버전과 값이 같으면 새 버전을 만들지 않고 참조만 그 버전으로 바꾼다. 등록하면 `library_ref`를 새 버전으로 쓴다.
 - **등록 전 시험기 검사.** 시험기 **원본(.k)** 이 바뀐 것은 조합 상태에 나오지 않으므로(조합은 `확정` 그대로) 라이브러리에 쓰기 전에 따로 본다. `status`의 `can_register`·`why`, `plan_register`의 `error`, `register`가 같은 판정(`_register_block`)을 쓴다.
   - 방법의 시험기가 이 PC에 없음 → NOT_FOUND(§6 `missing`과 같은 글).
   - 지금 시험기의 원본 ≠ 방법의 `rig_sha256` → INVALID_STATE. 예전 원본의 시험기가 다른 이름으로 남아 있어도 거절한다: 방법 저장 검사가 지금 원본과 견주므로 `library_ref`를 적을 수 없다. 사유에는 실제로 되는 방법을 적는다: "시험기 설정을 확인하고, 값을 하나 바꿔 [미리보기]를 누른 다음 원래 값으로 되돌려 [시험 레시피 확정]으로 다시 확정한 뒤 등록하세요". [복사]는 예전 원본의 설정을 그대로 옮겨 저장이 거절되고, 모든 조합이 `확정`이라 [시험 레시피 확정]은 값을 바꾸기 전에는 꺼져 있다.

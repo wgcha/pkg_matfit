@@ -3,6 +3,7 @@
 
 새 시험 종류는 `VALUE_LABELS`에 `경로 → ValueLabel`만 더한다(경로 한 마디를 `*`로 쓰면 그 마디가 이름의 `{}` 자리에 들어간다).
 이름이 없는 경로는 경로 그대로 보인다. 화면(`ui/pages/recipe_library_*.py`)은 이 결과를 표시만 한다.
+`subject` = 시험 대상을 부르는 말(기본 "PKG", 테이프는 "시편": `RecipeLibraryKind.subject`).
 """
 from __future__ import annotations
 
@@ -12,7 +13,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ap_pkg_matfit.application.method_fields import method_fields
 from ap_pkg_matfit.application.recipe_combos import split_combo
+from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import chit_model
@@ -28,7 +31,8 @@ UNKNOWN_TEXT = "(이 PC 라이브러리에 같은 버전 없음)"
 UNREADABLE_TEXT = "이 PC 라이브러리를 읽지 못함"
 UNSAVED_WHY = "저장하지 않은 값이 있습니다. 먼저 확정하세요."
 BUSY_WHY = "작업이 끝나면 쓸 수 있습니다."
-REGISTER_TIP = "확정한 이 시험 레시피의 조건을 라이브러리에 등록합니다(PKG 형상과 하중은 넣지 않습니다)."
+_REGISTER_TIP = "확정한 이 시험 레시피의 조건을 라이브러리에 등록합니다({} 형상과 하중은 넣지 않습니다)."
+REGISTER_TIP = _REGISTER_TIP.format("PKG")
 LOAD_TIP = "라이브러리의 시험 레시피를 골라 새 시험 레시피로 가져옵니다. 지금 있는 시험 레시피는 그대로 둡니다."
 TIP_CHANGES = 12                    # 도구 설명에 보일 바뀐 값 줄 수
 
@@ -105,7 +109,7 @@ def bar_text(status: Any, has_method: bool, kind: str = "", error: str = "") -> 
     return BarText(plain, rich, tone, tip, newer)
 
 
-def register_state(status: Any, has_method: bool, unsaved: bool, busy: bool) -> tuple[bool, str]:
+def register_state(status: Any, has_method: bool, unsaved: bool, busy: bool, subject: str = "PKG") -> tuple[bool, str]:
     """[라이브러리에 등록]을 켤지와 도구 설명(꺼져 있으면 사유)."""
     if busy:
         return False, BUSY_WHY
@@ -114,8 +118,8 @@ def register_state(status: Any, has_method: bool, unsaved: bool, busy: bool) -> 
     if unsaved:
         return False, UNSAVED_WHY
     if not status.can_register:
-        return False, status.why or "PKG별 확정이 있어야 등록할 수 있습니다."
-    return True, REGISTER_TIP
+        return False, status.why or f"{subject}별 확정이 있어야 등록할 수 있습니다."
+    return True, _REGISTER_TIP.format(subject)
 
 
 # ---------------------------------------------------------------- 값 표시 이름·서식
@@ -231,7 +235,21 @@ def _test_name(test_id: Any) -> str:
     return k.label if k is not None else str(test_id)
 
 
-VALUE_LABELS: dict[str, Mapping[str, ValueLabel]] = {"rig": _chit_labels(), "bend": _bend_labels()}
+TAPE_CHOICES: Mapping[Any, str] = {"block": "블록", "hinge": "힌지", "steel": "강철", "aluminum": "알루미늄", "rigid": "강체"}
+
+
+def _tape_labels() -> dict[str, ValueLabel]:
+    """테이프 값 이름: 에이전트가 읽는 이름(`method_fields.METHOD_RULES`)과 같은 표를 쓴다."""
+    out = {}
+    for f in method_fields("tape", TapeMethod("labels")):
+        name, _, empty = f.label.partition("(비우면 ")
+        out[f.path] = ValueLabel(name + (f" [{f.unit}]" if f.unit else ""), none=empty.rstrip(")") or NO_VALUE,
+                                 choices=TAPE_CHOICES if isinstance(f.value, str) else {})
+    return out
+
+
+VALUE_LABELS: dict[str, Mapping[str, ValueLabel]] = {"rig": _chit_labels(), "bend": _bend_labels(),
+                                                     "tape": _tape_labels()}
 
 
 def find_label(labels: Mapping[str, ValueLabel], path: str) -> tuple[ValueLabel, str] | None:
@@ -352,29 +370,30 @@ def _first(messages: Sequence[str]) -> str:
     return messages[0] + (f" 외 {len(messages) - 1}건" if len(messages) > 1 else "")
 
 
-def _reasons(package_id: str, texts: Sequence[str]) -> list[str]:
+def _reasons(package_id: str, texts: Sequence[str], subject: str) -> list[str]:
     """사유 앞의 'PKG <ID>:'를 뺀다(줄 이름에 이미 있고, 같은 사유의 PKG를 한 줄로 묶게)."""
-    return [re.sub(rf"^PKG {re.escape(package_id)}(?::\s*|\s+)", "", t) for t in texts]
+    return [re.sub(rf"^{subject} {re.escape(package_id)}(?::\s*|\s+)", "", t) for t in texts]
 
 
 def check_lines(plans: Iterable[Any], subject: str = "PKG") -> tuple[CheckText, ...]:
     """불러오기 계획(`LoadPlan`) → 치수 검사 줄. 결과가 같은 PKG는 한 줄로 묶고, 걸린 PKG는 사유와 함께 보인다(불러올 수는
     있다). 불러올 수 없는 레시피는 사유만."""
     out: list[CheckText] = []
+    tab = "적용 PKG" if subject == "PKG" else f"대상 {subject}"
     for p in plans:
         name = p.pick.recipe_id
         if p.error:
             out.append(CheckText(name, f"불러올 수 없음: {p.error}", "danger"))
             continue
         if not p.checks:
-            out.append(CheckText(name, f"적용할 {subject} 없음 → 불러온 뒤 적용 {subject} 탭에서 고르세요", "warning"))
+            out.append(CheckText(name, f"적용할 {subject} 없음 → 불러온 뒤 {tab} 탭에서 고르세요", "warning"))
             continue
         groups: dict[tuple[str, str], list[str]] = {}
         for c in p.checks:
             if c.errors:
-                key = (f"{_first(_reasons(c.package_id, c.errors))} → 불러온 뒤 수정", "warning")
+                key = (f"{_first(_reasons(c.package_id, c.errors, subject))} → 불러온 뒤 수정", "warning")
             elif c.warnings:
-                key = (f"맞음 · 확인: {_first(_reasons(c.package_id, c.warnings))}", "success")
+                key = (f"맞음 · 확인: {_first(_reasons(c.package_id, c.warnings, subject))}", "success")
             else:
                 key = ("맞음", "success")
             groups.setdefault(key, []).append(c.package_id)
@@ -388,11 +407,11 @@ def combo_text(combo: str) -> str:
     return " × ".join(pair) if pair is not None else combo
 
 
-def affected_text(affected: Sequence[str]) -> str:
+def affected_text(affected: Sequence[str], subject: str = "PKG") -> str:
     """재확정이 필요해지는 조합 한 줄(없으면 "")."""
     if not affected:
         return ""
-    return f"다시 확정해야 하는 PKG별 시험 모델 {len(affected)}개: {', '.join(map(combo_text, affected))}"
+    return f"다시 확정해야 하는 {subject}별 시험 모델 {len(affected)}개: {', '.join(map(combo_text, affected))}"
 
 
 def shared_text(methods: Sequence[str]) -> str:
@@ -439,7 +458,8 @@ def load_summary(results: Sequence[Any]) -> tuple[str, str]:
 
 __all__ = ["ADD_RIG", "BUSY_WHY", "BarText", "COMPARED_AGAIN", "ChangeLine", "CheckText", "DAMAGED", "JIG_MATERIALS",
            "LOAD_TIP", "LOCKED_TEXT", "NO_METHOD_TEXT", "NO_REF_TEXT", "NO_VALUE", "REGISTER_TIP", "RIG_LABELS",
-           "UNKNOWN_TEXT", "UNREADABLE_TEXT", "UNSAVED_WHY", "VALUE_LABELS", "ValueLabel", "affected_text", "bar_text",
+           "TAPE_CHOICES", "UNKNOWN_TEXT", "UNREADABLE_TEXT", "UNSAVED_WHY", "VALUE_LABELS", "ValueLabel",
+           "affected_text", "bar_text",
            "breakable", "change_line", "change_lines", "changes_tip", "check_lines", "combo_text", "error_text",
            "find_label", "line_text", "load_summary", "origin_text", "register_error_text", "register_state",
            "replace_rig", "rig_apply_text", "rig_change_lines", "rig_diff_text", "shared_text", "value_text",

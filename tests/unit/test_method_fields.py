@@ -9,6 +9,7 @@ import pytest
 
 from ap_pkg_matfit.application import method_fields as mf
 from ap_pkg_matfit.application.bend_recipes import BendMethod, BendMethodCondition
+from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.domain.chit_spec import (
     ChitSpec, ElasticSpec, IdPlan, PcbSpec, PlacementSpec, PlateSpec, RigMethod, SupportSpec, TipSpec,
 )
@@ -29,6 +30,8 @@ BEND = BendMethod("bend_std", "bending.3point@1", "jig.3pt.std@1", (("support_sp
 RIG = RigMethod("chit_a", RigConfig("rig_a", "0" * 64, ((101, "fixed"), (102, "replace")),
                                    RigInterface("-x", 101, (1.0, 2.0, 3.0), ForceChannelSpec("section", 101))),
                 CHIT, IdPlan(), "", ("pkg_a",))
+TAPE = TapeMethod("tape_std", applies_to=("dcb",))
+ALL = (("bend", BEND), ("rig", RIG), ("tape", TAPE))
 
 
 def _refuse(kind, method, *changes) -> list[tuple[str, str]]:
@@ -70,7 +73,7 @@ def test_paths_are_the_same_as_the_library_comparison():
 
 
 def test_every_listed_value_reads_back_to_itself():
-    for kind, method in (("bend", BEND), ("rig", RIG)):
+    for kind, method in ALL:
         rows = mf.method_fields(kind, method)
         texts = [(f.path, "" if f.value is None else str(f.value)) for f in rows]
         assert mf.apply_changes(kind, method, texts) == method
@@ -102,8 +105,22 @@ def test_labels_match_the_screen():
         screen = VALUE_LABELS[kind]
         shown = {p: t for p, t in rules.labels.items() if p != "note"}
         assert {p: bare(t) for p, t in shown.items()} == {p: bare(screen[p].label) for p in shown}
-    for kind, method in (("bend", BEND), ("rig", RIG)):         # 이름 없는 칸이 없다
+    for kind, method in ALL:         # 이름 없는 칸이 없다
         assert not [f.path for f in mf.method_fields(kind, method) if f.label == f.path.rpartition(".")[2]]
+
+
+def test_tape_values_and_what_an_empty_one_means():
+    rows = {f.path: f for f in mf.method_fields("tape", TAPE)}
+    assert {p: f.value for p, f in rows.items() if p != "note"} == {
+        p: v for p, v in flatten(TAPE).items() if p not in ("method_id", "applies_to", "library_ref", "note")}
+    assert rows["jig.dcb.load_mode"].choices == ("block", "hinge") and rows["jig.enf.span_mm"].unit == "mm"
+    new = mf.apply_changes("tape", TAPE, [("jig.dcb.load_mode", "hinge"), ("jig.friction_static", "0.2"),
+                                          ("jig.friction_dynamic", ""), ("jig.mesh.arm_elements", "4")]).jig
+    assert (new.dcb.load_mode, new.friction_static, new.friction_dynamic, new.mesh.arm_elements) == ("hinge", 0.2, None, 4)
+    assert mf.condition_ids(TAPE) == ("tape_std",)
+    screen = VALUE_LABELS["tape"]
+    assert screen["jig.dcb.load_mode"].choices["hinge"] == "힌지" and screen["jig.enf.material"].choices["rigid"] == "강체"
+    assert screen["jig.friction_dynamic"].none == "정지와 같음" and not screen["jig.enf.span_mm"].choices
 
 
 def test_changed_values_name_old_and_new():

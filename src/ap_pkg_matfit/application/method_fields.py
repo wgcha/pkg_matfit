@@ -30,6 +30,8 @@ from .bend_recipes import method_path as bend_method_path
 from .recipe_combos import CONDITION_SEP
 from .rig_recipes import RIG_LINK
 from .rig_recipes import method_path as rig_method_path
+from .tape_recipes import TAPE_LINK
+from .tape_recipes import method_path as tape_method_path
 
 SIMILAR_MAX = 5
 _NUMBER_RE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", re.ASCII)
@@ -168,7 +170,23 @@ def _rig_rules() -> MethodRules:
         check=_rig_value_issues, unused=_rig_unused)
 
 
-METHOD_RULES: Mapping[str, MethodRules] = {r.kind: r for r in (_bend_rules(), _rig_rules())}
+def _tape_rules() -> MethodRules:
+    """값 검사는 저장 검사(`TapeRecipeService`)가 모두 하고, 못 고치는 칸은 공통 칸뿐이다."""
+    parts = {
+        "dcb": ("DCB", {"load_mode": "하중 전달", "material": "블록 재질", "block_length_mm": "블록 길이",
+                        "block_height_mm": "블록 높이", "pin_height_mm": "핀 높이(판 표면에서)"}),
+        "enf": ("ENF", {"span_mm": "스팬", "support_radius_mm": "받침 R", "load_radius_mm": "누름 R",
+                        "roller_length_mm": "롤러 길이", "specimen_offset_mm": "시편 민 거리", "material": "롤러 재질"}),
+        "mesh": ("메쉬 크기", {"size_x_mm": "길이 방향", "size_y_mm": "폭 방향", "arm_elements": "판 두께 요소 수"}),
+    }
+    labels = {f"jig.{g}.{k}": f"{title} {v}" for g, (title, names) in parts.items() for k, v in names.items()}
+    labels |= {"note": "메모", "jig.friction_static": "ENF 롤러 정지 마찰 μs",
+               "jig.friction_dynamic": "ENF 롤러 운동 마찰 μd(비우면 정지와 같음)", "jig.friction_decay": "ENF 롤러 마찰 감쇠",
+               "jig.crack_friction": "ENF 균열면 마찰"}
+    return MethodRules(TAPE_LINK.kind, tape_method_path, labels, _COMMON_LOCKED)
+
+
+METHOD_RULES: Mapping[str, MethodRules] = {r.kind: r for r in (_bend_rules(), _rig_rules(), _tape_rules())}
 
 
 def rules_for(kind: str) -> MethodRules:

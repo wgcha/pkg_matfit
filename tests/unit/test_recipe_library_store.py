@@ -20,7 +20,7 @@ from ap_pkg_matfit.infrastructure.files.project_lock import OsProjectLock
 from ap_pkg_matfit.infrastructure.files.recipe_library_files import BUILTIN_RECIPES, load_builtin_recipes
 from tests.fixtures.make_project import FakeClock
 
-BUILTIN_IDS = ["comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std"]
+BUILTIN_IDS = ["comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std", "tape_static_std"]
 BODY = {"chit": {"load_type": "compression", "side": "rear", "tip": {"radius_mm": 1.5}}, "roles": [["1", "fixed"]]}
 
 
@@ -71,11 +71,11 @@ def _code(fn, *a, **kw) -> MatfitError:
 
 # ---------------------------------------------------------------- 기본 레시피
 
-def test_builtin_five_recipes_without_writing(tmp_path):
+def test_builtin_recipes_without_writing(tmp_path):
     st = _store(tmp_path)
     rows = st.entries()
     assert [e.recipe_id for e in rows] == BUILTIN_IDS
-    assert [e.kind for e in rows] == ["rig"] * 4 + ["bend"]
+    assert [e.kind for e in rows] == ["rig"] * 4 + ["bend", "tape"]
     for e, raw in zip(rows, load_builtin_recipes()):
         shape = "template" if "template" in raw else "body"
         want = LibraryVersion(1, content_hash({"kind": raw["kind"], shape: raw[shape]}), "", "", True)
@@ -85,6 +85,8 @@ def test_builtin_five_recipes_without_writing(tmp_path):
     bend = st.content("bend3_std", 1)
     assert set(bend) == {"body", "context"} and bend["context"] == {}
     assert bend["body"]["test_id"] == "bending.3point@1" and len(bend["body"]["conditions"]) == 2
+    tape = st.content("tape_static_std", 1)
+    assert set(tape["body"]) == {"jig"} and set(tape["body"]["jig"]) >= {"dcb", "enf", "mesh"}
     assert [e.recipe_id for e in st.entries("bend")] == ["bend3_std"] and len(st.entries("rig")) == 4
     assert list(tmp_path.iterdir()) == []                        # 읽기는 폴더도 잠금 파일도 만들지 않는다
 
@@ -383,7 +385,7 @@ def test_lock_timeout_blocks_writes_but_not_reads(tmp_path, monkeypatch):
                      lambda: st.set_hidden("comp_rear", True)):
             e = _code(call)
             assert e.code == ErrorCode.CONFLICT and e.retryable and dict(e.detail)["reason"] == "lock_timeout"
-        assert len(st.entries()) == 5 and st.content("comp_rear", 1) and files.writes == []
+        assert len(st.entries()) == 6 and st.content("comp_rear", 1) and files.writes == []
     finally:
         done.set()
         t.join(30)
@@ -471,7 +473,7 @@ def test_hide_and_show_builtin_and_user(tmp_path):
     assert len(files.writes) == n                                  # 바뀌는 것이 없으면 쓰지 않는다
     assert not st.set_hidden("comp_rear", False).hidden and st.entry("comp_rear").versions[0].builtin
     st.add_version("mine", "rig", BODY, {}, "", 1)                 # 갱신하면 숨김을 푼다
-    assert not st.entry("mine").hidden and len(st.entries()) == 6
+    assert not st.entry("mine").hidden and len(st.entries()) == 7
     assert _code(st.set_hidden, "none", True).code == ErrorCode.NOT_FOUND
 
 
@@ -519,7 +521,7 @@ def test_works_with_null_lock_and_files_without_root(tmp_path):
                 setattr(self, n, getattr(self._f, n))
 
     st = _store(tmp_path, files=_Port(), lock=NullProjectLock())
-    assert st.add_version("mine", "rig", BODY, {}, "", None).rev == 1 and len(st.entries()) == 6
+    assert st.add_version("mine", "rig", BODY, {}, "", None).rev == 1 and len(st.entries()) == 7
     assert not os.path.exists(tmp_path / "test_recipes" / ".lock")
     (_dir(tmp_path) / "index.json").write_text("{", encoding="utf-8")
     assert [e.recipe_id for e in st.entries()] == BUILTIN_IDS
