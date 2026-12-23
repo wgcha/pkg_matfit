@@ -456,6 +456,10 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         """지금 방법(저장본). 없으면 None."""
         return self._methods.get(self._method_id or "")
 
+    def takes(self, package: Any) -> bool:
+        """이 화면이 다루는 대상인가(PKG와 테이프 시편은 같은 목록에 있다)."""
+        return not is_tape(package)
+
     def _read(self) -> None:
         """방법·조합 표·케이스·PKG를 다시 읽는다(화면은 `_show`). 처음 읽을 때 한 번 확정 조합의 연결 안 된 케이스를
         잇는다(`ComboLinkState.recover_links`)."""
@@ -486,7 +490,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         try:
             m = self._app.project_service.load()
             self._cases = tuple(m.cases)
-            self._packages = tuple(p for p in m.packages if not is_tape(p))
+            self._packages = tuple(p for p in m.packages if self.takes(p))
             self._methods, self._statuses = km.keep_known(methods, self._statuses, self._packages)
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
