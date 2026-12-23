@@ -141,14 +141,14 @@ def test_tool_specs():
 
 
 def test_server_guide_goes_from_load_to_confirm():
-    """불러오기 → 확정 → (있는 케이스의) 하중 순서가 한국어·영어에서 같고, 케이스는 사람이 만든다고 적는다."""
-    lines = instructions(AgentSession("ses-1", Mode.ASSIST, "pytest"), None, 48).splitlines()
+    """불러오기 → 확정 → 케이스 만들기 → 하중 순서가 한국어·영어에서 같다."""
+    lines = instructions(AgentSession("ses-1", Mode.ASSIST, "pytest"), None, 51).splitlines()
     rows = [line for line in lines if "recipe_library_load" in line]
     assert len(rows) == 2
     for line in rows:
-        at = [line.index(w) for w in ("recipe_library_list", "recipe_library_load", "combo_confirm", "case_set")]
+        at = [line.index(w) for w in ("recipe_library_list", "recipe_library_load", "combo_confirm", "case_add",
+                                         "case_set")]
         assert at == sorted(at), line
-        assert "GUI" in line and "request_human_action" in line
 
 
 # ---------------------------------------------------------------- 목록
@@ -223,7 +223,7 @@ def test_load_then_confirm(world, kind, recipe_id):
     assert (row["ok"], row["message"], row["method_id"], row["rev"]) == (True, None, recipe_id, 1)
     assert (row["rig_id"], row["rig_action"]) == ((None, None) if kind == "bend" else (SID, "same"))
     assert [c["package_id"] for c in row["checks"]] == ["pkg_a", "pkg_b"]
-    assert out["added_rigs"] == [] and out["hint"] == ["combo_confirm", "request_human_action"]
+    assert out["added_rigs"] == [] and out["hint"] == ["combo_confirm", "case_add"]
     assert (row["applies_to"], row["errors_n"], row["rig_changes"]) == (["pkg_a", "pkg_b"], 0, [])
     assert out["manifest_hash"] == app.project_service.manifest_hash() and out["project_root"] == str(root.resolve())
     assert _end(root, "recipe_library_load")["created"] == [{"kind": "method", "ref": recipe_id}]

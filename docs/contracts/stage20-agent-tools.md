@@ -297,6 +297,23 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 - 이름은 모두 50자 이하(A3 Gemini FQN 63자), §4 부분집합(깊이 ≤ 4)을 지킨다. 그래서 `plan_draft`의 Stage 안 목록(케이스·피팅 키)은 배열이 아니라 **쉼표 목록 문자열**이다(`StageRow`가 이미 같은 형식을 읽는다: `plan_builder._keys_text`).
 - 레지스트리 ID·연결 종류(`bend`·`rig`)·방법·PKG·케이스·프로필 ID·**템플릿 ID**는 enum으로 박지 않는다(문자열 + 서버 검증, §4). enum은 고정 어휘만: `role`, `x_kind`, `mode`, `lock_confirmation`, `material_model`, `request_human_action.kind`.
 
+**단계 27 T2-2에서 더한 도구(0.9.0, 계약 `stage27c-tape-tab.md` §9)**: 셋 다 core가 아니다 → full 51 / core 24.
+
+| 도구 | 등급 | core | 감싸는 서비스 (`파일:함수`) | 해시 | 프로젝트 |
+| --- | --- | --- | --- | --- | --- |
+| `method_get` | R0 | | `RecipeLinkService.service(kind)`의 `methods·method·combo_status·method_issues`, `method_fields:method_fields`, `project_service:ProjectService.jig_defaults` | — | ✓ |
+| `method_patch` | R1 | | `method_fields:apply_changes·new_value_issues` → 서비스 `check_method` → `RecipeLinkService.save_method` | ✓ (+`base_hash`) | ✓ |
+| `case_add` | R1 | | `RecipeLinkService.case_for_condition` → `ProjectService.specimen_for·add_case(join_stages=False)` → `RecipeLinkService.autolink_new_case` | ✓ | ✓ |
+
+| 도구 | 입력 | 출력 `data` | 오류 (hint) |
+| --- | --- | --- | --- |
+| `method_get` | **`kind`**, `method_id`(안 줌 = 목록), `prefix: string`(path 앞부분, 길 때 나눠 읽기) | 목록: `methods[{method_id, applies_to[], confirmed[], condition_ids[], error}]`(≤20). 하나: `{kind, method_id, applies_to[], confirmed[], condition_ids[], base_hash, values[{path, value, unit, label, choices?, default?}], unused[](지금 값에서는 모델에 쓰지 않는 묶음), issues[{path, message, severity}]}`(issues ≤10). 못 고치는 칸(시험 종류·시험기·번호 시작값·대상·라이브러리 참조)은 `values`에 없다 | NOT_FOUND, INVALID_INPUT (`combo_status`) |
+| `method_patch` | **`kind`**, **`method_id`**, **`base_hash`**, **`changes: array`**(1–40)`<{`**`path`**`, `**`value: string`**`}>`, `reconfirm: boolean =false`, H | `{kind, method_id, changed[{path, old, new}], reconfirm_packages[], updated_cases[], issues[], base_hash, manifest_hash}`. 모두 넣은 마지막 상태로 검사하고 하나라도 틀리면 쓰지 않는다. 값이 그대로면 파일을 쓰지 않는다 | CONFLICT `method_changed`(`method_get`)·`hash_mismatch`, INVALID_INPUT (`method_get`, issues path = `changes[i].path\|value` 또는 값의 경로), INVALID_STATE `reconfirm_needed` + `package_ids`(`method_patch`·`combo_confirm`), NOT_FOUND |
+| `case_add` | **`kind`**, **`condition_id`**, **`package_id`**, `case_id`(안 줌 = `<조건>_<PKG>`, 있으면 `_l2` …), `role: enum fit\|validation =fit`, H | `{case_id, kind, condition_id, package_id, specimen_id, test_id, role, velocity_mm_s, mass_g, dt2ms_s, end_time_s, …, linked, combo_state, manifest_hash}`. 해석 계획 파일에는 넣지 않는다 | CONFLICT, NOT_FOUND, INVALID_INPUT(이미 있는 ID, 없는 조건, 대상이 아닌 PKG → `combo_confirm`) |
+
+- 시험 종류마다 다른 것(값 이름, 못 고치는 칸, 지그 항목, 값 검사, 방법 파일 위치)은 `application/method_fields.METHOD_RULES` 한 줄이다. 도구 코드에는 종류 이름이 없고, 표에 없는 종류도 이름 없이 경로만으로 동작한다.
+- 값은 글로 받는다(§4: 타입 배열 금지). 저장 검사(`check_method`)가 보지 않는 값(소형충격 치수·재료·메쉬)은 종류 규칙의 `check`가 보고, 이번에 새로 생긴 오류만 거절한다. 대상 하나하나와 맞는지는 막지 않고 `issues`로 알린다(확정이 거절한다).
+
 #### 9.3.2 R0 도구 입출력
 입력 표기: `이름: 타입`(필수는 **굵게**), `=값`은 스키마 `default`, 범위는 서버 검증(`minimum`·`maximum`·`maxItems`·`maxLength`로도 적음). 기본값이 없는 선택 필드는 "안 줌 = 바꾸지 않음/전체". 출력은 `data` 키만 적는다(봉투는 §3). 목록은 상한을 넘으면 `<키>_more`(§8.1).
 
@@ -344,8 +361,8 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 | `approval_brief` | 뺌 | 감쌀 서비스 없음(GUI 승인 요약도 아직 없음). `result_run_digest`·`result_stage_digest`·`result_diagnose`·`verify_grid`로 만든다. A4 GUI 요청 목록·A5 발행 때 다시 본다 |
 | `case_set_*`(종료시간·마찰·하중) | `case_set` 하나 | 같은 케이스 목록·같은 해시로 한 번에 쓰는 편이 충돌이 적다 |
 | `case_set_jig`·`case_set_impactor` | 뺌 | 케이스의 지그·방향 칸은 방법 조건 사본이라 `sync_cases`가 덮어쓴다(stage18 §1). `set_impactor`는 레거시 시험 전용. 바꾸려면 `request_human_action` kind `setup` |
-| `method_get` | `combo_status.methods` | 조합 판단에 필요한 것(applies_to·issues 수)만 |
-| `method_save` | 뺌 | `BendMethod`·`RigMethod`는 조건·시험기 설정·CHIT 사양이 중첩돼 §4 깊이 4를 넘고, 방법 편집은 GUI 1단계(사람 셋업) 일이다. A4 이후 필요하면 필드 단위 `method_patch` 추가 |
+| `method_get` | `combo_status.methods`(A2) → 0.9.0에서 도구로 더함 | A2에는 조합 판단에 필요한 것(applies_to·issues 수)만 냈다 |
+| `method_save` | 뺌 | `BendMethod`·`RigMethod`는 조건·시험기 설정·CHIT 사양이 중첩돼 §4 깊이 4를 넘고, 방법 편집은 GUI 1단계(사람 셋업) 일이다. 0.9.0에서 칸 단위 `method_patch`를 더했다 |
 | `method_set_applies_to` | `combo_confirm`에 흡수(더하기만) | 빼기는 다른 조합 확정본·케이스 연결을 끊는다(R3 성격) |
 | `limits_set` | `bounds_set.limits`·`clear_limits` | 같은 서비스 묶음, 같은 NONDEFAULT 판정 |
 | `scatter_analyze`(초안) | `data_summary`(CoV) + `scatter_make_cases`(결과에 분포 정보) | 분석 결과를 따로 저장하지 않음 |
@@ -627,7 +644,7 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 | Lock 확정 | 확정 파일 `reviewer = "agent:<session_id>"` | 기존 칸 |
 | 승인 요청·사람 요청 | 각 파일 `session_id`·`created_by`·`project_root` | 사용자 설정 폴더(§9.9.0) |
 | 케이스·데이터셋·조합 확정본·`applies_to` | 감사 끝 줄 `created`만 | `project.json`·확정본 형식(단계 13·18)은 바꾸지 않는다(해시·하위 호환). GUI 표시는 A4 |
-| 방법 | 해당 없음 | `method_save`를 뺐다(§9.3.4) |
+| 방법(`method_patch`, 0.9.0) | 감사 끝 줄(인자의 `changes`) | 방법 파일 형식은 바꾸지 않는다 |
 
 ### 9.12 A2 필수 시험
 | 파일 | 확인 |

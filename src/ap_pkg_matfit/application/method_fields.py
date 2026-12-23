@@ -1,0 +1,419 @@
+"""시험 레시피(방법) 값의 펼치기·고치기(계약 stage27c-tape-tab §9). 에이전트 도구 `method_get`·`method_patch`가 쓴다. IO 없음.
+
+방법 DTO를 점 경로(`chit.tip.diameter_mm`, `conditions.front.span_offset_mm`)로 펴고, 글로 받은 값을 그 칸의 타입으로 바꿔
+다시 넣는다. 칸 목록과 타입은 데이터클래스에서 만들므로 시험 종류마다 코드를 더하지 않는다. 경로는 라이브러리 비교
+(`domain.recipe_library.flatten`)와 같다. 종류마다 다른 것(이름, 못 고치는 칸, 쓸 수 있는 지그 항목, 값 검사)은
+`METHOD_RULES`의 한 줄이고, 표에 없는 종류는 이름 없이 경로만으로 동작한다.
+"""
+from __future__ import annotations
+
+import dataclasses
+import difflib
+import math
+import re
+import types
+import typing
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal, Union
+
+from ap_pkg_matfit.domain.chit_geometry import validate_chit
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
+from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.recipe_library import ValueChange, diff_values
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+
+from ._codec import _hints
+from .bend_recipes import BEND_LINK
+from .bend_recipes import method_path as bend_method_path
+from .recipe_combos import CONDITION_SEP
+from .rig_recipes import RIG_LINK
+from .rig_recipes import method_path as rig_method_path
+
+SIMILAR_MAX = 5
+_NUMBER_RE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", re.ASCII)
+_NONE_TEXTS = frozenset({"", "null", "none", "없음"})
+_BOOL_TEXTS: Mapping[str, bool] = {"true": True, "예": True, "false": False, "아니요": False}
+_EMPTY = "비우려면 빈 글을 넣으세요"
+
+# 칸 이름의 끝 → 단위(저장 값 그대로의 단위: ton-mm-s)
+_UNITS: tuple[tuple[str, str], ...] = (
+    ("friction_decay", "s/mm"), ("e_mpa", "MPa"), ("rho", "t/mm^3"), ("_mm", "mm"), ("_s", "s"), ("_deg", "deg"))
+
+
+@dataclass(frozen=True, slots=True)
+class MethodField:
+    """고칠 수 있는 값 한 칸. `value` None = 비어 있음, `choices` = 고를 수 있는 값(정해져 있을 때만)."""
+    path: str
+    value: object
+    unit: str = ""
+    label: str = ""
+    choices: tuple[object, ...] = ()
+    type: Any = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class MethodRules:
+    """시험 종류 하나의 규칙. 경로의 한 마디를 `*`로 쓰면 아무 이름에나 맞고, `labels`에서는 그 이름이 `{}` 자리에 들어간다."""
+    kind: str
+    method_path: Callable[[str], str] | None = None     # 방법 파일(실패했을 때 되돌린다). None = 서비스로 다시 저장
+    labels: Mapping[str, str] = field(default_factory=dict)
+    locked: Mapping[str, str] = field(default_factory=dict)      # 경로(그 아래까지) → 못 고치는 까닭
+    if_set: Mapping[str, str] = field(default_factory=dict)      # 값이 있을 때만 보이는 칸 → 비어 있을 때의 안내
+    names: Callable[[Any], Sequence[str]] = lambda _method: ()   # 이름-값 목록(지그 항목)에 쓸 수 있는 이름
+    check: Callable[[Any], Sequence[Issue]] = lambda _method: ()    # 저장 검사가 보지 않는 값 오류
+    # (방법, 시험 ID → {지그 항목: 기본 지그 값}) → 비어 있는 칸이 쓰는 값(아는 칸만)
+    defaults: Callable[[Any, Callable[[str], Mapping[str, float]]], Mapping[str, object]] = lambda _method, _jig: {}
+    unused: Callable[[Any], Sequence[str]] = lambda _method: ()     # 지금 값에서는 모델에 쓰지 않는 묶음(화면이 숨기는 칸)
+
+
+# ---------------------------------------------------------------- 종류마다 다른 것
+
+_COMMON_LOCKED: Mapping[str, str] = {
+    "method_id": "시험 레시피 이름은 바꿀 수 없습니다",
+    "test_id": "시험 종류는 바꿀 수 없습니다. 그 시험의 시험 레시피를 새로 만들어야 합니다",
+    "applies_to": "대상은 여기서 고치지 않습니다. 더하기는 combo_confirm이 하고 빼기는 사람이 화면에서 합니다",
+    "library_ref": "라이브러리에서 불러온 기록이라 고칠 수 없습니다",
+}
+_FRICTION: Mapping[str, str] = {
+    "friction_static": "정적 마찰 μs", "friction_dynamic": "동적 마찰 μd(비우면 정적과 같음)", "friction_decay": "마찰 감쇠 DC"}
+
+
+def _bend_rules() -> MethodRules:
+    jig = {key: re.sub(r" \[[^]]*\]", "", label)
+           for k in TEST_KINDS.all() if k.recipe_link == BEND_LINK.kind for key, label in k.jig_fields}
+    own = {"jig_profile_id": "기본 지그", "support_material": "받침 재질", "punch_material": "압자 재질", **_FRICTION}
+    labels = {"note": "메모", "mesh_id": "메쉬 설정", **own,
+              **{f"jig_overrides.{k}": f"{v}(비우면 기본 지그 값)" for k, v in jig.items()},
+              "conditions.*.orientation": "조건 {} 방향", "conditions.*.bend_line": "조건 {} 굽힘선",
+              "conditions.*.span_offset_mm": "조건 {} 스팬 이동",
+              **{f"conditions.*.{k}": f"조건 {{}} {v.partition('(')[0]}(비우면 시험 레시피 값)" for k, v in own.items()},
+              **{f"conditions.*.jig_overrides.{k}": f"조건 {{}} {v}" for k, v in jig.items()}}
+    follow = "이 조건은 시험 레시피 값을 따릅니다. 모든 조건에 쓰는 {}을(를) 고치세요"
+    return MethodRules(
+        BEND_LINK.kind, bend_method_path, labels, _COMMON_LOCKED,
+        if_set={f"conditions.*.{k}": follow.format(k) for k in (*own, "jig_overrides")},
+        names=lambda m: tuple(k for k, _label in getattr(TEST_KINDS.get(m.test_id), "jig_fields", ())),
+        defaults=_bend_defaults)
+
+
+def _bend_defaults(method: Any, jig_defaults: Callable[[str], Mapping[str, float]]) -> Mapping[str, object]:
+    kind = TEST_KINDS.get(method.test_id)
+    if kind is None or method.jig_profile_id != kind.default_jig:
+        return {}
+    return {f"jig_overrides.{k}": v for k, v in jig_defaults(method.test_id).items()}
+
+
+_PROBE = PackageSpec("probe", 1.0e-3, 1.0e-3, (Layer("probe", 1.0e-4, "probe"),))     # 대상과 무관하게 보려고 쓰는 아주 작은 시편
+
+
+def _rig_value_issues(method: Any) -> tuple[Issue, ...]:
+    """대상과 무관한 값 오류. 저장 검사는 마찰만 보므로 나머지 치수·재료·메쉬 값을 여기서 본다."""
+    out = [i for i in validate_chit(method.chit, _PROBE) if i.severity == "error"]
+    tip = method.chit.tip.material
+
+    def bad(name: str, msg: str) -> None:
+        out.append(Issue(ErrorCode.INVALID_INPUT, f"chit.tip.material.{name}", msg))
+
+    custom = tip.material == "custom"
+    if (custom or tip.e_mpa is not None) and not (tip.e_mpa is not None and tip.e_mpa > 0):
+        bad("e_mpa", "팁 재질이 custom이면 0보다 큰 E가 필요합니다" if tip.e_mpa is None else "0보다 커야 합니다")
+    if (custom or tip.nu is not None) and not (tip.nu is not None and 0 <= tip.nu < 0.5):
+        bad("nu", "팁 재질이 custom이면 0 이상 0.5 미만의 ν가 필요합니다" if tip.nu is None else "0 이상 0.5 미만이어야 합니다")
+    return tuple(out)
+
+
+def _rig_unused(method: Any) -> tuple[str, ...]:
+    """시험기 지그와 PCB를 그대로 쓰면 지그·PCB 칸을, 아니면 지금 하중 조건이 쓰지 않는 쪽 지그를 모델에 넣지 않는다."""
+    if method.chit.rig_board_pid > 0:
+        return ("chit.supports", "chit.plate", "chit.pcb")
+    return ("chit.supports",) if method.chit.load_type == "compression" else ("chit.plate",)
+
+
+def _rig_rules() -> MethodRules:
+    block = {"thickness_mm": "두께", "offset_a_mm": "오프셋 a", "offset_b_mm": "오프셋 b", "material.e_mpa": "E",
+             "material.nu": "ν", "material.rho": "ρ"}
+    board = {**block, "size_a_mm": "크기 a", "size_b_mm": "크기 b"}
+    parts = {
+        "supports": ("지그 지지 L/R", {**block, "width_mm": "폭 a", "length_mm": "길이 b", "span_mm": "간격(중심)"}),
+        "plate": ("받침판", {**board, "groove_width_mm": "홈 폭 a", "pocket": "후면 홈(음각)"}),
+        "pcb": ("PCB", board),
+        "placement": ("패키지", {"offset_a_mm": "위치 오프셋 a", "offset_b_mm": "위치 오프셋 b", "rotation_deg": "회전"}),
+        "tip": ("충격체 팁", {
+            "diameter_mm": "지름", "length_mm": "길이", "cap_radius_mm": "곡률 R(비우면 평팁)", "initial_gap_mm": "초기 간격",
+            "offset_a_mm": "오프셋 a", "offset_b_mm": "오프셋 b", "material.material": "재질",
+            "material.e_mpa": "E(비우면 재질 기본값)", "material.nu": "ν(비우면 재질 기본값)",
+            "material.hourglass": "요소 떨림 억제(비우면 재질 기본값)"}),
+        "mesh": ("메쉬", {
+            "fixture_size_mm": "크기 지그", "pcb_size_mm": "크기 PCB", "pkg_size_mm": "크기 패키지",
+            "pkg_max_size_n_mm": "크기 패키지 n 최대", "tip_axial_size_mm": "크기 팁 축 방향",
+            "tip_quadrant_divisions": "크기 팁 사분면 분할", "tip_radial_divisions": "크기 팁 반경 분할",
+            "tip_cap_size_mm": "크기 팁 곡면 요소(0 = 끔)", "tip_cap_angle_deg": "크기 팁 곡면 각도(0 = 끔)",
+            "tip_front_size_mm": "크기 팁 앞면 첫 층(0 = 끔)", "pcb_min_layers": "PCB 최소 층 수",
+            "min_elements_per_layer": "패키지 층당 최소 요소 수", "tip_core_fraction": "팁 중심부 비율",
+            "max_aspect_ratio": "검사 종횡비 기준", "min_scaled_jacobian": "검사 야코비안 기준",
+            "gap_tolerance_mm": "검사 간격 허용"}),
+    }
+    labels = {f"chit.{g}.{k}": f"{title} {v}" for g, (title, names) in parts.items() for k, v in names.items()}
+    labels |= {"note": "메모", "chit.load_type": "하중 조건", "chit.side": "방향", "chit.output_dt_s": "출력 간격(비우면 자동)",
+               "chit.mesh.solid_elform": "요소 계산 방식(ELFORM)", "chit.contacts.board": "PCB와 지그 연결",
+               "chit.contacts.friction": _FRICTION["friction_static"],
+               **{f"chit.contacts.{k}": _FRICTION[k] for k in ("friction_dynamic", "friction_decay")}}
+    rig = "시험기 설정은 사람이 화면에서 고칩니다"
+    return MethodRules(
+        RIG_LINK.kind, rig_method_path, labels,
+        {**_COMMON_LOCKED, "rig": rig, "chit.rig_board_pid": rig, "ids": "번호 시작값은 사람이 화면에서 고칩니다",
+         "chit.plate.pocket_clearance_mm": "더는 쓰지 않는 값입니다. 홈 폭은 chit.plate.groove_width_mm입니다"},
+        check=_rig_value_issues, unused=_rig_unused)
+
+
+METHOD_RULES: Mapping[str, MethodRules] = {r.kind: r for r in (_bend_rules(), _rig_rules())}
+
+
+def rules_for(kind: str) -> MethodRules:
+    """연결 종류의 규칙. 표에 없으면 공통 규칙만(이름은 칸 이름 그대로)."""
+    return METHOD_RULES.get(kind) or MethodRules(kind, locked=_COMMON_LOCKED)
+
+
+# ---------------------------------------------------------------- 펼치기
+
+def method_hash(method: Any) -> str:
+    """방법 내용의 식별값(`base_hash`). 저장본이 그사이 바뀌었는지 볼 때 쓴다."""
+    return content_hash(method)
+
+
+def condition_ids(method: Any) -> tuple[str, ...]:
+    """하중 케이스를 만들 수 있는 조건 ID: 조건 목록이 있으면 `<방법>:<조건>`, 없으면 방법 ID 하나."""
+    rows = getattr(method, "conditions", None)
+    return (method.method_id,) if rows is None else tuple(f"{method.method_id}{CONDITION_SEP}{c.key}" for c in rows)
+
+
+def method_fields(kind: str, method: Any) -> tuple[MethodField, ...]:
+    """고칠 수 있는 칸(DTO 칸 순서). 못 고치는 칸과, 비어 있어 다른 값을 따르는 칸은 뺀다."""
+    rules = rules_for(kind)
+    out = []
+    for path, value, tp in _leaves(method, type(method), "", tuple(rules.names(method))):
+        if _under(rules.locked, path) is None and (value is not None or _under(rules.if_set, path) is None):
+            out.append(MethodField(path, value, _unit(path), _label(rules, path), _choices(tp), tp))
+    return tuple(out)
+
+
+def _leaves(obj: Any, tp: Any, path: str, names: tuple[str, ...]) -> Iterator[tuple[str, object, Any]]:
+    """(경로, 값, 타입). 데이터클래스·`key` 칸이 있는 목록·이름-값 목록은 그 아래로 내려간다. 없는 부품(None)은 내지 않는다."""
+    base = _bare(tp)
+    if _is_dto(base):
+        if obj is None:
+            return
+        hints = _hints(base)
+        for f in dataclasses.fields(base):
+            yield from _leaves(getattr(obj, f.name), hints[f.name], f"{path}.{f.name}" if path else f.name, names)
+        return
+    item = _item(base)
+    if _is_keyed(item):
+        hints = _hints(item)
+        for row in obj or ():
+            for f in dataclasses.fields(item):
+                if f.name != "key":
+                    yield from _leaves(getattr(row, f.name), hints[f.name], f"{path}.{row.key}.{f.name}", names)
+    elif (value_type := _pair_value(item)) is not None:
+        if obj is None:
+            yield path, None, tp
+            return
+        rows = dict(obj)
+        for name in dict.fromkeys((*names, *rows)):
+            yield f"{path}.{name}", rows.get(name), Union[value_type, None]
+    elif _readable(base):
+        yield path, obj, tp
+
+
+# ---------------------------------------------------------------- 고치기
+
+def apply_changes(kind: str, method: Any, changes: Sequence[tuple[str, str]]) -> Any:
+    """(경로, 글) 목록을 모두 넣은 방법(저장 안 함). 값 사이의 관계는 보지 않는다: 마지막 상태로 한 번에 검사하므로 주는 순서가
+    상관없다. 없는 칸·못 고치는 칸·읽을 수 없는 글이 하나라도 있으면 모두 모아 INVALID_INPUT(path `changes[i].…`)."""
+    rules = rules_for(kind)
+    fields = {f.path: f for f in method_fields(kind, method)}
+    issues: list[Issue] = []
+    values: dict[str, object] = {}
+    for i, (path, text) in enumerate(changes):
+        try:
+            if path not in fields:
+                raise _Refused("path", _missing(rules, path, tuple(fields)))
+            if path in values:
+                raise _Refused("path", "같은 값을 두 번 고칠 수 없습니다")
+            values[path] = parse_text(fields[path].type, text)
+        except _Refused as e:
+            issues.append(Issue(ErrorCode.INVALID_INPUT, f"changes[{i}].{e.where}", f"{path}: {e.message}"))
+    if issues:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"고칠 수 없는 값이 {len(issues)}개 있어 아무것도 바꾸지 않았습니다: "
+                                                   f"{issues[0].message}", issues=tuple(issues))
+    for path, value in values.items():
+        method = _put(method, type(method), path.split("."), value)
+    return method
+
+
+def new_value_issues(kind: str, old: Any, new: Any) -> tuple[Issue, ...]:
+    """이번에 고쳐서 새로 생긴 값 오류(종류마다의 검사). 전부터 있던 오류는 뺀다: 하나씩 고쳐 나갈 수 있어야 한다."""
+    check = rules_for(kind).check
+    before = {(i.path, i.message) for i in check(old)}
+    return tuple(i for i in check(new) if (i.path, i.message) not in before)
+
+
+def changed_values(kind: str, old: Any, new: Any) -> tuple[ValueChange, ...]:
+    """두 방법의 차이(고칠 수 있는 칸만)."""
+    a, b = ({f.path: f.value for f in method_fields(kind, m)} for m in (old, new))
+    return diff_values(a, b) if a != b else ()
+
+
+class _Refused(Exception):
+    """받을 수 없는 변경 하나. `where` = path | value."""
+
+    def __init__(self, where: str, message: str) -> None:
+        super().__init__(message)
+        self.where, self.message = where, message
+
+
+def parse_text(tp: Any, text: str) -> object:
+    """글 → 그 타입의 값. 읽을 수 없으면 `_Refused`(까닭과 쓸 수 있는 값)."""
+    def bad(message: str) -> _Refused:
+        return _Refused("value", f"{message}: {text!r}" + (f"({_EMPTY})" if optional else ""))
+
+    base, optional = _bare(tp), _is_optional(tp)
+    word = text.strip()
+    if optional and word.lower() in _NONE_TEXTS:
+        return None
+    if base is str:
+        return text
+    if base is bool:
+        if word.lower() not in _BOOL_TEXTS:
+            raise bad("true 또는 false를 넣으세요")
+        return _BOOL_TEXTS[word.lower()]
+    if base in (int, float):
+        number = float(word) if _NUMBER_RE.fullmatch(word) else math.nan
+        if not math.isfinite(number):
+            raise bad("단위 없이 숫자만 넣으세요")
+        if base is float:
+            return number
+        if not number.is_integer():
+            raise bad("정수를 넣으세요")
+        return int(word) if word.lstrip("+-").isdigit() else int(number)
+    if options := _choices(tp):
+        hit = next((v for v in options if str(v) == word), None)
+        if hit is None:
+            raise bad(f"{', '.join(map(str, options))} 중 하나를 넣으세요")
+        return hit
+    if typing.get_origin(base) is tuple:                        # 목록: 쉼표로 나눈 글([ ]로 싸도 된다)
+        args = typing.get_args(base)
+        inner = word[1:-1] if word[:1] + word[-1:] == "[]" else word
+        items = [s.strip() for s in inner.split(",")] if inner.strip() else []
+        many = len(args) == 2 and args[1] is Ellipsis
+        if not many and len(items) != len(args):
+            raise bad(f"쉼표로 나눈 값 {len(args)}개를 넣으세요")
+        try:
+            return tuple(parse_text(a, s) for a, s in zip([args[0]] * len(items) if many else args, items))
+        except _Refused:
+            raise bad("쉼표로 나눈 값을 넣으세요") from None
+    raise bad("고칠 수 없는 값입니다")
+
+
+def _missing(rules: MethodRules, path: str, known: tuple[str, ...]) -> str:
+    """목록에 없는 경로의 까닭: 못 고치는 칸, 다른 값을 따르는 칸, 그 밖에는 비슷한 이름."""
+    for table in (rules.locked, rules.if_set):
+        if (why := _under(table, path)) is not None:
+            return why
+    last = path.rpartition(".")[2]
+    near = [p for p in known if p.startswith(f"{path}.") or (last and p.rpartition(".")[2] == last)]
+    near += [p for p in difflib.get_close_matches(path, known, SIMILAR_MAX, 0.5) if p not in near]
+    return ("없는 값입니다." + (f" 비슷한 이름: {', '.join(near[:SIMILAR_MAX])}" if near else "")
+            + " (조건이나 부품을 더하고 빼는 일은 사람이 화면에서 합니다)")
+
+
+def _put(obj: Any, tp: Any, parts: Sequence[str], value: object) -> Any:
+    """경로의 칸만 바꾼 사본. 이름-값 목록은 자리를 지키고, 비우면(None) 그 이름을 뺀다."""
+    base = _bare(tp)
+    if not parts:
+        return value
+    if _is_dto(base):
+        name = parts[0]
+        return replace(obj, **{name: _put(getattr(obj, name), _hints(base)[name], parts[1:], value)})
+    item = _item(base)
+    if _is_keyed(item):
+        return tuple(_put(row, item, parts[1:], value) if row.key == parts[0] else row for row in obj)
+    rows = dict(obj)
+    rows[parts[0]] = value
+    return tuple((k, v) for k, v in rows.items() if v is not None)
+
+
+# ---------------------------------------------------------------- 타입·경로
+
+def _is_optional(tp: Any) -> bool:
+    return typing.get_origin(tp) in (Union, types.UnionType) and type(None) in typing.get_args(tp)
+
+
+def _bare(tp: Any) -> Any:
+    """`X | None` → X."""
+    if not _is_optional(tp):
+        return tp
+    rest = [a for a in typing.get_args(tp) if a is not type(None)]
+    return rest[0] if len(rest) == 1 else tp
+
+
+def _is_dto(tp: Any) -> bool:
+    return isinstance(tp, type) and dataclasses.is_dataclass(tp)
+
+
+def _item(tp: Any) -> Any:
+    """`tuple[X, ...]`의 X(아니면 None)."""
+    args = typing.get_args(tp)
+    return args[0] if typing.get_origin(tp) is tuple and len(args) == 2 and args[1] is Ellipsis else None
+
+
+def _is_keyed(item: Any) -> bool:
+    return _is_dto(item) and any(f.name == "key" for f in dataclasses.fields(item))
+
+
+def _pair_value(item: Any) -> Any:
+    """`tuple[str, V]`의 V(아니면 None)."""
+    args = typing.get_args(item)
+    return args[1] if typing.get_origin(item) is tuple and len(args) == 2 and args[0] is str else None
+
+
+def _choices(tp: Any) -> tuple[object, ...]:
+    base = _bare(tp)
+    return typing.get_args(base) if typing.get_origin(base) is Literal else ()
+
+
+def _readable(base: Any) -> bool:
+    """글 한 줄로 주고받을 수 있는 타입."""
+    if base in (str, bool, int, float) or typing.get_origin(base) is Literal:
+        return True
+    return typing.get_origin(base) is tuple and all(a is Ellipsis or _readable(a) and typing.get_origin(a) is not tuple
+                                                    for a in typing.get_args(base))
+
+
+def _match(pattern: str, path: str) -> str | None:
+    """경로가 `pattern`과 같거나 그 아래면 `*` 자리의 이름(`*`가 없으면 ""), 아니면 None."""
+    want, have = pattern.split("."), path.split(".")
+    if len(have) < len(want) or any(w not in ("*", h) for w, h in zip(want, have)):
+        return None
+    return next((h for w, h in zip(want, have) if w == "*"), "")
+
+
+def _under(table: Mapping[str, str], path: str) -> str | None:
+    return next((text for pattern, text in table.items() if _match(pattern, path) is not None), None)
+
+
+def _label(rules: MethodRules, path: str) -> str:
+    for pattern, text in rules.labels.items():
+        if pattern.count(".") == path.count(".") and (name := _match(pattern, path)) is not None:
+            return text.replace("{}", name)
+    return path.rpartition(".")[2]
+
+
+def _unit(path: str) -> str:
+    return next((unit for tail, unit in _UNITS if path.endswith(tail)), "")
+
+
+__all__ = ["METHOD_RULES", "MethodField", "MethodRules", "apply_changes", "changed_values", "condition_ids",
+           "method_fields", "method_hash", "new_value_issues", "parse_text", "rules_for"]

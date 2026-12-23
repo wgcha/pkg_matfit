@@ -17,13 +17,14 @@ from ap_pkg_matfit.application.recipe_combos import split_combo
 from ap_pkg_matfit.application.recipe_links import link_of_kind
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.combo_model import step_titles
 
 DONE, TODO, REDO = "done", "todo", "redo"
 _MARK = {DONE: "✓", TODO: "○", REDO: "⚠"}
 _BADGE = {DONE: "success", TODO: "neutral", REDO: "warning"}
 TITLES = ("① PKG", "② 미리보기·검사", "③ 시험 레시피 확정")
 UNCONFIRMED, REDO_MARK = "미확정", "⚠ 재확정 필요"          # 3·4번 상태 글 머리(`RecipeLinkService.case_status`)
-COMBO_TITLES = ("① 시험 조건", "② 대상 PKG 검사", "③ PKG별 확정")      # 방법·조합 화면(단계 18 E, 굽힘·CHIT): 배지 두 줄
+COMBO_TITLES = step_titles()            # 방법·조합 화면(단계 18 E, 굽힘·CHIT): 배지 두 줄. 테이프는 step_titles("시편")
 
 
 class _Step(QLabel):
@@ -93,10 +94,10 @@ class RecipeSteps(QWidget):
 
     def __init__(self, parent: QWidget | None = None, titles: tuple[str, str, str] = TITLES,
                  two_line: bool | None = None) -> None:
-        """two_line = 배지를 두 줄(제목 / 상태)로: None이면 방법·조합 화면 단계 이름(`COMBO_TITLES`)일 때."""
+        """two_line = 배지를 두 줄(제목 / 상태)로: None이면 예전 레시피 화면 단계 이름(`TITLES`)이 아닐 때."""
         super().__init__(parent)
         self.titles = tuple(titles)
-        two = self.titles == COMBO_TITLES if two_line is None else bool(two_line)
+        two = self.titles != TITLES if two_line is None else bool(two_line)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
