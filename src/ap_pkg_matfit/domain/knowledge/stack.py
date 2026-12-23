@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping
 
-from ..geometry import PackageSpec, block_centers, block_layer_indices, block_z_ranges, package_height
+from ..geometry import PackageSpec, block_centers, block_layer_indices, block_z_ranges, is_layered, package_height
 
 THIN_FRACTION = 0.1
 _EPS = 1e-9
@@ -29,8 +29,9 @@ class StackLayer:
 
 
 def center_stack(pkg: PackageSpec) -> tuple[StackLayer, ...] | None:
-    """PKG 중심 단면의 층(아래 → 위). 가져온 PKG는 None(모름)."""
-    if pkg.kind == "imported":
+    """PKG 중심 단면의 층(아래 → 위). 적층 PKG가 아니면 None: 가져온 PKG는 층 위치를 모르고, 테이프 시편의 판은 기판·몰드로
+    추측하면 안 된다."""
+    if not is_layered(pkg):
         return None
     if not pkg.blocks:
         out: list[StackLayer] = []

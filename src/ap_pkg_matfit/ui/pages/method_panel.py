@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QLabel, QListWidgetItem, QScrollArea, QVBoxLayout,
 from ap_pkg_matfit.application.bend_recipes import BLOCK_BEND_WARNING, BendMethod, BendMethodCondition
 from ap_pkg_matfit.application.recipe_combos import check_method_id, combo_id, condition_key, condition_method
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.geometry import is_layered, is_tape
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
@@ -176,7 +177,7 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.model_combo.setToolTip("고른 PKG의 조건(모델)을 고릅니다.")
         self.deck_btn.setVisible(False)                 # 굽힘 미리보기는 해석 덱을 만들지 않는다(덱은 실행 때)
         self.issue_clear_btn.setVisible(False)
-        self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(위치 조건·지그·치수 또는 PKG 탭)으로 이동합니다.")
+        self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(위치 조건·지그·치수 또는 시편 설계 탭)으로 이동합니다.")
         self.generate_btn.setToolTip("PKG·지그 편집을 저장하고 대상 PKG × 조건마다 메쉬를 만들어 검사합니다(덱은 만들지 "
                                      "않습니다).")
         self.confirm_btn.setToolTip(CONFIRM_TIP)
@@ -252,7 +253,8 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         try:
             m = self._app.project_service.load()
             self._cases = tuple(m.cases)
-            self._packages = tuple(m.packages)
+            self._packages = tuple(p for p in m.packages if not is_tape(p))
+            self._methods, self._statuses = cm.keep_known(methods, self._statuses, self._packages)
         except Exception as e:  # noqa: BLE001
             self.say(describe_error(e), "danger")
         self._issues_by = ()
@@ -525,7 +527,7 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
     def _default_applies(self, method_id: str) -> tuple[str, ...]:
         out = []
         for p in self._packages:
-            if getattr(p, "kind", "layered") != "layered":
+            if not is_layered(p):
                 continue
             try:
                 combo_id(method_id, p.package_id)

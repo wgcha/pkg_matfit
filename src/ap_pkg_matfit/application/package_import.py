@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec, material_slots
+from ap_pkg_matfit.domain.geometry import PackageSpec, is_imported, material_slots
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.package_import import (
     PACKAGE_MESH_FILE, PACKAGE_MODEL_FILE, PACKAGE_SOURCE_FILE, ImportedPackage, ImportedPart,
@@ -29,6 +29,7 @@ from ap_pkg_matfit.domain.rig import RigMesh, RigModel
 
 from ._codec import decode
 from .ports import PackageKeywordIO, ProjectFiles, RigReadResult
+from .project_service import check_package_slot
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _MESH_KEYS = ("node_ids", "nodes", "element_ids", "element_part_ids", "conn", "kinds")
@@ -96,7 +97,7 @@ def package_mesh_loader(files: ProjectFiles):
 
 
 def _imported(pkg: PackageSpec) -> ImportedPackage:
-    if pkg.kind != "imported" or pkg.imported is None:
+    if not is_imported(pkg) or pkg.imported is None:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"패키지 {pkg.package_id}는 가져온 모델이 아니다")
     return pkg.imported
 
@@ -156,7 +157,7 @@ class PackageImportService:
         old = self._projects.load().package(package_id)
         links = pv.links
         mount, tol, placement = pv.detection.auto, 0.0, ImportedPlacement()
-        if old is not None and old.kind == "imported" and old.imported is not None:
+        if old is not None and is_imported(old) and old.imported is not None:
             prev = {lk.pid: lk for lk in old.imported.links}
             pids = {p.pid for p in pv.parts}
             if set(prev) == pids:
@@ -172,6 +173,7 @@ class PackageImportService:
         except MatfitError:
             imp = dataclasses.replace(imp, mount=pv.detection.auto, mount_tol_mm=0.0)
             pkg = derive_spec(package_id, imp, pv.mesh, _modes(old))
+        check_package_slot(old, pkg)            # 저장할 수 없는 ID면 원본·판독 파일도 남기지 않는다
         base = package_store_dir(package_id, sha)
         self._files.write_bytes_atomic(f"{base}/{PACKAGE_SOURCE_FILE}", data, kind="package_source")
         self._files.write_bytes_atomic(f"{base}/{PACKAGE_MESH_FILE}", mesh_to_bytes(pv.mesh), kind="package_mesh")

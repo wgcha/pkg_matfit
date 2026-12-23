@@ -16,7 +16,7 @@ from typing import Iterable, Mapping, Sequence
 
 from ap_pkg_matfit.domain.cohesive import uses_param
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec
+from ap_pkg_matfit.domain.geometry import PackageSpec, is_imported
 from ap_pkg_matfit.domain.knowledge.catalog import Family, Pair, parse_relation
 from ap_pkg_matfit.domain.knowledge.matching import classify
 from ap_pkg_matfit.domain.knowledge.proposal import (
@@ -80,7 +80,7 @@ class MaterialAdvisor:
         m = self._projects.load()
         pkg = self._package(m, package_id, package)
         mats = tuple(materials) if materials is not None else self.package_materials(pkg)
-        imp = bool(imported) or pkg.kind == "imported" or pkg.imported is not None
+        imp = bool(imported) or is_imported(pkg) or pkg.imported is not None
         roles = stack_roles(pkg)
         base = m.baseline.as_dict() if pending_values is None else dict(pending_values)
         saved_fams = {f.material: f for f in m.material_families}

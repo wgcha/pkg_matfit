@@ -41,16 +41,16 @@ def test_template_decides_visible_tabs(tmp_path):
 def test_bending_project_hides_impact_and_plus_enables_it(tmp_path, make_window):
     app = _app(tmp_path, "bending_3point")
     page = make_window(app).pages["model"]
-    assert _visible(page) == ["PKG", "3점굽힘"]
+    assert _visible(page) == ["시편 설계", "3점굽힘"]
     assert page.test_tabs.button.isVisibleTo(page)
     assert [a.text() for a in page.test_tabs.menu.actions()] == ["소형충격"]
     page.test_tabs.menu.actions()[0].trigger()
-    assert _visible(page) == ["PKG", "3점굽힘", "소형충격"]
+    assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격"]
     assert page.sub_tabs.currentIndex() == page.impact_tab_index
     assert not page.test_tabs.button.isVisibleTo(page)       # 더 켤 시험이 없으면 버튼도 숨김
     assert app.project_service.load().enabled_tests == ("impact",)
     page.reload_project()                                    # 다시 읽어도 유지
-    assert _visible(page) == ["PKG", "3점굽힘", "소형충격"]
+    assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격"]
 
 
 def test_old_project_without_field_keeps_its_tests(tmp_path, make_window, project):
@@ -59,7 +59,7 @@ def test_old_project_without_field_keeps_its_tests(tmp_path, make_window, projec
     raw = json.loads((app.project_service._files.root / "project.json").read_text(encoding="utf-8"))
     assert "enabled_tests" not in raw
     page = make_window(app).pages["model"]
-    assert set(_visible(page)) >= {"PKG"} and len(_visible(page)) >= 2
+    assert set(_visible(page)) >= {"시편 설계"} and len(_visible(page)) >= 2
 
 
 def test_jig_default_hint_comes_from_profile(project):

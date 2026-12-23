@@ -247,7 +247,7 @@ def test_other_errors():
     ("dcb", {"dt2ms": -2e-7}, "load.dt2ms", ("-2e-07 s", "늘어", "크기를 줄이세요")),
     ("dcb", {"dt2ms": 1.6e-7}, "load.dt2ms", ("양수", "음수로")),
     ("enf", {"time_s": 0.5}, "load.dt2ms", ("3,443,", "하중 시간을 0.0217 s로", "길이 방향 요소", "5% 넘게 늘어")),
-    ("enf", {"base": THIN_TAPE, "law": STIFF_TAPE}, "load.dt2ms", ("3,838,", "팔을 두껍게", "-1.3e-08 s로", "0.7% 증가")),
+    ("enf", {"base": THIN_TAPE, "law": STIFF_TAPE}, "load.dt2ms", ("3,838,", "판을 두껍게", "-1.3e-08 s로", "0.7% 증가")),
     ("enf", {"end": 0.8}, "load.end_mm", ("0.8 mm", "자라지 않아")),
     ("dcb", {"end": 20.0}, "load.end_mm", ("20 mm", "끝까지", "90 mm")),
     ("dcb", {"base": setup("dcb", crack_length_mm=125.0), "end": 48.0}, "load.end_mm", ("0.42배", "46 mm 이하")),
@@ -268,13 +268,13 @@ def test_advice_on_steps_really_reduces_them():
         return estimate_steps(asm, mesh, ARM, LAW["dcb"], load).steps, msg
 
     base, msg = steps()
-    assert "4개에서 2개로" in msg and "팔을 두껍게 하거나 균열 길이를 줄이기" in msg and "DT2MS를" not in msg
+    assert "4개에서 2개로" in msg and "판을 두껍게 하거나 균열 길이를 줄이기" in msg and "DT2MS를" not in msg
     assert "요소 크기" not in msg and steps(size=2.0)[0] == base                                # 두께 방향 변이 더 짧다
     assert steps(elements=2)[0] < 0.6 * base and steps(arm_thickness_mm=1.5)[0] < 0.6 * base
     assert steps(crack_length_mm=90.0)[0] < 0.8 * base and steps(end=5.0)[0] == base
     assert "두께 방향" not in steps(elements=2)[1]                                              # 2개가 최소다
     long, msg = steps(time_s=2.0, elements=2, arm_thickness_mm=3.0)
-    assert "하중 시간을 0.122 s로" in msg and "길이 방향 요소 크기를 1 mm보다" in msg and "팔을 두껍게" not in msg
+    assert "하중 시간을 0.122 s로" in msg and "길이 방향 요소 크기를 1 mm보다" in msg and "판을 두껍게" not in msg
     assert steps(time_s=0.122, elements=2, arm_thickness_mm=3.0) == (pytest.approx(0.061 * long, rel=1e-3), "")
     assert steps(time_s=2.0, elements=2, arm_thickness_mm=3.0, size=1.5)[0] < 0.75 * long
 

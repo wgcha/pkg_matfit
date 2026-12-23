@@ -226,9 +226,9 @@ GOOD = law(DCB, 38.5, 0.48, 0.5, 0.3)
 
 @pytest.mark.parametrize("case,m,end,kw,word", [
     (replace(DCB, kind="tdcb"), GOOD, 1.0, {}, "시험 종류"),
-    (replace(DCB, e_mpa=0.0), GOOD, 1.0, {}, "팔 탄성계수"),
+    (replace(DCB, e_mpa=0.0), GOOD, 1.0, {}, "판 탄성계수"),
     (replace(DCB, width_mm=-1.0), GOOD, 1.0, {}, "시편 폭"),
-    (replace(DCB, arm_mm=float("nan")), GOOD, 1.0, {}, "팔 두께"),
+    (replace(DCB, arm_mm=float("nan")), GOOD, 1.0, {}, "판 두께"),
     (replace(DCB, tape_mm=0.0), GOOD, 1.0, {}, "테이프 두께"),
     (replace(DCB, crack_mm=float("inf")), GOOD, 1.0, {}, "균열 길이"),
     (replace(DCB, bonded_mm=0.0), GOOD, 1.0, {}, "붙은 길이"),

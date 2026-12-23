@@ -248,7 +248,7 @@ def test_material_propose_writes_only_request_and_refuses_out_of_limit(tmp_path,
     assert proj.read_bytes() == before and _tree(knowledge_dir) == k_before
     assert not (knowledge_dir / "aliases.local.yaml").exists()
     req = json.loads(Path(d["path"]).read_text(encoding="utf-8"))
-    assert req["kind"] == "material_proposal" and req["state"] == "pending" and req["toolset_version"] == "0.7.0"
+    assert req["kind"] == "material_proposal" and req["state"] == "pending" and req["toolset_version"] == "0.8.0"
     assert req["items"][0]["values"] == {"static_e": 2.4e4, "nu": 0.31} and req["items"][0]["note"] == item["note"]
     assert w.end_line("material_propose")["created"] == [{"kind": "request", "ref": d["request_id"]}]
     pend = w.app.knowledge.agent_proposals("pkg_a")

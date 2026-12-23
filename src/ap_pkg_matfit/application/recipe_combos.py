@@ -293,10 +293,11 @@ def method_cases(link: "RecipeLink", project: "ProjectManifest", method_id: str)
 def check_applies_to(link: "RecipeLink", project: "ProjectManifest", method_id: str, old: Sequence[str],
                      new: Sequence[str]) -> tuple[str, ...]:
     """적용 PKG 검사: PKG 존재·조합 ID 규칙, 중복 제거·순서 유지. 빼는 PKG에 그 조합에 연결된 케이스나 그 조건의
-    케이스가 있으면 INVALID_INPUT(케이스 목록). 정리한 목록을 돌려준다."""
+    케이스가 있으면 INVALID_INPUT(케이스 목록). 예전 목록(`old`)에 남아 있던, 프로젝트에서 이미 지운 PKG·시편은 뺀다(그것
+    때문에 다른 칸을 저장하지 못하지 않게). 정리한 목록을 돌려준다."""
     if isinstance(new, str):
         raise _invalid("적용 PKG는 목록이어야 한다", "applies_to")
-    clean = tuple(dict.fromkeys(new))
+    clean = tuple(p for p in dict.fromkeys(new) if p not in old or project.package(p) is not None)
     for p in clean:
         if not isinstance(p, str) or project.package(p) is None:
             raise _invalid(f"알 수 없는 패키지: {p!r}", "applies_to")

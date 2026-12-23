@@ -191,7 +191,7 @@ def check_tape_mesh(mesh: MeshResult, asm: TapeAssembly) -> tuple[CheckResult, .
     thin = float(aspect_ratios(xyz, np.concatenate([elements[n] for n in ("tape", "insert") if n in elements])).max())
     detail = f"테이프·필름 최대 {thin:.4g}(한도 없음)"
     if not ar_ok:
-        detail = f"팔·블록에 가늘고 긴 요소가 있습니다 — 요소 크기를 줄이거나 균열 끝·블록 끝·핀·롤러 자리를 서로 떼세요({detail})"
+        detail = f"판·블록에 가늘고 긴 요소가 있습니다 — 요소 크기를 줄이거나 균열 끝·블록 끝·핀·롤러 자리를 서로 떼세요({detail})"
     out.append(_res("aspect_ratio", ar_ok, ar, f"<= {MAX_ASPECT_RATIO:g}", detail))
 
     # (층, 면, 그 면의 절점을 모두 나눠 써야 하는 이웃)
@@ -209,7 +209,7 @@ def check_tape_mesh(mesh: MeshResult, asm: TapeAssembly) -> tuple[CheckResult, .
     below = np.union1d(used["arm_lower"], used["insert"]) if "insert" in used else used["arm_lower"]
     joined = int(np.isin(used["arm_upper"], below).sum())
     early = int(np.count_nonzero(xyz[elements["tape"], 0].mean(axis=1) < asm.crack_tip_x))
-    out.append(_res("crack_faces_separate", joined + early == 0, float(joined + early), "위아래 팔이 나눠 쓰는 절점 0",
+    out.append(_res("crack_faces_separate", joined + early == 0, float(joined + early), "위아래 판이 나눠 쓰는 절점 0",
                     f"나눠 쓴 절점 {joined}개, 균열부 테이프 요소 {early}개"))
 
     z0 = float(asm.coupon.arm_thickness_mm)

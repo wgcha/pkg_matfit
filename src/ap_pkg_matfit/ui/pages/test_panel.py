@@ -821,7 +821,7 @@ def pkg_step_or_todo(ctx: PanelContext | None) -> tuple[str, ...] | None:
     try:
         return ctx.pkg_step()
     except Exception:  # noqa: BLE001 - 단계 표시는 보조
-        return (TODO, "PKG 탭에서 저장")
+        return (TODO, "시편 설계 탭에서 저장")
 
 
 __all__ = ["BADGES", "DIAGRAM_TABS", "DIAGRAM_TITLE", "FIELD_WIDTH", "CellCombo", "ElideCombo", "FitTable", "SETTLE_MS",

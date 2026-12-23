@@ -245,7 +245,7 @@ def test_x_normal_model_gets_thickness_mount_and_rear_groove(chit):
 
 
 def test_side_mounted_package_error_points_to_mount_face(chit):
-    """예전에 옆면으로 잡힌 채 저장된 패키지: 오류가 두께 값·필요 두께와 함께 PKG 탭 장착면을 가리킨다.
+    """예전에 옆면으로 잡힌 채 저장된 패키지: 오류가 두께 값·필요 두께와 함께 시편 설계 탭 장착면을 가리킨다.
     다시 가져오면(자동이었던 장착면만) 새 판정으로 바뀌고, 사용자가 고른 장착면은 유지된다."""
     app = chit.app()
     data = synthetic_package_bytes("a", bottom_face="-x")
@@ -260,7 +260,7 @@ def test_side_mounted_package_error_points_to_mount_face(chit):
         svc.generate(RigRecipeDraft(combo_id("imp_side", "pkg_side"), m.rig, "pkg_side", m.chit, m.ids))
     msg = next(i.message for i in e.value.issues if i.path == "chit.plate.thickness_mm")
     assert "받침판 두께 7 mm" in msg and "10.0001 mm보다 크게" in msg
-    assert "장착면이 옆면" in msg and "PKG 탭" in msg
+    assert "장착면이 옆면" in msg and "시편 설계 탭" in msg
     again = app.packages.import_package(data, "pkg_side", name="x.k")
     assert again.imported.mount == "-x" and again.imported.height_mm == pytest.approx(1.35)
     app.packages.set_mount("pkg_side", "+x")                     # 사용자가 고른 면은 다시 가져와도 유지

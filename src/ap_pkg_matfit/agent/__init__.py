@@ -9,5 +9,6 @@ plugins·ui·bootstrap을 import하지 않는다(App은 진입점이 조립해 �
 """
 from __future__ import annotations
 
-TOOLSET_VERSION = "0.7.0"     # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환; 0.4.0 = §10.4, 0.5.0 = A2 §9,
-#                               0.6.0 = 단계 22 K5 재료 지식 도구 4개, 0.7.0 = 단계 25 시험 레시피 라이브러리 도구 2개)
+TOOLSET_VERSION = "0.8.0"     # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환; 0.4.0 = §10.4, 0.5.0 = A2 §9,
+#                               0.6.0 = 단계 22 K5 재료 지식 도구 4개, 0.7.0 = 단계 25 시험 레시피 라이브러리 도구 2개,
+#                               0.8.0 = 단계 27 T2-1 package_patch의 선택 필드 `tape`)

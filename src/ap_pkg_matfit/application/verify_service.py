@@ -16,6 +16,7 @@ import numpy as np
 
 from ap_pkg_matfit.domain.curves import AxisKind
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import is_tape, package_test_issue
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -217,6 +218,10 @@ class VerifyService:
                 if o.material not in mats:
                     out.append(Issue(ErrorCode.INVALID_INPUT, f"variants.{v.variant_id}.overrides.{o.material}",
                                      f"재료 이름 {o.material}가 PKG {pkg.package_id}에 없다"))
+            if is_tape(pkg):            # 가져온 모델은 지금처럼 맞지 않는 칸만 뺀다(조합 검사)
+                cases = (project.case(cid) for cid in study.case_ids)
+                unfit = dict.fromkeys(package_test_issue(pkg, c.test_id) for c in cases if c is not None)
+                out += [Issue(i.code, f"variants.{v.variant_id}.package_id", i.message) for i in unfit if i is not None]
         for cid in study.case_ids:
             if project.case(cid) is None:
                 nf("case_ids", f"알 수 없는 케이스: {cid}")

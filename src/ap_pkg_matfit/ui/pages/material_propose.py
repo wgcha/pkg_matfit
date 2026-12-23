@@ -84,11 +84,13 @@ class MaterialProposeDialog(QDialog):
                  propose_for: Callable[[str, str], MaterialProposal] | None = None,
                  parent: QWidget | None = None, *,
                  current_bounds: Mapping[str, tuple[float, float, str]] | None = None,
-                 agent: bool = False, skipped: Sequence[str] = ()) -> None:
+                 agent: bool = False, skipped: Sequence[str] = (), save: str = "PKG 저장") -> None:
         """`current` = 지금 값(키 `재료.파라미터`), `current_bounds` = 지금 탐색 범위(키 → (하한, 상한, 출처
         auto|manual|model|limit)). `agent` = 에이전트 재료 제안 창(단계 22 K5 §9.4): 제목·안내가 다르고 "이 이름 기억"
-        칸이 없다(사람이 계열을 바꾼 행도 기억하지 않음). `skipped` = 지금 상태로 다시 만들 수 없어 뺀 제안의 이유."""
+        칸이 없다(사람이 계열을 바꾼 행도 기억하지 않음). `skipped` = 지금 상태로 다시 만들 수 없어 뺀 제안의 이유.
+        `save` = 안내 글에 쓰는 저장 단추 이름(테이프 시편은 "시편 저장")."""
         super().__init__(parent)
+        self._save = save
         self._agent = bool(agent)
         self.setWindowTitle(AGENT_TITLE if self._agent else "재료 추천")
         self.resize(1040, 600)
@@ -104,7 +106,7 @@ class MaterialProposeDialog(QDialog):
         self._syncing = False
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
-        self.head = QLabel(AGENT_HEAD_TEXT if self._agent else HEAD_TEXT)
+        self.head = QLabel(self._text(AGENT_HEAD_TEXT if self._agent else HEAD_TEXT))
         self.head.setWordWrap(True)
         self.skipped = QLabel("\n".join(f"뺀 제안 — {t}" for t in skipped))
         self.skipped.setWordWrap(True)
@@ -118,7 +120,7 @@ class MaterialProposeDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.horizontalHeaderItem(C_CHECK).setToolTip("체크한 행을 [적용]합니다.")
-        self.table.horizontalHeaderItem(C_REMEMBER).setToolTip(REMEMBER_TIP)
+        self.table.horizontalHeaderItem(C_REMEMBER).setToolTip(self._text(REMEMBER_TIP))
         self.table.verticalHeader().setDefaultSectionSize(32)
         self.detail_title = QLabel("")
         self.detail_title.setObjectName("cardTitle")
@@ -171,6 +173,13 @@ class MaterialProposeDialog(QDialog):
         self._sync_apply()
 
     # ---- 채우기
+    def _text(self, text: str) -> str:
+        """안내 글의 저장 단추 이름을 지금 화면의 것으로."""
+        if self._save != "PKG 저장":
+            text = text.replace("PKG 재료 표", "재료 표")
+            text = text.replace("PKG 저장", self._save)
+        return text
+
     def _fill(self) -> None:
         self._syncing = True
         try:
@@ -271,7 +280,8 @@ class MaterialProposeDialog(QDialog):
                 if initial or r not in self._remember_touched:
                     rem.setCheckState(Qt.Checked if p.remember_default else Qt.Unchecked)
                 rem.setText("기억")
-                rem.setToolTip(REMEMBER_TIP if p.remember_default else REMEMBER_TIP + "\n" + REMEMBER_OFF_TIP)
+                rem.setToolTip(self._text(REMEMBER_TIP if p.remember_default else
+                                          REMEMBER_TIP + "\n" + REMEMBER_OFF_TIP))
                 rem.setForeground(QBrush(QColor(theme.TEXT)))
             elif p.source == "rules":               # 가져온 모델 재료 키(.k 이름)·계열을 고르기 전 낮음 행: 끈 채 잠금
                 rem.setFlags(Qt.ItemIsSelectable)

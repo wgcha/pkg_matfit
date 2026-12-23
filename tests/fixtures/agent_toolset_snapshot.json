@@ -726,6 +726,35 @@
       "maxLength": 80,
       "type": "string"
      },
+     "tape": {
+      "additionalProperties": false,
+      "properties": {
+       "arm_material": {
+        "maxLength": 32,
+        "type": "string"
+       },
+       "arm_thickness_mm": {
+        "type": "number"
+       },
+       "crack_length_mm": {
+        "type": "number"
+       },
+       "length_mm": {
+        "type": "number"
+       },
+       "tape_material": {
+        "maxLength": 32,
+        "type": "string"
+       },
+       "tape_thickness_mm": {
+        "type": "number"
+       },
+       "width_mm": {
+        "type": "number"
+       }
+      },
+      "type": "object"
+     },
      "width_mm": {
       "type": "number"
      }
@@ -1704,5 +1733,5 @@
    "tier": "R2"
   }
  },
- "toolset_version": "0.7.0"
+ "toolset_version": "0.8.0"
 }

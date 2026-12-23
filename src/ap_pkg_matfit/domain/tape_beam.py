@@ -85,7 +85,7 @@ def _positive(value: float) -> bool:
 def _check(case: BeamCase, law: ModeLaw) -> None:
     if case.kind not in ("dcb", "enf"):
         raise _invalid(f"시험 종류는 dcb 또는 enf여야 합니다: {case.kind!r}")
-    named = [("팔 탄성계수", case.e_mpa), ("시편 폭", case.width_mm), ("팔 두께", case.arm_mm),
+    named = [("판 탄성계수", case.e_mpa), ("시편 폭", case.width_mm), ("판 두께", case.arm_mm),
              ("테이프 두께", case.tape_mm), ("균열 길이", case.crack_mm), ("붙은 길이", case.bonded_mm)]
     if case.kind == "enf":
         named.append(("받침 사이 거리의 반", case.half_span_mm))

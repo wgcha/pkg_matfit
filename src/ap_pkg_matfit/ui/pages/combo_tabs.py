@@ -19,6 +19,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
+from ap_pkg_matfit.domain.geometry import is_imported
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.test_panel import FitTable, say
@@ -39,7 +40,7 @@ MATRIX_HINT = "칸을 고르고 Enter(또는 더블클릭)하면 그 시험 레�
 
 def package_makeup(pkg: Any) -> str:
     """구성 칸: '적층 n층' / '블록 n' / '가져온 모델'."""
-    if getattr(pkg, "kind", "layered") != "layered":
+    if is_imported(pkg):
         return "가져온 모델"
     blocks = getattr(pkg, "blocks", ()) or ()
     if len(blocks) >= 2:
@@ -91,7 +92,7 @@ class AppliesTable(QWidget):
         self.packages: list[str] = []
         self.applies: list[str] = []
         self._filling = False
-        self.table = FitTable(APPLIES_COLUMNS, "프로젝트에 PKG가 없습니다. PKG 탭에서 만드세요.")
+        self.table = FitTable(APPLIES_COLUMNS, "프로젝트에 PKG가 없습니다. 시편 설계 탭에서 만드세요.")
         self.table.set_caps(APPLIES_CAPS)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)    # 글 칸은 읽기, ☑만 Space·클릭으로

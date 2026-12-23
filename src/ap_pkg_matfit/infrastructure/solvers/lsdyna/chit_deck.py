@@ -39,6 +39,7 @@ from ap_pkg_matfit.domain.chit_mesh import (
 from ap_pkg_matfit.domain.chit_spec import ElasticSpec, RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.friction import friction_fields
+from ap_pkg_matfit.domain.geometry import is_imported
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.mesh import MeshResult, PartInfo
 from ap_pkg_matfit.domain.package_import import package_source_rel
@@ -319,7 +320,7 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
                package_source: bytes | None = None) -> str:
     """생성 파트 `model.k`(레시피·MID 매핑에만 의존). 층 MID = mid_map, 고정구·PCB·팁 = mid + 100 + k.
     가져온 패키지(kind=imported, 단계 9)는 원본 바이트(package_source)에서 재번호 카드를 옮긴다."""
-    if recipe.package.kind == "imported":
+    if is_imported(recipe.package):
         if package_source is None:
             raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 패키지 model.k에는 원본 .k가 필요하다")
         return _imported_model_text(recipe, mesh, mid_map, package_source)
@@ -667,7 +668,7 @@ def build(files: LocalProjectFiles, encoder: MaterialEncoder, case: SimulationCa
                           detail=(("recipe_id", recipe.recipe_id), ("rig_id", recipe.rig.rig_id)))
     src = None
     imp = recipe.package.imported
-    if recipe.package.kind == "imported" and imp is not None:       # 단계 9: 원본은 inputs/packages에 보관
+    if is_imported(recipe.package) and imp is not None:       # 단계 9: 원본은 inputs/packages에 보관
         rel = package_source_rel(recipe.package.package_id, imp.source_sha256)
         if not files.exists(rel):
             raise MatfitError(ErrorCode.NOT_FOUND, f"가져온 패키지 원본 없음: {rel}")

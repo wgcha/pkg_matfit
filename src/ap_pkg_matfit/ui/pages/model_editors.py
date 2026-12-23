@@ -157,6 +157,24 @@ def _package_errors(pkg: PackageSpec) -> tuple[Issue, ...]:
     return tuple(i for i in issues if i.severity == "error")
 
 
+PKG_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PKG_ID_MAX = 21                 # 새 PKG·시편 ID 최대 글자 수(조합 ID 규칙, ProjectService.update_package와 같다)
+PKG_ID_TIP = f"영문 소문자·숫자·_·-, 첫 글자는 소문자나 숫자, {PKG_ID_MAX}자 이내"
+
+
+def check_package_id(package_id: str, taken: set[str], what: str = "PKG") -> str:
+    """새 ID 검사: 형식·길이·중복. what = 글에 쓰는 이름("PKG" | "시편"). 문제가 없으면 "", 있으면 안내 글."""
+    if not package_id:
+        return f"새 {what} ID를 입력하세요(예: pkg_b)."
+    if not PKG_ID_RE.fullmatch(package_id):
+        return f"{what} ID 형식 오류: {package_id!r} — {PKG_ID_TIP}"
+    if len(package_id) > PKG_ID_MAX:
+        return f"{what} ID는 {PKG_ID_MAX}자 이내여야 합니다({len(package_id)}자)."
+    if package_id in taken:
+        return f"이미 있는 {what} ID입니다: {package_id}"
+    return ""
+
+
 def issue_summary(issues: tuple[Issue, ...] | list[Issue]) -> str:
     """검사 결과 한 줄: 첫 문구 + " 외 N건"(없으면 "")."""
     if not issues:

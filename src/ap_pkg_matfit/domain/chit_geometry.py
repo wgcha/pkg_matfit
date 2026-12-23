@@ -38,7 +38,10 @@ from .geometry import (
     block_centers,
     block_layer_indices,
     block_z_ranges,
+    is_imported,
+    is_layered,
     package_height,
+    package_test_issue,
     validate_package,
 )
 from .rig import (
@@ -54,6 +57,7 @@ from .rig import (
     to_canonical,
 )
 from .specimens import ImpactorSpec
+from .test_kinds import CHIT_IMPACT
 from .tests import TestSetup
 from .package_import import side_mount_suspect
 
@@ -118,7 +122,7 @@ def package_extent(spec: ChitSpec, pkg: PackageSpec) -> tuple[float, float]:
 
 def _local_offsets(pkg: PackageSpec) -> tuple[float, float]:
     imp = pkg.imported
-    if pkg.kind == "imported" and imp is not None:
+    if is_imported(pkg) and imp is not None:
         return float(imp.placement.offset_x_mm), float(imp.placement.offset_y_mm)
     return 0.0, 0.0
 
@@ -287,6 +291,9 @@ def validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
 
 
 def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
+    unfit = package_test_issue(pkg, CHIT_IMPACT.test_id)
+    if unfit is not None:           # 이 시험에 쓸 수 없는 시편(테이프): 아래 치수 검사는 뜻이 없다
+        return (unfit,)
     issues: list[Issue] = list(validate_package(pkg))
 
     def bad(path: str, msg: str) -> None:
@@ -389,7 +396,7 @@ def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     ca, cb = float(spec.placement.offset_a_mm), float(spec.placement.offset_b_mm)
     pkg_a = (ca - pa / 2, ca + pa / 2)
     pkg_b = (cb - pb / 2, cb + pb / 2)
-    if pkg.kind == "imported":          # 단계 9: 국소 오프셋을 반영한 실제 외곽
+    if is_imported(pkg):          # 단계 9: 국소 오프셋을 반영한 실제 외곽
         H = package_height(pkg)
         a0, a1, b0, b1 = package_footprint(spec, pkg)
         pkg_a, pkg_b = (a0, a1), (b0, b1)
@@ -436,10 +443,10 @@ def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
 
 def _side_mount_hint(pkg: PackageSpec, H: float) -> str:
     """가져온 모델 높이가 가로·세로보다 크면(장착면이 옆면으로 잡힘) 고칠 곳 안내. 아니면 ""."""
-    if pkg.kind != "imported" or not side_mount_suspect(pkg.length_mm, pkg.width_mm, H):
+    if not is_imported(pkg) or not side_mount_suspect(pkg.length_mm, pkg.width_mm, H):
         return ""
     return (f" · 가져온 모델 높이가 가로·세로({float(pkg.length_mm):.6g} × {float(pkg.width_mm):.6g} mm)보다 크다: "
-            "장착면이 옆면으로 잡힌 것 같다 — PKG 탭 '장착면'에서 두께 방향 면(솔더볼 쪽)을 고르라")
+            "장착면이 옆면으로 잡힌 것 같다 — 시편 설계 탭 '장착면'에서 두께 방향 면(솔더볼 쪽)을 고르라")
 
 
 # ---------------------------------------------------------------- 조립
@@ -476,7 +483,7 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
         rig_board = BoxPart(f"rig_pcb_{bp.pid}", "board", f"rig:{bp.pid}", tuple(float(v) for v in blo),  # type: ignore[arg-type]
                             tuple(float(v) for v in bhi))  # type: ignore[arg-type]
         pcb_bot, pcb_top = float(blo[0]), float(bhi[0])
-        if pkg.kind == "imported":
+        if is_imported(pkg):
             fa0, fa1, fb0, fb1 = package_footprint(spec, pkg)
         else:
             fa0, fa1, fb0, fb1 = ca - pa / 2, ca + pa / 2, cb - pb / 2, cb + pb / 2
@@ -491,7 +498,7 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
         b0, b1 = p.offset_b_mm - p.size_b_mm / 2, p.offset_b_mm + p.size_b_mm / 2
         window, window_n0 = None, None
         if spec.side == "rear":       # 윗면 홈: a = 패키지 중심 ± 폭/2, b = 받침판 전체, 깊이 = 패키지 높이
-            if pkg.kind == "imported":
+            if is_imported(pkg):
                 fa0, fa1, _fb0, _fb1 = package_footprint(spec, pkg)
                 h = package_height(pkg)
             elif pkg.blocks:          # 블록: 홈 폭·위치는 블록 0, 깊이 = 최대 윗면(가장 높은 블록만 홈 바닥에 닿음)
@@ -528,7 +535,7 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
     if pkg.blocks:                      # 다단 블록(단계 16 PR B)
         return _block_assembly(config, spec, pkg, origin, mount, boxes, rig_board, pcb_bot, pcb_top)
     z = [0.0]
-    if pkg.kind == "imported":          # 단계 9: 가져온 모델 전체를 외곽 상자 하나로(검사·대리 모델용)
+    if is_imported(pkg):          # 단계 9: 가져온 모델 전체를 외곽 상자 하나로(검사·대리 모델용)
         z.append(package_height(pkg))
     else:
         for la in pkg.layers:
@@ -539,11 +546,11 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
     else:
         layer_n = tuple(pcb_bot - zz for zz in z)
         target_n, target = pcb_top, "pcb"
-    if pkg.kind == "imported":
+    if is_imported(pkg):
         a0, a1, b0, b1 = package_footprint(spec, pkg)
         n0, n1 = sorted((layer_n[0], layer_n[1]))
         boxes.append(BoxPart(IMPORTED_BOX, "layer", f"imported:{pkg.package_id}", (n0, a0, b0), (n1, a1, b1)))
-    for k, la in enumerate(pkg.layers if pkg.kind != "imported" else ()):
+    for k, la in enumerate(pkg.layers if not is_imported(pkg) else ()):
         n0, n1 = sorted((layer_n[k], layer_n[k + 1]))
         boxes.append(BoxPart(la.name, "layer", la.material, (n0, ca - pa / 2, cb - pb / 2),
                              (n1, ca + pa / 2, cb + pb / 2)))
@@ -666,7 +673,7 @@ def chit_warnings(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     """검사 실패가 아닌 CHIT 형상 경고(severity="warning"). 블록 PKG 전면에서 팁 꼭짓점 높이를 정하는 블록(apex
     최대 항)이 팁 축을 덮지 않으면(d_b > 0) 팁이 그 블록 모서리에 먼저 닿는다. 블록이 없거나 후면이거나 사양
     오류가 있으면 ()."""
-    if pkg.kind != "layered" or not getattr(pkg, "blocks", ()) or spec.side != "front":
+    if not is_layered(pkg) or not getattr(pkg, "blocks", ()) or spec.side != "front":
         return ()
     if any(i.severity == "error" for i in validate_chit(spec, pkg)):
         return ()

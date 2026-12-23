@@ -15,7 +15,7 @@ from ap_pkg_matfit.domain.curves import (
     metric_summary,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec, material_modes
+from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, package_test_issue
 from ap_pkg_matfit.domain.rig import RigMesh
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
@@ -194,8 +194,8 @@ class VirtualTestService:
             pkg = project.package(pid)
             if pkg is None:
                 bad(path, f"알 수 없는 패키지: {pid}", ErrorCode.NOT_FOUND)
-            elif pkg.kind != "layered" and spec.test_id not in IMPORTED_TESTS:
-                bad(path, f"패키지 {pid}: {IMPORTED_UNSUPPORTED_MSG}")
+            elif (unfit := package_test_issue(pkg, spec.test_id)) is not None:
+                bad(path, f"패키지 {pid}: {unfit.message}")
         try:
             self._catalog.mesh(spec.mesh_id)
         except MatfitError as e:

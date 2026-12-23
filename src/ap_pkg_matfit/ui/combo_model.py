@@ -146,7 +146,7 @@ def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], 
         elif (fresh and pv.passed) or st == "확정":    # type: ignore[union-attr]
             ok += 1
     if pkg_dirty:
-        s2 = Step(REDO, "PKG 미저장", "PKG 탭에서 [PKG 저장]")
+        s2 = Step(REDO, "PKG 미저장", "시편 설계 탭에서 [PKG 저장]")
     elif not n:
         s2 = Step(TODO, "대상 PKG 없음", "대상 PKG 탭에서 켜세요")
     elif bad:
@@ -240,6 +240,17 @@ def redo_notice(statuses: Sequence[Any]) -> str:
     if not parts:
         return ""
     return "⚠ 다시 확정 필요 — " + "; ".join(parts) + ". [시험 레시피 확정]으로 다시 확정하세요(그 전에는 실행이 막힙니다)."
+
+
+def keep_known(methods: Mapping[str, Any], statuses: Sequence[Any],
+               packages: Sequence[Any]) -> tuple[dict[str, Any], tuple[Any, ...]]:
+    """(방법, 조합 상태)에서 대상 PKG를 이 화면의 PKG 목록에 있는 것만 남긴다. 파일의 `applies_to`에 테이프 시편이나 지운
+    PKG가 남아 있어도(예전 저장·바깥 편집) 화면에서 뺄 수 없는 그 조합이 ③ PKG별 확정을 막지 않게 한다. PKG 없는 사유
+    행은 그대로. 파일은 대상 체크를 다음에 저장할 때 정리된다(`check_applies_to`)."""
+    known = {p.package_id for p in packages}
+    keep = {mid: m if known.issuperset(m.applies_to) else
+            replace(m, applies_to=tuple(p for p in m.applies_to if p in known)) for mid, m in methods.items()}
+    return keep, tuple(s for s in statuses if not s.package_id or s.package_id in known)
 
 
 def method_label(method_id: str, statuses: Sequence[Any]) -> str:

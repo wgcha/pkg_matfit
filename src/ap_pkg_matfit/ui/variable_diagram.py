@@ -2,7 +2,8 @@
 
 3점굽힘(`BendDiagram`)·소형충격(`ChitDiagram`)이 같은 색·같은 치수선·같은 설명 줄을 쓴다. 축척은 맞추지 않은
 설명용 그림이다. 포커스된 칸(`set_focus_key`)은 빨간 굵은 치수선으로 그리고, 아래 설명 줄에 정의와 현재 값을 보인다.
-시험별 도식은 `describe(key)`(설명)와 `paint_views(p, left, right)`(그림 두 칸)만 채운다.
+시험별 도식은 `describe(key)`(설명)와 `paint_views(p, left, right)`(그림 두 칸)만 채운다. 그림 두 칸은 좌우 반반이고, 다르게
+놓을 도식(테이프 시편: 위아래)은 `view_rects(w, h)`를 바꾼다.
 """
 from __future__ import annotations
 
@@ -131,19 +132,22 @@ class VariableDiagram(QWidget):
             p.drawLine(QPointF(x, y), QPointF(x - 6, y + 6))
 
     # ---------------------------------------------------------------- 그림
+    def view_rects(self, w: float, h: float) -> tuple[QRectF, QRectF]:
+        """그림 두 칸의 자리(기본 = 좌우 반반). 제목은 칸 바로 위 20 px, 설명 줄은 맨 아래 `CAPTION_HEIGHT`에 그린다."""
+        top, height = 22, h - 22 - CAPTION_HEIGHT
+        return QRectF(8, top, w / 2 - 16, height), QRectF(w / 2 + 8, top, w / 2 - 16, height)
+
     def paintEvent(self, _ev) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.fillRect(self.rect(), QColor("#FFFFFF"))
         w, h = self.width(), self.height()
         cap = CAPTION_HEIGHT
-        left = QRectF(8, 22, w / 2 - 16, h - 22 - cap)
-        right = QRectF(w / 2 + 8, 22, w / 2 - 16, h - 22 - cap)
-        lt, rt = self.view_titles()
+        left, right = self.view_rects(w, h)
         p.setPen(INK)
         p.setFont(self.font())
-        p.drawText(QRectF(8, 2, w / 2 - 16, 18), Qt.AlignLeft, lt)
-        p.drawText(QRectF(w / 2 + 8, 2, w / 2 - 16, 18), Qt.AlignLeft, rt)
+        for r, title in zip((left, right), self.view_titles()):
+            p.drawText(QRectF(r.x(), r.y() - 20, r.width(), 18), Qt.AlignLeft, title)
         p.save()
         self.paint_views(p, left, right)
         p.restore()

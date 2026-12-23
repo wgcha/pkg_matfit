@@ -4,7 +4,8 @@
 비교용). 목록은 계약 `stage20-agent-tools.md` §10.3·§10.4(프로그램 단위 도구 project_recent·project_open, 둘 다 core)와
 A2 §9.3(0.5.0: 모델·데이터·계획·실행·사람 요청·`project_create` 25개, 그중 core 8개 → full 42 / core 22), 단계 22 K5
 §9.1(0.6.0: 재료 지식 4개, 그중 core 2개 `plausibility_check`·`material_propose` → full 46 / core 24), 단계 25
-`stage25-recipe-library.md` §10(0.7.0: 시험 레시피 라이브러리 2개, core 없음 → full 48 / core 24)."""
+`stage25-recipe-library.md` §10(0.7.0: 시험 레시피 라이브러리 2개, core 없음 → full 48 / core 24). 단계 27 T2-1
+`stage27b-coupon-tab.md` §6(0.8.0)은 `package_patch`의 선택 필드 `tape`만 더했다."""
 from __future__ import annotations
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError

@@ -29,7 +29,7 @@ from ap_pkg_matfit.domain.chit_spec import (
     ChitAssembly, IdPlan, LoadType, RigMethod, RigRecipe, RigRecipeDraft, Side, package_geometry_hash, recipe_hash,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec
+from ap_pkg_matfit.domain.geometry import PackageSpec, is_imported
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
 from ap_pkg_matfit.domain.refs import ArtifactRef
@@ -334,7 +334,7 @@ class RigRecipeLink(RecipeLink):
             geo = chit_geometry(eff, setup)
             assert geo.chit is not None
             imported_mesh = None
-            if package.kind == "imported":
+            if is_imported(package):
                 if builder.package_mesh is None:
                     raise MatfitError(ErrorCode.INVALID_INPUT, internal_error("가져온 패키지 메쉬 로더가 연결되지 않음"))
                 imported_mesh = builder.package_mesh(package)
@@ -421,7 +421,7 @@ class RigRecipeService:
         rec, pkg = self._check(draft)
         fixed = _fixed_parts(rec, draft)
         asm = build_assembly(draft.rig, fixed, draft.chit, pkg)
-        if pkg.kind == "imported":          # 단계 9: 가져온 패키지 원본 메쉬
+        if is_imported(pkg):          # 단계 9: 가져온 패키지 원본 메쉬
             from .package_import import load_package_mesh
             mesh, ids = mesh_chit(asm, draft.chit.mesh, draft.ids, rec.model.id_use, fixed, package=pkg,
                                   chit=draft.chit, imported_mesh=load_package_mesh(self._files, pkg))
@@ -465,7 +465,7 @@ class RigRecipeService:
         )
         mid_map = card_context_for(base_card_context(MODEL_SOLVER_REF, pkg), recipe).mid_map
         try:
-            if pkg.kind == "imported":
+            if is_imported(pkg):
                 from .package_import import load_package_source
                 model_bytes: bytes | None = self._io.write_model(
                     recipe, preview.mesh, mid_map, package_source=load_package_source(self._files, pkg))  # type: ignore[call-arg]

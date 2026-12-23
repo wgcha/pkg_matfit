@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QFormLayo
                                QHeaderView, QLabel,
                                QLineEdit, QPushButton, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.domain.geometry import is_imported
 from ap_pkg_matfit.domain.package_import import (
     MOUNT_FACES, ROTATIONS, ImportedPlacement, PartLink, preview_surface, side_mount_suspect,
 )
@@ -133,7 +134,7 @@ class PackageImportPanel(QWidget):
     # ---- 목록
     def imported_packages(self) -> list[Any]:
         try:
-            return [p for p in self._app.project_service.load().packages if p.kind == "imported"]
+            return [p for p in self._app.project_service.load().packages if is_imported(p)]
         except Exception:  # noqa: BLE001
             return []
 

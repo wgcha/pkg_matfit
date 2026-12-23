@@ -11,14 +11,17 @@ from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
 from .hashing import OMIT_DEFAULT
 from .package_import import ImportedPackage, PackageKind, validate_imported_config
+from .tape_coupon import TapeCoupon, coupon_issues
 from .tests import JigProfile, TestSetup
 
 if TYPE_CHECKING:   # chit_spec이 이 모듈(PackageSpec)을 import하므로 순환을 피한다
     from .chit_spec import ChitAssembly
 
 _MATERIAL_RE = re.compile(r"^[a-z0-9_]+$")
+_COUPON_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
-MaterialMode = Literal["auto", "elastic", "plastic", "plastic_erosion"]
+# "cohesive"는 테이프 시편(kind="tape")의 파생 층에만 있다: 저장 파일을 읽을 수 있게 타입에만 둔다.
+MaterialMode = Literal["auto", "elastic", "plastic", "plastic_erosion", "cohesive"]
 # 층 입력으로 받는 모드. 유효 모드(`material_cards.effective_material_modes`)에는 원본 재료카드 "card"가 더 있다(단계 18).
 LAYER_MATERIAL_MODES: tuple[str, ...] = ("auto", "elastic", "plastic", "plastic_erosion")
 MATERIAL_MODES: tuple[str, ...] = (*LAYER_MATERIAL_MODES, "card")
@@ -58,7 +61,9 @@ class Block:
 class PackageSpec:
     """`kind="layered"`: 층 적층(기존). `kind="imported"`: 가져온 .k 조립(단계 9) — `layers`는 연결 재료 키마다
     1개인 '재료 슬롯'(두께 합 = 패키지 높이), length/width = 배치 회전 뒤 장착면 투영 bbox(파생값).
-    `blocks`(단계 16)가 있으면 다단 블록 PKG: `blocks[0]` = PKG 외곽(length/width), `layers`는 블록 순서로 평탄화."""
+    `blocks`(단계 16)가 있으면 다단 블록 PKG: `blocks[0]` = PKG 외곽(length/width), `layers`는 블록 순서로 평탄화.
+    `kind="tape"`: 테이프 시편(단계 27 T2-1) — `tape`가 원본이고 length/width·`layers`(판·테이프·판)는 거기서 늘 다시
+    만드는 파생값이다. 만들 때는 `tape_package`만 쓴다."""
     package_id: str
     length_mm: float
     width_mm: float
@@ -66,15 +71,58 @@ class PackageSpec:
     kind: PackageKind = "layered"
     imported: ImportedPackage | None = None
     blocks: tuple[Block, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    tape: TapeCoupon | None = field(default=None, metadata={OMIT_DEFAULT: True})
+
+    def __post_init__(self) -> None:
+        c = self.tape
+        if not is_tape(self) or c is None:
+            return
+        layers = (Layer("arm_lower", c.arm_thickness_mm, c.arm_material, material_model="elastic"),
+                  Layer("tape", c.tape_thickness_mm, c.tape_material, material_model="cohesive"),
+                  Layer("arm_upper", c.arm_thickness_mm, c.arm_material, material_model="elastic"))
+        for name, value in (("length_mm", c.length_mm), ("width_mm", c.width_mm), ("layers", layers)):
+            object.__setattr__(self, name, value)
+
+
+def tape_package(package_id: str, coupon: TapeCoupon) -> PackageSpec:
+    """테이프 시편을 프로젝트에 저장하는 모양으로 싼다."""
+    return PackageSpec(package_id, coupon.length_mm, coupon.width_mm, (), "tape", tape=coupon)
+
+
+def is_layered(pkg: PackageSpec) -> bool:
+    """적층 PKG(블록 PKG 포함)인가."""
+    return pkg.kind == "layered"
+
+
+def is_imported(pkg: PackageSpec) -> bool:
+    """가져온 모델 PKG인가."""
+    return pkg.kind == "imported"
+
+
+def is_tape(pkg: PackageSpec) -> bool:
+    """테이프 시편인가."""
+    return pkg.kind == "tape"
 
 
 IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1",)
 IMPORTED_UNSUPPORTED_MSG = ("가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 "
                             "지지·압자 접촉면과 스팬 검사가 정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
+TAPE_UNSUPPORTED_MSG = "테이프 시편은 이 시험에 쓸 수 없습니다 — PKG를 고르세요"
+
+
+def package_test_issue(pkg: PackageSpec, test_id: str) -> Issue | None:
+    """이 PKG·시편을 그 시험에 쓸 수 있으면 None, 없으면 이유(시험과 시편의 짝은 이 함수만 정한다)."""
+    if is_tape(pkg):
+        msg = TAPE_UNSUPPORTED_MSG
+    elif is_imported(pkg) and test_id not in IMPORTED_TESTS:
+        msg = IMPORTED_UNSUPPORTED_MSG
+    else:
+        return None
+    return Issue(ErrorCode.INVALID_INPUT, "package.kind", msg)
 
 
 def package_height(pkg: PackageSpec) -> float:
-    if pkg.kind == "imported" and pkg.imported is not None:
+    if is_imported(pkg) and pkg.imported is not None:
         return float(pkg.imported.height_mm)
     if getattr(pkg, "blocks", ()):
         return max(top for _, top in block_z_ranges(pkg))
@@ -187,7 +235,10 @@ def _pos(x: object) -> bool:
 
 def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
     """패키지 자체 검사(모두 INVALID_INPUT): 길이·폭 양수, 1 ≤ 층 수 ≤ MAX_LAYERS, 층 이름 중복,
-    두께 양수, 재료 키 형식, 재료 모드 값. 같은 재료의 모드 일치는 `material_modes`가 검사한다."""
+    두께 양수, 재료 키 형식, 재료 모드 값. 같은 재료의 모드 일치는 `material_modes`가 검사한다.
+    테이프 시편은 시편 검사만 하고, 저장을 막지 않는 경고는 `tape_coupon.coupon_issues`로 따로 읽는다."""
+    if is_tape(pkg):
+        return _validate_tape(pkg)
     issues: list[Issue] = []
 
     def bad(path: str, msg: str) -> None:
@@ -212,27 +263,53 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
             bad(f"package.layers[{i}].material", f"재료 이름 형식 오류: {la.material!r}")
         if la.material_model not in LAYER_MATERIAL_MODES:
             bad(f"package.layers[{i}].material_model", f"알 수 없는 재료 모드: {la.material_model!r}")
-    kind = getattr(pkg, "kind", "layered")
-    if kind == "imported":
+    if is_imported(pkg):
         if pkg.imported is None:
             bad("package.imported", "kind=imported에는 가져온 모델 정보가 필요하다")
         else:
             issues.extend(validate_imported_config(pkg.imported, pkg.length_mm, pkg.width_mm))
             if sorted(la.material for la in pkg.layers) != list(pkg.imported.link_keys()):
                 bad("package.layers", "가져온 패키지의 재료 자리가 연결 재료 이름과 다르다")
-    elif kind == "layered":
+    elif is_layered(pkg):
         if pkg.imported is not None:
             bad("package.imported", "kind=layered에는 가져온 모델 정보가 없어야 한다")
     else:
-        bad("package.kind", f"알 수 없는 패키지 종류: {kind!r}")
+        bad("package.kind", f"알 수 없는 패키지 종류: {pkg.kind!r}")
+    if pkg.tape is not None:
+        bad("package.tape", "PKG에는 테이프 시편 정보를 함께 둘 수 없습니다")
     if blocks:
-        if kind == "imported":
+        if is_imported(pkg):
             bad("package.blocks", "가져온 패키지(kind=imported)에는 블록을 둘 수 없다")
         _validate_blocks(pkg, bad)
     else:
         for i, la in enumerate(pkg.layers):
             if getattr(la, "block", 0) != 0:
                 bad(f"package.layers[{i}].block", f"블록이 없는 PKG의 층 block은 0이어야 한다: {la.block!r}")
+    return tuple(issues)
+
+
+def _validate_tape(pkg: PackageSpec) -> tuple[Issue, ...]:
+    """테이프 시편의 오류(모두 INVALID_INPUT, 치수·재료 경로 `package.tape.<칸>`). 경고는 빼고 돌려준다."""
+    issues: list[Issue] = []
+
+    def bad(path: str, msg: str) -> None:
+        issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
+
+    if not isinstance(pkg.package_id, str) or not _COUPON_ID_RE.fullmatch(pkg.package_id):
+        bad("package.package_id", f"시편 ID는 영문 소문자나 숫자로 시작하고 영문 소문자·숫자·_·-만 쓸 수 있습니다"
+                                  f"(64자까지, 넣은 값 {pkg.package_id!r})")
+    if pkg.tape is None:
+        bad("package.tape", "테이프 시편의 치수와 재료가 없습니다")
+    else:
+        issues += [i for i in coupon_issues(pkg.tape, "package.tape") if i.severity == "error"]
+        for name in ("arm_material", "tape_material"):
+            material = getattr(pkg.tape, name)
+            if not isinstance(material, str) or not _MATERIAL_RE.fullmatch(material):
+                bad(f"package.tape.{name}", f"재료 이름에는 영문 소문자·숫자·_만 쓸 수 있습니다(넣은 값 {material!r})")
+    if pkg.imported is not None:
+        bad("package.imported", "테이프 시편에는 가져온 모델을 함께 둘 수 없습니다")
+    if pkg.blocks:
+        bad("package.blocks", "테이프 시편에는 블록을 둘 수 없습니다")
     return tuple(issues)
 
 
@@ -346,7 +423,10 @@ def _validate_blocks(pkg: PackageSpec, bad) -> None:  # noqa: ANN001
 
 def material_modes(pkg: PackageSpec) -> tuple[tuple[str, MaterialMode], ...]:
     """재료 키 → 모드(재료 키 정렬, "auto" 재료는 생략). 같은 재료 키의 층끼리 모드가 다르거나
-    모드 값이 잘못되면 INVALID_INPUT(path "package.layers[i].material_model")."""
+    모드 값이 잘못되면 INVALID_INPUT(path "package.layers[i].material_model"). 테이프 시편은 모드가 시편에서 정해지므로
+    검사 없이 판 = elastic, 테이프 = cohesive다(재료 이름은 `validate_package`가 본다)."""
+    if is_tape(pkg):
+        return tuple(sorted({la.material: la.material_model for la in pkg.layers}.items()))
     seen: dict[str, tuple[int, str]] = {}
     issues: list[Issue] = []
     for i, la in enumerate(pkg.layers):
@@ -415,7 +495,7 @@ def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
 
 def validate_setup(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
     """메쉬 없이 시험 설정이 이 PKG에 맞는지만 검사한다(지그 치수·span·스팬 이동 등). PKG 자체 문제는 뺀다."""
-    if pkg.kind != "layered":
+    if not is_layered(pkg):
         return []
     own = set(validate_package(pkg))
     return [i for i in _validate(pkg, setup) if i not in own]
@@ -424,7 +504,7 @@ def validate_setup(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
 def setup_warnings(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
     """검사 실패가 아닌 형상 경고(severity="warning"). 블록 PKG 전면에서 가압선 열린 구간 (x − R, x + R) 안에
     블록 엣지가 있으면 경고한다(엣지 = x ± R은 경고 없음). 블록이 없거나 형상 오류가 있으면 빈 목록."""
-    if pkg.kind != "layered" or not getattr(pkg, "blocks", ()) or _validate(pkg, setup):
+    if not is_layered(pkg) or not getattr(pkg, "blocks", ()) or _validate(pkg, setup):
         return []
     return [i for i in _block_layout(pkg, setup)[1] if i.severity == "warning"]
 
@@ -564,9 +644,9 @@ def _build_block_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
 
 
 def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
-    if pkg.kind != "layered":
-        raise MatfitError(ErrorCode.INVALID_INPUT, IMPORTED_UNSUPPORTED_MSG,
-                          issues=(Issue(ErrorCode.INVALID_INPUT, "package.kind", IMPORTED_UNSUPPORTED_MSG),))
+    if not is_layered(pkg):
+        msg = TAPE_UNSUPPORTED_MSG if is_tape(pkg) else IMPORTED_UNSUPPORTED_MSG
+        raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "package.kind", msg),))
     issues = _validate(pkg, setup)
     if issues:
         raise MatfitError(ErrorCode.INVALID_INPUT, "형상 입력이 올바르지 않다", issues=tuple(issues))
