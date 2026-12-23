@@ -297,6 +297,6 @@ def register(self, kind, method_id, recipe_id, new: bool, base_rev, note="") -> 
 
 서버 안내문(`mcp_server.instructions`)의 설정 흐름에 `recipe_library_list → recipe_library_load`를 `combo_status` 앞에 한 번 넣는다(한국어 한 줄·영어 한 줄). 영어 줄의 순서도 한국어와 같다(불러오기 → 확정).
 
-**서비스 보완**(화면에도 적용): 읽을 수 없는 방법 파일이 있으면 그 방법이 어떤 시험기를 쓰는지 모르므로 모든 시험기를 쓰는 것으로 보고 `conflict`로 판정한다(조용히 `apply`하지 않는다). 라이브러리 폴더 오류 글에는 절대 경로를 넣지 않는다(오류 종류와 라이브러리 안 상대 경로만). 읽기 함수 `kinds`·`rig_ids`·`method_rig_id`·`method_statuses`를 더한다.
+**서비스 보완**(화면에도 적용): 읽을 수 없는 방법 파일이 있으면 그 방법이 어떤 시험기를 쓰는지 모르므로 모든 시험기를 쓰는 것으로 보고 `conflict`로 판정한다(조용히 `apply`하지 않는다). 라이브러리 폴더 오류 글에는 절대 경로를 넣지 않는다(오류 종류와 라이브러리 안 상대 경로만). 읽기 함수 `kinds`·`uses_rigs`·`rig_ids`·`method_rig_id`·`method_statuses`와 `LoadPlan.rig_id_used`(고른 `rig_id`로 채웠는가)·`LoadResult.added_rig`(새로 더한 시험기 ID)를 더한다. 읽을 수 없는 방법은 `shared`·`affected`에 넣지 않고 `warnings`로 알린다. 방법 목록에는 있는데 파일이 없는 것도 읽을 수 없는 것으로 센다.
 
 **시험**: `tests/integration/test_agent_tools_recipe_library.py` — 기본 5개 목록과 `targets`, 사용자 v2 등록 뒤 `methods[].newer`, 숨긴 것 제외, 손상 항목 격리, 지원하지 않는 kind; 불러오기 → `combo_confirm`까지 이어짐(굽힘·소형충격), 여러 개 중 하나 실패, 시험기 설정이 다를 때 `add`(원래 시험기와 확정 조합 그대로), 해시 틀림 → CONFLICT, `read_only` → POLICY_DENIED, 없는 PKG·시험기, 감사 `created`, 저장 뒤 예외가 나도 앞 결과가 남음, 읽을 수 없는 방법이 있을 때 `add`, `rig_changes`, 쓰지 않은 `rig_id` 경고, 깨진 시험기가 있어도 굽힘은 됨, 오류 글에 절대 경로 없음, 목록 호출이 파일을 하나도 바꾸지 않음. `test_agent_compat`·`schema_*`·`mcp`·`workspace`·`r0`·`e2e_a2`의 개수·버전 갱신, 호환 스냅샷 재생성(기존 46개 항목은 그대로).
