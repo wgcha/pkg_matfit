@@ -254,3 +254,190 @@ def test_old_raw_linked_project_verify_preview_matches_submit(template, tmp_path
     snap = json.loads((env.root / "runs" / str(rid) / "snapshot" / "plan.json").read_bytes())
     raws = {(v["variant_id"], c["material"]) for v in snap["plan"]["variants"] for c in v.get("raw_cards", ())}
     assert raws == {("base", "emc"), ("same", "emc")}
+
+
+# ---------------------------------------------------------------- 결정 1: 승인 최적화 등록 카드의 fit_values(초기값)
+
+RID = "run-20261214T090000Z-a1b2c3"
+FIT = {"die.rho": 2.33e-9, "die.nu": 0.28, "die.static_e": 1.25e5, "die.dynamic_e": 1.4e5,
+       "emc.rho": 2.0e-9, "emc.nu": 0.3, "emc.static_e": 21234.5678, "emc.dynamic_e": 30123.4,
+       "emc.tens_strain": 0.0312345, "emc.comp_pressure": 120.0,
+       "mold.rho": 1.8e-9, "mold.nu": 0.35, "mold.static_e": 9000.0, "mold.dynamic_e": 12000.0,
+       "mold.swift_k": 150.0, "mold.swift_e0": 0.01, "mold.swift_n": 0.3}
+FIT_MODES = (("die", "elastic"), ("mold", "plastic"))          # emc = auto(층 모드 기본)
+FIT_KEYS = {"die": {"rho", "nu", "static_e", "dynamic_e"},
+            "emc": {"rho", "nu", "static_e", "dynamic_e", "tens_strain", "comp_pressure"},
+            "mold": {"rho", "nu", "static_e", "dynamic_e", "swift_k", "swift_e0", "swift_n"}}
+
+
+def _published(params: dict[str, float]) -> bytes:
+    """발행 카드와 같은 길(재료 모델 resolve rate 기본 dynamic → 인코더, 제목 = 재료 키, MID 1..n)."""
+    from ap_pkg_matfit.application.ports import CardContext
+    from ap_pkg_matfit.domain import units as U
+    state = PlasticErosion().resolve(ParameterSet.of(params), FIT_MODES)
+    ctx = CardContext("lsdyna@1", U.REQUIRED_UNIT_SYSTEM, (("die", 1), ("emc", 2), ("mold", 3)))
+    return Mat024ErosionEncoder().encode(state, ctx).text.encode("utf-8")
+
+
+def _fit_of(mat: str, params: dict[str, float] = FIT) -> dict[str, float]:
+    return {k.partition(".")[2]: v for k, v in params.items() if k.partition(".")[0] == mat}
+
+
+def _meta(lib_root: Path, card_id: str) -> dict:
+    return json.loads((lib_root / CARDS_DIR / card_id / "card.json").read_bytes())
+
+
+def test_register_approved_stores_fit_values_and_keeps_card(tmp_path, lib_root):
+    from ap_pkg_matfit.application.material_card_library import card_id_of
+    lib = build_material_cards(lib_root, FakeClock())
+    data = _published(FIT)
+    got = {e.name.split("_fit_")[0]: e for e in lib.register_approved(data, RID, FIT)}
+    plain = {e.name.split("_fit_")[0]: e for e in
+             build_material_cards(tmp_path / "plain", FakeClock()).register_approved(data, RID)}
+    assert set(got) == {"die", "emc", "mold"}
+    assert [(got[m].kind, got[m].mode) for m in ("die", "emc", "mold")] == \
+        [("value", "elastic"), ("value", "auto"), ("value", "plastic")]
+    for mat, e in got.items():
+        card_k = (lib_root / CARDS_DIR / e.card_id / "card.k").read_text(encoding="utf-8")
+        assert e.card_id == card_id_of(card_k) == plain[mat].card_id                 # card_id = card.k 내용 ID 그대로
+        assert card_k == (tmp_path / "plain" / CARDS_DIR / e.card_id / "card.k").read_text(encoding="utf-8")
+        want = {k: v for k, v in _fit_of(mat).items() if k in FIT_KEYS[mat]}
+        assert set(want) == FIT_KEYS[mat] and _meta(lib_root, e.card_id)["fit_values"] == want
+        assert dict(e.fit_values) == want and dict(e.initial_values) == want
+        assert dict(e.values)["static_e"] == pytest.approx(want["dynamic_e"], rel=1e-6)   # 카드 E = 동적 E
+        assert dict(lib.get(e.card_id).initial_values) == want                     # 읽을 때 확인 통과
+        assert "fit_values" not in _meta(tmp_path / "plain", e.card_id)             # fit 없이 등록 = 예전 형식
+    assert dict(got["emc"].initial_values)["static_e"] == FIT["emc.static_e"]
+
+
+def test_tampered_fit_values_are_ignored_with_reason(tmp_path, lib_root):
+    from ap_pkg_matfit.application.material_card_library import FIT_IGNORED
+    lib = build_material_cards(lib_root, FakeClock())
+    got = {e.name.split("_fit_")[0]: e for e in lib.register_approved(_published(FIT), RID, FIT)}
+    emc = got["emc"]
+    meta_p = lib_root / CARDS_DIR / emc.card_id / "card.json"
+    good = meta_p.read_bytes()
+    fit = _fit_of("emc")
+    fit = {k: v for k, v in fit.items() if k in FIT_KEYS["emc"]}
+    for bad, why in (({**fit, "dynamic_e": 31000.0}, "card.k와 다름"),           # 카드 E가 바뀜
+                     ({**fit, "sigma_y": 50.0}, "카드에 없는 값"),
+                     ({**fit, "zz_unknown": 1.0}, "카드에 없는 값"),
+                     ({**fit, "static_e": 1.0}, "다시 쓰기 실패")):               # 재료 모델 범위 밖
+        meta = json.loads(good)
+        meta["fit_values"] = bad
+        tampered = canonical_json(meta) + b"\n"
+        meta_p.write_bytes(tampered)
+        e = lib.get(emc.card_id)
+        assert e.fit_values == () and e.initial_values == e.values, bad
+        assert e.reasons[-1].startswith(FIT_IGNORED) and why in e.reasons[-1], e.reasons
+        entry, _data, copy_meta = lib.card_files(emc.card_id)                      # 손상 아님: 카드 값으로 적용
+        assert "fit_values" not in json.loads(copy_meta) and copy_meta == canonical_json(entry.as_json()) + b"\n"
+        assert meta_p.read_bytes() == tampered                                    # 읽기만으로는 쓰지 않는다
+    # NaN은 card.json 형식 오류(values와 같은 규칙)
+    meta = json.loads(good)
+    meta["fit_values"] = {**fit, "static_e": float("nan")}
+    meta_p.write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(MatfitError) as err:
+        lib.get(emc.card_id)
+    assert "손상" in err.value.message
+    # 정적 E는 카드에 없으므로(동적 E가 있으면 E = 동적 E) 모델 범위 안의 다른 값은 card.k로 가려낼 수 없다(받음)
+    meta = json.loads(good)
+    meta["fit_values"] = {**fit, "static_e": 20000.0}
+    meta_p.write_bytes(canonical_json(meta) + b"\n")
+    assert dict(lib.get(emc.card_id).fit_values)["static_e"] == 20000.0
+    # 원본 카드에 붙은 fit_values는 쓰지 않는다
+    (raw,) = lib.commit(_write(tmp_path, CURVE_E, "e.k"))
+    raw_p = lib_root / CARDS_DIR / raw.card_id / "card.json"
+    meta = json.loads(raw_p.read_bytes())
+    meta["fit_values"] = {"rho": 7.9e-9}
+    raw_p.write_bytes(canonical_json(meta) + b"\n")
+    r = lib.get(raw.card_id)
+    assert r.fit_values == () and "원본 카드" in r.reasons[-1] and r.initial_values == ()
+    # 인코더 없이 만든 라이브러리는 확인할 수 없어 쓰지 않는다
+    meta_p.write_bytes(good)
+    bare = MaterialCardLibrary(lib._files, LsDynaMaterialCardReader(), FakeClock(), PlasticErosion())  # noqa: SLF001
+    assert bare.get(emc.card_id).fit_values == () and lib.get(emc.card_id).fit_values
+
+
+def test_same_card_from_another_run_keeps_first_fit_values(tmp_path, lib_root):
+    lib = build_material_cards(lib_root, FakeClock())
+    data = _published(FIT)
+    first = {e.name.split("_fit_")[0]: e for e in lib.register_approved(data, RID, FIT)}
+    other = {**FIT, "emc.static_e": 19000.0}                                    # 카드(동적 E) 같고 정적 E만 다름
+    assert _published(other) == data
+    again = {e.name.split("_fit_")[0]: e for e in
+             lib.register_approved(data, "run-20261220T010203Z-ffffff", other)}
+    assert again["emc"].card_id == first["emc"].card_id and again["emc"].fit_values == first["emc"].fit_values
+    assert again["emc"].source_file == f"최적화 승인 {RID}" and len(lib.list()) == 3
+    # 먼저 파일로 가져온(fit_values 없는) 같은 카드에는 등록할 때 더한다(이름·출처 유지)
+    lib2 = build_material_cards(tmp_path / "lib2", FakeClock())
+    lib2.commit_data(data, "published.k", picks={2: "가져온 emc"})
+    (emc,) = [e for e in lib2.register_approved(data, RID, FIT) if e.source_mid == 2]
+    assert (emc.name, emc.source_file) == ("가져온 emc", "published.k")
+    assert dict(emc.fit_values)["static_e"] == FIT["emc.static_e"]
+    assert _meta(tmp_path / "lib2", emc.card_id)["fit_values"]["dynamic_e"] == FIT["emc.dynamic_e"]
+
+
+def test_apply_card_with_fit_values_uses_fitted_static_and_dynamic_e(project, tmp_path):
+    app = project.app()
+    ps = app.project_service
+    got = {e.name.split("_fit_")[0]: e for e in app.material_cards.register_approved(_published(FIT), RID, FIT)}
+    m = ps.apply_material_card("emc", got["emc"].card_id)
+    want = {f"emc.{k}": v for k, v in _fit_of("emc").items() if k in FIT_KEYS["emc"]}
+    assert {k: v for k, v in m.baseline.values if k.startswith("emc.")} == want
+    lk = m.card_link("emc")
+    assert (lk.kind, lk.mode, lk.edited) == ("value", "auto", False)
+    copy = json.loads((project.root / "inputs" / "material_cards" / got["emc"].card_id / "card.json").read_bytes())
+    assert copy["fit_values"]["static_e"] == FIT["emc.static_e"]                  # 사본에도 같은 값
+    st = {o.key: o for o in ps.fit_key_options("static")}
+    dy = {o.key: o for o in ps.fit_key_options("dynamic")}
+    assert (st["emc.static_e"].reason, st["emc.static_e"].has_baseline) == ("", True)
+    assert (dy["emc.dynamic_e"].reason, dy["emc.dynamic_e"].has_baseline) == ("", True)
+    # MAT_024 값 카드(경화식)도 같다: 다른 재료 키(die)에 적용
+    m = ps.apply_material_card("die", got["mold"].card_id)
+    assert {k: v for k, v in m.baseline.values if k.startswith("die.")} == \
+        {f"die.{k}": v for k, v in _fit_of("mold").items() if k in FIT_KEYS["mold"]}
+    assert (m.card_link("die").mode, m.card_link("die").edited) == ("plastic", False)
+    assert ps.update_baseline({"emc.dynamic_e": 25000.0}).card_link("emc").edited
+    assert not ps.update_baseline({"emc.dynamic_e": FIT["emc.dynamic_e"]}).card_link("emc").edited
+    # 계획 기준값·덱: 굽힘(정적) 덱 E = 피팅 정적 E, 충격(동적) 기준값 = 피팅 동적 E
+    rel = _recipe(project, "emc.static_e", "emc.dynamic_e")
+    plan = _plan(app, rel)
+    assert plan.baseline.get("emc.static_e") == FIT["emc.static_e"]
+    assert plan.baseline.get("emc.dynamic_e") == FIT["emc.dynamic_e"]
+    emc_card = next(c for c in LsDynaMaterialCardReader().split(_deck(plan).encode(), "deck.k") if c.title == "emc")
+    assert dict(emc_card.values)["static_e"] == pytest.approx(FIT["emc.static_e"], rel=1e-6)
+
+
+def test_register_from_approved_run_carries_fit_values_to_next_optimization(tmp_path, lib_root):
+    """데모 실행(굽힘 emc.static_e → 충격 emc.dynamic_e) 승인·내보내기 → 등록 → 다른 프로젝트 PKG에 적용하면 정적·동적 E가
+    모두 승인 결과 값이다(다음 최적화 출발점)."""
+    from tests.fixtures.approval_helpers import decision
+    fx = make_project(tmp_path / "p", budgets=(6, 4))
+    app = fx.app()
+    rid = submit_and_run(app, fx.recipe_path)
+    svc = app.approval_service
+    svc.record(rid, decision(app, rid, "approved", fx.clock))
+    app.publish_service.publish(rid)
+    card = svc.approved_card(rid)
+    approved = json.loads((fx.root / "runs" / rid / "publish" / "approved_material.json").read_bytes())
+    params = dict(card.fit_values)
+    assert params and params["emc.static_e"] != params["emc.dynamic_e"]
+    assert params == {k: v for k, v in approved["parameters"]["values"]}             # 같은 결정의 승인 물성
+    entries = {e.source_mid: e for e in app.material_cards.register_approved(card.data, rid, params)}
+    emc = entries[2]
+    assert (emc.kind, emc.mode) == ("value", "auto")
+    assert dict(emc.fit_values)["static_e"] == params["emc.static_e"]
+    assert dict(emc.fit_values)["dynamic_e"] == params["emc.dynamic_e"]
+    assert dict(emc.values)["static_e"] == pytest.approx(params["emc.dynamic_e"], rel=1e-6)   # 카드 E = 동적 E
+    other = make_project(tmp_path / "q", n_cases=1, budgets=(4, 3), validation=False)
+    ps = other.app().project_service
+    m = ps.apply_material_card("emc", emc.card_id)
+    assert m.baseline.get("emc.static_e") == params["emc.static_e"]
+    assert m.baseline.get("emc.dynamic_e") == params["emc.dynamic_e"]
+    # 승인 물성 파일이 없거나 다른 결정이면 fit_values 없이(카드 값만) 등록된다
+    ap = fx.root / "runs" / rid / "publish" / "approved_material.json"
+    orig = ap.read_bytes()
+    ap.write_bytes(orig + b" ")
+    assert svc.approved_card(rid).fit_values == () and svc.approved_card(rid).data == card.data
+    ap.write_bytes(orig)

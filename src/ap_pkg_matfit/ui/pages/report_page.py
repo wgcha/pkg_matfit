@@ -41,6 +41,7 @@ REGISTER_UNPHYSICAL = "물리 타당성: 물리적으로 불가능한 값은 재
 REGISTER_DONE = ("재료카드 라이브러리에 등록: {names} — 2. 모델 › PKG 재료카드 칸이나 4 › 가상검증 설계안에서 고를 수 "
                  "있습니다.")
 REGISTER_BUSY = "등록하는 중…"
+REGISTER_EXISTING = " (이미 있음)"     # 같은 내용의 카드가 다른 출처(가져오기·다른 실행)로 이미 있음: 처음 값 유지
 
 
 def _stepper_states(status: str, approval: str, published: bool) -> list[str]:
@@ -499,7 +500,8 @@ class ReportPage(QWidget):
 
         def work() -> list[Any]:
             card = svc.approved_card(rid)
-            return list(lib.register_approved(card.data, rid))
+            # 승인 물성(정적·동적 E 따로)도 넘겨 카드와 함께 보관한다(단계 27 결정 1: 다음 최적화 초기값)
+            return list(lib.register_approved(card.data, rid, dict(getattr(card, "fit_values", ()) or ())))
 
         task = BackgroundTask(work, self)
         task.succeeded.connect(self._register_ok)
@@ -515,7 +517,12 @@ class ReportPage(QWidget):
 
     def _register_ok(self, entries: object) -> None:
         self.registered = list(entries)  # type: ignore[call-overload]
-        names = ", ".join(e.name + (" (원본 카드)" if e.kind == "raw" else "") for e in self.registered)
+        source = f"최적화 승인 {self.run_id}"
+
+        def tag(e: Any) -> str:
+            return ((" (원본 카드)" if e.kind == "raw" else "")
+                    + (REGISTER_EXISTING if getattr(e, "source_file", source) != source else ""))
+        names = ", ".join(e.name + tag(e) for e in self.registered)
         self.message.setText(REGISTER_DONE.format(names=names))
         theme.set_tone(self.message, "success")
         self.cards_registered.emit()

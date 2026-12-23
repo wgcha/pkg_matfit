@@ -37,6 +37,8 @@ PICK_EMPTY_TEXT = "라이브러리에 카드가 없습니다. [라이브러리 �
 I_CHECK, I_MID, I_KW, I_TITLE, I_BUNDLE, I_VERDICT, I_NAME = range(7)
 HARDENING_KEYS = ("swift_k", "hs_sat")
 VALUE_USE = "최적화: 초기값·피팅 가능"
+# 승인 최적화에서 등록한 값 카드(card.json fit_values): 적용 값이 카드 한 장의 E가 아니라 피팅 값 전체(단계 27 결정 1)
+FIT_NOTE = "적용 값 = 승인한 최적화 결과(정적 E·동적 E 따로)."
 RAW_USE = "최적화: 고정 재료(피팅 불가)"
 # 4 › 가상검증은 두 종류 모두 그대로 쓴다(값 카드 = 그 값, 원본 카드 = 원본 그대로)
 VERIFY_VALUE_USE = "가상검증: 값 그대로 사용"
@@ -135,8 +137,10 @@ class CardInfo:
 
     @classmethod
     def from_entry(cls, entry: Any) -> "CardInfo":
+        """values = 적용 값(`initial_values`: 승인 최적화에서 등록한 카드는 정적·동적 E 등 피팅 값, 그 밖은 카드 값)."""
+        vals = getattr(entry, "initial_values", None)
         return cls(entry.card_id, entry.name, entry.kind, entry.keyword,
-                   "card" if entry.kind == "raw" else str(entry.mode), tuple(entry.values))
+                   "card" if entry.kind == "raw" else str(entry.mode), tuple(entry.values if vals is None else vals))
 
     @property
     def label(self) -> str:
@@ -778,6 +782,8 @@ class MaterialCardsPanel(QWidget):
         set_chip(self.use_chip, e.kind)
         self.verify_chip.setText(VERIFY_VALUE_USE if e.kind == "value" else VERIFY_RAW_USE)
         why = " / ".join(e.reasons) if e.reasons else "값을 빠짐없이 읽었습니다(값을 읽은 카드)."
+        if getattr(e, "fit_values", ()):
+            why += f" {FIT_NOTE}"
         self.reasons_label.setText(f"판정 근거: {why}")
         self._show_values(e)
         self._show_curve(e, curves)
@@ -795,7 +801,7 @@ class MaterialCardsPanel(QWidget):
             specs = dict(self._app.project_service.material_specs())
         except Exception:  # noqa: BLE001
             specs = {}
-        vals = dict(e.values)
+        vals = dict(getattr(e, "initial_values", e.values))
         order = [k for k in specs if k in vals] + sorted(k for k in vals if k not in specs)
         for r, k in enumerate(order):
             spec = specs.get(k)

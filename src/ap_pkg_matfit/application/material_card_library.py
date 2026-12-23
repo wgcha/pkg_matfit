@@ -15,9 +15,17 @@ sha256이 다르면 — 12자 접두 충돌 — INVALID_STATE).
 프로젝트 사본(`inputs/material_cards/<card_id>/`)은 적용 때 `ProjectService.apply_material_card`가 바이트 그대로
 복사한다(`read_project_card`로 읽고 sha를 확인). 기존 프로젝트 라이브러리 `library/materials/`(S9·승인 결과 등록)와는
 별개다.
+
+`card.json`의 `fit_values`(단계 27 결정 1, 선택): 승인 최적화 결과에서 등록한 값 카드는 그 재료의 피팅 값 전체(정적 E·
+동적 E 따로 등)를 함께 보관한다. 발행 카드(`card.k`)에는 E가 하나(동적 E가 있으면 동적 E)라 카드만으로는 정적 E를 알 수
+없기 때문이다. `card_id`는 지금처럼 `card.k` 내용 ID다(`fit_values`는 ID·sha 밖). 읽을 때 확인한다: `fit_values`를 발행·
+최적화와 같은 재료 모델(`resolve`, rate 기본 dynamic) + 인코더로 다시 쓴 카드가 `card.k`와 바이트가 같아야 쓴다. 아니면
+메모리에서 버리고(카드 값으로 돌아감) 판정 근거에 이유를 붙인다. 적용 값(`CardEntry.initial_values`) = 확인한
+`fit_values`, 없으면 카드 값.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import re
@@ -34,7 +42,7 @@ from ap_pkg_matfit.domain.material_cards import (
 )
 from ap_pkg_matfit.domain.materials import MaterialModel, ParameterSet, RawMaterialCard
 
-from .ports import Clock, MaterialCardReader, ParsedMaterialCard, ProjectFiles
+from .ports import CardContext, Clock, MaterialCardReader, MaterialEncoder, ParsedMaterialCard, ProjectFiles
 
 CARDS_DIR = "materials"                    # 전역 라이브러리 루트 기준
 PROJECT_CARDS_DIR = "inputs/material_cards"  # 프로젝트 루트 기준(적용한 카드 사본)
@@ -44,6 +52,8 @@ SCHEMA = 1
 REL_TOL = 1e-9
 
 Status = Literal["value", "raw", "rejected"]
+FIT_IGNORED = "최적화 결과 값(fit_values)을 쓰지 않음"   # card.json fit_values 확인 실패 이유의 머리글
+FIT_SOURCE = "fit_values"                         # 판독기 오류 문구용 이름
 _PARAM_RE = re.compile(r"^[a-z0-9_]+$")
 LIBRARY_DAMAGED = "재료카드 라이브러리 card.json 손상"
 # 단계 27 전 판독기가 원본으로 저장했을 수 있는 키워드(탄성 + 침식): 읽을 때 다시 판정한다(§4.1)
@@ -75,20 +85,34 @@ class CardEntry:
     curves: tuple[int, ...]
     reasons: tuple[str, ...]
     schema: int = SCHEMA
+    # 승인 최적화 결과의 그 재료 피팅 값(단계 27 결정 1, 값 카드만). 비면 card.json에 쓰지 않는다(예전 바이트 그대로).
+    fit_values: tuple[tuple[str, float], ...] = ()
 
     def as_json(self) -> dict[str, object]:
-        return {"schema": self.schema, "card_id": self.card_id, "sha256": self.sha256, "name": self.name,
-                "notes": self.notes, "hidden": self.hidden, "kind": self.kind, "keyword": self.keyword,
-                "base_keyword": self.base_keyword, "source_file": self.source_file, "source_mid": self.source_mid,
-                "unit_system": self.unit_system, "imported_utc": self.imported_utc, "mode": self.mode,
-                "values": dict(self.values), "hint": dict(self.hint), "curves": list(self.curves),
-                "reasons": list(self.reasons)}
+        out: dict[str, object] = {
+            "schema": self.schema, "card_id": self.card_id, "sha256": self.sha256, "name": self.name,
+            "notes": self.notes, "hidden": self.hidden, "kind": self.kind, "keyword": self.keyword,
+            "base_keyword": self.base_keyword, "source_file": self.source_file, "source_mid": self.source_mid,
+            "unit_system": self.unit_system, "imported_utc": self.imported_utc, "mode": self.mode,
+            "values": dict(self.values), "hint": dict(self.hint), "curves": list(self.curves),
+            "reasons": list(self.reasons)}
+        if self.fit_values:
+            out["fit_values"] = dict(self.fit_values)
+        return out
+
+    @property
+    def initial_values(self) -> tuple[tuple[str, float], ...]:
+        """PKG에 적용할 값(초기값): 값 카드면 `fit_values`(있으면, 라이브러리가 읽을 때 card.k로 확인한 것), 없으면 카드
+        값. 원본 카드는 빈 값."""
+        if self.kind != "value":
+            return ()
+        return self.fit_values or self.values
 
     @classmethod
     def from_json(cls, data: object) -> "CardEntry":
         """card.json → 항목. values·hint 이름은 `^[a-z0-9_]+$`, 값은 유한 실수, mode는 값 카드면 elastic|plastic|
-        plastic_erosion|auto(탄성 + 침식, 단계 27)·원본 카드면 null, 곡선 ID는 양의 정수. 어긋나면 INVALID_INPUT
-        ("card.json 형식 오류")."""
+        plastic_erosion|auto(탄성 + 침식, 단계 27)·원본 카드면 null, 곡선 ID는 양의 정수, fit_values(선택)는 values와
+        같은 형식. 어긋나면 INVALID_INPUT("card.json 형식 오류"). fit_values와 card.k의 일치는 라이브러리가 본다."""
         if not isinstance(data, Mapping):
             raise MatfitError(ErrorCode.INVALID_INPUT, "card.json이 객체가 아니다")
         try:
@@ -112,7 +136,8 @@ class CardEntry:
                 values=_number_pairs(data.get("values") or {}, "values"),
                 hint=_number_pairs(data.get("hint") or {}, "hint"),
                 curves=curves,
-                reasons=tuple(str(r) for r in data.get("reasons") or ()), schema=int(data.get("schema", SCHEMA)))
+                reasons=tuple(str(r) for r in data.get("reasons") or ()), schema=int(data.get("schema", SCHEMA)),
+                fit_values=_number_pairs(data.get("fit_values") or {}, "fit_values"))
         except (KeyError, TypeError, ValueError) as e:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"card.json 형식 오류: {e}") from e
 
@@ -197,11 +222,13 @@ class MaterialCardLibrary:
     """전역 재료카드 라이브러리. `files`는 라이브러리 루트 기준 ProjectFiles(경로 검사·원자적 쓰기)."""
 
     def __init__(self, files: ProjectFiles, reader: MaterialCardReader, clock: Clock,
-                 model: MaterialModel | None = None) -> None:
+                 model: MaterialModel | None = None, encoder: MaterialEncoder | None = None) -> None:
         self._files = files
         self._reader = reader
         self._clock = clock
         self._model = model          # 값 카드가 재료 모델로 풀리는지 확인(실패하면 원본 카드로 내린다)
+        # 발행·최적화와 같은 인코더: card.json fit_values가 card.k를 그대로 다시 만드는지 확인(없으면 fit_values를 안 쓴다)
+        self._encoder = encoder
 
     # -------------------------------------------------------------- 가져오기
 
@@ -249,14 +276,16 @@ class MaterialCardLibrary:
         return self.commit_data(_read_file(p), p.name, unit_system, picks)
 
     def commit_data(self, data: bytes, source_file: str, unit_system: str = U.REQUIRED_UNIT_SYSTEM,
-                    picks: Mapping[int, str] | None = None) -> tuple[CardEntry, ...]:
+                    picks: Mapping[int, str] | None = None, *,
+                    fits: Mapping[int, tuple[tuple[str, float], ...]] | None = None) -> tuple[CardEntry, ...]:
         """`commit`의 바이트 판(19b §8.1): `source_file`은 card.json 출처 칸(파일 이름 또는 "최적화 승인 <run>")이다.
         판정·멱등·덮어쓰기 거부 규칙은 `commit`과 같다.
 
         쓰기 전에 고른 재료를 모두 읽기만으로 확인한다(19b §15 보완, `_existing`): 하나라도 막히면(같은 card_id 폴더에 다른
         내용·손상된 card.json이 다른 내용을 가리킴·쓸 자리에 파일이 아닌 것) 아무것도 쓰지 않고 막힌 재료의 이유를 한
         오류에 모두 쓴다(재료가 하나면 그 오류 그대로). 같은 내용은 그대로 둔다(쓰지 않음). 확인 뒤에도 쓰기가 도중에
-        실패하면(I/O) 그때까지 등록한 항목을 `PartialCommitError.written`에 담아 알린다."""
+        실패하면(I/O) 그때까지 등록한 항목을 `PartialCommitError.written`에 담아 알린다. `fits`(MID → 확인한 fit_values,
+        `register_approved`)는 그 재료 항목의 card.json `fit_values`가 된다(이미 있는 항목은 `_store` 규칙)."""
         parsed = self._parse_data(data, source_file, unit_system)
         by_mid: dict[int, list[ParsedMaterialCard]] = {}
         for c in parsed:
@@ -281,7 +310,7 @@ class MaterialCardLibrary:
         written: list[CardEntry] = []
         for c, name in chosen:
             try:
-                written.append(self._store(c, name, source_file, unit_system))
+                written.append(self._store(c, name, source_file, unit_system, (fits or {}).get(c.source_mid, ())))
             except (MatfitError, OSError) as e:
                 if not written:
                     raise
@@ -305,21 +334,95 @@ class MaterialCardLibrary:
                 f"재료 {len(chosen)}개 중 {len(blocked)}개를 등록할 수 없어 아무것도 등록하지 않았다 — " + "; ".join(parts),
                 issues=tuple(Issue(e.code, f"materials.{label}", part) for (label, e), part in zip(blocked, parts)))
 
-    def register_approved(self, data: bytes, run_id: str) -> tuple[CardEntry, ...]:
+    def register_approved(self, data: bytes, run_id: str,
+                          fit_values: Mapping[str, float] | None = None) -> tuple[CardEntry, ...]:
         """승인·발행된 물성 카드(`publish/material.k` 바이트, `ApprovalService.approved_card`)를 재료마다 등록한다(19b §8.1):
         `commit_data(data, "최적화 승인 <run_id>", picks=모든 MID)`. 새 항목 이름 = "<재료 제목>_fit_<MMDD>"(run_id 날짜).
         같은 내용은 같은 card_id라 다시 불러도 항목 수가 같다(이미 있으면 이름·메모 유지, 숨김이면 다시 보임). 값/원본 판정은
         가져오기 규칙 그대로다(§2: 손실 없이 값으로 못 바꾸는 재료는 원본 카드). 등록할 수 없는 재료가 하나라도 있으면
-        INVALID_INPUT(아무것도 등록하지 않음)."""
+        INVALID_INPUT(아무것도 등록하지 않음).
+
+        `fit_values`(승인 물성 `<재료 키>.<파라미터>`, 단계 27 결정 1)를 주면 값 카드마다 그 재료(카드 제목 = 재료 키)의
+        피팅 값 중 카드에 쓰이는 키 + `dynamic_e`를 card.json `fit_values`로 함께 보관한다(그 값으로 다시 쓴 카드가 card.k와
+        바이트가 같을 때만 — `fit_problem`). 같은 card.k가 이미 있으면 처음 보관한 fit_values를 그대로 둔다(없었으면 더한다)."""
         mmdd = _run_mmdd(run_id)
         source = f"최적화 승인 {run_id}"
         picks: dict[int, str] = {}
+        fits: dict[int, tuple[tuple[str, float], ...]] = {}
         for c in self._parse_data(data, source, U.REQUIRED_UNIT_SYSTEM):
             base = c.title.strip() or _default_name(c)
             picks.setdefault(c.source_mid, safe_card_name(f"{base}_fit_{mmdd}", f"MID {c.source_mid}_fit_{mmdd}"))
+            fit = self._fit_for(c, fit_values or {})
+            if fit:
+                fits.setdefault(c.source_mid, fit)
         if not picks:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"승인 물성 카드에 재료가 없다: {run_id}")
-        return self.commit_data(data, source, U.REQUIRED_UNIT_SYSTEM, picks)
+        return self.commit_data(data, source, U.REQUIRED_UNIT_SYSTEM, picks, fits=fits)
+
+    def _fit_for(self, c: ParsedMaterialCard, fit_values: Mapping[str, float]) -> tuple[tuple[str, float], ...]:
+        """승인 물성에서 값 카드 `c`의 fit_values: 재료 키 = 카드 제목, 키 = 카드에 쓰이는 키(판독 값) + dynamic_e.
+        card.k를 그대로 다시 만들지 못하면 빈 값(카드 값만 등록)."""
+        mat = c.title.strip()
+        if c.status != "value" or not mat or not fit_values:
+            return ()
+        allowed = set(dict(c.values)) | {"dynamic_e"}
+        fit = {}
+        for key, v in fit_values.items():
+            m, _, name = str(key).partition(".")
+            if m == mat and name in allowed:
+                fit[name] = float(v)
+        if not fit or self.fit_problem(fit, c.status, c.mode, c.values, c.source_mid, c.title, c.text):
+            return ()
+        return tuple(sorted(fit.items()))
+
+    def fit_problem(self, fit: Mapping[str, float], kind: str, mode: str | None,
+                    values: tuple[tuple[str, float], ...], mid: int, title: str, card_k: str) -> str:
+        """fit_values를 쓸 수 없는 이유(빈 문자열 = 쓸 수 있음). 값 카드이고, 키가 카드에 쓰이는 키(`values`) + dynamic_e
+        안이고, 그 값을 카드 mode로 재료 모델 `resolve`(발행과 같은 rate 기본 dynamic) → 인코더(같은 MID·제목) → 판독기
+        정규화로 다시 쓴 카드가 `card_k`와 같아야 한다(정적 E·동적 E 등 카드에 하나만 남는 값도 그 결과가 카드와 같아야
+        한다)."""
+        if kind != "value" or mode is None:
+            return "원본 카드"
+        if self._model is None or self._encoder is None:
+            return "확인할 재료 모델·인코더 없음"
+        if not fit:
+            return "값 없음"
+        allowed = set(dict(values)) | {"dynamic_e"}
+        extra = sorted(set(fit) - allowed)
+        if extra:
+            return f"카드에 없는 값 {', '.join(extra)}"
+        try:
+            state = self._model.resolve(ParameterSet.of({f"m.{k}": float(v) for k, v in fit.items()}), (("m", mode),))
+            state = dataclasses.replace(state, materials=tuple(dataclasses.replace(mp, material=title)
+                                                               for mp in state.materials))
+            ctx = CardContext("lsdyna@1", U.REQUIRED_UNIT_SYSTEM, ((title, int(mid)),), (int(mid), int(mid)))
+            text = self._encoder.encode(state, ctx).text
+            again = self._reader.split(text.encode("utf-8"), FIT_SOURCE)
+        except (MatfitError, ValueError, TypeError) as e:
+            return f"다시 쓰기 실패: {e.message if isinstance(e, MatfitError) else e}"
+        if len(again) != 1 or again[0].text != card_k:
+            return "그 값으로 다시 쓴 카드가 card.k와 다름"
+        return ""
+
+    def _check_fit(self, e: CardEntry) -> CardEntry:
+        """card.json fit_values 확인(단계 27 결정 1): 쓸 수 없으면 메모리에서 버리고(카드 값으로) 판정 근거에 이유를 붙인다.
+        fit_values가 없으면 card.k를 읽지 않는다."""
+        if not e.fit_values:
+            return e
+        why = ""
+        try:
+            data = self._files.read_bytes(card_rel(e.card_id, CARD_FILE), e.sha256)
+            text = data.decode("utf-8")
+            parsed = self._reader.split(data, CARD_FILE)
+        except (MatfitError, OSError, ValueError) as err:
+            why = f"card.k 읽기 실패: {err.message if isinstance(err, MatfitError) else err}"
+            text, parsed = "", ()
+        if not why:
+            title = parsed[0].title if len(parsed) == 1 else ""
+            why = self.fit_problem(dict(e.fit_values), e.kind, e.mode, e.values, e.source_mid, title, text)
+        if not why:
+            return e
+        return _replace(e, fit_values=(), reasons=(*e.reasons, f"{FIT_IGNORED}: {why}"))
 
     def _existing(self, c: ParsedMaterialCard) -> tuple[str, str, bytes, CardEntry | None]:
         """`_store`의 읽기 단계(아무것도 쓰지 않는다) → (card_id, sha256, card.k 바이트, 같은 내용의 기존 항목 또는 None).
@@ -373,24 +476,31 @@ class MaterialCardLibrary:
                 return f"{rel} 자리에 {'폴더가 아닌 것' if want_dir else '파일이 아닌 것'}이 있다"
         return ""
 
-    def _store(self, c: ParsedMaterialCard, name: str, source_file: str, unit_system: str) -> CardEntry:
+    def _store(self, c: ParsedMaterialCard, name: str, source_file: str, unit_system: str,
+               fit: tuple[tuple[str, float], ...] = ()) -> CardEntry:
         """등록(`_existing`으로 확인한 뒤 쓴다). 같은 내용이면 이름·메모를 유지하고(숨김은 해제), card.json 판정 필드가
-        손상됐으면 새로 쓴다."""
+        손상됐으면 새로 쓴다. `fit`(확인한 fit_values)은 새 항목이나 fit_values가 없는(또는 확인에 실패한) 기존 항목에만
+        넣는다 — 같은 card.k를 다른 실행에서 다시 등록해도 처음 보관한 값을 그대로 둔다(단계 27 결정 1)."""
         cid, sha, data, old = self._existing(c)
         card_p = card_rel(cid, CARD_FILE)
         if not self._files.exists(card_p):
             self._files.write_bytes_atomic(card_p, data, kind="material_card_source")
         if old is not None and not judged_differences(old, c):
-            return self._save(_replace(old, hidden=False)) if old.hidden else old
+            keep = old if (old.fit_values or not fit or old.kind != "value") else _with_fit(old, fit)
+            if keep.hidden:
+                keep = _replace(keep, hidden=False)
+            return self._save(keep) if keep != old else old
         entry = CardEntry(
             card_id=cid, sha256=sha, name=check_card_name(name) if name else _default_name(c), notes="",
             hidden=False, kind=c.status,  # type: ignore[arg-type]
             keyword=c.keyword, base_keyword=c.base_keyword, source_file=source_file, source_mid=c.source_mid,
             unit_system=unit_system, imported_utc=self._clock.now_utc(), mode=c.mode,
-            values=tuple(sorted(c.values)), hint=tuple(sorted(c.hint)), curves=c.curves, reasons=c.reasons)
+            values=tuple(sorted(c.values)), hint=tuple(sorted(c.hint)), curves=c.curves, reasons=c.reasons,
+            fit_values=fit if c.status == "value" else ())
         if old is not None:                   # 판정 필드만 고치고 표시 필드는 유지
             entry = _replace(entry, name=old.name, notes=old.notes, source_file=old.source_file,
-                             imported_utc=old.imported_utc)
+                             imported_utc=old.imported_utc,
+                             fit_values=(old.fit_values or entry.fit_values) if c.status == "value" else ())
         return self._save(entry)
 
     def _save(self, entry: CardEntry) -> CardEntry:
@@ -429,8 +539,9 @@ class MaterialCardLibrary:
 
     def _load(self, card_id: str, meta: bytes) -> tuple[CardEntry, CardEntry]:
         """card.json 바이트 → (저장된 항목, 쓸 항목). 형식 오류·ID 불일치는 INVALID_STATE(라이브러리 card.json 손상).
-        쓸 항목 = 저장된 항목을 지금 규칙으로 다시 판정한 것(`_rejudge`, 단계 27 §4.1). 읽기만으로는 쓰지 않고, 그 항목의
-        card.json을 다른 이유로 쓸 때(`_save`: 이름·메모·숨김, 숨긴 항목 다시 가져오기) 새 판정이 기록된다."""
+        쓸 항목 = 저장된 항목을 지금 규칙으로 다시 판정하고(`_rejudge`, 단계 27 §4.1) fit_values를 확인한 것(`_check_fit`,
+        결정 1). 읽기만으로는 쓰지 않고, 그 항목의 card.json을 다른 이유로 쓸 때(`_save`: 이름·메모·숨김, 숨긴 항목 다시
+        가져오기·등록) 새 판정이 기록된다."""
         try:
             e = CardEntry.from_json(json.loads(meta))
             if e.card_id != card_id:
@@ -438,7 +549,7 @@ class MaterialCardLibrary:
         except (MatfitError, ValueError) as err:       # json.JSONDecodeError·UnicodeDecodeError는 ValueError
             why = err.message if isinstance(err, MatfitError) else f"JSON 형식 오류: {err}"
             raise _damaged(card_id, why) from err
-        return e, self._rejudge(e)
+        return e, self._check_fit(self._rejudge(e))
 
     def _rejudge(self, e: CardEntry) -> CardEntry:
         """단계 27 전 판독기가 원본으로 저장한 탄성 + 침식 항목을 지금 규칙으로 다시 판정한다(메모리, §4.1).
@@ -546,10 +657,11 @@ def card_id_of(text: str) -> str:
 
 def apply_card_values(baseline: ParameterSet, material: str, entry: CardEntry) -> ParameterSet:
     """재료 키에 카드를 적용한 기준값(`ProjectService.apply_material_card`와 같은 규칙, 쓰기 없음): 그 키의 `<material>.*`를
-    전부 지우고 값 카드면 카드 values를 `<material>.<param>`으로 넣는다(원본 카드는 비운다)."""
+    전부 지우고 값 카드면 적용 값(`initial_values` = fit_values 또는 카드 values)을 `<material>.<param>`으로 넣는다(원본
+    카드는 비운다)."""
     d = {k: v for k, v in baseline.as_dict().items() if k.partition(".")[0] != material}
     if entry.kind == "value":
-        d.update({f"{material}.{k}": float(v) for k, v in entry.values})
+        d.update({f"{material}.{k}": float(v) for k, v in entry.initial_values})
     return ParameterSet.of(d)
 
 
@@ -709,8 +821,12 @@ def _is_card_id(name: str) -> bool:
 
 
 def _replace(e: CardEntry, **kw: object) -> CardEntry:
-    import dataclasses
     return dataclasses.replace(e, **kw)  # type: ignore[arg-type]
+
+
+def _with_fit(e: CardEntry, fit: tuple[tuple[str, float], ...]) -> CardEntry:
+    """fit_values를 넣고, 예전 fit_values 확인 실패 이유(`FIT_IGNORED`)는 판정 근거에서 뺀다."""
+    return _replace(e, fit_values=tuple(fit), reasons=tuple(r for r in e.reasons if not r.startswith(FIT_IGNORED)))
 
 
 def _reject(c: ParsedMaterialCard, why: str) -> ParsedMaterialCard:
@@ -726,4 +842,4 @@ def _default_name(c: ParsedMaterialCard) -> str:
 __all__ = ["MaterialCardLibrary", "PartialCommitError", "CardEntry", "ImportCandidate", "CardCurve", "read_project_card", "card_rel",
            "card_id_of", "card_curves", "values_match", "judged_differences", "apply_card_values", "card_link",
            "copy_project_card", "library_card", "project_card", "CARDS_DIR", "PROJECT_CARDS_DIR", "CARD_FILE",
-           "META_FILE", "LIBRARY_DAMAGED"]
+           "META_FILE", "LIBRARY_DAMAGED", "FIT_IGNORED"]
