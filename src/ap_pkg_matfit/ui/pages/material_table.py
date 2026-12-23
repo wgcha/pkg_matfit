@@ -1107,17 +1107,21 @@ class MaterialTable(QWidget):
         self._pending_origins.pop(key, None)               # 사람이 고치면 사용자 지정(제안 출처 없음)
         lo_t = self.bounds.item(r, B_LO).text().strip()
         hi_t = self.bounds.item(r, B_HI).text().strip()
-        if not lo_t and not hi_t:
-            self._manual.pop(key, None)                    # 두 칸을 비우면 자동
+        old = self._manual.pop(key, None)
+        cur = self.key_bounds().get(key)                   # 직접 정한 값이 없을 때(자동)의 범위
+        auto = (cur[1].lower, cur[1].upper) if cur else (float("nan"), float("nan"))
+        try:
+            lo, hi = (float(t) if t else a for t, a in zip((lo_t, hi_t), auto))
+        except ValueError:
+            if old is not None:
+                self._manual[key] = old
+            self._bounds_timer.start()
+            return
+        # 빈 칸은 그 칸의 자동 값. 한 칸을 비울 때마다 표를 다시 채우므로 두 칸을 차례로 비우면 나머지 칸에는 이미 자동 값이
+        # 적혀 있다 — 비운 뒤 두 칸이 모두 자동 값이면 자동으로 되돌린다.
+        if not it.text().strip() and all(f"{v:g}" == f"{a:g}" for v, a in zip((lo, hi), auto)):
             self._user_bounds[key] = None
         else:
-            cur = self.key_bounds().get(key)
-            try:
-                lo = float(lo_t) if lo_t else (cur[1].lower if cur else float("nan"))
-                hi = float(hi_t) if hi_t else (cur[1].upper if cur else float("nan"))
-            except ValueError:
-                self._bounds_timer.start()
-                return
             self._manual[key] = (lo, hi)
             self._user_bounds[key] = (lo, hi)
         self._user_edit()
