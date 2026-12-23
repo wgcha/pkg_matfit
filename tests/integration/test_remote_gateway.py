@@ -25,13 +25,6 @@ from tests.fixtures.make_project import BASELINE, FakeClock, Sleeper
 CASES = ("bend_a_front", "impact_a_30")
 
 
-@pytest.fixture
-def gateway(tmp_path):
-    gw = FakeGateway(tmp_path / "_gateway")
-    yield gw
-    gw.close()
-
-
 def _profile(project, gw: FakeGateway, **kw) -> ExecutionProfile:
     p = FileProfileCatalog(project.root).execution("remote_hpc")       # 내장 원격 프로필(주소 비어 있음)
     return dataclasses.replace(p, gateway_url=gw.url, **kw)

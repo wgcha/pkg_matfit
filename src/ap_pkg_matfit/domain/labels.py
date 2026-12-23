@@ -27,6 +27,7 @@ MESSAGE_KO: Mapping[str, str] = {
     "LOCK_AWAITING": "결과 확정 대기", "LOCK_CONFIRMED": "결과 확정",
     "LSDYNA_CHECK_STARTED": "LS-DYNA 검증 시작", "LSDYNA_CHECK_FINISHED": "LS-DYNA 검증(GPU 대비)",
     "SEARCH_SHIFTED": "탐색 범위 조정", "PLAUSIBILITY_CHECKED": "물리 타당성 판정",
+    "REMOTE_WATCH": "원격 HPC 감시",
 }
 
 APPROVAL_KO: Mapping[str, str] = {

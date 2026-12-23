@@ -19,6 +19,7 @@ from ap_pkg_matfit.application.ports import (
 from ap_pkg_matfit.domain.errors import ErrorCode
 
 from ..files.project_files import LocalProjectFiles
+from .frozen_app import external_dll_search, external_env
 from .win_console import CREATE_NEW_PROCESS_GROUP, no_window
 
 STDOUT_LOG = "solver.stdout.log"
@@ -162,10 +163,11 @@ class LocalProcessExecutor:  # JobExecutor
         try:
             if not cmd:
                 raise OSError("solver_command가 비어 있다")
-            env = dict(os.environ)                    # 기존 환경 상속 + 코어 수(배치 파일이 읽는다)
+            env = external_env()                      # 기존 환경 상속 + 코어 수(배치 파일이 읽는다)
             env[NCPU_ENV] = str(self._profile.ncpu)
-            proc = subprocess.Popen(cmd, cwd=str(workdir), stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                                    env=env, **kwargs)
+            with external_dll_search():
+                proc = subprocess.Popen(cmd, cwd=str(workdir), stdout=out, stderr=err, stdin=subprocess.DEVNULL,
+                                        env=env, **kwargs)
         except OSError as e:
             job = _Job(spec, None, self._mono(), now, out, err)
             self._jobs[(spec.job_id, None)] = job

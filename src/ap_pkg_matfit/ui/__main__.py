@@ -7,8 +7,10 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from ap_pkg_matfit import __version__
 from ap_pkg_matfit.application.project_service import PROJECT_SCHEMA, V1_SCHEMA, check_schema
-from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app, build_v1_migration, project_schema
+from ap_pkg_matfit.bootstrap import (App, AppOverrides, backup_settings_on_update, build_app, build_v1_migration,
+                                     newer_project, project_schema)
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.infrastructure.files.gui_log import redirect_missing_stdio
 from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings, default_settings_path
@@ -59,6 +61,28 @@ def show_open_error(parent: Any, message: str) -> None:
     QMessageBox.critical(parent, "프로젝트 열기", OPEN_ERROR.format(message=message))
 
 
+NEWER_TITLE = "더 새 버전에서 만든 프로젝트"
+NEWER_TEXT = ("이 프로젝트는 더 새 버전({saved_with})에서 저장했습니다. 지금 프로그램은 {version}입니다.\n\n"
+              "여기서 저장하면 새 버전에서 넣은 값 {n}개가 사라집니다. 새 버전으로 업데이트해서 여는 것을 권합니다.\n"
+              "그래도 열면, 처음 저장하기 전에 지금 파일을 프로젝트의 backups 폴더에 복사해 둡니다.")
+
+
+def ask_open_newer(parent: Any, newer: Any) -> bool:
+    """더 새 버전 프로젝트를 그래도 열까요? 기본은 [열지 않기](Enter·Esc·닫기 모두)."""
+    from PySide6.QtWidgets import QMessageBox
+
+    box = QMessageBox(QMessageBox.Warning, NEWER_TITLE,
+                      NEWER_TEXT.format(saved_with=newer.saved_with, version=__version__, n=len(newer.lost)),
+                      parent=parent)
+    box.setDetailedText("사라지는 값(project.json 안의 위치):\n" + "\n".join(newer.lost))
+    go = box.addButton("백업하고 열기", QMessageBox.AcceptRole)
+    stay = box.addButton("열지 않기", QMessageBox.RejectRole)
+    box.setDefaultButton(stay)
+    box.setEscapeButton(stay)
+    box.exec()
+    return box.clickedButton() is go
+
+
 def run_dialog(dialog: Any) -> bool:
     """모달로 띄운다. [복사본 열기]면 참(시험은 이것을 바꿔 창을 키 입력으로 조작한다)."""
     from PySide6.QtWidgets import QDialog
@@ -80,6 +104,7 @@ class ProjectOpener:
         self.worker: _InProcessWorker | None = None
         self.show_error: Callable[[Any, str], None] = show_open_error
         self.run_dialog: Callable[[Any], bool] = run_dialog
+        self.ask_newer: Callable[[Any, Any], bool] = ask_open_newer
 
     def open_project(self, path: str) -> bool:
         try:
@@ -91,7 +116,10 @@ class ProjectOpener:
             return False
         if schema == V1_SCHEMA:
             return self._convert(path)
-        self._open_v2(path)
+        newer = newer_project(Path(path)) if schema == PROJECT_SCHEMA else None
+        if newer is not None and not self.ask_newer(self.window, newer):
+            return False
+        self._open_v2(path, accept_newer=newer is not None)
         return True
 
     def _convert(self, path: str) -> bool:
@@ -106,11 +134,13 @@ class ProjectOpener:
             dlg.deleteLater()
         return self.open_project(dest) if dest else False
 
-    def _open_v2(self, path: str) -> None:
+    def _open_v2(self, path: str, accept_newer: bool = False) -> None:
         from ap_pkg_matfit.ui.main_window import MainWindow
 
         old = self.window
         new_app = build_app(Path(path), self.profile, self._overrides())
+        if accept_newer and new_app.version_guard is not None:
+            new_app.version_guard.accept_newer()
         if self.worker is not None:
             self.worker.stop()
             self.worker = None
@@ -157,6 +187,10 @@ class ProjectOpener:
 
 def main(argv: Sequence[str] | None = None) -> int:
     redirect_missing_stdio()   # pythonw(바로가기 실행): 오류를 gui.log로
+    try:
+        backup_settings_on_update()
+    except OSError as e:        # 백업은 보조: 실패해도 프로그램은 켠다(버전을 적지 않아 다음에 다시 시도)
+        print(f"업데이트 전 설정 백업 실패: {e}", file=sys.stderr)
     parser = argparse.ArgumentParser(prog="matfit-gui", description="AP PKG MatFit GUI")
     parser.add_argument("--project", default=None,
                         help="열 프로젝트 폴더. 생략하면 현재 폴더가 프로젝트일 때 현재 폴더, "
