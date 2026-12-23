@@ -112,7 +112,7 @@ def test_server_instructions_state_write_flow_and_approval():
     """A2 §9.13 P4: 쓰기 흐름(해시 읽기 → expected_manifest_hash → CONFLICT면 project_overview), 전환 뒤
     project_overview, project_create, NEEDS_APPROVAL → journal_note + request_human_action + GUI 승인."""
     text = instructions(AgentSession("ses-x", Mode.OPERATE, "c"), None, 48)
-    assert "도구 48개" in text and "toolset 0.7.0" in text
+    assert "도구 48개" in text and "toolset 0.8.0" in text
     assert "expected_manifest_hash" in text and "CONFLICT" in text
     assert text.index("CONFLICT") < text.index("project_overview를 다시 불러")
     assert "project_open·project_create로 프로젝트를 바꾸면 먼저 project_overview를 부른다" in text

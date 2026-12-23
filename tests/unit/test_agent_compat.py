@@ -166,7 +166,8 @@ def test_recipe_library_tools_were_added_compatibly_from_0_6_0():
     new = _current()
     added = {n: (t["tier"], t["core"]) for n, t in new["tools"].items() if t["since"] == "0.7.0"}
     assert added == {"recipe_library_list": ("R0", False), "recipe_library_load": ("R1", False)}
-    assert TOOLSET_VERSION == "0.7.0" and _old()["toolset_version"] == "0.7.0"
+    new = copy.deepcopy(new)
+    new["toolset_version"] = "0.7.0"
     assert len(new["tools"]) == 48 and sum(1 for t in new["tools"].values() if t["core"]) == 24
     old = copy.deepcopy(new)
     old["toolset_version"] = "0.6.0"
@@ -174,3 +175,16 @@ def test_recipe_library_tools_were_added_compatibly_from_0_6_0():
         del old["tools"][name]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.6.0"})          # 추가했는데 그대로면 실패
+
+
+def test_tape_coupon_field_was_added_compatibly_from_0_7_0():
+    """0.7.0 → 0.8.0(단계 27 T2-1 §6): `package_patch.tape` 선택 필드 하나만 더함. 도구 수 48·core 24는 그대로."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.8.0" and _old()["toolset_version"] == "0.8.0"
+    assert len(new["tools"]) == 48 and sum(1 for t in new["tools"].values() if t["core"]) == 24
+    assert not [n for n, t in new["tools"].items() if t["since"] == "0.8.0"]
+    old = copy.deepcopy(new)
+    old["toolset_version"] = "0.7.0"
+    del old["tools"]["package_patch"]["input_schema"]["properties"]["tape"]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.7.0"})          # 추가했는데 그대로면 실패

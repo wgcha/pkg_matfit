@@ -421,7 +421,7 @@ class FitAdvisor:
             stack = center_stack(pk)
             if not stack:
                 flags.add("NO_STACK")
-                notes.append(f"PKG {pid}: 적층 정보 없음(가져온 PKG)")
+                notes.append(f"PKG {pid}: 적층 정보 없음(적층 PKG가 아님)")
                 continue
             if pk.blocks:
                 flags.add("BLOCK_PKG_APPROX")

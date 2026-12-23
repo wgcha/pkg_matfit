@@ -11,9 +11,7 @@ from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
-from ap_pkg_matfit.domain.geometry import (
-    BLOCK_BEND_TESTS_MSG, IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec,
-)
+from ap_pkg_matfit.domain.geometry import BLOCK_BEND_TESTS_MSG, PackageSpec, package_test_issue
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
@@ -353,8 +351,9 @@ class RecipeCompiler:
                     and not (link is not None and link.builds_model) and combo is None:
                 warn(path, f"케이스 {c.case_id}의 시편 {c.specimen_id}는 패키지 {spec_pkg} — 계획 파일의 패키지 "
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
-            if package is not None and package.kind != "layered" and c.test_id not in IMPORTED_TESTS:
-                bad("package.kind", f"케이스 {c.case_id}({c.test_id}): {IMPORTED_UNSUPPORTED_MSG}")
+            unfit = package_test_issue(package, c.test_id) if package is not None else None
+            if unfit is not None:
+                bad(unfit.path, f"케이스 {c.case_id}({c.test_id}): {unfit.message}")
             if package is not None and package.blocks and (link is None or link.kind not in BLOCK_LINK_KINDS):
                 # 다단 블록 PKG는 굽힘(연결 종류 bend)과 CHIT(rig)만 지원(단계 16 PR B): 그 밖(간이 충격 등)은 거절
                 bad("package.blocks", f"케이스 {c.case_id}({c.test_id}): {BLOCK_BEND_TESTS_MSG}")

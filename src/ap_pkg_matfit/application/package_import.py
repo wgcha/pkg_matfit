@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec, material_slots
+from ap_pkg_matfit.domain.geometry import PackageSpec, is_imported, material_slots
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.package_import import (
     PACKAGE_MESH_FILE, PACKAGE_MODEL_FILE, PACKAGE_SOURCE_FILE, ImportedPackage, ImportedPart,
@@ -96,7 +96,7 @@ def package_mesh_loader(files: ProjectFiles):
 
 
 def _imported(pkg: PackageSpec) -> ImportedPackage:
-    if pkg.kind != "imported" or pkg.imported is None:
+    if not is_imported(pkg) or pkg.imported is None:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"패키지 {pkg.package_id}는 가져온 모델이 아니다")
     return pkg.imported
 
@@ -156,7 +156,7 @@ class PackageImportService:
         old = self._projects.load().package(package_id)
         links = pv.links
         mount, tol, placement = pv.detection.auto, 0.0, ImportedPlacement()
-        if old is not None and old.kind == "imported" and old.imported is not None:
+        if old is not None and is_imported(old) and old.imported is not None:
             prev = {lk.pid: lk for lk in old.imported.links}
             pids = {p.pid for p in pv.parts}
             if set(prev) == pids:

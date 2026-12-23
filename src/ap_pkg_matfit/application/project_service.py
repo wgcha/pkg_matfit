@@ -789,7 +789,7 @@ class ProjectService:
             if old is not None and old.blocks and not package.blocks and not allow_drop_blocks:
                 # 블록 정보가 몰래 사라지지 않게 막는다(블록을 지우는 것은 PKG 탭 편집기의 블록 수 1 저장만)
                 raise _invalid(f"블록 적층 PKG {package.package_id}는 블록 정보 없이 저장할 수 없다(블록 "
-                               f"{len(old.blocks)}개가 사라진다) — PKG 탭에서 복합재(블록) 수를 1로 줄여 저장한다",
+                               f"{len(old.blocks)}개가 사라진다) — 시편 설계 탭에서 복합재(블록) 수를 1로 줄여 저장한다",
                                "package.blocks")
             if old is not None and is_tape(old) != is_tape(package):
                 raise _invalid(f"{package.package_id}는 이미 {'테이프 시편이' if is_tape(old) else 'PKG가'} 쓰는 ID입니다 — "
@@ -1125,12 +1125,13 @@ class ProjectService:
         재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic)에서 탐색할 수 없는 키는 빼지 않고
         `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 점착 요소 `coh_*`는
         cohesive 재료에만 낸다. 범위 = 탐색 범위 또는 모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의
-        재료만 후보로 낸다(다른 PKG 재료는 숨김)."""
+        재료만 후보로 낸다(다른 PKG 재료는 숨김). 주지 않으면 테이프 시편은 뺀다 — 같은 재료 이름을 쓰는 PKG의 모델이
+        점착 요소로 덮이지 않게."""
         m = self.load()
         specs = self.material_specs()
         mats: set[str] = set()
         modes: dict[str, str] = {}
-        pkgs = m.packages
+        pkgs = tuple(p for p in m.packages if not is_tape(p))
         if package_id is not None and m.package(package_id) is not None:
             pkgs = (m.package(package_id),)  # type: ignore[assignment]
         for p in pkgs:

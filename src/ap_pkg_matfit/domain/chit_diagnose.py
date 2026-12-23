@@ -270,7 +270,7 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
         out.append(CheckIssue("tied_interface", "블록 TIED 면(위 블록 밑면 ↔ 놓이는 블록 윗면)", c.value, t_lo, t_hi,
                               tuple(pk), (), (),
                               "위 블록 밑면 절점이 놓이는 블록 윗면(평면·범위) 밖이거나 블록끼리 절점을 공유합니다"
-                              f"(상세: {c.detail or '-'}). PKG 탭에서 그 블록의 dx·dy·크기를 놓이는 블록 평면 안으로 "
+                              f"(상세: {c.detail or '-'}). 시편 설계 탭에서 그 블록의 dx·dy·크기를 놓이는 블록 평면 안으로 "
                               "맞추세요."))
 
     if "min_inplane_size" in failed:      # 블록 PKG만: 블록 엣지와 팁 축 선이 가까운 얇은 요소
@@ -289,7 +289,7 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
         out.append(CheckIssue("min_inplane_size", "얇은 패키지 요소(a·b 폭)", c.value, m_lo, m_hi, pids, (),
                               ("tip.offset_a_mm", "tip.offset_b_mm", "mesh.pkg_size_mm"),
                               "블록 엣지와 팁 축 선이 가까워 a·b 폭이 얇은 요소가 생겼습니다. '충격체 팁 오프셋 a·b'로 "
-                              "팁 축을 블록 엣지에서 패키지 메쉬 크기의 0.1배 이상 떼거나, PKG 탭에서 블록 dx·dy를 "
+                              "팁 축을 블록 엣지에서 패키지 메쉬 크기의 0.1배 이상 떼거나, 시편 설계 탭에서 블록 dx·dy를 "
                               f"조정하세요(상세: {c.detail or '-'})."))
 
     if "id_range" in failed:

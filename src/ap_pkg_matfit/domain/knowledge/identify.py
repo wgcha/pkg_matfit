@@ -68,7 +68,7 @@ FLAG_KO = {
     "EVENT_FEATURES_EXCLUDED": "파손 여부가 표본마다 달라 파손 지표 제외",
     "DEFAULT_NOISE": "반복 시험 3개 미만 — 시험 산포 5% 가정",
     "BOOTSTRAP_UNSTABLE": "부트스트랩에서 선택이 흔들림",
-    "NO_STACK": "적층 계산 근거 없음(가져온 PKG 또는 탄성계수 없음)",
+    "NO_STACK": "적층 계산 근거 없음(적층 PKG가 아님 또는 탄성계수 없음)",
     "SOFT_LAYER": "층 사이 테이프·점접착제가 미끄러져 적층 계산 근거를 쓰지 않음",
 }
 REASONS: tuple[str, ...] = ("IDENTIFIED", "NO_ESTIMATE", "INSENSITIVE", "COLLINEAR", "WEAK", "BUDGET", "RANK",

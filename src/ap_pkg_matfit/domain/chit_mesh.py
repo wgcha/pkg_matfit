@@ -19,7 +19,7 @@ import numpy as np
 from .chit_geometry import apex_terms, contact_block, tip_sag
 from .chit_spec import BoxPart, ChitAssembly, ChitBlock, ChitMeshSpec, ChitSpec, IdPlan
 from .errors import ErrorCode, MatfitError
-from .geometry import BlockGeom, PackageSpec
+from .geometry import BlockGeom, PackageSpec, is_imported
 from .mesh import (
     CheckResult,
     MeshQuality,
@@ -503,7 +503,7 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
     (None이면 모든 층 접합 — ChitAssembly에 접합 플래그가 없어서). ID가 넘치면 MESH_INVALID.
     package.kind == "imported"(단계 9)면 `chit`(배치)와 `imported_mesh`(원본 메쉬)가 필요하다.
     """
-    if package is not None and package.kind == "imported":
+    if package is not None and is_imported(package):
         if chit is None or imported_mesh is None:
             raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 패키지 메쉬에는 ChitSpec과 원본 메쉬가 필요하다")
         return _mesh_imported(asm, spec, ids, rig_use, rig_parts, package, chit, imported_mesh)

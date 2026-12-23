@@ -224,7 +224,7 @@ def _stiffness_note(case: BeamCase, ratio: float, rigid: float) -> str:
     """측정한 초기 강성이 이상하면 볼 것. 곡선만으로는 틀린 자료와 연한 테이프를 가를 수 없어 조건을 붙여 알린다."""
     said = f"측정한 초기 강성이 테이프가 아주 뻣뻣할 때({rigid:.4g} N/mm)의 {ratio:.2f}배입니다"
     if ratio > TOO_STIFF:
-        return f"{said}. 1배를 넘을 수 없으니 팔 치수와 재료, 하중 단위, 하중이 시편 전체 폭의 값인지 확인하세요"
+        return f"{said}. 1배를 넘을 수 없으니 판 치수와 재료, 하중 단위, 하중이 시편 전체 폭의 값인지 확인하세요"
     check = "하중이 반폭 값이거나 변위에 기계가 늘어난 양이 섞였는지 확인하세요"
     softest, soft = (_stiffness(case, modulus) / rigid for modulus in SOFT_TAPE[case.kind])
     if ratio < TOO_SOFT * softest:

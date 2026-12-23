@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.chit_spec import RigMethod
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import PackageSpec, package_test_issue
 from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.recipe_library import flatten
@@ -24,7 +25,6 @@ from .recipe_links import side_name
 from .rig_recipes import RIG_LINK, RigRecipeService
 
 if TYPE_CHECKING:
-    from ap_pkg_matfit.domain.geometry import PackageSpec
     from ap_pkg_matfit.domain.rig import RigConfig
 
 MESH_HASH_KEY = "mesh_spec_hash"
@@ -112,11 +112,12 @@ class RecipeLibraryKind:
 
     # -------------------------------------------------------------- 대상(PKG·시편)·외부 설정
 
-    def supports(self, package: "PackageSpec") -> bool:
-        """이 종류의 시험을 적용할 수 있는 대상인가(새 종류의 시편이 자동으로 섞이지 않게 아는 것만 True)."""
-        raise NotImplementedError
+    def supports(self, package: PackageSpec) -> bool:
+        """이 종류의 시험을 적용할 수 있는 대상인가."""
+        return any(package_test_issue(package, k.test_id) is None for k in TEST_KINDS.all()
+                   if k.recipe_link == self.kind)
 
-    def package_issues(self, service: Any, method: Any, package: "PackageSpec") -> tuple[Issue, ...]:
+    def package_issues(self, service: Any, method: Any, package: PackageSpec) -> tuple[Issue, ...]:
         """저장하지 않은 방법 × 대상 치수 검사(메쉬 없이, 쓰기 없음)."""
         return tuple(service.package_issues(method, package))
 
@@ -139,9 +140,6 @@ class BendLibraryKind(RecipeLibraryKind):
         kind = TEST_KINDS.get(method.test_id)
         sides = dict.fromkeys(side_name(c.orientation) for c in method.conditions)
         return kind.label if kind is not None else method.test_id, "·".join(sides)
-
-    def supports(self, package: "PackageSpec") -> bool:
-        return package.kind == "layered"
 
     def context(self, service: BendRecipeService, method: BendMethod) -> dict[str, str]:
         return {MESH_HASH_KEY: service.mesh_hash(method.mesh_id)}
@@ -189,9 +187,6 @@ class RigLibraryKind(RecipeLibraryKind):
 
     def with_rigs(self, service: RigRecipeService, rigs: Any) -> RigRecipeService:
         return service.with_rigs(rigs)
-
-    def supports(self, package: "PackageSpec") -> bool:
-        return package.kind in ("layered", "imported")
 
 
 def _unknown_fields(data: object, value: object, path: str = "") -> Iterator[str]:
