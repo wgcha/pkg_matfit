@@ -27,7 +27,10 @@ _CHIT_ROLES = ("fixture", "board", "impactor")
 
 
 def part_colors(parts: Sequence[tuple[int, str, str, str | None]]) -> dict[int, tuple[str, str]]:
-    """part_id → (색, 범례 이름)."""
+    """part_id → (색, 범례 이름). 테이프 시편의 메쉬는 옆면 그림과 같은 색·이름(`tape_model.PARTS`)을 쓴다."""
+    if any(name == "arm_lower" for _p, name, _r, _m in parts):
+        from ap_pkg_matfit.ui.tape_model import PARTS
+        return {pid: PARTS[name] for pid, name, _r, _m in parts}
     out: dict[int, tuple[str, str]] = {}
     li = 0
     chit = any(role in _CHIT_ROLES for _p, _n, role, _m in parts)
