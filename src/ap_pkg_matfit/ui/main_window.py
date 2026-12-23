@@ -174,6 +174,8 @@ class MainWindow(QMainWindow):
         self.pages["model"].card_library_requested.connect(self.open_card_library)
         # 라이브러리에서 이름·숨김·가져오기가 바뀜 → PKG 재료 표의 카드 이름만 다시 읽음(저장 전 편집 그대로)
         self.pages["env"].material_cards.changed.connect(self.pages["model"].refresh_card_names)
+        # 6 › 최적화 [재료카드 라이브러리에 등록] → 1번 목록·2번 PKG 표 카드 이름(재시작 없이)
+        self.pages["report"].cards_registered.connect(self._cards_registered)
         self.event_bridge.event_received.connect(self._on_event)
         self.event_bridge.summary_changed.connect(self._on_summary)
         self.event_bridge.poll_failed.connect(lambda m: self.statusBar().showMessage(f"상태 조회 실패(재시도): {m}", 5000))
@@ -332,6 +334,10 @@ class MainWindow(QMainWindow):
         model = self.pages["model"]
         self.tabs.setCurrentWidget(model)
         return model.show_combo(test_id, method_id, package_id)
+
+    def _cards_registered(self) -> None:
+        self.pages["env"].material_cards.refresh()
+        self.pages["model"].refresh_card_names()
 
     def open_card_library(self) -> None:
         """1. 환경 › 재료카드 라이브러리로 간다. 페이지를 다시 만들지 않아 다른 탭의 저장 전 편집은 남는다."""
