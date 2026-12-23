@@ -223,18 +223,7 @@ A부 완료 기준: 위 시험 + 기존 전체 시험 + `test_layering.py` 통�
 상세는 [stage27b-coupon-tab.md](stage27b-coupon-tab.md).
 
 ## B2. T2-2 — 시험·레시피·실행 연결
-- **TestKind** `tape.dcb@1`·`tape.enf@1`(`model_tab` 하나 "테이프 정적", `rate` static, `curve` force_displacement, `mass_scaling` 참, `fit_keys` = 모드별 G·강도), `recipe_link` 새 종류 `"tape"`. 종료 시간 = `plan_load`. 시편 `kind`와 시험이 다르면 `package_test_issue`가 막는다.
-- **시험 레시피**: `TapeStaticJig` + 케이스별 하중(끝 변위, 시간, DT2MS). DCB·ENF를 한 레시피로 확정하고 한쪽 시편만 있으면 그쪽만 확정한다. 시편 해시·메쉬 지문을 함께 굳힌다(단계 13·18과 같은 흐름).
-- **라이브러리**: `RecipeLibraryKind` 어댑터 하나, 내보내기는 지그·마찰·메쉬만(시편 치수·하중은 저장하지 않음), 내장 기본 레시피 1개(이 문서 기본값).
-- **Mock**: `tape_beam.beam_curve`를 그대로 응답으로 쓴다(채널 이름이 같아 읽는 쪽은 그대로). 목적함수 `tape_static_v1`(stiffness·max_load·absorbed_energy 가중 1씩, `r2_weight` 0.5, `stiffness_fraction` 0.5)과 게이트 `tape_static_qualification_v1`을 새 파일로 더한다. `feature_value`를 부르는 다른 곳(`verify_run` 245, `pipeline` 452, `fit_advisor` 283, `virtual_test_service` 207·305)에 curve를 넘긴다.
-- **피팅 키**: `fit_key_options`·`fit_advise`가 `identify` 결과를 사유로 보이고, 정할 수 없는 계수는 기본 체크하지 않는다(막지는 않음). 데이터가 있으면 [초기값 추정]으로 `estimate` 값을 제안하고 사람이 적용한다.
-- **MCP**: 시험 레시피 읽기(R0)·지그와 조건 고치기(R1), 확정은 기존 정책대로. 도구를 더하므로 `TOOLSET_VERSION`과 스냅숏을 올리고 도구 수 상한(단계 20)을 병합 시점에 다시 센다.
-- **연한 점착제의 모드 II**: ENF로 정할 수 없으면 T3의 듀폰 면내 시험에서 속도 값을 낮춘 케이스로 정한다(2026-12-23 사용자 결정, 저속용 시험을 따로 만들지 않음). 저속 케이스는 속도 항을 끄고 §4의 준정적 하중 시간으로 풀어 정적 단계에서 피팅한다(실제 저속 시간 그대로는 스텝이 너무 많다). 그때까지 화면은 "정할 수 없음"으로 알리고 입력값을 쓴다.
-- **GPU 차단**: 컴파일에서 `solver_mode == "gpu"`면 오류("테이프 요소는 GPU Dyna가 지원하지 않는다 — LS-DYNA 프로필을 고른다"), 덱 작성기에서 한 번 더. GPU 뒤 LS-DYNA 확인 경로(`run_service.py` 216, `agent_policy.py` 248)는 테이프 시험에 열지 않는다.
-- **결과**: `output.py`의 `_extra_flags`에 에너지 점검을 잇는다(테이프 시험만 — 기존 결과 플래그 불변). 확정(예전 Lock) 뒤 T3에서 속도 항만 피팅한다.
-- 템플릿 1개(DCB+ENF, Mock으로 바로 실행), 도움말 yaml(시편·지그 용어, "정할 수 없음"의 뜻), 화면 갈무리.
-- 위험: 레시피 종류를 가정한 분기(3번 상태 열·4번 경고·발행·리포트)를 놓침 → 병합 뒤 `recipe_link` 사용처 전수 표를 만들고 시작한다. 측정 변위에 기계 컴플라이언스가 섞이면 초기 강성이 낮게 나온다 → 데이터 등록 안내문에 적는다(보정 기능은 넣지 않음).
-- 완료 기준: 템플릿에서 확정 → Mock 피팅으로 `coh_g1c`·`coh_t0` 되찾음(5 %·10 %) → 게이트 → 확정까지 GUI·MCP 각각 E2E, GPU 프로필 거절, 기존 golden 불변.
+상세는 [stage27c-tape-tab.md](stage27c-tape-tab.md). 여기 있던 결정 두 가지는 그 문서에서 바뀌었다: 시험 종류는 둘이 아니라 하나(`tape.static@1`, DCB·ENF는 시편이 정한다)이고, 피팅으로 값을 되찾는 완료 기준은 "탐색만"과 "초기값 추정에서 시작" 둘로 나눈다.
 
 ## 가정
 측정 데이터는 전체 폭 하중(N)과 하중점 변위(mm, DCB는 벌어짐 전체)다. 두 팔은 두께와 재료가 같다(비대칭 시편은 모드가 섞여 넣지 않는다). 소성 팔도 덱은 되지만 계산기는 탄성만 다룬다(항복 경고).
