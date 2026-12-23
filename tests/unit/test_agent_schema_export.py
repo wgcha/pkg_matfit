@@ -22,7 +22,9 @@ CORE = {"server_info", "project_overview", "run_list", "run_status", "run_wait",
         "journal_note", "project_recent", "project_open",                # §10.4: 프로그램 단위 도구도 core
         # A2 §9.3.1: 사람이 모델·데이터를 준비한 프로젝트에서 조합 확인 → 계획 → 제출 → 결과(+ 새 프로젝트·사람 요청)
         "combo_status", "fit_key_options", "plan_validate", "request_human_action", "project_create", "plan_draft",
-        "combo_confirm", "run_submit"}
+        "combo_confirm", "run_submit",
+        # 단계 22 K5 §9.1: 물리 타당성 판정·재료 제안(사람 확인 필요)
+        "plausibility_check", "material_propose"}
 
 
 def _keys(node: object) -> set[str]:
@@ -80,7 +82,7 @@ def test_core_toolset_is_subset_with_server_info():
     core = build_toolset("core")
     names = {s.name for s in core.specs()}
     assert names == CORE and names < {s.name for s in SPECS}
-    assert len(FULL) == 42 and len(core) == 22
+    assert len(FULL) == 46 and len(core) == 24
     assert {s.name for s in SPECS if s.core} == CORE
     with pytest.raises(MatfitError) as e:
         build_toolset("tiny")
@@ -109,8 +111,8 @@ def test_server_instructions_are_program_wide():
 def test_server_instructions_state_write_flow_and_approval():
     """A2 §9.13 P4: 쓰기 흐름(해시 읽기 → expected_manifest_hash → CONFLICT면 project_overview), 전환 뒤
     project_overview, project_create, NEEDS_APPROVAL → journal_note + request_human_action + GUI 승인."""
-    text = instructions(AgentSession("ses-x", Mode.OPERATE, "c"), None, 42)
-    assert "도구 42개" in text and "toolset 0.5.0" in text
+    text = instructions(AgentSession("ses-x", Mode.OPERATE, "c"), None, 46)
+    assert "도구 46개" in text and "toolset 0.6.0" in text
     assert "expected_manifest_hash" in text and "CONFLICT" in text
     assert text.index("CONFLICT") < text.index("project_overview를 다시 불러")
     assert "project_open·project_create로 프로젝트를 바꾸면 먼저 project_overview를 부른다" in text

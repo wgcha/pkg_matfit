@@ -24,7 +24,8 @@ from tests.fixtures.make_project import FakeClock, make_project
 REG = build_toolset()
 # 열린 프로젝트 없이 되는 도구(A2: project_create·request_human_action도)
 NO_PROJECT_OK = {"server_info", "project_recent", "project_open", "registry_list", "project_create",
-                 "request_human_action"}
+                 "request_human_action",
+                 "material_knowledge"}          # 단계 22 K5: 카탈로그·이력은 프로그램 단위(호스트 knowledge())
 # 필수 인자만으로는 프로젝트를 보기 전에 입력 오류인 도구의 최소 인자(bounds_set: 바꿀 것이 하나는 있어야 함, 레시피
 # 경로: recipes/<이름>.yaml 형식)
 EXTRA_ARGS = {"bounds_set": {"clear_bounds": ["die.static_e"]}, "run_submit": {"recipe_path": "recipes/x.yaml"},
@@ -108,9 +109,9 @@ def test_server_without_project_lists_same_tools_and_reports_no_project(env):
             return before, info, denied, opened, after, info2
 
     before, info, denied, opened, after, info2 = anyio.run(run)
-    assert before == after == sorted(s.name for s in REG.specs()) and len(before) == 42
+    assert before == after == sorted(s.name for s in REG.specs()) and len(before) == 46
     assert info["data"]["project_root"] is None and info["data"]["project_folder"] is None
-    assert info["data"]["tools"] == 42 and info["toolset_version"] == TOOLSET_VERSION == "0.5.0"
+    assert info["data"]["tools"] == 46 and info["toolset_version"] == TOOLSET_VERSION == "0.6.0"
     env_denied = json.loads(denied.content[0].text)
     assert denied.is_error and env_denied["error"]["code"] == "INVALID_STATE"
     assert env_denied["error"]["hint"] == list(NO_PROJECT_HINT) == ["project_recent", "project_open"]

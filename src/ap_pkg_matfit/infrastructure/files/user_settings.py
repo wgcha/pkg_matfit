@@ -166,3 +166,7 @@ class ReadOnlyUserSettings:
             return None
         return (f"사용자 설정 파일을 읽지 못해 최근 프로젝트 목록을 빈 것으로 보았다(파일은 그대로 둠): "
                 f"{self._path} — {why}"[:400])
+
+    def get(self, key: str, default: object = None) -> object:
+        """설정 값 하나(읽기만, 단계 22 K1: 팀 카탈로그 폴더 `knowledge_dirs`). 못 읽으면 `default`."""
+        return self._load()[0].get(key, default)

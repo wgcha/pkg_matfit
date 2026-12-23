@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, field, replace
+from typing import Callable, Literal
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
+from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes
+from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, Grade, Verdict, verdict_lines
 from ap_pkg_matfit.domain.materials import LockedMaterialSet, MaterialModel, ParameterSet
 from ap_pkg_matfit.domain.objectives import GateDecision, RankSummary
 from ap_pkg_matfit.domain.refs import RunId
@@ -23,6 +24,7 @@ FROZEN = "results/frozen_result.json"
 APPROVED_FILE = "publish/approved_material.json"
 REVIEWS_DIR = "publish/reviews"
 REVIEW_INDEX = "publish/reviews/index.json"
+PREAUTH_HELD = "물리 타당성 주의 — 사람 승인 필요"
 _APPROVABLE = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS)
 
 
@@ -38,6 +40,8 @@ class ApprovalDecision:
     result_hash: str
     policy_id: str | None = None
     warnings: tuple[str, ...] = ()
+    # 물리 타당성(단계 22 K1): 주의 이상 키 "<grade>:<key>"(정렬). 비면 JSON에서 빠진다.
+    plausibility: tuple[str, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +72,47 @@ class ApprovalService:
         self._registry = registry
         self._catalog = catalog
         self._clock = clock
+        self._plausibility: Callable[[str], Verdict | None] | None = None
+        self._history: Callable[..., object] | None = None
+
+    def attach_plausibility(self, fn: Callable[[str], Verdict | None]) -> None:
+        """실행 물리 타당성 판정(지금 근거) 함수(단계 22 K1, bootstrap이 KnowledgeService.check_run으로 연결)."""
+        self._plausibility = fn
+
+    def attach_history(self, fn: Callable[..., object]) -> None:
+        """사람의 수동 승인 뒤 피팅 이력 쓰기(단계 22 K4 §8.2, bootstrap이 KnowledgeService.record_decision으로 연결).
+        `fn("approval", run_id, None, reviewer, decision_id=…)`. 이력 쓰기 오류는 결정을 바꾸지 않는다."""
+        self._history = fn
+
+    def plausibility(self, run_id: str) -> Verdict | None:
+        return self._plausibility(str(run_id)) if self._plausibility is not None else None
+
+    def _guard(self, run_id: str, decision: ApprovalDecision) -> ApprovalDecision:
+        """승인 결정에 물리 타당성 규칙을 적용한다(§5.6): approved + 비물리 → APPROVAL_DENIED, approved(manual) +
+        주의 이상 + 이유 없음 → INVALID_INPUT, approved(preauthorized) + 주의 이상 → APPROVAL_DENIED. 판정을 기록에 붙인다."""
+        v = self.plausibility(run_id)
+        if v is None:
+            return decision
+        if decision.verdict == "approved":
+            keys = ",".join(v.flagged())
+            if v.worst == Grade.UNPHYSICAL:
+                raise MatfitError(ErrorCode.APPROVAL_DENIED,
+                                  f"물리 타당성: 비물리 값은 승인할 수 없습니다({keys}) — 보류·반려는 할 수 있습니다",
+                                  detail=(("reason", "PLAUSIBILITY"), ("worst", str(v.worst)), ("keys", keys)))
+            if v.worst in (Grade.CAUTION, Grade.AT_LIMIT):
+                if decision.mode == "preauthorized":
+                    raise MatfitError(ErrorCode.APPROVAL_DENIED, f"물리 타당성 주의 — 사람 승인 필요({keys})",
+                                      detail=(("reason", "PLAUSIBILITY_HUMAN_ONLY"), ("worst", str(v.worst)),
+                                              ("keys", keys)))
+                if not decision.reason.strip():
+                    from ap_pkg_matfit.domain.errors import Issue
+                    msg = "물리 타당성 주의: 승인 이유를 적어 주세요"
+                    raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "reason", msg),))
+        lines = [f"물리 타당성 {GRADE_KO[v.worst]}: {t}" for t in verdict_lines(v)]
+        if v.unclassified:
+            lines.append(f"물리 타당성 미판정(분류 안 된 재료 {len(v.unclassified)}개: {', '.join(v.unclassified)})")
+        warnings = tuple(dict.fromkeys((*decision.warnings, *lines)))
+        return replace(decision, warnings=warnings, plausibility=v.flagged())
 
     # -------------------------------------------------------------- 조회
 
@@ -201,6 +246,7 @@ class ApprovalService:
             if pub.approval_mode != "preauthorized" or decision.policy_id != pub.preauthorization_policy:
                 raise MatfitError(ErrorCode.APPROVAL_DENIED,
                                   "사전 승인 결정은 레시피의 preauthorized 모드·지정 정책과 일치해야 한다")
+        decision = self._guard(str(run_id), decision)
         approved: ApprovedMaterialSet | None = None
         if decision.verdict == "approved":
             denials = self._denials(run_id)
@@ -224,6 +270,11 @@ class ApprovalService:
             events=(NewEvent(None, None, st.status.value, summ.done_count, summ.planned_count,
                              MessageCode.APPROVAL_RECORDED,
                              f"{decision.decision_id} {decision.mode} {decision.verdict}"),)))
+        if self._history is not None and decision.mode == "manual" and decision.verdict == "approved":
+            try:          # 피팅 이력(K4): 사람 검토자만(서비스가 다시 거른다), 실패는 경고만 — 결정은 이미 기록됨
+                self._history("approval", str(run_id), None, decision.reviewer, decision_id=decision.decision_id)
+            except Exception:  # noqa: BLE001
+                pass
         return decision
 
     def evaluate_preauthorization(self, run_id: RunId) -> ApprovalDecision:
@@ -239,6 +290,9 @@ class ApprovalService:
         reasons = self._policy_denials(run_id, policy_id)
         if policy_id and self._snapshot_policy(run_id, policy_id)[0] is not None:
             reasons = self._denials(run_id) + reasons
+        pv = self.plausibility(str(run_id))
+        if pv is not None and pv.worst in (Grade.CAUTION, Grade.AT_LIMIT, Grade.UNPHYSICAL):
+            reasons.append(PREAUTH_HELD)
         now = self._clock.now_utc()
         verdict = "held" if reasons else "approved"
         body = {"run_id": run_id, "mode": "preauthorized", "verdict": verdict, "time_utc": now,
@@ -249,7 +303,7 @@ class ApprovalService:
             reviewer=f"policy:{policy_id or '-'}", time_utc=now,
             reason="; ".join(reasons) if reasons else f"사전 승인 정책 {policy_id} 조건 충족",
             result_hash=result_hash, policy_id=policy_id,
-            warnings=tuple(self._warnings(run_id)))
+            warnings=tuple(self._warnings(run_id)) + ((PREAUTH_HELD,) if PREAUTH_HELD in reasons else ()))
         return self.record(run_id, decision)
 
 

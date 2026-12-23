@@ -9,10 +9,10 @@ import warnings
 from typing import Mapping, Sequence
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QToolTip,
+                               QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.run_data import (AWAITING, BLOCKED, CANCELLED, DEMO_TEXT, DONE, FAILED, METRIC_KO, PENDING, RUNNING,
@@ -352,8 +352,15 @@ def _fmt(v: float) -> str:
     return f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.4g}"
 
 
+# 물리 타당성 등급 표시(단계 22 K1 §5.7): 등급 → (글, 색). 주의 호박, 한계에 붙음 주황, 비물리 빨강.
+GRADE_MARKS: dict[str, tuple[str, str]] = {"caution": ("주의", "#D97706"), "at_limit": ("한계에 붙음", "#EA580C"),
+                                           "unphysical": ("비물리", "#DC2626")}
+
+
 class ParamCard(QWidget):
     """현재 최적 파라미터: 값·단위·탐색 범위 내 위치 미니 바. 경계(1% 이내)에 붙으면 '범위 경계' 배지.
+    물리 타당성 등급(`ParamRow.grade`)이 있으면 그 줄을 등급 색 테두리로 감싸고 키 옆에 "주의"·"한계에 붙음"·"비물리",
+    줄 툴팁에 범위·한계·출처(`grade_tip`). 범위 경계 배지는 그대로(분류 안 된 재료에도).
 
     실행 중이면 최적화기의 현재 탐색 상자를 바 위 옅은 띠로, 지금 해석 중인 후보 값을 보라 눈금으로 함께 그린다.
     반영된 후보가 아직 없으면(첫 해석 중) 해석 중 후보 값을 보여 준다."""
@@ -397,6 +404,10 @@ class ParamCard(QWidget):
         self._body.setFixedHeight(max(1, len(self.rows)) * self.ROW_H + 4)
         self._body.update()
 
+    def grade_marks(self) -> list[tuple[str, str]]:
+        """(키, 등급 글) — 등급이 있는 줄만(시험·자동화용)."""
+        return [(r.key, GRADE_MARKS[r.grade][0]) for r in self.rows if r.grade in GRADE_MARKS]
+
     def set_progress(self, used: int, budget: int, running: Sequence[str]) -> None:
         """진행 줄: 평가 n/N회 · 해석 중 후보. 실행이 없으면 숨긴다."""
         parts = []
@@ -415,6 +426,19 @@ class _ParamRows(QWidget):
         self.owner = owner
         self.setFixedHeight(48)
 
+    def event(self, ev) -> bool:  # noqa: ANN001
+        if ev.type() == QEvent.ToolTip:                     # 줄 툴팁: 물리 타당성 범위·한계·출처
+            i = int(ev.pos().y() // ParamCard.ROW_H)
+            rows = self.owner.rows
+            tip = rows[i].grade_tip if 0 <= i < len(rows) else ""
+            if tip:
+                QToolTip.showText(ev.globalPos(), tip, self)
+            else:
+                QToolTip.hideText()
+                ev.ignore()
+            return True
+        return super().event(ev)
+
     def paintEvent(self, _ev) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -429,11 +453,24 @@ class _ParamRows(QWidget):
         run_col = QColor("#7C3AED")
         for i, r in enumerate(rows):
             y = i * ParamCard.ROW_H + 2
+            mark = GRADE_MARKS.get(r.grade)
+            if mark is not None:                             # 물리 타당성 등급: 줄 테두리 + 키 옆 글
+                p.setPen(QPen(QColor(mark[1]), 1.5))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(QRectF(0.75, y - 1.25, w - 1.5, ParamCard.ROW_H - 3), 4, 4)
             f = QFont(base)
             f.setPointSizeF(9)
             p.setFont(f)
             p.setPen(QColor("#374151"))
             p.drawText(QRectF(0, y, w * 0.5, 18), Qt.AlignLeft | Qt.AlignVCenter, r.key)
+            if mark is not None:
+                fm = QFontMetricsF(f)
+                kx = min(fm.horizontalAdvance(r.key) + 8, w * 0.45)
+                f3 = QFont(f)
+                f3.setBold(True)
+                p.setFont(f3)
+                p.setPen(QColor(mark[1]))
+                p.drawText(QRectF(kx, y, w * 0.4, 18), Qt.AlignLeft | Qt.AlignVCenter, mark[0])
             f.setBold(True)
             f.setPointSizeF(10)
             p.setFont(f)

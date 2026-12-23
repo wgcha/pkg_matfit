@@ -5,17 +5,23 @@
   거른 PKG와 다르면 "⚠ 다른 PKG"(한 계획은 PKG 하나만 쓴다 — 계획 PKG는 고른 케이스의 조합 PKG로 맞춰진다).
 - 피팅 키: PKG 재료 × 재료 모델 파라미터 중 Stage role(static/dynamic)에 맞는 것(`ProjectService.fit_key_options`).
   재료 모델을 바꿔 늘어난 변수가 바로 나온다. 계획에 있는데 후보에 없는 키는 'PKG에 없음'으로 맨 아래에 보인다.
+- [변수 추천](단계 22 K3 §7.7, 예전 [시험 맞춤 제안] 자리): 시험 기본 키(`suggest_keys`)에서 출발해 `advise`
+  (`stage_page`가 넘기는 `FitAdvisor.advise_plan`)로 정해지는 키(fit)만 체크한다. 고정 추천 키는 회색, 행 툴팁에
+  이유·고정값, 위 한 줄에 변수 수·정해지는 방향·예산 기준·함께 움직이는 묶음·근거. 추천 함수가 없으면 시험 기본 키만 체크.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListView, QListWidget,
                                QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.scatter_service import representative_tag
+from ap_pkg_matfit.domain.digest import sig4
+from ap_pkg_matfit.domain.knowledge.identify import ACTION_KO, FIXED_SOURCE_KO, FLAG_KO, REASON_KO, budget_cap
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.fit_keys import identifiability_warning, suggest_keys, warnings_for
@@ -23,6 +29,49 @@ from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status
 
 ALL_PKGS = "모든 PKG"
 OTHER_PKG = "⚠ 다른 PKG"
+ADVICE_TEXT = "변수 추천"
+BASIS_KO = {"doe": "최근 실행 DOE", "prior": "카탈로그·적층", "rule": "카탈로그 규칙"}
+FIX_FG = QColor(theme.TEXT_FAINT)          # 고정 추천 키(회색 — 체크는 직접 다시 켤 수 있다)
+
+
+def _reason_short(code: str) -> str:
+    return REASON_KO.get(code, code).split(" — ")[0]
+
+
+def advice_summary(adv: Any) -> str:
+    """[변수 추천] 위 한 줄: 변수 수·정해지는 방향·예산 기준·고정 수·함께 움직임 + 근거(모두 추정). 예산 기준은
+    예산이 허락하는 변수 수 ⌊budget/10⌋(`budget_cap`) — cap = min(정해지는 방향, 예산 기준)이라 cap을 r_eff가 정했을
+    때 그 값을 "예산 기준"으로 붙이지 않는다."""
+    fit, fix = adv.keys_with("fit"), adv.keys_with("fix")
+    by_budget = budget_cap(adv.budget)
+    if adv.basis == "rule":
+        why = "수치 근거 없음" + (f", 예산 기준 {by_budget}" if by_budget is not None else "")
+    else:
+        why = f"정해지는 방향 {adv.r_eff}, " + (f"예산 기준 {by_budget}" if by_budget is not None else "예산 자동")
+    parts = [f"추천: 변수 {len(fit)}개({why})", f"고정 {len(fix)}개"]
+    if adv.groups:
+        parts.append("함께 움직임 " + ", ".join("~".join(g.keys) for g in adv.groups))
+    basis = BASIS_KO.get(adv.basis, adv.basis) + (f" n={adv.n_samples}" if adv.basis == "doe" else "")
+    flags = " · ".join(FLAG_KO.get(f, f) for f in adv.flags)
+    return " · ".join(parts) + f"\n근거: {basis}, 추정" + (f" · {flags}" if flags else "")
+
+
+def advice_tip(ka: Any) -> str:
+    """키 행 툴팁의 추천 부분: 판정·이유·δ·CR·몫·고정값."""
+    lines = [f"추천: {ACTION_KO.get(ka.action, ka.action)} — " + " / ".join(REASON_KO.get(r, r) for r in ka.reasons)]
+    nums = []
+    if ka.delta is not None:
+        nums.append(f"민감도 δ {sig4(ka.delta):g}" + (f" (부트스트랩 10~90% {sig4(ka.delta_ci[0]):g}~"
+                                                    f"{sig4(ka.delta_ci[1]):g})" if ka.delta_ci else ""))
+    if ka.cr is not None:
+        nums.append(f"Cramér–Rao {sig4(ka.cr):g}(반폭 단위)")
+    if ka.share is not None:
+        nums.append(f"굽힘 강성 몫 {sig4(ka.share):g}")
+    if nums:
+        lines.append(" · ".join(nums) + " — 추정")
+    if ka.fixed_value is not None:
+        lines.append(f"고정값 {sig4(ka.fixed_value):g} ({FIXED_SOURCE_KO.get(ka.fixed_source, ka.fixed_source)})")
+    return "\n".join(lines)
 
 
 def _check_list(rows: Iterable[tuple]) -> QListWidget:
@@ -56,11 +105,15 @@ class StagePickDialog(QDialog):
                  picked_cases: Sequence[str], picked_keys: Sequence[str], role: str,
                  parent: QWidget | None = None, source_of: Any = None, *,
                  statuses: Mapping[str, str] | None = None, case_packages: Mapping[str, str] | None = None,
-                 packages: Sequence[str] = (), plan_package: str | None = None) -> None:
+                 packages: Sequence[str] = (), plan_package: str | None = None,
+                 advise: Callable[[tuple[str, ...], tuple[str, ...]], Any] | None = None) -> None:
         """statuses = 케이스 → 시험 레시피 상태 글(`case_status`, 없으면 `recipe_status`), case_packages = 케이스 →
-        시편 PKG, packages = 프로젝트 PKG(거름 콤보), plan_package = 계획 PKG(거름 기본값)."""
+        시편 PKG, packages = 프로젝트 PKG(거름 콤보), plan_package = 계획 PKG(거름 기본값),
+        advise = (고른 케이스, 후보 키) → `FitAdvice`([변수 추천], 없으면 시험 기본 키만 체크)."""
         super().__init__(parent)
         self._test = test
+        self._advise = advise
+        self.advice: Any = None
         self._options = tuple(options)
         self._case_pkg = dict(case_packages or {})
         self._texts: dict[str, str] = {}
@@ -111,6 +164,8 @@ class StagePickDialog(QDialog):
             w = identifiability_warning(test, o.key)
             return " / ".join(x for x in (o.description, f"식별 주의: {w}" if w else "",
                                          "" if o.has_baseline else "PKG 재료 물성 표에 기준값 없음") if x)
+        self._labels = {o.key: label(o) for o in ok}
+        self._tips = {o.key: tip(o) for o in ok}
         krows = [(o.key, label(o), o.key in picked_keys, tip(o), True) for o in ok]
         krows += [(o.key, f"{o.key}  —  {o.reason}" + ("  ⚠ 계획에 있음: 체크를 푸세요" if o.key in picked_keys else ""),
                    o.key in picked_keys, o.description or "", False) for o in off]   # 회색(탐색 불가) 맨 아래
@@ -127,8 +182,13 @@ class StagePickDialog(QDialog):
         self.warn = QLabel("")
         self.warn.setWordWrap(True)
         theme.set_tone(self.warn, "warning")
-        self.suggest_btn = QPushButton("시험 맞춤 제안")
-        self.suggest_btn.setToolTip("이 시험으로 정할 수 있는 키만 체크합니다: " + (", ".join(self.suggested) or "없음"))
+        self.advice_line = QLabel("")
+        self.advice_line.setWordWrap(True)
+        self.advice_line.setVisible(False)
+        self.suggest_btn = QPushButton(ADVICE_TEXT)
+        self.suggest_btn.setToolTip("시험 기본 키(" + (", ".join(self.suggested) or "없음") + ")에서 출발해 데이터로 정해지는 "
+                                    "키만 체크합니다(최근 실행 DOE 또는 카탈로그·적층 기준, 추정). 고정 추천 키는 회색, "
+                                    "이유·고정값은 행 툴팁에 있습니다.")
         self.suggest_btn.clicked.connect(self.apply_suggestion)
         self.key_list.itemChanged.connect(lambda _it: self._update_warn())
         self.all_cases_btn = QPushButton("케이스 모두")
@@ -156,6 +216,7 @@ class StagePickDialog(QDialog):
         t2.setObjectName("cardTitle")
         right.addWidget(t2)
         right.addWidget(self.key_hint)
+        right.addWidget(self.advice_line)
         right.addWidget(self.key_list, 1)
         right.addWidget(self.warn)
         right.addWidget(self.suggest_btn)
@@ -210,10 +271,49 @@ class StagePickDialog(QDialog):
         self.warn.setVisible(bool(w))
 
     def apply_suggestion(self) -> None:
-        for i in range(self.key_list.count()):
-            it = self.key_list.item(i)
-            if it.flags() & Qt.ItemIsEnabled:
-                it.setCheckState(Qt.Checked if it.data(Qt.UserRole) in self.suggested else Qt.Unchecked)
+        """[변수 추천]: 후보 = 시험 기본 키 → `advise` → fit만 체크, fix·either는 해제(고정은 회색), 행 툴팁에 이유·고정값,
+        위 한 줄에 요약. 추천 함수가 없거나 실패하면 시험 기본 키만 체크한다."""
+        adv = None
+        err = ""
+        if self._advise is not None and self.suggested:
+            try:
+                adv = self._advise(self.checked_cases(), tuple(self.suggested))
+            except Exception as e:  # noqa: BLE001 - 추천은 보조 기능: 실패하면 시험 기본 키로
+                err = str(getattr(e, "message", e))
+        self.advice = adv
+        self.key_list.blockSignals(True)
+        try:
+            for i in range(self.key_list.count()):
+                it = self.key_list.item(i)
+                if not it.flags() & Qt.ItemIsEnabled:
+                    continue
+                key = str(it.data(Qt.UserRole))
+                ka = adv.key(key) if adv is not None else None
+                on = (ka.action == "fit") if ka is not None else (adv is None and key in self.suggested)
+                it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+                base = self._labels.get(key, it.text())
+                if ka is None:
+                    it.setText(base)
+                    it.setToolTip(self._tips.get(key, ""))
+                    it.setData(Qt.ForegroundRole, None)
+                    continue
+                it.setText(f"{base}  ·  {ACTION_KO.get(ka.action, ka.action)} 추천"
+                           + (f"({_reason_short(ka.reasons[0])})" if ka.reasons and ka.action != "fit" else ""))
+                it.setToolTip("\n".join(x for x in (self._tips.get(key, ""), advice_tip(ka)) if x))
+                it.setData(Qt.ForegroundRole, QBrush(FIX_FG) if ka.action == "fix" else None)
+        finally:
+            self.key_list.blockSignals(False)
+        self._update_warn()
+        if adv is not None:
+            self.advice_line.setText(advice_summary(adv))
+            theme.set_tone(self.advice_line, "warning" if adv.groups or "BOOTSTRAP_UNSTABLE" in adv.flags else "")
+            self.advice_line.setVisible(True)
+        elif err:
+            self.advice_line.setText(f"변수 추천을 계산하지 못했습니다({err}) — 시험 기본 키를 체크했습니다.")
+            theme.set_tone(self.advice_line, "warning")
+            self.advice_line.setVisible(True)
+        else:
+            self.advice_line.setVisible(False)
 
     @staticmethod
     def _set_all(w: QListWidget, on: bool, visible_only: bool = False) -> None:
@@ -243,4 +343,4 @@ class StagePickDialog(QDialog):
         return _checked(self.key_list)
 
 
-__all__ = ["ALL_PKGS", "OTHER_PKG", "StagePickDialog"]
+__all__ = ["ADVICE_TEXT", "ALL_PKGS", "BASIS_KO", "OTHER_PKG", "StagePickDialog", "advice_summary", "advice_tip"]

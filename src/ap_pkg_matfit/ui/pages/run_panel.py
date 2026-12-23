@@ -2,10 +2,14 @@
 
 monitor=True이면 파이프라인 플로차트, 시험 vs 해석 오버레이, 수렴 이력, 현재 최적 파라미터 카드를 함께 보여준다.
 그래프는 실행 폴더 산출물을 표시용으로 읽어 그리며, 이벤트 수신 시 스로틀(400 ms)로 갱신한다.
+`advisor`(단계 22 K3 §7.7, `FitAdvisor.monitor_advice`)가 있으면 고른 Stage의 DOE 표본이 다 찼을 때 변수 판별 한 줄
+(추정)을 보인다. 버튼 없음 — 바꾸려면 4번 탭에서.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+from typing import Any, Callable
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -15,6 +19,8 @@ from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, Q
 from ap_pkg_matfit.application.events import RunEvent
 from ap_pkg_matfit.application.ports import RunSummary
 from ap_pkg_matfit.application.run_service import RunService
+from ap_pkg_matfit.domain.knowledge.identify import min_samples
+from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES, key_message
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.view_models import describe_error, format_event, format_summary, is_terminal
@@ -30,6 +36,38 @@ _REFRESH_CODES = ("JOB_FINISHED", "JOB_FAILED", "JOB_REUSED", "CHECKPOINT_COMMIT
 
 # [추가 탐색…]을 켤 끝난 실행 상태(stage17 B)
 _CONTINUABLE = ("succeeded", "completed_with_warnings", "gate_blocked")
+IDENT_TAIL = "바꾸려면 4. 해석 계획 › 최적화"
+
+
+def _fallback_reason(adv: Any, n_keys: int) -> str:
+    """DOE 근거로 판정하지 못한 실제 이유: 표본이 모자라면 "표본 부족(필요 N)", 아니면 추천 서비스가 남긴 DOE 이유
+    (`FitAdvisor._doe`의 "DOE …" note — 예: 지표 값이 유한하지 않아 DOE 특징 없음)."""
+    need = min_samples(n_keys)
+    if adv.n_samples < need:
+        return f"표본 부족(필요 {need})"
+    return next((str(n) for n in adv.notes if str(n).startswith("DOE ")), "DOE 근거 없음")
+
+
+IDENT_PRIOR = "카탈로그·적층 기준"         # basis prior: 고정·묶음·방향은 PKG 굽힘 강성 몫에서(추정)
+IDENT_RULE = "카탈로그 규칙만(정해지는 방향 판정 안 함)"   # basis rule: 수치 근거 없음
+
+
+def ident_text(adv: Any) -> str:
+    """모니터 변수 판별 한 줄(단계 22 K3 §7.7). 모두 추정. 근거(basis)마다 문구: doe = 정해지는 방향 / 변수,
+    prior = DOE를 못 쓴 이유 → 카탈로그·적층 기준 정해지는 방향 / 변수, rule = 이유 → 카탈로그 규칙만."""
+    n_keys = len(adv.keys)
+    fixed = adv.keys_with("fix")
+    head = f"변수 판별(추정, DOE n={adv.n_samples}): "
+    if adv.basis == "doe":
+        body = f"정해지는 방향 {adv.r_eff} / 변수 {n_keys}"
+    elif adv.basis == "prior":
+        body = f"{_fallback_reason(adv, n_keys)} → {IDENT_PRIOR} 정해지는 방향 {adv.r_eff} / 변수 {n_keys}"
+    else:
+        body = f"{_fallback_reason(adv, n_keys)} → {IDENT_RULE}"
+    parts = [body, "고정 추천 " + (", ".join(fixed) if fixed else "없음")]
+    if adv.groups:
+        parts.append("함께 움직임 " + ", ".join("~".join(g.keys) for g in adv.groups))
+    return head + " · ".join(parts) + f" — {IDENT_TAIL}"
 
 
 class RunPanel(QWidget):
@@ -37,9 +75,12 @@ class RunPanel(QWidget):
     continued = Signal(str)            # [추가 탐색…]으로 새 실행을 냈다(새 run_id)
 
     def __init__(self, run_service: RunService, parent: QWidget | None = None, *, root: Path | None = None,
-                 monitor: bool = False) -> None:
+                 monitor: bool = False, advisor: Callable[[str, str], Any] | None = None) -> None:
+        """advisor = (실행, Stage) → FitAdvice | None(DOE 표본이 다 찼을 때만, `FitAdvisor.monitor_advice`)."""
         super().__init__(parent)
         self._svc = run_service
+        self._advisor = advisor
+        self._ident_sig: tuple | None = None
         self._root = Path(root) if root is not None else None
         self.run_id: str | None = None
         self._finished_sent = False
@@ -73,6 +114,14 @@ class RunPanel(QWidget):
         self.search_label.setToolTip("초기점 해석으로 탐색 범위를 옮기거나 유지·멈춘 기록(단계별 최근 3개). "
                                      "전체 기록은 이벤트 로그에 있습니다.")
         self._search_notes: dict[str, list[str]] = {}
+        # 변수 판별 한 줄(단계 22 K3): DOE 표본이 다 차면 — 정해지는 방향·고정 추천·함께 움직이는 키(추정)
+        self.ident_label = QLabel("")
+        self.ident_label.setWordWrap(True)
+        self.ident_label.setVisible(False)
+        self.ident_label.setToolTip("첫 DOE 표본으로 본 변수 판별(선형 근사 추정): 정해지는 방향 수, 둔감해서 고정해도 되는 키, "
+                                    "함께 움직여 구별되지 않는 키. 이 실행은 그대로 진행되고, 다음 계획의 피팅 키는 "
+                                    "4. 해석 계획 › 최적화의 [변수 추천]으로 고릅니다.")
+        theme.muted(self.ident_label)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(5000)
@@ -95,6 +144,7 @@ class RunPanel(QWidget):
             lay.addWidget(self.demo_banner)
         lay.addWidget(self.message_label)
         lay.addWidget(self.search_label)
+        lay.addWidget(self.ident_label)
 
         # ---- 그래픽 모니터
         self.monitor = monitor
@@ -106,6 +156,8 @@ class RunPanel(QWidget):
         self._obs_cache: dict[str, dict[str, rd.Observation]] = {}
         self._cands: list[rd.Candidate] = []
         self._live = rd.StageLive()
+        self._grade_sig: tuple | None = None          # 물리 타당성 등급 판정 캐시(같은 값이면 다시 읽지 않음)
+        self._grade_verdict = None
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(400)
@@ -162,6 +214,9 @@ class RunPanel(QWidget):
         self._search_notes.clear()
         self.search_label.setText("")
         self.search_label.setVisible(False)
+        self._ident_sig = None
+        self.ident_label.setText("")
+        self.ident_label.setVisible(False)
         self.run_label.setText(f"실행 {run_id}" if run_id else "실행 없음")
         self.status_label.setText("제출됨" if run_id else "-")
         theme.set_badge(self.status_label, "info" if run_id else "neutral")
@@ -189,6 +244,31 @@ class RunPanel(QWidget):
             for st in (self._plan or {}).get("stages", []):
                 self.stage_combo.addItem(str(st.get("stage_id")))
             self.refresh_graphics()
+
+    def set_advisor(self, advisor: Callable[[str, str], Any] | None) -> None:
+        """변수 판별 함수를 바꾼다(없으면 한 줄을 숨김)."""
+        self._advisor = advisor
+        self._ident_sig = None
+        self._update_ident(self._stage() if self.monitor else None)
+
+    def _update_ident(self, stage: dict | None) -> None:
+        """고른 피팅 Stage의 변수 판별 한 줄. 평가가 늘 때만 다시 묻는다(추천 쪽이 (실행, Stage, 표본 수)로 캐시)."""
+        if self._advisor is None or self.run_id is None or stage is None or stage.get("kind", "fit") != "fit":
+            self.ident_label.setVisible(False)
+            return
+        sid = str(stage.get("stage_id"))
+        sig = (self.run_id, sid, len(self._live.cands), len(self._live.pending), self._live.used)
+        if sig == self._ident_sig:
+            return
+        self._ident_sig = sig
+        try:
+            adv = self._advisor(self.run_id, sid)
+        except Exception:  # noqa: BLE001 - 보조 표시
+            adv = None
+        text = ident_text(adv) if adv is not None else ""
+        self.ident_label.setText(text)
+        self.ident_label.setVisible(bool(text))
+        theme.set_tone(self.ident_label, "warning" if adv is not None and (adv.groups or adv.keys_with("fix")) else "")
 
     def _sync_buttons(self, status: str | None) -> None:
         active = self.run_id is not None and (status is None or not is_terminal(status))
@@ -282,6 +362,7 @@ class RunPanel(QWidget):
                             self._curve_cache[jid] = cur
         except Exception as e:  # noqa: BLE001 - 그래프는 보조 표시
             self.message_label.setText(describe_error(e))
+        self._update_ident(stage)
         self._redraw()
 
     def _redraw(self) -> None:
@@ -307,12 +388,33 @@ class RunPanel(QWidget):
                           note=rd.alignment_note(focus, aligned.get(focus) if focus else None))
         self.convergence.draw(self._cands if (stage or {}).get("kind") != "validate" else [], bid, self.selected)
         shown = next((c for c in self._cands if c.candidate_id == self.selected), best)
-        self.params.set_rows(rd.param_rows(stage, shown, self._cands, box=live.box, pending=live.pending),
-                             shown.candidate_id if shown else (running[0] if running else None))
+        rows = self._graded(sid, rd.param_rows(stage, shown, self._cands, box=live.box, pending=live.pending))
+        self.params.set_rows(rows, shown.candidate_id if shown else (running[0] if running else None))
         self.params.set_progress(live.used, live.budget if (stage or {}).get("kind") == "fit" else 0, running)
         self.params.title.setText("선택 후보 파라미터" if shown is not None and shown is not best
                                   else "현재 최적 파라미터" if shown is not None
                                   else "해석 중 파라미터" if running else "현재 최적 파라미터")
+
+    def _graded(self, stage_id: str, rows: list) -> list:
+        """물리 타당성 등급(단계 22 K1): 계획 근거로 지금 값의 주의 이상 키에 `grade`·`grade_tip`을 붙인다.
+        판정이 없거나(분류 안 된 실행) 읽지 못하면 그대로."""
+        fn = getattr(self._svc, "value_verdict", None)
+        values = {r.key: float(r.value) for r in rows if not r.evaluating}
+        if fn is None or self.run_id is None or not values:
+            return rows
+        sig = (self.run_id, stage_id, tuple(sorted(values.items())))
+        if self._grade_sig != sig:
+            try:
+                self._grade_verdict = fn(self.run_id, stage_id, values)
+            except Exception:  # noqa: BLE001 - 보조 표시
+                self._grade_verdict = None
+            self._grade_sig = sig
+        v = self._grade_verdict
+        if v is None:
+            return rows
+        kg = v.key_grades()
+        return [replace(r, grade=str(kg[r.key]), grade_tip=key_message(v, r.key))
+                if not r.evaluating and kg.get(r.key) in GUARD_GRADES else r for r in rows]
 
     # ---- 제어 (RunService로만)
     def cancel(self) -> None:

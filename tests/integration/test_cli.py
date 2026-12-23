@@ -258,15 +258,16 @@ def test_tools_list_schema_and_call(project, capsys, tmp_path):
     capsys.readouterr()
     assert run(project.root, "--json", "tools", "list") == 0
     rows = json.loads(capsys.readouterr().out.strip())
-    assert [r["name"] for r in rows] == names and len(rows) == 42                  # A2 §9: toolset 0.5.0
+    assert [r["name"] for r in rows] == names and len(rows) == 46                  # 단계 22 K5: toolset 0.6.0
     assert set(rows[0]) == {"name", "tier", "since", "title"} and {r["tier"] for r in rows} == {"R0", "R1", "R2"}
     assert {r["since"] for r in rows if r["tier"] == "R2"} == {"0.5.0"}
     assert run(project.root, "tools", "list") == 0
     assert len(capsys.readouterr().out.strip().splitlines()) == len(names)
     assert run(project.root, "--json", "tools", "list", "--toolset", "core") == 0
     core = json.loads(capsys.readouterr().out.strip())
-    assert [r["name"] for r in core] == [s.name for s in build_toolset("core").specs()] and len(core) == 22
-    assert {"run_submit", "plan_draft", "request_human_action"} <= {r["name"] for r in core}
+    assert [r["name"] for r in core] == [s.name for s in build_toolset("core").specs()] and len(core) == 24
+    assert {"run_submit", "plan_draft", "request_human_action", "plausibility_check", "material_propose"} <= {
+        r["name"] for r in core}
     assert run(project.root, "tools", "schema", "run_status") == 0
     schema = json.loads(capsys.readouterr().out.strip())
     assert schema["required"] == ["run_id"] and schema["additionalProperties"] is False
@@ -312,3 +313,130 @@ def test_tools_call_write_in_epoch_zero(project, capsys):
     assert code == 5 and env["error"]["code"] == "CONFLICT" and env["error"]["detail"]["reason"] == "hash_mismatch"
     code, ov = _tool_out(capsys, project.root, "call", "project_overview")
     assert ov["data"]["manifest_hash"] == h1
+
+
+# ---------------------------------------------------------------- 단계 22 K1: matfit knowledge
+
+def test_knowledge_families_and_validate(project, capsys, tmp_path):
+    assert build_parser().parse_args(["knowledge", "check", "--run", "R", "--stage", "S"]).func
+    assert run(project.root, "knowledge", "families") == 0
+    out = capsys.readouterr().out
+    assert "polymer.emc\t몰드 수지(EMC)\t기본 카탈로그" in out and "카탈로그 값은 상온 기준입니다" in out
+    assert run(project.root, "knowledge", "families", "--family", "polymer.emc") == 0
+    out = capsys.readouterr().out
+    assert "static_e: 대표 20000 · 범위 11000~30000 · 한계 5500~60000" in out
+    assert run(project.root, "knowledge", "families", "--family", "polymer.nope") == EXIT_CODES[ErrorCode.NOT_FOUND]
+    assert run(project.root, "knowledge", "validate") == 0
+    assert "병합 카탈로그 검사 통과" in capsys.readouterr().out
+    bad = tmp_path / "bad.local.yaml"                    # 이유·출처 없는 한계 변경(합성)
+    bad.write_text("schema: 1\nunits: ton-mm-s\noverrides:\n  polymer.emc:\n    params:\n"
+                   "      static_e: {limit: [5500, 200000]}\n", encoding="utf-8")
+    assert run(project.root, "knowledge", "validate", "--file", str(bad)) == EXIT_CODES[ErrorCode.INVALID_INPUT]
+    err = capsys.readouterr().err
+    assert err.startswith("INVALID_INPUT: 카탈로그 파일 검사 실패(2건)") and "reason" in err and "src" in err
+    good = tmp_path / "good.local.yaml"
+    good.write_text("schema: 1\nunits: ton-mm-s\nsources:\n  syn_src: {kind: internal_test, note: 합성}\n"
+                    "overrides:\n  polymer.emc:\n    params:\n"
+                    "      static_e: {limit: [5500, 200000], reason: 합성 시험, src: [syn_src]}\n", encoding="utf-8")
+    assert run(project.root, "knowledge", "validate", "--file", str(good)) == 0
+    assert run(project.root, "knowledge", "validate", "--file", str(tmp_path / "none.yaml")) == \
+        EXIT_CODES[ErrorCode.NOT_FOUND]
+    # 틀린 사용자 층이 있으면 병합 검사가 INVALID_INPUT(그 층은 무시됨)
+    from ap_pkg_matfit.bootstrap import user_settings_dir
+    d = user_settings_dir() / "knowledge"
+    d.mkdir(parents=True)
+    (d / "catalog.local.yaml").write_text(bad.read_text(encoding="utf-8"), encoding="utf-8")
+    capsys.readouterr()
+    assert run(project.root, "knowledge", "validate") == EXIT_CODES[ErrorCode.INVALID_INPUT]
+    assert "카탈로그 층 오류" in capsys.readouterr().err
+
+
+def test_knowledge_check_baseline_and_run(project, capsys):
+    app = project.app()
+    assert run(project.root, "knowledge", "check") == 0
+    assert "미판정(분류 안 된 재료): die, emc" in capsys.readouterr().out
+    app.project_service.set_material_families({"emc": "polymer.emc"})
+    app.project_service.update_baseline({"emc.static_e": 1.0e5})            # 합성: 한계 밖
+    assert main(["--json", "--project", str(project.root), "knowledge", "check"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["scope"] == "baseline" and data["verdict"]["worst"] == "unphysical"
+    assert run(project.root, "knowledge", "check", "--stage", "static_fit") == EXIT_CODES[ErrorCode.INVALID_INPUT]
+    app.project_service.update_baseline({"emc.static_e": 2.0e4})
+    capsys.readouterr()
+    rid = submit(project)
+    assert run(project.root, "worker", "--once") == 0
+    capsys.readouterr()
+    assert run(project.root, "knowledge", "check", "--run", rid) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"{rid} 물리 타당성(지금 근거): ") and "미판정(분류 안 된 재료): die" in out
+    assert run(project.root, "knowledge", "check", "--run", rid, "--stage", "static_fit") == 0
+    assert f"{rid} static_fit 물리 타당성" in capsys.readouterr().out
+
+
+def test_broken_user_catalog_does_not_break_submit_check_validate(project, capsys):
+    """검증 재현(K1 수정): 사용자 catalog.local.yaml에 `note: 2026-02-30`(yaml 값 오류) → 제출·check·families는 기본
+    카탈로그로 되고, validate는 INTERNAL이 아니라 그 층 오류(INVALID_INPUT)."""
+    from ap_pkg_matfit.bootstrap import user_settings_dir
+    d = user_settings_dir() / "knowledge"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "catalog.local.yaml").write_text("schema: 1\nunits: ton-mm-s\nnote: 2026-02-30\n", encoding="utf-8")
+    app = project.app()
+    app.project_service.set_material_families({"emc": "polymer.emc"})
+    assert run(project.root, "knowledge", "check") == 0
+    assert "기준값 물리 타당성: 미판정" in capsys.readouterr().out          # die 미분류, emc는 기본 카탈로그로 판정
+    assert run(project.root, "knowledge", "families") == 0
+    assert "사용자 카탈로그: 오류 — 무시됨" in capsys.readouterr().out
+    assert run(project.root, "knowledge", "validate") == EXIT_CODES[ErrorCode.INVALID_INPUT]
+    err = capsys.readouterr().err
+    assert "카탈로그 층 오류 1건" in err and "yaml 값 오류" in err
+    rid = submit(project)
+    assert run(project.root, "worker", "--once") == 0
+    capsys.readouterr()
+    assert run(project.root, "knowledge", "check", "--run", rid) == 0
+    assert capsys.readouterr().out.startswith(f"{rid} 물리 타당성(지금 근거): ")
+
+
+
+def test_huge_int_and_nul_team_path_do_not_break_submit_validate_families(project, capsys):
+    """재검증 재현(D1 잔여): 사용자 층 출처 `year: 0x` + 'f' 3700개(4300자리 넘는 정수)는 층 검사에서 걸려 그 층만 버린다
+    (예전엔 병합 끝 지문 계산이 ValueError → 제출·validate·families INTERNAL). 설정 `knowledge_dirs`의 NUL 경로는 그 팀
+    층만 읽을 수 없는 층으로 보인다(예전엔 stamp() 예외)."""
+    import json as _json
+    from ap_pkg_matfit.bootstrap import user_settings_dir
+    from ap_pkg_matfit.infrastructure.files.user_settings import default_settings_path
+    d = user_settings_dir() / "knowledge"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "catalog.local.yaml").write_text(
+        "schema: 1\nunits: ton-mm-s\nsources:\n  s_u: {kind: internal_test, note: x, year: 0x" + "f" * 3700 + "}\n",
+        encoding="utf-8")
+    sp = default_settings_path()
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_text(_json.dumps({"knowledge_dirs": [str(project.root / "team") + "\x00x"]}), encoding="utf-8")
+    app = project.app()
+    app.project_service.set_material_families({"emc": "polymer.emc"})
+    rid = submit(project)
+    assert rid.startswith("run-")
+    capsys.readouterr()
+    assert run(project.root, "knowledge", "families") == 0
+    out = capsys.readouterr().out
+    assert "사용자 카탈로그: 오류 — 무시됨" in out and "year는 1900~2100 정수" in out
+    assert "경로에 NUL 문자가 있다" in out
+    assert run(project.root, "knowledge", "validate") == EXIT_CODES[ErrorCode.INVALID_INPUT]
+    err = capsys.readouterr().err
+    assert "INTERNAL" not in err and "year는 1900~2100 정수" in err
+    assert run(project.root, "worker", "--once") == 0
+    capsys.readouterr()
+    assert run(project.root, "knowledge", "check", "--run", rid) == 0
+    assert capsys.readouterr().out.startswith(f"{rid} 물리 타당성(지금 근거): ")
+
+def test_knowledge_family_prints_relation_rule_text(project, capsys):
+    from ap_pkg_matfit.bootstrap import user_settings_dir
+    d = user_settings_dir() / "knowledge"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "catalog.local.yaml").write_text(
+        "schema: 1\nunits: ton-mm-s\nsources:\n  syn_src: {kind: internal_test, note: 합성}\n"
+        "overrides:\n  polymer.emc:\n    relations_add:\n"
+        "      - {rule: 'tens_stress/static_e < 0.05', grade: caution, src: [syn_src]}\n", encoding="utf-8")
+    assert run(project.root, "knowledge", "families", "--family", "polymer.emc") == 0
+    out = capsys.readouterr().out
+    assert "  관계식: tens_stress/static_e < 0.05 (caution, 출처 syn_src)" in out and "Term(" not in out

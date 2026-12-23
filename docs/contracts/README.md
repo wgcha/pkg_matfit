@@ -29,6 +29,7 @@
 | 19 B | [stage19b-verify-ui.md](stage19b-verify-ui.md) | 가상검증 화면(V2): '4. 해석 계획', 4·5·6번 하위 탭 [최적화 \| 가상검증] 연동, 설계안·설계안별 카드 덮어쓰기·케이스·실행(45f), 진행 격자·잡 로그(45g), 결과 표·겹친 곡선(45h), [선택 Stage만 실행], 6번 옛 하위 탭 삭제, 격자 표시 수정(V2a) · 재료카드 라이브러리에 등록·가상검증 리포트(V2b) |
 | 20 | [stage20-agent-tools.md](stage20-agent-tools.md) | 에이전트 도구(MCP): 도구 계층·등급·봉투·감사 로그, 결과 요약(digest·플래그), `matfit tools` CLI(A1), 쓰기 도구·정책(A2), `matfit mcp` 서버·하위 호환(A3) |
 | 21 | [stage21-remote-gateway.md](stage21-remote-gateway.md) | 원격 HPC 게이트웨이 실행기(SLURM, REST 업로드·제출·폴링·결과), 토큰 보관, 재시작 시 원격 잡 다시 붙잡기 |
+| 22 | [stage22-material-knowledge.md](stage22-material-knowledge.md) | 재료 지식: 계열 카탈로그(기본 < 팀 < 사용자)·물리 타당성 가드(Lock·승인·발행)·카탈로그 탐색 한계(K1), 재료 추천(K2), 변수 선택(K3), 피팅 이력(K4), 에이전트 도구(K5) |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 
 ## 1. 레이어 위치와 import 규칙

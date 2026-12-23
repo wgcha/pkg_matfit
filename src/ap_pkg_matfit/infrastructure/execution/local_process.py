@@ -27,6 +27,7 @@ DONE_FILE = "done.json"
 _EXTRA_LOGS = ("messag", "d3hsp")
 GPU_PREFIX = "gpu"                       # GPU Dyna `--out <잡 폴더>/gpu` → gpu_fd.csv·gpu_hist.csv·gpu_meta.json
 GPU_HIST = f"{GPU_PREFIX}_hist.csv"
+GPU_SECFORC = f"{GPU_PREFIX}_secforc.csv"   # 센서 단면력(덱이 secforc를 요구할 때만)
 _KILL_WAIT_S = 10.0
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -125,6 +126,8 @@ class LocalProcessExecutor:  # JobExecutor
         wd = self._files.root.joinpath(*job.spec.workdir.path.split("/"))
         if self._profile.solver_mode == "gpu":
             need = [GPU_HIST]
+            if any(c.source == "secforc" for c in job.spec.deck.output_mapping.channels):
+                need.append(GPU_SECFORC)
         else:
             need = sorted({c.source for c in job.spec.deck.output_mapping.channels})
         return [n for n in need if not (wd / n).is_file()]

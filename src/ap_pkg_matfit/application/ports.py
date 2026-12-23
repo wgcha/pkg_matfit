@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Iterator, Literal, Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Iterator, Literal, Mapping, Protocol, Sequence
 
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.curves import CurveSeries
@@ -29,6 +29,8 @@ from ap_pkg_matfit.domain.tests import OutputRequest, TestSetup
 from .events import NewEvent, RunEvent, RunStatus
 
 if TYPE_CHECKING:
+    from ap_pkg_matfit.domain.knowledge.catalog import AliasEntry
+
     from .approval_service import ApprovedMaterialSet
     from .publish_service import ReportData
     from .virtual_test_service import DesignStudyResult
@@ -175,6 +177,9 @@ class ChannelMap:
     component: str
     sign: float = 1.0
     scale: float = 1.0
+    # nodout 절점이 강체 파트에 속하면 그 PID(0 = 변형체·미상). nodout이 없는 GPU 판독기는 rbdout으로 읽는다.
+    # 기본값이면 JSON·해시에서 빠진다(예전 매핑 해시 불변)
+    rigid_pid: int = field(default=0, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -856,4 +861,80 @@ class TreeCopier(Protocol):
 
     def file_sha(self, path: str) -> str:
         """파일 sha256(복사와 같은 긴 경로·잠김 재시도로 읽는다). 읽지 못하면 OSError 또는 MatfitError."""
+        ...
+
+
+# ---------------------------------------------------------------- 재료 지식(단계 22 K1)
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeLayer:
+    """카탈로그 층 하나(읽은 그대로의 dict). `layer` ∈ builtin | team | user, `label` = 화면 표시 이름(팀은 폴더 순번),
+    `catalog` = catalog(.local).yaml 내용(builtin은 sources.yaml을 `sources`로 합친 것, 파일 없음 = None),
+    `aliases` = aliases.local.yaml 내용(없음 = None), `read_issues` = 읽기 오류(크기 초과·yaml 오류 등, 층 거부 사유),
+    `stamp` = 파일 mtime·크기(캐시 키)."""
+    layer: str
+    label: str
+    catalog: Mapping | None = None
+    aliases: Mapping | None = None
+    read_issues: tuple[str, ...] = ()
+    stamp: str = ""
+
+
+class KnowledgeSource(Protocol):
+    """카탈로그 층 읽기·사용자 별칭 쓰기. 구현: infrastructure.files.knowledge_files.FileKnowledgeSource."""
+
+    def layers(self) -> tuple[KnowledgeLayer, ...]:
+        """builtin → team(나열 순) → user 순서."""
+        ...
+
+    def stamp(self) -> str:
+        """모든 층 파일의 mtime·크기를 이은 문자열(바뀌었으면 다시 읽는다)."""
+        ...
+
+    def read_aliases(self) -> tuple[Any, str, str]:
+        """사용자 층 별칭 파일을 지금 다시 읽는다(쓰기 직전 합치기): (내용 | None(파일 없음), 오류 문자열, 파일 표시)."""
+        ...
+
+    def write_aliases(self, entries: tuple["AliasEntry", ...], extra: Mapping[str, Any] | None = None,
+                      expect: str | None = None) -> bool:
+        """사용자 층 별칭 파일 전체 교체(원자적, 실패하면 임시 파일을 지우고 예외). `extra` = 보존할 맨 위의 모르는 키,
+        `expect` = 읽은 파일 표시 — 바꾸기 직전 파일이 그와 다르면 쓰지 않고 False(다시 읽어 합친다)."""
+        ...
+
+    def user_catalog_path(self) -> str:
+        """사용자 카탈로그 파일 경로(안내 문구용)."""
+        ...
+
+    def read_file(self, path: str, layer: str = "user") -> KnowledgeLayer:
+        """로컬 카탈로그 파일 하나를 그 층 자리로 읽는다(`matfit knowledge validate --file`)."""
+        ...
+
+    # ---- 피팅 이력(단계 22 K4 §8): 사용자 층 `history.jsonl`만(프로젝트·저장소·팀 폴더 밖)
+
+    def history_lines(self) -> tuple[str, ...]:
+        """이력 파일의 줄(해석 전 문자열, 깨진 줄 포함 그대로 — 해석·건너뛰기는 서비스). 없는 파일 → 빈 튜플.
+        파일이 읽기 상한을 넘으면 끝부분만 읽는다(첫 조각 줄은 버림). 읽기 실패는 OSError."""
+        ...
+
+    def append_history(self, line: str) -> None:
+        """한 줄(줄바꿈 없음, UTF-8 ≤ 4 KiB)을 끝에 붙이고 디스크에 내린다(추가 전용, 잠금 파일 없음, 고쳐 쓰지 않음).
+        규칙 위반·파일 크기 상한 도달은 MatfitError, 쓰기 실패는 OSError."""
+        ...
+
+    def history_stamp(self) -> str:
+        """이력 파일 mtime·크기(집계 캐시 키, 카탈로그 `stamp`와 별개)."""
+        ...
+
+
+class ProposalInbox(Protocol):
+    """에이전트 재료 제안함(단계 22 K5 §9.4): 사용자 설정 폴더 `agent/requests/`의 kind `material_proposal` 요청 중 이
+    프로젝트의 것. 에이전트 도구(`material_propose`)가 쓰고, 사람이 GUI [재료 추천] 창에서 적용·버린다 — 이 포트는
+    읽기와 상태 표시만 한다(기준값·분류·별칭은 쓰지 않음)."""
+
+    def pending(self, package_id: str | None = None) -> list[dict[str, Any]]:
+        """처리 전(`pending`) 제안 요청(최신 먼저). 못 읽으면 빈 목록."""
+        ...
+
+    def mark(self, request_id: str, state: str) -> None:
+        """사람이 처리함: pending → applied | dismissed."""
         ...

@@ -13,9 +13,9 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import replace
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSplitter,
                                QStackedWidget, QTabWidget, QWidget)
 
@@ -157,6 +157,9 @@ class ModelPage(QWidget):
         # ---- PKG: 파라미터 적층(층 두께·재료) 또는 상세 .k 가져오기 중 택1. 한 번 만들어 모든 시험이 같이 쓴다.
         # ---- PKG 고르기·복사(단계 18 E0): 프로젝트 PKG 전부 중 하나를 편집기에 연다
         self._pkg_id: str | None = None        # 편집기에 연 PKG(없으면 첫 적층 PKG)
+        # 에이전트 재료 제안(단계 22 K5 §9.4): [적용]했지만 [PKG 저장] 전인 요청 ID → 적용한 재료(적용 대기). 저장이 성공해야
+        # 요청을 applied로 기록하고, 버리면(PKG 전환 '버림') 다시 처리 전 제안으로 보인다
+        self._agent_waiting: dict[str, tuple[str, ...]] = {}
         self.pkg_combo = QComboBox()
         self.pkg_combo.setToolTip("편집할 PKG(프로젝트 PKG 전부). 저장 안 한 편집이 있으면 먼저 묻습니다.")
         self.pkg_combo.setMinimumWidth(150)
@@ -203,14 +206,28 @@ class ModelPage(QWidget):
         self.material_table.setMinimumHeight(150)
         pl.addWidget(self.material_table)
         self.material_table.edited.connect(lambda: self._pkg_edited())   # 기준값·탐색 범위 편집도 PKG 미저장
+        self.material_table.edited.connect(lambda: self._refresh_suggestions())   # 제안 표시 = 창과 같은 입력
         # 재료카드 칸(단계 18 L2): 누르면 카드 고르기 창. `run_pick`은 시험에서 바꿔 끼운다(창 띄우기)
         self.material_table.card_clicked.connect(self.pick_card)
         self.run_pick: Callable[[Any], Any] = lambda dlg: dlg.exec()
+        # [재료 추천](단계 22 K2): 재료 제안 창. `run_propose`는 시험에서 바꿔 끼운다(창 띄우기)
+        self.material_table.propose_clicked.connect(self.open_proposals)
+        # 에이전트 재료 제안 띠의 [보기](단계 22 K5 §9.4): 같은 창(에이전트 행만), 같은 `run_propose`
+        self.material_table.agent_proposals_clicked.connect(self.open_agent_proposals)
+        self.run_propose: Callable[[Any], Any] = lambda dlg: dlg.exec()
+        self._alias_note = ""
         # 저장 전 첫 카드 [적용] 직전의 층 재료 모델(재료 키 → 그 재료 층들 모드): [직접 입력으로] 풀면 되돌린다
         self._modes_before_card: dict[str, tuple[str, ...]] = {}
         self.package_editor.layers_changed.connect(self.refresh_materials)
         self.package_editor.layers_changed.connect(lambda: self._pkg_edited())
         self.package_editor.table.itemChanged.connect(lambda _it: self._pkg_edited())
+        # 층 이름·두께·순서·블록 편집도 표의 "제안"을 다시 만든다(이름 = 매칭 입력, 두께·블록 = 적층 위치). 재료 키·모델·
+        # 층 수는 layers_changed → refresh_materials가 이미 다시 만든다. 한 번의 편집 묶음을 0 ms 단발로 모은다
+        self._sugg_timer = QTimer(self)
+        self._sugg_timer.setSingleShot(True)
+        self._sugg_timer.setInterval(0)
+        self._sugg_timer.timeout.connect(self._refresh_suggestions)
+        self.package_editor.edited.connect(self._sugg_timer.start)
         for sp in (self.package_editor.length_spin, self.package_editor.width_spin):
             sp.valueChanged.connect(lambda _v: self._pkg_edited())
         self.package_editor.edited.connect(lambda: self._pkg_edited())
@@ -426,17 +443,23 @@ class ModelPage(QWidget):
             shown = set(self.material_table.materials()) - set(self.material_table.raw_materials())
             keep = {k: b for k, b in ps.load().manual_bounds().items() if k.partition(".")[0] not in shown}
             keep.update(bounds)
-            ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())])
+            # 재료 추천으로 넣은 범위의 출처(catalog|history, 단계 22 K2). 그 밖 키는 값이 그대로면 기존 출처를 지킨다
+            ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())],
+                                 origins=self.material_table.pending_origins())
             keep_lim = {k: lim for k, lim in ps.load().limits().items() if k.partition(".")[0] not in shown}
             keep_lim.update(limits)
             ps.set_search_limits([(k, lo, hi) for k, (lo, hi) in sorted(keep_lim.items())])
+            self._save_families(ps)
+            unsaved_aliases = self._remember_aliases()
         except Exception:
             if changes:          # 연결을 쓰다 멈췄다: 표의 저장 상태(연결·기준값)를 프로젝트에서 다시 읽는다(편집은 남김)
                 self.refresh_materials()
             raise
         self.material_table.mark_saved()
+        self.material_table.keep_remember(unsaved_aliases)      # 별칭 쓰기 실패: 다음 [PKG 저장]이 다시 쓴다
         self._modes_before_card.clear()
         self._pkg_dirty = False
+        self._settle_agent_requests()                            # 저장 성공 → 적용 대기 요청을 applied로
 
     def save_package(self) -> bool:
         """[PKG 저장]: PKG만 저장하고 시험 패널에 알린다(재확정이 필요한 시험이면 안내). 블록 모드에서 실시간 검사
@@ -450,14 +473,19 @@ class ModelPage(QWidget):
             say(self.pkg_message, str(e) if type(e) is ValueError else describe_error(e), "danger")
             return False
         self.reload_project()
+        alias_note, self._alias_note = self._alias_note, ""
+        # 시험 패널에는 늘 알린다(별칭 기억 실패와 무관하게 PKG는 저장됐다)
         labels = {key: self.sub_tabs.tabText(i) for key, i in self.tab_index.items()}
         stale = [labels[key] for key, p in self.test_panels.items() if p.package_saved()]
         if stale:
-            say(self.pkg_message, f"PKG 저장됨 — 확정된 시험 레시피와 형상이 달라졌습니다. {'·'.join(stale)}: "
-                                  "[미리보기]로 새 PKG를 확인한 뒤 [시험 레시피 확정]을 다시 누르세요.", "warning")
+            text = (f"PKG 저장됨 — 확정된 시험 레시피와 형상이 달라졌습니다. {'·'.join(stale)}: "
+                    "[미리보기]로 새 PKG를 확인한 뒤 [시험 레시피 확정]을 다시 누르세요.")
         else:
             shown = [labels[key] for key in self.test_panels if self.sub_tabs.isTabVisible(self.tab_index[key])]
-            say(self.pkg_message, f"PKG 저장됨 — {'·'.join(shown) or '시험 탭'}에서 씁니다.", "success")
+            text = f"PKG 저장됨 — {'·'.join(shown) or '시험 탭'}에서 씁니다."
+        if alias_note:                    # 별칭 기억 실패는 저장을 막지 않는다(경고만)
+            text += f" {alias_note}"
+        say(self.pkg_message, text, "warning" if stale or alias_note else "success")
         return True
 
     # ---- PKG 고르기·복사(단계 18 E0)
@@ -500,6 +528,7 @@ class ModelPage(QWidget):
             elif ans == "discard":
                 self._pkg_dirty = False
                 self.material_table.mark_saved()
+                self._agent_waiting.clear()          # 버린 적용: 그 에이전트 제안은 다시 처리 전으로 보인다
             else:
                 self._fill_pkg_combo()
                 return False
@@ -571,6 +600,241 @@ class ModelPage(QWidget):
         say(self.pkg_message, f"PKG 복사: {src.package_id} → {new}(저장됨). 시험 탭 '적용 PKG'에서 켜세요.", "success")
         return new
 
+    def _save_families(self, ps: Any) -> None:
+        """재료 분류(단계 22 K1, `_apply_package` 끝): 이 표 재료는 표 기준으로, 다른 재료(다른 패키지)는 그대로.
+        값이 그대로인 분류는 주체(user|agent)를 지키고, 바뀐 분류는 사람(user)."""
+        if getattr(self._app, "knowledge", None) is None:
+            return
+        mt = self.material_table
+        saved = {f.material: f for f in ps.load().material_families}
+        shown = set(mt.materials())
+        out: dict[str, tuple[str, str]] = {m: (f.family_id, f.by) for m, f in saved.items() if m not in shown}
+        for m, fid in mt.families().items():
+            old = saved.get(m)
+            pending = mt.family_by(m)                  # 에이전트 제안을 적용한 분류(K5)는 by agent
+            if pending is not None and not (old is not None and old.family_id == fid):
+                out[m] = (fid, pending)
+            else:
+                out[m] = (fid, old.by if old is not None and old.family_id == fid else "user")
+        if out != {m: (f.family_id, f.by) for m, f in saved.items()}:
+            ps.set_material_families(out)
+
+    def _remember_aliases(self) -> list[tuple[str, str]]:
+        """재료 제안 창에서 "이 이름 기억"을 켠 행(사람이 확정한 분류)의 재료 키를 사용자 별칭 파일에 쓴다(단계 22 K2,
+        `_apply_package` 끝 — 저장할 때만). 쓰기 실패는 PKG 저장을 막지 않고 경고만 남기며, 쓰지 못한 쌍을 돌려준다
+        (표가 저장 뒤에도 들고 있다가 다음 [PKG 저장]에서 다시 쓴다)."""
+        kn = getattr(self._app, "knowledge", None)
+        pairs = self.material_table.remember_pairs()
+        if kn is None or not pairs:
+            return []
+        try:
+            kn.remember_aliases(pairs)
+        except Exception as e:  # noqa: BLE001
+            self._alias_note = f"이름 기억(별칭 파일 쓰기) 실패: {describe_error(e)}"
+            return pairs
+        return []
+
+    def _propose_context(self) -> dict[str, Any]:
+        """재료 추천 입력: PKG 표의 저장 전 상태(입력 값·분류·PKG·재료·카드·사용자 절대 한계, 가져온 모델 여부)."""
+        from ap_pkg_matfit.domain.knowledge.proposal import CardRef
+        mt = self.material_table
+        imported = self.kind_combo.currentData() == "imported"
+        package = self.package_editor.package() if not imported else None
+        cards = {}
+        for mat in mt.materials():
+            c = mt.card_of(mat)
+            cards[mat] = None if c is None else CardRef(c.kind, c.name, c.mode)
+        return {"pending_values": mt.entered_values(), "pending_families": mt.families(), "package": package,
+                "materials": mt.materials(), "cards": cards, "limits": mt.user_limits(), "imported": imported}
+
+    def open_proposals(self) -> Any:
+        """[재료 추천]: 지금 PKG 재료 키마다 분류·값·범위 제안 창. [적용]하면 체크한 행을 표에 넣는다(PKG 미저장)."""
+        from ap_pkg_matfit.application.material_advisor import MaterialAdvisor
+        from ap_pkg_matfit.ui.pages.material_propose import MaterialProposeDialog
+        kn = getattr(self._app, "knowledge", None)
+        if kn is None:
+            say(self.pkg_message, "재료 카탈로그를 쓸 수 없습니다.", "danger")
+            return None
+        mt = self.material_table
+        advisor = MaterialAdvisor(kn, self._app.project_service)
+        pkg_id = self._pkg_id or ""
+        try:
+            ctx = self._propose_context()
+            proposals = advisor.propose(pkg_id, **ctx)
+        except Exception as e:  # noqa: BLE001
+            say(self.pkg_message, describe_error(e), "danger")
+            return None
+        if not proposals:
+            say(self.pkg_message, "제안할 재료가 없습니다(PKG에 재료 키가 없습니다).", "warning")
+            return None
+        options = list(mt.family_options())
+        values, _clear, _errs = mt.values()
+        now_bounds = {k: (b.lower, b.upper, b.source) for k, (_s, b) in mt.key_bounds().items()}
+        dlg = MaterialProposeDialog(proposals, options, values,
+                                    lambda mat, fid: advisor.proposal_for(pkg_id, mat, fid, **ctx), self,
+                                    current_bounds=now_bounds)
+        self.run_propose(dlg)
+        if not dlg.applied:
+            return dlg
+        plan = advisor.apply_plan(dlg.selected(), dlg.remember())
+        if not plan.families:
+            say(self.pkg_message, "적용한 제안이 없습니다.", "neutral")
+            return dlg
+        n = mt.apply_plan(plan) + len(plan.bounds) + len(plan.autos)
+        say(self.pkg_message, f"재료 추천 {len(plan.families)}개 적용(값·범위 {n}칸) — "
+                              "[PKG 저장]을 누르면 저장됩니다.", "warning")
+        return dlg
+
+    # ---- 에이전트 재료 제안(단계 22 K5 §9.4)
+    def _agent_rows(self, advisor: Any, kn: Any, ctx: Mapping[str, Any]
+                    ) -> tuple[list[Any], list[str], list[str], dict[str, str]]:
+        """처리 전 제안 요청(최신 먼저, 적용 대기 요청 제외) → (재료마다 가장 최근 제안을 지금 상태로 다시 만든 행, 뺀 이유,
+        읽은 요청 ID, 재료 → 그 행을 낸 요청 ID).
+        다시 만들 수 없는 제안(그 사이 family가 없어짐·값이 지금 한계 밖·재료가 표에 없음)은 이유와 함께 뺀다."""
+        from dataclasses import replace as _replace
+        reqs = [r for r in kn.agent_proposals(self._pkg_id or "")
+                if str(r.get("request_id")) not in self._agent_waiting]
+        try:
+            now_hash = self._app.project_service.manifest_hash()
+        except Exception:  # noqa: BLE001
+            now_hash = ""
+        rows: list[Any] = []
+        skipped: list[str] = []
+        by_mat: dict[str, str] = {}
+        seen: set[str] = set()
+        shown = set(self.material_table.materials())
+        for req in reqs:
+            changed = bool(now_hash) and req.get("manifest_hash") != now_hash
+            for it in req.get("items") or []:
+                if not isinstance(it, Mapping):
+                    continue
+                mat, fid = str(it.get("material") or ""), str(it.get("family_id") or "")
+                if not mat or mat in seen:
+                    continue
+                seen.add(mat)
+                by_mat[mat] = str(req.get("request_id") or "")
+                if mat not in shown:
+                    skipped.append(f"{mat}: 지금 PKG 표에 없는 재료 키")
+                    continue
+                vals = it.get("values") if isinstance(it.get("values"), Mapping) else {}
+                note = " ".join(str(it.get("note") or "").split())[:300]
+                try:
+                    p = advisor.agent_proposal(self._pkg_id or "", mat, fid,
+                                               confidence=str(it.get("confidence") or "medium"),
+                                               values={str(k): float(v) for k, v in vals.items()}, note=note, **ctx)
+                except Exception as e:  # noqa: BLE001 - 지금 상태로 검사해 안 되면 그 제안만 뺀다
+                    skipped.append(f"{mat}: {describe_error(e)}")
+                    continue
+                if changed:
+                    p = _replace(p, notes=(*p.notes, "제안 뒤 프로젝트가 바뀜 — 지금 값과 비교해 확인하세요"))
+                rows.append(p)
+        return rows, skipped, [str(r.get("request_id")) for r in reqs if r.get("request_id")], by_mat
+
+    def _mark_requests(self, kn: Any, request_ids: Sequence[str], reqs_by_mat: Mapping[str, str],
+                       applied: Iterable[str]) -> None:
+        """창을 처리한 뒤: 적용한 행이 있는 요청은 적용 대기(`_agent_waiting` — [PKG 저장]이 성공해야 applied), 보여 준
+        나머지 요청은 dismissed."""
+        applied = list(applied)
+        done = {reqs_by_mat[m] for m in applied if m in reqs_by_mat}
+        for rid in request_ids:
+            if rid in done:
+                self._agent_waiting[rid] = tuple(sorted(m for m in applied if reqs_by_mat.get(m) == rid))
+                continue
+            try:
+                kn.mark_proposal(rid, "dismissed")
+            except Exception:  # noqa: BLE001 - 이미 처리된 요청 등: 띠만 다시 센다
+                pass
+
+    def _settle_agent_requests(self) -> None:
+        """[PKG 저장] 성공 뒤(`_apply_package` 끝): 적용 대기 요청을 applied로 기록하고 띠를 다시 센다."""
+        if not self._agent_waiting:
+            return
+        kn = getattr(self._app, "knowledge", None)
+        waiting, self._agent_waiting = self._agent_waiting, {}
+        for rid in sorted(waiting):
+            try:
+                kn.mark_proposal(rid, "applied")
+            except Exception:  # noqa: BLE001 - 이미 처리된 요청 등(다른 창이 먼저 처리): 띠만 다시 센다
+                pass
+        try:
+            self.refresh_agent_band()
+        except Exception:  # noqa: BLE001 - 알림 띠는 보조
+            self.material_table.set_agent_proposals(0)
+
+    def refresh_agent_band(self) -> int:
+        """PKG 재료 표 위 띠: 지금 프로젝트·지금 PKG의 처리 전 에이전트 제안을 지금 상태로 다시 검사한 행 수(창에 보일
+        행 — 띠 건수 = 창의 행 수), 다시 검사해 뺀 제안 수, 적용 대기 재료 수."""
+        kn = getattr(self._app, "knowledge", None)
+        n = skipped = 0
+        if kn is not None and self._pkg_id:
+            from ap_pkg_matfit.application.material_advisor import MaterialAdvisor
+            if any(str(r.get("request_id")) not in self._agent_waiting for r in kn.agent_proposals(self._pkg_id)):
+                rows, skip, _rids, _by = self._agent_rows(MaterialAdvisor(kn, self._app.project_service), kn,
+                                                          self._propose_context())
+                n, skipped = len(rows), len(skip)
+        waiting = sum(len(m) for m in self._agent_waiting.values())
+        self.material_table.set_agent_proposals(n, skipped=skipped, waiting=waiting)
+        return n
+
+    def open_agent_proposals(self) -> Any:
+        """띠의 [보기]: 에이전트 제안 행만 있는 재료 제안 창. [적용]하면 체크한 행을 표에 넣고(분류 주체 agent, PKG
+        미저장) 적용한 재료가 있는 요청은 적용 대기([PKG 저장]이 성공하면 applied), 나머지 읽은 요청은 dismissed.
+        [닫기]면 모두 dismissed. 별칭은 쓰지 않는다."""
+        from ap_pkg_matfit.application.material_advisor import MaterialAdvisor
+        from ap_pkg_matfit.ui.pages.material_propose import MaterialProposeDialog
+        kn = getattr(self._app, "knowledge", None)
+        if kn is None:
+            return None
+        mt = self.material_table
+        advisor = MaterialAdvisor(kn, self._app.project_service)
+        pkg_id = self._pkg_id or ""
+        try:
+            ctx = self._propose_context()
+            rows, skipped, rids, reqs_by_mat = self._agent_rows(advisor, kn, ctx)
+        except Exception as e:  # noqa: BLE001
+            say(self.pkg_message, describe_error(e), "danger")
+            return None
+        options = list(mt.family_options())
+        values, _clear, _errs = mt.values()
+        now_bounds = {k: (b.lower, b.upper, b.source) for k, (_s, b) in mt.key_bounds().items()}
+        dlg = MaterialProposeDialog(rows, options, values,
+                                    lambda mat, fid: advisor.proposal_for(pkg_id, mat, fid, **ctx), self,
+                                    current_bounds=now_bounds, agent=True, skipped=skipped)
+        self.run_propose(dlg)
+        applied: list[str] = []
+        if dlg.applied:
+            plan = advisor.apply_plan(dlg.selected(), ())
+            if plan.families:
+                n = mt.apply_plan(plan) + len(plan.bounds) + len(plan.autos)
+                applied = list(plan.families)
+                say(self.pkg_message, f"에이전트 재료 제안 {len(plan.families)}개 적용(값·범위 {n}칸) — "
+                                      "[PKG 저장]을 누르면 저장되고 제안이 처리됩니다(그 전에는 적용 대기).", "warning")
+        self._mark_requests(kn, rids, reqs_by_mat, applied)
+        self.refresh_agent_band()
+        return dlg
+
+    def _knowledge_context(self, m: Any) -> None:
+        """재료 표에 카탈로그 family 목록·판정·카탈로그 한계·분류·제안을 넘긴다(지식 서비스가 없으면 아무것도 안 함)."""
+        kn = getattr(self._app, "knowledge", None)
+        if kn is None:
+            return
+        try:
+            cat = kn.catalog()
+            order = [g for g, _label in cat.groups]
+            options = [(f.family_id, f.label_ko, cat.group_label(f.group))
+                       for f in sorted(cat.families, key=lambda f: (order.index(f.group) if f.group in order else 99,
+                                                                     f.label_ko))]
+            self.material_table.set_knowledge(
+                options, lambda fams, vals, mats: kn.check_values(fams, vals, materials=mats),
+                kn.default_limits, kn.status_line())
+            assigned = {f.material: f.family_id for f in m.material_families}
+            # 제안 표시는 행을 채운 뒤 재료 제안 창과 같은 입력으로 만든다(`_refresh_suggestions`)
+            self.material_table.set_families(assigned, self.material_table.suggestions())
+        except Exception as e:  # noqa: BLE001 - 카탈로그 오류는 분류 칸만 잃는다(기본 카탈로그 오류는 프로그램 오류)
+            msg = f"재료 카탈로그를 읽지 못했습니다 — 재료 분류·물리 타당성 표시 없음: {describe_error(e)}"
+            self.material_table.set_knowledge((), status=(msg, ""))      # 표 아래 줄에 이유를 남긴다
+            say(self.pkg_message, msg, "danger")
+
     def refresh_materials(self) -> None:
         """재료 물성 표 행: 적층 = 층 표 재료 키·모델, 가져온 모델 = 연결한 재료 키(모델 자동)."""
         if not hasattr(self, "material_table"):
@@ -584,12 +848,34 @@ class ModelPage(QWidget):
             m = self._app.project_service.load()
             base = m.baseline.as_dict()
             self.material_table.set_bounds_context(self._app.project_service.material_specs(), m.manual_bounds(),
-                                                   m.limits())
+                                                   m.limits(), m.origins())
             self.material_table.set_cards(self._saved_cards(m))
+            self._knowledge_context(m)
         except Exception:  # noqa: BLE001
             base = {}
         self.material_table.set_rows(rows, base)
         self._sync_card_notes()
+        self._refresh_suggestions()
+        try:
+            self.refresh_agent_band()
+        except Exception:  # noqa: BLE001 - 알림 띠는 보조
+            self.material_table.set_agent_proposals(0)
+
+    def _refresh_suggestions(self) -> None:
+        """재료 표 분류 칸의 "제안: … — 확인 필요" = [재료 추천] 창과 같은 분류(`MaterialAdvisor.suggestions` — 같은
+        표 상태 입력·같은 `classify`, 단계 22 K2 최종 검증). 행을 다시 채울 때와 표를 고칠 때 다시 만든다."""
+        kn = getattr(self._app, "knowledge", None)
+        mt = self.material_table
+        if kn is None or not mt.family_options():
+            return
+        from ap_pkg_matfit.application.material_advisor import MaterialAdvisor
+        try:
+            ctx = self._propose_context()
+            ctx.pop("limits", None)
+            sugg = MaterialAdvisor(kn, self._app.project_service).suggestions(self._pkg_id or "", **ctx)
+        except Exception:  # noqa: BLE001 - 제안 표시는 보조(못 만들면 표시 없음, 창은 열 때 오류를 보인다)
+            sugg = {}
+        mt.set_suggestions(sugg)
 
     # ---- 재료카드(단계 18 L2): 칸 누르기 → 고르기 창 → 표만 바꿈(PKG 미저장), [PKG 저장] 때 연결 반영
     def _saved_cards(self, m: Any) -> dict[str, CardInfo]:

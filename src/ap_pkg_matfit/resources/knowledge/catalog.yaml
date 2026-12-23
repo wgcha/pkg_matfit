@@ -1,0 +1,452 @@
+# 기본 재료 계열 카탈로그(단계 22 K1, 계약 docs/contracts/stage22-material-knowledge.md §3.2·§3.8)
+# 단위 ton-mm-s(응력·탄성률 MPa, 밀도 t/mm³ = g/cm³ × 1e-9, 변형률 무차원), 상온(약 20~25 °C) 기준.
+# range = 공개 문헌·업체 자료 값이 주로 있는 범위, limit = 물리 타당성 한계(밖이면 비물리, Lock·승인·발행 차단).
+# limit_basis: source = 출처에서 바로 온 한계, rule = 규칙(출처 rule_*), [하한, 상한] = 쪽마다 다름.
+# 출처를 확인하지 못한 값은 넣지 않는다(빈 칸 = 검사 안 함). 출처 목록은 sources.yaml.
+schema: 1
+units: ton-mm-s
+temperature: room
+model: plastic_erosion@1
+groups:
+  polymer: {label_ko: 고분자}
+  laminate: {label_ko: 적층 기판}
+  semiconductor: {label_ko: 반도체}
+  metal: {label_ko: 금속}
+  ceramic_glass: {label_ko: 세라믹·유리}
+families:
+  polymer.emc:
+    label_ko: 몰드 수지(EMC)
+    # 단독 compound는 별칭이 아니다(compound semiconductor 등) — 여러 토큰 형식만.
+    # 몰드 언더필(molded underfill, MUF)은 봉지와 다이 아래 채움을 한 번에 하는 몰드 수지라 이 계열에 둔다. 언더필
+    # not_aliases에도 있는 경계 이름이라 확신도는 상한 medium(계약 §6.3)
+    aliases: [emc, mold, molding, molding_compound, mold_compound, epoxy_molding_compound, encapsulant,
+      molded_underfill, muf, 몰드, 몰딩, 봉지재]
+    signature:
+      params: [static_e, rho]
+      stack_role: [top_cover]
+    params:
+      rho:
+        typical: 2.0e-09
+        range: [1.99e-09, 2.04e-09]
+        limit: [1.8e-09, 2.2e-09]
+        limit_basis: source
+        src: [chuang2022_strip_warpage, chuang2023_fowlp_emc, sumitomo_eme_g700_sds]
+        note: 실리카 충전 EMC(용융 실리카 밀도가 위 한계). 알루미나 등 고열전도 충전 EMC는 이 계열 밖
+      nu:
+        typical: 0.3
+        range: [0.3, 0.3]
+        limit: [0.15, 0.49]
+        limit_basis: rule
+        src: [chuang2022_strip_warpage, chuang2023_fowlp_emc, rule_half_double, rule_poisson_isotropic]
+        note: 한계 = [범위 하한 ÷ 2, 0.49] — 등방 고체 ν < 0.5를 모델 상한 0.49로 자름 · 출처 값이 0.3 하나뿐이라 범위가 한 점 — 다른 값은 모두 주의
+      static_e:
+        typical: 20000
+        range: [11000, 30000]
+        limit: [5500, 60000]
+        limit_basis: rule
+        src: [phansalkar2025_emc_dma, panasonic_cv8710_ds, panasonic_cv8540_ds, shinetsu_kmc_microsi, li2019_emc_hts, chuang2022_strip_warpage,
+          rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 상온 값. Tg 위에서 크게 떨어지고 충전율이 높을수록 크다(저응력 등급 11~13 GPa)
+      tens_stress:
+        typical: 130
+        range: [100, 147]
+        limit: [50, 294]
+        limit_basis: rule
+        src: [panasonic_cv8540_ds, shinetsu_kmc_microsi, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 굽힘 강도(시험 기준 값) — 인장 강도는 보통 이보다 낮다
+  laminate.substrate:
+    label_ko: 적층 기판(PCB·패키지 기판)
+    # 동박 적층판(copper clad laminate, CCL)은 기판 코어 재료 — 안의 copper는 구리 계열 아님(가장 긴 정확 일치)
+    aliases: [pcb, sub, substrate, core, bt, fr_4, copper_clad_laminate, ccl, 기판]
+    signature:
+      params: [static_e, rho]
+      stack_role: [bottom]
+    params:
+      rho:
+        typical: 1.95e-09
+        range: [1.8e-09, 2.1e-09]
+        limit: [9.0e-10, 4.2e-09]
+        limit_basis: rule
+        src: [mgc_bt_lineup, wiki_fr4, lee2008_pcb_modal, chuang2022_strip_warpage, liu2020_pcb_shock, gharaibeh2022_shock,
+          rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+      nu:
+        typical: 0.2
+        range: [0.118, 0.25]
+        limit: [0.059, 0.49]
+        limit_basis: rule
+        src: [wiki_fr4, isola_fr408_ds, isola_is410_ds, liu2020_pcb_shock, chuang2022_strip_warpage, lee2008_pcb_modal, gharaibeh2022_shock,
+          rule_half_double, rule_poisson_isotropic]
+        note: 한계 = [범위 하한 ÷ 2, 0.49] — 등방 고체 ν < 0.5를 모델 상한 0.49로 자름
+      static_e:
+        typical: 24000
+        range: [9400, 34000]
+        limit: [4700, 68000]
+        limit_basis: rule
+        src: [mgc_bt_lineup, wiki_fr4, isola_fr408_ds, liu2020_pcb_shock, gharaibeh2022_shock, chuang2022_strip_warpage, lee2008_pcb_modal,
+          rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 유리섬유 적층판을 한 층 등가로 본 면내 값. 구리·레지스트를 포함한 등가값은 구리 비율에 크게 좌우
+      tens_stress:
+        typical: 480
+        range: [345, 750]
+        limit: [172.5, 1500]
+        limit_basis: rule
+        src: [wiki_fr4, mgc_bt_lineup, isola_fr408_ds, isola_is410_ds, liu2020_pcb_shock, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 굽힘 강도(시험 기준 값) — 인장 강도는 보통 이보다 낮다
+  semiconductor.si_die:
+    label_ko: 실리콘 다이
+    aliases: [die, chip, si, silicon, 다이]
+    # 이 이름(접미·붙여 쓴 변형 포함) 안의 일치는 실리콘 다이로 보지 않는다(실리콘 고무·질화규소·산화규소·탄화규소,
+    # 칩 부품 chip capacitor·chip resistor·MLCC). 이름에 이것과 다이 별칭이 같이 있으면(SiC_die) 다이로 두되 "재료
+    # 토큰 다름"으로 확신도 상한 medium(계약 §6.3)
+    not_aliases: [silicone, si_3_n_4, sio_2, si_c, sic, silicon_nitride, silicon_dioxide, silicon_oxide,
+                  silicon_carbide, silicon_rubber, chip_capacitor, chip_resistor, mlcc]
+    # 수식 토큰(계약 §6.3): 다이·칩·실리콘 별칭(heads) 바로 앞·뒤(숫자 토큰은 건너뜀, 복수형 s·es·ies·붙여 쓴 꼬리 포함)에
+    # 형태·접착·부품 수식 토큰이 붙으면 그 일치는 실리콘 다이가 아니다. 첫 규칙 = 일반 규칙(실리콘 다이 high 없음, 확신도는
+    # 남은 일치로 상한 medium): silicon·si + gel·pad·oil·tim·grease·rubber·glue·encap·emulsion 등 = silicone(실리콘 고무·겔)
+    # 오타 — 그 계열이 카탈로그에 없어 low, chip + 부품(cap·res·ind·smd) = 칩 부품 low. 둘째 규칙 = 다이·칩 + 접착 수식은 다이
+    # 접착 계열로 읽는다(수식 읽기, 상한 medium). 셋째 = 칩 부품 기호(chip C·chip R). encapsulant는 EMC 별칭이라 넣지 않는다
+    # (silicon_encapsulant는 아래 옆 낱말 규칙으로 두 계열이 맞서 low). 로컬 층은 overrides.<family>.modifiers_add
+    # 넷째 = 옆 낱말 규칙(K2 마지막 검증): silicon·si 바로 앞·뒤(숫자 건너뜀)의 글자 토큰이 known(위치·번호·순서·다이 형태
+    # 낱말)에 없으면 silicone 오타일 수 있어 그 이름의 일치는 모두 상한 medium("모르는 옆 낱말", 기억 기본 끔). sub는 기판
+    # 별칭이라 넣지 않는다(넣으면 si_sub가 기판 high로 남는다 — si_core·si_pcb와 같이 medium)
+    modifiers:
+      - heads: [die, chip, si, silicon, 다이]
+        tokens: [epoxy, paste, glue, film, adhesive, bond, bonding, gel, pad, oil, tim, grease, rubber, elastomer,
+                 elastomeric, foam, potting, sealant, tape, encap, encapsulation, encapsulating, encapsulated, emulsion,
+                 enamel, cap, res, ind, capacitor, resistor, inductor, smd, 에폭시, 본딩, 접착, 페이스트, 필름, 겔, 젤, 패드,
+                 테이프]
+      - heads: [die, chip, 다이]
+        tokens: [epoxy, paste, glue, film, adhesive, bond, bonding, 에폭시, 본딩, 접착, 페이스트, 필름]
+        reads_as: polymer.die_attach
+      - heads: [chip]
+        tokens: [c, r]
+      - heads: [si, silicon]
+        known: [top, bottom, bot, btm, upper, lower, up, down, mid, middle, center, centre, left, right, inner, outer,
+                front, back, main, base, stack, stacked, first, second, third, a, b, bare, bulk, dummy, die, chip,
+                wafer, interposer, 상부, 하부, 메인, 서브, 다이, 칩, 웨이퍼]
+    signature:
+      params: [static_e, rho]
+    params:
+      rho:
+        typical: 2.329e-09
+        range: [2.329e-09, 2.33e-09]
+        limit: [1.1645e-09, 4.66e-09]
+        limit_basis: rule
+        src: [wiki_silicon, chuang2022_strip_warpage, chuang2023_fowlp_emc, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+      nu:
+        typical: 0.28
+        range: [0.064, 0.28]
+        limit: [0.048, 0.4]
+        limit_basis: source
+        src: [hopcroft2010_academia, hopcroft2007_summary, wiki_silicon]
+        note: 방향에 따라 0.064~0.28, 한계는 전 방향 범위(출처)
+      static_e:
+        typical: 169000
+        range: [130000, 169000]
+        limit: [130000, 188000]
+        limit_basis: source
+        src: [hopcroft2010_academia, hopcroft2007_summary, wiki_silicon]
+        note: 단결정 방향별 E 130(<100>)~188(<111>) GPa(출처 한계). 130 GPa 미만 등방 맞춤은 벌크 Si로는 비물리 — BEOL 등을 포함한 등가 다이는 모델링 선택
+      tens_stress:
+        typical: 400
+        range: [144, 1129]
+        limit: [72, 2258]
+        limit_basis: rule
+        src: [chen2004_chip_strength, domke2017_laser_dicing, gupta2024_thin_die, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 3점 굽힘 파괴 강도 — 재료 상수가 아니고 연삭·다이싱 손상과 두께에 좌우
+  polymer.die_attach:
+    label_ko: 다이 접착재(DAF·페이스트)
+    # 다이 접착 테이프(DAF)는 점접착제 계열의 tape가 아니라 이 계열(가장 긴 정확 일치)
+    aliases: [da, daf, die_attach, die_bond, die_bonding, chip_attach, adhesive, 접착, da_tape, daf_tape,
+      die_attach_tape, die_bonding_tape]
+    signature:
+      params: [static_e]
+      stack_role: [interlayer_thin]
+    params:
+      static_e:
+        typical: 5256
+        range: [1277, 6662]
+        limit: [638.5, 13324]
+        limit_basis: rule
+        src: [henkel_atb_f100e1_ds, henkel_atb_120us1_ds, henkel_8008ht_ds, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 25 °C DMTA 인장 탄성률(필름·은 충전 페이스트). Tg가 상온 근처면 값이 크게 달라진다. 소결 은·솔더 접착은 이 계열 밖
+  polymer.underfill:
+    label_ko: 언더필
+    aliases: [uf, underfill, 언더필]
+    # 몰드 언더필(MUF)은 몰드 수지 계열(위 polymer.emc) — 언더필로 보지 않는다
+    not_aliases: [molded_underfill, muf]
+    signature:
+      params: [static_e, rho]
+      stack_role: [interlayer_thin]
+    params:
+      rho:
+        typical: 1.6e-09
+        range: [1.45e-09, 1.74e-09]
+        limit: [7.25e-10, 3.48e-09]
+        limit_basis: rule
+        src: [henkel_uf8000aa_ds, henkel_uf3912_ds, henkel_uf8830s_ds, henkel_uf9000ag_ds, parker_me531_ds, parker_me588_ds,
+          rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 업체 자료 비중은 경화 전 값(경화 뒤 조금 크다)
+      static_e:
+        typical: 8000
+        range: [4300, 16000]
+        limit: [2150, 32000]
+        limit_basis: rule
+        src: [henkel_uf8000aa_ds, henkel_uf3912_ds, henkel_uf8830s_ds, henkel_uf9000ag_ds, parker_underfill_wp, parker_me531_ds,
+          parker_me588_ds, chiang1998_mit_underfill, suh2013_jpl_underfill, microsi_oem_line_card, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 25 °C 저장·인장 탄성률. Tg 위에서 0.1~0.4 GPa로 떨어진다. 몰드 언더필(MUF)은 몰드 수지 계열을 쓰세요
+      tens_stress:
+        typical: 71
+        range: [71, 71]
+        limit: [35.5, 142]
+        limit_basis: rule
+        src: [suh2013_jpl_underfill, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 인장 강도, 출처 하나(한 점, 신뢰도 낮음) — 다른 값은 모두 주의
+  polymer.solder_resist:
+    label_ko: 솔더 레지스트
+    aliases: [sr, psr, solder_resist, solder_mask, 솔더레지스트]
+    signature:
+      params: [static_e]
+    params:
+      static_e:
+        typical: 5900
+        range: [4000, 9500]
+        limit: [2000, 19000]
+        limit_basis: rule
+        src: [taiyo_jpca2023, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 출처 하나(패키지 기판용 레지스트 업체 자료), 시험 온도 미기재(상온 가정)
+      tens_stress:
+        typical: 100
+        range: [90, 115]
+        limit: [45, 230]
+        limit_basis: rule
+        src: [taiyo_jpca2023, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+      tens_strain:
+        typical: 0.027
+        range: [0.018, 0.075]
+        limit: [0.009, 0.15]
+        limit_basis: rule
+        src: [taiyo_jpca2023, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+  polymer.psa:
+    label_ko: 점접착제·양면테이프(PSA)
+    # 점착층만으로 된 테이프(전사 테이프·OCA)와 아크릴 폼 테이프. 기재(PET·폴리이미드·금속박)가 있는 테이프는 기재 층과 점착층을
+    # 나누어 넣는다 — 기재 E(GPa대)가 점착층의 10^3배 이상이라 한 층 등가로 묶으면 이 계열 한계 밖
+    aliases: [psa, tape, adhesive_tape, psa_adhesive, pressure_sensitive, pressure_sensitive_adhesive,
+      pressure_sensitive_tape, double_sided, double_sided_tape, double_sided_adhesive, transfer_tape, mounting_tape,
+      foam_tape, acrylic_foam, acrylic_foam_tape, vhb, oca, optically_clear_adhesive, 점착, 점착제, 점착층, 점착_테이프,
+      점착테이프, 점착필름, 점접착, 점접착제, 테이프, 접착_테이프, 접착테이프, 양면_테이프, 양면테이프, 폼_테이프, 폼테이프]
+    # 첫 규칙 = 전기박리 수식(electric debonding tape 등)은 전기박리 테이프 계열로 읽는다. 둘째 = 기재·기능이 앞서는 테이프
+    # (폴리이미드·구리박·차폐·방열·다이싱 등)는 점착층 E가 아니라 기재가 강성을 정하므로 이 계열로 보지 않는다. 셋째 = 모르는
+    # 옆 낱말이 붙은 tape는 상한 medium
+    modifiers:
+      - heads: [tape, adhesive_tape, double_sided_tape, psa, pressure_sensitive_adhesive, 테이프, 점착제, 점접착제,
+                양면테이프, 양면_테이프, 점착테이프]
+        tokens: [electric, electrical, electrically, electro, debond, debonding, debondable, 전기, 전기박리, 전기박리형,
+                 전기박리성, 전기분해, 전기분해형, 전기탈착, 통전박리]
+        reads_as: polymer.edt
+      - heads: [tape, adhesive_tape, 테이프]
+        tokens: [pi, polyimide, kapton, pet, ptfe, teflon, film, foil, copper, cu, al, aluminum, aluminium, metal,
+                 graphite, glass, cloth, paper, emi, shield, shielding, thermal, tim, conductive, insulation, insulating,
+                 dicing, grinding, backgrinding, bg, uv, masking, wafer, die, chip, carrier, lead, 폴리이미드, 구리, 동박,
+                 알루미늄, 금속, 그라파이트, 차폐, 방열, 절연, 다이싱, 필름, 웨이퍼, 다이, 칩]
+      - heads: [tape, 테이프]
+        known: [top, bottom, bot, btm, upper, lower, mid, middle, center, left, right, inner, outer, front, back, rear,
+                main, first, second, third, a, b, psa, adhesive, double, sided, side, both, foam, acrylic, transfer,
+                mounting, battery, display, pcb, pkg, package, 상부, 하부, 양면, 폼, 아크릴, 점착, 배터리]
+    signature:
+      params: [static_e, rho]
+    params:
+      rho:
+        typical: 1.012e-09
+        range: [5.9e-10, 1.012e-09]
+        limit: [2.95e-10, 2.024e-09]
+        limit_basis: rule
+        src: [mmm_200mp_tds, mmm_vhb_5952_tds, rudawska2021_psa_joints, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 점착층만 1.012, 아크릴 폼 테이프 0.59~0.72 g/cm³
+      nu:
+        typical: 0.49
+        range: [0.49, 0.49]
+        limit: [0.45, 0.49]
+        limit_basis: rule
+        src: [mmm_vhb_tds, simoes2023_acrylic_psa, rule_soft_incompressible, rule_poisson_isotropic]
+        note: 거의 비압축(출처 0.49·0.499를 모델 상한 0.49로 자름), 한계 하한 = 연질 재료 규칙 0.45 · ν 0.49면 체적탄성률이 E의 약 17배뿐이라 얇은
+          층의 눌림 강성이 실제보다 낮게 나올 수 있다
+      static_e:
+        typical: 0.45
+        range: [0.06, 1.8]
+        limit: [0.003, 30]
+        limit_basis: source
+        src: [tesa_ep4592370, ta_rh026_psa, simoes2023_acrylic_psa, mmm_vhb_tds, han2023_rollable_oca]
+        note: 상온 1 Hz 안팎의 느린 값(E ≈ 3G). 변형 속도에 크게 좌우되어 충격 값은 훨씬 크다 — 소형충격은 동적 E를 따로 맞추고, 점탄성·초탄성이 필요하면 원본 재료카드를
+          쓴다. 굽힘에서는 이 층의 전단 미끄럼이 강성을 낮추므로 완전 접합 가정의 굽힘 강성 몫은 맞지 않는다. 한계 = 점착제 정의 G′ 10^3~10^7 Pa(23 °C)의 3배
+      tens_stress:
+        typical: 0.48
+        range: [0.34, 1.1]
+        limit: [0.17, 2.2]
+        limit_basis: rule
+        src: [rudawska2021_psa_joints, mmm_vhb_5952_tds, mmm_vhb_tds, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 필름 인장·맞대기(T-block) 강도, 준정적. 실제 박리는 계면에서 나고 연신율이 700%대라 요소 삭제보다 접착 접촉 파단·점착 요소가
+          맞다
+  polymer.edt:
+    label_ko: 전기박리 테이프(EDT)
+    # 전압(약 10~30 V)을 걸면 계면 접착력이 떨어지는 이온성 아크릴 점접착제(electrically debondable tape). '전기분해 테이프'로도
+    # 부른다. 시험 전 물성은 일반 아크릴 점접착제와 같은 급
+    aliases: [edt, edt_tape, edt_psa, edpsa, e_debond, e_debonding, debond_tape, debonding_tape, debondable_tape, electric_debonding,
+      electric_debonding_tape, electrical_debonding, electrical_debonding_tape, electrically_debondable,
+      electrically_debondable_tape, electrically_debondable_adhesive, electrically_peelable, electro_debonding, 전기박리,
+      전기박리형, 전기박리_테이프, 전기박리테이프, 전기박리_점착제, 전기박리점착제, 전기_박리, 전기_박리_테이프, 전기분해, 전기분해_테이프, 전기분해테이프,
+      전기_분해, 전기_분해_테이프, 전기탈착, 전기탈착_테이프, 전기탈착테이프]
+    # edt_tape와 한 글자 차이인 PET 기재 테이프
+    not_aliases: [pet_tape]
+    # 밀도는 공개 값이 한 점뿐이라 이름 판정의 값 근거로 쓰지 않는다
+    signature:
+      params: [static_e]
+    params:
+      rho:
+        typical: 1.012e-09
+        range: [1.012e-09, 1.012e-09]
+        limit: [5.06e-10, 2.024e-09]
+        limit_basis: rule
+        src: [mmm_200mp_tds, tesa_ep4592370, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 전기박리 테이프 자체의 공개 밀도는 찾지 못해 일반 아크릴 점착층 값을 썼다(전해질 2~10 wt%). 제품 값이 있으면 바꾸세요
+      nu:
+        typical: 0.49
+        range: [0.49, 0.49]
+        limit: [0.45, 0.49]
+        limit_basis: rule
+        src: [mmm_vhb_tds, simoes2023_acrylic_psa, rule_soft_incompressible, rule_poisson_isotropic]
+        note: 일반 아크릴 점접착제 값(거의 비압축), 한계 하한 = 연질 재료 규칙 0.45
+      static_e:
+        typical: 0.45
+        range: [0.06, 0.9]
+        limit: [0.003, 30]
+        limit_basis: source
+        src: [tesa_ep4592370, simoes2023_acrylic_psa, ta_rh026_psa, mmm_edt_1200_tds]
+        note: 신뢰도 낮음 — 전기박리 테이프 자체의 공개 탄성률은 찾지 못해 같은 구성(아크릴 단층 전사 테이프)의 값과 점착 조건(G′ ≤ 3×10^5 Pa)을 썼다. 시험·제품 값으로 바꾸세요. 변형
+          속도 의존이 커서 소형충격은 동적 E를 따로 맞춘다. 기재(PET·금속박)가 있는 제품은 층을 나누어 넣는다
+      tens_stress:
+        typical: 1.0
+        range: [1.0, 1.0]
+        limit: [0.5, 2.0]
+        limit_basis: rule
+        src: [mmm_edt_1200_tds, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 전압을 걸기 전 맞대기 인장(스테인리스, 출처 하나). 전압을 건 뒤에는 0.3 MPa 아래로 떨어진다 — 떨어진 상태는 물성이 아니라 접착 접촉을
+          없애서 본다
+  metal.copper:
+    label_ko: 구리(배선·도금)
+    # 다이 패드(die pad·paddle·flag)는 리드프레임의 다이 자리 — 리드프레임 계열이 따로 없어 구리 계열(다이 아님)
+    aliases: [cu, copper, trace, plane, die_pad, die_paddle, die_flag, 구리]
+    signature:
+      params: [static_e, rho]
+    params:
+      rho:
+        typical: 8.93e-09
+        range: [8.8e-09, 8.96e-09]
+        limit: [4.4e-09, 1.792e-08]
+        limit_basis: rule
+        src: [wiki_copper, chuang2023_fowlp_emc, liu2020_pcb_shock, gharaibeh2022_shock, makeitfrom_c10100_annealed, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+      nu:
+        typical: 0.34
+        range: [0.3, 0.35]
+        limit: [0.15, 0.49]
+        limit_basis: rule
+        src: [wiki_copper, ledbetter1974_cu, makeitfrom_c10100_annealed, chuang2023_fowlp_emc, liu2020_pcb_shock, gharaibeh2022_shock,
+          rule_half_double, rule_poisson_isotropic]
+        note: 한계 = [범위 하한 ÷ 2, 0.49] — 등방 고체 ν < 0.5를 모델 상한 0.49로 자름
+      static_e:
+        typical: 120000
+        range: [110000, 128000]
+        limit: [66600, 191400]
+        limit_basis: source
+        src: [wiki_copper, ledbetter1974_cu, makeitfrom_c10100_annealed, chuang2023_fowlp_emc, gharaibeh2022_shock, min2020_cu_film,
+          nist_read2004_ed_cu]
+        note: 한계 = 단결정 탄성 상수로 계산한 방향별 E(<100> 66.6 ~ <111> 191.4 GPa, 출처). 얇은 도금·압연 박의 겉보기 E(61~63 GPa)는 시험 컴플라이언스 탓으로 보고
+          막는다
+      sigma_y:
+        typical: 230
+        range: [69, 306]
+        limit: [34.5, 700]
+        limit_basis: [rule, source]
+        src: [makeitfrom_c10100_annealed, makeitfrom_c10100_h04, min2020_cu_film, liu2020_pcb_shock, li2020_nt_cu, rule_half_double]
+        note: 어닐링 69 MPa ~ 경질·박 306 MPa, 나노쌍정 도금은 약 700 MPa까지. 하한은 규칙(범위 하한 ÷ 2), 상한은 출처
+      tens_strain:
+        typical: 0.2
+        range: [0.05, 0.26]
+        limit: [0.015, 0.5]
+        limit_basis: source
+        src: [nikolova_macdermid_acid_cu, dharmarathna_macdermid_acid_cu, li2020_nt_cu, huang2024_ed_cu_foil, makeitfrom_c10100_annealed]
+        note: 한계 = 출처 최저(고강도 전해박)~최고(어닐링 벌크) 연신율
+  metal.solder:
+    label_ko: 솔더(SAC 계열)
+    aliases: [sac, sac_305, solder, ball, bump, 솔더]
+    signature:
+      params: [static_e, rho]
+    params:
+      rho:
+        typical: 7.38e-09
+        range: [7.3e-09, 7.5e-09]
+        limit: [3.65e-09, 1.5e-08]
+        limit_basis: rule
+        src: [alpha_vaculoy_tds, kappalloy_sac305_tds, nist_leadfree_v4, nist_clech_sac, gharaibeh2022_shock, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+      nu:
+        typical: 0.36
+        range: [0.34, 0.41]
+        limit: [0.17, 0.49]
+        limit_basis: rule
+        src: [nist_leadfree_v4, nist_clech_sac, gharaibeh2022_shock, chuang2022_strip_warpage, rule_half_double, rule_poisson_isotropic]
+        note: 한계 = [범위 하한 ÷ 2, 0.49] — 등방 고체 ν < 0.5를 모델 상한 0.49로 자름
+      static_e:
+        typical: 50000
+        range: [43000, 53000]
+        limit: [21500, 106000]
+        limit_basis: rule
+        src: [nist_leadfree_v4, gharaibeh2022_shock, chuang2022_strip_warpage, xu2022_sac_homogenization, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 인장 시험의 겉보기 E(약 12 GPa)는 컴플라이언스·크리프 탓으로 보고 막는다
+      sigma_y:
+        typical: 28
+        range: [20, 32]
+        limit: [10, 64]
+        limit_basis: rule
+        src: [nist_leadfree_v4, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 준정적 값(출처 하나, 신뢰도 낮음). 낙하·충격 속도에서는 몇 배 오를 수 있어 상한에 걸릴 수 있다 — 충격 맞춤이면 사용자 카탈로그에서
+          근거와 함께 넓히세요
+      tens_strain:
+        typical: 0.22
+        range: [0.2, 0.26]
+        limit: [0.1, 0.52]
+        limit_basis: rule
+        src: [nist_leadfree_v4, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 벌크 연신율(출처 하나, 신뢰도 낮음)
+  ceramic_glass.glass:
+    label_ko: 유리(무알칼리·붕규산)
+    aliases: [glass, 유리]
+    signature:
+      params: [static_e, rho]
+    params:
+      rho:
+        typical: 2.38e-09
+        range: [2.23e-09, 2.55e-09]
+        limit: [1.115e-09, 5.1e-09]
+        limit_basis: rule
+        src: [corning_eagle_xg_pi, schott_borofloat_web, schott_af32_ds, corning_tip203, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+      nu:
+        typical: 0.23
+        range: [0.2, 0.24]
+        limit: [0.1, 0.48]
+        limit_basis: rule
+        src: [corning_eagle_xg_pi, schott_borofloat_web, schott_af32_ds, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+      static_e:
+        typical: 74000
+        range: [64000, 74800]
+        limit: [32000, 149600]
+        limit_basis: rule
+        src: [corning_eagle_xg_pi, schott_borofloat_web, schott_af32_ds, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 무알칼리 알루미노붕규산(약 74 GPa)과 붕규산(약 64 GPa)

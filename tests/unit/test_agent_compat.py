@@ -104,7 +104,7 @@ def test_program_tools_were_added_compatibly_from_0_3_0():
     assert all(new["tools"][n]["tier"] == "R0" and new["tools"][n]["core"] for n in added)
     old = copy.deepcopy(new)
     old["toolset_version"] = "0.3.0"
-    for name in [n for n, t in new["tools"].items() if t["since"] in ("0.4.0", "0.5.0")]:
+    for name in [n for n, t in new["tools"].items() if t["since"] in ("0.4.0", "0.5.0", "0.6.0")]:
         del old["tools"][name]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.3.0"})          # 추가했는데 그대로면 실패
@@ -119,8 +119,12 @@ def test_a2_tools_were_added_compatibly_from_0_4_0():
     new = _current()
     snap = _old()
     added = sorted(n for n, t in new["tools"].items() if t["since"] == "0.5.0")
-    assert len(added) == 25 and TOOLSET_VERSION == "0.5.0" and snap["toolset_version"] == "0.5.0"
+    assert len(added) == 25 and snap["toolset_version"] == TOOLSET_VERSION
     assert {n for n in added if new["tools"][n]["core"]} == A2_CORE
+    new = copy.deepcopy(new)
+    new["toolset_version"] = "0.5.0"
+    for name in [n for n, t in _current()["tools"].items() if t["since"] == "0.6.0"]:
+        del new["tools"][name]
     assert len(new["tools"]) == 42 and sum(1 for t in new["tools"].values() if t["core"]) == 22
     old = copy.deepcopy(new)
     old["toolset_version"] = "0.4.0"
@@ -129,3 +133,24 @@ def test_a2_tools_were_added_compatibly_from_0_4_0():
     assert len(old["tools"]) == 17 and all(snap["tools"][n] == t for n, t in old["tools"].items())
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.4.0"})          # 추가했는데 그대로면 실패
+
+
+K5_TOOLS = {"material_knowledge": ("R0", False), "fit_advise": ("R0", False), "plausibility_check": ("R0", True),
+            "material_propose": ("R1", True)}
+
+
+def test_k5_knowledge_tools_were_added_compatibly_from_0_5_0():
+    """0.5.0 → 0.6.0(단계 22 K5 §9.1): 재료 지식 도구 4개 추가(R0 셋·R1 하나, core 2개) + `bounds_set.bounds[].source`
+    선택 필드 추가만 → full 46 / core 24. 기존 42개 항목은 `source` 필드 말고 그대로."""
+    new = _current()
+    added = {n: (t["tier"], t["core"]) for n, t in new["tools"].items() if t["since"] == "0.6.0"}
+    assert added == K5_TOOLS and TOOLSET_VERSION == "0.6.0" and _old()["toolset_version"] == "0.6.0"
+    assert len(new["tools"]) == 46 and sum(1 for t in new["tools"].values() if t["core"]) == 24
+    old = copy.deepcopy(new)
+    old["toolset_version"] = "0.5.0"
+    for name in added:
+        del old["tools"][name]
+    item = old["tools"]["bounds_set"]["input_schema"]["properties"]["bounds"]["items"]["properties"]
+    del item["source"]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.5.0"})          # 추가했는데 그대로면 실패

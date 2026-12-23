@@ -15,6 +15,8 @@ from ap_pkg_matfit.domain.geometry import (
     BLOCK_BEND_TESTS_MSG, IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, PackageSpec,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
+from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
+from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
@@ -22,7 +24,7 @@ from ap_pkg_matfit.domain.materials import (
 from ap_pkg_matfit.domain.mesh import MeshSpec
 from ap_pkg_matfit.domain.objectives import ComparisonSet, GatePolicy, ObjectiveSpec, RankEntry
 from ap_pkg_matfit.domain.optimization import SearchSpace
-from ap_pkg_matfit.domain.search_bounds import check_bounds, limit_side
+from ap_pkg_matfit.domain.search_bounds import check_bounds, limit_side, model_lower
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -146,6 +148,8 @@ class RunPlan:
     continuation: Continuation | None = field(default=None, metadata={OMIT_DEFAULT: True})
     # 원본 재료카드(단계 18): 컴파일 때 프로젝트 사본을 읽어 넣는다(재료 키 정렬). 비면 해시에서 빠진다.
     raw_cards: tuple[RawMaterialCard, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 물리 타당성 계획 근거(단계 22 K1): 확정 분류가 있는 재료의 카탈로그 값. 없으면 해시에서 빠진다.
+    knowledge: KnowledgeBasis | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
     def plan_hash(self) -> str:
         return content_hash(self)
@@ -176,10 +180,48 @@ def _single_code(issues: Sequence[Issue]) -> ErrorCode:
     return next(iter(codes)) if len(codes) == 1 else ErrorCode.INVALID_INPUT
 
 
+BASELINE_OUT_OF_LIMIT = "기준값이 물리 한계 밖 — 이 값으로는 결과를 확정·승인할 수 없습니다"
+
+
+def _restrict(basis: KnowledgeBasis | None, materials: Sequence[str]) -> KnowledgeBasis | None:
+    """근거를 이 패키지 재료로 줄인다(분류된 재료가 하나도 없으면 None — 계획 바이트 불변)."""
+    if basis is None:
+        return None
+    mats = set(materials)
+    fams = tuple(f for f in basis.families if f.material in mats)
+    if not fams:
+        return None
+    fids = {f.family_id for f in fams}
+    return replace(basis, families=fams,
+                   entries=tuple(e for e in basis.entries if e.key.partition(".")[0] in mats),
+                   relations=tuple(r for r in basis.relations if r.material in mats),
+                   labels=tuple(lb for lb in basis.labels if lb[0] in fids))
+
+
+def _catalog_note(basis: KnowledgeBasis | None, key: str, origin: tuple[str, str], msg: str) -> str:
+    """카탈로그 한계가 걸린 범위 오류 끝 문구(§5.6)."""
+    if basis is None or "catalog" not in origin or "절대 한계" not in msg:
+        return ""
+    e = basis.entry(key)
+    if e is None:
+        return ""
+    return (f" (카탈로그 한계: {basis.label(e.family_id)}, {LAYER_KO.get(e.limit_layer, e.limit_layer)} — "
+            "바꾸려면 절대 하한·상한 칸에 직접 입력)")
+
+
+def _baseline_out_of_limit(basis: KnowledgeBasis, values: Mapping[str, float], materials: Sequence[str],
+                           searched: set[str]) -> list[str]:
+    """탐색하지 않는 키 중 기준값이 카탈로그 물리 한계 밖인 키."""
+    v = check(basis, values, scope_materials=materials)
+    return sorted({f.key for f in v.findings if f.grade == Grade.UNPHYSICAL and f.rule == "limit"
+                   and f.key not in searched})
+
+
 class RecipeCompiler:
     def __init__(self, registry: Registry, project: ProjectManifest, catalog: ProfileCatalog,
                  files: ProjectFiles, link_services: Mapping[str, object] | None = None,
-                 card_reader: Callable[[str, str], tuple[CardEntry, str]] | None = None) -> None:
+                 card_reader: Callable[[str, str], tuple[CardEntry, str]] | None = None,
+                 knowledge: KnowledgeBasis | None = None) -> None:
         # link_services: 시험 레시피 연결 종류 → 확정 서비스(예: "rig" → RigRecipeService). 있으면 연결 검사가
         # 서비스 상태(예: 확정 뒤 시험기 설정 변경)도 오류로 본다(`RecipeLink.check_compile`).
         # card_reader: (card_id, sha256) → (card.json, card.k). None이면 프로젝트 사본(`read_project_card`) — 가상검증
@@ -190,6 +232,8 @@ class RecipeCompiler:
         self._project = project
         self._catalog = catalog
         self._files = files
+        # 물리 타당성 근거(단계 22 K1): 분류된 재료의 카탈로그 한계가 탐색 절대 한계 기본값이 된다(사용자 한계가 이긴다)
+        self._knowledge = knowledge
         self.warnings: tuple[Issue, ...] = ()       # 마지막 compile의 경고(오류 아님)
 
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
@@ -232,6 +276,8 @@ class RecipeCompiler:
         mesh = lookup(lambda: self._catalog.mesh(pi.mesh), "project_inputs.mesh")
         materials = sorted({la.material for la in package.layers}) if package else []
         specs = {s.name: s for s in model.parameters()} if model else {}
+        basis = _restrict(self._knowledge, materials)
+        origin_of = self._project.origins()
         units = tuple(sorted((f"{m}.{n}", s.unit) for m in materials for n, s in specs.items()))
         modes: tuple[tuple[str, str], ...] = ()
         if package is not None:
@@ -426,6 +472,8 @@ class RecipeCompiler:
             sources: list[str] = []
             kinds: list[str] = []
             limited: list[str] = []
+            limit_origins: list[tuple[str, str]] = []
+            origins: list[str] = []
             if not st.material_keys:
                 bad(f"{path}.material_keys", "탐색 키가 없다")
             for k in st.material_keys:
@@ -443,9 +491,10 @@ class RecipeCompiler:
                     continue
                 if k not in lock_keys and spec.role != want_role:
                     bad(f"{path}.material_keys", f"{k} role {spec.role} != 단계 role {want_role}")
-                kb = self._project.key_bounds(k, spec)
-                for msg in check_bounds(k, spec, kb):
-                    bad(f"{path}.material_keys", msg)
+                kb = self._project.key_bounds(k, spec, basis.limit_for(k) if basis is not None else None)
+                entry = basis.entry(k) if basis is not None else None
+                for msg in check_bounds(k, spec, kb, ", ".join(entry.limit_src) if entry is not None else ""):
+                    bad(f"{path}.material_keys", msg + _catalog_note(basis, k, kb.limit_origin, msg))
                 lo, hi = kb.lower, kb.upper
                 lower.append(float(lo))
                 upper.append(float(hi))
@@ -456,9 +505,11 @@ class RecipeCompiler:
                 sources.append(kb.source)
                 kinds.append(spec.scale_kind)
                 # 최적화기가 상자를 옮겨도 넘지 않는 선 = 유효 한계(모델 ∩ 사용자 절대 한계, stage17)
-                hard_lo.append(max(float(spec.lower), float(kb.hard_lower)))
+                hard_lo.append(max(model_lower(spec, kb.limit, kb.initial), float(kb.hard_lower)))
                 hard_hi.append(min(float(spec.upper), float(kb.hard_upper)))
                 limited.append(limit_side(spec, kb))
+                limit_origins.append(kb.limit_origin)
+                origins.append(origin_of.get(k, ""))
                 kunits.append(spec.unit)
             if model is not None and len(lower) == len(st.material_keys):
                 base_d = self._project.baseline.as_dict()
@@ -469,7 +520,9 @@ class RecipeCompiler:
                     bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
                                  tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources),
-                                 tuple(kinds) if any(kinds) else (), tuple(limited) if any(limited) else ()) \
+                                 tuple(kinds) if any(kinds) else (), tuple(limited) if any(limited) else (),
+                                 tuple(limit_origins) if any("catalog" in o for o in limit_origins) else (),
+                                 tuple(origins) if any(origins) else ()) \
                 if len(lower) == len(st.material_keys) else None
             objective = lookup(lambda: self._catalog.objective(st.objective), f"{path}.objective")
             gate = lookup(lambda: self._catalog.gate(st.gate.profile, st.gate.policy), f"{path}.gate")
@@ -597,6 +650,10 @@ class RecipeCompiler:
                     lock_output=None, lock_source=None, result_dir="models", wave=ci))
             stages = model_rows
 
+        if basis is not None and mode == "recipe":
+            searched = {k for st in recipe.stages for k in st.material_keys}
+            for k in _baseline_out_of_limit(basis, self._project.baseline.as_dict(), materials, searched):
+                warn(f"knowledge.{k}", BASELINE_OUT_OF_LIMIT)
         self.warnings = tuple(warnings)
         if issues:
             raise MatfitError(_single_code(issues), f"레시피 {recipe.id} 컴파일 실패 ({len(issues)}건)",
@@ -615,5 +672,6 @@ class RecipeCompiler:
             validation_required=validation_required, publish=recipe.publish,
             plugin_refs=tuple(sorted(plugin_refs)), app_build=APP_BUILD, material_modes=modes,
             raw_cards=tuple(sorted(raw_cards, key=lambda c: c.material)),
+            knowledge=basis if mode == "recipe" else None,
             **snapshots,  # type: ignore[arg-type]
         )

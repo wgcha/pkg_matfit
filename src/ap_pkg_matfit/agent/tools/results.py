@@ -18,7 +18,8 @@ _FLAGS_HELP = (
     "FAILURE_MISMATCH:<케이스>, METRIC_NOT_EVALUATED:<케이스>, TIME_SHIFT_LARGE:<케이스>, "
     "JOB_FAILURES:<코드>=<n>, FLAT_KEY_EST:<키> loss에 영향이 거의 없어 보이는 키, CORRELATED_KEYS_EST 서로 맞바뀌어 "
     "보이는 키 쌍(둘 다 첫 DOE 표본으로 본 추정), "
-    "RANK_INVERSIONS=<n> 검증 순위 역전, LOCK_PENDING 사람의 Lock 확정 대기.")
+    "RANK_INVERSIONS=<n> 검증 순위 역전, LOCK_PENDING 사람의 Lock 확정 대기, PLAUSIBILITY_CAUTION·AT_PHYSICAL_LIMIT·"
+    "PLAUSIBILITY_UNPHYSICAL:<키>·PLAUSIBILITY_UNCLASSIFIED:<재료> 물리 타당성(plausibility_check).")
 
 
 def _hints(**by_code: tuple[str, ...]) -> Mapping[str, tuple[str, ...]]:

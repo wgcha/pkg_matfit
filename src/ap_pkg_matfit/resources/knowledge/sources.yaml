@@ -1,0 +1,475 @@
+# 기본 카탈로그 출처(단계 22 K1, 계약 §3.3). 공개 문헌·공개 업체 자료만. title·quote는 열어 본 페이지의 서지·짧은 인용.
+schema: 1
+sources:
+  hopcroft2010_academia:
+    kind: paper
+    title: Hopcroft, Nix, Kenny (2010) What is the Young's Modulus of Silicon? J. MEMS 19(2):229-238 (copy hosted
+      on academia.edu)
+    year: 2010
+    doi: 10.1109/jmems.2009.2039697
+    url: https://www.academia.edu/39839717/What_is_the_Youngs_Modulus_of_Silicon
+    quote: 'For the ''X- or Y-axis'' direction (parallel/perpendicular to flat), use E110 = 169 GPa. / For the ''off-axis''
+      direction (45 deg diagonal to flat), use E100 = 130 GPa. Poisson: 0.064 (between 110 directions) to 0.28 (along
+      100) in (100); overall ''range from 0.048 to 0.40''. Polysilicon: E = 160 GPa, nu = 0.22. Heavy doping 1-3%
+      decrease; TCE about -60 ppm/C.'
+  hopcroft2007_summary:
+    kind: paper
+    title: Hopcroft (2007, v1.1) What is the Young's Modulus of Silicon? summary slides
+    year: 2007
+    url: https://pdfs.semanticscholar.org/ab10/039e841e5b0f7ba818ea0a21b7e1e7b565e6.pdf
+    quote: use E110 = 169 GPa ... use E100 = 130 GPa ... Poisson's ratio of nu = 0.064 for <110> in (100)
+  wiki_silicon:
+    kind: handbook
+    title: Silicon - Wikipedia (infobox)
+    url: https://en.wikipedia.org/wiki/Silicon
+    quote: 'Density at 20 C: 2.329085 g/cm3; Young''s modulus 130-188 GPa; Poisson ratio 0.064-0.28'
+  chuang2022_strip_warpage:
+    kind: paper
+    title: Chuang & Chen (2022) Study on the Strip Warpage Issues Encountered in the Flip-Chip Process. Materials
+      15:323
+    year: 2022
+    doi: 10.3390/ma15010323
+    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC8745822
+    quote: 'Table 4: Bump SAC405 E 53 GPa, nu 0.40805, rho 7445.45 kg/m3; Die (Silicon100) 131 GPa, 0.27, 2330 kg/m3;
+      Substrate nu 0.2, rho 1938 kg/m3. Table 5: EMC nu 0.3, rho 2010 / 1990 kg/m3. Table 8: E at 25 C substrate
+      10.75 GPa, mold compound 1 18.66 GPa.'
+  chuang2023_fowlp_emc:
+    kind: paper
+    title: Chuang, Huang, Chen (2023) Exploring the Influence of Material Properties of EMC on Wafer Warpage in
+      FOWLP. Materials 16:3482
+    year: 2023
+    doi: 10.3390/ma16093482
+    url: https://mdpi.com/1996-1944/16/9/3482
+    quote: 'Table 3: Cu pillar 120 GPa, 0.34, 8960 kg/m3; Die (Si 100) 131 GPa, 0.27, 2330 kg/m3; EMC nu 0.3, 2040
+      kg/m3'
+  li2019_emc_hts:
+    kind: paper
+    title: Li et al. (2019) Effects of High-Temperature Storage on the Elasticity Modulus of an Epoxy Molding Compound.
+      Materials 12:684
+    year: 2019
+    doi: 10.3390/ma12040684
+    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC6416563
+    quote: 'Glassy modulus (DMA, 1 Hz, unaged): about 16,723 MPa (89 wt% filler) and 12,343 MPa (79 wt% filler);
+      Tg 109 / 152 C'
+  phansalkar2025_emc_dma:
+    kind: paper
+    title: Phansalkar, Mittakolu, Han, Kim (2025) Enhanced DMA Test Procedure ... Epoxy-Based Molding Compound.
+      Micromachines 16:384
+    year: 2025
+    doi: 10.3390/mi16040384
+    url: https://mdpi.com/2072-666X/16/4/384
+    quote: The elastic modulus of a highly filled EMC ranges from 20 to 30 GPa at room temperature. ... The modulus
+      at 0 C (glassy) and 250 C (equilibrium) were 29.5 GPa and 0.5 GPa (87 wt% filler).
+  panasonic_cv8710_ds:
+    kind: datasheet_range
+    title: Panasonic LEXCM CF molded underfill / EMC datasheet CV8710-CV8713 (2022, public)
+    year: 2022
+    url: https://industrial.panasonic.com/content/data/EM/PDF/DS_LEX-CF_CV8710_CV8713_ja_2022.pdf
+    quote: 'Flexural modulus (R.T.): 24, 20, 25, 12, 25, 25 GPa across six grades; Tg (TMA) 135-156 C; CTE a1 10-21
+      ppm/C'
+  panasonic_cv8540_ds:
+    kind: datasheet_range
+    title: Panasonic LEXCM CF CV8540 series datasheet (2022, public)
+    year: 2022
+    url: https://industrial.panasonic.com/content/data/EM/PDF/DS_LEX-CF_CV8540_2022.pdf
+    quote: Flexural strength (RT/260C) 110/23 MPa and 100/21 MPa; Flexural modulus (RT/260C) 13/1.0 GPa
+  shinetsu_kmc_microsi:
+    kind: datasheet_range
+    title: MicroSi (Shin-Etsu distributor) Molding Compounds typical properties (public web page)
+    url: https://www.microsi.com/?p=163
+    quote: Flexural Strength (N/mm2) 127 / 147 / 147 / 147; Flexural Modulus (N/mm2) 11,278 / 24,026 / 23,536 /
+      23,536; Tg 140-170 C
+  microsi_oem_line_card:
+    kind: datasheet_range
+    title: MicroSi OEM Packaging Materials line card (Shin-Etsu SMC underfills)
+    url: https://cdn.microsi.com/wp-content/uploads/2022/01/OEM-Packaging-Materials.pdf
+    quote: 'Flexural Modulus: min 6 GPa (SMC-365), max 16 GPa (SMC-762HCLL) (column labels scrambled in extraction;
+      lower confidence)'
+  sumitomo_eme_g700_sds:
+    kind: datasheet_range
+    title: Safety Data Sheet, SUMIKON EME-G700 Type E epoxy molding compound (MSDS-EME-920, 2010), hosted by Renesas
+    url: https://www.renesas.com/us/en/document/msd/sg700e
+    quote: 'SPECIFIC GRAVITY : 1.8 - 2.2 ; Silica Fused (60676-86-0) 75 - 95 [wt%]'
+  gupta2024_thin_die:
+    kind: paper
+    title: Gupta, Poelma, Zhang, van Driel, van Zeijl (2024) Effects of die top system and trenches on large thin
+      die mechanical robustness. J. Micromech. Microeng. 34:105012
+    year: 2024
+    url: https://repository.tudelft.nl/file/File_df087ec9-d4f3-40f8-9241-32b27a7ffcd0
+    quote: 'Bare Si die: 790 MPa average, SD 108 MPa, 51 um thick, n = 40 (Weibull 839.9 : 8.6), three-point bending;
+      backside-loaded bare Si about 60% weaker than frontside-loaded.'
+  domke2017_laser_dicing:
+    kind: paper
+    title: 'Domke et al. (2017) Ultrafast-laser dicing of thin silicon wafers: strategies to improve front- and
+      backside breaking strength. Appl. Phys. A 123:746'
+    year: 2017
+    doi: 10.1007/s00339-017-1374-7
+    url: https://link.springer.com/content/pdf/10.1007/s00339-017-1374-7.pdf
+    quote: '50 um wafers, 3-point bending: fs-laser front 931 +/- 110 MPa; ns-laser front 390 +/- 56 MPa; mechanical
+      dicing front 1129 +/- 98 MPa, back 1105 +/- 210 MPa'
+  chen2004_chip_strength:
+    kind: paper
+    title: Chen et al. (2004) How to Improve Chip Strength to Avoid Die Cracking in a Package. ITherm 2004
+    year: 2004
+    url: https://scholars.lib.ntu.edu.tw/bitstream/123456789/79091/1/01318292.pdf
+    quote: '283 um, 3-point bending (ASTM E855), backside in tension: grinding only 329 MPa; +polishing 406 MPa;
+      +plasma etching 439 MPa; weak region 144 / 371 / 418 MPa; wafer averages 315 and 202 MPa; lower quartile 89.0
+      and 131 MPa'
+  ledbetter1974_cu:
+    kind: paper
+    title: Ledbetter & Naimon (1974) Elastic Properties of Metals and Alloys. II. Copper. J. Phys. Chem. Ref. Data
+      3(4)
+    year: 1974
+    url: https://srd.nist.gov/jpcrdreprint/1.3253150.pdf
+    quote: 'Table 10 recommended RT polycrystal: E about 1.235e11 N/m2, nu about 0.350; single crystal C11 1.691,
+      C12 1.222, C44 0.7542 (x1e11 N/m2). E<100>=66.6 GPa and E<111>=191.4 GPa computed here from these constants.'
+  wiki_copper:
+    kind: handbook
+    title: Copper - Wikipedia (infobox)
+    url: https://en.wikipedia.org/wiki/Copper
+    quote: Density at 20 C 8.935 g/cm3; Young's modulus 110-128 GPa; Poisson's ratio 0.34
+  makeitfrom_c10100_annealed:
+    kind: handbook
+    title: 'MakeItFrom: Annealed (OS050) C10100 Copper'
+    url: https://www.makeitfrom.com/material-properties/Annealed-OS050-C10100-Copper
+    quote: Density 9.0 g/cm3; Elastic modulus 120 GPa; Poisson 0.34; Tensile yield 69 MPa; UTS 220 MPa; Elongation
+      at break 50 %
+  makeitfrom_c10100_h04:
+    kind: handbook
+    title: 'MakeItFrom: Full-Hard (H04) C10100 Copper'
+    url: https://www.makeitfrom.com/material-properties/Full-Hard-H04-C10100-Copper
+    quote: Elastic modulus 120 GPa; Tensile yield (proof) 280 MPa; UTS 320 MPa; Elongation 20 %
+  min2020_cu_film:
+    kind: paper
+    title: Min, Kang, Park (2020) Comparison of Tensile and Fatigue Properties of Copper Thin Film Depending on
+      Process Method. Appl. Sci. 10:388
+    year: 2020
+    doi: 10.3390/app10010388
+    url: https://mdpi.com/2076-3417/10/1/388
+    quote: the elastic modulus of the rolled and electrodeposited copper is 63 GPa and 61 GPa ... 0.2% yield strength
+      is 306 MPa, 233 MPa ... ultimate tensile strength is 414 MPa, 367 MPa
+  nist_read2004_ed_cu:
+    kind: paper
+    title: Read, Cheng, Geiss (2004) Mechanical Behavior of Electrodeposited Copper Film at Elevated Temperatures
+      (NIST)
+    year: 2004
+    url: https://www.nist.gov/node/610396
+    quote: UTS decreased from around 240 MPa at room temperature to just above 200 MPa at 150 C; modulus 'well below
+      the values expected based on averaging single-crystal elastic constants'
+  li2020_nt_cu:
+    kind: paper
+    title: Li, Tu, Chen (2020) Tensile Properties of <111>-Oriented Nanotwinned Cu with Different Columnar Grain
+      Structures. Materials 13:1310
+    year: 2020
+    doi: 10.3390/ma13061310
+    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC7143352
+    quote: The yielding strength ranges from 297 to 698 MPa, and the elongation ranges from 6% to 26%.
+  huang2024_ed_cu_foil:
+    kind: paper
+    title: Huang et al. (2024) Electrodeposition ... of high-strength, low-roughness copper foils with PEG additives.
+      RSC Adv.
+    year: 2024
+    doi: 10.1039/d4ra06688j
+    url: https://pubs.rsc.org/en/content/articlehtml/2024/ra/d4ra06688j
+    quote: tensile strength 433.2 MPa, elongation 2.2% (4 mg/L PEG); 391 MPa, 1.5% (6 mg/L PEG)
+  nikolova_macdermid_acid_cu:
+    kind: paper
+    title: Nikolova, Watkowski, DeSalvo, Blake (MacDermid) Reliable Acid Copper Plating for Metallization of PCB
+      (IPC APEX paper)
+    url: https://www.electronics.org/system/files/technical_resource/E8&S18_03.pdf
+    quote: Tensile strength more than 40,000 psi and Elongation in the range 17% - 22%
+  dharmarathna_macdermid_acid_cu:
+    kind: paper
+    title: Dharmarathna et al. (MacDermid Enthone) High Throw DC Acid Copper Formulation for Vertical Continuous
+      Electroplating (IPC APEX paper)
+    url: https://www.electronics.org/system/files/technical_resource/E40&S13_01%20-%20Sam%20Dharmarathna.pdf
+    quote: 'Elongation >= 18% and tensile strength >= 40,000 psi; Table 2: 43,120 psi / 22.18% (fresh), 44,470 psi
+      / 26.35% (aged)'
+  liu2020_pcb_shock:
+    kind: paper
+    title: Liu, Lu, Tai, Yeh (2020) Stress Analysis of PCB with Different Thickness and Composite Materials Under
+      Shock Loading. CMES 122(2):661-674
+    year: 2020
+    url: https://file.techscience.com/uploads/attached/file/20200209/20200209025711_55288.pdf
+    quote: 'E-glass/epoxy PCB: Ex 29.46, Ey 28.03, Ez 12.85 GPa; nu_xy 0.1329; density 2000 kg/m3; failure strength
+      587 MPa. Cu foil: 8930 kg/m3, nu 0.3; 120 MPa at 0.001, 186 MPa at 0.004, 217 MPa at 0.01 strain; failure
+      318 MPa'
+  gharaibeh2022_shock:
+    kind: paper
+    title: Gharaibeh (2022) Shock and impact reliability of electronic assemblies with perimeter vs full array layouts.
+      J. Mech. Behav. Mater. 31:535-545
+    year: 2022
+    doi: 10.1515/jmbm-2022-0058
+    url: https://www.degruyterbrill.com/document/doi/10.1515/jmbm-2022-0058/html
+    quote: 'Table 2: PCB 32.0 GPa, 0.24, 3,000 kg/m3; SAC305 43.0 GPa, 0.36, 7,400 kg/m3; Copper pads 120.0 GPa,
+      0.30, 8,800 kg/m3'
+  lee2008_pcb_modal:
+    kind: paper
+    title: Lee, Wang, Lai, Yeh, Chen (2008) Calibration of Equivalent FE Model for Packaged PCB by Experimental
+      Modal Analysis. EPTC 2008
+    year: 2008
+    url: https://val.npust.edu.tw/wp-content/uploads/2021/11/195-Calibration-of-Equivalent-Finite-Element-Model-for-Packaged-Printed-Circuit-Board-by-Exp.pdf
+    quote: 'Table 3: PCB Young''s modulus initial 15.50 GPa, optimized 9.42 GPa; Poisson 0.20 -> 0.25; density 1.91
+      -> 2.05 g/cm3'
+  mgc_bt_lineup:
+    kind: datasheet_range
+    title: 'Mitsubishi Gas Chemical: Non-halogenated Low CTE BT Resin Laminate for IC Plastic Packages - typical
+      properties (public)'
+    url: https://d3nxinunz3v6qf.cloudfront.net/eng/products/sc/btprint/lineup/hfbt.html
+    quote: Flexural/Young's modulus 21-34 GPa (e.g. HL832NX 28, HL832NS 27, HL832NSF type LCA 34, GHPL-830SR 21);
+      flexural strength 370-750 MPa; density 1.8-2.1 g/cm3
+  isola_fr408_ds:
+    kind: datasheet_range
+    title: Isola FR408 laminate & prepreg datasheet (IPC-4101 /24 /121 /124)
+    url: https://www.isola-group.com/wp-content/uploads/data-sheets/fr408.pdf
+    quote: 'Young''s Modulus: Length 3685 ksi, Cross 3044 ksi (ASTM D790); Flexural Strength: Length 81.4 ksi, Cross
+      64.1 ksi; Poisson''s Ratio 0.162 / 0.138'
+  isola_is410_ds:
+    kind: datasheet_range
+    title: Isola IS410 datasheet (IPC-4101 /21 /24 /26 /121 /124 /129)
+    url: https://www.isola-group.com/wp-content/uploads/data-sheets/is410.pdf
+    quote: Flexural strength 82.6 ksi (length), 66.4 ksi (cross); Poisson's ratio 0.175 / 0.143
+  wiki_fr4:
+    kind: handbook
+    title: FR-4 - Wikipedia (example property table)
+    url: https://en.wikipedia.org/wiki/FR-4
+    quote: Density 1.850 g/cm3; Young's modulus LW 24 GPa, CW 21 GPa; Poisson LW 0.136, CW 0.118; Flexural strength
+      LW > 415 MPa, CW > 345 MPa ('an example of a certain manufacturer's material')
+  henkel_uf8830s_ds:
+    kind: datasheet_range
+    title: Henkel capillary underfill TDS (UF 8830S)
+    url: https://datasheets.tdx.henkel.com/LOCTITE-ECCOBOND-UF-8830S-en_GL.pdf
+    quote: Storage modulus (DMA) @25 C 11,500 N/mm2; Tg TMA 118 / DMA 126.5 C; Specific Gravity @25 C 1.6 (uncured)
+  henkel_uf8000aa_ds:
+    kind: datasheet_range
+    title: Henkel capillary underfill TDS (UF 8000AA)
+    url: https://datasheets.tdx.henkel.com/LOCTITE-ECCOBOND-UF-8000AA-en_GL.pdf
+    quote: Storage Modulus, 25 C, GPa 7.3; Specific Gravity @25 C 1.45 (uncured)
+  henkel_uf9000ag_ds:
+    kind: datasheet_range
+    title: Henkel capillary underfill TDS (UF 9000AG)
+    url: https://datasheets.tdx.henkel.com/LOCTITE-ECCOBOND-UF-9000AG-en_GL.pdf
+    quote: Storage modulus @25 C 15 GPa, @250 C 0.4 GPa; Specific Gravity 1.74 (uncured)
+  henkel_uf3912_ds:
+    kind: datasheet_range
+    title: Henkel underfill TDS (UF 3912), hosted by Mouser
+    url: https://www.mouser.com/datasheet/2/773/ECCOBOND_UF_3912_EN-2328217.pdf
+    quote: Storage Modulus, DMA @ 25 C 8,100 N/mm2; Specific Gravity 1.6 (uncured); Filler Weight 60 %
+  parker_underfill_wp:
+    kind: datasheet_range
+    title: 'Parker LORD white paper: Advances in Flip Chip Underfill Technology for Lead-free Packaging'
+    url: https://www.parker.com/content/dam/Parker-com/Literature/Assembly---Protection-Solutions-Division/whitepapers-casestudies/White-Paper---Advances-in-Flip-Chip-Underfill-Technology-for-Lead-free-Packaging_LL3236.pdf
+    quote: Elastic modulus 5.5 GPa at 25 C (silica, about 50 wt%); 4.3 GPa at 25 C (ceramic, about 50 wt%); 0.40-0.44
+      GPa at 250 C
+  parker_me531_ds:
+    kind: datasheet_range
+    title: Parker LORD flip-chip underfill TDS (ME-531)
+    url: https://www.parker.com/content/dam/Parker-com/Literature/Assembly---Protection-Solutions-Division/Technical-Datasheets-(TDS)/Datasheet---CoolThermME-531_DS3738.pdf
+    quote: Storage Modulus, MPa 6000; Specific Gravity 1.71 (uncured)
+  parker_me588_ds:
+    kind: datasheet_range
+    title: Parker LORD area-array flip-chip underfill TDS (ME-588)
+    url: https://www.parker.com/content/dam/Parker-com/Literature/Assembly---Protection-Solutions-Division/Technical-Datasheets-(TDS)/Datasheet---ThermosetME-588(EnglishA4)_DS4124E.pdf
+    quote: Storage Modulus 4700 MPa; Specific gravity 1.53 (uncured)
+  chiang1998_mit_underfill:
+    kind: paper
+    title: Chiang (1998) Underfill Material Selection For Flip Chip Technology, MIT M.S. thesis
+    year: 1998
+    url: https://core.ac.uk/download/4414987.pdf
+    quote: 'Table 3.1: E'' at 25 C 7.53, 7.86, 11.58, 9.36, 12.71, 7.2 GPa; filler 62-74 %'
+  suh2013_jpl_underfill:
+    kind: paper
+    title: Suh (2013) Physics of Failure Analysis of Xilinx Flip Chip CCGA Packages ... LP2 Underfill (JPL Publication
+      13-8)
+    year: 2013
+    url: https://ntrs.nasa.gov/api/citations/20140000672/downloads/20140000672.pdf
+    quote: 'LP2 underfill tensile tests: 22 C ultimate stress 71.09 MPa (COV 18.0%), elastic modulus 10.23 GPa;
+      -55 C 45.67 MPa / 12.72 GPa; nanoindentation RT about 9-11 GPa'
+  henkel_atb_f100e1_ds:
+    kind: datasheet_range
+    title: Henkel die attach film TDS (ATB F100E1)
+    url: https://datasheets.tdx.henkel.com/LOCTITE-ABLESTIK-ATB-F100E1-en_GL.pdf
+    quote: 'Tensile modulus (DMTA): -65 C 9,755; 25 C 5,256; 150 C 1,092; 250 C 185 N/mm2; Tg (DMTA) 215 C'
+  henkel_atb_120us1_ds:
+    kind: datasheet_range
+    title: Henkel die attach film TDS (ATB 120US1), hosted by Mouser
+    url: https://www.mouser.com/datasheet/2/773/ABLESTIK_ATB_120US1_EN-2327915.pdf
+    quote: 'Tensile modulus (DMTA): -65 C 3,505; 25 C 1,277; 150 C 2.4 N/mm2; Tg (DMTA) 41 C'
+  henkel_8008ht_ds:
+    kind: datasheet_range
+    title: Henkel silver-filled die attach paste TDS (8008HT)
+    url: https://datasheets.tdx.henkel.com/LOCTITE-ABLESTIK-8008HT-en_GL.pdf
+    quote: 'Tensile modulus (DMTA): -65 C 9,703; 25 C 6,662; 150 C 3,821; 250 C 2,451 N/mm2; Tg (TMA) 264 C; application:
+      Die attach'
+  taiyo_jpca2023:
+    kind: datasheet_range
+    title: 'Taiyo Ink JPCA Show 2023 pamphlet: package-substrate solder resists (public)'
+    url: https://www.taiyo-hd.co.jp/_cms/wp-content/uploads/2023/05/TAIYOINK-JPCA-Show2023-Pamphlet-data.pdf
+    quote: 'Elastic modulus: PSR-4000 HT3 5-6 GPa; AUS HE1 5.9 GPa / 103 MPa / 2.7%; AUS SR3 8.5-9.5 GPa / 90-100
+      MPa / 2.0-3.0%; AUS SR3-R 8.5 GPa / 97 MPa / 1.8%; AUS AZ5-F 4.0-4.5 GPa / 105-115 MPa / 7.0-7.5%'
+  nist_leadfree_v4:
+    kind: handbook
+    title: NIST Database for Solder Properties with Emphasis on New Lead-free Solders (v4)
+    url: https://www.msed.nist.gov/solder/NIST_LeadfreeSolder_v4.pdf
+    quote: 'Density: Sn-3.8Ag-0.7Cu 7.3; Sn-4Ag-0.5Cu 7.39, 7.44; Sn-3.2Ag-0.7Cu 7.38. Table 1.21.1 SnAgCu E at
+      25 C: 52.62, 50.86, 50.86 GPa; Table 1.21.2 Poisson constant 0.3392-0.3467. Table 1.27 Sn-3.2Ag-0.8Cu: yield
+      20-32 MPa (avg 28), UTS 30-34 MPa, elongation 20.2-26.1%'
+  nist_clech_sac:
+    kind: handbook
+    title: 'NIST / Clech lead-free solder database: Sn-Ag-Cu other properties'
+    url: https://www.msed.nist.gov/solder/clech/Sn-Ag-Cu_Other.htm
+    quote: Density 7.39 for Castin; 7.39, 7.44 for Sn-4Ag-0.5Cu; 7.5 for Sn-3.8Ag-0.7Cu. Poisson's ratio 0.4 for
+      Castin (after Neu et al.)
+  alpha_vaculoy_tds:
+    kind: datasheet_range
+    title: MacDermid Alpha VACULOY SAC alloys TDS (2023)
+    year: 2023
+    url: https://www.macdermidalpha.com/sites/default/files/2025-01/ALPHA-VACULOY-SAC-300-305-350-380-387-400-405-SLD-TDS-GL-EN-06Sep2023.pdf
+    quote: 'SAC305: Density 7.37 g/cm3; melting 217-219 C; hardness 14.1 HV'
+  kappalloy_sac305_tds:
+    kind: datasheet_range
+    title: Kapp Alloy TDS 280 SAC305
+    url: https://www.kappalloy.com/pub/media/pdf/TDS%20280%20SAC305%20Tin%20Silver%20Copper.pdf
+    quote: Density 7.37 g/cm3; Tensile Strength 7,035 psi (= 48.5 MPa)
+  xu2022_sac_homogenization:
+    kind: paper
+    title: 'Xu et al. (2022) Multi-scale plasticity homogenization of Sn-3Ag-0.5Cu: from beta-Sn micropillars to
+      polycrystals with intermetallics (arXiv)'
+    year: 2022
+    url: https://arxiv.org/pdf/2208.11453
+    quote: 'beta-Sn single-crystal elastic constants at 25 C: E11 = 25 GPa, E33 = 69 GPa, G12 = G13 = 22 GPa'
+  nojoumi2026_sac305:
+    kind: paper
+    title: Nojoumi et al. (2026) Experimental-Numerical Characterization of ... PA12-GF15, SAC305, and Zamak 5.
+      Metals 16:1340
+    year: 2026
+    doi: 10.3390/met16121340
+    url: https://www.mdpi.com/2075-4701/16/12/1340
+    quote: 'SAC305 at 25 C (Table 6): Young''s modulus 12.4 +/- 2.8 GPa (tensile test, about 0.0011 /s); UTS 36.0
+      +/- 1.5 MPa; strain at UTS 4.3%'
+  zhang2022_sac_defects:
+    kind: paper
+    title: Zhang et al. (2022) Study on the Influence of Defects on Fracture Mechanical Behavior of Cu/SAC305/Cu
+      Solder Joint. Materials 15:4756
+    year: 2022
+    doi: 10.3390/ma15144756
+    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC9320656
+    quote: cited SAC305 tensile strength 55.00 MPa; fracture strain 2.77% used in the FE model; measured joint fracture
+      strength 51.52 MPa
+  yasuda2010_sac_high_rate:
+    kind: paper
+    title: Yasuda, Sakino, Shohji, Takemoto (2010) Dynamic mechanical behavior of Sn-Ag-Cu lead-free solders by
+      tensile test under high strain rate. Trans. JWRI 39(2):360-361
+    year: 2010
+    url: https://ir.library.osaka-u.ac.jp/repo/ouka/all/24824/jwri39_02_360.pdf
+    quote: tensile strength increased by 200-300 % at 1.6e0-1.6e1 /s compared with static (1.6e-3 /s); fracture
+      elongation showed no clear strain-rate dependence
+  corning_eagle_xg_pi:
+    kind: datasheet_range
+    title: Corning EAGLE XG Glass product information sheet
+    url: https://www.CORNING.com/media/worldwide/cdt/documents/EAGLE_XG_Glass_PI_Sheet.pdf
+    quote: Density (20 C) 2.38 g/cm3; Young's Modulus 74 GPa; Shear Modulus 30 GPa; Poisson's Ratio 0.23
+  schott_borofloat_web:
+    kind: datasheet_range
+    title: SCHOTT BOROFLOAT 33 technical details
+    url: https://www.schott.com/en-us/products/borofloat/technical-details
+    quote: Density (25 C) 2.23 g/cm3; Young's Modulus (DIN 13316) 64 kN/mm2; Poisson's Ratio 0.2; Knoop HK0.1/20
+      480
+  schott_borofloat_tds_edmund:
+    kind: datasheet_range
+    title: SCHOTT BOROFLOAT 33 technical data sheet (hosted by Edmund Optics)
+    url: https://www.edmundoptics.com/ViewDocument/schott-borofloat-technical-data-sheet-english.pdf
+    quote: 'Bending Strength (according to DIN 52292 T 1): 25 MPa'
+  schott_af32_ds:
+    kind: datasheet_range
+    title: SCHOTT AF 32 eco thin glass datasheet
+    url: https://media.schott.com/api/public/content/0f2d401b01a04fb588f3309bd03d5edf?v=59ea1334&download=true
+    quote: Density 2.43 g/cm3; Young's modulus 74.8 kN/mm2; Poisson's ratio 0.24; Knoop HK0.1/20 490
+  corning_strength_best_practices:
+    kind: paper
+    title: Corning (2021) Best Practices in Strength Testing of LCD Glass
+    year: 2021
+    url: https://www.corning.com/content/dam/corning/media/worldwide/cdt/documents/Best Practices in Strength Testing
+      of LCD Glass_April 2021.pdf
+    quote: the theoretical strength of glass is between 14 to 30 GPa ... the practical strength of glass is between
+      40 to 150 MPa ... controlled by the flaws introduced during handling and manufacturing
+  corning_tip203:
+    kind: paper
+    title: 'Corning TIP 203: Edge and Intrinsic Strength Data for AMLCD Display Glass'
+    url: https://www.corning.com/media/worldwide/cdt/documents/5_TIP_203.pdf
+    quote: Code 1737 has a density of 2.545 g/cm3; fracture toughness in the range of 0.6 to 0.8 MPa.m1/2
+  mmm_vhb_tds:
+    kind: datasheet_range
+    title: 3M VHB Tapes Technical Data Sheet, typical properties for modeling (hosted by Digi-Key)
+    url: https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/2605/VHB Tape Data Sheet.pdf
+    quote: 'Shear Modulus (@25C, 1 Hz) 4950 Family: 6 x 10^5 Pa; 4941 Family: 3 x 10^5 Pa. ... the Youngs Modulus will
+      be about 3 times the Shear Modulus. Poisson''s Ratio 0.49. Normal tensile (T-block) 380-1100 kPa across the
+      range.'
+  mmm_vhb_5952_tds:
+    kind: datasheet_range
+    title: 3M VHB Tape 5952 Technical Data Sheet
+    url: https://multimedia.3m.com/mws/media/2369604O/3m-vhb-tape-5952-technical-data-sheet.pdf
+    quote: Density 590 kg/m3 (foam with adhesive); Shear Modulus 3 x 10^5 Pa; Normal Tensile 480 kPa (ASTM D897)
+  mmm_200mp_tds:
+    kind: datasheet_range
+    title: 3M High Performance Acrylic Adhesive 200MP transfer tapes (467MP/468MP) technical data sheet
+    url: https://multimedia.3m.com/mws/media/2326492O/3m-high-performance-acrylic-adhesive-200mp-transfer-tapes-tds-multilingual.pdf
+    quote: using a density of 1.012 g/cm3
+  mmm_edt_1200_tds:
+    kind: datasheet_range
+    title: 3M Electrically Debondable Tape 1200-100 preliminary technical data sheet (2025)
+    year: 2025
+    url: https://multimedia.3m.com/mws/media/2634359O/preliminary-3m-electrically-debondable-tape-1200-100.pdf?fn=Preliminary-3M-Electrically-Debondable-Tape-1200-100.pdf
+    quote: 'Single-layer adhesive transfer tape, specialty acrylic PSA, 0.1 mm; Tensile Strength (ASTM D897, stainless
+      steel) 1 MPa; 180 deg peel 0.95 N/mm; peel falls below 0.1 N/mm after 90 s at 9 V; pushout falls below 0.3 MPa
+      after 120 s at 30 V'
+  tesa_ep4592370:
+    kind: datasheet_range
+    title: tesa SE (2025) EP4592370A1 Adhesive tape, bonded composite, and method for electrically releasing bonded
+      composite
+    year: 2025
+    url: https://patents.google.com/patent/EP4592370A1/en
+    note: '점착제 정의(요약): 23 °C, 10^0~10^1 rad/s에서 G′·G″이 적어도 일부 10^3~10^7 Pa. 전기박리 점착층의 전해질 2~10 wt%'
+  ta_rh026_psa:
+    kind: handbook
+    title: TA Instruments application note RH026 Pressure Sensitive Adhesives
+    url: https://www.tainstruments.com/pdf/literature/RH026.pdf
+    quote: a PSA should have an elastic (storage) modulus (G') between 2x10^4 and 2x10^5 Pa at 1 rad/s at application
+      temperature
+  simoes2023_acrylic_psa:
+    kind: paper
+    title: Simoes et al. (2023) Rheological and Mechanical Properties of an Acrylic PSA. Polymers 15:3843
+    year: 2023
+    doi: 10.3390/polym15183843
+    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC10537401/
+    quote: The manufacturer's datasheet indicates a Young's modulus of 4.5x10^-1 MPa and a Poisson's ratio of 0.499 for
+      this adhesive. ... the Dahlquist criterion, which establishes that the limit for G' in bonding is 3 x 10^5 Pa
+  rudawska2021_psa_joints:
+    kind: paper
+    title: Rudawska & Wahab (2021) Mechanical Properties of Adhesive Joints Made with Pressure-Sensitive Adhesives.
+      Strojniski vestnik - J. Mech. Eng. 67(7-8):380-388
+    year: 2021
+    doi: 10.5545/sv-jme.2021.7253
+    quote: 'Tensile strength 0.43+-0.03 MPa (3M VHB) and 0.34+-0.06 MPa (3M Scotch); elongation at break 720% and 733%;
+      Density 720 kg/m3 (VHB)'
+  han2023_rollable_oca:
+    kind: paper
+    title: Han, Shin, Choi (2023) Analytical investigation of multi-layered rollable displays considering nonlinear
+      elastic adhesive interfaces. Scientific Reports 13:5697
+    year: 2023
+    doi: 10.1038/s41598-023-31936-7
+    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC10082164/
+    quote: 'Table 2, OCA Yeoh C10: 15,021 / 22,532 / 33,797 Pa (low / medium / high modulus)'
+    note: 초기 E = 6·C10 = 0.09~0.20 MPa(비압축 Yeoh)
+  rule_soft_incompressible:
+    kind: rule
+    title: '규칙: 연질(E < 100 MPa) 고분자는 거의 비압축, ν ≥ 0.45'
+    note: 재료 모델이 E 100 MPa 미만을 받는 조건과 같다(domain/materials.py SOFT_NU_MIN). 체적탄성률이 E보다 훨씬 큰 점착제의 느슨한 하한
+  rule_half_double:
+    kind: rule
+    title: '규칙: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]'
+    note: '하한 쪽 출처가 없을 때 쓰는 넓은 물리 한계(단계 22 계약 §3.2 limit_basis: rule)'
+  rule_poisson_isotropic:
+    kind: rule
+    title: '규칙: 등방 고체 푸아송비 ν < 0.5'
+    note: 규칙 상한 0.5를 모델 하드 범위 상한 0.49로 자른다

@@ -6,8 +6,12 @@
   기본이 아니다). TestKind = `TEST_KINDS.match(stage.test_id)`(모르는 시험이면 기본 없음 → 플래그).
 - 목적함수: `catalog.builtin_objective(TestKind.objective)`(예전 기본 `SUPERSEDED_OBJECTIVES` 왼쪽도 다르므로 플래그).
 - 종료시간: `ProjectService.auto_end_time(case_id)`(직접 정한 케이스만 본다).
-- 탐색 범위: `replace(project, search_bounds=(), search_limits=()).key_bounds(key, spec)`(초기값 기준 자동 범위, 사용자 범위·
-  절대 한계 없음). 추가 탐색 키(`sources[i] == "continued"`)는 건너뛴다.
+- 탐색 범위: `replace(project, search_bounds=(), search_limits=()).key_bounds(key, spec, 카탈로그 기본 한계)`(초기값 기준
+  자동 범위, 사용자 범위·절대 한계 없음, 단계 22 K5: 재료 분류의 카탈로그 물리 한계는 기본에 든다 — 프로젝트는
+  `ProjectService.default_limits`, 계획은 `RunPlan.knowledge.limit_for`). 절대 한계 플래그는 사용자 한계가 실제로 좁힌
+  쪽만(`limit_origins`가 `user`인 쪽 — 카탈로그 한계만으로는 플래그 없음). 카탈로그·이력 제안 범위를 적용한 키(manifest
+  `bound_origins`, 계획 `SearchSpace.origins`)는 기본과 같아도 플래그(사람이 제안을 검토했다는 표시). 추가 탐색 키
+  (`sources[i] == "continued"`)는 건너뛴다.
 
 플래그는 제출 때 동결한다(`snapshot_nondefault`, GUI 실행 포함): 계산이 실패해도 제출은 막지 않고 `error`에 사유를 쓴다.
 `plan.json`·`plan_hash`는 그대로(별도 파일). 예전 실행에는 파일이 없고 플래그도 없다(`read_nondefault` → None)."""
@@ -22,7 +26,7 @@ from ap_pkg_matfit.domain.nondefault import (
     GATE_FLAG, OBJECTIVE_FLAG, FlagDetail, NondefaultReport, bounds_differ, bounds_flag, build_report,
     end_time_differs, end_time_flag, gate_differs, objective_differs,
 )
-from ap_pkg_matfit.domain.search_bounds import KeyBounds, limit_side
+from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, limit_side
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ._snapshot import run_dir
@@ -42,17 +46,35 @@ def nondefault_rel(run_id: str) -> str:
 
 # ---------------------------------------------------------------- 키 하나(탐색 범위)
 
-def default_bounds(project: ProjectManifest, key: str, spec: ParameterSpec) -> KeyBounds:
-    """기본 탐색 범위: 사용자 범위·절대 한계를 뺀 `key_bounds`(초기값 ×0.5~×2·±0.3, 초기값이 없으면 모델 범위)."""
-    return dataclasses.replace(project, search_bounds=(), search_limits=()).key_bounds(key, spec)
+ORIGIN_FLAGGED = ("catalog", "history")              # 이 출처 표시가 붙은 범위는 기본과 같아도 플래그(단계 22 K5)
 
 
-def bounds_nondefault(project: ProjectManifest, key: str, spec: ParameterSpec) -> bool:
+def default_bounds(project: ProjectManifest, key: str, spec: ParameterSpec,
+                   default_limit: Limit | None = None) -> KeyBounds:
+    """기본 탐색 범위: 사용자 범위·절대 한계를 뺀 `key_bounds`(초기값 ×0.5~×2·±0.3, 초기값이 없으면 모델 범위).
+    `default_limit` = 그 키의 카탈로그 기본 한계(재료 분류, 단계 22 K5 — 컴파일러와 같게 자동 범위를 자른다)."""
+    return dataclasses.replace(project, search_bounds=(), search_limits=()).key_bounds(key, spec, default_limit)
+
+
+def user_limit_side(spec: ParameterSpec, kb: KeyBounds) -> str:
+    """사용자 절대 한계가 모델 한계를 실제로 좁힌 쪽(`limit_origin`이 user인 쪽만, `search_bounds.limit_side` 규칙):
+    "" | "lower" | "upper" | "both". 카탈로그 기본 한계만으로 좁혀진 쪽은 기본이다."""
+    side = limit_side(spec, kb)
+    origin = tuple(kb.limit_origin) + ("", "")
+    lo = side in ("lower", "both") and origin[0] == "user"
+    hi = side in ("upper", "both") and origin[1] == "user"
+    return "both" if lo and hi else "lower" if lo else "upper" if hi else ""
+
+
+def bounds_nondefault(project: ProjectManifest, key: str, spec: ParameterSpec,
+                      default_limit: Limit | None = None) -> bool:
     """지금 프로젝트의 그 키 탐색 범위(`key_bounds`)가 기본과 다른가(§9.7.2 `BOUNDS` 판정 — 계획 판정과 같은 규칙).
-    `fit_key_options`·`bounds_set`의 키별 `nondefault`."""
-    kb = project.key_bounds(key, spec)
-    d = default_bounds(project, key, spec)
-    return bounds_differ(kb.lower, kb.upper, limit_side(spec, kb), d.lower, d.upper)
+    `fit_key_options`·`bounds_set`의 키별 `nondefault`. `default_limit` = 카탈로그 기본 한계(`ProjectService.default_limits`).
+    카탈로그·이력 제안 범위 출처(`bound_origins`)가 붙은 키는 참."""
+    kb = project.key_bounds(key, spec, default_limit)
+    d = default_bounds(project, key, spec, default_limit)
+    return (bounds_differ(kb.lower, kb.upper, user_limit_side(spec, kb), d.lower, d.upper)
+            or project.origins().get(key) in ORIGIN_FLAGGED)
 
 
 def case_end_time_nondefault(case: Any, auto_end_time: AutoEndTime) -> bool:
@@ -130,18 +152,34 @@ def plan_details(plan: Any, project: ProjectManifest, catalog: ProfileCatalog, r
         n = len(space.keys)
         sources = space.sources if len(space.sources) == n else ("",) * n
         limited = space.limited if len(space.limited) == n else ("",) * n
+        origins = space.limit_origins if len(space.limit_origins) == n else (("user", "user"),) * n
+        marks = space.origins if len(space.origins) == n else ("",) * n
+        basis = getattr(plan, "knowledge", None)
         for i, key in enumerate(space.keys):
             if sources[i] == CONTINUED_SOURCE:
                 continue
-            plan_box = {"lower": space.lower[i], "upper": space.upper[i], "limited": limited[i]}
+            user_side = _user_side(limited[i], origins[i])
+            plan_box = {"lower": space.lower[i], "upper": space.upper[i], "limited": user_side}
+            if marks[i] in ORIGIN_FLAGGED:
+                plan_box["origin"] = marks[i]
             spec = specs.get(key.partition(".")[2])
             if spec is None:
                 out.append(FlagDetail(bounds_flag(key), st.stage_id, plan_box, None))
                 continue
-            d = default_bounds(project, key, spec)
-            if bounds_differ(space.lower[i], space.upper[i], limited[i], d.lower, d.upper):
+            d = default_bounds(project, key, spec, None if basis is None else basis.limit_for(key))
+            if (bounds_differ(space.lower[i], space.upper[i], user_side, d.lower, d.upper)
+                    or marks[i] in ORIGIN_FLAGGED):
                 out.append(FlagDetail(bounds_flag(key), st.stage_id, plan_box, {"lower": d.lower, "upper": d.upper}))
     return out
+
+
+def _user_side(limited: str, origin: tuple[str, str]) -> str:
+    """계획 `SearchSpace.limited`의 쪽 중 출처가 사용자 한계인 쪽만(카탈로그 한계만으로 좁힌 쪽은 기본). 출처 기록이 없는
+    예전 계획(`limit_origins` 빈 튜플)은 모두 사용자 한계(그때는 카탈로그 한계가 없었다)."""
+    o = tuple(origin) + ("", "")
+    lo = limited in ("lower", "both") and o[0] == "user"
+    hi = limited in ("upper", "both") and o[1] == "user"
+    return "both" if lo and hi else "lower" if lo else "upper" if hi else ""
 
 
 def plan_flags(plan: Any, project: ProjectManifest, catalog: ProfileCatalog, registry: Any,
@@ -199,6 +237,7 @@ def read_nondefault(files: ProjectFiles, run_id: str) -> dict[str, Any] | None:
             "error": err if isinstance(err, str) else None}
 
 
-__all__ = ["NONDEFAULT_SNAPSHOT", "nondefault_rel", "default_bounds", "bounds_nondefault", "case_end_time_nondefault",
+__all__ = ["NONDEFAULT_SNAPSHOT", "ORIGIN_FLAGGED", "nondefault_rel", "default_bounds", "user_limit_side",
+           "bounds_nondefault", "case_end_time_nondefault",
            "material_specs", "plan_details", "plan_flags", "safe_plan_flags", "write_nondefault",
            "snapshot_nondefault", "read_nondefault"]

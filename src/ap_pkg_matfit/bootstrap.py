@@ -13,6 +13,9 @@ from typing import Any, Callable, Iterable, Mapping
 from ap_pkg_matfit.agent.workspace import ProjectPeek
 from ap_pkg_matfit.application.agent_journal import AgentJournal
 from ap_pkg_matfit.application.approval_service import ApprovalService
+from ap_pkg_matfit.application.agent_approvals import AgentProposalInbox
+from ap_pkg_matfit.application.agent_policy import path_key
+from ap_pkg_matfit.application.knowledge_service import KnowledgeService
 from ap_pkg_matfit.application.package_import import PackageImportService, package_mesh_loader
 from ap_pkg_matfit.application.pipeline import RunExecutor
 from ap_pkg_matfit.application import project_templates
@@ -43,6 +46,7 @@ from ap_pkg_matfit.infrastructure.files.agent_settings import (
     FileAgentPolicySource, FileApprovalKeyStore, read_run_statuses,
 )
 from ap_pkg_matfit.infrastructure.files.curve_import import CsvCurveImporter
+from ap_pkg_matfit.infrastructure.files.knowledge_files import FileKnowledgeSource, builtin_knowledge_dir
 from ap_pkg_matfit.infrastructure.files.line_append import LocalLineAppender
 from ap_pkg_matfit.infrastructure.files.profiles import (
     FileProfileCatalog, batch_command, default_mpp_batch, machine_profile_explicit, machine_profile_path,
@@ -133,6 +137,7 @@ class App:
     agent_journal: AgentJournal | None = None   # 단계 20 A3: 에이전트 작업 일지(agent/journal.jsonl·state.json)
     project_lock: ProjectLock | None = None     # 단계 20 A2: 프로젝트 잠금(.runtime/project.lock, ProjectService와 같은 것)
     project_files: ProjectFiles | None = None   # 단계 20 A2: 프로젝트 파일 접근(에이전트 실행 출처 runs/<id>/agent.json 등)
+    knowledge: KnowledgeService | None = None   # 단계 22 K1: 재료 계열 카탈로그·물리 타당성 판정
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -242,8 +247,16 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     local_launcher = LocalWorkerLauncher(root, profile)
     presence: WorkerPresence = local_launcher.registry  # 프로젝트 worker 등록부(세대·heartbeat)
     launcher: WorkerLauncher | None = (ov.worker_launcher or local_launcher) if ov.launch_worker else None
+    # 재료 계열 카탈로그(단계 22 K1): 기본(저장소) < 팀(설정 knowledge_dirs, 읽기 전용) < 사용자(설정 폴더 knowledge/)
+    reader = RunReader(files, store)
+    knowledge = KnowledgeService(knowledge_source(), projects, reader, registry, files=files)
+    projects.attach_family_ids(knowledge.family_ids)
+    projects.attach_default_limits(knowledge.manifest_default_limits)
+    # 단계 22 K5 §9.4: 에이전트 재료 제안함(사용자 설정 폴더 agent/requests/, 이 프로젝트 키) → PKG 표 알림 띠
+    knowledge.attach_proposals(AgentProposalInbox(LocalProjectFiles(user_settings_dir()), path_key(root), clock))
     runs = RunService(registry, files, store, catalog, YamlJsonRecipeReader(files), projects, clock,
-                      default_profile=profile, launcher=launcher, project_root=str(root), links=links)
+                      default_profile=profile, launcher=launcher, project_root=str(root), links=links,
+                      knowledge=knowledge)
     # 시험 레시피 삭제 거절: 끝나지 않은 실행의 동결 계획이 그 확정 스냅샷을 쓰면(worker가 실행 중에 읽는다)
     rig_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(RIG_LINK.plan_field), rid))
     bend_recipes = BendRecipeService(files, registry, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
@@ -255,6 +268,9 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                                  lambda ref: encoder if ref == encoder.model_ref else _no_encoder(ref))
     publisher = PublishService(files, store, registry, catalog, clock, HtmlReportRenderer(files), exporter,
                                ZipArchiver(files), remove_file=_remover(root))
+    approvals.attach_plausibility(knowledge.check_run)
+    approvals.attach_history(knowledge.record_decision)     # 단계 22 K4: 사람 수동 승인 → 피팅 이력(사용자 설정 폴더)
+    publisher.attach_plausibility(knowledge.report)
 
     def after_run(run_id: str) -> None:
         """종료 실행: 사전 승인 정책 평가(레시피 옵션) → 검토/부분 리포트(승인 시 카드) 발행."""
@@ -281,8 +297,9 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                scatter=ScatterService(files, projects), bend_recipes=bend_recipes, recipe_links=links,
                material_cards=material_cards,
                verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile),
-               run_reader=RunReader(files, store), line_appender=lines, clock=clock,
-               agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files)
+               run_reader=reader, line_appender=lines, clock=clock,
+               agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
+               knowledge=knowledge)
 
 
 def build_user_settings() -> UserSettings:
@@ -295,6 +312,28 @@ def build_user_settings_reader() -> ReadOnlyUserSettings:
     """프로젝트 없이 사용자별 설정의 최근·고정 프로젝트 목록을 읽기만 한다(`matfit agent connect`의 예전 연결 정리 대상
     목록, 단계 20 §10.5). 못 읽는 파일은 빈 목록 + `problem()` — 이름을 바꾸거나 쓰지 않는다(GUI 동작은 그대로)."""
     return ReadOnlyUserSettings(default_settings_path())
+
+
+def knowledge_source() -> FileKnowledgeSource:
+    """재료 계열 카탈로그 파일 층(단계 22 §3.1): 기본 `resources/knowledge/`, 팀 = 설정 키 `knowledge_dirs`(절대 경로
+    목록, 읽기 전용), 사용자 = 설정 폴더 `knowledge/`. 설정은 읽기만 한다(깨진 설정 파일도 이름을 바꾸지 않음)."""
+    teams = ReadOnlyUserSettings(default_settings_path()).get("knowledge_dirs", [])
+    return FileKnowledgeSource(builtin_knowledge_dir(), user_settings_dir() / "knowledge",
+                               teams if isinstance(teams, list) else [])
+
+
+class _MaterialModelOnly:
+    """프로젝트 없는 카탈로그 서비스용 레지스트리(재료 모델 파라미터만: 카탈로그 검사에 쓴다)."""
+
+    def get(self, kind: str, ref: str) -> object:
+        if kind == "material" and str(ref) == PlasticErosion.model_ref:
+            return PlasticErosion()
+        raise MatfitError(ErrorCode.NOT_FOUND, f"등록되지 않은 {kind}: {ref}")
+
+
+def build_knowledge() -> KnowledgeService:
+    """프로젝트 없이 병합 카탈로그만 읽는 서비스(`matfit knowledge families·validate`). 분류·실행 판정은 쓰지 않는다."""
+    return KnowledgeService(knowledge_source(), None, None, _MaterialModelOnly())  # type: ignore[arg-type]
 
 
 def user_settings_dir() -> Path:
@@ -331,6 +370,14 @@ class AgentProgram:
         self.approval_keys = FileApprovalKeyStore(self.settings_dir)
         self.agent_files: ProjectFiles = LocalProjectFiles(self.settings_dir)
         self.budget_lock: ProjectLock = OsProjectLock(self.settings_dir, label, BUDGET_LOCK_REL)
+        self._knowledge: KnowledgeService | None = None
+
+    def knowledge(self) -> KnowledgeService:
+        """프로젝트 없이 병합 카탈로그·피팅 이력만 읽는 서비스(단계 22 K5 `material_knowledge`, `build_knowledge`와 같음).
+        처음 부를 때 만들고 그 뒤 재사용한다(카탈로그 파일이 바뀌면 서비스가 다시 읽는다). 아무것도 쓰지 않는다."""
+        if self._knowledge is None:
+            self._knowledge = build_knowledge()
+        return self._knowledge
 
     @property
     def default_profile(self) -> str | None:

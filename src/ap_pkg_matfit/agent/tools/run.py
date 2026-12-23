@@ -444,6 +444,30 @@ def _gate_outcome(app: Any, run_id: str, stage_id: str) -> str:
     return str(gate.get("outcome") or "") if isinstance(gate, Mapping) else ""
 
 
+GUARD_GRADES = ("caution", "at_limit", "unphysical")      # 단계 22 K1 가드 등급(이 이상이면 사람만 Lock 확정)
+GRADE_KO = {"ok": "정상", "unclassified": "미판정", "caution": "주의", "at_limit": "한계에 붙음", "unphysical": "비물리"}
+
+
+def plausibility_block(app: Any, run_id: str, stage_id: str) -> dict[str, Any] | None:
+    """에이전트 Lock 확정을 막는 물리 타당성 사유(단계 22 K5 §9.3): 지금 근거 판정(`KnowledgeService.judge_stage`)의 worst가
+    주의 이상이거나, 판정할 수 없거나, guard 확정 이유(`RunService.lock_note_reason` — guard Stage·파이프라인이 기다리는
+    auto Stage)가 있으면 {worst, keys, why}. 막을 이유가 없으면 None. 서비스(`confirm_lock`)의 APPROVAL_DENIED
+    `PLAUSIBILITY_HUMAN_ONLY`보다 먼저, 같은 판정으로 거절한다(`plausibility_check`의 `lock.blockers`도 이 함수)."""
+    kn = getattr(app, "knowledge", None)
+    if kn is None:
+        return None
+    verdict, problem = kn.judge_stage(run_id, stage_id)
+    try:
+        note = str(app.run_service.lock_note_reason(run_id, stage_id) or "")
+    except MatfitError:
+        note = ""
+    worst = None if verdict is None else str(verdict.worst)
+    why = "; ".join(dict.fromkeys(x for x in (problem, note) if x))
+    if worst not in GUARD_GRADES and not why:
+        return None
+    return {"worst": worst, "keys": [] if verdict is None else list(verdict.flagged()), "why": why}
+
+
 def _run_confirm_lock(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     run_id, stage_id = str(args["run_id"]), str(args["stage_id"])
     app = ctx.app
@@ -461,6 +485,17 @@ def _run_confirm_lock(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             "필요(request_human_action kind confirm_lock_warning)", hint=HUMAN_HINT,
             detail=(("reason", "GATE_NOT_PASSED"), ("outcome", outcome), ("stage_id", stage_id), ("run_id", run_id),
                     ("project_root", guard.root_of(app))))
+    block = plausibility_block(app, run_id, stage_id)
+    if block is not None:
+        what = GRADE_KO.get(str(block["worst"]), "판정 불가") if block["worst"] in GUARD_GRADES else "판정 불가·guard 확정"
+        raise guard.GuardError(
+            ErrorCode.POLICY_DENIED,
+            f"{stage_id} 물리 타당성 판정({what})으로 사람만 Lock을 확정할 수 있다 — 에이전트는 주의 이상 Lock을 확정하지 "
+            "않는다(제안은 사람 확인 필요: request_human_action kind confirm_lock_warning, 근거는 plausibility_check)",
+            hint=HUMAN_HINT, retryable=False,
+            detail=(("reason", "PLAUSIBILITY"), ("worst", str(block["worst"] or "")),
+                    ("keys", clip_text(", ".join(block["keys"]), 300)), ("why", clip_text(block["why"], 300)),
+                    ("run_id", run_id), ("stage_id", stage_id), ("project_root", guard.root_of(app))))
     reviewer = f"agent:{ctx.session.session_id}"
     summ = rs.confirm_lock(run_id, stage_id, reviewer, str(args.get("note") or ""))
     if ctx.call_info is not None:
@@ -476,14 +511,17 @@ RUN_CONFIRM_LOCK = ToolSpec(
         "run_id": RUN_ID, "stage_id": STAGE_ID,
         "note": {"type": "string", "maxLength": NOTE_MAX, "description": "확정 메모(Lock 확정 기록에 남는다)"}},
         ["run_id", "stage_id"]),
+    # APPROVAL_DENIED: 물리 타당성 guard Stage·판정 불가는 사람만 확정(단계 22 K1 PLAUSIBILITY_HUMAN_ONLY)
     hints=_hints(NOT_FOUND=("run_status",), INVALID_STATE=("run_status",), INVALID_INPUT=("run_status",),
-                 POLICY_DENIED=HUMAN_HINT),
+                 POLICY_DENIED=HUMAN_HINT, APPROVAL_DENIED=HUMAN_HINT),
     description=(
         "단계: 5. 실행(R2 operate 모드). Lock 확정 대기(awaiting_lock, run_wait의 lock_awaiting) 실행에서 manual Stage의 "
         "Lock을 확정해 다음 Wave로 진행한다. 에이전트가 제출한 실행이고 그 Stage 게이트가 passed일 때만 된다: 사람 실행은 "
         "NOT_AGENT_RUN, 사전 승인 발행 레시피 실행은 HUMAN_ONLY, continue_with_warning·stop은 POLICY_DENIED "
         "GATE_NOT_PASSED(사람 검토 — request_human_action "
-        "kind confirm_lock_warning). 먼저 result_stage_digest로 결과를 본다. 검토자는 agent:<세션 ID>로 남는다. data: "
+        "kind confirm_lock_warning). 물리 타당성 판정(지금 근거)이 주의 이상이거나 판정 불가·guard 확정 Stage면 POLICY_DENIED "
+        "PLAUSIBILITY(사람만 — 제안은 사람 확인 필요). 먼저 result_stage_digest·plausibility_check(lock.agent_may_confirm)로 "
+        "본다. 검토자는 agent:<세션 ID>로 남는다. data: "
         "run_id, stage_id, status, reviewer, manifest_hash, project_root. 다음: run_wait."))
 
 

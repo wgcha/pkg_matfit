@@ -56,7 +56,8 @@ class ProgramHost(Protocol):
     장부·승인 요청·사람 요청), `budget_lock`(ProjectLock, `agent/budget.lock`), `run_states(refs) -> {(project_root,
     run_id): status | None}`(다른 프로젝트 실행 색인을 읽기 전용으로), `create_project(root, template_id, project_id, name,
     profile_id, provenance) -> None`, `profile_exists(profile_id) -> bool`, `default_profile: str | None`,
-    `remember_project(path) -> bool`(GUI 최근 목록 맨 앞, 사용자 설정을 못 읽으면 쓰지 않고 False)."""
+    `remember_project(path) -> bool`(GUI 최근 목록 맨 앞, 사용자 설정을 못 읽으면 쓰지 않고 False).
+    단계 22 K5: `knowledge() -> KnowledgeService`(프로젝트 없이 병합 카탈로그·피팅 이력만 읽음, `material_knowledge`)."""
     clock: Any                  # Clock — 프로젝트 없이 부른 도구의 감사 로그 시각·세션 ID
     line_appender: Any          # LineAppender — 사용자 설정 폴더 기준(`agent/audit.jsonl`)
     registry: Any               # 프로그램 레지스트리(시험·재료 모델·최적화기·솔버 목록, registry_list)
