@@ -95,7 +95,12 @@ def _advise(w, cases: str, test: str = "tape.static@1", keys: str = KEYS):  # no
 def test_fit_advise_gives_start_values_from_the_data(measured):
     data = _advise(measured, "dcb_1, enf_1")
     rows = {r["key"]: r for r in data["start_values"]}
-    assert set(rows) == {*TRUTH, "tape.coh_e", "tape.coh_g"} and all(set(r) == {"key", "value", "can_fit", "note"} for r in rows.values())
+    assert set(rows) == {*TRUTH, "tape.coh_e", "tape.coh_g"}
+    assert all(set(r) == {"key", "value", "can_fit", "suggested", "note"} for r in rows.values())
+    # 창과 같은 판정: 강도는 조심할 이유를 붙여 제안하고, 변위 오차에 약한 강성은 제안하지 않는다
+    assert {k for k, r in rows.items() if r["suggested"]} == set(TRUTH)
+    assert rows["tape.coh_g1c"]["note"] == "" and not rows["tape.coh_e"]["can_fit"]
+    assert rows["tape.coh_g"]["can_fit"] and rows["tape.coh_g"]["note"].startswith("주의: 변위")
     for key, truth in TRUTH.items():
         assert rows[key]["value"] == pytest.approx(truth, rel=0.15 if rows[key]["can_fit"] else 2.0), key
     # 도구는 아무것도 쓰지 않는다: 재료 값은 material_propose로 제안하고 사람이 적용한다

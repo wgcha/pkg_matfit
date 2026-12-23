@@ -3,7 +3,8 @@
 
 - 단추는 재료 표(`MaterialTable`)가 갖는다. 추정할 수 없으면 꺼 두고 이유를 말풍선에 보인다.
 - 창은 바로 열리고 계산은 배경에서 한다(케이스마다 2~8초). 도중에 닫으면 결과를 버린다. 다시 열면 끝난 케이스는 바로 나온다.
-- 정하기 어려운 계수는 체크를 꺼 둔다. [적용]은 체크한 줄만 넣고, 그 전에 시편·데이터가 바뀌었으면 넣지 않고 알린다.
+- 정하기 어려운 계수와, 정할 수 있어도 변위 오차에 약한 강성은 체크를 꺼 둔다(`StartValue.suggested`).
+- [적용]은 체크한 줄만 넣고, 그 전에 시편·데이터가 바뀌었으면 넣지 않고 알린다.
 - 사람이 정한 탐색 범위는 바꾸지 않는다. 추정값이 그 밖이면 알린다.
 """
 from __future__ import annotations
@@ -30,6 +31,9 @@ C_CHECK, C_NAME, C_NOW, C_NEW, C_CASES, C_FIT = range(len(COLUMNS))
 ROW_HEIGHT = 30
 HEAD_TEXT = ("시험 데이터의 하중–변위 곡선에 맞는 테이프 재료의 시작값입니다. 체크한 줄만 [적용]하면 재료 표에 들어가고 [시편 저장] 때 "
              "저장됩니다.")
+MEASURE_TEXT = ("변위는 하중점에서 잰 값이어야 합니다. 시험 장비가 휜 양이나 영점 오차가 섞이면 곡선은 잘 맞아도 강성과 강도가 실제보다 "
+                "작게 나옵니다.")
+FIT_TEXT = {"yes": "예", "caution": "주의", "no": "어려움"}
 CHANGED = "그사이 시편이나 데이터가 바뀌어 이 추정값을 넣지 않았습니다. 창을 닫고 [초기값 추정]을 다시 누르세요."
 RANGE_HINT = " — 적용하면 탐색 범위 표에서 범위를 고쳐야 저장할 수 있습니다"
 
@@ -70,11 +74,15 @@ class TapeEstimateDialog(QDialog):
         self.table = theme.Table(list(COLUMNS), "계산이 끝나면 추정값이 나옵니다.", max_widths={C_CASES: 260})
         self.table.horizontalHeaderItem(C_CHECK).setToolTip("체크한 줄만 재료 표에 넣습니다.")
         self.table.horizontalHeaderItem(C_NEW).setToolTip("케이스가 여럿이면 케이스별 추정값의 기하 평균입니다.")
-        self.table.horizontalHeaderItem(C_FIT).setToolTip("이 시험 곡선으로 값을 정할 수 있는가. 어려운 값은 다른 자료의 값을 쓰는 "
-                                                          "편이 낫습니다.")
+        self.table.horizontalHeaderItem(C_FIT).setToolTip(
+            "이 시험 곡선으로 값을 정할 수 있는가.\n주의 = 정할 수 있지만 변위가 조금만 틀려도 크게 달라지는 값입니다. 변위를 하중점에서 "
+            "쟀는지 확인하고 쓰세요. 강성은 최적화에서 고쳐지지 않으므로 처음에는 체크를 꺼 둡니다.\n어려움 = 다른 자료의 값을 쓰는 편이 "
+            "낫습니다.")
         self.table.setColumnHidden(C_CASES, len(cases) < 2)
         self.table.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
         self._fit_height(3)                    # 시편 하나의 값은 셋이다. 나머지 자리는 메모가 쓴다
+        self.measure = QLabel(MEASURE_TEXT)    # 계산 결과와 상관없이 늘 보인다: 곡선만으로는 변위 오차를 알아낼 수 없다
+        self.measure.setWordWrap(True)
         self.notes = QLabel("")
         self.notes.setWordWrap(True)
         self.notes.setTextFormat(Qt.PlainText)
@@ -103,6 +111,7 @@ class TapeEstimateDialog(QDialog):
         lay.addWidget(self.busy)
         lay.addWidget(self.status)
         lay.addWidget(self.table)
+        lay.addWidget(self.measure)
         lay.addWidget(self.notes_area, 1)
         lay.addWidget(self.warn)
         lay.addWidget(self.buttons)
@@ -123,10 +132,10 @@ class TapeEstimateDialog(QDialog):
             self.table.setRowCount(len(self._rows))
             self._fit_height(len(self._rows))
             for r, v in enumerate(self._rows):
-                now = self._now.get(v.key)
+                now, why = self._now.get(v.key), v.reason or v.caution
                 cells = ("", column_head(v.key.partition(".")[2]), "비어 있음" if now is None else f"{now:g}",
                          f"{_digits(v.value):g}", " · ".join(f"{cid} {_digits(x):g}" for cid, x in v.by_case),
-                         "예" if v.can_fit else f"어려움 — {v.reason}")
+                         f"{FIT_TEXT[v.level]} — {why}" if why else FIT_TEXT[v.level])
                 for c, text in enumerate(cells):
                     it = QTableWidgetItem(text)
                     it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
@@ -135,8 +144,8 @@ class TapeEstimateDialog(QDialog):
                         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                     if c == C_CHECK:
                         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-                        it.setCheckState(Qt.Checked if v.can_fit else Qt.Unchecked)
-                    if c == C_FIT and not v.can_fit:
+                        it.setCheckState(Qt.Checked if v.suggested else Qt.Unchecked)
+                    if c == C_FIT and v.level != "yes":
                         it.setForeground(QBrush(QColor(theme.WARNING)))
                     self.table.setItem(r, c, it)
         finally:

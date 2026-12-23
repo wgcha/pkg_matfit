@@ -316,8 +316,8 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 - 값은 글로 받는다(§4: 타입 배열 금지). 저장 검사(`check_method`)가 보지 않는 값(소형충격 치수·재료·메쉬)은 종류 규칙의 `check`가 보고, 이번에 새로 생긴 오류만 거절한다. 대상 하나하나와 맞는지는 막지 않고 `issues`로 알린다(확정이 거절한다).
 
 **0.10.0(같은 단계, `stage27c-tape-tab.md` §6·§9)**: 도구와 입력은 그대로이고 `fit_advise` 응답에 선택 칸 하나를 더했다.
-- 테이프 정적 케이스(확정되고 데이터가 있는 피팅 케이스)가 있을 때만 `start_values[{key, value, can_fit, note}]`가 있다. 시험 데이터로 추정한 재료 시작값이고, `can_fit: false`면 `note`가 이 곡선으로 정하기 어려운 이유다. 강성(`coh_e`·`coh_g`)도 들어 있다(탐색할 수 없어 추정값으로만 맞춘다). 추정하지 못한 케이스와 계산 메모는 `notes`에 온다.
-- 도구는 값을 쓰지 않는다. 에이전트는 `material_propose`로 제안하고 사람이 적용한다.
+- 테이프 정적 케이스(확정되고 데이터가 있는 피팅 케이스)가 있을 때만 `start_values[{key, value, can_fit, suggested, note}]`가 있다. 시험 데이터로 추정한 재료 시작값이고, `can_fit: false`면 `note`가 이 곡선으로 정하기 어려운 이유다. `can_fit: true`여도 변위 오차에 약하거나 자료가 이상하면 `note`가 "주의: …"로 시작한다. `suggested`는 화면의 [초기값 추정] 창이 처음부터 체크하는 값과 같다. 강성(`coh_e`·`coh_g`)도 들어 있지만(탐색할 수 없어 추정값으로만 맞춘다) 변위 오차에 약해 보통 `suggested: false`다. 추정하지 못한 케이스와 계산 메모는 `notes`에 온다.
+- 도구는 값을 쓰지 않는다. 에이전트는 `suggested`인 값만 `material_propose`로 제안하고 사람이 적용한다. 나머지는 `note`를 알리고 묻는다.
 - 추천 이유에 `TAPE_WEAK`·`TAPE_SAME_SHAPE`·`TAPE_NO_COUPON`·`TAPE_OTHER_VALUE`(모두 `either`), 플래그에 `TAPE_CURVES`(시편의 하중 곡선을 계산해 판정)를 더했다. DOE 결과가 있는 변수는 DOE 근거를 그대로 쓴다.
 
 #### 9.3.2 R0 도구 입출력

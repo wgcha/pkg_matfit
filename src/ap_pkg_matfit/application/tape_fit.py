@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
@@ -24,7 +24,7 @@ from ap_pkg_matfit.domain.geometry import TAPE_TESTS, PackageSpec
 from ap_pkg_matfit.domain.tape_beam import BeamCase
 from ap_pkg_matfit.domain.tape_case import empty_value_text
 from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
-from ap_pkg_matfit.domain.tape_identify import BeamEstimate, ParamSense, estimate, identify
+from ap_pkg_matfit.domain.tape_identify import DRIFT_BEND, DRIFT_ZERO, BeamEstimate, ParamDrift, ParamSense, estimate, identify
 from ap_pkg_matfit.domain.tape_plan import ArmElastic, beam_case
 from ap_pkg_matfit.domain.tape_static import build_assembly
 
@@ -51,6 +51,8 @@ _KIND_OF_KEY = {PARAM_OF[kind][name]: kind for kind in PARAM_OF for name in ("st
 _ONE_AT_A_TIME = Lock()                # 닫았다 바로 다시 연 창이 앞 창이 하던 계산을 기다려 그 결과를 쓴다
 SPREAD = 1.5                           # 케이스별 추정값이 이 비를 넘게 다르면 알린다
 TOO_FAR = 4.0                          # 이 비를 넘으면 평균의 자동 탐색 범위(1/2~2배)가 모든 케이스의 값을 담지 못한다
+STIFFNESS_FAR = 2.0                    # 추정한 강성이 지금 재료 값과 이 비를 넘게 다르면 알린다
+DOUBTS: Mapping[str, str] = {"misfit": "계산 곡선과 측정 곡선이 잘 맞지 않음", "stiffness": "처음 기울기가 있을 수 없는 값"}
 
 
 def _invalid(msg: str) -> MatfitError:
@@ -89,6 +91,7 @@ class FitCase:
     beam: BeamCase
     fg: float
     curve: tuple[bytes, bytes]
+    modulus_now: float | None = None   # 지금 재료 값에서 이 시편이 보는 방향의 강성(비어 있고 채울 수도 없으면 None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,10 +101,16 @@ class StartValue:
     value: float
     reason: str                        # 정하기 어려운 이유("" = 정할 수 있음)
     by_case: tuple[tuple[str, float], ...]
+    caution: str = ""                  # 정할 수 있어도 조심할 이유: 변위 오차에 약하거나 자료가 이상함("" = 없음)
+    suggested: bool = False            # 창에서 처음부터 체크해 둘 값인가
 
     @property
     def can_fit(self) -> bool:
         return not self.reason
+
+    @property
+    def level(self) -> Literal["yes", "caution", "no"]:
+        return "no" if self.reason else "caution" if self.caution else "yes"
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,18 +138,25 @@ def _flat(values: Mapping[str, float], material: str, kind: str) -> float:
     return float(values.get(f"{material}.{PARAM_OF[kind]['fg']}", 0.0))
 
 
-def mode_law(values: Mapping[str, float], coupon: TapeCoupon) -> ModeLaw:
-    """이 시편이 보는 방향의 법칙. 빈 강성은 재료 모델과 같은 규칙(`plastic_erosion@1`: 수직 = E, 전단 = 수직/(2(1+ν)))."""
-    m, names = coupon.tape_material, PARAM_OF[coupon.kind]
-    modulus = values.get(f"{m}.{names['modulus']}")
+def _modulus(values: Mapping[str, float], coupon: TapeCoupon) -> float:
+    """이 시편이 보는 방향의 강성. 빈 강성은 재료 모델과 같은 규칙(`plastic_erosion@1`: 수직 = E, 전단 = 수직/(2(1+ν)))."""
+    m = coupon.tape_material
+    modulus = values.get(f"{m}.{PARAM_OF[coupon.kind]['modulus']}")
     if modulus is None:
         modulus = values.get(f"{m}.coh_e")
         if modulus is None:
             modulus = _value(values, coupon, f"{m}.static_e")
         if coupon.kind == "enf":
             modulus = modulus / (2.0 * (1.0 + _value(values, coupon, f"{m}.nu")))
+    return float(modulus)
+
+
+def mode_law(values: Mapping[str, float], coupon: TapeCoupon) -> ModeLaw:
+    """이 시편이 보는 방향의 법칙."""
+    m, names = coupon.tape_material, PARAM_OF[coupon.kind]
+    modulus = _modulus(values, coupon)
     strength, energy = (_value(values, coupon, f"{m}.{names[n]}") for n in ("strength", "energy"))
-    return ModeLaw(float(modulus), strength, energy, _flat(values, m, coupon.kind))
+    return ModeLaw(modulus, strength, energy, _flat(values, m, coupon.kind))
 
 
 # ---------------------------------------------------------------- 계산(기억해 둔다)
@@ -162,6 +178,31 @@ def _why(kind: str, sense: ParamSense) -> str:
     if sense.status == "weak":
         return "곡선이 거의 바뀌지 않음"
     return f"{LABELS[PARAM_OF[kind][sense.partner]]} 값을 바꿀 때와 곡선이 같은 모양으로 바뀜"
+
+
+def _share(drift: ParamDrift) -> float:
+    """변위 오차가 섞이면 값이 작아지는 몫(0~1)."""
+    return 1.0 - math.exp(-drift.worst)
+
+
+def _caution(estimated: BeamEstimate, drift: ParamDrift) -> str:
+    """정할 수 있는 계수라도 조심할 이유."""
+    if estimated.doubt:
+        return DOUBTS[estimated.doubt]
+    if drift.steady:
+        return ""
+    share = _share(drift)
+    how = "절반 넘게" if share >= 0.5 else f"약 {100 * share:.0f} %"
+    error = f"가 {100 * DRIFT_BEND:g} %" if drift.bend >= drift.zero else f" 영점이 {DRIFT_ZERO:g} mm"
+    return f"변위{error} 어긋나면 {how} 달라짐"
+
+
+def _suggested(estimated: BeamEstimate, drift: ParamDrift) -> bool:
+    """창에서 처음부터 체크할 값인가. 강성은 탐색하지 않아 틀린 값을 넣으면 바로잡을 기회가 없으므로 "예"일 때만, 강도와
+    파괴 에너지는 작은 변위 오차로 달라지는 양이 자동 탐색 범위(1/2~2배) 안이면 체크한다."""
+    if estimated.doubt:
+        return False
+    return drift.steady or (drift.name != "modulus" and _share(drift) < 0.5)
 
 
 def suggested_params(kinds: Iterable[str]) -> frozenset[str]:
@@ -280,8 +321,12 @@ class TapeFit:
         recipe = self._recipe(env, case)
         coupon = recipe.package.tape
         x, y = self._curve(case)
+        try:
+            now = _modulus(values, coupon)
+        except MatfitError:                                  # 아직 비어 있다: 견줄 값이 없을 뿐 추정은 할 수 있다
+            now = None
         return FitCase(case.case_id, coupon.kind, coupon.tape_material, _beam(coupon, recipe.jig, values),
-                       _flat(values, coupon.tape_material, coupon.kind), (x.tobytes(), y.tobytes()))
+                       _flat(values, coupon.tape_material, coupon.kind), (x.tobytes(), y.tobytes()), now)
 
     @staticmethod
     def _recipe(env: Any, case: CaseSpec) -> Any:
@@ -314,30 +359,36 @@ class TapeFit:
                     found.append((c, _estimated(c.beam, c.curve, c.fg)))
             except MatfitError as e:
                 failed.append(f"{c.case_id}: {e.message}")
-        return TapeEstimate(_merged(found), _notes(found, len(cases) > 1), tuple(failed))
+        values = _merged(found)
+        return TapeEstimate(values, _notes(found, values, len(cases) > 1), tuple(failed))
 
 
 def _merged(found: Sequence[tuple[FitCase, BeamEstimate]]) -> tuple[StartValue, ...]:
-    """재료 값마다 케이스별 추정값과 기하 평균. 정할 수 있는 케이스가 있으면 그것만 평균한다. 케이스마다 `TOO_FAR`배 넘게 다르면
-    평균도 믿을 수 없으므로 정하기 어려운 값으로 둔다."""
-    rows: dict[str, list[tuple[str, float, str]]] = {}
+    """재료 값마다 케이스별 추정값과 기하 평균. 정할 수 있는 케이스가 있으면 그것만 평균하고 조심할 이유는 그 가운데 가장 많이
+    달라지는 것을 쓴다. 케이스마다 `TOO_FAR`배 넘게 다르면 평균도 믿을 수 없으므로 정하기 어려운 값으로 둔다."""
+    rows: dict[str, list[tuple[str, float, str, BeamEstimate, ParamDrift]]] = {}
     for c, e in found:
         why = {s.name: _why(c.kind, s) for s in e.senses}
-        for name in ("modulus", "strength", "energy"):
-            rows.setdefault(f"{c.material}.{PARAM_OF[c.kind][name]}", []).append((c.case_id, getattr(e, name), why[name]))
+        for drift in e.drifts:
+            key = f"{c.material}.{PARAM_OF[c.kind][drift.name]}"
+            rows.setdefault(key, []).append((c.case_id, getattr(e, drift.name), why[drift.name], e, drift))
     out = []
     for key, items in rows.items():
-        good = [v for _c, v, why in items if not why] or [v for _c, v, _why in items]
-        reason = "" if any(not why for _c, _v, why in items) else items[0][2]
-        spread = max(v for _c, v, _why in items) / min(v for _c, v, _why in items)
+        good = [r for r in items if not r[2]]
+        reason = "" if good else items[0][2]
+        spread = max(r[1] for r in items) / min(r[1] for r in items)
         if not reason and spread > TOO_FAR:
             reason = f"케이스마다 {spread:.1f}배 다름"
-        out.append(StartValue(key, math.exp(sum(math.log(v) for v in good) / len(good)), reason,
-                              tuple((cid, v) for cid, v, _why in items)))
+        used = [r[1] for r in good or items]
+        worst = max(good, key=lambda r: (bool(r[3].doubt), r[4].worst), default=None)
+        fine = worst is not None and not reason
+        out.append(StartValue(key, math.exp(sum(math.log(v) for v in used) / len(used)), reason,
+                              tuple((r[0], r[1]) for r in items), _caution(worst[3], worst[4]) if fine else "",
+                              fine and _suggested(worst[3], worst[4])))
     return tuple(out)
 
 
-def _notes(found: Sequence[tuple[FitCase, BeamEstimate]], several: bool) -> tuple[str, ...]:
+def _notes(found: Sequence[tuple[FitCase, BeamEstimate]], values: Sequence[StartValue], several: bool) -> tuple[str, ...]:
     """계산기의 메모를 재료 표의 이름으로 바꿔 모은다. 케이스가 여럿이면 앞에 케이스를 붙인다. 고정한 평탄 비율은 끝에 한 번만."""
     out, fixed = [], []
     for c, e in found:
@@ -348,11 +399,17 @@ def _notes(found: Sequence[tuple[FitCase, BeamEstimate]], several: bool) -> tupl
                 fixed.append(text)
             else:
                 out.append(f"{c.case_id}: {text}" if several else text)
-    for v in _merged(found):
+    now = {f"{c.material}.{PARAM_OF[c.kind]['modulus']}": c.modulus_now for c, _e in found}
+    for v in values:
+        label = LABELS[v.key.partition(".")[2]]
         spread = max(x for _c, x in v.by_case) / min(x for _c, x in v.by_case)
         if spread > SPREAD and (v.can_fit or v.reason.startswith("케이스마다")):      # 모두 어려운 값은 달라도 알릴 것이 없다
-            out.append(f"{LABELS[v.key.partition('.')[2]]}: 케이스마다 추정값이 {spread:.1f}배까지 다릅니다. "
+            out.append(f"{label}: 케이스마다 추정값이 {spread:.1f}배까지 다릅니다. "
                        "데이터의 하중(시편 전체 폭)과 변위를 확인하세요")
+        old = now.get(v.key)
+        if old and v.can_fit and not 1 / STIFFNESS_FAR <= v.value / old <= STIFFNESS_FAR:
+            out.append(f"{label}: 추정값이 지금 재료 값 {old:.4g}의 {v.value / old:.2g}배입니다. 시험한 테이프가 재료 표의 "
+                       "재료와 같은지, 변위에 다른 휨이 섞이지 않았는지 확인하세요")
     return (*out, *dict.fromkeys(fixed))
 
 

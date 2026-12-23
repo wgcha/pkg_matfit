@@ -1,6 +1,7 @@
 """단계 27 T2-2: 시편 설계 탭 테이프 쪽의 [초기값 추정] — 단추가 켜지는 때, 창, 적용과 저장, 늦게 온 결과."""
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import replace
@@ -14,7 +15,7 @@ from ap_pkg_matfit.application import tape_fit
 from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
 from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.pages import material_table
-from ap_pkg_matfit.ui.pages.tape_estimate import C_CASES, C_FIT, C_NEW, C_NOW, CHANGED
+from ap_pkg_matfit.ui.pages.tape_estimate import C_CASES, C_FIT, C_NEW, C_NOW, CHANGED, MEASURE_TEXT
 from tests.fixtures.tape_static import CASES, TRUTH, add_measured_dataset, make_tape_project, measured
 
 
@@ -104,6 +105,8 @@ def test_apply_puts_checked_values_and_save_keeps_them(screen):
     def look(dlg):
         assert screen.cells(dlg, "tape.coh_t0")[1:C_NEW + 1] == ["수직 강도 [MPa]", "4", "5"]
         assert screen.cells(dlg, "tape.coh_e")[C_FIT] == "어려움 — 곡선이 거의 바뀌지 않음"
+        assert re.fullmatch(r"주의 — 변위가 5 % 어긋나면 약 1\d % 달라짐", screen.cells(dlg, "tape.coh_t0")[C_FIT])
+        assert screen.cells(dlg, "tape.coh_g1c")[C_FIT] == "예"
         assert dlg.selected() == {"tape.coh_t0": 5.0, "tape.coh_g1c": 0.4}
         assert dlg.table.isColumnHidden(C_CASES)                         # 케이스가 하나뿐이다
         assert "평탄 비율 I는 맞추지 않고 0에 고정했습니다" in dlg.notes.text()
@@ -117,6 +120,33 @@ def test_apply_puts_checked_values_and_save_keeps_them(screen):
     assert screen.page.save_package()
     base = screen.app.project_service.load().baseline.as_dict()
     assert (base["tape.coh_t0"], base["tape.coh_g1c"], base["tape.coh_e"]) == (TRUTH["tape.coh_t0"], TRUTH["tape.coh_g1c"], 200.0)
+
+
+def test_the_window_always_says_where_to_measure(screen):
+    """변위 오차는 곡선으로 알아낼 수 없다: 계산 중에도, 값이 모두 멀쩡해 보여도 같은 줄이 보인다."""
+    seen = []
+
+    def look(dlg):
+        seen.append(dlg.measure.isVisible())
+        assert screen.pump(lambda: not dlg.busy.isVisible(), 60)
+        seen.append(dlg.measure.isVisible())
+        assert dlg.measure.text() == MEASURE_TEXT and "하중점에서 잰 값" in MEASURE_TEXT
+    screen.estimate(look, wait=False)
+    assert seen == [True, True]
+
+
+def test_a_stiffness_is_not_checked_at_first(screen):
+    """강성은 최적화에서 고쳐지지 않는다: 곡선으로 정할 수 있어도 변위를 확인한 사람이 켠다."""
+    assert screen.editor.select_kind("enf")
+    x, y = measured("enf", 2.5)
+    register(screen.app, "enf_1", x + 0.3 * y * x[1] / y[1], y)          # 장비가 휜 양이 섞인 변위
+    screen.table.refresh_estimate()
+
+    def look(dlg):
+        assert set(dlg.selected()) == {"tape.coh_s0", "tape.coh_g2c"}
+        assert all(screen.cells(dlg, k)[C_FIT].startswith("주의 — 변위") for k in ("tape.coh_g", "tape.coh_s0", "tape.coh_g2c"))
+        assert "전단 강성: 추정값이 지금 재료 값 80의 0." in dlg.notes.text()
+    screen.estimate(look)
 
 
 def test_closing_changes_nothing(screen):
@@ -167,14 +197,14 @@ def test_values_that_do_not_belong_together_are_told(screen):
 
 
 def test_suspicious_units_are_told_in_the_window(screen):
-    """반폭 하중과, 장비가 늘어난 양이 섞인 변위."""
+    """반폭 하중과, 장비가 휜 양이 섞인 변위."""
     x, y = measured("dcb", 10.0)
     for d, p in ((x, y / 2), (x + y * 0.03, y)):
         register(screen.app, "dcb_1", d, p)
         screen.table.refresh_estimate()
         seen = []
         screen.estimate(lambda dlg: seen.append(dlg.notes.text()))
-        assert "하중이 반폭 값이거나 변위에 기계가 늘어난 양이 섞였는지 확인하세요" in seen[0]
+        assert "하중이 반폭 값이거나 변위에 장비가 휜 양이 섞였는지 확인하세요" in seen[0]
 
 
 def test_several_cases_show_each_value(screen):
