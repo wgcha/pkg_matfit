@@ -40,6 +40,8 @@ FAMILY_ID_MAX = 60
 MAX_FAMILIES = 60
 MAX_PARAMS = 30
 MAX_SOURCES = 40
+MAX_ALIASES = 20
+TITLE_MAX = 80                     # 출처 제목(서지 전체는 카탈로그 파일에 있다)
 MAX_FIT_KEYS = 40
 MAX_CASE_IDS = 50
 MAX_GROUPS = 8
@@ -57,6 +59,7 @@ CONFIDENCES = ("high", "medium", "low")
 PARAM_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 GRADE_RANK = {"ok": 0, "unclassified": 1, "caution": 2, "at_limit": 3, "unphysical": 4}
 HUMAN_HINT = ("request_human_action",)
+RULE_NOTE = "한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · "
 
 
 def _hints(**by_code: tuple[str, ...]) -> Mapping[str, tuple[str, ...]]:
@@ -136,9 +139,11 @@ def _family_detail(kn: Any, fam: Any, include_sources: bool) -> dict[str, Any]:
     # 로컬 층에서 올 수 있는 글(이름·별칭·not_aliases·메모·한계 변경 이유·출처 서지)은 신뢰하지 않는 칸에만
     untrusted: dict[str, Any] = {
         "label_ko": clip_text(fam.label_ko, 80) if local else None,
-        "aliases": [clip_text(a, 60) for a in fam.aliases[:30]],
-        "not_aliases": [clip_text(a, 60) for a in fam.not_aliases[:30]],
-        "notes": [{"param": e.name, "note": clip_text(e.note, 160), "limit_reason": clip_text(e.limit_reason, 160)}
+        "aliases": [clip_text(a, 60) for a in fam.aliases[:MAX_ALIASES]],
+        "not_aliases": [clip_text(a, 60) for a in fam.not_aliases[:MAX_ALIASES]],
+        # 규칙 한계를 풀어 쓴 앞머리는 src의 rule_half_double 제목과 같은 말이라 뺀다
+        "notes": [{"param": e.name, "note": clip_text(e.note.removeprefix(RULE_NOTE), 160),
+                   "limit_reason": clip_text(e.limit_reason, 160)}
                   for e in fam.params if e.note or e.limit_reason]}
     if include_sources:
         rows = []
@@ -148,11 +153,12 @@ def _family_detail(kn: Any, fam: Any, include_sources: bool) -> dict[str, Any]:
             if s is None:
                 continue
             shown = _trusted(s.layer)
-            rows.append({"source_id": s.source_id, "kind": s.kind, "title": clip_text(s.title, 120) if shown else None,
+            rows.append({"source_id": s.source_id, "kind": s.kind, "title": clip_text(s.title, TITLE_MAX) if shown else None,
                          "year": s.year, "doi": clip_text(s.doi, 100) if shown else None,
-                         "url": clip_text(s.url, 200) if shown else None, "layer": s.layer})
+                         # DOI가 있으면 주소는 비운다(같은 문헌)
+                         "url": clip_text("" if s.doi else s.url, 200) if shown else None, "layer": s.layer})
             if not shown:
-                texts.append({"source_id": s.source_id, "title": clip_text(s.title, 120), "doi": clip_text(s.doi, 100),
+                texts.append({"source_id": s.source_id, "title": clip_text(s.title, TITLE_MAX), "doi": clip_text(s.doi, 100),
                               "url": clip_text(s.url, 200)})
         data["sources"] = rows[:MAX_SOURCES]
         data["sources_more"] = max(len(rows) - MAX_SOURCES, 0)

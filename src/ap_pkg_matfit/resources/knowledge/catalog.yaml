@@ -291,6 +291,27 @@ families:
         src: [rudawska2021_psa_joints, mmm_vhb_5952_tds, mmm_vhb_tds, rule_half_double]
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 필름 인장·맞대기(T-block) 강도, 준정적. 실제 박리는 계면에서 나고 연신율이 700%대라 요소 삭제보다 접착 접촉 파단·점착 요소가
           맞다
+      coh_t0:
+        typical: 0.5
+        range: [0.34, 1.1]
+        limit: [0.17, 2.2]
+        limit_basis: rule
+        src: [biel2014_foam_tape, mmm_vhb_tds, rudawska2021_psa_joints, stigh2018_psa_rate, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 변형률 속도 약 2 /s까지는 거의 일정하고 그 위에서 오른다(기준 속도 coh_edot_t의 출발점)
+      coh_s0:
+        typical: 0.55
+        range: [0.445, 0.9]
+        limit: [0.2225, 1.8]
+        limit_basis: rule
+        src: [mmm_vhb_tds, mmm_200mp_tds, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 모드 II 파괴 에너지(coh_g2c)와 속도 계수는 점착 테이프의 공개 값을 찾지 못해 항목을 두지 않는다
+      coh_g1c:
+        typical: 1.0
+        range: [0.17, 2.0]
+        limit: [0.085, 4.0]
+        limit_basis: rule
+        src: [simoes2023_acrylic_psa, stigh2018_psa_rate, biel2014_foam_tape, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 두께에 크게 좌우된다(0.13 mm 0.27 → 0.26 mm 1.0 → 1.1 mm 2.0 N/mm)
   polymer.edt:
     label_ko: 전기박리 테이프(EDT)
     # 전압(약 10~30 V)을 걸면 계면 접착력이 떨어지는 이온성 아크릴 점접착제(electrically debondable tape). '전기분해 테이프'로도
@@ -336,6 +357,13 @@ families:
         src: [mmm_edt_1200_tds, rule_half_double]
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 전압을 걸기 전 맞대기 인장(스테인리스, 출처 하나). 전압을 건 뒤에는 0.3 MPa 아래로 떨어진다 — 떨어진 상태는 물성이 아니라 접착 접촉을
           없애서 본다
+      coh_t0:
+        typical: 1.0
+        range: [1.0, 1.0]
+        limit: [0.5, 2.0]
+        limit_basis: rule
+        src: [mmm_edt_1200_tds, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 전압을 걸기 전 맞대기 인장(출처 하나)
   metal.copper:
     label_ko: 구리(배선·도금)
     # 다이 패드(die pad·paddle·flag)는 리드프레임의 다이 자리 — 리드프레임 계열이 따로 없어 구리 계열(다이 아님)

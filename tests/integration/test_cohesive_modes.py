@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from ap_pkg_matfit.agent.spec import Mode
 from ap_pkg_matfit.application import project_service, recipe_compiler
 from ap_pkg_matfit.domain.cohesive import COH_BASE, COH_PARAMS
+from tests.fixtures.agent_project import agent_world
 from tests.fixtures.make_project import make_project
 
 TAPE = {"emc.coh_t0": 0.5, "emc.coh_s0": 0.6, "emc.coh_g1c": 1.0, "emc.coh_g2c": 2.0}
@@ -71,3 +73,28 @@ def test_cohesive_material_shows_only_its_own_parameters(fx, monkeypatch):
     _swap_key(fx, "emc.coh_t0", "emc.sigma_y")
     assert "카드에 쓰이지 않는 값" in _messages(app, fx)
 
+
+
+# ---------------------------------------------------------------- 재료 지식·에이전트 도구 (§8)
+
+def test_agent_tools_show_judge_and_refuse_cohesive_values(tmp_path, monkeypatch):
+    w = agent_world(tmp_path, monkeypatch, n_cases=1, budgets=(4, 3))
+    for fid, want in (("polymer.psa", {"coh_t0": "MPa", "coh_s0": "MPa", "coh_g1c": "N/mm"}),
+                      ("polymer.edt", {"coh_t0": "MPa"})):
+        d = w.ok("material_knowledge", {"family_id": fid, "include_sources": True}, mode=Mode.READ_ONLY)
+        assert {p["param"]: p["unit"] for p in d["params"] if p["param"] in COH_PARAMS} == want
+        ids = {s["source_id"] for s in d["sources"]}
+        assert {x for p in d["params"] for x in p["src"]} <= ids
+    ps = w.app.project_service
+    ps.set_material_families({"emc": "polymer.psa"})
+    for value, grade in ((0.5, "ok"), (5.0, "unphysical")):
+        ps.update_baseline({"emc.coh_t0": value})
+        found = w.ok("plausibility_check", mode=Mode.READ_ONLY)["findings"]
+        assert next(f["grade"] for f in found if f["key"] == "emc.coh_t0") == grade      # 앞줄 = 물리 한계 판정
+    # 층 모드가 cohesive가 아니면 제안하지 않고, 값으로 줘도 받지 않는다
+    item = {"material": "emc", "family_id": "polymer.psa", "confidence": "high"}
+    d = w.ok("material_propose", {"package_id": "pkg_a", "items": [item]}, mode=Mode.ASSIST)
+    assert not [v for v in d["items"][0]["values"] if v["param"] in COH_PARAMS]
+    e = w.err("material_propose", {"package_id": "pkg_a", "items": [{**item, "values": "coh_t0=0.5"}]},
+              mode=Mode.ASSIST)
+    assert e["code"] == "INVALID_INPUT" and "이 층 재료 모드" in e["issues"][0]["message"]
