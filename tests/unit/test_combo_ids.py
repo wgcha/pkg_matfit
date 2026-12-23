@@ -117,8 +117,13 @@ def test_bend_method_json_round_trip_and_defaults_omitted():
     assert data["conditions"][0] == {"key": "front", "orientation": "front"}   # 조건 단위 지그 칸 None·기본 생략
     assert data["conditions"][1]["support_material"] == "steel" and "punch_material" not in data["conditions"][1]
     rm = RigMethod.__dataclass_fields__
-    assert {"method_id", "rig", "chit", "ids", "note", "applies_to"} == set(rm)
+    assert {"method_id", "rig", "chit", "ids", "note", "applies_to", "library_ref"} == set(rm)
     assert RigMethod.__dataclass_fields__["ids"].default == IdPlan()
+    for cls in (BendMethod, RigMethod):                   # 라이브러리 버전 참조(단계 25)는 빈 값이면 저장에서 빠진다
+        f = cls.__dataclass_fields__["library_ref"]
+        assert f.default == "" and f.metadata.get(OMIT_DEFAULT)
+    ref = "bend3_std@2:0123456789ab"
+    assert decode(BendMethod, json.loads(canonical_json(_method(library_ref=ref)))).library_ref == ref
 
 
 def test_new_fields_default_omitted_so_old_json_and_hashes_stay():

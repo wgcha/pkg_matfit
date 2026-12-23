@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import sys
 import time
 from dataclasses import dataclass, replace
@@ -31,7 +32,11 @@ from ap_pkg_matfit.application.scatter_service import ScatterService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.bend_recipes import BEND_LINK, BendRecipeService
+from ap_pkg_matfit.application.cohesive_check import CohesiveCheckService
 from ap_pkg_matfit.application.material_card_library import MaterialCardLibrary
+from ap_pkg_matfit.application.recipe_library import RecipeLibraryService
+from ap_pkg_matfit.application.recipe_library_store import LOCK_REL as RECIPE_LIBRARY_LOCK_REL
+from ap_pkg_matfit.application.recipe_library_store import RecipeLibraryStore
 from ap_pkg_matfit.application.recipe_links import RecipeLinkService
 from ap_pkg_matfit.application.rig_recipes import RIG_LINK, RigRecipeService
 from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, default_library_root
@@ -40,6 +45,7 @@ from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.verify_service import VerifyService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.agent_settings import (
@@ -54,6 +60,7 @@ from ap_pkg_matfit.infrastructure.files.profiles import (
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.files.project_lock import OsProjectLock
 from ap_pkg_matfit.infrastructure.files.tree_copier import LocalTreeCopier, _ReadOnlyFiles
+from ap_pkg_matfit.infrastructure.files.recipe_library_files import load_builtin_recipes
 from ap_pkg_matfit.infrastructure.files.recipe_io import (YamlJsonRecipeReader, join_case_refs, prune_case_refs,
                                                          retarget_profile_refs)
 from ap_pkg_matfit.infrastructure.files.user_settings import (
@@ -65,6 +72,7 @@ from ap_pkg_matfit.infrastructure.reporting.archive import ZipArchiver
 from ap_pkg_matfit.infrastructure.reporting.mat_export import LsDynaMatExporter
 from ap_pkg_matfit.infrastructure.reporting.render import HtmlReportRenderer
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.card_reader import LsDynaMaterialCardReader
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.cohesive_check import LsDynaCohesiveCheck
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.provider import LsDynaProvider
@@ -82,9 +90,10 @@ from ap_pkg_matfit.plugins.test_types.three_point import ThreePointBending
 from ap_pkg_matfit.worker import WorkerRuntime
 
 
-STANDIN_RIG_ID = "chit_standin"
+_log = logging.getLogger(__name__)
+
 AGENT_CREATED_REL = "agent/created.json"  # 에이전트가 만든 프로젝트 출처(§9.11)
-STANDIN_RIG = Path(__file__).resolve().parent / "resources" / "rigs" / "chit_standin" / "rig.k"
+STANDIN_RIG = Path(__file__).resolve().parent / "resources" / "rigs" / STANDIN_RIG_ID / "rig.k"
 
 
 class _SystemClock:
@@ -101,7 +110,7 @@ class AppOverrides:
     worker_launcher: WorkerLauncher | None = None
     # False면 launcher를 연결하지 않는다(시험·`--no-worker`): ensure_worker()는 아무것도 하지 않는다.
     launch_worker: bool = True
-    # 시험기·지그·재료카드 전역 라이브러리 루트. None이면 AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더/library.
+    # 시험기·지그·재료카드·시험 레시피 전역 라이브러리 루트. None이면 AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더/library.
     library_root: Path | None = None
     # 프로젝트 잠금 holder 라벨(단계 20 A2 §9.6.1): "gui"·"mcp"·"cli"·"worker". 잠금 대기 초과 메시지에 보인다.
     lock_label: str = "cli"
@@ -138,6 +147,7 @@ class App:
     project_lock: ProjectLock | None = None     # 단계 20 A2: 프로젝트 잠금(.runtime/project.lock, ProjectService와 같은 것)
     project_files: ProjectFiles | None = None   # 단계 20 A2: 프로젝트 파일 접근(에이전트 실행 출처 runs/<id>/agent.json 등)
     knowledge: KnowledgeService | None = None   # 단계 22 K1: 재료 계열 카탈로그·물리 타당성 판정
+    recipe_library: RecipeLibraryService | None = None  # 단계 25: 시험 레시피 전역 라이브러리(같은 루트의 test_recipes/)
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -201,6 +211,17 @@ def _ensure_openable(root: Path) -> None:
         check_schema(schema)
 
 
+def _recipe_library_store(files: LocalProjectFiles, label: str, clock: Clock) -> RecipeLibraryStore:
+    """시험 레시피 전역 라이브러리 저장소(단계 25). 만들 때 라이브러리 폴더를 읽거나 쓰지 않는다(폴더 문제는 쓸 때
+    오류로 알린다). 프로그램 기본 레시피를 읽을 수 없으면 경고를 남기고 등록한 레시피만 쓴다 — 앱 시작을 막지 않는다."""
+    lock = OsProjectLock(files.root, label, RECIPE_LIBRARY_LOCK_REL)
+    try:
+        return RecipeLibraryStore(files, lock, clock, load_builtin_recipes())
+    except MatfitError as e:
+        _log.warning("기본 시험 레시피를 쓸 수 없다(등록한 레시피만 보인다): %s", e.message)
+        return RecipeLibraryStore(files, lock, clock, ())
+
+
 def build_app(project_root: Path, profile: str | None = None, overrides: AppOverrides | None = None) -> App:
     """`profile`은 프로그램 기본 실행 프로필(레시피·프로젝트 기본보다 낮은 우선순위)."""
     _ensure_openable(Path(project_root).resolve())
@@ -262,6 +283,9 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     bend_recipes = BendRecipeService(files, registry, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
     links.attach(BEND_LINK.kind, bend_recipes)
     projects.attach_method_friction(bend_recipes.follow_case_friction)   # 조건 케이스 마찰 → 방법(단계 18 D2, E 전까지)
+    # 시험 레시피 전역 라이브러리(단계 25): 시험기 라이브러리와 같은 루트. 확정 서비스는 links에서 찾는다
+    recipe_library = RecipeLibraryService(_recipe_library_store(library_files, ov.lock_label, clock), links, rigs,
+                                          projects)
     approvals = ApprovalService(files, store, registry, catalog, clock)
     encoder = Mat024ErosionEncoder()
     exporter = LsDynaMatExporter(files, lambda ref: registry.get("material", ref),  # type: ignore[arg-type,return-value]
@@ -299,7 +323,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile),
                run_reader=reader, line_appender=lines, clock=clock,
                agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
-               knowledge=knowledge)
+               knowledge=knowledge, recipe_library=recipe_library)
 
 
 def build_user_settings() -> UserSettings:
@@ -495,6 +519,13 @@ def build_material_cards(library_root: Path | None = None, clock: Clock | None =
     root = Path(library_root) if library_root is not None else default_library_root(default_settings_path())
     return MaterialCardLibrary(LocalProjectFiles(root), LsDynaMaterialCardReader(), clock or _SystemClock(),
                                PlasticErosion())
+
+
+def build_cohesive_check(folder: Path) -> CohesiveCheckService:
+    """점착 요소 1개 확인 덱(`matfit cohesive …`, 단계 26 §9). `folder` = 확인 폴더(프로젝트가 아님)."""
+    files = LocalProjectFiles(Path(folder))
+    return CohesiveCheckService(files, LsDynaCohesiveCheck(files), PlasticErosion(), Mat024ErosionEncoder(),
+                                build_knowledge())
 
 
 def build_v2_check(root: Path, library_root: Path | None = None) -> V2Check:

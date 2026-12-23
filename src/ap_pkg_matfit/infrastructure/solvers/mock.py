@@ -19,7 +19,7 @@ from ap_pkg_matfit.domain.chit_spec import ChitBlock, RigRecipe
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, content_hash, sha256_bytes, to_jsonable
-from ap_pkg_matfit.domain.materials import MaterialState, static_field_hash
+from ap_pkg_matfit.domain.materials import PARAM_UNITS, MaterialState, static_field_hash
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -30,12 +30,6 @@ from ..files.project_files import LocalProjectFiles
 SOLVER_REF = "mock@1"
 MODEL_REF = "plastic_erosion@1"
 _CHANNELS = ("punch_force", "punch_displacement", "contact_force", "impactor_displacement")
-# plastic_erosion@1 파라미터 단위(인코더가 아는 모델 표) — 덱 정적 필드 지문 재계산용
-_PARAM_UNITS = {
-    "rho": U.DENSITY, "nu": U.DIMENSIONLESS, "static_e": U.STRESS, "sigma_y": U.STRESS, "etan": U.STRESS,
-    "dynamic_e": U.STRESS, "tens_stress": U.STRESS, "tens_strain": U.DIMENSIONLESS,
-    "comp_pressure": U.STRESS, "comp_strain": U.DIMENSIONLESS,
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,8 +83,8 @@ def _base_payload(case: SimulationCase) -> dict:
     static_hash = None
     if case.locked_keys:
         params = case.material.parameters
-        units = {k: _PARAM_UNITS[k.partition(".")[2]] for k in case.locked_keys
-                 if k.partition(".")[2] in _PARAM_UNITS}
+        units = {k: PARAM_UNITS[k.partition(".")[2]] for k in case.locked_keys
+                 if k.partition(".")[2] in PARAM_UNITS}
         static_hash = static_field_hash(params, case.locked_keys, case.material.model_id,
                                         case.material.schema_version, units)
     g = case.geometry

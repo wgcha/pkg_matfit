@@ -86,6 +86,15 @@ def _mid_map(mid: int) -> tuple[tuple[str, int], ...]:
     return tuple((k, mid + j) for j, k in enumerate(sorted({"die", "emc"})))
 
 
+def legacy_pcb_material(spec):  # noqa: ANN001, ANN201
+    """골든을 만든 옛 코드의 PCB 기본 물성: 카드가 없으면 지그와 같은 Al(2026-12-21 전). 지금 기본은 PCB 대표값."""
+    from ap_pkg_matfit.domain.chit_geometry import DEFAULT_ELASTIC, DEFAULT_PCB_ELASTIC
+
+    if spec.pcb.material == DEFAULT_PCB_ELASTIC:
+        return dataclasses.replace(spec, pcb=dataclasses.replace(spec.pcb, material=DEFAULT_ELASTIC))
+    return spec
+
+
 def bundle(cfg: dict) -> Bundle:
     """설정 → 확정 레시피와 같은 절차(형상 → 메쉬 → 레시피 해시 → model.k sha)."""
     from ap_pkg_matfit.application.rig_service import default_interface
@@ -113,7 +122,7 @@ def bundle(cfg: dict) -> Bundle:
     fixed_bytes, _rep = LsDynaRigIO().write_fixed(data, {}, cfg_rig)
     role = dict(roles)
     fixed = tuple(p for p in src.parts if role[p.pid] == "fixed")
-    spec = default_spec(src.parts, cfg_rig, cfg["load"], cfg["side"], src.materials)
+    spec = legacy_pcb_material(default_spec(src.parts, cfg_rig, cfg["load"], cfg["side"], src.materials))
     tip = spec.tip
     if cfg["tip"] == "rigid_flat":
         tip = dataclasses.replace(tip, material=ImpactorSpec("rigid"), cap_radius_mm=None)
@@ -261,7 +270,7 @@ def mesh_bundle(cfg: dict):
     from ap_pkg_matfit.domain.rig import IdUse
 
     parts, rcfg = skeleton_rig(cfg["axis"])
-    spec = default_spec(parts, rcfg, cfg["load"], cfg["side"])
+    spec = legacy_pcb_material(default_spec(parts, rcfg, cfg["load"], cfg["side"]))
     pkg = PackageSpec("pkg_pop", 14.0, 14.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc")))
     roles = dict(rcfg.roles)
     fixed = [p for p in parts if roles[p.pid] == "fixed"]
