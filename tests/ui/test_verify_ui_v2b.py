@@ -112,6 +112,7 @@ def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, pro
     assert rep.wait_register()
     msg = rep.message.text()
     assert msg.startswith("재료카드 라이브러리에 등록: ") and f"die_fit_{mmdd}" in msg and f"emc_fit_{mmdd}" in msg, msg
+    assert "(원본 카드)" not in msg                       # 탄성 + 침식(emc)도 값 카드(단계 27 §3.2)
     assert "2. 모델 › PKG 재료카드 칸이나 4 › 가상검증 설계안에서 고를 수 있습니다" in msg
     assert rep.message.property("tone") == "success"
     # 1. 환경 목록(재시작 없이): 새 카드, 출처 = 최적화 승인 실행

@@ -163,8 +163,10 @@ class CellInfo:
 
 def card_source(files: ProjectFiles, library: MaterialCardLibrary | None) -> CardSource:
     """덮어쓰기 카드 원천: 라이브러리에 있으면 `card_files`(sha·다시 판독·단위계), 없거나 연결되지 않았으면 프로젝트 사본,
-    둘 다 없으면 NOT_FOUND(라이브러리가 없으면 INVALID_STATE). 같은 sha의 온전한 사본이 있으면 이름은 사본 이름이다:
-    제출은 온전한 사본을 다시 쓰지 않으므로(`copy_project_card`) 결과에 남는 이름과 같게 보인다(PKG 기본 행과 같은 규칙)."""
+    둘 다 없으면 NOT_FOUND(라이브러리가 없으면 INVALID_STATE). 같은 sha의 온전한 사본이 있으면 **사본 항목 전체**
+    (판정·값·이름)를 쓴다(단계 27 §3.5): 제출은 온전한 사본을 다시 쓰지 않고 사본으로 컴파일하므로(`copy_project_card`·
+    `copy_source`) 미리보기와 실행이 같다(예: 단계 27 전 원본 사본은 라이브러리가 값 카드로 다시 판정해도 원본 그대로).
+    숨김 경고만 라이브러리 상태를 따른다(계획에 들어가지 않는 표시 값)."""
     def read(card_id: str) -> tuple[CardEntry, str]:
         got = library_card(library, card_id)
         if got is not None:
@@ -173,8 +175,8 @@ def card_source(files: ProjectFiles, library: MaterialCardLibrary | None) -> Car
                 copy = read_project_card(files, card_id, entry.sha256)[0]
             except MatfitError:
                 copy = None
-            if copy is not None and copy.name != entry.name:
-                entry = replace(entry, name=copy.name)
+            if copy is not None:
+                entry = replace(copy, hidden=entry.hidden)
             return entry, got[1].decode("utf-8")
         return project_card(files, card_id, library is not None)
     return read

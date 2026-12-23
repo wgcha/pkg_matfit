@@ -258,8 +258,10 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     library_files = LocalProjectFiles(ov.library_root or default_library_root(default_settings_path()))
     fixture_library = FixtureLibrary(library_files, rig_io)
     # 재료카드 전역 라이브러리(같은 루트의 materials/). 적용한 카드는 프로젝트 사본을 쓴다(단계 18).
+    # 인코더 = 발행 카드(publish/material.k)와 같은 것: 등록한 카드의 fit_values 확인용(단계 27 결정 1)
     material_cards = MaterialCardLibrary(library_files, LsDynaMaterialCardReader(), clock,
-                                         registry.get("material", PlasticErosion.model_ref))  # type: ignore[arg-type]
+                                         registry.get("material", PlasticErosion.model_ref),  # type: ignore[arg-type]
+                                         Mat024ErosionEncoder())
     projects.attach_material_cards(material_cards)
     try:
         fixture_library.ensure_builtin(STANDIN_RIG_ID, STANDIN_RIG)
@@ -536,7 +538,7 @@ def build_material_cards(library_root: Path | None = None, clock: Clock | None =
     사용자 설정 폴더/library."""
     root = Path(library_root) if library_root is not None else default_library_root(default_settings_path())
     return MaterialCardLibrary(LocalProjectFiles(root), LsDynaMaterialCardReader(), clock or _SystemClock(),
-                               PlasticErosion())
+                               PlasticErosion(), Mat024ErosionEncoder())
 
 
 def build_cohesive_check(folder: Path) -> CohesiveCheckService:

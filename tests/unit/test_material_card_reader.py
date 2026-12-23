@@ -173,10 +173,11 @@ def test_more_rejections():
     assert card3.status == "rejected" and "3번째 카드" in card3.reasons[0]
     long_kw = _split("*KEYWORD long=Y\n*MAT_ELASTIC\n       405   7.8e-09  210000.0       0.3\n")[405]
     assert long_kw.status == "rejected" and "긴 형식" in long_kw.reasons[0]
-    # 탄성 + 침식은 값 카드로 바꾸지 않는다(정보 손실 방지)
+    # 탄성 + 값 있는 침식은 단계 27부터 값 카드(mode auto, 최적화기가 같은 덱을 쓰는 층 모드)
     el = _split("*MAT_ELASTIC\n       406   7.8e-09  210000.0       0.3\n*MAT_ADD_EROSION\n"
                 "       406       0.0       0.0       0.0\n       0.0       0.0       0.0       0.1\n")[406]
-    assert el.status == "raw" and "침식" in el.reasons[0]
+    assert (el.status, el.mode, el.reasons) == ("value", "auto", ())
+    assert dict(el.values) == {"rho": 7.8e-9, "static_e": 210000.0, "nu": 0.3, "tens_strain": 0.1}
 
 
 def test_comma_format_value_card_round_trip_precision():
