@@ -288,7 +288,7 @@ def test_offer_open_and_next_steps_tell_how_to_open_projects(tmp_path):
 
 def test_cli_agent_commands_and_no_approve(tmp_path, capsys):
     assert main(["agent", "approve"]) == 2
-    assert main(["agent", "connect", "--client", "claude", "--workspace", str(tmp_path)]) == 2
+    assert main(["agent", "connect", "--client", "chatgpt", "--workspace", str(tmp_path)]) == 2   # 표에 없는 이름
     missing = tmp_path / "없는 폴더"
     assert main(["agent", "connect", "--client", "gemini", "--workspace", str(missing)]) == 4
     capsys.readouterr()

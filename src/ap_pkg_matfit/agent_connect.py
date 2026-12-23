@@ -1,9 +1,12 @@
-"""MCP 클라이언트 원클릭 연결(단계 20 A3 §10.1·§10.4): `matfit agent connect|disconnect --client gemini`의 파일 일.
+"""MCP 클라이언트 원클릭 연결(단계 20 A3 §10.1·§10.4·§10.6): `matfit agent connect|disconnect --client
+gemini|codex|claude`의 파일 일.
 
-연결은 프로그램 단위다(§10.4): 작업 폴더(workspace = 설치 폴더, `connect_gemini.bat`이 `--workspace "%~dp0."`로
-넘김)의 `.gemini/settings.json`에 프로젝트 없이 시작하는 서버(`mcpServers.matfit`, args에 `--project` 없음)를 넣고,
-에이전트가 도구(`project_recent`·`project_open`)로 프로젝트를 연다. 연결 기록은 사용자 설정 폴더
-`agent/connect_gemini.json`(작업 폴더마다 한 항목)이다.
+연결은 프로그램 단위다(§10.4): 작업 폴더(workspace = 설치 폴더, `connect_<client>.bat`이 `--workspace "%~dp0."`로
+넘김)의 클라이언트 설정(Gemini `.gemini/settings.json`, Codex `.codex/config.toml`, Claude Code `.mcp.json` +
+`.claude/settings.local.json`)에 프로젝트 없이 시작하는 서버(args에 `--project` 없음)를 넣고, 에이전트가 도구
+(`project_recent`·`project_open`)로 프로젝트를 연다. 연결 기록은 사용자 설정 폴더 `agent/connect_<client>.json`(작업
+폴더마다 한 항목)이다. 사용자 전역 클라이언트 설정(`~/.gemini`·`~/.codex`·`~/.claude*`)은 쓰지 않는다(Codex 폴더
+신뢰 점검은 읽기만).
 
 병합 규칙은 `agent/client_config.py`(순수 함수)이고, 여기서는 읽기·백업(`settings.json.bak-YYYYmmdd-HHMMSS`)·원자적
 쓰기(임시 파일 → 교체)·연결 기록·예전 프로젝트 단위 연결 정리(`<project>/agent/connect_gemini.json` 기록이 있는 곳만,
@@ -14,12 +17,15 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import posixpath
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -27,8 +33,12 @@ from typing import Any, Callable, Mapping, Sequence
 from ap_pkg_matfit import __version__
 from ap_pkg_matfit.agent import TOOLSET_VERSION
 from ap_pkg_matfit.agent.client_config import (
-    GEMINI_RECORD_REL, GEMINI_SETTINGS_REL, GEMINI_SHELL_WRITE_TOOLS, SERVER_KEY, manual_snippet, merge_gemini,
-    parse_settings, record_problem, server_entry, settings_text, unmerge_gemini,
+    CLAUDE_LOCAL_REL, CLAUDE_MCP_REL, CLAUDE_SHELL_WRITE_TOOLS, CLIENT_RECORD_LISTS, CLIENT_SPECS, CODEX_CONFIG_REL,
+    CODEX_SANDBOX_MODE, CODEX_SHELL_FEATURES, GEMINI_RECORD_REL, GEMINI_SETTINGS_REL, GEMINI_SHELL_WRITE_TOOLS,
+    RECORD_NAME_LISTS, SERVER_KEY, claude_server_entry, claude_snippets, codex_config_text,
+    codex_file_state, codex_server_entry, manual_snippet, mcpjson_disabled, merge_claude_local, merge_gemini,
+    merge_mcp_json, parse_settings, record_problem, server_entry, settings_text, sha256_hex, unmerge_claude_local,
+    unmerge_gemini, unmerge_mcp_json,
 )
 from ap_pkg_matfit.agent.mcp_server import require_mcp
 from ap_pkg_matfit.agent.spec import MODE_MAX_TIER, Mode
@@ -36,8 +46,8 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.infrastructure.execution.frozen_app import cli_executable, external_env, is_frozen
 
 CHECK_TIMEOUT_S = 90.0
-GEMINI_INSTALL_URL = "https://geminicli.com/docs/get-started/installation"
-GEMINI_INSTALL_CMD = "npm install -g @google/gemini-cli"
+GEMINI_INSTALL_URL = CLIENT_SPECS["gemini"].install_url
+GEMINI_INSTALL_CMD = CLIENT_SPECS["gemini"].install_cmds[0]
 # 저장소 최상위(install.bat 옆) 원클릭 배치(사용자 요청 2026-12-17): 연결 + 실행(설치 폴더, 프로젝트 선택 없음) / 해제
 CONNECT_BAT = "connect_gemini.bat"
 DISCONNECT_BAT = "disconnect_gemini.bat"
@@ -62,13 +72,13 @@ def console_python(executable: str | None = None) -> str:
     return str(exe)
 
 
-def _settings_path(folder: Path) -> Path:
-    return folder.joinpath(*GEMINI_SETTINGS_REL.split("/"))
+def _settings_path(folder: Path, rel: str = GEMINI_SETTINGS_REL) -> Path:
+    return folder.joinpath(*rel.split("/"))
 
 
-def record_path(record_dir: Path) -> Path:
-    """연결 기록 파일(사용자 설정 폴더 `agent/connect_gemini.json`)."""
-    return Path(record_dir).joinpath(*GEMINI_RECORD_REL.split("/"))
+def record_path(record_dir: Path, client: str = "gemini") -> Path:
+    """연결 기록 파일(사용자 설정 폴더 `agent/connect_<client>.json`)."""
+    return Path(record_dir).joinpath(*CLIENT_SPECS[client].record_rel.split("/"))
 
 
 def _legacy_record_path(project: Path) -> Path:
@@ -76,14 +86,14 @@ def _legacy_record_path(project: Path) -> Path:
     return project.joinpath(*GEMINI_RECORD_REL.split("/"))
 
 
-def _read_text(path: Path) -> str | None:
+def _read_text(path: Path, where: str = GEMINI_SETTINGS_REL) -> str | None:
     if not path.is_file():
         return None
     try:
         return path.read_bytes().decode("utf-8-sig")
     except UnicodeDecodeError as e:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}가 UTF-8 글이 아닙니다: {e}",
-                          issues=(Issue(ErrorCode.INVALID_INPUT, GEMINI_SETTINGS_REL, "UTF-8 아님"),)) from e
+                          issues=(Issue(ErrorCode.INVALID_INPUT, where, "UTF-8 아님"),)) from e
 
 
 def _at(e: MatfitError, path: Path, extra: str = "") -> MatfitError:
@@ -125,32 +135,33 @@ def _key(folder: Path | str) -> str:
     return os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(folder)))).lower()
 
 
-def _read_records(record_dir: Path) -> dict[str, dict[str, Any]]:
+def _read_records(record_dir: Path, client: str = "gemini") -> dict[str, dict[str, Any]]:
     """사용자 설정 폴더 기록의 작업 폴더별 항목(없거나 못 읽으면 빈 사전). 모양이 틀린 항목(`record_problem`)은 못 읽는
     기록으로 보고 뺀다."""
     try:
-        data = json.loads(record_path(record_dir).read_text(encoding="utf-8"))
+        data = json.loads(record_path(record_dir, client).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     items = data.get("workspaces") if isinstance(data, dict) else None
     if not isinstance(items, dict):
         return {}
-    return {str(k): v for k, v in items.items() if isinstance(v, dict) and record_problem(v) is None}
+    lists = RECORD_NAME_LISTS if client == "gemini" else CLIENT_RECORD_LISTS
+    return {str(k): v for k, v in items.items() if isinstance(v, dict) and record_problem(v, lists) is None}
 
 
-def _write_records(record_dir: Path, records: Mapping[str, Mapping[str, Any]]) -> None:
-    path = record_path(record_dir)
+def _write_records(record_dir: Path, records: Mapping[str, Mapping[str, Any]], client: str = "gemini") -> None:
+    path = record_path(record_dir, client)
     if not records:
         if path.is_file():
             path.unlink()
         return
-    _write_atomic(path, json.dumps({"v": RECORD_FILE_VERSION, "client": "gemini", "workspaces": dict(records)},
+    _write_atomic(path, json.dumps({"v": RECORD_FILE_VERSION, "client": client, "workspaces": dict(records)},
                                    ensure_ascii=False, indent=2) + "\n")
 
 
-def read_record(record_dir: Path, workspace: Path) -> dict[str, Any] | None:
+def read_record(record_dir: Path, workspace: Path, client: str = "gemini") -> dict[str, Any] | None:
     """이 작업 폴더의 연결 기록(사용자 설정 폴더). 없으면 None."""
-    return _read_records(record_dir).get(_key(workspace))
+    return _read_records(record_dir, client).get(_key(workspace))
 
 
 def _legacy_record(project: Path) -> tuple[dict[str, Any] | None, str | None]:
@@ -176,20 +187,36 @@ def _with_snippet(e: MatfitError, entry: Mapping[str, Any], exclude: Sequence[st
                        detail=(*e.detail, ("manual_snippet", manual_snippet(entry, exclude))))
 
 
+def _with_text_snippet(e: MatfitError, snippet: str, where: str) -> MatfitError:
+    """Codex·Claude: 수동으로 넣을 조각과 그 파일 이름(사람용 출력 "수동으로 넣을 조각(<파일>)")."""
+    return MatfitError(e.code, e.message, retryable=e.retryable, issues=e.issues,
+                       detail=(*e.detail, ("manual_snippet", snippet), ("snippet_file", where)))
+
+
 def _cd(folder: Path) -> str:
     return f'cd /d "{folder}"' if sys.platform == "win32" else f'cd "{folder}"'
 
 
-def install_guide_lines() -> list[str]:
-    """gemini 명령이 없을 때 보이는 설치 안내(설치는 자동으로 하지 않는다)."""
-    return ["Gemini CLI(gemini 명령)를 찾지 못했습니다. 설치는 자동으로 하지 않습니다.",
-            f"  설치 안내: {GEMINI_INSTALL_URL}",
-            f"  예: Node.js 설치 후 {GEMINI_INSTALL_CMD}  → 새 명령 창에서 이 배치를 다시 실행"]
+def _install_example(cmd: str) -> str:
+    return f"Node.js 설치 후 {cmd}" if cmd.startswith("npm ") else cmd
 
 
-def open_project_line() -> str:
+def install_guide_lines(client: str = "gemini") -> list[str]:
+    """클라이언트 명령이 없을 때 보이는 설치 안내(설치는 자동으로 하지 않는다)."""
+    if client == "gemini":
+        return ["Gemini CLI(gemini 명령)를 찾지 못했습니다. 설치는 자동으로 하지 않습니다.",
+                f"  설치 안내: {GEMINI_INSTALL_URL}",
+                f"  예: Node.js 설치 후 {GEMINI_INSTALL_CMD}  → 새 명령 창에서 이 배치를 다시 실행"]
+    spec = CLIENT_SPECS[client]
+    first, *more = spec.install_cmds
+    return [f"{spec.display}({spec.command} 명령)를 찾지 못했습니다. 설치는 자동으로 하지 않습니다.",
+            f"  설치 안내: {spec.install_url}", f"  예: {_install_example(first)}",
+            *(f"  또는: {_install_example(c)}" for c in more), "  설치한 뒤 새 명령 창에서 이 배치를 다시 실행하세요"]
+
+
+def open_project_line(short: str = "Gemini") -> str:
     """프로젝트 여는 법 안내 한 줄(연결은 프로젝트를 고르지 않는다, §10.4)."""
-    return (f'프로젝트는 Gemini에게 말하세요(예: "{OPEN_PROJECT_EXAMPLE}", "<이름> 프로젝트 열어 줘"): matfit 서버가 '
+    return (f'프로젝트는 {short}에게 말하세요(예: "{OPEN_PROJECT_EXAMPLE}", "<이름> 프로젝트 열어 줘"): matfit 서버가 '
             "project_recent(GUI 최근 프로젝트 목록)로 찾아 project_open으로 엽니다")
 
 
@@ -215,10 +242,17 @@ def gemini_command(which: Callable[[str], str | None] = shutil.which) -> str | N
     return which("gemini")
 
 
-def recorded_mode(record_dir: Path, workspace: Path) -> tuple[Mode | None, bool | None]:
+def find_client(client: str, which: Callable[[str], str | None] = shutil.which) -> str | None:
+    """클라이언트 실행 명령 경로(PATH). Gemini는 `gemini_command`(시험이 바꿔 끼움)."""
+    if client == "gemini":
+        return gemini_command(which)
+    return which(CLIENT_SPECS[client].command)
+
+
+def recorded_mode(record_dir: Path, workspace: Path, client: str = "gemini") -> tuple[Mode | None, bool | None]:
     """이 작업 폴더 연결 기록의 (모드, --allow-shell). 기록이 없거나 값이 이상하면 그 칸은 None(`--keep-mode`가 이어 쓸
     값)."""
-    record = read_record(record_dir, workspace) or {}
+    record = read_record(record_dir, workspace, client) or {}
     try:
         mode: Mode | None = Mode(record.get("mode"))
     except ValueError:
@@ -380,6 +414,340 @@ def clean_legacy_projects(projects: Sequence[str], workspace: Path, *, dry_run: 
     return cleaned, failed
 
 
+# ---------------------------------------------------------------- Codex CLI·Claude Code(§10.6)
+
+def _now_utc(when: datetime) -> str:
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _keep_record(records: dict[str, dict[str, Any]], key: str, record: Mapping[str, Any] | None,
+                 record_new: Mapping[str, Any], when: datetime, *, changed: bool, record_dir: Path, client: str) -> None:
+    """기록 항목을 쓴다: 설정을 바꿨거나 내용(시각 제외)이 다를 때만(Gemini와 같은 규칙)."""
+    same = record is not None and {k: record.get(k) for k in record_new} == dict(record_new)
+    if changed or not same:
+        records[key] = {**record_new, "time_utc": _now_utc(when), "matfit_version": matfit_version(),
+                        "toolset_version": TOOLSET_VERSION}
+        _write_records(record_dir, records, client)
+
+
+def _created_files(ws: Path, record: Mapping[str, Any] | None, rels: Sequence[str]) -> list[str]:
+    """이 연결이 만든 파일·폴더(작업 폴더 기준 `/` 경로): 지금 없는 것(이번에 만든다) + 전에 만든 것 중 아직 있는 것."""
+    before = record.get("created_files") if record else None
+    prev = [x for x in before if isinstance(x, str)] if isinstance(before, list) else []
+    now = [r for r in rels if not _settings_path(ws, r).exists()]
+    return sorted(dict.fromkeys([*[r for r in prev if r in rels and r not in now and _settings_path(ws, r).exists()],
+                                 *now]))
+
+
+def _file_result(path: Path, backup: Path | None, changed: bool) -> dict[str, Any]:
+    return {"path": str(path), "backup_path": None if backup is None else str(backup), "changed": bool(changed)}
+
+
+def client_next_steps(client: str, workspace: Path, excluded: Sequence[str], has_client: bool, *,
+                      sandbox_mode: str | None = None, mcpjson_off: bool = False) -> list[str]:
+    """Codex·Claude 연결 결과의 `next`(Gemini는 `next_steps`)."""
+    spec = CLIENT_SPECS[client]
+    steps = [f"설치 폴더의 {spec.connect_bat}을 두 번 클릭하세요: 같은 창에서 {spec.display}를 엽니다(프로젝트·폴더 선택 없음)",
+             open_project_line(spec.short),
+             f"직접 열려면: {_cd(workspace)} 다음 {spec.command}"]
+    if client == "codex":
+        steps.append('처음 실행하면 이 폴더를 신뢰할지 묻습니다: "Trust and continue"를 고르세요. "Open restricted"를 고르면 '
+                     f"이 폴더 설정({CODEX_CONFIG_REL})을 읽지 않아 matfit 도구가 없습니다")
+    else:
+        steps.append(f"처음 실행하면 이 폴더를 신뢰할지 묻고, 이어서 {CLAUDE_MCP_REL}의 matfit 서버를 쓸지 물을 수 있습니다: "
+                     "둘 다 허용하세요(matfit 사용)")
+    steps.append(f"{spec.display}에서 /mcp 로 matfit 서버와 도구 목록을 확인하세요")
+    if client == "codex" and (excluded or sandbox_mode):
+        steps.append(f"이 폴더에서는 Codex 셸 도구({', '.join(excluded)})를 끄고 샌드박스를 읽기 전용(sandbox_mode = "
+                     f'"{sandbox_mode}")으로 했습니다(켜려면 --allow-shell로 다시 연결하세요)')
+    elif client == "claude" and excluded:
+        steps.append(f"이 폴더에서는 Claude Code 내장 셸·파일 쓰기 도구({', '.join(excluded)})를 껐습니다({CLAUDE_LOCAL_REL}의 "
+                     "permissions.deny, 켜려면 --allow-shell로 다시 연결하세요)")
+    if mcpjson_off:
+        steps.append(f"{CLAUDE_LOCAL_REL}의 disabledMcpjsonServers에 matfit이 있어(전에 '사용 안 함'을 고름) Claude Code가 "
+                     "서버를 켜지 않습니다: 그 항목을 지우거나 claude mcp reset-project-choices 뒤 다시 실행하세요")
+    if not has_client:
+        steps.append(f"{spec.command} 명령을 찾지 못했습니다: {_install_example(spec.install_cmds[0])} "
+                     f"(안내: {spec.install_url}). 설치는 자동으로 하지 않습니다")
+    steps.append(f'해제: {spec.disconnect_bat} 또는 matfit agent disconnect --client {client} --workspace "{workspace}"')
+    return steps
+
+
+def _client_base(client: str, workspace: Path, record_dir: Path, now: datetime | None
+                 ) -> tuple[Path, datetime, dict[str, dict[str, Any]], str]:
+    """(작업 폴더 절대 경로, 시각, 이 클라이언트의 작업 폴더별 기록, 이 작업 폴더의 기록 키)."""
+    ws = Path(os.path.abspath(workspace))
+    return ws, now or datetime.now(), _read_records(record_dir, client), _key(ws)
+
+
+def connect_codex(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_shell: bool = False,
+                  dry_run: bool = False, python: str | None = None, now: datetime | None = None,
+                  which: Callable[[str], str | None] = shutil.which) -> dict[str, Any]:
+    """`<workspace>/.codex/config.toml`을 이 연결의 고정 틀로 쓴다(§10.6 소유 규칙: 없거나, 기록의 `written_sha256`과
+    같거나, 새 글과 같을 때만; 사용자 파일·사람이 고친 파일이면 쓰지 않고 INVALID_STATE + 넣을 조각). 내용이 같으면
+    쓰지도 백업하지도 않는다. 기록은 사용자 설정 폴더 `agent/connect_codex.json`."""
+    ws, when, records, key = _client_base("codex", workspace, record_dir, now)
+    mode = Mode(mode)
+    entry = codex_server_entry(console_python(python), str(ws), mode, frozen=python is None and is_frozen())
+    path = _settings_path(ws, CODEX_CONFIG_REL)
+    record = records.get(key)
+    text = codex_config_text(entry, allow_shell=allow_shell)
+    current = path.read_bytes() if path.is_file() else None
+    state = codex_file_state(current, text, record)
+    if state == "foreign":
+        msg = (f"{path}는 이 연결이 쓴 파일이 아니거나 그 뒤 고친 파일이라 자동으로 바꾸지 않습니다. 직접 "
+               f"[mcp_servers.{SERVER_KEY}]를 넣거나, 이 파일을 다른 이름으로 옮긴 뒤 다시 연결하세요")
+        raise _with_text_snippet(MatfitError(ErrorCode.INVALID_STATE, msg, issues=(
+            Issue(ErrorCode.INVALID_STATE, CODEX_CONFIG_REL, "이 연결이 쓴 내용과 다름(사용자 파일)"),)),
+            text, CODEX_CONFIG_REL)
+    changed = state in ("absent", "ours")
+    excluded = [] if allow_shell else list(CODEX_SHELL_FEATURES)
+    sandbox = None if allow_shell else CODEX_SANDBOX_MODE
+    record_new = {"client": "codex", "workspace": str(ws), "settings_path": str(path), "server_key": SERVER_KEY,
+                  "server": entry, "excluded_builtin": excluded, "sandbox_mode": sandbox,
+                  "created_files": _created_files(ws, record, (".codex", CODEX_CONFIG_REL)),
+                  "written_sha256": sha256_hex(text.encode("utf-8")), "mode": str(mode),
+                  "allow_shell": bool(allow_shell)}
+    backup: Path | None = None
+    if not dry_run:
+        if changed:
+            if current is not None:
+                backup = _backup(path, when)
+            _write_atomic(path, text)
+        _keep_record(records, key, record, record_new, when, changed=changed, record_dir=record_dir, client="codex")
+    data: dict[str, Any] = {
+        "client": "codex", "settings_path": str(path), "backup_path": None if backup is None else str(backup),
+        "changed": changed, "mode": str(mode), "max_tier": MODE_MAX_TIER[mode].name, "excluded_builtin": excluded,
+        "sandbox_mode": sandbox, "check": None, "client_trust": None, "dry_run": bool(dry_run), "server": entry,
+        "workspace": str(ws), "record_path": str(record_path(record_dir, "codex")),
+        "files": [_file_result(path, backup, changed)], "legacy_cleaned": [], "legacy_failed": [],
+        "next": client_next_steps("codex", ws, excluded, find_client("codex", which) is not None,
+                                  sandbox_mode=sandbox)}
+    if dry_run:
+        data["preview"] = text
+    return data
+
+
+def _write_json(path: Path, settings: Mapping[str, Any], changed: bool, *, existed: bool, dry_run: bool,
+                when: datetime) -> Path | None:
+    """바뀌었으면 (있던 파일은 백업 후) 원자적 쓰기. 백업 경로."""
+    if not changed or dry_run:
+        return None
+    backup = _backup(path, when) if existed else None
+    _write_atomic(path, settings_text(settings))
+    return backup
+
+
+def connect_claude(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_shell: bool = False,
+                   dry_run: bool = False, python: str | None = None, now: datetime | None = None,
+                   which: Callable[[str], str | None] = shutil.which) -> dict[str, Any]:
+    """`<workspace>/.mcp.json`에 `mcpServers.matfit`(type stdio)을, `.claude/settings.local.json`에 내장 셸·파일 쓰기
+    도구 deny와 `enabledMcpjsonServers`의 `matfit`을 병합한다(§10.6). 두 파일을 모두 읽고 병합한 뒤에만 쓰고(하나가
+    JSON이 아니면 아무것도 쓰지 않음), deny가 있는 개인 설정을 먼저 쓴다(서버만 켜지고 deny가 빠진 상태를 남기지
+    않게). 기록은 사용자 설정 폴더 `agent/connect_claude.json`."""
+    ws, when, records, key = _client_base("claude", workspace, record_dir, now)
+    mode = Mode(mode)
+    entry = claude_server_entry(console_python(python), mode, frozen=python is None and is_frozen())
+    mcp_path, local_path = _settings_path(ws, CLAUDE_MCP_REL), _settings_path(ws, CLAUDE_LOCAL_REL)
+    record = records.get(key)
+    want = () if allow_shell else CLAUDE_SHELL_WRITE_TOOLS
+    snippet = claude_snippets(entry, want)
+    where = f"{CLAUDE_MCP_REL} · {CLAUDE_LOCAL_REL}"
+    try:
+        merged = merge_mcp_json(parse_settings(_read_text(mcp_path, CLAUDE_MCP_REL), CLAUDE_MCP_REL), entry, record)
+    except MatfitError as e:
+        raise _with_text_snippet(_at(e, mcp_path), snippet, where) from e
+    try:
+        local_now = parse_settings(_read_text(local_path, CLAUDE_LOCAL_REL), CLAUDE_LOCAL_REL)
+        local = merge_claude_local(local_now, allow_shell=allow_shell, record=record)
+    except MatfitError as e:
+        raise _with_text_snippet(_at(e, local_path), snippet, where) from e
+    changed = merged.changed or local.changed
+    record_new = {"client": "claude", "workspace": str(ws), "settings_path": str(mcp_path),
+                  "local_settings_path": str(local_path), "server_key": SERVER_KEY, "server": entry,
+                  "excluded_builtin": list(local.denied), "enabled_mcpjson": local.enabled,
+                  "created": list(merged.created), "local_created": list(local.created),
+                  "created_files": _created_files(ws, record, (CLAUDE_MCP_REL, ".claude", CLAUDE_LOCAL_REL)),
+                  "mode": str(mode), "allow_shell": bool(allow_shell)}
+    local_backup = _write_json(local_path, local.settings, local.changed, existed=local_path.is_file(),
+                               dry_run=dry_run, when=when)
+    backup = _write_json(mcp_path, merged.settings, merged.changed, existed=mcp_path.is_file(), dry_run=dry_run,
+                         when=when)
+    if not dry_run:
+        _keep_record(records, key, record, record_new, when, changed=changed, record_dir=record_dir, client="claude")
+    off = mcpjson_disabled(local.settings)
+    data: dict[str, Any] = {
+        "client": "claude", "settings_path": str(mcp_path), "backup_path": None if backup is None else str(backup),
+        "local_settings_path": str(local_path),
+        "local_backup_path": None if local_backup is None else str(local_backup), "changed": changed,
+        "mode": str(mode), "max_tier": MODE_MAX_TIER[mode].name, "excluded_builtin": list(local.denied),
+        "check": None, "client_trust": None, "dry_run": bool(dry_run), "server": entry, "workspace": str(ws),
+        "record_path": str(record_path(record_dir, "claude")),
+        "files": [_file_result(mcp_path, backup, merged.changed), _file_result(local_path, local_backup, local.changed)],
+        "mcpjson_disabled": off, "legacy_cleaned": [], "legacy_failed": [],
+        "next": client_next_steps("claude", ws, local.denied, find_client("claude", which) is not None,
+                                  mcpjson_off=off)}
+    if dry_run:
+        data["preview"] = {CLAUDE_MCP_REL: merged.settings, CLAUDE_LOCAL_REL: local.settings}
+    return data
+
+
+def disconnect_codex(workspace: Path, *, record_dir: Path, dry_run: bool = False, now: datetime | None = None
+                     ) -> dict[str, Any]:
+    """Codex 해제: `.codex/config.toml`의 sha256이 기록과 같을 때만 백업 뒤 지운다(`.codex/`와 백업은 남김). 기록이
+    없거나 사람이 고친 파일이면 지우지 않고 `kept`(`no_record`·`modified`)로 알린다. 기록 항목은 지운다."""
+    ws, when, records, key = _client_base("codex", workspace, record_dir, now)
+    path = _settings_path(ws, CODEX_CONFIG_REL)
+    record = records.get(key)
+    current = path.read_bytes() if path.is_file() else None
+    kept: str | None = None
+    backup: Path | None = None
+    removed = False
+    if current is not None:
+        written = (record or {}).get("written_sha256")
+        if record is None:
+            kept = "no_record"
+        elif written != sha256_hex(current):
+            kept = "modified"
+        else:
+            removed = True
+            if not dry_run:
+                backup = _backup(path, when)
+                path.unlink()
+    if not dry_run and key in records:
+        del records[key]
+        _write_records(record_dir, records, "codex")
+    restored = [n for n in (record or {}).get("excluded_builtin") or () if isinstance(n, str)] if removed else []
+    return {"client": "codex", "settings_path": str(path), "backup_path": None if backup is None else str(backup),
+            "changed": removed, "removed_server": removed, "restored_builtin": restored,
+            "had_record": record is not None, "dry_run": bool(dry_run), "workspace": str(ws),
+            "removed_files": [CODEX_CONFIG_REL] if removed else [], "kept": kept,
+            "files": [_file_result(path, backup, removed)]}
+
+
+def _apply_unmerge(path: Path, settings: Mapping[str, Any], changed: bool, *, ours: bool, dry_run: bool,
+                   when: datetime) -> tuple[Path | None, bool]:
+    """해제 결과 쓰기: 이 연결이 만든 파일이 `{}`가 되면 지운다(내용이 모두 이 연결이 넣은 것이라 백업하지 않음 — 백업이
+    남으면 만든 폴더를 지울 수 없다), 아니면 백업 후 원자적 쓰기. (백업, 지움)."""
+    if not changed:
+        return None, False
+    if ours and not settings:
+        if not dry_run:
+            path.unlink()
+        return None, True
+    if dry_run:
+        return None, False
+    backup = _backup(path, when)
+    _write_atomic(path, settings_text(settings))
+    return backup, False
+
+
+def disconnect_claude(workspace: Path, *, record_dir: Path, dry_run: bool = False, now: datetime | None = None
+                      ) -> dict[str, Any]:
+    """Claude 해제: `.mcp.json`의 `mcpServers.matfit`과, 기록에 있는 `.claude/settings.local.json` 항목(우리가 더한 deny
+    이름·`enabledMcpjsonServers`의 matfit)만 지운다(기록이 없으면 `mcpServers.matfit`만). 두 파일을 다 읽은 뒤 서버
+    파일부터 쓴다. 이 연결이 만든 파일이 `{}`가 되면 지우고, 만든 `.claude/`가 비면 지운다."""
+    ws, when, records, key = _client_base("claude", workspace, record_dir, now)
+    mcp_path, local_path = _settings_path(ws, CLAUDE_MCP_REL), _settings_path(ws, CLAUDE_LOCAL_REL)
+    record = records.get(key)
+    made = {x for x in (record or {}).get("created_files") or () if isinstance(x, str)}
+    hint = f". 직접 mcpServers.{SERVER_KEY}와 기록된 permissions.deny 항목을 지워 주세요"
+    try:
+        mcp_now = parse_settings(_read_text(mcp_path, CLAUDE_MCP_REL), CLAUDE_MCP_REL)
+    except MatfitError as e:
+        raise _at(e, mcp_path, hint) from e
+    try:
+        local_now = (parse_settings(_read_text(local_path, CLAUDE_LOCAL_REL), CLAUDE_LOCAL_REL) if record is not None
+                     else {})
+    except MatfitError as e:
+        raise _at(e, local_path, hint) from e
+    servers = mcp_now.get("mcpServers")
+    had_server = isinstance(servers, dict) and SERVER_KEY in servers
+    mcp_out, mcp_changed = unmerge_mcp_json(mcp_now, record)
+    local_out, local_changed, restored = (unmerge_claude_local(local_now, record) if record is not None
+                                          else ({}, False, []))
+    backup, mcp_gone = _apply_unmerge(mcp_path, mcp_out, mcp_changed, ours=CLAUDE_MCP_REL in made, dry_run=dry_run,
+                                      when=when)
+    local_backup, local_gone = _apply_unmerge(local_path, local_out, local_changed, ours=CLAUDE_LOCAL_REL in made,
+                                              dry_run=dry_run, when=when)
+    removed = [r for r, gone in ((CLAUDE_MCP_REL, mcp_gone), (CLAUDE_LOCAL_REL, local_gone)) if gone]
+    folder = local_path.parent
+    if ".claude" in made and folder.is_dir() and (local_gone or not local_path.exists()):
+        left = [p for p in folder.iterdir() if not (dry_run and p == local_path)]
+        if not left:
+            if not dry_run:
+                folder.rmdir()
+            removed.append(".claude")
+    if not dry_run and key in records:
+        del records[key]
+        _write_records(record_dir, records, "claude")
+    return {"client": "claude", "settings_path": str(mcp_path), "backup_path": None if backup is None else str(backup),
+            "local_settings_path": str(local_path),
+            "local_backup_path": None if local_backup is None else str(local_backup),
+            "changed": mcp_changed or local_changed, "removed_server": had_server, "restored_builtin": restored,
+            "had_record": record is not None, "dry_run": bool(dry_run), "workspace": str(ws),
+            "removed_files": removed,
+            "files": [_file_result(mcp_path, backup, mcp_changed), _file_result(local_path, local_backup, local_changed)]}
+
+
+def connect_client(client: str, workspace: Path, mode: Mode | str, *, record_dir: Path, **kw: Any) -> dict[str, Any]:
+    """`--client`로 고른 연결(Gemini의 예전 프로젝트 정리 대상은 `legacy_projects`로)."""
+    if client == "gemini":
+        return connect_gemini(workspace, mode, record_dir=record_dir, **kw)
+    kw.pop("legacy_projects", None)
+    return (connect_codex if client == "codex" else connect_claude)(workspace, mode, record_dir=record_dir, **kw)
+
+
+def disconnect_client(client: str, workspace: Path, *, record_dir: Path, dry_run: bool = False,
+                      now: datetime | None = None) -> dict[str, Any]:
+    fn = {"gemini": disconnect_gemini, "codex": disconnect_codex, "claude": disconnect_claude}[client]
+    return fn(workspace, record_dir=record_dir, dry_run=dry_run, now=now)
+
+
+# ---------------------------------------------------------------- Codex 폴더 신뢰 점검(읽기만)
+
+def codex_home(env: Mapping[str, str] | None = None) -> Path:
+    """Codex 사용자 설정 폴더: `CODEX_HOME`, 없으면 `~/.codex`."""
+    value = (os.environ if env is None else env).get("CODEX_HOME")
+    return Path(value) if value else Path(os.path.expanduser("~")) / ".codex"
+
+
+def _trust_key(path: str, windows: bool) -> str:
+    p = str(path).removeprefix("\\\\?\\")         # Windows 확장 경로 접두어
+    return ntpath.normpath(p).lower() if windows else posixpath.normpath(p)
+
+
+def _trust_candidates(workspace: Path) -> list[Path]:
+    """신뢰를 찾을 폴더: 작업 폴더, 그 다음 Codex가 신뢰를 적용하는 git 최상위(`.git`이 있는 가장 가까운 위 폴더)."""
+    out = [workspace]
+    for folder in (workspace, *workspace.parents):
+        if (folder / ".git").exists():
+            if folder != workspace:
+                out.append(folder)
+            break
+    return out
+
+
+def codex_trust(workspace: Path, *, home: Path | None = None, windows: bool | None = None) -> str:
+    """Codex가 이 작업 폴더를 신뢰하는가(`$CODEX_HOME/config.toml`의 `[projects."<폴더>"] trust_level`, 읽기만):
+    `trusted` · `untrusted` · `unknown`(파일·항목이 없거나 못 읽음 — 처음 실행하면 Codex가 묻는다). Windows는 대소문자
+    무시. 파일은 고치지 않는다."""
+    win = sys.platform == "win32" if windows is None else windows
+    try:
+        data = tomllib.loads((home or codex_home()).joinpath("config.toml").read_bytes().decode("utf-8-sig"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return "unknown"
+    projects = data.get("projects")
+    if not isinstance(projects, dict):
+        return "unknown"
+    table = {_trust_key(k, win): v for k, v in projects.items() if isinstance(v, dict)}
+    for folder in _trust_candidates(Path(workspace)):
+        level = (table.get(_trust_key(str(folder), win)) or {}).get("trust_level")
+        if level in ("trusted", "untrusted"):
+            return str(level)
+    return "unknown"
+
+
 # ---------------------------------------------------------------- --check
 
 def check_server(command: str, args: Sequence[str], cwd: str | None, *, timeout_s: float = CHECK_TIMEOUT_S,
@@ -412,12 +780,14 @@ def check_server(command: str, args: Sequence[str], cwd: str | None, *, timeout_
             raise MatfitError(ErrorCode.INVALID_STATE, f"MCP 서버 점검 실패({cause}). 서버 출력: {tail or '-'}") from e
 
 
-# ---------------------------------------------------------------- Gemini CLI 열기(대화형)
+# ---------------------------------------------------------------- 클라이언트 열기(대화형)
 
-def client_command(exe: str, *, windows: bool | None = None, comspec: str | None = None) -> str | list[str]:
+def client_command(exe: str, *, windows: bool | None = None, comspec: str | None = None,
+                   label: str = "gemini") -> str | list[str]:
     """같은 창에서 클라이언트를 띄울 명령. 인자는 하나도 넘기지 않는다(사용자 데이터가 배치 명령 줄에 들어가지 않음).
+    세 클라이언트 공용(`label` = 오류 문구의 명령 이름).
 
-    Windows의 npm 설치는 배치 `gemini.cmd`다. CreateProcess에 배치를 바로 주는 것은 문서에 없는 동작이므로 문서대로
+    Windows의 npm 설치는 배치 `gemini.cmd`(`codex.cmd`·`claude.cmd`)다. CreateProcess에 배치를 바로 주는 것은 문서에 없는 동작이므로 문서대로
     명령 해석기를 띄운다: `"%COMSPEC%" /d /s /c ""<경로>""` — /d는 AutoRun을 끄고, /s는 바깥 따옴표 한 쌍만 벗겨
     공백·한글·괄호가 있는 경로도 따옴표 안에 남는다. 경로는 which가 찾은 파일 경로라 따옴표가 없다(있으면 거부).
     .exe나 Windows가 아닌 곳은 그대로 띄운다. which가 확장자 없는 npm 셸 스크립트(`gemini`)를 돌려준 경우(Python
@@ -427,7 +797,7 @@ def client_command(exe: str, *, windows: bool | None = None, comspec: str | None
         exe = next((str(c) for c in (Path(exe + ".cmd"), Path(exe + ".exe")) if c.is_file()), exe)
     if win and Path(exe).suffix.lower() in (".cmd", ".bat"):
         if '"' in exe:
-            raise MatfitError(ErrorCode.INVALID_STATE, f"gemini 경로에 따옴표가 있어 실행하지 않습니다: {exe}")
+            raise MatfitError(ErrorCode.INVALID_STATE, f"{label} 경로에 따옴표가 있어 실행하지 않습니다: {exe}")
         shell = comspec or os.environ.get("COMSPEC") or "cmd.exe"
         return f'"{shell}" /d /s /c ""{exe}""'
     return [exe]
@@ -441,7 +811,8 @@ def _run_here(command: str | list[str], cwd: str) -> subprocess.CompletedProcess
     return subprocess.run(command, cwd=cwd, env=external_env())
 
 
-def run_client(folder: Path, command: str | Sequence[str], *, run: Callable[..., Any] | None = None) -> int:
+def run_client(folder: Path, command: str | Sequence[str], *, run: Callable[..., Any] | None = None,
+               display: str = "Gemini CLI") -> int:
     """클라이언트를 이 창에서(표준 입출력을 물려받아) `folder`(연결한 작업 폴더 = 설치 폴더)를 작업 폴더로 실행하고
     종료 코드를 돌려준다.
     실행 중에는 이 Python이 Ctrl+C로 먼저 끝나지 않게 SIGINT 처리기를 잠시 바꾼다(끝나면 되돌림)."""
@@ -458,7 +829,7 @@ def run_client(folder: Path, command: str | Sequence[str], *, run: Callable[...,
         done = (run or _run_here)(command if isinstance(command, str) else list(command), cwd=str(folder))
         return int(done.returncode)
     except OSError as e:
-        raise MatfitError(ErrorCode.INVALID_STATE, f"Gemini CLI를 실행하지 못했습니다: {e}") from e
+        raise MatfitError(ErrorCode.INVALID_STATE, f"{display}를 실행하지 못했습니다: {e}") from e
     finally:
         if installed:
             signal.signal(signal.SIGINT, previous if previous is not None else signal.SIG_DFL)
@@ -467,25 +838,36 @@ def run_client(folder: Path, command: str | Sequence[str], *, run: Callable[...,
 def offer_open_gemini(folder: Path, *, which: Callable[[str], str | None] = shutil.which,
                       ask: Callable[[str], str] = input, echo: Callable[[str], None] = print) -> bool:
     """gemini가 PATH에 있으면 연결한 작업 폴더에서 새 창으로 열지 묻는다(Windows). 없으면 설치 안내만 보인다."""
-    exe = gemini_command(which)
+    return offer_open_client("gemini", folder, which=which, ask=ask, echo=echo)
+
+
+def offer_open_client(client: str, folder: Path, *, which: Callable[[str], str | None] = shutil.which,
+                      ask: Callable[[str], str] = input, echo: Callable[[str], None] = print) -> bool:
+    """`--open-client`: 클라이언트가 PATH에 있으면 연결한 작업 폴더에서 새 창으로 열지 묻는다(Windows). 없으면 설치
+    안내만 보인다."""
+    spec = CLIENT_SPECS[client]
+    exe = find_client(client, which)
     if exe is None:
-        for line in install_guide_lines():
+        for line in install_guide_lines(client):
             echo(line)
         return False
     try:
-        answer = ask("이 폴더에서 Gemini CLI를 새 창으로 열까요? [Y/n] ").strip().lower()
+        answer = ask(f"이 폴더에서 {spec.display}를 새 창으로 열까요? [Y/n] ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         answer = "n"
     if answer not in ("", "y", "yes", "예", "ㅛ"):
-        echo(f"나중에 열려면 설치 폴더의 {CONNECT_BAT}을 두 번 클릭하세요(또는 {_cd(folder)} 다음 gemini)")
+        echo(f"나중에 열려면 설치 폴더의 {spec.connect_bat}을 두 번 클릭하세요(또는 {_cd(folder)} 다음 {spec.command})")
         return False
     if sys.platform == "win32":
-        subprocess.Popen(["cmd.exe", "/k", "gemini"], cwd=str(folder), env=external_env(),
+        subprocess.Popen(["cmd.exe", "/k", spec.command], cwd=str(folder), env=external_env(),
                          creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
     else:
-        echo(f"새 창 열기는 Windows에서만 됩니다: {_cd(folder)} 다음 gemini")
+        echo(f"새 창 열기는 Windows에서만 됩니다: {_cd(folder)} 다음 {spec.command}")
         return False
-    echo("Gemini CLI 창을 열었습니다. 처음이면 폴더 신뢰를 묻습니다(신뢰해야 matfit 서버가 켜짐).")
-    echo(open_project_line())
-    echo(f"다음부터는 설치 폴더의 {CONNECT_BAT}을 두 번 클릭하면 같은 창에서 바로 엽니다.")
+    first_run = {"gemini": "처음이면 폴더 신뢰를 묻습니다(신뢰해야 matfit 서버가 켜짐).",
+                 "codex": '처음이면 폴더 신뢰를 묻습니다("Trust and continue"를 골라야 matfit 서버가 켜짐).',
+                 "claude": "처음이면 폴더 신뢰와 matfit 서버 사용을 묻습니다(둘 다 허용해야 matfit 서버가 켜짐)."}[client]
+    echo(f"{spec.display} 창을 열었습니다. {first_run}")
+    echo(open_project_line(spec.short))
+    echo(f"다음부터는 설치 폴더의 {spec.connect_bat}을 두 번 클릭하면 같은 창에서 바로 엽니다.")
     return True

@@ -4,7 +4,7 @@
 ; - 사용자 계정에만 설치한다(관리자 권한 없음). 업데이트·되돌리기는 다른 버전의 설치 파일을 그대로 실행한다.
 ; - 프로그램 창이 열려 있거나 계산이 도는 동안은 설치하지 않는다. 쉬고 있는 worker는 끝내 달라고 하고 기다린다.
 ; - 설정(%APPDATA%\ap_pkg_matfit)·프로젝트 폴더·고친 dyna\run_lsdyna_mpp.bat은 덮어쓰지도 지우지도 않는다.
-; 범위 밖: 코드 서명(SignTool), LS-DYNA·MPI·Gemini CLI 설치.
+; 범위 밖: 코드 서명(SignTool), LS-DYNA·MPI·Gemini CLI·Codex CLI·Claude Code 설치.
 
 #ifndef MyAppVersion
   #define MyAppVersion "0.2.0"
@@ -26,7 +26,7 @@ Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; 설치 폴더에 dyna 배치 수정본과 .gemini 설정을 쓰므로 Program Files에는 설치하지 않는다
+; 설치 폴더에 dyna 배치 수정본과 AI 도구 연결 설정(.gemini·.codex·.mcp.json·.claude)을 쓰므로 Program Files에는 설치하지 않는다
 PrivilegesRequired=lowest
 ; 실행 중 검사는 아래 [Code]가 한다(재시작 관리자가 계산 중인 worker를 끊지 않게)
 CloseApplications=no
@@ -50,6 +50,10 @@ Source: "..\dyna\run_lsdyna_mpp.bat"; DestDir: "{app}\dyna"; Flags: ignoreversio
 Source: "..\dyna\run_lsdyna_mpp.bat"; DestDir: "{app}\dyna"; DestName: "run_lsdyna_mpp.default.bat"; Flags: ignoreversion
 Source: "..\connect_gemini.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\disconnect_gemini.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\connect_codex.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\disconnect_codex.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\connect_claude.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\disconnect_claude.bat"; DestDir: "{app}"; Flags: ignoreversion
 
 [Dirs]
 ; 프로젝트 기본 작업 폴더. 제거 시 지우지 않는다(프로젝트 폴더 보존).
@@ -59,13 +63,18 @@ Name: "{userdocs}\{#MyAppName}"; Flags: uninsneveruninstall
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; WorkingDir: "{userdocs}\{#MyAppName}"
 Name: "{group}\Gemini CLI 연결"; Filename: "{app}\connect_gemini.bat"; WorkingDir: "{app}"
 Name: "{group}\Gemini CLI 연결 해제"; Filename: "{app}\disconnect_gemini.bat"; WorkingDir: "{app}"
+Name: "{group}\Codex CLI 연결"; Filename: "{app}\connect_codex.bat"; WorkingDir: "{app}"
+Name: "{group}\Codex CLI 연결 해제"; Filename: "{app}\disconnect_codex.bat"; WorkingDir: "{app}"
+Name: "{group}\Claude Code 연결"; Filename: "{app}\connect_claude.bat"; WorkingDir: "{app}"
+Name: "{group}\Claude Code 연결 해제"; Filename: "{app}\disconnect_claude.bat"; WorkingDir: "{app}"
 Name: "{group}\{#MyAppName} 제거"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; WorkingDir: "{userdocs}\{#MyAppName}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; WorkingDir: "{userdocs}\{#MyAppName}"; Description: "{#MyAppName} 실행"; Flags: nowait postinstall skipifsilent
 
-; [UninstallDelete]에는 프로젝트 폴더·설정 폴더(사용자 데이터)를 넣지 않는다.
+; [UninstallDelete]에는 프로젝트 폴더·설정 폴더(사용자 데이터)를 넣지 않는다. 설치 폴더의 AI 도구 연결 설정
+; (.gemini·.codex·.mcp.json·.claude)도 지우지 않는다(다시 설치하면 이어 쓴다, 해제는 disconnect_*.bat).
 
 [Code]
 const
@@ -104,7 +113,7 @@ begin
   if Running('gui') then
     Result := 'AP PKG MatFit 창이 열려 있습니다. 창을 닫고 다시 실행하세요.'
   else if Running('mcp') or Running('cli') then
-    Result := 'Gemini CLI나 명령 창에서 AP PKG MatFit을 쓰고 있습니다. 그 창을 닫고 다시 실행하세요.'
+    Result := 'AI 도구(Gemini·Codex·Claude)나 명령 창에서 AP PKG MatFit을 쓰고 있습니다. 그 창을 닫고 다시 실행하세요.'
   else
   begin
     StopIdleWorkers;

@@ -18,12 +18,13 @@ AP PKG 가상시험 및 재료물성 자동 역추정 프로그램. 3점 굽힘 
    가상검증(최적화 없이 정한 재료카드로 해석만): "4. 해석 계획 › 가상검증"에서 설계안(PKG + 재료 키별 카드 덮어쓰기)과 케이스를 고르고 [가상검증 실행] → "5. 실행·진행 상황 › 가상검증"(설계안 × 케이스 격자) → "6. 결과·리포트 › 가상검증"(지표 표·겹친 곡선). 설정은 바꾸면 자동 저장된다.
 6. 사내 패키지 상세 `.k`(고체 요소)는 2번 탭 > PKG 치수·층에서 "패키지 종류: 가져온 모델"로 가져와 파트별 재료를 최적화 재료에 연결하거나 원본 카드로 유지한다(CHIT 시험 전용, PCB 위 장착면 TIED). 4. 해석 계획 › 가상검증에서 설계안마다 다른 패키지를 고를 수 있다.
 7. Gemini CLI 연결(선택): `connect_gemini.bat`을 더블클릭하면 설치 폴더에 Gemini CLI를 연결하고 같은 창에서 Gemini CLI가 열린다. 프로젝트나 폴더는 고르지 않는다 — 에이전트는 프로그램 전체를 다루므로 Gemini에게 "최근 프로젝트 열어 줘", "<이름> 프로젝트 열어 줘"처럼 말하면 GUI 최근 프로젝트 목록에서 찾아 연다(`project_recent`·`project_open`, 최근 목록 순서는 바꾸지 않음). 처음 연결하거나 모드를 바꾸면 무엇을 더했는지 짧게 알리고 서버를 한 번 점검한다(예전 프로젝트별 연결이 남아 있으면 그 연결이 더한 것만 정리). 해제는 `disconnect_gemini.bat`. Gemini CLI 자체는 따로 설치한다(`npm install -g @google/gemini-cli`).
+8. Codex CLI·Claude Code 연결(선택): Gemini와 같은 방식으로 `connect_codex.bat`(OpenAI Codex CLI — ChatGPT 계정·키로 쓰는 `codex`)이나 `connect_claude.bat`(Claude Code — `claude`)을 더블클릭하면 설치 폴더에 연결하고 같은 창에서 연다. 쓰는 파일은 설치 폴더의 `.codex/config.toml`(Codex), `.mcp.json`과 `.claude/settings.local.json`(Claude Code)뿐이고 사용자 전역 설정은 바꾸지 않는다. 기본으로 그 폴더에서 클라이언트 내장 셸·파일 쓰기 도구를 끈다(Codex는 읽기 전용 샌드박스, Claude Code는 `Bash`·`PowerShell`·`Edit`·`Write`·`NotebookEdit` 거부; 켜려면 `--allow-shell`). 처음 실행하면 폴더 신뢰를 묻는다: Codex는 **Trust and continue**(Open restricted를 고르면 matfit 도구가 없다), Claude Code는 폴더 신뢰와 matfit 서버 사용을 모두 허용한다. 해제는 `disconnect_codex.bat`·`disconnect_claude.bat`. 클라이언트 자체는 따로 설치한다(Codex `npm install -g @openai/codex`, Claude Code `irm https://claude.ai/install.ps1 | iex` 또는 `winget install Anthropic.ClaudeCode`).
 
 인터넷이 안 되는 PC는 휠 파일을 `wheels` 폴더에 넣어 두면 그 폴더에서만 설치한다. 사내 미러·프록시는 실행 전에 `set PIP_INDEX_URL=...` 또는 `set HTTPS_PROXY=...`.
 
 ## 설치 파일(Python 없이 설치)
 
-`AP_PKG_MatFit_Setup_<버전>.exe`를 실행하면 내 계정에만 설치된다(관리자 권한·Python 필요 없음). 시작 메뉴의 **AP_PKG_MatFit**으로 켜고, Gemini CLI는 시작 메뉴의 "Gemini CLI 연결"로 연다. LS-DYNA와 Gemini CLI 자체는 들어 있지 않다.
+`AP_PKG_MatFit_Setup_<버전>.exe`를 실행하면 내 계정에만 설치된다(관리자 권한·Python 필요 없음). 시작 메뉴의 **AP_PKG_MatFit**으로 켜고, AI 도구는 시작 메뉴의 "Gemini CLI 연결"·"Codex CLI 연결"·"Claude Code 연결"로 연다. LS-DYNA와 Gemini CLI·Codex CLI·Claude Code 자체는 들어 있지 않다.
 
 - 업데이트와 되돌리기는 원하는 버전의 설치 파일을 그대로 실행한다(먼저 제거하지 않아도 된다). 프로그램 창이 열려 있거나 계산이 도는 동안은 설치하지 않는다.
 - LS-DYNA 경로가 다르면 설치 폴더(`%LOCALAPPDATA%\Programs\AP_PKG_MatFit`)의 `dyna\run_lsdyna_mpp.bat`을 고치거나 1번 탭 "솔버 실행 프로필"에서 등록한다. 고친 배치는 업데이트해도 그대로다(새 원본은 `run_lsdyna_mpp.default.bat`).

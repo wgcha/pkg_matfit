@@ -14,3 +14,9 @@ work/scratch/
 
 # connect_gemini.bat이 설치 폴더(작업 폴더)에 쓰는 Gemini CLI 설정(단계 20 §10.4)
 /.gemini/
+# connect_codex.bat·connect_claude.bat이 쓰는 Codex CLI·Claude Code 설정(단계 20 §10.6)
+/.codex/
+/.mcp.json
+/.mcp.json.bak-*
+/.claude/settings.local.json
+/.claude/settings.local.json.bak-*
