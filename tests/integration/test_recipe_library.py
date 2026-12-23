@@ -17,6 +17,7 @@ from ap_pkg_matfit.application.recipe_library import LoadPick, RecipeLibraryServ
 from ap_pkg_matfit.application.recipe_library_kinds import (
     RECIPE_LIBRARY_KINDS, BendLibraryKind, RecipeLibraryKind, RecipeLibraryKinds,
 )
+from ap_pkg_matfit.application.recipe_library_store import safe_error_text
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -700,6 +701,41 @@ def test_plan_names_the_recipes_whose_rig_setting_changes_too(pc):
     assert lib.plan_update("rig", "comp_rear").shared == ()
 
 
+def test_unreadable_method_makes_every_rig_in_use(pc):
+    """읽을 수 없는 시험 레시피가 어느 시험기를 쓰는지 모르므로 말없이 설정을 바꾸지 않는다. "함께 바뀝니다"에는 넣지 않고
+    모른다고 따로 알린다."""
+    _seed(pc, 1.0, 2.0)                                                   # v2·v3: 시험기 설정이 서로 다르다
+    app = pc.project("p2")
+    lib = app.recipe_library
+    _load(app, "rig", "comp_rear", rev=2)
+    _load(app, "rig", "comp_front", method_id="odd")
+    app.rig_recipes.delete_method("odd")
+    pick = LoadPick("comp_rear", rev=3)
+    [p] = lib.plan_load("rig", [pick], [A])
+    assert (p.rig.action, p.warnings) == ("conflict", ())                 # 읽을 수 있는 comp_rear가 쓴다
+    assert lib.plan_update("rig", "comp_rear").rig.action == "apply"      # 혼자 쓰는 시험기는 바꿔도 된다
+
+    _load(app, "bend", "bend3_std")
+    (app.project_root / "bend_recipes/bend3_std/method.json").write_text("{", encoding="utf-8")
+    assert lib.plan_update("rig", "comp_rear").rig.action == "apply"      # 시험기를 쓰지 않는 종류는 세지 않는다
+
+    _load(app, "rig", "comp_front")
+    (app.project_root / "test_recipes/comp_front/method.json").write_text("{", encoding="utf-8")
+    for choice, shared in (("add", ()), ("replace", ("comp_rear",))):
+        [p] = lib.plan_load("rig", [replace(pick, rig_choice=choice)], [A])
+        assert (p.rig.action, p.error, p.affected, p.shared) == ("conflict", "", (), shared)
+        assert len(p.warnings) == 1 and "comp_front" in p.warnings[0] and SID in p.warnings[0]
+    for choice in ("add", "replace"):
+        up = lib.plan_update("rig", "comp_rear", rig_choice=choice)
+        assert (up.rig.action, up.error, up.shared) == ("conflict", "", ())
+        assert len(up.warnings) == 1 and "comp_front" in up.warnings[0]
+    [same] = lib.plan_load("rig", [replace(pick, rev=2)], [A])            # 설정이 같으면 바꿀 것이 없다
+    assert (same.rig.action, same.warnings) == ("same", ())
+    before = app.rigs.get(SID).config
+    assert lib.update("rig", "comp_rear").added_rig == f"{SID}_2"
+    assert app.rigs.get(SID).config == before
+
+
 def test_same_source_under_another_name(pc, tmp_path):
     """등록한 PC의 시험기 이름과 달라도 원본이 같으면 이 PC의 시험기를 쓴다. 이름이 해시에 들어가므로 값만 같다."""
     seed = pc.project("seed")
@@ -939,6 +975,16 @@ def test_status_tells_unreadable_library_from_missing_version(pc, tmp_path, monk
         mp.setattr(lib._store, "entry", denied)  # noqa: SLF001
         st = lib.status("rig", "comp_rear")
         assert st.state == "unknown" and "라이브러리 폴더" in st.error and "거부됨" in st.error
+    with monkeypatch.context() as mp:                                     # 글에는 라이브러리 안 상대 경로만
+        v2 = pc.lib / "test_recipes/comp_rear/v0002.json"
+
+        def locked(*_a):  # noqa: ANN002, ANN202
+            raise PermissionError(13, "Permission denied", str(v2))
+        mp.setattr(lib._store, "content", locked)  # noqa: SLF001
+        e = _raises(ErrorCode.INVALID_STATE, lambda: lib._version(  # noqa: SLF001
+            RECIPE_LIBRARY_KINDS.require("rig"), "comp_rear", 2))
+        assert e.message.endswith("PermissionError: Permission denied(test_recipes/comp_rear/v0002.json)")
+        assert isinstance(e.__cause__, PermissionError) and str(tmp_path) not in e.message
     away = Pc(tmp_path, "lib_away").open("seed").recipe_library          # v2가 없는 PC, 레시피가 없는 PC, 다른 시험의 레시피
     m = app.rig_recipes.method("comp_rear")
     for ref in (m.library_ref, "gone@3:0123456789ab", "bend3_std@1:0123456789ab"):
@@ -992,6 +1038,18 @@ def test_agent_and_worker_apps_have_the_library(pc, monkeypatch):
     app = bootstrap.build_agent_host("mock_test", AppOverrides(launch_worker=False, lock_label="mcp")).open_project(
         pc.tmp / "p1")
     assert [r.entry.recipe_id for r in app.recipe_library.recipes("bend")] == ["bend3_std"]
+
+
+@pytest.mark.parametrize("exc, want", [
+    (PermissionError(13, "Permission denied", "/lib/test_recipes/a/recipe.json"),
+     "PermissionError: Permission denied(test_recipes/a/recipe.json)"),
+    (PermissionError(13, "Permission denied", "/other/a.json"), "PermissionError: Permission denied"),
+    (OSError(5, "Input/output error", "/lib"), "OSError: Input/output error"),
+    (OSError("디스크"), "OSError: 디스크"), (OSError("no /home/me/a.json"), "OSError"),
+    (RuntimeError(r"C:\Users\me\a.json"), "RuntimeError"), (ValueError(r"\\server\share"), "ValueError"),
+    (MatfitError(ErrorCode.NOT_FOUND, "없음"), "없음")])
+def test_error_text_has_no_absolute_path(exc, want):
+    assert safe_error_text(exc, Path("/lib")) == want
 
 
 # ---------------------------------------------------------------- 어댑터

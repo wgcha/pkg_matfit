@@ -3,14 +3,16 @@
 - `recipe_library_list`(R0): 라이브러리 레시피, 이 프로젝트에서 라이브러리를 참조하는 방법의 상태, 불러올 때 고를 수 있는
   PKG·시험기. 쓰기 없음.
 - `recipe_library_load`(R1): 고른 레시피를 새 시험 레시피(방법)로 저장한다. `expected_manifest_hash` 필수. 레시피별 실패는
-  `ok: false` 행이다. 시험기 설정이 다르면 늘 새 시험기를 더한다(`rig_choice="add"`).
+  `ok: false` 행이다(예기치 않은 예외도 — 앞에서 저장한 결과를 잃지 않게). 다른 시험 레시피가 쓰는 시험기의 설정은 바꾸지
+  않고 새 시험기를 더한다(`rig_choice="add"`). 케이스는 만들지 않는다: 다음 단계는 `combo_confirm`이다.
 
 판단은 모두 `App.recipe_library`(`RecipeLibraryService`)가 하고 여기서는 인자 확인과 결과 정리만 한다. 등록·새 버전
 바꾸기·숨기기·다른 레시피가 쓰는 시험기 설정 바꾸기는 사람이 GUI에서 한다(도구에 칸이 없다).
 """
 from __future__ import annotations
 
-from typing import Any, Mapping
+import logging
+from typing import Any, Callable, Mapping
 
 from ap_pkg_matfit.application.recipe_library import LoadPick
 from ap_pkg_matfit.domain.digest import clip_text
@@ -22,16 +24,21 @@ from .common import (
     ID_MAX, SOFT_RESULT_BYTES, fit_budget, id_prop, invalid, object_schema, service, size_of, with_hash,
 )
 
+_log = logging.getLogger(__name__)
+
 SINCE = "0.7.0"
 MAX_LOAD = 8
 MAX_PACKAGE_IDS = 20
 MAX_TARGET_IDS = 40
 MAX_MESSAGES = 3                # 치수 검사 한 칸(오류·경고)에 담는 글 수
 MAX_WARNINGS = 6
+MAX_RIG_CHANGES = 20            # 시험기 설정을 바꾼 값(예전 값) 수
 TEXT_MAX = 200
 CHECK_TEXT_MAX = 160
+MESSAGE_MAX = 300
+SHORT_TEXT_MAX = 80             # 8 KB를 넘을 때 실패 사유·경고 글
 RIG_ACTIONS: Mapping[str, str] = {"same": "same", "apply": "apply", "conflict": "add"}
-NEXT_TOOLS = ("case_set", "combo_confirm")
+NEXT_TOOLS = ("combo_confirm", "request_human_action")
 
 
 def _kind(lib: Any, raw: object) -> str:
@@ -47,6 +54,14 @@ def _not_found(path: str, message: str) -> MatfitError:
 
 def _text(value: object, limit: int = TEXT_MAX) -> str | None:
     return clip_text(value, limit) or None
+
+
+def _reason(e: Exception, what: str) -> str:
+    """오류 → 결과에 적을 글. 예기치 않은 예외는 종류만 적는다(글에 절대 경로가 섞일 수 있다). 전체는 로그에 남긴다."""
+    if isinstance(e, MatfitError):
+        return e.message
+    _log.error("%s: 예기치 않은 오류", what, exc_info=e)
+    return f"예기치 않은 오류({type(e).__name__})"
 
 
 def _capped(row: dict[str, Any], key: str, values: tuple[str, ...]) -> None:
@@ -80,7 +95,10 @@ def _list(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                             "error": _text(st.error)})
         target: dict[str, Any] = {"kind": kind}
         _capped(target, "package_ids", lib.packages(kind))
-        _capped(target, "rig_ids", lib.rig_ids(kind))
+        try:
+            _capped(target, "rig_ids", lib.rig_ids(kind))
+        except Exception as e:  # noqa: BLE001 - 깨진 시험기 하나가 목록 전체를 막지 않게
+            target.update(rig_ids=[], error=_text(_reason(e, f"{kind} 시험기 목록")))
         targets.append(target)
     return fit_budget({"recipes": recipes, "methods": methods, "targets": targets}, ("recipes", "methods", "targets"))
 
@@ -92,11 +110,12 @@ RECIPE_LIBRARY_LIST = ToolSpec(
     hints={"INVALID_INPUT": ("combo_status",)},
     description=(
         "단계: 2. 모델(시험 레시피 라이브러리). 표준으로 저장해 둔 시험기·지그 조건 목록을 본다(읽기만). data: recipes[{kind, "
-        "recipe_id, title, test, side, builtin(프로그램 기본), rev(최신), versions_n, rig_id(null이면 불러올 때 고르거나 "
-        "시험기 없음), loaded(이 프로젝트에서 이 레시피를 쓰는 방법 ID), error(있으면 쓸 수 없음)}], methods[{kind, "
-        "method_id, recipe_id, rev, state: same|changed|unknown, newer(새 버전 있음), latest_rev, error}](라이브러리에서 "
-        "온 방법만), targets[{kind, package_ids, rig_ids}](불러올 때 고를 수 있는 PKG·시험기). 다음은 "
-        "recipe_library_load. 등록·새 버전으로 바꾸기·숨기기는 사람이 GUI에서 한다(request_human_action)."))
+        "recipe_id, title, test, side, builtin(프로그램 기본), rev(최신), versions_n, rig_id(저장된 시험기. null이면 불러올 때 "
+        "고르거나 시험기를 쓰지 않음), loaded(이 프로젝트에서 이 레시피를 쓰는 방법 ID), error(있으면 쓸 수 없음)}], "
+        "methods[{kind, method_id, recipe_id, rev, state: same|changed|unknown, newer(새 버전 있음), latest_rev, "
+        "error}](라이브러리에서 온 방법만), targets[{kind, package_ids, rig_ids, error(시험기 목록을 읽지 못했을 때만)}]"
+        "(불러올 때 고를 수 있는 PKG·시험기). 다음은 recipe_library_load. 등록·새 버전으로 바꾸기·숨기기는 사람이 GUI에서 "
+        "한다(request_human_action)."))
 
 
 # ---------------------------------------------------------------- recipe_library_load
@@ -126,33 +145,105 @@ def _check_targets(app: Any, lib: Any, kind: str, package_ids: list[str], rig_id
             raise _not_found(f"package_ids[{i}]", f"PKG 없음: {pid}")
         if pid not in supported:
             raise invalid(f"package_ids[{i}]", f"이 시험({kind})을 할 수 없는 종류의 PKG다: {pid}")
-    if rig_id is not None and rig_id not in {r.model.rig_id for r in app.rigs.list()}:
-        raise _not_found("rig_id", f"시험기 없음: {rig_id}")
+    if rig_id is not None:
+        # 시험기를 쓰지 않는 종류는 시험기를 읽지 않고 그 ID가 있는지만 본다(깨진 시험기가 있어도 불러오게)
+        if not (rig_id in lib.rig_ids(kind) if lib.uses_rigs(kind) else app.rigs.exists(rig_id)):
+            raise _not_found("rig_id", f"시험기 없음: {rig_id}")
 
 
 def _messages(values: tuple[str, ...]) -> list[str]:
     return [clip_text(v, CHECK_TEXT_MAX) for v in values[:MAX_MESSAGES]]
 
 
+def _cut(row: dict[str, Any], key: str, keep: list[Any]) -> None:
+    """목록을 `keep`으로 줄이고 뺀 수를 `<key>_more`에 더한다."""
+    n = len(row[key]) - len(keep)
+    if n:
+        row[f"{key}_more"] = row.get(f"{key}_more", 0) + n
+        row[key] = keep
+
+
+def _halve(data: dict[str, Any], key: str) -> None:
+    """한도 안에 들 때까지 `key` 목록이 가장 큰 행부터 반씩 줄인다."""
+    while size_of(data) > SOFT_RESULT_BYTES and any(r.get(key) for r in data["results"]):
+        row = max(data["results"], key=lambda r: size_of(r.get(key) or []))
+        _cut(row, key, row[key][:len(row[key]) // 2])
+
+
 def _shrink(data: dict[str, Any]) -> dict[str, Any]:
-    """결과가 크면 레시피 행(저장 결과)은 두고 치수 검사·경고부터 줄인다: 걸린 것이 없는 검사 → 뒤쪽 검사(뺀 수는
-    `checks_more`) → 경고."""
+    """결과가 크면 레시피 행(저장 결과)은 두고 덜 중요한 것부터 줄인다: 걸린 것이 없는 검사 → 뒤쪽 검사 → 적용 PKG →
+    경고(하나만) → 바뀐 시험기 설정 → 긴 글. 뺀 수는 `<키>_more`."""
     rows = data["results"]
 
-    def drop(row: dict[str, Any], keep: list[dict[str, Any]]) -> None:
-        row["checks_more"] = row.get("checks_more", 0) + len(row["checks"]) - len(keep)
-        row["checks"] = keep
+    def each(fn: Callable[[dict[str, Any]], None]) -> None:
+        if size_of(data) > SOFT_RESULT_BYTES:
+            for row in rows:
+                fn(row)
 
-    if size_of(data) > SOFT_RESULT_BYTES:
-        for row in rows:
-            drop(row, [c for c in row["checks"] if c["errors"] or c["warnings"]])
-    while size_of(data) > SOFT_RESULT_BYTES and any(row["checks"] for row in rows):
-        row = max(rows, key=lambda r: size_of(r["checks"]))
-        drop(row, row["checks"][:len(row["checks"]) // 2])
-    if size_of(data) > SOFT_RESULT_BYTES:
-        for row in rows:
-            row["warnings"] = row["warnings"][:1]
+    def shorten(row: dict[str, Any]) -> None:
+        row["message"] = _text(row.get("message"), SHORT_TEXT_MAX)
+        row["warnings"] = [clip_text(w, SHORT_TEXT_MAX) for w in row["warnings"]]
+
+    each(lambda row: _cut(row, "checks", [c for c in row["checks"] if c["errors"] or c["warnings"]]))
+    _halve(data, "checks")
+    _halve(data, "applies_to")
+    each(lambda row: _cut(row, "warnings", row["warnings"][:1]))
+    _halve(data, "rig_changes")
+    each(shorten)
+    each(lambda row: _cut(row, "warnings", []))
     return fit_budget(data, ("results",))
+
+
+def _rig_note(plan: Any, rig_id: str | None) -> list[str]:
+    """준 `rig_id`를 쓰지 않았다는 안내(썼는지는 계획이 알려 준다)."""
+    if rig_id is None or plan.rig_id_used:
+        return []
+    why = "이 시험은 시험기를 쓰지 않습니다" if plan.rig is None else "이 레시피에는 시험기가 저장되어 있습니다"
+    return [f"준 rig_id({rig_id})를 쓰지 않았습니다. {why}"]
+
+
+def _load_one(ctx: ToolContext, lib: Any, kind: str, pick: LoadPick, package_ids: list[str],
+              rig_id: str | None) -> tuple[dict[str, Any], str]:
+    """레시피 하나를 계획하고 불러와 (결과 행, 새로 추가한 시험기 ID)를 만든다. 예외는 이 행에만 남긴다."""
+    row: dict[str, Any] = {
+        "recipe_id": pick.recipe_id, "rev": pick.rev, "method_id": None, "ok": False, "message": None, "applies_to": [],
+        "rig_id": None, "rig_action": None, "rig_changes": [], "checks": [], "errors_n": 0, "warnings": []}
+    try:
+        [plan] = lib.plan_load(kind, [pick], package_ids, rig_id)
+        error, added = plan.error, ""
+        if not error:                           # 결과 행은 계획으로 채우므로 계획이 된 것만 저장한다
+            [res] = lib.load(kind, [pick], package_ids, rig_id)
+            error, added = res.error, res.added_rig
+    except Exception as e:  # noqa: BLE001 - 레시피 하나의 예외가 앞에서 저장한 결과를 버리지 않게
+        row["message"] = _text(_reason(e, f"시험 레시피 {pick.recipe_id} 불러오기"), MESSAGE_MAX)
+        return row, ""
+    ok = not error
+    if ctx.call_info is not None:               # 저장한 것은 다른 일을 하기 전에 감사에 남긴다
+        if ok:
+            ctx.call_info.add_created("method", plan.method_id)
+        if added:
+            ctx.call_info.add_created("rig", added)
+    row.update(rev=plan.rev or None, method_id=plan.method_id or None, ok=ok, message=_text(error, MESSAGE_MAX))
+    warnings = list(plan.warnings)
+    if ok:
+        warnings = [*_rig_note(plan, rig_id), *warnings]
+        row["applies_to"] = [c.package_id for c in plan.checks]
+        row["checks"] = [{"package_id": c.package_id, "errors": _messages(c.errors), "warnings": _messages(c.warnings)}
+                         for c in plan.checks]
+        row["errors_n"] = sum(bool(c.errors) for c in plan.checks)
+        if plan.rig is not None:
+            row["rig_action"] = RIG_ACTIONS.get(plan.rig.action)
+            if plan.rig.action == "apply":
+                row["rig_changes"] = [{"path": c.path, "before": c.old, "after": c.new} for c in plan.rig.changes]
+            try:
+                row["rig_id"] = added or lib.method_rig_id(kind, plan.method_id)
+            except Exception as e:  # noqa: BLE001 - 저장은 됐다
+                why = _reason(e, f"시험 레시피 {plan.method_id}의 시험기 확인")
+                warnings.insert(0, f"저장했지만 시험기를 확인하지 못했습니다: {why}")
+    row["warnings"] = [clip_text(w, TEXT_MAX) for w in warnings]
+    _cut(row, "warnings", row["warnings"][:MAX_WARNINGS])
+    _cut(row, "rig_changes", row["rig_changes"][:MAX_RIG_CHANGES])
+    return row, added
 
 
 def _load(ctx: ToolContext, args: Mapping[str, Any]) -> object:
@@ -163,32 +254,10 @@ def _load(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         lib = service(ctx, "recipe_library")
         kind = _kind(lib, args["kind"])
         _check_targets(app, lib, kind, package_ids, rig_id)
-        before = {r.model.rig_id for r in app.rigs.list()}
-        info = ctx.call_info
-        rows: list[dict[str, Any]] = []
-        added: list[str] = []
-        for pick in picks:
-            # 하나씩 계획하고 불러온다: 앞 레시피의 저장이 실패해도 계획이 지금 상태와 같다
-            [plan] = lib.plan_load(kind, [pick], package_ids, rig_id)
-            [res] = lib.load(kind, [pick], package_ids, rig_id)
-            ok = not res.error
-            used = lib.method_rig_id(kind, res.method_id) if ok else None
-            new_rigs = [r.model.rig_id for r in app.rigs.list() if r.model.rig_id not in before]
-            if info is not None:
-                if ok:
-                    info.add_created("method", res.method_id)
-                for r in new_rigs:
-                    info.add_created("rig", r)
-            before.update(new_rigs)
-            added += new_rigs
-            rows.append({
-                "recipe_id": res.recipe_id, "rev": res.rev or None, "method_id": res.method_id or None, "ok": ok,
-                "message": _text(res.error, 300), "rig_id": used,
-                "rig_action": RIG_ACTIONS.get(plan.rig.action) if ok and plan.rig is not None else None,
-                "checks": [{"package_id": c.package_id, "errors": _messages(c.errors),
-                            "warnings": _messages(c.warnings)} for c in plan.checks] if ok else [],
-                "warnings": [clip_text(w, TEXT_MAX) for w in plan.warnings[:MAX_WARNINGS]]})
-        data = {"results": rows, "added_rigs": added,
+        # 하나씩 계획하고 불러온다: 앞 레시피의 저장이 실패해도 계획이 지금 상태와 같다
+        done = [_load_one(ctx, lib, kind, pick, package_ids, rig_id) for pick in picks]
+        rows = [row for row, _rig in done]
+        data = {"results": rows, "added_rigs": [rig for _row, rig in done if rig],
                 "hint": list(NEXT_TOOLS) if any(r["ok"] for r in rows) else [], **guard.result_meta(app)}
     return _shrink(data)
 
@@ -205,18 +274,22 @@ RECIPE_LIBRARY_LOAD = ToolSpec(
                     "description": "불러올 레시피 1~8개(같은 것 두 번 안 됨)"},
         "package_ids": {"type": "array", "maxItems": MAX_PACKAGE_IDS, "items": {"type": "string", "maxLength": ID_MAX},
                         "description": "적용할 PKG ID 1~20"},
-        "rig_id": id_prop("프로그램 기본 레시피를 채울 시험기 ID(안 주면 대역 시험기 chit_standin)"),
+        "rig_id": id_prop("시험기 ID. recipe_library_list의 rig_id가 null인 시험기 종류 레시피에만 쓴다(안 주면 대역 시험기 "
+                          "chit_standin). 시험기가 저장된 레시피에는 쓰지 않고 warnings에 적는다"),
     }, ["kind", "recipes", "package_ids"]),
     hints={"CONFLICT": ("project_overview",), "NOT_FOUND": ("recipe_library_list",),
            "INVALID_INPUT": ("recipe_library_list", "request_human_action")},
     description=(
         "단계: 2. 모델(시험 레시피 불러오기). 라이브러리 레시피를 새 시험 레시피(방법)로 저장하고 PKG에 적용한다. 기존 방법은 "
         "덮어쓰지 않는다(ID가 겹치면 _2, _3 …). 시험기 설정이 다르고 다른 레시피가 그 시험기를 쓰면 새 이름 시험기를 "
-        "더한다. 하중은 정하지 않는다 — 다음은 case_set(하중) → combo_confirm(확정). expected_manifest_hash 필수. data: "
-        "results[{recipe_id, rev, method_id, ok(false면 저장 안 됨, message에 이유), rig_id, rig_action: same|apply(설정을 "
-        "레시피 값으로)|add(새 시험기)|null, checks[{package_id, errors, warnings}](치수 검사. 오류가 있어도 저장한다), "
-        "warnings}], added_rigs, hint, manifest_hash, project_root. 라이브러리 등록, 새 버전으로 바꾸기, 다른 레시피가 쓰는 "
-        "시험기 설정 바꾸기는 사람이 GUI에서 한다(request_human_action)."))
+        "더한다. 다음은 combo_confirm(확정). 하중 케이스는 만들지 않는다: 케이스가 없으면 사람이 GUI에서 만들고"
+        "(request_human_action), 있으면 하중은 case_set. expected_manifest_hash 필수. data: results[{recipe_id, rev, "
+        "method_id, ok(false면 저장 안 됨, message에 이유), applies_to(적용한 PKG), rig_id, rig_action: same|apply(시험기 "
+        "설정을 레시피 값으로 바꿈)|add(새 시험기)|null, rig_changes[{path, before, after}](apply로 바뀐 값), "
+        "checks[{package_id, errors, warnings}](치수 검사. 오류가 있어도 저장한다), errors_n(오류가 있는 PKG 수. 줄인 것도 "
+        "센다), warnings}], added_rigs, hint, manifest_hash, project_root. 길면 뒤를 줄이고 뺀 수를 checks_more처럼 "
+        "<키>_more에 적는다. 라이브러리 등록, 새 버전으로 바꾸기, 다른 레시피가 쓰는 시험기 설정 바꾸기는 사람이 GUI에서 "
+        "한다(request_human_action)."))
 
 
 RECIPE_LIBRARY_TOOLS: tuple[ToolSpec, ...] = (RECIPE_LIBRARY_LIST, RECIPE_LIBRARY_LOAD)
