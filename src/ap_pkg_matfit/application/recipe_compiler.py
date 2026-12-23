@@ -31,10 +31,14 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .material_card_library import CardEntry, read_project_card
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
-from .project_service import EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts
+from .project_service import (
+    EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts, load_observation,
+)
 from .bend_recipes import BLOCK_BEND_WARNING  # noqa: F401 - 예전 경로(recipe_compiler.BLOCK_BEND_WARNING) 유지
 from .recipe_combos import check_combo_compile, linked_combo
-from .recipe_links import RECIPE_LINKS, CompileScope, LinkEnv, link_for
+from .recipe_links import (
+    RECIPE_LINKS, CompileScope, LinkEnv, SnapshotKey, link_for, plan_link_snapshots, plan_order, snapshot_key,
+)
 from .registry import Registry
 from .tape_recipes import TapeRecipe
 
@@ -161,13 +165,9 @@ class RunPlan:
     def plan_hash(self) -> str:
         return content_hash(self)
 
-    def link_snapshots(self) -> dict[str, Any]:
-        """모델을 스냅샷에서 만드는 시험 레시피 연결(`RecipeLink.plan_field`)의 확정 스냅샷, 키 recipe_hash."""
-        out: dict[str, Any] = {}
-        for link in RECIPE_LINKS.all():
-            if link.plan_field:
-                out.update((r.recipe_hash, r) for r in getattr(self, link.plan_field, ()))
-        return out
+    def link_snapshots(self) -> dict[SnapshotKey, Any]:
+        """모델을 스냅샷에서 만드는 시험 레시피 연결(`RecipeLink.plan_field`)의 확정 스냅샷, 키 (recipe_id, recipe_hash)."""
+        return plan_link_snapshots(self)
 
     def carried_ids(self) -> frozenset[str]:
         """추가 탐색 실행에서 이전 실행 결과를 그대로 쓰는 Stage(없으면 빈 집합)."""
@@ -248,7 +248,7 @@ class RecipeCompiler:
                 case_ids: Sequence[str] = ()) -> RunPlan:
         issues: list[Issue] = []
         warnings: list[Issue] = []
-        link_snaps: dict[str, dict[str, Any]] = {}     # 연결 종류 → recipe_hash → 플랜에 실을 스냅샷
+        link_snaps: dict[str, dict[SnapshotKey, Any]] = {}     # 연결 종류 → 스냅샷 키 → 플랜에 실을 스냅샷
         link_checked: set[str] = set()
 
         def bad(path: str, msg: str, code: ErrorCode = ErrorCode.INVALID_INPUT) -> None:
@@ -385,7 +385,7 @@ class RecipeCompiler:
                 link_checked.add(c.case_id)
                 snap = link.check_compile(scope, c, path)
                 if snap is not None and link.plan_field:
-                    link_snaps.setdefault(link.kind, {})[snap.recipe_hash] = snap
+                    link_snaps.setdefault(link.kind, {})[snapshot_key(snap)] = snap
                 check_combo_compile(scope, link, c, combo, spec_pkg)   # 조합 PKG·조건 일치(단계 18)
                 for i in friction_issues(*_friction_of(c, snap), f"cases.{c.case_id}.friction"):
                     if i.severity == "warning":                        # 마찰 경고(단계 18 D2, 오류는 validate·스냅샷)
@@ -403,6 +403,16 @@ class RecipeCompiler:
             qc = meta.get("qc")
             if qc is not None and qc.get("verdict") == "fail":
                 bad(path, f"시험 데이터 {c.dataset_id} 장비 QC 실패: {qc.get('reason', '')}")
+            link = link_for(c)
+            if link is not None and link.auto_velocity:      # 하중을 데이터 끝 변위에서 정하는 연결: 끝이 0 이하면 처음 값이 남는다
+                try:
+                    end = float(load_observation(self._files, rel).target.x[-1])
+                except MatfitError as e:
+                    bad(path, f"케이스 {c.case_id}의 시험 데이터를 읽지 못했습니다: {e.message}", e.code)
+                else:
+                    if not end > 0:
+                        bad(path, f"케이스 {c.case_id}: 데이터의 끝 변위가 {end:g} mm라 하중을 정할 수 없습니다 — 변위가 0보다 커지게 "
+                                  "'3. 시험 케이스·데이터'에서 'x 부호 반전'을 켜고 다시 등록하세요")
             return ArtifactRef(c.dataset_id, rel, "dataset_meta", 1, sha256_bytes(data))
 
         stages: list[StagePlan] = []
@@ -641,7 +651,7 @@ class RecipeCompiler:
             groups: dict[tuple[str, str], list[CaseSpec]] = {}     # (시험, 그 안에서 견줄 수 있는 묶음) → 케이스
             for c in sorted(vcases, key=lambda c: fit_tests.index(c.test_id)):
                 link = link_for(c)
-                snap = None if link is None else link_snaps.get(link.kind, {}).get(link.fields(c)[1] or "")
+                snap = None if link is None else link_snaps.get(link.kind, {}).get(link.linked(c) or ("", ""))
                 group = link.rank_group(snap) if link is not None and snap is not None else ""
                 groups.setdefault((c.test_id, group), []).append(c)
             for (test, group), members in groups.items():
@@ -682,12 +692,11 @@ class RecipeCompiler:
         if issues:
             raise MatfitError(_single_code(issues), f"계획 파일 {recipe.id} 컴파일 실패 ({len(issues)}건)",
                               issues=tuple(issues))
-        snapshots: dict[str, tuple[Any, ...]] = {}       # RunPlan 칸 → 쓰는 케이스의 스냅샷(recipe_hash 정렬)
+        snapshots: dict[str, tuple[Any, ...]] = {}       # RunPlan 칸 → 쓰는 케이스의 스냅샷(`plan_order`)
         for link in RECIPE_LINKS.all():
             if link.plan_field:
-                snaps = link_snaps.get(link.kind, {})
-                used = {link.fields(c)[1] for st in stages for c in st.cases if link.handles(c)}
-                snapshots[link.plan_field] = tuple(snaps[h] for h in sorted(snaps) if h in used)
+                used = {link.linked(c) or ("", "") for st in stages for c in st.cases if link.handles(c)}
+                snapshots[link.plan_field] = plan_order(link_snaps.get(link.kind, {}), used)
         return RunPlan(
             mode=mode, recipe_id=recipe.id, recipe_revision=recipe.revision, recipe_sha256=recipe_sha256,
             seed=recipe.seed, profile=profile, package=package, mesh=mesh,  # type: ignore[arg-type]

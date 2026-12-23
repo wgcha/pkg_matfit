@@ -23,7 +23,7 @@ from ap_pkg_matfit.domain.materials import (
 )
 from ap_pkg_matfit.domain.objectives import (
     ComparisonSet, Evaluation, GateDecision, RankEntry, RankSummary, align_simulated, check_gate, compare_rank,
-    evaluate,
+    evaluate, unmeasured_reason,
 )
 from ap_pkg_matfit.domain.optimization import (
     Candidate, CandidateEvaluation, Optimizer, OptimizerFactory, OptimizerState, aggregate_candidate,
@@ -1085,6 +1085,11 @@ class RunExecutor:
             if notes:
                 ctx.commit(events=tuple(ctx.event(MessageCode.SEARCH_SHIFTED, stage_id=sid, detail=n)
                                         for sid, n in notes))
+            missing = [(lv, f"{ctx.run_id}.{local}", lv.unmeasured(ev)) for lv in lives for e in told.get(id(lv), ())
+                       for local, ev in zip(e.job_ids, e.evaluations)]
+            if any(why for _lv, _job, why in missing):
+                ctx.commit(events=tuple(ctx.event(MessageCode.METRIC_MISSING, stage_id=lv.st.stage_id, job_id=job,
+                                                  detail=why) for lv, job, why in missing if why))
             for lv in lives:
                 lv.batch = ()
             for lv in lives:   # 예산을 다 쓴(또는 제안이 끝난) Stage는 라운드 끝에 index 순으로 마감
@@ -1107,6 +1112,8 @@ class RunExecutor:
             if o.status == "finished" and o.result is not None:
                 ev = evaluate(lv.obs[case.case_id], o.result, st.objective, lv.models[case.case_id].geometry.flexure)
                 marks = tuple(f for f in o.result.quality_flags if f in FLAG_NOTES)     # 정적인지 의심되는 해석(테이프만)
+                why = lv.unmeasured(ev)
+                marks += (why,) if why else ()
                 evs.append(replace(ev, notes=ev.notes + marks) if marks else ev)
             else:
                 code = str(o.error_code or ErrorCode.INTERNAL)
@@ -1327,6 +1334,12 @@ class _Live:
     def cursor(self) -> StageCursor:
         return StageCursor(self.st.stage_id, self.batch, self.opt.snapshot(), self.budget,
                            tuple(self.evaluations), self.done)
+
+    def unmeasured(self, ev: Evaluation) -> str:
+        """테이프 정적 시험만: 해석은 끝났는데 비교할 값을 계산하지 못한 이유. PKG 시험의 저장 결과는 그대로 둔다."""
+        if self.st.objective is None or self.models[ev.case_id].geometry.tape is None:
+            return ""
+        return unmeasured_reason(ev, self.st.objective)
 
 
 class _LiveBoard:

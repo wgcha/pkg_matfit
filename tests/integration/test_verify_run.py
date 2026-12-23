@@ -685,6 +685,24 @@ def test_snapshot_delete_refused_and_condition_mismatch(env):
                for i in app.run_service.last_warnings)
 
 
+def test_packages_with_the_same_shape_share_a_study(env):
+    """형상이 같고 ID만 다른 PKG 둘을 견주면 소형충격 확정본의 해시가 같다. 두 칸 모두 자기 확정본으로 풀린다."""
+    app = env.app()
+    ps = app.project_service
+    twin = "pkg_twin"
+    ps.update_package(replace(ps.load().package(A), package_id=twin))
+    app.rig_recipes.set_applies_to("chit_m", (A, B, twin))
+    assert app.recipe_links.confirm_combos("rig", "chit_m", [twin])[0].error is None
+    rid = app.verify.submit(_study(env, ("c_new",), VerifyVariant("base", "기본", A), VerifyVariant("twin", "같은 형상", twin)))
+    assert app.worker.run_once() == rid
+    res = app.verify.result(rid)
+    assert (res.counts.planned, res.counts.ok) == (2, 2), res.cells
+    combos = {c.variant_id: c.combo.split("@") for c in res.cells}
+    assert [combos["base"][0], combos["twin"][0]] == [f"chit_m--{A}", f"chit_m--{twin}"]
+    assert combos["base"][1] == combos["twin"][1]
+    assert dict(_cell(res, "base", "c_new").metrics) == dict(_cell(res, "twin", "c_new").metrics)
+
+
 def test_run_service_rejects_verify_mode(env):
     """RunService는 recipe·model_only만 받는다(가상검증은 VerifyService): 아무것도 쓰지 않고 INVALID_INPUT."""
     app = env.app()

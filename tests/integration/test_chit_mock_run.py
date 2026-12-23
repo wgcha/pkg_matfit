@@ -59,6 +59,32 @@ def test_template_mock_run(chit):
     assert (chit.root / "runs" / run_id / "results/stage1/stage_result.json").is_file()
 
 
+def test_copied_method_on_the_same_package_runs_side_by_side(chit):
+    """복사한 방법과 원래 방법으로 같은 PKG를 확정하면 해시가 같다. 두 확정본이 한 계획에 실리고 각 케이스가 풀린다."""
+    from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec
+
+    app = chit.app()
+    before = [r.recipe_id for r in app.run_service.compile_plan(chit.recipe_path)[0].rig_recipes]
+    copy = app.rig_recipes.copy_method(pt.CHIT_METHOD_ID)
+    app.rig_recipes.set_applies_to(copy.method_id, ("pkg_pop",))
+    assert app.recipe_links.confirm_combos("rig", copy.method_id, ["pkg_pop"])[0].error is None
+    app.recipe_links.assign_case("chit_32", copy.method_id, "pkg_pop")
+    cases = {c.case_id: (c.test_recipe_id, c.test_recipe_hash) for c in app.project_service.load().cases}
+    ids = [pt.CHIT_COMBO_ID, f"{copy.method_id}--pkg_pop"]
+    assert [cases["chit_25"][0], cases["chit_32"][0]] == ids and cases["chit_25"][1] == cases["chit_32"][1]
+    plan = app.run_service.compile_plan(chit.recipe_path)[0]
+    assert before == ids[:1] and [r.recipe_id for r in plan.rig_recipes] == sorted(ids)
+    run_id = submit_and_run(app, chit.recipe_path)
+    assert app.run_service.status(run_id).status in OK, app.run_service.status(run_id)
+    assert {d["case"]["test_recipe_id"] for d in _job_decks(chit.root, run_id)} == set(ids)
+    assert app.publish_service.publish(run_id).files
+    m = app.project_service.load()                                          # 설계안 비교도 두 케이스를 함께 조립한다
+    models = app.virtual_test_service._package_models(                      # noqa: SLF001
+        DesignStudySpec("s1", "impact.chit@1", ("chit_25", "chit_32"), "pkg_pop", "aligned_hexa_v1", (), ("peak_force",)),
+        m, m.package("pkg_pop"), app.profile_catalog.execution("mock_test")).models
+    assert [b.case.test_recipe_id for b in models] == ids
+
+
 def test_model_only_and_preview(chit):
     app = chit.app()
     run_id = submit_and_run(app, chit.recipe_path, mode="model_only")

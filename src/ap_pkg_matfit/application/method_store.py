@@ -4,7 +4,7 @@
 저장 배치(`<root>` = 종류마다 다른 폴더, 프로젝트 루트 기준):
 - `<root>/index.json` — `{"recipes": [조합 ID…], "methods": [방법 ID…]}`(정렬)
 - `<root>/<m>/method.json` — 시험 레시피(방법)
-- `<root>/<m>--<p>/confirmed.json` — `{"confirmed": [{"recipe_hash", "recipe_sha256"}…]}`(확정 순서, 끝 = 최신)
+- `<root>/<m>--<p>/confirmed.json` — `{"confirmed": [{"recipe_hash", "recipe_sha256"}…]}`(확정 순서, 끝 = 마지막에 확정한 것)
 - `<root>/<m>--<p>/<hash[:12]>/recipe.json` — 확정본. 그 폴더에서 마지막에 쓴다(= 커밋 표지)
 
 `RecipeFolder`는 파일만 알고, `MethodStore`는 방법 저장·복사·삭제, 대상 켜기·끄기, 확정 상태, 자동 연결을 맡는다.
@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec
+from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.refs import ArtifactRef
 
 from ._codec import decode
@@ -136,10 +137,24 @@ class RecipeFolder:
         """확정본 커밋: `recipe.json` → 확정 목록 끝에 추가 → 목록 파일의 조합 ID."""
         rid, h = recipe.recipe_id, recipe.recipe_hash
         ref = files.write_json_atomic(f"{self.snapshot_dir(rid, h)}/recipe.json", recipe, kind=self.recipe_kind)
-        rows = [e for e in self._entries(files, rid) if e["recipe_hash"] != h]
-        rows.append({"recipe_hash": h, "recipe_sha256": ref.sha256})
-        files.write_json_atomic(self.confirmed_index_path(rid), {"confirmed": rows}, kind=self.index_kind)
+        self._append_entry(files, rid, h, ref.sha256)
         self.add_index(files, rid)
+
+    def relist(self, files: ProjectFiles, recipe: Any, *, latest: bool = True) -> None:
+        """이미 있는 확정본(부르는 쪽이 읽어 검사했다)을 다시 확정했을 때의 목록 정리: 목록에 없으면(목록을 잃었거나
+        `recipe.json`만 쓰고 끊김) 넣고, `latest`면 끝(= 최신)으로 옮기고, 목록 파일에 조합 ID가 없으면 넣는다.
+        바뀔 것이 없으면 쓰지 않는다."""
+        rid, h = recipe.recipe_id, recipe.recipe_hash
+        listed = self.confirmed_hashes(files, rid)
+        if h not in listed or (latest and listed[-1] != h):
+            sha = sha256_bytes(files.read_bytes(f"{self.snapshot_dir(rid, h)}/recipe.json"))
+            self._append_entry(files, rid, h, sha)
+        self.add_index(files, rid)
+
+    def _append_entry(self, files: ProjectFiles, recipe_id: str, recipe_hash: str, sha256: str) -> None:
+        rows = [e for e in self._entries(files, recipe_id) if e["recipe_hash"] != recipe_hash]
+        rows.append({"recipe_hash": recipe_hash, "recipe_sha256": sha256})
+        files.write_json_atomic(self.confirmed_index_path(recipe_id), {"confirmed": rows}, kind=self.index_kind)
 
     def add_index(self, files: ProjectFiles, recipe_id: str) -> None:
         """목록 파일에 조합 ID를 넣는다(이미 있으면 쓰지 않는다)."""

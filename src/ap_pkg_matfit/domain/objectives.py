@@ -204,6 +204,22 @@ def evaluate(
     return Evaluation(observed.case_id, tuple(results), r2, fmatch, "evaluated", loss, tuple(notes), shift)
 
 
+def unmeasured_reason(ev: Evaluation, spec: ObjectiveSpec) -> str:
+    """곡선은 있는데 목적함수 값을 계산하지 못한 평가의 이유 글. 계산한 평가와, 곡선이 없어 오류 코드가 이유인 평가는 ""."""
+    if ev.status == "evaluated" or not ev.metrics:
+        return ""
+    if "insufficient_overlap" in ev.notes:
+        return "해석과 시험 데이터가 겹치는 구간이 짧아 견주지 못했습니다"
+    weighted = {m.name for m in spec.metrics if m.weight > 0}
+    slope = next((m for m in ev.metrics if m.name == "stiffness" and m.name in weighted), None)
+    if slope is not None and slope.observed is None:
+        return "시험 데이터에서 최대 하중 앞의 점이 모자라 초기 강성을 계산하지 못했습니다"
+    if slope is not None and slope.simulated is None:
+        return ("해석의 최대 하중이 너무 일찍 나와 초기 강성을 계산할 점이 모자랍니다 — 이 재료 값이 시험에 비해 너무 약할 수 "
+                "있습니다")
+    return "해석과 시험 데이터를 견줄 값 가운데 계산하지 못한 것이 있습니다"
+
+
 # ---------------------------------------------------------------- 순위
 
 @dataclass(frozen=True, slots=True)
