@@ -226,3 +226,35 @@ def test_agent_runs_the_template_and_a_person_publishes(tmp_path, monkeypatch):
     app.approval_service.record(rid, ApprovalDecision(did, rid, "manual", "approved", "eng.kim", now, "검토 완료", frozen))
     assert app.publish_service.publish(rid, archive=False).status_label == "approved"
     assert "*MAT_COHESIVE" in (root / "runs" / rid / "publish" / "material.k").read_text(encoding="utf-8")
+
+
+def test_agent_registers_a_curve_and_proposes_start_values(tmp_path, monkeypatch):
+    """새 케이스 → 측정 CSV 등록(하중은 끝 변위에 맞춘다) → 시작값 추정 → 재료 값 제안. 적용은 사람이 한다."""
+    parent = tmp_path / "projects"
+    parent.mkdir()
+    w = agent_world(tmp_path, monkeypatch, project=False, policy={"v": 1, "project_dirs": [str(parent)], "input_dirs": []})
+    made = w.ok("project_create", {"parent_dir": str(parent), "project_id": "tape_demo", "template_id": "tape_static",
+                                   "profile_id": "mock_test"})
+    new = w.ok("case_add", {"kind": "tape", "condition_id": "tape_std", "package_id": "dcb_demo", "case_id": "dcb_2",
+                            "expected_manifest_hash": made["manifest_hash"]})
+    curve = w.app.project_service.dataset_curves("dcb_1")[0]
+    src = Path(made["project_root"]) / "incoming" / "dcb_2.csv"
+    src.parent.mkdir()
+    src.write_text("displacement (mm),force (N)\n" + "\n".join(f"{x:.6g},{-y:.6g}" for x, y in zip(curve.x, curve.y)),
+                   encoding="utf-8")                                                  # 압축을 음수로 적은 파일
+    seen = w.ok("data_preview_table", {"path": str(src), "case_id": "dcb_2"})
+    assert seen["mapping"]["x_kind"] == "displacement"
+    columns = {k: seen["mapping"][k] for k in ("x_column", "y_column", "x_kind", "x_unit", "y_unit")}
+    got = w.ok("data_import", {"case_id": "dcb_2", "paths": [str(src)], **columns, "sign_y": -1,
+                               "expected_manifest_hash": new["manifest_hash"]})
+    load = dict(w.app.project_service.load().case("dcb_2").load)
+    assert got["end_time_s"] and 0.95 * load["velocity"] * load["end_time"] == pytest.approx(curve.x[-1], rel=1e-3)
+
+    advice = w.ok("fit_advise", {"stage_id": STAGE, "test": "tape.static@1", "keys": ", ".join(FITTED), "case_ids": "dcb_2"})
+    starts = {r["key"]: r for r in advice["start_values"] if r["can_fit"]}
+    assert set(starts) == {"tape.coh_t0", "tape.coh_g1c"} and starts["tape.coh_g1c"]["value"] == pytest.approx(0.4, rel=0.05)
+    before = w.app.project_service.load().baseline
+    # 예시 강도는 구조용 접착제 수준이라 점접착제 참고값표의 한계를 넘는다 → 한계 안인 파괴 에너지만 제안한다
+    asked = w.ok("material_propose", {"package_id": "dcb_demo", "items": [{
+        "material": "tape", "family_id": "polymer.psa", "values": f"coh_g1c={starts['tape.coh_g1c']['value']:.4g}"}]})
+    assert asked["state"] == "pending" and w.app.project_service.load().baseline == before
