@@ -128,7 +128,7 @@ class CaseLoadTable(QWidget):
         self._default_condition: Callable[[], str | None] = lambda: None
         self._spec_pkg: dict[str, str] = {}
         self.cases: list[Any] = []
-        self._shown: list[dict[int, str]] = []        # 행마다 불러온 글(종료 시간·Time step 변경 판정)
+        self._shown: list[dict[int, str]] = []        # 행마다 불러온 글(사람이 고친 칸 판정)
         self.confirm: Callable[[str], bool] = lambda text: ask(self, "하중(케이스) 삭제", text)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -292,8 +292,9 @@ class CaseLoadTable(QWidget):
                 end = f"{ld.get('end_time', 0.0):.4g}"
                 ts = _fmt(ld[DT2MS_KEY]) if DT2MS_KEY in ld else ""
                 mass = _fmt(ld["mass"] * G_PER_TON) if "mass" in ld else ""
-                self._shown.append({self.col["end_time"]: end, self.col[DT2MS_KEY]: ts, self.col["mass"]: mass})
                 vel = _fmt(ld["velocity"]) if "velocity" in ld else ""
+                self._shown.append({self.col["velocity"]: vel, self.col["mass"]: mass, self.col["end_time"]: end,
+                                    self.col[DT2MS_KEY]: ts})
                 vals = ((c.case_id, "", "", vel, mass, end, ts)          # 조건·PKG = 칸 콤보(글은 콤보가 보인다)
                         if self.combo else (c.case_id, c.test_id, vel, mass, end, ts))
                 ts_ok, vel_auto = _timestep_editable(c.test_id), _velocity_auto(c)
@@ -486,13 +487,13 @@ class CaseLoadTable(QWidget):
             self.sync_cases(self._app.project_service.load().cases)
 
     def sync_cases(self, cases) -> None:  # noqa: ANN001
-        """케이스 목록만 다시 맞춘다(조건 삭제 뒤 등). 남은 케이스에 입력해 둔 하중 글자는 그대로 둔다."""
+        """케이스 목록만 다시 맞춘다(조건 삭제·확정 뒤 등). 사람이 고친 칸(불러온 글과 다른 칸)의 글자만 그대로 두고, 안 고친
+        칸은 새 저장값을 보인다 — 확정 뒤 다시 계산된 종료 시간이 옛 글로 남으면 [하중 저장]이 그 값을 직접 정한 값으로 저장한다."""
         typed: dict[str, dict[int, str]] = {}
         for r, c in enumerate(self.cases):
             for col in self.col.values():
-                it = self.table.item(r, col)
-                if it is not None:
-                    typed.setdefault(c.case_id, {})[col] = it.text()
+                if self._changed_text(r, col) is not None:
+                    typed.setdefault(c.case_id, {})[col] = self.table.item(r, col).text()
         self.load(cases)
         self._loading = True
         try:
@@ -539,9 +540,9 @@ class CaseLoadTable(QWidget):
         for r, c in enumerate(self.cases):
             ld = dict(c.load)
             new = dict(ld)
-            it = self.table.item(r, self.col["velocity"])
-            if it is not None and not _velocity_auto(c):
-                new["velocity"] = _num(it.text())
+            text = self._changed_text(r, self.col["velocity"])
+            if text is not None and not _velocity_auto(c):
+                new["velocity"] = _num(text)
             text = self._changed_text(r, self.col["mass"])      # g → ton. 안 고친 칸은 저장값 그대로(단위 변환 반올림 없음)
             if text is not None and "mass" in ld:
                 new["mass"] = _num(text) / G_PER_TON
