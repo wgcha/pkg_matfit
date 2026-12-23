@@ -32,7 +32,7 @@
 같은 ID 다른 설명서는 `REGISTRY_CONFLICT`. bootstrap은 플러그인 `kind`를 플러그인과 함께 등록한다(`_register_test`).
 솔버 지원 목록(`mock@1`·`lsdyna@1` `capabilities().tests`) = 등록된 시험 전체.
 
-기본 4종: `bending.3point@1`, `bending.4point@1`, `impact.compact@1`(legacy), `impact.chit@1`.
+기본 5종: `bending.3point@1`, `bending.4point@1`, `impact.compact@1`(legacy), `impact.chit@1`, `tape.static@1`(테이프 시편 DCB·ENF, 단계 27c).
 
 ## 2. 새 시험 더하기
 

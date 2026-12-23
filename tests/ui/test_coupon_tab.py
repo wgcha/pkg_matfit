@@ -103,7 +103,7 @@ def test_make_save_and_reopen(make_window, project):
     assert mp.kind_combo.currentData() == "layered"                            # 콤보는 앞 값으로 돌아간다
     assert _buttons(mp) == {"pkg": True, "tape": True} and mp.card_title.text() == "시편 설계"
     assert mp.side_buttons["tape"].isChecked() and not mp.pkg_stack.isVisibleTo(mp)
-    assert "아직 없습니다" in mp.no_test_note.text() and mp.no_test_note.isVisibleTo(mp)
+    assert not mp.no_test_note.isVisibleTo(mp)                                 # 이 시편을 쓰는 시험(테이프 정적)이 있다
     assert ce.note.text() == "DCB 시편이 없습니다. [새로 만들기]를 누르세요."
     assert not any(w.isEnabled() for w in (*ce.fields.values(), ce.copy_btn, ce.delete_btn, mp.pkg_save_btn))
     assert not ce.kind_buttons["dupont"].isEnabled() and ce.kind_buttons["dupont"].toolTip() == DUPONT_TIP

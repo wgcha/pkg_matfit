@@ -1,7 +1,7 @@
 """테이프 정적 시험의 실행 연결(계약 stage27c-tape-tab §4): 하중 다시 맞춤, 계획 점검, 두 시편을 한 단계에서 피팅해 합격·결과 확정·
 발행까지, 두 시편이 섞이지 않는지(곡선·덱·다시 잇기·추가 탐색), 시편을 다시 확정했을 때의 옛 계획, 추정값에서 시작한 피팅.
 
-시험 종류와 연결은 이 파일의 시험 동안만 등록한다(`tests/fixtures/tape_static.py`). 치수·재료 값은 일반 예시값이고 측정 데이터는
+치수·재료 값은 일반 예시값이고 측정 데이터는
 계산기로 만든 가상 데이터다."""
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from tests.fixtures.approval_helpers import decision
 from tests.fixtures.make_project import submissions, submit_and_run
 from tests.fixtures.tape_static import (
     BASELINE, CASES, DCB, ENF, METHOD, RECIPE, TRUTH, TapeProject, add_measured_dataset, make_tape_project, measured,
-    tape_static_registered, write_tape_recipe,
+    write_tape_recipe,
 )
 
 FAKE = str(Path(__file__).resolve().parents[1] / "fixtures" / "fake_lsdyna.py")
@@ -53,7 +53,7 @@ def _open(root: Path) -> SimpleNamespace:
 def template(tmp_path_factory):  # noqa: ANN001, ANN201
     """두 시편을 확정하고 가상 측정 데이터를 붙인 프로젝트. 탐색 범위는 참값의 0.85 ~ 1.2배(적은 평가로 합격 기준을 넘게)."""
     base = tmp_path_factory.mktemp("tape_run_tpl")
-    with pytest.MonkeyPatch.context() as mp, tape_static_registered():
+    with pytest.MonkeyPatch.context() as mp:
         mp.setenv("APPDATA", str(base / "_appdata"))
         mp.setenv("AP_PKG_MATFIT_SETTINGS", str(base / "_appdata" / "settings.json"))
         fx, app = make_tape_project(base, datasets=False)
@@ -71,7 +71,7 @@ def _copy(template: Path, to: Path) -> Path:
 
 
 @pytest.fixture()
-def env(template, tmp_path, tape_static):  # noqa: ANN001, ANN201
+def env(template, tmp_path):  # noqa: ANN001, ANN201
     return _open(_copy(template, tmp_path / "tape"))
 
 
@@ -79,7 +79,7 @@ def env(template, tmp_path, tape_static):  # noqa: ANN001, ANN201
 def published(template, tmp_path_factory):  # noqa: ANN001, ANN201
     """합격 → 결과 확정 → 승인 → 발행까지 마친 실행 하나(여러 시험이 읽기만 한다)."""
     base = tmp_path_factory.mktemp("tape_run_done")
-    with pytest.MonkeyPatch.context() as mp, tape_static_registered():
+    with pytest.MonkeyPatch.context() as mp:
         mp.setenv("APPDATA", str(base / "_appdata"))
         mp.setenv("AP_PKG_MATFIT_SETTINGS", str(base / "_appdata" / "settings.json"))
         e = _open(_copy(template, base / "tape"))

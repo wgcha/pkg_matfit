@@ -149,7 +149,7 @@ class TestKindCatalog:
         return k.input_panel if k is not None else "jig"
 
 
-# ---------------------------------------------------------------- 기본 시험 4종
+# ---------------------------------------------------------------- 기본 시험
 
 _BEND_LOADS = (("end_time", 0.015), ("velocity", 100.0))
 _STATIC_KEYS = (("static_e",), ("sigma_y", "etan"))
@@ -203,7 +203,7 @@ CHIT_IMPACT = TestKind(
 )
 
 # 테이프 정적(단계 27c). 종료 시간은 연결 어댑터가 시편·지그의 진동 주기로 정한다(`RecipeLink.auto_load`): `end_time` 식은
-# 필수 칸이라 채울 뿐이다. 실행·화면이 갖춰질 때까지 BUILTIN_TEST_KINDS에 넣지 않는다.
+# 필수 칸이라 채울 뿐이다.
 TAPE_STATIC = TestKind(
     test_id="tape.static@1", label="테이프 정적", model_tab="tape", model_tab_label="테이프 정적",
     jig_kind="tape_static", default_jig="jig.tape.std@1", x_axis="displacement", rate="static",
@@ -215,7 +215,7 @@ TAPE_STATIC = TestKind(
               "낮게 나옵니다",
 )
 
-BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT)
+BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC)
 
 # 프로그램 전체가 읽는 카탈로그(순서 = 화면 목록 순서). 첫 설명서가 기본 시험이다.
 TEST_KINDS = TestKindCatalog(BUILTIN_TEST_KINDS)

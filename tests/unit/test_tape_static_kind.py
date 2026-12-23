@@ -19,12 +19,12 @@ from ap_pkg_matfit.domain.tape_static import (
 )
 from ap_pkg_matfit.domain.test_kinds import BUILTIN_TEST_KINDS, TAPE_STATIC, TEST_KINDS
 from ap_pkg_matfit.plugins.test_types.tape_static import TapeStatic
-from tests.fixtures.tape_static import tape_static_registered
 
 PKG = PackageSpec("pkg_a", 14.0, 2.0, (Layer("die", 0.2, "die"),))
 IMPORTED = PackageSpec("pkg_i", 14.0, 14.0, (Layer("die", 0.2, "die"),), "imported")
 DCB, ENF = tape_package("dcb", default_coupon("dcb")), tape_package("enf", default_coupon("enf"))
 JIG = TapeStaticJig()
+OTHERS = BUILTIN_TEST_KINDS[:-1]            # 굽힘·충격 시험
 LINKED = CaseSpec("dcb_1", "spec_dcb", TAPE_STATIC.test_id, TAPE_STATIC.default_jig, "front", None, "fit",
                   TAPE_STATIC.load_defaults, test_recipe_id="tape_std--dcb", test_recipe_hash="a" * 64)
 
@@ -35,7 +35,7 @@ def test_coupons_and_tape_tests_only_go_together():
     assert TAPE_TESTS == (TAPE_STATIC.test_id,)
     for coupon in (DCB, ENF):
         assert package_test_issue(coupon, TAPE_STATIC.test_id) is None
-        for k in BUILTIN_TEST_KINDS:
+        for k in OTHERS:
             issue = package_test_issue(coupon, k.test_id)
             assert (issue.path, issue.message) == ("package.kind", TAPE_UNSUPPORTED_MSG)
     for pkg in (PKG, IMPORTED):
@@ -45,31 +45,26 @@ def test_coupons_and_tape_tests_only_go_together():
 
 
 def test_packages_keep_their_rules_on_the_other_tests():
-    assert [package_test_issue(PKG, k.test_id) for k in BUILTIN_TEST_KINDS] == [None] * 4
-    assert {k.test_id: getattr(package_test_issue(IMPORTED, k.test_id), "message", None) for k in BUILTIN_TEST_KINDS} == {
+    assert [package_test_issue(PKG, k.test_id) for k in OTHERS] == [None] * 4
+    assert {k.test_id: getattr(package_test_issue(IMPORTED, k.test_id), "message", None) for k in OTHERS} == {
         "bending.3point@1": IMPORTED_UNSUPPORTED_MSG, "bending.4point@1": IMPORTED_UNSUPPORTED_MSG,
         "impact.compact@1": IMPORTED_UNSUPPORTED_MSG, "impact.chit@1": None}
 
 
-# ---------------------------------------------------------------- 등록 전·후
+# ---------------------------------------------------------------- 등록
 
-def test_the_tape_test_is_hidden_until_it_is_registered():
-    assert TAPE_STATIC not in BUILTIN_TEST_KINDS
-    before = TEST_KINDS.ids(), RECIPE_LINKS.kinds()
-    assert TAPE_STATIC.test_id not in before[0] and TAPE_LINK.kind not in before[1] and link_for(LINKED) is None
-    with tape_static_registered():
-        assert TEST_KINDS.ids() == (*before[0], TAPE_STATIC.test_id) and link_for(LINKED) is TAPE_LINK
-        with tape_static_registered():                      # 겹쳐 써도 바깥 것이 되돌릴 때까지 남는다
-            pass
-        assert link_for(LINKED) is TAPE_LINK
-    assert (TEST_KINDS.ids(), RECIPE_LINKS.kinds()) == before
+def test_the_tape_test_is_registered_after_the_others():
+    """목록과 메뉴의 순서가 그대로이게 맨 끝에 온다. 단계에서 고르는 기본 시험(첫 시험)도 그대로다."""
+    assert BUILTIN_TEST_KINDS == (*OTHERS, TAPE_STATIC) and TEST_KINDS.ids()[-1] == TAPE_STATIC.test_id
+    assert RECIPE_LINKS.kinds() == ("bend", "rig", "tape") and link_for(LINKED) is TAPE_LINK
+    assert TEST_KINDS.resolve("tape.other@1") is TAPE_STATIC and TEST_KINDS.resolve("zzz@1") is OTHERS[0]
 
 
 def test_the_new_hooks_change_nothing_for_the_other_links():
-    for link in RECIPE_LINKS.all():
+    for link in RECIPE_LINKS.all()[:-1]:
         assert (link.noun, link.by_materials, link.rank_group(object())) == ("PKG", False, "")
         assert link.auto_load(None, None, LINKED, 1.0) is None and type(link).auto_load is RecipeLink.auto_load
-    assert {k.data_note for k in BUILTIN_TEST_KINDS} == {""}
+    assert {k.data_note for k in OTHERS} == {""}
 
 
 def test_the_kind_describes_a_static_displacement_test():
@@ -101,11 +96,10 @@ def test_a_linked_case_sets_up_a_pushed_test():
     ({"load": (("end_time", 0.03),)}, "load.velocity", "누락"),
 ])
 def test_values_that_belong_to_the_recipe_are_refused_on_a_case(change, path, text):
-    with tape_static_registered():
-        issues = TapeStatic().validate(replace(LINKED, **change))
-        assert any(i.path == path and text in i.message for i in issues), issues
-        with pytest.raises(MatfitError):
-            TapeStatic().setup(replace(LINKED, **change))
+    issues = TapeStatic().validate(replace(LINKED, **change))
+    assert any(i.path == path and text in i.message for i in issues), issues
+    with pytest.raises(MatfitError):
+        TapeStatic().setup(replace(LINKED, **change))
 
 
 # ---------------------------------------------------------------- 지그 검사와 해시

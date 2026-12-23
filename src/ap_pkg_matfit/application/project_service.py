@@ -396,6 +396,7 @@ class ProjectService:
         self.last_end_time_kept: tuple[str, ...] = ()   # 마지막 시험 레시피 연결에서 직접 정한 종료 시간을 지킨 케이스
         self.last_profile_retargets: tuple[str, ...] = ()
         self._cards: MaterialCardLibrary | None = None   # 전역 재료카드 라이브러리(단계 18), bootstrap이 붙인다
+        self._methods_for: object | None = None        # 시편 → 대상으로 켠 시험 레시피(시편 삭제 거절), bootstrap이 붙인다
         self._method_friction: object | None = None    # 조건 케이스 마찰 → 방법(단계 18 D2), bootstrap이 붙인다
         self.last_friction_methods: tuple[str, ...] = ()     # 마지막 set_friction이 같은 값을 쓴 방법
         self.last_friction_warnings: tuple[Issue, ...] = ()  # 마지막 set_friction이 방법에 쓰지 못한 경고
@@ -541,6 +542,15 @@ class ProjectService:
             qc = compute_instrument_qc(qc_group, "max_load", U.FORCE, list(qc_values),
                                        [r.sha256 for r in raw_refs])
         return self._register_dataset(case_id, curves, band, tuple(raw_refs), qc)
+
+    def add_example_curves(self, case_id: str, curves: Sequence[CurveSeries]) -> ObservationSet:
+        """템플릿의 예시 곡선(계산으로 만든 것, `synthetic=True`)을 데이터로 등록하고 하중을 맞춘다. 가상 표시가 없는 곡선은
+        받지 않는다: 이 데이터는 실제 솔버 실행 설정이 거절해야 한다."""
+        if not curves or not all(c.synthetic for c in curves):
+            raise _invalid("예시 곡선에는 가상 데이터 표시(synthetic)가 있어야 합니다", "curves")
+        obs = self._register_dataset(case_id, curves, BandSpec())
+        self.apply_auto_end_time(case_id)
+        return obs
 
     def _register_dataset(self, case_id: str, curves: Sequence[CurveSeries], band_spec: BandSpec,
                           raw_refs: tuple[ArtifactRef, ...] = (),
@@ -839,7 +849,8 @@ class ProjectService:
 
     def delete_package(self, package_id: str) -> ProjectManifest:
         """테이프 시편 삭제(단계 27 T2-1). PKG는 지우지 않는다(INVALID_INPUT). 케이스가 쓰는 시편이면 케이스 이름과 함께
-        거절한다. 케이스가 쓰지 않는 시편 연결(`specimens`)은 함께 지우고, 재료 기준값·탐색 범위·카드 연결은 남긴다."""
+        거절하고, 대상으로 켠 시험 레시피가 있어도 그 이름과 함께 거절한다(지우면 레시피가 없는 시편을 가리킨다).
+        케이스가 쓰지 않는 시편 연결(`specimens`)은 함께 지우고, 재료 기준값·탐색 범위·카드 연결은 남긴다."""
         def fn(m: ProjectManifest) -> ProjectManifest:
             pkg = m.package(package_id)
             if pkg is None:
@@ -850,6 +861,10 @@ class ProjectService:
             used = [c.case_id for c in m.cases if c.specimen_id in linked]
             if used:
                 raise _invalid(f"시편 {package_id}를 쓰는 케이스가 있어 지울 수 없습니다: {', '.join(used)}", "package_id")
+            methods = self._methods_for(pkg) if callable(self._methods_for) else ()
+            if methods:
+                raise _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
+                               "테이프 정적 탭의 대상 시편에서 먼저 끄세요", "package_id")
             return replace(m, packages=tuple(p for p in m.packages if p.package_id != package_id),
                            specimens=tuple(s for s in m.specimens if s.specimen_id not in linked))
         return self._mutate(fn)
@@ -944,6 +959,10 @@ class ProjectService:
             saved, warns = self._method_friction(follow, fs, fd, dc)
             self.last_friction_methods, self.last_friction_warnings = tuple(saved), tuple(warns)
         return out
+
+    def attach_methods_for(self, fn: object) -> None:
+        """(시편) → 그 시편을 대상으로 켠 시험 레시피 이름들: `delete_package`가 부른다."""
+        self._methods_for = fn
 
     def attach_method_friction(self, fn: object) -> None:
         """(조건 케이스들, μs, μd, DC) → (저장한 방법 ID, 경고 Issue): `set_friction`이 방법 조건 케이스에 부른다."""

@@ -12,8 +12,8 @@ from ap_pkg_matfit.domain.chit_geometry import DEFAULT_ELASTIC
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, TAPE_UNSUPPORTED_MSG, Block, Layer, PackageSpec, build_geometry, is_imported,
-    is_layered, is_tape, material_modes, package_height, package_test_issue, setup_warnings, tape_package,
+    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, TAPE_TESTS, TAPE_UNSUPPORTED_MSG, Block, Layer, PackageSpec, build_geometry,
+    is_imported, is_layered, is_tape, material_modes, package_height, package_test_issue, setup_warnings, tape_package,
     validate_package, validate_setup,
 )
 from ap_pkg_matfit.domain.hashing import canonical_json
@@ -146,13 +146,14 @@ def test_arm_defaults_are_the_aluminum_used_by_the_impact_fixture():
 # ---------------------------------------------------------------- 시험과 시편의 짝
 
 def test_which_tests_accept_which_package():
-    """등록된 모든 시험 × 네 종류. 가져온 모델의 문구는 글자까지 그대로다."""
+    """PKG를 쓰는 모든 시험 × 네 종류. 가져온 모델의 문구는 글자까지 그대로다(테이프 시험은 `test_tape_static_kind`)."""
     assert IMPORTED_UNSUPPORTED_MSG == (
         "가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 지지·압자 접촉면과 스팬 검사가 "
         "정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
-    assert len(TEST_KINDS.ids()) >= 4 and IMPORTED_TESTS == ("impact.chit@1",)
+    tests = [t for t in TEST_KINDS.ids() if t not in TAPE_TESTS]
+    assert len(tests) >= 4 and IMPORTED_TESTS == ("impact.chit@1",)
     tape = tape_package("dcb", DCB)
-    for test_id in TEST_KINDS.ids():
+    for test_id in tests:
         got = {p.package_id: package_test_issue(p, test_id) for p in (LAYERED, BLOCKED, IMPORTED, tape)}
         assert got["pkg_a"] is None and got["pkg_b"] is None
         assert (got["pkg_i"].message if got["pkg_i"] else None) == (

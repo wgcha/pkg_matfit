@@ -67,12 +67,12 @@ def test_check_group_membership():
     assert in_comparison_set(_case("x", group="holdout"), named) and not in_comparison_set(_case("x"), named)
 
 
-def test_only_bending_tests_use_bending_stiffness(tape_static):
+def test_only_bending_tests_use_bending_stiffness():
     assert _is_bending("bending.3point@1") and not _is_bending("impact.compact@1")
     assert not _is_bending("tape.static@1")
 
 
-def test_default_package_is_one_the_test_can_use(tape_static):
+def test_default_package_is_one_the_test_can_use():
     pkg = PackageSpec("pkg_a", 14.0, 2.0, (Layer("die", 0.2, "die"),))
     coupon = tape_package("dcb", COUPON)
     m = ProjectManifest(1, "p", "p", "ton-mm-s-N-MPa", (coupon, pkg), (), (), ParameterSet.of({}), (), "mock_test")

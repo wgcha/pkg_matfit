@@ -1,7 +1,7 @@
 """테이프 정적 시험 레시피(계약 stage27c-tape-tab §3·§4.2의 `build_model`): 저장·미리보기·확정·다시 확정 사유, 대상 켜고 끄기, 삭제,
 고아 폴더, 재료 이름이 같은 시편을 한 계획에 쓰기(D4), 하중 자동 계산, 확정본으로 만든 모델.
 
-시험 종류와 연결은 이 파일의 시험 동안만 등록한다(`tests/fixtures/tape_static.py`). 치수·재료 값은 일반 예시값이다."""
+치수·재료 값은 일반 예시값이다."""
 from __future__ import annotations
 
 import json
@@ -25,7 +25,7 @@ from ap_pkg_matfit.domain.tape_static import DcbJig, EnfJig, TapeMeshSpec, TapeS
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from ap_pkg_matfit.plugins.test_types.tape_static import TapeStatic
 from tests.fixtures.tape_static import (
-    BASELINE, CASES, DCB, ENF, METHOD, TapeProject, make_tape_project, tape_static_registered,
+    BASELINE, CASES, DCB, ENF, METHOD, TapeProject, make_tape_project,
 )
 
 RDCB, RENF = f"{METHOD}--{DCB}", f"{METHOD}--{ENF}"
@@ -35,7 +35,7 @@ ARM = ArmElastic(7.0e4, 0.33, 2.7e-9)
 @pytest.fixture(scope="module")
 def template(tmp_path_factory):  # noqa: ANN001, ANN201
     base = tmp_path_factory.mktemp("tape_tpl")
-    with pytest.MonkeyPatch.context() as mp, tape_static_registered():
+    with pytest.MonkeyPatch.context() as mp:
         mp.setenv("APPDATA", str(base / "_appdata"))
         mp.setenv("AP_PKG_MATFIT_SETTINGS", str(base / "_appdata" / "settings.json"))
         fx, _app = make_tape_project(base)
@@ -43,7 +43,7 @@ def template(tmp_path_factory):  # noqa: ANN001, ANN201
 
 
 @pytest.fixture()
-def env(template, tmp_path, tape_static):  # noqa: ANN001, ANN201
+def env(template, tmp_path):  # noqa: ANN001, ANN201
     root = tmp_path / "tape"
     shutil.copytree(template, root, ignore=shutil.ignore_patterns(".runtime"))
     fx = TapeProject(root)
@@ -262,7 +262,13 @@ def test_a_target_with_cases_cannot_be_turned_off(env):
     assert states(env)[DCB] == ("확정", "")                                          # 다시 켜면 예전 확정이 그대로 맞는다
     env.ps.delete_case("enf_1")
     env.svc.set_applies_to(METHOD, (DCB,))
-    env.ps.delete_package(DCB)
+    before = tree(env)
+    e = rejected(env.ps.delete_package, DCB)
+    assert e.message == (f"시편 {DCB}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {METHOD}. 테이프 정적 탭의 대상 시편에서 "
+                         "먼저 끄세요") and tree(env) == before
+    # 다른 프로그램이 project.json에서 지운 시편: 상태와 검사가 이름을 알린다
+    m = env.ps.load()
+    env.ps.save(replace(m, packages=tuple(p for p in m.packages if p.package_id != DCB)))
     assert states(env)[DCB] == ("재확정 필요", "알 수 없는 시편: dcb")
     assert env.svc.method_issues(METHOD)[0].message == "알 수 없는 시편: dcb"
 

@@ -5,8 +5,8 @@
 다시 만든다. 시험 종류 설명서의 `TestKind.recipe_link`(예: "bend"·"rig")가 어댑터를 고르고, 컴파일러·평가·발행·
 설계안 비교·프로젝트 서비스·3번 레시피 상태 열·4번 재확정 경고는 시험 ID로 분기하지 않고 이 등록부를 읽는다.
 
-케이스 저장 칸은 연결 종류마다 그대로다(굽힘 `bend_recipe_*`, 시험기 `test_recipe_*`): 어댑터가 자기 칸을 읽고 쓴다.
-기본 어댑터는 `bend_recipes.BendRecipeLink`·`rig_recipes.RigRecipeLink`(처음 조회할 때 등록).
+케이스 저장 칸은 연결 종류마다 그대로다(굽힘 `bend_recipe_*`, 시험기·테이프 `test_recipe_*`): 어댑터가 자기 칸을 읽고 쓴다.
+기본 어댑터는 `bend_recipes.BendRecipeLink`·`rig_recipes.RigRecipeLink`·`tape_recipes.TapeRecipeLink`(처음 조회할 때 등록).
 계약: docs/contracts/test-kind.md §5
 """
 from __future__ import annotations
@@ -19,6 +19,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import package_test_issue
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
@@ -234,11 +235,12 @@ class RecipeLinkCatalog:
 def _builtin_links() -> tuple[RecipeLink, ...]:
     from .bend_recipes import BEND_LINK
     from .rig_recipes import RIG_LINK
+    from .tape_recipes import TAPE_LINK
 
-    return (BEND_LINK, RIG_LINK)
+    return (BEND_LINK, RIG_LINK, TAPE_LINK)
 
 
-# 프로그램 전체가 읽는 연결 등록부. 기본 연결: "bend"(굽힘 3점·4점), "rig"(CHIT 시험기)
+# 프로그램 전체가 읽는 연결 등록부. 기본 연결: "bend"(굽힘 3점·4점), "rig"(CHIT 시험기), "tape"(테이프 정적)
 RECIPE_LINKS = RecipeLinkCatalog(_builtin_links)
 
 
@@ -459,10 +461,10 @@ class RecipeLinkService:
 
     def _combo_source(self, kind: str) -> Any:
         """조합 확정 서비스(`recipe_combos.ComboSource`). 연결 종류가 없거나 서비스가 조합을 모르면 NOT_FOUND."""
-        RECIPE_LINKS.require(kind)
+        link = RECIPE_LINKS.require(kind)
         svc = self.service(kind)
         if svc is None or not callable(getattr(svc, "combo_status", None)):
-            raise MatfitError(ErrorCode.NOT_FOUND, f"PKG별 시험 모델 서비스가 없는 연결 종류: {kind!r}")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"{link.noun}별 시험 모델 서비스가 없는 연결 종류: {kind!r}")
         return svc
 
     def _combo_kinds(self, kind: str | None) -> tuple[str, ...]:
@@ -489,6 +491,23 @@ class RecipeLinkService:
                         out.append(svc.combo_status(m, p))
                     except MatfitError as e:
                         out.append(ComboStatus(k, m, p, f"{m}{COMBO_SEP}{p}", "미확정", e.message, None, ()))
+        return tuple(out)
+
+    def methods_for(self, package: "PackageSpec") -> tuple[str, ...]:
+        """이 PKG(시편)를 대상으로 켠 시험 레시피 이름(종류 순서). 이 대상을 쓸 수 없는 시험에 남은 이름(예: 굽힘 레시피의 테이프
+        시편)과 읽을 수 없는 방법은 뺀다. 시편 삭제를 거절할 때 쓴다."""
+        usable = {k.recipe_link for k in TEST_KINDS.all() if package_test_issue(package, k.test_id) is None}
+        out: list[str] = []
+        for k in self._combo_kinds(None):
+            if k not in usable:
+                continue
+            svc = self._combo_source(k)
+            for m in svc.methods():
+                try:
+                    if package.package_id in svc.applies_to(m):
+                        out.append(m)
+                except MatfitError:
+                    continue
         return tuple(out)
 
     def combo_status(self, kind: str, method_id: str, package_id: str) -> ComboStatus:
