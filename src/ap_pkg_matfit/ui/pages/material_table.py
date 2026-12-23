@@ -134,8 +134,9 @@ class _FamilyDelegate(QStyledItemDelegate):
         self.owner.set_family(str(mat), str(fid))
 
 
-class _FullCellDelegate(theme.NumericDelegate):
-    """재료카드 칸 위젯은 칸 전체를 쓴다(기본은 테마 `QTableView::item` 안쪽 여백을 뺀 글 영역이라 버튼이 잘렸다)."""
+class FullCellDelegate(theme.NumericDelegate):
+    """칸 위젯(재료카드 칸 버튼 등)은 칸 전체를 쓴다(기본은 테마 `QTableView::item` 안쪽 여백을 뺀 글 영역이라 버튼이
+    잘렸다). 2. 모델 › PKG 재료카드 칸과 4 › 가상검증 설계안 재료 표가 같이 쓴다."""
 
     def updateEditorGeometry(self, editor: QWidget, option: QStyleOptionViewItem,  # noqa: N802 (Qt 이름)
                              index: QModelIndex) -> None:
@@ -207,7 +208,7 @@ class MaterialTable(QWidget):
         self.table.horizontalHeaderItem(C_FAM).setToolTip(
             "재료 계열(카탈로그). 칸을 두 번 눌러 고릅니다. 분류하면 기준값·피팅 결과의 물리 타당성을 검사하고 카탈로그 "
             "물리 한계가 탐색 절대 한계 기본값이 됩니다. [PKG 저장] 때 저장됩니다.")
-        self.table.setItemDelegateForColumn(C_CARD, _FullCellDelegate(self.table))
+        self.table.setItemDelegateForColumn(C_CARD, FullCellDelegate(self.table))
         self.table.setItemDelegateForColumn(C_FAM, _FamilyDelegate(self))
         self.table.setColumnHidden(C_FAM, True)        # 카탈로그(set_knowledge)가 있을 때만 보인다
         # theme.Table은 읽기 전용·행 선택이 기본이다: 칸 단위로 고치게 연다(두 번 누르기·F2·바로 입력)
@@ -1107,17 +1108,21 @@ class MaterialTable(QWidget):
         self._pending_origins.pop(key, None)               # 사람이 고치면 사용자 지정(제안 출처 없음)
         lo_t = self.bounds.item(r, B_LO).text().strip()
         hi_t = self.bounds.item(r, B_HI).text().strip()
-        if not lo_t and not hi_t:
-            self._manual.pop(key, None)                    # 두 칸을 비우면 자동
+        old = self._manual.pop(key, None)
+        cur = self.key_bounds().get(key)                   # 직접 정한 값이 없을 때(자동)의 범위
+        auto = (cur[1].lower, cur[1].upper) if cur else (float("nan"), float("nan"))
+        try:
+            lo, hi = (float(t) if t else a for t, a in zip((lo_t, hi_t), auto))
+        except ValueError:
+            if old is not None:
+                self._manual[key] = old
+            self._bounds_timer.start()
+            return
+        # 빈 칸은 그 칸의 자동 값. 한 칸을 비울 때마다 표를 다시 채우므로 두 칸을 차례로 비우면 나머지 칸에는 이미 자동 값이
+        # 적혀 있다 — 비운 뒤 두 칸이 모두 자동 값이면 자동으로 되돌린다.
+        if not it.text().strip() and all(f"{v:g}" == f"{a:g}" for v, a in zip((lo, hi), auto)):
             self._user_bounds[key] = None
         else:
-            cur = self.key_bounds().get(key)
-            try:
-                lo = float(lo_t) if lo_t else (cur[1].lower if cur else float("nan"))
-                hi = float(hi_t) if hi_t else (cur[1].upper if cur else float("nan"))
-            except ValueError:
-                self._bounds_timer.start()
-                return
             self._manual[key] = (lo, hi)
             self._user_bounds[key] = (lo, hi)
         self._user_edit()

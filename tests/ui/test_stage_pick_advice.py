@@ -121,7 +121,7 @@ def test_monitor_identifiability_line(qapp, project):
     assert panel.ident_label.isVisibleTo(panel)
     n = app.run_reader.stage_digest(rid, "static_fit")["identifiability"]["n"]
     assert text.startswith(f"변수 판별(추정, DOE n={n}): ")
-    assert text.endswith(f"— {IDENT_TAIL}") and "4. 최적화 계획" in text
+    assert text.endswith(f"— {IDENT_TAIL}") and "4. 해석 계획" in text
     assert text == ident_text(fa.advise_run(rid, "static_fit"))
     # 굽힘 6회 < 8 → 사전(카탈로그·적층) 근거: 문구가 그 근거를 밝히고 사전 근거의 방향 수를 보인다(검증 지적 L2)
     adv = fa.advise_run(rid, "static_fit")
