@@ -2,6 +2,7 @@
 
 경화식 계수(`hr_*` 필드)가 있으면 `*MAT_024` LCSS가 `*DEFINE_CURVE`(유효소성변형률-응력, LCID = LCSS_BASE + MID)를
 가리키고, 계수는 `$# matfit-hr <mid> <이름>=<값>` 주석 줄로 남겨 판독 때 되돌린다.
+점착 요소 재료(`emod` 필드)는 `*MAT_240` 카드 하나로 쓰고, 카드에 없는 ν·E는 `$# matfit-coh` 주석 줄에 남긴다.
 
 해석 덱의 `material.k`와 발행 `publish/material.k`는 `Mat024ErosionEncoder.encode` 하나로 만든다(README §6.1).
 원본 재료카드(`MaterialState.raw_cards`, 단계 18)는 파라미터 재료 뒤에 MID·곡선 ID만 바꿔 그대로 쓴다(`raw_cards`).
@@ -28,6 +29,7 @@ FIELD = 10
 KW_024 = "*MAT_PIECEWISE_LINEAR_PLASTICITY_TITLE"
 KW_001 = "*MAT_ELASTIC_TITLE"
 KW_EROSION = "*MAT_ADD_EROSION"
+KW_240 = "*MAT_COHESIVE_MIXED_MODE_ELASTOPLASTIC_RATE_TITLE"
 
 # 키워드별 카드 필드 이름(카드 순서대로). 제목 카드는 따로 다룬다.
 _LAYOUT: dict[str, tuple[tuple[str, ...], ...]] = {
@@ -38,12 +40,20 @@ _LAYOUT: dict[str, tuple[tuple[str, ...], ...]] = {
     KW_001: (("mid", "ro", "e", "pr", "da", "db", "k"),),
     KW_EROSION: (("mid", "excl", "mxpres", "mneps", "effeps", "voleps", "numfip", "ncs"),
                  ("mnpres", "sigp1", "sigvm", "mxeps", "epssh", "sigth", "impulse", "failtm")),
+    KW_240: (("mid", "ro", "roflg", "intfail", "emod", "gmod", "thick", "inicrt"),
+             ("g1c_0", "g1c_inf", "edot_g1", "t0", "t1", "edot_t", "fg1", "lcg1c"),
+             ("g2c_0", "g2c_inf", "edot_g2", "s0", "s1", "edot_s", "fg2", "lcg2c")),
 }
-_TITLED = {KW_024, KW_001}
+_TITLED = {KW_024, KW_001, KW_240}
+# `*MAT_240` 고정 칸: 부피 밀도, 적분점 1개 파단이면 요소 삭제, 메쉬 두께 사용, 제곱 응력 기준, 에너지 곡선 없음
+_COH_FIXED: dict[str, float | int] = {"roflg": 0, "intfail": 1.0, "thick": 0.0, "inicrt": 0.0, "lcg1c": 0, "lcg2c": 0}
 KW_CURVE = "*DEFINE_CURVE"
 KW_HARDENING = "$MATFIT_HARDENING"     # 판독 결과의 가상 키워드(주석 줄에서 읽은 경화식 계수)
 LCSS_BASE = 8_000_000
 HR_TAG = "$# matfit-hr "
+KW_COHESIVE = "$MATFIT_COHESIVE"       # 판독 결과의 가상 키워드(주석 줄에서 읽은 카드에 없는 ν·E)
+COH_TAG = "$# matfit-coh "
+_COH_NOTE = (("nu", "pr"), ("static_e", "e"))       # (주석 이름 = 파라미터, 재료 필드)
 CURVE_FIELD = 20
 # 참조용 식 주석(ASCII, 80자 이내). 카드는 표(LCSS)로만 해석되고 계수는 `$# matfit-hr` 줄에 참조로 남는다.
 _FORMULA = {"swift": "Swift sig = K*(e0+ep)^n",
@@ -67,7 +77,8 @@ def _compact(s: str) -> str:
 
 
 def format_field(value: float | int | str, width: int = FIELD) -> str:
-    """고정 폭 필드(오른쪽 정렬). 실수는 유효숫자 7자리부터 줄여 폭에 맞추고 상대오차 ≤ 1e-4."""
+    """고정 폭 필드(오른쪽 정렬). 실수는 유효숫자 7자리부터 줄여 폭에 맞추고 상대오차 ≤ 1e-4. 이 표기로 안 되는
+    크기 1e-12~1e12의 값은 지수 표기(`-1.7516e-4`, 더 짧은 정수 가수 `-12346e-14`)로 다시 해 본다."""
     if isinstance(value, str):
         if len(value) > width:
             raise _card_invalid(f"문자열 필드가 {width}자를 넘는다: {value!r}")
@@ -90,6 +101,11 @@ def format_field(value: float | int | str, width: int = FIELD) -> str:
             s += ".0"   # 실수 필드는 소수점 표기
         if len(s) <= width and abs(float(s) - v) <= 1e-4 * abs(v):
             return s.rjust(width)
+    parts = [(p, *f"{v:.{p - 1}e}".split("e")) for p in range(7, 0, -1)] if 1e-12 <= abs(v) <= 1e12 else []
+    for s in (*(f"{m}e{int(x)}" for _p, m, x in parts),
+              *(f"{m.replace('.', '')}e{int(x) - p + 1}" for p, m, x in parts)):
+        if len(s) <= width and abs(float(s) - v) <= 1e-4 * abs(v):
+            return s.rjust(width)
     raise _card_invalid(f"실수 {v!r}를 {width}자에 상대오차 1e-4 이내로 쓸 수 없다")
 
 
@@ -100,6 +116,14 @@ def _line(values: Sequence[float | int | str]) -> str:
 def _header(names: Sequence[str]) -> str:
     out = "$#" + names[0].rjust(FIELD - 2)
     return out + "".join(n.rjust(FIELD) for n in names[1:])
+
+
+def _cohesive_lines(mid: int, title: str, fields: Mapping[str, float]) -> list[str]:
+    values = {**fields, **_COH_FIXED, "mid": mid}
+    out = [f"{COH_TAG}{mid} " + " ".join(f"{name}={fields[field]!r}" for name, field in _COH_NOTE), KW_240, title]
+    for names in _LAYOUT[KW_240]:
+        out += [_header(names), _line([values[n] for n in names])]
+    return out
 
 
 class Mat024ErosionEncoder:  # MaterialEncoder
@@ -134,6 +158,9 @@ class Mat024ErosionEncoder:  # MaterialEncoder
             title = ctx.title_prefix + m.material
             if len(title) > 80:
                 raise _card_invalid(f"제목이 80자를 넘는다: {title!r}")
+            if "emod" in f:
+                lines += _cohesive_lines(mid, title, f)
+                continue
             try:
                 law = law_from_fields(f)
             except ValueError as e:
@@ -204,13 +231,17 @@ def _fields(line: str, n: int) -> list[str]:
 
 
 def decode_cards(text: str) -> tuple[DecodedCard, ...]:
-    """이 인코더가 쓰는 세 키워드를 고정 폭 필드로 판독한다(다른 키워드는 건너뜀)."""
+    """이 인코더가 쓰는 네 키워드를 고정 폭 필드로 판독한다(다른 키워드는 건너뜀)."""
     blocks: list[tuple[str, list[str]]] = []
     hr: dict[int, dict[str, float]] = {}
+    coh: dict[int, dict[str, float]] = {}
     for raw in text.splitlines():
         line = raw.rstrip("\r")
         if line.startswith(HR_TAG):
             _read_hr(line, hr)
+            continue
+        if line.startswith(COH_TAG):
+            _read_coh(line, coh)
             continue
         if not line.strip() or line.startswith("$"):
             continue
@@ -230,6 +261,8 @@ def decode_cards(text: str) -> tuple[DecodedCard, ...]:
             title, data = data[0].strip(), data[1:]
         if len(data) < len(lay):
             raise _card_invalid(f"{kw}: 카드 {len(lay)}줄 중 {len(data)}줄만 있다")
+        if kw == KW_240 and len(data) > len(lay):
+            raise _card_invalid(f"{kw}: 네 번째 카드(RFILTF)는 지원하지 않는다")
         values: list[tuple[str, float]] = []
         mid: int | None = None
         for names, line in zip(lay, data):
@@ -246,8 +279,20 @@ def decode_cards(text: str) -> tuple[DecodedCard, ...]:
         out.append(DecodedCard(mid, title, kw, tuple(values)))
     for mid in sorted(hr):
         out.append(DecodedCard(mid, "", KW_HARDENING, tuple(sorted(hr[mid].items()))))
+    for mid in sorted(coh):
+        out.append(DecodedCard(mid, "", KW_COHESIVE, tuple(sorted(coh[mid].items()))))
     return tuple(out)
 
+
+def _read_coh(line: str, coh: dict[int, dict[str, float]]) -> None:
+    """`$# matfit-coh <mid> nu=<값> static_e=<값>`."""
+    names = tuple(name for name, _field in _COH_NOTE)
+    try:
+        mid, *items = line[len(COH_TAG):].split()
+        d = {name: float(val) for name, val in (it.split("=", 1) for it in items)}
+        coh[int(mid)] = {name: d[name] for name in names}
+    except (ValueError, KeyError) as e:
+        raise _card_invalid(f"점착 요소 주석 줄 형식 오류: {line!r}") from e
 
 
 def _read_hr(line: str, hr: dict[int, dict[str, float]]) -> None:
@@ -280,6 +325,32 @@ _EROSION_TO_PARAM = (("sigp1", "tens_stress", 1.0), ("mxeps", "tens_strain", 1.0
                      ("mxpres", "comp_pressure", 1.0), ("mneps", "comp_strain", -1.0))
 
 
+def _cohesive_params(mid: int, d: Mapping[str, float]) -> dict[str, float]:
+    """`*MAT_240` 칸 → `coh_*`(크기). `coh_*`로 나타낼 수 없는 칸 값이면 CARD_INVALID."""
+    def bad(why: str) -> MatfitError:
+        return _card_invalid(f"MID {mid} {KW_240}: {why} — 값으로 바꿀 수 없는 카드")
+
+    for name, want in _COH_FIXED.items():
+        if d[name] != want:
+            raise bad(f"{name.upper()} = {d[name]:g}(지원 값 {want:g})")
+    out = {"rho": d["ro"], "coh_e": d["emod"], "coh_g": d["gmod"]}
+    for fg in ("fg1", "fg2"):
+        if d[fg] < 0:
+            raise bad(f"{fg.upper()} = {d[fg]:g}(음수 = 다른 정의)")
+        if d[fg] > 0:
+            out[f"coh_{fg}"] = d[fg]
+    # 속도 항: 첫 칸이 음수면 셋 다 있어야 하고(T1·S1은 음수 = 로그 1차식), 양수면 나머지가 0이어야 한다
+    for base, extra, edot, sign in (("t0", "t1", "edot_t", -1.0), ("s0", "s1", "edot_s", -1.0),
+                                    ("g1c_0", "g1c_inf", "edot_g1", 1.0), ("g2c_0", "g2c_inf", "edot_g2", 1.0)):
+        x, rate = sign * d[extra], d[edot]
+        if not (x > 0 and rate > 0 if d[base] < 0 else x == 0 and rate == 0):
+            raise bad(f"{base.upper()}·{extra.upper()}·{edot.upper()} = {d[base]:g}·{d[extra]:g}·{rate:g}")
+        out[f"coh_{base.removesuffix('_0')}"] = abs(d[base])
+        if d[base] < 0:
+            out[f"coh_{extra}"], out[f"coh_{edot}"] = x, rate
+    return out
+
+
 def decoded_to_parameters(cards: Sequence[DecodedCard], mid_to_material: Mapping[int, str]) -> ParameterSet:
     """판독 카드 → `<material>.<param>` 값. `e`는 `static_e`로 돌린다(`dynamic_e` 구분은 카드에 없음)."""
     values: dict[str, float] = {}
@@ -296,7 +367,13 @@ def decoded_to_parameters(cards: Sequence[DecodedCard], mid_to_material: Mapping
             if law is None:
                 raise _card_invalid(f"MID {c.mid}: 경화식 종류(kind) 줄이 없다")
             continue
-        if c.keyword in (KW_024, KW_001):
+        if c.keyword == KW_COHESIVE:
+            values.update({f"{mat}.{k}": v for k, v in d.items()})
+        elif c.keyword == KW_240:
+            if not any(o.keyword == KW_COHESIVE and o.mid == c.mid for o in cards):
+                raise _card_invalid(f"MID {c.mid}: {KW_240} 카드는 matfit 주석 줄(`{COH_TAG.strip()}`) 없이 판독할 수 없다")
+            values.update({f"{mat}.{k}": v for k, v in _cohesive_params(c.mid, d).items()})
+        elif c.keyword in (KW_024, KW_001):
             for field, param, sign in _TO_PARAM:
                 values[f"{mat}.{param}"] = sign * d[field]
             if c.keyword == KW_024:

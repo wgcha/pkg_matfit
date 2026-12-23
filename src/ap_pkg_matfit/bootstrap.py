@@ -31,6 +31,7 @@ from ap_pkg_matfit.application.scatter_service import ScatterService
 from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.bend_recipes import BEND_LINK, BendRecipeService
+from ap_pkg_matfit.application.cohesive_check import CohesiveCheckService
 from ap_pkg_matfit.application.material_card_library import MaterialCardLibrary
 from ap_pkg_matfit.application.recipe_links import RecipeLinkService
 from ap_pkg_matfit.application.rig_recipes import RIG_LINK, RigRecipeService
@@ -65,6 +66,7 @@ from ap_pkg_matfit.infrastructure.reporting.archive import ZipArchiver
 from ap_pkg_matfit.infrastructure.reporting.mat_export import LsDynaMatExporter
 from ap_pkg_matfit.infrastructure.reporting.render import HtmlReportRenderer
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.card_reader import LsDynaMaterialCardReader
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.cohesive_check import LsDynaCohesiveCheck
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.provider import LsDynaProvider
@@ -496,6 +498,13 @@ def build_material_cards(library_root: Path | None = None, clock: Clock | None =
     root = Path(library_root) if library_root is not None else default_library_root(default_settings_path())
     return MaterialCardLibrary(LocalProjectFiles(root), LsDynaMaterialCardReader(), clock or _SystemClock(),
                                PlasticErosion())
+
+
+def build_cohesive_check(folder: Path) -> CohesiveCheckService:
+    """점착 요소 1개 확인 덱(`matfit cohesive …`, 단계 26 §9). `folder` = 확인 폴더(프로젝트가 아님)."""
+    files = LocalProjectFiles(Path(folder))
+    return CohesiveCheckService(files, LsDynaCohesiveCheck(files), PlasticErosion(), Mat024ErosionEncoder(),
+                                build_knowledge())
 
 
 def build_v2_check(root: Path, library_root: Path | None = None) -> V2Check:

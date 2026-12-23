@@ -4,7 +4,7 @@
 - `raw_card_lines`: 카드 텍스트(프로젝트 사본 `card.k`)를 덱에 넣을 줄로 바꾼다. 바꾸는 것은 MAT·ADD_EROSION의 MID 칸,
   곡선·표 ID(MAT 곡선 칸, `*DEFINE_CURVE*` LCID, `*DEFINE_TABLE*` TBID와 표의 곡선), `_TITLE` 제목 줄뿐이다.
   고정 칸이면 그 칸만 오른쪽 정렬로, 쉼표 형식이면 그 칸만 바꾸고 다른 칸 바이트는 그대로 둔다.
-  `$HM*`/`$HW*`(옛 MID 주석)·`$# matfit-hr`(옛 MID 경화식 주석) 줄은 버리고, 다른 `$` 주석은 유지한다.
+  `$HM*`/`$HW*`(옛 MID 주석)·`$# matfit-hr`·`$# matfit-coh`(옛 MID 계수 주석) 줄은 버리고, 다른 `$` 주석은 유지한다.
 - `curve_ids`/`check_curve_ids`: 덱 파일들의 곡선·표 ID를 모아 원본 카드 ID가 겹치면 CARD_INVALID.
 """
 from __future__ import annotations
@@ -47,7 +47,7 @@ EROSION_KEYWORD = "*MAT_ADD_EROSION"
 FIELD = 10
 TABLE_FIELD = 20
 RAW_TAG = "$# matfit raw card"
-_HR_TAG = "$# matfit-hr"
+_MATFIT_TAGS = ("$# matfit-hr", "$# matfit-coh")
 
 
 def _card_invalid(msg: str) -> MatfitError:
@@ -215,7 +215,7 @@ def raw_card_lines(card: RawMaterialCard, mid: int, title: str) -> list[str]:
 
 def _dropped_comment(line: str) -> bool:
     up = line[:4].upper()
-    return up.startswith("$HM") or up.startswith("$HW") or line.startswith(_HR_TAG)
+    return up.startswith("$HM") or up.startswith("$HW") or line.startswith(_MATFIT_TAGS)
 
 
 # ---------------------------------------------------------------- 덱 곡선·표 ID 검사

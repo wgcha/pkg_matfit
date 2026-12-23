@@ -20,7 +20,7 @@ from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.friction import friction_fields
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
-from ap_pkg_matfit.domain.materials import static_field_hash
+from ap_pkg_matfit.domain.materials import PARAM_UNITS, static_field_hash
 from ap_pkg_matfit.domain.mesh import MeshResult
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS, OutputRequest, TestSetup
@@ -38,12 +38,6 @@ JIG_MID_BASE = 1001
 STEEL = (7.85e-9, 2.1e5, 0.3)      # RO t/mm^3, E MPa, PR
 HOURGLASS = (1, 6, 0.1)            # hgid, ihq, qm (우레탄 임팩터; 사내 확정 전 임시값)
 _RUN_JOB_RE = re.compile(r"^(runs/[^/]+)/jobs/")
-# plastic_erosion@1 파라미터 단위 — 덱 정적 필드 지문 재계산용 (Mock과 같은 규칙, 상호 import 금지)
-_PARAM_UNITS = {
-    "rho": U.DENSITY, "nu": U.DIMENSIONLESS, "static_e": U.STRESS, "sigma_y": U.STRESS, "etan": U.STRESS,
-    "dynamic_e": U.STRESS, "tens_stress": U.STRESS, "tens_strain": U.DIMENSIONLESS,
-    "comp_pressure": U.STRESS, "comp_strain": U.DIMENSIONLESS,
-}
 
 
 def _f(v, width: int = 10) -> str:
@@ -360,8 +354,8 @@ class LsDynaDeckBuilder:  # DeckBuilder
     def _check_lock(self, case: SimulationCase) -> None:
         if case.lock_static_hash is None:
             return
-        units = {k: _PARAM_UNITS[k.partition(".")[2]] for k in case.locked_keys
-                 if k.partition(".")[2] in _PARAM_UNITS}
+        units = {k: PARAM_UNITS[k.partition(".")[2]] for k in case.locked_keys
+                 if k.partition(".")[2] in PARAM_UNITS}
         sh = static_field_hash(case.material.parameters, case.locked_keys, case.material.model_id,
                                case.material.schema_version, units)
         if sh != case.lock_static_hash:

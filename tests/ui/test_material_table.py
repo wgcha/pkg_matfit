@@ -425,6 +425,14 @@ def test_catalog_failure_is_shown_not_silently_dropped(make_window, project):
     assert "합성 참고값표 오류" in mt.knowledge_line.text() and "합성 참고값표 오류" in mp.pkg_message.text()
 
 
+def test_cohesive_cells_belong_to_the_cohesive_mode_only():
+    """점착 요소 값은 다른 모델의 칸이 아니고, 점착 요소는 경화·침식 칸을 쓰지 않는다(표에 열은 더하지 않았다)."""
+    assert not any(applicable(m, "coh_t0") for m in ("auto", "elastic", "plastic", "plastic_erosion"))
+    assert applicable("cohesive", "coh_t0") and applicable("cohesive", "static_e")
+    assert not applicable("cohesive", "sigma_y") and not applicable("cohesive", "tens_stress")
+    assert not [p for p in PARAMS if p.startswith("coh_")]
+
+
 def test_tape_layer_takes_mpa_modulus_and_flags_unit_mistake(make_window, project, pump):
     """테이프·점접착제: 분류하면 100 MPa 아래 E와 범위가 오류 없이 저장되고, ν가 낮으면(단단한 재료를 GPa로 넣은 실수)
     빨간 오류로 막는다."""

@@ -404,7 +404,7 @@ sources:
     url: https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/2605/VHB Tape Data Sheet.pdf
     quote: 'Shear Modulus (@25C, 1 Hz) 4950 Family: 6 x 10^5 Pa; 4941 Family: 3 x 10^5 Pa. ... the Youngs Modulus will
       be about 3 times the Shear Modulus. Poisson''s Ratio 0.49. Normal tensile (T-block) 380-1100 kPa across the
-      range.'
+      range. Overlap shear 445-550 kPa (12.7 mm/min).'
   mmm_vhb_5952_tds:
     kind: datasheet_range
     title: 3M VHB Tape 5952 Technical Data Sheet
@@ -414,7 +414,7 @@ sources:
     kind: datasheet_range
     title: 3M High Performance Acrylic Adhesive 200MP transfer tapes (467MP/468MP) technical data sheet
     url: https://multimedia.3m.com/mws/media/2326492O/3m-high-performance-acrylic-adhesive-200mp-transfer-tapes-tds-multilingual.pdf
-    quote: using a density of 1.012 g/cm3
+    quote: using a density of 1.012 g/cm3; dynamic shear 0.9 and 0.5 MPa (ASTM D1002)
   mmm_edt_1200_tds:
     kind: datasheet_range
     title: 3M Electrically Debondable Tape 1200-100 preliminary technical data sheet (2025)
@@ -444,6 +444,24 @@ sources:
     url: https://pmc.ncbi.nlm.nih.gov/articles/PMC10537401/
     quote: The manufacturer's datasheet indicates a Young's modulus of 4.5x10^-1 MPa and a Poisson's ratio of 0.499 for
       this adhesive. ... the Dahlquist criterion, which establishes that the limit for G' in bonding is 3 x 10^5 Pa
+    note: 'DCB 파괴 에너지(요약): 점착층 0.13 mm 균열 시작 0.17 ±0.02·진행 0.27 ±0.05 N/mm, 0.26 mm(기준) 시작
+      0.9 ±0.13·안정 구간 1.04 ±0.06 N/mm'
+  biel2014_foam_tape:
+    kind: paper
+    title: Biel, Alfredsson & Carlberger (2014) Adhesive Tapes; Cohesive Laws for a Soft Layer. Procedia Materials
+      Science 3:1389-1393
+    year: 2014
+    doi: 10.1016/j.mspro.2014.06.224
+    quote: acrylic foam tape with a thickness of 1.1 mm … a fracture energy of 2 kN/m and a maximum stress about 0.5
+      MPa
+  stigh2018_psa_rate:
+    kind: paper
+    title: Stigh & Biel (2018) Effects of strain rate on the cohesive properties and fracture process of a pressure sensitive
+      adhesive. Engineering Fracture Mechanics 203:266-275
+    year: 2018
+    doi: 10.1016/j.engfracmech.2018.07.011
+    quote: The fracture energy and cohesive law levels off below an engineering strain rate of about 2 s−1
+    note: 점착층 0.5 mm, 파괴 에너지 약 1 kN/m, 강도 1 MPa 수준(요약)
   rudawska2021_psa_joints:
     kind: paper
     title: Rudawska & Wahab (2021) Mechanical Properties of Adhesive Joints Made with Pressure-Sensitive Adhesives.
