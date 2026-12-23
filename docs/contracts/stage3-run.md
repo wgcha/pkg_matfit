@@ -20,6 +20,8 @@ Stage 1 탄소성(`*MAT_024`, `sigma_y` 없으면 탄성 `*MAT_001`), Stage 2 `*
 | `comp_pressure` | MPa | dynamic | 예 | `mxpres` 압축 한계 압력 | 1–1e5 |
 | `comp_strain` | - | dynamic | 예 | `mneps` = −값 (최소 주변형률) | 1e-4–1 |
 
+점접착제·테이프처럼 `nu` ≥ 0.45인 재료는 `static_e`·`dynamic_e`를 1e-3, `tens_stress`를 1e-2 MPa까지 받는다(단계 22 §3.9).
+
 `resolve`: `e = dynamic_e`가 있으면 그것, 없으면 `static_e`. `etan`은 `sigma_y` 없이 오면 `INVALID_INPUT`. 침식 필드는 값이 있고 > 0인 것만 `MaterialProps.fields`에 넣는다. 레시피 §6 예시 키(`die.static_e`, `emc.static_e`, `emc.dynamic_e`)가 그대로 유효하다.
 
 ### `plugins/optimizers/lhs_search.py` — `lhs_search@1`

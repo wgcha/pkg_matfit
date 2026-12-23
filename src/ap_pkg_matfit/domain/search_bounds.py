@@ -57,19 +57,35 @@ def norm_limit(limit: "Limit | None") -> Limit:
     return (None if lo is None else float(lo), None if hi is None else float(hi))
 
 
-def effective_limits(spec: ParameterSpec, limit: "Limit | None" = None) -> tuple[float, float]:
-    """유효 한계 (하한, 상한) = 모델 하드 범위 ∩ 절대 한계. 겹치지 않거나 뒤집히면 모델 범위(오류는 check_bounds)."""
+def model_lower(spec: ParameterSpec, limit: "Limit | None" = None, initial: float | None = None) -> float:
+    """모델 하드 하한. 연질 하한(`spec.soft_lower`)이 있는 파라미터(E·인장 응력)는 초기값이 `lower`보다 작거나, 절대 한계가
+    통째로 `lower` 아래이거나, 초기값이 없고 절대 하한이 `lower` 아래일 때 연질 하한을 쓴다(점접착제·테이프). 그 밖의 재료는
+    예전과 같은 `lower`(계획 해시 불변)."""
+    if spec.soft_lower is None:
+        return float(spec.lower)
+    lo, hi = norm_limit(limit)
+    has_x0 = initial is not None and math.isfinite(initial)
+    soft = (has_x0 and float(initial) < spec.lower) or (hi is not None and hi <= spec.lower) \
+        or (not has_x0 and lo is not None and lo < spec.lower)
+    return float(spec.soft_lower if soft else spec.lower)
+
+
+def effective_limits(spec: ParameterSpec, limit: "Limit | None" = None,
+                     initial: float | None = None) -> tuple[float, float]:
+    """유효 한계 (하한, 상한) = 모델 하드 범위 ∩ 절대 한계. 겹치지 않거나 뒤집히면 모델 범위(오류는 check_bounds).
+    모델 하한은 `model_lower`(연질 재료면 연질 하한)."""
     lo_l, hi_l = norm_limit(limit)
-    lo = float(spec.lower) if lo_l is None or not math.isfinite(lo_l) else max(float(spec.lower), lo_l)
+    m_lo = model_lower(spec, limit, initial)
+    lo = m_lo if lo_l is None or not math.isfinite(lo_l) else max(m_lo, lo_l)
     hi = float(spec.upper) if hi_l is None or not math.isfinite(hi_l) else min(float(spec.upper), hi_l)
     if not lo < hi:
-        return float(spec.lower), float(spec.upper)
+        return m_lo, float(spec.upper)
     return lo, hi
 
 
 def limit_side(spec: ParameterSpec, b: KeyBounds) -> str:
     """사용자 절대 한계가 모델 한계를 실제로 좁힌 쪽: "" | "lower" | "upper" | "both"(SearchSpace.limited)."""
-    lo = b.limited and b.limit[0] is not None and b.hard_lower > spec.lower
+    lo = b.limited and b.limit[0] is not None and b.hard_lower > model_lower(spec, b.limit, b.initial)
     hi = b.limited and b.limit[1] is not None and b.hard_upper < spec.upper
     return "both" if lo and hi else "lower" if lo else "upper" if hi else ""
 
@@ -129,7 +145,7 @@ def key_bounds(spec: ParameterSpec, initial: float | None,
     `default_limit`: 사용자 한계가 없는 쪽에 쓰는 기본 절대 한계(카탈로그 물리 한계)."""
     lim, origin = merge_limit(limit, default_limit)
     # 쪽별 병합이 뒤집히면 자동 범위·유효 한계는 사용자 한계만으로 자른다(오류는 check_limit이 원인 문구로)
-    hlo, hhi = effective_limits(spec, norm_limit(limit) if limit_conflict(lim, origin) else lim)
+    hlo, hhi = effective_limits(spec, norm_limit(limit) if limit_conflict(lim, origin) else lim, initial)
     extra = {"hard_lower": hlo, "hard_upper": hhi, "limit": lim, "limit_origin": origin}
     if manual is not None:
         lo, hi = float(manual[0]), float(manual[1])
@@ -163,8 +179,8 @@ def check_limit(key: str, spec: ParameterSpec, limit: "Limit | None", origin: tu
         return [f"{key}: {conflict}"]
     if lo is not None and hi is not None and not lo < hi:
         return [f"{key}: 절대 한계는 하한 < 상한이어야 합니다 [{limit_text((lo, hi))}]"]
-    if (lo is not None and lo >= spec.upper) or (hi is not None and hi <= spec.lower):
-        return [f"{key}: 절대 한계 [{limit_text((lo, hi))}]가 재료 모델 한계 [{spec.lower:g}, {spec.upper:g}]와 "
+    if (lo is not None and lo >= spec.upper) or (hi is not None and hi <= spec.floor):
+        return [f"{key}: 절대 한계 [{limit_text((lo, hi))}]가 재료 모델 한계 [{spec.floor:g}, {spec.upper:g}]와 "
                 "겹치지 않습니다"]
     return []
 
@@ -176,8 +192,9 @@ def check_bounds(key: str, spec: ParameterSpec, b: KeyBounds, src: str = "") -> 
     if not (math.isfinite(b.lower) and math.isfinite(b.upper) and b.lower < b.upper):
         out.append(f"{key}: 탐색 범위는 하한 < 상한이어야 합니다 [{b.lower:g}, {b.upper:g}]")
         return out
-    if b.lower < spec.lower or b.upper > spec.upper:
-        out.append(f"{key}: 탐색 범위 [{b.lower:g}, {b.upper:g}]가 재료 모델 한계 [{spec.lower:g}, {spec.upper:g}]를 "
+    m_lo = model_lower(spec, b.limit, b.initial)
+    if b.lower < m_lo or b.upper > spec.upper:
+        out.append(f"{key}: 탐색 범위 [{b.lower:g}, {b.upper:g}]가 재료 모델 한계 [{m_lo:g}, {spec.upper:g}]를 "
                    "벗어납니다")
     elif b.limited and not out and (b.lower < b.hard_lower or b.upper > b.hard_upper):
         out.append(f"{key}: 탐색 범위 [{b.lower:g}, {b.upper:g}]가 절대 한계 [{limit_text(b.limit)}]를 벗어납니다")

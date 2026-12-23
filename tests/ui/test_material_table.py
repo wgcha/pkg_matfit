@@ -78,6 +78,33 @@ def test_bounds_follow_initial_manual_and_save(make_window, project, pump):
     assert page.save_package() and ps.load().manual_bounds() == {}
 
 
+def test_clearing_bound_cells_one_by_one_returns_to_auto(make_window, project, pump):
+    """한 칸을 비우면 표가 바로 다시 채워진다: 그 칸은 자동 값, 남은 칸도 비우면 자동으로 돌아간다(사용자 지정으로 굳지 않음)."""
+    from ap_pkg_matfit.ui.pages.material_table import B_HI, B_LO, B_SRC
+
+    w = make_window()
+    mt = w.pages["model"].material_table
+    key = "die.static_e"
+    r = mt._bound_keys.index(key)
+
+    def cells() -> tuple[str, str, bool]:
+        pump(lambda: not mt._bounds_timer.isActive())
+        return mt.bounds.item(r, B_LO).text(), mt.bounds.item(r, B_HI).text(), mt.bounds.item(r, B_SRC).text().startswith("자동")
+
+    for first, second in ((B_LO, B_HI), (B_HI, B_LO)):
+        mt.set_bound(key, "100000", "160000")
+        assert cells() == ("100000", "160000", False)
+        mt.bounds.item(r, first).setText("")
+        assert cells() == (("65000", "160000", False) if first == B_LO else ("100000", "260000", False))
+        mt.bounds.item(r, second).setText("")
+        assert cells() == ("65000", "260000", True)
+        assert key not in mt.manual_bounds()[0]
+    mt.set_bound(key, "100000", "160000")
+    assert cells()[2] is False
+    mt.bounds.item(r, B_LO).setText("글자")                 # 숫자가 아니면 고치기 전 범위 그대로
+    assert cells() == ("100000", "160000", False)
+
+
 def test_bounds_initial_outside_manual_blocks_save(make_window, project, pump):
     app = project.app()
     win = make_window(app)
@@ -396,3 +423,34 @@ def test_catalog_failure_is_shown_not_silently_dropped(make_window, project):
     assert mt.knowledge_line.isVisibleTo(mt)
     assert mt.knowledge_line.text().startswith("재료 카탈로그를 읽지 못했습니다 — 재료 분류·물리 타당성 표시 없음")
     assert "합성 카탈로그 오류" in mt.knowledge_line.text() and "합성 카탈로그 오류" in mp.pkg_message.text()
+
+
+def test_tape_layer_takes_mpa_modulus_and_flags_unit_mistake(make_window, project, pump):
+    """테이프·점접착제: 분류하면 100 MPa 아래 E와 범위가 오류 없이 저장되고, ν가 낮으면(단단한 재료를 GPa로 넣은 실수)
+    빨간 오류로 막는다."""
+    from ap_pkg_matfit.ui.pages.material_table import C_FAM
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([])                                    # 자동 범위
+    mp, mt = _model_page(make_window, app)
+    key = "emc.static_e"
+    box = mt.table.itemDelegateForColumn(C_FAM).createEditor(
+        mt.table.viewport(), None, mt.table.model().index(mt.materials().index("emc"), C_FAM))
+    texts = [box.itemText(i) for i in range(box.count())]
+    assert "  점접착제·양면테이프(PSA)" in texts and "  전기박리 테이프(EDT)" in texts
+    box.deleteLater()
+    mt.set_family("emc", "polymer.edt")
+    mt.set_value("emc", "nu", "0.49")
+    mt.set_value("emc", "static_e", "0.45")
+    assert pump(lambda: mt.key_bounds()[key][1].initial == 0.45)
+    b = mt.key_bounds()[key][1]
+    assert (b.lower, b.upper) == (pytest.approx(0.225), pytest.approx(0.9)) and b.hard_lower == 0.003
+    assert mt.grade_of("emc", "static_e") == "" and mt._bound_errors(key, *mt.key_bounds()[key]) == []
+    assert mp.save_package(), mp.pkg_message.text()
+    assert ps.load().baseline.as_dict()[key] == 0.45
+    mt.set_family("emc", "")
+    mt.set_value("emc", "nu", "0.3")
+    mt.set_value("emc", "static_e", "22")
+    assert pump(lambda: mt.key_bounds()[key][1].initial == 22.0)
+    (msg,) = mt._bound_errors(key, *mt.key_bounds()[key])
+    assert "단위(MPa)를 확인하세요" in msg

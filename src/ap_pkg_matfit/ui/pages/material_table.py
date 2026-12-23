@@ -39,7 +39,7 @@ from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO, Grade
 from ap_pkg_matfit.domain.materials import ParameterSpec
 from ap_pkg_matfit.domain.search_bounds import (SOURCE_KO, KeyBounds, Limit, auto_rule_text, check_bounds,
-                                                key_bounds)
+                                                key_bounds, model_lower)
 from ap_pkg_matfit.application.material_card_library import values_match
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, set_chip, short_keyword
@@ -1011,6 +1011,15 @@ class MaterialTable(QWidget):
                                              None if dl is None else (dl.lo, dl.hi)))
         return out
 
+    def _bound_errors(self, key: str, spec: ParameterSpec, b: KeyBounds, label: str | None = None) -> list[str]:
+        """범위 오류 + 연질 재료 값 검사(E 22 같은 단위 실수 — 모델 `resolve`와 같은 규칙)."""
+        name = key if label is None else label
+        out = check_bounds(name, spec, b, self._limit_src(key))
+        if b.initial is not None:
+            soft = spec.soft_issue(b.initial, self._initial(self._row_of(key.partition(".")[0]), "nu"))
+            out += [f"{name}: 초기값 {soft}"] if soft else []
+        return out
+
     def refresh_bounds(self) -> None:
         kb = self.key_bounds()
         self._loading = True
@@ -1032,7 +1041,7 @@ class MaterialTable(QWidget):
                     src += {"catalog": "(카탈로그)", "history": "(이력)"}.get(origin, "")
                 cells = (f"{mat} {_head(p)}" + (f" [{unit}]" if unit else ""), x0, f"{b.lower:g}", f"{b.upper:g}",
                          "" if lim_lo is None else f"{lim_lo:g}", "" if lim_hi is None else f"{lim_hi:g}", src)
-                errs = check_bounds(key, spec, b, self._limit_src(key))
+                errs = self._bound_errors(key, spec, b)
                 for c, text in enumerate(cells):
                     it = QTableWidgetItem(text)
                     if c not in (B_LO, B_HI, B_LIM_LO, B_LIM_HI):
@@ -1058,7 +1067,7 @@ class MaterialTable(QWidget):
                     elif c == 1 and key in self._derived:
                         it.setToolTip(f"값이 비어 있어 모델이 {self._derived[key]} 값을 씁니다. 이 값에서 탐색합니다.")
                     elif c in (B_LO, B_HI):
-                        it.setToolTip(f"모델 한계 {spec.lower:g} ~ {spec.upper:g}. 고치면 사용자 지정, 두 칸을 비우면 자동.")
+                        it.setToolTip(f"모델 한계 {model_lower(spec, b.limit, b.initial):g} ~ {spec.upper:g}. 고치면 사용자 지정, 두 칸을 비우면 자동.")
                     elif from_catalog:
                         from ap_pkg_matfit.domain.knowledge.catalog import rule_limit_text
                         dl = self._default_limits.get(key)
@@ -1069,7 +1078,7 @@ class MaterialTable(QWidget):
                                       "입력하면 사용자 한계, 지우면 카탈로그 한계로 돌아갑니다.")
                     elif c in (B_LIM_LO, B_LIM_HI):
                         side_ko = "하한" if c == B_LIM_LO else "상한"
-                        model = spec.lower if c == B_LIM_LO else spec.upper
+                        model = model_lower(spec, b.limit, b.initial) if c == B_LIM_LO else spec.upper
                         it.setToolTip(f"최적화가 절대 넘지 않는 {side_ko}(선택). 비우면 모델 한계 {model:g}. "
                                       "자동 범위도 이 값으로 자릅니다.")
                     self.bounds.setItem(r, c, it)
@@ -1098,17 +1107,21 @@ class MaterialTable(QWidget):
         self._pending_origins.pop(key, None)               # 사람이 고치면 사용자 지정(제안 출처 없음)
         lo_t = self.bounds.item(r, B_LO).text().strip()
         hi_t = self.bounds.item(r, B_HI).text().strip()
-        if not lo_t and not hi_t:
-            self._manual.pop(key, None)                    # 두 칸을 비우면 자동
+        old = self._manual.pop(key, None)
+        cur = self.key_bounds().get(key)                   # 직접 정한 값이 없을 때(자동)의 범위
+        auto = (cur[1].lower, cur[1].upper) if cur else (float("nan"), float("nan"))
+        try:
+            lo, hi = (float(t) if t else a for t, a in zip((lo_t, hi_t), auto))
+        except ValueError:
+            if old is not None:
+                self._manual[key] = old
+            self._bounds_timer.start()
+            return
+        # 빈 칸은 그 칸의 자동 값. 한 칸을 비울 때마다 표를 다시 채우므로 두 칸을 차례로 비우면 나머지 칸에는 이미 자동 값이
+        # 적혀 있다 — 비운 뒤 두 칸이 모두 자동 값이면 자동으로 되돌린다.
+        if not it.text().strip() and all(f"{v:g}" == f"{a:g}" for v, a in zip((lo, hi), auto)):
             self._user_bounds[key] = None
         else:
-            cur = self.key_bounds().get(key)
-            try:
-                lo = float(lo_t) if lo_t else (cur[1].lower if cur else float("nan"))
-                hi = float(hi_t) if hi_t else (cur[1].upper if cur else float("nan"))
-            except ValueError:
-                self._bounds_timer.start()
-                return
             self._manual[key] = (lo, hi)
             self._user_bounds[key] = (lo, hi)
         self._user_edit()
@@ -1155,7 +1168,7 @@ class MaterialTable(QWidget):
         """(저장할 사용자 지정 범위 {키: (하한, 상한)}, 오류). 표에 없는 키(값을 비운 계수)는 버린다."""
         kb = self.key_bounds()
         errs = [f"{k}{e}" for k, (spec, b) in kb.items() if b.source == "manual"
-                for e in check_bounds("", spec, b, self._limit_src(k))]
+                for e in self._bound_errors(k, spec, b, "")]
         return {k: (b.lower, b.upper) for k, (_s, b) in kb.items() if b.source == "manual"}, errs
 
     def search_limits(self) -> tuple[dict[str, Limit], list[str]]:
@@ -1163,7 +1176,7 @@ class MaterialTable(QWidget):
         버린다. 카탈로그 한계(사용자 한계가 없는 쪽)는 저장하지 않는다(분류에서 다시 나온다)."""
         kb = self.key_bounds()
         errs = [f"{k}{e}" for k, (spec, b) in kb.items() if b.limited
-                for e in check_bounds("", spec, b, self._limit_src(k))]
+                for e in self._bound_errors(k, spec, b, "")]
         return {k: self._limits[k] for k in kb if k in self._limits and self._limits[k] != (None, None)}, errs
 
     def _limit_src(self, key: str) -> str:
