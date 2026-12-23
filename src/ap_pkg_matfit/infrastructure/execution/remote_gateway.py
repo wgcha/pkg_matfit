@@ -394,7 +394,7 @@ _META_KEYS = ("app", "params", "input", "input_bytes", "input_sha256", "input_fi
 # 불변식: accepted(살아 있는 것으로 보는) 항목은 언제나 최대 1개.
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 # 응답이 끊긴 제출의 원격 잡을 끝내 확인할 수 없을 때(계약 §3·§4 남는 위험) 기록·메모 문구
-UNVERIFIABLE = "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인"
+UNVERIFIABLE = "응답 끊긴 실행 요청의 원격 작업을 확인할 수 없음 — HPC 웹에서 중복 작업 확인"
 
 
 @dataclass
@@ -826,18 +826,18 @@ class GatewayExecutor:  # JobExecutor
         job.remote_id = rid
         job.watch.accepted(self._mono())
         self._save(job)
-        self._log(job, "T4" if resubmit else "submit", "accepted", "watch", f"제출 {sub['seq']}")
+        self._log(job, "T4" if resubmit else "submit", "accepted", "watch", f"실행 요청 {sub['seq']}")
         if resubmit:
-            self._note(job, f"다시 제출함(원격 잡 id {rid})")
-        return JobStatus(JobState.QUEUED, None, None, f"원격 제출됨({rid})")
+            self._note(job, f"다시 실행 요청함(원격 작업 ID {rid})")
+        return JobStatus(JobState.QUEUED, None, None, f"원격 실행 요청됨({rid})")
 
     def _ambiguous(self, job: _Job, sub: dict, e: GatewayUnavailable) -> JobStatus:
         self._settle(job, sub, "ambiguous", e.kind)
         job.watch.ambiguous(self._mono())
         self._save(job)
         self._log(job, "T6", "ambiguous", "lookup", e.kind)
-        self._note(job, f"제출 응답이 끊김({e.kind}) → 게이트웨이 잡 목록에서 확인")
-        return JobStatus(JobState.QUEUED, None, None, f"제출 응답 확인 중({e.kind})")
+        self._note(job, f"실행 요청 응답이 끊김({e.kind}) → 게이트웨이 작업 목록에서 확인")
+        return JobStatus(JobState.QUEUED, None, None, f"실행 요청 응답 확인 중({e.kind})")
 
     def _retry_later(self, job: _Job, e: GatewayUnavailable) -> JobStatus:
         """폴링 중 (재)제출의 POST 전 일시 장애(T4): 재제출 횟수는 쓰지 않고 마지막 재제출 대기 값 뒤 다시.
@@ -855,8 +855,8 @@ class GatewayExecutor:  # JobExecutor
             self._save(job)
         self._log(job, "T4", "upload_failed", "retry_wait", f"{e.kind}, {dur(delay)} 뒤 다시")
         if first:
-            self._note(job, f"제출 전 업로드 실패({e.kind}) → {dur(delay)} 뒤 다시 시도")
-        return JobStatus(JobState.QUEUED, None, None, f"다시 제출 대기({dur(delay)}, 업로드 실패 {e.kind})")
+            self._note(job, f"실행 요청 전 업로드 실패({e.kind}) → {dur(delay)} 뒤 다시 시도")
+        return JobStatus(JobState.QUEUED, None, None, f"다시 실행 요청 대기({dur(delay)}, 업로드 실패 {e.kind})")
 
     def _hold(self, job: _Job) -> None:
         left = self._breaker.left(self._mono())
@@ -864,7 +864,7 @@ class GatewayExecutor:  # JobExecutor
         if job.subs:
             self._save(job)
         self._log(job, "T5", "held", "hold", f"{dur(left)} 남음")
-        self._note(job, f"회로 차단 중 — 제출 보류({dur(left)} 남음)")
+        self._note(job, f"회로 차단 중 — 실행 요청 보류({dur(left)} 남음)")
 
     # -------------------------------------------------------------- 단계 23: 판정
 
@@ -887,7 +887,7 @@ class GatewayExecutor:  # JobExecutor
         sub = job.subs[-1] if job.subs else None
         gid = job.remote_id
         if trigger == "T6":
-            why = f"응답이 끊긴 제출이 목록에 없음({dur(w.waited(now))})"
+            why = f"응답이 끊긴 실행 요청이 목록에 없음({dur(w.waited(now))})"
         else:
             why = f"HPC 등록 확인 안 됨({dur(w.waited(now))}, 원격 {w.absent_state or '상태 모름'})"
         cancel_detail = ""
@@ -918,13 +918,13 @@ class GatewayExecutor:  # JobExecutor
             self._log(job, "T5", "breaker", "hold", self._breaker.note(), rid=gid)
         if delay is None:
             ids = ", ".join(job.ghost_ids) or "모름"
-            detail = f"게이트웨이 전달 실패: {w.resubmits + 1}번 제출했으나 HPC에 등록되지 않음(원격 잡 id {ids})"
+            detail = f"게이트웨이 전달 실패: {w.resubmits + 1}번 실행 요청했으나 HPC에 등록되지 않음(원격 작업 ID {ids})"
             self._note(job, f"{why} → {detail}")
             status = self._done(job, JobStatus(JobState.FAILED, None, ErrorCode.OUTPUT_MISSING, detail))
         else:
-            act = "옛 잡 취소, " if gid else ""
-            self._note(job, f"{why} → {act}{dur(delay)} 뒤 다시 제출 {w.resubmits}/{self._policy.resubmit_max}")
-            status = JobStatus(JobState.QUEUED, None, None, f"다시 제출 대기({dur(delay)})")
+            act = "옛 원격 작업 취소, " if gid else ""
+            self._note(job, f"{why} → {act}{dur(delay)} 뒤 다시 실행 요청 {w.resubmits}/{self._policy.resubmit_max}")
+            status = JobStatus(JobState.QUEUED, None, None, f"다시 실행 요청 대기({dur(delay)})")
         if tripped:
             self._note(job, self._breaker.note())
         return status
@@ -950,11 +950,11 @@ class GatewayExecutor:  # JobExecutor
         now = self._mono()
         w = job.watch
         if w.phase is WatchPhase.RESUBMIT_WAIT and not w.resubmit_ready(now):
-            return JobStatus(JobState.QUEUED, None, None, f"다시 제출 대기({dur((w.resubmit_due or now) - now)} 남음)")
+            return JobStatus(JobState.QUEUED, None, None, f"다시 실행 요청 대기({dur((w.resubmit_due or now) - now)} 남음)")
         if self._breaker.holding(now):
             if w.phase is not WatchPhase.HELD:
                 self._hold(job)
-            return JobStatus(JobState.QUEUED, None, None, f"HPC 제출 보류(회로 차단, {dur(self._breaker.left(now))} 남음)")
+            return JobStatus(JobState.QUEUED, None, None, f"HPC 실행 요청 보류(회로 차단, {dur(self._breaker.left(now))} 남음)")
         return self._deliver(job, resubmit=bool(job.subs), in_poll=True)
 
     def _lookup_unknown(self, job: _Job, now: float, why: str, detail: str) -> JobStatus:
@@ -969,8 +969,8 @@ class GatewayExecutor:  # JobExecutor
         self._note(job, UNVERIFIABLE)
         return self._done(job, JobStatus(
             JobState.FAILED, None, ErrorCode.OUTPUT_MISSING,
-            f"게이트웨이 전달 확인 불가: 응답이 끊긴 제출을 {dur(waited)} 동안 잡 목록에서 확인하지 못함({why}) "
-            "— HPC 웹에서 중복 잡 확인"))
+            f"게이트웨이 전달 확인 불가: 응답이 끊긴 실행 요청을 {dur(waited)} 동안 작업 목록에서 확인하지 못함({why}) "
+            "— HPC 웹에서 중복 작업 확인"))
 
     def _poll_ambiguous(self, job: _Job) -> JobStatus:
         """T6: 응답이 끊긴 제출을 잡 목록에서 업로드 id로 찾는다(처음 한 번 바로, 못 찾으면 confirm_s 뒤 한 번 더).
@@ -978,7 +978,7 @@ class GatewayExecutor:  # JobExecutor
         now = self._mono()
         w = job.watch
         if not w.lookup_due(now):
-            return JobStatus(JobState.QUEUED, None, None, "응답이 끊긴 제출 확인 대기")
+            return JobStatus(JobState.QUEUED, None, None, "응답이 끊긴 실행 요청 확인 대기")
         sub = job.subs[-1]
         try:
             items = self._client.list_jobs()
@@ -989,7 +989,7 @@ class GatewayExecutor:  # JobExecutor
                 job.unreachable_since = None
                 return JobStatus(JobState.QUEUED, None, None, "새 토큰으로 다시 확인")
             return self._lookup_unknown(job, now, f"토큰 거부 HTTP {e.status}",
-                                        "토큰 거부: 솔버 실행 프로필에 새 PAT를 넣으면 이어서 확인합니다")
+                                        "토큰 거부: 솔버 실행 설정에 새 PAT를 넣으면 이어서 확인합니다")
         job.unreachable_since = job.auth_fail_since = None
         known = {str(s.get("remote_job_id")) for s in job.subs if s.get("remote_job_id")} | set(job.ghost_ids)
         found = _find_upload(items, str(sub.get("upload_id") or ""), known) if items is not None else ""
@@ -999,14 +999,14 @@ class GatewayExecutor:  # JobExecutor
             w.accepted(now)
             self._save(job)
             self._log(job, "T6", "found", "watch", f"업로드 {sub.get('upload_id')}")
-            self._note(job, f"응답이 끊긴 제출을 목록에서 찾음(원격 잡 id {found})")
-            return JobStatus(JobState.QUEUED, None, None, f"원격 잡 찾음({found})")
+            self._note(job, f"응답이 끊긴 실행 요청을 목록에서 찾음(원격 작업 ID {found})")
+            return JobStatus(JobState.QUEUED, None, None, f"원격 작업 찾음({found})")
         last = w.lookup_missed(now)
         usable = items is not None and all(_upload_of(i) for i in items)
         decision = "not_found" if usable else ("no_list_api" if items is None else "no_upload_id")
         self._log(job, "T6", decision, "ghost" if last else "wait", f"찾기 {w.lookups}")
         if not last:
-            return JobStatus(JobState.QUEUED, None, None, "응답이 끊긴 제출 확인 대기")
+            return JobStatus(JobState.QUEUED, None, None, "응답이 끊긴 실행 요청 확인 대기")
         if not usable:                             # 남는 위험(계약 §4): 접수됐다면 찾을 수 없는 중복
             self._log(job, "T6", "unverifiable", "note", UNVERIFIABLE)
             self._note(job, UNVERIFIABLE)
@@ -1031,7 +1031,7 @@ class GatewayExecutor:  # JobExecutor
                 job.remote_state = ""                # 응답 칸 이름(keys)은 200 JSON 응답에서만 남긴다
                 if w.observe(now, Evidence.ABSENT, "없음(404)") == "ghost":
                     return self._ghost(job, now, "T1")
-                return JobStatus(JobState.QUEUED, None, None, "원격 잡 아직 안 보임(404)")
+                return JobStatus(JobState.QUEUED, None, None, "원격 작업 아직 안 보임(404)")
             return self._done(job, JobStatus(JobState.FAILED, None, ErrorCode.NOT_FOUND, describe_gateway_error(e)))
         job.unreachable_since = None
         job.auth_fail_since = None
@@ -1171,7 +1171,7 @@ class GatewayExecutor:  # JobExecutor
             return None
         key = job.remote_id or f"local-{uuid.uuid4().hex[:8]}"
         self._jobs[(spec.job_id, key)] = job
-        self._log(job, "adopt", phase or "v1", w.phase.value.lower(), f"제출 {last.get('seq')} {state}")
+        self._log(job, "adopt", phase or "v1", w.phase.value.lower(), f"실행 요청 {last.get('seq')} {state}")
         return JobHandle(spec.job_id, None, job.submitted_utc, scheduler_id=key)
 
     def poll(self, handle: JobHandle) -> JobStatus:
