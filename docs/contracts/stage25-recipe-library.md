@@ -268,6 +268,29 @@ def register(self, kind, method_id, recipe_id, new: bool, base_rev, note="") -> 
 - `tests/ui/test_recipe_library_ui.py`: 상태 줄 글 7가지, 등록 버튼 켜짐 조건, 불러오기(여러 개·버전·숨기기·치수 검사·시험기 고르기, 시험기 2개에서 탭 선택이 기본값, 저장 대기 중인 인터페이스 편집을 먼저 저장), 등록(갱신·새 레시피·CONFLICT 다시 계산·잠금 시간 초과·원본이 바뀐 뒤 사유대로 다시 확정), 바꾸기, 작업 중 잠금. 두 패널 모두.
 - 가드: `test_layering`·`test_module_independence`(§4, 대역 시험기 ID가 한 곳에만 있음)·`test_ui_no_legacy_api`.
 
-## 10. PR 2 (에이전트 도구, 별도 PR)
+## 10. PR 2 — 에이전트 도구 (toolset 0.7.0)
 
-목록·불러오기 도구만. 등록·갱신·숨기기는 사람만 한다(`HUMAN_ONLY`, `request_human_action`). 시험 레시피 값을 읽고 고치는 도구는 테이프 T2에서 만든다.
+도구 2개를 더한다(full 46 → 48, core 24 그대로). 파일 `agent/tools/recipe_library.py`(`RECIPE_LIBRARY_TOOLS`), 등록은 `toolset.py`. 판단은 모두 `App.recipe_library`가 하고 도구는 인자 확인과 결과 정리만 한다(§5의 규칙을 다시 만들지 않는다).
+
+| 도구 | 등급 | core | 기대 해시 | 앱 함수 |
+| --- | --- | --- | --- | --- |
+| `recipe_library_list` | R0 | | — | `recipes`·`versions`·`packages`·`status`, `rigs.list` |
+| `recipe_library_load` | R1 | | 필수 | `plan_load` → `load` |
+
+**사람만 하는 일**: 등록·새 버전 바꾸기·숨기기, 그리고 다른 시험 레시피가 쓰는 시험기의 설정을 바꾸는 불러오기(`rig_choice="replace"`). 도구에 칸을 두지 않고, 설명에 "사람이 GUI에서"라고 적고 hint로 `request_human_action`을 준다. 이유: 등록은 모든 프로젝트에 보이는 표준을 바꾸고, 바꾸기·`replace`는 확정된 조합을 다시 확정하게 만든다. 시험 레시피 값을 읽고 고치는 도구는 테이프 T2에서 만든다.
+
+**`recipe_library_list`** 입력 `kind`(선택, `combo_status`의 kind. 라이브러리가 지원하지 않는 종류 → INVALID_INPUT). data:
+- `recipes[{kind, recipe_id, title, test, side, builtin, rev(최신), versions_n, rig_id, loaded(이 프로젝트에서 이 레시피를 쓰는 방법 ID), error}]` — 숨긴 레시피는 뺀다. 손상된 레시피는 `error`만 채우고 나머지 목록은 그대로 준다.
+- `methods[{kind, method_id, recipe_id, rev, state(LibraryStatus.state), newer, latest_rev, error}]` — 라이브러리를 참조하는 방법만.
+- `targets[{kind, package_ids, rig_ids}]` — 불러올 때 고를 수 있는 PKG와 시험기(시험기를 쓰지 않는 종류는 `rig_ids` 빈 목록).
+- 글은 `clip_text`, 8 KB는 `fit_budget`(`recipes`·`methods`·`targets`). 쓰기 없음(색인도 고쳐 쓰지 않는다).
+
+**`recipe_library_load`** 입력 `kind`·`recipes[{recipe_id, rev(선택, 없으면 최신)}]`(1~8, 같은 레시피 두 번 → INVALID_INPUT)·`package_ids`(1~20, 없는 PKG → NOT_FOUND, 이 종류가 지원하지 않는 PKG → INVALID_INPUT)·`rig_id`(선택, 기본 레시피를 채울 시험기. 없으면 대역 시험기. 프로젝트에 없는 시험기 → NOT_FOUND)·`expected_manifest_hash`. 순서: `guard.write_project` 안에서 `plan_load` → `load`(둘 다 `rig_choice="add"`) → 감사 `created` = 저장된 방법(`method`)과 새로 생긴 시험기(`rig`). data:
+- `results[{recipe_id, rev, method_id, ok, message(실패 사유), rig_id, rig_action(same|apply|add|null), checks[{package_id, errors, warnings}], warnings}]` — 레시피별 실패는 오류가 아니라 `ok: false` 행이다(`combo_confirm`과 같은 규칙). 기존 방법은 덮어쓰지 않고 ID가 겹치면 `_2`, `_3` …
+- `rig_action`: `conflict` 판정은 새 시험기를 더하므로 `add`로 적고 `rig_id`는 새 시험기 ID다.
+- `added_rigs`, `manifest_hash`, `project_root`.
+- 하중은 정하지 않는다. 다음 단계는 `case_set`(하중) → `combo_confirm`(확정)이고 hint와 설명에 적는다.
+
+서버 안내문(`mcp_server.instructions`)의 설정 흐름에 `recipe_library_list → recipe_library_load`를 `combo_status` 앞에 한 번 넣는다(한국어 한 줄·영어 한 줄).
+
+**시험**: `tests/integration/test_agent_tools_recipe_library.py` — 기본 5개 목록과 `targets`, 사용자 v2 등록 뒤 `methods[].newer`, 숨긴 것 제외, 손상 항목 격리, 지원하지 않는 kind; 불러오기 → `combo_confirm`까지 이어짐(굽힘·소형충격), 여러 개 중 하나 실패, 시험기 설정이 다를 때 `add`(원래 시험기와 확정 조합 그대로), 해시 틀림 → CONFLICT, `read_only` → POLICY_DENIED, 없는 PKG·시험기, 감사 `created`, 목록 호출이 파일을 하나도 바꾸지 않음. `test_agent_compat`·`schema_*`·`mcp`·`workspace`·`r0`·`e2e_a2`의 개수·버전 갱신, 호환 스냅샷 재생성(기존 46개 항목은 그대로).
