@@ -143,6 +143,7 @@ class ToolContext:
   - `FAILURE_MISMATCH:<case>` = best evaluation `failure_match is False`.
   - `METRIC_NOT_EVALUATED:<case>` = 그 케이스 지표 중 verdict `not_evaluated`가 있음.
   - `TIME_SHIFT_LARGE:<case>` = |time_shift_s| > 0.1 × 관측 x 구간 길이(시간 축 시험만).
+  - `KINETIC_ENERGY_HIGH:<case>` = 최선 평가의 `notes`에 `kinetic_energy_high`가 있음(테이프 정적 시험만, 단계 27c §4.3).
   - `JOB_FAILURES:<code>=<n>` = 이 Stage 잡 실패 이벤트 코드별 수.
   - `FLAT_KEY_EST:<key>`, `CORRELATED_KEYS_EST` = 식별성 추정(위 규칙).
   - `RANK_INVERSIONS=<n>` = rank_summary의 역전 수 > 0.

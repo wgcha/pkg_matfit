@@ -59,8 +59,8 @@ grep으로 세고(`"bend"`·`"rig"`·`BEND_LINK`·`RIG_LINK`, `test_id`·`jig_ki
 
 | 파일:줄 | 지금 | 처리(묶음) |
 | --- | --- | --- |
-| `application/pipeline.py` 460·461, `verify_run.py` 245, `virtual_test_service.py` 207·305, `fit_advisor.py` 283·287 | 곡선을 넘기지 않아 `absorbed_energy`가 비거나 예외가 난다 | 고침: `curve=`를 넘긴다. 207은 지표 이름 검사라 삼각형 견본 곡선을 넘긴다(1-다) |
-| `application/pipeline.py` 559 | 모델 요약에 계획의 PKG를 적는다 | 고침: 스냅숏이 모델을 만든 케이스면 스냅숏의 시편을 적는다. 소형충격은 두 값이 같아 바이트가 그대로다(1-다) |
+| `application/pipeline.py` 460·461, `verify_run.py` 245, `virtual_test_service.py` 207·305, `fit_advisor.py` 283·287 | 곡선을 넘기지 않아 `absorbed_energy`가 비거나 예외가 난다 | 고침: `curve=`를 넘긴다. 207은 지표 이름 검사이고, 곡선이 없으면 `absorbed_energy`는 예외 없이 None이라 그대로 둔다(1-다, 확인) |
+| `application/pipeline.py` 559 | 모델 요약에 계획의 PKG를 적는다 | 고침: 케이스마다 시편이 다를 수 있는 연결(`by_materials`)이면 스냅숏의 시편을 적는다. 소형충격은 확정한 뒤 PKG의 재료 설정만 바뀔 수 있어 두 값이 같다고 할 수 없으므로 지금처럼 계획의 PKG를 적는다(1-다) |
 | `application/evaluations.py` 401 | 덱 작성 예외의 글을 버린다 | 고침: `detail=e.message`. 후보가 실패한 이유가 진행 기록과 요약에 나온다(1-다) |
 | `domain/objectives.py` 163, `plan_builder.py`, `nondefault.py`, `publish_service.py` 190, `infrastructure/reporting/render.py` 512 | 곡선·시험 종류 기본값·스냅숏 모델·변위 축을 읽는다 | 그대로 됨 |
 | `project_service.py` 1531 `_auto_end_time` | 속도를 받아 시간을 계산 | 고침: §4.1(1-다) |
@@ -103,7 +103,10 @@ noun: str = "PKG"                                                # 안내 글의
 by_materials: bool = False                                       # D4
 def auto_load(self, files, project, case, end_mm: float) -> Mapping[str, float] | None: return None      # §4.1
 def rank_group(self, snapshot) -> str: return ""                 # §2 검증 순위 묶음
+auto_velocity: bool = False                                      # 속도도 데이터 끝 변위에서 정한다 → 속도를 직접 고칠 수 없다(§4.1)
 ```
+
+`CompileScope`에는 `material_fields(rate)`를 더한다: 계획의 기준값으로 푼 재료 필드(풀 수 없으면 None)이고, 테이프의 `check_compile`이 `deck_issues`를 부를 때 쓴다.
 
 `plan_package`는 모든 케이스의 어댑터가 `by_materials`이고 시편들의 재료 이름 짝(판, 테이프)이 같으면 매니페스트 순서의 첫 시편을 고르고 충돌로 보지 않는다. 이름이 다르면 "단계의 시편들이 서로 다른 재료 이름을 씁니다: … . 시편 설계 탭에서 판·테이프 재료 이름을 맞추세요"로 막는다. 화면(`sync_package`)과 에이전트(`_plan_package`)는 이 함수만 부르므로 고른 시편은 그대로 따라온다. 충돌 글은 두 곳이 `cases`로 직접 만들므로, `PlanPackage.message`가 비어 있지 않으면 그 글을 쓰도록 한 줄씩 고친다(화면 3-다, 에이전트 3-나).
 
@@ -114,19 +117,19 @@ def rank_group(self, snapshot) -> str: return ""                 # §2 검증 �
 ### 4.1 하중
 - `_auto_end_time`은 먼저 `link.auto_load`를 부른다. 값이 있으면 그 사전(`end_time`, `velocity`)을 케이스에 쓰고, None이면 지금 식을 쓴다. 테이프는 데이터의 마지막 변위와 확정본으로 `plan_load`를 불러 시간 T = 30·T1(DCB)·15·T1(ENF), 속도 v = 끝 변위 / (0.95·T)를 준다.
 - 확정본이나 판의 E·푸아송비·밀도가 아직 없으면 `auto_load`가 INVALID_INPUT을 내고, 부르는 쪽은 지금처럼 예전 값을 그대로 둔다(소형충격의 미연결 케이스와 같다). 확정하면 `recompute_end_time`으로 다시 계산된다. 판의 E·밀도를 고친 뒤에는 실행 전의 `refresh_auto_end_times`가 맞춘다.
-- 종료 시간을 직접 정하면 속도만 다시 계산한다. 속도 칸은 테이프 케이스에서 읽기 전용이고(질량 칸과 같은 방식) 툴팁은 "끝 변위와 종료 시간에서 계산합니다"이다. `case_set`의 `velocity_mm_s`는 INVALID_INPUT으로 거절한다. 실행할 때는 끝 변위 = 0.95·v·T로 되돌려 `TapeLoad`를 만든다. 데이터가 없는 케이스는 기본 하중으로 미리보기만 된다.
+- 종료 시간을 직접 정하면 속도만 다시 계산한다. 속도 칸은 테이프 케이스에서 읽기 전용이고(질량 칸과 같은 방식) 툴팁은 "끝 변위와 종료 시간에서 계산합니다"이다. 속도를 직접 고치는 것은 서비스 `set_case_loads`가 INVALID_INPUT으로 거절하므로(`auto_velocity`) `case_set`의 `velocity_mm_s`도 함께 막힌다. 실행할 때는 끝 변위 = 0.95·v·T로 되돌려 `TapeLoad`를 만든다. 데이터가 없는 케이스는 기본 하중으로 미리보기만 된다.
 
 ### 4.2 덱과 컴파일
 - `Geometry.tape: TapeAssembly | None`(`OMIT_DEFAULT`)을 더하고 `Geometry.flexure`는 None을 받는다(지표 계산은 이미 None을 받는다). 어댑터의 `build_model`은 소형충격처럼 `builder.package`로 조립하지 않고 **확정본의 `package`**로 조립한다(D4). `LsDynaDeckBuilder.build`는 `geometry.chit` 다음에 `geometry.tape`를 보고 `tape_deck`으로 간다. `model.k` 공유와 `deck_meta.json`은 지금 경로를 쓰고, meta에는 테이프일 때만 `tape_load`와 `carried_mass_t`를 더한다. 완성 예는 `tools/tape_static_decks.py`의 `_case`다.
 - 하중 ×2와 부호는 `tape_deck.output_mapping`이 이미 정한다. 받는 쪽에서 다시 곱하지 않는다. 채널 이름은 굽힘과 같아(`punch_force`·`punch_displacement`) 판독 코드는 그대로 된다.
 - `deck_issues`는 컴파일(`check_compile`)에서 케이스마다 한 번 부른다. 기준값으로 만든 법칙을 쓰고, 오류는 막고 경고는 4번 경고로 보낸다. 너무 작은 시간 간격과 권장 DT2MS도 여기서 나온다. DT2MS는 비워 두면 쓰지 않는다.
 - **성립하지 않는 후보**(예: 최대 응력에 비해 파괴 에너지가 작음)는 덱 작성기와 Mock이 모두 `NUMERICAL_FAILURE`로 낸다. 그래야 탐색이 벌점으로 처리한다(확인: 다른 코드는 "평가 안 함"이 된다). 글은 `ModeLaw.issue`의 문장을 쓴다.
-- **비어 있는 값**: 확인: `coh_g2c`는 비워도 저장되지만 재료 카드가 네 값을 모두 요구해 DCB만 돌려도 컴파일이 "필수 파라미터 누락"으로 막는다. 막는 것은 그대로 두고 글을 바꾼다: "파괴에너지 II가 비어 있습니다 — 시편 설계 탭에서 넣으세요. DCB만 할 때는 결과에 거의 영향이 없으니 파괴에너지 I과 같은 값으로 시작해도 됩니다". 리포트는 피팅하지 않은 `coh_*`를 "입력값(이 시험으로 정하지 않음)"으로 적어 구한 값과 구분한다.
+- **비어 있는 값**: 확인: `coh_g2c`는 비워도 저장되지만 재료 카드가 네 값을 모두 요구해 DCB만 돌려도 컴파일이 "필수 파라미터 누락"으로 막는다. 막는 것은 그대로 두고 글을 바꾼다: "파괴에너지 II가 비어 있습니다 — 시편 설계 탭에서 넣으세요. DCB만 할 때는 결과에 거의 영향이 없으니 파괴에너지 I과 같은 값으로 시작해도 됩니다". 리포트는 피팅하지 않은 `coh_*`를 "입력값(이 시험으로 정하지 않음)"으로 적어 구한 값과 구분한다(`ReportData.given`, 앞 단계나 프로젝트의 확정값으로 받은 것은 뺀다). 지표 표는 이 시험에 없는 파괴 지표 셋 대신 흡수 에너지를 보인다.
 - **GPU**: `check_compile`이 `profile.solver_mode == "gpu"`면 "테이프 요소는 GPU Dyna가 지원하지 않습니다 — LS-DYNA 프로필을 고르세요"로 막고, 덱 작성기가 한 번 더 막는다.
 
 ### 4.3 결과 판독과 점검
 - `output.py`의 `_extra_flags`가 meta에 `tape_load`가 있을 때만 에너지를 읽어 `energy_flags(hist, load.time_at(0.1), carried=…)`를 낸다. `energy_invalid`(숫자가 아닌 에너지)는 결과를 믿을 수 없으므로 `NUMERICAL_FAILURE`로 올린다. 에너지 출력이 없으면 점검하지 못했다는 메모만 남긴다.
-- 확인: 지금 `quality_flags`는 어디에도 저장되지 않는다. `kinetic_energy_high`만 `Evaluation.notes`에 넣는다. 이 표시는 테이프에서만 나오므로 기존 결과의 바이트는 바뀌지 않는다. 결과 요약 플래그 `KINETIC_ENERGY_HIGH:<케이스>`와 6번 탭·리포트의 경고 한 줄 "하중을 너무 빠르게 주어 정적 결과로 보기 어렵습니다 — 종료 시간을 늘리세요"로 보인다.
+- 확인: 지금 `quality_flags`는 어디에도 저장되지 않는다. 보일 글이 있는 표시(`energy_check.FLAG_NOTES`의 `kinetic_energy_high`·`energy_unchecked`)만 `Evaluation.notes`에 넣는다. 이 표시는 테이프에서만 나오므로 기존 결과의 바이트는 바뀌지 않는다. 요약 플래그가 되는 것은 `kinetic_energy_high`뿐이다(`domain/digest.py` `case_flags`). 결과 요약 플래그 `KINETIC_ENERGY_HIGH:<케이스>`와 6번 탭·리포트의 경고 한 줄 "하중을 너무 빠르게 주어 정적 결과로 보기 어렵습니다 — 종료 시간을 늘리세요"로 보인다.
 
 ### 4.4 목적함수와 합격 기준
 `tape_static_v1`은 stiffness·max_load·absorbed_energy 가중치 1씩, `r2_weight` 0.5, `stiffness_fraction` 0.5다. `tape_static_qualification_v1`은 세 지표 오차 10 % 이하이고 나머지는 굽힘 기준과 같다. 둘 다 `resources/profiles/`의 새 JSON이다. 케이스 손실은 평균이므로 DCB와 ENF의 무게가 같다.
@@ -155,6 +158,7 @@ def rank_group(self, snapshot) -> str: return ""                 # §2 검증 �
 ### 6.3 [초기값 추정]
 - **자리**: 시편 설계 탭 테이프 쪽 재료 표의 [재료 추천] 옆이다. 재료 시작값을 고치는 곳이고 [시편 저장]으로 확정하는 흐름이 이미 있다. 이 시편으로 확정된 케이스에 데이터가 없으면 꺼 두고 이유를 툴팁으로 알린다.
 - **동작**: 이 시편의 피팅 케이스마다 `estimate`를 화면 스레드 밖에서 부른다(두 시편 3.4~4.9 s). 창에 계수 | 지금 값 | 추정값 | 정할 수 있음을 보이고 메모(`notes`)를 아래에 적는다. 케이스가 여럿이면 케이스별 값을 함께 보이고 기하 평균을 제안한다. [적용]은 체크한 줄만 재료 표에 저장 전 값으로 넣는다. 정하기 어려운 계수는 체크를 꺼 둔다.
+- 평탄 구간 비율은 재료의 값(`coh_fg1`·`coh_fg2`, 비어 있으면 0)을 `estimate(fg=…)`로 넘긴다. 확인: 비율이 0인 재료의 곡선을 기본값 0.3으로 추정하면 최대 응력이 14 % 작게 나와 §6.1의 10 %를 넘는다.
 - 강성 계수(`coh_e`·`coh_g`)는 탐색할 수 없는 값이라 추정값이 유일한 보정 길이다. 확인: 자동 탐색 범위는 시작값의 1/2~2배라 추정값을 적용하면 함께 옮겨진다. 사람이 직접 정한 범위는 바꾸지 않고, 추정값이 그 밖이면 창에서 알린다. 4번 변수 고르기 창에는 단추를 더하지 않고 "시작값은 시편 설계 탭의 [초기값 추정]으로 맞추면 최대 응력을 더 잘 찾습니다" 한 줄만 둔다.
 
 ## 7. 화면 — 테이프 정적 탭

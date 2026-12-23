@@ -314,14 +314,13 @@ def test_written_decks_hold_each_coupon(env, monkeypatch, package):
     m = env.ps.load()
     for folder in (env.root / "runs" / rid / "models").iterdir():
         summary, meta = read(folder / "model_summary.json"), read(folder / "deck_meta.json")
-        nodes = [line for line in _block((folder / "model.k").read_text(encoding="utf-8"), "*NODE")]
-        xs = [float(line[8:24]) for line in nodes]
+        xs = [float(line[8:24]) for line in _block((folder / "model.k").read_text(encoding="utf-8"), "*NODE")]
         seen[summary["case"]["case_id"]] = (max(xs) - min(xs), meta["tape_load"]["end_mm"], summary["package"]["package_id"])
     assert set(seen) == set(CASES)
     for cid, (package_id, end_mm) in CASES.items():
         length, end, _pkg = seen[cid]
         assert end == pytest.approx(end_mm, rel=1e-6)
-        assert length >= m.package(package_id).tape.length_mm - 1e-6
+        assert length == pytest.approx(m.package(package_id).tape.length_mm)
     assert seen["enf_1"][0] != pytest.approx(seen["dcb_1"][0])
     assert {c: s[2] for c, s in seen.items()} == {c: p for c, (p, _e) in CASES.items()}
 
