@@ -152,6 +152,12 @@ def test_new_copy_delete_ids(tape):
     asked = []
     ce.confirm_delete = lambda text: asked.append(text) or False
     assert not ce.delete_coupon() and "dcb_thin" in asked[0] and len(_coupons(app)) == 3
+    # 쓸 수 없는 새 ID(PKG와 겹침 포함)는 편집을 버릴지 묻기 전에 거절한다
+    ce.crack_spin.setValue(1.0)
+    mp.confirm_switch = lambda _t: pytest.fail("ID를 검사하기 전에 물었다")
+    ce.new_id_edit.setText("pkg_a")
+    assert ce.new_coupon() is None and "이미 PKG가 쓰는 ID" in ce.note.text() and ce.crack_spin.value() == 1.0
+    ce.new_id_edit.clear()
     ce.confirm_delete = lambda _t: True
     ce.crack_spin.setValue(1.0)                                                 # 지우면 그 편집도 함께 버린다
     assert ce.delete_coupon() and ce.coupon_id == "dcb" and not mp.unsaved_package()
@@ -294,14 +300,145 @@ def test_coupon_removed_outside_drops_the_edit(tape):
     assert ce.coupon_id == "" and not mp.unsaved_package() and "시편이 없습니다" in ce.note.text()
 
 
+def test_saving_does_not_bring_back_a_removed_coupon(tape):
+    app, mp, ce, _mt = tape
+    ce.crack_spin.setValue(50.0)
+    app.project_service.delete_package("dcb")                                    # 다른 창·도구에서 지웠다
+    assert not mp.save_package() and _coupons(app) == {}
+    assert "시편 dcb이(가) 프로젝트에 없습니다" in mp.pkg_message.text() and "[새로 만들기]" in mp.pkg_message.text()
+    assert ce.crack_spin.value() == 50.0 and mp.unsaved_package()                # 화면 값은 남는다
+    mp.confirm_switch = lambda _t: "discard"
+    assert ce.new_coupon() == "dcb" and set(_coupons(app)) == {"dcb"} and mp.save_package()
+
+
 def test_project_with_only_coupons_opens_tape_side(make_window, project):
     app = project.app()
     m = app.project_service.load()
     app.project_service.save(replace(m, packages=(tape_package("enf_a", default_coupon("enf")),), specimens=(), cases=()))
     mp = make_window(app).pages["model"]
-    assert _buttons(mp) == {"pkg": False, "tape": False} and mp.card_title.text() == "테이프 시편"
+    assert _buttons(mp) == {"pkg": True, "tape": True} and mp.card_title.text() == "시편 설계"
     assert mp.coupon_editor.coupon_id == "enf_a" and mp.coupon_editor.kind_buttons["enf"].isChecked()
     assert mp._pkg_step()[0] == "todo"
+    mp.side_buttons["pkg"].click()                                               # PKG를 만들러 갔다 올 수 있다
+    assert mp.package_editor.isVisibleTo(mp) and _buttons(mp) == {"pkg": True, "tape": True}
+    mp.side_buttons["tape"].click()
+    assert mp.coupon_editor.coupon_id == "enf_a"
+
+
+def test_tape_side_always_has_the_way_back(make_window, project):
+    """저장된 PKG도 시편도 없는 프로젝트: 테이프 쪽을 열면 쪽 단추가 보이고, 돌아오면 예전 화면 그대로다."""
+    app = project.app()
+    app.project_service.save(replace(app.project_service.load(), packages=(), specimens=(), cases=()))
+    mp = make_window(app).pages["model"]
+    assert _buttons(mp) == {"pkg": False, "tape": False} and mp.card_title.text() == "PKG"
+    assert mp.show_side("tape") and _buttons(mp) == {"pkg": True, "tape": True}
+    mp.side_buttons["pkg"].click()
+    assert _buttons(mp) == {"pkg": False, "tape": False} and mp.package_editor.isVisibleTo(mp)
+
+
+# ------------------------------------------------------------------------------ 손으로 고친 파일·칸이 줄이는 값
+def _patch_file(project, **changes) -> None:
+    """project.json의 시편 `dcb`를 바로 고친다(tape=None이면 정보를 지운다)."""
+    path = project.root / "project.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    row = next(p for p in doc["packages"] if p["package_id"] == "dcb")
+    if changes.get("tape", 0) is None:
+        row["tape"] = None
+    else:
+        row["tape"].update(changes)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_coupon_without_information_can_be_deleted(make_window, project):
+    app = project.app()
+    app.project_service.update_package(tape_package("dcb", default_coupon("dcb")))
+    _patch_file(project, tape=None)
+    mp = make_window(project.app()).pages["model"]
+    ce = mp.coupon_editor
+    assert mp.show_side("tape")
+    for kind in ("dcb", "enf"):                                                  # 종류를 알 수 없어 어느 쪽에서나 보인다
+        assert ce.select_kind(kind) and ce.coupon_id == "dcb" and ce.coupon_combo.currentText() == "dcb (정보 없음)"
+        assert "시편 dcb에 치수와 재료 정보가 없습니다. [삭제]한 뒤 새로 만드세요." in ce.note.text()
+        assert ce.coupon() is None and not mp.save_package()
+        assert ce.delete_btn.isEnabled() and ce.coupon_combo.isEnabled()
+        assert not any(w.isEnabled() for w in (*ce.fields.values(), ce.copy_btn, mp.pkg_save_btn))
+    assert "정보 없음" in mp.coupon_preview.status.text()
+    assert ce.copy_coupon() is None and ce.new_coupon() == "enf" and ce.ids("enf") == ["enf", "dcb"]
+    assert ce.select_coupon("dcb") and not mp.unsaved_package()
+    ce.confirm_delete = lambda _t: True
+    assert ce.delete_coupon() and set(_coupons(mp._app)) == {"enf"} and ce.coupon_id == "enf"
+
+
+def test_fields_do_not_change_what_was_not_edited(make_window, project):
+    """고치지 않은 칸은 저장값 그대로(칸의 자릿수·최댓값으로 줄이지 않는다), NaN은 새 값을 넣으면 고쳐진다."""
+    app = project.app()
+    app.project_service.update_package(tape_package("dcb", replace(
+        default_coupon("dcb"), length_mm=12000.0, width_mm=25.12345, tape_thickness_mm=0.01234)))
+    mp = make_window(app).pages["model"]
+    ce = mp.coupon_editor
+    assert mp.show_side("tape") and ce.length_spin.value() == 12000.0
+    ce.crack_spin.setValue(50.0)
+    assert mp.save_package(), mp.pkg_message.text()
+    c = _coupons(app)["dcb"]
+    assert (c.length_mm, c.width_mm, c.crack_length_mm, c.tape_thickness_mm) == (12000.0, 25.12345, 50.0, 0.01234)
+    ce.tape_thickness_spin.setValue(0.0125)                                      # 얇은 테이프: 소수 4자리
+    assert mp.save_package() and _coupons(app)["dcb"].tape_thickness_mm == 0.0125
+    _patch_file(project, width_mm=float("nan"))
+    mp.reload_project()
+    assert ce.width_spin.value() == 0.0 and ce.errors and not mp.save_package()
+    ce.width_spin.setValue(20.0)
+    assert ce.check_now() and mp.save_package() and _coupons(app)["dcb"].width_mm == 20.0
+
+
+# ------------------------------------------------------------------------------ 재료 이름 바꾸기
+def test_renaming_a_material_carries_its_values(tape):
+    app, mp, ce, mt = tape
+    ps = app.project_service
+    ps.set_material_families({"tape": "polymer.psa"})
+    ps.update_baseline({"tape.coh_g2c": 1.5})
+    _set_ranges(app, {"tape.coh_g2c": (1.0, 3.0)}, [("tape.coh_g2c", 0.5, 9.0)])
+    mp.reload_project()
+    exact = 0.1234567891
+    ps.update_baseline({"tape.coh_g1c": exact})
+    mp.reload_project()
+    mt.set_value("tape", "coh_t0", "0.7")                                        # 저장 전 편집
+
+    def rename(name: str) -> None:
+        ce.tape_material_edit.setText(name)
+        ce.tape_material_edit.editingFinished.emit()
+    for half in ("", "arm"):                                                     # 고치는 도중에는 표가 그대로
+        rename(half)
+        assert mt.materials() == ["arm", "tape"] and mt.cell_text("tape", "coh_t0") == "0.7"
+    rename("glue")
+    assert mt._rows == [("arm", "elastic"), ("glue", "cohesive")]
+    assert (mt.cell_text("glue", "coh_t0"), mt.cell_text("glue", "coh_g2c")) == ("0.7", "1.5")
+    assert mt.family_of("glue") == "polymer.psa" and mt.is_default("glue", "coh_s0")
+    rename("glue_b")                                                             # 다시 바꿔도 따라간다
+    mt.set_value("glue_b", "coh_g2c", "")
+    rename("tape")                                                               # 처음 이름으로 되돌리면 편집도 함께
+    assert mt.cell_text("tape", "coh_t0") == "0.7" and mt.cell_text("tape", "coh_g2c") == ""
+    mt.set_value("tape", "coh_g2c", "1.5")
+    rename("glue")
+    assert mp.save_package(), mp.pkg_message.text()
+    base = ps.load().baseline.as_dict()
+    assert (base["glue.coh_t0"], base["glue.coh_g2c"], base["glue.coh_g1c"]) == (0.7, 1.5, exact)
+    assert "tape.coh_t0" not in base and base["tape.coh_g2c"] == 1.5             # 옛 이름의 저장값은 그대로
+    bounds, limits = _ranges(app)
+    assert bounds["glue.coh_g2c"] == bounds["tape.coh_g2c"] == (1.0, 3.0)
+    assert ("glue.coh_g2c", 0.5, 9.0) in limits and ("tape.coh_g2c", 0.5, 9.0) in limits
+    assert {f.material: f.family_id for f in ps.load().material_families} == {"tape": "polymer.psa", "glue": "polymer.psa"}
+    # 이미 있는 재료 이름이면 그 재료의 값이 보인다
+    mt.set_value("glue", "coh_t0", "0.9")
+    ce.arm_material_edit.setText("die")
+    ce.arm_material_edit.editingFinished.emit()
+    assert float(mt.cell_text("die", "static_e")) == pytest.approx(base["die.static_e"])
+    assert mt.cell_text("glue", "coh_t0") == "0.9"
+    rename("tape")
+    assert mt.cell_text("tape", "coh_g2c") == "1.5" and mt.is_default("tape", "coh_t0")
+    # 버리면 저장본으로 돌아가고, 옮긴 값이 남지 않는다
+    mp.confirm_switch = lambda _t: "discard"
+    assert mp.show_side("pkg") and mp.show_side("tape")
+    assert mt.materials() == ["arm", "glue"] and mt.cell_text("glue", "coh_t0") == "0.7" and not mp.unsaved_package()
 
 
 # ------------------------------------------------------------------------------ 오류·경고

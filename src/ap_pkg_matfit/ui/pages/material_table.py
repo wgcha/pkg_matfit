@@ -356,6 +356,7 @@ class MaterialTable(QWidget):
         # 재료 제안 적용(단계 22 K2): 저장 전 범위 출처(키 → catalog|history), 기억할 별칭(재료 키 → family)
         self._pending_origins: dict[str, str] = {}
         self._remember: dict[str, str] = {}
+        self._renamed: dict[str, str] = {}                     # 저장 전에 이름을 바꾼 재료: 지금 이름 → 저장된 이름
         self.table.itemChanged.connect(self._edited)
         self.table.cellClicked.connect(lambda r, c: self._card_cell_clicked(r) if c == C_CARD else None)
         self.bounds.itemChanged.connect(self._bound_edited)
@@ -439,6 +440,7 @@ class MaterialTable(QWidget):
         self._user_fam_by.clear()
         self._pending_origins.clear()
         self._remember.clear()
+        self._renamed.clear()
         was, self._loading = self._loading, True
         try:
             for r in range(self.table.rowCount()):      # 고친 칸은 이제 저장본: 다음 다시 읽기는 기준값을 쓴다
@@ -931,6 +933,56 @@ class MaterialTable(QWidget):
         self._fit_card_column()
         self._fit_family_column()
         self._refresh_knowledge()
+
+    def renamed_from(self, material: str) -> str:
+        """저장 전에 `rename_material`로 이름을 바꾼 재료의 저장된 이름(안 바꿨으면 "")."""
+        return self._renamed.get(material, "")
+
+    def rename_material(self, old: str, new: str) -> None:
+        """재료 `old` 행을 `new`로 바꾸고 표에 있던 값·재료 종류·사용자 지정 범위·절대 한계를 `new`의 저장 전 편집으로 옮긴다
+        (`old`의 저장본은 그대로). 기본값 칸은 새 이름의 기본값을 쓴다. 저장된 재료카드 연결은 옮기지 않는다(값만). 이어서
+        `set_rows`로 다시 채운다."""
+        if old not in self.materials() or new in self.materials():
+            return
+        first = self._renamed.pop(old, old)
+        if first != new:                                        # 처음 이름으로 되돌리면 기록도 없다
+            self._renamed[new] = first
+        r = self._row_of(old)
+        mode = self._rows[r][1]
+        self._rows[r] = (new, mode)
+        cells = [self.table.item(r, c) for c in range(2, C_CARD)] if mode != RAW_MODE else []
+        self._loading = True
+        try:
+            for it in cells:                                    # 빈 칸은 사용자가 지운 칸만 옮긴다
+                if it is not None and it.data(Qt.UserRole) != "default" and it.text().strip():
+                    it.setData(Qt.UserRole, "user")
+        finally:
+            self._loading = False
+        fid = self.family_of(old)
+        if first == new or (fid and not self.family_of(new)):
+            self._user_fams[new] = fid
+            if old in self._user_fam_by:
+                self._user_fam_by[new] = self._user_fam_by[old]
+        self._user_fams.pop(old, None)
+        self._user_fam_by.pop(old, None)
+        if old in self._pending_cards:
+            self._pending_cards[new] = self._pending_cards.pop(old)
+
+        def moved(key: str) -> str:
+            return f"{new}.{key.partition('.')[2]}"
+
+        def keys(*maps: Mapping[str, Any]) -> list[str]:
+            return [k for k in {k: None for m in maps for k in m} if k.partition(".")[0] == old]
+        for key in keys(self._manual, self._user_bounds):
+            origin = self.origin_of(key)
+            self._user_bounds.pop(key, None)
+            self._pending_origins.pop(key, None)
+            self._user_bounds[moved(key)] = self._manual.pop(key, None)
+            if origin:
+                self._pending_origins[moved(key)] = origin
+        for key in keys(self._limits, self._user_limits):
+            self._user_limits.pop(key, None)
+            self._user_limits[moved(key)] = self._limits.pop(key, (None, None))
 
     def _fill_raw_row(self, r: int, card: CardInfo) -> None:
         """원본 카드 행: 값 칸을 잠그고 한 칸으로 합쳐 "카드 원본 사용 · <키워드>"를 보인다."""

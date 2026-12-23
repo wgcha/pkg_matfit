@@ -272,7 +272,7 @@ class ModelPage(QWidget):
         ce.leave, ce.unsaved, ce.discard = self._leave, self.unsaved_package, self._discard
         ce.edited.connect(lambda: self._pkg_edited())
         ce.checked.connect(lambda: self._pkg_issues_changed() if self._tape_side() else None)
-        ce.materials_changed.connect(self.refresh_materials)
+        ce.materials_changed.connect(self._coupon_materials_changed)
         ce.opened.connect(self._coupon_opened)
         ce.focused.connect(self.coupon_preview.diagram.set_focus_key)
         prow = QHBoxLayout()
@@ -364,9 +364,9 @@ class ModelPage(QWidget):
         return self.coupon_editor.coupon_id if self._tape_side() else self._pkg_id or ""
 
     def _sync_side(self) -> None:
-        """지금 쪽에 맞는 단추·제목·칸만 보인다. 쪽 단추는 고를 것이 둘일 때만(저장된 종류 + 지금 보는 쪽)."""
+        """지금 쪽에 맞는 단추·제목·칸만 보인다. 쪽 단추는 저장된 테이프 시편이 있거나 테이프 쪽을 볼 때만."""
         tape = self._tape_side()
-        both = len({k for k, has in self._has.items() if has} | {self._side}) > 1
+        both = tape or self._has["tape"]
         for key, b in self.side_buttons.items():
             b.setVisible(both)
             b.setChecked(key == self._side)
@@ -491,7 +491,7 @@ class ModelPage(QWidget):
         """실시간 검사(블록 모드·테이프 시편): 오류가 있으면 저장 단추를 끄고 첫 문구 + " 외 N건". 1블록 모드는 늘 켜짐."""
         tape = self._tape_side()
         issues = self.coupon_editor.errors if tape else self.package_editor.issues if self._blocks_on() else ()
-        opened = not tape or bool(self.coupon_editor.coupon_id)
+        opened = not tape or self.coupon_editor.saved() is not None
         self.pkg_save_btn.setEnabled(opened and not issues)
         self.material_table.setEnabled(opened)
         if issues:
@@ -558,7 +558,11 @@ class ModelPage(QWidget):
         """지금 쪽의 현재 값을 프로젝트에 저장(적층·테이프 시편 = 매니페스트 패키지, 가져온 모델 = 연결·장착면·배치)."""
         if self._tape_side():
             self.coupon_editor.sync_materials()          # 이름을 고치던 재료 칸 → 재료 표의 행
-            self._app.project_service.update_package(self.coupon_editor.package())
+            ps, gone = self._app.project_service, self.coupon_editor.coupon_id
+            if ps.load().package(gone) is None:          # 다른 곳에서 지운 시편을 말없이 되살리지 않는다
+                raise ValueError(f"시편 {gone}이(가) 프로젝트에 없습니다(다른 곳에서 지웠습니다). 필요하면 [새로 만들기]로 "
+                                 "다시 만드세요.")
+            ps.update_package(self.coupon_editor.package())
         elif self.kind_combo.currentData() == "imported":
             if not self.import_panel.apply():
                 raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
@@ -1029,6 +1033,20 @@ class ModelPage(QWidget):
             self.refresh_agent_band()
         except Exception:  # noqa: BLE001 - 알림 띠는 보조
             self.material_table.set_agent_proposals(0)
+
+    def _coupon_materials_changed(self, renamed: Sequence[tuple[str, str]]) -> None:
+        """시편의 재료 이름을 바꿨다((옛 이름, 새 이름), …): 새 이름이 프로젝트에 없는 재료면 표에 있던 값을 옮긴다. 이미 있는
+        재료면 그 재료의 값을 보인다(값은 이름으로 함께 쓴다)."""
+        mt = self.material_table
+        try:
+            m = self._app.project_service.load()
+            known = set(material_modes_in_use(m)) | {k.partition(".")[0] for k in m.baseline.as_dict()}
+        except Exception:  # noqa: BLE001 - 읽지 못하면 옮기지 않는다(표는 아래에서 다시 채운다)
+            known = {b for _a, b in renamed}
+        for old, new in renamed:
+            if new not in known or mt.renamed_from(old) == new:       # 뒤쪽: 방금 바꾼 이름을 되돌렸다
+                mt.rename_material(old, new)
+        self.refresh_materials()
 
     def _coupon_defaults(self) -> dict[str, dict[str, float]]:
         """테이프 시편 재료의 기본값(판 = 알루미늄, 테이프 = 참고값표 대표값). 참고값표를 못 쓰면 판만."""
