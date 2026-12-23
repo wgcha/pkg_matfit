@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout
 
 from ap_pkg_matfit.application.recipe_links import link_for
 from ap_pkg_matfit.application.scatter_service import representative_tag
-from ap_pkg_matfit.application.tape_fit import KIND_TEXT, CaseSenses, KeyNote, combine_senses, missing_coupon
+from ap_pkg_matfit.application.tape_fit import KIND_TEXT, LABELS, CaseSenses, KeyNote, combine_senses, missing_coupon
 from ap_pkg_matfit.domain.digest import sig4
 from ap_pkg_matfit.domain.knowledge.identify import ACTION_KO, FIXED_SOURCE_KO, FLAG_KO, REASON_KO, budget_cap
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
@@ -41,6 +41,12 @@ JUDGING = "이 데이터로 정할 수 있는 변수인지 계산하고 있습�
 ADVICE_TEXT = "변수 추천"
 BASIS_KO = {"doe": "최근 실행의 첫 DOE 결과", "prior": "참고값표·적층 계산", "rule": "참고값표 규칙"}
 FIX_FG = QColor(theme.TEXT_FAINT)          # 고정 추천 키(회색 — 체크는 직접 다시 켤 수 있다)
+
+
+def key_name(key: str) -> str:
+    """변수 창에 보일 이름. 테이프 변수에는 초기값 추정 창·재료 표와 같은 우리말 이름을 붙인다(`tape.coh_t0 · 수직 강도`)."""
+    ko = LABELS.get(key.rpartition(".")[2])
+    return f"{key} · {ko}" if ko else key
 
 
 def _reason_short(code: str) -> str:
@@ -185,9 +191,11 @@ class StagePickDialog(QDialog):
         opt_keys = {o.key for o in options}
         ok = [o for o in options if o.enabled]          # 재료 → 재료 모델 파라미터 순서 그대로
         off = [o for o in options if not o.enabled]
+        name_of = key_name if self._tape else str               # PKG 변수의 글은 그대로 둔다
+
         def label(o: Any) -> str:
             w = identifiability_warning(test, o.key)
-            return (f"{'⚠ ' if w else ''}{o.key}  [{o.unit}]  {o.lower:g} ~ {o.upper:g}"
+            return (f"{'⚠ ' if w else ''}{name_of(o.key)}  [{o.unit}]  {o.lower:g} ~ {o.upper:g}"
                     + f" ({SOURCE_KO.get(getattr(o, 'bounds_source', ''), '범위')})"
                     + ("" if o.has_baseline else "  · 기준값 없음"))
 
@@ -198,7 +206,7 @@ class StagePickDialog(QDialog):
         self._labels = {o.key: label(o) for o in ok}
         self._tips = {o.key: tip(o) for o in ok}
         krows = [(o.key, label(o), o.key in picked_keys, tip(o), True) for o in ok]
-        krows += [(o.key, f"{o.key}  —  {o.reason}" + ("  ⚠ 계획에 있음: 체크를 푸세요" if o.key in picked_keys else ""),
+        krows += [(o.key, f"{name_of(o.key)}  —  {o.reason}" + ("  ⚠ 계획에 있음: 체크를 푸세요" if o.key in picked_keys else ""),
                    o.key in picked_keys, o.description or "", False) for o in off]   # 회색(탐색 불가) 맨 아래
         krows += [(k, f"{k}  —  ⚠ {noun}에 없음(재료 이름·재료 모델이 바뀜)", True, "체크를 풀면 계획에서 뺍니다.")
                   for k in picked_keys if k not in opt_keys]

@@ -160,6 +160,7 @@ class ModelPage(QWidget):
         self._pkg_dirty = False                # PKG 칸 편집이 아직 [PKG 저장]되지 않음
         self._pkg_loading = False
         self._issue_msg = False                # PKG 메시지 줄이 실시간 검사 문구를 보이는 중
+        self._save_failed = False              # 마지막 [PKG 저장]·[시편 저장]이 값 오류로 막혔다
         # ---- PKG: 파라미터 적층(층 두께·재료) 또는 상세 .k 가져오기 중 택1. 한 번 만들어 모든 시험이 같이 쓴다.
         # ---- PKG 고르기·복사(단계 18 E0): 프로젝트 PKG 전부 중 하나를 편집기에 연다
         self._pkg_id: str | None = None        # 편집기에 연 PKG(없으면 첫 적층 PKG)
@@ -454,6 +455,9 @@ class ModelPage(QWidget):
     def _pkg_edited(self) -> None:
         if not self._pkg_loading:
             self._pkg_dirty = True
+        if self._save_failed and self._tape_side():       # 저장을 막은 값을 고치는 중이다(저장할 때 다시 검사한다)
+            self._save_failed = False
+            say(self.pkg_message, "", "neutral")
         self.refresh_steps()
         self._update_preview()
 
@@ -657,7 +661,9 @@ class ModelPage(QWidget):
         except Exception as e:  # noqa: BLE001
             # 표 입력 오류(ValueError)는 내용만 보여 준다("INTERNAL: ValueError:" 접두 없이)
             say(self.pkg_message, str(e) if type(e) is ValueError else describe_error(e), "danger")
+            self._save_failed = True
             return False
+        self._save_failed = False
         self.reload_project()
         alias_note, self._alias_note = self._alias_note, ""
         # 시험 패널에는 늘 알린다(별칭 기억 실패와 무관하게 시편은 저장됐다)

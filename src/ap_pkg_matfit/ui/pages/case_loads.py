@@ -725,8 +725,8 @@ class CaseLoadTable(QWidget):
         return cid
 
     def _add_combo_case(self) -> str | None:
-        """방법 화면 [하중 추가]: 고른 행이 있으면 그 하중을 복사(데이터·연결 비움)한 뒤 조건·PKG를 적용(`assign_case`),
-        없으면 조건의 새 케이스(`case_for_condition`, 시편 = `specimen_for(PKG)`) → 추가 → 자동 연결(`autolink_new_case`):
+        """방법 화면 [하중 추가]: 고른 행이 있으면 그 하중을 복사(데이터·연결 비움)한 뒤 조건·PKG를 적용(`assign_case`).
+        테이프에서 고른 조건·시편이 그 행과 다르면 ID는 행이 아니라 고른 조건·시편에서 짓는다. 고른 행이 없으면 조건의 새 케이스(`case_for_condition`, 시편 = `specimen_for(PKG)`) → 추가 → 자동 연결(`autolink_new_case`):
         확정된 조합이면 바로 연결, 아니면 "조합 m--p 미확정 — [시험 레시피 확정]" 안내."""
         from ap_pkg_matfit.application.recipe_links import link_for
         from ap_pkg_matfit.ui.view_models import describe_error
@@ -750,7 +750,9 @@ class CaseLoadTable(QWidget):
             taken = {c.case_id for c in m0.cases}
             specs = {sp.specimen_id for sp in m0.specimens}
             if src is not None and self._linkable(src):
-                cid = self.new_id.text().strip() or next_case_id(src.case_id, taken)
+                other = self._kind == "tape" and (src.condition_id != cond or self._case_package(src) != p)
+                cid = self.new_id.text().strip() or (self._combo_case_id(key, p, taken) if other
+                                                     else next_case_id(src.case_id, taken))
                 link = link_for(src)
                 case = replace(src, case_id=cid, dataset_id=None)
                 if link is not None:
@@ -762,8 +764,7 @@ class CaseLoadTable(QWidget):
                 copied = ""
                 note = self._join_stages(svc, cid, note)
             else:
-                stem = f"{key}_{p}"[:56]
-                cid = self.new_id.text().strip() or (stem if stem not in taken else next_case_id(stem, taken))
+                cid = self.new_id.text().strip() or self._combo_case_id(key, p, taken)
                 case = links.case_for_condition(self._kind, cond, cid, svc.specimen_for(p))
                 svc.add_case(case, join_stages=True)
                 added = cid
@@ -782,6 +783,12 @@ class CaseLoadTable(QWidget):
                          "warning" if assign_needs_confirm(note) or "못 함" in note else "success")
         self.cases_changed.emit(cid)
         return cid
+
+    @staticmethod
+    def _combo_case_id(key: str, package_id: str, taken: set[str]) -> str:
+        """조건·대상에서 지은 새 케이스 ID(`tape_std_enf`, 있으면 뒤에 번호)."""
+        stem = f"{key}_{package_id}"[:56]
+        return stem if stem not in taken else next_case_id(stem, taken)
 
     @staticmethod
     def _join_stages(svc: Any, case_id: str, note: str) -> str:

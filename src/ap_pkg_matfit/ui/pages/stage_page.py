@@ -58,6 +58,8 @@ RUN_STAGE_LOCKED_TIP = ("앞 단계 확정값을 받는 단계는 따로 실행�
                         "돌리세요.")
 # 테이프 케이스의 판 항복 응력 확인 안내(`tape_plan._beam_warnings`, 컴파일러가 앞에 케이스를 붙인다)
 _YIELD_NOTE = re.compile(r"케이스 (\S+): 판의 최대 응력이 약 (\d+) MPa로 계산됩니다 — .*")
+RUN_BLOCKED = ("검사 오류가 있어 실행하지 않았습니다. 아래 '검사'의 문제를 고친 뒤 다시 누르세요.",
+               "선택 단계에 검사 오류가 있어 실행하지 않았습니다")          # [이 계획으로 실행], [선택 단계만 실행]
 SPLIT_HOW = "한 종류의 단계만 남기고 저장 경로를 새 이름으로 바꿔 저장하면 됩니다."      # PKG 시험과 테이프 시험을 나누는 방법
 ADAPTIVE_TIP = "첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄"
 
@@ -723,7 +725,10 @@ class StagePage(QWidget):
         rel = self._save_recipe()
         if rel is None:
             return False
-        return self._validate(rel, "저장")
+        ok = self._validate(rel, "저장")
+        if ok and self.message.text() in RUN_BLOCKED and any(r.test in TAPE_TESTS for r in self.model.rows):
+            self.message.setText("")                 # 실행을 막던 오류를 고쳤다(PKG 계획의 화면은 그대로 둔다)
+        return ok
 
     # ---- [선택 Stage만 실행](예전 피팅 하위 탭 대신)
     def _stage_lock_ref(self, i: int) -> bool:
@@ -762,7 +767,7 @@ class StagePage(QWidget):
         self.picker.reload()
         target = draft.target_path
         if not self._validate(target, "선택 단계"):
-            self.message.setText("선택 단계에 검사 오류가 있어 실행하지 않았습니다")
+            self.message.setText(RUN_BLOCKED[1])
             theme.set_tone(self.message, "danger")
             return None
         try:
@@ -785,7 +790,7 @@ class StagePage(QWidget):
             self._show_verdict("실행할 단계가 없습니다. 계획 파일을 고르세요.", "계획 파일 없음", "warning")
             return None
         if not self.save_and_validate():
-            self.message.setText("검사 오류가 있어 실행하지 않았습니다. 아래 '검사'의 문제를 고친 뒤 다시 누르세요.")
+            self.message.setText(RUN_BLOCKED[0])
             theme.set_tone(self.message, "danger")
             return None
         try:

@@ -21,7 +21,7 @@ from ap_pkg_matfit.ui.pages.method_flow import MethodFlow, ModelEntry
 from ap_pkg_matfit.ui.pages.recipe_library_actions import RecipeLibraryActions
 from ap_pkg_matfit.ui.pages.recipe_steps import TODO
 from ap_pkg_matfit.ui.pages.tape_jig_editor import TapeJigEditor
-from ap_pkg_matfit.ui.pages.test_panel import PanelContext, TestPanelFrame
+from ap_pkg_matfit.ui.pages.test_panel import PanelContext, TestPanelFrame, say
 from ap_pkg_matfit.ui.tape_jig_diagram import TapeJigDiagram
 from ap_pkg_matfit.ui.tape_model import draw_side
 from ap_pkg_matfit.ui.widgets import make_canvas
@@ -93,6 +93,7 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
         self.set_diagram(TapeJigDiagram())
         self.setMinimumHeight(PANEL_MIN_HEIGHT)
         self.method_editor.edited.connect(self.refresh_diagram)
+        self.loads.edited.connect(self._clear_load_error)           # 저장할 때 다시 검사한다
         self.start_flow()
 
     def after_read(self) -> None:
@@ -176,8 +177,34 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
         """오른쪽에 보이는 시편 ID(시편 설계 탭으로 갈 때 이 시편을 연다)."""
         return self._shown_pkg or ""
 
+    # ================================================================ 고친 뒤에는 해결된 오류 글을 남기지 않는다
+    def _drop_fixed_failures(self) -> None:
+        """실패한 미리보기를 보고 지그나 시편을 고쳤으면 그 실패 표시를 내린다(맞게 고쳤는지는 다시 미리보아야 안다)."""
+        current, pkgs = self._current_method(), {p.package_id: p for p in self._packages}
+        old = [key for key in self._models if key[0] == self.method_id and key[1] in pkgs and current is not None
+               and not self._previews[key].passed and self._previews[key].key != cm.change_key(current, pkgs[key[1]])]
+        for key in old:
+            del self._models[key]
+        if not old:
+            return
+        if self.shown_package in {pid for _mid, pid in old}:
+            self.show_package(self.shown_package)
+        if self.message.property("tone") == "danger":
+            self.say("값을 바꿨습니다 — [미리보기]로 다시 확인하세요.")
+
+    def flush(self, why: str) -> bool:
+        ok = super().flush(why)
+        if ok:
+            self._clear_load_error()
+        return ok
+
+    def _clear_load_error(self) -> None:
+        if self.load_message.property("tone") == "danger":
+            say(self.load_message, "")
+
     # ================================================================ 시편이 없을 때: ②가 시편 설계 탭으로 보낸다
     def refresh_steps(self) -> None:
+        self._drop_fixed_failures()
         super().refresh_steps()
         if self.method() is not None and not self._packages:
             self.steps.set(1, TODO, f"{self.noun} 없음", "시편 설계 탭에서 DCB나 ENF 시편을 만드세요")

@@ -146,6 +146,7 @@ class MethodFlow:
         self._statuses: tuple[Any, ...] = ()           # 이 연결 종류의 조합 표(combo_table)
         self._issues_by: tuple[Any, ...] = ()          # 지금 방법 method_issues
         self._cases: tuple[Any, ...] = ()
+        self._flushed = ""                   # 마지막 `flush`가 먼저 저장한 편집([복사]·[새로 만들기]의 끝 글에 붙인다)
         self._packages: tuple[Any, ...] = ()
         self._previews: dict[tuple[str, str], cm.PackagePreview] = {}
         self._models: dict[tuple[str, str], list[ModelEntry]] = {}
@@ -404,7 +405,7 @@ class MethodFlow:
         """저장 안 된 지그 폼·그 밖의 폼(`flush_extra`)·하중 편집을 저장한다. 편집이 없거나 저장했으면 True, 값이 잘못돼 못 하면
         화면 값을 두고 경고한 뒤 False."""
         done: list[str] = []
-        self.clash_text = ""
+        self.clash_text = self._flushed = ""
         try:
             m = self.method()
             if m is not None and self.method_editor.dirty:
@@ -421,7 +422,7 @@ class MethodFlow:
             self.say(f"⚠ {why}: 편집을 저장하지 못해 화면 값을 그대로 둡니다 — {describe_error(e)}", "danger")
             return False
         if done:
-            note = self.clash_text
+            note, self._flushed = self.clash_text, " · ".join(done)
             self.say_done(f"{why}: 저장 안 된 편집을 먼저 저장했습니다({' · '.join(done)}).", "warning")
             self.clash_text = note                  # 이어지는 작업의 끝 글에도 붙인다(이 글은 곧 덮인다)
         return True
@@ -574,8 +575,9 @@ class MethodFlow:
         self._method_id = method.method_id
         self._read()
         self._show()
+        saved = f" 저장 안 된 편집을 먼저 저장했습니다({self._flushed})." if self._flushed else ""
         self.say_done(f"{done} — 대상 {self.noun} {', '.join(method.applies_to) or '없음'}. [미리보기] 뒤 "
-                      "[시험 레시피 확정].", "success")
+                      f"[시험 레시피 확정].{saved}", "success")
         return method.method_id
 
     def delete_method(self) -> bool:
