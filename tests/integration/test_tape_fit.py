@@ -1,0 +1,222 @@
+"""테이프 정적 케이스의 변수 판정과 초기값 추정(단계 27c 3-다, `application/tape_fit.py`). 데이터는 계산기로 만든 합성 곡선이다."""
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from ap_pkg_matfit.application import tape_fit
+from ap_pkg_matfit.application.tape_fit import combine_senses, missing_coupon, mode_law, suggested_params, tape_fit_for
+from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
+from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.materials import ParameterSet
+from ap_pkg_matfit.domain.tape_case import mode_of, tape_law
+from ap_pkg_matfit.domain.tape_static import build_assembly
+from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
+from tests.fixtures.tape_static import BASELINE, CASES, DCB, ENF, TRUTH, add_measured_dataset, make_tape_project, measured
+
+SOFT = {"tape.static_e": 1.0, "tape.coh_e": 1.0, "tape.coh_g": 0.35, "tape.coh_t0": 0.5, "tape.coh_s0": 0.4,
+        "tape.coh_g1c": 0.5, "tape.coh_g2c": 0.8}         # 연한 점착제 수준의 예시 값
+
+
+def register(app, case_id, x, y, kind=AxisKind.DISPLACEMENT):
+    unit = "mm" if kind == AxisKind.DISPLACEMENT else "s"
+    curve = CurveSeries(x, y, kind, AxisKind.FORCE, unit, "N", source_sha256=None, synthetic=True, label="r01")
+    app.project_service._register_dataset(case_id, [curve], BandSpec())  # noqa: SLF001 - 시험 보조
+
+
+@pytest.fixture
+def tape(tmp_path):
+    _fx, app = make_tape_project(tmp_path, datasets=False)
+    for cid, (kind, end) in CASES.items():
+        add_measured_dataset(app, cid, end, kind)
+    return app
+
+
+def _values(app):
+    return app.project_service.load().baseline.as_dict()
+
+
+def _estimate(app, coupon, values=None):
+    fit, m = tape_fit_for(app), app.project_service.load()
+    return fit.estimate(fit.coupon_cases(m.package(coupon), _values(app) if values is None else values))
+
+
+# ---------------------------------------------------------------- 재료 값 → 법칙
+
+@pytest.mark.parametrize("kind", [DCB, ENF])
+@pytest.mark.parametrize("drop", [(), ("coh_g",), ("coh_e", "coh_g")])
+def test_the_law_is_the_one_the_solver_deck_uses(tape, kind, drop):
+    """빈 강성을 채우는 규칙이 재료 모델(`plastic_erosion@1`)과 같다."""
+    recipe = tape.recipe_links.service("tape").confirm_combo("tape_std", kind)
+    values = {k: v for k, v in {**BASELINE, "tape.coh_fg1": 0.2, "tape.coh_fg2": 0.1}.items()
+              if k.partition(".")[2] not in drop}
+    model = PlasticErosion().resolve(ParameterSet.of(values), (("arm", "elastic"), ("tape", "cohesive")), "static")
+    fields = {m.material: dict(m.fields) for m in model.materials}["tape"]
+    want = mode_of(build_assembly(recipe.package.tape, recipe.jig), tape_law(fields))
+    got = mode_law(values, recipe.package.tape)
+    assert (got.modulus, got.strength, got.energy, got.fg) == pytest.approx((want.modulus, want.strength, want.energy, want.fg))
+
+
+# ---------------------------------------------------------------- 변수 판정
+
+def test_every_strength_and_energy_can_be_fitted_for_a_structural_adhesive(tape):
+    notes = tape_fit_for(tape).key_notes(list(CASES))
+    assert set(notes) == set(TRUTH) and all(n.can_fit for n in notes.values())
+
+
+def test_enf_cannot_fit_a_soft_adhesive(tape):
+    """연한 점착제의 ENF 곡선은 테이프의 강도와 파괴 에너지에 거의 영향을 받지 않는다."""
+    notes = combine_senses(tape_fit_for(tape).judge(list(CASES), {**BASELINE, **SOFT}))
+    assert notes["tape.coh_s0"].reason == "ENF로 정하기 어려움: 곡선이 거의 바뀌지 않음"
+    assert not notes["tape.coh_g2c"].can_fit
+    assert notes["tape.coh_g1c"].can_fit
+
+
+def test_a_case_that_cannot_be_judged_says_why_and_leaves_the_others(tmp_path):
+    _fx, app = make_tape_project(tmp_path, datasets=False)
+    add_measured_dataset(app, "dcb_1", 10.0, "dcb")
+    dcb, enf = tape_fit_for(app).judge(list(CASES))
+    assert dcb.senses and not dcb.error and enf.error == "시험 데이터가 없습니다"
+    assert set(tape_fit_for(app).key_notes(list(CASES))) == {"tape.coh_t0", "tape.coh_g1c"}
+
+
+def test_an_empty_tape_value_is_the_reason_in_plain_words(tape):
+    values = {k: v for k, v in _values(tape).items() if k != "tape.coh_t0"}
+    assert tape_fit_for(tape).judge(["dcb_1"], values)[0].error == "테이프 재료의 수직 강도가 비어 있습니다 — 시편 설계 탭에서 넣으세요"
+
+
+def test_one_case_that_can_fit_is_enough():
+    weak = tape_fit.ParamSense("strength", 0.001, "weak")
+    same = tape_fit.ParamSense("strength", 0.05, "correlated", "energy", 0.95)
+    good = tape_fit.ParamSense("strength", 0.05, "fit")
+    cases = [tape_fit.CaseSenses(f"c{i}", "enf", "tape", (s,)) for i, s in enumerate((weak, same, good))]
+    assert combine_senses(cases[1:2])["tape.coh_s0"].reason.endswith("파괴에너지 II 값을 바꿀 때와 곡선이 같은 모양으로 바뀜")
+    assert combine_senses(cases)["tape.coh_s0"].can_fit
+    assert not combine_senses(cases[:2])["tape.coh_s0"].can_fit
+
+
+def test_the_coupon_kinds_decide_the_suggested_params(tape):
+    assert tape_fit_for(tape).coupon_kinds() == {"dcb_1": "dcb", "enf_1": "enf"}
+    assert tape_fit_for(tape).coupon_kinds(["enf_1"]) == {"enf_1": "enf"}
+    assert suggested_params(["dcb"]) == {"coh_t0", "coh_g1c"} and suggested_params(["enf"]) == {"coh_s0", "coh_g2c"}
+    assert missing_coupon("tape.coh_t0", ["enf"]) == "DCB 시편 케이스가 있어야 정할 수 있음"
+    assert missing_coupon("tape.coh_t0", ["dcb"]) == missing_coupon("arm.sigma_y", []) == ""
+
+
+# ---------------------------------------------------------------- 초기값 추정
+
+@pytest.mark.parametrize("coupon", [DCB, ENF])
+def test_the_estimate_finds_the_values_that_made_the_curve(tape, coupon):
+    got = {v.key: v for v in _estimate(tape, coupon).values}
+    for key in set(got) & set(TRUTH):
+        assert got[key].can_fit and got[key].value == pytest.approx(TRUTH[key], rel=0.02)
+
+
+def test_a_noisy_dense_curve_stays_within_the_promise(tape):
+    """점 3000개, 잡음 1 %, 원점에서 조금 떨어진 시작: 파괴 에너지 5 %, 최대 응력 10 % 안."""
+    x, y = measured("dcb", 10.0)
+    d = np.linspace(0.004, 10.0, 3000)
+    p = np.interp(d, x, y) + 0.01 * y.max() * np.random.default_rng(3).normal(size=d.size)
+    register(tape, "dcb_1", d, p)
+    got = {v.key: v.value for v in _estimate(tape, DCB).values}
+    assert got["tape.coh_g1c"] == pytest.approx(TRUTH["tape.coh_g1c"], rel=0.05)
+    assert got["tape.coh_t0"] == pytest.approx(TRUTH["tape.coh_t0"], rel=0.10)
+
+
+def test_a_half_width_force_is_told(tape):
+    x, y = measured("dcb", 10.0)
+    register(tape, "dcb_1", x, y / 2)
+    assert any("반폭" in n for n in _estimate(tape, DCB).notes)
+
+
+def test_the_flat_ratio_of_the_material_is_used(tape):
+    out = _estimate(tape, DCB, {**_values(tape), "tape.coh_fg1": 0.3})
+    assert "평탄 비율 I는 맞추지 않고 0.3에 고정했습니다" in out.notes
+    assert out.values[1].value != pytest.approx(TRUTH["tape.coh_t0"], rel=0.05)
+
+
+def _second_case(app, factor):
+    """같은 시편의 두 번째 케이스: 하중이 factor배인 곡선."""
+    ps = app.project_service
+    ps.add_case(replace(ps.load().case("dcb_1"), case_id="dcb_2", dataset_id=None), join_stages=False)
+    x, y = measured("dcb", 10.0)
+    register(app, "dcb_2", x, y * factor)
+
+
+def test_several_cases_give_each_value_and_the_geometric_mean(tape):
+    _second_case(tape, 1.1)
+    out = _estimate(tape, DCB)
+    energy = next(v for v in out.values if v.key == "tape.coh_g1c")
+    (a, first), (b, second) = energy.by_case
+    assert (a, b) == ("dcb_1", "dcb_2") and first < second
+    assert energy.value == pytest.approx(math.sqrt(first * second))
+    assert any(n.startswith("dcb_1: 수직 강성") for n in out.notes)
+    assert sum(n.startswith("평탄 비율") for n in out.notes) == 1
+
+
+def test_cases_far_apart_are_told(tape):
+    _second_case(tape, 2.0)
+    assert any(n.startswith("파괴에너지 I: 케이스마다 추정값이") for n in _estimate(tape, DCB).notes)
+
+
+def test_a_case_that_fails_does_not_stop_the_others(tape):
+    _second_case(tape, 1.0)
+    x, y = measured("dcb", 10.0)
+    register(tape, "dcb_2", x, -y)
+    out = _estimate(tape, DCB)
+    assert [len(v.by_case) for v in out.values] == [1, 1, 1]
+    assert out.failed == ("dcb_2: 하중의 최댓값이 0보다 커야 합니다(부호가 반대인지 확인하세요)",)
+
+
+def test_the_same_question_is_not_computed_twice(tape, monkeypatch):
+    first = _estimate(tape, DCB)
+    monkeypatch.setattr(tape_fit, "estimate", None)
+    assert _estimate(tape, DCB) == first
+
+
+def test_a_dropped_estimate_stops_between_cases(tape):
+    _second_case(tape, 1.3)
+    fit, m = tape_fit_for(tape), tape.project_service.load()
+    assert fit.estimate(fit.coupon_cases(m.package(DCB), _values(tape)), lambda: True).values == ()
+
+
+# ---------------------------------------------------------------- 추정할 수 없는 이유
+
+def _why(app, coupon=DCB, package=None, values=None):
+    m = app.project_service.load()
+    with pytest.raises(MatfitError) as e:
+        tape_fit_for(app).coupon_cases(package or m.package(coupon), _values(app) if values is None else values)
+    return e.value.message
+
+
+def test_reasons_when_there_is_nothing_to_estimate(tmp_path):
+    _fx, app = make_tape_project(tmp_path, confirm=False, datasets=False)
+    assert "[시험 레시피 확정]을 누르세요" in _why(app)
+    for cid in CASES:
+        app.project_service.delete_case(cid)
+    assert _why(app).startswith("이 시편을 쓰는 케이스가 없습니다")
+
+
+def test_reasons_without_data_or_with_a_changed_coupon(tape, tmp_path):
+    _fx, bare = make_tape_project(tmp_path / "bare", datasets=False)
+    assert "시험 데이터가 없습니다" in _why(bare)
+    pkg = tape.project_service.load().package(DCB)
+    wide = replace(pkg, tape=replace(pkg.tape, width_mm=30.0), width_mm=30.0)
+    assert "확정 때와 다릅니다" in _why(tape, package=wide)
+    assert "판 재료의 탄성계수가 비어 있습니다" in _why(tape, values={k: v for k, v in BASELINE.items() if k != "arm.static_e"})
+
+
+def test_validation_cases_are_not_used(tape):
+    ps = tape.project_service
+    ps.update_case(replace(ps.load().case("dcb_1"), role="validation"))
+    assert "검증용뿐입니다" in _why(tape)
+
+
+def test_a_time_curve_is_refused_in_plain_words(tape):
+    x, y = measured("dcb", 10.0)
+    register(tape, "dcb_1", x / 100, y, AxisKind.TIME)
+    assert "하중–변위 곡선이 아닙니다" in _why(tape)
+    assert "하중–변위 곡선이 아닙니다" in tape_fit_for(tape).judge(["dcb_1"])[0].error
