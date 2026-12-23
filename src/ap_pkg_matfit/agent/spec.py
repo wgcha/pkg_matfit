@@ -43,7 +43,8 @@ class ToolSpec:
     tier: Tier
     since: str                      # 도입 toolset 버전
     handler: Handler                # data(JSON 직렬화 가능) 반환 또는 MatfitError
-    hints: Mapping[str, tuple[str, ...]] = MappingProxyType({})   # ErrorCode 값 → 다음에 부를 도구(결정적)
+    # ErrorCode 값 → 다음에 부를 도구(결정적). 기본값은 factory로: Python 3.11은 mappingproxy 기본값을 거부한다
+    hints: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
     deprecated_by: str | None = None
     core: bool = False              # `--toolset core`(자주 쓰는 도구 묶음)에도 낸다(A3 §10)
 
