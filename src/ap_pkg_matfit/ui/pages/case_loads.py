@@ -138,7 +138,7 @@ class CaseLoadTable(QWidget):
         self.add_btn.setToolTip("고른 행의 케이스(위치 조건·시험 레시피 연결)를 복사해 새 하중 케이스를 만듭니다. 시험 데이터는 "
                                 "비어 있으니 3. 시험 케이스·데이터에서 할당하세요. 표가 비었으면 기본 하중으로 만듭니다.")
         self.delete_btn = QPushButton("하중 삭제")
-        self.delete_btn.setToolTip("고른 행의 케이스를 삭제합니다(여러 행 가능, 최적화 계획의 단계에서도 뺍니다).")
+        self.delete_btn.setToolTip("고른 행의 케이스를 삭제합니다(여러 행 가능, 해석 계획의 단계에서도 뺍니다).")
         self.edit_row = QWidget()
         er = QHBoxLayout(self.edit_row)
         er.setContentsMargins(0, 0, 0, 0)
@@ -747,7 +747,7 @@ class CaseLoadTable(QWidget):
             joined = svc.join_stages(case_id).strip()
         except Exception as e:  # noqa: BLE001
             from ap_pkg_matfit.ui.view_models import describe_error
-            joined = f"최적화 계획의 단계에 넣지 못함: {describe_error(e)}"
+            joined = f"해석 계획의 단계에 넣지 못함: {describe_error(e)}"
         return " ".join(x for x in (note, joined) if x)
 
     @staticmethod
@@ -774,7 +774,7 @@ class CaseLoadTable(QWidget):
         if not ids:
             self.notice.emit("삭제할 행을 고르세요.", "neutral")
             return []
-        if not self.confirm(f"케이스 {', '.join(ids)}을(를) 삭제할까요? 이 케이스를 쓰는 최적화 계획의 단계에서도 함께 뺍니다"
+        if not self.confirm(f"케이스 {', '.join(ids)}을(를) 삭제할까요? 이 케이스를 쓰는 해석 계획의 단계에서도 함께 뺍니다"
                             "(시험 데이터 파일은 남습니다)."):
             return []
         svc = self._app.project_service

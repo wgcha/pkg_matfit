@@ -33,7 +33,7 @@ from ap_pkg_matfit.ui.view_models import describe_error
 
 VARIANT_COLUMNS = ("설계안", "PKG", "재료", "해석")
 MATERIAL_COLUMNS = ("재료 키", "PKG 기본", "이 설계안")
-CASE_COLUMNS = ("", "케이스", "시험", "조건", "하중", "시험 데이터", "조합 확정")
+CASE_COLUMNS = ("", "케이스", "시험", "조건", "하중", "시험 데이터", "PKG별 확정")
 V_LABEL, V_PKG, V_MAT, V_RUNS = range(4)
 M_KEY, M_DEFAULT, M_VARIANT = range(3)
 C_CHECK, C_CASE, C_TEST, C_COND, C_LOAD, C_DATA, C_COMBO = range(7)
@@ -43,15 +43,15 @@ SUBTITLE = ("최적화 없이 고른 재료로 바로 해석해 하중을 봅니
             "씁니다.")
 UNAVAILABLE = "가상검증을 쓸 수 없습니다"
 NO_LIBRARY_TIP = "재료카드 라이브러리를 쓸 수 없습니다"
-COMBO_LINK = "2. 모델에서 확정"
+COMBO_LINK = "2. 모델 탭에서 확정"
 MATERIAL_NOTE = "값 카드는 값을, 원본 카드는 원본을 이 설계안에만 씁니다. 다른 설계안·최적화·PKG는 그대로입니다."
 CASE_NOTE = ("⚠·✕ 칸은 실행에서 빠집니다(실행을 막지 않음). 지표는 고르지 않고 시험 종류별로 자동입니다(굽힘: 최대 하중·"
              "초기 강성·파손 변위, 충격: 최대 힘·충격량).")
-RUN_NOTE = ("설정은 바꾸면 자동 저장됩니다(저장 버튼 없음). 실행하면 5번 탭으로 이동하고, 결과는 6. 결과·리포트 › "
+RUN_NOTE = ("설정은 바꾸면 자동 저장됩니다(저장 버튼 없음). 실행하면 5. 실행·진행 상황 탭으로 이동하고, 결과는 6. 결과·리포트 › "
             "가상검증에 나옵니다.")
 USES = (("재료카드", "1. 환경 › 재료카드 라이브러리"), ("PKG(재료카드 적용 포함)", "2. 모델 › PKG"),
-        ("시험 레시피·조합 확정", "2. 모델 › 시험 탭"), ("케이스(조건·하중)", "3. 시험 케이스·데이터"))
-NOT_NEEDED = ("4 › 최적화의 Stage·최적화 실행·승인·Lock. 시험 데이터는 있으면 결과에서 겹쳐 비교합니다.")
+        ("시험 레시피·PKG별 확정", "2. 모델 › 시험 탭"), ("케이스(조건·하중)", "3. 시험 케이스·데이터"))
+NOT_NEEDED = ("4 › 최적화의 단계·최적화 실행·승인·결과 확정. 시험 데이터는 있으면 결과에서 겹쳐 비교합니다.")
 FLOW = ("[가상검증 실행] → 5. 실행·진행 상황 › 가상검증. 끝나면 6. 결과·리포트 › 가상검증.")
 _TONE_COLOR = {"success": theme.SUCCESS, "warning": theme.WARNING, "danger": theme.DANGER,
                "neutral": theme.TEXT_MUTED, "info": theme.ACCENT}
@@ -154,7 +154,7 @@ class VerifyPlanPanel(QWidget):
         self.add_variant_btn = QPushButton("+ 설계안")
         self.remove_variant_btn = QPushButton("− 설계안")
         # ---- ② 설계안 재료
-        self.materials_title = _heading("설계안의 재료", "바꾼 키만 표시가 달라집니다. 고르기 창은 PKG 재료 표와 같습니다.")
+        self.materials_title = _heading("설계안의 재료", "바꾼 재료만 표시가 달라집니다. 고르기 창은 PKG 재료 표와 같습니다.")
         self.materials_table = theme.Table(MATERIAL_COLUMNS, "PKG 재료가 없습니다.",
                                            max_widths={M_KEY: 160, M_DEFAULT: 380})
         self.materials_table.setSelectionMode(QAbstractItemView.NoSelection)
@@ -203,13 +203,13 @@ class VerifyPlanPanel(QWidget):
         fl.addWidget(self.materials_title)
         fl.addWidget(self.materials_table)
         fl.addWidget(_note(MATERIAL_NOTE))
-        fl.addWidget(_heading("시험 케이스", "3번 탭 케이스(조건·하중). 굽힘·충격 섞어도 됨, 시험 데이터 없어도 됨"))
+        fl.addWidget(_heading("시험 케이스", "3. 시험 케이스·데이터 탭의 케이스(조건·하중). 굽힘·충격 섞어도 됨, 시험 데이터 없어도 됨"))
         fl.addWidget(self.case_table)
         fl.addWidget(_note(CASE_NOTE))
         fl.addWidget(_heading("실행"))
         rrow = QHBoxLayout()
         rrow.setSpacing(8)
-        plab = QLabel("실행 프로필")
+        plab = QLabel("솔버 실행 설정")
         theme.muted(plab)
         rrow.addWidget(plab)
         rrow.addWidget(self.profile_combo)
@@ -535,7 +535,7 @@ class VerifyPlanPanel(QWidget):
             btn.setStyleSheet(f"QPushButton{{padding:1px 8px;min-height:0px;font-weight:400;color:{theme.TEXT_MUTED};"
                               "border:1px solid transparent;background:transparent;text-align:left;}"
                               f"QPushButton:hover{{border-color:{theme.BORDER_STRONG};}}")
-            btn.setToolTip("이 설계안에서만 이 재료 키의 카드를 바꿔 끼웁니다(PKG는 그대로).")
+            btn.setToolTip("이 설계안에서만 이 재료의 카드를 바꿔 끼웁니다(PKG는 그대로).")
             lay.addWidget(btn)
         if not lib_ok:
             btn.setEnabled(False)
@@ -561,7 +561,7 @@ class VerifyPlanPanel(QWidget):
         study = self._study
         checked = set(study.case_ids) if study is not None else set()
         labels = " · ".join(v.label for v in study.variants) if study is not None else ""
-        t.setHorizontalHeaderItem(C_COMBO, QTableWidgetItem(f"조합 확정 ({labels})" if labels else "조합 확정"))
+        t.setHorizontalHeaderItem(C_COMBO, QTableWidgetItem(f"PKG별 확정 ({labels})" if labels else "PKG별 확정"))
         root = Path(self._app.project_root)
         self._loading = True
         try:
@@ -613,7 +613,7 @@ class VerifyPlanPanel(QWidget):
             cells = self._case_cells(cid) if cid in checked else []
             if not cells:
                 lab.setText("—")
-                lab.setToolTip("체크한 케이스만 조합 상태를 봅니다." if cid not in checked else "")
+                lab.setToolTip("체크한 케이스만 확정 상태를 봅니다." if cid not in checked else "")
                 lab.setProperty("plain", "—")
                 continue
             parts, plain, tips = [], [], []
@@ -881,7 +881,7 @@ class VerifyPlanPanel(QWidget):
 
     def _profile_tip(self) -> None:
         pid = str(self.profile_combo.currentData() or "") or self._project_default()
-        tip = "가상검증을 실행할 실행 프로필. '(기본)'은 1. 환경의 프로젝트 기본을 따라갑니다."
+        tip = "가상검증을 실행할 솔버 실행 설정. '(기본)'은 1. 환경의 프로젝트 기본을 따라갑니다."
         cat = getattr(self._app, "profile_catalog", None)
         try:
             p = cat.execution(pid) if cat is not None and pid else None
@@ -1060,7 +1060,7 @@ class VerifyPlanPanel(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
         self._saved_hash = study_hash(normalized(self._study))
-        self._say(f"제출됨: {run_id}. 5. 실행·진행 상황 › 가상검증에서 진행을 봅니다.", "success")
+        self._say(f"실행 요청됨: {run_id}. 5. 실행·진행 상황 › 가상검증에서 진행을 봅니다.", "success")
         self.submitted.emit(run_id)
         return run_id
 

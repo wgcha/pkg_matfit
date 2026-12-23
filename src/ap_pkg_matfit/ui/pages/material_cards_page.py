@@ -474,7 +474,7 @@ class MaterialCardsPanel(QWidget):
         theme.muted(note)
         # 열 폭 상한: 1280 폭에서 5열이 가로 스크롤 없이 들어가게(긴 판정 글은 줄임표 + 툴팁)
         self.kinds_table = theme.Table(["종류", "판정", "PKG 재료 표", "최적화", "가상검증"], "",
-                                       max_widths={1: 280, 2: 170, 3: 150})
+                                       max_widths={1: 220, 2: 170, 3: 150})
         for r, (k, judge, pkg, opt, verify) in enumerate((
                 ("value", "MAT_001 · MAT_024 이선형 · 이 프로그램 경화식(+ADD_EROSION)",
                  "값을 채움 · 고칠 수 있음", "초기값·피팅 가능", "✓"),

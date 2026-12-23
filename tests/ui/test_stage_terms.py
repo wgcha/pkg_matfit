@@ -29,4 +29,5 @@ def test_stage_table_shows_plain_terms_and_keeps_stored_values(make_window, proj
     assert page.model.rows[0].lock_confirmation == "manual"
     assert any(st.get("lock_confirmation") == "manual" for st in page.model.to_recipe()["stages"])
     assert page.add_btn.text() == "+ 단계 추가"
-    assert [page.sub_tabs.tabText(i) for i in range(page.sub_tabs.count())] == ["최적화 단계 표", "이 단계만 실행"]
+    assert [page.mode_tabs.tabText(i) for i in range(page.mode_tabs.count())] == ["최적화", "가상검증"]
+    assert page.run_stage_btn.text() == "선택 단계만 실행"

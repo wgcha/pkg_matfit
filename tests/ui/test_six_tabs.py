@@ -71,9 +71,9 @@ def test_button_names_follow_results(make_window):
     rep = p["report"]
     assert not hasattr(rep, "refresh_btn") and rep.publish_btn.text() == "물성 카드 내보내기"
     assert not hasattr(rep, "library") and not hasattr(rep, "study")          # 옛 6번 하위 탭(19b §5.3)
-    assert p["stage"].run_stage_btn.text() == "선택 Stage만 실행"
+    assert p["stage"].run_stage_btn.text() == "선택 단계만 실행"
     assert (p["verify_plan"].run_btn.text(), p["verify_runs"].cancel_btn.text(), p["verify_runs"].resume_btn.text()) \
-        == ("가상검증 실행", "취소", "재개")
+        == ("가상검증 실행", "취소", "이어서 실행")
 
 
 def test_data_tab_cp949_trim_preview_and_import(make_window, project, tmp_path, recwarn):

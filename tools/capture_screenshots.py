@@ -1384,7 +1384,7 @@ def verify_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     auto.refresh_runs()
     print("47g 목록:", auto.run_ids(), "가상검증:", rid in auto.run_ids())
     # 기존 RunPanel 최소 폭(약 930 px, 단계 19 B 전과 같음) 때문에 1280 폭에서는 왼쪽 실행 목록이 좁아 가로 스크롤된다.
-    snap(win, "47g_run_optimize_list", 1.2, allow=("시작(UTC)",))
+    snap(win, "47g_run_optimize_list", 1.2, allow=("시작 시각",))
 
     # 47h 1. 환경 › 재료카드 라이브러리: '가상검증' 열·칩, 덮어쓰기에 쓴 카드의 쓰임
     env = win.pages["env"]

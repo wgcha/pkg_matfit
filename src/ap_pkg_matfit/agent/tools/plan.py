@@ -1,7 +1,7 @@
 """계획 도구(단계 20 A2 §9.3, since 0.5.0): `fit_key_options`(R0, core)·`plan_validate`(R0, core)·`bounds_set`(R1)·
 `plan_draft`(R1, core).
 
-- `fit_key_options`: 4. 최적화 계획 피팅 키 후보(`ProjectService.fit_key_options`) + 키별 `nondefault`(§9.7.2 BOUNDS).
+- `fit_key_options`: 4. 해석 계획 › 최적화 피팅 키 후보(`ProjectService.fit_key_options`) + 키별 `nondefault`(§9.7.2 BOUNDS).
 - `plan_validate`: `RunService.compile_plan`(제출과 같은 컴파일) → Stage 요약·비용 추정(`agent_policy.plan_jobs`·
   `estimate`, 원문 `plan_estimate`를 대신)·정책 미리보기(`agent_policy.evaluate`, 잠금·장부 기록 없음)·플래그
   (`NONDEFAULT_*` + `STALE_RECIPE:<case>`). 컴파일 실패는 오류가 아니라 `valid: false` + `issues`.
@@ -255,7 +255,7 @@ FIT_KEY_OPTIONS = ToolSpec(
         "package_id": id_prop("이 PKG의 재료만(생략하면 프로젝트 모든 PKG의 재료)")}, ["role"]),
     hints=_hints(NOT_FOUND=("project_overview",)),
     description=(
-        "화면: 4. 최적화 계획. 피팅(탐색)할 수 있는 피팅 변수 후보를 준다: keys[{key(<재료>.<파라미터>), unit, lower, upper"
+        "화면: 4. 해석 계획 › 최적화. 피팅(탐색)할 수 있는 피팅 변수 후보를 준다: keys[{key(<재료>.<파라미터>), unit, lower, upper"
         "(지금 탐색 범위), enabled, reason(탐색할 수 없는 이유, enabled=false일 때), has_baseline(기준값 있음), role, "
         "bounds_source(auto 초기값 기준·manual 사용자 지정·model 모델 한계·limit 절대 한계), nondefault(탐색 범위가 자동 "
         "범위와 다름 = 결과 요약 NONDEFAULT_BOUNDS 플래그), 참고값표 항목이 있는 변수만 catalog_range·catalog_limit(일반 "
@@ -412,7 +412,7 @@ BOUNDS_SET = ToolSpec(
     }),
     hints=_hints(INVALID_INPUT=("fit_key_options",), CONFLICT=("project_overview",)),
     description=(
-        "화면: 4. 최적화 계획(R1, 기대 해시 필수). 피팅 변수의 탐색 범위(bounds)·절대 한계(limits)를 지금 프로젝트 값에 "
+        "화면: 4. 해석 계획 › 최적화(R1, 기대 해시 필수). 피팅 변수의 탐색 범위(bounds)·절대 한계(limits)를 지금 프로젝트 값에 "
         "병합한다(clear_* 먼저, 그다음 덮어쓰기; 준 변수만 바뀜). 쓰기 전에 모두 검사하고 하나라도 틀리면(모르는 변수·"
         "하한≥상한·모델 한계 밖·초기값이 범위 밖) 아무것도 쓰지 않는다. 기본 탐색 범위는 초기값(기준값) ×0.5~×2(비율 "
         "계수) 또는 ±0.3(비중 계수)이다. 기본과 다른 범위·한계는 허용되지만 결과 요약에 NONDEFAULT_BOUNDS:<key>로 "
@@ -527,7 +527,7 @@ PLAN_VALIDATE = ToolSpec(
                  "description": "recipe = 최적화 실행, model_only = 모델 생성만(해석 0건)"}}, ["recipe_path"]),
     hints=_hints(NOT_FOUND=("plan_draft",), INVALID_INPUT=("plan_draft",)),
     description=(
-        "화면: 4. 최적화 계획(읽기, 실행 요청 전 확인). 계획 파일을 실행 요청과 똑같이 검사해 본다(파일·실행을 만들지 않음). "
+        "화면: 4. 해석 계획 › 최적화(읽기, 실행 요청 전 확인). 계획 파일을 실행 요청과 똑같이 검사해 본다(파일·실행을 만들지 않음). "
         "data: valid(검사 통과), issues[{code, path, message, severity}](실패면 오류 목록, 성공이면 경고), "
         "recipe_sha256(계획 파일 식별값), plan_hash, profile_id, stages[{stage_id, kind, test_id, cases, keys 피팅 변수, "
         "max_evaluations 최대 시도 횟수, wave 실행 차례, optimizer 탐색 방법, objective_id, gate_profile 합격 기준 세트, "
@@ -724,7 +724,7 @@ PLAN_DRAFT = ToolSpec(
     }, ["recipe_id", "stages"]),
     hints=_hints(INVALID_INPUT=INVALID_HINTS, NOT_FOUND=("plan_validate",), CONFLICT=("project_overview",)),
     description=(
-        "화면: 4. 최적화 계획(R1, 기대 해시 필수). 단계 초안으로 계획 파일 recipes/agent_<recipe_id>.yaml을 만들거나 "
+        "화면: 4. 해석 계획 › 최적화(R1, 기대 해시 필수). 단계 초안으로 계획 파일 recipes/agent_<recipe_id>.yaml을 만들거나 "
         "덮어쓰고 바로 검사한다. 합격 기준은 사람만 바꾼다: 단계의 gate·gate_policy·gate_profile·objective와 publish는 "
         "입력에 없고(주면 INVALID_INPUT) 시험 종류 기본 목적함수·합격 기준 세트, 기준 미달 시 멈춤(stop), 내보내기 "
         "manual(수동)을 쓴다 — 바꿔야 하면 request_human_action(kind change_acceptance). 생략 기본: cases = 그 시험의 "

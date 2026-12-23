@@ -295,7 +295,7 @@ FIT_ADVISE = ToolSpec(
         ["stage_id"]),
     hints=_hints(NOT_FOUND=("fit_key_options",), INVALID_INPUT=("fit_key_options",)),
     description=(
-        "화면: 4. 최적화 계획. 어느 변수를 피팅(fit)하고 어느 변수를 고정(fix)할지 추정 추천(K3). run_id = 그 실행 단계의 "
+        "화면: 4. 해석 계획 › 최적화. 어느 변수를 피팅(fit)하고 어느 변수를 고정(fix)할지 추정 추천(K3). run_id = 그 실행 단계의 "
         "첫 DOE 민감도, 없으면 같은 단계·시험·케이스의 최근 실행 첫 DOE 결과(doe) → 과거 기록 근거(prior) → 규칙(rule). "
         "data: basis, n_samples, r_eff(데이터로 정할 수 있는 변수 수 추정), cap, budget(시도 횟수 한도), keys[{key 변수, "
         "action fit|fix|either, reasons, delta, delta_ci, cr, share, fixed_value, fixed_source baseline|history|catalog "
