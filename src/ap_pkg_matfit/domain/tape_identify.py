@@ -18,7 +18,7 @@ from .errors import ErrorCode, MatfitError
 from .tape_beam import BeamCase, beam_curve, initial_stiffness
 
 NAMES: tuple[str, ...] = ("modulus", "strength", "energy", "fg")
-_LABELS = {"modulus": "강성 계수", "strength": "최대 응력", "energy": "파괴 에너지", "fg": "평탄 구간 몫 fg"}
+_LABELS = {"modulus": "강성 계수", "strength": "최대 응력", "energy": "파괴 에너지", "fg": "평탄 구간 비율 fg"}
 
 IDENTIFY_STEPS = 40                # 분할은 계산기 기본값(60분할은 뻣뻣한 접착제에서 분할 오차가 민감도로 보인다)
 CHANGE = 1.1                       # 민감도를 볼 때 값에 곱하고 나누는 비
@@ -270,7 +270,7 @@ def _starts(case: BeamCase, d: np.ndarray, p: np.ndarray, slope: float) -> list[
 def estimate(case: BeamCase, displacement: np.ndarray, force: np.ndarray, *, fg: float = 0.3) -> BeamEstimate:
     """측정한 하중–변위 곡선에서 강성 계수·최대 응력·파괴 에너지의 초기값을 찾는다(`fg`는 고정)."""
     if not 0 <= fg < 1:
-        raise _invalid(f"평탄 구간 몫 fg는 0 이상 1 미만이어야 합니다: {fg:g}")
+        raise _invalid(f"평탄 구간 비율 fg는 0 이상 1 미만이어야 합니다: {fg:g}")
     d, p = _measured(displacement, force)
     peak, end = float(p.max()), float(d[-1])
     slope = _first_slope(d, p)
