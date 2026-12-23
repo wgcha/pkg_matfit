@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.materials import ParameterSet
+from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.specimens import CaseSpec, Specimen
 
 from .bend_recipes import BendMethod, BendMethodCondition
@@ -101,7 +102,7 @@ def _recipe(template_id: str, stages: str, profile: str, package: str = "pkg_a")
 
 # ---------------------------------------------------------------- CHIT (단계 8 Q5)
 
-CHIT_RIG_ID = "chit_standin"
+CHIT_RIG_ID = STANDIN_RIG_ID
 CHIT_METHOD_ID = "chit_rear_comp"       # CHIT 템플릿 시험 레시피(방법): rear·compression, applies_to (pkg_pop,)
 CHIT_PACKAGE = PackageSpec("pkg_pop", 14.0, 14.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc")))
 # 예시 케이스(2.5·3.2 m/s). 템플릿은 만들지 않는다(12-11 결정: 사용자가 만든 조건만 케이스).
@@ -168,7 +169,7 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
             _recipe("bending_3point", _STATIC_STAGE, profile)),
         ProjectTemplate(
             "chit_impact", "CHIT 충격 피팅(표준 소형 충격)",
-            "표준 소형 충격 시험기(chit_standin)를 가져와 rear·compression 시험 레시피를 확정한다. 케이스는 만들지 않으며, "
+            f"표준 소형 충격 시험기({CHIT_RIG_ID})를 가져와 rear·compression 시험 레시피를 확정한다. 케이스는 만들지 않으며, "
             "3. 시험 데이터에서 추가한 CHIT 케이스로 emc.static_e를 탐색한다.",
             CHIT_PACKAGE, (spec_pop,), (), base, _BOUNDS_IMPACT,
             _recipe("chit_impact", _CHIT_STAGE, profile, package="pkg_pop")),

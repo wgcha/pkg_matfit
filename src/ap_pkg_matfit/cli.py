@@ -22,6 +22,7 @@ from ap_pkg_matfit.agent.toolset import TOOLSETS, build_toolset
 from ap_pkg_matfit.agent.workspace import AgentWorkspace
 from ap_pkg_matfit.application.agent_policy import load_policy
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
+from ap_pkg_matfit.application.cohesive_check import CHECK_FILE, missing_values
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.migrate_v1 import MigrationProgress, plan_lines, progress_text, result_lines
 from ap_pkg_matfit.application.ports import CardMeta, ImportSpec, MaterialQuery
@@ -29,7 +30,7 @@ from ap_pkg_matfit.application.project_service import PROJECT_FILE
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
 from ap_pkg_matfit.bootstrap import (
-    App, AppOverrides, build_agent_host, build_app, build_knowledge, build_material_cards,
+    App, AppOverrides, build_agent_host, build_app, build_cohesive_check, build_knowledge, build_material_cards,
     build_user_settings_reader, build_v1_migration, is_frozen, update_waiting, user_settings_dir,
 )
 from ap_pkg_matfit.domain import units as U
@@ -649,6 +650,64 @@ def _cmd_material_unlink(args: argparse.Namespace, out: _Out) -> int:
     _material_app(args).project_service.clear_material_card(args.material)
     out.emit({"material": args.material, "unlinked": True}, f"재료카드 연결 해제: {args.material}")
     return 0
+
+
+# ------------------------------------------------------------------ 점착 요소 1개 확인(단계 26 §9)
+
+def _number_items(items: Sequence[str]) -> dict[str, float]:
+    """`이름=값` 목록 → 숫자 표."""
+    out: dict[str, float] = {}
+    for item in items:
+        name, sep, val = item.partition("=")
+        try:
+            if not (sep and name.strip()) or name.strip() in out:
+                raise ValueError
+            out[name.strip()] = float(val)
+        except ValueError as e:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"이름=숫자 형식이고 이름은 한 번씩만 써야 합니다: {item!r}") from e
+    return out
+
+
+def _cmd_cohesive_deck(args: argparse.Namespace, out: _Out) -> int:
+    folder = Path(args.out).resolve()
+    svc = build_cohesive_check(folder)
+    values = svc.values(args.family or "", _number_items(args.set))
+    miss = missing_values(values)
+    if miss:
+        _err(ErrorCode.INVALID_INPUT, f"필수 값이 없습니다: {', '.join(miss)} — --set 이름=값 으로 넣으세요")
+        return 2
+    plan = svc.write(svc.plan(values, args.thickness, args.rate, args.family or ""))
+    lines = [f"확인 덱: {folder}(두께 {plan.thickness_mm:g} mm)"]
+    lines += [f"{c.name}\t최대 응력 {c.max_stress_mpa:.4g} MPa\t파괴 에너지 {c.fracture_energy_n_mm:.4g} N/mm\t"
+              f"속도 {c.velocity_mm_s:.4g} mm/s\t끝 시각 {c.end_time_s:.4g} s\t추정 스텝 {c.steps:,}" for c in plan.cases]
+    lines += [f"주의: {w}" for w in plan.warnings]
+    lines.append("각 폴더에서 LS-DYNA로 main.k를 돌린 뒤 matfit cohesive compare 로 비교하세요")
+    out.emit({"folder": str(folder), "check": CHECK_FILE, **to_jsonable(plan)}, lines)
+    return 0
+
+
+def _cmd_cohesive_compare(args: argparse.Namespace, out: _Out) -> int:
+    """통과 0. 실패한 케이스가 있거나 결과가 하나도 없으면 1(결과가 없는 케이스만으로는 실패가 아니다)."""
+    rows = build_cohesive_check(Path(args.folder).resolve()).compare()
+    lines = ["케이스\t판정\t초기 강성 결과/기댓값(MPa/mm)\t최대 응력 결과/기댓값(MPa)\t파괴 에너지 결과/기댓값(N/mm)\t"
+             "일 곡선 최대 차이\t이유"]
+    for c, r in rows:
+        if r.stress_error is None:
+            lines.append(f"{c.name}\t{'결과 없음' if r.status == 'missing' else '실패'}\t\t\t\t\t"
+                         f"{'' if r.status == 'missing' else r.message}")
+            continue
+        stiff = "-" if r.stiffness_error is None else (
+            f"{r.initial_stiffness_mpa_mm:.4g} / {c.initial_stiffness_mpa_mm:.4g} ({r.stiffness_error:+.2%})")
+        lines.append(f"{c.name}\t{'통과' if r.status == 'pass' else '실패'}\t{stiff}\t"
+                     f"{r.max_stress_mpa:.4g} / {c.max_stress_mpa:.4g} ({r.stress_error:+.2%})\t"
+                     f"{r.fracture_energy_n_mm:.4g} / {c.fracture_energy_n_mm:.4g} ({r.energy_error:+.2%})\t"
+                     f"{r.curve_error:.2%}\t{r.message}")
+    states = {r.status for _c, r in rows}
+    ok = "pass" in states and "fail" not in states
+    if "pass" not in states and "fail" not in states:
+        lines.append("결과 파일(binout* 또는 glstat)이 하나도 없습니다 — 각 케이스 폴더에서 main.k를 돌린 뒤 다시 비교하세요")
+    out.emit({"passed": ok, "cases": [{"expected": to_jsonable(c), "result": to_jsonable(r)} for c, r in rows]}, lines)
+    return 0 if ok else 1
 
 
 # ------------------------------------------------------------------ 재료 지식 카탈로그(단계 22 K1)
@@ -1302,6 +1361,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp = leaf(mat, "unlink", _cmd_material_unlink, "재료 키의 카드 연결 해제(기준값 유지)")
     sp.add_argument("material")
     sp.add_argument("--library", default=None)
+
+    coh = group("cohesive", "점착 요소(*MAT_240) 요소 1개 확인 덱(단계 26)")
+    sp = leaf(coh, "deck", _cmd_cohesive_deck, "인장·전단 확인 덱 쓰기(값 = 재료 계열 대표값 ← --set)")
+    sp.add_argument("--out", required=True, help="덱을 쓸 폴더(새 폴더 또는 전에 이 명령으로 만든 폴더)")
+    sp.add_argument("--thickness", required=True, type=float, help="점착층 두께 mm")
+    sp.add_argument("--family", default=None, help="재료 계열 ID(예: polymer.psa)")
+    sp.add_argument("--set", nargs="+", action="extend", default=[], metavar="NAME=VALUE",
+                    help="재료 값(예: coh_g2c=2.0), 계열 대표값보다 앞선다")
+    sp.add_argument("--rate", type=float, default=None, help="변형률 속도 1/s: 속도 항을 켠 덱 두 개를 더한다")
+    sp = leaf(coh, "compare", _cmd_cohesive_compare, "돌린 결과(binout*·glstat)를 기댓값과 비교(최대 응력·파괴 에너지·일 곡선 "
+                                                       "2 %%, 초기 강성 5 %%)")
+    sp.add_argument("folder")
 
     kn = group("knowledge", "재료 계열 카탈로그·물리 타당성(단계 22)")
     sp = leaf(kn, "families", _cmd_knowledge_families, "병합 카탈로그 family 목록 또는 한 family 상세 + 층 상태")

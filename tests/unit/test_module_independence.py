@@ -184,3 +184,54 @@ def test_knowledge_service_is_only_way_ui_reads_catalog():
     v = _violations(lambda m: m.startswith("ap_pkg_matfit.ui"),
                     lambda m, n: _hits(n, "ap_pkg_matfit.infrastructure.files.knowledge_files"))
     assert not v, v
+
+
+# ---- 단계 25: 시험 레시피 라이브러리(§4) — 저장소·서비스는 종류를 모르고, 시험 레시피 모듈은 라이브러리를 모른다
+
+_APP = "ap_pkg_matfit.application"
+_RECIPE_LIBRARY = tuple(f"{_APP}.{m}" for m in ("recipe_library", "recipe_library_store", "recipe_library_kinds"))
+
+
+def test_recipe_library_modules_independent():
+    methods = (f"{_APP}.bend_recipes", f"{_APP}.rig_recipes")
+    v = _violations(lambda m: m in (f"{_APP}.recipe_library", f"{_APP}.recipe_library_store"),
+                    lambda m, n: any(_hits(n, b) for b in (*methods, "ap_pkg_matfit.domain.chit_spec")))
+    v += _violations(lambda m: m == f"{_APP}.recipe_library_store",         # 저장소는 방법·프로젝트·어댑터를 모른다
+                     lambda m, n: any(_hits(n, f"{_APP}.{b}") for b in (
+                         "recipe_library", "recipe_library_kinds", "project_service", "recipe_links", "rig_library")))
+    v += _violations(lambda m: m == f"{_APP}.recipe_library_kinds",         # 어댑터는 저장소·서비스를 모른다
+                     lambda m, n: any(_hits(n, b) for b in _RECIPE_LIBRARY[:2]))
+    known = (*methods, *(f"{_APP}.{m}" for m in ("recipe_links", "recipe_combos", "rig_library", "rig_service")))
+    v += _violations(lambda m: m in known, lambda m, n: any(_hits(n, b) for b in _RECIPE_LIBRARY))
+    assert not v, v
+
+
+def test_recipe_library_service_does_not_name_kinds_or_method_fields():
+    """`recipe_library.py`에 종류 이름과 방법 DTO의 칸 이름(공통 칸 제외)이 나오면 새 종류를 더할 때 고쳐야 한다."""
+    from dataclasses import fields
+
+    from ap_pkg_matfit.application.recipe_library_kinds import RECIPE_LIBRARY_KINDS
+
+    kinds = RECIPE_LIBRARY_KINDS.all()
+    own = {f.name for k in kinds for f in fields(k.method_type)} - {n for k in kinds for n in k.skip}
+    own -= {"rig"}                  # 어댑터 메서드 `kind.rig(...)`·계획 DTO의 칸 이름
+    tree = ast.parse((PKG / "application" / "recipe_library.py").read_text(encoding="utf-8"))
+    bad = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and node.value in {k.kind for k in kinds} | own:
+            bad.append(f"{node.lineno} {node.value!r}")
+        if isinstance(node, ast.Attribute) and node.attr in own:
+            bad.append(f"{node.lineno} .{node.attr}")
+        if isinstance(node, ast.keyword) and node.arg in own:
+            bad.append(f"{node.lineno} {node.arg}=")
+    assert {"conditions", "chit", "mesh_id"} <= own and not bad, bad
+
+
+def test_standin_rig_id_is_written_in_one_place():
+    """내장 대역 시험기 ID는 `domain/rig.py`의 상수 하나만 쓴다(화면·조립·템플릿·라이브러리가 import한다)."""
+    from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
+
+    where = [str(py.relative_to(PKG)).replace("\\", "/") for py in sorted(PKG.rglob("*.py"))
+             for node in ast.walk(ast.parse(py.read_text(encoding="utf-8")))
+             if isinstance(node, ast.Constant) and node.value == STANDIN_RIG_ID]
+    assert where == ["domain/rig.py"]

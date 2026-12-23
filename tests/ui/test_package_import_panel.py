@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import pytest
 
-from ap_pkg_matfit.ui.pages.chit_panel import STANDIN_ID, ChitPanel
+from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
+from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.package_import_panel import KEEP_TEXT, MOUNT_COLOR, PackageImportPanel
 from tests.fixtures.chit_project import make_chit_project
 from tests.fixtures.package_models import synthetic_package_bytes
@@ -123,7 +124,7 @@ def test_chit_panel_previews_imported_package(qapp, chit_app, pkg_file, pump):
     p.show()
     try:
         p.show_tab("jig")
-        p.select_rig(STANDIN_ID, show=False)
+        p.select_rig(STANDIN_RIG_ID, show=False)
         p.set_load("compression", "rear")
         p.new_id_edit.setText("t_imp")
         assert p.new_method() == "t_imp", p.message.text()

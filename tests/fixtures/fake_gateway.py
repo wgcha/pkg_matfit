@@ -2,6 +2,11 @@
 
 제출하면 올라온 `main.k`로 가짜 LS-DYNA(`fake_lsdyna.py`)를 바로 돌려 결과 폴더를 만들고, 상태는 폴링마다
 PENDING ×`pending_polls` → RUNNING ×`running_polls` → COMPLETED/FAILED로 넘어간다. `hold=True`면 PENDING에 머문다.
+
+단계 23 감시자 시험용 장애: `ghost_next`(다음 n개 잡은 `ghost_state`에 머묾 = SLURM에 안 넘어간 잡),
+`prefix_states`(새 잡 상태 앞에 붙임), `post_faults`(제출 POST 응답 끊김·5xx), `list_api`(`GET /api/jobs` 목록,
+`list_upload_ids=False`면 항목에 upload_id 없음),
+`slurm_field`(응답에 SLURM 번호 칸), `job_get_status`(상태 조회를 그 HTTP 코드로 실패), `log_text`(로그 바꿔치기).
 """
 from __future__ import annotations
 
@@ -28,6 +33,9 @@ class _Job:
     exit_code: int
     polls: int = 0
     state: str = "PENDING"
+    upload_id: str = ""
+    ghost: bool = False
+    slurm: str = ""
 
 
 @dataclass
@@ -44,6 +52,17 @@ class FakeGateway:
     uploads: dict[str, dict] = field(default_factory=dict)
     jobs: dict[str, _Job] = field(default_factory=dict)
     params_seen: list[dict] = field(default_factory=list)
+    # 단계 23 감시자 시험
+    ghost_next: int = 0                    # 다음 n개 잡은 ghost_state에 머문다(SLURM에 넘어가지 않음)
+    ghost_state: str = "SUBMITTED"
+    prefix_states: tuple[str, ...] = ()    # 새 잡 상태 앞에 붙임(예: SUBMITTED 몇 번 뒤에 나타남)
+    post_faults: list[str] = field(default_factory=list)   # 제출 POST마다 하나씩: drop|drop_after_create|<코드>[_after_create]
+    list_api: bool = False                 # GET /api/jobs 목록 제공(아니면 404)
+    list_upload_ids: bool = True           # 목록 항목에 upload_id 칸을 넣는다
+    slurm_field: bool = False              # 잡 응답에 slurm_job_id(ghost면 null)
+    job_get_status: int | None = None      # 설정하면 GET /api/jobs/<id>를 그 코드로 실패(연결 장애 흉내)
+    log_text: str | None = None            # 설정하면 잡 로그 대신 이 문자열
+    pending_reason: str = ""               # PENDING 응답의 reason 칸
 
     def __post_init__(self) -> None:
         gw = self
@@ -66,6 +85,10 @@ class FakeGateway:
             def _body(self) -> bytes:
                 n = int(self.headers.get("Content-Length") or 0)
                 return self.rfile.read(n) if n else b""
+
+            def _drop(self) -> None:
+                """응답 없이 연결을 끊는다(클라이언트에는 '응답 전 연결 끊김')."""
+                self.close_connection = True
 
             def _route(self, method: str) -> None:
                 u = urllib.parse.urlparse(self.path)
@@ -130,22 +153,46 @@ class FakeGateway:
                 form = urllib.parse.parse_qs(h._body().decode())
                 uid = form["upload_id"][0]
                 params = json.loads(form["params"][0])
+                fault = self.post_faults.pop(0) if self.post_faults else ""
+                code, _, after = fault.partition("_after_")
+                if fault == "drop":
+                    return h._drop()
+                if code.isdigit() and not after:
+                    return h._reply(int(code), {"detail": f"fault {code}"})
                 self.params_seen.append({"app": form["app"][0], **params})
-                return h._reply(200, {"id": self._start(uid)})
+                jid = self._start(uid)
+                if fault == "drop_after_create":
+                    return h._drop()
+                if code.isdigit():
+                    return h._reply(int(code), {"detail": f"fault {code}"})
+                return h._reply(200, {"id": jid})
+            if method == "GET" and len(parts) == 2:
+                if not self.list_api:
+                    raise KeyError(parts)
+                return h._reply(200, {"jobs": [{"id": j.jid, "state": j.state,
+                                                **({"upload_id": j.upload_id} if self.list_upload_ids else {})}
+                                               for j in self.jobs.values()]})
             job = self.jobs[parts[2]]
             if method == "DELETE":
                 job.state = "CANCELLED"
                 job.states = ["CANCELLED"]
                 return h._reply(200, {"id": job.jid, "state": "CANCELLING"})
             if len(parts) == 3:
+                if self.job_get_status is not None:
+                    return h._reply(self.job_get_status, {"detail": "gateway trouble"})
                 self._advance(job)
                 body = {"id": job.jid, "state": job.state}
+                if self.slurm_field:
+                    body["slurm_job_id"] = None if job.ghost else job.slurm
+                if job.state == "PENDING" and self.pending_reason:
+                    body["reason"] = self.pending_reason
                 if job.state in ("COMPLETED", "FAILED"):
                     body["exit_code"] = job.exit_code
                     body["has_result"] = True
                 n = int(q.get("log_lines", ["20"])[0])
-                log = (job.folder / "slurm.out").read_text(encoding="utf-8", errors="replace").splitlines()
-                body["log"] = "\n".join(log[-n:])
+                text = self.log_text if self.log_text is not None else (
+                    (job.folder / "slurm.out").read_text(encoding="utf-8", errors="replace"))
+                body["log"] = "\n".join(text.splitlines()[-n:])
                 return h._reply(200, body)
             if parts[3] == "result" and len(parts) == 4:
                 files = [{"name": p.name, "size": p.stat().st_size, "mtime": 0}
@@ -177,11 +224,20 @@ class FakeGateway:
         for name, data in self.extra_results.items():
             (folder / name).write_bytes(data)
         final = "COMPLETED" if res.returncode == 0 else "FAILED"
-        states = ["PENDING"] * self.pending_polls + ["RUNNING"] * self.running_polls + [final]
-        self.jobs[jid] = _Job(jid, folder, states, res.returncode)
+        states = (list(self.prefix_states) + ["PENDING"] * self.pending_polls + ["RUNNING"] * self.running_polls
+                  + [final])
+        ghost = self.ghost_next > 0
+        if ghost:
+            self.ghost_next -= 1
+            states = [self.ghost_state]
+        self.jobs[jid] = _Job(jid, folder, states, res.returncode, upload_id=uid, ghost=ghost,
+                              slurm=str(1000 + len(self.jobs)))
         return jid
 
     def _advance(self, job: _Job) -> None:
+        if job.ghost and job.state != "CANCELLED":
+            job.state = self.ghost_state                    # SLURM에 넘어가지 않은 잡: 그 상태에 머문다
+            return
         if self.hold and job.state == "PENDING":
             return
         if job.states:
