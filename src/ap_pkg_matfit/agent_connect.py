@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from ap_pkg_matfit import __version__
 from ap_pkg_matfit.agent import TOOLSET_VERSION
 from ap_pkg_matfit.agent.client_config import (
     GEMINI_RECORD_REL, GEMINI_SETTINGS_REL, GEMINI_SHELL_WRITE_TOOLS, SERVER_KEY, manual_snippet, merge_gemini,
@@ -44,12 +45,7 @@ OPEN_PROJECT_EXAMPLE = "최근 프로젝트 열어 줘"
 
 
 def matfit_version() -> str:
-    try:
-        from importlib.metadata import version
-
-        return version("ap-pkg-matfit")
-    except Exception:  # noqa: BLE001 - 설치 정보가 없으면(소스 실행) 모름
-        return "unknown"
+    return __version__
 
 
 def console_python(executable: str | None = None) -> str:

@@ -1,9 +1,9 @@
 ; AP PKG MatFit 인스톨러 초안 (InnoSetup 6). 입력: packaging\matfit_onedir.spec 결과 dist\matfit\
-; 컴파일 예: iscc /DMyAppVersion=0.1.0 packaging\matfit.iss   (버전은 ap_pkg_matfit.__version__과 맞춘다)
+; 컴파일 예: iscc /DMyAppVersion=0.2.0 packaging\matfit.iss   (버전은 ap_pkg_matfit.__version__과 맞춘다)
 ; 범위 밖(주석): 코드 서명(SignTool), LS-DYNA·MPI 설치. 솔버 경로는 머신 프로필(AP_PKG_MATFIT_MACHINE_PROFILE)에서 지정한다.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.2.0"
 #endif
 #define MyAppName "AP_PKG_MatFit"
 #define MyAppExe "AP_PKG_MatFit.exe"

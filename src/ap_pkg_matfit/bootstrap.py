@@ -59,6 +59,9 @@ from ap_pkg_matfit.infrastructure.files.profiles import (
 )
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.files.project_lock import OsProjectLock
+from ap_pkg_matfit.infrastructure.files.version_guard import (
+    GuardedProjectFiles, NewerProject, ProjectVersionGuard, backup_user_settings,
+)
 from ap_pkg_matfit.infrastructure.files.tree_copier import LocalTreeCopier, _ReadOnlyFiles
 from ap_pkg_matfit.infrastructure.files.recipe_library_files import load_builtin_recipes
 from ap_pkg_matfit.infrastructure.files.recipe_io import (YamlJsonRecipeReader, join_case_refs, prune_case_refs,
@@ -148,6 +151,7 @@ class App:
     project_files: ProjectFiles | None = None   # 단계 20 A2: 프로젝트 파일 접근(에이전트 실행 출처 runs/<id>/agent.json 등)
     knowledge: KnowledgeService | None = None   # 단계 22 K1: 재료 계열 카탈로그·물리 타당성 판정
     recipe_library: RecipeLibraryService | None = None  # 단계 25: 시험 레시피 전역 라이브러리(같은 루트의 test_recipes/)
+    version_guard: ProjectVersionGuard | None = None   # 버전 기록·백업·더 새 버전 프로젝트 저장 막기
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -203,6 +207,11 @@ def project_schema(root: Path) -> int | None:
     return read_schema(LocalProjectFiles(Path(root)))
 
 
+def newer_project(root: Path) -> NewerProject | None:
+    """더 새 버전에서 저장해서 이 버전이 저장하면 값이 사라지는 프로젝트인가(읽기만, 폴더를 만들지 않는다)."""
+    return ProjectVersionGuard(Path(root)).newer_project()
+
+
 def _ensure_openable(root: Path) -> None:
     """열기 게이트(단계 18 D3 §1.3): v1 → MIGRATION_REQUIRED, 모르는 스키마 → INVALID_INPUT. `.runtime`·전역
     라이브러리를 건드리기 전에 막는다. project.json이 없으면 통과(새 폴더·`project init`)."""
@@ -229,7 +238,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     root = Path(project_root).resolve()
     clock: Clock = ov.clock or _SystemClock()
     sleep = ov.sleep or time.sleep
-    files = LocalProjectFiles(root)
+    version_guard = ProjectVersionGuard(root)          # 버전이 바뀌면 첫 저장 전에 백업(deploy-version-guard)
+    files = GuardedProjectFiles(root, version_guard)
     # 머신 프로필: 환경 변수(없으면 오류) → 사용자별 기본 파일(없으면 '머신 프로필 없음'). worker 프로세스도
     # 같은 환경을 물려받아 같은 파일을 읽는다. local_dyna_mpp 명령이 비면 저장소 dyna/run_lsdyna_mpp.bat.
     mpp_bat = default_mpp_batch()
@@ -323,7 +333,12 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile),
                run_reader=reader, line_appender=lines, clock=clock,
                agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
-               knowledge=knowledge, recipe_library=recipe_library)
+               knowledge=knowledge, recipe_library=recipe_library, version_guard=version_guard)
+
+
+def backup_settings_on_update() -> Path | None:
+    """다른 버전으로 처음 켰으면 사용자 설정 폴더를 백업한다(GUI 시작 때 한 번). 만든 백업 폴더 또는 None."""
+    return backup_user_settings(default_settings_path().parent)
 
 
 def build_user_settings() -> UserSettings:
