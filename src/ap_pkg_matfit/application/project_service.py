@@ -20,7 +20,9 @@ from ap_pkg_matfit.domain.curves import (
     compute_instrument_qc, detect_failure,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package, validate_setup
+from ap_pkg_matfit.domain.geometry import (
+    PackageSpec, is_tape, material_modes, validate_package, validate_setup,
+)
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.material_cards import (
     MaterialCardLink, check_card_id, check_material_key, effective_material_modes, link_of,
@@ -30,6 +32,7 @@ from ap_pkg_matfit.domain.knowledge.catalog import BoundOrigin, MaterialFamily
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
+from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.domain.tests import DT2MS_KEY, JigProfile, apply_jig_overrides, auto_end_time_s
 
@@ -138,6 +141,16 @@ def _package_materials(m: "ProjectManifest") -> set[str]:
         if imp is not None:
             out |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
     return out
+
+
+def _coupon_card_issue(coupon: TapeCoupon, material: str, card_kind: str) -> str:
+    """테이프 시편 `coupon`의 재료 `material`에 그 종류(value|raw)의 카드를 쓸 수 없는 이유. 쓸 수 있거나 시편에 없는 재료면 "".
+    카드가 재료 모델을 정하므로 테이프는 점착 요소가 아니게 되고, 원본 카드 판은 E·밀도를 읽을 수 없다."""
+    if material == coupon.tape_material:
+        return "테이프 재료에는 재료카드를 쓸 수 없습니다 — 값을 직접 넣으세요"
+    if material == coupon.arm_material and card_kind == "raw":
+        return "시편의 판에는 원본 카드를 쓸 수 없습니다 — 값 카드를 고르거나 값을 직접 넣으세요"
+    return ""
 
 
 def check_schema(schema: object) -> None:
@@ -759,15 +772,17 @@ class ProjectService:
     def update_package(self, package: PackageSpec, *, allow_drop_blocks: bool = False) -> ProjectManifest:
         """PKG 저장(같은 ID면 교체). 블록 PKG를 블록 없이 덮는 것은 기본 거절이고 PKG 탭 편집기만
         `allow_drop_blocks=True`로 허용한다(블록 수를 1로 줄인 뒤 저장, 단계 16 PR C). 새 PKG ID는
-        `MAX_NEW_PACKAGE_ID`자 이하(조합 ID 규칙, 단계 17) — 이미 있는 PKG는 그대로 허용."""
+        `MAX_NEW_PACKAGE_ID`자 이하(조합 ID 규칙, 단계 17) — 이미 있는 PKG는 그대로 허용. 테이프 시편(단계 27 T2-1)도
+        여기로 저장한다: 재료카드를 쓸 수 없는 재료 이름과, PKG와 테이프 시편이 서로의 ID를 덮는 저장은 거절한다."""
+        what = "시편" if is_tape(package) else "PKG"
         issues: list[Issue] = list(validate_package(package))
         try:
             material_modes(package)
         except MatfitError as e:
             issues.extend(e.issues or (Issue(e.code, "package", e.message),))
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "패키지 검사 실패: " + "; ".join(i.message for i in issues),
-                              issues=tuple(issues))
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{'패키지' if what == 'PKG' else what} 검사 실패: "
+                              + "; ".join(i.message for i in issues), issues=tuple(issues))
 
         def fn(m: ProjectManifest) -> ProjectManifest:
             old = m.package(package.package_id)
@@ -776,13 +791,38 @@ class ProjectService:
                 raise _invalid(f"블록 적층 PKG {package.package_id}는 블록 정보 없이 저장할 수 없다(블록 "
                                f"{len(old.blocks)}개가 사라진다) — PKG 탭에서 복합재(블록) 수를 1로 줄여 저장한다",
                                "package.blocks")
+            if old is not None and is_tape(old) != is_tape(package):
+                raise _invalid(f"{package.package_id}는 이미 {'테이프 시편이' if is_tape(old) else 'PKG가'} 쓰는 ID입니다 — "
+                               "다른 ID를 쓰세요", "package.package_id")
+            for lk in m.material_cards if package.tape is not None else ():
+                if _coupon_card_issue(package.tape, lk.material, lk.kind):
+                    field = "tape_material" if lk.material == package.tape.tape_material else "arm_material"
+                    raise _invalid(f"재료 {lk.material}에 재료카드가 연결돼 있습니다 — 다른 재료 이름을 쓰세요",
+                                   f"package.tape.{field}")
             if old is None and len(package.package_id) > MAX_NEW_PACKAGE_ID:
-                raise _invalid(f"새 PKG ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 이하여야 한다"
+                raise _invalid(f"새 {what} ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 이하여야 한다"
                                f"({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
             if old is None:
                 return replace(m, packages=m.packages + (package,))
             return replace(m, packages=tuple(package if p.package_id == package.package_id else p
                                              for p in m.packages))
+        return self._mutate(fn)
+
+    def delete_package(self, package_id: str) -> ProjectManifest:
+        """테이프 시편 삭제(단계 27 T2-1). PKG는 지우지 않는다(INVALID_INPUT). 케이스가 쓰는 시편이면 케이스 이름과 함께
+        거절한다. 케이스가 쓰지 않는 시편 연결(`specimens`)은 함께 지우고, 재료 기준값·탐색 범위·카드 연결은 남긴다."""
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            pkg = m.package(package_id)
+            if pkg is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"시편을 찾을 수 없습니다: {package_id}")
+            if not is_tape(pkg):
+                raise _invalid(f"{package_id}는 테이프 시편이 아니어서 지울 수 없습니다", "package_id")
+            linked = {s.specimen_id for s in m.specimens if s.package_id == package_id}
+            used = [c.case_id for c in m.cases if c.specimen_id in linked]
+            if used:
+                raise _invalid(f"시편 {package_id}를 쓰는 케이스가 있어 지울 수 없습니다: {', '.join(used)}", "package_id")
+            return replace(m, packages=tuple(p for p in m.packages if p.package_id != package_id),
+                           specimens=tuple(s for s in m.specimens if s.specimen_id not in linked))
         return self._mutate(fn)
 
     def set_jig_overrides(self, case_ids: Sequence[str], overrides: Mapping[str, float]) -> ProjectManifest:
@@ -1017,7 +1057,8 @@ class ProjectService:
         check_card_id(card_id)
         if self._cards is None:
             raise MatfitError(ErrorCode.INVALID_STATE, "재료카드 라이브러리가 연결되지 않았다")
-        if material not in _package_materials(self.load()):
+        m = self.load()
+        if material not in _package_materials(m):
             raise _invalid(f"PKG에 없는 재료 이름: {material}", "material")
         # card_files: card.k sha 확인 + card.k 다시 판독 = card.json 판정 필드(values 등). 다르면 INVALID_STATE.
         entry, data, meta = self._cards.card_files(card_id)
@@ -1029,6 +1070,10 @@ class ProjectService:
             raise MatfitError(ErrorCode.INVALID_STATE,
                               f"{LIBRARY_DAMAGED}: 다시 가져오기 ({card_id}: 재료 모델에 없는 파라미터 {unknown})",
                               issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{card_id}", LIBRARY_DAMAGED),))
+        for p in m.packages:
+            why = _coupon_card_issue(p.tape, material, entry.kind) if p.tape is not None else ""
+            if why:
+                raise _invalid(why, "material")
         return entry, data, meta
 
     def clear_material_card(self, material: str) -> ProjectManifest:

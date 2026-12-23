@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
+from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
 from ap_pkg_matfit.domain.digest import flag_name
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.knowledge.catalog import (
@@ -32,6 +33,7 @@ from ap_pkg_matfit.domain.knowledge.plausibility import (
 from ap_pkg_matfit.domain.materials import LockedMaterialSet, ParameterSet, ParameterSpec
 from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.prescale import METRIC_SCALING, STOP_RATIO
+from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS, TapeCoupon
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ._codec import decode
@@ -44,6 +46,7 @@ from .registry import Registry
 from .run_reader import RunReader
 
 PLAUSIBILITY_FILE = "plausibility.json"
+TAPE_FAMILY = "polymer.psa"         # 테이프 시편의 테이프 재료 처음 값을 읽는 참고값표 종류
 MAX_ALIASES = 5000
 _log = logging.getLogger(__name__)
 GUARD_NOTE_REQUIRED = "물리 타당성 주의: 확정 이유를 적어 주세요"
@@ -547,6 +550,14 @@ class KnowledgeService:
                 out[f"{mat}.{p.name}"] = CatalogLimit(p.limit[0], p.limit[1], p.limit_layer, p.limit_src or p.src,
                                                       fid, (str(p.limit_basis[0]), str(p.limit_basis[1])))
         return out
+
+    def coupon_defaults(self, coupon: TapeCoupon) -> dict[str, dict[str, float]]:
+        """테이프 시편의 재료 이름 → 기준값이 없는 칸에 보일 처음 값: 판 = 알루미늄, 테이프 = 참고값표 점접착제의 대표값.
+        참고값표에 없는 값(파괴에너지 II)은 넣지 않는다."""
+        fam = self.family(TAPE_FAMILY)
+        names = ("rho", "nu", "static_e", *COH_REQUIRED)
+        tape = {p.name: float(p.typical) for p in fam.params if p.name in names and not p.ratio_to} if fam else {}
+        return {coupon.arm_material: dict(ARM_DEFAULTS), coupon.tape_material: tape}
 
     def manifest_default_limits(self, manifest: ProjectManifest) -> dict[str, tuple[float, float]]:
         return {k: v.pair for k, v in self.default_limits(

@@ -17,8 +17,8 @@ from .errors import ErrorCode, Issue, MatfitError
 from .rig import ELEMENT_KINDS, RigMaterial, RigMesh, RigModel
 from .rig_surface import _element_faces
 
-PackageKind = Literal["layered", "imported"]
-PACKAGE_KINDS: tuple[str, ...] = ("layered", "imported")
+PackageKind = Literal["layered", "imported", "tape"]
+PACKAGE_KINDS: tuple[str, ...] = ("layered", "imported", "tape")
 MountFace = Literal["-z", "+z", "-x", "+x", "-y", "+y"]
 MOUNT_FACES: tuple[str, ...] = ("-z", "+z", "-x", "+x", "-y", "+y")
 LinkMode = Literal["link", "keep"]

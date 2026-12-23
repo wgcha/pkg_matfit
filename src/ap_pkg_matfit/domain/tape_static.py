@@ -1,4 +1,5 @@
-"""테이프 정적 시험(DCB·ENF)의 시편·지그 정의, 검사, 조립 형상(계약 stage27-tape-static §2). IO 없음.
+"""테이프 정적 시험(DCB·ENF)의 지그 정의, 시편 + 지그 검사, 조립 형상(계약 stage27-tape-static §2). IO 없음.
+시편 정의와 시편만 보는 검사는 `tape_coupon`에 있고, 여기서 같은 이름으로 다시 내보낸다.
 
 좌표(시편 기준, mm): x = 길이(0 = 균열이 있는 쪽 끝), y = 폭(0 = 폭 대칭면), z = 두께(0 = 아래 팔 밑면, 위 +).
 DCB와 ENF는 `TapeCoupon.kind` 하나로 가르고 시험 이름은 모른다.
@@ -13,34 +14,18 @@ from .errors import ErrorCode, Issue, MatfitError
 from .friction import friction_issues
 from .geometry import RigidCylinder
 from .specimens import JIG_MATERIALS, JigMaterial
+from .tape_coupon import (
+    COUPON_SIZES, MIN_BONDED_MM, TAPE_KINDS, TapeCoupon, TapeKind, _Issues, _num, _show, coupon_issues,
+    default_coupon,
+)
 
-TapeKind = Literal["dcb", "enf"]
-TAPE_KINDS: tuple[str, ...] = ("dcb", "enf")
 LOAD_MODES: tuple[str, ...] = ("block", "hinge")
 BLOCK_MATERIALS: tuple[str, ...] = ("steel", "aluminum")   # 블록은 팔과 절점을 나눠 쓰는 변형체라 rigid가 없다
 ARM_ELEMENTS_RANGE: tuple[int, int] = (2, 8)
 STABLE_CRACK_RATIO = 0.7        # ENF: a/(스팬/2)가 이보다 작으면 균열이 한 번에 자란다
-MIN_BONDED_MM = 20.0            # 붙은 길이 권장 하한
 MAX_ELEMENTS = 2_000_000        # 어림한 요소 수의 한도(잘못 넣은 크기로 메모리를 다 쓰지 않게 메쉬를 만들기 전에 막는다)
 _BLOCK_SIZE_Z_MM = 2.0          # 어림에 쓰는 블록 높이 방향 요소 크기(= tape_mesh.MAX_BLOCK_SIZE_Z_MM, 시험으로 고정)
 _TOL = 1e-9
-
-
-@dataclass(frozen=True, slots=True)
-class TapeCoupon:
-    """두 판(팔) 사이에 테이프를 붙인 시편. 두 팔은 두께와 재료가 같다."""
-    kind: TapeKind
-    length_mm: float
-    width_mm: float = 25.0
-    arm_thickness_mm: float = 3.0
-    tape_thickness_mm: float = 0.2
-    crack_length_mm: float = 60.0        # 시편 끝(x = 0)에서 테이프가 시작하는 곳까지
-    arm_material: str = "arm"
-    tape_material: str = "tape"
-
-    @property
-    def total_thickness_mm(self) -> float:
-        return 2.0 * float(self.arm_thickness_mm) + float(self.tape_thickness_mm)
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,80 +80,27 @@ class TapeAssembly:
     rollers: tuple[RigidCylinder, ...]
 
 
-def default_coupon(kind: TapeKind) -> TapeCoupon:
-    """일반 예시 치수의 시편: DCB 길이 150·균열 60 mm, ENF 길이 120·균열 45 mm."""
-    if kind == "dcb":
-        return TapeCoupon("dcb", 150.0)
-    if kind == "enf":
-        return TapeCoupon("enf", 120.0, crack_length_mm=45.0)
-    raise MatfitError(ErrorCode.INVALID_INPUT, _kind_msg(kind))
-
-
 # ---------------------------------------------------------------- 검사
 
-def _kind_msg(kind: object) -> str:
-    return f"시편 종류는 {', '.join(TAPE_KINDS)} 중 하나여야 합니다(넣은 값 {kind!r})"
-
-
-def _num(v: object) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-
-
-def _show(v: object) -> str:
-    return f"{float(v):.6g}" if isinstance(v, (int, float)) and not isinstance(v, bool) else repr(v)
-
-
-_COUPON_SIZES = (("length_mm", "시편 길이"), ("width_mm", "시편 폭"), ("arm_thickness_mm", "팔 두께"),
-                 ("tape_thickness_mm", "테이프 두께"), ("crack_length_mm", "균열 길이"))
 _DCB_SIZES = (("block_length_mm", "블록 길이"), ("block_height_mm", "블록 높이"), ("pin_height_mm", "핀 높이"))
 _ENF_SIZES = (("span_mm", "받침 스팬"), ("support_radius_mm", "받침 롤러 반지름"),
               ("load_radius_mm", "누름 롤러 반지름"), ("roller_length_mm", "롤러 길이"))
 _MESH_SIZES = (("size_x_mm", "길이 방향 요소 크기"), ("size_y_mm", "폭 방향 요소 크기"))
 
 
-class _Issues:
-    def __init__(self) -> None:
-        self.items: list[Issue] = []
-
-    def bad(self, path: str, msg: str) -> None:
-        self.items.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
-
-    def warn(self, path: str, msg: str) -> None:
-        self.items.append(Issue(ErrorCode.INVALID_INPUT, path, msg, "warning"))
-
-    def sizes(self, obj: object, base: str, fields: tuple[tuple[str, str], ...]) -> bool:
-        """칸마다 유한한 양수인지 본다. 모두 맞으면 참."""
-        n = len(self.items)
-        for name, label in fields:
-            v = getattr(obj, name)
-            if not (_num(v) and v > 0):
-                self.bad(f"{base}.{name}", f"{label} 값은 0보다 큰 수여야 합니다(넣은 값 {_show(v)} mm)")
-        return len(self.items) == n
-
-    def choice(self, path: str, label: str, v: object, allowed: tuple[str, ...]) -> None:
-        if v not in allowed:
-            self.bad(path, f"{label} 값은 {', '.join(allowed)} 중 하나여야 합니다(넣은 값 {v!r})")
-
-
 def validate_assembly(coupon: TapeCoupon, jig: TapeStaticJig) -> tuple[Issue, ...]:
-    """시편과 지그의 오류·경고(모두 INVALID_INPUT). 지그는 시편 종류에 맞는 쪽(DCB 또는 ENF)과 메쉬만 본다.
+    """시편(`coupon_issues`)과 지그의 오류·경고(모두 INVALID_INPUT). 지그는 시편 종류에 맞는 쪽(DCB 또는 ENF)과 메쉬만 본다.
     치수 사이의 관계는 쓰이는 칸이 모두 양수일 때만 보고, 경고는 치수 오류가 없을 때만 낸다."""
     out = _Issues()
-    if coupon.kind not in TAPE_KINDS:
-        out.bad("coupon.kind", _kind_msg(coupon.kind))
-    sized = out.sizes(coupon, "coupon", _COUPON_SIZES)
-    if coupon.arm_material == coupon.tape_material:
-        out.bad("coupon.tape_material", f"팔과 테이프의 재료 이름은 서로 달라야 합니다(둘 다 {coupon.tape_material!r})")
+    own = coupon_issues(coupon)
+    out.items += [i for i in own if i.severity == "error"]
+    sized = not {i.path for i in out.items} & {f"coupon.{name}" for name, _label in COUPON_SIZES}
     meshed = out.sizes(jig.mesh, "jig.mesh", _MESH_SIZES)
     lo, hi = ARM_ELEMENTS_RANGE
     n = jig.mesh.arm_elements
     if not (isinstance(n, int) and not isinstance(n, bool) and lo <= n <= hi):
-        out.bad("jig.mesh.arm_elements", f"팔 두께 방향 요소 수는 {lo} ~ {hi} 사이의 정수여야 합니다(넣은 값 {_show(n)})")
+        out.bad("jig.mesh.arm_elements", f"판 두께 방향 요소 수는 {lo} ~ {hi} 사이의 정수여야 합니다(넣은 값 {_show(n)})")
         meshed = False
-    if sized and coupon.crack_length_mm >= coupon.length_mm - _TOL:
-        out.bad("coupon.crack_length_mm", f"균열 길이 {_show(coupon.crack_length_mm)} mm는 시편 길이 "
-                                          f"{_show(coupon.length_mm)} mm보다 짧아야 합니다")
-        sized = False
     if coupon.kind == "dcb":
         sized = _check_dcb(out, coupon, jig.dcb, sized)
     elif coupon.kind == "enf":
@@ -178,10 +110,8 @@ def validate_assembly(coupon: TapeCoupon, jig: TapeStaticJig) -> tuple[Issue, ..
         out.bad("jig.mesh.size_x_mm", f"요소가 약 {min(count, 1e15) / 1e4:,.0f}만 개로 {MAX_ELEMENTS // 10_000}만 개를 "
                                       f"넘습니다 — 요소 크기(길이 방향 {_show(jig.mesh.size_x_mm)} mm, 폭 방향 "
                                       f"{_show(jig.mesh.size_y_mm)} mm)를 키우거나 시편·지그 치수를 확인하세요")
-    bonded = coupon.length_mm - coupon.crack_length_mm if sized else MIN_BONDED_MM
-    if bonded < MIN_BONDED_MM - _TOL:
-        out.warn("coupon.crack_length_mm", f"붙은 길이가 {_show(bonded)} mm로 {MIN_BONDED_MM:g} mm보다 짧아 균열이 금방 "
-                                           "끝까지 갈 수 있습니다 — 시편을 늘리거나 균열 길이를 줄이세요")
+    if sized:
+        out.items += [i for i in own if i.severity == "warning"]
     return tuple(out.items)
 
 
