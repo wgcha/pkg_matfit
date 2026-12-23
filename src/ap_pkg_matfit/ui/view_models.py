@@ -32,6 +32,7 @@ MESSAGE_LABELS: Mapping[str, str] = {
     "LOCK_AWAITING": "Lock 확정 대기", "LOCK_CONFIRMED": "Lock 확정",
     "LSDYNA_CHECK_STARTED": "LS-DYNA 검증 시작", "LSDYNA_CHECK_FINISHED": "LS-DYNA 검증 (GPU 대비)",
     "SEARCH_SHIFTED": "탐색 범위", "PLAUSIBILITY_CHECKED": "물리 타당성 판정",
+    "REMOTE_WATCH": "HPC 감시",
 }
 
 _FALLBACK_ID = "stage"

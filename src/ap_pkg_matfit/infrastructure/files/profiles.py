@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from ap_pkg_matfit.application.ports import (
-    ExecutionProfile, ExecutionProfileInfo, ValidationProfile, command_target,
+    ExecutionProfile, ExecutionProfileInfo, ValidationProfile, command_target, watch_profile_issues,
 )
 from ap_pkg_matfit.domain.curves import FailureRule
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -58,6 +58,10 @@ def _check_execution(p: ExecutionProfile, path: str) -> None:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: gpu_precision은 mixed 또는 fp64: {p.gpu_precision!r}")
     if p.verify_profile and not _ID_RE.fullmatch(p.verify_profile):
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: verify_profile 형식 오류: {p.verify_profile!r}")
+    bad = watch_profile_issues(p)                  # 원격 HPC 감시자 필드(단계 23)
+    if bad:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}: {bad[0][1]}",
+                          issues=tuple(Issue(ErrorCode.INVALID_INPUT, f, m) for f, m in bad))
 
 
 MACHINE_PROFILE_ENV = "AP_PKG_MATFIT_MACHINE_PROFILE"
