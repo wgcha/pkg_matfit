@@ -130,7 +130,7 @@ def test_spawned_server_opens_projects_and_switches(cx, capsys):
         assert "project_recent로 찾아 project_open으로 연다" in text and "시작할 때 열린 프로젝트: 없음" in text
         listed = await session.list_tools()
         tools = {t.name: t for t in listed.tools}
-        assert len(tools) == len(FULL) == 46 and set(tools) == {s.name for s in FULL.specs()}
+        assert len(tools) == len(FULL) == 48 and set(tools) == {s.name for s in FULL.specs()}
         for s in FULL.specs():
             assert tools[s.name].input_schema == dict(s.input_schema) and tools[s.name].description == s.description
         out = {}
