@@ -58,6 +58,19 @@ class ApprovedMaterialSet:
     material_modes: tuple[tuple[str, str], ...] = ()   # 동결 플랜의 층별 재료 모드(발행 카드·라이브러리가 같은 모드)
 
 
+@dataclass(frozen=True, slots=True)
+class ApprovedCard:
+    """승인·발행된 물성 카드(`publish/material.k`) 바이트(19b §8.1, 재료카드 라이브러리 등록용)."""
+    run_id: str
+    decision_id: str
+    data: bytes
+
+
+NO_APPROVED_CARD = "승인 뒤 내보낸 물성 카드가 없습니다 — [승인] 뒤 [물성 카드 내보내기]를 먼저 누르세요"
+PUBLISH_MANIFEST = "publish/manifest.json"
+PUBLISHED_CARD = "publish/material.k"
+
+
 def make_decision_id(time_utc: str, body: object) -> str:
     """`dec-<YYYYMMDDTHHMMSSZ>-<content_hash 앞 8자>` (README §4)."""
     stamp = time_utc[:19].replace("-", "").replace(":", "")
@@ -228,6 +241,47 @@ class ApprovalService:
             warnings=tuple(sorted(set(self._warnings(run_id) + lock_warnings + list(decision.warnings)))),
             material_modes=modes,
         )
+
+    def approved_card(self, run_id: RunId | str) -> ApprovedCard:
+        """승인·발행된 물성 카드(19b §8.1). 검사는 `LocalMaterialLibrary.register_approved`와 같다: 최신 결정이 approved이고 그
+        result_hash가 지금 `frozen_result.json` sha와 같으며, 발행 매니페스트의 decision_id가 그 결정이고 `material.k` 항목이
+        있어야 한다(그 sha로 읽는다). 물리 타당성(단계 22 K1)이 지금 근거로 비물리면 거부한다(승인 뒤 카탈로그가 바뀐 경우).
+        어긋나면 APPROVAL_DENIED. 쓰기 없음."""
+        rid = str(run_id)
+        latest = _latest_decision(self._files, rid)
+        frozen = self._path(rid, FROZEN)
+        current = sha256_bytes(self._files.read_bytes(frozen)) if self._files.exists(frozen) else ""
+        if latest is None or latest.verdict != "approved" or not current or latest.result_hash != current:
+            why = "승인 결정 없음" if latest is None else (
+                f"최신 결정 {latest.verdict}" if latest.verdict != "approved" else "결정 뒤 결과가 바뀜")
+            raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{NO_APPROVED_CARD} ({why})",
+                              detail=(("reason", "NOT_APPROVED"),))
+        man_rel, card_rel = self._path(rid, PUBLISH_MANIFEST), self._path(rid, PUBLISHED_CARD)
+        entry = None
+        if self._files.exists(man_rel) and self._files.exists(card_rel):
+            try:
+                man = self._files.read_json(man_rel)["manifest"]  # type: ignore[index]
+                if man.get("decision_id") == latest.decision_id:
+                    entry = next((f for f in man.get("files", ()) if f.get("path") == card_rel), None)
+            except (KeyError, TypeError, AttributeError, ValueError):
+                entry = None
+        if entry is None:
+            raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{NO_APPROVED_CARD} (내보내기 전)",
+                              detail=(("reason", "NOT_PUBLISHED"),))
+        v = self.plausibility(rid)
+        if v is not None and v.worst == Grade.UNPHYSICAL:
+            keys = ",".join(v.flagged())
+            raise MatfitError(ErrorCode.APPROVAL_DENIED,
+                              f"물리 타당성: 물리적으로 불가능한 값은 재료카드 라이브러리에 등록할 수 없습니다({keys})",
+                              detail=(("reason", "PLAUSIBILITY"), ("keys", keys)))
+        try:
+            data = self._files.read_bytes(card_rel, str(entry.get("sha256") or "-"))
+        except MatfitError as e:
+            if e.code != ErrorCode.HASH_MISMATCH:
+                raise
+            raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{NO_APPROVED_CARD} (내보낸 뒤 material.k가 바뀜)",
+                              detail=(("reason", "CARD_CHANGED"),)) from e
+        return ApprovedCard(rid, latest.decision_id, data)
 
     # -------------------------------------------------------------- 기록
 

@@ -31,7 +31,10 @@
       [선택 Stage만 실행], 47b 4 › 가상검증(설계안 3: 기본 / emc 덮어쓰기 / PKG B; 720 높이라 위·아래 두 장,
       47b_plan_verify_cases = 케이스 ⚠ + 링크, 해석 n회),
       47c 가상검증 문맥 카드 고르기 창, 47d 5 › 가상검증 격자 실행 중 + 잡 로그, 47e 끝남, 47f 6 › 가상검증 표 + 곡선,
-      47g 5 › 최적화 목록(가상검증 실행 없음), 47h 1. 환경 › 재료카드 라이브러리 '가상검증' 열·칩·쓰임
+      47g 5 › 최적화 목록(가상검증 실행 없음), 47h 1. 환경 › 재료카드 라이브러리 '가상검증' 열·칩·쓰임,
+      (V2b) 47k 6 › 가상검증 [리포트 열기] 뒤 한 줄, 47l 가상검증 HTML 리포트(브라우저가 있을 때),
+      47i 6 › 최적화 승인·발행 뒤 [재료카드 라이브러리에 등록] 메시지(데모 프로젝트), 47j 1. 환경 › 재료카드 라이브러리에
+      새로 등록한 카드(출처 = 최적화 승인 실행, 같은 전역 라이브러리)
   48  시편 설계 탭(단계 27 T2-1, 1280×720, 가로 스크롤 없음 단정, 예시 값): 48a PKG만 있는 프로젝트, 48b 두 종류가 있을 때
       PKG 쪽, 48c DCB, 48d ENF, 48e 균열 칸을 누름(그림 강조), 48f 균열 오류(저장 꺼짐), 48g 붙은 길이 경고,
       48h ENF 시편이 없음, 48i 듀폰 말풍선, 48j 재료 표 강성·평탄 비율 열, 48k 3점굽힘 대상 PKG(시편 없음)
@@ -70,7 +73,8 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from tests.fixtures.make_project import make_project  # noqa: E402
 
 BROWSERS = (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "/usr/bin/google-chrome", "/opt/pw-browsers/chromium-1243/chrome-linux64/chrome")   # 리눅스 캡처 환경
 SIZE = (1440, 960)
 
 DEMO_RECIPE = """schema_version: 1
@@ -136,8 +140,10 @@ def html_shot(html: Path, png: Path, width: int = 1280, height: int = 1500) -> b
     exe = next((b for b in BROWSERS if Path(b).is_file()), None)
     if exe is None or not html.is_file():
         return False
-    subprocess.run([exe, "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--window-size={width},{height}",
-                    f"--screenshot={png}", html.resolve().as_uri()], check=False, timeout=120,
+    sandbox = [] if os.name == "nt" else ["--no-sandbox"]            # 리눅스 컨테이너(root)에서는 샌드박스 없이
+    subprocess.run([exe, "--headless=new", "--disable-gpu", *sandbox, "--hide-scrollbars",
+                    f"--window-size={width},{height}", f"--screenshot={png}", html.resolve().as_uri()],
+                   check=False, timeout=120,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return png.is_file()
 
@@ -1474,6 +1480,81 @@ def verify_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     _scroll_to(qapp, lib.kinds_table, 20)                           # 아래 '종류' 표의 '가상검증' 열까지
     # 값 표(4열)는 1280 폭 오른쪽 칸(약 376 px)에서 기존처럼 1 px 가로 스크롤된다(단계 18 L2 그대로).
     snap(win, "47h_env_library_verify_column", 1.0, allow=("파라미터", "codeView"))   # 카드 원문은 줄바꿈 없음
+
+    # (V2b) 47k 6 › 가상검증 [리포트 열기]: 배경 작업으로 HTML을 만든 뒤 브라우저로 연다(캡처는 브라우저를 띄우지 않고
+    # 47l에서 headless로 그 HTML을 찍는다)
+    from PySide6.QtGui import QDesktopServices
+
+    opened: list[str] = []
+    real_open = QDesktopServices.openUrl
+    QDesktopServices.openUrl = lambda url: opened.append(url.toLocalFile()) or True   # type: ignore[method-assign]
+    try:
+        win.set_mode("verify")
+        win.tabs.setCurrentWidget(win.pages["report"])
+        res.set_run(rid)
+        res.select_case("b_front")
+        settle(qapp, 0.5)
+        res.open_btn.click()
+        res.wait_report(120000)
+        print("47k 리포트:", opened, res.message.text())
+        snap(win, "47k_result_verify_report", 1.0)
+    finally:
+        QDesktopServices.openUrl = real_open                                         # type: ignore[method-assign]
+    if opened and html_shot(Path(opened[0]), out / "47l_verify_report_html.png", 1280, 2900):
+        shots.append("47l_verify_report_html")
+    win.close()
+    verify_register_scenes(qapp, out, shots, size)
+
+
+def verify_register_scenes(qapp: QApplication, out: Path, shots: list[str], size: tuple[int, int]) -> None:
+    """47i·47j(V2b §8.1): 데모 프로젝트(Mock 최적화)에서 승인 → [물성 카드 내보내기] → [재료카드 라이브러리에 등록] 뒤
+    6 › 최적화 메시지와 1. 환경 › 재료카드 라이브러리(같은 전역 라이브러리 — 가상검증 데모 카드와 함께 보인다)."""
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    demo = make_project(WORK / "verify_register", budgets=(6, 4))
+    app = demo.app()
+    win = MainWindow(app, poll_interval_ms=50)
+    win.resize(*size)
+    win.show()
+    _example_header(win, r"D:\projects\pkg_demo")
+    st = win.pages["stage"]
+    win.tabs.setCurrentWidget(st)
+    st.picker.choose(demo.recipe_path)
+    settle(qapp, 0.3)
+    st.run_btn.click()
+    rid = win.pages["auto"].panel.run_id
+    t = threading.Thread(target=app.worker.run_once, daemon=True)
+    t.start()
+    t.join(600)
+    pump(qapp, lambda: str(app.run_service.status(rid).status) in ("succeeded", "completed_with_warnings"), 120)
+    rep = win.pages["report"]
+    win.tabs.setCurrentWidget(rep)
+    rep.set_run(rid)
+    settle(qapp, 0.8)
+    rep.reviewer_edit.setText("eng.kim")
+    rep.reason_edit.setPlainText("게이트 통과 · 독립 순위 검증 일치")
+    rep.approve_btn.click()
+    rep.publish_btn.click()
+    rep.register_cards()                    # 배경 작업(19b §15 보완) — 끝날 때까지 기다린다
+    rep.wait_register(60000)
+    entries = rep.registered
+    print("47i 등록:", [(e.name, e.kind) for e in entries], "|", rep.message.text())
+    settle(qapp, 0.5)
+    _scroll_to(qapp, rep.message, 20)
+    settle(qapp, 1.2)
+    _no_hscroll(win, "47i_report_register")
+    # 예시 경로(공개 캡처) — 폴링이 다시 채우므로 찍기 바로 앞에 바꾼다
+    rep.path_label.setText(rf"D:\projects\pkg_demo\runs\{rid}\publish\report.html")
+    win.grab().save(str(out / "47i_report_register.png"))
+    shots.append("47i_report_register")
+    win.open_card_library()
+    lib = win.pages["env"].material_cards
+    if entries:
+        lib.select(entries[0].card_id)
+    settle(qapp, 1.0)
+    _no_hscroll(win, "47j_env_library_registered", ("파라미터", "codeView"))
+    win.grab().save(str(out / "47j_env_library_registered.png"))
+    shots.append("47j_env_library_registered")
     win.close()
 
 

@@ -1535,12 +1535,22 @@ tabs:
       hide_own: true
       text: 승인한 물성으로 LS-DYNA 재료카드(material.k)와 리포트를 프로젝트의 runs/<실행 ID>/publish 폴더에 만듭니다. 보류·반려한 실행은 결정 기록만 남깁니다.
       ex: 만든 material.k를 해석 모델에서 *INCLUDE
+    - id: ReportPage.register_btn
+      title: 재료카드 라이브러리에 등록
+      hide_own: true
+      text: 승인하고 내보낸 실행에서만 켜집니다. 내보낸 물성 카드(material.k)의 재료마다 1. 환경 › 재료카드 라이브러리에 카드로 등록해 다른 프로젝트·가상검증에서도 골라 쓰게 합니다. 같은 내용은 한 항목입니다. 승인·내보내기 전, 보류·반려한 실행, 물리적으로 불가능한 값, 내보낸 뒤 material.k가 바뀐 경우는 등록하지 않고 아래 한 줄에 이유를 보입니다. 한 재료라도 막히면 아무것도 등록하지 않습니다. 탄성 재료에 파단 값을 넣은 것은 지금은 원본 카드로 들어갑니다.
+      ex: "[승인] → [물성 카드 내보내기] → [재료카드 라이브러리에 등록] → 4 › 가상검증 설계안에서 그 카드 고르기"
   - title: 가상검증 결과
     items:
     - id: VerifyResultPanel.run_combo
       title: 볼 가상검증 실행
       text: 결과를 볼 실행을 고릅니다. 처음에는 가장 최근에 끝난 실행이 골라져 있습니다.
       ex: 재료를 바꾸기 전 실행과 견줄 때
+    - id: VerifyResultPanel.open_btn
+      title: 리포트 열기
+      hide_own: true
+      text: 끝난 가상검증 실행의 HTML 리포트를 만들어 브라우저로 엽니다. 쓴 재료카드(파일 식별값 포함), 케이스별 지표 표, 설계안 곡선에 시험 곡선(점선)을 겹친 그래프, 제외한 칸과 사유가 들어 있습니다. 파일은 그 실행 폴더(runs/<실행 ID>/verify)에 저장됩니다.
+      ex: 브라우저에서 PDF로 인쇄해 설계 검토 자료로 공유
     - id: VerifyResultPanel.demo_banner
       title: 데모 결과
       hide_own: true
