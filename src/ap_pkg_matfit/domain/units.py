@@ -18,6 +18,8 @@ VELOCITY = "mm/s"
 STIFFNESS = "N/mm"
 IMPULSE = "N*s"
 FORCE_RATE = "N/s"
+FRACTURE_ENERGY = "N/mm"      # = kJ/m²(면적당 에너지)
+STRAIN_RATE = "1/s"
 DIMENSIONLESS = "-"
 
 REQUIRED_UNIT_SYSTEM: Final[str] = "ton-mm-s-N-MPa"
@@ -37,6 +39,8 @@ _TABLE: Final[dict[str, dict[str, float]]] = {
     "stiffness": {"N/mm": 1.0},
     "impulse": {"N*s": 1.0},
     "force_rate": {"N/s": 1.0, "N/ms": 1e3, "kN/ms": 1e6},
+    "fracture_energy": {"N/mm": 1.0, "mJ/mm^2": 1.0, "kJ/m^2": 1.0, "J/m^2": 1e-3, "N/m": 1e-3},
+    "strain_rate": {"1/s": 1.0, "1/ms": 1e3},
     "dimensionless": {"-": 1.0},
 }
 
