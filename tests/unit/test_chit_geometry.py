@@ -4,10 +4,12 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+import yaml
 from chit_q2_helpers import fixed_parts, package, rig
 
 from ap_pkg_matfit.domain.chit_geometry import (
     DEFAULT_ELASTIC,
+    DEFAULT_PCB_ELASTIC,
     build_assembly,
     chit_geometry,
     default_spec,
@@ -18,6 +20,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.rig import RigMaterial
 from ap_pkg_matfit.domain.tests import JigProfile, LoadSpec, OutputRequest, TestSetup
+from ap_pkg_matfit.infrastructure.files.knowledge_files import BUILTIN_CATALOG, builtin_knowledge_dir
 
 H = 0.5
 
@@ -45,13 +48,46 @@ def test_default_spec_from_skeleton():
     assert (b.thickness_mm, b.size_a_mm, b.size_b_mm) == (0.8, 50.0, 60.0)
     assert (b.offset_a_mm, b.offset_b_mm) == (0.0, 0.0)
     assert b.material == ElasticSpec(4.0e4, 0.28, 1.9e-9)       # *MAT_ELASTIC 사용
-    assert s.material == DEFAULT_ELASTIC                         # 카드 없음 → Al
+    assert s.material == DEFAULT_ELASTIC                         # 지그 카드 없음 → Al
     assert (t.diameter_mm, t.length_mm, t.cap_radius_mm) == (20.0, 60.24, 100.0)
     assert t.material.material == "aluminum"
     assert t.initial_gap_mm == pytest.approx(0.09)               # 팁 n 최솟값 − PCB 앞면
     assert (spec.placement.offset_a_mm, spec.placement.offset_b_mm) == (0.0, 5.01)   # 팁 축 아래
     assert (spec.load_type, spec.side) == ("compression", "rear")
     assert validate_chit(spec, package()) == ()
+
+
+def test_pcb_without_elastic_card_defaults_to_pcb_not_aluminum():
+    """PCB 재료 카드가 없으면(또는 *MAT_ELASTIC이 아니면) PCB 대표값, 지그 지지·받침판은 그대로 Al."""
+    parts, cfg = rig()
+    pcb_mid = next(p.mid for p in parts if p.name.upper().startswith("PCB"))
+    for mats in ((), (RigMaterial(pcb_mid, "*MAT_PIECEWISE_LINEAR_PLASTICITY", "PCB", 1.9e-9, 4.0e4, 0.28),)):
+        spec = default_spec(parts, cfg, "compression", "rear", materials=mats)
+        assert spec.pcb.material == DEFAULT_PCB_ELASTIC
+        assert spec.supports.material == DEFAULT_ELASTIC and spec.plate.material == DEFAULT_ELASTIC
+
+
+def test_no_pcb_part_uses_pcb_default_material():
+    parts, cfg = rig()
+    parts = [p for p in parts if not p.name.upper().startswith("PCB")]
+    spec = default_spec(parts, cfg, "compression", "front")
+    assert spec.pcb.material == DEFAULT_PCB_ELASTIC
+    assert validate_chit(spec, package()) == ()
+
+
+def test_pcb_default_matches_knowledge_catalog_typical():
+    """PCB 기본 물성 = 내장 재료 지식 카탈로그 적층 기판(laminate.substrate) 대표값."""
+    cat = yaml.safe_load((builtin_knowledge_dir() / BUILTIN_CATALOG).read_text(encoding="utf-8"))
+    sub = next(v for k, v in _walk(cat) if k == "laminate.substrate")["params"]
+    assert DEFAULT_PCB_ELASTIC == ElasticSpec(float(sub["static_e"]["typical"]), float(sub["nu"]["typical"]),
+                                              float(sub["rho"]["typical"]))
+
+
+def _walk(node):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield k, v
+            yield from _walk(v)
 
 
 def test_origin_is_mount_center_on_mount_face():
