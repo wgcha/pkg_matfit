@@ -113,6 +113,7 @@ class CouponEditor(QWidget):
         for lab in self.shared_labels.values():
             lab.setWordWrap(True)
             theme.muted(lab)
+        self.setStyleSheet(f"QDoubleSpinBox:disabled{{color:{theme.TEXT_FAINT};}}")      # 시편이 없을 때 숫자 칸도 흐리게
         for key, w in self.fields.items():
             w.installEventFilter(self)
             if isinstance(w, QLineEdit):

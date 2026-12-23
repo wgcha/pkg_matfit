@@ -32,10 +32,13 @@
       47b_plan_verify_cases = 케이스 ⚠ + 링크, 해석 n회),
       47c 가상검증 문맥 카드 고르기 창, 47d 5 › 가상검증 격자 실행 중 + 잡 로그, 47e 끝남, 47f 6 › 가상검증 표 + 곡선,
       47g 5 › 최적화 목록(가상검증 실행 없음), 47h 1. 환경 › 재료카드 라이브러리 '가상검증' 열·칩·쓰임
+  48  시편 설계 탭(단계 27 T2-1, 1280×720, 가로 스크롤 없음 단정, 예시 값): 48a PKG만 있는 프로젝트, 48b 두 종류가 있을 때
+      PKG 쪽, 48c DCB, 48d ENF, 48e 균열 칸을 누름(그림 강조), 48f 균열 오류(저장 꺼짐), 48g 붙은 길이 경고,
+      48h ENF 시편이 없음, 48i 듀폰 말풍선, 48j 재료 표 강성·평탄 비율 열, 48k 3점굽힘 대상 PKG(시편 없음)
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
 =pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만, =recipe-split 이면 33 장면만,
-=verify 이면 47 장면만 만든다(11·31·32·33·47은 이 값일 때만 만든다). 31·32·33·47은 머리글 프로젝트 폴더를 예시 경로로
-바꿔 찍는다.
+=verify 이면 47 장면만, =coupon 이면 48 장면만 만든다(11·31·32·33·47·48은 이 값일 때만 만든다). 31·32·33·47·48은
+머리글 프로젝트 폴더를 예시 경로로 바꿔 찍는다.
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
 from __future__ import annotations
@@ -211,6 +214,10 @@ def main() -> int:
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "verify":         # 가상검증 화면(단계 19 B V2a) 장면만
         verify_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "coupon":         # 시편 설계 탭(단계 27 T2-1) 장면만
+        coupon_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "v1-convert":     # v1 → v2 변환 창(단계 18 D3) 장면만
@@ -969,21 +976,22 @@ def _overlay(base, pic, title: str, at=None):  # noqa: ANN001, ANN202
     from ap_pkg_matfit.ui import theme
 
     p = QPainter(base)
+    whole, size = base.deviceIndependentSize().toSize(), pic.deviceIndependentSize().toSize()      # QT_SCALE_FACTOR 2도
     if title:
         p.fillRect(base.rect(), QColor(17, 24, 39, 90))
         bar = 30
-        at = QPoint((base.width() - pic.width()) // 2, (base.height() - pic.height() + bar) // 2)
-        head = QRect(at.x(), at.y() - bar, pic.width(), bar)
+        at = QPoint((whole.width() - size.width()) // 2, (whole.height() - size.height() + bar) // 2)
+        head = QRect(at.x(), at.y() - bar, size.width(), bar)
         p.fillRect(head, QColor(theme.BG))
         p.setPen(QColor(theme.TEXT))
         p.drawText(head.adjusted(12, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, title)
         p.drawPixmap(at, pic)
         p.setPen(QColor(theme.BORDER_STRONG))
-        p.drawRect(QRect(at.x(), at.y() - bar, pic.width() - 1, pic.height() + bar - 1))
+        p.drawRect(QRect(at.x(), at.y() - bar, size.width() - 1, size.height() + bar - 1))
     else:
         p.drawPixmap(at, pic)
         p.setPen(QColor(theme.BORDER_STRONG))
-        p.drawRect(QRect(at, pic.size()).adjusted(0, 0, -1, -1))
+        p.drawRect(QRect(at, size).adjusted(0, 0, -1, -1))
     p.end()
     return base
 
@@ -1163,6 +1171,77 @@ def recipe_split_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None
     _overlay(win.grab(), popup.grab(), "", cb.mapTo(win, QPoint(0, cb.height() + 2))).save(
         str(out / "33i_pkg_select_copy.png"))
     cb.hidePopup()
+    win.close()
+
+
+def coupon_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """48 시편 설계 탭(단계 27 T2-1, 1280×720): PKG 쪽과 테이프 시편(DCB·ENF) 쪽. 값은 모두 예시 값이다."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QToolTip
+
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    size = (1280, 720)
+    _korean_matplotlib()
+    app = make_project(WORK / "coupon", budgets=(6, 4)).app()
+    win = MainWindow(app, poll_interval_ms=50)
+    win.resize(*size)
+    win.show()
+    _example_header(win, r"D:\projects\demo")
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
+    ce, mt = mp.coupon_editor, mp.material_table
+
+    def snap(name: str) -> None:
+        settle(qapp, 0.8)
+        assert win.minimumSizeHint().width() <= size[0] and win.minimumSizeHint().height() <= size[1]
+        _no_hscroll(win, name, ("재료 이름", "계수"))                  # 재료 표 안쪽은 열이 많아 봐준다
+        win.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    def top() -> None:
+        _scroll_top(qapp, mp.card_title, 40)
+
+    snap("48a_pkg_only")
+    mp.kind_combo.setCurrentIndex(mp.kind_combo.findData("tape"))      # 테이프 시편을 처음 만드는 길
+    assert ce.new_coupon() == "dcb"
+    mp.show_side("pkg")
+    snap("48b_both_kinds_pkg_side")
+    mp.show_side("tape")
+    snap("48c_dcb")
+    ce.select_kind("enf")
+    snap("48h_enf_not_made")
+    ce.kind_buttons["dupont"].setToolTipDuration(60000)
+    dupont = ce.kind_buttons["dupont"]
+    QToolTip.showText(dupont.mapToGlobal(QPoint(10, 20)), dupont.toolTip(), dupont)
+    settle(qapp, 0.4)
+    tip = next(w for w in QApplication.topLevelWidgets() if w.objectName() == "qtooltip_label" and w.isVisible())
+    _overlay(win.grab(), tip.grab(), "", at=dupont.mapTo(win, QPoint(20, dupont.height() + 4))).save(
+        str(out / "48i_dupont_tip.png"))
+    shots.append("48i_dupont_tip")
+    QToolTip.hideText()
+    assert ce.new_coupon() == "enf"
+    snap("48d_enf")
+    ce.select_kind("dcb")
+    win.activateWindow()
+    ce.crack_spin.setFocus()
+    snap("48e_crack_focus")
+    ce.crack_spin.setValue(ce.length_spin.value() + 10.0)
+    snap("48f_crack_error")
+    ce.crack_spin.setValue(ce.length_spin.value() - 15.0)
+    assert mp.save_package(), mp.pkg_message.text()
+    snap("48g_short_bond_saved")
+    ce.crack_spin.setValue(50.0)
+    assert mp.save_package(), mp.pkg_message.text()
+    mt.extra_check.setChecked(True)
+    _scroll_top(qapp, mt.propose_btn, 50)
+    mt.table.horizontalScrollBar().setValue(mt.table.horizontalScrollBar().maximum())
+    snap("48j_material_columns")
+    top()
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    mp.bend.show_tab("applies")
+    snap("48k_bend_target_pkg")
     win.close()
 
 

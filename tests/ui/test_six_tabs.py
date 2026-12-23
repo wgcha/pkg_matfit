@@ -366,11 +366,11 @@ def test_stage_evaluations_follow_variable_count(make_window, project):
 
 
 def test_model_tab_split_into_pkg_bend_impact(make_window, project):
-    """2. 모델 = PKG / 3점굽힘 / 소형충격. [PKG 저장]은 PKG만 저장하고, 오류면 저장하지 않는다."""
+    """2. 모델 = 시편 설계 / 3점굽힘 / 소형충격. [PKG 저장]은 PKG만 저장하고, 오류면 저장하지 않는다."""
     app = project.app()
     page = make_window(app).pages["model"]
     tabs = [page.sub_tabs.tabText(i) for i in range(page.sub_tabs.count())]
-    assert tabs == ["PKG", "3점굽힘", "소형충격"]
+    assert tabs == ["시편 설계", "3점굽힘", "소형충격"]
     assert page.sub_tabs.widget(page.impact_tab_index) is page.chit
     page.kind_combo.setCurrentIndex(page.kind_combo.findData("imported"))
     assert page.pkg_stack.currentWidget() is page.import_panel

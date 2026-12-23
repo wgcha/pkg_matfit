@@ -83,6 +83,8 @@ class _View(NamedTuple):
     extra_text: str                  # 체크 칸 글
     save: str                        # 저장 단추 이름
     note: str                        # 표 아래 안내 글
+    empty: str                       # 행이 없을 때 글
+    layout: tuple[Qt.Orientation, tuple[int, int]]      # 물성 표 | 탐색 범위 표를 놓는 방향과 처음 크기
 
 
 VIEWS: Mapping[str, _View] = {
@@ -91,12 +93,14 @@ VIEWS: Mapping[str, _View] = {
         "경화식·동적 계수 열 보기", "PKG 저장",
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [PKG 저장]을 누르면 저장됩니다. 최적화는 이 값에서 출발하며 시험 레시피를 "
         "다시 확정할 필요는 없습니다. 기울임 흐린 값은 기본값, 회색 칸은 고른 재료 모델이 쓰지 않는 값, 빈 칸은 쓰지 "
-        "않습니다. 경화식은 Swift(K·ε0·n), HS(σs·m·p, 초기 항복 σy) 또는 둘 다(+α)를 주고 Etan은 비웁니다."),
+        "않습니다. 경화식은 Swift(K·ε0·n), HS(σs·m·p, 초기 항복 σy) 또는 둘 다(+α)를 주고 Etan은 비웁니다.",
+        "패키지 재료가 없습니다.", (Qt.Horizontal, (600, 400))),     # 3 : 2(사용자가 끌어 바꿀 수 있다)
     "tape": _View(
         frozenset({"rho", "nu", "static_e", *COH_REQUIRED}), frozenset(COHESIVE_COLUMNS) - set(COH_REQUIRED), False,
         "강성·평탄 비율 열 보기", "시편 저장",
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 기울임 흐린 값은 기본값, 회색 칸은 그 재료가 "
-        "쓰지 않는 값입니다. 강성은 비우면 E와 ν로 정하고, 평탄 비율은 비우면 0입니다."),
+        "쓰지 않는 값입니다. 강성은 비우면 E와 ν로 정하고, 평탄 비율은 비우면 0입니다.",
+        "시편 재료가 없습니다.", (Qt.Vertical, (150, 250))),         # 늘 두 줄이라 위아래로 놓아 값 열을 넓게 보인다
 }
 MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+파단(요소 삭제)",
               COHESIVE: "점착 요소(cohesive)"}
@@ -236,8 +240,7 @@ class MaterialTable(QWidget):
         self._bounds_timer.setSingleShot(True)
         self._bounds_timer.setInterval(0)
         self._bounds_timer.timeout.connect(self.refresh_bounds)
-        self.table = theme.Table(["재료 이름", "모델", *(h for _p, h, _s in COLUMNS), "재료카드", "재료 종류"],
-                                 "패키지 재료가 없습니다.")
+        self.table = theme.Table(["재료 이름", "모델", *(h for _p, h, _s in COLUMNS), "재료카드", "재료 종류"])
         self.table.verticalHeader().setDefaultSectionSize(30)
         hh = self.table.horizontalHeader()
         hh.moveSection(hh.visualIndex(C_CARD), 1)     # 화면 순서: 재료 키 | 재료 분류 | 재료카드 | 모델 | 물성…
@@ -293,7 +296,6 @@ class MaterialTable(QWidget):
         self.split.addWidget(right)
         self.split.setStretchFactor(0, 3)
         self.split.setStretchFactor(1, 2)
-        self.split.setSizes([600, 400])                # 물성 표 : 탐색 범위 표 = 3 : 2(사용자가 끌어 바꿀 수 있다)
         # 에이전트 재료 제안 알림 띠(단계 22 K5 §9.4): 처리 전 제안이 있을 때만 보인다. [보기] = 사람이 확인하는 창
         self.agent_band = QFrame()
         self.agent_band.setObjectName("agentBand")
@@ -369,6 +371,9 @@ class MaterialTable(QWidget):
         """"pkg" | "tape": 보이는 열, 체크 칸, 안내 글의 저장 단추 이름을 바꾼다. 행은 `set_rows`가 채운다."""
         self.view = view
         v, save = VIEWS[view], VIEWS[view].save
+        self.split.setOrientation(v.layout[0])
+        self.split.setSizes(list(v.layout[1]))
+        self.table.placeholder = v.empty
         for k, p in enumerate(PARAMS):
             self.table.setColumnHidden(2 + k, p not in v.shown and p not in v.extra)
         self.extra_check.blockSignals(True)

@@ -1,0 +1,351 @@
+"""단계 27 T2-1 ② 시편 설계 탭(계약 stage27b-coupon-tab §8 ②): [PKG | 테이프 시편] 전환, 테이프 시편 편집기, 재료 표의 점착 요소
+열, 시험 화면 목록에서 테이프 시편 제외, 치수 도식. 치수·재료 값은 모두 예시 값이다."""
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import pytest
+from PySide6.QtCore import QEvent, QRectF, Qt
+from PySide6.QtGui import QFocusEvent
+from PySide6.QtWidgets import QApplication
+
+from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
+from ap_pkg_matfit.domain.geometry import is_tape, tape_package
+from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS, default_coupon
+from ap_pkg_matfit.ui import help_content
+from ap_pkg_matfit.ui.coupon_diagram import DESCRIPTIONS, CouponDiagram
+from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS, DUPONT_TIP
+from ap_pkg_matfit.ui.pages.material_table import COHESIVE_COLUMNS, COLUMNS, PARAMS
+from ap_pkg_matfit.ui.variable_diagram import ACCENT, CAPTION_HEIGHT, VariableDiagram
+from tests.fixtures.package_models import synthetic_package_bytes
+
+
+def _files(root) -> dict[str, bytes]:
+    """저장한 파일(잠금 표시 `.runtime`은 시각이 적혀 빼고)."""
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*"))
+            if p.is_file() and ".runtime" not in p.parts}
+
+
+def _coupons(app) -> dict:
+    return {p.package_id: p.tape for p in app.project_service.load().packages if is_tape(p)}
+
+
+def _shown(mt) -> set[str]:
+    return {p for i, p in enumerate(PARAMS) if not mt.table.isColumnHidden(2 + i)}
+
+
+def _buttons(mp) -> dict[str, bool]:
+    return {k: b.isVisibleTo(mp) for k, b in mp.side_buttons.items()}
+
+
+@pytest.fixture
+def tape(make_window, project):
+    """(앱, 모델 페이지, 편집기, 재료 표): 테이프 쪽에 DCB 시편 `dcb`를 막 만든 상태."""
+    app = project.app()
+    mp = make_window(app).pages["model"]
+    mp.kind_combo.setCurrentIndex(mp.kind_combo.findData("tape"))
+    assert mp.coupon_editor.new_coupon() == "dcb"
+    return app, mp, mp.coupon_editor, mp.material_table
+
+
+# ------------------------------------------------------------------------------ PKG만 있는 프로젝트
+def test_pkg_only_project_looks_and_saves_as_before(make_window, project):
+    app = project.app()
+    mp = make_window(app).pages["model"]
+    assert _buttons(mp) == {"pkg": False, "tape": False} and mp.card_title.text() == "PKG"
+    assert mp.pkg_save_btn.text() == "PKG 저장" and not mp.coupon_editor.isVisibleTo(mp)
+    assert not mp.no_test_note.isVisibleTo(mp) and mp.pkg_split.widget(1) is mp.pkg_preview
+    mt = mp.material_table
+    assert _shown(mt) == set(PARAMS) - set(COHESIVE_COLUMNS) and mt.split.orientation() == Qt.Horizontal
+    assert mt.extra_check.text() == "경화식·동적 계수 열 보기" and mt.extra_check.isChecked()
+    assert mp.save_package(), mp.pkg_message.text()
+    assert mp.pkg_message.text() == "PKG 저장됨 — 3점굽힘·소형충격에서 씁니다."
+    saved = _files(project.root)
+    text = (project.root / "project.json").read_text(encoding="utf-8")
+    assert "coh_" not in text and all("tape" not in p for p in json.loads(text)["packages"])
+    # 테이프 쪽을 열어 보기만 하면 아무것도 쓰지 않고, 돌아와 저장해도 바이트까지 같다
+    assert mp.show_side("tape") and mp.show_side("pkg")
+    assert _files(project.root) == saved
+    assert _shown(mt) == set(PARAMS) - set(COHESIVE_COLUMNS) and mt.split.orientation() == Qt.Horizontal
+    assert mp.save_package(), mp.pkg_message.text()
+    assert _files(project.root) == saved
+    assert _buttons(mp) == {"pkg": False, "tape": False} and mp.card_title.text() == "PKG"
+
+
+# ------------------------------------------------------------------------------ 만들기·저장·다시 열기
+def test_make_save_and_reopen(make_window, project):
+    app = project.app()
+    mp = make_window(app).pages["model"]
+    ce, mt = mp.coupon_editor, mp.material_table
+    mp.kind_combo.setCurrentIndex(mp.kind_combo.findData("tape"))              # 단추가 숨은 프로젝트의 입구
+    assert mp.kind_combo.currentData() == "layered"                            # 콤보는 앞 값으로 돌아간다
+    assert _buttons(mp) == {"pkg": True, "tape": True} and mp.card_title.text() == "시편 설계"
+    assert mp.side_buttons["tape"].isChecked() and not mp.pkg_stack.isVisibleTo(mp)
+    assert "아직 없습니다" in mp.no_test_note.text() and mp.no_test_note.isVisibleTo(mp)
+    assert ce.note.text() == "DCB 시편이 없습니다. [새로 만들기]를 누르세요."
+    assert not any(w.isEnabled() for w in (*ce.fields.values(), ce.copy_btn, ce.delete_btn, mp.pkg_save_btn))
+    assert not ce.kind_buttons["dupont"].isEnabled() and ce.kind_buttons["dupont"].toolTip() == DUPONT_TIP
+    ce.new_btn.click()
+    assert ce.coupon_id == "dcb" and _coupons(app)["dcb"] == default_coupon("dcb")      # 바로 저장
+    # 재료 표: 판(탄성)·테이프(점착 요소) 두 줄과 기본값
+    assert mt._rows == [("arm", "elastic"), ("tape", "cohesive")]
+    assert _shown(mt) == {"rho", "nu", "static_e", *COH_REQUIRED} and mt.split.orientation() == Qt.Vertical
+    mt.extra_check.setChecked(True)
+    assert _shown(mt) == {"rho", "nu", "static_e", *COHESIVE_COLUMNS}
+    assert float(mt.cell_text("arm", "static_e")) == ARM_DEFAULTS["static_e"] and mt.is_default("arm", "static_e")
+    assert mt.cell_text("arm", "coh_t0") == "" and mt.cell_text("tape", "coh_g2c") == ""
+    defaults = app.knowledge.coupon_defaults(default_coupon("dcb"))["tape"]
+    assert float(mt.cell_text("tape", "coh_t0")) == pytest.approx(defaults["coh_t0"])
+    # 치수·재료 이름·재료 값을 고쳐 저장
+    ce.length_spin.setValue(160.0)
+    ce.width_spin.setValue(20.0)
+    ce.crack_spin.setValue(55.0)
+    ce.arm_thickness_spin.setValue(4.0)
+    ce.tape_thickness_spin.setValue(0.15)
+    ce.tape_material_edit.setText("tape_x")
+    ce.sync_materials()                                                         # 칸을 떠남
+    assert mt._rows == [("arm", "elastic"), ("tape_x", "cohesive")]
+    mt.set_value("tape_x", "coh_g2c", "1.5")
+    mt.set_value("tape_x", "coh_fg1", "0.2")
+    assert mp.save_package() and mp.pkg_message.text() == "시편 저장됨"
+    want = replace(default_coupon("dcb"), length_mm=160.0, width_mm=20.0, crack_length_mm=55.0, arm_thickness_mm=4.0,
+                   tape_thickness_mm=0.15, tape_material="tape_x")
+    base = app.project_service.load().baseline.as_dict()
+    assert _coupons(app) == {"dcb": want}
+    assert base["tape_x.coh_g2c"] == 1.5 and base["tape_x.coh_fg1"] == 0.2 and base["arm.static_e"] == 7.0e4
+    # ENF는 폭·두께·재료 이름을 이어받고 길이·균열은 자기 처음 값
+    assert ce.select_kind("enf") and ce.coupon_id == "" and not ce.length_spin.isEnabled()
+    assert ce.new_coupon() == "enf"
+    enf = _coupons(app)["enf"]
+    assert (enf.kind, enf.width_mm, enf.arm_thickness_mm, enf.tape_material) == ("enf", 20.0, 4.0, "tape_x")
+    assert (enf.length_mm, enf.crack_length_mm) == (default_coupon("enf").length_mm, default_coupon("enf").crack_length_mm)
+    assert mt.cell_text("tape_x", "coh_g2c") == "1.5"                           # 값은 이름으로 함께 쓴다
+    # 다시 열기: PKG 쪽부터 보이고 시편은 저장한 그대로
+    app2 = project.app()
+    mp2 = make_window(app2).pages["model"]
+    ce2 = mp2.coupon_editor
+    assert _buttons(mp2) == {"pkg": True, "tape": True} and mp2.side_buttons["pkg"].isChecked()
+    mp2.side_buttons["tape"].click()
+    assert ce2.coupon_id == "dcb" and ce2.coupon() == want and ce2.tape_material_edit.text() == "tape_x"
+    assert mp2.material_table.cell_text("tape_x", "coh_g2c") == "1.5" and not mp2.unsaved_package()
+    ce2.kind_buttons["enf"].click()
+    assert ce2.coupon() == enf
+    # DCB 단추로 돌아와도 저장된 시편의 종류는 그대로
+    ce2.kind_buttons["dcb"].click()
+    assert {k: c.kind for k, c in _coupons(app2).items()} == {"dcb": "dcb", "enf": "enf"}
+
+
+def test_new_copy_delete_ids(tape):
+    app, mp, ce, _mt = tape
+    assert ce.new_coupon() == "dcb_2"                                           # 비우면 자동 이름
+    for bad, why in (("Bad", "소문자"), ("dcb", "이미 있는 시편"), ("pkg_a", "이미 PKG가 쓰는 ID"), ("x" * 22, "21자")):
+        ce.new_id_edit.setText(bad)
+        assert ce.new_coupon() is None and why in ce.note.text(), (bad, ce.note.text())
+    ce.new_id_edit.setText("dcb_thin")
+    ce.tape_thickness_spin.setValue(0.1)
+    assert ce.copy_coupon() is None and "먼저 [시편 저장]" in ce.note.text()      # 복사는 저장본 기준
+    assert mp.save_package()
+    assert ce.copy_coupon() == "dcb_thin" and _coupons(app)["dcb_thin"].tape_thickness_mm == 0.1
+    asked = []
+    ce.confirm_delete = lambda text: asked.append(text) or False
+    assert not ce.delete_coupon() and "dcb_thin" in asked[0] and len(_coupons(app)) == 3
+    ce.confirm_delete = lambda _t: True
+    ce.crack_spin.setValue(1.0)                                                 # 지우면 그 편집도 함께 버린다
+    assert ce.delete_coupon() and ce.coupon_id == "dcb" and not mp.unsaved_package()
+    assert set(_coupons(app)) == {"dcb", "dcb_2"} and "삭제했습니다" in ce.note.text()
+
+
+# ------------------------------------------------------------------------------ 전환(저장·버림·취소)
+def test_switch_asks_when_unsaved(tape):
+    app, mp, ce, mt = tape
+    asked: list[str] = []
+
+    def answer(what: str):
+        mp.confirm_switch = lambda target: asked.append(target) or what
+    ce.crack_spin.setValue(50.0)
+    mt.set_value("tape", "coh_g2c", "2")
+    answer("cancel")
+    assert not mp.show_side("pkg") and asked == ["PKG"]
+    assert mp.side_buttons["tape"].isChecked() and ce.crack_spin.value() == 50.0 and mp.unsaved_package()
+    assert not ce.select_kind("enf") and asked[-1] == "ENF" and ce.kind_buttons["dcb"].isChecked()
+    answer("discard")
+    assert mp.show_side("pkg") and not mp.unsaved_package() and _coupons(app)["dcb"].crack_length_mm == 60.0
+    assert mp.show_side("tape") and ce.crack_spin.value() == 60.0 and mt.cell_text("tape", "coh_g2c") == ""
+    ce.crack_spin.setValue(50.0)
+    answer("save")
+    assert mp.show_side("pkg") and _coupons(app)["dcb"].crack_length_mm == 50.0
+    # 저장할 수 없는 값이면 저장이 거절되고 테이프 쪽에 남는다
+    assert mp.show_side("tape")
+    ce.crack_spin.setValue(500.0)
+    assert not mp.show_side("pkg") and mp.side_buttons["tape"].isChecked() and "균열" in ce.note.text()
+    ce.crack_spin.setValue(50.0)
+    # 반대쪽: PKG 편집도 같은 물음
+    mp._discard()
+    assert mp.show_side("pkg")
+    mp.package_editor.length_spin.setValue(20.0)
+    answer("cancel")
+    asked.clear()
+    mp.side_buttons["tape"].click()
+    assert asked == ["테이프 시편"] and mp.side_buttons["pkg"].isChecked() and mp.package_editor.length_spin.value() == 20.0
+    answer("discard")
+    assert mp.show_side("tape") and mp.show_side("pkg") and mp.package_editor.length_spin.value() == 14.0
+
+
+def test_test_panels_ignore_coupon_edits(tape):
+    """① PKG 단계·[미리보기] 전 저장은 PKG 쪽만 본다. 시험 패널에서 오면 PKG 쪽을 연다."""
+    app, mp, ce, _mt = tape
+    assert mp._pkg_step() == ("done", "저장됨")
+    ce.crack_spin.setValue(50.0)
+    assert mp.unsaved_package() and mp._pkg_step() == ("done", "저장됨")
+    assert mp.bend.new_method() == "bend_std"
+    assert mp.bend._prepare("미리보기")
+    assert _coupons(app)["dcb"].crack_length_mm == 60.0                          # 시편을 저장하지 않았다
+    assert ce.crack_spin.value() == 50.0 and mp.unsaved_package()                # 화면의 편집도 그대로
+    assert "시편 편집이 아직 저장되지 않았습니다" in mp.pkg_message.text()
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    mp.confirm_switch = lambda _t: "discard"
+    mp.bend.pkg_tab_requested.emit()
+    assert mp.sub_tabs.currentIndex() == mp.pkg_tab_index and mp.side_buttons["pkg"].isChecked()
+
+
+def test_coupon_removed_outside_drops_the_edit(tape):
+    app, mp, ce, _mt = tape
+    ce.crack_spin.setValue(50.0)
+    app.project_service.delete_package("dcb")
+    mp.reload_project()
+    assert ce.coupon_id == "" and not mp.unsaved_package() and "시편이 없습니다" in ce.note.text()
+
+
+def test_project_with_only_coupons_opens_tape_side(make_window, project):
+    app = project.app()
+    m = app.project_service.load()
+    app.project_service.save(replace(m, packages=(tape_package("enf_a", default_coupon("enf")),), specimens=(), cases=()))
+    mp = make_window(app).pages["model"]
+    assert _buttons(mp) == {"pkg": False, "tape": False} and mp.card_title.text() == "테이프 시편"
+    assert mp.coupon_editor.coupon_id == "enf_a" and mp.coupon_editor.kind_buttons["enf"].isChecked()
+    assert mp._pkg_step()[0] == "todo"
+
+
+# ------------------------------------------------------------------------------ 오류·경고
+def test_errors_block_save_and_warning_does_not(tape, pump):
+    app, mp, ce, _mt = tape
+    ce.crack_spin.setValue(160.0)
+    assert ce.note.text() != "" and mp.pkg_save_btn.isEnabled()                  # 입력을 멈춘 뒤에 바뀐다
+    assert pump(lambda: not mp.pkg_save_btn.isEnabled(), 5 * CHECK_MS / 1000 + 2)
+    assert "160 mm는 시편 길이 150 mm보다 짧아야" in ce.note.text() and "오류" in mp.coupon_preview.status.text()
+    assert not mp.save_package() and _coupons(app)["dcb"].crack_length_mm == 60.0
+    ce.tape_material_edit.setText("arm")
+    assert not ce.check_now() and "외 1건" in ce.note.text()                      # 첫 문구 + 남은 수
+    ce.tape_material_edit.setText("tape")
+    ce.crack_spin.setValue(135.0)
+    assert ce.check_now() and mp.pkg_save_btn.isEnabled() and "15 mm로 20 mm보다 짧아" in ce.note.text()
+    assert mp.save_package() and _coupons(app)["dcb"].crack_length_mm == 135.0
+    text = mp.pkg_message.text()                                                 # 경고 + 비어 있는 파괴에너지 II
+    assert text.startswith("시편 저장됨 — 붙은 길이가 15 mm") and "테이프의 파괴에너지 II가 비어 있습니다" in text
+
+
+def test_tape_material_has_no_card_and_shared_name_is_told(tape):
+    app, mp, ce, mt = tape
+    btn = mt._card_widgets["tape"][0]
+    assert not btn.isEnabled() and "재료카드를 쓸 수 없습니다" in btn.toolTip() and mt._card_widgets["arm"][0].isEnabled()
+    clicked = []
+    mp.pick_card = lambda *a: clicked.append(a)
+    mt._card_cell_clicked(mt.materials().index("tape"))
+    assert clicked == []
+    ce.arm_material_edit.setText("die")
+    ce.check_now()
+    assert ce.shared_labels["arm_material"].text() == "PKG pkg_a도 이 재료를 씁니다."
+    ce.sync_materials()
+    base = app.project_service.load().baseline.as_dict()                         # PKG와 함께 쓰는 값이 보인다
+    assert float(mt.cell_text("die", "static_e")) == pytest.approx(base["die.static_e"])
+
+
+# ------------------------------------------------------------------------------ 시험 화면 목록
+def test_test_screens_leave_coupons_out(make_window, project, tmp_path):
+    app = project.app()
+    win = make_window(app)
+    mp = win.pages["model"]
+    k = tmp_path / "a.k"
+    k.write_bytes(synthetic_package_bytes("a"))
+    assert mp.import_panel.import_file(str(k), "pkg_imp")
+    app.project_service.update_package(tape_package("dcb", default_coupon("dcb")))
+    mp.reload_project()
+    want = ["pkg_a", "pkg_imp"]                                                  # 가져온 모델은 그대로 보인다
+    assert [mp.pkg_combo.itemData(i) for i in range(mp.pkg_combo.count())] == want
+    assert mp.bend.new_method() and mp.chit.applies.packages == want
+    assert mp.bend.applies.packages == want
+    page = win.pages["stage"]
+    page.picker.choose(project.recipe_path)
+    dlg = page.picker_dialog(0)
+    ids = [dlg.pkg_filter.itemData(i) for i in range(dlg.pkg_filter.count())]
+    dlg.close()
+    assert "dcb" not in ids and set(want) <= set(ids)
+    vp = win.pages["verify_plan"]
+    vp._read_project()
+    assert [p.package_id for p in vp._pkgs] == want
+
+
+# ------------------------------------------------------------------------------ 치수 도식·도움말
+def _accent(d) -> int:
+    img = d.grab().toImage()
+    return sum(img.pixelColor(x, y) == ACCENT for x in range(img.width()) for y in range(img.height()))
+
+
+def test_diagram_highlights_every_field(tape):
+    _app, mp, ce, _mt = tape
+    d = mp.coupon_preview.diagram
+    assert set(DESCRIPTIONS) == set(ce.fields) and len(ce.fields) == 7
+    d.set_focus_key("")
+    plain = _accent(d)
+    for key, w in ce.fields.items():
+        QApplication.sendEvent(w, QFocusEvent(QEvent.FocusIn))
+        assert d.focus_key == key and d.describe(key) and _accent(d) > plain, key
+    # 균열이 길이보다 길어도, 칸이 0이어도 그린다
+    for values in ({"length_mm": 100.0, "crack_length_mm": 300.0}, {"length_mm": 0.0, "crack_length_mm": 0.0}, {}):
+        d.set_values(values)
+        assert not d.grab().isNull()
+
+
+def test_other_diagrams_keep_their_two_columns(qapp):
+    """새 메서드의 기본값 = 예전 자리 식(좌우 반반): 3점굽힘·소형충격 도식의 자리가 그대로다."""
+    d = VariableDiagram()
+    left, right = d.view_rects(600.0, 300.0)
+    assert (left.top(), right.top()) == (22.0, 22.0) and left.height() == right.height() == 300.0 - CAPTION_HEIGHT - 22.0
+    assert left.width() == right.width() and left.right() <= 300.0 <= right.left()
+    c = CouponDiagram()
+    up, down = c.view_rects(600.0, 440.0)
+    assert up.bottom() < down.top() and QRectF(0, 0, 600, 440).contains(up.united(down))
+
+
+def test_new_widgets_and_columns_have_help():
+    ids = help_content.items_by_id()
+    for name in ("ModelPage.side_buttons.pkg", "ModelPage.side_buttons.tape",
+                 *(f"CouponEditor.kind_buttons.{k}" for k in ("dcb", "enf", "dupont")),
+                 *(f"CouponEditor.{k}" for k in ("coupon_combo", "new_id_edit", "new_btn", "copy_btn", "delete_btn",
+                                                 "length_spin", "width_spin", "crack_spin", "arm_thickness_spin",
+                                                 "arm_material_edit", "tape_thickness_spin", "tape_material_edit"))):
+        assert ids[name].text and ids[name].example, name
+    cols = ids["MaterialTable.table"].cols
+    assert all(h.split(" [")[0] in cols for p, h, _s in COLUMNS if p in COHESIVE_COLUMNS)
+
+
+# ------------------------------------------------------------------------------ 1280×720
+def test_tape_side_fits_1280x720(make_window, project, pump):
+    app = project.app()
+    win = make_window(app)
+    win.resize(1280, 720)
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.show_side("tape")
+    assert mp.coupon_editor.new_coupon() == "dcb"
+    pump(lambda: False, 0.3)
+    assert win.minimumSizeHint().width() <= 1280 and win.minimumSizeHint().height() <= 720
+    page = mp.sub_tabs.widget(mp.pkg_tab_index)
+    assert page.minimumSizeHint().width() <= 1280 - 40
+    left, right = mp.pkg_split.sizes()
+    assert 0.57 <= left / (left + right) <= 0.63
+    # 첫 화면에 테이프 줄까지와 그림 전체
+    view = win.centralWidget().mapToGlobal(win.centralWidget().rect().bottomLeft()).y()
+    for w in (mp.coupon_editor.tape_material_edit, mp.coupon_preview.diagram):
+        assert w.mapToGlobal(w.rect().bottomLeft()).y() <= view, w

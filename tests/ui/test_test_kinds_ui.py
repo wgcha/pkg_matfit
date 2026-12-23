@@ -56,7 +56,7 @@ def test_screens_show_same_lists_as_before(make_window):
     assert [d for _t, d in _items(model.chit.loads.new_test)] == ["impact.chit@1"]
     assert _stage_tests(win) == list(OLD_TESTS)
     model = win.pages["model"]
-    assert [model.sub_tabs.tabText(i) for i in range(model.sub_tabs.count())] == ["PKG", "3점굽힘", "소형충격"]
+    assert [model.sub_tabs.tabText(i) for i in range(model.sub_tabs.count())] == ["시편 설계", "3점굽힘", "소형충격"]
     assert (model.bend_tab_index, model.impact_tab_index) == (1, 2)
     # 묶음 제목 = 예전 제목 + 단위(칸마다 [mm] 대신 묶음 제목에 한 번, 2단계 공통 칸 모양)
     # (굽힘 = 시험 레시피 편집기, 예전 소형충격 = 케이스 단위 지그 편집기)

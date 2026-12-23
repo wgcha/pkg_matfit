@@ -221,6 +221,7 @@ QToolButton#collapseToggle {{ border:none; background:transparent; font-weight:7
 QToolButton#collapseToggle:hover {{ color:{ACCENT}; }}
 QToolButton[role="seg"] {{ background:{SURFACE}; border:1px solid {BORDER_STRONG}; padding:4px 10px; border-radius:6px; }}
 QToolButton[role="seg"]:checked {{ background:{ACCENT_SOFT2}; border-color:{ACCENT}; color:{ACCENT_PRESSED}; }}
+QToolButton[role="seg"]:disabled {{ background:{BG}; color:{TEXT_FAINT}; border-color:{BORDER}; }}
 
 {_badge_qss()}
 """

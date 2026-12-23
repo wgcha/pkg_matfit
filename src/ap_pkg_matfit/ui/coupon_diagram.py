@@ -10,13 +10,13 @@ from collections.abc import Mapping
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen
 
-from ap_pkg_matfit.ui.variable_diagram import ACCENT, CAPTION_HEIGHT, FAINT, INK, VariableDiagram
+from ap_pkg_matfit.ui.variable_diagram import ACCENT, CAPTION_HEIGHT, INK, VariableDiagram
 
 ARM_COLOR = QColor("#A3B5C9")
 TAPE_COLOR = QColor("#F0A25F")
 OPEN_COLOR = QColor("#EEF2F7")           # 붙지 않은 구간(위에서 본 면)
 ARM_H, TAPE_H = 40.0, 22.0               # 옆면의 판·테이프 높이[px](두께 과장)
-LEFT, RIGHT = 54.0, 74.0                 # 시편 그림 왼쪽·오른쪽에 두는 치수 자리[px]
+LEFT, RIGHT = 14.0, 104.0                # 시편 그림 왼쪽 여백·오른쪽에 두는 치수 자리[px]
 
 DESCRIPTIONS: Mapping[str, str] = {
     "length_mm": "시편의 길이: 판의 한쪽 끝에서 반대쪽 끝까지입니다.",
@@ -72,14 +72,15 @@ class CouponDiagram(VariableDiagram):
         left = min(max((x0 + x1) / 2 - w / 2, r.left()), r.right() - w)
         p.drawText(QRectF(left, y - 20 if above else y + 3, w, 17), Qt.AlignCenter, text)
 
-    def _down(self, p: QPainter, x: float, y0: float, y1: float, key: str, left: float, width: float) -> None:
-        """세로 치수선과 그 옆 값."""
+    def _down(self, p: QPainter, r: QRectF, x1: float, y0: float, y1: float, key: str, name: str, step: int = 0) -> None:
+        """시편 오른쪽의 세로 치수선과 글. step = 치수선을 한 칸 더 오른쪽에(이웃 치수선과 화살촉이 겹치지 않게)."""
+        x, left = x1 + 9 + 10 * step, x1 + 27
         on = self._is(key)
         self._dim(p, QPointF(x, y0), QPointF(x, y1), "", on)
         p.setPen(self._pen(on))
         p.setFont(self._small_font(on))
-        side = Qt.AlignLeft if left > x else Qt.AlignRight
-        p.drawText(QRectF(left, (y0 + y1) / 2 - 9, width, 18), side | Qt.AlignVCenter, self.value_text(key))
+        p.drawText(QRectF(left, (y0 + y1) / 2 - 9, r.right() - left, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                   f"{name} {self.value_text(key)}")
 
     def _part(self, p: QPainter, r: QRectF, color: QColor, text: str, on: bool = False) -> None:
         """색칠한 상자와 가운데 글(좁으면 글을 뺀다)."""
@@ -115,8 +116,9 @@ class CouponDiagram(VariableDiagram):
         self._part(p, QRectF(xc, y1, x1 - xc, TAPE_H), TAPE_COLOR, f"테이프 · {tape}", self._is("tape_material"))
         self._across(p, r, x0, xc, y0 - 9, "crack_length_mm", "초기 균열", above=True)
         self._across(p, r, x0, x1, y3 + 11, "length_mm", "길이", above=False)
-        for a, b, key in ((y0, y1, "arm_thickness_mm"), (y1, y2, "tape_thickness_mm"), (y2, y3, "arm_thickness_mm")):
-            self._down(p, x1 + 10, a, b, key, x1 + 18, r.right() - x1 - 18)
+        for a, b, key, step in ((y0, y1, "arm_thickness_mm", 0), (y1, y2, "tape_thickness_mm", 1),
+                                (y2, y3, "arm_thickness_mm", 0)):
+            self._down(p, r, x1, a, b, key, "두께", step)
 
     def _top(self, p: QPainter, r: QRectF) -> None:
         x0, xc, x1 = self._ends(r)
@@ -132,7 +134,7 @@ class CouponDiagram(VariableDiagram):
         if self._is("crack_length_mm") and x0 < xc < x1:           # 균열 칸: 테이프가 시작하는 선
             p.setPen(QPen(ACCENT, 2.2))
             p.drawLine(QPointF(xc, y0), QPointF(xc, y0 + h))
-        self._down(p, x0 - 10, y0, y0 + h, "width_mm", r.left(), x0 - 18 - r.left())
+        self._down(p, r, x1, y0, y0 + h, "width_mm", "폭")
 
 
-__all__ = ["ARM_COLOR", "DESCRIPTIONS", "FAINT", "TAPE_COLOR", "CouponDiagram"]
+__all__ = ["ARM_COLOR", "DESCRIPTIONS", "TAPE_COLOR", "CouponDiagram"]
