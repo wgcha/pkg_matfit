@@ -54,8 +54,8 @@ def draw_side(fig: Any, summary: Mapping[str, Any] | None) -> None:
     ax.annotate("균열 끝", (tip, arm + tape / 2), xytext=(tip + 0.04 * length, low * 0.55), fontsize=8.5, color="#B91C1C",
                 va="center", arrowprops={"arrowstyle": "->", "color": "#B91C1C", "linewidth": 0.9})
     pad = 0.05 * length
-    ax.set_xlim(-pad, length + pad)
-    ax.set_ylim(low - pad, high + pad)
+    ax.set_xlim(-pad, length + pad, auto=True)               # auto: 비율을 맞추느라 범위를 넓힐 때 matplotlib이 경고를 남기지 않게
+    ax.set_ylim(low - pad, high + pad, auto=True)
     ax.set_aspect("equal", adjustable="datalim")
     theme.style_axes(ax, grid_axis="both")
     ax.set_xlabel("길이 방향 x [mm]")

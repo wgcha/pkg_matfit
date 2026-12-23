@@ -79,6 +79,16 @@ class TapeJigDiagram(VariableDiagram):
         text = super().value_text(key)
         return f"{name} = {text}" if self._is(key) and text else name
 
+    def _dim(self, p: QPainter, a: QPointF, b: QPointF, text: str, on: bool, off: QPointF = QPointF(0, 0)) -> None:
+        """짧은 세로 치수(핀 높이 등)는 화살촉이 겹치므로 양 끝을 가로 눈금으로 그린다."""
+        if text or a.x() != b.x() or abs(b.y() - a.y()) >= 15:
+            super()._dim(p, a, b, text, on, off)
+            return
+        p.setPen(self._pen(on))
+        p.drawLine(a, b)
+        for e in (a, b):
+            p.drawLine(QPointF(e.x() - 3.5, e.y()), QPointF(e.x() + 3.5, e.y()))
+
     def _arrow(self, p: QPainter, a: QPointF, b: QPointF) -> None:
         """하중 화살표 a → b(세로)."""
         s = 1.0 if b.y() > a.y() else -1.0

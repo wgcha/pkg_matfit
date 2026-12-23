@@ -32,6 +32,7 @@ EMPTY_TEXT = "테이프 시편이 없습니다. 시편 설계 탭에서 DCB나 E
 LOAD_HINT = ("속도와 종료 시간은 시험 데이터의 끝 변위까지 당기거나 누르도록 자동으로 계산합니다(시험 레시피와 무관, 다시 확정 "
              "불필요). 종료 시간에 값을 넣으면 그 값으로 고정하고 속도만 다시 계산합니다. 비우면 자동으로 돌아갑니다. Time step은 "
              "DT2MS로, 음수면 mass scaling이 걸립니다(비우면 쓰지 않음).")
+PANEL_MIN_HEIGHT = 820          # 낮은 창에서도 지그 칸 5줄과 도식이 다 보이게(PKG 프로젝트의 3점굽힘은 PKG 설계 탭 덕에 이만큼 높다)
 LOAD_CAPS = {0: 104, 1: 128, 2: 112, 3: 84, 5: 84}          # 하중 표의 열 폭 상한(케이스 · 조건 · 시편 · 속도 · 종료 시간)
 CHECK_LABELS: Mapping[str, str] = {
     "jacobian_positive": "야코비안 > 0(Jacobian)", "aspect_ratio": "종횡비", "shared_interface_nodes": "접합 경계 절점",
@@ -90,6 +91,7 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
         draw_side(self.side_fig, None)
         self.set_side_view(self.side_canvas, "옆면")
         self.set_diagram(TapeJigDiagram())
+        self.setMinimumHeight(PANEL_MIN_HEIGHT)
         self.method_editor.edited.connect(self.refresh_diagram)
         self.start_flow()
 

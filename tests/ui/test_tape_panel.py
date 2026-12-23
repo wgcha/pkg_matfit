@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractScrollArea, QLabel, QListWidget, QTableWidget
 
@@ -80,6 +80,12 @@ def _texts(w) -> str:  # noqa: ANN001
     return "\n".join(out)
 
 
+def _overlaps(tp: TapePanel, *more) -> list[str]:  # noqa: ANN002
+    """왼쪽 카드에서 도식·실행 단추(와 more)의 자리가 서로 겹치면 그 이름들."""
+    rects = [(type(w).__name__, QRect(w.mapTo(tp, QPoint(0, 0)), w.size())) for w in (tp.diagram_box, tp.generate_btn, *more)]
+    return [f"{a} × {b}" for i, (a, ra) in enumerate(rects) for b, rb in rects[i + 1:] if ra.intersects(rb)]
+
+
 # ---------------------------------------------------------------- 화면
 
 def test_opens_with_four_tabs_and_fits_a_small_screen(tape, qapp, pump):
@@ -94,6 +100,9 @@ def test_opens_with_four_tabs_and_fits_a_small_screen(tape, qapp, pump):
         assert win.minimumSizeHint().width() <= 1280 and win.minimumSizeHint().height() <= 720
         wide = [a for a in tp.findChildren(QAbstractScrollArea) if a.isVisible() and a.horizontalScrollBar().maximum() > 0]
         assert not wide, (key, wide)
+    tp.show_tab("jig")
+    pump(lambda: False, 0.2)
+    assert not _overlaps(tp) and tp.scroll.viewport().height() >= 200                       # 지그 칸 5줄과 도식이 겹치지 않고 보인다
     # 하중 표: 충격체가 없어 질량 열이 없고, 속도는 자동 계산이라 한꺼번에 바꾸기에 없다
     loads = tp.loads
     assert loads.table.isColumnHidden(loads.col["mass"])
@@ -203,6 +212,8 @@ def test_bad_value_names_the_field_and_leads_to_it(tape, pump):
     mp.window().activateWindow()
     assert tp.issue_field_btn.isEnabled() and tp.goto_issue_field()
     assert tp.tabs.currentIndex() == tp.tab_index("jig") and mp.window().focusWidget() is tp.method_editor.fields[SPAN]
+    pump(lambda: False, 0.2)
+    assert tp.notice.isVisible() and not _overlaps(tp, tp.notice, tp.message)                # 안내가 늘어도 도식을 덮지 않는다
     tp.method_editor.fields[SPAN].setValue(100.0)
     _run(tp, pump, tp.apply_and_generate)
     assert _steps(tp) == [(DONE, "저장됨"), (DONE, "통과 2/2"), (DONE, "확정 2/2")]
