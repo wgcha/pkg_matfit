@@ -268,6 +268,35 @@ def register(self, kind, method_id, recipe_id, new: bool, base_rev, note="") -> 
 - `tests/ui/test_recipe_library_ui.py`: 상태 줄 글 7가지, 등록 버튼 켜짐 조건, 불러오기(여러 개·버전·숨기기·치수 검사·시험기 고르기, 시험기 2개에서 탭 선택이 기본값, 저장 대기 중인 인터페이스 편집을 먼저 저장), 등록(갱신·새 레시피·CONFLICT 다시 계산·잠금 시간 초과·원본이 바뀐 뒤 사유대로 다시 확정), 바꾸기, 작업 중 잠금. 두 패널 모두.
 - 가드: `test_layering`·`test_module_independence`(§4, 대역 시험기 ID가 한 곳에만 있음)·`test_ui_no_legacy_api`.
 
-## 10. PR 2 (에이전트 도구, 별도 PR)
+## 10. PR 2 — 에이전트 도구 (toolset 0.7.0)
 
-목록·불러오기 도구만. 등록·갱신·숨기기는 사람만 한다(`HUMAN_ONLY`, `request_human_action`). 시험 레시피 값을 읽고 고치는 도구는 테이프 T2에서 만든다.
+도구 2개를 더한다(full 46 → 48, core 24 그대로). 파일 `agent/tools/recipe_library.py`(`RECIPE_LIBRARY_TOOLS`), 등록은 `toolset.py`. 판단은 모두 `App.recipe_library`가 하고 도구는 인자 확인과 결과 정리만 한다(§5의 규칙을 다시 만들지 않는다).
+
+| 도구 | 등급 | core | 기대 해시 | 앱 함수 |
+| --- | --- | --- | --- | --- |
+| `recipe_library_list` | R0 | | — | `recipes`·`versions`·`packages`·`status`, `rigs.list` |
+| `recipe_library_load` | R1 | | 필수 | `plan_load` → `load` |
+
+**사람만 하는 일**: 등록·새 버전 바꾸기·숨기기, 그리고 다른 시험 레시피가 쓰는 시험기의 설정을 바꾸는 불러오기(`rig_choice="replace"`). 도구에 칸을 두지 않고, 설명에 "사람이 GUI에서"라고 적고 hint로 `request_human_action`을 준다. 이유: 등록은 모든 프로젝트에 보이는 표준을 바꾸고, 바꾸기·`replace`는 확정된 조합을 다시 확정하게 만든다. 시험 레시피 값을 읽고 고치는 도구는 테이프 T2에서 만든다.
+
+**`recipe_library_list`** 입력 `kind`(선택, `combo_status`의 kind. 라이브러리가 지원하지 않는 종류 → INVALID_INPUT). data:
+- `recipes[{kind, recipe_id, title, test, side, builtin, rev(최신), versions_n, rig_id, loaded(이 프로젝트에서 이 레시피를 쓰는 방법 ID), error}]` — 숨긴 레시피는 뺀다. 손상된 레시피는 `error`만 채우고 나머지 목록은 그대로 준다.
+- `methods[{kind, method_id, recipe_id, rev, state(LibraryStatus.state), newer, latest_rev, error}]` — 라이브러리를 참조하는 방법만.
+- `targets[{kind, package_ids, rig_ids}]` — 불러올 때 고를 수 있는 PKG와 시험기(시험기를 쓰지 않는 종류는 `rig_ids` 빈 목록).
+- 글은 `clip_text`, 8 KB는 `fit_budget`(`recipes`·`methods`·`targets`). 쓰기 없음(색인도 고쳐 쓰지 않는다). 레시피가 아주 많으면 뒤쪽이 잘린다(`recipes_more`, `kind`로 좁힌다. 이어 보기 인자는 아직 없다).
+- 시험기 목록을 읽지 못하면 그 `targets` 줄에만 `error`를 단다. 시험기를 쓰지 않는 종류의 목록·불러오기는 시험기를 읽지 않는다.
+- `title`은 라이브러리에 제목 칸이 없어 레시피 ID와 같다. 숨긴 레시피도 ID를 알면 불러올 수 있다(숨기기는 목록 정리일 뿐이다).
+
+**`recipe_library_load`** 입력 `kind`·`recipes[{recipe_id, rev(선택, 없으면 최신)}]`(1~8, 같은 레시피 두 번 → INVALID_INPUT)·`package_ids`(1~20, 없는 PKG → NOT_FOUND, 이 종류가 지원하지 않는 PKG → INVALID_INPUT)·`rig_id`(선택, 기본 레시피를 채울 시험기. 없으면 대역 시험기. 프로젝트에 없는 시험기 → NOT_FOUND)·`expected_manifest_hash`. 순서: `guard.write_project` 안에서 레시피마다 `plan_load` → `load`(둘 다 `rig_choice="add"`, 하나씩 — 앞 레시피의 저장이 실패해도 계획이 지금 상태와 같다). 저장되면 바로 감사 `created`에 방법(`method`)과 새로 생긴 시험기(`rig`)를 적는다. 레시피 하나에서 예기치 않은 예외가 나도 앞에서 저장한 결과를 잃지 않게 그 레시피만 `ok: false` 행으로 만든다. data:
+- `results[{recipe_id, rev, method_id, ok, message(실패 사유), rig_id, rig_action(same|apply|add|null), checks[{package_id, errors, warnings}], warnings}]` — 레시피별 실패는 오류가 아니라 `ok: false` 행이다(`combo_confirm`과 같은 규칙). 기존 방법은 덮어쓰지 않고 ID가 겹치면 `_2`, `_3` …
+- `rig_action`: `conflict` 판정은 새 시험기를 더하므로 `add`로 적고 `rig_id`는 새 시험기 ID다.
+- 행에는 `applies_to`(실제로 적용한 PKG)·`rig_changes[{path, before, after}]`(`apply`로 바뀐 시험기 설정, 예전 값을 남긴다)·`errors_n`(치수 검사 오류가 있는 PKG 수, 줄인 것도 센다)도 넣는다. 줄인 수는 `checks_more`·`warnings_more`·`rig_changes_more`.
+- `rig_id`는 저장된 시험기가 없는 레시피(목록의 `rig_id`가 null인 시험기 종류)에만 쓴다. 쓰지 않았으면 그 행의 `warnings`에 적는다.
+- `added_rigs`, `hint`, `manifest_hash`, `project_root`.
+- 하중은 정하지 않고 케이스도 만들지 않는다. 다음 단계는 `combo_confirm`(확정)이고, 하중 케이스가 없으면 사람이 GUI에서 만든다(`request_human_action`; 에이전트에는 케이스를 만드는 도구가 없다). 케이스가 있으면 하중은 `case_set`. hint는 `combo_confirm`·`request_human_action`.
+
+서버 안내문(`mcp_server.instructions`)의 설정 흐름에 `recipe_library_list → recipe_library_load`를 `combo_status` 앞에 한 번 넣는다(한국어 한 줄·영어 한 줄). 영어 줄의 순서도 한국어와 같다(불러오기 → 확정).
+
+**서비스 보완**(화면에도 적용): 읽을 수 없는 방법 파일이 있으면 그 방법이 어떤 시험기를 쓰는지 모르므로 모든 시험기를 쓰는 것으로 보고 `conflict`로 판정한다(조용히 `apply`하지 않는다). 라이브러리 폴더 오류 글에는 절대 경로를 넣지 않는다(오류 종류와 라이브러리 안 상대 경로만). 읽기 함수 `kinds`·`uses_rigs`·`rig_ids`·`method_rig_id`·`method_statuses`와 `LoadPlan.rig_id_used`(고른 `rig_id`로 채웠는가)·`LoadResult.added_rig`(새로 더한 시험기 ID)를 더한다. 읽을 수 없는 방법은 `shared`·`affected`에 넣지 않고 `warnings`로 알린다. 방법 목록에는 있는데 파일이 없는 것도 읽을 수 없는 것으로 센다.
+
+**시험**: `tests/integration/test_agent_tools_recipe_library.py` — 기본 5개 목록과 `targets`, 사용자 v2 등록 뒤 `methods[].newer`, 숨긴 것 제외, 손상 항목 격리, 지원하지 않는 kind; 불러오기 → `combo_confirm`까지 이어짐(굽힘·소형충격), 여러 개 중 하나 실패, 시험기 설정이 다를 때 `add`(원래 시험기와 확정 조합 그대로), 해시 틀림 → CONFLICT, `read_only` → POLICY_DENIED, 없는 PKG·시험기, 감사 `created`, 저장 뒤 예외가 나도 앞 결과가 남음, 읽을 수 없는 방법이 있을 때 `add`, `rig_changes`, 쓰지 않은 `rig_id` 경고, 깨진 시험기가 있어도 굽힘은 됨, 오류 글에 절대 경로 없음, 목록 호출이 파일을 하나도 바꾸지 않음. `test_agent_compat`·`schema_*`·`mcp`·`workspace`·`r0`·`e2e_a2`의 개수·버전 갱신, 호환 스냅샷 재생성(기존 46개 항목은 그대로).

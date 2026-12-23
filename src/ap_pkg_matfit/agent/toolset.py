@@ -3,7 +3,8 @@
 `build_toolset("core")`는 `ToolSpec.core`인 도구만 등록한다(`matfit mcp --toolset core`, 모델별 도구 선택 정확도
 비교용). 목록은 계약 `stage20-agent-tools.md` §10.3·§10.4(프로그램 단위 도구 project_recent·project_open, 둘 다 core)와
 A2 §9.3(0.5.0: 모델·데이터·계획·실행·사람 요청·`project_create` 25개, 그중 core 8개 → full 42 / core 22), 단계 22 K5
-§9.1(0.6.0: 재료 지식 4개, 그중 core 2개 `plausibility_check`·`material_propose` → full 46 / core 24)."""
+§9.1(0.6.0: 재료 지식 4개, 그중 core 2개 `plausibility_check`·`material_propose` → full 46 / core 24), 단계 25
+`stage25-recipe-library.md` §10(0.7.0: 시험 레시피 라이브러리 2개, core 없음 → full 48 / core 24)."""
 from __future__ import annotations
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -16,6 +17,7 @@ from .tools.knowledge import KNOWLEDGE_TOOLS
 from .tools.model import MODEL_TOOLS
 from .tools.plan import PLAN_TOOLS
 from .tools.project import PROJECT_TOOLS, PROJECT_WRITE_TOOLS
+from .tools.recipe_library import RECIPE_LIBRARY_TOOLS
 from .tools.results import RESULT_TOOLS
 from .tools.run import RUN_TOOLS
 from .tools.status import STATUS_TOOLS, server_info_spec
@@ -33,7 +35,9 @@ def build_toolset(toolset: str = "full") -> ToolRegistry:
                  # A2(§9.3, since 0.5.0)
                  *PROJECT_WRITE_TOOLS, *MODEL_TOOLS, *DATA_TOOLS, *PLAN_TOOLS, *RUN_TOOLS, *HUMAN_TOOLS,
                  # 단계 22 K5(§9.1, since 0.6.0)
-                 *KNOWLEDGE_TOOLS):
+                 *KNOWLEDGE_TOOLS,
+                 # 단계 25 §10(since 0.7.0)
+                 *RECIPE_LIBRARY_TOOLS):
         if toolset == "full" or spec.core:
             reg.register(spec)
     return reg
