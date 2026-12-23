@@ -28,6 +28,7 @@ from ap_pkg_matfit.application import plan_builder as PB
 from ap_pkg_matfit.application.nondefault import bounds_nondefault
 from ap_pkg_matfit.domain.digest import clip_text
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import is_tape
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.nondefault import bounds_flag
 from ap_pkg_matfit.domain.search_bounds import check_bounds
@@ -282,7 +283,9 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         ps = app.project_service
         m = ps.load()
         specs = ps.material_specs()
-        known = {o.key for o in ps.fit_key_options("static")}
+        # 테이프 시편의 재료 값(coh_*)은 시편을 줘야 나온다(PKG는 주지 않아도 지금과 같다)
+        known = {o.key for pid in (None, *(p.package_id for p in m.packages if is_tape(p)))
+                 for o in ps.fit_key_options("static", pid)}
         issues: list[Issue] = []
 
         def bad(path: str, msg: str) -> None:
@@ -607,6 +610,8 @@ def _plan_package(app: Any, m: Any, case_ids: Sequence[str], base: Mapping[str, 
     links = getattr(app, "recipe_links", None)
     pick = links.plan_package(case_ids) if links is not None else None
     if pick is not None and pick.conflict:
+        if pick.message:                    # 테이프: 시편들의 재료 이름이 다르다
+            raise invalid("stages", pick.message, INVALID_HINTS)
         used = ", ".join(f"{pid}({', '.join(cs)})" for pid, cs in pick.cases.items())
         raise invalid("stages", f"단계의 케이스에 확정된 시험 레시피의 PKG가 서로 다릅니다: {used}. 한 계획은 PKG 하나만 씁니다(같은 "
                                 "PKG로 확정한 케이스만 고르세요)", INVALID_HINTS)

@@ -14,16 +14,22 @@ from ap_pkg_matfit.agent.spec import Mode
 from ap_pkg_matfit.agent.toolset import build_toolset
 from ap_pkg_matfit.application.method_fields import METHOD_RULES, method_fields
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
+from ap_pkg_matfit.application.tape_recipes import TapeMethod
+from ap_pkg_matfit.domain.geometry import tape_package
+from ap_pkg_matfit.domain.tape_coupon import default_coupon
 from tests.fixtures.agent_host import make_host
 from tests.fixtures.combo_project import CHIT_METHOD_ID, make_combo_project
 
 REG = build_toolset()
-METHODS = {"bend": "bend_std", "rig": CHIT_METHOD_ID}
+METHODS = {"bend": "bend_std", "rig": CHIT_METHOD_ID, "tape": "tape_std"}
+TARGETS = {"bend": ("pkg_a", "pkg_b"), "rig": ("pkg_a", "pkg_b"), "tape": ("dcb", "enf")}
 # 종류마다: 확정을 푸는 값 하나, 저장할 수 없는 값 하나, 조건 ID 하나, 자동 케이스 이름
-EDIT = {"bend": ("jig_overrides.support_span_mm", "9"), "rig": ("chit.tip.diameter_mm", "18")}
-WRONG = {"bend": ("friction_static", "2"), "rig": ("chit.tip.diameter_mm", "-1")}
-CONDITION = {"bend": "bend_std:rear", "rig": CHIT_METHOD_ID}
-CASE_ID = {"bend": "rear_pkg_a", "rig": f"{CHIT_METHOD_ID}_pkg_a"}
+EDIT = {"bend": ("jig_overrides.support_span_mm", "9"), "rig": ("chit.tip.diameter_mm", "18"),
+        "tape": ("jig.dcb.block_length_mm", "16")}
+WRONG = {"bend": ("friction_static", "2"), "rig": ("chit.tip.diameter_mm", "-1"), "tape": ("jig.dcb.block_length_mm", "-1")}
+OTHER = {"rig": ("chit.pcb.thickness_mm", "1"), "tape": ("jig.enf.span_mm", "90")}     # EDIT와 WRONG이 같은 칸일 때 쓸 값
+CONDITION = {"bend": "bend_std:rear", "rig": CHIT_METHOD_ID, "tape": "tape_std"}
+CASE_ID = {"bend": "rear_pkg_a", "rig": f"{CHIT_METHOD_ID}_pkg_a", "tape": "tape_std_dcb"}
 KINDS = tuple(METHODS)
 
 
@@ -47,10 +53,14 @@ def _err(ctx, name, args):
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    """(문맥, App, 프로젝트 폴더): PKG 2개, 굽힘 방법 `bend_std`, 소형충격 방법 `chit_rear`(확정 없음)."""
+    """(문맥, App, 프로젝트 폴더): PKG 2개, 굽힘 방법 `bend_std`, 소형충격 방법 `chit_rear`, 테이프 시편 2개와 방법
+    `tape_std`(확정 없음)."""
     hf = make_host(tmp_path, monkeypatch)
     fx = make_combo_project(tmp_path, chit=True)
     app = hf.host.open_project(fx.root)
+    for coupon in ("dcb", "enf"):
+        app.project_service.update_package(tape_package(coupon, default_coupon(coupon)))
+    app.recipe_links.save_method("tape", TapeMethod("tape_std", applies_to=("dcb", "enf")))
     return hf.ctx(app, Mode.ASSIST), app, Path(fx.root)
 
 
@@ -75,7 +85,7 @@ def _patch_args(ctx, app, kind, *changes, **kw) -> dict:
 
 
 def _add_args(app, kind, **kw) -> dict:
-    return {"kind": kind, "condition_id": CONDITION[kind], "package_id": "pkg_a",
+    return {"kind": kind, "condition_id": CONDITION[kind], "package_id": TARGETS[kind][0],
             "expected_manifest_hash": app.project_service.manifest_hash(), **kw}
 
 
@@ -102,7 +112,7 @@ def test_get_lists_methods_then_values(world, kind):
     before = _state(root)
     data = _ok(ctx, "method_get", {"kind": kind})
     [row] = data["methods"]
-    assert row["method_id"] == METHODS[kind] and row["applies_to"] == ["pkg_a", "pkg_b"] and row["confirmed"] == []
+    assert row["method_id"] == METHODS[kind] and row["applies_to"] == list(TARGETS[kind]) and row["confirmed"] == []
     assert CONDITION[kind] in row["condition_ids"] and row["error"] is None and data["methods_more"] == 0
     got = _get(ctx, kind)
     assert got["condition_ids"] == row["condition_ids"] and "values_more" not in got
@@ -113,8 +123,8 @@ def test_get_lists_methods_then_values(world, kind):
     part = _get(ctx, kind, prefix=EDIT[kind][0].rpartition(".")[0])["values"]
     assert EDIT[kind][0] in [v["path"] for v in part] and len(part) < len(got["values"])
     assert _state(root) == before
-    _confirm(app, kind, "pkg_a")
-    assert _get(ctx, kind)["confirmed"] == ["pkg_a"]
+    _confirm(app, kind, TARGETS[kind][0])
+    assert _get(ctx, kind)["confirmed"] == [TARGETS[kind][0]]
     assert _err(ctx, "method_get", {"kind": kind, "method_id": "nope"})["code"] == "NOT_FOUND"
 
 
@@ -161,7 +171,7 @@ def test_unreadable_method_stays_in_the_list(world):
 def test_values_round_trip_to_the_same_bytes(world, kind):
     """읽은 값을 모두 그대로 넣으면 아무것도 쓰지 않고, 하나씩 바꿨다가 되돌리면 파일 바이트가 처음과 같다."""
     ctx, app, root = world
-    _confirm(app, kind, "pkg_a")
+    _confirm(app, kind, TARGETS[kind][0])
     before = _state(root)
     rows = _get(ctx, kind)["values"]
     same = [(v["path"], "" if v["value"] is None else str(v["value"])) for v in rows]
@@ -215,8 +225,8 @@ def test_one_wrong_value_writes_nothing(world, kind):
     before = _state(root)
     good, wrong = EDIT[kind], WRONG[kind]
     if good[0] == wrong[0]:
-        good = ("chit.pcb.thickness_mm", "1")
-    for bad in (wrong, ("no.such", "1"), (good[0], "글자"), ("applies_to", "pkg_a")):
+        good = OTHER[kind]
+    for bad in (wrong, ("no.such", "1"), (good[0], "글자"), ("applies_to", TARGETS[kind][0])):
         changes = [good, bad] if bad[0] != good[0] else [("note", "x"), bad]
         err = _err(ctx, "method_patch", _patch_args(ctx, app, kind, *changes))
         assert err["code"] == "INVALID_INPUT" and err["issues"] and err["hint"] == ["method_get"], bad
@@ -258,16 +268,16 @@ def test_stale_base_or_manifest_hash_is_a_conflict(world, kind):
 @pytest.mark.parametrize("kind", KINDS)
 def test_confirmed_target_needs_reconfirm(world, kind):
     ctx, app, root = world
-    _confirm(app, kind, "pkg_a")
+    _confirm(app, kind, TARGETS[kind][0])
     before = _state(root)
     args = _patch_args(ctx, app, kind, EDIT[kind])
     err = _err(ctx, "method_patch", args)
-    assert err["code"] == "INVALID_STATE" and "pkg_a" in err["message"] and "pkg_b" not in err["message"]
-    assert err["detail"]["package_ids"] == ["pkg_a"] and _state(root) == before
+    assert err["code"] == "INVALID_STATE" and TARGETS[kind][0] in err["message"] and TARGETS[kind][1] not in err["message"]
+    assert err["detail"]["package_ids"] == [TARGETS[kind][0]] and _state(root) == before
     data = _ok(ctx, "method_patch", _patch_args(ctx, app, kind, ("note", "예시")))   # 확정과 무관한 값은 그냥 고친다
-    assert data["reconfirm_packages"] == [] and _get(ctx, kind)["confirmed"] == ["pkg_a"]
+    assert data["reconfirm_packages"] == [] and _get(ctx, kind)["confirmed"] == [TARGETS[kind][0]]
     data = _ok(ctx, "method_patch", _patch_args(ctx, app, kind, EDIT[kind], reconfirm=True))
-    assert data["reconfirm_packages"] == ["pkg_a"] and _get(ctx, kind)["confirmed"] == []
+    assert data["reconfirm_packages"] == [TARGETS[kind][0]] and _get(ctx, kind)["confirmed"] == []
     # 이미 다시 확정해야 하는 대상은 또 묻지 않는다
     assert _ok(ctx, "method_patch", _patch_args(ctx, app, kind, ("note", "")))["reconfirm_packages"] == []
 
@@ -304,14 +314,14 @@ def test_case_add_makes_a_new_case_and_links_a_confirmed_target(world, kind):
     assert data["velocity_mm_s"] and data["end_time_s"] and data["role"] == "fit" and data["kind"] == kind
     project = app.project_service.load()
     case = project.case(data["case_id"])
-    assert case.condition_id == CONDITION[kind] and case.dataset_id is None and case.orientation == "rear"
-    assert next(s for s in project.specimens if s.specimen_id == case.specimen_id).package_id == "pkg_a"
+    assert case.condition_id == CONDITION[kind] and case.dataset_id is None and case.orientation == ("front" if kind == "tape" else "rear")
+    assert next(s for s in project.specimens if s.specimen_id == case.specimen_id).package_id == TARGETS[kind][0]
     assert _audit(root, "case_add")[-1]["created"] == [{"kind": "case", "ref": data["case_id"]}]
-    _confirm(app, kind, "pkg_a")
+    _confirm(app, kind, TARGETS[kind][0])
     second = _ok(ctx, "case_add", _add_args(app, kind, role="validation"))
     assert second["case_id"] == f"{CASE_ID[kind]}_l2" and second["linked"] is True and second["role"] == "validation"
     assert second["combo_state"] == "confirmed" and second["manifest_hash"] == app.project_service.manifest_hash()
-    named = _ok(ctx, "case_add", _add_args(app, kind, case_id="my_case", package_id="pkg_b"))
+    named = _ok(ctx, "case_add", _add_args(app, kind, case_id="my_case", package_id=TARGETS[kind][1]))
     assert named["case_id"] == "my_case" and named["linked"] is False
 
 
@@ -319,11 +329,11 @@ def test_case_add_makes_a_new_case_and_links_a_confirmed_target(world, kind):
 def test_case_add_refuses_duplicates_and_non_targets(world, kind):
     ctx, app, root = world
     _ok(ctx, "case_add", _add_args(app, kind, case_id="mine"))
-    app.recipe_links.set_applies_to(kind, METHODS[kind], ("pkg_a",))
+    app.recipe_links.set_applies_to(kind, METHODS[kind], TARGETS[kind][:1])
     before = _state(root)
     err = _err(ctx, "case_add", _add_args(app, kind, case_id="mine"))
     assert err["code"] == "INVALID_INPUT" and err["issues"][0]["path"] == "case_id"
-    err = _err(ctx, "case_add", _add_args(app, kind, package_id="pkg_b"))
+    err = _err(ctx, "case_add", _add_args(app, kind, package_id=TARGETS[kind][1]))
     assert err["code"] == "INVALID_INPUT" and err["issues"][0]["path"] == "package_id" and "combo_confirm" in err["hint"]
     assert _err(ctx, "case_add", _add_args(app, kind, package_id="nope"))["code"] == "NOT_FOUND"
     assert _err(ctx, "case_add", _add_args(app, kind, condition_id="nope"))["code"] == "NOT_FOUND"
@@ -339,14 +349,14 @@ def test_case_add_failure_leaves_no_case_or_specimen(world, kind, monkeypatch):
     ctx, app, root = world
     ps = app.project_service
     project = ps.load()
-    ps.save(replace(project, specimens=tuple(s for s in project.specimens if s.package_id != "pkg_b")))
+    ps.save(replace(project, specimens=tuple(s for s in project.specimens if s.package_id != TARGETS[kind][1])))
     before = _state(root)
 
     def boom(_case_id):  # noqa: ANN001, ANN202
         raise OSError("디스크 오류")
 
     monkeypatch.setattr(app.recipe_links, "autolink_new_case", boom)
-    assert _err(ctx, "case_add", _add_args(app, kind, package_id="pkg_b"))["code"] == "INTERNAL"
+    assert _err(ctx, "case_add", _add_args(app, kind, package_id=TARGETS[kind][1]))["code"] == "INTERNAL"
     assert _state(root) == before
 
 

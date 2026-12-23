@@ -19,7 +19,7 @@ from types import MappingProxyType
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from ap_pkg_matfit.application import method_fields as mf
-from ap_pkg_matfit.application.recipe_combos import condition_key, condition_method
+from ap_pkg_matfit.application.recipe_combos import combo_id, condition_key, condition_method
 from ap_pkg_matfit.application.recipe_links import link_for, link_kind
 from ap_pkg_matfit.domain.data_digest import data_flags, end_time_nondefault
 from ap_pkg_matfit.domain.digest import clip_text
@@ -463,10 +463,10 @@ def _model_preview(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                                "elements_n": elems})
                 checks += [_check_row(c, b.case.case_id) for c in b.mesh.checks]
                 ok = ok and bool(b.mesh.ok)
-    elif callable(getattr(svc, "generate_combo", None)):  # 조합 하나 = 모델 하나(시험기)
+    elif callable(getattr(svc, "generate_combo", None)):  # 조합 하나 = 모델 하나(시험기·테이프)
         pv = svc.generate_combo(method_id, pid)
         nodes, elems = _mesh_counts(pv.mesh)
-        models.append({"model_id": pv.draft.recipe_id, "case_id": None, "nodes_n": nodes, "elements_n": elems})
+        models.append({"model_id": combo_id(method_id, pid), "case_id": None, "nodes_n": nodes, "elements_n": elems})
         checks += [_check_row(c, None) for c in pv.checks]
         warnings += [clip_text(w.message, 200) for w in pv.warnings]
         ok = bool(pv.ok)
@@ -482,14 +482,14 @@ def _model_preview(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 MODEL_PREVIEW = ToolSpec(
     name="model_preview", title="모델 미리보기", tier=Tier.R0, since=SINCE, handler=_model_preview,
     input_schema=object_schema({
-        "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind, 예: bend 굽힘·rig 시험기)"},
+        "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind: bend 굽힘·rig 시험기·tape 테이프)"},
         "method_id": id_prop("시험 레시피(방법) ID"),
         "package_id": id_prop("PKG ID"),
     }, ["kind", "method_id", "package_id"]),
     hints=_hints(NOT_FOUND=COMBO_HINT, INVALID_INPUT=COMBO_HINT),
     description=(
         "화면: 2. 모델(미리보기). 시험 레시피(방법)와 PKG 한 쌍의 해석 모델을 확정 없이 만들어 메쉬 검사를 본다(파일을 "
-        "쓰지 않는다, 몇 초 걸릴 수 있다). data: ok(모든 검사 통과), models[{model_id, case_id(굽힘 조건, 시험기는 null), "
+        "쓰지 않는다, 몇 초 걸릴 수 있다). data: ok(모든 검사 통과), models[{model_id, case_id(굽힘 조건, 시험기·테이프는 null), "
         "nodes_n, elements_n}], checks[{name, passed, detail, limit, case_id}](실패한 것 먼저), warnings(형상 경고). "
         "메쉬 검사 실패는 오류가 아니라 ok: false — PKG·방법을 고친 뒤 다시 본다. 통과하면 combo_confirm으로 확정한다."))
 
@@ -539,7 +539,7 @@ def _combo_status(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 COMBO_STATUS = ToolSpec(
     name="combo_status", title="PKG별 시험 모델 확정 현황", tier=Tier.R0, since=SINCE, handler=_combo_status, core=True,
     input_schema=object_schema({"kind": {"type": "string", "maxLength": 20,
-                                         "description": "시험 종류(예: bend 굽힘, rig 시험기). 안 주면 전부"}}),
+                                         "description": "시험 종류(bend 굽힘, rig 시험기, tape 테이프). 안 주면 전부"}}),
     hints=_hints(INVALID_INPUT=("project_overview",)),
     description=(
         "화면: 2. 모델(PKG별 확정 현황). 시험 레시피 × PKG 한 쌍마다 확정 상태를 준다: combos[{kind, method_id, "

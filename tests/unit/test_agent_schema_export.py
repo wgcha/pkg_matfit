@@ -13,6 +13,7 @@ from ap_pkg_matfit.agent.schema_export import (
 )
 from ap_pkg_matfit.agent.spec import AgentSession, Mode, Tier
 from ap_pkg_matfit.agent.toolset import build_toolset
+from ap_pkg_matfit.domain.digest import FLAG_NAMES
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
 FULL = build_toolset()
@@ -96,6 +97,13 @@ def test_server_instructions_state_flow_and_data_rule():
     for tab in ("1. 환경", "2. 모델", "3. 시험 케이스·데이터", "4. 해석 계획", "5. 실행·진행 상황", "6. 결과·리포트"):
         assert tab in text
     assert "assist" in text and "R1" in text and "proj" in text
+
+
+def test_every_flag_is_explained_in_the_tools_and_the_instructions():
+    """요약 플래그를 더하면 두 결과 도구의 설명과 서버 안내글에도 한 줄씩 더한다."""
+    text = instructions(AgentSession("ses-x", Mode.ASSIST, "c"), "proj", 15)
+    for where in (text, *(FULL.get(t).description for t in ("result_run_digest", "result_stage_digest"))):
+        assert not [f for f in FLAG_NAMES if f not in where]
 
 
 def test_server_instructions_are_program_wide():
