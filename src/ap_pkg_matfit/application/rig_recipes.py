@@ -13,10 +13,7 @@ stage8-chit.md §Q5·stage18-recipe-combos.md).
 from __future__ import annotations
 
 import copy
-import json
-import logging
-import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -32,7 +29,6 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, is_imported
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
-from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.rig import RigConfig, RigPart, RigScene, rig_config_issues
 from ap_pkg_matfit.domain.rig_surface import boundary_scene
 from ap_pkg_matfit.domain.specimens import CaseSpec
@@ -40,14 +36,12 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.tests import MetricProfile, TestSetup
 from ap_pkg_matfit.domain.labels import internal_error
 
-from ._codec import decode
 from .evaluations import BuiltModel, ModelBuilder, _mid_card_context, mesh_invalid
 from .ports import CardContext, ProjectFiles, RigKeywordIO, _cached_mesh_fingerprint
 from .legacy_record import MigrationCache, reconfirm_reason
+from .method_store import MethodStore, RecipeFolder, check_recipe_id, check_recipe_target, invalid
 from .recipe_combos import (
-    ComboStatus, check_applies_to, check_method_id, combo_cases, combo_id, condition_key, index_methods,
-    index_payload, method_cases, method_changed_reason, not_combo_error, orphan_adopted_message, orphan_method_error,
-    pkg_changed_reason, split_combo, sync_targets, write_index_methods,
+    check_applies_to, check_method_id, combo_id, condition_key, method_changed_reason, pkg_changed_reason,
 )
 from .recipe_links import CompileScope, LinkEnv, RecipeLink, side_name
 from .rig_service import RigRecord, RigService, rig_json_path
@@ -55,43 +49,18 @@ from .rig_service import RigRecord, RigService, rig_json_path
 if TYPE_CHECKING:   # project_service가 이 모듈을 실행 시 쓰지 않게(연결은 recipe_links 경유)
     from .project_service import ProjectService
 
-_log = logging.getLogger(__name__)
-
 RECIPES_DIR = "test_recipes"
-INDEX_FILE = f"{RECIPES_DIR}/index.json"
+RIG_FOLDER = RecipeFolder(RECIPES_DIR, index_kind="rig_recipe_index", method_kind="rig_method", recipe_kind="rig_recipe",
+                          method_label="CHIT 시험 레시피(방법)")
 MODEL_SOLVER_REF = "lsdyna@1"           # 확정 model.k의 MID 기준 컨텍스트(재료 키 정렬 → MID)
 LSDYNA_SOLVER_REF = "lsdyna@1"          # 시험기 메쉬가 없으면 이 솔버로는 실행할 수 없다
-_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 
-
-def recipe_dir(recipe_id: str) -> str:
-    return f"{RECIPES_DIR}/{recipe_id}"
-
-
-def confirmed_index_path(recipe_id: str) -> str:
-    return f"{recipe_dir(recipe_id)}/confirmed.json"
-
-
-def snapshot_dir(recipe_id: str, recipe_hash_: str) -> str:
-    return f"{recipe_dir(recipe_id)}/{recipe_hash_[:12]}"
-
-
-def method_path(method_id: str) -> str:
-    return f"{recipe_dir(method_id)}/method.json"
-
-
-def _invalid(msg: str, path: str = "recipe", issues: Sequence[Issue] = ()) -> MatfitError:
-    return MatfitError(ErrorCode.INVALID_INPUT, msg,
-                       issues=tuple(issues) or (Issue(ErrorCode.INVALID_INPUT, path, msg),))
-
-
-def _check_id(recipe_id: str) -> None:
-    if not isinstance(recipe_id, str) or not recipe_id.strip():
-        raise _invalid("시험 레시피 ID를 입력하세요(예: comp_front_01)", "recipe_id")
-    if not _ID_RE.fullmatch(recipe_id):
-        raise _invalid(f"시험 레시피 ID 형식 오류: {recipe_id!r} — 영문 소문자·숫자·_·-만 쓰고, 첫 글자는 소문자나 "
-                       "숫자, 64자 이내(예: comp_front_01)", "recipe_id")
+# 저장 배치의 짧은 이름(다른 모듈·시험이 쓴다)
+snapshot_dir = RIG_FOLDER.snapshot_dir
+method_path = RIG_FOLDER.method_path
+confirmed_index_path = RIG_FOLDER.confirmed_index_path
+confirmed_hashes = RIG_FOLDER.confirmed_hashes
+latest_hash = RIG_FOLDER.latest_hash
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -109,66 +78,22 @@ class ChitPreview:
 
 # ---------------------------------------------------------------- 모듈 함수 (컴파일러·프로젝트 서비스 공용)
 
-def _confirmed_entries(files: ProjectFiles, recipe_id: str) -> list[dict]:
-    rel = confirmed_index_path(recipe_id)
-    if not files.exists(rel):
-        return []
-    data = files.read_json(rel)
-    rows = data.get("confirmed", []) if isinstance(data, Mapping) else []
-    return [dict(r) for r in rows if isinstance(r, Mapping) and isinstance(r.get("recipe_hash"), str)]
-
-
-def confirmed_hashes(files: ProjectFiles, recipe_id: str) -> tuple[str, ...]:
-    """확정 해시(확정 순서). 없으면 ()."""
-    return tuple(r["recipe_hash"] for r in _confirmed_entries(files, recipe_id))
-
-
-def latest_hash(files: ProjectFiles, recipe_id: str) -> str | None:
-    hs = confirmed_hashes(files, recipe_id)
-    return hs[-1] if hs else None
-
-
 def load_recipe(files: ProjectFiles, recipe_id: str, recipe_hash_: str, *, check_files: bool = True) -> RigRecipe:
     """조합 확정본 판독 + §1.3-5 검사. 없음 → NOT_FOUND, method_id 없음(v1 확정본) → INVALID_STATE, 재해시·파일 sha·
     조합 ID 불일치 → HASH_MISMATCH.
     check_files=False면 recipe.json(확정 목록 sha·재해시)만 보고 rig_fixed.k·model.k sha는 건너뛴다(조합 상태 표시용)."""
-    _check_id(recipe_id)
-    if not isinstance(recipe_hash_, str) or not _HASH_RE.fullmatch(recipe_hash_):
-        raise _invalid(f"시험 레시피 식별값 형식 오류: {recipe_hash_!r}", "recipe_hash")
-    base = snapshot_dir(recipe_id, recipe_hash_)
-    rel = f"{base}/recipe.json"
-    if not files.exists(rel):
-        raise MatfitError(ErrorCode.NOT_FOUND, f"확정 시험 레시피 없음: {recipe_id}@{recipe_hash_[:12]}",
-                          detail=(("path", rel),))
-    entry = next((e for e in _confirmed_entries(files, recipe_id) if e["recipe_hash"] == recipe_hash_), None)
-    raw = files.read_bytes(rel, entry.get("recipe_sha256") if entry else None)
-    try:
-        r: RigRecipe = decode(RigRecipe, json.loads(raw))
-    except (MatfitError, ValueError) as e:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 파일을 읽지 못했습니다(손상되었거나 바깥에서 고쳐졌을 수 있음): {e}") from e
-    if not r.method_id:
-        raise not_combo_error(rel)
+    r = RIG_FOLDER.read_recipe(files, recipe_id, recipe_hash_, RigRecipe)
     again = recipe_hash(r.rig, r.rig_fixed_sha256, r.package_geometry_hash, r.chit, r.ids)
     if again != recipe_hash_ or r.recipe_hash != recipe_hash_ or r.recipe_id != recipe_id:
         raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 {recipe_id}가 확정 당시와 다릅니다. 바깥에서 고쳤다면 [시험 레시피 확정]을 다시 하세요")
-    if package_geometry_hash(r.package) != r.package_geometry_hash:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, "시험 레시피의 패키지 형상이 확정 당시와 다릅니다. [시험 레시피 확정]을 다시 하세요")
-    if _combo_of(r.method_id, r.package.package_id) != recipe_id:
-        raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 모델 이름 불일치: {recipe_id} ≠ "
-                                                   f"{r.method_id}--{r.package.package_id}")
+    check_recipe_target(r, recipe_id)
     if not check_files:
         return r
+    base = snapshot_dir(recipe_id, recipe_hash_)
     files.read_bytes(f"{base}/rig_fixed.k", r.rig_fixed_sha256)       # 불일치 → HASH_MISMATCH
     if r.model_sha256:
         files.read_bytes(f"{base}/model.k", r.model_sha256)
     return r
-
-
-def _combo_of(method_id: str, package_id: str) -> str | None:
-    try:
-        return combo_id(method_id, package_id)
-    except MatfitError:
-        return None
 
 
 def rig_config_change(cur: "RigConfig | None", old: "RigConfig") -> str | None:
@@ -229,7 +154,7 @@ class RigRecipeLink(RecipeLink):
         return replace(out, orientation=snapshot.chit.side) if snapshot is not None else out
 
     def latest_hash(self, files: ProjectFiles, recipe_id: str) -> str | None:
-        return latest_hash(files, recipe_id)
+        return RIG_FOLDER.latest_hash(files, recipe_id)
 
     def load(self, files: ProjectFiles, recipe_id: str, recipe_hash: str) -> RigRecipe:
         return load_recipe(files, recipe_id, recipe_hash)
@@ -361,7 +286,7 @@ class RigRecipeLink(RecipeLink):
         """시험 레시피 팁 초기 간극. 연결이 없으면 INVALID_INPUT."""
         pair = self.linked(case)
         if pair is None:
-            raise _invalid(f"케이스 {case.case_id}에 시험 레시피가 반영되지 않았다", "test_recipe")
+            raise invalid(f"케이스 {case.case_id}에 시험 레시피가 반영되지 않았다", "test_recipe")
         return float(load_recipe(files, *pair).chit.tip.initial_gap_mm)
 
     def for_package(self, service: object, case: CaseSpec, package_id: str) -> tuple[CaseSpec, RigRecipe]:
@@ -383,15 +308,16 @@ RIG_LINK = RigRecipeLink()
 
 # ---------------------------------------------------------------- 서비스
 
-class RigRecipeService:
-    kind = "rig"            # 연결 종류(조합 표·ComboStatus.kind)
+class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
+    kind = "rig"
+    link = RIG_LINK
+    folder = RIG_FOLDER
+    method_type = RigMethod
 
     def __init__(self, files: ProjectFiles, rigs: RigService, io: RigKeywordIO, projects: "ProjectService") -> None:
-        self._files = files
+        super().__init__(files, projects)
         self._rigs = rigs
         self._io = io
-        self._projects = projects
-        self._run_usage: Callable[[str], Sequence[str]] | None = None
         self._migration = MigrationCache(files)     # v1 변환 기록(단계 18 D3, 한 번 읽기)
 
     def with_rigs(self, rigs: RigService) -> "RigRecipeService":
@@ -400,19 +326,6 @@ class RigRecipeService:
         out = copy.copy(self)
         out._rigs = rigs
         return out
-
-    def attach_run_usage(self, runs_using: Callable[[str], Sequence[str]]) -> None:
-        """조합 ID → 그 확정 스냅샷을 쓰는 끝나지 않은(이어서 실행할 수 있는) 실행 id(방법 삭제 거절에 쓴다)."""
-        self._run_usage = runs_using
-
-    # -------------------------------------------------------------- 조회
-
-    def confirmed(self, recipe_id: str, recipe_hash: str | None = None) -> RigRecipe:  # noqa: A002
-        _check_id(recipe_id)
-        h = recipe_hash if recipe_hash is not None else latest_hash(self._files, recipe_id)
-        if h is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"확정된 시험 레시피 없음: {recipe_id}")
-        return load_recipe(self._files, recipe_id, h)
 
     # -------------------------------------------------------------- 미리보기·확정
 
@@ -484,17 +397,8 @@ class RigRecipeService:
             "fingerprint": recipe.mesh_fingerprint, "quality": m.quality, "checks": m.checks, "parts": m.parts,
             "ids": preview.ids, "model_written": model_bytes is not None,
         }, kind="chit_mesh_summary")
-        ref = self._files.write_json_atomic(f"{base}/recipe.json", recipe, kind="rig_recipe")
-        rows = [e for e in _confirmed_entries(self._files, recipe_id) if e["recipe_hash"] != h]
-        rows.append({"recipe_hash": h, "recipe_sha256": ref.sha256})
-        self._files.write_json_atomic(confirmed_index_path(recipe_id), {"confirmed": rows}, kind="rig_recipe_index")
-        self._add_index(recipe_id)
+        self.folder.write_recipe(self._files, recipe)
         return recipe
-
-    def package_changed(self, recipe: RigRecipe) -> bool:
-        """확정 레시피의 패키지 형상이 지금 프로젝트 PKG와 다른가(패키지가 없어졌어도 True)."""
-        pkg = self._projects.load().package(recipe.package.package_id)
-        return pkg is None or package_geometry_hash(pkg) != recipe.package_geometry_hash
 
     def current_rig_config(self, rig_id: str) -> RigConfig | None:
         """지금 시험기 설정(프로젝트 복사본 또는 라이브러리 + 프로젝트 덮어쓰기). 없으면 None."""
@@ -503,22 +407,30 @@ class RigRecipeService:
         except (MatfitError, AttributeError):
             return None
 
-    # -------------------------------------------------------------- 시험 레시피(방법)·조합(단계 18 D1)
+    # -------------------------------------------------------------- 시험 레시피(방법)·조합(단계 18 D1, 공용은 MethodStore)
 
-    def methods(self) -> tuple[str, ...]:
-        """CHIT 시험 레시피(방법) ID(정렬)."""
-        return tuple(index_methods(self._files, INDEX_FILE))
+    def _load(self, recipe_id: str, recipe_hash: str, *, check_files: bool = True) -> RigRecipe:
+        return load_recipe(self._files, recipe_id, recipe_hash, check_files=check_files)
 
-    def method(self, method_id: str) -> RigMethod:
-        """방법 판독. 없으면 NOT_FOUND, 형식 오류·폴더와 다른 ID → INVALID_INPUT."""
-        check_method_id(method_id)
-        rel = method_path(method_id)
-        if not self._files.exists(rel):
-            raise MatfitError(ErrorCode.NOT_FOUND, f"CHIT 시험 레시피(방법) 없음: {method_id}")
-        m: RigMethod = decode(RigMethod, self._files.read_json(rel))
-        if m.method_id != method_id:
-            raise _invalid(f"시험 레시피 파일의 ID {m.method_id!r}가 폴더 {method_id}와 다르다", "method_id")
-        return m
+    def _cleaned(self, method: RigMethod) -> RigMethod:
+        """동적 μd가 정적 μs와 같으면 비움(None)으로 저장한다(단계 18 D2)."""
+        return replace(method, chit=normalized_friction(method.chit))
+
+    def _method_errors(self, method: RigMethod) -> Sequence[Issue]:
+        return self._issues(method.rig, None, method.chit, method.ids)[2]
+
+    def _unconfirmed_reason(self, recipe_id: str) -> str | None:
+        """v1 변환 직후(단계 18 D3 §4.7): 확정본 없음 → 재확정 필요(종류마다 따로)."""
+        record = self._migration.get()
+        found, v1_ref = record.combo_ref(self.kind, recipe_id) if record is not None else (False, None)
+        return reconfirm_reason(v1_ref) if found else None
+
+    def _matcher(self, method: RigMethod, package: PackageSpec) -> Callable[[RigRecipe], str | None]:
+        """PKG 형상 같음 ∧ CHIT 사양·시험기 설정 같음 ∧ 방법 ID 기저의 0이 아닌 칸 = 확정본 ID ∧ 지금 시험기 설정
+        변경 없음(`rig_config_change`)."""
+        pgh = package_geometry_hash(package)
+        cur = self.current_rig_config(method.rig.rig_id)
+        return lambda rec: _combo_mismatch(method, package.package_id, pgh, rec, cur)
 
     def new_method(self, method_id: str, rig_id: str, load_type: LoadType, side: Side,
                    applies_to: Sequence[str] = ()) -> RigMethod:
@@ -534,84 +446,13 @@ class RigRecipeService:
         초안(쓰기 없음). 저장된 방법과 견주거나 저장하기 전에 미리 볼 때 쓴다."""
         check_method_id(method_id)
         if load_type not in ("compression", "bending"):
-            raise _invalid(f"하중 종류(load_type) 오류: {load_type!r}", "load_type")
+            raise invalid(f"하중 종류(load_type) 오류: {load_type!r}", "load_type")
         if side not in ("front", "rear"):
-            raise _invalid(f"방향(side) 오류: {side!r}", "side")
+            raise invalid(f"방향(side) 오류: {side!r}", "side")
         rec = self._rigs.get(rig_id)
         chit = default_spec(rec.model.parts, rec.config, load_type, side, rec.model.materials)
         chit = replace(chit, mesh=NEW_DRAFT_MESH)       # 새 방법: 팁 곡면 매끄러운 메쉬 기본값
         return RigMethod(method_id, rec.config, chit)
-
-    def save_method(self, method: RigMethod) -> ArtifactRef:
-        """방법 저장(확정본·해시는 그대로). rig·역할·ID 기저 오류 → INVALID_INPUT(issues). 적용 PKG는 `set_applies_to`와
-        같은 규칙(빼는 PKG에 케이스가 있으면 거절). 목록에 없는 method.json(고아)이 있으면 그 적용 PKG를 기준으로 검사하고
-        목록에 넣는다(경고 로그). 동적 μd가 정적 μs와 같으면 비움(None)으로 저장한다(단계 18 D2)."""
-        clean = self.check_method(method)
-        mid = clean.method_id
-        orphan = self._orphan(mid)
-        ref = self._files.write_json_atomic(method_path(mid), clean, kind="rig_method")
-        if mid not in self.methods():
-            write_index_methods(self._files, INDEX_FILE, (*self.methods(), mid), "rig_recipe_index")
-            if orphan:
-                _log.warning(orphan_adopted_message(recipe_dir(mid), mid))
-        return ref
-
-    def check_method(self, method: RigMethod) -> RigMethod:
-        """`save_method`가 쓸 방법(쓰기 없음): 저장 검사를 모두 하고 적용 PKG·마찰을 정리한 값. 어기면 INVALID_INPUT."""
-        mid = method.method_id
-        check_method_id(mid)
-        method = replace(method, chit=normalized_friction(method.chit))
-        _rec, _pkg, issues = self._issues(method.rig, None, method.chit, method.ids)
-        if issues:
-            raise _invalid(f"시험 레시피 {mid} 검사 실패 ({len(issues)}건): {issues[0].message}", issues=issues)
-        old = self._orphan_or_none(mid) if self._orphan(mid) else self._method_or_none(mid)
-        applies = check_applies_to(RIG_LINK, self._projects.load(), mid,
-                                   old.applies_to if old is not None else (), method.applies_to)
-        return replace(method, applies_to=applies)
-
-    def copy_method(self, method_id: str, new_id: str | None = None) -> RigMethod:
-        """방법 복사본 저장(조건 추가): ID 기본 `<m>_tN`(N = 2부터 비어 있는 번호). 40자를 넘으면 INVALID_INPUT,
-        이미 있는 ID도 INVALID_INPUT."""
-        src = self.method(method_id)
-        if new_id is None:
-            n = 2
-            while self._id_taken(f"{method_id}_t{n}"):
-                n += 1
-            new_id = f"{method_id}_t{n}"
-        check_method_id(new_id)
-        self._check_free_id(new_id)
-        copy = replace(src, method_id=new_id)
-        self.save_method(copy)
-        return self.method(new_id)
-
-    def delete_method(self, method_id: str) -> RigMethod:
-        """방법 삭제(방법 폴더와 목록의 그 ID만, 조합 확정본은 그대로). 그 조합에 연결됐거나 그 조건을 쓰는 케이스가
-        있으면 INVALID_INPUT(케이스 목록), 그 조합 확정본을 쓰는 끝나지 않은 실행이 있으면 INVALID_INPUT(실행 목록)."""
-        m = self.method(method_id)
-        cases = method_cases(RIG_LINK, self._projects.load(), method_id)
-        if cases:
-            raise _invalid(f"시험 레시피 {method_id}에 반영됐거나 그 조건을 쓰는 케이스가 있어 삭제할 수 없다: "
-                           f"{', '.join(cases)} — '3. 시험 케이스·데이터'에서 그 케이스를 정리한 뒤 지운다", "method_id")
-        combos = [rid for rid in self._index() if (split_combo(rid) or ("",))[0] == method_id]
-        runs = tuple(dict.fromkeys(r for rid in combos for r in (self._run_usage(rid) if self._run_usage else ())))
-        if runs:
-            raise _invalid(f"시험 레시피 {method_id}의 PKG별 시험 모델을 쓰는 끝나지 않은 실행이 있어 삭제할 수 없다: "
-                           f"{', '.join(runs)} — '5. 실행·진행 상황'에서 그 실행이 끝나거나 취소된 뒤 지운다", "method_id")
-        self._files.remove_dir(recipe_dir(method_id), RECIPES_DIR)
-        write_index_methods(self._files, INDEX_FILE, [x for x in self.methods() if x != method_id], "rig_recipe_index")
-        return m
-
-    def applies_to(self, method_id: str) -> tuple[str, ...]:
-        return self.method(method_id).applies_to
-
-    def set_applies_to(self, method_id: str, package_ids: Sequence[str]) -> tuple[str, ...]:
-        """적용 PKG 바꾸기(`check_applies_to`: PKG 존재·조합 ID, 중복 제거·순서 유지, 빼는 PKG의 케이스 거절).
-        해시·확정본은 그대로."""
-        m = self.method(method_id)
-        clean = check_applies_to(RIG_LINK, self._projects.load(), method_id, m.applies_to, package_ids)
-        if clean != m.applies_to:
-            self._files.write_json_atomic(method_path(method_id), replace(m, applies_to=clean), kind="rig_method")
-        return clean
 
     def method_issues(self, method_id: str) -> tuple[Issue, ...]:
         """방법 검사(쓰기 없음): rig·역할·ID 기저 + 적용 PKG마다 CHIT 사양 검사(validate_chit 오류·경고). 저장 뒤
@@ -628,18 +469,7 @@ class RigRecipeService:
             why = rig_refresh_reason(m.rig, stored.rig)
             out.append(Issue(ErrorCode.INVALID_STATE, "rig", f"{why} — 확정하면 시험 레시피 {method_id}의 시험기 설정을 "
                                                              "지금 설정으로 갱신한다", "warning"))
-        project = self._projects.load()
-        for p in m.applies_to:
-            pkg = project.package(p)
-            if pkg is None:
-                out.append(Issue(ErrorCode.INVALID_INPUT, f"applies_to.{p}", f"알 수 없는 패키지: {p}"))
-                continue
-            try:
-                combo_id(method_id, p)
-            except MatfitError as e:
-                out.append(Issue(e.code, f"applies_to.{p}", e.message))
-            out += self.package_issues(m, pkg)
-        return tuple(out)
+        return (*out, *self._target_issues(m))
 
     def package_issues(self, method: RigMethod, package: PackageSpec) -> tuple[Issue, ...]:
         """저장하지 않은 방법 × PKG 치수 검사(메쉬 없이, 쓰기 없음): `validate_chit` 오류·경고, path applies_to.<p>.….
@@ -647,44 +477,6 @@ class RigRecipeService:
         p = package.package_id
         return tuple(replace(i, path=f"applies_to.{p}.{i.path}", message=f"PKG {p}: {i.message}")
                      for i in validate_chit(method.chit, package) if i.path != FRICTION_PATH)
-
-    def combo_status(self, method_id: str, package_id: str, method: RigMethod | None = None) -> ComboStatus:
-        """조합 상태: 최신 확정본부터, PKG 형상 같음 ∧ CHIT 사양·시험기 설정 같음 ∧ 방법 ID 기저의 0이 아닌 칸 = 확정본
-        ID ∧ 지금 시험기 설정 변경 없음(`rig_config_change`)을 모두 만족하는 확정본이 있으면 확정. 없으면 최신 확정본에
-        같은 순서로 사유를 단다(재확정 필요). 확정본이 없으면 미확정. `method`를 주면 저장본 대신 그 값으로 본다(이미 읽은
-        저장본, 저장할 값)."""
-        m = method if method is not None else self.method(method_id)
-        rid = combo_id(method_id, package_id)
-        hs = confirmed_hashes(self._files, rid)
-        project = self._projects.load()
-        cases = combo_cases(RIG_LINK, project, method_id, package_id)
-
-        def status(state: str, reason: str, h: str | None) -> ComboStatus:
-            return ComboStatus(self.kind, method_id, package_id, rid, state, reason, h, cases)  # type: ignore[arg-type]
-
-        record = self._migration.get() if not hs else None
-        found, v1_ref = record.combo_ref(self.kind, rid) if record is not None else (False, None)
-        if found:               # v1 변환 직후(단계 18 D3 §4.7): 확정본 없음 → 재확정 필요(종류마다 따로)
-            return status("재확정 필요", reconfirm_reason(v1_ref), None)
-        pkg = project.package(package_id)
-        if pkg is None:
-            return status("재확정 필요" if hs else "미확정", f"알 수 없는 패키지: {package_id}", hs[-1] if hs else None)
-        if not hs:
-            return status("미확정", "", None)
-        pgh = package_geometry_hash(pkg)
-        cur = self.current_rig_config(m.rig.rig_id)
-        first: str | None = None
-        for h in reversed(hs):
-            try:
-                rec = load_recipe(self._files, rid, h, check_files=False)   # 표시용: recipe.json만(파일 sha는 컴파일 검사)
-            except MatfitError as e:
-                first = first or f"확정 모델 {h[:8]}을 읽을 수 없다: {e.message}"
-                continue
-            why = _combo_mismatch(m, package_id, pgh, rec, cur)
-            if why is None:
-                return status("확정", "", h)
-            first = first or why
-        return status("재확정 필요", first or method_changed_reason(method_id), hs[-1])
 
     def confirm_combo(self, method_id: str, package_id: str, source: RigMethod | RigRecipe | None = None) -> RigRecipe:
         """조합 확정 = `_confirm(RigRecipeDraft(combo_id, src.rig, p, src.chit, src.ids), m)`. src = source(예: S9) 또는
@@ -706,7 +498,7 @@ class RigRecipeService:
                    f"{e.message}")
             raise MatfitError(e.code, msg, issues=e.issues or (Issue(e.code, "rig", msg),)) from e
         if src != stored:
-            self._files.write_json_atomic(method_path(method_id), src, kind="rig_method")
+            self._write_method(src)
         return recipe
 
     def generate_combo(self, method_id: str, package_id: str) -> ChitPreview:
@@ -714,32 +506,10 @@ class RigRecipeService:
         m = self._current(self.method(method_id))
         return self.generate(RigRecipeDraft(combo_id(method_id, package_id), m.rig, package_id, m.chit, m.ids))
 
-    def sync_cases(self, method_id: str, package_id: str) -> tuple[str, ...]:
-        """CHIT 케이스에는 조건 사본 칸이 없다(방향은 연결 때 확정본 side로 맞춘다): 쓰는 것 없음."""
-        self.method(method_id)
-        combo_id(method_id, package_id)
-        return ()
-
-    def autolink_combo(self, snapshot: RigRecipe) -> tuple[str, ...]:
-        """조합 확정본에 자동 연결: 조건 = m이고 시편 PKG가 p이며 미연결이거나 같은 조합에 연결된 CHIT 케이스를
-        `link_recipe`로 연결한다(방향은 확정본 side, 이미 그 확정본이면 건너뜀). 다른 조합·레시피에 연결된 케이스는
-        건드리지 않는다. 확정본 PKG 형상이 지금과 다르면 아무것도 하지 않는다."""
-        if snapshot is None or not snapshot.method_id:
-            return ()
-        method_id, package_id = snapshot.method_id, snapshot.package.package_id
-        if split_combo(snapshot.recipe_id) != (method_id, package_id) or self.package_changed(snapshot):
-            return ()
-        project = self._projects.load()
-        ids = [c.case_id for c in sync_targets(RIG_LINK, project, method_id, package_id)
-               if c.condition_id == method_id and RIG_LINK.linked(c) != (snapshot.recipe_id, snapshot.recipe_hash)]
-        if ids:
-            self._projects.link_recipe(RIG_LINK.kind, ids, snapshot.recipe_id, snapshot.recipe_hash)
-        return tuple(ids)
-
     def case_for_condition(self, condition_id: str, case_id: str, specimen_id: str) -> CaseSpec:
         """방법(조건 1개 = 방법 1개)의 새 CHIT 케이스(저장 안 함): 방향 = 방법 side, 시험 종류 기본 지그·하중, 미연결."""
         if condition_key(condition_id) is not None:
-            raise _invalid(f"CHIT 조건 ID는 시험 레시피 ID 그대로다: {condition_id!r}", "condition_id")
+            raise invalid(f"CHIT 조건 ID는 시험 레시피 ID 그대로다: {condition_id!r}", "condition_id")
         m = self.method(condition_id)
         kind = next((k for k in TEST_KINDS.all() if k.recipe_link == RIG_LINK.kind and not k.legacy), None)
         if kind is None:
@@ -747,25 +517,6 @@ class RigRecipeService:
         side = m.chit.side
         return CaseSpec(case_id, specimen_id, kind.test_id, kind.default_jig, side, None, "fit",
                         tuple(kind.load_defaults), condition_id=m.method_id)
-
-    def _method_or_none(self, method_id: str) -> RigMethod | None:
-        try:
-            return self.method(method_id)
-        except MatfitError as e:
-            if e.code == ErrorCode.NOT_FOUND:
-                return None
-            raise
-
-    def _orphan(self, method_id: str) -> bool:
-        """목록(index.json `methods`)에 없는 method.json이 있는가(method.json을 쓴 뒤 목록을 쓰기 전에 멈춘 경우)."""
-        return self._files.exists(method_path(method_id)) and method_id not in self.methods()
-
-    def _orphan_or_none(self, method_id: str) -> RigMethod | None:
-        """고아 method.json 판독(읽을 수 없거나 폴더와 ID가 다르면 None — 저장이 덮어쓴다)."""
-        try:
-            return self.method(method_id)
-        except (MatfitError, ValueError, OSError):
-            return None
 
     def _current(self, method: RigMethod) -> RigMethod:
         """방법의 시험기 설정 사본을 지금 시험기 설정으로 갱신한 방법(쓰기 없음). 2단계 CHIT 초안(`current_draft`)과
@@ -785,29 +536,20 @@ class RigRecipeService:
             out = replace(out, chit=replace(method.chit, rig_board_pid=board))
         return out
 
-    def _id_taken(self, recipe_id: str) -> bool:
-        return self._files.exists(method_path(recipe_id)) or recipe_id in self.methods()
-
-    def _check_free_id(self, method_id: str) -> None:
-        if self._orphan(method_id):
-            raise orphan_method_error(recipe_dir(method_id), method_id)
-        if self._id_taken(method_id):
-            raise _invalid(f"이미 있는 시험 레시피 ID: {method_id}", "method_id")
-
     # -------------------------------------------------------------- 내부
 
     def _package(self, package_id: str) -> PackageSpec:
         pkg = self._projects.load().package(package_id)
         if pkg is None:
-            raise _invalid(f"알 수 없는 패키지: {package_id}", "package_id")
+            raise invalid(f"알 수 없는 패키지: {package_id}", "package_id")
         return pkg
 
     def _check(self, draft: RigRecipeDraft) -> tuple[RigRecord, PackageSpec]:
         """초안 검사(validate_chit + 역할·rig·패키지). 오류 → INVALID_INPUT(issues)."""
-        _check_id(draft.recipe_id)
+        check_recipe_id(draft.recipe_id)
         rec, pkg, issues = self._issues(draft.rig, draft.package_id, draft.chit, draft.ids)
         if issues:
-            raise _invalid(f"시험 레시피 초안 {draft.recipe_id} 검사 실패 ({len(issues)}건): {issues[0].message}",
+            raise invalid(f"시험 레시피 초안 {draft.recipe_id} 검사 실패 ({len(issues)}건): {issues[0].message}",
                            issues=issues)
         assert pkg is not None
         return rec, pkg
@@ -836,20 +578,6 @@ class RigRecipeService:
             if isinstance(v, bool) or not isinstance(v, int) or v < 0:
                 bad(f"ids.{k}", f"ID 기저는 0(자동) 이상 정수: {v!r}")
         return rec, pkg, issues
-
-    def _index(self) -> list[str]:
-        if not self._files.exists(INDEX_FILE):
-            return []
-        data = self._files.read_json(INDEX_FILE)
-        ids = data.get("recipes", []) if isinstance(data, Mapping) else []
-        return sorted(str(r) for r in ids if isinstance(r, str) and _ID_RE.fullmatch(r))
-
-    def _add_index(self, recipe_id: str) -> None:
-        ids = set(self._index())
-        if recipe_id not in ids:
-            ids.add(recipe_id)
-            self._files.write_json_atomic(INDEX_FILE, index_payload(self._files, INDEX_FILE, sorted(ids)),
-                                          kind="rig_recipe_index")
 
 
 def _combo_mismatch(method: RigMethod, package_id: str, pgh: str, rec: RigRecipe,
