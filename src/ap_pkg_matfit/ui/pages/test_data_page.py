@@ -114,6 +114,7 @@ CASE_HEADS = ("케이스", "시험", "역할", "시험 데이터", "종료\n시�
 C_CASE, C_TEST, C_ROLE, C_DATA, C_END, C_RECIPE = range(len(CASE_COLUMNS))
 # 1280 창에서 가로 스크롤 없음(긴 상태 글은 툴팁과 표 아래 상태 줄). 산포 분석 탭(넓은 오른쪽)에서도 상태 열이 남는다.
 CASE_CAPS = {C_CASE: 110, C_TEST: 82, C_ROLE: 56, C_DATA: 80, C_END: 70}
+TAPE_CAPS = {**CASE_CAPS, C_TEST: 98, C_DATA: 92, C_END: 84}     # 테이프 시편의 케이스가 있을 때(시험 이름·종료 시간이 길다)
 ROLES = (("fit", "피팅"), ("validation", "검증"))
 ROLE_TIP = ("피팅 = 4. 해석 계획 › 최적화의 단계가 맞추는 케이스, 검증 = 맞춘 물성을 확인만 하는 케이스(가상검증은 역할과 "
             "관계없이 케이스를 고릅니다). 칸을 더블클릭하거나 F2로 고르면 바로 저장합니다.")
@@ -353,6 +354,9 @@ class TestDataPage(QWidget):
             self.case_message.setText(describe_error(e))
             cases = ()
         t = self.case_table
+        caps = TAPE_CAPS if any(c.test_id in TAPE_TESTS for c in cases) else CASE_CAPS
+        if caps != t.caps:
+            t.set_caps(caps)
         stale = stale_cases(self._app)          # 연결 케이스 ⚠(등록된 모든 연결)
         self._status = {c.case_id: case_status(self._app, c, stale) for c in cases}
         self._cases = {c.case_id: c for c in cases}

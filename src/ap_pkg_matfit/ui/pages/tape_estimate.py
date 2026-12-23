@@ -28,6 +28,7 @@ from ap_pkg_matfit.ui.view_models import describe_error
 
 COLUMNS = ("", "계수", "지금 값", "추정값", "케이스별 추정값", "정할 수 있음")
 C_CHECK, C_NAME, C_NOW, C_NEW, C_CASES, C_FIT = range(len(COLUMNS))
+ROW_HEIGHT = 30
 HEAD_TEXT = ("시험 데이터의 하중–변위 곡선에 맞는 테이프 재료의 시작값입니다. 체크한 줄만 [적용]하면 재료 표에 들어가고 [시편 저장] 때 "
              "저장됩니다.")
 CHANGED = "그사이 시편이나 데이터가 바뀌어 이 추정값을 넣지 않았습니다. 창을 닫고 [초기값 추정]을 다시 누르세요."
@@ -73,7 +74,8 @@ class TapeEstimateDialog(QDialog):
         self.table.horizontalHeaderItem(C_FIT).setToolTip("이 시험 곡선으로 값을 정할 수 있는가. 어려운 값은 다른 자료의 값을 쓰는 "
                                                           "편이 낫습니다.")
         self.table.setColumnHidden(C_CASES, len(cases) < 2)
-        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
+        self._fit_height(3)                    # 시편 하나의 값은 셋이다. 나머지 자리는 메모가 쓴다
         self.notes = QLabel("")
         self.notes.setWordWrap(True)
         self.notes.setTextFormat(Qt.PlainText)
@@ -101,11 +103,14 @@ class TapeEstimateDialog(QDialog):
         lay.addWidget(head)
         lay.addWidget(self.busy)
         lay.addWidget(self.status)
-        lay.addWidget(self.table, 3)
-        lay.addWidget(self.notes_area, 2)
+        lay.addWidget(self.table)
+        lay.addWidget(self.notes_area, 1)
         lay.addWidget(self.warn)
         lay.addWidget(self.buttons)
         self.table.itemChanged.connect(lambda _it: self._sync())
+
+    def _fit_height(self, rows: int) -> None:
+        self.table.setFixedHeight(self.table.horizontalHeader().sizeHint().height() + max(rows, 3) * ROW_HEIGHT + 6)
 
     def show_result(self, result: TapeEstimate) -> None:
         self.busy.setVisible(False)
@@ -117,6 +122,7 @@ class TapeEstimateDialog(QDialog):
         self.table.blockSignals(True)
         try:
             self.table.setRowCount(len(self._rows))
+            self._fit_height(len(self._rows))
             for r, v in enumerate(self._rows):
                 now = self._now.get(v.key)
                 cells = ("", column_head(v.key.partition(".")[2]), "비어 있음" if now is None else f"{now:g}",

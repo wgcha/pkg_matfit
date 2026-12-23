@@ -50,6 +50,7 @@ _DOMAIN_WORDS = {"modulus": "강성 계수", "strength": "최대 응력", "energ
 _KIND_OF_KEY = {PARAM_OF[kind][name]: kind for kind in PARAM_OF for name in ("strength", "energy")}
 _ONE_AT_A_TIME = Lock()                # 닫았다 바로 다시 연 창이 앞 창이 하던 계산을 기다려 그 결과를 쓴다
 SPREAD = 1.5                           # 케이스별 추정값이 이 비를 넘게 다르면 알린다
+TOO_FAR = 4.0                          # 이 비를 넘으면 평균의 자동 탐색 범위(1/2~2배)가 모든 케이스의 값을 담지 못한다
 
 
 def _invalid(msg: str) -> MatfitError:
@@ -317,7 +318,8 @@ class TapeFit:
 
 
 def _merged(found: Sequence[tuple[FitCase, BeamEstimate]]) -> tuple[StartValue, ...]:
-    """재료 값마다 케이스별 추정값과 기하 평균. 정할 수 있는 케이스가 있으면 그것만 평균한다."""
+    """재료 값마다 케이스별 추정값과 기하 평균. 정할 수 있는 케이스가 있으면 그것만 평균한다. 케이스마다 `TOO_FAR`배 넘게 다르면
+    평균도 믿을 수 없으므로 정하기 어려운 값으로 둔다."""
     rows: dict[str, list[tuple[str, float, str]]] = {}
     for c, e in found:
         why = {s.name: _why(c.kind, s) for s in e.senses}
@@ -327,6 +329,9 @@ def _merged(found: Sequence[tuple[FitCase, BeamEstimate]]) -> tuple[StartValue, 
     for key, items in rows.items():
         good = [v for _c, v, why in items if not why] or [v for _c, v, _why in items]
         reason = "" if any(not why for _c, _v, why in items) else items[0][2]
+        spread = max(v for _c, v, _why in items) / min(v for _c, v, _why in items)
+        if not reason and spread > TOO_FAR:
+            reason = f"케이스마다 {spread:.1f}배 다름"
         out.append(StartValue(key, math.exp(sum(math.log(v) for v in good) / len(good)), reason,
                               tuple((cid, v) for cid, v, _why in items)))
     return tuple(out)
@@ -344,9 +349,9 @@ def _notes(found: Sequence[tuple[FitCase, BeamEstimate]], several: bool) -> tupl
             else:
                 out.append(f"{c.case_id}: {text}" if several else text)
     for v in _merged(found):
-        low, high = min(x for _c, x in v.by_case), max(x for _c, x in v.by_case)
-        if v.can_fit and high > SPREAD * low:
-            out.append(f"{LABELS[v.key.partition('.')[2]]}: 케이스마다 추정값이 {high / low:.1f}배까지 다릅니다. "
+        spread = max(x for _c, x in v.by_case) / min(x for _c, x in v.by_case)
+        if spread > SPREAD and (v.can_fit or v.reason.startswith("케이스마다")):      # 모두 어려운 값은 달라도 알릴 것이 없다
+            out.append(f"{LABELS[v.key.partition('.')[2]]}: 케이스마다 추정값이 {spread:.1f}배까지 다릅니다. "
                        "데이터의 하중(시편 전체 폭)과 변위를 확인하세요")
     return (*out, *dict.fromkeys(fixed))
 

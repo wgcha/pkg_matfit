@@ -159,7 +159,12 @@ def test_several_cases_give_each_value_and_the_geometric_mean(tape):
 
 def test_cases_far_apart_are_told(tape):
     _second_case(tape, 2.0)
-    assert any(n.startswith("파괴에너지 I: 케이스마다 추정값이") for n in _estimate(tape, DCB).notes)
+    found = _estimate(tape, DCB)
+    assert any(n.startswith("파괴에너지 I: 케이스마다 추정값이") for n in found.notes)
+    for v in found.values:                                        # 너무 다르면 평균을 기본으로 넣지 않는다
+        ratio = max(x for _c, x in v.by_case) / min(x for _c, x in v.by_case)
+        assert (ratio > tape_fit.TOO_FAR) == ("케이스마다" in v.reason), v
+    assert any("케이스마다" in v.reason for v in found.values)
 
 
 def test_a_case_that_fails_does_not_stop_the_others(tape):
