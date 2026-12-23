@@ -29,6 +29,7 @@ from ap_pkg_matfit.domain.rig import RigMesh, RigModel
 
 from ._codec import decode
 from .ports import PackageKeywordIO, ProjectFiles, RigReadResult
+from .project_service import check_package_slot
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _MESH_KEYS = ("node_ids", "nodes", "element_ids", "element_part_ids", "conn", "kinds")
@@ -172,6 +173,7 @@ class PackageImportService:
         except MatfitError:
             imp = dataclasses.replace(imp, mount=pv.detection.auto, mount_tol_mm=0.0)
             pkg = derive_spec(package_id, imp, pv.mesh, _modes(old))
+        check_package_slot(old, pkg)            # 저장할 수 없는 ID면 원본·판독 파일도 남기지 않는다
         base = package_store_dir(package_id, sha)
         self._files.write_bytes_atomic(f"{base}/{PACKAGE_SOURCE_FILE}", data, kind="package_source")
         self._files.write_bytes_atomic(f"{base}/{PACKAGE_MESH_FILE}", mesh_to_bytes(pv.mesh), kind="package_mesh")

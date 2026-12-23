@@ -132,15 +132,49 @@ def _check_raw_writes(m: "ProjectManifest", values: Mapping[str, float]) -> None
                                        for k in bad))
 
 
+def _materials_of(p: PackageSpec) -> set[str]:
+    """PKG·시편 하나의 재료 키(층 + 가져온 모델 연결)."""
+    out = {la.material for la in p.layers if la.material}
+    imp = getattr(p, "imported", None)
+    if imp is not None:
+        out |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
+    return out
+
+
 def _package_materials(m: "ProjectManifest") -> set[str]:
     """PKG 재료 키(적층 층 + 가져온 모델 연결)."""
-    out: set[str] = set()
+    return set().union(*(_materials_of(p) for p in m.packages))
+
+
+def material_modes_in_use(m: "ProjectManifest") -> dict[str, set[str]]:
+    """재료 이름 → 저장된 PKG·시편들이 그 재료에 쓰는 모델들(연결한 카드가 정한 모델 포함, 정하지 않았으면 "auto"). 재료 값과
+    탐색 범위는 이름으로 하나라, 한 화면에서 저장할 때 다른 PKG·시편이 쓰는 계수를 지우지 않으려고 본다."""
+    out: dict[str, set[str]] = {}
     for p in m.packages:
-        out |= {la.material for la in p.layers if la.material}
-        imp = getattr(p, "imported", None)
-        if imp is not None:
-            out |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
+        try:
+            modes = dict(effective_material_modes(p, m.material_cards))
+        except MatfitError:                 # 층마다 모델이 다른 손상 파일: 어느 계수를 쓰는지 몰라 "auto"로 본다
+            modes = {}
+        for mat in _materials_of(p):
+            out.setdefault(mat, set()).add(modes.get(mat, "auto"))
     return out
+
+
+def check_package_slot(old: PackageSpec | None, package: PackageSpec, *, allow_drop_blocks: bool = False) -> None:
+    """`old`(그 ID로 저장된 PKG·시편, 없으면 None) 자리에 `package`를 저장할 수 없으면 INVALID_INPUT(`update_package`의 규칙).
+    저장 전에 파일을 먼저 쓰는 쪽(`package_import`)은 쓰기 전에 부른다."""
+    if old is not None and is_tape(old) != is_tape(package):
+        raise _invalid(f"{package.package_id}는 이미 {'테이프 시편이' if is_tape(old) else 'PKG가'} 쓰는 ID입니다 — "
+                       "다른 ID를 쓰세요", "package.package_id")
+    if old is not None and old.blocks and not package.blocks and not allow_drop_blocks and not is_tape(package):
+        # 블록 정보가 몰래 사라지지 않게 막는다(블록을 지우는 것은 PKG 탭 편집기의 블록 수 1 저장만). 시편에는 블록이 없어
+        # 파일에 섞여 있던 블록 정보는 저장할 때 지운다
+        raise _invalid(f"블록 적층 PKG {package.package_id}는 블록 정보 없이 저장할 수 없다(블록 "
+                       f"{len(old.blocks)}개가 사라진다) — 시편 설계 탭에서 복합재(블록) 수를 1로 줄여 저장한다",
+                       "package.blocks")
+    if old is None and len(package.package_id) > MAX_NEW_PACKAGE_ID:
+        raise _invalid(f"새 {'시편' if is_tape(package) else 'PKG'} ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 "
+                       f"이하여야 한다({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
 
 
 def _coupon_card_issue(coupon: TapeCoupon, material: str, card_kind: str) -> str:
@@ -786,22 +820,12 @@ class ProjectService:
 
         def fn(m: ProjectManifest) -> ProjectManifest:
             old = m.package(package.package_id)
-            if old is not None and old.blocks and not package.blocks and not allow_drop_blocks:
-                # 블록 정보가 몰래 사라지지 않게 막는다(블록을 지우는 것은 PKG 탭 편집기의 블록 수 1 저장만)
-                raise _invalid(f"블록 적층 PKG {package.package_id}는 블록 정보 없이 저장할 수 없다(블록 "
-                               f"{len(old.blocks)}개가 사라진다) — 시편 설계 탭에서 복합재(블록) 수를 1로 줄여 저장한다",
-                               "package.blocks")
-            if old is not None and is_tape(old) != is_tape(package):
-                raise _invalid(f"{package.package_id}는 이미 {'테이프 시편이' if is_tape(old) else 'PKG가'} 쓰는 ID입니다 — "
-                               "다른 ID를 쓰세요", "package.package_id")
+            check_package_slot(old, package, allow_drop_blocks=allow_drop_blocks)
             for lk in m.material_cards if package.tape is not None else ():
                 if _coupon_card_issue(package.tape, lk.material, lk.kind):
                     field = "tape_material" if lk.material == package.tape.tape_material else "arm_material"
                     raise _invalid(f"재료 {lk.material}에 재료카드가 연결돼 있습니다 — 다른 재료 이름을 쓰세요",
                                    f"package.tape.{field}")
-            if old is None and len(package.package_id) > MAX_NEW_PACKAGE_ID:
-                raise _invalid(f"새 {what} ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 이하여야 한다"
-                               f"({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
             if old is None:
                 return replace(m, packages=m.packages + (package,))
             return replace(m, packages=tuple(package if p.package_id == package.package_id else p

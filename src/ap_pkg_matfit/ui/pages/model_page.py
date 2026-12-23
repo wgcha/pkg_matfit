@@ -22,6 +22,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
                                QSplitter, QStackedWidget, QTabWidget, QToolButton, QWidget)
 
+from ap_pkg_matfit.application.project_service import material_modes_in_use
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
 from ap_pkg_matfit.domain.geometry import is_imported, is_layered, is_tape, package_test_issue, tape_package
 from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS, default_coupon
@@ -593,16 +594,21 @@ class ModelPage(QWidget):
                 except Exception as e:  # noqa: BLE001
                     raise ValueError(card_fail_text(mat, card, e, self.pkg_save_btn.text())) from e
             ps.update_baseline(vals, clear)
-            # 사용자 지정 범위: 이 표의 재료는 표 기준으로 바꾸고, 다른 재료(다른 패키지)의 지정은 그대로 둔다.
+            # 사용자 지정 범위·절대 한계: 이 표의 재료는 표 기준으로 바꾸고, 다른 재료(다른 패키지)의 지정은 그대로 둔다. 같은
+            # 재료라도 다른 PKG·시편이 쓰지만 이 표에는 보일 수 없는 계수(판은 탄성이라 σy 없음 등)는 저장된 대로 둔다.
             # 원본 카드 재료는 범위 표에 없다(탐색 대상 아님): 저장된 설정을 그대로 둔다(연결을 풀면 다시 쓴다).
-            shown = set(self.material_table.materials()) - set(self.material_table.raw_materials())
-            keep = {k: b for k, b in ps.load().manual_bounds().items() if k.partition(".")[0] not in shown}
-            keep.update(bounds)
+            mt = self.material_table
+            shown = set(mt.materials()) - set(mt.raw_materials())
+            m = ps.load()
+            uses = material_modes_in_use(m)
+
+            def kept(key: str) -> bool:
+                mat = key.partition(".")[0]
+                return mat not in shown or mt.used_elsewhere(key, uses.get(mat, ()))
+            keep = {k: b for k, b in m.manual_bounds().items() if kept(k)} | bounds
             # 재료 추천으로 넣은 범위의 출처(catalog|history, 단계 22 K2). 그 밖 키는 값이 그대로면 기존 출처를 지킨다
-            ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())],
-                                 origins=self.material_table.pending_origins())
-            keep_lim = {k: lim for k, lim in ps.load().limits().items() if k.partition(".")[0] not in shown}
-            keep_lim.update(limits)
+            ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in sorted(keep.items())], origins=mt.pending_origins())
+            keep_lim = {k: lim for k, lim in m.limits().items() if kept(k)} | limits
             ps.set_search_limits([(k, lo, hi) for k, (lo, hi) in sorted(keep_lim.items())])
             self._save_families(ps)
             unsaved_aliases = self._remember_aliases()

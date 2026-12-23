@@ -254,6 +254,7 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             m = self._app.project_service.load()
             self._cases = tuple(m.cases)
             self._packages = tuple(p for p in m.packages if not is_tape(p))
+            self._methods, self._statuses = cm.keep_known(methods, self._statuses, self._packages)
         except Exception as e:  # noqa: BLE001
             self.say(describe_error(e), "danger")
         self._issues_by = ()

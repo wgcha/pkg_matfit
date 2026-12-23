@@ -242,6 +242,17 @@ def redo_notice(statuses: Sequence[Any]) -> str:
     return "⚠ 다시 확정 필요 — " + "; ".join(parts) + ". [시험 레시피 확정]으로 다시 확정하세요(그 전에는 실행이 막힙니다)."
 
 
+def keep_known(methods: Mapping[str, Any], statuses: Sequence[Any],
+               packages: Sequence[Any]) -> tuple[dict[str, Any], tuple[Any, ...]]:
+    """(방법, 조합 상태)에서 대상 PKG를 이 화면의 PKG 목록에 있는 것만 남긴다. 파일의 `applies_to`에 테이프 시편이나 지운
+    PKG가 남아 있어도(예전 저장·바깥 편집) 화면에서 뺄 수 없는 그 조합이 ③ PKG별 확정을 막지 않게 한다. PKG 없는 사유
+    행은 그대로. 파일은 대상 체크를 다음에 저장할 때 정리된다(`check_applies_to`)."""
+    known = {p.package_id for p in packages}
+    keep = {mid: m if known.issuperset(m.applies_to) else
+            replace(m, applies_to=tuple(p for p in m.applies_to if p in known)) for mid, m in methods.items()}
+    return keep, tuple(s for s in statuses if not s.package_id or s.package_id in known)
+
+
 def method_label(method_id: str, statuses: Sequence[Any]) -> str:
     """방법 콤보 글: 'bend_std · 확정 2/3'(적용 PKG가 없으면 'bend_std · 적용 PKG 없음')."""
     mine = [s for s in statuses if s.method_id == method_id and s.package_id]

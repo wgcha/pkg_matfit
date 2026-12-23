@@ -158,6 +158,81 @@ def test_new_copy_delete_ids(tape):
     assert set(_coupons(app)) == {"dcb", "dcb_2"} and "삭제했습니다" in ce.note.text()
 
 
+# ------------------------------------------------------------------------------ PKG와 재료 이름을 함께 쓸 때
+def _ranges(app) -> tuple[dict, list]:
+    m = app.project_service.load()
+    return m.manual_bounds(), sorted(m.search_limits)
+
+
+def _set_ranges(app, bounds: dict, limits: list) -> tuple[dict, list]:
+    ps = app.project_service
+    ps.set_search_bounds([(k, lo, hi) for k, (lo, hi) in {**ps.load().manual_bounds(), **bounds}.items()])
+    ps.set_search_limits(limits)
+    return _ranges(app)
+
+
+def test_shared_material_keeps_ranges_of_the_other_side(tape):
+    """시편과 PKG가 같은 재료 이름을 쓰면, 한쪽을 저장해도 다른 쪽에만 필요한 키의 탐색 범위·절대 한계가 남는다."""
+    app, mp, ce, mt = tape
+    ps = app.project_service
+    ps.update_package(replace(ps.load().package("pkg_a"), package_id="pkg_t",
+                              layers=(replace(ps.load().package("pkg_a").layers[0], material="tape"),)))
+    exact = 2222.222222
+    ps.update_baseline({"tape.static_e": 2000.0, "tape.dynamic_e": exact, "tape.sigma_y": 30.0, "tape.coh_g2c": 1.5})
+    bounds, limits = _set_ranges(app, {"tape.sigma_y": (10.0, 50.0), "tape.coh_t0": (0.3, 0.8), "tape.coh_g2c": (1.0, 3.0)},
+                                 [("tape.sigma_y", 1.0, 100.0), ("tape.coh_t0", 0.1, 2.0)])
+    mp.reload_project()
+    assert mp.save_package(), mp.pkg_message.text()                              # 시편 저장: 소성 키는 PKG가 쓴다
+    after, lims = _ranges(app)
+    assert {k: after.get(k) for k in bounds} == bounds and lims == limits
+    assert ps.load().baseline.as_dict()["tape.dynamic_e"] == exact               # 고치지 않은 값의 자릿수도 그대로
+    assert mp.show_side("pkg") and mp.select_package("pkg_t")
+    assert mp.save_package(), mp.pkg_message.text()                              # PKG 저장: 점착 요소 키는 시편이 쓴다
+    after, lims = _ranges(app)
+    assert {k: after.get(k) for k in bounds} == bounds and lims == limits
+
+
+def test_unshared_material_is_tidied_as_before(make_window, project):
+    """다른 PKG·시편이 쓰지 않는 재료는 예전처럼 정리한다: 모델을 탄성으로 바꿔 저장하면 소성 키의 범위·한계가 빠진다."""
+    app = project.app()
+    ps = app.project_service
+    die = ps.load().package("pkg_a").layers[0].material
+    ps.update_baseline({f"{die}.sigma_y": 50.0})
+    _set_ranges(app, {f"{die}.sigma_y": (20.0, 90.0)}, [(f"{die}.sigma_y", 10.0, 200.0)])
+    mp = make_window(app).pages["model"]
+    mt = mp.material_table
+    assert mp.save_package() and f"{die}.sigma_y" in _ranges(app)[0]
+    ps.update_package(replace(ps.load().package("pkg_a"), layers=tuple(
+        replace(la, material_model="elastic") if la.material == die else la for la in ps.load().package("pkg_a").layers)))
+    mp.reload_project()
+    assert dict(mt._rows)[die] == "elastic"
+    assert mp.save_package(), mp.pkg_message.text()
+    after, lims = _ranges(app)
+    assert f"{die}.sigma_y" not in after and lims == []
+
+
+@pytest.mark.parametrize("panel", ["bend", "chit"])
+def test_leftover_targets_do_not_block_the_steps(make_window, project, panel):
+    """시험 레시피 파일의 대상에 테이프 시편·지운 시편이 남아 있어도 ③과 대상 표는 화면의 PKG만 센다. 대상을 다시 저장하면
+    파일에서도 빠진다."""
+    app = project.app()
+    for i in ("dcb", "gone"):
+        app.project_service.update_package(tape_package(i, default_coupon("dcb")))
+    mp = make_window(app).pages["model"]
+    p = getattr(mp, panel)
+    mid = p.new_method()
+    kind = "bend" if panel == "bend" else "rig"
+    app.recipe_links.set_applies_to(kind, mid, ["pkg_a", "dcb", "gone"])
+    app.project_service.delete_package("gone")
+    mp.reload_project()
+    assert p.method().applies_to == ("pkg_a",) and set(p._mine()) == {"pkg_a"}
+    assert app.recipe_links.confirm_combos(kind, mid, ["pkg_a"])[0].error is None
+    mp.reload_project()
+    assert "확정 1/1" in p.recipe_combo.currentText()
+    p._set_applies(["pkg_a"])
+    assert tuple(app.recipe_links.service(kind).applies_to(mid)) == ("pkg_a",)
+
+
 # ------------------------------------------------------------------------------ 전환(저장·버림·취소)
 def test_switch_asks_when_unsaved(tape):
     app, mp, ce, mt = tape

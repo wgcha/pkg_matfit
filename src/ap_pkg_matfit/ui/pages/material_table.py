@@ -909,7 +909,7 @@ class MaterialTable(QWidget):
                             exact = float(card_vals[p])
                     elif key in baseline:
                         it.setText(f"{baseline[key] * scale:g}")
-                        if card is not None:
+                        if card is not None or self.view == "tape":     # 시편: 고치지 않은 값을 표시 자릿수로 줄이지 않는다
                             exact = float(baseline[key])
                     elif card is None and p in dflt and (own is not None or _shown_default(mode, p)):
                         it.setText(f"{dflt[p] * scale:g}")
@@ -1059,18 +1059,28 @@ class MaterialTable(QWidget):
         except ValueError:
             return None
 
+    def _searched(self, mode: str, p: str) -> bool:
+        """이 재료 모델이 탐색하는 계수인가(고정 물성이 아니고 그 모델이 쓴다). 탄성 모델과 원본 카드는 아무것도 탐색하지 않는다."""
+        spec = self._specs.get(p)
+        return spec is not None and spec.role != "fixed" and mode not in ("elastic", RAW_MODE) and applicable(mode, p)
+
+    def used_elsewhere(self, key: str, modes: Iterable[str]) -> bool:
+        """이 표에는 행이 생길 수 없는 계수인데 그 재료를 `modes`(저장된 PKG·시편들이 쓰는 모델)로 쓰는 곳에서는 탐색하는가.
+        그런 계수의 범위와 한계는 여기서 보고 지운 것이 아니므로 저장할 때 남긴다. 값을 비워 행이 사라진 계수는 아니다."""
+        mat, _, p = key.partition(".")
+        here = p in PARAMS and self._searched(self.row_modes().get(mat, "auto"), p)
+        return not here and any(self._searched(mode, p) for mode in modes)
+
     def key_bounds(self) -> dict[str, tuple[ParameterSpec, KeyBounds]]:
         """표의 현재 초기값으로 계산한 탐색 범위 {키: (spec, 범위)}: 탐색 가능한 계수(고정 물성 제외)이고 초기값이 있는
         칸. 빈 칸이어도 모델이 대신 쓰는 값이 있으면(동적 E ← 정적 E) 그 값을 초기값으로 넣는다."""
         out: dict[str, tuple[ParameterSpec, KeyBounds]] = {}
         self._derived: dict[str, str] = {}
         for r, (mat, mode) in enumerate(self._rows):
-            if mode in ("elastic", RAW_MODE):
-                continue                                   # 탄성 모드·원본 카드 재료는 탐색하지 않는다
             for p in PARAMS:
-                spec = self._specs.get(p)
-                if spec is None or spec.role == "fixed" or not applicable(mode, p):
+                if not self._searched(mode, p):
                     continue
+                spec = self._specs[p]
                 key = f"{mat}.{p}"
                 x0 = self._initial(r, p)
                 if x0 is None and spec.initial_from in PARAMS:

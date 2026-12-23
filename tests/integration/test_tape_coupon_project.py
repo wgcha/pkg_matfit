@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 
 import pytest
 
@@ -19,6 +20,7 @@ from ap_pkg_matfit.domain.specimens import Specimen
 from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS, default_coupon, new_coupon
 from ap_pkg_matfit.domain.verify import VerifyVariant
 from tests.fixtures.agent_host import make_host
+from tests.fixtures.package_models import synthetic_package_bytes
 from tests.fixtures.verify_project import A, B, Env, VerifyTemplate, copy_env, study_of, verify_template
 
 DCB, ENF = default_coupon("dcb"), default_coupon("enf")
@@ -101,6 +103,30 @@ def test_a_package_does_not_replace_a_coupon(app):
     e = rejected(ps.update_package, dataclasses.replace(ps.load().package(B), package_id="dcb"))
     assert path_of(e) == "package.package_id" and "이미 테이프 시편이 쓰는 ID" in e.message
     assert is_tape(ps.load().package("dcb"))
+
+
+def test_a_rejected_import_leaves_no_files(env, app):
+    """시편이 쓰는 ID·너무 긴 새 ID로 가져오면 거절하고, 원본·판독 파일도 남기지 않는다."""
+    before = (env.root / "project.json").read_bytes()
+    for pid, why in (("dcb", "dcb는 이미 테이프 시편이 쓰는 ID입니다"), ("p" * 22, "21자 이하여야 한다")):
+        assert why in str(rejected(app.packages.import_package, synthetic_package_bytes("a"), pid, name="a.k"))
+        assert not (env.root / "inputs" / "packages" / pid).exists()
+    assert (env.root / "project.json").read_bytes() == before
+
+
+def test_stray_blocks_in_a_coupon_do_not_block_saving(env, app):
+    """손으로 고친 파일의 시편에 블록 정보가 섞여 있어도 저장되고(블록은 지운다), PKG와 겹친 ID에는 겹쳤다고 알린다."""
+    doc = json.loads((env.root / "project.json").read_text(encoding="utf-8"))
+    for p in doc["packages"]:
+        if p["package_id"] == "dcb":
+            p["blocks"] = [{"name": "b", "length_mm": 10.0, "width_mm": 10.0}]
+    (env.root / "project.json").write_text(json.dumps(doc), encoding="utf-8")
+    ps = env.app().project_service
+    assert ps.load().package("dcb").blocks
+    wide = tape_package("dcb", dataclasses.replace(DCB, width_mm=20.0))
+    ps.update_package(wide)
+    assert ps.load().package("dcb") == wide
+    assert f"{A}는 이미 PKG가 쓰는 ID입니다" in str(rejected(ps.update_package, tape_package(A, DCB)))
 
 
 # ---------------------------------------------------------------- 재료
@@ -294,6 +320,37 @@ def test_agent_cannot_rename_a_classified_tape(agent):
     err = agent.patch(tape={"tape_material": "psa"})["error"]
     assert err["code"] == "POLICY_DENIED" and err["issues"][0]["path"] == "tape.tape_material"
     assert err["detail"]["reason"] == "MATERIAL_CLASSIFIED" and "index" not in err["detail"]
+
+
+@pytest.mark.parametrize(("kind", "method"), [("bend", "bend_m"), ("rig", "chit_m")])
+def test_agent_confirm_does_not_leave_a_rejected_target(env, tmp_path, monkeypatch, kind, method):
+    """combo_confirm이 거절한 테이프 시편·그 시험에 못 쓰는 가져온 PKG는 대상 PKG에 남지 않는다. 원래 있던 대상은 그대로."""
+    host = make_host(tmp_path, monkeypatch)
+    app = host.host.open_project(env.root)
+    app.project_service.update_package(tape_package("dcb", DCB))
+    app.packages.import_package(synthetic_package_bytes("a"), "pkg_imp", name="a.k")
+    agent = Agent(host.ctx(app, Mode.OPERATE), app)
+    svc = app.recipe_links.service(kind)
+    for pid in ("dcb", "pkg_imp") if kind == "bend" else ("dcb",):
+        out = agent.call("combo_confirm", kind=kind, method_id=method, package_ids=[pid],
+                         expected_manifest_hash=agent.ps.manifest_hash())
+        assert out["ok"], out.get("error")
+        (row,) = out["data"]["results"]
+        assert not row["ok"] and row["message"] and out["data"]["added_applies_to"] == []
+        assert tuple(svc.applies_to(method)) == (A, B)
+        assert not list(env.root.glob(f"**/*--{pid}*"))
+
+
+def test_a_removed_target_does_not_block_saving_the_method(env, app):
+    """대상 PKG에 남아 있던 ID를 프로젝트에서 지웠어도 그 시험 레시피를 저장할 수 있고, 저장하면 그 ID는 빠진다."""
+    svc = app.recipe_links.service("bend")
+    app.recipe_links.set_applies_to("bend", "bend_m", [A, B, "dcb"])
+    app.project_service.delete_package("dcb")
+    m = svc.method("bend_m")
+    assert "dcb" in m.applies_to
+    app.recipe_links.save_method("bend", m)
+    assert tuple(svc.applies_to("bend_m")) == (A, B)
+    assert "알 수 없는 패키지" in str(rejected(app.recipe_links.set_applies_to, "bend", "bend_m", [A, B, "dcb"]))
 
 
 def test_agent_answers_for_packages_do_not_change(agent):

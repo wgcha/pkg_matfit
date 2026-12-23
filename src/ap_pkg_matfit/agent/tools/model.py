@@ -531,15 +531,17 @@ def _combo_confirm(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             if m.package(p) is None:
                 raise _not_found(f"package_ids[{i}]", f"PKG 없음: {p}", hint=("package_get",))
         current = list(svc.applies_to(method_id))       # 방법이 없으면 NOT_FOUND
-        added = [p for p in pids if p not in current]
         ps, files = app.project_service, app.project_files
         before = ps.load()
         method_rel = _METHOD_FILES[kind](method_id) if kind in _METHOD_FILES else None
         method_before = files.read_bytes(method_rel) if method_rel is not None and files.exists(method_rel) else None
         try:
-            if added:
-                links.set_applies_to(kind, method_id, current + added)   # 더하기만(빼기는 사람 전용)
+            # 확정에 성공한 PKG만 대상에 더한다(빼기는 사람 전용). 이 시험에 쓸 수 없는 PKG·시편은 확정이 `package_test_issue`로
+            # 먼저 거절하므로 대상에 남지 않는다
             results = links.confirm_combos(kind, method_id, pids)
+            added = [p for p, r in zip(pids, results) if r.error is None and p not in current]
+            if added:
+                links.set_applies_to(kind, method_id, current + added)
         except BaseException:
             # 한 잠금 안: 처음 읽은 project.json과 방법 파일(적용 PKG)로 되돌린다(case_set·scatter_make_cases와 같은 규칙).
             # 확정본(스냅샷) 파일은 남을 수 있다 — 연결되지 않은 확정본은 GUI 배경 확정과 같은 상태
@@ -547,7 +549,7 @@ def _combo_confirm(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                 ps.save(before)
                 if method_before is not None:
                     files.write_bytes_atomic(method_rel, method_before, kind=f"{kind}_method")
-                elif added:
+                else:
                     links.set_applies_to(kind, method_id, current)
             except Exception:  # noqa: BLE001 - 원래 오류를 낸다
                 pass
@@ -560,7 +562,7 @@ def _combo_confirm(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                          "error_code": None if err is None else str(err.code),
                          "message": None if err is None else clip_text(err.message, 300),
                          "linked_case_ids": list(r.linked)})
-            if info is not None and (err is None or p in added):
+            if info is not None and err is None:
                 info.add_created("combo", r.combo_id)
         data = {"results": rows, "added_applies_to": added, **guard.result_meta(app)}
     return fit_budget(data, ("results",))
@@ -572,13 +574,13 @@ COMBO_CONFIRM = ToolSpec(
         "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind)"},
         "method_id": id_prop("시험 레시피(방법) ID"),
         "package_ids": {"type": "array", "maxItems": MAX_PACKAGE_IDS, "items": {"type": "string", "maxLength": ID_MAX},
-                        "description": "확정할 PKG ID(1~20). 방법의 대상 PKG에 없으면 더한다(빼지 않음)"},
+                        "description": "확정할 PKG ID(1~20). 방법의 대상 PKG에 없으면 확정한 뒤 더한다(빼지 않음)"},
     }, ["kind", "method_id", "package_ids"]),
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=COMBO_HINT, INVALID_INPUT=COMBO_HINT),
     description=(
-        "화면: 2. 모델(PKG별 확정, R2 실행까지 모드). 시험 레시피 × PKG 한 쌍을 확정한다(= [시험 레시피 확정]): 방법의 대상 "
-        "PKG에 없는 PKG만 더하고(빼기는 사람만), PKG마다 모델을 만들어 메쉬 검사 → 확정 모델 저장 → 조건별 케이스에 "
-        "조건 사본을 만들어 반영. 메쉬를 만들어 오래 걸릴 수 있다(그동안 GUI 저장이 기다림). PKG별 실패는 오류가 아니라 "
+        "화면: 2. 모델(PKG별 확정, R2 실행까지 모드). 시험 레시피 × PKG 한 쌍을 확정한다(= [시험 레시피 확정]): PKG마다 "
+        "모델을 만들어 메쉬 검사 → 확정 모델 저장 → 조건별 케이스에 조건 사본을 만들어 반영. 방법의 대상 PKG에 없던 PKG는 확정에 "
+        "성공하면 더한다(실패하면 더하지 않음, 빼기는 사람만). 메쉬를 만들어 오래 걸릴 수 있다(그동안 GUI 저장이 기다림). PKG별 실패는 오류가 아니라 "
         "results 행(ok false, error_code·message). 먼저 model_preview로 검사를 본다. expected_manifest_hash 필수. "
         "data: results[{package_id, combo_id, ok, error_code, message, linked_case_ids(이 확정 모델이 반영된 케이스)}], "
         "added_applies_to, "
