@@ -239,7 +239,7 @@ class ScatterPanel(QWidget):
             theme.set_tone(self.message, "danger")
             return ()
         self.message.setText(f"저장 {report.rel_dir} · 대표 케이스 {', '.join(made)}. "
-                             "4번 탭에서 이 케이스들을 피팅하면 분위별 물성카드가 나옵니다.")
+                             "4. 해석 계획 › 최적화에서 이 케이스들을 피팅하면 분위별 물성카드가 나옵니다.")
         theme.set_tone(self.message, "success")
         if made:
             self.cases_created.emit(made[0])

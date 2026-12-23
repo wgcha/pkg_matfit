@@ -1,4 +1,5 @@
-"""메인 창: 6탭(환경·모델(PKG·3점굽힘·소형충격)·시험 데이터·최적화 계획·실행·진행 상황·결과 리포트)과 EventBridge 연결."""
+"""메인 창: 6탭(환경·모델(PKG·3점굽힘·소형충격)·시험 데이터·해석 계획·실행·진행 상황·결과 리포트)과 EventBridge 연결.
+4·5·6번 탭은 같은 하위 탭 [최적화 | 가상검증]을 갖고 함께 바뀐다(`MainWindow.mode`)."""
 from __future__ import annotations
 
 import atexit
@@ -17,9 +18,9 @@ from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.event_bridge import EventBridge
+from ap_pkg_matfit.ui.modes import MODES
 from ap_pkg_matfit.ui.pages.auto_page import AutoPage
 from ap_pkg_matfit.ui.pages.env_page import EnvPage
-from ap_pkg_matfit.ui.pages.fit_page import FitPage
 from ap_pkg_matfit.ui.pages.model_page import ModelPage
 from ap_pkg_matfit.ui.pages.monitor_page import MonitorPage
 from ap_pkg_matfit.ui.pages.report_page import ReportPage
@@ -35,11 +36,13 @@ EXTERNAL_RELOADED_MESSAGE = "프로젝트를 다시 읽었습니다"
 # [다시 읽기]가 부르는 기존 훅(페이지, 메서드). 자동으로 부르지 않는다(편집 중 값 보존).
 EXTERNAL_RELOAD_HOOKS = (("model", "reload_project"), ("data", "refresh_cases"), ("stage", "cases_changed"))
 TABS = (("env", "1. 환경"), ("model", "2. 모델(PKG·시험)"), ("data", "3. 시험 케이스·데이터"),
-        ("stage", "4. 최적화 계획"), ("monitor", "5. 실행·진행 상황"), ("report", "6. 결과·리포트"))
+        ("stage", "4. 해석 계획"), ("monitor", "5. 실행·진행 상황"), ("report", "6. 결과·리포트"))
 
 # 닫혔지만 배경 작업(QThread)이 아직 돌고 있어 삭제를 미룬 창. 참조를 붙잡아 두어(파이썬이 먼저 지우지 않게) 작업이
 # 모두 끝나면 UI 스레드에서 지우고(deleteLater), 실제로 지워질 때(destroyed) 놓는다.
 _DEFERRED: dict[int, "MainWindow"] = {}
+# 하위 탭 [최적화 | 가상검증]이 있는 탭(4·5·6번). 한 곳에서 바꾸면 셋이 함께 바뀐다.
+MODE_PAGES = ("stage", "monitor", "report")
 
 
 def _forget_deferred(key: int, *_destroyed: object) -> None:
@@ -120,12 +123,17 @@ class MainWindow(QMainWindow):
         # 파이썬 객체(수만 개)가 프로세스 끝까지 남아 전체 GC가 점점 길어진다(이벤트 루프가 1초 넘게 멈춤).
         self.event_bridge = EventBridge(app.run_service, poll_interval_ms, self)
         env = EnvPage(app, app_factory=app_factory)
-        fit, auto = FitPage(app), AutoPage(app)
+        auto = AutoPage(app)
         self.pages = {
             "env": env, "model": ModelPage(app), "data": TestDataPage(app),
-            "stage": StagePage(app, fit, adaptive_default=env.adaptive_default()),
-            "monitor": MonitorPage(app, auto), "report": ReportPage(app), "fit": fit, "auto": auto,
+            "stage": StagePage(app, adaptive_default=env.adaptive_default()),
+            "monitor": MonitorPage(app, auto), "report": ReportPage(app), "auto": auto,
         }
+        # 하위 탭 가상검증 패널(4 › 계획, 5 › 실행, 6 › 결과)
+        self.pages.update(verify_plan=self.pages["stage"].verify, verify_runs=self.pages["monitor"].verify,
+                          verify_result=self.pages["report"].verify)
+        self.mode = MODES[0]
+        self._seen_seq: dict[str, int] = {}     # 실행별로 이미 받은 이벤트 번호(감시를 옮겼다 돌아올 때 로그 중복 방지)
         self.tab_keys = tuple(k for k, _ in TABS)
         self.tabs = PageTabs()
         self.tabs.setObjectName("mainTabs")
@@ -141,10 +149,14 @@ class MainWindow(QMainWindow):
         bl.addWidget(self._header(app))
         bl.addWidget(self.tabs, 1)
         self.setCentralWidget(body)
-        self._panels = [*self.pages["model"].run_panels(), *(self.pages[k].panel for k in ("fit", "auto"))]
-        for k in ("model", "stage"):
-            self.pages[k].run_submitted.connect(self.watch_run)
+        self._panels = [*self.pages["model"].run_panels(), self.pages["auto"].panel]
+        self.pages["model"].run_submitted.connect(self.watch_run)
         self.pages["stage"].plan_submitted.connect(self.show_run)
+        for k in MODE_PAGES:
+            self.pages[k].mode_tabs.mode_changed.connect(self.set_mode)
+        self.pages["verify_plan"].combo_requested.connect(self.show_combo)
+        self.pages["verify_plan"].library_requested.connect(self.open_card_library)
+        self.pages["verify_runs"].run_selected.connect(lambda rid: self.attach_run(rid, 0))
         self.pages["auto"].run_selected.connect(lambda rid: self.attach_run(rid, 0))
         self.pages["auto"].panel.continued.connect(self._continued)
         self.pages["env"].project_open_requested.connect(self.project_open_requested)
@@ -255,15 +267,53 @@ class MainWindow(QMainWindow):
         lay.addLayout(right)
         return bar
 
+    # ---- 하위 탭 [최적화 | 가상검증]
+    def set_mode(self, mode: str) -> None:
+        """4·5·6번 탭의 하위 탭을 함께 바꾼다. 그 모드에서 고른 실행이 있으면 이벤트 감시를 그 실행으로 옮긴다."""
+        if mode not in MODES:
+            raise ValueError(f"알 수 없는 모드: {mode}")
+        for k in MODE_PAGES:
+            self.pages[k].mode_tabs.set_mode(mode)
+        if mode == self.mode:
+            return
+        self.mode = mode
+        rid = self.pages["monitor"].selected_run(mode)
+        if rid and rid != self.event_bridge.run_id:
+            self._watch(rid, self._seen_seq.get(rid, 0))
+        if mode == "verify":
+            self.pages["verify_runs"].refresh_grid()
+
+    def _run_mode(self, run_id: str) -> str:
+        fn = getattr(self.app.run_service, "run_mode", None)
+        try:
+            return "verify" if fn is not None and fn(run_id) == "verify" else "optimize"
+        except Exception:  # noqa: BLE001 - 모르는 실행: 최적화 화면으로 본다
+            return "optimize"
+
     # ---- 실행 감시
-    def watch_run(self, run_id: str, after_seq: int = 0) -> None:
+    def _watch(self, run_id: str, after_seq: int = 0) -> None:
+        """이벤트 감시를 그 실행으로 옮긴다. 지금 보던 실행의 마지막 이벤트 번호는 기억해 둔다."""
+        cur = self.event_bridge.run_id
+        if cur is not None and cur != run_id:
+            self._seen_seq[cur] = max(self._seen_seq.get(cur, 0), int(self.event_bridge.last_seq))
         self.event_bridge.watch(run_id, after_seq)
+
+    def watch_run(self, run_id: str, after_seq: int = 0) -> None:
+        self._watch(run_id, after_seq)
+        if self._run_mode(run_id) == "verify":
+            self.pages["verify_result"].refresh_runs()
+            self.pages["verify_result"].set_run(run_id)
+            return
         self.pages["report"].refresh_runs()
         self.pages["report"].set_run(run_id)
 
     def attach_run(self, run_id: str, after_seq: int = 0) -> None:
-        """실행에 접속한다: UI를 닫았다 다시 연 뒤 재접속(`after_seq` 이후 이벤트부터) 또는 5번 탭 실행 목록 선택(0부터)."""
-        self.pages["monitor"].attach_run(run_id)
+        """실행에 접속한다: UI를 닫았다 다시 연 뒤 재접속(`after_seq` 이후 이벤트부터) 또는 5번 탭 실행 목록 선택(0부터).
+        가상검증 실행은 5 › 가상검증 격자에, 나머지는 5 › 최적화 실행 패널에 연결한다."""
+        if self._run_mode(run_id) == "verify":
+            self.pages["verify_runs"].attach_run(run_id)
+        else:
+            self.pages["monitor"].attach_run(run_id)
         self.watch_run(run_id, after_seq)
 
     def _continued(self, run_id: str) -> None:
@@ -272,7 +322,8 @@ class MainWindow(QMainWindow):
         self.show_run(run_id)
 
     def show_run(self, run_id: str) -> None:
-        """'4. 최적화 계획'의 [이 계획으로 실행]으로 제출된 실행 → 5번 탭으로 옮겨 그 실행을 보여 준다."""
+        """'4. 해석 계획'에서 제출된 실행 → 그 실행의 모드로 하위 탭을 바꾸고 5번 탭으로 옮겨 그 실행을 보여 준다."""
+        self.set_mode(self._run_mode(run_id))
         self.attach_run(run_id, 0)
         self.tabs.setCurrentWidget(self.pages["monitor"])
 
@@ -292,6 +343,7 @@ class MainWindow(QMainWindow):
         for p in self._panels:
             p.on_event(ev)
         self.pages["monitor"].on_event(ev)
+        self.pages["verify_runs"].on_event(ev)
         if ev.message_code in _REFRESH_ON and ev.run_id == self.pages["report"].run_id:
             self.pages["report"].refresh()
 
@@ -299,19 +351,27 @@ class MainWindow(QMainWindow):
         for p in self._panels:
             p.on_summary(s)
         self.pages["monitor"].on_summary(s)
-        self.statusBar().showMessage(f"{s.run_id}: {format_summary(s)}")
+        self.pages["verify_runs"].on_summary(s)
+        verify = s.run_id in self.pages["verify_runs"].run_ids()
+        self.statusBar().showMessage(self.pages["verify_runs"].summary_text(s) if verify
+                                     else f"{s.run_id}: {format_summary(s)}")
         if is_terminal(str(s.status)):
-            self.pages["report"].refresh_runs()
+            if verify:
+                self.pages["verify_result"].refresh_runs()
+            else:
+                self.pages["report"].refresh_runs()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt 이름)
         self.shutdown()
         super().closeEvent(event)
 
     def shutdown(self) -> None:
-        """닫기 전 정리: 상태 조회 스레드를 멈춘다. 배경 작업(설계안 비교·시험 패널 생성/확정 등 페이지의 QThread)이 아직
+        """닫기 전 정리: 상태 조회 스레드를 멈춘다. 배경 작업(가상검증 미리보기·시험 패널 생성/확정 등 페이지의 QThread)이 아직
         돌고 있으면 창 삭제를 작업이 모두 끝날 때까지 미룬다 — 실행 중인 QThread를 창과 함께 지우면 Qt가 프로세스를
         중단한다. 기다리느라 UI를 막지 않고, 작업 결과 처리(예: 확정 뒤 케이스 연결)는 숨은 창에서 그대로 마친다: 다른 창이
-        남아 있으면(프로젝트 전환) 이벤트 루프가, 마지막 창이라 루프가 끝나면 `wait_deferred_windows`가 처리한다."""
+        남아 있으면(프로젝트 전환) 이벤트 루프가, 마지막 창이라 루프가 끝나면 `wait_deferred_windows`가 처리한다.
+        그 전에 4 › 가상검증의 아직 저장 안 된 편집(자동 저장 디바운스·미리보기 대기 중)을 바로 저장한다(계약 §13-2)."""
+        self.pages["verify_plan"].shutdown()
         self._external_timer.stop()
         self.event_bridge.stop()
         self.settle_threads()

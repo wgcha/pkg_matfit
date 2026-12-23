@@ -134,8 +134,9 @@ class _FamilyDelegate(QStyledItemDelegate):
         self.owner.set_family(str(mat), str(fid))
 
 
-class _FullCellDelegate(theme.NumericDelegate):
-    """재료카드 칸 위젯은 칸 전체를 쓴다(기본은 테마 `QTableView::item` 안쪽 여백을 뺀 글 영역이라 버튼이 잘렸다)."""
+class FullCellDelegate(theme.NumericDelegate):
+    """칸 위젯(재료카드 칸 버튼 등)은 칸 전체를 쓴다(기본은 테마 `QTableView::item` 안쪽 여백을 뺀 글 영역이라 버튼이
+    잘렸다). 2. 모델 › PKG 재료카드 칸과 4 › 가상검증 설계안 재료 표가 같이 쓴다."""
 
     def updateEditorGeometry(self, editor: QWidget, option: QStyleOptionViewItem,  # noqa: N802 (Qt 이름)
                              index: QModelIndex) -> None:
@@ -207,7 +208,7 @@ class MaterialTable(QWidget):
         self.table.horizontalHeaderItem(C_FAM).setToolTip(
             "재료 계열(카탈로그). 칸을 두 번 눌러 고릅니다. 분류하면 기준값·피팅 결과의 물리 타당성을 검사하고 카탈로그 "
             "물리 한계가 탐색 절대 한계 기본값이 됩니다. [PKG 저장] 때 저장됩니다.")
-        self.table.setItemDelegateForColumn(C_CARD, _FullCellDelegate(self.table))
+        self.table.setItemDelegateForColumn(C_CARD, FullCellDelegate(self.table))
         self.table.setItemDelegateForColumn(C_FAM, _FamilyDelegate(self))
         self.table.setColumnHidden(C_FAM, True)        # 카탈로그(set_knowledge)가 있을 때만 보인다
         # theme.Table은 읽기 전용·행 선택이 기본이다: 칸 단위로 고치게 연다(두 번 누르기·F2·바로 입력)
