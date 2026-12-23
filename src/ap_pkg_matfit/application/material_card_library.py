@@ -204,15 +204,15 @@ class MaterialCardLibrary:
 
     def _parse(self, path: Path, unit_system: str) -> tuple[str, tuple[ParsedMaterialCard, ...]]:
         p = Path(path)
-        try:
-            data = p.read_bytes()
-        except OSError as e:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {path}") from e
-        parsed = self._reader.split(data, p.name)
+        return p.name, self._parse_data(_read_file(p), p.name, unit_system)
+
+    def _parse_data(self, data: bytes, name: str, unit_system: str) -> tuple[ParsedMaterialCard, ...]:
+        """.k 바이트 → 판정한 재료 묶음(`_parse`의 바이트 판, 동작 같음). `name`은 판독기 오류 문구용 파일 이름."""
+        parsed = self._reader.split(data, name)
         if unit_system != U.REQUIRED_UNIT_SYSTEM:
             why = f"단위계 {unit_system}는 가져올 수 없음({U.REQUIRED_UNIT_SYSTEM}만)"
             parsed = tuple(_reject(c, why) for c in parsed)
-        return p.name, tuple(self._model_check(c) for c in parsed)
+        return tuple(self._model_check(c) for c in parsed)
 
     def _model_check(self, c: ParsedMaterialCard) -> ParsedMaterialCard:
         """값 카드: 재료 모델이 그 값·mode를 받는지(범위 등). 아니면 원본 카드로 내린다(이유에 모델 문구)."""
@@ -240,8 +240,15 @@ class MaterialCardLibrary:
     def commit(self, path: Path, unit_system: str = U.REQUIRED_UNIT_SYSTEM,
                picks: Mapping[int, str] | None = None) -> tuple[CardEntry, ...]:
         """고른 MID만 등록한다(`picks`: MID → 이름, 빈 이름 = 기본 이름). None이면 등록 가능한 것 전부.
-        거부된 MID·파일에 없는 MID를 고르면 INVALID_INPUT(아무것도 등록하지 않음)."""
-        source_file, parsed = self._parse(path, unit_system)
+        거부된 MID·파일에 없는 MID를 고르면 INVALID_INPUT(아무것도 등록하지 않음). = `commit_data(파일 바이트, 파일 이름)`."""
+        p = Path(path)
+        return self.commit_data(_read_file(p), p.name, unit_system, picks)
+
+    def commit_data(self, data: bytes, source_file: str, unit_system: str = U.REQUIRED_UNIT_SYSTEM,
+                    picks: Mapping[int, str] | None = None) -> tuple[CardEntry, ...]:
+        """`commit`의 바이트 판(19b §8.1): `source_file`은 card.json 출처 칸(파일 이름 또는 "최적화 승인 <run>")이다.
+        판정·멱등·덮어쓰기 거부 규칙은 `commit`과 같다."""
+        parsed = self._parse_data(data, source_file, unit_system)
         by_mid: dict[int, list[ParsedMaterialCard]] = {}
         for c in parsed:
             by_mid.setdefault(c.source_mid, []).append(c)
@@ -262,6 +269,22 @@ class MaterialCardLibrary:
             if issues:
                 raise MatfitError(ErrorCode.INVALID_INPUT, issues[0].message, issues=tuple(issues))
         return tuple(self._store(c, name, source_file, unit_system) for c, name in chosen)
+
+    def register_approved(self, data: bytes, run_id: str) -> tuple[CardEntry, ...]:
+        """승인·발행된 물성 카드(`publish/material.k` 바이트, `ApprovalService.approved_card`)를 재료마다 등록한다(19b §8.1):
+        `commit_data(data, "최적화 승인 <run_id>", picks=모든 MID)`. 새 항목 이름 = "<재료 제목>_fit_<MMDD>"(run_id 날짜).
+        같은 내용은 같은 card_id라 다시 불러도 항목 수가 같다(이미 있으면 이름·메모 유지, 숨김이면 다시 보임). 값/원본 판정은
+        가져오기 규칙 그대로다(§2: 손실 없이 값으로 못 바꾸는 재료는 원본 카드). 등록할 수 없는 재료가 하나라도 있으면
+        INVALID_INPUT(아무것도 등록하지 않음)."""
+        mmdd = _run_mmdd(run_id)
+        source = f"최적화 승인 {run_id}"
+        picks: dict[int, str] = {}
+        for c in self._parse_data(data, source, U.REQUIRED_UNIT_SYSTEM):
+            base = c.title.strip() or _default_name(c)
+            picks.setdefault(c.source_mid, safe_card_name(f"{base}_fit_{mmdd}", f"MID {c.source_mid}_fit_{mmdd}"))
+        if not picks:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"승인 물성 카드에 재료가 없다: {run_id}")
+        return self.commit_data(data, source, U.REQUIRED_UNIT_SYSTEM, picks)
 
     def _store(self, c: ParsedMaterialCard, name: str, source_file: str, unit_system: str) -> CardEntry:
         """등록. 폴더가 이미 있으면 내용(`card.k`)은 절대 바꾸지 않는다: 전체 sha256이 다르면(12자 접두 충돌)
@@ -545,6 +568,25 @@ def card_curves(text: str) -> tuple[CardCurve, ...]:
                 continue
         out.append(CardCurve(base, cid, tuple(pts)))
     return tuple(out)
+
+
+def _read_file(p: Path) -> bytes:
+    try:
+        return p.read_bytes()
+    except OSError as e:
+        raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {p}") from e
+
+
+_RUN_ID_RE = re.compile(r"^run-\d{4}(\d{4})T\d{6}Z-[0-9a-z]+$")
+
+
+def _run_mmdd(run_id: str) -> str:
+    """실행 ID(`run-YYYYMMDDTHHMMSSZ-xxxxxx`)의 MMDD. 형식이 다르면 INVALID_INPUT."""
+    m = _RUN_ID_RE.fullmatch(str(run_id))
+    if m is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"실행 ID 형식 오류: {run_id!r}",
+                          issues=(Issue(ErrorCode.INVALID_INPUT, "run_id", "run-YYYYMMDDTHHMMSSZ-…"),))
+    return m.group(1)
 
 
 def _is_card_id(name: str) -> bool:
