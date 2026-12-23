@@ -163,7 +163,7 @@ def submit(project: Path, recipe: str, profile: str, *extra: str) -> str:
     return re.search(r'"run_id":\s*"([^"]+)"', out).group(1)
 
 
-def finish(project: Path, run_id: str, want: str, timeout_s: float = 120) -> None:
+def finish(project: Path, run_id: str, *want: str, timeout_s: float = 120) -> None:
     def state() -> str | None:
         out = cli("--json", "run", "status", run_id, project=project, expect=None)
         m = re.search(r'"status":\s*"([^"]+)"', out)
@@ -171,7 +171,7 @@ def finish(project: Path, run_id: str, want: str, timeout_s: float = 120) -> Non
 
     got = wait_for(state, timeout_s, 1.0)
     log = project / ".runtime" / "worker.log"
-    ok(got == want, f"실행 {want}" + ("" if got == want else f"(지금 {got})\n{log.read_text(errors='replace')[-3000:]}"))
+    ok(got in want, f"실행 {got}" + ("" if got in want else f"(기대 {want})\n{log.read_text(errors='replace')[-3000:]}"))
 
 
 def import_data(project: Path, value: int, expect: int = 0) -> str:
@@ -283,7 +283,8 @@ def main() -> int:
     (backup,) = (proj / "backups").iterdir()
     ok(backup.name.startswith(f"v{OLD}_before_v{a.new_version}_") and (backup / "project.json").read_bytes() == before,
        f"저장 직전 프로젝트 백업 {backup.name}")
-    finish(proj, submit(proj, fx.recipe_path, "mock_test"), "succeeded")
+    # 위에서 임의 곡선으로 바꿨으므로 맞춤 판정(gate)은 막힐 수 있다. 보는 것은 새 버전 worker가 끝까지 도는가이다
+    finish(proj, submit(proj, fx.recipe_path, "mock_test"), "succeeded", "gate_blocked")
 
     step(f"8. 되돌리기({a.new_version} → {OLD})")
     raw = json.loads((proj / "project.json").read_text(encoding="utf-8"))
