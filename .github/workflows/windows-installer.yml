@@ -1,0 +1,89 @@
+# 설치 파일(AP_PKG_MatFit_Setup_<버전>.exe)을 Windows에서 만들고 설치·업데이트·되돌리기·제거를 실제로 해 본다.
+# 배포(GitHub Release)는 하지 않는다: 결과 파일은 이 실행의 Artifacts에만 14일 남는다.
+name: windows-installer
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/windows-installer.yml"
+      - "packaging/**"
+      - "dyna/**"
+      - "connect_gemini.bat"
+      - "disconnect_gemini.bat"
+      - "pyproject.toml"
+      - "src/ap_pkg_matfit/__init__.py"
+      - "src/ap_pkg_matfit/infrastructure/execution/**"
+      - "src/ap_pkg_matfit/infrastructure/files/version_guard.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  NEXT_VERSION: "99.0.0"      # 업데이트 시험용 가짜 다음 버전
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install packages
+        run: python -m pip install -e ".[ui,agent]" pytest "pyinstaller==6.22.3"
+      - name: Unit tests for install, update and worker code
+        run: >
+          python -m pytest -q -p no:cacheprovider
+          tests/unit/test_frozen_app.py tests/unit/test_packaging_spec.py tests/unit/test_connect_bat.py
+          tests/unit/test_agent_connect.py tests/integration/test_version_guard.py tests/integration/test_local_worker.py
+      - name: Build the setup file
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $v = python -c "import ap_pkg_matfit; print(ap_pkg_matfit.__version__)"
+          "VERSION=$v" >> $env:GITHUB_ENV
+          python -m PyInstaller --noconfirm packaging\matfit_onedir.spec
+          if ($LASTEXITCODE) { exit 1 }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DMyAppVersion=$v" packaging\matfit.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Build a fake next version (update test only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git worktree add "$env:RUNNER_TEMP\next" HEAD
+          Set-Location "$env:RUNNER_TEMP\next"
+          $f = "src\ap_pkg_matfit\__init__.py"
+          (Get-Content -Raw -Encoding utf8 $f).Replace("`"$env:VERSION`"", "`"$env:NEXT_VERSION`"") | Set-Content -Encoding utf8 -NoNewline $f
+          Add-Content -Encoding ascii dyna\run_lsdyna_mpp.bat "rem next version"
+          python -m PyInstaller --noconfirm packaging\matfit_onedir.spec
+          if ($LASTEXITCODE) { exit 1 }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DMyAppVersion=$env:NEXT_VERSION" packaging\matfit.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Install, run, update, roll back, uninstall
+        shell: pwsh
+        run: >
+          python packaging\installer_test.py
+          --old "dist\installer\AP_PKG_MatFit_Setup_$env:VERSION.exe"
+          --new "$env:RUNNER_TEMP\next\dist\installer\AP_PKG_MatFit_Setup_$env:NEXT_VERSION.exe"
+          --new-version $env:NEXT_VERSION --shots "$env:RUNNER_TEMP\shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-test-output
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AP_PKG_MatFit_Setup
+          path: dist/installer/*.exe
+          retention-days: 14
+          if-no-files-found: error

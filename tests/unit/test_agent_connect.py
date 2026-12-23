@@ -513,7 +513,7 @@ def test_run_flow_connects_install_folder_and_runs_client_there(tmp_path, capsys
     assert main(RUN) == 7                                              # gemini 종료 코드 그대로
     out = capsys.readouterr()
     (call,) = cli_env["calls"]
-    assert call["cmd"] == ["/opt/bin/gemini"] and call["cwd"] == str(install) and not call["kw"]   # 작업 폴더 = 설치
+    assert call["cmd"] == ["/opt/bin/gemini"] and call["cwd"] == str(install) and set(call["kw"]) == {"env"}   # 작업 폴더 = 설치
     assert call["sigint"] is AC._ignore_sigint                         # 실행 중에는 Ctrl+C를 gemini에 맡김
     assert signal.getsignal(signal.SIGINT) is sigint_before           # 끝나면 되돌림
     entry = _read(install)["mcpServers"][SERVER_KEY]
