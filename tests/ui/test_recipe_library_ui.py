@@ -576,7 +576,7 @@ def test_load_rig_conflict_adds_a_new_rig_by_default(rig_ui):
     w = d.rig_choice("my_rear")
     assert w is not None and w.choice() == "add"
     assert "장착 중심" in w.reason.text() and w.add_radio.text() == rm.ADD_RIG
-    assert w.replace_radio.text() == "지금 시험기 설정 바꾸기 — 조합 1개 재확정 필요"
+    assert w.replace_radio.text() == "지금 시험기 설정 바꾸기 — PKG별 시험 모델 1개 다시 확정"
     assert not d.rig_combo.isEnabled()                          # 저장된 시험기를 쓰는 레시피라 고를 것이 없다
     d.confirm = lambda _t: pytest.fail("추가는 묻지 않는다")
     assert d.submit()
@@ -588,7 +588,7 @@ def test_load_rig_conflict_adds_a_new_rig_by_default(rig_ui):
 def test_load_rig_conflict_replace_asks_with_the_combos(rig_ui):
     d = _clash(rig_ui)
     d.set_rig_choice("my_rear", "replace")
-    assert "다시 확정해야 하는 조합 1개: chit_rear × pkg_a" in d.rig_choice("my_rear").reason.text()
+    assert "다시 확정해야 하는 PKG별 시험 모델 1개: chit_rear × pkg_a" in d.rig_choice("my_rear").reason.text()
     asked = []
     d.confirm = lambda text: bool(asked.append(text))
     assert not d.submit() and "chit_rear × pkg_a" in asked[0] and rig_ui.lib.status("rig", rig_ui.mid).can_register
@@ -615,7 +615,7 @@ def test_rig_choice_row_names_the_recipes_changed_along(rig_ui):
     assert "함께 바뀝니다" not in w.reason.text()               # 새 시험기로 추가하면 바뀌는 것이 없다
     d.set_rig_choice("my_rear", "replace")
     assert "시험 레시피 chit_rear, draft_one, comp_front의 시험기 설정도 함께 바뀝니다." in w.reason.text().splitlines()
-    assert "다시 확정해야 하는 조합 1개: chit_rear × pkg_a" in w.reason.text()
+    assert "다시 확정해야 하는 PKG별 시험 모델 1개: chit_rear × pkg_a" in w.reason.text()
     d.set_picked("comp_front", False)
     assert "시험 레시피 chit_rear, draft_one의 시험기 설정도 함께 바뀝니다." in d.rig_choice("my_rear").reason.text()
     d.set_rig_choice("my_rear", "add")
@@ -805,7 +805,7 @@ def test_update_rig_conflict_choice(rig_ui):
     d = rd.RecipeUpdateDialog(u.lib, "rig", "my_rear")
     d.show()
     assert d.rig_choice.isVisible() and d.rig_choice.choice() == "add"
-    assert "조합 1개 재확정 필요" in d.rig_choice.replace_radio.text()
+    assert "PKG별 시험 모델 1개 다시 확정" in d.rig_choice.replace_radio.text()
     d.set_rig_choice("replace")
     assert "chit_rear × pkg_a" in d.affected_label.text()
     assert d.submit() and u.method("my_rear").rig.rig_id == RIG

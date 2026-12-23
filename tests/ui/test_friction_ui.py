@@ -252,7 +252,7 @@ def test_chit_friction_keys_save_reload_and_reconfirm(qapp, tmp_path, pump):
         _idle(panel, pump)
         co = app.recipe_links.service("rig").method("chit_rear").chit.contacts
         assert (co.friction, co.friction_dynamic, co.friction_decay) == (0.3, 0.2, 0.01)
-        assert states() == {"재확정 필요"} and panel.state_badge.text() == "재확정 필요"
+        assert states() == {"재확정 필요"} and panel.state_badge.text() == "다시 확정 필요"
 
         panel.reload_project()                                     # 다시 읽기: 저장 값이 칸에 그대로
         assert panel.friction.values() == (0.3, 0.2, 0.01) and not panel.unsaved

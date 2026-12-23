@@ -41,15 +41,15 @@ HISTORY_MIN = 3                    # 이력 중앙값을 쓰는 최소 건수(K4
 VALUE_ORIGINS = ("history", "user", "team", "builtin", "agent")
 BOUND_ORIGINS = ("catalog", "history", "auto")       # auto = 제안 값 기준 자동 규칙(사용자 지정 범위를 지움)
 SOURCES = ("rules", "agent")
-MODE_KO = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+EROSION",
+MODE_KO = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+파단(요소 삭제)",
            "cohesive": "점착 요소"}
 CONFIDENCE_KO = {"high": "높음", "medium": "보통", "low": "낮음", "assigned": "지정됨"}
-ORIGIN_KO = {"history": "이력", "user": "사용자", "team": "팀", "builtin": "기본", "agent": "에이전트",
-             "catalog": "카탈로그", "auto": "자동 규칙"}
-NOTE_RAW_CARD = "원본 카드 재료 — 분류만 적용합니다(값·범위는 카드 원본)"
+ORIGIN_KO = {"history": "과거 피팅 기록", "user": "사용자", "team": "팀", "builtin": "기본", "agent": "AI 에이전트",
+             "catalog": "참고값표", "auto": "자동 규칙"}
+NOTE_RAW_CARD = "원본 카드 재료 — 재료 종류만 적용합니다(값·범위는 카드 원본)"
 NOTE_VALUE_CARD = "값 카드 연결 재료 — 값을 적용하면 카드 값과 달라져 '수정됨'이 됩니다"
-NOTE_NO_PARAMS = "이 계열은 카탈로그 값이 없습니다 — 분류만 적용합니다"
-LIMIT_SIDE_KO = {"user": "사용자 절대 한계", "catalog": "카탈로그 한계", "": "모델 한계"}
+NOTE_NO_PARAMS = "이 재료 종류는 참고값표 값이 없습니다 — 재료 종류만 적용합니다"
+LIMIT_SIDE_KO = {"user": "사용자 절대 한계", "catalog": "참고값표 한계", "": "모델 한계"}
 _REL = 1e-9
 
 __all__ = ["ApplyPlan", "CardRef", "FamilyCandidate", "HistoryPrior", "MaterialInput", "MaterialProposal",
@@ -221,7 +221,7 @@ def _plan_params(family: Family, inp: MaterialInput, specs: Mapping[str, Paramet
         return want, (), "", "", notes
     eff = hint.mode if layer == "auto" else layer
     if layer != "auto" and layer != hint.mode:
-        notes.append(f"층 모델 {MODE_KO[layer]} — 카탈로그 권장 {MODE_KO.get(hint.mode, hint.mode)}")
+        notes.append(f"층 모델 {MODE_KO[layer]} — 참고값표 권장 {MODE_KO.get(hint.mode, hint.mode)}")
     if eff == "elastic":
         # 탄성: 경화 값을 쓰지 않는다. 층이 자동이고 권장이 탄성이면 다른 경화 형식 값을 지운다(권장 모델을 따름).
         clears = tuple(p for p in ALL_HARDENING if p in have) if layer == "auto" else ()
@@ -331,7 +331,7 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
     if inp.mode == COHESIVE:
         need = [p for p in COH_REQUIRED if family.param(p) is None and p not in have and p not in overrides]
         if need:
-            notes.append(f"카탈로그에 값이 없는 필수 항목: {', '.join(need)} — 시험이나 제품 자료의 값을 직접 넣으세요")
+            notes.append(f"참고값표에 값이 없는 필수 항목: {', '.join(need)} — 시험이나 제품 자료의 값을 직접 넣으세요")
     values: dict[str, ProposedValue] = {}
     bounds: list[ProposedBound] = []
     pending_ratio: list[tuple[str, ParamEntry]] = []
@@ -355,7 +355,7 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
         if x != pv.value:
             clipped.add(p)
             notes.append(f"{p}: 제안 값 {pv.value:g}이 {win.names[0 if x == win.lo else 1]} 밖이라 한계 끝 {x:g}로 "
-                         "맞췄습니다 — 한계에 붙음으로 판정될 수 있습니다")
+                         "맞췄습니다 — 한계에 닿음으로 판정될 수 있습니다")
             pv = ProposedValue(p, x, pv.origin, pv.n_history)
         values[p] = pv
 
@@ -412,7 +412,7 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
             lo0, hi0, origin, what = float(h.lower), float(h.upper), "history", "이력 범위"
         else:
             k = (ref_of(e) or 1.0) if e.ratio_to else 1.0
-            lo0, hi0, origin, what = e.range[0] * k, e.range[1] * k, "catalog", "카탈로그 범위"
+            lo0, hi0, origin, what = e.range[0] * k, e.range[1] * k, "catalog", "참고값표 범위"
         win = _effective(spec, limits.get(p), cat_limits.get(p), pv.value)
         assert win is not None                      # 뒤집힌 파라미터는 values에 없다
         lo, hi = max(lo0, win.lo), min(hi0, win.hi)
@@ -434,7 +434,7 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
         notes.append(f"{p}: {reason} 탐색 범위는 제안 값 기준 자동 규칙({auto_rule_text(spec)}, 유효 한계로 자름)으로 "
                      "둡니다")
         if p not in clipped and near_edge(pv.value, kb.lower, kb.upper, spec):
-            notes.append(f"{p}: 제안 값이 유효 한계 끝이라 한계에 붙음으로 판정될 수 있습니다")
+            notes.append(f"{p}: 제안 값이 유효 한계 끝이라 한계에 닿음으로 판정될 수 있습니다")
     order = list(specs)
     vals = tuple(sorted(values.values(), key=lambda v: order.index(v.param) if v.param in order else 99))
     return _Values(vals, tuple(bounds), clears, mode_hint, hardening, tuple(notes),
@@ -445,8 +445,8 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
 
 def check_note(confidence: str, remember: bool) -> str:
     """확인 요청 꼬리 문구 — 최종 확신도와 "이 이름 기억" 기본값을 그대로 적는다(메모가 결과와 어긋나지 않게)."""
-    return (f"확신도는 {CONFIDENCE_KO.get(confidence, confidence)}이고 '이 이름 기억'은 기본으로 "
-            f"{'켭니다' if remember else '끕니다'}. 계열을 확인하세요")
+    return (f"일치 정도는 {CONFIDENCE_KO.get(confidence, confidence)}이고 '이 이름을 이 재료 종류로 기억'은 기본으로 "
+            f"{'켭니다' if remember else '끕니다'}. 재료 종류를 확인하세요")
 
 
 def name_notes(classification: Classification | None, family_id: str, catalog: Catalog, *,
@@ -483,48 +483,48 @@ def name_notes(classification: Classification | None, family_id: str, catalog: C
             short, long_ = sorted((c.alias, c.overlap), key=len)
             other = _overlap_partner(classification, c, catalog)
             both = f"'{label(c.family_id)}'·'{label(other)}' " if other else ""
-            head = f"이름 겹침: 이름이 별칭 {short}에도, 더 긴 별칭 {long_}의 앞부분에도 맞아 {both}두 계열이 모두 후보입니다"
+            head = f"이름 겹침: 이름이 다른 이름 {short}에도, 더 긴 다른 이름 {long_}의 앞부분에도 맞아 {both}두 재료 종류가 모두 후보입니다"
             why = "값·위치 근거로도 가려지지 않아" if c.values_n or c.role_match else "값·위치 근거가 없어"
-            out.append(f"{head} — {tail}" if family_id else f"{head} — {why} 계열을 직접 고르세요")
+            out.append(f"{head} — {tail}" if family_id else f"{head} — {why} 재료 종류를 직접 고르세요")
         elif kind == "foreign" and family_id:
-            out.append(f"재료 토큰이 '{label(c.family_id)}' 계열과 다름: 이름에 이 계열로 보지 않는 재료 이름"
+            out.append(f"재료 토큰이 '{label(c.family_id)}' 재료 종류와 다름: 이름에 이 재료 종류로 보지 않는 재료 이름"
                        f"({c.foreign})이 같이 있습니다 — {tail}")
         elif kind == "boundary" and family_id:
             term = f" {c.boundary_term}" if c.boundary_term else ""
-            out.append(f"경계 이름: '{label(c.boundary)}' 계열이 뺀 이름(not_aliases){term}({layer(c.boundary)}) 안에서 "
-                       f"'{label(c.family_id)}' 계열 별칭 {c.alias}({layer(c.family_id)})가 맞았습니다 — "
-                       f"'{label(c.family_id)}' 계열로 두지만 {tail}")
+            out.append(f"경계 이름: '{label(c.boundary)}' 재료 종류가 뺀 이름(not_aliases){term}({layer(c.boundary)}) 안에서 "
+                       f"'{label(c.family_id)}' 재료 종류 다른 이름 {c.alias}({layer(c.family_id)})가 맞았습니다 — "
+                       f"'{label(c.family_id)}' 재료 종류로 두지만 {tail}")
     for m in classification.modified[:1]:
-        head = f"수식 토큰: 이름에서 별칭 {m.head} 옆에 수식 토큰 {m.token}이(가) 붙어"
+        head = f"수식 토큰: 이름에서 다른 이름 {m.head} 옆에 수식 토큰 {m.token}이(가) 붙어"
         src = f"(수식 토큰 규칙: {LAYER_KO.get(m.layer, m.layer)})"
         if not family_id:
-            out.append(f"{head} '{label(m.family_id)}' 계열로 보지 않습니다{src} — 맞는 계열이 카탈로그에 없으면 분류하지 "
-                       "않고 두세요")
+            out.append(f"{head} '{label(m.family_id)}' 재료 종류로 보지 않습니다{src} — 맞는 재료 종류가 참고값표에 없으면 종류 미지정으로 "
+                       "두세요")
         elif family_id == m.family_id:
             # 버린 계열이 다른 근거로 최종 계열이 됐다(기억한 이름·남은 이름 근거·값·위치·사람이 고름) — 그 근거를 적는다
             if family_id != classification.family_id or c is None:
-                why = "분류 결과가 아니라 고른 계열입니다"
+                why = "자동으로 정한 결과가 아니라 고른 재료 종류입니다"
             elif c.name_kind == "remembered":
                 why = "기억한 이름으로 정했습니다"
             elif c.name_score > 0:
                 why = f"남은 이름 근거({NAME_KIND_KO.get(c.name_kind, c.name_kind)} {c.alias})로 정했습니다"
             else:
                 why = "값·위치 근거로 정했습니다"
-            out.append(f"{head} 그 이름은 '{label(m.family_id)}' 계열 근거로 쓰지 않았습니다{src} — "
-                       f"'{label(family_id)}' 계열은 {why} — {tail}")
+            out.append(f"{head} 그 이름은 '{label(m.family_id)}' 재료 종류 근거로 쓰지 않았습니다{src} — "
+                       f"'{label(family_id)}' 재료 종류는 {why} — {tail}")
         elif m.reads_as and family_id == m.reads_as:
-            out.append(f"{head} '{label(m.family_id)}' 계열로 보지 않습니다 — '{label(m.reads_as)}' 계열로 읽었습니다"
+            out.append(f"{head} '{label(m.family_id)}' 재료 종류로 보지 않습니다 — '{label(m.reads_as)}' 재료 종류로 읽었습니다"
                        f"{src} — {tail}")
         else:
-            out.append(f"{head} '{label(m.family_id)}' 계열로 보지 않습니다{src} — {tail}")
+            out.append(f"{head} '{label(m.family_id)}' 재료 종류로 보지 않습니다{src} — {tail}")
     for nb in classification.neighbors[:1]:
         if family_id and family_id != nb.family_id and not (c is not None and c.neighbor):
             continue                                    # 최종 계열과 상관없는 이름의 옆 낱말
-        head = (f"모르는 옆 낱말: 이름에서 '{label(nb.family_id)}' 계열 별칭 {nb.head} 옆에 위치·번호·순서가 아닌 낱말이 "
+        head = (f"모르는 옆 낱말: 이름에서 '{label(nb.family_id)}' 재료 종류 다른 이름 {nb.head} 옆에 위치·번호·순서가 아닌 낱말이 "
                 f"붙어 철자가 비슷한 다른 재료(예: silicon ↔ silicone)일 수 있습니다"
                 f"(옆 낱말 규칙: {LAYER_KO.get(nb.layer, nb.layer)})")
-        out.append(f"{head} — '{label(family_id)}' 계열로 두지만 {tail}" if family_id
-                   else f"{head} — 맞는 계열을 직접 고르거나 분류하지 않고 두세요")
+        out.append(f"{head} — '{label(family_id)}' 재료 종류로 두지만 {tail}" if family_id
+                   else f"{head} — 맞는 재료 종류를 직접 고르거나 종류 미지정으로 두세요")
     return tuple(out)
 
 
@@ -562,7 +562,7 @@ def propose_for(inp: MaterialInput, family_id: str, catalog: Catalog, specs: Map
             cands = (*cands, picked)          # 사람이 후보 밖에서 고른 family의 근거도 보인다
     conf = confidence or (cls.confidence if cls is not None else "low")
     if conf not in CONFIDENCES:
-        raise ValueError(f"확신도는 high|medium|low|assigned: {conf!r}")
+        raise ValueError(f"일치 정도는 high|medium|low|assigned: {conf!r}")
     fam = catalog.family(family_id) if family_id else None
     raw = inp.card is not None and inp.card.kind == "raw"
     notes: list[str] = []

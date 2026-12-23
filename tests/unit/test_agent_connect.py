@@ -21,6 +21,7 @@ from ap_pkg_matfit.agent.client_config import (
     GEMINI_RECORD_REL, GEMINI_SHELL_WRITE_TOOLS, SERVER_KEY, merge_gemini, parse_settings, record_problem, server_args,
     server_entry, unmerge_gemini,
 )
+from ap_pkg_matfit.agent.messages import internal_error
 from ap_pkg_matfit.cli import main
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
@@ -523,15 +524,15 @@ def test_run_flow_connects_install_folder_and_runs_client_there(tmp_path, capsys
     assert rec["workspace"] == str(install) and rec["mode"] == "operate"
     lines = out.out.splitlines()                                       # 처음 연결: 짧은 요약 + 점검 + 실행 안내
     assert lines[0] == f"Gemini CLI를 이 폴더에 연결했습니다(프로그램 단위): {install / '.gemini' / 'settings.json'}"
-    assert lines[1] == (f"  더한 것: MCP 서버 {SERVER_KEY}(mcpServers.{SERVER_KEY}, 프로젝트 없이 시작), 모드 operate"
-                        "(최고 등급 R2)")
+    assert lines[1] == (f"  더한 것: MCP 서버 {SERVER_KEY}(mcpServers.{SERVER_KEY}, 프로젝트 없이 시작), 연결 모드 "
+                        "실행까지(operate, 최고 등급 확정·실행 R2)")
     excluded = rec["excluded_builtin"]
     assert sorted(excluded) == sorted(GEMINI_SHELL_WRITE_TOOLS)
     assert lines[2] == f"  끈 Gemini 내장 도구: {', '.join(excluded)}(이 폴더에서만, 켜려면 --allow-shell)"
     assert lines[3] == "  점검: MCP 서버 시작·도구 17개 확인(toolset 9.9.9)"
     assert "project_recent" in lines[4] and "최근 프로젝트 열어 줘" in lines[4]
     assert "폴더 신뢰" in lines[5] and "disconnect_gemini.bat" in lines[6]
-    assert lines[7] == f"Gemini CLI를 엽니다 — 작업 폴더: {install}, 모드 operate"
+    assert lines[7] == f"Gemini CLI를 엽니다 — 작업 폴더: {install}, 연결 모드 실행까지(operate)"
     assert "최근 프로젝트 열어 줘" in lines[8] and "connect_gemini.bat --check" in lines[8] and len(lines) == 9
     assert "--pick" not in out.out and "종료 코드 7" in out.err and "점검합니다" in out.err
     assert cli_env["checks"] == [(entry["command"], entry["args"], entry["cwd"])]
@@ -591,7 +592,7 @@ def test_keep_mode_reuses_user_record_unless_overridden(tmp_path, capsys, cli_en
     assert main([*RUN, "--mode", "assist", "--allow-shell"]) == 0 and mode_now() == ("assist", True)
     capsys.readouterr()
     assert main(RUN) == 0 and mode_now() == ("assist", True)           # 기록 이어 쓰기
-    assert "모드 assist, Gemini 셸·파일 쓰기 도구 켬" in capsys.readouterr().out
+    assert "연결 모드 초안까지(assist), Gemini 셸·파일 쓰기 도구 켬" in capsys.readouterr().out
     assert main([*RUN, "--mode", "read_only"]) == 0 and mode_now() == ("read_only", True)
     assert main([*RUN, "--no-allow-shell"]) == 0 and mode_now() == ("read_only", False)
     assert main(["agent", "connect", "--client", "gemini", "--workspace", str(install)]) == 0
@@ -608,7 +609,7 @@ def test_run_flow_missing_gemini_gives_install_guide_and_does_not_run(tmp_path, 
     assert main(cli_env["RUN"]) == 4
     cap = capsys.readouterr()
     assert cli_env["calls"] == [] and "npm install -g @google/gemini-cli" in cap.err and "NOT_FOUND" in cap.err
-    assert "연결 설정은 끝났다" in cap.err and _settings(cli_env["install"]).is_file()
+    assert "연결 설정은 끝났습니다" in cap.err and _settings(cli_env["install"]).is_file()
     assert "Gemini CLI를 엽니다" not in cap.out
 
 
@@ -648,7 +649,7 @@ def test_run_flow_checks_server_only_when_settings_change(tmp_path, monkeypatch,
     capsys.readouterr()
     assert main([*RUN, "--mode", "assist"]) == 0 and len(checks) == 2  # 모드 변경 → 요약 + 점검
     out = capsys.readouterr().out
-    assert "연결했습니다" in out and "모드 assist(최고 등급 R1)" in out and "점검: MCP 서버" in out
+    assert "연결했습니다" in out and "연결 모드 초안까지(assist, 최고 등급 초안 쓰기 R1)" in out and "점검: MCP 서버" in out
     assert main([*RUN, "--check"]) == 0 and len(checks) == 3           # --check면 바뀐 것이 없어도
     out = capsys.readouterr().out.splitlines()
     assert len(out) == 2 and out[0].startswith("Gemini CLI를 엽니다")    # 요약은 설정을 바꿨을 때만
@@ -759,10 +760,10 @@ def test_agent_commands_give_envelope_for_unexpected_errors(tmp_path, monkeypatc
     cap = capsys.readouterr()
     env = json.loads(cap.out)
     assert env["ok"] is False and env["error"]["code"] == "INTERNAL" and cap.err == ""
-    assert env["error"]["message"] == "TypeError: 'int' object is not iterable" and env["toolset_version"]
+    assert env["error"]["message"] == internal_error("TypeError: 'int' object is not iterable") and env["toolset_version"]
     assert main(argv) == 1
     cap = capsys.readouterr()
-    assert cap.out == "" and cap.err.startswith("INTERNAL: TypeError")
+    assert cap.out == "" and cap.err.startswith("프로그램 내부 오류입니다(TypeError") and cap.err.rstrip().endswith("(INTERNAL)")
 
 
 def test_disconnect_project_failure_is_a_sub_result_with_full_paths(tmp_path, capsys, cli_env):

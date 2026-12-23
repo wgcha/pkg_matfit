@@ -107,7 +107,7 @@ def test_register_button_reason_order():
 def test_values_are_shown_with_names_and_units():
     assert _line("rig", "chit.pcb.material.rho", 1.85e-9, 1.9e-9) == ("PCB ρ [g/cm³]", "1.85", "1.9")
     assert _line("rig", "chit.supports.material.rho", 7.85e-9, 2.7e-9) == ("지그 지지 L/R ρ [g/cm³]", "7.85", "2.7")
-    assert _line("rig", "rig.roles.12", "fixed", "drop") == ("파트 12 역할", "고정", "제외")
+    assert _line("rig", "rig.roles.12", "fixed", "drop") == ("파트 12 역할", "그대로 사용", "빼기")
     assert _line("rig", "chit.contacts.friction", 0.0, 0.1) == ("정적 마찰 μs", "0", "0.1")
     assert _line("rig", "chit.contacts.friction_dynamic", None, 0.05) == ("동적 마찰 μd", "정적과 같음", "0.05")
     assert _line("rig", "chit.tip.cap_radius_mm", None, 5.0) == ("충격체 팁 곡률 R [mm]", "평팁", "5")
@@ -117,7 +117,7 @@ def test_values_are_shown_with_names_and_units():
     assert _line("rig", "rig.interface.mount_center", (0.0, 0.0, 0.0), (0.0, 1.5, 0.0)) == \
         ("장착 중심 [mm]", "0, 0, 0", "0, 1.5, 0")
     label, old, new = _line("rig", "rig.rig_sha256", "a" * 64, "b" * 64)
-    assert label == "시험기 파일" and (old, new) == ("파일 aaaaaaaa", "파일 bbbbbbbb")
+    assert label == "시험기 파일" and (old, new) == ("식별값 aaaaaaaa", "식별값 bbbbbbbb")
     assert _line("bend", "jig_overrides.support_span_mm", None, 11.0) == ("지지 스팬 [mm]", "기본 지그 값", "11")
     assert _line("bend", "conditions.rear.orientation", None, "rear") == ("조건 rear 방향", "조건 없음", "후면")
     assert _line("bend", "conditions.front.span_offset_mm", 0.0, 0.5) == ("조건 front 스팬 이동 [mm]", "0", "0.5")
@@ -158,12 +158,12 @@ def test_rig_setting_changes_use_the_same_names():
     a = RigConfig("r", "0" * 64, ((12, "fixed"), (13, "fixed")), RigInterface())
     b = dataclasses.replace(a, roles=((12, "drop"), (13, "fixed")), interface=RigInterface(impact_axis="+z"))
     m = RigMatch("conflict", "chit_standin", a, diff_values(flatten(a), flatten(b)))
-    assert rm.rig_diff_text(m) == ("시험기 chit_standin 설정이 다릅니다(파트 12 역할: 고정 → 제외, "
+    assert rm.rig_diff_text(m) == ("시험기 chit_standin 설정이 다릅니다(파트 12 역할: 그대로 사용 → 빼기, "
                                    "충격 축: -x → +z)")
-    assert rm.rig_diff_text(m, limit=1).endswith("파트 12 역할: 고정 → 제외 외 1개)")
+    assert rm.rig_diff_text(m, limit=1).endswith("파트 12 역할: 그대로 사용 → 빼기 외 1개)")
     assert rm.rig_apply_text(m).startswith("시험기 chit_standin 설정을 레시피 값으로 맞춥니다(")
     assert rm.replace_rig(()) == "지금 시험기 설정 바꾸기"
-    assert rm.replace_rig(("a--p", "b--p")) == "지금 시험기 설정 바꾸기 — 조합 2개 재확정 필요"
+    assert rm.replace_rig(("a--p", "b--p")) == "지금 시험기 설정 바꾸기 — PKG별 시험 모델 2개 다시 확정"
 
 
 # ---------------------------------------------------------------- 불러오기 창 글
@@ -216,7 +216,7 @@ def test_load_summary_and_affected_text():
     text, tone = rm.load_summary([ok, bad])
     assert tone == "warning" and "불러오지 못함: bend_rear: 시험기 없음" in text
     assert rm.load_summary([bad])[1] == "danger"
-    assert rm.affected_text(("comp_rear--pkg_a",)) == "다시 확정해야 하는 조합 1개: comp_rear × pkg_a"
+    assert rm.affected_text(("comp_rear--pkg_a",)) == "다시 확정해야 하는 PKG별 시험 모델 1개: comp_rear × pkg_a"
     assert rm.affected_text(()) == ""
 
 

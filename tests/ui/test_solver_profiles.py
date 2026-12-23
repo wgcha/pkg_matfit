@@ -32,10 +32,10 @@ def test_build_command_rules():
 def test_list_shows_builtin_profiles(make_window):
     _, env, panel = _env(make_window)
     assert panel.ids()[:4] == ["local_dyna", "local_dyna_gpu", "local_dyna_mpp", "mock_test"]
-    assert _row(panel, "local_dyna")[1:4] == ["SMP", "내장", "미설정"]
+    assert _row(panel, "local_dyna")[1:4] == ["SMP", "기본값", "미설정"]
     mpp = _row(panel, "local_dyna_mpp")
-    assert mpp[1:4] == ["MPP", "내장", "명령 설정됨"] and "run_lsdyna_mpp.bat" in mpp[4]   # 저장소 기본 배치
-    assert _row(panel, "mock_test")[1] == "Mock"
+    assert mpp[1:4] == ["MPP", "기본값", "명령 설정됨"] and "run_lsdyna_mpp.bat" in mpp[4]   # 저장소 기본 배치
+    assert _row(panel, "mock_test")[1] == "시험용 가상 솔버"
     assert [env.profile_combo.itemText(i) for i in range(env.profile_combo.count())][:3] == panel.ids()[:3]
     assert "machine_profile.json" in panel.location_label.text()
 
@@ -152,14 +152,14 @@ def test_remote_hpc_profile_dialog(make_window, monkeypatch):
     from ap_pkg_matfit.infrastructure.execution import remote_gateway as rg
     monkeypatch.delenv(rg.TOKEN_ENV, raising=False)
     win, env, panel = _env(make_window)
-    assert _row(panel, "remote_hpc")[1:4] == ["원격 HPC", "내장", "주소·토큰 미설정"]
+    assert _row(panel, "remote_hpc")[1:4] == ["원격 HPC", "기본값", "주소·토큰 미설정"]
     dlg = panel.open_dialog()
     dlg.id_edit.setText("hpc_alpha")
     dlg.where_combo.setCurrentIndex(dlg.where_combo.findData("remote_gateway"))
     assert dlg.ncpu_spin.value() == 128 and dlg.memory_edit.text() == "2000m"
     assert dlg.url_edit.isVisibleTo(dlg) and not dlg.solver_edit.isVisibleTo(dlg)
     assert not dlg.command_edit.isVisibleTo(dlg) and not dlg.mode_combo.isVisibleTo(dlg)
-    assert "업로드 티켓" in dlg.hint_label.text()
+    assert "업로드 허가" in dlg.hint_label.text()
     dlg.url_edit.setText("http://hpc.example/gw")
     dlg.token_edit.setText("pat-ui")
     assert not dlg.save() and "https://" in dlg.error_label.text()

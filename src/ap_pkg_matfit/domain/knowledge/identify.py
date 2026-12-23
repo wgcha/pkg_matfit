@@ -62,32 +62,32 @@ FLAGS: tuple[str, ...] = ("INSUFFICIENT_SAMPLES", "BLOCK_PKG_APPROX", "NONLINEAR
                           "EVENT_FEATURES_EXCLUDED", "DEFAULT_NOISE", "BOOTSTRAP_UNSTABLE", "NO_STACK",
                           "SOFT_LAYER")
 FLAG_KO = {
-    "INSUFFICIENT_SAMPLES": "DOE 표본 부족(카탈로그·적층 기준으로 내려감)",
+    "INSUFFICIENT_SAMPLES": "DOE 점 부족(참고값표·적층 계산 기준으로 내려감)",
     "BLOCK_PKG_APPROX": "블록 PKG — 중심 단면 근사",
-    "NONLINEAR_FEATURE_EST": "비선형 특징 — 둔감해서 고정 추천을 하지 않음",
+    "NONLINEAR_FEATURE_EST": "비선형 곡선 지표 — 영향이 작아서 고정 추천을 하지 않음",
     "EVENT_FEATURES_EXCLUDED": "파손 여부가 표본마다 달라 파손 지표 제외",
-    "DEFAULT_NOISE": "반복 시험 3개 미만 — 잡음 5% 가정",
+    "DEFAULT_NOISE": "반복 시험 3개 미만 — 시험 산포 5% 가정",
     "BOOTSTRAP_UNSTABLE": "부트스트랩에서 선택이 흔들림",
-    "NO_STACK": "적층 근거 없음(가져온 PKG 또는 탄성계수 없음)",
-    "SOFT_LAYER": "층 사이 테이프·점접착제가 미끄러져 적층 근거를 쓰지 않음",
+    "NO_STACK": "적층 계산 근거 없음(가져온 PKG 또는 탄성계수 없음)",
+    "SOFT_LAYER": "층 사이 테이프·점접착제가 미끄러져 적층 계산 근거를 쓰지 않음",
 }
 REASONS: tuple[str, ...] = ("IDENTIFIED", "NO_ESTIMATE", "INSENSITIVE", "COLLINEAR", "WEAK", "BUDGET", "RANK",
                             "POORLY_DETERMINED", "UNSTABLE", "RULE_FIX_ALWAYS", "NOT_IDENTIFIABLE_BY_TEST")
 REASON_KO = {
     "IDENTIFIED": "데이터로 정해짐",
-    "NO_ESTIMATE": "수치 근거 없음 — 시험 기본 키 유지",
-    "INSENSITIVE": "둔감 — 범위 전체를 움직여도 변화가 잡음보다 작음",
-    "COLLINEAR": "함께 움직임 — 고른 키와 구별되지 않음",
-    "WEAK": "약함 — 남은 방향의 변화가 잡음 수준",
-    "BUDGET": "평가 예산 기준 변수 수 초과",
-    "RANK": "데이터가 구별하는 방향 수 초과 — 정해지는 방향(r_eff)만큼만 피팅",
-    "POORLY_DETERMINED": "정해지는 정도 부족(Cramér–Rao > 0.5)",
+    "NO_ESTIMATE": "수치 근거 없음 — 시험별 기본 피팅 변수 유지",
+    "INSENSITIVE": "영향 작음 — 범위 전체를 바꿔도 변화가 시험 산포보다 작음",
+    "COLLINEAR": "다른 변수와 효과가 겹침 — 고른 변수와 따로 정할 수 없음",
+    "WEAK": "영향 약함 — 남은 방향의 변화가 시험 산포 수준",
+    "BUDGET": "시도 횟수 한도 기준 변수 수 초과",
+    "RANK": "데이터가 구별하는 방향 수 초과 — 데이터로 정할 수 있는 변수 수(r_eff)만큼만 피팅",
+    "POORLY_DETERMINED": "추정 불확도가 큼(Cramér–Rao > 0.5)",
     "UNSTABLE": "표본을 바꾸면 판정이 흔들림(부트스트랩)",
-    "RULE_FIX_ALWAYS": "카탈로그 규칙: 늘 고정",
-    "NOT_IDENTIFIABLE_BY_TEST": "카탈로그 규칙: 이 시험으로 정해지지 않음",
+    "RULE_FIX_ALWAYS": "참고값표 규칙: 늘 고정",
+    "NOT_IDENTIFIABLE_BY_TEST": "참고값표 규칙: 이 시험으로 정해지지 않음",
 }
 FIXED_SOURCES = ("baseline", "history", "catalog")
-FIXED_SOURCE_KO = {"baseline": "기준값", "history": "이력 중앙값", "catalog": "카탈로그 대표값"}
+FIXED_SOURCE_KO = {"baseline": "기준값", "history": "이력 중앙값", "catalog": "참고값표 대표값"}
 _FAILURE_METRICS = ("failure_energy", "failure_stress", "failure_displacement")
 
 

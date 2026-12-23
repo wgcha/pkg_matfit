@@ -228,7 +228,7 @@ class Breaker:
         return False
 
     def note(self) -> str:
-        return (f"게이트웨이 전달 실패 {self._count}건/{dur(self._window)} → 새 제출 {dur(self._hold)} 보류")
+        return (f"게이트웨이 전달 실패 {self._count}건/{dur(self._window)} → 새 실행 요청 {dur(self._hold)} 보류")
 
 
 # ---------------------------------------------------------------------------------------------- 잡 하나의 상태 기계
@@ -401,7 +401,7 @@ class JobWatch:
             notes.append(f"원격 대기 {dur(waited)}" + (f"(사유 {reason})" if reason else ""))
         if not self.pending_warned and waited > self.policy.pending_warn_s:
             self.pending_warned = True
-            notes.append(f"원격 대기 {dur(self.policy.pending_warn_s)} 넘음 — HPC 웹에서 잡이 보이는지 확인")
+            notes.append(f"원격 대기 {dur(self.policy.pending_warn_s)} 넘음 — HPC 웹에서 원격 작업이 보이는지 확인")
         return notes
 
     # -------------------------------------------------------------- T2 진척

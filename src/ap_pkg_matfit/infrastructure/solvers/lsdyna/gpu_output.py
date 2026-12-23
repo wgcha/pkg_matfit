@@ -66,7 +66,7 @@ def _read_csv(text: str, what: str) -> tuple[dict[str, int], np.ndarray]:
         try:
             rows.append([float(c) for c in r])
         except ValueError as e:
-            raise MatfitError(ErrorCode.OUTPUT_MISSING, f"GPU {what} 수치 판독 실패: {e}") from e
+            raise MatfitError(ErrorCode.OUTPUT_MISSING, f"GPU {what} 수치 읽기 실패: {e}") from e
     if not rows:
         raise MatfitError(ErrorCode.OUTPUT_MISSING, f"GPU {what} 파일에 행이 없다")
     if any(len(r) != len(header) for r in rows):

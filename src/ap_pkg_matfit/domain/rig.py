@@ -219,23 +219,23 @@ def rig_config_issues(model: RigModel, config: RigConfig) -> tuple[Issue, ...]:
         issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
 
     if config.rig_sha256 != model.sha256:
-        bad("rig_sha256", "초안의 rig 해시가 가져온 rig 원본과 다르다")
+        bad("rig_sha256", "초안의 시험기가 가져온 시험기 원본과 다르다")
     pids = sorted(p.pid for p in model.parts)
     role_pids = [pid for pid, _ in config.roles]
     if sorted(role_pids) != pids or len(set(role_pids)) != len(role_pids):
-        bad("roles", "역할은 rig의 모든 PID를 정확히 한 번씩 가져야 한다")
+        bad("roles", "역할은 시험기의 모든 PID를 정확히 한 번씩 가져야 한다")
     roles = dict(config.roles)
     for pid, role in config.roles:
         if role not in PART_ROLES:
             bad(f"roles.{pid}", f"알 수 없는 역할: {role!r}")
     mount = config.interface.mount_pid
     if roles.get(mount) != "fixed":
-        bad("interface.mount_pid", f"장착 파트 {mount}는 rig의 fixed 파트여야 한다")
+        bad("interface.mount_pid", f"장착 파트 {mount}는 시험기의 고정(fixed) 파트여야 한다")
     f = config.interface.force
     if f.contact == "rig" and f.entity_id not in {c.cid for c in model.contacts}:
-        bad("interface.force.entity_id", f"rig에 없는 접촉 cid: {f.entity_id}")
+        bad("interface.force.entity_id", f"시험기에 없는 접촉 ID(cid): {f.entity_id}")
     if f.contact == "section" and roles.get(f.entity_id) != "fixed":
-        bad("interface.force.entity_id", f"단면 센서 파트 {f.entity_id}는 rig의 fixed 파트여야 한다")
+        bad("interface.force.entity_id", f"단면 센서 파트 {f.entity_id}는 시험기의 고정(fixed) 파트여야 한다")
     return tuple(issues)
 
 

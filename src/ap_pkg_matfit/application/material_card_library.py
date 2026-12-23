@@ -224,7 +224,7 @@ class MaterialCardLibrary:
             why = "; ".join(f"{i.path.partition('.')[2] or i.path}: {i.message}" for i in e.issues) or e.message
             return ParsedMaterialCard(c.source_mid, c.keyword, c.base_keyword, c.title, "raw", c.text, None, (),
                                       c.hint, c.curves, c.bundle,
-                                      (*c.reasons, f"재료 모델 범위·조합 밖: {why}"))
+                                      (*c.reasons, f"재료 모델 범위·PKG별 시험 모델 밖: {why}"))
         return c
 
     def preview(self, path: Path, unit_system: str = U.REQUIRED_UNIT_SYSTEM) -> tuple[ImportCandidate, ...]:
@@ -449,7 +449,7 @@ class MaterialCardLibrary:
             raise _damaged(card_id, f"card.k 재료 {len(parsed)}개")
         diff = judged_differences(e, parsed[0])
         if diff:
-            raise _damaged(card_id, f"card.k 판독과 다른 칸: {', '.join(diff)}")
+            raise _damaged(card_id, f"card.k 읽기와 다른 칸: {', '.join(diff)}")
         return e, data, meta
 
     def rename(self, card_id: str, name: str) -> CardEntry:

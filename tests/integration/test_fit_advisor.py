@@ -94,7 +94,7 @@ def test_advise_plan_uses_most_recent_matching_run(lhs):
     adv = fa.advise_plan("static_fit", BEND, BEND_CASES, (*STATIC, "emc.sigma_y"), 40)
     assert adv.basis == "doe" and adv.n_samples == 12
     assert adv.notes[0] == f"최근 실행 {rid} DOE 기준"
-    assert any(n.startswith("실행에 없는 키 1개") for n in adv.notes)
+    assert any(n.startswith("실행에 없는 변수 1개") for n in adv.notes)
     assert adv.keys_with("fit") == ("emc.static_e", "emc.sigma_y")
     assert adv.key("emc.sigma_y").reasons == ("NO_ESTIMATE",)
     assert [k.key for k in adv.keys] == [*STATIC, "emc.sigma_y"]          # 후보 순서 그대로
@@ -129,7 +129,7 @@ def test_mixed_doe_and_prior_are_stacked_not_block_diagonal(tmp_path, lhs):
     assert [g.keys for g in mixed.groups] == [STATIC] and math.isinf(mixed.groups[0].gamma)
     assert "pkg_a:bending_stiffness" not in mixed.features                 # 같은 양 이중 계산 없음
     assert mixed.notes[0] == f"최근 실행 {rid} DOE 기준"
-    assert any(n.startswith("실행에 없는 키 1개") for n in mixed.notes)
+    assert any(n.startswith("실행에 없는 변수 1개") for n in mixed.notes)
     assert emc.share is not None and emc.delta_ci is None and die.delta_ci is not None and die.share is None
     assert _json(mixed) == _json(advisor_for(app).advise_plan("static_fit", BEND, BEND_CASES, STATIC, 40))
     _fx, app_l, _rid = lhs

@@ -90,6 +90,7 @@ from ap_pkg_matfit.plugins.optimizers.lhs_search import LhsSearchFactory
 from ap_pkg_matfit.plugins.test_types.chit_impact import ChitImpact
 from ap_pkg_matfit.plugins.test_types.compact_impact import CompactImpact
 from ap_pkg_matfit.plugins.test_types.four_point import FourPointBending
+from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.plugins.test_types.three_point import ThreePointBending
 from ap_pkg_matfit.worker import WorkerRuntime
 
@@ -608,4 +609,4 @@ def build_v1_migration(library_root: Path | None = None) -> V1Migration:
 
 
 def _no_encoder(ref: str):
-    raise MatfitError(ErrorCode.NOT_FOUND, f"lsdyna@1에 {ref} 인코더가 없다")
+    raise MatfitError(ErrorCode.NOT_FOUND, internal_error(f"lsdyna@1에 {ref} 인코더가 없음"))

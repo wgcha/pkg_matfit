@@ -207,7 +207,7 @@ def test_list_newer_hidden_and_damaged(world):
     data = _ok(ctx, "recipe_library_list")
     assert not index.exists()                                           # 목록은 색인도 고쳐 쓰지 않는다
     rows = {r["recipe_id"]: r for r in data["recipes"]}
-    assert "해시 불일치" in rows["bend3_std"]["error"]
+    assert "등록 때와 다릅니다" in rows["bend3_std"]["error"]
     assert all(r["error"] is None for i, r in rows.items() if i != "bend3_std") and len(rows) == 4
 
 

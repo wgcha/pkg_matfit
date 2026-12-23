@@ -134,7 +134,7 @@ class Mat024ErosionEncoder:  # MaterialEncoder
         U.require_unit_system(ctx.unit_system)
         U.require_unit_system(state.unit_system)
         if state.model_id != MODEL_REF:
-            raise _card_invalid(f"재료 모델 {state.model_id}는 이 인코더({MODEL_REF})가 쓸 수 없다")
+            raise _card_invalid(f"재료 모델 {state.model_id}는 이 솔버의 재료 카드 변환({MODEL_REF})으로 만들 수 없다")
         mids = dict(ctx.mid_map)
         lo, hi = ctx.mid_range
         if len(set(mids.values())) != len(mids):
@@ -371,7 +371,7 @@ def decoded_to_parameters(cards: Sequence[DecodedCard], mid_to_material: Mapping
             values.update({f"{mat}.{k}": v for k, v in d.items()})
         elif c.keyword == KW_240:
             if not any(o.keyword == KW_COHESIVE and o.mid == c.mid for o in cards):
-                raise _card_invalid(f"MID {c.mid}: {KW_240} 카드는 matfit 주석 줄(`{COH_TAG.strip()}`) 없이 판독할 수 없다")
+                raise _card_invalid(f"MID {c.mid}: {KW_240} 카드는 matfit 주석 줄(`{COH_TAG.strip()}`) 없이 읽을 수 없다")
             values.update({f"{mat}.{k}": v for k, v in _cohesive_params(c.mid, d).items()})
         elif c.keyword in (KW_024, KW_001):
             for field, param, sign in _TO_PARAM:
@@ -387,7 +387,7 @@ def decoded_to_parameters(cards: Sequence[DecodedCard], mid_to_material: Mapping
     for c in cards:
         if c.keyword == KW_024 and dict(c.values).get("lcss", 0.0) != 0.0 and c.mid not in hr_mids:
             raise _card_invalid(f"MID {c.mid}: LCSS 곡선 카드는 matfit 경화식 계수 줄(`{HR_TAG.strip()}`) 없이 "
-                                "판독할 수 없다")
+                                "읽을 수 없다")
     # 경화식 계수가 있는 재료: 카드의 sigy·etan(곡선 첫 점·0) 대신 계수로 되돌린다.
     for c in cards:
         if c.keyword != KW_HARDENING:

@@ -110,7 +110,7 @@ class ApprovalService:
             keys = ",".join(v.flagged())
             if v.worst == Grade.UNPHYSICAL:
                 raise MatfitError(ErrorCode.APPROVAL_DENIED,
-                                  f"물리 타당성: 비물리 값은 승인할 수 없습니다({keys}) — 보류·반려는 할 수 있습니다",
+                                  f"물리 타당성: 물리적으로 불가능한 값은 승인할 수 없습니다({keys}) — 보류·반려는 할 수 있습니다",
                                   detail=(("reason", "PLAUSIBILITY"), ("worst", str(v.worst)), ("keys", keys)))
             if v.worst in (Grade.CAUTION, Grade.AT_LIMIT):
                 if decision.mode == "preauthorized":
@@ -123,7 +123,7 @@ class ApprovalService:
                     raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "reason", msg),))
         lines = [f"물리 타당성 {GRADE_KO[v.worst]}: {t}" for t in verdict_lines(v)]
         if v.unclassified:
-            lines.append(f"물리 타당성 미판정(분류 안 된 재료 {len(v.unclassified)}개: {', '.join(v.unclassified)})")
+            lines.append(f"물리 타당성 판정 못 함(종류 미지정 재료 {len(v.unclassified)}개: {', '.join(v.unclassified)})")
         warnings = tuple(dict.fromkeys((*decision.warnings, *lines)))
         return replace(decision, warnings=warnings, plausibility=v.flagged())
 
@@ -155,14 +155,14 @@ class ApprovalService:
         gates = [decode(GateDecision, g) for g in frozen.get("gate_decisions", [])]
         for g in gates:
             if g.outcome == "stop":
-                reasons.append(f"게이트 stop: {g.stage_id}")
+                reasons.append(f"합격 판정 멈춤: {g.stage_id}")
         if frozen.get("validation_required"):
             ranks = [decode(RankSummary, r) for r in frozen.get("rank_summaries", [])]
             if not ranks:
                 reasons.append("필수 독립 검증 결과 없음")
             for r in ranks:
                 if r.status != "evaluated":
-                    reasons.append(f"필수 독립 검증 미판정: {r.set_id}")
+                    reasons.append(f"필수 독립 검증 판정 못 함: {r.set_id}")
         return reasons
 
     def _snapshot_policy(self, run_id: str, policy_id: str) -> tuple[dict | None, str | None]:
@@ -170,18 +170,18 @@ class ApprovalService:
         manifest = self._files.read_json(self._path(run_id, "manifest.json"))
         entry = manifest.get("preauthorization_policy") if isinstance(manifest, dict) else None
         if not entry:
-            return None, f"사전 승인 정책 스냅샷 없음: {policy_id}"
+            return None, f"자동 승인 기준 없음(실행 당시 사본): {policy_id}"
         if entry.get("policy_id") != policy_id:
-            return None, f"정책 스냅샷 ID 불일치: {entry.get('policy_id')} != {policy_id}"
+            return None, f"자동 승인 기준 ID가 맞지 않음: {entry.get('policy_id')} != {policy_id}"
         try:
             raw = self._files.read_bytes(entry["path"], entry["sha256"])
             policy = json.loads(raw)
         except MatfitError as e:
-            return None, f"정책 스냅샷 검증 실패({e.code}): {policy_id}"
+            return None, f"자동 승인 기준 검사 실패({e.code}): {policy_id}"
         except json.JSONDecodeError:
-            return None, f"정책 스냅샷 JSON 오류: {policy_id}"
+            return None, f"자동 승인 기준 JSON 오류: {policy_id}"
         if not isinstance(policy, dict):
-            return None, f"정책 스냅샷 형식 오류: {policy_id}"
+            return None, f"자동 승인 기준 형식 오류: {policy_id}"
         return policy, None
 
     def _policy_denials(self, run_id: str, policy_id: str | None) -> list[str]:
@@ -190,9 +190,9 @@ class ApprovalService:
             return ["preauthorization_policy 미지정"]
         policy, reason = self._snapshot_policy(run_id, policy_id)
         if policy is None:
-            return [reason or f"사전 승인 정책 없음: {policy_id}"]
+            return [reason or f"자동 승인 기준 없음: {policy_id}"]
         if not policy.get("allow_warnings", False) and self._store.load(run_id).status != RunStatus.SUCCEEDED:
-            return [f"정책 {policy_id}: 경고 동반 완료 불허"]
+            return [f"자동 승인 기준 {policy_id}: 경고가 있는 완료는 승인하지 않음"]
         return []
 
     def _warnings(self, run_id: str) -> list[str]:
@@ -294,12 +294,12 @@ class ApprovalService:
         if not decision.reviewer:
             raise MatfitError(ErrorCode.INVALID_INPUT, "검토자가 없다")
         if decision.result_hash != self.frozen_result_hash(run_id):
-            raise MatfitError(ErrorCode.HASH_MISMATCH, "결정의 결과 해시가 고정 결과와 다르다")
+            raise MatfitError(ErrorCode.HASH_MISMATCH, "승인한 결과가 확정된 결과와 다릅니다")
         if decision.mode == "preauthorized":   # 정책 승인은 레시피가 지정한 정책으로만(수동 우회 차단)
             pub = self._plan(run_id).publish
             if pub.approval_mode != "preauthorized" or decision.policy_id != pub.preauthorization_policy:
                 raise MatfitError(ErrorCode.APPROVAL_DENIED,
-                                  "사전 승인 결정은 레시피의 preauthorized 모드·지정 정책과 일치해야 한다")
+                                  "자동 승인 결정은 계획 파일의 자동 승인(preauthorized) 방식·지정 기준과 일치해야 한다")
         decision = self._guard(str(run_id), decision)
         approved: ApprovedMaterialSet | None = None
         if decision.verdict == "approved":
@@ -334,11 +334,11 @@ class ApprovalService:
     def evaluate_preauthorization(self, run_id: RunId) -> ApprovalDecision:
         # 고정 결과가 없는 실행(실패·취소·계획 변조 등)은 계획을 읽기 전에 대상에서 뺀다
         if not self._files.exists(self._path(run_id, FROZEN)):
-            raise MatfitError(ErrorCode.INVALID_STATE, "고정 결과가 없는 실행은 사전 승인 평가 대상이 아니다")
+            raise MatfitError(ErrorCode.INVALID_STATE, "확정된 결과가 없는 실행은 자동 승인 검토 대상이 아니다")
         plan = self._plan(run_id)
         pub = plan.publish
         if pub.approval_mode != "preauthorized":
-            raise MatfitError(ErrorCode.INVALID_STATE, "레시피 승인 모드가 preauthorized가 아니다(수동 승인)")
+            raise MatfitError(ErrorCode.INVALID_STATE, "계획 파일의 승인 방식이 자동 승인(preauthorized)이 아니다(검토 후 승인)")
         result_hash = self.frozen_result_hash(run_id)
         policy_id = pub.preauthorization_policy
         reasons = self._policy_denials(run_id, policy_id)
@@ -355,7 +355,7 @@ class ApprovalService:
             decision_id=make_decision_id(now, body), run_id=run_id, mode="preauthorized",
             verdict=verdict,  # type: ignore[arg-type]
             reviewer=f"policy:{policy_id or '-'}", time_utc=now,
-            reason="; ".join(reasons) if reasons else f"사전 승인 정책 {policy_id} 조건 충족",
+            reason="; ".join(reasons) if reasons else f"자동 승인 기준 {policy_id} 조건 충족",
             result_hash=result_hash, policy_id=policy_id,
             warnings=tuple(self._warnings(run_id)) + ((PREAUTH_HELD,) if PREAUTH_HELD in reasons else ()))
         return self.record(run_id, decision)

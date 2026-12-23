@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Sequence
 
@@ -12,28 +13,11 @@ import yaml
 from ap_pkg_matfit.application.events import TERMINAL, MessageCode, RunEvent, RunStatus
 from ap_pkg_matfit.application.ports import RunSummary
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.labels import APPROVAL_KO, ERROR_CODE_KO, MESSAGE_KO, RUN_STATUS_KO, SEVERITY_KO, error_text, label
 
-STATUS_LABELS: Mapping[str, str] = {
-    "queued": "대기 중", "running": "실행 중", "waiting_license": "라이선스 대기", "interrupted": "중단됨",
-    "succeeded": "성공", "completed_with_warnings": "경고와 함께 완료", "gate_blocked": "게이트 차단",
-    "failed": "실패", "cancelled": "취소됨", "awaiting_lock": "Lock 확정 대기",
-}
-APPROVAL_LABELS: Mapping[str, str] = {
-    "pending": "승인 대기", "none": "해당 없음", "approved": "승인됨", "held": "보류", "rejected": "반려",
-}
-MESSAGE_LABELS: Mapping[str, str] = {
-    "RUN_QUEUED": "실행 대기열 등록", "RUN_STARTED": "실행 시작", "MODEL_WRITTEN": "모델 작성",
-    "STAGE_STARTED": "단계 시작", "BATCH_PROPOSED": "후보 제안", "JOB_STARTED": "잡 시작", "JOB_REUSED": "잡 재사용",
-    "JOB_FINISHED": "잡 완료", "JOB_FAILED": "잡 실패", "LICENSE_WAIT": "라이선스 대기",
-    "CHECKPOINT_COMMITTED": "체크포인트 기록", "GATE_DECIDED": "게이트 판정", "LOCK_WRITTEN": "Lock 기록",
-    "STAGE_FINISHED": "단계 완료", "VALIDATION_FINISHED": "검증 완료", "RUN_FINISHED": "실행 종료",
-    "RUN_CANCELLED": "실행 취소", "RUN_INTERRUPTED": "실행 중단", "REPORT_WRITTEN": "리포트 작성",
-    "APPROVAL_RECORDED": "승인 기록", "PUBLISHED": "발행 완료",
-    "LOCK_AWAITING": "Lock 확정 대기", "LOCK_CONFIRMED": "Lock 확정",
-    "LSDYNA_CHECK_STARTED": "LS-DYNA 검증 시작", "LSDYNA_CHECK_FINISHED": "LS-DYNA 검증 (GPU 대비)",
-    "SEARCH_SHIFTED": "탐색 범위", "PLAUSIBILITY_CHECKED": "물리 타당성 판정",
-    "REMOTE_WATCH": "HPC 감시",
-}
+STATUS_LABELS: Mapping[str, str] = RUN_STATUS_KO
+APPROVAL_LABELS: Mapping[str, str] = APPROVAL_KO
+MESSAGE_LABELS: Mapping[str, str] = MESSAGE_KO
 
 _FALLBACK_ID = "stage"
 
@@ -50,13 +34,25 @@ def is_terminal(status: str) -> bool:
     return RunStatus(status) in TERMINAL
 
 
+def _local(utc_text: str, fmt: str) -> str:
+    """UTC 시각 글 → 현지 시각 글('12-11 18:00')."""
+    return datetime.strptime(utc_text + "+0000", fmt + "%z").astimezone().strftime("%m-%d %H:%M")
+
+
 def run_time_text(utc: str, run_id: str) -> str:
-    """'2026-12-11T09:00:00...Z' → '12-11 09:00'. 없으면 run_id의 시각 부분(5번 실행 목록 두 모드가 같이 쓴다)."""
+    """'2026-12-11T09:00:00...Z'(UTC) → 현지 시각 '12-11 18:00'. 없으면 run_id의 시각 부분. 읽지 못하면 UTC 그대로.
+    5번 실행 목록 두 모드와 6번 가상검증 실행 고르기가 같이 쓴다."""
     if len(utc) >= 16:
-        return f"{utc[5:10]} {utc[11:16]}"
+        try:
+            return _local(utc[:16], "%Y-%m-%dT%H:%M")
+        except ValueError:
+            return f"{utc[5:10]} {utc[11:16]}"
     part = run_id.split("-")[1] if run_id.count("-") >= 2 else ""
     if len(part) >= 13:                                  # 20261211T090000Z
-        return f"{part[4:6]}-{part[6:8]} {part[9:11]}:{part[11:13]}"
+        try:
+            return _local(part[:13], "%Y%m%dT%H%M")
+        except ValueError:
+            return f"{part[4:6]}-{part[6:8]} {part[9:11]}:{part[11:13]}"
     return run_id
 
 
@@ -77,7 +73,8 @@ def format_summary(s: RunSummary) -> str:
     if s.stage_id:
         txt += f" · 단계 {s.stage_id}"
     if s.error_code:
-        txt += f" · 오류 {s.error_code}"
+        name = label(ERROR_CODE_KO, s.error_code)
+        txt += f" · 오류 {name} ({s.error_code})" if name != str(s.error_code) else f" · 오류 {s.error_code}"
     return txt
 
 
@@ -103,10 +100,10 @@ def quality_text(n_nodes: Any, n_elements: Any, min_sj: Any, max_ar: Any) -> str
 
 def describe_error(exc: BaseException) -> str:
     if isinstance(exc, MatfitError):
-        lines = [f"{exc.code}: {exc.message}"] + [f"  {i.path}: {i.message}" for i in exc.issues
+        lines = [error_text(exc.code, exc.message)] + [f"  {i.path}: {i.message}" for i in exc.issues
                                                   if i.message not in exc.message]   # 본문에 이미 쓴 항목은 다시 안 씀
         return "\n".join(lines)
-    return f"{ErrorCode.INTERNAL}: {type(exc).__name__}: {exc}"
+    return error_text(ErrorCode.INTERNAL, f"{type(exc).__name__}: {exc}")
 
 
 def to_project_relative(root: Path, path: str) -> str:
@@ -140,9 +137,9 @@ def load_recipe_dict(text: str) -> dict[str, Any]:
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"레시피 YAML 오류: {e}") from e
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 파일 YAML 오류: {e}") from e
     if not isinstance(data, dict):
-        raise MatfitError(ErrorCode.INVALID_INPUT, "레시피는 객체여야 한다")
+        raise MatfitError(ErrorCode.INVALID_INPUT, "계획 파일은 객체여야 한다")
     return data
 
 
@@ -155,7 +152,7 @@ def build_stage_recipe(recipe: Mapping[str, Any], draft: RecipeDraft) -> dict[st
     stage = next((dict(s) for s in recipe.get("stages", []) if isinstance(s, dict) and s.get("id") == draft.stage_id),
                  None)
     if stage is None:
-        raise MatfitError(ErrorCode.NOT_FOUND, f"레시피에 단계가 없다: {draft.stage_id}")
+        raise MatfitError(ErrorCode.NOT_FOUND, f"계획 파일에 단계가 없다: {draft.stage_id}")
     if draft.case_ids:
         stage["cases"] = list(draft.case_ids)
     if draft.material_keys:

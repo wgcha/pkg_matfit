@@ -180,7 +180,7 @@ class LocalProcessExecutor:  # JobExecutor
     def poll(self, handle: JobHandle) -> JobStatus:
         job = self._jobs.get((handle.job_id, handle.pid))
         if job is None:
-            return JobStatus(JobState.UNKNOWN, None, None, "이 실행기가 시작한 잡이 아니다")
+            return JobStatus(JobState.UNKNOWN, None, None, "이 실행기가 시작한 해석이 아니다")
         if job.status is not None:
             return job.status
         assert job.proc is not None

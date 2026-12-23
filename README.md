@@ -64,5 +64,6 @@ matfit cohesive compare D:\coh                      # LS-DYNA로 돌린 뒤 기�
 ```
 
 - **GUI**: `matfit-gui --project D:\proj`(또는 `matfit gui`, 패키징 exe는 인자 없이 실행). 제출하면 프로젝트 worker 프로세스를 자동으로 띄운다. `--no-worker`면 띄우지 않는다.
+- **도움말**: 화면 오른쪽 위 [도움말](F1 = 지금 탭의 기능 설명). 버튼·칸·표 머리글에 마우스를 대면 설명과 예시가 나온다. 문구는 `resources/help/*.yaml`([규칙](docs/contracts/stage24-help.md)).
 - **worker**: 실행은 UI·CLI와 분리된 worker 프로세스가 처리하며 UI를 닫아도 계속된다(프로젝트당 하나, `.runtime\worker.sqlite3`·`.runtime\worker.log`). 다시 열면 같은 실행의 이어진 이벤트를 받는다. 직접 실행: `matfit --project D:\proj worker`(`--once`, `--poll-interval S`, `--max-idle S`).
 - 오류는 stderr에 `<ErrorCode>: <message>`, 종료 코드 3 입력 오류·4 없음·5 상태 충돌·1 내부 오류. 자세한 표: [docs/contracts/stage6-ui-cli.md](docs/contracts/stage6-ui-cli.md).

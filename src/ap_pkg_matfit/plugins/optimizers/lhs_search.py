@@ -11,6 +11,7 @@ from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.optimization import (Candidate, CandidateEvaluation, OptimizerState, SearchSpace,
                                                  with_initial)
+from ap_pkg_matfit.domain.labels import internal_error
 
 OPTIMIZER_REF = "lhs_search@1"
 
@@ -70,9 +71,9 @@ class LhsSearch:
         told = set(self._told)
         for ce in batch:
             if ce.candidate_id not in proposed:
-                raise MatfitError(ErrorCode.INVALID_INPUT, f"제안되지 않은 후보: {ce.candidate_id}")
+                raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"제안되지 않은 후보: {ce.candidate_id}"))
             if ce.candidate_id in told:
-                raise MatfitError(ErrorCode.INVALID_INPUT, f"이미 tell된 후보: {ce.candidate_id}")
+                raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"이미 tell된 후보: {ce.candidate_id}"))
             told.add(ce.candidate_id)
         self._told.extend(ce.candidate_id for ce in batch)
 
@@ -92,12 +93,12 @@ class LhsSearchFactory:
 
     def restore(self, state: OptimizerState) -> LhsSearch:
         if state.optimizer_ref != OPTIMIZER_REF:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"다른 최적화기 상태: {state.optimizer_ref}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"다른 탐색 방법 상태: {state.optimizer_ref}"))
         p = json.loads(state.payload_json)
         s = p["space"]
         space = SearchSpace.from_jsonable(s)
         opt = LhsSearch(space, state.seed, int(p["budget"]), str(p["stage_id"]),
                         int(p["next_index"]), [str(t) for t in p["told"]])
         if opt._hash != p["samples_hash"]:
-            raise MatfitError(ErrorCode.HASH_MISMATCH, "LHS 표본 해시 불일치")
+            raise MatfitError(ErrorCode.HASH_MISMATCH, internal_error("LHS 표본 해시 불일치"))
         return opt

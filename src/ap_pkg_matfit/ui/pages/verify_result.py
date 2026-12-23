@@ -27,11 +27,11 @@ from ap_pkg_matfit.ui.widgets import demo_banner, empty_axes, make_canvas
 COLUMNS = ("케이스", "설계안", "최대 하중", "시험 최대", "차이", "초기 강성 [N/mm]", "상태")
 T_CASE, T_VARIANT, T_MAX, T_OBS, T_DIFF, T_STIFF, T_STATUS = range(7)
 TEST_COLOR = "#9CA3AF"
-WAITING = "실행이 끝나면 표·곡선이 나옵니다(진행은 5번 › 가상검증)."
+WAITING = "실행이 끝나면 표·곡선이 나옵니다(진행은 5. 실행·진행 상황 › 가상검증)."
 NO_RUN = "아직 가상검증 실행이 없습니다. '4. 해석 계획 › 가상검증'에서 [가상검증 실행]을 누르세요."
 DATA_NOTE = "시험 데이터가 있는 케이스만 '시험 최대'·'차이'를 채웁니다."
-FROZEN_NOTE = ("실행할 때의 설정(설계안·카드 sha·조합 해시)이 실행에 고정돼, 라이브러리나 PKG를 나중에 바꿔도 이 결과는 "
-               "그대로입니다.")
+FROZEN_NOTE = ("실행할 때의 설정(설계안·재료카드·확정 모델)을 실행에 함께 저장해, 라이브러리나 PKG를 나중에 바꿔도 "
+               "이 결과는 그대로입니다.")
 METRIC_NOTE = ("지표는 시험 종류별 자동: 굽힘 = 최대 하중·초기 강성·파손 변위, 충격 = 최대 힘·충격량. 충격 케이스는 "
                "힘–시간 곡선.")
 CASE_ROLE = Qt.UserRole + 3

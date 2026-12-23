@@ -9,9 +9,9 @@ from typing import Callable
 
 import shiboken6
 from PySide6.QtCore import QCoreApplication, QEvent, QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea, QTabWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QCloseEvent, QKeySequence
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QScrollArea, QTabWidget,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit import __version__
 from ap_pkg_matfit.application.events import MessageCode
@@ -19,6 +19,8 @@ from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.event_bridge import EventBridge
+from ap_pkg_matfit.ui.help_tips import HelpTips
+from ap_pkg_matfit.ui.help_window import FEATURES, GUIDE, PAGE_TITLES, HelpWindow
 from ap_pkg_matfit.ui.modes import MODES
 from ap_pkg_matfit.ui.pages.auto_page import AutoPage
 from ap_pkg_matfit.ui.pages.env_page import EnvPage
@@ -194,6 +196,8 @@ class MainWindow(QMainWindow):
         self._external_timer.setInterval(EXTERNAL_CHECK_MS)
         self._external_timer.timeout.connect(self.check_external_change)
         self._external_timer.start()
+        self.help_window: HelpWindow | None = None           # 처음 열 때 만든다
+        self.help_tips = HelpTips(self)                      # 말풍선 설명(기능 설명과 같은 자료)
 
     # ---------------------------------------------------------------- 외부 변경 감지(단계 20 A2 §9.6.3)
 
@@ -268,7 +272,34 @@ class MainWindow(QMainWindow):
         right.addWidget(proj, 0, Qt.AlignRight)
         right.addWidget(path, 0, Qt.AlignRight)
         lay.addLayout(right)
+        lay.addSpacing(8)
+        self.help_button = QToolButton()
+        self.help_button.setObjectName("helpButton")
+        self.help_button.setText("도움말")
+        self.help_button.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(self.help_button)
+        menu.setObjectName("helpMenu")
+        self.help_actions = [menu.addAction(t, partial(self.show_help, k)) for k, t in enumerate(PAGE_TITLES)]
+        self.help_actions[FEATURES].setText(f"{PAGE_TITLES[FEATURES]}(지금 탭)")
+        self.help_actions[FEATURES].setShortcut(QKeySequence("F1"))
+        self.addAction(self.help_actions[FEATURES])          # 메뉴를 열지 않아도 F1이 듣게
+        self.help_button.setMenu(menu)
+        lay.addWidget(self.help_button)
         return bar
+
+    # ---- 도움말
+    def show_help(self, page: int = GUIDE) -> None:
+        """도움말 창을 연다. 기능 설명은 지금 보고 있는 탭의 설명부터 보인다(F1)."""
+        if self.help_window is None:
+            self.help_window = HelpWindow(self)
+            self.help_window.tab_requested.connect(self._show_tab)
+        key = next((k for k in self.tab_keys if self.pages[k] is self.tabs.currentWidget()), "")
+        self.help_window.open_page(page, key)
+
+    def _show_tab(self, key: str) -> None:
+        if key in self.tab_keys:
+            self.tabs.setCurrentWidget(self.pages[key])
+            self.activateWindow()
 
     # ---- 하위 탭 [최적화 | 가상검증]
     def set_mode(self, mode: str) -> None:
@@ -380,6 +411,8 @@ class MainWindow(QMainWindow):
         그 전에 4 › 가상검증의 아직 저장 안 된 편집(자동 저장 디바운스·미리보기 대기 중)을 바로 저장한다(계약 §13-2)."""
         self.pages["verify_plan"].shutdown()
         self._external_timer.stop()
+        if self.help_window is not None:
+            self.help_window.close()
         self.event_bridge.stop()
         self.settle_threads()
         if self.background_threads():

@@ -209,7 +209,7 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
         if not _pos(la.thickness_mm):
             bad(f"package.layers[{i}].thickness_mm", "두께는 양수여야 한다")
         if not isinstance(la.material, str) or not _MATERIAL_RE.match(la.material):
-            bad(f"package.layers[{i}].material", f"재료 키 형식 오류: {la.material!r}")
+            bad(f"package.layers[{i}].material", f"재료 이름 형식 오류: {la.material!r}")
         if la.material_model not in LAYER_MATERIAL_MODES:
             bad(f"package.layers[{i}].material_model", f"알 수 없는 재료 모드: {la.material_model!r}")
     kind = getattr(pkg, "kind", "layered")
@@ -219,7 +219,7 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
         else:
             issues.extend(validate_imported_config(pkg.imported, pkg.length_mm, pkg.width_mm))
             if sorted(la.material for la in pkg.layers) != list(pkg.imported.link_keys()):
-                bad("package.layers", "가져온 패키지의 재료 슬롯이 연결 재료 키와 다르다")
+                bad("package.layers", "가져온 패키지의 재료 자리가 연결 재료 이름과 다르다")
     elif kind == "layered":
         if pkg.imported is not None:
             bad("package.imported", "kind=layered에는 가져온 모델 정보가 없어야 한다")

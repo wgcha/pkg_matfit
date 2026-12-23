@@ -134,7 +134,7 @@ class AgentWorkspace:
         if root is not None and path_key(root) == path_key(path):
             return self._current
         if self._host is None:
-            raise MatfitError(ErrorCode.INVALID_STATE, "이 세션은 프로젝트를 열 수 없다(프로그램 호스트 없음)")
+            raise MatfitError(ErrorCode.INVALID_STATE, "이번 연결에서는 프로젝트를 열 수 없습니다(앱에 연결되지 않은 상태)")
         app = self._host.open_project(Path(path))
         self._current = app
         self._epoch += 1

@@ -11,6 +11,7 @@ from ap_pkg_matfit.application.publish_service import CurveOverlay, ReportData, 
 from ap_pkg_matfit.application.verify_service import CellCurve, VerifyRunResult
 from ap_pkg_matfit.application.virtual_test_service import DesignStudyResult
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain import labels as KO
 from ap_pkg_matfit.domain.curves import AxisKind, CurveBand, CurveSeries, MetricSummary
 from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
@@ -114,6 +115,7 @@ def _tick_label(t: float) -> str:
     return "0" if abs(t) < 1e-15 else f"{t:.4g}"
 
 
+_AXIS_KO = {"displacement": "변위", "time": "시간"}
 _LINE_NAMES = {"obs": "시험(관측 평균)", "sim": "해석(최적 후보)"}
 
 
@@ -178,16 +180,16 @@ def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band:
         out.append(f'<text class="tick" x="{px(t):.2f}" y="{by + 15}" text-anchor="middle">{_tick_label(t)}</text>')
     for t in yt:
         out.append(f'<text class="tick" x="{bx - 6}" y="{py(t) + 3:.2f}" text-anchor="end">{_tick_label(t)}</text>')
-    out.append(f'<text class="lab" x="{bx + pw / 2:.1f}" y="{_H - 8}" text-anchor="middle">{_esc(x_kind)} '
+    out.append(f'<text class="lab" x="{bx + pw / 2:.1f}" y="{_H - 8}" text-anchor="middle">{_esc(_AXIS_KO.get(x_kind, x_kind))} '
                f'[{_esc(x_unit)}]</text>')
     out.append(f'<text class="lab" x="14" y="{_MT + ph / 2:.1f}" text-anchor="middle" transform="rotate(-90 14 '
-               f'{_MT + ph / 2:.1f})">force [{U.FORCE}]</text>')
+               f'{_MT + ph / 2:.1f})">힘 [{U.FORCE}]</text>')
     if title:
         out.append(f'<text class="ttl" x="{bx}" y="18">{_esc(title)}</text>')
     # 범례(선 견본 + 이름): 관측 밴드·관측·해석 또는 설계안별
     items: list[tuple[str, str]] = []
     if band is not None and band.x.size:
-        items.append(("band", "시험 밴드(min–max)"))
+        items.append(("band", "시험 범위(최소–최대)"))
     items += [(cls, (names or _LINE_NAMES).get(cls, cls)) for cls, c in lines if c is not None]
     lx = float(bx)
     for cls, name in items:
@@ -259,12 +261,56 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[object]], left: int = 
     return f"<table><tr>{th}</tr>{body}</table>"
 
 
-_STATUS_KO = {"approved": "승인됨", "review": "검토 대기", "partial": "부분 결과"}
 _RUN_KIND = {"succeeded": "ok", "completed_with_warnings": "warn", "gate_blocked": "bad", "failed": "bad",
              "cancelled": "neutral", "interrupted": "warn"}
-DEMO_TEXT = "데모 데이터(Mock/합성) — 실제 물성 아님"
+DEMO_TEXT = KO.DEMO_TEXT
 _METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy": "파괴 에너지",
-              "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위"}
+              "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위", "peak_force": "최대 힘",
+              "peak_time": "최대 힘 시각", "impulse": "충격량", "rise_time": "상승 시간",
+              "contact_time": "접촉 시간", "loading_slope": "하중 기울기"}
+
+
+_MODE_KO = {"manual": "검토 후 승인", "preauthorized": "자동 승인(사전 허가)"}
+_RANK_STATUS_KO = {"evaluated": "비교함", "not_evaluated": "비교 못 함"}
+_VERDICT_KO = {"challenge_pass": "엄격 기준 통과", "pass": "통과", "fail": "기준 초과", "not_evaluated": "계산 못 함",
+               "summary": "요약"}
+_CHECK_STATUS_KO = {"compared": "비교함", "lsdyna_failed": "LS-DYNA 해석 실패", "gpu_missing": "GPU 결과 없음"}
+
+
+def _gate_detail(detail: str) -> str:
+    """합격 판정 사유 설명(저장된 글)을 쉬운 말로 바꿔 보인다. 저장 값은 그대로."""
+    return (detail.replace(": 평가 없음", ": 시도 결과 없음").replace("status=not_evaluated", "계산하지 못함")
+            .replace("status=", "상태="))
+
+
+def _case_source(key: str) -> str:
+    case, _, side = key.partition(":")
+    return f"{case} · {'시험' if side == 'observed' else '해석' if side == 'simulated' else side}"
+
+
+def _warning_text(w: str) -> str:
+    """리포트 경고 코드("gate:단계:결과:사유:케이스" 등)를 사람이 읽는 문장으로. 모르는 형식은 그대로."""
+    parts = w.split(":")
+    head = parts[0]
+    if head == "gate" and len(parts) >= 5:
+        case = f" · {parts[4]}" if parts[4] else ""
+        return (f"합격 판정 {KO.label(KO.GATE_OUTCOME_KO, parts[2])}: 단계 {parts[1]} · "
+                f"{KO.label(KO.GATE_REASON_KO, parts[3])}{case}")
+    if w == "validation:required_not_evaluated":
+        return "검증 케이스 순위 비교가 필요하지만 비교하지 못했습니다."
+    if head == "approval" and len(parts) >= 3:
+        return f"승인 상태: {KO.label(KO.APPROVAL_KO, parts[1])} (결정 {parts[2]})"
+    if head == "raw_card" and len(parts) >= 4:
+        why = ":".join(parts[3:]).replace("발행 카드에서 제외", "내보낸 카드에서 제외")     # 저장 글은 그대로
+        return f"재료카드 {parts[1]}({parts[2]}): {why}"
+    if head == "plausibility" and len(parts) >= 2:
+        if parts[1] == "unclassified" and len(parts) >= 3:
+            return f"물리 타당성: 종류 미지정 재료 {parts[2]}"
+        if parts[1] == "unphysical" and len(parts) >= 3 and "만들지 않음" in parts[2]:
+            return f"물리 타당성: {':'.join(parts[2:])}"
+        if len(parts) >= 3:
+            return f"물리 타당성: {GRADE_KO.get(parts[1], parts[1])} · {':'.join(parts[2:])}"
+    return w
 
 
 def _head(title: str) -> list[str]:
@@ -294,7 +340,7 @@ def _kpis(st: StageReport) -> str:
 
 
 def _search_table(sp: SearchSpace) -> str:
-    """키별 초기값·하한·상한·출처·눈금(동결 계획의 탐색 공간). 예전 계획은 초기값·출처가 없다(-)."""
+    """변수별 초기값·하한·상한·출처·눈금(동결 계획의 탐색 공간). 예전 계획은 초기값·출처가 없다(-)."""
     n = len(sp.keys)
     init = sp.initial if len(sp.initial) == n else (None,) * n
     src = sp.sources if len(sp.sources) == n else ("",) * n
@@ -303,7 +349,7 @@ def _search_table(sp: SearchSpace) -> str:
             for k, u, x0, lo, hi, s, lg in zip(sp.keys, sp.units, init, sp.lower, sp.upper, src, log)]
     lim_lo, lim_hi = sp.limit_sides()
     if not (any(lim_lo) or any(lim_hi)):
-        return _table(("key", "unit", "초기값", "하한", "상한", "출처", "눈금"), rows, left=2)
+        return _table(("변수", "단위", "초기값", "하한", "상한", "출처", "눈금"), rows, left=2)
     # 사용자 절대 한계(stage17): 최적화기가 범위를 옮겨도 넘지 않은 선
     hl = sp.hard_lower or sp.lower
     hh = sp.hard_upper or sp.upper
@@ -312,11 +358,11 @@ def _search_table(sp: SearchSpace) -> str:
     if len(sp.limit_origins) == n:   # 카탈로그 한계(단계 22 K1): 출처를 붙인다(예전 계획은 그대로)
         lims = [f"{t} ({_origin_text(o)})" if t != "-" and any(o) else t for t, o in zip(lims, sp.limit_origins)]
     rows = [(*r, lt) for r, lt in zip(rows, lims)]
-    return _table(("key", "unit", "초기값", "하한", "상한", "출처", "눈금", "절대 한계"), rows, left=2)
+    return _table(("변수", "단위", "초기값", "하한", "상한", "출처", "눈금", "절대 한계"), rows, left=2)
 
 
 def _origin_text(origin: tuple[str, str]) -> str:
-    ko = {"user": "사용자", "catalog": "카탈로그"}
+    ko = {"user": "사용자", "catalog": "참고값표"}
     lo, hi = origin
     if lo == hi:
         return ko.get(lo, lo or "모델")
@@ -336,7 +382,7 @@ def _plausibility_section(data: ReportData) -> str:
          f'<p>판정 <span class="badge {_GRADE_BADGE.get(v.worst, "neutral")}"><b>{_esc(GRADE_KO[v.worst])}</b></span> '
          f'· {_esc(pr.summary)}</p>', f'<p class="meta">{_esc(pr.temperature_note)}</p>']
     if v.unclassified:
-        h.append(f'<p class="meta">미판정(분류 안 된 재료): {_esc(", ".join(v.unclassified))}</p>')
+        h.append(f'<p class="meta">판정 못 함(종류 미지정 재료): {_esc(", ".join(v.unclassified))}</p>')
     if pr.changes:
         h.append("<ul>" + "".join(f"<li>{_esc(c)}</li>" for c in pr.changes) + "</ul>")
     for sid, sv in pr.stages:
@@ -353,9 +399,9 @@ def _plausibility_section(data: ReportData) -> str:
             rows.append((key, _cell(f0.value), f0.unit or "-", rng, lim, GRADE_KO[g], causes or "-"))
         h.append(f"<h3>단계 {_esc(sid)}</h3>")
         if rows:
-            h.append(_table(("키", "값", "단위", "범위", "한계(층·출처)", "등급", "원인"), rows, left=1))
+            h.append(_table(("변수", "값", "단위", "범위", "한계(층·출처)", "판정", "원인"), rows, left=1))
         if sv.unclassified:
-            h.append(f'<p class="meta">미판정: {_esc(", ".join(sv.unclassified))}</p>')
+            h.append(f'<p class="meta">판정 못 함: {_esc(", ".join(sv.unclassified))}</p>')
     h.append("</section>")
     return "".join(h)
 
@@ -365,22 +411,22 @@ def _report_html(data: ReportData) -> str:
     if data.demo:
         h.append(f'<div class="banner">⚠ {_esc(DEMO_TEXT)}</div>')
     a = data.approval
-    appr = (f'<dl class="kv"><dt>판정</dt><dd><b>{_esc(a.verdict)}</b></dd><dt>검토자</dt><dd>{_esc(a.reviewer)}</dd>'
+    appr = (f'<dl class="kv"><dt>판정</dt><dd><b>{_esc(KO.label(KO.APPROVAL_KO, a.verdict))}</b></dd><dt>검토자</dt><dd>{_esc(a.reviewer)}</dd>'
             f'<dt>시각(UTC)</dt><dd>{_esc(a.time_utc)}</dd></dl>') if a is not None else \
         '<p class="meta">승인 기록 없음(검토 대기)</p>'
     h.append(f'<section class="card hero"><div><h1>재료계수 피팅 리포트</h1><p class="meta">실행 '
              f'<code>{_esc(data.run_id)}</code> · 실행 상태 <span class="badge {_RUN_KIND.get(data.run_status, "neutral")}">'
-             f'<code>{_esc(data.run_status)}</code></span></p>'
-             f'<p class="status {data.status_label}">{_esc(data.status_label)}</p> '
-             f'<span class="meta">{_esc(_STATUS_KO.get(data.status_label, ""))}</span></div>'
+             f'{_esc(KO.label(KO.RUN_STATUS_KO, data.run_status))}</span></p>'
+             f'<p class="status {data.status_label}">{_esc(KO.label(KO.REPORT_STATUS_KO, data.status_label))}</p></div>'
              f"<div>{appr}</div></section>")
     if a is not None:
         h.append('<section class="card"><h2>승인 기록</h2>' + _table(
-            ("항목", "값"), [("decision_id", a.decision_id), ("mode", a.mode), ("verdict", a.verdict),
-                            ("reviewer", a.reviewer), ("time_utc", a.time_utc), ("reason", a.reason),
-                            ("result_hash", a.result_hash), ("policy_id", a.policy_id or "-")], left=2) + "</section>")
+            ("항목", "값"), [("결정 ID", a.decision_id), ("승인 방식", _MODE_KO.get(a.mode, a.mode)),
+                            ("판정", KO.label(KO.APPROVAL_KO, a.verdict)),
+                            ("검토자", a.reviewer), ("시각(UTC)", a.time_utc), ("사유", a.reason),
+                            ("결과 식별값", a.result_hash), ("자동 승인 기준", a.policy_id or "-")], left=2) + "</section>")
     if data.warnings:
-        h.append('<section class="card"><h2>경고</h2><ul>' + "".join(f"<li>{_esc(w)}</li>" for w in data.warnings)
+        h.append('<section class="card"><h2>경고</h2><ul>' + "".join(f"<li>{_esc(_warning_text(w))}</li>" for w in data.warnings)
                  + "</ul></section>")
     if getattr(data, "plausibility", None) is not None:
         h.append(_plausibility_section(data))
@@ -388,60 +434,63 @@ def _report_html(data: ReportData) -> str:
         h.append(f'<section class="card"><h2>단계 {_esc(st.stage_id)}</h2>')
         if st.gate is not None:
             kind = "passed" if st.gate.outcome == "passed" else "stop"
-            h.append(f'<p>게이트 <span class="badge {kind}"><b>{_esc(st.gate.outcome)}</b></span> '
-                     f'<span class="meta">(프로필 {_esc(st.gate.profile_id)}, 정책 {_esc(st.gate.policy)})</span></p>')
+            h.append(f'<p>합격 판정: <span class="badge {kind}"><b>{_esc(KO.label(KO.GATE_OUTCOME_KO, st.gate.outcome))}'
+                     f'</b></span> <span class="meta">(합격 기준 세트 {_esc(st.gate.profile_id)}, 기준 미달 시 '
+                     f'{_esc(KO.label(KO.GATE_POLICY_KO, st.gate.policy))})</span></p>')
             if st.gate.reasons:
-                h.append("<ul>" + "".join(f"<li>{_esc(r.code)} {_esc(r.case_id)} {_esc(r.detail)}</li>"
-                                          for r in st.gate.reasons) + "</ul>")
+                h.append("<ul>" + "".join(f"<li>{_esc(KO.label(KO.GATE_REASON_KO, r.code))} {_esc(r.case_id)} "
+                                          f"{_esc(_gate_detail(r.detail))}</li>" for r in st.gate.reasons) + "</ul>")
         else:
-            h.append('<p class="meta">게이트 결정 없음(미완료 단계)</p>')
+            h.append('<p class="meta">합격 판정 없음(미완료 단계)</p>')
         if st.search is not None:
             h.append("<h3>탐색 범위</h3>" + _search_table(st.search))
         if st.search_notes:
             h.append("<h3>탐색 범위 이동</h3><ul>" + "".join(f"<li>{_esc(n)}</li>" for n in st.search_notes)
                      + "</ul>")
         if st.best is not None:
-            h.append(f"<p>최적 후보 <code>{_esc(st.best.candidate_id)}</code> loss <b>{_cell(st.best.loss)}</b></p>")
-            h.append(_table(("key", "value"), [(k, _cell(v)) for k, v in sorted(st.best.parameters.values)]))
+            h.append(f"<p>최적 후보 <code>{_esc(st.best.candidate_id)}</code> · 목적함수 <b>{_cell(st.best.loss)}</b></p>")
+            h.append(_table(("변수", "값"), [(k, _cell(v)) for k, v in sorted(st.best.parameters.values)]))
         h.append(_kpis(st))
         rows = []
         for key, m in st.summaries:
             for name in FIVE_METRICS:
-                rows.append((key, name, _FIVE_UNITS[name], _cell(getattr(m, name))))
+                rows.append((_case_source(key), _METRIC_KO[name], _FIVE_UNITS[name], _cell(getattr(m, name))))
         if rows:
-            h.append("<h3>5대 지표</h3>" + _table(("case:source", "metric", "unit", "value"), rows, left=3))
+            h.append("<h3>5대 지표</h3>" + _table(("케이스·출처", "지표", "단위", "값"), rows, left=3))
         if st.overlays:
-            h.append('<h3>시험 vs 해석 곡선</h3><div class="figs">' + "".join(
+            h.append('<h3>시험·해석 곡선 겹쳐 보기</h3><div class="figs">' + "".join(
                 f"<figure>{_overlay_svg(ov)}<figcaption>{_esc(ov.case_id)}</figcaption></figure>"
                 for ov in st.overlays) + "</div>")
         h.append("</section>")
     if data.ranks:
-        h.append('<section class="card"><h2>독립 검증 순위</h2>' + _table(
-            ("set_id", "status", "comparable_pairs", "inversions", "ties", "undetermined"),
-            [(r.set_id, r.status, r.comparable_pairs, r.inversions, r.ties, r.undetermined) for r in data.ranks],
-            left=2))
+        h.append('<section class="card"><h2>검증 케이스 순위 비교</h2>' + _table(
+            ("검증 세트", "상태", "비교한 쌍", "순서 뒤바뀜", "같음", "판정 못 함"),
+            [(r.set_id, _RANK_STATUS_KO.get(r.status, r.status), r.comparable_pairs, r.inversions, r.ties,
+              r.undetermined) for r in data.ranks], left=2))
         for r in data.ranks:
-            h.append(_table(("a", "b", "outcome"), [(p.a, p.b, p.outcome) for p in r.pairs], left=3))
+            h.append(_table(("케이스 A", "케이스 B", "결과"),
+                            [(p.a, p.b, KO.label(KO.RANK_OUTCOME_KO, p.outcome)) for p in r.pairs], left=3))
         h.append("</section>")
     if data.lsdyna_checks:
         rows = []
         for chk in data.lsdyna_checks:
             for c in chk.cases:
                 d = c.diff
-                verdicts = ", ".join(f"{_METRIC_KO.get(m.name, m.name)} {m.gpu_verdict}→{m.lsdyna_verdict}"
+                verdicts = ", ".join(f"{_METRIC_KO.get(m.name, m.name)} {_VERDICT_KO.get(m.gpu_verdict, m.gpu_verdict)}→"
+                                     f"{_VERDICT_KO.get(m.lsdyna_verdict, m.lsdyna_verdict)}"
                                      for m in c.metrics)
-                rows.append((chk.stage_id, chk.candidate_id, c.case_id, c.status,
+                rows.append((chk.stage_id, chk.candidate_id, c.case_id, _CHECK_STATUS_KO.get(c.status, c.status),
                              _pct(d.nrmse_pct if d else None), _pct(d.peak_diff_pct if d else None),
                              _pct(d.area_diff_pct if d else None), _cell(c.gpu_loss), _cell(c.lsdyna_loss),
                              verdicts or c.detail or "-"))
         first = data.lsdyna_checks[0]
         h.append('<section class="card"><h2>LS-DYNA 검증 (GPU 대비)</h2>'
-                 f'<p class="meta">GPU 프로필 {_esc(first.gpu_profile)}로 정한 재료카드를 LS-DYNA 프로필 '
+                 f'<p class="meta">GPU 솔버 실행 설정 {_esc(first.gpu_profile)}로 정한 재료카드를 LS-DYNA 설정 '
                  f'{_esc(first.lsdyna_profile)}로 같은 덱에서 다시 풀어 비교했습니다. {_esc(first.note)} '
                  '차이는 GPU 곡선 기준(NRMSE = RMS 차이 / GPU 최대값).</p>' + _table(
-                     ("단계", "후보", "케이스", "상태", "NRMSE", "최대값 차", "면적 차", "손실 GPU", "손실 LS-DYNA",
+                     ("단계", "후보", "케이스", "상태", "NRMSE", "최대값 차", "면적 차", "목적함수(GPU)", "목적함수(LS-DYNA)",
                       "지표 판정 GPU→LS-DYNA"), rows, left=4) + "</section>")
-    h.append('<section class="card"><h2>입력</h2>' + _table(("path", "sha256"), [(r.path, r.sha256) for r in data.inputs],
+    h.append('<section class="card"><h2>입력</h2>' + _table(("파일", "파일 식별값(sha256)"), [(r.path, r.sha256) for r in data.inputs],
                                                             left=2) + "</section>")
     h.append("</div></body></html>")
     return "\n".join(h) + "\n"
@@ -490,14 +539,16 @@ def _study_html(result: DesignStudyResult, curves: Mapping[tuple[str, str], Curv
     if result.demo:
         h.append(f'<div class="banner">⚠ {_esc(DEMO_TEXT)}</div>')
     n_ok = sum(1 for v in result.variants if v.status == "ok")
-    h.append(f'<section class="card hero"><div><h1>설계안 가상 비교 리포트</h1><p class="meta">스터디 '
-             f'<code>{_esc(result.study_id)}</code> · spec_hash <code>{_esc(result.spec_hash)}</code></p></div>'
+    h.append(f'<section class="card hero"><div><h1>설계안 가상 비교 리포트</h1><p class="meta">비교 '
+             f'<code>{_esc(result.study_id)}</code></p></div>'
              f'<div><dl class="kv"><dt>설계안</dt><dd><b>{len(result.variants)}</b>개</dd><dt>성공</dt>'
              f'<dd><span class="badge {"ok" if n_ok == len(result.variants) else "warn"}">{n_ok}</span></dd></dl>'
              f"</div></section>")
     h.append('<section class="card"><h2>설계안</h2>' + _table(
-        ("variant_id", "status", "error_codes", "card_ids"),
-        [(v.variant_id, v.status, " ".join(v.error_codes) or "-", " ".join(v.card_ids)) for v in result.variants],
+        ("설계안 ID", "상태", "오류", "재료카드"),
+        [(v.variant_id, KO.label(KO.VARIANT_STATUS_KO, v.status),
+          " ".join(KO.label(KO.ERROR_CODE_KO, c) for c in v.error_codes) or "-", " ".join(v.card_ids))
+         for v in result.variants],
         left=4) + "</section>")
     case_ids = sorted({c.case_id for v in result.variants for c in v.cases})
     for cid in case_ids:
@@ -508,10 +559,12 @@ def _study_html(result: DesignStudyResult, curves: Mapping[tuple[str, str], Curv
             if c is None:
                 continue
             if c.status != "ok":   # 실패 설계안: 오류 코드 행
-                rows.append((v.variant_id, c.status, "error", "", c.error_code or "-"))
+                rows.append((v.variant_id, KO.label(KO.VARIANT_STATUS_KO, c.status), "오류", "",
+                             KO.label(KO.ERROR_CODE_KO, c.error_code) if c.error_code else "-"))
                 continue
             for name, val in c.values:
-                rows.append((v.variant_id, c.status, name, METRIC_UNITS.get(name, ""), _cell(val)))
+                rows.append((v.variant_id, KO.label(KO.VARIANT_STATUS_KO, c.status), _METRIC_KO.get(name, name),
+                             METRIC_UNITS.get(name, ""), _cell(val)))
         lines = [(f"v{color[v.variant_id]}", curves.get((v.variant_id, cid))) for v in result.variants]
         fig = ""
         if any(c is not None for _, c in lines):
@@ -520,14 +573,15 @@ def _study_html(result: DesignStudyResult, curves: Mapping[tuple[str, str], Curv
             names = {f"v{color[v.variant_id]}": v.variant_id for v in result.variants}
             fig = (f"<figure>{_plot_svg(cid, lines, None, title=f'설계안별 곡선 · {cid}', names=names)}"
                    f"<figcaption>{legend}</figcaption></figure>")
-        h.append('<div class="figs"><div>' + _table(("variant_id", "status", "metric", "unit", "value"), rows, left=4)
+        h.append('<div class="figs"><div>' + _table(("설계안 ID", "상태", "지표", "단위", "값"), rows, left=4)
                  + f"</div>{fig}</div>")
         evs = [(v.variant_id, c.evaluation) for v in result.variants for c in v.cases
                if c.case_id == cid and c.evaluation is not None]
         if evs:
-            h.append("<h3>기준 관측 대비 평가</h3>" + _table(
-                ("variant_id", "status", "loss", "r2"),
-                [(vid, e.status, _cell(e.loss), _cell(e.r2)) for vid, e in evs], left=2))
+            h.append("<h3>기준 시험 곡선 대비 시도 결과</h3>" + _table(
+                ("설계안 ID", "상태", "목적함수", "R²"),
+                [(vid, KO.label(KO.VARIANT_STATUS_KO, e.status), _cell(e.loss), _cell(e.r2)) for vid, e in evs],
+                left=2))
         h.append("</section>")
     h.append("</div></body></html>")
     return "\n".join(h) + "\n"

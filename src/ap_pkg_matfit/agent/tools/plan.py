@@ -1,7 +1,7 @@
 """계획 도구(단계 20 A2 §9.3, since 0.5.0): `fit_key_options`(R0, core)·`plan_validate`(R0, core)·`bounds_set`(R1)·
 `plan_draft`(R1, core).
 
-- `fit_key_options`: 4. 해석 계획 피팅 키 후보(`ProjectService.fit_key_options`) + 키별 `nondefault`(§9.7.2 BOUNDS).
+- `fit_key_options`: 4. 해석 계획 › 최적화 피팅 키 후보(`ProjectService.fit_key_options`) + 키별 `nondefault`(§9.7.2 BOUNDS).
 - `plan_validate`: `RunService.compile_plan`(제출과 같은 컴파일) → Stage 요약·비용 추정(`agent_policy.plan_jobs`·
   `estimate`, 원문 `plan_estimate`를 대신)·정책 미리보기(`agent_policy.evaluate`, 잠금·장부 기록 없음)·플래그
   (`NONDEFAULT_*` + `STALE_RECIPE:<case>`). 컴파일 실패는 오류가 아니라 `valid: false` + `issues`.
@@ -189,8 +189,8 @@ def _fit_key_options(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     m = ps.load()
     pkg = args.get("package_id") or None
     if pkg is not None and m.package(pkg) is None:
-        raise MatfitError(ErrorCode.NOT_FOUND, f"패키지 없음: {pkg}",
-                          issues=(Issue(ErrorCode.NOT_FOUND, "package_id", f"프로젝트에 없는 PKG: {pkg}"),))
+        raise MatfitError(ErrorCode.NOT_FOUND, f"PKG를 찾을 수 없습니다: {pkg}",
+                          issues=(Issue(ErrorCode.NOT_FOUND, "package_id", f"프로젝트에 없는 PKG입니다: {pkg}"),))
     specs = ps.material_specs()
     opts = ps.fit_key_options(str(args["role"]), pkg)
     dl = ps.default_limits(m)
@@ -248,21 +248,21 @@ def _knowledge_rows(app: Any, m: Any) -> tuple[Any, dict[str, str], set[str]]:
 
 
 FIT_KEY_OPTIONS = ToolSpec(
-    name="fit_key_options", title="피팅 키 후보", tier=Tier.R0, since=SINCE, handler=_fit_key_options, core=True,
+    name="fit_key_options", title="피팅 변수 후보", tier=Tier.R0, since=SINCE, handler=_fit_key_options, core=True,
     input_schema=object_schema({
         "role": {"type": "string", "enum": ["static", "dynamic"],
-                 "description": "단계 역할: static(첫 정적 Stage), dynamic(Lock을 받는 동적 Stage)"},
-        "package_id": id_prop("이 PKG 재료만(생략하면 프로젝트 모든 PKG 재료)")}, ["role"]),
+                 "description": "단계 역할: static(첫 정적 단계), dynamic(앞 단계 확정값을 받는 동적 단계)"},
+        "package_id": id_prop("이 PKG의 재료만(생략하면 프로젝트 모든 PKG의 재료)")}, ["role"]),
     hints=_hints(NOT_FOUND=("project_overview",)),
     description=(
-        "단계: 4. 해석 계획. 피팅(탐색)할 수 있는 재료 키 후보를 준다: keys[{key(<재료>.<파라미터>), unit, lower, upper"
+        "화면: 4. 해석 계획 › 최적화. 피팅(탐색)할 수 있는 피팅 변수 후보를 준다: keys[{key(<재료>.<파라미터>), unit, lower, upper"
         "(지금 탐색 범위), enabled, reason(탐색할 수 없는 이유, enabled=false일 때), has_baseline(기준값 있음), role, "
         "bounds_source(auto 초기값 기준·manual 사용자 지정·model 모델 한계·limit 절대 한계), nondefault(탐색 범위가 자동 "
-        "범위와 다름 = 결과 요약 NONDEFAULT_BOUNDS 플래그), 카탈로그 항목이 있는 키만 catalog_range·catalog_limit(일반 "
-        "범위·물리 한계, 비 항목은 null — 출처 id catalog_src와 함께)·grade(지금 기준값 판정)}], families{재료: family_id}, "
-        "unclassified[분류 없는 재료]. lower·upper는 카탈로그 한계를 이미 반영한다. "
-        "탐색 가능한 키가 먼저 온다. plan_draft의 material_keys와 bounds_set의 key는 이 목록에서 고르고 지어내지 않는다. "
-        "role은 첫 Stage면 static, Lock을 받는(lock_from) Stage면 dynamic."))
+        "범위와 다름 = 결과 요약 NONDEFAULT_BOUNDS 플래그), 참고값표 항목이 있는 변수만 catalog_range·catalog_limit(일반 "
+        "범위·물리 한계, 비율 항목은 null — 출처 id catalog_src와 함께)·grade(지금 기준값 판정)}], families{재료: family_id}, "
+        "unclassified[종류 미지정 재료]. lower·upper는 참고값표의 한계를 이미 반영한다. "
+        "탐색 가능한 변수가 먼저 온다. plan_draft의 material_keys와 bounds_set의 key는 이 목록에서 고르고 지어내지 않는다. "
+        "role은 첫 단계면 static, 앞 단계 확정값을 받는(lock_from) 단계면 dynamic."))
 
 
 # ---------------------------------------------------------------- bounds_set (R1)
@@ -277,7 +277,7 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     limits = list(args.get("limits") or [])
     clear_l = [str(k) for k in args.get("clear_limits") or []]
     if not (bounds or clear_b or limits or clear_l):
-        raise invalid("bounds", "바꿀 것이 없다 — bounds·clear_bounds·limits·clear_limits 중 하나 이상", INVALID_HINTS)
+        raise invalid("bounds", "바꿀 것이 없습니다(bounds·clear_bounds·limits·clear_limits 중 하나 이상 필요)", INVALID_HINTS)
     with guard.write_project(ctx, args) as app:
         ps = app.project_service
         m = ps.load()
@@ -290,7 +290,7 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
         def check_key(key: str, path: str) -> None:
             if key not in known or specs.get(key.partition(".")[2]) is None:
-                bad(path, f"모르는 재료 키: {key} — fit_key_options 목록에서 고르세요")
+                bad(path, f"모르는 재료 이름입니다: {key} — fit_key_options 목록에서 고르세요")
 
         dl = ps.default_limits(m)
         origins: dict[str, str] = {}
@@ -299,10 +299,10 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             k = str(b["key"])
             check_key(k, f"bounds.{i}.key")
             if k in seen:
-                bad(f"bounds.{i}.key", f"같은 키가 두 번: {k}")
+                bad(f"bounds.{i}.key", f"같은 변수가 두 번 있습니다: {k}")
             seen[k] = "bounds"
             if not float(b["lower"]) < float(b["upper"]):
-                bad(f"bounds.{i}", f"{k}: 하한 < 상한이어야 한다")
+                bad(f"bounds.{i}", f"{k}: 하한이 상한보다 작아야 합니다")
             src = str(b.get("source") or "manual")
             if src != "manual":
                 msg = _source_issue(app, m, k, src, float(b["lower"]), float(b["upper"]))
@@ -312,21 +312,21 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                     origins[k] = src
         for i, k in enumerate(clear_b):
             if k in seen:
-                bad(f"clear_bounds.{i}", f"같은 키가 bounds와 clear_bounds에 다 있다: {k}")
+                bad(f"clear_bounds.{i}", f"같은 변수가 bounds와 clear_bounds에 모두 있습니다: {k}")
         seen = {}
         for i, b in enumerate(limits):
             k = str(b["key"])
             check_key(k, f"limits.{i}.key")
             if k in seen:
-                bad(f"limits.{i}.key", f"같은 키가 두 번: {k}")
+                bad(f"limits.{i}.key", f"같은 변수가 두 번 있습니다: {k}")
             seen[k] = "limits"
             if b.get("lower") is None and b.get("upper") is None:
-                bad(f"limits.{i}", f"{k}: lower·upper 중 하나는 줘야 한다(한계를 지우려면 clear_limits)")
+                bad(f"limits.{i}", f"{k}: lower·upper 중 하나는 줘야 합니다(한계를 지우려면 clear_limits)")
         for i, k in enumerate(clear_l):
             if k in seen:
-                bad(f"clear_limits.{i}", f"같은 키가 limits와 clear_limits에 다 있다: {k}")
+                bad(f"clear_limits.{i}", f"같은 변수가 limits와 clear_limits에 모두 있습니다: {k}")
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"bounds_set 입력 오류 {len(issues)}건: {issues[0].message}",
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"bounds_set 입력에 문제가 {len(issues)}건 있습니다: {issues[0].message}",
                               issues=tuple(issues))
         _refuse_wider_limits(app, m, limits)
 
@@ -358,7 +358,7 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             for msg in check_bounds(k, spec, hyp.key_bounds(k, spec, dl.get(k)), _limit_src(app, m, k)):
                 bad(k, msg)
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"탐색 범위·한계 검사 실패 {len(issues)}건: {issues[0].message}",
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"탐색 범위·한계 검사에서 문제가 {len(issues)}건 나왔습니다: {issues[0].message}",
                               issues=tuple(issues))
         if touch_b:
             ps.set_search_bounds(list(b_rows), origins=origins)
@@ -388,12 +388,12 @@ def _bounds_set(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 _BOUND_ITEM = {"type": "object", "additionalProperties": False, "required": ["key", "lower", "upper"],
                "properties": {"key": {"type": "string", "maxLength": 80, "description": "<재료>.<파라미터>"},
-                              "lower": {"type": "number", "description": "탐색 하한(그 키 단위)"},
-                              "upper": {"type": "number", "description": "탐색 상한(그 키 단위)"},
+                              "lower": {"type": "number", "description": "탐색 하한(그 변수의 단위)"},
+                              "upper": {"type": "number", "description": "탐색 상한(그 변수의 단위)"},
                               "source": {"type": "string", "enum": list(BOUND_SOURCES), "default": "manual",
                                          "description": ("범위 출처: manual(직접), catalog(fit_key_options·"
-                                                         "material_knowledge의 카탈로그 range 그대로), history(이력 "
-                                                         "제안 범위 그대로). catalog·history는 서버가 같은지 확인")}}}
+                                                         "material_knowledge의 참고값표 range 그대로), history(과거 "
+                                                         "피팅 기록의 제안 범위 그대로). catalog·history는 서버가 같은지 확인")}}}
 _LIMIT_ITEM = {"type": "object", "additionalProperties": False, "required": ["key"],
                "properties": {"key": {"type": "string", "maxLength": 80, "description": "<재료>.<파라미터>"},
                               "lower": {"type": "number", "description": "절대 하한(생략 = 모델 한계)"},
@@ -404,23 +404,24 @@ BOUNDS_SET = ToolSpec(
     name="bounds_set", title="탐색 범위·절대 한계 설정", tier=Tier.R1, since=SINCE, handler=_bounds_set,
     input_schema=with_hash({
         "bounds": {"type": "array", "maxItems": MAX_BOUNDS, "items": _BOUND_ITEM,
-                   "description": "사용자 탐색 범위(키별 하한·상한). 지금 값에 병합해 덮어쓴다"},
-        "clear_bounds": {**_KEY_LIST, "description": "사용자 범위를 지울 키(자동 범위로 돌림, 덮어쓰기보다 먼저)"},
+                   "description": "사용자 탐색 범위(변수별 하한·상한). 지금 값에 병합해 덮어쓴다"},
+        "clear_bounds": {**_KEY_LIST, "description": "사용자 범위를 지울 변수(자동 범위로 돌림, 덮어쓰기보다 먼저)"},
         "limits": {"type": "array", "maxItems": MAX_BOUNDS, "items": _LIMIT_ITEM,
-                   "description": "사용자 절대 한계(최적화기가 범위를 옮겨도 넘지 않는 선, 한쪽만 줄 수 있음)"},
-        "clear_limits": {**_KEY_LIST, "description": "절대 한계를 지울 키(모델 한계만)"},
+                   "description": "사용자 절대 한계(탐색 방법이 범위를 옮겨도 넘지 않는 선, 한쪽만 줄 수 있음)"},
+        "clear_limits": {**_KEY_LIST, "description": "절대 한계를 지울 변수(모델 한계만)"},
     }),
     hints=_hints(INVALID_INPUT=("fit_key_options",), CONFLICT=("project_overview",)),
     description=(
-        "단계: 4. 해석 계획(R1, 기대 해시 필수). 재료 키의 탐색 범위(bounds)·절대 한계(limits)를 지금 프로젝트 값에 병합"
-        "한다(clear_* 먼저, 그다음 덮어쓰기; 준 키만 바뀜). 쓰기 전에 모두 검사하고 하나라도 틀리면(모르는 키·하한≥상한·"
-        "모델 한계 밖·초기값이 범위 밖) 아무것도 쓰지 않는다. 기본 탐색 범위는 초기값(기준값) ×0.5~×2(비율 계수) 또는 "
-        "±0.3(몫 계수)이다. 기본과 다른 범위·한계는 허용되지만 결과 요약에 NONDEFAULT_BOUNDS:<key>로 표시된다(사람이 "
-        "검토). 분류된 재료는 카탈로그 물리 한계가 기본 절대 한계다: 범위·초기값이 그 밖이면 INVALID_INPUT, 절대 한계를 "
-        "카탈로그보다 넓히면 POLICY_DENIED PLAUSIBILITY_LIMIT(사람만 — request_human_action). 카탈로그·이력 범위를 "
-        "source로 적용하면 출처가 남고 NONDEFAULT_BOUNDS로 표시된다. data: bounds[{key, unit, lower, upper, initial, "
-        "source, log, limit_lower, limit_upper, limit_origin, origin, nondefault}](바꾼 키), changed[], "
-        "flags[NONDEFAULT_BOUNDS:<key>], manifest_hash(다음 쓰기에 그대로), project_root. 키는 fit_key_options에서 "
+        "화면: 4. 해석 계획 › 최적화(R1, 기대 해시 필수). 피팅 변수의 탐색 범위(bounds)·절대 한계(limits)를 지금 프로젝트 값에 "
+        "병합한다(clear_* 먼저, 그다음 덮어쓰기; 준 변수만 바뀜). 쓰기 전에 모두 검사하고 하나라도 틀리면(모르는 변수·"
+        "하한≥상한·모델 한계 밖·초기값이 범위 밖) 아무것도 쓰지 않는다. 기본 탐색 범위는 초기값(기준값) ×0.5~×2(비율 "
+        "계수) 또는 ±0.3(비중 계수)이다. 기본과 다른 범위·한계는 허용되지만 결과 요약에 NONDEFAULT_BOUNDS:<key>로 "
+        "표시된다(사람이 검토). 종류가 지정된 재료는 참고값표의 물리 한계가 기본 절대 한계다: 범위·초기값이 그 밖이면 "
+        "INVALID_INPUT, 절대 한계를 참고값표보다 넓히면 POLICY_DENIED PLAUSIBILITY_LIMIT(사람만 가능 — "
+        "request_human_action). 참고값표·과거 피팅 기록의 범위를 source로 적용하면 출처가 남고 NONDEFAULT_BOUNDS로 "
+        "표시된다. data: bounds[{key, unit, lower, upper, initial, "
+        "source, log, limit_lower, limit_upper, limit_origin, origin, nondefault}](바꾼 변수), changed[], "
+        "flags[NONDEFAULT_BOUNDS:<key>], manifest_hash(다음 쓰기에 그대로), project_root. 변수는 fit_key_options에서 "
         "고른다."))
 
 
@@ -451,13 +452,13 @@ def _source_issue(app: Any, m: Any, key: str, source: str, lower: float, upper: 
     """`bounds[].source`가 catalog·history면 그 범위가 정말 카탈로그 range·이력 제안 범위인지(상대 1e-6). 문제가 없으면 ""."""
     fid, e = _entry(app, m, key)
     if not fid:
-        return f"{key}: 재료가 분류되지 않아 {source} 범위가 없다 — source manual로 주세요"
+        return f"{key}: 재료 종류가 지정되지 않아 {source} 범위가 없습니다. source manual로 주세요"
     if source == "catalog":
         if e is None or e.ratio_to:
-            return f"{key}: {fid}에 이 파라미터의 카탈로그 범위가 없다(비 항목 포함) — source manual"
+            return f"{key}: {fid}에 이 파라미터의 참고값표 범위가 없습니다(비율 항목 포함). source manual로 주세요"
         if not (_close(lower, float(e.range[0])) and _close(upper, float(e.range[1]))):
-            return (f"{key}: 카탈로그 범위 [{float(e.range[0]):g}, {float(e.range[1]):g}]와 다르다 — 그대로 쓰거나 "
-                    "source manual")
+            return (f"{key}: 참고값표 범위 [{float(e.range[0]):g}, {float(e.range[1]):g}]와 다릅니다. 그대로 쓰거나 "
+                    "source manual로 주세요")
         return ""
     kn = getattr(app, "knowledge", None)
     param = key.partition(".")[2]
@@ -469,9 +470,9 @@ def _source_issue(app: Any, m: Any, key: str, source: str, lower: float, upper: 
             stat = None
     lo, hi = (getattr(stat, "lower", None), getattr(stat, "upper", None)) if stat is not None else (None, None)
     if lo is None or hi is None:
-        return f"{key}: {fid} 피팅 이력 제안 범위가 없다 — source manual"
+        return f"{key}: {fid} 과거 피팅 기록의 제안 범위가 없습니다. source manual로 주세요"
     if not (_close(lower, float(lo)) and _close(upper, float(hi))):
-        return f"{key}: 이력 제안 범위 [{float(lo):g}, {float(hi):g}]와 다르다 — 그대로 쓰거나 source manual"
+        return f"{key}: 과거 피팅 기록의 제안 범위 [{float(lo):g}, {float(hi):g}]와 다릅니다. 그대로 쓰거나 source manual로 주세요"
     return ""
 
 
@@ -489,8 +490,8 @@ def _refuse_wider_limits(app: Any, m: Any, limits: Sequence[Mapping[str, Any]]) 
             src = ", ".join(e.limit_src or e.src)
             raise guard.GuardError(
                 ErrorCode.POLICY_DENIED,
-                f"{k}: 절대 한계를 카탈로그 물리 한계 [{lo:g} ~ {hi:g}]({fid}, 출처 {src or '-'})보다 넓힐 수 없다 — "
-                "에이전트는 카탈로그 한계를 넘는 값을 쓰지 않는다. 정말 필요하면 사람에게 근거와 함께 요청하세요",
+                f"{k}: 절대 한계를 참고값표의 물리 한계 [{lo:g} ~ {hi:g}]({fid}, 출처 {src or '-'})보다 넓힐 수 없습니다. "
+                "에이전트는 참고값표의 한계를 넘는 값을 쓰지 않습니다. 정말 필요하면 사람에게 근거와 함께 요청하세요",
                 hint=("request_human_action",), retryable=False,
                 detail=(("reason", "PLAUSIBILITY_LIMIT"), ("key", k), ("catalog_limit", f"{lo:g} ~ {hi:g}"),
                         ("limit_src", src)))
@@ -501,8 +502,8 @@ def _refuse_wider_limits(app: Any, m: Any, limits: Sequence[Mapping[str, Any]]) 
 def _existing_recipe(app: Any, raw: object, path: str) -> str:
     rel = recipe_rel(raw, path)
     if not app.project_files.exists(rel):
-        raise MatfitError(ErrorCode.NOT_FOUND, f"레시피 없음: {rel}",
-                          issues=(Issue(ErrorCode.NOT_FOUND, path, f"파일 없음: {rel}"),))
+        raise MatfitError(ErrorCode.NOT_FOUND, f"계획 파일을 찾을 수 없습니다: {rel}",
+                          issues=(Issue(ErrorCode.NOT_FOUND, path, f"파일을 찾을 수 없습니다: {rel}"),))
     return rel
 
 
@@ -515,26 +516,27 @@ def _plan_validate(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 PLAN_VALIDATE = ToolSpec(
-    name="plan_validate", title="계획 검증·비용 추정", tier=Tier.R0, since=SINCE, handler=_plan_validate, core=True,
+    name="plan_validate", title="계획 검사·비용 추정", tier=Tier.R0, since=SINCE, handler=_plan_validate, core=True,
     input_schema=object_schema({
         "recipe_path": {"type": "string", "maxLength": RECIPE_PATH_MAX,
-                        "description": "프로젝트 상대 레시피 경로 recipes/<이름>.yaml(plan_draft 결과의 recipe_path)"},
-        "profile_id": id_prop("실행 프로필 ID(생략하면 레시피 → 프로젝트 기본 → 서버 기본)"),
+                        "description": "프로젝트 안의 계획 파일 경로 recipes/<이름>.yaml(plan_draft 결과의 recipe_path)"},
+        "profile_id": id_prop("솔버 실행 설정 ID(생략하면 계획 파일 → 프로젝트 기본 → 서버 기본)"),
         "case_ids": {"type": "array", "maxItems": MAX_CASE_IDS, "items": {"type": "string", "maxLength": 80},
-                     "description": "model_only에서 모델을 만들 케이스(생략 = 계획 케이스 전부)"},
+                     "description": "model_only(모델 생성만)에서 모델을 만들 케이스(생략 = 계획 케이스 전부)"},
         "mode": {"type": "string", "enum": ["recipe", "model_only"], "default": "recipe",
-                 "description": "recipe = 최적화 실행, model_only = 모델 생성만(잡 0)"}}, ["recipe_path"]),
+                 "description": "recipe = 최적화 실행, model_only = 모델 생성만(해석 0건)"}}, ["recipe_path"]),
     hints=_hints(NOT_FOUND=("plan_draft",), INVALID_INPUT=("plan_draft",)),
     description=(
-        "단계: 4. 해석 계획(읽기, 제출 전 확인). 레시피를 제출과 똑같이 컴파일해 본다(파일·실행을 만들지 않음). "
-        "data: valid(컴파일 성공), issues[{code, path, message, severity}](실패면 오류 목록, 성공이면 경고), "
-        "recipe_sha256, plan_hash, profile_id, stages[{stage_id, kind, test_id, cases, keys, max_evaluations, wave, "
-        "optimizer, objective_id, gate_profile, gate_policy}], estimate{jobs(솔버 잡 수), job_s, est_wall_s(예상 "
-        "벽시계, 같은 프로필 기록이 없으면 null·basis no_history)}, policy{verdict: allowed|needs_approval|denied, "
-        "reasons}(에이전트 정책 미리보기 — needs_approval이면 run_submit이 사람 승인을 요청한다), flags(NONDEFAULT_GATE·"
+        "화면: 4. 해석 계획 › 최적화(읽기, 실행 요청 전 확인). 계획 파일을 실행 요청과 똑같이 검사해 본다(파일·실행을 만들지 않음). "
+        "data: valid(검사 통과), issues[{code, path, message, severity}](실패면 오류 목록, 성공이면 경고), "
+        "recipe_sha256(계획 파일 식별값), plan_hash, profile_id, stages[{stage_id, kind, test_id, cases, keys 피팅 변수, "
+        "max_evaluations 최대 시도 횟수, wave 실행 차례, optimizer 탐색 방법, objective_id, gate_profile 합격 기준 세트, "
+        "gate_policy 기준 미달 시 동작}], estimate{jobs(솔버 해석 수), job_s, est_wall_s(예상 소요 시간, 같은 설정의 "
+        "기록이 없으면 null·basis no_history)}, policy{verdict: allowed|needs_approval|denied, reasons}(에이전트 허용 "
+        "기준 미리보기 — needs_approval이면 run_submit이 사람 승인을 요청한다), flags(NONDEFAULT_GATE·"
         "NONDEFAULT_OBJECTIVE·NONDEFAULT_END_TIME:<case>·NONDEFAULT_BOUNDS:<key> = 기본값과 다른 설정, STALE_RECIPE:<case>"
-        " = 시험 레시피 재확정 필요). valid=false는 오류가 아니다: issues를 보고 plan_draft·bounds_set 등으로 고친 뒤 "
-        "다시 부른다. 게이트·목적함수 플래그는 사람이 바꾼 합격 기준이라는 뜻(에이전트가 바꿀 수 없음)."))
+        " = 시험 레시피를 다시 확정해야 함). valid=false는 오류가 아니다: issues를 보고 plan_draft·bounds_set 등으로 고친 뒤 "
+        "다시 부른다. 합격 기준·목적함수 플래그는 사람이 바꾼 합격 기준이라는 뜻(에이전트가 바꿀 수 없음)."))
 
 
 # ---------------------------------------------------------------- plan_draft (R1, core)
@@ -553,35 +555,35 @@ def _stage_drafts(app: Any, m: Any, stages: Sequence[Mapping[str, Any]]) -> list
         p = f"stages.{i}"
         sid, test = str(s["stage_id"]), str(s["test"])
         if not USER_ID_RE.fullmatch(sid):
-            bad(f"{p}.stage_id", f"Stage ID 형식(^[a-z0-9][a-z0-9_-]{{0,63}}$)이 아니다: {sid!r}")
+            bad(f"{p}.stage_id", f"단계 ID 형식(^[a-z0-9][a-z0-9_-]{{0,63}}$)이 아닙니다: {sid!r}")
         if not PLUGIN_REF_RE.fullmatch(test) or test not in tests:
-            bad(f"{p}.test", f"등록되지 않은 시험: {test!r} (registry_list kind=test)")
+            bad(f"{p}.test", f"등록되지 않은 시험입니다: {test!r} (registry_list kind=test)")
         keys = PB._keys_text(s["material_keys"])
         if not keys:
-            bad(f"{p}.material_keys", "피팅 키가 없다(쉼표 목록) — fit_key_options에서 고르세요")
+            bad(f"{p}.material_keys", "피팅 변수가 없습니다(쉼표 목록) — fit_key_options에서 고르세요")
         for k in keys:
             if not MATERIAL_KEY_RE.fullmatch(k):
-                bad(f"{p}.material_keys", f"재료 키 형식(<재료>.<파라미터>)이 아니다: {k!r}")
+                bad(f"{p}.material_keys", f"피팅 변수 형식(<재료>.<파라미터>)이 아닙니다: {k!r}")
         cases = PB._keys_text(s.get("cases") or "")
         for c in cases:
             if c not in case_ids:
-                bad(f"{p}.cases", f"프로젝트에 없는 케이스: {c!r}")
+                bad(f"{p}.cases", f"프로젝트에 없는 케이스입니다: {c!r}")
         opt = s.get("optimizer") or None
         if opt is not None and opt not in optimizers:
-            bad(f"{p}.optimizer", f"등록되지 않은 최적화기: {opt!r} (registry_list kind=optimizer)")
+            bad(f"{p}.optimizer", f"등록되지 않은 탐색 방법입니다: {opt!r} (registry_list kind=optimizer)")
         lock_out = str(s.get("lock_output") or "")
         if lock_out and not USER_ID_RE.fullmatch(lock_out):
-            bad(f"{p}.lock_output", f"Lock 출력 이름 형식이 아니다: {lock_out!r}")
+            bad(f"{p}.lock_output", f"넘길 값 이름(lock_output) 형식이 아닙니다: {lock_out!r}")
         lock_from = str(s.get("lock_from") or "")
         if lock_from and not LOCK_FROM_RE.fullmatch(lock_from):
-            bad(f"{p}.lock_from", f"Lock 참조는 <앞 Stage ID>.<Lock 출력>이어야 한다: {lock_from!r}")
+            bad(f"{p}.lock_from", f"앞 단계 확정값 받기(lock_from)는 <앞 단계 ID>.<넘길 값 이름> 형식이어야 합니다: {lock_from!r}")
         n_eval = s.get("max_evaluations")
         out.append(PB.StageDraft(
             stage_id=sid, test=test, cases=cases, material_keys=keys,
             max_evaluations=None if n_eval is None else int(n_eval), optimizer=opt, parallel=bool(s.get("parallel")),
             lock_output=lock_out, lock_from=lock_from, lock_confirmation=str(s.get("lock_confirmation") or "auto")))
     if issues:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"plan_draft Stage 입력 오류 {len(issues)}건: {issues[0].message}",
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"plan_draft 단계 입력에 문제가 {len(issues)}건 있습니다: {issues[0].message}",
                           issues=tuple(issues))
     return out
 
@@ -590,9 +592,9 @@ def _read_yaml(app: Any, rel: str, path: str) -> dict[str, Any]:
     try:
         data = yaml.safe_load(app.project_files.read_bytes(rel).decode("utf-8-sig"))
     except (MatfitError, UnicodeDecodeError, yaml.YAMLError) as e:
-        raise invalid(path, f"레시피를 읽을 수 없다: {rel}: {getattr(e, 'message', e)}") from None
+        raise invalid(path, f"계획 파일을 읽을 수 없습니다: {rel}: {getattr(e, 'message', e)}") from None
     if not isinstance(data, dict):
-        raise invalid(path, f"레시피 형식이 아니다(mapping 아님): {rel}")
+        raise invalid(path, f"계획 파일 형식이 아닙니다(mapping 아님): {rel}")
     return data
 
 
@@ -606,7 +608,7 @@ def _plan_package(app: Any, m: Any, case_ids: Sequence[str], base: Mapping[str, 
     pick = links.plan_package(case_ids) if links is not None else None
     if pick is not None and pick.conflict:
         used = ", ".join(f"{pid}({', '.join(cs)})" for pid, cs in pick.cases.items())
-        raise invalid("stages", f"Stage 케이스의 시험 레시피 PKG가 서로 다르다: {used} — 한 계획은 PKG 하나만 쓴다(같은 "
+        raise invalid("stages", f"단계의 케이스에 확정된 시험 레시피의 PKG가 서로 다릅니다: {used}. 한 계획은 PKG 하나만 씁니다(같은 "
                                 "PKG로 확정한 케이스만 고르세요)", INVALID_HINTS)
     if pick is not None and pick.package_id is not None:
         return str(pick.package_id)
@@ -615,23 +617,23 @@ def _plan_package(app: Any, m: Any, case_ids: Sequence[str], base: Mapping[str, 
     if isinstance(base_pkg, str) and m.package(base_pkg) is not None:
         return base_pkg
     if not m.packages:
-        raise invalid("stages", "프로젝트에 PKG가 없다", INVALID_HINTS)
+        raise invalid("stages", "프로젝트에 PKG가 없습니다", INVALID_HINTS)
     return str(m.packages[0].package_id)
 
 
 def _plan_draft(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     recipe_id = str(args["recipe_id"])
     if not RECIPE_ID_RE.fullmatch(recipe_id):
-        raise invalid("recipe_id", f"레시피 ID 형식(^[a-z0-9][a-z0-9_-]{{0,39}}$)이 아니다: {recipe_id!r}")
+        raise invalid("recipe_id", f"계획 파일 ID(recipe_id) 형식(^[a-z0-9][a-z0-9_-]{{0,39}}$)이 아닙니다: {recipe_id!r}")
     stages_in = list(args["stages"])
     if not stages_in:
-        raise invalid("stages", "Stage가 하나 이상 있어야 한다")
+        raise invalid("stages", "단계가 하나 이상 있어야 합니다")
     exp_sha = args.get("expected_recipe_sha256") or None
     if exp_sha is not None and not SHA_RE.fullmatch(exp_sha):
-        raise invalid("expected_recipe_sha256", "64자리 hex(소문자) recipe_sha256이어야 한다")
+        raise invalid("expected_recipe_sha256", "64자리 소문자 16진수(recipe_sha256)여야 합니다")
     profile = args.get("execution_profile") or None
     if profile is not None and not USER_ID_RE.fullmatch(profile):
-        raise invalid("execution_profile", f"실행 프로필 ID 형식이 아니다: {profile!r}")
+        raise invalid("execution_profile", f"솔버 실행 설정 ID 형식이 아닙니다: {profile!r}")
     with guard.write_project(ctx, args) as app:
         ps = app.project_service
         m = ps.load()
@@ -649,11 +651,11 @@ def _plan_draft(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         if not created:
             current = sha256_bytes(files.read_bytes(rel))
             if exp_sha is None:
-                raise _recipe_conflict("recipe_exists", f"레시피 {rel}이 이미 있다 — 덮어쓰려면 plan_validate로 받은 "
+                raise _recipe_conflict("recipe_exists", f"계획 파일 {rel}이 이미 있습니다. 덮어쓰려면 plan_validate로 받은 "
                                        "recipe_sha256을 expected_recipe_sha256에 주세요", app, path=rel,
                                        current_sha256=current)
             if exp_sha != current:
-                raise _recipe_conflict("recipe_changed", f"레시피 {rel}이 그사이 바뀌었다 — plan_validate로 다시 "
+                raise _recipe_conflict("recipe_changed", f"계획 파일 {rel}이 그사이 바뀌었습니다. plan_validate로 다시 "
                                        "읽으세요", app, path=rel, expected_sha256=exp_sha, current_sha256=current)
             try:
                 old_rev = _read_yaml(app, rel, "recipe_id").get("revision")
@@ -667,7 +669,7 @@ def _plan_draft(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             rows = tuple(Issue(ErrorCode.INVALID_INPUT,
                                "execution_profile" if row == PB.RECIPE_ISSUE_ROW else f"stages.{row}", msg)
                          for row, msg in issues)
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 초안 문제 {len(rows)}건: {rows[0].message}", issues=rows)
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 초안에 문제가 {len(rows)}건 있습니다: {rows[0].message}", issues=rows)
         text = PB.recipe_yaml(recipe)
         ref = ps.save_recipe(rel, text)
         if ctx.call_info is not None:
@@ -690,47 +692,47 @@ def _plan_draft(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 _STAGE_ITEM = {
     "type": "object", "additionalProperties": False, "required": ["stage_id", "test", "material_keys"],
     "properties": {
-        "stage_id": {"type": "string", "maxLength": 64, "description": "Stage ID(소문자·숫자·_·-)"},
+        "stage_id": {"type": "string", "maxLength": 64, "description": "단계 ID(소문자·숫자·_·-)"},
         "test": {"type": "string", "maxLength": 80, "description": "시험 ID(예 bending.3point@1, registry_list)"},
         "material_keys": {"type": "string", "maxLength": 1000,
-                          "description": "피팅 키 쉼표 목록(예 \"emc.static_e, die.static_e\", fit_key_options)"},
+                          "description": "피팅 변수 쉼표 목록(예 \"emc.static_e, die.static_e\", fit_key_options)"},
         "cases": {"type": "string", "maxLength": 2000,
                   "description": "케이스 ID 쉼표 목록(생략·\"\" = 그 시험의 fit 케이스 전부, 산포 대표 케이스 제외)"},
         "max_evaluations": {"type": "integer", "minimum": 1, "maximum": MAX_EVALUATIONS,
-                            "description": "평가 수(생략 = max(12, 키 수 × 10))"},
+                            "description": "최대 시도 횟수(생략 = max(12, 변수 수 × 10))"},
         "optimizer": {"type": "string", "maxLength": 80,
-                      "description": "최적화기 ID(생략 = adaptive_lhs@3, registry_list kind=optimizer)"},
-        "parallel": {"type": "boolean", "description": "앞 Stage와 같은 Wave에서 병렬(첫 Stage는 안 됨)"},
-        "lock_output": {"type": "string", "maxLength": 64, "description": "이 Stage가 내는 Lock 이름(뒤 Stage가 받음)"},
-        "lock_from": {"type": "string", "maxLength": 200, "description": "받을 Lock: <앞 Stage ID>.<lock_output>"},
+                      "description": "탐색 방법 ID(생략 = adaptive_lhs@3 적응형 LHS, registry_list kind=optimizer)"},
+        "parallel": {"type": "boolean", "description": "앞 단계와 동시에 실행(같은 실행 차례, 첫 단계는 안 됨)"},
+        "lock_output": {"type": "string", "maxLength": 64, "description": "이 단계가 뒤 단계에 넘길 값의 이름(뒤 단계가 받음)"},
+        "lock_from": {"type": "string", "maxLength": 200, "description": "앞 단계 확정값 받기: <앞 단계 ID>.<lock_output>"},
         "lock_confirmation": {"type": "string", "enum": ["auto", "manual"],
-                              "description": "Lock 확정: auto(게이트 통과면 자동), manual(사람·run_confirm_lock)"}}}
+                              "description": "결과 확정 방식: auto 자동 확정(합격 판정이 통과면), manual 검토 후 확정(사람 또는 run_confirm_lock)"}}}
 
 PLAN_DRAFT = ToolSpec(
-    name="plan_draft", title="계획 초안 레시피", tier=Tier.R1, since=SINCE, handler=_plan_draft, core=True,
+    name="plan_draft", title="계획 파일 초안", tier=Tier.R1, since=SINCE, handler=_plan_draft, core=True,
     input_schema=with_hash({
         "recipe_id": {"type": "string", "maxLength": RECIPE_ID_MAX,
-                      "description": "레시피 ID(소문자·숫자·_·-, ≤40) → recipes/agent_<recipe_id>.yaml"},
+                      "description": "계획 파일 ID(소문자·숫자·_·-, ≤40) → recipes/agent_<recipe_id>.yaml"},
         "stages": {"type": "array", "maxItems": MAX_STAGES, "items": _STAGE_ITEM,
-                   "description": "Stage 1~8개(순서 = 실행 순서)"},
+                   "description": "단계 1~8개(순서 = 실행 순서)"},
         "base_recipe": {"type": "string", "maxLength": RECIPE_PATH_MAX,
-                        "description": "seed·validation·재료 모델·메쉬를 가져올 레시피 recipes/…(Stage·게이트·목적함수·"
-                                       "발행은 가져오지 않음)"},
-        "execution_profile": id_prop("레시피 실행 프로필(생략 = base_recipe → 프로젝트 기본)"),
+                        "description": "seed·validation·재료 모델·메쉬를 가져올 계획 파일 recipes/…(단계·합격 기준·목적함수·"
+                                       "내보내기 설정은 가져오지 않음)"},
+        "execution_profile": id_prop("계획 파일의 솔버 실행 설정(생략 = base_recipe → 프로젝트 기본)"),
         "expected_recipe_sha256": {"type": "string", "maxLength": SHA_LEN,
-                                   "description": "같은 recipe_id 파일이 이미 있을 때만: 덮어쓸 파일의 recipe_sha256"},
+                                   "description": "같은 recipe_id 파일이 이미 있을 때만: 덮어쓸 계획 파일의 recipe_sha256"},
     }, ["recipe_id", "stages"]),
     hints=_hints(INVALID_INPUT=INVALID_HINTS, NOT_FOUND=("plan_validate",), CONFLICT=("project_overview",)),
     description=(
-        "단계: 4. 해석 계획(R1, 기대 해시 필수). Stage 초안으로 레시피 recipes/agent_<recipe_id>.yaml을 만들거나 덮어쓰고 "
-        "바로 검증한다. 합격 기준은 사람만 바꾼다: Stage의 gate·gate_policy·gate_profile·objective와 publish는 입력에 "
-        "없고(주면 INVALID_INPUT) 시험 종류 기본 목적함수·게이트 프로필, 게이트 정책 stop, 발행 manual을 쓴다 — 바꿔야 "
-        "하면 request_human_action(kind change_acceptance). 생략 기본: cases = 그 시험 fit 케이스, max_evaluations = "
-        "max(12, 키 수×10), optimizer = adaptive_lhs@3, PKG = 케이스의 확정 시험 레시피 PKG. 같은 파일이 있으면 "
-        "expected_recipe_sha256이 맞아야 덮어쓴다(없으면 CONFLICT recipe_exists, 다르면 recipe_changed). data: "
-        "recipe_path, recipe_id, revision, created, recipe_sha256, valid, issues, package_id, stages, estimate, flags"
-        "(plan_validate와 같은 뜻), manifest_hash(그대로 — 레시피는 project.json 밖), project_root. valid=false면 "
-        "issues를 보고 고쳐 다시 부른다. 제출은 run_submit."))
+        "화면: 4. 해석 계획 › 최적화(R1, 기대 해시 필수). 단계 초안으로 계획 파일 recipes/agent_<recipe_id>.yaml을 만들거나 "
+        "덮어쓰고 바로 검사한다. 합격 기준은 사람만 바꾼다: 단계의 gate·gate_policy·gate_profile·objective와 publish는 "
+        "입력에 없고(주면 INVALID_INPUT) 시험 종류 기본 목적함수·합격 기준 세트, 기준 미달 시 멈춤(stop), 내보내기 "
+        "manual(수동)을 쓴다 — 바꿔야 하면 request_human_action(kind change_acceptance). 생략 기본: cases = 그 시험의 "
+        "fit 케이스, max_evaluations = max(12, 변수 수×10), optimizer = adaptive_lhs@3, PKG = 케이스에 확정된 시험 "
+        "레시피의 PKG. 같은 파일이 있으면 expected_recipe_sha256이 맞아야 덮어쓴다(없으면 CONFLICT recipe_exists, "
+        "다르면 recipe_changed). data: recipe_path, recipe_id, revision, created, recipe_sha256, valid, issues, "
+        "package_id, stages, estimate, flags(plan_validate와 같은 뜻), manifest_hash(그대로 — 계획 파일은 프로젝트 "
+        "파일 밖), project_root. valid=false면 issues를 보고 고쳐 다시 부른다. 실행 요청은 run_submit."))
 
 PLAN_TOOLS: tuple[ToolSpec, ...] = (FIT_KEY_OPTIONS, BOUNDS_SET, PLAN_DRAFT, PLAN_VALIDATE)
 

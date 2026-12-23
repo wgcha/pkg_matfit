@@ -26,9 +26,9 @@ from ap_pkg_matfit.ui.pkg_preview import fmt_mm, overlap_targets
 from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable  # noqa: E402 - 예전 import 경로 호환
 
 MODE_LABELS = {"auto": "자동", "elastic": "탄성 MAT_001", "plastic": "탄소성 MAT_024",
-               "plastic_erosion": "탄소성+EROSION"}
+               "plastic_erosion": "탄소성+파단(요소 삭제)"}
 IMPACTOR_LABELS = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane", "custom": "사용자"}
-DEFAULT_TEXT = "기본(프로필)"
+DEFAULT_TEXT = "기본(솔버 실행 설정)"
 JIG_MATERIAL_LABELS = {"steel": "Steel(탄성)", "aluminum": "Al(탄성)", "rigid": "강체"}
 
 
@@ -45,7 +45,7 @@ def kind_of(test_id: str) -> str:
     return test_id if test_id in jig_groups() else ""
 
 
-_ZERO = "지그 값 0은 프로필 기본값"
+_ZERO = "지그 값 0은 솔버 실행 설정 기본값"
 JIG_ZERO_HINT = f"{_ZERO}입니다."
 
 
@@ -199,7 +199,7 @@ class PackageEditor(QWidget):
             sp.setMaximumWidth(180)
         self.total_label = QLabel("")
         theme.muted(self.total_label)
-        self.table = theme.Table(["층", "이름", "두께 [mm]", "재료 키", "재료 모델"], "층이 없습니다.")
+        self.table = theme.Table(["층", "이름", "두께 [mm]", "재료 이름", "재료 모델"], "층이 없습니다.")
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed)
         self.table.verticalHeader().setDefaultSectionSize(32)
@@ -258,12 +258,12 @@ class PackageEditor(QWidget):
         lay.addLayout(self.form)
         lay.addWidget(self.block_box)
         hint = QLabel("재료 모델: 자동은 재료 계수로 결정, 탄성은 *MAT_001, 탄소성은 *MAT_024, "
-                      "탄소성+EROSION은 *MAT_024 + *MAT_ADD_EROSION. 같은 재료 키의 층은 같은 모델이어야 합니다.")
+                      "탄소성+파단(요소 삭제)은 *MAT_024 + *MAT_ADD_EROSION. 같은 재료 이름의 층은 같은 모델이어야 합니다.")
         hint.setWordWrap(True)
         theme.muted(hint)
         self.layer_hint = QLabel("층 1 = 아래(놓이는 블록 윗면에 닿는 층, 블록 1은 PCB). 층 수는 블록 표의 '층 수' 칸으로 "
                                  "바꿉니다. 블록 안 층은 지금처럼 접합(절점 공유), 블록 사이만 TIED. 층 이름은 PKG 전체에서 "
-                                 "유일, 같은 재료 키는 블록이 달라도 같은 재료 모델.")
+                                 "유일, 같은 재료 이름은 블록이 달라도 같은 재료 모델.")
         self.layer_hint.setWordWrap(True)
         theme.muted(self.layer_hint)
         self.layer_hint.setVisible(False)
@@ -1336,7 +1336,7 @@ class BendMethodEditor(QWidget):
             self.test_combo.addItem(k.label if k is not None else tid, tid)
         self.mesh_label = QLabel("")
         theme.muted(self.mesh_label)
-        self.mesh_label.setToolTip("메쉬 설정(mesh_id)은 시험 레시피에 고정입니다(실행 계획의 메쉬와 같아야 합니다).")
+        self.mesh_label.setToolTip("메쉬 설정은 시험 레시피에 고정입니다(실행 계획의 메쉬와 같아야 합니다).")
         self.jig_groups = jig_groups(lambda t: t in self.tests)
         self.spins: dict[str, dict[str, QDoubleSpinBox]] = {}
         self.groups: dict[str, QGroupBox] = {}
@@ -1448,7 +1448,7 @@ class BendMethodEditor(QWidget):
                 getattr(c, f) is not None for f in ("jig_profile_id", "jig_overrides", "support_material",
                                                     "punch_material", "friction_static", "friction_dynamic",
                                                     "friction_decay"))]
-            self.warn_label.setText(f"⚠ 조건 {', '.join(own)}에 v1에서 옮긴 별도 지그·마찰 값이 있습니다(이 칸보다 우선)."
+            self.warn_label.setText(f"⚠ 조건 {', '.join(own)}에 예전 버전 프로젝트에서 옮긴 별도 지그·마찰 값이 있습니다(이 칸보다 우선)."
                                     if own else "")
             self.warn_label.setVisible(bool(own))
             self._show_group(method.test_id)

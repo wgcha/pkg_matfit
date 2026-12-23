@@ -50,7 +50,7 @@ PROJECT_FILE = "project.json"
 LOCK_TIMEOUT_S = 5.0               # 프로젝트 잠금 대기 상한(단계 20 A2 §9.6): GUI·CLI·에이전트의 모든 저장 공통
 PROJECT_SCHEMA = 2                 # 이 버전이 읽고 쓰는 프로젝트 스키마(단계 18 D3: 시험 레시피 = 방법 × PKG 조합)
 V1_SCHEMA = 1                      # 예전 프로젝트(v1): 열기 전에 v2 복사본으로 변환한다(`application/migrate_v1.py`)
-MIGRATION_REQUIRED_MSG = "v1 프로젝트 — v2 복사본으로 변환해야 엽니다"
+MIGRATION_REQUIRED_MSG = "예전 버전 프로젝트 — 새 형식 사본으로 변환해야 엽니다"
 NORMALIZED_DIR = "inputs/normalized"
 EXECUTION_OVERRIDE_DIR = "config/profiles/execution"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -147,7 +147,7 @@ def check_schema(schema: object) -> None:
     if schema == V1_SCHEMA and not isinstance(schema, bool):
         raise MatfitError(ErrorCode.MIGRATION_REQUIRED, MIGRATION_REQUIRED_MSG)
     raise MatfitError(ErrorCode.INVALID_INPUT,
-                      f"알 수 없는 프로젝트 스키마: {schema}(이 버전은 {PROJECT_SCHEMA}까지 읽음)")
+                      f"알 수 없는 프로젝트 파일 형식 버전: {schema}(이 버전은 {PROJECT_SCHEMA}까지 읽음)")
 
 
 def _invalid(msg: str, path: str = "") -> MatfitError:
@@ -404,7 +404,7 @@ class ProjectService:
         current = self._current_hash()
         if current != expected_hash:
             raise MatfitError(ErrorCode.CONFLICT,
-                              "project.json이 기대 해시와 다르다(그사이 다른 곳에서 바뀜) — project_overview로 다시 읽으세요",
+                              "그사이 GUI 등에서 프로젝트가 바뀌었습니다. 다시 읽은 뒤 하세요(project.json이 기대한 것과 다름)",
                               retryable=False,
                               detail=(("reason", "hash_mismatch"), ("expected_hash", str(expected_hash)),
                                       ("current_hash", current), ("path", PROJECT_FILE),
@@ -425,7 +425,7 @@ class ProjectService:
         (코드 버그 방지 — v1은 변환기만 쓴다)."""
         if manifest.schema_version != PROJECT_SCHEMA:
             raise MatfitError(ErrorCode.INVALID_STATE,
-                              f"프로젝트 스키마 {manifest.schema_version}로 저장할 수 없다(이 버전은 {PROJECT_SCHEMA})")
+                              f"프로젝트 파일 형식 버전 {manifest.schema_version}로 저장할 수 없다(이 버전은 {PROJECT_SCHEMA})")
         with self.hold_lock():
             if expected_hash is not None:
                 self._check_hash(expected_hash)
@@ -460,7 +460,7 @@ class ProjectService:
         parts = rel.replace("\\", "/").split("/")
         if (len(parts) < 2 or parts[0] != "recipes" or any(p in ("", ".", "..") for p in parts)
                 or ":" in rel or not parts[-1].lower().endswith((".yaml", ".yml", ".json"))):
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"레시피는 recipes/ 아래 .yaml/.yml/.json으로만 저장한다: {rel}")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 파일은 recipes/ 아래 .yaml/.yml/.json으로만 저장한다: {rel}")
         return self._files.write_bytes_atomic("/".join(parts), text.encode("utf-8"), kind="recipe")
 
     # -------------------------------------------------------------- 데이터셋
@@ -563,7 +563,7 @@ class ProjectService:
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
-            raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 데이터셋 없음")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 시험 데이터 없음")
         meta_rel = dataset_meta_path(case.dataset_id)
         meta = json.loads(self._files.read_bytes(meta_rel))
         base = meta_rel.rsplit("/", 1)[0]
@@ -598,7 +598,7 @@ class ProjectService:
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
-            raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 데이터셋 없음")
+            raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 시험 데이터 없음")
         return load_observation(self._files, dataset_meta_path(case.dataset_id))
 
     # -------------------------------------------------------------- 케이스·편집
@@ -692,7 +692,7 @@ class ProjectService:
             return ""
         parts = [f"{rel.split('/')[-1]}: {', '.join(st)}" for rel, st, _ in self.last_recipe_refs]
         empty = [s for _, _, e in self.last_recipe_refs for s in e]
-        note = " 레시피 단계에서도 뺐습니다(" + "; ".join(parts) + ")."
+        note = " 계획 파일의 단계에서도 뺐습니다(" + "; ".join(parts) + ")."
         if empty:
             note += f" 단계 {', '.join(empty)}에는 케이스가 없으니 실행 전에 케이스를 넣으세요."
         return note
@@ -766,7 +766,7 @@ class ProjectService:
         except MatfitError as e:
             issues.extend(e.issues or (Issue(e.code, "package", e.message),))
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "패키지 검증 실패: " + "; ".join(i.message for i in issues),
+            raise MatfitError(ErrorCode.INVALID_INPUT, "패키지 검사 실패: " + "; ".join(i.message for i in issues),
                               issues=tuple(issues))
 
         def fn(m: ProjectManifest) -> ProjectManifest:
@@ -778,7 +778,7 @@ class ProjectService:
                                "package.blocks")
             if old is None and len(package.package_id) > MAX_NEW_PACKAGE_ID:
                 raise _invalid(f"새 PKG ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 이하여야 한다"
-                               f"({len(package.package_id)}자) — 조합 ID 규칙", "package.package_id")
+                               f"({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
             if old is None:
                 return replace(m, packages=m.packages + (package,))
             return replace(m, packages=tuple(package if p.package_id == package.package_id else p
@@ -1018,7 +1018,7 @@ class ProjectService:
         if self._cards is None:
             raise MatfitError(ErrorCode.INVALID_STATE, "재료카드 라이브러리가 연결되지 않았다")
         if material not in _package_materials(self.load()):
-            raise _invalid(f"PKG에 없는 재료 키: {material}", "material")
+            raise _invalid(f"PKG에 없는 재료 이름: {material}", "material")
         # card_files: card.k sha 확인 + card.k 다시 판독 = card.json 판정 필드(values 등). 다르면 INVALID_STATE.
         entry, data, meta = self._cards.card_files(card_id)
         if entry.unit_system != U.REQUIRED_UNIT_SYSTEM:
@@ -1100,7 +1100,7 @@ class ProjectService:
         base = m.baseline.as_dict()
         dflt = self.default_limits(m)
         out = []
-        stage_ko = {"static": "정적 1단계", "dynamic": "Lock 다음 동적 단계"}
+        stage_ko = {"static": "정적(1단계)", "dynamic": "정적 결과 확정 뒤 동적 단계"}
         raw_names = {lk.material: self._card_name(lk) for lk in m.material_cards if lk.kind == "raw"}
         for mat in sorted(mats):
             for name, spec in specs.items():
@@ -1164,7 +1164,7 @@ class ProjectService:
         out: list[tuple[str, float, float]] = []
         for k, lo, hi in bounds:
             if not _PARAM_KEY_RE.match(str(k)) or k in seen:
-                raise _invalid(f"탐색 범위 키 오류(형식·중복): {k!r}", f"search_bounds.{k}")
+                raise _invalid(f"탐색 범위 변수 오류(형식·중복): {k!r}", f"search_bounds.{k}")
             if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
                 raise _invalid(f"탐색 범위는 유한하고 하한 < 상한이어야 한다: {k} [{lo}, {hi}]", f"search_bounds.{k}")
             seen.add(k)
@@ -1212,11 +1212,11 @@ class ProjectService:
         for mat, val in sorted(pairs.items()):
             fid, by = (val, "user") if isinstance(val, str) else (val[0], val[1] if len(val) > 1 else "user")
             if not re.match(r"^[a-z0-9_]+$", str(mat)):
-                raise _invalid(f"재료 키 형식 오류: {mat!r}", f"material_families.{mat}")
+                raise _invalid(f"재료 이름 형식 오류: {mat!r}", f"material_families.{mat}")
             if not re.match(r"^[a-z_]+\.[a-z0-9_]+$", str(fid)) or (known is not None and fid not in known):
-                raise _invalid(f"카탈로그에 없는 재료 분류: {mat} → {fid!r}", f"material_families.{mat}")
+                raise _invalid(f"참고값표에 없는 재료 종류: {mat} → {fid!r}", f"material_families.{mat}")
             if by not in ("user", "agent"):
-                raise _invalid(f"분류 주체는 user|agent: {by!r}", f"material_families.{mat}")
+                raise _invalid(f"지정한 쪽은 user|agent: {by!r}", f"material_families.{mat}")
             out.append(MaterialFamily(str(mat), str(fid), str(by)))
         return self._mutate(lambda m: replace(m, material_families=tuple(out)))
 
@@ -1227,7 +1227,7 @@ class ProjectService:
         out: list[tuple[str, float | None, float | None]] = []
         for k, lo, hi in limits:
             if not _PARAM_KEY_RE.match(str(k)) or k in seen:
-                raise _invalid(f"절대 한계 키 오류(형식·중복): {k!r}", f"search_limits.{k}")
+                raise _invalid(f"절대 한계 변수 오류(형식·중복): {k!r}", f"search_limits.{k}")
             if lo is None and hi is None:
                 continue
             if any(v is not None and not math.isfinite(v) for v in (lo, hi)) or (
@@ -1246,7 +1246,7 @@ class ProjectService:
         새 기본으로 고친다(템플릿 레시피 등, 4번 계획을 열지 않아도 실행에 반영). 다른 프로필을 고른 레시피는 그대로.
         고친 레시피 = `last_profile_retargets`."""
         if not isinstance(profile_id, str) or not _PROFILE_ID_RE.fullmatch(profile_id):
-            raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "default_profile")
+            raise _invalid(f"솔버 실행 설정 ID 형식 오류: {profile_id!r}", "default_profile")
         self._catalog.execution(profile_id)
         old = self.load().default_profile or ""
         m = self._mutate(lambda m: m if m.default_profile == profile_id
@@ -1261,7 +1261,7 @@ class ProjectService:
 
     def execution_overrides(self, profile_id: str) -> Mapping[str, object]:
         if not isinstance(profile_id, str) or not _PROFILE_ID_RE.fullmatch(profile_id):
-            raise _invalid(f"프로필 ID 형식 오류: {profile_id!r}", "profile_id")
+            raise _invalid(f"솔버 실행 설정 ID 형식 오류: {profile_id!r}", "profile_id")
         rel = f"{EXECUTION_OVERRIDE_DIR}/{profile_id}.json"
         if not self._files.exists(rel):
             return {}
@@ -1508,7 +1508,7 @@ class ProjectService:
                 issues.append(Issue(e.code, "project_defaults", e.message))
             if _has_key(defaults, "solver_command"):   # 머신 경로는 프로젝트 기본에서 받지 않는다
                 issues.append(Issue(ErrorCode.INVALID_INPUT, "project_defaults.solver_command",
-                                    "solver_command(머신 경로)는 머신 프로필에서만 지정한다(프로젝트 기본 지정 불가)"))
+                                    "solver_command(실행 파일 경로)는 이 PC 설정에서만 지정한다(프로젝트 기본 지정 불가)"))
         try:
             p = self._catalog.execution(profile_id)
         except MatfitError as e:
@@ -1520,12 +1520,12 @@ class ProjectService:
         if p.executor == "remote_gateway":     # 원격 HPC 게이트웨이(단계 21): 주소·토큰은 머신(사용자) 설정
             if not p.gateway_url:
                 issues.append(Issue(ErrorCode.INVALID_INPUT, "gateway_url",
-                                    "원격 HPC 게이트웨이 주소 미설정: 1. 환경 > 솔버 실행 프로필에서 등록"))
+                                    "원격 HPC 게이트웨이 주소 미설정: 1. 환경 > 솔버 실행 설정에서 등록"))
             infos = getattr(self._catalog, "list_execution_profiles", None)
             info = next((i for i in infos() if i.profile_id == profile_id), None) if infos is not None else None
             if info is not None and not info.token_set:
                 issues.append(Issue(ErrorCode.INVALID_INPUT, "gateway_token",
-                                    "원격 HPC 개인 토큰(PAT) 없음: 1. 환경 > 솔버 실행 프로필 [수정]에서 입력"))
+                                    "원격 HPC 개인 토큰(PAT) 없음: 1. 환경 > 솔버 실행 설정 [수정]에서 입력"))
         if not (10.0 <= p.license_wait_s <= 600.0):
             issues.append(Issue(ErrorCode.INVALID_INPUT, "license_wait_s", "10 ≤ license_wait_s ≤ 600"))
         issues.extend(Issue(ErrorCode.INVALID_INPUT, f, m) for f, m in watch_profile_issues(p))   # 단계 23
@@ -1535,7 +1535,7 @@ class ProjectService:
         if p.executor == "local_process":
             if not p.solver_command:
                 issues.append(Issue(ErrorCode.INVALID_INPUT, "solver_command",
-                                    "솔버 경로 미설정: 1. 환경 > 솔버 실행 프로필에서 등록(머신 프로필)"))
+                                    "솔버 경로 미설정: 1. 환경 > 솔버 실행 설정에서 등록(이 PC 설정)"))
             else:
                 target = command_target(p.solver_command)     # `cmd /c <배치>`면 배치 파일
                 if not _executable_exists(target):
@@ -1546,7 +1546,7 @@ class ProjectService:
         longest_wait = max(p.license_wait_s, p.backoff_s, p.poll_interval_s)
         if p.lease_s < longest_wait:
             issues.append(Issue(ErrorCode.INVALID_INPUT, "lease_s",
-                                f"lease_s {p.lease_s} < 최장 대기 주기 {longest_wait} (대기 중 lease 만료)"))
+                                f"점유 유지 시간(lease_s) {p.lease_s}초가 최장 대기 주기 {longest_wait}초보다 짧습니다(대기 중 점유가 풀림)"))
         for i, pat in enumerate(p.license_patterns):
             try:
                 re.compile(pat)

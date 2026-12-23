@@ -126,8 +126,8 @@ def test_ghost_is_cancelled_then_resubmitted_once(tmp_path, gateway):
     done = json.loads((tmp_path / spec.workdir.path / "done.json").read_text(encoding="utf-8"))
     assert done["resubmits"] == 1 and done["ghost_ids"] == ["j1"] and done["remote_job_id"] == "j2"
     notes = exe.drain_notes()
-    assert _texts(notes)[:2] == ["HPC 등록 확인 안 됨(3분, 원격 SUBMITTED) → 옛 잡 취소, 1분 뒤 다시 제출 1/2",
-                                 "다시 제출함(원격 잡 id j2)"]
+    assert _texts(notes)[:2] == ["HPC 등록 확인 안 됨(3분, 원격 SUBMITTED) → 옛 원격 작업 취소, 1분 뒤 다시 실행 요청 1/2",
+                                 "다시 실행 요청함(원격 작업 ID j2)"]
     assert "HPC 등록 확인(원격 PENDING)" in _texts(notes) and exe.drain_notes() == []
     log = _watch_log(tmp_path, spec)
     ghost = next(r for r in log if r["decision"] == "ghost")
@@ -176,8 +176,8 @@ def test_dropped_post_found_in_job_list(tmp_path, gateway):
     assert st.state == JobState.FINISHED
     assert len(gateway.jobs) == 1 and gateway.count("POST", "/api/jobs") == 1
     notes = _texts(exe.drain_notes())
-    assert notes[:2] == ["제출 응답이 끊김(연결 끊김) → 게이트웨이 잡 목록에서 확인",
-                         "응답이 끊긴 제출을 목록에서 찾음(원격 잡 id j1)"]
+    assert notes[:2] == ["실행 요청 응답이 끊김(연결 끊김) → 게이트웨이 작업 목록에서 확인",
+                         "응답이 끊긴 실행 요청을 목록에서 찾음(원격 작업 ID j1)"]
 
 
 def test_post_failure_classification(tmp_path, gateway):
@@ -216,8 +216,8 @@ def test_dropped_post_without_list_api_resubmits_after_deadline(tmp_path, gatewa
     assert [s["state"] for s in rec["submissions"]] == ["ghost_unknown", "accepted"]
     assert rec["watch"]["resubmits"] == 1                                                # 재제출 횟수에 포함
     notes = _texts(exe.drain_notes())
-    assert "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인" in notes
-    assert "응답이 끊긴 제출이 목록에 없음(3분) → 1분 뒤 다시 제출 1/2" in notes
+    assert "응답 끊긴 실행 요청의 원격 작업을 확인할 수 없음 — HPC 웹에서 중복 작업 확인" in notes
+    assert "응답이 끊긴 실행 요청이 목록에 없음(3분) → 1분 뒤 다시 실행 요청 1/2" in notes
     assert any(r["decision"] == "unverifiable" for r in _watch_log(tmp_path, spec))
 
 
@@ -294,13 +294,13 @@ def test_resubmit_limit_gives_up_and_other_jobs_continue(project, gateway, monke
                                 ledger).run(reqs)
     a, b = outcomes
     assert a.status == "not_evaluated" and a.error_code == ErrorCode.OUTPUT_MISSING and a.attempts == 1
-    assert a.detail == "게이트웨이 전달 실패: 3번 제출했으나 HPC에 등록되지 않음(원격 잡 id j1, j2, j3)"
+    assert a.detail == "게이트웨이 전달 실패: 3번 실행 요청했으나 HPC에 등록되지 않음(원격 작업 ID j1, j2, j3)"
     assert b.status == "finished"
     assert gateway.count("POST", "/api/jobs") == 4
     assert all(gateway.count("DELETE", f"/api/jobs/{j}") == 1 for j in ("j1", "j2", "j3"))
     mine = [t for j, t in ledger.notes if j == reqs[0].job_id]
-    assert sum("뒤 다시 제출" in t for t in mine) == 2 and any(t.endswith("1/2") for t in mine)
-    assert any("게이트웨이 전달 실패: 3번 제출" in t for t in mine)
+    assert sum("뒤 다시 실행 요청" in t for t in mine) == 2 and any(t.endswith("1/2") for t in mine)
+    assert any("게이트웨이 전달 실패: 3번 실행 요청" in t for t in mine)
     assert not any("보류" in t for _, t in ledger.notes)                   # 같은 잡 GHOST는 회로 차단을 걸지 않음
     assert any(j == reqs[1].job_id and t == "HPC 등록 확인(원격 PENDING)" for j, t in ledger.notes)
     wd = project.root / "runs/r1/jobs/static_fit.c0001.bend_a_front/attempt-0001"
@@ -327,7 +327,7 @@ def test_breaker_holds_new_submissions_then_resumes(tmp_path, gateway):
     assert gateway.count("POST", "/api/jobs") == 3 and all(
         gateway.count("DELETE", f"/api/jobs/j{i}") == 1 for i in (1, 2, 3))
     notes = _texts(exe.drain_notes())
-    assert notes.count("게이트웨이 전달 실패 3건/15분 → 새 제출 10분 보류") == 1
+    assert notes.count("게이트웨이 전달 실패 3건/15분 → 새 실행 요청 10분 보류") == 1
     spec4 = _spec(tmp_path, job="s.c0001.c4")
     late = None
     while mono.t < 760:                                                 # 보류 중(180 + 600 s 전): POST 없음
@@ -340,7 +340,7 @@ def test_breaker_holds_new_submissions_then_resumes(tmp_path, gateway):
     assert gateway.count("POST", "/api/jobs") == 3
     assert late is not None and late.scheduler_id.startswith("local-") and not (
         tmp_path / spec4.workdir.path / rg.REMOTE_JOB_FILE).exists()
-    assert sum("제출 보류" in t for t in _texts(exe.drain_notes())) == 4
+    assert sum("실행 요청 보류" in t for t in _texts(exe.drain_notes())) == 4
     mono.t = 780.0                                                      # 해제
     for h in handles:
         exe.poll(h)
@@ -365,7 +365,7 @@ def test_long_pending_is_normal_and_warned_once(tmp_path, gateway):
     assert gateway.count("POST", "/api/jobs") == 1 and gateway.count("DELETE", "/api/jobs/j1") == 0
     notes = _texts(exe.drain_notes())
     assert notes[0] == "HPC 등록 확인(원격 PENDING)"
-    assert notes.count("원격 대기 2시간 넘음 — HPC 웹에서 잡이 보이는지 확인") == 1
+    assert notes.count("원격 대기 2시간 넘음 — HPC 웹에서 원격 작업이 보이는지 확인") == 1
     assert "원격 대기 30분(사유 Resources)" in notes
     assert [r["trigger"] for r in _watch_log(tmp_path, spec)].count("T3") == len(notes) - 1
 
@@ -380,7 +380,7 @@ def test_pending_without_slurm_number_on_numbering_gateway_is_ghost(tmp_path, ga
     st = _drive(exe, exe.submit(spec), mono, tmp_path, spec)
     assert st.state == JobState.FINISHED and gateway.count("DELETE", "/api/jobs/j1") == 1
     notes = _texts(exe.drain_notes())
-    assert notes[0] == "HPC 등록 확인 안 됨(3분, 원격 PENDING) → 옛 잡 취소, 1분 뒤 다시 제출 1/2"
+    assert notes[0] == "HPC 등록 확인 안 됨(3분, 원격 PENDING) → 옛 원격 작업 취소, 1분 뒤 다시 실행 요청 1/2"
     assert "HPC 등록 확인(SLURM 1001)" in notes
 
 
@@ -538,7 +538,7 @@ def test_notes_become_remote_watch_events(project, monkeypatch):
     assert all(e.detail.endswith(e.job_id) for e in watch if e.detail.startswith("HPC 등록 확인"))
     assert all(e.stage_id for e in watch)
     assert [e.detail for e in watch if not e.detail.startswith("HPC")] == ["license busy"]
-    assert message_label("REMOTE_WATCH") == "HPC 감시"
+    assert message_label("REMOTE_WATCH") == "원격 HPC 감시"
 
 
 # ---------------------------------------------------------------------------------------------- 검증 결함 수정(단계 23 후속)
@@ -598,11 +598,11 @@ def test_ambiguous_lookup_blocked_too_long_ends_output_missing(tmp_path, gateway
             st = exe.poll(h)
         assert set(states) == {JobState.QUEUED} and mono.t == 620, fault
         assert st.state == JobState.FAILED and st.error_code == ErrorCode.OUTPUT_MISSING
-        assert st.detail.startswith("게이트웨이 전달 확인 불가: 응답이 끊긴 제출을 10분 동안 잡 목록에서 확인하지 못함(")
-        assert st.detail.endswith("— HPC 웹에서 중복 잡 확인")
+        assert st.detail.startswith("게이트웨이 전달 확인 불가: 응답이 끊긴 실행 요청을 10분 동안 작업 목록에서 확인하지 못함(")
+        assert st.detail.endswith("— HPC 웹에서 중복 작업 확인")
         assert gateway.count("POST", "/api/jobs") == posts + 1                     # 다시 POST 안 함
         notes = exe.drain_notes()
-        assert _texts(notes)[-1] == "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인"
+        assert _texts(notes)[-1] == "응답 끊긴 실행 요청의 원격 작업을 확인할 수 없음 — HPC 웹에서 중복 작업 확인"
         last = _watch_log(root, spec)[-1]
         assert (last["trigger"], last["decision"], last["action"]) == ("T6", "unverifiable", "fail")
         done = json.loads((root / spec.workdir.path / "done.json").read_text(encoding="utf-8"))
@@ -642,12 +642,12 @@ def test_poll_driven_resubmit_never_sleeps(tmp_path, gateway):
         mono.t += 20
         st = exe.poll(h)
     assert st.state == JobState.FINISHED and slept == []
-    assert [t for t, d in seen if d == "다시 제출 대기(3분, 업로드 실패 연결 거부)"] == [240.0, 420.0]
+    assert [t for t, d in seen if d == "다시 실행 요청 대기(3분, 업로드 실패 연결 거부)"] == [240.0, 420.0]
     assert gateway.count("POST", "/api/jobs") == 2 and _record(tmp_path / "a", spec)["watch"]["resubmits"] == 1
     fails = [r for r in _watch_log(tmp_path / "a", spec) if r["decision"] == "upload_failed"]
     assert [(r["trigger"], r["action"]) for r in fails] == [("T4", "retry_wait")] * 2
     notes = _texts(exe.drain_notes())
-    assert notes.count("제출 전 업로드 실패(연결 거부) → 3분 뒤 다시 시도") == 1 and "다시 제출함(원격 잡 id j2)" in notes
+    assert notes.count("실행 요청 전 업로드 실패(연결 거부) → 3분 뒤 다시 시도") == 1 and "다시 실행 요청함(원격 작업 ID j2)" in notes
 
     gateway.ghost_next = 1                                              # (2) 계속 실패 → job_timeout_s 뒤 포기
     mono = Mono()
@@ -705,7 +705,7 @@ def test_job_list_without_upload_ids_is_treated_as_no_list(tmp_path, gateway):
     spec = _spec(tmp_path / "a")
     st = _drive(exe, exe.submit(spec), mono, tmp_path / "a", spec)
     assert st.state == JobState.FINISHED and gateway.count("POST", "/api/jobs") == 2   # 남는 위험: 첫 잡이 접수됐을 수 있음
-    assert "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인" in _texts(exe.drain_notes())
+    assert "응답 끊긴 실행 요청의 원격 작업을 확인할 수 없음 — HPC 웹에서 중복 작업 확인" in _texts(exe.drain_notes())
     t6 = [(r["decision"], r["action"]) for r in _watch_log(tmp_path / "a", spec) if r["trigger"] == "T6"]
     assert t6 == [("ambiguous", "lookup"), ("no_upload_id", "wait"), ("no_upload_id", "ghost"),
                   ("unverifiable", "note"), ("ghost", "resubmit_wait")]
@@ -719,7 +719,7 @@ def test_job_list_without_upload_ids_is_treated_as_no_list(tmp_path, gateway):
     while mono.t < 200:
         exe.poll(h)
         mono.t += 20
-    assert "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인" in _texts(exe.drain_notes())
+    assert "응답 끊긴 실행 요청의 원격 작업을 확인할 수 없음 — HPC 웹에서 중복 작업 확인" in _texts(exe.drain_notes())
     assert _record(tmp_path / "b", spec)["submissions"][0]["state"] == "ghost_unknown"
     assert rg._upload_of({"job": {"upload": "u1"}}) == "u1" and rg._upload_of({"id": "j1", "upload_id": None}) == ""
 

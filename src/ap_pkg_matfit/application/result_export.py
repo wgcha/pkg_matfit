@@ -100,7 +100,7 @@ class ResultExporter:
         if status not in TERMINAL:
             raise _state(f"끝난 실행만 내보낸다: {run_id}은 {status.value} — run_wait로 끝나기를 기다리세요")
         if not self._files.exists(f"{run_dir(run_id)}/publish/{PUBLISH_FILES[0]}"):
-            raise _state(f"발행 리포트(publish/{PUBLISH_FILES[0]})가 없다: {run_id} — 실행이 끝난 뒤 worker가 만든다")
+            raise _state(f"내보내기 리포트(publish/{PUBLISH_FILES[0]})가 없다: {run_id} — 실행이 끝난 뒤 백그라운드 실행기가 만든다")
 
     def _next_dir(self, run_id: str) -> str:
         base = f"{run_dir(run_id)}/{EXPORTS_DIR}"

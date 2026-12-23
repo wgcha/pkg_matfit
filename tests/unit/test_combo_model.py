@@ -68,7 +68,7 @@ def test_combo_steps_no_method_and_condition_step():
 def test_combo_steps_preview_and_confirm_counts():
     s2 = _steps(pkg_dirty=True)[1]
     assert (s2.state, s2.text) == (cm.REDO, "PKG 미저장")
-    assert _steps(applies=())[1].text == "적용 PKG 없음"
+    assert _steps(applies=())[1].text == "대상 PKG 없음"
     pv = {"pkg_a": _pv("pkg_a", ("front", True)), "pkg_b": _pv("pkg_b", ("front", False))}
     s2 = _steps(previews=pv)[1]
     assert (s2.state, s2.text) == (cm.REDO, "통과 1/2 · 실패 1")
@@ -77,7 +77,7 @@ def test_combo_steps_preview_and_confirm_counts():
     sts = {"pkg_a": _st("pkg_a", "확정", h="a" * 64), "pkg_b": _st("pkg_b", "재확정 필요", "PKG pkg_b 형상 변경")}
     _s1, s2, s3 = _steps(previews={"pkg_a": pv["pkg_a"]}, statuses=sts)
     assert s2.text == "통과 1/2"                                     # 확정 조합은 통과로 센다
-    assert (s3.state, s3.text) == (cm.REDO, "확정 1/2 (pkg_b 재확정)")
+    assert (s3.state, s3.text) == (cm.REDO, "확정 1/2 (pkg_b 다시 확정 필요)")
     sts["pkg_b"] = _st("pkg_b", "확정", h="b" * 64)
     assert _steps(statuses=sts)[2] == cm.Step(cm.DONE, "확정 2/2")
     assert _steps(statuses=sts)[1].state == cm.DONE
@@ -101,10 +101,10 @@ def test_redo_notice_and_method_label():
            _st("pkg_a", "미확정", m="bend_alt")]
     assert cm.redo_notice(sts[:1]) == ""
     note = cm.redo_notice(sts)
-    assert note.startswith("⚠ 재확정 필요 — bend_std--pkg_b: PKG pkg_b 형상이 바뀌었다")
+    assert note.startswith("⚠ 다시 확정 필요 — bend_std--pkg_b: PKG pkg_b 형상이 바뀌었다")
     assert cm.method_label("bend_std", sts) == "bend_std · 확정 1/2"
     assert cm.method_label("bend_alt", sts) == "bend_alt · 확정 0/1"
-    assert cm.method_label("bend_new", sts) == "bend_new · 적용 PKG 없음"
+    assert cm.method_label("bend_new", sts) == "bend_new · 대상 PKG 없음"
 
 
 def test_error_lines_from_mesh_invalid_issues():

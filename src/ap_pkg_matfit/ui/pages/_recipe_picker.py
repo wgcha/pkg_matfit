@@ -44,7 +44,7 @@ class RecipePicker(QWidget):
 
     def reload(self) -> None:
         self.combo.clear()
-        self.combo.addItem("레시피 목록")
+        self.combo.addItem("계획 파일 목록")
         self.combo.addItems(_files.list_recipes(self._root))
 
     def _pick(self, idx: int) -> None:
@@ -52,8 +52,8 @@ class RecipePicker(QWidget):
             self.choose(self.combo.itemText(idx))
 
     def _browse(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "레시피 선택", str(self._root / "recipes"),
-                                              "레시피 (*.yaml *.yml *.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "계획 파일 선택", str(self._root / "recipes"),
+                                              "계획 파일 (*.yaml *.yml *.json)")
         if path:
             self.choose(to_project_relative(self._root, path))
 

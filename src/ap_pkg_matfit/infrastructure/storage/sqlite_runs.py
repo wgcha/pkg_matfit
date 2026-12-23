@@ -16,6 +16,7 @@ from ap_pkg_matfit.application.ports import (
     CheckpointPointer, Claim, Clock, JobRecord, JobState, RunState, RunSummary, RunUpdate,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.labels import internal_error
 
 __all__ = ["SqliteRunStore", "JobRecord", "CheckpointPointer", "RunUpdate", "RunState", "RunSummary", "Claim"]
 
@@ -158,7 +159,7 @@ class SqliteRunStore:  # RunStore
         with self._tx() as con:
             row = self._row(con, claim.run_id)
             if int(row["generation"]) != claim.generation:
-                raise MatfitError(ErrorCode.STALE_WORKER, f"세대 불일치: {claim.generation} != {row['generation']}")
+                raise MatfitError(ErrorCode.STALE_WORKER, internal_error(f"세대 불일치: {claim.generation} != {row['generation']}"))
             con.execute("UPDATE runs SET heartbeat_utc=?, lease_expires_utc=? WHERE run_id=?",
                         (now, self._lease(now), claim.run_id))
 
@@ -168,7 +169,7 @@ class SqliteRunStore:  # RunStore
             row = self._row(con, run_id)
             if int(row["generation"]) != update.expected_generation:
                 raise MatfitError(ErrorCode.STALE_WORKER,
-                                  f"세대 불일치: {update.expected_generation} != {row['generation']}")
+                                  internal_error(f"세대 불일치: {update.expected_generation} != {row['generation']}"))
             for j in update.jobs:
                 started = now if j.state == JobState.STARTING else None
                 finished = now if j.state in (JobState.FINISHED, JobState.FAILED, JobState.CANCELLED) else None

@@ -81,7 +81,7 @@ class LocalProjectFiles:  # ProjectFiles
                 f.flush()
                 os.fsync(f.fileno())
             if sha256_bytes(tmp.read_bytes()) != sha:
-                raise MatfitError(ErrorCode.HASH_MISMATCH, f"임시 파일 해시 불일치: {rel}")
+                raise MatfitError(ErrorCode.HASH_MISMATCH, f"임시 파일이 기록과 다릅니다: {rel}")
             os.replace(tmp, target)
         finally:
             if tmp.exists():
@@ -101,7 +101,7 @@ class LocalProjectFiles:  # ProjectFiles
             raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {rel}")
         data = p.read_bytes()
         if expect_sha256 is not None and sha256_bytes(data) != expect_sha256:
-            raise MatfitError(ErrorCode.HASH_MISMATCH, f"해시 불일치: {rel}",
+            raise MatfitError(ErrorCode.HASH_MISMATCH, f"파일이 확정 당시와 다릅니다: {rel}",
                               detail=(("path", rel), ("expected", expect_sha256)))
         return data
 
