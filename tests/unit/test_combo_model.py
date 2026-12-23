@@ -21,8 +21,9 @@ def _pv(p: str, *results: tuple[str, bool], key: str = "k") -> cm.PackagePreview
 
 # ---------------------------------------------------------------- '변경됨' 키
 
-def test_method_key_ignores_applies_and_note_but_not_friction():
+def test_method_key_ignores_applies_note_and_library_ref_but_not_friction():
     base = cm.method_key(BEND_METHOD)
+    assert cm.method_key(replace(BEND_METHOD, library_ref="bend3_std@2:0123456789ab")) == base     # 단계 25
     assert cm.method_key(replace(BEND_METHOD, applies_to=("pkg_a",), note="memo")) == base
     assert cm.method_key(replace(BEND_METHOD, friction_static=0.2)) != base
 

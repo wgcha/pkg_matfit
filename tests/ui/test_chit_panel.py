@@ -13,9 +13,10 @@ from PySide6.QtWidgets import QAbstractItemView, QAbstractScrollArea
 
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
+from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.ui import chit_model as cm
 from ap_pkg_matfit.ui.pages.case_loads import C_COND, C_PKG
-from ap_pkg_matfit.ui.pages.chit_panel import STANDIN_ID, ChitPanel
+from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.combo_tabs import A_ON, A_PKG, A_PREVIEW, A_STATE
 from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, DONE, REDO
 from tests.fixtures.chit_project import FULL_RIG, FULL_RIG_ID, SUMMARY_RIG, make_chit_project
@@ -113,10 +114,10 @@ def _chit_case(app, cid: str, method: str = CHIT_METHOD_ID, pkg: str = "pkg_a") 
 def test_standin_import_shows_parts_and_default_roles(panel, chit_app, pump):
     panel.use_standin()
     _idle(panel, pump)
-    assert panel.rig_combo.currentData() == STANDIN_ID
+    assert panel.rig_combo.currentData() == STANDIN_RIG_ID
     t = panel.part_table
     assert t.rowCount() == 5                  # CHIT 표준 5파트
-    roles = dict(chit_app.rigs.get(STANDIN_ID).config.roles)
+    roles = dict(chit_app.rigs.get(STANDIN_RIG_ID).config.roles)
     for r in range(t.rowCount()):
         pid = int(t.item(r, 0).text())
         assert panel.role_combo(pid).currentData() == roles[pid]
@@ -125,24 +126,24 @@ def test_standin_import_shows_parts_and_default_roles(panel, chit_app, pump):
 
 
 def test_role_combo_change_is_saved(panel, chit_app, pump):
-    panel.select_rig(STANDIN_ID)
-    roles = dict(chit_app.rigs.get(STANDIN_ID).config.roles)
+    panel.select_rig(STANDIN_RIG_ID)
+    roles = dict(chit_app.rigs.get(STANDIN_RIG_ID).config.roles)
     pid = next(p for p, r in roles.items() if r == "fixed")
     combo = panel.role_combo(pid)
     combo.setCurrentIndex(combo.findData("drop"))
-    assert pump(lambda: dict(chit_app.rigs.get(STANDIN_ID).config.roles)[pid] == "drop")
+    assert pump(lambda: dict(chit_app.rigs.get(STANDIN_RIG_ID).config.roles)[pid] == "drop")
     assert panel.role_combo(pid).currentData() == "drop"
 
 
 def test_interface_change_is_saved_automatically(panel, chit_app, pump):
     """인터페이스 칸을 바꾸면 [저장] 없이 잠시 뒤 자동 저장된다."""
-    panel.select_rig(STANDIN_ID)
+    panel.select_rig(STANDIN_RIG_ID)
     assert not hasattr(panel, "iface_btn")
-    before = chit_app.rigs.get(STANDIN_ID).config.interface.mount_center
+    before = chit_app.rigs.get(STANDIN_RIG_ID).config.interface.mount_center
     panel.center_spins[0].setValue(float(before[0]) + 1.5)
     assert panel.interface_pending
     want = float(before[0]) + 1.5
-    assert pump(lambda: abs(chit_app.rigs.get(STANDIN_ID).config.interface.mount_center[0] - want) < 1e-6, 5)
+    assert pump(lambda: abs(chit_app.rigs.get(STANDIN_RIG_ID).config.interface.mount_center[0] - want) < 1e-6, 5)
     assert not panel.interface_pending and "장착·측정 설정 저장" in panel.message.text()
 
 
@@ -185,8 +186,8 @@ def test_pcb_mount_can_be_reverted_to_replace(panel, chit_app, pump):
 def test_role_scene_is_cached(panel, chit_app, pump):
     panel.use_standin()
     _idle(panel, pump)
-    a = chit_app.rigs.scene(STANDIN_ID)
-    assert chit_app.rigs.scene(STANDIN_ID) is a      # 역할 바꿀 때마다 경계면을 다시 계산하지 않는다
+    a = chit_app.rigs.scene(STANDIN_RIG_ID)
+    assert chit_app.rigs.scene(STANDIN_RIG_ID) is a      # 역할 바꿀 때마다 경계면을 다시 계산하지 않는다
 
 
 def test_diagram_follows_focused_field(panel, chit_app, pump):
@@ -216,12 +217,12 @@ def test_drop_suggested_specimen_parts(panel, chit_app, pump):
     from ap_pkg_matfit.domain.chit_diagnose import CheckIssue
     panel.use_standin()
     _idle(panel, pump)
-    rec = chit_app.rigs.get(STANDIN_ID)
+    rec = chit_app.rigs.get(STANDIN_RIG_ID)
     pid = next(p for p, r in rec.config.roles if r == "fixed" and p != rec.config.interface.mount_pid)
     panel._set_issues([CheckIssue("rig_clearance", "tip ↔ x", 0.3, None, None, (), (pid,), (), "g", True)])
     assert not panel.issue_drop_btn.isHidden() and "1개" in panel.issue_drop_btn.text()
     assert panel.drop_suggested_parts()
-    assert dict(chit_app.rigs.get(STANDIN_ID).config.roles)[pid] == "drop"
+    assert dict(chit_app.rigs.get(STANDIN_RIG_ID).config.roles)[pid] == "drop"
 
 
 # ---------------------------------------------------------------- 틀: 방법 화면, 단계 이름, 탭

@@ -125,6 +125,8 @@ class BendMethod:
     friction_dynamic: float | None = field(default=None, metadata=_OMIT)
     friction_decay: float = field(default=0.0, metadata=_OMIT)
     note: str = field(default="", metadata=_OMIT)
+    # 시험 레시피 라이브러리 버전 참조 `<recipe_id>@<rev>:<sha 앞 12자>`(단계 25). 확정 해시·조합 상태에 들어가지 않는다
+    library_ref: str = field(default="", metadata=_OMIT)
 
 
 def bend_recipe_hash(package_geometry_hash_: str, mesh_spec_hash: str, setup_hashes: Sequence[str]) -> str:
@@ -462,27 +464,33 @@ class BendRecipeService:
         적용 PKG는 `set_applies_to`와 같은 규칙(빼는 PKG에 케이스가 있으면 거절). 목록에 없는 method.json(고아)이 있으면
         그 적용 PKG를 기준으로 검사하고 목록에 넣는다(경고 로그). 동적 μd가 정적 μs와 같으면 비움(None)으로 저장한다
         (단계 18 D2)."""
-        mid = method.method_id
-        check_method_id(mid)
-        bad = [i for i in self._structure_issues(method) if i.severity == "error"]
-        if bad:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"시험 레시피 {mid} 검사 실패 ({len(bad)}건): "
-                                                       f"{bad[0].message}", issues=tuple(bad))
-        orphan = self._files.exists(method_path(mid)) and mid not in self.methods()
-        old = self._orphan_or_none(mid) if orphan else self._method_or_none(mid)
-        if old is not None:             # 케이스가 쓰는 조건 키는 지울 수 없다(B6, 단계 18 E)
-            self._check_removed_keys(old, method)
-        applies = check_applies_to(BEND_LINK, self._project(), mid,
-                                   old.applies_to if old is not None else (), method.applies_to)
-        _fs, fd, _dc = normalize_friction(method.friction_static, method.friction_dynamic, method.friction_decay)
-        clean = dataclasses.replace(method, applies_to=applies, friction_dynamic=fd,     # μd = μs → 비움(D2)
-                                    jig_overrides=tuple(sorted((str(k), float(v)) for k, v in method.jig_overrides)))
+        clean = self.check_method(method)
+        mid = clean.method_id
+        orphan = self._orphan(mid)
         ref = self._files.write_json_atomic(method_path(mid), clean, kind="bend_method")
         if mid not in self.methods():
             write_index_methods(self._files, INDEX_FILE, (*self.methods(), mid), "bend_recipe_index")
             if orphan:
                 _log.warning(orphan_adopted_message(recipe_dir(mid), mid))
         return ref
+
+    def check_method(self, method: BendMethod) -> BendMethod:
+        """`save_method`가 쓸 방법(쓰기 없음): 저장 검사를 모두 하고 적용 PKG·마찰·지그 덮어쓰기를 정리한 값. 어기면
+        INVALID_INPUT."""
+        mid = method.method_id
+        check_method_id(mid)
+        bad = [i for i in self._structure_issues(method) if i.severity == "error"]
+        if bad:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"시험 레시피 {mid} 검사 실패 ({len(bad)}건): "
+                                                       f"{bad[0].message}", issues=tuple(bad))
+        old = self._orphan_or_none(mid) if self._orphan(mid) else self._method_or_none(mid)
+        if old is not None:             # 케이스가 쓰는 조건 키는 지울 수 없다(B6, 단계 18 E)
+            self._check_removed_keys(old, method)
+        applies = check_applies_to(BEND_LINK, self._project(), mid,
+                                   old.applies_to if old is not None else (), method.applies_to)
+        _fs, fd, _dc = normalize_friction(method.friction_static, method.friction_dynamic, method.friction_decay)
+        return dataclasses.replace(method, applies_to=applies, friction_dynamic=fd,     # μd = μs → 비움(D2)
+                                   jig_overrides=tuple(sorted((str(k), float(v)) for k, v in method.jig_overrides)))
 
     def delete_method(self, method_id: str) -> BendMethod:
         """방법 삭제(방법 폴더와 목록의 그 ID만, 조합 확정본은 그대로). 그 조합에 연결됐거나 그 조건을 쓰는 케이스가
@@ -526,15 +534,36 @@ class BendRecipeService:
                 combo_id(method_id, p)
             except MatfitError as e:
                 issues.append(Issue(e.code, f"applies_to.{p}", e.message))
-            issues += self._geometry_issues(m, pkg)
+            issues += self.package_issues(m, pkg)
         return tuple(issues)
 
-    def combo_status(self, method_id: str, package_id: str) -> ComboStatus:
+    def package_issues(self, method: BendMethod, package: "PackageSpec") -> tuple[Issue, ...]:
+        """저장하지 않은 방법 × PKG 치수 검사(메쉬 없이, 쓰기 없음): 조건마다 지그·span·스팬 이동이 그 PKG에 맞는지.
+        오류·경고, path applies_to.<p>.conditions.<key>."""
+        out: list[Issue] = []
+        p = package.package_id
+        if package.kind != "layered" and method.test_id not in IMPORTED_TESTS:
+            return (Issue(ErrorCode.INVALID_INPUT, f"applies_to.{p}", f"PKG {p}: {IMPORTED_UNSUPPORTED_MSG}"),)
+        test = self._registry.get("test", method.test_id)
+        for key in dict.fromkeys(c.key for c in method.conditions):
+            try:
+                setup = test.setup(condition_case(method, key))  # type: ignore[attr-defined]
+            except MatfitError:
+                continue                    # 구조 검사가 이미 알린다
+            path = f"applies_to.{p}.conditions.{key}.geometry"
+            out += [Issue(i.code, f"{path}.{i.path}", f"PKG {p} 조건 {key}: {i.message}")
+                    for i in validate_setup(package, setup)]
+            out += [Issue(ErrorCode.INVALID_INPUT, f"{path}.{i.path}", f"PKG {p} 조건 {key}: {i.message}", "warning")
+                    for i in setup_warnings(package, setup)]
+        return tuple(out)
+
+    def combo_status(self, method_id: str, package_id: str, method: BendMethod | None = None) -> ComboStatus:
         """조합 상태(메쉬 없이): expected = bend_recipe_hash(지금 PKG 형상, 방법 메쉬 설정, 방법 조건 setup).
         expected ∈ 확정본(조합 확정본으로 읽힘) → 확정. 확정본은 있는데 expected가 없거나 읽을 수 없으면 재확정 필요
         (읽기 오류 사유, 최신 확정본 PKG 형상이 다르면 PKG 사유,
-        아니면 방법 조건 사유). 그 밖은 미확정. 계산할 수 없으면(조건 오류 등) 그 오류 글이 사유."""
-        m = self.method(method_id)
+        아니면 방법 조건 사유). 그 밖은 미확정. 계산할 수 없으면(조건 오류 등) 그 오류 글이 사유. `method`를 주면 저장본
+        대신 그 값으로 본다(이미 읽은 저장본, 저장할 값)."""
+        m = method if method is not None else self.method(method_id)
         rid = combo_id(method_id, package_id)
         hs = confirmed_hashes(self._files, rid)
         project = self._project()
@@ -583,7 +612,7 @@ class BendRecipeService:
         bad = [i for i in self._structure_issues(m) if i.severity == "error"]
         if not m.conditions:
             bad.append(Issue(ErrorCode.INVALID_INPUT, "conditions", f"시험 레시피 {method_id}에 조건이 없다"))
-        bad += [i for i in self._geometry_issues(m, pkg) if i.severity == "error"]
+        bad += [i for i in self.package_issues(m, pkg) if i.severity == "error"]
         if bad:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"PKG별 시험 모델 {rid} 확정 불가 ({len(bad)}건): {bad[0].message}",
                               issues=tuple(bad))
@@ -738,10 +767,18 @@ class BendRecipeService:
             raise MatfitError(ErrorCode.INVALID_STATE, internal_error("프로젝트 서비스가 연결되지 않음"))
         return self._projects.load()
 
+    def mesh_hash(self, mesh_id: str) -> str:
+        """메쉬 설정 내용의 해시(확정 해시 입력). 없는 설정이면 카탈로그 오류 그대로."""
+        return mesh_spec_hash(self._mesh(mesh_id))
+
     def _mesh(self, mesh_id: str) -> "MeshSpec":
         if self._catalog is None:
             raise MatfitError(ErrorCode.INVALID_STATE, internal_error("솔버 실행 설정 목록이 연결되지 않아 메쉬 설정을 읽을 수 없음"))
         return self._catalog.mesh(mesh_id)
+
+    def _orphan(self, method_id: str) -> bool:
+        """목록(index.json `methods`)에 없는 method.json이 있는가."""
+        return self._files.exists(method_path(method_id)) and method_id not in self.methods()
 
     def _method_or_none(self, method_id: str) -> BendMethod | None:
         try:
@@ -815,22 +852,3 @@ class BendRecipeService:
                 issues += [dataclasses.replace(i, message=f"조건 {c.key}: {i.message}")
                            for i in friction_issues(*condition_friction(m, c), fpath)]
         return issues
-
-    def _geometry_issues(self, m: BendMethod, pkg: "PackageSpec") -> list[Issue]:
-        """조건마다 지그·span·스팬 이동이 그 PKG에 맞는지(메쉬 없이). 오류·경고, path applies_to.<p>.conditions.<key>."""
-        out: list[Issue] = []
-        p = pkg.package_id
-        if pkg.kind != "layered" and m.test_id not in IMPORTED_TESTS:
-            return [Issue(ErrorCode.INVALID_INPUT, f"applies_to.{p}", f"PKG {p}: {IMPORTED_UNSUPPORTED_MSG}")]
-        test = self._registry.get("test", m.test_id)
-        for key in dict.fromkeys(c.key for c in m.conditions):
-            try:
-                setup = test.setup(condition_case(m, key))  # type: ignore[attr-defined]
-            except MatfitError:
-                continue                    # 구조 검사가 이미 알린다
-            path = f"applies_to.{p}.conditions.{key}.geometry"
-            out += [Issue(i.code, f"{path}.{i.path}", f"PKG {p} 조건 {key}: {i.message}")
-                    for i in validate_setup(pkg, setup)]
-            out += [Issue(ErrorCode.INVALID_INPUT, f"{path}.{i.path}", f"PKG {p} 조건 {key}: {i.message}", "warning")
-                    for i in setup_warnings(pkg, setup)]
-        return out

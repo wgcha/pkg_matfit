@@ -2,7 +2,8 @@
 API(`preview_combo`·`combo_status`)를 가진 공용 지그 시험 탭(굽힘 3점·4점)이 쓴다. 계약: docs/contracts/
 stage18e-recipe-split-ui.md §2.
 
-위 줄: [방법 ▾ "bend_std · 확정 2/3"] [새 ID] [새로 만들기] [복사] [삭제]. 하위 탭: 위치 조건(방법 조건 표, 바꾸면 바로
+위 줄: [방법 ▾ "bend_std · 확정 2/3"] [새 ID] [새로 만들기] [복사] [삭제], 그 아래 라이브러리 상태 줄(단계 25,
+`RecipeLibraryActions`). 하위 탭: 위치 조건(방법 조건 표, 바꾸면 바로
 저장) → 지그·치수(`BendMethodEditor` + 마찰, [미리보기]·[시험 레시피 확정]·방법 전환·다시 읽기 때 저장) → 케이스별
 하중(조건·PKG 칸) → 적용 PKG(☑ 바꾸면 바로 저장) → 조합 현황(행 PKG × 열 방법). 방법 저장은 모두
 `RecipeLinkService.save_method`(방법 + 적용 PKG 케이스 조건 사본).
@@ -36,6 +37,7 @@ from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable, condition_text
 from ap_pkg_matfit.ui.pages.combo_tabs import AppliesTable, ComboLinkState, ComboMatrix
 from ap_pkg_matfit.ui.pages.jig_panel import BEND_JIGS, CHECK_LABELS, FIXES, JigTestPanel, draw_section
 from ap_pkg_matfit.ui.pages.model_editors import BendMethodEditor, JigEditor
+from ap_pkg_matfit.ui.pages.recipe_library_actions import RecipeLibraryActions
 from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, REDO
 from ap_pkg_matfit.ui.pages.test_panel import (CheckRow, PanelContext, TestPanelFrame, ask, fmt_value, load_tab_widgets,
                                                pkg_step_or_todo, say)
@@ -78,7 +80,7 @@ def jig_test_panel(ctx: PanelContext) -> QWidget:
     return MethodTestPanel(ctx) if combo_capable(ctx.app, link) else JigTestPanel(ctx)
 
 
-class MethodTestPanel(ComboLinkState, TestPanelFrame):
+class MethodTestPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
     """방법·조합 시험 탭(굽힘). `PanelContext.kinds` 중 연결 종류가 같은 시험이 방법의 시험 후보다."""
 
     def __init__(self, ctx: PanelContext, parent: QWidget | None = None) -> None:
@@ -110,6 +112,7 @@ class MethodTestPanel(ComboLinkState, TestPanelFrame):
 
         # ---------------------------------------------------------- 시험 레시피 줄
         self.show_method_buttons()
+        self.init_library(self.link_kind, getattr(app, "recipe_library", None))
         self.new_id_edit.setToolTip(ID_TIP)
         self.new_btn.setToolTip("새 시험 레시피(전면 조건 하나, 적층 PKG 전부 적용)를 만듭니다.")
         self.copy_btn.setToolTip("지금 시험 레시피를 새 ID로 복사합니다(비우면 <ID>_2 …).")
@@ -258,6 +261,7 @@ class MethodTestPanel(ComboLinkState, TestPanelFrame):
                 self._issues_by = tuple(self.svc.method_issues(self._method_id))
             except MatfitError:
                 self._issues_by = ()
+        self.read_library()
 
     def _mine(self) -> dict[str, Any]:
         """지금 방법의 조합 상태(PKG → ComboStatus)."""
@@ -618,6 +622,10 @@ class MethodTestPanel(ComboLinkState, TestPanelFrame):
         self.confirm_btn.setToolTip(CONFIRM_TIP + (f" {cm.relink_hint(sum(map(len, loose.values())))}합니다."
                                                    if loose and not todo else ""))
         self.sync_primary()
+        self.sync_library_bar()
+
+    def library_dirty(self) -> bool:
+        return self.method_editor.dirty                 # 하중·예전 시험 지그 편집은 시험 레시피 값이 아니다
 
     def task_finished(self) -> None:
         """배경 작업이 켜 둔 버튼을 지금 상태로 다시 맞춘다(확정할 것이 없으면 끔)."""
