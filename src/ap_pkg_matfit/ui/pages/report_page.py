@@ -42,6 +42,7 @@ REGISTER_DONE = ("재료카드 라이브러리에 등록: {names} — 2. 모델 
                  "있습니다.")
 REGISTER_BUSY = "등록하는 중…"
 REGISTER_EXISTING = " (이미 있음)"     # 같은 내용의 카드가 다른 출처(가져오기·다른 실행)로 이미 있음: 처음 값 유지
+REGISTER_OTHER_RUN = "실행 {run_id}의 등록 결과 — "   # 등록하는 동안 다른 실행을 골랐으면 결과 글 앞에(어느 실행인지)
 
 
 def _stepper_states(status: str, approval: str, published: bool) -> list[str]:
@@ -96,6 +97,7 @@ class ReportPage(QWidget):
         self.register_btn.setEnabled(False)
         self._register_why = REGISTER_NO_CARD          # 버튼이 꺼진 이유("" = 켤 수 있음)
         self._register_task: BackgroundTask | None = None
+        self._register_rid: str | None = None          # 등록을 시작한 실행("(이미 있음)" 판정·결과 글은 이 실행 기준)
         self.registered: list[Any] = []                # 마지막 등록 결과(일부만 등록됐으면 그 항목)
         theme.set_role("primary", self.approve_btn, self.publish_btn)
         theme.set_role("danger", self.reject_btn)
@@ -492,7 +494,9 @@ class ReportPage(QWidget):
         한 항목). 배경 작업(`BackgroundTask`)에서 `approved_card`(K1 포함)와 라이브러리 쓰기를 하고, 그동안 버튼을 끄고
         아래 줄에 "등록하는 중…"을 보인다. 끝나면 결과 한 줄: 성공이면 이름, 거부(승인·발행 전, 결정 뒤 결과 변경,
         비물리, 라이브러리 충돌 — 아무것도 쓰지 않음)는 사유. 도중 쓰기 실패로 일부만 등록됐으면 그 사실을 쓰고 목록은
-        다시 읽게 한다(`cards_registered`). 시작했으면 True(결과는 `registered`, 기다리기는 `wait_register`)."""
+        다시 읽게 한다(`cards_registered`). 결과의 "(이미 있음)"은 시작한 실행 기준이고, 끝났을 때 다른 실행을 보고
+        있으면 결과 글 앞에 그 실행을 밝힌다(`REGISTER_OTHER_RUN`). 시작했으면 True(결과는 `registered`, 기다리기는
+        `wait_register`)."""
         lib = getattr(self._app, "material_cards", None)
         if self.run_id is None or lib is None or self._register_task is not None:
             return False
@@ -507,7 +511,7 @@ class ReportPage(QWidget):
         task.succeeded.connect(self._register_ok)
         task.failed.connect(self._register_failed)
         task.finished.connect(self._register_done)
-        self._register_task = task
+        self._register_task, self._register_rid = task, rid
         self.registered = []
         self._update_register_btn()
         theme.set_tone(self.message, "")
@@ -517,23 +521,28 @@ class ReportPage(QWidget):
 
     def _register_ok(self, entries: object) -> None:
         self.registered = list(entries)  # type: ignore[call-overload]
-        source = f"최적화 승인 {self.run_id}"
+        source = f"최적화 승인 {self._register_rid}"      # 시작한 실행(그동안 다른 실행을 골랐어도)
 
         def tag(e: Any) -> str:
             return ((" (원본 카드)" if e.kind == "raw" else "")
                     + (REGISTER_EXISTING if getattr(e, "source_file", source) != source else ""))
         names = ", ".join(e.name + tag(e) for e in self.registered)
-        self.message.setText(REGISTER_DONE.format(names=names))
+        self.message.setText(self._register_text(REGISTER_DONE.format(names=names)))
         theme.set_tone(self.message, "success")
         self.cards_registered.emit()
 
     def _register_failed(self, exc: object) -> None:
         written = list(getattr(exc, "written", ()) or ())     # PartialCommitError: 도중 실패 전에 등록한 항목
         self.registered = written
-        self.message.setText(describe_error(exc))  # type: ignore[arg-type]
+        self.message.setText(self._register_text(describe_error(exc)))  # type: ignore[arg-type]
         theme.set_tone(self.message, "warning" if written else "danger")
         if written:
             self.cards_registered.emit()
+
+    def _register_text(self, text: str) -> str:
+        """등록 결과 글: 지금 보는 실행이 등록을 시작한 실행과 다르면 어느 실행의 결과인지 앞에 붙인다."""
+        rid = self._register_rid
+        return text if rid == self.run_id else REGISTER_OTHER_RUN.format(run_id=rid) + text
 
     def _register_done(self) -> None:
         task, self._register_task = self._register_task, None

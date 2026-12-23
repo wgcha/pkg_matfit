@@ -3,6 +3,7 @@
 합성 카드만(지어낸 값)."""
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -11,12 +12,13 @@ from PySide6.QtTest import QTest
 
 from ap_pkg_matfit.application.ports import CardContext
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 from ap_pkg_matfit.ui.pages.material_cards_page import (FIT_NOTE, CardImportDialog, CardInfo, CardPickDialog,
                                                         kind_text, list_keyword, value_kind)
-from ap_pkg_matfit.ui.pages.report_page import REGISTER_EXISTING
+from ap_pkg_matfit.ui.pages.report_page import REGISTER_DONE, REGISTER_EXISTING, REGISTER_OTHER_RUN
 
 EE = ("*MAT_ELASTIC_TITLE\nee_card\n"
       "       701   2.0e-09   21500.0       0.3       0.0       0.0       0.0\n"
@@ -152,9 +154,45 @@ def test_env_detail_shows_fit_values(make_window, project):
 
 def test_register_message_marks_existing_cards(make_window, project):
     rep = make_window(project.app()).pages["report"]
-    rep.run_id = RID
+    rep.run_id = rep._register_rid = RID                                          # noqa: SLF001
     rep._register_ok([SimpleNamespace(name="die_fit_1214", kind="value", source_file=f"최적화 승인 {RID}"),
                       SimpleNamespace(name="가져온 emc", kind="value", source_file="published.k")])  # noqa: SLF001
     msg = rep.message.text()
     assert "die_fit_1214, 가져온 emc" + REGISTER_EXISTING in msg and "die_fit_1214" + REGISTER_EXISTING not in msg
     assert "(원본 카드)" not in msg
+
+
+def test_register_result_follows_started_run_after_switching(make_window, project, monkeypatch):
+    """등록하는 동안 다른 실행을 골라도 "(이미 있음)"은 등록을 시작한 실행 기준이고(그 실행에서 새로 등록한 카드에는
+    붙지 않음), 결과 글은 어느 실행의 결과인지 앞에 밝힌다(지금 보는 실행의 결과처럼 보이지 않게). 실패도 같다."""
+    app = project.app()
+    rep = make_window(app).pages["report"]
+    gate, fail = threading.Event(), threading.Event()
+
+    def approved_card(rid: str) -> SimpleNamespace:
+        assert gate.wait(10) and rid == RID
+        if fail.is_set():
+            raise MatfitError(ErrorCode.INVALID_STATE, "승인 뒤 결과가 바뀌었다")
+        return SimpleNamespace(data=_published(FIT), fit_values=FIT)
+
+    monkeypatch.setattr(app.approval_service, "approved_card", approved_card)
+    other = "run-20261215T090000Z-d4e5f6"
+    rep.set_run(RID)
+    assert rep.register_cards()
+    rep.set_run(other)                                                          # 끝나기 전에 다른 실행
+    gate.set()
+    assert rep.wait_register() and rep.run_id == other
+    assert [e.source_file for e in rep.registered] == [f"최적화 승인 {RID}"]
+    assert rep.message.text() == REGISTER_OTHER_RUN.format(run_id=RID) + REGISTER_DONE.format(names="emc_fit_1214")
+    assert rep.message.property("tone") == "success"
+    # 실패 결과도 시작한 실행의 것임을 밝힌다
+    gate.clear()
+    fail.set()
+    rep.set_run(RID)
+    assert rep.register_cards()
+    rep.set_run(other)
+    gate.set()
+    assert rep.wait_register() and rep.registered == []
+    msg = rep.message.text()
+    assert msg.startswith(REGISTER_OTHER_RUN.format(run_id=RID)) and "승인 뒤 결과가 바뀌었다" in msg, msg
+    assert rep.message.property("tone") == "danger"
