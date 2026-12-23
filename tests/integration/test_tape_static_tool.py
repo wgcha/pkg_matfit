@@ -14,7 +14,7 @@ import pytest
 from ap_pkg_matfit.application._codec import decode
 from ap_pkg_matfit.domain.cohesive import ModeLaw
 from ap_pkg_matfit.domain.tape_beam import beam_curve
-from ap_pkg_matfit.domain.tape_plan import ArmElastic, TapeLoad, beam_case
+from ap_pkg_matfit.domain.tape_plan import ArmElastic, TapeLoad, beam_case, carried_energy
 from ap_pkg_matfit.domain.tape_static import TapeCoupon, TapeStaticJig, build_assembly
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import KW_240, decode_cards
 from tests.fixtures.lsda_writer import lsda_bytes
@@ -69,15 +69,20 @@ def history(folder, name, *, force=1.0, upto=1.0):
     return t, curve.displacement[:n], force * curve.force[:n], node
 
 
-def energies(t, kinetic):
+def energies(folder, name, t, kinetic):
+    """(운동, 내부, 아워글라스). 운동 에너지 = 내부의 `kinetic`배 + 끌려가는 블록·롤러의 몫(실제 해석에도 들어 있다)."""
+    case = next(c for c in json.loads((folder / "check.json").read_text(encoding="utf-8"))["cases"] if c["name"] == name)
     internal = 100.0 * t / t[-1]
-    return kinetic * internal, 0.8 * internal, 0.2 * internal
+    return kinetic * internal + carried_energy(decode(TapeLoad, case["load"]), case["carried_mass_t"], t), 0.8 * internal, 0.2 * internal
 
 
-def write_binout(folder, name, *, kinetic=0.02, glstat=True, **kw):
-    """반폭 모델이 쓸 결과: 하중 절반. DCB는 위 핀이 벌어짐의 절반만 움직이고, ENF의 시편 쪽 접촉력과 롤러 변위는 −z다."""
+def write_binout(folder, name, *, kinetic=0.02, glstat=True, bad=None, **kw):
+    """반폭 모델이 쓸 결과: 하중 절반. DCB는 위 핀이 벌어짐의 절반만 움직이고, ENF의 시편 쪽 접촉력과 롤러 변위는 −z다.
+    `bad` = 가운데 운동 에너지를 이 값으로 바꾼다."""
     t, d, f, node = history(folder, name, **kw)
-    ke, ie, hg = energies(t, kinetic)
+    ke, ie, hg = energies(folder, name, t, kinetic)
+    if bad is not None:
+        ke[len(ke) // 2] = bad
     tree = {"/nodout/metadata/ids": [node]}
     tree |= {"/secforc/metadata/ids": [1]} if name == "dcb" else {
         "/rcforc/metadata/ids": [1, 2, 3, 4] * 2, "/rcforc/metadata/side": [0] * 4 + [1] * 4}
@@ -99,7 +104,7 @@ def write_binout(folder, name, *, kinetic=0.02, glstat=True, **kw):
 def write_ascii(folder):
     """ENF 결과의 ASCII 판(rcforc·nodout·glstat)."""
     t, d, f, node = history(folder, "enf")
-    ke, ie, hg = energies(t, 0.02)
+    ke, ie, hg = energies(folder, "enf", t, 0.02)
     rcforc, nodout, glstat = [], [], []
     for i in range(len(t)):
         rcforc += [f" {side}{cid:13d}  time {t[i]:12.5E}  x {0.0:12.5E}  y {0.0:12.5E}  z {z:12.5E}  mass  0.0000E+00"
@@ -160,6 +165,39 @@ def test_deck_refuses_an_occupied_folder(tmp_path, capsys):
     assert [p.name for p in tmp_path.iterdir()] == ["notes.txt"] and (tmp_path / "notes.txt").read_text(encoding="utf-8") == "x"
 
 
+@pytest.mark.parametrize("made", [False, True])
+@pytest.mark.parametrize("fail_at", [1, 2, 6])
+def test_deck_leaves_nothing_behind_when_writing_fails(tmp_path, capsys, monkeypatch, made, fail_at):
+    """디스크가 차는 등 쓰다가 실패하면 폴더가 처음대로이고, 같은 이름으로 다시 만들 수 있다."""
+    out, real, count = tmp_path / "decks", TOOL.LocalProjectFiles.write_bytes_atomic, []
+    if made:
+        out.mkdir()
+
+    def write(self, *args, **kw):
+        count.append(1)
+        if len(count) == fail_at:
+            raise OSError(28, "No space left on device")
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(TOOL.LocalProjectFiles, "write_bytes_atomic", write)
+    assert TOOL.main(["deck", "--out", str(out)]) == 2
+    assert "No space left" in capsys.readouterr().err
+    assert out.exists() == made and [p for p in tmp_path.rglob("*") if p != out] == []
+
+
+def test_deck_can_be_written_again_where_it_stopped(tmp_path, capsys, written):
+    """지우지도 못하고 멈춘 폴더: `check.json`이 맨 먼저 쓰이므로 다시 쓸 수 있다. 예전 결과가 있으면 알린다."""
+    out = tmp_path / "decks"
+    (out / "enf").mkdir(parents=True)
+    (out / "check.json").write_bytes((written / "check.json").read_bytes())
+    (out / "enf" / "binout0000").write_bytes(b"old")
+    assert TOOL.main(["deck", "--out", str(out)]) == 0
+    assert "예전 결과 파일이 남아 있습니다(enf)" in capsys.readouterr().out
+    assert (out / "dcb" / "main.k").read_bytes() == (written / "dcb" / "main.k").read_bytes()
+    (out / "check.json").write_text('{"kind": "other"}', encoding="utf-8")
+    assert TOOL.main(["deck", "--out", str(out)]) == 2 and "형식이 아닙니다" in capsys.readouterr().err
+
+
 def test_runs_as_a_script_from_this_source_tree(tmp_path):
     """다른 폴더에서 PYTHONPATH 없이 불러도 이 저장소의 `src`를 쓴다."""
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"} | {"PYTHONIOENCODING": "utf-8"}
@@ -178,14 +216,30 @@ def test_runs_as_a_script_from_this_source_tree(tmp_path):
 
 def test_compare_without_results(decks, capsys):
     code, rows, out = compared(decks, capsys)
-    assert code == 1 and rows == {"dcb": ["dcb", "결과 없음"], "enf": ["enf", "결과 없음"]} and "하나도 없습니다" in out
+    assert code == 1 and "하나도 없습니다" in out
+    for name in ("dcb", "enf"):
+        assert rows[name][1] == "결과 없음" and "아직 LS-DYNA를 돌리지 않았습니다" in rows[name][5]
+
+
+@pytest.mark.parametrize(("left", "text"), [
+    ((), "아직 LS-DYNA를 돌리지 않았습니다"), (("messag", "d3hsp"), "흔적(d3hsp, messag)은 있지만"),
+    (("d3plot", "secforc"), "흔적(d3plot, secforc)은 있지만"), (None, "덱(main.k)이 없습니다")])
+def test_a_missing_result_is_not_a_pass(decks, capsys, left, text):
+    """한쪽이 통과해도 다른 쪽 결과가 없으면 종료 1이고, 어느 시편이 왜 빠졌는지 적는다."""
+    write_binout(decks, "enf")
+    for name in left or ():
+        (decks / "dcb" / name).write_text("...", encoding="utf-8")
+    if left is None:
+        (decks / "dcb" / "main.k").unlink()
+    code, rows, _ = compared(decks, capsys)
+    assert code == 1 and rows["enf"][1] == "통과" and rows["dcb"][1] == "결과 없음" and text in rows["dcb"][5]
 
 
 @pytest.mark.parametrize("ascii_enf", [False, True])
 def test_compare_reads_results_through_the_app_reader(decks, capsys, ascii_enf):
     write_binout(decks, "dcb")
     code, rows, _ = compared(decks, capsys)
-    assert code == 0 and rows["dcb"][1] == "통과" and rows["enf"][1] == "결과 없음"      # 한쪽만 돌려도 본다
+    assert code == 1 and rows["dcb"][1] == "통과" and rows["enf"][1] == "결과 없음"      # 한쪽만 돌려도 그쪽은 본다
     if ascii_enf:
         write_ascii(decks)
     else:
@@ -205,6 +259,7 @@ def test_compare_reads_results_through_the_app_reader(decks, capsys, ascii_enf):
     ({"kinetic": 0.06}, ("운동 에너지가 내부 에너지의 6.0%", "하중 시간을 늘려")),
     ({"glstat": False}, ("운동 에너지를 점검하지 못했습니다",)),
     ({"upto": 0.6}, ("계산이 끝까지 가지 않았습니다",)),
+    ({"upto": 0.95}, ("계산이 끝까지 가지 않았습니다",)),
 ])
 def test_compare_marks_what_to_check(decks, capsys, kw, texts):
     write_binout(decks, "dcb", **kw)
@@ -214,10 +269,23 @@ def test_compare_marks_what_to_check(decks, capsys, kw, texts):
     assert rows["dcb"][5].count(";") == len(texts) - 1 or "kinetic" in kw
 
 
-@pytest.mark.parametrize("force", [0.955, 1.095])
-def test_compare_accepts_differences_inside_the_limits(decks, capsys, force):
-    write_binout(decks, "dcb", force=force)
-    assert compared(decks, capsys)[0] == 0
+@pytest.mark.parametrize("kw", [{"force": 0.955}, {"force": 1.095}, {"upto": 0.995}, {"kinetic": 0.04}])
+def test_compare_accepts_differences_inside_the_limits(decks, capsys, kw):
+    """끌려가는 블록·롤러의 운동 에너지는 비율에 들지 않는다."""
+    for name in ("dcb", "enf"):
+        write_binout(decks, name, **kw)
+    code, rows, out = compared(decks, capsys)
+    assert code == 0, out
+    if "kinetic" in kw:
+        assert [rows[n][4] for n in ("dcb", "enf")] == ["4.00%", "4.00%"]
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_compare_fails_on_energies_that_are_not_numbers(decks, capsys, bad):
+    write_binout(decks, "enf")
+    write_binout(decks, "dcb", bad=bad)
+    code, rows, _ = compared(decks, capsys)
+    assert code == 1 and rows["enf"][1] == "통과" and rows["dcb"][1] == "실패" and "숫자가 아닌 값" in rows["dcb"][5]
 
 
 def test_compare_reports_unreadable_results(decks, capsys):

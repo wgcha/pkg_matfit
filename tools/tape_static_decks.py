@@ -5,12 +5,13 @@
     (dcb·enf 폴더에서 각각 LS-DYNA로 main.k를 돌린다 — 결과 파일은 그 폴더에 생긴다)
     python tools/tape_static_decks.py compare <폴더>            # 하중–변위를 1차원 계산기와 비교
 
-`compare`는 프로그램이 쓰는 판독기(OutputMapping → LsDynaResultReader)로 결과를 읽는다. 종료 코드: 0 = 결과가 있는 시편이
-모두 통과, 1 = 확인할 것이 있거나 결과가 없음, 2 = 입력 오류. 시편·지그·재료 값은 모두 일반 예시값이고 check.json에 남긴다.
+`compare`는 프로그램이 쓰는 판독기(OutputMapping → LsDynaResultReader)로 결과를 읽는다. 종료 코드: 0 = 두 시편 모두 통과,
+1 = 확인할 것이 있거나 결과가 없는 시편이 있음, 2 = 입력 오류. 시편·지그·재료 값은 모두 일반 예시값이고 check.json에 남긴다.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from dataclasses import dataclass
@@ -27,7 +28,9 @@ from ap_pkg_matfit.application.ports import CardContext, OutputMapping, RawResul
 from ap_pkg_matfit.domain import units as U  # noqa: E402
 from ap_pkg_matfit.domain.cohesive import COHESIVE, law_from_fields  # noqa: E402
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries, FailureRule, metric_summary  # noqa: E402
-from ap_pkg_matfit.domain.energy_check import KINETIC_LIMIT, EnergyHistory, energy_flags, kinetic_ratio  # noqa: E402
+from ap_pkg_matfit.domain.energy_check import (  # noqa: E402
+    INVALID_FLAG, KINETIC_FLAG, KINETIC_LIMIT, EnergyHistory, energy_flags, kinetic_ratio,
+)
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError  # noqa: E402
 from ap_pkg_matfit.domain.hashing import to_jsonable  # noqa: E402
 from ap_pkg_matfit.domain.materials import ParameterSet  # noqa: E402
@@ -35,7 +38,7 @@ from ap_pkg_matfit.domain.refs import WorkspaceRef  # noqa: E402
 from ap_pkg_matfit.domain.tape_beam import beam_curve  # noqa: E402
 from ap_pkg_matfit.domain.tape_mesh import mesh_assembly  # noqa: E402
 from ap_pkg_matfit.domain.tape_plan import (  # noqa: E402
-    ArmElastic, TapeLoad, beam_case, deck_issues, estimate_steps, plan_load,
+    ArmElastic, TapeLoad, beam_case, carried_energy, carried_mass, deck_issues, estimate_steps, plan_load,
 )
 from ap_pkg_matfit.domain.tape_static import (  # noqa: E402
     TapeStaticJig, build_assembly, default_coupon, validate_assembly,
@@ -57,6 +60,9 @@ STIFFNESS_RANGE = (-0.05, 0.15)        # 판은 폭이 넓어 보 이론보다 �
 MAX_LOAD_TOLERANCE = 0.10
 STIFFNESS_FRACTION = 0.5               # 초기 강성은 최대 하중의 50 %까지로 잰다(20 %면 진동 때문에 2 ~ 8 % 흔들린다)
 GRID = 200                             # 비교하는 변위 칸 수
+END_REACHED = 0.99                     # 기록이 덱 종료 시각의 이 몫까지 있어야 끝까지 돈 것으로 본다
+RESULT_FILES = ("glstat", "nodout", "rcforc")
+TRACES = ("messag", "mes0", "d3hsp", "d3plot", "d3dump", "status.out", "secforc")      # LS-DYNA를 돌린 흔적(이름의 앞부분)
 
 # 팔 = 알루미늄(탄성). 항복 응력은 넣지 않아 팔의 최대 응력을 알려 주기만 한다.
 ARM = ArmElastic(70000.0, 0.33, 2.7e-9)
@@ -126,24 +132,37 @@ def _case(ex: Example) -> tuple[dict[str, Any], dict[str, str], tuple[Issue, ...
     }
     body = {"name": ex.kind, "coupon": coupon, "jig": jig, "arm": ARM, "tape": dict(ex.tape), "load": load,
             "estimated_steps": est.steps, "estimated_dt_s": est.dt_s, "mesh_fingerprint": mesh.fingerprint(),
-            "mapping": output_mapping(inp), "expected": {"stiffness_n_mm": stiffness, "max_load_n": max_load}}
+            "carried_mass_t": carried_mass(asm, mesh), "mapping": output_mapping(inp),
+            "expected": {"stiffness_n_mm": stiffness, "max_load_n": max_load}}
     return to_jsonable(body), files, issues                                     # type: ignore[return-value]
 
 
 def write_decks(folder: Path) -> list[str]:
-    """새(또는 빈) 폴더에 덱을 쓴다. 글을 모두 만든 뒤에 쓰고, check.json을 마지막에 쓴다."""
-    if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"이미 파일이 있는 자리에는 쓰지 않습니다: {folder} — 새 폴더 이름을 주세요")
-    cases = [_case(ex) for ex in EXAMPLES]
+    """새(또는 빈) 폴더에 덱을 쓴다. 글을 모두 만든 뒤에 `check.json`부터 쓴다. 쓰다가 실패하면 쓴 것을 지워 폴더를 처음대로
+    두고, 지우지도 못하고 멈춘 폴더에는 `check.json`이 있으므로 다시 쓸 수 있다(점착 요소 확인 덱과 같은 방식)."""
     files = LocalProjectFiles(folder)
-    for body, texts, _issues in cases:
-        for name, text in texts.items():
-            files.write_bytes_atomic(f"{body['name']}/{name}", text.encode("utf-8"), "tape_static_check_deck")
+    existed = folder.exists()
+    fresh = not existed or (folder.is_dir() and not any(folder.iterdir()))
+    if not fresh:
+        if not (folder.is_dir() and files.exists(CHECK_FILE)):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"이미 파일이 있는 자리에는 쓰지 않습니다: {folder} — 새 폴더 이름을 주세요")
+        _check_body(files)
+    cases = [_case(ex) for ex in EXAMPLES]
     check = {"kind": CHECK_KIND, "schema": CHECK_SCHEMA, "unit_system": U.REQUIRED_UNIT_SYSTEM,
              "cases": [body for body, _texts, _issues in cases]}
-    files.write_bytes_atomic(CHECK_FILE, (json.dumps(check, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
-                             "tape_static_check")
+    texts = {CHECK_FILE: json.dumps(check, ensure_ascii=False, indent=2) + "\n"}
+    texts |= {f"{body['name']}/{name}": text for body, decks, _issues in cases for name, text in decks.items()}
+    try:
+        for name, text in texts.items():
+            files.write_bytes_atomic(name, text.encode("utf-8"), "tape_static_check_deck")
+    except BaseException:
+        if fresh:
+            _undo(folder, tuple(texts), existed)
+        raise
     lines = [f"확인 덱: {folder}"]
+    old = [str(body["name"]) for body, _texts, _issues in cases if _results(files, str(body["name"]))]
+    if old:
+        lines.append(f"주의: 예전 결과 파일이 남아 있습니다({', '.join(old)}) — 다시 돌린 뒤 비교하세요")
     for body, _texts, issues in cases:
         load, want = body["load"], body["expected"]
         lines.append(f"{body['name']}\t끝 변위 {load['end_mm']:g} mm\t하중 시간 {load['time_s']:.4g} s\t추정 스텝 "
@@ -154,17 +173,34 @@ def write_decks(folder: Path) -> list[str]:
     return lines
 
 
+def _undo(folder: Path, names: tuple[str, ...], existed: bool) -> None:
+    """이번에 쓴 파일과, 그래서 비게 된 폴더를 지운다. 지울 수 없는 것은 남긴다."""
+    files = [folder / n for n in names]
+    for path in files:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    for path in (*{p.parent for p in files if p.parent != folder}, *(() if existed else (folder,))):
+        with contextlib.suppress(OSError):
+            path.rmdir()
+
+
 # ---------------------------------------------------------------- 비교
+
+def _check_body(files: LocalProjectFiles) -> dict[str, Any]:
+    d = files.read_json(CHECK_FILE)
+    if not isinstance(d, dict) or d.get("kind") != CHECK_KIND or d.get("schema") != CHECK_SCHEMA:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{CHECK_FILE}이 이 도구가 쓴 형식이 아닙니다 — deck으로 다시 만드세요")
+    return d
+
 
 def _read_check(files: LocalProjectFiles) -> list[dict[str, Any]]:
     if not files.exists(CHECK_FILE):
         raise MatfitError(ErrorCode.NOT_FOUND, f"{CHECK_FILE}이 없습니다: {files.root} — deck으로 만든 폴더를 주세요")
-    d = files.read_json(CHECK_FILE)
-    if not isinstance(d, dict) or d.get("kind") != CHECK_KIND or d.get("schema") != CHECK_SCHEMA:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"{CHECK_FILE}이 이 도구가 쓴 형식이 아닙니다 — deck으로 다시 만드세요")
+    d = _check_body(files)
     try:
         return [{"name": str(c["name"]), "load": decode(TapeLoad, c["load"]), "mapping": decode(OutputMapping, c["mapping"]),
-                 "stiffness": float(c["expected"]["stiffness_n_mm"]), "max_load": float(c["expected"]["max_load_n"])}
+                 "carried_mass": float(c["carried_mass_t"]), "stiffness": float(c["expected"]["stiffness_n_mm"]),
+                 "max_load": float(c["expected"]["max_load_n"])}
                 for c in d["cases"]]
     except (KeyError, TypeError, ValueError) as e:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"{CHECK_FILE}을 읽을 수 없습니다({e}) — deck으로 다시 만드세요") from e
@@ -172,6 +208,20 @@ def _read_check(files: LocalProjectFiles) -> list[dict[str, Any]]:
 
 def _binout(files: LocalProjectFiles, name: str) -> list[str]:
     return [n for n in files.list_names(name, "binout") if not n.endswith((".tmp", ".lock"))]
+
+
+def _results(files: LocalProjectFiles, name: str) -> bool:
+    return bool(_binout(files, name)) or any(files.exists(f"{name}/{f}") for f in RESULT_FILES)
+
+
+def _why_no_result(files: LocalProjectFiles, name: str) -> str:
+    if not files.exists(f"{name}/main.k"):
+        return f"{name} 폴더에 덱(main.k)이 없습니다"
+    left = sorted({n.rsplit("/", 1)[1] for prefix in TRACES for n in files.list_names(name, prefix)})
+    if left:
+        return (f"LS-DYNA를 돌린 흔적({', '.join(left[:4])})은 있지만 결과 파일(binout*)이 없습니다 — 오류로 멈췄는지 messag를 "
+                "확인하세요")
+    return f"{name} 폴더에서 아직 LS-DYNA를 돌리지 않았습니다(결과 파일 binout* 없음)"
 
 
 def _energies(files: LocalProjectFiles, name: str) -> EnergyHistory | None:
@@ -185,15 +235,27 @@ def _energies(files: LocalProjectFiles, name: str) -> EnergyHistory | None:
 def _compare_case(files: LocalProjectFiles, case: dict[str, Any]) -> tuple[str, str]:
     """(판정, 표의 한 줄). 판정: 통과 | 확인 필요 | 실패 | 결과 없음."""
     name, load = case["name"], case["load"]
-    if not _binout(files, name) and not any(files.exists(f"{name}/{f}") for f in ("glstat", "nodout", "rcforc")):
-        return "결과 없음", f"{name}\t결과 없음"
+    if not _results(files, name):
+        return "결과 없음", f"{name}\t결과 없음\t\t\t\t{_why_no_result(files, name)}"
     try:
         result = LsDynaResultReader(files).read(RawResultRef(name, WorkspaceRef(name), ()), case["mapping"])
         hist = _energies(files, name)
     except MatfitError as e:
         return "실패", f"{name}\t실패\t\t\t\t{e.message}"
+    start, ratio, flags = load.time_at(0.1), None, ()
+    if hist is not None:                                        # 끌려가는 블록·롤러의 몫은 정적인지와 무관해 뺀다
+        carried = carried_energy(load, case["carried_mass"], hist.time)
+        ratio, flags = kinetic_ratio(hist, start, carried), energy_flags(hist, start, carried=carried)
+    if INVALID_FLAG in flags:
+        return "실패", f"{name}\t실패\t\t\t\tglstat의 에너지에 숫자가 아닌 값(NaN·무한대)이 있습니다 — 계산이 발산했습니다"
     curve = dict(result.curves)["force_displacement"]
-    why = [] if result.termination == "normal" else ["계산이 끝까지 가지 않았습니다(LS-DYNA 메시지를 확인하세요)"]
+    moved, why = float(curve.x[-1]), []
+    ended = load.time_at(min(moved / load.end_mm, 1.0)) if hist is None else float(hist.time[-1])
+    if result.termination != "normal" or ended < END_REACHED * load.time_s:
+        why.append(f"계산이 끝까지 가지 않았습니다(기록이 {ended:.4g} s까지, 덱의 종료 시각 {load.time_s:.4g} s) — LS-DYNA 메시지를 "
+                   "확인하세요")
+    elif moved < END_REACHED * load.end_mm:
+        why.append(f"변위 기록이 {moved:.4g} mm까지뿐입니다(끝 변위 {load.end_mm:g} mm)")
     y = curve.y
     if -y.min() > y.max():
         why.append(f"하중 부호가 반대입니다(최소 {y.min():.4g} N) — 덱 작성기의 하중 채널 부호를 바꿔야 합니다. 아래 수치는 부호를 "
@@ -211,10 +273,9 @@ def _compare_case(files: LocalProjectFiles, case: dict[str, Any]) -> tuple[str, 
                    f"초기 강성 차이 {dk:+.1%}(허용 {STIFFNESS_RANGE[0]:+.0%} ~ {STIFFNESS_RANGE[1]:+.0%})")
     if not abs(dp) <= MAX_LOAD_TOLERANCE:
         why.append(f"최대 하중 차이 {dp:+.1%}(허용 ±{MAX_LOAD_TOLERANCE:.0%})")
-    ratio = None if hist is None else kinetic_ratio(hist, load.time_at(0.1))
     if ratio is None:
-        why.append("glstat 기록이 없어 운동 에너지를 점검하지 못했습니다")
-    elif hist is not None and energy_flags(hist, load.time_at(0.1)):
+        why.append("glstat에 볼 기록이 없어 운동 에너지를 점검하지 못했습니다")
+    elif KINETIC_FLAG in flags:
         why.append(f"운동 에너지가 내부 에너지의 {ratio:.1%}입니다({KINETIC_LIMIT:.0%} 초과) — 하중 시간을 늘려야 합니다")
     status = "확인 필요" if why else "통과"
     k_text = "-" if stiffness is None else f"{stiffness:.4g} / {case['stiffness']:.4g} ({dk:+.1%})"
@@ -229,7 +290,7 @@ def compare(folder: Path) -> tuple[bool, list[str]]:
     states = {s for s, _ln in rows}
     if states == {"결과 없음"}:
         lines.append("결과 파일(binout*, glstat·nodout·rcforc)이 하나도 없습니다 — dcb·enf 폴더에서 main.k를 돌린 뒤 다시 비교하세요")
-    return "통과" in states and states <= {"통과", "결과 없음"}, lines
+    return states == {"통과"}, lines
 
 
 def main(argv: list[str] | None = None) -> int:
