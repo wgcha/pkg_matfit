@@ -1054,8 +1054,9 @@ class ProjectService:
 
     def apply_material_card(self, material: str, card_id: str) -> ProjectManifest:
         """재료 키에 카드를 적용한다: 전역 라이브러리에서 프로젝트 사본(`inputs/material_cards/<card_id>/`)을 만들고
-        (이미 있으면 sha 확인), 링크를 넣고, 그 재료의 기준값 `<material>.*`를 전부 지운 뒤 값 카드면 카드 값을 넣는다
-        (원본 카드는 비운다). 탐색 범위·절대 한계 설정은 남긴다. edited=False."""
+        (이미 있으면 sha 확인), 링크를 넣고, 그 재료의 기준값 `<material>.*`를 전부 지운 뒤 값 카드면 적용 값을 넣는다
+        (원본 카드는 비운다). 적용 값 = 승인 최적화에서 등록한 카드의 확인된 fit_values(정적 E·동적 E 따로, 단계 27
+        결정 1), 없으면 카드 값(`CardEntry.initial_values`). 탐색 범위·절대 한계 설정은 남긴다. edited=False."""
         entry, data, meta = self._card_for_apply(material, card_id)
         self._copy_card(entry, data, meta)
         link = MaterialCardLink(material, card_id, entry.sha256, entry.kind,
@@ -1064,7 +1065,7 @@ class ProjectService:
         def fn(m: ProjectManifest) -> ProjectManifest:
             d = {k: v for k, v in m.baseline.as_dict().items() if k.partition(".")[0] != material}
             if entry.kind == "value":
-                d.update({f"{material}.{k}": float(v) for k, v in entry.values})
+                d.update({f"{material}.{k}": float(v) for k, v in entry.initial_values})
             links = sorted([lk for lk in m.material_cards if lk.material != material] + [link],
                            key=lambda lk: lk.material)
             return replace(m, baseline=ParameterSet.of(d), material_cards=tuple(links))
@@ -1089,7 +1090,7 @@ class ProjectService:
         if entry.unit_system != U.REQUIRED_UNIT_SYSTEM:
             raise _invalid(f"재료카드 {card_id} 단위계 불일치: {entry.unit_system}", "card_id")
         specs = self.material_specs()
-        unknown = sorted(k for k, _ in entry.values if k not in specs)
+        unknown = sorted({k for k, _ in (*entry.values, *entry.fit_values) if k not in specs})
         if unknown:                       # 판독기가 재료 모델 이름만 내므로 정상이면 없다(방어)
             raise MatfitError(ErrorCode.INVALID_STATE,
                               f"{LIBRARY_DAMAGED}: 다시 가져오기 ({card_id}: 재료 모델에 없는 파라미터 {unknown})",
@@ -1127,7 +1128,8 @@ class ProjectService:
             return lk.card_id
 
     def _relink(self, m: ProjectManifest) -> ProjectManifest:
-        """값 카드 연결의 edited: 그 재료 기준값이 카드 값과 다르면 True, 같으면 False(사본을 못 읽으면 그대로)."""
+        """값 카드 연결의 edited: 그 재료 기준값이 적용 값(`initial_values`)과 다르면 True, 같으면 False(사본을 못 읽으면
+        그대로)."""
         if not m.material_cards:
             return m
         base = m.baseline.as_dict()
@@ -1140,7 +1142,7 @@ class ProjectService:
                     links.append(lk)
                     continue
                 mine = {k.partition(".")[2]: v for k, v in base.items() if k.partition(".")[0] == lk.material}
-                lk = replace(lk, edited=not values_match(dict(entry.values), mine))
+                lk = replace(lk, edited=not values_match(dict(entry.initial_values), mine))
             links.append(lk)
         return replace(m, material_cards=tuple(links))
 

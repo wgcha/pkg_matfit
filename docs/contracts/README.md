@@ -35,6 +35,7 @@
 | 24 | [stage24-help.md](stage24-help.md) | 도움말 메뉴(간단 사용 가이드·기능 설명·업데이트 이력)와 말풍선 설명: 설명 자료 `resources/help/*.yaml`, 자리 이름 규칙, 새 버튼·변경 이력을 함께 적는 규칙 |
 | 25 | [stage25-recipe-library.md](stage25-recipe-library.md) | 시험 레시피 라이브러리(전역): 조건만 버전으로 저장, 기본 레시피 5개, 불러오기·등록(갱신)·새 버전 바꾸기, 시험기 설정 맞춤, 종류별 어댑터 |
 | 26 | [stage26-tape-cohesive.md](stage26-tape-cohesive.md) | 테이프 cohesive 재료(T1): `plastic_erosion@1`의 `cohesive` 모드(`coh_*`)·`*MAT_240` 카드·점착제 공개 값·요소 1개 확인 덱(`matfit cohesive deck`·`compare`) |
+| 27 | [stage27-elastic-erosion-card.md](stage27-elastic-erosion-card.md) | 탄성 + 침식 재료카드(`*MAT_001` + 값 있는 `*MAT_ADD_EROSION`)를 값 카드(mode `auto`)로: 등록·가져오기한 피팅 결과를 PKG에 적용하면 다음 최적화 초기값, 라이브러리 예전 원본 항목은 읽을 때 다시 판정(쓰기 없음), 원본으로 연결한 프로젝트는 다시 적용 전까지 불변 |
 | 27 | [stage27-tape-static.md](stage27-tape-static.md) | 테이프 정적 시험 DCB·ENF(T2): 시편·지그·메쉬·LS-DYNA 덱, 1차원 보 계산기(정할 수 있는 계수·초기값), 흡수 에너지 지표(A부) · 시편 설계 탭·시험 레시피·MCP 연결(B부, 다른 PR 병합 뒤) |
 | 27 B | [stage27b-coupon-tab.md](stage27b-coupon-tab.md) | 시편 설계 탭(T2-1): 테이프 시편(DCB·ENF) 저장·편집 화면, PKG와 전환, 시험과 시편의 짝 검사, 점착 요소 재료 칸, 에이전트 `package_get`·`package_patch` |
 | 27 C | [stage27c-tape-tab.md](stage27c-tape-tab.md) | 테이프 정적 탭(T2-2): 시험 종류 `tape.static@1`, 시험 레시피(지그·마찰·메쉬 × 시편) 확정, 덱·Mock·지표 연결, 정할 수 있는 변수 알림과 [초기값 추정], 템플릿·라이브러리, 에이전트 `method_get`·`method_patch`·`case_add` |
