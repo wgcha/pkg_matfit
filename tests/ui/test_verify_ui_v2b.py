@@ -142,7 +142,9 @@ def test_open_report_button(make_window, env, pump, monkeypatch):
     res.open_btn.click()
     assert res.wait_report() and res.open_btn.isEnabled()
     report = env.root / "runs" / rid / "verify" / "report.html"
-    assert opened == [str(report)] and report.is_file() and str(report) in res.message.text()
+    assert opened == [str(report)] and report.is_file()
+    assert res.message.text() == f"리포트를 열었습니다: runs/{rid}/verify/report.html"
+    assert res.message.toolTip() == str(report)
     html = report.read_text(encoding="utf-8")
     assert "PKG B" in html and "b_front" in html and "제외한 칸" in html
     # 오류는 아래 한 줄(창 없음), 브라우저를 열지 않는다

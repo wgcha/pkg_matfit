@@ -79,6 +79,9 @@ class VerifyResultPanel(QWidget):
         head.addWidget(self.run_combo, 1)
         head.addSpacing(12)
         head.addWidget(self.open_btn)
+        # 실행 줄 높이는 콤보 그대로(버튼 세로 여백 6→5px = 콤보 높이). 줄이 높아지면 1280×720에서 표가 줄어
+        # 세로 스크롤이 생기고 상태 칸이 잘린다.
+        self.open_btn.setStyleSheet("QPushButton{padding:5px 14px;}")
         ll.addLayout(head)
         ll.addWidget(self.demo_banner)
         title = QLabel("케이스 × 설계안")
@@ -253,18 +256,22 @@ class VerifyResultPanel(QWidget):
         self._report_task = task
         self._update_open_btn()
         self.message.setText("")
+        self.message.setToolTip("")
         task.start()
         return True
 
     def _report_ok(self, ref: object) -> None:
-        path = Path(self._app.project_root) / str(getattr(ref, "path", ""))
+        rel = str(getattr(ref, "path", ""))
+        path = Path(self._app.project_root) / rel
         self.opened.append(str(path))
         theme.set_tone(self.message, "")
-        self.message.setText(f"리포트: {path}")
+        self.message.setText(f"리포트를 열었습니다: {rel}")          # 한 줄(프로젝트 폴더 기준), 전체 경로는 툴팁
+        self.message.setToolTip(str(path))
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def _report_failed(self, exc: object) -> None:
         self.message.setText(describe_error(exc))  # type: ignore[arg-type]
+        self.message.setToolTip("")
         theme.set_tone(self.message, "danger")
 
     def _report_done(self) -> None:

@@ -541,6 +541,9 @@ _VERIFY_METRIC_KO = {"max_load": "최대 하중", "stiffness": "초기 강성", 
 _CELL_STATUS_KO = {"ok": "완료", "failed": "실패", "cancelled": "취소", "not_run": "미실행"}
 _SOURCE_KO = {"input": "직접 입력", "default": "PKG 기본", "override": "이 설계안"}
 _KIND_KO = {"value": "값 카드", "raw": "원본 카드"}
+# 케이스 절: 표는 글이 줄바꿈되지 않는 제 폭, 곡선은 옆(자리가 없으면 아래)
+_VERIFY_CSS = (_STUDY_CSS + "\n.vcase{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}"
+               ".nw td,.nw th{white-space:nowrap}")
 _EXCL_KO = {"card": "카드", "material": "재료", "no_link": "연결 없음", "no_condition": "조건 없음", "combo": "조합 미확정",
             "compile": "컴파일 오류"}
 
@@ -555,6 +558,11 @@ class _Line:
         self.y = np.asarray(c.y, dtype=np.float64)
         self.x_kind = c.x_kind
         self.x_unit = "ms" if ms else c.x_unit
+
+
+def _short(v: float | None) -> str:
+    """지표 값(유효 숫자 4자리, 화면 표와 같은 정도)."""
+    return "-" if v is None else f"{float(v):.4g}"
 
 
 def _diff_text(v: float | None) -> str:
@@ -584,7 +592,7 @@ def _verify_html(result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurv
     color = {v.variant_id: i % len(_VARIANT_COLORS) for i, v in enumerate(result.variants)}
     labels = {v.variant_id: v.label for v in result.variants}
     h = _head("가상검증 리포트")
-    h[-1] = h[-1].replace(_CSS, _STUDY_CSS)
+    h[-1] = h[-1].replace(_CSS, _VERIFY_CSS)
     if result.demo:
         h.append(f'<div class="banner">⚠ {_esc(DEMO_TEXT)}</div>')
     n = result.counts
@@ -597,7 +605,7 @@ def _verify_html(result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurv
              f'{len(result.cases)}</b></dd><dt>해석</dt><dd>{n.planned}회</dd><dt>완료</dt><dd><span class="badge {kind}">'
              f'{n.ok}/{n.planned}</span></dd><dt>실패 · 취소 · 미실행</dt><dd>{n.failed} · {n.cancelled} · {n.not_run}</dd>'
              f'<dt>제외</dt><dd>{n.excluded}칸</dd></dl></div></section>')
-    h.append('<section class="card"><h2>설계안</h2>' + _table(
+    h.append('<section class="card nw"><h2>설계안</h2>' + _table(
         ("설계안", "PKG", "재료 키", "카드", "출처", "종류", "sha256"), _verify_materials(result), left=7) + "</section>")
     cells = {(c.variant_id, c.case_id): c for c in result.cells}
     excl = {(x.variant_id, x.case_id): x for x in result.excluded}
@@ -622,7 +630,7 @@ def _verify_html(result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurv
             obs, diff = dict(c.observed), dict(c.diff_pct)
             for i, (name, val) in enumerate(c.metrics):
                 rows.append((v.label if i == 0 else "", status if i == 0 else "", _VERIFY_METRIC_KO.get(name, name),
-                             units.get(name, METRIC_UNITS.get(name, "")), _cell(val), _cell(obs.get(name)),
+                             units.get(name, METRIC_UNITS.get(name, "")), _short(val), _short(obs.get(name)),
                              _diff_text(diff.get(name))))
         table = _table(("설계안", "상태", "지표", "단위", "해석", "시험", "차이"), rows, left=4)
         lines: list[tuple[str, object]] = []
@@ -634,13 +642,10 @@ def _verify_html(result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurv
         fig = ""
         if lines:
             what = "하중–시간" if any(ln.x_kind == AxisKind.TIME for _, ln in lines) else "하중–변위"  # type: ignore[attr-defined]
-            legend = "".join(f'<span class="sw sw{cls[1:]}"></span>{_esc(names[cls])}' for cls, _ in lines
-                             if cls != "obs")
-            if any(cls == "obs" for cls, _ in lines):
-                legend += ' · 시험 = 회색 점선'
+            cap = "설계안 = 실선, 시험 = 회색 점선" if any(cls == "obs" for cls, _ in lines) else "설계안 = 실선"
             fig = (f"<figure>{_plot_svg(case.case_id, lines, None, title=f'{case.case_id} · {what}', names=names)}"  # type: ignore[arg-type]
-                   f"<figcaption>{legend}</figcaption></figure>")
-        h.append(f'<div class="figs"><div>{table}</div>{fig}</div>')
+                   f"<figcaption>{cap}</figcaption></figure>")
+        h.append(f'<div class="vcase nw"><div>{table}</div>{fig}</div>')
         notes = sorted({c.note for (vid, cid), c in cells.items() if cid == case.case_id and c.note})
         notes += [f"{labels.get(c.variant_id, c.variant_id)}: {c.detail}" for c in result.cells
                   if c.case_id == case.case_id and c.status != "ok" and c.detail]
@@ -649,9 +654,9 @@ def _verify_html(result: VerifyRunResult, curves: Mapping[str, Sequence[CellCurv
         h.append("</section>")
     if result.excluded:
         h.append('<section class="card"><h2>제외한 칸</h2><p class="meta">제외 칸은 실행하지 않았습니다(실행을 막지 않음).'
-                 '</p>' + _table(("설계안", "케이스", "사유", "내용"),
+                 '</p><div class="nw">' + _table(("설계안", "케이스", "사유", "내용"),
                                  [(labels.get(x.variant_id, x.variant_id), x.case_id, _EXCL_KO.get(x.code, x.code),
-                                   x.reason) for x in result.excluded], left=4) + "</section>")
+                                   x.reason) for x in result.excluded], left=4) + "</div></section>")
     h.append('<p class="meta">지표는 시험 종류별 자동: 굽힘 = 최대 하중·초기 강성·파손 변위, 충격 = 최대 힘·충격량. '
              "시험 데이터가 있는 케이스만 '시험'·'차이'를 채웁니다.</p>")
     h.append("</div></body></html>")
