@@ -8,9 +8,11 @@ import numpy as np
 import pytest
 from chit_q2_helpers import fixed_parts, package, rig
 
+from ap_pkg_matfit.domain import chit_mesh
 from ap_pkg_matfit.domain.chit_geometry import build_assembly, default_spec
 from ap_pkg_matfit.domain.chit_mesh import (
     DEFAULT_ID_BASE,
+    element_estimate,
     mesh_chit,
     part_volume,
     resolve_ids,
@@ -148,6 +150,34 @@ def test_unbonded_layer_duplicates_interface_nodes():
     m_u, *_ = _build("compression", "front", pkg=package(bonded_emc=False))
     assert len(m_u.node_ids) - len(m_b.node_ids) == 57 * 57
     assert _check(m_b, "shared_interface_nodes").passed and _check(m_u, "shared_interface_nodes").passed
+
+
+@pytest.mark.parametrize("load_type, side", [("compression", "front"), ("bending", "rear")])
+@pytest.mark.parametrize("size", [0.25, 0.1])
+def test_element_estimate_is_close_to_the_mesh(load_type, side, size):
+    mesh, _plan, asm, spec = _build(load_type, side, spec_fn=lambda s: dataclasses.replace(
+        s, mesh=dataclasses.replace(s.mesh, pkg_size_mm=size)))
+    assert 0.7 < sum(element_estimate(asm, spec.mesh).values()) / len(mesh.elements) < 1.3
+
+
+@pytest.mark.parametrize("key, value, label", [
+    ("pkg_size_mm", 1e-4, "패키지"), ("pcb_size_mm", 1e-3, "PCB"), ("fixture_size_mm", 1e-300, "지그"),
+    ("tip_axial_size_mm", 1e-6, "팁 축 방향")])
+def test_too_many_elements_are_refused_before_meshing(key, value, label, monkeypatch):
+    monkeypatch.setattr(chit_mesh, "_box_block", lambda *a, **k: pytest.fail("메쉬를 만들기 전에 막아야 한다"))
+    with pytest.raises(MatfitError) as e:
+        _build(spec_fn=lambda s: dataclasses.replace(s, mesh=dataclasses.replace(s.mesh, **{key: value})))
+    assert e.value.code == ErrorCode.INVALID_INPUT and [i.path for i in e.value.issues] == [f"chit.mesh.{key}"]
+    assert f"메쉬 크기 {label}({value:g} mm)를 키우거나" in e.value.message and "100만 개를 넘습니다" in e.value.message
+
+
+def test_a_confirmed_model_is_rebuilt_without_the_size_check(monkeypatch):
+    """확정본은 확정할 때 이미 만들어 본 모델이다: 한도를 낮춰도 실행이 막히지 않는다."""
+    _mesh, plan, _asm, _spec = _build()
+    monkeypatch.setattr(chit_mesh, "MAX_ELEMENTS", 10)
+    assert len(_build(ids=plan)[0].elements) == len(_mesh.elements)
+    with pytest.raises(MatfitError):
+        _build()
 
 
 def test_id_base_moves_on_overlap():

@@ -34,6 +34,20 @@ def test_failure_mid_write_keeps_original(tmp_path, monkeypatch):
     assert [p.name for p in (tmp_path / "d").iterdir()] == ["file.bin"]  # 임시 파일 정리
 
 
+def test_last_written_tells_own_writes_from_others(tmp_path):
+    f = LocalProjectFiles(tmp_path)
+    assert f.last_written("m/a/method.json") is None
+    f.write_bytes_atomic("m/a/method.json", b"one", kind="t")
+    f.write_bytes_atomic("m/a/method.json", b"two", kind="t")
+    LocalProjectFiles(tmp_path).write_bytes_atomic("m/a/method.json", b"other window", kind="t")
+    assert f.last_written("m/a/method.json") == sha256_bytes(b"two") != sha256_bytes(f.read_bytes("m/a/method.json"))
+    assert f.remove_dir("m/a", "m") and f.last_written("m/a/method.json") == ""     # 이 창이 폴더째 지웠다
+    f.write_bytes_atomic("m/a/method.json", b"again", kind="t")
+    assert f.last_written("m/a/method.json") == sha256_bytes(b"again")
+    f.write_bytes_atomic("runs/r1/result.json", b"x", kind="t")
+    assert f.last_written("runs/r1/result.json") is None                             # 실행 결과는 적지 않는다
+
+
 def test_hash_mismatch_and_missing(tmp_path):
     f = LocalProjectFiles(tmp_path)
     f.write_bytes_atomic("f.txt", b"abc", kind="t")
