@@ -359,6 +359,37 @@ def test_tampered_fit_values_are_ignored_with_reason(tmp_path, lib_root):
     assert bare.get(emc.card_id).fit_values == () and lib.get(emc.card_id).fit_values
 
 
+def test_unknown_fit_keys_in_reason_are_capped(tmp_path, lib_root):
+    """card.json fit_values의 모르는 키(sha 밖이라 아주 길거나 많을 수 있음)는 이유 글에 앞 3개만, 키마다 40자까지 — 화면
+    판정 근거와 프로젝트 사본 card.json(`card_files`)이 그 크기로 커지지 않는다."""
+    from ap_pkg_matfit.application.material_card_library import FIT_IGNORED
+    lib = build_material_cards(lib_root, FakeClock())
+    emc = next(e for e in lib.register_approved(_published(FIT), RID, FIT) if e.source_mid == 2)
+    meta_p = lib_root / CARDS_DIR / emc.card_id / "card.json"
+    fit = {k: v for k, v in _fit_of("emc").items() if k in FIT_KEYS["emc"]}
+    long_key = "q" * 200_000                                                    # 정렬하면 맨 앞
+    meta = json.loads(meta_p.read_bytes())
+    meta["fit_values"] = {**fit, long_key: 1.0, "zz_a": 1.0, "zz_b": 1.0, "zz_c": 1.0, "zz_d": 1.0}
+    meta_p.write_bytes(canonical_json(meta) + b"\n")
+    e = lib.get(emc.card_id)
+    why = e.reasons[-1]
+    assert e.fit_values == () and why == f"{FIT_IGNORED}: 카드에 없는 값 {'q' * 39}…, zz_a, zz_b 외 2개", why[:300]
+    (listed,) = [x for x in lib.list() if x.card_id == emc.card_id]
+    assert listed.reasons[-1] == why
+    entry, _data, copy_meta = lib.card_files(emc.card_id)
+    assert entry.reasons[-1] == why and len(copy_meta) < 5_000 and b"q" * 100 not in copy_meta
+    # 모르는 키가 3개 이하면 모두 보인다(지금 글 그대로)
+    meta["fit_values"] = {**fit, "zz_unknown": 1.0}
+    meta_p.write_bytes(canonical_json(meta) + b"\n")
+    assert lib.get(emc.card_id).reasons[-1] == f"{FIT_IGNORED}: 카드에 없는 값 zz_unknown"
+    # 이름 형식이 틀린 아주 긴 키는 card.json 손상 — 오류 글도 키를 잘라 보인다
+    meta["fit_values"] = {**fit, "Q" * 200_000: 1.0}
+    meta_p.write_bytes(canonical_json(meta) + b"\n")
+    with pytest.raises(MatfitError) as err:
+        lib.get(emc.card_id)
+    assert "card.json 손상" in err.value.message and len(err.value.message) < 300, err.value.message[:300]
+
+
 def test_same_card_from_another_run_keeps_first_fit_values(tmp_path, lib_root):
     lib = build_material_cards(lib_root, FakeClock())
     data = _published(FIT)

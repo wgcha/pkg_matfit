@@ -56,6 +56,11 @@ FIT_IGNORED = "최적화 결과 값(fit_values)을 쓰지 않음"   # card.json 
 FIT_SOURCE = "fit_values"                         # 판독기 오류 문구용 이름
 _PARAM_RE = re.compile(r"^[a-z0-9_]+$")
 LIBRARY_DAMAGED = "재료카드 라이브러리 card.json 손상"
+# 이유·오류 글에 넣는 card.json 이름(키)의 한도: card.json은 sha 밖이라 아주 긴 키·많은 키가 화면·프로젝트 사본
+# card.json에 그대로 번지지 않게 한다(모르는 키는 앞 3개만, 키마다 40자, fit_values 확인 실패 이유는 200자)
+_REASON_NAMES = 3
+_REASON_NAME_LEN = 40
+_REASON_LEN = 200
 # 단계 27 전 판독기가 원본으로 저장했을 수 있는 키워드(탄성 + 침식): 읽을 때 다시 판정한다(§4.1)
 _REJUDGE_BASES = ("*MAT_ELASTIC", "*MAT_001")
 
@@ -171,7 +176,7 @@ def _number_pairs(obj: object, what: str) -> tuple[tuple[str, float], ...]:
     out: list[tuple[str, float]] = []
     for k, v in obj.items():
         if not isinstance(k, str) or not _PARAM_RE.fullmatch(k):
-            raise ValueError(f"{what} 이름 {k!r}")
+            raise ValueError(f"{what} 이름 {_clip(repr(k), _REASON_NAME_LEN)}")
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise ValueError(f"{what}.{k} 값 {v!r}")
         f = _as_float(v)
@@ -179,6 +184,21 @@ def _number_pairs(obj: object, what: str) -> tuple[tuple[str, float], ...]:
             raise ValueError(f"{what}.{k} 값 {v!r}" if isinstance(v, float) else f"{what}.{k} 값이 실수 범위 밖(너무 큰 정수)")
         out.append((k, f))
     return tuple(sorted(out))
+
+
+def _clip(text: object, limit: int) -> str:
+    """이유·오류 글에 넣는 짧은 글: `limit`자를 넘으면 잘라 "…"를 붙이고, 인쇄할 수 없는 글자는 "?"로 바꾼다."""
+    s = str(text)
+    cut = len(s) > limit
+    s = "".join(ch if ch.isprintable() else "?" for ch in (s[:limit - 1] if cut else s))
+    return s + "…" if cut else s
+
+
+def _names(names: list[str]) -> str:
+    """이유 글의 이름 목록: 앞 `_REASON_NAMES`개(각 `_REASON_NAME_LEN`자까지), 나머지는 "외 n개"."""
+    shown = ", ".join(_clip(n, _REASON_NAME_LEN) for n in names[:_REASON_NAMES])
+    more = len(names) - _REASON_NAMES
+    return f"{shown} 외 {more}개" if more > 0 else shown
 
 
 def _as_float(v: int | float) -> float:
@@ -402,7 +422,7 @@ class MaterialCardLibrary:
         allowed = set(dict(values)) | {"dynamic_e"}
         extra = sorted(set(fit) - allowed)
         if extra:
-            return f"카드에 없는 값 {', '.join(extra)}"
+            return f"카드에 없는 값 {_names(extra)}"
         try:
             state = self._model.resolve(ParameterSet.of({f"m.{k}": float(v) for k, v in fit.items()}), (("m", mode),))
             state = dataclasses.replace(state, materials=tuple(dataclasses.replace(mp, material=title)
@@ -434,7 +454,7 @@ class MaterialCardLibrary:
             why = self.fit_problem(dict(e.fit_values), e.kind, e.mode, e.values, e.source_mid, title, text)
         if not why:
             return e
-        return _replace(e, fit_values=(), reasons=(*e.reasons, f"{FIT_IGNORED}: {why}"))
+        return _replace(e, fit_values=(), reasons=(*e.reasons, f"{FIT_IGNORED}: {_clip(why, _REASON_LEN)}"))
 
     def _existing(self, c: ParsedMaterialCard) -> tuple[str, str, bytes, CardEntry | None]:
         """`_store`의 읽기 단계(아무것도 쓰지 않는다) → (card_id, sha256, card.k 바이트, 같은 내용의 기존 항목 또는 None).
