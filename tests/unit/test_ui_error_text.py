@@ -22,6 +22,11 @@ def test_describe_error_unexpected_exception_is_internal_error():
     assert vm.describe_error(ValueError("x")) == "프로그램 내부 오류: ValueError: x (INTERNAL)"
 
 
+def test_describe_error_does_not_repeat_internal_error_heading():
+    message = labels.internal_error("tell")
+    assert vm.describe_error(MatfitError(ErrorCode.INTERNAL, message)) == f"{message} (INTERNAL)"
+
+
 def test_view_model_labels_are_the_shared_mappings():
     assert vm.STATUS_LABELS is labels.RUN_STATUS_KO and vm.APPROVAL_LABELS is labels.APPROVAL_KO
     assert vm.MESSAGE_LABELS is labels.MESSAGE_KO

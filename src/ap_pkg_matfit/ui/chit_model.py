@@ -33,8 +33,8 @@ _MESH_TEXT_KO = (("rig_clearance로 검사", "시험기 간섭 항목으로 확�
 def plain_mesh_text(text: object) -> str:
     """메쉬 검사 한 행의 기준·상세 글을 화면 표기로(rig → 시험기). 저장된 글은 바꾸지 않는다."""
     out = str(text)
-    for old, new in _MESH_TEXT_KO:
-        out = re.sub(re.escape(old), new, out)
+    for old, new in _MESH_TEXT_KO:       # 낱말 단위로만(origin·rig_fixed.k 같은 이름은 그대로)
+        out = re.sub(rf"(?<![A-Za-z_]){re.escape(old)}(?![A-Za-z_])", new, out)
     return out
 
 

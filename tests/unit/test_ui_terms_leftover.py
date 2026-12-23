@@ -35,6 +35,7 @@ FORBIDDEN: dict[str, str] = {
     "별칭": r"별칭",
     "미판정": r"미판정",
     "비물리": r"비물리",
+    "몫": r"몫",
     "NONDEFAULT": r"NONDEFAULT",
     "식별성": r"식별성",
     "식별이/식별 안": r"식별이|식별 안",
@@ -68,12 +69,13 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("infrastructure/execution/local_worker.py", "FROM worker", "SQLite 표 이름을 쓰는 SQL(저장 값)"),
     ("infrastructure/execution/local_worker.py", "INTO worker", "SQLite 표 이름을 쓰는 SQL(저장 값)"),
     ("infrastructure/execution/local_worker.py", "UPDATE worker", "SQLite 표 이름을 쓰는 SQL(저장 값)"),
-    ("infrastructure/files/tree_copier.py", "worker", "SQLite 표·파일 이름(저장 값)"),
+    ("infrastructure/files/tree_copier.py", "FROM worker", "SQLite 표 이름을 쓰는 SQL(저장 값)"),
     ("application/publish_service.py", "발행 카드에서 제외", "리포트 데이터 저장 값(리포트에서 '내보낸 카드'로 바꿔 보임)"),
     ("infrastructure/reporting/render.py", "발행 카드에서 제외", "위 저장 글의 표시 변환표"),
     ("domain/continuation.py", "최선점", "실행 계획에 저장되는 글(계획 해시)과 표시 변환표(plain_note)"),
     ("domain/knowledge/catalog.py", "로는 비물리 —", "참고값표 note 표시 변환표(plain_note)"),
     ("domain/knowledge/catalog.py", "사용자 카탈로그에서", "참고값표 note 표시 변환표(plain_note)"),
+    ("domain/knowledge/catalog.py", "굽힘 강성 몫은", "참고값표 note 표시 변환표(plain_note)"),
 )
 
 _HANGUL = re.compile(r"[가-힣]")
@@ -138,3 +140,10 @@ def test_mesh_check_text_shows_plain_rig_name():
     assert plain_mesh_text("한도 안·rig ID와 겹침 0") == "한도 안·시험기 ID와 겹침 0"
     assert plain_mesh_text("node: [1, 9] rig와 겹침") == "node: [1, 9] 시험기와 겹침"
     assert plain_mesh_text("시험기 지그: rig_clearance로 검사") == "시험기 지그: 시험기 간섭 항목으로 확인"
+
+
+def test_mesh_check_text_replaces_rig_only_as_a_word():
+    from ap_pkg_matfit.ui.chit_model import plain_mesh_text
+    for kept in ("origin 기준", "trigger 시각", "rigid 팁", "rig_fixed.k", "orig ID"):
+        assert plain_mesh_text(kept) == kept
+    assert plain_mesh_text("rig 간섭") == "시험기 간섭"

@@ -533,7 +533,7 @@ def _check_soft(params: Iterable[ParamEntry], specs: Mapping[str, ParameterSpec]
         spec = specs.get(p.name)
         if spec is not None and not p.ratio_to and spec.floor <= p.range[0] < spec.lower:
             bad(f"{what}.{p.name}: range 하한 {p.range[0]:g}이 모델 범위 하한 {spec.lower:g} 아래 — 연질 재료(점접착제·테이프) "
-                f"계열만 되고, 그 계열은 nu limit 하한이 {SOFT_NU_MIN:g} 이상이어야 한다")
+                f"종류에서만 되고, 그 재료 종류는 nu limit 하한이 {SOFT_NU_MIN:g} 이상이어야 한다")
 
 
 _PARAM_KEYS = ("typical", "range", "limit", "limit_basis", "src", "fix", "ratio_to", "note")
@@ -1193,7 +1193,8 @@ def exact_alias(catalog: Catalog, aliases: Mapping[str, str], names: Iterable[st
 # 기본 참고값표(resources/knowledge/catalog.yaml) note의 옛 표현 → 화면·MCP 표시. note는 참고값표 지문(→ 계획 해시·판정
 # 기록)에 들어가므로 파일은 그대로 두고 보일 때만 바꾼다. 문장 조각으로 맞춰 팀·사용자 글의 다른 표현은 건드리지 않는다.
 _PLAIN_NOTE = (("이 계열 밖", "이 재료 종류 밖"), ("로는 비물리 —", "로는 물리적으로 불가능한 값 —"),
-               ("사용자 카탈로그에서", "내 참고값표에서"))
+               ("사용자 카탈로그에서", "내 참고값표에서"), ("몰드 수지 계열을", "몰드 수지 종류를"),
+               ("굽힘 강성 몫은", "굽힘 강성 기여도는"))
 
 
 def plain_note(text: str) -> str:

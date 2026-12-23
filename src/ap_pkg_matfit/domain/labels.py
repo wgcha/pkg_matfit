@@ -78,10 +78,13 @@ def label(mapping: Mapping[str, str], code: object) -> str:
 
 
 def error_text(code: object, message: str) -> str:
-    """`표시명: 메시지 (CODE)`. 표시명이 코드와 같으면 `CODE: 메시지`."""
+    """`표시명: 메시지 (CODE)`. 표시명이 코드와 같으면 `CODE: 메시지`. 메시지가 이미 표시명으로 시작하면(`internal_error`
+    문구) 머리말을 다시 붙이지 않는다."""
     name = label(ERROR_CODE_KO, code)
     if name == str(code):
         return f"{code}: {message}"
+    if message.startswith(name):
+        return f"{message} ({code})"
     return f"{name}: {message} ({code})"
 
 

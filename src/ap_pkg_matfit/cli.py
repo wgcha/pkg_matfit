@@ -37,7 +37,7 @@ from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import to_jsonable
-from ap_pkg_matfit.domain.labels import APPROVAL_KO, ERROR_CODE_KO, MESSAGE_KO, REPORT_STATUS_KO, RUN_STATUS_KO, label
+from ap_pkg_matfit.domain.labels import APPROVAL_KO, MESSAGE_KO, REPORT_STATUS_KO, RUN_STATUS_KO, error_text, label
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, ROOM_TEMPERATURE_KO, summary_text, verdict_lines
 from ap_pkg_matfit.domain.refs import ArtifactRef
@@ -94,11 +94,7 @@ def _issue_lines(issues: Sequence[Issue]) -> list[str]:
 
 
 def _err(code: ErrorCode | str, message: str, issues: Sequence[Issue] = ()) -> None:
-    name = ERROR_CODE_KO.get(str(code))
-    if name and message.startswith(name):                # 이미 쉬운 말로 시작하는 내부 오류 문구
-        print(f"{message} ({code})", file=sys.stderr)
-    else:
-        print(f"{name}: {message} ({code})" if name else f"{code}: {message}", file=sys.stderr)
+    print(error_text(code, message), file=sys.stderr)
     for ln in _issue_lines(issues):
         print(ln, file=sys.stderr)
 

@@ -33,7 +33,7 @@
 | `REPORT_STATUS_KO` | approved 승인됨 · review 검토 대기 · partial 부분 결과 |
 | `ERROR_CODE_KO` | §5 "오류·경고 메시지"의 오류 코드 표 그대로(ErrorCode 전부) |
 | `label(mapping, code) -> str` | 있으면 표시 이름, 없으면 `str(code)` |
-| `error_text(code, message) -> str` | `f"{표시명}: {message} ({code})"`; 표시명이 코드와 같으면 `f"{code}: {message}"` |
+| `error_text(code, message) -> str` | `f"{표시명}: {message} ({code})"`; 표시명이 코드와 같으면 `f"{code}: {message}"`, 메시지가 이미 표시명으로 시작하면 `f"{message} ({code})"` |
 
 `ui/view_models.py`의 `STATUS_LABELS`·`APPROVAL_LABELS`·`MESSAGE_LABELS`는 이 모듈 값을 그대로 다시 내보낸다(기존 import 호환). `describe_error`는 `error_text`를 쓴다.
 
@@ -431,3 +431,12 @@
 | 그대로 둔 저장 글 | `S9 파생:`(v1 변환이 읽는 글), 합격 판정 사유 detail "평가 없음"(리포트에서만 "시도 결과 없음"으로 바꿔 보임) | |
 | 서버 안내문 대응표 | 옛 용어를 괄호에 일부러 남김 | 에이전트가 옛 용어를 알아보도록. 시험 `tests/unit/test_ui_terms_leftover.py`의 예외 목록에 이유와 함께 있다 |
 | toolset 버전 | 0.6.0 유지 | 도구 이름·스키마는 안 바뀌었고 스냅샷은 title·description을 비교하지 않는다 |
+
+저장 값·해시에 들어가 원문을 유지하고 표시 단계에서만 바꾸는 글:
+
+- 참고값표 note(`resources/knowledge/catalog.yaml`): `domain/knowledge/catalog.plain_note`
+- 추가 탐색 판정 글: `domain/continuation.plain_note`
+- publish `raw_card` 경고 꼬리("발행 카드에서 제외"): 리포트 `infrastructure/reporting/render.py`에서 변환
+- `recipe.json` 메쉬 검사 글: `ui/chit_model.plain_mesh_text`(낱말 단위 치환)
+
+진행 기록의 `SEARCH_SHIFTED` 글은 새 실행부터 새 문구로 저장된다(해시와 무관).
