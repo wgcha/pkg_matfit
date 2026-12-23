@@ -105,3 +105,36 @@ def _decode(tp: Any, data: Any) -> Any:
                 raise TypeError("str이 아니다")
             return data
     raise TypeError(f"지원하지 않는 타입: {tp!r}")
+
+
+def unknown_keys(tp: Any, data: Any, path: str = "") -> tuple[str, ...]:
+    """`decode(tp, data)`가 조용히 버리는 객체 키의 경로(예: `cases[0].new_field`). `decode`와 같은 규칙으로 내려간다.
+    값이 타입과 안 맞는 곳은 건너뛴다(그 오류는 `decode`가 낸다)."""
+    origin = typing.get_origin(tp)
+    if origin in (Union, types.UnionType):
+        found = [unknown_keys(a, data, path) for a in typing.get_args(tp)
+                 if a is not type(None) and _fits(a, data)]
+        return min(found, key=len) if found else ()
+    if origin is tuple:
+        if not isinstance(data, (list, tuple)):
+            return ()
+        args = typing.get_args(tp)
+        items = [args[0]] * len(data) if len(args) == 2 and args[1] is Ellipsis else list(args)
+        return tuple(k for i, (a, v) in enumerate(zip(items, data)) for k in unknown_keys(a, v, f"{path}[{i}]"))
+    if isinstance(tp, type) and dataclasses.is_dataclass(tp) and isinstance(data, dict):
+        names = {f.name for f in dataclasses.fields(tp)}
+        head = f"{path}." if path else ""
+        hints = _hints(tp)
+        out = [f"{head}{k}" for k in sorted(data) if k not in names]
+        for name in (n for n in sorted(names) if n in data):
+            out += unknown_keys(hints[name], data[name], f"{head}{name}")
+        return tuple(out)
+    return ()
+
+
+def _fits(tp: Any, data: Any) -> bool:
+    try:
+        _decode(tp, data)
+        return True
+    except (MatfitError, KeyError, TypeError, ValueError):
+        return False

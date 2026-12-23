@@ -179,6 +179,8 @@ class RigMethod:
     ids: IdPlan = IdPlan()
     note: str = ""
     applies_to: tuple[str, ...] = ()
+    # 시험 레시피 라이브러리 버전 참조 `<recipe_id>@<rev>:<sha 앞 12자>`(단계 25). 확정 해시·조합 상태에 들어가지 않는다
+    library_ref: str = field(default="", metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)

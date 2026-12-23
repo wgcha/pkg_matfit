@@ -170,11 +170,18 @@ class _Backend:
         self.app.rigs.import_rig(Path(self.app.standin_rig), CHIT_RIG_ID)
 
     def _new_draft(self, rid: str, pkg: str, load: str, side: str, edit: Callable | None, note: str):
-        from ap_pkg_matfit.domain.chit_geometry import NEW_DRAFT_MESH, default_spec
+        from ap_pkg_matfit.domain.chit_geometry import (
+            DEFAULT_ELASTIC,
+            DEFAULT_PCB_ELASTIC,
+            NEW_DRAFT_MESH,
+            default_spec,
+        )
         from ap_pkg_matfit.domain.chit_spec import RigRecipeDraft
         rec = self.app.rigs.get(CHIT_RIG_ID)
         chit = replace(default_spec(rec.model.parts, rec.config, load, side, rec.model.materials),
                        mesh=NEW_DRAFT_MESH)
+        if chit.pcb.material == DEFAULT_PCB_ELASTIC:    # v1(옛 코드) 초안: PCB 카드가 없으면 지그와 같은 Al(2026-12-21 전)
+            chit = replace(chit, pcb=replace(chit.pcb, material=DEFAULT_ELASTIC))
         if edit is not None:
             chit = edit(chit)
         return RigRecipeDraft(rid, rec.config, pkg, chit, note=note)
@@ -201,6 +208,7 @@ class _Backend:
             cases.append(c)
         self.ps._files.write_json_atomic(PROJECT_FILE, replace(m, schema_version=1, cases=tuple(cases)),  # noqa: SLF001
                                          kind="project")
+        (self.root / "config" / "app_version.json").unlink()       # v1 시절 프로그램은 버전을 적지 않았다
 
 
 class _Builder(_Backend):

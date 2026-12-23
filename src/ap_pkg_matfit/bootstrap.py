@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import sys
 import time
 from dataclasses import dataclass, replace
@@ -33,6 +34,9 @@ from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.bend_recipes import BEND_LINK, BendRecipeService
 from ap_pkg_matfit.application.cohesive_check import CohesiveCheckService
 from ap_pkg_matfit.application.material_card_library import MaterialCardLibrary
+from ap_pkg_matfit.application.recipe_library import RecipeLibraryService
+from ap_pkg_matfit.application.recipe_library_store import LOCK_REL as RECIPE_LIBRARY_LOCK_REL
+from ap_pkg_matfit.application.recipe_library_store import RecipeLibraryStore
 from ap_pkg_matfit.application.recipe_links import RecipeLinkService
 from ap_pkg_matfit.application.rig_recipes import RIG_LINK, RigRecipeService
 from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, default_library_root
@@ -41,7 +45,9 @@ from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.verify_service import VerifyService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.infrastructure.execution.frozen_app import is_frozen, update_waiting  # noqa: F401 - cli가 쓴다
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.agent_settings import (
     FileAgentPolicySource, FileApprovalKeyStore, read_run_statuses,
@@ -54,7 +60,11 @@ from ap_pkg_matfit.infrastructure.files.profiles import (
 )
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.files.project_lock import OsProjectLock
+from ap_pkg_matfit.infrastructure.files.version_guard import (
+    GuardedProjectFiles, NewerProject, ProjectVersionGuard, backup_user_settings,
+)
 from ap_pkg_matfit.infrastructure.files.tree_copier import LocalTreeCopier, _ReadOnlyFiles
+from ap_pkg_matfit.infrastructure.files.recipe_library_files import load_builtin_recipes
 from ap_pkg_matfit.infrastructure.files.recipe_io import (YamlJsonRecipeReader, join_case_refs, prune_case_refs,
                                                          retarget_profile_refs)
 from ap_pkg_matfit.infrastructure.files.user_settings import (
@@ -84,9 +94,10 @@ from ap_pkg_matfit.plugins.test_types.three_point import ThreePointBending
 from ap_pkg_matfit.worker import WorkerRuntime
 
 
-STANDIN_RIG_ID = "chit_standin"
+_log = logging.getLogger(__name__)
+
 AGENT_CREATED_REL = "agent/created.json"  # 에이전트가 만든 프로젝트 출처(§9.11)
-STANDIN_RIG = Path(__file__).resolve().parent / "resources" / "rigs" / "chit_standin" / "rig.k"
+STANDIN_RIG = Path(__file__).resolve().parent / "resources" / "rigs" / STANDIN_RIG_ID / "rig.k"
 
 
 class _SystemClock:
@@ -103,7 +114,7 @@ class AppOverrides:
     worker_launcher: WorkerLauncher | None = None
     # False면 launcher를 연결하지 않는다(시험·`--no-worker`): ensure_worker()는 아무것도 하지 않는다.
     launch_worker: bool = True
-    # 시험기·지그·재료카드 전역 라이브러리 루트. None이면 AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더/library.
+    # 시험기·지그·재료카드·시험 레시피 전역 라이브러리 루트. None이면 AP_PKG_MATFIT_LIBRARY → 사용자 설정 폴더/library.
     library_root: Path | None = None
     # 프로젝트 잠금 holder 라벨(단계 20 A2 §9.6.1): "gui"·"mcp"·"cli"·"worker". 잠금 대기 초과 메시지에 보인다.
     lock_label: str = "cli"
@@ -140,6 +151,8 @@ class App:
     project_lock: ProjectLock | None = None     # 단계 20 A2: 프로젝트 잠금(.runtime/project.lock, ProjectService와 같은 것)
     project_files: ProjectFiles | None = None   # 단계 20 A2: 프로젝트 파일 접근(에이전트 실행 출처 runs/<id>/agent.json 등)
     knowledge: KnowledgeService | None = None   # 단계 22 K1: 재료 계열 카탈로그·물리 타당성 판정
+    recipe_library: RecipeLibraryService | None = None  # 단계 25: 시험 레시피 전역 라이브러리(같은 루트의 test_recipes/)
+    version_guard: ProjectVersionGuard | None = None   # 버전 기록·백업·더 새 버전 프로젝트 저장 막기
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -195,12 +208,28 @@ def project_schema(root: Path) -> int | None:
     return read_schema(LocalProjectFiles(Path(root)))
 
 
+def newer_project(root: Path) -> NewerProject | None:
+    """더 새 버전에서 저장해서 이 버전이 저장하면 값이 사라지는 프로젝트인가(읽기만, 폴더를 만들지 않는다)."""
+    return ProjectVersionGuard(Path(root)).newer_project()
+
+
 def _ensure_openable(root: Path) -> None:
     """열기 게이트(단계 18 D3 §1.3): v1 → MIGRATION_REQUIRED, 모르는 스키마 → INVALID_INPUT. `.runtime`·전역
     라이브러리를 건드리기 전에 막는다. project.json이 없으면 통과(새 폴더·`project init`)."""
     schema = project_schema(root)
     if schema is not None:
         check_schema(schema)
+
+
+def _recipe_library_store(files: LocalProjectFiles, label: str, clock: Clock) -> RecipeLibraryStore:
+    """시험 레시피 전역 라이브러리 저장소(단계 25). 만들 때 라이브러리 폴더를 읽거나 쓰지 않는다(폴더 문제는 쓸 때
+    오류로 알린다). 프로그램 기본 레시피를 읽을 수 없으면 경고를 남기고 등록한 레시피만 쓴다 — 앱 시작을 막지 않는다."""
+    lock = OsProjectLock(files.root, label, RECIPE_LIBRARY_LOCK_REL)
+    try:
+        return RecipeLibraryStore(files, lock, clock, load_builtin_recipes())
+    except MatfitError as e:
+        _log.warning("기본 시험 레시피를 쓸 수 없다(등록한 레시피만 보인다): %s", e.message)
+        return RecipeLibraryStore(files, lock, clock, ())
 
 
 def build_app(project_root: Path, profile: str | None = None, overrides: AppOverrides | None = None) -> App:
@@ -210,7 +239,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     root = Path(project_root).resolve()
     clock: Clock = ov.clock or _SystemClock()
     sleep = ov.sleep or time.sleep
-    files = LocalProjectFiles(root)
+    version_guard = ProjectVersionGuard(root)          # 버전이 바뀌면 첫 저장 전에 백업(deploy-version-guard)
+    files = GuardedProjectFiles(root, version_guard)
     # 머신 프로필: 환경 변수(없으면 오류) → 사용자별 기본 파일(없으면 '머신 프로필 없음'). worker 프로세스도
     # 같은 환경을 물려받아 같은 파일을 읽는다. local_dyna_mpp 명령이 비면 저장소 dyna/run_lsdyna_mpp.bat.
     mpp_bat = default_mpp_batch()
@@ -264,6 +294,9 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     bend_recipes = BendRecipeService(files, registry, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
     links.attach(BEND_LINK.kind, bend_recipes)
     projects.attach_method_friction(bend_recipes.follow_case_friction)   # 조건 케이스 마찰 → 방법(단계 18 D2, E 전까지)
+    # 시험 레시피 전역 라이브러리(단계 25): 시험기 라이브러리와 같은 루트. 확정 서비스는 links에서 찾는다
+    recipe_library = RecipeLibraryService(_recipe_library_store(library_files, ov.lock_label, clock), links, rigs,
+                                          projects)
     approvals = ApprovalService(files, store, registry, catalog, clock)
     encoder = Mat024ErosionEncoder()
     exporter = LsDynaMatExporter(files, lambda ref: registry.get("material", ref),  # type: ignore[arg-type,return-value]
@@ -302,7 +335,12 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                                     renderer=HtmlReportRenderer(files)),
                run_reader=reader, line_appender=lines, clock=clock,
                agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
-               knowledge=knowledge)
+               knowledge=knowledge, recipe_library=recipe_library, version_guard=version_guard)
+
+
+def backup_settings_on_update() -> Path | None:
+    """다른 버전으로 처음 켰으면 사용자 설정 폴더를 백업한다(GUI 시작 때 한 번). 만든 백업 폴더 또는 None."""
+    return backup_user_settings(default_settings_path().parent)
 
 
 def build_user_settings() -> UserSettings:

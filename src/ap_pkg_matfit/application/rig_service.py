@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections.abc import Mapping, Sequence
@@ -23,6 +24,8 @@ from ap_pkg_matfit.domain.rig_surface import boundary_scene
 
 from ._codec import decode
 from .ports import ProjectFiles, RigKeywordIO
+
+_log = logging.getLogger(__name__)
 
 FIXTURES_DIR = "inputs/fixtures"
 INDEX_FILE = f"{FIXTURES_DIR}/index.json"
@@ -247,7 +250,8 @@ class RigService:
     # -------------------------------------------------------------- 복사·삭제(전역 라이브러리용)
 
     def copy_from(self, other: "RigService", src_id: str, rig_id: str) -> RigRecord:
-        """다른 저장소의 rig를 원본 바이트·모델·설정 그대로 복사(rig_id만 바꾼다). 있는 ID면 오류."""
+        """다른 저장소의 rig를 원본 바이트·모델·설정 그대로 복사(rig_id만 바꾼다). 있는 ID면 오류. 쓰다가 실패하면 쓴 것을
+        치우고 그 오류를 그대로 낸다."""
         _check_id(rig_id)
         if self._files.exists(self._json(rig_id)) or self._files.exists(self._src(rig_id)):
             raise _invalid(f"이미 있는 rig ID: {rig_id}", "rig_id")
@@ -255,12 +259,27 @@ class RigService:
         data, inc = other.source(src_id)
         model = replace(rec.model, rig_id=rig_id)
         config = replace(rec.config, rig_id=rig_id)
-        ref = self._files.write_bytes_atomic(self._src(rig_id), data, kind="rig_source")
-        for name, blob in sorted(inc.items()):
-            self._files.write_bytes_atomic(self._inc(rig_id, name), blob, kind="rig_include")
-        self._save(model, config)
-        self._add_index(rig_id)
+        try:
+            ref = self._files.write_bytes_atomic(self._src(rig_id), data, kind="rig_source")
+            for name, blob in sorted(inc.items()):
+                self._files.write_bytes_atomic(self._inc(rig_id, name), blob, kind="rig_include")
+            self._save(model, config)
+            self._add_index(rig_id)
+        except (MatfitError, OSError):
+            self.discard(rig_id)
+            raise
         return RigRecord(model, config, ref)
+
+    def discard(self, rig_id: str) -> None:
+        """추가하다 실패한 rig 치우기(되돌리기 전용): 어디까지 썼든 목록에서 빼고 폴더를 지운다. 치우지 못하면 기록만
+        남긴다 — 부르는 쪽이 처음 실패한 사유를 알려야 한다."""
+        steps = (lambda: self.remove(rig_id) if rig_id in self._index() else None,
+                 lambda: self._files.remove_dir(f"{self._base}/{rig_id}", self._base))
+        for step in steps:
+            try:
+                step()
+            except (MatfitError, OSError) as e:
+                _log.warning("추가하다 만 시험기 %s를 치우지 못했다: %s", rig_id, e)
 
     def remove(self, rig_id: str) -> None:
         """목록에서만 뺀다(파일은 남긴다: 같은 ID로 다시 등록하면 오류 → 덮어쓰기 없음)."""

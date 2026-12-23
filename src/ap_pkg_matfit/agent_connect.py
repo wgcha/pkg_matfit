@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from ap_pkg_matfit import __version__
 from ap_pkg_matfit.agent import TOOLSET_VERSION
 from ap_pkg_matfit.agent.client_config import (
     GEMINI_RECORD_REL, GEMINI_SETTINGS_REL, GEMINI_SHELL_WRITE_TOOLS, SERVER_KEY, manual_snippet, merge_gemini,
@@ -32,6 +33,7 @@ from ap_pkg_matfit.agent.client_config import (
 from ap_pkg_matfit.agent.mcp_server import require_mcp
 from ap_pkg_matfit.agent.spec import MODE_MAX_TIER, Mode
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.infrastructure.execution.frozen_app import cli_executable, external_env, is_frozen
 
 CHECK_TIMEOUT_S = 90.0
 GEMINI_INSTALL_URL = "https://geminicli.com/docs/get-started/installation"
@@ -44,16 +46,14 @@ OPEN_PROJECT_EXAMPLE = "최근 프로젝트 열어 줘"
 
 
 def matfit_version() -> str:
-    try:
-        from importlib.metadata import version
-
-        return version("ap-pkg-matfit")
-    except Exception:  # noqa: BLE001 - 설치 정보가 없으면(소스 실행) 모름
-        return "unknown"
+    return __version__
 
 
 def console_python(executable: str | None = None) -> str:
-    """클라이언트가 띄울 콘솔 Python 절대 경로(pythonw.exe면 같은 폴더의 python.exe). 가상환경 링크는 풀지 않는다."""
+    """클라이언트가 띄울 콘솔 Python 절대 경로(pythonw.exe면 같은 폴더의 python.exe). 가상환경 링크는 풀지 않는다.
+    설치본이면 콘솔 exe `matfit.exe`."""
+    if executable is None and is_frozen():
+        return os.path.abspath(cli_executable())
     exe = Path(os.path.abspath(executable or sys.executable))
     if exe.name.lower() == "pythonw.exe":
         cand = exe.with_name("python.exe")
@@ -194,7 +194,7 @@ def open_project_line() -> str:
 
 
 def next_steps(workspace: Path, excluded: Sequence[str], has_gemini: bool) -> list[str]:
-    steps = [f"설치 폴더(install.bat 옆)의 {CONNECT_BAT}을 두 번 클릭하세요: 같은 창에서 Gemini CLI를 엽니다"
+    steps = [f"설치 폴더의 {CONNECT_BAT}을 두 번 클릭하세요: 같은 창에서 Gemini CLI를 엽니다"
              "(프로젝트·폴더 선택 없음)",
              open_project_line(),
              f"직접 열려면: {_cd(workspace)} 다음 gemini",
@@ -239,7 +239,7 @@ def connect_gemini(workspace: Path, mode: Mode | str, *, record_dir: Path, allow
     ws = Path(os.path.abspath(workspace))
     mode = Mode(mode)
     when = now or datetime.now()
-    entry = server_entry(console_python(python), str(ws), mode)
+    entry = server_entry(console_python(python), str(ws), mode, frozen=python is None and is_frozen())
     path = _settings_path(ws)
     records = _read_records(record_dir)
     key = _key(ws)
@@ -437,6 +437,10 @@ def _ignore_sigint(signum: int, frame: Any) -> None:
     """클라이언트 실행 중 Ctrl+C는 클라이언트 몫(SIG_IGN이 아닌 함수라 POSIX에서 자식에 물려지지 않는다)."""
 
 
+def _run_here(command: str | list[str], cwd: str) -> subprocess.CompletedProcess:
+    return subprocess.run(command, cwd=cwd, env=external_env())
+
+
 def run_client(folder: Path, command: str | Sequence[str], *, run: Callable[..., Any] | None = None) -> int:
     """클라이언트를 이 창에서(표준 입출력을 물려받아) `folder`(연결한 작업 폴더 = 설치 폴더)를 작업 폴더로 실행하고
     종료 코드를 돌려준다.
@@ -451,7 +455,7 @@ def run_client(folder: Path, command: str | Sequence[str], *, run: Callable[...,
     except ValueError:      # 주 스레드가 아니면(시험 등) 처리기를 바꾸지 않는다
         pass
     try:
-        done = (run or subprocess.run)(command if isinstance(command, str) else list(command), cwd=str(folder))
+        done = (run or _run_here)(command if isinstance(command, str) else list(command), cwd=str(folder))
         return int(done.returncode)
     except OSError as e:
         raise MatfitError(ErrorCode.INVALID_STATE, f"Gemini CLI를 실행하지 못했다: {e}") from e
@@ -476,7 +480,7 @@ def offer_open_gemini(folder: Path, *, which: Callable[[str], str | None] = shut
         echo(f"나중에 열려면 설치 폴더의 {CONNECT_BAT}을 두 번 클릭한다(또는 {_cd(folder)} 다음 gemini)")
         return False
     if sys.platform == "win32":
-        subprocess.Popen(["cmd.exe", "/k", "gemini"], cwd=str(folder),
+        subprocess.Popen(["cmd.exe", "/k", "gemini"], cwd=str(folder), env=external_env(),
                          creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
     else:
         echo(f"새 창 열기는 Windows에서만 한다: {_cd(folder)} 다음 gemini")

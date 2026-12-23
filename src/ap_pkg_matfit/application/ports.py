@@ -44,6 +44,9 @@ class Clock(Protocol):
 
 
 DEFAULT_LICENSE_PATTERNS: tuple[str, ...] = (r"(?i)LICENSE.*unavailable", r"(?i)No license")
+# 원격 HPC 감시자(단계 23): 게이트웨이가 잡을 받았지만 SLURM에는 아직 없다는 뜻의 원격 상태
+DEFAULT_WATCH_ABSENT_STATES: tuple[str, ...] = ("SUBMITTED", "QUEUED", "WAITING", "UPLOADING", "CREATED", "NEW",
+                                                "ACCEPTED")
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +77,49 @@ class ExecutionProfile:
     # gateway_url은 머신 경로처럼 머신 프로필에서만 받는다(프로젝트 설정 불가). 개인 토큰은 프로필에 두지 않는다.
     gateway_url: str = field(default="", metadata={OMIT_DEFAULT: True})         # 예: https://<호스트>/<경로>
     gateway_app: str = field(default="lsdyna", metadata={OMIT_DEFAULT: True})   # 게이트웨이 앱 id
+    # 원격 HPC 잡 전달 감시자(단계 23, executor="remote_gateway"만 읽는다). 기본값이면 JSON·해시에서 빠진다.
+    watch_confirm_s: float = field(default=180.0, metadata={OMIT_DEFAULT: True})     # T1 등록 마감
+    watch_confirm_checks: int = field(default=3, metadata={OMIT_DEFAULT: True})      # T1 연속 부재 확인 수
+    watch_resubmit_max: int = field(default=2, metadata={OMIT_DEFAULT: True})        # 시도 폴더당 재제출(0 = 기록만)
+    watch_resubmit_backoff_s: tuple[float, ...] = field(default=(60.0, 180.0), metadata={OMIT_DEFAULT: True})
+    watch_progress_s: float = field(default=300.0, metadata={OMIT_DEFAULT: True})    # T2 진척 확인 간격
+    watch_stall_warn_s: float = field(default=1800.0, metadata={OMIT_DEFAULT: True})  # T2 무변화 경고
+    watch_pending_warn_s: float = field(default=7200.0, metadata={OMIT_DEFAULT: True})  # T3 대기 경고
+    watch_absent_states: tuple[str, ...] = field(default=DEFAULT_WATCH_ABSENT_STATES, metadata={OMIT_DEFAULT: True})
+
+
+# 감시자 필드 범위(계약 stage23 §6): 필드 → (최소, 최대)
+_WATCH_RANGES: Mapping[str, tuple[float, float]] = MappingProxyType({
+    "watch_confirm_s": (60.0, 1800.0), "watch_confirm_checks": (2, 10), "watch_resubmit_max": (0, 5),
+    "watch_progress_s": (60.0, 3600.0), "watch_stall_warn_s": (300.0, 86400.0),
+    "watch_pending_warn_s": (600.0, 172800.0),
+})
+_WATCH_INTS = ("watch_confirm_checks", "watch_resubmit_max")
+
+
+def _is_num(v: object, integer: bool = False) -> bool:
+    if isinstance(v, bool):
+        return False
+    return isinstance(v, int) if integer else isinstance(v, (int, float)) and v == v and abs(v) != float("inf")
+
+
+def watch_profile_issues(p: ExecutionProfile) -> tuple[tuple[str, str], ...]:
+    """감시자 필드(`watch_*`) 범위 검사 → (필드, 사유) 목록. 프로필 카탈로그와 실행 전 점검이 같이 쓴다."""
+    out: list[tuple[str, str]] = []
+    for name, (lo, hi) in _WATCH_RANGES.items():
+        v = getattr(p, name)
+        if not _is_num(v, name in _WATCH_INTS) or not (lo <= v <= hi):
+            kind = "정수" if name in _WATCH_INTS else "수"
+            out.append((name, f"{lo:g} ≤ {name} ≤ {hi:g}인 {kind}여야 한다: {v!r}"))
+    b = p.watch_resubmit_backoff_s
+    if (not isinstance(b, (tuple, list)) or not (1 <= len(b) <= 5)
+            or not all(_is_num(x) and 10.0 <= x <= 1800.0 for x in b)):
+        out.append(("watch_resubmit_backoff_s", f"watch_resubmit_backoff_s는 10~1800 s 값 1~5개여야 한다: {b!r}"))
+    s = p.watch_absent_states
+    if (not isinstance(s, (tuple, list))
+            or not all(isinstance(x, str) and x.strip() and x == x.strip().upper() for x in s)):
+        out.append(("watch_absent_states", f"watch_absent_states는 대문자 상태 문자열 목록이어야 한다: {s!r}"))
+    return tuple(out)
 
 
 NCPU_ENV = "AP_PKG_MATFIT_NCPU"   # 로컬 실행기가 솔버 프로세스에 넣는 코어 수(배치 파일이 읽는다)

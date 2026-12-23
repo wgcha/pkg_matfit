@@ -51,11 +51,12 @@
 
 | 상황 | 상태·코드 | 실행기 공통 경로 |
 | --- | --- | --- |
-| 업로드·제출 중 연결 실패·5xx·429(3번 시도 뒤) | FAILED · `LICENSE_UNAVAILABLE`, 사유 "게이트웨이 연결 실패" | 자원 대기(license_wait_s × license_max_retries) 후 재제출 |
+| 업로드 중 연결 실패·5xx·429(3번 시도 뒤), 제출 POST 연결 거부·이름 해석 실패·429·503(닿지 않음) | FAILED · `LICENSE_UNAVAILABLE`, 사유 "게이트웨이 연결 실패" | 자원 대기(license_wait_s × license_max_retries) 후 재제출 |
+| 제출 POST 시간 초과·연결 끊김·500·502·504(접수됐을 수 있음, 단계 23) | QUEUED 유지(AMBIGUOUS) | 다시 POST하지 않고 잡 목록에서 업로드 id로 찾는다. 못 찾으면 기한 뒤 재제출(`stage23-remote-watchdog.md` T6) |
 | 제출 때 토큰 거부(401·403)·주소/토큰 없음·덱 합치기 실패 | FAILED · `INVALID_INPUT` | 재시도 없음(토큰 거부는 저장 토큰이 바뀌었으면 한 번 더) |
 | 제출 뒤 폴링·결과 받기 중 토큰 거부(PAT 만료·폐기) | RUNNING 유지 | 저장 토큰이 바뀌면 그 토큰으로 이어서. `job_timeout_s` 넘으면 `INVALID_INPUT`(사유에 원격 잡 id) |
 | 폴링 연결 실패 | RUNNING 유지 | `job_timeout_s`보다 오래 이어지면 원격 취소 요청 후 `SOLVER_TIMEOUT` |
-| 원격 잡이 없음(404 등) | FAILED · `NOT_FOUND` | 실패 |
+| 원격 잡이 없음(404 등, 등록 확인 뒤) | FAILED · `NOT_FOUND` | 실패(등록 확인 전 404는 단계 23 부재 판정) |
 | 결과 받기 연결 실패 | RUNNING 유지(다음 폴링에서 다시) | `job_timeout_s` 넘으면 `OUTPUT_MISSING` |
 | 결과 받기 거부(4xx, zip도 실패) | FAILED · `OUTPUT_MISSING` | 판정 불가 |
 
@@ -65,6 +66,8 @@
 지문이 같은 시도에 대해 ① 완료 출력 판독(`_reconcile`) ② 실패하면 `adopt` ③ 그것도 없으면 새 시도 폴더로 제출 순서로 처리한다.
 원격 실행기의 `adopt`는 그 시도 폴더에 `remote_job.json`이 있고(입력 지문 같음) `done.json`이 없으면 그 원격 잡을 다시 폴링한다.
 로컬 실행기에는 `adopt`가 없어 동작이 그대로다.
+단계 23부터 `remote_job.json`은 v2(제출 전 기록 `submissions`·감시 단계 `watch`)이고, 응답이 끊긴 제출·재제출 대기도 붙잡는다
+(`stage23-remote-watchdog.md` §4). 이 절의 예전 기록(submissions 없음)도 그대로 읽는다.
 
 ## 5. 화면(1. 환경 > 솔버 실행 프로필)
 

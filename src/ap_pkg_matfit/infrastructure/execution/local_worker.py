@@ -3,7 +3,7 @@
 등록부는 `<project>/.runtime/worker.sqlite3`의 단일 행이다. 살아 있음 = 상태가 starting/running이고
 heartbeat가 `stale_s` 안이며(PID를 알면) 그 프로세스가 실제로 살아 있음. 예약·등록은 `BEGIN IMMEDIATE`로 직렬화한다.
 자식 명령: 개발 환경은 `python -m ap_pkg_matfit worker --project ROOT --generation N`,
-PyInstaller exe(`sys.frozen`)는 `<exe> worker ...`(같은 exe의 하위명령). Windows에서는 CREATE_NO_WINDOW |
+설치본 exe(`sys.frozen`)는 옆에 있는 콘솔 exe로 `matfit.exe worker ...`. Windows에서는 CREATE_NO_WINDOW |
 CREATE_NEW_PROCESS_GROUP(가능하면 CREATE_BREAKAWAY_FROM_JOB)로 띄워 UI 종료 뒤에도 남고 콘솔 창이 뜨지 않는다
 (자기 전용의 창 없는 콘솔이라 UI 콘솔이 닫혀도 영향 없음. DETACHED_PROCESS는 venv 런처 때문에 창이 떠서 안 씀:
 `win_console` 참고).
@@ -30,6 +30,7 @@ from typing import Iterator, Sequence
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
+from .frozen_app import app_executables, cli_executable, external_env
 from .win_console import CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, no_window
 
 _SCHEMA = """
@@ -54,12 +55,13 @@ def _parse(ts: str) -> datetime:
 
 
 def current_code_id() -> str:
-    """지금 디스크에 있는 프로그램 코드의 지문. exe면 exe 파일, 아니면 패키지 폴더 파일들의 (경로, 크기, 수정 시각)."""
+    """지금 디스크에 있는 프로그램 코드의 지문. 설치본이면 exe 파일들, 아니면 패키지 폴더 파일들의 (경로, 크기, 수정 시각)."""
     h = hashlib.sha256()
     try:
         if getattr(sys, "frozen", False):
-            st = Path(sys.executable).stat()
-            h.update(f"exe|{st.st_size}|{st.st_mtime_ns}".encode())
+            for f in app_executables():
+                st = f.stat()
+                h.update(f"{f.name}|{st.st_size}|{st.st_mtime_ns}\n".encode())
         else:
             pkg = Path(__file__).resolve().parents[2]  # .../ap_pkg_matfit
             for f in sorted(pkg.rglob("*")):
@@ -245,9 +247,9 @@ class WorkerRegistry:
 
 def worker_command(project_root: str, generation: int, profile: str | None = None,
                    poll_interval_s: float | None = None, max_idle_s: float | None = None) -> list[str]:
-    """자식 worker 명령줄. 패키징 exe면 같은 exe의 `worker` 하위명령, 아니면 `python -m ap_pkg_matfit worker`."""
+    """자식 worker 명령줄. 설치본이면 콘솔 exe의 `worker` 하위명령, 아니면 `python -m ap_pkg_matfit worker`."""
     if getattr(sys, "frozen", False):
-        cmd = [sys.executable, "worker"]
+        cmd = [cli_executable(), "worker"]
     else:
         cmd = [sys.executable, "-m", "ap_pkg_matfit", "worker"]
     cmd += ["--project", str(project_root), "--generation", str(generation)]
@@ -261,7 +263,7 @@ def worker_command(project_root: str, generation: int, profile: str | None = Non
 
 
 def _child_env() -> dict[str, str]:
-    env = dict(os.environ)
+    env = external_env()
     if getattr(sys, "frozen", False):
         # PyInstaller onefile: 자식이 부모의 임시 압축 해제 폴더를 공유하지 않고 독립 실행하게 한다.
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"

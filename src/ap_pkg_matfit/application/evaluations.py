@@ -208,6 +208,24 @@ class EvaluationRunner:
         self._record(req, state, attempt, fp, handle, out)
         return out
 
+    def _flush_notes(self) -> None:
+        """실행기 감시 메모(선택 메서드 `drain_notes`, 단계 23 원격 HPC)를 ledger 선택 메서드 `note`로 넘긴다."""
+        drain = getattr(self._c.executor, "drain_notes", None)
+        if drain is None:
+            return
+        notes = drain()
+        note = getattr(self._ledger, "note", None)
+        if note is None:
+            return
+        for job_id, text in notes:
+            note(job_id, text)
+
+    def _note(self, job_id: str, text: str) -> None:
+        """실행기 사유 한 줄을 감시 메모로(감시 메모를 내는 실행기에서만 — 로컬 실행기 기록은 그대로)."""
+        note = getattr(self._ledger, "note", None)
+        if text and note is not None and getattr(self._c.executor, "drain_notes", None) is not None:
+            note(job_id, text)
+
     def _prior(self, job_id: str) -> tuple[int, JobState, str] | None:
         """이전 실행(장애 전)의 마지막 시도 (attempt, state, fingerprint). 선택적 ledger 메서드 `prior`."""
         fn = getattr(self._ledger, "prior", None)
@@ -329,6 +347,8 @@ class EvaluationRunner:
                                                    slot.handle)
                     else:
                         self._record(req, JobState.WAITING_LICENSE, slot.attempt, fps[i], slot.handle)
+                        self._flush_notes()
+                        self._note(req.job_id, status.detail)
                         self._sleep(self._p.license_wait_s)
                         pending.appendleft(i)
                 elif code == ErrorCode.SOLVER_TIMEOUT:
@@ -348,6 +368,7 @@ class EvaluationRunner:
                 else:  # UNKNOWN 등: 분류 불가
                     outcomes[i] = self._finish(req, fps[i], slot.attempt, "failed", None,
                                                code or ErrorCode.INTERNAL, slot.handle, status.detail)
+            self._flush_notes()
 
             if not cancelled and (pending or active) and self._should_cancel():
                 cancelled = True
@@ -392,6 +413,7 @@ class EvaluationRunner:
                     continue
                 self._record(req, JobState.RUNNING, attempt, fps[i], handle)
                 active.append(_Slot(i, attempt, handle, workdir))
+            self._flush_notes()
             if cancelled:
                 continue
             if waiting and not progressed:

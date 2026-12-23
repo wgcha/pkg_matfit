@@ -87,9 +87,9 @@ class PackagePreview:
 # ---------------------------------------------------------------- '변경됨' 판정
 
 def method_key(method: Any) -> str:
-    """방법의 내용 해시(적용 PKG·메모는 뺀다: 미리보기 결과를 바꾸지 않는다)."""
+    """방법의 내용 해시(적용 PKG·메모·라이브러리 버전 참조는 뺀다: 미리보기 결과를 바꾸지 않는다)."""
     try:
-        m = replace(method, applies_to=(), note="")
+        m = replace(method, applies_to=(), note="", library_ref="")
     except (TypeError, ValueError):
         m = method
     return content_hash(m)
