@@ -17,7 +17,7 @@ import numpy as np
 from ap_pkg_matfit.domain.curves import AxisKind
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
-from ap_pkg_matfit.domain.refs import RunId
+from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.verify import (
     CardOverride,
@@ -39,6 +39,7 @@ from .ports import (
     JobState,
     ProfileCatalog,
     ProjectFiles,
+    ReportRenderer,
     RunStore,
 )
 from .project_service import ProjectService, dataset_meta_path, load_observation
@@ -174,7 +175,8 @@ class CellCurve:
 
 class VerifyService:
     def __init__(self, registry: Registry, files: ProjectFiles, store: RunStore, catalog: ProfileCatalog,
-                 projects: ProjectService, links: Any, clock: Clock, default_profile: str | None = None) -> None:
+                 projects: ProjectService, links: Any, clock: Clock, default_profile: str | None = None,
+                 renderer: ReportRenderer | None = None) -> None:
         self._reg = registry
         self._files = files
         self._store = store
@@ -183,6 +185,7 @@ class VerifyService:
         self._links = links
         self._clock = clock
         self._default_profile = default_profile
+        self._renderer = renderer
 
     # -------------------------------------------------------------- 설정
 
@@ -495,6 +498,21 @@ class VerifyService:
                 out.append(CellCurve("", "시험", "observed", np.asarray(t.x), np.asarray(t.y), t.x_kind, t.x_unit,
                                      t.y_unit))
         return tuple(out)
+
+    def report(self, run_id: RunId | str) -> ArtifactRef:
+        """가상검증 HTML 리포트 `runs/<id>/verify/report.html`(19b §8.2): 표 + 케이스별 겹친 곡선 + 제외 사유. 부를 때마다 다시
+        쓴다(같은 결과면 같은 바이트). 끝나지 않은 실행이거나 result.json이 없으면 INVALID_STATE, 렌더러가 없으면 NOT_FOUND."""
+        rid = str(run_id)
+        res = self.result(rid)
+        running = RunStatus(str(self._store.summary(rid).status)) not in TERMINAL
+        if res is None or running:
+            raise MatfitError(ErrorCode.INVALID_STATE,
+                              "가상검증 결과가 아직 없다 — 실행이 끝나면 리포트를 만들 수 있다(진행은 5번 › 가상검증)")
+        if self._renderer is None:
+            raise MatfitError(ErrorCode.NOT_FOUND, "리포트 렌더러가 연결되지 않았다")
+        curves = {c.case_id: self.cell_curves(rid, c.case_id) for c in res.cases}
+        refs = self._renderer.render_verify(res, curves, WorkspaceRef(f"{run_dir(rid)}/verify"))
+        return refs[0]
 
     def cell_events(self, run_id: RunId | str, variant_id: str, case_id: str) -> tuple[RunEvent, ...]:
         """그 칸 job_id 이벤트 + 그 설계안 STAGE_STARTED(seq 순)."""

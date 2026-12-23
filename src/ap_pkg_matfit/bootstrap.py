@@ -296,7 +296,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                standin_rig=STANDIN_RIG, packages=packages, fixture_library=fixture_library,
                scatter=ScatterService(files, projects), bend_recipes=bend_recipes, recipe_links=links,
                material_cards=material_cards,
-               verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile),
+               verify=VerifyService(registry, files, store, catalog, projects, links, clock, default_profile=profile,
+                                    renderer=HtmlReportRenderer(files)),
                run_reader=reader, line_appender=lines, clock=clock,
                agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
                knowledge=knowledge)
