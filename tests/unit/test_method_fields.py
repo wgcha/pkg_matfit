@@ -182,6 +182,14 @@ def test_defaults_only_for_the_default_jig():
     assert mf.rules_for("rig").defaults(RIG, lambda _test: base) == {}
 
 
+def test_unused_groups_follow_the_load_and_the_rig_board():
+    unused = mf.rules_for("rig").unused
+    assert unused(RIG) == ("chit.supports",)
+    assert unused(replace(RIG, chit=replace(CHIT, load_type="bending"))) == ("chit.plate",)
+    assert unused(replace(RIG, chit=replace(CHIT, rig_board_pid=7))) == ("chit.supports", "chit.plate", "chit.pcb")
+    assert mf.rules_for("bend").unused(BEND) == ()
+
+
 # ---------------------------------------------------------------- 표에 없는 종류(새 시험)
 
 @dataclass(frozen=True, slots=True)

@@ -65,6 +65,7 @@ class MethodRules:
     check: Callable[[Any], Sequence[Issue]] = lambda _method: ()    # 저장 검사가 보지 않는 값 오류
     # (방법, 시험 ID → {지그 항목: 기본 지그 값}) → 비어 있는 칸이 쓰는 값(아는 칸만)
     defaults: Callable[[Any, Callable[[str], Mapping[str, float]]], Mapping[str, object]] = lambda _method, _jig: {}
+    unused: Callable[[Any], Sequence[str]] = lambda _method: ()     # 지금 값에서는 모델에 쓰지 않는 묶음(화면이 숨기는 칸)
 
 
 # ---------------------------------------------------------------- 종류마다 다른 것
@@ -123,6 +124,13 @@ def _rig_value_issues(method: Any) -> tuple[Issue, ...]:
     return tuple(out)
 
 
+def _rig_unused(method: Any) -> tuple[str, ...]:
+    """시험기 지그와 PCB를 그대로 쓰면 지그·PCB 칸을, 아니면 지금 하중 조건이 쓰지 않는 쪽 지그를 모델에 넣지 않는다."""
+    if method.chit.rig_board_pid > 0:
+        return ("chit.supports", "chit.plate", "chit.pcb")
+    return ("chit.supports",) if method.chit.load_type == "compression" else ("chit.plate",)
+
+
 def _rig_rules() -> MethodRules:
     block = {"thickness_mm": "두께", "offset_a_mm": "오프셋 a", "offset_b_mm": "오프셋 b", "material.e_mpa": "E",
              "material.nu": "ν", "material.rho": "ρ"}
@@ -157,7 +165,7 @@ def _rig_rules() -> MethodRules:
         RIG_LINK.kind, rig_method_path, labels,
         {**_COMMON_LOCKED, "rig": rig, "chit.rig_board_pid": rig, "ids": "번호 시작값은 사람이 화면에서 고칩니다",
          "chit.plate.pocket_clearance_mm": "더는 쓰지 않는 값입니다. 홈 폭은 chit.plate.groove_width_mm입니다"},
-        check=_rig_value_issues)
+        check=_rig_value_issues, unused=_rig_unused)
 
 
 METHOD_RULES: Mapping[str, MethodRules] = {r.kind: r for r in (_bend_rules(), _rig_rules())}

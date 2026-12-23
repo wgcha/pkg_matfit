@@ -770,14 +770,15 @@ def _method_get(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         return fit_budget(_method_list(kind, svc), ("methods",))
     m = svc.method(mid)                                 # 없으면 NOT_FOUND
     prefix = str(args.get("prefix") or "")
-    defaults = mf.rules_for(kind).defaults(m, app.project_service.jig_defaults)
+    rules = mf.rules_for(kind)
+    defaults = rules.defaults(m, app.project_service.jig_defaults)
     values = [{"path": f.path, "value": f.value, "unit": f.unit, "label": f.label,
                **({"choices": list(f.choices)} if f.choices else {}),
                **({"default": defaults[f.path]} if f.value is None and f.path in defaults else {})}
               for f in mf.method_fields(kind, m) if f.path.startswith(prefix)]
     data = {"kind": kind, "method_id": mid, "applies_to": list(m.applies_to), "confirmed": _confirmed(svc, m),
             "condition_ids": list(mf.condition_ids(m)), "base_hash": mf.method_hash(m), "values": values,
-            "issues": _issue_rows(svc.method_issues(mid))}
+            "unused": list(rules.unused(m)), "issues": _issue_rows(svc.method_issues(mid))}
     return fit_budget(fit_budget(data, ("issues",)), ("values", "condition_ids", "applies_to", "confirmed"))
 
 
@@ -793,7 +794,7 @@ METHOD_GET = ToolSpec(
     description=(
         "화면: 2. 모델(시험 레시피의 지그·마찰·메쉬 값). method_id를 안 주면 이 종류의 목록 methods[{method_id, applies_to 대상, "
         "confirmed 확정된 대상, condition_ids, error}]. 주면 고칠 수 있는 값을 모두 준다: values[{path, value(null = 비어 "
-        "있음), unit, label, choices(고를 수 있는 값), default(비어 있을 때 쓰는 값, 알 때만)}], applies_to, confirmed, "
+        "있음), unit, label, choices(고를 수 있는 값), default(비어 있을 때 쓰는 값, 알 때만)}], unused(지금 값에서는 모델에 쓰지 않는 묶음의 path), applies_to, confirmed, "
         "condition_ids(case_add의 condition_id), issues[{path, message, severity}](값과 대상이 맞지 않는 곳), "
         "base_hash(method_patch에 그대로 넣는다). 시험기 설정·번호 시작값·시험 종류는 고칠 수 없어 values에 없다. 값은 method_patch로 "
         "고치고 combo_confirm으로 다시 확정한다. 읽기만 한다."))

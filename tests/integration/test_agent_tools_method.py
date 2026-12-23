@@ -106,6 +106,7 @@ def test_get_lists_methods_then_values(world, kind):
     assert CONDITION[kind] in row["condition_ids"] and row["error"] is None and data["methods_more"] == 0
     got = _get(ctx, kind)
     assert got["condition_ids"] == row["condition_ids"] and "values_more" not in got
+    assert got["unused"] == (["chit.supports"] if kind == "rig" else [])
     method = app.recipe_links.service(kind).method(METHODS[kind])
     assert [v["path"] for v in got["values"]] == [f.path for f in method_fields(kind, method)]
     assert set(got["values"][0]) >= {"path", "value", "unit", "label"}
@@ -123,6 +124,19 @@ def test_get_shows_what_an_empty_jig_value_means(world):
     span = rows["jig_overrides.support_span_mm"]
     assert span["value"] is None and span["default"] > 0 and rows["support_material"]["choices"] == ["rigid", "steel", "aluminum"]
     assert "default" not in rows["friction_static"]
+
+
+def test_long_methods_are_cut_and_can_be_read_in_parts(world):
+    """조건이 많아 결과 상한을 넘으면 뒤를 자르고 수를 적는다. `prefix`로 나머지를 읽어 모두 고칠 수 있다."""
+    ctx, app, _root = world
+    m = app.bend_recipes.method("bend_std")
+    keys = [f"position_{i:02d}" for i in range(30)]
+    app.recipe_links.save_method("bend", replace(m, conditions=(
+        *m.conditions, *(replace(m.conditions[0], key=k) for k in keys))))
+    got = _get(ctx, "bend")
+    assert got["values_more"] > 0 and got["unused"] == []
+    part = _get(ctx, "bend", prefix=f"conditions.{keys[-1]}.")
+    assert len(part["values"]) == 3 and "values_more" not in part and part["base_hash"] == got["base_hash"]
 
 
 def test_unknown_kind_lists_the_known_ones(world):
