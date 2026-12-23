@@ -13,6 +13,11 @@ if TYPE_CHECKING:
     from .results import StageResult
 
 
+# 연질 재료(점접착제·테이프): `ParameterSpec.lower` 아래 값(`soft_lower`까지)은 거의 비압축(ν ≥ SOFT_NU_MIN)일 때만 받는다.
+# GPa로 잘못 넣은 단단한 재료 값(E 22, ν 0.3)은 계속 막는다.
+SOFT_NU_MIN = 0.45
+
+
 @dataclass(frozen=True, slots=True)
 class ParameterSpec:
     name: str
@@ -26,6 +31,19 @@ class ParameterSpec:
     bound_rule: Literal["ratio", "fraction"] = "ratio"   # 초기값 기준 자동 탐색 범위 규칙(domain.search_bounds)
     initial_from: str = ""   # 값이 없을 때 모델이 대신 쓰는 같은 재료의 파라미터(예: dynamic_e ← static_e) = 초기값
     scale_kind: str = ""     # 물리 스케일 재중심(domain.prescale)의 변수 종류: modulus|strength|failure_strain, 빈 값 = 안 옮김
+    soft_lower: float | None = None   # 연질 재료(점접착제·테이프)만 lower 아래로 여기까지 허용(search_bounds.model_lower)
+
+    @property
+    def floor(self) -> float:
+        """이 파라미터가 받을 수 있는 가장 작은 값(연질 하한이 있으면 그것)."""
+        return self.lower if self.soft_lower is None else self.soft_lower
+
+    def soft_issue(self, value: float, nu: float | None) -> str:
+        """`lower` 아래 값인데 연질 재료(ν ≥ SOFT_NU_MIN)가 아니면 그 이유, 아니면 ""."""
+        if value >= self.lower or value < self.floor or (nu is not None and nu >= SOFT_NU_MIN):
+            return ""
+        return (f"{value:g}은 {self.lower:g} {self.unit}보다 작습니다 — 단위({self.unit})를 확인하세요. 점접착제·테이프 같은 "
+                f"연질 재료면 nu를 {SOFT_NU_MIN:g} 이상으로 두어야 합니다")
 
 
 @dataclass(frozen=True, slots=True)

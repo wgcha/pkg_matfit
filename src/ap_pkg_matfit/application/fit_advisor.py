@@ -438,6 +438,10 @@ class FitAdvisor:
                 flags.add("NO_STACK")
                 notes.append(f"PKG {pid}: 탄성계수 없음({', '.join(missing) or '-'})")
                 continue
+            if soft := I.soft_interlayers(stack, moduli):
+                flags.add("SOFT_LAYER")
+                notes.append(f"PKG {pid}: 층 사이 연질층({', '.join(soft)}) — 굽힘 강성 몫은 완전 접합 가정이라 쓰지 않음")
+                continue
             cases = tuple(by_pkg.get(pid, ()))
             covs = [c for cid in cases if (c := self._replicate_cov(
                 cid, STIFFNESS, "force_displacement", 0.5, 0.2)[0]) is not None]

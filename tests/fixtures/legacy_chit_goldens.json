@@ -1,5 +1,5 @@
 {
- "_comment": "stage16b §1 변경 전 골든(main 0e3afe5). tests/fixtures/legacy_chit.py로 만든다.",
+ "_comment": "stage16b §1 변경 전 골든(main 0e3afe5). tests/fixtures/legacy_chit.py로 만든다. 2026-12-21: 강체 팁 impactor_displacement에 rigid_pid 추가(GPU rbdout 판독, 덱 불변).",
  "_environment": {
   "machine": "x86_64",
   "numpy": "2.5.3",
@@ -173,6 +173,7 @@
       "channel": "impactor_displacement",
       "component": "x",
       "entity_id": 90000786,
+      "rigid_pid": 9000006,
       "scale": 1.0,
       "sign": -1.0,
       "source": "nodout"
@@ -299,6 +300,7 @@
       "channel": "impactor_displacement",
       "component": "x",
       "entity_id": 90000786,
+      "rigid_pid": 9000006,
       "scale": 1.0,
       "sign": -1.0,
       "source": "nodout"
@@ -551,6 +553,7 @@
       "channel": "impactor_displacement",
       "component": "x",
       "entity_id": 90000802,
+      "rigid_pid": 9000005,
       "scale": 1.0,
       "sign": -1.0,
       "source": "nodout"
@@ -803,6 +806,7 @@
       "channel": "impactor_displacement",
       "component": "x",
       "entity_id": 90000826,
+      "rigid_pid": 9000005,
       "scale": 1.0,
       "sign": -1.0,
       "source": "nodout"

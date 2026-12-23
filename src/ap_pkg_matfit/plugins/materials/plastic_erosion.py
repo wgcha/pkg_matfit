@@ -21,14 +21,15 @@ _KEY_RE = re.compile(r"^([a-z0-9_]+)\.([a-z0-9_]+)$")
 _SPECS: tuple[ParameterSpec, ...] = (
     ParameterSpec("rho", U.DENSITY, 1e-10, 1e-7, None, "fixed", description="ro"),
     ParameterSpec("nu", U.DIMENSIONLESS, 0.0, 0.49, None, "fixed", description="pr"),
-    ParameterSpec("static_e", U.STRESS, 1e2, 5e5, None, "static", description="e (1단계)", scale_kind="modulus"),
+    ParameterSpec("static_e", U.STRESS, 1e2, 5e5, None, "static", description="e (1단계)", scale_kind="modulus",
+                  soft_lower=1e-3),
     ParameterSpec("sigma_y", U.STRESS, 1.0, 1e4, None, "static", optional=True, description="sigy",
                   scale_kind="strength"),
     ParameterSpec("etan", U.STRESS, 0.0, 1e5, None, "static", optional=True, description="etan"),
     ParameterSpec("dynamic_e", U.STRESS, 1e2, 5e5, None, "dynamic", optional=True,
-                  description="e 대체", initial_from="static_e", scale_kind="modulus"),
+                  description="e 대체", initial_from="static_e", scale_kind="modulus", soft_lower=1e-3),
     ParameterSpec("tens_stress", U.STRESS, 1.0, 1e4, None, "dynamic", optional=True,
-                  description="sigp1"),
+                  description="sigp1", soft_lower=1e-2),
     ParameterSpec("tens_strain", U.DIMENSIONLESS, 1e-4, 1.0, None, "dynamic", optional=True,
                   description="mxeps", scale_kind="failure_strain"),
     ParameterSpec("comp_pressure", U.STRESS, 1.0, 1e5, None, "dynamic", optional=True,
@@ -97,8 +98,10 @@ class PlasticErosion:
                 bad(key, "알 수 없는 파라미터 이름")
                 continue
             spec = _BY_NAME[m.group(2)]
-            if not (math.isfinite(v) and spec.lower <= v <= spec.upper):
-                bad(key, f"범위 밖: {v!r} ∉ [{spec.lower}, {spec.upper}]")
+            if not (math.isfinite(v) and spec.floor <= v <= spec.upper):
+                bad(key, f"범위 밖: {v!r} ∉ [{spec.floor}, {spec.upper}]")
+            elif soft := spec.soft_issue(v, values.get(f"{m.group(1)}.nu")):
+                bad(key, f"범위 밖: {soft}")
             per_mat.setdefault(m.group(1), {})[m.group(2)] = float(v)
         materials: list[MaterialProps] = []
         for mat in sorted(per_mat):

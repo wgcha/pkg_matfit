@@ -192,7 +192,18 @@ overrides:                     # 아래 층의 family 값 바꾸기
 ### 3.8 씨앗 카탈로그 (K1이 채움)
 - family ID(이 9개는 builtin에 반드시 있음, 시험): `polymer.emc`, `laminate.substrate`, `semiconductor.si_die`, `polymer.die_attach`, `polymer.underfill`, `polymer.solder_resist`, `metal.copper`, `metal.solder`, `ceramic_glass.glass`.
 - 숫자 값은 별도 조사 결과를 K1에서 넣는다. 계약은 형식·검사만 정한다. 조건: 공개 출처만(`sources.yaml`), 모든 숫자에 `src`, 응력 MPa·밀도 t/mm³, 상온. 값을 못 정한 파라미터는 항목을 만들지 않는다(빈 칸 금지, 추정값 금지). `ceramic_glass.glass`는 params 없이 별칭만이어도 된다.
+- 2026-12-22 추가: `polymer.psa`(점접착제·양면테이프), `polymer.edt`(전기박리 테이프 — 전압을 걸면 떨어지는 점접착제, '전기분해 테이프'로도 부름). 규칙은 §3.9.
 - `limit`은 "이 계열 재료에서 나올 수 없는 값"의 경계다(`range`의 몇 배 같은 기계적 규칙이 아니라 출처 또는 물리 규칙). `limit_basis: rule` 예: 포아송비 < 0.5, 밀도·계수 > 0.
+
+### 3.9 연질 재료(점접착제·테이프, 2026-12-22)
+- 모델 보통 하한(E 100 MPa, `tens_stress` 1 MPa)은 단단한 재료의 단위 실수(E 22 GPa를 22로 입력)를 막는 값이라 그대로 둔다. `ParameterSpec.soft_lower`(`static_e`·`dynamic_e` 1e-3, `tens_stress` 1e-2 MPa)를 더해 **ν ≥ 0.45(`SOFT_NU_MIN`, 거의 비압축)인 재료만** 그 아래 값을 받는다. 아니면 `resolve`·컴파일·재료 표가 "단위(MPa)를 확인하세요"로 거절한다.
+- 탐색 하한 `search_bounds.model_lower(spec, limit, initial)`: 초기값이 보통 하한 아래, 절대 한계가 통째로 보통 하한 아래, 또는 초기값 없이 절대 하한만 보통 하한 아래일 때만 연질 하한. 그 밖의 재료는 전과 같은 값(계획 해시 불변).
+- 카탈로그 검사(§3.5 규칙 3 보탬): `range` 하한이 보통 하한 아래인 family는 `nu.limit` 하한이 0.45 이상이어야 한다(층마다, 병합 뒤 다시).
+- 값의 뜻: E는 상온 1 Hz 안팎의 느린 값(E ≈ 3G). 속도에 크게 좌우되므로 충격은 `dynamic_e`를 따로 맞춘다(카탈로그 항목 없음). `tens_strain`은 연신율이 모델 상한 1.0을 넘어(700%대) 항목을 만들지 않았다.
+- `polymer.edt`의 E·ρ·ν는 EDT 제품의 공개 값을 찾지 못해 일반 아크릴 점접착제 값이다(메모에 표시). 제품 자료가 있으면 사용자·팀 층에서 바꾼다. 전압을 건 뒤 상태는 물성이 아니라 접촉·접착 제거로 모델링한다.
+- 이름: 전기박리·전기분해·debond 수식은 `polymer.edt`로 읽고, 기재·기능이 강성을 정하는 테이프(PET·폴리이미드·차폐·방열·다이싱·다이 테이프)는 추천하지 않는다(low). 기재가 있는 테이프는 기재 층과 점착층을 나눠 넣는다. `die_attach_tape`·`daf_tape`는 `polymer.die_attach`.
+- 변수 추천(§7.3): 층 사이에 E < 100 MPa인 층이 있으면 그 PKG는 사전 근거(굽힘 강성 몫)를 쓰지 않는다(플래그 `SOFT_LAYER`). 몫 식은 완전 접합 가정이라 테이프를 "둔감, 고정"으로 판정하지만 실제로는 전단 미끄럼이 굽힘 강성을 정한다.
+- 시험: `tests/unit/test_tape_psa.py`, `tests/integration/test_tape_psa_plan.py`, `tests/ui/test_material_table.py::test_tape_layer_takes_mpa_modulus_and_flags_unit_mistake`.
 
 ## 4. 재료 분류 manifest (K1)
 - `ProjectManifest.material_families: tuple[MaterialFamily, ...] = ()`(OMIT_DEFAULT, 재료 키 정렬). `MaterialFamily(material: str, family_id: str, by: str = "user")` — `by` ∈ {`user`, `agent`}, `"user"`이면 JSON에서 빠진다(OMIT_DEFAULT). `agent` = 에이전트 제안 행을 사람이 GUI에서 그대로 적용한 분류(K5). 에이전트가 직접 manifest 분류를 쓰는 도구는 없다.
@@ -470,7 +481,7 @@ overrides:                     # 아래 층의 family 값 바꾸기
 
 ### 7.5 출력 (`domain/knowledge/identify.py`)
 - `KeyAdvice(key, action "fit"|"fix"|"either", reasons: tuple[str, ...], delta, delta_ci, cr, share, fixed_value, fixed_source)`, `CollinearGroup(keys, gamma)`, `FitAdvice(stage_id, basis "doe"|"prior"|"rule", n_samples, features, r_eff, cap, budget, keys, groups, flags, notes)`.
-- 플래그: `INSUFFICIENT_SAMPLES`, `BLOCK_PKG_APPROX`, `NONLINEAR_FEATURE_EST`, `EVENT_FEATURES_EXCLUDED`, `DEFAULT_NOISE`, `BOOTSTRAP_UNSTABLE`, `NO_STACK`. 모두 추정(이름 끝 `_EST`가 아닌 것도 "추정"으로 화면에 표시).
+- 플래그: `INSUFFICIENT_SAMPLES`, `BLOCK_PKG_APPROX`, `NONLINEAR_FEATURE_EST`, `EVENT_FEATURES_EXCLUDED`, `DEFAULT_NOISE`, `BOOTSTRAP_UNSTABLE`, `NO_STACK`, `SOFT_LAYER`(§3.9). 모두 추정(이름 끝 `_EST`가 아닌 것도 "추정"으로 화면에 표시).
 - 함수: `bending_shares(stack, moduli) -> dict[str, float]`, `doe_sensitivity(z, u, sigma) -> SensitivityFit`, `advise(S, keys, *, budget, rules, bootstrap=None) -> FitAdvice`.
 
 ### 7.6 서비스

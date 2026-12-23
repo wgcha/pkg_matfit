@@ -1171,7 +1171,7 @@ class KnowledgeService:
         out: dict[str, list[HistoryStat]] = {}
         for stat in aggregate(lines, fractions=fractions, limits=limits):
             sp = specs.get(stat.param)
-            hard = (float(sp.lower), float(sp.upper)) if sp is not None else None
+            hard = (float(sp.floor), float(sp.upper)) if sp is not None else None
             out.setdefault(stat.family_id, []).append(
                 with_range(stat, limit=limits.get((stat.family_id, stat.param)), hard=hard))
         self._hist_stats = {f: tuple(v) for f, v in out.items()}

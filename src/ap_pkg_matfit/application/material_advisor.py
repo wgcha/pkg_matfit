@@ -237,9 +237,9 @@ class MaterialAdvisor:
             if not math.isfinite(v):
                 raise MatfitError(ErrorCode.INVALID_INPUT, f"{material}.{p}: 값은 유한한 수여야 합니다",
                                   detail=(("param", p),))
-            if not float(spec.lower) <= v <= float(spec.upper):
+            if not spec.floor <= v <= float(spec.upper):
                 raise MatfitError(ErrorCode.INVALID_INPUT,
-                                  f"{material}.{p} = {v:g}: 재료 모델 한계 [{spec.lower:g}, {spec.upper:g}] 밖입니다",
+                                  f"{material}.{p} = {v:g}: 재료 모델 한계 [{spec.floor:g}, {spec.upper:g}] 밖입니다",
                                   detail=(("param", p),))
         m = self._projects.load()
         cls = classify(inp.names, inp.value_map(), inp.roles, cat, self._knowledge.aliases())

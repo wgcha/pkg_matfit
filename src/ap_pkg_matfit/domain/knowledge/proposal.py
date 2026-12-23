@@ -28,7 +28,7 @@ from typing import Iterable, Mapping, Sequence
 
 from ..materials import ParameterSpec
 from ..search_bounds import (Limit, auto_rule_text, key_bounds, legacy_log, limit_conflict, limit_text, merge_limit,
-                             norm_limit)
+                             model_lower, norm_limit)
 from .catalog import HARDENING_PARAMS, LAYER_KO, Catalog, Family, ParamEntry
 from .matching import CONFIDENCES, NAME_KIND_KO, Classification, FamilyCandidate, classify, evidence_text
 from .plausibility import AT_LIMIT_FRACTION, position
@@ -240,12 +240,14 @@ class _Window:
     names: tuple[str, str]
 
 
-def _effective(spec: ParameterSpec | None, user: Limit | None, catalog: Limit | None) -> _Window | None:
+def _effective(spec: ParameterSpec | None, user: Limit | None, catalog: Limit | None,
+               value: float | None = None) -> _Window | None:
     """제안 값의 유효 한계 = 모델 하드 범위 ∩ 쪽별 병합 절대 한계(`search_bounds.merge_limit`: 쪽마다 사용자 한계가 있으면
     그것이 이기고, 없으면 카탈로그 한계 — 표·`key_bounds`·컴파일러와 같은 규칙). 하한 ≥ 상한(뒤집힘: 사용자 한계와
-    카탈로그 한계가 충돌하거나 모델 범위와 겹치지 않음)이면 None — 그 파라미터는 제안하지 않는다."""
+    카탈로그 한계가 충돌하거나 모델 범위와 겹치지 않음)이면 None — 그 파라미터는 제안하지 않는다. `value` = 제안 값(연질
+    재료면 모델 하한이 연질 하한, `search_bounds.model_lower`)."""
     lim, origin = merge_limit(user, catalog)
-    lo = float(spec.lower) if spec is not None else -math.inf
+    lo = model_lower(spec, lim, value) if spec is not None else -math.inf
     hi = float(spec.upper) if spec is not None else math.inf
     names = [LIMIT_SIDE_KO[""], LIMIT_SIDE_KO[""]]
     a, b = lim
@@ -257,13 +259,13 @@ def _effective(spec: ParameterSpec | None, user: Limit | None, catalog: Limit | 
 
 
 def _conflict_note(p: str, spec: ParameterSpec | None, user: Limit | None, catalog: Limit | None,
-                   src: str = "") -> str:
+                   src: str = "", value: float | None = None) -> str:
     """유효 한계가 뒤집힌 파라미터의 메모: 쪽별 병합 유효 한계와 원인. 사용자 한쪽 한계가 카탈로그 반대쪽 한계를 넘어
     뒤집힌 경우의 원인은 표·저장·컴파일 오류와 같은 문구(`search_bounds.limit_conflict`, `src` = 카탈로그 한계 출처 id).
     그 밖(사용자 한계 자체가 뒤집힘 · 모델 범위와 겹치지 않음)은 이 메모의 문구."""
     u = norm_limit(user)
     lim, origin = merge_limit(user, catalog)
-    m_lo = float(spec.lower) if spec is not None else -math.inf
+    m_lo = model_lower(spec, lim, value) if spec is not None else -math.inf
     m_hi = float(spec.upper) if spec is not None else math.inf
     lo = m_lo if lim[0] is None else max(lim[0], m_lo)
     hi = m_hi if lim[1] is None else min(lim[1], m_hi)
@@ -336,10 +338,10 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
     def fit(p: str, pv: ProposedValue, cat: Limit | None, e: ParamEntry) -> None:
         """제안 값을 유효 한계 안으로(맞췄으면 메모). 유효 한계가 뒤집히면 제안하지 않는다(지금 값 유지, 메모)."""
         cat_limits[p] = cat
-        win = _effective(specs.get(p), limits.get(p), cat)
+        win = _effective(specs.get(p), limits.get(p), cat, pv.value)
         if win is None:
             held.append(p)
-            notes.append(_conflict_note(p, specs.get(p), limits.get(p), cat, ", ".join(e.limit_src or e.src)))
+            notes.append(_conflict_note(p, specs.get(p), limits.get(p), cat, ", ".join(e.limit_src or e.src), pv.value))
             return
         x = min(max(pv.value, win.lo), win.hi)
         if x != pv.value:
@@ -376,7 +378,7 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
         # 한계(항목이 있으면)로만 맞추고, 범위는 아래 자동 규칙
         e = family.param(p)
         cat = None if e is None or e.ratio_to else e.limit
-        win = _effective(specs.get(p), limits.get(p), cat)
+        win = _effective(specs.get(p), limits.get(p), cat, float(overrides[p]))
         if win is None:
             held.append(p)
             continue
@@ -403,7 +405,7 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
         else:
             k = (ref_of(e) or 1.0) if e.ratio_to else 1.0
             lo0, hi0, origin, what = e.range[0] * k, e.range[1] * k, "catalog", "참고값표 범위"
-        win = _effective(spec, limits.get(p), cat_limits.get(p))
+        win = _effective(spec, limits.get(p), cat_limits.get(p), pv.value)
         assert win is not None                      # 뒤집힌 파라미터는 values에 없다
         lo, hi = max(lo0, win.lo), min(hi0, win.hi)
         reason = ""

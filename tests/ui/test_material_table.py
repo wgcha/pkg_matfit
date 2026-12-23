@@ -396,3 +396,34 @@ def test_catalog_failure_is_shown_not_silently_dropped(make_window, project):
     assert mt.knowledge_line.isVisibleTo(mt)
     assert mt.knowledge_line.text().startswith("재료 참고값표를 읽지 못했습니다 — 재료 종류·물리 타당성 표시 없음")
     assert "합성 참고값표 오류" in mt.knowledge_line.text() and "합성 참고값표 오류" in mp.pkg_message.text()
+
+
+def test_tape_layer_takes_mpa_modulus_and_flags_unit_mistake(make_window, project, pump):
+    """테이프·점접착제: 분류하면 100 MPa 아래 E와 범위가 오류 없이 저장되고, ν가 낮으면(단단한 재료를 GPa로 넣은 실수)
+    빨간 오류로 막는다."""
+    from ap_pkg_matfit.ui.pages.material_table import C_FAM
+    app = project.app()
+    ps = app.project_service
+    ps.set_search_bounds([])                                    # 자동 범위
+    mp, mt = _model_page(make_window, app)
+    key = "emc.static_e"
+    box = mt.table.itemDelegateForColumn(C_FAM).createEditor(
+        mt.table.viewport(), None, mt.table.model().index(mt.materials().index("emc"), C_FAM))
+    texts = [box.itemText(i) for i in range(box.count())]
+    assert "  점접착제·양면테이프(PSA)" in texts and "  전기박리 테이프(EDT)" in texts
+    box.deleteLater()
+    mt.set_family("emc", "polymer.edt")
+    mt.set_value("emc", "nu", "0.49")
+    mt.set_value("emc", "static_e", "0.45")
+    assert pump(lambda: mt.key_bounds()[key][1].initial == 0.45)
+    b = mt.key_bounds()[key][1]
+    assert (b.lower, b.upper) == (pytest.approx(0.225), pytest.approx(0.9)) and b.hard_lower == 0.003
+    assert mt.grade_of("emc", "static_e") == "" and mt._bound_errors(key, *mt.key_bounds()[key]) == []
+    assert mp.save_package(), mp.pkg_message.text()
+    assert ps.load().baseline.as_dict()[key] == 0.45
+    mt.set_family("emc", "")
+    mt.set_value("emc", "nu", "0.3")
+    mt.set_value("emc", "static_e", "22")
+    assert pump(lambda: mt.key_bounds()[key][1].initial == 22.0)
+    (msg,) = mt._bound_errors(key, *mt.key_bounds()[key])
+    assert "단위(MPa)를 확인하세요" in msg
