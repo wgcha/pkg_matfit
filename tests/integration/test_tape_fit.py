@@ -220,3 +220,57 @@ def test_a_time_curve_is_refused_in_plain_words(tape):
     register(tape, "dcb_1", x / 100, y, AxisKind.TIME)
     assert "하중–변위 곡선이 아닙니다" in _why(tape)
     assert "하중–변위 곡선이 아닙니다" in tape_fit_for(tape).judge(["dcb_1"])[0].error
+
+
+# ---------------------------------------------------------------- 변수 추천(fit_advisor)
+
+KEYS = tuple(TRUTH)
+
+
+def _advice(app, cases, keys=KEYS):
+    from ap_pkg_matfit.application.fit_advisor import advisor_for
+    adv = advisor_for(app).advise_plan("fit", "tape.static@1", list(cases), keys, 40)
+    return adv, {a.key: a for a in adv.keys}
+
+
+def test_the_advice_uses_the_curves_not_the_bending_rules(tape):
+    adv, by = _advice(tape, CASES)
+    assert "TAPE_CURVES" in adv.flags and adv.notes[0].startswith("시편의 하중 곡선을 계산한 기준")
+    assert {k for k in TRUTH if by[k].action == "fit" and by[k].reasons == ("IDENTIFIED",)} == set(TRUTH)
+
+
+def test_the_advice_lowers_what_the_coupons_cannot_tell(tape):
+    _adv, by = _advice(tape, ["dcb_1"])
+    assert by["tape.coh_t0"].action == by["tape.coh_g1c"].action == "fit"
+    for key in ("tape.coh_s0", "tape.coh_g2c"):
+        assert by[key].action == "either" and by[key].reasons == ("TAPE_NO_COUPON",), key
+        assert by[key].fixed_value == pytest.approx(BASELINE[key]) and by[key].fixed_source == "baseline"
+
+
+def test_the_advice_for_a_soft_adhesive(tape):
+    tape.project_service.update_baseline(SOFT)
+    _adv, by = _advice(tape, CASES)
+    assert by["tape.coh_s0"].action == "either" and by["tape.coh_s0"].reasons[0] in ("TAPE_WEAK", "TAPE_SAME_SHAPE")
+    assert by["tape.coh_g1c"].action == "fit"
+
+
+def test_a_case_that_cannot_be_judged_is_in_the_notes(tmp_path):
+    _fx, app = make_tape_project(tmp_path, datasets=False)
+    add_measured_dataset(app, "dcb_1", 10.0, "dcb")
+    adv, by = _advice(app, CASES)
+    assert any(n.startswith("enf_1: 정할 수 있는 변수를 계산하지 못함") for n in adv.notes)
+    assert by["tape.coh_t0"].action == by["tape.coh_s0"].action == "fit"
+
+
+def test_the_budget_goes_to_what_can_be_told(tape):
+    """시도 횟수 한도로 자리가 둘뿐이면 정하기 어려운 변수가 앞에 있어도 정할 수 있는 변수를 고른다."""
+    from ap_pkg_matfit.application.fit_advisor import advisor_for
+    adv = advisor_for(tape).advise_plan("fit", "tape.static@1", ["dcb_1"],
+                                        ("tape.coh_s0", "tape.static_e", "tape.coh_t0", "tape.coh_g1c"), 20)
+    assert adv.keys_with("fit") == ("tape.coh_t0", "tape.coh_g1c")
+    assert {a.key: a.reasons for a in adv.keys}["tape.static_e"] == ("TAPE_OTHER_VALUE",)
+
+
+def test_no_cases_no_judgement(tape):
+    adv, by = _advice(tape, [])
+    assert "TAPE_CURVES" not in adv.flags and all(a.action == "fit" for k, a in by.items() if k in TRUTH)

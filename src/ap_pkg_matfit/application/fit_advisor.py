@@ -7,6 +7,9 @@
   (`identify.combine_sensitivity` — 블록 대각 아님, DOE가 강성을 잰 PKG는 사전 행 대신 그 DOE 강성 행에 넣음).
 - `monitor_advice(run_id, stage_id)`: 모니터 한 줄용 — DOE 표본이 다 찼을 때만 결과, (실행, Stage, 표본 수)로 캐시.
 
+테이프 정적 시험(단계 27c §6.2)은 굽힘 강성 근거를 쓸 수 없다. DOE에 없는 변수는 시편의 하중 곡선을 계산해(`tape_fit.TapeFit.judge`)
+정하기 어려우면 선택(`either`) 추천으로 낮추고 이유를 붙인다.
+
 계산은 `domain/knowledge/identify.py`(순수). 여기서는 실행·프로젝트·카탈로그에서 사실(특징·잡음·적층·규칙·고정값)을
 모은다. 모두 추정이다(`FitAdvice.estimate`). A1 식별성(`digest.identifiability`)은 그대로 둔다(추가이지 대체 아님).
 UI·에이전트는 `App`의 서비스로 그 자리에서 만든다(`advisor_for`)."""
@@ -15,7 +18,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Collection, Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -23,7 +26,7 @@ from ap_pkg_matfit.domain.curves import (
     AxisKind, CurveSeries, FailureRule, FlexureGeometry, cov_percent, feature_value, impact_features, metric_summary,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS, PackageSpec
 from ap_pkg_matfit.domain.hashing import derive_seed
 from ap_pkg_matfit.domain.knowledge import identify as I
 from ap_pkg_matfit.domain.knowledge.stack import center_stack
@@ -34,11 +37,14 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ._codec import decode
 from .project_service import ProjectManifest, ProjectService
 from .run_reader import DoeData, RunReader
+from .tape_fit import TapeFit, combine_senses, is_fit_param, missing_coupon, tape_fit_for
 
 __all__ = ["FitAdvisor", "advisor_for", "MAX_RUNS_SCANNED", "NOTE_PRIOR", "WHY_NO_FEATURES", "WHY_NO_SAMPLE"]
 
 MAX_RUNS_SCANNED = 50                  # advise_plan: 최근 실행을 이만큼까지 본다(가장 최근 일치 실행 하나만 씀)
 NOTE_PRIOR = "참고값표·적층 계산 기준(추정)"
+NOTE_TAPE = "시편의 하중 곡선을 계산한 기준(추정)"
+_TAPE_REASONS = {"weak": "TAPE_WEAK", "correlated": "TAPE_SAME_SHAPE"}
 # DOE 근거로 내려가지 못한 이유(notes 첫 줄, 모두 "DOE "로 시작 — 모니터 한 줄이 그대로 보인다)
 WHY_NO_SAMPLE = "DOE 표본 없음(분석에 쓸 DOE 점을 고를 수 없는 탐색 방법)"
 WHY_NO_FEATURES = "DOE 특징 없음(지표 값이 유한하지 않음)"
@@ -88,8 +94,9 @@ class _Prior:
 
 
 class FitAdvisor:
-    def __init__(self, knowledge: Any, projects: ProjectService, reader: RunReader) -> None:
-        """knowledge = `KnowledgeService`(없으면 카탈로그 규칙·대표값·범위 없이 계산)."""
+    def __init__(self, knowledge: Any, projects: ProjectService, reader: RunReader, tape: TapeFit | None = None) -> None:
+        """knowledge = `KnowledgeService`(없으면 카탈로그 규칙·대표값·범위 없이 계산), tape = 테이프 시편의 곡선 판정."""
+        self._tape = tape
         self._knowledge = knowledge
         self._projects = projects
         self._reader = reader
@@ -489,10 +496,11 @@ class FitAdvisor:
         flags |= set(prior.flags)
         notes += [n for n in prior.notes if n not in notes]
         non_doe = tuple(k for k in s_keys if k not in doe_keys)
+        basis_note = NOTE_TAPE if test_id in TAPE_TESTS else NOTE_PRIOR
         if doe_keys and (non_doe or others):
-            notes.append(f"실행에 없는 변수 {len(non_doe) + len(others)}개: {NOTE_PRIOR}")
+            notes.append(f"실행에 없는 변수 {len(non_doe) + len(others)}개: {basis_note}")
         elif not doe_keys:
-            notes.append(NOTE_PRIOR)
+            notes.append(basis_note)
         basis = "doe" if doe_keys else "prior" if s_keys else "rule"
         shares = {k: max(float(p.shares.get(k.partition(".")[0], 0.0)) for p in prior.pkgs)
                   for k in non_doe} if prior.pkgs else {}
@@ -503,7 +511,43 @@ class FitAdvisor:
         order = {k: i for i, k in enumerate(keys)}
         # 부트스트랩 δ 구간은 DOE 키만(사전·몫으로 채운 열은 실행에서 움직이지 않은 키)
         out = [dataclasses.replace(a, delta_ci=None) if a.key in non_doe else a for a in adv.keys]
-        return dataclasses.replace(adv, keys=tuple(sorted(out, key=lambda a: order.get(a.key, len(order)))))
+        adv = dataclasses.replace(adv, keys=tuple(sorted(out, key=lambda a: order.get(a.key, len(order)))))
+        return self._judged(adv, case_ids, doe_keys, self._fixed(manifest, keys)) if test_id in TAPE_TESTS else adv
+
+    def _judged(self, adv: I.FitAdvice, case_ids: Sequence[str], doe_keys: Collection[str],
+                fixed: Mapping[str, tuple[float, str]]) -> I.FitAdvice:
+        """테이프 단계: DOE 근거도 규칙도 없는 변수를 곡선 판정으로 다시 나눈다. 정하기 어려우면 선택 추천이고, 남은 자리(시도
+        횟수 한도)는 정할 수 있다고 나온 변수부터 채운다. 판정하지 못한 케이스는 notes에."""
+        open_keys = [a for a in adv.keys if a.key not in doe_keys and a.reasons in (("NO_ESTIMATE",), ("BUDGET",))]
+        if self._tape is None or not open_keys:
+            return adv
+        kinds = tuple(self._tape.coupon_kinds(case_ids).values()) if case_ids else ()
+        found = self._tape.judge(case_ids) if case_ids else ()
+        notes = combine_senses(found)
+        why: dict[str, str] = {}
+        for a in open_keys:
+            note = notes.get(a.key)
+            if not is_fit_param(a.key):
+                why[a.key] = "TAPE_OTHER_VALUE"
+            elif kinds and missing_coupon(a.key, kinds):
+                why[a.key] = "TAPE_NO_COUPON"
+            elif note is not None:
+                why[a.key] = _TAPE_REASONS.get(note.status, "IDENTIFIED")
+        free = [a.key for a in open_keys if why.get(a.key) == "IDENTIFIED"] + [a.key for a in open_keys if a.key not in why]
+        chosen = set(free[:sum(a.action == "fit" for a in open_keys)])
+        again: dict[str, I.KeyAdvice] = {}
+        for a in open_keys:
+            if a.key in chosen:
+                new = dataclasses.replace(a, action="fit", reasons=(why.get(a.key, "NO_ESTIMATE"),),
+                                          fixed_value=None, fixed_source="")
+            else:
+                value, source = fixed.get(a.key, (None, ""))
+                new = dataclasses.replace(a, action="either", reasons=("BUDGET" if a.key in free else why[a.key],),
+                                          fixed_value=value, fixed_source=source)
+            again[a.key] = new
+        errors = tuple(f"{c.case_id}: 정할 수 있는 변수를 계산하지 못함 — {c.error}" for c in found if c.error)
+        return dataclasses.replace(adv, keys=tuple(again.get(a.key, a) for a in adv.keys), notes=(*adv.notes, *errors),
+                                   flags=I.ordered_flags((*adv.flags, *(("TAPE_CURVES",) if notes else ()))))
 
 
 def advisor_for(app: Any) -> FitAdvisor | None:
@@ -512,4 +556,4 @@ def advisor_for(app: Any) -> FitAdvisor | None:
     reader = getattr(app, "run_reader", None)
     if projects is None or reader is None:
         return None
-    return FitAdvisor(getattr(app, "knowledge", None), projects, reader)
+    return FitAdvisor(getattr(app, "knowledge", None), projects, reader, tape_fit_for(app))

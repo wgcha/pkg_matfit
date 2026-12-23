@@ -174,6 +174,11 @@ def missing_coupon(key: str, kinds: Iterable[str]) -> str:
     return "" if kind is None or kind in set(kinds) else f"{KIND_TEXT[kind]} 시편 케이스가 있어야 정할 수 있음"
 
 
+def is_fit_param(key: str) -> bool:
+    """테이프 정적 시험으로 정하는 변수(최대 응력·파괴 에너지)인가."""
+    return key.partition(".")[2] in _KIND_OF_KEY
+
+
 def combine_senses(found: Iterable[CaseSenses]) -> dict[str, KeyNote]:
     """케이스별 판정 → 변수마다 하나. 같은 변수를 보는 케이스 가운데 하나라도 정할 수 있으면 정할 수 있다."""
     out: dict[str, KeyNote] = {}
@@ -353,4 +358,4 @@ def tape_fit_for(app: Any) -> TapeFit | None:
 
 
 __all__ = ["KIND_TEXT", "LABELS", "PARAM_OF", "CaseSenses", "FitCase", "KeyNote", "StartValue", "TapeEstimate", "TapeFit",
-           "combine_senses", "missing_coupon", "mode_law", "suggested_params", "tape_fit_for"]
+           "combine_senses", "is_fit_param", "missing_coupon", "mode_law", "suggested_params", "tape_fit_for"]

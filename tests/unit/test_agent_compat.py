@@ -190,13 +190,20 @@ def test_tape_coupon_field_was_added_compatibly_from_0_7_0():
 def test_method_tools_were_added_compatibly_from_0_8_0():
     """0.8.0 → 0.9.0(단계 27 T2-2 §9): 시험 레시피 값·하중 케이스 도구 3개(core 아님) 추가만 → full 51 / core 24."""
     new = _current()
-    assert TOOLSET_VERSION == "0.9.0" and _old()["toolset_version"] == "0.9.0"
     assert len(new["tools"]) == 51 and sum(1 for t in new["tools"].values() if t["core"]) == 24
     added = {n: (t["tier"], t["core"]) for n, t in new["tools"].items() if t["since"] == "0.9.0"}
     assert added == {"method_get": ("R0", False), "method_patch": ("R1", False), "case_add": ("R1", False)}
     old = copy.deepcopy(new)
-    old["toolset_version"] = "0.8.0"
+    new["toolset_version"], old["toolset_version"] = "0.9.0", "0.8.0"
     for name in added:
         del old["tools"][name]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.8.0"})          # 추가했는데 그대로면 실패
+
+
+def test_fit_advise_start_values_changed_only_the_answer_in_0_10_0():
+    """0.9.0 → 0.10.0(단계 27 T2-2 3-다): `fit_advise` 응답에 선택 칸 `start_values`만 더했다. 입력과 도구 목록은 그대로다."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.10.0" and _old()["toolset_version"] == "0.10.0"
+    assert not [n for n, t in new["tools"].items() if t["since"] == "0.10.0"]
+    assert "start_values" in build_toolset().get("fit_advise").description

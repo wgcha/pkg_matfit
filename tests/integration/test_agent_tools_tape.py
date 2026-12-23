@@ -11,7 +11,8 @@ from ap_pkg_matfit.agent.spec import Mode
 from ap_pkg_matfit.agent.toolset import build_toolset
 from ap_pkg_matfit.domain.geometry import tape_package
 from tests.fixtures.agent_host import make_host
-from tests.fixtures.tape_static import DCB, ENF, METHOD, make_tape_project
+from tests.fixtures.make_project import submit_and_run
+from tests.fixtures.tape_static import BASELINE, CASES, DCB, ENF, METHOD, TRUTH, add_measured_dataset, make_tape_project, write_tape_recipe
 
 REG = build_toolset()
 
@@ -73,3 +74,53 @@ def test_a_package_cannot_be_confirmed_for_the_tape_test(world):
     assert not row["ok"] and "테이프 시편(DCB·ENF)을 고르세요" in row["message"]
     assert world.app.recipe_links.service("tape").applies_to(METHOD) == (DCB, ENF)
     assert "테이프 시편(DCB·ENF)" in world.call("model_preview", kind="tape", method_id=METHOD, package_id="pkg_a")["message"]
+
+
+# ---------------------------------------------------------------- fit_advise의 재료 시작값(0.10.0)
+
+KEYS = "tape.coh_t0, tape.coh_g1c, tape.coh_s0, tape.coh_g2c"
+
+
+@pytest.fixture
+def measured(world):  # noqa: ANN001, ANN201
+    for cid, (kind, end) in CASES.items():
+        add_measured_dataset(world.app, cid, end, kind)
+    return world
+
+
+def _advise(w, cases: str, test: str = "tape.static@1", keys: str = KEYS):  # noqa: ANN001, ANN202
+    return w.call("fit_advise", stage_id="fit", test=test, keys=keys, case_ids=cases)
+
+
+def test_fit_advise_gives_start_values_from_the_data(measured):
+    data = _advise(measured, "dcb_1, enf_1")
+    rows = {r["key"]: r for r in data["start_values"]}
+    assert set(rows) == {*TRUTH, "tape.coh_e", "tape.coh_g"} and all(set(r) == {"key", "value", "can_fit", "note"} for r in rows.values())
+    for key, truth in TRUTH.items():
+        assert rows[key]["value"] == pytest.approx(truth, rel=0.15 if rows[key]["can_fit"] else 2.0), key
+    # 도구는 아무것도 쓰지 않는다: 재료 값은 material_propose로 제안하고 사람이 적용한다
+    assert measured.ps.load().baseline.as_dict()["tape.coh_t0"] == BASELINE["tape.coh_t0"]
+
+
+def test_fit_advise_only_estimates_the_named_cases(measured):
+    data = _advise(measured, "dcb_1")
+    assert {r["key"] for r in data["start_values"]} == {"tape.coh_e", "tape.coh_t0", "tape.coh_g1c"}
+    by = {k["key"]: k for k in data["keys"]}
+    assert by["tape.coh_s0"]["action"] == "either" and by["tape.coh_s0"]["reasons"] == ["TAPE_NO_COUPON"]
+
+
+def test_fit_advise_of_a_run_uses_its_cases(measured):
+    """실행을 주면 그 단계의 케이스로 추정한다. 표본이 모자라 DOE 근거가 없으면 이유도 시편 곡선으로 낸다."""
+    rid = submit_and_run(measured.app, write_tape_recipe(measured.app.project_root, ("dcb_1",), keys=("tape.coh_g1c", "tape.coh_g2c"),
+                                                         evaluations=2, batch=2))
+    data = measured.call("fit_advise", stage_id="tape_fit", run_id=rid)
+    assert {r["key"] for r in data["start_values"]} == {"tape.coh_e", "tape.coh_t0", "tape.coh_g1c"}
+    by = {k["key"]: k for k in data["keys"]}
+    assert by["tape.coh_g1c"]["reasons"] == ["IDENTIFIED"] and by["tape.coh_g2c"]["reasons"] == ["TAPE_NO_COUPON"]
+
+
+def test_pkg_answers_have_no_start_values(measured):
+    data = _advise(measured, "", "bend.3pt.static@1", "emc.static_e")
+    assert "code" not in data, data
+    assert "start_values" not in data
+    assert "start_values" not in _advise(measured, "")            # 케이스를 주지 않으면 추정하지 않는다

@@ -52,15 +52,20 @@ def advice_summary(adv: Any) -> str:
     때 그 값을 "예산 기준"으로 붙이지 않는다."""
     fit, fix = adv.keys_with("fit"), adv.keys_with("fix")
     by_budget = budget_cap(adv.budget)
-    if adv.basis == "rule":
+    tape = "TAPE_CURVES" in adv.flags and adv.basis == "rule"
+    if tape:
+        why = "시편의 하중 곡선을 계산한 기준"
+    elif adv.basis == "rule":
         why = "수치 근거 없음" + (f", 시도 횟수 기준 {by_budget}" if by_budget is not None else "")
     else:
         why = f"데이터로 정할 수 있는 변수 {adv.r_eff}개, " + (f"시도 횟수 기준 {by_budget}" if by_budget is not None else "시도 횟수 자동")
     parts = [f"추천: 변수 {len(fit)}개({why})", f"고정 {len(fix)}개"]
+    if tape and (hard := [a for a in adv.keys if any(r.startswith("TAPE_") for r in a.reasons)]):
+        parts.append(f"정하기 어려움 {len(hard)}개")
     if adv.groups:
         parts.append("효과가 겹침 " + ", ".join("~".join(g.keys) for g in adv.groups))
-    basis = BASIS_KO.get(adv.basis, adv.basis) + (f" n={adv.n_samples}" if adv.basis == "doe" else "")
-    flags = " · ".join(FLAG_KO.get(f, f) for f in adv.flags)
+    basis = "시편 곡선 계산" if tape else BASIS_KO.get(adv.basis, adv.basis) + (f" n={adv.n_samples}" if adv.basis == "doe" else "")
+    flags = " · ".join(FLAG_KO.get(f, f) for f in adv.flags if not (tape and f == "TAPE_CURVES"))
     return " · ".join(parts) + f"\n근거: {basis}, 추정" + (f" · {flags}" if flags else "")
 
 
@@ -387,7 +392,7 @@ class StagePickDialog(QDialog):
             w = {k: why for k in self.checked_keys() if (why := self._key_reason(k))}
         else:
             w = warnings_for(self._test, self.checked_keys())
-        self.warn.setText("⚠ 함께 정하기 어려운 변수: " + " / ".join(f"{k}: {why}" for k, why in w.items()) if w else "")
+        self.warn.setText(("⚠ 정하기 어려운 변수를 골랐습니다: " if self._tape else "⚠ 함께 정하기 어려운 변수: ") + " / ".join(f"{k}: {why}" for k, why in w.items()) if w else "")
         self.warn.setVisible(bool(w))
 
     def apply_suggestion(self) -> None:
@@ -419,7 +424,8 @@ class StagePickDialog(QDialog):
                     it.setData(Qt.ForegroundRole, None)
                     continue
                 it.setText(f"{base}  ·  {ACTION_KO.get(ka.action, ka.action)} 추천"
-                           + (f"({_reason_short(ka.reasons[0])})" if ka.reasons and ka.action != "fit" else ""))
+                           + (f"({_reason_short(ka.reasons[0])})" if ka.reasons and ka.action != "fit"
+                              and not (self._tape and self._key_reason(key)) else ""))
                 it.setToolTip("\n".join(x for x in (self._tips.get(key, ""), advice_tip(ka)) if x))
                 it.setData(Qt.ForegroundRole, QBrush(FIX_FG) if ka.action == "fix" else None)
         finally:

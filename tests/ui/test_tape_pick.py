@@ -183,3 +183,16 @@ def test_a_new_tape_stage_offers_the_tape_values(tape):
     assert set(dlg.checked_keys()) == DCB_KEYS | ENF_KEYS
     page.apply_pick(0, dlg.checked_cases(), dlg.checked_keys())
     assert page.recipe_package() == "dcb" and page.message.text().startswith("계획 대상을 확정한 시편 dcb(으)로 맞췄습니다(이전 pkg_a)")
+
+
+def test_the_recommend_button_uses_the_same_judgement(tape):
+    """[변수 추천]도 같은 계산을 쓴다: "수치 근거 없음"이나 참고값표 규칙이라고 하지 않는다."""
+    _page, dlg = tape(SOFT)
+    dlg.suggest_btn.click()
+    assert set(dlg.checked_keys()) == DCB_KEYS
+    text = dlg.advice_line.text()
+    assert text.startswith("추천: 변수 2개(시편의 하중 곡선을 계산한 기준)") and "정하기 어려움 2개" in text
+    assert "근거: 시편 곡선 계산, 추정" in text and "수치 근거 없음" not in text and "규칙" not in text
+    row = _row(dlg, "tape.coh_s0")
+    assert row.text().count("정하기 어려움") == 1 and "선택 추천" in row.text()
+    assert "거의 바뀌지 않음" in row.toolTip() and "고정값 0.4 (기준값)" in row.toolTip()
