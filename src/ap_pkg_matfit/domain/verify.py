@@ -72,7 +72,8 @@ def normalized(study: VerifyStudy) -> VerifyStudy:
         for v in study.variants))
 
 
-def _bad_label(label: object) -> str | None:
+def label_problem(label: object) -> str | None:
+    """설계안 표시 이름 형식 검사(앞뒤 공백 뺀 1..40자, 제어 문자 금지). 문제가 없으면 None, 있으면 사유 글."""
     if not isinstance(label, str):
         return "표시 이름이 문자열이 아니다"
     s = label.strip()
@@ -107,7 +108,7 @@ def study_issues(study: VerifyStudy) -> tuple[Issue, ...]:
         elif vid in ids:
             bad(path, f"설계안 ID 중복: {vid}")
         ids.add(vid)
-        why = _bad_label(v.label)
+        why = label_problem(v.label)
         if why is not None:
             bad(f"{path}.label", why)
         else:
@@ -171,6 +172,7 @@ __all__ = [
     "VerifyVariant",
     "default_metrics",
     "diff_pct",
+    "label_problem",
     "normalized",
     "study_hash",
     "study_issues",

@@ -38,8 +38,15 @@ I_CHECK, I_MID, I_KW, I_TITLE, I_BUNDLE, I_VERDICT, I_NAME = range(7)
 HARDENING_KEYS = ("swift_k", "hs_sat")
 VALUE_USE = "최적화: 초기값·피팅 가능"
 RAW_USE = "최적화: 고정 재료(피팅 불가)"
+# 4 › 가상검증은 두 종류 모두 그대로 쓴다(값 카드 = 그 값, 원본 카드 = 원본 그대로)
+VERIFY_VALUE_USE = "가상검증: 값 그대로 사용"
+VERIFY_RAW_USE = "가상검증: 원본 그대로 사용"
 RAW_PICK_NOTE = "값 칸이 잠기고 덱에 원본(MID·곡선 ID만 바꿈)이 들어갑니다. 최적화에서는 고정 재료입니다."
 OTHER_UNIT_TEXT = f"이 프로그램 단위계만 가져옵니다({U.REQUIRED_UNIT_SYSTEM})."
+# 4 › 가상검증 문맥(단계 19 B §3.3): 설계안에서만 바꿔 끼움, PKG는 그대로
+VERIFY_CLEAR_TIP = "이 설계안의 덮어쓰기를 빼고 PKG 기본(2. 모델 › PKG 재료카드 칸)을 씁니다."
+VERIFY_VALUE_PICK_NOTE = "이 설계안에서만 {material} 값을 카드 값으로 바꿔 해석합니다(PKG는 바꾸지 않음)."
+VERIFY_RAW_PICK_NOTE = "이 설계안에서만 덱에 원본(MID·곡선 ID만 바꿈)이 들어갑니다(PKG는 바꾸지 않음)."
 # 키워드 이름 → 번호(표시용). 모르는 키워드는 이름 그대로.
 _KW_NUMBER = {
     "MAT_ELASTIC": "MAT_001", "MAT_ORTHOTROPIC_ELASTIC": "MAT_002", "MAT_PLASTIC_KINEMATIC": "MAT_003",
@@ -465,17 +472,22 @@ class MaterialCardsPanel(QWidget):
         note = QLabel("삭제 = 목록에서 숨김(이미 쓴 프로젝트의 사본은 남음). 같은 내용을 다시 가져오면 같은 항목으로 합칩니다.")
         note.setWordWrap(True)
         theme.muted(note)
-        self.kinds_table = theme.Table(["종류", "판정", "PKG 재료 표", "최적화"], "")
-        for r, (k, judge, pkg, opt) in enumerate((
+        # 열 폭 상한: 1280 폭에서 5열이 가로 스크롤 없이 들어가게(긴 판정 글은 줄임표 + 툴팁)
+        self.kinds_table = theme.Table(["종류", "판정", "PKG 재료 표", "최적화", "가상검증"], "",
+                                       max_widths={1: 280, 2: 170, 3: 150})
+        for r, (k, judge, pkg, opt, verify) in enumerate((
                 ("value", "MAT_001 · MAT_024 이선형 · 이 프로그램 경화식(+ADD_EROSION)",
-                 "값을 채움 · 고칠 수 있음", "초기값·피팅 가능"),
-                ("raw", "그 밖(예: MAT_024 LCSS 표·곡선, MAT_002)", "값 칸 잠금 · 원본 사용", "고정 재료(피팅 불가)"))):
+                 "값을 채움 · 고칠 수 있음", "초기값·피팅 가능", "✓"),
+                ("raw", "그 밖(예: MAT_024 LCSS 표·곡선, MAT_002)", "값 칸 잠금 · 원본 사용", "고정 재료(피팅 불가)",
+                 "✓ 원본 그대로"))):
             self.kinds_table.insertRow(r)
             chip = _ro_item("값을 읽은 카드" if k == "value" else "원본 그대로 넣는 카드")
             color_chip(chip, k)
             self.kinds_table.setItem(r, 0, chip)
-            for c, text in enumerate((judge, pkg, opt), start=1):
-                self.kinds_table.setItem(r, c, _ro_item(text))
+            for c, text in enumerate((judge, pkg, opt, verify), start=1):
+                self.kinds_table.setItem(r, c, _ro_item(text, tip=True))
+            if k == "raw":
+                self.kinds_table.item(r, 4).setForeground(QBrush(QColor(theme.SUCCESS)))
         self.kinds_table.setSelectionMode(QAbstractItemView.NoSelection)
         self.kinds_table.setFocusPolicy(Qt.NoFocus)
         self.kinds_table.setFixedHeight(3 * 30 + 6)
@@ -516,6 +528,7 @@ class MaterialCardsPanel(QWidget):
             lab.setWordWrap(True)
             lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.use_chip = chip_label()
+        self.verify_chip = chip_label("", "success")
         self.reasons_label = QLabel("")
         self.reasons_label.setWordWrap(True)
         theme.muted(self.reasons_label)
@@ -552,10 +565,11 @@ class MaterialCardsPanel(QWidget):
         info.addRow("단위계", self.unit_label)
         info.addRow("출처", self.source_label)
         dl.addLayout(info)
-        urow = QHBoxLayout()
-        urow.addWidget(self.use_chip)
-        urow.addStretch(1)
-        dl.addLayout(urow)
+        for chip in (self.use_chip, self.verify_chip):     # 칩마다 한 줄(오른쪽 칸이 좁아도 잘리지 않게)
+            urow = QHBoxLayout()
+            urow.addWidget(chip)
+            urow.addStretch(1)
+            dl.addLayout(urow)
         dl.addWidget(self.reasons_label)
         dl.addWidget(self.values_title)
         dl.addWidget(self.values_table)
@@ -643,6 +657,24 @@ class MaterialCardsPanel(QWidget):
             out.setdefault(lk.card_id, []).append(lk.material + (" (수정됨)" if lk.edited else ""))
         return out
 
+    def _verify_usage(self) -> dict[str, tuple[str, ...]]:
+        """card_id → 4 › 가상검증 저장 설정에서 그 카드로 덮어쓰는 설계안 label. 가상검증이 없거나 오류면 {}."""
+        svc = getattr(self._app, "verify", None)
+        if svc is None:
+            return {}
+        try:
+            return dict(svc.card_usage())
+        except Exception:  # noqa: BLE001 - 표시 보조
+            return {}
+
+    @staticmethod
+    def usage_text(materials: list[str], labels: tuple[str, ...]) -> str:
+        """'이 프로젝트에서 쓰는 재료 키' 칸 글: "emc, die · 가상검증: EMC_A로"(쓰임 없으면 "—")."""
+        parts = [", ".join(materials)] if materials else []
+        if labels:
+            parts.append(f"가상검증: {', '.join(labels)}로")
+        return " · ".join(parts) or "—"
+
     def refresh(self, select: str | None = None) -> None:
         """라이브러리를 다시 읽고 표를 채운다(`select` = 고를 card_id, None이면 지금 선택 유지)."""
         if select is None and self._current is not None:
@@ -666,6 +698,7 @@ class MaterialCardsPanel(QWidget):
         if select is None and self._current is not None:
             select = self._current.card_id
         usage = self._usage()
+        verify = self._verify_usage()
         self.rows = [e for e in self._entries if self._matches(e)]
         self._loading = True
         try:
@@ -676,7 +709,7 @@ class MaterialCardsPanel(QWidget):
                 name = _bold(_ro_item(e.name + (" (숨김)" if e.hidden else ""), tip=True))
                 kind = _ro_item(kind_text(e.kind, e.mode, dict(e.values)))
                 color_chip(kind, e.kind)
-                used = ", ".join(usage.get(e.card_id, [])) or "—"
+                used = self.usage_text(usage.get(e.card_id, []), verify.get(e.card_id, ()))
                 cells = (name, _ro_item(list_keyword(e), tip=True), kind, _ro_item(source_text(e), tip=True),
                          _ro_item(imported_day(e.imported_utc)), _ro_item(used, tip=True))
                 cells[4].setToolTip(e.imported_utc)
@@ -743,6 +776,7 @@ class MaterialCardsPanel(QWidget):
         self.source_label.setText(f"{source_text(e)} · {e.imported_utc[:10]} 가져옴 · {e.card_id}")
         self.use_chip.setText(VALUE_USE if e.kind == "value" else RAW_USE)
         set_chip(self.use_chip, e.kind)
+        self.verify_chip.setText(VERIFY_VALUE_USE if e.kind == "value" else VERIFY_RAW_USE)
         why = " / ".join(e.reasons) if e.reasons else "값을 빠짐없이 읽었습니다(값을 읽은 카드)."
         self.reasons_label.setText(f"판정 근거: {why}")
         self._show_values(e)
@@ -872,16 +906,20 @@ class MaterialCardsPanel(QWidget):
 
 class CardPickDialog(QDialog):
     """재료 키 하나에 쓸 카드 고르기(할당만, 가져오기 없음). 결과: `action` = "apply"(`choice` = 항목) |
-    "clear"(직접 입력으로) | "library"(아무것도 바꾸지 않고 닫은 뒤 `library_requested`) | ""(취소)."""
+    "clear"(`clear_text` 버튼: PKG 문맥은 직접 입력으로, 가상검증 문맥은 덮어쓰기를 빼고 PKG 기본) |
+    "library"(아무것도 바꾸지 않고 닫은 뒤 `library_requested`) | ""(취소).
+
+    `context` = "pkg"(2. 모델 › PKG 재료 표, 기본) | "verify"(4 › 가상검증 설계안 재료: 이 설계안에서만 바꿔 끼움)."""
 
     library_requested = Signal()       # [라이브러리 열기]: 1. 환경 › 재료카드 라이브러리로 가 달라(창이 탭을 바꾼다)
 
     def __init__(self, library: Any, material: str, current_card_id: str = "",
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, *, clear_text: str = "직접 입력으로", context: str = "pkg") -> None:
         super().__init__(parent)
         self._lib = library
         self.material = material
         self.current_card_id = current_card_id
+        self.context = context
         self.action = ""
         self.choice: Any = None
         self.rows: list[Any] = []
@@ -902,9 +940,10 @@ class CardPickDialog(QDialog):
         self.desc.setMinimumHeight(44)
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.clear_btn = QPushButton("직접 입력으로")
-        self.clear_btn.setToolTip("카드 연결을 풀고 값을 직접 입력합니다(지금 값은 남습니다).")
-        self.clear_btn.setEnabled(bool(current_card_id))
+        self.clear_btn = QPushButton(clear_text)
+        self.clear_btn.setToolTip(VERIFY_CLEAR_TIP if context == "verify" else
+                                  "카드 연결을 풀고 값을 직접 입력합니다(지금 값은 남습니다).")
+        self.clear_btn.setEnabled(bool(current_card_id))      # 가상검증: 덮어쓰기가 있을 때만
         self.cancel_btn = QPushButton("취소")
         self.apply_btn = QPushButton("적용")
         theme.set_role("primary", self.apply_btn)
@@ -985,10 +1024,11 @@ class CardPickDialog(QDialog):
             return
         head = f"<b>{e.name}</b> · {kind_text(e.kind, e.mode, dict(e.values))}<br>"
         if e.kind == "raw":
-            body = f"{self.material} {RAW_PICK_NOTE}"
+            body = VERIFY_RAW_PICK_NOTE if self.context == "verify" else f"{self.material} {RAW_PICK_NOTE}"
             bg, _fg, bd = theme.BADGES["purple"]
         else:
-            body = (f"{self.material} 값을 카드 값으로 바꿉니다(카드에 없는 칸은 비움). 재료 모델도 카드에 맞춥니다. "
+            body = (VERIFY_VALUE_PICK_NOTE.format(material=self.material) if self.context == "verify" else
+                    f"{self.material} 값을 카드 값으로 바꿉니다(카드에 없는 칸은 비움). 재료 모델도 카드에 맞춥니다. "
                     "고쳐 쓸 수 있고 최적화 초기값이 됩니다.")
             bg, _fg, bd = theme.BADGES["info"]
         self.desc.setText(head + body)
@@ -1014,4 +1054,5 @@ class CardPickDialog(QDialog):
 
 
 __all__ = ["MaterialCardsPanel", "CardImportDialog", "CardPickDialog", "CardInfo", "kind_text", "short_keyword",
-           "list_keyword", "value_kind", "UNIT_SYSTEMS", "RAW_PICK_NOTE", "OTHER_UNIT_TEXT", "PICK_EMPTY_TEXT"]
+           "list_keyword", "value_kind", "UNIT_SYSTEMS", "RAW_PICK_NOTE", "OTHER_UNIT_TEXT", "PICK_EMPTY_TEXT",
+           "VERIFY_VALUE_USE", "VERIFY_RAW_USE"]

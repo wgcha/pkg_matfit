@@ -11,7 +11,6 @@ import yaml
 
 from ap_pkg_matfit.application.events import TERMINAL, MessageCode, RunEvent, RunStatus
 from ap_pkg_matfit.application.ports import RunSummary
-from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.labels import APPROVAL_KO, ERROR_CODE_KO, MESSAGE_KO, RUN_STATUS_KO, SEVERITY_KO, error_text, label
 
@@ -32,6 +31,28 @@ def message_label(code: MessageCode | str) -> str:
 
 def is_terminal(status: str) -> bool:
     return RunStatus(status) in TERMINAL
+
+
+def _local(utc_text: str, fmt: str) -> str:
+    """UTC 시각 글 → 현지 시각 글('12-11 18:00')."""
+    return datetime.strptime(utc_text + "+0000", fmt + "%z").astimezone().strftime("%m-%d %H:%M")
+
+
+def run_time_text(utc: str, run_id: str) -> str:
+    """'2026-12-11T09:00:00...Z'(UTC) → 현지 시각 '12-11 18:00'. 없으면 run_id의 시각 부분. 읽지 못하면 UTC 그대로.
+    5번 실행 목록 두 모드와 6번 가상검증 실행 고르기가 같이 쓴다."""
+    if len(utc) >= 16:
+        try:
+            return _local(utc[:16], "%Y-%m-%dT%H:%M")
+        except ValueError:
+            return f"{utc[5:10]} {utc[11:16]}"
+    part = run_id.split("-")[1] if run_id.count("-") >= 2 else ""
+    if len(part) >= 13:                                  # 20261211T090000Z
+        try:
+            return _local(part[:13], "%Y%m%dT%H%M")
+        except ValueError:
+            return f"{part[4:6]}-{part[6:8]} {part[9:11]}:{part[11:13]}"
+    return run_id
 
 
 def format_event(ev: RunEvent) -> str:
@@ -173,19 +194,3 @@ def best_candidate_errors(rows: Sequence[Mapping[str, str]]) -> list[tuple[str, 
     for stage in sorted(best):
         out += [(stage, label, e) for label, e in by[(stage, best[stage][1])]]
     return out
-
-
-# ------------------------------------------------------------------ 설계안 비교 입력
-
-def parse_study_spec(data: object) -> DesignStudySpec:
-    try:
-        d = dict(data)  # type: ignore[call-overload]
-        variants = tuple(DesignVariant(str(v["variant_id"]), tuple(v["card_ids"]), str(v.get("label", "")),
-                                       None if v.get("package_id") is None else str(v["package_id"]))
-                         for v in d["variants"])
-        return DesignStudySpec(
-            study_id=d["study_id"], test_id=d["test_id"], case_ids=tuple(d["case_ids"]), package_id=d["package_id"],
-            mesh_id=d["mesh_id"], variants=variants, metrics=tuple(d["metrics"]),
-            objective_id=d.get("objective_id"), profile_id=d.get("profile_id"))
-    except (KeyError, TypeError, ValueError) as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"설계안 비교 입력 형식 오류: {e!r}") from e

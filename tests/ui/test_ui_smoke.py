@@ -8,13 +8,12 @@ from PySide6.QtCore import QObject, QTimer, Slot
 
 from ap_pkg_matfit.application.events import MessageCode
 from ap_pkg_matfit.application.run_service import RunRequest
-from tests.fixtures.cards import EMC, card_text, write_card_folder
 
 TABS = ("env", "model", "data", "stage", "monitor", "report")
 
 
 def submit_auto(win, recipe_path: str) -> str:
-    """'4. 최적화 계획'에서 레시피를 고르고 [이 계획으로 실행] → 5번 탭으로 옮겨 그 실행을 보여 준다."""
+    """'4. 해석 계획 › 최적화'에서 레시피를 고르고 [이 계획으로 실행] → 5번 탭으로 옮겨 그 실행을 보여 준다."""
     st = win.pages["stage"]
     st.picker.choose(recipe_path)                       # 고르면 바로 불러와 검증
     assert st.verdict.text() == "검사 통과", st.result_label.text()
@@ -35,7 +34,7 @@ def run_worker_thread(app) -> threading.Thread:
 def test_window_pages_and_switching(make_window):
     win = make_window()
     assert win.tabs.count() == 6 and win.tab_keys == TABS
-    assert set(win.pages) == set(TABS) | {"fit", "auto"}
+    assert set(win.pages) == set(TABS) | {"auto", "verify_plan", "verify_runs", "verify_result"}
     for i, key in enumerate(win.tab_keys):
         win.tabs.setCurrentIndex(i)
         assert win.tabs.currentWidget() is win.pages[key] and win.pages[key].isVisible()
@@ -132,9 +131,6 @@ def test_submit_events_and_completion(make_window, project, pump):
     assert "내보내기 완료(승인됨)" in rep.message.text(), rep.message.text()
     assert (project.root / "runs" / rid / "publish" / "material.k").is_file()
     assert rep.gate_label.text() == ""
-    assert rep.library.register_btn.isEnabled()
-    rep.library.register_btn.click()
-    assert "승인 물성 등록" in rep.library.message.text() and rep.library.table.rowCount() == 1
 
 
 def test_cancel_button_cancels_run(make_window, project, pump):
@@ -285,14 +281,14 @@ def _deferred_delete_done(win) -> bool:
 
 
 def test_project_switch_while_background_job_runs_defers_window_delete(qapp, make_window, project, pump):
-    """프로젝트를 바꿔 옛 창을 닫을 때 배경 작업(설계안 비교·시험 패널 생성/확정)이 오래 돌고 있으면 창 삭제를 작업이 끝날
+    """프로젝트를 바꿔 옛 창을 닫을 때 배경 작업(가상검증 미리보기·시험 패널 생성/확정)이 오래 돌고 있으면 창 삭제를 작업이 끝날
     때까지 미룬다: 실행 중인 QThread를 창과 함께 지우면 Qt가 프로세스를 중단한다("Destroyed while thread is still
     running"). 닫기는 기다리지 않고 바로 돌아오고, 끝난 작업의 결과 처리가 새 작업을 이어 시작하면 그것도 기다린 뒤,
     모두 끝나면 창이 지워진다(닫은 창이 남지 않게)."""
     from ap_pkg_matfit.ui import main_window as mw
 
     old = make_window(project.app())
-    owner = _JobOwner(old.pages["report"].study, threading.Event(), threading.Event())
+    owner = _JobOwner(old.pages["verify_plan"], threading.Event(), threading.Event())
     owner.start()
     try:
         new = make_window(project.app())                               # 프로젝트 전환: 새 창을 열고 옛 창을 닫는다
@@ -315,7 +311,7 @@ def test_close_handles_finished_job_result_before_deleting(qapp, make_window, pr
     """작업이 막 끝나 결과 처리가 아직 큐에 있을 때 창을 닫아도, 그 처리가 이어 시작하는 작업까지 보고 삭제를 정한다
     (결과 처리가 삭제 뒤에 돌아 새 작업을 시작하면 실행 중인 채 지워진다)."""
     old = make_window(project.app())
-    owner = _JobOwner(old.pages["report"].study, threading.Event(), threading.Event())
+    owner = _JobOwner(old.pages["verify_plan"], threading.Event(), threading.Event())
     owner.start()
     try:
         owner.gates[0].set()
@@ -350,12 +346,12 @@ def test_app_exit_while_background_job_runs_exits_cleanly(tmp_path):
         from tests.fixtures.make_project import make_project
         win = MainWindow(make_project(Path({str(tmp_path / "p")!r}), budgets=(6, 4)).app(), poll_interval_ms=50)
         win.show()
-        study = win.pages["report"].study
-        study._task = BackgroundTask(lambda: time.sleep(1.5), study)
-        study._task.start()
+        panel = win.pages["verify_plan"]
+        task = BackgroundTask(lambda: time.sleep(1.5), panel)
+        task.start()
         QTimer.singleShot(50, win.close)
         qapp.exec()
-        print("loop done", study._task.isRunning(), flush=True)
+        print("loop done", task.isRunning(), flush=True)
     """), encoding="utf-8")
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen",
                PYTHONPATH=os.pathsep.join([str(root / "src"), str(root), os.environ.get("PYTHONPATH", "")]))
@@ -380,44 +376,29 @@ def test_model_page_mesh_results(make_window, project, pump):
     assert list(app.run_service.list_runs()) == []           # 굽힘 미리보기는 실행을 만들지 않는다
 
 
-def test_fit_page_saves_single_stage_recipe(make_window, project, pump):
+def run_selected_stage(win, recipe_path: str, row: int = 0) -> str:
+    """'4. 해석 계획 › 최적화'에서 레시피를 고르고 Stage 행을 골라 [선택 Stage만 실행] → 5번 탭 › 최적화에서 그 실행."""
+    st = win.pages["stage"]
+    st.picker.choose(recipe_path)
+    assert not st.run_stage_btn.isEnabled()                 # 행을 고르기 전에는 꺼져 있다
+    st.table.selectRow(row)
+    assert st.run_stage_btn.isEnabled(), st.run_stage_btn.toolTip()
+    st.run_stage_btn.click()
+    rid = win.pages["auto"].panel.run_id
+    assert rid, st.message.text()
+    assert win.tabs.currentWidget() is win.pages["monitor"] and win.mode == "optimize"
+    return rid
+
+
+def test_run_selected_stage_saves_single_stage_recipe(make_window, project, pump):
     app = project.app()
     win = make_window(app)
-    page = win.pages["fit"]
-    page.picker.set_path(project.recipe_path)
-    page.load_btn.click()
-    assert [page.stage_combo.itemText(i) for i in range(page.stage_combo.count())] == ["static_fit", "impact_fit"]
-    page.stage_combo.setCurrentText("static_fit")
-    page.evals_spin.setValue(5)
-    page.submit_btn.click()
-    assert page.panel.run_id, page.message.text()
+    rid = run_selected_stage(win, project.recipe_path)
     saved = (project.root / "recipes" / "_fit_static_fit.yaml").read_text(encoding="utf-8")
-    assert "impact_fit" not in saved and "max_evaluations: 5" in saved and "validation" not in saved
+    assert "static_fit" in saved and "impact_fit" not in saved and "validation" not in saved
     run_worker_thread(app)
-    assert pump(lambda: app.run_service.status(page.panel.run_id).status.value in
+    assert pump(lambda: app.run_service.status(rid).status.value in
                 ("succeeded", "completed_with_warnings", "gate_blocked"), 20.0)
-
-
-def test_library_import_and_study_panel(make_window, project, tmp_path, pump):
-    import json
-
-    app = project.app()
-    win = make_window(app)
-    rep = win.pages["report"]
-    folder = write_card_folder(tmp_path / "dl" / "emc1", card_text({**EMC, "emc.static_e": 2.2e4}),
-                               name="emc1", materials={"emc": 1})
-    rep.library.import_folder(str(folder))
-    assert rep.library.table.rowCount() == 1
-    cid = rep.library.table.item(0, 0).text()
-    study = {"study_id": "ui1", "test_id": "bending.3point@1", "case_ids": ["bend_a_front"], "package_id": "pkg_a",
-             "mesh_id": "aligned_hexa_v1", "metrics": ["stiffness"], "profile_id": "mock_test",
-             "variants": [{"variant_id": "v1", "card_ids": [cid]}]}
-    sp = tmp_path / "study.json"
-    sp.write_text(json.dumps(study), encoding="utf-8")
-    rep.study.path_edit.setText(str(sp))
-    rep.study.run_btn.click()
-    assert pump(lambda: rep.study.table.rowCount() == 1, 20.0)
-    assert rep.study.table.item(0, 1).text() == "성공" and rep.study.open_btn.isEnabled()
 
 
 def test_ui_and_service_submit_same_plan(make_window, project):
@@ -448,11 +429,7 @@ def test_pages_request_worker_through_run_service(make_window, project):
     win = make_window(app)
     submit_auto(win, project.recipe_path)
     assert fake.calls == [str(project.root)]
-    fit = win.pages["fit"]
-    fit.picker.set_path(project.recipe_path)
-    fit.load_btn.click()
-    fit.submit_btn.click()
-    assert fit.panel.run_id and len(fake.calls) == 2
+    assert run_selected_stage(win, project.recipe_path) and len(fake.calls) == 2      # [선택 Stage만 실행]
     assert (project.root / "recipes" / "_fit_static_fit.yaml").is_file()   # ProjectService.save_recipe 경유
 
 

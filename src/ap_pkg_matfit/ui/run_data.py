@@ -7,7 +7,7 @@ from __future__ import annotations
 import csv
 import io
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -405,43 +405,6 @@ def best_curves(root: Path, run_id: str, stage: Mapping[str, Any]) -> dict[str, 
 def rank_summary(root: Path, run_id: str) -> list[dict[str, Any]]:
     d = _read_json(_files.run_path(root, run_id) / "results" / "validation" / "rank_summary.json")
     return list(d.get("rank_summaries", [])) if isinstance(d, dict) else []
-
-
-# ---------------------------------------------------------------- 설계안 비교
-
-@dataclass
-class StudyData:
-    variants: list[str] = field(default_factory=list)
-    metrics: dict[str, dict[str, float]] = field(default_factory=dict)       # metric -> variant -> 값(첫 케이스)
-    units: dict[str, str] = field(default_factory=dict)
-    curves: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)   # variant -> 첫 케이스 곡선
-    case_id: str = ""
-    x_label: str = ""
-
-
-def read_study(root: Path, study_id: str) -> StudyData:
-    base = Path(root) / "design_studies" / study_id
-    sd = StudyData()
-    rows = _read_csv(base / "metrics_summary.csv")
-    cases = sorted({r["case_id"] for r in rows})
-    sd.case_id = cases[0] if cases else ""
-    for r in rows:
-        if r["variant_id"] not in sd.variants:
-            sd.variants.append(r["variant_id"])
-        if r["case_id"] != sd.case_id or r.get("status") != "ok":
-            continue
-        sd.metrics.setdefault(r["metric"], {})[r["variant_id"]] = _f(r["value"])
-        sd.units[r["metric"]] = r.get("unit", "")
-    acc: dict[str, tuple[list[float], list[float]]] = {}
-    for r in _read_csv(base / "curves_overlay.csv"):
-        if r["case_id"] != sd.case_id:
-            continue
-        xs, ys = acc.setdefault(r["variant_id"], ([], []))
-        xs.append(_f(r["x"]))
-        ys.append(_f(r["y"]))
-        sd.x_label = f"{'변위' if r['curve'] == 'force_displacement' else '시간'} [{r['x_unit']}]"
-    sd.curves = {v: (np.array(x), np.array(y)) for v, (x, y) in acc.items()}
-    return sd
 
 
 # ---------------------------------------------------------------- 환경 체크리스트

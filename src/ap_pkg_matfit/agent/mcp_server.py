@@ -52,11 +52,13 @@ def instructions(session: AgentSession, project_folder: str | None, tool_count: 
         "project_recent·project_open)다.",
         "This server operates the whole pkg_matfit program: find projects with project_recent and open one with "
         "project_open (if the user did not name a project, ask before opening the first, most recent one).",
-        "앱 흐름(탭): 1. 환경(솔버 실행 설정) → 2. 모델(PKG·시험 레시피 확정) → 3. 시험 케이스·데이터 → 4. 최적화 계획 → "
-        "5. 실행·진행 상황 → 6. 결과·리포트. 도구 설명의 '화면'이 이 탭 번호다. 최적화 '단계'(Stage)와 탭 번호를 "
-        "섞어 말하지 않는다.",
-        "App flow (tabs): 1 Environment → 2 Model (PKG, test recipe) → 3 Test cases & data → 4 Optimization plan → "
-        "5 Run & progress → 6 Results & report.",
+        "앱 흐름(탭): 1. 환경(솔버 실행 설정) → 2. 모델(PKG·시험 레시피 확정) → 3. 시험 케이스·데이터 → 4. 해석 계획(하위 탭 "
+        "최적화 | 가상검증) → 5. 실행·진행 상황 → 6. 결과·리포트. 도구 설명의 '화면'이 이 탭 번호다. 최적화 '단계'(Stage)와 탭 "
+        "번호를 섞어 말하지 않는다.",
+        "App flow (tabs): 1 Environment → 2 Model (PKG, test recipe) → 3 Test cases & data → 4 Analysis plan "
+        "(Optimize | Virtual verify) → 5 Run & progress → 6 Results & report.",
+        "가상검증: verify_grid(저장된 설정 미리보기) → verify_submit → run_wait → verify_grid(run_id). 설정 편집은 GUI "
+        "4. 해석 계획 › 가상검증.",
         "사용자에게 말할 때는 화면 용어를 쓴다(코드·도구 이름은 필요할 때만 괄호로 덧붙인다). 대응표: "
         "결과 확정(Lock, 앞 단계 피팅값을 확정해 다음 단계에 넘김)·자동 확정/검토 후 확정(lock_confirmation auto/manual) · "
         "단계(Stage, 최적화 단계) · 실행 차례(Wave) · 합격 기준·합격 판정(gate, 게이트) · 기준 미달 시 멈춤/경고만 하고 "
@@ -70,7 +72,8 @@ def instructions(session: AgentSession, project_folder: str | None, tool_count: 
         "대상 PKG(적용 PKG, applies_to) · 케이스에 반영/반영 안 됨(연결/미연결) · 다시 확정 필요(재확정 필요, stale/"
         "reconfirm) · 솔버 실행 설정(실행 프로필, profile) · 시험용 가상 솔버(Mock). 연결 모드는 읽기만(read_only)·"
         "초안까지(assist)·실행까지(operate), 도구 등급은 읽기(R0)·초안 쓰기(R1)·확정·실행(R2)·사람 전용(R3)이다. "
-        "유지하는 말: 시험 레시피, [시험 레시피 확정], 미리보기, PKG, CHIT, MID·PID·TIED·DT2MS, DOE·LHS, R²·NRMSE.",
+        "유지하는 말: 시험 레시피, [시험 레시피 확정], 가상검증, 미리보기, PKG, CHIT, MID·PID·TIED·DT2MS, DOE·LHS, "
+        "R²·NRMSE.",
         "시작: server_info → project_recent → project_open → journal_read(그 프로젝트의 이전 대화 일지) → "
         "project_overview. 실행 확인: run_list → run_status·run_wait → result_run_digest → result_stage_digest·"
         "result_case_digest·result_diagnose.",

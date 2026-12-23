@@ -36,7 +36,7 @@ _REFRESH_CODES = ("JOB_FINISHED", "JOB_FAILED", "JOB_REUSED", "CHECKPOINT_COMMIT
 
 # [추가 탐색…]을 켤 끝난 실행 상태(stage17 B)
 _CONTINUABLE = ("succeeded", "completed_with_warnings", "gate_blocked")
-IDENT_TAIL = "바꾸려면 4. 최적화 계획"
+IDENT_TAIL = "바꾸려면 4. 해석 계획 › 최적화"
 
 
 def _fallback_reason(adv: Any, n_keys: int) -> str:
@@ -122,7 +122,7 @@ class RunPanel(QWidget):
         self.ident_label.setVisible(False)
         self.ident_label.setToolTip("첫 DOE 결과로 본 변수 판별(선형 근사 추정): 데이터로 정할 수 있는 변수 수, 영향이 작아 고정해도 되는 변수, "
                                     "다른 변수와 효과가 겹쳐 따로 정할 수 없는 변수. 이 실행은 그대로 진행되고, 다음 계획의 피팅 변수는 "
-                                    "4. 최적화 계획의 [변수 추천]으로 고릅니다.")
+                                    "4. 해석 계획 › 최적화의 [변수 추천]으로 고릅니다.")
         theme.muted(self.ident_label)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)

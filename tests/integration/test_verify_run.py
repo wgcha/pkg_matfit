@@ -1,19 +1,16 @@
 """단계 19 V1 §7-2~13: 가상검증 미리보기·제출·실행(worker.run_once)·동결·원본 카드·카드 문제·시험 데이터·실패 격리·
 재개·취소·조회·RunService 호환·바이트 불변. Mock 솔버·합성 카드만(실제 LS-DYNA 없음).
 
-프로젝트: 템플릿 `chit_impact`(PKG A = pkg_pop) + 두 번째 PKG B, 굽힘 방법 bend_m(조건 front·rear, A·B 확정) +
-CHIT 방법 chit_m(A만 확정), 케이스 b_front(합성 데이터)·b_rear·c_new + 템플릿 예전 연결 케이스 chit_25·chit_32.
-모듈에서 한 번 만들고 시험마다 복사한다.
+프로젝트: `tests/fixtures/verify_project.py`(화면 시험과 공용) — 모듈에서 한 번 만들고 시험마다 복사한다.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import shutil
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from ap_pkg_matfit.application import pipeline
@@ -41,13 +38,11 @@ from ap_pkg_matfit.application.material_card_library import (
 from ap_pkg_matfit.application.package_import import package_mesh_loader
 from ap_pkg_matfit.application.ports import JobState, JobStatus, SimulationCase
 from ap_pkg_matfit.application.recipe_compiler import RunPlan
-from ap_pkg_matfit.application.rig_library import LIBRARY_ENV
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.verify_plan import SYNTHETIC_NOTE
 from ap_pkg_matfit.application.verify_run import build_cells, run_result
-from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
+from ap_pkg_matfit.domain.curves import AxisKind
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.hashing import canonical_json
 from ap_pkg_matfit.domain.material_cards import raw_curve_id
 from ap_pkg_matfit.domain.materials import with_raw_cards
@@ -61,111 +56,37 @@ from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import (
     Mat024ErosionEncoder,
 )
 from ap_pkg_matfit.infrastructure.solvers.mock import InjectedCrash, MockOptions
-from tests.fixtures.chit_project import (
-    RECIPE_PATH,
-    ChitProject,
-    make_chit_project,
-    register_truth,
+from tests.fixtures.chit_project import make_chit_project, register_truth
+from tests.fixtures.make_project import make_project, submissions
+from tests.fixtures.verify_project import (
+    A,
+    B,
+    BEND,
+    CASES,
+    CHIT_LOAD,
+    PKG_B,
+    Env,
+    VerifyTemplate,
+    copy_env,
+    study_of,
+    verify_template,
 )
-from tests.fixtures.make_project import (
-    FakeClock,
-    Sleeper,
-    make_project,
-    submissions,
-    write_config_profile,
-)
-from tests.fixtures.material_card_files import CURVE_E, ELASTIC_A, ERODING_C
-
-A, B = "pkg_pop", "pkg_pop2"
-PKG_B = PackageSpec(B, 14.0, 14.0, (Layer("die", 0.2, "die"), Layer("emc", 0.4, "emc")))
-BEND = (("end_time", 0.015), ("velocity", 100.0))
-CHIT_LOAD = (("end_time", 2.6e-4), ("mass", 5.6e-6), ("velocity", 2500.0))
-CASES = ("b_front", "b_rear", "c_new")
-# 곡선 참조 없는 모르는 키워드(원본 카드, hint 없음 → Mock에서 그 칸 실패). 지어낸 값.
-NO_HINT = "*MAT_SOIL_AND_FOAM_TITLE\nsoil_x\n       401   1.0e-09     100.0     300.0\n"
 
 
 # ---------------------------------------------------------------- 프로젝트(모듈에서 한 번)
 
-def _dataset(app, case_id: str) -> None:  # noqa: ANN001
-    i = np.arange(21, dtype=np.float64)
-    curves = [CurveSeries(i * 0.0625, i * 2.5, AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N", source_sha256=None,
-                          synthetic=True, label=f"r{k:02d}") for k in (1, 2)]
-    app.project_service._register_dataset(case_id, curves, BandSpec())  # noqa: SLF001 - 시험 보조
-
-
-def _commit(app, root: Path, text: str, name: str) -> str:  # noqa: ANN001
-    p = root / "downloads" / name
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text, encoding="utf-8")
-    (entry,) = app.material_cards.commit(p)
-    return entry.card_id
-
-
 @pytest.fixture(scope="module")
-def template(tmp_path_factory):
-    base = tmp_path_factory.mktemp("verify_tpl")
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("APPDATA", str(base / "_appdata"))
-        mp.delenv("AP_PKG_MATFIT_MACHINE_PROFILE", raising=False)
-        mp.setenv(LIBRARY_ENV, str(base / "global_library"))
-        fx = make_chit_project(base, datasets=False)
-        app = fx.app()
-        ps = app.project_service
-        ps.update_package(PKG_B)
-        m = ps.load()
-        ps.save(replace(m, specimens=m.specimens + (Specimen("spec_b", B),)))
-        app.bend_recipes.save_method(BendMethod(
-            "bend_m", "bending.3point@1", "jig.3pt.std@1", (), "aligned_hexa_v1",
-            (BendMethodCondition("front", "front"), BendMethodCondition("rear", "rear")), (A, B)))
-        rig = app.rig_recipes
-        rig.save_method(rig.new_method("chit_m", "chit_standin", "compression", "rear", applies_to=(A, B)))
-        for cid, orient, cond in (("b_front", "front", "bend_m:front"), ("b_rear", "rear", "bend_m:rear")):
-            ps.add_case(CaseSpec(cid, "spec_pop", "bending.3point@1", "jig.3pt.std@1", orient, None, "fit", BEND,
-                                 condition_id=cond), join_stages=False)
-        ps.add_case(CaseSpec("c_new", "spec_pop", "impact.chit@1", "jig.chit@1", "rear", None, "fit", CHIT_LOAD,
-                             condition_id="chit_m"), join_stages=False)
-        _dataset(app, "b_front")
-        app.recipe_links.confirm_combos("bend", "bend_m", [A, B])
-        app.recipe_links.confirm_combos("rig", "chit_m", [A])
-        cards = {name: _commit(app, base, text, f"{name}.k")
-                 for name, text in (("eroding", ERODING_C), ("curve", CURVE_E), ("soil", NO_HINT),
-                                    ("elastic", ELASTIC_A))}
-        # 합성 데이터를 받지 않는 Mock 프로필(§7-7)
-        data = json.loads((Path(pipeline.__file__).parents[1] / "resources" / "profiles" / "execution"
-                           / "mock_test.json").read_text(encoding="utf-8"))
-        write_config_profile(fx.root, "execution", "mock_strict", {**data, "synthetic_allowed": False})
-    return base, fx.root, cards
-
-
-@dataclass
-class Env:
-    fx: ChitProject
-    cards: dict[str, str]
-
-    @property
-    def root(self) -> Path:
-        return self.fx.root
-
-    def app(self, mock_options: MockOptions | None = None):  # noqa: ANN201
-        return self.fx.app(mock_options)
+def template(tmp_path_factory) -> VerifyTemplate:
+    return verify_template(tmp_path_factory.mktemp("verify_tpl"))
 
 
 @pytest.fixture()
 def env(template, tmp_path, monkeypatch) -> Env:
-    base, root, cards = template
-    shutil.copytree(base / "global_library", tmp_path / "global_library")
-    dst = tmp_path / "chit"
-    shutil.copytree(root, dst, ignore=shutil.ignore_patterns(".runtime"))
-    monkeypatch.setenv(LIBRARY_ENV, str(tmp_path / "global_library"))
-    return Env(ChitProject(dst, RECIPE_PATH, FakeClock(), Sleeper()), cards)
+    return copy_env(template, tmp_path, monkeypatch)
 
 
 def _study(env: Env, cases=CASES, *variants: VerifyVariant) -> VerifyStudy:  # noqa: ANN001
-    vs = variants or (VerifyVariant("base", "기본", A),
-                      VerifyVariant("emc_c", "EMC C", A, (CardOverride("emc", env.cards["eroding"]),)),
-                      VerifyVariant("pkg_b", "PKG B", B))
-    return VerifyStudy(tuple(vs), tuple(cases))
+    return study_of(env, cases, *variants)
 
 
 def _tree(*roots: Path) -> dict[str, tuple[str, int]]:
@@ -633,6 +554,80 @@ def test_license_exhausted_then_resume(env):
     app2 = env.app()
     app2.worker.run_once()
     assert app2.run_service.status(rid).status == RunStatus.SUCCEEDED
+
+
+# ---------------------------------------------------------------- 19b §6 G1·G2: 끝난 실행의 격자 = result.json
+
+def _grid_states(app, rid: str) -> dict[tuple[str, str], str]:  # noqa: ANN001
+    return {(c.variant_id, c.case_id): c.state for c in app.verify.grid(rid).cells}
+
+
+def _agent_grid_states(app, rid: str) -> dict[tuple[str, str], str]:  # noqa: ANN001
+    """에이전트 `verify_grid`(run_id)의 칸 상태(처리 함수를 직접 부른다: 같은 `VerifyService.grid`)."""
+    from types import SimpleNamespace
+
+    from ap_pkg_matfit.agent.tools.run import VERIFY_GRID
+
+    out = VERIFY_GRID.handler(SimpleNamespace(app=app), {"run_id": rid})
+    return {(c["variant_id"], c["case_id"]): c["state"] for c in out["cells"]}
+
+
+def test_grid_cancel_while_waiting_license_follows_result(env):
+    """G1: 한 칸이 라이선스 대기일 때(대기 sleep 중) 취소 → CANCELLED. 그 칸 격자 state는 result.json 칸
+    status(cancelled·not_run)이고 waiting_license로 남지 않는다. 에이전트 verify_grid도 같다."""
+    seen: dict = {}
+
+    def sleep(_s: float) -> None:
+        if "mid" in seen:
+            return
+        g = _grid_states(seen["app"], seen["rid"])
+        if "waiting_license" in g.values():
+            seen["mid"] = g
+            seen["app"].run_service.cancel(seen["rid"])
+
+    app = replace(env.fx, sleeper=sleep).app(MockOptions(license_busy_polls=1))
+    seen["app"] = app
+    seen["rid"] = rid = app.verify.submit(_study(env, ("b_front", "b_rear"), VerifyVariant("base", "기본", A)))
+    app.worker.run_once()
+    assert app.run_service.status(rid).status == RunStatus.CANCELLED
+    (key,) = [k for k, v in seen["mid"].items() if v == "waiting_license"]     # 시나리오: 그 칸이 라이선스 대기였다
+    res = {(c.variant_id, c.case_id): c.status for c in app.verify.result(rid).cells}
+    states = _grid_states(app, rid)
+    assert states[key] == res[key] and states[key] in ("cancelled", "not_run")
+    assert states == res and "waiting_license" not in states.values() and "running" not in states.values()
+    assert _agent_grid_states(app, rid) == states
+
+
+def test_grid_resume_cancelled_before_resubmit_follows_result(env):
+    """G2: 두 칸 실패(COMPLETED_WITH_WARNINGS) → 동시 작업 1로 재개하고 첫 제출에서 취소. 다시 제출되지 않은 둘째 칸은
+    예전 failed 칸 파일이 남아 있어도 result.json의 cancelled = 격자 cancelled다."""
+    app = env.app(MockOptions(fail_jobs=((".base.b_", ErrorCode.NUMERICAL_FAILURE),)))
+    rid = app.verify.submit(_study(env, ("b_front", "b_rear", "c_new"), VerifyVariant("base", "기본", A)))
+    app.worker.run_once()
+    assert app.run_service.status(rid).status == RunStatus.COMPLETED_WITH_WARNINGS
+    cells = env.root / "runs" / rid / "verify" / "cells"
+    assert {json.loads((cells / f"base.{c}.json").read_bytes())["status"] for c in ("b_front", "b_rear")} == {"failed"}
+    app.project_service.save_execution_overrides("mock_test", max_parallel_jobs=1)
+    seen: dict = {"jobs": []}
+
+    def hook(jid: str) -> None:
+        seen["jobs"].append(jid)
+        if len(seen["jobs"]) == 1:
+            seen["app"].run_service.cancel(rid)
+
+    app2 = env.app(MockOptions(on_submit=hook))
+    seen["app"] = app2
+    app2.run_service.resume(rid)
+    app2.worker.run_once()
+    assert app2.run_service.status(rid).status == RunStatus.CANCELLED
+    assert len(seen["jobs"]) == 1
+    second = next(c for c in ("b_front", "b_rear") if not seen["jobs"][0].endswith(f".base.{c}"))
+    assert json.loads((cells / f"base.{second}.json").read_bytes())["status"] == "failed"   # 예전 칸 파일 그대로
+    res = {(c.variant_id, c.case_id): c.status for c in app2.verify.result(rid).cells}
+    states = _grid_states(app2, rid)
+    assert res[("base", second)] == "cancelled" and states[("base", second)] == "cancelled"
+    assert states == res and states[("base", "c_new")] == "ok"
+    assert _agent_grid_states(app2, rid) == states
 
 
 # ---------------------------------------------------------------- 예전 worker(PR 64): 계획 판독 실패 → 재개

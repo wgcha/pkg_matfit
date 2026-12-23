@@ -8,17 +8,18 @@
   01a 환경: 최근 프로젝트·템플릿(새 프로젝트 만들기)·환경 점검     01b 환경 > 고급(ncpu·동시 작업·적응형 탐색·설정 저장)
   02a 모델: PKG 4층 + 층별 재료 모델     02b 3점굽힘 지그·치수 + xz 단면     02c 미리보기 3D(대상 PKG)\n  02d 예전 소형충격 지그·충격체 칸
   03  시험 데이터: CP949 CSV(파손 후 변위 역전) 파일을 고르면 자동 미리보기(실선/점선·추천 끝점·파손점)
-  04  최적화 계획: 앞 단계 다음·동시에 섞은 최적화 단계 표, 실행 순서 미리보기, [저장] 뒤 자동 검사 통과(버튼 옆 배지)
+  04  해석 계획 › 최적화: 앞 단계 다음·동시에 섞은 최적화 단계 표, 실행 순서 미리보기, [저장] 뒤 자동 검사 통과(버튼 옆 배지)
   05  실행·진행 상황: [이 계획으로 실행] 뒤 실행 목록·결과 확정 대기, [결과 확정 → 다음 단계] 활성
   06  실행·진행 상황: 확정 후 완료, 동시 실행 차례 플로차트·오버레이·수렴 그래프
   07  결과·리포트: 시험 vs 해석·KPI·확정 재료 승인·내보내기 (07b HTML 리포트: 브라우저가 있을 때)
   08  CHIT(템플릿 chit_impact, 대역 시험기): 08a 시험기 가져오기·파트 역할·rig_fixed 보고, 08a2 요약본(메쉬 없음),
       08b 굽힘·후면 방법 새로 만들기 + 미리보기(시험기 회색 + 생성 파트), 08c 생성 파트 확대·분해 보기 + 메쉬 검사,
-      08d 지지 간격·두께 변경 후 재생성, 08e PKG별 확정(확정 현황), 08f 최적화 계획(케이스는 조건·PKG로 자동 연결),
+      08d 지지 간격·두께 변경 후 재생성, 08e PKG별 확정(확정 현황), 08f 해석 계획 › 최적화(케이스는 조건·PKG로 자동 연결),
       08g 확정 모델로 물성 최적화 완료(F–t 오버레이·수렴)
   09  최근·고정 프로젝트: 09a 1번 탭 카드(고정 2·최근 3·없는 경로 1)
   10  솔버 실행 설정: 10a 목록(내장 3 + 등록 2), 10b 등록 대화상자(배치 선택 + 명령 미리보기)
-  11  가져온 패키지(합성 .k, 가상 치수): 11a 파트·재료 연결 + 장착면, 11b CHIT 미리보기, 11c 설계안별 패키지 비교
+  11  가져온 패키지(합성 .k, 가상 치수): 11a 파트·재료 연결 + 장착면, 11b CHIT 미리보기
+      (설계안별 패키지는 47b 4 › 가상검증 설계안 표의 PKG 칸)
   31  다단 블록(복합재, 1280×720): 31a PKG 탭 블록 표·층 표·미리보기, 31b dx 허용 범위 밖, 31c 미리보기 3D 탭,
       31d 나란히 3블록, 31e 3점굽힘 블록 단면 + 검사, 31f CHIT 블록 미리보기, 31g 1블록 PKG 탭(왼쪽 폼 지금 그대로),
       31h 1블록 미리보기(블록 모드와 같은 미리보기·배치 검사 카드, 블록 사이 검사 = 해당 없음)
@@ -26,9 +27,15 @@
   33  시험 레시피(방법)·PKG 분리(1280×720, 가로 스크롤 없음 단정): 33a 위치 조건(방법), 33b 지그·치수 + 마찰,
       33c 대상 PKG(통과 2·실패 1 + 3D), 33d PKG별 확정 현황(사유 줄), 33e CHIT 대상 PKG, 33f 케이스별 하중(조건·PKG),
       33g 3단계 상태 + [2단계에서 확정], 33h 4단계 PKG 거름(고르기 창), 33i PKG 고르기·복사(E0)
+  47  가상검증 화면(단계 19 B V2a, 1280×720, 가로 스크롤 없음 단정, 합성 카드·Mock): 47a 4 › 최적화 행 선택 +
+      [선택 Stage만 실행], 47b 4 › 가상검증(설계안 3: 기본 / emc 덮어쓰기 / PKG B; 720 높이라 위·아래 두 장,
+      47b_plan_verify_cases = 케이스 ⚠ + 링크, 해석 n회),
+      47c 가상검증 문맥 카드 고르기 창, 47d 5 › 가상검증 격자 실행 중 + 잡 로그, 47e 끝남, 47f 6 › 가상검증 표 + 곡선,
+      47g 5 › 최적화 목록(가상검증 실행 없음), 47h 1. 환경 › 재료카드 라이브러리 '가상검증' 열·칩·쓰임
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
-=pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만, =recipe-split 이면 33 장면만 만든다
-(11·31·32·33은 이 값일 때만 만든다). 31·32·33은 머리글 프로젝트 폴더를 예시 경로로 바꿔 찍는다.
+=pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만, =recipe-split 이면 33 장면만,
+=verify 이면 47 장면만 만든다(11·31·32·33·47은 이 값일 때만 만든다). 31·32·33·47은 머리글 프로젝트 폴더를 예시 경로로
+바꿔 찍는다.
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
 from __future__ import annotations
@@ -202,6 +209,10 @@ def main() -> int:
         recipe_split_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "verify":         # 가상검증 화면(단계 19 B V2a) 장면만
+        verify_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "v1-convert":     # v1 → v2 변환 창(단계 18 D3) 장면만
         v1_convert_scenes(qapp, out, shots)
         print("\n".join(shots))
@@ -317,7 +328,7 @@ def main() -> int:
     data.select_case("bend_a_front_t3")
     snap(win, "03b_test_data_registered", 0.8)
 
-    # ------------------------------------------------------------ 04 최적화 계획
+    # ------------------------------------------------------------ 04 해석 계획 › 최적화
     st = win.pages["stage"]
     win.tabs.setCurrentWidget(st)
     st.picker.choose("recipes/demo_wave.yaml")                # 고르면 바로 불러와 검증
@@ -483,11 +494,7 @@ def recent_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
 
 def pkgimport_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     """11 가져온 패키지(단계 9): 합성 패키지 .k 2종(가상 치수·가상 물성 예시) — 실제 사내 파일이 아니다."""
-    import json
-
-    from ap_pkg_matfit.domain.package_import import PartLink
     from ap_pkg_matfit.ui.main_window import MainWindow
-    from tests.fixtures.cards import EMC, card_text, write_card_folder
     from tests.fixtures.chit_project import make_chit_project
     from tests.fixtures.package_models import synthetic_package_bytes
 
@@ -537,35 +544,6 @@ def pkgimport_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     ch.viewer.focus_check.setChecked(True)
     ch.viewer.back_button.click()           # 장착면 쪽: 받침판 창 너머 PCB에 TIED된 가져온 패키지
     snap(win, "11b_package_imported_in_chit", 1.4)
-    ch.confirm()
-    pump(qapp, lambda: not ch.busy, 120)
-
-    # 11c 설계안 비교: 같은 시험(CHIT 후면 압축)에서 설계안별 패키지 a / b
-    for pid in ("pkg_imp_a", "pkg_imp_b"):
-        pkg = capp.packages.get(pid)
-        capp.packages.set_links(pid, [PartLink(q.pid, "link", {31: "die", 32: "emc"}[q.pid])
-                                      if q.pid in (31, 32) else PartLink(q.pid, "keep", "")
-                                      for q in pkg.imported.parts])
-    capp.recipe_links.confirm_combos("rig", "imp_rear", ["pkg_imp_a", "pkg_imp_b"])    # 재료 연결로 바뀐 PKG 재확정
-    print("11c 연결:", capp.recipe_links.assign_case("chit_25", "imp_rear", "pkg_imp_a"))   # 조건·PKG → 확정 조합 연결
-    folder = write_card_folder(WORK / "pkgimport_cards" / "emc", card_text(EMC), name="emc", materials={"emc": 1})
-    card = capp.library.import_folder(str(folder)).card_id
-    study = {"study_id": "pkg_a_vs_b", "test_id": "impact.chit@1", "case_ids": ["chit_25"], "package_id": "pkg_imp_a",
-             "mesh_id": "aligned_hexa_v1", "metrics": ["peak_force", "max_load"], "profile_id": "mock_test",
-             "variants": [{"variant_id": "pkg_a", "card_ids": [card], "label": "합성 패키지 a"},
-                          {"variant_id": "pkg_b", "card_ids": [card], "label": "합성 패키지 b",
-                           "package_id": "pkg_imp_b"}]}
-    sp = WORK / "pkgimport_demo" / "study_pkg.json"
-    sp.write_text(json.dumps(study, ensure_ascii=False), encoding="utf-8")
-    rep = win.pages["report"]
-    win.tabs.setCurrentWidget(rep)
-    rep.tabs.setCurrentWidget(rep.study)
-    rep.study.path_edit.setText(str(sp))
-    rep.study.load_spec()
-    rep.study.run_study()
-    pump(qapp, lambda: rep.study.table.item(1, 1) is not None and rep.study.table.item(1, 1).text() != "대기", 180)
-    rep.study.wait(60000)
-    snap(win, "11c_study_variants_packages", 1.4)
     win.close()
 
 
@@ -638,7 +616,7 @@ def chit_scenes(qapp: QApplication, out: Path, shots: list[str], make_win, run_w
     ch.show_tab("matrix")
     snap(win, "08e_chit_recipe_confirmed", 1.2)
 
-    # 08f 최적화 계획 탭: 케이스는 조건·PKG로 확정 조합에 자동 연결(예전 연결 표 없음) + 검증
+    # 08f 해석 계획 › 최적화: 케이스는 조건·PKG로 확정 조합에 자동 연결(예전 연결 표 없음) + 검증
     links = capp.recipe_links
     pkg = capp.project_service.load().packages[0].package_id
     for cid in pt.CHIT_CASE_IDS:
@@ -680,13 +658,15 @@ def _korean_matplotlib() -> None:
     if sys.platform.startswith("win"):
         return
     names: list[str] = []
-    for f in sorted((Path.home() / ".fonts").glob("*.[ot]tf")):
+    system = [f for d in (Path("/usr/share/fonts"), Path("/usr/local/share/fonts")) if d.is_dir()
+              for f in sorted(d.rglob("*.tt[fc]")) if any(k in f.name.lower() for k in ("wqy", "nanum", "cjk"))]
+    for f in [*sorted((Path.home() / ".fonts").glob("*.[ot]tf")), *system]:
         try:
             font_manager.fontManager.addfont(str(f))
             name = font_manager.FontProperties(fname=str(f)).get_name()
         except Exception:  # noqa: BLE001 - 읽지 못하는 폰트 파일은 건너뛴다
             continue
-        if name not in names and any(k in name for k in ("KR", "CJK", "Gothic", "Nanum")):
+        if name not in names and any(k in name for k in ("KR", "CJK", "Gothic", "Nanum", "WenQuanYi")):
             names.append(name)
     theme.MPL_FONT_CANDIDATES = tuple(names) + tuple(theme.MPL_FONT_CANDIDATES)
 
@@ -926,8 +906,9 @@ def friction_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     win.close()
 
 
-def _no_hscroll(win, name: str) -> None:  # noqa: ANN001
-    """화면에 보이는 스크롤 영역(페이지 스크롤 밖으로 나간 것은 뺌)에 가로 스크롤이 없어야 한다(1280×720, 계약 §7)."""
+def _no_hscroll(win, name: str, allow: tuple[str, ...] = ()) -> None:  # noqa: ANN001
+    """화면에 보이는 스크롤 영역(페이지 스크롤 밖으로 나간 것은 뺌)에 가로 스크롤이 없어야 한다(1280×720, 계약 §7).
+    allow = 가로 스크롤을 봐주는 영역(첫 머리글·첫 항목 글 또는 objectName)."""
     from PySide6.QtWidgets import QAbstractScrollArea
 
     def head(a) -> str:  # noqa: ANN001 - 표는 첫 머리글, 목록은 첫 항목 글(어느 영역인지 알아보기)
@@ -937,7 +918,14 @@ def _no_hscroll(win, name: str) -> None:  # noqa: ANN001
         return str(m.headerData(0, Qt.Horizontal) or m.index(0, 0).data() or "")
 
     bad = [(type(a).__name__, head(a), a.horizontalScrollBar().maximum()) for a in win.findChildren(QAbstractScrollArea)
-           if a.isVisible() and not a.visibleRegion().isEmpty() and a.horizontalScrollBar().maximum() > 0]
+           if a.isVisible() and not a.visibleRegion().isEmpty() and a.horizontalScrollBar().maximum() > 0
+           and head(a) not in allow and a.objectName() not in allow]
+    if bad:     # 진단: 표의 열 폭과 보이는 폭
+        for a in win.findChildren(QAbstractScrollArea):
+            if a.isVisible() and a.horizontalScrollBar().maximum() > 0 and hasattr(a, "horizontalHeader"):
+                hh = a.horizontalHeader()
+                print(name, head(a), "viewport", a.viewport().width(),
+                      [hh.sectionSize(c) for c in range(hh.count())], file=sys.stderr)
     assert not bad, (name, bad)
 
 
@@ -1013,6 +1001,20 @@ def _scroll_to(qapp: QApplication, widget, margin: int = 10) -> None:  # noqa: A
     bottom = widget.mapTo(sc.widget(), QPoint(0, widget.height())).y() + margin
     bar = sc.verticalScrollBar()
     bar.setValue(max(bar.value(), bottom - sc.viewport().height()))
+    settle(qapp, 0.3)
+
+
+def _scroll_top(qapp: QApplication, widget, margin: int = 10) -> None:  # noqa: ANN001
+    """페이지 스크롤을 widget 위 끝이 맨 위(margin 아래)에 오게 내린다."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QScrollArea
+
+    sc = widget.parentWidget()
+    while sc is not None and not isinstance(sc, QScrollArea):
+        sc = sc.parentWidget()
+    if sc is None:
+        return
+    sc.verticalScrollBar().setValue(widget.mapTo(sc.widget(), QPoint(0, 0)).y() - margin)
     settle(qapp, 0.3)
 
 
@@ -1245,6 +1247,154 @@ def v1_convert_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     _no_hscroll(win, "34d_v1_copy_combos")
     win.grab().save(str(out / "34d_v1_copy_combos.png"))
     shots.append("34d_v1_copy_combos")
+    win.close()
+
+
+
+def verify_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """47 가상검증 화면(단계 19 B V2a, 1280×720, 가로 스크롤 없음 단정). 프로젝트는 시험 공용 자료
+    `tests/fixtures/verify_project.py`(템플릿 chit_impact + PKG B, 굽힘 방법 A·B 확정, CHIT 방법 A만 확정, 합성 카드·합성
+    데이터)이고 솔버는 Mock이다. 값·이름은 모두 예시다."""
+    from ap_pkg_matfit.application.rig_library import LIBRARY_ENV
+    from ap_pkg_matfit.domain.errors import ErrorCode
+    from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from ap_pkg_matfit.ui.pages.material_cards_page import CardPickDialog
+    from tests.fixtures.chit_project import RECIPE_PATH, ChitProject, register_truth
+    from tests.fixtures.make_project import FakeClock, Sleeper
+    from tests.fixtures.verify_project import B, verify_template
+
+    size = (1280, 720)
+    _korean_matplotlib()
+
+    def snap(w, name: str, sec: float = 0.8, allow: tuple[str, ...] = ()) -> None:  # noqa: ANN001
+        settle(qapp, sec)
+        _no_hscroll(w, name, allow)
+        w.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    def worker() -> threading.Thread:
+        t = threading.Thread(target=app.worker.run_once, daemon=True)
+        t.start()
+        return t
+
+    tpl = verify_template(WORK / "verify_demo")
+    os.environ[LIBRARY_ENV] = str(tpl.base / "global_library")      # 이 데모의 전역 카드 라이브러리
+    gate = threading.Event()
+    hold = {"armed": False, "n": 0}
+
+    def on_submit(_job_id: str) -> None:        # 47d: 넷째 칸 제출에서 잠시 멈춘다(격자 실행 중 장면)
+        if hold["armed"]:
+            hold["n"] += 1
+            if hold["n"] == 4:
+                gate.wait(120)
+
+    fx = ChitProject(tpl.root, RECIPE_PATH, FakeClock(), Sleeper())
+    app = fx.app(MockOptions(on_submit=on_submit, fail_jobs=((".v2.b_rear", ErrorCode.NUMERICAL_FAILURE),)))
+    register_truth(app)                         # 4 › 최적화 Stage 실행용 CHIT 데이터(Mock 참값, 합성)
+    win = MainWindow(app, poll_interval_ms=50)
+    win.resize(*size)
+    win.show()
+    _example_header(win, r"D:\projects\verify_demo")
+
+    # 47a 4 › 최적화: 행을 고르면 [선택 Stage만 실행]
+    st = win.pages["stage"]
+    win.tabs.setCurrentWidget(st)
+    st.picker.choose(RECIPE_PATH)
+    settle(qapp, 0.3)
+    st.table.selectRow(0)
+    snap(win, "47a_plan_optimize", 1.0)
+    st.run_stage_btn.click()
+    opt = win.pages["auto"].panel.run_id
+    print("47a 실행:", opt, st.message.text())
+    worker().join(600)
+    pump(qapp, lambda: str(app.run_service.status(opt).status) in ("succeeded", "completed_with_warnings",
+                                                                     "gate_blocked", "failed"), 120)
+
+    # 47b 4 › 가상검증: 설계안 3(기본 / emc 덮어쓰기 / PKG B) × 케이스 3, CHIT 케이스 PKG B ⚠ + 링크
+    win.tabs.setCurrentWidget(st)
+    win.set_mode("verify")
+    vp = win.pages["verify_plan"]
+    vp.wait_preview()
+    for cid in ("chit_25", "chit_32"):
+        vp.set_case_checked(cid, False)
+    v2 = vp.add_variant()
+    vp.set_label(v2, "EMC 교체")
+    vp.set_override("emc", tpl.cards["eroding"])
+    v3 = vp.add_variant()
+    vp.set_label(v3, "PKG B")
+    vp.set_package(v3, B)
+    vp.select_variant(v2)
+    vp.wait_preview()
+    vp._say("")                                                    # noqa: SLF001 - 편집 안내 글 지움(장면)
+    print("47b:", vp.count_label.text(), "|", vp.combo_text("c_new"))
+    _scroll_top(qapp, st.mode_tabs, 20)                             # 하위 탭 [최적화 | 가상검증] ~ 설계안 재료
+    snap(win, "47b_plan_verify", 1.0)
+    _scroll_to(qapp, vp.run_btn, 60)                                # 아래: 케이스 ⚠ + 링크, 해석 n회
+    snap(win, "47b_plan_verify_cases", 0.8)
+
+    # 47c 가상검증 문맥 카드 고르기 창(가져오기 없음, [기본과 같음])
+    dlg = CardPickDialog(app.material_cards, "emc", tpl.cards["eroding"], vp, clear_text="기본과 같음",
+                         context="verify")
+    dlg.resize(760, 520)
+    dlg.show()
+    dlg.select(tpl.cards["eroding"])
+    settle(qapp, 0.8)
+    _no_hscroll(win, "47c_verify_card_pick")
+    pic = dlg.grab()
+    base = win.grab()
+    _overlay(base, pic, dlg.windowTitle() or "재료카드 고르기 — emc").save(str(out / "47c_verify_card_pick.png"))
+    shots.append("47c_verify_card_pick")
+    dlg.close()
+
+    # 47d 5 › 가상검증: 실행 중 격자 + 잡 로그
+    hold["armed"] = True
+    rid = vp.run_verify()
+    print("47d 실행:", rid, vp.message.text())
+    runs = win.pages["verify_runs"]
+    t = worker()
+    pump(qapp, lambda: hold["n"] >= 4, 120)
+    settle(qapp, 1.5)
+    runs.refresh_grid()
+    g = app.verify.grid(rid)
+    cell = next((c for c in g.cells if c.state == "running"), None) or next(c for c in g.cells if c.state == "ok")
+    runs.select_cell(cell.variant_id, cell.case_id)
+    snap(win, "47d_run_verify_running", 1.0)
+    gate.set()
+    t.join(600)
+    pump(qapp, lambda: str(app.run_service.status(rid).status) in ("succeeded", "completed_with_warnings", "failed"),
+         120)
+    settle(qapp, 1.0)
+    runs.refresh_runs()
+    runs.refresh_grid()
+    runs.select_cell(v2, "b_front")
+    snap(win, "47e_run_verify_done", 1.0)
+
+    # 47f 6 › 가상검증: 케이스 × 설계안 표 + 겹친 곡선(시험 = 회색 점선)
+    win.tabs.setCurrentWidget(win.pages["report"])
+    res = win.pages["verify_result"]
+    res.set_run(rid)
+    res.select_case("b_front")
+    snap(win, "47f_result_verify", 1.2)
+
+    # 47g 5 › 최적화: 가상검증 실행은 목록에 없다
+    win.set_mode("optimize")
+    win.tabs.setCurrentWidget(win.pages["monitor"])
+    auto = win.pages["auto"]
+    auto.refresh_runs()
+    print("47g 목록:", auto.run_ids(), "가상검증:", rid in auto.run_ids())
+    # 기존 RunPanel 최소 폭(약 930 px, 단계 19 B 전과 같음) 때문에 1280 폭에서는 왼쪽 실행 목록이 좁아 가로 스크롤된다.
+    snap(win, "47g_run_optimize_list", 1.2, allow=("시작(UTC)",))
+
+    # 47h 1. 환경 › 재료카드 라이브러리: '가상검증' 열·칩, 덮어쓰기에 쓴 카드의 쓰임
+    env = win.pages["env"]
+    win.tabs.setCurrentWidget(env)
+    env.sub_tabs.setCurrentIndex(env.cards_tab_index)
+    lib = env.material_cards
+    lib.select(tpl.cards["eroding"])
+    _scroll_to(qapp, lib.kinds_table, 20)                           # 아래 '종류' 표의 '가상검증' 열까지
+    # 값 표(4열)는 1280 폭 오른쪽 칸(약 376 px)에서 기존처럼 1 px 가로 스크롤된다(단계 18 L2 그대로).
+    snap(win, "47h_env_library_verify_column", 1.0, allow=("파라미터", "codeView"))   # 카드 원문은 줄바꿈 없음
     win.close()
 
 

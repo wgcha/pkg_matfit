@@ -380,6 +380,7 @@ dataset_id: str|None = None, note: str = "", curve_file: str|None = None, curve_
   - 끝나지 않은 실행에서 다시 도는 잡 행(starting·running·queued·unknown·waiting_license)은 예전 칸 결과 파일보다 먼저 본다(재개 중 표시).
   - 칸 결과 파일은 ok·failed일 때만 쓴다(칸 훅·최종 `finish` 모두). 취소·미실행 칸은 `result.json`에만 있고, 이전 시도의 칸 파일이 있으면 그대로 둔다. 잡 행이 finished인데 파일이 없으면 ok다.
   - 잡 행이 cancelled면 칸 파일보다 먼저 본다(재개한 실패 칸을 실행 중 취소하면 이전 failed 파일이 남아 있다).
+  - 끝난 실행은 result.json 우선(19b §6): 계획 해시가 맞는 `verify/result.json`의 칸 status·지표·오류가 칸 상태다(잡 행·예전 칸 파일은 보지 않는다). 결과 칸이 없는데 잡 행이 진행 상태면 취소된 실행은 cancelled, 아니면 not_run이다.
   - `VerifyGrid.done`은 ok·failed 칸 수다. `runs()`의 done은 RunStore 진행 수(최대 planned)다.
 - 실행: `STAGE_STARTED`는 실행 칸이 있는 설계안마다 평가 전에 한 번에 낸다(한 번의 `EvaluationRunner.run`). 모두 실패한 실행의 `RUN_FINISHED` detail도 "ok a/n · 실패 b · 제외 e"다.
 - `runs_using_snapshot`의 "끝나지 않은 실행"은 최적화와 같은 규칙이다(종료가 아니거나 재시도 가능 실패). 끝난 verify 실행 뒤 확정본을 지우고 재개하면 §6 예외 2대로 그 칸이 실패한다.
