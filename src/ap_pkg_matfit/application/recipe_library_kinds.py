@@ -14,6 +14,7 @@ from ap_pkg_matfit.domain.chit_spec import RigMethod
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.recipe_library import flatten
+from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ._codec import decode
@@ -25,9 +26,8 @@ if TYPE_CHECKING:
     from ap_pkg_matfit.domain.geometry import PackageSpec
     from ap_pkg_matfit.domain.rig import RigConfig
 
-DEFAULT_RIG_ID = "chit_standin"                     # 시험기를 고르지 않았을 때 기본 레시피를 채우는 대역 시험기
 MESH_HASH_KEY = "mesh_spec_hash"
-LOAD_NAMES: Mapping[str, str] = {"compression": "압축", "bending": "굽힘"}      # 목록의 "시험" 글
+LOAD_TEXTS: Mapping[str, str] = {"compression": "압축", "bending": "굽힘"}      # 목록의 "시험" 글
 
 
 def _invalid(msg: str) -> MatfitError:
@@ -35,9 +35,15 @@ def _invalid(msg: str) -> MatfitError:
 
 
 def missing_rig_error(rig_id: str) -> MatfitError:
-    """레시피가 쓰는 시험기(같은 원본)가 이 PC에 없다."""
+    """레시피가 쓰는 시험기(같은 원본, 같은 ID)가 이 PC에 없다."""
     msg = f"시험기 {rig_id}가 이 PC에 없습니다. 시험기 탭에서 먼저 등록하세요"
     return MatfitError(ErrorCode.NOT_FOUND, msg, issues=(Issue(ErrorCode.NOT_FOUND, "rig_id", msg),))
+
+
+def unfit_rig_error(rig_id: str) -> MatfitError:
+    """같은 ID 시험기의 원본이 바뀌어 레시피의 시험기 설정이 지금 원본에 맞지 않는다."""
+    msg = f"시험기 {rig_id}의 원본이 등록 때와 달라 이 레시피의 파트 역할을 쓸 수 없습니다"
+    return MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "rig_sha256", msg),))
 
 
 class RecipeLibraryKind:
@@ -155,7 +161,7 @@ class RigLibraryKind(RecipeLibraryKind):
 
     def draft(self, service: RigRecipeService, template: Mapping, rig_id: str | None) -> RigMethod:
         load, side = self._template(template)
-        rig_id = rig_id or DEFAULT_RIG_ID
+        rig_id = rig_id or STANDIN_RIG_ID           # 고른 시험기가 없으면 대역 시험기로 채운다
         if service.current_rig_config(rig_id) is None:
             raise missing_rig_error(rig_id)
         return service.draft_method("draft", rig_id, load, side)
@@ -163,16 +169,16 @@ class RigLibraryKind(RecipeLibraryKind):
     @staticmethod
     def _template(template: Mapping) -> tuple[Any, Any]:
         load, side = template.get("load_type"), template.get("side")
-        if set(template) != {"load_type", "side"} or load not in LOAD_NAMES or side not in ("front", "rear"):
+        if set(template) != {"load_type", "side"} or load not in LOAD_TEXTS or side not in ("front", "rear"):
             raise _invalid(f"기본 시험 레시피의 만드는 법을 읽을 수 없습니다: {dict(template)}")
         return load, side
 
     def summary(self, method: RigMethod) -> tuple[str, str]:
-        return LOAD_NAMES.get(method.chit.load_type, method.chit.load_type), side_name(method.chit.side)
+        return LOAD_TEXTS.get(method.chit.load_type, method.chit.load_type), side_name(method.chit.side)
 
     def template_summary(self, template: Mapping) -> tuple[str, str]:
         load, side = self._template(template)
-        return LOAD_NAMES[load], side_name(side)
+        return LOAD_TEXTS[load], side_name(side)
 
     def rig(self, method: RigMethod) -> "RigConfig":
         return method.rig
@@ -235,4 +241,4 @@ RECIPE_LIBRARY_KINDS = RecipeLibraryKinds((BendLibraryKind(), RigLibraryKind()))
 
 
 __all__ = ["RecipeLibraryKind", "BendLibraryKind", "RigLibraryKind", "RecipeLibraryKinds", "RECIPE_LIBRARY_KINDS",
-           "missing_rig_error", "DEFAULT_RIG_ID", "MESH_HASH_KEY", "LOAD_NAMES"]
+           "missing_rig_error", "unfit_rig_error", "MESH_HASH_KEY", "LOAD_TEXTS"]

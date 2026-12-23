@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QRadioButton, QStyledItemDelegate, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.recipe_library import LoadPick
-from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.ui import recipe_library_model as rm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.test_panel import SHORT_ROLE, ElideCombo, FitTable, ask, say
@@ -147,7 +146,7 @@ class ChangeTable(WrapTable):
 
 class RigChoice(QFrame):
     """시험기 설정이 다를 때 고르기: [새 시험기로 추가](기본) / [지금 시험기 설정 바꾸기 — 조합 n개 재확정 필요]. 두 창이 같이
-    쓴다. 바꾸기를 고르면 다시 확정해야 하는 조합을 이름으로 보인다."""
+    쓴다. 바꾸기를 고르면 시험기 설정이 함께 바뀌는 다른 시험 레시피와 다시 확정해야 하는 조합을 이름으로 보인다."""
     changed = Signal(str)                                # "add" | "replace"
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -180,12 +179,11 @@ class RigChoice(QFrame):
     def choice(self) -> str:
         return "replace" if self.replace_radio.isChecked() else "add"
 
-    def show_match(self, match: Any, affected: Sequence[str], choice: str) -> None:
-        """match = `RigMatch`(conflict), affected = 설정을 바꾸면 재확정이 필요해지는 조합."""
-        text = rm.rig_diff_text(match)
-        if choice == "replace" and affected:
-            text += f"\n{rm.affected_text(affected)}"
-        self.reason.setText(text)
+    def show_match(self, match: Any, affected: Sequence[str], choice: str, shared: Sequence[str] = ()) -> None:
+        """match = `RigMatch`(conflict), affected = 설정을 바꾸면 재확정이 필요해지는 조합, shared = 고른 대로 하면 시험기
+        설정이 함께 바뀌는 다른 시험 레시피(계획의 `shared`)."""
+        more = (rm.shared_text(shared), rm.affected_text(affected)) if choice == "replace" else ()
+        self.reason.setText("\n".join([rm.rig_diff_text(match), *filter(None, more)]))
         self.replace_radio.setText(rm.replace_rig(affected))
         for b in (self.add_radio, self.replace_radio):
             b.blockSignals(True)
@@ -607,7 +605,9 @@ class RecipeLoadDialog(_FitDialog):
         return any(v.rev == rev and v.builtin for v in self.rows[rid].entry.versions)
 
     def _notes(self) -> list[str]:
-        out: list[str] = []
+        """안내 줄: 확인할 것(시험기 원본·메쉬 설정이 등록 때와 다름, 적용하지 않는 PKG)을 먼저 보인다(줄 수 한도에 밀리지
+        않게)."""
+        out = [f"{rid}: {w}" for rid, p in self.plans.items() if not p.error for w in p.warnings]
         for rid, p in self.plans.items():
             if p.error:
                 continue
@@ -615,7 +615,6 @@ class RecipeLoadDialog(_FitDialog):
                 out.append(f"{rid}: 같은 이름이 있어 {p.method_id}(으)로 가져옵니다.")
             if p.rig is not None and p.rig.action == "apply":
                 out.append(f"{rid}: {rm.rig_apply_text(p.rig)}.")
-            out += [f"{rid}: {w}" for w in p.warnings]
         return out
 
     def _sync_choices(self, clash: Sequence[str]) -> None:
@@ -633,7 +632,8 @@ class RecipeLoadDialog(_FitDialog):
                     w.changed.connect(lambda choice, i=rid: self._choice_changed(i, choice))
                     self.table.insert_below(rid, w)
                     added = w
-                w.show_match(self.plans[rid].rig, self._replace_affected.get(rid, ()), self._choices.get(rid, "add"))
+                w.show_match(self.plans[rid].rig, self._replace_affected.get(rid, ()), self._choices.get(rid, "add"),
+                             self.plans[rid].shared)
             self.table.fit_choice_rows()
             if added is not None:                        # 새로 생긴 고르기 줄은 스크롤 밖에 두지 않는다
                 self.table.show_below(added)
@@ -853,11 +853,8 @@ class RecipeRegisterDialog(_FitDialog):
             self.registered = self._svc.register(self.kind, self.method_id, p.recipe_id, p.is_new, p.base_rev,
                                                  note=self.note_edit.text().strip())
         except Exception as e:  # noqa: BLE001
-            why = rm.error_text(e)
             self.replan()
-            if isinstance(e, MatfitError) and e.code == ErrorCode.CONFLICT:
-                why += " — 최신 버전과 다시 비교했습니다. 확인하고 다시 누르세요."
-            _tell(self.message, why, "danger")
+            _tell(self.message, rm.register_error_text(e), "danger")
             return False
         self.recipe_id = p.recipe_id
         self.linked = bool(p.same and not p.is_new)
@@ -888,6 +885,7 @@ class RecipeUpdateDialog(_FitDialog):
         self.table = ChangeTable("")
         self.rig_choice = RigChoice()
         self.rig_note = _wrapped(muted=True)
+        self.notes = _wrapped()                          # 시험기 원본·메쉬 설정이 등록 때와 다르다는 안내
         self.affected_label = _wrapped()
         self.message = _wrapped()
         self.cancel_btn = QPushButton("취소")
@@ -900,6 +898,7 @@ class RecipeUpdateDialog(_FitDialog):
         lay.addWidget(self.table, 1)
         lay.addWidget(self.rig_choice)
         lay.addWidget(self.rig_note)
+        lay.addWidget(self.notes)
         lay.addWidget(self.affected_label)
         lay.addWidget(self.message)
         brow = QHBoxLayout()
@@ -943,8 +942,9 @@ class RecipeUpdateDialog(_FitDialog):
                                 "바뀌는 값이 없습니다.")
         self.rig_choice.setVisible(clash)
         if clash:
-            self.rig_choice.show_match(rig, (alt or p).affected, self._choice)
+            self.rig_choice.show_match(rig, (alt or p).affected, self._choice, p.shared)
         _tell(self.rig_note, f"{rm.rig_apply_text(rig)}." if rig is not None and rig.action == "apply" else "")
+        _tell(self.notes, "\n".join(p.warnings) if p is not None and not p.error else "", "warning")
         affected = p.affected if p is not None else ()
         _tell(self.affected_label, rm.affected_text(affected), "warning")
         if p is not None and p.error:

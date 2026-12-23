@@ -9,6 +9,7 @@
 쓰기 순서는 버전 파일 → `recipe.json` → `index.json`이다. 도중에 끊기면
 - 목록에 없는 버전 파일이 남는다 → 그 번호를 건너뛴다.
 - `recipe.json`만 있고 색인에 없다 → 목록에 나오지 않고, 같은 ID를 다음에 등록할 때 이어 쓰면서 색인에 넣는다.
+- 색인 파일이 없거나 깨졌다 → 폴더를 훑어 목록을 만들고(`recipe.json`이 있는 ID 모두) 다음 쓰기 때 색인을 다시 쓴다.
 쓰기(`add_version`·`set_hidden`)만 잠금 안에서 `recipe.json`을 다시 읽고 한다. 읽기는 잠그지 않는다(파일마다 원자적 교체).
 
 기본 레시피는 프로그램 리소스에서 받은 값(`builtins`)으로만 있고 늘 v1이다(이 폴더로 복사하지 않는다). 사용자가 갱신하면
@@ -30,7 +31,8 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
 
 from .ports import Clock, ProjectFiles, ProjectLock
-from .recipe_combos import check_method_id, is_method_id
+from .project_folder import folder_name_problem
+from .recipe_combos import check_method_id
 
 RECIPES_DIR = "test_recipes"                 # 전역 라이브러리 루트 기준
 INDEX_FILE = f"{RECIPES_DIR}/index.json"
@@ -44,6 +46,23 @@ NOTE_MAX = 2000
 Base = Literal["builtin", "user"]
 _KIND_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def check_recipe_id(recipe_id: str) -> None:
+    """라이브러리 레시피 ID = 시험 레시피 ID 규칙(`check_method_id`) + 폴더 이름으로 쓸 수 없는 이름(Windows 예약 이름 con·
+    nul·com1 …) 금지. 라이브러리 폴더는 다른 OS와 같이 쓸 수 있어 모든 OS에서 막는다. 어기면 INVALID_INPUT."""
+    check_method_id(recipe_id)
+    why = folder_name_problem(recipe_id)
+    if why is not None:
+        raise _error(ErrorCode.INVALID_INPUT, f"라이브러리 시험 레시피 ID로 쓸 수 없습니다({why}). 다른 이름을 쓰세요")
+
+
+def _is_recipe_id(recipe_id: object) -> bool:
+    try:
+        check_recipe_id(recipe_id)  # type: ignore[arg-type]
+    except MatfitError:
+        return False
+    return True
 
 
 def meta_rel(recipe_id: str) -> str:
@@ -96,7 +115,7 @@ class _Builtin:
     def of(cls, row: Mapping) -> "_Builtin":
         rid, kind = row.get("recipe_id"), row.get("kind")
         shape = next((n for n in ("template", "body") if n in row), "")
-        if not is_method_id(rid) or not _is_kind(kind) or set(row) != {"recipe_id", "kind", shape} \
+        if not _is_recipe_id(rid) or not _is_kind(kind) or set(row) != {"recipe_id", "kind", shape} \
                 or not isinstance(row[shape], Mapping):
             raise MatfitError(ErrorCode.INVALID_INPUT, f"기본 시험 레시피 형식 오류: {rid!r} — recipe_id·kind와 "
                               "template·body 중 하나(객체)만 쓴다")
@@ -239,7 +258,7 @@ class RecipeLibraryStore:
         """새 버전을 등록한다. `base_rev` None = 새 레시피(목록에 이미 있는 ID면 숨긴 것이어도 INVALID_INPUT), 정수 = 그
         버전을 보고 갱신(없는 ID면 NOT_FOUND, 최신 버전이 그것이 아니면 CONFLICT). 종류가 다르면 INVALID_INPUT.
         갱신하면 숨김을 푼다. 손상된 항목에는 쓰지 않는다(INVALID_STATE)."""
-        check_method_id(recipe_id)
+        check_recipe_id(recipe_id)
         if not _is_kind(kind):
             raise _error(ErrorCode.INVALID_INPUT, f"시험 레시피 종류 형식 오류: {kind!r}")
         if not isinstance(body, Mapping) or not isinstance(context, Mapping):
@@ -316,7 +335,7 @@ class RecipeLibraryStore:
 
     def _load(self, recipe_id: str) -> tuple[_Meta | None, LibraryEntry]:
         """목록에 있는 항목과 그 `recipe.json`. 없으면 NOT_FOUND, 손상됐으면 INVALID_STATE."""
-        if not is_method_id(recipe_id) or not (recipe_id in self._builtins or recipe_id in self._index_ids()):
+        if not _is_recipe_id(recipe_id) or not (recipe_id in self._builtins or recipe_id in self._index_ids()):
             raise _not_found(recipe_id)
         meta = self._meta(recipe_id)
         e = self._entry(recipe_id, meta, listed=True)
@@ -325,7 +344,7 @@ class RecipeLibraryStore:
         return meta, e
 
     def _save(self, meta: _Meta) -> None:
-        """`recipe.json` → 색인(그 ID가 없거나 색인이 깨졌을 때만 다시 쓴다). 잠금 안에서만 부른다."""
+        """`recipe.json` → 색인(그 ID가 없거나 색인이 없거나 깨졌을 때만 다시 쓴다). 잠금 안에서만 부른다."""
         self._files.write_json_atomic(meta_rel(meta.recipe_id), meta.as_json(), kind="test_recipe")
         ids = self._read_index()
         if ids is None or meta.recipe_id not in ids:
@@ -334,28 +353,28 @@ class RecipeLibraryStore:
                                           kind="test_recipe_index")
 
     def _index_ids(self) -> set[str]:
-        """목록에 있는 ID. 색인이 깨졌으면 폴더를 훑어 만든다 — 사용자 레시피가 목록에서 사라지거나, 다음 등록이 색인을
-        하나만 남기고 덮어쓰지 않게."""
+        """목록에 있는 ID. 색인이 없거나 깨졌으면 폴더를 훑어 만든다 — 사용자 레시피가 목록에서 사라지거나, 다음 등록이
+        색인을 하나만 남기고 덮어쓰지 않게(처음 쓰는 라이브러리는 폴더가 없어 빈 목록이다)."""
         ids = self._read_index()
         return self._scan_ids() if ids is None else ids
 
     def _read_index(self) -> set[str] | None:
-        """색인의 ID(형식이 맞는 것만). 파일이 없으면 빈 집합, 깨졌으면 None."""
+        """색인의 ID(형식이 맞는 것만). 파일이 없거나 깨졌으면 None."""
         if not self._files.exists(INDEX_FILE):
-            return set()
+            return None
         try:
             data = json.loads(self._files.read_bytes(INDEX_FILE))
         except (MatfitError, OSError, ValueError):
             data = None
         rows = data.get("recipes") if isinstance(data, Mapping) else None
-        return {r for r in rows if is_method_id(r)} if isinstance(rows, list) else None
+        return {r for r in rows if _is_recipe_id(r)} if isinstance(rows, list) else None
 
     def _scan_ids(self) -> set[str]:
         root = getattr(self._files, "root", None)
         base = Path(root) / RECIPES_DIR if root is not None else None
         if base is None or not base.is_dir():
             return set()
-        return {d.name for d in base.iterdir() if is_method_id(d.name) and (d / META_FILE).is_file()}
+        return {d.name for d in base.iterdir() if _is_recipe_id(d.name) and (d / META_FILE).is_file()}
 
 
 def _ga(n: int) -> str:
@@ -364,4 +383,4 @@ def _ga(n: int) -> str:
 
 
 __all__ = ["RECIPES_DIR", "INDEX_FILE", "META_FILE", "LOCK_REL", "LOCK_TIMEOUT_S", "BUILTIN_REV", "Base",
-           "LibraryVersion", "LibraryEntry", "RecipeLibraryStore", "meta_rel", "version_rel"]
+           "LibraryVersion", "LibraryEntry", "RecipeLibraryStore", "check_recipe_id", "meta_rel", "version_rel"]

@@ -24,7 +24,7 @@ from typing import Literal
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.recipe_library import ValueChange, diff_values, flatten
-from ap_pkg_matfit.domain.rig import PartRole, RigConfig, RigInterface, RigScene
+from ap_pkg_matfit.domain.rig import PartRole, RigConfig, RigInterface, RigScene, rig_config_issues
 
 from ._codec import decode
 from .ports import ProjectFiles, RigKeywordIO
@@ -36,7 +36,7 @@ RIG_ID_MAX = 64                       # 시험기 ID 길이 한도(rig_service �
 
 Origin = Literal["project", "builtin", "library"]
 Kind = Literal["rig", "jig"]
-RigAction = Literal["same", "apply", "conflict", "missing"]
+RigAction = Literal["same", "apply", "conflict", "missing", "unfit"]
 
 
 def default_library_root(settings_path: Path) -> Path:
@@ -131,13 +131,17 @@ class RigMatch:
     - same: 설정까지 같은 시험기 `rig_id`가 있다(그대로 쓴다)
     - apply: `rig_id` 설정을 원하는 값으로 바꾸면 된다(다른 곳에서 쓰지 않는다)
     - conflict: 다른 곳에서 쓰는 시험기 `rig_id`의 설정이 다르다(새 시험기로 추가하거나 설정을 바꾼다)
-    - missing: 원본이 같은 시험기가 없다(`rig_id` = 원하는 설정의 ID, current None)
+    - missing: 원본이 같은 시험기도, 같은 ID의 시험기도 없다(`rig_id` = 원하는 설정의 ID, current None)
+    - unfit: 같은 ID 시험기의 원본이 바뀌었고, 원하는 설정이 지금 원본에 맞지 않는다(파트·접촉이 달라졌다)
 
-    `changes` = 지금 설정 → 원하는 설정의 바뀐 값(`roles.<PID>`·`interface.….`, 시험기 ID는 뺀다)."""
+    `changes` = 지금 설정 → 원하는 설정의 바뀐 값(`roles.<PID>`·`interface.….`, 시험기 ID는 뺀다).
+    `source_changed` = 원하는 설정의 원본(.k)이 이 PC에 없고 같은 ID 시험기의 원본은 바뀌었다. same·apply·conflict면 지금
+    원본에 맞는 설정이라 지금 원본으로 판정했다(적용할 때 원하는 설정의 sha256을 `current`의 것으로 바꿔 넘긴다)."""
     action: RigAction
     rig_id: str
     current: RigConfig | None
     changes: tuple[ValueChange, ...]
+    source_changed: bool = False
 
 
 class _ConfigMatching:
@@ -164,11 +168,20 @@ class _ConfigMatching:
 
     def match_config(self, want: RigConfig, in_use: Collection[str]) -> RigMatch:
         """원하는 설정에 맞는 시험기 판정(쓰기 없음). 후보 = 원본 sha256이 같은 시험기(같은 ID 먼저 → 목록 순서).
-        `in_use` = 설정을 바꾸면 안 되는(다른 곳에서 쓰는) 시험기 ID."""
-        cands = sorted((r for r in self.list() if r.model.sha256 == want.rig_sha256),
+        같은 원본이 없고 같은 ID 시험기의 원본이 바뀌었으면(프로그램이 내장 시험기를 갱신한 경우 등) 원하는 설정이 지금
+        원본에도 맞을 때만 지금 원본으로 판정한다(`source_changed`). `in_use` = 설정을 바꾸면 안 되는(다른 곳에서 쓰는)
+        시험기 ID."""
+        rows = self.list()
+        changed = not any(r.model.sha256 == want.rig_sha256 for r in rows)
+        if changed:
+            now = next((r for r in rows if r.model.rig_id == want.rig_id), None)
+            if now is None:
+                return RigMatch("missing", want.rig_id, None, ())
+            want = replace(want, rig_sha256=now.model.sha256)
+            if rig_config_issues(now.model, want):
+                return RigMatch("unfit", want.rig_id, now.config, (), True)
+        cands = sorted((r for r in rows if r.model.sha256 == want.rig_sha256),
                        key=lambda r: r.model.rig_id != want.rig_id)         # 안정 정렬: 나머지는 목록 순서
-        if not cands:
-            return RigMatch("missing", want.rig_id, None, ())
         pairs = [(r, _config_changes(r.config, want)) for r in cands]
         action: RigAction = "same"
         hit = next((p for p in pairs if not p[1]), None)
@@ -177,7 +190,7 @@ class _ConfigMatching:
         if hit is None:
             action, hit = "conflict", pairs[0]
         rec, changes = hit
-        return RigMatch(action, rec.model.rig_id, rec.config, changes)
+        return RigMatch(action, rec.model.rig_id, rec.config, changes, changed)
 
     def apply_config(self, want: RigConfig, rig_id: str) -> RigRecord:
         """시험기 `rig_id`의 역할·인터페이스를 원하는 값으로 바꾼다(한 번에 쓴다). 원본이 다르거나 값이 그 시험기에
@@ -376,11 +389,11 @@ class ProjectRigs(_ConfigMatching):
 
     def _add(self, source_id: str, config: RigConfig) -> RigRecord:
         store = self.project if self.project.exists(source_id) else self._lib(source_id)
-        rec = self.project.copy_from(store, source_id, config.rig_id)
+        rec = self.project.copy_from(store, source_id, config.rig_id)       # 복사 도중 실패는 `copy_from`이 치운다
         try:
             return self._write_config(rec, config)
         except (MatfitError, OSError):          # 다른 설정의 사본을 남기지 않는다
-            self.drop_variant(config.rig_id)
+            self.project.discard(config.rig_id)
             raise
 
     def _save_overlay(self, rec: RigRecord, config: RigConfig) -> RigRecord:
@@ -440,9 +453,8 @@ def _wanted_config(rec: RigRecord, want: RigConfig) -> RigConfig:
     """`want`의 역할·인터페이스를 시험기 `rec`에 맞춰 검사한 설정(ID = 그 시험기, 쓰기 없음)."""
     if want.rig_sha256 != rec.model.sha256:
         raise _source_differs(rec.model.rig_id)
-    pids = [pid for pid, _ in want.roles]
-    if sorted(pids) != sorted(pid for pid, _ in rec.config.roles):
-        raise MatfitError(ErrorCode.INVALID_INPUT, "역할은 rig의 모든 PID를 정확히 한 번씩 가져야 한다",
-                          detail=(("path", "roles"),))
+    issues = rig_config_issues(rec.model, want)
+    if issues:
+        raise MatfitError(issues[0].code, issues[0].message, detail=(("path", issues[0].path),))
     roles = apply_roles(rec, dict(want.roles))
     return apply_interface(replace(rec, config=roles), want.interface)

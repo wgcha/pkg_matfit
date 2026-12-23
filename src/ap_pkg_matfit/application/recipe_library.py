@@ -22,8 +22,10 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.recipe_library import LibraryRef, ValueChange, diff_values, format_ref, parse_ref
 
 from .recipe_combos import METHOD_ID_MAX, check_method_id, combo_id
-from .recipe_library_kinds import RECIPE_LIBRARY_KINDS, RecipeLibraryKind, RecipeLibraryKinds, missing_rig_error
-from .recipe_library_store import LibraryEntry, LibraryVersion, RecipeLibraryStore
+from .recipe_library_kinds import (
+    RECIPE_LIBRARY_KINDS, RecipeLibraryKind, RecipeLibraryKinds, missing_rig_error, unfit_rig_error,
+)
+from .recipe_library_store import LibraryEntry, LibraryVersion, RecipeLibraryStore, check_recipe_id
 from .rig_library import ProjectRigs, RigMatch, TrialRigs
 
 if TYPE_CHECKING:
@@ -40,6 +42,11 @@ CONFIRMED = "확정"                                   # recipe_combos.COMBO_STA
 
 NOT_LOADED = "라이브러리에서 불러온 시험 레시피가 아닙니다"
 NOT_CONFIRMED = "확정한 조합이 없습니다. 먼저 [시험 레시피 확정]으로 확정하세요"
+# 원본이 바뀌어도 조합은 확정 상태라 [시험 레시피 확정]이 꺼져 있고 [복사]는 저장 검사에 걸린다. 값을 고쳐 저장하면 지금
+# 원본의 설정으로 저장되어 재확정 필요가 된다(시험기를 쓰는 패널의 저장 규칙)
+SOURCE_CHANGED = ("시험기 {rig}의 원본이 확정 뒤 바뀌었습니다. 시험기 설정을 확인하고, 값을 하나 바꿔 [미리보기]를 누른 다음 "
+                  "원래 값으로 되돌려 [시험 레시피 확정]으로 다시 확정한 뒤 등록하세요")
+OTHER_KIND = "other_kind"                           # 같은 ID의 다른 시험 레시피(오류 detail의 reason)
 
 
 # ---------------------------------------------------------------- DTO
@@ -78,7 +85,8 @@ class PackageCheck:
 class LoadPlan:
     """불러오기 계획 하나(쓰기 없음). rig = 시험기 판정(시험기를 쓰지 않거나 판정 전에 실패하면 None), affected = 고른
     `rig_choice`대로 하면 재확정이 필요해지는 확정 조합 ID("add"면 없다), checks = 실제로 적용할 PKG만, error = 불러올 수
-    없는 사유."""
+    없는 사유, shared = 시험기 설정을 바꾸면 그 설정이 함께 바뀌는 다른 시험 레시피(방법 ID, 확정하지 않은 것과 함께 고른
+    앞 레시피도 — "add"면 없다)."""
     pick: LoadPick
     rev: int
     method_id: str
@@ -87,6 +95,7 @@ class LoadPlan:
     checks: tuple[PackageCheck, ...]
     warnings: tuple[str, ...]
     error: str
+    shared: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +110,8 @@ class LoadResult:
 @dataclass(frozen=True, slots=True)
 class LibraryStatus:
     """방법과 라이브러리의 관계. changes = 참조 버전 → 저장된 방법의 바뀐 값, latest_rev = 라이브러리 최신 버전(모르면 0),
-    newer = 새 버전이 있다, why = 등록할 수 없는 사유."""
+    newer = 새 버전이 있다, why = 등록할 수 없는 사유, error = 라이브러리(그 버전)를 읽지 못한 사유(state는 "unknown". 이
+    PC에 그 레시피·버전이 없을 뿐이면 "")."""
     ref: LibraryRef | None
     state: StatusState
     changes: tuple[ValueChange, ...]
@@ -109,18 +119,21 @@ class LibraryStatus:
     newer: bool
     can_register: bool
     why: str
+    error: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class UpdatePlan:
     """바꾸기 계획(쓰기 없음). changes = 지금 값 → 그 버전의 값, affected = 재확정이 필요해지는 확정 조합 ID(이 방법의
-    조합 먼저, 시험기 설정을 바꾸면 그 시험기를 쓰는 다른 방법의 조합도)."""
+    조합 먼저, 시험기 설정을 바꾸면 그 시험기를 쓰는 다른 방법의 조합도), warnings·shared = `LoadPlan`과 같다."""
     recipe_id: str
     rev: int
     changes: tuple[ValueChange, ...]
     rig: RigMatch | None
     affected: tuple[str, ...]
     error: str
+    warnings: tuple[str, ...] = ()
+    shared: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +155,7 @@ class _State:
     """계획이 앞 레시피의 결과를 반영해 이어 가는 프로젝트 모습(메모리에만)."""
     rigs: TrialRigs
     taken: set[str]                      # 이 종류의 방법 ID
-    in_use: set[str]                     # 시험 레시피가 쓰는 시험기 ID
+    users: dict[str, list[str]]          # 시험기 ID → 그 시험기를 쓰는 시험 레시피(방법) ID
 
 
 # ---------------------------------------------------------------- 서비스
@@ -224,7 +237,7 @@ class RecipeLibraryService:
         return tuple(out)
 
     def _state(self, svc: Any) -> _State:
-        return _State(self._rigs.trial(), set(svc.methods()), self._in_use())
+        return _State(self._rigs.trial(), set(svc.methods()), self._rig_users())
 
     def _plan_one(self, k: RecipeLibraryKind, svc: Any, state: _State, project: "ProjectManifest", pick: LoadPick,
                   package_ids: Sequence[str], rig_id: str | None) -> tuple[LoadPlan, Any]:
@@ -233,6 +246,7 @@ class RecipeLibraryService:
         method: Any = None
         match: RigMatch | None = None
         affected: tuple[str, ...] = ()
+        shared: tuple[str, ...] = ()
         checks: tuple[PackageCheck, ...] = ()
         warnings: list[str] = []
         rigs = state.rigs.trial()
@@ -246,28 +260,31 @@ class RecipeLibraryService:
                           library_ref=format_ref(pick.recipe_id, rev, version.sha256))
             want = k.rig(new)
             if want is not None:
-                match = rigs.match_config(want, state.in_use)
+                match = rigs.match_config(want, state.users)
                 new = k.with_rig(new, _fit(rigs, want, match, pick.rig_choice))
+                warnings += _source_note(want, match)
                 affected = tuple(self._rig_affected(state.rigs, rigs, match, pick.rig_choice))
+                shared = _shared(match, pick.rig_choice, state.users)
             new = view.check_method(new)
             checks = tuple(_check(k, view, new, project.package(p)) for p in applies)
             warnings += k.context_warnings(view, new, content.get("context", {}))
             method = new
         except (MatfitError, OSError, ValueError) as e:
-            error, affected = _text(e), ()
+            error, affected, shared = _text(e), (), ()
         if method is not None:
             state.rigs = rigs
             state.taken.add(mid)
             rig = k.rig(method)
             if rig is not None:
-                state.in_use.add(rig.rig_id)
-        return LoadPlan(pick, rev, mid, match, affected, checks, tuple(warnings), error), method
+                state.users.setdefault(rig.rig_id, []).append(mid)
+        return LoadPlan(pick, rev, mid, match, affected, checks, tuple(warnings), error, shared), method
 
     # -------------------------------------------------------------- 상태
 
     def status(self, kind: str, method_id: str) -> LibraryStatus:
         """저장된 방법의 라이브러리 상태. 만드는 법만 적힌 기본 레시피는 이 방법의 시험기(지금 설정)로 채워 비교한다 —
-        그런 레시피에는 시험기 설정이 없으므로 설정 차이는 바뀐 값으로 치지 않는다. 라이브러리를 읽을 수 없으면 unknown."""
+        그런 레시피에는 시험기 설정이 없으므로 설정 차이는 바뀐 값으로 치지 않는다. 라이브러리를 읽을 수 없으면 unknown에
+        error(사유)를 단다 — 그 레시피·버전이 이 PC에 없는 것(error 없음)과 구분한다."""
         k, svc = self._kind(kind)
         method = svc.method(method_id)
         block = self._register_block(k, svc, method)
@@ -277,7 +294,7 @@ class RecipeLibraryService:
             return LibraryStatus(None, "none", (), 0, False, block is None, why)
         state: StatusState = "unknown"
         changes: tuple[ValueChange, ...] = ()
-        latest, newer = 0, False
+        latest, newer, error = 0, False, ""
         try:
             entry, last, _content = self._version(k, ref.recipe_id, None, content=False)
             latest = last.rev
@@ -290,7 +307,9 @@ class RecipeLibraryService:
                 state = "changed" if changes else "same"
         except MatfitError as e:
             _log.info("시험 레시피 %s의 라이브러리 상태를 알 수 없다: %s", method_id, e.message)
-        return LibraryStatus(ref, state, changes, latest, newer, block is None, why)
+            if e.code != ErrorCode.NOT_FOUND and dict(e.detail).get("reason") != OTHER_KIND:
+                error = e.message
+        return LibraryStatus(ref, state, changes, latest, newer, block is None, why, error)
 
     @staticmethod
     def _like(k: RecipeLibraryKind, svc: Any, content: Mapping, method: Any) -> Any:
@@ -324,6 +343,8 @@ class RecipeLibraryService:
         method: Any = None
         match: RigMatch | None = None
         affected: list[str] = []
+        shared: tuple[str, ...] = ()
+        warnings: list[str] = []
         changes: tuple[ValueChange, ...] = ()
         now, rigs = self._rigs.trial(), self._rigs.trial()
         view = k.with_rigs(svc, rigs)
@@ -338,16 +359,20 @@ class RecipeLibraryService:
             if want is not None:
                 if own is not None and own.rig_sha256 == want.rig_sha256:
                     want = replace(want, rig_id=own.rig_id)         # 같은 원본이면 지금 쓰는 시험기를 먼저 본다
-                match = rigs.match_config(want, self._in_use(skip=(k.kind, mid)))
+                users = self._rig_users(skip=(k.kind, mid))
+                match = rigs.match_config(want, users)
                 new = k.with_rig(new, _fit(rigs, want, match, rig_choice))
+                warnings += _source_note(want, match)
+                shared = _shared(match, rig_choice, users)
             changes = diff_values(k.values(old), k.values(new))
             affected = [c for p in old.applies_to if (c := _lost(svc, view, mid, p, old, new))]
             if match is not None:
                 affected += self._rig_affected(now, rigs, match, rig_choice, skip=(k.kind, mid))
             method = view.check_method(new)
+            warnings += k.context_warnings(view, method, content.get("context", {}))
         except (MatfitError, OSError, ValueError) as e:
-            error, affected = _text(e), []
-        return UpdatePlan(ref.recipe_id, to, changes, match, tuple(affected), error), method
+            error, affected, shared = _text(e), [], ()
+        return UpdatePlan(ref.recipe_id, to, changes, match, tuple(affected), error, tuple(warnings), shared), method
 
     # -------------------------------------------------------------- 등록
 
@@ -424,7 +449,7 @@ class RecipeLibraryService:
 
     def _register_block(self, k: RecipeLibraryKind, svc: Any, method: Any) -> MatfitError | None:
         """이 저장본을 등록할 수 없는 사유(등록할 수 있으면 None). 확정 뒤 값·시험기 설정·PKG가 바뀌었으면 조합이 확정이
-        아니므로 따로 보지 않는다."""
+        아니므로 따로 보지 않는다. 시험기 원본(.k)이 바뀐 것은 조합 상태에 나오지 않아 `_with_global_rig`가 본다."""
         if not any(_is_confirmed(svc, method, p) for p in method.applies_to):
             return _error(ErrorCode.INVALID_STATE, NOT_CONFIRMED)
         try:
@@ -434,10 +459,16 @@ class RecipeLibraryService:
         return None
 
     def _with_global_rig(self, k: RecipeLibraryKind, method: Any) -> Any:
-        """시험기 이름을 전역 라이브러리의 것으로 바꿔 적은 방법(프로젝트에만 있는 이름은 다른 PC가 모른다)."""
+        """시험기 이름을 전역 라이브러리의 것으로 바꿔 적은 방법(프로젝트에만 있는 이름은 다른 PC가 모른다). 시험기를 이 방법의
+        원본(`rig_sha256`)으로 찾는다: 그 원본의 시험기가 없으면 아무도 불러올 수 없는 버전이 되므로 거절한다. 지금
+        시험기의 원본이 이 방법과 다르면 방법을 저장할 수도 없다(라이브러리 참조를 적지 못한다)."""
         rig = k.rig(method)
         if rig is None:
             return method
+        if not self._rigs.exists(rig.rig_id):
+            raise missing_rig_error(rig.rig_id)
+        if self._rigs.get(rig.rig_id).model.sha256 != rig.rig_sha256:
+            raise _error(ErrorCode.INVALID_STATE, SOURCE_CHANGED.format(rig=rig.rig_id))
         gid = self._rigs.global_rig_id(rig.rig_id)
         if gid is None:
             raise _error(ErrorCode.INVALID_INPUT, f"시험기 {rig.rig_id}가 라이브러리에 없습니다. 시험기를 먼저 "
@@ -451,7 +482,7 @@ class RecipeLibraryService:
         rig = k.rig(method)
         if rig is not None and "template" in content:
             rigs = self._rigs.trial()
-            fresh = self._rigs.global_config(rig.rig_id)
+            fresh = self._rigs.global_config(rig.rig_id) if self._rigs.exists(rig.rig_id) else None
             if fresh is not None:
                 rigs.restore_config(fresh)
             svc = k.with_rigs(svc, rigs)
@@ -459,7 +490,7 @@ class RecipeLibraryService:
         return diff_values(k.values(base), k.values(method))
 
     def _check_new_id(self, recipe_id: str) -> None:
-        check_method_id(recipe_id)
+        check_recipe_id(recipe_id)
         try:
             with _library_io():
                 entry = self._store.entry(recipe_id)
@@ -486,15 +517,19 @@ class RecipeLibraryService:
         with _library_io():
             entry = self._store.entry(recipe_id)
             if entry.kind != k.kind:
-                raise _error(ErrorCode.INVALID_INPUT, f"다른 시험의 레시피입니다: {recipe_id}")
+                raise _error(ErrorCode.INVALID_INPUT, f"다른 시험의 레시피입니다: {recipe_id}",
+                             (("reason", OTHER_KIND),))
             version = entry.latest if rev is None else entry.version(rev)
             if version is None:
                 raise _error(ErrorCode.NOT_FOUND, f"라이브러리의 시험 레시피 {recipe_id}에 없는 버전입니다: v{rev}")
             return entry, version, self._store.content(recipe_id, version.rev) if content else {}
 
-    def _in_use(self, skip: tuple[str, str] | None = None) -> set[str]:
-        """이 프로젝트의 시험 레시피(모든 종류)가 쓰는 시험기 ID. `skip` = 뺄 (종류, 방법 ID)."""
-        return {rig.rig_id for _k, _svc, _mid, _m, rig in self._rig_methods(skip)}
+    def _rig_users(self, skip: tuple[str, str] | None = None) -> dict[str, list[str]]:
+        """이 프로젝트의 시험 레시피(모든 종류)가 쓰는 시험기 ID → 그 방법 ID들. `skip` = 뺄 (종류, 방법 ID)."""
+        out: dict[str, list[str]] = {}
+        for _k, _svc, mid, _m, rig in self._rig_methods(skip):
+            out.setdefault(rig.rig_id, []).append(mid)
+        return out
 
     def _rig_methods(self, skip: tuple[str, str] | None) -> Iterator[tuple[RecipeLibraryKind, Any, str, Any, "RigConfig"]]:
         for k in self._kinds.all():
@@ -646,13 +681,28 @@ def _fit(rigs: "ProjectRigs | TrialRigs", want: "RigConfig", match: RigMatch, ch
     """판정대로 시험기 설정을 맞추고 방법에 적을 설정을 돌려준다(실제 목록과 해 보는 사본이 같은 코드를 쓴다)."""
     if choice not in ("add", "replace"):
         raise _error(ErrorCode.INVALID_INPUT, f"시험기 설정 고르기 값 오류: {choice!r}(add·replace)")
+    if match.action == "unfit":
+        raise unfit_rig_error(want.rig_id)
     if match.action == "missing" or match.current is None:
         raise missing_rig_error(want.rig_id)
     if match.action == "same":
         return match.current
+    if match.source_changed:                        # 지금 원본에 맞는 것을 확인한 설정(`match_config`)
+        want = replace(want, rig_sha256=match.current.rig_sha256)
     if _adds(match, choice):
         return rigs.add_variant(want, match.rig_id).config
     return rigs.apply_config(want, match.rig_id).config
+
+
+def _shared(match: RigMatch, choice: RigChoice, users: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
+    """고른 대로 하면 시험기 설정이 함께 바뀌는 다른 시험 레시피(방법 ID)."""
+    return () if match.action == "same" or _adds(match, choice) else tuple(users.get(match.rig_id, ()))
+
+
+def _source_note(want: "RigConfig", match: RigMatch) -> list[str]:
+    if not match.source_changed:
+        return []
+    return [f"시험기 {want.rig_id}의 원본이 등록 때와 달라졌습니다. 지금 원본으로 불러옵니다 — [미리보기]로 확인하세요"]
 
 
 def _check(k: RecipeLibraryKind, svc: Any, method: Any, package: Any) -> PackageCheck:

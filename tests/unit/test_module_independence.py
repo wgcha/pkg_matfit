@@ -225,3 +225,13 @@ def test_recipe_library_service_does_not_name_kinds_or_method_fields():
         if isinstance(node, ast.keyword) and node.arg in own:
             bad.append(f"{node.lineno} {node.arg}=")
     assert {"conditions", "chit", "mesh_id"} <= own and not bad, bad
+
+
+def test_standin_rig_id_is_written_in_one_place():
+    """내장 대역 시험기 ID는 `domain/rig.py`의 상수 하나만 쓴다(화면·조립·템플릿·라이브러리가 import한다)."""
+    from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
+
+    where = [str(py.relative_to(PKG)).replace("\\", "/") for py in sorted(PKG.rglob("*.py"))
+             for node in ast.walk(ast.parse(py.read_text(encoding="utf-8")))
+             if isinstance(node, ast.Constant) and node.value == STANDIN_RIG_ID]
+    assert where == ["domain/rig.py"]

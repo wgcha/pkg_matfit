@@ -11,6 +11,7 @@ import pytest
 
 from ap_pkg_matfit.application import recipe_library_store as RS
 from ap_pkg_matfit.application.ports import NullProjectLock
+from ap_pkg_matfit.application.recipe_combos import check_method_id
 from ap_pkg_matfit.application.recipe_library_store import LibraryVersion, RecipeLibraryStore
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
@@ -199,6 +200,21 @@ def test_add_version_rejections_write_nothing(tmp_path):
     assert files.writes == []
 
 
+def test_windows_reserved_names_are_refused_as_library_ids(tmp_path):
+    """라이브러리 폴더 이름이 되는 ID라 Windows 예약 이름을 막는다. 프로젝트의 시험 레시피 ID 규칙은 그대로다."""
+    st = _store(tmp_path)
+    for rid in ("con", "prn", "aux", "nul", *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10))):
+        check_method_id(rid)
+        e = _code(st.add_version, rid, "rig", BODY, {}, "", None)
+        assert e.code == ErrorCode.INVALID_INPUT and rid in e.message and "Windows" in e.message
+        assert _code(st.entry, rid).code == ErrorCode.NOT_FOUND
+        assert _code(_store, tmp_path, [{"recipe_id": rid, "kind": "rig", "template": {}}]).code == \
+            ErrorCode.INVALID_INPUT
+    assert list(tmp_path.iterdir()) == []
+    for rid in ("con1", "com10", "com0", "nul_a", "aux-b"):       # 예약 이름으로 시작할 뿐인 이름은 된다
+        assert st.add_version(rid, "rig", BODY, {}, "", None).rev == 1
+
+
 def test_base_rev_mismatch_is_conflict(tmp_path):
     a, b = _store(tmp_path), _store(tmp_path)
     for rev in (1, 2, 3):
@@ -232,6 +248,8 @@ def test_orphan_version_file_is_skipped_not_overwritten(tmp_path):
 def test_missing_index_row_is_resumed_on_next_registration(tmp_path):
     files = _Files(tmp_path)
     st = _store(tmp_path, files=files)
+    st.set_hidden("bend_rear", True)                              # 색인은 이미 있다
+    st.set_hidden("bend_rear", False)
     files.fail_on = "index.json"                                  # recipe.json까지 쓰고 끊김
     with pytest.raises(OSError):
         st.add_version("mine", "rig", {"n": 1}, {}, "", None)
@@ -246,7 +264,7 @@ def test_missing_index_row_is_resumed_on_next_registration(tmp_path):
     assert st.add_version("mine", "rig", {"n": 2}, {}, "", None).rev == 2      # 이어 쓴다
     assert [v.rev for v in st.entry("mine").versions] == [1, 2] and st.content("mine", 1)["body"] == {"n": 1}
     st.add_version("comp_rear", "rig", {"n": 2}, {}, "", 2)
-    assert _index(tmp_path) == ["comp_rear", "mine"]
+    assert _index(tmp_path) == ["bend_rear", "comp_rear", "mine"]
 
 
 def test_broken_index_is_rebuilt_from_folders(tmp_path):
@@ -258,6 +276,35 @@ def test_broken_index_is_rebuilt_from_folders(tmp_path):
         assert [e.recipe_id for e in st.entries()][-2:] == ["m1", "m2"]
     st.add_version("m3", "rig", BODY, {}, "", None)
     assert _index(tmp_path) == ["m1", "m2", "m3"]
+
+
+def test_deleted_index_is_rebuilt_from_folders(tmp_path):
+    """색인 파일이 아예 없어져도 사용자 레시피는 목록에 남고, 다음 쓰기(갱신·숨기기)가 색인을 모두 담아 다시 쓴다."""
+    st = _store(tmp_path)
+    assert [e.recipe_id for e in st.entries()] == BUILTIN_IDS and list(tmp_path.iterdir()) == []      # 처음 쓰는 라이브러리
+    for rid in ("m1", "m2"):
+        st.add_version(rid, "rig", BODY, {}, "", None)
+    st.add_version("comp_rear", "rig", BODY, {}, "", 1)
+    (_dir(tmp_path) / "no_recipe").mkdir()                        # recipe.json이 없는 폴더는 레시피가 아니다
+    index = _dir(tmp_path) / "index.json"
+    for write in (lambda: st.add_version("m1", "rig", {"n": 2}, {}, "", 1), lambda: st.set_hidden("m2", True)):
+        index.unlink()
+        assert [e.recipe_id for e in st.entries()] == [*BUILTIN_IDS, "m1", "m2"] and not index.exists()
+        assert st.entry("m2").latest.rev == 1 and st.content("m2", 1)["body"] == BODY
+        assert _code(st.add_version, "m2", "rig", BODY, {}, "", None).code == ErrorCode.INVALID_INPUT      # 있는 ID다
+        write()
+        assert _index(tmp_path) == ["comp_rear", "m1", "m2"]
+
+
+def test_first_registration_cut_before_the_index_is_listed(tmp_path):
+    files = _Files(tmp_path)
+    st = _store(tmp_path, files=files)
+    files.fail_on = "index.json"                                  # 색인이 한 번도 없던 라이브러리
+    with pytest.raises(OSError):
+        st.add_version("mine", "rig", {"n": 1}, {}, "", None)
+    files.fail_on = ""
+    assert [e.recipe_id for e in st.entries()] == [*BUILTIN_IDS, "mine"]
+    assert st.add_version("mine", "rig", {"n": 2}, {}, "", 1).rev == 2 and _index(tmp_path) == ["mine"]
 
 
 # ---------------------------------------------------------------- 동시 등록·잠금

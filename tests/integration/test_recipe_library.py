@@ -115,6 +115,15 @@ def _seed(pc: Pc, *steps: float, kind: str = "rig") -> App:
     return app
 
 
+def _update_standin(pc: Pc, monkeypatch, old: bytes = b"", new: bytes = b"") -> None:  # noqa: ANN001
+    """프로그램이 내장 시험기 원본을 갱신한 것과 같게 한다(다음에 여는 앱부터). old → new = 내용도 바꿀 때."""
+    data = b"$ updated rig\n" + Path(bootstrap.STANDIN_RIG).read_bytes()
+    assert old in data
+    f = pc.tmp / "updated.k"
+    f.write_bytes(data.replace(old, new) if old else data)
+    monkeypatch.setattr(bootstrap, "STANDIN_RIG", f)
+
+
 def _state(app: App, kind: str, mid: str, pkg: str = A) -> str:
     return app.recipe_links.combo_status(kind, mid, pkg).state
 
@@ -342,6 +351,77 @@ def test_register_refuses_rig_missing_from_library(pc):
     assert _register(again, "rig", "comp_rear", "my_comp", new=True).rev == 1
 
 
+def test_register_refuses_a_method_confirmed_on_an_older_rig_source(pc, monkeypatch):
+    """확정한 뒤 시험기 원본(.k)이 바뀌면 조합은 확정 그대로지만, 그 원본의 시험기가 없어 아무도 못 불러오는 버전이 된다.
+    등록 전에 거절하고(쓰기 없음), 지금 원본으로 다시 확정하면 등록된다."""
+    app = _seed(pc, 1.0)
+    old = app.rig_recipes.method("comp_rear")
+    _update_standin(pc, monkeypatch)
+    app = pc.open("seed")
+    lib = app.recipe_library
+    before = pc.files()
+    st = lib.status("rig", "comp_rear")
+    assert _state(app, "rig", "comp_rear") == "확정" and st.state == "same" and not st.can_register
+    assert st.why.startswith(f"시험기 {SID}의 원본이 확정 뒤 바뀌었습니다") and "다시 확정한 뒤 등록하세요" in st.why
+    for rid, new in (("comp_rear", False), ("mine", True)):
+        assert lib.plan_register("rig", "comp_rear", rid, new).error == st.why
+        e = _raises(ErrorCode.INVALID_STATE, lambda rid=rid, new=new: lib.register("rig", "comp_rear", rid, new,
+                                                                                   None if new else 2))
+        assert e.message == st.why
+    assert pc.files() == before
+    with pytest.raises(MatfitError):                                      # [복사]는 저장 검사에 걸린다: 사유에 적지 않는다
+        app.rig_recipes.copy_method("comp_rear")
+    assert "[복사]" not in st.why
+    app.rigs.apply_config(replace(old.rig, rig_sha256=app.rigs.get(SID).model.sha256), SID)
+    _confirm(app, "rig", "comp_rear")
+    assert lib.status("rig", "comp_rear").can_register and _register(app, "rig", "comp_rear").rev == 3
+    [plan] = pc.project("p2").recipe_library.plan_load("rig", [LoadPick("comp_rear")], [A])
+    assert (plan.rev, plan.error, plan.warnings, plan.rig.source_changed) == (3, "", (), False)
+
+
+def test_register_uses_the_source_the_method_was_confirmed_on(pc, monkeypatch):
+    """프로젝트 복사본이 예전 원본을 갖고 있으면 그 원본의 전역 시험기 이름으로 등록한다(같은 ID의 지금 원본이 아니라)."""
+    app = pc.project("p1")
+    app.rigs.project.copy_from(app.fixture_library.builtin, SID, SID)     # 예전 프로젝트의 복사본
+    _load(app, "rig", "comp_rear")
+    _confirm(app, "rig", "comp_rear")
+    old = app.rigs.get(SID).model.sha256
+    _update_standin(pc, monkeypatch)
+    app = pc.open("p1")                                                   # 열 때 복사본이 라이브러리에 다른 이름으로 들어간다
+    twin = app.rigs.global_rig_id(SID)
+    assert twin not in (None, SID) and app.recipe_library.status("rig", "comp_rear").can_register
+    _register(app, "rig", "comp_rear", "mine", new=True)
+    body = json.loads((pc.lib / "test_recipes/mine/v0001.json").read_bytes())["body"]
+    assert (body["rig"]["rig_id"], body["rig"]["rig_sha256"]) == (twin, old)
+    [plan] = pc.project("p2").recipe_library.plan_load("rig", [LoadPick("mine")], [A])
+    assert (plan.error, plan.rig.rig_id, plan.rig.source_changed) == ("", twin, False)
+
+
+def test_register_refuses_when_the_rig_is_not_on_this_pc(pc, tmp_path):
+    app = pc.project("p1")
+    app.rigs.import_rig(app.standin_rig, "lab_rig")
+    assert app.recipe_library.load("rig", [LoadPick("comp_rear")], [A], rig_id="lab_rig")[0].error == ""
+    _confirm(app, "rig", "comp_rear")
+    app = Pc(tmp_path, "lib_away").open("p1")                             # 그 시험기가 없는 다른 PC에서 연 프로젝트
+    st = app.recipe_library.status("rig", "comp_rear")
+    assert not st.can_register and st.why == "시험기 lab_rig가 이 PC에 없습니다. 시험기 탭에서 먼저 등록하세요"
+    before = pc.files()
+    for rid, new in (("comp_rear", False), ("mine", True)):
+        assert app.recipe_library.plan_register("rig", "comp_rear", rid, new).error == st.why
+        _raises(ErrorCode.NOT_FOUND, lambda rid=rid, new=new: app.recipe_library.register(
+            "rig", "comp_rear", rid, new, None if new else 1))
+    assert pc.files() == before
+
+
+def test_reserved_name_is_refused_for_the_library_only(pc):
+    app = pc.project("p1")
+    _load(app, "bend", "bend3_std", method_id="con")                      # 프로젝트의 시험 레시피 ID 규칙은 그대로
+    _confirm(app, "bend", "con")
+    assert "Windows 예약 이름" in app.recipe_library.plan_register("bend", "con", "con", True).error
+    _raises(ErrorCode.INVALID_INPUT, lambda: app.recipe_library.register("bend", "con", "con", True, None))
+    assert not (pc.lib / "test_recipes").exists()
+
+
 # ---------------------------------------------------------------- 새 버전 알림·바꾸기
 
 @pytest.mark.parametrize("kind", ["bend", "rig"])
@@ -515,11 +595,109 @@ def test_rig_missing_on_this_pc(pc):
     lib = app.recipe_library
     before = pc.files(app.project_root)
     [bad, ok] = lib.plan_load("rig", [LoadPick("lab"), LoadPick("comp_rear", rev=1)], [A])
-    assert bad.rig.action == "missing" and bad.error == "시험기 lab_rig가 이 PC에 없습니다. 시험기 탭에서 먼저 등록하세요"
+    assert bad.rig.action == "missing" and not bad.rig.source_changed
+    assert bad.error == "시험기 lab_rig가 이 PC에 없습니다. 시험기 탭에서 먼저 등록하세요"
     assert ok.error == ""
     assert "시험기 none가" in lib.plan_load("rig", [LoadPick("comp_rear", rev=1)], [A], rig_id="none")[0].error
     assert lib.load("rig", [LoadPick("lab")], [A])[0].error == bad.error and pc.files(app.project_root) == before
     assert next(r for r in lib.recipes("rig") if r.entry.recipe_id == "lab").rig_id == "lab_rig"
+
+
+SOURCE_NOTE = f"시험기 {SID}의 원본이 등록 때와 달라졌습니다. 지금 원본으로 불러옵니다 — [미리보기]로 확인하세요"
+
+
+def test_recipe_of_an_updated_rig_loads_with_the_current_source(pc, monkeypatch):
+    """프로그램이 내장 시험기 원본을 갱신해도 등록한 레시피를 불러온다: 레시피 설정이 지금 원본에 맞으면 지금 원본으로
+    판정(적용·같음·고르기)을 이어 가고 경고를 단다."""
+    _seed(pc, 1.0)                                                        # v2: 시험기 설정(장착 중심)이 기본과 다르다
+    body = json.loads((pc.lib / "test_recipes/comp_rear/v0002.json").read_bytes())["body"]
+    _update_standin(pc, monkeypatch)
+
+    app = pc.project("p2")
+    lib, svc, pick = app.recipe_library, app.rig_recipes, LoadPick("comp_rear")
+    sha = app.rigs.get(SID).model.sha256
+    assert sha != body["rig"]["rig_sha256"]
+    [p] = lib.plan_load("rig", [pick], [A])
+    assert (p.error, p.rig.action, p.rig.source_changed, p.warnings) == ("", "apply", True, (SOURCE_NOTE,))
+    _load(app, "rig", "comp_rear")
+    rig = svc.method("comp_rear").rig
+    assert rig == app.rigs.get(SID).config and rig.rig_sha256 == sha
+    assert list(rig.interface.mount_center) == body["rig"]["interface"]["mount_center"]
+    assert [c.path for c in lib.status("rig", "comp_rear").changes] == ["rig.rig_sha256"]
+    [again] = lib.plan_load("rig", [pick], [A])                           # 같은 설정이 이미 있다
+    assert (again.rig.action, again.warnings) == ("same", (SOURCE_NOTE,))
+    assert lib.plan_load("rig", [LoadPick("comp_rear", rev=1)], [A])[0].warnings == ()       # 기본 레시피는 늘 지금 원본
+    _confirm(app, "rig", "comp_rear")
+    assert _register(app, "rig", "comp_rear").rev == 3                    # 지금 원본의 새 버전이 된다
+    assert lib.plan_load("rig", [pick], [A])[0].warnings == ()
+
+    v2 = LoadPick("comp_rear", rev=2)
+    for name, choice in (("p3", "add"), ("p4", "replace")):               # 다른 시험 레시피가 쓰면 고르기도 그대로
+        app = pc.project(name)
+        lib, svc = app.recipe_library, app.rig_recipes
+        _load(app, "rig", "comp_front")
+        _confirm(app, "rig", "comp_front")
+        [p] = lib.plan_load("rig", [replace(v2, rig_choice=choice)], [A])
+        assert (p.error, p.rig.action, p.warnings) == ("", "conflict", (SOURCE_NOTE,))
+        _load(app, "rig", "comp_rear", rev=2, rig_choice=choice)
+        rid = f"{SID}_2" if choice == "add" else SID
+        assert svc.method("comp_rear").rig == app.rigs.get(rid).config == replace(rig, rig_id=rid)
+        assert _state(app, "rig", "comp_front") == ("확정" if choice == "add" else "재확정 필요")
+        _confirm(app, "rig", "comp_rear")
+
+
+def test_recipe_that_does_not_fit_the_updated_rig_says_why(pc, monkeypatch):
+    """지금 원본에 레시피의 파트가 없으면 불러올 수 없다. 'PC에 없음'이 아니라 원본이 달라진 것이 사유다."""
+    _seed(pc, 1.0)
+    user = pc.project("p2")
+    _load(user, "rig", "comp_rear", rev=1)
+    _update_standin(pc, monkeypatch, b"10007", b"10017")                  # 파트 번호가 바뀐 새 원본
+    why = f"시험기 {SID}의 원본이 등록 때와 달라 이 레시피의 파트 역할을 쓸 수 없습니다"
+    app = pc.project("p3")
+    before = pc.files(app.project_root)
+    [bad, ok] = app.recipe_library.plan_load("rig", [LoadPick("comp_rear"), LoadPick("comp_rear", rev=1)], [A])
+    assert (bad.error, bad.rig.action, bad.rig.source_changed, bad.warnings, bad.checks) == (why, "unfit", True, (), ())
+    assert ok.error == "" and app.recipe_library.load("rig", [LoadPick("comp_rear")], [A])[0].error == why
+    assert pc.files(app.project_root) == before
+    assert pc.open("p2").recipe_library.plan_update("rig", "comp_rear").error == why
+
+
+def test_update_to_a_version_of_an_older_rig_source_warns(pc, monkeypatch):
+    user = pc.project("p2")
+    _load(user, "rig", "comp_rear")
+    _confirm(user, "rig", "comp_rear")
+    _seed(pc, 1.0)
+    _update_standin(pc, monkeypatch)
+    user = pc.open("p2")
+    lib = user.recipe_library
+    plan = lib.plan_update("rig", "comp_rear")
+    assert (plan.rev, plan.error, plan.rig.action, plan.warnings) == (2, "", "apply", (SOURCE_NOTE,))
+    assert plan.affected == (f"comp_rear--{A}",)
+    assert {c.path for c in plan.changes} == {"rig.rig_sha256", "rig.interface.mount_center", "chit.tip.diameter_mm"}
+    assert lib.update("rig", "comp_rear").error == "" and _state(user, "rig", "comp_rear") == "재확정 필요"
+    assert user.rig_recipes.method("comp_rear").rig == user.rigs.get(SID).config
+    _confirm(user, "rig", "comp_rear")
+    assert lib.plan_update("rig", "comp_rear", rev=1).warnings == ()
+
+
+def test_plan_names_the_recipes_whose_rig_setting_changes_too(pc):
+    """시험기 설정 바꾸기를 고르면 함께 바뀌는 다른 시험 레시피(확정하지 않은 것, 함께 고른 앞 레시피)를 계획에 싣는다."""
+    _seed(pc, 1.0, 2.0)
+    app = pc.project("p2")
+    lib = app.recipe_library
+    v2 = LoadPick("comp_rear", rev=2)
+    plans = lib.plan_load("rig", [LoadPick("comp_front"), replace(v2, rig_choice="replace")], [A])
+    assert [(p.rig.action, p.shared, p.affected) for p in plans] == \
+        [("same", (), ()), ("conflict", ("comp_front",), ())]
+    _load(app, "rig", "bend_front")                                       # 프로젝트에 있던 미확정 시험 레시피
+    picks = [LoadPick("comp_front"), replace(v2, rig_choice="replace"), LoadPick("comp_rear", rig_choice="replace")]
+    assert [p.shared for p in lib.plan_load("rig", picks, [A])] == \
+        [(), ("bend_front", "comp_front"), ("bend_front", "comp_front", "comp_rear")]
+    assert [p.shared for p in lib.plan_load("rig", [picks[0], v2], [A])] == [(), ()]      # 새 시험기로 추가하면 그대로다
+    _load(app, "rig", "comp_rear", rev=2, rig_choice="replace")
+    up = lib.plan_update("rig", "comp_rear", rig_choice="replace")
+    assert (up.rig.action, up.shared) == ("conflict", ("bend_front",))
+    assert lib.plan_update("rig", "comp_rear").shared == ()
 
 
 def test_same_source_under_another_name(pc, tmp_path):
@@ -742,6 +920,31 @@ def test_project_opened_on_pc_without_the_library(pc, tmp_path):
     st = away.recipe_library.status("rig", "comp_rear")
     assert (st.state, st.latest_rev, st.newer) == ("unknown", 0, False)
     assert away.recipe_library.plan_update("rig", "comp_rear").error
+
+
+def test_status_tells_unreadable_library_from_missing_version(pc, tmp_path, monkeypatch):
+    """라이브러리를 읽지 못한 것은 사유를 달아, 이 PC에 그 레시피·버전이 없는 것과 구분한다."""
+    app = _seed(pc, 1.0)
+    lib = app.recipe_library
+    assert lib.status("rig", "comp_rear").error == ""
+    f = pc.lib / "test_recipes/comp_rear/recipe.json"
+    good = f.read_bytes()
+    f.write_text("{", encoding="utf-8")
+    st = lib.status("rig", "comp_rear")
+    assert st.state == "unknown" and "손상" in st.error
+    f.write_bytes(good)
+    with monkeypatch.context() as mp:
+        def denied(*_a):  # noqa: ANN002, ANN202
+            raise PermissionError(13, "거부됨")
+        mp.setattr(lib._store, "entry", denied)  # noqa: SLF001
+        st = lib.status("rig", "comp_rear")
+        assert st.state == "unknown" and "라이브러리 폴더" in st.error and "거부됨" in st.error
+    away = Pc(tmp_path, "lib_away").open("seed").recipe_library          # v2가 없는 PC, 레시피가 없는 PC, 다른 시험의 레시피
+    m = app.rig_recipes.method("comp_rear")
+    for ref in (m.library_ref, "gone@3:0123456789ab", "bend3_std@1:0123456789ab"):
+        app.recipe_links.save_method("rig", replace(m, library_ref=ref))
+        st = away.status("rig", "comp_rear")
+        assert (st.state, st.error) == ("unknown", ""), ref
 
 
 def test_status_of_builtin_ignores_rig_setting_but_register_keeps_it(pc):

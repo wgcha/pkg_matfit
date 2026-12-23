@@ -38,6 +38,7 @@ from ap_pkg_matfit.application.rig_service import section_force
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, chit_model as cm, combo_model as km, theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -52,7 +53,6 @@ from ap_pkg_matfit.ui.pages.test_panel import (FIELD_WIDTH, CheckRow, PanelConte
                                                fmt_value, load_tab_widgets, pkg_step_or_todo, say)
 from ap_pkg_matfit.ui.view_models import describe_error
 
-STANDIN_ID = "chit_standin"
 KIND = cm.RIG_LINK_KIND                 # 이 패널이 다루는 시험 레시피 연결 종류("rig")
 PART_COLUMNS = ("PID", "이름", "요소", "절점", "외곽 상자(bbox) [mm]", "출처", "역할")
 C_ROLE = len(PART_COLUMNS) - 1
@@ -782,12 +782,12 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
     def use_standin(self) -> bool:
         """내장 대역 시험기(`App.standin_rig`). 이미 가져왔으면 그것을 고른다."""
         assert self.rigs is not None
-        if any(r.model.rig_id == STANDIN_ID for r in self.rigs.list()):
-            self.select_rig(STANDIN_ID)
+        if any(r.model.rig_id == STANDIN_RIG_ID for r in self.rigs.list()):
+            self.select_rig(STANDIN_RIG_ID)
             self.show_tab("rig")
-            self._say(f"대역 시험기 {STANDIN_ID}(이미 가져옴)", "success")
+            self._say(f"대역 시험기 {STANDIN_RIG_ID}(이미 가져옴)", "success")
             return True
-        return self.import_rig(str(self._app.standin_rig), STANDIN_ID)
+        return self.import_rig(str(self._app.standin_rig), STANDIN_RIG_ID)
 
     def current_rig(self) -> Any:
         rid = self.rig_combo.currentData()
@@ -1670,5 +1670,5 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         return self._diagram_widgets.get(id(widget))
 
 
-__all__ = ["ChitPanel", "STANDIN_ID"]
+__all__ = ["ChitPanel"]
 

@@ -4,16 +4,21 @@
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton, QWidget
 
+import ap_pkg_matfit.bootstrap as bootstrap
+from ap_pkg_matfit.application import recipe_library_store as store
 from ap_pkg_matfit.application.recipe_library import LoadPick, LoadResult
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.infrastructure.files.project_lock import OsProjectLock
 from ap_pkg_matfit.ui import recipe_library_model as rm
 from ap_pkg_matfit.ui.pages import recipe_library_dialogs as rd
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
@@ -32,10 +37,26 @@ class Ui:
 
     def __init__(self, tmp_path, kind: str) -> None:
         self.kind, self.mid, self.recipe = kind, METHOD[kind], RECIPE[kind]
-        self.app = make_combo_project(tmp_path, cases=False, chit=kind == "rig").app()
-        self.lib = self.app.recipe_library
-        self.svc = self.app.bend_recipes if kind == "bend" else self.app.rig_recipes
+        self.project = make_combo_project(tmp_path, cases=False, chit=kind == "rig")
         self.panel = None
+        self.reopen()
+
+    def reopen(self) -> None:
+        """프로젝트를 새로 연다(프로그램을 다시 켠 것과 같다)."""
+        self.app = self.project.app()
+        self.lib = self.app.recipe_library
+        self.svc = self.app.bend_recipes if self.kind == "bend" else self.app.rig_recipes
+
+    @property
+    def library_root(self) -> Path:
+        return Path(self.app.fixture_library.files.root)
+
+    def update_standin(self, tmp_path, monkeypatch) -> None:  # noqa: ANN001
+        """프로그램이 내장 시험기 원본을 갱신한 뒤 다시 켠 것과 같다."""
+        f = tmp_path / "updated.k"
+        f.write_bytes(b"$ updated rig\n" + Path(bootstrap.STANDIN_RIG).read_bytes())
+        monkeypatch.setattr(bootstrap, "STANDIN_RIG", f)
+        self.reopen()
 
     def open(self):  # noqa: ANN201
         if self.kind == "rig":
@@ -155,6 +176,23 @@ def test_bar_states_and_register_button(ui):
     p.show_library_method(ui.mid)
     assert bar.text == f"라이브러리 {ui.recipe} v9에서 불러옴 (이 PC 라이브러리에 같은 버전 없음)"
     assert not bar.update_btn.isVisible()
+
+
+def test_bar_tells_unreadable_library_from_missing_version(ui):
+    """라이브러리 파일을 읽지 못한 것은 '같은 버전 없음'이 아니라 사유를 보인다."""
+    ui.publish()
+    ui.load()
+    p = ui.open()
+    p.show_library_method(ui.recipe)
+    f = ui.library_root / "test_recipes" / ui.recipe / "recipe.json"
+    f.write_text("{", encoding="utf-8")
+    p.reload_project()
+    assert ui.bar.text.startswith(f"라이브러리 {ui.recipe} v2에서 불러옴 (이 PC 라이브러리를 읽지 못함: ")
+    assert "손상" in ui.bar.text and rm.UNKNOWN_TEXT not in ui.bar.text and ui.bar.tone == "warning"
+    f.unlink()                                                  # 레시피 폴더와 색인까지 없으면 이 PC에 없는 버전이다
+    (ui.library_root / "test_recipes" / "index.json").unlink()
+    p.reload_project()
+    assert ui.bar.text == f"라이브러리 {ui.recipe} v2에서 불러옴 {rm.UNKNOWN_TEXT}" and ui.bar.tone == ""
 
 
 def test_bar_without_method(ui):
@@ -426,12 +464,98 @@ def test_load_from_panel_saves_the_edit_first(ui):
     assert ui.friction() == 0.25 and not p.unsaved
 
 
-def test_rig_combo_defaults_to_the_rig_tab(rig_ui):
-    p = rig_ui.open()
+@pytest.fixture
+def two_rigs(rig_ui, tmp_path):
+    """시험기가 둘(대역 시험기와, 내용이 다른 rig_b)인 프로젝트."""
+    f = tmp_path / "rig_b.k"
+    f.write_bytes(b"$ rig b\n" + Path(rig_ui.app.standin_rig).read_bytes())
+    rig_ui.app.rigs.import_rig(f, "rig_b")
+    return rig_ui
+
+
+@pytest.mark.parametrize("rig", ["rig_b", RIG])
+def test_rig_combo_defaults_to_the_rig_tab(two_rigs, rig):
+    """불러오기 창의 시험기는 시험기 탭에서 고른 것이 기본이고, 기본 레시피는 그 시험기로 불러온다."""
+    p = two_rigs.open()
+    p.show_tab("rig")
+    p.select_rig("rig_b")                                       # 처음에는 시험 레시피의 시험기가 골라져 있다
+    p.select_rig(rig)
     seen = []
-    p.run_library_dialog = lambda d: seen.append((d.rig_id(), d.rig_combo.count(), d.rig_combo.isEnabled()))
-    rig_ui.bar.load_btn.click()
-    assert seen == [(p.rig_combo.currentData(), p.rig_combo.count(), True)]
+
+    def drive(d):  # noqa: ANN001, ANN202
+        ids = [d.rig_combo.itemData(i) for i in range(d.rig_combo.count())]
+        seen.append((d.rig_id(), ids, d.rig_combo.isEnabled()))
+        d.set_picked("comp_rear")
+        d.submit()
+    p.run_library_dialog = drive
+    two_rigs.bar.load_btn.click()
+    assert seen == [(rig, [RIG, "rig_b"], True)]
+    assert two_rigs.method("comp_rear").rig.rig_id == rig
+
+
+def test_pending_interface_edit_is_saved_before_the_dialog_opens(two_rigs):
+    """시험기 탭에서 고친 뒤 자동 저장을 기다리는 값(인터페이스)은 창을 열기 전에 저장되고, 불러온 레시피에도 들어간다."""
+    p = two_rigs.open()
+    p.show_tab("rig")
+    p.select_rig("rig_b")
+    old = two_rigs.app.rigs.get("rig_b").config.interface.mount_center
+    p.center_spins[2].setValue(old[2] + 1.5)
+    want = p.center_spins[2].value()
+    saved = lambda: two_rigs.app.rigs.get("rig_b").config.interface.mount_center[2]  # noqa: E731
+    assert p.interface_pending and saved() == old[2] and not two_rigs.bar.register_btn.isEnabled()
+    seen = []
+
+    def drive(d):  # noqa: ANN001, ANN202
+        seen.append((d.rig_id(), p.interface_pending, saved()))
+        d.set_picked("comp_rear")
+        d.submit()
+    p.run_library_dialog = drive
+    two_rigs.bar.load_btn.click()
+    assert seen == [("rig_b", False, pytest.approx(want))] and want != old[2]
+    assert two_rigs.method("comp_rear").rig.interface.mount_center[2] == pytest.approx(want)
+    assert two_rigs.app.rigs.get(RIG).config.interface.mount_center[2] != pytest.approx(want)    # 다른 시험기는 그대로
+
+
+def test_load_dialog_warns_when_the_rig_source_changed(rig_ui, tmp_path, monkeypatch):
+    rig_ui.publish()
+    rig_ui.update_standin(tmp_path, monkeypatch)
+    d = _load_dialog(rig_ui)
+    d.show()
+    for rid in ("comp_front", "bend_front", "bend_rear", "comp_rear"):
+        d.set_picked(rid)
+    note = f"comp_rear: 시험기 {RIG}의 원본이 등록 때와 달라졌습니다. 지금 원본으로 불러옵니다 — [미리보기]로 확인하세요"
+    assert d.notes.isVisible() and note in d.notes.text().splitlines()
+    assert d.load_btn.text() == "불러오기 (4)" and d.submit()
+    assert rig_ui.method("comp_rear").rig.rig_sha256 == rig_ui.app.rigs.get(RIG).model.sha256
+
+
+def test_register_reason_for_an_updated_rig_leads_to_a_registration(rig_ui, tmp_path, monkeypatch, pump):
+    """확정 뒤 시험기 원본이 바뀌면 등록이 꺼진다. 사유에 적은 순서대로 하면 같은 값으로 다시 확정되어 등록할 수 있다."""
+    u = rig_ui
+    u.set_friction(0.1)
+    u.confirm(pkgs=("pkg_a", "pkg_b"))
+    u.update_standin(tmp_path, monkeypatch)
+    p = u.open()
+    before = u.method()
+    tip = u.bar.register_btn.toolTip()
+    assert not u.bar.register_btn.isEnabled() and f"시험기 {RIG}의 원본이 확정 뒤 바뀌었습니다" in tip
+    assert "값을 하나 바꿔 [미리보기]" in tip and "원래 값으로 되돌려 [시험 레시피 확정]" in tip
+    assert not p.confirm_btn.isEnabled() and p.copy_method() is None        # 그냥 다시 확정하거나 [복사]할 수는 없다
+    p.show_tab("jig")
+    u.fs_spin.setValue(0.15)
+    p.generate_btn.click()
+    assert pump(lambda: not p.task_busy(), 60)
+    u.fs_spin.setValue(0.1)
+    assert p.confirm_btn.isEnabled()
+    p.confirm_btn.click()
+    assert pump(lambda: not p.task_busy(), 60)
+    pump(lambda: False, 0.05)
+    after = u.method()
+    assert after.chit == before.chit and after.rig == u.app.rigs.get(RIG).config != before.rig
+    assert u.bar.register_btn.isEnabled(), u.bar.register_btn.toolTip()
+    p.run_library_dialog = lambda d: (d.set_new("mine"), d.submit())
+    u.bar.register_btn.click()
+    assert u.lib.versions("mine")[-1].rev == 1 and u.bar.text == "라이브러리 mine v1"
 
 
 def _clash(u: Ui) -> rd.RecipeLoadDialog:
@@ -476,6 +600,26 @@ def test_load_rig_conflict_replace_asks_with_the_combos(rig_ui):
     n = d.table.rowCount()
     d.set_picked("my_rear", False)
     assert d.rig_choice("my_rear") is None and d.table.rowCount() <= n
+
+
+def test_rig_choice_row_names_the_recipes_changed_along(rig_ui):
+    """[지금 시험기 설정 바꾸기]를 고르면 그 줄에 함께 바뀌는 다른 시험 레시피(확정하지 않은 것, 함께 고른 앞 레시피)를
+    보인다."""
+    d = _clash(rig_ui)
+    rig_ui.app.recipe_links.save_method("rig", replace(rig_ui.method(), method_id="draft_one"))        # 확정하지 않은 것
+    d.refresh()
+    d.set_picked("my_rear", False)
+    for rid in ("comp_front", "my_rear"):
+        d.set_picked(rid)
+    w = d.rig_choice("my_rear")
+    assert "함께 바뀝니다" not in w.reason.text()               # 새 시험기로 추가하면 바뀌는 것이 없다
+    d.set_rig_choice("my_rear", "replace")
+    assert "시험 레시피 chit_rear, draft_one, comp_front의 시험기 설정도 함께 바뀝니다." in w.reason.text().splitlines()
+    assert "다시 확정해야 하는 조합 1개: chit_rear × pkg_a" in w.reason.text()
+    d.set_picked("comp_front", False)
+    assert "시험 레시피 chit_rear, draft_one의 시험기 설정도 함께 바뀝니다." in d.rig_choice("my_rear").reason.text()
+    d.set_rig_choice("my_rear", "add")
+    assert "함께 바뀝니다" not in d.rig_choice("my_rear").reason.text()
 
 
 # ---------------------------------------------------------------- 등록
@@ -558,7 +702,53 @@ def test_register_conflict_recomputes_and_stays_open(ui):
     assert d.submit() and d.registered.rev == 3
 
 
+@contextmanager
+def _library_lock_held(root: Path):  # noqa: ANN202
+    """다른 창(프로세스)이 라이브러리 쓰기 잠금을 쥔 동안."""
+    held, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with OsProjectLock(root, "gui", store.LOCK_REL).hold(5.0):
+            held.set()
+            done.wait(30)
+    t = threading.Thread(target=hold)
+    t.start()
+    try:
+        assert held.wait(10)
+        yield
+    finally:
+        done.set()
+        t.join(30)
+
+
+def test_register_while_another_window_writes_asks_to_wait(ui, monkeypatch):
+    """잠금 시간 초과는 '잠시 뒤 다시'로 알린다. 새 버전이 생긴 것이 아니므로 다시 비교했다고 하지 않는다."""
+    monkeypatch.setattr(store, "LOCK_TIMEOUT_S", 0.1)
+    ui.confirm()
+    d = rd.RecipeRegisterDialog(ui.lib, ui.kind, ui.mid)
+    d.show()
+    d.set_new("mine")
+    with _library_lock_held(ui.library_root):
+        assert not d.submit() and d.isVisible() and d.registered is None
+        assert d.message.text() == "다른 창에서 라이브러리를 쓰는 중입니다. 잠시 뒤 다시 누르세요."
+    assert d.register_btn.isEnabled() and d.submit() and d.registered.rev == 1
+
+
 # ---------------------------------------------------------------- 새 버전으로 바꾸기
+
+def test_update_dialog_warns_when_the_rig_source_changed(rig_ui, tmp_path, monkeypatch):
+    rig_ui.load()
+    rig_ui.publish()
+    rig_ui.update_standin(tmp_path, monkeypatch)
+    d = rd.RecipeUpdateDialog(rig_ui.lib, "rig", "comp_rear")
+    d.show()
+    assert d.notes.isVisible() and d.notes.text() == \
+        f"시험기 {RIG}의 원본이 등록 때와 달라졌습니다. 지금 원본으로 불러옵니다 — [미리보기]로 확인하세요"
+    assert ("시험기 파일" in {t[0] for t in d.table.texts()}) and d.submit()
+    d = rd.RecipeUpdateDialog(rig_ui.lib, "rig", "comp_rear", rev=1)
+    d.show()
+    assert not d.notes.isVisible()
+
 
 def test_update_to_the_new_version_from_panel(ui):
     ui.load()

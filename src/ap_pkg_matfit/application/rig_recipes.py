@@ -33,7 +33,7 @@ from ap_pkg_matfit.domain.geometry import PackageSpec
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
 from ap_pkg_matfit.domain.refs import ArtifactRef
-from ap_pkg_matfit.domain.rig import PART_ROLES, RigConfig, RigPart, RigScene
+from ap_pkg_matfit.domain.rig import RigConfig, RigPart, RigScene, rig_config_issues
 from ap_pkg_matfit.domain.rig_surface import boundary_scene
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -816,29 +816,11 @@ class RigRecipeService:
         """초안·방법 검사 오류(역할·rig → 패키지·validate_chit → ID 기저 순). package_id None = PKG 검사 생략(방법).
         rig가 없으면 NOT_FOUND."""
         rec = self._rigs.get(cfg.rig_id)
-        issues: list[Issue] = []
+        issues = [replace(i, path=f"rig.{i.path}") for i in rig_config_issues(rec.model, cfg)]
 
         def bad(path: str, msg: str) -> None:
             issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
 
-        if cfg.rig_sha256 != rec.model.sha256:
-            bad("rig.rig_sha256", "초안의 rig 해시가 가져온 rig 원본과 다르다")
-        pids = sorted(p.pid for p in rec.model.parts)
-        role_pids = [pid for pid, _ in cfg.roles]
-        if sorted(role_pids) != pids or len(set(role_pids)) != len(role_pids):
-            bad("rig.roles", "역할은 rig의 모든 PID를 정확히 한 번씩 가져야 한다")
-        roles = dict(cfg.roles)
-        for pid, role in cfg.roles:
-            if role not in PART_ROLES:
-                bad(f"rig.roles.{pid}", f"알 수 없는 역할: {role!r}")
-        mount = cfg.interface.mount_pid
-        if roles.get(mount) != "fixed":
-            bad("rig.interface.mount_pid", f"장착 파트 {mount}는 rig의 fixed 파트여야 한다")
-        f = cfg.interface.force
-        if f.contact == "rig" and f.entity_id not in {c.cid for c in rec.model.contacts}:
-            bad("rig.interface.force.entity_id", f"rig에 없는 접촉 cid: {f.entity_id}")
-        if f.contact == "section" and roles.get(f.entity_id) != "fixed":
-            bad("rig.interface.force.entity_id", f"단면 센서 파트 {f.entity_id}는 rig의 fixed 파트여야 한다")
         pkg = None
         if package_id is not None:
             pkg = self._projects.load().package(package_id)

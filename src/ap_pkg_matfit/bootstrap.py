@@ -44,6 +44,7 @@ from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.verify_service import VerifyService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.agent_settings import (
@@ -89,9 +90,8 @@ from ap_pkg_matfit.worker import WorkerRuntime
 
 _log = logging.getLogger(__name__)
 
-STANDIN_RIG_ID = "chit_standin"
 AGENT_CREATED_REL = "agent/created.json"  # 에이전트가 만든 프로젝트 출처(§9.11)
-STANDIN_RIG = Path(__file__).resolve().parent / "resources" / "rigs" / "chit_standin" / "rig.k"
+STANDIN_RIG = Path(__file__).resolve().parent / "resources" / "rigs" / STANDIN_RIG_ID / "rig.k"
 
 
 class _SystemClock:

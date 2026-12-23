@@ -71,6 +71,28 @@ def test_bar_text_same_number_new_builtin_and_unreadable_library():
     assert bad.plain == "라이브러리를 읽지 못했습니다 — 폴더를 열 수 없음 <x>" and "&lt;x&gt;" in bad.rich
 
 
+def test_bar_text_unknown_with_a_reason_is_not_a_missing_version():
+    st = dataclasses.replace(_status("unknown"), error="파일이 손상됐습니다 <x>")
+    t = rm.bar_text(st, True, "rig")
+    assert t.plain == "라이브러리 comp_rear v2에서 불러옴 (이 PC 라이브러리를 읽지 못함: 파일이 손상됐습니다 <x>)"
+    assert (t.tone, t.tip) == ("warning", st.error) and "&lt;x&gt;" in t.rich
+
+
+def test_register_error_text_by_reason():
+    def conflict(reason: str) -> MatfitError:
+        return MatfitError(ErrorCode.CONFLICT, "그 사이 v4가 등록됐습니다", detail=(("reason", reason),))
+    assert rm.register_error_text(conflict("newer_version")) == \
+        "그 사이 v4가 등록됐습니다 — 최신 버전과 다시 비교했습니다. 확인하고 다시 누르세요."
+    assert rm.register_error_text(conflict("lock_timeout")) == \
+        "다른 창에서 라이브러리를 쓰는 중입니다. 잠시 뒤 다시 누르세요."
+    assert rm.register_error_text(conflict("other")) == "그 사이 v4가 등록됐습니다"
+
+
+def test_shared_text():
+    assert rm.shared_text(()) == ""
+    assert rm.shared_text(("a", "b")) == "시험 레시피 a, b의 시험기 설정도 함께 바뀝니다."
+
+
 def test_register_button_reason_order():
     ok = _status()
     assert rm.register_state(ok, True, False, False) == (True, rm.REGISTER_TIP)

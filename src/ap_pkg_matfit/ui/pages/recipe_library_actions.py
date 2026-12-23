@@ -120,9 +120,9 @@ class RecipeLibraryActions:
     def load_from_library(self) -> bool:
         """[불러오기]: 화면 편집을 저장하고 창에서 고른 레시피를 새 시험 레시피로 가져온다. 첫 레시피를 고르고 '케이스별 하중'
         탭을 연다."""
+        rigs, rig = self.library_rigs()                  # 먼저 읽는다: 편집을 저장하면 시험기 선택이 지금 방법의 것으로 돌아간다
         if not self._library_ready("라이브러리에서 불러오기"):
             return False
-        rigs, rig = self.library_rigs()
         dlg = RecipeLoadDialog(self._library, self._library_kind, rigs, rig, self.library_subject, self)
         self.run_library_dialog(dlg)
         results = dlg.results

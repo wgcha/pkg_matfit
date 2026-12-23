@@ -25,6 +25,7 @@ NO_VALUE = "없음"
 NO_METHOD_TEXT = "라이브러리에서 표준 시험 레시피를 불러올 수 있습니다."
 NO_REF_TEXT = "라이브러리에 없는 시험 레시피"
 UNKNOWN_TEXT = "(이 PC 라이브러리에 같은 버전 없음)"
+UNREADABLE_TEXT = "이 PC 라이브러리를 읽지 못함"
 UNSAVED_WHY = "저장하지 않은 값이 있습니다. 먼저 확정하세요."
 BUSY_WHY = "작업이 끝나면 쓸 수 있습니다."
 REGISTER_TIP = "확정한 이 시험 레시피의 조건을 라이브러리에 등록합니다(PKG 형상과 하중은 넣지 않습니다)."
@@ -59,6 +60,19 @@ def error_text(exc: BaseException) -> str:
     return " / ".join([exc.message, *more])
 
 
+LOCKED_TEXT = "다른 창에서 라이브러리를 쓰는 중입니다. 잠시 뒤 다시 누르세요."
+COMPARED_AGAIN = "최신 버전과 다시 비교했습니다. 확인하고 다시 누르세요."
+
+
+def register_error_text(exc: BaseException) -> str:
+    """등록 실패 글: 라이브러리 잠금을 못 잡은 것(기다렸다 다시 누르면 된다)과 그 사이 새 버전이 생긴 것(비교가 바뀌었으니
+    보고 다시 누른다)을 구분한다. 둘 다 CONFLICT라 detail의 reason을 본다."""
+    reason = dict(exc.detail).get("reason", "") if isinstance(exc, MatfitError) else ""
+    if reason == "lock_timeout":
+        return LOCKED_TEXT
+    return f"{error_text(exc)} — {COMPARED_AGAIN}" if reason == "newer_version" else error_text(exc)
+
+
 def bar_text(status: Any, has_method: bool, kind: str = "", error: str = "") -> BarText:
     """상태(`LibraryStatus`) → 상태 줄. `error` = 라이브러리를 읽지 못한 사유(그때는 사유만 보인다)."""
     if error:
@@ -77,8 +91,10 @@ def bar_text(status: Any, has_method: bool, kind: str = "", error: str = "") -> 
         rich += f" · 바뀐 값 <b>{n}개</b>"
         tone, tip = "info", changes_tip(kind, status.changes)
     elif status.state == "unknown":
-        plain += f"에서 불러옴 {UNKNOWN_TEXT}"
-        rich += f"에서 불러옴 {html.escape(UNKNOWN_TEXT)}"
+        why = f"({UNREADABLE_TEXT}: {status.error})" if status.error else UNKNOWN_TEXT
+        plain += f"에서 불러옴 {why}"
+        rich += f"에서 불러옴 {html.escape(breakable(why))}"
+        tone, tip = ("warning", status.error) if status.error else ("", "")
     newer = None
     if status.newer:
         newer = int(status.latest_rev)
@@ -379,6 +395,11 @@ def affected_text(affected: Sequence[str]) -> str:
     return f"다시 확정해야 하는 조합 {len(affected)}개: {', '.join(map(combo_text, affected))}"
 
 
+def shared_text(methods: Sequence[str]) -> str:
+    """시험기 설정이 함께 바뀌는 다른 시험 레시피 한 줄(확정하지 않은 것·함께 고른 것도. 없으면 "")."""
+    return f"시험 레시피 {', '.join(methods)}의 시험기 설정도 함께 바뀝니다." if methods else ""
+
+
 ADD_RIG = "새 시험기로 추가"
 
 
@@ -416,9 +437,10 @@ def load_summary(results: Sequence[Any]) -> tuple[str, str]:
     return text, ("success" if not bad else "warning" if ok else "danger")
 
 
-__all__ = ["ADD_RIG", "BUSY_WHY", "BarText", "ChangeLine", "CheckText", "DAMAGED", "JIG_MATERIALS", "LOAD_TIP",
-           "NO_METHOD_TEXT", "NO_REF_TEXT", "NO_VALUE", "REGISTER_TIP", "RIG_LABELS", "UNKNOWN_TEXT", "UNSAVED_WHY",
-           "VALUE_LABELS", "ValueLabel", "affected_text", "bar_text", "breakable", "change_line", "change_lines",
-           "changes_tip", "check_lines", "combo_text", "error_text", "find_label", "line_text", "load_summary",
-           "origin_text", "register_state", "replace_rig", "rig_apply_text", "rig_change_lines", "rig_diff_text",
-           "value_text", "version_text"]
+__all__ = ["ADD_RIG", "BUSY_WHY", "BarText", "COMPARED_AGAIN", "ChangeLine", "CheckText", "DAMAGED", "JIG_MATERIALS",
+           "LOAD_TIP", "LOCKED_TEXT", "NO_METHOD_TEXT", "NO_REF_TEXT", "NO_VALUE", "REGISTER_TIP", "RIG_LABELS",
+           "UNKNOWN_TEXT", "UNREADABLE_TEXT", "UNSAVED_WHY", "VALUE_LABELS", "ValueLabel", "affected_text", "bar_text",
+           "breakable", "change_line", "change_lines", "changes_tip", "check_lines", "combo_text", "error_text",
+           "find_label", "line_text", "load_summary", "origin_text", "register_error_text", "register_state",
+           "replace_rig", "rig_apply_text", "rig_change_lines", "rig_diff_text", "shared_text", "value_text",
+           "version_text"]

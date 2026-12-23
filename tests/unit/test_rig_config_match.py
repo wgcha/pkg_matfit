@@ -12,7 +12,7 @@ from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs
 from ap_pkg_matfit.application.rig_service import RigService
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.recipe_library import ValueChange
-from ap_pkg_matfit.domain.rig import RigConfig
+from ap_pkg_matfit.domain.rig import RigConfig, rig_config_issues
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO
 
@@ -81,8 +81,8 @@ def test_match_same_apply_conflict_missing_without_writing(env):
                          ValueChange("interface.force.sign", sign, -sign))
     c = env.rigs.match_config(want, {SID})
     assert (c.action, c.rig_id, c.current, c.changes) == ("conflict", SID, cur, m.changes)
-    m = env.rigs.match_config(replace(want, rig_sha256="0" * 64), ())
-    assert (m.action, m.rig_id, m.current, m.changes) == ("missing", SID, None, ())
+    m = env.rigs.match_config(replace(want, rig_id="gone", rig_sha256="0" * 64), ())
+    assert (m.action, m.rig_id, m.current, m.changes, m.source_changed) == ("missing", "gone", None, (), False)
     assert env.snapshot() == before
 
 
@@ -94,10 +94,47 @@ def test_match_ignores_rig_id_and_finds_same_source_under_another_name(env):
     assert (m.action, m.rig_id) == ("apply", SID) and not any("rig_id" in c.path for c in m.changes)
 
 
-def test_match_same_id_with_other_source_is_missing(env):
+def test_match_same_id_with_other_source_that_does_not_fit_is_unfit(env):
+    """같은 ID 시험기의 원본이 바뀌었고 파트가 다르면 쓸 수 없다. '이 PC에 없음'(missing)과 구분한다."""
     env.lib.register("rig", FULL_RIG, "rig_a")
     want = replace(env.rigs.get(SID).config, rig_id="rig_a", rig_sha256="1" * 64)
-    assert env.rigs.match_config(want, ()).action == "missing"
+    m = env.rigs.match_config(want, ())
+    assert (m.action, m.rig_id, m.current, m.changes, m.source_changed) == \
+        ("unfit", "rig_a", env.rigs.get("rig_a").config, (), True)
+
+
+def test_match_uses_the_current_source_when_the_same_rig_was_updated(env, tmp_path):
+    """같은 ID 시험기의 원본만 바뀌었으면(내장 시험기 갱신) 설정이 지금 원본에 맞는지 보고 지금 원본으로 판정한다."""
+    old = env.rigs.get(SID).config
+    old_copy = env.rigs.add_variant(_bump(old, 5.0), SID)                 # 예전 원본을 가진 프로젝트 복사본
+    new = tmp_path / "new.k"
+    new.write_bytes(b"$ updated\n" + STANDIN.read_bytes())
+    env.lib.ensure_builtin(SID, new)
+    cur = env.rigs.get(SID).config
+    assert cur.rig_sha256 != old.rig_sha256 and replace(cur, rig_sha256=old.rig_sha256) == old
+    m = env.rigs.match_config(old, ())                                    # 예전 원본이 아직 있으면 그것을 쓴다
+    assert (m.action, m.rig_id, m.source_changed) == ("apply", old_copy.model.rig_id, False)
+    env.rigs.drop_variant(old_copy.model.rig_id)
+    before = env.snapshot()
+    m = env.rigs.match_config(old, {SID})
+    assert (m.action, m.rig_id, m.current, m.changes, m.source_changed) == ("same", SID, cur, (), True)
+    want = _flip(old)
+    for in_use, action in (((), "apply"), ({SID}, "conflict")):
+        for rigs in (env.rigs, env.rigs.trial()):
+            m = rigs.match_config(want, in_use)
+            assert (m.action, m.rig_id, m.current, m.source_changed) == (action, SID, cur, True)
+            assert {c.path for c in m.changes} == {f"roles.{_spare(old)}", "interface.force.sign"}
+    mount, spare = old.interface.mount_pid, _spare(old)                   # 지금 원본에 맞지 않는 설정
+    force = old.interface.force
+    for bad in (replace(old, roles=old.roles[1:]), replace(old, roles=(*old.roles[1:], (999999, "fixed"))),
+                replace(old, roles=tuple((p, "drop" if p == mount else r) for p, r in old.roles)),
+                replace(old, interface=replace(old.interface, force=replace(force, contact="rig", entity_id=987))),
+                replace(old, roles=tuple((p, "drop" if p == spare else r) for p, r in old.roles),
+                        interface=replace(old.interface, force=replace(force, contact="section", entity_id=spare)))):
+        assert env.rigs.match_config(bad, ()).action == "unfit"
+        assert rig_config_issues(env.rigs.get(SID).model, replace(bad, rig_sha256=cur.rig_sha256))
+    assert env.rigs.match_config(replace(old, rig_id="other_pc_name"), ()).action == "missing"
+    assert env.snapshot() == before
 
 
 def test_match_prefers_same_id_then_list_order(env):
@@ -306,6 +343,30 @@ def test_drop_variant_frees_the_name_and_global_config_ignores_project_changes(e
     _raises(ErrorCode.INVALID_INPUT, lambda: env.rigs.drop_variant(SID))        # 전역 시험기는 지우지 않는다
     env.rigs.project.import_rig(FULL_RIG, "only_here")
     assert env.rigs.global_config("only_here") is None
+
+
+@pytest.mark.parametrize("fail_at", ["rig.k", "includes/part.k", "rig.json", "index.json"])
+def test_add_variant_undoes_a_half_finished_copy(env, monkeypatch, tmp_path, fail_at):
+    """사본을 복사하다 실패하면(디스크 부족 등) 어디서 끊겼든 폴더와 목록에 남기지 않고, 다시 하면 같은 이름을 쓴다."""
+    part, main = tmp_path / "part.k", tmp_path / "with_include.k"
+    part.write_bytes(b"*KEYWORD\n*END\n")
+    main.write_bytes(FULL_RIG.read_bytes().replace(b"*KEYWORD", b"*KEYWORD\n*INCLUDE\npart.k", 1))
+    env.lib.register("rig", main, "rig_a", (part,))
+    cur = env.rigs.get("rig_a").config
+    before, real, hit = env.snapshot(), LocalProjectFiles.write_bytes_atomic, []
+
+    def fail(self, rel, *a, **kw):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if not hit and rel.startswith("inputs/fixtures/") and rel.endswith(fail_at):
+            hit.append(rel)
+            raise OSError(28, "디스크에 자리가 없음")
+        return real(self, rel, *a, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(LocalProjectFiles, "write_bytes_atomic", fail)
+        with pytest.raises(OSError, match="자리가 없음"):
+            env.rigs.add_variant(_bump(cur, 1.0), "rig_a")
+    assert hit and env.snapshot() == before and not (env.proj / "inputs/fixtures/rig_a_2").exists()
+    assert env.rigs.add_variant(_bump(cur, 1.0), "rig_a").model.rig_id == "rig_a_2"
 
 
 def test_add_variant_leaves_nothing_when_the_setting_cannot_be_written(env, monkeypatch):

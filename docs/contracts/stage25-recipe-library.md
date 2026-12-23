@@ -23,12 +23,13 @@ test_recipes/.lock                 쓰기 잠금(OsProjectLock(library_root, lab
 ```
 
 - `sha256` = 버전 파일 바이트의 해시. 읽을 때 확인한다(다르면 `HASH_MISMATCH`).
-- 버전 파일은 덮어쓰지 않는다. 쓰기 순서는 버전 파일 → `recipe.json` → `index.json`. 도중에 끊겨 목록에 없는 버전 파일이 남았으면 그 번호는 건너뛴다. 같은 이유로 `recipe.json`만 있고 색인에 없는 ID는 다음 등록 때 이어 쓴다(색인에 넣는다).
+- 버전 파일은 덮어쓰지 않는다. 쓰기 순서는 버전 파일 → `recipe.json` → `index.json`. 도중에 끊겨 목록에 없는 버전 파일이 남았으면 그 번호는 건너뛴다. 같은 이유로 색인은 있는데 그 안에 없는 ID(`recipe.json`만 있음)는 목록에 나오지 않고, 다음 등록 때 이어 쓴다(색인에 넣는다).
 - 쓰기(`add_version`·`set_hidden`)만 잠금 안에서 `recipe.json`을 다시 읽고 한다. 읽기는 잠그지 않는다.
 - 기본 레시피는 프로그램 리소스 `resources/test_recipes/builtin.yaml`에만 있고 라이브러리 폴더로 복사하지 않는다. 늘 **v1**이다. 사용자가 기본 레시피를 갱신하면 `test_recipes/<id>/`에 `base: "builtin"`으로 v2부터 쓴다. 그래서 프로그램 업데이트가 사용자 갱신본을 덮지 않는다.
 - 사용자가 만든 ID(`base: "user"`, v1부터)와 같은 ID의 기본 레시피가 나중에 프로그램에 생기면 사용자 것이 이기고 기본은 목록에 나오지 않는다.
 - 한 항목이 손상돼도(형식·해시) 나머지 목록은 나온다. 손상된 항목은 `error`가 채워진 행으로 나오고 고를 수 없다. `entries()`는 `recipe.json`만 읽으므로 버전 파일 변조는 서비스의 `recipes()`가 최신 버전을 읽을 때 잡아 `RecipeRow.error`에 넣는다.
-- `index.json`이 깨졌으면 폴더를 훑어 목록을 만들고 다음 쓰기 때 다시 쓴다.
+- `index.json`이 없거나 깨졌으면 `recipe.json`이 있는 폴더를 훑어 목록을 만들고 다음 쓰기 때 다시 쓴다. 처음 쓰는 라이브러리(폴더 없음)는 빈 목록이다. 형식이 맞는 색인은 비어 있어도 그대로 믿는다.
+- 레시피 ID는 폴더 이름이므로 Windows 예약어(`con`·`prn`·`aux`·`nul`·`com1`~`com9`·`lpt1`~`lpt9`)를 거절한다(`check_recipe_id` = `check_method_id` + `project_folder.folder_name_problem`). 방법 ID 규칙(`check_method_id`)은 그대로다.
 
 ### 2.1 기본 레시피 5개
 
@@ -45,7 +46,7 @@ recipes:
            support_material: steel, punch_material: steel, conditions: [{key: front, orientation: front}, {key: rear, orientation: rear}]}
 ```
 
-- `template` = 값을 적지 않고 만드는 법만 적은 기본 레시피. 불러올 때 고른 시험기의 대체 파트 치수로 채운다(`RigRecipeService.draft_method`, 지금 [새로 만들기]와 같은 계산). 고른 시험기가 없으면 `chit_standin`.
+- `template` = 값을 적지 않고 만드는 법만 적은 기본 레시피. 불러올 때 고른 시험기의 대체 파트 치수로 채운다(`RigRecipeService.draft_method`, 지금 [새로 만들기]와 같은 계산). 고른 시험기가 없으면 `chit_standin`(`domain/rig.py`의 `STANDIN_RIG_ID`. 이 이름은 한 곳에만 적는다).
 - `body` = 값이 다 있는 레시피(사용자 버전도 모두 이 모양).
 - 기본 레시피의 `sha256` = 그 항목의 `content_hash({"kind", "template"|"body"})`.
 
@@ -137,16 +138,17 @@ class RecipeLibraryStore:
     def set_hidden(self, recipe_id: str, hidden: bool) -> LibraryEntry
 ```
 
-`add_version`: ID는 `check_method_id`. `base_rev=None` = 새 레시피(이미 있는 ID면 INVALID_INPUT, 숨긴 것도 포함). 정수 = 갱신(없는 ID면 NOT_FOUND, 종류가 다르면 INVALID_INPUT, 최신 버전 ≠ `base_rev`면 `CONFLICT` "그 사이 v4가 등록됐습니다"). 갱신하면 숨김을 푼다.
+`add_version`: ID는 `check_recipe_id`(§2). `base_rev=None` = 새 레시피(이미 있는 ID면 INVALID_INPUT, 숨긴 것도 포함). 정수 = 갱신(없는 ID면 NOT_FOUND, 종류가 다르면 INVALID_INPUT, 최신 버전 ≠ `base_rev`면 `CONFLICT` "그 사이 v4가 등록됐습니다"). 갱신하면 숨김을 푼다.
 
 ## 6. 시험기 설정 맞춤 (`ProjectRigs`, 시험 레시피와 무관한 공용 규칙)
 
 프로젝트의 시험기 설정(파트 역할·인터페이스)은 시험기마다 하나이고, 확정은 늘 지금 설정으로 한다(`RigRecipeService._current`). 그래서 레시피의 방법만 옮기면 설정이 조용히 바뀐다. 불러올 때 설정도 맞춘다.
 
 ```python
-RigAction = Literal["same", "apply", "conflict", "missing"]
+RigAction = Literal["same", "apply", "conflict", "missing", "unfit"]
 @dataclass(frozen=True, slots=True)
 class RigMatch:  action: RigAction; rig_id: str; current: RigConfig | None; changes: tuple[ValueChange, ...]
+                 source_changed: bool = False                                        # 원본이 등록 때와 달라 지금 원본으로 판정했다
 def match_config(self, want: RigConfig, in_use: Collection[str]) -> RigMatch        # 쓰기 없음
 def apply_config(self, want: RigConfig, rig_id: str) -> RigRecord                    # 역할·인터페이스 → 그 시험기 설정
 def add_variant(self, want: RigConfig, source_id: str) -> RigRecord                  # 같은 .k를 새 ID로 프로젝트에 추가하고 설정 적용
@@ -159,13 +161,17 @@ def drop_variant(self, rig_id: str) -> None                                     
 
 `match_config` 판정(원본 sha256이 같은 시험기만 후보, 같은 ID 먼저):
 
-1. 후보 없음 → `missing`(불러올 수 없음: "시험기 X가 이 PC에 없습니다. 시험기 탭에서 먼저 등록하세요").
+1. 후보 없음 → 같은 ID의 시험기를 본다.
+   - 같은 ID도 없음 → `missing`(불러올 수 없음: "시험기 X가 이 PC에 없습니다. 시험기 탭에서 먼저 등록하세요").
+   - 같은 ID가 있고 원본(.k)만 바뀌었는데(프로그램이 내장 시험기를 갱신한 경우 등) 레시피의 설정이 지금 원본에도 맞음 → 지금 원본의 sha256으로 바꿔 2~4를 이어서 판정하고 `source_changed=True`. 불러오기·바꾸기 계획의 `warnings`에 "시험기 X의 원본이 등록 때와 달라졌습니다. 지금 원본으로 불러옵니다 — [미리보기]로 확인하세요"를 넣는다.
+   - 맞지 않음 → `unfit`(불러올 수 없음: "시험기 X의 원본이 등록 때와 달라 이 레시피의 파트 역할을 쓸 수 없습니다").
 2. 설정이 같은 후보 → `same`(그 시험기를 쓴다).
 3. 이 프로젝트의 다른 시험 레시피가 쓰지 않는(`in_use`에 없는) 후보 → `apply`(설정을 레시피 값으로 바꾼다).
 4. 그 밖 → `conflict`. 사용자가 고른다: **`add`(기본)** = 같은 시험기를 새 이름(`<id>_2` …)으로 추가해 두 설정을 함께 둔다 / `replace` = 시험기 설정을 바꾼다(그 시험기를 쓰는 다른 시험 레시피의 조합은 재확정 필요).
 
-- `add_variant`는 프로젝트 폴더 `inputs/fixtures/<새 ID>`에 원본 바이트를 복사한다(`RigService.copy_from`). 라이브러리를 늘리지 않게 `migrate_to_library`는 같은 원본 sha256이 라이브러리에 이미 있으면 복사하지 않는다(`same`).
-- 등록 때는 반대로 방법의 시험기를 전역 라이브러리 시험기로 바꿔 적는다: 원본 sha256이 같은 내장·라이브러리 시험기(같은 ID 먼저). 없으면 INVALID_INPUT("시험기를 먼저 라이브러리에 등록하세요").
+- "설정이 원본에 맞는다" = `domain/rig.py`의 `rig_config_issues(model, config)`가 비었다: 역할이 원본의 모든 PID를 한 번씩 가짐, 장착 파트·단면 센서 파트 = `fixed`, 힘 채널의 접촉이 원본에 있음. 시험 레시피 저장 검사(`RigRecipeService`), `match_config`, `apply_config`·`add_variant`가 이 함수 하나를 쓴다.
+- `add_variant`는 프로젝트 폴더 `inputs/fixtures/<새 ID>`에 원본 바이트를 복사한다(`RigService.copy_from`). 복사하거나 설정을 쓰다가 실패하면 쓰다 만 사본을 치운다(`RigService.discard`). 라이브러리를 늘리지 않게 `migrate_to_library`는 같은 원본 sha256이 라이브러리에 이미 있으면 복사하지 않는다(`same`).
+- 등록 때는 반대로 방법의 시험기를 전역 라이브러리 시험기로 바꿔 적는다: 원본 sha256이 방법의 `rig_sha256`과 같은 내장·라이브러리 시험기(같은 ID 먼저). 없으면 등록하지 않는다(§7 등록).
 
 ## 7. 서비스 API (`RecipeLibraryService`, `App.recipe_library`)
 
@@ -178,15 +184,15 @@ class LoadPick:        recipe_id: str; rev: int | None = None; method_id: str | 
 class PackageCheck:    package_id: str; errors: tuple[str, ...]; warnings: tuple[str, ...]
 @dataclass(frozen=True, slots=True)
 class LoadPlan:        pick: LoadPick; rev: int; method_id: str; rig: RigMatch | None; affected: tuple[str, ...]
-                       checks: tuple[PackageCheck, ...]; warnings: tuple[str, ...]; error: str
+                       checks: tuple[PackageCheck, ...]; warnings: tuple[str, ...]; error: str; shared: tuple[str, ...] = ()
 @dataclass(frozen=True, slots=True)
 class LoadResult:      recipe_id: str; rev: int; method_id: str; error: str
 @dataclass(frozen=True, slots=True)
 class LibraryStatus:   ref: LibraryRef | None; state: Literal["none", "same", "changed", "unknown"]; changes: tuple[ValueChange, ...]
-                       latest_rev: int; newer: bool; can_register: bool; why: str
+                       latest_rev: int; newer: bool; can_register: bool; why: str; error: str = ""
 @dataclass(frozen=True, slots=True)
 class UpdatePlan:      recipe_id: str; rev: int; changes: tuple[ValueChange, ...]; rig: RigMatch | None
-                       affected: tuple[str, ...]; error: str
+                       affected: tuple[str, ...]; error: str; warnings: tuple[str, ...] = (); shared: tuple[str, ...] = ()
 @dataclass(frozen=True, slots=True)
 class RegisterPlan:    recipe_id: str; is_new: bool; base_rev: int | None; next_rev: int; changes: tuple[ValueChange, ...]
                        same: bool; notes: tuple[str, ...]; error: str
@@ -208,12 +214,18 @@ def register(self, kind, method_id, recipe_id, new: bool, base_rev, note="") -> 
 - **불러오기.** 새 방법으로 저장한다(기존 방법을 덮어쓰지 않는다). ID는 `pick.method_id` → 레시피 ID → `<id>_2` …. 적용 PKG = 고른 PKG 중 `supports`를 통과하고 조합 ID 규칙에 맞는 것. 치수 검사에 걸린 PKG도 적용은 하고 사유만 알린다(불러온 뒤 고친다). `template` 레시피는 `rig_id`(없으면 `chit_standin`)로 채운다. `body` 레시피는 `rig_id`를 무시하고 저장된 시험기를 쓴다.
 - `pick.method_id`를 직접 주었는데 이미 있는 ID면 오류다(번호를 붙이지 않는다). 적용하지 않은 PKG는 `warnings`에 사유를 넣는다.
 - `affected`는 고른 `rig_choice` 기준이다: `conflict`에서 `add`면 비고, `replace`면 그 시험기를 쓰는 다른 방법의 확정 조합이 든다. `error`가 있으면 비운다.
+- `shared` = `conflict`에서 `replace`를 골랐을 때 시험기 설정이 함께 바뀌는 다른 방법 ID: 그 시험기를 쓰는 프로젝트의 방법(확정하지 않아 `affected`에 나오지 않는 것도)과 한 번에 고른 앞 레시피. `add`면 비운다.
+- `UpdatePlan.warnings`는 `LoadPlan.warnings`와 같은 뜻이다(시험기 원본이 바뀜, `context`가 다름).
 - 여러 개를 한 번에 불러올 때 계획은 앞 레시피가 바꿀 시험기 설정·새 ID까지 반영해 순서대로 계산한다. 하나가 실패해도 나머지는 계속한다(실패 = `error`). 실패한 레시피가 바꾼 시험기 설정은 되돌린다(새로 추가한 시험기·저장된 방법은 지운다).
 - `context`의 메쉬 설정 해시가 이 프로젝트와 다르면 경고("메쉬 설정 X의 내용이 등록 때와 다릅니다").
 - 저장은 `RecipeLinkService.save_method`로만 한다(조건 사본 동기화). 라이브러리는 케이스를 만들거나 고치지 않는다.
-- **상태.** `same`/`changed` = 참조 버전의 값과 저장된 방법의 값 비교. `template` 버전은 방법의 시험기로 채워 비교한다(시험기 설정이 없는 레시피이므로 설정 차이는 바뀐 값이 아니다). 참조한 레시피·버전이 이 PC에 없거나 sha가 다르면 `unknown`. `newer` = 최신 버전 번호가 참조보다 크거나, 같은 번호의 기본 레시피 sha가 달라졌다. 자동으로 바꾸지 않는다.
+- **상태.** `same`/`changed` = 참조 버전의 값과 저장된 방법의 값 비교. `template` 버전은 방법의 시험기로 채워 비교한다(시험기 설정이 없는 레시피이므로 설정 차이는 바뀐 값이 아니다). 참조한 레시피·버전이 이 PC에 없거나 sha가 다르면 `unknown`(`error` 비움). 라이브러리 파일을 읽지 못했거나 손상됐으면 `unknown`에 `error` = 사유. `newer` = 최신 버전 번호가 참조보다 크거나, 같은 번호의 기본 레시피 sha가 달라졌다. 자동으로 바꾸지 않는다.
 - **바꾸기(`update`).** 방법 값을 그 버전으로 바꾼다(ID·적용 PKG·`note`는 유지). 케이스가 쓰는 조건 키를 지우게 되면 확정 서비스가 거절한다(그 글 그대로). `affected` = 재확정이 필요해지는 조합 ID(확정 상태인 것만. 그 값의 예전 확정본이 남아 있으면 빠진다). 원본이 같으면 지금 쓰는 시험기를 먼저 후보로 본다(시험기 이름만 바뀌어 재확정하는 일이 없게).
-- **등록.** 조건: 그 방법의 조합 중 상태가 `확정`인 것이 하나 이상(`combo_status`). 확정 뒤 값·시험기 설정·PKG가 바뀌면 확정이 아니므로 따로 검사하지 않는다. 확정된 조합이 없으면 INVALID_STATE. 최신 버전과 값이 같으면 새 버전을 만들지 않고 참조만 그 버전으로 바꾼다. 등록하면 `library_ref`를 새 버전으로 쓴다.
+- **등록.** 조건: 그 방법의 조합 중 상태가 `확정`인 것이 하나 이상(`combo_status`). 확정 뒤 값·시험기 설정·PKG가 바뀌면 확정이 아니므로 그것은 따로 검사하지 않는다. 확정된 조합이 없으면 INVALID_STATE. 최신 버전과 값이 같으면 새 버전을 만들지 않고 참조만 그 버전으로 바꾼다. 등록하면 `library_ref`를 새 버전으로 쓴다.
+- **등록 전 시험기 검사.** 시험기 **원본(.k)** 이 바뀐 것은 조합 상태에 나오지 않으므로(조합은 `확정` 그대로) 라이브러리에 쓰기 전에 따로 본다. `status`의 `can_register`·`why`, `plan_register`의 `error`, `register`가 같은 판정(`_register_block`)을 쓴다.
+  - 방법의 시험기가 이 PC에 없음 → NOT_FOUND(§6 `missing`과 같은 글).
+  - 지금 시험기의 원본 ≠ 방법의 `rig_sha256` → INVALID_STATE. 예전 원본의 시험기가 다른 이름으로 남아 있어도 거절한다: 방법 저장 검사가 지금 원본과 견주므로 `library_ref`를 적을 수 없다. 사유에는 실제로 되는 방법을 적는다: "시험기 설정을 확인하고, 값을 하나 바꿔 [미리보기]를 누른 다음 원래 값으로 되돌려 [시험 레시피 확정]으로 다시 확정한 뒤 등록하세요". [복사]는 예전 원본의 설정을 그대로 옮겨 저장이 거절되고, 모든 조합이 `확정`이라 [시험 레시피 확정]은 값을 바꾸기 전에는 꺼져 있다.
+  - 같은 원본이 내장·라이브러리에 없음(프로젝트에만 있는 시험기) → INVALID_INPUT("시험기를 먼저 라이브러리에 등록하세요").
 - 참조 버전이 최신보다 오래됐는데 갱신하면 `notes`에 "지금 레시피는 v2에서 시작했습니다. v3에서 바뀐 값도 지금 값으로 바뀝니다"를 넣는다. 비교 표는 늘 **최신 버전** 대비다. 최신이 `template`이면 방법 시험기의 **전역 설정**으로 채워 비교한다: 프로젝트에서 바꾼 시험기 설정은 v1을 다시 불러와도 따라오지 않으므로 바뀐 값이고, 새 버전에 담긴다.
 - 등록은 됐는데 방법의 `library_ref` 저장이 실패하면 버전은 그대로 두고 INVALID_STATE(detail `reason=ref_not_saved`)로 알린다. 다시 갱신하면 값이 같으므로 연결만 한다.
 - 라이브러리에 쓰는 것은 `register`·`set_hidden`뿐이다. 프로젝트 저장은 지금 잠금 규칙을 따른다.
@@ -231,15 +243,16 @@ def register(self, kind, method_id, recipe_id, new: bool, base_rev, note="") -> 
 | `same` | 라이브러리 **comp_rear v2** |
 | `changed` | 라이브러리 **comp_rear v2** · 바뀐 값 2개 (도구 설명에 바뀐 값) |
 | `unknown` | 라이브러리 comp_rear v2에서 불러옴 (이 PC 라이브러리에 같은 버전 없음) |
+| `unknown` + `error` | 라이브러리 comp_rear v2에서 불러옴 (이 PC 라이브러리를 읽지 못함: 사유) (주의 색) |
 | `newer` | … · 새 버전 v3 있음 |
 
 [라이브러리에 등록]은 등록 조건을 채우면 켜지고, 아니면 꺼지고 도구 설명에 사유. 저장 안 된 편집이 있으면 꺼진다("먼저 확정하세요"). 배경 작업 중에는 세 버튼 모두 꺼진다.
 
-**불러오기 창** `RecipeLoadDialog`: 표(체크 · 시험 레시피 · 시험 · 방향 · 버전 콤보 · 구분[기본/내가 갱신함/등록] · 프로젝트에 있음), [숨기기]/[다시 보이기]와 "숨긴 레시피도 보기", 시험기 콤보(기본 레시피에만 씀, 기본값 = 시험기 탭에서 고른 시험기, `rig` 종류만), 적용 PKG 체크 목록(기본 전부), 치수 검사 표(레시피 × PKG → 맞음 / 사유), 시험기 설정이 다르면 그 레시피 줄 아래 고르기([새 시험기로 추가] 기본 / [지금 시험기 설정 바꾸기 — 조합 n개 재확정 필요]). 확인 버튼 [불러오기 (n)]. 닫힌 뒤 첫 레시피를 고르고 '케이스별 하중' 탭을 연다.
+**불러오기 창** `RecipeLoadDialog`: 표(체크 · 시험 레시피 · 시험 · 방향 · 버전 콤보 · 구분[기본/내가 갱신함/등록] · 프로젝트에 있음), [숨기기]/[다시 보이기]와 "숨긴 레시피도 보기", 시험기 콤보(기본 레시피에만 씀, 기본값 = 시험기 탭에서 고른 시험기, `rig` 종류만), 적용 PKG 체크 목록(기본 전부), 치수 검사 표(레시피 × PKG → 맞음 / 사유), 시험기 설정이 다르면 그 레시피 줄 아래 고르기([새 시험기로 추가] 기본 / [지금 시험기 설정 바꾸기 — 조합 n개 재확정 필요]). [지금 시험기 설정 바꾸기]를 고르면 그 줄에 `shared`를 한 문장으로 보인다("시험 레시피 a, b의 시험기 설정도 함께 바뀝니다."). 시험기 콤보의 기본값은 화면 편집을 저장하기 전에 고른 시험기다(저장하면 시험기 탭이 지금 방법의 시험기로 돌아간다). `warnings`는 표 아래 안내에 보인다. 확인 버튼 [불러오기 (n)]. 닫힌 뒤 첫 레시피를 고르고 '케이스별 하중' 탭을 연다.
 
-**등록 창** `RecipeRegisterDialog`: (•) `<id>` 갱신(v2 → v3, v2는 남음) — 여러 개면 콤보 / ( ) 새 레시피로 등록 [ID], 바뀐 값 표(값 · 최신 버전 · 지금), 메모 한 줄(선택), 안내(`notes`), [등록]. 참조가 있으면 갱신이 기본, 없으면 새 레시피가 기본. 바뀐 값이 없으면 [등록]은 "이 버전에 연결"이 된다. `CONFLICT`면 창을 닫지 않고 비교를 다시 계산해 보인다.
+**등록 창** `RecipeRegisterDialog`: (•) `<id>` 갱신(v2 → v3, v2는 남음) — 여러 개면 콤보 / ( ) 새 레시피로 등록 [ID], 바뀐 값 표(값 · 최신 버전 · 지금), 메모 한 줄(선택), 안내(`notes`), [등록]. 참조가 있으면 갱신이 기본, 없으면 새 레시피가 기본. 바뀐 값이 없으면 [등록]은 "이 버전에 연결"이 된다. `CONFLICT`면 창을 닫지 않는다. 그 사이 새 버전이 생겼으면(detail `reason=newer_version`) 비교를 다시 계산해 보이고, 잠금 시간 초과면(`reason=lock_timeout`) "다른 창에서 라이브러리를 쓰는 중입니다. 잠시 뒤 다시 누르세요."만 보인다.
 
-**바꾸기 확인 창** `RecipeUpdateDialog`: 바뀌는 값 표(값 · 지금 · 새 버전), 재확정이 필요한 조합 목록, 시험기 설정 고르기(있을 때), [vN로 바꾸기].
+**바꾸기 확인 창** `RecipeUpdateDialog`: 바뀌는 값 표(값 · 지금 · 새 버전), 재확정이 필요한 조합 목록, 시험기 설정 고르기(있을 때, `shared` 문장도 같다), 안내(`warnings`), [vN로 바꾸기].
 
 구현 규칙: 두 패널에 같은 코드를 두지 않는다. 동작은 `ui/pages/recipe_library_actions.py`의 `RecipeLibraryActions`(믹스인) 하나, 창은 `ui/pages/recipe_library_dialogs.py`, 표시 이름·글은 Qt 없는 `ui/recipe_library_model.py`. 값 표시 이름은 `rig`는 `chit_model.FIELDS`, `bend`는 지금 지그 칸 이름을 다시 쓰고, 없는 경로는 경로 그대로 보인다. 삭제 기능은 없다(숨기기만).
 
@@ -247,12 +260,13 @@ def register(self, kind, method_id, recipe_id, new: bool, base_rev, note="") -> 
 
 ## 9. 필수 시험
 
-- `tests/unit/test_recipe_library_store.py`: 기본 5개 목록, v1 → 갱신 v2(기본 리소스 불변), 버전 파일 불변·다음 번호, 끊긴 쓰기 복구(고아 버전·색인 누락), `base_rev` 불일치 CONFLICT, 두 저장소 객체 동시 등록(스레드)에서 버전이 겹치지 않음, 해시 변조, 손상 항목 격리, 숨기기, 사용자 ID 우선, 잠금 시간 초과.
+- `tests/unit/test_recipe_library_store.py`: 기본 5개 목록, v1 → 갱신 v2(기본 리소스 불변), 버전 파일 불변·다음 번호, 끊긴 쓰기 복구(고아 버전·색인 누락), 색인 파일이 없을 때 폴더 훑기, Windows 예약어 거절, `base_rev` 불일치 CONFLICT, 두 저장소 객체 동시 등록(스레드)에서 버전이 겹치지 않음, 해시 변조, 손상 항목 격리, 숨기기, 사용자 ID 우선, 잠금 시간 초과.
 - `tests/unit/test_recipe_library_diff.py`: `flatten`·`diff_values`(기본값 칸, 쌍 목록, 조건 키, 순서만 바뀜), `parse_ref`.
-- `tests/integration/test_recipe_library.py`: 굽힘·CHIT 각각 불러오기 → 하중 케이스 → 확정 → 값 변경 → 재확정 → 등록 v2 → 다른 프로젝트에서 불러와 확정하면 **확정 해시가 같다**(같은 PKG 형상·같은 시험기 ID. CHIT 확정 해시에는 `rig_id`가 들어가므로 시험기 이름이 다르면 값만 같고 해시는 다르다), 확정 전 등록 거절, 같은 값 등록 = 새 버전 없음, 새 버전 알림·바꾸기·재확정 필요, 시험기 설정 4가지 판정과 `add`·`replace`, 여러 개 불러오기에서 하나 실패 시 나머지 유지·시험기 설정 되돌림, 시험기 이름이 다른 같은 원본, 라이브러리 없는 PC(`unknown`), `migrate_to_library`가 `add_variant` 사본을 복사하지 않음, 케이스가 쓰는 조건을 지우는 바꾸기 거절.
+- `tests/integration/test_recipe_library.py`: 굽힘·CHIT 각각 불러오기 → 하중 케이스 → 확정 → 값 변경 → 재확정 → 등록 v2 → 다른 프로젝트에서 불러와 확정하면 **확정 해시가 같다**(같은 PKG 형상·같은 시험기 ID. CHIT 확정 해시에는 `rig_id`가 들어가므로 시험기 이름이 다르면 값만 같고 해시는 다르다), 확정 전 등록 거절, 같은 값 등록 = 새 버전 없음, 새 버전 알림·바꾸기·재확정 필요, 시험기 설정 판정과 `add`·`replace`, 시험기 원본이 바뀐 뒤의 불러오기(맞음 = 경고, 안 맞음 = 사유)·바꾸기 경고·등록 거절, `shared`, 읽지 못한 라이브러리와 없는 버전의 구분, 여러 개 불러오기에서 하나 실패 시 나머지 유지·시험기 설정 되돌림, 시험기 이름이 다른 같은 원본, 라이브러리 없는 PC(`unknown`), `migrate_to_library`가 `add_variant` 사본을 복사하지 않음, 케이스가 쓰는 조건을 지우는 바꾸기 거절.
+- `tests/unit/test_rig_config_match.py`: `match_config` 5가지 판정과 `source_changed`, `add_variant`의 단계별 실패에서 쓰다 만 사본이 남지 않음.
 - 기존 해시 불변: 방법 JSON에 `library_ref`가 없을 때 바이트가 그대로다. 골든·`test_hashing`·`test_combo_*` 그대로 통과.
-- `tests/ui/test_recipe_library_ui.py`: 상태 줄 글 6가지, 등록 버튼 켜짐 조건, 불러오기(여러 개·버전·숨기기·치수 검사·시험기 고르기), 등록(갱신·새 레시피·CONFLICT 다시 계산), 바꾸기, 작업 중 잠금. 두 패널 모두.
-- 가드: `test_layering`·`test_module_independence`(§4)·`test_ui_no_legacy_api`.
+- `tests/ui/test_recipe_library_ui.py`: 상태 줄 글 7가지, 등록 버튼 켜짐 조건, 불러오기(여러 개·버전·숨기기·치수 검사·시험기 고르기, 시험기 2개에서 탭 선택이 기본값, 저장 대기 중인 인터페이스 편집을 먼저 저장), 등록(갱신·새 레시피·CONFLICT 다시 계산·잠금 시간 초과·원본이 바뀐 뒤 사유대로 다시 확정), 바꾸기, 작업 중 잠금. 두 패널 모두.
+- 가드: `test_layering`·`test_module_independence`(§4, 대역 시험기 ID가 한 곳에만 있음)·`test_ui_no_legacy_api`.
 
 ## 10. PR 2 (에이전트 도구, 별도 PR)
 
