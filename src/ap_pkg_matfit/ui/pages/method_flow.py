@@ -16,7 +16,8 @@
       `library_dirty`(= 지그 폼 `dirty`. 하중 편집은 시험 레시피 값이 아니다. `RecipeLibraryActions`가 앞이라 여기 둘 수 없다)
   필요하면: `noun`·`applies_empty`(글), `check_labels`·`fixes`(메쉬 검사 이름·고칠 곳), `draw_side`(옆 그림), `focus_field`,
   `condition_ids`·`show_conditions`(위치 조건이 있는 시험), `show_form`·`flush_extra`·`unsaved`(폼이 더 있는 시험),
-  `package_warnings`, `refresh_diagram`, `diagram_key`
+  `package_warnings`, `refresh_diagram`, `diagram_key`, `after_read`(다시 읽은 뒤 더 할 것), `pick_fixes`(값에 따라 다른 고칠 곳),
+  `needs_design`(② 단계가 시편 설계 탭으로 보내는 때)
 
 저장: 방법 저장은 모두 `RecipeLinkService.save_method`(방법 + 적용 대상 케이스의 조건 사본). 폼은 [미리보기]·[시험 레시피 확정]·방법
 전환·다시 읽기 때(`flush`), 대상 체크는 바꾸면 바로 저장한다. 어느 쪽이든 사람이 고친 칸만 지금 파일의 값에 얹는다
@@ -118,6 +119,16 @@ class MethodFlow:
 
     def refresh_diagram(self) -> None:
         """변수 도식을 화면 값으로 다시 그린다(도식이 있는 시험만)."""
+
+    def after_read(self) -> None:
+        """방법·케이스·대상을 디스크에서 다시 읽은 바로 뒤(화면을 채우기 전). 그때마다 새로 구할 글이 있는 시험만."""
+
+    def pick_fixes(self) -> None:
+        """오른쪽에 보일 대상의 실패 목록을 채우기 바로 전. 대상에 따라 고칠 곳이 다른 시험은 여기서 `fixes`를 바꾼다."""
+
+    def needs_design(self) -> bool:
+        """단계 ②를 누르면 대상 탭 대신 시편 설계 탭으로 보낼 것인가(기본 = 저장 안 한 편집이 있다)."""
+        return self._pkg_dirty()
 
     # ================================================================ 화면 만들기
     def init_flow(self, ctx: PanelContext) -> None:
@@ -250,6 +261,7 @@ class MethodFlow:
             except MatfitError:
                 self._issues_by = ()
         self.read_library()
+        self.after_read()
 
     def _mine(self) -> dict[str, Any]:
         """지금 방법의 조합 상태(PKG → ComboStatus)."""
@@ -623,7 +635,7 @@ class MethodFlow:
         if step == 0:
             self.show_tab(self.tab_keys()[0])           # 시험 조건을 넣는 첫 탭
         elif step == 1:
-            if self._pkg_dirty():
+            if self.needs_design():
                 self.pkg_tab_requested.emit()
             else:
                 self.show_tab("applies")
@@ -759,6 +771,7 @@ class MethodFlow:
 
     # ---- 검사 실패 위치·고칠 칸
     def _set_issues(self, issues: list[tuple[int, str]]) -> None:
+        self.pick_fixes()
         self._issues = list(issues)
         self.issue_list.blockSignals(True)
         self.issue_list.clear()

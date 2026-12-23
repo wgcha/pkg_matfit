@@ -79,10 +79,11 @@ class TapeJigDiagram(VariableDiagram):
         text = super().value_text(key)
         return f"{name} = {text}" if self._is(key) and text else name
 
-    def _dim(self, p: QPainter, a: QPointF, b: QPointF, text: str, on: bool, off: QPointF = QPointF(0, 0)) -> None:
-        """짧은 세로 치수(핀 높이 등)는 화살촉이 겹치므로 양 끝을 가로 눈금으로 그린다."""
-        if text or a.x() != b.x() or abs(b.y() - a.y()) >= 15:
-            super()._dim(p, a, b, text, on, off)
+    def _height(self, p: QPainter, x: float, y0: float, y1: float, on: bool) -> None:
+        """높이 치수선(글 없음). 짧으면(핀 높이 등) 화살촉이 겹치므로 양 끝을 가로 눈금으로 그린다."""
+        a, b = QPointF(x, y0), QPointF(x, y1)
+        if abs(y1 - y0) >= 15:
+            self._dim(p, a, b, "", on)
             return
         p.setPen(self._pen(on))
         p.drawLine(a, b)
@@ -148,13 +149,13 @@ class TapeJigDiagram(VariableDiagram):
         self._label(p, QPointF(max(xp, x0) + 9, y0 - plate - 5), text, on)
         # 블록 높이(위 블록 오른쪽) · 핀 높이(아래 블록 오른쪽) · 블록 길이(아래 블록 밑)
         x = xb + 9
-        self._dim(p, QPointF(x, y0 - plate), QPointF(x, y0), "", self._is("dcb.block_height_mm"))
+        self._height(p, x, y0 - plate, y0, self._is("dcb.block_height_mm"))
         self._label(p, QPointF(x + 7, y0 - plate / 2 + 4), self._named("dcb.block_height_mm", "블록 높이"),
                     self._is("dcb.block_height_mm"))
         on = self._is("dcb.pin_height_mm")
         p.setPen(QPen(ACCENT if on else ON_JIG, 1, Qt.DashLine))
         p.drawLine(QPointF(xp + 4, y3 + pin), QPointF(xb, y3 + pin))
-        self._dim(p, QPointF(x, y3), QPointF(x, y3 + pin), "", on)
+        self._height(p, x, y3, y3 + pin, on)
         self._label(p, QPointF(x + 7, y3 + pin / 2 + 5), self._named("dcb.pin_height_mm", "핀 높이"), on)
         on = self._is("dcb.block_length_mm")
         y = y3 + plate + 14
@@ -279,7 +280,7 @@ class TapeJigDiagram(VariableDiagram):
         self._label(p, QPointF(xm + 6, box.top() - 6), "누름")
         self._label(p, QPointF(xm - span / 2 + 6, box.top() - 6), "받침(아래)")
         x = xm + span / 2 - 12
-        self._dim(p, QPointF(x, yc - half), QPointF(x, yc + half), "", on)
+        self._height(p, x, yc - half, yc + half, on)
         p.setFont(self._small_font(on))
         p.drawText(QRectF(x1 - 160, yc + half + 1, 160, 15), Qt.AlignRight | Qt.AlignVCenter,
                    self._named("enf.roller_length_mm", "롤러 길이"))

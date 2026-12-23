@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QAbstractScrollArea, QLabel, QListWidget, QTableWi
 
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.tape_static import TapeStaticJig, jig_issues
 from ap_pkg_matfit.ui.pages import recipe_library_dialogs as rd
 from ap_pkg_matfit.ui.pages.combo_tabs import A_PKG, A_PREVIEW
@@ -360,6 +361,25 @@ def test_pkg_side_does_not_mention_the_tape_test(make_window, project):
     mp.package_editor.length_spin.setValue(mp.package_editor.length_spin.value() + 1.0)
     assert _steps(mp.bend)[1][1] == "PKG 미저장" or mp.bend.method_id is None
     assert mp._coupon_step()[0] != REDO                                                            # noqa: SLF001
+
+
+def test_pkg_save_reaches_the_tape_test_through_shared_materials(tape):
+    """PKG가 시편의 판과 같은 재료를 쓰면 [PKG 저장]도 판의 값을 바꾼다: 테이프 탭의 하중 안내가 그 값을 따라간다. 시편은 그대로라
+    다시 확정할 것은 없다."""
+    app, mp, tp = tape
+    ps = app.project_service
+    dcb = ps.load().package("dcb_demo").tape
+    ps.update_package(PackageSpec("pkg_t", 14.0, 2.0, (Layer("plate", 0.5, dcb.arm_material),)))
+    add_line_dataset(app, next(c.case_id for c in ps.load().cases), 5.0)
+    ps.update_baseline({}, clear=[f"{dcb.arm_material}.static_e"])
+    mp.reload_project()
+    assert tp.loads.hint.text().startswith("⚠") and "탄성계수" in tp.loads.hint.text()
+    assert mp.show_side("pkg") and mp.pkg_combo.currentData() == "pkg_t"
+    mp.material_table.set_value(dcb.arm_material, "static_e", "70000")
+    assert mp.save_package(), mp.pkg_message.text()
+    assert ps.load().baseline.as_dict()[f"{dcb.arm_material}.static_e"] == 7.0e4
+    assert tp.loads.hint.text() == LOAD_HINT
+    assert _states(tp) == {"dcb_demo": "확정", "enf_demo": "확정"} and "테이프" not in mp.pkg_message.text()
 
 
 def test_plus_button_turns_the_test_on(tape, make_window, project):

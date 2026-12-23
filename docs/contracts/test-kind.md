@@ -182,6 +182,8 @@
 
 페이지와 주고받는 것(틀의 기본 구현 = 할 일 없음): `reload_project`, `packages_changed`, `package_saved() → 재확정 대상`,
 `refresh_steps`, `unsaved`, `run_panels()`; 신호 `recipe_confirmed(id, hash)`, `pkg_tab_requested`, `run_submitted(run_id)`.
+[PKG 저장]·[시편 저장] 뒤에는 모든 패널이 `reload_project`로 다시 읽고, `package_saved`는 저장한 쪽(PKG 또는 테이프 시편)을 쓰는
+시험 패널에만 부른다(재확정은 자기 시편이 바뀐 시험만 한다).
 페이지는 `PanelContext(app, tab, label, kinds, owns, pkg_step, apply_package, reload_project)`를 준다(① PKG 상태,
 [미리보기] 전 PKG 저장). 탭 → 패널 = `model_page.PANEL_FACTORIES[input_panel]`(탭 시험 중 "jig"가 아닌 값이 있으면 그것,
 없는 값이면 안내 자리 탭). 자기 탭이 전용 패널인 공용 지그 시험(legacy `impact.compact@1`)과 모르는 시험의 지그·하중은

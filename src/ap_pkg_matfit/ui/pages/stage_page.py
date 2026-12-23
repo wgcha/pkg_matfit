@@ -532,8 +532,9 @@ class StagePage(QWidget):
         out = list(issues)
         for same in groups.values():
             top = max(same, key=lambda i: found[i][1])
+            text = top.message
             cases = ", ".join(found[i][0][1] for i in same)
-            out[out.index(same[0])] = replace(top, message=top.message.replace(found[top][0][1], cases, 1))
+            out[out.index(same[0])] = replace(top, message=text.replace(found[top][0][1], cases, 1))
             for i in same[1:]:
                 out.remove(i)
         return out

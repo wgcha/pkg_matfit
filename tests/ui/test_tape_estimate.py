@@ -251,6 +251,17 @@ def test_a_result_after_closing_is_dropped(screen, held):
     assert not screen.table.dirty
 
 
+def test_closing_skips_the_cases_that_are_left(screen, held):
+    """계산 중에 닫으면 하던 케이스까지만 계산한다."""
+    ps = screen.app.project_service
+    ps.add_case(replace(ps.load().case("dcb_1"), case_id="dcb_2", dataset_id=None), join_stages=False)
+    add_measured_dataset(screen.app, "dcb_2", 9.0, "dcb")
+    screen.table.refresh_estimate()
+    screen.estimate(lambda dlg: screen.pump(lambda: bool(held.calls)), wait=False)
+    held.set()
+    assert screen.pump(lambda: not _threads(screen), 60) and len(held.calls) == 1
+
+
 def test_opening_again_does_not_start_over(screen, held):
     screen.estimate(lambda dlg: screen.pump(lambda: bool(held.calls)), wait=False)
 

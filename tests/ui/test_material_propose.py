@@ -403,7 +403,8 @@ def test_user_upper_below_catalog_lower_holds_e_and_keeps_table_value(make_windo
 
 
 def test_alias_write_failure_warns_keeps_file_and_still_notifies_panels(make_window, project, pump):
-    """D3·D6: 사용자 별칭 파일에 맞는 항목 + 틀린 항목 → 저장은 되고 경고, 파일은 그대로, 시험 패널에도 알린다."""
+    """D3·D6: 사용자 별칭 파일에 맞는 항목 + 틀린 항목 → 저장은 되고 경고, 파일은 그대로, 시험 패널에도 알린다: 모든 패널이
+    프로젝트를 다시 읽고, 재확정 확인(`package_saved`)은 PKG를 쓰는 시험만 한다(테이프 정적은 [시편 저장] 때)."""
     app = project.app()
     f = _alias_file()
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -411,15 +412,16 @@ def test_alias_write_failure_warns_keeps_file_and_still_notifies_panels(make_win
     f.write_text(text, encoding="utf-8")
     win = make_window(app)
     page = win.pages["model"]
-    called: list[str] = []
+    called: dict[str, list[str]] = {"reload_project": [], "package_saved": []}
     for key, panel in page.test_panels.items():
-        orig = panel.package_saved
-        panel.package_saved = (lambda o=orig, k=key: (called.append(k), o())[1])
+        for name, keys in called.items():
+            setattr(panel, name, lambda o=getattr(panel, name), k=key, keys=keys: (keys.append(k), o())[1])
     page.run_propose = lambda dlg: dlg.apply()
     page.material_table.propose_btn.click()
     assert page.material_table.remember_pairs()
     assert page.save_package()
-    assert sorted(called) == sorted(page.test_panels)                                  # 패널에 늘 알린다
+    assert sorted(called["reload_project"]) == sorted(page.test_panels) == ["bending", "impact", "tape"]   # 모두 다시 읽는다
+    assert sorted(called["package_saved"]) == ["bending", "impact"]                    # PKG를 쓰는 시험에 늘 알린다
     msg = page.pkg_message.text()
     assert msg.startswith("PKG 저장됨") and "이름 기억(다른 이름 파일 쓰기) 실패" in msg and "그대로 둡니다" in msg
     assert f.read_text(encoding="utf-8") == text                                       # 못 읽은 파일은 덮지 않는다

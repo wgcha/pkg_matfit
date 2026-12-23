@@ -95,8 +95,7 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
         self.method_editor.edited.connect(self.refresh_diagram)
         self.start_flow()
 
-    def _read(self) -> None:
-        super()._read()
+    def after_read(self) -> None:
         self.loads.hint.setText("\n".join([*self._load_gaps(), LOAD_HINT]))
 
     def _load_gaps(self) -> list[str]:
@@ -155,15 +154,14 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
                 self.view_title.setText(f"{self.view_title.text()} · 폭의 절반")
 
     # ---- 값이 틀려 모델을 만들지 못했을 때도 고칠 칸으로 보낸다
-    def _set_issues(self, issues: list[tuple[int, str]]) -> None:
-        path, text = self._bad_values.get((self._method_id or "", self._shown_pkg or ""), ("", ""))
+    def pick_fixes(self) -> None:
+        path, text = self._bad_values.get((self.method_id or "", self.shown_package), ("", ""))
         self.fixes = dict(FIXES)
         if path.startswith("jig."):
             key = path.removeprefix("jig.")
             self.fixes["__error__"] = ("jig", _FIELD_OF.get(key, key), text)
         elif path.startswith("coupon."):
             self.fixes["__error__"] = ("pkg", None, text)
-        super()._set_issues(issues)
 
     def focus_field(self, tab: str, key: str | None, entry: ModelEntry) -> None:
         w = self.method_editor.focus_key(key or "")
@@ -184,11 +182,8 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
         if self.method() is not None and not self._packages:
             self.steps.set(1, TODO, f"{self.noun} 없음", "시편 설계 탭에서 DCB나 ENF 시편을 만드세요")
 
-    def _step_clicked(self, step: int) -> None:
-        if step == 1 and not self._packages:
-            self.pkg_tab_requested.emit()
-        else:
-            super()._step_clicked(step)
+    def needs_design(self) -> bool:
+        return not self._packages or super().needs_design()
 
     # ================================================================ 변수 도식
     def diagram_key(self, widget: QWidget) -> str | None:

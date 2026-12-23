@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from threading import Event
 from typing import Any
 
 from PySide6.QtCore import QObject, Qt
@@ -199,7 +198,7 @@ class TapeEstimator(QObject):
         editor, at = None, table.parentWidget()
         while editor is None and at is not None:
             editor, at = at.findChild(CouponEditor), at.parentWidget()
-        fit = tape_fit_for(editor._app) if editor is not None else None       # noqa: SLF001 - 같은 화면
+        fit = tape_fit_for(editor.app) if editor is not None else None
         return None if fit is None or editor is None else TapeEstimator(fit, editor, table)
 
     def _cases(self) -> tuple[FitCase, ...]:
@@ -227,24 +226,27 @@ class TapeEstimator(QObject):
         dlg = TapeEstimateDialog([c.case_id for c in cases], values, self._table.start_value_problem,
                                  lambda new: _law_issue({**values, **new}, coupon), lambda: self._same(cases), self._table)
         self._token += 1
-        self._dialog, token, stop = dlg, self._token, Event()
+        self._dialog, token = dlg, self._token
 
         def work() -> object:
             try:
-                return token, self._fit.estimate(cases, stop.is_set), ""
+                return token, self._fit.estimate(cases, lambda: self._left(token)), ""
             except Exception as e:  # noqa: BLE001 - 이유를 창에 보인다
                 return token, None, _plain(e)
         start_task(work, self._table, self._finished, self._crashed)
         try:
             self.run_dialog(dlg)
         finally:
-            stop.set()
-            self._dialog = None
+            self._dialog = None                # 배경 계산은 남은 케이스를 건너뛴다(`_left`)
             dlg.deleteLater()
         if dlg.applied:
             n = self._table.apply_estimate(dlg.selected())
             self._editor.tell(f"추정한 시작값 {n}개를 재료 표에 넣었습니다. [시편 저장]을 누르면 저장됩니다.", "warning")
         return dlg
+
+    def _left(self, token: int) -> bool:
+        """그 번호의 창을 닫았는가. 배경 스레드도 이것을 보고 멈춘다: 값은 화면 스레드만 바꾸고 여기서는 읽기만 한다."""
+        return self._dialog is None or token != self._token
 
     def _same(self, cases: tuple[FitCase, ...]) -> bool:
         try:
@@ -254,7 +256,7 @@ class TapeEstimator(QObject):
 
     def _finished(self, payload: Any) -> None:
         token, result, error = payload
-        if self._dialog is None or token != self._token:      # 닫은 창의 결과
+        if self._left(token):                                 # 닫은 창의 결과
             return
         if result is None:
             self._dialog.show_failure(error)
