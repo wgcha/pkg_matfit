@@ -394,6 +394,7 @@ class RunReader:
         flags = D.case_flags(case_id, failure_match=ev.get("failure_match"),
                              verdicts=[str(m.get("verdict")) for m in metrics],
                              time_shift_s=ev.get("time_shift_s"), time_axis=obs is not None and obs.x_kind == "time",
+                             notes=ev.get("notes") or (),
                              obs_x=None if obs is None else obs.x, sim_x=None if sim is None else sim[0], seg=seg,
                              thr=thr)
         row = {"case": case_id, "r2": D.sig4(ev.get("r2")), "loss": D.sig4(ev.get("loss")),

@@ -12,7 +12,8 @@ from ap_pkg_matfit.application.verify_service import CellCurve, VerifyRunResult
 from ap_pkg_matfit.application.virtual_test_service import DesignStudyResult
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain import labels as KO
-from ap_pkg_matfit.domain.curves import AxisKind, CurveBand, CurveSeries, MetricSummary
+from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY, AxisKind, CurveBand, CurveSeries, MetricSummary
+from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
 from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
@@ -267,7 +268,7 @@ DEMO_TEXT = KO.DEMO_TEXT
 _METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy": "파괴 에너지",
               "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위", "peak_force": "최대 힘",
               "peak_time": "최대 힘 시각", "impulse": "충격량", "rise_time": "상승 시간",
-              "contact_time": "접촉 시간", "loading_slope": "하중 기울기"}
+              "contact_time": "접촉 시간", "loading_slope": "하중 기울기", ABSORBED_ENERGY: "흡수 에너지"}
 
 
 _MODE_KO = {"manual": "검토 후 승인", "preauthorized": "자동 승인(사전 허가)"}
@@ -450,6 +451,8 @@ def _report_html(data: ReportData) -> str:
         if st.best is not None:
             h.append(f"<p>최적 후보 <code>{_esc(st.best.candidate_id)}</code> · 목적함수 <b>{_cell(st.best.loss)}</b></p>")
             h.append(_table(("변수", "값"), [(k, _cell(v)) for k, v in sorted(st.best.parameters.values)]))
+            h += [f'<p><span class="badge warn">주의</span> {_esc(ev.case_id)}: {_esc(FLAG_NOTES[n])}</p>'
+                  for ev in st.best.evaluations for n in ev.notes if n in FLAG_NOTES]
         h.append(_kpis(st))
         rows = []
         for key, m in st.summaries:
@@ -462,6 +465,11 @@ def _report_html(data: ReportData) -> str:
                 f"<figure>{_overlay_svg(ov)}<figcaption>{_esc(ov.case_id)}</figcaption></figure>"
                 for ov in st.overlays) + "</div>")
         h.append("</section>")
+    if data.given:
+        units = dict(data.units)
+        h.append('<section class="card"><h2>피팅하지 않은 테이프 값</h2>' + _table(
+            ("변수", "구분", "단위", "값"), [(k, "입력값(이 시험으로 정하지 않음)", units.get(k, ""), _cell(v))
+                                     for k, v in data.given], left=3) + "</section>")
     if data.ranks:
         h.append('<section class="card"><h2>검증 케이스 순위 비교</h2>' + _table(
             ("검증 세트", "상태", "비교한 쌍", "순서 뒤바뀜", "같음", "판정 못 함"),
@@ -499,7 +507,7 @@ def _report_html(data: ReportData) -> str:
 # ---------------------------------------------------------------- S9 설계안 비교
 
 METRIC_UNITS = {**_FIVE_UNITS, "peak_force": U.FORCE, "peak_time": U.TIME, "impulse": U.IMPULSE,
-                "rise_time": U.TIME, "contact_time": U.TIME, "loading_slope": U.FORCE_RATE}
+                "rise_time": U.TIME, "contact_time": U.TIME, "loading_slope": U.FORCE_RATE, ABSORBED_ENERGY: U.ENERGY}
 STUDY_METRICS_HEADER = "variant_id,case_id,metric,value,unit,status,error_code"
 STUDY_CURVES_HEADER = "variant_id,case_id,curve,x,y,x_unit,y_unit"
 _VARIANT_COLORS = ("#2563EB", "#F59E0B", "#10B981", "#8B5CF6", "#EF4444", "#0EA5E9", "#64748B", "#EC4899")
