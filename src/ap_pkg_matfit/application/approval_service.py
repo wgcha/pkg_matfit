@@ -60,10 +60,13 @@ class ApprovedMaterialSet:
 
 @dataclass(frozen=True, slots=True)
 class ApprovedCard:
-    """승인·발행된 물성 카드(`publish/material.k`) 바이트(19b §8.1, 재료카드 라이브러리 등록용)."""
+    """승인·발행된 물성 카드(`publish/material.k`) 바이트(19b §8.1, 재료카드 라이브러리 등록용).
+    `fit_values` = 같은 결정의 승인 물성(`publish/approved_material.json`, 발행 매니페스트 sha 확인) 파라미터
+    `<재료 키>.<이름>` — 카드에 E가 하나만 남는 정적·동적 E를 라이브러리에 함께 보관한다(단계 27 결정 1). 못 읽으면 빈 값."""
     run_id: str
     decision_id: str
     data: bytes
+    fit_values: tuple[tuple[str, float], ...] = ()
 
 
 NO_APPROVED_CARD = "승인 뒤 내보낸 물성 카드가 없습니다 — [승인] 뒤 [물성 카드 내보내기]를 먼저 누르세요"
@@ -258,11 +261,13 @@ class ApprovalService:
                               detail=(("reason", "NOT_APPROVED"),))
         man_rel, card_rel = self._path(rid, PUBLISH_MANIFEST), self._path(rid, PUBLISHED_CARD)
         entry = None
+        listed: list = []
         if self._files.exists(man_rel) and self._files.exists(card_rel):
             try:
                 man = self._files.read_json(man_rel)["manifest"]  # type: ignore[index]
                 if man.get("decision_id") == latest.decision_id:
-                    entry = next((f for f in man.get("files", ()) if f.get("path") == card_rel), None)
+                    listed = list(man.get("files", ()))
+                    entry = next((f for f in listed if f.get("path") == card_rel), None)
             except (KeyError, TypeError, AttributeError, ValueError):
                 entry = None
         if entry is None:
@@ -281,7 +286,23 @@ class ApprovalService:
                 raise
             raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{NO_APPROVED_CARD} (내보낸 뒤 material.k가 바뀜)",
                               detail=(("reason", "CARD_CHANGED"),)) from e
-        return ApprovedCard(rid, latest.decision_id, data)
+        return ApprovedCard(rid, latest.decision_id, data, self._approved_values(rid, listed, latest, current))
+
+    def _approved_values(self, run_id: str, listed: list, latest: ApprovalDecision, result_hash: str
+                         ) -> tuple[tuple[str, float], ...]:
+        """발행 매니페스트에 든 `publish/approved_material.json`(그 sha로 읽음)이 최신 결정·지금 결과의 승인 물성이면 그
+        파라미터, 아니면 빈 값(등록은 카드 값만으로 계속한다)."""
+        rel = self._path(run_id, APPROVED_FILE)
+        ref = next((f for f in listed if isinstance(f, dict) and f.get("path") == rel), None)
+        if ref is None:
+            return ()
+        try:
+            approved = decode(ApprovedMaterialSet, json.loads(self._files.read_bytes(rel, str(ref.get("sha256") or "-"))))
+        except (MatfitError, ValueError, TypeError, KeyError, AttributeError):
+            return ()
+        if approved.decision_id != latest.decision_id or approved.result_hash != result_hash:
+            return ()
+        return tuple(approved.parameters.values)
 
     # -------------------------------------------------------------- 기록
 

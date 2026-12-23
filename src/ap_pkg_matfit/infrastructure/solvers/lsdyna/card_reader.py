@@ -9,7 +9,8 @@
    사용, 참조 곡선·표가 파일에 없음, 좌표계 참조(`*MAT_002` AOPT < 0), 곡선 칸 위치를 모르는 키워드 + 파일에
    곡선·표·`*DEFINE_*`·`*INCLUDE`가 하나라도 있음(다른 재료가 차지한 곡선이나 INCLUDE 속 곡선을 참조할 수 있다).
 2. value: 기존 판독기(`decode_cards`·`decoded_to_parameters`) 대상이고 판독기가 버리는 칸이 모두 0/빈 칸이며
-   판독 → `Mat024ErosionEncoder` → 다시 판독 왕복이 같은 값(상대 1e-9)일 때만.
+   판독 → `Mat024ErosionEncoder` → 다시 판독 왕복이 같은 값(상대 1e-9)일 때만. mode: 001 → elastic, 001 + 값 있는
+   ADD_EROSION → auto(단계 27, `ELASTIC_EROSION_MODE`), 024 → plastic, 024 + 값 있는 ADD_EROSION → plastic_erosion.
 3. raw: 그 밖(곡선 칸 위치를 아는 키워드, 모르는 키워드는 파일에 곡선·INCLUDE가 없을 때만 "곡선 참조 없음으로 가정").
 """
 from __future__ import annotations
@@ -20,7 +21,7 @@ from dataclasses import dataclass, field
 from ap_pkg_matfit.application.ports import CardContext, ParsedMaterialCard
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import MatfitError
-from ap_pkg_matfit.domain.material_cards import RAW_CURVE_MAX
+from ap_pkg_matfit.domain.material_cards import ELASTIC_EROSION_MODE, RAW_CURVE_MAX
 from ap_pkg_matfit.domain.materials import MaterialProps, MaterialState, ParameterSet
 
 from .keyword_reader import Block, _hm_name, fields, split_blocks
@@ -464,8 +465,6 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
             decoded.append(DecodedCard(mid, "", KW_HARDENING, tuple(sorted(hr[mid].items()))))
         e_vals = {n: v for n, v in decoded[1].values} if erosion is not None else {}
         has_erosion = any(e_vals.get(n, 0.0) != 0.0 for n in _EROSION_PARAM_FIELDS)
-        if not is024 and has_erosion:
-            raise _NotValue("탄성(*MAT_ELASTIC) 카드의 침식 값은 값 카드로 바꾸지 않음")
         try:
             params = decoded_to_parameters(decoded, {mid: "m"}).as_dict()
         except MatfitError as e:
@@ -494,7 +493,10 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
                 diff.append("LCSS 곡선")
         if diff:
             raise _NotValue(f"왕복 검사 불일치: {', '.join(diff)}")
-        mode = "elastic" if not is024 else ("plastic_erosion" if has_erosion else "plastic")
+        if not is024:      # 탄성 + 값 있는 침식 = 최적화기가 같은 덱을 쓰는 층 모드 auto(단계 27 §1)
+            mode = ELASTIC_EROSION_MODE if has_erosion else "elastic"
+        else:
+            mode = "plastic_erosion" if has_erosion else "plastic"
         return mode, tuple(sorted((k.partition(".")[2], v) for k, v in params.items()))
 
 

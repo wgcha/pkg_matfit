@@ -120,10 +120,11 @@ def test_register_from_approved_published_run(tmp_path, lib_root):
     mmdd = rid[8:12]
     by = {e.source_mid: e for e in got}
     # 재료마다 한 항목, 이름 <재료 키>_fit_<MMDD>, 출처 "최적화 승인 <run>". 판정은 가져오기 규칙 그대로:
-    # die(탄성) = 값 카드, emc(탄성 + 침식 값) = 원본 카드(값 카드로 손실 없이 못 바꿈, stage18 §8)
+    # die(탄성) = 값 카드, emc(탄성 + 침식 값) = 단계 27부터 값 카드(mode auto, stage27 §3.2)
     assert {e.name for e in got} == {f"die_fit_{mmdd}", f"emc_fit_{mmdd}"}
     assert {e.source_file for e in got} == {f"최적화 승인 {rid}"}
-    assert (by[1].kind, by[1].mode) == ("value", "elastic") and by[2].kind == "raw"
+    assert (by[1].kind, by[1].mode) == ("value", "elastic")
+    assert (by[2].kind, by[2].mode, by[2].reasons) == ("value", "auto", ()) and "tens_strain" in dict(by[2].values)
     assert len(lib.register_approved(svc.approved_card(rid).data, rid)) == 2 and len(lib.list()) == 2
     assert _tree(fx.root) == project_before                                     # 프로젝트(사본·계획·덱)는 그대로
     # 결정 뒤 결과 해시가 바뀜 → 거부

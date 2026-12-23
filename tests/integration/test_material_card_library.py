@@ -121,6 +121,27 @@ def test_set_name_same_as_rename(tmp_path, lib_root):
         lib.set_name(e.card_id, "../x")
     assert lib.get(e.card_id).name == "ortho B"
 
+def test_overflowing_number_in_card_json_damages_only_that_entry(tmp_path, lib_root):
+    """card.json의 실수 범위를 넘는 수(values·fit_values의 1 뒤에 0이 400개, source_mid Infinity)는 NaN·inf처럼 그 항목만
+    "card.json 손상"이다 — 목록(`list`)은 나머지 항목으로 계속한다(OverflowError가 새지 않음)."""
+    lib = _lib(lib_root)
+    entries = _by_mid(lib.commit(_write(tmp_path, library_file())))
+    big = "1" + "0" * 400
+    bad = {101: "values", 102: "fit_values", 105: "source_mid"}
+    for mid, field in bad.items():
+        p = lib_root / CARDS_DIR / entries[mid].card_id / "card.json"
+        meta = json.loads(p.read_bytes())
+        meta[field] = float("inf") if field == "source_mid" else {"rho": "__BIG__"}
+        p.write_bytes(json.dumps(meta).replace('"__BIG__"', big).encode("utf-8"))
+    damaged = {entries[m].card_id for m in bad}
+    assert {e.card_id for e in lib.list()} == {e.card_id for e in entries.values()} - damaged
+    for cid in damaged:
+        with pytest.raises(MatfitError) as err:
+            lib.get(cid)
+        assert err.value.code is ErrorCode.INVALID_STATE and "card.json 손상" in err.value.message
+        assert len(err.value.message) < 300, err.value.message
+
+
 def test_unit_system_and_path_safety(tmp_path, lib_root):
     lib = _lib(lib_root)
     src = _write(tmp_path, ELASTIC_A)

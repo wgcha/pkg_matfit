@@ -38,4 +38,7 @@ ap_pkg_matfit = ["resources/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# tests/unit·integration에 이름이 같은 파일(test_v1_migration.py)이 있어, 기본 방식으로는 한 번에 돌릴 때 수집에서 멈춘다.
+# importlib 방식은 시험 폴더를 sys.path에 넣지 않으므로 `from conftest import …`(tests/unit)용 경로를 적는다.
+addopts = "-q --import-mode=importlib"
+pythonpath = ["tests/unit", "tests"]
