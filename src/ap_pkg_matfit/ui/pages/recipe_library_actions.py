@@ -88,7 +88,7 @@ class RecipeLibraryActions:
             bar.update_btn.setText(f"v{text.newer_rev}로 바꾸기")
         bar.update_btn.setEnabled(not busy)
         bar.load_btn.setEnabled(not busy)
-        on, tip = rm.register_state(status, has, self.library_dirty(), busy)
+        on, tip = rm.register_state(status, has, self.library_dirty(), busy, self.library_subject)
         bar.register_btn.setEnabled(on)
         bar.register_btn.setToolTip(tip)
         self._sync_register_role(on and status is not None and status.state == "changed")
@@ -141,7 +141,7 @@ class RecipeLibraryActions:
         mid = self.method_id
         if not mid or not self._library_ready("새 버전으로 바꾸기"):
             return False
-        dlg = RecipeUpdateDialog(self._library, self._library_kind, mid, None, self)
+        dlg = RecipeUpdateDialog(self._library, self._library_kind, mid, None, self, subject=self.library_subject)
         self.run_library_dialog(dlg)
         done = dlg.updated
         dlg.deleteLater()
@@ -158,13 +158,13 @@ class RecipeLibraryActions:
         mid = self.method_id
         if not mid or not self._library_ready("라이브러리에 등록"):
             return False
-        on, why = rm.register_state(self._library_status, True, self.library_dirty(), False)
+        on, why = rm.register_state(self._library_status, True, self.library_dirty(), False, self.library_subject)
         if not on:                                       # 방금 저장한 편집으로 확정이 풀렸다 등
             self.say(why, "warning")
             return False
         ref = self._library_status.ref
         dlg = RecipeRegisterDialog(self._library, self._library_kind, mid, ref.recipe_id if ref is not None else "",
-                                   self)
+                                   self, subject=self.library_subject)
         self.run_library_dialog(dlg)
         done, recipe, linked = dlg.registered, dlg.recipe_id, dlg.linked
         dlg.deleteLater()
