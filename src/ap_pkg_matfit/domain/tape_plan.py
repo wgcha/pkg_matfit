@@ -14,14 +14,14 @@ from .cohesive import CohesiveLaw, ModeLaw
 from .errors import ErrorCode, Issue, MatfitError
 from .mesh import MeshResult, _index_elements
 from .tape_beam import BeamCase, beam_curve, support_length
-from .tape_static import TapeAssembly
+from .tape_static import ARM_ELEMENTS_RANGE, TapeAssembly
 from .tests import IMPACTOR_PRESETS
 
 LOAD_PERIODS = {"dcb": 30.0, "enf": 15.0}      # 하중 시간 / 팔의 1차 주기
 RAMP = 0.1                                     # 속도를 올리는 구간 / 하중 시간
 RAMP_POINTS = 11
 TSSFAC = 0.9                                   # 덱의 시간 간격 배율(*CONTROL_TIMESTEP)
-MAX_STEPS = 2_000_000                          # 넘으면 권장 DT2MS를 알린다
+MAX_STEPS = 2_000_000                          # 넘으면 줄이는 방법을 알린다
 MASS_LIMIT = 0.05                              # 늘어나는 질량 / 변형되는 파트의 질량
 OPENING_LIMIT = 0.4                            # DCB 끝 벌어짐 / a: 넘으면 보 이론이 부정확
 PLASTIC_ARM_ELEMENTS = 4                       # 팔이 항복하면 권하는 두께 방향 요소 수
@@ -67,7 +67,7 @@ class StepEstimate:
     dt_s: float                                # 실제 시간 간격(TSSFAC, DT2MS 반영)
     steps: int
     part: str                                  # 시간 간격을 정하는 파트
-    dt2ms_hint: float | None                   # 스텝이 너무 많을 때 권하는 DT2MS(음수)
+    dt2ms_hint: float | None                   # 스텝이 너무 많을 때 권하는 DT2MS(음수). 질량이 `MASS_LIMIT` 넘게 늘면 권하지 않는다
     mass_added: float                          # 넣은 DT2MS로 늘어나는 질량 비율. 넣지 않았으면 권장값의 비율(없으면 0)
 
 
@@ -111,6 +111,35 @@ def velocity_curve(load: TapeLoad) -> tuple[tuple[float, float], ...]:
     return (*ramp, (load.time_s, 1.0))
 
 
+def jig_material(asm: TapeAssembly) -> str:
+    return asm.jig.dcb.material if asm.coupon.kind == "dcb" else asm.jig.enf.material
+
+
+def _element_volumes(mesh: MeshResult) -> np.ndarray:
+    """요소 부피 mm³ = 요소 가운데의 세 변 벡터(마주 보는 면의 가운데를 잇는 벡터)로 만든 상자."""
+    xyz = mesh.nodes[_index_elements(mesh.nodes, mesh.elements, mesh.node_ids)]
+    a = (xyz[:, [1, 2, 5, 6]] - xyz[:, [0, 3, 4, 7]]).mean(axis=1)
+    b = (xyz[:, [2, 3, 6, 7]] - xyz[:, [1, 0, 5, 4]]).mean(axis=1)
+    c = (xyz[:, 4:] - xyz[:, :4]).mean(axis=1)
+    return np.abs(np.einsum("ij,ij->i", np.cross(a, b), c))
+
+
+def carried_mass(asm: TapeAssembly, mesh: MeshResult) -> float:
+    """처방 속도 `velocity_mm_s`로 환산한, 끌려가는 지그의 질량 t(반폭 모델 그대로). DCB는 위아래 블록이 속도의 절반으로
+    벌어지므로 질량의 1/4씩, ENF는 누름 롤러의 질량이다."""
+    names, share = (("block_lower", "block_upper"), 0.5) if asm.coupon.kind == "dcb" else (("punch",), 1.0)
+    pids = [p.part_id for p in mesh.parts if p.name in names]
+    volume = _element_volumes(mesh)[np.isin(mesh.element_part_ids, pids)].sum()
+    # 강체 롤러는 덱에서 강철 밀도를 쓴다
+    return float(JIG_DENSITY.get(jig_material(asm), JIG_DENSITY["steel"]) * volume * share ** 2)
+
+
+def carried_energy(load: TapeLoad, mass_t: float, time: np.ndarray) -> np.ndarray:
+    """시각마다, `carried_mass`가 처방 속도로 움직이는 병진 운동 에너지 mJ. 정적인지와 무관해 운동 에너지 점검에서 뺀다."""
+    at, ratio = np.array(velocity_curve(load)).T
+    return 0.5 * mass_t * (load.velocity_mm_s * np.interp(time, at, ratio)) ** 2
+
+
 # ---------------------------------------------------------------- 시간 간격
 
 _EDGES = np.array([(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)])
@@ -126,13 +155,9 @@ def _element_steps(asm: TapeAssembly, mesh: MeshResult, arm: ArmElastic, law: Co
     """변형되는 요소의 (한계 시간 간격 s, 질량 t, 파트 ID). 강체 롤러는 시간 간격을 정하지 않아 뺀다."""
     xyz = mesh.nodes[_index_elements(mesh.nodes, mesh.elements, mesh.node_ids)]
     edge = np.linalg.norm(xyz[:, _EDGES[:, 0]] - xyz[:, _EDGES[:, 1]], axis=2).min(axis=1)
-    # 부피 = 요소 가운데의 세 변 벡터(마주 보는 면의 가운데를 잇는 벡터)로 만든 상자
-    a = (xyz[:, [1, 2, 5, 6]] - xyz[:, [0, 3, 4, 7]]).mean(axis=1)
-    b = (xyz[:, [2, 3, 6, 7]] - xyz[:, [1, 0, 5, 4]]).mean(axis=1)
-    c = (xyz[:, 4:] - xyz[:, :4]).mean(axis=1)
-    volume = np.abs(np.einsum("ij,ij->i", np.cross(a, b), c))
+    volume = _element_volumes(mesh)
     dt, mass = np.full(len(edge), np.nan), np.zeros(len(edge))
-    jig = asm.jig.dcb.material if asm.coupon.kind == "dcb" else asm.jig.enf.material
+    jig = jig_material(asm)
     for p in mesh.parts:
         sel = mesh.element_part_ids == p.part_id
         if p.name == "tape":
@@ -169,6 +194,8 @@ def estimate_steps(asm: TapeAssembly, mesh: MeshResult, arm: ArmElastic, law: Co
     step = TSSFAC * limit
     steps = math.ceil(load.time_s / step)
     hint = -_round(load.time_s / (TSSFAC * MAX_STEPS), math.ceil) if steps > MAX_STEPS else None
+    if hint and _mass_added(dt, mass, hint) > MASS_LIMIT:
+        hint = None
     used = dt2ms or hint
     return StepEstimate(step, steps, part, hint, _mass_added(dt, mass, used) if used else 0.0)
 
@@ -231,7 +258,7 @@ def deck_issues(asm: TapeAssembly, mesh: MeshResult, arm: ArmElastic, law: Cohes
                 bad(tape, f"테이프 재료 {tape!r}의 {what} 속도 항이 켜져 있습니다 — 정적 시험은 속도 항을 끄고 풀어야 합니다")
     if errors or law is None:
         return tuple(errors)
-    return (*_step_warnings(asm, estimate_steps(asm, mesh, arm, law, load, dt2ms), load, dt2ms),
+    return (*_step_warnings(asm, mesh, estimate_steps(asm, mesh, arm, law, load, dt2ms), load, dt2ms),
             *_beam_warnings(asm, arm, law.mode1 if asm.coupon.kind == "dcb" else law.mode2, load))
 
 
@@ -241,7 +268,31 @@ def _part_label(part: str) -> str:
     return known.get(part, "롤러")
 
 
-def _step_warnings(asm: TapeAssembly, est: StepEstimate, load: TapeLoad, dt2ms: float | None) -> list[Issue]:
+def _fewer_steps(asm: TapeAssembly, mesh: MeshResult, est: StepEstimate, load: TapeLoad,
+                 dt2ms: float | None) -> list[str]:
+    """스텝이 실제로 주는 방법. 끝 변위는 넣지 않는다: 하중 시간이 팔의 진동 주기로 정해져 스텝 수가 그대로다."""
+    out, need = [], LOAD_PERIODS[asm.coupon.kind] * load.period_s
+    if load.time_s > need * (1.0 + 1e-6):
+        out.append(f"하중 시간을 {_round(need, math.ceil, 3):g} s로 줄이기")
+    if not dt2ms and est.part in ("arm_lower", "arm_upper"):    # 가장 짧은 변의 방향만 시간 간격을 바꾼다
+        spec = asm.jig.mesh
+        pid = next(p.part_id for p in mesh.parts if p.name == est.part)
+        xyz = mesh.nodes[_index_elements(mesh.nodes, mesh.elements[mesh.element_part_ids == pid], mesh.node_ids)]
+        x, y, z = np.ptp(xyz, axis=1).min(axis=0).tolist()
+        if z <= min(x, y):
+            if spec.arm_elements > ARM_ELEMENTS_RANGE[0]:
+                out.append(f"팔 두께 방향 요소를 {spec.arm_elements}개에서 {ARM_ELEMENTS_RANGE[0]}개로 줄이기")
+        else:
+            name, size = ("길이", spec.size_x_mm) if x <= y else ("폭", spec.size_y_mm)
+            out.append(f"{name} 방향 요소 크기를 {size:g} mm보다 키우기")
+    if need > MAX_STEPS * est.dt_s:
+        shorter = "균열 길이를" if asm.coupon.kind == "dcb" else "받침 스팬과 균열 길이를"
+        out.append(f"팔을 두껍게 하거나 {shorter} 줄이기(하중 시간이 팔의 진동 주기에 비례)")
+    return out
+
+
+def _step_warnings(asm: TapeAssembly, mesh: MeshResult, est: StepEstimate, load: TapeLoad,
+                   dt2ms: float | None) -> list[Issue]:
     out = []
     n = LOAD_PERIODS[asm.coupon.kind]
     need = n * load.period_s
@@ -254,12 +305,16 @@ def _step_warnings(asm: TapeAssembly, est: StepEstimate, load: TapeLoad, dt2ms: 
     elif dt2ms and est.mass_added > MASS_LIMIT:
         out.append(_warn("load.dt2ms", f"DT2MS {dt2ms:g} s면 질량이 {est.mass_added:.1%} 늘어 관성이 커집니다({MASS_LIMIT:.0%} 초과) "
                                        "— DT2MS의 크기를 줄이세요"))
-    if est.dt2ms_hint is not None:
-        change = "" if dt2ms else f"(질량 {est.mass_added:.1%} 증가)"
-        # 테이프의 시간 간격은 두께와 탄성계수로 정해져 요소를 키워도 그대로다
-        bigger = "" if est.part == "tape" else f"{_part_label(est.part)} 요소를 키우거나 "
+    if est.steps > MAX_STEPS:
+        ways = _fewer_steps(asm, mesh, est, load, dt2ms)
+        if est.dt2ms_hint is not None:
+            change = "" if dt2ms else f"(질량 {est.mass_added:.1%} 증가)"
+            ways.append(f"DT2MS를 {est.dt2ms_hint:g} s로 하기{change}")
+            heavy = ""
+        else:
+            heavy = f". DT2MS로 줄이면 질량이 {MASS_LIMIT:.0%} 넘게 늘어 관성이 커지므로 권하지 않습니다"
         out.append(_warn("load.dt2ms", f"계산이 약 {est.steps:,}스텝으로 많습니다({_part_label(est.part)} 요소가 정하는 시간 간격 "
-                                       f"{est.dt_s:.3g} s) — {bigger}DT2MS를 {est.dt2ms_hint:g} s{change}로 하세요"))
+                                       f"{est.dt_s:.3g} s) — 줄이는 방법: {', '.join(ways)}{heavy}"))
     return out
 
 
@@ -298,5 +353,5 @@ def _beam_warnings(asm: TapeAssembly, arm: ArmElastic, law: ModeLaw, load: TapeL
 
 
 __all__ = ["FILM", "JIG_DENSITY", "LOAD_PERIODS", "MASS_LIMIT", "MAX_STEPS", "TSSFAC", "ArmElastic", "StepEstimate",
-           "TapeLoad", "arm_period", "beam_case", "deck_issues", "element_length_limit", "estimate_steps", "plan_load",
-           "velocity_curve"]
+           "TapeLoad", "arm_period", "beam_case", "carried_energy", "carried_mass", "deck_issues", "element_length_limit",
+           "estimate_steps", "jig_material", "plan_load", "velocity_curve"]

@@ -18,7 +18,7 @@ from ap_pkg_matfit.application.ports import ChannelMap, OutputMapping
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.mesh import MeshResult, NodeSet
-from ap_pkg_matfit.domain.tape_plan import FILM, JIG_DENSITY, TSSFAC, TapeLoad, velocity_curve
+from ap_pkg_matfit.domain.tape_plan import FILM, JIG_DENSITY, TSSFAC, TapeLoad, jig_material, velocity_curve
 from ap_pkg_matfit.domain.tape_static import TapeAssembly
 from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS
 
@@ -84,10 +84,6 @@ def _part_id(inp: TapeDeckInput, name: str) -> int:
     return next(p.part_id for p in inp.mesh.parts if p.name == name)
 
 
-def _jig_material(asm: TapeAssembly) -> str:
-    return asm.jig.dcb.material if asm.coupon.kind == "dcb" else asm.jig.enf.material
-
-
 # ---------------------------------------------------------------- 고정과 처방 운동
 
 def _fixed_sets(asm: TapeAssembly) -> list[tuple[str, tuple[int, int, int]]]:
@@ -96,7 +92,7 @@ def _fixed_sets(asm: TapeAssembly) -> list[tuple[str, tuple[int, int, int]]]:
     if asm.coupon.kind == "dcb":
         return [*out, ("pin_upper", (1, 0, 0)), ("pin_lower", (1, 0, 0))]
     out.append(("mid_x", (1, 0, 0)))
-    if _jig_material(asm) != "rigid":            # 탄성 롤러는 안쪽 면을 잡는다(강체는 *MAT_RIGID가 고정)
+    if jig_material(asm) != "rigid":            # 탄성 롤러는 안쪽 면을 잡는다(강체는 *MAT_RIGID가 고정)
         out += [(f"{r.name}_inner", (1, 1, int(r.role == "support"))) for r in asm.rollers]
     return out
 
@@ -106,7 +102,7 @@ def _moving(inp: TapeDeckInput) -> list[tuple[str, int, float]]:
     v = inp.load.velocity_mm_s
     if inp.assembly.coupon.kind == "dcb":
         return [("SET", _node_set(inp, "pin_upper").set_id, v / 2.0), ("SET", _node_set(inp, "pin_lower").set_id, -v / 2.0)]
-    if _jig_material(inp.assembly) == "rigid":
+    if jig_material(inp.assembly) == "rigid":
         return [("RIGID", _part_id(inp, "punch"), -v)]
     return [("SET", _node_set(inp, "punch_inner").set_id, -v)]
 
@@ -141,7 +137,7 @@ def _part_lines(inp: TapeDeckInput) -> list[str]:
            "*HOURGLASS", _hdr(("hgid", "ihq", "qm", "ibq", "q1", "q2", "qb/vdc", "qw")),
            _row((hgid, ihq, qm, 0, 1.5, 0.06, 0.1, 0.1)), "*PART"]
     materials: list[str] = []
-    jig, k = _jig_material(asm), 0
+    jig, k = jig_material(asm), 0
     for p in inp.mesh.parts:
         secid, hg = SECID_SOLID, hgid
         if p.role == "layer":
@@ -276,7 +272,7 @@ def output_mapping(inp: TapeDeckInput) -> OutputMapping:
         moved = ChannelMap("punch_displacement", "nodout", node, "z", 1.0, 2.0)
     else:
         force = ChannelMap("punch_force", "rcforc", CONTACT_IDS["punch"], "z", -1.0, WIDTH_FACTOR)
-        rigid = _part_id(inp, "punch") if _jig_material(inp.assembly) == "rigid" else 0
+        rigid = _part_id(inp, "punch") if jig_material(inp.assembly) == "rigid" else 0
         moved = ChannelMap("punch_displacement", "nodout", node, "z", -1.0, rigid_pid=rigid)
     return OutputMapping((force, moved), (("force_displacement", "punch_displacement", "punch_force"),))
 

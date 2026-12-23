@@ -45,6 +45,13 @@ def test_both_sources_give_the_same_history(read):
     assert energy_flags(read([(0.0, 0.0, 0.0, 0.0), (0.01, 4.9, 80.0, 20.0)]), 0.005) == ()
 
 
+def test_energies_of_a_diverged_run_are_kept_for_the_check():
+    """LS-DYNA가 적은 NaN은 읽어서 점검이 알리게 한다(기록을 빼면 남은 값만으로 통과한다)."""
+    text = "\n".join(ascii_block(*r) for r in [*ROWS, (0.03, float("nan"), 90.0, 30.0)])
+    for h in (parse_glstat_energies(text), binout_energies(binout([*ROWS, (0.03, float("nan"), 90.0, 30.0)]))):
+        assert len(h.time) == 4 and energy_flags(h, 0.005) == ("energy_invalid",)
+
+
 def test_hourglass_energy_may_be_absent():
     rows = [r[:3] for r in ROWS]
     assert binout_energies(binout(rows)).hourglass.tolist() == [0.0, 0.0, 0.0]

@@ -17,6 +17,8 @@ from ap_pkg_matfit.domain.tape_plan import (
     TapeLoad,
     arm_period,
     beam_case,
+    carried_energy,
+    carried_mass,
     deck_issues,
     element_length_limit,
     estimate_steps,
@@ -24,6 +26,7 @@ from ap_pkg_matfit.domain.tape_plan import (
     velocity_curve,
 )
 from ap_pkg_matfit.domain.tape_static import (
+    DcbJig,
     EnfJig,
     TapeMeshSpec,
     TapeStaticJig,
@@ -86,6 +89,28 @@ def test_velocity_curve_reaches_the_end_displacement(time_s):
     assert load.time_at(0.1) == pytest.approx(0.145 * load.time_s)
 
 
+# ---------------------------------------------------------------- 끌려가는 지그의 운동 에너지
+
+def test_carried_mass_is_the_driven_jig():
+    """DCB는 반폭 블록 둘(20 × 12.5 × 12 mm 강철)이 절반 속도로, ENF는 반원 껍질 누름 롤러(반지름 3.5 ~ 5 mm)가 처방 속도로."""
+    block = 7.85e-9 * 20 * 12.5 * 12
+    assert carried_mass(*BASE["dcb"]) == pytest.approx(2 * block / 4, rel=1e-9)
+    ring = 7.85e-9 * math.pi / 2 * (5.0 ** 2 - 3.5 ** 2) * 15.0
+    assert carried_mass(*BASE["enf"]) == pytest.approx(ring, rel=0.03)                         # 다각형으로 나눈 만큼 작다
+    light = setup("dcb", jig=TapeStaticJig(dcb=DcbJig(material="aluminum")))
+    assert carried_mass(*light) / carried_mass(*BASE["dcb"]) == pytest.approx(2.7 / 7.85, rel=1e-9)
+    steel = setup("enf", jig=TapeStaticJig(enf=EnfJig(material="steel")))
+    assert carried_mass(*steel) == pytest.approx(carried_mass(*BASE["enf"]), rel=1e-12)        # 강체 롤러도 강철 밀도다
+
+
+def test_carried_energy_follows_the_prescribed_velocity():
+    """기본 DCB: 속도 519 mm/s, 블록 하나 2.355e-5 t(반폭) → 2 × ½·m·(v/2)² = 1.589 mJ. 동적 해석에서 뺀 값과 같다."""
+    load = plan_load(BASE["dcb"][0], ARM, 15.0)
+    at = np.array([0.0, 0.05, 0.1, 0.5, 1.0, 1.2]) * load.time_s
+    got = carried_energy(load, carried_mass(*BASE["dcb"]), at)
+    assert got == pytest.approx(1.589 * np.array([0.0, 0.25, 1.0, 1.0, 1.0, 1.0]), rel=1e-3)
+
+
 # ---------------------------------------------------------------- 시간 간격
 
 def solid_dt(edge, e=70000.0, nu=0.33, rho=2.7e-9):
@@ -130,13 +155,24 @@ def test_mass_scaling():
     assert every.mass_added == pytest.approx(total / (arm + tape + film), rel=1e-9) and every.dt_s == pytest.approx(1.8e-7)
 
 
+STIFF_TAPE = CohesiveLaw(1.1e-9, ModeLaw(7e4, 15.0, 1.0), ModeLaw(7e4, 15.0, 1.0))
+THIN_TAPE = setup("enf", tape_thickness_mm=0.05)
+
+
 def test_hint_brings_the_steps_under_the_limit():
-    asm, mesh = BASE["enf"]
-    load = plan_load(asm, ARM, 1.9, time_s=0.5)
-    est = estimate_steps(asm, mesh, ARM, LAW["enf"], load)
-    assert est.steps > 2_000_000 and est.dt2ms_hint == -2.8e-7 and est.mass_added > 1.0
-    after = estimate_steps(asm, mesh, ARM, LAW["enf"], load, est.dt2ms_hint)
+    """얇고 뻣뻣한 테이프: 테이프만 무거워져 질량은 0.7 %만 는다."""
+    asm, mesh = THIN_TAPE
+    load = plan_load(asm, ARM, 1.9)
+    est = estimate_steps(asm, mesh, ARM, STIFF_TAPE, load)
+    assert est.steps > 2_000_000 and est.part == "tape" and est.dt2ms_hint == -1.3e-8 and 0.0 < est.mass_added < 0.01
+    after = estimate_steps(asm, mesh, ARM, STIFF_TAPE, load, est.dt2ms_hint)
     assert after.steps <= 2_000_000 and after.dt2ms_hint is None and after.mass_added == est.mass_added
+
+
+def test_no_hint_when_it_would_add_too_much_mass():
+    asm, mesh = BASE["enf"]
+    est = estimate_steps(asm, mesh, ARM, LAW["enf"], plan_load(asm, ARM, 1.9, time_s=0.5))     # 팔 질량이 2배 넘게 는다
+    assert est.steps > 2_000_000 and est.dt2ms_hint is None and est.mass_added == 0.0
 
 
 # ---------------------------------------------------------------- 덱 점검
@@ -210,7 +246,8 @@ def test_other_errors():
     ("enf", {"time_s": 0.02}, "load.time_s", ("13.9배", "0.0217 s", "15배")),
     ("dcb", {"dt2ms": -2e-7}, "load.dt2ms", ("-2e-07 s", "늘어", "크기를 줄이세요")),
     ("dcb", {"dt2ms": 1.6e-7}, "load.dt2ms", ("양수", "음수로")),
-    ("enf", {"time_s": 0.5}, "load.dt2ms", ("3,443,", "팔 요소를 키우거나", "-2.8e-07 s", "증가")),
+    ("enf", {"time_s": 0.5}, "load.dt2ms", ("3,443,", "하중 시간을 0.0217 s로", "길이 방향 요소", "5% 넘게 늘어")),
+    ("enf", {"base": THIN_TAPE, "law": STIFF_TAPE}, "load.dt2ms", ("3,838,", "팔을 두껍게", "-1.3e-08 s로", "0.7% 증가")),
     ("enf", {"end": 0.8}, "load.end_mm", ("0.8 mm", "자라지 않아")),
     ("dcb", {"end": 20.0}, "load.end_mm", ("20 mm", "끝까지", "90 mm")),
     ("dcb", {"base": setup("dcb", crack_length_mm=125.0), "end": 48.0}, "load.end_mm", ("0.42배", "46 mm 이하")),
@@ -219,6 +256,27 @@ def test_each_warning_names_the_value_and_the_change(kind, kw, path, texts):
     (issue, *more) = [i for i in issues(kind, **kw) if i.path == path]
     assert (issue.code, issue.severity) == (ErrorCode.INVALID_INPUT, "warning")
     assert all(t in issue.message for t in texts), issue.message
+
+
+def test_advice_on_steps_really_reduces_them():
+    """경고가 말하는 방법마다 스텝이 준다. 끝 변위는 하중 시간이 팔의 진동 주기로 정해져 스텝 수를 바꾸지 않는다."""
+    def steps(end=15.0, time_s=None, elements=4, size=1.0, **coupon):
+        asm, mesh = setup("dcb", jig=TapeStaticJig(mesh=TapeMeshSpec(size_x_mm=size, arm_elements=elements)),
+                          **{"length_mm": 230.0, "crack_length_mm": 110.0, "arm_thickness_mm": 1.0, **coupon})
+        load = plan_load(asm, ARM, end, time_s)
+        (msg,) = [i.message for i in deck_issues(asm, mesh, ARM, LAW["dcb"], load) if i.path == "load.dt2ms"] or [""]
+        return estimate_steps(asm, mesh, ARM, LAW["dcb"], load).steps, msg
+
+    base, msg = steps()
+    assert "4개에서 2개로" in msg and "팔을 두껍게 하거나 균열 길이를 줄이기" in msg and "DT2MS를" not in msg
+    assert "요소 크기" not in msg and steps(size=2.0)[0] == base                                # 두께 방향 변이 더 짧다
+    assert steps(elements=2)[0] < 0.6 * base and steps(arm_thickness_mm=1.5)[0] < 0.6 * base
+    assert steps(crack_length_mm=90.0)[0] < 0.8 * base and steps(end=5.0)[0] == base
+    assert "두께 방향" not in steps(elements=2)[1]                                              # 2개가 최소다
+    long, msg = steps(time_s=2.0, elements=2, arm_thickness_mm=3.0)
+    assert "하중 시간을 0.122 s로" in msg and "길이 방향 요소 크기를 1 mm보다" in msg and "팔을 두껍게" not in msg
+    assert steps(time_s=0.122, elements=2, arm_thickness_mm=3.0) == (pytest.approx(0.061 * long, rel=1e-3), "")
+    assert steps(time_s=2.0, elements=2, arm_thickness_mm=3.0, size=1.5)[0] < 0.75 * long
 
 
 def test_allowed_values_just_inside_the_limits():
