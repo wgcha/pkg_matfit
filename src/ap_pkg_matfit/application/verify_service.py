@@ -388,14 +388,19 @@ class VerifyService:
         return tuple(out)
 
     def grid(self, run_id: RunId | str) -> VerifyGrid:
-        """칸 상태(실행 중에도). 우선순위: 계획 제외 → 칸 결과 파일(ok·failed) → 잡 행 → 종료면 not_run, 아니면 pending.
-        끝나지 않은 실행에서 다시 도는 잡(재개)과 취소된 잡은 예전 칸 파일보다 잡 행을 먼저 본다."""
+        """칸 상태(실행 중에도). 끝난 실행은 `verify/result.json`이 단일 출처다(19b §6: 계획 해시가 맞고 그 칸이 있으면
+        결과 칸 status·지표·오류를 그대로 쓰고 잡 행·예전 칸 파일은 보지 않는다).
+        그 밖의 우선순위: 계획 제외 → 칸 결과 파일(ok·failed) → 잡 행 → 종료면 not_run, 아니면 pending.
+        끝나지 않은 실행에서 다시 도는 잡(재개)과 취소된 잡은 예전 칸 파일보다 잡 행을 먼저 본다. 끝났는데 결과 칸이
+        없고(예전 worker 실패 등) 잡 행이 아직 진행 상태면 실행이 취소됐으면 cancelled, 아니면 not_run이다."""
         rid = str(run_id)
         st = self._store.load(rid)
         plan = load_verify_plan(self._files, rid, st.plan_hash)
-        terminal = RunStatus(str(st.status)) in TERMINAL
+        status = RunStatus(str(st.status))
+        terminal = status in TERMINAL
         jobs = {j.job_id: j for j in st.jobs}
         excl = {(x.variant_id, x.case_id): x for x in plan.excluded}
+        final = self._final_cells(rid, st.plan_hash) if terminal else {}
         cells: list[CellState] = []
         for v in plan.variants:
             for c in plan.cases:
@@ -406,6 +411,12 @@ class VerifyService:
                 jid = job_id(rid, v.variant_id, c.case_id)
                 rec = jobs.get(jid)
                 attempt = rec.attempt if rec is not None else 0
+                fin = final.get((v.variant_id, c.case_id))
+                if fin is not None:
+                    head = fin.metrics[0] if fin.status == "ok" and fin.metrics else None
+                    cells.append(CellState(v.variant_id, c.case_id, fin.status, head, fin.error_code,
+                                           fin.detail or fin.note, attempt, jid))
+                    continue
                 # 잡 행이 칸 파일보다 새것: 끝나지 않은 실행에서 다시 도는 잡, 취소된 잡(파일이 있으면 이전 시도의 failed)
                 live = rec is not None and (rec.state == JobState.CANCELLED or (
                     not terminal and rec.state in (*_IN_FLIGHT, JobState.WAITING_LICENSE)))
@@ -417,6 +428,8 @@ class VerifyService:
                     continue
                 if rec is None:
                     state = "not_run" if terminal else "pending"
+                elif terminal and rec.state in (*_IN_FLIGHT, JobState.WAITING_LICENSE):
+                    state = "cancelled" if status == RunStatus.CANCELLED else "not_run"
                 elif rec.state in _IN_FLIGHT:
                     state = "running"
                 elif rec.state == JobState.WAITING_LICENSE:
@@ -433,6 +446,16 @@ class VerifyService:
         return VerifyGrid(rid, str(st.status), done, len(plan.cells),
                           tuple((v.variant_id, v.label) for v in plan.variants),
                           tuple(c.case_id for c in plan.cases), tuple(cells))
+
+    def _final_cells(self, rid: str, plan_hash: str | None) -> dict[tuple[str, str], VerifyCellResult]:
+        """끝난 실행의 result.json 칸(계획 해시가 같을 때만). 없거나 읽을 수 없으면 빈 사전."""
+        try:
+            res = read_result(self._files, rid)
+        except (MatfitError, ValueError, KeyError, TypeError):
+            return {}
+        if res is None or res.plan_hash != plan_hash:
+            return {}
+        return {(c.variant_id, c.case_id): c for c in res.cells}
 
     def result(self, run_id: RunId | str) -> VerifyRunResult | None:
         self._store.summary(str(run_id))      # 없으면 NOT_FOUND
