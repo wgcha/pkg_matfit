@@ -359,6 +359,49 @@ def test_tampered_fit_values_are_ignored_with_reason(tmp_path, lib_root):
     assert bare.get(emc.card_id).fit_values == () and lib.get(emc.card_id).fit_values
 
 
+def test_metadata_edits_keep_stored_fit_values_and_never_persist_ignore_reason(tmp_path, lib_root):
+    """확인에 실패한 fit_values(동적 E를 고침)는 읽을 때만 버린다: 이름·메모·숨김 편집과 다시 가져와 숨김 풀기는 저장된
+    fit_values를 그대로 두고 FIT_IGNORED 이유를 card.json에 쓰지 않는다(인코더 형식이 바뀌어도 편집만으로 지워지지
+    않게). 다시 읽으면 여전히 이유와 함께 카드 값이다. 확인한 새 값으로 다시 등록하면 그때 바뀐다."""
+    from ap_pkg_matfit.application.material_card_library import FIT_IGNORED
+    lib = build_material_cards(lib_root, FakeClock())
+    data = _published(FIT)
+    emc = next(e for e in lib.register_approved(data, RID, FIT) if e.source_mid == 2)
+    meta_p = lib_root / CARDS_DIR / emc.card_id / "card.json"
+    meta = json.loads(meta_p.read_bytes())
+    bad = {**meta["fit_values"], "dynamic_e": 31000.0}
+    meta["fit_values"] = bad
+    meta_p.write_bytes(canonical_json(meta) + b"\n")
+
+    def stored_is(**changes: object) -> None:
+        assert meta_p.read_bytes() == canonical_json({**meta, **changes}) + b"\n"   # 바꾼 표시 필드 말고는 그대로
+
+    def ignored(e) -> None:  # noqa: ANN001
+        assert e.fit_values == () and e.initial_values == e.values
+        assert e.reasons[-1].startswith(FIT_IGNORED) and "card.k와 다름" in e.reasons[-1], e.reasons
+
+    for name in ("emc 1차", "emc 2차"):
+        ignored(lib.set_name(emc.card_id, name))
+        stored_is(name=name)
+    ignored(lib.set_notes(emc.card_id, "메모"))
+    ignored(lib.hide(emc.card_id))
+    stored_is(name="emc 2차", notes="메모", hidden=True)
+    (again,) = [e for e in lib.commit_data(data, "published.k") if e.source_mid == 2]   # 다시 가져오면 숨김만 풂
+    ignored(again)
+    stored_is(name="emc 2차", notes="메모", hidden=False)
+    assert json.loads(meta_p.read_bytes())["fit_values"] == bad
+    assert not any(r.startswith(FIT_IGNORED) for r in json.loads(meta_p.read_bytes())["reasons"])
+    ignored(lib.get(emc.card_id))
+    (listed,) = [e for e in lib.list() if e.card_id == emc.card_id]
+    ignored(listed)
+    # 확인한 새 값으로 다시 등록하면 그 값으로 바뀐다(이름·메모 유지, 이유 없음)
+    (fixed,) = [e for e in lib.register_approved(data, "run-20261220T010203Z-ffffff", FIT) if e.source_mid == 2]
+    want = {k: v for k, v in _fit_of("emc").items() if k in FIT_KEYS["emc"]}
+    assert dict(fixed.fit_values) == want and (fixed.name, fixed.notes) == ("emc 2차", "메모")
+    assert not any(r.startswith(FIT_IGNORED) for r in fixed.reasons)
+    assert _meta(lib_root, emc.card_id)["fit_values"] == want and dict(lib.get(emc.card_id).fit_values) == want
+
+
 def test_unknown_fit_keys_in_reason_are_capped(tmp_path, lib_root):
     """card.json fit_values의 모르는 키(sha 밖이라 아주 길거나 많을 수 있음)는 이유 글에 앞 3개만, 키마다 40자까지 — 화면
     판정 근거와 프로젝트 사본 card.json(`card_files`)이 그 크기로 커지지 않는다."""

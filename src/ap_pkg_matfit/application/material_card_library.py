@@ -20,7 +20,8 @@ sha256이 다르면 — 12자 접두 충돌 — INVALID_STATE).
 동적 E 따로 등)를 함께 보관한다. 발행 카드(`card.k`)에는 E가 하나(동적 E가 있으면 동적 E)라 카드만으로는 정적 E를 알 수
 없기 때문이다. `card_id`는 지금처럼 `card.k` 내용 ID다(`fit_values`는 ID·sha 밖). 읽을 때 확인한다: `fit_values`를 발행·
 최적화와 같은 재료 모델(`resolve`, rate 기본 dynamic) + 인코더로 다시 쓴 카드가 `card.k`와 바이트가 같아야 쓴다. 아니면
-메모리에서 버리고(카드 값으로 돌아감) 판정 근거에 이유를 붙인다. 적용 값(`CardEntry.initial_values`) = 확인한
+메모리에서 버리고(카드 값으로 돌아감) 판정 근거에 이유를 붙인다 — 이 확인 결과는 쓰지 않는다(이름·메모·숨김 편집도
+저장된 `fit_values`를 그대로 쓰고 이유는 card.json에 남기지 않는다). 적용 값(`CardEntry.initial_values`) = 확인한
 `fit_values`, 없으면 카드 값.
 """
 from __future__ import annotations
@@ -457,7 +458,8 @@ class MaterialCardLibrary:
         return _replace(e, fit_values=(), reasons=(*e.reasons, f"{FIT_IGNORED}: {_clip(why, _REASON_LEN)}"))
 
     def _existing(self, c: ParsedMaterialCard) -> tuple[str, str, bytes, CardEntry | None]:
-        """`_store`의 읽기 단계(아무것도 쓰지 않는다) → (card_id, sha256, card.k 바이트, 같은 내용의 기존 항목 또는 None).
+        """`_store`의 읽기 단계(아무것도 쓰지 않는다) → (card_id, sha256, card.k 바이트, 같은 내용의 기존 항목(쓸 바탕
+        `_base` — fit_values는 저장된 그대로) 또는 None).
         폴더가 이미 있으면 내용(`card.k`)은 절대 바꾸지 않는다: 전체 sha256이 다르면(12자 접두 충돌) INVALID_STATE.
         손상된 card.json의 읽히는 sha256 칸이 다른 내용을 가리키거나 쓸 자리에 파일이 아닌 것이 있어도 INVALID_STATE."""
         data = c.text.encode("utf-8")
@@ -482,7 +484,7 @@ class MaterialCardLibrary:
         old: CardEntry | None = None
         if self._files.exists(meta_rel):
             try:
-                old = self.get(cid)
+                old = self._base(cid)
             except MatfitError:
                 # 손상된 card.json: 판정·표시 필드는 새로 쓰되, 읽히는 sha256 칸이 다른 내용을 가리키면 거부한다
                 # (card.k가 빠진 폴더에서 다른 카드를 덮어쓰지 않도록)
@@ -512,16 +514,18 @@ class MaterialCardLibrary:
                fit: tuple[tuple[str, float], ...] = ()) -> CardEntry:
         """등록(`_existing`으로 확인한 뒤 쓴다). 같은 내용이면 이름·메모를 유지하고(숨김은 해제), card.json 판정 필드가
         손상됐으면 새로 쓴다. `fit`(확인한 fit_values)은 새 항목이나 fit_values가 없는(또는 확인에 실패한) 기존 항목에만
-        넣는다 — 같은 card.k를 다른 실행에서 다시 등록해도 처음 보관한 값을 그대로 둔다(단계 27 결정 1)."""
+        넣는다 — 같은 card.k를 다른 실행에서 다시 등록해도 처음 보관한 값을 그대로 둔다(단계 27 결정 1). 새 `fit`이 없으면
+        저장된 fit_values는 확인에 실패해도 그대로 두고(확인 결과·이유는 쓰지 않음) 돌려주는 항목은 `get`과 같다."""
         cid, sha, data, old = self._existing(c)
         card_p = card_rel(cid, CARD_FILE)
         if not self._files.exists(card_p):
             self._files.write_bytes_atomic(card_p, data, kind="material_card_source")
-        if old is not None and not judged_differences(old, c):
-            keep = old if (old.fit_values or not fit or old.kind != "value") else _with_fit(old, fit)
+        view = self._check_fit(old) if old is not None else None      # `get`과 같은 항목(저장된 fit_values를 쓸 수 있나)
+        if old is not None and view is not None and not judged_differences(old, c):
+            keep = old if (view.fit_values or not fit or old.kind != "value") else _with_fit(old, fit)
             if keep.hidden:
                 keep = _replace(keep, hidden=False)
-            return self._save(keep) if keep != old else old
+            return self._save_edit(keep) if keep != old else view
         entry = CardEntry(
             card_id=cid, sha256=sha, name=check_card_name(name) if name else _default_name(c), notes="",
             hidden=False, kind=c.status,  # type: ignore[arg-type]
@@ -529,10 +533,13 @@ class MaterialCardLibrary:
             unit_system=unit_system, imported_utc=self._clock.now_utc(), mode=c.mode,
             values=tuple(sorted(c.values)), hint=tuple(sorted(c.hint)), curves=c.curves, reasons=c.reasons,
             fit_values=fit if c.status == "value" else ())
-        if old is not None:                   # 판정 필드만 고치고 표시 필드는 유지
+        if old is not None and view is not None:
+            # 판정 필드만 고치고 표시 필드는 유지. fit_values = 쓸 수 있는 저장 값 → 새 값 → 저장 값 그대로(지우지 않음)
             entry = _replace(entry, name=old.name, notes=old.notes, source_file=old.source_file,
                              imported_utc=old.imported_utc,
-                             fit_values=(old.fit_values or entry.fit_values) if c.status == "value" else ())
+                             fit_values=(view.fit_values or entry.fit_values or old.fit_values)
+                             if c.status == "value" else ())
+            return self._save_edit(entry)
         return self._save(entry)
 
     def _save(self, entry: CardEntry) -> CardEntry:
@@ -560,20 +567,24 @@ class MaterialCardLibrary:
         return tuple(sorted(out, key=lambda e: (e.name, e.card_id)))
 
     def get(self, card_id: str) -> CardEntry:
+        """항목(메모리): 지금 규칙으로 다시 판정하고(`_rejudge`) fit_values를 확인한 것(`_check_fit`). 디스크는 바꾸지 않는다."""
+        return self._check_fit(self._base(card_id))
+
+    def _base(self, card_id: str) -> CardEntry:
+        """card.json → 쓸 바탕 항목(`_load`의 두 번째 값): 저장된 항목을 지금 규칙으로 다시 판정한 것. fit_values는 저장된
+        그대로다 — 이름·메모·숨김을 고쳐 쓰거나 다시 가져와 숨김을 풀 때 이 항목을 바탕으로 쓴다(확인 결과·FIT_IGNORED
+        이유는 쓰지 않는다, 단계 27 결정 1 보완). 없으면 NOT_FOUND, 손상이면 INVALID_STATE."""
         rel = card_rel(card_id, META_FILE)
         if not self._files.exists(rel):
             raise MatfitError(ErrorCode.NOT_FOUND, f"재료카드 없음: {card_id}")
-        return self._entry(card_id, self._files.read_bytes(rel))
-
-    def _entry(self, card_id: str, meta: bytes) -> CardEntry:
-        """card.json 바이트 → 항목(지금 규칙으로 다시 판정한 메모리 항목, `_load`). 디스크는 바꾸지 않는다."""
-        return self._load(card_id, meta)[1]
+        return self._load(card_id, self._files.read_bytes(rel))[1]
 
     def _load(self, card_id: str, meta: bytes) -> tuple[CardEntry, CardEntry]:
-        """card.json 바이트 → (저장된 항목, 쓸 항목). 형식 오류·ID 불일치는 INVALID_STATE(라이브러리 card.json 손상).
-        쓸 항목 = 저장된 항목을 지금 규칙으로 다시 판정하고(`_rejudge`, 단계 27 §4.1) fit_values를 확인한 것(`_check_fit`,
-        결정 1). 읽기만으로는 쓰지 않고, 그 항목의 card.json을 다른 이유로 쓸 때(`_save`: 이름·메모·숨김, 숨긴 항목 다시
-        가져오기·등록) 새 판정이 기록된다."""
+        """card.json 바이트 → (저장된 항목, 쓸 바탕 항목). 형식 오류·ID 불일치는 INVALID_STATE(라이브러리 card.json 손상).
+        쓸 바탕 = 저장된 항목을 지금 규칙으로 다시 판정한 것(`_rejudge`, 단계 27 §4.1). 읽기만으로는 쓰지 않고, 그 항목의
+        card.json을 다른 이유로 쓸 때(`_save`: 이름·메모·숨김, 숨긴 항목 다시 가져오기·등록) 새 판정이 기록된다.
+        fit_values 확인(`_check_fit`, 결정 1)은 읽을 때마다 하는 메모리 판정이라 여기서 하지 않는다 — 저장된 fit_values는
+        새 값으로 바꿀 때(`_store`)만 바뀐다(인코더 형식이 바뀌어 확인에 실패해도 편집만으로 지워지지 않음)."""
         try:
             e = CardEntry.from_json(json.loads(meta))
             if e.card_id != card_id:
@@ -581,7 +592,7 @@ class MaterialCardLibrary:
         except (MatfitError, ValueError) as err:       # json.JSONDecodeError·UnicodeDecodeError는 ValueError
             why = err.message if isinstance(err, MatfitError) else f"JSON 형식 오류: {err}"
             raise _damaged(card_id, why) from err
-        return e, self._check_fit(self._rejudge(e))
+        return e, self._rejudge(e)
 
     def _rejudge(self, e: CardEntry) -> CardEntry:
         """단계 27 전 판독기가 원본으로 저장한 탄성 + 침식 항목을 지금 규칙으로 다시 판정한다(메모리, §4.1).
@@ -618,7 +629,8 @@ class MaterialCardLibrary:
         if not self._files.exists(rel):
             raise MatfitError(ErrorCode.NOT_FOUND, f"재료카드 없음: {card_id}")
         meta = self._files.read_bytes(rel)
-        stored, e = self._load(card_id, meta)
+        stored, base = self._load(card_id, meta)
+        e = self._check_fit(base)
         if e != stored:
             meta = canonical_json(e.as_json()) + b"\n"
         data = self._files.read_bytes(card_rel(card_id, CARD_FILE), e.sha256)
@@ -631,7 +643,7 @@ class MaterialCardLibrary:
         return e, data, meta
 
     def rename(self, card_id: str, name: str) -> CardEntry:
-        return self._save(_replace(self.get(card_id), name=check_card_name(name)))
+        return self._save_edit(_replace(self._base(card_id), name=check_card_name(name)))
 
     def set_name(self, card_id: str, name: str) -> CardEntry:
         """`rename`과 같다(`set_notes`와 짝). 화면은 이 이름을 쓴다 — UI의 `.rename`은 파일 쓰기 검사에 걸린다
@@ -641,11 +653,15 @@ class MaterialCardLibrary:
     def set_notes(self, card_id: str, notes: str) -> CardEntry:
         if not isinstance(notes, str) or len(notes) > 2000:
             raise MatfitError(ErrorCode.INVALID_INPUT, "메모는 2000자 이하 문자열")
-        return self._save(_replace(self.get(card_id), notes=notes))
+        return self._save_edit(_replace(self._base(card_id), notes=notes))
 
     def hide(self, card_id: str, hidden: bool = True) -> CardEntry:
         """삭제 = 목록에서만 뺀다(`hidden`). 파일은 그대로(적용한 프로젝트는 사본을 쓴다)."""
-        return self._save(_replace(self.get(card_id), hidden=bool(hidden)))
+        return self._save_edit(_replace(self._base(card_id), hidden=bool(hidden)))
+
+    def _save_edit(self, entry: CardEntry) -> CardEntry:
+        """표시 필드만 고친 바탕 항목(`_base`)을 쓰고 `get`과 같은 항목(fit_values 확인)을 돌려준다."""
+        return self._check_fit(self._save(entry))
 
 
 class PartialCommitError(MatfitError):
