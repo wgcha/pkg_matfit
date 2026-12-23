@@ -4,6 +4,7 @@
   머리글: 제목(TestKind 탭 이름) + 한 문장 설명
   단계 표시줄: ① PKG → ② 미리보기·검사 → ③ 시험 레시피 확정(`RecipeSteps`)
   시험 레시피 줄: 콤보 + 새 ID 칸 + [새 시험 레시피]
+  라이브러리 상태 줄(`library_bar`, 방법 화면만): 글 + [vN로 바꾸기](새 버전이 있을 때만) [불러오기] [라이브러리에 등록]
   하위 탭(채운 칸만, 이 순서 `TAB_ORDER`): 시험기 → 위치 조건 → 지그·치수 → 케이스별 하중 → 적용 PKG → 조합 현황
   변수 도식(`set_diagram`, 위치 조건·지그·치수 탭일 때만 탭 아래에, 칸을 누르면 그 변수를 빨간 치수선으로)
   재확정 안내 띠(`notice`, 문구 틀 `stale_notice`)
@@ -29,7 +30,7 @@ from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import (QApplication, QComboBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSplitter, QStyle,
                                QStyleOptionComboBox, QStylePainter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
@@ -143,6 +144,47 @@ class StatusBadge(QLabel):
         theme.set_badge(self, kind)
 
 
+class LibraryBar(QFrame):
+    """시험 레시피 라이브러리 상태 줄(두 시험 같은 자리·이름·글, 단계 25): 글 한 줄(좁으면 줄바꿈) + [vN로 바꾸기](새 버전이
+    있을 때만) + [불러오기] + [라이브러리에 등록]. 글·켜짐은 패널의 `RecipeLibraryActions`가 정하고 여기는 표시만 한다."""
+    TONES = {"": (theme.SURFACE_ALT, theme.BORDER), "info": (theme.ACCENT_SOFT, "#BFDBFE"),
+             "warning": ("#FFFBEB", "#FDE68A")}
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("libraryBar")
+        self.text = ""                                   # 보이는 글(꾸밈 없이)
+        self.tone: str | None = None
+        self.label = QLabel("")
+        self.label.setTextFormat(Qt.RichText)
+        self.label.setWordWrap(True)
+        self.label.setMinimumWidth(120)
+        self.update_btn = QPushButton("새 버전으로 바꾸기")
+        self.update_btn.setVisible(False)
+        self.load_btn = QPushButton("불러오기")
+        self.register_btn = QPushButton("라이브러리에 등록")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 5, 6, 5)
+        row.setSpacing(6)
+        row.addWidget(self.label, 1)
+        for b in self.buttons():
+            row.addWidget(b)
+        self.show_text("", "")
+
+    def buttons(self) -> list[QPushButton]:
+        return [self.update_btn, self.load_btn, self.register_btn]
+
+    def show_text(self, plain: str, rich: str, tone: str = "", tip: str = "") -> None:
+        """글(plain = 그대로, rich = 굵은 글·줄바꿈 자리를 넣은 글)과 바탕색(""·info·warning), 도구 설명."""
+        self.text = plain
+        self.label.setText(rich)
+        self.label.setToolTip(tip)
+        if tone != self.tone:
+            self.tone = tone
+            bg, border = self.TONES[tone]
+            self.setStyleSheet(f"QFrame#libraryBar {{ background:{bg}; border:1px solid {border}; border-radius:6px; }}")
+
+
 class TestPanelFrame(QWidget):
     """2단계 시험 패널 공통 틀. 시험별 패널(굽힘 등 공용 지그 패널, 소형충격 CHIT 패널)이 이어 받는다."""
     __test__ = False                                    # pytest 수집 대상 아님
@@ -177,6 +219,8 @@ class TestPanelFrame(QWidget):
         self.delete_btn = QPushButton("삭제")
         for b in (self.copy_btn, self.delete_btn):
             b.setVisible(False)
+        self.library_bar = LibraryBar()                  # 시험 레시피 라이브러리(방법 화면이 켠다: `RecipeLibraryActions`)
+        self.library_bar.setVisible(False)
         self.tabs = QTabWidget()
         self.diagram: VariableDiagram | None = None     # 변수 도식(`set_diagram`)
         self.diagram_box: QGroupBox | None = None
@@ -217,6 +261,7 @@ class TestPanelFrame(QWidget):
         top.addWidget(self.copy_btn)
         top.addWidget(self.delete_btn)
         sl.addLayout(top)
+        sl.addWidget(self.library_bar)
         sl.addWidget(self.tab_split, 1)
         sl.addWidget(self.notice)
         brow = QHBoxLayout()
@@ -780,6 +825,6 @@ def pkg_step_or_todo(ctx: PanelContext | None) -> tuple[str, ...] | None:
 
 
 __all__ = ["BADGES", "DIAGRAM_TABS", "DIAGRAM_TITLE", "FIELD_WIDTH", "CellCombo", "ElideCombo", "FitTable", "SETTLE_MS",
-           "SHORT_ROLE", "LEFT_MIN_WIDTH", "SIDE_NAMES", "TAB_LABELS", "TAB_ORDER", "CheckRow",
+           "SHORT_ROLE", "LEFT_MIN_WIDTH", "LibraryBar", "SIDE_NAMES", "TAB_LABELS", "TAB_ORDER", "CheckRow",
            "PanelContext", "StatusBadge", "TestPanelFrame", "ask", "empty_text", "fmt_value", "load_tab_widgets",
            "pkg_step_or_todo", "say", "side_label", "stale_notice"]

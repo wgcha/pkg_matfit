@@ -15,14 +15,14 @@
    "bend_recipes/bend_std/method.json": null,
    "bend_recipes/index.json": null,
    "project.json": "4160d86fba2a39cab4c603f428412d3c54d638ec44e615871d537aa3afde6d10",
-   "test_recipes/chit_rear_comp/method.json": "4b10645df2ae03ac5174de189d23fbe8ec05f7f3b04dd249ef26f342f9a21411",
+   "test_recipes/chit_rear_comp/method.json": "2d407cdde3053affd0aaf5227e61f45b32a07ba901806cee33dd2c3efb0ae98e",
    "test_recipes/index.json": "8c9847bf80c19532d71abe0a47f74d76fac0a3fc28b4c2ed61be584da21c8d46"
   },
   "standard_2stage": {
    "bend_recipes/bend_std/method.json": "19946547d28365b9743b8fb95ecefc6bb8a3695b77e1f126dd4294e2621b99bb",
    "bend_recipes/index.json": "6819e32f488e79bb39317ee00ec590eb4f08172299736c90dc7edca68ade3aa0",
    "project.json": "aed98b7963da55e1e4bdf942120193d08be093adf5389149ea8e0aea1347db8f",
-   "test_recipes/chit_rear_comp/method.json": "4b10645df2ae03ac5174de189d23fbe8ec05f7f3b04dd249ef26f342f9a21411",
+   "test_recipes/chit_rear_comp/method.json": "2d407cdde3053affd0aaf5227e61f45b32a07ba901806cee33dd2c3efb0ae98e",
    "test_recipes/index.json": "8c9847bf80c19532d71abe0a47f74d76fac0a3fc28b4c2ed61be584da21c8d46"
   }
  }

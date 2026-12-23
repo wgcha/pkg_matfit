@@ -415,6 +415,89 @@ def test_methods_delete_copy_and_id_rules(env):
                for i in bend.method_issues("bend_bad"))
 
 
+@pytest.mark.parametrize("kind,mid", [("bend", "bend_m"), ("rig", "chit_m")])
+def test_library_ref_is_outside_hash_status_and_default_file_bytes(env, kind, mid):
+    """라이브러리 버전 참조(단계 25 §3): 빈 값은 저장에서 빠지고, 있어도 확정 해시·조합 상태·확정본 파일은 그대로다."""
+    fx, app = env
+    links, svc = app.recipe_links, app.recipe_links.service(kind)
+    path = fx.root / (bend_method_path(mid) if kind == "bend" else rig_method_path(mid))
+    plain = path.read_bytes()
+    assert b"library_ref" not in plain
+    links.save_method(kind, svc.method(mid))
+    assert path.read_bytes() == plain
+    res = links.confirm_combos(kind, mid, [A, B])
+    assert [r.error for r in res] == [None, None], res
+    hashes = [r.snapshot.recipe_hash for r in res]
+    before = [svc.combo_status(mid, p) for p in (A, B)]
+    issues = svc.method_issues(mid)
+
+    ref = "comp_rear@2:0123456789ab"
+    links.save_method(kind, replace(svc.method(mid), library_ref=ref))
+    assert svc.method(mid).library_ref == ref and [svc.combo_status(mid, p) for p in (A, B)] == before
+    assert [s.state for s in before] == ["확정", "확정"] and svc.method_issues(mid) == issues
+    again = links.confirm_combos(kind, mid, [A, B])
+    assert [(r.error, r.snapshot.recipe_hash) for r in again] == [(None, h) for h in hashes]
+    folder = path.parents[1] / f"{mid}--{A}"
+    assert sorted(p.name for p in folder.iterdir()) == sorted([hashes[0][:12], "confirmed.json"])
+    assert b"library_ref" not in (folder / hashes[0][:12] / "recipe.json").read_bytes()
+    svc.set_applies_to(mid, [A])                                              # 적용 PKG를 바꿔도 참조는 남는다
+    assert svc.method(mid).library_ref == ref
+    links.save_method(kind, replace(svc.method(mid), library_ref="", applies_to=(A, B)))
+    assert path.read_bytes() == plain
+
+
+def test_library_ref_follows_method_copy_and_rig_setting_refresh(env):
+    """방법 복사는 참조를 물려받고, 재확정이 시험기 설정 사본을 갱신해도 참조는 그대로다."""
+    _fx, app = env
+    links, rig = app.recipe_links, app.rig_recipes
+    ref = "comp_rear@2:0123456789ab"
+    links.save_method("rig", replace(rig.method("chit_m"), library_ref=ref))
+    assert rig.copy_method("chit_m").library_ref == ref
+    ifc = app.rigs.get("chit_standin").config.interface
+    app.rigs.set_interface("chit_standin", replace(ifc, force=replace(ifc.force, sign=-ifc.force.sign)))
+    [r] = links.confirm_combos("rig", "chit_m", [A])
+    assert r.error is None and rig.method("chit_m").rig == app.rigs.get("chit_standin").config
+    assert rig.method("chit_m").library_ref == ref
+
+
+def test_draft_method_is_new_method_without_duplicate_check_and_packages(env):
+    fx, app = env
+    rig = app.rig_recipes
+    files = sorted(p for p in fx.root.rglob("*") if p.is_file())
+    for load, side in (("compression", "front"), ("compression", "rear"), ("bending", "front"), ("bending", "rear")):
+        assert rig.draft_method("m1", "chit_standin", load, side) == rig.new_method("m1", "chit_standin", load, side)
+    draft = rig.draft_method("chit_m", "chit_standin", "compression", "rear")   # 있는 ID도 된다(new_method는 거절)
+    assert draft == replace(rig.method("chit_m"), applies_to=())
+    with pytest.raises(MatfitError):
+        rig.new_method("chit_m", "chit_standin", "compression", "rear")
+    for args in (("m1", "chit_standin", "pull", "rear"), ("m1", "chit_standin", "bending", "side"),
+                 ("m--1", "chit_standin", "bending", "rear")):
+        with pytest.raises(MatfitError) as e:
+            rig.draft_method(*args)
+        assert e.value.code == ErrorCode.INVALID_INPUT
+    assert sorted(p for p in fx.root.rglob("*") if p.is_file()) == files
+
+
+def test_package_issues_of_unsaved_method_equal_method_issues_of_saved_one(env):
+    """저장하지 않은 방법 × PKG 치수 검사 = 저장한 방법의 `method_issues`가 그 PKG에 다는 줄(글·경로·순서 그대로)."""
+    _fx, app = env
+    ps, bend, rig = app.project_service, app.bend_recipes, app.rig_recipes
+    pkgs = {p: ps.load().package(p) for p in (A, "pkg_tiny")}
+    b = _bend_method("bend_t", applies=tuple(pkgs))
+    pcb = rig.method("chit_m").chit.pcb
+    r0 = replace(rig.method("chit_m"), method_id="chit_t", applies_to=tuple(pkgs))
+    r = replace(r0, chit=replace(r0.chit, pcb=replace(pcb, size_a_mm=10.0, size_b_mm=10.0)))
+    for svc, m in ((bend, b), (rig, r)):
+        got = {p: svc.package_issues(m, pkg) for p, pkg in pkgs.items()}
+        assert m.method_id not in svc.methods()
+        svc.save_method(m)
+        rows = [i for i in svc.method_issues(m.method_id) if i.path.startswith("applies_to.")]
+        assert rows == [i for p in pkgs for i in got[p]]
+        assert any(i.severity == "error" for v in got.values() for i in v)
+        assert all(i.path.startswith(f"applies_to.{p}.") and f"PKG {p}" in i.message for p, v in got.items() for i in v)
+    assert bend.package_issues(b, pkgs[A]) == ()
+
+
 def test_combo_snapshot_method_id_checked_on_read(env):
     fx, app = env
     [r] = app.recipe_links.confirm_combos("bend", "bend_m", [A])

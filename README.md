@@ -50,6 +50,8 @@ matfit --project D:\proj run status RUN_ID          # 종료 코드: 0 성공, 6
 matfit --project D:\proj run events RUN_ID --after 0
 matfit --project D:\proj approve RUN_ID --verdict approved --reviewer eng.kim --reason "검토 완료"
 matfit --project D:\proj publish RUN_ID             # 승인 후 publish\material.k
+matfit cohesive deck --out D:\coh --thickness 0.2 --family polymer.psa --set coh_g2c=2.0   # 점착 요소 1개 확인 덱(--rate 100 = 속도 항도)
+matfit cohesive compare D:\coh                      # LS-DYNA로 돌린 뒤 기댓값과 비교(통과 0, 실패·결과 없음 1)
 ```
 
 - **GUI**: `matfit-gui --project D:\proj`(또는 `matfit gui`, 패키징 exe는 인자 없이 실행). 제출하면 프로젝트 worker 프로세스를 자동으로 띄운다. `--no-worker`면 띄우지 않는다.

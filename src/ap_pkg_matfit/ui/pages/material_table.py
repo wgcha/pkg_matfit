@@ -34,6 +34,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QStandardItemMode
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton,
                                QSplitter, QStyledItemDelegate, QStyleOptionViewItem, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.domain.cohesive import uses_param
 from ap_pkg_matfit.domain.hardening import law_from_params
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO, Grade
@@ -163,6 +164,8 @@ def default_props(material: str) -> Mapping[str, float]:
 
 def applicable(mode: str, param: str) -> bool:
     """이 재료 모델이 쓰는 칸인가."""
+    if not uses_param(mode, param):
+        return False
     if mode == "elastic":
         return param in ("rho", "nu", "static_e", "dynamic_e")
     if mode == "plastic":
