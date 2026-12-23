@@ -158,3 +158,19 @@ def test_card_entry_accepts_value_auto_and_rejects_bad_pairs():
     for bad in (_meta(kind="raw", mode="auto", values={}), _meta(kind="value", mode="card")):
         with pytest.raises(MatfitError):
             CardEntry.from_json(bad)
+
+
+def test_card_json_bytes_unchanged_without_fit_values():
+    """fit_values가 없는 항목(예전·가져온 카드)의 card.json 바이트는 그대로다(결정 1: 비면 쓰지 않음)."""
+    from ap_pkg_matfit.domain.hashing import canonical_json
+    for meta in (_meta(), _meta(kind="value", mode="elastic", values={"rho": 1e-9, "nu": 0.3, "static_e": 1e4}),
+                 _meta(kind="raw", mode=None, values={})):
+        e = CardEntry.from_json(meta)
+        assert e.fit_values == () and "fit_values" not in e.as_json()
+        assert canonical_json(e.as_json()) == canonical_json(meta)
+    fit = {"rho": 1e-9, "nu": 0.3, "static_e": 1e4, "dynamic_e": 1.2e4, "tens_strain": 0.1}
+    e = CardEntry.from_json(_meta(fit_values=fit))
+    assert dict(e.fit_values) == fit and dict(e.initial_values) == fit and e.as_json()["fit_values"] == fit
+    assert dict(CardEntry.from_json(_meta()).initial_values) == _meta()["values"]
+    with pytest.raises(MatfitError):
+        CardEntry.from_json(_meta(fit_values={"static_e": float("inf")}))
