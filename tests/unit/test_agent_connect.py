@@ -25,7 +25,7 @@ from ap_pkg_matfit.cli import main
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
 ROOT = Path(__file__).resolve().parents[2]
-PY = "/opt/py/bin/python"
+PY = os.path.abspath("/opt/py/bin/python")     # Windows에서는 드라이브가 붙는다(console_python이 절대 경로로 만든다)
 T1 = datetime(2026, 12, 16, 10, 0, 0)
 T2 = datetime(2026, 12, 16, 10, 0, 5)
 NO_GEMINI = {"which": lambda name: None}
