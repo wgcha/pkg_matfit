@@ -9,8 +9,8 @@ import numpy as np
 
 from . import units as U
 from .curves import (
-    CurveSeries, FailureRule, FlexureGeometry, impact_features, metric_summary,
-    feature_value, onset_shift_s, overlap_range, pulse_incomplete, resample_common, shift_time,
+    ABSORBED_ENERGY, AxisKind, CurveSeries, FailureRule, FlexureGeometry, absorbed_energy, impact_features,
+    metric_summary, feature_value, onset_shift_s, overlap_range, pulse_incomplete, resample_common, shift_time,
 )
 from .errors import ErrorCode, MatfitError
 from .hashing import OMIT_DEFAULT, content_hash
@@ -89,6 +89,7 @@ _METRIC_UNITS = {
     "failure_stress": U.STRESS, "failure_displacement": U.LENGTH,
     "peak_force": U.FORCE, "peak_time": U.TIME, "impulse": U.IMPULSE,
     "rise_time": U.TIME, "contact_time": U.TIME, "loading_slope": U.FORCE_RATE,
+    ABSORBED_ENERGY: U.ENERGY,
 }
 _EPS_OBS = 1e-12
 
@@ -110,10 +111,24 @@ def align_simulated(observed: CurveSeries, simulated: CurveSeries,
     return shift_time(simulated, shift), shift
 
 
-def _r2(obs, sim, min_fraction: float) -> tuple[float | None, str | None]:
+def _common_range(obs, sim, min_fraction: float) -> tuple[float, float] | None:
+    """측정·해석이 겹치는 x 구간. 측정 구간의 min_fraction보다 짧으면 None."""
     rng = overlap_range([obs, sim])
     extent = float(obs.x[-1] - obs.x[0])
-    if rng is None or (rng[1] - rng[0]) < min_fraction * extent:
+    return None if rng is None or (rng[1] - rng[0]) < min_fraction * extent else rng
+
+
+def _absorbed_energies(obs, sim, min_fraction: float) -> tuple[float | None, float | None]:
+    """겹치는 변위 구간에서 구한 측정·해석의 흡수 에너지. F–δ 곡선이 아니거나 겹침이 짧으면 둘 다 None."""
+    if obs.x_kind != AxisKind.DISPLACEMENT or sim.x_kind != AxisKind.DISPLACEMENT:
+        return None, None
+    rng = _common_range(obs, sim, min_fraction)
+    return (None, None) if rng is None else (absorbed_energy(obs, rng), absorbed_energy(sim, rng))
+
+
+def _r2(obs, sim, min_fraction: float) -> tuple[float | None, str | None]:
+    rng = _common_range(obs, sim, min_fraction)
+    if rng is None:
         return None, "insufficient_overlap"
     _, ys = resample_common([obs, sim], 201, rng)
     ss_tot = float(((ys[0] - ys[0].mean()) ** 2).sum())
@@ -142,8 +157,10 @@ def evaluate(
     sim_s, sim_i = _features(sim_curve, spec, geom)
     results: list[MetricResult] = []
     for m in spec.metrics:
-        o = feature_value(m.name, obs_s, obs_i)
-        s = feature_value(m.name, sim_s, sim_i)
+        if m.name == ABSORBED_ENERGY:
+            o, s = _absorbed_energies(observed.target, sim_curve, spec.min_overlap_fraction)
+        else:
+            o, s = feature_value(m.name, obs_s, obs_i), feature_value(m.name, sim_s, sim_i)
         unit = _METRIC_UNITS[m.name]
         if o is None or s is None or abs(o) < _EPS_OBS:
             results.append(MetricResult(m.name, unit, o, s, None, "not_evaluated"))
