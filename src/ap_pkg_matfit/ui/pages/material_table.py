@@ -23,10 +23,12 @@
   지정 범위 + 범위 출처, 자동으로 되돌릴 범위, 분류, 기억할 별칭 — 재료마다 마지막 적용이 이긴다). 저장은 [PKG 저장]이고,
   그때 창이 `pending_origins()`로 범위 출처를, `remember_pairs()`로 별칭을 쓴다(저장 안 하면 안 씀).
 - 테이프 시편(단계 27 T2-1, `set_view("tape")`): 판(탄성)·테이프(점착 요소) 두 줄에 필요한 열만 보이고 저장 단추 이름은
-  [시편 저장]이다. 기본값은 이름이 아니라 `set_rows(defaults=…)`로 받는다. 테이프 줄에는 재료카드를 쓸 수 없다.
+  [시편 저장]이다. 기본값은 이름이 아니라 `set_rows(defaults=…)`로 받는다. 테이프 줄에는 재료카드를 쓸 수 없다. 좁은 화면에서
+  값이 먼저 보이게 재료 종류·재료카드를 값 열 뒤에 두고, 줄마다 정해진 모델 열은 숨긴다(재료 이름의 말풍선에 보인다).
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 
@@ -85,6 +87,8 @@ class _View(NamedTuple):
     note: str                        # 표 아래 안내 글
     empty: str                       # 행이 없을 때 글
     layout: tuple[Qt.Orientation, tuple[int, int]]      # 물성 표 | 탐색 범위 표를 놓는 방향과 처음 크기
+    values_first: bool               # 값 열을 재료 종류·재료카드보다 앞에 두고 모델 열을 숨기는가(머리글 단위는 아랫줄로)
+    family_width: int                # 재료 종류 열의 최대 폭(긴 글은 줄임표, 말풍선에 전체 글)
 
 
 VIEWS: Mapping[str, _View] = {
@@ -94,13 +98,15 @@ VIEWS: Mapping[str, _View] = {
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [PKG 저장]을 누르면 저장됩니다. 최적화는 이 값에서 출발하며 시험 레시피를 "
         "다시 확정할 필요는 없습니다. 기울임 흐린 값은 기본값, 회색 칸은 고른 재료 모델이 쓰지 않는 값, 빈 칸은 쓰지 "
         "않습니다. 경화식은 Swift(K·ε0·n), HS(σs·m·p, 초기 항복 σy) 또는 둘 다(+α)를 주고 Etan은 비웁니다.",
-        "패키지 재료가 없습니다.", (Qt.Horizontal, (600, 400))),     # 3 : 2(사용자가 끌어 바꿀 수 있다)
+        "패키지 재료가 없습니다.", (Qt.Horizontal, (600, 400)),      # 3 : 2(사용자가 끌어 바꿀 수 있다)
+        False, 320),
     "tape": _View(
         frozenset({"rho", "nu", "static_e", *COH_REQUIRED}), frozenset(COHESIVE_COLUMNS) - set(COH_REQUIRED), False,
         "강성·평탄 비율 열 보기", "시편 저장",
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 기울임 흐린 값은 기본값, 회색 칸은 그 재료가 "
         "쓰지 않는 값입니다. 강성은 비우면 E와 ν로 정하고, 평탄 비율은 비우면 0입니다.",
-        "시편 재료가 없습니다.", (Qt.Vertical, (150, 250))),         # 늘 두 줄이라 위아래로 놓아 값 열을 넓게 보인다
+        "시편 재료가 없습니다.", (Qt.Vertical, (150, 250)),          # 늘 두 줄이라 위아래로 놓아 값 열을 넓게 보인다
+        True, 150),
 }
 MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+파단(요소 삭제)",
               COHESIVE: "점착 요소(cohesive)"}
@@ -193,6 +199,11 @@ def _head(param: str) -> str:
     return next(h for p, h, _s in COLUMNS if p == param).split(" [")[0]
 
 
+def _two_lines(head: str) -> str:
+    """머리글을 두 줄로(좁은 열): "수직 강도 [MPa]" → 단위를, "파괴에너지 I [N/mm]" → 번호부터 아랫줄로."""
+    return re.sub(r" (?=I+\b|\[)", "\n", head, count=1)
+
+
 def default_props(material: str) -> Mapping[str, float]:
     key = material.lower()
     for prefix, props in _DEFAULTS:
@@ -242,9 +253,6 @@ class MaterialTable(QWidget):
         self._bounds_timer.timeout.connect(self.refresh_bounds)
         self.table = theme.Table(["재료 이름", "모델", *(h for _p, h, _s in COLUMNS), "재료카드", "재료 종류"])
         self.table.verticalHeader().setDefaultSectionSize(30)
-        hh = self.table.horizontalHeader()
-        hh.moveSection(hh.visualIndex(C_CARD), 1)     # 화면 순서: 재료 키 | 재료 분류 | 재료카드 | 모델 | 물성…
-        hh.moveSection(hh.visualIndex(C_FAM), 1)
         self.table.horizontalHeaderItem(C_CARD).setToolTip("칸을 누르면 재료카드를 고르거나 직접 입력으로 돌립니다.")
         self.table.setItemDelegateForColumn(C_CARD, FullCellDelegate(self.table))
         self.table.setItemDelegateForColumn(C_FAM, _FamilyDelegate(self))
@@ -375,8 +383,18 @@ class MaterialTable(QWidget):
         self.split.setOrientation(v.layout[0])
         self.split.setSizes(list(v.layout[1]))
         self.table.placeholder = v.empty
-        for k, p in enumerate(PARAMS):
+        hh = self.table.horizontalHeader()
+        if v.values_first:                            # 화면 순서: 재료 키 | 물성… | 재료 분류 | 재료카드
+            hh.moveSection(hh.visualIndex(C_FAM), hh.count() - 1)
+            hh.moveSection(hh.visualIndex(C_CARD), hh.count() - 1)
+        else:                                         # 화면 순서: 재료 키 | 재료 분류 | 재료카드 | 모델 | 물성…
+            hh.moveSection(hh.visualIndex(C_CARD), 1)
+            hh.moveSection(hh.visualIndex(C_FAM), 1)
+        self.table.setColumnHidden(1, v.values_first)
+        self.table.fit_margin = 6 if v.values_first else 12
+        for k, (p, head, _s) in enumerate(COLUMNS):
             self.table.setColumnHidden(2 + k, p not in v.shown and p not in v.extra)
+            self.table.horizontalHeaderItem(2 + k).setText(_two_lines(head) if v.values_first else head)
         self.extra_check.blockSignals(True)
         self.extra_check.setText(v.extra_text)
         self.extra_check.setChecked(self._extra_on[view])
@@ -562,7 +580,7 @@ class MaterialTable(QWidget):
                 self.table.setItem(r, C_FAM, it)
             it.setText(text)
             it.setData(FAM_ROLE, fid)
-            it.setToolTip(tip)
+            it.setToolTip(f"{text}\n{tip}" if VIEWS[self.view].family_width < 320 else tip)
             f = QFont(it.font())
             f.setItalic(not fid and bool(sug))
             it.setFont(f)
@@ -571,7 +589,7 @@ class MaterialTable(QWidget):
             self._loading = was
 
     def _fit_family_column(self) -> None:
-        """분류 열 폭 = 가장 긴 글(논리 열 맨 끝이라 표의 자동 맞춤에서 빠진다)."""
+        """분류 열 폭 = 가장 긴 글, 보기마다 정한 최대 폭까지(논리 열 맨 끝이라 표의 자동 맞춤에서 빠진다)."""
         if self.table.isColumnHidden(C_FAM):
             return
         hh = self.table.horizontalHeader()
@@ -582,7 +600,7 @@ class MaterialTable(QWidget):
                 f = QFont(it.font())
                 f.setItalic(False)
                 w = max(w, QFontMetrics(f).horizontalAdvance(it.text()) + 28)
-        hh.resizeSection(C_FAM, min(max(w, 96), 320))
+        hh.resizeSection(C_FAM, min(max(w, 96), VIEWS[self.view].family_width))
 
     def _refresh_knowledge(self) -> None:
         """분류가 바뀌면: 카탈로그 한계 기본값·기준값 색·상온 줄·범위 표."""
@@ -878,6 +896,8 @@ class MaterialTable(QWidget):
                 for c, text in ((0, mat), (1, model)):
                     it = QTableWidgetItem(text)
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                    if c == 0 and VIEWS[self.view].values_first:        # 모델 열이 숨어 있다
+                        it.setToolTip(f"{mat} · 모델: {model}")
                     if c == 1 and card is not None:
                         it.setToolTip(CARD_MODE_TIP)
                     self.table.setItem(r, c, it)

@@ -13,11 +13,13 @@ from PySide6.QtWidgets import QApplication
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
 from ap_pkg_matfit.domain.geometry import is_tape, tape_package
 from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS, default_coupon
+from ap_pkg_matfit.domain.verify import VerifyStudy, VerifyVariant
 from ap_pkg_matfit.ui import help_content
 from ap_pkg_matfit.ui.coupon_diagram import DESCRIPTIONS, CouponDiagram
 from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS, DUPONT_TIP
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo
-from ap_pkg_matfit.ui.pages.material_table import COHESIVE_COLUMNS, COLUMNS, PARAMS
+from ap_pkg_matfit.ui.pages.material_table import C_CARD, C_FAM, COHESIVE_COLUMNS, COLUMNS, PARAMS
+from ap_pkg_matfit.ui.pages.verify_plan import V_PKG
 from ap_pkg_matfit.ui.variable_diagram import ACCENT, CAPTION_HEIGHT, VariableDiagram
 from tests.fixtures.material_card_files import CURVE_E, ERODING_C
 from tests.fixtures.package_models import synthetic_package_bytes
@@ -73,6 +75,23 @@ def test_pkg_only_project_looks_and_saves_as_before(make_window, project):
     assert mp.save_package(), mp.pkg_message.text()
     assert _files(project.root) == saved
     assert _buttons(mp) == {"pkg": False, "tape": False} and mp.card_title.text() == "PKG"
+
+
+def test_pkg_table_comes_back_as_it_was(make_window, project, pump):
+    """테이프 쪽의 열 순서·머리글·폭은 PKG 쪽에 남지 않는다."""
+    mp = make_window(project.app()).pages["model"]
+    t = mp.material_table.table
+
+    def look():
+        pump(lambda: False, 0.2)
+        hh = t.horizontalHeader()
+        return ([hh.logicalIndex(v) for v in range(hh.count())], [t.horizontalHeaderItem(c).text() for c in range(hh.count())],
+                [hh.isSectionHidden(c) for c in range(hh.count())], [hh.sectionSize(c) for c in range(hh.count())], hh.height(),
+                [t.item(r, 0).toolTip() for r in range(t.rowCount())])
+    before = look()
+    assert before[0][:4] == [0, C_FAM, C_CARD, 1]
+    assert mp.show_side("tape") and look()[0][:3] == [0, 1, 2] and mp.show_side("pkg")
+    assert look() == before
 
 
 # ------------------------------------------------------------------------------ 만들기·저장·다시 열기
@@ -532,6 +551,24 @@ def test_test_screens_leave_coupons_out(make_window, project, tmp_path):
     assert [p.package_id for p in vp._pkgs] == want
 
 
+def test_verify_plan_tells_a_coupon_from_a_missing_package(make_window, project):
+    """저장된 가상검증 설계안이 테이프 시편을 가리키면 "없음"이 아니라 쓸 수 없다고 알린다."""
+    app = project.app()
+    app.project_service.update_package(tape_package("dcb", default_coupon("dcb")))
+    case = app.project_service.load().cases[0].case_id
+    app.verify.save_study(VerifyStudy(tuple(VerifyVariant(v, v, "pkg_a") for v in ("v1", "v2", "v3")), (case,)))
+    path = project.root / "verify" / "study.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    for row, pid in zip(doc["variants"], ("dcb", "gone", "pkg_a")):
+        row["package_id"] = pid
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    vp = make_window(app).pages["verify_plan"]
+    vp.reload()
+    combos = [vp.variant_table.cellWidget(r, V_PKG) for r in range(3)]
+    assert [c.currentText() for c in combos] == ["dcb (테이프 시편: 쓸 수 없음)", "gone (없음)", "pkg_a"]
+    assert "테이프 시편이라 가상검증에 쓸 수 없습니다" in combos[0].toolTip() and "없습니다" in combos[1].toolTip()
+
+
 # ------------------------------------------------------------------------------ 치수 도식·도움말
 def _accent(d) -> int:
     img = d.grab().toImage()
@@ -591,6 +628,20 @@ def test_tape_side_fits_1280x720(make_window, project, pump):
     assert page.minimumSizeHint().width() <= 1280 - 40
     left, right = mp.pkg_split.sizes()
     assert 0.57 <= left / (left + right) <= 0.63
+    # 재료 표: 가로로 밀지 않아도 값 열(파괴에너지 II까지)이 글자가 잘리지 않고 보인다
+    mt = mp.material_table
+    hh = mt.table.horizontalHeader()
+    assert mt.table.horizontalScrollBar().value() == 0 and mt.table.isColumnHidden(1)
+    for p in ("rho", "nu", "static_e", *COH_REQUIRED):
+        c = 2 + PARAMS.index(p)
+        assert 0 <= hh.sectionViewportPosition(c) and (
+            hh.sectionViewportPosition(c) + hh.sectionSize(c) <= mt.table.viewport().width()), p
+        assert hh.sectionSize(c) >= max(hh.sectionSizeHint(c), mt.table.sizeHintForColumn(c)), p
+        assert help_content.caption(mt.table.horizontalHeaderItem(c).text()) in help_content.items_by_id()[
+            "MaterialTable.table"].cols, p                                       # 두 줄 머리글에도 설명이 뜬다
+    assert mt.table.item(1, 0).toolTip() == "tape · 모델: 점착 요소(cohesive)"
+    fam = mt.table.item(1, C_FAM)                                                # 긴 제안 글은 줄이고 말풍선에 전체를
+    assert hh.sectionSize(C_FAM) <= 150 and fam.toolTip().startswith(fam.text()) and "확인 필요" in fam.text()
     # 첫 화면에 테이프 줄까지와 그림 전체
     view = win.centralWidget().mapToGlobal(win.centralWidget().rect().bottomLeft()).y()
     for w in (mp.coupon_editor.tape_material_edit, mp.coupon_preview.diagram):

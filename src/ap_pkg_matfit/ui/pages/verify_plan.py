@@ -132,6 +132,7 @@ class VerifyPlanPanel(QWidget):
         self._saved_hash: str | None = None
         self._closed = False            # 창을 닫았다(`shutdown`): 늦게 온 미리보기는 저장·새 미리보기를 하지 않는다
         self._pkgs: list[Any] = []
+        self._coupon_ids: set[str] = set()             # 테이프 시편 ID(가상검증에 쓸 수 없다)
         self._cases: list[Any] = []
         self._defaults: dict[str, tuple[Any, ...]] = {}       # PKG → variant_materials(pkg, ()) 캐시
         self._card_names: dict[str, str] = {}
@@ -302,10 +303,11 @@ class VerifyPlanPanel(QWidget):
         try:
             m = self._app.project_service.load()
             self._pkgs = [p for p in m.packages if not is_tape(p)]
+            self._coupon_ids = {p.package_id for p in m.packages if is_tape(p)}
             self._cases = list(m.cases)
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
-            self._pkgs, self._cases = [], []
+            self._pkgs, self._cases, self._coupon_ids = [], [], set()
         self._defaults.clear()
         names: dict[str, str] = {}
         lib = getattr(self._app, "material_cards", None)
@@ -424,11 +426,13 @@ class VerifyPlanPanel(QWidget):
         c.setStyleSheet("QComboBox{padding:1px 6px;min-height:0px;border-radius:4px;}")
         for p in self._pkgs:
             c.addItem(p.package_id, p.package_id)
-        if current and c.findData(current) < 0:            # 지운 PKG: 빨간 글로 고른 채 둔다(check NOT_FOUND가 막음)
-            c.addItem(f"{current} (없음)", current)
+        if current and c.findData(current) < 0:            # 지운 PKG·테이프 시편: 빨간 글로 고른 채 둔다(실행은 check가 막음)
+            coupon = current in self._coupon_ids
+            c.addItem(f"{current} ({'테이프 시편: 쓸 수 없음' if coupon else '없음'})", current)
             c.setItemData(c.count() - 1, QBrush(QColor(theme.DANGER)), Qt.ForegroundRole)
             c.setStyleSheet(c.styleSheet() + f"QComboBox{{color:{theme.DANGER};}}")
-            c.setToolTip(f"PKG {current}가 프로젝트에 없습니다 — 다른 PKG를 고르세요.")
+            c.setToolTip(f"{current}은(는) 테이프 시편이라 가상검증에 쓸 수 없습니다 — PKG를 고르세요." if coupon else
+                         f"PKG {current}가 프로젝트에 없습니다 — 다른 PKG를 고르세요.")
         c.setCurrentIndex(max(0, c.findData(current)))
         c.currentIndexChanged.connect(lambda _i, w=c, v=vid: self.set_package(v, str(w.currentData() or "")))
         return c
