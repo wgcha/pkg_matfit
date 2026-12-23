@@ -1,4 +1,4 @@
-"""테이프 정적 케이스의 변수 판정과 초기값 추정(단계 27c 3-다, `application/tape_fit.py`). 데이터는 계산기로 만든 합성 곡선이다."""
+"""테이프 정적 케이스의 변수 판정과 초기값 추정(단계 27 T2-2, `application/tape_fit.py`). 데이터는 계산기로 만든 합성 곡선이다."""
 from __future__ import annotations
 
 import math

@@ -100,7 +100,7 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
         self.loads.hint.setText("\n".join([*self._load_gaps(), LOAD_HINT]))
 
     def _load_gaps(self) -> list[str]:
-        """데이터가 있는데 판의 재료 값이 비어 하중이 처음 값으로 남은 케이스의 안내(재료마다 한 줄)."""
+        """데이터가 있는데 판의 재료 값이 비어 하중을 맞추지 못하는 케이스의 안내(재료마다 한 줄)."""
         try:
             m = self._app.project_service.load()
         except MatfitError:
@@ -112,7 +112,7 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
             if c.dataset_id and c.specimen_id in arms:
                 waiting.setdefault(arms[c.specimen_id], []).append(c.case_id)
         values = m.baseline.as_dict()
-        return [f"⚠ {why}. 그때까지 {', '.join(ids)}의 하중은 처음 값입니다."
+        return [f"⚠ {why}. 그때까지 {', '.join(ids)}의 하중은 데이터에 맞추지 못하고 지금 값 그대로입니다."
                 for arm, ids in waiting.items() if (why := missing_arm_text(values, arm))]
 
     # ================================================================ 대상·새 방법·미리보기 모델

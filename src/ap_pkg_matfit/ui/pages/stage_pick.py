@@ -28,6 +28,7 @@ from ap_pkg_matfit.application.tape_fit import KIND_TEXT, CaseSenses, KeyNote, c
 from ap_pkg_matfit.domain.digest import sig4
 from ap_pkg_matfit.domain.knowledge.identify import ACTION_KO, FIXED_SOURCE_KO, FLAG_KO, REASON_KO, budget_cap
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._tasks import start_task
 from ap_pkg_matfit.ui.fit_keys import identifiability_warning, suggest_keys, warnings_for
@@ -35,7 +36,7 @@ from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status, status_display
 
 ALL_PKGS = "모든 PKG"
 OTHER_PKG = "⚠ 다른 PKG"
-START_VALUE_HINT = "시작값은 시편 설계 탭의 [초기값 추정]으로 맞추면 최대 응력을 더 잘 찾습니다."
+START_VALUE_HINT = "시작값은 시편 설계 탭의 [초기값 추정]으로 맞추면 강도를 더 잘 찾습니다."
 JUDGING = "이 데이터로 정할 수 있는 변수인지 계산하고 있습니다…"
 ADVICE_TEXT = "변수 추천"
 BASIS_KO = {"doe": "최근 실행의 첫 DOE 결과", "prior": "참고값표·적층 계산", "rule": "참고값표 규칙"}
@@ -202,7 +203,8 @@ class StagePickDialog(QDialog):
         krows += [(k, f"{k}  —  ⚠ {noun}에 없음(재료 이름·재료 모델이 바뀜)", True, "체크를 풀면 계획에서 뺍니다.")
                   for k in picked_keys if k not in opt_keys]
         self.key_list = _check_list(krows)
-        self.case_hint = QLabel(f"시험 {test}의 케이스(3. 시험 케이스·데이터 탭). 시험 레시피는 2. 모델 탭에서 확정하면 자동으로 반영됩니다.")
+        name = TEST_KINDS.match(test).label if self._tape else f"시험 {test}"
+        self.case_hint = QLabel(f"{name}의 케이스(3. 시험 케이스·데이터 탭). 시험 레시피는 2. 모델 탭에서 확정하면 자동으로 반영됩니다.")
         self.key_hint = QLabel(f"탐색할 수 없는 변수는 회색으로 이유와 함께 보입니다. {START_VALUE_HINT}" if self._tape else
                                "PKG 재료 × 재료 모델의 모든 파라미터(시험과 무관, PKG를 바꾸면 갱신). 이 단계"
                                f"({'정적(1단계)' if role == 'static' else '정적 결과 확정 뒤 동적 단계'})에서 탐색할 수 없는 "

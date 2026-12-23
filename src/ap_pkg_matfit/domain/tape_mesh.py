@@ -183,7 +183,7 @@ def check_tape_mesh(mesh: MeshResult, asm: TapeAssembly) -> tuple[CheckResult, .
 
     sj = scaled_jacobians(xyz, conn)
     out = [_res("jacobian_positive", bool(np.all(sj > 0)), float(sj.min()), "> 0",
-                f"bad_elements={int(np.count_nonzero(~(sj > 0)))}")]
+                f"불량 요소 {int(np.count_nonzero(~(sj > 0)))}개")]
 
     solid = _solid_mask(mesh.element_part_ids, asm)
     ar = float(aspect_ratios(xyz, conn[solid]).max())
@@ -217,7 +217,7 @@ def check_tape_mesh(mesh: MeshResult, asm: TapeAssembly) -> tuple[CheckResult, .
     tz[:, 4:] -= float(asm.coupon.tape_thickness_mm)
     n_bad = int(np.count_nonzero(np.abs(tz).max(axis=1) > _TOL))
     out.append(_res("tape_one_element", n_bad == 0, float(n_bad), "테이프 두께 방향 1요소(절점 1~4 아래, 5~8 위)",
-                    f"bad_elements={n_bad}"))
+                    f"불량 요소 {n_bad}개"))
     if asm.rollers:
         out.append(_check_roller_gap(xyz, used, asm))
     return tuple(out)

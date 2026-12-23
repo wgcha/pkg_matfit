@@ -274,8 +274,8 @@ def test_from_pkg_project_to_case_with_data(make_window, project, pump, kinds):
     ps = app.project_service
     add_line_dataset(app, cid, 2.0)
     mp.reload_project()
-    first = tp.loads.hint.text().partition("\n")[0]                          # 판의 재료 값이 없어 하중이 처음 값으로 남은 이유
-    assert first.startswith("⚠ 판 재료 'arm'의 ") and first.endswith(f"그때까지 {cid}의 하중은 처음 값입니다.")
+    first = tp.loads.hint.text().partition("\n")[0]                          # 판의 재료 값이 없어 하중을 맞추지 못한 이유
+    assert first.startswith("⚠ 판 재료 'arm'의 ") and first.endswith(f"그때까지 {cid}의 하중은 데이터에 맞추지 못하고 지금 값 그대로입니다.")
     ps.update_baseline(BASELINE)                                                                      # 판·테이프의 재료 값
     assert ps.refresh_auto_end_times([cid]) == (cid,)
     mp.reload_project()

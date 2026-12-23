@@ -202,7 +202,7 @@ def test_method_tools_were_added_compatibly_from_0_8_0():
 
 
 def test_fit_advise_start_values_changed_only_the_answer_in_0_10_0():
-    """0.9.0 → 0.10.0(단계 27 T2-2 3-다): `fit_advise` 응답에 선택 칸 `start_values`만 더했다. 입력과 도구 목록은 그대로다."""
+    """0.9.0 → 0.10.0(단계 27 T2-2): `fit_advise` 응답에 선택 칸 `start_values`만 더했다. 입력과 도구 목록은 그대로다."""
     new = _current()
     assert TOOLSET_VERSION == "0.10.0" and _old()["toolset_version"] == "0.10.0"
     assert not [n for n, t in new["tools"].items() if t["since"] == "0.10.0"]

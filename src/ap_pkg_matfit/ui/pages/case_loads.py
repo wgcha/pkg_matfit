@@ -29,7 +29,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.application.recipe_links import RecipeLink, assign_needs_confirm, link_for
+from ap_pkg_matfit.application.recipe_links import assign_needs_confirm, link_for
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -96,13 +96,9 @@ def _timestep_editable(test_id: str) -> bool:
 
 
 def _velocity_auto(case: Any) -> bool:
-    """속도를 연결 어댑터가 계산하는 케이스인가(`RecipeLink.auto_velocity`. 그 속성이 없으면 어댑터가 `auto_load`를 다시
-    정의했는지로 본다)."""
+    """속도를 연결 어댑터가 계산하는 케이스인가(`RecipeLink.auto_velocity`)."""
     link = link_for(case)
-    if link is None:
-        return False
-    own_load = getattr(type(link), "auto_load", None) is not getattr(RecipeLink, "auto_load", None)
-    return bool(getattr(link, "auto_velocity", own_load))
+    return link is not None and link.auto_velocity
 
 
 def _load_state(case: Any) -> tuple[dict[str, float], bool]:

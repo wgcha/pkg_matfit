@@ -1,4 +1,4 @@
-"""단계 27c 3-다: 테이프 단계의 케이스·피팅 변수 창(기본 체크, 정하기 어려운 변수의 이유, 시편 말)과 4번 검사 표."""
+"""단계 27 T2-2: 테이프 단계의 케이스·피팅 변수 창(기본 체크, 정하기 어려운 변수의 이유, 시편 말)과 4번 검사 표."""
 from __future__ import annotations
 
 import threading
@@ -49,6 +49,7 @@ def test_both_coupons_fit_all_four_values(tape):
     assert set(dlg.checked_keys()) == DCB_KEYS | ENF_KEYS
     assert not dlg.judge_line.isVisibleTo(dlg) and not dlg.warn.isVisibleTo(dlg)
     assert START_VALUE_HINT in dlg.key_hint.text()
+    assert dlg.case_hint.text().startswith("테이프 정적의 케이스(")          # 시험 번호 대신 이름
     assert len(dlg.findChildren(QPushButton)) == 4                      # 단추는 늘지 않는다
 
 

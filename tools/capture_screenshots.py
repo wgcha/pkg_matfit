@@ -40,8 +40,9 @@
       48h ENF 시편이 없음, 48i 듀폰 말풍선, 48j 재료 표 강성·평탄 비율 열, 48k 3점굽힘 대상 PKG(시편 없음)
   49  테이프 정적 탭(단계 27 T2-2, 1280×720, 가로 스크롤 없음 단정, 템플릿 tape_static의 예시 값): 49a 지그·치수,
       49b 스팬 칸을 누름(도식 강조), 49c 힌지, 49d 케이스별 하중, 49e 대상 시편 + DCB 3D, 49f 확정 현황, 49g DCB 옆면,
-      49h ENF 3D, 49i ENF 옆면, 49j 잘못된 값([고칠 칸으로]), 49k 시편이 없음, 49l 시편을 고친 뒤 저장 글
-  50  테이프 단계의 초기값 추정·변수 고르기·결과(단계 27c 3-다, 1280×720, 가로 스크롤 없음 단정, 예시 값·합성 데이터·Mock):
+      49h ENF 3D, 49i ENF 옆면, 49j 잘못된 값([고칠 칸으로]), 49k 시편이 없음, 49l 시편을 고친 뒤 저장 글,
+      49m 판의 재료 값이 비어 하중을 맞추지 못한 이유
+  50  테이프 단계의 초기값 추정·변수 고르기·결과(단계 27 T2-2, 1280×720, 가로 스크롤 없음 단정, 예시 값·합성 데이터·Mock):
       50a 4 › 피팅 변수 창(연한 점착제: 정하기 어려운 변수와 이유), 50b [초기값 추정] 창, 50b2 케이스가 둘이고 하나는 하중이
       절반인 데이터(케이스별 값과 메모), 50c 적용 뒤 재료 표(저장 전 값), 50d 3번 탭의 데이터 안내, 50e 6번 탭 결과(흡수 에너지),
       50e2 하중을 너무 빠르게 준 결과의 경고 줄
@@ -235,7 +236,7 @@ def main() -> int:
         coupon_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
-    if os.environ.get("MATFIT_CAPTURE_ONLY") == "tape-fit":       # 테이프 초기값 추정·변수·결과(단계 27c 3-다) 장면만
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "tape-fit":       # 테이프 초기값 추정·변수·결과(단계 27 T2-2) 장면만
         tape_fit_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
@@ -1269,7 +1270,7 @@ def coupon_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
 
 
 def tape_fit_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
-    """50 테이프 단계(단계 27c 3-다, 1280×720): 템플릿 `tape_static`의 예시 값과 합성 데이터, 솔버는 Mock이다."""
+    """50 테이프 단계(단계 27 T2-2, 1280×720): 템플릿 `tape_static`의 예시 값과 합성 데이터, 솔버는 Mock이다."""
     from ap_pkg_matfit.application import project_templates as pt
     from ap_pkg_matfit.bootstrap import AppOverrides, build_app
     from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
@@ -1381,11 +1382,12 @@ def tape_fit_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     report.refresh()
     report.path_label.setText(example)
     snap(win, "50e2_results_warning")
+    win.close()
 
 
 def tape_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
-    """49 테이프 정적 탭(단계 27 T2-2, 1280×720): 템플릿 tape_static의 예시 값. 마지막 두 장은 시편이 없는 PKG 프로젝트와
-    시편을 고친 뒤다."""
+    """49 테이프 정적 탭(단계 27 T2-2, 1280×720): 템플릿 tape_static의 예시 값. 마지막 세 장은 시편이 없는 PKG 프로젝트,
+    시편을 고친 뒤, 판의 재료 값이 빈 때다."""
     from ap_pkg_matfit.application import project_templates as pt
     from ap_pkg_matfit.bootstrap import AppOverrides, build_app
     from ap_pkg_matfit.ui.main_window import MainWindow
@@ -1472,6 +1474,13 @@ def tape_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     settle(qapp, 0.4)
     _scroll_top(qapp, mp.pkg_save_btn, 400)
     snap(win, "49l_coupon_changed")
+    win.close()
+
+    app.project_service.update_baseline({}, clear=("arm.nu",))         # 판의 재료 값이 비면 하중을 맞추지 못한다
+    win, mp, tp = opened(app)
+    tp.show_tab("loads")
+    _scroll_top(qapp, tp.tabs)
+    snap(win, "49m_loads_waiting")
     win.close()
 
 
