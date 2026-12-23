@@ -403,10 +403,10 @@ class ModeTabs(QTabWidget):
   3. `ApprovalService.approved_card(run_id) -> ApprovedCard(run_id, decision_id, data: bytes)`. 검사는 `LocalMaterialLibrary.register_approved`(local_library.py:247-262)와 같다.
      - 최신 결정이 approved이고, 그 result_hash가 지금 `frozen_result.json` sha와 같아야 한다.
      - `publish/manifest.json`의 decision_id가 최신 결정과 같고 `publish/material.k` 항목이 있어야 하며, 그 sha로 읽는다.
-     - 어긋나면 APPROVAL_DENIED("승인·발행된 물성 카드가 없다 — [승인] 뒤 [물성 카드 내보내기]를 먼저 누르세요").
+     - 어긋나면 APPROVAL_DENIED("승인 뒤 내보낸 물성 카드가 없습니다 — [승인] 뒤 [물성 카드 내보내기]를 먼저 누르세요").
 - 화면(ReportPage '검토·승인' 카드):
   - [물성 카드 내보내기] 줄 아래 오른쪽 정렬로 `register_btn` "재료카드 라이브러리에 등록"을 둔다.
-  - 켜짐: `approval_state == "approved"`이고 `report_paths(...).material_card`가 있고 `app.material_cards`가 있을 때. 툴팁 "발행된 승인 물성 카드(material.k)를 재료마다 1. 환경 › 재료카드 라이브러리에 값 카드로 등록합니다. 같은 내용은 한 항목입니다."
+  - 켜짐: `approval_state == "approved"`이고 `report_paths(...).material_card`가 있고 `app.material_cards`가 있을 때. 툴팁 "승인 뒤 내보낸 물성 카드(material.k)를 재료마다 1. 환경 › 재료카드 라이브러리에 값 카드로 등록합니다. 같은 내용은 한 항목입니다."
   - 누르면 `approval_service.approved_card(rid)` → `material_cards.register_approved(card.data, rid)`.
     - 성공 `message`: "재료카드 라이브러리에 등록: emc_fit_1214, die_fit_1214 — 2. 모델 › PKG 재료카드 칸이나 4 › 가상검증 설계안에서 고를 수 있습니다."
     - 그다음 `cards_registered` 신호를 낸다. MainWindow가 `env.material_cards.refresh()`와 `model.refresh_card_names`를 부른다.
@@ -569,3 +569,18 @@ class ModeTabs(QTabWidget):
 - §1.4 가상검증 실행의 상태 표시줄 한 줄은 `VerifyRunsPanel.summary_text`("v-MMDD-nn · 가상검증: <상태> · 진행 d/p · 설계안 <이름>")다. 실행 요약의 `stage_id`는 가상검증에서 설계안 ID라 최적화처럼 "단계 v2"로 쓰지 않는다. 최적화 실행은 지금 글 그대로다.
 - §3.2 미리보기가 오류로 끝나면 설계안 '해석' 칸과 케이스 '조합 확정' 칸도 "—"로 돌린다(옛 수를 남기지 않음). 오류 글은 `issues_label`, 자동 저장은 하지 않는다.
 - §13-2 창을 닫거나(프로젝트 전환 포함) 저장 설정을 다시 읽기(`reload`) 전에 아직 저장 안 된 편집(400 ms 디바운스·배경 미리보기 대기 중)은 미리보기를 기다리지 않고 화면 스레드에서 바로 저장한다(`VerifyPlanPanel.flush`, 닫기는 `MainWindow.shutdown`이 부름). 검사는 `save_study`의 `check`(구조 검사 + 프로젝트 대조)라 오류 설정은 쓰지 않고, 미리보기 컴파일은 하지 않는다. 닫은 뒤 끝나는 배경 미리보기는 저장도 새 미리보기도 하지 않는다.
+
+## 15. § 보완(V2b 구현에서 정한 것 — 코드 기준)
+- §8.1 등록은 "재료마다 값 카드"가 아니라 가져오기 판정 그대로다(단계 18 §2: 손실 없이 값으로 못 바꾸는 재료는 원본 카드). 발행본의 탄성 + 침식 재료(MAT_001 + ADD_EROSION, 데모의 emc)는 단계 27부터 값 카드(mode auto)다(stage27 §3.2 — 그 전에는 "탄성 카드의 침식 값은 값 카드로 바꾸지 않음" 규칙으로 원본 카드였다). 단계 27 결정 1부터 승인 물성(정적·동적 E 등)을 card.json `fit_values`로 함께 보관한다(stage27 §7). 성공 메시지는 그 이름 뒤에 " (원본 카드)"를 붙이고, 툴팁은 "…재료마다 … 값 카드로 등록합니다(값으로 손실 없이 못 바꾸는 재료는 원본 카드). 같은 내용은 한 항목입니다."이다. MAT_024 경화식 재료는 값 카드다.
+- §8.1 `register_approved`는 run_id 형식(`run-YYYYMMDDTHHMMSSZ-…`)이 아니거나 카드에 재료가 없으면 INVALID_INPUT이다. 재료 제목이 비면 가져오기 기본 이름에 `_fit_<MMDD>`를 붙인다.
+- §8.1 `approved_card`는 계약 검사에 둘을 더 한다. ① 단계 22 K1 물리 타당성 UNPHYSICAL이면 APPROVAL_DENIED "물리 타당성: 물리적으로 불가능한 값은 재료카드 라이브러리에 등록할 수 없습니다(<키>)"(화면 버튼도 꺼지고 툴팁·아래 줄에 같은 사유). ② 발행 뒤 `material.k`가 바뀌면(매니페스트 sha 불일치) APPROVAL_DENIED. 거부 글은 계약 문구 뒤 괄호에 사유(승인 결정 없음 / 최신 결정 <판정> / 결정 뒤 결과가 바뀜 / 내보내기 전 / 내보낸 뒤 material.k가 바뀜)를 붙인다. 오류는 모두 아래 한 줄(위험 색)이고 창은 띄우지 않는다.
+- §8.2 리포트 머리에는 실행 label(v-MMDD-nn)을 쓰지 않는다. label은 run_id에서 나와 "시각·run_id 없이 결정적" 조건과 부딪힌다. 대신 프로필·solver·계획 해시 8자·설정(study) 해시 8자와 설계안 × 케이스·해석·완료·실패/취소/미실행·제외 수를 쓴다.
+- §8.2 케이스 지표 표 열은 설계안·상태·지표·단위·해석·시험·차이이고 값은 유효 숫자 4자리다. 표 옆에 겹친 곡선을 두고(폭이 모자라면 아래로) 그림 설명은 "설계안 = 실선, 시험 = 회색 점선"이다. 제외 칸은 끝에 따로 표로 둔다.
+- §8.2 `report()`는 result가 없을 때뿐 아니라 실행이 아직 끝나지 않았을 때도 INVALID_STATE "가상검증 결과가 아직 없다 — 실행이 끝나면 리포트를 만들 수 있다(진행은 5번 › 가상검증)"다(§9.3 "실행 중이면 INVALID_STATE"). [리포트 열기]도 result가 있고 실행이 끝났을 때만 켜진다.
+- §8.2 [리포트 열기]는 배경 작업(`BackgroundTask`)으로 렌더한다(큰 리포트에서 화면 멈춤 없음, 그동안 "리포트 만드는 중…"으로 꺼짐). 성공하면 아래 줄 "리포트를 열었습니다: runs/<id>/verify/report.html"(프로젝트 기준, 전체 경로는 툴팁), 실패는 위험 색 한 줄이다. 버튼 세로 여백은 콤보와 같다(5 px). 실행 줄이 높아지면 1280×720에서 표에 세로 스크롤이 생겨 상태 칸이 잘린다.
+- §9.4 V2b 캡처에 `47k_result_verify_report`(6 › 가상검증 [리포트 열기] 뒤)와 `47l_verify_report_html`(렌더된 report.html, headless Chromium)을 더한다. 47i·47j는 최적화 실행이 있어야 해서 데모 프로젝트(Mock 최적화 → 승인 → 내보내기 → 등록)로 만든다. 복사 위치는 V2a 캡처와 같은 `/mnt/project-files/shots/verify-ui/`다.
+- §8.1 등록(`commit_data`, 가져오기 `commit`도 같다)은 쓰기 전에 고른 재료를 모두 읽기만으로 확인한다. 같은 card_id 폴더에 다른 `card.k`, 다른 내용을 가리키는 손상된 `card.json`, 쓸 자리에 파일·폴더가 아닌 것 중 하나라도 있으면 아무것도 쓰지 않는다(`.tmp-*`도 없음). 오류 한 줄은 "재료 N개 중 M개를 등록할 수 없어 아무것도 등록하지 않았다 — <이름>(MID n): <사유>; …"로 막힌 재료를 모두 쓴다(재료가 하나면 예전 오류 그대로). 같은 내용은 그대로 둔다(다시 눌러도 바이트·항목 수 같음, 성공 메시지).
+- §8.1 확인 뒤에도 쓰기가 도중에 실패하면(I/O) `PartialCommitError`(`written` = 그때까지 등록한 항목)다. 화면은 경고 색 한 줄 "재료카드 일부만 등록했다: <이름> — <이름>(MID n)에서 쓰기 실패: <사유>"를 쓰고 `cards_registered`를 내 1. 환경 목록을 다시 읽는다. 다시 누르면 나머지가 채워진다.
+- §8.1 [재료카드 라이브러리에 등록]은 배경 작업(`BackgroundTask`)으로 `approved_card`(K1 포함)와 라이브러리 쓰기를 한다. 그동안 버튼은 꺼지고 아래 줄은 "등록하는 중…"이다. 끝나면 결과 한 줄이다. `register_cards()`는 시작했으면 True이고 결과는 `registered`, 기다리기는 `wait_register()`다(시험·캡처).
+- 단계 23(쉬운 말) 병합 뒤 V2b 문구: '발행' → '내보내기', '비물리' → '물리적으로 불가능한 값'. 오류 한 줄은 `describe_error`의 `표시명: 메시지 (CODE)` 꼴이다(도중 쓰기 실패는 "프로그램 내부 오류: 재료카드 일부만 등록했다: … (INTERNAL)"). 가상검증 리포트의 제외 사유 짧은 이름은 화면(`short_reason`)과 같다(PKG 미확정 · 다시 확정 필요 · 확정 모델이 없는 시험 · 모델 생성 오류 · 카드 · 재료 · 조건 없음). 설계안 표 머리는 '재료 이름'·'파일 식별값'이고 머리 줄의 '프로필'은 '솔버 실행 설정'이다.
+- 단계 24 도움말: `features.yaml`에 `ReportPage.register_btn`(6번 '승인·내보내기')과 `VerifyResultPanel.open_btn`(6번 '가상검증 결과')을 둔다. 둘 다 `hide_own`(버튼 툴팁이 설명과 같음, 꺼졌을 때의 이유는 그대로 보임).

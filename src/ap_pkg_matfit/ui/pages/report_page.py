@@ -1,21 +1,23 @@
 """6. 결과·리포트 탭: 하위 탭 [최적화 | 가상검증](4·5·6번 연동, `ui/modes.py`).
 
 - 최적화: 실행 선택(탭을 열면 자동 갱신, 가상검증 실행 제외), 오버레이 HTML 열기, 승인(승인/보류/반려), 물성 카드
-  내보내기(발행).
-- 가상검증: 케이스 × 설계안 지표 표 + 겹친 곡선(`VerifyResultPanel`). 예전 '설계안 비교'는 4. 해석 계획 › 가상검증이
-  대신한다(재료카드 관리는 1. 환경 › 재료카드 라이브러리).
+  내보내기(발행), [재료카드 라이브러리에 등록](승인·발행된 material.k → 1. 환경 › 재료카드 라이브러리, V2b §8.1).
+- 가상검증: 케이스 × 설계안 지표 표 + 겹친 곡선 + [리포트 열기](`VerifyResultPanel`). 예전 '설계안 비교'는 4. 해석 계획 ›
+  가상검증이 대신한다(재료카드 관리는 1. 환경 › 재료카드 라이브러리).
 
 물리 타당성(단계 22 K1 §5.7): 판정이 있으면 승인 칸 위에 요약 한 줄, 주의 이상이면 사유 필수 표시, 비물리면 [승인]을
 끈다(보류·반려는 됨). 실제 거부는 ApprovalService가 한다.
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
+from typing import Any
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-                               QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, GUARD_GRADES, Grade, summary_text, verdict_lines
@@ -23,6 +25,7 @@ from ap_pkg_matfit.domain.labels import APPROVAL_KO, REPORT_STATUS_KO, label
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.modes import ModeTabs
 from ap_pkg_matfit.ui.pages.verify_result import VerifyResultPanel
 from ap_pkg_matfit.ui.view_models import (best_candidate_errors, describe_error, parse_csv,
@@ -30,6 +33,16 @@ from ap_pkg_matfit.ui.view_models import (best_candidate_errors, describe_error,
 from ap_pkg_matfit.ui.widgets import KpiCard, OverlayChart, Stepper, demo_banner, empty_axes, make_canvas
 
 _APPROVABLE = ("succeeded", "completed_with_warnings")
+REGISTER_TIP = ("승인 뒤 내보낸 물성 카드(material.k)를 재료마다 1. 환경 › 재료카드 라이브러리에 값 카드로 등록합니다(값으로 손실 "
+                "없이 못 바꾸는 재료는 원본 카드). 같은 내용은 한 항목입니다.")
+REGISTER_NO_CARD = "승인 뒤 내보낸 물성 카드가 없습니다 — [승인] 뒤 [물성 카드 내보내기]를 먼저 누르세요."
+REGISTER_NO_LIBRARY = "재료카드 라이브러리를 쓸 수 없습니다(전역 라이브러리 폴더가 연결되지 않음)."
+REGISTER_UNPHYSICAL = "물리 타당성: 물리적으로 불가능한 값은 재료카드 라이브러리에 등록할 수 없습니다."
+REGISTER_DONE = ("재료카드 라이브러리에 등록: {names} — 2. 모델 › PKG 재료카드 칸이나 4 › 가상검증 설계안에서 고를 수 "
+                 "있습니다.")
+REGISTER_BUSY = "등록하는 중…"
+REGISTER_EXISTING = " (이미 있음)"     # 같은 내용의 카드가 다른 출처(가져오기·다른 실행)로 이미 있음: 처음 값 유지
+REGISTER_OTHER_RUN = "실행 {run_id}의 등록 결과 — "   # 등록하는 동안 다른 실행을 골랐으면 결과 글 앞에(어느 실행인지)
 
 
 def _stepper_states(status: str, approval: str, published: bool) -> list[str]:
@@ -46,6 +59,7 @@ _NOT_PUBLISHABLE = ("queued", "running", "waiting_license", "interrupted")
 
 class ReportPage(QWidget):
     published = Signal(str)
+    cards_registered = Signal()          # 승인 물성을 전역 재료카드 라이브러리에 등록함(1번 목록·2번 카드 이름 다시 읽기)
 
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -78,6 +92,13 @@ class ReportPage(QWidget):
         self.publish_btn = QPushButton("물성 카드 내보내기")
         self.publish_btn.setToolTip("승인된 물성으로 LS-DYNA *MAT 카드(material.k)와 리포트를 publish/ 폴더에 씁니다"
                                     "(보류·반려면 결정 기록만).")
+        self.register_btn = QPushButton("재료카드 라이브러리에 등록")
+        self.register_btn.setToolTip(REGISTER_TIP)
+        self.register_btn.setEnabled(False)
+        self._register_why = REGISTER_NO_CARD          # 버튼이 꺼진 이유("" = 켤 수 있음)
+        self._register_task: BackgroundTask | None = None
+        self._register_rid: str | None = None          # 등록을 시작한 실행("(이미 있음)" 판정·결과 글은 이 실행 기준)
+        self.registered: list[Any] = []                # 마지막 등록 결과(일부만 등록됐으면 그 항목)
         theme.set_role("primary", self.approve_btn, self.publish_btn)
         theme.set_role("danger", self.reject_btn)
         self.archive_check = QCheckBox("실행 기록 압축본(zip) 포함")
@@ -124,6 +145,10 @@ class ReportPage(QWidget):
         b2.addStretch(1)
         b2.addWidget(self.publish_btn)
         al.addLayout(b2)
+        b3 = QHBoxLayout()
+        b3.addStretch(1)
+        b3.addWidget(self.register_btn)
+        al.addLayout(b3)
         al.addWidget(self.gate_label)
         al.addWidget(self.message)
         rk_card, kl = theme.card(spacing=6)
@@ -189,6 +214,7 @@ class ReportPage(QWidget):
         self.hold_btn.clicked.connect(lambda: self.decide("held"))
         self.reject_btn.clicked.connect(lambda: self.decide("rejected"))
         self.publish_btn.clicked.connect(self.publish)
+        self.register_btn.clicked.connect(self.register_cards)
         self.stage_combo.activated.connect(lambda _i: self._draw_overlay())
         self.overlay.case_combo.activated.connect(lambda _i: self._draw_overlay())
         self.refresh_runs()
@@ -253,7 +279,7 @@ class ReportPage(QWidget):
         self.path_label.setText(str(paths.html) if paths.html else "리포트가 아직 없습니다(실행 종료 후 자동 생성)")
         self.path_label.setToolTip(self.path_label.text())
         self._show_plausibility(rid)
-        self._set_buttons(str(s.status), s.approval_state, paths.html is not None)
+        self._set_buttons(str(s.status), s.approval_state, paths.html is not None, paths.material_card is not None)
         self.gate_label.setText(
             "" if (s.approval_state == "approved" and paths.material_card is not None) else
             "승인 전에는 물성 카드(material.k)를 내보내지 않습니다. 검토용 리포트만 만들어집니다.")
@@ -320,7 +346,8 @@ class ReportPage(QWidget):
         self.reason_edit.setPlaceholderText("판단 근거(필수: 물리 타당성 주의)" if v.worst in GUARD_GRADES
                                             else "판단 근거(합격 판정·검증 결과 등)")
 
-    def _set_buttons(self, status: str | None, approval: str | None, has_report: bool = False) -> None:
+    def _set_buttons(self, status: str | None, approval: str | None, has_report: bool = False,
+                     has_card: bool = False) -> None:
         can = status in _APPROVABLE
         for b in (self.approve_btn, self.hold_btn, self.reject_btn):
             b.setEnabled(can)
@@ -331,6 +358,22 @@ class ReportPage(QWidget):
         # 승인 대기(pending) 중에는 발행하지 않는다: 승인·보류·반려 결정 뒤, 또는 승인 대상이 아닌 종료 실행만.
         self.publish_btn.setEnabled(status is not None and status not in _NOT_PUBLISHABLE and approval != "pending")
         self.open_btn.setEnabled(has_report)
+        # [재료카드 라이브러리에 등록]: 승인 + 발행 카드 + 라이브러리 + 비물리 아님(서비스가 다시 확인한다)
+        if getattr(self._app, "material_cards", None) is None:
+            why = REGISTER_NO_LIBRARY
+        elif approval != "approved" or not has_card:
+            why = REGISTER_NO_CARD
+        elif blocked:
+            why = REGISTER_UNPHYSICAL
+        else:
+            why = ""
+        self._register_why = why
+        self._update_register_btn()
+
+    def _update_register_btn(self) -> None:
+        """등록 중에는 끈다(배경 작업). 툴팁은 꺼진 이유 또는 설명."""
+        self.register_btn.setEnabled(not self._register_why and self._register_task is None)
+        self.register_btn.setToolTip(self._register_why or REGISTER_TIP)
 
     def _plot(self, csv_text: str) -> None:
         """단계별 최적 후보의 지표 오차: 가로 막대(라벨 겹침 없음), 5%·10% 기준선."""
@@ -412,6 +455,7 @@ class ReportPage(QWidget):
     def decide(self, verdict: str) -> None:
         if self.run_id is None:
             return
+        theme.set_tone(self.message, "")
         reviewer = self.reviewer_edit.text().strip()
         if not reviewer:
             self.message.setText("검토자 이름을 입력하세요.")
@@ -436,6 +480,7 @@ class ReportPage(QWidget):
     def publish(self) -> None:
         if self.run_id is None:
             return
+        theme.set_tone(self.message, "")
         try:
             m = self._app.publish_service.publish(self.run_id, archive=self.archive_check.isChecked())
             self.message.setText(f"물성 카드 내보내기 완료({label(REPORT_STATUS_KO, m.status_label)}): 파일 {len(m.files)}개")
@@ -443,3 +488,74 @@ class ReportPage(QWidget):
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
         self.refresh()
+
+    def register_cards(self) -> bool:
+        """[재료카드 라이브러리에 등록](19b §8.1): 승인·발행된 material.k를 재료마다 전역 라이브러리에 등록한다(같은 내용은
+        한 항목). 배경 작업(`BackgroundTask`)에서 `approved_card`(K1 포함)와 라이브러리 쓰기를 하고, 그동안 버튼을 끄고
+        아래 줄에 "등록하는 중…"을 보인다. 끝나면 결과 한 줄: 성공이면 이름, 거부(승인·발행 전, 결정 뒤 결과 변경,
+        비물리, 라이브러리 충돌 — 아무것도 쓰지 않음)는 사유. 도중 쓰기 실패로 일부만 등록됐으면 그 사실을 쓰고 목록은
+        다시 읽게 한다(`cards_registered`). 결과의 "(이미 있음)"은 시작한 실행 기준이고, 끝났을 때 다른 실행을 보고
+        있으면 결과 글 앞에 그 실행을 밝힌다(`REGISTER_OTHER_RUN`). 시작했으면 True(결과는 `registered`, 기다리기는
+        `wait_register`)."""
+        lib = getattr(self._app, "material_cards", None)
+        if self.run_id is None or lib is None or self._register_task is not None:
+            return False
+        rid, svc = self.run_id, self._app.approval_service
+
+        def work() -> list[Any]:
+            card = svc.approved_card(rid)
+            # 승인 물성(정적·동적 E 따로)도 넘겨 카드와 함께 보관한다(단계 27 결정 1: 다음 최적화 초기값)
+            return list(lib.register_approved(card.data, rid, dict(getattr(card, "fit_values", ()) or ())))
+
+        task = BackgroundTask(work, self)
+        task.succeeded.connect(self._register_ok)
+        task.failed.connect(self._register_failed)
+        task.finished.connect(self._register_done)
+        self._register_task, self._register_rid = task, rid
+        self.registered = []
+        self._update_register_btn()
+        theme.set_tone(self.message, "")
+        self.message.setText(REGISTER_BUSY)
+        task.start()
+        return True
+
+    def _register_ok(self, entries: object) -> None:
+        self.registered = list(entries)  # type: ignore[call-overload]
+        source = f"최적화 승인 {self._register_rid}"      # 시작한 실행(그동안 다른 실행을 골랐어도)
+
+        def tag(e: Any) -> str:
+            return ((" (원본 카드)" if e.kind == "raw" else "")
+                    + (REGISTER_EXISTING if getattr(e, "source_file", source) != source else ""))
+        names = ", ".join(e.name + tag(e) for e in self.registered)
+        self.message.setText(self._register_text(REGISTER_DONE.format(names=names)))
+        theme.set_tone(self.message, "success")
+        self.cards_registered.emit()
+
+    def _register_failed(self, exc: object) -> None:
+        written = list(getattr(exc, "written", ()) or ())     # PartialCommitError: 도중 실패 전에 등록한 항목
+        self.registered = written
+        self.message.setText(self._register_text(describe_error(exc)))  # type: ignore[arg-type]
+        theme.set_tone(self.message, "warning" if written else "danger")
+        if written:
+            self.cards_registered.emit()
+
+    def _register_text(self, text: str) -> str:
+        """등록 결과 글: 지금 보는 실행이 등록을 시작한 실행과 다르면 어느 실행의 결과인지 앞에 붙인다."""
+        rid = self._register_rid
+        return text if rid == self.run_id else REGISTER_OTHER_RUN.format(run_id=rid) + text
+
+    def _register_done(self) -> None:
+        task, self._register_task = self._register_task, None
+        if task is not None:
+            task.deleteLater()
+        self._update_register_btn()
+
+    def wait_register(self, timeout_ms: int = 15000) -> bool:
+        """등록 작업이 끝날 때까지 이벤트를 돌린다(시험·캡처용). 끝났으면 True."""
+        end = time.monotonic() + timeout_ms / 1000.0
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            if self._register_task is None:
+                return True
+            time.sleep(0.005)
+        return self._register_task is None

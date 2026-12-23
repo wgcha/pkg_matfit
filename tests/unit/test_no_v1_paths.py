@@ -78,6 +78,7 @@ TRUNCATE_OK = {
     ("infrastructure/files/tree_copier.py", "copy_file"): "변환 tmp 안 새 파일(하드링크가 안 될 때의 복사본)",
     ("infrastructure/files/tree_copier.py", "copy_sqlite"): "변환 tmp 안 .runtime 실행 기록 사본(하드링크하지 않음)",
     ("infrastructure/files/tree_copier.py", "copy"): "probe_runtime의 시스템 임시 폴더(프로젝트 밖)",
+    ("infrastructure/execution/remote_gateway.py", "_from_zip"): "방금 만든 결과 zip 임시 파일(.result-<uuid>.zip, 쓰고 지운다)",
 }
 _MODE = re.compile(r"^[rwxabt+]+$")
 _REPLACERS = ("replace", "rename")

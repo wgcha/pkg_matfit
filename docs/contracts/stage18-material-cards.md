@@ -25,7 +25,7 @@
   1. rejected: `*MAT_RIGID`/`*MAT_020`, `*MAT_ADD_*` 단독(대상 MAT 없음), 참조 곡선·표가 파일에 없음, 곡선 칸 위치를 모르는 키워드(`RAW_CURVE_FIELDS`에 없는 `*MAT_*`) + 파일에 `*INCLUDE*` 또는 `*DEFINE_*`(곡선·표 포함) 블록이 하나라도 있음(다른 재료가 차지한 곡선·INCLUDE 속 곡선을 참조해도 알 수 없고, 덱에서 그 ID가 굽힘 `model.k` 곡선 등에 묶인다 — 이유 "곡선 칸 위치를 모르는 키워드 + 파일에 곡선/INCLUDE 있음(…)"), 좌표계 참조(`*MAT_002` AOPT < 0, `RAW_COORD_FIELDS`), `*MAT_ADD_EROSION` 3번째 카드 이후 사용, 숫자 판독 실패.
   2. value: 기존 판독기(`decode_cards`·`decoded_to_parameters`) 대상(`*MAT_001`/`ELASTIC`, `*MAT_024`/`PIECEWISE_LINEAR_PLASTICITY`(+_TITLE), `*MAT_ADD_EROSION` 1·2번째 카드, 자체 경화식 `$# matfit-hr` 줄)이고 **판독기가 버리는 칸이 모두 0/빈 칸**일 때만: MAT_024의 FAIL·TDEL·C·P·LCSR·VP·EPS1~8·ES1~8, LCSS(경화식 줄 없으면), MAT_001의 DA·DB·K, ADD_EROSION의 매핑 안 되는 칸(EXCL·NUMFIP·NCS·VOLEPS·EFFEPS·EPSSH·SIGTH·IMPULSE·FAILTM·SIGVM·MNPRES 등). 그리고 **왕복 검사**: 판독 값 → `Mat024ErosionEncoder`로 씀 → 다시 판독 = 같은 값(상대 1e-9). 하나라도 어긋나면 raw로 내린다(정보 손실 방지, 이유에 칸 이름).
   3. raw: 곡선·표 칸 위치를 아는 키워드(`*MAT_024`·`*MAT_024_LOG_INTERPOLATION`(카드 1·2 배치 같음): LCSS·LCSR·LCF, LCSS가 표면 표 + 표의 곡선) 또는 곡선을 참조하지 않는 키워드(`*MAT_001`, `*MAT_002`/`ORTHOTROPIC_ELASTIC`, `*MAT_241`/`JOHNSON_HOLMQUIST_JH1`(#75)). 그 밖 `*MAT_*`는 파일에 곡선·표·`*DEFINE_*`·`*INCLUDE`가 하나도 없을 때만 raw, 이유에 "곡선 참조 없음으로 가정". 곡선 칸 위치 표는 `RAW_CURVE_FIELDS: {base_keyword: ((카드 순번, 칸 순번), …)}` 한곳에 둔다.
-- mode(value): 001 → `elastic`, 024 → `plastic`, 024+ADD_EROSION → `plastic_erosion`.
+- mode(value): 001 → `elastic`, 024 → `plastic`, 024+ADD_EROSION → `plastic_erosion`. (단계 27에서 바뀜: 001 + 값 있는 ADD_EROSION → `auto` — stage27 §1)
 - hint(raw): 첫 카드 배치가 (MID, RO, E, PR)인 키워드는 그대로, `*MAT_002`는 RO·EA·PRBA, JH1은 RO·G·K1에서 E = 9KG/(3K+G), ν = (3K−2G)/(2(3K+G)). 모르면 빈 객체.
 
 ## 3. PKG 재료에 적용(ProjectService)
@@ -72,7 +72,7 @@
 ## 8. 구현 메모
 계약이 비었거나 모호한 곳은 안전한 쪽으로 정했다(L1 구현).
 - `MaterialCardLink`에 `mode`(value = 카드 mode, raw = `"card"`)를 더했다: domain의 `effective_material_modes`가 IO 없이 유효 모드를 내도록. `RawMaterialCard`에는 `name`(덱 주석 줄·Mock 오류 문구용)을 더했다.
-- 값 카드는 판독·왕복 검사 뒤 재료 모델 `resolve`(범위·조합 검사)도 통과해야 한다. 못 하면 raw("재료 모델 범위·조합 밖"). 001 + 값 있는 ADD_EROSION은 raw(탄성 모드에 침식 없음), 024 + 전부 0인 ADD_EROSION은 `plastic`.
+- 값 카드는 판독·왕복 검사 뒤 재료 모델 `resolve`(범위·조합 검사)도 통과해야 한다. 못 하면 raw("재료 모델 범위·조합 밖"). 001 + 값 있는 ADD_EROSION은 raw(탄성 모드에 침식 없음), 024 + 전부 0인 ADD_EROSION은 `plastic`. (단계 27에서 바뀜: 001 + 값 있는 ADD_EROSION은 value mode `auto` — stage27 §1)
 - ADD_EROSION의 NUMFIP·NCS는 0/빈 칸/1(기본값, 인코더가 1.0을 씀)이면 버리는 칸으로 보지 않는다. 같은 MID의 다른 `*MAT_ADD_*`, ADD_EROSION 2개 이상은 rejected.
 - 곡선·표는 명시적 `*DEFINE_CURVE(_TITLE)`·`*DEFINE_TABLE(_TITLE)`만 지원(그 밖 `*DEFINE_*` 참조는 rejected). 표 곡선 칸이 모두 비면 표 뒤에 이어지는 곡선을 표의 곡선으로 본다. 곡선·표가 99개를 넘으면 rejected(ID 규칙 j ≤ 99).
 - `card.k` 정규화: UTF-8 → CP949 → Latin-1 순으로 읽고, CRLF/CR → LF, 줄 끝 공백 제거, 블록 안 빈 줄(데이터 카드)은 보존. 덱에 쓸 때 `$# matfit-hr` 줄도 버린다(옛 MID 기준).

@@ -2,21 +2,25 @@
 겹친 곡선(설계안 실선, 시험 데이터 회색 점선).
 
 결과는 실행에 고정된 `verify/result.json`(`VerifyService.result`)과 칸 곡선(`cell_curves`)만 읽는다. 라이브러리·PKG를
-나중에 바꿔도 이 결과는 그대로다. [리포트 열기]는 V2b에서 실행 줄 오른쪽에 더한다.
+나중에 바꿔도 이 결과는 그대로다. 실행 줄 오른쪽 [리포트 열기](V2b §8.2)는 `VerifyService.report`로 HTML(표 + 케이스별
+겹친 곡선 + 제외 사유)을 배경 작업에서 만든 뒤 기본 브라우저로 연다(화면이 멈추지 않게).
 """
 from __future__ import annotations
 
+import time
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt
-from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QSplitter, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt, QUrl
+from PySide6.QtGui import QBrush, QColor, QDesktopServices
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton,
+                               QSplitter, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.domain.curves import AxisKind
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui import verify_model as vm
 from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui._tasks import BackgroundTask
 from ap_pkg_matfit.ui.view_models import describe_error, is_terminal, run_time_text, status_label
 from ap_pkg_matfit.ui.widgets import demo_banner, empty_axes, make_canvas
 
@@ -31,6 +35,10 @@ FROZEN_NOTE = ("실행할 때의 설정(설계안·재료카드·확정 모델)�
 METRIC_NOTE = ("지표는 시험 종류별 자동: 굽힘 = 최대 하중·초기 강성·파손 변위, 충격 = 최대 힘·충격량. 충격 케이스는 "
                "힘–시간 곡선.")
 CASE_ROLE = Qt.UserRole + 3
+OPEN_TEXT = "리포트 열기"
+OPEN_BUSY_TEXT = "리포트 만드는 중…"
+OPEN_TIP = "이 실행의 HTML 리포트(케이스 × 설계안 표 + 케이스별 겹친 곡선 + 제외 사유)를 만들어 기본 브라우저로 엽니다."
+OPEN_WAIT_TIP = "실행이 끝나면 리포트를 열 수 있습니다."
 _TONE_FG = {"success": theme.SUCCESS, "danger": theme.DANGER, "neutral": theme.TEXT_MUTED}
 
 
@@ -45,10 +53,16 @@ class VerifyResultPanel(QWidget):
         self._case: str | None = None
         self._plotted: list[tuple[str, bool]] = []
         self._loading = False
+        self._statuses: dict[str, str] = {}        # run_id → 상태(실행 목록에서)
+        self._report_task: BackgroundTask | None = None
+        self.opened: list[str] = []                # 연 리포트 경로(시험·캡처용)
 
         self.run_combo = QComboBox()
         self.run_combo.setMinimumWidth(280)
         self.run_combo.setToolTip("가상검증 실행(최신이 위). 탭을 열 때마다 다시 읽습니다.")
+        self.open_btn = QPushButton(OPEN_TEXT)
+        self.open_btn.setEnabled(False)
+        self.open_btn.setToolTip(OPEN_WAIT_TIP)
         self.demo_banner = demo_banner()
         self.table = theme.Table(COLUMNS, WAITING, max_widths={0: 140, 1: 130, 2: 84, 3: 84, 4: 84})
         self.table.setSelectionMode(QAbstractItemView.MultiSelection)
@@ -63,6 +77,11 @@ class VerifyResultPanel(QWidget):
         theme.muted(rl_)
         head.addWidget(rl_)
         head.addWidget(self.run_combo, 1)
+        head.addSpacing(12)
+        head.addWidget(self.open_btn)
+        # 실행 줄 높이는 콤보 그대로(버튼 세로 여백 6→5px = 콤보 높이). 줄이 높아지면 1280×720에서 표가 줄어
+        # 세로 스크롤이 생기고 상태 칸이 잘린다.
+        self.open_btn.setStyleSheet("QPushButton{padding:5px 14px;}")
         ll.addLayout(head)
         ll.addWidget(self.demo_banner)
         title = QLabel("케이스 × 설계안")
@@ -113,6 +132,7 @@ class VerifyResultPanel(QWidget):
         lay.addWidget(split, 1)
 
         self.run_combo.activated.connect(lambda _i: self.set_run(self.run_combo.currentData()))
+        self.open_btn.clicked.connect(self.open_report)
         self.table.itemSelectionChanged.connect(self._row_picked)
         self._draw()
 
@@ -132,6 +152,7 @@ class VerifyResultPanel(QWidget):
             self.message.setText(describe_error(e))
             return
         labels = vm.run_labels(rows)
+        self._statuses = {r.run_id: str(r.status) for r in rows}
         c = self.run_combo
         c.blockSignals(True)
         try:
@@ -176,6 +197,7 @@ class VerifyResultPanel(QWidget):
             except Exception as e:  # noqa: BLE001
                 self.message.setText(describe_error(e))
         res = self._result
+        self._update_open_btn()
         self.demo_banner.setVisible(bool(res is not None and res.demo))
         self._rows = vm.result_rows(res) if res is not None else []
         self.table.placeholder = WAITING if rid is not None else NO_RUN
@@ -209,6 +231,64 @@ class VerifyResultPanel(QWidget):
                     t.setItem(r, c, it)
         finally:
             self._loading = False
+
+    # ---------------------------------------------------------------- 리포트 열기(V2b §8.2)
+
+    def _update_open_btn(self) -> None:
+        """결과가 있고 끝난 실행이면 켠다(만드는 중에는 끔). 실행 목록에 없는 실행은 결과만 본다(서비스가 다시 확인)."""
+        status = self._statuses.get(self.run_id or "")
+        ready = self._result is not None and (status is None or is_terminal(status))
+        busy = self._report_task is not None
+        self.open_btn.setEnabled(ready and not busy)
+        self.open_btn.setText(OPEN_BUSY_TEXT if busy else OPEN_TEXT)
+        self.open_btn.setToolTip(OPEN_TIP if ready else OPEN_WAIT_TIP)
+
+    def open_report(self) -> bool:
+        """리포트를 배경 작업에서 만들고(`VerifyService.report`, 같은 결과면 같은 바이트) 끝나면 기본 브라우저로 연다.
+        오류는 아래 한 줄로 보인다. 시작했으면 True."""
+        if self._svc is None or self.run_id is None or self._report_task is not None or not self.open_btn.isEnabled():
+            return False
+        rid, svc = self.run_id, self._svc
+        task = BackgroundTask(lambda: svc.report(rid), self)
+        task.succeeded.connect(self._report_ok)
+        task.failed.connect(self._report_failed)
+        task.finished.connect(self._report_done)
+        self._report_task = task
+        self._update_open_btn()
+        self.message.setText("")
+        self.message.setToolTip("")
+        task.start()
+        return True
+
+    def _report_ok(self, ref: object) -> None:
+        rel = str(getattr(ref, "path", ""))
+        path = Path(self._app.project_root) / rel
+        self.opened.append(str(path))
+        theme.set_tone(self.message, "")
+        self.message.setText(f"리포트를 열었습니다: {rel}")          # 한 줄(프로젝트 폴더 기준), 전체 경로는 툴팁
+        self.message.setToolTip(str(path))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _report_failed(self, exc: object) -> None:
+        self.message.setText(describe_error(exc))  # type: ignore[arg-type]
+        self.message.setToolTip("")
+        theme.set_tone(self.message, "danger")
+
+    def _report_done(self) -> None:
+        task, self._report_task = self._report_task, None
+        if task is not None:
+            task.deleteLater()
+        self._update_open_btn()
+
+    def wait_report(self, timeout_ms: int = 10000) -> bool:
+        """리포트 작업이 끝날 때까지 이벤트를 돌린다(시험·캡처용). 끝났으면 True."""
+        end = time.monotonic() + timeout_ms / 1000.0
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            if self._report_task is None:
+                return True
+            time.sleep(0.005)
+        return self._report_task is None
 
     def rows(self) -> list[vm.ResultRow]:
         return list(self._rows)

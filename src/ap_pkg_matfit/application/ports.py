@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
     from .approval_service import ApprovedMaterialSet
     from .publish_service import ReportData
+    from .verify_service import CellCurve, VerifyRunResult
     from .virtual_test_service import DesignStudyResult
 
 
@@ -695,6 +696,10 @@ class ReportRenderer(Protocol):
     # 단계 5: 설계안 비교 리포트(comparison_report.html, metrics_summary.csv, curves_overlay.csv)
     def render_study(self, result: "DesignStudyResult", curves: Mapping[tuple[str, str], CurveSeries],
                      target: WorkspaceRef) -> Sequence[ArtifactRef]: ...
+
+    # 단계 19b V2b: 가상검증 리포트(`<target>/report.html`, 결정적 — 시각·run_id 없음). curves = 케이스 ID → 겹칠 곡선
+    def render_verify(self, result: "VerifyRunResult", curves: Mapping[str, Sequence["CellCurve"]],
+                      target: WorkspaceRef) -> Sequence[ArtifactRef]: ...
 
 
 class MatExporter(Protocol):
