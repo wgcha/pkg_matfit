@@ -17,6 +17,7 @@ from ap_pkg_matfit.domain.geometry import (
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
+from ap_pkg_matfit.domain.cohesive import uses_param
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
@@ -278,7 +279,6 @@ class RecipeCompiler:
         specs = {s.name: s for s in model.parameters()} if model else {}
         basis = _restrict(self._knowledge, materials)
         origin_of = self._project.origins()
-        units = tuple(sorted((f"{m}.{n}", s.unit) for m in materials for n, s in specs.items()))
         modes: tuple[tuple[str, str], ...] = ()
         if package is not None:
             try:
@@ -287,6 +287,9 @@ class RecipeCompiler:
                 for i in e.issues or (Issue(e.code, "package", e.message),):
                     bad(i.path, i.message, i.code)
         mode_of = dict(modes)
+        # 그 모드가 쓰는 파라미터만(점착 요소 `coh_*`는 cohesive 재료에만): 예전 계획의 단위 표·해시 불변
+        units = tuple(sorted((f"{m}.{n}", s.unit) for m in materials for n, s in specs.items()
+                             if uses_param(mode_of.get(m, "auto"), n)))
         # 재료카드(단계 18): 프로젝트 사본 확인, 원본 카드는 계획에 싣는다. 원본 카드 재료 → 카드 이름(탐색 금지 안내)
         raw_cards: list[RawMaterialCard] = []
         raw_names: dict[str, str] = {}
