@@ -247,6 +247,7 @@ class JobWatch:
     absent_state: str = ""
     # T4
     resubmit_due: float | None = None
+    retry_since: float | None = None         # 폴링 중 (재)제출의 POST 전 일시 장애 연속 시작(T4, 재제출 횟수와 무관)
     # T6
     ambiguous_since: float | None = None
     lookups: int = 0
@@ -273,7 +274,7 @@ class JobWatch:
         self.phase = WatchPhase.ACCEPTED
         self.accepted_at = now
         self._reset_absent()
-        self.resubmit_due = self.ambiguous_since = None
+        self.resubmit_due = self.ambiguous_since = self.retry_since = None
         self.lookups = 0
         self.pending_since = self.next_pending_note = None
         self.pending_warned = False
@@ -284,13 +285,15 @@ class JobWatch:
         self.phase = WatchPhase.AMBIGUOUS
         self.ambiguous_since = now
         self.lookups = 0
+        self.retry_since = None
 
     def confirmed(self) -> None:
         self.phase = WatchPhase.CONFIRMED
         self._reset_absent()
 
     def running(self, now: float) -> bool:
-        """원격 RUNNING을 처음 봄(T2 시작). 단계가 바뀌었으면 True."""
+        """원격 RUNNING을 봄(처음 또는 다시 대기열에 들어갔다가 다시, T2 시작). 단계가 바뀌었으면 True.
+        진척 확인은 지금부터 `progress_s` 뒤."""
         if self.phase is WatchPhase.RUNNING:
             return False
         self.phase = WatchPhase.RUNNING
@@ -348,6 +351,16 @@ class JobWatch:
     def resubmit_ready(self, now: float) -> bool:
         return self.phase is WatchPhase.RESUBMIT_WAIT and (self.resubmit_due is None or now >= self.resubmit_due)
 
+    def retry_later(self, now: float, rand: Callable[[], float]) -> float:
+        """폴링 중 (재)제출의 POST 전 일시 장애(업로드 실패 등): 그 자리에서 기다리지 않고 RESUBMIT_WAIT로 두어
+        마지막 재제출 대기 값(지터 포함) 뒤 다시. 재제출 횟수는 쓰지 않는다. 첫 실패 시각은 `retry_since`에 남는다."""
+        if self.retry_since is None:
+            self.retry_since = now
+        delay = self.policy.backoff(len(self.policy.resubmit_backoff_s) - 1, rand)
+        self.phase = WatchPhase.RESUBMIT_WAIT
+        self.resubmit_due = now + delay
+        return delay
+
     # -------------------------------------------------------------- T6 애매한 제출
 
     def lookup_due(self, now: float) -> bool:
@@ -363,6 +376,14 @@ class JobWatch:
                 and now - self.ambiguous_since >= self.policy.confirm_s)
 
     # -------------------------------------------------------------- T3 대기 장기
+
+    def requeued(self) -> None:
+        """RUNNING 뒤 다시 대기(PENDING 계열, requeue·suspend): 대기 처리(CONFIRMED)로 돌아간다. T3 타이머는 다시 재고,
+        진척 확인(T2)은 다시 RUNNING이 될 때부터 `progress_s` 간격으로."""
+        self.phase = WatchPhase.CONFIRMED
+        self.next_progress = None
+        self.pending_since = self.next_pending_note = None
+        self.pending_warned = False
 
     def pending(self, now: float, reason: str = "") -> list[str]:
         """확인된 잡의 원격 대기(PENDING 계열). PENDING_NOTE_S마다 메모, `pending_warn_s`를 넘으면 경고 1회."""

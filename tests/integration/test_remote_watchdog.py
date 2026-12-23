@@ -539,3 +539,258 @@ def test_notes_become_remote_watch_events(project, monkeypatch):
     assert all(e.stage_id for e in watch)
     assert [e.detail for e in watch if not e.detail.startswith("HPC")] == ["license busy"]
     assert message_label("REMOTE_WATCH") == "HPC 감시"
+
+
+# ---------------------------------------------------------------------------------------------- 검증 결함 수정(단계 23 후속)
+
+def _job(exe, h: JobHandle):
+    return exe._jobs[(h.job_id, h.scheduler_id)]
+
+
+def test_ended_jobs_drop_deck_bytes_and_ticket(tmp_path, gateway):
+    """끝난 잡(FINISHED·FAILED·CANCELLED)은 합친 입력·업로드 티켓을 들고 있지 않다. poll은 끝난 상태를 계속 돌려준다."""
+    mono = Mono()
+    exe = _exe(tmp_path, gateway, mono)
+    ended = {}
+    spec = _spec(tmp_path, job="s.c0001.c1")                            # FINISHED
+    h = exe.submit(spec)
+    assert _job(exe, h).data and _job(exe, h).ticket                    # 실행 중에는 재제출용으로 들고 있다
+    ended[JobState.FINISHED] = (h, _drive(exe, h, mono, tmp_path, spec))
+    gateway.hold = True                                                 # FAILED(확인 뒤 404 = NOT_FOUND)
+    h = exe.submit(_spec(tmp_path, job="s.c0001.c2"))
+    assert exe.poll(h).state == JobState.QUEUED
+    gateway.job_get_status = 404
+    ended[JobState.FAILED] = (h, exe.poll(h))
+    gateway.job_get_status = None
+    h = exe.submit(_spec(tmp_path, job="s.c0001.c3"))                   # CANCELLED
+    exe.cancel(h)
+    ended[JobState.CANCELLED] = (h, exe.poll(h))
+    for state, (h, st) in ended.items():
+        job = _job(exe, h)
+        assert st.state == state and exe.poll(h) == st
+        assert job.data is None and job.ticket == "", state
+
+
+def test_ambiguous_lookup_blocked_too_long_ends_output_missing(tmp_path, gateway, monkeypatch):
+    """응답이 끊긴 제출 + 잡 목록 연결 실패·토큰 거부가 job_timeout_s보다 오래 → FAILED · OUTPUT_MISSING(공통 루프가 판정
+    불가로 넘김, 자동 재제출 없음)과 중복 확인 메모·기록. 그 전까지는 QUEUED(SOLVER_TIMEOUT로 새 시도를 만들지 않는다)."""
+    monkeypatch.setenv(rg.TOKEN_ENV, PAT)                               # 저장 토큰 그대로(새 토큰 없음)
+    gateway.list_api = True
+    faults = (rg.GatewayUnavailable("down", maybe_delivered=True, kind="시간 초과"), rg.GatewayHTTPError(401, "bad"))
+    for k, fault in enumerate(faults):
+        root = tmp_path / f"r{k}"
+        gateway.post_faults = ["drop_after_create"]
+        posts = gateway.count("POST", "/api/jobs")
+        mono = Mono()
+        exe = _exe(root, gateway, mono)
+        spec = _spec(root, timeout=600.0)
+        h = exe.submit(spec)
+
+        def blocked(fault=fault):
+            raise fault
+
+        exe._client.list_jobs = blocked
+        states = []
+        st = exe.poll(h)                                                # 첫 찾기 실패(t=0)
+        while st.state not in DONE and mono.t < 2000:
+            states.append(st.state)
+            mono.t += 20
+            st = exe.poll(h)
+        assert set(states) == {JobState.QUEUED} and mono.t == 620, fault
+        assert st.state == JobState.FAILED and st.error_code == ErrorCode.OUTPUT_MISSING
+        assert st.detail.startswith("게이트웨이 전달 확인 불가: 응답이 끊긴 제출을 10분 동안 잡 목록에서 확인하지 못함(")
+        assert st.detail.endswith("— HPC 웹에서 중복 잡 확인")
+        assert gateway.count("POST", "/api/jobs") == posts + 1                     # 다시 POST 안 함
+        notes = exe.drain_notes()
+        assert _texts(notes)[-1] == "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인"
+        last = _watch_log(root, spec)[-1]
+        assert (last["trigger"], last["decision"], last["action"]) == ("T6", "unverifiable", "fail")
+        done = json.loads((root / spec.workdir.path / "done.json").read_text(encoding="utf-8"))
+        assert done["error_code"] == "OUTPUT_MISSING" and done["detail"] == st.detail
+        assert _record(root, spec)["submissions"][0]["state"] == "ambiguous"
+        _no_secrets(root, gateway, notes)
+
+
+def test_poll_driven_resubmit_never_sleeps(tmp_path, gateway):
+    """폴링 안 재제출의 업로드 일시 장애: sleep 없이 RESUBMIT_WAIT로 마지막 대기 값(180 s) 뒤 다시, 재제출 횟수는 그대로.
+    첫 실패부터 job_timeout_s를 넘으면 LICENSE_UNAVAILABLE(새 POST 없음)."""
+    def flaky(exe, fails):
+        orig = exe._client.create_upload
+        n = {"calls": 0}
+
+        def create_upload():
+            n["calls"] += 1
+            if fails is None or n["calls"] <= fails:
+                raise rg.GatewayUnavailable("refused", kind="연결 거부")
+            return orig()
+
+        exe._client.create_upload = create_upload
+
+    gateway.ghost_next = 1                                              # (1) 두 번 실패 뒤 성공
+    mono = Mono()
+    slept: list[float] = []
+    exe = _exe(tmp_path / "a", gateway, mono)
+    spec = _spec(tmp_path / "a")
+    h = exe.submit(spec)
+    exe._sleep = slept.append
+    _job(exe, h).ticket = ""                                            # 업로드 재사용 불가 → 새 업로드가 필요
+    flaky(exe, 2)
+    seen = []
+    st = exe.poll(h)
+    while st.state not in DONE and mono.t < 5000:
+        seen.append((mono.t, st.detail))
+        mono.t += 20
+        st = exe.poll(h)
+    assert st.state == JobState.FINISHED and slept == []
+    assert [t for t, d in seen if d == "다시 제출 대기(3분, 업로드 실패 연결 거부)"] == [240.0, 420.0]
+    assert gateway.count("POST", "/api/jobs") == 2 and _record(tmp_path / "a", spec)["watch"]["resubmits"] == 1
+    fails = [r for r in _watch_log(tmp_path / "a", spec) if r["decision"] == "upload_failed"]
+    assert [(r["trigger"], r["action"]) for r in fails] == [("T4", "retry_wait")] * 2
+    notes = _texts(exe.drain_notes())
+    assert notes.count("제출 전 업로드 실패(연결 거부) → 3분 뒤 다시 시도") == 1 and "다시 제출함(원격 잡 id j2)" in notes
+
+    gateway.ghost_next = 1                                              # (2) 계속 실패 → job_timeout_s 뒤 포기
+    mono = Mono()
+    root = tmp_path / "b"
+    exe = _exe(root, gateway, mono)
+    spec = _spec(root, timeout=600.0)
+    h = exe.submit(spec)
+    exe._sleep = slept.append
+    _job(exe, h).ticket = ""
+    flaky(exe, None)
+    posts = gateway.count("POST", "/api/jobs")
+    st = _drive(exe, h, mono, root, spec)
+    assert slept == [] and mono.t == 960.0                              # 실패 240·420·600·780 → 960 s(첫 실패 + 720 s)
+    assert st.state == JobState.FAILED and st.error_code == ErrorCode.LICENSE_UNAVAILABLE
+    assert st.detail.startswith("게이트웨이 연결 실패")
+    assert gateway.count("POST", "/api/jobs") == posts and _record(root, spec)["watch"]["resubmits"] == 1
+    assert [s["state"] for s in _record(root, spec)["submissions"]] == ["ghost_cancelled"]
+
+
+def test_scrub_removes_bare_hostname_host_port_and_url(tmp_path, gateway):
+    """주소 칸에 포트가 있어도 인증서 오류 문구 등의 호스트 이름만(대소문자 그대로·소문자)도 기록·사유에서 지운다."""
+    host = "Hpc-GW.example.com"
+    prof = ExecutionProfile("remote_hpc", "lsdyna@1", executor="remote_gateway", solver_mode="mpp", ncpu=128,
+                            memory="2000m", gateway_url=f"https://{host}:8443/gw", poll_interval_s=20.0)
+    mono = Mono()
+    exe = rg.GatewayExecutor(LocalProjectFiles(tmp_path), prof, FakeClock(), token=PAT,
+                             client=rg.GatewayClient(gateway.url, PAT), monotonic=mono, sleep=mono.sleep,
+                             rand=lambda: 0.5)
+    msg = (f"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch, certificate is not valid "
+           f"for '{host}'. ({host}:8443 {host.lower()} https://{host}:8443/gw/api/uploads)")
+    out = exe._scrub(msg)
+    assert "example.com" not in out.lower() and "8443" not in out and "<비공개>" in out
+    keep = "HPC 등록 확인(원격 PENDING) hpc-gw.example.company"           # 다른 이름의 일부·문구는 그대로
+    assert exe._scrub(keep) == keep
+
+    def bad_cert():
+        raise rg.GatewayUnavailable(msg, kind="인증서 확인 실패")
+
+    exe._client.create_upload = bad_cert
+    spec = _spec(tmp_path)
+    st = exe.poll(exe.submit(spec))
+    assert st.state == JobState.FAILED and st.error_code == ErrorCode.LICENSE_UNAVAILABLE
+    assert st.detail.startswith("게이트웨이 연결 실패") and "example.com" not in st.detail.lower()
+    for p in tmp_path.rglob("*"):
+        if p.is_file() and "_gateway" not in p.parts:
+            assert "example.com" not in p.read_text(encoding="utf-8", errors="replace").lower(), p
+
+
+def test_job_list_without_upload_ids_is_treated_as_no_list(tmp_path, gateway):
+    """잡 목록 항목에 upload_id가 없으면(하나라도) 목록 API가 없는 것과 같다: 기한 뒤 GHOST로 재제출하되 중복 확인 메모."""
+    gateway.post_faults = ["drop_after_create"]                         # (1) 모든 항목에 upload_id 없음
+    gateway.list_api, gateway.list_upload_ids = True, False
+    mono = Mono()
+    exe = _exe(tmp_path / "a", gateway, mono)
+    spec = _spec(tmp_path / "a")
+    st = _drive(exe, exe.submit(spec), mono, tmp_path / "a", spec)
+    assert st.state == JobState.FINISHED and gateway.count("POST", "/api/jobs") == 2   # 남는 위험: 첫 잡이 접수됐을 수 있음
+    assert "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인" in _texts(exe.drain_notes())
+    t6 = [(r["decision"], r["action"]) for r in _watch_log(tmp_path / "a", spec) if r["trigger"] == "T6"]
+    assert t6 == [("ambiguous", "lookup"), ("no_upload_id", "wait"), ("no_upload_id", "ghost"),
+                  ("unverifiable", "note"), ("ghost", "resubmit_wait")]
+
+    gateway.post_faults = ["drop"]                                      # (2) 섞인 목록: 다른 잡만 upload_id가 있음
+    mono = Mono()
+    exe = _exe(tmp_path / "b", gateway, mono)
+    spec = _spec(tmp_path / "b")
+    h = exe.submit(spec)
+    exe._client.list_jobs = lambda: [{"id": "j77", "upload_id": "u-other"}, {"id": "j78", "state": "RUNNING"}]
+    while mono.t < 200:
+        exe.poll(h)
+        mono.t += 20
+    assert "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인" in _texts(exe.drain_notes())
+    assert _record(tmp_path / "b", spec)["submissions"][0]["state"] == "ghost_unknown"
+    assert rg._upload_of({"job": {"upload": "u1"}}) == "u1" and rg._upload_of({"id": "j1", "upload_id": None}) == ""
+
+
+def test_requeued_job_goes_back_to_pending_handling(tmp_path, gateway):
+    """RUNNING 뒤 다시 PENDING(requeue) → 대기 처리로(T3 메모 다시 잼), 진척 로그 요청은 멈췄다가 다시 RUNNING이 되면
+    watch_progress_s마다."""
+    gateway.pending_polls, gateway.running_polls = 1, 1000
+    mono = Mono()
+    exe = _exe(tmp_path, gateway, mono)
+    spec = _spec(tmp_path)
+    h = exe.submit(spec)
+    asked: list[tuple[float, int]] = []
+    orig = exe._client.job
+
+    def job(jid, log_lines=0):
+        asked.append((mono.t, log_lines))
+        return orig(jid, log_lines)
+
+    exe._client.job = job
+    mono.t = 20
+    exe.poll(h)                                                         # PENDING: 등록 확인
+    mono.t = 40
+    assert exe.poll(h).state == JobState.RUNNING                        # T2 시작(다음 확인 340)
+    gateway.jobs["j1"].states = ["PENDING"] * 200 + ["RUNNING"] * 100 + ["COMPLETED"]
+    exe.drain_notes()
+    st = None
+    phases = set()
+    while st is None or st.state not in DONE:                          # 60~4040 s PENDING, 4060 s부터 RUNNING
+        mono.t += 20
+        st = exe.poll(h)
+        if mono.t == 2000:
+            phases.add(_record(tmp_path, spec)["watch"]["phase"])
+    assert st.state == JobState.FINISHED and phases == {"CONFIRMED"}
+    logs = [(t, n) for t, n in asked if n]
+    assert logs == [(t, 30) for t in (4360.0, 4660.0, 4960.0, 5260.0, 5560.0, 5860.0)]   # 대기 중 로그 요청 없음
+    notes = _texts(exe.drain_notes())
+    assert "원격 대기 30분" in notes and "원격 대기 1시간" in notes
+    assert any(r["trigger"] == "T3" and r["decision"] == "requeued" for r in _watch_log(tmp_path, spec))
+    assert gateway.count("POST", "/api/jobs") == 1
+
+
+def test_response_keys_logged_only_from_200(tmp_path, gateway):
+    """응답 칸 이름(keys)은 200 JSON 응답에서만: 처음 404여도 나중 200 응답의 칸 이름이 남고, 404로 낸 GHOST에는 없다."""
+    gateway.job_get_status = 404                                        # (1) 404 두 번 뒤 정상
+    mono = Mono()
+    exe = _exe(tmp_path / "a", gateway, mono)
+    spec = _spec(tmp_path / "a")
+    h = exe.submit(spec)
+    for t in (0.0, 20.0):
+        mono.t = t
+        assert exe.poll(h).state == JobState.QUEUED
+    gateway.job_get_status = None
+    mono.t = 40.0
+    assert _drive(exe, h, mono, tmp_path / "a", spec).state == JobState.FINISHED
+    first = [r for r in _watch_log(tmp_path / "a", spec) if r["trigger"] == "first_response"]
+    assert len(first) == 1 and {"id", "state"} <= set(first[0]["keys"])
+
+    gateway.job_get_status = 404                                        # (2) 404만으로 GHOST
+    mono = Mono()
+    root = tmp_path / "b"
+    exe = _exe(root, gateway, mono)
+    spec = _spec(root)
+    h = exe.submit(spec)
+    while gateway.count("DELETE", "/api/jobs/j2") == 0:
+        exe.poll(h)
+        mono.t += 20
+    gateway.job_get_status = None
+    assert _drive(exe, h, mono, root, spec).state == JobState.FINISHED
+    log = _watch_log(root, spec)
+    ghost = next(r for r in log if r["decision"] == "ghost")
+    assert ghost["remote_job_id"] == "j2" and "keys" not in ghost
+    first = [r for r in log if r["trigger"] == "first_response"]
+    assert [r["remote_job_id"] for r in first] == ["j3"] and "state" in first[0]["keys"]

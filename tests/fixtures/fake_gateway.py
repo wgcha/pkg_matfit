@@ -4,7 +4,8 @@
 PENDING ×`pending_polls` → RUNNING ×`running_polls` → COMPLETED/FAILED로 넘어간다. `hold=True`면 PENDING에 머문다.
 
 단계 23 감시자 시험용 장애: `ghost_next`(다음 n개 잡은 `ghost_state`에 머묾 = SLURM에 안 넘어간 잡),
-`prefix_states`(새 잡 상태 앞에 붙임), `post_faults`(제출 POST 응답 끊김·5xx), `list_api`(`GET /api/jobs` 목록),
+`prefix_states`(새 잡 상태 앞에 붙임), `post_faults`(제출 POST 응답 끊김·5xx), `list_api`(`GET /api/jobs` 목록,
+`list_upload_ids=False`면 항목에 upload_id 없음),
 `slurm_field`(응답에 SLURM 번호 칸), `job_get_status`(상태 조회를 그 HTTP 코드로 실패), `log_text`(로그 바꿔치기).
 """
 from __future__ import annotations
@@ -57,6 +58,7 @@ class FakeGateway:
     prefix_states: tuple[str, ...] = ()    # 새 잡 상태 앞에 붙임(예: SUBMITTED 몇 번 뒤에 나타남)
     post_faults: list[str] = field(default_factory=list)   # 제출 POST마다 하나씩: drop|drop_after_create|<코드>[_after_create]
     list_api: bool = False                 # GET /api/jobs 목록 제공(아니면 404)
+    list_upload_ids: bool = True           # 목록 항목에 upload_id 칸을 넣는다
     slurm_field: bool = False              # 잡 응답에 slurm_job_id(ghost면 null)
     job_get_status: int | None = None      # 설정하면 GET /api/jobs/<id>를 그 코드로 실패(연결 장애 흉내)
     log_text: str | None = None            # 설정하면 잡 로그 대신 이 문자열
@@ -167,7 +169,8 @@ class FakeGateway:
             if method == "GET" and len(parts) == 2:
                 if not self.list_api:
                     raise KeyError(parts)
-                return h._reply(200, {"jobs": [{"id": j.jid, "state": j.state, "upload_id": j.upload_id}
+                return h._reply(200, {"jobs": [{"id": j.jid, "state": j.state,
+                                                **({"upload_id": j.upload_id} if self.list_upload_ids else {})}
                                                for j in self.jobs.values()]})
             job = self.jobs[parts[2]]
             if method == "DELETE":

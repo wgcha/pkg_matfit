@@ -393,6 +393,8 @@ _META_KEYS = ("app", "params", "input", "input_bytes", "input_sha256", "input_fi
 # | rejected(4xx). accepted → ghost_cancelled(부재 판정, 옛 id 취소). ambiguous → accepted(T6 찾음) | ghost_unknown(못 찾음).
 # 불변식: accepted(살아 있는 것으로 보는) 항목은 언제나 최대 1개.
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+# 응답이 끊긴 제출의 원격 잡을 끝내 확인할 수 없을 때(계약 §3·§4 남는 위험) 기록·메모 문구
+UNVERIFIABLE = "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인"
 
 
 @dataclass
@@ -401,7 +403,8 @@ class _Job:
     remote_id: str                            # 지금 판독하는 원격 잡 id(애매·재제출 대기 중이면 "")
     submitted_utc: str                        # 첫 제출 시각(done.json started_utc)
     running_since: float | None = None        # RUNNING을 처음 본 시각(monotonic)
-    unreachable_since: float | None = None    # 폴링 연속 실패 시작(monotonic)
+    unreachable_since: float | None = None    # 폴링 연속 실패 시작(monotonic). AMBIGUOUS에서는 잡 목록 찾기 연속 실패
+                                              # (연결 실패·토큰 거부) 시작
     fetch_fail_since: float | None = None     # 완료 후 결과 받기 연속 실패 시작(monotonic)
     auth_fail_since: float | None = None      # 토큰 거부(401·403) 연속 시작(monotonic)
     remote_state: str = ""
@@ -413,9 +416,9 @@ class _Job:
     ghost_ids: list[str] = field(default_factory=list)
     confirmed_utc: str | None = None
     progress_utc: str | None = None
-    data: bytes | None = None                 # 합친 입력(재제출용, 메모리에만)
+    data: bytes | None = None                 # 합친 입력(재제출용, 메모리에만, 잡이 끝나면 버린다)
     upload_id: str = ""
-    ticket: str = ""                          # 업로드 티켓(메모리에만 — 파일·기록·메모에 쓰지 않는다)
+    ticket: str = ""                          # 업로드 티켓(메모리에만 — 파일·기록·메모에 쓰지 않는다, 끝나면 버린다)
     seen: set[str] = field(default_factory=set)   # 첫 응답 칸 이름을 기록한 원격 id
 
 
@@ -430,8 +433,9 @@ class GatewayExecutor:  # JobExecutor
     - 실행 중 토큰 거부(PAT 만료·폐기): 저장 토큰을 다시 읽어 바뀌었으면 새 토큰으로 이어서 폴링·결과 받기를 한다.
       그대로면 RUNNING으로 기다리고(이미 제출한 원격 잡을 잃지 않게), job_timeout_s를 넘으면 `INVALID_INPUT`.
     - 전달 감시(단계 23): 잡마다 `JobWatch`. 제출 POST가 애매하면(시간 초과·연결 끊김·500·502·504) 재시도하지 않고
-      잡 목록에서 찾는다(T6). 등록 증거 없이 T1 기한이 지나면 옛 잡 `DELETE` 뒤 다시 제출(T4), 다 쓰면 `OUTPUT_MISSING`.
-      시도 폴더 하나에 `accepted` 제출은 언제나 최대 1개.
+      잡 목록에서 찾는다(T6, 목록 찾기가 job_timeout_s 넘게 막히면 `OUTPUT_MISSING` — 새 시도로 중복을 만들지 않음).
+      등록 증거 없이 T1 기한이 지나면 옛 잡 `DELETE` 뒤 다시 제출(T4), 다 쓰면 `OUTPUT_MISSING`. 폴링 중 (재)제출은
+      sleep하지 않는다. 시도 폴더 하나에 `accepted` 제출은 언제나 최대 1개.
     """
 
     def __init__(self, files: LocalProjectFiles, profile: ExecutionProfile, clock: Clock, *,
@@ -473,6 +477,8 @@ class GatewayExecutor:  # JobExecutor
             "started_utc": job.submitted_utc, "finished_utc": self._clock.now_utc(), "detail": status.detail,
             "resubmits": job.watch.resubmits, "ghost_ids": list(job.ghost_ids),
         }, kind="done")
+        job.data = None                       # 끝난 잡: 합친 입력·업로드 티켓은 더 쓰지 않는다(poll은 job.status만)
+        job.ticket = ""
         return status
 
     def _failed_at_submit(self, spec: JobSpec, code: ErrorCode, detail: str) -> JobHandle:
@@ -515,10 +521,11 @@ class GatewayExecutor:  # JobExecutor
             p["memory"] = self._profile.memory
         return p
 
-    def _upload(self, name: str, data: bytes) -> tuple[str, str]:
-        """새 업로드 → (업로드 id, 티켓). 티켓은 메모리에만 둔다(재제출 때 같은 업로드 재사용, 단계 23 T4)."""
+    def _upload(self, name: str, data: bytes, tries: int = SUBMIT_TRIES) -> tuple[str, str]:
+        """새 업로드 → (업로드 id, 티켓). 티켓은 메모리에만 둔다(재제출 때 같은 업로드 재사용, 단계 23 T4).
+        일시 장애는 `tries`번까지(사이에 SUBMIT_BACKOFF_S 대기). 폴링 중 (재)제출은 1번(대기 없음)."""
         last: Exception | None = None
-        for k in range(SUBMIT_TRIES):
+        for k in range(tries):
             try:
                 uid, ticket = self._client.create_upload()
                 self._client.put_file(uid, ticket, name, data)
@@ -529,7 +536,7 @@ class GatewayExecutor:  # JobExecutor
                 return uid, ticket
             except GatewayUnavailable as e:
                 last = e
-                if k < SUBMIT_TRIES - 1:
+                if k < tries - 1:
                     self._sleep(SUBMIT_BACKOFF_S[min(k, len(SUBMIT_BACKOFF_S) - 1)])
         assert last is not None
         raise last
@@ -682,14 +689,16 @@ class GatewayExecutor:  # JobExecutor
         return f"{job.spec.workdir.path}/{name}"
 
     def _scrub(self, text: str) -> str:
-        """기록·메모·사유에서 게이트웨이 주소·토큰·업로드 티켓을 지운다(공개 저장소·실행 기록 보호)."""
+        """기록·메모·사유에서 게이트웨이 주소(전체 주소·host:port·호스트 이름)·토큰·업로드 티켓을 지운다
+        (공개 저장소·실행 기록 보호). 호스트 이름은 길이와 무관하게, 다른 이름의 일부가 아닌 곳만 지운다."""
         out = _URL_RE.sub("<주소>", str(text))
         url = self._profile.gateway_url.strip().rstrip("/")
-        host = urllib.parse.urlsplit(url).netloc if url else ""
         tickets = {j.ticket for j in self._jobs.values() if j.ticket and j.status is None}
-        for secret in sorted({url, host, *self._tokens, *tickets}, key=len, reverse=True):
+        for secret in sorted({url, *self._tokens, *tickets}, key=len, reverse=True):
             if secret and len(secret) >= 4:
                 out = out.replace(secret, "<비공개>")
+        for host in _host_forms(url):
+            out = re.sub(rf"(?<![A-Za-z0-9_.-]){re.escape(host)}(?![A-Za-z0-9_-])", "<비공개>", out)
         return out
 
     def _note(self, job: _Job, text: str) -> None:
@@ -749,12 +758,15 @@ class GatewayExecutor:  # JobExecutor
             return False
         return got == len(data)
 
-    def _deliver(self, job: _Job, *, resubmit: bool = False) -> JobStatus:
+    def _deliver(self, job: _Job, *, resubmit: bool = False, in_poll: bool = False) -> JobStatus:
         """업로드(재제출이면 살아 있는 업로드 재사용) → 제출 전 기록 → `POST /api/jobs`.
 
         접수 → ACCEPTED(T1 감시). 응답이 애매(시간 초과·연결 끊김·500·502·504) → AMBIGUOUS(T6, 다시 POST 안 함).
         닿지 않음(연결 거부·이름 해석·429·503, 업로드 단계 실패) → 기존대로 `LICENSE_UNAVAILABLE`.
-        토큰 거부 → 저장 토큰이 바뀌었으면 한 번 더, 아니면 `INVALID_INPUT`. 재사용 업로드가 4xx로 거부되면 새 업로드로 한 번 더."""
+        토큰 거부 → 저장 토큰이 바뀌었으면 한 번 더, 아니면 `INVALID_INPUT`. 재사용 업로드가 4xx로 거부되면 새 업로드로 한 번 더.
+
+        `in_poll`(폴링이 부른 재제출·보류 뒤 제출): 그 자리에서 기다리지 않는다(다른 잡 폴링이 멈추지 않게). 업로드 단계
+        (POST 전) 일시 장애면 업로드는 1번만 하고 RESUBMIT_WAIT로 두어 다음 기한에 다시(`_retry_later`)."""
         try:
             data = self._input(job)
         except MatfitError as e:
@@ -766,7 +778,7 @@ class GatewayExecutor:  # JobExecutor
             sub: dict | None = None
             try:
                 if not reuse:
-                    job.upload_id, job.ticket = self._upload(name, data)
+                    job.upload_id, job.ticket = self._upload(name, data, 1 if in_poll else SUBMIT_TRIES)
                 sub = self._begin(job)
                 rid = self._client.submit(self._profile.gateway_app, self._params(), job.upload_id)
             except GatewayUnavailable as e:
@@ -774,6 +786,8 @@ class GatewayExecutor:  # JobExecutor
                     return self._ambiguous(job, sub, e)
                 if sub is not None:
                     self._settle(job, sub, "not_delivered", e.kind)
+                elif in_poll:                          # POST 전 실패: 아무것도 제출하지 않았다 → 다음 기한에 다시
+                    return self._retry_later(job, e)
                 return self._done(job, JobStatus(JobState.FAILED, None, ErrorCode.LICENSE_UNAVAILABLE,
                                                  describe_gateway_error(e)))
             except GatewayHTTPError as e:
@@ -823,6 +837,25 @@ class GatewayExecutor:  # JobExecutor
         self._log(job, "T6", "ambiguous", "lookup", e.kind)
         self._note(job, f"제출 응답이 끊김({e.kind}) → 게이트웨이 잡 목록에서 확인")
         return JobStatus(JobState.QUEUED, None, None, f"제출 응답 확인 중({e.kind})")
+
+    def _retry_later(self, job: _Job, e: GatewayUnavailable) -> JobStatus:
+        """폴링 중 (재)제출의 POST 전 일시 장애(T4): 재제출 횟수는 쓰지 않고 마지막 재제출 대기 값 뒤 다시.
+        첫 실패부터 job_timeout_s를 넘으면 `LICENSE_UNAVAILABLE`(공통 루프의 자원 대기·새 시도 — 옛 id는 이미 취소를
+        요청했고 새 POST는 없었으므로 중복 없음)."""
+        now = self._mono()
+        w = job.watch
+        first = w.retry_since is None
+        if not first and now - w.retry_since > job.spec.timeout_s:
+            self._log(job, "T4", "upload_failed", "fail", f"{e.kind} {dur(now - w.retry_since)}")
+            return self._done(job, JobStatus(JobState.FAILED, None, ErrorCode.LICENSE_UNAVAILABLE,
+                                             describe_gateway_error(e)))
+        delay = w.retry_later(now, self._rand)
+        if job.subs:
+            self._save(job)
+        self._log(job, "T4", "upload_failed", "retry_wait", f"{e.kind}, {dur(delay)} 뒤 다시")
+        if first:
+            self._note(job, f"제출 전 업로드 실패({e.kind}) → {dur(delay)} 뒤 다시 시도")
+        return JobStatus(JobState.QUEUED, None, None, f"다시 제출 대기({dur(delay)}, 업로드 실패 {e.kind})")
 
     def _hold(self, job: _Job) -> None:
         left = self._breaker.left(self._mono())
@@ -921,10 +954,26 @@ class GatewayExecutor:  # JobExecutor
             if w.phase is not WatchPhase.HELD:
                 self._hold(job)
             return JobStatus(JobState.QUEUED, None, None, f"HPC 제출 보류(회로 차단, {dur(self._breaker.left(now))} 남음)")
-        return self._deliver(job, resubmit=bool(job.subs))
+        return self._deliver(job, resubmit=bool(job.subs), in_poll=True)
+
+    def _lookup_unknown(self, job: _Job, now: float, why: str, detail: str) -> JobStatus:
+        """T6 찾기 실패(잡 목록 연결 실패·토큰 거부): '없음'이 아니다 — 판정 보류(QUEUED, 재제출 없음). job_timeout_s보다
+        오래 이어지면 FAILED · `OUTPUT_MISSING`(공통 루프가 판정 불가로 넘김, 자동 재제출 없음) + 중복 확인 메모."""
+        if job.unreachable_since is None:
+            job.unreachable_since = now
+        waited = now - job.unreachable_since
+        if waited <= job.spec.timeout_s:
+            return JobStatus(JobState.QUEUED, None, None, detail)
+        self._log(job, "T6", "unverifiable", "fail", f"{why} {dur(waited)}: {UNVERIFIABLE}")
+        self._note(job, UNVERIFIABLE)
+        return self._done(job, JobStatus(
+            JobState.FAILED, None, ErrorCode.OUTPUT_MISSING,
+            f"게이트웨이 전달 확인 불가: 응답이 끊긴 제출을 {dur(waited)} 동안 잡 목록에서 확인하지 못함({why}) "
+            "— HPC 웹에서 중복 잡 확인"))
 
     def _poll_ambiguous(self, job: _Job) -> JobStatus:
-        """T6: 응답이 끊긴 제출을 잡 목록에서 업로드 id로 찾는다(처음 한 번 바로, 못 찾으면 confirm_s 뒤 한 번 더)."""
+        """T6: 응답이 끊긴 제출을 잡 목록에서 업로드 id로 찾는다(처음 한 번 바로, 못 찾으면 confirm_s 뒤 한 번 더).
+        목록이 없거나 항목에 업로드 id가 없으면(하나라도) '없음'을 믿을 수 없다 — 기한 뒤 GHOST로 가되 중복 확인 메모."""
         now = self._mono()
         w = job.watch
         if not w.lookup_due(now):
@@ -933,10 +982,13 @@ class GatewayExecutor:  # JobExecutor
         try:
             items = self._client.list_jobs()
         except GatewayUnavailable as e:
-            return self._unreachable(job, now, e, JobState.QUEUED)
+            return self._lookup_unknown(job, now, e.kind, f"게이트웨이 응답 없음(재시도): {e}")
         except GatewayHTTPError as e:                  # 401·403: 판정 보류(새 토큰을 기다림)
-            st = self._auth_wait(job, e)
-            return st if st.state is JobState.FAILED else JobStatus(JobState.QUEUED, None, None, st.detail)
+            if self._refresh_token():
+                job.unreachable_since = None
+                return JobStatus(JobState.QUEUED, None, None, "새 토큰으로 다시 확인")
+            return self._lookup_unknown(job, now, f"토큰 거부 HTTP {e.status}",
+                                        "토큰 거부: 솔버 실행 프로필에 새 PAT를 넣으면 이어서 확인합니다")
         job.unreachable_since = job.auth_fail_since = None
         known = {str(s.get("remote_job_id")) for s in job.subs if s.get("remote_job_id")} | set(job.ghost_ids)
         found = _find_upload(items, str(sub.get("upload_id") or ""), known) if items is not None else ""
@@ -949,14 +1001,14 @@ class GatewayExecutor:  # JobExecutor
             self._note(job, f"응답이 끊긴 제출을 목록에서 찾음(원격 잡 id {found})")
             return JobStatus(JobState.QUEUED, None, None, f"원격 잡 찾음({found})")
         last = w.lookup_missed(now)
-        decision = "not_found" if items is not None else "no_list_api"
+        usable = items is not None and all(_upload_of(i) for i in items)
+        decision = "not_found" if usable else ("no_list_api" if items is None else "no_upload_id")
         self._log(job, "T6", decision, "ghost" if last else "wait", f"찾기 {w.lookups}")
         if not last:
             return JobStatus(JobState.QUEUED, None, None, "응답이 끊긴 제출 확인 대기")
-        if items is None:                          # 남는 위험(계약 §4): 접수됐다면 찾을 수 없는 중복
-            risk = "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인"
-            self._log(job, "T6", "unverifiable", "note", risk)
-            self._note(job, risk)
+        if not usable:                             # 남는 위험(계약 §4): 접수됐다면 찾을 수 없는 중복
+            self._log(job, "T6", "unverifiable", "note", UNVERIFIABLE)
+            self._note(job, UNVERIFIABLE)
         return self._ghost(job, now, "T6")
 
     def _poll_remote(self, job: _Job) -> JobStatus:
@@ -975,10 +1027,9 @@ class GatewayExecutor:  # JobExecutor
                 return self._auth_wait(job, e)
             if e.status == 404 and w.phase is WatchPhase.ACCEPTED:   # 등록 확인 전 404 = 부재(T1)
                 job.unreachable_since = job.auth_fail_since = None
-                job.remote_state = ""
-                self._first_response(job, ())
+                job.remote_state = ""                # 응답 칸 이름(keys)은 200 JSON 응답에서만 남긴다
                 if w.observe(now, Evidence.ABSENT, "없음(404)") == "ghost":
-                    return self._ghost(job, now, "T1", keys=())
+                    return self._ghost(job, now, "T1")
                 return JobStatus(JobState.QUEUED, None, None, "원격 잡 아직 안 보임(404)")
             return self._done(job, JobStatus(JobState.FAILED, None, ErrorCode.NOT_FOUND, describe_gateway_error(e)))
         job.unreachable_since = None
@@ -995,6 +1046,10 @@ class GatewayExecutor:  # JobExecutor
         if verdict == "confirmed":
             self._confirmed(job, state, slurm[1])
         if state in _PENDING:
+            if w.phase is WatchPhase.RUNNING:         # 다시 대기열(requeue 등): 대기 처리로(T3 다시), 진척은 RUNNING 때만
+                w.requeued()
+                self._save(job)
+                self._log(job, "T3", "requeued", "watch", f"원격 {state}")
             for n in w.pending(now, pending_reason(info)):
                 self._log(job, "T3", "pending", "note", n)
                 self._note(job, n)
@@ -1160,20 +1215,49 @@ def _submissions(rec: Mapping[str, object]) -> list[dict]:
              "posted_utc": when, "accepted_utc": when}]
 
 
+def _upload_of(item: Mapping[str, object]) -> str:
+    """잡 목록 항목의 업로드 id(최상위 또는 `job` 안 `upload_id`·`upload`). 없으면 ""."""
+    inner = item.get("job")
+    for o in (item, inner if isinstance(inner, Mapping) else {}):
+        v = o.get("upload_id") or o.get("upload")
+        if v:
+            return str(v)
+    return ""
+
+
 def _find_upload(items: list[dict], upload_id: str, exclude: set[str]) -> str:
     """잡 목록에서 업로드 id가 같은 잡 id(이미 아는 id 제외). 없으면 ""."""
     if not upload_id:
         return ""
     for item in items:
-        objs = [item] + ([item["job"]] if isinstance(item.get("job"), dict) else [])
-        uid = next((str(o.get("upload_id") or o.get("upload")) for o in objs if o.get("upload_id") or o.get("upload")),
-                   "")
-        if uid != upload_id:
+        if _upload_of(item) != upload_id:
             continue
+        objs = [item] + ([item["job"]] if isinstance(item.get("job"), dict) else [])
         jid = next((str(o.get("id") or o.get("job_id")) for o in objs if o.get("id") or o.get("job_id")), "")
         if jid and jid not in exclude:
             return jid
     return ""
+
+
+def _host_forms(url: str) -> list[str]:
+    """게이트웨이 주소의 호스트 표기(긴 것부터): host:port, 호스트 이름(적힌 대소문자와 소문자). 지울 값(`_scrub`)."""
+    if not url:
+        return []
+    try:
+        parts = urllib.parse.urlsplit(url if "//" in url else "//" + url)
+    except ValueError:
+        return []
+    hostport = parts.netloc.rpartition("@")[2]
+    forms = {parts.netloc, hostport, re.sub(r":\d*$", "", hostport)}
+    if parts.hostname:
+        forms.add(parts.hostname)
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        if port is not None and ":" not in parts.hostname:
+            forms.add(f"{parts.hostname}:{port}")
+    return sorted((f for f in forms if f), key=len, reverse=True)
 
 
 def _log_of(info: Mapping[str, object]) -> str:

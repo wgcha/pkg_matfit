@@ -49,15 +49,23 @@ HELD(회로 차단 중, 새 제출·재제출 보류) ──해제──▶ POST
 | --- | --- | --- | --- |
 | T1 등록 마감 | 제출 응답부터 `watch_confirm_s`(180 s) | 마감까지 등록 증거 0회 **그리고** 마지막 `watch_confirm_checks`(3)회 연속 부재, 그 연속 부재의 처음과 끝이 60 s 이상 떨어짐 | GHOST |
 | T2 진척 | RUNNING 뒤 `watch_progress_s`(300 s)마다 | `GET /api/jobs/<id>?log_lines=30`. 로그에서 해석 시간 `t`(마지막 값)와 로그 꼬리 해시 | 25 % 단위 이정표를 넘으면 메모. `t`·꼬리가 `watch_stall_warn_s`(1800 s) 동안 그대로면 경고 메모 1회(다시 움직이면 재무장). 자동 조치 없음 |
-| T3 대기 장기 | PENDING(등록 확인 뒤) 1800 s마다 | 대기 사유 칸(`reason`·`state_reason`·`pending_reason`) | 메모. `watch_pending_warn_s`(7200 s) 넘으면 경고 메모 1회("HPC 웹에서 잡이 보이는지 확인") |
+| T3 대기 장기 | PENDING(등록 확인 뒤) 1800 s마다 | 대기 사유 칸(`reason`·`state_reason`·`pending_reason`) | 메모. `watch_pending_warn_s`(7200 s) 넘으면 경고 메모 1회("HPC 웹에서 잡이 보이는지 확인"). RUNNING 뒤 다시 PENDING 계열(requeue 등)이면 대기 처리(CONFIRMED)로 돌아가 T3 타이머를 다시 재고, T2 로그 요청은 다시 RUNNING이 된 뒤 `watch_progress_s`마다 |
 | T4 재제출 | GHOST 뒤 `watch_resubmit_backoff_s`[k](60 s, 180 s, ±20 % 지터, 마지막 값 반복) | 옛 id `DELETE`(404 = 이미 없음, 그 밖 실패는 기록만) → 같은 `upload_id`가 살아 있으면(이 프로세스가 티켓을 갖고 있고 크기 일치) 재사용, 아니면 새 업로드 → `POST /api/jobs`(재사용이 4xx로 거부되면 새 업로드로 한 번 더) | 잡(시도 폴더)당 재제출 최대 `watch_resubmit_max`(2)회. 넘으면 FAILED · `OUTPUT_MISSING`, 사유 "게이트웨이 전달 실패: N번 제출했으나 HPC에 등록되지 않음(원격 잡 id …)" → 공통 루프가 판정 불가로 넘기고 다음 설계점 진행 |
 | T5 회로 차단 | 900 s 안에 서로 다른 잡 GHOST 3건 | — | 600 s 동안 새 제출·재제출을 HELD로 보류, 경고 메모. 보류 해제 뒤 다시 세기 |
-| T6 애매한 제출 | POST가 시간 초과·연결 끊김·500·502·504 | 잡 목록 `GET /api/jobs`가 있으면(200·목록) `upload_id`가 같은 잡을 찾음 | 찾으면 그 id로 ACCEPTED(재제출 아님). 못 찾거나 목록 API가 없으면 `watch_confirm_s` 뒤 한 번 더 찾고, 그래도 없으면 GHOST(재제출 횟수에 포함) |
+| T6 애매한 제출 | POST가 시간 초과·연결 끊김·500·502·504 | 잡 목록 `GET /api/jobs`가 있으면(200·목록) `upload_id`가 같은 잡을 찾음 | 찾으면 그 id로 ACCEPTED(재제출 아님). 못 찾거나 목록 API가 없으면 `watch_confirm_s` 뒤 한 번 더 찾고, 그래도 없으면 GHOST(재제출 횟수에 포함). 목록 항목 중 하나라도 `upload_id`가 없으면 목록 API가 없는 것과 같이 다룬다(찾으면 붙잡되 '없음'은 믿지 않음 → GHOST 때 §4 중복 확인 메모) |
 
 - POST가 연결 거부·이름 해석 실패·429·503이면 전달되지 않은 것으로 본다: 기존처럼 `LICENSE_UNAVAILABLE`(자원 대기 후 새 시도).
-  업로드 단계(POST 전) 실패도 기존 그대로.
+  첫 제출(`submit`)의 업로드 단계(POST 전) 실패도 기존 그대로(일시 장애 3번 시도).
+- 폴링 중 (재)제출(T4 재제출, HELD 뒤 제출)은 그 자리에서 기다리지 않는다(다른 잡 폴링이 멈추지 않게). 업로드 단계(POST 전)
+  일시 장애면 RESUBMIT_WAIT로 두고 마지막 `watch_resubmit_backoff_s` 값(지터 포함) 뒤 다시 한다(재제출 횟수는 쓰지 않음).
+  첫 실패부터 `job_timeout_s`를 넘으면 FAILED · `LICENSE_UNAVAILABLE`("게이트웨이 연결 실패", 공통 루프의 자원 대기·새 시도 —
+  옛 id는 이미 `DELETE`를 보냈고 새 POST는 없었으므로 중복 없음).
+- T6 찾기(잡 목록 조회)가 연결 실패·토큰 거부(새 토큰 없음)로 막히면 판정 보류(QUEUED, 재제출 없음). 그 상태가 `job_timeout_s`보다
+  오래 이어지면 FAILED · `OUTPUT_MISSING`(공통 루프가 판정 불가로 넘김, 자동 재제출 없음), 사유 "게이트웨이 전달 확인 불가: …",
+  `remote_watch.jsonl`과 실행 기록에 "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인".
 - POST가 401·403이면 기존 그대로(`INVALID_INPUT`, 저장 토큰이 바뀌었으면 한 번 더).
-- HELD·RESUBMIT_WAIT·AMBIGUOUS·POSTING 동안 `poll()`은 `JobState.QUEUED`를 돌려준다(타임아웃에 넣지 않음).
+- HELD·RESUBMIT_WAIT·AMBIGUOUS·POSTING 동안 `poll()`은 `JobState.QUEUED`를 돌려준다(`SOLVER_TIMEOUT`에 넣지 않음. 위 두 한도 —
+  T6 찾기 막힘·폴링 중 업로드 실패 — 만 `job_timeout_s`로 끝낸다).
 - 취소(`cancel`)는 단계와 무관하게 현재 원격 id가 있으면 `DELETE`, 없으면 바로 CANCELLED.
 
 ## 4. 중복 방지
@@ -70,15 +78,18 @@ HELD(회로 차단 중, 새 제출·재제출 보류) ──해제──▶ POST
   아니면 ACCEPTED로 하고 T1 기한은 붙잡은 때부터 다시 잰다(오판 방지). 마지막 항목이 `posting`·`ambiguous`면 AMBIGUOUS로 붙잡아 T6.
   업로드 티켓은 저장하지 않으므로 재시작 뒤 재제출은 새 업로드.
 - 예전(단계 21) `remote_job.json`(submissions 없음)은 `remote_job_id` 하나짜리 `accepted`로 읽는다.
-- 남는 위험: 잡 목록 API가 없는 게이트웨이에서 응답이 끊긴 제출이 실제로 접수됐다면 그 원격 잡은 찾을 수 없어 중복이 남을 수 있다.
-  이때 `remote_watch.jsonl`과 실행 기록에 "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인"을 남긴다.
+- 남는 위험: 잡 목록 API가 없는(또는 항목에 `upload_id`가 없는) 게이트웨이에서 응답이 끊긴 제출이 실제로 접수됐다면 그 원격 잡은
+  찾을 수 없어 중복이 남을 수 있다. 이때(그리고 목록 조회가 `job_timeout_s` 넘게 막혀 끝낼 때) `remote_watch.jsonl`과 실행 기록에
+  "응답 끊긴 제출의 원격 잡을 확인할 수 없음 — HPC 웹에서 중복 잡 확인"을 남긴다.
+- 합친 입력과 업로드 티켓은 메모리에만 두고, 잡이 끝나면(FINISHED·FAILED·CANCELLED) 버린다.
 
 ## 5. 상태 기록
 
 - `remote_job.json`(v2, 단계가 바뀔 때만 원자적 쓰기): 단계 21 칸 유지(`remote_job_id`·`upload_id`·`submitted_utc` = 현재 제출, 애매·대기 중이면 `remote_job_id` null)
   + `schema: 2` + `submissions[]` + `watch{phase, confirmed_utc, last_progress_utc, sim_time, end_time, resubmits}`. 주소·토큰·티켓은 쓰지 않는다.
 - `remote_watch.jsonl`(시도 폴더, `append_line`, 폴링마다가 아니라 판정·조치 때만): `{utc, trigger, remote_job_id, remote_state, decision, action, detail}`.
-  잡마다 첫 응답과 GHOST 판정 때는 `keys`(응답 칸 이름 목록)도 남긴다(첫 실기에서 게이트웨이 응답 모양 확인용).
+  잡마다 첫 200(JSON) 응답과 GHOST 판정(그 판정을 낸 200 응답) 때는 `keys`(응답 칸 이름 목록)도 남긴다(첫 실기에서 게이트웨이
+  응답 모양 확인용). 404 등 오류 응답으로는 `keys`를 남기지 않는다.
 - `done.json`: `resubmits`(정수), `ghost_ids`(목록) 추가(0·빈 목록이어도 원격이면 쓴다).
 - **실행 기록**: 실행기 선택 메서드 `drain_notes() -> list[tuple[job_id, text]]`. 공통 루프는 폴링·제출 뒤 이것을 비워 ledger 선택 메서드
   `note(job_id, text)`로 넘긴다. 파이프라인 ledger는 `MessageCode.REMOTE_WATCH` 이벤트(화면 이름 "HPC 감시", detail = text)를 남긴다.
@@ -86,7 +97,8 @@ HELD(회로 차단 중, 새 제출·재제출 보류) ──해제──▶ POST
   메모 문구 예: "HPC 등록 확인 안 됨(3분, 원격 SUBMITTED) → 옛 잡 취소, 1분 뒤 다시 제출 1/2", "다시 제출함(원격 잡 id …)",
   "HPC 등록 확인(SLURM …)", "진행 50 %(t=…/… s)", "30분째 진행 없음(t=…)", "원격 대기 2시간 넘음 — HPC 웹에서 잡이 보이는지 확인",
   "게이트웨이 전달 실패 3건/15분 → 새 제출 10분 보류", "응답이 끊긴 제출을 목록에서 찾음(원격 잡 id …)".
-  모니터 화면 코드는 바꾸지 않는다(이벤트 목록에 그대로 보인다). 실행 기록에 남기는 문구에 주소·토큰은 넣지 않는다.
+  모니터 화면 코드는 바꾸지 않는다(이벤트 목록에 그대로 보인다). 실행 기록에 남기는 문구에 주소·토큰은 넣지 않는다
+  (전체 주소·host:port·호스트 이름 모두 지운다 — 인증서 오류 문구 등에 호스트 이름만 나와도).
 
 ## 6. 설정(실행 프로필, 기본값이면 JSON·해시에서 빠짐, 화면 없음)
 
@@ -123,3 +135,7 @@ HELD(회로 차단 중, 새 제출·재제출 보류) ──해제──▶ POST
 11. 진척: `t` 이정표 메모, 1800 s 무변화 경고 1회.
 12. 메모가 파이프라인 이벤트 `REMOTE_WATCH`로 남고, 문구·`remote_job.json`·`remote_watch.jsonl`에 주소·토큰 없음.
 13. 단계 21 시험 전부 그대로 통과.
+14. 후속 수정: 끝난 잡은 합친 입력·업로드 티켓을 들고 있지 않음. T6 찾기가 `job_timeout_s` 넘게 막히면 `OUTPUT_MISSING`(다시 POST 없음,
+    중복 확인 메모). 폴링 중 재제출은 sleep 없음(업로드 실패는 다음 기한에, 한도 넘으면 `LICENSE_UNAVAILABLE`). 호스트 이름만 있는
+    오류 문구도 지움. `upload_id` 없는 목록 = 목록 없음(중복 확인 메모). requeue 뒤 T3 다시·로그 요청은 RUNNING 때만.
+    `keys`는 200 응답에서만.

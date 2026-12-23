@@ -116,6 +116,18 @@ def test_ghost_backoff_jitter_and_limit():
     assert w0.ghost(200, lambda: 0.5) is None                               # 0 = 기록만(마감에 바로 전달 실패)
 
 
+def test_retry_later_uses_last_backoff_and_keeps_resubmit_count():
+    """폴링 중 재제출의 POST 전 일시 장애: 마지막 대기 값(지터 포함) 뒤 다시, 재제출 횟수는 그대로, 첫 실패 시각 유지."""
+    w = _accepted()
+    w.ghost(200, lambda: 0.5)                                               # 재제출 1/2, 260 s에 다시
+    assert w.retry_later(260, lambda: 0.5) == pytest.approx(180.0) and w.resubmits == 1
+    assert w.phase is WatchPhase.RESUBMIT_WAIT and w.resubmit_due == pytest.approx(440.0) and w.retry_since == 260
+    assert not w.resubmit_ready(439) and w.resubmit_ready(440)
+    assert w.retry_later(440, lambda: 1.0) == pytest.approx(216.0) and w.retry_since == 260 and w.resubmits == 1
+    w.accepted(700)                                                         # POST가 되면 다시 센다
+    assert w.retry_since is None
+
+
 # ---------------------------------------------------------------------------------------------- T6 애매한 제출
 
 def test_ambiguous_lookup_once_then_after_confirm_s():
@@ -166,6 +178,19 @@ def test_progress_milestones_and_stall_warning_rearms():
     w2.confirmed()
     w2.running(0.0)
     assert [n for k in range(1, 12) for n in w2.progress(300 * k, None, "")] == []   # 로그가 없으면 판단 안 함
+
+
+def test_requeued_restarts_t3_and_pauses_progress():
+    """RUNNING 뒤 다시 대기(requeue): 대기 처리(CONFIRMED)로, T3 타이머는 다시, 진척 확인은 다시 RUNNING 뒤 progress_s마다."""
+    w = JobWatch(P, end_time=0.015)
+    w.confirmed()
+    assert w.pending(0.0) == [] and w.pending(1800.0) == ["원격 대기 30분"]
+    w.running(2000.0)
+    assert w.progress_due(2300.0)
+    w.requeued()
+    assert w.phase is WatchPhase.CONFIRMED and not w.progress_due(10_000.0)
+    assert w.pending(2500.0) == [] and w.pending(4299.0) == [] and w.pending(4300.0) == ["원격 대기 30분"]
+    assert w.running(5000.0) and not w.progress_due(5299.0) and w.progress_due(5300.0)
 
 
 def test_pending_notes_every_30_min_and_warn_once():
