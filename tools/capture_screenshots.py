@@ -38,10 +38,13 @@
   48  시편 설계 탭(단계 27 T2-1, 1280×720, 가로 스크롤 없음 단정, 예시 값): 48a PKG만 있는 프로젝트, 48b 두 종류가 있을 때
       PKG 쪽, 48c DCB, 48d ENF, 48e 균열 칸을 누름(그림 강조), 48f 균열 오류(저장 꺼짐), 48g 붙은 길이 경고,
       48h ENF 시편이 없음, 48i 듀폰 말풍선, 48j 재료 표 강성·평탄 비율 열, 48k 3점굽힘 대상 PKG(시편 없음)
+  49  테이프 정적 탭(단계 27 T2-2, 1280×720, 가로 스크롤 없음 단정, 템플릿 tape_static의 예시 값): 49a 지그·치수,
+      49b 스팬 칸을 누름(도식 강조), 49c 힌지, 49d 케이스별 하중, 49e 대상 시편 + DCB 3D, 49f 확정 현황, 49g DCB 옆면,
+      49h ENF 3D, 49i ENF 옆면, 49j 잘못된 값([고칠 칸으로]), 49k 시편이 없음, 49l 시편을 고친 뒤 저장 글
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
 =pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만, =recipe-split 이면 33 장면만,
-=verify 이면 47 장면만, =coupon 이면 48 장면만 만든다(11·31·32·33·47·48은 이 값일 때만 만든다). 31·32·33·47·48은
-머리글 프로젝트 폴더를 예시 경로로 바꿔 찍는다.
+=verify 이면 47 장면만, =coupon 이면 48 장면만, =tape 이면 49 장면만 만든다(11·31·32·33·47·48·49는 이 값일 때만 만든다).
+31·32·33·47·48·49는 머리글 프로젝트 폴더를 예시 경로로 바꿔 찍는다.
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
 from __future__ import annotations
@@ -224,6 +227,10 @@ def main() -> int:
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "coupon":         # 시편 설계 탭(단계 27 T2-1) 장면만
         coupon_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "tape":           # 테이프 정적 탭(단계 27 T2-2) 장면만
+        tape_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "v1-convert":     # v1 → v2 변환 창(단계 18 D3) 장면만
@@ -1248,6 +1255,98 @@ def coupon_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
     mp.bend.show_tab("applies")
     snap("48k_bend_target_pkg")
+    win.close()
+
+
+def tape_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """49 테이프 정적 탭(단계 27 T2-2, 1280×720): 템플릿 tape_static의 예시 값. 마지막 두 장은 시편이 없는 PKG 프로젝트와
+    시편을 고친 뒤다."""
+    from ap_pkg_matfit.application import project_templates as pt
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    size = (1280, 720)
+    _korean_matplotlib()
+    root = WORK / "tape"
+    if root.exists():
+        shutil.rmtree(root)
+    app = build_app(root, "mock_test", AppOverrides(launch_worker=False))
+    pt.create_project(app.project_service, "tape_static", "demo", "Demo", "mock_test", links=app.recipe_links)
+
+    def opened(a) -> tuple:  # noqa: ANN001 - (창, 모델 페이지, 테이프 패널)
+        win = MainWindow(a, poll_interval_ms=50)
+        win.resize(*size)
+        win.show()
+        _example_header(win, r"D:\projects\demo")
+        mp = win.pages["model"]
+        win.tabs.setCurrentWidget(mp)
+        mp.sub_tabs.setTabVisible(mp.tab_index["tape"], True)
+        mp.sub_tabs.setCurrentIndex(mp.tab_index["tape"])
+        return win, mp, mp.test_panels["tape"]
+
+    def snap(win, name: str) -> None:  # noqa: ANN001
+        settle(qapp, 0.8)
+        assert win.minimumSizeHint().width() <= size[0] and win.minimumSizeHint().height() <= size[1]
+        _no_hscroll(win, name, ("재료 이름", "계수"))
+        win.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    def preview(tp) -> None:  # noqa: ANN001
+        assert tp.apply_and_generate(), tp.message.text()
+        assert pump(qapp, lambda: not tp.task_busy(), 60), tp.message.text()
+
+    win, mp, tp = opened(app)
+    ed = tp.method_editor
+    snap(win, "49a_jig")
+    win.activateWindow()
+    ed.focus_key("enf.span_mm")
+    _scroll_top(qapp, tp.tabs)                                         # 폼과 변수 도식이 함께 보이게
+    snap(win, "49b_span_focus")
+    ed.fields["dcb.load_mode"].setCurrentIndex(1)
+    ed.focus_key("dcb.pin_height_mm")
+    snap(win, "49c_hinge")
+    ed.load(tp.method())                                               # 저장하지 않고 되돌린다
+    tp.refresh_steps()
+    preview(tp)
+    tp.show_tab("loads")
+    snap(win, "49d_loads")
+    tp.show_tab("applies")
+    _scroll_top(qapp, tp, 400)                                         # 오른쪽 보기가 다 보이게 맨 위로
+    snap(win, "49e_target_dcb_3d")
+    tp.show_tab("matrix")
+    snap(win, "49f_matrix")
+    tp.show_tab("applies")
+    tp.view_tabs.setCurrentIndex(1)
+    snap(win, "49g_dcb_side")
+    tp.applies.select_package("enf_demo")
+    tp.show_package("enf_demo")
+    snap(win, "49i_enf_side")
+    tp.view_tabs.setCurrentIndex(0)
+    snap(win, "49h_enf_3d")
+    tp.show_tab("jig")
+    ed.fields["enf.span_mm"].setValue(200.0)                           # 시편보다 긴 스팬
+    preview(tp)
+    tp.goto_issue_field()
+    _scroll_top(qapp, tp.tabs)
+    snap(win, "49j_bad_span")
+    ed.fields["enf.span_mm"].setValue(100.0)
+    preview(tp)
+    win.close()
+
+    win, mp, tp = opened(make_project(WORK / "tape_empty", budgets=(6, 4)).app())
+    assert tp.new_method(), tp.message.text()
+    tp.show_tab("applies")
+    snap(win, "49k_no_coupon")
+    win.close()
+
+    win, mp, tp = opened(app)
+    mp._open_design("tape", tp)
+    ce = mp.coupon_editor
+    ce.length_spin.setValue(ce.length_spin.value() + 10.0)
+    assert mp.save_package(), mp.pkg_message.text()
+    settle(qapp, 0.4)
+    _scroll_top(qapp, mp.pkg_save_btn, 400)
+    snap(win, "49l_coupon_changed")
     win.close()
 
 
