@@ -199,6 +199,7 @@ class TestDataPage(QWidget):
         self._filling = False
         self._status: dict[str, str] = {}                       # 케이스 → 시험 레시피 상태 글(case_status)
         self._cases: dict[str, object] = {}                     # 케이스 → CaseSpec(표에 보인 것)
+        self._load_gap: tuple[str, str] | None = None           # 하중을 맞추지 못한 등록의 (케이스, 등록 완료 글)
         self._target: tuple[str, str, str] | None = None        # 고른 케이스의 (시험, 방법, PKG): [2단계에서 확정]
         # 고른 케이스의 시험 레시피 상태(긴 조합 ID도 다 보이게) + 미확정·재확정 필요면 [2단계에서 확정]
         self.status_label = QLabel("")
@@ -475,6 +476,19 @@ class TestDataPage(QWidget):
         super().showEvent(event)
         if self._cases:
             self.refresh_cases()
+        self._drop_solved_gap()
+
+    def _drop_solved_gap(self) -> None:
+        """등록할 때 하중을 맞추지 못한 까닭이 풀렸으면(판 재료 값을 넣음 등) 그 안내를 지운다."""
+        if self._load_gap is None:
+            return
+        cid, done = self._load_gap
+        if self.message.text().startswith(done) and self._app.project_service.auto_end_time(cid) is None:
+            return                          # 아직 그대로다
+        self._load_gap = None
+        if self.message.text().startswith(done):
+            self.message.setText(done)
+            theme.set_tone(self.message, "success")
 
     def shared_from(self, case_id: str) -> str | None:
         """복제로 다른 케이스 데이터셋을 공유 중이면 원본 케이스 ID."""
@@ -757,14 +771,15 @@ class TestDataPage(QWidget):
             self.message.setText(describe_error(e))
             theme.set_tone(self.message, "danger")
             return
+        gap = str(getattr(self._app.project_service, "last_load_gap", ""))      # 등록은 됐지만 하중은 못 맞춘 이유
         ends = f"파일 {len(self._sources)}개(추천 끝점)" if many else f"끝점 {self.end_spin.value()}"
         how = (f"추가(기존 {n_old}개 + 새 {len(self._sources) if many else 1}개)" if append and n_old else
                f"교체(기존 {n_old}개)" if n_old else
                f"새 시험 데이터로 등록({owner}와 공유하던 데이터에서 분리)" if owner else "등록")
         self.message.setText(f"{how} 완료: {cid} ← 시험 데이터 {obs.dataset_id[:16]} · {ends} · 파손 관측 "
-                             f"{'예' if obs.failure_observed else '아니오'} · 해석 종료 시간 {end_t:.4g} s"
+                             f"{'예' if obs.failure_observed else '아니오'}"
+                             + ("" if gap or end_t is None else f" · 해석 종료 시간 {end_t:.4g} s")
                              + (" · [산포 분석] 탭에서 대표 커브를 만들 수 있습니다." if many else ""))
-        theme.set_tone(self.message, "success")
         msg = self.message.text()
         self.path_edit.clear()                   # 등록한 파일은 내려놓는다(다른 케이스 클릭 때 다시 겹치지 않게)
         self._set_files([])
@@ -772,8 +787,9 @@ class TestDataPage(QWidget):
         self.preview = None
         self.refresh_cases(cid)
         self.show_registered(cid)
-        self.message.setText(msg)
-        theme.set_tone(self.message, "success")
+        self._load_gap = (cid, msg) if gap else None
+        self.message.setText(f"{msg}\n⚠ 하중은 아직 데이터에 맞추지 못해 예전 값 그대로입니다: {gap}" if gap else msg)
+        theme.set_tone(self.message, "warning" if gap else "success")
         self.project_changed.emit()
 
 

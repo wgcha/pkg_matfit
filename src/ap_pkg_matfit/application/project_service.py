@@ -213,6 +213,22 @@ def _test_kind(test_id: str) -> TestKind:
     return k
 
 
+def _load_fixed(case: CaseSpec) -> bool:
+    """데이터를 넣어도 다시 계산할 하중 칸이 없는 케이스인가(종료 시간을 직접 정했고 속도를 데이터에서 정하지 않는 시험)."""
+    link = link_for(case)
+    return case.end_time_manual and "end_time" in dict(case.load) and not (link is not None and link.auto_velocity)
+
+
+_X_KIND_KO = {"displacement": "변위", "time": "시간"}
+
+
+def _check_x_kind(case: CaseSpec, x_kind: str) -> None:
+    want = _test_kind(case.test_id).x_axis
+    if x_kind != want:
+        raise _invalid(f"케이스 {case.case_id}: 이 시험의 데이터는 가로축이 {_X_KIND_KO.get(want, want)}여야 합니다"
+                       f"(지금 {_X_KIND_KO.get(x_kind, x_kind)})", "dataset")
+
+
 def _is_dynamic(test_id: str) -> bool:
     """충격(동적) 시험인가(같은 계열의 설명서로 판단)."""
     k = TEST_KINDS.match(test_id)
@@ -394,6 +410,7 @@ class ProjectService:
         self.last_recipe_joins: tuple[tuple[str, tuple[str, ...]], ...] = ()
         self._retarget_profiles: object | None = None  # (files, old, new) → 바꾼 레시피 경로, bootstrap이 붙인다
         self.last_end_time_kept: tuple[str, ...] = ()   # 마지막 시험 레시피 연결에서 직접 정한 종료 시간을 지킨 케이스
+        self.last_load_gap = ""         # 마지막 데이터 등록에서 하중을 데이터에 맞추지 못한 이유(맞췄으면 빈 글)
         self.last_profile_retargets: tuple[str, ...] = ()
         self._cards: MaterialCardLibrary | None = None   # 전역 재료카드 라이브러리(단계 18), bootstrap이 붙인다
         self._methods_for: object | None = None        # 시편 → 대상으로 켠 시험 레시피(시편 삭제 거절), bootstrap이 붙인다
@@ -1399,11 +1416,16 @@ class ProjectService:
                      update_end_time: bool = True, append: bool = False) -> ObservationSet:
         """시험 표 파일을 케이스 데이터셋으로 등록한다. append=True면 기존 반복 곡선 뒤에 덧붙인 새 데이터셋을,
         False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다).
-        복제로 다른 케이스의 데이터셋을 공유 중인 케이스는 append여도 새 파일만으로 된 데이터셋을 만든다."""
-        if self.load().case(case_id) is None:
+        복제로 다른 케이스의 데이터셋을 공유 중인 케이스는 append여도 새 파일만으로 된 데이터셋을 만든다.
+        등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다."""
+        self.last_load_gap = ""
+        case = self.load().case(case_id)
+        if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if not sources:
             raise _invalid("원본 파일이 없다", "sources")
+        if update_end_time and not _load_fixed(case):       # 이 시험에 쓸 수 없는 가로축은 파일을 쓰기 전에 거절한다
+            _check_x_kind(case, mapping.x_kind)
         curves: list[CurveSeries] = []
         raw_refs: list[ArtifactRef] = []
         trims: list[curve_table.TrimInfo] = []
@@ -1432,7 +1454,10 @@ class ProjectService:
         # 복제 케이스가 원본 데이터셋을 공유 중이면 덧붙이지 않고 이 케이스용 새 데이터셋을 만든다(원본과 분리)
         obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), None, import_meta=info)
         if update_end_time:
-            self.apply_auto_end_time(case_id)
+            try:
+                self.apply_auto_end_time(case_id)
+            except MatfitError as e:        # 판 재료 값·확정 전 등: 하중은 예전 값 그대로, 값이 갖춰지면 다시 계산한다
+                self.last_load_gap = e.message
         return obs
 
     def _appended(self, case_id: str, new: list[CurveSeries], new_refs: list[ArtifactRef],
@@ -1569,15 +1594,12 @@ class ProjectService:
     def _auto_load(self, case: CaseSpec) -> dict[str, float]:
         """자동으로 정하는 하중 칸(쓰지 않음): 종료 시간, 속도도 데이터에서 정하는 시험(`RecipeLink.auto_velocity`)은 속도까지.
         종료 시간을 직접 정한 케이스면 그 시간은 그대로 두므로, 속도를 정하지 않는 시험에서는 빈 dict다."""
-        link = link_for(case)
-        if case.end_time_manual and "end_time" in dict(case.load) and not (link is not None and link.auto_velocity):
+        if _load_fixed(case):
             return {}
+        link = link_for(case)
         obs = self.observation(case.case_id)
-        test_kind = _test_kind(case.test_id)
-        kind = test_kind.jig_kind
-        want = AxisKind(test_kind.x_axis)
-        if obs.target.x_kind != want:
-            raise _invalid(f"{case.test_id} 케이스의 관측 x 종류가 {want.value}이 아니다", "dataset")
+        kind = _test_kind(case.test_id).jig_kind
+        _check_x_kind(case, obs.target.x_kind.value)
         first, last = float(obs.target.x[0]), float(obs.target.x[-1])
         load = link.auto_load(self._files, self.load(), case, last) if link is not None else None
         if load is not None:
