@@ -746,7 +746,8 @@ MAIN_PLAN_HASHES = {
 }
 
 
-def test_optimization_plan_hashes_unchanged(tmp_path):
+def test_optimization_plan_hashes_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setattr("ap_pkg_matfit.application.recipe_compiler.APP_BUILD", "0.1.0")   # 해시를 잰 때의 버전
     out = {}
     fx = make_project(tmp_path / "a", n_cases=2, budgets=(4, 3))
     runs = fx.app().run_service

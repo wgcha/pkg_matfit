@@ -13,6 +13,7 @@ from PySide6.QtGui import QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QScrollArea, QTabWidget,
                                QToolButton, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit import __version__
 from ap_pkg_matfit.application.events import MessageCode
 from ap_pkg_matfit.domain.units import UNIT_SYSTEM_LABEL
 from ap_pkg_matfit.ui import theme
@@ -118,7 +119,7 @@ class MainWindow(QMainWindow):
         self._release_timer.setInterval(300)
         self._release_timer.timeout.connect(self._release_when_idle)
         self.app = app
-        self.setWindowTitle(f"AP PKG MatFit - {app.project_root}")
+        self.setWindowTitle(f"AP PKG MatFit {__version__} - {app.project_root}")
         self.resize(1280, 820)
         # 상태 조회 브리지는 창의 자식: 창과 함께 지워진다. 부모가 없으면 창을 지운 뒤에도 브리지가 남고, 거기 연결된
         # 람다(창을 잡음)를 C++ 연결이 쥐고 있어 파이썬 GC가 순환을 끊지 못한다 — 닫은 창마다 페이지·그래프·앱 서비스의

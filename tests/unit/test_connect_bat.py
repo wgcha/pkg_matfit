@@ -62,7 +62,8 @@ def test_bat_matches_run_gui_bat_conventions(name):
     assert f'"%PY%" -c "{imports}" >nul 2>&1' in text
     code = _code_lines(text)
     assert not any("approve" in ln.lower() for ln in code)
-    assert not any("gemini" in ln.lower() and "ap_pkg_matfit" not in ln and not ln.startswith("echo") for ln in code)
+    assert not any("gemini" in ln.lower() and "ap_pkg_matfit" not in ln and "matfit.exe" not in ln
+                   and not ln.startswith("echo") for ln in code)
     for ln in text.splitlines():
         if ln.lower().startswith("rem"):
             assert not any(c in ln for c in "<>|&%"), ln
@@ -139,3 +140,15 @@ def test_cli_keeps_folder_dialog_and_open_client_flags():
                          "--mode", "operate", "--allow-shell"])
     assert args.pick_project and args.check and args.open_client and not args.check_if_changed
     assert p.parse_args(["agent", "disconnect", "--client", "gemini", "--pick-project"]).pick_project
+
+
+@pytest.mark.parametrize("name", BATS)
+def test_bat_uses_the_installed_exe_with_the_same_arguments(name):
+    """설치 파일로 깐 폴더: 옆의 matfit.exe를 쓰고(Python 확인 전에 갈라짐) 인자는 소스 설치와 같다."""
+    code = _code_lines(_text(name))
+    assert code.index('if exist "%~dp0matfit.exe" goto use_exe') < code.index('if not exist "%PY%" goto need_install')
+    (src,) = [ln for ln in code if "-m ap_pkg_matfit.cli" in ln]
+    (exe,) = [ln for ln in code if ln.startswith('"%~dp0matfit.exe"')]
+    assert exe.replace('"%~dp0matfit.exe"', '"%PY%" -m ap_pkg_matfit.cli') == src
+    i, j = code.index(src), code.index(exe)
+    assert code[j - 1] == ":use_exe" and code[j + 1:j + 3] == code[i + 1:i + 3]
