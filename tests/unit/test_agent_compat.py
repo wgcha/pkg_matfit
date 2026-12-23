@@ -123,7 +123,7 @@ def test_a2_tools_were_added_compatibly_from_0_4_0():
     assert {n for n in added if new["tools"][n]["core"]} == A2_CORE
     new = copy.deepcopy(new)
     new["toolset_version"] = "0.5.0"
-    for name in [n for n, t in _current()["tools"].items() if t["since"] in ("0.6.0", "0.7.0")]:
+    for name in [n for n, t in _current()["tools"].items() if t["since"] in ("0.6.0", "0.7.0", "0.9.0")]:
         del new["tools"][name]
     assert len(new["tools"]) == 42 and sum(1 for t in new["tools"].values() if t["core"]) == 22
     old = copy.deepcopy(new)
@@ -147,7 +147,7 @@ def test_k5_knowledge_tools_were_added_compatibly_from_0_5_0():
     assert added == K5_TOOLS
     new = copy.deepcopy(new)
     new["toolset_version"] = "0.6.0"
-    for name in [n for n, t in new["tools"].items() if t["since"] == "0.7.0"]:
+    for name in [n for n, t in new["tools"].items() if t["since"] in ("0.7.0", "0.9.0")]:
         del new["tools"][name]
     assert len(new["tools"]) == 46 and sum(1 for t in new["tools"].values() if t["core"]) == 24
     old = copy.deepcopy(new)
@@ -161,14 +161,12 @@ def test_k5_knowledge_tools_were_added_compatibly_from_0_5_0():
 
 
 def test_recipe_library_tools_were_added_compatibly_from_0_6_0():
-    """0.6.0 → 0.7.0(단계 25 §10): 시험 레시피 라이브러리 도구 2개(R0·R1, core 아님) 추가만 → full 48 / core 24. 기존
-    46개 항목은 그대로."""
+    """0.6.0 → 0.7.0(단계 25 §10): 시험 레시피 라이브러리 도구 2개(R0·R1, core 아님) 추가만."""
     new = _current()
     added = {n: (t["tier"], t["core"]) for n, t in new["tools"].items() if t["since"] == "0.7.0"}
     assert added == {"recipe_library_list": ("R0", False), "recipe_library_load": ("R1", False)}
     new = copy.deepcopy(new)
     new["toolset_version"] = "0.7.0"
-    assert len(new["tools"]) == 48 and sum(1 for t in new["tools"].values() if t["core"]) == 24
     old = copy.deepcopy(new)
     old["toolset_version"] = "0.6.0"
     for name in added:
@@ -178,13 +176,27 @@ def test_recipe_library_tools_were_added_compatibly_from_0_6_0():
 
 
 def test_tape_coupon_field_was_added_compatibly_from_0_7_0():
-    """0.7.0 → 0.8.0(단계 27 T2-1 §6): `package_patch.tape` 선택 필드 하나만 더함. 도구 수 48·core 24는 그대로."""
-    new = _current()
-    assert TOOLSET_VERSION == "0.8.0" and _old()["toolset_version"] == "0.8.0"
-    assert len(new["tools"]) == 48 and sum(1 for t in new["tools"].values() if t["core"]) == 24
+    """0.7.0 → 0.8.0(단계 27 T2-1 §6): `package_patch.tape` 선택 필드 하나만 더함."""
+    new = copy.deepcopy(_current())
+    new["toolset_version"] = "0.8.0"
     assert not [n for n, t in new["tools"].items() if t["since"] == "0.8.0"]
     old = copy.deepcopy(new)
     old["toolset_version"] = "0.7.0"
     del old["tools"]["package_patch"]["input_schema"]["properties"]["tape"]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.7.0"})          # 추가했는데 그대로면 실패
+
+
+def test_method_tools_were_added_compatibly_from_0_8_0():
+    """0.8.0 → 0.9.0(단계 27 T2-2 §9): 시험 레시피 값·하중 케이스 도구 3개(core 아님) 추가만 → full 51 / core 24."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.9.0" and _old()["toolset_version"] == "0.9.0"
+    assert len(new["tools"]) == 51 and sum(1 for t in new["tools"].values() if t["core"]) == 24
+    added = {n: (t["tier"], t["core"]) for n, t in new["tools"].items() if t["since"] == "0.9.0"}
+    assert added == {"method_get": ("R0", False), "method_patch": ("R1", False), "case_add": ("R1", False)}
+    old = copy.deepcopy(new)
+    old["toolset_version"] = "0.8.0"
+    for name in added:
+        del old["tools"][name]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.8.0"})          # 추가했는데 그대로면 실패

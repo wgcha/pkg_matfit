@@ -78,13 +78,13 @@ def instructions(session: AgentSession, project_folder: str | None, tool_count: 
         "project_overview. 실행 확인: run_list → run_status·run_wait → result_run_digest → result_stage_digest·"
         "result_case_digest·result_diagnose.",
         "새 프로젝트: project_create(템플릿·폴더·솔버 실행 설정) → project_overview. 설정·실행 흐름: package_get·"
-        "recipe_library_list → recipe_library_load(표준 시험 레시피가 있으면) → combo_status → combo_confirm → "
-        "data_import·case_set(하중. 하중 케이스가 없으면 사람이 GUI에서 만든다 — request_human_action) → "
+        "recipe_library_list → recipe_library_load(표준 시험 레시피가 있으면) → method_get·method_patch(지그 값을 고칠 때만) → "
+        "combo_status → combo_confirm → case_add(하중 케이스가 없으면) → data_import·case_set(하중) → "
         "fit_key_options·bounds_set → plan_draft → plan_validate → run_submit → run_wait → result_run_digest → "
         "result_export.",
         "Standard test recipes: recipe_library_list → recipe_library_load → combo_confirm. Loading does not create "
-        "load cases: if there are none, ask the human to make them in the GUI (request_human_action); if there are, "
-        "set loads with case_set.",
+        "load cases: if there are none, make them with case_add, then set loads with case_set. Fixture dimensions: "
+        "read with method_get, change with method_patch, then combo_confirm again.",
         "쓰기 흐름: 쓰기 도구 앞에 project_overview(또는 다른 도구 결과)의 manifest_hash(프로젝트 상태 확인값)를 읽고 쓰기 "
         "도구에 expected_manifest_hash로 넘긴다. 결과의 manifest_hash가 다음 쓰기의 기대값이다. CONFLICT(그사이 GUI 등에서 "
         "프로젝트가 바뀜)면 project_overview를 다시 불러 바뀐 내용을 확인한 뒤 새 값으로 다시 시도한다. "

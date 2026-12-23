@@ -102,7 +102,7 @@ def test_status_tools_reflect_project_and_runs(done):
     fx, app, clean, failing, model_only = done
     ctx = _ctx(app)
     info = _ok(ctx, "server_info")["data"]
-    assert info["tools"] == len(REG) == 48 and info["mode"] == "read_only" and info["max_tier"] == "R0"
+    assert info["tools"] == len(REG) == 51 and info["mode"] == "read_only" and info["max_tier"] == "R0"
     assert info["project_folder"] == fx.root.name and info["client"] == "pytest"
     assert info["project_root"] == str(fx.root)                               # §10.4: 열린 프로젝트 절대 경로
     ov = _ok(ctx, "project_overview")["data"]

@@ -4,7 +4,7 @@
   PKG·시험기. 쓰기 없음.
 - `recipe_library_load`(R1): 고른 레시피를 새 시험 레시피(방법)로 저장한다. `expected_manifest_hash` 필수. 레시피별 실패는
   `ok: false` 행이다(예기치 않은 예외도 — 앞에서 저장한 결과를 잃지 않게). 다른 시험 레시피가 쓰는 시험기의 설정은 바꾸지
-  않고 새 시험기를 더한다(`rig_choice="add"`). 케이스는 만들지 않는다: 다음 단계는 `combo_confirm`이다.
+  않고 새 시험기를 더한다(`rig_choice="add"`). 케이스는 만들지 않는다: 다음 단계는 `combo_confirm`과 `case_add`다.
 
 판단은 모두 `App.recipe_library`(`RecipeLibraryService`)가 하고 여기서는 인자 확인과 결과 정리만 한다. 등록·새 버전
 바꾸기·숨기기·다른 레시피가 쓰는 시험기 설정 바꾸기는 사람이 GUI에서 한다(도구에 칸이 없다).
@@ -38,7 +38,7 @@ CHECK_TEXT_MAX = 160
 MESSAGE_MAX = 300
 SHORT_TEXT_MAX = 80             # 8 KB를 넘을 때 실패 사유·경고 글
 RIG_ACTIONS: Mapping[str, str] = {"same": "same", "apply": "apply", "conflict": "add"}
-NEXT_TOOLS = ("combo_confirm", "request_human_action")
+NEXT_TOOLS = ("combo_confirm", "case_add")
 
 
 def _kind(lib: Any, raw: object) -> str:
@@ -282,8 +282,8 @@ RECIPE_LIBRARY_LOAD = ToolSpec(
     description=(
         "단계: 2. 모델(시험 레시피 불러오기). 라이브러리 레시피를 새 시험 레시피(방법)로 저장하고 PKG에 적용한다. 기존 방법은 "
         "덮어쓰지 않는다(ID가 겹치면 _2, _3 …). 시험기 설정이 다르고 다른 레시피가 그 시험기를 쓰면 새 이름 시험기를 "
-        "더한다. 다음은 combo_confirm(확정). 하중 케이스는 만들지 않는다: 케이스가 없으면 사람이 GUI에서 만들고"
-        "(request_human_action), 있으면 하중은 case_set. expected_manifest_hash 필수. data: results[{recipe_id, rev, "
+        "더한다. 다음은 combo_confirm(확정). 하중 케이스는 만들지 않는다: 케이스가 없으면 case_add로 만들고, 하중은 "
+        "case_set. expected_manifest_hash 필수. data: results[{recipe_id, rev, "
         "method_id, ok(false면 저장 안 됨, message에 이유), applies_to(적용한 PKG), rig_id, rig_action: same|apply(시험기 "
         "설정을 레시피 값으로 바꿈)|add(새 시험기)|null, rig_changes[{path, before, after}](apply로 바뀐 값), "
         "checks[{package_id, errors, warnings}](치수 검사. 오류가 있어도 저장한다), errors_n(오류가 있는 PKG 수. 줄인 것도 "

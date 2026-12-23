@@ -258,7 +258,7 @@ def test_tools_list_schema_and_call(project, capsys, tmp_path):
     capsys.readouterr()
     assert run(project.root, "--json", "tools", "list") == 0
     rows = json.loads(capsys.readouterr().out.strip())
-    assert [r["name"] for r in rows] == names and len(rows) == 48                  # 단계 25 §10: toolset 0.7.0
+    assert [r["name"] for r in rows] == names and len(rows) == 51                  # 단계 27 T2-2: toolset 0.9.0
     assert set(rows[0]) == {"name", "tier", "since", "title"} and {r["tier"] for r in rows} == {"R0", "R1", "R2"}
     assert {r["since"] for r in rows if r["tier"] == "R2"} == {"0.5.0"}
     assert run(project.root, "tools", "list") == 0

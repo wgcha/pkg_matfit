@@ -2,8 +2,10 @@
 
 - 읽기(R0): `package_get`(PKG 형상·층·블록·조합 상태), `model_preview`(방법 × PKG 모델 미리보기 — 메쉬 검사 실패는 오류가
   아니라 `ok: false`, 파일 쓰기 없음), `combo_status`(조합 표·방법·재확정이 필요한 케이스, core).
+- 시험 레시피 값(단계 27 T2-2, since 0.9.0): `method_get`(R0)·`method_patch`(R1), 하중 케이스 만들기 `case_add`(R1).
+  종류마다 다른 것은 `application/method_fields.METHOD_RULES`에만 있다(여기에는 종류 이름이 없다).
 - 쓰기: `package_patch`(R1, 지금 PKG의 칸만 덮기 — 층·블록 추가·삭제·순서 변경 없음), `case_set`(R1, 하중·종료 시간·마찰을
-  한 잠금 안에서 전부 쓰거나 아무것도 안 씀), `combo_confirm`(R2, core, 적용 PKG를 더하기만 하고 조합 확정). 셋 다
+  한 잠금 안에서 전부 쓰거나 아무것도 안 씀), `combo_confirm`(R2, core, 적용 PKG를 더하기만 하고 조합 확정). 모두
   `expected_manifest_hash` 필수(§9.4 4단계 `guard.write_project`), 결과에 `manifest_hash`·`project_root`.
 
 등록: 이 모듈은 `MODEL_TOOLS`만 정의한다. `toolset.build_toolset()`에 넣는 일은 P4 몫이다(§9.13).
@@ -11,12 +13,14 @@
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from dataclasses import replace
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
-from ap_pkg_matfit.application import bend_recipes, rig_recipes
-from ap_pkg_matfit.application.recipe_links import link_kind
+from ap_pkg_matfit.application import method_fields as mf
+from ap_pkg_matfit.application.recipe_combos import condition_key, condition_method
+from ap_pkg_matfit.application.recipe_links import link_for, link_kind
 from ap_pkg_matfit.domain.data_digest import data_flags, end_time_nondefault
 from ap_pkg_matfit.domain.digest import clip_text
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -34,6 +38,7 @@ from ..spec import Tier, ToolContext, ToolSpec
 from .common import ID_MAX, fit_budget, id_prop, invalid, object_schema, with_hash
 
 SINCE = "0.5.0"
+SINCE_METHOD = "0.9.0"          # method_get·method_patch·case_add
 COMBO_STATES: Mapping[str, str] = MappingProxyType({"확정": "confirmed", "재확정 필요": "reconfirm", "미확정": "unconfirmed"})
 G_PER_TON = 1.0e6               # 질량 입력·출력은 g(GUI 하중 표와 같음), 저장은 ton(해석 단위계)
 MAX_PACKAGES = 20
@@ -45,6 +50,10 @@ MAX_LAYER_PATCH = 40
 MAX_BLOCK_PATCH = 20
 MAX_CASE_IDS = 50
 MAX_PACKAGE_IDS = 20
+MAX_CHANGES = 40
+MAX_METHOD_ISSUES = 10
+PATH_TEXT_MAX = 120
+VALUE_TEXT_MAX = 2000
 REASON_MAX = 160
 _TAPE_SIZES = tuple(name for name, _label in COUPON_SIZES)
 _TAPE_MATERIALS = ("arm_material", "tape_material")
@@ -67,11 +76,6 @@ def _state(text: str) -> str:
     return COMBO_STATES.get(text, "unknown")
 
 
-# 연결 종류 → 방법 파일(적용 PKG가 사는 곳, project.json 밖). combo_confirm이 실패하면 이 파일을 호출 전 내용으로 되돌린다
-_METHOD_FILES: Mapping[str, Any] = MappingProxyType({bend_recipes.BEND_LINK.kind: bend_recipes.method_path,
-                                                     rig_recipes.RIG_LINK.kind: rig_recipes.method_path})
-
-
 def _links(app: Any) -> Any:
     links = getattr(app, "recipe_links", None)
     if links is None:
@@ -89,6 +93,29 @@ def _source(links: Any, kind: str, path: str = "kind") -> Any:
     if kind not in known:
         raise invalid(path, f"알 수 없는 시험 종류 {kind!r} — {', '.join(known) or '(없음)'} 중 하나를 쓰세요", hint=COMBO_HINT)
     return links.service(kind)
+
+
+@contextmanager
+def _undo_on_error(app: Any, kind: str, svc: Any, method: Any) -> Iterator[None]:
+    """블록이 실패하면 project.json과 방법 파일(적용 PKG와 지그 값이 사는 곳, project.json 밖)을 처음 내용으로 되돌린다. 한 잠금
+    안이라 그사이 다른 쓰기는 없다. 확정본 파일은 남을 수 있다: 연결되지 않은 확정본은 GUI 배경 확정과 같은 상태다."""
+    ps, files = app.project_service, app.project_files
+    before = ps.load()
+    path = mf.rules_for(kind).method_path
+    rel = path(method.method_id) if path is not None else None
+    data = files.read_bytes(rel) if rel is not None and files.exists(rel) else None
+    try:
+        yield
+    except BaseException:
+        try:
+            ps.save(before)
+            if data is not None:
+                files.write_bytes_atomic(rel, data, kind=f"{kind}_method")
+            else:
+                svc.save_method(method)
+        except Exception:  # noqa: BLE001 - 원래 오류를 낸다
+            pass
+        raise
 
 
 def _finite(v: object) -> bool:
@@ -535,30 +562,15 @@ def _combo_confirm(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         for i, p in enumerate(pids):
             if m.package(p) is None:
                 raise _not_found(f"package_ids[{i}]", f"PKG 없음: {p}", hint=("package_get",))
-        current = list(svc.applies_to(method_id))       # 방법이 없으면 NOT_FOUND
-        ps, files = app.project_service, app.project_files
-        before = ps.load()
-        method_rel = _METHOD_FILES[kind](method_id) if kind in _METHOD_FILES else None
-        method_before = files.read_bytes(method_rel) if method_rel is not None and files.exists(method_rel) else None
-        try:
+        method = svc.method(method_id)                  # 방법이 없으면 NOT_FOUND
+        current = list(method.applies_to)
+        with _undo_on_error(app, kind, svc, method):
             # 확정에 성공한 PKG만 대상에 더한다(빼기는 사람 전용). 이 시험에 쓸 수 없는 PKG·시편은 확정이 `package_test_issue`로
             # 먼저 거절하므로 대상에 남지 않는다
             results = links.confirm_combos(kind, method_id, pids)
             added = [p for p, r in zip(pids, results) if r.error is None and p not in current]
             if added:
                 links.set_applies_to(kind, method_id, current + added)
-        except BaseException:
-            # 한 잠금 안: 처음 읽은 project.json과 방법 파일(적용 PKG)로 되돌린다(case_set·scatter_make_cases와 같은 규칙).
-            # 확정본(스냅샷) 파일은 남을 수 있다 — 연결되지 않은 확정본은 GUI 배경 확정과 같은 상태
-            try:
-                ps.save(before)
-                if method_before is not None:
-                    files.write_bytes_atomic(method_rel, method_before, kind=f"{kind}_method")
-                else:
-                    links.set_applies_to(kind, method_id, current)
-            except Exception:  # noqa: BLE001 - 원래 오류를 낸다
-                pass
-            raise
         info = ctx.call_info
         rows = []
         for p, r in zip(pids, results):
@@ -717,4 +729,216 @@ CASE_SET = ToolSpec(
         "flags, manifest_hash, project_root."))
 
 
-MODEL_TOOLS: tuple[ToolSpec, ...] = (PACKAGE_GET, PACKAGE_PATCH, MODEL_PREVIEW, COMBO_STATUS, COMBO_CONFIRM, CASE_SET)
+# ---------------------------------------------------------------- method_get
+
+METHOD_HINT = ("method_get",)
+_KIND_PROP = {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind)"}
+
+
+def _confirmed(svc: Any, method: Any) -> list[str]:
+    """이 방법 값 그대로 확정돼 있는 대상(저장하지 않은 값도 볼 수 있다)."""
+    return [p for p in method.applies_to
+            if _state(svc.combo_status(method.method_id, p, method).state) == "confirmed"]
+
+
+def _issue_rows(issues: Iterable[Issue]) -> list[dict[str, Any]]:
+    """방법 검사 결과 행(오류 먼저)."""
+    rows = sorted(issues, key=lambda i: i.severity != "error")
+    return [{"path": i.path, "message": clip_text(i.message, REASON_MAX), "severity": i.severity}
+            for i in rows[:MAX_METHOD_ISSUES]]
+
+
+def _method_list(kind: str, svc: Any) -> dict[str, Any]:
+    rows = []
+    for mid in svc.methods():
+        try:
+            m = svc.method(mid)
+            rows.append({"method_id": mid, "applies_to": list(m.applies_to), "confirmed": _confirmed(svc, m),
+                         "condition_ids": list(mf.condition_ids(m)), "error": None})
+        except MatfitError as e:                # 읽을 수 없는 방법도 목록에서 빠지지 않게
+            rows.append({"method_id": mid, "applies_to": [], "confirmed": [], "condition_ids": [],
+                         "error": clip_text(e.message, REASON_MAX)})
+    return {"kind": kind, "methods": rows[:MAX_METHODS], "methods_more": max(len(rows) - MAX_METHODS, 0)}
+
+
+def _method_get(ctx: ToolContext, args: Mapping[str, Any]) -> object:
+    app = ctx.app
+    kind = str(args["kind"])
+    svc = _source(_links(app), kind)
+    mid = str(args.get("method_id") or "")
+    if not mid:
+        return fit_budget(_method_list(kind, svc), ("methods",))
+    m = svc.method(mid)                                 # 없으면 NOT_FOUND
+    prefix = str(args.get("prefix") or "")
+    defaults = mf.rules_for(kind).defaults(m, app.project_service.jig_defaults)
+    values = [{"path": f.path, "value": f.value, "unit": f.unit, "label": f.label,
+               **({"choices": list(f.choices)} if f.choices else {}),
+               **({"default": defaults[f.path]} if f.value is None and f.path in defaults else {})}
+              for f in mf.method_fields(kind, m) if f.path.startswith(prefix)]
+    data = {"kind": kind, "method_id": mid, "applies_to": list(m.applies_to), "confirmed": _confirmed(svc, m),
+            "condition_ids": list(mf.condition_ids(m)), "base_hash": mf.method_hash(m), "values": values,
+            "issues": _issue_rows(svc.method_issues(mid))}
+    return fit_budget(fit_budget(data, ("issues",)), ("values", "condition_ids", "applies_to", "confirmed"))
+
+
+METHOD_GET = ToolSpec(
+    name="method_get", title="시험 레시피 값 읽기", tier=Tier.R0, since=SINCE_METHOD, handler=_method_get,
+    input_schema=object_schema({
+        "kind": _KIND_PROP,
+        "method_id": id_prop("시험 레시피(방법) ID(안 주면 이 종류의 목록)"),
+        "prefix": {"type": "string", "maxLength": PATH_TEXT_MAX,
+                   "description": "이 글로 시작하는 path만(예: chit.mesh). values_more가 0보다 클 때 나눠 읽는다"},
+    }, ["kind"]),
+    hints=_hints(NOT_FOUND=COMBO_HINT, INVALID_INPUT=COMBO_HINT),
+    description=(
+        "화면: 2. 모델(시험 레시피의 지그·마찰·메쉬 값). method_id를 안 주면 이 종류의 목록 methods[{method_id, applies_to 대상, "
+        "confirmed 확정된 대상, condition_ids, error}]. 주면 고칠 수 있는 값을 모두 준다: values[{path, value(null = 비어 "
+        "있음), unit, label, choices(고를 수 있는 값), default(비어 있을 때 쓰는 값, 알 때만)}], applies_to, confirmed, "
+        "condition_ids(case_add의 condition_id), issues[{path, message, severity}](값과 대상이 맞지 않는 곳), "
+        "base_hash(method_patch에 그대로 넣는다). 시험기 설정·번호 시작값·시험 종류는 고칠 수 없어 values에 없다. 값은 method_patch로 "
+        "고치고 combo_confirm으로 다시 확정한다. 읽기만 한다."))
+
+
+# ---------------------------------------------------------------- method_patch
+
+def _method_patch(ctx: ToolContext, args: Mapping[str, Any]) -> object:
+    with guard.write_project(ctx, args) as app:
+        links = _links(app)
+        kind, mid = str(args["kind"]), str(args["method_id"])
+        svc = _source(links, kind)
+        old = svc.method(mid)                           # 없으면 NOT_FOUND
+        base = mf.method_hash(old)
+        if args["base_hash"] != base:
+            raise guard.GuardError(
+                ErrorCode.CONFLICT, f"그사이 시험 레시피 {mid}의 값이 바뀌었습니다(base_hash가 다름). method_get으로 다시 읽은 뒤 고치세요",
+                hint=METHOD_HINT, retryable=False, detail=(("reason", "method_changed"), ("current_hash", base)))
+        if not args["changes"]:
+            raise invalid("changes", "바꿀 값이 없습니다")
+        new = mf.apply_changes(kind, old, [(str(c["path"]), str(c["value"])) for c in args["changes"]])
+        if new != old:
+            new = svc.check_method(new)                 # 저장할 때와 같은 검사(쓰지 않는다)
+            bad = mf.new_value_issues(kind, old, new)
+            if bad:
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"맞지 않는 값이 {len(bad)}개 있어 아무것도 바꾸지 않았습니다: "
+                                                           f"{bad[0].path}: {bad[0].message}", issues=bad)
+        redo: list[str] = []
+        updated: tuple[str, ...] = ()
+        if new != old:
+            still = _confirmed(svc, new)
+            redo = [p for p in _confirmed(svc, old) if p not in still]
+            if redo and not args.get("reconfirm"):
+                raise guard.GuardError(
+                    ErrorCode.INVALID_STATE, f"이 값을 바꾸면 확정한 대상 {', '.join(redo)}을(를) 다시 확정해야 해서 아무것도 바꾸지 "
+                    "않았습니다. 그래도 바꾸려면 reconfirm: true를 넣고, 바꾼 뒤 combo_confirm으로 다시 확정하세요",
+                    hint=("method_patch", "combo_confirm"), retryable=False,
+                    detail=(("reason", "reconfirm_needed"), ("package_ids", redo)),
+                    issues=tuple(Issue(ErrorCode.INVALID_STATE, "reconfirm", f"{p}: 다시 확정해야 합니다") for p in redo))
+            with _undo_on_error(app, kind, svc, old):
+                updated = links.save_method(kind, new)
+        saved = svc.method(mid)
+        rows = [{"path": c.path, "old": c.old, "new": c.new} for c in mf.changed_values(kind, old, saved)]
+        data = {"kind": kind, "method_id": mid, "changed": rows, "reconfirm_packages": redo,
+                "updated_cases": list(updated), "issues": _issue_rows(svc.method_issues(mid)),
+                "base_hash": mf.method_hash(saved), **guard.result_meta(app)}
+    return fit_budget(data, ("updated_cases", "issues", "changed"))
+
+
+_CHANGE_ITEM = {"type": "object", "additionalProperties": False, "required": ["path", "value"], "properties": {
+    "path": {"type": "string", "maxLength": PATH_TEXT_MAX, "description": "method_get values[].path 그대로"},
+    "value": {"type": "string", "maxLength": VALUE_TEXT_MAX,
+              "description": "새 값을 적은 글(숫자는 values[].unit 단위로 단위 없이, 참·거짓은 true/false, 비울 때는 빈 글)"}}}
+
+METHOD_PATCH = ToolSpec(
+    name="method_patch", title="시험 레시피 값 고치기", tier=Tier.R1, since=SINCE_METHOD, handler=_method_patch,
+    input_schema=with_hash({
+        "kind": _KIND_PROP,
+        "method_id": id_prop("시험 레시피(방법) ID"),
+        "base_hash": {"type": "string", "maxLength": 64, "description": "method_get이나 직전 method_patch 결과의 base_hash"},
+        "changes": {"type": "array", "maxItems": MAX_CHANGES, "items": _CHANGE_ITEM,
+                    "description": "고칠 값(1~40). 여기 없는 값은 그대로 둔다"},
+        "reconfirm": {"type": "boolean", "default": False,
+                      "description": "확정한 대상을 다시 확정해야 해도 고친다"},
+    }, ["kind", "method_id", "base_hash", "changes"]),
+    hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=COMBO_HINT, INVALID_INPUT=METHOD_HINT),
+    description=(
+        "화면: 2. 모델(시험 레시피의 지그·마찰·메쉬 값). method_get에서 읽은 값 가운데 준 것만 바꿔 저장한다. 모두 넣은 마지막 상태로 한 번에 "
+        "검사하므로 주는 순서는 상관없고, 하나라도 틀리면 아무것도 쓰지 않는다. 확정한 대상을 다시 확정해야 하는 변경이면 "
+        "INVALID_STATE로 멈추고 대상을 알려 준다(detail.package_ids): 사람에게 알린 뒤 reconfirm: true로 다시 부르고 "
+        "combo_confirm으로 확정한다. 시험기 설정·번호 시작값·시험 종류·대상 목록·조건의 추가와 삭제는 사람이 화면에서 한다. "
+        "base_hash·expected_manifest_hash 필수. data: changed[{path, old, new}](비면 쓰지 않음), reconfirm_packages(다시 "
+        "확정할 대상), updated_cases(조건 값이 바뀐 케이스), issues[{path, message, severity}](대상과 맞지 않는 곳, 고친 뒤 확정), "
+        "base_hash(다음 method_patch에 쓴다), manifest_hash, project_root."))
+
+
+# ---------------------------------------------------------------- case_add
+
+def _free_case_id(condition_id: str, package_id: str, taken: Iterable[str]) -> str:
+    """새 케이스 ID: `<조건 또는 시험 레시피>_<PKG>`(GUI [하중 추가]와 같다), 있으면 `_l2`, `_l3` …"""
+    used = set(taken)
+    stem = f"{condition_key(condition_id) or condition_id}_{package_id}"[:56]
+    cid, n = stem, 2
+    while cid in used:
+        cid, n = f"{stem}_l{n}", n + 1
+    return cid
+
+
+def _case_add(ctx: ToolContext, args: Mapping[str, Any]) -> object:
+    with guard.write_project(ctx, args) as app:
+        links, ps = _links(app), app.project_service
+        kind, cond, pid = str(args["kind"]), str(args["condition_id"]), str(args["package_id"])
+        svc = _source(links, kind)
+        project = ps.load()
+        if project.package(pid) is None:
+            raise _not_found("package_id", f"PKG 없음: {pid}", hint=("package_get",))
+        mid = condition_method(cond)
+        method = svc.method(mid)                        # 없으면 NOT_FOUND
+        known = mf.condition_ids(method)
+        if cond not in known:
+            raise invalid("condition_id", f"시험 레시피 {mid}에 없는 조건입니다: {cond}. 쓸 수 있는 조건: "
+                          f"{', '.join(known) or '(없음)'}")
+        if pid not in method.applies_to:
+            raise invalid("package_id", f"{pid}은(는) 시험 레시피 {mid}의 대상이 아닙니다(대상: "
+                          f"{', '.join(method.applies_to) or '없음'}). combo_confirm으로 확정하면 대상이 됩니다",
+                          hint=("combo_confirm", *COMBO_HINT))
+        cid = str(args.get("case_id") or "") or _free_case_id(cond, pid, (c.case_id for c in project.cases))
+        if project.case(cid) is not None:
+            raise invalid("case_id", f"이미 있는 케이스입니다: {cid}. 있는 케이스는 바꾸지 않습니다. 다른 이름을 쓰거나 "
+                          "하중은 case_set으로 고치세요", hint=("project_overview",))
+        with _undo_on_error(app, kind, svc, method):
+            case = links.case_for_condition(kind, cond, cid, ps.specimen_for(pid))
+            ps.add_case(replace(case, role=str(args.get("role") or case.role)), join_stages=False)
+            links.autolink_new_case(cid)                # 확정된 대상이면 확정 모델을 반영한다
+        if ctx.call_info is not None:
+            ctx.call_info.add_created("case", cid)
+        case = ps.load().case(cid)
+        link = link_for(case)
+        data = {**_case_row(ps, case), "kind": kind, "condition_id": case.condition_id, "package_id": pid,
+                "specimen_id": case.specimen_id, "test_id": case.test_id, "role": case.role,
+                "linked": link is not None and link.linked(case) is not None,
+                "combo_state": _state(svc.combo_status(mid, pid).state), **guard.result_meta(app)}
+    return data
+
+
+CASE_ADD = ToolSpec(
+    name="case_add", title="하중 케이스 만들기", tier=Tier.R1, since=SINCE_METHOD, handler=_case_add,
+    input_schema=with_hash({
+        "kind": _KIND_PROP,
+        "condition_id": id_prop("시험 레시피의 조건 ID(method_get의 condition_ids)"),
+        "package_id": id_prop("시편으로 쓸 PKG ID(시험 레시피의 대상이어야 한다)"),
+        "case_id": id_prop("새 케이스 ID(영문 소문자·숫자·_·-, 안 주면 조건과 PKG로 짓는다)"),
+        "role": {"type": "string", "enum": ["fit", "validation"], "default": "fit",
+                 "description": "fit 물성 맞춤에 쓰는 시험, validation 결과 확인에만 쓰는 시험"},
+    }, ["kind", "condition_id", "package_id"]),
+    hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=COMBO_HINT, INVALID_INPUT=METHOD_HINT),
+    description=(
+        "화면: 2. 모델(케이스별 하중)의 [하중 추가]. 시험 레시피의 조건 하나와 대상 PKG 하나로 새 하중 케이스를 만든다. 하중은 그 시험의 "
+        "기본값이고 case_set으로 고친다. 확정된 대상이면 확정 모델을 바로 반영한다(linked true). 아니면 combo_confirm이 "
+        "확정할 때 반영한다. 이미 있는 케이스는 바꾸지 않는다(있는 ID → INVALID_INPUT). 대상이 아닌 PKG도 INVALID_INPUT이다. "
+        "해석 계획에는 넣지 않는다: 시험 데이터를 data_import로 넣은 뒤 plan_draft로 계획을 만든다. 케이스 지우기는 사람이 화면에서 "
+        "한다. expected_manifest_hash 필수. data: case_id, condition_id, package_id, specimen_id, test_id, role, "
+        "velocity_mm_s, mass_g, end_time_s 등 하중, linked, combo_state(confirmed|reconfirm|unconfirmed), "
+        "manifest_hash, project_root."))
+
+
+MODEL_TOOLS: tuple[ToolSpec, ...] = (PACKAGE_GET, PACKAGE_PATCH, MODEL_PREVIEW, COMBO_STATUS, COMBO_CONFIRM, CASE_SET,
+                                     METHOD_GET, METHOD_PATCH, CASE_ADD)
