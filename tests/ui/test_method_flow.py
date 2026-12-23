@@ -87,6 +87,7 @@ class StripLink(RecipeLink):
 
 class AutoStripLink(StripLink):
     """속도를 어댑터가 계산하는 연결(계약 §4.1 `auto_load`)."""
+    auto_velocity = True
 
     def auto_load(self, files, project, case, end_mm):  # noqa: ANN001, ANN201
         return {"end_time": 0.02, "velocity": 80.0}
@@ -450,6 +451,25 @@ def test_panel_texts_use_the_noun(qapp, tmp_path, pump, register):
     left = [x for x in text.splitlines() if "PKG" in x.replace("PKG별 시험 모델 strip_std--", "")]
     assert not left, left
     assert panel.loads.table.cellWidget(0, C_PKG).currentData() == "dcb_a"
+
+
+def test_other_kind_saves_only_the_edited_values(qapp, tmp_path, pump, register):
+    """`MethodFlow`를 물려받기만 하면 고친 칸만 저장하고, 안 고친 폼은 지금 값으로 맞춘다(시험 종류의 코드가 더 필요 없다)."""
+    app, svc = _app(tmp_path, register(StripLink()))
+    panel = _panel(app)
+    _press(panel.new_btn)
+    _spin(panel.method_editor.element, "1.2")
+    svc.save_method(replace(svc.method("strip_std"), note="밖에서"))           # 폼에 없는 칸을 도구나 다른 창이 바꿨다
+    _run(panel, panel.generate_btn, pump)
+    assert (svc.method("strip_std").element_mm, svc.method("strip_std").note) == (1.2, "밖에서")
+    svc.save_method(replace(svc.method("strip_std"), element_mm=0.8))
+    _run(panel, panel.confirm_btn, pump)
+    assert svc.method("strip_std").element_mm == panel.method_editor.element.value() == 0.8
+    _spin(panel.method_editor.element, "0.9")
+    svc.save_method(replace(svc.method("strip_std"), element_mm=1.1))
+    _run(panel, panel.generate_btn, pump)
+    assert svc.method("strip_std").element_mm == 0.9
+    assert "다른 곳에서도 바꾼 값은 화면 값으로 저장했습니다: element_mm" in panel.message.text()
 
 
 # ---------------------------------------------------------------- 속도를 계산하는 시험

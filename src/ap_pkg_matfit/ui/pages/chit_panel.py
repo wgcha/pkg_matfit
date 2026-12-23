@@ -11,7 +11,9 @@ stage18e-recipe-split-ui.md §2).
 
 저장 규칙: CHIT 폼(위치 조건·지그·치수·마찰)은 [미리보기]·[시험 레시피 확정]·방법 전환·다시 읽기 때 저장한다(그 전엔
 배지 "미저장"). 저장은 `RecipeLinkService.save_method("rig", m)`로만 하고, 화면 값 = 폼 값 + 지금 시험기 설정
-(`current_method`: 역할을 바꾸면 시험기 PCB 사용 여부도 따라간다, 2단계 예전 초안 규칙).
+(`current_method`: 역할을 바꾸면 시험기 PCB 사용 여부도 따라간다, 2단계 예전 초안 규칙). 폼은 사람이 고친 칸만 지금 파일의
+방법에 얹는다(`method_fields.merge_edits`, 기준 = 폼을 채운 방법 `_form_base`): 도구나 다른 창이 그사이 바꾼 칸과 폼에 없는
+칸은 지킨다. 같은 칸을 양쪽에서 바꿨으면 화면 값을 쓰고 상태 줄에 알린다.
 [미리보기] = PKG 탭 저장 → 폼 저장 → 적용 PKG마다 `generate_combo` + 진단(공통 `run_task`, 배경 작업). 결과는 이번 세션
 동안 (방법, PKG)별로 두고, 적용 PKG 표 행을 고르면 오른쪽 3D·메쉬 검사가 그 조합을 보인다.
 [시험 레시피 확정] = 이 방법 적용 PKG 중 확정이 아닌 조합에 `confirm_combos`(미리보기 없이 눌러도 된다: 백엔드가 검사).
@@ -32,6 +34,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QPushButton, QScrollArea,
                                QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
 from ap_pkg_matfit.application.recipe_combos import check_method_id, combo_id
 from ap_pkg_matfit.application.rig_recipes import snapshot_dir
 from ap_pkg_matfit.application.rig_service import section_force
@@ -108,6 +111,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self._previews: dict[tuple[str, str], ComboPreview] = {}
         self._shown_pkg: str | None = None
         self._saved_values: dict[str, Any] | None = None   # 폼을 저장본에서 채운 직후 값(미저장 판정)
+        self._form_base: Any = None                         # 폼을 채운 방법(사람이 고친 칸을 얹을 기준)
         self._loads_touched = False
         self._rig_pcb_hint = 0                 # 현재 시험기 역할에서 쓸 시험기 PCB(0 = 지그·PCB 생성)
         self._loading = False
@@ -534,6 +538,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         m = self.method()
         if form:
             self._load_form(m)
+        else:
+            self._sync_form()
         self.loads.sync_cases(self._cases)
         self.mass_warnings()
         self._loads_touched = self._loads_touched and bool(self.loads.changed_cases())
@@ -550,6 +556,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
     def _load_form(self, m: Any) -> None:
         """폼을 저장된 방법 값으로 채운다(방법의 시험기를 시험기 탭에서도 고른다). 방법이 없으면 폼은 그대로."""
         self._saved_values = None
+        self._form_base = m
         if m is None:
             self._form_changed()
             return
@@ -559,6 +566,16 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.set_values(cm.to_values(m))
         self._saved_values = self.values()
         self._form_changed()
+
+    def _sync_form(self) -> None:
+        """지금 방법이 폼을 채운 값과 다르면(도구나 다른 창이 바꿈) 폼을 지금 값으로 맞춘다. 고치던 칸이 있으면 그대로 둔다
+        (저장할 때 고친 칸만 얹는다). 폼의 방법이 지워졌으면 지금 방법으로 채운다."""
+        m, base = self.method(), self._form_base
+        if m is base:
+            return
+        if m is None or base is None or m.method_id != base.method_id or (
+                not self.form_dirty and cm.to_values(m) != cm.to_values(base)):
+            self._load_form(m)
 
     def _fill_methods(self) -> None:
         cb = self.recipe_combo
@@ -591,6 +608,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
 
     def _after_save(self) -> None:
         """바로 저장한 뒤(적용 PKG·시험기 역할·인터페이스): 표·단계만 다시(폼 미저장 편집은 그대로)."""
+        self._sync_form()
         self._fill_methods()
         self.loads.sync_cases(self._cases)
         self.mass_warnings()
@@ -641,8 +659,17 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         m = self.method()
         if m is None:
             return None
-        if self.form_dirty:
-            m = cm.apply_values(m, self.values())
+        return self._with_rig(self._merge_edits(m)[0] if self.form_dirty else m)
+
+    def _merge_edits(self, now: Any) -> tuple[Any, tuple[str, ...]]:
+        """`now`(저장된 방법)에 폼에서 사람이 고친 칸만 얹는다(`method_fields.merge_edits`). (방법, 양쪽에서 바꾼 칸)."""
+        base = self._form_base
+        if base is None or self._saved_values is None:
+            return now, ()
+        return merge_edits(base, cm.apply_values(base, cm.edited_values(self.values(), self._saved_values)), now)
+
+    def _with_rig(self, m: Any) -> Any:
+        """방법에 지금 시험기 설정을 넣는다."""
         if self.rigs is not None:
             try:
                 rec = self.rigs.get(m.rig.rig_id)
@@ -657,19 +684,16 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
 
     def flush(self, why: str) -> bool:
         """저장 안 된 폼·하중 편집을 저장한다. 편집이 없거나 저장했으면 True, 값이 잘못돼 못 하면 화면 값을 두고 경고한 뒤
-        False."""
+        False. 폼은 사람이 고친 칸만 지금 파일의 방법에 얹는다(3점굽힘의 `MethodFlow`와 같은 규칙)."""
         done: list[str] = []
+        self.clash_text = ""
         try:
             m = self.method()
             if m is not None and self.form_dirty and self.links is not None and self.svc is not None:
-                problems = cm.check_values(self.values())
-                if problems:
-                    raise MatfitError(ErrorCode.INVALID_INPUT,
-                                      "입력 오류: " + " / ".join(msg for _k, msg in problems))
-                new = replace(self.current_method(), applies_to=self.svc.method(m.method_id).applies_to)
-                self.links.save_method(KIND, new)
-                self._methods[m.method_id] = self.svc.method(m.method_id)
-                self._saved_values = self.values()
+                if m.method_id not in self.svc.methods():
+                    self._say(f"⚠ {why}: {km.gone_text(m.method_id)}", "danger")
+                    return False
+                self._save_form(m.method_id)
                 done.append(f"시험 레시피 {m.method_id}")
             if self._loads_touched:
                 done += self.loads.apply(self._app.project_service)
@@ -678,13 +702,32 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             self._say(f"⚠ {why}: 편집을 저장하지 못해 화면 값을 그대로 둡니다 — {describe_error(e)}", "danger")
             return False
         if done:
-            self._say(f"{why}: 저장 안 된 편집을 먼저 저장했습니다({' · '.join(done)}).", "warning")
+            note = self.clash_text
+            self.say_done(f"{why}: 저장 안 된 편집을 먼저 저장했습니다({' · '.join(done)}).", "warning")
+            self.clash_text = note                  # 이어지는 작업의 끝 글에도 붙인다(이 글은 곧 덮인다)
         return True
+
+    def _save_form(self, method_id: str) -> None:
+        """폼에서 고친 칸만 지금 파일의 방법에 얹어 저장한다. 다른 곳에서 바꾼 칸이 있으면 폼도 새 값으로 다시 채운다."""
+        with self._app.project_service.hold_lock():
+            new, clashes = self._merge_edits(self.svc.method(method_id))
+            problems = cm.check_values(self.values()) or cm.check_values(cm.to_values(new))
+            if problems:
+                raise MatfitError(ErrorCode.INVALID_INPUT, "입력 오류: " + " / ".join(msg for _k, msg in problems))
+            self.links.save_method(KIND, self._with_rig(new))
+            saved = self.svc.method(method_id)
+        self.clash_text = clash_note(KIND, clashes)
+        base, self._methods[method_id] = self._form_base, saved
+        edits = cm.edited_values(self.values(), self._saved_values or {})
+        if cm.same_values(cm.to_values(new), cm.to_values(cm.apply_values(base, edits))):
+            self._form_base, self._saved_values = saved, self.values()
+        else:
+            self._load_form(saved)
 
     def _set_applies(self, packages: list[str]) -> Sequence[str]:
         if not self._method_id or self.links is None:
             raise MatfitError(ErrorCode.INVALID_INPUT, "시험 레시피를 먼저 만드세요")
-        return self.links.set_applies_to(KIND, self._method_id, packages)
+        return self.save_applies(self.links, KIND, self._method_id, packages)
 
     def _applies_saved(self) -> None:
         self._read()
@@ -1084,9 +1127,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             return None
         # 하중 조건·방향 칸은 새 방법의 선택이다: 지금 방법에는 저장 값으로 되돌려 저장한다(다른 칸 편집은 저장)
         load, side = self.load_combo.currentData(), self.side_combo.currentData()
-        cur = self.method()
-        if cur is not None:
-            self.set_load(cur.chit.load_type, cur.chit.side)
+        if self.method() is not None and self._saved_values is not None:
+            self.set_load(self._saved_values["load_type"], self._saved_values["side"])
         ok = self.flush("새 시험 레시피")
         mid = self._new_id(self.suggest_method_id(load, side)) if ok else None
         if not mid:
@@ -1105,8 +1147,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self._show()
         how = ("시험기 지그·PCB를 그대로 씁니다" if self._rig_pcb_hint
                else f"{rec.model.rig_id}의 새로 생성한 파트 치수로 채웠습니다")
-        self._say(f"새 시험 레시피 {mid}: {how}. 대상 PKG {', '.join(m.applies_to) or '없음'} — [미리보기] 뒤 "
-                  "[시험 레시피 확정].", "success")
+        self.say_done(f"새 시험 레시피 {mid}: {how}. 대상 PKG {', '.join(m.applies_to) or '없음'} — [미리보기] 뒤 "
+                      "[시험 레시피 확정].", "success")
         return mid
 
     def copy_method(self) -> str | None:
@@ -1126,7 +1168,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self._method_id = c.method_id
         self._read()
         self._show()
-        self._say(f"{m.method_id} 복사 → {c.method_id} — 대상 PKG {', '.join(c.applies_to) or '없음'}.", "success")
+        self.say_done(f"{m.method_id} 복사 → {c.method_id} — 대상 PKG {', '.join(c.applies_to) or '없음'}.", "success")
         return str(c.method_id)
 
     def delete_method(self) -> bool:
@@ -1143,7 +1185,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             self._say(f"삭제하지 않았습니다: {why}", "danger")
             return False
         self._method_id = None
-        self._saved_values = None
+        self._saved_values = self._form_base = None
         self._read()
         self._show()
         if self.method() is None:
@@ -1260,8 +1302,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             return rid
         self._read()
         self._show()
-        self._say(f"조건 추가: {rid} — 타점 ({a:g}, {b:g}) mm. [미리보기] 뒤 [시험 레시피 확정], 케이스별 하중 탭 "
-                  "[하중 추가]로 이 조건의 케이스를 만드세요.", "success")
+        self.say_done(f"조건 추가: {rid} — 타점 ({a:g}, {b:g}) mm. [미리보기] 뒤 [시험 레시피 확정], 케이스별 하중 탭 "
+                      "[하중 추가]로 이 조건의 케이스를 만드세요.", "success")
         return rid
 
     def _sync_point(self) -> None:
@@ -1373,10 +1415,12 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self._flush_interface()
         if not self.flush(what):
             return False
+        note = self.clash_text
         if self._ctx is not None and self._ctx.reload_project is not None:
             self._ctx.reload_project()
         else:
             self.reload_project()
+        self.clash_text = note
         return self.method() is not None
 
     def generate(self) -> bool:
@@ -1385,7 +1429,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             return False
         m = self.method()
         if not m.applies_to:
-            self._say("대상 PKG가 없습니다 — 대상 PKG 탭에서 켜세요.", "danger")
+            self.say_done("대상 PKG가 없습니다 — 대상 PKG 탭에서 켜세요.", "danger")
             return False
         svc = self.svc
         mid = m.method_id
@@ -1422,10 +1466,10 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             ok = sum(1 for e in out if e.summary.passed)
             bad = [e for e in out if not e.summary.passed]
             if bad:
-                self._say(f"미리보기 완료 · 통과 {ok}/{len(out)} · 실패 "
-                          + "; ".join(f"{e.package_id} {self._fail_text(e)}" for e in bad), "danger")
+                self.say_done(f"미리보기 완료 · 통과 {ok}/{len(out)} · 실패 "
+                              + "; ".join(f"{e.package_id} {self._fail_text(e)}" for e in bad), "danger")
             else:
-                self._say(f"미리보기 완료 · 통과 {ok}/{len(out)} — [시험 레시피 확정] 가능", "success")
+                self.say_done(f"미리보기 완료 · 통과 {ok}/{len(out)} — [시험 레시피 확정] 가능", "success")
             self._fill_applies()
             first = bad[0].package_id if bad else (self._shown_pkg if self._shown_pkg in targets else targets[0])
             self.applies.select_package(first)
@@ -1483,7 +1527,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         loose = self.pending_links(mine)
         todo = [p for p in m.applies_to if getattr(mine.get(p), "state", "") != "확정" or p in loose]
         if not todo:
-            self._say("이 시험 레시피의 대상 PKG는 모두 확정됐습니다.", "success")
+            self.say_done("이 시험 레시피의 대상 PKG는 모두 확정됐습니다.", "success")
             return False
         return self.confirm_cells([(m.method_id, p) for p in todo], prepared=True)
 
@@ -1516,7 +1560,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             rig = self.rig_combo.currentData()
             if rig:
                 self._fill_drops(rig)
-            self._say("\n".join(lines), "success" if ok == len(results) else ("warning" if ok else "danger"))
+            self.say_done("\n".join(lines), "success" if ok == len(results) else ("warning" if ok else "danger"))
 
         if not groups:                      # 연결만: 스냅샷을 쓰지 않아 배경 작업 없이
             done([])

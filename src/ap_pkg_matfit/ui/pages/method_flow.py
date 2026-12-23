@@ -19,7 +19,9 @@
   `package_warnings`, `refresh_diagram`, `diagram_key`
 
 저장: 방법 저장은 모두 `RecipeLinkService.save_method`(방법 + 적용 대상 케이스의 조건 사본). 폼은 [미리보기]·[시험 레시피 확정]·방법
-전환·다시 읽기 때(`flush`), 대상 체크는 바꾸면 바로 저장한다.
+전환·다시 읽기 때(`flush`), 대상 체크는 바꾸면 바로 저장한다. 어느 쪽이든 사람이 고친 칸만 지금 파일의 값에 얹는다
+(`method_fields.merge_edits`, 기준 = 폼을 채운 값 `_form_base`): 도구나 다른 창이 그사이 바꾼 칸은 지킨다. 같은 칸을 양쪽에서
+바꿨으면 화면 값을 쓰고 상태 줄에 알린다(`say_done`). 폼에 고친 칸이 없으면 다시 읽을 때 폼을 지금 파일 값으로 맞춘다.
 [미리보기] = 시편 설계 탭 저장 → 폼 저장 → 대상 × 조건마다 모델 하나(배경 작업, 덱 없음). 결과는 이번 세션 동안 (방법, 대상)별로
 두고, 대상 표의 행을 고르면 오른쪽 3D·옆 그림·메쉬 검사가 그 조합을 보인다.
 [시험 레시피 확정] = 확정 아닌 대상에 `confirm_combos`(미리보기 없이 눌러도 된다: 서비스가 검사). 배경 작업은 스냅샷
@@ -36,6 +38,7 @@ from typing import Any
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QListWidgetItem
 
+from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
 from ap_pkg_matfit.application.recipe_combos import check_method_id, combo_id, condition_key, condition_method
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.ui import combo_model as cm
@@ -98,7 +101,11 @@ class MethodFlow:
     def show_form(self, method: Any, form: bool) -> None:
         """폼을 저장본으로 채운다. form=False면 고치던 화면 값을 그대로 둔다."""
         if form:
-            self.method_editor.load(method)
+            self.fill_form(method)
+
+    def fill_form(self, method: Any) -> None:
+        """지그 폼 칸을 방법 값으로 채운다(None = 방법 없음). 폼 말고 더 있는 것은 건드리지 않는다."""
+        self.method_editor.load(method)
 
     def flush_extra(self) -> list[str]:
         """지그 폼·하중 말고 더 저장할 것(저장했으면 한 일의 글)."""
@@ -124,6 +131,7 @@ class MethodFlow:
         self.tests = tuple(k.test_id for k in ctx.kinds if k.recipe_link == self.link_kind and not k.legacy)
         self._method_id: str | None = None
         self._methods: dict[str, Any] = {}             # 방법 ID → 저장된 방법(읽을 수 없으면 빠짐)
+        self._form_base: Any = None                    # 지그 폼을 채운 방법(사람이 고친 칸을 가리는 기준)
         self._statuses: tuple[Any, ...] = ()           # 이 연결 종류의 조합 표(combo_table)
         self._issues_by: tuple[Any, ...] = ()          # 지금 방법 method_issues
         self._cases: tuple[Any, ...] = ()
@@ -267,6 +275,10 @@ class MethodFlow:
         m = self.method()
         on = m is not None
         self.show_form(m, form)
+        if form:
+            self._form_base = m
+        else:
+            self._sync_form()
         self.loads.sync_cases(self._cases)
         self._loads_touched = self._loads_touched and bool(self.loads.changed_cases())
         self.load_save_btn.setEnabled(self._loads_touched)
@@ -316,14 +328,32 @@ class MethodFlow:
         m = self.method()
         if m is None:
             return None
-        form = self.method_editor.method()
-        if form is None or not self.method_editor.dirty:
-            return m
-        return self._merge_form(m, form)
+        return self._merge_edits(m)[0] if self.method_editor.dirty else m
 
     def _merge_form(self, saved: Any, form: Any) -> Any:
         """저장본에 지그 폼 칸(`form_fields`)만 쓴다(위치 조건·적용 대상은 저장본 그대로: 바로 저장되는 칸)."""
         return replace(saved, **{f: getattr(form, f) for f in self.form_fields})
+
+    def _merge_edits(self, now: Any) -> tuple[Any, tuple[str, ...]]:
+        """`now`(저장된 방법)에 지그 폼에서 사람이 고친 칸만 얹는다. (방법, 양쪽에서 바꾼 칸)."""
+        form, base = self.method_editor.method(), self._form_base
+        if form is None or base is None:
+            return now, ()
+        return merge_edits(base, self._merge_form(base, form), now)
+
+    def _same_form(self, a: Any, b: Any) -> bool:
+        return all(getattr(a, f) == getattr(b, f) for f in self.form_fields)
+
+    def _sync_form(self) -> None:
+        """지금 방법이 폼을 채운 값과 다르면(도구나 다른 창이 바꿈) 폼을 지금 값으로 맞춘다. 고치던 칸이 있으면 그대로 둔다
+        (저장할 때 고친 칸만 얹는다). 폼의 방법이 지워졌으면 지금 방법으로 채운다."""
+        m, base = self.method(), self._form_base
+        if m is base:
+            return
+        if m is None or base is None or m.method_id != base.method_id or (
+                not self.method_editor.dirty and not self._same_form(m, base)):
+            self.fill_form(m)
+            self._form_base = m
 
     # ================================================================ 2. 모델 페이지와 주고받기
     def run_panels(self) -> list[Any]:
@@ -354,13 +384,14 @@ class MethodFlow:
         """저장 안 된 지그 폼·그 밖의 폼(`flush_extra`)·하중 편집을 저장한다. 편집이 없거나 저장했으면 True, 값이 잘못돼 못 하면
         화면 값을 두고 경고한 뒤 False."""
         done: list[str] = []
+        self.clash_text = ""
         try:
             m = self.method()
             if m is not None and self.method_editor.dirty:
-                saved = self.svc.method(m.method_id)
-                new = self._merge_form(saved, self.method_editor.method())
-                synced = self._app.recipe_links.save_method(self.link_kind, new)
-                self.method_editor.mark_saved(new)
+                if m.method_id not in self.svc.methods():
+                    self.say(f"⚠ {why}: {cm.gone_text(m.method_id)}", "danger")
+                    return False
+                synced = self._save_form(m.method_id)
                 done.append(f"시험 레시피 {m.method_id}" + (f"(케이스 {', '.join(synced)})" if synced else ""))
             done += self.flush_extra()
             if self._loads_touched:
@@ -370,13 +401,32 @@ class MethodFlow:
             self.say(f"⚠ {why}: 편집을 저장하지 못해 화면 값을 그대로 둡니다 — {describe_error(e)}", "danger")
             return False
         if done:
-            self.say(f"{why}: 저장 안 된 편집을 먼저 저장했습니다({' · '.join(done)}).", "warning")
+            note = self.clash_text
+            self.say_done(f"{why}: 저장 안 된 편집을 먼저 저장했습니다({' · '.join(done)}).", "warning")
+            self.clash_text = note                  # 이어지는 작업의 끝 글에도 붙인다(이 글은 곧 덮인다)
         return True
+
+    def _save_form(self, method_id: str) -> Sequence[str]:
+        """지그 폼에서 고친 칸만 지금 파일의 방법에 얹어 저장한다. 다른 곳에서 바꾼 칸이 있으면 폼도 새 값으로 다시 채운다.
+        반환 = 조건 사본을 쓴 케이스."""
+        with self._app.project_service.hold_lock():
+            new, clashes = self._merge_edits(self.svc.method(method_id))
+            shown = self._merge_form(new, self.method_editor.method())
+            synced = self._app.recipe_links.save_method(self.link_kind, new)
+            saved = self.svc.method(method_id)
+        self.clash_text = clash_note(self.link_kind, clashes)
+        self._methods[method_id] = self._form_base = saved
+        if self._same_form(shown, new):
+            self.method_editor.mark_saved(saved)
+        else:
+            self.fill_form(saved)
+            self.refresh_diagram()
+        return synced
 
     def _set_applies(self, packages: list[str]) -> Sequence[str]:
         if not self._method_id:
             raise MatfitError(ErrorCode.INVALID_INPUT, "시험 레시피를 먼저 만드세요")
-        return self._app.recipe_links.set_applies_to(self.link_kind, self._method_id, packages)
+        return self.save_applies(self._app.recipe_links, self.link_kind, self._method_id, packages)
 
     def save_loads(self) -> bool:
         """[하중 저장]: 바꾼 속도·질량·종료 시간·Time step만 케이스에 저장(시험 레시피와 무관, 재확정 불필요)."""
@@ -410,6 +460,7 @@ class MethodFlow:
 
     def _after_save(self) -> None:
         """바로 저장한 뒤(위치 조건·적용 대상): 표·단계만 다시(지그 폼 미저장 편집은 그대로)."""
+        self._sync_form()
         self._fill_methods()
         self.loads.sync_cases(self._cases)
         self._fill_applies()
@@ -420,6 +471,7 @@ class MethodFlow:
         """하중 탭에서 케이스를 추가·삭제하거나 조건·대상을 바꿈 → 조건 케이스 수·조합 상태를 다시."""
         self._read()
         self.show_conditions()
+        self._sync_form()
         self._fill_methods()
         self._fill_applies()
         self._fill_matrix()
@@ -502,8 +554,8 @@ class MethodFlow:
         self._method_id = method.method_id
         self._read()
         self._show()
-        self.say(f"{done} — 대상 {self.noun} {', '.join(method.applies_to) or '없음'}. [미리보기] 뒤 [시험 레시피 확정].",
-                 "success")
+        self.say_done(f"{done} — 대상 {self.noun} {', '.join(method.applies_to) or '없음'}. [미리보기] 뒤 "
+                      "[시험 레시피 확정].", "success")
         return method.method_id
 
     def delete_method(self) -> bool:
@@ -517,6 +569,7 @@ class MethodFlow:
             self.say(describe_error(e), "danger")
             return False
         self.method_editor.mark_saved(None)
+        self._form_base = None
         self._method_id = None
         self._read()
         self._show()
@@ -587,10 +640,12 @@ class MethodFlow:
             return False
         if not self.flush(what):
             return False
+        note = self.clash_text
         if self._ctx.reload_project is not None:
             self._ctx.reload_project()
         else:
             self.reload_project()
+        self.clash_text = note
         return self.method() is not None
 
     def apply_and_generate(self) -> bool:
@@ -599,7 +654,7 @@ class MethodFlow:
             return False
         m = self.method()
         if not m.applies_to:
-            self.say(f"대상 {cm.josa(self.noun, '이/가')} 없습니다 — 대상 {self.noun} 탭에서 켜세요.", "danger")
+            self.say_done(f"대상 {cm.josa(self.noun, '이/가')} 없습니다 — 대상 {self.noun} 탭에서 켜세요.", "danger")
             return False
         mid = m.method_id
         keys = [condition_key(c) or "" for c in self.condition_ids(m)]
@@ -637,10 +692,10 @@ class MethodFlow:
             ok = sum(1 for pv, _e in out if pv.passed)
             bad = [pv for pv, _e in out if not pv.passed]
             if bad:
-                self.say(f"미리보기 완료 · 통과 {ok}/{len(out)} · 실패 "
-                         + "; ".join(f"{pv.package_id} {pv.first_fail()}" for pv in bad), "danger")
+                self.say_done(f"미리보기 완료 · 통과 {ok}/{len(out)} · 실패 "
+                              + "; ".join(f"{pv.package_id} {pv.first_fail()}" for pv in bad), "danger")
             else:
-                self.say(f"미리보기 완료 · 통과 {ok}/{len(out)} — [시험 레시피 확정] 가능", "success")
+                self.say_done(f"미리보기 완료 · 통과 {ok}/{len(out)} — [시험 레시피 확정] 가능", "success")
             self._fill_applies()
             first = bad[0].package_id if bad else (self._shown_pkg if self._shown_pkg in targets else targets[0])
             self.applies.select_package(first)
@@ -771,7 +826,7 @@ class MethodFlow:
         loose = self.pending_links(mine)
         todo = [p for p in m.applies_to if getattr(mine.get(p), "state", "") != "확정" or p in loose]
         if not todo:
-            self.say(f"이 시험 레시피의 대상 {cm.josa(self.noun, '은/는')} 모두 확정됐습니다.", "success")
+            self.say_done(f"이 시험 레시피의 대상 {cm.josa(self.noun, '은/는')} 모두 확정됐습니다.", "success")
             return False
         return self.confirm_cells([(m.method_id, p) for p in todo], prepared=True)
 
@@ -802,7 +857,7 @@ class MethodFlow:
                     self.recipe_confirmed.emit(r.combo_id, getattr(r.snapshot, "recipe_hash", ""))
             self._read()
             self._show(form=False)
-            self.say("\n".join(lines), "success" if ok == len(results) else ("warning" if ok else "danger"))
+            self.say_done("\n".join(lines), "success" if ok == len(results) else ("warning" if ok else "danger"))
 
         if not groups:                      # 연결만: 스냅샷을 쓰지 않아 배경 작업 없이
             done([])

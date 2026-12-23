@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from ap_pkg_matfit.application.bend_recipes import BLOCK_BEND_WARNING, BendMethod, BendMethodCondition
+from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
 from ap_pkg_matfit.application.recipe_combos import condition_key, condition_method
 from ap_pkg_matfit.domain.geometry import is_layered, is_tape
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -74,6 +75,8 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
         # ---------------------------------------------------------- 위치 조건
         self.conditions = MethodConditionTable()
         self.conditions.save = self._save_conditions
+        self.conditions.taken = self._condition_keys
+        self._condition_clash = ""                      # 다른 곳에서도 바꾼 조건 칸의 안내(저장 글에 붙인다)
         cond_tab = QWidget()
         ctl = QVBoxLayout(cond_tab)
         ctl.setContentsMargins(0, 8, 0, 0)
@@ -192,11 +195,14 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
     def show_conditions(self) -> None:
         self.conditions.load(self.method(), self._cases_by_key(self._method_id))
 
+    def fill_form(self, method: BendMethod | None) -> None:
+        has_cases = bool(self._cases_by_key(self._method_id)) or any(st.cases for st in self._mine().values())
+        self.method_editor.load(method, has_cases=has_cases)
+
     def show_form(self, method: BendMethod | None, form: bool) -> None:
         self.show_conditions()
         if form:
-            has_cases = bool(self._cases_by_key(self._method_id)) or any(st.cases for st in self._mine().values())
-            self.method_editor.load(method, has_cases=has_cases)
+            self.fill_form(method)
             self.jig_editor.load(self._cases)
         else:
             self.jig_editor.sync_cases(self._cases)
@@ -215,20 +221,31 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
         return self.jig_editor.apply(self._app.project_service) if self.jig_editor.jig_touched else []
 
     def _save_conditions(self, method: Any) -> tuple[str, ...]:
-        """위치 조건 표 → 저장본에 조건만 바꿔 저장(지그 폼 미저장 편집은 그대로 둔다)."""
-        saved = self.svc.method(method.method_id)
-        return tuple(self._app.recipe_links.save_method(self.link_kind, replace(saved, conditions=method.conditions)))
+        """위치 조건 표에서 바꾼 조건 칸만 지금 파일의 방법에 얹어 저장한다(지그 폼 미저장 편집은 그대로 둔다)."""
+        shown = self.conditions.method
+        with self._app.project_service.hold_lock():
+            new, clashes = merge_edits(shown, replace(shown, conditions=method.conditions),
+                                       self.svc.method(method.method_id))
+            synced = self._app.recipe_links.save_method(self.link_kind, new)
+        self._condition_clash = clash_note(self.link_kind, clashes)
+        return tuple(synced)
+
+    def _condition_keys(self) -> tuple[str, ...]:
+        """지금 파일에 있는 조건 키(다른 곳에서 더한 조건과 이름이 겹치지 않게)."""
+        return tuple(c.key for c in self.svc.method(self._method_id).conditions) if self._method_id else ()
 
     def _conditions_saved(self) -> None:
-        """위치 조건 저장 뒤: 행이 늘거나 줄었을 때만 표를 다시 그린다(칸 하나를 고친 것은 그 칸 그대로 — 초점 유지)."""
+        """위치 조건 저장 뒤: 행이 늘거나 줄었거나 다른 곳에서 바꾼 칸이 있을 때만 표를 다시 그린다(칸 하나를 고친 것은 그 칸
+        그대로 — 초점 유지)."""
         self._read()
         m = self.method()
-        t = self.conditions.table
-        shown = [t.item(r, 0).data(Qt.UserRole) if t.item(r, 0) is not None else None for r in range(t.rowCount())]
-        if m is None or shown != [c.key for c in m.conditions]:
+        if m is None or not self.conditions.shows(m):
             self.conditions.load(m, self._cases_by_key(self._method_id))
         else:
             self.conditions.method = m
+        note, self._condition_clash = self._condition_clash, ""
+        if note:
+            say(self.conditions.message, f"{self.conditions.message.text()} ⚠ {note}", "warning")
         errs = [i.message for i in self._issues_by if i.severity == "error" and ".conditions." in str(i.path)]
         if errs:                     # 저장은 했지만 적용 PKG에 맞지 않는 조건(형상 오류): 바로 알린다
             more = f" 외 {len(errs) - 1}건" if len(errs) > 1 else ""

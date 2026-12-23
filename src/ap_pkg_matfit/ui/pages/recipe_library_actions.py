@@ -132,7 +132,7 @@ class RecipeLibraryActions:
             return False
         self.show_library_method(first)
         self.show_tab("loads")
-        self.say(*rm.load_summary(results))
+        self.say_done(*rm.load_summary(results))
         return True
 
     # ================================================================ 새 버전으로 바꾸기
@@ -148,8 +148,8 @@ class RecipeLibraryActions:
         if done is None:
             return False
         self.show_library_method(mid)
-        self.say(f"{mid}: 라이브러리 {done.recipe_id} v{done.rev} 값으로 바꿨습니다. 확인하고 [시험 레시피 확정]을 누르세요.",
-                 "success")
+        self.say_done(f"{mid}: 라이브러리 {done.recipe_id} v{done.rev} 값으로 바꿨습니다. 확인하고 [시험 레시피 확정]을 누르세요.",
+                      "success")
         return True
 
     # ================================================================ 등록
@@ -172,8 +172,8 @@ class RecipeLibraryActions:
             return False
         self._read()                                     # 참조·상태만 바뀌었다(값은 그대로라 폼은 다시 채우지 않는다)
         self._after_save()
-        self.say(f"라이브러리 {recipe} v{done.rev}에 연결했습니다(값이 같아 새 버전은 만들지 않음)." if linked else
-                 f"라이브러리에 {recipe} v{done.rev}을(를) 등록했습니다. 다른 프로젝트에서 [불러오기]로 쓸 수 있습니다.", "success")
+        self.say_done(f"라이브러리 {recipe} v{done.rev}에 연결했습니다(값이 같아 새 버전은 만들지 않음)." if linked else
+                      f"라이브러리에 {recipe} v{done.rev}을(를) 등록했습니다. 다른 프로젝트에서 [불러오기]로 쓸 수 있습니다.", "success")
         return True
 
 

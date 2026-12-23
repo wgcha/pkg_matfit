@@ -12,6 +12,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QWidget
 
+from ap_pkg_matfit.application.method_fields import FRICTION_LIMITS
 from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH
@@ -34,7 +35,7 @@ class OptionalCoefSpin(QDoubleSpinBox):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setRange(self.NONE, 1.0)
+        self.setRange(self.NONE, FRICTION_LIMITS["friction_dynamic"][1])
         self.setDecimals(DECIMALS[1])
         self.setSingleStep(0.01)
         self.setSpecialValueText(SAME_TEXT)
@@ -75,9 +76,9 @@ class OptionalCoefSpin(QDoubleSpinBox):
         self.setValue(self.NONE if v is None else float(v))
 
 
-def _spin(hi: float, decimals: int) -> QDoubleSpinBox:
+def _spin(key: str, decimals: int) -> QDoubleSpinBox:
     sp = QDoubleSpinBox()
-    sp.setRange(0.0, hi)
+    sp.setRange(*FRICTION_LIMITS[key])
     sp.setDecimals(decimals)
     sp.setSingleStep(10.0 ** -(decimals - 1) if decimals > 1 else 0.1)
     sp.setKeyboardTracking(False)
@@ -95,6 +96,12 @@ def align_form_labels(labels: list[QLabel]) -> int:
     return width
 
 
+def in_range(sp: QDoubleSpinBox, v: float) -> float:
+    """칸이 `v` 대신 보이는 값(범위 밖이면 끝 값). 손대지 않은 칸을 가릴 때 원래 값 대신 견준다: 범위 밖 저장 값을 끝 값으로
+    고쳐 쓰지 않게."""
+    return min(max(float(v), sp.minimum()), sp.maximum())
+
+
 def _close(a: float, b: float, decimals: int) -> bool:
     return abs(float(a) - float(b)) <= 0.5 * 10.0 ** (-decimals) + 1e-12 * max(1.0, abs(float(b)))
 
@@ -109,9 +116,9 @@ class FrictionBox(QGroupBox):
         super().__init__(title, parent)
         self._loading = False
         self._orig: tuple[float, float | None, float] = (0.0, None, 0.0)
-        self.fs_spin = _spin(1.0, DECIMALS[0])
+        self.fs_spin = _spin("friction_static", DECIMALS[0])
         self.fd_spin = OptionalCoefSpin()
-        self.dc_spin = _spin(1000.0, DECIMALS[2])
+        self.dc_spin = _spin("friction_decay", DECIMALS[2])
         self.fs_spin.setToolTip("정적 마찰계수 μs(0~1). LS-DYNA 접촉 카드 FS 칸.")
         self.fd_spin.setToolTip("동적 마찰계수 μd(0~1). 비우면(글을 지우거나 0 밑으로) μs와 같습니다. FD 칸.")
         self.dc_spin.setToolTip("지수 감쇠 계수 DC [s/mm](≥ 0, 상대 속도 mm/s 기준). μd가 μs와 다를 때만 씁니다. DC 칸.")
@@ -160,13 +167,13 @@ class FrictionBox(QGroupBox):
         fs, fd, dc = self.shown()
         same_shown = fd is not None and _close(fd, fs, DECIMALS[1])
         ofs, ofd, odc = self._orig
-        keep_fs = _close(fs, ofs, DECIMALS[0])
-        keep_fd = fd is not None and ofd is not None and _close(fd, ofd, DECIMALS[1])
+        keep_fs = _close(fs, in_range(self.fs_spin, ofs), DECIMALS[0])
+        keep_fd = fd is not None and ofd is not None and _close(fd, in_range(self.fd_spin, ofd), DECIMALS[1])
         if keep_fs:
             fs = ofs
         if keep_fd:
             fd = ofd
-        if _close(dc, odc, DECIMALS[2]):
+        if _close(dc, in_range(self.dc_spin, odc), DECIMALS[2]):
             dc = odc
         if fd is not None and (fd == fs or (same_shown and not (keep_fs and keep_fd))):
             fd = None
@@ -215,4 +222,5 @@ class FrictionBox(QGroupBox):
         self.message.setVisible(bool(errors or warns))
 
 
-__all__ = ["FrictionBox", "OptionalCoefSpin", "TITLE", "SAME_TEXT", "LABELS", "HINT", "FORMULA", "align_form_labels"]
+__all__ = ["FrictionBox", "OptionalCoefSpin", "TITLE", "SAME_TEXT", "LABELS", "HINT", "FORMULA", "align_form_labels",
+           "in_range"]
