@@ -616,6 +616,7 @@ def _cmd_cards_show(args: argparse.Namespace, out: _Out) -> int:
     lines = [_entry_line(e), f"원본 파일: {e.source_file}", f"단위계: {e.unit_system}",
              f"가져온 시각: {e.imported_utc}"]
     lines += [f"  값 {k} = {v:.10g}" for k, v in e.values] + [f"  추정 {k} = {v:.6g}" for k, v in e.hint]
+    lines += [f"  최적화 결과(적용 값) {k} = {v:.10g}" for k, v in e.fit_values]
     lines += [f"  곡선·표: {list(e.curves)}"] if e.curves else []
     lines += [f"  이유: {r}" for r in e.reasons] + ([f"메모: {e.notes}"] if e.notes else []) + ["", text.rstrip("\n")]
     out.emit({"card": e.as_json(), "card_k": text}, lines)

@@ -301,6 +301,22 @@ def metric_summary(
     return MetricSummary(stiffness, fmax, energy, stress, fdisp, failed)
 
 
+def absorbed_energy(curve: CurveSeries, x_range: tuple[float, float] | None = None) -> float:
+    """흡수 에너지 ∫F dδ [mJ](사다리꼴). 하중이 끝까지 떨어지지 않는 곡선에도 값이 있다(`failure_energy`와 다름).
+    `x_range`는 곡선 안의 구간이고 양 끝 하중은 선형 보간한다. 없으면 곡선 전체."""
+    _require_fd(curve)
+    x, y = curve.x, curve.y
+    if x_range is not None:
+        lo, hi = float(x_range[0]), float(x_range[1])
+        if not x[0] <= lo < hi <= x[-1]:
+            raise _invalid(f"흡수 에너지 구간 {lo:g} ~ {hi:g}는 곡선의 변위 구간 {x[0]:g} ~ {x[-1]:g} 안이어야 한다")
+        inside = (x > lo) & (x < hi)
+        ends = np.interp((lo, hi), x, y)
+        x = np.concatenate(([lo], x[inside], [hi]))
+        y = np.concatenate((ends[:1], y[inside], ends[1:]))
+    return float(_trapz(y, x))
+
+
 # ---------------------------------------------------------------- F–t 특징량
 
 @dataclass(frozen=True, slots=True)
@@ -407,9 +423,13 @@ def pulse_incomplete(curve: CurveSeries, fraction: float = CONTACT_FRACTION) -> 
 
 _SUMMARY_NAMES = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
 _IMPACT_NAMES = ("peak_force", "peak_time", "impulse", "rise_time", "contact_time", "loading_slope")
+ABSORBED_ENERGY = "absorbed_energy"      # 요약 묶음이 아니라 곡선에서 바로 구하는 지표
 
 
-def feature_value(name: str, summary: MetricSummary | None, impact: ImpactFeatures | None) -> float | None:
+def feature_value(name: str, summary: MetricSummary | None, impact: ImpactFeatures | None,
+                  curve: CurveSeries | None = None) -> float | None:
+    if name == ABSORBED_ENERGY:          # F–δ 곡선에만 있다
+        return None if curve is None or curve.x_kind != AxisKind.DISPLACEMENT else absorbed_energy(curve)
     if name in _SUMMARY_NAMES:
         return None if summary is None else getattr(summary, name)
     if name in _IMPACT_NAMES:
