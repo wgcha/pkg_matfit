@@ -260,7 +260,38 @@ def test_a_run_that_stopped_says_what_happened(files, built, kind):
     assert e.code is ErrorCode.OUTPUT_MISSING and e.message.startswith("하중 기록을 읽지 못했습니다 — 계산이 시작하자마자")
     (files.root / "job" / "binout0000").unlink()
     e = failure(read)
-    assert e.code is ErrorCode.OUTPUT_MISSING and e.message.startswith("하중 기록을 읽지 못했습니다") and "binout도 없음" in e.message
+    assert e.code is ErrorCode.OUTPUT_MISSING and e.message.startswith("하중 기록을 읽지 못했습니다")
+
+
+class Backwards(TapeLoad):
+    """끝 변위에서 시작해 되돌아오는 하중(변위 기록이 줄기만 한다)."""
+
+    def time_at(self, fraction):
+        return self.time_s * (1.0 - fraction)
+
+
+def test_reasons_are_told_without_program_words(files, built, caplog):
+    """출력 번호·채널·솔버 파일 이름 같은 말은 프로그램 로그에만 남는다."""
+    log = b" E r r o r   t e r m i n a t i o n"
+    told = [failure(results(files, built, "dcb", records=1)).message]
+    assert "secforc 엔티티" in caplog.text
+    (files.root / "job" / "binout0000").unlink()
+    told.append(failure(lambda: dyna(files).reader.read(RawResultRef("tape_1", WorkspaceRef("job"), ()),
+                                                        built["dcb"][1].output_mapping)).message)
+    assert "출력 파일 없음: job/secforc" in caplog.text
+    for name in ("messag", "d3hsp"):
+        files.write_bytes_atomic(f"job/{name}", log, "log")
+        told.append(failure(results(files, built, "dcb")).message)
+        assert f"작업 폴더의 {name}에서" in told[-1]
+        (files.root / "job" / name).unlink()
+    case, deck, _meta, curve, load = built["dcb"]                                 # 변위가 줄기만 하면 곡선을 만들 수 없다
+    back = Backwards(load.end_mm, load.time_s, load.velocity_mm_s, load.period_s)
+    write_results(files, "job", case, deck, back, np.linspace(load.end_mm, 0.0, 61), np.full(61, 100.0))
+    told.append(failure(lambda: dyna(files).reader.read(RawResultRef(case.job_id, WorkspaceRef("job"), ()),
+                                                        deck.output_mapping)).message)
+    assert told[-1].startswith("변위가 늘어난 구간이 없어 하중-변위 곡선을 만들지 못했습니다")
+    for text in told:
+        assert not [w for w in ("채널", "엔티티", "secforc", "binout", "punch_", "솔버 오류", "force_displacement") if w in text], text
 
 
 @pytest.mark.parametrize(("force", "code", "text"), [

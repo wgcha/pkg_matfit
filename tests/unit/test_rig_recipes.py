@@ -140,6 +140,55 @@ def test_reconfirm_same_method_writes_nothing(env):
     assert (st.combo_id, st.state, st.recipe_hash) == (RC, "확정", r1.recipe_hash)
 
 
+@pytest.mark.parametrize("lost", ["list", "cut", "index"])
+def test_reconfirm_restores_a_lost_list(env, monkeypatch, lost):
+    """확정 목록을 잃거나(`list`) `recipe.json`만 쓰고 끊긴(`cut`) 뒤, 목록 파일에서만 빠진(`index`) 뒤 다시 확정하면
+    확정본은 새로 쓰지 않고 목록만 돌아온다."""
+    files, io, _rigs, _p, svc = env
+    _save(svc)
+    if lost == "cut":
+        write = files.write_json_atomic
+
+        def cut(rel, obj, kind):  # noqa: ANN001, ANN202
+            if rel.endswith("confirmed.json"):
+                raise OSError("끊김")
+            return write(rel, obj, kind)
+        with monkeypatch.context() as mp:
+            mp.setattr(files, "write_json_atomic", cut)
+            with pytest.raises(OSError):
+                svc.confirm_combo("rc", "pkg_pop")
+    else:
+        svc.confirm_combo("rc", "pkg_pop")
+        files.write_json_atomic("test_recipes/index.json", {"recipes": [], "methods": ["rc"]}, kind="rig_recipe_index")
+        if lost == "list":
+            (files.root / "test_recipes" / RC / "confirmed.json").unlink()
+    if lost != "index":
+        assert svc.combo_status("rc", "pkg_pop").state == "미확정"
+    n, models = len(files.writes), io.calls.count("write_model")
+    r = svc.confirm_combo("rc", "pkg_pop")
+    assert svc.combo_status("rc", "pkg_pop").state == "확정" and confirmed_hashes(files, RC) == (r.recipe_hash,)
+    assert svc.confirmed(RC) == r and files.read_json("test_recipes/index.json")["recipes"] == [RC]
+    want = [f"test_recipes/{RC}/confirmed.json", "test_recipes/index.json"][lost == "index":]
+    assert list(dict.fromkeys(files.writes[n:])) == want and io.calls.count("write_model") == models
+
+
+def test_latest_is_the_one_confirmed_last(env):
+    """A → B → A로 되돌려 확정하면 A가 최신이다. 다른 확정본의 값으로 확정하는 S9(source)는 순서를 바꾸지 않는다."""
+    files, _io, _rigs, _p, svc = env
+    m = _save(svc)
+    a = svc.confirm_combo("rc", "pkg_pop")
+    svc.save_method(replace(m, chit=replace(m.chit, tip=replace(m.chit.tip, initial_gap_mm=0.02))))
+    b = svc.confirm_combo("rc", "pkg_pop")
+    svc.confirm_combo("rc", "pkg_pop", source=m)
+    assert confirmed_hashes(files, RC) == (a.recipe_hash, b.recipe_hash)
+    svc.save_method(m)
+    assert svc.confirm_combo("rc", "pkg_pop") == a and svc.confirmed(RC) == a
+    assert confirmed_hashes(files, RC) == (b.recipe_hash, a.recipe_hash)
+    n = len(files.writes)
+    svc.confirm_combo("rc", "pkg_pop")
+    assert len(files.writes) == n
+
+
 def test_dimension_change_new_folder(env):
     files, _io, _rigs, _p, svc = env
     m = _save(svc)

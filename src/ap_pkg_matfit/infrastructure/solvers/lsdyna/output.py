@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import re
 
 import numpy as np
@@ -28,6 +29,7 @@ from ...files.project_files import LocalProjectFiles
 from .energies import binout_energies, parse_glstat_energies
 from .lsda import binout_nodout, binout_rcforc, binout_secforc, read_lsda
 
+_log = logging.getLogger(__name__)
 _RCFORC_RE = re.compile(r"^\s*(master|slave)\s+(\d+)\s+time\s+(\S+)\s+x\s+(\S+)\s+y\s+(\S+)\s+z\s+(\S+)")
 _TIME_RE = re.compile(r"time\s*=\s*(\S+)")
 _BODY_RE = re.compile(r"rigid body\s+(\d+)")
@@ -131,8 +133,11 @@ def _increasing(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 # ---------------------------------------------------------------- 테이프 정적 시험의 실패 이유(계약 stage27c §4.3)
 
-_SEE_LOG = "작업 폴더의 messag에서 LS-DYNA가 멈춘 이유를 확인하세요"
 _TAPE_CHANNELS = (("punch_force", "하중"), ("punch_displacement", "변위"))
+
+
+def _see_log(log: str = "messag") -> str:
+    return f"작업 폴더의 {log}에서 LS-DYNA가 멈춘 이유를 확인하세요"
 
 
 def _tape_values(merged: dict[str, tuple[np.ndarray, np.ndarray]], end: float) -> None:
@@ -143,7 +148,7 @@ def _tape_values(merged: dict[str, tuple[np.ndarray, np.ndarray]], end: float) -
     last = min(float(t[-1]) for t, _ in merged.values())
     if last < _EARLY_FRACTION * end:
         raise MatfitError(ErrorCode.OUTPUT_MISSING, f"계산이 끝까지 가지 않았습니다(기록 {last:.4g} s까지, 종료 시간 {end:.4g} s) — "
-                                                    "테이프가 모두 떨어졌거나 요소가 심하게 찌그러졌을 수 있습니다. " + _SEE_LOG)
+                                                    "테이프가 모두 떨어졌거나 요소가 심하게 찌그러졌을 수 있습니다. " + _see_log())
     for name, what in _TAPE_CHANNELS:
         low, high = float(merged[name][1].min()), float(merged[name][1].max())
         if low == high == 0.0:
@@ -199,11 +204,18 @@ class LsDynaResultReader:  # ResultReader
             return parse_nodout(text)
         raise MatfitError(ErrorCode.OUTPUT_MISSING, f"지원하지 않는 출력 원천: {source}")
 
-    def _check_logs(self, base: str) -> None:
+    def _error_log(self, base: str) -> str | None:
+        """오류 종료가 적힌 솔버 로그의 이름. 없으면 None."""
         for log in ("d3hsp", "messag"):
             text = self._text(f"{base}/{log}")
             if text is not None and _ERROR_TERM in text:
-                raise MatfitError(ErrorCode.NUMERICAL_FAILURE, f"솔버 오류 종료({log})")
+                return log
+        return None
+
+    def _check_logs(self, base: str) -> None:
+        log = self._error_log(base)
+        if log is not None:
+            raise MatfitError(ErrorCode.NUMERICAL_FAILURE, f"솔버 오류 종료({log})")
 
     def _tape_meta(self, base: str) -> dict | None:
         """테이프 정적 시험의 덱이면 `deck_meta.json`, 아니면 None(PKG 시험은 지금 그대로 읽는다)."""
@@ -258,13 +270,11 @@ class LsDynaResultReader:  # ResultReader
         base = raw.workdir.path
         self._tree = None
         tape = self._tape_meta(base)
-        try:
+        if tape is None:
             self._check_logs(base)
-        except MatfitError as e:
-            if tape is None:
-                raise
-            raise MatfitError(e.code, "LS-DYNA가 오류로 멈췄습니다 — 테이프나 판의 요소가 심하게 찌그러졌을 수 있습니다. "
-                                      f"{_SEE_LOG}({e.message})") from e
+        elif (log := self._error_log(base)) is not None:
+            raise MatfitError(ErrorCode.NUMERICAL_FAILURE, "LS-DYNA가 오류로 멈췄습니다 — 테이프나 판의 요소가 심하게 찌그러졌을 수 "
+                                                           "있습니다. " + _see_log(log))
         parsed: dict[str, dict] = {}
         channels: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
         for ch in mapping.channels:
@@ -273,8 +283,9 @@ class LsDynaResultReader:  # ResultReader
             except MatfitError as e:
                 if tape is None:
                     raise
+                _log.warning("%s: %s", base, e.message)      # 화면 글에는 출력 번호·파일 이름을 넣지 않는다
                 raise MatfitError(e.code, f"{dict(_TAPE_CHANNELS)[ch.channel]} 기록을 읽지 못했습니다 — 계산이 시작하자마자 멈췄을 수 "
-                                          f"있습니다. {_SEE_LOG}({e.message})") from e
+                                          f"있습니다. {_see_log()}") from e
         merged: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         for name, parts in channels.items():
             if len(parts) == 1:
@@ -298,7 +309,9 @@ class LsDynaResultReader:  # ResultReader
                 kind = AxisKind.DISPLACEMENT
             t_end = max(t_end, float(merged[ych][0][-1]))
             if x.size < 2:
-                raise MatfitError(ErrorCode.OUTPUT_MISSING, f"곡선 {cname}의 점이 부족하다")
+                raise MatfitError(ErrorCode.OUTPUT_MISSING, f"곡선 {cname}의 점이 부족하다" if tape is None else
+                                  "변위가 늘어난 구간이 없어 하중-변위 곡선을 만들지 못했습니다 — 계산이 제대로 진행되지 않았습니다. "
+                                  + _see_log())
             curves.append((cname, CurveSeries(x, y, kind, AxisKind.FORCE,
                                               U.TIME if kind == AxisKind.TIME else U.LENGTH, U.FORCE,
                                               source_sha256=None, label=cname)))

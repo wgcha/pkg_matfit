@@ -93,7 +93,8 @@ class RecipeLink:
     builds_model: bool = False           # 모델(형상·메쉬)을 확정 스냅샷에서 만든다: 플랜에 스냅샷을 싣고 평가·발행·S9가 쓴다
     plan_field: str | None = None        # builds_model: 스냅샷을 싣는 RunPlan 칸(recipe_hash 정렬)
     recompute_end_time: bool = False     # 연결하면 데이터가 있는 케이스의 종료 시간을 다시 계산(스냅샷이 초기 간극을 정한다)
-    auto_velocity: bool = False          # 속도도 데이터 끝 변위에서 정한다(`auto_load`): 속도를 직접 고칠 수 없다
+    auto_velocity: bool = False          # 속도도 데이터 끝 변위에서 정한다(`auto_load`): 속도를 직접 고칠 수 없다.
+                                         # 속도가 자동인지는 서비스·화면 모두 이 값으로만 정한다
     by_materials: bool = False           # 재료 이름이 같으면 대상이 여럿이어도 한 계획에 쓴다(계획의 대상은 재료 번호·카드만 정한다)
 
     # -------------------------------------------------------------- 케이스 칸
@@ -345,18 +346,46 @@ def plan_package(env: LinkEnv, case_ids: Iterable[str]) -> PlanPackage:
     return PlanPackage(only, MappingProxyType({k: tuple(v) for k, v in by.items()}))
 
 
-def case_card_context(base: "CardContext", case: CaseSpec, snapshots: Mapping[str, Any]) -> "CardContext":
+SnapshotKey = tuple[str, str]
+
+
+def snapshot_key(snapshot: Any) -> SnapshotKey:
+    """계획 안에서 확정 스냅샷을 찾는 키 (recipe_id, recipe_hash) — 케이스 쪽은 `RecipeLink.linked(case)`.
+    recipe_hash는 recipe_id를 넣지 않고 계산하므로 해시만으로는 하나로 정해지지 않는다: 치수·재료가 같고 ID만 다른
+    대상 둘, 복사한 방법 둘이 한 계획에 함께 실릴 수 있다."""
+    return (snapshot.recipe_id, snapshot.recipe_hash)
+
+
+def snapshots_by_key(snapshots: Iterable[Any]) -> dict[SnapshotKey, Any]:
+    """확정 스냅샷들 → `snapshot_key` 사전."""
+    return {snapshot_key(r): r for r in snapshots}
+
+
+def plan_order(snapshots: Mapping[SnapshotKey, Any], used: Iterable[SnapshotKey] | None = None) -> tuple[Any, ...]:
+    """계획 칸에 싣는 순서: recipe_hash, 같으면 recipe_id. `used`가 있으면 그 키만."""
+    keep = None if used is None else set(used)
+    return tuple(snapshots[k] for k in sorted(snapshots, key=lambda k: (k[1], k[0])) if keep is None or k in keep)
+
+
+def plan_link_snapshots(plan: Any) -> dict[SnapshotKey, Any]:
+    """계획(`RunPlan`·`VerifyPlan`)에 실린, 모델을 스냅샷에서 만드는 연결(`RecipeLink.plan_field`)의 확정 스냅샷 전부."""
+    return snapshots_by_key(r for link in RECIPE_LINKS.all() if link.plan_field
+                            for r in getattr(plan, link.plan_field, ()))
+
+
+def case_card_context(base: "CardContext", case: CaseSpec, snapshots: Mapping[SnapshotKey, Any]) -> "CardContext":
     """케이스 카드 컨텍스트: 모델을 스냅샷에서 만드는 연결이면 그 스냅샷 기준(`RecipeLink.card_context`), 아니면 base.
-    `snapshots` = recipe_hash → 스냅샷(`RunPlan.link_snapshots`)."""
+    `snapshots` = `snapshot_key` → 스냅샷(`RunPlan.link_snapshots`)."""
     link = link_for(case)
     if link is None or not link.builds_model:
         return base
-    return link.card_context(base, snapshots.get(link.fields(case)[1] or ""))
+    return link.card_context(base, snapshots.get(link.linked(case) or ("", "")))
 
 
 def shared_card_context(base: "CardContext", cases: Sequence[CaseSpec],
-                        snapshots: Mapping[str, Any]) -> "CardContext":
-    """발행 카드 컨텍스트: 케이스가 모두 같은 연결(모델을 스냅샷에서 만드는)의 같은 스냅샷이면 그 기준, 아니면 base."""
+                        snapshots: Mapping[SnapshotKey, Any]) -> "CardContext":
+    """발행 카드 컨텍스트: 케이스가 모두 같은 연결(모델을 스냅샷에서 만드는)의 같은 내용(recipe_hash)이면 그 기준, 아니면
+    base. recipe_id만 다른 케이스들은 모델이 같으므로 함께 본다."""
     links = {link_for(c) for c in cases}
     if not cases or len(links) != 1:
         return base
@@ -366,7 +395,7 @@ def shared_card_context(base: "CardContext", cases: Sequence[CaseSpec],
     hashes = {link.fields(c)[1] for c in cases}
     if len(hashes) != 1:
         return base
-    return link.card_context(base, snapshots.get(next(iter(hashes)) or ""))
+    return link.card_context(base, snapshots.get(link.linked(cases[0]) or ("", "")))
 
 
 def _combo_note(link: RecipeLink, text: str, rid: str) -> str:
@@ -663,5 +692,6 @@ class RecipeLinkService:
 
 __all__ = ["ASSIGN_LINKED", "ASSIGN_REDO", "ASSIGN_TODO", "ASSIGN_KEPT", "assign_needs_confirm", "RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
            "ComboStatus", "ComboResult", "PlanPackage", "SIDE_NAMES", "link_kind", "link_for", "link_of_kind",
-           "plan_package", "plan_package_message", "material_names", "side_name", "builds_model", "case_card_context",
+           "plan_package", "plan_package_message", "material_names", "side_name", "builds_model", "SnapshotKey",
+           "snapshot_key", "snapshots_by_key", "plan_order", "plan_link_snapshots", "case_card_context",
            "shared_card_context"]

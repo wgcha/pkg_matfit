@@ -86,13 +86,16 @@ class TapeMethod:   method_id: str; jig: TapeStaticJig = TapeStaticJig(); applie
 class TapeRecipe:   recipe_id: str; method_id: str; package: PackageSpec; package_geometry_hash: str
                     jig: TapeStaticJig; mesh_fingerprint: str; mesh_checks: tuple[CheckResult, ...]; recipe_hash: str
 class TapeRecipeLink(RecipeLink):  kind="tape"; id_field="test_recipe_id"; hash_field="test_recipe_hash"
-                    builds_model=True; plan_field="tape_recipes"; recompute_end_time=True; by_materials=True; noun="시편"
+                    builds_model=True; plan_field="tape_recipes"; recompute_end_time=True; auto_velocity=True; by_materials=True; noun="시편"
 class TapeRecipeService: ...   # ComboSource 전부, RigRecipeService와 같은 이름의 메서드
 ```
 
 - **저장 위치**는 `tape_recipes/`이고 배치는 `test_recipes/`와 같다(`index.json`, `<방법>/method.json`, `<방법>--<시편>/confirmed.json`, `<방법>--<시편>/<해시 12자>/recipe.json`). 옛 형식 변환과 덱 작성기가 `test_recipes/`를 시험기 레시피로 읽으므로 폴더를 섞지 않는다. 케이스의 칸은 `test_recipe_id`·`test_recipe_hash`를 그대로 쓴다.
 - **확정이 굳히는 것**: 시편 형상 해시(치수·종류·재료 이름), 지그·마찰·메쉬 값, 메쉬 지문이다. `recipe_hash`는 시편 형상 해시와 **그 시편 종류가 쓰는 값만** 담는다. 즉 DCB는 `jig.dcb`와 메쉬, ENF는 `jig.enf`와 마찰·메쉬다. 그래야 ENF 스팬을 고쳐도 DCB 확정이 풀리지 않는다. 메쉬 지문은 확정과 컴파일에서 다시 만들어 비교한다(DCB 0.10 s, ENF 0.05 s, 확인).
-- **다시 확정해야 하는 때**: 시편 치수나 재료 이름, 그 종류의 지그·마찰·메쉬 값이 바뀌었을 때, 또는 프로그램이 같은 값으로 만드는 메쉬가 바뀌었을 때다. 같은 값을 다시 확정하면 파일을 쓰지 않는다. 다만 해시에는 메쉬 지문이 들어가지 않으므로, 확정본의 메쉬 지문이 지금과 다르거나 파일이 손상됐으면 같은 폴더에 새로 쓴다. 재료 값·하중·메모·대상 시편 목록이 바뀐 때는 아니다. 위치 조건은 없으므로 `condition_id`는 소형충격처럼 방법 ID이고 `sync_cases`는 빈 목록을 돌려준다.
+- **다시 확정해야 하는 때**: 시편 치수나 재료 이름, 그 종류의 지그·마찰·메쉬 값이 바뀌었을 때, 또는 프로그램이 같은 값으로 만드는 메쉬가 바뀌었을 때다. 같은 값을 다시 확정하면 확정본을 새로 쓰지 않는다. 다만 해시에는 메쉬 지문이 들어가지 않으므로, 확정본의 메쉬 지문이 지금과 다르거나 파일이 손상됐으면 같은 폴더에 새로 쓴다. 재료 값·하중·메모·대상 시편 목록이 바뀐 때는 아니다.
+- **확정 목록**: 끝이 최신이고, 최신은 방법으로 마지막에 확정한 것이다. 그래서 A→B→A로 되돌려 확정하면 A가 다시 끝으로 간다. 확정본은 있는데 목록에서 빠졌으면(`confirmed.json`을 잃었거나 `recipe.json`만 쓰고 끊김) 다시 확정할 때 목록과 목록 파일의 조합 ID를 채운다(`RecipeFolder.relist`, 소형충격도 같다). 바뀔 것이 없으면 쓰지 않고, S9처럼 다른 확정본의 지그로 확정할 때는 이미 있던 순서를 바꾸지 않는다.
+- **계획에 싣는 확정본**: `recipe_hash`에는 `recipe_id`가 들어가지 않아 치수가 같고 ID만 다른 시편 둘, 복사한 방법 둘은 해시가 같다. 그래서 `RunPlan`·`VerifyPlan`·`ModelBuilder`·카드 컨텍스트는 (recipe_id, recipe_hash)로 찾고(`recipe_links.snapshot_key`), 계획에는 recipe_hash, 같으면 recipe_id 순서로 싣는다. 소형충격도 같고, 해시가 겹치지 않는 계획의 바이트는 그대로다.
+- 위치 조건은 없으므로 `condition_id`는 소형충격처럼 방법 ID이고 `sync_cases`는 빈 목록을 돌려준다.
 - **지그만의 검사**: 시편 없이 볼 수 있는 지그·마찰·메쉬 값은 `domain/tape_static.py`의 `jig_issues(jig)`가 보고, 틀리면 저장을 막는다. 시편 치수와의 관계는 대상 시편마다 방법 검사와 확정이 알린다(저장은 막지 않는다).
 - **공용으로 뺄 것**: 목록 파일, 방법 저장·복사·삭제, 대상 켜기·끄기, 고아 폴더, 확정 상태 계산은 `rig_recipes.py`와 글자까지 거의 같다(확인). `application/method_store.py`의 `MethodStore[M, R]`로 빼고 소형충격과 테이프가 쓴다. 굽힘은 조건 사본과 연결 순서가 달라 이번에는 옮기지 않는다. 소형충격의 파일 바이트는 `legacy_chit_goldens.json`과 기존 시험으로 고정한다.
 
@@ -104,6 +107,7 @@ by_materials: bool = False                                       # D4
 def auto_load(self, files, project, case, end_mm: float) -> Mapping[str, float] | None: return None      # §4.1
 def rank_group(self, snapshot) -> str: return ""                 # §2 검증 순위 묶음
 auto_velocity: bool = False                                      # 속도도 데이터 끝 변위에서 정한다 → 속도를 직접 고칠 수 없다(§4.1)
+                                                                 # 속도가 자동인지는 이 값 하나로 정한다(auto_load를 바꿨는지로 보지 않는다)
 ```
 
 `CompileScope`에는 `material_fields(rate)`를 더한다: 계획의 기준값으로 푼 재료 필드(풀 수 없으면 None)이고, 테이프의 `check_compile`이 `deck_issues`를 부를 때 쓴다.
@@ -118,6 +122,7 @@ auto_velocity: bool = False                                      # 속도도 데
 - `_auto_end_time`은 먼저 `link.auto_load`를 부른다. 값이 있으면 그 사전(`end_time`, `velocity`)을 케이스에 쓰고, None이면 지금 식을 쓴다. 테이프는 데이터의 마지막 변위와 확정본으로 `plan_load`를 불러 시간 T = 30·T1(DCB)·15·T1(ENF), 속도 v = 끝 변위 / (0.95·T)를 준다.
 - 확정본이나 판의 E·푸아송비·밀도가 아직 없으면 `auto_load`가 INVALID_INPUT을 내고, 부르는 쪽은 지금처럼 예전 값을 그대로 둔다(소형충격의 미연결 케이스와 같다). 확정하면 `recompute_end_time`으로 다시 계산된다. 판의 E·밀도를 고친 뒤에는 실행 전의 `refresh_auto_end_times`가 맞춘다.
 - 종료 시간을 직접 정하면 속도만 다시 계산한다. 속도 칸은 테이프 케이스에서 읽기 전용이고(질량 칸과 같은 방식) 툴팁은 "끝 변위와 종료 시간에서 계산합니다"이다. 속도를 직접 고치는 것은 서비스 `set_case_loads`가 INVALID_INPUT으로 거절하므로(`auto_velocity`) `case_set`의 `velocity_mm_s`도 함께 막힌다. 실행할 때는 끝 변위 = 0.95·v·T로 되돌려 `TapeLoad`를 만든다. 데이터가 없는 케이스는 기본 하중으로 미리보기만 된다.
+- 데이터의 끝 변위가 0 이하이면 `auto_load`가 거절해 처음 하중이 그대로 남는다. 그 하중으로는 실행하지 않는다: 컴파일이 케이스 이름과 함께 막고 '3. 시험 케이스·데이터'에서 부호를 바꿔 다시 등록하라고 알린다(`auto_velocity`인 연결만).
 
 ### 4.2 덱과 컴파일
 - `Geometry.tape: TapeAssembly | None`(`OMIT_DEFAULT`)을 더하고 `Geometry.flexure`는 None을 받는다(지표 계산은 이미 None을 받는다). 어댑터의 `build_model`은 소형충격처럼 `builder.package`로 조립하지 않고 **확정본의 `package`**로 조립한다(D4). `LsDynaDeckBuilder.build`는 `geometry.chit` 다음에 `geometry.tape`를 보고 `tape_deck`으로 간다. `model.k` 공유와 `deck_meta.json`은 지금 경로를 쓰고, meta에는 테이프일 때만 `tape_load`와 `carried_mass_t`를 더한다. 완성 예는 `tools/tape_static_decks.py`의 `_case`다.
@@ -130,6 +135,8 @@ auto_velocity: bool = False                                      # 속도도 데
 ### 4.3 결과 판독과 점검
 - `output.py`의 `_extra_flags`가 meta에 `tape_load`가 있을 때만 에너지를 읽어 `energy_flags(hist, load.time_at(0.1), carried=…)`를 낸다. `energy_invalid`(숫자가 아닌 에너지)는 결과를 믿을 수 없으므로 `NUMERICAL_FAILURE`로 올린다. 에너지 출력이 없으면 점검하지 못했다는 메모만 남긴다.
 - 확인: 지금 `quality_flags`는 어디에도 저장되지 않는다. 보일 글이 있는 표시(`energy_check.FLAG_NOTES`의 `kinetic_energy_high`·`energy_unchecked`)만 `Evaluation.notes`에 넣는다. 이 표시는 테이프에서만 나오므로 기존 결과의 바이트는 바뀌지 않는다. 요약 플래그가 되는 것은 `kinetic_energy_high`뿐이다(`domain/digest.py` `case_flags`). 결과 요약 플래그 `KINETIC_ENERGY_HIGH:<케이스>`와 6번 탭·리포트의 경고 한 줄 "하중을 너무 빠르게 주어 정적 결과로 보기 어렵습니다 — 종료 시간을 늘리세요"로 보인다.
+- 결과를 읽지 못한 이유는 쉬운 말로만 적고, 출력 번호·파일 이름 같은 말은 프로그램 로그에 남긴다. PKG 시험의 글은 지금 그대로다.
+- 해석은 끝났는데 비교할 값을 계산하지 못한 후보(예: 최대 하중이 너무 일찍 나와 초기 강성을 구할 점이 모자람)는 이유를 `Evaluation.notes`와 진행 기록(`METRIC_MISSING` "지표 계산 못 함")에 남긴다(`objectives.unmeasured_reason`). 테이프만이고 PKG 시험의 저장 결과는 그대로다.
 
 ### 4.4 목적함수와 합격 기준
 `tape_static_v1`은 stiffness·max_load·absorbed_energy 가중치 1씩, `r2_weight` 0.5, `stiffness_fraction` 0.5다. `tape_static_qualification_v1`은 세 지표 오차 10 % 이하이고 나머지는 굽힘 기준과 같다. 둘 다 `resources/profiles/`의 새 JSON이다. 케이스 손실은 평균이므로 DCB와 ENF의 무게가 같다.

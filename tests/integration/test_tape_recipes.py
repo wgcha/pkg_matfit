@@ -251,6 +251,59 @@ def test_a_tampered_recipe_is_refused_and_can_be_confirmed_again(env):
     assert path.read_bytes() == good and states(env)[DCB] == ("확정", "")
 
 
+@pytest.mark.parametrize("lost", ["list", "cut", "index"])
+def test_confirming_again_restores_a_lost_list(env, monkeypatch, lost):
+    """확정 목록을 잃었거나(`list`) 확정본만 쓰고 끊긴(`cut`) 뒤, 목록 파일에서만 빠진(`index`) 뒤에도 다시 확정하면 목록까지
+    돌아오고 새 케이스가 연결된다."""
+    if lost == "cut":
+        write = env.svc._files.write_json_atomic                                  # noqa: SLF001
+
+        def cut(rel, obj, kind):  # noqa: ANN001, ANN202
+            if rel.endswith("confirmed.json"):
+                raise OSError("끊김")
+            return write(rel, obj, kind)
+        edit_jig(env, dcb=DcbJig(block_length_mm=25.0))
+        with monkeypatch.context() as mp:
+            mp.setattr(env.svc._files, "write_json_atomic", cut)                  # noqa: SLF001
+            with pytest.raises(OSError):
+                env.svc.confirm_combo(METHOD, DCB)
+        assert states(env)[DCB][0] == "재확정 필요"
+    elif lost == "list":
+        (env.root / "tape_recipes" / RDCB / "confirmed.json").unlink()
+        assert states(env)[DCB][0] == "미확정"
+    index = env.root / "tape_recipes" / "index.json"
+    if lost != "cut":
+        index.write_text(json.dumps({"methods": [METHOD], "recipes": [RENF]}), encoding="utf-8")
+    assert env.links.confirm_combos("tape", METHOD, (DCB,))[0].error is None
+    assert states(env)[DCB] == ("확정", "") and json.loads(index.read_text(encoding="utf-8"))["recipes"] == [RDCB, RENF]
+    r = env.svc.confirmed(RDCB)
+    assert linked(env, "dcb_1") == (RDCB, r.recipe_hash) and compile_case(env, "dcb_1", DCB)[0] == []
+    env.ps.add_case(env.links.case_for_condition("tape", METHOD, "dcb_2", "spec_dcb"), join_stages=False)
+    env.links.autolink_new_case("dcb_2")
+    assert linked(env, "dcb_2") == (RDCB, r.recipe_hash)
+    path = env.root / "tape_recipes" / RDCB / r.recipe_hash[:12] / "recipe.json"   # 채운 목록의 sha도 맞다: 고친 파일은 거절한다
+    path.write_bytes(path.read_bytes().replace(b'"mesh_checks":[', b'"mesh_checks": ['))
+    assert rejected(env.svc.confirmed, RDCB).code is ErrorCode.HASH_MISMATCH
+
+
+def test_the_latest_is_the_one_confirmed_last(env):
+    """A → B → A로 되돌려 확정하면 최신은 A다: 식별값 없이 연결해도 지금 값의 확정본에 이어진다."""
+    first, a = env.svc.method(METHOD), linked(env, "dcb_1")
+    edit_jig(env, dcb=DcbJig(block_length_mm=25.0))
+    env.links.confirm_combos("tape", METHOD, (DCB,))
+    b = linked(env, "dcb_1")
+    env.svc.save_method(first)
+    env.links.confirm_combos("tape", METHOD, (DCB,))
+    assert a != b and linked(env, "dcb_1") == a and env.svc.confirmed(RDCB).recipe_hash == a[1]
+    env.ps.link_recipe("tape", ["dcb_1"], RDCB)
+    assert linked(env, "dcb_1") == a and compile_case(env, "dcb_1", DCB)[0] == []
+    before = tree(env)
+    env.links.confirm_combos("tape", METHOD, (DCB,))
+    assert tree(env) == before
+    env.svc.confirm_combo(METHOD, DCB, source=env.svc.confirmed(*b).jig)          # 설계안 비교가 옛 지그로 확정해도 최신은 그대로
+    assert tree(env) == before
+
+
 # ---------------------------------------------------------------- 대상·복사·삭제·고아
 
 def test_a_target_with_cases_cannot_be_turned_off(env):

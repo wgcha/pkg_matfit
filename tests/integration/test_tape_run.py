@@ -25,6 +25,7 @@ from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import tape_package
+from ap_pkg_matfit.domain.specimens import Specimen
 from ap_pkg_matfit.domain.tape_case import GPU_MSG
 from ap_pkg_matfit.domain.tape_identify import estimate
 from ap_pkg_matfit.domain.tape_plan import ArmElastic, beam_case, plan_load
@@ -201,6 +202,60 @@ def test_plan_carries_both_confirmed_coupons(env):
     write_tape_recipe(env.root, keys=FITTED, package=ENF)
     other, _profile, _w = env.runs.compile_plan(RECIPE)
     assert other.package.package_id == ENF and other.tape_recipes == plan.tape_recipes
+
+
+@pytest.mark.parametrize("same", ["coupon", "method"])
+def test_two_recipes_with_the_same_contents_run_side_by_side(env, same):
+    """내용이 같고 이름만 다른 확정본 둘(치수가 같은 시편 둘, ENF 값만 바꾼 복사 방법)이 한 계획에 있으면 해시가 같다.
+    둘 다 계획에 실리고, 케이스마다 자기 확정본으로 풀고, 발행과 추가 탐색까지 된다."""
+    m = env.ps.load()
+    if same == "coupon":
+        env.ps.update_package(tape_package("dcb_b", m.package(DCB).tape))
+        m = env.ps.load()
+        env.ps.save(replace(m, specimens=(*m.specimens, Specimen("spec_dcb_b", "dcb_b"))))
+        env.svc.set_applies_to(METHOD, (DCB, ENF, "dcb_b"))
+        method, package = METHOD, "dcb_b"
+    else:
+        copy = env.svc.copy_method(METHOD)
+        env.svc.save_method(replace(copy, jig=replace(copy.jig, enf=replace(copy.jig.enf, span_mm=90.0))))
+        method, package = copy.method_id, DCB
+    env.ps.add_case(env.svc.case_for_condition(method, "dcb_same", f"spec_{package}"), join_stages=False)
+    assert env.links.confirm_combos("tape", method, (package,))[0].error is None
+    add_measured_dataset(env.app, "dcb_same", 10.0, DCB)
+    write_tape_recipe(env.root, ("dcb_1", "dcb_same"), keys=("tape.coh_g1c", "tape.coh_t0"), evaluations=3, batch=3)
+
+    plan, _profile, _w = env.runs.compile_plan(RECIPE)
+    one, other = plan.tape_recipes
+    assert one.recipe_hash == other.recipe_hash
+    assert [one.recipe_id, other.recipe_id] == sorted([f"{METHOD}--{DCB}", f"{method}--{package}"])
+    rid = submit_and_run(env.app, RECIPE)
+    assert env.runs.status(rid).status not in (RunStatus.FAILED, RunStatus.QUEUED), env.runs.status(rid)
+    best = read(env.root / "runs" / rid / STAGE / "stage_result.json")["best_evaluations"]
+    assert [(ev["case_id"], ev["status"]) for ev in best] == [("dcb_1", "evaluated"), ("dcb_same", "evaluated")]
+    assert best[0]["metrics"] == best[1]["metrics"]                              # 같은 시편, 같은 데이터
+    assert env.app.publish_service.publish(rid).files
+    env.fx.clock.advance(60)
+    more = env.runs.continue_run(rid, "tape_fit", 2)
+    assert env.app.worker.run_once() == more and env.runs.status(more).status != RunStatus.FAILED
+    reused = {e.job_id.rsplit(".", 1)[-1] for e in env.runs.events(more, 0) if e.message_code == MessageCode.JOB_REUSED}
+    assert reused == {"dcb_1", "dcb_same"}
+
+
+@pytest.mark.parametrize("end", [-0.1, 0.0])
+def test_data_that_never_opens_the_coupon_is_stopped_before_the_run(env, end):
+    """끝 변위가 0 이하면 하중을 정하지 못해 처음 값이 남는다: 실행하지 않고 컴파일이 이유와 고칠 곳을 알린다."""
+    kept = load_now(env, "dcb_1")
+    x = np.linspace(-6.0, end, 21)
+    env.ps._register_dataset("dcb_1", [CurveSeries(x, x * 50, AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N",  # noqa: SLF001
+                                                   source_sha256=None, synthetic=True)], BandSpec())
+    assert "0보다 커야" in rejected(env.ps.apply_auto_end_time, "dcb_1").message
+    assert load_now(env, "dcb_1") == kept
+    (issue,) = rejected(env.runs.compile_plan, RECIPE).issues
+    assert issue.path == "stages[0].cases[0]"
+    assert issue.message.startswith(f"케이스 dcb_1: 데이터의 끝 변위가 {end:g} mm라 하중을 정할 수 없습니다")
+    assert "'3. 시험 케이스·데이터'에서 'x 부호 반전'" in issue.message
+    write_tape_recipe(env.root, ("enf_1",), keys=("tape.coh_s0",))                # 그 케이스를 쓰지 않는 계획은 막지 않는다
+    env.runs.compile_plan(RECIPE)
 
 
 def test_empty_fracture_energy_is_explained(env):
@@ -395,6 +450,21 @@ def test_failed_candidate_tells_why(env):
     assert failed and all("NUMERICAL_FAILURE" in d and "파괴 에너지" in d for d in failed), failed
     states = {c["status"] for c in read(env.root / "runs" / rid / STAGE / "stage_result.json")["candidates"]}
     assert "evaluated" in states and "not_evaluated" not in states
+
+
+def test_candidate_that_peaks_too_early_tells_why(env):
+    """해석은 끝났는데 초기 강성을 구할 점이 없는 후보: 이유가 후보의 메모와 진행 기록에 남는다."""
+    env.ps.update_baseline({"tape.coh_t0": 4.0, "tape.coh_g1c": 0.0099})          # 간신히 성립하지만 하중이 바로 꺾인다
+    env.ps.set_search_bounds([("tape.coh_g1c", 0.0095, 0.0105)])
+    write_tape_recipe(env.root, ("dcb_1",), keys=("tape.coh_g1c",), evaluations=2, batch=2)
+    rid = submit_and_run(env.app, RECIPE)
+    found = read(env.root / "runs" / rid / STAGE / "stage_result.json")["candidates"]
+    events = [(e.stage_id, e.job_id, e.detail) for e in env.runs.events(rid, 0) if e.message_code == MessageCode.METRIC_MISSING]
+    assert [c["status"] for c in found] == ["not_evaluated"] * 2 and len(events) == 2, (found, events)
+    for c, (stage_id, job_id, detail) in zip(found, events):
+        (ev,) = c["evaluations"]
+        assert detail == ev["notes"][-1] and "초기 강성을 계산할 점이 모자랍니다" in detail
+        assert (stage_id, job_id) == ("tape_fit", f"{rid}.tape_fit.{c['candidate_id']}.dcb_1")
 
 
 def test_quality_notes_reach_the_result_summary_and_report(env, monkeypatch):

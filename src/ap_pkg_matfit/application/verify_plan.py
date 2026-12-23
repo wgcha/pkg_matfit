@@ -54,7 +54,7 @@ from .ports import (
 from .project_service import ProjectManifest, dataset_meta_path
 from .recipe_combos import combo_id, condition_method, linked_combo
 from .recipe_compiler import RecipeCompiler
-from .recipe_links import RECIPE_LINKS, link_for
+from .recipe_links import SnapshotKey, link_for, plan_link_snapshots, plan_order, snapshots_by_key
 from .registry import Registry
 
 SYNTHETIC_NOTE = "가상 시험 데이터: 이 솔버 실행 설정에서는 비교 안 함"
@@ -137,13 +137,9 @@ class VerifyPlan:
     def plan_hash(self) -> str:
         return content_hash(self)
 
-    def link_snapshots(self) -> dict[str, Any]:
-        """`RunPlan.link_snapshots`와 같은 규칙: 모델을 스냅샷에서 만드는 연결의 확정 스냅샷, 키 recipe_hash."""
-        out: dict[str, Any] = {}
-        for link in RECIPE_LINKS.all():
-            if link.plan_field:
-                out.update((r.recipe_hash, r) for r in getattr(self, link.plan_field, ()))
-        return out
+    def link_snapshots(self) -> dict[SnapshotKey, Any]:
+        """`RunPlan.link_snapshots`와 같은 규칙: 모델을 스냅샷에서 만드는 연결의 확정 스냅샷, 키 (recipe_id, recipe_hash)."""
+        return plan_link_snapshots(self)
 
     def variant(self, variant_id: str) -> VerifyVariantPlan:
         return next(v for v in self.variants if v.variant_id == variant_id)
@@ -474,7 +470,7 @@ class VerifyCompiler:
         cells: list[VerifyCellPlan] = []
         excluded: list[CellExclusion] = []
         plugin_refs: set[str] = {profile.solver_ref, study.material_model}
-        snaps: dict[str, RigRecipe] = {}
+        snaps: dict[SnapshotKey, RigRecipe] = {}
         for v in study.variants:
             vp, manifest, code, warnings = self._variant(v, study, profile)
             variants.append(vp)
@@ -490,12 +486,12 @@ class VerifyCompiler:
                     continue
                 cells.append(got)
                 plugin_refs.update(plan.plugin_refs)
-                snaps.update((r.recipe_hash, r) for r in plan.rig_recipes)
+                snaps.update(snapshots_by_key(plan.rig_recipes))
         return VerifyPlan(
             mode="verify", study_hash=study_hash(study), profile=profile, material_model_ref=study.material_model,
             variants=tuple(variants), cases=cases, cells=tuple(cells), excluded=tuple(excluded),
             plugin_refs=tuple(sorted(plugin_refs)), app_build=APP_BUILD,
-            rig_recipes=tuple(snaps[h] for h in sorted(snaps)))
+            rig_recipes=plan_order(snaps))
 
 
 def runnable_issues(plan: VerifyPlan) -> tuple[Issue, ...]:

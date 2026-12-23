@@ -344,10 +344,11 @@ class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
         return ChitPreview(draft, asm, mesh, ids, mesh.checks, scene, bool(mesh.ok), tuple(fixed),
                            chit_warnings(draft.chit, pkg))
 
-    def _confirm(self, draft: RigRecipeDraft, method_id: str) -> RigRecipe:
+    def _confirm(self, draft: RigRecipeDraft, method_id: str, *, latest: bool = True) -> RigRecipe:
         """조합 초안 → 불변 스냅샷 `test_recipes/<draft.recipe_id>/<h12>/`. method_id = 조합의 방법 ID(비면
-        INVALID_STATE — 방법 없는 확정본은 만들지 않는다, 계약 stage18d3 §5.1). 같은 해시 폴더가 있으면 쓰지 않고 그것을
-        반환. 동적 μd = 정적 μs는 비움(None)으로 확정한다(저장 경로와 같은 정규화, 단계 18 D2)."""
+        INVALID_STATE — 방법 없는 확정본은 만들지 않는다, 계약 stage18d3 §5.1). 같은 해시 폴더가 있으면 새로 쓰지 않고
+        그것을 반환하며 확정 목록만 맞춘다(`RecipeFolder.relist`, `latest` = 최신으로 옮길지). 동적 μd = 정적 μs는
+        비움(None)으로 확정한다(저장 경로와 같은 정규화, 단계 18 D2)."""
         if not method_id:
             msg = f"시험 레시피(방법) 없이 확정할 수 없다: {draft.recipe_id} — 시험 레시피(방법)와 PKG를 정해 확정한다(confirm_combo)"
             raise MatfitError(ErrorCode.INVALID_STATE, msg, issues=(Issue(ErrorCode.INVALID_STATE, "method_id", msg),))
@@ -367,7 +368,9 @@ class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
         h = recipe_hash(draft.rig, fixed_sha, pgh, draft.chit, preview.ids)
         base = snapshot_dir(recipe_id, h)
         if self._files.exists(f"{base}/recipe.json"):
-            return load_recipe(self._files, recipe_id, h)
+            old = load_recipe(self._files, recipe_id, h)
+            self.folder.relist(self._files, old, latest=latest)
+            return old
         fixed = _fixed_parts(rec, draft)
         recipe = RigRecipe(
             recipe_id=recipe_id, recipe_hash=h, rig=draft.rig, rig_fixed_sha256=fixed_sha,
@@ -482,10 +485,12 @@ class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
         """조합 확정 = `_confirm(RigRecipeDraft(combo_id, src.rig, p, src.chit, src.ids), m)`. src = source(예: S9) 또는
         방법. 방법으로 확정할 때는 2단계 CHIT 초안(`current_draft`)처럼 방법의 시험기 설정 사본을 지금 시험기 설정으로
         갱신해 확정하고, 바뀌었으면 확정 뒤 방법을 저장한다(시험기·지그 변수를 고친 뒤 재확정 = 새 확정본). 갱신할 수
-        없으면(시험기 없음 등) 그 오류(사유 포함). 검사 실패 → INVALID_INPUT / MESH_INVALID. 같은 해시면 쓰지 않는다."""
+        없으면(시험기 없음 등) 그 오류(사유 포함). 검사 실패 → INVALID_INPUT / MESH_INVALID. 같은 해시면 확정본을 새로
+        쓰지 않는다. 최신은 방법으로 마지막에 확정한 것이다(source로 확정하면 이미 있던 순서는 그대로)."""
         rid = combo_id(method_id, package_id)
         if source is not None:
-            return self._confirm(RigRecipeDraft(rid, source.rig, package_id, source.chit, source.ids), method_id)
+            return self._confirm(RigRecipeDraft(rid, source.rig, package_id, source.chit, source.ids), method_id,
+                                 latest=False)
         stored = self.method(method_id)
         src: RigMethod | None = None
         try:

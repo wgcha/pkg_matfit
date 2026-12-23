@@ -389,8 +389,9 @@ class TapeRecipeService(MethodStore[TapeMethod, TapeRecipe]):
 
     def confirm_combo(self, method_id: str, package_id: str, source: TapeStaticJig | None = None) -> TapeRecipe:
         """시편 하나 확정: 메쉬까지 만들어 검사하고 확정본을 쓴다. 지그 = `source`(S9) 또는 저장한 방법. 값 오류 →
-        INVALID_INPUT, 메쉬 검사 실패 → MESH_INVALID. 같은 값의 확정본이 있으면 쓰지 않고 그것을 돌려준다. 그 파일이 손상됐거나
-        메쉬가 그때와 다르면(프로그램이 바뀜) 새로 쓴다."""
+        INVALID_INPUT, 메쉬 검사 실패 → MESH_INVALID. 같은 값의 확정본이 있으면 새로 쓰지 않고 그것을 돌려주며, 확정 목록만
+        맞춘다(`RecipeFolder.relist`: 목록에서 빠졌으면 넣고, 방법으로 확정했으면 최신으로). 그 파일이 손상됐거나 메쉬가
+        그때와 다르면(프로그램이 바뀜) 새로 쓴다."""
         rid = combo_id(method_id, package_id)
         jig = source if source is not None else self.method(method_id).jig
         preview = self.generate(TapeMethod(method_id, jig), self._package(package_id))
@@ -404,6 +405,7 @@ class TapeRecipeService(MethodStore[TapeMethod, TapeRecipe]):
         except MatfitError:
             old = None
         if old is not None and old.mesh_fingerprint == recipe.mesh_fingerprint:
+            self.folder.relist(self._files, old, latest=source is None)
             return old
         self.folder.write_recipe(self._files, recipe)
         return recipe
