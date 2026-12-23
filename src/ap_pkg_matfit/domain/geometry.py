@@ -5,7 +5,7 @@ import dataclasses
 import math
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Iterable, Literal
 
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
@@ -111,6 +111,13 @@ IMPORTED_UNSUPPORTED_MSG = ("가져온 패키지(kind=imported)는 impact.chit@1
 TAPE_TESTS: tuple[str, ...] = ("tape.static@1",)
 TAPE_UNSUPPORTED_MSG = "테이프 시편은 이 시험에 쓸 수 없습니다 — PKG를 고르세요"
 TAPE_ONLY_MSG = "PKG는 이 시험에 쓸 수 없습니다 — 테이프 시편(DCB·ENF)을 고르세요"
+MIXED_PLAN_MSG = ("PKG 시험과 테이프 시험은 한 계획에 함께 넣을 수 없습니다(계획 하나는 PKG나 시편 하나만 해석합니다) — "
+                  "테이프 시험은 계획 파일을 따로 만드세요")
+
+
+def mixed_plan_text(test_ids: Iterable[str]) -> str:
+    """한 계획의 시험들에 PKG 시험과 테이프 시험이 섞였으면 안내 글, 아니면 빈 글."""
+    return MIXED_PLAN_MSG if len({t in TAPE_TESTS for t in test_ids}) > 1 else ""
 
 
 def package_test_issue(pkg: PackageSpec, test_id: str) -> Issue | None:

@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import yaml
 
-from ap_pkg_matfit.domain.geometry import package_test_issue
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS, mixed_plan_text, package_test_issue
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .recipe_combos import specimen_package
@@ -202,12 +202,15 @@ class StageModel:
         return out
 
     def issues(self) -> list[tuple[int, str]]:
-        """(행 번호, 메시지). 빈 ID·중복 ID·첫 행 병렬·Lock 참조 순서·같은 Wave 키 겹침·같은 Wave Lock 참조·manual인데
-        Lock 없음."""
+        """(행 번호, 메시지). PKG 시험과 테이프 시험이 섞임·빈 ID·중복 ID·첫 행 병렬·Lock 참조 순서·같은 Wave 키 겹침·같은
+        Wave Lock 참조·manual인데 Lock 없음."""
         out: list[tuple[int, str]] = []
         seen: dict[str, int] = {}
         waves = self.waves()
         lock_order = self.lock_order_issues()
+        if mixed := mixed_plan_text(r.test for r in self.rows):
+            first = self.rows[0].test in TAPE_TESTS
+            out.append((next(i for i, r in enumerate(self.rows) if (r.test in TAPE_TESTS) != first), mixed))
         for i, r in enumerate(self.rows):
             if i in lock_order:
                 out.append((i, lock_order[i]))

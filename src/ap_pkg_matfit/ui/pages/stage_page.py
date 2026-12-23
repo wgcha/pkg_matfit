@@ -28,7 +28,7 @@ from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.scatter_service import representative_tag
 from ap_pkg_matfit.application.tape_fit import tape_fit_for
 from ap_pkg_matfit.domain.errors import Issue
-from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_tape
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_tape, mixed_plan_text
 from ap_pkg_matfit.domain.labels import GATE_POLICY_KO, LOCK_MODE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
@@ -58,6 +58,7 @@ RUN_STAGE_LOCKED_TIP = ("앞 단계 확정값을 받는 단계는 따로 실행�
                         "돌리세요.")
 # 테이프 케이스의 판 항복 응력 확인 안내(`tape_plan._beam_warnings`, 컴파일러가 앞에 케이스를 붙인다)
 _YIELD_NOTE = re.compile(r"케이스 (\S+): 판의 최대 응력이 약 (\d+) MPa로 계산됩니다 — .*")
+SPLIT_HOW = "한 종류의 단계만 남기고 저장 경로를 새 이름으로 바꿔 저장하면 됩니다."      # PKG 시험과 테이프 시험을 나누는 방법
 ADAPTIVE_TIP = "첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄"
 
 
@@ -246,7 +247,9 @@ class StagePage(QWidget):
         role = "dynamic" if r.lock_from else "static"
         tape = r.test in TAPE_TESTS             # 테이프 단계에는 테이프 시편만, 다른 단계에는 PKG만
         target = self.recipe_package()
-        if tape and target not in spec_pkg_ids(cases, spec_pkg):    # 새 테이프 단계: 계획 대상이 아직 PKG다
+        plan_pkg = m.package(target) if m is not None and target else None
+        other = plan_pkg is not None and is_tape(plan_pkg) and not tape     # 테이프 계획에 더한 PKG 단계
+        if (tape or other) and target not in spec_pkg_ids(cases, spec_pkg):    # 새 테이프 단계: 계획 대상이 아직 PKG다
             target = next(iter(spec_pkg_ids([c for c in cases if c.case_id in r.cases] or cases, spec_pkg)), target)
         try:
             options = tuple(ps.fit_key_options(role, target))
@@ -301,7 +304,7 @@ class StagePage(QWidget):
         self._mark_dirty()
         self.mark_unknown_keys()
         if note:
-            self.message.setText(note + " — 저장하면 반영됩니다.")
+            self.message.setText(note if mixed_plan_text(r.test for r in self.model.rows) else note + " — 저장하면 반영됩니다.")
         return True
 
     def recipe_package(self) -> str | None:
@@ -318,11 +321,17 @@ class StagePage(QWidget):
         fn = getattr(getattr(self._app, "recipe_links", None), "plan_package", None)
         if not isinstance(pi, dict) or fn is None:
             return ""
+        if mixed := mixed_plan_text(r.test for r in self.model.rows):
+            return f"⚠ {mixed}. {SPLIT_HOW}"
         cases = tuple(c for r in self.model.rows for c in r.cases)
         old = pi.get("package")
         try:
-            if self._new_plan or not old:
-                pi["package"] = plan_target(self._app.project_service.load(), [r.test for r in self.model.rows], cases)
+            m = self._app.project_service.load()
+            tests = [r.test for r in self.model.rows]
+            target = m.package(old) if old else None
+            wrong = target is not None and bool(tests) and is_tape(target) != (tests[0] in TAPE_TESTS)    # 시험의 종류를 바꿨다
+            if self._new_plan or not old or wrong:
+                pi["package"] = plan_target(m, tests, cases) or old or ""
             pick = fn(cases)
         except Exception:  # noqa: BLE001 - 보조 동작: 실패하면 컴파일 검사가 알린다
             return ""
@@ -338,7 +347,7 @@ class StagePage(QWidget):
         pi["package"] = new
         if self._new_plan or not new:
             return ""
-        if not old:
+        if not old or pick.package_id is None:
             return f"계획 대상을 {new}(으)로 정했습니다"
         pkg = self._app.project_service.load().package(new)
         if pkg is not None and is_tape(pkg):
@@ -392,8 +401,14 @@ class StagePage(QWidget):
                     cache[role] = {}
             return cache[role]
 
+        try:
+            pkg = self._app.project_service.load().package(self.recipe_package() or "")
+        except Exception:  # noqa: BLE001 - 검사는 보조 표시
+            pkg = None
         out: dict[int, dict[str, str]] = {}
         for i, r in enumerate(self.model.rows):
+            if pkg is not None and is_tape(pkg) != (r.test in TAPE_TESTS):
+                continue                   # 계획 대상과 종류가 다른 단계(섞은 계획): 대상의 재료로 키를 볼 수 없다
             role = "dynamic" if r.lock_from else "static"
             o = opts(role)
             if not o:

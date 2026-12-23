@@ -11,7 +11,7 @@ from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
-from ap_pkg_matfit.domain.geometry import BLOCK_BEND_TESTS_MSG, PackageSpec, package_test_issue
+from ap_pkg_matfit.domain.geometry import BLOCK_BEND_TESTS_MSG, PackageSpec, mixed_plan_text, package_test_issue
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
@@ -246,6 +246,10 @@ class RecipeCompiler:
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe", "model_only", "verify"] = "recipe",
                 case_ids: Sequence[str] = ()) -> RunPlan:
+        if mixed := mixed_plan_text(st.test for st in recipe.stages):       # 대상이 하나로 정해지지 않아 나머지 검사는 뜻이 없다
+            self.warnings = ()
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 파일 {recipe.id} 컴파일 실패: {mixed}",
+                              issues=(Issue(ErrorCode.INVALID_INPUT, "stages", mixed),))
         issues: list[Issue] = []
         warnings: list[Issue] = []
         link_snaps: dict[str, dict[SnapshotKey, Any]] = {}     # 연결 종류 → 스냅샷 키 → 플랜에 실을 스냅샷

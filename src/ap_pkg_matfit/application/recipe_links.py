@@ -19,7 +19,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import package_test_issue
+from ap_pkg_matfit.domain.geometry import mixed_plan_text, package_test_issue
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
@@ -294,15 +294,16 @@ class PlanPackage:
     `cases` = PKG ID → 그 PKG로 확정한 레시피에 연결된 케이스(매니페스트 순서). 연결이 없는 케이스는 빠진다.
     package_id = 계획이 쓸 PKG: 연결 PKG가 하나이고 프로젝트에 있으면 그 ID, 여럿이면 함께 쓸 수 있을 때
     (`RecipeLink.by_materials` + 같은 재료 이름) 그 첫 PKG, 아니면 None(맞추지 않음).
-    message = 재료 이름이 달라 함께 쓸 수 없을 때의 안내 글. ""이면 부르는 쪽이 `cases`로 글을 만든다."""
+    message = 재료 이름이 다르거나 PKG 시험과 테이프 시험이 섞여 함께 쓸 수 없을 때의 안내 글. ""이면 부르는 쪽이 `cases`로
+    글을 만든다."""
     package_id: str | None
     cases: Mapping[str, tuple[str, ...]]
     message: str = ""
 
     @property
     def conflict(self) -> bool:
-        """연결 케이스들이 한 계획에 함께 쓸 수 없는 서로 다른 PKG로 확정됐다."""
-        return len(self.cases) > 1 and self.package_id is None
+        """케이스들을 한 계획에 함께 쓸 수 없다(서로 다른 PKG로 확정됐거나 PKG 시험과 테이프 시험이 섞였다)."""
+        return bool(self.message) or (len(self.cases) > 1 and self.package_id is None)
 
 
 def material_names(package: "PackageSpec") -> tuple[str, ...]:
@@ -340,6 +341,8 @@ def plan_package(env: LinkEnv, case_ids: Iterable[str]) -> PlanPackage:
         if pid:
             by.setdefault(pid, []).append(c.case_id)
             shareable = shareable and link.by_materials
+    if mixed := mixed_plan_text(c.test_id for c in env.project.cases if c.case_id in want):
+        return PlanPackage(None, MappingProxyType({k: tuple(v) for k, v in by.items()}), mixed)
     if len(by) > 1 and shareable:
         first, message = _shared_package(env.project, by)
         return PlanPackage(first, MappingProxyType({k: tuple(v) for k, v in by.items()}), message)

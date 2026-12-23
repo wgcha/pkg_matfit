@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from ap_pkg_matfit.domain.materials import ParameterSet
+from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.ui.pages.stage_page import C_TEST
 from tests.fixtures.chit_project import make_chit_project
 from tests.fixtures.tape_static import make_tape_project, measured, write_tape_recipe
 
@@ -138,3 +140,53 @@ def test_load_cell_being_edited_survives_the_refresh(make_window, tmp_path):
     r = next(i for i, c in enumerate(panel.loads.cases) if c.case_id == two)
     assert panel.loads.table.item(r, panel.loads.col["end_time"]).text() == "0.77"
     assert panel.load_save_btn.isEnabled() and [c.case_id for c in panel.loads.changed_cases()] == [two]
+
+
+# ---------------------------------------------------------------- PKG 시험과 테이프 시험을 섞은 계획
+def _add_stage(st, test: str) -> int:  # noqa: ANN001
+    st.add_btn.click()
+    row = st.table.rowCount() - 1
+    combo = st.table.cellWidget(row, C_TEST)
+    combo.setCurrentIndex(combo.findData(test))
+    return row
+
+
+def _mixed_project(tmp_path):  # noqa: ANN001, ANN202
+    """PKG 굽힘 케이스 하나와 확정한 테이프 케이스 둘."""
+    fx, app = make_tape_project(tmp_path)
+    app.project_service.add_case(CaseSpec("bend_1", "spec_a", "bending.3point@1", "jig.3pt.std@1", "front", None, "fit",
+                                          (("end_time", 0.015), ("velocity", 100.0))), join_stages=False)
+    return fx, app
+
+
+@pytest.mark.parametrize("first,second", [("bending.3point@1", "tape.static@1"), ("tape.static@1", "bending.3point@1")])
+def test_plan_mixing_tape_and_package_stages_says_to_split_it(make_window, tmp_path, first, second):
+    _fx, app = _mixed_project(tmp_path)
+    st = _go(make_window(app), "stage")
+    keys = {"bending.3point@1": ("emc.static_e",), "tape.static@1": ("tape.coh_t0",)}
+    for test in (first, second):
+        row = _add_stage(st, test)
+        dlg = st.picker_dialog(row)
+        offered = " ".join(dlg.key_list.item(i).text() for i in range(dlg.key_list.count()))
+        assert keys[test][0] in offered                                # 그 단계 대상의 변수가 나온다
+        dlg.reject()
+        st.apply_pick(row, st.model.rows[row].cases, keys[test])
+    assert "함께 넣을 수 없습니다" in st.message.text() and "계획 파일을 따로" in st.message.text()
+    assert "저장하면 반영" not in st.message.text()
+    assert not st.keys_warn.isVisible()
+    st.save_btn.click()
+    texts = [st.issue_table.item(r, 1).text() for r in range(st.issue_table.rowCount())]
+    assert len(texts) == 1 and "PKG 시험과 테이프 시험은 한 계획에" in texts[0]
+    # 한쪽을 지우면 남은 단계만으로 다시 쓸 수 있는 계획이 된다
+    st.table.selectRow(0)
+    st.remove_btn.click()
+    st.save_btn.click()
+    assert st.recipe_package() == ("dcb" if second.startswith("tape") else "pkg_a")
+    assert "함께 넣을 수 없습니다" not in st.message.text() + st.result_label.text()
+
+
+def test_plan_package_reports_the_mix_before_comparing_targets(tmp_path):
+    _fx, app = _mixed_project(tmp_path)
+    pick = app.recipe_links.plan_package(("bend_1", "dcb_1"))
+    assert pick.package_id is None and pick.conflict and "계획 파일을 따로" in pick.message
+    assert not app.recipe_links.plan_package(("dcb_1", "enf_1")).conflict
