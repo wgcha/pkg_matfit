@@ -10,13 +10,13 @@
 - **목적:** 패키지(PKG) 3점 굽힘 및 소형 충격 시험 데이터를 기반으로 LS-DYNA 솔버와 연동하여 재료 물성(탄소성 `*MAT_024` 및 파손 `*MAT_ADD_EROSION`)을 자동으로 역추정하는 독립형 GUI 워크벤치.
 - **실행 환경:**
   - OS: Windows 10/11 x64
-  - 언어/런타임: Python 3.11 (`C:\Users\wangi.cha\Documents\GitHub\pkg_matfit\.venv`)
+  - 언어/런타임: Python 3.11 (설치 폴더의 `.venv`)
   - GUI 프레임워크: PySide6 (Qt for Python), Matplotlib
   - 표준 고정 단위계: **`ton-mm-s-N-MPa-mJ`** (설계 원칙상 절대 변경 불가)
   - 로컬 솔버: LS-DYNA R16 MPP (Intel MPI 2코어 기반, `dyna/run_lsdyna_mpp.bat` 연계)
 - **주요 저장소 위치:**
-  - 로컬 작업 경로: `C:\Users\wangi.cha\Documents\GitHub\pkg_matfit`
-  - 원격 사내 GitHub: `https://github.sec.samsung.net/wangi-cha/pkg_matfit.git` (`origin/main`)
+  - 로컬 작업 경로: 사내 PC의 작업 폴더(경로는 공개 저장소에 적지 않음)
+  - 원격: 사내 GitHub 저장소의 `origin/main`(주소는 공개 저장소에 적지 않음)
 
 ---
 
