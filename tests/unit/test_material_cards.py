@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -87,6 +89,36 @@ def test_format_field_numbers():
         with pytest.raises(MatfitError) as e:
             format_field(bad)
         assert e.value.code == ErrorCode.CARD_INVALID
+
+
+def _plain_form(v: float) -> str | None:
+    """지수 표기를 더하기 전의 규칙: 유효숫자 7자리부터 줄인 `g` 표기(안 되면 None)."""
+    for p in range(7, 0, -1):
+        s = f"{v:.{p}g}"
+        if "e" in s:
+            mant, exp = s.split("e")
+            s = f"{mant}e{int(exp)}"
+        elif "." not in s and len(s) <= 8:
+            s += ".0"
+        if len(s) <= 10 and abs(float(s) - v) <= 1e-4 * abs(v):
+            return s.rjust(10)
+    return None
+
+
+def test_format_field_covers_the_working_range_without_changing_old_text():
+    assert format_field(-1.7516e-4) == "-1.7516e-4" and format_field(-1.23456e-10) == "-12346e-14"
+    rng = random.Random(26)
+    new = 0
+    for _ in range(20_000):
+        v = rng.choice((1, -1)) * 10 ** rng.uniform(-12, 12)
+        s, old = format_field(v), _plain_form(v)
+        assert len(s) == 10 and abs(float(s) - v) <= 1e-4 * abs(v), v
+        assert old is None or s == old, v
+        new += old is None
+    assert 0 < new < 4_000
+    for bad in (-1.23456e-100, -1.23456e300):
+        with pytest.raises(MatfitError):
+            format_field(bad)
 
 
 def test_mid_range_and_duplicates_rejected():

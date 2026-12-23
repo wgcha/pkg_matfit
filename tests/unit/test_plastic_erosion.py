@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from ap_pkg_matfit.domain.cohesive import COH_PARAMS
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
@@ -17,7 +18,8 @@ def test_parameter_table_and_roles():
     specs = {s.name: s for s in PlasticErosion().parameters()}
     assert list(specs) == ["rho", "nu", "static_e", "sigma_y", "etan", "dynamic_e", "tens_stress",
                            "tens_strain", "comp_pressure", "comp_strain", "swift_k", "swift_e0", "swift_n",
-                           "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max"]
+                           "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max", *COH_PARAMS]
+    specs = {n: s for n, s in specs.items() if n not in COH_PARAMS}       # 점착 요소: test_cohesive_material
     assert {n for n, s in specs.items() if s.role == "fixed"} == {"rho", "nu", "curve_eps_max"}
     assert {n for n, s in specs.items() if s.role == "static"} == {
         "static_e", "sigma_y", "etan", "swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight"}

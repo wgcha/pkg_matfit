@@ -14,6 +14,7 @@ import math
 from dataclasses import replace
 from typing import Iterable, Mapping, Sequence
 
+from ap_pkg_matfit.domain.cohesive import uses_param
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec
 from ap_pkg_matfit.domain.knowledge.catalog import Family, Pair, parse_relation
@@ -234,6 +235,9 @@ class MaterialAdvisor:
             if spec is None:
                 raise MatfitError(ErrorCode.INVALID_INPUT, f"{material}: 모르는 재료 파라미터 {p}",
                                   detail=(("param", p),))
+            if not uses_param(inp.mode, p):
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"{material}.{p}: 이 층 재료 모드({inp.mode})에는 없는 "
+                                                           "파라미터입니다", detail=(("param", p),))
             if not math.isfinite(v):
                 raise MatfitError(ErrorCode.INVALID_INPUT, f"{material}.{p}: 값은 유한한 수여야 합니다",
                                   detail=(("param", p),))
