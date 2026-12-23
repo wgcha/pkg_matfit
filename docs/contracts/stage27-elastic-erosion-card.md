@@ -159,9 +159,32 @@
 
 범위 밖: 새 재료 모드(`elastic_erosion`) 추가, `*MAT_024` 외 소성 키워드·`*MAT_240` 값 카드 판독, ADD_EROSION의 다른 기준(EFFEPS·SIGVM 등) 매핑, 이미 원본으로 연결한 PKG의 자동 다시 적용(해시 불변 요구), 발행 카드 형식 변경, 에이전트 도구.
 
-미결 질문(권장 기본값으로 구현):
+미결 질문(권장 기본값으로 구현 — 2026-12-23 결정은 §7):
 1. **발행 카드의 E는 동적 E가 있으면 동적 E다**(`mat_export`가 `resolve` 기본 rate "dynamic"). 그 카드를 등록해 적용하면 `static_e` = 동적 E가 되어 다음 굽힘 최적화 초기값이 동적 값에서 시작한다(MAT_024 값 카드도 같은 기존 규칙). 권장: 이 PR은 단계 18 규칙(`e → static_e`) 유지, 도움말 한 줄도 넣지 않음. 따로 PR에서 발행 카드에 `$# matfit-e <mid> static_e=… dynamic_e=…` 주석 줄(점착 요소 `$# matfit-coh`과 같은 방식)을 남기고 판독기가 되돌리게 한다.
 2. **이미 원본 카드로 연결한 PKG 안내**: 권장: 화면 변경 없이 업데이트 이력·도움말에 "다시 [적용]" 한 줄만(§3.6). 자동 전환은 하지 않는다(계획·덱 불변).
 3. **1. 환경 종류 글**: 권장 "탄성+파단"(층 모델 이름 "탄소성+파단(요소 삭제)"과 짝). 층 모델 칸은 "자동" 그대로 둔다.
 
 위험: 예전 버전과 라이브러리 공유(§4.4), auto 재료에 사용자가 `sigma_y`를 더하면 탄소성으로 바뀜(수정됨으로 보임), 예전 원본 연결 PKG는 다시 적용 전까지 원본(§4.2).
+
+## 7. 결정 (2026-12-23)
+
+§6 미결 질문의 결정. 1은 권장안(따로 PR)과 달리 **이 PR에서** 한다 — 사용자 요청 "초기값 반영"의 핵심이 "다음 최적화가 피팅 값에서 출발"이고, 발행 카드의 E는 동적 E라 카드만으로는 정적 E를 알 수 없기 때문이다.
+
+1. **승인 최적화에서 등록한 값 카드는 정적·동적 E를 모두 보관한다.** 발행 `material.k` 바이트는 바꾸지 않는다(E 하나, 동적 E가 있으면 동적 E). 대신:
+   - `card.json`에 선택 필드 `fit_values: {파라미터: 값}`(재료 키 접두사 없음, values와 같은 형식). 비면 쓰지 않는다 → 예전 항목·가져온 항목의 바이트 그대로. `CardEntry.fit_values`(기본 빈 값), `CardEntry.initial_values` = 값 카드면 확인된 `fit_values`, 없으면 카드 `values`(원본 카드는 빈 값).
+   - 키 = 그 재료의 승인 물성 중 **카드에 쓰이는 키(판독 values의 키) + `dynamic_e`**(예: 탄성 + 침식 = rho·nu·static_e·dynamic_e·침식 키, MAT_024 경화식 = rho·nu·static_e·dynamic_e·경화식 계수). 재료 키 = 카드 제목(발행 카드 제목 = 재료 키).
+   - 확인 규칙(`MaterialCardLibrary.fit_problem`, card.json 값을 card.k로 다시 확인하는 기존 규칙과 같은 뜻): 값 카드이고, 키가 위 범위 안이고, `fit_values`를 카드 mode로 재료 모델 `resolve`(발행과 같은 rate 기본 dynamic) → 발행·최적화와 같은 인코더(`Mat024ErosionEncoder`, 같은 MID·제목) → 판독기 정규화한 카드 텍스트가 `card.k`와 **같아야** 쓴다. 아니면 그 항목을 읽을 때(메모리) `fit_values`를 버리고 카드 값으로 돌아가며 판정 근거 끝에 `"최적화 결과 값(fit_values)을 쓰지 않음: <이유>"`를 붙인다(디스크는 읽기만으로 바꾸지 않음, `card_files`의 사본 card.json = 확인한 항목 바이트). card.json 형식 오류(NaN 등)는 지금처럼 "card.json 손상".
+   - 한계: 동적 E가 있으면 카드의 E = 동적 E라 정적 E는 card.k로 가려낼 수 없다(재료 모델 범위 검사만). 원본 카드나 인코더가 없는 라이브러리는 `fit_values`를 쓰지 않는다.
+   - `card_id`는 지금처럼 `card.k` 내용 ID다(`fit_values`는 ID·sha 밖). 같은 `card.k`를 다른 실행에서 다시 등록하면 **처음 보관한 `fit_values`를 그대로 둔다**(이름·메모·출처도 유지). 기존 항목에 `fit_values`가 없었으면(파일로 먼저 가져옴, 예전 버전 등록) 등록할 때 더한다. 6 › 등록 성공 글은 다른 출처(가져오기·다른 실행)로 이미 있던 항목 이름 뒤에 `" (이미 있음)"`을 붙인다.
+   - 흐름: `ApprovalService.approved_card`가 발행 매니페스트에 든 `publish/approved_material.json`(그 sha로 읽음, 같은 결정·지금 결과)의 파라미터를 `ApprovedCard.fit_values`로 돌려주고(못 읽으면 빈 값 — 등록은 카드 값만으로 계속), 화면이 `register_approved(data, run_id, fit_values)`로 넘긴다. `register_approved`는 값 카드마다 위 키를 골라 확인한 것만 보관한다.
+   - 적용: `apply_material_card`·가상검증 `apply_card_values`·연결 `edited` 비교·PKG 표(`CardInfo.from_entry`)·1. 환경 값 표가 `initial_values`를 쓴다 → `static_e` = 피팅 정적 E, `dynamic_e` = 피팅 동적 E, 피팅 키는 그 값을 초기값(`has_baseline`)으로 사유 없이 나온다. `fit_values`가 없는 카드(파일로 가져온 카드)는 지금처럼 E 하나(`static_e`). MAT_024 값 카드도 같은 필드·같은 확인이다.
+2. 이미 원본 카드로 연결한 PKG: 자동 전환 없음(계획·덱 불변, §4.2). 도움말(`CardPickDialog.table`)과 업데이트 이력에 "다시 [적용]" 한 줄.
+3. 1. 환경 종류 글 = **"값을 읽은 카드 · 탄성+파단"**(`material_cards_page.ELASTIC_EROSION_KIND`), 층 모델 칸은 "자동" 그대로. 위임 지시문은 "탄성+침식"이라고 적었지만 같은 줄의 근거("기존 종류 글과 맞춤")와 화면 용어(단계 23: EROSION → '파단', 층 모델 '탄소성+파단(요소 삭제)', 재료 표 '인장 파단변형률')·§6 권장안에 따라 '파단'으로 했다(상수 하나라 바꾸기 쉽다).
+
+## 8. § 보완(구현에서 정한 것 — 코드 기준)
+
+- §4.3 "새 필드 없음"은 결정 1 때문에 둘이 생겼다: `CardEntry.fit_values`(card.json에 비면 안 씀 — 예전 바이트 그대로)와 `ApprovedCard.fit_values`(저장하지 않는 반환 값). 매니페스트·계획·덱·발행 파일·`MaterialCardLink`·`RunPlan` 스키마는 그대로다. `MaterialCardLibrary(…, encoder=None)` 선택 인자(bootstrap이 `Mat024ErosionEncoder`를 넘긴다).
+- §3.7 "바꾸지 않는 것" 중 결정 1로 고친 곳: `project_service`(적용 값·edited 비교 = `initial_values`, 적용 전 이름 검사에 fit_values 포함), `report_page`(fit_values 전달·"(이미 있음)"), `material_cards_page`(`CardInfo.from_entry`·값 표 = `initial_values`, 판정 근거 끝 "적용 값 = 승인한 최적화 결과(정적 E·동적 E 따로).")·CLI `cards show`("최적화 결과(적용 값)" 줄). `material_table`·`model_page` 코드는 그대로다.
+- §3.5 `card_source`: 온전한 사본이 있으면 사본 항목 전체를 쓰되 숨김 표시(`hidden`)만 라이브러리 상태를 따른다(계획에 들어가지 않는 "숨긴 카드" 경고 — 단계 19 시험 그대로).
+- §4.1 `_rejudge`는 단위계가 이 프로그램 단위계가 아닌 항목도 건너뛴다. 읽을 때 순서 = `_rejudge` → `_check_fit`(`MaterialCardLibrary._load`가 (저장된 항목, 쓸 항목)을 돌려 `card_files`가 사본 바이트를 고른다).
+- §5 시험 파일: 단위 판정·왕복은 `tests/unit/test_elastic_erosion_reader.py`(통합 시험과 같은 파일 이름이면 pytest 모듈 이름이 부딪힌다), 통합 `tests/integration/test_elastic_erosion_card.py`(다시 판정·적용·예전 원본 연결·가상검증·결정 1), 화면 `tests/ui/test_elastic_erosion_ui.py`. §5.2-2 Mock 끝-끝은 데모 합성 데이터 참값과 같은 ρ·ν·인장 파단변형률의 합성 카드로 정적 단계 `emc.static_e`만 탐색한다(카드 값이 참값과 다르면 4회 탐색으로는 합격 기준 미달로 멈춘다). 데모 프로젝트는 `emc.static_e`에 사용자 지정 범위가 있어 그 키의 범위 출처는 manual이다(침식 키는 auto).

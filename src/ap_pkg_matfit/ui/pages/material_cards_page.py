@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 from ap_pkg_matfit.application.material_card_library import LIBRARY_DAMAGED, card_curves
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.material_cards import ELASTIC_EROSION_MODE
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.view_models import describe_error
 
@@ -36,6 +37,8 @@ PICK_COLUMNS = ("이름", "키워드", "종류")
 PICK_EMPTY_TEXT = "라이브러리에 카드가 없습니다. [라이브러리 열기]에서 .k를 가져오세요."
 I_CHECK, I_MID, I_KW, I_TITLE, I_BUNDLE, I_VERDICT, I_NAME = range(7)
 HARDENING_KEYS = ("swift_k", "hs_sat")
+# 탄성 + 침식 값 카드(mode auto)의 종류 글(단계 27 결정 3: 층 재료 모델 이름 '탄소성+파단(요소 삭제)'과 짝)
+ELASTIC_EROSION_KIND = "탄성+파단"
 VALUE_USE = "최적화: 초기값·피팅 가능"
 # 승인 최적화에서 등록한 값 카드(card.json fit_values): 적용 값이 카드 한 장의 E가 아니라 피팅 값 전체(단계 27 결정 1)
 FIT_NOTE = "적용 값 = 승인한 최적화 결과(정적 E·동적 E 따로)."
@@ -71,9 +74,11 @@ def short_keyword(keyword: str) -> str:
 
 
 def value_kind(mode: str | None, values: Mapping[str, float]) -> str:
-    """값 카드 종류: 탄성 · 이선형 · 경화식."""
+    """값 카드 종류: 탄성 · 탄성+파단(탄성 + 침식 카드, mode auto — 단계 27) · 이선형 · 경화식."""
     if mode == "elastic":
         return "탄성"
+    if mode == ELASTIC_EROSION_MODE:
+        return ELASTIC_EROSION_KIND
     return "경화식" if any(k in values for k in HARDENING_KEYS) else "이선형"
 
 
@@ -84,7 +89,7 @@ def kind_text(kind: str, mode: str | None = None, values: Mapping[str, float] | 
 def list_keyword(entry: Any) -> str:
     """목록 '키워드' 칸: 번호 + 묶음 요약(ADD_EROSION·곡선/표 수)."""
     text = short_keyword(entry.keyword)
-    if entry.mode == "plastic_erosion":
+    if entry.mode in ("plastic_erosion", ELASTIC_EROSION_MODE):
         text += " + ADD_EROSION"
     if entry.kind == "raw" and entry.curves:
         text += f" · 곡선·표 {len(entry.curves)}"
