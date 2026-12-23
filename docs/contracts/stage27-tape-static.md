@@ -243,6 +243,7 @@ A부 완료 기준: 위 시험 + 기존 전체 시험 + `test_layering.py` 통�
 - **Mock**: `tape_beam.beam_curve`를 그대로 응답으로 쓴다(채널 이름이 같아 읽는 쪽은 그대로). 목적함수 `tape_static_v1`(stiffness·max_load·absorbed_energy 가중 1씩, `r2_weight` 0.5, `stiffness_fraction` 0.5)과 게이트 `tape_static_qualification_v1`을 새 파일로 더한다. `feature_value`를 부르는 다른 곳(`verify_run` 245, `pipeline` 452, `fit_advisor` 283, `virtual_test_service` 207·305)에 curve를 넘긴다.
 - **피팅 키**: `fit_key_options`·`fit_advise`가 `identify` 결과를 사유로 보이고, 정할 수 없는 계수는 기본 체크하지 않는다(막지는 않음). 데이터가 있으면 [초기값 추정]으로 `estimate` 값을 제안하고 사람이 적용한다.
 - **MCP**: 시험 레시피 읽기(R0)·지그와 조건 고치기(R1), 확정은 기존 정책대로. 도구를 더하므로 `TOOLSET_VERSION`과 스냅숏을 올리고 도구 수 상한(단계 20)을 병합 시점에 다시 센다.
+- **연한 점착제의 모드 II**: ENF로 정할 수 없으면 T3의 듀폰 면내 시험에서 속도 값을 낮춘 케이스로 정한다(2026-12-23 사용자 결정, 저속용 시험을 따로 만들지 않음). 저속 케이스는 속도 항을 끄고 §4의 준정적 하중 시간으로 풀어 정적 단계에서 피팅한다(실제 저속 시간 그대로는 스텝이 너무 많다). 그때까지 화면은 "정할 수 없음"으로 알리고 입력값을 쓴다.
 - **GPU 차단**: 컴파일에서 `solver_mode == "gpu"`면 오류("테이프 요소는 GPU Dyna가 지원하지 않는다 — LS-DYNA 프로필을 고른다"), 덱 작성기에서 한 번 더. GPU 뒤 LS-DYNA 확인 경로(`run_service.py` 216, `agent_policy.py` 248)는 테이프 시험에 열지 않는다.
 - **결과**: `output.py`의 `_extra_flags`에 에너지 점검을 잇는다(테이프 시험만 — 기존 결과 플래그 불변). 확정(예전 Lock) 뒤 T3에서 속도 항만 피팅한다.
 - 템플릿 1개(DCB+ENF, Mock으로 바로 실행), 도움말 yaml(시편·지그 용어, "정할 수 없음"의 뜻), 화면 갈무리.
