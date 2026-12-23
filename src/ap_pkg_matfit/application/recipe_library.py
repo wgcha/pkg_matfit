@@ -212,6 +212,28 @@ class RecipeLibraryService:
         k, _svc = self._kind(kind)
         return tuple(p.package_id for p in self._projects.load().packages if k.supports(p))
 
+    def kinds(self) -> tuple[str, ...]:
+        """라이브러리를 쓰는 시험 종류(어댑터와 확정 서비스가 모두 있는 것, 등록 순서)."""
+        return tuple(k.kind for k in self._kinds.all() if self._links.service(k.kind) is not None)
+
+    def rig_ids(self, kind: str) -> tuple[str, ...]:
+        """이 종류를 불러올 때 고를 수 있는 시험기 ID. 시험기를 쓰지 않는 종류는 빈 목록."""
+        k, _svc = self._kind(kind)
+        if type(k).rig is RecipeLibraryKind.rig:
+            return ()
+        return tuple(r.model.rig_id for r in self._rigs.list())
+
+    def method_rig_id(self, kind: str, method_id: str) -> str | None:
+        """저장된 방법이 쓰는 시험기 ID(시험기를 쓰지 않는 종류는 None)."""
+        k, svc = self._kind(kind)
+        rig = k.rig(svc.method(method_id))
+        return rig.rig_id if rig is not None else None
+
+    def method_statuses(self, kind: str) -> tuple[tuple[str, LibraryStatus], ...]:
+        """라이브러리를 참조하는 방법마다 (방법 ID, `status`). 숨겼거나 이 PC에 없는 레시피를 참조해도 나온다."""
+        _k, svc = self._kind(kind)
+        return tuple((mid, self.status(kind, mid)) for mid, m in _methods(svc) if parse_ref(m.library_ref) is not None)
+
     # -------------------------------------------------------------- 불러오기
 
     def plan_load(self, kind: str, picks: Sequence[LoadPick], package_ids: Sequence[str],

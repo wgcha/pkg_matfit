@@ -31,6 +31,8 @@ A2_TOOLS = {
 # 단계 22 K5(§9.1, since 0.6.0): 재료 지식 도구 → (등급, core). R0 3·R1 1 = 4
 K5_TOOLS = {"material_knowledge": (Tier.R0, False), "fit_advise": (Tier.R0, False),
             "plausibility_check": (Tier.R0, True), "material_propose": (Tier.R1, True)}
+# 단계 25 §10(since 0.7.0): 시험 레시피 라이브러리 도구 → (등급, core)
+LIBRARY_TOOLS = {"recipe_library_list": (Tier.R0, False), "recipe_library_load": (Tier.R1, False)}
 # 기대 해시(H)가 필수인 A2 도구 — project.json에 의존하는 쓰기 도구(§9.3.1 "해시" 열)
 A2_HASH = {"package_patch", "case_set", "bounds_set", "plan_draft", "data_import", "scatter_make_cases",
            "combo_confirm", "run_submit", "run_continue", "verify_submit"}
@@ -48,8 +50,8 @@ OK = {"type": "object", "additionalProperties": False, "required": ["run_id"],
 def test_all_registered_tools_pass_subset_rules():
     reg = build_toolset()
     names = {s.name for s in reg.specs()}
-    assert names == A1_TOOLS | set(A3_TOOLS) | PROGRAM_TOOLS | set(A2_TOOLS) | set(K5_TOOLS)
-    assert TOOLSET_VERSION == "0.6.0" and len(names) == 46 and len(A2_TOOLS) == 25
+    assert names == A1_TOOLS | set(A3_TOOLS) | PROGRAM_TOOLS | set(A2_TOOLS) | set(K5_TOOLS) | set(LIBRARY_TOOLS)
+    assert TOOLSET_VERSION == "0.7.0" and len(names) == 48 and len(A2_TOOLS) == 25
     assert sorted(t.name for t, _c in A2_TOOLS.values()) == sorted(["R0"] * 10 + ["R1"] * 8 + ["R2"] * 7)
     for s in reg.specs():
         assert schema_issues(s.input_schema) == (), s.name
@@ -67,6 +69,9 @@ def test_all_registered_tools_pass_subset_rules():
             assert (s.tier, s.core) == K5_TOOLS[s.name] and s.since == "0.6.0" and s.deprecated_by is None, s.name
             assert "expected_manifest_hash" not in s.input_schema["properties"], s.name     # 프로젝트를 쓰지 않는다
             assert "approval_id" not in req and len(s.name) <= 50
+        elif s.name in LIBRARY_TOOLS:
+            assert (s.tier, s.core) == LIBRARY_TOOLS[s.name] and s.since == "0.7.0" and s.deprecated_by is None, s.name
+            assert ("expected_manifest_hash" in s.input_schema["required"]) == (s.tier == Tier.R1), s.name
         else:
             assert s.tier == A3_TOOLS[s.name] and s.since == "0.2.0" and s.deprecated_by is None
         assert all(h in names for hs in s.hints.values() for h in hs), s.name
