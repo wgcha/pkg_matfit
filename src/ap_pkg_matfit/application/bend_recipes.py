@@ -124,6 +124,8 @@ class BendMethod:
     friction_dynamic: float | None = field(default=None, metadata=_OMIT)
     friction_decay: float = field(default=0.0, metadata=_OMIT)
     note: str = field(default="", metadata=_OMIT)
+    # 시험 레시피 라이브러리 버전 참조 `<recipe_id>@<rev>:<sha 앞 12자>`(단계 25). 확정 해시·조합 상태에 들어가지 않는다
+    library_ref: str = field(default="", metadata=_OMIT)
 
 
 def bend_recipe_hash(package_geometry_hash_: str, mesh_spec_hash: str, setup_hashes: Sequence[str]) -> str:
@@ -525,8 +527,28 @@ class BendRecipeService:
                 combo_id(method_id, p)
             except MatfitError as e:
                 issues.append(Issue(e.code, f"applies_to.{p}", e.message))
-            issues += self._geometry_issues(m, pkg)
+            issues += self.package_issues(m, pkg)
         return tuple(issues)
+
+    def package_issues(self, method: BendMethod, package: "PackageSpec") -> tuple[Issue, ...]:
+        """저장하지 않은 방법 × PKG 치수 검사(메쉬 없이, 쓰기 없음): 조건마다 지그·span·스팬 이동이 그 PKG에 맞는지.
+        오류·경고, path applies_to.<p>.conditions.<key>."""
+        out: list[Issue] = []
+        p = package.package_id
+        if package.kind != "layered" and method.test_id not in IMPORTED_TESTS:
+            return (Issue(ErrorCode.INVALID_INPUT, f"applies_to.{p}", f"PKG {p}: {IMPORTED_UNSUPPORTED_MSG}"),)
+        test = self._registry.get("test", method.test_id)
+        for key in dict.fromkeys(c.key for c in method.conditions):
+            try:
+                setup = test.setup(condition_case(method, key))  # type: ignore[attr-defined]
+            except MatfitError:
+                continue                    # 구조 검사가 이미 알린다
+            path = f"applies_to.{p}.conditions.{key}.geometry"
+            out += [Issue(i.code, f"{path}.{i.path}", f"PKG {p} 조건 {key}: {i.message}")
+                    for i in validate_setup(package, setup)]
+            out += [Issue(ErrorCode.INVALID_INPUT, f"{path}.{i.path}", f"PKG {p} 조건 {key}: {i.message}", "warning")
+                    for i in setup_warnings(package, setup)]
+        return tuple(out)
 
     def combo_status(self, method_id: str, package_id: str) -> ComboStatus:
         """조합 상태(메쉬 없이): expected = bend_recipe_hash(지금 PKG 형상, 방법 메쉬 설정, 방법 조건 setup).
@@ -582,7 +604,7 @@ class BendRecipeService:
         bad = [i for i in self._structure_issues(m) if i.severity == "error"]
         if not m.conditions:
             bad.append(Issue(ErrorCode.INVALID_INPUT, "conditions", f"시험 레시피 {method_id}에 조건이 없다"))
-        bad += [i for i in self._geometry_issues(m, pkg) if i.severity == "error"]
+        bad += [i for i in self.package_issues(m, pkg) if i.severity == "error"]
         if bad:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"조합 {rid} 확정 불가 ({len(bad)}건): {bad[0].message}",
                               issues=tuple(bad))
@@ -814,22 +836,3 @@ class BendRecipeService:
                 issues += [dataclasses.replace(i, message=f"조건 {c.key}: {i.message}")
                            for i in friction_issues(*condition_friction(m, c), fpath)]
         return issues
-
-    def _geometry_issues(self, m: BendMethod, pkg: "PackageSpec") -> list[Issue]:
-        """조건마다 지그·span·스팬 이동이 그 PKG에 맞는지(메쉬 없이). 오류·경고, path applies_to.<p>.conditions.<key>."""
-        out: list[Issue] = []
-        p = pkg.package_id
-        if pkg.kind != "layered" and m.test_id not in IMPORTED_TESTS:
-            return [Issue(ErrorCode.INVALID_INPUT, f"applies_to.{p}", f"PKG {p}: {IMPORTED_UNSUPPORTED_MSG}")]
-        test = self._registry.get("test", m.test_id)
-        for key in dict.fromkeys(c.key for c in m.conditions):
-            try:
-                setup = test.setup(condition_case(m, key))  # type: ignore[attr-defined]
-            except MatfitError:
-                continue                    # 구조 검사가 이미 알린다
-            path = f"applies_to.{p}.conditions.{key}.geometry"
-            out += [Issue(i.code, f"{path}.{i.path}", f"PKG {p} 조건 {key}: {i.message}")
-                    for i in validate_setup(pkg, setup)]
-            out += [Issue(ErrorCode.INVALID_INPUT, f"{path}.{i.path}", f"PKG {p} 조건 {key}: {i.message}", "warning")
-                    for i in setup_warnings(pkg, setup)]
-        return out

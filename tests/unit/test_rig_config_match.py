@@ -1,0 +1,250 @@
+"""시험기 설정 맞춤(`ProjectRigs.match_config`·`apply_config`·`add_variant`, 계약 stage25 §6)과 같은 원본 찾기. 대역 시험기와
+골격 시험기만 쓴다."""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+import ap_pkg_matfit
+from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs
+from ap_pkg_matfit.application.rig_service import RigService
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.recipe_library import ValueChange
+from ap_pkg_matfit.domain.rig import RigConfig
+from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO
+
+STANDIN = Path(ap_pkg_matfit.__file__).parent / "resources" / "rigs" / "chit_standin" / "rig.k"
+FULL_RIG = Path(__file__).resolve().parents[1] / "fixtures" / "lsdyna" / "chit_rig_skeleton10.k"
+SID = "chit_standin"
+
+
+class Env:
+    def __init__(self, tmp: Path) -> None:
+        self.io = LsDynaRigIO()
+        self.lib_root, self.proj = tmp / "lib", tmp / "proj"
+        for d in (self.lib_root, self.proj):
+            d.mkdir()
+        self.lib = FixtureLibrary(LocalProjectFiles(self.lib_root), self.io)
+        self.lib.ensure_builtin(SID, STANDIN)
+        self.rigs = ProjectRigs(LocalProjectFiles(self.proj), self.io, self.lib)
+
+    def snapshot(self) -> dict[str, bytes]:
+        return {str(p.relative_to(r.parent)): p.read_bytes() for r in (self.lib_root, self.proj)
+                for p in sorted(r.rglob("*")) if p.is_file()}
+
+
+@pytest.fixture()
+def env(tmp_path):
+    return Env(tmp_path)
+
+
+def _spare(cfg: RigConfig) -> int:
+    """장착 파트도 하중 센서도 아닌 fixed 파트."""
+    return next(p for p, r in cfg.roles
+                if r == "fixed" and p not in (cfg.interface.mount_pid, cfg.interface.force.entity_id))
+
+
+def _flip(cfg: RigConfig) -> RigConfig:
+    """역할 하나(고정 → 제외)와 하중 부호를 바꾼 설정."""
+    pid = _spare(cfg)
+    ifc = replace(cfg.interface, force=replace(cfg.interface.force, sign=-cfg.interface.force.sign))
+    return replace(cfg, roles=tuple((p, "drop" if p == pid else r) for p, r in cfg.roles), interface=ifc)
+
+
+def _bump(cfg: RigConfig, dz: float) -> RigConfig:
+    x, y, z = cfg.interface.mount_center
+    return replace(cfg, interface=replace(cfg.interface, mount_center=(x, y, z + dz)))
+
+
+def _raises(code: ErrorCode, fn) -> MatfitError:  # noqa: ANN001
+    with pytest.raises(MatfitError) as e:
+        fn()
+    assert e.value.code == code
+    return e.value
+
+
+# ---------------------------------------------------------------- 판정
+
+def test_match_same_apply_conflict_missing_without_writing(env):
+    cur = env.rigs.get(SID).config
+    want = _flip(cur)
+    before = env.snapshot()
+    m = env.rigs.match_config(cur, {SID})
+    assert (m.action, m.rig_id, m.current, m.changes) == ("same", SID, cur, ())     # 다른 곳에서 써도 같으면 그대로
+    m = env.rigs.match_config(want, ())
+    sign = cur.interface.force.sign
+    assert (m.action, m.rig_id, m.current) == ("apply", SID, cur)
+    assert m.changes == (ValueChange(f"roles.{_spare(cur)}", "fixed", "drop"),
+                         ValueChange("interface.force.sign", sign, -sign))
+    c = env.rigs.match_config(want, {SID})
+    assert (c.action, c.rig_id, c.current, c.changes) == ("conflict", SID, cur, m.changes)
+    m = env.rigs.match_config(replace(want, rig_sha256="0" * 64), ())
+    assert (m.action, m.rig_id, m.current, m.changes) == ("missing", SID, None, ())
+    assert env.snapshot() == before
+
+
+def test_match_ignores_rig_id_and_finds_same_source_under_another_name(env):
+    cur = env.rigs.get(SID).config
+    m = env.rigs.match_config(replace(cur, rig_id="other_pc_name"), ())
+    assert (m.action, m.rig_id, m.changes) == ("same", SID, ())
+    m = env.rigs.match_config(replace(_flip(cur), rig_id="other_pc_name"), ())
+    assert (m.action, m.rig_id) == ("apply", SID) and not any("rig_id" in c.path for c in m.changes)
+
+
+def test_match_same_id_with_other_source_is_missing(env):
+    env.lib.register("rig", FULL_RIG, "rig_a")
+    want = replace(env.rigs.get(SID).config, rig_id="rig_a", rig_sha256="1" * 64)
+    assert env.rigs.match_config(want, ()).action == "missing"
+
+
+def test_match_prefers_same_id_then_list_order(env):
+    cur = env.rigs.get(SID).config
+    for i, name in enumerate(("b_copy", "a_copy"), start=1):       # 목록 순서 = 프로젝트 복사본(ID 순) → 내장
+        env.rigs.project.copy_from(env.lib.builtin, SID, name)
+        env.rigs.apply_config(_bump(cur, float(i)), name)
+    assert [r.model.rig_id for r in env.rigs.list()] == ["a_copy", "b_copy", SID]
+    want = _bump(cur, 9.0)
+    assert env.rigs.match_config(want, ()).rig_id == SID                                   # 같은 ID 먼저
+    m = env.rigs.match_config(want, {SID})
+    assert (m.action, m.rig_id) == ("apply", "a_copy") and m.current == env.rigs.get("a_copy").config
+    assert env.rigs.match_config(replace(want, rig_id="gone"), {"a_copy"}).rig_id == "b_copy"   # 없으면 목록 순서
+    m = env.rigs.match_config(want, {SID, "a_copy", "b_copy"})
+    assert (m.action, m.rig_id) == ("conflict", SID)
+    m = env.rigs.match_config(_bump(cur, 1.0), {SID, "a_copy", "b_copy"})     # 설정이 같은 후보가 먼저
+    assert (m.action, m.rig_id) == ("same", "b_copy")
+
+
+def test_match_uses_project_overlay_not_library_default(env):
+    cur = env.rigs.get(SID).config
+    env.rigs.set_interface(SID, _bump(cur, 1.0).interface)
+    assert env.rigs.match_config(_bump(cur, 1.0), {SID}).action == "same"
+    assert env.rigs.match_config(cur, {SID}).action == "conflict"
+
+
+# ---------------------------------------------------------------- 적용·되돌리기
+
+def test_apply_config_writes_overlay_once_and_restore(env):
+    cur = env.rigs.get(SID).config
+    want = replace(_flip(cur), rig_id="other_pc_name")
+    lib_before = {k: v for k, v in env.snapshot().items() if k.startswith("lib")}
+    rec = env.rigs.apply_config(want, SID)
+    assert rec.config == replace(want, rig_id=SID) == env.rigs.get(SID).config
+    assert env.rigs.match_config(want, {SID}).action == "same"
+    assert {k: v for k, v in env.snapshot().items() if k.startswith("lib")} == lib_before      # 전역은 그대로
+    assert env.rigs.restore_config(cur).config == cur == env.rigs.get(SID).config
+    other = replace(cur, rig_sha256="2" * 64)
+    _raises(ErrorCode.INVALID_INPUT, lambda: env.rigs.restore_config(other))
+
+
+def test_apply_config_on_project_copy_writes_its_own_file(env):
+    env.rigs.project.copy_from(env.lib.builtin, SID, SID)          # 예전 프로젝트 복사본(전역과 같은 ID)
+    want = _flip(env.rigs.get(SID).config)
+    assert env.rigs.apply_config(want, SID).config == want
+    assert RigService(LocalProjectFiles(env.proj), env.io).get(SID).config == want
+    assert not (env.proj / "inputs" / "rig_refs").exists()
+
+
+def test_apply_config_refuses_bad_values_without_writing(env):
+    cur = env.rigs.get(SID).config
+    before = env.snapshot()
+    mount = cur.interface.mount_pid
+    bad = [replace(cur, rig_sha256="3" * 64), replace(cur, roles=cur.roles[1:]),
+           replace(cur, roles=cur.roles + cur.roles[:1]),
+           replace(cur, roles=cur.roles[1:] + ((999999, "fixed"),)),
+           replace(cur, interface=replace(cur.interface, mount_pid=999999)),
+           replace(cur, roles=tuple((p, "drop" if p == mount else r) for p, r in cur.roles))]
+    for want in bad:
+        _raises(ErrorCode.INVALID_INPUT, lambda want=want: env.rigs.apply_config(want, SID))
+        _raises(ErrorCode.INVALID_INPUT, lambda want=want: env.rigs.add_variant(want, SID))
+    _raises(ErrorCode.NOT_FOUND, lambda: env.rigs.apply_config(cur, "none"))
+    env.rigs.apply_config(cur, SID)                                 # 같은 설정이면 쓰지 않는다
+    assert env.snapshot() == before
+
+
+# ---------------------------------------------------------------- 새 시험기로 추가
+
+def test_add_variant_copies_source_bytes_and_keeps_original(env):
+    cur = env.rigs.get(SID).config
+    want = replace(_flip(cur), rig_id="other_pc_name")
+    rec = env.rigs.add_variant(want, SID)
+    assert rec.model.rig_id == rec.config.rig_id == f"{SID}_2" and env.rigs.origin(f"{SID}_2") == "project"
+    assert rec.config == replace(want, rig_id=f"{SID}_2") == env.rigs.get(f"{SID}_2").config
+    assert (env.proj / "inputs/fixtures" / f"{SID}_2" / "rig.k").read_bytes() == STANDIN.read_bytes()
+    assert env.rigs.get(SID).config == cur and env.rigs.source(f"{SID}_2") == env.rigs.source(SID)
+    m = env.rigs.match_config(want, {SID, f"{SID}_2"})
+    assert (m.action, m.rig_id) == ("same", f"{SID}_2")             # 다시 불러오면 그 사본을 쓴다
+    assert env.rigs.global_rig_id(f"{SID}_2") == SID
+
+
+def test_add_variant_from_library_overlay_and_project_copy(env):
+    env.lib.register("rig", FULL_RIG, "rig_a")
+    base = env.rigs.get("rig_a").config
+    env.rigs.apply_config(_bump(base, 1.0), "rig_a")                # 덮어쓰기 설정이 있어도 원하는 설정만 남는다
+    two = env.rigs.add_variant(_bump(base, 2.0), "rig_a")
+    three = env.rigs.add_variant(_bump(base, 3.0), "rig_a_2")       # 원본이 프로젝트 복사본
+    four = env.rigs.add_variant(_bump(base, 4.0), "rig_a")
+    assert [r.model.rig_id for r in (two, three, four)] == ["rig_a_2", "rig_a_2_2", "rig_a_3"]
+    for i, rid in enumerate(("rig_a", "rig_a_2", "rig_a_2_2", "rig_a_3"), start=1):
+        assert env.rigs.get(rid).config == replace(_bump(base, float(i)), rig_id=rid)
+        assert env.rigs.source(rid)[0] == FULL_RIG.read_bytes()
+
+
+def test_add_variant_skips_used_folders_and_global_ids(env):
+    cur = env.rigs.get(SID).config
+    env.rigs.project.copy_from(env.lib.builtin, SID, f"{SID}_2")
+    env.rigs.project.remove(f"{SID}_2")                             # 목록에서만 뺀 폴더(파일은 남아 있다)
+    env.lib.register("rig", FULL_RIG, f"{SID}_3")                   # 전역 시험기를 가리지 않는다
+    env.lib.register("rig", FULL_RIG, f"{SID}_4")
+    env.lib.remove("rig", f"{SID}_4")
+    left = env.proj / "inputs/fixtures" / f"{SID}_5"
+    left.mkdir(parents=True)
+    (left / "rig.k").write_bytes(b"$ left over\n")
+    assert env.rigs.add_variant(_flip(cur), SID).model.rig_id == f"{SID}_6"
+    assert (left / "rig.k").read_bytes() == b"$ left over\n"
+
+
+def test_add_variant_id_stays_within_64(env):
+    long = "r" * 64
+    env.lib.register("rig", FULL_RIG, long)
+    base = env.rigs.get(long).config
+    ids = [env.rigs.add_variant(_bump(base, float(i)), long).model.rig_id for i in range(1, 10)]
+    assert ids[0] == "r" * 62 + "_2" and ids[-1] == "r" * 61 + "_10" and all(len(i) == 64 for i in ids)
+
+
+# ---------------------------------------------------------------- 같은 원본의 전역 시험기
+
+def test_global_rig_id_prefers_same_id_then_builtin_then_library(env):
+    assert env.rigs.global_rig_id(SID) == SID
+    env.lib.register("rig", STANDIN, "twin")
+    assert env.rigs.global_rig_id("twin") == "twin"
+    env.rigs.project.copy_from(env.lib.builtin, SID, "mine")
+    assert env.rigs.global_rig_id("mine") == SID
+    env.rigs.project.import_rig(FULL_RIG, "only_here")
+    assert env.rigs.global_rig_id("only_here") is None
+    env.lib.register("rig", FULL_RIG, "full")
+    assert env.rigs.global_rig_id("only_here") == "full"
+    env.lib.remove("rig", "full")                                   # 목록에서 뺀 시험기는 쓰지 않는다
+    assert env.rigs.global_rig_id("only_here") is None
+    _raises(ErrorCode.NOT_FOUND, lambda: env.rigs.global_rig_id("none"))
+
+
+def test_migrate_does_not_copy_variants_of_library_rigs(env):
+    cur = env.rigs.get(SID).config
+    env.lib.register("rig", FULL_RIG, "rig_a")
+    env.rigs.add_variant(_flip(cur), SID)
+    env.rigs.add_variant(_bump(env.rigs.get("rig_a").config, 1.0), "rig_a")
+    before = env.snapshot()
+    got = {(m.rig_id, m.library_id, m.status) for m in env.rigs.migrate_to_library()}
+    assert got == {(f"{SID}_2", SID, "same"), ("rig_a_2", "rig_a", "same")}
+    assert env.snapshot() == before
+
+
+def test_migrate_copies_one_of_several_same_source_copies(env):
+    env.rigs.project.import_rig(FULL_RIG, "old_rig")                # 예전 프로젝트 복사본, 전역에는 없음
+    env.rigs.add_variant(_bump(env.rigs.get("old_rig").config, 1.0), "old_rig")
+    got = [(m.rig_id, m.library_id, m.status) for m in env.rigs.migrate_to_library()]
+    assert got == [("old_rig", "old_rig", "copied"), ("old_rig_2", "old_rig", "same")]
+    assert [r.model.rig_id for r in env.lib.rigs.list()] == ["old_rig"]

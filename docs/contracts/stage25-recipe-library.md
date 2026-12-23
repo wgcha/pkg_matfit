@@ -27,7 +27,8 @@ test_recipes/.lock                 쓰기 잠금(OsProjectLock(library_root, lab
 - 쓰기(`add_version`·`set_hidden`)만 잠금 안에서 `recipe.json`을 다시 읽고 한다. 읽기는 잠그지 않는다.
 - 기본 레시피는 프로그램 리소스 `resources/test_recipes/builtin.yaml`에만 있고 라이브러리 폴더로 복사하지 않는다. 늘 **v1**이다. 사용자가 기본 레시피를 갱신하면 `test_recipes/<id>/`에 `base: "builtin"`으로 v2부터 쓴다. 그래서 프로그램 업데이트가 사용자 갱신본을 덮지 않는다.
 - 사용자가 만든 ID(`base: "user"`, v1부터)와 같은 ID의 기본 레시피가 나중에 프로그램에 생기면 사용자 것이 이기고 기본은 목록에 나오지 않는다.
-- 한 항목이 손상돼도(형식·해시) 나머지 목록은 나온다. 손상된 항목은 `error`가 채워진 행으로 나오고 고를 수 없다.
+- 한 항목이 손상돼도(형식·해시) 나머지 목록은 나온다. 손상된 항목은 `error`가 채워진 행으로 나오고 고를 수 없다. `entries()`는 `recipe.json`만 읽으므로 버전 파일 변조는 서비스의 `recipes()`가 최신 버전을 읽을 때 잡아 `RecipeRow.error`에 넣는다.
+- `index.json`이 깨졌으면 폴더를 훑어 목록을 만들고 다음 쓰기 때 다시 쓴다.
 
 ### 2.1 기본 레시피 5개
 
@@ -66,14 +67,14 @@ recipes:
 
 독립성(`tests/unit/test_module_independence.py`에 추가): `recipe_library.py`·`recipe_library_store.py`는 `bend_recipes`·`rig_recipes`를 import하지 않는다. 어댑터 모듈만 import한다. `bend_recipes`·`rig_recipes`·`recipe_links`는 `recipe_library*`를 import하지 않는다.
 
-`flatten`은 JSON이 아니라 **DTO**를 편다(기본값이라 저장에서 빠진 칸도 값으로 보이게). 규칙: 데이터클래스 → `a.b`, `[이름, 값]` 쌍 목록 → `jig_overrides.<이름>`·`rig.roles.<PID>`, `key` 칸이 있는 데이터클래스 목록 → `conditions.<key>.<칸>`, 그 밖의 목록은 통째로 값. 목록 순서만 바뀐 것은 변경이 아니다. 비교는 정확히 같음(`==`).
+`flatten(obj, skip)`은 JSON이 아니라 **DTO**를 펴고(`skip`은 경로), `diff_values`는 편 결과 두 벌을 비교한다. 한쪽에만 있는 경로의 없는 쪽은 `None`이다(기본값이라 저장에서 빠진 칸도 값으로 보이게). 규칙: 데이터클래스 → `a.b`, `[이름, 값]` 쌍 목록 → `jig_overrides.<이름>`·`rig.roles.<PID>`, `key` 칸이 있는 데이터클래스 목록 → `conditions.<key>.<칸>`, 그 밖의 목록은 통째로 값. 목록 순서만 바뀐 것은 변경이 아니다. 비교는 정확히 같음(`==`).
 
 ### 4.1 종류별 계획 표
 
 | 종류(`TestKind.recipe_link`) | 방법 DTO | 대상 이름 | 대상 거르기 `supports` | 치수 검사 `package_issues` | 시험기 | `context` |
 | --- | --- | --- | --- | --- | --- | --- |
 | `bend` | `BendMethod` | PKG | 적층 PKG(`kind == "layered"`) | `BendRecipeService.package_issues` | 없음 | `{"mesh_spec_hash": …}` |
-| `rig` | `RigMethod` | PKG | 모든 PKG | `RigRecipeService.package_issues`(= `validate_chit`) | `rig`(역할·인터페이스 적용) | `{}` |
+| `rig` | `RigMethod` | PKG | 적층·가져온 PKG(`kind`가 `layered`·`imported`, 새 시편 종류는 자동으로 섞이지 않는다) | `RigRecipeService.package_issues`(= `validate_chit`) | `rig`(역할·인터페이스 적용) | `{}` |
 | (예정) 테이프 정적·고속 | 그 PR의 방법 | 시편 | 테이프 시편만 | 시편 ↔ 레시피 치수 | 정적 없음, 고속 `rig` | 그 PR |
 
 ### 4.2 새 종류 더하기 (테이프 등)
@@ -140,6 +141,8 @@ class RigMatch:  action: RigAction; rig_id: str; current: RigConfig | None; chan
 def match_config(self, want: RigConfig, in_use: Collection[str]) -> RigMatch        # 쓰기 없음
 def apply_config(self, want: RigConfig, rig_id: str) -> RigRecord                    # 역할·인터페이스 → 그 시험기 설정
 def add_variant(self, want: RigConfig, source_id: str) -> RigRecord                  # 같은 .k를 새 ID로 프로젝트에 추가하고 설정 적용
+def restore_config(self, config: RigConfig) -> RigRecord                             # 불러오기 실패 때 되돌리기
+def global_rig_id(self, rig_id: str) -> str | None                                   # 원본이 같은 내장·라이브러리 시험기 ID(등록 때)
 ```
 
 `match_config` 판정(원본 sha256이 같은 시험기만 후보, 같은 ID 먼저):
@@ -231,7 +234,7 @@ def register(self, kind, method_id, recipe_id, new: bool, base_rev, note="") -> 
 
 - `tests/unit/test_recipe_library_store.py`: 기본 5개 목록, v1 → 갱신 v2(기본 리소스 불변), 버전 파일 불변·다음 번호, 끊긴 쓰기 복구(고아 버전·색인 누락), `base_rev` 불일치 CONFLICT, 두 저장소 객체 동시 등록(스레드)에서 버전이 겹치지 않음, 해시 변조, 손상 항목 격리, 숨기기, 사용자 ID 우선, 잠금 시간 초과.
 - `tests/unit/test_recipe_library_diff.py`: `flatten`·`diff_values`(기본값 칸, 쌍 목록, 조건 키, 순서만 바뀜), `parse_ref`.
-- `tests/integration/test_recipe_library.py`: 굽힘·CHIT 각각 불러오기 → 하중 케이스 → 확정 → 값 변경 → 재확정 → 등록 v2 → 다른 프로젝트에서 불러와 확정하면 **확정 해시가 같다**(같은 PKG 형상), 확정 전 등록 거절, 같은 값 등록 = 새 버전 없음, 새 버전 알림·바꾸기·재확정 필요, 시험기 설정 4가지 판정과 `add`·`replace`, 여러 개 불러오기에서 하나 실패 시 나머지 유지·시험기 설정 되돌림, 시험기 이름이 다른 같은 원본, 라이브러리 없는 PC(`unknown`), `migrate_to_library`가 `add_variant` 사본을 복사하지 않음, 케이스가 쓰는 조건을 지우는 바꾸기 거절.
+- `tests/integration/test_recipe_library.py`: 굽힘·CHIT 각각 불러오기 → 하중 케이스 → 확정 → 값 변경 → 재확정 → 등록 v2 → 다른 프로젝트에서 불러와 확정하면 **확정 해시가 같다**(같은 PKG 형상·같은 시험기 ID. CHIT 확정 해시에는 `rig_id`가 들어가므로 시험기 이름이 다르면 값만 같고 해시는 다르다), 확정 전 등록 거절, 같은 값 등록 = 새 버전 없음, 새 버전 알림·바꾸기·재확정 필요, 시험기 설정 4가지 판정과 `add`·`replace`, 여러 개 불러오기에서 하나 실패 시 나머지 유지·시험기 설정 되돌림, 시험기 이름이 다른 같은 원본, 라이브러리 없는 PC(`unknown`), `migrate_to_library`가 `add_variant` 사본을 복사하지 않음, 케이스가 쓰는 조건을 지우는 바꾸기 거절.
 - 기존 해시 불변: 방법 JSON에 `library_ref`가 없을 때 바이트가 그대로다. 골든·`test_hashing`·`test_combo_*` 그대로 통과.
 - `tests/ui/test_recipe_library_ui.py`: 상태 줄 글 6가지, 등록 버튼 켜짐 조건, 불러오기(여러 개·버전·숨기기·치수 검사·시험기 고르기), 등록(갱신·새 레시피·CONFLICT 다시 계산), 바꾸기, 작업 중 잠금. 두 패널 모두.
 - 가드: `test_layering`·`test_module_independence`(§4)·`test_ui_no_legacy_api`.

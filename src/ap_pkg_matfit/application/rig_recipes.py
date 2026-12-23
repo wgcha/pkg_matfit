@@ -517,15 +517,21 @@ class RigRecipeService:
         같은 ID의 예전 레시피·방법이 있으면 INVALID_INPUT(목록에 없는 method.json만 남았어도 그 폴더를 밝혀 거절)."""
         check_method_id(method_id)
         self._check_free_id(method_id)
+        draft = self.draft_method(method_id, rig_id, load_type, side)
+        return replace(draft, applies_to=check_applies_to(RIG_LINK, self._projects.load(), method_id, (), applies_to))
+
+    def draft_method(self, method_id: str, rig_id: str, load_type: LoadType, side: Side) -> RigMethod:
+        """`new_method`의 계산만: ID 중복 검사·적용 PKG 없이 rig의 현재 역할·인터페이스와 replace 파트 bbox에서 만든
+        초안(쓰기 없음). 저장된 방법과 견주거나 저장하기 전에 미리 볼 때 쓴다."""
+        check_method_id(method_id)
         if load_type not in ("compression", "bending"):
             raise _invalid(f"하중 종류(load_type) 오류: {load_type!r}", "load_type")
         if side not in ("front", "rear"):
             raise _invalid(f"방향(side) 오류: {side!r}", "side")
         rec = self._rigs.get(rig_id)
-        applies = check_applies_to(RIG_LINK, self._projects.load(), method_id, (), applies_to)
         chit = default_spec(rec.model.parts, rec.config, load_type, side, rec.model.materials)
         chit = replace(chit, mesh=NEW_DRAFT_MESH)       # 새 방법: 팁 곡면 매끄러운 메쉬 기본값
-        return RigMethod(method_id, rec.config, chit, applies_to=applies)
+        return RigMethod(method_id, rec.config, chit)
 
     def save_method(self, method: RigMethod) -> ArtifactRef:
         """방법 저장(확정본·해시는 그대로). rig·역할·ID 기저 오류 → INVALID_INPUT(issues). 적용 PKG는 `set_applies_to`와
@@ -617,9 +623,15 @@ class RigRecipeService:
                 combo_id(method_id, p)
             except MatfitError as e:
                 out.append(Issue(e.code, f"applies_to.{p}", e.message))
-            out += [replace(i, path=f"applies_to.{p}.{i.path}", message=f"PKG {p}: {i.message}")
-                    for i in validate_chit(m.chit, pkg) if i.path != FRICTION_PATH]   # 마찰은 위에서 한 번
+            out += self.package_issues(m, pkg)
         return tuple(out)
+
+    def package_issues(self, method: RigMethod, package: PackageSpec) -> tuple[Issue, ...]:
+        """저장하지 않은 방법 × PKG 치수 검사(메쉬 없이, 쓰기 없음): `validate_chit` 오류·경고, path applies_to.<p>.….
+        마찰은 PKG와 무관한 방법 값이라 여기서 보지 않는다(방법 검사가 한 번 본다, D2)."""
+        p = package.package_id
+        return tuple(replace(i, path=f"applies_to.{p}.{i.path}", message=f"PKG {p}: {i.message}")
+                     for i in validate_chit(method.chit, package) if i.path != FRICTION_PATH)
 
     def combo_status(self, method_id: str, package_id: str) -> ComboStatus:
         """조합 상태: 최신 확정본부터, PKG 형상 같음 ∧ CHIT 사양·시험기 설정 같음 ∧ 방법 ID 기저의 0이 아닌 칸 = 확정본

@@ -8,29 +8,34 @@
 프로젝트는 라이브러리를 참조만 한다:
 - 라이브러리 항목의 역할·인터페이스를 바꾸면 `inputs/rig_refs/<id>.json`(설정 덮어쓰기)에만 저장한다.
 - 예전 프로젝트의 `inputs/fixtures/<id>`(프로젝트 복사본)는 그대로 우선 사용한다(레시피 해시 불변).
-  `migrate_to_library()`는 그 복사본을 라이브러리에 복사만 한다(원본 유지).
+  `migrate_to_library()`는 그 복사본을 라이브러리에 복사만 한다(원본 유지, 같은 원본이 라이브러리에 있으면 복사 안 함).
+- 원하는 설정(역할·인터페이스)에 맞추기(단계 25 §6): `match_config`로 판정하고 `apply_config`(지금 시험기 설정을 바꿈)나
+  `add_variant`(같은 원본을 새 ID의 프로젝트 복사본으로 추가)로 맞춘다. 시험 레시피는 모른다.
 """
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
+from ap_pkg_matfit.domain.recipe_library import ValueChange, diff_values, flatten
 from ap_pkg_matfit.domain.rig import PartRole, RigConfig, RigInterface, RigScene
 
 from ._codec import decode
 from .ports import ProjectFiles, RigKeywordIO
-from .rig_service import RigRecord, RigService, apply_interface, apply_roles
+from .rig_service import RigRecord, RigService, apply_interface, apply_roles, rig_source_path
 
 LIBRARY_ENV = "AP_PKG_MATFIT_LIBRARY"
 REFS_DIR = "inputs/rig_refs"
+RIG_ID_MAX = 64                       # 시험기 ID 길이 한도(rig_service 형식과 같다)
 
 Origin = Literal["project", "builtin", "library"]
 Kind = Literal["rig", "jig"]
+RigAction = Literal["same", "apply", "conflict", "missing"]
 
 
 def default_library_root(settings_path: Path) -> Path:
@@ -86,6 +91,11 @@ class FixtureLibrary:
             return "library", self.rigs
         return None
 
+    def rig_with_source(self, sha256: str, prefer_id: str = "") -> str | None:
+        """원본 sha256이 같은 시험기 ID(내장·라이브러리 목록, `prefer_id`와 같은 ID 먼저 → 목록 순서). 없으면 None."""
+        ids = [e.record.model.rig_id for e in self.entries("rig") if e.record.model.sha256 == sha256]
+        return prefer_id if prefer_id in ids else next(iter(ids), None)
+
     def taken(self, kind: Kind, item_id: str) -> bool:
         """등록에 쓸 수 없는 ID(목록에서 뺀 항목의 폴더도 포함: 덮어쓰기 금지)."""
         store = self._store(kind)
@@ -111,6 +121,22 @@ class MigrationItem:
     rig_id: str
     library_id: str
     status: Literal["copied", "same", "renamed"]
+
+
+@dataclass(frozen=True, slots=True)
+class RigMatch:
+    """원하는 시험기 설정과 이 프로젝트 시험기의 비교(`ProjectRigs.match_config`).
+
+    - same: 설정까지 같은 시험기 `rig_id`가 있다(그대로 쓴다)
+    - apply: `rig_id` 설정을 원하는 값으로 바꾸면 된다(다른 곳에서 쓰지 않는다)
+    - conflict: 다른 곳에서 쓰는 시험기 `rig_id`의 설정이 다르다(새 시험기로 추가하거나 설정을 바꾼다)
+    - missing: 원본이 같은 시험기가 없다(`rig_id` = 원하는 설정의 ID, current None)
+
+    `changes` = 지금 설정 → 원하는 설정의 바뀐 값(`roles.<PID>`·`interface.….`, 시험기 ID는 뺀다)."""
+    action: RigAction
+    rig_id: str
+    current: RigConfig | None
+    changes: tuple[ValueChange, ...]
 
 
 class ProjectRigs:
@@ -196,16 +222,66 @@ class ProjectRigs:
             return self.project.scene(rig_id, roles)
         return self._lib(rig_id).scene_for(self.get(rig_id), roles)
 
+    # ---------------------------------------------------------------- 설정 맞춤(단계 25 §6)
+
+    def match_config(self, want: RigConfig, in_use: Collection[str]) -> RigMatch:
+        """원하는 설정에 맞는 시험기 판정(쓰기 없음). 후보 = 원본 sha256이 같은 시험기(같은 ID 먼저 → 목록 순서).
+        `in_use` = 설정을 바꾸면 안 되는(다른 곳에서 쓰는) 시험기 ID."""
+        cands = sorted((r for r in self.list() if r.model.sha256 == want.rig_sha256),
+                       key=lambda r: r.model.rig_id != want.rig_id)         # 안정 정렬: 나머지는 목록 순서
+        if not cands:
+            return RigMatch("missing", want.rig_id, None, ())
+        pairs = [(r, _config_changes(r.config, want)) for r in cands]
+        action: RigAction = "same"
+        hit = next((p for p in pairs if not p[1]), None)
+        if hit is None:
+            action, hit = "apply", next((p for p in pairs if p[0].model.rig_id not in in_use), None)
+        if hit is None:
+            action, hit = "conflict", pairs[0]
+        rec, changes = hit
+        return RigMatch(action, rec.model.rig_id, rec.config, changes)
+
+    def apply_config(self, want: RigConfig, rig_id: str) -> RigRecord:
+        """시험기 `rig_id`의 역할·인터페이스를 원하는 값으로 바꾼다(한 번에 쓴다). 원본이 다르거나 값이 그 시험기에
+        맞지 않으면 INVALID_INPUT(쓰지 않음). 되돌리려면 앞의 `get(rig_id).config`를 `restore_config`에 준다."""
+        rec = self.get(rig_id)
+        return self._write_config(rec, _wanted_config(rec, want))
+
+    def restore_config(self, config: RigConfig) -> RigRecord:
+        """`apply_config` 전에 읽어 둔 설정을 그대로 되쓴다(값 검사 없음: 바꾸기 전 설정은 늘 되돌릴 수 있어야 한다)."""
+        rec = self.get(config.rig_id)
+        if config.rig_sha256 != rec.model.sha256:
+            raise _source_differs(config.rig_id)
+        return self._write_config(rec, config)
+
+    def add_variant(self, want: RigConfig, source_id: str) -> RigRecord:
+        """시험기 `source_id`(프로젝트 복사본·내장·라이브러리)와 같은 원본을 새 ID `<source_id>_2`, `_3` …의 프로젝트
+        복사본으로 추가하고 원하는 설정을 쓴다(두 설정을 함께 둔다). 원래 시험기는 그대로. 원본이 다르거나 값이 맞지
+        않으면 INVALID_INPUT(아무것도 추가하지 않음)."""
+        config = _wanted_config(self.get(source_id), want)
+        store = self.project if self.project.exists(source_id) else self._lib(source_id)
+        rec = self.project.copy_from(store, source_id, self._variant_id(source_id))
+        return self._write_config(rec, replace(config, rig_id=rec.model.rig_id))
+
+    def global_rig_id(self, rig_id: str) -> str | None:
+        """이 프로젝트 시험기 `rig_id`와 원본이 같은 전역(내장·라이브러리) 시험기 ID(같은 ID 먼저). 없으면 None."""
+        return self.library.rig_with_source(self.get(rig_id).model.sha256, rig_id)
+
     # ---------------------------------------------------------------- 이관
 
     def migrate_to_library(self) -> tuple[MigrationItem, ...]:
-        """프로젝트 복사본을 라이브러리에 복사(원본·프로젝트 동작 불변). 같은 ID·다른 원본이면 `<id>-<sha6>`."""
+        """프로젝트 복사본을 라이브러리에 복사(원본·프로젝트 동작 불변). 원본이 같은 시험기가 라이브러리에 있으면(다른
+        ID라도, `add_variant` 사본 등) 복사하지 않는다. 같은 ID·다른 원본이면 `<id>-<sha6>`."""
         out = []
         for rec in self.project.list():
             rid, sha = rec.model.rig_id, rec.model.sha256
             found = self.library.find_rig(rid)
             if found is not None and found[1].get(rid).model.sha256 == sha:
                 out.append(MigrationItem(rid, rid, "same"))
+                continue
+            twin = self.library.rig_with_source(sha)
+            if twin is not None:
+                out.append(MigrationItem(rid, twin, "same"))
                 continue
             if found is None and not self.library.taken("rig", rid):
                 self.library.rigs.copy_from(self.project, rid, rid)
@@ -234,7 +310,50 @@ class ProjectRigs:
         config: RigConfig = decode(RigConfig, data["config"])
         return replace(rec, config=config)
 
+    def _write_config(self, rec: RigRecord, config: RigConfig) -> RigRecord:
+        """검사를 마친 설정 쓰기: 프로젝트 복사본은 rig.json, 전역 시험기는 프로젝트 덮어쓰기. 같으면 쓰지 않는다."""
+        if config == rec.config:
+            return rec
+        if self.project.exists(rec.model.rig_id):
+            self.project._save(rec.model, config)      # noqa: SLF001 - 역할·인터페이스를 한 번에 쓴다
+            return replace(rec, config=config)
+        return self._save_overlay(rec, config)
+
+    def _variant_id(self, rig_id: str) -> str:
+        """비어 있는 `<rig_id>_N`(N = 2부터). 목록에서 뺀 시험기의 폴더·전역 시험기 ID도 쓴 것으로 본다."""
+        n = 2
+        while True:
+            tail = f"_{n}"
+            new = rig_id[:RIG_ID_MAX - len(tail)] + tail
+            if not (self.project.exists(new) or self._files.exists(rig_source_path(new))
+                    or self.library.taken("rig", new)):
+                return new
+            n += 1
+
     def _save_overlay(self, rec: RigRecord, config: RigConfig) -> RigRecord:
         self._files.write_json_atomic(self._ref_path(rec.model.rig_id),
                                       {"rig_sha256": rec.model.sha256, "config": config}, kind="rig_ref")
         return RigRecord(rec.model, config, rec.rig_ref)
+
+
+# ---------------------------------------------------------------- 설정 비교·검사
+
+def _source_differs(rig_id: str) -> MatfitError:
+    return MatfitError(ErrorCode.INVALID_INPUT, f"시험기 {rig_id}의 원본(.k)이 설정이 가리키는 원본과 다르다",
+                       detail=(("path", "rig_sha256"),))
+
+
+def _config_changes(cur: RigConfig, want: RigConfig) -> tuple[ValueChange, ...]:
+    return diff_values(flatten(cur, ("rig_id",)), flatten(want, ("rig_id",)))
+
+
+def _wanted_config(rec: RigRecord, want: RigConfig) -> RigConfig:
+    """`want`의 역할·인터페이스를 시험기 `rec`에 맞춰 검사한 설정(ID = 그 시험기, 쓰기 없음)."""
+    if want.rig_sha256 != rec.model.sha256:
+        raise _source_differs(rec.model.rig_id)
+    pids = [pid for pid, _ in want.roles]
+    if sorted(pids) != sorted(pid for pid, _ in rec.config.roles):
+        raise MatfitError(ErrorCode.INVALID_INPUT, "역할은 rig의 모든 PID를 정확히 한 번씩 가져야 한다",
+                          detail=(("path", "roles"),))
+    roles = apply_roles(rec, dict(want.roles))
+    return apply_interface(replace(rec, config=roles), want.interface)
