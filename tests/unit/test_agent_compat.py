@@ -104,7 +104,7 @@ def test_program_tools_were_added_compatibly_from_0_3_0():
     assert all(new["tools"][n]["tier"] == "R0" and new["tools"][n]["core"] for n in added)
     old = copy.deepcopy(new)
     old["toolset_version"] = "0.3.0"
-    for name in [n for n, t in new["tools"].items() if t["since"] in ("0.4.0", "0.5.0", "0.6.0")]:
+    for name in [n for n, t in new["tools"].items() if t["since"] in ("0.4.0", "0.5.0", "0.6.0", "0.7.0")]:
         del old["tools"][name]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.3.0"})          # 추가했는데 그대로면 실패
@@ -123,7 +123,7 @@ def test_a2_tools_were_added_compatibly_from_0_4_0():
     assert {n for n in added if new["tools"][n]["core"]} == A2_CORE
     new = copy.deepcopy(new)
     new["toolset_version"] = "0.5.0"
-    for name in [n for n, t in _current()["tools"].items() if t["since"] == "0.6.0"]:
+    for name in [n for n, t in _current()["tools"].items() if t["since"] in ("0.6.0", "0.7.0")]:
         del new["tools"][name]
     assert len(new["tools"]) == 42 and sum(1 for t in new["tools"].values() if t["core"]) == 22
     old = copy.deepcopy(new)
@@ -144,7 +144,11 @@ def test_k5_knowledge_tools_were_added_compatibly_from_0_5_0():
     선택 필드 추가만 → full 46 / core 24. 기존 42개 항목은 `source` 필드 말고 그대로."""
     new = _current()
     added = {n: (t["tier"], t["core"]) for n, t in new["tools"].items() if t["since"] == "0.6.0"}
-    assert added == K5_TOOLS and TOOLSET_VERSION == "0.6.0" and _old()["toolset_version"] == "0.6.0"
+    assert added == K5_TOOLS
+    new = copy.deepcopy(new)
+    new["toolset_version"] = "0.6.0"
+    for name in [n for n, t in new["tools"].items() if t["since"] == "0.7.0"]:
+        del new["tools"][name]
     assert len(new["tools"]) == 46 and sum(1 for t in new["tools"].values() if t["core"]) == 24
     old = copy.deepcopy(new)
     old["toolset_version"] = "0.5.0"
@@ -154,3 +158,19 @@ def test_k5_knowledge_tools_were_added_compatibly_from_0_5_0():
     del item["source"]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.5.0"})          # 추가했는데 그대로면 실패
+
+
+def test_recipe_library_tools_were_added_compatibly_from_0_6_0():
+    """0.6.0 → 0.7.0(단계 25 §10): 시험 레시피 라이브러리 도구 2개(R0·R1, core 아님) 추가만 → full 48 / core 24. 기존
+    46개 항목은 그대로."""
+    new = _current()
+    added = {n: (t["tier"], t["core"]) for n, t in new["tools"].items() if t["since"] == "0.7.0"}
+    assert added == {"recipe_library_list": ("R0", False), "recipe_library_load": ("R1", False)}
+    assert TOOLSET_VERSION == "0.7.0" and _old()["toolset_version"] == "0.7.0"
+    assert len(new["tools"]) == 48 and sum(1 for t in new["tools"].values() if t["core"]) == 24
+    old = copy.deepcopy(new)
+    old["toolset_version"] = "0.6.0"
+    for name in added:
+        del old["tools"][name]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.6.0"})          # 추가했는데 그대로면 실패

@@ -6,7 +6,7 @@
   (`ProjectRigs`)만 쓰고, 케이스를 만들지 않는다.
 - 계획(`plan_*`)은 쓰지 않는다. 불러오기·바꾸기는 같은 계획 코드를 지금 상태로 다시 돌린 뒤 그 결과를 쓴다(계획 = 결과):
   시험기 설정은 `ProjectRigs.trial()` 사본에서 먼저 맞춰 보고, 방법은 확정 서비스의 `check_method`로 저장 검사까지 한다.
-- 폴더 문제(OSError)는 `MatfitError`(INVALID_STATE)로 바꿔 낸다.
+- 폴더 문제(OSError)는 `MatfitError`(INVALID_STATE)로 바꿔 낸다. 글에는 절대 경로를 넣지 않고 원래 오류는 로그에 남긴다.
 
 계약: docs/contracts/stage25-recipe-library.md §6·§7.
 """
@@ -25,7 +25,9 @@ from .recipe_combos import METHOD_ID_MAX, check_method_id, combo_id
 from .recipe_library_kinds import (
     RECIPE_LIBRARY_KINDS, RecipeLibraryKind, RecipeLibraryKinds, missing_rig_error, unfit_rig_error,
 )
-from .recipe_library_store import LibraryEntry, LibraryVersion, RecipeLibraryStore, check_recipe_id
+from .recipe_library_store import (
+    LibraryEntry, LibraryVersion, RecipeLibraryStore, check_recipe_id, safe_error_text,
+)
 from .rig_library import ProjectRigs, RigMatch, TrialRigs
 
 if TYPE_CHECKING:
@@ -86,7 +88,8 @@ class LoadPlan:
     """불러오기 계획 하나(쓰기 없음). rig = 시험기 판정(시험기를 쓰지 않거나 판정 전에 실패하면 None), affected = 고른
     `rig_choice`대로 하면 재확정이 필요해지는 확정 조합 ID("add"면 없다), checks = 실제로 적용할 PKG만, error = 불러올 수
     없는 사유, shared = 시험기 설정을 바꾸면 그 설정이 함께 바뀌는 다른 시험 레시피(방법 ID, 확정하지 않은 것과 함께 고른
-    앞 레시피도 — "add"면 없다)."""
+    앞 레시피도 — "add"면 없다), rig_id_used = 고른 시험기(`rig_id`)로 이 레시피를 채웠다(값이 저장된 레시피와 시험기를
+    쓰지 않는 종류는 False)."""
     pick: LoadPick
     rev: int
     method_id: str
@@ -96,15 +99,18 @@ class LoadPlan:
     warnings: tuple[str, ...]
     error: str
     shared: tuple[str, ...] = ()
+    rig_id_used: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class LoadResult:
-    """불러오기·바꾸기 결과. error가 있으면 그 레시피는 저장되지 않았다."""
+    """불러오기·바꾸기 결과. error가 있으면 그 레시피는 저장되지 않았다. added_rig = 함께 추가한 새 시험기 ID(없으면
+    "". 실패했는데 되돌리지도 못했으면 남은 시험기)."""
     recipe_id: str
     rev: int
     method_id: str
     error: str
+    added_rig: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +162,7 @@ class _State:
     rigs: TrialRigs
     taken: set[str]                      # 이 종류의 방법 ID
     users: dict[str, list[str]]          # 시험기 ID → 그 시험기를 쓰는 시험 레시피(방법) ID
+    unread: tuple[str, ...]              # 읽을 수 없어 어느 시험기를 쓰는지 모르는 시험 레시피(방법) ID
 
 
 # ---------------------------------------------------------------- 서비스
@@ -181,7 +188,7 @@ class RecipeLibraryService:
             ref = parse_ref(m.library_ref)
             if ref is not None:
                 loaded.setdefault(ref.recipe_id, []).append(mid)
-        with _library_io():
+        with self._library_io():
             entries = self._store.entries(kind, include_hidden)
         return tuple(self._row(k, e, tuple(loaded.get(e.recipe_id, ()))) for e in entries)
 
@@ -195,22 +202,62 @@ class RecipeLibraryService:
             method = k.method(content["body"], entry.recipe_id)
             rig = k.rig(method)
             return RecipeRow(entry, *k.summary(method), rig.rig_id if rig is not None else "", loaded, "")
-        except MatfitError as e:
-            return RecipeRow(entry, "", "", "", loaded, e.message)
+        except Exception as e:  # noqa: BLE001 - 내용이 이상한 레시피 하나가 목록 전체를 막지 않게
+            return RecipeRow(entry, "", "", "", loaded, _text(e))
 
     def versions(self, recipe_id: str) -> tuple[LibraryVersion, ...]:
         """버전 목록(오름차순). 없으면 NOT_FOUND, 손상됐으면 INVALID_STATE."""
-        with _library_io():
+        with self._library_io():
             return self._store.entry(recipe_id).versions
 
     def set_hidden(self, recipe_id: str, hidden: bool) -> None:
-        with _library_io():
+        with self._library_io():
             self._store.set_hidden(recipe_id, hidden)
 
     def packages(self, kind: str) -> tuple[str, ...]:
         """이 종류의 시험을 적용할 수 있는 프로젝트 PKG ID(매니페스트 순서)."""
         k, _svc = self._kind(kind)
         return tuple(p.package_id for p in self._projects.load().packages if k.supports(p))
+
+    def kinds(self) -> tuple[str, ...]:
+        """라이브러리를 쓰는 시험 종류(어댑터와 확정 서비스가 모두 있는 것, 등록 순서)."""
+        return tuple(k.kind for k in self._kinds.all() if self._links.service(k.kind) is not None)
+
+    def uses_rigs(self, kind: str) -> bool:
+        """시험기를 쓰는 종류인가."""
+        return _uses_rigs(self._kind(kind)[0])
+
+    def rig_ids(self, kind: str) -> tuple[str, ...]:
+        """이 종류를 불러올 때 고를 수 있는 시험기 ID. 시험기를 쓰지 않는 종류는 읽지 않고 빈 목록."""
+        if not self.uses_rigs(kind):
+            return ()
+        try:
+            return tuple(r.model.rig_id for r in self._rigs.list())
+        except OSError as e:
+            raise _error(ErrorCode.INVALID_STATE, f"시험기 목록을 읽을 수 없습니다: {_text(e)}") from e
+
+    def method_rig_id(self, kind: str, method_id: str) -> str | None:
+        """저장된 방법이 쓰는 시험기 ID(시험기를 쓰지 않는 종류는 None)."""
+        k, svc = self._kind(kind)
+        rig = k.rig(svc.method(method_id))
+        return rig.rig_id if rig is not None else None
+
+    def method_statuses(self, kind: str) -> tuple[tuple[str, LibraryStatus], ...]:
+        """라이브러리를 참조하는 방법마다 (방법 ID, `status`). 숨겼거나 이 PC에 없는 레시피를 참조해도 나온다. 상태를 볼 수
+        없는 방법(시험기 파일을 못 읽음 등)은 그 줄만 unknown에 error(사유)를 단다."""
+        _k, svc = self._kind(kind)
+        out = []
+        for mid, m in _methods(svc):
+            ref = parse_ref(m.library_ref)
+            if ref is None:
+                continue
+            try:
+                st = self.status(kind, mid)
+            except Exception as e:  # noqa: BLE001 - 방법 하나가 목록 전체를 막지 않게
+                why = _text(e)
+                st = LibraryStatus(ref, "unknown", (), 0, False, False, why, why)
+            out.append((mid, st))
+        return tuple(out)
 
     # -------------------------------------------------------------- 불러오기
 
@@ -220,7 +267,7 @@ class RecipeLibraryService:
         레시피는 아무것도 바꾸지 않는 것으로 본다). `rig_id` = 기본 레시피를 채울 시험기(None = 대역 시험기)."""
         k, svc = self._kind(kind)
         project = self._projects.load()
-        state = self._state(svc)
+        state = self._state(k, svc)
         return tuple(self._plan_one(k, svc, state, project, p, package_ids, rig_id)[0] for p in picks)
 
     def load(self, kind: str, picks: Sequence[LoadPick], package_ids: Sequence[str],
@@ -231,13 +278,14 @@ class RecipeLibraryService:
         project = self._projects.load()
         out = []
         for p in picks:
-            plan, method = self._plan_one(k, svc, self._state(svc), project, p, package_ids, rig_id)
-            error = plan.error or self._save(k, svc, plan.rig, p.rig_choice, method, None)
-            out.append(LoadResult(p.recipe_id, plan.rev, plan.method_id, error))
+            plan, method = self._plan_one(k, svc, self._state(k, svc), project, p, package_ids, rig_id)
+            error, added = (plan.error, "") if plan.error else self._save(k, svc, plan.rig, p.rig_choice, method, None)
+            out.append(LoadResult(p.recipe_id, plan.rev, plan.method_id, error, added))
         return tuple(out)
 
-    def _state(self, svc: Any) -> _State:
-        return _State(self._rigs.trial(), set(svc.methods()), self._rig_users())
+    def _state(self, k: RecipeLibraryKind, svc: Any) -> _State:
+        users, unread = self._rig_users() if _uses_rigs(k) else ({}, ())
+        return _State(self._rigs.trial(), set(svc.methods()), users, unread)
 
     def _plan_one(self, k: RecipeLibraryKind, svc: Any, state: _State, project: "ProjectManifest", pick: LoadPick,
                   package_ids: Sequence[str], rig_id: str | None) -> tuple[LoadPlan, Any]:
@@ -249,6 +297,7 @@ class RecipeLibraryService:
         shared: tuple[str, ...] = ()
         checks: tuple[PackageCheck, ...] = ()
         warnings: list[str] = []
+        used = False
         rigs = state.rigs.trial()
         view = k.with_rigs(svc, rigs)                   # 시험기 설정을 맞춰 보는 사본을 보는 확정 서비스
         try:
@@ -260,9 +309,10 @@ class RecipeLibraryService:
                           library_ref=format_ref(pick.recipe_id, rev, version.sha256))
             want = k.rig(new)
             if want is not None:
-                match = rigs.match_config(want, state.users)
+                used = rig_id is not None and "template" in content
+                match = rigs.match_config(want, _in_use(rigs, state.users, state.unread))
                 new = k.with_rig(new, _fit(rigs, want, match, pick.rig_choice))
-                warnings += _source_note(want, match)
+                warnings += [*_source_note(want, match), *_unread_note(match, state.unread)]
                 affected = tuple(self._rig_affected(state.rigs, rigs, match, pick.rig_choice))
                 shared = _shared(match, pick.rig_choice, state.users)
             new = view.check_method(new)
@@ -277,7 +327,7 @@ class RecipeLibraryService:
             rig = k.rig(method)
             if rig is not None:
                 state.users.setdefault(rig.rig_id, []).append(mid)
-        return LoadPlan(pick, rev, mid, match, affected, checks, tuple(warnings), error, shared), method
+        return LoadPlan(pick, rev, mid, match, affected, checks, tuple(warnings), error, shared, used), method
 
     # -------------------------------------------------------------- 상태
 
@@ -331,8 +381,8 @@ class RecipeLibraryService:
         k, svc = self._kind(kind)
         old = svc.method(method_id)
         plan, new = self._plan_update(k, svc, old, rev, rig_choice)
-        error = plan.error or self._save(k, svc, plan.rig, rig_choice, new, old)
-        return LoadResult(plan.recipe_id, plan.rev, method_id, error)
+        error, added = (plan.error, "") if plan.error else self._save(k, svc, plan.rig, rig_choice, new, old)
+        return LoadResult(plan.recipe_id, plan.rev, method_id, error, added)
 
     def _plan_update(self, k: RecipeLibraryKind, svc: Any, old: Any, rev: int | None,
                      rig_choice: RigChoice) -> tuple[UpdatePlan, Any]:
@@ -359,10 +409,10 @@ class RecipeLibraryService:
             if want is not None:
                 if own is not None and own.rig_sha256 == want.rig_sha256:
                     want = replace(want, rig_id=own.rig_id)         # 같은 원본이면 지금 쓰는 시험기를 먼저 본다
-                users = self._rig_users(skip=(k.kind, mid))
-                match = rigs.match_config(want, users)
+                users, unread = self._rig_users(skip=(k.kind, mid))
+                match = rigs.match_config(want, _in_use(rigs, users, unread))
                 new = k.with_rig(new, _fit(rigs, want, match, rig_choice))
-                warnings += _source_note(want, match)
+                warnings += [*_source_note(want, match), *_unread_note(match, unread)]
                 shared = _shared(match, rig_choice, users)
             changes = diff_values(k.values(old), k.values(new))
             affected = [c for p in old.applies_to if (c := _lost(svc, view, mid, p, old, new))]
@@ -380,7 +430,7 @@ class RecipeLibraryService:
         """갱신할 수 있는 같은 종류 레시피 ID: 이 방법이 참조하는 것(숨겼어도) 먼저, 이어 목록 순서. 손상된 것은 뺀다."""
         k, svc = self._kind(kind)
         ref = parse_ref(svc.method(method_id).library_ref)
-        with _library_io():
+        with self._library_io():
             rows = [e for e in self._store.entries(kind, include_hidden=True) if e.kind == k.kind and not e.error]
         first = ref.recipe_id if ref is not None else None
         return (*(e.recipe_id for e in rows if e.recipe_id == first),
@@ -427,7 +477,7 @@ class RecipeLibraryService:
         added = version is None
         if version is None:
             body, context = k.body(self._with_global_rig(k, method)), k.context(svc, method)
-            with _library_io():
+            with self._library_io():
                 version = self._store.add_version(recipe_id, k.kind, body, context, note, None if new else base_rev)
         self._link(k, svc, method_id, recipe_id, version, added)
         return version
@@ -492,7 +542,7 @@ class RecipeLibraryService:
     def _check_new_id(self, recipe_id: str) -> None:
         check_recipe_id(recipe_id)
         try:
-            with _library_io():
+            with self._library_io():
                 entry = self._store.entry(recipe_id)
         except MatfitError as e:
             if e.code == ErrorCode.NOT_FOUND:
@@ -502,6 +552,16 @@ class RecipeLibraryService:
                                               f"{'(숨긴 레시피)' if entry.hidden else ''}")
 
     # -------------------------------------------------------------- 공용
+
+    @contextmanager
+    def _library_io(self) -> Iterator[None]:
+        """라이브러리 폴더 문제(권한·끊긴 드라이브 등)를 화면이 다루는 오류로 바꾼다."""
+        try:
+            yield
+        except OSError as e:
+            _log.warning("시험 레시피 라이브러리 폴더 오류: %s", e)
+            raise _error(ErrorCode.INVALID_STATE, "시험 레시피 라이브러리 폴더를 쓸 수 없습니다: "
+                                                  f"{safe_error_text(e, self._store.root)}") from e
 
     def _kind(self, kind: str) -> tuple[RecipeLibraryKind, Any]:
         k = self._kinds.require(kind)
@@ -514,7 +574,7 @@ class RecipeLibraryService:
                  content: bool = True) -> tuple[LibraryEntry, LibraryVersion, Mapping]:
         """이 종류 레시피의 항목·버전(None = 최신)·내용. 없으면 NOT_FOUND, 종류가 다르면 INVALID_INPUT, 손상은 저장소
         오류 그대로."""
-        with _library_io():
+        with self._library_io():
             entry = self._store.entry(recipe_id)
             if entry.kind != k.kind:
                 raise _error(ErrorCode.INVALID_INPUT, f"다른 시험의 레시피입니다: {recipe_id}",
@@ -524,17 +584,20 @@ class RecipeLibraryService:
                 raise _error(ErrorCode.NOT_FOUND, f"라이브러리의 시험 레시피 {recipe_id}에 없는 버전입니다: v{rev}")
             return entry, version, self._store.content(recipe_id, version.rev) if content else {}
 
-    def _rig_users(self, skip: tuple[str, str] | None = None) -> dict[str, list[str]]:
-        """이 프로젝트의 시험 레시피(모든 종류)가 쓰는 시험기 ID → 그 방법 ID들. `skip` = 뺄 (종류, 방법 ID)."""
+    def _rig_users(self, skip: tuple[str, str] | None = None) -> tuple[dict[str, list[str]], tuple[str, ...]]:
+        """이 프로젝트의 시험 레시피(시험기를 쓰는 모든 종류)가 쓰는 시험기 ID → 그 방법 ID들, 그리고 읽을 수 없어 어느
+        시험기를 쓰는지 모르는 방법 ID들. `skip` = 뺄 (종류, 방법 ID)."""
         out: dict[str, list[str]] = {}
-        for _k, _svc, mid, _m, rig in self._rig_methods(skip):
+        unread: list[str] = []
+        for _k, _svc, mid, _m, rig in self._rig_methods(skip, unread):
             out.setdefault(rig.rig_id, []).append(mid)
-        return out
+        return out, tuple(unread)
 
-    def _rig_methods(self, skip: tuple[str, str] | None) -> Iterator[tuple[RecipeLibraryKind, Any, str, Any, "RigConfig"]]:
-        for k in self._kinds.all():
+    def _rig_methods(self, skip: tuple[str, str] | None, unread: list[str] | None = None,
+                     ) -> Iterator[tuple[RecipeLibraryKind, Any, str, Any, "RigConfig"]]:
+        for k in filter(_uses_rigs, self._kinds.all()):
             svc = self._links.service(k.kind)
-            for mid, m in _methods(svc) if svc is not None else ():
+            for mid, m in _methods(svc, unread) if svc is not None else ():
                 rig = k.rig(m)
                 if rig is not None and (k.kind, mid) != skip:
                     yield k, svc, mid, m, rig
@@ -548,35 +611,36 @@ class RecipeLibraryService:
                 for p in m.applies_to if (c := _lost(k.with_rigs(svc, before), k.with_rigs(svc, after), mid, p, m, m))]
 
     def _save(self, k: RecipeLibraryKind, svc: Any, match: RigMatch | None, choice: RigChoice, method: Any,
-              old: Any | None) -> str:
+              old: Any | None) -> tuple[str, str]:
         """계획대로 시험기 설정을 맞추고 방법을 저장한다. 실패하면 방법(`old`, None = 새 방법이라 지움)과 시험기 설정을
-        되돌리고 사유를 돌려준다(성공은 "")."""
+        되돌린다. (실패 사유, 프로젝트에 추가된 새 시험기 ID)를 돌려준다(없으면 각각 "")."""
         want = k.rig(method)
-        undo_rig = None
+        undo_rig, added = None, ""
         try:
             if want is not None and match is not None and match.action != "same":
                 if _adds(match, choice):
                     config = _fit(self._rigs, want, match, choice)
-                    undo_rig = lambda: self._rigs.drop_variant(config.rig_id)      # noqa: E731
+                    added = config.rig_id
+                    undo_rig = lambda: self._rigs.drop_variant(added)              # noqa: E731
                 else:
                     before = self._rigs.get(match.rig_id).config
                     undo_rig = lambda: self._rigs.restore_config(before)           # noqa: E731
                     config = _fit(self._rigs, want, match, choice)
                 method = k.with_rig(method, config)
             self._links.save_method(k.kind, method)
-            return ""
+            return "", added
         except Exception as e:  # noqa: BLE001 - 한 레시피의 예외가 다른 레시피로 번지지 않게, 그리고 늘 되돌린다
-            if not isinstance(e, (MatfitError, OSError)):
+            if not isinstance(e, MatfitError):
                 _log.exception("시험 레시피 %s 저장 중 예기치 않은 오류", method.method_id)
-            error = _text(e)
+            error = safe_error_text(e)
         try:
             self._restore_method(k, svc, method.method_id, old)
             if undo_rig is not None:            # 방법을 못 되돌렸으면 시험기 설정도 두어야 둘이 맞는다
                 undo_rig()
         except (MatfitError, OSError, ValueError) as e:
-            _log.warning("시험 레시피 %s 되돌리기 실패: %s", method.method_id, _text(e))
-            return f"{error} (되돌리지 못했습니다: {_text(e)})"
-        return error
+            _log.warning("시험 레시피 %s 되돌리기 실패: %s", method.method_id, e)
+            return f"{error} (되돌리지 못했습니다: {safe_error_text(e)})", added
+        return error, ""
 
     def _restore_method(self, k: RecipeLibraryKind, svc: Any, method_id: str, old: Any | None) -> None:
         if old is None:
@@ -597,25 +661,27 @@ def _error(code: ErrorCode, msg: str, detail: tuple[tuple[str, str], ...] = ()) 
 
 
 def _text(e: Exception) -> str:
-    return e.message if isinstance(e, MatfitError) else f"{type(e).__name__}: {e}"
+    """실패 사유 글(절대 경로 없이). 원래 오류는 로그에만 남긴다."""
+    if not isinstance(e, MatfitError):
+        _log.warning("시험 레시피 라이브러리 작업 실패: %s: %s", type(e).__name__, e)
+    return safe_error_text(e)
 
 
-@contextmanager
-def _library_io() -> Iterator[None]:
-    """라이브러리 폴더 문제(권한·끊긴 드라이브 등)를 화면이 다루는 오류로 바꾼다."""
-    try:
-        yield
-    except OSError as e:
-        raise _error(ErrorCode.INVALID_STATE, f"시험 레시피 라이브러리 폴더를 쓸 수 없습니다: {_text(e)}") from e
+def _uses_rigs(k: RecipeLibraryKind) -> bool:
+    """시험기를 쓰는 종류인가(어댑터가 `rig`를 정했다)."""
+    return type(k).rig is not RecipeLibraryKind.rig
 
 
-def _methods(svc: Any) -> Iterator[tuple[str, Any]]:
-    """읽을 수 있는 방법들(읽을 수 없는 것은 조합 표가 따로 알린다)."""
+def _methods(svc: Any, unread: list[str] | None = None) -> Iterator[tuple[str, Any]]:
+    """읽을 수 있는 방법들. 읽을 수 없는 것은 조합 표가 따로 알린다(`unread`를 주면 그 ID를 거기에 더한다)."""
     for mid in svc.methods():
         try:
-            yield mid, svc.method(mid)
+            m = svc.method(mid)
         except (MatfitError, OSError, ValueError):
+            if unread is not None:
+                unread.append(mid)
             continue
+        yield mid, m
 
 
 def _exists(svc: Any, method_id: str) -> bool:
@@ -697,6 +763,20 @@ def _fit(rigs: "ProjectRigs | TrialRigs", want: "RigConfig", match: RigMatch, ch
 def _shared(match: RigMatch, choice: RigChoice, users: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
     """고른 대로 하면 시험기 설정이 함께 바뀌는 다른 시험 레시피(방법 ID)."""
     return () if match.action == "same" or _adds(match, choice) else tuple(users.get(match.rig_id, ()))
+
+
+def _in_use(rigs: TrialRigs, users: Collection[str], unread: Sequence[str]) -> Collection[str]:
+    """설정을 말없이 바꾸면 안 되는 시험기 ID. 읽을 수 없는 시험 레시피가 있으면 어느 시험기를 쓰는지 모르므로 전부다."""
+    return {r.model.rig_id for r in rigs.list()} if unread else users
+
+
+def _unread_note(match: RigMatch, unread: Sequence[str]) -> list[str]:
+    """읽을 수 없는 시험 레시피는 `shared`("함께 바뀝니다")에 넣지 않고 모른다고 따로 알린다."""
+    if match.action != "conflict" or not unread:
+        return []
+    more = f" 외 {len(unread) - 3}개" if len(unread) > 3 else ""
+    return [f"파일을 읽을 수 없는 시험 레시피가 있어({', '.join(unread[:3])}{more}) 시험기 {match.rig_id}의 설정을 다른 "
+            "레시피도 쓰는 것으로 봅니다"]
 
 
 def _source_note(want: "RigConfig", match: RigMatch) -> list[str]:

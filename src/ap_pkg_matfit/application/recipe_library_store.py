@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -43,9 +44,12 @@ SCHEMA = 1
 BUILTIN_REV = 1                              # 기본 레시피의 버전(사용자 갱신본은 그다음 번호부터)
 NOTE_MAX = 2000
 
+_log = logging.getLogger(__name__)
+
 Base = Literal["builtin", "user"]
 _KIND_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_ABS_PATH_RE = re.compile(r"(?<![\w.])(?:/(?=\S)|[A-Za-z]:[\\/]|\\\\)")      # 글 속의 절대 경로(/a, C:\a, \\서버)
 
 
 def check_recipe_id(recipe_id: str) -> None:
@@ -187,6 +191,23 @@ def _error(code: ErrorCode, msg: str, detail: tuple[tuple[str, str], ...] = ()) 
     return MatfitError(code, msg, detail=detail, issues=(Issue(code, "recipe_id", msg),))
 
 
+def safe_error_text(e: BaseException, root: Path | None = None) -> str:
+    """오류 → 화면·에이전트에 보일 글. 사용자 PC의 절대 경로를 넣지 않는다: 오류 종류와 사유만 쓰고, `root` 안의 파일이면
+    그 안의 상대 경로를 붙인다. 원래 글(`str(e)`)은 부르는 쪽이 로그에 남긴다."""
+    if isinstance(e, MatfitError):
+        return e.message
+    why = (e.strerror if isinstance(e, OSError) else None) or str(e)
+    text = type(e).__name__ + (f": {why}" if why and not _ABS_PATH_RE.search(why) else "")
+    name = e.filename if isinstance(e, OSError) else None
+    if root is None or not isinstance(name, (str, Path)):
+        return text
+    try:
+        rel = Path(name).relative_to(root).as_posix()
+    except ValueError:
+        return text
+    return f"{text}({rel})" if rel != "." else text
+
+
 def _damaged(recipe_id: str, why: str) -> MatfitError:
     return _error(ErrorCode.INVALID_STATE, f"라이브러리의 시험 레시피 {recipe_id} 파일이 손상됐습니다: {why}")
 
@@ -206,6 +227,12 @@ class RecipeLibraryStore:
         self._builtins = {b.recipe_id: b for b in rows}      # 리소스 순서
         if len(self._builtins) != len(rows):
             raise MatfitError(ErrorCode.INVALID_INPUT, "기본 시험 레시피의 recipe_id가 겹친다")
+
+    @property
+    def root(self) -> Path | None:
+        """라이브러리 루트 폴더(폴더가 아닌 저장소면 None)."""
+        root = getattr(self._files, "root", None)
+        return Path(root) if root is not None else None
 
     # -------------------------------------------------------------- 조회
 
@@ -247,9 +274,12 @@ class RecipeLibraryStore:
                          "다릅니다(해시 불일치)", (("path", rel), ("expected", v.sha256)))
         try:
             obj = json.loads(data)
-            return {"body": obj["body"], "context": obj["context"]}
+            body, context = obj["body"], obj["context"]
         except (ValueError, KeyError, TypeError) as e:
             raise _damaged(recipe_id, f"v{rev} 형식 오류: {e!r}") from e
+        if not isinstance(body, Mapping) or not isinstance(context, Mapping):
+            raise _damaged(recipe_id, f"v{rev} 형식 오류: body·context가 객체가 아니다")
+        return {"body": body, "context": context}
 
     # -------------------------------------------------------------- 쓰기
 
@@ -312,7 +342,10 @@ class RecipeLibraryStore:
             if not self._files.exists(rel):
                 return None
             meta = _Meta.from_json(json.loads(self._files.read_bytes(rel)), recipe_id)
-        except (MatfitError, OSError, ValueError) as e:      # JSONDecodeError·UnicodeDecodeError는 ValueError
+        except OSError as e:
+            _log.warning("라이브러리의 시험 레시피 %s 읽기 실패: %s", recipe_id, e)
+            raise _damaged(recipe_id, f"{META_FILE} {safe_error_text(e)}") from e
+        except (MatfitError, ValueError) as e:      # JSONDecodeError·UnicodeDecodeError는 ValueError
             raise _damaged(recipe_id, f"{META_FILE} {e.message if isinstance(e, MatfitError) else e}") from e
         b = self._builtins.get(recipe_id)
         if b is not None and meta.base == "builtin" and b.kind != meta.kind:
@@ -370,8 +403,7 @@ class RecipeLibraryStore:
         return {r for r in rows if _is_recipe_id(r)} if isinstance(rows, list) else None
 
     def _scan_ids(self) -> set[str]:
-        root = getattr(self._files, "root", None)
-        base = Path(root) / RECIPES_DIR if root is not None else None
+        base = self.root / RECIPES_DIR if self.root is not None else None
         if base is None or not base.is_dir():
             return set()
         return {d.name for d in base.iterdir() if _is_recipe_id(d.name) and (d / META_FILE).is_file()}
@@ -383,4 +415,5 @@ def _ga(n: int) -> str:
 
 
 __all__ = ["RECIPES_DIR", "INDEX_FILE", "META_FILE", "LOCK_REL", "LOCK_TIMEOUT_S", "BUILTIN_REV", "Base",
-           "LibraryVersion", "LibraryEntry", "RecipeLibraryStore", "check_recipe_id", "meta_rel", "version_rel"]
+           "LibraryVersion", "LibraryEntry", "RecipeLibraryStore", "check_recipe_id", "meta_rel", "safe_error_text",
+           "version_rel"]

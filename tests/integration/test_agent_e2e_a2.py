@@ -61,7 +61,7 @@ def test_agent_drives_model_to_results(tmp_path, monkeypatch):
 
     # ---- 시작(프로젝트 없음)
     info = ok("server_info")
-    assert info["project_root"] is None and info["tools"] == 46 and info["toolset_version"] == TOOLSET_VERSION
+    assert info["project_root"] is None and info["tools"] == 48 and info["toolset_version"] == TOOLSET_VERSION
     assert info["mode"] == "operate"
     assert ok("project_recent")["current"] is None
 
