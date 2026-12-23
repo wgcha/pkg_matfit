@@ -120,7 +120,7 @@ def test_fit_advise_of_a_run_uses_its_cases(measured):
 
 
 def test_pkg_answers_have_no_start_values(measured):
-    data = _advise(measured, "", "bend.3pt.static@1", "emc.static_e")
+    data = _advise(measured, "", "bending.3point@1", "emc.static_e")
     assert "code" not in data, data
     assert "start_values" not in data
     assert "start_values" not in _advise(measured, "")            # 케이스를 주지 않으면 추정하지 않는다

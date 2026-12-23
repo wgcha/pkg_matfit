@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QStyleOptionViewItem, QTableWidgetItem, QTabWidget, QWidget)
 
 from ap_pkg_matfit.application.curve_table import TableMapping
+from ap_pkg_matfit.application.tape_fit import KIND_TEXT
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -116,6 +118,7 @@ ROLES = (("fit", "피팅"), ("validation", "검증"))
 ROLE_TIP = ("피팅 = 4. 해석 계획 › 최적화의 단계가 맞추는 케이스, 검증 = 맞춘 물성을 확인만 하는 케이스(가상검증은 역할과 "
             "관계없이 케이스를 고릅니다). 칸을 더블클릭하거나 F2로 고르면 바로 저장합니다.")
 JUMP_TEXT = "2. 모델 탭에서 확정"
+JUMP_TIP = "2. 모델 › 그 시험 탭 › {noun}별 확정 현황에서 이 케이스의 {noun}별 시험 모델(시험 레시피 × {noun}) 칸을 고릅니다."
 SPLIT = (660, 590)           # 왼쪽 케이스 표·오른쪽 데이터 등록 폭(산포 분석 탭은 오른쪽 최소 폭만큼 넓어진다)
 
 
@@ -201,13 +204,17 @@ class TestDataPage(QWidget):
         self.status_label.setWordWrap(True)
         self.status_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.jump_btn = QPushButton(JUMP_TEXT)
-        self.jump_btn.setToolTip("2. 모델 › 그 시험 탭 › PKG별 확정 현황에서 이 케이스의 PKG별 시험 모델(시험 레시피 × PKG) 칸을 고릅니다.")
+        self.jump_btn.setToolTip(JUMP_TIP.format(noun="PKG"))
         self.jump_btn.setVisible(False)
         self.case_message = QLabel("")
         self.case_message.setWordWrap(True)
         theme.muted(self.case_message)
 
         # ---- 데이터 등록
+        self.note_label = QLabel("")            # 고른 케이스의 시험에 어떤 하중·변위를 넣는지(시험 종류의 `data_note`)
+        self.note_label.setWordWrap(True)
+        theme.muted(self.note_label)
+        self.note_label.setVisible(False)
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("시험 CSV/TXT 파일 (CP949·UTF-8, 쉼표·탭·공백 자동 인식)")
         self.browse_btn = QPushButton("찾아보기...")
@@ -261,6 +268,7 @@ class TestDataPage(QWidget):
         cl.addWidget(self.case_message)
 
         data, dl = theme.card("시험 데이터 등록", spacing=8)
+        dl.addWidget(self.note_label)
         frow = QHBoxLayout()
         frow.setSpacing(6)
         frow.addWidget(self.path_edit, 1)
@@ -335,8 +343,12 @@ class TestDataPage(QWidget):
     def refresh_cases(self, select: str | None = None) -> None:
         """케이스 표: 케이스 | 시험 | 역할(피팅/검증 콤보) | 데이터셋 | 종료 시간 | 시험 레시피 상태(`case_status`)."""
         keep = select or self.case_id()
+        coupons: dict[str, str] = {}            # 시편 지정 → "시편 dcb_demo (DCB)"(테이프 시편만)
         try:
-            cases = self._app.project_service.load().cases
+            m = self._app.project_service.load()
+            cases = m.cases
+            kinds = {p.package_id: KIND_TEXT.get(p.tape.kind, p.tape.kind) for p in m.packages if p.tape is not None}
+            coupons = {s.specimen_id: f"시편 {s.package_id} ({kinds[s.package_id]})" for s in m.specimens if s.package_id in kinds}
         except Exception as e:  # noqa: BLE001
             self.case_message.setText(describe_error(e))
             cases = ()
@@ -364,7 +376,7 @@ class TestDataPage(QWidget):
                 if col == C_CASE:
                     it.setData(Qt.UserRole, c.test_id)
                 if col in (C_CASE, C_RECIPE):
-                    it.setToolTip(v)
+                    it.setToolTip(f"{v}\n{coupons[c.specimen_id]}" if col == C_CASE and c.specimen_id in coupons else v)
                 if col == C_DATA and owner:
                     it.setToolTip(f"{owner}의 시험 데이터({c.dataset_id})를 그대로 씁니다(케이스 복사). 이 케이스에 "
                                   "데이터를 등록하면 원본과 분리된 새 시험 데이터를 만듭니다.")
@@ -432,11 +444,16 @@ class TestDataPage(QWidget):
         case = self._cases.get(cid or "")
         target = combo_target(self._app, case) if case is not None and needs_confirm(status) else None
         self._target = (case.test_id, *target) if target is not None and case is not None else None
+        noun = "시편" if case is not None and case.test_id in TAPE_TESTS else "PKG"
+        kind = TEST_KINDS.get(case.test_id) if case is not None else None
+        self.note_label.setText(kind.data_note if kind is not None else "")
+        self.note_label.setVisible(bool(self.note_label.text()))
+        self.jump_btn.setToolTip(JUMP_TIP.format(noun=noun))
         if not cid:
             self.status_label.setText("")
         else:
             again = "다시 " if status.startswith("⚠") else ""
-            more = (f" — 2. 모델 › PKG별 확정 현황에서 {target[0]}--{target[1]}을(를) {again}확정하면 이 케이스에 반영됩니다."
+            more = (f" — 2. 모델 › {noun}별 확정 현황에서 {target[0]}--{target[1]}을(를) {again}확정하면 이 케이스에 반영됩니다."
                     if target is not None else "")
             self.status_label.setText(f"{cid}: 시험 레시피 {status_display(status) or '-'}{more}")
             theme.set_tone(self.status_label, "warning" if needs_confirm(status) else "")
