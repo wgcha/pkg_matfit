@@ -985,6 +985,82 @@
    "since": "0.4.0",
    "tier": "R0"
   },
+  "recipe_library_list": {
+   "core": false,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "maxLength": 20,
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "since": "0.7.0",
+   "tier": "R0"
+  },
+  "recipe_library_load": {
+   "core": false,
+   "deprecated_by": null,
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_manifest_hash": {
+      "maxLength": 64,
+      "type": "string"
+     },
+     "kind": {
+      "maxLength": 20,
+      "type": "string"
+     },
+     "package_ids": {
+      "items": {
+       "maxLength": 80,
+       "type": "string"
+      },
+      "maxItems": 20,
+      "type": "array"
+     },
+     "recipes": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "recipe_id": {
+         "maxLength": 80,
+         "type": "string"
+        },
+        "rev": {
+         "minimum": 1,
+         "type": "integer"
+        }
+       },
+       "required": [
+        "recipe_id"
+       ],
+       "type": "object"
+      },
+      "maxItems": 8,
+      "type": "array"
+     },
+     "rig_id": {
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "recipes",
+     "package_ids",
+     "expected_manifest_hash"
+    ],
+    "type": "object"
+   },
+   "since": "0.7.0",
+   "tier": "R1"
+  },
   "registry_list": {
    "core": false,
    "deprecated_by": null,
@@ -1628,5 +1704,5 @@
    "tier": "R2"
   }
  },
- "toolset_version": "0.6.0"
+ "toolset_version": "0.7.0"
 }
