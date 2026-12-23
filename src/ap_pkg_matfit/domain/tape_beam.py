@@ -296,3 +296,6 @@ def initial_stiffness(case: BeamCase, law: ModeLaw) -> float:
     q[at] = model.load_share
     q[free] = np.linalg.solve(a[np.ix_(free, free)], -a[free, at] * q[at])
     return float(a[at] @ q)
+
+
+__all__ = ["BONDED_ELEMENTS", "BeamCase", "BeamCurve", "beam_curve", "initial_stiffness", "support_length"]
