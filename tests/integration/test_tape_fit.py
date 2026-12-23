@@ -115,6 +115,65 @@ def test_the_estimate_finds_the_values_that_made_the_curve(tape, coupon):
         assert got[key].can_fit and got[key].value == pytest.approx(TRUTH[key], rel=0.02)
 
 
+def bent(kind, end, part):
+    """장비가 처음 기울기에서 part배만큼 더 휜 채로 잰 곡선."""
+    x, y = measured(kind, end)
+    return x + part * y * x[1] / y[1], y
+
+
+def test_clean_data_says_yes_to_the_energies(tape):
+    """템플릿 수준의 깨끗한 데이터: 파괴 에너지는 "예", 강도는 조심하며 기본으로 넣고, 강성은 사람이 켠다."""
+    got = {v.key: v for c in (DCB, ENF) for v in _estimate(tape, c).values}
+    assert {k: v.level for k, v in got.items()} == {
+        "tape.coh_e": "no", "tape.coh_t0": "caution", "tape.coh_g1c": "yes",
+        "tape.coh_g": "caution", "tape.coh_s0": "caution", "tape.coh_g2c": "yes"}
+    assert {k for k, v in got.items() if v.suggested} == set(TRUTH)
+    assert got["tape.coh_t0"].caution.startswith("변위가 5 % 어긋나면 약 ")
+    assert not any("지금 재료 값" in n for c in (DCB, ENF) for n in _estimate(tape, c).notes)
+
+
+@pytest.mark.parametrize("coupon,case,end", [(DCB, "dcb_1", 10.0), (ENF, "enf_1", 2.5)])
+def test_a_displacement_with_machine_bending_is_not_called_sure(tape, coupon, case, end):
+    """장비가 휜 양이 30 % 섞이면 곡선은 맞아도 강성·강도가 크게 작다: "예"가 아니고, 지금 강성과 다르다고 알린다."""
+    register(tape, case, *bent(coupon, end, 0.3))
+    out = _estimate(tape, coupon)
+    truth = {**BASELINE, **TRUTH}
+    for v in out.values:
+        assert v.level != "yes" or 0.7 < v.value / truth[v.key] < 1.4, v
+    stiffness = out.values[0]
+    assert stiffness.value < 0.3 * truth[stiffness.key] and stiffness.level == "caution" and not stiffness.suggested
+    label = tape_fit.LABELS[stiffness.key.partition(".")[2]]
+    [note] = [n for n in out.notes if "지금 재료 값" in n]
+    assert note.startswith(f"{label}: 추정값이 지금 재료 값 {truth[stiffness.key]:g}의 0.") and "다른 휨이 섞이지 않았는지" in note
+
+
+def _judged(name, bend, zero, doubt="", status="fit"):
+    """흔들림 하나로 만든 추정 결과 → 화면의 값."""
+    drifts = tuple(tape_fit.ParamDrift(n, bend if n == name else 0.0, zero if n == name else 0.0)
+                   for n in ("modulus", "strength", "energy"))
+    senses = tuple(tape_fit.ParamSense(n, 0.1, status if n == name else "fit") for n in ("modulus", "strength", "energy", "fg"))
+    found = tape_fit.BeamEstimate(200.0, 5.0, 0.4, 0.0, 0.01, senses, (), 0.8, drifts, doubt)
+    key = f"tape.{tape_fit.PARAM_OF['dcb'][name]}"
+    case = tape_fit.FitCase("c1", "dcb", "tape", None, 0.0, (b"", b""))
+    return next(v for v in tape_fit._merged([(case, found)]) if v.key == key)
+
+
+@pytest.mark.parametrize("name,bend,zero,doubt,level,caution,suggested", [
+    ("energy", 0.05, 0.02, "", "yes", "", True),
+    ("modulus", 0.05, 0.02, "", "yes", "", True),
+    ("strength", 0.17, 0.02, "", "caution", "변위가 5 % 어긋나면 약 16 % 달라짐", True),
+    ("strength", 0.10, 0.20, "", "caution", "변위 영점이 0.05 mm 어긋나면 약 18 % 달라짐", True),
+    ("strength", 0.80, 0.20, "", "caution", "변위가 5 % 어긋나면 절반 넘게 달라짐", False),
+    ("modulus", 0.17, 0.02, "", "caution", "변위가 5 % 어긋나면 약 16 % 달라짐", False),
+    ("energy", 0.01, 0.01, "misfit", "caution", "계산 곡선과 측정 곡선이 잘 맞지 않음", False),
+    ("energy", 0.01, 0.01, "stiffness", "caution", "처음 기울기가 있을 수 없는 값", False)])
+def test_what_the_window_says_and_checks(name, bend, zero, doubt, level, caution, suggested):
+    v = _judged(name, bend, zero, doubt)
+    assert (v.level, v.caution, v.suggested) == (level, caution, suggested)
+    hard = _judged(name, bend, zero, doubt, "weak")
+    assert (hard.level, hard.caution, hard.suggested) == ("no", "", False)
+
+
 def test_a_noisy_dense_curve_stays_within_the_promise(tape):
     """점 3000개, 잡음 1 %, 원점에서 조금 떨어진 시작: 파괴 에너지 5 %, 최대 응력 10 % 안."""
     x, y = measured("dcb", 10.0)

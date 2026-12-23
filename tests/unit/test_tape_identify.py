@@ -1,6 +1,8 @@
 """DCB·ENF로 정할 수 있는 계수 판정과 초기값 추정(계약 stage27-tape-static §6·§8). 재료값은 임의 값이다."""
 from __future__ import annotations
 
+from functools import cache
+
 import numpy as np
 import pytest
 
@@ -8,7 +10,7 @@ from ap_pkg_matfit.domain.cohesive import ModeLaw
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.tape_beam import BeamCase, beam_curve
 from ap_pkg_matfit.domain.tape_identify import (
-    NAMES, _first_energy, _first_slope, _stiffness, _stiffness_note, estimate, identify)
+    DRIFT_BEND, DRIFT_ZERO, NAMES, ParamDrift, _first_energy, _first_slope, _stiffness, _stiffness_note, estimate, identify)
 
 TAPE = 0.2
 DCB = BeamCase("dcb", 70000.0, 25.0, 3.0, TAPE, 50.0, 150.0)
@@ -128,6 +130,65 @@ def test_first_energy_does_not_depend_on_single_noisy_points(count, size):
             assert low < energy / true.energy < high and sure == (case.kind == "dcb")
 
 
+# ---------------------------------------------------------------- 변위에 섞인 오차
+
+ENF_35 = BeamCase("enf", 70000.0, 25.0, 3.0, TAPE, 35.0, 75.0, 50.0)
+EXAMPLES = {                                                 # 구조용 접착제와 연한 점착제 수준의 예시 값(모드 I은 DCB, 모드 II는 ENF)
+    "structural_dcb": (SHORT_DCB, law(1000.0, 5.0, 0.4, 0.0), 10.0), "structural_enf": (ENF_35, law(400.0, 10.0, 1.0, 0.0), 2.5),
+    "soft_dcb": (SHORT_DCB, law(10.0, 0.5, 0.8, 0.0), 20.0), "epoxy_dcb": (SHORT_DCB, law(10000.0, 30.0, 0.5, 0.0), 12.0)}
+
+
+def spoiled(name, bend=0.0, zero=0.0) -> tuple[BeamCase, ModeLaw, np.ndarray, np.ndarray]:
+    """장비가 처음 기울기에서 bend배만큼 더 휘고 영점이 zero mm 어긋난 채로 잰 곡선."""
+    case, true, end = EXAMPLES[name]
+    curve = beam_curve(case, true, end, steps=120)
+    d, p = curve.displacement, curve.force
+    d = d + bend * p * d[1] / p[1]
+    keep = np.concatenate(([True], np.diff(np.maximum.accumulate(d)) > 1e-9))
+    d, p = d[keep], p[keep]
+    return (case, true, d, p) if not zero else (
+        case, true, np.concatenate((np.linspace(0.0, zero, 6)[:-1], d + zero)), np.concatenate((np.zeros(5), p)))
+
+
+@cache
+def compared(name, **error) -> dict[str, tuple[float, bool, ParamDrift]]:
+    """계수 → (추정값 ÷ 참값, 믿고 써도 된다고 하는가, 흔들림)."""
+    case, true, d, p = spoiled(name, **error)
+    got = estimate(case, d, p, fg=0.0)
+    able = {s.name for s in got.senses if s.status == "fit"}
+    return {v.name: (getattr(got, v.name) / getattr(true, v.name), v.name in able and v.steady, v) for v in got.drifts}
+
+
+@pytest.mark.parametrize("name,error", [
+    ("structural_dcb", {"bend": 0.1}), ("structural_dcb", {"bend": 0.3}), ("structural_enf", {"bend": 0.1}),
+    ("structural_enf", {"bend": 0.3}), ("structural_enf", {"zero": 0.1}), ("soft_dcb", {"bend": 0.3}),
+    ("epoxy_dcb", {"bend": 0.1}), ("epoxy_dcb", {"zero": 0.1})], ids=str)
+def test_wrong_values_from_a_wrong_displacement_are_never_called_sure(name, error):
+    """장비가 휜 양이나 영점 오차가 섞여도 곡선은 잘 맞는다. 그때 크게 틀린 값을 믿어도 된다고 하지 않는다."""
+    got = compared(name, **error)
+    assert got["modulus"][0] < 0.72 and not got["modulus"][1]
+    for ratio, sure, _v in got.values():
+        assert not sure or 0.7 < ratio < 1.4
+
+
+@pytest.mark.parametrize("name", ["structural_dcb", "structural_enf", "soft_dcb"])
+def test_the_energy_of_a_clean_curve_stays_sure_and_the_stiffness_does_not(name):
+    got = compared(name)
+    assert got["energy"][1] and got["energy"][0] == pytest.approx(1.0, rel=0.01)
+    assert not got["modulus"][1]
+
+
+@pytest.mark.parametrize("name", ["structural_enf", "structural_dcb"])
+def test_the_drift_is_what_a_new_estimate_would_give(name):
+    """보를 다시 풀지 않고 어림한 흔들림이 오차를 섞어 다시 맞춘 값과 같은 크기다(값의 3 % 안, 강성은 15 % 안)."""
+    clean = compared(name)
+    for error, part in (({"bend": DRIFT_BEND}, "bend"), ({"zero": DRIFT_ZERO}, "zero")):
+        again = compared(name, **error)
+        for key, near in (("modulus", 0.15), ("strength", 0.03), ("energy", 0.03)):
+            moved = abs(1 - again[key][0] / clean[key][0])
+            assert 1 - np.exp(-getattr(clean[key][2], part)) == pytest.approx(moved, abs=near), (key, part)
+
+
 # ---------------------------------------------------------------- 자료가 이상할 때
 
 @pytest.mark.parametrize("ratio,word", [(1.7, "1배를 넘을 수 없으니"), (1.05, ""), (0.85, ""), (0.42, "구조용 접착제라면"),
@@ -183,6 +244,7 @@ def test_curve_the_model_cannot_follow_is_for_reference_only():
     got = estimate(DCB, d, p)
     assert got.fit_error > 0.05 and any("참고용" in n for n in got.notes)
     assert got.stiffness_ratio > 1.1 and any("초기 강성" in n and "1배를 넘을 수 없으니" in n for n in got.notes)
+    assert got.doubt == "misfit"
     assert np.isfinite([got.modulus, got.strength, got.energy]).all()
 
 

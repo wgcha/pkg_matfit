@@ -15,13 +15,14 @@ import numpy as np
 
 from .cohesive import ModeLaw
 from .errors import ErrorCode, MatfitError
-from .tape_beam import BeamCase, beam_curve, initial_stiffness
+from .tape_beam import BeamCase, BeamCurve, beam_curve, initial_stiffness
 
 NAMES: tuple[str, ...] = ("modulus", "strength", "energy", "fg")
 _LABELS = {"modulus": "강성 계수", "strength": "최대 응력", "energy": "파괴 에너지", "fg": "평탄 구간 비율 fg"}
 
 IDENTIFY_STEPS = 40                # 분할은 계산기 기본값(60분할은 뻣뻣한 접착제에서 분할 오차가 민감도로 보인다)
 CHANGE = 1.1                       # 민감도를 볼 때 값에 곱하고 나누는 비
+RMS_MIN, CORR_MAX = 0.01, 0.9      # 이보다 작으면 weak, 이미 받아들인 계수와 이 이상 닮으면 correlated
 
 SCAN, FINE = (120, 30), (120, 60)  # 추정에서 되풀이하는 계산의 (분할, 변위 스텝): 출발값 고르기와 첫 맞춤, 마무리
 STIFFNESS_RANGE = (0.1, 1e5)       # 강성 계수/두께 N/mm³를 찾는 범위
@@ -45,6 +46,11 @@ TOO_SOFT = 0.9                     # 가장 연한 점착제에서 나올 강성
 # 연한 점착제의 강성 계수 MPa(E 0.06 ~ 1.8, ν 0.49). 아래쪽은 옆으로 자유로울 때의 E·G, 위쪽은 판 사이에 갇혀 17배 뻣뻣해진 값
 SOFT_TAPE = {"dcb": (0.06, 31.0), "enf": (0.02, 10.0)}
 
+DRIFT_BEND, DRIFT_ZERO = 0.05, 0.05  # 흔들림을 볼 때 변위에 넣는 오차: 장비가 휜 양(처음 기울기에서 변위의 몫), 영점 mm
+DRIFT_MAX = 0.07                   # 값의 로그 변화가 이보다 크면 변위 오차에 약하다(근거: 계약 §6의 표)
+DRIFT_RIDGE = 1e-6                 # 하중 변화의 제곱 평균이 이보다 작은 계수는 움직이지 않는 것으로 푼다
+DRIFT_TRIM = 0.05                  # 하중이 가장 크게 바뀌는 점 가운데 빼고도 풀어 보는 몫
+
 
 @dataclass(frozen=True, slots=True)
 class ParamSense:
@@ -57,6 +63,23 @@ class ParamSense:
 
 
 @dataclass(frozen=True, slots=True)
+class ParamDrift:
+    """변위에 작은 오차가 섞였을 때 추정값이 달라지는 정도(로그 변화의 크기). `bend` = 장비가 휜 양이 처음 기울기에서 변위의
+    `DRIFT_BEND`만큼, `zero` = 영점이 `DRIFT_ZERO` mm."""
+    name: str
+    bend: float
+    zero: float
+
+    @property
+    def worst(self) -> float:
+        return max(self.bend, self.zero)
+
+    @property
+    def steady(self) -> bool:
+        return self.worst <= DRIFT_MAX
+
+
+@dataclass(frozen=True, slots=True)
 class BeamEstimate:
     modulus: float
     strength: float
@@ -66,6 +89,8 @@ class BeamEstimate:
     senses: tuple[ParamSense, ...]
     notes: tuple[str, ...]
     stiffness_ratio: float         # 측정한 초기 강성 ÷ 테이프가 아주 뻣뻣할 때의 계산 초기 강성(1을 넘을 수 없는 값)
+    drifts: tuple[ParamDrift, ...]  # 강성 계수·최대 응력·파괴 에너지
+    doubt: Literal["", "misfit", "stiffness"]  # 자료 전체를 믿기 어려운 까닭: 곡선이 맞지 않음, 있을 수 없는 초기 강성
 
 
 def _invalid(msg: str) -> MatfitError:
@@ -74,10 +99,10 @@ def _invalid(msg: str) -> MatfitError:
 
 # ---------------------------------------------------------------- 정할 수 있는 계수
 
-def identify(case: BeamCase, law: ModeLaw, end_mm: float, *, rms_min: float = 0.01,
-             corr_max: float = 0.9) -> tuple[ParamSense, ...]:
-    """이 시편·재료 수준에서 하중 곡선으로 계수마다 정할 수 있는지. 결과 순서는 `NAMES`."""
-    base = beam_curve(case, law, end_mm, steps=IDENTIFY_STEPS).force
+def _slopes(case: BeamCase, law: ModeLaw, end_mm: float) -> tuple[BeamCurve, np.ndarray]:
+    """(이 법칙의 곡선, 계수(`NAMES` 순서)마다 값의 로그 변화 1에 대한 하중 변화 ÷ 최대 하중)."""
+    curve = beam_curve(case, law, end_mm, steps=IDENTIFY_STEPS)
+    base = curve.force
     slopes = np.zeros((len(NAMES), base.size))
     for i, name in enumerate(NAMES):
         ends = []
@@ -89,6 +114,10 @@ def identify(case: BeamCase, law: ModeLaw, end_mm: float, *, rms_min: float = 0.
                 ends.append((change, beam_curve(case, moved, end_mm, steps=IDENTIFY_STEPS).force))
         (up, high), (down, low) = ends
         slopes[i] = (high - low) / (up - down) / base.max()
+    return curve, slopes
+
+
+def _senses(slopes: np.ndarray, rms_min: float, corr_max: float) -> tuple[ParamSense, ...]:
     rms = np.sqrt((slopes ** 2).mean(axis=1))
     unit = slopes / np.maximum(np.linalg.norm(slopes, axis=1), 1e-300)[:, None]
     corr = np.abs(unit @ unit.T)
@@ -104,6 +133,32 @@ def identify(case: BeamCase, law: ModeLaw, end_mm: float, *, rms_min: float = 0.
             found[i] = ParamSense(NAMES[i], float(rms[i]), "fit")
             accepted.append(i)
     return tuple(found[i] for i in range(len(NAMES)))
+
+
+def identify(case: BeamCase, law: ModeLaw, end_mm: float, *, rms_min: float = RMS_MIN,
+             corr_max: float = CORR_MAX) -> tuple[ParamSense, ...]:
+    """이 시편·재료 수준에서 하중 곡선으로 계수마다 정할 수 있는지. 결과 순서는 `NAMES`."""
+    return _senses(_slopes(case, law, end_mm)[1], rms_min, corr_max)
+
+
+def _drifts(d: np.ndarray, curve: BeamCurve, slopes: np.ndarray) -> tuple[ParamDrift, ...]:
+    """변위에 작은 오차를 섞었을 때 다시 맞춘 값이 얼마나 달라지는가. 보를 다시 풀지 않는다.
+
+    찾은 곡선을 옆으로 민 하중 변화 dF에서 Δ(로그 값) = (JᵀJ)⁻¹Jᵀ·dF를 구한다(J = 측정 점마다의 `slopes`). 오차는 더하고 빼는
+    양쪽을 보고 큰 쪽을 쓴다. 하중이 갑자기 떨어지는 끝의 한두 점만으로 값이 정해진 것처럼 보일 수 있어, 가장 크게 바뀌는 점들을
+    뺀 풀이도 함께 본다. 요소 크기 때문에 스텝마다 오르내리는 기울기는 이웃과 고르게 한다."""
+    x, load = curve.displacement, curve.force / curve.force.max()
+    even = slopes[:3].copy()
+    even[:, 1:-1] = (slopes[:3, :-2] + 2 * slopes[:3, 1:-1] + slopes[:3, 2:]) / 4
+    grads = np.stack([np.interp(d, x, row) for row in even], axis=1)
+    bend, still = DRIFT_BEND * load * x[1] / load[1], np.interp(d, x, load)
+    change = np.stack([np.interp(d, np.maximum.accumulate(x + sign * by), load) - still
+                       for by in (bend, np.full(x.size, DRIFT_ZERO)) for sign in (1, -1)], axis=1)
+    calm = np.argsort(np.linalg.norm(grads, axis=1), kind="stable")[:d.size - math.ceil(DRIFT_TRIM * d.size)]
+    moved = np.stack([np.linalg.solve(g.T @ g + DRIFT_RIDGE * len(g) * np.eye(3), g.T @ c)
+                      for g, c in ((grads, change), (grads[calm], change[calm]))])
+    size = np.abs(moved).max(axis=0)                         # (계수, 휨 ±·영점 ±)
+    return tuple(ParamDrift(name, float(max(row[:2])), float(max(row[2:]))) for name, row in zip(NAMES, size))
 
 
 # ---------------------------------------------------------------- 초기값 추정
@@ -225,13 +280,20 @@ def _stiffness_note(case: BeamCase, ratio: float, rigid: float) -> str:
     said = f"측정한 초기 강성이 테이프가 아주 뻣뻣할 때({rigid:.4g} N/mm)의 {ratio:.2f}배입니다"
     if ratio > TOO_STIFF:
         return f"{said}. 1배를 넘을 수 없으니 판 치수와 재료, 하중 단위, 하중이 시편 전체 폭의 값인지 확인하세요"
-    check = "하중이 반폭 값이거나 변위에 기계가 늘어난 양이 섞였는지 확인하세요"
+    check = "하중이 반폭 값이거나 변위에 장비가 휜 양이 섞였는지 확인하세요"
     softest, soft = (_stiffness(case, modulus) / rigid for modulus in SOFT_TAPE[case.kind])
     if ratio < TOO_SOFT * softest:
         return f"{said}. 가장 연한 점착제({softest:.2f}배)보다도 낮으니 {check}"
     if ratio < soft:
         return f"{said}. 연한 점착제라면 정상이지만 구조용 접착제라면 {check}"
     return ""
+
+
+def _doubt(case: BeamCase, fit_error: float, ratio: float, rigid: float) -> Literal["", "misfit", "stiffness"]:
+    if fit_error > REFERENCE_ONLY:
+        return "misfit"
+    softest = _stiffness(case, SOFT_TAPE[case.kind][0]) / rigid
+    return "stiffness" if ratio > TOO_STIFF or ratio < TOO_SOFT * softest else ""
 
 
 def _notes(senses: tuple[ParamSense, ...], fit_error: float, fg: float, stiffness: str, grown: bool) -> tuple[str, ...]:
@@ -303,12 +365,14 @@ def estimate(case: BeamCase, displacement: np.ndarray, force: np.ndarray, *, fg:
             if again[1] < fit_error:
                 x, fit_error, slopes = again
     law = _law(case, x, fg)
-    senses = identify(case, law, end)
-    last = beam_curve(case, law, end, steps=IDENTIFY_STEPS)
+    curve, slopes = _slopes(case, law, end)
+    senses = _senses(slopes, RMS_MIN, CORR_MAX)
     rigid = _stiffness(case, STIFFNESS_RANGE[1] * case.tape_mm)
+    ratio = slope / rigid
     return BeamEstimate(law.modulus, law.strength, law.energy, fg, fit_error, senses,
-                        _notes(senses, fit_error, fg, _stiffness_note(case, slope / rigid, rigid),
-                               bool(last.tip_separation[-1] >= law.points(case.tape_mm)[3])), slope / rigid)
+                        _notes(senses, fit_error, fg, _stiffness_note(case, ratio, rigid),
+                               bool(curve.tip_separation[-1] >= law.points(case.tape_mm)[3])), ratio,
+                        _drifts(d, curve, slopes), _doubt(case, fit_error, ratio, rigid))
 
 
-__all__ = ["BeamEstimate", "NAMES", "ParamSense", "estimate", "identify"]
+__all__ = ["BeamEstimate", "DRIFT_BEND", "DRIFT_ZERO", "NAMES", "ParamDrift", "ParamSense", "estimate", "identify"]
