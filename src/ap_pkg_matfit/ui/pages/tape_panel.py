@@ -105,7 +105,7 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
             m = self._app.project_service.load()
         except MatfitError:
             return []
-        arm_of = {p.package_id: p.tape.arm_material for p in m.packages if is_tape(p)}
+        arm_of = {p.package_id: p.tape.arm_material for p in m.packages if p.tape is not None}
         arms = {sp.specimen_id: arm_of[sp.package_id] for sp in m.specimens if sp.package_id in arm_of}
         waiting: dict[str, list[str]] = {}
         for c in m.cases:
