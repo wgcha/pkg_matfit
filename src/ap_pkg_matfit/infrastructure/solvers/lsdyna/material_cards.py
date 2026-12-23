@@ -371,7 +371,7 @@ def decoded_to_parameters(cards: Sequence[DecodedCard], mid_to_material: Mapping
             values.update({f"{mat}.{k}": v for k, v in d.items()})
         elif c.keyword == KW_240:
             if not any(o.keyword == KW_COHESIVE and o.mid == c.mid for o in cards):
-                raise _card_invalid(f"MID {c.mid}: {KW_240} 카드는 matfit 주석 줄(`{COH_TAG.strip()}`) 없이 판독할 수 없다")
+                raise _card_invalid(f"MID {c.mid}: {KW_240} 카드는 matfit 주석 줄(`{COH_TAG.strip()}`) 없이 읽을 수 없다")
             values.update({f"{mat}.{k}": v for k, v in _cohesive_params(c.mid, d).items()})
         elif c.keyword in (KW_024, KW_001):
             for field, param, sign in _TO_PARAM:

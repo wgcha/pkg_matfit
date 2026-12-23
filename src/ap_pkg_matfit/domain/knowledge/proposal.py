@@ -331,7 +331,7 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
     if inp.mode == COHESIVE:
         need = [p for p in COH_REQUIRED if family.param(p) is None and p not in have and p not in overrides]
         if need:
-            notes.append(f"카탈로그에 값이 없는 필수 항목: {', '.join(need)} — 시험이나 제품 자료의 값을 직접 넣으세요")
+            notes.append(f"참고값표에 값이 없는 필수 항목: {', '.join(need)} — 시험이나 제품 자료의 값을 직접 넣으세요")
     values: dict[str, ProposedValue] = {}
     bounds: list[ProposedBound] = []
     pending_ratio: list[tuple[str, ParamEntry]] = []

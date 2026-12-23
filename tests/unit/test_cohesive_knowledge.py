@@ -76,7 +76,7 @@ def test_cohesive_input_gets_base_and_listed_values_and_names_what_is_missing():
     assert {k: got[k] for k in got if k in COH_PARAMS} == {"coh_t0": 0.5, "coh_s0": 0.55, "coh_g1c": 1.0}
     assert p.clears == ()                                    # 안 쓰는 경화 값은 건드리지 않는다
     assert [n for n in p.notes if "필수" in n] == [
-        "카탈로그에 값이 없는 필수 항목: coh_g2c — 시험이나 제품 자료의 값을 직접 넣으세요"]
+        "참고값표에 값이 없는 필수 항목: coh_g2c — 시험이나 제품 자료의 값을 직접 넣으세요"]
     b = {x.param: (x.lower, x.upper) for x in p.bounds}
     assert b["coh_g1c"] == (0.17, 2.0)
     assert not any("필수" in n for n in _propose(PSA, "cohesive", {"coh_g2c": 2.0}).notes)

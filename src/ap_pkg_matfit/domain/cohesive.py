@@ -61,7 +61,7 @@ class ModeLaw:
             if not (math.isfinite(v) and v > 0):
                 return f"{what} 값은 0보다 커야 합니다: {v:g}"
         if not 0 <= self.fg < 1:
-            return f"평탄 구간 몫 fg는 0 이상 1 미만이어야 합니다: {self.fg:g}"
+            return f"평탄 구간 비율 fg는 0 이상 1 미만이어야 합니다: {self.fg:g}"
         elastic = t * t * thickness / (2 * self.modulus)
         if g * (1 - self.fg) > elastic:
             return ""
@@ -70,7 +70,7 @@ class ModeLaw:
         if g <= elastic:
             return (f"최대 응력까지 늘어나는 데 드는 에너지 {elastic:.4g} N/mm가 파괴 에너지보다 작지 않아 떨어지는 구간이 "
                     f"없습니다{given} — 파괴 에너지나 강성 계수를 키우거나 최대 응력을 낮추세요")
-        return (f"평탄 구간 몫 fg {self.fg:g}가 너무 커서 떨어지는 구간이 없습니다: 이 값에서는 "
+        return (f"평탄 구간 비율 fg {self.fg:g}가 너무 커서 떨어지는 구간이 없습니다: 이 값에서는 "
                 f"{1 - elastic / g:.4g}보다 작아야 합니다{given}")
 
     def points(self, thickness: float, rate: float | None = None) -> tuple[float, float, float, float]:
