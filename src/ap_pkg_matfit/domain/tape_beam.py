@@ -26,6 +26,7 @@ STRETCH = 64.0                     # 할선 스텝을 늘리는 한도
 CONVERGED = 1e-10                  # 예측 감소량 / Π
 ROUNDING = 1e-7                    # 이 아래면 Π를 비교하지 않고 접선 스텝 하나로 끝낸다(Π 차이가 반올림 오차에 묻힌다)
 SLIDE_SPRING = 1e-9                # 완전히 갈라진 ENF의 미끄럼을 잡는 스프링(전체, EA/길이의 배수)
+GROUP = 5                          # 한 번에 줄이는 이웃 요소 수(`_solve_chain`)
 
 _GP, _GW = np.polynomial.legendre.leggauss(3)
 _XI, _WI = (_GP + 1) / 2, _GW / 2
@@ -58,18 +59,18 @@ class BeamCurve:
 @dataclass(frozen=True, eq=False, slots=True)
 class _Model:
     """보 = 요소마다 변형률(곡률·축)의 제곱합, 테이프 = 적분점마다 φ(δ). 둘 다 `행 @ q[자유도]`와 무게로 적는다."""
-    size: int                      # 자유도 수
-    dofs: np.ndarray               # 요소의 자유도 번호 (요소, k). 첫 요소가 균열부라 테이프는 dofs[1:]
+    dofs: np.ndarray               # 요소의 자유도 번호 (요소, k = 왼쪽 절점, 오른쪽 절점). 첫 요소가 균열부라 테이프는 dofs[1:]
     strain_rows: np.ndarray        # (요소, 변형률, k)
     strain_weight: np.ndarray      # 변형률 제곱에 곱하는 강성 (요소, 변형률)
-    stiffness: np.ndarray          # 위 둘로 만든 보의 강성 행렬
+    stiffness: np.ndarray          # 위 둘로 만든 보의 강성 (요소, k, k). 정한 자유도는 행·열이 0이고 대각만 1
     gap_rows: np.ndarray           # 적분점의 δ (테이프 요소, 3, k)
     gap_weight: np.ndarray         # 적분점의 넓이 (테이프 요소, 3)
     gap_x: np.ndarray              # 적분점의 위치 (테이프 요소, 3)
     surface_rows: np.ndarray       # 팔 겉면 응력: (굽힘, 축) × 요소 × 양 끝 × k
     tip_dofs: np.ndarray
     tip_row: np.ndarray            # 균열 끝의 δ = tip_row @ q[tip_dofs]
-    fixed: tuple[int, ...]         # 변위를 정한 자유도, 마지막이 하중점
+    free: np.ndarray               # 변위를 정하지 않은 자유도면 1, 정했으면 0 (절점, 절점의 자유도)
+    load_at: int                   # 하중점의 자유도
     load_share: float              # 하중점 자유도 / 입력 변위
 
 
@@ -133,11 +134,9 @@ def _hermite(xi: np.ndarray, size: np.ndarray) -> tuple[np.ndarray, np.ndarray, 
     return w, slope, curvature
 
 
-def _matrix(rows: np.ndarray, weight: np.ndarray, dofs: np.ndarray, n: int) -> np.ndarray:
-    """Σ 무게·행ᵀ행 을 전체 행렬 (n, n)로 모은다."""
-    blocks = (rows * weight[:, :, None]).transpose(0, 2, 1) @ rows
-    spots = (dofs[:, :, None] * n + dofs[:, None, :]).ravel()
-    return np.bincount(spots, blocks.ravel(), n * n).reshape(n, n)
+def _blocks(rows: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """요소마다 Σ 무게·행ᵀ행 (요소, k, k)."""
+    return (rows * weight[:, :, None]).transpose(0, 2, 1) @ rows
 
 
 def _build(case: BeamCase, elements: int) -> _Model:
@@ -146,34 +145,93 @@ def _build(case: BeamCase, elements: int) -> _Model:
     b, h, e = case.width_mm, case.arm_mm, case.e_mpa
     dcb = case.kind == "dcb"
     arms, per, k = (1, 2, 4) if dcb else (2, 3, 6)
-    n = per * x.size
-    order = (0, 1, 2, 3) if dcb else (0, 1, 3, 4, 2, 5)        # ENF: 굽힘 네 개 뒤에 u 두 개
-    dofs = per * np.arange(count)[:, None] + np.array(order)
+    dofs = per * np.arange(count)[:, None] + np.arange(k)
+    bend, slide = ([0, 1, 2, 3], []) if dcb else ([0, 1, 3, 4], [2, 5])      # 요소 자유도 가운데 (w, θ, w, θ)와 (u, u)
     strain = np.zeros((count, 3 if dcb else 5, k))
     strain_weight = np.zeros(strain.shape[:2])
-    strain[:, :3, :4] = _hermite(_XI, size)[2]
+    strain[:, :3][..., bend] = _hermite(_XI, size)[2]
     strain_weight[:, :3] = arms * e * b * h ** 3 / 12 * size[:, None] * _WI
     surface = np.zeros((2, count, 2, k))
-    surface[0, :, :, :4] = e * h / 2 * _hermite(np.array([0.0, 1.0]), size)[2]
+    surface[0][..., bend] = e * h / 2 * _hermite(np.array([0.0, 1.0]), size)[2]
     w, slope, _ = _hermite(_XI, size[1:])
     gap = np.zeros((count - 1, 3, k))
     if dcb:
-        gap[:, :, :4] = 2 * w
+        gap[..., bend] = 2 * w
         tip_dofs, tip_row, share, fixed = np.array([per]), np.array([2.0]), 0.5, (0,)
     else:
         axial, lever = arms * e * b * h, h + case.tape_mm
-        strain[:, 3, 4:] = np.array([-1.0, 1.0]) / size[:, None]
+        strain[:, 3][:, slide] = np.array([-1.0, 1.0]) / size[:, None]
         strain_weight[:, 3] = axial * size
-        strain[:, 4, 4:] = 0.5                                 # 다 갈라지면 u가 떠다니므로 아주 약하게 잡는다
+        strain[:, 4][:, slide] = 0.5                           # 다 갈라지면 u가 떠다니므로 아주 약하게 잡는다
         strain_weight[:, 4] = SLIDE_SPRING * axial / x[-1] * size / x[-1]
-        surface[1, :, :, 4:] = e * strain[:, 3:4, 4:]
-        gap[:, :, :4] = -lever * slope
-        gap[:, :, 4:] = 2 * np.stack([1 - _XI, _XI], -1)
+        surface[1] = e * strain[:, 3:4]
+        gap[..., bend] = -lever * slope
+        gap[..., slide] = 2 * np.stack([1 - _XI, _XI], -1)
         tip_dofs, tip_row, share = np.array([per + 1, per + 2]), np.array([-lever, 2.0]), 1.0
         fixed = (0, per * marks[1], per * marks[0])
-    return _Model(n, dofs, strain, strain_weight, _matrix(strain, strain_weight, dofs, n), gap,
-                  share * b * size[1:, None] * _WI, x[1:-1, None] + size[1:, None] * _XI, surface, tip_dofs,
-                  tip_row, fixed, share)
+    free = np.ones(per * x.size)
+    free[list(fixed)] = 0.0
+    held = free[dofs]
+    stiffness = _blocks(strain * held[:, None], strain_weight) + (1 - held)[:, :, None] * np.eye(k)
+    return _Model(dofs, strain, strain_weight, stiffness, gap, share * b * size[1:, None] * _WI,
+                  x[1:-1, None] + size[1:, None] * _XI, surface, tip_dofs, tip_row, free.reshape(-1, per), fixed[-1],
+                  share)
+
+
+def _solve_chain(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """이웃 절점끼리만 이어진 연립방정식. a = 요소 행렬 (요소, 2p, 2p), b = 절점의 오른쪽 값 (절점, p). 특이하면 LinAlgError.
+
+    요소 `GROUP`개를 묶어 안쪽 절점을 없애면(정적 축약) 묶음 하나가 다시 요소 하나인 짧은 사슬이 된다. 이것을 되풀이한다.
+    전체 행렬을 한 번에 풀면 BLAS가 스레드를 쓰고(OpenBLAS는 100 × 100부터) 여러 프로세스가 함께 돌 때 수백 배 느려진다.
+    """
+    nodes, p = b.shape
+    many = -(-len(a) // GROUP)
+    spare = many * GROUP - len(a)
+    if spare:                                                # 모자란 자리는 아무 데도 이어지지 않은 절점(대각 1)으로 채운다
+        blank = np.zeros((2 * p, 2 * p))
+        blank[p:, p:] = np.eye(p)
+        a, b = np.concatenate((a, np.tile(blank, (spare, 1, 1)))), np.concatenate((b, np.zeros((spare, p))))
+    wide = (GROUP + 1) * p
+    whole = np.zeros((many, wide, wide))
+    for i in range(GROUP):
+        spot = slice(i * p, (i + 2) * p)
+        whole[:, spot, spot] += a[i::GROUP]
+    if many == 1:
+        return np.linalg.solve(whole[0], b.ravel()).reshape(-1, p)[:nodes]
+    inner, ends = slice(p, -p), np.r_[:p, wide - p:wide]
+    of_inner, of_ends = whole[:, inner], whole[:, ends]
+    alone = b[:-1].reshape(many, GROUP, p)[:, 1:].reshape(many, -1, 1)
+    solved = np.linalg.solve(of_inner[:, :, inner], np.concatenate((of_inner[:, :, ends], alone), axis=2))
+    passed = of_ends[:, :, inner] @ solved                   # 안쪽을 없애면서 양 끝으로 넘어가는 몫
+    joints = b[::GROUP].copy()
+    joints[:-1] -= passed[:, :p, -1]
+    joints[1:] -= passed[:, p:, -1]
+    joints = _solve_chain(of_ends[:, :, ends] - passed[:, :, :-1], joints)
+    x = np.empty_like(b)
+    x[::GROUP] = joints
+    pair = np.concatenate((joints[:-1], joints[1:]), axis=1)[:, :, None]
+    x[:-1].reshape(many, GROUP, p)[:, 1:] = (solved[:, :, -1:] - solved[:, :, :-1] @ pair).reshape(many, GROUP - 1, p)
+    return x[:nodes]
+
+
+def _step(model: _Model, slope: np.ndarray, load: np.ndarray) -> np.ndarray:
+    """(보 + 강성이 slope인 테이프)·dq = −load. 정한 자유도의 dq는 0."""
+    a = model.stiffness.copy()
+    a[1:] += _blocks(model.gap_rows * model.free.ravel()[model.dofs[1:]][:, None], model.gap_weight * slope)
+    return _solve_chain(a, -load.reshape(model.free.shape) * model.free).ravel()
+
+
+def _strains(model: _Model, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(보의 변형률, 적분점의 δ). 힘과 에너지는 처짐이 아니라 변형률로 더해야 반올림 오차가 작다."""
+    local = q[model.dofs][:, :, None]
+    return (model.strain_rows @ local)[:, :, 0], (model.gap_rows @ local[1:])[:, :, 0]
+
+
+def _forces(model: _Model, moment: np.ndarray, pull: np.ndarray) -> np.ndarray:
+    """절점 힘. moment = 강성·변형률 (요소, 변형률), pull = 넓이·응력 (테이프 요소, 3)."""
+    force = (moment[:, None, :] @ model.strain_rows)[:, 0]
+    force[1:] += (pull[:, None, :] @ model.gap_rows)[:, 0]
+    return np.bincount(model.dofs.ravel(), force.ravel(), model.free.size)
 
 
 def _solve(model: _Model, law: ModeLaw, points: tuple[float, float, float, float], tape: float, q: np.ndarray,
@@ -181,37 +239,28 @@ def _solve(model: _Model, law: ModeLaw, points: tuple[float, float, float, float
     """처방 자유도는 이미 넣은 q에서 출발해 Π를 줄인다. 결과 (q, 절점 힘, 적분점의 δ 크기, 풀렸는가)."""
     stress, d1, d2, df = points
     elastic, soften = stress / d1, -stress / (df - d2)
-    n, dofs, rows, weight, fixed = model.size, model.dofs, model.gap_rows, model.gap_weight, np.array(model.fixed)
+    weight = model.gap_weight
 
     def state(q: np.ndarray):
-        local = q[dofs][:, :, None]
-        strain = (model.strain_rows @ local)[:, :, 0]         # 처짐이 아니라 변형률로 더해야 반올림 오차가 작다
-        gap = (rows @ local[1:])[:, :, 0]
+        strain, gap = _strains(model, q)
         size = np.abs(gap) if both_ways else np.maximum(gap, 0.0)
         pressed = np.zeros_like(gap) if both_ways else np.minimum(gap, 0.0)
         pull = law.traction(size, tape)
         tangent = np.where(size < d1, elastic, np.where(size < d2, 0.0, np.where(size < df, soften, 0.0)))
         secant = np.where(size <= d1, elastic, pull / np.maximum(size, d1))
         moment = model.strain_weight * strain
-        force = (moment[:, None, :] @ model.strain_rows)[:, 0]
-        force[1:] += ((weight * (pull * np.sign(gap) + elastic * pressed))[:, None, :] @ rows)[:, 0]
+        load = _forces(model, moment, weight * (pull * np.sign(gap) + elastic * pressed))
         energy = float((moment * strain).sum() / 2
                        + (weight * (work_at(size, *points) + elastic * pressed ** 2 / 2)).sum())
-        return np.bincount(dofs.ravel(), force.ravel(), n), energy, tangent, secant, size
+        return load, energy, tangent, secant, size
 
     def step(load: np.ndarray, slope: np.ndarray) -> tuple[np.ndarray, float]:
         """(걸음, 예측 감소량). 풀 수 없으면 감소량이 nan."""
-        a = model.stiffness + _matrix(rows, weight * slope, dofs[1:], n)
-        a[fixed, :] = 0.0
-        a[:, fixed] = 0.0
-        a[fixed, fixed] = 1.0
-        rhs = -load
-        rhs[fixed] = 0.0
         try:
-            dq = np.linalg.solve(a, rhs)
+            dq = _step(model, slope, load)
         except np.linalg.LinAlgError:
-            return rhs, math.nan
-        return dq, float(rhs @ dq) if np.isfinite(dq).all() else math.nan
+            return load, math.nan
+        return dq, float(-load @ dq) if np.isfinite(dq).all() else math.nan
 
     load, energy, tangent, secant, size = state(q)
     newton = True
@@ -266,8 +315,8 @@ def beam_curve(case: BeamCase, law: ModeLaw, end_mm: float, *, steps: int = 60,
     # 하중 곡선이 긴 시편과 2 % 넘게 달라지기 시작하는 곳(DCB 자체 계산: 상한 구간이 끝에서 1/λ 안에 들어올 때)
     margin = support_length(case, law) if case.kind == "dcb" else 0.0
     before_end = model.gap_x <= max(case.crack_mm + case.bonded_mm - margin, model.gap_x[0, 0])
-    q = np.zeros(model.size)
-    at = model.fixed[-1]
+    q = np.zeros(model.free.size)
+    at = model.load_at
     converged, reached = True, False
     for i in range(1, steps + 1):
         if i > 1:
@@ -289,13 +338,16 @@ def initial_stiffness(case: BeamCase, law: ModeLaw) -> float:
     """테이프가 상하기 전 하중/변위 N/mm."""
     _check(case, law)
     model = _build(case, BONDED_ELEMENTS)
-    a = model.stiffness + _matrix(model.gap_rows, model.gap_weight * law.modulus / case.tape_mm, model.dofs[1:],
-                                  model.size)
-    at, free = model.fixed[-1], np.setdiff1d(np.arange(model.size), model.fixed)
-    q = np.zeros(model.size)
-    q[at] = model.load_share
-    q[free] = np.linalg.solve(a[np.ix_(free, free)], -a[free, at] * q[at])
-    return float(a[at] @ q)
+    spring = np.full_like(model.gap_weight, law.modulus / case.tape_mm)
+
+    def forces(q: np.ndarray) -> np.ndarray:
+        strain, gap = _strains(model, q)
+        return _forces(model, model.strain_weight * strain, model.gap_weight * spring * gap)
+
+    q = np.zeros(model.free.size)
+    q[model.load_at] = model.load_share
+    q = q + _step(model, spring, forces(q))
+    return float(forces(q)[model.load_at])
 
 
 __all__ = ["BONDED_ELEMENTS", "BeamCase", "BeamCurve", "beam_curve", "initial_stiffness", "support_length"]

@@ -184,6 +184,41 @@ def test_fully_slipped_enf_does_not_blow_up():
     assert slope == pytest.approx(48 * 2 * EI / 100.0 ** 3, rel=0.01)      # 두 팔이 따로 휘는 강성
 
 
+# ---------------------------------------------------------------- 연립방정식
+
+@pytest.mark.parametrize("p", [2, 3])
+@pytest.mark.parametrize("count", [1, 4, 5, 6, 26, 61, 121])
+def test_chain_solution_satisfies_every_node(count, p):
+    """묶음 크기로 나눠떨어지지 않아도, 음의 강성이 섞여도(연화) 절점마다 식이 맞는다."""
+    rng = np.random.default_rng([count, p])
+    a = rng.normal(size=(count, 2 * p, 2 * p))
+    a = a + a.transpose(0, 2, 1) + rng.choice([-9.0, 9.0], size=(count, 1, 1)) * np.eye(2 * p)
+    b = rng.normal(size=(count + 1, p))
+    x = tape_beam._solve_chain(a, b)
+    ends = (a @ np.concatenate((x[:-1], x[1:]), axis=1)[:, :, None])[:, :, 0]
+    total = np.zeros_like(b)
+    total[:-1] += ends[:, :p]
+    total[1:] += ends[:, p:]
+    assert total == pytest.approx(b, abs=1e-9)
+
+
+def test_singular_chain_raises():
+    with pytest.raises(np.linalg.LinAlgError):
+        tape_beam._solve_chain(np.zeros((12, 4, 4)), np.ones((13, 2)))
+
+
+@pytest.mark.parametrize("case", [DCB, ENF])
+def test_matrices_stay_below_the_blas_thread_limit(case, monkeypatch):
+    """OpenBLAS는 100 × 100부터 스레드를 쓰고, 그러면 여러 프로세스가 함께 풀 때 서로 막아 몇 분씩 걸린다."""
+    sizes, solve = [], np.linalg.solve
+    monkeypatch.setattr(tape_beam.np.linalg, "solve", lambda a, b: sizes.append(a.shape[-1]) or solve(a, b))
+    m = law(case, 400.0, 5.0, 0.5, 0.2)
+    initial_stiffness(case, m)
+    for elements in (60, 120, 480):
+        beam_curve(case, m, 1.0, steps=2, elements=elements)
+    assert 0 < max(sizes) <= 32
+
+
 # ---------------------------------------------------------------- 입력 검증
 
 GOOD = law(DCB, 38.5, 0.48, 0.5, 0.3)
