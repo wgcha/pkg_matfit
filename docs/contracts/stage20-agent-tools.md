@@ -901,3 +901,45 @@ PR 99가 `agent/spec.py`(ToolContext 사용자 정의 `__init__`)·`registry.py`
 - `--json` 출력 추가 필드(추가만): connect data `workspace`, `record_path`, `legacy_cleaned`, `legacy_failed`, `ignored_options`, `settings_note`; disconnect data `workspace`, `legacy_project`(위 부분 결과), `ignored_options`. 오류 봉투 형식은 §10.3 그대로이고, connect·disconnect에서 분류되지 않은 예외도 `--json`이면 이 봉투(`INTERNAL`, 종료 1)로 낸다(사람용은 표준 오류 "INTERNAL: …").
 - 사람용 문구: `--quiet` 요약 첫 줄 "Gemini CLI를 이 폴더에 연결했습니다(프로그램 단위): <settings.json>", 더한 것 "(mcpServers.matfit, 프로젝트 없이 시작)", 프로젝트 여는 법("프로젝트는 Gemini에게 말하세요(예: "최근 프로젝트 열어 줘" …)"), 폴더 신뢰, 되돌리기. `--run-client`: "Gemini CLI를 엽니다 — 작업 폴더: <설치 폴더>, 모드 …" + 프로젝트 여는 예와 점검·해제 안내. `next` 첫 줄 "설치 폴더(install.bat 옆)의 connect_gemini.bat을 두 번 클릭하세요: 같은 창에서 Gemini CLI를 엽니다(프로젝트·폴더 선택 없음)", 둘째 줄 프로젝트 여는 법, 해제 줄은 `--workspace`.
 - 남은 확인(사내, Windows): 설치 경로에 공백·한글·괄호가 있을 때 `"%~dp0."` 전달, 설치 폴더에서 실행한 Gemini CLI의 폴더 신뢰·`tools.exclude`, 실제 Gemini가 instructions대로 첫 항목을 열기 전에 묻는지.
+
+### 10.6 Codex CLI·Claude Code 연결 (사용자 요청 2026-12-23: "matnexus 참고해서 chatgpt cli랑 claude cli도 연결추가해.")
+- **해석**: "chatgpt cli" = OpenAI **Codex CLI**(`codex`), "claude cli" = **Claude Code**(`claude`). 참고한 MatNexus(`frontend/src/shared/components/McpSetup.tsx`, `mcp_server/README.md` §3)도 같은 네 클라이언트(Claude Code·Claude Desktop·Codex CLI·Gemini CLI)를 지원한다. 다만 MatNexus 서버는 HTTP + 토큰이라 `claude mcp add --transport http`와 `npx mcp-remote` 다리(Node.js)를 쓰고, pkg_matfit는 PC 안 stdio 서버라 다리·토큰·Node 없이 설정 파일에 matfit 명령을 바로 적는다. 사내 포털 연동은 하지 않는다(12-17 결정 유지). Claude Desktop은 범위 밖(요청에 없음).
+- **원칙은 §10.1·§10.4 그대로**: 프로그램 단위(서버는 프로젝트 없이 시작, `--project` 없음), 작업 폴더 = 설치 폴더(`--workspace "%~dp0."`), 프로젝트·폴더 고르기 없음, 작업 폴더의 클라이언트 설정 파일과 사용자 설정 폴더의 연결 기록만 쓴다, **사용자 전역 클라이언트 설정(`~/.codex/config.toml`, `~/.claude.json`, `~/.claude/settings.json`)은 쓰지 않는다**(읽기 점검만 허용), 바꾸기 전 백업(`<파일>.bak-YYYYmmdd-HHMMSS`)·원자적 쓰기, 해제는 이 연결이 더한 것만 지운다, 기본으로 클라이언트 내장 셸·파일 쓰기 도구를 끈다(`--allow-shell`이면 둠), `--keep-mode`·`--quiet`·`--check`·`--check-if-changed`·`--require-client`·`--run-client`·`--dry-run`·`--json` 동작 같음. 승인 명령은 없다(§9.0).
+
+| | Gemini CLI (기존) | Codex CLI (새) | Claude Code (새) |
+| --- | --- | --- | --- |
+| `--client` | `gemini` | `codex` | `claude` |
+| 실행 명령 | `gemini` | `codex` | `claude` |
+| 작업 폴더 설정 | `.gemini/settings.json` | `.codex/config.toml` | `.mcp.json` + `.claude/settings.local.json` |
+| 서버 항목 | `mcpServers.matfit` {command, args, cwd, timeout 600000, trust false, description} | `[mcp_servers.matfit]` command, args, cwd, `startup_timeout_sec = 60`, `tool_timeout_sec = 600` | `.mcp.json`의 `mcpServers.matfit` {`"type": "stdio"`, command, args} (cwd 칸 없음) |
+| `--client-name` | `gemini-cli` | `codex-cli` | `claude-code` |
+| 셸·쓰기 끄기(기본) | `tools.exclude` += run_shell_command·write_file·replace | 최상위 `sandbox_mode = "read-only"` + `[features] shell_tool = false`, `unified_exec = false` | `.claude/settings.local.json`의 `permissions.deny` += `Bash`·`PowerShell`·`Edit`·`Write`·`NotebookEdit`(이름만 적은 deny는 도구를 모델 문맥에서 뺀다) |
+| 사람이 처음 한 번 | 폴더 신뢰 | 폴더 신뢰 **"Trust and continue"**("Open restricted"를 고르면 작업 폴더 설정을 읽지 않아 matfit 도구가 없다) | 폴더 신뢰 + `.mcp.json` 서버 사용 승인(matfit 사용) |
+| 연결 기록(사용자 설정 폴더) | `agent/connect_gemini.json` | `agent/connect_codex.json` | `agent/connect_claude.json` |
+| 원클릭 배치(install.bat 옆) | `connect_gemini.bat`·`disconnect_gemini.bat` | `connect_codex.bat`·`disconnect_codex.bat` | `connect_claude.bat`·`disconnect_claude.bat` |
+| 설치 안내(없을 때) | `npm install -g @google/gemini-cli` | `npm install -g @openai/codex` 또는 PowerShell `irm https://chatgpt.com/codex/install.ps1 \| iex` | PowerShell `irm https://claude.ai/install.ps1 \| iex` 또는 `winget install Anthropic.ClaudeCode` 또는 `npm install -g @anthropic-ai/claude-code` |
+
+근거(2026-12-23 확인): Codex 문서 "Model Context Protocol"(`.codex/config.toml`은 신뢰한 프로젝트에서만 읽음, 키 목록·기본 `startup_timeout_sec` 10·`tool_timeout_sec` 60), Codex 설정 스키마(`sandbox_mode` read-only·`features.shell_tool`·`features.unified_exec`, 모르는 feature 키는 경고만 — `codex-rs/features` "unknown feature key in config"), Codex 0.180.0 실측(신뢰 전 `codex mcp list`에 작업 폴더 서버 없음, `[projects."<폴더>"] trust_level = "trusted"` 뒤 보임; `-c` 덮어쓰기는 "Deprecated"라 쓰지 않음), Claude Code 문서 settings·permissions·mcp(`.claude/settings.local.json`은 git에 안 올라가는 개인 설정, deny는 신뢰 전에도 적용, `.mcp.json`은 대화형 세션에서 승인 질문), Claude Code 2.1.357 실측(`.mcp.json` 서버가 `claude mcp get matfit`에 "Project config"·"Pending approval"로 보임).
+
+**병합·소유 규칙**
+1. **Codex `.codex/config.toml`** — 이 파일 전체를 이 연결이 소유한다(작업 폴더 = 설치 폴더라 사용자 파일이 있을 일이 드묾). TOML 쓰기 라이브러리를 더하지 않는다: 고정 틀을 코드가 쓰고(문자열은 TOML 기본 문자열 이스케이프 — `\`·`"`·제어 문자; 한글 등 비ASCII는 UTF-8 그대로) 쓴 글을 `tomllib`로 다시 읽어 의도한 값과 같은지 확인한다(다르면 INTERNAL, 쓰지 않음).
+   - 파일이 없으면 만든다(`.codex/` 폴더도 만들었으면 기록).
+   - 파일이 있으면: 지금 글의 sha256이 기록의 `written_sha256`과 같거나(우리가 쓴 뒤 안 바뀜) 새로 쓸 글과 바이트가 같을 때만 바꾼다(같으면 쓰지 않음). 아니면(사용자 파일·사람이 고친 파일) 쓰지 않고 INVALID_STATE + 넣을 조각(우리 틀 전체)을 보인다 — Gemini의 "JSON 아님" 처리와 같은 모양.
+   - 해제: sha256이 기록과 같을 때만 백업 뒤 파일을 지우고, 이 연결이 만든 `.codex/` 폴더가 백업 말고 비면 그대로 둔다(백업은 남긴다). 다르면 지우지 않고 "사람이 고친 파일이라 그대로 둠"을 알린다.
+   - 신뢰 점검(읽기만): `--check`일 때 `$CODEX_HOME/config.toml`(없으면 `~/.codex/config.toml`)의 `projects` 표에서 작업 폴더(또는 Codex가 신뢰를 적용하는 git 최상위)를 찾아 `client_trust: trusted|untrusted|unknown`을 결과에 싣는다(Windows는 대소문자 무시). `untrusted`면 "Codex가 이 폴더 설정을 읽지 않습니다 — 그 항목을 지우고 다시 실행해 Trust and continue를 고르세요"를 안내. 파일은 고치지 않는다.
+2. **Claude `.mcp.json`** — Gemini와 같은 JSON 병합: `mcpServers.matfit`만 넣거나 바꾸고 다른 서버·키는 그대로, 새로 만든 컨테이너는 기록(`created`). JSON이 아니면 쓰지 않고 조각 안내. 해제는 `matfit`만 지우고 만든 컨테이너가 비면 지우고, 이 연결이 만든 파일이 `{}`가 되면 파일을 지운다.
+3. **Claude `.claude/settings.local.json`** — JSON 병합: `permissions.deny`에 위 다섯 이름 중 없는 것만 더하고(기록 `denied_builtin`), `enabledMcpjsonServers`에 `"matfit"`이 없으면 더한다(기록 `enabled_mcpjson`; 신뢰 뒤 서버 승인 질문을 줄이려는 것 — 질문이 나오면 matfit 사용을 고르라고 안내). 사용자가 원래 가진 항목은 해제해도 남는다. `.claude/settings.json`(공유 설정)은 읽지도 쓰지도 않는다. 만든 파일이 `{}`가 되면 지우고, 만든 `.claude/` 폴더가 비면 지운다.
+4. `--allow-shell`: Codex 틀에서 `sandbox_mode`·`[features]`를 빼고, Claude는 deny를 더하지 않으며 예전에 더한 deny는 해제 규칙대로 지운다(Gemini의 exclude 처리와 같음).
+5. 모드 변경·설치 위치 변경(재설치·설치 파일 ↔ install.bat)이면 서버 항목을 새로 쓴다. 서버 명령은 기존 `console_python`·`server_args` 그대로(설치본 = `matfit.exe mcp …`, install.bat = `.venv\Scripts\python.exe -m ap_pkg_matfit.cli mcp …`).
+6. 예전 프로젝트 단위 연결 정리(§10.4)는 Gemini만(Codex·Claude는 예전 연결이 없다).
+
+**코드 구조**: 클라이언트 표 하나(`agent/client_config.py`의 `ClientSpec` 같은 것 — 이름·실행 명령·client-name·표시 이름·설정 파일·기록 경로·설치 안내·끄는 내장 도구)로 세 클라이언트를 같은 흐름에 태운다. Gemini 동작·출력·기록 형식은 바이트 단위로 바뀌지 않는다(기존 시험 무수정 통과가 기준 — 클라이언트 목록을 세는 시험만 예외). `CLIENTS = ("gemini", "codex", "claude")`. `connect_gemini`·`disconnect_gemini`·`gemini_command` 등 기존 이름은 남긴다(다른 곳·시험이 씀). `client_command`(Windows `.cmd`는 `%COMSPEC% /d /s /c`)는 세 클라이언트 공용.
+
+**설치 파일·배치**
+- 배치 4개 새로(ASCII·CRLF, `connect_gemini.bat`과 같은 틀 — 설치본 `matfit.exe` 분기, install.bat 설치 `.venv` 분기, 설치 안 됨 안내).
+- `packaging/matfit.iss`: 배치 4개를 [Files]에, 시작 메뉴 "Codex CLI 연결"·"Codex CLI 연결 해제"·"Claude Code 연결"·"Claude Code 연결 해제"를 [Icons]에. 실행 중 안내 문구를 "AI 도구(Gemini·Codex·Claude)나 명령 창에서…"로. 제거 때 작업 폴더 설정 처리는 `.gemini`와 같게.
+- `packaging/installer_test.py`: 시작 메뉴 이름 목록, 6단계(Gemini)와 같은 꼴로 Codex·Claude `agent connect … --check --json`과 가짜 `codex.cmd`·`claude.cmd`를 띄우는 배치 시험, 업데이트 뒤 설정 유지.
+- `install.bat` 경고 문구·`README.md` 연결 안내에 Codex·Claude 추가, `.gitignore`에 `/.codex/`·`/.mcp.json`·`/.claude/settings.local.json`.
+- 도움말 `resources/help/changelog.yaml`에 사용자 변화 한 줄(§24 규칙).
+
+**시험**: client_config(Codex TOML 쓰기 — Windows 경로 역슬래시·공백·한글·따옴표 왕복, 소유·sha 규칙, `--allow-shell`; Claude 두 JSON 병합·해제·사용자 항목 보존·`{}`면 파일 삭제), agent_connect(세 클라이언트 connect·disconnect·keep-mode·dry-run·check — check는 실제 서버 initialize·tools/list, Codex 신뢰 점검은 가짜 `CODEX_HOME`), CLI(`--client` 선택지·오류 봉투), 배치(ASCII·CRLF·명령 줄). 실제 클라이언트 점검(개발 PC에 `codex`·`claude`가 있을 때만, 환경 변수 `MATFIT_REAL_CLIENTS=1`이 없으면 건너뜀): 연결 뒤 `codex mcp list`(가짜 CODEX_HOME에 신뢰 항목)·`claude mcp get matfit`에 matfit 서버가 적힌 명령대로 보임.
