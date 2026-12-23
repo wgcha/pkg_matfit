@@ -736,16 +736,18 @@ def test_unreadable_verify_snapshot_skips_publish(env):
 # 단계 18 D3b: 옛 레시피 API가 없어 v1 템플릿 모양을 만들 수 없다 — chit_recipe·chit_model_only는 v2 템플릿(조합
 # chit_rear_comp--pkg_pop, 조건 케이스)으로 D3b 전 커밋(c036b2e)에서 쟀다. v1 모양과 v2 템플릿의 덱 같음은
 # test_v1_migration_decks가 본다. std·combo 값은 그대로.
+# 2026-12-21: CHIT PCB 기본 물성 Al → PCB 대표값(DEFAULT_PCB_ELASTIC)으로 chit_recipe·chit_model_only·combo 값을 다시 쟀다.
 MAIN_PLAN_HASHES = {
     "std_recipe": "963f68a4e7c01afae51a2d6b53fe35d61e31b593285aeaad882324a78f9b841c",
     "std_model_only": "c9797ddf4964c64446171fc19fd81de210b234c63687e16b85ffb89d889105d0",
-    "chit_recipe": "8efc7f969c8750d69f6c87c318d70680c030e63d9714c870d6c3b3a8ac2ee466",
-    "chit_model_only": "752753f79dda7695c585ec89b3ec325c6d98dd1ba2cc5054597726616592f5d8",
-    "combo_model_only": "221bc42a677bf09d3de9c31cad2a1cd377380db1a85554d40a086013035e4887",
+    "chit_recipe": "6c7a2028db0661ab8828812b2aa4374fd1f66ba5a4a05af9a7b09876a7c03294",
+    "chit_model_only": "4ab2e6ed5bc7bdcd571759d8b7cdbecd331944925fad666adcf5a3873882d168",
+    "combo_model_only": "8e52fd8951fb3d794d3116a29875e06901ae72f8be4ec768e76fba14667340d9",
 }
 
 
-def test_optimization_plan_hashes_unchanged(tmp_path):
+def test_optimization_plan_hashes_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setattr("ap_pkg_matfit.application.recipe_compiler.APP_BUILD", "0.1.0")   # 해시를 잰 때의 버전
     out = {}
     fx = make_project(tmp_path / "a", n_cases=2, budgets=(4, 3))
     runs = fx.app().run_service

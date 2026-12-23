@@ -31,7 +31,7 @@ from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
 from ap_pkg_matfit.bootstrap import (
     App, AppOverrides, build_agent_host, build_app, build_cohesive_check, build_knowledge, build_material_cards,
-    build_user_settings_reader, build_v1_migration, user_settings_dir,
+    build_user_settings_reader, build_v1_migration, is_frozen, update_waiting, user_settings_dir,
 )
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import BandSpec
@@ -360,7 +360,7 @@ def _cmd_worker(args: argparse.Namespace, out: _Out) -> int:
         ran = app.worker.run_once()
         out.emit({"run_id": None if ran is None else str(ran)},
                  f"처리 완료: {ran}" if ran else "대기 중인 실행 없음")
-    elif not app.worker.serve(args.poll_interval, args.max_idle, args.generation):
+    elif not app.worker.serve(args.poll_interval, args.max_idle, args.generation, stop=update_waiting):
         out.emit({"run_id": None, "superseded": True}, "다른 worker 세대가 이미 등록되어 종료")
     return 0
 
@@ -895,7 +895,8 @@ def _cmd_mcp(args: argparse.Namespace, out: _Out) -> int:
         if root is not None and not (root / PROJECT_FILE).is_file():
             print(f"경고: {root}에 {PROJECT_FILE}가 없다(matfit 프로젝트 폴더인지 확인)", file=sys.stderr)
         entry = {"command": agent_connect.console_python(),
-                 "args": server_args(None if root is None else str(root), args.mode, args.client_name, args.toolset)}
+                 "args": server_args(None if root is None else str(root), args.mode, args.client_name, args.toolset,
+                                     frozen=is_frozen())}
         print(json.dumps({"mcpServers": {SERVER_KEY: entry}}, ensure_ascii=False, indent=2))
         return 0
     from ap_pkg_matfit.agent import mcp_server  # mcp SDK는 선택 의존성([agent])

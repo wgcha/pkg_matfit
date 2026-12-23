@@ -10,11 +10,20 @@ setlocal
 cd /d "%~dp0"
 set "PY=%~dp0.venv\Scripts\python.exe"
 
+rem Installed by the setup file: matfit.exe is next to this file and no Python is needed.
+if exist "%~dp0matfit.exe" goto use_exe
 if not exist "%PY%" goto need_install
 "%PY%" -c "import ap_pkg_matfit" >nul 2>&1
 if errorlevel 1 goto need_install
 
 "%PY%" -m ap_pkg_matfit.cli agent disconnect --client gemini --workspace "%~dp0." %*
+if errorlevel 1 goto fail
+echo.
+pause
+exit /b 0
+
+:use_exe
+"%~dp0matfit.exe" agent disconnect --client gemini --workspace "%~dp0." %*
 if errorlevel 1 goto fail
 echo.
 pause
