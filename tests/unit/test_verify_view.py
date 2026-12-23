@@ -49,8 +49,8 @@ def test_run_labels_number_per_day_in_submit_order():
     (_cell("pending"), ("○ 대기", ""), "neutral"),
     (_cell("cancelled"), ("취소", ""), "neutral"),
     (_cell("not_run"), ("미실행", ""), "neutral"),
-    (_cell("excluded", code="combo", reason="조합이 확정되지 않았다"), ("— 제외", "조합 미확정"), "neutral"),
-    (_cell("excluded", code="combo", reason="재확정 필요(확정 뒤 바뀜)"), ("— 제외", "재확정 필요"), "neutral"),
+    (_cell("excluded", code="combo", reason="조합이 확정되지 않았다"), ("— 제외", "PKG 미확정"), "neutral"),
+    (_cell("excluded", code="combo", reason="재확정 필요(확정 뒤 바뀜)"), ("— 제외", "다시 확정 필요"), "neutral"),
     (_cell("excluded", code="card", reason="카드 없음"), ("— 제외", "카드"), "neutral"),
     (_cell("excluded", code="no_condition"), ("— 제외", "조건 없음"), "neutral"),
 ])
@@ -108,7 +108,7 @@ def test_material_summary_runs_and_count_text():
 def test_combo_mark_and_split():
     assert vm.combo_mark(_pc("v", True)) == ("✓", "success")
     assert vm.combo_mark(_pc("v", False, "combo", "확정 안 됨", "미확정")) == ("⚠ 미확정", "warning")
-    assert vm.combo_mark(_pc("v", False, "combo", "재확정 필요", "")) == ("⚠ 재확정 필요", "warning")
+    assert vm.combo_mark(_pc("v", False, "combo", "재확정 필요", "")) == ("⚠ 다시 확정 필요", "warning")
     assert vm.combo_mark(_pc("v", False, "card")) == ("✕ 카드", "danger")
     assert vm.combo_mark(_pc("v", False, "no_condition")) == ("✕", "danger")
     assert vm.split_combo("chit_m--pkg_b") == ("chit_m", "pkg_b")
@@ -144,7 +144,7 @@ def test_result_rows_cases_by_variants_with_exclusions_and_impact():
     ok, failed, cancelled, impact, not_run, excl = rows
     assert (ok.max_text, ok.obs_text, ok.diff_text, ok.stiff_text, ok.status_text, ok.tone) == \
         ("412 N", "405 N", "+1.7%", "1180", "완료", "success")
-    assert "최대 하중: 412 N · 시험 405 N · 차이 +1.7% [N]" in ok.tooltip and "확정본: m--p" in ok.tooltip
+    assert "최대 하중: 412 N · 시험 405 N · 차이 +1.7% [N]" in ok.tooltip and "확정 모델: m--p" in ok.tooltip
     assert (failed.status_text, failed.tone, failed.max_text) == ("실패 NUMERICAL_FAILURE", "danger", "—")
     assert "음수 체적" in failed.tooltip
     assert (cancelled.status_text, not_run.status_text) == ("취소", "미실행")

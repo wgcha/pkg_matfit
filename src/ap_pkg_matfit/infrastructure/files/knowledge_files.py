@@ -93,7 +93,7 @@ def _read_aliases_file(p: Path) -> tuple[Any, str]:
     """별칭 파일(내용 | None, 오류). 없는 파일 → (None, ""). 자리가 파일이 아니면(폴더 등) 오류 — 그 자리에 쓰지 않는다."""
     try:
         if p.exists() and not p.is_file():
-            return None, f"{p.name}: 파일이 아니다(폴더 등) — 별칭을 읽지도 쓰지도 않는다"
+            return None, f"{p.name}: 파일이 아니다(폴더 등) — 다른 이름을 읽지도 쓰지도 않는다"
     except (OSError, ValueError) as e:
         return None, f"{p.name}: 읽기 오류 {type(e).__name__}"
     return _read_yaml(p)

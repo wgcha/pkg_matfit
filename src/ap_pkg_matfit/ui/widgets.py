@@ -30,10 +30,13 @@ _NODE_STYLE = {
 }
 
 
+DEMO_BANNER_TEXT = DEMO_TEXT
+
+
 def demo_banner() -> QLabel:
-    lab = QLabel(f"⚠  {DEMO_TEXT}")
+    lab = QLabel(f"⚠  {DEMO_BANNER_TEXT}")
     lab.setObjectName("demoBanner")
-    lab.setToolTip("Mock 솔버 또는 합성(synthetic) 관측 데이터로 만든 결과입니다. 실제 재료 물성으로 쓰지 마세요.")
+    lab.setToolTip("시험용 가상 솔버 또는 가상 시험 데이터로 만든 결과입니다. 실제 재료 물성으로 쓰지 마세요.")
     lab.setVisible(False)
     return lab
 
@@ -205,7 +208,7 @@ _X_LABEL = {"displacement": "변위", "time": "시간"}
 class OverlayChart(QWidget):
     """시험 vs 해석 오버레이: 관측 밴드(회색 음영)+평균(점선), 후보 곡선(옅은 선), 최적(굵은 강조색), 선택 후보."""
 
-    def __init__(self, title: str = "시험 vs 해석 오버레이", parent: QWidget | None = None) -> None:
+    def __init__(self, title: str = "시험·해석 곡선 겹쳐 보기", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.title = title
         self.case_combo = QComboBox()
@@ -256,7 +259,7 @@ class OverlayChart(QWidget):
             return
         theme.style_axes(ax, grid_axis="both")
         if obs is not None:
-            ax.fill_between(obs.x, obs.lo, obs.hi, color="#9CA3AF", alpha=0.28, linewidth=0, label="시험 밴드(min–max)")
+            ax.fill_between(obs.x, obs.lo, obs.hi, color="#9CA3AF", alpha=0.28, linewidth=0, label="시험 범위(최소–최대)")
             ax.plot(obs.x, obs.mean, color="#4B5563", linestyle=(0, (4, 3)), linewidth=1.6, label="시험 평균")
         first = first_run = True
         for cid, (x, y) in sorted(curves.items()):
@@ -297,12 +300,13 @@ class ConvergenceChart(QWidget):
         self._ids: list[str] = []
         t = QLabel("수렴 이력")
         t.setObjectName("cardTitle")
-        hint = QLabel("점을 누르면 오버레이에서 그 후보가 강조됩니다")
+        hint = QLabel("점을 누르면 시험·해석 곡선 겹쳐 보기에서 그 후보가 강조됩니다")
         theme.muted(hint)
+        hint.setWordWrap(True)                  # 1280 폭 가로 스크롤 방지: 좁으면 두 줄
+        hint.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         head = QHBoxLayout()
         head.addWidget(t)
-        head.addStretch(1)
-        head.addWidget(hint)
+        head.addWidget(hint, 1)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -322,7 +326,7 @@ class ConvergenceChart(QWidget):
         ax = fig.add_subplot(111)
         self._ids = [c.candidate_id for c in cands]
         if not cands:
-            empty_axes(ax, "후보 평가가 끝나면\n목적함수 이력이 표시됩니다.")
+            empty_axes(ax, "후보 시도가 끝나면\n목적함수 값 이력이 표시됩니다.")
             self.canvas.draw_idle()
             return
         theme.style_axes(ax, grid_axis="both")
@@ -331,11 +335,11 @@ class ConvergenceChart(QWidget):
         colors = ["#2563EB" if c.candidate_id == best_id else ("#F59E0B" if c.candidate_id == selected_id
                                                                  else "#93C5FD") for c in cands]
         sizes = [70 if c.candidate_id in (best_id, selected_id) else 34 for c in cands]
-        ax.step(xs, best_so_far(ys.tolist()), where="post", color=theme.ACCENT, linewidth=2.0, label="best-so-far")
+        ax.step(xs, best_so_far(ys.tolist()), where="post", color=theme.ACCENT, linewidth=2.0, label="현재 최적값")
         ax.scatter(xs, ys, c=colors, s=sizes, edgecolors="white", linewidths=0.8, zorder=3, picker=6,
-                   label="평가 loss")
-        ax.set_xlabel("평가 번호")
-        ax.set_ylabel("목적함수 (loss)")
+                   label="목적함수 값")
+        ax.set_xlabel("시도 번호")
+        ax.set_ylabel("목적함수 값")
         finite = ys[np.isfinite(ys)]
         if finite.size and finite.min() > 0 and finite.max() / finite.min() > 30:
             ax.set_yscale("log")
@@ -353,13 +357,13 @@ def _fmt(v: float) -> str:
 
 
 # 물리 타당성 등급 표시(단계 22 K1 §5.7): 등급 → (글, 색). 주의 호박, 한계에 붙음 주황, 비물리 빨강.
-GRADE_MARKS: dict[str, tuple[str, str]] = {"caution": ("주의", "#D97706"), "at_limit": ("한계에 붙음", "#EA580C"),
-                                           "unphysical": ("비물리", "#DC2626")}
+GRADE_MARKS: dict[str, tuple[str, str]] = {"caution": ("주의", "#D97706"), "at_limit": ("한계에 닿음", "#EA580C"),
+                                           "unphysical": ("물리적으로 불가능", "#DC2626")}
 
 
 class ParamCard(QWidget):
     """현재 최적 파라미터: 값·단위·탐색 범위 내 위치 미니 바. 경계(1% 이내)에 붙으면 '범위 경계' 배지.
-    물리 타당성 등급(`ParamRow.grade`)이 있으면 그 줄을 등급 색 테두리로 감싸고 키 옆에 "주의"·"한계에 붙음"·"비물리",
+    물리 타당성 등급(`ParamRow.grade`)이 있으면 그 줄을 등급 색 테두리로 감싸고 키 옆에 "주의"·"한계에 닿음"·"물리적으로 불가능",
     줄 툴팁에 범위·한계·출처(`grade_tip`). 범위 경계 배지는 그대로(분류 안 된 재료에도).
 
     실행 중이면 최적화기의 현재 탐색 상자를 바 위 옅은 띠로, 지금 해석 중인 후보 값을 보라 눈금으로 함께 그린다.
@@ -378,7 +382,7 @@ class ParamCard(QWidget):
         self.boundary_badge = QLabel("범위 경계")
         theme.set_badge(self.boundary_badge, "warning")
         self.boundary_badge.setVisible(False)
-        self.boundary_badge.setToolTip("최적값이 탐색한 범위(계획 범위 + 현재 탐색 상자 + 실제 평가점) 경계의 1% 이내입니다. "
+        self.boundary_badge.setToolTip("최적값이 탐색한 범위(계획 범위 + 현재 탐색 범위 + 실제로 해석한 점) 경계의 1% 이내입니다. "
                                        "범위를 넓혀 다시 확인하세요.")
         self.progress_label = QLabel("")
         theme.muted(self.progress_label)
@@ -412,7 +416,7 @@ class ParamCard(QWidget):
         """진행 줄: 평가 n/N회 · 해석 중 후보. 실행이 없으면 숨긴다."""
         parts = []
         if budget:
-            parts.append(f"평가 {used}/{budget}회")
+            parts.append(f"시도 {used}/{budget}회")
         if running:
             ids = list(running)
             parts.append("해석 중 " + (", ".join(ids) if len(ids) <= 3 else f"{ids[0]}–{ids[-1]} ({len(ids)}개)"))
@@ -446,7 +450,7 @@ class _ParamRows(QWidget):
         w = self.width()
         if not rows:
             p.setPen(QColor(theme.TEXT_FAINT))
-            p.drawText(self.rect(), Qt.AlignCenter, "아직 평가된 후보가 없습니다.")
+            p.drawText(self.rect(), Qt.AlignCenter, "아직 시도한 후보가 없습니다.")
             p.end()
             return
         base = QFont(self.font())
@@ -560,7 +564,7 @@ class Collapsible(QWidget):
 class Stepper(QWidget):
     """승인 상태 스테퍼: 검토 → 승인 → 발행. state: 각 단계 'done'·'current'·'todo'·'failed'."""
 
-    def __init__(self, steps: Sequence[str] = ("검토", "승인", "발행"), parent: QWidget | None = None) -> None:
+    def __init__(self, steps: Sequence[str] = ("검토", "승인", "내보내기"), parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.steps = list(steps)
         self.states = ["todo"] * len(self.steps)

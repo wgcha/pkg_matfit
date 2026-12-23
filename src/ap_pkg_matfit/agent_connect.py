@@ -82,7 +82,7 @@ def _read_text(path: Path) -> str | None:
     try:
         return path.read_bytes().decode("utf-8-sig")
     except UnicodeDecodeError as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}가 UTF-8 글이 아니다: {e}",
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{path}가 UTF-8 글이 아닙니다: {e}",
                           issues=(Issue(ErrorCode.INVALID_INPUT, GEMINI_SETTINGS_REL, "UTF-8 아님"),)) from e
 
 
@@ -198,15 +198,15 @@ def next_steps(workspace: Path, excluded: Sequence[str], has_gemini: bool) -> li
              "(프로젝트·폴더 선택 없음)",
              open_project_line(),
              f"직접 열려면: {_cd(workspace)} 다음 gemini",
-             "처음 실행하면 폴더 신뢰(Trust folder)를 물을 수 있다: 신뢰해야 이 폴더 설정(.gemini/settings.json)과 "
-             "MCP 서버가 켜진다(나중에 바꾸려면 Gemini CLI에서 /permissions)",
-             "Gemini CLI에서 /mcp 로 matfit 서버와 도구 목록을 확인한다. 도구를 부를 때마다 확인을 묻는다(trust: false)"]
+             "처음 실행하면 폴더 신뢰(Trust folder)를 물을 수 있습니다: 신뢰해야 이 폴더 설정(.gemini/settings.json)과 "
+             "MCP 서버가 켜집니다(나중에 바꾸려면 Gemini CLI에서 /permissions)",
+             "Gemini CLI에서 /mcp 로 matfit 서버와 도구 목록을 확인하세요. 도구를 부를 때마다 확인을 묻습니다(trust: false)"]
     if excluded:
-        steps.append(f"이 폴더에서는 Gemini 내장 셸·파일 쓰기 도구({', '.join(excluded)})를 껐다"
-                     "(켜려면 --allow-shell로 다시 연결)")
+        steps.append(f"이 폴더에서는 Gemini 내장 셸·파일 쓰기 도구({', '.join(excluded)})를 껐습니다"
+                     "(켜려면 --allow-shell로 다시 연결하세요)")
     if not has_gemini:
-        steps.append(f"gemini 명령을 찾지 못했다: Node.js 설치 후 {GEMINI_INSTALL_CMD} (안내: {GEMINI_INSTALL_URL}). "
-                     "설치는 자동으로 하지 않는다")
+        steps.append(f"gemini 명령을 찾지 못했습니다: Node.js 설치 후 {GEMINI_INSTALL_CMD} (안내: {GEMINI_INSTALL_URL}). "
+                     "설치는 자동으로 하지 않습니다")
     steps.append(f'해제: {DISCONNECT_BAT} 또는 matfit agent disconnect --client gemini --workspace "{workspace}"')
     return steps
 
@@ -427,7 +427,7 @@ def client_command(exe: str, *, windows: bool | None = None, comspec: str | None
         exe = next((str(c) for c in (Path(exe + ".cmd"), Path(exe + ".exe")) if c.is_file()), exe)
     if win and Path(exe).suffix.lower() in (".cmd", ".bat"):
         if '"' in exe:
-            raise MatfitError(ErrorCode.INVALID_STATE, f"gemini 경로에 따옴표가 있어 실행하지 않는다: {exe}")
+            raise MatfitError(ErrorCode.INVALID_STATE, f"gemini 경로에 따옴표가 있어 실행하지 않습니다: {exe}")
         shell = comspec or os.environ.get("COMSPEC") or "cmd.exe"
         return f'"{shell}" /d /s /c ""{exe}""'
     return [exe]
@@ -458,7 +458,7 @@ def run_client(folder: Path, command: str | Sequence[str], *, run: Callable[...,
         done = (run or _run_here)(command if isinstance(command, str) else list(command), cwd=str(folder))
         return int(done.returncode)
     except OSError as e:
-        raise MatfitError(ErrorCode.INVALID_STATE, f"Gemini CLI를 실행하지 못했다: {e}") from e
+        raise MatfitError(ErrorCode.INVALID_STATE, f"Gemini CLI를 실행하지 못했습니다: {e}") from e
     finally:
         if installed:
             signal.signal(signal.SIGINT, previous if previous is not None else signal.SIG_DFL)
@@ -477,13 +477,13 @@ def offer_open_gemini(folder: Path, *, which: Callable[[str], str | None] = shut
     except (EOFError, KeyboardInterrupt):
         answer = "n"
     if answer not in ("", "y", "yes", "예", "ㅛ"):
-        echo(f"나중에 열려면 설치 폴더의 {CONNECT_BAT}을 두 번 클릭한다(또는 {_cd(folder)} 다음 gemini)")
+        echo(f"나중에 열려면 설치 폴더의 {CONNECT_BAT}을 두 번 클릭하세요(또는 {_cd(folder)} 다음 gemini)")
         return False
     if sys.platform == "win32":
         subprocess.Popen(["cmd.exe", "/k", "gemini"], cwd=str(folder), env=external_env(),
                          creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
     else:
-        echo(f"새 창 열기는 Windows에서만 한다: {_cd(folder)} 다음 gemini")
+        echo(f"새 창 열기는 Windows에서만 됩니다: {_cd(folder)} 다음 gemini")
         return False
     echo("Gemini CLI 창을 열었습니다. 처음이면 폴더 신뢰를 묻습니다(신뢰해야 matfit 서버가 켜짐).")
     echo(open_project_line())

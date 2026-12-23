@@ -44,12 +44,12 @@ def _fallback_reason(adv: Any, n_keys: int) -> str:
     (`FitAdvisor._doe`의 "DOE …" note — 예: 지표 값이 유한하지 않아 DOE 특징 없음)."""
     need = min_samples(n_keys)
     if adv.n_samples < need:
-        return f"표본 부족(필요 {need})"
-    return next((str(n) for n in adv.notes if str(n).startswith("DOE ")), "DOE 근거 없음")
+        return f"DOE 점 부족(필요 {need})"
+    return next((str(n) for n in adv.notes if str(n).startswith("DOE ")), "첫 DOE 결과 없음")
 
 
-IDENT_PRIOR = "카탈로그·적층 기준"         # basis prior: 고정·묶음·방향은 PKG 굽힘 강성 몫에서(추정)
-IDENT_RULE = "카탈로그 규칙만(정해지는 방향 판정 안 함)"   # basis rule: 수치 근거 없음
+IDENT_PRIOR = "참고값표·적층 계산 기준"         # basis prior: 고정·묶음·방향은 PKG 굽힘 강성 몫에서(추정)
+IDENT_RULE = "참고값표 규칙만(데이터로 정할 수 있는 변수는 판정 안 함)"   # basis rule: 수치 근거 없음
 
 
 def ident_text(adv: Any) -> str:
@@ -59,14 +59,14 @@ def ident_text(adv: Any) -> str:
     fixed = adv.keys_with("fix")
     head = f"변수 판별(추정, DOE n={adv.n_samples}): "
     if adv.basis == "doe":
-        body = f"정해지는 방향 {adv.r_eff} / 변수 {n_keys}"
+        body = f"데이터로 정할 수 있는 변수 {adv.r_eff}개 / 전체 {n_keys}개"
     elif adv.basis == "prior":
-        body = f"{_fallback_reason(adv, n_keys)} → {IDENT_PRIOR} 정해지는 방향 {adv.r_eff} / 변수 {n_keys}"
+        body = f"{_fallback_reason(adv, n_keys)} → {IDENT_PRIOR} 데이터로 정할 수 있는 변수 {adv.r_eff}개 / 전체 {n_keys}개"
     else:
         body = f"{_fallback_reason(adv, n_keys)} → {IDENT_RULE}"
     parts = [body, "고정 추천 " + (", ".join(fixed) if fixed else "없음")]
     if adv.groups:
-        parts.append("함께 움직임 " + ", ".join("~".join(g.keys) for g in adv.groups))
+        parts.append("효과가 겹침 " + ", ".join("~".join(g.keys) for g in adv.groups))
     return head + " · ".join(parts) + f" — {IDENT_TAIL}"
 
 
@@ -95,12 +95,14 @@ class RunPanel(QWidget):
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
         self.demo_banner = demo_banner()
+        self.demo_banner.setWordWrap(True)      # 1280 폭 가로 스크롤 방지: 좁으면 두 줄
+        self.demo_banner.setMinimumWidth(240)
         self.cancel_btn = QPushButton("취소")
         self.resume_btn = QPushButton("이어서 실행")
-        self.resume_btn.setToolTip("중단·실패한 실행을 마지막 체크포인트부터 이어서 실행합니다.")
+        self.resume_btn.setToolTip("중간에 멈추거나 실패한 실행을 마지막 중간 저장 지점부터 이어서 실행합니다.")
         self.more_btn = QPushButton("추가 탐색…")
-        self.more_btn.setToolTip("예산을 다 써도 수렴하지 못했을 때: 이 실행의 최선점을 중심으로 탐색 범위를 다시 잡아 "
-                                 "새 실행으로 이어서 탐색합니다(앞 단계 결과·Lock은 가져오고, 절대 한계는 넘지 않음).")
+        self.more_btn.setToolTip("정한 시도 횟수를 다 써도 수렴하지 못했을 때: 이 실행의 현재 최적값을 중심으로 탐색 범위를 다시 잡아 "
+                                 "새 실행으로 이어서 탐색합니다(앞 단계 결과·확정값은 가져오고, 절대 한계는 넘지 않음).")
         self.more_btn.setVisible(monitor)
         self.more_btn.setEnabled(False)
         theme.set_role("danger", self.cancel_btn)
@@ -111,21 +113,21 @@ class RunPanel(QWidget):
         self.search_label = QLabel("")
         self.search_label.setWordWrap(True)
         self.search_label.setVisible(False)
-        self.search_label.setToolTip("초기점 해석으로 탐색 범위를 옮기거나 유지·멈춘 기록(단계별 최근 3개). "
-                                     "전체 기록은 이벤트 로그에 있습니다.")
+        self.search_label.setToolTip("첫 해석으로 탐색 범위를 옮기거나 유지·멈춘 기록(단계별 최근 3개). "
+                                     "전체 기록은 진행 기록에 있습니다.")
         self._search_notes: dict[str, list[str]] = {}
         # 변수 판별 한 줄(단계 22 K3): DOE 표본이 다 차면 — 정해지는 방향·고정 추천·함께 움직이는 키(추정)
         self.ident_label = QLabel("")
         self.ident_label.setWordWrap(True)
         self.ident_label.setVisible(False)
-        self.ident_label.setToolTip("첫 DOE 표본으로 본 변수 판별(선형 근사 추정): 정해지는 방향 수, 둔감해서 고정해도 되는 키, "
-                                    "함께 움직여 구별되지 않는 키. 이 실행은 그대로 진행되고, 다음 계획의 피팅 키는 "
+        self.ident_label.setToolTip("첫 DOE 결과로 본 변수 판별(선형 근사 추정): 데이터로 정할 수 있는 변수 수, 영향이 작아 고정해도 되는 변수, "
+                                    "다른 변수와 효과가 겹쳐 따로 정할 수 없는 변수. 이 실행은 그대로 진행되고, 다음 계획의 피팅 변수는 "
                                     "4. 해석 계획 › 최적화의 [변수 추천]으로 고릅니다.")
         theme.muted(self.ident_label)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(5000)
-        self._hl = theme.style_log(self.log, "실행을 제출하면 이벤트가 여기에 표시됩니다.")
+        self._hl = theme.style_log(self.log, "실행을 요청하면 진행 기록이 여기에 표시됩니다.")
         top = QHBoxLayout()
         top.setSpacing(10)
         top.addWidget(self.run_label, 1)
@@ -169,7 +171,7 @@ class RunPanel(QWidget):
         self.overlay = OverlayChart(parent=self)
         self.convergence = ConvergenceChart(self)
         self.params = ParamCard(self)
-        self.log_section = Collapsible("이벤트 로그", self.log, expanded=not monitor)
+        self.log_section = Collapsible("진행 기록", self.log, expanded=not monitor)
         if monitor:
             self.flow.set_nodes(self.tracker.nodes)
             lay.addWidget(self.flow)
@@ -218,7 +220,7 @@ class RunPanel(QWidget):
         self.ident_label.setText("")
         self.ident_label.setVisible(False)
         self.run_label.setText(f"실행 {run_id}" if run_id else "실행 없음")
-        self.status_label.setText("제출됨" if run_id else "-")
+        self.status_label.setText("실행 요청됨" if run_id else "-")
         theme.set_badge(self.status_label, "info" if run_id else "neutral")
         self.progress.setRange(0, 0 if run_id else 1)
         self._sync_buttons(None)
@@ -397,7 +399,7 @@ class RunPanel(QWidget):
 
     def _graded(self, stage_id: str, rows: list) -> list:
         """물리 타당성 등급(단계 22 K1): 계획 근거로 지금 값의 주의 이상 키에 `grade`·`grade_tip`을 붙인다.
-        판정이 없거나(분류 안 된 실행) 읽지 못하면 그대로."""
+        판정이 없거나(종류 미지정 실행) 읽지 못하면 그대로."""
         fn = getattr(self._svc, "value_verdict", None)
         values = {r.key: float(r.value) for r in rows if not r.evaluating}
         if fn is None or self.run_id is None or not values:

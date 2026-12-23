@@ -28,6 +28,17 @@ SPAN_PAD = 1.5
 MIN_WIDTH = 0.5           # 안쪽 키 최소 폭(기준 폭 대비): 평가점이 적어 상위 점 퍼짐이 우연히 좁아도 너무 좁히지 않는다
 NO_TOP_WIDTH = 0.5
 
+# 판정 글(`ContinueBox.notes`)은 실행 계획(`RunPlan.continuation`)에 저장되어 계획 해시에 들어가므로 저장 글은 그대로 두고
+# 화면·진행 기록·에이전트에 보일 때만 바꾼다.
+_PLAIN_NOTE = (("최선점이 한계에 붙어 있습니다", "현재 최적값이 한계에 닿아 있습니다"), ("최선점", "현재 최적값"))
+
+
+def plain_note(text: str) -> str:
+    """추가 탐색 판정 글의 표시 글(저장 값은 그대로)."""
+    for old, new in _PLAIN_NOTE:
+        text = text.replace(old, new)
+    return text
+
 Status = Literal["edge", "inside", "limit"]
 STATUS_KO = {"edge": "가장자리 → 이동", "inside": "안쪽 → 좁힘", "limit": "한계에 막힘"}
 

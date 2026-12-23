@@ -81,9 +81,25 @@ def test_html_self_contained_with_svg_per_overlay(tmp_path):
     n_overlays = sum(len(s.overlays) for s in data.stages)
     assert p.tags.count("svg") == n_overlays == 3
     assert p.tags.count("polygon") == 1 and p.tags.count("polyline") == 4   # 밴드 1, 관측 3 + 해석 1
-    assert "partial" in text and "METRIC_FAIL" in text and "displacement [mm]" in text and "force [N]" in text
-    for name in ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement"):
+    assert "부분 결과" in text and "지표 오차 기준 초과" in text and "변위 [mm]" in text and "힘 [N]" in text
+    assert "합격 기준 미달로 멈춤" in text and "합격 판정:" in text and "<b>멈춤</b>" in text and "<b>통과</b>" in text
+    for name in ("강성", "최대 하중", "파괴 에너지", "파괴 응력", "파괴 변위"):
         assert name in text
+
+
+def test_no_english_codes_or_headers_in_html(tmp_path):
+    import re
+
+    HtmlReportRenderer(LocalProjectFiles(tmp_path)).render(_data(), WorkspaceRef("o"))
+    text = (tmp_path / "o/report.html").read_text(encoding="utf-8")
+    visible = re.sub(r"<style>.*?</style>", "", text, flags=re.S)
+    cells = re.findall(r"<th[^>]*>(.*?)</th>", visible)
+    for bad in ("decision_id", "set_id", "comparable_pairs", "inversions", "ties", "undetermined", "outcome",
+                "case:source", "key", "value", "path", "sha256", "status", "metric", "unit", "a", "b"):
+        assert bad not in cells, bad
+    for code in ("succeeded", "gate_blocked", "partial", "METRIC_FAIL", "agree", "inversion", "continue_with_warning",
+                 "Gate", "Lock", "loss", "result_hash", "policy_id", "time_utc"):
+        assert code not in re.sub(r"<[^>]+>", " ", visible).replace("ArtifactRef", ""), code
 
 
 def test_csv_headers_and_rows(tmp_path):
@@ -114,7 +130,7 @@ def test_demo_banner_and_deterministic_bytes(tmp_path):
     r.render(_data(), WorkspaceRef("b"))
     a = (tmp_path / "a/report.html").read_bytes()
     assert a == (tmp_path / "b/report.html").read_bytes()          # 같은 입력 같은 바이트
-    assert "데모 데이터" not in a.decode("utf-8")
+    assert "시험용 데이터" not in a.decode("utf-8")
     r.render(dataclasses.replace(_data(), demo=True), WorkspaceRef("c"))
     c = (tmp_path / "c/report.html").read_text(encoding="utf-8")
-    assert "데모 데이터(Mock/합성) — 실제 물성 아님" in c and 'class="banner"' in c
+    assert "시험용 데이터(가상 솔버·가상 시험 데이터) — 실제 물성 아님" in c and 'class="banner"' in c

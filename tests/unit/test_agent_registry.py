@@ -181,7 +181,7 @@ def test_other_exception_is_internal():
     reg = ToolRegistry()
     reg.register(_spec("bad_tool", handler=bad))
     err = reg.call(_ctx(), "bad_tool", {})["error"]
-    assert err["code"] == "INTERNAL" and err["message"].startswith("ValueError: x") and len(err["message"]) <= 300
+    assert err["code"] == "INTERNAL" and "ValueError: x" in err["message"] and len(err["message"]) <= 300
 
 
 def test_result_over_limit_is_internal():

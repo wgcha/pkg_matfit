@@ -27,8 +27,8 @@ _CELL_HEAD: Mapping[str, tuple[str, str]] = {
 }
 # 제외 code → 짧은 사유(격자 둘째 줄·결과 표 상태 칸)
 _SHORT_REASON: Mapping[str, str] = {
-    "card": "카드", "material": "재료", "no_link": "조합 없는 시험", "no_condition": "조건 없음",
-    "compile": "컴파일 오류",
+    "card": "카드", "material": "재료", "no_link": "확정 모델이 없는 시험", "no_condition": "조건 없음",
+    "compile": "모델 생성 오류",
 }
 METRIC_KO: Mapping[str, str] = {
     "max_load": "최대 하중", "stiffness": "초기 강성", "failure_displacement": "파손 변위",
@@ -190,7 +190,7 @@ def combo_mark(cell: Any) -> tuple[str, str]:
     if cell.runnable:
         return "✓", "success"
     if cell.code == "combo":
-        state = "재확정 필요" if "재확정" in (cell.combo_state or cell.reason) else "미확정"
+        state = "다시 확정 필요" if "재확정" in (cell.combo_state or cell.reason) else "미확정"
         return f"⚠ {state}", "warning"
     if cell.code in ("card", "material"):
         return "✕ 카드", "danger"
@@ -201,8 +201,8 @@ def short_reason(code: str, reason: str = "", *, compact: bool = False) -> str:
     """제외 code → 짧은 사유(격자 둘째 줄). `compact`면 결과 표 상태 칸용으로 더 짧게("미확정", 목업 45h)."""
     if code == "combo":
         if "재확정" in reason:
-            return "재확정 필요"
-        return "미확정" if compact else "조합 미확정"
+            return "다시 확정 필요"
+        return "미확정" if compact else "PKG 미확정"
     return _SHORT_REASON.get(code, code or "제외")
 
 
@@ -252,7 +252,7 @@ def cell_tone(state: str) -> str:
 
 
 def cell_log_line(ev: Any, label: str) -> str:
-    """잡 로그 한 줄: "[hh:mm:ss] <메시지 이름> <detail>"(`label` = message_label)."""
+    """해석 기록 한 줄: "[hh:mm:ss] <메시지 이름> <detail>"(`label` = message_label)."""
     t = str(ev.time_utc)
     hms = t[11:19] if len(t) >= 19 else t
     return f"[{hms}] {label}" + (f" {ev.detail}" if ev.detail else "")
@@ -324,12 +324,12 @@ def result_rows(result: Any) -> list[ResultRow]:
                 if c.note:
                     lines.append(f"메모: {c.note}")
                 if c.combo:
-                    lines.append(f"확정본: {c.combo}")
+                    lines.append(f"확정 모델: {c.combo}")
                 rows.append(ResultRow(case.case_id, first, v.variant_id, v.label, force_text(sim) if sim is not None
                                       else "—", force_text(obs) if obs is not None else "—", pct_text(diff),
                                       "—" if stiff is None else f"{stiff:.4g}", status, tone, "\n".join(lines)))
             else:
-                tip = x.reason + (f"\n확정본: {x.combo}" if x.combo else "")
+                tip = x.reason + (f"\n확정 모델: {x.combo}" if x.combo else "")
                 rows.append(ResultRow(case.case_id, first, v.variant_id, v.label, "—", "—", "—", "—",
                                       f"제외({short_reason(x.code, x.reason, compact=True)})", "neutral", tip))
             first = False

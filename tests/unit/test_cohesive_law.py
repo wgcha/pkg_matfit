@@ -66,7 +66,7 @@ def test_validity_limit():
     top = 1 - 0.5 ** 2 * 0.2 / (2 * 2.0 * 1.0)
     assert ModeLaw(2.0, 0.5, 1.0, top - 1e-6).issue(0.2) == ""
     over = ModeLaw(2.0, 0.5, 1.0, top + 1e-6)
-    assert "평탄 구간 몫" in over.issue(0.2) and "0.2 mm" in over.issue(0.2)
+    assert "평탄 구간 비율" in over.issue(0.2) and "0.2 mm" in over.issue(0.2)
     for call in (lambda: over.points(0.2), lambda: over.traction(np.zeros(2), 0.2)):
         with pytest.raises(MatfitError) as e:
             call()

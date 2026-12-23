@@ -71,9 +71,9 @@ def test_button_names_follow_results(make_window):
     rep = p["report"]
     assert not hasattr(rep, "refresh_btn") and rep.publish_btn.text() == "물성 카드 내보내기"
     assert not hasattr(rep, "library") and not hasattr(rep, "study")          # 옛 6번 하위 탭(19b §5.3)
-    assert p["stage"].run_stage_btn.text() == "선택 Stage만 실행"
+    assert p["stage"].run_stage_btn.text() == "선택 단계만 실행"
     assert (p["verify_plan"].run_btn.text(), p["verify_runs"].cancel_btn.text(), p["verify_runs"].resume_btn.text()) \
-        == ("가상검증 실행", "취소", "재개")
+        == ("가상검증 실행", "취소", "이어서 실행")
 
 
 def test_data_tab_cp949_trim_preview_and_import(make_window, project, tmp_path, recwarn):
@@ -190,20 +190,20 @@ def test_stage_tab_parallel_save_validates(make_window, project):
     win = make_window(app)
     page = win.pages["stage"]
     page.picker.choose(project.recipe_path)                    # 고르면 바로 불러와 검증
-    assert page.table.rowCount() == 2 and page.wave_label.text().endswith("Wave 2개")
-    assert page.verdict.text() == "검증 통과" and not hasattr(page, "load_btn") and page.save_btn.text() == "저장"
+    assert page.table.rowCount() == 2 and page.wave_label.text().endswith("실행 차례 2개")
+    assert page.verdict.text() == "검사 통과" and not hasattr(page, "load_btn") and page.save_btn.text() == "저장"
     page.table.item(0, C_KEYS).setText("die.static_e")
     page.table.item(1, C_KEYS).setText("emc.static_e")
     assert page.set_lock_from(1, "")
     page.set_parallel(1, True)
-    assert page.model.waves() == (0, 0) and page.wave_label.text().endswith("Wave 1개")
+    assert page.model.waves() == (0, 0) and page.wave_label.text().endswith("실행 차례 1개")
     assert [n.column for n in page.wave_chart.nodes][:2] == [0, 0]
     page.set_parallel(0, True)                                 # 첫 행 병렬은 콤보에서 막힘
     assert page.model.rows[0].parallel is False
     page.save_path.setText("recipes/parallel_ui.yaml")
     assert page.verdict.text() == "저장 안 된 변경"
     page.save_btn.click()                                      # 저장 = 저장 + 자동 검증(옆 배지)
-    assert page.verdict.text() == "검증 통과", page.result_label.text()
+    assert page.verdict.text() == "검사 통과", page.result_label.text()
     text = (project.root / "recipes" / "parallel_ui.yaml").read_text(encoding="utf-8")
     assert "parallel: true" in text and "lock_from" not in text
     assert not app.run_service.validate_recipe("recipes/parallel_ui.yaml", None) or all(
@@ -291,7 +291,7 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
     assert app.project_service.execution_overrides("mock_test")["max_parallel_jobs"] == 3, \
         env.advanced_message.text()
     assert "adaptive_lhs@3" in (project.root / project.recipe_path).read_text(encoding="utf-8")
-    assert "실행 설정" in env.advanced_message.text() and "최적화기" in env.advanced_message.text()
+    assert "실행 설정" in env.advanced_message.text() and "탐색 방법" in env.advanced_message.text()
     # 템플릿으로 새 프로젝트(app_factory가 있는 창에서만)
     win2 = MainWindow(app, poll_interval_ms=50,
                       app_factory=lambda p: build_app(p, "mock_test", AppOverrides(launch_worker=False)))
@@ -525,5 +525,5 @@ def test_data_page_shows_recipe_status(make_window, project):
     page.refresh_cases()
     t = page.case_table
     col = {t.item(i, 0).text(): t.item(i, 5).text() for i in range(t.rowCount())}
-    assert col["bend_a_front"].startswith("✓ bend_std--pkg_a@") and col["bend_a_rear"] == "미연결"
+    assert col["bend_a_front"].startswith("✓ bend_std--pkg_a") and col["bend_a_rear"] == "반영 안 됨"
     assert not hasattr(page, "chit_links")                            # CHIT 연결 표는 없다(조건·PKG로 자동 연결)

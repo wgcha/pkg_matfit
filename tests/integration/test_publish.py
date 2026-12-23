@@ -122,7 +122,7 @@ def test_rejected_removes_card(fx):
     app.approval_service.record(rid, decision(app, rid, "rejected", fx.clock))
     m = app.publish_service.publish(rid)
     assert m.status_label == "review" and not (pub / "material.k").exists()
-    assert "approval:rejected" in (pub / "report.html").read_text(encoding="utf-8")
+    assert "승인 상태: 반려" in (pub / "report.html").read_text(encoding="utf-8")
     assert not (pub / "approved_material.json").exists()     # 반려: 승인본으로 오인되지 않게 치움
     assert any(p.name.endswith(".approved_material.superseded.json") for p in (pub / "reviews").iterdir())
 

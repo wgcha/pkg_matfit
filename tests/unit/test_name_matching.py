@@ -700,20 +700,20 @@ def test_modifier_rules_parse_and_apply_on_synthetic_catalog():
 
 
 @pytest.mark.parametrize("rules, needle", [
-    ([{"heads": ["chip"], "tokens": ["gel"]}], "별칭이 아니다"),
-    ([{"heads": ["die"], "tokens": ["silicon"]}], "별칭이다"),
+    ([{"heads": ["chip"], "tokens": ["gel"]}], "다른 이름이 아니다"),
+    ([{"heads": ["die"], "tokens": ["silicon"]}], "다른 이름이다"),
     ([{"heads": ["die"], "tokens": ["die_x"]}], "정규화 토큰 하나"),
     ([{"heads": ["die"], "tokens": ["Gel"]}], "정규화 토큰 하나"),
     ([{"heads": ["die"], "tokens": ["12"]}], "정규화 토큰 하나"),
     ([{"heads": ["die"], "tokens": []}], "tokens(수식 토큰 목록"),
-    ([{"tokens": ["gel"]}], "heads(이 계열 별칭 목록"),
+    ([{"tokens": ["gel"]}], "heads(이 재료 종류 다른 이름 목록"),
     ([{"heads": ["die"], "tokens": ["gel"], "reads_as": "semiconductor.syn_die"}], "reads_as는 다른 family"),
     ([{"heads": ["die"], "tokens": ["gel"], "note": "x"}], "모르는 칸 note"),
     ("die", "규칙 목록"),
     # K2 마지막 검증: 빈 문자열 토큰은 거부(예전엔 층이 통과), 옆 낱말 규칙(known) 형식
     ([{"heads": ["die"], "tokens": [""]}], "정규화 토큰 하나(비지 않은"),
     ([{"heads": ["die"], "tokens": ["gel", ""]}], "정규화 토큰 하나(비지 않은"),
-    ([{"heads": [""], "tokens": ["gel"]}], "heads는 정규화 형식 별칭"),
+    ([{"heads": [""], "tokens": ["gel"]}], "heads는 정규화 형식 다른 이름"),
     ([{"heads": ["silicon"], "known": [""]}], "known은 정규화 토큰 하나"),
     ([{"heads": ["silicon"], "known": ["Top"]}], "known은 정규화 토큰 하나"),
     ([{"heads": ["silicon"], "known": ["1"]}], "known은 정규화 토큰 하나"),
@@ -722,7 +722,7 @@ def test_modifier_rules_parse_and_apply_on_synthetic_catalog():
     ([{"heads": ["silicon"], "known": "top"}], "known(옆 낱말 목록"),
     ([{"heads": ["silicon"], "known": ["top"], "tokens": ["gel"]}], "함께 줄 수 없다"),
     ([{"heads": ["silicon"], "known": ["top"], "reads_as": "polymer.syn_da"}], "함께 줄 수 없다"),
-    ([{"heads": ["chip"], "known": ["top"]}], "별칭이 아니다"),
+    ([{"heads": ["chip"], "known": ["top"]}], "다른 이름이 아니다"),
 ])
 def test_modifier_rule_schema_errors_reject_layer(rules, needle):
     pl, issues = C.parse_layer(_mod_layer(rules), "builtin", SPECS, TESTS)
@@ -747,8 +747,8 @@ def test_local_layer_extends_modifier_tokens_and_bad_layer_is_dropped():
     assert c.candidates == () and c.modified == (M.ModifierHit("semiconductor.syn_die", "die", "led", "", "team"),)
     assert M.classify(["die_led"], {}, None, CAT).family_id == "semiconductor.syn_die"      # 기본 층만이면 그대로
     pb, _ = C.parse_layer(syn_builtin(), "builtin", SPECS, TESTS)
-    for bad, needle in (({"heads": ["chip"], "tokens": ["led"]}, "별칭이 아니다"),
-                        ({"heads": ["die"], "tokens": ["silicon"]}, "별칭이다"),
+    for bad, needle in (({"heads": ["chip"], "tokens": ["led"]}, "다른 이름이 아니다"),
+                        ({"heads": ["die"], "tokens": ["silicon"]}, "다른 이름이다"),
                         ({"heads": ["die"], "tokens": ["led"], "reads_as": "polymer.nope"}, "찾지 못했다")):
         layer = {"schema": 1, "units": "ton-mm-s", "overrides": {"semiconductor.syn_die": {"modifiers_add": [bad]}}}
         pt, issues = C.parse_layer(layer, "team", SPECS, TESTS)
@@ -970,7 +970,7 @@ def test_same_input_same_output():
 
 def test_evidence_text():
     c = M.classify(["L1_EMC_A1"], EMC_VALUES, {"top_cover"}, CAT)
-    assert M.evidence_text(c.candidates[0]) == "별칭 emc · 값 2/2 · 위치 맞음"
+    assert M.evidence_text(c.candidates[0]) == "다른 이름 emc · 값 2/2 · 위치 맞음"
     c = M.classify(["X1"], {"static_e": 9.0e5}, {"interlayer_thick"}, CAT)
     assert M.evidence_text(c.candidate("semiconductor.syn_die")) == "이름 근거 없음 · 값 0/1(한계 밖 1) · 위치 맞음"
     assert M.evidence_text(None) == "근거 없음"

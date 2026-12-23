@@ -123,12 +123,12 @@ def test_new_link_is_linked_by_project_service(probe, project):
 def test_step3_status_and_step4_warning_pick_up_new_link(probe, project, make_window):
     app = _probe_app(project)
     win = make_window(app)
-    assert _status_cell(win, "probe_a") == "미연결"
+    assert _status_cell(win, "probe_a") == "반영 안 됨"
     app.project_service.link_recipe("probe", ["probe_a"], "probe_std")
-    assert _status_cell(win, "probe_a") == "✓ probe_std@cccccccc"
+    assert _status_cell(win, "probe_a") == "✓ probe_std"
     probe.changed.add("probe_a")
-    assert _status_cell(win, "probe_a") == "⚠ 재확정 필요 probe_std@cccccccc"
-    assert _status_cell(win, "bend_a_front") == "미연결"          # 기본 연결은 그대로
+    assert _status_cell(win, "probe_a") == "⚠ 다시 확정 필요 probe_std"
+    assert _status_cell(win, "bend_a_front") == "반영 안 됨"          # 기본 연결은 그대로
     # 4번: 탐침 시험 Stage의 케이스 고르기 창에 재확정 경고
     page = win.pages["stage"]
     page.picker.choose(project.recipe_path)
@@ -137,7 +137,7 @@ def test_step3_status_and_step4_warning_pick_up_new_link(probe, project, make_wi
     dlg = page.picker_dialog(0)
     texts = {dlg.case_list.item(i).data(0x0100): dlg.case_list.item(i).text() for i in range(dlg.case_list.count())}
     dlg.close()
-    assert "레시피 ⚠ 재확정 필요 probe_std@cccccccc" in texts["probe_a"]
+    assert "시험 레시피 ⚠ 다시 확정 필요 probe_std" in texts["probe_a"]
 
 
 def test_compiler_runs_new_link_check(probe, project):

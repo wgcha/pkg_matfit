@@ -114,7 +114,7 @@ def register_state(status: Any, has_method: bool, unsaved: bool, busy: bool) -> 
     if unsaved:
         return False, UNSAVED_WHY
     if not status.can_register:
-        return False, status.why or "확정한 조합이 있어야 등록할 수 있습니다."
+        return False, status.why or "PKG별 확정이 있어야 등록할 수 있습니다."
     return True, REGISTER_TIP
 
 
@@ -143,7 +143,7 @@ _FORCE: Mapping[Any, str] = {"rig": "시험기 접촉", "tip": "팁 접촉", "se
 # 시험기 설정(역할·인터페이스). 시험기를 쓰는 종류가 같이 쓴다: 시험기 설정 비교는 이 이름 그대로, 방법 값에서는 `rig.` 아래
 RIG_LABELS: Mapping[str, ValueLabel] = {
     "rig_id": ValueLabel("시험기"),
-    "rig_sha256": ValueLabel("시험기 파일", text=lambda v: f"파일 {str(v)[:8]}"),
+    "rig_sha256": ValueLabel("시험기 파일", text=lambda v: f"식별값 {str(v)[:8]}"),
     "roles.*": ValueLabel("파트 {} 역할", choices=chit_model.ROLE_LABELS),
     "interface.impact_axis": ValueLabel("충격 축"),
     "interface.mount_pid": ValueLabel("장착 파트", choices={0: NO_VALUE}),
@@ -392,7 +392,7 @@ def affected_text(affected: Sequence[str]) -> str:
     """재확정이 필요해지는 조합 한 줄(없으면 "")."""
     if not affected:
         return ""
-    return f"다시 확정해야 하는 조합 {len(affected)}개: {', '.join(map(combo_text, affected))}"
+    return f"다시 확정해야 하는 PKG별 시험 모델 {len(affected)}개: {', '.join(map(combo_text, affected))}"
 
 
 def shared_text(methods: Sequence[str]) -> str:
@@ -404,13 +404,13 @@ ADD_RIG = "새 시험기로 추가"
 
 
 def replace_rig(affected: Sequence[str]) -> str:
-    """[지금 시험기 설정 바꾸기] 고르기 글(재확정이 필요해지는 조합 수)."""
+    """[지금 시험기 설정 바꾸기] 고르기 글(다시 확정해야 하는 PKG별 시험 모델 수)."""
     n = len(affected)
-    return "지금 시험기 설정 바꾸기" + (f" — 조합 {n}개 재확정 필요" if n else "")
+    return "지금 시험기 설정 바꾸기" + (f" — PKG별 시험 모델 {n}개 다시 확정" if n else "")
 
 
 def rig_diff_text(match: Any, limit: int = 2) -> str:
-    """'시험기 X 설정이 다릅니다(파트 12 역할: 고정 → 제외 외 1개)'."""
+    """'시험기 X 설정이 다릅니다(파트 12 역할: 그대로 사용 → 빼기 외 1개)'."""
     lines = [line_text(x) for x in rig_change_lines(match.changes)]
     more = f" 외 {len(lines) - limit}개" if len(lines) > limit else ""
     return f"시험기 {match.rig_id} 설정이 다릅니다" + (f"({', '.join(lines[:limit])}{more})" if lines else "")

@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.domain.recipe_library import LibraryRef, ValueChange, diff_values, format_ref, parse_ref
 
 from .recipe_combos import METHOD_ID_MAX, check_method_id, combo_id
@@ -43,7 +44,7 @@ StatusState = Literal["none", "same", "changed", "unknown"]
 CONFIRMED = "확정"                                   # recipe_combos.COMBO_STATES의 확정 상태
 
 NOT_LOADED = "라이브러리에서 불러온 시험 레시피가 아닙니다"
-NOT_CONFIRMED = "확정한 조합이 없습니다. 먼저 [시험 레시피 확정]으로 확정하세요"
+NOT_CONFIRMED = "PKG별 확정이 없습니다. 먼저 [시험 레시피 확정]으로 확정하세요"
 # 원본이 바뀌어도 조합은 확정 상태라 [시험 레시피 확정]이 꺼져 있고 [복사]는 저장 검사에 걸린다. 값을 고쳐 저장하면 지금
 # 원본의 설정으로 저장되어 재확정 필요가 된다(시험기를 쓰는 패널의 저장 규칙)
 SOURCE_CHANGED = ("시험기 {rig}의 원본이 확정 뒤 바뀌었습니다. 시험기 설정을 확인하고, 값을 하나 바꿔 [미리보기]를 누른 다음 "
@@ -461,7 +462,7 @@ class RecipeLibraryService:
     def register(self, kind: str, method_id: str, recipe_id: str, new: bool, base_rev: int | None,
                  note: str = "") -> LibraryVersion:
         """확정한 방법을 라이브러리에 등록하고 방법의 참조를 그 버전으로 쓴다. 최신 버전과 값이 같으면 새 버전을 만들지
-        않고 참조만 바꾼다(그 버전을 돌려준다). 확정한 조합이 없으면 INVALID_STATE, `base_rev`가 최신이 아니면 CONFLICT.
+        않고 참조만 바꾼다(그 버전을 돌려준다). PKG별 확정이 없으면 INVALID_STATE, `base_rev`가 최신이 아니면 CONFLICT.
         방법은 한 번 읽은 저장본으로 확정 상태 확인과 내용 만들기를 함께 한다(그 사이 바뀐 값이 섞이지 않게)."""
         k, svc = self._kind(kind)
         method = svc.method(method_id)
@@ -471,7 +472,7 @@ class RecipeLibraryService:
         version: LibraryVersion | None = None
         if not new:
             if base_rev is None:
-                raise _error(ErrorCode.INVALID_INPUT, "갱신할 때는 기준 버전(base_rev)이 필요합니다")
+                raise _error(ErrorCode.INVALID_INPUT, "갱신할 때는 기준 버전이 필요합니다")
             _entry, last, content = self._version(k, recipe_id, None)
             version = last if not self._register_changes(k, svc, content, method) else None
         added = version is None
@@ -567,7 +568,7 @@ class RecipeLibraryService:
         k = self._kinds.require(kind)
         svc = self._links.service(kind)
         if svc is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"시험 레시피 확정 서비스가 없는 종류: {kind!r}")
+            raise MatfitError(ErrorCode.NOT_FOUND, internal_error(f"시험 레시피 확정 서비스가 없는 종류: {kind!r}"))
         return k, svc
 
     def _version(self, k: RecipeLibraryKind, recipe_id: str, rev: int | None,
@@ -746,7 +747,7 @@ def _adds(match: RigMatch, choice: RigChoice) -> bool:
 def _fit(rigs: "ProjectRigs | TrialRigs", want: "RigConfig", match: RigMatch, choice: RigChoice) -> "RigConfig":
     """판정대로 시험기 설정을 맞추고 방법에 적을 설정을 돌려준다(실제 목록과 해 보는 사본이 같은 코드를 쓴다)."""
     if choice not in ("add", "replace"):
-        raise _error(ErrorCode.INVALID_INPUT, f"시험기 설정 고르기 값 오류: {choice!r}(add·replace)")
+        raise _error(ErrorCode.INVALID_INPUT, internal_error(f"시험기 설정 고르기 값 오류: {choice!r}"))
     if match.action == "unfit":
         raise unfit_rig_error(want.rig_id)
     if match.action == "missing" or match.current is None:

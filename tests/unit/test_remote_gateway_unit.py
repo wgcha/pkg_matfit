@@ -122,5 +122,5 @@ def test_remote_profile_validation(tmp_path):
     (proj / "remote_hpc.json").write_text(json.dumps({"gateway_url": "https://x.example"}), encoding="utf-8")
     with pytest.raises(MatfitError) as e:                                       # 주소는 머신 프로필에서만
         cat.execution("remote_hpc")
-    assert e.value.code == ErrorCode.INVALID_INPUT and "머신 프로필" in e.value.message
+    assert e.value.code == ErrorCode.INVALID_INPUT and "이 PC 설정" in e.value.message
 

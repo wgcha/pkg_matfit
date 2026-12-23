@@ -152,7 +152,7 @@ def raw_card_lines(card: RawMaterialCard, mid: int, title: str) -> list[str]:
     mat = mats[0]
     src_mid = first_id(mat)
     if src_mid is None:
-        raise _card_invalid(f"원본 카드 {card.card_id}: MID 판독 실패")
+        raise _card_invalid(f"원본 카드 {card.card_id}: MID 읽기 실패")
     if len(set(card.curves)) != len(card.curves):
         raise _card_invalid(f"원본 카드 {card.card_id}: 곡선·표 ID 중복 {card.curves}")
     idmap = {old: raw_curve_id(mid, j) for j, old in enumerate(card.curves, 1)}

@@ -359,7 +359,7 @@ class LsDynaDeckBuilder:  # DeckBuilder
         sh = static_field_hash(case.material.parameters, case.locked_keys, case.material.model_id,
                                case.material.schema_version, units)
         if sh != case.lock_static_hash:
-            raise MatfitError(ErrorCode.LOCK_MISMATCH, "덱 정적 필드 지문이 Lock과 다르다")
+            raise MatfitError(ErrorCode.LOCK_MISMATCH, "덱의 정적 값이 확정값과 다릅니다")
 
     def build(self, case: SimulationCase, request: OutputRequest, target: WorkspaceRef) -> DeckRef:
         if case.geometry.chit is not None:   # CHIT(단계 8): rig_fixed + model + case + material 4파일 덱

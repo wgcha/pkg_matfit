@@ -113,13 +113,13 @@ def material_decisions(verdict: Verdict | None, fitted: Mapping[str, float],
     for m in sorted(by_mat):
         fam = families.get(m)
         if verdict is None or fam is None or not fam[0] or m in unclassified:
-            skipped.append(f"{m}: 분류 없음")
+            skipped.append(f"{m}: 재료 종류 미지정")
             continue
         prefix = f"{m}."
         mine = {k: g for k, g in kg.items() if k.startswith(prefix)}
         w = worst(mine.values())
         if w == Grade.UNPHYSICAL:
-            skipped.append(f"{m}: 비물리")
+            skipped.append(f"{m}: 물리적으로 불가능")
             continue
         vals = {p: float(x) for p, x in sorted(by_mat[m].items())
                 if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))}

@@ -106,7 +106,7 @@ def test_one_variant_failure_is_isolated(project, tmp_path):
     assert not (base / "results" / "v2" / "bend_a_front" / "curve.csv").exists()
     rows = [r for r in _rows(base / "metrics_summary.csv") if r["variant_id"] == "v2"]
     assert rows and all(r["status"] == "failed" and r["error_code"] == "NUMERICAL_FAILURE" for r in rows)
-    assert "NUMERICAL_FAILURE" in (base / "comparison_report.html").read_text(encoding="utf-8")
+    assert "해석 수치 오류(발산 등)" in (base / "comparison_report.html").read_text(encoding="utf-8")
     assert {r["variant_id"] for r in _rows(base / "curves_overlay.csv")} == {"v1", "v3"}
 
 

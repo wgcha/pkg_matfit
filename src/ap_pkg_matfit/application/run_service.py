@@ -47,7 +47,7 @@ __all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves"
 
 _RETRYABLE = {str(ErrorCode.LICENSE_UNAVAILABLE), str(ErrorCode.SOLVER_TIMEOUT)}
 # Lock 확정 이유가 필요한 까닭(판정 등급과 별도, 단계 22 K1 §5.6)
-GUARD_STAGE_NOTE = "실행 때 물리 타당성 판정으로 사람 확정이 필요해진 Stage입니다"
+GUARD_STAGE_NOTE = "실행 때 물리 타당성 판정으로 사람 확정이 필요해진 단계입니다"
 UNJUDGED_NOTE = "물리 타당성을 판정할 수 없습니다"
 _EVENT_PAGE = 1000
 # 추가 탐색(stage17 B)을 시작할 수 있는 끝난 실행
@@ -67,7 +67,7 @@ class RunRequest:
     profile_id: str | None = None
     case_ids: tuple[str, ...] = ()
     parent_run_id: str | None = None
-    # GPU 프로필로 최적화하면 확정 카드를 LS-DYNA로 검증해 차이를 고지한다(기본 포함, False면 생략)
+    # GPU 솔버 실행 설정로 최적화하면 확정 카드를 LS-DYNA로 검증해 차이를 고지한다(기본 포함, False면 생략)
     lsdyna_verify: bool = True
 
 
@@ -166,7 +166,7 @@ class RunService:
         pid = profile_id or recipe.execution_profile or self._projects.load().default_profile \
             or self._default_profile
         if not pid:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "실행 프로필이 정해지지 않았다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, "솔버 실행 설정이 정해지지 않았다")
         return self._catalog.execution(pid)
 
     def _compile(self, request: RunRequest) -> tuple[RecipeSpec, str, ExecutionProfile, RunPlan]:
@@ -212,18 +212,18 @@ class RunService:
         return self._compile(RunRequest("model_only", recipe_path, case_ids=tuple(case_ids)))[3]
 
     def _verify_profile(self, profile: ExecutionProfile, request: RunRequest) -> ExecutionProfile | None:
-        """GPU 프로필 최적화(recipe)면 확정 카드 LS-DYNA 검증 프로필을 해석한다. 미포함 선택·CPU 프로필이면 None."""
+        """GPU 솔버 실행 설정 최적화(recipe)면 확정 카드 LS-DYNA 검증용 솔버 실행 설정을 해석한다. 미포함 선택·CPU 프로필이면 None."""
         if request.mode != "recipe" or profile.solver_mode != "gpu" or not request.lsdyna_verify:
             return None
         vid = profile.verify_profile
         if not vid:
             raise MatfitError(ErrorCode.INVALID_INPUT,
-                              f"GPU 프로필 {profile.profile_id}에 LS-DYNA 검증 프로필이 없다: 프로필에서 지정하거나 "
+                              f"GPU 솔버 실행 설정 {profile.profile_id}에 LS-DYNA 검증용 솔버 실행 설정이 없다: 솔버 실행 설정에서 지정하거나 "
                               "'LS-DYNA 검증 포함'을 끄세요")
         verify = self._catalog.execution(vid)
         if verify.solver_mode == "gpu" or verify.solver_ref != profile.solver_ref:
             raise MatfitError(ErrorCode.INVALID_INPUT,
-                              f"LS-DYNA 검증 프로필 {vid}는 {profile.solver_ref} CPU(SMP·MPP) 프로필이어야 한다")
+                              f"LS-DYNA 검증용 솔버 실행 설정 {vid}는 {profile.solver_ref} CPU(SMP·MPP) 솔버 실행 설정이어야 한다")
         return verify
 
     def submit(self, request: RunRequest) -> RunId:
@@ -342,9 +342,9 @@ class RunService:
         """대기 Wave의 확정 대상: manual ∪ guard(판정 파일·다시 판정) ∪ 파이프라인이 기다리는 Stage(LOCK_AWAITING)."""
         st = self._store.load(rid)
         if st.status != RunStatus.AWAITING_LOCK:
-            raise MatfitError(ErrorCode.INVALID_STATE, f"Lock 확정 대기 상태가 아니다: {st.status}")
+            raise MatfitError(ErrorCode.INVALID_STATE, f"결과 확정 대기 상태가 아니다: {st.status}")
         if st.last_checkpoint is None:
-            raise MatfitError(ErrorCode.INVALID_STATE, "대기 체크포인트가 없다")
+            raise MatfitError(ErrorCode.INVALID_STATE, "대기 중간 저장 지점이 없다")
         ptr = st.last_checkpoint
         cp: RunCheckpoint = decode(RunCheckpoint, json.loads(self._files.read_bytes(ptr.path, ptr.sha256)))
         plan = self._frozen_plan(rid)
@@ -406,7 +406,7 @@ class RunService:
         rid = str(run_id)
         st = self._store.load(rid)
         if st.status != RunStatus.AWAITING_LOCK:
-            raise MatfitError(ErrorCode.INVALID_STATE, f"Lock 확정 대기 상태가 아니다: {st.status}")
+            raise MatfitError(ErrorCode.INVALID_STATE, f"결과 확정 대기 상태가 아니다: {st.status}")
         if not reviewer or not reviewer.strip():
             raise MatfitError(ErrorCode.INVALID_INPUT, "검토자가 없다")
         lw = self._lock_wave(rid)
@@ -417,7 +417,7 @@ class RunService:
         target = next((s for s in lockable if s.stage_id == stage_id), None)
         if target is None or f"{target.stage_id}.{target.lock_output}" not in locks:
             raise MatfitError(ErrorCode.INVALID_INPUT,
-                              f"대기 Wave의 manual Stage가 아니다: {stage_id} "
+                              f"대기 중인 검토 후 확정(manual) 단계가 아니다: {stage_id} "
                               f"(대상: {', '.join(s.stage_id for s in need) or '-'})")
         # 물리 타당성(단계 22 K1 §5.6): 지금 근거로 다시 판정한다(판정 파일을 고쳐도 우회되지 않음). 판정 계산이 실패한
         # 모든 경로는 하나의 "판정 불가"(problem) — 아래 `_note_need`가 이유 필수 + 사람만으로 받는다(manual Stage도)
@@ -428,7 +428,7 @@ class RunService:
         why, human_only = self._note_need(rid, target, lw.guard_ids, problem)
         if why and human_only and reviewer.strip().startswith("agent:"):
             judged = None if problem else verdict
-            raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{why}: 사람만 Lock 확정할 수 있습니다",
+            raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{why}: 사람만 결과 확정할 수 있습니다",
                               detail=(("reason", "PLAUSIBILITY_HUMAN_ONLY"),
                                       ("worst", str(judged.worst) if judged is not None else "unjudged"),
                                       ("keys", ",".join(judged.flagged()) if judged is not None else "")))
@@ -521,7 +521,7 @@ class RunService:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"추가 탐색할 fit 단계가 아니다: {stage_id}")
         res = self._stage_result(run_id, pst)
         if res is None or res.best_candidate_id is None or res.best_parameters is None:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"이전 실행 {stage_id}에 최선 후보가 없다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"이전 실행 {stage_id}에 최적 후보가 없다")
         snap = self._files.read_json(f"{run_dir(run_id)}/snapshot/recipe_resolved.json")
         recipe: RecipeSpec = decode(RecipeSpec, snap["recipe"])  # type: ignore[index]
         sha, recipe_path = str(snap["recipe_sha256"]), str(snap["recipe_path"])  # type: ignore[index]
@@ -538,10 +538,10 @@ class RunService:
         if verify is not None:
             plan = replace(plan, verify_profile=verify)
         if [s.stage_id for s in plan.stages] != [s.stage_id for s in pplan.stages]:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "레시피 단계 구성이 이전 실행과 다르다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, "계획 파일의 단계 구성이 이전 실행과 다르다")
         tst = next(s for s in plan.stages if s.stage_id == stage_id)
         if tst.search is None or tst.search.keys != pst.search.keys:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"{stage_id} 탐색 키가 이전 실행과 다르다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{stage_id} 탐색 변수가 이전 실행과 다르다")
         keys = tst.search.keys
 
         def vec(ps) -> list[float]:  # noqa: ANN001
@@ -552,7 +552,7 @@ class RunService:
         box = plan_continue(tst.search, pst.search.lower, pst.search.upper, points, vec(res.best_parameters))
         n = int(budget) if budget is not None else pst.max_evaluations
         if n < 1:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "예산은 1 이상이어야 한다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, "시도 횟수 한도는 1 이상이어야 한다")
         space = replace(tst.search, lower=box.lower, upper=box.upper, initial=box.best,
                         sources=("continued",) * len(keys))
         new_t = replace(tst, search=space, max_evaluations=n)
@@ -563,7 +563,7 @@ class RunService:
                 continue
             ps = next(p for p in pplan.stages if p.stage_id == s.stage_id)
             if s.result_dir != ps.result_dir or s.kind != ps.kind:
-                raise MatfitError(ErrorCode.INVALID_INPUT, f"레시피 단계 {s.stage_id}가 이전 실행과 다르다")
+                raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 파일의 단계 {s.stage_id}가 이전 실행과 다르다")
             if s.kind == "fit":
                 if self._stage_result(run_id, ps) is None:
                     raise MatfitError(ErrorCode.INVALID_INPUT,
@@ -571,11 +571,11 @@ class RunService:
                 gate = self._gate(run_id, ps)
                 if gate is None or gate.outcome == "stop":
                     raise MatfitError(ErrorCode.INVALID_INPUT,
-                                      f"단계 {s.stage_id}가 이전 실행에서 게이트를 통과하지 못했다 — 그 단계를 먼저 "
+                                      f"단계 {s.stage_id}가 이전 실행에서 합격 기준을 통과하지 못했다 — 그 단계를 먼저 "
                                       "추가 탐색하세요")
                 if ps.lock_output is not None and self._stage_file(run_id, ps, "locked_material.json") is None:
                     raise MatfitError(ErrorCode.INVALID_INPUT,
-                                      f"앞 단계 {s.stage_id}의 Lock이 이전 실행에 없다 — 그 단계부터 추가 탐색하세요")
+                                      f"앞 단계 {s.stage_id}의 확정값이 이전 실행에 없다 — 그 단계부터 추가 탐색하세요")
             elif s.kind == "validate" and self._stage_file(run_id, ps, "rank_summary.json") is None:
                 raise MatfitError(ErrorCode.INVALID_INPUT, f"앞 단계 {s.stage_id} 결과가 이전 실행에 없다")
             carried.append((s.stage_id, ps.result_dir))

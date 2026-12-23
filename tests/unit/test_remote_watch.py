@@ -198,7 +198,7 @@ def test_pending_notes_every_30_min_and_warn_once():
     w.confirmed()
     notes = [n for t in range(0, 3 * 3600 + 1, 300) for n in w.pending(float(t), "Resources")]
     warns = [n for n in notes if "HPC 웹에서" in n]
-    assert warns == ["원격 대기 2시간 넘음 — HPC 웹에서 잡이 보이는지 확인"]
+    assert warns == ["원격 대기 2시간 넘음 — HPC 웹에서 원격 작업이 보이는지 확인"]
     regular = [n for n in notes if n not in warns]
     assert regular[0] == "원격 대기 30분(사유 Resources)" and len(regular) == 6
     a = _accepted()

@@ -44,7 +44,7 @@ from ap_pkg_matfit.ui.widgets import Collapsible
 
 TAB_ORDER = ("rig", "conditions", "jig", "loads", "applies", "matrix")
 TAB_LABELS = {"rig": "시험기", "conditions": "위치 조건", "jig": "지그·치수", "loads": "케이스별 하중",
-              "applies": "적용 PKG", "matrix": "조합 현황"}
+              "applies": "대상 PKG", "matrix": "PKG별 확정 현황"}
 DIAGRAM_TABS = ("conditions", "jig")          # 변수 도식이 보이는 하위 탭
 DIAGRAM_TITLE = "변수 도식 — 칸을 누르면 그 값이 빨간 치수선으로 표시됩니다"
 TABS_MIN_HEIGHT = 150       # 도식이 보일 때 하위 탭 최소 높이
@@ -55,8 +55,8 @@ SPLIT_SIZES = (680, 700)     # 왼쪽·오른쪽 폭 비율(창 크기를 바꿔
 SIDE_NAMES = {"front": "전면", "rear": "후면"}
 CHECK_COLUMNS = ("항목", "결과", "값", "기준", "상세")
 _CHECK_WIDTHS = (170, 52, 90, 150)
-BADGES = {"confirmed": ("확정됨", "success"), "changed": ("미확정 변경", "warning"), "redo": ("재확정 필요", "warning"),
-          "draft": ("미확정 초안", "neutral"), "unsaved": ("미저장", "warning"), "none": ("초안 없음", "neutral"),
+BADGES = {"confirmed": ("확정됨", "success"), "changed": ("확정 안 한 변경", "warning"), "redo": ("다시 확정 필요", "warning"),
+          "draft": ("확정 전 입력", "neutral"), "unsaved": ("미저장", "warning"), "none": ("초안 없음", "neutral"),
           # 방법·조합 화면(단계 18 E): 확정됨 k/n · 미확정 · 시험 레시피 없음
           "combo_done": ("확정됨", "success"), "combo_part": ("확정됨", "neutral"), "combo_none": ("미확정", "neutral"),
           "no_method": ("시험 레시피 없음", "neutral")}
@@ -82,7 +82,7 @@ def stale_notice(what: str, old: str = "", cases: Sequence[str] = (), why: Seque
     """재확정 안내 띠 문구 틀(두 시험 같게). what = 바뀐 것(PKG, 시험기 변수, 지그·위치 조건 …)."""
     who = f"(케이스 {', '.join(cases)})" if cases else ""
     reason = f" — {'; '.join(why)}" if why else ""
-    prev = f" 예전 레시피: {old}." if old else ""
+    prev = f" 예전 시험 레시피: {old}." if old else ""
     return (f"⚠ {what} 변경으로 시험 레시피를 다시 확정해야 합니다{who}{reason}.{prev} [미리보기]로 확인한 뒤 "
             "[시험 레시피 확정]을 누르세요(바로 눌러도 미리보기·검사부터 합니다). 다시 확정하기 전에는 최적화 실행이 막힙니다.")
 
@@ -211,7 +211,7 @@ class TestPanelFrame(QWidget):
         self.recipe_combo = QComboBox()
         self.recipe_combo.setMinimumWidth(170)
         self.new_id_edit = QLineEdit()
-        self.new_id_edit.setPlaceholderText("새 레시피 ID (비우면 자동)")
+        self.new_id_edit.setPlaceholderText("새 시험 레시피 ID (비우면 자동)")
         self.new_id_edit.setMinimumWidth(150)
         self.new_id_edit.setToolTip("영문 소문자·숫자·_·-만, 첫 글자는 소문자나 숫자, 64자 이내")
         self.new_btn = QPushButton("새 시험 레시피")
@@ -288,7 +288,7 @@ class TestPanelFrame(QWidget):
         self.model_combo.setVisible(False)
         self.model_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.model_combo.setMinimumContentsLength(22)
-        self.deck_btn = QPushButton("덱 폴더 열기")
+        self.deck_btn = QPushButton("확정 모델 폴더 열기")
         self.deck_btn.setEnabled(False)
         self.deck_btn.setToolTip("지금 보이는 모델의 해석 입력(.k) 폴더를 엽니다.")
         self.view_tabs = QTabWidget()
@@ -800,7 +800,7 @@ def load_tab_widgets(loads: QWidget) -> tuple[QWidget, QPushButton, QLabel]:
     lay.addWidget(loads, 1)
     save = QPushButton("하중 저장")
     save.setEnabled(False)
-    save.setToolTip("바꾼 속도·질량·종료 시간·Time step만 케이스에 저장합니다(시험 레시피와 무관, 재확정 불필요).")
+    save.setToolTip("바꾼 속도·질량·종료 시간·Time step만 케이스에 저장합니다(시험 레시피와 무관, 다시 확정 불필요).")
     msg = QLabel("")
     msg.setWordWrap(True)
     theme.muted(msg)

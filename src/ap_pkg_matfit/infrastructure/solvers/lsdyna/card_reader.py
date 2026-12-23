@@ -181,7 +181,7 @@ def _cards(f: _File, blk: _Blk, widths: int = FIELD, n: int = 8) -> list[list[fl
             try:
                 row.append(_number(s))
             except ValueError:
-                raise _Reject(f"숫자 판독 실패: {blk.kw} 카드 {ci + 1} 칸 {fj + 1} {s!r}") from None
+                raise _Reject(f"숫자 읽기 실패: {blk.kw} 카드 {ci + 1} 칸 {fj + 1} {s!r}") from None
         out.append(row)
     return out
 
@@ -201,7 +201,7 @@ def _curve_cards(f: _File, blk: _Blk) -> list[list[float | None]]:
             try:
                 row.append(_number(s))
             except ValueError:
-                raise _Reject(f"숫자 판독 실패: {blk.kw} {blk.ident} 카드 {ci + 1} {s!r}") from None
+                raise _Reject(f"숫자 읽기 실패: {blk.kw} {blk.ident} 카드 {ci + 1} {s!r}") from None
         rows.append(row)
     return rows
 
@@ -301,7 +301,7 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
             if blk.kw in TABLE_KEYWORDS:
                 lcids, n = table_curves(blk.block)
                 if any(v is None for v in lcids):
-                    return f"숫자 판독 실패: {blk.kw} {cid}"
+                    return f"숫자 읽기 실패: {blk.kw} {cid}"
                 if all(v == 0 for v in lcids):     # 예전 형식: 표 바로 뒤 곡선을 값 순서대로
                     nxt = [o for o in f.blocks if o.order > blk.order][:n]
                     if len(nxt) < n or any(o.kw not in CURVE_KEYWORDS or not o.ident for o in nxt):
@@ -342,7 +342,7 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
         if is_title_keyword(b.kw) and not data_lines(b.block):
             return rejected(f"{b.kw}: 제목 줄 없음")
         if b.ident is None or b.ident <= 0:
-            return rejected(f"숫자 판독 실패: {b.kw} MID")
+            return rejected(f"숫자 읽기 실패: {b.kw} MID")
         if mids.count(b.ident) > 1:
             return rejected(f"같은 MID {mid}의 *MAT 블록이 여럿")
         try:
@@ -451,7 +451,7 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
                         continue
                     dropped.append(name.upper())
         if dropped:
-            raise _NotValue(f"판독기가 버리는 칸 값 있음: {', '.join(dropped)}")
+            raise _NotValue(f"읽기 도구가 버리는 칸 값 있음: {', '.join(dropped)}")
         main = DecodedCard(mid, "", kw, tuple((n, _v(cards, ci, fj)) for ci, names in enumerate(lay)
                                                for fj, n in enumerate(names) if n != "mid"))
         decoded = [main]
@@ -469,7 +469,7 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
         try:
             params = decoded_to_parameters(decoded, {mid: "m"}).as_dict()
         except MatfitError as e:
-            raise _NotValue(f"판독 실패: {e.message}") from None
+            raise _NotValue(f"읽기 실패: {e.message}") from None
         # 왕복: 판독 값 → Mat024ErosionEncoder → 다시 판독
         props = {k: v for k, v in main.values if k in ("ro", "e", "pr") or (is024 and k in ("sigy", "etan"))}
         if hr:

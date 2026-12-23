@@ -26,6 +26,7 @@ from ap_pkg_matfit.domain.hashing import to_jsonable
 
 from . import TOOLSET_VERSION
 from .audit import AUDIT_VERSION, args_sha256, now_utc, truncate_args, write_audit
+from .messages import internal_error, mode_ko, tier_ko
 from .schema_rules import schema_issues
 from .spec import MAX_DESCRIPTION, MODE_MAX_TIER, NAME_RE, CallInfo, Tier, ToolContext, ToolSpec
 
@@ -132,7 +133,7 @@ class ToolRegistry:
     def get(self, name: str) -> ToolSpec:
         spec = self._specs.get(name)
         if spec is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"도구 없음: {name}",
+            raise MatfitError(ErrorCode.NOT_FOUND, f"도구를 찾을 수 없습니다: {name}",
                               issues=(_issue(ErrorCode.NOT_FOUND, "tool", f"등록되지 않은 도구: {name}"),))
         return spec
 
@@ -201,7 +202,7 @@ class ToolRegistry:
                 write_audit(sink, record("start", None, None, None))
             except Exception as e:  # noqa: BLE001 - 어떤 기록 실패든 쓰기 도구는 멈춘다
                 why = e.message if isinstance(e, MatfitError) else f"{type(e).__name__}: {e}"
-                raise MatfitError(ErrorCode.INTERNAL, f"audit_write_failed: {why}"[:MAX_INTERNAL_MESSAGE]) from e
+                raise MatfitError(ErrorCode.INTERNAL, internal_error(f"audit_write_failed: {why}")[:MAX_INTERNAL_MESSAGE]) from e
             started = True
 
         try:
@@ -212,7 +213,7 @@ class ToolRegistry:
         except MatfitError as e:
             err = e
         except Exception as e:  # noqa: BLE001 - 도구 버그·예기치 않은 오류도 봉투로 돌려준다
-            err = MatfitError(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}"[:MAX_INTERNAL_MESSAGE])
+            err = MatfitError(ErrorCode.INTERNAL, internal_error(f"{type(e).__name__}: {e}")[:MAX_INTERNAL_MESSAGE])
         env: dict[str, Any] = {"ok": err is None, "tool": name, "session_id": session.session_id, "seq": seq,
                                "toolset_version": TOOLSET_VERSION,
                                "warnings": [str(w)[:MAX_WARNING] for w in info.warnings]}
@@ -246,14 +247,17 @@ class ToolRegistry:
     def _admit(ctx: ToolContext, spec: ToolSpec | None, name: str) -> None:
         """없는 도구(NOT_FOUND) → 모드·등급 정책(R3는 어느 모드도, 그 밖은 MODE_MAX_TIER 초과면 POLICY_DENIED)."""
         if spec is None:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"도구 없음: {name}",
+            raise MatfitError(ErrorCode.NOT_FOUND, f"도구를 찾을 수 없습니다: {name}",
                               issues=(_issue(ErrorCode.NOT_FOUND, "tool", f"등록되지 않은 도구: {name}"),))
         mode = ctx.session.mode
         allowed = MODE_MAX_TIER[mode]
         if spec.tier == Tier.R3 or spec.tier > allowed:
             human = spec.tier == Tier.R3
-            why = (f"{spec.tier.name} 도구는 사람 전용이라 어느 모드에서도 부를 수 없다(모드 {mode})" if human
-                   else f"{mode} 모드는 {allowed.name}까지만 허용한다(도구 {name}은 {spec.tier.name})")
+            why = (f"도구 {name}은 사람만 할 수 있는 작업({tier_ko(spec.tier.name)} 등급 {spec.tier.name})이라 어느 연결 모드에서도 "
+                   f"부를 수 없습니다(지금 {mode_ko(mode)}, {mode}). GUI에서 하세요" if human
+                   else f"지금 연결 모드({mode_ko(mode)}, {mode})에서는 쓸 수 없는 기능입니다. 도구 {name}은 "
+                        f"{tier_ko(spec.tier.name)} 등급({spec.tier.name})이고 이 모드는 {tier_ko(allowed.name)} 등급"
+                        f"({allowed.name})까지만 허용합니다")
             # A2 §9.4 1단계·§9.8.4: 봉투 detail.reason(모드·등급 = MODE_TIER, 사람 전용 R3 = HUMAN_ONLY)
             raise MatfitError(ErrorCode.POLICY_DENIED, why, issues=(_issue(ErrorCode.POLICY_DENIED, "tool", why),),
                               detail=(("reason", "HUMAN_ONLY" if human else "MODE_TIER"), ("mode", str(mode)),
@@ -262,11 +266,11 @@ class ToolRegistry:
     def _invoke(self, ctx: ToolContext, spec: ToolSpec, name: str, args: object,
                 before_handler: Callable[[], None] = lambda: None) -> object:
         if not isinstance(args, Mapping):
-            raise MatfitError(ErrorCode.INVALID_INPUT, "인자는 JSON 객체여야 한다",
-                              issues=(_issue(ErrorCode.INVALID_INPUT, "args", "인자는 JSON 객체여야 한다"),))
+            raise MatfitError(ErrorCode.INVALID_INPUT, "인자는 JSON 객체여야 합니다",
+                              issues=(_issue(ErrorCode.INVALID_INPUT, "args", "인자는 JSON 객체여야 합니다"),))
         bad = _schema_errors(spec.input_schema, args)
         if bad:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"인자 검사 실패: {name}", issues=bad)
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"입력값이 맞지 않습니다: {name}", issues=bad)
         filled = _with_defaults(spec.input_schema, args)
         before_handler()
         data = spec.handler(ctx, filled)  # type: ignore[arg-type]
@@ -274,7 +278,7 @@ class ToolRegistry:
             payload = to_jsonable(data)
             size = len(dumps(payload).encode("utf-8"))
         except (MatfitError, TypeError, ValueError) as e:
-            raise MatfitError(ErrorCode.INTERNAL, f"결과 직렬화 실패: {name}: {e}"[:MAX_INTERNAL_MESSAGE]) from e
+            raise MatfitError(ErrorCode.INTERNAL, internal_error(f"결과 직렬화 실패: {name}: {e}")[:MAX_INTERNAL_MESSAGE]) from e
         if size > MAX_RESULT_BYTES:
-            raise MatfitError(ErrorCode.INTERNAL, f"결과 상한 초과: {name} {size} B > {MAX_RESULT_BYTES} B(도구 결함)")
+            raise MatfitError(ErrorCode.INTERNAL, internal_error(f"결과 상한 초과: {name} {size} B > {MAX_RESULT_BYTES} B"))
         return payload

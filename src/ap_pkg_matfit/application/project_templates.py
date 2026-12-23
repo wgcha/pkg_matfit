@@ -158,7 +158,7 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
     return (
         ProjectTemplate(
             "standard_2stage", "표준 2단계(정적 굽힘 → CHIT 충격)",
-            "정적 굽힘으로 정적 물성을 Lock한 뒤 CHIT 충격 곡선으로 동적 물성을 피팅한다. 표준 소형 충격 시험 "
+            "정적 굽힘으로 정적 물성을 확정한 뒤 CHIT 충격 곡선으로 동적 물성을 피팅한다. 표준 소형 충격 시험 "
             "레시피를 확정해 두며, CHIT 케이스는 3. 시험 데이터에서 추가한다.",
             CHIT_PACKAGE, (spec_pop,), _BEND_CASES_POP, base, _BOUNDS_ALL,
             _recipe("standard_2stage", _STATIC_STAGE_TMPL.replace("@CASES@", "bend_pop_front, bend_pop_rear")
@@ -198,7 +198,7 @@ def create_project(service: ProjectService, template_id: str, project_id: str, n
         rig_source = rig_source or attached[2]
         if rigs is None or rig_source is None or links.service("rig") is None:
             raise MatfitError(ErrorCode.INVALID_STATE,
-                              f"{template_id} 템플릿에는 RigService·CHIT 시험 레시피 서비스·rig 원본 경로가 필요하다")
+                              f"{template_id} 템플릿에는 RigService·CHIT 시험 레시피 서비스·시험기 원본 경로가 필요하다")
     m = service.init_project(project_id, name)
     m = replace(m, packages=(tpl.package,), specimens=tpl.specimens, cases=tpl.cases, baseline=tpl.baseline,
                 search_bounds=tpl.search_bounds, default_profile=profile, bounds_auto=True)
@@ -216,7 +216,7 @@ def create_project(service: ProjectService, template_id: str, project_id: str, n
         bad = [r.error for r in links.confirm_combos("rig", CHIT_METHOD_ID, [CHIT_PACKAGE.package_id])
                if r.error is not None]
         if bad:
-            raise MatfitError(bad[0].code, f"{template_id} 템플릿: 조합 {CHIT_COMBO_ID} 확정 실패: {bad[0].message}",
+            raise MatfitError(bad[0].code, f"{template_id} 템플릿: PKG별 시험 모델 {CHIT_COMBO_ID} 확정 실패: {bad[0].message}",
                               issues=tuple(bad))
     return service.load()
 

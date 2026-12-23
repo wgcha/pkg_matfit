@@ -46,8 +46,8 @@ def test_grade_order_and_worst():
     assert worst(["ok", "caution", "unclassified"]) == Grade.CAUTION
     assert worst(["at_limit", "caution"]) == Grade.AT_LIMIT
     assert worst(["unphysical", "at_limit"]) == Grade.UNPHYSICAL
-    assert GRADE_KO == {"ok": "정상", "unclassified": "미판정", "caution": "주의", "at_limit": "한계에 붙음",
-                        "unphysical": "비물리"}
+    assert GRADE_KO == {"ok": "정상", "unclassified": "판정 못 함(종류 미지정)", "caution": "주의(문헌 범위 밖)", "at_limit": "한계에 닿음",
+                        "unphysical": "물리적으로 불가능"}
 
 
 def test_rule_1_unclassified_material_not_judged():
@@ -163,12 +163,12 @@ def test_flagged_counts_and_summary():
     v = check(basis(), {"emc.static_e": 1e5, "emc.nu": 0.31, "sub.static_e": 24000, "die.static_e": 1},
               scope_materials=["emc", "sub", "die"])
     assert v.flagged() == ("caution:emc.nu", "unphysical:emc.static_e")
-    assert summary_text(v) == "주의 1 · 한계에 붙음 0 · 비물리 1 · 미판정 1"
+    assert summary_text(v) == "주의(문헌 범위 밖) 1 · 한계에 닿음 0 · 물리적으로 불가능 1 · 판정 못 함(종류 미지정) 1"
 
 
 CAUSE_TEXTS = {
     "COLLINEAR": "emc.static_e는 sub.static_e와 함께 움직입니다(상관 0.95, 추정) — 둘 중 하나를 고정하면 정해질 수 있습니다",
-    "NOT_IDENTIFIED": "emc.static_e를 바꿔도 손실이 거의 변하지 않습니다(추정) — 이 데이터로는 정해지지 않습니다",
+    "NOT_IDENTIFIED": "emc.static_e를 바꿔도 목적함수 값이 거의 변하지 않습니다(추정) — 이 데이터로는 정해지지 않습니다",
     "AT_SEARCH_BOUND": "탐색 범위 상한에 붙었습니다 — 범위를 넓히기 전에 물리 범위부터 확인하세요",
     "MODEL_FORM": "곡선 피크 뒤 불일치 — 모델 형식(경화·파손)이 데이터와 맞지 않아 값이 대신 보상하고 있을 수 있습니다",
     "INPUT_SCALE": "초기점 지표비 ×6.2 — 시험 데이터 단위·형상·지그 입력을 먼저 확인하세요",
@@ -197,7 +197,7 @@ def test_abs_limit_cause_text():
     sk = SearchedKey("emc.static_e", (1e4, 6e4), (5e3, 6e4), log=True, limit_origin=("catalog", "catalog"))
     v = explain(check(basis(), {"emc.static_e": 6e4}, scope_materials=["emc"], searched=[sk]), CauseFacts())
     texts = [c.text for c in v.causes if c.code == "AT_ABS_LIMIT"]
-    assert texts == ["절대 한계(카탈로그, syn_a, syn_rule)에 붙었습니다 — 모델·데이터가 값을 한계로 밀고 있습니다"]
+    assert texts == ["절대 한계(참고값표, syn_a, syn_rule)에 붙었습니다 — 모델·데이터가 값을 한계로 밀고 있습니다"]
 
 
 def test_draft_example_message():
@@ -206,8 +206,8 @@ def test_draft_example_message():
     v = check(basis(), {"emc.static_e": 120000.0}, scope_materials=["emc"], searched=[sk], units=UNITS)
     v = explain(v, CauseFacts(correlated=(("emc.static_e", "sub.static_e", 0.95),)))
     assert key_message(v, "emc.static_e") == (
-        "emc.static_e = 120000 MPa — 몰드 수지(EMC) 물리 한계 5000~60000 MPa 밖(기본 카탈로그, 출처 syn_a, syn_rule): "
-        "비물리. 원인 후보: 탐색 범위 상한에 붙음 · emc.static_e는 sub.static_e와 함께 움직임(추정).")
+        "emc.static_e = 120000 MPa — 몰드 수지(EMC) 물리 한계 5000~60000 MPa 밖(기본 참고값표, 출처 syn_a, syn_rule): "
+        "물리적으로 불가능. 원인 후보: 탐색 범위 상한에 붙음 · emc.static_e는 sub.static_e와 함께 움직임(추정).")
     assert verdict_lines(v) == [key_message(v, "emc.static_e")]
 
 
@@ -233,14 +233,14 @@ def test_rule_based_limit_is_marked_in_texts_and_record():
     b = basis(entries=(e,))
     v = check(b, {"emc.static_e": 120000.0}, scope_materials=["emc"], units=UNITS)
     assert key_message(v, "emc.static_e").startswith(
-        "emc.static_e = 120000 MPa — 몰드 수지(EMC) 물리 한계 5000~60000 MPa 밖(기본 카탈로그, 출처 syn_a, syn_rule · 규칙 "
-        "한계): 비물리")
+        "emc.static_e = 120000 MPa — 몰드 수지(EMC) 물리 한계 5000~60000 MPa 밖(기본 참고값표, 출처 syn_a, syn_rule · 규칙 "
+        "한계): 물리적으로 불가능")
     c = check(b, {"emc.static_e": 40000.0}, scope_materials=["emc"], units=UNITS)
     assert "(한계 5000~60000 안 · 규칙 한계)" in key_message(c, "emc.static_e")
     sk = SearchedKey("emc.static_e", (1e4, 6e4), (5e3, 6e4), log=True, limit_origin=("catalog", "catalog"))
     a = explain(check(b, {"emc.static_e": 6e4}, scope_materials=["emc"], searched=[sk]), CauseFacts())
     assert [x.text for x in a.causes if x.code == "AT_ABS_LIMIT"] == [
-        "절대 한계(카탈로그, syn_a, syn_rule · 규칙 한계)에 붙었습니다 — 모델·데이터가 값을 한계로 밀고 있습니다"]
+        "절대 한계(참고값표, syn_a, syn_rule · 규칙 한계)에 붙었습니다 — 모델·데이터가 값을 한계로 밀고 있습니다"]
     rec = to_jsonable(record_of("s1", v, "auto"))
     assert rec["findings"][0]["limit_basis"] == ["rule", "rule"]
     assert "limit_basis" not in to_jsonable(basis()).get("entries")[0]          # 출처 기반은 JSON에서 빠짐(계획 바이트 불변)

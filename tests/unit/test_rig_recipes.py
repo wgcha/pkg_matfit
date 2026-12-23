@@ -195,11 +195,11 @@ def test_loader_accepts_combo_snapshots_only(env, tmp_path):
     with pytest.raises(MatfitError) as e:
         load_recipe(files, RC, r.recipe_hash)
     assert e.value.code == ErrorCode.INVALID_STATE
-    assert "조합 확정본이 아니다(v1 확정본)" in e.value.message and "recipe.json" in e.value.message
+    assert "PKG별 확정 모델이 아니다(v1 확정 모델)" in e.value.message and "recipe.json" in e.value.message
     p.write_text(json.dumps({**orig, "method_id": "other"}), encoding="utf-8")
     with pytest.raises(MatfitError) as e:
         load_recipe(files, RC, r.recipe_hash)
-    assert e.value.code == ErrorCode.HASH_MISMATCH and "조합 ID 불일치" in e.value.message
+    assert e.value.code == ErrorCode.HASH_MISMATCH and "시험 모델 이름 불일치" in e.value.message
     m = svc.method("rc")
     with pytest.raises(MatfitError) as e:
         svc._confirm(RigRecipeDraft("solo", m.rig, "pkg_pop", m.chit, m.ids), "")  # noqa: SLF001

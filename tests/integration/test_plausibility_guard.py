@@ -120,13 +120,13 @@ def test_caution_auto_lock_pauses_for_human_note_then_last_wave_runs_through(tmp
     assert e.code == ErrorCode.INVALID_INPUT
     ok = app.approval_service.record(rid, decision(app, rid, "approved", fx.clock, reason="합성 검토"))
     assert ok.plausibility == ("caution:emc.static_e",)
-    assert any(w.startswith("물리 타당성 주의:") for w in ok.warnings)
+    assert any(w.startswith("물리 타당성 주의") for w in ok.warnings)
     m = app.publish_service.publish(rid)
     pub = _run_dir(fx, rid) / "publish"
     assert m.status_label == "approved" and (pub / "material.k").is_file()     # 주의는 발행을 막지 않는다
     html = (pub / "report.html").read_text(encoding="utf-8")
-    assert "물리 타당성" in html and "plausibility:caution:emc.static_e" in html
-    assert "미판정 1" in html                                                   # die는 분류 안 됨
+    assert "물리 타당성" in html and "물리 타당성: 주의(문헌 범위 밖) · emc.static_e" in html
+    assert "판정 못 함(종류 미지정) 1" in html                                                   # die는 분류 안 됨
 
 
 def test_hand_edited_record_does_not_bypass_confirmation(tmp_path):
@@ -180,7 +180,7 @@ def test_unphysical_lock_denied_until_user_catalog_widens_limit(tmp_path):
     f = next(x for x in rec["findings"] if x["key"] == "emc.static_e")
     assert tuple(f["limit"]) == (5500.0, 60000.0) and f["limit_layer"] == "builtin"   # 판정은 카탈로그 한계
     assert f["limit_basis"] == ["rule", "rule"]                  # 규칙 한계(범위 ÷2·×2)라는 표시가 남는다
-    assert "· 규칙 한계): 비물리" in " ".join(verdict_lines(app.run_service.lock_verdict(rid, "static_fit")))
+    assert "· 규칙 한계): 물리적으로 불가능" in " ".join(verdict_lines(app.run_service.lock_verdict(rid, "static_fit")))
     e = _err(lambda: app.run_service.confirm_lock(rid, "static_fit", "kim", "값이 맞다"))
     assert e.code == ErrorCode.APPROVAL_DENIED and dict(e.detail)["reason"] == "PLAUSIBILITY"
     assert UNPHYSICAL_GUIDE in e.message
@@ -203,10 +203,10 @@ def test_unphysical_lock_denied_until_user_catalog_widens_limit(tmp_path):
     assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
     rep = app.knowledge.report(rid)
     assert rep.verdict.worst == Grade.CAUTION
-    assert "static_fit 실행 때: 비물리 → 지금: 주의(사용자 카탈로그 한계 변경)" in rep.changes
+    assert "static_fit 실행 때: 물리적으로 불가능 → 지금: 주의(문헌 범위 밖)(내 참고값표 한계 변경)" in rep.changes
     html = (_run_dir(fx, rid) / "publish/report.html").read_text(encoding="utf-8")
-    assert "(사용자 카탈로그: syn_src)</td>" in html                    # 사용자 한계(출처 기반): 표시 없음
-    assert "(기본 카탈로그: chuang2022_strip_warpage, chuang2023_fowlp_emc, rule_half_double, " \
+    assert "(내 참고값표: syn_src)</td>" in html                    # 사용자 한계(출처 기반): 표시 없음
+    assert "(기본 참고값표: chuang2022_strip_warpage, chuang2023_fowlp_emc, rule_half_double, " \
            "rule_poisson_isotropic) · 규칙 한계</td>" in html            # emc.nu: 기본 규칙 한계
 
 
@@ -229,7 +229,7 @@ def test_unphysical_after_run_blocks_approval_and_card(tmp_path):
     assert m.status_label == "review" and not (pub / "material.k").exists()
     assert (pub / "approved_material.json").is_file()
     html = (pub / "report.html").read_text(encoding="utf-8")
-    assert "plausibility:unphysical:material.k를 만들지 않음" in html and "plausibility:unphysical:die.static_e" in html
+    assert "물리 타당성: material.k를 만들지 않음" in html and "물리 타당성: 물리적으로 불가능 · die.static_e" in html
     # 비물리 승인 거부, 보류·반려는 된다
     e = _err(lambda: app.approval_service.record(rid, decision(app, rid, "approved", fx.clock)))
     assert e.code == ErrorCode.APPROVAL_DENIED and dict(e.detail)["reason"] == "PLAUSIBILITY"
