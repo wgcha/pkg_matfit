@@ -315,6 +315,20 @@ def test_agent_patch_is_rejected(agent, pid, args, message):
     assert agent.ps.manifest_hash() == before
 
 
+def test_agent_says_a_coupon_has_no_information(agent, env):
+    """`tape`가 빈 손상 파일: "테이프 시편이 아닙니다"가 아니라 정보가 없다고 알리고 사람에게 넘긴다."""
+    path = env.root / "project.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    next(p for p in doc["packages"] if p["package_id"] == "dcb")["tape"] = None
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert agent.get(package_id="dcb")["kind"] == "tape"
+    for args in ({"tape": {"width_mm": 20.0}}, {"width_mm": 20.0}):
+        err = agent.patch(**args)["error"]
+        assert err["code"] == "INVALID_INPUT" and "테이프 시편 dcb에 치수와 재료 정보가 없어" in err["message"], args
+    agent.ps.delete_package("dcb")
+    assert agent.ps.load().package("dcb") is None
+
+
 def test_agent_cannot_rename_a_classified_tape(agent):
     agent.ps.set_material_families({"tape": "polymer.psa"})
     err = agent.patch(tape={"tape_material": "psa"})["error"]

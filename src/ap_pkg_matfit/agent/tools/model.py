@@ -21,7 +21,9 @@ from ap_pkg_matfit.domain.data_digest import data_flags, end_time_nondefault
 from ap_pkg_matfit.domain.digest import clip_text
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
-from ap_pkg_matfit.domain.geometry import LAYER_MATERIAL_MODES, PackageSpec, is_imported, package_height, tape_package
+from ap_pkg_matfit.domain.geometry import (
+    LAYER_MATERIAL_MODES, PackageSpec, is_imported, is_tape, package_height, tape_package,
+)
 from ap_pkg_matfit.domain.tape_coupon import COUPON_SIZES, TapeCoupon, coupon_issues
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.tests import DT2MS_KEY, friction_allowed, friction_only_message
@@ -321,6 +323,9 @@ def _package_patch(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         if is_imported(pkg):
             raise invalid("package_id", f"가져온 PKG(kind=imported) {pid}는 도구로 고치지 않습니다. 사람이 GUI에서 "
                           "가져오기를 다시 합니다(request_human_action kind setup)", hint=HUMAN_HINT)
+        if is_tape(pkg) and pkg.tape is None:                   # 손상된 파일: 층도 치수도 없다
+            raise invalid("package_id", f"테이프 시편 {pid}에 치수와 재료 정보가 없어 도구로 고칠 수 없습니다. 사람이 GUI의 "
+                          "시편 설계 탭에서 지우고 새로 만듭니다(request_human_action kind setup)", hint=HUMAN_HINT)
         if pkg.tape is None and args.get("tape"):
             raise invalid("tape", f"PKG {pid}는 테이프 시편이 아닙니다")
         new, changed = _patched(pkg, args) if pkg.tape is None else _patched_tape(pkg, args)
@@ -579,8 +584,9 @@ COMBO_CONFIRM = ToolSpec(
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=COMBO_HINT, INVALID_INPUT=COMBO_HINT),
     description=(
         "화면: 2. 모델(PKG별 확정, R2 실행까지 모드). 시험 레시피 × PKG 한 쌍을 확정한다(= [시험 레시피 확정]): PKG마다 "
-        "모델을 만들어 메쉬 검사 → 확정 모델 저장 → 조건별 케이스에 조건 사본을 만들어 반영. 방법의 대상 PKG에 없던 PKG는 확정에 "
-        "성공하면 더한다(실패하면 더하지 않음, 빼기는 사람만). 메쉬를 만들어 오래 걸릴 수 있다(그동안 GUI 저장이 기다림). PKG별 실패는 오류가 아니라 "
+        "모델을 만들어 메쉬 검사 → 확정 모델 저장 → 조건별 케이스에 조건 사본을 만들어 반영. 방법의 대상 PKG에 없던 PKG는 "
+        "확정에 성공하면 더한다(실패하면 더하지 않음, 빼기는 사람만). 메쉬를 만들어 오래 걸릴 수 있다(그동안 GUI 저장이 "
+        "기다림). PKG별 실패는 오류가 아니라 "
         "results 행(ok false, error_code·message). 먼저 model_preview로 검사를 본다. expected_manifest_hash 필수. "
         "data: results[{package_id, combo_id, ok, error_code, message, linked_case_ids(이 확정 모델이 반영된 케이스)}], "
         "added_applies_to, "
