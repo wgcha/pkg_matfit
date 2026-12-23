@@ -1,4 +1,5 @@
-"""PKG 탭 재료 물성 표: 재료 키마다 기준값(ρ·ν·E·σy·Etan·침식 키)을 보여 주고 고치게 한다.
+"""시편 설계 탭 재료 물성 표(PKG·테이프 시편이 함께 쓴다): 재료 키마다 기준값(ρ·ν·E·σy·Etan·침식 키)을 보여 주고
+고치게 한다.
 
 - 행 = 패키지의 재료 키(층 표 또는 가져온 패키지 연결 재료), 모델 = 층 표의 재료 모델.
 - 프로젝트 기준값이 있으면 그 값을, 없으면 기본값(재료 키 이름으로 고른 일반 물성)을 채워 보여 준다.
@@ -21,20 +22,22 @@
   `user_limits()`·지금 범위도 넘긴다). [적용]한 제안(`apply_plan`)은 표의 편집 상태에만 들어간다(기준값·지울 칸·사용자
   지정 범위 + 범위 출처, 자동으로 되돌릴 범위, 분류, 기억할 별칭 — 재료마다 마지막 적용이 이긴다). 저장은 [PKG 저장]이고,
   그때 창이 `pending_origins()`로 범위 출처를, `remember_pairs()`로 별칭을 쓴다(저장 안 하면 안 씀).
+- 테이프 시편(단계 27 T2-1, `set_view("tape")`): 판(탄성)·테이프(점착 요소) 두 줄에 필요한 열만 보이고 저장 단추 이름은
+  [시편 저장]이다. 기본값은 이름이 아니라 `set_rows(defaults=…)`로 받는다. 테이프 줄에는 재료카드를 쓸 수 없다.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from PySide6.QtCore import QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton,
                                QSplitter, QStyledItemDelegate, QStyleOptionViewItem, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.domain.cohesive import uses_param
+from ap_pkg_matfit.domain.cohesive import COH_REQUIRED, COHESIVE, uses_param
 from ap_pkg_matfit.domain.hardening import law_from_params
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO, Grade
@@ -60,12 +63,44 @@ COLUMNS: tuple[tuple[str, str, float], ...] = (
     ("swift_k", "Swift K [MPa]", 1.0), ("swift_e0", "Swift ε0", 1.0), ("swift_n", "Swift n", 1.0),
     ("hs_sat", "HS σs [MPa]", 1.0), ("hs_m", "HS m", 1.0), ("hs_p", "HS p", 1.0),
     ("hs_weight", "Swift 비중 α", 1.0), ("curve_eps_max", "곡선 끝 εp", 1.0),
+    # 점착 요소(테이프 시편에서만 보인다)
+    ("coh_t0", "수직 강도 [MPa]", 1.0), ("coh_s0", "전단 강도 [MPa]", 1.0),
+    ("coh_g1c", "파괴에너지 I [N/mm]", 1.0), ("coh_g2c", "파괴에너지 II [N/mm]", 1.0),
+    ("coh_e", "수직 강성 [MPa]", 1.0), ("coh_g", "전단 강성 [MPa]", 1.0),
+    ("coh_fg1", "평탄 비율 I", 1.0), ("coh_fg2", "평탄 비율 II", 1.0),
 )
 PARAMS = tuple(p for p, _h, _s in COLUMNS)
 EROSION = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
 HARDENING = ("swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max")
-EXTRA = ("dynamic_e", *HARDENING)          # 접을 수 있는 열
-MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+파단(요소 삭제)"}
+COHESIVE_COLUMNS = tuple(p for p in PARAMS if p.startswith("coh_"))
+
+
+class _View(NamedTuple):
+    """표의 보기 하나(`set_view`)."""
+    shown: frozenset[str]            # 늘 보이는 열
+    extra: frozenset[str]            # 체크 칸으로 여닫는 열
+    extra_on: bool                   # 처음에 열려 있는가
+    extra_text: str                  # 체크 칸 글
+    save: str                        # 저장 단추 이름
+    note: str                        # 표 아래 안내 글
+
+
+VIEWS: Mapping[str, _View] = {
+    "pkg": _View(
+        frozenset(PARAMS) - {"dynamic_e", *HARDENING, *COHESIVE_COLUMNS}, frozenset({"dynamic_e", *HARDENING}), True,
+        "경화식·동적 계수 열 보기", "PKG 저장",
+        "칸을 두 번 눌러 초기값(기준값)을 고치고 [PKG 저장]을 누르면 저장됩니다. 최적화는 이 값에서 출발하며 시험 레시피를 "
+        "다시 확정할 필요는 없습니다. 기울임 흐린 값은 기본값, 회색 칸은 고른 재료 모델이 쓰지 않는 값, 빈 칸은 쓰지 "
+        "않습니다. 경화식은 Swift(K·ε0·n), HS(σs·m·p, 초기 항복 σy) 또는 둘 다(+α)를 주고 Etan은 비웁니다."),
+    "tape": _View(
+        frozenset({"rho", "nu", "static_e", *COH_REQUIRED}), frozenset(COHESIVE_COLUMNS) - set(COH_REQUIRED), False,
+        "강성·평탄 비율 열 보기", "시편 저장",
+        "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 기울임 흐린 값은 기본값, 회색 칸은 그 재료가 "
+        "쓰지 않는 값입니다. 강성은 비우면 E와 ν로 정하고, 평탄 비율은 비우면 0입니다."),
+}
+MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+파단(요소 삭제)",
+              COHESIVE: "점착 요소(cohesive)"}
+TAPE_CARD_TIP = "테이프 재료에는 재료카드를 쓸 수 없습니다. 값을 직접 넣으세요."
 # 재료카드 열: 논리 위치는 맨 끝(물성 열 번호 2 + k 그대로), 화면에서는 재료 키 다음으로 옮긴다
 C_CARD = 2 + len(COLUMNS)
 C_FAM = C_CARD + 1                         # 재료 분류 열(단계 22 K1): 논리 위치는 맨 끝, 화면에서는 재료 키 다음
@@ -137,7 +172,7 @@ class _FamilyDelegate(QStyledItemDelegate):
 
 class FullCellDelegate(theme.NumericDelegate):
     """칸 위젯(재료카드 칸 버튼 등)은 칸 전체를 쓴다(기본은 테마 `QTableView::item` 안쪽 여백을 뺀 글 영역이라 버튼이
-    잘렸다). 2. 모델 › PKG 재료카드 칸과 4 › 가상검증 설계안 재료 표가 같이 쓴다."""
+    잘렸다). 2. 모델 › 시편 설계의 재료카드 칸과 4 › 가상검증 설계안 재료 표가 같이 쓴다."""
 
     def updateEditorGeometry(self, editor: QWidget, option: QStyleOptionViewItem,  # noqa: N802 (Qt 이름)
                              index: QModelIndex) -> None:
@@ -208,9 +243,6 @@ class MaterialTable(QWidget):
         hh.moveSection(hh.visualIndex(C_CARD), 1)     # 화면 순서: 재료 키 | 재료 분류 | 재료카드 | 모델 | 물성…
         hh.moveSection(hh.visualIndex(C_FAM), 1)
         self.table.horizontalHeaderItem(C_CARD).setToolTip("칸을 누르면 재료카드를 고르거나 직접 입력으로 돌립니다.")
-        self.table.horizontalHeaderItem(C_FAM).setToolTip(
-            "재료 종류(참고값표). 칸을 두 번 눌러 고릅니다. 종류를 지정하면 기준값·피팅 결과의 물리 타당성을 검사하고 참고값표 "
-            "물리 한계가 탐색 절대 한계 기본값이 됩니다. [PKG 저장] 때 저장됩니다.")
         self.table.setItemDelegateForColumn(C_CARD, FullCellDelegate(self.table))
         self.table.setItemDelegateForColumn(C_FAM, _FamilyDelegate(self))
         self.table.setColumnHidden(C_FAM, True)        # 카탈로그(set_knowledge)가 있을 때만 보인다
@@ -218,17 +250,13 @@ class MaterialTable(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
-        self.note = QLabel("칸을 두 번 눌러 초기값(기준값)을 고치고 [PKG 저장]을 누르면 저장됩니다. 최적화는 이 값에서 "
-                           "출발하며 시험 레시피를 다시 확정할 필요는 없습니다. 기울임 흐린 값은 기본값, 회색 칸은 고른 재료 "
-                           "모델이 쓰지 않는 값, 빈 칸은 쓰지 않습니다. 경화식은 Swift(K·ε0·n), HS(σs·m·p, 초기 항복 σy) "
-                           "또는 둘 다(+α)를 주고 Etan은 비웁니다.")
-        self.extra_check = QCheckBox("경화식·동적 계수 열 보기")
-        self.extra_check.setChecked(True)
+        self.note = QLabel()
+        self.view = "pkg"
+        self._extra_on = {v: spec.extra_on for v, spec in VIEWS.items()}      # 보기마다 체크 칸을 따로 기억한다
+        self.extra_check = QCheckBox()
         self.extra_check.toggled.connect(self._show_extra)
         # [재료 추천](단계 22 K2): 카탈로그(set_knowledge)가 있을 때만 보인다
         self.propose_btn = QPushButton("재료 추천")
-        self.propose_btn.setToolTip("재료 이름·층 이름·값·적층 위치로 재료 종류와 초기값·탐색 범위를 "
-                                    "제안합니다. 고른 제안은 표에만 들어가고 [PKG 저장] 때 저장됩니다.")
         self.propose_btn.setVisible(False)
         self.propose_btn.clicked.connect(lambda _c=False: self.propose_clicked.emit())
         self.note.setWordWrap(True)
@@ -242,13 +270,6 @@ class MaterialTable(QWidget):
         self.bounds.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.bounds.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                     | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
-        tip = ("최적화는 첫 후보를 초기값으로 시도하고 이 범위를 탐색합니다. 자동 = 초기값 ×0.5~×2(log 눈금), "
-               "Swift 비중 α는 ±0.3, 재료 모델 한계 안으로 자름. 동적 E가 비면 정적 E에서 탐색합니다. 하한·상한을 고치면 "
-               "사용자 지정(굵게)으로 고정되고, 두 칸을 비우면 자동으로 돌아갑니다. 절대 하한·상한(선택, 한쪽만 가능)은 "
-               "적응형 탐색이 범위를 옮기거나 넓혀도 절대 넘지 않는 선이고 자동 범위도 이 선으로 자릅니다. 비우면 재료 "
-               "모델 한계. [PKG 저장] 때 저장됩니다.")
-        self.bounds_title.setToolTip(tip)
-        self.bounds.setToolTip(tip)
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
@@ -283,8 +304,6 @@ class MaterialTable(QWidget):
         self.agent_band_text.setObjectName("agentBandText")
         self.agent_band_text.setTextFormat(Qt.PlainText)
         self.agent_band_btn = QPushButton("보기")
-        self.agent_band_btn.setToolTip("AI 에이전트가 제안한 재료 종류·값을 확인합니다. 적용하면 표에만 들어가고 [PKG 저장] 때 "
-                                       "저장됩니다. 닫으면 제안을 버립니다.")
         self.agent_band_btn.clicked.connect(lambda _c=False: self.agent_proposals_clicked.emit())
         band.addWidget(self.agent_band_text, 1)
         band.addWidget(self.agent_band_btn)
@@ -316,6 +335,7 @@ class MaterialTable(QWidget):
         self._reset: set[str] = set()                         # 다음 set_rows에서 사용자 편집을 버릴 재료(카드 적용)
         self._input_rows: list[tuple[str, str]] = []
         self._baseline: dict[str, float] = {}
+        self._defaults: dict[str, dict[str, float]] = {}       # `set_rows`가 받은 재료별 기본값(테이프 시편)
         self._card_widgets: dict[str, tuple[QPushButton, QLabel, QLabel]] = {}
         # 재료 분류·물리 타당성(단계 22 K1)
         self._fam_options: list[tuple[str, str, str]] = []     # (family ID, 이름, group 이름) group 순
@@ -337,9 +357,44 @@ class MaterialTable(QWidget):
         self.table.itemChanged.connect(self._edited)
         self.table.cellClicked.connect(lambda r, c: self._card_cell_clicked(r) if c == C_CARD else None)
         self.bounds.itemChanged.connect(self._bound_edited)
+        self.set_view("pkg")
+
+    # ---- 보기(PKG | 테이프 시편)
+    @property
+    def save_name(self) -> str:
+        """지금 보기의 저장 단추 이름(안내 글에 쓴다)."""
+        return VIEWS[self.view].save
+
+    def set_view(self, view: str) -> None:
+        """"pkg" | "tape": 보이는 열, 체크 칸, 안내 글의 저장 단추 이름을 바꾼다. 행은 `set_rows`가 채운다."""
+        self.view = view
+        v, save = VIEWS[view], VIEWS[view].save
+        for k, p in enumerate(PARAMS):
+            self.table.setColumnHidden(2 + k, p not in v.shown and p not in v.extra)
+        self.extra_check.blockSignals(True)
+        self.extra_check.setText(v.extra_text)
+        self.extra_check.setChecked(self._extra_on[view])
+        self.extra_check.blockSignals(False)
+        self._show_extra(self._extra_on[view])
+        self.note.setText(v.note)
+        self.table.horizontalHeaderItem(C_FAM).setToolTip(
+            "재료 종류(참고값표). 칸을 두 번 눌러 고릅니다. 종류를 지정하면 기준값·피팅 결과의 물리 타당성을 검사하고 참고값표 "
+            f"물리 한계가 탐색 절대 한계 기본값이 됩니다. [{save}] 때 저장됩니다.")
+        self.propose_btn.setToolTip("재료 이름·층 이름·값·적층 위치로 재료 종류와 초기값·탐색 범위를 "
+                                    f"제안합니다. 고른 제안은 표에만 들어가고 [{save}] 때 저장됩니다.")
+        tip = ("최적화는 첫 후보를 초기값으로 시도하고 이 범위를 탐색합니다. 자동 = 초기값 ×0.5~×2(log 눈금), "
+               "Swift 비중 α는 ±0.3, 재료 모델 한계 안으로 자름. 동적 E가 비면 정적 E에서 탐색합니다. 하한·상한을 고치면 "
+               "사용자 지정(굵게)으로 고정되고, 두 칸을 비우면 자동으로 돌아갑니다. 절대 하한·상한(선택, 한쪽만 가능)은 "
+               "적응형 탐색이 범위를 옮기거나 넓혀도 절대 넘지 않는 선이고 자동 범위도 이 선으로 자릅니다. 비우면 재료 "
+               f"모델 한계. [{save}] 때 저장됩니다.")
+        self.bounds_title.setToolTip(tip)
+        self.bounds.setToolTip(tip)
+        self.agent_band_btn.setToolTip(f"AI 에이전트가 제안한 재료 종류·값을 확인합니다. 적용하면 표에만 들어가고 [{save}] 때 "
+                                       "저장됩니다. 닫으면 제안을 버립니다.")
 
     def _show_extra(self, on: bool) -> None:
-        for p in EXTRA:
+        self._extra_on[self.view] = bool(on)
+        for p in VIEWS[self.view].extra:
             self.table.setColumnHidden(2 + PARAMS.index(p), not on)
 
     # ---- 채우기
@@ -466,7 +521,7 @@ class MaterialTable(QWidget):
         if skipped:
             extra.append(f"다시 검사해 뺀 제안 {skipped}건")
         if waiting:
-            extra.append(f"적용 대기 {waiting}건 — [PKG 저장]하면 처리됩니다")
+            extra.append(f"적용 대기 {waiting}건 — [{self.save_name}]하면 처리됩니다")
         head = f"AI 에이전트 재료 제안 {self._agent_n}건 — 사람 확인 필요" if self._agent_n else "AI 에이전트 재료 제안"
         self.agent_band_text.setText(" · ".join([head, *extra]) if self._agent_n else f"{head} — {' · '.join(extra)}")
         self.agent_band_btn.setVisible(bool(self._agent_n or skipped))
@@ -641,7 +696,7 @@ class MaterialTable(QWidget):
             self._pending_cards.pop(material, None)
         else:
             self._pending_cards[material] = card
-        self.set_rows(self._input_rows, self._baseline)
+        self.set_rows(self._input_rows, self._baseline, self._defaults)
         self._user_edit()
 
     def link_changes(self) -> dict[str, CardInfo | None]:
@@ -698,7 +753,7 @@ class MaterialTable(QWidget):
         return next(i for i, (m, _md) in enumerate(self._rows) if m == material)
 
     def _card_cell_clicked(self, r: int) -> None:
-        if 0 <= r < len(self._rows):
+        if 0 <= r < len(self._rows) and self._rows[r][1] != COHESIVE:
             self.card_clicked.emit(self._rows[r][0])
 
     def _row_numbers(self, r: int) -> dict[str, float] | None:
@@ -740,9 +795,11 @@ class MaterialTable(QWidget):
         lay = QHBoxLayout(box)
         lay.setContentsMargins(4, 2, 4, 2)
         lay.setSpacing(6)
-        btn = QPushButton(f"{card.name if card is not None else '직접 입력'} ▸")
+        tape = self._rows[r][1] == COHESIVE                # 점착 요소 = 테이프 줄: 카드를 연결할 수 없다
+        btn = QPushButton("직접 입력" if tape else f"{card.name if card is not None else '직접 입력'} ▸")
+        btn.setEnabled(not tape)
         btn.setStyleSheet("QPushButton{padding:1px 8px;min-height:0px;font-weight:500;}")
-        btn.setToolTip("재료카드를 고르거나 직접 입력으로 돌립니다." if card is None else
+        btn.setToolTip(TAPE_CARD_TIP if tape else "재료카드를 고르거나 직접 입력으로 돌립니다." if card is None else
                        f"{card.name} · {card.label} · {card.keyword}\n눌러서 다른 카드를 고르거나 직접 입력으로 돌립니다.")
         btn.clicked.connect(lambda _c=False, m=mat: self.card_clicked.emit(m))
         chip = QLabel("" if card is None else ("원본" if card.kind == "raw" else "값"))
@@ -789,8 +846,10 @@ class MaterialTable(QWidget):
             return layer_mode
         return RAW_MODE if card.kind == "raw" else card.mode
 
-    def set_rows(self, rows: Sequence[tuple[str, str]], baseline: Mapping[str, float]) -> None:
+    def set_rows(self, rows: Sequence[tuple[str, str]], baseline: Mapping[str, float],
+                 defaults: Mapping[str, Mapping[str, float]] | None = None) -> None:
         """rows: (재료 키, 모델). 표에서 이미 고친 값은 유지하고, 새 행·새로 쓰는 칸만 기준값 → 기본값으로 채운다.
+        defaults {재료 키: {칸: 값}}: 이 재료의 기본값(있는 칸만 채운다). 없는 재료는 이름으로 고른 일반 물성.
         카드 연결 행: 저장 전 적용한 값 카드는 카드 값(카드에 없는 칸은 비움), 저장된 연결은 기준값(기본값 없음),
         원본 카드는 값 칸 잠금."""
         prev = {k: v for k, v in self._current_text().items() if k[0] not in self._reset}
@@ -798,6 +857,7 @@ class MaterialTable(QWidget):
         self._reset.clear()
         self._input_rows = [(m, md) for m, md in rows]
         self._baseline = dict(baseline)
+        self._defaults = {m: dict(v) for m, v in (defaults or {}).items()}
         self._loading = True
         try:
             self.table.clearSpans()
@@ -821,7 +881,8 @@ class MaterialTable(QWidget):
                     continue
                 pending = card is not None and mat in self._pending_cards
                 card_vals = dict(card.values) if card is not None else {}
-                dflt = default_props(mat)
+                own = self._defaults.get(mat)
+                dflt = default_props(mat) if own is None else own
                 for k, (p, _h, scale) in enumerate(COLUMNS):
                     it = QTableWidgetItem("")
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -845,7 +906,7 @@ class MaterialTable(QWidget):
                         it.setText(f"{baseline[key] * scale:g}")
                         if card is not None:
                             exact = float(baseline[key])
-                    elif card is None and _shown_default(mode, p) and p in dflt:
+                    elif card is None and p in dflt and (own is not None or _shown_default(mode, p)):
                         it.setText(f"{dflt[p] * scale:g}")
                         self._mark_default(it)
                     if old is not None and old[1] and applicable(mode, p):
@@ -879,14 +940,13 @@ class MaterialTable(QWidget):
         first.setToolTip(_raw_tip(card))
         self.table.setSpan(r, 2, 1, len(COLUMNS))
 
-    @staticmethod
-    def _mark_default(it: QTableWidgetItem) -> None:
+    def _mark_default(self, it: QTableWidgetItem) -> None:
         f = QFont(it.font())
         f.setItalic(True)
         it.setFont(f)
         it.setForeground(QBrush(QColor("#7A8594")))
         it.setData(Qt.UserRole, "default")
-        it.setToolTip("기본값: 확인 후 고치세요. [PKG 저장] 때 기준값으로 저장됩니다.")
+        it.setToolTip(f"기본값: 확인 후 고치세요. [{self.save_name}] 때 기준값으로 저장됩니다.")
 
     def _edited(self, it: QTableWidgetItem) -> None:
         if self._loading or it.column() < 2 or it.column() >= C_CARD:
@@ -938,6 +998,10 @@ class MaterialTable(QWidget):
     def is_default(self, material: str, param: str) -> bool:
         r = next(i for i, (m, _md) in enumerate(self._rows) if m == material)
         return self.table.item(r, 2 + PARAMS.index(param)).data(Qt.UserRole) == "default"
+
+    def empty_columns(self, material: str, params: Iterable[str]) -> list[str]:
+        """이 재료 행에서 비어 있는 칸의 열 이름(단위 뺌)."""
+        return [_head(p) for p in params if material in self.materials() and not self.cell_text(material, p).strip()]
 
     def values(self) -> tuple[dict[str, float], list[str], list[str]]:
         """(저장할 기준값 {키: 값(내부 단위)}, 지울 키, 오류 메시지)."""
@@ -1325,14 +1389,13 @@ class MaterialTable(QWidget):
             return None
         return self.table.item(r, 2 + PARAMS.index(p))
 
-    @staticmethod
-    def _mark_user(it: QTableWidgetItem) -> None:
+    def _mark_user(self, it: QTableWidgetItem) -> None:
         f = QFont(it.font())
         f.setItalic(False)
         it.setFont(f)
         it.setForeground(QBrush())
         it.setData(Qt.UserRole, "user")
-        it.setToolTip("재료 추천에서 넣은 값 — [PKG 저장] 때 기준값으로 저장됩니다.")
+        it.setToolTip(f"재료 추천에서 넣은 값 — [{self.save_name}] 때 기준값으로 저장됩니다.")
         it.setData(GRADE_TIP_ROLE, None)
         it.setData(EXACT_TEXT_ROLE, None)
         it.setData(EXACT_VALUE_ROLE, None)

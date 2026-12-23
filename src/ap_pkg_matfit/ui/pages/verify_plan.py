@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFram
 
 from ap_pkg_matfit.application.project_service import dataset_meta_path
 from ap_pkg_matfit.application.verify_plan import package_materials
+from ap_pkg_matfit.domain.geometry import is_tape
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.verify import MAX_CELLS, VerifyStudy, label_problem, normalized, study_hash
 from ap_pkg_matfit.ui import theme
@@ -49,7 +50,7 @@ CASE_NOTE = ("⚠·✕ 칸은 실행에서 빠집니다(실행을 막지 않음)
              "초기 강성·파손 변위, 충격: 최대 힘·충격량).")
 RUN_NOTE = ("설정은 바꾸면 자동 저장됩니다(저장 버튼 없음). 실행하면 5. 실행·진행 상황 탭으로 이동하고, 결과는 6. 결과·리포트 › "
             "가상검증에 나옵니다.")
-USES = (("재료카드", "1. 환경 › 재료카드 라이브러리"), ("PKG(재료카드 적용 포함)", "2. 모델 › PKG"),
+USES = (("재료카드", "1. 환경 › 재료카드 라이브러리"), ("PKG(재료카드 적용 포함)", "2. 모델 › 시편 설계"),
         ("시험 레시피·PKG별 확정", "2. 모델 › 시험 탭"), ("케이스(조건·하중)", "3. 시험 케이스·데이터"))
 NOT_NEEDED = ("4 › 최적화의 단계·최적화 실행·승인·결과 확정. 시험 데이터는 있으면 결과에서 겹쳐 비교합니다.")
 FLOW = ("[가상검증 실행] → 5. 실행·진행 상황 › 가상검증. 끝나면 6. 결과·리포트 › 가상검증.")
@@ -300,7 +301,7 @@ class VerifyPlanPanel(QWidget):
     def _read_project(self) -> None:
         try:
             m = self._app.project_service.load()
-            self._pkgs = list(m.packages)
+            self._pkgs = [p for p in m.packages if not is_tape(p)]
             self._cases = list(m.cases)
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
@@ -509,7 +510,7 @@ class VerifyPlanPanel(QWidget):
             if m.edited:
                 mark = QLabel("수정됨")
                 theme.set_tone(mark, "warning")
-                mark.setToolTip("2. 모델 › PKG에서 카드 값을 고친 값(프로젝트 기준값)을 씁니다.")
+                mark.setToolTip("2. 모델 › 시편 설계에서 카드 값을 고친 값(프로젝트 기준값)을 씁니다.")
                 lay.addWidget(mark)
         lay.addStretch(1)
         box.setProperty("plain", lab.text())

@@ -38,6 +38,7 @@ from ap_pkg_matfit.application.rig_service import section_force
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.geometry import is_tape
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, chit_model as cm, combo_model as km, theme
@@ -481,7 +482,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         try:
             m = self._app.project_service.load()
             self._cases = tuple(m.cases)
-            self._packages = tuple(m.packages)
+            self._packages = tuple(p for p in m.packages if not is_tape(p))
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
         self._issues_by = ()

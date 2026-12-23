@@ -146,7 +146,7 @@ def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], 
         elif (fresh and pv.passed) or st == "확정":    # type: ignore[union-attr]
             ok += 1
     if pkg_dirty:
-        s2 = Step(REDO, "PKG 미저장", "PKG 탭에서 [PKG 저장]")
+        s2 = Step(REDO, "PKG 미저장", "시편 설계 탭에서 [PKG 저장]")
     elif not n:
         s2 = Step(TODO, "대상 PKG 없음", "대상 PKG 탭에서 켜세요")
     elif bad:

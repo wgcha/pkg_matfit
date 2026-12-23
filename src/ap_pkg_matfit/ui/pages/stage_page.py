@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 from ap_pkg_matfit.application.fit_advisor import advisor_for
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.scatter_service import representative_tag
+from ap_pkg_matfit.domain.geometry import is_tape
 from ap_pkg_matfit.domain.labels import GATE_POLICY_KO, LOCK_MODE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
@@ -234,7 +235,7 @@ class StagePage(QWidget):
         return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self,
                                source_of=src, statuses=statuses,
                                case_packages={c.case_id: spec_pkg.get(c.specimen_id, "") for c in cases},
-                               packages=[p.package_id for p in m.packages] if m is not None else (),
+                               packages=[p.package_id for p in m.packages if not is_tape(p)] if m is not None else (),
                                plan_package=self.recipe_package(), advise=self.advise_fn(row))
 
     def advise_fn(self, row: int):  # noqa: ANN201 - (케이스, 후보 키) → FitAdvice | None
