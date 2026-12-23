@@ -1,5 +1,5 @@
 """점착 요소 파라미터(`coh_*`)는 cohesive 재료에만 보인다(계약 stage26 §6): 예전 프로젝트의 피팅 키 목록·계획 단위 표에는
-없고, 다른 모드 재료에서 탐색 키로 쓰면 이유와 함께 거절한다. PKG 층에는 아직 이 모드가 없어 유효 모드를 바꿔 끼워 본다."""
+없고(기준값에 값이 있을 때만 그 키의 단위를 싣는다), 다른 모드 재료에서 탐색 키로 쓰면 이유와 함께 거절한다. PKG 층에는 아직 이 모드가 없어 유효 모드를 바꿔 끼워 본다."""
 from __future__ import annotations
 
 import pytest
@@ -40,10 +40,14 @@ def _messages(app, fx) -> str:
 
 def test_other_modes_do_not_show_cohesive_parameters(fx):
     app = fx.app()
-    app.project_service.update_baseline(TAPE)                   # 기준값에 값이 남아 있어도 같다
+    before = _plan(app, fx)
+    assert not [k for k, _u in before.units if ".coh_" in k]
+    app.project_service.update_baseline(TAPE)
     for role in ("static", "dynamic"):
         assert not [o.key for o in app.project_service.fit_key_options(role) if ".coh_" in o.key]
-    assert not [k for k, _u in _plan(app, fx).units if ".coh_" in k]
+    plan = _plan(app, fx)                                       # 기준값에 있는 키만 단위가 붙는다
+    assert dict(plan.units) == {**dict(before.units), "emc.coh_t0": "MPa", "emc.coh_s0": "MPa", "emc.coh_g1c": "N/mm",
+                                "emc.coh_g2c": "N/mm"}
 
 
 def test_cohesive_key_of_another_mode_is_rejected(fx):
@@ -68,7 +72,7 @@ def test_cohesive_material_shows_only_its_own_parameters(fx, monkeypatch):
     assert enabled == {"emc.static_e", *TAPE}
     _swap_key(fx, "emc.static_e", "emc.coh_t0")
     plan = _plan(app, fx)
-    assert set(_names([k for k, _u in plan.units], "emc")) == want
+    assert set(_names([k for k, _u in plan.units], "emc")) == want | set(_names(plan.baseline.as_dict(), "emc"))
     assert dict(plan.units)["emc.coh_g1c"] == "N/mm"
     _swap_key(fx, "emc.coh_t0", "emc.sigma_y")
     assert "카드에 쓰이지 않는 값" in _messages(app, fx)

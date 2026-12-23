@@ -18,7 +18,7 @@ import yaml
 
 from ap_pkg_matfit.agent.registry import dumps
 from ap_pkg_matfit.agent.spec import Mode
-from ap_pkg_matfit.bootstrap import user_settings_dir
+from ap_pkg_matfit.bootstrap import build_knowledge, user_settings_dir
 from ap_pkg_matfit.plugins.materials.plastic_erosion import _SPECS
 from tests.fixtures.agent_project import agent_world
 
@@ -143,6 +143,40 @@ def test_material_knowledge_long_local_notes_fit_and_local_text_stays_untrusted(
     assert {"family_id": "polymer.local_big", "label_ko": INJ} in lst["untrusted"]["labels"]
 
 
+def test_any_cut_local_text_sets_the_truncated_flag(tmp_path, monkeypatch):
+    """크기 때문에 줄인 것 말고, 칸마다의 글자·개수 상한에서 잘려도 `untrusted.truncated`로 알린다."""
+    w = agent_world(tmp_path, monkeypatch, project=False)
+
+    def detail(aliases=("v_mold_x",), title="합성", note="", url="") -> dict:
+        fam = _fam({"typical": 2.2e4, "range": [1.0e4, 3.0e4], "limit": [5.0e3, 6.0e4], "note": note})
+        fam[MOLD]["aliases"] = list(aliases)
+        _write({"schema": 1, "units": "ton-mm-s", "families": fam,
+                "sources": {"syn_src": {"kind": "internal_test", "title": title, "url": url}}})
+        d = w.ok("material_knowledge", {"family_id": MOLD, "include_sources": True}, mode=Mode.READ_ONLY)
+        return d["untrusted"]
+
+    many = [f"v_mold_{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(45)]
+    assert detail()["truncated"] is False
+    assert detail(aliases=many[:40])["truncated"] is False
+    u = detail(aliases=many)
+    assert u["truncated"] is True and len(u["aliases"]) == 40
+    for cut in ({"aliases": ["v" * 61]}, {"title": "가" * 81}, {"note": "가" * 161},
+                {"url": "https://example.invalid/" + "x" * 200}):
+        assert detail(**cut)["truncated"] is True, cut
+    assert w.ok("material_knowledge", {}, mode=Mode.READ_ONLY)["untrusted"]["truncated"] is False
+
+
+def test_cut_limit_reason_sets_the_truncated_flag(tmp_path, monkeypatch):
+    w = agent_world(tmp_path, monkeypatch, n_cases=1, budgets=BUDGETS)
+    w.app.project_service.set_material_families({"die": "semiconductor.si_die"})
+    for n, cut in ((160, False), (161, True)):
+        _write({"schema": 1, "units": "ton-mm-s", "sources": {"s1": {"kind": "internal_test", "note": "x"}},
+                "overrides": {"semiconductor.si_die": {"params": {"static_e": {
+                    "limit": [1.0e5, 2.0e5], "reason": "가" * n, "src": ["s1"]}}}}})
+        u = w.ok("plausibility_check", {}, mode=Mode.READ_ONLY)["untrusted"]
+        assert len(u["limit_reasons"]) == 1 and u["truncated"] is cut
+
+
 def test_builtin_family_details_fit_with_room(tmp_path, monkeypatch):
     """기본 카탈로그 family 상세(출처 포함)는 잘리지 않고 8 KB 아래 여유(가장 큰 구리도 ≤ 7300 B — 이력 줄이 붙을 자리)."""
     w = agent_world(tmp_path, monkeypatch, project=False)
@@ -157,6 +191,9 @@ def test_builtin_family_details_fit_with_room(tmp_path, monkeypatch):
         sizes[f["family_id"]] = len(dumps(d).encode("utf-8"))
         assert d["params_more"] == 0 and d["sources_more"] == 0 and d["untrusted"]["truncated"] is False
         assert d["label_ko"] and all(s["title"] for s in d["sources"]) and d["untrusted"]["sources"] == []
+        fam = build_knowledge().family(f["family_id"])
+        assert d["untrusted"]["aliases"] == list(fam.aliases) and not any(
+            n["note"].endswith("…") for n in d["untrusted"]["notes"])
         used = {x for p in d["params"] for x in p["src"] + (p["limit_src"] or [])}
         assert used <= {s["source_id"] for s in d["sources"]}
     assert max(sizes.values()) <= 7300, sizes

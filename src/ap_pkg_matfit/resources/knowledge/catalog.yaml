@@ -273,38 +273,37 @@ families:
         limit: [0.45, 0.49]
         limit_basis: rule
         src: [mmm_vhb_tds, simoes2023_acrylic_psa, rule_soft_incompressible, rule_poisson_isotropic]
-        note: 거의 비압축(출처 0.49·0.499를 모델 상한 0.49로 자름), 한계 하한 = 연질 재료 규칙 0.45 · ν 0.49면 체적탄성률이 E의 약 17배뿐이라 얇은
-          층의 눌림 강성이 실제보다 낮게 나올 수 있다
+        note: 거의 비압축(출처 0.49·0.499, 모델 상한 0.49), 한계 하한 = 연질 재료 규칙 0.45 · 체적탄성률이 E의 약 17배뿐이라 얇은 층의 눌림 강성이
+          낮을 수 있다
       static_e:
         typical: 0.45
         range: [0.06, 1.8]
         limit: [0.003, 30]
         limit_basis: source
         src: [tesa_ep4592370, ta_rh026_psa, simoes2023_acrylic_psa, mmm_vhb_tds, han2023_rollable_oca]
-        note: 상온 1 Hz 안팎의 느린 값(E ≈ 3G). 변형 속도에 크게 좌우되어 충격 값은 훨씬 크다 — 소형충격은 동적 E를 따로 맞추고, 점탄성·초탄성이 필요하면 원본 재료카드를
-          쓴다. 굽힘에서는 이 층의 전단 미끄럼이 강성을 낮추므로 완전 접합 가정의 굽힘 강성 몫은 맞지 않는다. 한계 = 점착제 정의 G′ 10^3~10^7 Pa(23 °C)의 3배
+        note: 상온 1 Hz 안팎 값(E ≈ 3G). 충격 값은 훨씬 커서 소형충격은 동적 E를 따로 맞추고 점탄성·초탄성은 원본 재료카드로. 굽힘은 전단 미끄럼으로 완전 접합
+          가정이 맞지 않는다. 한계 = 점착제 정의 G′ 10^3~10^7 Pa(23 °C)의 3배
       tens_stress:
         typical: 0.48
         range: [0.34, 1.1]
         limit: [0.17, 2.2]
         limit_basis: rule
         src: [rudawska2021_psa_joints, mmm_vhb_5952_tds, mmm_vhb_tds, rule_half_double]
-        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 필름 인장·맞대기(T-block) 강도, 준정적. 실제 박리는 계면에서 나고 연신율이 700%대라 요소 삭제보다 접착 접촉 파단·점착 요소가
-          맞다
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 준정적 필름 인장·맞대기(T-block) 강도. 계면이 떨어지고 연신율 700%대라 접착 접촉 파단·점착 요소가 맞다
       coh_t0:
         typical: 0.5
         range: [0.34, 1.1]
         limit: [0.17, 2.2]
         limit_basis: rule
         src: [biel2014_foam_tape, mmm_vhb_tds, rudawska2021_psa_joints, stigh2018_psa_rate, rule_half_double]
-        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 변형률 속도 약 2 /s까지는 거의 일정하고 그 위에서 오른다(기준 속도 coh_edot_t의 출발점)
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 변형률 속도 약 2 /s까지 거의 일정, 그 위에서 오른다(기준 속도 coh_edot_t의 출발점)
       coh_s0:
         typical: 0.55
         range: [0.445, 0.9]
         limit: [0.2225, 1.8]
         limit_basis: rule
         src: [mmm_vhb_tds, mmm_200mp_tds, rule_half_double]
-        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 모드 II 파괴 에너지(coh_g2c)와 속도 계수는 점착 테이프의 공개 값을 찾지 못해 항목을 두지 않는다
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 모드 II 파괴 에너지(coh_g2c)와 속도 계수는 공개 값을 찾지 못해 두지 않는다
       coh_g1c:
         typical: 1.0
         range: [0.17, 2.0]
@@ -347,8 +346,8 @@ families:
         limit: [0.003, 30]
         limit_basis: source
         src: [tesa_ep4592370, simoes2023_acrylic_psa, ta_rh026_psa, mmm_edt_1200_tds]
-        note: 신뢰도 낮음 — 전기박리 테이프 자체의 공개 탄성률은 찾지 못해 같은 구성(아크릴 단층 전사 테이프)의 값과 점착 조건(G′ ≤ 3×10^5 Pa)을 썼다. 시험·제품 값으로 바꾸세요. 변형
-          속도 의존이 커서 소형충격은 동적 E를 따로 맞춘다. 기재(PET·금속박)가 있는 제품은 층을 나누어 넣는다
+        note: 신뢰도 낮음 — 전기박리 테이프의 공개 탄성률을 찾지 못해 같은 구성(아크릴 단층 전사 테이프)의 값과 점착 조건(G′ ≤ 3×10^5 Pa)을 썼다. 시험·제품 값으로 바꾸세요. 속도 의존이
+          커서 소형충격은 동적 E를 따로 맞춘다. 기재(PET·금속박)가 있으면 층을 나누어 넣는다
       tens_stress:
         typical: 1.0
         range: [1.0, 1.0]

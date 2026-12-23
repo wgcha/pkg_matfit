@@ -287,9 +287,11 @@ class RecipeCompiler:
                 for i in e.issues or (Issue(e.code, "package", e.message),):
                     bad(i.path, i.message, i.code)
         mode_of = dict(modes)
-        # 그 모드가 쓰는 파라미터만(점착 요소 `coh_*`는 cohesive 재료에만): 예전 계획의 단위 표·해시 불변
+        base_keys = set(self._project.baseline.as_dict())
+        # 그 모드가 쓰는 파라미터(점착 요소 `coh_*`는 cohesive 재료에만)와 기준값에 있는 키: `coh_*`가 없는 예전 계획의
+        # 단위 표·해시 불변
         units = tuple(sorted((f"{m}.{n}", s.unit) for m in materials for n, s in specs.items()
-                             if uses_param(mode_of.get(m, "auto"), n)))
+                             if uses_param(mode_of.get(m, "auto"), n) or f"{m}.{n}" in base_keys))
         # 재료카드(단계 18): 프로젝트 사본 확인, 원본 카드는 계획에 싣는다. 원본 카드 재료 → 카드 이름(탐색 금지 안내)
         raw_cards: list[RawMaterialCard] = []
         raw_names: dict[str, str] = {}
@@ -309,7 +311,6 @@ class RecipeCompiler:
         def raw_key(k: str) -> str:
             name = raw_names.get(k.partition(".")[0])
             return "" if name is None else f"{k}: 원본 카드 고정({name}) — 탐색·Lock 키로 쓸 수 없다(연결 해제 후 입력)"
-        base_keys = set(self._project.baseline.as_dict())
         for mat, md in modes:
             if (md in ("plastic", "plastic_erosion") and f"{mat}.sigma_y" not in base_keys
                     and f"{mat}.swift_k" not in base_keys):

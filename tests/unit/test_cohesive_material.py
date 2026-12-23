@@ -118,6 +118,14 @@ def test_stiffness_defaults():
     assert _fields(_resolve({"coh_g": 0.7, "coh_fg1": 0.2, "coh_fg2": 0.3}))["gmod"] == 0.7
 
 
+def test_softest_modulus_still_reads_back():
+    """`coh_e` 하한에서 계산된 GMOD(= EMOD / (2(1+ν)))도 `coh_g` 범위 안이다."""
+    text = _card(_resolve({"coh_e": SPECS["coh_e"].lower, "nu": SPECS["nu"].upper}, more=PLATE))
+    back = _decode(text)
+    assert back.as_dict()["tape.coh_g"] == pytest.approx(1e-3 / 2.98, rel=1e-4)
+    assert _card(PlasticErosion().resolve(back, MODES, "dynamic")) == text
+
+
 def test_erosion_and_hardening_keys_are_ignored():
     extra = {"etan": 5.0, "swift_k": 10.0, "tens_stress": 5.0, "tens_strain": 0.1}      # 경화식도 일부만
     assert _fields(_resolve(extra)) == _fields(_resolve())
@@ -203,6 +211,13 @@ def test_card_without_the_note_or_with_a_filter_card_is_rejected():
             _decode(bad)
         assert e.value.code == ErrorCode.CARD_INVALID
     assert KW_240 in text
+
+
+def test_small_rate_coefficient_fits_the_negative_field():
+    """T1은 음수로 쓰므로 부호까지 10자다 — 예전에는 `-0.0001752`만 시도해 CARD_INVALID였다."""
+    text = _card(_resolve({"coh_t1": 1.7516e-4, "coh_edot_t": 2.0}, more=PLATE))
+    assert "      -0.5-1.7516e-4       2.0" in text
+    assert _decode(text).as_dict()["tape.coh_t1"] == 1.7516e-4
 
 
 def test_mock_encoder_writes_the_fields():

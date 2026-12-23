@@ -952,6 +952,8 @@ class CohesiveCheckRun:
     thickness_mm: float
     velocity_mm_s: float
     end_time_s: float
+    history_dt_s: float                                # `glstat` 출력 간격
+    tssfac: float                                      # 시간 간격 배율(*CONTROL_TIMESTEP)
 
 
 class CohesiveCheckIO(Protocol):

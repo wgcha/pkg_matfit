@@ -77,7 +77,8 @@ def _compact(s: str) -> str:
 
 
 def format_field(value: float | int | str, width: int = FIELD) -> str:
-    """고정 폭 필드(오른쪽 정렬). 실수는 유효숫자 7자리부터 줄여 폭에 맞추고 상대오차 ≤ 1e-4."""
+    """고정 폭 필드(오른쪽 정렬). 실수는 유효숫자 7자리부터 줄여 폭에 맞추고 상대오차 ≤ 1e-4. 이 표기로 안 되는
+    크기 1e-12~1e12의 값은 지수 표기(`-1.7516e-4`, 더 짧은 정수 가수 `-12346e-14`)로 다시 해 본다."""
     if isinstance(value, str):
         if len(value) > width:
             raise _card_invalid(f"문자열 필드가 {width}자를 넘는다: {value!r}")
@@ -98,6 +99,11 @@ def format_field(value: float | int | str, width: int = FIELD) -> str:
         s = _compact(f"{v:.{p}g}")
         if "." not in s and "e" not in s and len(s) + 2 <= width:
             s += ".0"   # 실수 필드는 소수점 표기
+        if len(s) <= width and abs(float(s) - v) <= 1e-4 * abs(v):
+            return s.rjust(width)
+    parts = [(p, *f"{v:.{p - 1}e}".split("e")) for p in range(7, 0, -1)] if 1e-12 <= abs(v) <= 1e12 else []
+    for s in (*(f"{m}e{int(x)}" for _p, m, x in parts),
+              *(f"{m.replace('.', '')}e{int(x) - p + 1}" for p, m, x in parts)):
         if len(s) <= width and abs(float(s) - v) <= 1e-4 * abs(v):
             return s.rjust(width)
     raise _card_invalid(f"실수 {v!r}를 {width}자에 상대오차 1e-4 이내로 쓸 수 없다")

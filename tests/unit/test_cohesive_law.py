@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pytest
 
-from ap_pkg_matfit.domain.cohesive import CohesiveLaw, ModeLaw, law_from_fields
+from ap_pkg_matfit.domain.cohesive import CohesiveLaw, ModeLaw, law_from_fields, work_at
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
@@ -37,6 +37,16 @@ def test_curve_shape():
     assert (t, d1, d2) == (2.0, pytest.approx(0.02), pytest.approx(0.02 + 0.4 * 1.0 / 2.0))
     got = law.traction(np.array([0.0, d1 / 2, d1, (d1 + d2) / 2, d2, (d2 + df) / 2, df, 2 * df, -1.0]), 0.1)
     assert got == pytest.approx([0.0, 1.0, 2.0, 2.0, 2.0, 1.0, 0.0, 0.0, 0.0])
+
+
+@pytest.mark.parametrize("law", [ModeLaw(10.0, 2.0, 1.0, 0.4), ModeLaw(10.0, 2.0, 1.0), RATED])
+def test_work_is_the_integral_of_the_curve(law):
+    pts = law.points(0.1, 40.0)
+    x = np.unique(np.concatenate((np.linspace(0.0, 1.5 * pts[3], 3001), pts[1:])))
+    y = law.traction(x, 0.1, 40.0)
+    want = np.concatenate(([0.0], np.cumsum(np.diff(x) * (y[1:] + y[:-1]) / 2)))
+    assert work_at(x, *pts) == pytest.approx(want, rel=1e-9, abs=1e-12)
+    assert work_at(np.array([-1.0, 9.0]), *pts) == pytest.approx([0.0, law.energy_at(40.0)])
 
 
 def test_rate_forms():

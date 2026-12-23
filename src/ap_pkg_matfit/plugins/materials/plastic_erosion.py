@@ -58,7 +58,7 @@ _SPECS: tuple[ParameterSpec, ...] = (
     # 점착 요소(cohesive 모드 전용, 계약 stage26). 필수 여부·속도 계수 짝은 resolve가 본다.
     ParameterSpec("coh_e", U.STRESS, 1e-3, 5e5, None, "fixed", optional=True,
                   description="두께 방향 강성 계수 EMOD(비우면 E)", initial_from="static_e"),
-    ParameterSpec("coh_g", U.STRESS, 1e-3, 5e5, None, "fixed", optional=True,
+    ParameterSpec("coh_g", U.STRESS, 1e-4, 5e5, None, "fixed", optional=True,
                   description="면내 전단 강성 계수 GMOD(비우면 EMOD/(2(1+ν)))"),
     ParameterSpec("coh_t0", U.STRESS, 1e-3, 1e3, None, "static", optional=True, description="두께 방향 최대 응력 T0"),
     ParameterSpec("coh_s0", U.STRESS, 1e-3, 1e3, None, "static", optional=True, description="전단 최대 응력 S0"),

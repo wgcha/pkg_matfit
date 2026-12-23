@@ -444,7 +444,8 @@ sources:
     url: https://pmc.ncbi.nlm.nih.gov/articles/PMC10537401/
     quote: The manufacturer's datasheet indicates a Young's modulus of 4.5x10^-1 MPa and a Poisson's ratio of 0.499 for
       this adhesive. ... the Dahlquist criterion, which establishes that the limit for G' in bonding is 3 x 10^5 Pa
-    note: 'DCB 파괴 에너지(요약): 1.04 N/mm(점착층 0.26 mm), 0.27 N/mm(0.13 mm)'
+    note: 'DCB 파괴 에너지(요약): 점착층 0.13 mm 균열 시작 0.17 ±0.02·진행 0.27 ±0.05 N/mm, 0.26 mm(기준) 시작
+      0.9 ±0.13·안정 구간 1.04 ±0.06 N/mm'
   biel2014_foam_tape:
     kind: paper
     title: Biel, Alfredsson & Carlberger (2014) Adhesive Tapes; Cohesive Laws for a Soft Layer. Procedia Materials

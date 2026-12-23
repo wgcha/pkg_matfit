@@ -19,7 +19,6 @@ from .deck import MATERIAL_FILE, _f, _hdr, _row
 from .lsda import read_lsda
 
 ELFORM_COHESIVE = 19
-GLSTAT_STEPS = 1000                # 끝 시각 / 이 값 = 이력 간격
 D3PLOT_STATES = 20
 _DOF = {"x": 1, "z": 3}
 _NUM = r"\s*([-+]?[\d.]+(?:[eEdD][-+]?\d+)?)"
@@ -38,9 +37,9 @@ def deck_text(run: CohesiveCheckRun) -> str:
                     _row((end, 0, 0.0, 0.0, 0.0)),
                     "*CONTROL_TIMESTEP",
                     _hdr(("dtinit", "tssfac", "isdo", "tslimt", "dt2ms", "lctm", "erode", "ms1st")),
-                    _row((0.0, 0.9, 0, 0.0, 0.0, 0, 0, 0)),
+                    _row((0.0, run.tssfac, 0, 0.0, 0.0, 0, 0, 0)),
                     "*CONTROL_ENERGY", _hdr(("hgen", "rwen", "slnten", "rylen")), _row((2, 2, 2, 2)),
-                    "*DATABASE_GLSTAT", _hdr(("dt", "binary", "lcur", "ioopt")), _row((end / GLSTAT_STEPS, 3, 0, 1)),
+                    "*DATABASE_GLSTAT", _hdr(("dt", "binary", "lcur", "ioopt")), _row((run.history_dt_s, 3, 0, 1)),
                     "*DATABASE_BINARY_D3PLOT", _hdr(("dt", "lcdt", "beam", "npltc", "psetid")),
                     _row((end / D3PLOT_STATES, 0, 0, 0, 0)),
                     "*NODE", "$#" + "nid".rjust(6) + "".join(n.rjust(16) for n in ("x", "y", "z")) + "tc".rjust(8)

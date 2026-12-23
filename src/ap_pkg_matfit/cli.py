@@ -689,15 +689,19 @@ def _cmd_cohesive_deck(args: argparse.Namespace, out: _Out) -> int:
 def _cmd_cohesive_compare(args: argparse.Namespace, out: _Out) -> int:
     """통과 0. 실패한 케이스가 있거나 결과가 하나도 없으면 1(결과가 없는 케이스만으로는 실패가 아니다)."""
     rows = build_cohesive_check(Path(args.folder).resolve()).compare()
-    lines = ["케이스\t판정\t최대 응력 결과/기댓값(MPa)\t파괴 에너지 결과/기댓값(N/mm)\t이유"]
+    lines = ["케이스\t판정\t초기 강성 결과/기댓값(MPa/mm)\t최대 응력 결과/기댓값(MPa)\t파괴 에너지 결과/기댓값(N/mm)\t"
+             "일 곡선 최대 차이\t이유"]
     for c, r in rows:
         if r.stress_error is None:
-            lines.append(f"{c.name}\t{'결과 없음' if r.status == 'missing' else '실패'}\t\t\t"
+            lines.append(f"{c.name}\t{'결과 없음' if r.status == 'missing' else '실패'}\t\t\t\t\t"
                          f"{'' if r.status == 'missing' else r.message}")
             continue
-        lines.append(f"{c.name}\t{'통과' if r.status == 'pass' else '실패'}\t"
+        stiff = "-" if r.stiffness_error is None else (
+            f"{r.initial_stiffness_mpa_mm:.4g} / {c.initial_stiffness_mpa_mm:.4g} ({r.stiffness_error:+.2%})")
+        lines.append(f"{c.name}\t{'통과' if r.status == 'pass' else '실패'}\t{stiff}\t"
                      f"{r.max_stress_mpa:.4g} / {c.max_stress_mpa:.4g} ({r.stress_error:+.2%})\t"
-                     f"{r.fracture_energy_n_mm:.4g} / {c.fracture_energy_n_mm:.4g} ({r.energy_error:+.2%})\t{r.message}")
+                     f"{r.fracture_energy_n_mm:.4g} / {c.fracture_energy_n_mm:.4g} ({r.energy_error:+.2%})\t"
+                     f"{r.curve_error:.2%}\t{r.message}")
     states = {r.status for _c, r in rows}
     ok = "pass" in states and "fail" not in states
     if "pass" not in states and "fail" not in states:
@@ -1365,7 +1369,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--set", nargs="+", action="extend", default=[], metavar="NAME=VALUE",
                     help="재료 값(예: coh_g2c=2.0), 계열 대표값보다 앞선다")
     sp.add_argument("--rate", type=float, default=None, help="변형률 속도 1/s: 속도 항을 켠 덱 두 개를 더한다")
-    sp = leaf(coh, "compare", _cmd_cohesive_compare, "돌린 결과(binout*·glstat)를 기댓값과 비교(허용 오차 2 %%)")
+    sp = leaf(coh, "compare", _cmd_cohesive_compare, "돌린 결과(binout*·glstat)를 기댓값과 비교(최대 응력·파괴 에너지·일 곡선 "
+                                                       "2 %%, 초기 강성 5 %%)")
     sp.add_argument("folder")
 
     kn = group("knowledge", "재료 계열 카탈로그·물리 타당성(단계 22)")

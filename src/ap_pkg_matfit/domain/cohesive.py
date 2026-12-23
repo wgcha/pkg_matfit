@@ -90,6 +90,13 @@ class ModeLaw:
         return np.clip(np.minimum(t * np.minimum(d / d1, 1.0), t * (df - d) / (df - d2)), 0.0, None)
 
 
+def work_at(delta: np.ndarray, stress: float, d1: float, d2: float, df: float) -> np.ndarray:
+    """`ModeLaw.points`의 네 값으로 만든 법칙을 0부터 δ까지 적분한 면적당 일 N/mm(δ ≥ df면 파괴 에너지)."""
+    d = np.clip(np.asarray(delta, dtype=float), 0.0, df)
+    fall = np.maximum(d - d2, 0.0)
+    return stress * (np.minimum(d, d1) ** 2 / (2 * d1) + np.clip(d, d1, d2) - d1 + fall - fall ** 2 / (2 * (df - d2)))
+
+
 @dataclass(frozen=True, slots=True)
 class CohesiveLaw:
     rho: float
@@ -115,4 +122,4 @@ def law_from_fields(fields: Mapping[str, float]) -> CohesiveLaw | None:
 
 
 __all__ = ["COHESIVE", "COH_BASE", "COH_PARAMS", "COH_REQUIRED", "CohesiveLaw", "ModeLaw", "law_from_fields",
-           "uses_param"]
+           "uses_param", "work_at"]

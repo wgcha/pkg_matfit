@@ -39,6 +39,8 @@ def test_only_published_values_are_listed_and_notes_say_so():
     assert "2 /s" in psa.param("coh_t0").note and "coh_edot_t" in psa.param("coh_t0").note
     assert "coh_g2c" in psa.param("coh_s0").note and "찾지 못해" in psa.param("coh_s0").note
     src = {s.source_id: s for s in CAT.sources}
+    assert all(x in src["simoes2023_acrylic_psa"].note for x in (
+        "0.17 ±0.02", "0.27 ±0.05", "0.9 ±0.13", "1.04 ±0.06"))
     assert src["biel2014_foam_tape"].doi == "10.1016/j.mspro.2014.06.224"
     assert src["stigh2018_psa_rate"].doi == "10.1016/j.engfracmech.2018.07.011"
 
