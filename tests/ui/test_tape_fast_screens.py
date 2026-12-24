@@ -147,11 +147,12 @@ def test_the_item_needs_finished_validation_cases(tmp_path, make_window, held):
     assert (page.stage_combo.findText(VALIDATION_ITEM) >= 0) == bool(held)
     if held:
         _pick_stage(page, VALIDATION_ITEM)
-        for cid, first, n in (("drop_a", "최대 충격력", 3), ("bend_a_rear", "강성", 5)):
+        for cid, names in (("drop_a", ["최대 충격력", "충격량", "접촉 시간"]),
+                           ("bend_a_rear", ["강성", "최대 하중", "파괴 변위"])):      # 굽힘 목적함수가 재는 세 지표
             page.overlay.case_combo.setCurrentText(cid)
             page.overlay.case_combo.activated.emit(page.overlay.case_combo.currentIndex())
             cards = [c for c in (*page.kpi_cards, *page.fast_cards) if c.isVisibleTo(page)]
-            assert cards[0].name.text() == first and [c.value.text() != "-" for c in cards] == [True] * n
+            assert [c.name.text() for c in cards if c.value.text() != "-"] == names
 
 
 def test_an_impact_record_is_registered_to_its_end(app, make_window, tmp_path):
