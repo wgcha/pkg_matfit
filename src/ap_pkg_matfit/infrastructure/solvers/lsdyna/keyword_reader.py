@@ -32,6 +32,7 @@ from ap_pkg_matfit.domain.rig import (
 
 if TYPE_CHECKING:
     from ap_pkg_matfit.domain.chit_spec import RigRecipe
+    from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
     from ap_pkg_matfit.domain.mesh import MeshResult
 
 MAX_INCLUDE_DEPTH = 3
@@ -914,6 +915,11 @@ class LsDynaRigIO:  # RigKeywordIO
         else:
             text = chit_deck.model_text(recipe, mesh, mid_map)
         return text if isinstance(text, bytes) else text.encode("utf-8")
+
+    def write_dupont(self, recipe: "TapeImpactRecipe", mesh: "MeshResult",
+                     mid_map: tuple[tuple[str, int], ...]) -> bytes:
+        from . import dupont_deck
+        return dupont_deck.model_text(recipe, mesh, mid_map).encode("utf-8")
 
     def read_package(self, data: bytes, name: str) -> RigReadResult:
         """단계 9: 사내 패키지 상세 `.k`(PackageKeywordIO)."""

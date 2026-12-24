@@ -72,7 +72,8 @@ class LinkEnv:
 class CompileScope:
     """컴파일러가 케이스 연결 검사(`RecipeLink.check_compile`)에 넘기는 값.
     `bad(path, msg[, code])` = 오류, `warn(path, msg)` = 경고. mode = "recipe"(최적화) | "model_only"([모델 생성]).
-    `material_fields("static"|"dynamic")` = 기준값으로 푼 {재료: 필드}, 풀 수 없으면 None(빠진 값은 컴파일러가 알린다)."""
+    `material_fields("static"|"dynamic")` = 기준값으로 푼 {재료: 필드}, 풀 수 없으면 None(빠진 값은 컴파일러가 알린다).
+    `rate` = 이 케이스를 푸는 속도 구분(피팅 단계는 `evaluations.stage_rate`)."""
     env: LinkEnv
     package: "PackageSpec | None"
     mesh: "MeshSpec | None"
@@ -81,6 +82,7 @@ class CompileScope:
     bad: Callable[..., None]
     warn: Callable[[str, str], None]
     material_fields: Callable[[str], Mapping[str, Mapping[str, float]] | None] = lambda _rate: None
+    rate: str = "static"
 
 
 class RecipeLink:

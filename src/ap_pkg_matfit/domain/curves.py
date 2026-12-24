@@ -392,6 +392,17 @@ def shift_time(curve: CurveSeries, shift_s: float) -> CurveSeries:
     return replace(curve, x=curve.x - float(shift_s), history=(*curve.history, f"time_shift:{-float(shift_s):+.6g}s"))
 
 
+def crop(curve: CurveSeries, lo: float, hi: float) -> CurveSeries:
+    """x가 lo ~ hi인 부분(양 끝 하중은 선형 보간). 곡선 밖으로는 늘리지 않고, 겹치지 않으면 그대로 돌려준다."""
+    lo, hi = max(float(lo), float(curve.x[0])), min(float(hi), float(curve.x[-1]))
+    if not lo < hi:
+        return curve
+    inside = (curve.x > lo) & (curve.x < hi)
+    ends = np.interp((lo, hi), curve.x, curve.y)
+    return replace(curve, x=np.concatenate(([lo], curve.x[inside], [hi])),
+                   y=np.concatenate((ends[:1], curve.y[inside], ends[1:])))
+
+
 def onset_shift_s(observed: CurveSeries, simulated: CurveSeries, time_align: str = "onset",
                   onset_fraction: float = 0.05, onset_force_n: float | None = None) -> float | None:
     """해석 곡선을 시험 시작점에 맞추려면 앞으로 당길 시간 [s](해석 시작점 − 시험 시작점).

@@ -1,7 +1,7 @@
 """결정적 Mock 솔버 `mock@1` (in-process). 난수 없는 순수 응답 모델로 덱·잡·결과 경로를 검증한다.
 
 테이프 정적 시험(`geometry.tape`)은 1차원 계산기로 답한다. 실제 덱처럼 반폭 모델의 하중(절반)을 결과 파일에 적고, 전체 폭
-하중은 출력 정의(`OutputMapping`)의 배율 2로 되돌린다.
+하중은 출력 정의(`OutputMapping`)의 배율 2로 되돌린다. 테이프 고속 시험(`geometry.dupont`)은 듀폰 지그의 빠른 계산기로 답한다.
 """
 from __future__ import annotations
 
@@ -18,16 +18,20 @@ from ap_pkg_matfit.application.ports import (
     JobStatus, OutputMapping, RawResultRef, SimulationCase, SolverCapabilities, SolverComponents,
     _cached_mesh_fingerprint,
 )
+from ap_pkg_matfit.domain import dupont_case
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.chit_geometry import contact_block
 from ap_pkg_matfit.domain.chit_spec import ChitBlock, RigRecipe
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
+from ap_pkg_matfit.domain.dupont_calc import simulate
+from ap_pkg_matfit.domain.dupont_spec import DupontSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.materials import PARAM_UNITS, MaterialState, static_field_hash
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
 from ap_pkg_matfit.domain.tape_case import curve_of, laws_of, load_of, require_valid
+from ap_pkg_matfit.domain.tape_frame import TapeFrame
 from ap_pkg_matfit.domain.tape_plan import TapeLoad
 from ap_pkg_matfit.domain.tape_static import TapeCoupon, TapeStaticJig, build_assembly
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -38,6 +42,7 @@ from ..files.project_files import LocalProjectFiles
 SOLVER_REF = "mock@1"
 MODEL_REF = "plastic_erosion@1"
 _CHANNELS = ("punch_force", "punch_displacement", "contact_force", "impactor_displacement")
+_DUPONT_POINTS = 1001                # 테이프 고속 응답의 점 수
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +66,7 @@ class SimulationResultPayload:
 # ---------------------------------------------------------------- 응답 모델 (순수)
 
 def _deck_payload(case: SimulationCase, recipe: RigRecipe | dict | None = None) -> dict:
-    """덱 payload. `geometry.chit`이 있을 때만 "chit", `geometry.tape`가 있을 때만 "tape" 키를 더한다(기존 payload 바이트 불변).
+    """덱 payload. `geometry`의 `chit`·`tape`·`dupont`이 있을 때만 같은 이름의 키를 더한다(기존 payload 바이트 불변).
     chit의 `spec`(ChitSpec dict)·`rig_has_mesh`는 시험 레시피에서 온다(없으면 None)."""
     payload = _base_payload(case)
     g = case.geometry
@@ -89,6 +94,9 @@ def _deck_payload(case: SimulationCase, recipe: RigRecipe | dict | None = None) 
         require_valid(g.tape, law)          # 실제 덱 작성기와 같이 덱을 쓰기 전에 NUMERICAL_FAILURE
         load = load_of(g.tape, arm, case.setup.load.velocity_mm_s, case.setup.load.end_time_s)
         payload["tape"] = to_jsonable({"coupon": g.tape.coupon, "jig": g.tape.jig, "load": load})
+    if g.dupont is not None:
+        dupont_case.laws_of(g.dupont.frame, _fields_by_material(payload))       # 위와 같은 까닭으로 먼저 본다
+        payload["dupont"] = to_jsonable({"frame": g.dupont.frame, "spec": g.dupont.spec})
     if g.compression is not None:
         return _compression_payload(case, payload)
     return payload
@@ -210,6 +218,8 @@ def _respond(d: dict) -> SimulationResultPayload:
         return _respond_compression(d)
     if "tape" in d:
         return _respond_tape(d)
+    if "dupont" in d:
+        return _respond_dupont(d)
     setup = d["setup"]
     kind = setup["jig"]["kind"]
     if kind == "chit_impact":
@@ -267,6 +277,21 @@ def _respond_tape(d: dict) -> SimulationResultPayload:
                                                        "너무 크지 않은지 확인하세요")
     return SimulationResultPayload(d["case"]["case_id"], (
         ("force_displacement", "displacement", tuple(curve.displacement.tolist()), tuple((curve.force / 2.0).tolist())),))
+
+
+def _respond_dupont(d: dict) -> SimulationResultPayload:
+    """듀폰 지그의 빠른 계산기. 속도 항은 재료 필드에 있을 때만 걸린다(정적 단계의 필드에는 없다)."""
+    frame, spec, load = decode(TapeFrame, d["dupont"]["frame"]), decode(DupontSpec, d["dupont"]["spec"]), d["setup"]["load"]
+    panel, law = dupont_case.laws_of(frame, _fields_by_material(d))
+    end = float(load["end_time_s"])
+    curve = simulate(dupont_case.case_of(frame, spec, panel, float(load["velocity_mm_s"]), float(load["impactor_mass_t"]), end),
+                     law.mode1, rated=True)
+    t = np.linspace(0.0, end, _DUPONT_POINTS)
+    force, moved = np.interp(t, curve.time, curve.force).tolist(), np.interp(t, curve.time, curve.tip_x)
+    going = int(moved.argmax()) + 1                  # 팁이 되돌아오기 전까지(실제 결과 판독과 같다)
+    return SimulationResultPayload(d["case"]["case_id"], (
+        ("force_displacement", AxisKind.DISPLACEMENT.value, tuple(moved[:going].tolist()), tuple(force[:going])),
+        ("force_time", AxisKind.TIME.value, tuple(t.tolist()), tuple(force))))
 
 
 def _half_sine(case_id: str, k: float, m: float, v: float, d_fail: float) -> SimulationResultPayload:
@@ -541,7 +566,9 @@ _TAPE_MAPPING = OutputMapping(
 
 
 def _case_mapping(case: SimulationCase) -> OutputMapping:
-    return _mapping(case.setup.jig.kind) if case.geometry.tape is None else _TAPE_MAPPING
+    if case.geometry.tape is not None:
+        return _TAPE_MAPPING
+    return _mapping("chit_impact" if case.geometry.dupont is not None else case.setup.jig.kind)      # 고속 시험의 채널은 소형충격과 같다
 
 
 def _scaled(mapping: OutputMapping, curve: str, force: np.ndarray) -> np.ndarray:
