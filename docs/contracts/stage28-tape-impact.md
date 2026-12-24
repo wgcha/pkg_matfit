@@ -155,10 +155,10 @@ class TapeImpactRecipe: RigRecipe와 같은 칸에서 chit → spec             
 
 - **번호 규칙**: 접촉 `ids.contact + k`, 파트 = 받침 왼쪽·오른쪽·지그 판·창판·테이프·팁(+0 ~ +5), 절점·요소도 이 순서, 시험 조건 재료 `mid + 100 +` 받침 0·1, 지그 판 2, 팁 3(`chit_deck._Parts`와 같은 규칙). 시편 재료 둘의 번호는 `card_context`가 준다. 번호 예약(`id_counts`)은 쓰는 만큼만 센다.
 - 출력: 소형충격과 같은 `secforc` 센서 단면·`nodout` 팁 이력·`rcforc`·`glstat`. 창판과 지그 판의 테이프 옆 절점 4쌍을 같은 이력 세트에 더해 벌어짐과 파단을 확인 도구가 읽는다. 프로그램의 결과 읽기는 팁 절점만 쓰므로 `output.py`는 고치지 않는다.
-- 초기 속도는 `*INITIAL_VELOCITY_*`(강체·탄성 팁, 소형충격 코드 그대로). 기본 하중(예시): 속도 4000 mm/s, 질량 5.0e-5 t(50 g), 종료 1.0e-3 s → 400 mJ. 소형충격 기본값은 17.5 mJ라 이 테이프를 떼지 못한다. 종료 시간 자동 계산은 `end_time_by_duration`을 그대로 쓴다.
+- 초기 속도는 `*INITIAL_VELOCITY_*`(강체·탄성 팁, 소형충격 코드 그대로). 기본 하중(예시, 무게는 사용자 결정 2026-12-24): 속도 2000 mm/s, 질량 5.0e-5 t(50 g), 종료 1.0e-3 s → 100 mJ. **기본 예 테이프**(템플릿·확인 덱·도움말이 함께 쓰는 예시값) = E 200·T0 3·T1 0.3·G1C 0.15·G1C_INF 0.25·기준 속도 둘 다 2 /s, 두께 0.2. 계산기로 1 m/s 유지, 2 m/s 이상에서 떨어진다. 종료 시간 자동 계산은 `end_time_by_duration`을 그대로 쓴다.
 - 새 키워드는 없다. 모두 `chit_deck`·`tape_deck`·`material_cards`에 있는 카드다. **확인하지 못한 칸·동작**: ① `secforc` 부호(단계 27 §9와 같음) ② TIED가 솔리드 윗면끼리 0.0 mm 틈에서 모두 붙는지(k1) ③ `*MAT_240`이 속도를 정하는 시점(§8.3)과 `G1C_INF < G1C` 허용 여부 ④ 지워진 cohesive 요소의 에너지가 `glstat` 내부 에너지에 남는지 ⑤ 아주 얇은 cohesive 요소와 AUTOMATIC 접촉(k3)이 처음부터 겹침으로 보지 않는지.
 
-**확인 덱** `tools/tape_impact_decks.py deck|compare`(`tools/tape_static_decks.py`와 같은 틀: `check.json`, 종료 코드 0·1·2, 프로그램의 `OutputMapping`으로 읽음). 덱은 넷: ① 떨어지는 조건(4 m/s·50 g) ② 떨어지지 않는 조건(2.5 m/s·50 g) ③ ①에서 속도 항을 끈 것 ④ ①에서 구멍만 사각 25×25로 바꾼 것(고리 요소의 영향, §14 #8).
+**확인 덱** `tools/tape_impact_decks.py deck|compare`(`tools/tape_static_decks.py`와 같은 틀: `check.json`, 종료 코드 0·1·2, 프로그램의 `OutputMapping`으로 읽음). 덱은 넷: 기본 예 테이프로 ① 떨어지는 조건(4 m/s·50 g) ② 떨어지지 않는 조건(1 m/s·50 g) ③ ①에서 속도 항을 끈 것 ④ ①에서 구멍만 사각 25×25로 바꾼 것(고리 요소의 영향, §14 #8).
 
 | 비교 | 기준 |
 | --- | --- |
@@ -279,7 +279,7 @@ class TapeImpactRecipe: RigRecipe와 같은 칸에서 chit → spec             
   - `method_get`·`method_patch`: `METHOD_RULES`에 한 줄. 받침·팁·메쉬의 이름과 한계는 `_rig_rules`·`_rig_limits`를 같이 쓰고 시험기·ID는 잠근다. 지그 판은 `spec.jig_plate.*`, 구멍은 `spec.jig_plate.opening.*`, 시편 위치는 `spec.specimen_offset_*`. 구멍 모양을 바꾸면 그 모양의 치수를 함께 줘야 하고 쓰지 않는 치수는 서버가 비운다. 쓰지 않는 모양의 치수 칸은 응답에서 숨긴다(`MethodRules.if_set`).
   - `case_add`·`case_set`·`model_preview`·`combo_status`·`combo_confirm`: `kind`에 `tape_impact`(확인: 확정·미리보기는 링크 표를 돌아 코드가 그대로고 설명 글만 는다). `fit_advise`: 고속 케이스의 `start_values`(판정·주의)와 속도 수준 경고. `project_create` 계열: 템플릿 목록에 하나.
 - **라이브러리**: `TapeImpactLibraryKind`(`subject` "시편", `hidden=("rig.rig_id",)`, 시험기 후크는 `RigLibraryKind`와 같은 방식). 지그 판이 사양에 있으므로 "시험기 + 지그 판·구멍·받침·팁" 조합이 한 레시피로 저장되고, 비교 표에 구멍 모양·치수가 한 줄씩 나온다(확인: `diff_values`). 기본 레시피 `tape_impact_std` 하나는 시험기가 필요하므로 `template`로 만든다. `VALUE_LABELS["tape_impact"]`. 기본 레시피는 7개가 된다.
-- **템플릿** `tape_static_fast`: 시편 `dcb_demo`·`enf_demo`·`frame_demo`, 시험 조건은 §10의 기본값, 대역 시험기, 방법 둘 확정, 케이스 `frame_2`(2 m/s·200 g·1.0e-3 s)·`frame_6`(6 m/s·50 g·6.0e-4 s) — 테이프 속도가 3.5배 달라 속도 수준이 둘이다(4와 6 m/s는 1.4배라 하나). 단계 ① 정적 4변수(지금 `tape_static`과 같음), ② `lock_from` ①, 후보 둘. 데이터는 계산기로 만든 가상 데이터(하중 ±1 %)라 프로필은 `mock_test`다. 진값 T1 0.5·G1C_INF 0.8, 시작값 0.25·0.5, 기준 속도 2 /s. 시험 계산에서 이 시작값으로 두 케이스를 함께 맞추면 두 값 모두 0.3 % 안에서 되찾는다. 기존 템플릿 넷의 파일 바이트는 그대로다.
+- **템플릿** `tape_static_fast`: 시편 `dcb_demo`·`enf_demo`·`frame_demo`, 시험 조건은 §10의 기본값, 대역 시험기, 방법 둘 확정, 케이스 `frame_2`(2 m/s·50 g·1.0e-3 s)·`frame_4`(4 m/s·50 g·6.0e-4 s) — 기본 예 테이프(§7)에서 테이프 속도가 약 540과 1,830 /s로 3.4배 달라 속도 수준이 둘이고 판정도 둘 다 "예"다. 단계 ① 정적 4변수(지금 `tape_static`과 같음), ② `lock_from` ①, 후보 둘. 데이터는 계산기로 만든 가상 데이터(하중 ±1 %)라 프로필은 `mock_test`다. 진값은 기본 예 테이프(T1 0.3·G1C_INF 0.25, 정적 T0 3·G1C 0.15와 전단 S0 6·G2C 0.5), 시작값은 진값의 절반 안팎에서 정하고 되찾는 것을 시험으로 확인한다(전단 값으로 ENF가 "예"가 안 되면 전단 값만 바꾼다). 기존 템플릿 넷의 파일 바이트는 그대로다.
 - **도움말**: `features.yaml`에 `TapeImpactPanel.*`·`TapeImpactEditor.*`·`OpeningFields.*`·프레임 칸, `CouponEditor.kind_buttons.dupont`의 "준비 중" 글 교체. `guide.yaml`의 테이프 절에 "고속 시험(듀폰 지그)" 한 단락: 하중 길, 구멍 모양과 위치 기준, 떨어지지 않은 시험의 뜻, 지그 판 두께, 데이터 자르기. `changelog.yaml`에 "- 추가: 테이프 고속 시험(듀폰 지그, 두께 방향) — …" 한 줄.
 - **CLI**: 종류 선택에 `tape_impact`만 더한다.
 
@@ -301,6 +301,14 @@ class TapeImpactRecipe: RigRecipe와 같은 칸에서 chit → spec             
 | **B5** 등록·도구·배포 | `test_kinds.py`·`recipe_links.py`(등록 줄만, B4 뒤), `agent/**`, `method_fields.py`, `recipe_library_kinds.py`, `builtin.yaml`, `ui/recipe_library_model.py`, `project_templates.py`, `cli.py`, 도움말 yaml 셋, `docs/decisions.md` | B1 ~ B4 | 템플릿 → 바로 실행, 라이브러리 왕복, 도구만으로 끝까지, 호환 스냅숏, 화면 갈무리 |
 
 순서: A0·A1을 함께 → A2·A3을 함께(서로 부르지 않는다) → A4. A5는 A0·A1 뒤에 저장·확정부터 시작하고 실행 시험은 A4 뒤에 마친다. B1·B2·B4를 함께 → B3 → B5.
+
+**A1 ~ A3을 합친 뒤의 보완(2026-12-24)**
+- `DupontSpec`의 칸 순서는 코드가 기준이다(`tip`이 시편 위치보다 앞). `levels`·`notes`는 (계수 이름, 값) 쌍이고 계수 이름은 `ModeLaw`의 것이다.
+- `TAPE_TESTS`는 B5가 등록할 때 넓힌다. 그때까지 고속 시험을 아는 표는 `geometry.FRAME_TESTS`다.
+- 에너지 여유 `ENERGY_MARGIN`(1.5)은 `dupont_calc` 한 곳에만 두고, 추정의 시작값은 둘에서 **셋**으로 늘린다(무작위 78조건 중 1건이 둘에서 틀렸다). 둘 다 A4가 고친다.
+- `dupont_plan.step_issues`(DT2MS 질량 경고)는 A5가, `dupont_case.offset_note`(오프셋이면 계산기가 덜 맞음)는 B4가 부른다.
+- 원형 구멍의 간격 0.5 ~ 1 mm에서는 종횡비가 22까지 나올 수 있다. 막지 않고 메쉬 검사의 안내에 맡긴다.
+- §8.5의 "알루미늄 2 mm는 나뉘지 않는다"의 실제 상관은 0.897로 문턱 바로 아래다. 나뉘지 않는 예는 알루미늄 1.5 mm(0.95)다.
 
 **PR A의 공개 함수**(묶음끼리 부르는 것 전부. 밑줄 함수는 자유. 검사 함수의 반환은 `tuple[Issue, ...]`, 오류로 끝나는 함수는 `MatfitError(issues=…)`)
 ```python
