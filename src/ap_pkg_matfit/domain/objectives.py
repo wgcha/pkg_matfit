@@ -9,7 +9,7 @@ import numpy as np
 
 from . import units as U
 from .curves import (
-    ABSORBED_ENERGY, AxisKind, CurveSeries, FailureRule, FlexureGeometry, absorbed_energy, impact_features,
+    ABSORBED_ENERGY, AxisKind, CurveSeries, FailureRule, FlexureGeometry, absorbed_energy, crop, impact_features,
     metric_summary, feature_value, onset_shift_s, overlap_range, pulse_incomplete, resample_common, shift_time,
 )
 from .errors import ErrorCode, MatfitError
@@ -45,6 +45,9 @@ class ObjectiveSpec:
     time_align: Literal["none", "onset"] = field(default="none", metadata={OMIT_DEFAULT: True})
     onset_fraction: float = field(default=0.05, metadata={OMIT_DEFAULT: True})
     onset_force_n: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    # 견주는 구간. "full" = 해석 곡선 전체에서 지표를 구한다. "observed" = 시험 데이터가 있는 시간까지만 견주고 R²도 데이터의 점
+    # 수로 본다: 해석은 데이터보다 길게 풀어 하중이 남은 채 끝난 데이터에서는 충격량이 어긋난다.
+    compare_range: Literal["full", "observed"] = field(default="full", metadata={OMIT_DEFAULT: True})
 
     def __post_init__(self) -> None:
         bad = []
@@ -52,6 +55,8 @@ class ObjectiveSpec:
             bad.append(f"time_align은 none 또는 onset: {self.time_align!r}")
         if self.time_align == "onset" and self.curve != "force_time":
             bad.append("time_align onset은 force_time 곡선에서만 쓴다")
+        if self.compare_range not in ("full", "observed"):
+            bad.append(f"compare_range는 full 또는 observed: {self.compare_range!r}")
         if not (isinstance(self.onset_fraction, (int, float)) and 0.0 < self.onset_fraction < 1.0):
             bad.append(f"onset_fraction은 0과 1 사이: {self.onset_fraction!r}")
         f = self.onset_force_n
@@ -126,11 +131,11 @@ def _absorbed_energies(obs, sim, min_fraction: float) -> tuple[float | None, flo
     return (None, None) if rng is None else (absorbed_energy(obs, rng), absorbed_energy(sim, rng))
 
 
-def _r2(obs, sim, min_fraction: float) -> tuple[float | None, str | None]:
+def _r2(obs, sim, min_fraction: float, n_points: int = 201) -> tuple[float | None, str | None]:
     rng = _common_range(obs, sim, min_fraction)
     if rng is None:
         return None, "insufficient_overlap"
-    _, ys = resample_common([obs, sim], 201, rng)
+    _, ys = resample_common([obs, sim], n_points, rng)
     ss_tot = float(((ys[0] - ys[0].mean()) ** 2).sum())
     if ss_tot == 0.0:
         return None, "r2_undefined"
@@ -147,12 +152,18 @@ def evaluate(
         return Evaluation(observed.case_id, (), None, None, "not_evaluated", None, ("OUTPUT_MISSING",))
     notes: list[str] = []
     shift: float | None = None
+    until_data_ends = spec.compare_range == "observed"
     if spec.curve == "force_time":
-        if pulse_incomplete(sim_curve):
-            notes.append("sim_pulse_incomplete")       # 해석 종료시간 부족: 지표가 하한값, 종료시간을 늘린다
+        incomplete = pulse_incomplete(sim_curve)
         sim_curve, shift = align_simulated(observed.target, sim_curve, spec)
+        if incomplete and not (until_data_ends and sim_curve.x[-1] >= observed.target.x[-1]):
+            notes.append("sim_pulse_incomplete")       # 해석 종료시간 부족: 지표가 하한값, 종료시간을 늘린다
         if spec.time_align == "onset" and shift is None:
             notes.append("onset_not_found")
+    r2_points = 201
+    if until_data_ends:
+        sim_curve = crop(sim_curve, observed.target.x[0], observed.target.x[-1])
+        r2_points = max(r2_points, int(observed.target.x.size))
     obs_s, obs_i = _features(observed.target, spec, geom)
     sim_s, sim_i = _features(sim_curve, spec, geom)
     results: list[MetricResult] = []
@@ -168,7 +179,7 @@ def evaluate(
         rel = 100.0 * abs(s - o) / abs(o)
         verdict = "challenge_pass" if rel <= m.challenge_pct + 1e-9 else "pass" if rel <= m.required_pct + 1e-9 else "fail"
         results.append(MetricResult(m.name, unit, o, s, rel, verdict))  # type: ignore[arg-type]
-    r2, r2_note = _r2(observed.target, sim_curve, spec.min_overlap_fraction)
+    r2, r2_note = _r2(observed.target, sim_curve, spec.min_overlap_fraction, r2_points)
     if r2_note:
         notes.append(r2_note)
     fmatch = None

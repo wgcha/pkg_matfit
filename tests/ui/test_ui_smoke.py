@@ -178,6 +178,7 @@ def test_event_loop_stays_responsive_while_polling(make_window, project, pump):
     app = project.app()
     win = make_window(app)
     rid = submit_auto(win, project.recipe_path)
+    pump(lambda: False, 0.1)                            # 창과 5번 탭을 처음 그리는 시간은 빼고, 실행 상태를 받는 동안만 잰다
     run_worker_thread(app)
     gaps, last = [], [time.monotonic()]
 

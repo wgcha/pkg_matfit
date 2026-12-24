@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Literal, Mapping, Protocol, Seq
 
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.curves import CurveSeries
+from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode
 from ap_pkg_matfit.domain.geometry import Geometry
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash
@@ -792,6 +793,9 @@ class RigKeywordIO(Protocol):
     def write_model(self, recipe: RigRecipe, mesh: MeshResult,
                     mid_map: tuple[tuple[str, int], ...]) -> bytes: ...
     # 단계 9: 가져온 패키지 레시피는 `write_model(..., package_source=원본 .k 바이트)`로 부른다(구현체 선택 인자).
+
+    def write_dupont(self, recipe: TapeImpactRecipe, mesh: MeshResult,
+                     mid_map: tuple[tuple[str, int], ...]) -> bytes: ...     # 테이프 고속 시험의 model.k
 
 
 class PackageKeywordIO(Protocol):

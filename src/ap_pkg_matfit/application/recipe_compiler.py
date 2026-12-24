@@ -9,6 +9,7 @@ from typing import Any, Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
+from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import BLOCK_BEND_TESTS_MSG, PackageSpec, mixed_plan_text, package_test_issue
@@ -35,6 +36,7 @@ from .project_service import (
     EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts, load_observation,
 )
 from .bend_recipes import BLOCK_BEND_WARNING  # noqa: F401 - 예전 경로(recipe_compiler.BLOCK_BEND_WARNING) 유지
+from .evaluations import material_rate, stage_rate
 from .recipe_combos import check_combo_compile, linked_combo
 from .recipe_links import (
     RECIPE_LINKS, CompileScope, LinkEnv, SnapshotKey, link_for, plan_link_snapshots, plan_order, snapshot_key,
@@ -48,6 +50,8 @@ BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`, 한 시험 안에서
 # 서로 견줄 수 없는 케이스가 있으면 묶음마다 `role.<test_id>/<묶음>` — `RecipeLink.rank_group`)
 ROLE_SET_PREFIX = "role."
+# 테이프의 속도 계수 → 함께 있어야 하는 기준 변형률 속도(없으면 후보마다 재료를 만들지 못한다)
+REFERENCE_RATES = {"coh_t1": "coh_edot_t", "coh_g1c_inf": "coh_edot_g1"}
 # 역할 기반 검증의 비교 지표는 시험 종류별(TestKind.role_metric: 굽힘 최대 하중, 충격 최대 힘). 높을수록 우세, 동률 허용 3 %.
 
 
@@ -161,6 +165,8 @@ class RunPlan:
     knowledge: KnowledgeBasis | None = field(default=None, metadata={OMIT_DEFAULT: True})
     # 테이프 시험 레시피 연결("tape") 케이스의 확정본(단계 27c, recipe_hash 정렬). 없으면 해시에서 빠진다.
     tape_recipes: tuple[TapeRecipe, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 테이프 고속 시험 레시피 연결("tape_impact") 케이스의 확정본(단계 28, recipe_hash 정렬). 없으면 해시에서 빠진다.
+    tape_impact_recipes: tuple[TapeImpactRecipe, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     def plan_hash(self) -> str:
         return content_hash(self)
@@ -188,6 +194,27 @@ def _single_code(issues: Sequence[Issue]) -> ErrorCode:
 
 
 BASELINE_OUT_OF_LIMIT = "기준값이 물리 한계 밖 — 이 값으로는 결과를 확정·승인할 수 없습니다"
+
+
+# 듀폰 프레임의 재료에서 비어 있으면 모델을 만들 수 없는 값
+_FRAME_PANEL = {"static_e": "탄성계수가", "nu": "푸아송비가", "rho": "밀도가"}
+_FRAME_TAPE = {**_FRAME_PANEL, "coh_t0": "수직 강도가", "coh_s0": "전단 강도가", "coh_g1c": "파괴에너지 I이",
+               "coh_g2c": "파괴에너지 II가", "coh_edot_t": "강도의 기준 변형률 속도가",
+               "coh_edot_g1": "파괴에너지의 기준 변형률 속도가"}
+
+
+def _empty_text(package: PackageSpec, key: str) -> str | None:
+    """테이프 시편 재료의 빈 기준값 `<재료>.<이름>`을 채우라는 글. 이 시편이 꼭 필요로 하는 값이 아니면 None."""
+    if package.tape is not None:
+        return empty_value_text(package.tape, key)
+    if package.frame is None:
+        return None
+    material, _, name = key.partition(".")
+    for who, own, names in (("테이프", package.frame.tape_material, _FRAME_TAPE),
+                            ("창판", package.frame.panel_material, _FRAME_PANEL)):
+        if material == own and name in names:
+            return f"{who} 재료의 {names[name]} 비어 있습니다 — 시편 설계 탭에서 넣으세요"
+    return None
 
 
 def _restrict(basis: KnowledgeBasis | None, materials: Sequence[str]) -> KnowledgeBasis | None:
@@ -334,8 +361,7 @@ class RecipeCompiler:
                 model.resolve(self._project.baseline, modes)
             except MatfitError as e:
                 for i in e.issues or (Issue(e.code, "baseline", e.message),):
-                    empty = empty_value_text(package.tape, i.path) \
-                        if package is not None and package.tape is not None and i.path not in base_keys else None
+                    empty = _empty_text(package, i.path) if package is not None and i.path not in base_keys else None
                     bad(f"baseline.{i.path}", empty or i.message, i.code)
 
         def material_fields(rate: str) -> dict[str, dict[str, float]] | None:
@@ -355,7 +381,7 @@ class RecipeCompiler:
                 bad(path, f"알 수 없는 케이스: {cid}")
             return c
 
-        def check_case(c: CaseSpec, path: str, test_ref: str | None) -> None:
+        def check_case(c: CaseSpec, path: str, test_ref: str | None, rate: str | None = None) -> None:
             if test_ref is not None and c.test_id != test_ref:
                 bad(path, f"케이스 시험 {c.test_id} != 단계 시험 {test_ref}")
             if c.test_id not in reg.refs("test"):
@@ -387,7 +413,7 @@ class RecipeCompiler:
             if link is not None and c.case_id not in link_checked:
                 # 시험 레시피 연결 검사(연결 종류별 어댑터: 굽힘 형상·레시피, 시험기 레시피·메쉬 등)
                 link_checked.add(c.case_id)
-                snap = link.check_compile(scope, c, path)
+                snap = link.check_compile(replace(scope, rate=rate or material_rate(c.test_id)), c, path)
                 if snap is not None and link.plan_field:
                     link_snaps.setdefault(link.kind, {})[snapshot_key(snap)] = snap
                 check_combo_compile(scope, link, c, combo, spec_pkg)   # 조합 PKG·조건 일치(단계 18)
@@ -453,7 +479,8 @@ class RecipeCompiler:
                 if c.role == "validation" and mode == "recipe":
                     warn(f"{path}.cases[{ci}]", f"케이스 {cid}는 검증 역할인데 피팅 단계 {st.id}에 들어 있어 피팅에 "
                                                 f"쓰인다(3. 시험 케이스·데이터 탭에서 역할을 피팅으로 바꾸거나 단계에서 빼세요)")
-                check_case(c, f"{path}.cases[{ci}]", st.test)
+                check_case(c, f"{path}.cases[{ci}]", st.test,
+                           stage_rate(c.test_id, st.lock_from) if mode == "recipe" else None)
                 if mode == "recipe":
                     ref = observation_ref(c, f"{path}.cases[{ci}]")
                     if ref is not None:
@@ -557,6 +584,15 @@ class RecipeCompiler:
                 for k, why in fit_key_conflicts(model, self._project.baseline, mode_of, st.material_keys,
                                                 probe).items():
                     bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
+            test_kind = TEST_KINDS.get(st.test)
+            for k in st.material_keys:
+                mat, _, name = k.partition(".")
+                ref_rate = REFERENCE_RATES.get(name)
+                if ref_rate is not None and f"{mat}.{ref_rate}" not in base_keys:
+                    bad(f"{path}.material_keys", f"{k}를 찾으려면 기준 변형률 속도 {mat}.{ref_rate}가 있어야 합니다 — "
+                                                 "재료 값에 넣으세요")
+                if test_kind is not None and name in test_kind.unseen_keys:
+                    bad(f"{path}.material_keys", f"{k}: {test_kind.unseen_reason}")
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
                                  tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources),
                                  tuple(kinds) if any(kinds) else (), tuple(limited) if any(limited) else (),

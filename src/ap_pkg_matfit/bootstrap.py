@@ -42,6 +42,7 @@ from ap_pkg_matfit.application.rig_recipes import RIG_LINK, RigRecipeService
 from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, default_library_root
 from ap_pkg_matfit.application.run_reader import RunReader
 from ap_pkg_matfit.application.run_service import RunService
+from ap_pkg_matfit.application.tape_impact_recipes import TAPE_IMPACT_LINK, TapeImpactRecipeService
 from ap_pkg_matfit.application.tape_recipes import TAPE_LINK, TapeRecipeService
 from ap_pkg_matfit.application.verify_service import VerifyService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
@@ -91,6 +92,7 @@ from ap_pkg_matfit.plugins.optimizers.lhs_search import LhsSearchFactory
 from ap_pkg_matfit.plugins.test_types.chit_impact import ChitImpact
 from ap_pkg_matfit.plugins.test_types.compact_impact import CompactImpact
 from ap_pkg_matfit.plugins.test_types.four_point import FourPointBending
+from ap_pkg_matfit.plugins.test_types.tape_impact import TapeImpact
 from ap_pkg_matfit.plugins.test_types.tape_static import TapeStatic
 from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.plugins.test_types.three_point import ThreePointBending
@@ -172,6 +174,8 @@ def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, c
     reg = Registry()
     for t in (ThreePointBending(), FourPointBending(), CompactImpact(), ChitImpact(), TapeStatic()):
         _register_test(reg, t)
+    if TEST_KINDS.get(TapeImpact.test_ref) is not None:         # 설명서가 켜졌을 때만(단계 28 B5가 내장 목록에 넣는다)
+        _register_test(reg, TapeImpact())
     reg.register("material", PlasticErosion.model_ref, PlasticErosion())
     reg.register("optimizer", LhsSearchFactory.optimizer_ref, LhsSearchFactory())
     reg.register("optimizer", AdaptiveLhsFactory.optimizer_ref, AdaptiveLhsFactory())
@@ -278,7 +282,9 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     projects.attach_chit(rigs, rig_recipes, STANDIN_RIG)   # 템플릿 chit_impact용
     # 시험 레시피 연결 종류 → 확정 서비스(컴파일 검사·S9 파생·재확정 상태가 쓴다)
     tape_recipes = TapeRecipeService(files, projects)
-    links = RecipeLinkService(files, registry, projects, {RIG_LINK.kind: rig_recipes, TAPE_LINK.kind: tape_recipes})
+    tape_impact_recipes = TapeImpactRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
+    links = RecipeLinkService(files, registry, projects, {RIG_LINK.kind: rig_recipes, TAPE_LINK.kind: tape_recipes,
+                                                          TAPE_IMPACT_LINK.kind: tape_impact_recipes})
     projects.attach_methods_for(links.methods_for)          # 시편 삭제: 대상으로 켠 시험 레시피가 있으면 거절
     projects.attach_recipe_pruner(prune_case_refs)          # 케이스 삭제 → 레시피 단계 참조 정리
     projects.attach_recipe_joiner(join_case_refs)           # 케이스 추가 → 같은 시험의 피팅 단계에 넣기
@@ -299,6 +305,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     # 시험 레시피 삭제 거절: 끝나지 않은 실행의 동결 계획이 그 확정 스냅샷을 쓰면(worker가 실행 중에 읽는다)
     rig_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(RIG_LINK.plan_field), rid))
     tape_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(TAPE_LINK.plan_field), rid))
+    tape_impact_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(TAPE_IMPACT_LINK.plan_field), rid))
     bend_recipes = BendRecipeService(files, registry, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
     links.attach(BEND_LINK.kind, bend_recipes)
     projects.attach_method_friction(bend_recipes.follow_case_friction)   # 조건 케이스 마찰 → 방법(단계 18 D2, E 전까지)
@@ -567,8 +574,10 @@ def build_v2_check(root: Path, library_root: Path | None = None) -> V2Check:
     rigs = ProjectRigs(files, rig_io, library)
     rig_recipes = RigRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
     projects.attach_chit(rigs, rig_recipes, STANDIN_RIG)
-    links = RecipeLinkService(files, registry, projects, {RIG_LINK.kind: rig_recipes,
-                                                          TAPE_LINK.kind: TapeRecipeService(files, projects)})
+    tape_impact = TapeImpactRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
+    links = RecipeLinkService(files, registry, projects, {
+        RIG_LINK.kind: rig_recipes, TAPE_LINK.kind: TapeRecipeService(files, projects),
+        TAPE_IMPACT_LINK.kind: tape_impact})
     bend = BendRecipeService(files, registry, projects, catalog)
     links.attach(BEND_LINK.kind, bend)
     return V2Check(projects, links, bend, rig_recipes)

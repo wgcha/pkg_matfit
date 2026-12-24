@@ -310,6 +310,7 @@ def _data_import(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         info = ctx.call_info
         if info is not None:
             info.add_created("dataset", obs.dataset_id)
+            info.warnings.extend(f"data_check: {i + 1}. {clip_text(n, 300)}" for i, n in enumerate(ps.last_data_notes))
         if args.get("update_end_time", True):
             try:
                 ps.apply_auto_end_time(cid)
