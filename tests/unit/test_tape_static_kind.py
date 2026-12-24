@@ -17,7 +17,7 @@ from ap_pkg_matfit.domain.tape_coupon import default_coupon
 from ap_pkg_matfit.domain.tape_static import (
     DcbJig, EnfJig, TapeMeshSpec, TapeStaticJig, jig_issues, validate_assembly,
 )
-from ap_pkg_matfit.domain.test_kinds import BUILTIN_TEST_KINDS, TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import BUILTIN_TEST_KINDS, TAPE_IMPACT, TAPE_SHEAR, TAPE_STATIC, TEST_KINDS
 from ap_pkg_matfit.plugins.test_types.tape_static import TapeStatic
 
 PKG = PackageSpec("pkg_a", 14.0, 2.0, (Layer("die", 0.2, "die"),))
@@ -32,7 +32,7 @@ LINKED = CaseSpec("dcb_1", "spec_dcb", TAPE_STATIC.test_id, TAPE_STATIC.default_
 # ---------------------------------------------------------------- 시험과 시편의 짝
 
 def test_coupons_and_tape_tests_only_go_together():
-    assert TAPE_TESTS == (TAPE_STATIC.test_id, TAPE_IMPACT.test_id)
+    assert TAPE_TESTS == (TAPE_STATIC.test_id, TAPE_IMPACT.test_id, TAPE_SHEAR.test_id)
     for coupon in (DCB, ENF):
         assert package_test_issue(coupon, TAPE_STATIC.test_id) is None
         for k in OTHERS:

@@ -444,7 +444,7 @@ class RunReader:
         differs = self._stage_record(run_id, stage, estimate_check.FILE)
         flags = D.merge_flags(flags, (f"ESTIMATE_DIFFERS:{k}" for k in estimate_check.differing_keys(differs)))
         test = TEST_KINDS.get(str(stage.get("test_id")))
-        scope = speed_scope(plan) if sd.kind == "fit" and test is not None and test.rate_by_stage else ""
+        scope = speed_scope(plan, test.test_id) if sd.kind == "fit" and test is not None and test.rate_by_stage else ""
         flags = D.merge_flags(flags, (SINGLE_SPEED,) if scope else ())
         gate = None
         if sd.gate is not None:

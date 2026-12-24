@@ -5,7 +5,7 @@
 다시 만든다. 시험 종류 설명서의 `TestKind.recipe_link`(예: "bend"·"rig")가 어댑터를 고르고, 컴파일러·평가·발행·
 설계안 비교·프로젝트 서비스·3번 레시피 상태 열·4번 재확정 경고는 시험 ID로 분기하지 않고 이 등록부를 읽는다.
 
-케이스 저장 칸은 연결 종류마다 그대로다(굽힘 `bend_recipe_*`, 시험기·테이프 정적·테이프 고속 `test_recipe_*`): 어댑터가 자기 칸을 읽고 쓴다.
+케이스 저장 칸은 연결 종류마다 그대로다(굽힘 `bend_recipe_*`, 시험기·테이프 정적·테이프 고속·고속 전단 `test_recipe_*`): 어댑터가 자기 칸을 읽고 쓴다.
 기본 어댑터는 `bend_recipes.BendRecipeLink`·`rig_recipes.RigRecipeLink`·`tape_recipes.TapeRecipeLink`·
 `tape_impact_recipes.TapeImpactRecipeLink`(처음 조회할 때 등록).
 계약: docs/contracts/test-kind.md §5

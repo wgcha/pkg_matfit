@@ -1,0 +1,199 @@
+"""테이프 고속 전단 시험(세운 듀폰 지그)의 시험 조건 검사, 시편 + 조건 검사, 조립 형상(계약 stage30-tape-shear §2·§5). 순수 계산, IO 없음.
+
+치수의 범위, 구멍 둘레, 구멍 ~ 테이프, 테이프 ~ 지그 판, 요소 수는 노멀(`dupont_geometry`)의 검사를 함께 쓴다. 속도와 끝 시간을 알아야
+볼 수 있는 경고는 `dupont_shear_case`가 한다.
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from .chit_geometry import _mount_part, assembly_origin
+from .chit_spec import TipPart
+from .dupont_geometry import (
+    MIN_SEAT_MM, _errors, _Found, _on_stage, _rim_issues, _seat_over, _seat_reach, _size_issues, _stage_box, _strip_issues,
+    _supports_apart, _tape_gap_issues, _tape_on_plate, _value_issues,
+)
+from .dupont_shear_spec import ShearAssembly
+from .dupont_spec import Box, DupontSpec
+from .errors import ErrorCode, Issue, MatfitError
+from .rig import RigConfig, RigPart
+from .tape_frame import TapeFrame, validate_frame
+
+_TOL = 1e-9
+_SUPPORT_SIZES = (("thickness_mm", "받침 높이"), ("width_mm", "받침 폭"), ("length_mm", "받침 깊이"),
+                  ("span_mm", "받침 중심 간격"))
+
+
+# ---------------------------------------------------------------- 시험 조건
+
+def _shear_values(spec: DupontSpec) -> list[Issue]:
+    """칸 하나씩의 범위(노멀과 같다)와, 자료형은 같지만 이 시험이 한 가지 값만 받는 칸."""
+    out = _Found()
+    out.items += _value_issues(spec, _SUPPORT_SIZES)
+    bad = {i.path for i in out.items}
+    for path, what, v in (("supports.offset_b_mm", "받침 위치 b", spec.supports.offset_b_mm),
+                          ("tip.offset_b_mm", "팁 위치 b", spec.tip.offset_b_mm)):
+        if v != 0 and f"spec.{path}" not in bad:
+            out.bad(path, f"{what} 값이 {v:.6g} mm입니다. 전단 시험에서는 팁이 창판 두께의 가운데를 때리게 앞뒤 자리를 정하므로 0으로 "
+                          "두세요")
+    if spec.contacts.board == "automatic":
+        out.bad("contacts.board", "전단 시험의 지그 판은 받침 앞면에 고정합니다. 지그 판과 받침을 tied(붙임)로 하세요")
+    if spec.tip.material.material != "rigid" and "spec.tip.material.material" not in bad:
+        out.bad("tip.material.material", f"팁 재질이 {spec.tip.material.material}입니다. 전단 시험에서는 탄성 팁이 옆으로 기울 수 "
+                                         "있으니 rigid(강체)로 하세요")
+    return out.items
+
+
+def _shear_layout(spec: DupontSpec) -> list[Issue]:
+    """시편 없이 볼 수 있는 치수 사이의 관계. 값은 모두 범위 안이어야 한다."""
+    out = _Found()
+    s, p = spec.supports, spec.jig_plate
+    if not _supports_apart(out, spec):
+        return out.items
+    _rim_issues(out, spec)
+    over = _seat_reach(out, spec)
+    low, high = _plate_height(spec)
+    if low < -_TOL:
+        out.bad("jig_plate.offset_b_mm", f"지그 판 아랫변이 스테이지보다 {-low:.4g} mm 아래입니다. 판을 올리거나 판의 세로를 줄이세요")
+    if min(high, s.thickness_mm) - max(low, 0.0) < MIN_SEAT_MM - _TOL:
+        out.bad("jig_plate.offset_b_mm", f"지그 판(높이 {low:.6g} ~ {high:.6g} mm)이 받침(높이 {s.thickness_mm:.6g} mm)에 "
+                                         f"{MIN_SEAT_MM:g} mm 이상 닿지 않습니다. 판을 내리거나 받침을 높이세요")
+    _seat_over(out, over)
+    _strip_issues(out, spec)
+    return out.items
+
+
+def _plate_height(spec: DupontSpec) -> tuple[float, float]:
+    """지그 판의 아랫변과 윗변의 높이(스테이지 윗면에서)."""
+    p = spec.jig_plate
+    middle = float(spec.supports.thickness_mm) / 2.0 + float(p.offset_b_mm)
+    return middle - float(p.size_b_mm) / 2.0, middle + float(p.size_b_mm) / 2.0
+
+
+def spec_issues(spec: DupontSpec) -> tuple[Issue, ...]:
+    """시편 없이 볼 수 있는 시험 조건의 오류·경고(경로 `spec.<칸>`). 치수 사이의 관계는 값이 모두 맞을 때만 본다."""
+    values = _shear_values(spec)
+    return tuple(values if _errors(values) else values + _shear_layout(spec))
+
+
+# ---------------------------------------------------------------- 시편 + 시험 조건
+
+def _panel_height(frame: TapeFrame, spec: DupontSpec) -> tuple[float, float]:
+    """창판의 아랫변과 윗변의 높이."""
+    middle = sum(_plate_height(spec)) / 2.0 + float(spec.specimen_offset_b_mm) + float(frame.panel_shift_b_mm)
+    return middle - float(frame.panel_b_mm) / 2.0, middle + float(frame.panel_b_mm) / 2.0
+
+
+def standout(frame: TapeFrame, spec: DupontSpec) -> float:
+    """지그 위로 나온 높이 mm = 창판 윗변 − 지그 판 윗변. 팁은 이만큼 내려가면 지그에 닿는다."""
+    return _panel_height(frame, spec)[1] - _plate_height(spec)[1]
+
+
+def fall_room(frame: TapeFrame, spec: DupontSpec) -> float:
+    """창판 아랫변에서 스테이지까지의 거리 mm."""
+    return _panel_height(frame, spec)[0]
+
+
+def check(frame: TapeFrame, spec: DupontSpec) -> tuple[Issue, ...]:
+    """시편, 시험 조건, 둘이 만날 때의 오류·경고. 치수 사이의 관계는 시편과 조건의 값이 모두 맞을 때만 본다."""
+    own, values = validate_frame(frame), _shear_values(spec)
+    if _errors(own) or _errors(values):
+        return (*own, *values)
+    return (*own, *values, *_shear_layout(spec), *_shear_joint(frame, spec))
+
+
+def _shear_joint(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
+    out, t = _Found(), spec.tip
+    _tape_gap_issues(out, frame, spec)
+    _tape_on_plate(out, frame, spec)
+    above, room = standout(frame, spec), fall_room(frame, spec)
+    if above <= _TOL:
+        where = f"지그 판보다 {-above:.4g} mm 낮아" if above < -_TOL else "지그 판과 높이가 같아"
+        out.bad("specimen_offset_b_mm", f"창판이 {where} 팁이 지그를 때립니다. 시편이나 창판을 올리세요")
+    if room <= _TOL:
+        low = f"스테이지보다 {-room:.4g} mm 아래입니다" if room < -_TOL else "스테이지에 닿은 채 시작합니다"
+        out.bad("supports.thickness_mm", f"창판 아랫변이 {low}. 받침을 높이거나 시편을 올리세요")
+    if t.diameter_mm < frame.panel_thickness_mm - _TOL:
+        out.bad("tip.diameter_mm", f"팁 지름 {t.diameter_mm:.6g} mm가 창판 두께 {frame.panel_thickness_mm:.6g} mm보다 작아 윗변을 고르게 "
+                                   "누르지 못합니다. 팁 지름을 키우세요")
+    half, away = float(frame.panel_a_mm) / 2.0, abs(float(t.offset_a_mm))
+    if away >= half - _TOL:
+        out.bad("tip.offset_a_mm", f"팁 가운데가 창판 가운데에서 {away:.6g} mm 벗어나 창판(반폭 {half:.6g} mm) 밖에 있습니다. 팁 위치 a를 "
+                                   "줄이세요")
+    elif away + t.diameter_mm / 2.0 > half + _TOL:
+        out.warn("tip.offset_a_mm", f"팁이 창판 옆으로 {away + t.diameter_mm / 2.0 - half:.4g} mm 나갑니다. 팁 위치 a를 줄이거나 창판을 "
+                                    "넓히세요")
+    _size_issues(out, frame, spec)
+    return out.items
+
+
+# ---------------------------------------------------------------- 시험 조건 + 시험기
+
+def _support_front(frame: TapeFrame, spec: DupontSpec) -> float:
+    """받침 앞면의 b. 창판 두께의 가운데가 충격 축(b = 0)에 온다."""
+    return -(float(frame.panel_thickness_mm) / 2.0 + float(frame.tape_thickness_mm) + float(spec.jig_plate.thickness_mm))
+
+
+def mount_issues(config: RigConfig, rig_parts: Sequence[RigPart], spec: DupontSpec, frame: TapeFrame | None = None
+                 ) -> tuple[Issue, ...]:
+    """받침 밑면이 스테이지(장착 파트의 외곽 상자) 위에 있는가. 전혀 겹치지 않으면 오류, 일부만 걸치면 경고. 받침의 앞뒤 자리는 시편
+    두께가 정하므로 `frame`이 있을 때만 본다. `spec`은 `spec_issues`를 통과한 값이어야 한다."""
+    stage = _stage_box(config, rig_parts)
+    if stage is None:
+        return ()
+    out = _Found()
+    out.items += _on_stage(stage, spec.supports, 1.0)
+    if frame is not None:
+        front = _support_front(frame, spec)
+        out_back = float(stage[0][2]) - (front - float(spec.supports.length_mm))
+        if front <= stage[0][2] + _TOL:
+            out.bad("supports.length_mm", f"받침 앞면이 스테이지 뒤쪽 끝보다 {float(stage[0][2]) - front:.4g} mm 뒤에 있어 받침이 스테이지에 "
+                                          "얹히지 않습니다. 지그 판을 얇게 하거나 다른 시험기를 고르세요")
+        elif out_back > _TOL:
+            out.warn("supports.length_mm", f"받침 뒤쪽이 스테이지 밖으로 {out_back:.4g} mm 나갑니다. 깊이를 줄이세요")
+    return tuple(out.items)
+
+
+# ---------------------------------------------------------------- 조립
+
+def _box(n: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> Box:
+    """정준 상자: n과 b는 (낮은 쪽, 높은 쪽), a는 (가운데, 폭)."""
+    middle, half = a[0], float(a[1]) / 2.0
+    return (n[0], middle - half, b[0]), (n[1], middle + half, b[1])
+
+
+def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], frame: TapeFrame, spec: DupontSpec) -> ShearAssembly:
+    """검사 뒤 정준 좌표의 배치를 정한다. 오류가 있으면 INVALID_INPUT(issues = 오류 목록). 경고는 막지 않는다."""
+    errors = _errors(check(frame, spec)) or _errors(mount_issues(config, rig_parts, spec, frame))
+    if errors:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"테이프 고속 전단 시험의 값을 고쳐야 합니다: {errors[0].message}", issues=errors)
+    s, p, t = spec.supports, spec.jig_plate, spec.tip
+    panel_n, plate_n = _panel_height(frame, spec), _plate_height(spec)
+    middle_n = sum(plate_n) / 2.0
+    base_a = float(s.offset_a_mm)
+    plate_a = base_a + float(p.offset_a_mm)
+    specimen_a, specimen_n = plate_a + float(spec.specimen_offset_a_mm), middle_n + float(spec.specimen_offset_b_mm)
+    # 앞뒤 자리: 창판 두께의 가운데(0)에서 거꾸로 테이프 → 지그 판 → 받침 앞면
+    panel_b = float(frame.panel_thickness_mm) / 2.0
+    tape_front, front = -panel_b, _support_front(frame, spec)
+    tape_back = tape_front - float(frame.tape_thickness_mm)
+    half, w = float(s.span_mm) / 2.0, 2.0 * float(frame.tape_width_mm)
+
+    def tape(cut: float) -> Box:
+        side = (float(frame.tape_b_mm) - cut) / 2.0
+        return _box((specimen_n - side, specimen_n + side), (specimen_a, frame.tape_a_mm - cut), (tape_back, tape_front))
+
+    def support(at: float) -> Box:
+        return _box((0.0, float(s.thickness_mm)), (base_a + at, s.width_mm), (front - float(s.length_mm), front))
+
+    return ShearAssembly(
+        axis=config.interface.impact_axis, origin=assembly_origin(config, _mount_part(config, rig_parts)), frame=frame,
+        spec=spec, supports=(support(-half), support(half)),
+        plate=_box(plate_n, (plate_a, p.size_a_mm), (front, tape_back)),
+        hole_center=(plate_a + float(p.opening.offset_a_mm), middle_n + float(p.opening.offset_b_mm)),
+        tape_outer=tape(0.0), tape_inner=tape(w), panel=_box(panel_n, (specimen_a, frame.panel_a_mm), (tape_front, panel_b)),
+        tip=TipPart(panel_n[1] + float(t.initial_gap_mm), specimen_a + float(t.offset_a_mm), 0.0, float(t.diameter_mm),
+                    float(t.length_mm), None if t.cap_radius_mm is None else float(t.cap_radius_mm)))
+
+
+__all__ = ["build_assembly", "check", "fall_room", "mount_issues", "spec_issues", "standout"]

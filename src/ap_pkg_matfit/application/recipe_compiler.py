@@ -9,11 +9,12 @@ from typing import Any, Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
+from ap_pkg_matfit.domain.dupont_shear_spec import TapeShearRecipe
 from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import (
-    BLOCK_BEND_TESTS_MSG, FRAME_TEST, PackageSpec, mixed_plan_text, package_test_issue, tape_material_of,
+    BLOCK_BEND_TESTS_MSG, FRAME_TESTS, PackageSpec, mixed_plan_text, package_test_issue, tape_material_of,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
@@ -31,7 +32,7 @@ from ap_pkg_matfit.domain.search_bounds import check_bounds, limit_side, model_l
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tape_case import empty_value_text
-from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from . import dupont_fit
 from .material_card_library import CardEntry, read_project_card
@@ -47,7 +48,7 @@ from .recipe_links import (
 )
 from .registry import Registry
 from .speed_plan import not_faster, speeds_text
-from .speed_scope import one_speed_kinds, used_speeds
+from .speed_scope import REFERENCE_RATES, FitStage, one_speed_kinds, unused_rates, used_speeds
 from .tape_recipes import TapeRecipe
 from .compression_recipes import CompressionRecipe
 
@@ -57,8 +58,6 @@ BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`, 한 시험 안에서
 # 서로 견줄 수 없는 케이스가 있으면 묶음마다 `role.<test_id>/<묶음>` — `RecipeLink.rank_group`)
 ROLE_SET_PREFIX = "role."
-# 테이프의 속도 계수 → 함께 있어야 하는 기준 변형률 속도(없으면 후보마다 재료를 만들지 못한다)
-REFERENCE_RATES = {"coh_t1": "coh_edot_t", "coh_g1c_inf": "coh_edot_g1"}
 # 이 단계에서 찾을 수 없는 변수의 종류(`ParameterSpec.role`) → 까닭과 고칠 법. 단계는 확정값을 받으면 dynamic, 아니면 static만 찾는다
 _WRONG_ROLE = {
     "static": "정적 시험으로 정하는 값이라 앞 단계의 확정값을 받는 이 단계에서는 찾을 수 없습니다 — 찾을 변수에서 빼고, 필요하면 앞의 "
@@ -181,6 +180,8 @@ class RunPlan:
     tape_recipes: tuple[TapeRecipe, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
     # 테이프 고속 시험 레시피 연결("tape_impact") 케이스의 확정본(단계 28, recipe_hash 정렬). 없으면 해시에서 빠진다.
     tape_impact_recipes: tuple[TapeImpactRecipe, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 테이프 고속 전단 시험 레시피 연결("tape_shear") 케이스의 확정본(단계 30, recipe_hash 정렬). 없으면 해시에서 빠진다.
+    tape_shear_recipes: tuple[TapeShearRecipe, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
     # 압축 시험 레시피 연결("compression") 케이스의 확정본(단계 29, recipe_hash 정렬). 없으면 해시에서 빠진다.
     compression_recipes: tuple[CompressionRecipe, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
@@ -219,9 +220,9 @@ def _empty_text(package: PackageSpec, key: str) -> str | None:
     return None if package.frame is None else dupont_fit.empty_value_text(package.frame, key)
 
 
-def _one_speed(recipe: RecipeSpec) -> tuple[TestKind, ...]:
-    """한 속도 계획이면 그 시험의 설명서(`speed_scope.one_speed_kinds`), 아니면 빈 튜플."""
-    return one_speed_kinds((st.test, st.lock_from) for st in recipe.stages)
+def _fit_stages(recipe: RecipeSpec) -> list[FitStage]:
+    """한 속도 시험을 가리는 데 쓰는 단계의 칸(`speed_scope`)."""
+    return [(st.test, st.lock_from, st.material_keys) for st in recipe.stages]
 
 
 def _static_rivals(recipe: RecipeSpec, stage: StageSpec) -> tuple[str, ...]:
@@ -329,15 +330,10 @@ class RecipeCompiler:
 
     def _with_plan_rates(self, recipe: RecipeSpec, materials: Sequence[str], bad: Callable[[str, str], None],
                          warn: Callable[[str, str], None]) -> ProjectManifest:
-        """이 계획이 쓰는 속도 값으로 바꾼 프로젝트(계약 stage28-tape-impact §9.1). 한 속도 계획이면 재료 표의 속도 값을 빼고, 같은 시험의
-        느린 단계가 넘긴 정적 값에 속도 항을 더하는 계획이면 기준 속도를 그 단계의 속도로 바꾼다(그 단계보다 빠르지 않은 케이스는
-        알린다). 다른 계획은 그대로."""
+        """이 계획이 쓰는 속도 값으로 바꾼 프로젝트(계약 stage28-tape-impact §9.1, stage30-tape-shear §7). 같은 시험의 느린 단계가 넘긴
+        정적 값에 속도 항을 더하는 단계가 있으면 기준 속도를 그 느린 단계의 속도로 바꾸고(그 단계보다 빠르지 않은 케이스는 알린다), 한
+        속도 시험이 있으면 재료 표에서 쓰지 않는 속도 값을 뺀다. 다른 계획은 그대로."""
         base = self._project.baseline
-        given = set(base.as_dict())
-        if gone := {f"{m}.{name}": text for k in _one_speed(recipe) for name, text in zip(k.rate_params, k.rate_labels, strict=True)
-                    for m in materials if f"{m}.{name}" in given}:
-            warn("baseline", f"한 속도 카드라서 재료 표의 속도 값({', '.join(dict.fromkeys(gone.values()))})은 쓰지 않습니다")
-            base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
         for st in recipe.stages:
             kind, link, out = TEST_KINDS.get(st.test), link_for(st.test), f"{st.id}.{dict(st.outputs).get('lock')}"
             rated = [(i, o) for i, o in enumerate(recipe.stages) if o.test == st.test and o.lock_from == out]
@@ -353,6 +349,9 @@ class RecipeCompiler:
                 warn("baseline", f"기준 속도를 저속 단계의 {kind.rate_name} {', '.join(dict.fromkeys(f'{v:g}' for v in changed.values()))} /s로 "
                                  "씁니다" + (f"(재료 표의 값 {table} /s 대신)" if table else ""))
                 base = base.merged(ParameterSet.of(changed))
+        if gone := unused_rates(_fit_stages(recipe), base.as_dict(), materials):
+            warn("baseline", f"한 속도 카드라서 재료 표의 속도 값({', '.join(dict.fromkeys(gone.values()))})은 쓰지 않습니다")
+            base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
         return self._project if base is self._project.baseline else replace(self._project, baseline=base)
 
     def _stage_cases(self, stage: StageSpec) -> list[CaseSpec]:
@@ -602,7 +601,7 @@ class RecipeCompiler:
                     ref = observation_ref(c, f"{path}.cases[{ci}]")
                     if ref is not None:
                         obs.append(ref)
-            if any(k.test_id == st.test for k in _one_speed(recipe)) and "," in (speeds := used_speeds(cases, st.test)):
+            if any(k.test_id == st.test for k in one_speed_kinds(_fit_stages(recipe))) and "," in (speeds := used_speeds(cases, st.test)):
                 warn(f"{path}.cases", f"속도가 다른 곡선({speeds})을 속도 항 없이 함께 맞춥니다. 절충한 값이 나오니 한 속도만 고르거나 "
                                       "속도 항까지를 고르세요")
             # Lock 원천
@@ -707,11 +706,11 @@ class RecipeCompiler:
             test_kind = TEST_KINDS.get(st.test)
             for k in st.material_keys:
                 mat, _, name = k.partition(".")
-                ref_rate = REFERENCE_RATES.get(name)
-                if ref_rate is not None and f"{mat}.{ref_rate}" not in base_keys:
-                    bad(f"{path}.material_keys", f"{k}를 찾으려면 기준 변형률 속도 {mat}.{ref_rate}가 있어야 합니다 — "
+                ref_rates = REFERENCE_RATES.get(name, ())
+                if ref_rates and not any(f"{mat}.{r}" in base_keys for r in ref_rates):
+                    bad(f"{path}.material_keys", f"{k}를 찾으려면 기준 변형률 속도 {mat}.{ref_rates[0]}가 있어야 합니다 — "
                                                  "재료 값에 넣으세요")
-                elif ref_rate is not None and st.test == FRAME_TEST and k not in {*base_keys, *project.manual_bounds()}:
+                elif ref_rates and st.test in FRAME_TESTS and k not in {*base_keys, *project.manual_bounds()}:
                     warn(f"{path}.material_keys", f"{k}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 시편 설계 탭의 "
                                                   "[초기값 추정]으로 먼저 넣으세요")
                 if test_kind is not None and name in test_kind.unseen_keys:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -14,6 +14,7 @@ from .curves import (
 )
 from .errors import ErrorCode, MatfitError
 from .hashing import OMIT_DEFAULT, content_hash
+from .lowpass import lowpass
 from .specimens import ObservationSet
 
 if TYPE_CHECKING:
@@ -48,6 +49,8 @@ class ObjectiveSpec:
     # 견주는 구간. "full" = 해석 곡선 전체에서 지표를 구한다. "observed" = 시험 데이터가 있는 시간까지만 견주고 R²도 데이터의 점
     # 수로 본다: 해석은 데이터보다 길게 풀어 하중이 남은 채 끝난 데이터에서는 충격량이 어긋난다.
     compare_range: Literal["full", "observed"] = field(default="full", metadata={OMIT_DEFAULT: True})
+    # 이 주파수 [Hz] 위의 떨림을 시험·해석 양쪽에서 지운 뒤 지표와 R²을 구한다(0 = 거르지 않음). 시작점은 거르기 전 곡선에서 맞춘다.
+    lowpass_hz: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
     def __post_init__(self) -> None:
         bad = []
@@ -62,6 +65,11 @@ class ObjectiveSpec:
         f = self.onset_force_n
         if f is not None and not (isinstance(f, (int, float)) and math.isfinite(f) and f > 0):
             bad.append(f"onset_force_n은 양수: {f!r}")
+        hz = self.lowpass_hz
+        if not (isinstance(hz, (int, float)) and math.isfinite(hz) and hz >= 0):
+            bad.append(f"lowpass_hz는 0 이상의 수: {hz!r}")
+        elif hz and self.curve != "force_time":
+            bad.append("lowpass_hz는 force_time 곡선에서만 쓴다")
         if bad:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"목적함수 {self.objective_id}: " + "; ".join(bad))
 
@@ -143,6 +151,16 @@ def _r2(obs, sim, min_fraction: float, n_points: int = 201) -> tuple[float | Non
     return 1.0 - ss_res / ss_tot, None
 
 
+def _smoothed(curve: CurveSeries, start: float, cutoff_hz: float) -> CurveSeries:
+    """떨림을 거른 곡선. `start`보다 늦게 시작하는 곡선은 그 앞을 하중 0으로 잇는다: 부딪힌 때부터 시작하는 해석과 그 전부터 잰
+    데이터에서 거르며 앞으로 번진 충격량이 똑같이 세어지게."""
+    x, y = curve.x, curve.y
+    if start < x[0]:
+        count = math.ceil((x[0] - start) * x.size / (x[-1] - x[0]))
+        x, y = np.concatenate((np.linspace(start, x[0], count, endpoint=False), x)), np.concatenate((np.zeros(count), y))
+    return replace(curve, x=x, y=lowpass(x, y, cutoff_hz))
+
+
 def evaluate(
     observed: ObservationSet, simulated: "SimulationResult", spec: ObjectiveSpec,
     geom: FlexureGeometry | None = None,
@@ -164,12 +182,16 @@ def evaluate(
     if until_data_ends:
         sim_curve = crop(sim_curve, observed.target.x[0], observed.target.x[-1])
         r2_points = max(r2_points, int(observed.target.x.size))
-    obs_s, obs_i = _features(observed.target, spec, geom)
+    target = observed.target
+    if spec.lowpass_hz:
+        sim_curve = _smoothed(sim_curve, target.x[0], spec.lowpass_hz)
+        target = _smoothed(target, target.x[0], spec.lowpass_hz)
+    obs_s, obs_i = _features(target, spec, geom)
     sim_s, sim_i = _features(sim_curve, spec, geom)
     results: list[MetricResult] = []
     for m in spec.metrics:
         if m.name == ABSORBED_ENERGY:
-            o, s = _absorbed_energies(observed.target, sim_curve, spec.min_overlap_fraction)
+            o, s = _absorbed_energies(target, sim_curve, spec.min_overlap_fraction)
         else:
             o, s = feature_value(m.name, obs_s, obs_i), feature_value(m.name, sim_s, sim_i)
         unit = _METRIC_UNITS[m.name]
@@ -179,7 +201,7 @@ def evaluate(
         rel = 100.0 * abs(s - o) / abs(o)
         verdict = "challenge_pass" if rel <= m.challenge_pct + 1e-9 else "pass" if rel <= m.required_pct + 1e-9 else "fail"
         results.append(MetricResult(m.name, unit, o, s, rel, verdict))  # type: ignore[arg-type]
-    r2, r2_note = _r2(observed.target, sim_curve, spec.min_overlap_fraction, r2_points)
+    r2, r2_note = _r2(target, sim_curve, spec.min_overlap_fraction, r2_points)
     if r2_note:
         notes.append(r2_note)
     fmatch = None

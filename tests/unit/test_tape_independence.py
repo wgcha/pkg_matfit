@@ -1,4 +1,5 @@
-"""테이프 시험 모듈의 독립성(계약 stage27-tape-static §1, 고속 시험은 stage28-tape-impact §4): 필요한 것만 가져다 쓸 수 있게."""
+"""테이프 시험 모듈의 독립성(계약 stage27-tape-static §1, 고속 시험은 stage28-tape-impact §4, 전단 방향은 stage30-tape-shear §4):
+필요한 것만 가져다 쓸 수 있게."""
 from __future__ import annotations
 
 import sys
@@ -14,13 +15,14 @@ CORE = tuple(f"{DOMAIN}.{m}" for m in (*TAPE, "energy_check"))
 INFRA = (f"{LSDYNA}.tape_deck", f"{LSDYNA}.energies")
 # 고속 시험(듀폰 지그) 모듈 → 이 모듈이 import해도 되는 domain 모듈
 IMPACT = {
-    "opening": ("errors",), "tape_frame": ("errors",), "opening_mesh": ("opening", "tape_stack", "mesh", "errors"),
+    "opening": ("errors",), "tape_frame": ("errors", "hashing"), "opening_mesh": ("opening", "tape_stack", "mesh", "errors"),
     "dupont_plate": ("dupont_spec", "tape_frame", "opening", "errors"), "dupont_calc": ("cohesive", "errors"),
-    "dupont_identify": ("dupont_calc", "cohesive", "tape_identify", "errors")}
+    "dupont_identify": ("dupont_calc", "cohesive", "tape_identify", "lowpass", "errors"), "lowpass": (),
+    "dupont_shear_calc": ("cohesive", "dupont_calc", "errors")}
 
 
 def _is_impact(module: str) -> bool:
-    return module.startswith((f"{DOMAIN}.dupont_", f"{DOMAIN}.opening"))
+    return module.startswith((f"{DOMAIN}.dupont_", f"{DOMAIN}.opening", f"{DOMAIN}.lowpass"))
 
 
 def _imported(module: str) -> set[str]:
@@ -74,6 +76,14 @@ def test_impact_modules_import_only_what_they_need(module):
 def test_the_impact_rig_test_does_not_know_the_dupont_jig():
     """소형충격(`chit_*`)은 어느 층에서도 듀폰 지그를 모른다."""
     v = _violations(lambda m: m.rpartition(".")[2].startswith("chit_"), lambda m, n: ".dupont_" in n)
+    assert not v, v
+
+
+def test_the_other_directions_do_not_know_the_shear_jig():
+    """전단(`dupont_shear_*`)은 노멀의 조각을 가져다 쓰고, 노멀·정적·소형충격은 전단을 모른다."""
+    shear = f"{DOMAIN}.dupont_shear_"
+    others = tuple(f"{DOMAIN}.{x}" for x in ("dupont_", "tape_", "chit_", "opening"))
+    v = _violations(lambda m: m.startswith(others) and not m.startswith(shear), lambda m, n: n.startswith(shear))
     assert not v, v
 
 

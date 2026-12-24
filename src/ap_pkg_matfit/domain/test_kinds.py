@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from .errors import ErrorCode, MatfitError
@@ -63,7 +63,7 @@ class TestKind:
     elastic_jig: bool = False                         # 지그 탄성 재질(support/punch_material) 허용
     impactor: bool = False                            # 충격체 재질 편집 칸
     legacy: bool = False                              # 예전 프로젝트용: 읽기·실행은 그대로, 새 프로젝트·[+ 시험]에서 숨김
-    recipe_link: str | None = None                    # 시험 레시피 연결 종류("bend"|"rig"|"tape"|"tape_impact"): application/recipe_links 어댑터
+    recipe_link: str | None = None                    # 시험 레시피 연결 종류("bend"|"rig"|"tape"|"tape_impact"|"tape_shear"): application/recipe_links 어댑터
     mass_scaling: bool = False                        # 케이스 하중 `dt2ms`(Time step, *CONTROL_TIMESTEP DT2MS)를 덱에 반영
     data_note: str = ""                               # 3번 데이터 등록 자리의 한 줄 안내(빈 글 = 안내 없음)
     rate_by_stage: bool = False                       # 앞 단계 확정값이 없는 피팅 단계는 "static"으로 푼다(stage_rate)
@@ -274,6 +274,19 @@ TAPE_IMPACT = TestKind(
     speed_values=("수직 강도와 파괴 에너지", "속도에 따른 강도·파괴 에너지"), rate_name="테이프 속도",
 )
 
+# 테이프 고속 전단(단계 30, 세운 듀폰 지그). 하중·데이터·속도 고르기의 규칙은 노멀과 같다. 아직 BUILTIN_TEST_KINDS에 없어 화면·도구에는
+# 나오지 않는다(켜는 일은 B3의 마지막 커밋): 시험은 등록·해제 고정 장치로 돌린다.
+TAPE_SHEAR = replace(
+    TAPE_IMPACT, test_id="tape.shear@1", label="테이프 고속 전단", model_tab="tape_shear", model_tab_label="테이프 고속 전단",
+    jig_kind="tape_shear", default_jig="jig.dupont.shear@1", input_panel="tape_shear", recipe_link="tape_shear",
+    load_defaults=(("end_time", 1.0e-3), ("mass", 2.0e-4), ("velocity", 2000.0)),
+    fit_keys=(("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"), ()),
+    objective="tape_shear_v1", gate_profile="tape_shear_qualification_v1",
+    unseen_keys=("coh_t0", "coh_g1c", "coh_t1", "coh_g1c_inf"),
+    unseen_reason="테이프를 옆으로 미는 시험이라 수직 값은 찾을 수 없습니다 — 후보에서 빼세요",
+    speed_values=("전단 강도와 파괴 에너지 II", "속도에 따른 전단 강도·파괴 에너지 II"),
+)
+
 BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC, TAPE_IMPACT)
 
 # 프로그램 전체가 읽는 카탈로그(순서 = 화면 목록 순서). 첫 설명서가 기본 시험이다.
@@ -282,4 +295,4 @@ TEST_KINDS = TestKindCatalog(BUILTIN_TEST_KINDS)
 
 __all__ = ["TestKind", "TestKindCatalog", "TEST_KINDS", "BUILTIN_TEST_KINDS", "EndTimeRule",
            "end_time_by_displacement", "end_time_by_duration",
-           "THREE_POINT", "FOUR_POINT", "COMPACT_IMPACT", "CHIT_IMPACT", "TAPE_STATIC", "TAPE_IMPACT"]
+           "THREE_POINT", "FOUR_POINT", "COMPACT_IMPACT", "CHIT_IMPACT", "TAPE_STATIC", "TAPE_IMPACT", "TAPE_SHEAR"]

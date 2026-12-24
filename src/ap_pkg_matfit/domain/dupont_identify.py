@@ -1,8 +1,8 @@
 """듀폰 지그 고속 시험으로 정할 수 있는 계수 판정과 초기값 추정(계약 stage28-tape-impact §8.5).
 
 계수 이름은 `ModeLaw`의 것이다(재료 파라미터로 옮기는 것은 부르는 쪽): 속도 항을 켜면 `RATED`(고속 강도 기울기·고속 파괴
-에너지), 끄면 `STATIC`(정적 단계의 강도·파괴 에너지)만 본다. 빠른 계산기(`dupont_calc`)만 쓰는 순수 계산이고 난수가 없다.
-판정은 수십 ms, 추정은 1초 안팎 걸린다.
+에너지), 끄면 `STATIC`(정적 단계의 강도·파괴 에너지)만 본다. 빠른 계산기만 쓰는 순수 계산이고 난수가 없다. 판정은 수십 ms, 추정은
+1초 안팎 걸린다. 처음 값은 두께 방향 시험이고, 전단 방향은 `Reading`(계산기, 거르는 주파수, 글)만 바꿔 쓴다.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import numpy as np
 from .cohesive import ModeLaw
 from .dupont_calc import ENERGY_MARGIN, ImpactCase, ImpactCurve, simulate
 from .errors import ErrorCode, MatfitError
+from .lowpass import lowpass
 from .tape_identify import CORR_MAX, REFERENCE_ONLY, RMS_MIN, ParamSense
 
 RATED: tuple[str, ...] = ("strength_rate", "energy_inf")
@@ -37,6 +38,24 @@ LOG_STEP, LOG_LIMIT = 0.03, 0.7    # 로그 공간의 차분 간격, 한 걸음 
 MAX_ROUNDS, MAX_DAMPING_TRIES = 12, 5
 STOP = 1e-4                        # 오차 제곱이 한 걸음에 이 비율보다 적게 줄면 멈춘다
 SPEED_LEVEL = 2.0                  # 테이프 속도가 이 배수 이상 다르면 다른 속도 수준이다
+
+
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """시험 방향마다 다른 것. 계산기는 (케이스, 법칙, rated=)를 받아 `ImpactCurve`를 내고, 케이스는 어느 자료형이든 `area_mm2`·`energy_mj`·
+    `end_time_s`를 갖는다. `lowpass_hz`가 0이 아니면 계산과 데이터를 모두 거른 뒤 견준다."""
+    simulate: Callable[..., ImpactCurve]
+    lowpass_hz: float = 0.0
+    mixed_advice: str = "지그 판을 두껍게 하거나 받침 간격을 줄이세요"     # 두 값이 하중을 같은 모양으로 바꿀 때
+    strength_caution: float = 0.0  # 강도 쪽 민감도가 이보다 작으면 "caution"
+    moved: tuple[str, str] = ("벌어짐", "벌어져")
+
+    def seen(self, time: np.ndarray, force: np.ndarray) -> np.ndarray:
+        """견줄 때 쓰는 하중."""
+        return lowpass(time, force, self.lowpass_hz) if self.lowpass_hz else force
+
+
+NORMAL_READING = Reading(simulate)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,14 +99,15 @@ def _given(law: ModeLaw, rated: bool) -> tuple[str, ...]:
     return names
 
 
-def _slope(case: ImpactCase, law: ModeLaw, name: str, rated: bool, at: np.ndarray, base: np.ndarray) -> np.ndarray:
+def _slope(case: ImpactCase, law: ModeLaw, name: str, rated: bool, at: np.ndarray, base: np.ndarray, how: Reading
+           ) -> np.ndarray:
     """값의 로그 변화 1에 대한 센서 힘의 변화. 법칙이 성립하지 않는 쪽은 반대쪽으로 본다."""
     for change in (CHANGE, -CHANGE):
         try:
-            moved = simulate(case, replace(law, **{name: getattr(law, name) * math.exp(change)}), rated=rated)
+            moved = how.simulate(case, replace(law, **{name: getattr(law, name) * math.exp(change)}), rated=rated)
         except MatfitError:
             continue
-        return (np.interp(at, moved.time, moved.force) - base) / change
+        return (np.interp(at, moved.time, how.seen(moved.time, moved.force)) - base) / change
     return np.zeros_like(base)
 
 
@@ -104,20 +124,24 @@ def _senses(names: tuple[str, ...], slopes: np.ndarray) -> tuple[ParamSense, ...
     return tuple(out)
 
 
-def _level(case: ImpactCase, law: ModeLaw, curve: ImpactCurve, sense: ParamSense, rated: bool) -> tuple[Level, str]:
+def _level(case: ImpactCase, law: ModeLaw, curve: ImpactCurve, sense: ParamSense, rated: bool, how: Reading
+           ) -> tuple[Level, str]:
     """(판정, 까닭과 고칠 것)."""
     name = _LABELS[sense.name]
-    toughness = sense.name in ("energy", "energy_inf")
+    toughness, (moved, moving) = sense.name in ("energy", "energy_inf"), how.moved
     if curve.rate is None:
         return "no", f"{name}: 테이프가 최대 응력에 닿지 않아 정할 수 없습니다. 팁의 속도나 질량을 올리세요"
     if toughness and curve.break_time is None and curve.opening_ratio < BARELY_OPEN:
-        return "no", (f"{name}: 테이프가 떨어지지 않았고 파단 벌어짐의 {100 * curve.opening_ratio:.0f} %까지만 벌어져 정하기 "
+        return "no", (f"{name}: 테이프가 떨어지지 않았고 파단 {moved}의 {100 * curve.opening_ratio:.0f} %까지만 {moving} 정하기 "
                       "어렵습니다. 팁의 속도나 질량을 올리세요")
     if sense.status == "weak":
         return "no", f"{name}: 값을 바꿔도 하중이 거의 변하지 않아 정하기 어렵습니다. 팁의 속도나 질량을 바꾸세요"
     if sense.status == "correlated":
         return "no", (f"{name}: {_LABELS[sense.partner]} 값을 바꿀 때와 하중이 거의 같은 모양으로 변해(상관 {sense.correlation:.2f}) "
-                      "따로 정하기 어렵습니다. 지그 판을 두껍게 하거나 받침 간격을 줄이세요")
+                      f"따로 정하기 어렵습니다. {how.mixed_advice}")
+    if not toughness and sense.rms < how.strength_caution:
+        return "caution", (f"{name}: 값을 바꿔도 거른 하중이 조금만 변해(민감도 {sense.rms:.2f}) 값이 부정확할 수 있습니다. 더 느린 속도의 "
+                           "곡선으로 추정하세요")
     need = law.energy_at(curve.rate if rated else None) * case.area_mm2
     if toughness and case.energy_mj < ENERGY_MARGIN * need:
         return "caution", (f"{name}: 충격 에너지({case.energy_mj:.4g} mJ)가 테이프를 다 떼는 데 드는 에너지({need:.4g} mJ)의 "
@@ -127,15 +151,15 @@ def _level(case: ImpactCase, law: ModeLaw, curve: ImpactCurve, sense: ParamSense
     return "yes", ""
 
 
-def judge(case: ImpactCase, law: ModeLaw, *, rated: bool) -> ImpactJudgement:
+def judge(case: ImpactCase, law: ModeLaw, *, rated: bool, how: Reading = NORMAL_READING) -> ImpactJudgement:
     """이 조건과 재료 값에서 센서 힘–시간 곡선으로 계수마다 정할 수 있는지."""
     names = _given(law, rated)
-    curve = simulate(case, law, rated=rated)
+    curve = how.simulate(case, law, rated=rated)
     at = np.linspace(0.0, case.end_time_s, SAMPLES)
-    base = np.interp(at, curve.time, curve.force)
-    slopes = np.stack([_slope(case, law, n, rated, at, base) for n in names]) / max(float(base.max()), 1e-300)
+    base = np.interp(at, curve.time, how.seen(curve.time, curve.force))
+    slopes = np.stack([_slope(case, law, n, rated, at, base, how) for n in names]) / max(float(base.max()), 1e-300)
     senses = _senses(names, slopes)
-    found = [(s.name, *_level(case, law, curve, s, rated)) for s in senses]
+    found = [(s.name, *_level(case, law, curve, s, rated, how)) for s in senses]
     return ImpactJudgement(curve, senses, tuple((n, level) for n, level, _ in found),
                            tuple((n, why) for n, _, why in found if why))
 
@@ -210,10 +234,10 @@ def _least_squares(residual: Callable[[np.ndarray], np.ndarray | None], x: np.nd
     return x, error
 
 
-def estimate(case: ImpactCase, law: ModeLaw, time: np.ndarray, force: np.ndarray, keys: Sequence[str]
-             ) -> ImpactEstimate:
+def estimate(case: ImpactCase, law: ModeLaw, time: np.ndarray, force: np.ndarray, keys: Sequence[str],
+             how: Reading = NORMAL_READING) -> ImpactEstimate:
     """측정한 센서 힘–시간 곡선에 맞는 `keys`의 값. 나머지 계수는 `law`의 값에 고정한다. `keys`는 `RATED`(속도 항을 켠다)나
-    `STATIC`(끈다) 가운데 한쪽에서 고른다."""
+    `STATIC`(끈다) 가운데 한쪽에서 고른다. 시작점은 거르기 전 곡선에서 맞추고, 데이터의 구간으로 자른 뒤 거른다."""
     rated = set(keys) <= set(RATED)
     if not keys or len(set(keys)) != len(keys) or not (rated or set(keys) <= set(STATIC)):
         raise _invalid(f"맞출 계수는 {'·'.join(RATED)} 또는 {'·'.join(STATIC)} 가운데서 골라야 합니다: {', '.join(keys)}")
@@ -222,17 +246,19 @@ def estimate(case: ImpactCase, law: ModeLaw, time: np.ndarray, force: np.ndarray
             raise _invalid(f"{_LABELS[name]}의 기준 속도가 비어 있습니다 — 시편 설계 탭에서 넣으세요")
     t, f = _measured(time, force, case.end_time_s)
     peak = float(f.max())
+    seen = how.seen(t, f)
+    size = float(seen.max())
 
     def fitted(x: np.ndarray) -> ModeLaw:
         return replace(law, **dict(zip(keys, np.exp(x).tolist())))
 
     def residual(x: np.ndarray) -> np.ndarray | None:        # 하중 차이 ÷ 최대 하중(시작점을 맞춘 뒤)
         try:
-            curve = simulate(case, fitted(x), rated=rated)
+            curve = how.simulate(case, fitted(x), rated=rated)
         except MatfitError:
             return None
         begin = _onset(curve.time, curve.force, ONSET * peak)
-        return None if begin is None else (np.interp(t + begin, curve.time, curve.force) - f) / peak
+        return None if begin is None else (how.seen(t, np.interp(t + begin, curve.time, curve.force)) - seen) / size
 
     # 테이프가 항복하지 않는 출발값은 모두 곡선이 같아 더 고칠 방향이 없다: 오차가 같은 것은 하나만 둔다
     scanned: dict[float, np.ndarray] = {}
@@ -245,7 +271,8 @@ def estimate(case: ImpactCase, law: ModeLaw, time: np.ndarray, force: np.ndarray
     x, error = min((_least_squares(residual, scanned[e]) for e in sorted(scanned)[:TRY_BEST]),
                    key=lambda found: found[1])
     best = fitted(x)
-    return ImpactEstimate(tuple((k, getattr(best, k)) for k in keys), math.sqrt(error), judge(case, best, rated=rated))
+    return ImpactEstimate(tuple((k, getattr(best, k)) for k in keys), math.sqrt(error),
+                          judge(case, best, rated=rated, how=how))
 
 
 # ---------------------------------------------------------------- 속도 수준
@@ -259,4 +286,5 @@ def speed_levels(rates: Iterable[float | None]) -> int:
     return count
 
 
-__all__ = ["BARELY_OPEN", "RATED", "STATIC", "ImpactEstimate", "ImpactJudgement", "estimate", "judge", "speed_levels"]
+__all__ = ["BARELY_OPEN", "NORMAL_READING", "RATED", "STATIC", "ImpactEstimate", "ImpactJudgement", "Reading", "estimate",
+           "judge", "speed_levels"]
