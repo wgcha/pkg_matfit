@@ -537,7 +537,8 @@ class FitAdvisor:
             return adv
         kinds = tuple(fit.coupon_kinds(case_ids).values()) if case_ids else ()
         found, speed = self._senses(fit, case_ids, [a.key for a in adv.keys])
-        notes = {k: n for k, n in combine_senses(found).items() if n.status != "empty"}
+        senses = combine_senses(found)
+        notes = {k: n for k, n in senses.items() if n.status != "empty"}
         why: dict[str, str] = {}
         for a in open_keys:
             note = notes.get(a.key)
@@ -560,8 +561,7 @@ class FitAdvisor:
                                           fixed_value=value, fixed_source=source)
             again[a.key] = new
         told = [f"{c.case_id}: 정할 수 있는 변수를 계산하지 못함 — {c.error}" for c in found if c.error]
-        told += [f"{n.key}: {n.reason}" for n in combine_senses(found).values() if n.status == "empty"]
-        told += [f"{n.key}: {n.caution}" for n in notes.values() if n.caution]
+        told += [f"{n.key}: {n.caution}" for n in senses.values() if n.caution]
         told += dict.fromkeys(t for t in (*(c.remark for c in found), speed) if t)
         return dataclasses.replace(adv, keys=tuple(again.get(a.key, a) for a in adv.keys), notes=(*adv.notes, *told),
                                    flags=I.ordered_flags((*adv.flags, *(("TAPE_CURVES",) if notes else ()))))

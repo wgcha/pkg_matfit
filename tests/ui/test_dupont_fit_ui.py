@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 from PySide6.QtCore import Qt
 
-from ap_pkg_matfit.application.dupont_fit import EMPTY
+from ap_pkg_matfit.application.dupont_fit import BARELY, EMPTY
 from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC
 from ap_pkg_matfit.ui.fit_keys import seen_options
 from ap_pkg_matfit.ui.pages.coupon_editor import FRAME as DUPONT
@@ -54,6 +54,10 @@ def _greyed(dlg, key):
     """두께 방향으로만 당기는 시험이라 고를 수 없는 전단 값인가."""
     row = _row(dlg, key)
     return not row.flags() & Qt.ItemIsEnabled and "두께 방향" in row.text()
+
+
+def _has(label, text):
+    assert text in label.text(), label.text()
 
 
 def _packages(dlg):
@@ -115,6 +119,7 @@ def test_an_energy_near_the_limit_keeps_its_check_with_a_caution(pick):
 def test_empty_rate_values_point_to_the_estimate(pick):
     _page, dlg = pick(1, baseline={k: v for k, v in GROWS.items() if k not in RATE_KEYS})
     assert EMPTY in _row(dlg, "tape.coh_t1").text()
+    assert set(dlg.checked_keys()) == set(RATE_KEYS) and not dlg.warn.isVisibleTo(dlg)      # 정하기 어려운 것이 아니라 빈 것이다
 
 
 def test_only_the_impact_test_hides_values(project):
@@ -163,12 +168,27 @@ def test_apply_puts_the_rate_values_and_save_keeps_them(screen):
     assert base["tape.coh_g1c_inf"] < base["tape.coh_g1c"]
 
 
-def test_empty_static_values_come_from_the_slowest_case(screen):
+def test_static_values_that_are_still_defaults_are_told_and_can_be_found(screen):
+    """재료 표는 빈 정적 값을 기본값으로 채워 보인다: 고정한 값이 기본값임을 알리고, 칸을 비우면 가장 느린 케이스로 찾는다."""
     s = screen(truth=GROWS, drop=(*STATIC_KEYS, *RATE_KEYS))
+    s.estimate(lambda dlg: _has(dlg.measure, "수직 강도·파괴에너지 I 칸이 아직 기본값입니다"))
+    for name in ("coh_t0", "coh_g1c"):
+        s.table.set_value("tape", name, "")
 
     def look(dlg):
-        assert {v.key for v in dlg._rows} == set(STATIC_KEYS)
+        assert {v.key for v in dlg._rows} == set(STATIC_KEYS) and "기본값" not in dlg.measure.text()
         assert "가장 느린 케이스 imp_2로" in dlg.notes.text()
+    s.estimate(look)
+
+
+def test_a_long_reason_is_shown_in_full(screen, pump):
+    s = screen(truth={**GROWS, "tape.coh_t1": 2.1})
+
+    def look(dlg):
+        assert s.cells(dlg, "tape.coh_t1")[C_FIT] == f"주의 — {BARELY}"
+        assert pump(lambda: dlg.table.rowHeight(0) > 40)                 # 여러 줄로 다 보인다
+        assert dlg.table.height() >= sum(dlg.table.rowHeight(r) for r in range(2))
+        assert not dlg.selected() and not dlg.apply_btn.isEnabled()
     s.estimate(look)
 
 

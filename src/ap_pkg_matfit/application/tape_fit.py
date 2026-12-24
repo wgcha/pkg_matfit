@@ -68,8 +68,8 @@ def _invalid(msg: str) -> MatfitError:
 
 @dataclass(frozen=True, slots=True)
 class KeyNote:
-    """변수 하나의 판정. `reason` = 정하기 어려운 이유(정할 수 있으면 ""), `status` = `ParamSense.status`(판정할 값이 비어 있으면
-    "empty"), `caution` = 정할 수 있어도 조심할 이유."""
+    """변수 하나의 판정. `reason` = 정하기 어려운 이유(정할 수 있으면 ""), `status` = `ParamSense.status`(값이 비어 있어
+    판정하지 않았으면 "empty"), `caution` = 정할 수 있어도 조심할 이유."""
     key: str
     reason: str = ""
     status: str = "fit"

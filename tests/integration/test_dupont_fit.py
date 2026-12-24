@@ -107,7 +107,8 @@ def test_empty_values_are_told_not_guessed(grows):
     _fx, app = grows
     fit = dupont_fit_for(app)
     (found,) = fit.judge(["imp_2"])                           # 고속 값이 비어 있다
-    assert [(n.key, n.reason, n.status) for n in found.notes] == [(k, EMPTY, "empty") for k in RATE_KEYS]
+    assert [(n.key, n.can_fit, n.caution, n.status) for n in found.notes] == [(k, True, EMPTY, "empty") for k in RATE_KEYS]
+    assert found.rate is None
     (found,) = fit.judge(["imp_2"], without({**METALS, **GROWS}, "tape.coh_t0"))
     assert found.error == "테이프 재료의 수직 강도가 비어 있습니다 — 시편 설계 탭에서 넣으세요" and not found.notes
     assert fit.judge(["dcb_1", "없음"]) == () and fit.coupon_kinds() == dict.fromkeys(FAST, "frame")
@@ -216,6 +217,9 @@ def test_the_plan_warns_until_a_second_speed_is_checked(tmp_path):
     ps = app.project_service
     ps.update_case(replace(ps.load().case("imp_2"), role="validation"))
     assert warned(impact=("imp_3",)) == [] and dupont_fit_for(app).checks() == ("imp_2",)
+    ps.update_baseline({}, clear=RATE_KEYS)                   # 시작값이 없다: 속도 대신 그것을 알린다
+    told = [i.message for i in app.run_service.validate_recipe(write_two_step(fx.root, impact=("imp_3",))) if "시작값" in i.message]
+    assert len(told) == 2 and told[0].startswith("tape.coh_t1의 시작값이 비어 있어 모델 범위 전체에서 찾습니다")
 
 
 # ---------------------------------------------------------------- [변수 추천]
@@ -236,7 +240,7 @@ def test_the_advice_uses_the_curves(grows):
     assert {a.key: a.action for a in out.keys} == dict.fromkeys(RATE_KEYS, "fit") and "TAPE_CURVES" in out.flags
     assert any("에서만 맞는 것이" in n for n in advise(("imp_3",), RATE_KEYS, GROWS).notes)
     empty = advise(("imp_3",), RATE_KEYS, without(GROWS, *RATE_KEYS))
-    assert f"tape.coh_t1: {EMPTY}" in empty.notes
+    assert f"tape.coh_t1: {EMPTY}" in empty.notes and "TAPE_CURVES" not in empty.flags
 
 
 # ---------------------------------------------------------------- 추정 → 적용 → 두 단계 피팅 → 발행

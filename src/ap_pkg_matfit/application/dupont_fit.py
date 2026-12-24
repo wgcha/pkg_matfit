@@ -159,14 +159,14 @@ def _words(text: str) -> str:
 
 
 def _key_notes(material: str, law: ModeLaw, rated: bool, found: ImpactJudgement | None) -> tuple[KeyNote, ...]:
-    """변수마다의 판정. 고속 값이나 그 기준 속도가 비어 있으면 판정할 수 없다."""
+    """변수마다의 판정. 고속 값이나 그 기준 속도가 비어 있으면 판정하지 않고 채우라고만 알린다."""
     levels, why = (dict(found.levels), dict(found.notes)) if found is not None else ({}, {})
     status = {s.name: s.status for s in found.senses} if found is not None else {}
     out = []
     for name in RATED if rated else STATIC:
         key = f"{material}.{_PARAMS[name]}"
         if name not in levels:
-            out.append(KeyNote(key, EMPTY, "empty"))
+            out.append(KeyNote(key, status="empty", caution=EMPTY))
         elif levels[name] == "no":
             out.append(KeyNote(key, _words(why[name]), "weak" if status[name] == "fit" else status[name]))
         else:
@@ -201,9 +201,10 @@ def speed_note(found: Iterable[CaseSenses]) -> str:
 
 
 def tape_rate(case: CaseSpec, recipe: Any, values: Mapping[str, float]) -> float | None:
-    """이 재료 값에서 계산기가 낸 테이프 속도 1/s. 항복하지 않거나 계산할 수 없으면 None."""
+    """이 재료 값에서 계산기가 낸 테이프 속도 1/s. 고속 값이 비어 있거나 항복하지 않거나 계산할 수 없으면 None."""
     try:
-        return _curve(_impact(case, recipe, values), _law(values, recipe.package.frame), True).rate
+        law = _law(values, recipe.package.frame)
+        return _curve(_impact(case, recipe, values), law, True).rate if _has_rated(law) else None
     except MatfitError:
         return None
 
@@ -249,12 +250,11 @@ class DupontFit:
                 for name in STATIC:
                     _value(base, frame, frame.tape_material, _PARAMS[name])          # 비어 있으면 채우라는 오류
                 found = _judged(impact, law, rated) if not rated or _has_rated(law) else None
-                rate = (found.curve if found is not None else _curve(impact, law, rated)).rate
             except MatfitError as e:
                 out.append(CaseSenses(cid, error=e.message))
             else:
-                out.append(CaseSenses(cid, FRAME, frame.tape_material, rate=rate, remark=offset_note(recipe.spec),
-                                      notes=_key_notes(frame.tape_material, law, rated, found)))
+                out.append(CaseSenses(cid, FRAME, frame.tape_material, rate=found.curve.rate if found is not None else None,
+                                      remark=offset_note(recipe.spec), notes=_key_notes(frame.tape_material, law, rated, found)))
         return tuple(out)
 
     def coupon_cases(self, package: PackageSpec, values: Mapping[str, float]) -> tuple[FrameCase, ...]:
@@ -306,8 +306,8 @@ class DupontFit:
                 found.append((c, _estimated(c.impact, _filled(c), c.curve, c.keys)))
             except MatfitError as e:
                 failed.append(f"{c.case_id}: {e.message}")
-        values = _merged(found)
-        return TapeEstimate((*values, *_reference_rates(found)), _notes(found, values, slow, len(cases)), tuple(failed))
+        values, spreads = _merged(found)
+        return TapeEstimate((*values, *_reference_rates(found)), (*_notes(found, slow, len(cases)), *spreads), tuple(failed))
 
     @staticmethod
     def law_issue(cases: Sequence[FrameCase], values: Mapping[str, float], frame: TapeFrame) -> str:
@@ -347,20 +347,23 @@ def _quality(case: FrameCase, found: ImpactEstimate, name: str) -> int:
     return int(found.judgement.curve.break_time is None if name in _ENERGIES else "no" in levels.values())
 
 
-def _merged(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[StartValue, ...]:
-    """재료 값마다 케이스별 추정값과, 그 가운데 가장 믿을 만한 케이스들의 기하 평균. 케이스마다 `TOO_FAR`배 넘게 다르면 평균도 믿을
-    수 없으므로 정하기 어려운 값으로 둔다."""
+def _merged(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[tuple[StartValue, ...], tuple[str, ...]]:
+    """(재료 값마다 케이스별 추정값과 그 가운데 가장 믿을 만한 케이스들의 기하 평균, 그 케이스들이 서로 다르면 알리는 메모).
+    `TOO_FAR`배 넘게 다르면 평균도 믿을 수 없으므로 정하기 어려운 값으로 둔다."""
     rows: dict[str, list[tuple[int, str, float, str, ImpactEstimate]]] = {}
     for c, e in found:
         for name, value in e.values:
             rows.setdefault(f"{c.material}.{_PARAMS[name]}", []).append((_quality(c, e, name), c.case_id, value, name, e))
-    out = []
+    out, notes = [], []
     for key, items in rows.items():
         best = min(r[0] for r in items)
         good = [r for r in items if r[0] == best]
         _q, _cid, _v, name, e = good[0]
         why = _words(dict(e.judgement.notes).get(name, ""))
         spread = max(r[2] for r in good) / min(r[2] for r in good)
+        if best < 3 and spread > SPREAD:
+            notes.append(f"{LABELS[_PARAMS[name]]}: 케이스마다 추정값이 {spread:.1f}배까지 다릅니다. 데이터의 하중과 케이스의 속도·질량을 "
+                         "확인하세요")
         reason = why if best == 3 else f"케이스마다 {spread:.1f}배 다름" if spread > TOO_FAR else ""
         intact = best == 1 and name in _ENERGIES              # 테이프가 떨어진 케이스가 없다
         caution = ""
@@ -374,7 +377,7 @@ def _merged(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[StartVal
             caution = "테이프가 떨어진 케이스가 없어 값이 부정확할 수 있습니다. 팁의 속도나 질량을 올리세요"
         out.append(StartValue(key, math.exp(sum(math.log(r[2]) for r in good) / len(good)), reason,
                               tuple((r[1], r[2]) for r in items), caution, not reason and best < 2 and not intact, "어림값"))
-    return tuple(out)
+    return tuple(out), tuple(notes)
 
 
 def _slow_rate(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> float | None:
@@ -393,9 +396,8 @@ def _reference_rates(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple
                  for speed, key in _SPEED_OF.values() if not getattr(c.law, speed) > 0)
 
 
-def _notes(found: Sequence[tuple[FrameCase, ImpactEstimate]], values: Sequence[StartValue], slow: FrameCase | None,
-           count: int) -> tuple[str, ...]:
-    """창에 보일 메모: 무엇을 고정했는지, 기준 속도, 속도 수준, 케이스마다 다른 값, 오프셋. `count` = 고른 케이스 수."""
+def _notes(found: Sequence[tuple[FrameCase, ImpactEstimate]], slow: FrameCase | None, count: int) -> tuple[str, ...]:
+    """창에 보일 메모: 무엇을 고정했는지, 기준 속도, 속도 수준, 오프셋. `count` = 고른 케이스 수."""
     if not found:
         return ()
     c = found[0][0]
@@ -413,13 +415,7 @@ def _notes(found: Sequence[tuple[FrameCase, ImpactEstimate]], values: Sequence[S
         out.append("기준 속도는 정적 시험 때 테이프가 늘어난 속도와 같은 수준이어야 합니다. 그보다 낮으면 정적 값과 어긋납니다")
     if text := speed_text(e.judgement.curve.rate for x, e in found if x.keys == RATED):
         out.append(text)
-    for v in values:
-        spread = max(x for _c, x in v.by_case) / min(x for _c, x in v.by_case)
-        if spread > SPREAD and v.can_fit:
-            out.append(f"{LABELS[v.key.partition('.')[2]]}: 케이스마다 추정값이 {spread:.1f}배까지 다릅니다. 데이터의 하중과 케이스의 "
-                       "속도·질량을 확인하세요")
-    out += [f"{x.case_id}: {x.remark}" if count > 1 else x.remark for x, _e in found if x.remark]
-    return tuple(out)
+    return (*out, *dict.fromkeys(x.remark for x, _e in found if x.remark))
 
 
 def dupont_fit_for(app: Any) -> DupontFit | None:

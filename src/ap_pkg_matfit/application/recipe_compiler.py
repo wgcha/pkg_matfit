@@ -614,6 +614,9 @@ class RecipeCompiler:
                 if ref_rate is not None and f"{mat}.{ref_rate}" not in base_keys:
                     bad(f"{path}.material_keys", f"{k}를 찾으려면 기준 변형률 속도 {mat}.{ref_rate}가 있어야 합니다 — "
                                                  "재료 값에 넣으세요")
+                elif ref_rate is not None and st.test in FRAME_TESTS and k not in {*base_keys, *self._project.manual_bounds()}:
+                    warn(f"{path}.material_keys", f"{k}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 시편 설계 탭의 "
+                                                  "[초기값 추정]으로 먼저 넣으세요")
                 if test_kind is not None and name in test_kind.unseen_keys:
                     bad(f"{path}.material_keys", f"{k}: {test_kind.unseen_reason}")
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),

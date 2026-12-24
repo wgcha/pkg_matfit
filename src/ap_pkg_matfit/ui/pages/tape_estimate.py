@@ -10,16 +10,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt
+from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QLabel, QProgressBar, QPushButton, QScrollArea,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.dupont_fit import ROUGH, DupontFit, FrameCase, dupont_fit_for
-from ap_pkg_matfit.application.tape_fit import FitCase, StartValue, TapeEstimate, TapeFit, mode_law, tape_fit_for
+from ap_pkg_matfit.application.tape_fit import LABELS, FitCase, StartValue, TapeEstimate, TapeFit, mode_law, tape_fit_for
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
 from ap_pkg_matfit.ui import theme
@@ -31,6 +31,7 @@ from ap_pkg_matfit.ui.view_models import describe_error
 COLUMNS = ("", "계수", "지금 값", "추정값", "케이스별 추정값", "정할 수 있음")
 C_CHECK, C_NAME, C_NOW, C_NEW, C_CASES, C_FIT = range(len(COLUMNS))
 ROW_HEIGHT = 30
+CELL_PADDING = 28                  # 표 칸의 좌우 여백과 글자 사이 여유 px
 HEAD_TEXT = ("시험 데이터의 {} 곡선에 맞는 테이프 재료의 시작값입니다. 체크한 줄만 [적용]하면 재료 표에 들어가고 [시편 저장] 때 "
              "저장됩니다.")
 MEASURE_TEXT = ("변위는 하중점에서 잰 값이어야 합니다. 시험 장비가 휜 양이나 영점 오차가 섞이면 곡선은 잘 맞아도 강성과 강도가 실제보다 "
@@ -45,13 +46,15 @@ class Texts:
     seconds: str                       # 케이스 하나를 계산하는 시간
     caution: str                       # "주의"의 뜻
     measure: str                       # 계산 결과와 상관없이 늘 보이는 줄
+    wrap: bool = False                 # 판정의 까닭이 문장으로 길어 표의 줄을 바꿔 다 보인다
 
 
 COUPON_TEXTS = Texts(
     "하중–변위", "2~8초", "변위가 조금만 틀려도 크게 달라지는 값입니다. 변위를 하중점에서 쟀는지 확인하고 쓰세요. 강성은 최적화에서 "
     "고쳐지지 않으므로 처음에는 체크를 꺼 둡니다.", MEASURE_TEXT)
 FRAME_TEXTS = Texts("하중–시간", "1~3초", "충격 에너지가 모자라거나 계산 곡선이 잘 맞지 않아 부정확할 수 있는 값입니다. 해석으로 "
-                    "확인하세요.", f"{ROUGH}. 속도가 오를 때 파괴에너지는 커질 수도 줄 수도 있습니다.")
+                    "확인하세요.", f"{ROUGH}. 속도가 오를 때 파괴에너지는 커질 수도 줄 수도 있습니다.", True)
+DEFAULTS_TEXT = "{} 칸이 아직 기본값입니다. 테이프 정적 시험의 DCB로 먼저 정하거나, 칸을 비우고 느린 케이스로 찾으세요."
 FIT_TEXT = {"yes": "예", "caution": "주의", "no": "어려움"}
 CHANGED = "그사이 시편이나 데이터가 바뀌어 이 추정값을 넣지 않았습니다. 창을 닫고 [초기값 추정]을 다시 누르세요."
 RANGE_HINT = " — 적용하면 탐색 범위 표에서 범위를 고쳐야 저장할 수 있습니다"
@@ -96,6 +99,7 @@ class TapeEstimateDialog(QDialog):
         self.table.horizontalHeaderItem(C_FIT).setToolTip(CAUTION_TEXT.format(texts.caution))
         self.table.setColumnHidden(C_CASES, len(cases) < 2)
         self.table.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
+        self.table.setWordWrap(texts.wrap)
         self._fit_height(3)                    # 시편 하나의 값은 셋이다. 나머지 자리는 메모가 쓴다
         self.measure = QLabel(texts.measure)   # 계산 결과와 상관없이 늘 보인다: 곡선만으로는 변위 오차를 알아낼 수 없다
         self.measure.setWordWrap(True)
@@ -166,8 +170,20 @@ class TapeEstimateDialog(QDialog):
                     self.table.setItem(r, c, it)
         finally:
             self.table.blockSignals(False)
+        if self.table.wordWrap():
+            QTimer.singleShot(0, self, self._wrap_rows)       # 표가 열 너비를 맞춘 뒤에
         self.notes.setText("\n".join(f"· {n}" for n in result.notes))
         self._sync()
+
+    def _wrap_rows(self) -> None:
+        """줄마다 글이 다 보이는 높이로 맞춘다(Qt가 재는 높이는 칸의 안쪽 여백을 빼지 않아 마지막 줄이 잘린다)."""
+        t, total = self.table, 0
+        for r in range(t.rowCount()):
+            text = max(t.fontMetrics().boundingRect(0, 0, t.columnWidth(c) - CELL_PADDING, 10_000, Qt.TextWordWrap,
+                                                    t.item(r, c).text()).height() for c in (C_CASES, C_FIT) if not t.isColumnHidden(c))
+            t.setRowHeight(r, max(text + 12, ROW_HEIGHT))
+            total += t.rowHeight(r)
+        t.setFixedHeight(t.horizontalHeader().height() + max(total, 3 * ROW_HEIGHT) + 6)
 
     def show_failure(self, text: str) -> None:
         self.busy.setVisible(False)
@@ -256,7 +272,7 @@ class TapeEstimator(QObject):
         issue = _law_issue if fit is self._tape else lambda new, frame: self._dupont.law_issue(cases, new, frame)
         dlg = TapeEstimateDialog([c.case_id for c in cases], values, self._table.start_value_problem,
                                  lambda new: issue({**values, **new}, coupon), lambda: self._same(cases), self._table,
-                                 COUPON_TEXTS if fit is self._tape else FRAME_TEXTS)
+                                 COUPON_TEXTS if fit is self._tape else self._frame_texts(coupon.tape_material))
         self._token += 1
         self._dialog, token = dlg, self._token
 
@@ -275,6 +291,13 @@ class TapeEstimator(QObject):
             n = self._table.apply_estimate(dlg.selected())
             self._editor.tell(f"추정한 시작값 {n}개를 재료 표에 넣었습니다. [시편 저장]을 누르면 저장됩니다.", "warning")
         return dlg
+
+    def _frame_texts(self, tape: str) -> Texts:
+        """듀폰 프레임 창의 글. 고정하는 정적 값이 아직 기본값이면 알린다."""
+        names = [LABELS[p] for p in ("coh_t0", "coh_g1c") if self._table.is_default(tape, p)]
+        if not names:
+            return FRAME_TEXTS
+        return replace(FRAME_TEXTS, measure=f"⚠ {DEFAULTS_TEXT.format('·'.join(names))}\n{FRAME_TEXTS.measure}")
 
     def _left(self, token: int) -> bool:
         """그 번호의 창을 닫았는가. 배경 스레드도 이것을 보고 멈춘다: 값은 화면 스레드만 바꾸고 여기서는 읽기만 한다."""
