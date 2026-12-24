@@ -13,14 +13,9 @@ from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 
-from ap_pkg_matfit.application._codec import decode
-from ap_pkg_matfit.application.project_service import load_observation
 from ap_pkg_matfit.domain import labels as _labels
 from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
-from ap_pkg_matfit.domain.errors import MatfitError
-from ap_pkg_matfit.domain.objectives import ObjectiveSpec, align_simulated, evaluate
-from ap_pkg_matfit.domain.results import SimulationResult
 from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시험이 이 이름들을 run_data에서 import한다
     AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
     candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
@@ -500,41 +495,24 @@ class ValidationView:
     rows: list[dict[str, str]]
 
 
-def validation_view(root: Path, run_id: str, plan: Mapping[str, Any] | None, files: Any) -> ValidationView | None:
-    """검증 단계의 해석 결과를 같은 시험의 피팅 단계(여럿이면 마지막)와 같은 목적함수로 견준다. 실행은 순위만 저장하므로 지표는 여기서
-    같은 규칙(`objectives.evaluate`)으로 잰다. 끝난 검증 케이스가 없으면 None. `files` = 시험 데이터를 읽을 프로젝트 파일."""
-    stages = (plan or {}).get("stages", [])
-    st = next((s for s in stages if s.get("kind") == "validate"), None)
-    specs = {str(s.get("test_id")): s["objective"] for s in stages if s.get("kind") == "fit" and s.get("objective")}
-    if st is None:
+def validation_view(plan: Mapping[str, Any] | None, cases: Sequence[Any]) -> ValidationView | None:
+    """검증 케이스의 결과(`PublishService.validation_cases`, 리포트의 검증 절과 같은 값)를 화면 모양으로. 끝난 케이스가 없으면 None."""
+    st = next((s for s in (plan or {}).get("stages", []) if s.get("kind") == "validate"), None)
+    done = [c for c in cases if c.evaluation is not None and c.overlay.simulated is not None]
+    if st is None or not done:
         return None
-    sid = str(st.get("stage_id"))
+    sid, tests = str(st.get("stage_id")), {str(c.get("case_id")): str(c.get("test_id")) for c in st.get("cases") or ()}
     view = ValidationView(sid, {}, {}, [])
-    for case, ref in zip(st.get("cases") or (), st.get("observations") or ()):
-        cid, test = str(case.get("case_id")), str(case.get("test_id"))
-        jobs = _files.run_path(root, run_id) / "jobs" / f"{sid}.c0001.{cid}"
-        done = [x for a in sorted(jobs.glob("attempt-*"), reverse=True)
-                if isinstance(x := _read_json(a / "simulation_result.json"), dict)]
-        if test not in specs or not done:
-            continue
-        try:
-            spec, sim = decode(ObjectiveSpec, specs[test]), decode(SimulationResult, done[0])
-            obs = load_observation(files, str(ref["path"]), str(ref["sha256"]))
-            curve = sim.curve(spec.curve)
-            if curve is None:
-                continue
-            ev = evaluate(obs, sim, spec)
-            shown = align_simulated(obs.target, curve, spec)[0]
-        except (MatfitError, KeyError, OSError, ValueError):      # 읽을 수 없는 케이스는 빼고 나머지를 보인다
-            continue
-        view.tests[cid] = test
-        view.curves[cid] = {"simulated": (shown.x, shown.y)}
-        weight = {m.name: m.weight for m in spec.metrics}
+    for c in done:
+        cid, sim = c.overlay.case_id, c.overlay.simulated
+        view.tests[cid] = tests[cid]
+        view.curves[cid] = {"simulated": (sim.x, sim.y)}
         view.rows.extend({"stage_id": sid, "candidate_id": "c0001", "case_id": cid, "metric": m.name, "unit": m.unit,
                           **{k: "" if v is None else str(v) for k, v in (("observed", m.observed), ("simulated", m.simulated),
                                                                         ("rel_error_pct", m.rel_error_pct))},
-                          "verdict": m.verdict, "reference": "" if weight[m.name] > 0 else "1"} for m in ev.metrics)
-    return view if view.curves else None
+                          "verdict": m.verdict, "reference": "1" if m.name in c.unscored else ""}
+                         for m in c.evaluation.metrics)
+    return view
 
 
 def rank_summary(root: Path, run_id: str) -> list[dict[str, Any]]:

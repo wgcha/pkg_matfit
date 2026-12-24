@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, 
                                QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
+from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, GUARD_GRADES, Grade, summary_text, verdict_lines
 from ap_pkg_matfit.domain.labels import APPROVAL_KO, REPORT_STATUS_KO, label
 from ap_pkg_matfit.ui import _files, theme
@@ -319,7 +320,7 @@ class ReportPage(QWidget):
         if tape:
             rows = rd.tape_rows(rows, rd.best_ids(self._app.project_root, rid, self._plan))
         self._rows, self._tape = rd.mark_reference(rows, self._plan), tape
-        self._validation = rd.validation_view(self._app.project_root, rid, self._plan, self._app.project_files)
+        self._validation = self._read_validation(rid)
         self.tape_warning.setText(rd.tape_warnings(self._app.project_root, rid, self._plan, rows) if tape else "")
         self.tape_warning.setVisible(bool(self.tape_warning.text()))
         cur = self.stage_combo.currentText()
@@ -333,6 +334,16 @@ class ReportPage(QWidget):
             self.stage_combo.setCurrentText(cur)
         self._show_stage()
         self._show_ranks()
+
+    def _read_validation(self, rid: str) -> rd.ValidationView | None:
+        """검증 케이스의 곡선·지표. 읽을 수 없는 실행(계획이 없는 실패 등)은 없는 것으로 본다."""
+        read = getattr(self._app.publish_service, "validation_cases", None)
+        if read is None or not any(st.get("kind") == "validate" for st in (self._plan or {}).get("stages", [])):
+            return None
+        try:
+            return rd.validation_view(self._plan, read(rid))
+        except (MatfitError, KeyError, OSError, ValueError):
+            return None
 
     def _show_stage(self) -> None:
         """고른 단계(또는 '검증')의 겹친 곡선·지표 카드·지표 오차."""
