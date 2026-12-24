@@ -54,7 +54,8 @@ def build_command(solver: str, mode: str, mpiexec: str = "") -> list[str]:
 
 
 def _is_mpiexec(part: str) -> bool:
-    return Path(part).name.lower().startswith("mpiexec")
+    # 파일 이름은 '\\'·'/' 모두 구분자로(명령은 Windows 경로): POSIX Path("C:\\mpi\\mpiexec.exe").name은 전체 문자열이다
+    return part.replace("\\", "/").rsplit("/", 1)[-1].lower().startswith("mpiexec")
 
 
 def split_command(command: Sequence[str]) -> tuple[str, str]:
