@@ -125,6 +125,7 @@ def test_from_new_recipe_to_a_case(open_tab, pump):
     tp.loads.new_pkg.setCurrentIndex(tp.loads.new_pkg.findData(FRAME_B))
     cid = tp.loads.add_load_case()
     case = app.project_service.load().case(cid)
+    assert cid == FRAME_B and cid in tp.loads.table.item(0, 0).text()                         # 짧은 이름(조건은 옆 칸에)
     assert case.test_id == "tape.impact@1" and case.test_recipe_id == f"tape_impact_std--{FRAME_B}"
     tp.loads.table.item(0, tp.loads.col["velocity"]).setText("2500")
     assert tp.save_loads(), tp.load_message.text()
@@ -261,10 +262,20 @@ def test_bad_value_leads_to_its_field(tab, pump):
     tp.generate_btn.click()
     pump(lambda: not tp.task_busy(), 60)
     assert "구멍 가장자리에" in tp.message.text() and ed.dirty
+    tp.show_tab("applies")
+    assert tp.goto_issue_field() and tp.tabs.currentIndex() == tp.tab_index("jig")            # 저장을 막은 값도 고칠 칸으로 간다
+    assert ed.fields["tip.diameter_mm"].lineEdit().selectedText()
     ed.fields["tip.diameter_mm"].setValue(20.0)
     mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
     mp.sub_tabs.setCurrentIndex(mp.tab_index[KEY])
     assert ed.fields["tip.diameter_mm"].value() == 20.0
+
+
+def test_support_out_of_the_stage_is_told_at_its_field(tab):
+    ed = tab[2].method_editor
+    assert not ed.messages["supports"].text()
+    ed.fields["supports.offset_a_mm"].setValue(200.0)
+    assert "스테이지" in ed.messages["supports"].text()
 
 
 def test_specimen_that_does_not_fit_leads_to_the_span(tab, pump):
