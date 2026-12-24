@@ -146,3 +146,20 @@ def law_from_fields(f: Mapping[str, float]) -> HardeningLaw | None:
     if law is None or law.kind != kind:
         raise ValueError(f"경화식 필드 오류: {errs or kind}")
     return law
+
+
+# ---------------------------------------------------------------- 변형률 속도 항(Cowper–Symonds, 계약 stage29 §17)
+# σ = σs(εp)·β, β = 1 + (ε̇/C)^(1/p). `*MAT_024` 둘째 카드 C·P(LCSS가 곡선이면 곡선 전체에 β가 걸린다, VP = 0).
+# 재료 필드 이름은 LS-DYNA 칸 이름 "c"·"p"다. 값이 없으면 필드도 없고 카드 칸은 지금처럼 0.0(속도 효과 없음)이다.
+RATE_C_KEY = "cs_c"
+RATE_P_KEY = "cs_p"
+RATE_KEYS = (RATE_C_KEY, RATE_P_KEY)
+RATE_FIELDS = ((RATE_C_KEY, "c"), (RATE_P_KEY, "p"))      # (파라미터, 재료 필드)
+RATE_PAIR_MSG = "속도 항 C(cs_c)와 p(cs_p)는 함께 있어야 합니다 — 재료 값에 둘 다 넣거나 함께 찾으세요"
+
+
+def rate_factor(rate: float, c: float, p: float) -> float:
+    """Cowper–Symonds 배율 β = 1 + (ε̇/C)^(1/p). C·p가 0 이하(속도 항 없음)이거나 ε̇ ≤ 0이면 1."""
+    if not (c > 0.0 and p > 0.0 and rate > 0.0):
+        return 1.0
+    return 1.0 + (rate / c) ** (1.0 / p)

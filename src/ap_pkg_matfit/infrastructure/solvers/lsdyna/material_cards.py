@@ -6,6 +6,8 @@
 
 해석 덱의 `material.k`와 발행 `publish/material.k`는 `Mat024ErosionEncoder.encode` 하나로 만든다(README §6.1).
 원본 재료카드(`MaterialState.raw_cards`, 단계 18)는 파라미터 재료 뒤에 MID·곡선 ID만 바꿔 그대로 쓴다(`raw_cards`).
+`*MAT_024` 둘째 카드 C·P는 재료 필드 c·p(Cowper–Symonds 속도 항, 계약 stage29 §17)가 있을 때만 값이고 없으면 지금처럼
+0.0이다. LCSS가 곡선이라 C·P가 곡선 전체에 배율로 걸린다(표는 쓰지 않는다). VP·LCSR은 0 그대로.
 """
 from __future__ import annotations
 
@@ -16,7 +18,9 @@ from typing import Mapping, Sequence
 from ap_pkg_matfit.application.ports import CardBundle, CardContext
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.hardening import DEFAULT_EPS_MAX, FIELD_OF, KIND_CODE, PARAM_OF, law_from_fields
+from ap_pkg_matfit.domain.hardening import (
+    DEFAULT_EPS_MAX, FIELD_OF, KIND_CODE, PARAM_OF, RATE_FIELDS, law_from_fields,
+)
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.materials import MaterialState, ParameterSet
 
@@ -171,7 +175,7 @@ class Mat024ErosionEncoder:  # MaterialEncoder
                 lay = _LAYOUT[KW_024]
                 lines += [KW_024, title,
                           _header(lay[0]), _line((mid, f["ro"], f["e"], f["pr"], float(sig[0]), 0.0, 0.0, 0.0)),
-                          _header(lay[1]), _line((0.0, 0.0, lcid, 0, 0.0)),
+                          _header(lay[1]), _line((f.get("c", 0.0), f.get("p", 0.0), lcid, 0, 0.0)),
                           _header(lay[2]), _line([0.0] * 8),
                           _header(lay[3]), _line([0.0] * 8)]
                 lines += [f"$# hardening (reference) mid {mid}: {_FORMULA[law.kind]}",
@@ -188,7 +192,7 @@ class Mat024ErosionEncoder:  # MaterialEncoder
                 lines += [KW_024, title,
                           _header(lay[0]), _line((mid, f["ro"], f["e"], f["pr"], f["sigy"], f.get("etan", 0.0),
                                                   0.0, 0.0)),
-                          _header(lay[1]), _line((0.0, 0.0, 0, 0, 0.0)),
+                          _header(lay[1]), _line((f.get("c", 0.0), f.get("p", 0.0), 0, 0, 0.0)),
                           _header(lay[2]), _line([0.0] * 8),
                           _header(lay[3]), _line([0.0] * 8)]
             else:
@@ -379,6 +383,12 @@ def decoded_to_parameters(cards: Sequence[DecodedCard], mid_to_material: Mapping
             if c.keyword == KW_024:
                 values[f"{mat}.sigma_y"] = d["sigy"]
                 values[f"{mat}.etan"] = d["etan"]
+                rate = [d.get(field, 0.0) for _param, field in RATE_FIELDS]
+                if all(v != 0.0 for v in rate):        # 속도 항(C·P): 둘 다 0이면 넣지 않아 예전 카드의 판독 결과 그대로
+                    values.update({f"{mat}.{param}": v for (param, _field), v in zip(RATE_FIELDS, rate)})
+                elif any(v != 0.0 for v in rate):
+                    raise _card_invalid(f"MID {c.mid} {KW_024}: C·P 중 하나만 0이 아니다(C = {rate[0]:g}, P = {rate[1]:g}) — "
+                                        "값으로 바꿀 수 없는 카드")
         else:
             for field, param, sign in _EROSION_TO_PARAM:
                 if d.get(field, 0.0) != 0.0:

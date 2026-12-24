@@ -15,7 +15,7 @@ C1은 main 956b708(418d76c를 품은 뒤 커밋) 위에서 구현했다. 줄 번
 
 **고정 제약**: PKG·테이프 프로젝트의 저장 파일·계획 해시·덱 golden·화면은 그대로다. 새 필드는 모두 `OMIT_DEFAULT`다. 설치 PC는 Python 3.11.9라 3.12 전용 문법(`type X = …`, `class C[T]`, `def f[T]`, f-string 안의 같은 따옴표·백슬래시, `itertools.batched` 등)을 쓰지 않는다. scipy·gmsh는 쓰지 않는다. 공용 파일은 목록 끝에 더하는 작은 수정으로 한다(§12).
 
-**이번에 하지 않는 것**: 변형률 속도에 따른 항복 증가(충격 압축 시험 자체는 §16 C1b), 장비 휨(컴플라이언스) 보정, 고무·폼(초탄성·저밀도 폼 재료), 대칭(1/4·1/8) 모델, 변형체(탄성) 평판, 위·아래 다른 마찰, 압축 시편의 가상검증, 시편을 만드는 에이전트 도구, 공칭 응력–변형률 보기(§9.4 제안만), 압축 시편과 PKG 시험을 한 계획에 섞기.
+**이번에 하지 않는 것**: 변형률 속도에 따른 항복 증가를 기본으로 켜는 일(충격 압축 시험 자체는 §16 C1b, 고를 수 있는 속도 항은 §17 C1c), 장비 휨(컴플라이언스) 보정, 고무·폼(초탄성·저밀도 폼 재료), 대칭(1/4·1/8) 모델, 변형체(탄성) 평판, 위·아래 다른 마찰, 압축 시편의 가상검증, 시편을 만드는 에이전트 도구, 공칭 응력–변형률 보기(§9.4 제안만), 압축 시편과 PKG 시험을 한 계획에 섞기.
 
 ## 1. 핵심 결정
 
@@ -37,6 +37,7 @@ C1은 main 956b708(418d76c를 품은 뒤 커밋) 위에서 구현했다. 줄 번
 | D14 | 목적 `compression_curve_v1`(지표 stiffness·max_load·absorbed_energy, r2 0.5, `stiffness_fraction` 0.2), 게이트 `compression_qualification_v1`(세 지표 10 %), 역할 비교 지표 `max_load` | 압축 곡선은 경화로 끝까지 올라 최대 하중 = 끝 하중이다. 테이프의 0.5를 쓰면 기울기 구간이 항복 뒤까지 들어간다(가정: C1에서 Mock 곡선으로 확인) |
 | D15 | **위 평판 질량**(사용자 12-24 "윗지그 압축 속도랑 질량도 넣자. 부피를 가지고 밀도로 조절해도 되고"): 케이스 하중 키 `mass`(t, 화면 g)를 새로 받고, 위 평판 `*MAT_RIGID` 밀도 = mass / 위 평판 부피로 자동 계산한다. 비우면 `STEEL` 밀도(지금과 같음). 속도는 `velocity`. 준정적(처방 속도) 방식에서는 질량이 반력에 거의 들어가지 않는다는 한 줄 안내를 하중 칸 말풍선에 둔다 | 사용자 요구. 질량은 처음 속도로 누르는 충격 압축에서 뜻이 있다. 방식은 사용자 답 "케이스마다 두 방식 중 고르기"(D16, §16) — `compression.impact@1`(같은 압축 탭, rate dynamic, F–t, 위 평판 `*INITIAL_VELOCITY_RIGID_BODY`+처방 운동 없음)을 C1b로 더한다. C1의 `mass`·밀도 계산은 두 방식이 그대로 쓴다 |
 | D16 | **충격 압축**(D15의 답): 같은 압축 탭·같은 확정본(시편 × 방법)에 시험 `compression.impact@1`("충격 압축", 지그 종류 `compression_impact`, x 축 시간(F–t), rate dynamic, 질량 필수, 위 평판은 처방 운동 없이 처음 속도)을 더하고 케이스마다 방식을 고른다. C1 시험의 표시 이름은 "준정적 압축". 목적·게이트는 새것(`compression_impact_v1`·`compression_impact_qualification_v1`) | §16. 덱·Mock은 하중 계획 종류 `LoadSpec.kind`, 연결 어댑터는 설명서 `x_axis`로 가르고 시험 ID로 가르지 않는다. 재료 모델에 변형률 속도 항이 없어 정적 확정 뒤 충격 단계가 찾을 수 있는 값은 dynamic_e뿐이다(§16.8·§16.14) |
+| D17 | **속도 항 옵션**(C1c, 사용자 12-24 "기본은 단일 속도 단독피팅할래. 대신 속도항은 속도가 2개이상 하중커브면 옵션으로 할수는 잇게하고싶어", "압축이든 테이프든 … 선택이 통일성 잇어야해"): 기본은 한 속도 곡선의 카드(충격 압축 단계 하나·확정값 없음·σy·Etan·속도 항 없음), 속도 항(Cowper–Symonds `cs_c`·`cs_p` → `*MAT_024` C·P)은 테이프 고속 계약 §9.1의 공용 고르기("한 속도 카드 · v m/s" / "속도 항까지 · v1, v2 m/s", 같은 속도 1.15배, `lock_from`으로 구별)로 고른다. 압축의 바탕 단계는 준정적 압축이고 가장 느린 충격 속도는 쓰지 않는다. 값이 없으면 C·P 칸은 지금처럼 0.0이고 단위 표·후보 행에도 나타나지 않아 모든 덱·계획 해시 바이트가 그대로다. C1c는 재료 쪽, 공용 고르기·화면은 C3 | §17. 한 곡선으로는 항복 응력과 C가 서로 메워진다(Mock: σy ±10 %를 C가 곡선 차이 1 % 안으로 메움, §17.6). Cowper–Symonds는 기준 속도가 없어 가장 느린 충격 곡선을 정적 값으로 쓸 수 없다(같은 곳) |
 
 ## 2. 지금 코드 전수 표
 
@@ -392,6 +393,7 @@ C1·C2는 혼자 병합돼도 화면에 압축이 나타나지 않는다(C2의 �
 | --- | --- | --- | --- | --- |
 | **C1 백엔드(숨김)** | `domain/compression_spec.py`*·`compression_mesh.py`*·`compression_case.py`*, `plugins/test_types/compression_static.py`*, `application/compression_recipes.py`*, `lsdyna/compression_deck.py`*, 프로필 json 2*, `tools/compression_decks.py`*; `package_import.py`, `geometry.py`, `chit_spec.py`, `test_kinds.py`(정의만), `recipe_compiler.py`, `recipe_links.py`, `project_service.py`, `deck.py`, `mock.py`, `bootstrap.py`(서비스) — 약 20 | `unit/test_compression_spec.py`, `test_compression_mesh.py`, `test_compression_deck.py`, `test_compression_case.py`, `test_compression_kind.py`, `test_compression_independence.py`; `integration/test_compression_recipes.py`, `test_compression_run.py`, `test_compression_solver.py` — 9 | `unit/test_legacy_goldens.py`, `test_legacy_chit_goldens.py`, `test_recipe_compiler.py`, `test_tape_*.py` 전부(특히 `test_tape_deck.py`·`test_tape_coupon.py`·`test_tape_static_kind.py`·`test_tape_independence.py`), `test_package_kind_rules.py`(ALLOWED 한 줄), `test_layering.py`, `test_module_independence.py`, `test_test_kinds.py`; `integration/test_nondefault_snapshot.py`, `test_knowledge_hash_invariance.py`, `test_tape_run.py`, `test_tape_*.py` 전부 | 저장·해시(모양별 쓰는 칸만)·`cleaned` 왕복, 짝 표(§3.4) 전 칸, 세 모양 메쉬 검사 통과·요소 수 어림 ±10 %, 덱 = `tools/compression_decks.py` 결과와 같은 바이트(두 번 만들어도 같음), 채널 부호, 컴파일 검사 네 글, Mock 피팅 → 합격 → 확정 → 발행(등록 고정 장치), 섞인 계획 거절, PKG·테이프 저장 파일·계획 해시·덱 golden 불변, `python3.11 tools/ci/check_syntax.py` 통과(이 도구는 저장소에 있다 — C1 확인) |
 | **C1b 충격 압축(숨김, §16)** | `plugins/test_types/compression_impact.py`*, 프로필 json 2*; `test_kinds.py`(정의·준정적 표시 이름), `geometry.py`(`COMPRESSION_TESTS`), `compression_case.py`, `compression_deck.py`, `mock.py`(`_mapping` 한 줄 + 압축 함수), `compression_recipes.py`, `recipe_links.py`(`per_case_test`·`retarget`), `project_service.py`(`set_case_test`), `bootstrap.py`(등록 두 줄), `tools/compression_decks.py`, `tests/fixtures/compression.py`, 구현 때 더한 `compression_static.py`(질량 함수를 도메인에서 가져옴) — 새 4·고침 14. 화면은 C3(§16.10) | `unit/test_compression_impact_kind.py`, `test_compression_impact_case.py`, `test_compression_impact_deck.py`; `integration/test_compression_impact_run.py`, `test_compression_impact_solver.py` — 5 | C1 목록 + C1 압축 시험 9개, `unit/test_mock_chit.py`·`test_mock_solver.py`·`test_lsdyna_chit_deck.py`·`test_gpu_chit_output.py`, `integration/test_project_editing.py`. 고치는 것은 `unit/test_compression_kind.py` 41(표시 이름)과 `test_compression_independence.py`(§16.12) | §16.12: 흐름 A(정적 → 확정 → 충격)·흐름 B(충격만) Mock 끝까지, 한 확정본에 두 방식, 방식 바꾸기, 종료 시간 1.5 × 데이터 길이, 준정적 덱·계획 해시 바이트 불변, 준정적 곡선·payload는 C1 값과 같음, 시험 ID 분기 0, 3.11 문법 |
+| **C1c 속도 항 재료 계산(숨김, §17)** — 공용 고르기·화면은 PR 135 병합 뒤 C3 | `plugins/materials/plastic_erosion.py`, `domain/hardening.py`, `domain/materials.py`(`PARAM_UNITS`), `lsdyna/material_cards.py`, `application/recipe_compiler.py`(단위 표), `application/project_service.py`(후보 행·규칙), `domain/compression_case.py`(Mock 배율), `tools/compression_decks.py`(`--rate`) — 고침 8, 새 모듈 없음. `mock.py`·`test_kinds.py`·`speed_plan.py`·화면은 고치지 않는다 | `unit/test_mat024_rate.py`, `test_compression_rate_case.py`; `integration/test_compression_rate_run.py` — 3 | C1·C1b 목록과 압축 시험 14개 + `unit/test_hardening.py`·`test_material_cards.py`·`test_material_card_reader.py`·`test_local_library.py`·`test_cohesive_*`·`test_knowledge_*`·`test_ui_terms_stored.py`, `integration/test_agent_tools_knowledge*.py`·`test_plausibility_guard.py`. 고친 것: `unit/test_plastic_erosion.py`(파라미터 목록), `test_cohesive_material.py`(키 순서), `integration/test_agent_tools_knowledge_verify.py`(큰 참고값표에서 cs 두 키 뺌) | §17.9: 값이 없으면 모든 덱·payload·계획 해시 바이트 불변(C1b 흐름 A·B 해시 고정), 단위 표 규칙 셋, 카드 C·P·판독 왕복, ① 준정적 → 충격 두 속도 cs_c·cs_p 합격·확정·발행, Mock 배율과 §17.6 세 줄, 시험 ID 분기 0, 3.11 문법 |
 | **C2 시편 설계 탭** | `ui/pages/compression_editor.py`*, `ui/compression_diagram.py`*; `model_page.py`, `material_table.py`, `combo_tabs.py`, `agent/tools/model.py`, `agent/__init__.py`, 스냅숏 json, `features.yaml`, `changelog.yaml` — 약 10 | `ui/test_compression_tab.py`, `integration/test_agent_tools_compression.py` — 2 | `ui/test_coupon_tab.py`, `test_six_tabs.py`, `test_tape_*.py`, `test_help.py`, `test_ui_terms_leftover`·`test_ui_terms_stored`; `unit/test_help_content.py`; 에이전트 스냅숏 시험(`test_cli`·`test_agent_e2e_a2`·`test_agent_mcp`·`test_agent_tools_r0`·`test_agent_schema_rules`·`test_agent_workspace`·`test_agent_compat`·`test_agent_schema_export`) | (등록 고정 장치로) 모양 바꾸기 → 칸 바뀜 → 저장·복사·삭제, 검사 글, 1280 × 720. 고정 장치 없이는 PKG만·테이프만 프로젝트의 시편 설계 탭 픽셀 불변(종류 콤보 항목도 없음). `package_get`·`package_patch` 왕복, 컴파일 확인 |
 | **C3 압축 탭·켜기** | `ui/pages/compression_panel.py`*·`compression_jig_editor.py`*; `model_page.py`, `method_panel.py`, `chit_panel.py`, `stage_page.py`, `verify_plan.py`, `test_data_page.py`, `ui/fit_keys.py`, `verify_service.py`, `test_kinds.py`·`recipe_links.py`(등록 줄), `bootstrap.py`, `method_fields.py`, `recipe_library_kinds.py`, `builtin.yaml`, `ui/recipe_library_model.py`, `project_templates.py`, `agent/tools/{model,recipe_library}.py`, 도움말 yaml 셋, `docs/decisions.md` — 약 25 | `ui/test_compression_panel.py`, `test_compression_flow.py`, `test_compression_screens.py`; `integration/test_compression_template.py`, `test_compression_library.py` — 5 | C2의 목록 + `unit/test_tape_static_kind.py` 50~59(연결 목록 고정 → 새 값으로), `test_test_kinds.py` 85·117·243, `ui/test_recipe_link_ui.py` 100, `ui/test_model_test_tabs.py` 37, `integration/test_project_templates.py` 18·25, `test_recipe_library.py` 1063, `test_agent_tools_method.py` 104 | 템플릿 → Mock 피팅 → 합격 → 결과 확정이 화면과 MCP에서 각각 끝까지, 되찾기 기준(§10), [+ 시험] → 압축 탭, 시편 없음 안내, 기존 템플릿 바이트·PKG 화면 갈무리 불변(의도한 차이: [+ 시험] 메뉴·4번 시험 고르기 항목 하나, 시편 설계 탭 종류 콤보 항목 하나), 컴파일 확인 |
 | **C4 가져온 모델 압축**(T3 PR A 뒤) | `geometry.py`(`IMPORTED_TESTS`·글), `compression_mesh.py`, `compression_deck.py`, `compression_recipes.py`, `compression_case.py`, `compression_panel.py`, `compression_editor.py`(안내), `changelog.yaml` — 약 8 | `integration/test_compression_imported.py`, `unit/test_compression_imported_mesh.py` — 2 | `unit/test_tape_coupon.py` 147~165(고정 글 → 새 글), CHIT 가져온 모델 시험 전부(`integration/test_package_import*.py`, `test_legacy_chit_goldens.py`) | 가져온 PKG가 압축 탭 대상에 보이고 확정·실행, 장착면 = 아래 평판, 원본 카드 keep, CHIT 덱 golden 불변 |
@@ -628,3 +630,138 @@ $#     pid        vx        vy        vz       vxr       vyr       vzr
 - 충격 압축은 준정적과 다른 지그 종류(`compression_impact`)를 쓴다 · 지그 종류로 설명서를 찾는 곳(종료 시간 식·Mock 출력)이 첫 설명서를 돌려주므로.
 - 압축 덱은 하중 계획의 종류(처방 속도 / 처음 속도)로 위 평판 카드를 고른다 · 시험 ID로 가르지 않고 CHIT와 같은 칸을 쓴다.
 - 케이스 방식은 시험 데이터가 없을 때만 바꾼다 · 준정적은 하중–변위, 충격은 하중–시간 데이터라 한 데이터를 둘이 쓸 수 없음.
+
+## 17. 속도 항 옵션(C1c 재료 계산 · 공용 속도 고르기는 C3)
+
+사용자 12-24 "기본은 단일 속도 단독피팅할래. 대신 속도항은 속도가 2개이상 하중커브면 옵션으로 할수는 잇게하고싶어." 그리고 "속도 관련에서 압축이든 테이프든 속도의존없이 단일 커브에 단일 속도가 기본이야. 둘다 gui나 속도 의존 옵션에 선택이 통일성 잇어야해." → (가) 충격 압축의 **기본**은 한 속도의 하중–시간 곡선으로 그 속도의 카드(σy·Etan, 속도 항 없음)를 정하는 것이다. (나) 변형률 속도 항(Cowper–Symonds, σ = σs(εp)·(1 + (ε̇/C)^(1/p)), `*MAT_024` 둘째 카드 C·P)은 **고를 수 있는 옵션**이다. (다) 고르는 방법·화면·글은 테이프 고속과 **같은 것**을 쓴다.
+
+**공용 규칙은 테이프 고속 계약 `stage28-tape-impact.md` §9.1**(PR 135 `feat/tape-impact-tab`, 아직 main에 없음)이다. 그 절의 시험과 무관한 부분을 그대로 쓴다: `application/speed_plan.py`(속도 묶음 `SAME_SPEED = 1.15`, 고르기 "한 속도 카드 · v m/s"(처음 값) / "속도 항까지 · v1, v2 m/s", `current_choice`·`choose_speed`), 자료형을 늘리지 않고 계획 파일의 `lock_from`으로 두 방식을 구별, `TestKind.rate_by_stage`·`TestKind.rate_params`, 한 속도 계획이면 `RunPlan.baseline`에서 `rate_params`를 뺌, 바탕 단계 순서 ①같은 계열 정적 단계 → ②방금 뺀 단계 → ③같은 계열 정적 시험의 피팅 케이스 → ④가장 느린 속도 묶음, `speed_scope` 알림. 이 절의 첫 초안(압축 전용 판정 함수 `domain/rate_terms.py`·10 % 기준·`TestKind.rate_terms`·역할 검사 예외)은 이 결정으로 **버렸다**.
+
+C1c는 그와 겹치지 않는 **재료 쪽만** 한다(재료 키·카드·판독·단위 표·후보 행·Mock). 공용 부분과 화면·설명서 칸·템플릿·도움말·에이전트는 PR 135가 main에 들어간 뒤 C3에서 얹는다(§17.7). 예시 값은 교과서 수준만 쓴다(알루미늄 합금 C 6500 /s·p 4, Jones, *Structural Impact*). 줄 번호는 C1c 구현 커밋 기준이다.
+
+### 17.1 결정 요약
+
+| # | 결정 | 근거·확인 |
+| --- | --- | --- |
+| 17a | 재료 모델 `plastic_erosion@1`의 `_SPECS` 끝(`coh_*` 뒤)에 선택 키 둘: `cs_c`(C, 1/s, 1e-2 ~ 1e8)·`cs_p`(p, -, 0.5 ~ 20). role `dynamic`, optional, 기본값 없음, `bound_rule` ratio, `scale_kind` "" | 같은 모델의 속도 계수 `coh_t1`·`coh_s1`도 dynamic·optional이다. 끝에 두어 다른 키의 순서·후보 행 순서가 그대로다(`plastic_erosion.py` 93~98) |
+| 17b | **값이 없으면 어디에도 나타나지 않는다**: 재료 필드 c·p 없음 → 카드 C·P 칸은 지금처럼 0.0, 컴파일러 단위 표·`fit_key_options` 행에도 없다 → 모든 기존 덱(PKG·CHIT·굽힘·테이프·테이프 고속·압축 C1·C1b)·payload·계획 해시가 바이트 그대로 | 확인: 레거시 golden·CHIT golden·테이프·압축 시험 통과, C1b 흐름 A·B 계획 해시를 C1c 앞 코드로 뜬 값으로 고정(`integration/test_compression_rate_run.py`) |
+| 17c | 짝 규칙: 둘 중 하나만 있으면 INVALID_INPUT, 경로 = 있는 키, 글 `RATE_PAIR_MSG` "속도 항 C(cs_c)와 p(cs_p)는 함께 있어야 합니다 — 재료 값에 둘 다 넣거나 함께 찾으세요" | 점착 요소 속도 계수 짝 규칙과 같은 모양. 기준값의 반쪽은 컴파일 `baseline.<키>`, 찾는 키의 반쪽은 `fit_key_conflicts`가 `material_keys`로 알린다(따로 짝 검사를 두지 않음) |
+| 17d | 필드는 **rate가 "static"이 아니고 `*MAT_024` 카드(sigy 필드)인 재료에만** 싣는다: elastic·cohesive·card 모드와 항복 값이 없는 auto 재료(→ `*MAT_001`), 준정적으로 푼 단계에는 값이 있어도 쓰지 않는다 | `resolve`의 기존 규칙(static이면 e = static_e, 점착 요소는 static이면 속도 항 끔)과 같은 자리(`plastic_erosion.py` 216~217) |
+| 17e | 공용 속도 고르기는 테이프 §9.1을 그대로 쓴다. "속도 2개 이상" 문턱은 **`SAME_SPEED = 1.15`로 정해졌다**(첫 초안의 10 %·`WIDE_SPEED` 질문은 닫음) | 사용자 "둘다 … 통일성". 압축 전용 판정 함수를 두지 않는다 |
+| 17f | 두 방식은 **단계 구성**으로 갈린다(`lock_from`): 한 속도 카드 = 충격 압축 단계 하나·확정값 없음·정적 이름 값 σy·Etan, 속도 항까지 = 바탕 단계 → 충격 압축 단계(`lock_from` = 바탕)·`rate_params` cs_c·cs_p. **역할 검사는 그대로다**(cs는 dynamic이라 확정값을 받는 단계에서만 찾는다) | 첫 초안의 "역할 검사의 예외"(단독 단계에서 σy와 C를 함께 찾음)는 버렸다 — 한 곡선으로는 σy와 C가 서로 메워진다(§17.6) |
+| 17g | 압축의 바탕 단계는 **①준정적 압축(`compression.static@1`) 단계 또는 ③그 피팅 케이스**다. **④(가장 느린 충격 속도)는 압축에 쓰지 않는다** — C3의 `speed_plan`이 ④를 "기준 속도를 바꾸는 연결 어댑터 함수가 있는 시험"(테이프 고속)에서만 쓰게 한다(시험 이름을 적지 않는 규칙) | Cowper–Symonds 배율은 어느 속도에서도 1보다 크다(기준 속도가 없다). Mock: 2.5 m/s 곡선을 속도 항 없이 맞춘 σy가 정적 값의 1.46배, 그 위에 5 m/s로 C·p를 찾으면 C가 범위 끝으로 가고 곡선이 6 % 어긋남(§17.6). 테이프의 로그 1차식은 기준 속도에서 속도 항이 0이라 ④가 맞는다 |
+| 17h | 기준 속도 바꾸기 없음 | Cowper–Symonds에는 기준 속도 칸이 없다(`REFERENCE_RATES`에 cs 키 없음) |
+| 17i | 처음 값 묶음(`default_speed`) = 테이프처럼 **가장 빠른 묶음** | 같은 질량이면 빠를수록 많이 눌려 항복·경화가 가장 잘 드러난다(Mock 5 kg 원기둥: 최대 압하 1.25 m/s 2 % · 2.5 m/s 5 % · 5 m/s 16 % · 10 m/s 37 %) |
+| 17j | 한 속도 카드가 찾는 정적 이름 값 = **σy·Etan**. static_e는 넣지 않는다 | 충격 F–t의 처음 기울기에는 하중계 떨림이 섞여 탄성계수를 정하기 어렵다(§16.10). 경화식 재료는 기존 `law_key_conflict`가 Etan(·Swift σy)을 회색으로 만든다 |
+| 17k | Mock(충격 1자유도)은 재료 필드 c·p가 있을 때만 흐름 하중에 β(ε̇)를 건다. 없으면 C1b와 같은 연산(배열이 비트 단위로 같음) | §17.5 |
+| 17l | 재료카드 가져오기(단계 18 판독기)는 바꾸지 않는다: C·P가 0이 아닌 카드는 지금처럼 원본 카드 | `card_reader.py` 51 `_MAPPED_024`. 값 카드로 읽게 하면 같은 파일을 가져온 결과가 바뀐다. 시험으로 고정(`unit/test_mat024_rate.py`) |
+| 17m | 물리 타당성 가드·재료 지식(단계 22): 참고값표(`catalog.yaml`)에 항목을 더하지 않는다 → 판정은 "unchecked", [초기값 추정]은 cs 값을 내지 않는다. 모델 범위가 한계다 | C·p는 합금·열처리마다 몇 자리씩 달라 출처로 확인한 범위를 둘 수 없다(빈 칸 = 검사 안 함). 확인: `plausibility.check`는 항목 없는 키를 `unchecked`로, `proposal`은 참고값표 파라미터만 본다 |
+
+### 17.2 재료 키(구현, `plugins/materials/plastic_erosion.py`, `domain/hardening.py`)
+
+| 키 | 단위 | 모델 범위 | role | 칸 | description |
+| --- | --- | --- | --- | --- | --- |
+| `cs_c` | `U.STRAIN_RATE`(1/s) | 1e-2 ~ 1e8 | dynamic | optional, ratio | "속도 항 C: σ = σs·(1 + (ε̇/C)^(1/p)), *MAT_024 C" |
+| `cs_p` | `U.DIMENSIONLESS` | 0.5 ~ 20 | dynamic | optional, ratio | "속도 항 p(*MAT_024 P)" |
+
+- 이름·짝·배율은 `domain/hardening.py` 끝(154~165)에 둔다: `RATE_KEYS`, `RATE_FIELDS`(파라미터 → 재료 필드 c·p), `RATE_PAIR_MSG`, `rate_factor(ε̇, C, p)`(C·p가 0 이하이거나 ε̇ ≤ 0이면 1). 재료 모델·인코더·컴파일러·서비스·압축 Mock이 함께 가져온다. 압축 Mock의 import 집합이 그대로라(`test_compression_independence`) 새 모듈을 만들지 않았다.
+- `domain/materials.py` `PARAM_UNITS`에 두 줄(솔버 덱이 확정값 정적 필드 지문을 다시 계산할 때 쓴다. 모델 단위와 같음을 시험이 고정).
+- **단위 표**(`application/recipe_compiler.py` 348~353): cs 키는 (1) 기준값에 있거나 (2) 계획의 어느 단계가 찾거나 (3) 계획이 받는 프로젝트 확정값 파일(`lock_from: project:…`)의 키일 때만 넣는다(`_project_lock_keys` 224~). (2)는 실행이 확정값을 만들 때 찾은 키의 단위를 이 표에서 꺼내므로, (3)은 확정값 검사(`verify_lock`)가 단위를 맞춰 보므로 꼭 필요하다. 세 규칙은 변이 시험으로 확인했다(규칙을 빼면 C1b 해시 고정·확정값 파일 시험이 실패).
+- **후보 행**(`application/project_service.py` `fit_key_options` 1283): cs 행은 기준값에 그 재료의 값이 있을 때만 낸다 → 인자 없는 지금 호출(4번 변수 창·에이전트 `fit_key_options`·`set_search_bounds`의 아는 키)의 결과가 그대로다. C3에서 "속도 항까지" 단계의 후보로 늘 보이게 넓힐지는 §17.7.
+- **규칙 검사**: `law_key_conflict`(87~88)·`fit_key_conflicts`(109~112)에 한 갈래 — 항복 값(sigma_y·경화식 계수)이 없는 재료의 cs 키는 `NO_YIELD_RATE` "항복 응력이 없는 재료는 탄성 카드라 속도 항이 쓰이지 않음(…)". elastic 모드는 기존 검사가, cohesive는 `uses_param`이 막는다. 원본 카드 재료는 기존 `raw_key`가 막는다(표를 가질 수 있는 유일한 카드).
+
+### 17.3 `*MAT_024` 카드·판독·LS-DYNA 규칙(`infrastructure/solvers/lsdyna/material_cards.py`)
+
+- 쓰기: 둘째 카드 두 곳(경화식 178, 이선형 195)을 `(f.get("c", 0.0), f.get("p", 0.0), lcss, 0, 0.0)`로. 값이 없으면 글자가 지금과 같다(시험: 같은 재료의 카드가 둘째 카드 한 줄만 다르고, 값이 없으면 `       0.0       0.0         0         0       0.0`).
+- 읽기: `decoded_to_parameters`의 `*MAT_024` 갈래(386~391)에서 C·P가 둘 다 0이 아니면 `cs_c`·`cs_p`를 넣고, 둘 다 0이면 넣지 않아 예전 카드의 판독 결과가 그대로다. 하나만 0이 아니면 CARD_INVALID "C·P 중 하나만 0이 아니다 — 값으로 바꿀 수 없는 카드"(이 인코더는 반쪽을 쓰지 않는다). 발행 카드(`publish/material.k`)를 라이브러리가 되읽을 때(`local_library.py` 85·303) 속도 항이 빠지지 않는다(시험: 이선형·경화식 왕복, 발행 카드 왕복).
+- 발행·승인: `mat_export`·`local_library`·`approval_service`는 기본 rate("dynamic")로 풀므로 속도 항까지 계획의 발행 카드에 C·P가 실린다(시험으로 확인). 한 속도 계획은 C3의 "`RunPlan.baseline`에서 `rate_params`를 뺌"으로 C·P가 없는 카드가 된다.
+- LS-DYNA 규칙(매뉴얼 기준, 실기 확인 ⑮~⑲):
+  - C·P가 0이면 속도 효과가 없다. 지금 모든 덱이 0.0·0.0으로 돌고 있어 이미 기대하는 동작이다.
+  - LCSS가 **곡선**이면 C·P가 곡선 전체를 β = 1 + (ε̇/C)^(1/p)배 한다. LCSS가 **표**(속도별 곡선)면 C·P·LCSR이 무시된다. 이 인코더는 표를 쓰지 않는다.
+  - LCSR(속도 배율 곡선) = 0, VP = 0(기본: 전체 변형률 속도로 배율 — 교과서 Cowper–Symonds 값과 같은 뜻). 하중이 떨리면 VP = 1(소성 변형률 속도)로 바꾸는 상수 하나이고, 바꾸면 찾은 C·p의 뜻이 달라지므로 `ENCODER_VERSION`을 올린다.
+
+### 17.4 공용 속도 고르기에 압축을 얹는 값(C3, PR 135 병합 뒤)
+
+| 칸·규칙 | 압축 값 | 비고 |
+| --- | --- | --- |
+| `COMPRESSION_IMPACT.rate_by_stage` | True | 확정값이 없는 단계는 "static"으로 푼다 → 한 속도 카드 단계에 C·P가 실리지 않는다. **함께 바뀌는 것**: 그 단계의 탄성계수가 dynamic_e에서 static_e로(C1b 흐름 B처럼 기준값에 dynamic_e가 있으면 payload가 달라진다 — 의도한 차이로 시험 기대값을 고친다). 흐름 A(확정값을 받는 단계)는 그대로 |
+| `COMPRESSION_IMPACT.rate_params` | `("cs_c", "cs_p")` | 한 속도 계획이면 `RunPlan.baseline`에서 뺀다(경고 "한 속도 카드라서 재료 표의 속도 값(…)은 쓰지 않습니다") |
+| `COMPRESSION_IMPACT.fit_keys` | `(("sigma_y", "etan", "cs_c", "cs_p"), ())` | 테이프 고속과 같은 모양(정적 이름 + 속도 항, role로 가른다): 한 속도 카드 = σy·Etan, 속도 항까지의 충격 단계 = cs_c·cs_p. C1b의 dynamic_e 기본 체크는 빠진다(흐름 A의 dynamic_e는 "직접 고름"으로 남음) |
+| 한 속도 카드가 찾는 값 | σy·Etan | 17j |
+| 처음 값 묶음 | 가장 빠른 묶음 | 17i |
+| 바탕 단계 | ① → ② → ③(준정적 압축). **④ 없음** | 17g. 이에 따라 "속도 항까지"를 고를 수 있는 조건은 테이프 규칙의 둘째 갈래 "같은 계열 정적 시험(준정적 압축)에 데이터가 있는 피팅 케이스가 있고 충격 압축 데이터 묶음이 하나 이상"만 남는다. 충격 속도만 둘 이상이면 회색 + 이유(§17.9 질문) |
+| 기준 속도 바꾸기 | 없음 | 17h |
+| `speed_scope` | "이 카드는 닿는 속도 5 m/s 곡선만으로 맞췄고 속도 항이 없습니다. 다른 속도에서는 맞지 않을 수 있습니다" | 테이프 글의 "팁 속도"를 연결 어댑터의 속도 이름으로. Mock: 5 m/s 카드(σy 395, 정적 참값 220)를 2.5 m/s에 쓰면 곡선이 14 % 어긋남 |
+| 고르기 글 | "한 속도 카드 · 5 m/s" / "속도 항까지 · 2.5, 5 m/s" | 테이프와 같은 글·자리 |
+
+### 17.5 Mock(`domain/compression_case.py`)
+
+- `CompressionLaw`에 `rate_c`·`rate_p`(0 = 없음, `rated` 속성). payload에 싣지 않는다(Mock은 payload의 재료 필드에서 다시 읽는다) → `mock.py`는 고치지 않았다. `law_of`가 필드 c·p를 읽는다 — dynamic으로 푼 재료에만 있다.
+- `resistance`를 탄성 선과 `flow_load`(소성 갈래, 정적 값)로 나눴다(같은 연산 순서). `curve_of`(준정적)는 속도 항을 쓰지 않는다.
+- `_integrate`: `rated`가 아니면 지금 코드 그대로. `rated`면 표 = `flow_load`이고 누름 갈래에서 F = min(k·u, β(ε̇)·표 보간), ε̇ = u̇ / (H − u)(위 평판 속도로 본 시편의 참변형률 속도). 되돌기 갈래·적분 간격(정적 처음 항복 하중으로 정함)은 그대로. `impact_estimate`·컴파일 검사(§16.4)가 같은 적분을 써서 속도 항이 든 재료로 압하·펄스 길이를 어림한다.
+- 확인: 속도 항이 없으면 C1c 앞 코드와 `impact_history`·`impact_estimate`·`resistance` 배열이 비트 단위로 같다(이선형·Swift × 원기둥 둘 × 2.5·5·10 m/s, 구현 때 C1c 앞 모듈과 직접 견줌). 예시(§16.2 시편·5 kg·5 m/s, C 6500·p 4): 처음 ε̇ 500 /s에서 β 1.53, 최대 하중 42.8 kN → 48.3 kN(+12.7 %), 최대 압하 높이의 21 % → 16 % — 첫 초안의 어림과 같다.
+
+### 17.6 한 속도·두 속도로 정해지는 것(Mock 해석식, 결정적 확인)
+
+최적화기 없이 확인했다: 한 값을 틀리게 고정하고 다른 값 하나만 황금분할 탐색으로 맞춘 뒤 곡선 차이(최대 하중 대비 RMS)를 본다. 하중계 반복 곡선의 흩어짐(1 % 쯤)보다 작으면 데이터로 가를 수 없다는 뜻이다(가상 측정값 σy 220·Etan 900·C 6500·p 4, 원기둥, 5 kg).
+
+| 물음 | 한 속도(5 m/s) | 두 속도(2.5·5 m/s) | 뜻 |
+| --- | --- | --- | --- |
+| σy ±10 %를 C가 메우는가(p 고정) | 메운다: C 2.1 ~ 2.3배 틀린 값으로 곡선 차이 0.5 ~ 0.8 % | 못 메운다: 1.2 ~ 1.5 %(한 속도의 1.8 ~ 2.4배) | 한 곡선의 σy는 그 속도의 값이고(속도 효과가 섞임) 속도 항과 가를 수 없다 → 사용자 규칙 "속도 2개 이상"의 근거, 17f |
+| σy·Etan을 정적 단계에서 받은 뒤 p를 두 배 틀리게 하면 C가 메우는가 | 못 메운다: 2.0 ~ 3.1 % | — | 정적 바탕(①)이 있으면 **한 충격 속도로도** C·p가 정해진다 — 한 펄스 안에서 ε̇가 500 /s → 0으로 훑이는 이상적인 Mock 곡선 덕이다(실제 곡선에서는 약하다, §17.10). 테이프 규칙의 둘째 갈래(정적 + 충격 묶음 1개)와 맞는다 |
+| 가장 느린 충격 곡선을 바탕(④)으로 쓸 수 있는가 | 2.5 m/s를 속도 항 없이 맞춘 σy = 정적 값의 1.46배(1.25 m/s 1.33배) | 그 위에 5 m/s로 C·p를 찾으면 C가 범위 끝, 곡선 6 % 어긋남 | ④ 제외, 17g |
+
+시험: `unit/test_compression_rate_case.py`(위 세 줄을 결정적 탐색으로 고정). 처음에 쓰려던 K3식 민감도(유한 차분 야코비안의 γ·σ_min)는 Mock의 고정 간격 되돌기 전환 때문에 차분 간격에 따라 값이 크게 흔들려(σy·Etan·C 한 속도 γ 3.8 ~ 79) 시험 근거로 쓰지 않았다.
+
+### 17.7 C3에 넘길 것(PR 135 병합 뒤)
+
+| 일 | 파일 | 내용 |
+| --- | --- | --- |
+| 설명서 칸 | `domain/test_kinds.py` | `COMPRESSION_IMPACT`에 `rate_by_stage=True`, `rate_params=("cs_c", "cs_p")`, `fit_keys` 바꿈(§17.4). 설명서 글 "재료 모델에 변형률 속도 항이 없어…"를 고친다 |
+| 바탕 ④ 제외 | `application/speed_plan.py` | ④를 기준 속도 어댑터 함수가 있는 시험에서만 쓰는 규칙(시험 이름 없이), 고를 수 없을 때의 이유 글(§17.9 답에 따름) |
+| 후보 행 | `application/project_service.py` | 속도 항까지 단계(`lock_from` 있음, 설명서 `rate_params`)에서는 기준값이 없어도 cs 행을 낼지. 내면 시작값이 없을 때 컴파일 경고(테이프 고속 시작값 경고와 같은 모양) "{키}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 재료 값에 시작값(교과서 값 예: 알루미늄 합금 C 6500 /s, p 4)을 넣거나 탐색 범위를 직접 정하세요" |
+| 재료 이름 공유 경고 | `application/recipe_compiler.py` | 기준값에 그 재료의 cs 값이 있고 `rate_params`에 cs가 없는 dynamic 시험(CHIT·소형충격)의 단계면 경고 "재료 {m}의 속도 항(C·p)이 이 시험의 덱에도 쓰입니다 — 쓰지 않으려면 재료 값에서 지우세요" |
+| 화면 | `ui/pages/stage_page.py`(고르기 줄), `material_table.py`(COLUMNS 끝 `("cs_c", "속도 항 C [1/s]", 1.0)`·`("cs_p", "속도 항 p", 1.0)`, 압축 보기의 접는 열, pkg 보기는 값이 있을 때만), `ui/fit_keys.py`(압축 갈래 글) | 테이프 고속과 같은 자리·같은 글 모양 |
+| 템플릿·도움말·에이전트 | `project_templates.py`, `features.yaml`·`changelog.yaml`, `agent/tools/plan.py` 설명 한 줄 | changelog "- 추가: 충격 압축 속도 항(C·p) — 속도가 다른 하중 곡선이 2개 이상이면(준정적 압축 포함) '속도 항까지'를 고를 수 있음" |
+| 확인 덱 | `tools/compression_decks.py` | C1c에서 `deck --impact --rate C P`(이름 `<모양>_impact_rate`)를 더했다. 실기 결과는 ⑮ |
+
+### 17.8 T3와 겹치는 곳
+
+| 파일 | C1c 수정 | PR 135 | 충돌 |
+| --- | --- | --- | --- |
+| `plugins/materials/plastic_erosion.py` | `_SPECS` 끝 두 키, `resolve` 두 갈래 | — | 없음 |
+| `domain/hardening.py` | 끝에 이름·배율 | — | 없음 |
+| `domain/materials.py` | `PARAM_UNITS` 한 줄 | — | 없음 |
+| `lsdyna/material_cards.py` | 둘째 카드 두 줄, 판독 여섯 줄 | — | 없음 |
+| `application/recipe_compiler.py` | 단위 표 줄과 `_project_lock_keys` | 역할 검사 글·한 속도 계획 규칙·루프 앞뒤 | 낮음 — 다른 줄 |
+| `application/project_service.py` | `law_key_conflict`·`fit_key_conflicts` 한 갈래, `fit_key_options` 두 줄 | 데이터 등록 쪽 | 낮음 |
+| `domain/compression_case.py`·`tools/compression_decks.py` | Mock 배율, `--rate` | — | 없음 |
+| `domain/test_kinds.py`·`speed_plan.py`·화면 | 안 고침(C3) | 새 칸·새 파일 | C3에서 얹는다 |
+
+### 17.9 시험·완료 기준(C1c)
+
+새 시험(3 파일 + 1 고침):
+- `unit/test_mat024_rate.py`(19): 파라미터 표·`PARAM_UNITS`·β, 짝 오류(경로 = 있는 키)·범위 밖 넷, 필드는 dynamic `*MAT_024`에만(이선형·경화식), elastic·항복 없는 auto·cohesive·card는 무시, 이선형·경화식(LCSS 곡선) 카드 둘째 줄에 C·P와 값이 없으면 지금 글자(바뀌는 줄은 둘째 카드 하나), static으로 풀면 같은 카드, 발행 카드 판독 왕복(이선형·경화식), 반쪽 카드는 CARD_INVALID, 재료카드 가져오기는 C·P 카드를 원본 카드로.
+- `unit/test_compression_rate_case.py`(9): dynamic 필드에서만 속도 항을 읽음, 속도 항이 없거나 반쪽이면 배열이 같음·`resistance` = min(탄성, `flow_load`), 예시 +13 %·압하 21 → 16 %·빨리 떨어짐·어림도 따라옴, 준정적 곡선은 그대로, §17.6 세 줄.
+- `integration/test_compression_rate_run.py`(9): C1b 흐름 A·B 계획 해시 고정(Linux, C1c 앞 코드로 뜬 값), 값이 없으면 단위 표·후보 행에 cs 없음, 단위 표 규칙 셋(기준값·찾는 단계·프로젝트 확정값 파일), 값이 있으면 후보 행(dynamic 켜짐·static 회색), 확정값 없는 단계에서는 역할 오류·짝 오류 두 길, ① 준정적 → 충격 2.5·5 m/s에서 cs_c·cs_p 합격·확정·발행(준정적 단계 payload에는 C·P 없음, 발행 카드에 C·P, 되읽기 같은 값), 확인 덱 `--rate`.
+- 고친 기존 시험: `unit/test_plastic_erosion.py`(파라미터 목록 끝·dynamic 집합), `unit/test_cohesive_material.py`(점착 요소 키 뒤에 cs 두 키), `integration/test_agent_tools_knowledge_verify.py`(모든 파라미터로 만드는 큰 사용자 참고값표에서 cs 두 키를 뺌 — 수치 칸이 늘면 메모가 하나도 남지 않아 '잘렸다는 표시' 확인이 뜻을 잃는다. 제품 규칙(수치 먼저, 남는 자리에 메모)은 그대로).
+
+지킨 기존 시험: 압축 C1·C1b 전부, 레거시·CHIT golden, 테이프·테이프 고속(듀폰) 덱·Mock·실행, CHIT Mock·끝까지, `test_recipe_compiler`, 재료 카드·판독기·라이브러리·경화식, 점착 요소·재료 지식·타당성 가드·`test_ui_terms_stored`, `test_knowledge_hash_invariance`·`test_nondefault_snapshot`, `test_layering`·`test_module_independence`·`test_compression_independence`. `python3.11 tools/ci/check_syntax.py` 통과. 시험 ID로 가르는 코드 0.
+
+### 17.10 위험·LS-DYNA 확인 항목
+
+- **변형률 속도의 뜻이 해석기마다 다르다**: Mock은 위 평판 속도로 본 평균 변형률 속도, LS-DYNA는 요소마다의 유효 변형률 속도(배럴링으로 가운데가 더 빠름)를 쓴다. 같은 C·p에서 최대 하중이 다를 수 있다(⑲). Mock으로 찾은 값은 흐름 시험용이다.
+- **한 충격 속도로 C·p가 정해지는 것은 Mock의 이상화 덕이다**(§17.6 둘째 줄): 실제 곡선(하중계 떨림, 요소마다 다른 속도)에서는 p가 흐리게 정해질 수 있다. 정적 바탕 + 충격 한 속도로 C·p를 함께 찾으면 첫 DOE 뒤 K3 [변수 추천]이 함께 움직이는 조합을 알린다(새 코드 없음). 속도가 다른 충격 케이스 하나를 검증 역할로 두길 권한다.
+- **같은 재료 이름 공유**: 압축으로 찾은 C·p가 같은 이름의 PKG 충격 덱(CHIT·소형충격)에 쓰인다. 물리로 맞는 동작이지만 PKG 화면에 보이지 않으므로 C3 경고(§17.7).
+- **×2 범위가 C에는 좁다**: 시작값이 몇 배 틀리면 경계에 붙는다 — 단계 17 추가 탐색이 넓힌다(새 규칙 없음).
+- LS-DYNA로 돌려 볼 것(§14.2·§16.13 목록 뒤): ⑮ `tools/compression_decks.py deck --impact --mass 0.005 --rate 6500 4`의 최대 하중이 Mock의 48 kN 쪽(± 15 %, `compare`가 본다) — 이선형 카드에서 C·P가 항복 응력을 β배 하는지 ⑯ C = P = 0.0이 속도 효과 없음인지(지금 덱과 같은 결과) ⑰ VP 0에서 하중 떨림 — 크면 VP 1과 견주어 상수를 정한다 ⑱ GPU Dyna가 `*MAT_024` C·P를 쓰는지(같은 덱의 CPU 결과와 최대 하중 비교, 그전까지 GPU 결과는 D10대로 "확인 전") ⑲ 배럴링 시편에서 LS-DYNA 유효 변형률 속도와 Mock의 u̇ / (H − u) 차이가 최대 하중에 주는 몫. 경화식(LCSS 곡선) 카드로도 ⑮를 한 번.
+
+### 17.11 사용자에게 물을 것(결과를 바꾸는 것만)
+
+1. **충격 압축 곡선만 둘 이상 있고 준정적 압축 곡선이 없을 때** "속도 항까지"를 어떻게 할지. 테이프는 가장 느린 곡선을 바탕(④)으로 쓰지만, 압축의 속도 항(Cowper–Symonds)은 어느 속도에서도 강도를 올려 가장 느린 충격 곡선의 항복 응력에 이미 속도 효과가 섞인다(Mock: 정적 값의 1.46배, 그 위에서 속도 항을 찾으면 곡선이 6 % 어긋남). 권장: (가) 이때는 "속도 항까지"를 회색으로 두고 이유 "준정적 압축 곡선이 하나 이상 있어야 속도 항까지를 고를 수 있습니다 — 충격 곡선만으로는 속도 항이 없는 항복 응력을 정할 수 없습니다"를 단다(준정적 압축 곡선도 '속도 하나'로 센다: 준정적 + 충격 한 속도 = 2개). 다른 길: (나) 속도 항까지 단계 하나가 σy·Etan과 C(p 고정)를 함께 찾게 한다 — 두 충격 속도면 Mock에서 정해지지만, 확정값 없는 단계에서 dynamic 키를 찾는 예외가 생겨 테이프와 구조가 달라진다. (다) ④를 그대로 두고 경고만 한다 — 카드가 정적 하중에서 크게 나온다.
+
+### 17.12 구현 때 `docs/decisions.md`에 쓸 문장(앞에 "단계 29: ")
+
+- 충격 압축도 테이프 고속처럼 한 속도 곡선의 카드(σy·Etan, 속도 항 없음)가 기본이고, 속도 항(Cowper–Symonds C·p, `*MAT_024` C·P)은 테이프 고속 계약 §9.1의 공용 고르기("한 속도 카드 · v m/s" / "속도 항까지 · v1, v2 m/s", 같은 속도 1.15배, `lock_from`으로 구별)로 고른다 · 사용자 결정(12-24) "압축이든 테이프든 … 선택이 통일성 잇어야해", 압축 전용 판정 함수(10 %)와 설명서 칸은 버림.
+- 속도 항 키 `cs_c`·`cs_p`는 값이 있거나 찾거나 받는 확정값에 있을 때만 단위 표·카드·후보 행에 나타난다 · 예전 계획 해시와 덱 바이트를 그대로 두려고(점착 요소 키와 같은 규칙).
+- 압축의 속도 항 바탕 단계는 준정적 압축이고 가장 느린 충격 속도(④)는 쓰지 않는다 · Cowper–Symonds 배율은 어느 속도에서도 1보다 커 기준 속도가 없다(Mock: 2.5 m/s 곡선의 σy가 정적 값의 1.46배).

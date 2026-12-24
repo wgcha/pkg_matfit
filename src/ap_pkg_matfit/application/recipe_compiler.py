@@ -19,6 +19,7 @@ from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
 from ap_pkg_matfit.domain.cohesive import uses_param
+from ap_pkg_matfit.domain.hardening import RATE_KEYS
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
@@ -232,6 +233,21 @@ def _static_rivals(recipe: RecipeSpec, stage: StageSpec) -> tuple[str, ...]:
                  and k.rate == "static" and set(st.material_keys) & set(stage.material_keys))
 
 
+def _project_lock_keys(files: ProjectFiles, stages: Sequence[StageSpec]) -> set[str]:
+    """계획이 받는 프로젝트 확정값 파일(`lock_from: project:…`)의 키. 읽지 못하는 파일은 건너뛴다(단계 검사가 알린다)."""
+    out: set[str] = set()
+    for st in stages:
+        if st.lock_from is None or not st.lock_from.startswith("project:"):
+            continue
+        rel, _, sha = st.lock_from[len("project:"):].partition("#sha256=")
+        try:
+            if files.exists(rel):
+                out.update(LockedMaterialSet.from_json(json.loads(files.read_bytes(rel, sha))).keys)
+        except (MatfitError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return out
+
+
 def _restrict(basis: KnowledgeBasis | None, materials: Sequence[str]) -> KnowledgeBasis | None:
     """근거를 이 패키지 재료로 줄인다(분류된 재료가 하나도 없으면 None — 계획 바이트 불변)."""
     if basis is None:
@@ -414,9 +430,12 @@ class RecipeCompiler:
         modes = tuple(sorted(mode_of.items()))
         base_keys = set(project.baseline.as_dict())
         # 그 모드가 쓰는 파라미터(점착 요소 `coh_*`는 cohesive 재료에만)와 기준값에 있는 키: `coh_*`가 없는 예전 계획의
-        # 단위 표·해시 불변
+        # 단위 표·해시 불변. 속도 항(`cs_c`·`cs_p`, 계약 stage29 §17)은 기준값에 있거나, 어느 단계가 찾거나, 받는 프로젝트
+        # 확정값 파일에 있을 때만 넣는다(실행이 확정값을 만들 때 찾은 키의 단위를 이 표에서 꺼낸다) — 같은 까닭으로 해시 불변
+        rate_used = {k for st in recipe.stages for k in st.material_keys} | _project_lock_keys(self._files, recipe.stages)
         units = tuple(sorted((f"{m}.{n}", s.unit) for m in materials for n, s in specs.items()
-                             if uses_param(mode_of.get(m, "auto"), n) or f"{m}.{n}" in base_keys))
+                             if (uses_param(mode_of.get(m, "auto"), n) and (n not in RATE_KEYS or f"{m}.{n}" in rate_used))
+                             or f"{m}.{n}" in base_keys))
         # 재료카드(단계 18): 프로젝트 사본 확인, 원본 카드는 계획에 싣는다. 원본 카드 재료 → 카드 이름(탐색 금지 안내)
         raw_cards: list[RawMaterialCard] = []
         raw_names: dict[str, str] = {}

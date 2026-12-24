@@ -7,6 +7,8 @@
         --friction 0.2 --mass 0.001                                # 모양·치수·마찰·위 평판 질량을 정한 덱 하나
     python tools/compression_decks.py deck --out <새 폴더> --shape cylinder --impact --mass 0.005 --velocity 5000 \\
         --end-time 0.0015                                          # 충격 압축(위 평판 질량·닿는 속도) 덱 하나
+    python tools/compression_decks.py deck --out <새 폴더> --shape cylinder --impact --mass 0.005 --rate 6500 4
+                                                                   # 충격 압축 + 속도 항(C 1/s, p, 계약 §17 ⑮)
     (각 폴더에서 LS-DYNA로 main.k를 돌린다 — 결과 파일은 그 폴더에 생긴다)
     python tools/compression_decks.py compare <폴더>             # 위·아래 평판 하중 차이, 에너지, Mock 곡선과 비교
 
@@ -90,6 +92,7 @@ class Example:
     velocity: float = 100.0
     mass_t: float | None = None
     impact_end_s: float | None = None    # 충격 압축(처음 속도)이면 종료 시간 s. None = 준정적(종료 시간 = 끝 변위 / 속도)
+    rate: tuple[float, float] | None = None   # 속도 항 (C 1/s, p): 재료를 충격(dynamic)으로 풀어 *MAT_024 C·P에 쓴다(계약 §17)
 
 
 EXAMPLES = (
@@ -113,9 +116,14 @@ def _metrics(x: np.ndarray, y: np.ndarray) -> tuple[float | None, float]:
     return m.stiffness, float(m.max_load or 0.0)
 
 
-def material_state():  # noqa: ANN201 - MaterialState
-    return PlasticErosion().resolve(ParameterSet.of({f"{MATERIAL}.{k}": v for k, v in VALUES.items()}),
-                                    ((MATERIAL, "plastic"),), "static")
+def material_values(rate: tuple[float, float] | None = None) -> dict[str, float]:
+    return dict(VALUES) if rate is None else {**VALUES, "cs_c": float(rate[0]), "cs_p": float(rate[1])}
+
+
+def material_state(rate: tuple[float, float] | None = None):  # noqa: ANN201 - MaterialState
+    """예시 재료. 속도 항이 있으면 충격(dynamic)으로 풀어 필드 c·p가 실린다(dynamic_e가 없어 탄성계수는 같다)."""
+    return PlasticErosion().resolve(ParameterSet.of({f"{MATERIAL}.{k}": v for k, v in material_values(rate).items()}),
+                                    ((MATERIAL, "plastic"),), "static" if rate is None else "dynamic")
 
 
 def example_load(ex: Example) -> CompressionLoad:
@@ -141,7 +149,7 @@ def _case(ex: Example) -> tuple[dict[str, Any], dict[str, str], tuple[Issue, ...
     """덱 하나의 check.json 항목, 파일 글, 경고."""
     asm = build_assembly(ex.specimen, ex.jig)
     mesh = mesh_assembly(asm)
-    state = material_state()
+    state = material_state(ex.rate)
     law = law_of(dict(state.materials[0].fields))
     load = example_load(ex)
     issues = (*specimen_warnings(asm.specimen), *assembly_warnings(asm), *load_issues(asm, law, load))   # type: ignore[arg-type]
@@ -156,7 +164,7 @@ def _case(ex: Example) -> tuple[dict[str, Any], dict[str, str], tuple[Issue, ...
         "material.k": Mat024ErosionEncoder().encode(state, CardContext("lsdyna@1", U.REQUIRED_UNIT_SYSTEM, MIDS)).text,
         "deck_meta.json": json.dumps({"end_time_s": load.end_time_s}) + "\n",       # 판독기가 조기 종료를 알아본다
     }
-    body = {"name": ex.name, "specimen": asm.specimen, "jig": asm.jig, "material": VALUES, "load": load,
+    body = {"name": ex.name, "specimen": asm.specimen, "jig": asm.jig, "material": material_values(ex.rate), "load": load,
             "elements": int(mesh.element_ids.size), "estimated_steps": estimate_steps(asm, law, load),
             "mesh_fingerprint": mesh.fingerprint(), "platen_top_density": top_density(inp),
             "carried_energy_mj": 0.5 * top_density(inp) * asm.platen_volume_mm3 * ex.velocity ** 2,
@@ -426,11 +434,15 @@ def _custom(args: argparse.Namespace) -> tuple[Example, ...]:
     spec = CompressionSpecimen(args.shape, **{k: float(v) for k, v in sizes.items() if v is not None},  # type: ignore[arg-type]
                                material=MATERIAL)
     jig = CompressionJig(friction_static=args.friction, mesh=CompressionMeshSpec(args.size))
+    if args.rate is not None and not args.impact:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "속도 항(--rate)은 충격 덱(--impact)에만 씁니다 — 준정적 덱은 정적 값으로 풉니다")
     if args.impact:
         if args.mass is None:
             raise MatfitError(ErrorCode.INVALID_INPUT, "충격 덱(--impact)에는 위 평판 질량(--mass, t)이 필요합니다")
         velocity = 5000.0 if args.velocity is None else args.velocity
-        return (Example(f"{args.shape}_impact", spec, jig, args.end_mm, velocity, args.mass, args.end_time),)
+        rate = None if args.rate is None else (float(args.rate[0]), float(args.rate[1]))
+        name = f"{args.shape}_impact" + ("" if rate is None else "_rate")
+        return (Example(name, spec, jig, args.end_mm, velocity, args.mass, args.end_time, rate),)
     velocity = 100.0 if args.velocity is None else args.velocity
     return (Example(args.shape, spec, jig, args.end_mm, velocity, args.mass),)
 
@@ -456,6 +468,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--mass", type=float, help="위 평판 질량 t(주지 않으면 강 밀도, 충격은 꼭 줌)")
     sp.add_argument("--impact", action="store_true", help="충격 압축: 위 평판이 질량·닿는 속도로 누르며 느려짐")
     sp.add_argument("--end-time", type=float, default=1.5e-3, help="충격 종료 시간 s(기본 0.0015)")
+    sp.add_argument("--rate", type=float, nargs=2, metavar=("C", "P"),
+                    help="충격 덱의 속도 항 C(1/s)·p(Cowper–Symonds, *MAT_024 C·P). 예: 6500 4")
     sp = sub.add_parser("compare", help="돌린 결과를 Mock 곡선과 비교")
     sp.add_argument("folder", type=Path, help="deck으로 만든 폴더")
     args = ap.parse_args(argv)
@@ -476,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if ok else 1
 
 
-__all__ = ["EXAMPLES", "Example", "compare", "example_load", "main", "material_state", "write_decks"]
+__all__ = ["EXAMPLES", "Example", "compare", "example_load", "main", "material_state", "material_values", "write_decks"]
 
 if __name__ == "__main__":
     raise SystemExit(main())
