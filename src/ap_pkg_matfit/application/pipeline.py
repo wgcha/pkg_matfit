@@ -15,6 +15,7 @@ from ap_pkg_matfit.domain.curves import (
 )
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES, Grade, grade_rank
 from ap_pkg_matfit.domain.materials import (
@@ -34,7 +35,7 @@ from ap_pkg_matfit.domain.run_view import box_of, last_optimizer_state
 from ap_pkg_matfit.domain.specimens import ObservationSet
 
 from ._codec import decode
-from . import verify_run
+from . import estimate_check, verify_run
 from ._snapshot import _raw_plan, load_any_plan, run_dir
 from .package_import import package_mesh_loader
 from .evaluations import (BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
@@ -740,7 +741,7 @@ class RunExecutor:
 
     # `plausibility.json`은 표시용 사본(리포트·실행 때 판정): 가져온 Stage의 확정 필요는 실행 자료로 다시 판정한다
     _CARRY_FILES = ("stage_result.json", "evaluations.json", "gate.json", "best_curves.csv", "locked_material.json",
-                    "rank_summary.json", "lsdyna_check.json", PLAUSIBILITY_FILE)
+                    "rank_summary.json", "lsdyna_check.json", PLAUSIBILITY_FILE, estimate_check.FILE)
 
     def _carry_in(self, ctx: _Ctx, plan: RunPlan, state: "_State", wave_ids: list[int]) -> int:
         """추가 탐색 실행 시작(stage17 B): 가져올 Stage의 이전 실행 결과·게이트·Lock(·확인 기록)을 이 실행 폴더로 복사하고
@@ -1167,6 +1168,9 @@ class RunExecutor:
             ctx.commit(events=(ctx.event(MessageCode.LOCK_WRITTEN, detail=lock.lock_id),))
         if plan.knowledge is not None:
             self._write_plausibility(ctx, plan, lv, best.parameters if best else None, rd)
+        if best is not None and st.test_id in TAPE_TESTS:
+            self._write_estimate_check(ctx, plan, lv, best.parameters, units, rd,
+                                       locked=st.lock_output is not None and decision.lock_allowed)
         lv.done = True
         self._wave_checkpoint(ctx, state, lives, "stage_done", focus=lv)
         ctx.stage_id = st.stage_id
@@ -1189,6 +1193,21 @@ class RunExecutor:
         ctx.commit(events=(ctx.event(MessageCode.PLAUSIBILITY_CHECKED,
                                      detail=f"worst={rec['worst']} findings={len(rec.get('findings', []))} "
                                             f"lock={rec['lock_mode']}"),))
+
+    def _write_estimate_check(self, ctx: _Ctx, plan: RunPlan, lv: "_Live", best: ParameterSet, units: dict[str, str],
+                              rd: str, *, locked: bool) -> None:
+        """테이프 단계가 찾은 값과 같은 곡선에서 어림한 값의 견주기(표시용, 결과 해시에 넣지 않는다). 어림은 몇 초 걸려 케이스마다
+        heartbeat를 보낸다. 어림하지 못하면 파일을 남기지 않을 뿐 실행은 그대로 간다."""
+        def stopped() -> bool:
+            self._store.heartbeat(ctx.claim)
+            return self._cancel_requested(ctx)
+        try:
+            values = stage_values(plan.baseline, lv.lock.values if lv.lock else None, best)
+            rec = estimate_check.check_stage(lv.st, {c: m.geometry for c, m in lv.models.items()}, lv.obs, values, units,
+                                             locked=locked, stopped=stopped)
+            self._files.write_json_atomic(f"{rd}/{estimate_check.FILE}", rec, kind="estimate_check")
+        except Exception:  # noqa: BLE001 - 알림일 뿐이라 실행을 멈추지 않는다
+            pass
 
     def _run_validation(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State", model: MaterialModel,
                         builder: ModelBuilder, ledger: _Ledger, runner: EvaluationRunner,

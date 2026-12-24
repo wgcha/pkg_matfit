@@ -327,7 +327,7 @@ BROKEN = dataclasses.replace(CASES["dcb"].mesh, checks=(CheckResult("aspect_rati
 
 @pytest.mark.parametrize("write", [model_text, lambda inp: main_text(inp, INCLUDES)])
 @pytest.mark.parametrize(("inp", "code", "text"), [
-    (replaced(mesh=BROKEN), ErrorCode.INVALID_INPUT, "aspect_ratio"),
+    (replaced(mesh=BROKEN), ErrorCode.INVALID_INPUT, "종횡비"),
     (replaced(mid_map=(("arm", 1),)), ErrorCode.CARD_INVALID, "tape"),
     (replaced(mid_map=(("arm", 1), ("tape", 1))), ErrorCode.CARD_INVALID, "서로 다른"),
     (replaced(mid_map=(("arm", 1), ("tape", 1001))), ErrorCode.CARD_INVALID, "999"),

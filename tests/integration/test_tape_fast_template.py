@@ -134,6 +134,9 @@ def test_other_seeds_pass_too(root, seed):
     rid = app.run_service.submit(RunRequest("recipe", RECIPE))
     assert app.worker.run_once() == rid and app.run_service.status(rid).status == RunStatus.SUCCEEDED
     assert [app.run_reader.stage_digest(rid, s)["gate"]["outcome"] for s in ("tape_fit", "fast_fit")] == ["passed"] * 2
+    found = {**_locked(root, rid, 1), **_locked(root, rid, 2)}                                       # 합격만이 아니라 값도 맞아야 한다
+    normal = {k: found[k] / v for k, v in ANSWER.items() if k not in ("tape.coh_s0", "tape.coh_g2c")}
+    assert all(0.8 <= r <= 1.25 for r in normal.values()), normal
 
 
 def test_the_estimate_finds_the_example_values_from_the_curves(root):

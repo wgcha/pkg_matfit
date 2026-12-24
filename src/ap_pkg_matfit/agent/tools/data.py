@@ -233,7 +233,7 @@ _MAPPING_PROPS: dict[str, Any] = {
                  "description": "가로축 열 이름(untrusted.header 값 그대로). x_column·y_column·x_kind는 함께 준다"},
     "y_column": {"type": "string", "maxLength": HEADER_CELL_MAX, "description": "하중 열 이름(머리글 그대로)"},
     "x_kind": {"type": "string", "enum": list(X_KINDS), "description": "가로축 종류: displacement(변위) | time(시간)"},
-    "x_unit": {"type": "string", "maxLength": 10, "description": "가로축 단위(mm·um·m 또는 s·ms, 안 주면 mm|s)"},
+    "x_unit": {"type": "string", "maxLength": 10, "description": "가로축 단위(mm·um·m 또는 s·ms·us, 안 주면 mm|s)"},
     "y_unit": {"type": "string", "maxLength": 10, "description": "하중 단위(N·kN, 안 주면 N)"},
     "sign_x": {"type": "number", "default": 1, "description": "가로축 부호 배수(보통 1, 압축이 음수면 -1)"},
     "sign_y": {"type": "number", "default": 1, "description": "하중 부호 배수(보통 1, 압축이 음수면 -1)"},
