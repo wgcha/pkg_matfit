@@ -28,6 +28,7 @@ NARROW_TAPE_GAP_MM = 1.0        # 원형 구멍: 이보다 좁으면 둘레 요�
 NARROW_TIP_GAP_MM = 0.5         # 팁과 구멍 가장자리 사이가 이보다 좁으면 알린다
 MESH_SIZE_RANGE_MM = (0.05, 50.0)
 MESH_COUNT_RANGE = (2, 16)
+MIN_TAPE_ELEMENTS = 4           # 테이프 폭 방향 요소 수가 이보다 적으면 알린다
 _TOL = 1e-9
 
 _SUPPORT_SIZES = (("thickness_mm", "받침 높이"), ("width_mm", "받침 폭"), ("length_mm", "받침 길이"),
@@ -181,6 +182,9 @@ def _layout_issues(spec: DupontSpec) -> list[Issue]:
     elif gap < NARROW_TIP_GAP_MM - _TOL:
         out.warn("tip.diameter_mm", f"팁과 구멍 가장자리 사이가 {gap:.4g} mm뿐이라 실제 시험에서 닿을 수 있습니다 — "
                                     f"{NARROW_TIP_GAP_MM:g} mm 이상으로 하세요")
+    if spec.mesh.tape_width_elements < MIN_TAPE_ELEMENTS:
+        out.warn("mesh.tape_width_elements", f"테이프 폭 방향 요소가 {spec.mesh.tape_width_elements}개뿐이라 폭 안의 응력 차이를 "
+                                             f"담지 못합니다 — {MIN_TAPE_ELEMENTS}개 이상으로 늘리세요")
     return out.items
 
 
@@ -230,11 +234,11 @@ def check(frame: TapeFrame, spec: DupontSpec) -> tuple[Issue, ...]:
 
 def _joint_issues(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
     out = _Found()
-    s, p, o = spec.supports, spec.jig_plate, spec.jig_plate.opening
+    s, p = spec.supports, spec.jig_plate
     sa, sb = spec.specimen_offset_a_mm, spec.specimen_offset_b_mm
     _tape_gap_issues(out, frame, spec)
-    for axis, half, at, tape in (("a", p.size_a_mm / 2.0, sa, frame.tape_a_mm), ("b", p.size_b_mm / 2.0, sb, frame.tape_b_mm)):
-        room = half - abs(at) - tape / 2.0
+    for axis, plate, at, tape in (("a", p.size_a_mm, sa, frame.tape_a_mm), ("b", p.size_b_mm, sb, frame.tape_b_mm)):
+        room = plate / 2.0 - abs(at) - tape / 2.0
         if room < -_TOL:
             out.bad(f"jig_plate.size_{axis}_mm", f"테이프가 지그 판 밖으로 {-room:.4g} mm 나갑니다 — 판을 키우거나 시편을 붙이는 "
                                                  f"위치 {axis}를 줄이세요")
@@ -297,7 +301,8 @@ def _moved(at: tuple[float, float], a: float, b: float) -> tuple[float, float]:
     return at[0] + float(a), at[1] + float(b)
 
 
-def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], frame: TapeFrame, spec: DupontSpec) -> DupontAssembly:
+def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], frame: TapeFrame, spec: DupontSpec
+                   ) -> DupontAssembly:
     """검사 뒤 정준 좌표의 배치를 정한다. 오류가 있으면 INVALID_INPUT(issues = 오류 목록). 경고는 막지 않는다."""
     errors = _errors(check(frame, spec))
     if errors:

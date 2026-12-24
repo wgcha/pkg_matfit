@@ -48,7 +48,8 @@ def test_random_holes_give_good_elements(low, high, worst_aspect):
         stack, ring, box = plate(o, center, ha, hb)
         nodes = np.concatenate([stack.nodes, ring.nodes])
         assert scaled_jacobians(nodes, ring.elements).min() > 0.5
-        assert max(aspect_ratios(nodes, ring.elements).max(), aspect_ratios(nodes, stack.elements).max()) <= worst_aspect
+        every = np.concatenate([stack.elements, ring.elements])
+        assert aspect_ratios(nodes, every).max() <= worst_aspect
         assert -ha <= box.a0 and box.a1 <= ha and -hb <= box.b0 and box.b1 <= hb
         d = ring.nodes[ring.nodes[:, 2] == 0.0][:, :2] - center
         d = d[np.abs(np.hypot(*d.T) - o.diameter_mm / 2.0) < 1e-9]
@@ -65,8 +66,9 @@ def test_ring_uses_the_grid_nodes_and_faces_point_outward():
     used = np.unique(ring.elements)
     shared, new = used[used < len(stack.nodes)], used[used >= len(stack.nodes)]
     assert np.array_equal(new, np.arange(len(stack.nodes), len(nodes)))
-    on_box = (np.isin(stack.nodes[:, 0], (box.a0, box.a1)) & (stack.nodes[:, 1] >= box.b0) & (stack.nodes[:, 1] <= box.b1)
-              | np.isin(stack.nodes[:, 1], (box.b0, box.b1)) & (stack.nodes[:, 0] >= box.a0) & (stack.nodes[:, 0] <= box.a1))
+    a, b, _n = stack.nodes.T
+    on_box = (np.isin(a, (box.a0, box.a1)) & (b >= box.b0) & (b <= box.b1)
+              | np.isin(b, (box.b0, box.b1)) & (a >= box.a0) & (a <= box.a1))
     assert np.array_equal(shared, np.flatnonzero(on_box))                    # 상자 둘레의 절점을 빠짐없이 나눠 쓴다
     assert len(np.unique(nodes.round(9), axis=0)) == len(nodes)              # 겹친 절점 없음
     for faces, z, sign in ((ring.bottom, 0.0, -1.0), (ring.top, THICK, 1.0)):
@@ -81,7 +83,8 @@ def test_ring_box_avoids_thin_elements():
     assert ring_box(o, (0.0, 0.0), far, 1.5, [], []) == RingBox(-6.5, 6.5, -6.5, 6.5)
     assert ring_box(o, (0.0, 0.0), far, 1.5, [7.4, 5.2], []).a1 == 7.4       # 5.2는 원에서 0.2 mm라 쓰지 않는다
     assert ring_box(o, (0.0, 0.0), (-7.9, 20.0, -20.0, 20.0), 1.5, [], []).a0 == -7.9
-    assert ring_box(Opening("circle", 40.0), (0.0, 0.0), (-40.0, 40.0, -40.0, 40.0), 1.5, [], []).a1 == 23.0      # 0.15·R
+    wide = (-40.0, 40.0, -40.0, 40.0)
+    assert ring_box(Opening("circle", 40.0), (0.0, 0.0), wide, 1.5, [], []).a1 == 23.0       # 큰 구멍은 0.15·R
 
 
 def test_wrong_openings_are_rejected():

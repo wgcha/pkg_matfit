@@ -37,7 +37,8 @@ class Built:
         self.mesh, self.ids = mesh_dupont(self.asm, ids, use, fixed)
         self.xyz = to_canonical(axis, self.asm.origin, self.mesh.nodes)
         base = self.mesh.node_ids[0]
-        self.part = {p.name: self.mesh.elements[self.mesh.element_part_ids == p.part_id] - base for p in self.mesh.parts}
+        self.part = {p.name: self.mesh.elements[self.mesh.element_part_ids == p.part_id] - base
+                     for p in self.mesh.parts}
         self.face = {s.name: s.segments - base for s in self.mesh.segment_sets}
         self.points = {s.name: s.node_ids - base for s in self.mesh.node_sets}
 
@@ -108,8 +109,8 @@ def test_layouts(spec):
     assert volume["jig_plate"] == pytest.approx((3600.0 - hole) * 5.0, rel=1e-9)
 
     # 접촉 면: 바깥을 향하고 넓이가 맞다. 자리(seat)는 받침 윗면을 빠짐없이 덮는다
-    for name, sign, area in (("support_bottom", -1, 1200.0), ("support_top", 1, 1200.0), ("plate_bottom", -1, 3600.0 - hole),
-                             ("panel_top", 1, 1225.0), ("plate_seat", -1, None)):
+    for name, sign, area in (("support_bottom", -1, 1200.0), ("support_top", 1, 1200.0), ("panel_top", 1, 1225.0),
+                             ("plate_bottom", -1, 3600.0 - hole), ("plate_seat", -1, None)):
         got = sign * b.areas(name)
         assert (got > 0).all(), name
         assert area is None or got.sum() == pytest.approx(area, rel=1e-9), name
@@ -157,9 +158,9 @@ def test_other_axis_gives_the_same_shape():
 def test_support_edge_close_to_another_line_is_skipped():
     """받침 안쪽 모서리가 창판 변에서 0.3 mm면 격자선으로 넣지 않는다(얇은 요소 방지). 1 mm면 넣는다."""
     for span, line in ((45.6, False), (47.0, True)):
-        spec = replace(SPEC, supports=replace(SPEC.supports, span_mm=span))
-        b = Built(spec)
-        assert b.mesh.ok and (np.abs(b.xyz[np.unique(b.part["jig_plate"]), 1] - (span - 10.0) / 2.0) < 1e-9).any() == line
+        b = Built(replace(SPEC, supports=replace(SPEC.supports, span_mm=span)))
+        lines = b.xyz[np.unique(b.part["jig_plate"]), 1]
+        assert b.mesh.ok and bool((np.abs(lines - (span - 10.0) / 2.0) < 1e-9).any()) == line
 
 
 def test_finer_tape_and_layers():
@@ -171,8 +172,10 @@ def test_finer_tape_and_layers():
 
 
 def test_failed_checks_say_what_to_change():
-    thin = Built(with_opening(CIRCLE, thickness_mm=0.15)).check("aspect_ratio")
-    assert not thin.passed and "지그 판 두께 방향 요소 수" in thin.detail
+    flat = Built(with_opening(CIRCLE, thickness_mm=0.15)).check("aspect_ratio")
+    assert not flat.passed and flat.detail.startswith("지그 판에") and "두께 방향 요소 수" in flat.detail
+    close = Built(frame=replace(FRAME, panel_a_mm=33.08)).check("aspect_ratio")       # 창판과 테이프의 변이 0.04 mm 떨어짐
+    assert not close.passed and "a -16.52" in close.detail and "더 떼거나 같은 선에" in close.detail
     assert aspect_ratios(DEFAULT.xyz, DEFAULT.part["tape"]).max() > DEFAULT.check("aspect_ratio").value     # 테이프는 뺀다
     wall = RigPart(77, "WALL", 1, 77, 0, 0, (), Bbox((-10.0, 40.0, 30.0), (0.0, 80.0, 60.0)), "header")
     hit = Built(extra=(wall,)).check("rig_clearance")

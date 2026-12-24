@@ -99,6 +99,16 @@ def test_travel_warning():
     assert path == "load.end_time" and "어림 13 mm, 여유 11.8 mm" in msg and "0.0009 s 이하" in msg
 
 
+def test_tape_element_warning():
+    """강하고 잘 깨지는 테이프(T 60, G 0.2): 창판 쪽 진행대 (7e4·0.2/60²)^¼·3^¾ = 3.2 mm → 폭 2 mm에 3개 이상."""
+    law = replace(LAW, mode1=ModeLaw(20000.0, 60.0, 0.2))
+    assert warnings(law=law) == []
+    asm = replace(ASM, spec=replace(SPEC, mesh=replace(SPEC.mesh, tape_width_elements=2)))
+    issue, = load_issues(asm, PANEL, law, **LOAD)
+    assert issue.path == "spec.mesh.tape_width_elements" and "3개 이상" in issue.message
+    assert load_issues(asm, PANEL, LAW, **LOAD) == ()
+
+
 def test_panel_yield_warning():
     """3F/(2πt²)·((1+ν)·ln(2a/(πr)) + 0.435), F 3 kN·t 3·a 31·r 10 → 213 MPa. 항복 값이 없으면 보지 않는다."""
     assert warnings(replace(PANEL, yield_mpa=215.0)) == []

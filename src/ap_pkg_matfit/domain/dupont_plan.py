@@ -8,7 +8,7 @@ import math
 
 import numpy as np
 
-from .cohesive import CohesiveLaw
+from .cohesive import CohesiveLaw, ModeLaw
 from .dupont_geometry import fall_room
 from .dupont_spec import STEEL, DupontAssembly
 from .errors import ErrorCode, Issue
@@ -43,7 +43,8 @@ def _metals(asm: DupontAssembly, panel: ArmElastic) -> dict[str, tuple[float, fl
     out["support_left"] = out["support_right"] = support.rho, support.e_mpa, support.nu
     if tip.material != "rigid":
         e, nu = IMPACTOR_PRESETS.get(tip.material, (tip.e_mpa, tip.nu))
-        out["tip"] = (STEEL.rho, float(tip.e_mpa or e), float(nu if tip.nu is None else tip.nu))  # type: ignore[arg-type]
+        nu = nu if tip.nu is None else tip.nu
+        out["tip"] = (STEEL.rho, float(tip.e_mpa or e), float(nu))  # type: ignore[arg-type]
     return out
 
 
@@ -92,10 +93,18 @@ def _panel_stress(asm: DupontAssembly, panel: ArmElastic, force_n: float) -> flo
     return 3.0 * force_n / (2.0 * math.pi * t * t) * ((1.0 + panel.nu) * math.log(2.0 * side / (math.pi * r)) + 0.435)
 
 
+def _tape_elements(asm: DupontAssembly, panel: ArmElastic, law: ModeLaw) -> int:
+    """테이프 폭 방향에 필요한 요소 수: 요소 하나가 파괴 진행대 어림 (E·G/T²)^¼·h^¾(두 판 가운데 짧은 쪽)의 1/4 이하."""
+    plate = asm.spec.jig_plate
+    sides = ((panel.e_mpa, float(asm.frame.panel_thickness_mm)), (plate.material.e_mpa, float(plate.thickness_mm)))
+    zone = min((e * law.energy / law.strength ** 2) ** 0.25 * h ** 0.75 for e, h in sides)
+    return math.ceil(4.0 * asm.frame.tape_width_mm / zone - 1e-9)
+
+
 def load_issues(asm: DupontAssembly, panel: ArmElastic, law: CohesiveLaw, *, velocity: float, mass_t: float,
                 end_time_s: float, rated: bool, panel_travel_mm: float, tip_force_n: float) -> tuple[Issue, ...]:
-    """케이스 하중의 경고. `velocity` mm/s, `rated` = 속도 항을 켜는 단계(파괴 에너지 = 고속 값), `panel_travel_mm`·`tip_force_n`
-    = 계산기가 끝 시간까지 낸 창판 이동과 최대 팁 접촉력."""
+    """하중과 재료가 정해져야 볼 수 있는 경고. `velocity` mm/s, `rated` = 속도 항을 켜는 단계(파괴 에너지 = 고속 값),
+    `panel_travel_mm`·`tip_force_n` = 계산기가 끝 시간까지 낸 창판 이동과 최대 팁 접촉력."""
     out = []
     room = fall_room(asm.frame, asm.spec)
     if panel_travel_mm >= room:
@@ -113,6 +122,10 @@ def load_issues(asm: DupontAssembly, panel: ArmElastic, law: CohesiveLaw, *, vel
                                       f"{ENERGY_MARGIN:g}배보다 작아 떨어지지 않을 수 있습니다 — 다 떼려면 이 속도에서 질량을 {mass:g} t"
                                       f"({mass * 1e6:g} g) 이상으로 하세요. 떨어지지 않은 시험도 쓸 수 있지만 "
                                       f"{'고속 ' if fast else ''}파괴에너지는 정하기 어렵습니다"))
+    count, wanted = asm.spec.mesh.tape_width_elements, _tape_elements(asm, panel, mode)
+    if count < wanted:
+        out.append(_warn("spec.mesh.tape_width_elements", f"테이프 폭 방향 요소 {count}개는 이 테이프가 떨어지는 구간을 나누기에 "
+                                                          f"모자랍니다 — {wanted}개 이상으로 늘리세요"))
     if panel.yield_mpa is not None:
         stress = _panel_stress(asm, panel, tip_force_n)
         if stress >= panel.yield_mpa:

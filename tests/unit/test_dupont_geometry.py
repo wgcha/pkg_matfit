@@ -34,7 +34,8 @@ def test_default_layout():
              "inner": asm.tape_inner, "panel": asm.panel}
     n_a = {k: pytest.approx((lo[0], hi[0], lo[1], hi[1])) for k, (lo, hi) in boxes.items()}
     assert n_a == {"left": (0, 15, -30, -20), "right": (0, 15, 20, 30), "plate": (15, 20, -30, 30),
-                   "outer": (14.8, 15, -16.5, 16.5), "inner": (14.8, 15, -14.5, 14.5), "panel": (11.8, 14.8, -17.5, 17.5)}
+                   "outer": (14.8, 15, -16.5, 16.5), "inner": (14.8, 15, -14.5, 14.5),
+                   "panel": (11.8, 14.8, -17.5, 17.5)}
     assert asm.hole_center == (0.0, 0.0)
     assert (asm.tip.apex_n, asm.tip.center_a, asm.tip.diameter) == (pytest.approx(14.81), 0.0, 20.0)
     assert asm.axis == "-x" and asm.origin == (-10.01, 40.0, 33.39)          # 원점은 스테이지 윗면
@@ -65,6 +66,7 @@ EDGES = [
     ("들어가지 않습니다", "frame.panel_a_mm", 39.9, 40.0, "error"),
     ("들어가지 않습니다", "specimen_offset_a_mm", 2.4, -2.5, "error"),
     ("닿은 채", "supports.thickness_mm", 3.3, 3.2, "error"),
+    ("폭 방향 요소", "mesh.tape_width_elements", 4, 3, "warning"),
     ("만 개를 넘습니다", "mesh.metal_size_mm", 0.2, 0.1, "error"),
 ]
 
@@ -144,7 +146,8 @@ def test_positions_follow_the_assembly_order():
     assert moved.supports[0][0] == pytest.approx((0.0, -27.0, -26.0))
 
     o = replace(SPEC.jig_plate.opening, offset_a_mm=2.0, offset_b_mm=-3.0)
-    both = replace(SPEC, jig_plate=replace(SPEC.jig_plate, opening=o), specimen_offset_a_mm=2.0, specimen_offset_b_mm=-3.0)
+    both = replace(SPEC, jig_plate=replace(SPEC.jig_plate, opening=o), specimen_offset_a_mm=2.0,
+                   specimen_offset_b_mm=-3.0)
     together = assemble(spec=both)
     assert gaps(together) == gaps(base).expected and together.plate == base.plate and check(FRAME, both) == ()
     tip = assemble(spec=changed(both, "tip.offset_a_mm", 1.5))

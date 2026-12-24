@@ -16,6 +16,7 @@ from .chit_spec import IdPlan
 from .dupont_spec import Box, DupontAssembly, DupontSpec
 from .mesh import (
     _AR_REL_TOL,
+    _EDGES,
     CheckResult,
     MeshQuality,
     MeshResult,
@@ -73,13 +74,14 @@ def element_estimate(frame: TapeFrame, spec: DupontSpec) -> dict[str, float]:
         return _cells(max(length - 2.0 * frame.tape_width_mm, 0.0), m.metal_size_mm) + 2 * strip
 
     na, nb = lines(frame.tape_a_mm), lines(frame.tape_b_mm)
+    tip_plan = tip_mesh_plan(tip.diameter_mm, tip.length_mm, tip.cap_radius_mm, m.tip_spec())
     return {
         "metal_size_mm": float(m.plate_layers * lines(plate.size_a_mm) * lines(plate.size_b_mm)
                                + m.panel_layers * lines(frame.panel_a_mm) * lines(frame.panel_b_mm)),
         "tape_width_elements": float(na * nb - (na - 2 * strip) * (nb - 2 * strip)),
         "support_size_mm": 2.0 * math.prod(_cells(v, m.support_size_mm)
                                            for v in (sup.thickness_mm, sup.width_mm, sup.length_mm)),
-        "tip_axial_size_mm": float(tip_mesh_plan(tip.diameter_mm, tip.length_mm, tip.cap_radius_mm, m.tip_spec()).elements)}
+        "tip_axial_size_mm": float(tip_plan.elements)}
 
 
 def _cells(length: float, size: float) -> int:
@@ -160,7 +162,7 @@ def id_counts(n_nodes: int, n_elements: int) -> dict[str, int]:
             "secid": 2, "set": N_SETS, "contact": N_CONTACTS}
 
 
-def _specimen(asm: DupontAssembly) -> tuple[np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray], list[int]]:
+def _specimen(asm: DupontAssembly) -> tuple[np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray], np.ndarray]:
     """창판·테이프·지그 판: (정준 절점, 파트별 요소, 면, 테이프 옆 절점 쌍). 절점은 지그 판의 것이 먼저다."""
     mesh = asm.spec.mesh
     xs, ys, window = _stack_axes(asm)
@@ -169,10 +171,11 @@ def _specimen(asm: DupontAssembly) -> tuple[np.ndarray, dict[str, np.ndarray], d
             & ~_inside(xs, ys, _span(asm.tape_inner, 1), _span(asm.tape_inner, 2)))
     plate = (_inside(xs, ys, _span(asm.plate, 1), _span(asm.plate, 2))
              & ~_inside(xs, ys, (window.a0, window.a1), (window.b0, window.b1)))
-    stack = build_stack(xs, ys, [
-        StackLayer("panel", tuple(np.linspace(*_span(asm.panel, 0), mesh.panel_layers + 1).tolist()), panel),
-        StackLayer("tape", _span(asm.tape_outer, 0), tape, ("panel",)),
-        StackLayer("jig_plate", tuple(np.linspace(*_span(asm.plate, 0), mesh.plate_layers + 1).tolist()), plate, ("tape",))])
+    panel_n = np.linspace(*_span(asm.panel, 0), mesh.panel_layers + 1).tolist()
+    plate_n = np.linspace(*_span(asm.plate, 0), mesh.plate_layers + 1).tolist()
+    stack = build_stack(xs, ys, [StackLayer("panel", tuple(panel_n), panel),
+                                 StackLayer("tape", _span(asm.tape_outer, 0), tape, ("panel",)),
+                                 StackLayer("jig_plate", tuple(plate_n), plate, ("tape",))])
     elements = {name: stack.elements[stack.layer_of == k] for k, name in enumerate(stack.grids)}
     seat = _touching(xs, ys, asm.supports[0]) | _touching(xs, ys, asm.supports[1])
     faces = {"plate_seat": stack.face("jig_plate", "bottom", seat), "plate_bottom": stack.face("jig_plate", "bottom"),
@@ -192,43 +195,35 @@ def _specimen(asm: DupontAssembly) -> tuple[np.ndarray, dict[str, np.ndarray], d
     new = np.empty(len(nodes), dtype=np.int64)
     new[order] = np.arange(len(nodes))
     return (nodes[order][:, [2, 0, 1]], {k: new[v] for k, v in elements.items()}, {k: new[v] for k, v in faces.items()},
-            new[pairs].tolist())
+            new[pairs])
 
 
 def mesh_dupont(asm: DupontAssembly, ids: IdPlan, rig_use: Sequence[IdUse], rig_parts: Sequence[RigPart]
                 ) -> tuple[MeshResult, IdPlan]:
     """조립 형상 → (검사를 담은 메쉬, 확정 ID 계획). `rig_parts`는 시험기 고정 파트다(겹침 검사). 요소 수는 `dupont_geometry.check`가
     먼저 막는다. `tape_pairs`는 테이프 네 띠의 가운데마다 (창판 절점, 지그 판 절점)을 차례로 담는다."""
-    mesh = asm.spec.mesh
+    spec = asm.spec.mesh
     nodes: list[np.ndarray] = []
     elements: dict[str, np.ndarray] = {}
     faces: dict[str, np.ndarray] = {}
-    offset = 0
 
-    def add(points: np.ndarray, blocks: dict[str, np.ndarray]) -> int:
-        nonlocal offset
-        at = offset
+    def add(points: np.ndarray, blocks: dict[str, np.ndarray], sides: dict[str, np.ndarray]) -> int:
+        """부품 하나를 더하고 그 첫 절점의 자리를 돌려준다."""
+        at = sum(map(len, nodes))
         nodes.append(points)
         elements.update({name: el + at for name, el in blocks.items()})
-        offset += len(points)
+        for name, quads in sides.items():
+            faces[name] = np.concatenate([faces[name], quads + at]) if name in faces else quads + at
         return at
 
     for name, box in zip(("support_left", "support_right"), asm.supports):
-        grid = [_axis(*_span(box, k), mesh.support_size_mm) for k in range(3)]
-        pts, hexa = _box_block(*grid, None)
-        add(pts, {name: hexa})
-    canon = np.concatenate(nodes)
-    support = np.concatenate([elements["support_left"], elements["support_right"]])
-    for name, corner, level in (("support_bottom", _LOW, 0), ("support_top", _HIGH, 1)):
-        quads = support[:, corner]
-        faces[name] = quads[np.all(np.abs(canon[quads, 0] - asm.supports[0][level][0]) <= _TOL, axis=1)]
-    pts, blocks, stack_faces, pairs = _specimen(asm)
-    at = add(pts, blocks)
-    faces.update({name: quads + at for name, quads in stack_faces.items()})
-    pairs = [i + at for i in pairs]
-    pts, hexa, back, front = _tip_block(asm.tip, mesh.tip_spec())
-    at = add(pts, {"tip": hexa})
-    faces["tip_front"] = front + at
+        pts, hexa = _box_block(*(_axis(*_span(box, k), spec.support_size_mm) for k in range(3)), None)
+        level = np.count_nonzero(pts[hexa[:, 0], 0] == box[0][0])                    # 한 층의 요소 수(n이 낮은 층부터 온다)
+        add(pts, {name: hexa}, {"support_bottom": hexa[:level, _LOW], "support_top": hexa[-level:, _HIGH]})
+    pts, blocks, sides, pairs = _specimen(asm)
+    pairs = pairs + add(pts, blocks, sides)
+    pts, hexa, back, front = _tip_block(asm.tip, spec.tip_spec())
+    back += add(pts, {"tip": hexa}, {"tip_front": front})
 
     canon = np.concatenate(nodes)
     conn = np.concatenate([elements[name] for name, _role in PARTS])
@@ -247,11 +242,12 @@ def mesh_dupont(asm: DupontAssembly, ids: IdPlan, rig_use: Sequence[IdUse], rig_
         elements=conn + plan.node,
         element_ids=np.arange(len(conn), dtype=np.int64) + plan.element,
         element_part_ids=index + plan.part,
-        parts=tuple(PartInfo(plan.part + k, name, role, material.get(name, f"fixture:{name}"), None)  # type: ignore[arg-type]
-                    for k, (name, role) in enumerate(PARTS)),
+        parts=tuple(
+            PartInfo(plan.part + k, name, role, material.get(name, f"fixture:{name}"), None)  # type: ignore[arg-type]
+            for k, (name, role) in enumerate(PARTS)),
         segment_sets=tuple(SegmentSet(plan.set + k, name, faces[name] + plan.node) for name, k in sets),
-        node_sets=(NodeSet(plan.set + SET_TIP_HISTORY, "tip_history", np.array([at + back + plan.node])),
-                   NodeSet(plan.set + SET_TAPE_PAIRS, "tape_pairs", np.array(pairs) + plan.node)),
+        node_sets=(NodeSet(plan.set + SET_TIP_HISTORY, "tip_history", np.array([back + plan.node])),
+                   NodeSet(plan.set + SET_TAPE_PAIRS, "tape_pairs", pairs + plan.node)),
         quality=MeshQuality(len(canon), len(conn), float(sj.min()), float(ar[solid].max())),
         checks=())
     checks = (*_shape_checks(asm, canon, conn, index, sj, ar), _id_check(plan, counts, rig_use),
@@ -261,10 +257,19 @@ def mesh_dupont(asm: DupontAssembly, ids: IdPlan, rig_use: Sequence[IdUse], rig_
 
 # ---------------------------------------------------------------- 검사
 
-_ADVICE = {
-    "support_left": "받침 요소 크기를 고치세요", "support_right": "받침 요소 크기를 고치세요", "tip": "팁 요소 크기를 고치세요",
-    "panel": "지그 판·창판의 요소 크기나 창판 두께 방향 요소 수를 고치세요",
-    "jig_plate": "구멍을 테이프 안쪽 변에서 더 떼거나, 지그 판·창판의 요소 크기나 지그 판 두께 방향 요소 수를 고치세요"}
+_LABELS = {"support_left": "받침", "support_right": "받침", "jig_plate": "지그 판", "panel": "창판", "tip": "팁"}
+
+
+def _thin_advice(part: str, corners: np.ndarray) -> str:
+    """종횡비 한도를 넘은 요소(정준 꼭짓점 8개)가 어디에 있고 무엇을 고치면 되는지."""
+    edge = np.linalg.norm(corners[_EDGES[:, 0]] - corners[_EDGES[:, 1]], axis=1)
+    k, (_n, a, b) = int(np.argmin(edge)), corners.mean(axis=0)
+    fix = "요소 크기를 고치세요"
+    if part in ("jig_plate", "panel"):                          # 변 0~7은 면 안, 8~11은 두께 방향
+        fix = ("두께 방향 요소 수나 지그 판·창판 요소 크기를 줄이세요" if k >= 8 else
+               "그 자리의 가까운 두 변(구멍·테이프·창판·지그 판)을 더 떼거나 같은 선에 맞추세요")
+    return (f"{_LABELS[part]}에 가늘고 긴 요소가 있습니다(스테이지 가운데에서 a {a:.4g}, b {b:.4g} mm, 가장 짧은 변 "
+            f"{edge[k]:.3g} mm) — {fix}")
 
 
 def _shape_checks(asm: DupontAssembly, canon: np.ndarray, conn: np.ndarray, index: np.ndarray, sj: np.ndarray,
@@ -272,15 +277,13 @@ def _shape_checks(asm: DupontAssembly, canon: np.ndarray, conn: np.ndarray, inde
     """요소 모양(뒤집힘·자코비안·종횡비)과 부피. 테이프는 얇을 수밖에 없어 종횡비에서 뺀다."""
     spec, names = asm.spec.mesh, [name for name, _role in PARTS]
     n_bad = int(np.count_nonzero(~(sj >= spec.min_scaled_jacobian)))
-    out = [_res("scaled_jacobian", n_bad == 0 and bool(np.all(sj > 0)), float(sj.min()), f">= {spec.min_scaled_jacobian:g}",
-                f"불량 요소 {n_bad}개")]
-    metal = np.where(index == names.index("tape"), 0.0, ar)
+    out = [_res("scaled_jacobian", n_bad == 0 and bool(np.all(sj > 0)), float(sj.min()),
+                f">= {spec.min_scaled_jacobian:g}", f"불량 요소 {n_bad}개")]
+    solid = index != names.index("tape")
+    metal = np.where(solid, ar, 0.0)
     worst = int(np.argmax(metal))
     ok = bool(metal[worst] <= spec.max_aspect_ratio * (1.0 + _AR_REL_TOL))
-    part = names[index[worst]]
-    detail = f"가장 긴 요소는 {part}, 테이프 최대 {ar[index == names.index('tape')].max():.4g}(한도 없음)"
-    if not ok:
-        detail = f"가늘고 긴 요소가 있습니다 — {_ADVICE[part]}({detail})"
+    detail = f"테이프 최대 {ar[~solid].max():.4g}(한도 없음)" if ok else _thin_advice(names[index[worst]], canon[conn[worst]])
     out.append(_res("aspect_ratio", ok, float(metal[worst]), f"<= {spec.max_aspect_ratio:g}", detail))
 
     volume = _hex_volumes(canon, conn)
@@ -334,14 +337,14 @@ def _place_checks(asm: DupontAssembly, canon: np.ndarray, elements: dict[str, np
     out = [_res("tie_gap", abs(gaps[worst]) <= GAP_TOL_MM, abs(gaps[worst]), f"<= {GAP_TOL_MM:g} mm", worst)]
 
     gap, want = float(span["tip"][0][0] - span["panel"][1][0]), float(asm.spec.tip.initial_gap_mm)
-    out.append(_res("tip_gap", abs(gap - want) <= GAP_TOL_MM and gap >= -GAP_TOL_MM, gap, f"{want:g} ± {GAP_TOL_MM:g} mm",
-                    "팁 앞면에서 창판 윗면까지"))
+    out.append(_res("tip_gap", abs(gap - want) <= GAP_TOL_MM and gap >= -GAP_TOL_MM, gap,
+                    f"{want:g} ± {GAP_TOL_MM:g} mm", "팁 앞면에서 창판 윗면까지"))
 
     names = [name for name, _role in PARTS if name != "tip"]
     depth = {f"{p}/{q}": _depth(span[p], span[q]) for i, p in enumerate(names) for q in names[i + 1:]}
     depth |= {f"{p}/tip": _depth(span[p], span["tip"]) for p in ("support_left", "support_right", "panel")}
-    tip, (ca, cb) = asm.tip, asm.hole_center                    # 팁은 지그 판의 구멍을 지난다
-    depth["jig_plate/tip"] = -circle_gap(asm.spec.jig_plate.opening, tip.center_a - ca, tip.center_b - cb, tip.diameter / 2.0)
+    da, db = asm.tip.center_a - asm.hole_center[0], asm.tip.center_b - asm.hole_center[1]
+    depth["jig_plate/tip"] = -circle_gap(asm.spec.jig_plate.opening, da, db, asm.tip.diameter / 2.0)      # 구멍을 지난다
     pair = max(depth, key=depth.__getitem__)
     out.append(_res("penetration", depth[pair] <= GAP_TOL_MM, max(depth[pair], 0.0), f"겹침 <= {GAP_TOL_MM:g} mm", pair))
 
@@ -369,6 +372,6 @@ def _rig_check(mesh: MeshResult, rig_parts: Sequence[RigPart]) -> CheckResult:
                 f"겹침 <= {GAP_TOL_MM:g} mm(맞닿음 허용)", detail)
 
 
-__all__ = ["MID_FIXTURE_OFFSET", "N_CONTACTS", "N_SETS", "PARTS", "SET_PANEL_TOP", "SET_PLATE_BOTTOM", "SET_PLATE_SEAT",
-           "SET_RIG_MOUNT", "SET_SENSOR_PARTS", "SET_SUPPORT_BOTTOM", "SET_SUPPORT_TOP", "SET_TAPE_PAIRS", "SET_TIP_FRONT",
-           "SET_TIP_HISTORY", "element_estimate", "id_counts", "mesh_dupont"]
+__all__ = ["MID_FIXTURE_OFFSET", "N_CONTACTS", "N_SETS", "PARTS", "SET_PANEL_TOP", "SET_PLATE_BOTTOM",
+           "SET_PLATE_SEAT", "SET_RIG_MOUNT", "SET_SENSOR_PARTS", "SET_SUPPORT_BOTTOM", "SET_SUPPORT_TOP",
+           "SET_TAPE_PAIRS", "SET_TIP_FRONT", "SET_TIP_HISTORY", "element_estimate", "id_counts", "mesh_dupont"]
