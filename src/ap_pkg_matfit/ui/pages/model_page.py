@@ -1,7 +1,7 @@
 """2. 모델 탭: 하위 탭 시편 설계(PKG 또는 시편) + 시험 탭(시험 종류 설명서 TestKind가 정한다).
 
 시편 설계 탭은 쪽(`SIDES`)으로 나뉜다: PKG(파라미터 적층 또는 상세 .k 가져오기)와 시편 쪽(테이프 시편 `CouponEditor`, 단계 27
-T2-1). 재료 표·저장 단추·안내 글을 함께 쓰고, PKG 쪽인지 시편 쪽인지는 `_specimen_side()`, 시편 쪽의 편집기는
+T2-1 · 압축 시편 `CompressionEditor`, 단계 29 C2 — 압축 시편을 받는 시험이 등록됐을 때만 단추·콤보 항목이 생긴다). 재료 표·저장 단추·안내 글을 함께 쓰고, PKG 쪽인지 시편 쪽인지는 `_specimen_side()`, 시편 쪽의 편집기는
 `_specimen_editor()`로 묻는다(시편 편집기는 같은 신호·메서드를 가진다). 한쪽을 떠날 때 저장 안 한 편집을 정리하므로(`_leave`)
 두 쪽이 함께 미저장일 수 없다. 시편이 있을 때만 [PKG | 시편 …] 단추가 보인다. 시험 탭은 한 쪽만 쓴다(`tab_side`): 그 쪽의
 상태·저장·열기를 `PanelContext`로 준다.
@@ -29,13 +29,15 @@ from ap_pkg_matfit.application.project_service import material_modes_in_use
 from ap_pkg_matfit.application.project_templates import CHIT_PACKAGE
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_imported, is_layered, is_specimen, is_tape
+from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, TAPE_TESTS, is_compression, is_imported, is_layered,
+                                           is_specimen, is_tape)
 from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
+from ap_pkg_matfit.ui.pages.compression_editor import CompressionEditor, CompressionPreview
 from ap_pkg_matfit.ui.pages.coupon_editor import DELETE, FRAME, CouponEditor, CouponPreview
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, CardPickDialog, card_fail_text
 from ap_pkg_matfit.ui.pages.material_table import CARD_MODE_TIP, MaterialTable
@@ -60,9 +62,10 @@ PANEL_FACTORIES: dict[str, Callable[[PanelContext], QWidget]] = {
 }
 
 
-SIDES = {"pkg": "PKG", "tape": "테이프 시편"}      # 시편 설계 탭의 두 쪽
+SIDES = {"pkg": "PKG", "tape": "테이프 시편", "compression": "압축 시편"}      # 시편 설계 탭의 쪽
 TAPE_HINT = "판 두 장 사이에 테이프를 붙인 시편의 치수와 재료를 정합니다."
 FRAME_HINT = "창판에 사각 테두리 테이프를 붙인 시편의 치수와 재료를 정합니다."
+COMPRESSION_HINT = "원기둥·직육면체·원뿔대 시편의 치수와 재료를 정합니다."
 NEW_PACKAGE = replace(CHIT_PACKAGE, package_id="")       # [새로 만들기]의 처음 치수(두 층). ID는 만들 때 정한다
 # PKG가 있는가 → '새 PKG ID' 옆 단추의 (글, 설명)
 COPY_BUTTON = {True: ("PKG 복사", "지금 PKG(저장본)를 새 ID로 복사해 저장합니다(적층 PKG만)."),
@@ -92,12 +95,13 @@ def panel_kind(kinds: tuple[TestKind, ...]) -> str:
 
 def side_of(package: Any) -> str:
     """PKG·시편이 보이는 시편 설계 탭의 쪽(`SIDES`)."""
-    return "tape" if is_tape(package) else "pkg"
+    return "tape" if is_tape(package) else "compression" if is_compression(package) else "pkg"
 
 
 def tab_side(kinds: Iterable[TestKind]) -> str:
-    """시험 탭이 쓰는 시편 설계 탭의 쪽(`SIDES`): 테이프 시편만 받는 시험이면 "tape"."""
-    return "tape" if {k.test_id for k in kinds} <= set(TAPE_TESTS) else "pkg"
+    """시험 탭이 쓰는 시편 설계 탭의 쪽(`SIDES`): 테이프 시편만 받는 시험이면 "tape", 압축 시편만 받으면 "compression"."""
+    tests = {k.test_id for k in kinds}
+    return "tape" if tests <= set(TAPE_TESTS) else "compression" if tests <= set(COMPRESSION_TESTS) else "pkg"
 
 
 def _same_geometry(a: Any, b: Any) -> bool:
@@ -231,6 +235,15 @@ class ModelPage(QWidget):
         tabs = TEST_KINDS.model_tabs(include_legacy=True)
         kinds_of = {key: tuple(k for k in TEST_KINDS.all() if k.model_tab == key) for key, _l in tabs}
         self._side_of = {key: tab_side(kinds) for key, kinds in kinds_of.items()}      # 시험 탭 → 쓰는 쪽
+        # 압축 시편 쪽: 압축 시편을 받는 시험이 카탈로그에 있을 때만 만든다(그 전에는 단추·콤보 항목·편집기가 없어 화면 그대로)
+        self.compression_editor: CompressionEditor | None = None
+        if "compression" in self._side_of.values():
+            self.compression_editor = CompressionEditor(app)
+            self.compression_preview = CompressionPreview(self)
+            self.compression_preview.setVisible(False)
+            self._editors["compression"] = self.compression_editor
+            self._previews["compression"] = self.compression_preview
+            self.kind_combo.addItem("압축 시편(원기둥·직육면체·원뿔대)", "compression")     # 고르면 압축 쪽을 연다
         self._pkg_hint = ("파라미터로 층을 쌓거나 상세 패키지 .k를 가져옵니다. 저장한 PKG는 "
                           f"{'·'.join(label for key, label in tabs if self._side_of[key] == 'pkg')}에서 조건별로 안착해 씁니다.")
         pkg_card, pl = theme.card(spacing=8)
@@ -242,6 +255,8 @@ class ModelPage(QWidget):
         head.setSpacing(6)
         head.addWidget(self.card_title)
         for key, text in SIDES.items():
+            if key != "pkg" and key not in self._editors:
+                continue
             b = QToolButton()
             b.setText(text)
             b.setCheckable(True)
@@ -450,6 +465,8 @@ class ModelPage(QWidget):
 
     def _side_hint(self) -> str:
         """시편 쪽 카드의 안내 글."""
+        if self._side == "compression":
+            return COMPRESSION_HINT
         return FRAME_HINT if self.coupon_editor.is_frame else TAPE_HINT
 
     def _sync_side(self) -> None:
@@ -492,8 +509,8 @@ class ModelPage(QWidget):
         return ok
 
     def _open_design(self, side: str, panel: Any = None) -> None:
-        """시험 패널에서 시편 설계 탭으로: 그 시험이 쓰는 쪽을 연다. 테이프면 패널에 보이던 시편을, 없으면 그 시험이 쓰는 시편
-        종류를 연다(저장 안 한 편집이 있으면 고치던 시편 그대로)."""
+        """시험 패널에서 시편 설계 탭으로: 그 시험이 쓰는 쪽을 연다. 패널에 보이던 시편을, 테이프에서 그것이 없으면 그 시험이 쓰는
+        시편 종류를 연다(저장 안 한 편집이 있으면 고치던 시편 그대로)."""
         self.sub_tabs.setCurrentIndex(self.pkg_tab_index)
         if not self.show_side(side) or side == "pkg" or self.unsaved_package():
             return
@@ -504,6 +521,8 @@ class ModelPage(QWidget):
             self.coupon_editor.select_coupon(coupon.package_id)
         elif side == "tape" and kinds and self.coupon_editor.kind not in kinds:
             self.coupon_editor.select_kind(kinds[0])
+        elif coupon is not None and side_of(coupon) == side:
+            self._editors[side].select_coupon(coupon.package_id)
 
     def _coupon_opened(self) -> None:
         """다른 시편을 열었거나 시편을 만들고 지웠다(바로 저장): 재료 표와 그림, 테이프 시험의 대상 시편까지 다시 읽는다."""
@@ -1236,7 +1255,7 @@ class ModelPage(QWidget):
         defaults = None
         ed = self._specimen_editor()
         if ed is not None:
-            rows, defaults = ed.material_rows(), self._coupon_defaults()
+            rows, defaults = ed.material_rows(), self._coupon_defaults() if self._tape_side() else ed.material_defaults()
         elif self.kind_combo.currentData() == "imported":
             keys = sorted({lk.material for lk in self.import_panel.links() if lk.mode == "link" and lk.material})
             rows = [(k, "auto") for k in keys]

@@ -24,8 +24,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButt
 
 from ap_pkg_matfit.application.method_fields import merge_edits
 from ap_pkg_matfit.application.recipe_combos import combo_id
+from ap_pkg_matfit.domain.compression_spec import SHAPE_LABELS
 from ap_pkg_matfit.domain.errors import MatfitError
-from ap_pkg_matfit.domain.geometry import is_imported, is_tape
+from ap_pkg_matfit.domain.geometry import is_compression, is_imported, is_tape
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.test_panel import FitTable, say
@@ -41,11 +42,15 @@ NOT_APPLIED = "—"
 
 
 def package_makeup(pkg: Any) -> str:
-    """구성 칸: '적층 n층' / '블록 n' / '가져온 모델' / 테이프 시편 종류('DCB'·'ENF'·'듀폰 프레임')."""
+    """구성 칸: '적층 n층' / '블록 n' / '가져온 모델' / 테이프 시편 종류('DCB'·'ENF'·'듀폰 프레임') / 압축 시편 모양('원기둥'·
+    '직육면체'·'원뿔대')."""
     if is_imported(pkg):
         return "가져온 모델"
     if is_tape(pkg):
         return pkg.tape.kind.upper() if pkg.tape is not None else "듀폰 프레임" if pkg.frame is not None else ""
+    if is_compression(pkg):
+        shape = pkg.compression.shape if pkg.compression is not None else ""
+        return SHAPE_LABELS.get(shape, "").partition("(")[0]
     blocks = getattr(pkg, "blocks", ()) or ()
     if len(blocks) >= 2:
         return f"블록 {len(blocks)}"
