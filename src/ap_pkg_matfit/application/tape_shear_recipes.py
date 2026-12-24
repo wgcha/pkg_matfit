@@ -17,6 +17,7 @@ from ap_pkg_matfit.domain.dupont_shear_calc import ShearCase
 from ap_pkg_matfit.domain.dupont_shear_case import SHEAR_READING, case_of
 from ap_pkg_matfit.domain.dupont_shear_spec import TapeShearMethod
 from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.specimens import CaseSpec
 
 from .dupont_layout import SHEAR
@@ -66,8 +67,10 @@ class TapeShearRecipeLink(TapeImpactRecipeLink):
             return None
         recipe = self.load(env.files, *pair, check_files=False)
         frame = _frame(recipe)
+        # 속도 항을 끄고 푸니 속도 값은 뺀다: 기준 속도가 아직 비어 있어도 어림할 수 있게
+        given = ParameterSet(tuple((k, v) for k, v in env.project.baseline.values if k.partition(".")[2] not in SHEAR.test.rate_params))
         state = env.registry.get("material", DEFAULT_MATERIAL_MODEL).resolve(                  # type: ignore[attr-defined]
-            env.project.baseline, ((frame.panel_material, "elastic"), (frame.tape_material, "cohesive")), "static")
+            given, ((frame.panel_material, "elastic"), (frame.tape_material, "cohesive")), "static")
         fields = {m.material: dict(m.fields) for m in state.materials}
         fields[frame.tape_material] |= {"s0": 1.0, "g2c_0": 1.0}         # 찾을 값의 자리: 재료 표의 시작값에 흔들리지 않게
         panel, law = laws_of(frame, fields)

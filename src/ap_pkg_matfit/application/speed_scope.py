@@ -39,17 +39,28 @@ def one_speed_kinds(stages: Iterable[FitStage]) -> tuple[TestKind, ...]:
     return tuple(k for k, rated in _rated_kinds(stages).items() if not rated)
 
 
+def _own_rates(stages: Sequence[FitStage], given: Container[str], materials: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """속도 항까지인 시험이 찾거나 재료 표 `given`에 있는 그 시험의 속도 계수 → 기준 속도의 자리(앞의 것부터 쓴다)."""
+    searched = {k for _test, _lock, keys in stages for k in keys}
+    own = dict.fromkeys(n for kind, rated in _rated_kinds(stages).items() if rated for part in kind.fit_keys for n in part
+                        if n in kind.rate_params)
+    return {key: tuple(f"{m}.{speed}" for speed in REFERENCE_RATES.get(name, ())) for m, name in product(materials, own)
+            if (key := f"{m}.{name}") in searched or key in given}
+
+
+def borrowed_rates(stages: Sequence[FitStage], given: Container[str], materials: Iterable[str]) -> dict[str, tuple[str, str]]:
+    """제 기준 속도의 자리가 비어 있어 다른 시험의 것을 대신 쓰는 속도 계수 {계수: (빈 자리, 대신 쓰는 자리)}."""
+    return {key: (speeds[0], other) for key, speeds in _own_rates(stages, given, materials).items()
+            if (other := next((r for r in speeds if r in given), "")) and other != speeds[0]}
+
+
 def unused_rates(stages: Sequence[FitStage], given: Container[str], materials: Iterable[str]) -> dict[str, str]:
     """한 속도 시험이 있어 쓰지 않는 속도 값 {재료 표 `given`의 `<재료>.<이름>`: 사용자 글 이름}. 속도 항까지인 다른 시험이 찾는
     속도 값과 그 기준 속도는 남긴다."""
     kinds, names = _rated_kinds(stages), tuple(materials)
-    searched = {k for _test, _lock, keys in stages for k in keys}
-    own = {n for kind, rated in kinds.items() if rated for part in kind.fit_keys for n in part if n in kind.rate_params}
     kept: set[str] = set()
-    for m, name in product(names, own):
-        if (key := f"{m}.{name}") in searched or key in given:
-            speeds = [r for speed in REFERENCE_RATES.get(name, ()) if (r := f"{m}.{speed}") in given]
-            kept.update([key, *speeds[:1]])
+    for key, speeds in _own_rates(stages, given, names).items():
+        kept.update([key, *[r for r in speeds if r in given][:1]])
     return {key: text for k, rated in kinds.items() if not rated
             for name, text in zip(k.rate_params, k.rate_labels, strict=True)
             for m in names if (key := f"{m}.{name}") in given and key not in kept}
@@ -110,5 +121,5 @@ def material_notes(plan: Any) -> tuple[tuple[str, str], ...]:
                                             for k in keys})) if text else ()
 
 
-__all__ = ["REFERENCE_RATES", "SINGLE_SPEED", "FitStage", "card_note", "material_notes", "one_speed_kinds", "speed_scope",
+__all__ = ["REFERENCE_RATES", "SINGLE_SPEED", "FitStage", "borrowed_rates", "card_note", "material_notes", "one_speed_kinds", "speed_scope",
            "unused_rates", "used_speeds"]

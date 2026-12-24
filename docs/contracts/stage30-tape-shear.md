@@ -132,7 +132,7 @@ def default_shear_spec() -> DupontSpec: ...      # §2의 값
 ## 7. 피팅과 한 계획
 **시험 설명서** `TAPE_SHEAR`: `TAPE_IMPACT`와 다른 칸만 — 이름 "테이프 고속 전단", `fit_keys` = 모드 II 네 값, `speed_values = ("전단 강도와 파괴 에너지 II", "속도에 따른 전단 강도·파괴 에너지 II")`, `load_defaults` 2,000 mm/s·2.0e-4 t·1.0e-3 s, `unseen_keys` = `coh_t0`·`coh_g1c`·`coh_t1`·`coh_g1c_inf`("테이프를 옆으로 미는 시험이라 수직 값은 찾을 수 없습니다 — 후보에서 빼세요").
 
-**목적함수** `tape_shear_v1` = `tape_impact_v1` + `lowpass_hz: 5000`(`ObjectiveSpec`의 새 칸, 0 = 거르지 않음). `objectives.evaluate`가 자른 뒤, 지표와 R²을 구하기 전에 거른다. 근거[모]: 지그가 같아도 센서 대역이 20 kHz면(감쇠 0.5 ~ 5 %) S0이 0.52 ~ 0.66배, 거르면 1·2 m/s에서 0.96 ~ 0.99배, 3 m/s에서 0.88배다. 대역 10 kHz면 0.27 ~ 0.38배, 거르면 0.96 / 0.89 / 0.62배다(1 / 2 / 3 m/s). 지표 이름은 "최대 충격력(5 kHz로 거른 값)", 그래프는 원래 곡선이다. 합격 기준은 노멀과 같다(`tape_shear_qualification_v1`).
+**목적함수** `tape_shear_v1` = `tape_impact_v1`에서 `loading_slope`를 빼고 `lowpass_hz: 5000`(`ObjectiveSpec`의 새 칸, 0 = 거르지 않음)을 더한 것. 하중 기울기는 닿은 순간부터 시작하는 데이터에서 거른 곡선의 첫 값이 이미 커서 구할 수 없다(무게도 0이었다). `objectives.evaluate`가 자른 뒤, 지표와 R²을 구하기 전에 거른다. 근거[모]: 지그가 같아도 센서 대역이 20 kHz면(감쇠 0.5 ~ 5 %) S0이 0.52 ~ 0.66배, 거르면 1·2 m/s에서 0.96 ~ 0.99배, 3 m/s에서 0.88배다. 대역 10 kHz면 0.27 ~ 0.38배, 거르면 0.96 / 0.89 / 0.62배다(1 / 2 / 3 m/s). 지표 이름은 "최대 충격력(5 kHz로 거른 값)", 그래프는 원래 곡선이다. 합격 기준은 노멀과 같다(`tape_shear_qualification_v1`).
 
 **한 카드로 모이는 길**(확인: `pipeline`의 최종 확인은 `plan.baseline`에 모든 피팅 단계의 결과를 합친다)
 1. 한 계획에 노멀 단계와 전단 단계를 함께 넣으면 한 카드가 된다. 전단은 노멀의 확정값을 `lock_from`으로 **받지 않는다**: 받으면 속도 항이 켜진다.

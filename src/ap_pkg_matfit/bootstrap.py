@@ -296,7 +296,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     links = RecipeLinkService(files, registry, projects, {
         RIG_LINK.kind: rig_recipes, TAPE_LINK.kind: tape_recipes, TAPE_IMPACT_LINK.kind: tape_impact_recipes,
         TAPE_SHEAR_LINK.kind: tape_shear_recipes})
-    projects.attach_methods_for(links.methods_for)          # 시편 삭제: 대상으로 켠 시험 레시피가 있으면 거절
+    projects.attach_methods_for(links.methods_for, links.method_tabs)   # 시편 삭제: 대상으로 켠 시험 레시피가 있으면 거절
     projects.attach_recipe_pruner(prune_case_refs)          # 케이스 삭제 → 레시피 단계 참조 정리
     projects.attach_recipe_joiner(join_case_refs)           # 케이스 추가 → 같은 시험의 피팅 단계에 넣기
     projects.attach_profile_retargeter(retarget_profile_refs)  # 기본 프로필 변경 → 예전 기본을 쓰던 레시피도
