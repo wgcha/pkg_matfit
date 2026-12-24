@@ -33,30 +33,37 @@ def _get(row: Any, name: str) -> Any:
     return row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)
 
 
-def _speeds(plan: Any) -> str:
-    """한 속도 계획이면 쓴 속도, 아니면 "". 재료 값에 속도 값이 남은 계획(이 기능 전의 실행)은 카드에도 속도 항이 있어 아니라고 본다."""
+def _one_speed(plan: Any) -> tuple[str, frozenset[str]]:
+    """한 속도 계획이면 (쓴 속도, 그 속도에서 맞춘 재료), 아니면 빈 것. 재료 값에 속도 값이 남은 계획(이 기능 전의 실행)은 카드에도 속도
+    항이 있어 아니라고 본다."""
     fits = [s for s in _get(plan, "stages") or () if _get(s, "kind") == "fit"]
     kinds = one_speed_kinds((str(_get(s, "test_id")), _get(s, "lock_source")) for s in fits)
     if not kinds:
-        return ""
+        return "", frozenset()
     given = {k for k, _v in _get(_get(plan, "baseline"), "values") or ()}
     own = [s for s in fits if str(_get(s, "test_id")) in {k.test_id for k in kinds}]
-    tapes = {str(k).partition(".")[0] for s in own for k in _get(_get(s, "search"), "keys") or ()}
-    if given & {f"{m}.{name}" for m in tapes for k in kinds for name in k.rate_params}:
-        return ""
-    return used_speeds([c for s in own for c in _get(s, "cases") or ()], kinds[0].test_id)
+    materials = frozenset(str(k).partition(".")[0] for s in own for k in _get(_get(s, "search"), "keys") or ())
+    if given & {f"{m}.{name}" for m in materials for k in kinds for name in k.rate_params}:
+        return "", frozenset()
+    return used_speeds([c for s in own for c in _get(s, "cases") or ()], kinds[0].test_id), materials
 
 
 def speed_scope(plan: Any) -> str:
     """이 카드를 어느 속도에서 쓸 수 있는지 알리는 글. 한 속도 계획이 아니면 ""."""
-    speeds = _speeds(plan)
+    speeds, _materials = _one_speed(plan)
     return speeds and f"이 카드는 시험 속도 {speeds} 곡선만으로 맞췄고 속도 항이 없습니다. 다른 속도에서는 맞지 않을 수 있습니다"
 
 
 def card_note(plan: Any) -> str:
     """재료카드 파일에 적는 영문 주석 한 줄. 한 속도 계획이 아니면 ""."""
-    speeds = _speeds(plan)
+    speeds, _materials = _one_speed(plan)
     return speeds and f"{'MIXED SPEEDS' if ',' in speeds else 'SINGLE SPEED'} {speeds} - NO RATE TERMS"
 
 
-__all__ = ["SINGLE_SPEED", "card_note", "one_speed_kinds", "speed_scope", "used_speeds"]
+def material_notes(plan: Any) -> tuple[tuple[str, str], ...]:
+    """재료카드 라이브러리의 메모에 남길 (재료, `speed_scope`의 글): 그 속도에서 맞춘 재료만. 한 속도 계획이 아니면 빈 것."""
+    text = speed_scope(plan)
+    return tuple((m, text) for m in sorted(_one_speed(plan)[1])) if text else ()
+
+
+__all__ = ["SINGLE_SPEED", "card_note", "material_notes", "one_speed_kinds", "speed_scope", "used_speeds"]

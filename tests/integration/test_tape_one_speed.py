@@ -104,8 +104,8 @@ def test_the_card_says_where_it_holds(one):
     digest = one.app.run_reader.stage_digest(one.rid, "card")
     assert "SINGLE_SPEED" in digest["flags"] and digest["notes"][0] == SCOPE
     got = one.app.approval_service.approved_card(one.rid)
-    entries = one.app.material_cards.register_approved(got.data, one.rid, dict(got.fit_values))
-    assert sorted(e.kind for e in entries) == ["raw", "value"]                                # 테이프(점착 요소)와 창판
+    entries = one.app.material_cards.register_approved(got.data, one.rid, dict(got.fit_values), dict(got.notes))
+    assert sorted((e.kind, e.notes) for e in entries) == [("raw", SCOPE), ("value", "")]      # 테이프(점착 요소)와 창판(맞추지 않았다)
 
 
 # ---------------------------------------------------------------- 컴파일

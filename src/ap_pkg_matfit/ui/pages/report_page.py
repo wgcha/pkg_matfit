@@ -586,7 +586,8 @@ class ReportPage(QWidget):
         def work() -> list[Any]:
             card = svc.approved_card(rid)
             # 승인 물성(정적·동적 E 따로)도 넘겨 카드와 함께 보관한다(단계 27 결정 1: 다음 최적화 초기값)
-            return list(lib.register_approved(card.data, rid, dict(getattr(card, "fit_values", ()) or ())))
+            return list(lib.register_approved(card.data, rid, dict(getattr(card, "fit_values", ()) or ()),
+                                              dict(getattr(card, "notes", ()) or ())))
 
         task = BackgroundTask(work, self)
         task.succeeded.connect(self._register_ok)
