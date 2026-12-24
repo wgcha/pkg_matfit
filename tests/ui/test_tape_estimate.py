@@ -36,15 +36,24 @@ class Screen:
         self.button = self.table.estimate_btn
 
     def estimate(self, look, wait=True):
-        def run(dlg):
-            dlg.show()
-            if wait:
-                assert self.pump(lambda: not dlg.busy.isVisible(), 60)
-            look(dlg)
+        ran = []
+
+        def run(dlg):                          # 단추가 부른 함수의 예외는 Qt가 삼키므로 받아 두었다가 다시 낸다
+            try:
+                dlg.show()
+                if wait:
+                    assert self.pump(lambda: not dlg.busy.isVisible(), 60)
+                look(dlg)
+                ran.append(None)
+            except Exception as e:  # noqa: BLE001
+                ran.append(e)
             if dlg.isVisible():
                 dlg.reject()
         self.table._estimator.run_dialog = run
         self.button.click()
+        assert ran, "창이 열리지 않았다"
+        if ran[0] is not None:
+            raise ran[0]
 
     def cells(self, dlg, key):
         r = [v.key for v in dlg._rows].index(key)

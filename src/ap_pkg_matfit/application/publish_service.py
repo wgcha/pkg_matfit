@@ -8,18 +8,22 @@ from dataclasses import dataclass
 from typing import Callable, Literal, Sequence
 
 from ap_pkg_matfit.domain.curves import (
-    AxisKind, CurveBand, CurveSeries, FailureRule, MetricSummary, metric_summary,
+    AxisKind, CurveBand, CurveSeries, FailureRule, FlexureGeometry, MetricSummary, metric_summary,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import build_geometry, tape_material_of
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade
 from ap_pkg_matfit.domain.materials import LockedMaterialSet
-from ap_pkg_matfit.domain.objectives import GateDecision, RankSummary, align_simulated
+from ap_pkg_matfit.domain.objectives import (
+    Evaluation, GateDecision, ObjectiveSpec, RankSummary, align_simulated, evaluate,
+)
 from ap_pkg_matfit.domain.optimization import CandidateEvaluation, SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult, StageResult
+from ap_pkg_matfit.domain.specimens import CaseSpec
 
+from . import estimate_check
 from ._codec import decode
 from ._snapshot import load_plan, run_dir, run_mode
 from .approval_service import (
@@ -34,6 +38,7 @@ from .recipe_compiler import RunPlan, StagePlan
 from .recipe_links import builds_model, shared_card_context
 from .registry import Registry
 from .solver_check import StageCheck
+from .speed_scope import card_note, speed_scope
 from .knowledge_service import PlausibilityReport
 
 
@@ -60,6 +65,7 @@ MANIFEST = "publish/manifest.json"
 MATERIAL_CARD = "publish/material.k"
 HISTORY_DIR = "publish/history"
 SUPERSEDED_SUFFIX = "approved_material.superseded.json"
+_VALIDATION_CANDIDATE = "c0001"       # 검증 단계는 최종 값 하나만 푼다(`pipeline._run_validation`)
 _CARD_OUTPUTS = {"lsdyna_mat": "lsdyna@1"}   # publish.outputs 항목 → 카드 솔버
 
 
@@ -81,6 +87,16 @@ class StageReport:
     overlays: tuple[CurveOverlay, ...]
     search: SearchSpace | None = None                     # 탐색 범위(초기값·하한·상한·출처, 동결 계획에서)
     search_notes: tuple[str, ...] = ()                    # 탐색 범위 이동 기록(SEARCH_SHIFTED, stage15)
+    unscored: tuple[str, ...] = ()                        # 평가하지만 점수에 넣지 않은(가중치 0) 지표
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationCase:
+    """피팅에 넣지 않은 검증 역할 케이스를 최종 값으로 푼 결과(최종 후보와 같은 정렬·지표)."""
+
+    overlay: CurveOverlay
+    evaluation: Evaluation | None                        # 해석이 끝나지 않았거나 같은 시험의 피팅 단계가 없으면 None
+    unscored: tuple[str, ...] = ()                       # 같은 시험의 피팅 단계가 점수에 넣지 않은 지표
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +115,7 @@ class ReportData:
     lsdyna_checks: tuple[StageCheck, ...] = ()   # GPU 최적화 확정 카드의 LS-DYNA 검증(고지 전용)
     plausibility: PlausibilityReport | None = None   # 물리 타당성 절(단계 22 K1). 없으면 절 자체가 없다
     given: tuple[tuple[str, float], ...] = ()    # 피팅하지 않고 입력한 테이프 `coh_*` 값(단계 27c). 테이프 시험이 없으면 비어 있다
+    validation: tuple[ValidationCase, ...] = ()  # 검증 역할 케이스의 곡선·지표(순위 비교는 `ranks`)
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +126,10 @@ class PublishManifest:
     decision_id: str | None
     result_hash: str
     parents: tuple[ArtifactRef, ...]
+
+
+def _unscored(spec: ObjectiveSpec | None) -> tuple[str, ...]:
+    return tuple(m.name for m in spec.metrics if m.weight <= 0) if spec is not None else ()
 
 
 def _ref(files: ProjectFiles, rel: str, kind: str) -> ArtifactRef | None:
@@ -176,13 +197,19 @@ class PublishService:
     def _json(self, rel: str) -> object | None:
         return self._files.read_json(rel) if self._files.exists(rel) else None
 
-    def _simulated(self, run_id: str, st: StagePlan, cand: str, case_id: str, curve: str,
-                   jobs: dict[str, object]) -> CurveSeries | None:
+    def _result(self, run_id: str, st: StagePlan, cand: str, case_id: str,
+                jobs: dict[str, object]) -> SimulationResult | None:
         rec = jobs.get(f"{run_id}.{st.stage_id}.{cand}.{case_id}")
         if rec is None or getattr(rec, "state", None) != "finished" or not getattr(rec, "result_path", None):
             return None
         data = self._files.read_bytes(rec.result_path, rec.result_sha256)  # type: ignore[attr-defined]
-        return decode(SimulationResult, json.loads(data)).curve(curve)
+        return decode(SimulationResult, json.loads(data))
+
+    def _flexure(self, plan: RunPlan, case: CaseSpec) -> FlexureGeometry | None:
+        if builds_model(case):   # 스냅샷 연결(예: chit): 형상은 시험 레시피(ModelBuilder 결과)에서
+            return self._builder(plan).build(case).geometry.flexure
+        test = self._registry.get("test", case.test_id)
+        return build_geometry(plan.package, test.setup(case)).flexure  # type: ignore[attr-defined]
 
     def _stage(self, run_id: str, plan: RunPlan, st: StagePlan, jobs: dict[str, object]) -> StageReport:
         rd = f"{run_dir(run_id)}/{st.result_dir}"
@@ -197,23 +224,43 @@ class PublishService:
         summaries: list[tuple[str, MetricSummary]] = []
         for case, ref in zip(st.cases, st.observations):
             obs = load_observation(self._files, ref.path, ref.sha256)
-            sim = self._simulated(run_id, st, best.candidate_id, case.case_id, curve, jobs) if best else None
+            res = self._result(run_id, st, best.candidate_id, case.case_id, jobs) if best else None
+            sim = res.curve(curve) if res is not None else None
             if sim is not None and st.objective is not None:   # 평가와 같은 시작점 정렬(이슈 88)
                 sim, _ = align_simulated(obs.target, sim, st.objective)
             overlays.append(CurveOverlay(case.case_id, obs.target, sim, obs.band))
-            if builds_model(case):   # 스냅샷 연결(예: chit): 형상은 시험 레시피(ModelBuilder 결과)에서
-                flexure = self._builder(plan).build(case).geometry.flexure
-            else:
-                test = self._registry.get("test", case.test_id)
-                flexure = build_geometry(plan.package, test.setup(case)).flexure  # type: ignore[attr-defined]
+            flexure = self._flexure(plan, case)
             for label, c in (("observed", obs.target), ("simulated", sim)):
                 if c is not None and c.x_kind == AxisKind.DISPLACEMENT:
                     rule = st.objective.failure_rule if st.objective else FailureRule()
                     frac = st.objective.stiffness_fraction if st.objective else 0.2
                     summaries.append((f"{case.case_id}:{label}", metric_summary(c, flexure, rule, frac)))
-        return StageReport(st.stage_id, gate, best, candidates, tuple(summaries), tuple(overlays), st.search)
+        return StageReport(st.stage_id, gate, best, candidates, tuple(summaries), tuple(overlays), st.search,
+                           unscored=_unscored(st.objective))
+
+    def _validation(self, run_id: str, plan: RunPlan, jobs: dict[str, object]) -> tuple[ValidationCase, ...]:
+        """검증 단계의 케이스마다 시험·해석 곡선과 지표. 지표·정렬은 같은 시험의 피팅 단계(여럿이면 마지막)의 목적함수로 잰다."""
+        specs = {st.test_id: st.objective for st in plan.stages if st.kind == "fit" and st.objective is not None}
+        out = []
+        for st in (s for s in plan.stages if s.kind == "validate"):
+            for case, ref in zip(st.cases, st.observations):
+                obs = load_observation(self._files, ref.path, ref.sha256)
+                res, spec = self._result(run_id, st, _VALIDATION_CANDIDATE, case.case_id, jobs), specs.get(case.test_id)
+                sim = res.curve("force_time" if obs.target.x_kind == AxisKind.TIME else "force_displacement") if res else None
+                ev = None
+                if sim is not None and spec is not None:
+                    sim, _ = align_simulated(obs.target, sim, spec)
+                    ev = evaluate(obs, res, spec, self._flexure(plan, case))  # type: ignore[arg-type]
+                out.append(ValidationCase(CurveOverlay(case.case_id, obs.target, sim, obs.band), ev, _unscored(spec)))
+        return tuple(out)
 
     # -------------------------------------------------------------- 공개
+
+    def validation_cases(self, run_id: RunId) -> tuple[ValidationCase, ...]:
+        """검증 역할 케이스의 곡선과 지표(6번 탭이 쓴다). 리포트의 검증 절과 같은 값이다."""
+        state = self._store.load(run_id)
+        plan = load_plan(self._files, self._registry, self._catalog, run_id, state.plan_hash)
+        return self._validation(run_id, plan, {j.job_id: j for j in state.jobs})
 
     def publish(self, run_id: RunId, archive: bool = False) -> PublishManifest:
         state = self._store.load(run_id)
@@ -262,6 +309,9 @@ class PublishService:
                 warnings += [f"gate:{s.stage_id}:{s.gate.outcome}:{r.code}:{r.case_id}" for r in s.gate.reasons]
         if plan.validation_required and (not ranks or any(r.status != "evaluated" for r in ranks)):
             warnings.append("validation:required_not_evaluated")
+        if scope := speed_scope(plan):
+            warnings.append(scope)
+        warnings += estimate_check.run_notes(self._files, run_id, plan)
         if decision is not None and decision.verdict != "approved":
             warnings.append(f"approval:{decision.verdict}:{decision.decision_id}")
         # 원본 재료카드 재료(단계 18)는 고정 재료라 피팅 결과가 아니므로 발행 카드에서 뺀다
@@ -281,7 +331,7 @@ class PublishService:
             stages=stages, ranks=ranks, approval=decision, inputs=tuple(inputs), warnings=tuple(warnings),
             units=plan.units, roles=tuple(sorted((k, roles.get(k.partition(".")[2], "")) for k, _ in plan.units)),
             demo=self._is_demo(plan.profile.solver_ref, inputs), lsdyna_checks=checks, plausibility=pr,
-            given=_given_tape_values(self._files, plan))
+            given=_given_tape_values(self._files, plan), validation=self._validation(run_id, plan, jobs))
         target = WorkspaceRef(f"{rd}/{PUBLISH_DIR}")
         written: list[ArtifactRef] = list(self._renderer.render(data, target))
         summ = self._store.summary(run_id)
@@ -290,7 +340,7 @@ class PublishService:
         card_solver = next((_CARD_OUTPUTS[o] for o in plan.publish.outputs if o in _CARD_OUTPUTS), None)
         if approved is not None and card_solver is not None:
             ctx = _card_context(plan, card_solver)
-            written.append(self._exporter.write(approved, ctx, target))
+            written.append(self._exporter.write(approved, ctx, target, card_note(plan)))
         elif self._files.exists(card_rel) and self._remove is not None:
             self._remove(card_rel)   # 승인 철회(보류·반려) 뒤 이전 발행 카드 제거
         if approved is not None:

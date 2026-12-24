@@ -4,7 +4,7 @@ stage18e-recipe-split-ui.md §2).
 화면은 2단계 공통 틀(`test_panel.TestPanelFrame`: 단계 표시줄·시험 레시피 줄·하위 탭 순서·버튼·배지·3D·메쉬 검사)
 위에 소형충격 칸만 채운다. 위 줄: [방법 ▾ "chit_rear · 확정 1/2"] [새 ID] [새로 만들기] [복사] [삭제],
 그 아래 라이브러리 상태 줄(단계 25, `RecipeLibraryActions`).
-하위 탭: 시험기(가져오기·파트 역할·인터페이스, 둘 다 바꾸면 바로 저장) → 위치 조건(조건 1개 = 방법 1개: 하중 조건·방향·
+하위 탭: 시험기(`RigBox`: 가져오기·파트 역할·인터페이스, 바꾸면 바로 저장) → 위치 조건(조건 1개 = 방법 1개: 하중 조건·방향·
 타점, [타점 적용]·[조건 추가] = `copy_method` 후 타점 적용·저장) → 지그·치수(받침판/지지·PCB·팁·메쉬·마찰 = 방법 값)
 → 케이스별 하중(조건 = 방법 ID, PKG = 그 방법 적용 PKG) → 적용 PKG(☑ 바꾸면 바로 저장) → 조합 현황(행 PKG × 열 방법).
 위치 조건·지그·치수 탭 아래 = 변수 도식(공통 틀 `set_diagram`, 칸을 누르면 그 변수를 빨간 치수선으로).
@@ -24,49 +24,43 @@ UI는 `App.rigs`(RigService)·`App.recipe_links`(조합 조회·확정·케이�
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QPushButton, QScrollArea,
-                               QSpinBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
+                               QLabel, QListWidgetItem, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
-from ap_pkg_matfit.application.recipe_combos import check_method_id, combo_id
+from ap_pkg_matfit.application.recipe_combos import check_method_id
 from ap_pkg_matfit.application.rig_recipes import snapshot_dir
-from ap_pkg_matfit.application.rig_service import section_force
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import is_tape
-from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
-from ap_pkg_matfit.ui import _files, chit_model as cm, combo_model as km, theme
+from ap_pkg_matfit.ui import chit_model as cm, combo_model as km, theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.chit_diagram import ChitDiagram
-from ap_pkg_matfit.ui.mesh_view import ROLE_COLORS
+from ap_pkg_matfit.ui.mesh_view import MeshViewer
 from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable
 from ap_pkg_matfit.ui.pages.combo_tabs import AppliesTable, ComboLinkState, ComboMatrix
 from ap_pkg_matfit.ui.pages.friction_box import FrictionBox
 from ap_pkg_matfit.ui.pages.recipe_library_actions import RecipeLibraryActions
 from ap_pkg_matfit.ui.pages.recipe_steps import COMBO_TITLES, REDO
+from ap_pkg_matfit.ui.pages.rig_box import RigBox
 from ap_pkg_matfit.ui.pages.test_panel import (FIELD_WIDTH, CheckRow, PanelContext, TestPanelFrame, ask,
                                                fmt_value, load_tab_widgets, pkg_step_or_todo, say)
 from ap_pkg_matfit.ui.view_models import describe_error
 
 KIND = cm.RIG_LINK_KIND                 # 이 패널이 다루는 시험 레시피 연결 종류("rig")
-PART_COLUMNS = ("PID", "이름", "요소", "절점", "외곽 크기(bbox) [mm]", "출처", "역할")
-C_ROLE = len(PART_COLUMNS) - 1
 # 칸 묶음 → 열(지그·위치 | PCB | 팁·메쉬). 지지/받침판은 하중 조건에 맞는 것만 보인다.
 _GROUP_COLUMN = {"supports": 0, "plate": 0, "placement": 0, "pcb": 1, "tip": 2, "mesh": 2}
-AUTOSAVE_MS = 400              # 인터페이스 값 변경 → 자동 저장까지 지연(연달아 바꿀 때 한 번만 저장)
 DESCRIPTION = ("시험기 .k는 그대로 두고 팁·지그·PCB 위치(시험 레시피)를 정한 뒤 대상 PKG마다 [미리보기]로 검사하고 "
                "[시험 레시피 확정]으로 PKG별 시험 모델을 확정합니다.")
 ID_TIP = "영문 소문자·숫자·_·-, 40자 이내, '--'·앞뒤 '-' 금지(비우면 자동)"
-DROP_TAB = "시험기 고정 파일(rig_fixed) 보고"
 CONFIRM_TIP = ("이 시험 레시피의 대상 PKG 중 확정 안 된 PKG별 시험 모델을 확정합니다(검사는 확정 때도 합니다). 확정 모델에 model.k·"
                "rig_fixed.k를 씁니다. 확정했는데 확정 모델이 반영 안 된 케이스가 있으면 반영합니다.")
 
@@ -86,6 +80,7 @@ class ComboPreview:
 class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
     """소형충격(CHIT) 서브탭: 공통 틀(`TestPanelFrame`)을 시험기·위치 조건(타점)·지그·PCB·팁·하중·적용 PKG·조합 현황으로
     채운다(방법·조합 화면)."""
+    link_kind = KIND
 
     def __init__(self, app: AppLike, ctx: PanelContext | None = None, parent: QWidget | None = None) -> None:
         super().__init__(ctx.label if ctx is not None and ctx.label else "소형충격", DESCRIPTION, parent,
@@ -127,90 +122,23 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.delete_btn.setToolTip("지금 시험 레시피를 지웁니다(쓰는 케이스가 있으면 거절).")
         self.recipe_combo.setToolTip("시험 레시피(시험 방법, 조건 1개) · 대상 PKG 중 확정한 PKG 수")
 
-        # ---------------------------------------------------------- 시험기
-        self.rig_combo = QComboBox()
-        self.rig_combo.setMinimumWidth(160)
-        self.rig_id_edit = QLineEdit()
-        self.rig_id_edit.setPlaceholderText("새 시험기 ID(비우면 파일 이름)")
-        self.import_btn = QPushButton("시험기 .k 라이브러리에 등록…")
-        self.standin_btn = QPushButton("내장 표준 시험기 쓰기")
-        self.standin_badge = QLabel("내장 표준 시험기")
-        theme.set_badge(self.standin_badge, "info")
-        self.mesh_badge = QLabel("메쉬 없음 — 검토만 가능, 실행 불가")
-        theme.set_badge(self.mesh_badge, "danger")
-        for b in (self.standin_badge, self.mesh_badge):
-            b.setVisible(False)
-        self.rig_info = QLabel("시험기를 가져오세요.")
-        theme.muted(self.rig_info)
-        self.part_table = theme.Table(PART_COLUMNS, "시험기를 가져오면 파트가 표시됩니다.")
-        self.part_table.verticalHeader().setDefaultSectionSize(32)
-        self.axis_combo = QComboBox()
-        for a in ("-x", "+x", "-y", "+y", "-z", "+z"):
-            self.axis_combo.addItem(a, a)
-        self.mount_combo = QComboBox()
-        self.center_spins = [self._dspin(-1.0e5, 1.0e5, 3) for _ in range(3)]
-        self.force_combo = QComboBox()
-        self.iface_note = QLabel("값을 바꾸면 바로 저장됩니다.")
-        theme.muted(self.iface_note)
-        self._iface_filling = False
-        self._iface_rig: str | None = None     # 자동 저장을 기다리는 인터페이스의 rig
-        self._iface_timer = QTimer(self)
-        self._iface_timer.setSingleShot(True)
-        self._iface_timer.setInterval(AUTOSAVE_MS)
-        self._iface_timer.timeout.connect(self._flush_interface)
-        self.issue_table = theme.Table(["위치", "내용"], "파일 읽기 경고가 없습니다.")
-        self.drop_table = theme.Table(["종류", "ID", "사유"], "시험 레시피를 확정하면 시험기 고정 파일(rig_fixed.k)의 "
-                                                            "남긴 파트·뺀 항목 보고가 표시됩니다.")
-        self.drop_label = QLabel("")
-        theme.muted(self.drop_label)
-        self.drop_label.setWordWrap(True)
-
-        rig_tab = QWidget()
-        rl = QVBoxLayout(rig_tab)
-        rl.setContentsMargins(0, 8, 0, 0)
-        rl.setSpacing(8)
-        r1 = QHBoxLayout()
-        r1.setSpacing(6)
-        r1.addWidget(QLabel("시험기"))
-        r1.addWidget(self.rig_combo, 1)
-        r1.addWidget(self.standin_btn)
-        r1.addWidget(self.import_btn)
-        rl.addLayout(r1)
-        r2 = QHBoxLayout()
-        r2.setSpacing(6)
-        r2.addWidget(self.rig_id_edit, 1)
-        r2.addWidget(self.standin_badge)
-        r2.addWidget(self.mesh_badge)
-        rl.addLayout(r2)
-        rl.addWidget(self.rig_info)
-        iface = QWidget()
-        il = QFormLayout(iface)
-        il.setContentsMargins(4, 8, 4, 4)
-        il.setVerticalSpacing(6)
-        il.addRow("충격 축", self.axis_combo)
-        il.addRow("장착 파트", self.mount_combo)
-        crow = QHBoxLayout()
-        for lab, sp in zip("xyz", self.center_spins):
-            crow.addWidget(QLabel(lab))
-            crow.addWidget(sp, 1)
-        il.addRow("장착 중심 [mm]", crow)
-        il.addRow("하중 측정 위치(센서)", self.force_combo)
-        il.addRow("", self.iface_note)
-        drop = QWidget()
-        dl = QVBoxLayout(drop)
-        dl.setContentsMargins(0, 6, 0, 0)
-        dl.addWidget(self.drop_label)
-        dl.addWidget(self.drop_table, 1)
-        self.rig_sub = QTabWidget()
-        self.rig_sub.addTab(iface, "장착·측정 설정")
-        self.rig_sub.addTab(self.issue_table, "파일 읽기 경고")
-        self.rig_sub.addTab(drop, DROP_TAB)
-        rsplit = QSplitter(Qt.Vertical)
-        rsplit.setChildrenCollapsible(False)
-        rsplit.addWidget(self.part_table)
-        rsplit.addWidget(self.rig_sub)
-        rsplit.setSizes([330, 150])
-        rl.addWidget(rsplit, 1)
+        # ---------------------------------------------------------- 시험기(칸은 `RigBox`)
+        self.rig_box = rig = RigBox(app, say=self.say, run_task=self._run_rig_task, viewer=self._rig_viewer,
+                                    snapshots=self._snapshots)
+        rig.selected.connect(self._rig_selected)
+        rig.saved.connect(self._status_changed)
+        rig.imported.connect(self._rig_imported)
+        # 같은 이름의 별칭: 도움말 키(`ChitPanel.*`)와 밖에서 부르는 이름
+        self.rig_combo, self.rig_id_edit = rig.rig_combo, rig.rig_id_edit
+        self.import_btn, self.standin_btn = rig.import_btn, rig.standin_btn
+        self.standin_badge, self.mesh_badge = rig.standin_badge, rig.mesh_badge
+        self.part_table, self.rig_sub = rig.part_table, rig.rig_sub
+        self.axis_combo, self.mount_combo = rig.axis_combo, rig.mount_combo
+        self.center_spins, self.force_combo = rig.center_spins, rig.force_combo
+        self.issue_table, self.drop_table = rig.issue_table, rig.drop_table
+        self.import_rig, self.use_standin = rig.import_rig, rig.use_standin
+        self.select_rig, self.current_rig = rig.select_rig, rig.current_rig
+        self.set_role, self.role_combo = rig.set_role, rig.role_combo
 
         # ---------------------------------------------------------- 위치 조건: 하중 조건·방향·타점(조건 1개 = 방법 1개)
         self.load_combo = QComboBox()
@@ -360,7 +288,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.applies.set_applies = self._set_applies
         self.matrix = ComboMatrix()
 
-        self.add_tab("rig", rig_tab)
+        self.add_tab("rig", self.rig_box)
         self.add_tab("conditions", cond_tab)
         self.add_tab("jig", spec_tab)
         self.add_tab("loads", load_tab)
@@ -389,13 +317,6 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.issue_clear_btn.clicked.connect(lambda: self.select_issue(-1))
         self.issue_drop_btn.clicked.connect(self.drop_suggested_parts)
         self._set_checks(None)
-        self.import_btn.clicked.connect(self._pick_rig_file)
-        self.standin_btn.clicked.connect(self.use_standin)
-        self.rig_combo.activated.connect(lambda _i: self.select_rig(self.rig_combo.currentData()))
-        for c in (self.axis_combo, self.mount_combo, self.force_combo):
-            c.currentIndexChanged.connect(lambda _i: self._interface_changed())
-        for sp in self.center_spins:
-            sp.valueChanged.connect(lambda _v: self._interface_changed())
         self.recipe_combo.activated.connect(lambda _i: self.select_method(self.recipe_combo.currentData()))
         self.new_btn.clicked.connect(lambda: self.new_method())
         self.copy_btn.clicked.connect(lambda: self.copy_method())
@@ -522,18 +443,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         """시험기 목록과 방법·조합·케이스를 다시 읽는다(선택 유지, 폼 편집은 먼저 저장)."""
         if self.rigs is None or self.svc is None:
             return
-        cur_rig = self.rig_combo.currentData()
-        self.rig_combo.blockSignals(True)
-        self.rig_combo.clear()
-        origin = getattr(self.rigs, "origin", None)
-        tag = {"builtin": " (내장)", "library": " (라이브러리)", "project": " (프로젝트)"}
-        for rec in self.rigs.list():
-            rid = rec.model.rig_id
-            self.rig_combo.addItem(rid + (tag.get(origin(rid), "") if origin else ""), rid)
-        self.rig_combo.blockSignals(False)
-        rig = cur_rig if self.rig_combo.findData(cur_rig) >= 0 else self.rig_combo.itemData(0)
-        if rig:
-            self.select_rig(rig, show=self.tabs.currentIndex() == self.tab_index("rig"))
+        self.rig_box.reload(show=self.tabs.currentIndex() == self.tab_index("rig"))
         self.reload_project()
 
     def _show(self, form: bool = True) -> None:
@@ -814,267 +724,35 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.refresh_steps()
         return bool(done)
 
-    # ================================================================ 시험기
-    def _pick_rig_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "시험기 LS-DYNA 키워드 파일", str(self._app.project_root),
-                                              "LS-DYNA keyword (*.k *.key *.dyn);;모든 파일 (*)")
-        if path:
-            self.import_rig(path, self.rig_id_edit.text().strip() or cm.safe_rig_id(Path(path).stem))
-
-    def import_rig(self, path: str, rig_id: str) -> bool:
-        assert self.rigs is not None
-        rigs = self.rigs
-
-        def done(rec: object) -> None:
-            self.reload()
-            self.select_rig(rec.model.rig_id)  # type: ignore[attr-defined]
-            self.show_tab("rig")
-            n = len(rec.model.parts)  # type: ignore[attr-defined]
-            self._say(f"가져옴: {rig_id} · 파트 {n}개 · 원본 파일 그대로 보관",  # type: ignore[attr-defined]
-                      "success")
-        return self.run_task("시험기 가져오기", lambda: rigs.import_rig(Path(path), rig_id), done,
-                             buttons=(self.import_btn, self.standin_btn, self.new_btn, self.copy_btn, self.delete_btn,
-                                      self.point_new_btn))
-
-    def use_standin(self) -> bool:
-        """내장 대역 시험기(`App.standin_rig`). 이미 가져왔으면 그것을 고른다."""
-        assert self.rigs is not None
-        if any(r.model.rig_id == STANDIN_RIG_ID for r in self.rigs.list()):
-            self.select_rig(STANDIN_RIG_ID)
-            self.show_tab("rig")
-            self._say(f"내장 표준 시험기 {STANDIN_RIG_ID}(이미 가져옴)", "success")
-            return True
-        return self.import_rig(str(self._app.standin_rig), STANDIN_RIG_ID)
-
-    def current_rig(self) -> Any:
-        rid = self.rig_combo.currentData()
-        return self.rigs.get(rid) if (rid and self.rigs is not None) else None
-
-    def select_rig(self, rig_id: str | None, show: bool = True) -> None:
-        if not rig_id or self.rigs is None:
-            return
-        self._flush_interface()                # 칸을 다시 채우기 전에 앞 시험기의 변경을 저장
-        i = self.rig_combo.findData(rig_id)
-        if i >= 0:
-            self.rig_combo.setCurrentIndex(i)
-        try:
-            rec = self.rigs.get(rig_id)
-        except Exception as e:  # noqa: BLE001
-            self._say(describe_error(e), "danger")
-            return
-        m = rec.model
-        self.standin_badge.setVisible(bool(m.standin))
-        self.mesh_badge.setVisible(not m.has_mesh)
-        roles = dict(rec.config.roles)
-        n_rep = sum(1 for r in roles.values() if r == "replace")
-        n_drop = sum(1 for r in roles.values() if r == "drop")
-        self.rig_info.setText(f"{m.source_name} · {m.size_bytes / 1024:,.0f} KB · 파트 {len(m.parts)}개 "
-                              f"(새로 생성 {n_rep}, 뺌 {n_drop}) · 재료 {len(m.materials)} · 접촉 {len(m.contacts)} · "
-                              f"종료 시간 {m.end_time_s if m.end_time_s is not None else '-'} s")
-        self._rig_pcb_hint = rig_board_candidate(m.parts, roles)
-        self._fill_parts(rec)
-        self._fill_interface(rec)
-        t = self.issue_table
-        t.setRowCount(len(m.issues))
-        for r, iss in enumerate(m.issues):
-            t.setItem(r, 0, QTableWidgetItem(iss.path))
-            t.setItem(r, 1, QTableWidgetItem(iss.message))
-        self.rig_sub.setTabText(1, f"파일 읽기 경고 ({len(m.issues)})")
-        self._fill_drops(rig_id)
-        self._update_visibility()
-        if show:
-            self.show_rig(rec)
-
-    def _fill_parts(self, rec: Any) -> None:
-        t = self.part_table
-        rows = cm.part_rows(rec.model, rec.config)
-        for r in range(t.rowCount()):                  # 옛 콤보는 지연 삭제라 즉시 숨긴다(잔상 방지)
-            w = t.cellWidget(r, C_ROLE)
-            if w is not None:
-                w.hide()
-                t.removeCellWidget(r, C_ROLE)
-        t.setRowCount(len(rows))
-        for r, row in enumerate(rows):
-            for c, v in enumerate(row[:-1]):
-                t.setItem(r, c, QTableWidgetItem(str(v)))
-            combo = QComboBox()
-            for k, lab in cm.ROLE_LABELS.items():
-                combo.addItem(lab, k)
-            combo.setCurrentIndex(max(0, combo.findData(row[-1])))
-            combo.currentIndexChanged.connect(lambda _i, pid=row[0], cb=combo: self._role_picked(pid, cb.currentData()))
-            t.setCellWidget(r, C_ROLE, combo)
-            t.setRowHeight(r, 32)
-        QTimer.singleShot(0, self._part_widths)
-        self._part_widths()
-
-    def _part_widths(self) -> None:
-        hh = self.part_table.horizontalHeader()
-        for c, w in enumerate((82, 130, 62, 62, 150, 56)):
-            hh.resizeSection(c, w)
-
-    def role_combo(self, pid: int) -> QComboBox | None:
-        for r in range(self.part_table.rowCount()):
-            it = self.part_table.item(r, 0)
-            if it is not None and it.text() == str(pid):
-                return self.part_table.cellWidget(r, C_ROLE)  # type: ignore[return-value]
-        return None
-
-    def _role_picked(self, pid: int, role: str) -> None:
-        # set_role이 표(보낸 콤보 포함)를 다시 만들므로 시그널 처리 밖에서 저장한다
-        QTimer.singleShot(0, lambda: self.set_role(pid, role))
-
-    def set_role(self, pid: int, role: str) -> bool:
-        """역할 콤보 변경 → 즉시 저장(`RigService.set_roles`). 오류면 표를 되돌린다."""
-        rec = self.current_rig()
-        if rec is None or self.rigs is None:
-            return False
-        old_mount = rec.config.interface.mount_pid
-        try:
-            rec = self.rigs.set_roles(rec.model.rig_id, {int(pid): role})
-        except Exception as e:  # noqa: BLE001
-            self._say(describe_error(e), "danger")
-            self.select_rig(rec.model.rig_id)
-            return False
-        new_mount = rec.config.interface.mount_pid
-        moved = (f" 장착 파트를 {old_mount} → {new_mount or '없음'}(으)로 바꿨습니다."
-                 if new_mount != old_mount else "")
-        self._say(f"역할 저장: PID {pid} → {cm.ROLE_LABELS.get(role, role)}.{moved} "
-                  "(시험 레시피에는 다음 미리보기·확정부터 반영)", "success" if new_mount else "warning")
-        self.select_rig(rec.model.rig_id, show=True)
-        self._status_changed()
-        return True
-
-    def _fill_interface(self, rec: Any) -> None:
-        self._iface_filling = True
-        try:
-            self._fill_interface_values(rec)
-        finally:
-            self._iface_filling = False
-
-    def _fill_interface_values(self, rec: Any) -> None:
-        m, ifc = rec.model, rec.config.interface
-        roles = dict(rec.config.roles)
-        self.axis_combo.setCurrentIndex(max(0, self.axis_combo.findData(ifc.impact_axis)))
-        self.mount_combo.clear()
-        for p in sorted(m.parts, key=lambda q: q.pid):
-            if roles.get(p.pid) == "fixed":
-                self.mount_combo.addItem(f"{p.pid} {p.name.strip()}", p.pid)
-        self.mount_combo.setCurrentIndex(max(0, self.mount_combo.findData(ifc.mount_pid)))
-        for sp, v in zip(self.center_spins, ifc.mount_center):
-            sp.setValue(float(v))
-        self.force_combo.clear()
-        for p in sorted(m.parts, key=lambda q: q.pid):     # 센서 파트만 자른 단면력(secforc)
-            if roles.get(p.pid) == "fixed" and ("SENSOR" in p.name.upper() or
-                                                (ifc.force.contact == "section" and ifc.force.entity_id == p.pid)):
-                self.force_combo.addItem(f"센서 단면 {p.pid} {p.name.strip()}", f"section:{p.pid}")
-        for c in sorted(m.contacts, key=lambda k: k.cid):
-            self.force_combo.addItem(f"시험기 접촉 {c.cid} {c.title or c.keyword}", f"rig:{c.cid}")
-        self.force_combo.addItem("팁 접촉(생성)", "tip:0")
-        f = ifc.force
-        key = f"{f.contact}:{f.entity_id}" if f.contact in ("rig", "section") else "tip:0"
-        self.force_combo.setCurrentIndex(max(0, self.force_combo.findData(key)))
-
-    def _interface_changed(self) -> None:
-        """인터페이스 칸 변경 → 잠시 뒤 자동 저장(연달아 바꾸면 한 번만)."""
-        if self._iface_filling or self.rigs is None:
-            return
-        rid = self.rig_combo.currentData()
-        if not rid:
-            return
-        if self._iface_rig not in (None, rid):
-            self._flush_interface()
-        self._iface_rig = rid
-        self._iface_timer.start()
-
+    # ================================================================ 시험기(`RigBox`에 주는 것)
     @property
     def interface_pending(self) -> bool:
-        return self._iface_timer.isActive()
+        return self.rig_box.interface_pending
 
-    def _flush_interface(self) -> bool:
-        """기다리는 인터페이스 자동 저장을 지금 한다(없으면 아무것도 안 함)."""
-        self._iface_timer.stop()
-        rid, self._iface_rig = self._iface_rig, None
-        if rid is None:
-            return True
-        return self.save_interface(rid)
+    def _run_rig_task(self, what: str, fn: Callable[[], Any], done: Callable[[Any], None]) -> bool:
+        return self.run_task(what, fn, done, buttons=(self.import_btn, self.standin_btn, self.new_btn, self.copy_btn,
+                                                      self.delete_btn, self.point_new_btn))
 
-    def save_interface(self, rig_id: str | None = None) -> bool:
-        """인터페이스 칸 값을 저장(`RigService.set_interface`). 값을 바꾸면 자동으로 불린다."""
-        if self.rigs is None:
-            return False
-        try:
-            rec = self.rigs.get(rig_id) if rig_id else self.current_rig()
-        except Exception:  # noqa: BLE001 - 없는 rig
-            rec = None
-        if rec is None:
-            return False
-        ifc = rec.config.interface
-        contact, _sep, eid = str(self.force_combo.currentData() or "tip:0").partition(":")
-        axis = str(self.axis_combo.currentData())
-        if contact == "section" and (ifc.force.contact, ifc.force.entity_id) != ("section", int(eid)):
-            force = section_force(rec.model, int(eid), axis[1], ifc.force.sign)   # 평면은 rig 원본 단면에서
-        else:
-            force = replace(ifc.force, contact=contact, entity_id=int(eid), component=axis[1],
-                            section_plane=ifc.force.section_plane if contact == "section" else ())
-        new = replace(ifc, impact_axis=axis, mount_pid=int(self.mount_combo.currentData() or 0),
-                      mount_center=tuple(float(s.value()) for s in self.center_spins), force=force)
-        try:
-            self.rigs.set_interface(rec.model.rig_id, new)
-        except Exception as e:  # noqa: BLE001
-            self._say(describe_error(e), "danger")
-            return False
-        self._say("장착·측정 설정 저장(시험 레시피에는 다음 미리보기·확정부터 반영)", "success")
-        self._status_changed()
-        return True
+    def _rig_viewer(self, title: str) -> MeshViewer:
+        if title:
+            self.view_title.setText(title)
+            self.view_tabs.setCurrentWidget(self.viewer)
+            if self._issues:                   # 3D가 시험기 보기로 바뀌면 실패 위치 강조는 맞지 않는다
+                self._set_issues([])
+        return self.viewer
 
+    def _snapshots(self) -> list[tuple[str, str]]:
+        """조합 확정본(조합 ID, 폴더), 지금 확정인 것부터."""
+        return [(st.combo_id, snapshot_dir(st.combo_id, st.recipe_hash))
+                for st in sorted((s for s in self._statuses if s.recipe_hash), key=lambda s: s.state != "확정")]
 
-    def _fill_drops(self, rig_id: str) -> None:
-        """이 rig을 쓰는 최신 조합 확정본의 rig_fixed.json(제외·삭제 보고)."""
-        rows: list[tuple[str, int, str]] = []
-        source = ""
-        for st in sorted((s for s in self._statuses if s.recipe_hash), key=lambda s: s.state != "확정"):
-            base = snapshot_dir(st.combo_id, st.recipe_hash)
-            rj = _files.read_project_json(self._app.project_root, f"{base}/recipe.json")
-            if not rj or (rj.get("rig") or {}).get("rig_id") != rig_id:
-                continue
-            rep = _files.read_project_json(self._app.project_root, f"{base}/rig_fixed.json") or {}
-            rows = [tuple(d) for d in rep.get("dropped", [])]  # type: ignore[misc]
-            source = (f"{st.combo_id} 확정 때 남긴 파트 "
-                      f"{len(rep.get('kept_parts', []))}개 · 뺀 항목 {len(rows)}건. 원본 의도와 다를 수 있으니 검토하세요.")
-            break
-        t = self.drop_table
-        t.setRowCount(len(rows))
-        for r, (kind, eid, why) in enumerate(rows):
-            for c, v in enumerate((kind, eid, why)):
-                t.setItem(r, c, QTableWidgetItem(str(v)))
-        self.drop_label.setText(source or "확정 모델이 없어 보고가 없습니다(확정 때 rig_fixed.k를 쓰며 보고를 남깁니다).")
-        self.rig_sub.setTabText(2, f"{DROP_TAB} ({len(rows)})")
+    def _rig_selected(self, rec: Any) -> None:
+        self._rig_pcb_hint = rig_board_candidate(rec.model.parts, dict(rec.config.roles))
+        self._update_visibility()
 
-    def show_rig(self, rec: Any) -> None:
-        """시험기만 3D: 역할별 색(고정 회색·대체 주황·제외 빨강). 메쉬가 없으면 외곽 상자(bbox)."""
-        if self.rigs is None:
-            return
-        try:
-            scene = self.rigs.scene(rec.model.rig_id, roles=("fixed", "replace", "drop"))
-        except Exception as e:  # noqa: BLE001 - 보조 표시
-            self.viewer.canvas.clear()
-            self.viewer.info.setText(describe_error(e))
-            return
-        nodes, quads, pids = cm.scene_arrays(scene)
-        roles = dict(rec.config.roles)
-        colors = [ROLE_COLORS.get(roles.get(int(p), "fixed"), ROLE_COLORS["fixed"]) for p in pids]
-        legend = [(f"{cm.ROLE_LABELS[k]} 파트", ROLE_COLORS[k]) for k in ("fixed", "replace", "drop")
-                  if k in roles.values()]
-        kind = "경계면" if len(scene.quads) else "외곽 크기(bbox, 메쉬 없음)"
-        self.view_title.setText(f"시험기 {rec.model.rig_id} · 파트 역할")
-        self.view_tabs.setCurrentWidget(self.viewer)
-        if self._issues:                       # 3D가 시험기 보기로 바뀌면 실패 위치 강조는 맞지 않는다
-            self._set_issues([])
-        self.viewer.set_faces(nodes, quads, colors, legend, label=f"{kind} {len(quads):,}",
-                              home=cm.default_view(rec.config.interface.impact_axis),
-                              impact_dir=cm.impact_direction(rec.config.interface.impact_axis))
-
-    # ================================================================ 시험 레시피 초안
+    def _rig_imported(self) -> None:
+        self.reload_project()
+        self.show_tab("rig")
 
     # ================================================================ 방법 만들기·고르기·복사·삭제
     def select_method(self, method_id: str | None) -> bool:
@@ -1117,22 +795,11 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             return ""
         return mid
 
-    def _default_applies(self, method_id: str) -> tuple[str, ...]:
-        """새 방법의 적용 PKG = 조합 ID 규칙을 통과하는 프로젝트 PKG 전부(적층·가져온 모델)."""
-        out = []
-        for p in self._packages:
-            try:
-                combo_id(method_id, p.package_id)
-            except MatfitError:
-                continue
-            out.append(p.package_id)
-        return tuple(out)
-
     def new_method(self) -> str | None:
         """[새로 만들기]: 시험기 탭의 시험기, 위치 조건 탭의 하중 조건·방향, 프로젝트 PKG 전부(`new_method` → 저장)."""
         if self.svc is None or self.links is None:
             return None
-        self._flush_interface()
+        self.rig_box.flush_interface()
         rec = self.current_rig()
         if rec is None:
             self._say("먼저 시험기를 가져오거나 고르세요.", "warning")
@@ -1147,7 +814,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             self.set_load(load, side)
             return None
         try:
-            m = self.svc.new_method(mid, rec.model.rig_id, load, side, applies_to=self._default_applies(mid))
+            m = self.svc.new_method(mid, rec.model.rig_id, load, side,
+                                    applies_to=self.valid_targets(mid, self._packages))
             self.links.save_method(KIND, m)
         except Exception as e:  # noqa: BLE001
             self.set_load(load, side)
@@ -1363,7 +1031,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         loose = {p: v for p, v in self.pending_links(mine).items() if p in applies}
         steps = km.combo_steps(method_id=self._method_id, dirty=dirty, issues=self._issues_by,
                                pkg_dirty=self._pkg_dirty(), applies=applies, previews=previews, keys=keys,
-                               statuses=mine, unlinked=loose)
+                               statuses=mine, unlinked=loose, design="" if self._packages else self.design_hint)
         for i, s in enumerate(steps):
             self.steps.set(i, s.state, s.text, s.detail)
         badge, detail = km.combo_badge(method_id=self._method_id, dirty=dirty, applies=applies, statuses=mine)
@@ -1386,7 +1054,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         return self.form_dirty or self.interface_pending    # 하중 편집은 시험 레시피 값이 아니다
 
     def flush_library(self, why: str) -> bool:
-        return self._flush_interface() and self.flush(why)
+        return self.rig_box.flush_interface() and self.flush(why)
 
     def library_rigs(self) -> tuple[list[tuple[str, str]], str]:
         cb = self.rig_combo
@@ -1408,7 +1076,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         if step == 0:
             self.show_tab("conditions")
         elif step == 1:
-            if self._pkg_dirty():
+            if not self._packages or self._pkg_dirty():
                 self.pkg_tab_requested.emit()
             else:
                 self.show_tab("applies")
@@ -1424,7 +1092,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             except Exception as e:  # noqa: BLE001
                 self._say(f"{what}: PKG를 저장하지 못했습니다 — {describe_error(e)}", "danger")
                 return False
-        self._flush_interface()
+        self.rig_box.flush_interface()
         if not self.flush(what):
             return False
         note = self.clash_text
@@ -1571,7 +1239,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             self._show(form=False)
             rig = self.rig_combo.currentData()
             if rig:
-                self._fill_drops(rig)
+                self.rig_box.fill_drops(rig)
             self.say_done("\n".join(lines), "success" if ok == len(results) else ("warning" if ok else "danger"))
 
         if not groups:                      # 연결만: 스냅샷을 쓰지 않아 배경 작업 없이
@@ -1597,7 +1265,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         if i == self.tab_index("rig"):
             rec = self.current_rig()
             if rec is not None:
-                self.show_rig(rec)
+                self.rig_box.show_rig(rec)
         elif self.view_title.text().startswith("시험기"):
             self.show_package(self._shown_pkg)
 
@@ -1667,7 +1335,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             self._say(describe_error(e), "danger")
             return False
         self.select_rig(rec.model.rig_id, show=True)
-        self._status_changed()
+        self.rig_box.saved.emit()
         self._say(f"시험기 파트 {', '.join(map(str, pids))}를 '빼기'로 바꿨습니다. [미리보기]를 다시 누르세요 "
                   "(역할 표에서 되돌릴 수 있음).", "success")
         return True

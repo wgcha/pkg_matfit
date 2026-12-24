@@ -609,7 +609,7 @@ class Stepper(QWidget):
 
 
 class KpiCard(QFrame):
-    """지표 카드: 이름, 시험 → 해석 값, 오차 % 배지(5% 이하 녹색·10% 이하 주황·초과 빨강)."""
+    """지표 카드: 이름, 시험 → 해석 값, 오차 % 배지(5% 이하 녹색·10% 이하 주황·초과 빨강, 점수에 안 들어간 지표는 회색 "참고")."""
 
     def __init__(self, metric: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -621,6 +621,7 @@ class KpiCard(QFrame):
         self.value.setObjectName("kpiValue")
         self.sub = QLabel("")
         theme.muted(self.sub)
+        self._sub_text, self._case = "", ""
         self.badge = QLabel("-")
         theme.set_badge(self.badge, "neutral")
         top = QHBoxLayout()
@@ -634,17 +635,41 @@ class KpiCard(QFrame):
         lay.addWidget(self.value)
         lay.addWidget(self.sub)
 
+    def _set_sub(self, text: str, case_id: str = "") -> None:
+        """시험값 줄. 케이스 이름이 길면 가운데를 줄인다: 카드의 최소 폭이 이름을 따라 늘어 화면이 옆으로 넘치지 않게."""
+        self._sub_text, self._case = text, case_id
+        self.sub.setMinimumWidth(1 if case_id else 0)
+        self._fit_sub()
+
+    def _fit_sub(self) -> None:
+        full = self._sub_text + (f" · {self._case}" if self._case else "")
+        room = self.contentsRect().width() - self.layout().contentsMargins().left() - self.layout().contentsMargins().right()
+        fm = self.sub.fontMetrics()
+        if self._case and fm.horizontalAdvance(full) > room:
+            head = f"{self._sub_text} · "
+            self.sub.setText(head + fm.elidedText(self._case, Qt.ElideMiddle, max(room - fm.horizontalAdvance(head), 0)))
+            self.sub.setToolTip(self._case)
+        else:
+            self.sub.setText(full)
+            self.sub.setToolTip("")
+
+    def resizeEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        super().resizeEvent(event)
+        self._fit_sub()
+
     def set_kpi(self, k: Kpi | None) -> None:
         self.setToolTip(k.detail if k is not None else "")
         if k is None or not math.isfinite(k.simulated):
             self.value.setText("-")
-            self.sub.setText("데이터 없음")
+            self._set_sub("데이터 없음")
             self.badge.setText("-")
             theme.set_badge(self.badge, "neutral")
             return
         self.value.setText(f"{k.simulated:.4g} {k.unit}")
-        self.sub.setText(f"시험 {k.observed:.4g} {k.unit}" + (f" · {k.case_id}" if k.case_id else ""))
-        self.badge.setText(f"{k.error_pct:.1f}%" if math.isfinite(k.error_pct) else "-")
+        self._set_sub(f"시험 {k.observed:.4g} {k.unit}", k.case_id)
+        err = f"{k.error_pct:.1f}%" if math.isfinite(k.error_pct) else "-"
+        self.badge.setText(f"참고 {err}" if k.reference else err)
+        self.badge.setToolTip("최적화 점수에는 넣지 않고 참고로만 보는 지표입니다." if k.reference else "")
         theme.set_badge(self.badge, k.level)
 
 

@@ -26,7 +26,7 @@ from tests.fixtures.combo_project import CHIT_METHOD_ID, PKG_A, make_combo_proje
 
 REG = build_toolset()
 SID = "chit_standin"
-BUILTINS = {"comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std", "tape_static_std"}
+BUILTINS = {"comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std", "tape_static_std", "tape_impact_std"}
 
 
 def _call(ctx, name, args=None):
@@ -208,7 +208,7 @@ def test_list_newer_hidden_and_damaged(world):
     assert not index.exists()                                           # 목록은 색인도 고쳐 쓰지 않는다
     rows = {r["recipe_id"]: r for r in data["recipes"]}
     assert "등록 때와 다릅니다" in rows["bend3_std"]["error"]
-    assert all(r["error"] is None for i, r in rows.items() if i != "bend3_std") and len(rows) == 5
+    assert all(r["error"] is None for i, r in rows.items() if i != "bend3_std") and len(rows) == len(BUILTINS) - 1
 
 
 # ---------------------------------------------------------------- 불러오기

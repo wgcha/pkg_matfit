@@ -37,7 +37,7 @@
       새로 등록한 카드(출처 = 최적화 승인 실행, 같은 전역 라이브러리)
   48  시편 설계 탭(단계 27 T2-1, 1280×720, 가로 스크롤 없음 단정, 예시 값): 48a PKG만 있는 프로젝트, 48b 두 종류가 있을 때
       PKG 쪽, 48c DCB, 48d ENF, 48e 균열 칸을 누름(그림 강조), 48f 균열 오류(저장 꺼짐), 48g 붙은 길이 경고,
-      48h ENF 시편이 없음, 48i 듀폰 말풍선, 48j 재료 표 강성·평탄 비율 열, 48k 3점굽힘 대상 PKG(시편 없음)
+      48h ENF 시편이 없음, 48i 듀폰 프레임이 없음, 48j 재료 표 강성·평탄 비율 열, 48k 3점굽힘 대상 PKG(시편 없음)
   49  테이프 정적 탭(단계 27 T2-2, 1280×720, 가로 스크롤 없음 단정, 템플릿 tape_static의 예시 값): 49a 지그·치수,
       49b 스팬 칸을 누름(도식 강조), 49c 힌지, 49d 케이스별 하중, 49e 대상 시편 + DCB 3D, 49f 확정 현황, 49g DCB 옆면,
       49h ENF 3D, 49i ENF 옆면, 49j 잘못된 값([고칠 칸으로]), 49k 시편이 없음, 49l 시편을 고친 뒤 저장 글,
@@ -46,10 +46,14 @@
       50a 4 › 피팅 변수 창(연한 점착제: 정하기 어려운 변수와 이유), 50b [초기값 추정] 창, 50b2 케이스가 둘이고 하나는 하중이
       절반인 데이터(케이스별 값과 메모), 50c 적용 뒤 재료 표(저장 전 값), 50d 3번 탭의 데이터 안내, 50e 6번 탭 결과(흡수 에너지),
       50e2 하중을 너무 빠르게 준 결과의 경고 줄
+  51  테이프 고속(단계 28, 1280×720과 1600×900(_wide), 가로 스크롤 없음 단정, 템플릿 tape_static_fast의 예시 값·합성 데이터·Mock):
+      51a 듀폰 프레임 시편, 51b 재료 표의 속도 열, 51c [초기값 추정] 창, 51d 시험기, 51e 지그·치수(원형 구멍 지름을 누름),
+      51f 사각 구멍, 51g 케이스별 하중과 어림 줄, 51h 대상 시편 3D, 51i 확정 현황, 51j 3번 탭의 데이터, 51k 4 › 두 단계 계획,
+      51l 피팅 변수 창, 51m 5번 탭(두 단계를 마친 실행), 51n 6번 탭 결과(고속 단계), 51o 시험 레시피 불러오기 창
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
 =pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만, =recipe-split 이면 33 장면만,
-=verify 이면 47 장면만, =coupon 이면 48 장면만, =tape 이면 49 장면만, =tape-fit 이면 50 장면만
-만든다(11·31·32·33·47~50은 이 값일 때만 만든다). 31·32·33·47~50은
+=verify 이면 47 장면만, =coupon 이면 48 장면만, =tape 이면 49 장면만, =tape-fit 이면 50 장면만,
+=tape-impact 이면 51 장면만 만든다(11·31·32·33·47~51은 이 값일 때만 만든다). 31·32·33·47~51은
 머리글 프로젝트 폴더를 예시 경로로 바꿔 찍는다.
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
@@ -242,6 +246,10 @@ def main() -> int:
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "tape":           # 테이프 정적 탭(단계 27 T2-2) 장면만
         tape_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "tape-impact":    # 테이프 고속(단계 28) 장면만
+        tape_impact_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "v1-convert":     # v1 → v2 변환 창(단계 18 D3) 장면만
@@ -1200,9 +1208,6 @@ def recipe_split_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None
 
 def coupon_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     """48 시편 설계 탭(단계 27 T2-1, 1280×720): PKG 쪽과 테이프 시편(DCB·ENF) 쪽. 값은 모두 예시 값이다."""
-    from PySide6.QtCore import QPoint
-    from PySide6.QtWidgets import QToolTip
-
     from ap_pkg_matfit.ui.main_window import MainWindow
 
     size = (1280, 720)
@@ -1236,15 +1241,9 @@ def coupon_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     snap("48c_dcb")
     ce.select_kind("enf")
     snap("48h_enf_not_made")
-    ce.kind_buttons["dupont"].setToolTipDuration(60000)
-    dupont = ce.kind_buttons["dupont"]
-    QToolTip.showText(dupont.mapToGlobal(QPoint(10, 20)), dupont.toolTip(), dupont)
-    settle(qapp, 0.4)
-    tip = next(w for w in QApplication.topLevelWidgets() if w.objectName() == "qtooltip_label" and w.isVisible())
-    _overlay(win.grab(), tip.grab(), "", at=dupont.mapTo(win, QPoint(20, dupont.height() + 4))).save(
-        str(out / "48i_dupont_tip.png"))
-    shots.append("48i_dupont_tip")
-    QToolTip.hideText()
+    ce.select_kind("dupont")
+    snap("48i_dupont_not_made")
+    ce.select_kind("enf")
     assert ce.new_coupon() == "enf"
     snap("48d_enf")
     ce.select_kind("dcb")
@@ -1482,6 +1481,122 @@ def tape_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     _scroll_top(qapp, tp.tabs)
     snap(win, "49m_loads_waiting")
     win.close()
+
+
+def tape_impact_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """51 테이프 고속(단계 28): 템플릿 `tape_static_fast`의 예시 값과 합성 데이터, 솔버는 Mock이다. 두 창 크기로 찍는다."""
+    from ap_pkg_matfit.application import project_templates as pt
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from ap_pkg_matfit.ui.pages.recipe_library_dialogs import RecipeLoadDialog
+    from tests.fixtures.make_project import FakeClock, Sleeper, submit_and_run
+
+    recipe, key = "recipes/tape_static_fast.yaml", "tape_impact"
+    _korean_matplotlib()
+    root = WORK / "tape_impact"
+    root.mkdir(parents=True)
+    app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
+    pt.create_project(app.project_service, "tape_static_fast", "demo", "Demo", "mock_test", links=app.recipe_links)
+    rid = submit_and_run(app, recipe)
+
+    for size, tail in (((1280, 720), ""), ((1600, 900), "_wide")):
+        win = MainWindow(app, poll_interval_ms=50)
+        win.resize(*size)
+        win.show()
+        _example_header(win, r"D:\projects\demo")
+
+        def snap(name: str, dlg=None) -> None:  # noqa: ANN001, B023
+            settle(qapp, 0.8)
+            assert win.minimumSizeHint().width() <= 1280 and win.minimumSizeHint().height() <= 720      # noqa: B023
+            _no_hscroll(win, name, ("재료 이름", "계수", "항목", "시작 시각"))    # noqa: B023 - 열이 많은 표 안쪽
+            pic = win.grab()                                           # noqa: B023
+            if dlg is not None:
+                _no_hscroll(dlg, name)
+                pic = _overlay(pic, dlg.grab(), dlg.windowTitle())
+            pic.save(str(out / f"{name}{tail}.png"))                   # noqa: B023
+            shots.append(f"{name}{tail}")                              # noqa: B023
+
+        mp = win.pages["model"]
+        win.tabs.setCurrentWidget(mp)
+        mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
+        mp.show_side("tape")
+        ce, mt = mp.coupon_editor, mp.material_table
+        ce.select_kind("dupont")
+        snap("51a_frame")
+        _scroll_top(qapp, mt.propose_btn, 64)
+        mt.table.horizontalScrollBar().setValue(mt.table.horizontalScrollBar().maximum())
+        snap("51b_material_rate_columns")
+
+        def show_estimate(d) -> None:  # noqa: ANN001
+            d.show()
+            assert pump(qapp, lambda: not d.busy.isVisibleTo(d))
+            snap("51c_estimate", d)                                    # noqa: B023
+            d.close()
+        mt._estimator.run_dialog = show_estimate                       # noqa: SLF001 - 캡처 보조
+        assert mt.estimate_btn.isEnabled(), mt.estimate_btn.toolTip()
+        mt.estimate_btn.click()
+
+        mp.sub_tabs.setCurrentIndex(mp.tab_index[key])
+        tp = mp.test_panels[key]
+        ed = tp.method_editor
+        tp.show_tab("rig")
+        _scroll_top(qapp, tp, 400)
+        snap("51d_rig")
+        tp.show_tab("jig")
+        _scroll_top(qapp, tp.tabs)
+        win.activateWindow()
+        ed.focus_key("jig_plate.opening.diameter_mm")
+        snap("51e_jig_circle")
+        ed.opening.shape_buttons["rect"].click()
+        ed.focus_key("jig_plate.opening.size_a_mm")
+        snap("51f_jig_rect")
+        ed.load(tp.method())                                           # 저장하지 않고 되돌린다
+        tp.refresh_steps()
+        assert tp.apply_and_generate(), tp.message.text()
+        assert pump(qapp, lambda: not tp.task_busy(), 120), tp.message.text()     # noqa: B023
+        tp.show_tab("loads")
+        _scroll_top(qapp, tp.tabs)
+        snap("51g_loads")
+        tp.show_tab("applies")
+        snap("51h_target_3d")
+        tp.show_tab("matrix")
+        snap("51i_matrix")
+
+        data = win.pages["data"]
+        win.tabs.setCurrentWidget(data)
+        data.select_case("frame_2")
+        snap("51j_data")
+
+        page = win.pages["stage"]
+        win.tabs.setCurrentWidget(page)
+        page.picker.choose(recipe)
+        snap("51k_plan")
+        dlg = page.picker_dialog(1)
+        dlg.show()
+        assert pump(qapp, lambda: not dlg._judging)                    # noqa: SLF001, B023 - 캡처 보조
+        snap("51l_fit_keys", dlg)
+        dlg.close()
+
+        win.tabs.setCurrentWidget(win.pages["monitor"])
+        win.attach_run(rid, 0)
+        snap("51m_monitor")
+        report = win.pages["report"]
+        win.tabs.setCurrentWidget(report)
+        report.set_run(rid)
+        report.path_label.setText(rf"D:\projects\demo\runs\{rid}\publish\report.html")        # 공개 캡처: 예시 경로
+        report.stage_combo.setCurrentIndex(1)                          # 고속 단계의 지표와 곡선
+        report.stage_combo.activated.emit(1)
+        snap("51n_results")
+
+        win.tabs.setCurrentWidget(mp)
+        rigs, rig = tp.library_rigs()
+        dlg = RecipeLoadDialog(app.recipe_library, key, rigs, rig, tp.library_subject, win)
+        dlg.resize(940, 640)
+        dlg.show()
+        dlg.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+        snap("51o_library", dlg)
+        dlg.close()
+        win.close()
 
 
 def v1_convert_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:

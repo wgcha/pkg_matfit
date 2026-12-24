@@ -66,6 +66,7 @@ EDGES = [
     ("들어가지 않습니다", "frame.panel_a_mm", 39.9, 40.0, "error"),
     ("들어가지 않습니다", "specimen_offset_a_mm", 2.4, -2.5, "error"),
     ("닿은 채", "supports.thickness_mm", 3.2, 3.1, "error"),
+    ("팁의 뒤쪽", "tip.length_mm", 8.1, 8.0, "warning"),                     # 판 5 + 테이프 0.1 + 미는 길이 3
     ("폭 방향 요소", "mesh.tape_width_elements", 4, 3, "warning"),
     ("만 개를 넘습니다", "mesh.metal_size_mm", 0.2, 0.1, "error"),
 ]

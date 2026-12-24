@@ -16,7 +16,7 @@ from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS, default_coupon
 from ap_pkg_matfit.domain.verify import VerifyStudy, VerifyVariant
 from ap_pkg_matfit.ui import help_content
 from ap_pkg_matfit.ui.coupon_diagram import DESCRIPTIONS, CouponDiagram
-from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS, DUPONT_TIP
+from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo
 from ap_pkg_matfit.ui.pages.material_table import C_CARD, C_FAM, COHESIVE_COLUMNS, COLUMNS, PARAMS
 from ap_pkg_matfit.ui.pages.verify_plan import V_PKG
@@ -105,7 +105,6 @@ def test_make_save_and_reopen(make_window, project):
     assert mp.side_buttons["tape"].isChecked() and not mp.pkg_stack.isVisibleTo(mp)
     assert ce.note.text() == "DCB 시편이 없습니다. [새로 만들기]를 누르세요."
     assert not any(w.isEnabled() for w in (*ce.fields.values(), ce.copy_btn, ce.delete_btn, mp.pkg_save_btn))
-    assert not ce.kind_buttons["dupont"].isEnabled() and ce.kind_buttons["dupont"].toolTip() == DUPONT_TIP
     ce.new_btn.click()
     assert ce.coupon_id == "dcb" and _coupons(app)["dcb"] == default_coupon("dcb")      # 바로 저장
     # 재료 표: 판(탄성)·테이프(점착 요소) 두 줄과 기본값
@@ -177,7 +176,8 @@ def test_new_copy_delete_ids(tape):
     assert ce.new_coupon() is None and "이미 PKG가 쓰는 ID" in ce.note.text() and ce.crack_spin.value() == 1.0
     ce.new_id_edit.clear()
     ce.confirm_delete = lambda _t: True
-    ce.crack_spin.setValue(1.0)                                                 # 지우면 그 편집도 함께 버린다
+    mp.confirm_switch = lambda _t: "discard"                                    # 저장 안 한 편집은 먼저 묻는다
+    ce.crack_spin.setValue(1.0)
     assert ce.delete_coupon() and ce.coupon_id == "dcb" and not mp.unsaved_package()
     assert set(_coupons(app)) == {"dcb", "dcb_2"} and "삭제했습니다" in ce.note.text()
 

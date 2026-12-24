@@ -17,6 +17,7 @@ import numpy as np
 from ap_pkg_matfit.application.ports import ChannelMap, OutputMapping
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.labels import MESH_CHECK_KO, label
 from ap_pkg_matfit.domain.mesh import MeshResult, NodeSet
 from ap_pkg_matfit.domain.tape_plan import FILM, JIG_DENSITY, TSSFAC, TapeLoad, jig_material, velocity_curve
 from ap_pkg_matfit.domain.tape_static import TapeAssembly
@@ -57,7 +58,7 @@ def _bad(code: ErrorCode, msg: str) -> MatfitError:
 
 def _check(inp: TapeDeckInput) -> None:
     if not inp.mesh.ok:
-        failed = ", ".join(c.name for c in inp.mesh.checks if not c.passed)
+        failed = ", ".join(label(MESH_CHECK_KO, c.name) for c in inp.mesh.checks if not c.passed)
         raise _bad(ErrorCode.INVALID_INPUT, f"메쉬 검사를 통과하지 못해 덱을 쓰지 않습니다({failed}) — 요소 크기나 치수를 고치세요")
     mids = dict(inp.mid_map)
     c = inp.assembly.coupon

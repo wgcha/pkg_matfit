@@ -1,13 +1,15 @@
 """피팅 키 체크 창의 시험별 기본 체크 제안과 식별 경고(규칙만, Qt 없음).
 
-후보 목록은 시험과 무관하게 PKG 재료 × 재료 모델 파라미터 전체(`ProjectService.fit_key_options`).
+후보 목록은 시험과 무관하게 PKG 재료 × 재료 모델 파라미터 전체(`ProjectService.fit_key_options`)이고, 그 시험의 곡선에
+나타나지 않는 값(`TestKind.unseen_keys`)만 고를 수 없게 막는다(`seen_options`).
 여기서는 그중 '이 시험으로 정할 수 있는 것'을 기본 체크로 제안하고(시험 종류 설명서 `TestKind.fit_keys`),
 식별이 어려운 조합에 한 줄 경고를 단다(준정적/충격 구분 `TestKind.rate`). 테이프 시험은 단계에 있는 시편 종류로 제안을 고르고,
-경고는 여기 규칙이 아니라 곡선 계산(`application/tape_fit.py`)이 정한다.
+경고는 여기 규칙이 아니라 곡선 계산(`application/tape_fit.py`·`dupont_fit.py`)이 정한다.
 """
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
+from dataclasses import replace
 from typing import Any
 
 from ap_pkg_matfit.application.tape_fit import missing_coupon
@@ -22,8 +24,15 @@ def _name(key: str) -> str:
     return key.partition(".")[2]
 
 
+def seen_options(test: str, options: Iterable[Any]) -> tuple[Any, ...]:
+    """이 시험의 곡선에 나타나지 않는 변수를 이유와 함께 고를 수 없게 바꾼 후보(그런 변수가 없는 시험은 그대로)."""
+    kind = TEST_KINDS.resolve(test)
+    why = kind.unseen_reason.partition(" — ")[0]
+    return tuple(replace(o, reason=why) if o.enabled and _name(o.key) in kind.unseen_keys else o for o in options)
+
+
 def suggest_keys(test: str, options: Iterable[Any], coupons: Collection[str] | None = None) -> tuple[str, ...]:
-    """이 시험·이 단계에서 기본으로 체크할 키(탐색 가능한 후보 중). coupons = 단계 케이스의 테이프 시편 종류("dcb"|"enf"):
+    """이 시험·이 단계에서 기본으로 체크할 키(탐색 가능한 후보 중). coupons = 단계 케이스의 테이프 시편 종류("dcb"|"enf"|"frame"):
     그 변수를 정할 시편이 없는 키는 뺀다(None = 거르지 않음)."""
     always, if_base = TEST_KINDS.resolve(test).fit_keys
     out = [o.key for o in options
@@ -54,4 +63,4 @@ def warnings_for(test: str, keys: Sequence[str]) -> dict[str, str]:
     return {k: w for k in keys if (w := identifiability_warning(test, k))}
 
 
-__all__ = ["suggest_keys", "identifiability_warning", "warnings_for"]
+__all__ = ["seen_options", "suggest_keys", "identifiability_warning", "warnings_for"]

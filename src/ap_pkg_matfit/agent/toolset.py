@@ -6,7 +6,8 @@ A2 §9.3(0.5.0: 모델·데이터·계획·실행·사람 요청·`project_creat
 §9.1(0.6.0: 재료 지식 4개, 그중 core 2개 `plausibility_check`·`material_propose` → full 46 / core 24), 단계 25
 `stage25-recipe-library.md` §10(0.7.0: 시험 레시피 라이브러리 2개, core 없음 → full 48 / core 24). 단계 27 T2-1
 `stage27b-coupon-tab.md` §6(0.8.0)은 `package_patch`의 선택 필드 `tape`만 더했고, 단계 27 T2-2
-`stage27c-tape-tab.md` §9(0.9.0)는 `method_get`·`method_patch`·`case_add` 3개다(core 없음 → full 51 / core 24)."""
+`stage27c-tape-tab.md` §9(0.9.0)는 `method_get`·`method_patch`·`case_add` 3개다(core 없음 → full 51 / core 24). 단계 28(0.12.0)은
+`package_patch`의 선택 필드 `frame`만 더했다."""
 from __future__ import annotations
 
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import package_test_issue
+from ap_pkg_matfit.domain.geometry import tape_material_of
 from ap_pkg_matfit.domain.specimens import CaseSpec
 
 if TYPE_CHECKING:
@@ -343,7 +343,7 @@ def check_combo_compile(scope: "CompileScope", link: "RecipeLink", case: CaseSpe
     계획 PKG ≠ 조합 PKG는 여기서만 알린다(연결 검사 `check_compile`은 조합 확정본이면 이슈 76 안내를 내지 않는다):
     시편 PKG도 계획 PKG와 같으면 연결이 틀렸으니 그 PKG의 조합에 연결하라고, 아니면 계획 PKG를 조합 PKG로 바꾸라고
     (이슈 76 `plan_package_message`: 4번 계획 PKG는 연결 케이스의 확정 PKG를 따른다) 한 번만 알린다.
-    `by_materials` 연결은 계획의 대상이 조합의 대상과 달라도 재료 이름이 같으면 받는다. 조합 ≠ 시편은 똑같이 오류다."""
+    `by_materials` 연결은 계획의 대상이 조합의 대상과 달라도 테이프 이름이 같으면 받는다. 조합 ≠ 시편은 똑같이 오류다."""
     from .recipe_links import plan_package_message    # recipe_links가 이 모듈을 import한다(순환 피함)
 
     if combo is None:
@@ -373,22 +373,20 @@ def check_combo_compile(scope: "CompileScope", link: "RecipeLink", case: CaseSpe
 
 def _check_shared_target(scope: "CompileScope", link: "RecipeLink", case: CaseSpec, combo: tuple[str, str, str],
                          spec_pkg: str | None, rpath: str) -> None:
-    """`by_materials` 연결의 대상 검사: 조합의 대상 = 케이스 시편의 대상, 계획의 대상과는 재료 이름만 같으면 된다. 계획의 대상이
-    이 시험에 쓸 수 없는 것이거나 조합의 대상이 프로젝트에 없으면 컴파일러와 `check_compile`이 따로 알린다."""
-    from .recipe_links import material_names
+    """`by_materials` 연결의 대상 검사: 조합의 대상 = 케이스 시편의 대상, 계획의 대상과는 테이프 이름만 같으면 된다. 계획의 대상이
+    테이프 시편이 아니거나 조합의 대상이 프로젝트에 없으면 컴파일러와 `check_compile`이 따로 알린다."""
+    from .recipe_links import material_names, materials_text
 
     rid, m, p = combo
     if spec_pkg is not None and spec_pkg != p:
         scope.bad(rpath, f"케이스 {case.case_id}: 반영된 시험 모델 {rid}의 {link.noun} {p}가 이 케이스의 {link.noun} "
                          f"{spec_pkg}와 다릅니다 — {m}{COMBO_SEP}{spec_pkg}를 확정해 반영하세요")
     plan, mine = scope.package, scope.env.project.package(p)
-    if plan is None or mine is None or package_test_issue(plan, case.test_id) is not None:
+    if plan is None or mine is None or tape_material_of(plan) is None:
         return
-    a, b = material_names(mine), material_names(plan)
-    if a != b:
-        scope.bad(rpath, f"케이스 {case.case_id}: {link.noun} {p}({'·'.join(dict.fromkeys(a))})와 계획의 {link.noun} "
-                         f"{plan.package_id}({'·'.join(dict.fromkeys(b))})가 서로 다른 재료 이름을 씁니다 — 시편 설계 탭에서 "
-                         "판·테이프 재료 이름을 맞추세요")
+    if material_names(mine) != material_names(plan):
+        scope.bad(rpath, f"케이스 {case.case_id}: {link.noun} {materials_text(mine)}와 계획의 {link.noun} {materials_text(plan)}가 "
+                         "서로 다른 테이프 재료를 씁니다 — 시편 설계 탭에서 테이프 재료 이름을 맞추세요")
 
 
 __all__ = ["COMBO_SEP", "METHOD_ID_MAX", "CONDITION_SEP", "COMBO_STATES", "ComboState", "ComboStatus", "ComboResult",
