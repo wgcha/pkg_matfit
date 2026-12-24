@@ -18,6 +18,7 @@ from ap_pkg_matfit.application.tape_recipes import TapeMethod, used_jig
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import Issue
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
+from ap_pkg_matfit.domain.labels import MESH_CHECK_KO, label
 
 DONE, TODO, REDO = "done", "todo", "redo"
 DEFAULT_MESH_ID = "aligned_hexa_v1"          # 새 시험 레시피의 메쉬 설정(계획 기본 메쉬와 같다)
@@ -75,7 +76,7 @@ class ConditionPreview:
     def first_fail(self) -> str:
         bad = next((c for c in self.checks if not c.passed), None)
         if bad is not None:
-            return bad.name
+            return label(MESH_CHECK_KO, bad.name)
         return self.error
 
 

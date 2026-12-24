@@ -933,10 +933,10 @@ METHOD_PATCH = ToolSpec(
 
 # ---------------------------------------------------------------- case_add
 
-def _free_case_id(condition_id: str, package_id: str, taken: Iterable[str]) -> str:
-    """새 케이스 ID: `<조건 또는 시험 레시피>_<PKG>`(GUI [하중 추가]와 같다), 있으면 `_l2`, `_l3` …"""
+def _free_case_id(kind: str, condition_id: str, package_id: str, taken: Iterable[str]) -> str:
+    """새 케이스 ID: `<조건 또는 시험 레시피>_<PKG>`, 테이프 고속은 시편 이름만(GUI [하중 추가]와 같다). 있으면 `_l2`, `_l3` …"""
     used = set(taken)
-    stem = f"{condition_key(condition_id) or condition_id}_{package_id}"[:56]
+    stem = (package_id if kind == "tape_impact" else f"{condition_key(condition_id) or condition_id}_{package_id}")[:56]
     cid, n = stem, 2
     while cid in used:
         cid, n = f"{stem}_l{n}", n + 1
@@ -961,7 +961,7 @@ def _case_add(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             raise invalid("package_id", f"{pid}은(는) 시험 레시피 {mid}의 대상이 아닙니다(대상: "
                           f"{', '.join(method.applies_to) or '없음'}). combo_confirm으로 확정하면 대상이 됩니다",
                           hint=("combo_confirm", *COMBO_HINT))
-        cid = str(args.get("case_id") or "") or _free_case_id(cond, pid, (c.case_id for c in project.cases))
+        cid = str(args.get("case_id") or "") or _free_case_id(kind, cond, pid, (c.case_id for c in project.cases))
         if (why := folder_name_issue(cid)) is not None:     # 케이스 이름은 폴더 이름이 된다
             raise invalid("case_id", f"쓸 수 없는 케이스 이름입니다: {cid} — {why}")
         if project.case(cid) is not None:

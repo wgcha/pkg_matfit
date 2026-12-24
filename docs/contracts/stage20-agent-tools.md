@@ -144,6 +144,7 @@ class ToolContext:
   - `METRIC_NOT_EVALUATED:<case>` = 그 케이스 지표 중 verdict `not_evaluated`가 있음.
   - `TIME_SHIFT_LARGE:<case>` = |time_shift_s| > 0.1 × 관측 x 구간 길이(시간 축 시험만).
   - `KINETIC_ENERGY_HIGH:<case>` = 최선 평가의 `notes`에 `kinetic_energy_high`가 있음(테이프 정적 시험만, 단계 27c §4.3).
+  - `ESTIMATE_DIFFERS:<key>` = 테이프 단계가 찾은 값이 같은 데이터에서 어림한 값과 1.25배 넘게 다름(`<result_dir>/estimate_check.json`, 단계 28 §9).
   - `JOB_FAILURES:<code>=<n>` = 이 Stage 잡 실패 이벤트 코드별 수.
   - `FLAT_KEY_EST:<key>`, `CORRELATED_KEYS_EST` = 식별성 추정(위 규칙).
   - `RANK_INVERSIONS=<n>` = rank_summary의 역전 수 > 0.

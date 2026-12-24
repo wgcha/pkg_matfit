@@ -255,6 +255,12 @@ class PublishService:
 
     # -------------------------------------------------------------- 공개
 
+    def validation_cases(self, run_id: RunId) -> tuple[ValidationCase, ...]:
+        """검증 역할 케이스의 곡선과 지표(6번 탭이 쓴다). 리포트의 검증 절과 같은 값이다."""
+        state = self._store.load(run_id)
+        plan = load_plan(self._files, self._registry, self._catalog, run_id, state.plan_hash)
+        return self._validation(run_id, plan, {j.job_id: j for j in state.jobs})
+
     def publish(self, run_id: RunId, archive: bool = False) -> PublishManifest:
         state = self._store.load(run_id)
         if state.status not in TERMINAL:
