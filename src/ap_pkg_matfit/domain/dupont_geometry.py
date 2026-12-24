@@ -178,7 +178,7 @@ def _layout_issues(spec: DupontSpec) -> list[Issue]:
     gap = circle_gap(o, spec.specimen_offset_a_mm + t.offset_a_mm - o.offset_a_mm,
                      spec.specimen_offset_b_mm + t.offset_b_mm - o.offset_b_mm, t.diameter_mm / 2.0)
     if gap <= _TOL:
-        out.bad("tip.diameter_mm", f"팁(지름 {t.diameter_mm:.6g} mm)이 구멍 가장자리에 {-gap:.4g} mm 걸립니다 — 팁 지름을 줄이거나 "
+        out.bad("tip.diameter_mm", f"팁(지름 {t.diameter_mm:.6g} mm)이 구멍 가장자리에 {max(-gap, 0.0):.4g} mm 걸립니다 — 팁 지름을 줄이거나 "
                                    "팁·구멍 위치를 맞추세요")
     elif gap < NARROW_TIP_GAP_MM - _TOL:
         out.warn("tip.diameter_mm", f"팁과 구멍 가장자리 사이가 {gap:.4g} mm뿐이라 실제 시험에서 닿을 수 있습니다 — "
