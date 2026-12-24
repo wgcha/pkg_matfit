@@ -34,6 +34,7 @@
 | D12 | Mock은 해석식(탄성 컴플라이언스 + 부피 일정 + 마찰 보정)이다(§7) | 피팅 흐름 시험용. 실제 해석과 값을 비교하지 않는다 |
 | D13 | 한 계획에 **압축 시편과 PKG를 섞지 않는다**. 가져온 PKG는 PKG이므로 같은 PKG의 CHIT 단계와 한 계획에 둘 수 있다 | 계획 하나는 PKG나 시편 하나만 해석한다(`MIXED_PLAN_MSG`, `geometry.py` 114와 같은 규칙) |
 | D14 | 목적 `compression_curve_v1`(지표 stiffness·max_load·absorbed_energy, r2 0.5, `stiffness_fraction` 0.2), 게이트 `compression_qualification_v1`(세 지표 10 %), 역할 비교 지표 `max_load` | 압축 곡선은 경화로 끝까지 올라 최대 하중 = 끝 하중이다. 테이프의 0.5를 쓰면 기울기 구간이 항복 뒤까지 들어간다(가정: C1에서 Mock 곡선으로 확인) |
+| D15 | **위 평판 질량**(사용자 12-24 "윗지그 압축 속도랑 질량도 넣자. 부피를 가지고 밀도로 조절해도 되고"): 케이스 하중 키 `mass`(t, 화면 g)를 새로 받고, 위 평판 `*MAT_RIGID` 밀도 = mass / 위 평판 부피로 자동 계산한다. 비우면 `STEEL` 밀도(지금과 같음). 속도는 `velocity`. 준정적(처방 속도) 방식에서는 질량이 반력에 거의 들어가지 않는다는 한 줄 안내를 하중 칸 말풍선에 둔다 | 사용자 요구. 질량은 처음 속도로 누르는 충격 압축에서 뜻이 있다. 방식(속도 유지 / 질량·처음 속도 / 케이스마다 고르기)은 사용자 카드 답 대기 — 추천안(케이스마다 고르기)이면 `compression.impact@1`(같은 압축 탭, rate dynamic, F–t, 위 평판 `*INITIAL_VELOCITY_RIGID_BODY`+처방 운동 없음)을 C1b로 더한다. C1의 `mass`·밀도 계산은 어느 답이든 그대로 쓴다 |
 
 ## 2. 지금 코드 전수 표
 
@@ -244,7 +245,7 @@ class CompressionPreview:
 
 ### 6.1 하중
 
-기존 키 `velocity`·`end_time`·`dt2ms`만 쓴다. 속도 기본 100 mm/s(실제 시험보다 빠른 준정적, G1), 종료 시간 = `end_time_by_displacement(x_first, x_last, v, 0)`이고 데이터를 바꾸면 다시 계산한다. 새 열이 없어 저장 형식이 그대로다.
+키 `velocity`·`end_time`·`dt2ms`와 위 평판 질량 `mass`(D15, 비우면 강 밀도)를 쓴다. `mass`는 `validate_case`가 압축 시험에 받도록 설명서로 연다(시험 ID 분기 금지). 밀도 = mass / (platen_mm² × platen_thickness_mm), 덱 메타에 위 평판 질량·밀도를 적는다. 속도 기본 100 mm/s(실제 시험보다 빠른 준정적, G1), 종료 시간 = `end_time_by_displacement(x_first, x_last, v, 0)`이고 데이터를 바꾸면 다시 계산한다. 새 열이 없어 저장 형식이 그대로다.
 
 ### 6.2 덱 — `infrastructure/solvers/lsdyna/compression_deck.py`(새)
 
