@@ -27,7 +27,7 @@ from ap_pkg_matfit.domain.hashing import canonical_json
 from ap_pkg_matfit.domain.refs import ArtifactRef
 
 from .project_files import LocalProjectFiles
-from .replacing import replace_file
+from .replacing import attempts
 
 PROJECT_STAMP = "config/app_version.json"
 SETTINGS_STAMP = "app_version.json"
@@ -97,7 +97,9 @@ def _copy_tree(root: Path, rels: Iterable[Path], name: str, required: str | None
             except OSError:
                 if rel.as_posix() == required:
                     raise
-        replace_file(tmp, dest)
+        for attempt in attempts():
+            with attempt:
+                os.replace(tmp, dest)
     finally:
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)

@@ -2,10 +2,9 @@
 바꾸기가 거절되는데(winerror 5·32), 조금 뒤에는 된다."""
 from __future__ import annotations
 
-import os
 import time
-from pathlib import Path
-from typing import Callable
+from contextlib import contextmanager
+from typing import Callable, ContextManager, Iterator
 
 RETRY_WINERROR = frozenset({5, 32})
 _REPLACE_BUDGET_S = 2.0
@@ -29,17 +28,24 @@ class Backoff:
         return True
 
 
-def replace_file(src: str | Path, dst: str | Path) -> None:
-    """`os.replace`. 다른 프로그램이 잡고 있으면 합계 2초 안에서 다시 해 보고, 그래도 안 되면 그 오류를 그대로 올린다. winerror가 없는
-    운영체제에서는 다시 하지 않는다(권한 오류가 기다린다고 풀리지 않는다)."""
-    backoff = Backoff(time.sleep, _REPLACE_BUDGET_S)
-    while True:
+def attempts() -> Iterator[ContextManager[None]]:
+    """`os.replace`를 감싸는 다시 해 보기: `for attempt in attempts(): with attempt: os.replace(tmp, p)`. 다른 프로그램이 잡고
+    있으면 합계 2초 안에서 다시 해 보고, 그래도 안 되면 그 오류를 그대로 올린다. winerror가 없는 운영체제에서는 다시 하지 않는다
+    (권한 오류가 기다린다고 풀리지 않는다). 바꾸기 자체는 임시 파일을 쓴 함수에 남긴다 — 제자리 쓰기 검사가 거기서 찾는다."""
+    backoff, again = Backoff(time.sleep, _REPLACE_BUDGET_S), True
+
+    @contextmanager
+    def attempt() -> Iterator[None]:
+        nonlocal again
         try:
-            os.replace(src, dst)
-            return
+            yield
+            again = False
         except OSError as e:
             if getattr(e, "winerror", None) not in RETRY_WINERROR or not backoff.next():
                 raise
 
+    while again:
+        yield attempt()
 
-__all__ = ["RETRY_WINERROR", "Backoff", "replace_file"]
+
+__all__ = ["RETRY_WINERROR", "Backoff", "attempts"]

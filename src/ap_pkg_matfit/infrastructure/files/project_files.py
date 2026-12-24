@@ -12,7 +12,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.domain.refs import ArtifactRef
 
-from .replacing import replace_file
+from .replacing import attempts
 
 
 # Windows 재분석 태그: 연결 지점(junction)·심볼릭 링크(stat 모듈의 IO_REPARSE_TAG_* 상수는 Windows에만 있다)
@@ -52,7 +52,9 @@ def _break_hardlink(p: Path) -> None:
     try:
         shutil.copy2(p, tmp)
         os.chmod(tmp, stat.S_IMODE(os.stat(tmp).st_mode) | stat.S_IWRITE)
-        replace_file(tmp, p)
+        for attempt in attempts():
+            with attempt:
+                os.replace(tmp, p)
     finally:
         if tmp.exists():
             try:
@@ -94,7 +96,9 @@ class LocalProjectFiles:  # ProjectFiles
                 raise MatfitError(ErrorCode.HASH_MISMATCH, f"임시 파일이 기록과 다릅니다: {rel}")
             if not rel.startswith("runs/"):             # 바꾸기 전에 적는다: 바뀐 파일을 본 쪽이 늘 이 기록을 찾게
                 self._written[str(PurePosixPath(rel))] = sha
-            replace_file(tmp, target)
+            for attempt in attempts():
+                with attempt:
+                    os.replace(tmp, target)
         finally:
             if tmp.exists():
                 try:

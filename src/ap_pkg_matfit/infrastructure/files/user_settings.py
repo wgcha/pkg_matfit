@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ap_pkg_matfit.application.project_service import PROJECT_FILE
 
-from .replacing import replace_file
+from .replacing import attempts
 
 SETTINGS_ENV = "AP_PKG_MATFIT_SETTINGS"
 RECENT_KEY = "recent_projects"
@@ -58,7 +58,9 @@ class JsonUserSettings:  # UserSettings
             return data
         except (OSError, ValueError):       # JSONDecodeError·UnicodeDecodeError는 ValueError 하위
             try:
-                replace_file(p, p.with_name(p.name + ".bad"))
+                for attempt in attempts():
+                    with attempt:
+                        os.replace(p, p.with_name(p.name + ".bad"))
             except OSError:
                 pass
             return {}
@@ -67,7 +69,9 @@ class JsonUserSettings:  # UserSettings
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_name(self._path.name + f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-        replace_file(tmp, self._path)
+        for attempt in attempts():
+            with attempt:
+                os.replace(tmp, self._path)
 
     # ---- UserSettings
     def recent_projects(self) -> tuple[str, ...]:

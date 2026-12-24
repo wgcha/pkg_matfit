@@ -28,7 +28,7 @@ from ap_pkg_matfit.domain.knowledge.catalog import AliasEntry
 from ap_pkg_matfit.domain.knowledge.history import MAX_LINE_BYTES as MAX_HISTORY_LINE_BYTES
 
 from .line_append import LocalLineAppender
-from .replacing import replace_file
+from .replacing import attempts
 
 CATALOG_FILE = "catalog.local.yaml"
 ALIASES_FILE = "aliases.local.yaml"
@@ -225,7 +225,9 @@ class FileKnowledgeSource:  # KnowledgeSource
             if expect is not None and _file_mark(target) != expect:
                 tmp.unlink(missing_ok=True)
                 return False
-            replace_file(tmp, target)
+            for attempt in attempts():
+                with attempt:
+                    os.replace(tmp, target)
         except BaseException:
             try:
                 tmp.unlink(missing_ok=True)
