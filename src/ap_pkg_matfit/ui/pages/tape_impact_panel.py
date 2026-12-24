@@ -83,6 +83,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
     def __init__(self, ctx: PanelContext, parent: QWidget | None = None) -> None:
         super().__init__(ctx.label or "시험", DESCRIPTION, parent, titles=cm.step_titles(self.noun))
         self.init_flow(ctx)
+        self._drawn: Any = None                                   # 3D에 지금 그려 둔 미리보기 모델(시험기만 보일 때는 None)
         self.new_btn.setToolTip("시험기 탭에서 고른 시험기와 처음 지그 값으로 새 시험 레시피를 만들고 듀폰 프레임 시편 전부에 적용합니다.")
         self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(시험기, 지그·치수 또는 시편 설계 탭)으로 이동합니다.")
         self.generate_btn.setToolTip("시편·시험기·지그 편집을 저장하고 대상 시편마다 메쉬를 만들어 검사합니다(덱은 만들지 않습니다).")
@@ -134,6 +135,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         return self.tabs.currentIndex() == self.tab_index("rig")
 
     def _rig_viewer(self, title: str) -> MeshViewer:
+        self._drawn = None
         if title:
             self.view_title.setText(title)
         return self.viewer
@@ -146,7 +148,9 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
     def _rig_saved(self) -> None:
         """시험기의 역할이나 장착 설정이 바뀌었다: 미리보기와 확정이 달라진다(고치던 지그 칸은 그대로 둔다)."""
         self._read()
+        blocked = self.applies.blockSignals(self._on_rig_tab())      # 시험기 탭에서는 3D에 시험기를 그대로 보인다
         self._fill_applies()
+        self.applies.blockSignals(blocked)
         self._fill_matrix()
         self.refresh_steps()
 
@@ -250,6 +254,12 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
                 "scene_kind": "경계면" if len(preview.rig_scene.quads) else "외곽 크기(bbox)"}
 
     def show_package(self, package_id: str | None) -> None:
+        """고른 시편의 모델. 칸을 고칠 때마다 대상 표가 다시 부르므로, 이미 그린 모델이면 3D와 돌려 본 시점을 그대로 둔다."""
+        entries = self._models.get((self._method_id or "", package_id or ""))
+        if entries and entries[0] is self._drawn:
+            self.show_warnings(self.package_warnings(package_id or ""))
+            return
+        self._drawn = None
         super().show_package(package_id)
         if not self._shown:
             self.viewer.info.setText("")
@@ -273,6 +283,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         names = {f"층 {material}": "창판" if name == "panel" else "테이프" for _p, name, role, material in parts if role == "layer"}
         canvas = self.viewer.canvas
         canvas.legend = [((PART_NAMES | names).get(text, text), color) for text, color in canvas.legend]
+        self._drawn = self._shown[idx]
 
     def pick_fixes(self) -> None:
         super().pick_fixes()

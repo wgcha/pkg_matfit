@@ -149,6 +149,36 @@ def test_shape_and_focus_change_the_diagram(tab, pump):
     assert _steps(tp)[0] == (REDO, "미저장") and tp.unsaved
 
 
+def test_other_screens_name_the_specimen(tab):
+    _app, mp, _tp = tab
+    page = mp.window().pages["data"]
+    page.refresh_cases()
+    tips = {page.case_table.item(r, 0).text(): page.case_table.item(r, 0).toolTip() for r in range(page.case_table.rowCount())}
+    assert set(tips) == set(CASES) and all(f"시편 {CASES[c][0]} (듀폰 프레임)" in t for c, t in tips.items())
+
+
+def test_3d_view_stays_while_editing(tab, pump):
+    """칸을 고쳐도 이미 그린 모델은 다시 그리지 않고(돌려 본 시점 유지), 시험기 탭에서 고치면 시험기를 계속 보인다."""
+    _app, _mp, tp = tab
+    tp.show_tab("jig")
+    _run(tp, pump, tp.apply_and_generate)
+    canvas, drawn = tp.viewer.canvas, []
+    real = canvas.set_mesh
+    canvas.set_mesh = lambda *a, **k: drawn.append(1) or real(*a, **k)
+    tp.method_editor.fields["tip.length_mm"].setValue(18.0)
+    tp.method_editor.opening.shape_buttons["rect"].click()
+    assert not drawn and tp.view_title.text() == f"{METHOD}--{FRAME_A}"
+    tp.show_package(FRAME_B)
+    assert drawn and tp.view_title.text() == f"{METHOD}--{FRAME_B}"
+    tp.show_tab("rig")
+    assert tp.view_title.text().startswith("시험기 ")
+    drawn.clear()
+    tp.rig_box.center_spins[2].setValue(tp.rig_box.center_spins[2].value() + 0.5)
+    assert tp.rig_box.flush_interface() and not drawn and tp.view_title.text().startswith("시험기 ")
+    tp.show_tab("jig")
+    assert drawn and tp.view_title.text() == f"{METHOD}--{FRAME_B}"
+
+
 # ---------------------------------------------------------------- 하중의 어림 줄
 
 def test_estimate_line_follows_the_load(tab, pump):
