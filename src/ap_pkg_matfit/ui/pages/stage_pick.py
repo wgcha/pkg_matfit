@@ -3,7 +3,7 @@
 - 케이스: 그 시험의 프로젝트 케이스(3단계)마다 PKG·역할·데이터·시험 레시피 상태(2단계 조합, `case_status`)를 보여 주고
   체크로 고른다. 위 [PKG ▾](기본 = 계획 PKG, "모든 PKG")로 그 PKG 케이스만 보인다. 골라 둔 케이스는 늘 보이고,
   거른 PKG와 다르면 "⚠ 다른 PKG"(한 계획은 PKG 하나만 쓴다 — 계획 PKG는 고른 케이스의 조합 PKG로 맞춰진다).
-- 피팅 키: PKG 재료 × 재료 모델 파라미터 중 Stage role(static/dynamic)에 맞는 것(`ProjectService.fit_key_options`).
+- 피팅 키: PKG 재료 × 재료 모델 파라미터 중 Stage role(static/dynamic/joint)에 맞는 것(`ProjectService.fit_key_options`).
   재료 모델을 바꿔 늘어난 변수가 바로 나온다. 계획에 있는데 후보에 없는 키는 'PKG에 없음'으로 맨 아래에 보인다.
 - [변수 추천](단계 22 K3 §7.7, 예전 [시험 맞춤 제안] 자리): 시험 기본 키(`suggest_keys`)에서 출발해 `advise`
   (`stage_page`가 넘기는 `FitAdvisor.advise_plan`)로 정해지는 키(fit)만 체크한다. 고정 추천 키는 회색, 행 툴팁에
@@ -42,6 +42,8 @@ START_VALUE_HINT = "시작값은 시편 설계 탭의 [초기값 추정]으로 �
 JUDGING = "이 데이터로 정할 수 있는 변수인지 계산하고 있습니다…"
 ADVICE_TEXT = "변수 추천"
 BASIS_KO = {"doe": "최근 실행의 첫 DOE 결과", "prior": "참고값표·적층 계산", "rule": "참고값표 규칙"}
+# 단계 역할의 화면 말(`speed_plan.stage_role`): joint = 충격 압축 함께 맞춤(확정값 없이 정적 값과 속도 항을 함께 찾음)
+ROLE_TEXTS = {"static": "정적(1단계)", "dynamic": "정적 결과 확정 뒤 동적 단계", "joint": "속도가 다른 곡선을 함께 맞추는 단계"}
 FIX_FG = QColor(theme.TEXT_FAINT)          # 고정 추천 키(회색 — 체크는 직접 다시 켤 수 있다)
 
 
@@ -220,7 +222,7 @@ class StagePickDialog(QDialog):
         self.case_hint = QLabel(f"{name}의 케이스(3. 시험 케이스·데이터 탭). 시험 레시피는 2. 모델 탭에서 확정하면 자동으로 반영됩니다.")
         self.key_hint = QLabel(f"탐색할 수 없는 변수는 회색으로 이유와 함께 보입니다. {START_VALUE_HINT}" if self._tape else
                                "PKG 재료 × 재료 모델의 모든 파라미터(시험과 무관, PKG를 바꾸면 갱신). 이 단계"
-                               f"({'정적(1단계)' if role == 'static' else '정적 결과 확정 뒤 동적 단계'})에서 탐색할 수 없는 "
+                               f"({ROLE_TEXTS.get(role, ROLE_TEXTS['dynamic'])})에서 탐색할 수 없는 "
                                "변수는 회색으로 이유와 함께 보입니다.")
         for lab in (self.case_hint, self.key_hint):
             lab.setWordWrap(True)
