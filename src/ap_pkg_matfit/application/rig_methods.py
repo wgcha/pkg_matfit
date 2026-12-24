@@ -72,12 +72,12 @@ def _fixed_parts(rec: RigRecord, rig: RigConfig) -> list[RigPart]:
 
 
 def _id_issues(ids: IdPlan) -> list[Issue]:
-    """요청 ID 기저 검사: 0(자동) 이상 정수."""
+    """요청한 시작 번호 검사: 0(자동) 이상 정수."""
     issues = []
     for k in ("node", "element", "part", "mid", "secid", "set", "contact"):
         v = getattr(ids, k)
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-            issues.append(Issue(ErrorCode.INVALID_INPUT, f"ids.{k}", f"ID 기저는 0(자동) 이상 정수: {v!r}"))
+            issues.append(Issue(ErrorCode.INVALID_INPUT, f"ids.{k}", f"시작 번호가 {v!r}입니다 — 0(자동) 또는 양의 정수를 넣으세요"))
     return issues
 
 

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from ap_pkg_matfit.domain.chit_spec import IdPlan, package_geometry_hash
 from ap_pkg_matfit.domain.dupont_calc import simulate
 from ap_pkg_matfit.domain.dupont_case import case_of, laws_of
-from ap_pkg_matfit.domain.dupont_geometry import build_assembly, check, spec_issues
+from ap_pkg_matfit.domain.dupont_geometry import build_assembly, check, mount_issues, spec_issues
 from ap_pkg_matfit.domain.dupont_mesh import mesh_dupont
 from ap_pkg_matfit.domain.dupont_plan import estimate_steps, load_issues, step_issues
 from ap_pkg_matfit.domain.dupont_spec import (
@@ -227,7 +227,7 @@ class TapeImpactRecipeLink(RecipeLink):
         if cur is not None and cur.rig_sha256 != r.rig.rig_sha256:
             scope.warn(f"{rpath}.rig", f"케이스 {cid}: 시험기 {rig_id}의 원본이 확정 뒤 바뀌었습니다(확정할 때의 사본으로 "
                                        "계산합니다) — 새 시험기로 하려면 [시험 레시피 확정]을 다시 하세요")
-        for i in check(_frame(r), r.spec):
+        for i in (*check(_frame(r), r.spec), *mount_issues(r.rig, r.rig_parts, r.spec)):
             if i.severity == "warning":
                 scope.warn(f"{rpath}.{i.path}", f"케이스 {cid}: {i.message}")
         self._check_load(scope, case, r)
@@ -257,7 +257,8 @@ class TapeImpactRecipeLink(RecipeLink):
             scope.warn(f"cases.{cid}.load", f"케이스 {cid}: 빠른 계산을 하지 못해 하중을 점검하지 않았습니다: {e.message}")
         else:
             found += load_issues(asm, panel, law, velocity=v, mass_t=mass, end_time_s=end, rated=rated,
-                                 panel_travel_mm=float(curve.panel_x.max()), tip_force_n=curve.tip_force_max)
+                                 tape_rate=curve.rate, panel_travel_mm=float(curve.panel_x.max()),
+                                 panel_force_n=curve.bend_force_max)
         if dt2ms:
             found += step_issues(estimate_steps(asm, _built(recipe)[1], panel, law, end, dt2ms), dt2ms)
         for i in found:
@@ -352,8 +353,11 @@ class TapeImpactRecipeService(RigMethodStore[TapeImpactMethod, TapeImpactRecipe]
     def _issues(self, method: TapeImpactMethod) -> list[Issue]:
         """시편과 무관한 방법 값의 오류·경고(시험기 → 시험 조건 → ID 기저). 시험기가 없으면 NOT_FOUND."""
         rec = self._rigs.get(method.rig.rig_id)
-        return [*(replace(i, path=f"rig.{i.path}") for i in rig_config_issues(rec.model, method.rig)),
-                *spec_issues(method.spec), *_id_issues(method.ids)]
+        out = [*(replace(i, path=f"rig.{i.path}") for i in rig_config_issues(rec.model, method.rig)),
+               *spec_issues(method.spec)]
+        if not any(i.severity == "error" for i in out):
+            out += mount_issues(method.rig, _fixed_parts(rec, method.rig), method.spec)
+        return [*out, *_id_issues(method.ids)]
 
     def _cleaned(self, method: TapeImpactMethod) -> TapeImpactMethod:
         # 값이 틀렸으면 넣은 그대로 둔다: 바로 뒤의 `_method_errors`가 어느 칸인지 알린다
@@ -403,7 +407,8 @@ class TapeImpactRecipeService(RigMethodStore[TapeImpactMethod, TapeImpactRecipe]
         fixed = tuple(_fixed_parts(self._rigs.get(method.rig.rig_id), method.rig))
         asm = build_assembly(method.rig, fixed, package.frame, spec)
         mesh, ids = mesh_dupont(asm, method.ids, model.id_use, fixed)
-        warnings = tuple(i for i in check(package.frame, spec) if i.severity == "warning")
+        warnings = tuple(i for i in (*check(package.frame, spec), *mount_issues(method.rig, fixed, spec))
+                         if i.severity == "warning")
         return TapeImpactPreview(package, asm, mesh, ids, mesh.checks, warnings, self._rigs.scene(model.rig_id), fixed,
                                  bool(mesh.ok))
 

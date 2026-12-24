@@ -50,6 +50,17 @@ RANK_OUTCOME_KO: Mapping[str, str] = {
 
 LOCK_MODE_KO: Mapping[str, str] = {"auto": "자동", "manual": "검토 후 확정"}
 
+# 메쉬 검사 이름(`CheckResult.name`) → 오류 글에 쓰는 이름
+MESH_CHECK_KO: Mapping[str, str] = {
+    "scaled_jacobian": "요소 찌그러짐(야코비안)", "jacobian_positive": "요소 뒤집힘(야코비안 > 0)", "aspect_ratio": "종횡비",
+    "id_range": "ID 범위", "unique_ids": "ID 중복", "unit_system": "단위계", "volume": "파트 부피",
+    "min_inplane_size": "면내 최소 요소 폭", "shared_interface_nodes": "접합 경계 절점", "tied_interface": "블록 TIED 면",
+    "tie_gap": "TIED 간격", "tip_gap": "팁 처음 틈", "penetration": "새로 만든 파트끼리 겹침", "rig_clearance": "시험기와 겹침",
+    "rear_clearance": "후면 여유", "imported_volume": "가져온 메쉬의 요소 부피", "mount_segments": "가져온 메쉬의 붙임 면",
+    "span_symmetry": "스팬 대칭", "mid_span_gap": "가압 간극", "initial_penetration": "초기 관통", "contact_sets": "접촉 세트",
+    "roller_gap": "롤러 틈", "crack_faces_separate": "균열부 위아래 판 분리", "tape_one_element": "테이프 두께 방향 1요소",
+}
+
 SEVERITY_KO: Mapping[str, str] = {"error": "오류", "warning": "경고"}
 
 REPORT_STATUS_KO: Mapping[str, str] = {"approved": "승인됨", "review": "검토 대기", "partial": "부분 결과"}

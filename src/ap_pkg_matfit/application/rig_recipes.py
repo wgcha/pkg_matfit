@@ -328,10 +328,7 @@ class RigRecipeService(RigMethodStore[RigMethod, RigRecipe]):
         fixed_bytes, report = self._io.write_fixed(data, inc, draft.rig)
         preview = self.generate(draft)
         if not preview.ok:
-            bad = tuple(Issue(ErrorCode.MESH_INVALID, c.name, f"{c.detail} (한도 {c.limit})")
-                        for c in preview.checks if not c.passed)
-            raise MatfitError(ErrorCode.MESH_INVALID,
-                              f"메쉬 검사 실패: {', '.join(i.path for i in bad) or '-'}", issues=bad)
+            raise mesh_invalid(preview.mesh)
         fixed_sha = sha256_bytes(fixed_bytes)
         pgh = package_geometry_hash(pkg)
         h = recipe_hash(draft.rig, fixed_sha, pgh, draft.chit, preview.ids)

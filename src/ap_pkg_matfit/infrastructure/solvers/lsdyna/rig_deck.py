@@ -79,7 +79,8 @@ def section_plane(rig: RigConfig, rig_parts: Sequence[RigPart]) -> tuple[float, 
         return tuple(float(v) for v in force.section_plane)
     part = next((p for p in rig_parts if p.pid == force.entity_id), None)
     if part is None or part.bbox is None:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"단면 센서 파트 {force.entity_id}가 시험기 고정 파트에 없다(bbox 없음)")
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"하중을 재는 파트 {force.entity_id}번의 위치를 알 수 없습니다 — "
+                                                   "시험기 모델에 그 파트의 요소가 있는지 확인하거나 단면 위치를 직접 넣으세요")
     lo, hi = np.asarray(part.bbox.lo, dtype=float), np.asarray(part.bbox.hi, dtype=float)
     c = 0.5 * (lo + hi)
     e_n, e_a, _ = (np.asarray(v, dtype=float) for v in frame(rig.interface.impact_axis))
@@ -104,7 +105,8 @@ def _sensor_section(rig: RigConfig, rig_parts: Sequence[RigPart], sid: int) -> l
     if force.contact != "section":
         return []
     if force.entity_id not in {p.pid for p in rig_parts}:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"단면 센서 파트 {force.entity_id}가 시험기 고정 파트에 없다")
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"하중을 재는 파트 {force.entity_id}번이 시험기의 고정 파트에 없습니다 — "
+                                                   "시험기 연결 설정의 하중 파트 번호를 확인하세요")
     p = section_plane(rig, rig_parts)
     L = _part_list(sid, "sensor_section", [int(force.entity_id)])
     L += ["*DATABASE_CROSS_SECTION_PLANE_ID", "$#    csid  title", _f(SECTION_CSID) + "matfit_sensor_section",

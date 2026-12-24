@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
-from .chit_geometry import _mount_part, assembly_origin
+from .chit_geometry import _mount_part, assembly_origin, canonical_bbox
 from .chit_mesh import MAX_ELEMENTS
 from .chit_spec import ElasticSpec, TipPart
 from .dupont_mesh import element_estimate
@@ -26,7 +26,9 @@ MIN_SEAT_MM = 1.0               # 지그 판이 받침 하나와 겹치는 폭
 MIN_TAPE_GAP_MM = 0.5           # 구멍 가장자리에서 테이프 안쪽 변까지
 NARROW_TAPE_GAP_MM = 1.0        # 원형 구멍: 이보다 좁으면 둘레 요소가 길어진다고 알린다
 NARROW_TIP_GAP_MM = 0.5         # 팁과 구멍 가장자리 사이가 이보다 좁으면 알린다
+TIP_GAP_RANGE_MM = (0.0, 1.0)   # 팁이 이 틈을 지나는 동안에는 하중이 없다: 1 m/s면 1 mm에 1 ms(처음 종료 시간 전부)
 MESH_SIZE_RANGE_MM = (0.05, 50.0)
+CAP_ANGLE_RANGE_DEG = (0.5, 45.0)
 MESH_COUNT_RANGE = (2, 16)
 MIN_TAPE_ELEMENTS = 4           # 테이프 폭 방향 요소 수가 이보다 적으면 알린다
 _TOL = 1e-9
@@ -104,8 +106,7 @@ def _value_issues(spec: DupontSpec) -> list[Issue]:
         out.within(name, f"시편을 붙이는 위치 {axis}", getattr(spec, name), OFFSET_RANGE_MM)
     out.fields(t, "tip", _TIP_SIZES, SIZE_RANGE_MM)
     out.offsets(t, "tip", "팁")
-    if not (_number(t.initial_gap_mm) and t.initial_gap_mm >= 0):
-        out.bad("tip.initial_gap_mm", f"팁의 처음 틈은 0 mm 이상으로 넣으세요(넣은 값 {t.initial_gap_mm!r})")
+    out.within("tip.initial_gap_mm", "팁의 처음 틈", t.initial_gap_mm, TIP_GAP_RANGE_MM)
     if t.cap_radius_mm is not None:
         out.positive("tip.cap_radius_mm", "팁 끝 R", t.cap_radius_mm)
         if _number(t.cap_radius_mm) and _number(t.diameter_mm) and 0 < t.cap_radius_mm < t.diameter_mm / 2.0:
@@ -128,12 +129,12 @@ def _value_issues(spec: DupontSpec) -> list[Issue]:
         out.bad("mesh.tip_quadrant_divisions", f"팁 둘레 1/4의 요소 수는 2 이상의 짝수로 넣으세요(넣은 값 {q!r})")
     if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
         out.bad("mesh.tip_radial_divisions", f"팁 반지름 방향 요소 수는 1 이상의 정수로 넣으세요(넣은 값 {n!r})")
-    for name, label, top in (("tip_cap_size_mm", "팁 끝 요소 크기", math.inf), ("tip_cap_angle_deg", "팁 끝 요소 각도", 45.0),
-                             ("tip_front_size_mm", "팁 앞면 첫 층 두께", math.inf)):
+    for name, label, (lo, hi), unit in (("tip_cap_size_mm", "팁 끝 요소 크기", MESH_SIZE_RANGE_MM, " mm"),
+                                        ("tip_cap_angle_deg", "팁 끝 요소 각도", CAP_ANGLE_RANGE_DEG, "°"),
+                                        ("tip_front_size_mm", "팁 앞면 첫 층 두께", MESH_SIZE_RANGE_MM, " mm")):
         v = getattr(m, name)
-        if not (_number(v) and 0 <= v < top):
-            limit = "0(자동 아님) 이상" + ("" if top == math.inf else f" {top:g} 미만")
-            out.bad(f"mesh.{name}", f"{label} 값은 {limit}으로 넣으세요(넣은 값 {v!r})")
+        if not (_number(v) and (v == 0 or lo <= v <= hi)):
+            out.bad(f"mesh.{name}", f"{label} 값은 {lo:g} ~ {hi:g}{unit} 사이로 넣으세요. 쓰지 않으려면 0을 넣으세요(넣은 값 {v!r})")
     if not (_number(m.tip_core_fraction) and 0 < m.tip_core_fraction < 1):
         out.bad("mesh.tip_core_fraction", f"팁 가운데 사각 영역의 비율은 0과 1 사이로 넣으세요(넣은 값 {m.tip_core_fraction!r})")
     out.positive("mesh.max_aspect_ratio", "종횡비 한도", m.max_aspect_ratio)
@@ -290,6 +291,40 @@ def _tape_gap_issues(out: _Found, frame: TapeFrame, spec: DupontSpec) -> None:
                                       f"길어집니다 — {NARROW_TAPE_GAP_MM:g} mm 이상이면 고르게 나뉩니다")
 
 
+# ---------------------------------------------------------------- 시험 조건 + 시험기
+
+def mount_issues(config: RigConfig, rig_parts: Sequence[RigPart], spec: DupontSpec) -> tuple[Issue, ...]:
+    """받침 밑면이 스테이지(장착 파트) 위에 있는가: 하나라도 전혀 겹치지 않으면 오류, 일부만 걸치면 경고. 스테이지의 범위는 메쉬의 외곽
+    상자로 본다(메쉬가 없는 시험기는 보지 않는다). `spec`은 `spec_issues`를 통과한 값이어야 한다."""
+    stage = next((p for p in rig_parts if p.pid == config.interface.mount_pid), None)
+    if stage is None or stage.bbox is None or stage.bbox_source != "mesh":
+        return ()
+    lo, hi = canonical_bbox(config.interface.impact_axis, assembly_origin(config, stage), stage.bbox)
+    s = spec.supports
+    b_on = _overlap(s.offset_b_mm, s.length_mm, lo[2], hi[2])
+    share = {side: _overlap(s.offset_a_mm + at, s.width_mm, lo[1], hi[1]) * b_on
+             for side, at in (("왼쪽", -s.span_mm / 2.0), ("오른쪽", s.span_mm / 2.0))}
+    least = min(share.values())
+    if least >= 1.0 - _TOL:
+        return ()
+    out = _Found()
+    off = [side for side, v in share.items() if v < 1.0 - _TOL and (v > _TOL) == (least > _TOL)]
+    path = "offset_b_mm" if b_on < 1.0 - _TOL else "offset_a_mm" if abs(s.offset_a_mm) > _TOL else "span_mm"
+    where = f"{'·'.join(off)} 받침"
+    stage_at = f"스테이지 윗면(중심에서 a {lo[1]:.4g} ~ {hi[1]:.4g}, b {lo[2]:.4g} ~ {hi[2]:.4g} mm)"
+    fix = "받침을 가운데로 옮기거나 중심 간격을 줄이세요"
+    if least <= _TOL:
+        out.bad(f"supports.{path}", f"{where}이 {stage_at} 밖에 있습니다 — {fix}")
+    else:
+        out.warn(f"supports.{path}", f"{where}의 밑면이 {stage_at}에 {100.0 * least:.0f} %만 걸칩니다 — 뜻한 배치가 아니면 {fix}")
+    return tuple(out.items)
+
+
+def _overlap(center: float, size: float, lo: float, hi: float) -> float:
+    """[lo, hi] 안에 든 몫(0 ~ 1)."""
+    return max(min(center + size / 2.0, float(hi)) - max(center - size / 2.0, float(lo)), 0.0) / size
+
+
 # ---------------------------------------------------------------- 조립
 
 def _box(n: tuple[float, float], center: tuple[float, float], size_a: float, size_b: float) -> Box:
@@ -304,7 +339,7 @@ def _moved(at: tuple[float, float], a: float, b: float) -> tuple[float, float]:
 def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], frame: TapeFrame, spec: DupontSpec
                    ) -> DupontAssembly:
     """검사 뒤 정준 좌표의 배치를 정한다. 오류가 있으면 INVALID_INPUT(issues = 오류 목록). 경고는 막지 않는다."""
-    errors = _errors(check(frame, spec))
+    errors = _errors(check(frame, spec)) or _errors(mount_issues(config, rig_parts, spec))
     if errors:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"테이프 고속 시험의 값을 고쳐야 합니다: {errors[0].message}", issues=errors)
     s, p, t = spec.supports, spec.jig_plate, spec.tip
@@ -330,4 +365,4 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], frame: TapeF
 
 
 __all__ = ["MIN_PLATE_RIM_MM", "MIN_SEAT_MM", "MIN_TAPE_GAP_MM", "NARROW_TAPE_GAP_MM", "NARROW_TIP_GAP_MM",
-           "build_assembly", "check", "fall_room", "spec_issues"]
+           "build_assembly", "check", "fall_room", "mount_issues", "spec_issues"]

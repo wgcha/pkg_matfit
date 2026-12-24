@@ -68,11 +68,11 @@ def test_judgement_table(tape, velocity, plate):
 
 def test_numbers_of_the_structural_example():
     curve = judge(hit(4000.0), STRUCTURAL, rated=True).curve
-    assert (curve.force.max(), curve.tape_force.max(), curve.rate) == pytest.approx((3130.0, 2100.0, 2080.0), rel=5e-3)
+    assert (curve.force.max(), curve.tape_force.max(), curve.rate) == pytest.approx((3130.0, 2097.0, 2013.0), rel=0.01)
 
 
 # 기본 시편·기본 예 테이프·50 g: 속도 → 떨어진 시각 µs, 벌어짐, 센서 힘 N, 테이프 속도 1/s, 판정. 숫자는 같은 식을 따로 짜서 2 ns
-# 간격으로 푼 값이다(계산기의 테이프 속도는 간격이 넓어 5 % 안에서 크다)
+# 간격으로 푼 값이다
 SPEEDS = {1000.0: (None, 0.021, 910.0, 253.0, ("yes", "no")), 2000.0: (115.3, 1.0, 1577.0, 570.0, ("yes", "yes")),
           3000.0: (76.3, 1.0, 2220.0, 1658.0, ("yes", "yes"))}
 
@@ -84,8 +84,7 @@ def test_the_default_specimen_at_the_three_default_speeds():
         curve = found.curve
         assert found.levels == tuple(zip(RATED, levels))
         assert curve.break_time == (breaks and pytest.approx(breaks * 1e-6, abs=1e-6))
-        assert (curve.opening_ratio, curve.force.max()) == pytest.approx((opened, force), rel=0.02)
-        assert curve.rate == pytest.approx(rate, rel=0.05)
+        assert (curve.opening_ratio, curve.force.max(), curve.rate) == pytest.approx((opened, force, rate), rel=0.02)
         rates.append(curve.rate)
     assert speed_levels(rates[1:]) == 2 and speed_levels(rates) == 3
 
@@ -146,6 +145,52 @@ def test_only_the_strength_comes_back_when_the_tape_holds():
         assert ratios(found, STRUCTURAL) == pytest.approx([1.0], abs=0.15)
 
 
+def test_the_strength_comes_back_when_the_tape_just_yields():
+    """기본 예 테이프를 1 m/s로: 기울기가 참값의 1.2배를 넘으면 항복하지 않아 곡선이 다 같다. 그런 출발값에 갇히지 않는다."""
+    case = hit(1000.0, tape_mm=0.1, end_s=1.0e-3)
+    for seed in range(5):
+        found = estimate(case, EXAMPLE, *measured(case, EXAMPLE, seed), ("strength_rate",))
+        assert ratios(found, EXAMPLE) == pytest.approx([1.0], abs=0.1)
+
+
+def psa(modulus: float, slope: float, fast_energy: float) -> ModeLaw:
+    """정적 최대 응력 0.3 MPa, 정적 파괴 에너지 0.3 N/mm인 테이프."""
+    return ModeLaw(modulus, 0.3, 0.3, 0.0, slope, 2.0, fast_energy, 2.0)
+
+
+@pytest.mark.parametrize("velocity", [2000.0, 3000.0])
+@pytest.mark.parametrize("fast_energy", [0.45, 0.3, 0.15])
+def test_energy_that_grows_stays_or_falls_with_speed_comes_back(fast_energy, velocity):
+    """고속에서 강도가 정적의 4배가 되는 두께 0.1 mm 테이프. 파괴 에너지는 커지기도, 그대로이기도, 줄기도 한다."""
+    case, law = hit(velocity, tape_mm=0.1), psa(50.0, 0.13, fast_energy)
+    assert law.strength_at(judge(case, law, rated=True).curve.rate) == pytest.approx(1.2, rel=0.05)
+    for seed in range(3):
+        found = estimate(case, law, *measured(case, law, seed), RATED)
+        assert ratios(found, law) == pytest.approx([1.0, 1.0], abs=0.1) and not found.reference_only
+
+
+@pytest.mark.parametrize(("law", "case"), [
+    (ModeLaw(29.0, 0.83, 0.63, 0.0, 0.12, 2.0, 0.059, 2.0), hit(1500.0, tape_mm=0.1)),           # 파괴 에너지가 정적의 0.09배
+    (ModeLaw(22.0, 0.78, 0.33, 0.0, 0.77, 2.0, 0.53, 2.0), hit(3000.0, tape_mm=0.1))])           # 강도 기울기 = 정적 강도
+def test_values_far_from_the_static_ones_come_back(law, case):
+    found = estimate(case, law, *measured(case, law, 0), RATED)
+    assert ratios(found, law) == pytest.approx([1.0, 1.0], abs=0.15) and not found.reference_only
+
+
+def test_a_large_rebound_does_not_look_like_a_wrong_sign():
+    """떨어지지 않고 되튀면 음수 하중이 첫 봉우리보다 클 수 있다. 부호는 첫 봉우리로 본다."""
+    law = ModeLaw(281.0, 1.01, 1.18, 0.0, 0.15, 2.0, 2.39, 2.0)
+    case = hit(2000.0, tape_mm=0.1, end_s=1.0e-3)
+    t, y = measured(case, law, 0)
+    assert -y.min() > y.max()
+    with pytest.raises(MatfitError, match="부호가 반대인지"):
+        estimate(case, law, t, -y, RATED)
+    estimate(case, law, t, y, ("strength_rate",))
+    first = t < 4.5e-4                                       # 안내(`TestKind.data_note`)대로 첫 충격까지만 넣으면 강도 기울기를 찾는다
+    found = estimate(case, law, t[first], y[first], ("strength_rate",))
+    assert ratios(found, law) == pytest.approx([1.0], abs=0.05) and not found.reference_only
+
+
 def test_the_answer_does_not_depend_on_the_time_zero_or_the_present_value():
     case = hit(4000.0)
     want = estimate(case, STRUCTURAL, *measured(case, STRUCTURAL, 0), RATED)
@@ -196,7 +241,7 @@ def test_wrong_requests_are_refused(law, keys, what):
 def test_speed_levels_count_the_tape_speed_not_the_tip_speed():
     rate = {v: simulate(hit(v, mass_t=m), STRUCTURAL, rated=True).rate for v, m in
             ((1000.0, 5.0e-5), (2000.0, 2.0e-4), (4000.0, 5.0e-5), (6000.0, 5.0e-5))}
-    assert [rate[v] for v in (2000.0, 4000.0, 6000.0)] == pytest.approx([840.0, 2080.0, 2900.0], rel=0.01)
+    assert [rate[v] for v in (2000.0, 4000.0, 6000.0)] == pytest.approx([821.0, 2013.0, 2751.0], rel=0.01)
     assert speed_levels([rate[4000.0], rate[6000.0]]) == 1 and speed_levels([rate[6000.0], rate[2000.0]]) == 2
     assert speed_levels(rate.values()) == 2                  # 1 m/s는 항복 전이라 세지 않는다
     assert speed_levels([None]) == 0

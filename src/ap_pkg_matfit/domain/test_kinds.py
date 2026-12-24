@@ -67,6 +67,8 @@ class TestKind:
     mass_scaling: bool = False                        # 케이스 하중 `dt2ms`(Time step, *CONTROL_TIMESTEP DT2MS)를 덱에 반영
     data_note: str = ""                               # 3번 데이터 등록 자리의 한 줄 안내(빈 글 = 안내 없음)
     rate_by_stage: bool = False                       # 앞 단계 확정값이 없는 피팅 단계는 "static"으로 푼다(stage_rate)
+    unseen_keys: tuple[str, ...] = ()                 # 이 시험의 곡선에 나타나지 않아 찾을 수 없는 재료 값(후보로 고르면 컴파일 오류)
+    unseen_reason: str = ""                           # 그 까닭과 고치는 방법(사용자 글)
 
     @property
     def family(self) -> str:
@@ -226,6 +228,9 @@ TAPE_IMPACT = TestKind(
     objective="tape_impact_v1", gate_profile="tape_impact_qualification_v1", role_metric="peak_force",
     input_panel="tape_impact", recipe_link="tape_impact", mass_scaling=True, rate_by_stage=True,
     data_note="첫 충격이 끝난 곳까지만 자른 하중–시간 곡선을 넣으세요. 창판이 떨어져 부딪힌 뒤의 하중은 빼세요",
+    unseen_keys=("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"),
+    unseen_reason="테이프를 두께 방향으로만 당기는 시험이라 전단 값은 찾을 수 없습니다 — 후보에서 빼세요(정적 전단 값은 테이프 "
+                  "정적 시험의 ENF로 찾습니다)",
 )
 
 BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC)

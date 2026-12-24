@@ -24,6 +24,8 @@ def test_the_kind_is_defined_but_not_turned_on():
     assert (k.x_axis, k.rate, k.rate_by_stage, k.mass_scaling) == ("time", "dynamic", True, True)
     assert k.recipe_link == TAPE_IMPACT_LINK.kind and TAPE_IMPACT_LINK.builds_model
     assert dict(k.load_defaults) == {"velocity": 2000.0, "mass": 5.0e-5, "end_time": 1.0e-3}
+    assert not set(k.unseen_keys) & set(k.fit_keys[0]) and "ENF" in k.unseen_reason
+    assert not any(b.unseen_keys for b in BUILTIN_TEST_KINDS)                 # 다른 시험의 계획은 그대로다
 
 
 def test_only_the_tape_impact_turns_the_rate_off_without_a_lock():

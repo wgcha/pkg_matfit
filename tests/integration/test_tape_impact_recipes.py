@@ -15,6 +15,7 @@ from ap_pkg_matfit.application.tape_impact_recipes import TAPE_IMPACT_LINK
 from ap_pkg_matfit.domain.chit_spec import IdPlan
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import frame_package
+from ap_pkg_matfit.domain.labels import MESH_CHECK_KO
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.opening import Opening
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
@@ -140,6 +141,39 @@ def test_bad_values_are_not_saved_and_equal_values_are_stored_alike(env):
     assert "이미 있는 시험 레시피 ID" in rejected(env.svc.new_method, METHOD, STANDIN_RIG_ID).message
     edit_plate(env, size_a_mm=60, opening=Opening("circle", 25, 30.0))        # 정수로 넣은 값, 원형 구멍이 쓰지 않는 세로 치수
     assert tree(env) == before
+
+
+def test_supports_must_stand_on_the_stage(env):
+    """대역 시험기의 스테이지는 메쉬가 있다: 받침이 벗어나면 저장부터 막고, 일부만 걸치면 알리기만 한다."""
+    m = env.svc.method(METHOD)
+
+    def placed(offset: float):  # noqa: ANN202
+        return replace(m, spec=replace(m.spec, supports=replace(m.spec.supports, offset_a_mm=offset)))
+
+    (issue,) = rejected(env.svc.save_method, placed(99.0)).issues
+    assert issue.path == "spec.supports.offset_a_mm" and "스테이지 윗면" in issue.message
+    env.svc.save_method(placed(12.0))
+    (warning,) = env.svc.method_issues(METHOD)
+    assert (warning.path, warning.severity) == ("spec.supports.offset_a_mm", "warning") and "%만 걸칩니다" in warning.message
+    assert env.svc.generate_combo(METHOD, FRAME_A).warnings == (warning,)
+    assert confirm(env) == [None, None]
+    assert [p for p, _m in compiled(env, stage_text("low", ["imp_a"], STATIC_KEYS))[1]] == [
+        "cases.imp_a.test_recipe.spec.supports.offset_a_mm"]
+
+
+def test_a_failed_mesh_check_is_named_in_plain_words(env, monkeypatch):
+    p = env.svc.generate_combo(METHOD, FRAME_A)
+    assert {c.name for c in p.checks} <= set(MESH_CHECK_KO)
+    build = tir.mesh_dupont
+
+    def crossed(*args):  # noqa: ANN002, ANN202
+        mesh, ids = build(*args)
+        return replace(mesh, checks=tuple(replace(c, passed=c.name != "rig_clearance") for c in mesh.checks)), ids
+
+    monkeypatch.setattr(tir, "mesh_dupont", crossed)
+    e = rejected(env.svc.confirm_combo, METHOD, FRAME_A)
+    assert (e.code, e.message) == (ErrorCode.MESH_INVALID, "메쉬 검사 실패: 시험기와 겹침")
+    assert [i.path for i in e.issues] == ["rig_clearance"]
 
 
 def test_a_package_is_not_a_target(env):
@@ -310,6 +344,32 @@ def test_a_rate_value_needs_its_reference_rate(env):
               stage_text("high", ["imp_b"], RATE_KEYS, lock_from="low.low")]
     got = [i.message for i in rejected(compiled, env, *stages).issues]
     assert len(got) == 2 and all("기준 변형률 속도 tape.coh_edot_" in m and i in m for m, i in zip(got, RATE_KEYS))
+
+
+def test_shear_values_cannot_be_searched(env):
+    """두께 방향으로만 당기므로 전단 값은 어떤 케이스로도 찾을 수 없다. 정적 단계와 속도 단계 모두 막는다."""
+    edit_baseline(env, tape__coh_s1=0.6, tape__coh_edot_s=2.0, tape__coh_g2c_inf=0.8, tape__coh_edot_g2=2.0)
+    low = stage_text("low", ["imp_a"], [*STATIC_KEYS, "tape.coh_s0", "tape.coh_g2c"], lock="low")
+    high = stage_text("high", ["imp_b"], [*RATE_KEYS, "tape.coh_s1", "tape.coh_g2c_inf"], lock_from="low.low")
+    got = [(i.path, i.message) for i in rejected(compiled, env, low, high).issues]
+    assert [(p, m.partition(":")[0]) for p, m in got] == [
+        ("stages[0].material_keys", "tape.coh_s0"), ("stages[0].material_keys", "tape.coh_g2c"),
+        ("stages[1].material_keys", "tape.coh_s1"), ("stages[1].material_keys", "tape.coh_g2c_inf")]
+    assert all("전단 값은 찾을 수 없습니다 — 후보에서 빼세요(정적 전단 값은 테이프 정적 시험의 ENF로" in m for _p, m in got)
+
+
+def test_fracture_energy_may_fall_with_speed(env):
+    """고속 파괴에너지가 정적 값의 절반인 재료: 막히지 않고, 탐색 범위가 그 값을 담고, 필요한 에너지도 그 속도의 값으로 본다."""
+    edit_baseline(env, tape__coh_g1c=0.3, tape__coh_g1c_inf=0.15)
+    stages = [stage_text("low", ["imp_a"], STATIC_KEYS, lock="low"),
+              stage_text("high", ["imp_a", "imp_b"], RATE_KEYS, lock_from="low.low")]
+    plan, warnings = compiled(env, *stages)
+    space = plan.stages[1].search
+    at = space.keys.index("tape.coh_g1c_inf")
+    assert space.lower[at] <= 0.075 and space.upper[at] >= 0.3
+    # 2 m/s·50 g(100 mJ)은 정적 단계의 G1C 0.3에는 모자라고(111.6 mJ) 속도 단계의 G1C_INF 0.15에는 충분하다
+    ((path, text),) = warnings
+    assert path == "cases.imp_a.load.mass" and "고속" not in text
 
 
 def test_the_load_is_checked_with_the_rate_of_the_stage(env):

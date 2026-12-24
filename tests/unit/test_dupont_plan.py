@@ -9,9 +9,11 @@ from chit_q2_helpers import fixed_parts, rig
 
 from ap_pkg_matfit.domain.chit_spec import IdPlan
 from ap_pkg_matfit.domain.cohesive import CohesiveLaw, ModeLaw
+from ap_pkg_matfit.domain.dupont_calc import simulate
+from ap_pkg_matfit.domain.dupont_case import case_of
 from ap_pkg_matfit.domain.dupont_geometry import build_assembly
 from ap_pkg_matfit.domain.dupont_mesh import mesh_dupont
-from ap_pkg_matfit.domain.dupont_plan import estimate_steps, load_issues, step_issues
+from ap_pkg_matfit.domain.dupont_plan import _panel_stress, estimate_steps, load_issues, step_issues
 from ap_pkg_matfit.domain.dupont_spec import default_spec
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.tape_frame import new_frame
@@ -64,8 +66,8 @@ def test_elastic_tip_counts_and_rigid_tip_does_not():
     assert est.part == "tip" and est.dt_s < estimate_steps(ASM, MESH, PANEL, LAW, 1.0e-3).dt_s
 
 
-LOAD = {"velocity": 4000.0, "mass_t": 5.0e-5, "end_time_s": 1.0e-3, "rated": True, "panel_travel_mm": 5.0,
-        "tip_force_n": 3000.0}
+LOAD = {"velocity": 4000.0, "mass_t": 5.0e-5, "end_time_s": 1.0e-3, "rated": True, "tape_rate": 1.0e4,
+        "panel_travel_mm": 5.0, "panel_force_n": 3000.0}
 
 
 def warnings(panel=PANEL, law=LAW, **load):
@@ -93,6 +95,16 @@ def test_energy_warning():
     assert warnings(law=static, mass_t=edge * 0.51) == []
 
 
+def test_energy_at_the_speed_of_the_tape():
+    """속도가 오르면 파괴 에너지가 0.4 → 0.15로 줄어드는 테이프: 빠르면 1.5·0.15·248 = 55.8 mJ, 1 /s에서는 0.4 − 0.25/e =
+    0.308로 114.6 mJ이 필요하다. 항복하지 않아 속도를 모르면 큰 쪽(148.8 mJ)으로 본다."""
+    law = replace(LAW, mode1=replace(MODE1, energy_inf=0.15))
+    for rate, need in ((1.0e4, 55.8), (1.0, 114.6), (None, 148.8)):
+        edge = 2.0 * need / 4000.0 ** 2
+        assert warnings(law=law, tape_rate=rate, mass_t=1.01 * edge) == []
+        assert [p for p, _m in warnings(law=law, tape_rate=rate, mass_t=0.99 * edge)] == ["load.mass"]
+
+
 def test_travel_warning():
     assert warnings(panel_travel_mm=11.8) == []
     (path, msg), = warnings(panel_travel_mm=13.0)
@@ -110,7 +122,16 @@ def test_tape_element_warning():
 
 
 def test_panel_yield_warning():
-    """3F/(2πt²)·((1+ν)·ln(2a/(πr)) + 0.435), F 3 kN·t 3·a 31·r 10 → 213 MPa. 항복 값이 없으면 보지 않는다."""
-    assert warnings(replace(PANEL, yield_mpa=215.0)) == []
-    (path, msg), = warnings(replace(PANEL, yield_mpa=210.0))
-    assert path == "frame.panel_thickness_mm" and "213 MPa" in msg and "210 MPa" in msg
+    """3F/(2πt²)·((1+ν)·ln(2a/(πr)) + 0.435), 휘는 힘 F 3 kN·t 3·a 31·r 10 → 213 MPa, 때리는 순간의 여유 1.7배 → 362 MPa."""
+    assert warnings(replace(PANEL, yield_mpa=364.0)) == []
+    (path, msg), = warnings(replace(PANEL, yield_mpa=360.0))
+    assert path == "frame.panel_thickness_mm" and "362 MPa" in msg and "360 MPa" in msg
+
+
+def test_the_example_tape_does_not_bend_the_panel_into_yield():
+    """기본 배치·예시 테이프·50 g: 팁 접촉력으로 어림하면 1 m/s에서도 272 MPa가 나오지만, 판을 따로 푼 응력은 1·2·3 m/s에서
+    83·128·130 MPa다. 어림은 그보다 작지 않고 2배를 넘지 않는다."""
+    law = ModeLaw(200.0, 3.0, 0.15, 0.0, 0.3, 2.0, 0.25, 2.0)
+    for velocity, solved in ((1000.0, 83.0), (2000.0, 128.0), (3000.0, 130.0)):
+        force = simulate(case_of(ASM.frame, SPEC, PANEL, velocity, 5.0e-5, 6.0e-4), law, rated=True).bend_force_max
+        assert solved <= _panel_stress(ASM, PANEL, force) <= 2.0 * solved
