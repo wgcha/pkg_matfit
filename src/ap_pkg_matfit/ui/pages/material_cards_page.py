@@ -2,7 +2,7 @@
 
 - `MaterialCardsPanel`: 1. 환경 › 재료카드 라이브러리(§9.1). 전역 목록(검색·종류·숨긴 카드) + 상세(이름·메모·숨기기).
 - `CardImportDialog`: .k 가져오기 미리보기 → 고른 MID만 등록(§9.2).
-- `CardPickDialog`: 2. 모델 › PKG 재료 표의 '재료카드' 칸에서 재료 키에 쓸 카드 고르기(§9.3). 할당만 한다 — 가져오기 등
+- `CardPickDialog`: 2. 모델 › 시편 설계 재료 표의 '재료카드' 칸에서 재료 키에 쓸 카드 고르기(§9.3). 할당만 한다 — 가져오기 등
   라이브러리 관리는 1. 환경 한 곳([라이브러리 열기]로 그 탭에 간다, 2026-12-15 사용자 결정 B안).
 
 저장·판정은 `MaterialCardLibrary`(application)만 한다. 화면은 이름·메모·숨김만 바꾼다(내용 불변, 삭제 = 숨기기).
@@ -49,7 +49,7 @@ VERIFY_RAW_USE = "가상검증: 원본 그대로 사용"
 RAW_PICK_NOTE = "값 칸이 잠기고 덱에 원본(MID·곡선 ID만 바꿈)이 들어갑니다. 최적화에서는 고정 재료입니다."
 OTHER_UNIT_TEXT = f"이 프로그램 단위계만 가져옵니다({U.REQUIRED_UNIT_SYSTEM})."
 # 4 › 가상검증 문맥(단계 19 B §3.3): 설계안에서만 바꿔 끼움, PKG는 그대로
-VERIFY_CLEAR_TIP = "이 설계안의 덮어쓰기를 빼고 PKG 기본(2. 모델 › PKG 재료카드 칸)을 씁니다."
+VERIFY_CLEAR_TIP = "이 설계안의 덮어쓰기를 빼고 PKG 기본(2. 모델 › 시편 설계 재료카드 칸)을 씁니다."
 VERIFY_VALUE_PICK_NOTE = "이 설계안에서만 {material} 값을 카드 값으로 바꿔 해석합니다(PKG는 바꾸지 않음)."
 VERIFY_RAW_PICK_NOTE = "이 설계안에서만 덱에 원본(MID·곡선 ID만 바꿈)이 들어갑니다(PKG는 바꾸지 않음)."
 # 키워드 이름 → 번호(표시용). 모르는 키워드는 이름 그대로.
@@ -205,9 +205,9 @@ def card_problem(e: BaseException) -> str:
     return f"적용하지 못했습니다({e.message.splitlines()[0]})"
 
 
-def card_fail_text(material: str, card: CardInfo, e: BaseException) -> str:
-    """[PKG 저장]의 카드 적용 실패 문구: 재료 키 · 카드 이름(모르면 ID) · 이유."""
-    return f"{material}: 재료카드 {card.name or card.card_id} — {card_problem(e)}. [PKG 저장]을 멈췄습니다."
+def card_fail_text(material: str, card: CardInfo, e: BaseException, save: str = "PKG 저장") -> str:
+    """[PKG 저장]·[시편 저장]의 카드 적용 실패 문구: 재료 키 · 카드 이름(모르면 ID) · 이유."""
+    return f"{material}: 재료카드 {card.name or card.card_id} — {card_problem(e)}. [{save}]을 멈췄습니다."
 
 
 # ---------------------------------------------------------------- 가져오기 창(§9.2)
@@ -920,7 +920,7 @@ class CardPickDialog(QDialog):
     "clear"(`clear_text` 버튼: PKG 문맥은 직접 입력으로, 가상검증 문맥은 덮어쓰기를 빼고 PKG 기본) |
     "library"(아무것도 바꾸지 않고 닫은 뒤 `library_requested`) | ""(취소).
 
-    `context` = "pkg"(2. 모델 › PKG 재료 표, 기본) | "verify"(4 › 가상검증 설계안 재료: 이 설계안에서만 바꿔 끼움)."""
+    `context` = "pkg"(2. 모델 › 시편 설계 재료 표, 기본) | "verify"(4 › 가상검증 설계안 재료: 이 설계안에서만 바꿔 끼움)."""
 
     library_requested = Signal()       # [라이브러리 열기]: 1. 환경 › 재료카드 라이브러리로 가 달라(창이 탭을 바꾼다)
 

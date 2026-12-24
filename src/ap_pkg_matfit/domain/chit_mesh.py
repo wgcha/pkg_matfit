@@ -18,8 +18,8 @@ import numpy as np
 
 from .chit_geometry import apex_terms, contact_block, tip_sag
 from .chit_spec import BoxPart, ChitAssembly, ChitBlock, ChitMeshSpec, ChitSpec, IdPlan
-from .errors import ErrorCode, MatfitError
-from .geometry import BlockGeom, PackageSpec
+from .errors import ErrorCode, Issue, MatfitError
+from .geometry import BlockGeom, PackageSpec, is_imported
 from .mesh import (
     CheckResult,
     MeshQuality,
@@ -361,7 +361,9 @@ class TipMeshPlan:
     cap_facet_deg: float | None           # 곡면 가장자리 이웃 면 법선 각(평팁 None)
 
 
-def tip_mesh_plan(diameter: float, length: float, cap_radius: float | None, spec: ChitMeshSpec) -> TipMeshPlan:
+def _tip_divisions(diameter: float, cap_radius: float | None,
+                   spec: ChitMeshSpec) -> tuple[int, int, float | None, bool]:
+    """팁 단면 분할: (사분면, 반경, 곡면 목표 크기, 상한에 걸림)."""
     r = float(diameter) / 2.0
     q, m = int(spec.tip_quadrant_divisions), int(spec.tip_radial_divisions)
     s = float(spec.tip_core_fraction) * r / math.sqrt(2.0)
@@ -380,6 +382,14 @@ def tip_mesh_plan(diameter: float, length: float, cap_radius: float | None, spec
         capped = q_need > TIP_MAX_DIVISIONS or m_need > TIP_MAX_DIVISIONS
         q = max(q, min(q_need, TIP_MAX_DIVISIONS))
         m = max(m, min(m_need, TIP_MAX_DIVISIONS))
+    return q, m, h, capped
+
+
+def tip_mesh_plan(diameter: float, length: float, cap_radius: float | None, spec: ChitMeshSpec) -> TipMeshPlan:
+    r = float(diameter) / 2.0
+    q, m, h, capped = _tip_divisions(diameter, cap_radius, spec)
+    s = float(spec.tip_core_fraction) * r / math.sqrt(2.0)
+    R = None if not cap_radius else float(cap_radius)
     L = float(length)
     amax = float(spec.tip_axial_size_mm)
     if spec.tip_front_size_mm > 0 and spec.tip_front_size_mm < amax:
@@ -493,6 +503,54 @@ def _bonded_flags(asm: ChitAssembly, package: PackageSpec | None) -> list[bool]:
     return [bool(la.bonded_to_below) for la in package.layers]
 
 
+# ---------------------------------------------------------------- 만들기 전 요소 수 어림
+
+MAX_ELEMENTS = 1_000_000               # 이보다 많은 모델은 만들지 않는다(메쉬를 만들고 검사하는 데 요소 하나에 약 3 KB = 3 GB)
+
+
+def element_estimate(asm: ChitAssembly, spec: ChitMeshSpec) -> dict[str, float]:
+    """메쉬를 만들지 않고 어림한 요소 수: 그 수를 정하는 메쉬 칸 → 요소 수. 격자를 끊는 자리마다 더해지는 몇 줄은 빼고, 뚫린 자리는
+    찬 것으로 센다."""
+    def cells(length: float, size: float, least: int = 1) -> float:
+        n = abs(length) / size
+        return max(float(least), float(math.ceil(n - 1e-9))) if n < 1e12 else n
+
+    out = {"fixture_size_mm": 0.0, "pcb_size_mm": 0.0, "pkg_size_mm": 0.0}
+    for b in asm.boxes:
+        n, a, w = (hi - lo for lo, hi in zip(b.lo, b.hi))
+        if b.role == "layer":
+            key, size, layers = "pkg_size_mm", spec.pkg_size_mm, cells(n, spec.pkg_max_size_n_mm,
+                                                                       spec.min_elements_per_layer)
+        else:
+            board = b.role == "board"
+            key = "pcb_size_mm" if board else "fixture_size_mm"
+            size = getattr(spec, key)
+            layers = cells(n, size, spec.pcb_min_layers if board else 1)
+        out[key] += layers * cells(a, size) * cells(w, size)
+    tip = asm.tip
+    q, m, _h, _capped = _tip_divisions(tip.diameter, tip.cap_radius, spec)
+    out["tip_axial_size_mm"] = float(q * q + 4 * q * m) * cells(tip.length, spec.tip_axial_size_mm)
+    return out
+
+
+_SIZE_LABELS = {"fixture_size_mm": "지그", "pcb_size_mm": "PCB", "pkg_size_mm": "패키지", "tip_axial_size_mm": "팁 축 방향"}
+
+
+def _check_size(asm: ChitAssembly, spec: ChitMeshSpec, *, imported: bool) -> None:
+    """요소가 너무 많을 모델을 만들기 전에 막는다(메모리를 다 쓰고 멈추지 않게). 미리보기·확정, 화면·도구가 모두 여기를 지난다.
+    가져온 패키지 메쉬는 메쉬 크기를 따르지 않으므로 세지 않는다."""
+    if imported:
+        asm = dataclasses.replace(asm, boxes=tuple(b for b in asm.boxes if b.role != "layer"))
+    parts = element_estimate(asm, spec)
+    total = sum(parts.values())
+    if total <= MAX_ELEMENTS:
+        return
+    key = max(parts, key=parts.__getitem__)
+    msg = (f"요소가 약 {min(total, 1e15) / 1e4:,.0f}만 개로 {MAX_ELEMENTS // 10_000}만 개를 넘습니다. 가장 많은 곳은 "
+           f"{_SIZE_LABELS[key]}입니다 — 메쉬 크기 {_SIZE_LABELS[key]}({getattr(spec, key):g} mm)를 키우거나 치수를 확인하세요")
+    raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, f"chit.mesh.{key}", msg),))
+
+
 def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Sequence[IdUse],
               rig_parts: Sequence[RigPart], *, package: PackageSpec | None = None,
               chit: ChitSpec | None = None, imported_mesh: RigMesh | None = None
@@ -502,8 +560,11 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
     rig_parts는 **fixed** rig 파트(rig_clearance 대상). package를 주면 층 `bonded_to_below`를 따른다
     (None이면 모든 층 접합 — ChitAssembly에 접합 플래그가 없어서). ID가 넘치면 MESH_INVALID.
     package.kind == "imported"(단계 9)면 `chit`(배치)와 `imported_mesh`(원본 메쉬)가 필요하다.
+    요소가 `MAX_ELEMENTS`를 넘을 것 같으면 만들지 않고 INVALID_INPUT(고칠 칸 경로).
     """
-    if package is not None and package.kind == "imported":
+    if not all(dataclasses.astuple(ids)):        # 번호가 모두 정해진 것은 확정본을 다시 만드는 것이다: 확정할 때 이미 봤다
+        _check_size(asm, spec, imported=package is not None and is_imported(package))
+    if package is not None and is_imported(package):
         if chit is None or imported_mesh is None:
             raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 패키지 메쉬에는 ChitSpec과 원본 메쉬가 필요하다")
         return _mesh_imported(asm, spec, ids, rig_use, rig_parts, package, chit, imported_mesh)

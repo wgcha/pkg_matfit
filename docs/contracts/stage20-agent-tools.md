@@ -143,6 +143,7 @@ class ToolContext:
   - `FAILURE_MISMATCH:<case>` = best evaluation `failure_match is False`.
   - `METRIC_NOT_EVALUATED:<case>` = 그 케이스 지표 중 verdict `not_evaluated`가 있음.
   - `TIME_SHIFT_LARGE:<case>` = |time_shift_s| > 0.1 × 관측 x 구간 길이(시간 축 시험만).
+  - `KINETIC_ENERGY_HIGH:<case>` = 최선 평가의 `notes`에 `kinetic_energy_high`가 있음(테이프 정적 시험만, 단계 27c §4.3).
   - `JOB_FAILURES:<code>=<n>` = 이 Stage 잡 실패 이벤트 코드별 수.
   - `FLAT_KEY_EST:<key>`, `CORRELATED_KEYS_EST` = 식별성 추정(위 규칙).
   - `RANK_INVERSIONS=<n>` = rank_summary의 역전 수 > 0.
@@ -232,7 +233,7 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 | 설정 폴더 | `infrastructure/files/user_settings.py:default_settings_path`(`AP_PKG_MATFIT_SETTINGS` → `%APPDATA%\ap_pkg_matfit\settings.json` → `~/.ap_pkg_matfit/settings.json`), `bootstrap.user_settings_dir()`(= 그 폴더), 같은 폴더에 `machine_profile.json`(`profiles.py:default_machine_profile_path`)·§10.5의 `agent/audit.jsonl`(프로젝트 없이 부른 도구)·`agent/connect_gemini.json`. 최근 프로젝트: `JsonUserSettings.add_recent_project`(읽고-고쳐-쓰기, 잠금 없음, 깨진 파일은 `.bad`로 바꿈), `ReadOnlyUserSettings`(읽기만, `problem()`) | §9.3.7, §9.8, §9.9 |
 | 에이전트(A1·A3) | `agent/registry.py:ToolRegistry._run`(R1 이상: 핸들러 전 `phase: "start"` 줄, 못 쓰면 실행 안 함; 끝 줄 `phase: "end"`; 오류에 `hint` 속성이 있으면 그것이 봉투 hint), 오류 봉투에 `detail` 없음(`MatfitError.detail`은 있음), `ErrorCode.CONFLICT·POLICY_DENIED·NEEDS_APPROVAL·APPROVAL_DENIED`가 이미 있다(A2는 새 오류 코드 없음), `cli.EXIT_CODES` 셋 다 5 | §9.4, §9.10 |
 | 작업 공간(§10.4·§10.5, PR 99) | `agent/spec.py:ToolContext`(`frozen, slots, init=False`, 사용자 정의 `__init__(app \| workspace, session, settings, *, workspace=None)`, 필드 `workspace·session·settings`, `ctx.app` = `workspace.require()`), `agent/workspace.py:AgentWorkspace`(`current`·`root`·`require`·`open(path)`(같은 폴더면 그대로, 실패하면 이전 프로젝트 유지)·`audit_sink`·`clock`·`registry`), `NoOpenProject`(INVALID_STATE, issue path `project`, `hint = ("project_recent", "project_open")`), `ProgramHost` 프로토콜(`clock`, `line_appender`(사용자 설정 폴더 기준), `registry`, `open_project`, `recent_projects`, `pinned_projects`, `settings_problem`, `peek_project`; 선택 멤버는 `getattr`로 본다), `path_key`(정규화·대소문자 무시). `bootstrap.AgentProgram`(호스트 구현: `settings_dir`, `ReadOnlyUserSettings`, `LocalLineAppender(settings_dir)`, `open_project` = `build_app` + `load`, 표준 출력은 표준 오류로), `build_agent_host(profile, overrides)`. `cli._cmd_mcp`(프로젝트 없이 시작, `--project`는 선택), `cli._tools_workspace`(`tools call`: `--project` 또는 현재 폴더가 프로젝트일 때만 엶). MCP 호출은 한 번에 하나(`mcp_server.build_server`의 anyio Lock) | §9.3.6, §9.4, §9.6.5 |
-| 프로젝트 만들기 | `application/project_templates.py:create_project(service, template_id, project_id, name, profile="local_dyna", *, links, rig_source, rigs)`(`init_project` → 템플릿 PKG·케이스·기준값·범위 저장 → `recipes/<template_id>.yaml` → 굽힘 방법 저장, CHIT 템플릿은 표준 시험기 가져오기·방법 저장·조합 확정), `list_templates()`·`TEMPLATE_IDS`(`standard_2stage`·`bending_3point`·`chit_impact`), `ProjectService.init_project`(`project.json`이 있으면 INVALID_STATE, 빈 폴더 검사는 없음). GUI `ui/pages/env_page.py:EnvPage.create_from_template`(폴더·ID 입력 → `app_factory` = `build_app(root, profile, AppOverrides(launch_worker=False))` → `create_project(…, profile or "local_dyna", links=…)` → 열기 요청 → `ui/__main__._open_v2`가 `add_recent_project`), CLI `project init`(`init_project`만) | §9.3.7 |
+| 프로젝트 만들기 | `application/project_templates.py:create_project(service, template_id, project_id, name, profile="local_dyna", *, links, rig_source, rigs)`(`init_project` → 템플릿 PKG·케이스·기준값·범위 저장 → `recipes/<template_id>.yaml` → 굽힘 방법 저장, CHIT 템플릿은 표준 시험기 가져오기·방법 저장·조합 확정), `list_templates()`·`TEMPLATE_IDS`(`standard_2stage`·`bending_3point`·`chit_impact`·`tape_static`(시편 둘·예시 데이터·늘 `mock_test`)), `ProjectService.init_project`(`project.json`이 있으면 INVALID_STATE, 빈 폴더 검사는 없음). GUI `ui/pages/env_page.py:EnvPage.create_from_template`(폴더·ID 입력 → `app_factory` = `build_app(root, profile, AppOverrides(launch_worker=False))` → `create_project(…, profile or "local_dyna", links=…)` → 열기 요청 → `ui/__main__._open_v2`가 `add_recent_project`), CLI `project init`(`init_project`만) | §9.3.7 |
 | 실행 프로필 | `application/ports.py:ExecutionProfile.solver_ref·executor`(`local_process`·`in_process`·`remote_gateway`(단계 21 원격 HPC)), 내장 `resources/profiles/execution/`(`mock_test` = `mock@1`·in_process, `local_dyna*` = `lsdyna@1`, `remote_hpc` = `lsdyna@1`·`remote_gateway`), `infrastructure/files/profiles.py:FileProfileCatalog.execution(profile_id)`(내장 → 머신 → 프로젝트), 원격 프로필은 머신 프로필로 새 ID를 등록할 수 있다(`REMOTE_TEMPLATE`) | §9.8.2 |
 
 ### 9.2 레이어와 파일 (소유 패키지는 §9.13)
@@ -284,7 +285,7 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 | `data_import` | R1 | | `project_service:ProjectService.import_table`(`append=False`, 데이터 없는 케이스만) | ✓ | ✓ |
 | `scatter_make_cases` | R1 | | `scatter_service:ScatterService.make_representative_cases`(새 대표 케이스만) | ✓ | ✓ |
 | `result_export` | R1 | | `result_export:ResultExporter.export`(새, P4) | — | ✓ |
-| `combo_confirm` | R2 | ✓ | `recipe_links:RecipeLinkService.set_applies_to`(없는 PKG만 더함) + `confirm_combos` | ✓ | ✓ |
+| `combo_confirm` | R2 | ✓ | `recipe_links:RecipeLinkService.confirm_combos` + `set_applies_to`(확정한 PKG 중 없는 것만 더함) | ✓ | ✓ |
 | `run_submit` | R2 | ✓ | `RunService.compile_plan` → `agent_policy.evaluate` → `ProjectService.refresh_auto_end_times` → `RunService.submit` → `ensure_worker` | ✓ | ✓ |
 | `run_cancel` | R2 | | `run_service:RunService.cancel`(에이전트 실행만) | — | ✓ |
 | `run_resume` | R2 | | `run_service:RunService.resume` + `ensure_worker`(에이전트 실행만) | — | ✓ |
@@ -295,6 +296,29 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 - 해시가 "—"인 쓰기 도구(`result_export`·`run_cancel`·`run_resume`·`run_confirm_lock`, A3 `journal_note`)는 `project.json`을 읽지도 쓰지도 않는다(실행 폴더·RunStore·`agent/`만). 이것들에 해시를 요구하면 GUI 편집 중 취소·재개가 헛되이 CONFLICT가 된다. §9.0 "쓰기 도구는 `expected_manifest_hash` 필수"는 **project.json에 의존하는 쓰기 도구**로 읽는다. `project_create`도 해시가 없다(아직 없는 프로젝트를 만든다 — 대신 빈 폴더·허용 폴더 검사, §9.3.7).
 - 이름은 모두 50자 이하(A3 Gemini FQN 63자), §4 부분집합(깊이 ≤ 4)을 지킨다. 그래서 `plan_draft`의 Stage 안 목록(케이스·피팅 키)은 배열이 아니라 **쉼표 목록 문자열**이다(`StageRow`가 이미 같은 형식을 읽는다: `plan_builder._keys_text`).
 - 레지스트리 ID·연결 종류(`bend`·`rig`)·방법·PKG·케이스·프로필 ID·**템플릿 ID**는 enum으로 박지 않는다(문자열 + 서버 검증, §4). enum은 고정 어휘만: `role`, `x_kind`, `mode`, `lock_confirmation`, `material_model`, `request_human_action.kind`.
+
+**단계 27 T2-2에서 더한 도구(0.9.0, 계약 `stage27c-tape-tab.md` §9)**: 셋 다 core가 아니다 → full 51 / core 24.
+
+| 도구 | 등급 | core | 감싸는 서비스 (`파일:함수`) | 해시 | 프로젝트 |
+| --- | --- | --- | --- | --- | --- |
+| `method_get` | R0 | | `RecipeLinkService.service(kind)`의 `methods·method·combo_status·method_issues`, `method_fields:method_fields`, `project_service:ProjectService.jig_defaults` | — | ✓ |
+| `method_patch` | R1 | | `method_fields:apply_changes·new_value_issues` → 서비스 `check_method` → `RecipeLinkService.save_method` | ✓ (+`base_hash`) | ✓ |
+| `case_add` | R1 | | `RecipeLinkService.case_for_condition` → `ProjectService.specimen_for·add_case(join_stages=False)` → `RecipeLinkService.autolink_new_case` | ✓ | ✓ |
+
+| 도구 | 입력 | 출력 `data` | 오류 (hint) |
+| --- | --- | --- | --- |
+| `method_get` | **`kind`**, `method_id`(안 줌 = 목록), `prefix: string`(path 앞부분, 길 때 나눠 읽기. 목록에서는 method_id 앞부분) | 목록: `methods[{method_id, applies_to[], confirmed[], condition_ids[], error}]`(≤20). 하나: `{kind, method_id, applies_to[], confirmed[], condition_ids[], base_hash, values[{path, value, unit, label, choices?, default?, read_only?}], unused[](지금 값에서는 모델에 쓰지 않는 묶음), issues[{path, message, severity}]}`(issues ≤10). 못 고치는 칸(시험 종류·시험기·번호 시작값·대상·라이브러리 참조)은 `values`에 없다 | NOT_FOUND, INVALID_INPUT (`combo_status`) |
+| `method_patch` | **`kind`**, **`method_id`**, **`base_hash`**, **`changes: array`**(1–40)`<{`**`path`**`, `**`value: string`**`}>`, `reconfirm: boolean =false`, H | `{kind, method_id, changed[{path, old, new}], reconfirm_packages[], updated_cases[], issues[], base_hash, manifest_hash}`. 모두 넣은 마지막 상태로 검사하고 하나라도 틀리면 쓰지 않는다. 값이 그대로면 파일을 쓰지 않는다 | CONFLICT `method_changed`(`method_get`)·`hash_mismatch`, INVALID_INPUT (`method_get`, issues path = `changes[i].path\|value` 또는 값의 경로), INVALID_STATE `reconfirm_needed` + `package_ids`(`method_patch`·`combo_confirm`), NOT_FOUND |
+| `case_add` | **`kind`**, **`condition_id`**, **`package_id`**, `case_id`(안 줌 = `<조건>_<PKG>`, 있으면 `_l2` …), `role: enum fit\|validation =fit`, H | `{case_id, kind, condition_id, package_id, specimen_id, test_id, role, velocity_mm_s, mass_g, dt2ms_s, end_time_s, …, linked, combo_state, manifest_hash}`. 해석 계획 파일에는 넣지 않는다 | CONFLICT, NOT_FOUND, INVALID_INPUT(이미 있는 ID, 없는 조건, 대상이 아닌 PKG → `combo_confirm`) |
+
+- 시험 종류마다 다른 것(값 이름, 못 고치는 칸, 지그 항목, 값 검사, 방법 파일 위치)은 `application/method_fields.METHOD_RULES` 한 줄이다. 도구 코드에는 종류 이름이 없고, 표에 없는 종류도 이름 없이 경로만으로 동작한다.
+- 메쉬 검사 기준(소형충격 `chit.mesh.max_aspect_ratio·min_scaled_jacobian·gap_tolerance_mm`)은 `method_get`에 보이지만(`read_only` = 까닭) `method_patch`로 고칠 수 없다: 합격 여부를 정하는 값은 사람이 화면이나 파일에서 정한다. 값의 상·하한은 같은 표의 `limits`이고 화면 칸의 범위도 이 값을 쓴다.
+- 값은 글로 받는다(§4: 타입 배열 금지). 저장 검사(`check_method`)가 보지 않는 값(소형충격 치수·재료·메쉬)은 종류 규칙의 `check`가 보고, 이번에 새로 생긴 오류만 거절한다. 대상 하나하나와 맞는지는 막지 않고 `issues`로 알린다(확정이 거절한다).
+
+**0.10.0(같은 단계, `stage27c-tape-tab.md` §6·§9)**: 도구와 입력은 그대로이고 `fit_advise` 응답에 선택 칸 하나를 더했다.
+- 테이프 정적 케이스(확정되고 데이터가 있는 피팅 케이스)가 있을 때만 `start_values[{key, value, can_fit, suggested, note}]`가 있다. 시험 데이터로 추정한 재료 시작값이고, `can_fit: false`면 `note`가 이 곡선으로 정하기 어려운 이유다. `can_fit: true`여도 변위 오차에 약하거나 자료가 이상하면 `note`가 "주의: …"로 시작한다. `suggested`는 화면의 [초기값 추정] 창이 처음부터 체크하는 값과 같다. 강성(`coh_e`·`coh_g`)도 들어 있지만(탐색할 수 없어 추정값으로만 맞춘다) 변위 오차에 약해 보통 `suggested: false`다. 추정하지 못한 케이스와 계산 메모는 `notes`에 온다.
+- 도구는 값을 쓰지 않는다. 에이전트는 `suggested`인 값만 `material_propose`로 제안하고 사람이 적용한다. 나머지는 `note`를 알리고 묻는다.
+- 추천 이유에 `TAPE_WEAK`·`TAPE_SAME_SHAPE`·`TAPE_NO_COUPON`·`TAPE_OTHER_VALUE`(모두 `either`), 플래그에 `TAPE_CURVES`(시편의 하중 곡선을 계산해 판정)를 더했다. DOE 결과가 있는 변수는 DOE 근거를 그대로 쓴다.
 
 #### 9.3.2 R0 도구 입출력
 입력 표기: `이름: 타입`(필수는 **굵게**), `=값`은 스키마 `default`, 범위는 서버 검증(`minimum`·`maximum`·`maxItems`·`maxLength`로도 적음). 기본값이 없는 선택 필드는 "안 줌 = 바꾸지 않음/전체". 출력은 `data` 키만 적는다(봉투는 §3). 목록은 상한을 넘으면 `<키>_more`(§8.1).
@@ -327,7 +351,7 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 | `data_import` | **`case_id`**, **`paths: array<string>`**(1–20), `x_column`·`y_column`·`x_unit`·`y_unit: string`, `x_kind: enum displacement\|time`, `sign_x`·`sign_y: number =1`, `end_indices: array<integer>`(≤20, 안 줌 = 추천 끝), `update_end_time: boolean =true`, H | 경로 검사(§9.8.6) → 매핑 칸을 안 주면 첫 파일 `preview_table`의 추천 매핑(없으면 INVALID_INPUT `data_preview_table`) → `import_table(append=False)`. 케이스에 이미 데이터셋이 있으면 POLICY_DENIED `HUMAN_ONLY`(교체 = R3, `request_human_action` kind `replace_data`) | `{case_id, dataset_id, replicates_n, trims[{n_raw, end_index, recommended_end_index, failure_index}], end_time_s, flags[], manifest_hash}` | CONFLICT, POLICY_DENIED, NOT_FOUND, INVALID_INPUT |
 | `scatter_make_cases` | **`case_id`**, `quantiles: array<number>`(1–5, `=[0.05, 0.5, 0.95]`), `exclude: array<string>`(≤20), H | 만들 케이스 ID(`representative_case_id`) 중 하나라도 이미 있으면 POLICY_DENIED `HUMAN_ONLY`(서비스는 데이터셋을 바꾸므로 = 데이터 교체) → `make_representative_cases(case_id, ScatterSpec(quantiles, exclude))` | `{case_id, created_cases[], family, features[{name, cov_pct}], manifest_hash}` | CONFLICT, POLICY_DENIED, INVALID_INPUT |
 | `result_export` | **`run_id`**, `curves: boolean =true`, `case_ids: array<string>`(≤20) | 종료 상태(`application/events.TERMINAL`)이고 `publish/report.html`이 있는 recipe 실행만. `publish/{report.html, parameters.csv, metrics.csv}` 복사 + `curves`면 케이스별 `curves/<case>.csv`(새 `RunReader.case_curves`, 관측·최적 후보 곡선) → `runs/<id>/exports/<NNNN>/` + `export.json` | `{run_id, export_dir, files[{path, bytes}], created_by}` | NOT_FOUND, INVALID_STATE |
-| `combo_confirm` | **`kind`**, **`method_id`**: string, **`package_ids: array<string>`**(1–20), H | 방법 `applies_to`에 없는 PKG만 더한 목록으로 `set_applies_to`(빼지 않음) → `confirm_combos`. 조합별 실패는 오류가 아니라 결과 행 | `{results[{package_id, combo_id, ok, error_code, message, linked_case_ids[]}], added_applies_to[], manifest_hash}` | CONFLICT, NOT_FOUND, INVALID_INPUT |
+| `combo_confirm` | **`kind`**, **`method_id`**: string, **`package_ids: array<string>`**(1–20), H | `confirm_combos` → 확정에 성공한 PKG 중 방법 `applies_to`에 없는 것만 `set_applies_to`로 더함(빼지 않음, 실패한 PKG는 더하지 않음 — 단계 27 T2-1). 조합별 실패는 오류가 아니라 결과 행 | `{results[{package_id, combo_id, ok, error_code, message, linked_case_ids[]}], added_applies_to[], manifest_hash}` | CONFLICT, NOT_FOUND, INVALID_INPUT |
 | `run_submit` | **`recipe_path`**, `profile_id`, `case_ids: array<string>`(≤50), `mode: enum recipe\|model_only =recipe`, `lsdyna_verify: boolean =true`, H, A | `compile_plan` → 레시피 `publish.approval_mode == "preauthorized"`면 POLICY_DENIED `HUMAN_ONLY` → 정책 판정·승인(§9.8, §9.9) → `refresh_auto_end_times(plan cases)` → `submit` → `ensure_worker` → `runs/<id>/agent.json`(§9.8.5) | `{run_id, status, plan_hash, estimate{jobs, est_wall_s}, flags[], policy{verdict, approval_id}, end_times_refreshed[], manifest_hash}` | CONFLICT, INVALID_INPUT, POLICY_DENIED, NEEDS_APPROVAL, APPROVAL_DENIED (`run_wait`, `journal_note`) |
 | `run_cancel` | **`run_id`** | 에이전트 실행(`agent.json` 있음)만 `cancel` | `{run_id, status}` | NOT_FOUND, POLICY_DENIED `NOT_AGENT_RUN`, INVALID_STATE |
 | `run_resume` | **`run_id`**, A | 에이전트 실행만. 비용 = 계획 잡 − 끝난 잡 → 정책 → `resume` → `ensure_worker` | `{run_id, status, estimate{jobs}}` | NOT_FOUND, POLICY_DENIED, NEEDS_APPROVAL, INVALID_STATE |
@@ -343,8 +367,8 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 | `approval_brief` | 뺌 | 감쌀 서비스 없음(GUI 승인 요약도 아직 없음). `result_run_digest`·`result_stage_digest`·`result_diagnose`·`verify_grid`로 만든다. A4 GUI 요청 목록·A5 발행 때 다시 본다 |
 | `case_set_*`(종료시간·마찰·하중) | `case_set` 하나 | 같은 케이스 목록·같은 해시로 한 번에 쓰는 편이 충돌이 적다 |
 | `case_set_jig`·`case_set_impactor` | 뺌 | 케이스의 지그·방향 칸은 방법 조건 사본이라 `sync_cases`가 덮어쓴다(stage18 §1). `set_impactor`는 레거시 시험 전용. 바꾸려면 `request_human_action` kind `setup` |
-| `method_get` | `combo_status.methods` | 조합 판단에 필요한 것(applies_to·issues 수)만 |
-| `method_save` | 뺌 | `BendMethod`·`RigMethod`는 조건·시험기 설정·CHIT 사양이 중첩돼 §4 깊이 4를 넘고, 방법 편집은 GUI 1단계(사람 셋업) 일이다. A4 이후 필요하면 필드 단위 `method_patch` 추가 |
+| `method_get` | `combo_status.methods`(A2) → 0.9.0에서 도구로 더함 | A2에는 조합 판단에 필요한 것(applies_to·issues 수)만 냈다 |
+| `method_save` | 뺌 | `BendMethod`·`RigMethod`는 조건·시험기 설정·CHIT 사양이 중첩돼 §4 깊이 4를 넘고, 방법 편집은 GUI 1단계(사람 셋업) 일이다. 0.9.0에서 칸 단위 `method_patch`를 더했다 |
 | `method_set_applies_to` | `combo_confirm`에 흡수(더하기만) | 빼기는 다른 조합 확정본·케이스 연결을 끊는다(R3 성격) |
 | `limits_set` | `bounds_set.limits`·`clear_limits` | 같은 서비스 묶음, 같은 NONDEFAULT 판정 |
 | `scatter_analyze`(초안) | `data_summary`(CoV) + `scatter_make_cases`(결과에 분포 정보) | 분석 결과를 따로 저장하지 않음 |
@@ -626,7 +650,7 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 | Lock 확정 | 확정 파일 `reviewer = "agent:<session_id>"` | 기존 칸 |
 | 승인 요청·사람 요청 | 각 파일 `session_id`·`created_by`·`project_root` | 사용자 설정 폴더(§9.9.0) |
 | 케이스·데이터셋·조합 확정본·`applies_to` | 감사 끝 줄 `created`만 | `project.json`·확정본 형식(단계 13·18)은 바꾸지 않는다(해시·하위 호환). GUI 표시는 A4 |
-| 방법 | 해당 없음 | `method_save`를 뺐다(§9.3.4) |
+| 방법(`method_patch`, 0.9.0) | 감사 끝 줄(인자의 `changes`) | 방법 파일 형식은 바꾸지 않는다 |
 
 ### 9.12 A2 필수 시험
 | 파일 | 확인 |

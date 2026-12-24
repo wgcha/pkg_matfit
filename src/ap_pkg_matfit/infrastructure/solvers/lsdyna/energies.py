@@ -5,6 +5,7 @@ binout 이름 `kinetic_energy`·`internal_energy`·`hourglass_energy`와, 내부
 """
 from __future__ import annotations
 
+import math
 import re
 
 import numpy as np
@@ -16,6 +17,7 @@ _NAMES = ("kinetic", "internal", "hourglass")
 _TIME_RE = re.compile(r"^\s*time\.{3,}\s*(\S+)")
 _ENERGY_RE = re.compile(r"^\s*(kinetic|internal|hourglass) energy\s*\.{3,}\s*(\S+)")     # "eroded … energy" 줄은 다른 값
 _DIR_RE = re.compile(r"/glstat/d\d+/")
+_LONG_EXPONENT_RE = re.compile(r"(?<=\d)([+-]\d{3})$")
 
 
 def _bad(msg: str) -> MatfitError:
@@ -23,10 +25,12 @@ def _bad(msg: str) -> MatfitError:
 
 
 def _number(text: str) -> float:
+    """Fortran이 적은 수. 지수가 세 자리면 E가 빠지고(`1.23-101`), 칸을 넘치면 `****`가 된다. 숫자로 읽을 수 없으면 NaN으로
+    두어 에너지 점검이 발산한 계산으로 알리게 한다."""
     try:
-        return float(text.lower().replace("d", "e"))
-    except ValueError as e:
-        raise _bad(f"glstat에 숫자가 아닌 값이 있습니다: {text!r}") from e
+        return float(_LONG_EXPONENT_RE.sub(r"e\1", text.lower().replace("d", "e")))
+    except ValueError:
+        return math.nan
 
 
 def _history(rows: list[tuple[float, dict[str, float]]], where: str) -> EnergyHistory:

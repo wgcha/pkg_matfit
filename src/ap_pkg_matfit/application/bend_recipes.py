@@ -23,9 +23,7 @@ from typing import TYPE_CHECKING, Literal
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues, normalize_friction
-from ap_pkg_matfit.domain.geometry import (
-    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, setup_warnings, validate_setup,
-)
+from ap_pkg_matfit.domain.geometry import package_test_issue, setup_warnings, validate_setup
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash
 from ap_pkg_matfit.domain.specimens import BendLine, CaseSpec, JigMaterial
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -542,8 +540,9 @@ class BendRecipeService:
         오류·경고, path applies_to.<p>.conditions.<key>."""
         out: list[Issue] = []
         p = package.package_id
-        if package.kind != "layered" and method.test_id not in IMPORTED_TESTS:
-            return (Issue(ErrorCode.INVALID_INPUT, f"applies_to.{p}", f"PKG {p}: {IMPORTED_UNSUPPORTED_MSG}"),)
+        unfit = package_test_issue(package, method.test_id)
+        if unfit is not None:
+            return (Issue(unfit.code, f"applies_to.{p}", f"PKG {p}: {unfit.message}"),)
         test = self._registry.get("test", method.test_id)
         for key in dict.fromkeys(c.key for c in method.conditions):
             try:

@@ -184,7 +184,7 @@ def search_html(query: str) -> str:
 
 
 def guide_html() -> str:
-    """간단 사용 가이드: 순서 띠 → 단계(할 일·결과·[이 탭 열기]) → 막혔을 때."""
+    """간단 사용 가이드: 순서 띠 → 단계(할 일·결과·[이 탭 열기]) → 시험 종류별로 다른 점(`more`) → 막혔을 때."""
     g = _read("guide.yaml")
     arrow = f'<td width="3%" align="center" valign="middle" style="color:{MUTED};">→</td>'
     flow = arrow.join(f'<td width="14%" align="center" bgcolor="{SOFT}" style="padding:7px 4px;">'
@@ -192,16 +192,25 @@ def guide_html() -> str:
                       for k, s in enumerate(g["steps"], start=1))
     out = [f'<h2 style="color:{INK};">{escape(g["title"])}</h2><p>{_p(g["intro"])}</p>',
            f'<table width="100%" cellspacing="0" cellpadding="2"><tr>{flow}</tr></table>']
-    for k, s in enumerate(g["steps"], start=1):
-        todo = "".join(f"<li>{_p(t)}</li>" for t in s["do"])
-        out.append(f'<h3 style="margin-top:20px;"><span style="color:{ACCENT};">{k}.</span> {escape(s["title"])}'
-                   f' &nbsp;<a href="tab:{escape(s["tab"])}" style="font-size:small; font-weight:normal; color:{ACCENT};">이 탭 열기</a></h3>'
-                   f'<ol>{todo}</ol><p style="color:{MUTED};"><b>여기까지 되면</b>&nbsp; {_p(s["done"])}</p>')
-    out.append(f'<h3 style="color:{ACCENT}; margin-top:22px;">막혔을 때</h3><table width="100%" cellspacing="0" cellpadding="7">')
-    out += [f'<tr><td width="34%" valign="top" style="border-top:1px solid {LINE};"><b>{_p(q)}</b></td>'
+
+    def todo(s: dict[str, Any]) -> str:
+        return "<ol>" + "".join(f"<li>{_p(t)}</li>" for t in s["do"]) + "</ol>"
+
+    def link(s: dict[str, Any]) -> str:
+        return (f' &nbsp;<a href="tab:{escape(s["tab"])}" style="font-size:small; font-weight:normal; color:{ACCENT};">'
+                "이 탭 열기</a></h3>")
+
+    def answers(rows: list[dict[str, str]], width: int) -> str:
+        return '<table width="100%" cellspacing="0" cellpadding="7">' + "".join(
+            f'<tr><td width="{width}%" valign="top" style="border-top:1px solid {LINE};"><b>{_p(q)}</b></td>'
             f'<td valign="top" style="border-top:1px solid {LINE};">{_p(a)}</td></tr>'
-            for x in g["faq"] for q, a in x.items()]
-    return "".join(out) + "</table>"
+            for x in rows for q, a in x.items()) + "</table>"
+    for k, s in enumerate(g["steps"], start=1):
+        out.append(f'<h3 style="margin-top:20px;"><span style="color:{ACCENT};">{k}.</span> {escape(s["title"])}{link(s)}'
+                   f'{todo(s)}<p style="color:{MUTED};"><b>여기까지 되면</b>&nbsp; {_p(s["done"])}</p>')
+    head = f'<h3 style="color:{ACCENT}; margin-top:22px;">'
+    out += [f'{head}{escape(s["title"])}{link(s)}<p>{_p(s["text"])}</p>{todo(s)}{answers(s["notes"], 20)}' for s in g["more"]]
+    return "".join([*out, f"{head}막혔을 때</h3>", answers(g["faq"], 34)])
 
 
 def changelog_html() -> str:

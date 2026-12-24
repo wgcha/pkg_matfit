@@ -23,7 +23,7 @@ tabs:
       text: 왼쪽에서 오른쪽 순서로 진행합니다. 앞 탭에서 저장한 것이 뒤 탭에 자동으로 이어집니다.
       tabs:
         1. 환경: {text: "프로젝트를 만들거나 열고, 해석에 쓸 솔버를 등록·점검합니다.", ex: "처음이라면 [새 프로젝트 만들기] → [환경 점검] 순서로 하세요."}
-        2. 모델(PKG·시험): {text: "패키지(PKG) 층 구성·재료와 시험(3점굽힘·소형충격) 조건을 정하고 시험 레시피를 확정합니다.", ex: "PKG 저장 → 시험 탭에서 [미리보기] → [시험 레시피 확정]"}
+        2. 모델(PKG·시험): {text: "패키지(PKG)·테이프 시편의 구성·재료와 시험(3점굽힘·소형충격·테이프 정적) 조건을 정하고 시험 레시피를 확정합니다.", ex: "PKG 저장 → 시험 탭에서 [미리보기] → [시험 레시피 확정]"}
         3. 시험 케이스·데이터: {text: "케이스마다 실제 시험 곡선(CSV)을 등록하고 반복 시험의 산포를 분석합니다.", ex: "케이스를 고르고 [찾아보기...]로 CSV를 연 뒤 [데이터 등록]"}
         4. 해석 계획: {text: "최적화는 어떤 케이스로 어떤 재료 값을 맞출지, 가상검증은 어떤 설계안을 비교할지 정하고 실행을 시작합니다.", ex: "1단계 정적 굽힘으로 E·σy, 2단계 충격으로 동적 E"}
         5. 실행·진행 상황: {text: "실행 중인 해석의 진행률·수렴·곡선 비교를 보고, 단계 결과를 확정하거나 이어서 탐색합니다.", ex: "기준에 못 미치면 [추가 탐색…]으로 이어서 찾습니다."}
@@ -310,7 +310,7 @@ tabs:
 
 - key: model
   title: 2. 모델 (PKG·시험)
-  intro: PKG 탭에서 층과 재료를 정해 [PKG 저장]하고, 시험 탭(3점굽힘·소형충격)에서 [미리보기]로 확인한 뒤 [시험 레시피 확정]을 누릅니다.
+  intro: 시편 설계 탭에서 층과 재료를 정해 [PKG 저장](테이프 시편은 [시편 저장])하고, 시험 탭(3점굽힘·소형충격·테이프 정적)에서 [미리보기]로 확인한 뒤 [시험 레시피 확정]을 누릅니다.
   groups:
   - title: 하위 탭
     items:
@@ -318,14 +318,23 @@ tabs:
       title: 모델 하위 탭
       text: 이 프로젝트에 든 시험만 탭으로 보입니다. 없는 시험은 [+ 시험]으로 더합니다.
       tabs:
-        PKG: {text: "패키지의 크기·층·재료를 정합니다. 모든 시험이 이 PKG를 함께 씁니다.", ex: "die 0.2 mm + emc 0.3 mm 적층"}
+        시편 설계: {text: "시험할 것의 크기와 재료를 정합니다. PKG(패키지)와 테이프 시편을 여기서 만들고 저장합니다.", ex: "die 0.2 mm + emc 0.3 mm 적층"}
         3점굽힘: {text: "지지·가압 지그 치수, 앞뒤 방향, 하중 속도를 정합니다.", ex: "스팬 10 mm, 전면·후면 두 조건"}
         소형충격: {text: "시험기(CHIT)에 지그·PCB·패키지·팁을 놓고 충격 조건을 정합니다.", ex: "PCB 쪽(후면)에서 치는 압축 조건"}
+        테이프 정적: {text: "테이프로 붙인 시편(DCB·ENF)을 천천히 벌리거나 구부려 강도와 파괴 에너지를 맞추는 시험입니다.", ex: "DCB 블록 치수, ENF 받침 스팬 100 mm"}
     - id: TestTabs.button
       title: + 시험
       hide_own: true
       text: 이 프로젝트에 다른 시험을 더합니다. 더한 시험의 탭이 바로 생깁니다.
       ex: 굽힘만 있는 프로젝트에 소형충격 추가
+    - id: ModelPage.side_buttons.pkg
+      title: PKG 보기
+      text: 패키지의 층과 재료를 고치는 화면을 엽니다. 저장하지 않은 편집이 있으면 먼저 묻습니다.
+      ex: 테이프 시편을 고친 뒤 패키지로 돌아올 때
+    - id: ModelPage.side_buttons.tape
+      title: 테이프 시편 보기
+      text: 판 두 장 사이에 테이프를 붙인 시편의 치수와 재료를 고치는 화면을 엽니다. 저장하지 않은 편집이 있으면 먼저 묻습니다.
+      ex: DCB 시편의 초기 균열 길이를 고칠 때
   - title: PKG 고르기
     items:
     - id: ModelPage.pkg_combo
@@ -345,11 +354,11 @@ tabs:
       ex: 몰드 두께만 다른 설계안을 만들 때
     - id: ModelPage.kind_combo
       title: PKG 만드는 방법
-      text: 층 두께로 직접 만들지, 상세 패키지 모델(.k)을 가져올지 고릅니다.
+      text: 층 두께로 직접 만들지, 상세 패키지 모델(.k)을 가져올지 고릅니다. '테이프 시편(DCB·ENF)'을 고르면 PKG는 그대로 두고 테이프 시편 화면을 엽니다.
       ex: 층이 단순하면 '파라미터 적층', 범프까지 있는 상세 모델이면 '상세 모델 가져오기'
     - id: ModelPage.pkg_save_btn
-      title: PKG 저장
-      text: 크기·층·재료 값을 저장합니다. 층·크기가 바뀌면 시험 레시피를 다시 확정해야 하고, 재료 값만 바꾸면 다시 확정하지 않아도 됩니다.
+      title: PKG 저장 · 시편 저장
+      text: 크기·층·재료 값을 저장합니다. PKG의 층·크기가 바뀌면 시험 레시피를 다시 확정해야 하고, 재료 값만 바꾸면 다시 확정하지 않아도 됩니다. 테이프 시편 화면에서는 [시편 저장]으로 바뀌고 치수와 재료 값을 저장합니다.
       ex: E 값을 고친 뒤에는 저장만, 두께를 고친 뒤에는 저장 + 시험 레시피 확정
   - title: 크기·층
     items:
@@ -409,29 +418,101 @@ tabs:
       tabs:
         평면·단면: {text: "위에서 본 모습과 자른 단면입니다.", ex: "층 두께 비율과 블록 위치 확인"}
         3D: {text: "입체로 봅니다.", ex: "블록이 겹쳐 보이지 않는지 확인"}
+  - title: 테이프 시편
+    items:
+    - id: CouponEditor.kind_buttons.dcb
+      title: DCB 시편
+      text: DCB(두 판을 벌리는 시험)에 쓰는 시편을 보입니다. 테이프가 수직으로 벌어질 때의 파괴에너지 I을 구하는 데 씁니다.
+      ex: 두꺼운 판 두 장의 끝을 위아래로 당기는 시험
+    - id: CouponEditor.kind_buttons.enf
+      title: ENF 시편
+      text: ENF(굽혀서 미끄러뜨리는 시험)에 쓰는 시편을 보입니다. 테이프가 옆으로 밀릴 때의 파괴에너지 II를 구하는 데 씁니다.
+      ex: 시편을 두 점으로 받치고 가운데를 누르는 시험
+    - id: CouponEditor.kind_buttons.dupont
+      title: 듀폰 프레임 시편
+      hide_own: true
+      text: 듀폰 충격 시험에 쓰는 프레임 모양 시편입니다. 아직 만들 수 없습니다.
+      ex: 듀폰 충격 시험이 추가되면 켜집니다.
+    - id: CouponEditor.coupon_combo
+      title: 시편
+      text: 편집할 시편을 고릅니다. 위에서 고른 종류의 시편만 보입니다.
+      ex: dcb
+    - id: CouponEditor.new_id_edit
+      title: 새 시편 ID
+      hide_own: true
+      text: 새로 만들거나 복사할 시편의 이름입니다. 영문 소문자·숫자·_·-로 21자까지 쓸 수 있고, 비우면 자동으로 정합니다. PKG와 같은 이름은 쓸 수 없습니다.
+      ex: dcb_thick
+    - id: CouponEditor.new_btn
+      title: 새로 만들기
+      hide_own: true
+      text: 고른 종류의 시편을 만들어 바로 저장합니다. 폭·두께·재료 이름은 마지막으로 연 시편을 이어받습니다.
+      ex: DCB 시편을 만든 뒤 같은 테이프로 ENF 시편을 만들 때
+    - id: CouponEditor.copy_btn
+      title: 시편 복사
+      hide_own: true
+      text: 지금 시편(저장된 상태)을 새 ID로 복사합니다. 고친 값이 있으면 먼저 [시편 저장]을 누르세요.
+      ex: 테이프 두께만 다른 시편을 만들 때
+    - id: CouponEditor.delete_btn
+      title: 시편 삭제
+      hide_own: true
+      text: 지금 시편을 지웁니다. 재료 값은 남습니다. 케이스가 쓰는 시편은 지울 수 없습니다.
+      ex: 잘못 만든 시편을 정리할 때
+    - id: CouponEditor.length_spin
+      title: 시편 길이
+      text: 판의 한쪽 끝에서 반대쪽 끝까지의 길이입니다.
+      ex: 150 mm
+    - id: CouponEditor.width_spin
+      title: 시편 폭
+      text: 판과 테이프의 폭입니다. 둘이 같다고 봅니다.
+      ex: 25 mm
+    - id: CouponEditor.crack_spin
+      title: 초기 균열 길이
+      text: 시편 끝에서 테이프가 시작하는 곳까지, 처음부터 붙어 있지 않은 길이입니다. 시편 길이보다 짧아야 하고, 남은 붙은 길이가 20 mm보다 짧으면 경고합니다.
+      ex: 길이 150 mm, 초기 균열 60 mm면 붙은 길이는 90 mm
+    - id: CouponEditor.arm_thickness_spin
+      title: 판 두께
+      text: 판 한 장의 두께입니다. 위 판과 아래 판이 같습니다. 판이 얇으면 시험 도중 휘어서 되돌아오지 않을 수 있습니다.
+      ex: 3 mm
+    - id: CouponEditor.arm_material_edit
+      title: 판 재료 이름
+      text: 판의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. PKG와 같은 이름을 쓰면 값도 함께 씁니다.
+      ex: arm
+    - id: CouponEditor.tape_thickness_spin
+      title: 테이프 두께
+      text: 판 두 장 사이에 있는 테이프의 두께입니다.
+      ex: 0.2 mm
+    - id: CouponEditor.tape_material_edit
+      title: 테이프 재료 이름
+      text: 테이프의 재료 이름입니다. 판과 다른 이름을 써야 합니다. 같은 테이프로 만든 시편은 같은 이름을 쓰면 값을 함께 씁니다. 새 이름으로 바꾸면 아래 표에 넣은 값도 옮겨집니다.
+      ex: tape
   - title: 재료 물성
     items:
     - id: MaterialTable.propose_btn
       title: 재료 추천
       hide_own: true
-      text: 재료 이름·층 이름·값을 보고 재료 종류와 초기값·탐색 범위를 제안합니다. 고른 제안은 표에만 들어가고 [PKG 저장]을 눌러야 저장됩니다.
+      text: 재료 이름·층 이름·값을 보고 재료 종류와 초기값·탐색 범위를 제안합니다. 고른 제안은 표에만 들어가고 [PKG 저장](테이프 시편은 [시편 저장])을 눌러야 저장됩니다.
       ex: 재료 이름이 emc면 몰드 수지의 대표값을 제안합니다.
+    - id: MaterialTable.estimate_btn
+      title: 초기값 추정
+      hide_own: true
+      text: 테이프 시편에만 있습니다. 이 시편의 피팅 케이스에 등록한 시험 곡선으로 테이프의 강성·강도·파괴에너지 시작값을 계산합니다. 시험 레시피를 확정하고 데이터를 등록해야 켜집니다. 고른 값은 표에만 들어가고 [시편 저장]을 눌러야 저장됩니다.
+      ex: 최적화를 시작하기 전에 한 번 눌러 두면 최대 응력(강도)을 훨씬 잘 찾습니다.
     - id: MaterialTable.extra_check
-      title: 경화식·동적 계수 열 보기
-      text: Swift·Hockett–Sherby(HS) 경화식과 동적 E 열을 보이거나 숨깁니다.
+      title: 계수 열 더 보기
+      text: PKG에서는 Swift·Hockett–Sherby(HS) 경화식과 동적 E 열을, 테이프 시편에서는 강성과 평탄 비율 열을 보이거나 숨깁니다.
       ex: 탄성·이선형 탄소성만 쓰면 꺼 두면 표가 간단해집니다.
     - id: MaterialTable.agent_band_btn
       title: AI 에이전트 제안 보기
       hide_own: true
-      text: AI 에이전트가 제안한 재료 종류·값을 확인합니다. 적용해도 표에만 들어가고 [PKG 저장]을 눌러야 저장됩니다. 닫으면 제안을 버립니다.
+      text: AI 에이전트가 제안한 재료 종류·값을 확인합니다. 적용해도 표에만 들어가고 [PKG 저장](테이프 시편은 [시편 저장])을 눌러야 저장됩니다. 닫으면 제안을 버립니다.
       ex: 제안된 E가 데이터시트와 맞는지 보고 적용
     - id: MaterialTable.table
       title: 재료 물성 표
-      text: 재료마다 최적화의 출발점이 되는 값(초기값)을 넣습니다. 칸을 두 번 누르면 고칠 수 있고 [PKG 저장]으로 저장합니다. 회색 칸은 고른 재료 모델이 쓰지 않는 값이고, 기울임 흐린 글씨는 기본값입니다(저장할 때 함께 저장).
+      text: 재료마다 최적화의 출발점이 되는 값(초기값)을 넣습니다. 칸을 두 번 누르면 고칠 수 있고 [PKG 저장](테이프 시편은 [시편 저장])으로 저장합니다. 회색 칸은 고른 재료 모델이 쓰지 않는 값이고, 기울임 흐린 글씨는 기본값입니다(저장할 때 함께 저장).
       ex: 데이터시트 값을 넣으면 탐색 범위가 그 값의 0.5~2배로 자동으로 정해집니다.
       cols:
-        재료 키|재료 이름: {text: "층 표에서 정한 재료 이름입니다."}
-        모델: {text: "층 표에서 고른 재료 모델입니다."}
+        재료 키|재료 이름: {text: "층 표나 테이프 시편 칸에서 정한 재료 이름입니다."}
+        모델: {text: "층 표에서 고른 재료 모델입니다. 테이프 시편은 판이 탄성, 테이프가 점착 요소로 정해져 있습니다."}
         ρ: {text: "밀도입니다. 충격 해석의 관성에 영향을 줍니다.", ex: "실리콘 2.33, 몰드 2.0"}
         ν: {text: "포아송비입니다. 보통 고정합니다.", ex: "실리콘 0.28, 몰드 0.3"}
         E: {text: "정적 탄성계수입니다. 굽힘 곡선의 초기 기울기를 정합니다.", ex: "실리콘 130000 MPa(130 GPa), 몰드 20000 MPa"}
@@ -450,7 +531,15 @@ tabs:
         HS p: {text: "Hockett–Sherby 식의 지수입니다."}
         Swift 몫 α|Swift 비중 α: {text: "Swift와 HS를 섞는 비율입니다. 1이면 Swift만, 0이면 HS만 씁니다.", ex: "0.5 = 반씩"}
         곡선 끝 εp: {text: "재료카드에 쓸 응력-변형률 곡선을 어디까지 만들지 정하는 소성변형률입니다.", ex: "1.0"}
-        재료카드: {text: "라이브러리의 재료카드를 연결합니다. 버튼을 눌러 카드를 고르거나 직접 입력으로 되돌립니다.", ex: "SAC305 카드를 고르면 값이 채워집니다."}
+        수직 강도: {text: "테이프를 수직으로 당길 때 버티는 최대 응력입니다. 이 값을 넘으면 떨어지기 시작합니다.", ex: "0.5 MPa"}
+        전단 강도: {text: "테이프를 옆으로 밀 때 버티는 최대 응력입니다.", ex: "0.55 MPa"}
+        파괴에너지 I: {text: "테이프를 수직으로 벌려 떼는 데 드는 단위 넓이당 에너지입니다. DCB(두 판을 벌리는 시험)로 구합니다.", ex: "1 N/mm = 1 kJ/m²"}
+        파괴에너지 II: {text: "테이프를 옆으로 밀어 떼는 데 드는 단위 넓이당 에너지입니다. ENF(굽혀서 미끄러뜨리는 시험)로 구합니다. 비워 두고 저장할 수 있지만 해석하기 전에 넣어야 합니다."}
+        수직 강성: {text: "떨어지기 전 테이프가 수직으로 버티는 강성입니다. 비우면 E를 씁니다."}
+        전단 강성: {text: "떨어지기 전 테이프가 옆으로 버티는 강성입니다. 비우면 E와 ν로 계산합니다."}
+        평탄 비율 I: {text: "파괴에너지 I 가운데 최대 응력이 그대로 유지되는 동안 드는 몫(0 이상 1 미만)입니다. 비우면 0이라 최대 응력에 닿은 뒤 바로 줄어듭니다.", ex: "0.5 = 절반"}
+        평탄 비율 II: {text: "파괴에너지 II 가운데 최대 응력이 그대로 유지되는 동안 드는 몫입니다. 쓰는 법은 평탄 비율 I과 같습니다."}
+        재료카드: {text: "라이브러리의 재료카드를 연결합니다. 버튼을 눌러 카드를 고르거나 직접 입력으로 되돌립니다. 테이프 재료에는 쓸 수 없습니다.", ex: "SAC305 카드를 고르면 값이 채워집니다."}
         재료 분류|재료 종류: {text: "재료의 종류입니다. 정하면 물리적으로 말이 되는 값인지 검사하고 절대 한계 기본값을 채웁니다.", ex: "EMC, 실리콘, 구리"}
     - id: [MaterialTable.bounds, MaterialTable.bounds_title]
       title: 탐색 범위
@@ -515,7 +604,7 @@ tabs:
     - id: TestPanelFrame.recipe_combo
       title: 시험 레시피
       hide_own: true
-      text: 지그·위치·하중 방향을 정한 시험 방법입니다. 하나를 여러 PKG에 함께 쓸 수 있습니다.
+      text: 지그·위치·하중 방향을 정한 시험 방법입니다. 하나를 여러 PKG나 테이프 시편에 함께 쓸 수 있습니다.
       ex: bend_std = 표준 3점굽힘(전면·후면)
     - id: TestPanelFrame.new_id_edit
       title: 새 시험 레시피 ID
@@ -525,7 +614,7 @@ tabs:
     - id: TestPanelFrame.new_btn
       title: 시험 레시피 새로 만들기
       hide_own: true
-      text: 새 시험 레시피를 만들고 프로젝트의 PKG에 적용합니다. 굽힘은 기본 조건으로, 소형충격은 지금 고른 시험기·하중 조건·방향으로 만듭니다.
+      text: 새 시험 레시피를 만들고 프로젝트의 PKG(테이프 정적은 테이프 시편)에 적용합니다. 굽힘과 테이프 정적은 기본 조건으로, 소형충격은 지금 고른 시험기·하중 조건·방향으로 만듭니다.
       ex: 스팬이 다른 굽힘 시험을 따로 관리할 때
     - id: LibraryBar.load_btn
       title: 라이브러리에서 불러오기
@@ -535,7 +624,7 @@ tabs:
     - id: LibraryBar.register_btn
       title: 라이브러리에 등록
       hide_own: true
-      text: 확정한 시험 레시피의 지그·시험기 조건을 라이브러리에 넣어 다른 프로젝트에서도 쓰게 합니다. PKG 모양과 하중은 넣지 않습니다.
+      text: 확정한 시험 레시피의 지그·시험기 조건을 라이브러리에 넣어 다른 프로젝트에서도 쓰게 합니다. PKG나 시편의 모양과 하중은 넣지 않습니다.
       ex: 자주 쓰는 스팬 12 mm 굽힘 조건 등록
     - id: LibraryBar.update_btn
       title: 새 버전으로 바꾸기
@@ -560,56 +649,58 @@ tabs:
         위치 조건: {text: "앞면·뒷면, 굽힘 방향, 타점 위치를 정합니다.", ex: "패키지 쪽에서 누르면 전면"}
         지그·치수: {text: "지그·PCB·팁 크기와 재질, 마찰, 메쉬 크기를 정합니다.", ex: "지지 스팬 10 mm, 가압 R 1 mm"}
         케이스별 하중: {text: "케이스마다 속도·질량·종료 시간을 정합니다. 바꿔도 시험 레시피를 다시 확정할 필요가 없습니다.", ex: "낙하 높이별로 속도만 다른 케이스 3개"}
-        적용 PKG|대상 PKG: {text: "이 시험 레시피를 어느 PKG에 쓸지 고르고 PKG별 검사 결과를 봅니다.", ex: "설계안 3개에 같은 굽힘 조건 적용"}
-        조합 현황|PKG별 확정 현황: {text: "시험 레시피 × PKG 표에서 어디까지 확정했는지 한눈에 봅니다.", ex: "— = 적용 안 함, 주황색 = 다시 확정 필요"}
+        적용 PKG|대상 PKG|대상 시편: {text: "이 시험 레시피를 어느 PKG(테이프 정적은 시편)에 쓸지 고르고 검사 결과를 봅니다.", ex: "설계안 3개에 같은 굽힘 조건 적용"}
+        조합 현황|PKG별 확정 현황|시편별 확정 현황: {text: "시험 레시피 × PKG(시편) 표에서 어디까지 확정했는지 한눈에 봅니다.", ex: "— = 적용 안 함, 주황색 = 다시 확정 필요"}
     - id: TestPanelFrame.generate_btn
       title: 미리보기
       hide_own: true
-      text: 지금 입력(PKG·지그·하중)을 저장한 뒤 형상과 메쉬를 만들어 오른쪽 3D에 보여 주고 검사합니다. 확정하지는 않습니다.
+      text: 지금 입력(PKG나 시편·지그·하중)을 저장한 뒤 형상과 메쉬를 만들어 오른쪽 3D에 보여 주고 검사합니다. 확정하지는 않습니다.
       ex: 지그 치수를 바꿀 때마다 눌러 간섭이 없는지 확인하세요.
     - id: TestPanelFrame.confirm_btn
       title: 시험 레시피 확정
       hide_own: true
-      text: 이 시험 레시피를 쓰는 PKG마다 해석 모델을 확정하고 케이스에 연결합니다. 소형충격은 확정해야 실행할 수 있고, 확정한 뒤 조건을 바꾸면 굽힘도 다시 확정해야 실행됩니다.
+      text: 이 시험 레시피를 쓰는 PKG나 시편마다 해석 모델을 확정하고 케이스에 연결합니다. 소형충격과 테이프 정적은 확정해야 실행할 수 있고, 확정한 뒤 조건을 바꾸면 굽힘도 다시 확정해야 실행됩니다.
       ex: PKG 층이나 지그를 고친 뒤에는 다시 눌러야 합니다. 재료 값만 바꿨으면 누르지 않아도 됩니다.
-  - title: 대상 PKG·확정 현황
+  - title: 대상 PKG·시편과 확정 현황
     items:
     - id: AppliesTable.table
-      title: 대상 PKG 표
-      text: 체크한 PKG에 이 시험 레시피를 씁니다. 바꾸면 바로 저장되고, 행을 고르면 오른쪽에 그 PKG의 미리보기가 나옵니다.
+      title: 대상 PKG · 대상 시편 표
+      text: 체크한 PKG(테이프 정적은 시편)에 이 시험 레시피를 씁니다. 바꾸면 바로 저장되고, 행을 고르면 오른쪽에 그 미리보기가 나옵니다.
       ex: 케이스가 있는 PKG는 체크를 풀 수 없습니다.
       cols:
-        적용|대상: {text: "체크하면 그 PKG에 이 시험 레시피를 씁니다."}
+        적용|대상: {text: "체크하면 그 PKG나 시편에 이 시험 레시피를 씁니다."}
         PKG: {text: "프로젝트의 패키지입니다."}
-        구성|PKG 구성: {text: "층 수·블록 수 또는 가져온 모델인지 보여 줍니다."}
+        시편: {text: "프로젝트의 테이프 시편입니다. 시편 설계 탭에서 만듭니다."}
+        구성|PKG 구성: {text: "층 수·블록 수 또는 가져온 모델인지, 테이프 시편이면 DCB·ENF 중 무엇인지 보여 줍니다."}
         미리보기·검사: {text: "마지막 미리보기의 검사 결과입니다.", ex: "실패면 마우스를 올려 이유를 보세요."}
         조합 상태|확정 상태: {text: "해석 모델이 확정됐는지, 다시 확정해야 하는지입니다."}
-        케이스 수: {text: "이 PKG와 시험 레시피를 쓰는 케이스 개수입니다."}
+        케이스 수: {text: "이 PKG나 시편과 시험 레시피를 쓰는 케이스 개수입니다."}
     - id: ComboMatrix.table
-      title: PKG별 확정 현황
-      text: 행은 PKG, 열은 시험 레시피입니다. 칸을 고르면 상태의 이유가 나오고, 두 번 누르면 그 PKG의 미리보기로 갑니다.
+      title: PKG별 · 시편별 확정 현황
+      text: 행은 PKG(테이프 정적은 시편), 열은 시험 레시피입니다. 칸을 고르면 상태의 이유가 나오고, 두 번 누르면 그 미리보기로 갑니다.
       ex: 주황색(다시 확정 필요) 칸만 골라 확정
     - id: ComboMatrix.confirm_sel_btn
-      title: 고른 PKG 확정
+      title: 고른 PKG 확정 · 고른 시편 확정
       hide_own: true
       text: 고른 칸 중 아직 확정하지 않았거나 다시 확정해야 하는 것만 확정합니다.
       ex: Ctrl을 누른 채 여러 칸을 고를 수 있습니다.
     - id: ComboMatrix.confirm_all_btn
       title: 모두 확정
       hide_own: true
-      text: 이 시험의 모든 시험 레시피 × PKG 중 확정이 필요한 것을 한꺼번에 확정합니다.
+      text: 이 시험의 모든 시험 레시피 × PKG(테이프 정적은 시편) 중 확정이 필요한 것을 한꺼번에 확정합니다.
       ex: PKG 두께를 바꿔 여러 칸이 주황색(다시 확정 필요)이 됐을 때
   - title: 케이스별 하중
     items:
     - id: CaseLoadTable.table
       title: 케이스별 하중 표
       text: 케이스마다 하중 값을 정합니다. 값을 고친 뒤 [하중 저장]을 누르세요.
-      ex: 굽힘은 속도만, 충격은 속도와 질량을 넣습니다.
+      ex: 굽힘은 속도만, 충격은 속도와 질량을 넣습니다. 테이프 정적은 속도와 종료 시간을 자동으로 정합니다.
       cols:
         케이스: {text: "시험 한 건의 이름입니다. 3번 탭에서 이 케이스에 시험 데이터를 붙입니다.", ex: "bend_a_front"}
         조건: {text: "어느 위치 조건·시험 레시피로 해석하는지입니다."}
         PKG: {text: "어느 패키지의 케이스인지입니다."}
-        속도: {text: "가압 지그 또는 충격체 속도입니다.", ex: "낙하 0.32 m면 √(2gh) ≈ 2500 mm/s"}
+        시편: {text: "어느 테이프 시편의 케이스인지입니다."}
+        속도: {text: "가압 지그 또는 충격체 속도입니다. 테이프 정적은 시험 데이터의 끝 변위에 맞춰 자동으로 계산해 고칠 수 없습니다.", ex: "낙하 0.32 m면 √(2gh) ≈ 2500 mm/s"}
         질량: {text: "충격체 질량입니다. g으로 넣으면 해석 파일에는 ton으로 바꿔 씁니다.", ex: "5.6"}
         종료 시간: {text: "해석을 멈출 시각입니다. 비우면 시험 데이터 끝점에 맞춰 자동으로 정합니다.", ex: "굽힘 = 끝 변위 ÷ 속도"}
         Time step: {text: "해석 시간 간격(DT2MS)입니다. 음수면 질량 스케일링으로 이 간격을 지킵니다(실제 간격은 값 × TSSFAC). 비우면 굽힘은 쓰지 않고, 소형충격은 시험기 파일의 값을 씁니다.", ex: "-1e-7"}
@@ -623,9 +714,9 @@ tabs:
       text: 추가할 케이스가 쓸 위치 조건(시험 레시피)입니다.
       ex: front · bend_std
     - id: CaseLoadTable.new_pkg
-      title: 새 케이스의 PKG
+      title: 새 케이스의 PKG · 시편
       hide_own: true
-      text: 추가할 케이스의 패키지입니다. 그 시험 레시피를 적용한 PKG만 나옵니다.
+      text: 추가할 케이스의 패키지(테이프 정적은 시편)입니다. 그 시험 레시피를 적용한 것만 나옵니다.
       ex: pkg_a
     - id: CaseLoadTable.add_btn
       title: 하중 추가
@@ -650,7 +741,7 @@ tabs:
       hide_own: true
       text: 고른 행(안 골랐으면 전체)의 그 열을 이 값으로 바꿉니다. 저장은 [하중 저장]으로 합니다.
       ex: 모든 케이스의 Time step을 같은 값으로 맞출 때
-    - id: [MethodTestPanel.load_save_btn, ChitPanel.load_save_btn, JigTestPanel.load_save_btn]
+    - id: [MethodTestPanel.load_save_btn, ChitPanel.load_save_btn, JigTestPanel.load_save_btn, TapePanel.load_save_btn]
       title: 하중 저장
       hide_own: true
       text: 바꾼 속도·질량·종료 시간·Time step을 저장합니다. 시험 레시피를 다시 확정하지 않아도 됩니다.
@@ -750,6 +841,68 @@ tabs:
       title: 아워글래스 제어
       text: 부드러운 충격체에서 요소가 비정상으로 찌그러지는 것을 막습니다. 가운데 표시(자동)면 Urethane일 때만 켭니다.
       ex: 해석 결과에서 충격체 요소가 톱니처럼 보이면 켜세요.
+  - title: 테이프 정적 지그
+    items:
+    - id: TapeJigEditor.fields.dcb.load_mode
+      title: DCB 하중 전달
+      text: DCB 시편의 두 판을 당기는 방식입니다. 블록은 블록 가운데의 핀을, 힌지는 시편 끝의 핀을 당깁니다.
+      ex: 시편 끝에 경첩을 붙였으면 힌지
+    - id: TapeJigEditor.fields.dcb.block_length_mm
+      title: DCB 블록 길이
+      text: 판에 붙인 블록의 시편 길이 방향 치수입니다. 초기 균열 길이보다 짧아야 합니다.
+      ex: 20 mm
+    - id: TapeJigEditor.fields.dcb.block_height_mm
+      title: DCB 블록 높이
+      text: 판 표면에서 블록 윗면까지의 높이입니다. 힌지면 힌지 판의 두께입니다.
+      ex: 12 mm
+    - id: TapeJigEditor.fields.dcb.pin_height_mm
+      title: DCB 핀 높이
+      text: 판 표면에서 당기는 핀 가운데까지의 높이입니다. 블록 높이보다 낮아야 합니다.
+      ex: 블록 높이의 절반인 6 mm
+    - id: TapeJigEditor.fields.dcb.material
+      title: DCB 블록 재질
+      text: 블록이나 힌지의 재질입니다.
+      ex: 강철
+    - id: TapeJigEditor.fields.enf.span_mm
+      title: ENF 스팬
+      text: 두 받침 롤러 가운데 사이의 거리입니다. 시편 길이보다 짧아야 합니다. 누름 롤러는 그 한가운데를 누릅니다.
+      ex: 100 mm
+    - id: TapeJigEditor.fields.enf.support_radius_mm
+      title: ENF 받침 R
+      text: 아래 받침 롤러의 반지름입니다.
+      ex: 5 mm
+    - id: TapeJigEditor.fields.enf.load_radius_mm
+      title: ENF 누름 R
+      text: 위에서 누르는 롤러의 반지름입니다.
+      ex: 5 mm
+    - id: TapeJigEditor.fields.enf.roller_length_mm
+      title: ENF 롤러 길이
+      text: 롤러의 시편 폭 방향 길이입니다. 시편 폭보다 짧으면 가장자리가 눌리지 않아 경고가 나옵니다.
+      ex: 시편 폭 25 mm면 30 mm
+    - id: TapeJigEditor.fields.enf.specimen_offset_mm
+      title: ENF 시편 민 거리
+      text: 시편 가운데를 누름 롤러에서 테이프가 붙은 쪽으로 민 거리입니다. 반대쪽으로 밀었으면 음수로 넣습니다.
+      ex: 균열 끝을 왼쪽 받침에서 더 멀리 두려면 양수
+    - id: TapeJigEditor.fields.enf.material
+      title: ENF 롤러 재질
+      text: 롤러를 변형하지 않는 강체로 볼지, 강철·알루미늄 탄성체로 볼지 고릅니다.
+      ex: 강체
+    - id: TapeJigEditor.fields.crack_friction
+      title: 균열면 마찰
+      text: 두 판의 붙지 않은 면이 서로 미끄러질 때의 마찰계수(0~1)입니다. ENF 시편에만 씁니다.
+      ex: 윤활 필름을 넣었으면 0
+    - id: TapeJigEditor.fields.mesh.size_x_mm
+      title: 길이 방향 메쉬
+      text: 시편 길이 방향의 요소 크기입니다. 작을수록 균열이 자라는 과정이 매끄럽지만 해석이 오래 걸립니다.
+      ex: 1 mm
+    - id: TapeJigEditor.fields.mesh.size_y_mm
+      title: 폭 방향 메쉬
+      text: 시편 폭 방향의 요소 크기입니다.
+      ex: 2 mm
+    - id: TapeJigEditor.fields.mesh.arm_elements
+      title: 판 두께 요소 수
+      text: 판 한 장의 두께를 나누는 요소 수(2~8)입니다. 테이프는 두께 방향으로 늘 한 개입니다.
+      ex: "2"
   - title: 소형충격 시험기
     items:
     - id: ChitPanel.rig_combo
@@ -973,6 +1126,7 @@ tabs:
       tabs:
         3D: {text: "모델을 돌려 가며 봅니다.", ex: "지그가 패키지와 겹치지 않는지 확인"}
         단면: {text: "두께 방향으로 자른 모습입니다.", ex: "층마다 요소가 2줄 이상인지 확인"}
+        옆면: {text: "테이프 시편을 옆에서 본 모습입니다. 길이와 두께가 같은 비율입니다.", ex: "균열 끝이 받침과 누름 롤러 사이에 있는지 확인"}
     - id: TestPanelFrame.model_combo
       title: 보이는 모델
       hide_own: true
@@ -981,9 +1135,9 @@ tabs:
     - id: TestPanelFrame.deck_btn
       title: 확정 모델 폴더 열기
       hide_own: true
-      text: 고른 PKG에서 마지막으로 확정한 모델의 해석 입력(.k) 폴더를 탐색기로 엽니다. 확정한 뒤에 켜집니다.
+      text: 고른 PKG나 시편에서 마지막으로 확정한 모델의 해석 입력(.k) 폴더를 탐색기로 엽니다. 확정한 뒤에 켜집니다.
       ex: LS-PrePost로 직접 열어 확인할 때
-    - id: [ChitPanel.check_table, MethodTestPanel.check_table, JigTestPanel.check_table]
+    - id: [ChitPanel.check_table, MethodTestPanel.check_table, JigTestPanel.check_table, TapePanel.check_table]
       title: 메쉬 검사 결과
       text: 요소 품질·간섭·간격을 자동으로 검사한 결과입니다. 모두 통과해야 확정할 수 있습니다.
       ex: "'야코비안' 실패면 소형충격은 요소 크기를 줄이고, 굽힘은 PKG 층 두께를 확인하세요."
@@ -993,16 +1147,16 @@ tabs:
         값: {text: "모델에서 잰 값입니다."}
         기준: {text: "통과하려면 지켜야 하는 값입니다.", ex: "종횡비 20 이하, 야코비안은 소형충격 0.2 이상·굽힘 0 초과"}
         상세: {text: "불량 요소 수나 겹친 파트 같은 자세한 값입니다. 고치는 방법은 아래 '실패한 항목'을 누르면 나옵니다."}
-    - id: [ChitPanel.issue_list, MethodTestPanel.issue_list, JigTestPanel.issue_list]
+    - id: [ChitPanel.issue_list, MethodTestPanel.issue_list, JigTestPanel.issue_list, TapePanel.issue_list]
       title: 실패한 항목
       text: 검사에서 실패한 것만 모았습니다. 누르면 고치는 방법이 나오고, 소형충격은 3D에서 그 자리를 강조합니다.
       ex: 누른 뒤 [고칠 칸으로]를 눌러 바로 고치기
-    - id: [ChitPanel.issue_field_btn, MethodTestPanel.issue_field_btn, JigTestPanel.issue_field_btn]
+    - id: [ChitPanel.issue_field_btn, MethodTestPanel.issue_field_btn, JigTestPanel.issue_field_btn, TapePanel.issue_field_btn]
       title: 고칠 칸으로
       hide_own: true
       text: 고른 실패를 해결하려면 고쳐야 할 입력 칸으로 이동합니다.
       ex: "'팁 초기 간격' 실패면 팁의 '초기 간격' 칸으로 이동"
-    - id: [ChitPanel.issue_clear_btn, MethodTestPanel.issue_clear_btn, JigTestPanel.issue_clear_btn]
+    - id: [ChitPanel.issue_clear_btn, MethodTestPanel.issue_clear_btn, JigTestPanel.issue_clear_btn, TapePanel.issue_clear_btn]
       title: 강조 해제
       text: 3D의 빨간 강조 표시를 지웁니다.
       ex: 확인을 마친 뒤 전체 모양을 다시 볼 때
@@ -1054,11 +1208,11 @@ tabs:
     - id: TestDataPage.x_col
       title: x 열
       text: 가로축으로 쓸 열입니다.
-      ex: 굽힘 = 변위 열, 충격 = 시간 열
+      ex: 굽힘·테이프 정적 = 변위 열, 충격 = 시간 열
     - id: TestDataPage.x_kind
       title: 가로축(변위·시간)
       text: x 열이 변위인지 시간인지 고릅니다. 케이스의 시험 종류와 맞아야 합니다.
-      ex: 굽힘은 변위, 충격은 시간
+      ex: 굽힘·테이프 정적은 변위, 충격은 시간
     - id: TestDataPage.x_unit
       title: x 단위
       text: 파일에 적힌 단위입니다. 프로그램 단위로 자동으로 바꿉니다.
@@ -1198,7 +1352,7 @@ tabs:
         Lock 확정|결과 확정: {text: "자동이면 결과를 바로 다음 단계로 넘기고, 검토 후 확정이면 사람이 5번 탭에서 확인해야 넘어갑니다.", ex: "중요한 과제는 검토 후 확정"}
     - id: StagePage.add_btn
       title: 단계 추가
-      text: 표 끝에 새 단계를 더합니다.
+      text: 표 끝에 새 단계를 더합니다. 불러온 계획이 없으면 새 계획을 만들어 시작합니다.
       ex: 굽힘만 있던 계획에 충격 단계 추가
     - id: StagePage.remove_btn
       title: 단계 삭제
@@ -1565,7 +1719,7 @@ tabs:
     - id: StagePickDialog.pkg_filter
       title: PKG로 거르기
       hide_own: true
-      text: 고른 PKG의 케이스만 보입니다. 한 계획에는 PKG 하나만 쓸 수 있습니다.
+      text: 고른 PKG의 케이스만 보입니다. 한 계획에는 PKG 하나만 쓸 수 있습니다. 테이프 단계에서는 시편으로 거르며, 재료 이름이 같은 DCB·ENF 시편은 함께 쓸 수 있습니다.
       ex: pkg_a
     - id: StagePickDialog.case_list
       title: 케이스
@@ -1573,7 +1727,7 @@ tabs:
       ex: 전면·후면을 함께 넣으면 층별 물성을 나눠 찾기 쉽습니다.
     - id: StagePickDialog.key_list
       title: 피팅 변수
-      text: 찾을 재료 값을 체크합니다. 회색은 이 단계에서 찾을 수 없는 값이며 이유가 함께 보입니다.
+      text: 찾을 재료 값을 체크합니다. 회색은 이 단계에서 찾을 수 없는 값이며 이유가 함께 보입니다. 테이프 단계에서는 고른 케이스의 곡선으로 정하기 어려운 값에 ⚠와 이유가 붙고 체크가 풀립니다. 그래도 직접 체크할 수 있습니다.
       ex: 굽힘만으로는 얇은 접착층의 E를 정하기 어렵습니다.
     - id: StagePickDialog.suggest_btn
       title: 변수 추천
@@ -1631,6 +1785,21 @@ tabs:
       title: 확정
       text: 이유를 기록하고 결과를 확정해 다음 단계로 넘깁니다.
       ex: 이유를 적으면 버튼이 켜집니다.
+  - title: 초기값 추정
+    items:
+    - id: TapeEstimateDialog.table
+      title: 초기값 추정 결과
+      text: 시험 곡선으로 계산한 테이프 값입니다. 체크한 줄만 재료 표에 들어갑니다. 장비가 휜 양이나 영점 오차가 섞인 변위로는 곡선이 잘 맞아도 강성과 강도가 실제보다 작게 나옵니다.
+      ex: "'어려움'으로 나온 값은 체크하지 말고 데이터시트 값을 쓰세요. 강성은 변위를 하중점에서 쟀을 때만 체크하세요."
+      cols:
+        지금 값: {text: "재료 표에 지금 들어 있는 값입니다."}
+        추정값: {text: "시험 곡선에 가장 잘 맞는 값입니다. 케이스가 여럿이면 케이스별 추정값의 기하 평균입니다."}
+        케이스별 추정값: {text: "케이스마다 따로 계산한 값입니다. 서로 많이 다르면 데이터의 단위나 시편 치수를 확인하세요."}
+        정할 수 있음: {text: "이 곡선으로 값을 알 수 있는지입니다. '주의'는 변위가 조금만 틀려도 크게 달라지는 값이고, '어려움'은 곡선이 거의 바뀌지 않아 알 수 없는 값입니다. 이유가 함께 나옵니다. '어려움'과, 최적화에서 고쳐지지 않는 강성은 처음에 체크가 꺼져 있습니다.", ex: "'변위가 5 % 어긋나면 약 16 % 달라짐'이면 장비가 휜 양이 변위의 5 %만 섞여도 값이 16 %쯤 작게 나옵니다."}
+    - id: TapeEstimateDialog.apply_btn
+      title: 적용
+      text: 체크한 값을 재료 물성 표에 넣습니다. 저장은 [시편 저장]을 눌러야 됩니다. 직접 정한 탐색 범위는 바꾸지 않습니다.
+      ex: 추정값이 직접 정한 범위 밖이면 창 아래에 알려 줍니다.
   - title: 재료 추천
     items:
     - id: MaterialProposeDialog.table

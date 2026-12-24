@@ -7,11 +7,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from .geometry import PackageSpec
+from .geometry import PackageSpec, is_imported, is_tape
 from .hashing import OMIT_DEFAULT, content_hash, to_jsonable
 from .mesh import CheckResult
 from .rig import IdUse, ImpactAxis, RigConfig, RigPart, Vec3
 from .specimens import ImpactorSpec
+from .tape_coupon import COUPON_SIZES
 
 LoadType = Literal["compression", "bending"]
 Side = Literal["front", "rear"]
@@ -236,9 +237,15 @@ class ChitAssembly:
 
 def package_geometry_hash(pkg: PackageSpec) -> str:
     """패키지 형상 해시. material_model(재료 모드)은 넣지 않는다 — material.k만 바꾸기 때문.
-    imported(단계 9)는 원본 sha·연결·장착면·배치·파생 치수(계약 stage9 §1.3-4). layered 식은 바이트 그대로."""
+    imported(단계 9)는 원본 sha·연결·장착면·배치·파생 치수(계약 stage9 §1.3-4). layered 식은 바이트 그대로.
+    테이프 시편(단계 27 T2-1)은 시편 치수·종류·재료 이름이다(파생 층은 넣지 않는다)."""
+    c = pkg.tape
+    if is_tape(pkg) and c is not None:
+        return content_hash({"kind": "tape", "tape": {
+            "kind": c.kind, "arm_material": c.arm_material, "tape_material": c.tape_material,
+            **{name: float(getattr(c, name)) for name, _label in COUPON_SIZES}}})
     imp = pkg.imported
-    if pkg.kind == "imported" and imp is not None:
+    if is_imported(pkg) and imp is not None:
         return content_hash({
             "kind": "imported", "source_sha256": imp.source_sha256, "links": imp.links, "mount": imp.mount,
             "mount_tol_mm": float(imp.mount_tol_mm), "placement": imp.placement,

@@ -218,7 +218,7 @@ class _Builder(_Backend):
         d = self._new_draft(rid, pkg, load, side, edit, note)
         d = replace(d, chit=normalized_friction(d.chit))
         self.ps._files.write_json_atomic(f"test_recipes/{rid}/draft.json", d, kind="rig_recipe_draft")  # noqa: SLF001
-        self.rig._add_index(rid)          # noqa: SLF001
+        self.rig.folder.add_index(self.ps._files, rid)      # noqa: SLF001
 
     def chit_confirm(self, rid: str) -> str:
         from ap_pkg_matfit.application._codec import decode
@@ -248,7 +248,7 @@ class _Builder(_Backend):
         d = RigRecipeDraft(rid, r0.rig, pkg, normalized_friction(chit),
                            note=f"S9 파생: {r0.recipe_id}@{r0.recipe_hash[:12]} → {pkg}")
         self.ps._files.write_json_atomic(f"test_recipes/{rid}/draft.json", d, kind="rig_recipe_draft")  # noqa: SLF001
-        self.rig._add_index(rid)          # noqa: SLF001
+        self.rig.folder.add_index(self.ps._files, rid)      # noqa: SLF001
         return self.chit_confirm(rid)
 
     def bend_confirm(self, rid: str, case_ids: Sequence[str], package: str) -> str:

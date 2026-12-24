@@ -78,13 +78,13 @@ def instructions(session: AgentSession, project_folder: str | None, tool_count: 
         "project_overview. 실행 확인: run_list → run_status·run_wait → result_run_digest → result_stage_digest·"
         "result_case_digest·result_diagnose.",
         "새 프로젝트: project_create(템플릿·폴더·솔버 실행 설정) → project_overview. 설정·실행 흐름: package_get·"
-        "recipe_library_list → recipe_library_load(표준 시험 레시피가 있으면) → combo_status → combo_confirm → "
-        "data_import·case_set(하중. 하중 케이스가 없으면 사람이 GUI에서 만든다 — request_human_action) → "
+        "recipe_library_list → recipe_library_load(표준 시험 레시피가 있으면) → method_get·method_patch(지그 값을 고칠 때만) → "
+        "combo_status → combo_confirm → case_add(하중 케이스가 없으면) → data_import·case_set(하중) → "
         "fit_key_options·bounds_set → plan_draft → plan_validate → run_submit → run_wait → result_run_digest → "
         "result_export.",
         "Standard test recipes: recipe_library_list → recipe_library_load → combo_confirm. Loading does not create "
-        "load cases: if there are none, ask the human to make them in the GUI (request_human_action); if there are, "
-        "set loads with case_set.",
+        "load cases: if there are none, make them with case_add, then set loads with case_set. Fixture dimensions: "
+        "read with method_get, change with method_patch, then combo_confirm again.",
         "쓰기 흐름: 쓰기 도구 앞에 project_overview(또는 다른 도구 결과)의 manifest_hash(프로젝트 상태 확인값)를 읽고 쓰기 "
         "도구에 expected_manifest_hash로 넘긴다. 결과의 manifest_hash가 다음 쓰기의 기대값이다. CONFLICT(그사이 GUI 등에서 "
         "프로젝트가 바뀜)면 project_overview를 다시 불러 바뀐 내용을 확인한 뒤 새 값으로 다시 시도한다. "
@@ -135,7 +135,8 @@ def instructions(session: AgentSession, project_folder: str | None, tool_count: 
         "결과 플래그 표현: PLATEAU 개선 정체 · NOT_CONVERGED 미수렴(시도 횟수 늘리기 검토) · AT_BOUND:<변수> 최적값이 탐색 "
         "범위 끝에 있음 · SEARCH_STOPPED 첫 해석 오차가 커서 탐색 중단(입력 확인) · CURVE_TRUNCATED 해석 곡선이 시험보다 "
         "짧음 · POST_PEAK_MISMATCH 피크 뒤 곡선 불일치 · FAILURE_MISMATCH 파손 여부 불일치 · METRIC_NOT_EVALUATED 지표를 "
-        "계산하지 못함 · TIME_SHIFT_LARGE 시작점 맞춤 이동량이 큼 · JOB_FAILURES:<코드>=n 해석 실패 n건 · FLAT_KEY_EST "
+        "계산하지 못함 · TIME_SHIFT_LARGE 시작점 맞춤 이동량이 큼 · KINETIC_ENERGY_HIGH 하중이 너무 빨라 정적 결과로 "
+        "보기 어려움(테이프, 종료 시간 늘리기) · JOB_FAILURES:<코드>=n 해석 실패 n건 · FLAT_KEY_EST "
         "영향이 거의 없어 보이는 변수(추정) · CORRELATED_KEYS_EST 효과가 겹쳐 보이는 변수 쌍(추정) · RANK_INVERSIONS=n "
         "검증 순위 뒤바뀜 n건 · LOCK_PENDING 결과 확정 대기 · PLAUSIBILITY_CAUTION·AT_PHYSICAL_LIMIT·"
         "PLAUSIBILITY_UNPHYSICAL·PLAUSIBILITY_UNCLASSIFIED 물리 타당성 주의·물리 한계에 닿음·물리적으로 불가능·종류 미지정 "

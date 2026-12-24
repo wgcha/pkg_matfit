@@ -62,6 +62,14 @@ def _break_hardlink(p: Path) -> None:
 class LocalProjectFiles:  # ProjectFiles
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
+        self._written: dict[str, str] = {}      # 이 프로그램이 마지막으로 쓴 파일의 해시(`last_written`)
+
+    def last_written(self, rel: str) -> str | None:
+        """이 객체가 `rel`에 마지막으로 쓴 내용의 SHA-256(폴더째 지웠으면 "", 쓴 적이 없으면 None). 파일이 달라졌을 때 이 창이
+        바꾼 것인지 다른 프로그램이 바꾼 것인지 가린다. 양이 많은 실행 결과(`runs/`)는 적지 않는다."""
+        key = str(PurePosixPath(rel))
+        return next((self._written[k] for k in (key, *(f"{p}/" for p in PurePosixPath(key).parents)) if k in self._written),
+                    None)
 
     def _abs(self, rel: str) -> Path:
         p = PurePosixPath(rel)
@@ -82,6 +90,8 @@ class LocalProjectFiles:  # ProjectFiles
                 os.fsync(f.fileno())
             if sha256_bytes(tmp.read_bytes()) != sha:
                 raise MatfitError(ErrorCode.HASH_MISMATCH, f"임시 파일이 기록과 다릅니다: {rel}")
+            if not rel.startswith("runs/"):             # 바꾸기 전에 적는다: 바뀐 파일을 본 쪽이 늘 이 기록을 찾게
+                self._written[str(PurePosixPath(rel))] = sha
             os.replace(tmp, target)
         finally:
             if tmp.exists():
@@ -128,6 +138,10 @@ class LocalProjectFiles:  # ProjectFiles
         if (root not in base.parents or _is_link(target) or not target.is_dir() or real == base
                 or real.parent != base or real.name != target.name):
             raise MatfitError(ErrorCode.INVALID_INPUT, f"{within} 안의 폴더가 아니어서 지우지 않는다: {rel_dir}")
+        gone = f"{PurePosixPath(rel_dir)}/"
+        for key in [k for k in list(self._written) if k.startswith(gone)]:
+            self._written.pop(key, None)
+        self._written[gone] = ""
         shutil.rmtree(real)
         return True
 

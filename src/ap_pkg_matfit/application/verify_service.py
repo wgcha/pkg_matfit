@@ -16,6 +16,7 @@ import numpy as np
 
 from ap_pkg_matfit.domain.curves import AxisKind
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_tape, package_test_issue
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -190,12 +191,13 @@ class VerifyService:
     # -------------------------------------------------------------- 설정
 
     def load_study(self) -> VerifyStudy:
-        """저장 설정. 없으면 기본값: 설계안 1개(`base`, "기본", 첫 PKG) × 시험 레시피 연결 종류가 있는 케이스 전부."""
+        """저장 설정. 없으면 기본값: 설계안 1개(`base`, "기본", 첫 PKG) × 시험 레시피 연결 종류가 있는 케이스 전부. 테이프
+        시편과 그 케이스는 가상검증에 쓰지 않아 뺀다."""
         if self._files.exists(STUDY_FILE):
             return decode(VerifyStudy, self._files.read_json(STUDY_FILE))  # type: ignore[no-any-return]
         project = self._projects.load()
-        pkg = project.packages[0].package_id if project.packages else ""
-        cases = tuple(c.case_id for c in project.cases if link_for(c) is not None)
+        pkg = next((p.package_id for p in project.packages if not is_tape(p)), "")
+        cases = tuple(c.case_id for c in project.cases if link_for(c) is not None and c.test_id not in TAPE_TESTS)
         return VerifyStudy(variants=(VerifyVariant("base", "기본", pkg),), case_ids=cases)
 
     def check(self, study: VerifyStudy) -> tuple[Issue, ...]:
@@ -217,6 +219,10 @@ class VerifyService:
                 if o.material not in mats:
                     out.append(Issue(ErrorCode.INVALID_INPUT, f"variants.{v.variant_id}.overrides.{o.material}",
                                      f"재료 이름 {o.material}가 PKG {pkg.package_id}에 없다"))
+            if is_tape(pkg):            # 가져온 모델은 지금처럼 맞지 않는 칸만 뺀다(조합 검사)
+                cases = (project.case(cid) for cid in study.case_ids)
+                unfit = dict.fromkeys(package_test_issue(pkg, c.test_id) for c in cases if c is not None)
+                out += [Issue(i.code, f"variants.{v.variant_id}.package_id", i.message) for i in unfit if i is not None]
         for cid in study.case_ids:
             if project.case(cid) is None:
                 nf("case_ids", f"알 수 없는 케이스: {cid}")

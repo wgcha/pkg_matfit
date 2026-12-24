@@ -242,7 +242,7 @@ def metric_values(curve: CurveSeries, cell: VerifyCellPlan, flexure: object
     out: list[tuple[str, float | None]] = []
     for m in cell.metrics:
         try:
-            val = feature_value(m, summary, impact)
+            val = feature_value(m, summary, impact, curve)
         except MatfitError:
             val = None
         out.append((m, None if val is None else float(val)))

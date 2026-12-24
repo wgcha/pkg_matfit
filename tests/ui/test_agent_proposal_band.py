@@ -188,7 +188,7 @@ def test_reclassify_of_human_classified_material_is_off_and_asks_to_confirm(make
         assert not dlg.applied
         dlg.set_checked("emc", True)
         text = dlg.confirm.text()
-        assert dlg.confirm.isVisibleTo(dlg) and text.startswith(f"emc: {RECLASS_TEXT}: 사람이 정한 분류 '언더필'")
+        assert dlg.confirm.isVisibleTo(dlg) and text.startswith(f"emc: {RECLASS_TEXT}: 사람이 정한 재료 종류 '언더필'")
         assert "물리 타당성 가드가 느슨해집니다" in text and "static_e [2150 ~ 32000] → [5500 ~ 60000]" in text
         dlg.set_checked("emc", False)
         assert not dlg.confirm.isVisibleTo(dlg)

@@ -1,0 +1,288 @@
+"""시편 설계 탭 테이프 쪽의 [초기값 추정](계약 stage27c-tape-tab §6.3): 등록한 하중–변위 데이터로 테이프 재료의 시작값을 찾아
+재료 표에 저장 전 값으로 넣는다.
+
+- 단추는 재료 표(`MaterialTable`)가 갖는다. 추정할 수 없으면 꺼 두고 이유를 말풍선에 보인다.
+- 창은 바로 열리고 계산은 배경에서 한다(케이스마다 2~8초). 도중에 닫으면 결과를 버린다. 다시 열면 끝난 케이스는 바로 나온다.
+- 정하기 어려운 계수와, 정할 수 있어도 변위 오차에 약한 강성은 체크를 꺼 둔다(`StartValue.suggested`).
+- [적용]은 체크한 줄만 넣고, 그 전에 시편·데이터가 바뀌었으면 넣지 않고 알린다.
+- 사람이 정한 탐색 범위는 바꾸지 않는다. 추정값이 그 밖이면 알린다.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from PySide6.QtCore import QObject, Qt
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QLabel, QProgressBar, QPushButton, QScrollArea,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
+
+from ap_pkg_matfit.application.tape_fit import FitCase, StartValue, TapeEstimate, TapeFit, mode_law, tape_fit_for
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
+from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui._tasks import start_task
+from ap_pkg_matfit.ui.pages.coupon_editor import CouponEditor
+from ap_pkg_matfit.ui.pages.material_table import MaterialTable, column_head
+from ap_pkg_matfit.ui.view_models import describe_error
+
+COLUMNS = ("", "계수", "지금 값", "추정값", "케이스별 추정값", "정할 수 있음")
+C_CHECK, C_NAME, C_NOW, C_NEW, C_CASES, C_FIT = range(len(COLUMNS))
+ROW_HEIGHT = 30
+HEAD_TEXT = ("시험 데이터의 하중–변위 곡선에 맞는 테이프 재료의 시작값입니다. 체크한 줄만 [적용]하면 재료 표에 들어가고 [시편 저장] 때 "
+             "저장됩니다.")
+MEASURE_TEXT = ("변위는 하중점에서 잰 값이어야 합니다. 시험 장비가 휜 양이나 영점 오차가 섞이면 곡선은 잘 맞아도 강성과 강도가 실제보다 "
+                "작게 나옵니다.")
+FIT_TEXT = {"yes": "예", "caution": "주의", "no": "어려움"}
+CHANGED = "그사이 시편이나 데이터가 바뀌어 이 추정값을 넣지 않았습니다. 창을 닫고 [초기값 추정]을 다시 누르세요."
+RANGE_HINT = " — 적용하면 탐색 범위 표에서 범위를 고쳐야 저장할 수 있습니다"
+
+
+def _plain(e: Exception) -> str:
+    """값·데이터의 문제는 이유만, 그 밖의 오류는 종류까지."""
+    return e.message if isinstance(e, MatfitError) else describe_error(e)
+
+
+def _digits(v: float) -> float:
+    """유효 숫자 네 자리(추정 오차보다 충분히 촘촘하다). 표에 보이는 값과 저장되는 값이 같다."""
+    return float(f"{v:.4g}")
+
+
+class TapeEstimateDialog(QDialog):
+    """추정값 표와 메모. `show_result`가 오기 전에는 계산 중 표시만 보인다. `selected()` = 체크한 줄."""
+
+    def __init__(self, cases: Sequence[str], now: Mapping[str, float], problem: Callable[[str, float], str],
+                 law_issue: Callable[[Mapping[str, float]], str], still_valid: Callable[[], bool],
+                 parent: QWidget | None = None) -> None:
+        """now = 재료 표의 지금 값, problem(키, 값) = 저장을 막을 범위 문제, law_issue(바꿀 값) = 함께 쓸 수 없는 값이면 이유,
+        still_valid() = 계산을 시작한 뒤 시편·데이터가 그대로인가."""
+        super().__init__(parent)
+        self.setWindowTitle("초기값 추정")
+        self.resize(900, 480)                  # 1280×720 창 안에 들어가는 크기
+        self.applied = False
+        self._now, self._problem, self._law_issue, self._still_valid = dict(now), problem, law_issue, still_valid
+        self._rows: tuple[StartValue, ...] = ()
+        self._notes: list[str] = []
+        head = QLabel(HEAD_TEXT)
+        head.setWordWrap(True)
+        self.busy = QProgressBar()
+        self.busy.setRange(0, 0)
+        self.busy.setTextVisible(False)
+        self.status = QLabel(f"케이스 {', '.join(cases)}의 데이터를 계산하고 있습니다. 케이스마다 보통 2~8초 걸립니다.")
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.PlainText)
+        self.table = theme.Table(list(COLUMNS), "계산이 끝나면 추정값이 나옵니다.", max_widths={C_CASES: 260})
+        self.table.horizontalHeaderItem(C_CHECK).setToolTip("체크한 줄만 재료 표에 넣습니다.")
+        self.table.horizontalHeaderItem(C_NEW).setToolTip("케이스가 여럿이면 케이스별 추정값의 기하 평균입니다.")
+        self.table.horizontalHeaderItem(C_FIT).setToolTip(
+            "이 시험 곡선으로 값을 정할 수 있는가.\n주의 = 정할 수 있지만 변위가 조금만 틀려도 크게 달라지는 값입니다. 변위를 하중점에서 "
+            "쟀는지 확인하고 쓰세요. 강성은 최적화에서 고쳐지지 않으므로 처음에는 체크를 꺼 둡니다.\n어려움 = 다른 자료의 값을 쓰는 편이 "
+            "낫습니다.")
+        self.table.setColumnHidden(C_CASES, len(cases) < 2)
+        self.table.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
+        self._fit_height(3)                    # 시편 하나의 값은 셋이다. 나머지 자리는 메모가 쓴다
+        self.measure = QLabel(MEASURE_TEXT)    # 계산 결과와 상관없이 늘 보인다: 곡선만으로는 변위 오차를 알아낼 수 없다
+        self.measure.setWordWrap(True)
+        self.notes = QLabel("")
+        self.notes.setWordWrap(True)
+        self.notes.setTextFormat(Qt.PlainText)
+        self.notes.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.notes_area = QScrollArea()
+        self.notes_area.setWidgetResizable(True)
+        self.notes_area.setFrameShape(QFrame.NoFrame)
+        self.notes_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.notes_area.setWidget(self.notes)
+        self.warn = QLabel("")                 # 체크한 줄에 따라 바뀌는 경고(탐색 범위 밖, 함께 쓸 수 없는 값)와 적용 거절
+        self.warn.setWordWrap(True)
+        self.warn.setTextFormat(Qt.PlainText)
+        theme.set_tone(self.warn, "warning")
+        self.warn.setVisible(False)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.apply_btn: QPushButton = self.buttons.button(QDialogButtonBox.Ok)
+        self.apply_btn.setText("적용")
+        self.apply_btn.setEnabled(False)
+        theme.set_role("primary", self.apply_btn)
+        self.buttons.button(QDialogButtonBox.Cancel).setText("닫기")
+        self.buttons.accepted.connect(self.apply)
+        self.buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(8)
+        lay.addWidget(head)
+        lay.addWidget(self.busy)
+        lay.addWidget(self.status)
+        lay.addWidget(self.table)
+        lay.addWidget(self.measure)
+        lay.addWidget(self.notes_area, 1)
+        lay.addWidget(self.warn)
+        lay.addWidget(self.buttons)
+        self.table.itemChanged.connect(lambda _it: self._sync())
+
+    def _fit_height(self, rows: int) -> None:
+        self.table.setFixedHeight(self.table.horizontalHeader().sizeHint().height() + max(rows, 3) * ROW_HEIGHT + 6)
+
+    def show_result(self, result: TapeEstimate) -> None:
+        self.busy.setVisible(False)
+        self._rows = result.values
+        self.status.setText("추정하지 못한 케이스 — " + " / ".join(result.failed) if result.failed else "")
+        theme.set_tone(self.status, "danger")
+        self.status.setVisible(bool(result.failed))
+        self.table.placeholder = "추정값이 없습니다."
+        self.table.blockSignals(True)
+        try:
+            self.table.setRowCount(len(self._rows))
+            self._fit_height(len(self._rows))
+            for r, v in enumerate(self._rows):
+                now, why = self._now.get(v.key), v.reason or v.caution
+                cells = ("", column_head(v.key.partition(".")[2]), "비어 있음" if now is None else f"{now:g}",
+                         f"{_digits(v.value):g}", " · ".join(f"{cid} {_digits(x):g}" for cid, x in v.by_case),
+                         f"{FIT_TEXT[v.level]} — {why}" if why else FIT_TEXT[v.level])
+                for c, text in enumerate(cells):
+                    it = QTableWidgetItem(text)
+                    it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    it.setToolTip(text if c in (C_CASES, C_FIT) else "")
+                    if c in (C_NOW, C_NEW):
+                        it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    if c == C_CHECK:
+                        it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                        it.setCheckState(Qt.Checked if v.suggested else Qt.Unchecked)
+                    if c == C_FIT and v.level != "yes":
+                        it.setForeground(QBrush(QColor(theme.WARNING)))
+                    self.table.setItem(r, c, it)
+        finally:
+            self.table.blockSignals(False)
+        self.notes.setText("\n".join(f"· {n}" for n in result.notes))
+        self._sync()
+
+    def show_failure(self, text: str) -> None:
+        self.busy.setVisible(False)
+        self.table.placeholder = "추정값이 없습니다."
+        self.table.viewport().update()
+        theme.set_tone(self.status, "danger")
+        self.status.setText(f"추정하지 못했습니다: {text}")
+
+    def selected(self) -> dict[str, float]:
+        """체크한 줄의 {재료 값 키: 추정값}."""
+        return {v.key: _digits(v.value) for r, v in enumerate(self._rows)
+                if self.table.item(r, C_CHECK).checkState() == Qt.Checked}
+
+    def set_checked(self, key: str, on: bool) -> None:
+        """시험·자동화용: 줄의 체크."""
+        r = next(i for i, v in enumerate(self._rows) if v.key == key)
+        self.table.item(r, C_CHECK).setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def _sync(self) -> None:
+        picked = self.selected()
+        lines = [why + RANGE_HINT for key, v in picked.items() if (why := self._problem(key, v))]
+        why = self._law_issue(picked) if picked else ""
+        if why:
+            lines.append(f"체크한 값과 표의 나머지 값을 함께 쓸 수 없습니다: {why}")
+        self.warn.setText("\n".join(f"⚠ {t}" for t in lines))
+        self.warn.setVisible(bool(lines))
+        self.apply_btn.setEnabled(bool(picked))
+
+    def apply(self) -> None:
+        if not self._still_valid():
+            self.warn.setText(f"⚠ {CHANGED}")
+            self.warn.setVisible(True)
+            self.apply_btn.setEnabled(False)
+            return
+        self.applied = True
+        self.accept()
+
+
+class TapeEstimator(QObject):
+    """재료 표의 [초기값 추정] 단추를 테이프 시편 편집기의 화면 값과 `TapeFit`에 잇는다."""
+
+    def __init__(self, fit: TapeFit, editor: CouponEditor, table: MaterialTable) -> None:
+        super().__init__(table)
+        self._fit, self._editor, self._table = fit, editor, table
+        self._dialog: TapeEstimateDialog | None = None
+        self._token = 0                        # 연 창의 번호: 닫은 창의 늦은 결과를 가려낸다
+        self.run_dialog: Callable[[TapeEstimateDialog], Any] = lambda dlg: dlg.exec()      # 시험에서 바꿔 끼운다
+        editor.checked.connect(table.refresh_estimate)      # 치수·시편을 바꾸면 단추 상태도 다시 본다
+
+    @staticmethod
+    def attach(table: MaterialTable) -> "TapeEstimator | None":
+        """같은 창의 테이프 시편 편집기를 찾아 잇는다. 편집기나 서비스가 없으면 None(단추를 보이지 않는다)."""
+        editor, at = None, table.parentWidget()
+        while editor is None and at is not None:
+            editor, at = at.findChild(CouponEditor), at.parentWidget()
+        fit = tape_fit_for(editor.app) if editor is not None else None
+        return None if fit is None or editor is None else TapeEstimator(fit, editor, table)
+
+    def _cases(self) -> tuple[FitCase, ...]:
+        package = self._editor.package()
+        if package is None or self._editor.errors:
+            raise MatfitError(ErrorCode.INVALID_INPUT, "시편의 치수와 재료 이름을 먼저 고치세요")
+        return self._fit.coupon_cases(package, self._table.values()[0])
+
+    def reason(self) -> str:
+        """지금 추정할 수 없는 이유("" = 할 수 있음)."""
+        try:
+            self._cases()
+        except Exception as e:  # noqa: BLE001 - 어떤 오류든 단추를 끄고 이유를 보인다
+            return _plain(e)
+        return ""
+
+    def open(self) -> TapeEstimateDialog | None:
+        """창을 열고 배경에서 계산한다. [적용]했으면 체크한 값을 재료 표에 넣는다."""
+        try:
+            cases = self._cases()
+        except Exception:  # noqa: BLE001 - 그사이 바뀌었다: 단추를 끄고 이유를 보인다
+            self._table.refresh_estimate()
+            return None
+        values, coupon = self._table.values()[0], self._editor.coupon()
+        dlg = TapeEstimateDialog([c.case_id for c in cases], values, self._table.start_value_problem,
+                                 lambda new: _law_issue({**values, **new}, coupon), lambda: self._same(cases), self._table)
+        self._token += 1
+        self._dialog, token = dlg, self._token
+
+        def work() -> object:
+            try:
+                return token, self._fit.estimate(cases, lambda: self._left(token)), ""
+            except Exception as e:  # noqa: BLE001 - 이유를 창에 보인다
+                return token, None, _plain(e)
+        start_task(work, self._table, self._finished, self._crashed)
+        try:
+            self.run_dialog(dlg)
+        finally:
+            self._dialog = None                # 배경 계산은 남은 케이스를 건너뛴다(`_left`)
+            dlg.deleteLater()
+        if dlg.applied:
+            n = self._table.apply_estimate(dlg.selected())
+            self._editor.tell(f"추정한 시작값 {n}개를 재료 표에 넣었습니다. [시편 저장]을 누르면 저장됩니다.", "warning")
+        return dlg
+
+    def _left(self, token: int) -> bool:
+        """그 번호의 창을 닫았는가. 배경 스레드도 이것을 보고 멈춘다: 값은 화면 스레드만 바꾸고 여기서는 읽기만 한다."""
+        return self._dialog is None or token != self._token
+
+    def _same(self, cases: tuple[FitCase, ...]) -> bool:
+        try:
+            return self._cases() == cases
+        except Exception:  # noqa: BLE001 - 시편이나 데이터가 없어졌다
+            return False
+
+    def _finished(self, payload: Any) -> None:
+        token, result, error = payload
+        if self._left(token):                                 # 닫은 창의 결과
+            return
+        if result is None:
+            self._dialog.show_failure(error)
+        else:
+            self._dialog.show_result(result)
+
+    def _crashed(self, exc: object) -> None:
+        if self._dialog is not None:
+            self._dialog.show_failure(str(exc))
+
+
+def _law_issue(values: Mapping[str, float], coupon: TapeCoupon) -> str:
+    """이 시편의 테이프 두께에서 법칙이 성립하지 않으면 이유. 아직 비어 있는 값이 있으면 ""(4번 검사가 알린다)."""
+    try:
+        return mode_law(values, coupon).issue(float(coupon.tape_thickness_mm))
+    except MatfitError:
+        return ""
+
+
+__all__ = ["CHANGED", "COLUMNS", "TapeEstimateDialog", "TapeEstimator"]

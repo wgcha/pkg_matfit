@@ -65,7 +65,7 @@ FIXES: dict[str, tuple[str | None, str | None, str]] = {
     "shared_interface_nodes": ("pkg", None, "층 경계 절점이 맞지 않습니다 — PKG 층 접합 설정을 확인하세요."),
     "unique_ids": (None, None, "ID가 겹치거나 없는 절점을 가리킵니다 — 진행 로그를 확인하세요."),
     "unit_system": (None, None, "단위계가 맞지 않습니다 — 1. 환경의 솔버 실행 설정의 단위계를 확인하세요."),
-    "tied_interface": ("pkg", None, "블록 사이 TIED 면이 맞지 않습니다 — PKG 탭 블록 크기·dx·dy 확인"),
+    "tied_interface": ("pkg", None, "블록 사이 TIED 면이 맞지 않습니다 — 시편 설계 탭 블록 크기·dx·dy 확인"),
     "min_inplane_size": ("conditions", None, "블록 엣지와 지그 선이 가까워 얇은 요소 — PKG dx·dy 또는 스팬 이동 조정"),
 }
 # 미리보기 제출 뒤 보이는 컴파일 경고: 경로에 이 글이 든 것(블록 PKG 보 이론 근사, 가압선이 블록 모서리에 걸림)
@@ -329,7 +329,7 @@ class JigTestPanel(TestPanelFrame):
         self.model_combo.setVisible(True)
         self.model_combo.setToolTip("미리보기한 케이스(모델)를 고릅니다.")
         self.issue_clear_btn.setVisible(False)          # 굽힘 미리보기는 3D 위치 강조가 없다
-        self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(위치 조건·지그·치수 또는 PKG 탭)으로 이동합니다.")
+        self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(위치 조건·지그·치수 또는 시편 설계 탭)으로 이동합니다.")
 
         # ---------------------------------------------------------- 변수 도식(굽힘 지그만, 위치 조건·지그·치수 탭 아래)
         self._jig_defaults = getattr(app.project_service, "jig_defaults", None)
@@ -383,6 +383,10 @@ class JigTestPanel(TestPanelFrame):
         self.load_save_btn.setEnabled(False)
         self.refresh_steps()
         self._refresh_diagram()
+
+    def sync_loads(self) -> None:
+        """다른 탭이 케이스 하중을 다시 계산해 저장했다: 하중 표만 다시 읽는다(고치고 있는 칸의 글은 그대로 둔다)."""
+        self.jig_editor.sync_cases(self._app.project_service.load().cases)
 
     def package_saved(self) -> tuple[str, ...]:
         self.refresh_steps()

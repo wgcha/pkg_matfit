@@ -44,7 +44,9 @@ StatusState = Literal["none", "same", "changed", "unknown"]
 CONFIRMED = "확정"                                   # recipe_combos.COMBO_STATES의 확정 상태
 
 NOT_LOADED = "라이브러리에서 불러온 시험 레시피가 아닙니다"
-NOT_CONFIRMED = "PKG별 확정이 없습니다. 먼저 [시험 레시피 확정]으로 확정하세요"
+NOT_CONFIRMED = "{subject}별 확정이 없습니다. 먼저 [시험 레시피 확정]으로 확정하세요"
+NOT_ALL_CONFIRMED = ("확정하지 않은 {subject}이 있습니다: {targets}. {subject}마다 쓰는 값이 달라 대상 {subject}을 모두 확정해야 "
+                     "등록할 수 있습니다")
 # 원본이 바뀌어도 조합은 확정 상태라 [시험 레시피 확정]이 꺼져 있고 [복사]는 저장 검사에 걸린다. 값을 고쳐 저장하면 지금
 # 원본의 설정으로 저장되어 재확정 필요가 된다(시험기를 쓰는 패널의 저장 규칙)
 SOURCE_CHANGED = ("시험기 {rig}의 원본이 확정 뒤 바뀌었습니다. 시험기 설정을 확인하고, 값을 하나 바꿔 [미리보기]를 누른 다음 "
@@ -501,8 +503,11 @@ class RecipeLibraryService:
     def _register_block(self, k: RecipeLibraryKind, svc: Any, method: Any) -> MatfitError | None:
         """이 저장본을 등록할 수 없는 사유(등록할 수 있으면 None). 확정 뒤 값·시험기 설정·PKG가 바뀌었으면 조합이 확정이
         아니므로 따로 보지 않는다. 시험기 원본(.k)이 바뀐 것은 조합 상태에 나오지 않아 `_with_global_rig`가 본다."""
-        if not any(_is_confirmed(svc, method, p) for p in method.applies_to):
-            return _error(ErrorCode.INVALID_STATE, NOT_CONFIRMED)
+        left = [p for p in method.applies_to if not _is_confirmed(svc, method, p)]
+        if len(left) == len(method.applies_to):
+            return _error(ErrorCode.INVALID_STATE, NOT_CONFIRMED.format(subject=k.subject))
+        if left and k.confirm_all:
+            return _error(ErrorCode.INVALID_STATE, NOT_ALL_CONFIRMED.format(subject=k.subject, targets=", ".join(left)))
         try:
             self._with_global_rig(k, method)
         except MatfitError as e:

@@ -12,19 +12,20 @@ from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.chit_spec import RigMethod
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import PackageSpec, package_test_issue
 from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.recipe_library import flatten
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
-from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC, TEST_KINDS
 
 from ._codec import decode
 from .bend_recipes import BEND_LINK, BendMethod, BendRecipeService
 from .recipe_links import side_name
 from .rig_recipes import RIG_LINK, RigRecipeService
+from .tape_recipes import TAPE_LINK, TapeMethod
 
 if TYPE_CHECKING:
-    from ap_pkg_matfit.domain.geometry import PackageSpec
     from ap_pkg_matfit.domain.rig import RigConfig
 
 MESH_HASH_KEY = "mesh_spec_hash"
@@ -53,6 +54,7 @@ class RecipeLibraryKind:
     kind: str = ""                                  # TestKind.recipe_link 값
     method_type: type
     subject: str = "PKG"                            # 화면 글의 대상 이름(테이프는 "시편")
+    confirm_all: bool = False                       # 대상마다 방법의 일부 값만 쓴다: 모든 대상을 확정해야 등록할 수 있다
     skip: tuple[str, ...] = ("method_id", "applies_to", "library_ref", "note")      # 라이브러리에 넣지 않는 칸
     hidden: tuple[str, ...] = ()                    # body에는 넣지만 값 비교·표시에서 빼는 경로
 
@@ -112,11 +114,12 @@ class RecipeLibraryKind:
 
     # -------------------------------------------------------------- 대상(PKG·시편)·외부 설정
 
-    def supports(self, package: "PackageSpec") -> bool:
-        """이 종류의 시험을 적용할 수 있는 대상인가(새 종류의 시편이 자동으로 섞이지 않게 아는 것만 True)."""
-        raise NotImplementedError
+    def supports(self, package: PackageSpec) -> bool:
+        """이 종류의 시험을 적용할 수 있는 대상인가."""
+        return any(package_test_issue(package, k.test_id) is None for k in TEST_KINDS.all()
+                   if k.recipe_link == self.kind)
 
-    def package_issues(self, service: Any, method: Any, package: "PackageSpec") -> tuple[Issue, ...]:
+    def package_issues(self, service: Any, method: Any, package: PackageSpec) -> tuple[Issue, ...]:
         """저장하지 않은 방법 × 대상 치수 검사(메쉬 없이, 쓰기 없음)."""
         return tuple(service.package_issues(method, package))
 
@@ -139,9 +142,6 @@ class BendLibraryKind(RecipeLibraryKind):
         kind = TEST_KINDS.get(method.test_id)
         sides = dict.fromkeys(side_name(c.orientation) for c in method.conditions)
         return kind.label if kind is not None else method.test_id, "·".join(sides)
-
-    def supports(self, package: "PackageSpec") -> bool:
-        return package.kind == "layered"
 
     def context(self, service: BendRecipeService, method: BendMethod) -> dict[str, str]:
         return {MESH_HASH_KEY: service.mesh_hash(method.mesh_id)}
@@ -190,8 +190,17 @@ class RigLibraryKind(RecipeLibraryKind):
     def with_rigs(self, service: RigRecipeService, rigs: Any) -> RigRecipeService:
         return service.with_rigs(rigs)
 
-    def supports(self, package: "PackageSpec") -> bool:
-        return package.kind in ("layered", "imported")
+
+class TapeLibraryKind(RecipeLibraryKind):
+    """테이프 정적 시험 레시피 `TapeMethod`: DCB·ENF 지그, 마찰, 메쉬. 시험기와 방향이 없다. 시편 치수는 프로젝트의 시편이 갖는다."""
+
+    kind = TAPE_LINK.kind
+    method_type = TapeMethod
+    subject = TAPE_LINK.noun
+    confirm_all = True                              # DCB 확정은 ENF 지그 값을 보지 않는다
+
+    def summary(self, method: TapeMethod) -> tuple[str, str]:
+        return TAPE_STATIC.label, ""
 
 
 def _unknown_fields(data: object, value: object, path: str = "") -> Iterator[str]:
@@ -238,8 +247,8 @@ class RecipeLibraryKinds:
         return tuple(self._kinds.values())
 
 
-RECIPE_LIBRARY_KINDS = RecipeLibraryKinds((BendLibraryKind(), RigLibraryKind()))
+RECIPE_LIBRARY_KINDS = RecipeLibraryKinds((BendLibraryKind(), RigLibraryKind(), TapeLibraryKind()))
 
 
-__all__ = ["RecipeLibraryKind", "BendLibraryKind", "RigLibraryKind", "RecipeLibraryKinds", "RECIPE_LIBRARY_KINDS",
-           "missing_rig_error", "unfit_rig_error", "MESH_HASH_KEY", "LOAD_TEXTS"]
+__all__ = ["RecipeLibraryKind", "BendLibraryKind", "RigLibraryKind", "TapeLibraryKind", "RecipeLibraryKinds",
+           "RECIPE_LIBRARY_KINDS", "missing_rig_error", "unfit_rig_error", "MESH_HASH_KEY", "LOAD_TEXTS"]

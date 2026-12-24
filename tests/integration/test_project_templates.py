@@ -17,6 +17,7 @@ def test_template_ids_and_listing():
     tpls = pt.list_templates()
     assert tuple(t.template_id for t in tpls) == pt.TEMPLATE_IDS
     assert all(t.recipe_yaml and t.package.layers for t in tpls)
+    assert [t.template_id for t in tpls if t.packages or t.curves or t.profile] == ["tape_static"]
     # CHIT 템플릿만 예시 케이스가 없다(사용자가 만든 조건만 케이스)
     assert [t.template_id for t in tpls if not t.cases] == ["chit_impact"]
 
@@ -34,7 +35,7 @@ def test_create_each_template(tmp_path, template_id):
     assert (root / "project.json").is_file() and (root / "recipes" / f"{template_id}.yaml").is_file()
     loaded = app.project_service.load()
     assert loaded == m and loaded.default_profile == "mock_test"
-    assert all(c.dataset_id is None for c in loaded.cases)
+    assert all((c.dataset_id is not None) == (template_id == "tape_static") for c in loaded.cases)   # 테이프만 예시 데이터
     assert not any(c.test_id == "impact.compact@1" for c in loaded.cases)   # 12-14: 간이 소형 충격은 템플릿에서 뺐다
     assert json.loads((root / "project.json").read_bytes())["project_id"] == "demo"
     recipe = YamlJsonRecipeReader(LocalProjectFiles(root)).read(f"recipes/{template_id}.yaml")[0]

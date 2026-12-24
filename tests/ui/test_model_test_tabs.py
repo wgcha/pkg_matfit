@@ -28,12 +28,13 @@ def test_infer_tests_from_cases_and_recipes(tmp_path):
     empty = type(m).__new__(type(m))
     object.__setattr__(empty, "cases", ())
     object.__setattr__(empty, "enabled_tests", ())
-    assert infer_tests(empty) == ("bending", "impact")      # 알 수 없는(빈) 프로젝트는 전부 보인다
+    assert infer_tests(empty) == ("bending", "impact", "tape")      # 알 수 없는(빈) 프로젝트는 전부 보인다
 
 
 def test_template_decides_visible_tabs(tmp_path):
     expect = {"standard_2stage": ("bending", "impact"), "bending_3point": ("bending",),
-              "chit_impact": ("impact",)}
+              "chit_impact": ("impact",), "tape_static": ("tape",)}
+    assert set(expect) == set(pt.TEMPLATE_IDS)
     for tid, tests in expect.items():
         assert _app(tmp_path, tid).project_service.project_tests() == tests, tid
 
@@ -41,16 +42,27 @@ def test_template_decides_visible_tabs(tmp_path):
 def test_bending_project_hides_impact_and_plus_enables_it(tmp_path, make_window):
     app = _app(tmp_path, "bending_3point")
     page = make_window(app).pages["model"]
-    assert _visible(page) == ["PKG", "3점굽힘"]
+    assert _visible(page) == ["시편 설계", "3점굽힘"]
     assert page.test_tabs.button.isVisibleTo(page)
-    assert [a.text() for a in page.test_tabs.menu.actions()] == ["소형충격"]
+    assert [a.text() for a in page.test_tabs.menu.actions()] == ["소형충격", "테이프 정적"]
     page.test_tabs.menu.actions()[0].trigger()
-    assert _visible(page) == ["PKG", "3점굽힘", "소형충격"]
+    assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격"]
     assert page.sub_tabs.currentIndex() == page.impact_tab_index
-    assert not page.test_tabs.button.isVisibleTo(page)       # 더 켤 시험이 없으면 버튼도 숨김
     assert app.project_service.load().enabled_tests == ("impact",)
     page.reload_project()                                    # 다시 읽어도 유지
-    assert _visible(page) == ["PKG", "3점굽힘", "소형충격"]
+    assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격"]
+    page.test_tabs.menu.actions()[0].trigger()
+    assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격", "테이프 정적"]
+    assert not page.test_tabs.button.isVisibleTo(page)       # 더 켤 시험이 없으면 버튼도 숨김
+
+
+def test_tape_template_opens_with_its_own_tab(tmp_path, make_window):
+    win = make_window(_app(tmp_path, "tape_static"))
+    page = win.pages["model"]
+    assert _visible(page) == ["시편 설계", "테이프 정적"]
+    page.sub_tabs.setCurrentIndex(next(i for i in range(page.sub_tabs.count()) if page.sub_tabs.tabText(i) == "테이프 정적"))
+    for key in win.pages:                                    # 모든 화면이 테이프뿐인 프로젝트를 읽는다
+        getattr(win.pages[key], "reload_project", lambda: None)()
 
 
 def test_old_project_without_field_keeps_its_tests(tmp_path, make_window, project):
@@ -59,7 +71,7 @@ def test_old_project_without_field_keeps_its_tests(tmp_path, make_window, projec
     raw = json.loads((app.project_service._files.root / "project.json").read_text(encoding="utf-8"))
     assert "enabled_tests" not in raw
     page = make_window(app).pages["model"]
-    assert set(_visible(page)) >= {"PKG"} and len(_visible(page)) >= 2
+    assert set(_visible(page)) >= {"시편 설계"} and len(_visible(page)) >= 2
 
 
 def test_jig_default_hint_comes_from_profile(project):

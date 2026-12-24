@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import replace
 
 from ap_pkg_matfit.application.recipe_combos import ComboStatus
+from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue
+from ap_pkg_matfit.domain.geometry import tape_package
+from ap_pkg_matfit.domain.tape_coupon import default_coupon
 from ap_pkg_matfit.ui import combo_model as cm
 from tests.fixtures.combo_project import BEND_METHOD, PKG_A, PKG_B
 
@@ -32,6 +35,21 @@ def test_change_key_combines_method_and_package_geometry():
     a, b = cm.change_key(BEND_METHOD, PKG_A), cm.change_key(BEND_METHOD, PKG_B)
     assert a != b and a.split(":")[0] == b.split(":")[0]
     assert cm.change_key(BEND_METHOD, None).endswith(":")
+
+
+def test_change_key_of_a_coupon_sees_only_the_values_it_uses():
+    """ENF 지그·마찰을 고쳐도 DCB 미리보기는 '변경됨'이 아니다(반대도). 메쉬는 둘 다 쓴다."""
+    method = TapeMethod("tape_std", applies_to=("dcb", "enf"))
+    dcb, enf = (tape_package(k, default_coupon(k)) for k in ("dcb", "enf"))
+    jig = method.jig
+
+    def changed(new_jig) -> list[bool]:  # noqa: ANN001
+        new = replace(method, jig=new_jig)
+        return [cm.change_key(new, p) != cm.change_key(method, p) for p in (dcb, enf)]
+    assert changed(replace(jig, enf=replace(jig.enf, span_mm=90.0))) == [False, True]
+    assert changed(replace(jig, friction_static=0.2)) == [False, True]
+    assert changed(replace(jig, dcb=replace(jig.dcb, block_length_mm=16.0))) == [True, False]
+    assert changed(replace(jig, mesh=replace(jig.mesh, size_x_mm=2.0))) == [True, True]
 
 
 def test_preview_text_states():
@@ -104,7 +122,7 @@ def test_redo_notice_and_method_label():
     assert note.startswith("⚠ 다시 확정 필요 — bend_std--pkg_b: PKG pkg_b 형상이 바뀌었다")
     assert cm.method_label("bend_std", sts) == "bend_std · 확정 1/2"
     assert cm.method_label("bend_alt", sts) == "bend_alt · 확정 0/1"
-    assert cm.method_label("bend_new", sts) == "bend_new · 대상 PKG 없음"
+    assert cm.method_label("bend_new", sts) == "bend_new · 대상 없음"
 
 
 def test_error_lines_from_mesh_invalid_issues():

@@ -396,7 +396,7 @@ def test_draw_section_block_path_and_labels(qapp):
     assert CHECK_LABELS["min_inplane_size"] == "면내 최소 요소 폭"
     assert cm.CHECK_LABELS["tied_interface"] == "블록 TIED 면"
     assert cm.CHECK_LABELS["min_inplane_size"] == "면내 최소 요소 폭"
-    assert FIXES["tied_interface"][0] == "pkg" and "PKG 탭 블록 크기·dx·dy" in FIXES["tied_interface"][2]
+    assert FIXES["tied_interface"][0] == "pkg" and "시편 설계 탭 블록 크기·dx·dy" in FIXES["tied_interface"][2]
     assert FIXES["min_inplane_size"][0] == "conditions" and "스팬 이동" in FIXES["min_inplane_size"][2]
 
 

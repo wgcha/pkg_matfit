@@ -460,8 +460,15 @@ class TestPanelFrame(QWidget):
         self._issue_row.insertWidget(self._issue_row.count() - 1, button)
 
     # ================================================================ 표시 도우미
+    clash_text = ""                 # 저장할 때 다른 곳의 변경과 겹친 칸의 안내(다음 `say_done`에 한 번 붙인다)
+
     def say(self, text: str, tone: str = "neutral") -> None:
         say(self.message, text, tone)
+
+    def say_done(self, text: str, tone: str = "neutral") -> None:
+        """작업을 마친 글. 그 작업이 먼저 저장한 값 중 다른 곳에서도 바꾼 칸이 있었으면 한 줄로 붙인다."""
+        note, self.clash_text = self.clash_text, ""
+        self.say(f"{text}\n⚠ {note}" if note else text, "warning" if note and tone == "success" else tone)
 
     def set_busy(self, on: bool) -> None:
         self.progress.setVisible(bool(on))
@@ -821,7 +828,7 @@ def pkg_step_or_todo(ctx: PanelContext | None) -> tuple[str, ...] | None:
     try:
         return ctx.pkg_step()
     except Exception:  # noqa: BLE001 - 단계 표시는 보조
-        return (TODO, "PKG 탭에서 저장")
+        return (TODO, "시편 설계 탭에서 저장")
 
 
 __all__ = ["BADGES", "DIAGRAM_TABS", "DIAGRAM_TITLE", "FIELD_WIDTH", "CellCombo", "ElideCombo", "FitTable", "SETTLE_MS",

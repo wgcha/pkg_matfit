@@ -78,9 +78,9 @@ def _invalid(msg: str) -> MatfitError:
 def _check_arm(arm: ArmElastic) -> None:
     for what, v in (("탄성계수", arm.e_mpa), ("밀도", arm.rho)):
         if not (math.isfinite(v) and v > 0):
-            raise _invalid(f"팔 재료의 {what} 값은 0보다 커야 합니다(넣은 값 {v:g})")
+            raise _invalid(f"판 재료의 {what} 값은 0보다 커야 합니다(넣은 값 {v:g})")
     if not 0 <= arm.nu < 0.5:
-        raise _invalid(f"팔 재료의 푸아송비는 0 이상 0.5 미만이어야 합니다(넣은 값 {arm.nu:g})")
+        raise _invalid(f"판 재료의 푸아송비는 0 이상 0.5 미만이어야 합니다(넣은 값 {arm.nu:g})")
 
 
 # ---------------------------------------------------------------- 하중 시간
@@ -226,6 +226,18 @@ def _rated(m: ModeLaw) -> bool:
     return m.strength_rate > 0 or m.energy_inf is not None
 
 
+def _directions(law: CohesiveLaw) -> tuple[tuple[str, ModeLaw], ...]:
+    return ("두께 방향(모드 I)", law.mode1), ("전단 방향(모드 II)", law.mode2)
+
+
+def law_issues(asm: TapeAssembly, law: CohesiveLaw) -> tuple[Issue, ...]:
+    """이 시편의 테이프 두께에서 법칙이 성립하지 않는 방향마다 오류 하나."""
+    tape, thickness = asm.coupon.tape_material, float(asm.coupon.tape_thickness_mm)
+    return tuple(Issue(ErrorCode.INVALID_INPUT, tape, f"테이프 재료 {tape!r}의 {what} 법칙이 두께 {thickness:g} mm에서 "
+                                                      f"성립하지 않습니다: {why}")
+                 for what, mode in _directions(law) if (why := mode.issue(thickness)))
+
+
 def _warn(path: str, msg: str) -> Issue:
     return Issue(ErrorCode.INVALID_INPUT, path, msg, "warning")
 
@@ -233,7 +245,7 @@ def _warn(path: str, msg: str) -> Issue:
 def deck_issues(asm: TapeAssembly, mesh: MeshResult, arm: ArmElastic, law: CohesiveLaw | None, load: TapeLoad,
                 dt2ms: float | None = None) -> tuple[Issue, ...]:
     """덱을 쓰기 전 점검. 오류가 있으면 오류만, 없으면 경고를 낸다(1차원 계산을 한 번 해서 1초 안팎)."""
-    tape, thickness = asm.coupon.tape_material, float(asm.coupon.tape_thickness_mm)
+    tape = asm.coupon.tape_material
     errors: list[Issue] = []
 
     def bad(path: str, msg: str) -> None:
@@ -251,9 +263,8 @@ def deck_issues(asm: TapeAssembly, mesh: MeshResult, arm: ArmElastic, law: Cohes
     if law is None:
         bad(f"{tape}.mode", f"테이프 재료 {tape!r}가 점착 요소 재료가 아닙니다 — 재료 모드를 cohesive로 바꾸세요")
     else:
-        for what, mode in (("두께 방향(모드 I)", law.mode1), ("전단 방향(모드 II)", law.mode2)):
-            if why := mode.issue(thickness):
-                bad(tape, f"테이프 재료 {tape!r}의 {what} 법칙이 두께 {thickness:g} mm에서 성립하지 않습니다: {why}")
+        errors += law_issues(asm, law)
+        for what, mode in _directions(law):
             if _rated(mode):
                 bad(tape, f"테이프 재료 {tape!r}의 {what} 속도 항이 켜져 있습니다 — 정적 시험은 속도 항을 끄고 풀어야 합니다")
     if errors or law is None:
@@ -263,7 +274,7 @@ def deck_issues(asm: TapeAssembly, mesh: MeshResult, arm: ArmElastic, law: Cohes
 
 
 def _part_label(part: str) -> str:
-    known = {"arm_lower": "팔", "arm_upper": "팔", "tape": "테이프", "insert": "삽입 필름", "block_lower": "블록",
+    known = {"arm_lower": "판", "arm_upper": "판", "tape": "테이프", "insert": "삽입 필름", "block_lower": "블록",
              "block_upper": "블록"}
     return known.get(part, "롤러")
 
@@ -281,13 +292,13 @@ def _fewer_steps(asm: TapeAssembly, mesh: MeshResult, est: StepEstimate, load: T
         x, y, z = np.ptp(xyz, axis=1).min(axis=0).tolist()
         if z <= min(x, y):
             if spec.arm_elements > ARM_ELEMENTS_RANGE[0]:
-                out.append(f"팔 두께 방향 요소를 {spec.arm_elements}개에서 {ARM_ELEMENTS_RANGE[0]}개로 줄이기")
+                out.append(f"판 두께 방향 요소를 {spec.arm_elements}개에서 {ARM_ELEMENTS_RANGE[0]}개로 줄이기")
         else:
             name, size = ("길이", spec.size_x_mm) if x <= y else ("폭", spec.size_y_mm)
             out.append(f"{name} 방향 요소 크기를 {size:g} mm보다 키우기")
     if need > MAX_STEPS * est.dt_s:
         shorter = "균열 길이를" if asm.coupon.kind == "dcb" else "받침 스팬과 균열 길이를"
-        out.append(f"팔을 두껍게 하거나 {shorter} 줄이기(하중 시간이 팔의 진동 주기에 비례)")
+        out.append(f"판을 두껍게 하거나 {shorter} 줄이기(하중 시간이 판의 진동 주기에 비례)")
     return out
 
 
@@ -297,7 +308,7 @@ def _step_warnings(asm: TapeAssembly, mesh: MeshResult, est: StepEstimate, load:
     n = LOAD_PERIODS[asm.coupon.kind]
     need = n * load.period_s
     if load.time_s < need * (1.0 - 1e-9):
-        out.append(_warn("load.time_s", f"하중 시간 {load.time_s:.3g} s가 팔 진동 주기의 {load.time_s / load.period_s:.3g}배라 "
+        out.append(_warn("load.time_s", f"하중 시간 {load.time_s:.3g} s가 판 진동 주기의 {load.time_s / load.period_s:.3g}배라 "
                                         f"관성 때문에 하중이 흔들릴 수 있습니다 — {_round(need, math.ceil, 3):g} s({n:g}배) 이상으로 하세요"))
     if dt2ms and dt2ms > 0:
         out.append(_warn("load.dt2ms", f"DT2MS {dt2ms:g} s가 양수라 모든 요소의 질량이 바뀝니다(합계 {est.mass_added:+.1%}) — "
@@ -334,12 +345,12 @@ def _beam_warnings(asm: TapeAssembly, arm: ArmElastic, law: ModeLaw, load: TapeL
     curve = beam_curve(case, law, load.end_mm)
     stress = float(curve.arm_stress.max())
     if arm.yield_mpa is None:
-        out.append(_warn("arm.yield", f"팔의 최대 응력이 약 {stress:.0f} MPa로 계산됩니다 — 팔 재료의 항복 응력보다 낮은지 확인하세요"))
+        out.append(_warn("arm.yield", f"판의 최대 응력이 약 {stress:.0f} MPa로 계산됩니다 — 판 재료의 항복 응력보다 낮은지 확인하세요"))
     elif stress >= arm.yield_mpa:
-        more = (f". 팔 두께 방향 요소 수도 {asm.jig.mesh.arm_elements}개에서 {PLASTIC_ARM_ELEMENTS}개로 늘리세요"
+        more = (f". 판 두께 방향 요소 수도 {asm.jig.mesh.arm_elements}개에서 {PLASTIC_ARM_ELEMENTS}개로 늘리세요"
                 if asm.jig.mesh.arm_elements < PLASTIC_ARM_ELEMENTS else "")
-        out.append(_warn("arm.yield", f"팔의 최대 응력이 약 {stress:.0f} MPa로 항복 응력 {arm.yield_mpa:g} MPa 이상이라 팔이 "
-                                      f"영구 변형됩니다 — 팔을 두껍게 하거나 끝 변위를 줄이세요{more}"))
+        out.append(_warn("arm.yield", f"판의 최대 응력이 약 {stress:.0f} MPa로 항복 응력 {arm.yield_mpa:g} MPa 이상이라 판이 "
+                                      f"영구 변형됩니다 — 판을 두껍게 하거나 끝 변위를 줄이세요{more}"))
     grown = float(curve.tip_separation.max()) >= law.points(case.tape_mm)[3]
     if curve.reached_end:
         out.append(_warn("load.end_mm", f"끝 변위 {load.end_mm:g} mm 전에 균열이 붙은 끝까지 갑니다(붙은 길이 "
@@ -348,10 +359,10 @@ def _beam_warnings(asm: TapeAssembly, arm: ArmElastic, law: ModeLaw, load: TapeL
         out.append(_warn("load.end_mm", f"끝 변위 {load.end_mm:g} mm까지 균열이 자라지 않아 파괴 에너지를 정할 수 없습니다 — "
                                         "끝 변위를 늘리세요"))
     if not curve.converged:
-        out.append(_warn("load.end_mm", "미리 보는 빠른 계산이 일부 변위에서 풀리지 않아 팔 응력과 균열 예측은 참고용입니다"))
+        out.append(_warn("load.end_mm", "미리 보는 빠른 계산이 일부 변위에서 풀리지 않아 판 응력과 균열 예측은 참고용입니다"))
     return out
 
 
 __all__ = ["FILM", "JIG_DENSITY", "LOAD_PERIODS", "MASS_LIMIT", "MAX_STEPS", "TSSFAC", "ArmElastic", "StepEstimate",
            "TapeLoad", "arm_period", "beam_case", "carried_energy", "carried_mass", "deck_issues", "element_length_limit",
-           "estimate_steps", "jig_material", "plan_load", "velocity_curve"]
+           "estimate_steps", "jig_material", "law_issues", "plan_load", "velocity_curve"]

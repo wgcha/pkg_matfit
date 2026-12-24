@@ -426,11 +426,11 @@ def test_catalog_failure_is_shown_not_silently_dropped(make_window, project):
 
 
 def test_cohesive_cells_belong_to_the_cohesive_mode_only():
-    """점착 요소 값은 다른 모델의 칸이 아니고, 점착 요소는 경화·침식 칸을 쓰지 않는다(표에 열은 더하지 않았다)."""
+    """점착 요소 값은 다른 모델의 칸이 아니고, 점착 요소는 경화·침식 칸을 쓰지 않는다(열은 시편 보기에서만 보인다:
+    test_coupon_tab)."""
     assert not any(applicable(m, "coh_t0") for m in ("auto", "elastic", "plastic", "plastic_erosion"))
     assert applicable("cohesive", "coh_t0") and applicable("cohesive", "static_e")
     assert not applicable("cohesive", "sigma_y") and not applicable("cohesive", "tens_stress")
-    assert not [p for p in PARAMS if p.startswith("coh_")]
 
 
 def test_tape_layer_takes_mpa_modulus_and_flags_unit_mistake(make_window, project, pump):

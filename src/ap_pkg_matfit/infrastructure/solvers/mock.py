@@ -1,4 +1,8 @@
-"""결정적 Mock 솔버 `mock@1` (in-process). 난수 없는 순수 응답 모델로 덱·잡·결과 경로를 검증한다."""
+"""결정적 Mock 솔버 `mock@1` (in-process). 난수 없는 순수 응답 모델로 덱·잡·결과 경로를 검증한다.
+
+테이프 정적 시험(`geometry.tape`)은 1차원 계산기로 답한다. 실제 덱처럼 반폭 모델의 하중(절반)을 결과 파일에 적고, 전체 폭
+하중은 출력 정의(`OutputMapping`)의 배율 2로 되돌린다.
+"""
 from __future__ import annotations
 
 import json
@@ -8,6 +12,7 @@ from typing import Callable
 
 import numpy as np
 
+from ap_pkg_matfit.application._codec import decode
 from ap_pkg_matfit.application.ports import (
     CardBundle, CardContext, ChannelMap, Clock, DeckRef, ExecutionProfile, JobHandle, JobSpec, JobState,
     JobStatus, OutputMapping, RawResultRef, SimulationCase, SolverCapabilities, SolverComponents,
@@ -22,6 +27,9 @@ from ap_pkg_matfit.domain.hashing import canonical_json, content_hash, sha256_by
 from ap_pkg_matfit.domain.materials import PARAM_UNITS, MaterialState, static_field_hash
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.tape_case import curve_of, laws_of, load_of, require_valid
+from ap_pkg_matfit.domain.tape_plan import TapeLoad
+from ap_pkg_matfit.domain.tape_static import TapeCoupon, TapeStaticJig, build_assembly
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS
 
@@ -53,7 +61,7 @@ class SimulationResultPayload:
 # ---------------------------------------------------------------- 응답 모델 (순수)
 
 def _deck_payload(case: SimulationCase, recipe: RigRecipe | dict | None = None) -> dict:
-    """덱 payload. `geometry.chit`이 있을 때만 "chit" 키를 더한다(기존 payload 바이트 불변).
+    """덱 payload. `geometry.chit`이 있을 때만 "chit", `geometry.tape`가 있을 때만 "tape" 키를 더한다(기존 payload 바이트 불변).
     chit의 `spec`(ChitSpec dict)·`rig_has_mesh`는 시험 레시피에서 온다(없으면 None)."""
     payload = _base_payload(case)
     g = case.geometry
@@ -76,7 +84,16 @@ def _deck_payload(case: SimulationCase, recipe: RigRecipe | dict | None = None) 
                            "material": links[p["pid"]]["material"], "keep_e": p["keep_e"],
                            "keep_pr": p["keep_pr"]} for p in imp["parts"]],
             })
+    if g.tape is not None:
+        arm, law = laws_of(g.tape, _fields_by_material(payload))
+        require_valid(g.tape, law)          # 실제 덱 작성기와 같이 덱을 쓰기 전에 NUMERICAL_FAILURE
+        load = load_of(g.tape, arm, case.setup.load.velocity_mm_s, case.setup.load.end_time_s)
+        payload["tape"] = to_jsonable({"coupon": g.tape.coupon, "jig": g.tape.jig, "load": load})
     return payload
+
+
+def _fields_by_material(d: dict) -> dict[str, dict[str, float]]:
+    return {m["material"]: dict(m["fields"]) for m in d["material"]["materials"]}
 
 
 def _base_payload(case: SimulationCase) -> dict:
@@ -187,6 +204,8 @@ def _impactor_stiffness(setup: dict) -> float | None:
 
 
 def _respond(d: dict) -> SimulationResultPayload:
+    if "tape" in d:
+        return _respond_tape(d)
     setup = d["setup"]
     kind = setup["jig"]["kind"]
     if kind == "chit_impact":
@@ -231,6 +250,19 @@ def _respond(d: dict) -> SimulationResultPayload:
     if k_i is not None:
         k = 1.0 / (1.0 / k + 1.0 / k_i)
     return _half_sine(d["case"]["case_id"], k, m, v, d_fail)
+
+
+def _respond_tape(d: dict) -> SimulationResultPayload:
+    """DCB·ENF: 1차원 계산기의 하중–변위. 반폭 모델처럼 하중은 절반이다(`_TAPE_MAPPING`이 2를 곱한다)."""
+    tape = d["tape"]
+    asm = build_assembly(decode(TapeCoupon, tape["coupon"]), decode(TapeStaticJig, tape["jig"]))
+    arm, law = laws_of(asm, _fields_by_material(d))
+    curve = curve_of(asm, arm, law, decode(TapeLoad, tape["load"]))
+    if not curve.converged:
+        raise MatfitError(ErrorCode.NUMERICAL_FAILURE, "빠른 계산기가 이 재료 값의 하중–변위를 풀지 못했습니다 — 최대 응력이나 강성 계수가 "
+                                                       "너무 크지 않은지 확인하세요")
+    return SimulationResultPayload(d["case"]["case_id"], (
+        ("force_displacement", "displacement", tuple(curve.displacement.tolist()), tuple((curve.force / 2.0).tolist())),))
 
 
 def _half_sine(case_id: str, k: float, m: float, v: float, d_fail: float) -> SimulationResultPayload:
@@ -437,8 +469,11 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
 
 
 def mock_response(case: SimulationCase, recipe: RigRecipe | dict | None = None) -> SimulationResultPayload:
-    """`impact.chit@1`은 `recipe`(RigRecipe 또는 그 JSON dict)가 있어야 응답을 만든다."""
-    return _respond(_deck_payload(case, recipe))
+    """이 케이스의 결과로 읽히는 곡선(출력 정의의 배율까지 곱한 값). `impact.chit@1`은 `recipe`(RigRecipe 또는 그 JSON dict)가
+    있어야 응답을 만든다."""
+    out, mapping = _respond(_deck_payload(case, recipe)), _case_mapping(case)
+    return SimulationResultPayload(out.case_id, tuple(
+        (name, xk, x, tuple(_scaled(mapping, name, np.array(y)).tolist())) for name, xk, x, y in out.curves))
 
 
 def payload_curves(payload: SimulationResultPayload, synthetic: bool = False) -> dict[str, CurveSeries]:
@@ -495,6 +530,22 @@ def _mapping(kind: str) -> OutputMapping:
         (("force_displacement", "punch_displacement", "punch_force"),))
 
 
+# 테이프 정적 시험: 결과 파일의 하중은 반폭 모델 값이라 2를 곱한다(실제 덱의 `tape_deck.output_mapping`과 같은 뜻)
+_TAPE_MAPPING = OutputMapping(
+    (ChannelMap("punch_force", "mock", 0, "z", scale=2.0), ChannelMap("punch_displacement", "mock", 0, "z")),
+    (("force_displacement", "punch_displacement", "punch_force"),))
+
+
+def _case_mapping(case: SimulationCase) -> OutputMapping:
+    return _mapping(case.setup.jig.kind) if case.geometry.tape is None else _TAPE_MAPPING
+
+
+def _scaled(mapping: OutputMapping, curve: str, force: np.ndarray) -> np.ndarray:
+    """결과 파일의 하중에 그 곡선 하중 채널의 배율을 곱한다."""
+    channel = next(y for name, _x, y in mapping.curves if name == curve)
+    return force * next(c.scale for c in mapping.channels if c.channel == channel)
+
+
 class MockDeckBuilder:  # DeckBuilder
     def __init__(self, files: LocalProjectFiles, encoder: MockMaterialEncoder) -> None:
         self._files = files
@@ -511,7 +562,7 @@ class MockDeckBuilder:  # DeckBuilder
         bundle = self._encoder.encode(case.material, case.card_context)
         mat = self._files.write_json_atomic(f"{target.path}/material.json", bundle, kind="mock_material")
         main = self._files.write_json_atomic(f"{target.path}/deck.json", payload, kind="mock_deck")
-        return DeckRef(main, (mat,), _mapping(case.setup.jig.kind), content_hash(payload))
+        return DeckRef(main, (mat,), _case_mapping(case), content_hash(payload))
 
     def _recipe(self, case: SimulationCase) -> dict | None:
         """chit 케이스의 확정 시험 레시피 스냅샷 `test_recipes/<id>/<hash12>/recipe.json`(dict). 그 외 None."""
@@ -610,7 +661,7 @@ class MockResultReader:  # ResultReader
                 raise MatfitError(ErrorCode.OUTPUT_MISSING, f"곡선 누락: {name}")
             kind = AxisKind(c["x_kind"])
             curves.append((name, CurveSeries(
-                np.array(c["x"], dtype=float), np.array(c["y"], dtype=float), kind, AxisKind.FORCE,
+                np.array(c["x"], dtype=float), _scaled(mapping, name, np.array(c["y"], dtype=float)), kind, AxisKind.FORCE,
                 U.TIME if kind == AxisKind.TIME else U.LENGTH, U.FORCE, source_sha256=None, label=name)))
         return SimulationResult(data["case_id"], tuple(sorted(curves, key=lambda t: t[0])), None, None, "normal")
 

@@ -155,6 +155,7 @@ class MainWindow(QMainWindow):
         self._panels = [*self.pages["model"].run_panels(), self.pages["auto"].panel]
         self.pages["model"].run_submitted.connect(self.watch_run)
         self.pages["stage"].plan_submitted.connect(self.show_run)
+        self.pages["stage"].loads_changed.connect(self.pages["model"].sync_loads)
         for k in MODE_PAGES:
             self.pages[k].mode_tabs.mode_changed.connect(self.set_mode)
         self.pages["verify_plan"].combo_requested.connect(self.show_combo)
@@ -183,9 +184,10 @@ class MainWindow(QMainWindow):
         self.event_bridge.summary_changed.connect(self._on_summary)
         self.event_bridge.poll_failed.connect(lambda m: self.statusBar().showMessage(f"상태 조회 실패(재시도): {m}", 5000))
         self.statusBar().showMessage("준비됨")
-        # 외부 변경 감지: 2 s마다 project.json 해시를 본다. 마지막으로 본 값과 다르고 이 창이 쓴 값도 아니면 알림 +
-        # [다시 읽기]. 이 창의 저장이 잠금 대기 초과(CONFLICT)면 각 화면의 오류 메시지에 잡은 곳(holder)이 나온다.
+        # 외부 변경 감지: 2 s마다 project.json과 시험 레시피(방법) 파일의 해시를 본다. 마지막으로 본 값과 다르고 이 창이 쓴
+        # 값도 아니면 알림 + [다시 읽기]. 이 창의 저장이 잠금 대기 초과(CONFLICT)면 각 화면의 오류 메시지에 잡은 곳(holder)이 나온다.
         self._seen_hash = self._manifest_hash()
+        self._seen_methods = self._method_files()
         self.reload_button = QPushButton("다시 읽기")
         self.reload_button.setObjectName("externalReload")
         self.reload_button.setVisible(False)
@@ -210,13 +212,34 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001 - 파일이 잠시 없거나 쓰는 중: 다음 주기에 다시 본다
             return None
 
-    def check_external_change(self) -> bool:
-        """지금 해시가 마지막으로 본 값과 다르고 이 창(ProjectService.last_saved_hash)이 쓴 것이 아니면 알린다."""
+    def _method_files(self) -> dict[str, str] | None:
+        """방법 파일 → 해시(`RecipeLinkService.method_files`). 읽을 수 없으면 None(다음 주기에 다시 본다)."""
+        try:
+            return self.app.recipe_links.method_files()
+        except Exception:  # noqa: BLE001 - 파일이 잠시 없거나 쓰는 중, 또는 연결 서비스가 없는 조립
+            return None
+
+    def _manifest_changed(self) -> bool:
+        """project.json이 마지막으로 본 값과 다르고 이 창(ProjectService.last_saved_hash)이 쓴 것이 아닌가."""
         h = self._manifest_hash()
         if h is None or h == self._seen_hash:
             return False
         self._seen_hash = h
-        if h == getattr(self.app.project_service, "last_saved_hash", None):
+        return h != getattr(self.app.project_service, "last_saved_hash", None)
+
+    def _methods_changed(self) -> bool:
+        """방법 파일이 마지막으로 본 것과 다르고(바뀜·생김·지워짐) 이 창이 쓴 것이 아닌가."""
+        now, seen = self._method_files(), self._seen_methods or {}
+        if now is None or now == self._seen_methods:
+            return False
+        first, self._seen_methods = self._seen_methods is None, now
+        return not first and any(not self.app.recipe_links.written_here(rel, now.get(rel, ""))
+                                 for rel in {*now, *seen} if now.get(rel, "") != seen.get(rel, ""))
+
+    def check_external_change(self) -> bool:
+        """project.json이나 시험 레시피 파일을 다른 곳에서 바꿨으면 알린다(이 창의 저장은 알리지 않는다)."""
+        manifest, methods = self._manifest_changed(), self._methods_changed()
+        if not (manifest or methods):
             return False
         self.external_changed = True
         self.reload_button.setVisible(True)
@@ -227,6 +250,7 @@ class MainWindow(QMainWindow):
         """[다시 읽기]: 기존 다시 읽기 훅을 부르고 알림을 지운다."""
         self.reload_button.setVisible(False)
         self.external_changed = False
+        self._seen_methods = self._method_files()        # 다시 읽는 사이에 또 바뀌면 다음 주기에 알린다
         for key, name in EXTERNAL_RELOAD_HOOKS:
             fn = getattr(self.pages.get(key), name, None)
             if fn is not None:

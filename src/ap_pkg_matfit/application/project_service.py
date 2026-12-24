@@ -20,7 +20,9 @@ from ap_pkg_matfit.domain.curves import (
     compute_instrument_qc, detect_failure,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import PackageSpec, material_modes, validate_package, validate_setup
+from ap_pkg_matfit.domain.geometry import (
+    PackageSpec, is_tape, material_modes, package_test_issue, validate_package, validate_setup,
+)
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.material_cards import (
     MaterialCardLink, check_card_id, check_material_key, effective_material_modes, link_of,
@@ -30,6 +32,7 @@ from ap_pkg_matfit.domain.knowledge.catalog import BoundOrigin, MaterialFamily
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
+from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.domain.tests import DT2MS_KEY, JigProfile, apply_jig_overrides, auto_end_time_s
 
@@ -129,15 +132,59 @@ def _check_raw_writes(m: "ProjectManifest", values: Mapping[str, float]) -> None
                                        for k in bad))
 
 
+def _materials_of(p: PackageSpec) -> set[str]:
+    """PKG·시편 하나의 재료 키(층 + 가져온 모델 연결)."""
+    out = {la.material for la in p.layers if la.material}
+    imp = getattr(p, "imported", None)
+    if imp is not None:
+        out |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
+    return out
+
+
 def _package_materials(m: "ProjectManifest") -> set[str]:
     """PKG 재료 키(적층 층 + 가져온 모델 연결)."""
-    out: set[str] = set()
+    return set().union(*(_materials_of(p) for p in m.packages))
+
+
+def material_modes_in_use(m: "ProjectManifest") -> dict[str, set[str]]:
+    """재료 이름 → 저장된 PKG·시편들이 그 재료에 쓰는 모델들(연결한 카드가 정한 모델 포함, 정하지 않았으면 "auto"). 재료 값과
+    탐색 범위는 이름으로 하나라, 한 화면에서 저장할 때 다른 PKG·시편이 쓰는 계수를 지우지 않으려고 본다."""
+    out: dict[str, set[str]] = {}
     for p in m.packages:
-        out |= {la.material for la in p.layers if la.material}
-        imp = getattr(p, "imported", None)
-        if imp is not None:
-            out |= {lk.material for lk in imp.links if getattr(lk, "material", None)}
+        try:
+            modes = dict(effective_material_modes(p, m.material_cards))
+        except MatfitError:                 # 층마다 모델이 다른 손상 파일: 어느 계수를 쓰는지 몰라 "auto"로 본다
+            modes = {}
+        for mat in _materials_of(p):
+            out.setdefault(mat, set()).add(modes.get(mat, "auto"))
     return out
+
+
+def check_package_slot(old: PackageSpec | None, package: PackageSpec, *, allow_drop_blocks: bool = False) -> None:
+    """`old`(그 ID로 저장된 PKG·시편, 없으면 None) 자리에 `package`를 저장할 수 없으면 INVALID_INPUT(`update_package`의 규칙).
+    저장 전에 파일을 먼저 쓰는 쪽(`package_import`)은 쓰기 전에 부른다."""
+    if old is not None and is_tape(old) != is_tape(package):
+        raise _invalid(f"{package.package_id}는 이미 {'테이프 시편이' if is_tape(old) else 'PKG가'} 쓰는 ID입니다 — "
+                       "다른 ID를 쓰세요", "package.package_id")
+    if old is not None and old.blocks and not package.blocks and not allow_drop_blocks and not is_tape(package):
+        # 블록 정보가 몰래 사라지지 않게 막는다(블록을 지우는 것은 PKG 탭 편집기의 블록 수 1 저장만). 시편에는 블록이 없어
+        # 파일에 섞여 있던 블록 정보는 저장할 때 지운다
+        raise _invalid(f"블록 적층 PKG {package.package_id}는 블록 정보 없이 저장할 수 없다(블록 "
+                       f"{len(old.blocks)}개가 사라진다) — 시편 설계 탭에서 복합재(블록) 수를 1로 줄여 저장한다",
+                       "package.blocks")
+    if old is None and len(package.package_id) > MAX_NEW_PACKAGE_ID:
+        raise _invalid(f"새 {'시편' if is_tape(package) else 'PKG'} ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 "
+                       f"이하여야 한다({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
+
+
+def _coupon_card_issue(coupon: TapeCoupon, material: str, card_kind: str) -> str:
+    """테이프 시편 `coupon`의 재료 `material`에 그 종류(value|raw)의 카드를 쓸 수 없는 이유. 쓸 수 있거나 시편에 없는 재료면 "".
+    카드가 재료 모델을 정하므로 테이프는 점착 요소가 아니게 되고, 원본 카드 판은 E·밀도를 읽을 수 없다."""
+    if material == coupon.tape_material:
+        return "테이프 재료에는 재료카드를 쓸 수 없습니다 — 값을 직접 넣으세요"
+    if material == coupon.arm_material and card_kind == "raw":
+        return "시편의 판에는 원본 카드를 쓸 수 없습니다 — 값 카드를 고르거나 값을 직접 넣으세요"
+    return ""
 
 
 def check_schema(schema: object) -> None:
@@ -166,10 +213,31 @@ def _test_kind(test_id: str) -> TestKind:
     return k
 
 
+def _load_fixed(case: CaseSpec) -> bool:
+    """데이터를 넣어도 다시 계산할 하중 칸이 없는 케이스인가(종료 시간을 직접 정했고 속도를 데이터에서 정하지 않는 시험)."""
+    link = link_for(case)
+    return case.end_time_manual and "end_time" in dict(case.load) and not (link is not None and link.auto_velocity)
+
+
+_X_KIND_KO = {"displacement": "변위", "time": "시간"}
+
+
+def _check_x_kind(case: CaseSpec, x_kind: str) -> None:
+    want = _test_kind(case.test_id).x_axis
+    if x_kind != want:
+        raise _invalid(f"케이스 {case.case_id}: 이 시험의 데이터는 가로축이 {_X_KIND_KO.get(want, want)}여야 합니다"
+                       f"(지금 {_X_KIND_KO.get(x_kind, x_kind)})", "dataset")
+
+
 def _is_dynamic(test_id: str) -> bool:
     """충격(동적) 시험인가(같은 계열의 설명서로 판단)."""
     k = TEST_KINDS.match(test_id)
     return k is not None and k.rate == "dynamic"
+
+
+def _first_fit(m: "ProjectManifest", test_id: str) -> PackageSpec:
+    """그 시험에 쓸 수 있는 첫 PKG·시편(없으면 첫 PKG — 맞지 않는 까닭은 컴파일이 알린다)."""
+    return next((p for p in m.packages if package_test_issue(p, test_id) is None), m.packages[0])
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,8 +410,10 @@ class ProjectService:
         self.last_recipe_joins: tuple[tuple[str, tuple[str, ...]], ...] = ()
         self._retarget_profiles: object | None = None  # (files, old, new) → 바꾼 레시피 경로, bootstrap이 붙인다
         self.last_end_time_kept: tuple[str, ...] = ()   # 마지막 시험 레시피 연결에서 직접 정한 종료 시간을 지킨 케이스
+        self.last_load_gap = ""         # 마지막 데이터 등록에서 하중을 데이터에 맞추지 못한 이유(맞췄으면 빈 글)
         self.last_profile_retargets: tuple[str, ...] = ()
         self._cards: MaterialCardLibrary | None = None   # 전역 재료카드 라이브러리(단계 18), bootstrap이 붙인다
+        self._methods_for: object | None = None        # 시편 → 대상으로 켠 시험 레시피(시편 삭제 거절), bootstrap이 붙인다
         self._method_friction: object | None = None    # 조건 케이스 마찰 → 방법(단계 18 D2), bootstrap이 붙인다
         self.last_friction_methods: tuple[str, ...] = ()     # 마지막 set_friction이 같은 값을 쓴 방법
         self.last_friction_warnings: tuple[Issue, ...] = ()  # 마지막 set_friction이 방법에 쓰지 못한 경고
@@ -490,6 +560,15 @@ class ProjectService:
                                        [r.sha256 for r in raw_refs])
         return self._register_dataset(case_id, curves, band, tuple(raw_refs), qc)
 
+    def add_example_curves(self, case_id: str, curves: Sequence[CurveSeries]) -> ObservationSet:
+        """템플릿의 예시 곡선(계산으로 만든 것, `synthetic=True`)을 데이터로 등록하고 하중을 맞춘다. 가상 표시가 없는 곡선은
+        받지 않는다: 이 데이터는 실제 솔버 실행 설정이 거절해야 한다."""
+        if not curves or not all(c.synthetic for c in curves):
+            raise _invalid("예시 곡선에는 가상 데이터 표시(synthetic)가 있어야 합니다", "curves")
+        obs = self._register_dataset(case_id, curves, BandSpec())
+        self.apply_auto_end_time(case_id)
+        return obs
+
     def _register_dataset(self, case_id: str, curves: Sequence[CurveSeries], band_spec: BandSpec,
                           raw_refs: tuple[ArtifactRef, ...] = (),
                           qc: InstrumentQC | None = None,
@@ -627,7 +706,7 @@ class ProjectService:
             if not any(s.specimen_id == case.specimen_id for s in specimens):
                 if not m.packages:
                     raise MatfitError(ErrorCode.NOT_FOUND, "패키지가 없어 시편을 만들 수 없다")
-                specimens = specimens + (Specimen(case.specimen_id, m.packages[0].package_id),)
+                specimens = specimens + (Specimen(case.specimen_id, _first_fit(m, case.test_id).package_id),)
             return replace(m, specimens=specimens, cases=m.cases + (case,))
         m = self._mutate(fn)
         self._join(case, join_stages)
@@ -743,13 +822,13 @@ class ProjectService:
 
     def case_geometry_issues(self, case_id: str) -> tuple[Issue, ...]:
         """케이스 시험 설정(지그·span·스팬 이동)이 그 PKG에 맞는지 메쉬 없이 검사한다(저장 때 바로 알림용).
-        PKG = 케이스 시편의 패키지(없으면 첫 패키지)."""
+        PKG = 케이스 시편의 패키지(없으면 그 시험에 쓸 수 있는 첫 패키지)."""
         m = self.load()
         c = m.case(case_id)
         if c is None or not m.packages:
             return ()
         sp = next((s for s in m.specimens if s.specimen_id == c.specimen_id), None)
-        pkg = (m.package(sp.package_id) if sp is not None else None) or m.packages[0]
+        pkg = (m.package(sp.package_id) if sp is not None else None) or _first_fit(m, c.test_id)
         try:
             setup = self._registry.get("test", c.test_id).setup(c)  # type: ignore[attr-defined]
         except MatfitError as e:
@@ -759,30 +838,52 @@ class ProjectService:
     def update_package(self, package: PackageSpec, *, allow_drop_blocks: bool = False) -> ProjectManifest:
         """PKG 저장(같은 ID면 교체). 블록 PKG를 블록 없이 덮는 것은 기본 거절이고 PKG 탭 편집기만
         `allow_drop_blocks=True`로 허용한다(블록 수를 1로 줄인 뒤 저장, 단계 16 PR C). 새 PKG ID는
-        `MAX_NEW_PACKAGE_ID`자 이하(조합 ID 규칙, 단계 17) — 이미 있는 PKG는 그대로 허용."""
+        `MAX_NEW_PACKAGE_ID`자 이하(조합 ID 규칙, 단계 17) — 이미 있는 PKG는 그대로 허용. 테이프 시편(단계 27 T2-1)도
+        여기로 저장한다: 재료카드를 쓸 수 없는 재료 이름과, PKG와 테이프 시편이 서로의 ID를 덮는 저장은 거절한다."""
+        what = "시편" if is_tape(package) else "PKG"
         issues: list[Issue] = list(validate_package(package))
         try:
             material_modes(package)
         except MatfitError as e:
             issues.extend(e.issues or (Issue(e.code, "package", e.message),))
         if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "패키지 검사 실패: " + "; ".join(i.message for i in issues),
-                              issues=tuple(issues))
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{'패키지' if what == 'PKG' else what} 검사 실패: "
+                              + "; ".join(i.message for i in issues), issues=tuple(issues))
 
         def fn(m: ProjectManifest) -> ProjectManifest:
             old = m.package(package.package_id)
-            if old is not None and old.blocks and not package.blocks and not allow_drop_blocks:
-                # 블록 정보가 몰래 사라지지 않게 막는다(블록을 지우는 것은 PKG 탭 편집기의 블록 수 1 저장만)
-                raise _invalid(f"블록 적층 PKG {package.package_id}는 블록 정보 없이 저장할 수 없다(블록 "
-                               f"{len(old.blocks)}개가 사라진다) — PKG 탭에서 복합재(블록) 수를 1로 줄여 저장한다",
-                               "package.blocks")
-            if old is None and len(package.package_id) > MAX_NEW_PACKAGE_ID:
-                raise _invalid(f"새 PKG ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 이하여야 한다"
-                               f"({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
+            check_package_slot(old, package, allow_drop_blocks=allow_drop_blocks)
+            for lk in m.material_cards if package.tape is not None else ():
+                if _coupon_card_issue(package.tape, lk.material, lk.kind):
+                    field = "tape_material" if lk.material == package.tape.tape_material else "arm_material"
+                    raise _invalid(f"재료 {lk.material}에 재료카드가 연결돼 있습니다 — 다른 재료 이름을 쓰세요",
+                                   f"package.tape.{field}")
             if old is None:
                 return replace(m, packages=m.packages + (package,))
             return replace(m, packages=tuple(package if p.package_id == package.package_id else p
                                              for p in m.packages))
+        return self._mutate(fn)
+
+    def delete_package(self, package_id: str) -> ProjectManifest:
+        """테이프 시편 삭제(단계 27 T2-1). PKG는 지우지 않는다(INVALID_INPUT). 케이스가 쓰는 시편이면 케이스 이름과 함께
+        거절하고, 대상으로 켠 시험 레시피가 있어도 그 이름과 함께 거절한다(지우면 레시피가 없는 시편을 가리킨다).
+        케이스가 쓰지 않는 시편 연결(`specimens`)은 함께 지우고, 재료 기준값·탐색 범위·카드 연결은 남긴다."""
+        def fn(m: ProjectManifest) -> ProjectManifest:
+            pkg = m.package(package_id)
+            if pkg is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"시편을 찾을 수 없습니다: {package_id}")
+            if not is_tape(pkg):
+                raise _invalid(f"{package_id}는 테이프 시편이 아니어서 지울 수 없습니다", "package_id")
+            linked = {s.specimen_id for s in m.specimens if s.package_id == package_id}
+            used = [c.case_id for c in m.cases if c.specimen_id in linked]
+            if used:
+                raise _invalid(f"시편 {package_id}를 쓰는 케이스가 있어 지울 수 없습니다: {', '.join(used)}", "package_id")
+            methods = self._methods_for(pkg) if callable(self._methods_for) else ()
+            if methods:
+                raise _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
+                               "테이프 정적 탭의 대상 시편에서 먼저 끄세요", "package_id")
+            return replace(m, packages=tuple(p for p in m.packages if p.package_id != package_id),
+                           specimens=tuple(s for s in m.specimens if s.specimen_id not in linked))
         return self._mutate(fn)
 
     def set_jig_overrides(self, case_ids: Sequence[str], overrides: Mapping[str, float]) -> ProjectManifest:
@@ -876,6 +977,10 @@ class ProjectService:
             self.last_friction_methods, self.last_friction_warnings = tuple(saved), tuple(warns)
         return out
 
+    def attach_methods_for(self, fn: object) -> None:
+        """(시편) → 그 시편을 대상으로 켠 시험 레시피 이름들: `delete_package`가 부른다."""
+        self._methods_for = fn
+
     def attach_method_friction(self, fn: object) -> None:
         """(조건 케이스들, μs, μd, DC) → (저장한 방법 ID, 경고 Issue): `set_friction`이 방법 조건 케이스에 부른다."""
         self._method_friction = fn
@@ -910,13 +1015,14 @@ class ProjectService:
         if not link.recompute_end_time:
             return m
         # 데이터가 있으면 새 레시피(초기 간극)로 종료 시간을 다시 계산한다(속도가 없는 등 계산할 수 없으면 그대로).
-        # 사용자가 직접 정한 종료 시간(end_time_manual)은 그대로 둔다(`last_end_time_kept`).
+        # 사용자가 직접 정한 종료 시간(end_time_manual)은 그대로 둔다(`last_end_time_kept`) — 속도도 데이터에서 정하는
+        # 시험이면 그 시간에 맞는 속도만 다시 계산한다.
         kept: list[str] = []
         for cid in case_ids:
             c = m.case(cid)
             if c is not None and c.end_time_manual:
                 kept.append(cid)
-            elif c is not None and c.dataset_id is not None:
+            if c is not None and c.dataset_id is not None and (link.auto_velocity or not c.end_time_manual):
                 try:
                     self.apply_auto_end_time(cid)
                 except MatfitError:
@@ -1018,7 +1124,8 @@ class ProjectService:
         check_card_id(card_id)
         if self._cards is None:
             raise MatfitError(ErrorCode.INVALID_STATE, "재료카드 라이브러리가 연결되지 않았다")
-        if material not in _package_materials(self.load()):
+        m = self.load()
+        if material not in _package_materials(m):
             raise _invalid(f"PKG에 없는 재료 이름: {material}", "material")
         # card_files: card.k sha 확인 + card.k 다시 판독 = card.json 판정 필드(values 등). 다르면 INVALID_STATE.
         entry, data, meta = self._cards.card_files(card_id)
@@ -1030,6 +1137,10 @@ class ProjectService:
             raise MatfitError(ErrorCode.INVALID_STATE,
                               f"{LIBRARY_DAMAGED}: 다시 가져오기 ({card_id}: 재료 모델에 없는 파라미터 {unknown})",
                               issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{card_id}", LIBRARY_DAMAGED),))
+        for p in m.packages:
+            why = _coupon_card_issue(p.tape, material, entry.kind) if p.tape is not None else ""
+            if why:
+                raise _invalid(why, "material")
         return entry, data, meta
 
     def clear_material_card(self, material: str) -> ProjectManifest:
@@ -1082,12 +1193,13 @@ class ProjectService:
         재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic)에서 탐색할 수 없는 키는 빼지 않고
         `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 점착 요소 `coh_*`는
         cohesive 재료에만 낸다. 범위 = 탐색 범위 또는 모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의
-        재료만 후보로 낸다(다른 PKG 재료는 숨김)."""
+        재료만 후보로 낸다(다른 PKG 재료는 숨김). 주지 않으면 테이프 시편은 뺀다 — 같은 재료 이름을 쓰는 PKG의 모델이
+        점착 요소로 덮이지 않게."""
         m = self.load()
         specs = self.material_specs()
         mats: set[str] = set()
         modes: dict[str, str] = {}
-        pkgs = m.packages
+        pkgs = tuple(p for p in m.packages if not is_tape(p))
         if package_id is not None and m.package(package_id) is not None:
             pkgs = (m.package(package_id),)  # type: ignore[assignment]
         for p in pkgs:
@@ -1113,7 +1225,8 @@ class ProjectService:
                 if mat in raw_names:
                     why = f"원본 카드 고정({raw_names[mat]})"
                 elif modes.get(mat) == "elastic":
-                    why = "탄성 모드 재료는 탐색 불가(PKG에서 재료 모델을 탄소성으로)"
+                    why = ("시편의 판은 탄성으로 계산해 탐색하지 않음" if all(is_tape(p) for p in pkgs) else
+                           "탄성 모드 재료는 탐색 불가(PKG에서 재료 모델을 탄소성으로)")
                 elif sr == "fixed":
                     why = "고정 물성(기준값으로만 씀)"
                 elif sr != role:
@@ -1303,11 +1416,16 @@ class ProjectService:
                      update_end_time: bool = True, append: bool = False) -> ObservationSet:
         """시험 표 파일을 케이스 데이터셋으로 등록한다. append=True면 기존 반복 곡선 뒤에 덧붙인 새 데이터셋을,
         False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다).
-        복제로 다른 케이스의 데이터셋을 공유 중인 케이스는 append여도 새 파일만으로 된 데이터셋을 만든다."""
-        if self.load().case(case_id) is None:
+        복제로 다른 케이스의 데이터셋을 공유 중인 케이스는 append여도 새 파일만으로 된 데이터셋을 만든다.
+        등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다."""
+        self.last_load_gap = ""
+        case = self.load().case(case_id)
+        if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if not sources:
             raise _invalid("원본 파일이 없다", "sources")
+        if update_end_time and not _load_fixed(case):       # 이 시험에 쓸 수 없는 가로축은 파일을 쓰기 전에 거절한다
+            _check_x_kind(case, mapping.x_kind)
         curves: list[CurveSeries] = []
         raw_refs: list[ArtifactRef] = []
         trims: list[curve_table.TrimInfo] = []
@@ -1336,7 +1454,10 @@ class ProjectService:
         # 복제 케이스가 원본 데이터셋을 공유 중이면 덧붙이지 않고 이 케이스용 새 데이터셋을 만든다(원본과 분리)
         obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), None, import_meta=info)
         if update_end_time:
-            self.apply_auto_end_time(case_id)
+            try:
+                self.apply_auto_end_time(case_id)
+            except MatfitError as e:        # 판 재료 값·확정 전 등: 하중은 예전 값 그대로, 값이 갖춰지면 다시 계산한다
+                self.last_load_gap = e.message
         return obs
 
     def _appended(self, case_id: str, new: list[CurveSeries], new_refs: list[ArtifactRef],
@@ -1385,13 +1506,21 @@ class ProjectService:
         if not (math.isfinite(t) and t > 0):
             raise _invalid(f"{case_id}: 종료 시간은 0보다 큰 숫자여야 한다: {end_time!r}", "load.end_time")
         load = {**dict(case.load), "end_time": t}
-        return self.update_case(replace(case, load=tuple(sorted(load.items())), end_time_manual=True))
+        m = self.update_case(replace(case, load=tuple(sorted(load.items())), end_time_manual=True))
+        link = link_for(case)
+        if link is None or not link.auto_velocity or case.dataset_id is None:
+            return m
+        try:
+            self.apply_auto_end_time(case_id)       # 속도만 이 시간에 맞춘다
+        except MatfitError:
+            pass
+        return self.load()
 
     def auto_end_time(self, case_id: str) -> float | None:
         """자동 종료 시간 계산값(쓰지 않음, 단계 20 A2 §9.7 기본값 출처). 케이스가 없거나 계산할 수 없으면 None."""
         try:
             case = self.load().case(case_id)
-            return None if case is None else float(self._auto_end_time(case))
+            return None if case is None else self._auto_load(replace(case, end_time_manual=False))["end_time"]
         except MatfitError:
             return None
 
@@ -1424,6 +1553,9 @@ class ProjectService:
             for cid in ids:
                 c = by_id[cid]
                 load = dict(c.load)
+                link = link_for(c)
+                if velocity is not None and link is not None and link.auto_velocity:
+                    raise _invalid(f"{cid}: 속도는 끝 변위와 종료 시간에서 계산합니다 — 종료 시간을 바꾸세요", "load.velocity")
                 if velocity is not None:
                     load["velocity"] = float(velocity)
                 if mass is not None:
@@ -1447,53 +1579,56 @@ class ProjectService:
         return self.load()
 
     def apply_auto_end_time(self, case_id: str) -> float:
-        """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다.
-        사용자가 직접 정한 종료 시간(`end_time_manual`)이면 바꾸지 않고 그 값을 돌려준다(`set_end_time(.., None)`로 자동)."""
+        """관측 target의 첫·끝 x, `load.velocity`, 표준 간극으로 `load.end_time`을 계산해 케이스에 기록한다(속도도 데이터에서
+        정하는 시험은 속도까지). 사용자가 직접 정한 종료 시간(`end_time_manual`)이면 바꾸지 않고 그 값을 돌려준다
+        (`set_end_time(.., None)`로 자동)."""
         case = self.load().case(case_id)
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
-        if case.end_time_manual and "end_time" in dict(case.load):
-            return float(dict(case.load)["end_time"])
-        t = self._auto_end_time(case)
-        load = dict(case.load)
-        load["end_time"] = t
-        self.update_case(replace(case, load=tuple(sorted(load.items()))))
-        return t
+        auto = self._auto_load(case)
+        load = {**dict(case.load), **auto}
+        if auto:
+            self.update_case(replace(case, load=tuple(sorted(load.items()))))
+        return float(load["end_time"])
 
-    def _auto_end_time(self, case: CaseSpec) -> float:
+    def _auto_load(self, case: CaseSpec) -> dict[str, float]:
+        """자동으로 정하는 하중 칸(쓰지 않음): 종료 시간, 속도도 데이터에서 정하는 시험(`RecipeLink.auto_velocity`)은 속도까지.
+        종료 시간을 직접 정한 케이스면 그 시간은 그대로 두므로, 속도를 정하지 않는 시험에서는 빈 dict다."""
+        if _load_fixed(case):
+            return {}
+        link = link_for(case)
         obs = self.observation(case.case_id)
-        test_kind = _test_kind(case.test_id)
-        kind = test_kind.jig_kind
-        want = AxisKind(test_kind.x_axis)
-        if obs.target.x_kind != want:
-            raise _invalid(f"{case.test_id} 케이스의 관측 x 종류가 {want.value}이 아니다", "dataset")
+        kind = _test_kind(case.test_id).jig_kind
+        _check_x_kind(case, obs.target.x_kind.value)
+        first, last = float(obs.target.x[0]), float(obs.target.x[-1])
+        load = link.auto_load(self._files, self.load(), case, last) if link is not None else None
+        if load is not None:
+            return {k: float(x) for k, x in load.items()}
         v = dict(case.load).get("velocity")
         if v is None:
             raise _invalid("load.velocity가 없어 종료 시간을 계산할 수 없다", "load.velocity")
-        link = link_for(case)         # 시험 레시피가 초기 간극을 정하는 연결(예: chit 팁 간극)
+        # 시험 레시피가 초기 간극을 정하는 연결(예: chit 팁 간극)
         recipe_gap = link.initial_gap(self._files, case) if link is not None else None
         gap = _STANDARD_GAP_MM if recipe_gap is None else recipe_gap
-        return auto_end_time_s(kind, float(obs.target.x[0]), float(obs.target.x[-1]), float(v), gap)
+        return {"end_time": auto_end_time_s(kind, first, last, float(v), gap)}
 
     def refresh_auto_end_times(self, case_ids: Sequence[str]) -> tuple[str, ...]:
-        """자동 종료 시간 케이스(직접 정하지 않음 + 시험 데이터 있음) 중 지금 공식과 값이 다른 것만 다시 계산해
-        기록하고 그 케이스 ID를 돌려준다. 공식이 바뀐 뒤(예: 충격 해석 창 1.5배, 이슈 88) 실행 전에 맞추는 용도.
-        계산할 수 없는 케이스(레시피 미연결 등)는 건너뛴다."""
+        """자동 하중 칸(`_auto_load`: 종료 시간, 테이프는 속도까지)이 지금 공식과 다른 케이스만 다시 계산해 기록하고 그 케이스
+        ID를 돌려준다(시험 데이터가 있는 케이스). 공식이 바뀐 뒤(예: 충격 해석 창 1.5배, 이슈 88)나 판의 재료 값을 고친 뒤
+        실행 전에 맞추는 용도. 계산할 수 없는 케이스(레시피 미연결 등)는 건너뛴다."""
         changed: list[str] = []
         for cid in dict.fromkeys(case_ids):
             case = self.load().case(cid)
-            if case is None or case.end_time_manual or not case.dataset_id:
+            if case is None or not case.dataset_id:
                 continue
             try:
-                t = self._auto_end_time(case)
+                auto = self._auto_load(case)
             except MatfitError:
                 continue
-            old = dict(case.load).get("end_time")
-            if old is not None and math.isclose(float(old), t, rel_tol=1e-9, abs_tol=0.0):
-                continue
             load = dict(case.load)
-            load["end_time"] = t
-            self.update_case(replace(case, load=tuple(sorted(load.items()))))
+            if all(k in load and math.isclose(float(load[k]), v, rel_tol=1e-9, abs_tol=0.0) for k, v in auto.items()):
+                continue
+            self.update_case(replace(case, load=tuple(sorted({**load, **auto}.items()))))
             changed.append(cid)
         return tuple(changed)
 

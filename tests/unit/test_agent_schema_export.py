@@ -13,6 +13,7 @@ from ap_pkg_matfit.agent.schema_export import (
 )
 from ap_pkg_matfit.agent.spec import AgentSession, Mode, Tier
 from ap_pkg_matfit.agent.toolset import build_toolset
+from ap_pkg_matfit.domain.digest import FLAG_NAMES
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
 FULL = build_toolset()
@@ -82,7 +83,7 @@ def test_core_toolset_is_subset_with_server_info():
     core = build_toolset("core")
     names = {s.name for s in core.specs()}
     assert names == CORE and names < {s.name for s in SPECS}
-    assert len(FULL) == 48 and len(core) == 24
+    assert len(FULL) == 51 and len(core) == 24
     assert {s.name for s in SPECS if s.core} == CORE
     with pytest.raises(MatfitError) as e:
         build_toolset("tiny")
@@ -98,6 +99,13 @@ def test_server_instructions_state_flow_and_data_rule():
     assert "assist" in text and "R1" in text and "proj" in text
 
 
+def test_every_flag_is_explained_in_the_tools_and_the_instructions():
+    """요약 플래그를 더하면 두 결과 도구의 설명과 서버 안내글에도 한 줄씩 더한다."""
+    text = instructions(AgentSession("ses-x", Mode.ASSIST, "c"), "proj", 15)
+    for where in (text, *(FULL.get(t).description for t in ("result_run_digest", "result_stage_digest"))):
+        assert not [f for f in FLAG_NAMES if f not in where]
+
+
 def test_server_instructions_are_program_wide():
     """§10.4: 서버는 프로그램 전체를 다룬다 — 프로젝트를 말하면 project_recent → project_open, 말하지 않았으면 첫 항목을
     열지 확인, 바꾸면 섞지 않음. 열린 프로젝트 없이 시작해도 된다."""
@@ -111,8 +119,8 @@ def test_server_instructions_are_program_wide():
 def test_server_instructions_state_write_flow_and_approval():
     """A2 §9.13 P4: 쓰기 흐름(해시 읽기 → expected_manifest_hash → CONFLICT면 project_overview), 전환 뒤
     project_overview, project_create, NEEDS_APPROVAL → journal_note + request_human_action + GUI 승인."""
-    text = instructions(AgentSession("ses-x", Mode.OPERATE, "c"), None, 48)
-    assert "도구 48개" in text and "toolset 0.7.0" in text
+    text = instructions(AgentSession("ses-x", Mode.OPERATE, "c"), None, 51)
+    assert "도구 51개" in text and "toolset 0.10.0" in text
     assert "expected_manifest_hash" in text and "CONFLICT" in text
     assert text.index("CONFLICT") < text.index("project_overview를 다시 불러")
     assert "project_open·project_create로 프로젝트를 바꾸면 먼저 project_overview를 부른다" in text

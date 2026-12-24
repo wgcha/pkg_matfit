@@ -78,6 +78,7 @@
 
 ## 9. 구현 메모(E0+E1)
 - 굽힘 방법 화면은 jig_panel.py 모드 대신 새 `ui/pages/method_panel.py`(`MethodTestPanel`)로 나눴다. `PANEL_FACTORIES["jig"] = jig_test_panel`: 연결 서비스에 조합 API(`preview_combo`·`combo_status`)가 있으면 방법 화면, 없으면 예전 `JigTestPanel`(시험용 인장 등, recipe_confirm.py는 E3까지 이것과 CHIT이 쓴다).
+  (단계 27 T2-2) 방법 고르기·저장·미리보기·확정 흐름은 `ui/pages/method_flow.py`(`MethodFlow` 믹스인)로 옮겨 테이프 정적 화면과 함께 쓴다. `method_panel.py`에는 위치 조건·굽힘 지그·단면·블록 PKG 안내만 남는다. 물려받는 순서와 시험마다 채울 것은 그 모듈 설명에 있다.
 - 굽힘 탭이 함께 가진 recipe_link 없는 시험(소형 충격 compact)은 지그·치수 탭 아래 "예전 시험(케이스 단위 지그)" 묶음(JigEditor)으로 남는다(그런 케이스가 있을 때만 보임).
 - 위치 조건 표 저장은 저장본에 조건만 바꿔 쓴다(지그 폼 미저장 편집은 그대로, 배지 "미저장" 유지). 저장 뒤 적용 PKG에 맞지 않는 형상 오류(`applies_to.<p>.conditions.<k>.geometry`)는 조건 표 메시지에 첫 사유를 바로 보인다.
 - ② "통과 a/n"은 이번 세션 미리보기 통과 + 이미 확정된 조합(확정 때 백엔드가 검사함)을 센다.

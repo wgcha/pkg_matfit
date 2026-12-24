@@ -24,10 +24,12 @@ from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.fit_advisor import advisor_for
 from ap_pkg_matfit.application.material_advisor import MaterialAdvisor
 from ap_pkg_matfit.application.pipeline import lock_confirmation_path
+from ap_pkg_matfit.application.tape_fit import tape_fit_for
 from ap_pkg_matfit.domain.digest import clip_text, sig4
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.knowledge.catalog import plain_note
 from ap_pkg_matfit.domain.knowledge.plausibility import verdict_lines
+from ap_pkg_matfit.domain.run_view import plan_stage
 
 from .. import guard
 from ..messages import internal_error
@@ -291,6 +293,7 @@ def _fit_advise(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         cases = _csv(args.get("case_ids"), "case_ids", MAX_CASE_IDS, _CASE_RE)
         budget = args.get("budget")
         fa = adv.advise_plan(stage_id, test, cases, keys, None if budget is None else int(budget))
+    starts, start_notes = _start_values(app, _advised_cases(app, args, run_id, stage_id))
     rows = []
     for k in fa.keys:
         row = k.as_json()
@@ -302,8 +305,31 @@ def _fit_advise(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             "r_eff": fa.r_eff, "cap": fa.cap, "budget": fa.budget, "estimate": True,
             "keys": rows[:MAX_FIT_KEYS], "keys_more": max(len(rows) - MAX_FIT_KEYS, 0),
             "groups": groups[:MAX_GROUPS], "groups_more": max(len(groups) - MAX_GROUPS, 0),
-            "flags": list(fa.flags), "notes": [clip_text(n, 200) for n in fa.notes[:MAX_NOTES]]}
+            "flags": list(fa.flags), "notes": [clip_text(n, 200) for n in (*fa.notes, *start_notes)[:MAX_NOTES]]}
+    if starts:
+        data["start_values"] = starts
     return fit_budget(data, ("keys", "groups", "notes"))
+
+
+def _advised_cases(app: Any, args: Mapping[str, Any], run_id: str, stage_id: str) -> Sequence[str]:
+    """추천한 케이스: 실행이면 그 단계의 케이스, 계획이면 `case_ids`."""
+    if not run_id:
+        return _csv(args.get("case_ids"), "case_ids", MAX_CASE_IDS, _CASE_RE)
+    st = plan_stage(app.run_reader.plan(run_id) or {}, stage_id) or {}
+    return tuple(str(c.get("case_id")) for c in st.get("cases") or [] if isinstance(c, Mapping))
+
+
+def _start_values(app: Any, case_ids: Sequence[str]) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    """(테이프 케이스의 데이터로 추정한 재료 시작값 행, 메모). 테이프 케이스가 없으면 빈 것. `suggested`는 화면의 [초기값 추정]
+    창이 처음부터 체크하는 값과 같다."""
+    fit = tape_fit_for(app)
+    cases = fit.fit_cases(case_ids) if fit is not None else ()
+    if fit is None or not cases:
+        return [], ()
+    found = fit.estimate(cases)
+    rows = [{"key": v.key, "value": sig4(v.value), "can_fit": v.can_fit, "suggested": v.suggested,
+             "note": v.reason or (f"주의: {v.caution}" if v.caution else "")} for v in found.values]
+    return rows, (*found.failed, *found.notes)
 
 
 FIT_ADVISE = ToolSpec(
@@ -324,7 +350,9 @@ FIT_ADVISE = ToolSpec(
         "data: basis, n_samples, r_eff(데이터로 정할 수 있는 변수 수 추정), cap, budget(시도 횟수 한도), keys[{key 변수, "
         "action fit|fix|either, reasons, delta, delta_ci, cr, share, fixed_value, fixed_source baseline|history|catalog "
         "참고값표, fixed_src(출처 id)}], groups[{keys, gamma, proportional}](서로 맞바뀌어 따로 정할 수 없는 변수 묶음), "
-        "flags, notes. 추정이므로 estimate=true. 이 도구는 아무것도 쓰지 않는다 — plan_draft의 material_keys를 정할 때 "
+        "flags, notes. 테이프 정적 케이스면 start_values[{key, value, can_fit, suggested, note}] = 시험 데이터로 추정한 재료 시작값"
+        "(can_fit=false = 이 곡선으로 정하기 어려움): suggested=true만 material_propose로 제안하고, 나머지는 사람에게 note를 알리고 "
+        "묻는다. 추정이므로 estimate=true. 이 도구는 아무것도 쓰지 않는다 — plan_draft의 material_keys를 정할 때 "
         "근거로 쓰고, 고정값은 fixed_value를 지어내지 말고 그대로 인용한다. "
         f"{HUMAN_CHECK}."))
 

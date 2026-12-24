@@ -26,7 +26,7 @@ from tests.fixtures.combo_project import CHIT_METHOD_ID, PKG_A, make_combo_proje
 
 REG = build_toolset()
 SID = "chit_standin"
-BUILTINS = {"comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std"}
+BUILTINS = {"comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std", "tape_static_std"}
 
 
 def _call(ctx, name, args=None):
@@ -141,14 +141,14 @@ def test_tool_specs():
 
 
 def test_server_guide_goes_from_load_to_confirm():
-    """불러오기 → 확정 → (있는 케이스의) 하중 순서가 한국어·영어에서 같고, 케이스는 사람이 만든다고 적는다."""
-    lines = instructions(AgentSession("ses-1", Mode.ASSIST, "pytest"), None, 48).splitlines()
+    """불러오기 → 확정 → 케이스 만들기 → 하중 순서가 한국어·영어에서 같다."""
+    lines = instructions(AgentSession("ses-1", Mode.ASSIST, "pytest"), None, 51).splitlines()
     rows = [line for line in lines if "recipe_library_load" in line]
     assert len(rows) == 2
     for line in rows:
-        at = [line.index(w) for w in ("recipe_library_list", "recipe_library_load", "combo_confirm", "case_set")]
+        at = [line.index(w) for w in ("recipe_library_list", "recipe_library_load", "combo_confirm", "case_add",
+                                         "case_set")]
         assert at == sorted(at), line
-        assert "GUI" in line and "request_human_action" in line
 
 
 # ---------------------------------------------------------------- 목록
@@ -175,7 +175,7 @@ def test_list_builtins_targets_and_writes_nothing(world, tmp_path):
     assert targets["rig"]["package_ids"] == ["pkg_a", "pkg_b"] and SID in targets["rig"]["rig_ids"]
     only = _ok(ctx, "recipe_library_list", {"kind": "bend"})
     assert [r["recipe_id"] for r in only["recipes"]] == ["bend3_std"] and [t["kind"] for t in only["targets"]] == ["bend"]
-    err = _err(ctx, "recipe_library_list", {"kind": "tape"})
+    err = _err(ctx, "recipe_library_list", {"kind": "tensile"})
     assert err["code"] == "INVALID_INPUT" and err["issues"][0]["path"] == "kind"
 
 
@@ -208,7 +208,7 @@ def test_list_newer_hidden_and_damaged(world):
     assert not index.exists()                                           # 목록은 색인도 고쳐 쓰지 않는다
     rows = {r["recipe_id"]: r for r in data["recipes"]}
     assert "등록 때와 다릅니다" in rows["bend3_std"]["error"]
-    assert all(r["error"] is None for i, r in rows.items() if i != "bend3_std") and len(rows) == 4
+    assert all(r["error"] is None for i, r in rows.items() if i != "bend3_std") and len(rows) == 5
 
 
 # ---------------------------------------------------------------- 불러오기
@@ -223,7 +223,7 @@ def test_load_then_confirm(world, kind, recipe_id):
     assert (row["ok"], row["message"], row["method_id"], row["rev"]) == (True, None, recipe_id, 1)
     assert (row["rig_id"], row["rig_action"]) == ((None, None) if kind == "bend" else (SID, "same"))
     assert [c["package_id"] for c in row["checks"]] == ["pkg_a", "pkg_b"]
-    assert out["added_rigs"] == [] and out["hint"] == ["combo_confirm", "request_human_action"]
+    assert out["added_rigs"] == [] and out["hint"] == ["combo_confirm", "case_add"]
     assert (row["applies_to"], row["errors_n"], row["rig_changes"]) == (["pkg_a", "pkg_b"], 0, [])
     assert out["manifest_hash"] == app.project_service.manifest_hash() and out["project_root"] == str(root.resolve())
     assert _end(root, "recipe_library_load")["created"] == [{"kind": "method", "ref": recipe_id}]
@@ -486,7 +486,8 @@ def test_load_refusals_write_nothing(world):
             ({"recipes": []}, "INVALID_INPUT", "recipes"),
             ({"recipes": [{"recipe_id": "bend3_std"}, {"recipe_id": "bend3_std", "rev": 1}]}, "INVALID_INPUT",
              "recipes[1].recipe_id"),
-            ({"kind": "tape"}, "INVALID_INPUT", "kind")):
+            ({"kind": "tensile"}, "INVALID_INPUT", "kind"),
+            ({"kind": "tape", "recipes": [{"recipe_id": "tape_static_std"}]}, "INVALID_INPUT", "package_ids[0]")):
         err = _err(ctx, "recipe_library_load", {**base, **change})
         assert (err["code"], err["issues"][0]["path"]) == (code, path), change
     err = _err(ctx, "recipe_library_load", {**base, "rig_choice": "replace"})

@@ -2,7 +2,8 @@
 (방법 해시 + PKG 형상 해시), 굽힘 미리보기 모델의 단면 요약(`built_summary`, pipeline model_summary.json과 같은 키)과
 3D 배열(`preview_arrays`, run_service.model_preview와 같은 계산), 검사 표 행.
 
-화면(`jig_panel`·`combo_tabs`)은 이 결과를 표시만 한다. 계약: docs/contracts/stage18e-recipe-split-ui.md §2·§5.
+화면(`method_flow`·`combo_tabs`)은 이 결과를 표시만 한다. `noun` = 시험 대상을 부르는 말(기본 "PKG", 테이프는 "시편").
+계약: docs/contracts/stage18e-recipe-split-ui.md §2·§5.
 """
 from __future__ import annotations
 
@@ -13,14 +14,32 @@ from typing import Any
 
 import numpy as np
 
+from ap_pkg_matfit.application.tape_recipes import TapeMethod, used_jig
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import Issue
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 
 DONE, TODO, REDO = "done", "todo", "redo"
-STEP_TITLES = ("① 시험 조건", "② 대상 PKG 검사", "③ PKG별 확정")
 DEFAULT_MESH_ID = "aligned_hexa_v1"          # 새 시험 레시피의 메쉬 설정(계획 기본 메쉬와 같다)
 STATE_SHORT = {"확정": "확정", "재확정 필요": "다시 확정 필요", "미확정": "미확정"}
+
+
+def josa(word: str, pair: str) -> str:
+    """word에 받침에 맞는 조사를 붙인다. pair = "을/를"·"이/가"·"은/는"(받침 있을 때/없을 때). 한글로 끝나지 않는 말은
+    받침이 없는 것으로 읽는다(PKG = 피케이지)."""
+    last = word[-1:]
+    batchim = "가" <= last <= "힣" and (ord(last) - ord("가")) % 28 > 0
+    return word + pair.split("/")[0 if batchim else 1]
+
+
+def gone_text(method_id: str) -> str:
+    """고치던 시험 레시피가 그사이 다른 창이나 도구에서 지워졌을 때."""
+    return f"시험 레시피 {method_id}이(가) 다른 곳에서 지워져 고친 값을 저장하지 못했습니다. [다시 읽기]를 누르세요."
+
+
+def step_titles(noun: str = "PKG") -> tuple[str, str, str]:
+    """방법·조합 화면의 단계 이름."""
+    return "① 시험 조건", f"② 대상 {noun} 검사", f"③ {noun}별 확정"
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +62,7 @@ class CheckLine:
 @dataclass(frozen=True, slots=True)
 class ConditionPreview:
     """조합 미리보기의 조건 하나: 통과면 checks·summary가 있고, 메쉬 검사 실패(MESH_INVALID)·입력 오류면 error와 실패
-    검사 행(3D 없음)."""
+    검사 행(3D 없음). key = 조건 키(대상마다 모델이 하나뿐인 시험은 "")."""
     key: str
     checks: tuple[CheckLine, ...]
     error: str = ""
@@ -81,7 +100,9 @@ class PackagePreview:
 
     def first_fail(self) -> str:
         bad = next((c for c in self.conditions if not c.passed), None)
-        return f"{bad.key}: {bad.first_fail()}" if bad is not None else ""
+        if bad is None:
+            return ""
+        return f"{bad.key}: {bad.first_fail()}" if bad.key else bad.first_fail()
 
 
 # ---------------------------------------------------------------- '변경됨' 판정
@@ -96,7 +117,10 @@ def method_key(method: Any) -> str:
 
 
 def change_key(method: Any, package: Any) -> str:
-    """미리보기 '변경됨' 판정 키 = 방법 해시 + PKG 형상 해시. PKG를 모르면 방법 해시만."""
+    """미리보기 '변경됨' 판정 키 = 방법 해시 + PKG 형상 해시. PKG를 모르면 방법 해시만. 테이프 시편은 그 종류가 쓰는 지그
+    값만 본다: ENF 값을 고쳐도 DCB 미리보기는 그대로다(확정본의 해시와 같은 규칙)."""
+    if isinstance(method, TapeMethod) and (coupon := getattr(package, "tape", None)) is not None:
+        method = replace(method, jig=used_jig(coupon.kind, method.jig))
     pgh = package_geometry_hash(package) if package is not None else ""
     return f"{method_key(method)}:{pgh}"
 
@@ -120,8 +144,8 @@ def _structure_errors(issues: Sequence[Issue]) -> list[Issue]:
 
 def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], pkg_dirty: bool,
                 applies: Sequence[str], previews: Mapping[str, PackagePreview], keys: Mapping[str, str],
-                statuses: Mapping[str, Any],
-                unlinked: Mapping[str, Sequence[str]] | None = None) -> tuple[Step, Step, Step]:
+                statuses: Mapping[str, Any], unlinked: Mapping[str, Sequence[str]] | None = None,
+                noun: str = "PKG") -> tuple[Step, Step, Step]:
     """① 시험 조건 ② 적용 PKG 검사 ③ 조합 확정. `statuses` = PKG → ComboStatus(이 방법 행), `keys` = PKG → 지금
     `change_key`. 확정된 조합은 ②에서 통과로 센다(확정 때 검사함). `unlinked` = PKG → 확정인데 아직 연결 안 된 케이스
     (있으면 ③은 다 확정이어도 할 일: "확정 n/n · 미연결 u")."""
@@ -146,11 +170,11 @@ def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], 
         elif (fresh and pv.passed) or st == "확정":    # type: ignore[union-attr]
             ok += 1
     if pkg_dirty:
-        s2 = Step(REDO, "PKG 미저장", "PKG 탭에서 [PKG 저장]")
+        s2 = Step(REDO, f"{noun} 미저장", f"시편 설계 탭에서 [{noun} 저장]")
     elif not n:
-        s2 = Step(TODO, "대상 PKG 없음", "대상 PKG 탭에서 켜세요")
+        s2 = Step(TODO, f"대상 {noun} 없음", f"대상 {noun} 탭에서 켜세요")
     elif bad:
-        s2 = Step(REDO, f"통과 {ok}/{n} · 실패 {bad}", "실패한 PKG는 대상 PKG 탭에서 확인")
+        s2 = Step(REDO, f"통과 {ok}/{n} · 실패 {bad}", f"실패한 {josa(noun, '은/는')} 대상 {noun} 탭에서 확인")
     else:
         s2 = Step(DONE if ok == n else TODO, f"통과 {ok}/{n}")
     k = sum(1 for p in applies if getattr(statuses.get(p), "state", "") == "확정")
@@ -242,11 +266,22 @@ def redo_notice(statuses: Sequence[Any]) -> str:
     return "⚠ 다시 확정 필요 — " + "; ".join(parts) + ". [시험 레시피 확정]으로 다시 확정하세요(그 전에는 실행이 막힙니다)."
 
 
+def keep_known(methods: Mapping[str, Any], statuses: Sequence[Any],
+               packages: Sequence[Any]) -> tuple[dict[str, Any], tuple[Any, ...]]:
+    """(방법, 조합 상태)에서 대상 PKG를 이 화면의 PKG 목록에 있는 것만 남긴다. 파일의 `applies_to`에 테이프 시편이나 지운
+    PKG가 남아 있어도(예전 저장·바깥 편집) 화면에서 뺄 수 없는 그 조합이 ③ PKG별 확정을 막지 않게 한다. PKG 없는 사유
+    행은 그대로. 파일은 대상 체크를 다음에 저장할 때 정리된다(`check_applies_to`)."""
+    known = {p.package_id for p in packages}
+    keep = {mid: m if known.issuperset(m.applies_to) else
+            replace(m, applies_to=tuple(p for p in m.applies_to if p in known)) for mid, m in methods.items()}
+    return keep, tuple(s for s in statuses if not s.package_id or s.package_id in known)
+
+
 def method_label(method_id: str, statuses: Sequence[Any]) -> str:
-    """방법 콤보 글: 'bend_std · 확정 2/3'(적용 PKG가 없으면 'bend_std · 적용 PKG 없음')."""
+    """방법 콤보 글: 'bend_std · 확정 2/3'(대상이 없으면 'bend_std · 대상 없음')."""
     mine = [s for s in statuses if s.method_id == method_id and s.package_id]
     if not mine:
-        return f"{method_id} · 대상 PKG 없음"
+        return f"{method_id} · 대상 없음"             # 콤보가 좁아 무엇의 대상인지는 적지 않는다
     k = sum(1 for s in mine if s.state == "확정")
     return f"{method_id} · 확정 {k}/{len(mine)}"
 
@@ -290,7 +325,7 @@ def preview_arrays(built: Any) -> Any:
                         None)
 
 
-__all__ = ["CheckLine", "ConditionPreview", "DEFAULT_MESH_ID", "DONE", "PackagePreview", "REDO", "STEP_TITLES", "Step", "TODO",
+__all__ = ["CheckLine", "ConditionPreview", "DEFAULT_MESH_ID", "DONE", "PackagePreview", "REDO", "Step", "TODO",
            "built_summary", "change_key", "check_lines", "combo_badge", "combo_steps", "confirm_lines", "error_lines",
-           "method_key", "method_label", "preview_arrays", "preview_text", "redo_notice", "relink_hint",
-           "split_confirm", "unlinked_notice"]
+           "josa", "method_key", "method_label", "preview_arrays", "preview_text", "redo_notice", "relink_hint",
+           "split_confirm", "step_titles", "unlinked_notice"]

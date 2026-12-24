@@ -60,7 +60,7 @@ ACTIONS = ("fit", "fix", "either")
 ACTION_KO = {"fit": "피팅", "fix": "고정", "either": "선택"}
 FLAGS: tuple[str, ...] = ("INSUFFICIENT_SAMPLES", "BLOCK_PKG_APPROX", "NONLINEAR_FEATURE_EST",
                           "EVENT_FEATURES_EXCLUDED", "DEFAULT_NOISE", "BOOTSTRAP_UNSTABLE", "NO_STACK",
-                          "SOFT_LAYER")
+                          "SOFT_LAYER", "TAPE_CURVES")
 FLAG_KO = {
     "INSUFFICIENT_SAMPLES": "DOE 점 부족(참고값표·적층 계산 기준으로 내려감)",
     "BLOCK_PKG_APPROX": "블록 PKG — 중심 단면 근사",
@@ -68,11 +68,13 @@ FLAG_KO = {
     "EVENT_FEATURES_EXCLUDED": "파손 여부가 표본마다 달라 파손 지표 제외",
     "DEFAULT_NOISE": "반복 시험 3개 미만 — 시험 산포 5% 가정",
     "BOOTSTRAP_UNSTABLE": "부트스트랩에서 선택이 흔들림",
-    "NO_STACK": "적층 계산 근거 없음(가져온 PKG 또는 탄성계수 없음)",
+    "NO_STACK": "적층 계산 근거 없음(적층 PKG가 아님 또는 탄성계수 없음)",
     "SOFT_LAYER": "층 사이 테이프·점접착제가 미끄러져 적층 계산 근거를 쓰지 않음",
+    "TAPE_CURVES": "시편의 하중 곡선을 계산해 판정",
 }
 REASONS: tuple[str, ...] = ("IDENTIFIED", "NO_ESTIMATE", "INSENSITIVE", "COLLINEAR", "WEAK", "BUDGET", "RANK",
-                            "POORLY_DETERMINED", "UNSTABLE", "RULE_FIX_ALWAYS", "NOT_IDENTIFIABLE_BY_TEST")
+                            "POORLY_DETERMINED", "UNSTABLE", "RULE_FIX_ALWAYS", "NOT_IDENTIFIABLE_BY_TEST",
+                            "TAPE_WEAK", "TAPE_SAME_SHAPE", "TAPE_NO_COUPON", "TAPE_OTHER_VALUE")
 REASON_KO = {
     "IDENTIFIED": "데이터로 정해짐",
     "NO_ESTIMATE": "수치 근거 없음 — 시험별 기본 피팅 변수 유지",
@@ -85,6 +87,10 @@ REASON_KO = {
     "UNSTABLE": "표본을 바꾸면 판정이 흔들림(부트스트랩)",
     "RULE_FIX_ALWAYS": "참고값표 규칙: 늘 고정",
     "NOT_IDENTIFIABLE_BY_TEST": "참고값표 규칙: 이 시험으로 정해지지 않음",
+    "TAPE_WEAK": "정하기 어려움 — 값을 바꿔도 시편의 하중 곡선이 거의 바뀌지 않음",
+    "TAPE_SAME_SHAPE": "정하기 어려움 — 다른 테이프 값을 바꿀 때와 하중 곡선이 같은 모양으로 바뀜",
+    "TAPE_NO_COUPON": "정하기 어려움 — 이 값을 정하는 시편(수직 방향은 DCB, 전단 방향은 ENF)의 케이스가 없음",
+    "TAPE_OTHER_VALUE": "이 시험으로 정하는 값이 아님(최대 응력과 파괴 에너지를 정하는 시험)",
 }
 FIXED_SOURCES = ("baseline", "history", "catalog")
 FIXED_SOURCE_KO = {"baseline": "기준값", "history": "이력 중앙값", "catalog": "참고값표 대표값"}

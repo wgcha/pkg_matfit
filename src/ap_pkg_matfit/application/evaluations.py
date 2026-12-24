@@ -25,7 +25,7 @@ from .ports import (
     CardContext, Clock, ExecutionProfile, JobHandle, JobSpec, JobState, ProjectFiles,
     RawResultRef, SimulationCase, SolverComponents, _cached_mesh_fingerprint,
 )
-from .recipe_links import link_for
+from .recipe_links import link_for, snapshots_by_key
 from .registry import Registry
 
 
@@ -47,16 +47,17 @@ def mesh_invalid(mesh: MeshResult) -> MatfitError:
 
 
 class ModelBuilder:
-    """케이스 → (형상, 메쉬). `recipes`(키 recipe_hash)는 모델을 확정 스냅샷에서 만드는 시험 레시피 연결
-    (`RecipeLink.builds_model`, 예: CHIT 시험기 레시피)의 스냅샷이다. 그런 케이스는 연결 어댑터가 조립한다."""
+    """케이스 → (형상, 메쉬). `recipes`의 값은 모델을 확정 스냅샷에서 만드는 시험 레시피 연결
+    (`RecipeLink.builds_model`, 예: CHIT 시험기 레시피)의 스냅샷이다. 그런 케이스는 연결 어댑터가 조립한다.
+    사전의 키는 보지 않고 스냅샷의 (recipe_id, recipe_hash)로 찾는다(`recipe_links.snapshot_key`)."""
 
     def __init__(self, registry: Registry, package: PackageSpec, mesh_spec: MeshSpec,
-                 recipes: Mapping[str, Any] = MappingProxyType({}),
+                 recipes: Mapping[Any, Any] = MappingProxyType({}),
                  package_mesh: Callable[[PackageSpec], RigMesh] | None = None) -> None:
         self._registry = registry
         self._package = package
         self._spec = mesh_spec
-        self._recipes = dict(recipes)
+        self._recipes = snapshots_by_key(recipes.values())
         self._package_mesh = package_mesh     # 단계 9: kind=imported 원본 메쉬 로더
         self._cache: dict[str, tuple[Geometry, MeshResult, str]] = {}
 
@@ -81,8 +82,8 @@ class ModelBuilder:
         if link is None or not link.builds_model:
             return None
         rid, h = link.fields(case)
-        r = self._recipes.get(h or "")
-        if r is None or r.recipe_id != rid:
+        r = self._recipes.get((rid or "", h or ""))
+        if r is None:
             raise MatfitError(ErrorCode.NOT_FOUND,
                               f"케이스 {case.case_id}의 {link.label}가 플랜에 없다: {rid}@{(h or '')[:12]}")
         return r
@@ -398,7 +399,7 @@ class EvaluationRunner:
                     deck = self._c.deck_builder.build(simulation_case(req), req.model.setup.output_request,
                                                       workdir)
                 except MatfitError as e:
-                    outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code)
+                    outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code, detail=e.message)
                     progressed = True
                     continue
                 mappings[i] = deck.output_mapping
@@ -408,7 +409,7 @@ class EvaluationRunner:
                 try:
                     handle = self._c.executor.submit(spec)
                 except MatfitError as e:
-                    outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code)
+                    outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code, detail=e.message)
                     progressed = True
                     continue
                 self._record(req, JobState.RUNNING, attempt, fps[i], handle)

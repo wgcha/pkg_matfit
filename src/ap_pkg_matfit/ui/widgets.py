@@ -635,6 +635,7 @@ class KpiCard(QFrame):
         lay.addWidget(self.sub)
 
     def set_kpi(self, k: Kpi | None) -> None:
+        self.setToolTip(k.detail if k is not None else "")
         if k is None or not math.isfinite(k.simulated):
             self.value.setText("-")
             self.sub.setText("데이터 없음")
@@ -642,7 +643,7 @@ class KpiCard(QFrame):
             theme.set_badge(self.badge, "neutral")
             return
         self.value.setText(f"{k.simulated:.4g} {k.unit}")
-        self.sub.setText(f"시험 {k.observed:.4g} {k.unit}")
+        self.sub.setText(f"시험 {k.observed:.4g} {k.unit}" + (f" · {k.case_id}" if k.case_id else ""))
         self.badge.setText(f"{k.error_pct:.1f}%" if math.isfinite(k.error_pct) else "-")
         theme.set_badge(self.badge, k.level)
 

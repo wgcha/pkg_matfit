@@ -119,8 +119,8 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 
 | 탭 | 하는 일 | 서비스 호출 |
 | --- | --- | --- |
-| 1. 환경 | 프로필 선택·환경 점검, 솔버 실행 프로필 등록·수정·삭제(하위 탭), 최근 프로젝트(고정 항목 위 + 최근 10개, 이름·경로·없는 경로 회색 "(없음)", 열기·고정/고정 해제·목록에서 제거·없는 경로 정리), 템플릿 3종으로 [새 프로젝트 만들기](위치(상위 폴더, 기본 = 지금 프로젝트의 상위) + ID → `위치\ID` 폴더를 만들고 그 안에 생성, 위치 끝 이름이 ID와 같으면 그 폴더를 씀, 비어 있지 않거나 이미 프로젝트·프로젝트 안 위치는 거절, 만들 폴더 미리보기). 고급: 작업당 코어·최대 동시 작업 수(프로젝트 덮어쓰기), 적응형 탐색(`adaptive_lhs@1`) 체크, [설정 저장] 하나로 실행 설정 + (레시피를 골랐으면) 레시피 최적화기 반영 | `check_environment`, `user_settings`, `project_folder.target_dir`·`make_dir`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
-| 2. 모델(PKG / 3점굽힘 / 소형충격) | 길이·폭, 층 1~10(이름·두께·재료 키·재료 모델 자동/MAT_001/MAT_024/+EROSION), 시험 종류별 지그 치수(0 = 프로필 기본), 충격체 재질, 케이스별 속도·질량, 3점굽힘 위치 조건(조건 = 케이스: 앞/뒤·굽힘선 along_width/along_length·스팬 이동 span_offset_mm·피팅 기준 = role fit) → [모델 생성](고친 치수를 자동 저장한 뒤 model_only 제출), 3D·xz 단면 | `update_package`, `set_jig_overrides`(종류별 통째 교체), `set_impactor`, `update_case`, `submit(model_only)` |
+| 1. 환경 | 프로필 선택·환경 점검, 솔버 실행 프로필 등록·수정·삭제(하위 탭), 최근 프로젝트(고정 항목 위 + 최근 10개, 이름·경로·없는 경로 회색 "(없음)", 열기·고정/고정 해제·목록에서 제거·없는 경로 정리), 템플릿 4종으로 [새 프로젝트 만들기](위치(상위 폴더, 기본 = 지금 프로젝트의 상위) + ID → `위치\ID` 폴더를 만들고 그 안에 생성, 위치 끝 이름이 ID와 같으면 그 폴더를 씀, 비어 있지 않거나 이미 프로젝트·프로젝트 안 위치는 거절, 만들 폴더 미리보기). 고급: 작업당 코어·최대 동시 작업 수(프로젝트 덮어쓰기), 적응형 탐색(`adaptive_lhs@1`) 체크, [설정 저장] 하나로 실행 설정 + (레시피를 골랐으면) 레시피 최적화기 반영 | `check_environment`, `user_settings`, `project_folder.target_dir`·`make_dir`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
+| 2. 모델(시편 설계 / 3점굽힘 / 소형충격 / 테이프 정적) | 시편 설계는 PKG·테이프 시편 두 쪽(두 종류가 있을 때만 단추가 보임). PKG: 길이·폭, 층 1~10(이름·두께·재료 키·재료 모델 자동/MAT_001/MAT_024/+EROSION), 시험 종류별 지그 치수(0 = 프로필 기본), 충격체 재질, 케이스별 속도·질량, 3점굽힘 위치 조건(조건 = 케이스: 앞/뒤·굽힘선 along_width/along_length·스팬 이동 span_offset_mm·피팅 기준 = role fit) → [모델 생성](고친 치수를 자동 저장한 뒤 model_only 제출), 3D·xz 단면. 테이프 시편(`CouponEditor`): DCB·ENF 치수·판과 테이프 재료, 옆면 그림, 재료 표는 PKG와 함께 씀(`MaterialTable.set_view`), [초기값 추정]. 테이프 정적은 §4.4 | `update_package`(PKG·시편), `delete_package`(시편만), `set_jig_overrides`(종류별 통째 교체), `set_impactor`, `update_case`, `submit(model_only)` |
 | 3. 시험 케이스·데이터 | 케이스 추가·복제·삭제, CSV(CP949/UTF-8, 쉼표·탭·공백) 판독(파일을 고르면 자동 미리보기), 열·단위·부호 매핑, 끝점 = 추천 끝점이 기본(스핀박스·그래프 클릭으로 조정), 유효 구간 실선·잘린 구간 점선·파손점, [데이터 등록] 시 종료 시간 자동 | `preview_table`, `import_table`, `add_case`/`copy_case`/`delete_case` |
 | 4. 해석 계획 | 하위 탭 [최적화 | 가상검증](4·5·6번이 함께 바뀜, `MainWindow.mode`·`ui/modes.py`). **최적화**: 레시피를 고르면 자동으로 불러와 검증. Stage 표 편집(시험·케이스·키·평가 횟수·게이트·직렬/병렬·Lock 출력/참조·Lock 확정), Wave 미리보기, [저장](저장 + 자동 검증, 결과는 버튼 옆 배지·검사 카드), [이 계획으로 실행](저장 → 검증, 오류면 멈춤 → 제출 → 5번 탭으로 이동해 그 실행 선택), [선택 Stage만 실행](행을 고르면 켜짐, 앞 Stage Lock 참조 행은 꺼짐 → `recipes/_fit_<stage>.yaml`). **가상검증**(`VerifyPlanPanel`): 설계안 표(이름·PKG·재료·해석 수), 설계안별 재료카드 덮어쓰기(카드 고르기 창, 가져오기 없음), 시험 케이스 체크·조합 확정 상태(링크 → 2. 모델 조합 현황), 실행 프로필, 해석 n회(배경 미리보기 400 ms 디바운스), [가상검증 실행]. 설정은 400 ms 뒤 자동 저장(구조 오류 없을 때) + 실행 때 저장 | `ui/stage_model.py` → `save_recipe` → `validate_recipe` → `submit`, `stage_waves`; `VerifyService.preview`·`save_study`·`submit` |
 | 5. 실행·진행 상황 | **최적화**: 실행 목록(가상검증 실행 제외, 진행 중·끝난 실행 최신순, 시작 시각·레시피·종류·상태; 고르면 그 실행을 보여 주고 이벤트를 처음부터 이어받음), 플로차트(같은 Wave는 한 열에 세로로), 오버레이·수렴·최적 파라미터, [취소]·[이어서 실행], `awaiting_lock`일 때 [결과 확정 → 다음 Stage]. **가상검증**(`VerifyRunsPanel`): 가상검증 실행 목록(`v-MMDD-nn`), 설계안 × 케이스 진행 격자(칸 두 줄·색), 칸 잡 로그, [취소]·[재개] | `list_runs`, `events`, `stage_table`, `confirm_lock`, `resume`; `VerifyService.runs`·`grid`·`cell_events` |
@@ -159,6 +159,15 @@ $env:AP_PKG_MATFIT_MACHINE_PROFILE = "D:\matfit\machine_profile.json"
 - 실제 사내 파일에서 확인할 것: 단위(ton-mm-s 가정, 다르면 판독 경고만), 장착면 자동 검출(솔더볼 끝면이 평면 허용 오차 안에 있는지 — 아니면 허용 오차 지정), 지원하지 않는 접촉 세트 유형(5·6·7은 버리고 경고), `*MAT` 긴 형식·`*PART_COMPOSITE`, eosid/tmid가 있는 파트(현재 `INVALID_INPUT`), 큰 모델의 판독·미리보기 시간(경계면 전부 그림).
 
 - 남은 일: 패키지에서 뺀 재료의 baseline 키가 남아 있으면 model_only가 Mock에서 `CARD_INVALID: MID 매핑 없음`(1층 패키지 등). baseline 키를 지우는 API가 없다(`set_baseline`은 병합만). 지그·하중 화면은 종류별로 첫 케이스의 덮어쓰기 값을 보여 주고 적용하면 그 종류 전 케이스를 같은 값으로 바꾼다.
+
+### 4.4 테이프 정적 시험 DCB·ENF (단계 27, 계약 `contracts/stage27-tape-static.md`·`stage27b-coupon-tab.md`·`stage27c-tape-tab.md`)
+
+- 상태: 시편 저장 → 시험 레시피 확정 → 케이스·데이터 → 피팅 → 승인·발행이 화면·CLI·에이전트 도구에서 Mock으로 끝까지 된다(`tests/ui/test_tape_e2e.py`, `tests/integration/test_tape_template.py`). 가장 빠른 확인은 템플릿 `tape_static`으로 새 프로젝트를 만들어 바로 실행하는 것이다.
+- 화면: 2. 모델 → "테이프 정적"(`ui/pages/tape_panel.py`, 지그 칸 `tape_jig_editor.py`, 도식·옆면 `ui/tape_jig_diagram.py`·`tape_model.py`). 3점굽힘과 같은 흐름(`ui/pages/method_flow.py`)을 쓴다. 시편 설계 탭의 [초기값 추정]은 `ui/pages/tape_estimate.py`(단추는 `material_table.py`)다.
+- 계산: 형상·메쉬·하중 `domain/tape_*.py`, 확정본 `application/tape_recipes.py`(저장·확정 공통 부분은 `method_store.py`), 변수 판정과 추정 `application/tape_fit.py`, 덱 `infrastructure/solvers/lsdyna/tape_deck.py`.
+- 실제 LS-DYNA로는 아직 돌리지 않았다. 계약 stage27-tape-static §9의 확인 항목(하중 부호, 판의 강성 등)을 먼저 본다. 덱은 `tools/tape_static_decks.py`로 만든다.
+- 테이프 시편의 가상검증, 장비가 휜 양의 보정, 듀폰 시험과 속도 계수는 이번에 하지 않았다. 연한 점착제의 모드 II 값은 ENF로 정하기 어렵다고 알리고 입력값을 쓴다.
+- 캡처 48(시편 설계)·49(테이프 정적)·50(추정·변수·결과): `MATFIT_CAPTURE_ONLY=coupon`·`tape`·`tape-fit`.
 
 ## 5. 코드 읽는 순서
 

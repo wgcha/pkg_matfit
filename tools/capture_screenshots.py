@@ -35,14 +35,27 @@
       (V2b) 47k 6 › 가상검증 [리포트 열기] 뒤 한 줄, 47l 가상검증 HTML 리포트(브라우저가 있을 때),
       47i 6 › 최적화 승인·발행 뒤 [재료카드 라이브러리에 등록] 메시지(데모 프로젝트), 47j 1. 환경 › 재료카드 라이브러리에
       새로 등록한 카드(출처 = 최적화 승인 실행, 같은 전역 라이브러리)
+  48  시편 설계 탭(단계 27 T2-1, 1280×720, 가로 스크롤 없음 단정, 예시 값): 48a PKG만 있는 프로젝트, 48b 두 종류가 있을 때
+      PKG 쪽, 48c DCB, 48d ENF, 48e 균열 칸을 누름(그림 강조), 48f 균열 오류(저장 꺼짐), 48g 붙은 길이 경고,
+      48h ENF 시편이 없음, 48i 듀폰 말풍선, 48j 재료 표 강성·평탄 비율 열, 48k 3점굽힘 대상 PKG(시편 없음)
+  49  테이프 정적 탭(단계 27 T2-2, 1280×720, 가로 스크롤 없음 단정, 템플릿 tape_static의 예시 값): 49a 지그·치수,
+      49b 스팬 칸을 누름(도식 강조), 49c 힌지, 49d 케이스별 하중, 49e 대상 시편 + DCB 3D, 49f 확정 현황, 49g DCB 옆면,
+      49h ENF 3D, 49i ENF 옆면, 49j 잘못된 값([고칠 칸으로]), 49k 시편이 없음, 49l 시편을 고친 뒤 저장 글,
+      49m 판의 재료 값이 비어 하중을 맞추지 못한 이유
+  50  테이프 단계의 초기값 추정·변수 고르기·결과(단계 27 T2-2, 1280×720, 가로 스크롤 없음 단정, 예시 값·합성 데이터·Mock):
+      50a 4 › 피팅 변수 창(연한 점착제: 정하기 어려운 변수와 이유), 50b [초기값 추정] 창, 50b2 케이스가 둘이고 하나는 하중이
+      절반인 데이터(케이스별 값과 메모), 50c 적용 뒤 재료 표(저장 전 값), 50d 3번 탭의 데이터 안내, 50e 6번 탭 결과(흡수 에너지),
+      50e2 하중을 너무 빠르게 준 결과의 경고 줄
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
 =pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만, =recipe-split 이면 33 장면만,
-=verify 이면 47 장면만 만든다(11·31·32·33·47은 이 값일 때만 만든다). 31·32·33·47은 머리글 프로젝트 폴더를 예시 경로로
-바꿔 찍는다.
+=verify 이면 47 장면만, =coupon 이면 48 장면만, =tape 이면 49 장면만, =tape-fit 이면 50 장면만
+만든다(11·31·32·33·47~50은 이 값일 때만 만든다). 31·32·33·47~50은
+머리글 프로젝트 폴더를 예시 경로로 바꿔 찍는다.
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -217,6 +230,18 @@ def main() -> int:
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "verify":         # 가상검증 화면(단계 19 B V2a) 장면만
         verify_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "coupon":         # 시편 설계 탭(단계 27 T2-1) 장면만
+        coupon_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "tape-fit":       # 테이프 초기값 추정·변수·결과(단계 27 T2-2) 장면만
+        tape_fit_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "tape":           # 테이프 정적 탭(단계 27 T2-2) 장면만
+        tape_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "v1-convert":     # v1 → v2 변환 창(단계 18 D3) 장면만
@@ -975,21 +1000,22 @@ def _overlay(base, pic, title: str, at=None):  # noqa: ANN001, ANN202
     from ap_pkg_matfit.ui import theme
 
     p = QPainter(base)
+    whole, size = base.deviceIndependentSize().toSize(), pic.deviceIndependentSize().toSize()      # QT_SCALE_FACTOR 2도
     if title:
         p.fillRect(base.rect(), QColor(17, 24, 39, 90))
         bar = 30
-        at = QPoint((base.width() - pic.width()) // 2, (base.height() - pic.height() + bar) // 2)
-        head = QRect(at.x(), at.y() - bar, pic.width(), bar)
+        at = QPoint((whole.width() - size.width()) // 2, (whole.height() - size.height() + bar) // 2)
+        head = QRect(at.x(), at.y() - bar, size.width(), bar)
         p.fillRect(head, QColor(theme.BG))
         p.setPen(QColor(theme.TEXT))
         p.drawText(head.adjusted(12, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, title)
         p.drawPixmap(at, pic)
         p.setPen(QColor(theme.BORDER_STRONG))
-        p.drawRect(QRect(at.x(), at.y() - bar, pic.width() - 1, pic.height() + bar - 1))
+        p.drawRect(QRect(at.x(), at.y() - bar, size.width() - 1, size.height() + bar - 1))
     else:
         p.drawPixmap(at, pic)
         p.setPen(QColor(theme.BORDER_STRONG))
-        p.drawRect(QRect(at, pic.size()).adjusted(0, 0, -1, -1))
+        p.drawRect(QRect(at, size).adjusted(0, 0, -1, -1))
     p.end()
     return base
 
@@ -1169,6 +1195,292 @@ def recipe_split_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None
     _overlay(win.grab(), popup.grab(), "", cb.mapTo(win, QPoint(0, cb.height() + 2))).save(
         str(out / "33i_pkg_select_copy.png"))
     cb.hidePopup()
+    win.close()
+
+
+def coupon_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """48 시편 설계 탭(단계 27 T2-1, 1280×720): PKG 쪽과 테이프 시편(DCB·ENF) 쪽. 값은 모두 예시 값이다."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QToolTip
+
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    size = (1280, 720)
+    _korean_matplotlib()
+    app = make_project(WORK / "coupon", budgets=(6, 4)).app()
+    win = MainWindow(app, poll_interval_ms=50)
+    win.resize(*size)
+    win.show()
+    _example_header(win, r"D:\projects\demo")
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
+    ce, mt = mp.coupon_editor, mp.material_table
+
+    def snap(name: str) -> None:
+        settle(qapp, 0.8)
+        assert win.minimumSizeHint().width() <= size[0] and win.minimumSizeHint().height() <= size[1]
+        _no_hscroll(win, name, ("재료 이름", "계수"))                  # 재료 표 안쪽은 열이 많아 봐준다
+        win.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    def top() -> None:
+        _scroll_top(qapp, mp.card_title, 40)
+
+    snap("48a_pkg_only")
+    mp.kind_combo.setCurrentIndex(mp.kind_combo.findData("tape"))      # 테이프 시편을 처음 만드는 길
+    assert ce.new_coupon() == "dcb"
+    mp.show_side("pkg")
+    snap("48b_both_kinds_pkg_side")
+    mp.show_side("tape")
+    snap("48c_dcb")
+    ce.select_kind("enf")
+    snap("48h_enf_not_made")
+    ce.kind_buttons["dupont"].setToolTipDuration(60000)
+    dupont = ce.kind_buttons["dupont"]
+    QToolTip.showText(dupont.mapToGlobal(QPoint(10, 20)), dupont.toolTip(), dupont)
+    settle(qapp, 0.4)
+    tip = next(w for w in QApplication.topLevelWidgets() if w.objectName() == "qtooltip_label" and w.isVisible())
+    _overlay(win.grab(), tip.grab(), "", at=dupont.mapTo(win, QPoint(20, dupont.height() + 4))).save(
+        str(out / "48i_dupont_tip.png"))
+    shots.append("48i_dupont_tip")
+    QToolTip.hideText()
+    assert ce.new_coupon() == "enf"
+    snap("48d_enf")
+    ce.select_kind("dcb")
+    win.activateWindow()
+    ce.crack_spin.setFocus()
+    snap("48e_crack_focus")
+    ce.crack_spin.setValue(ce.length_spin.value() + 10.0)
+    snap("48f_crack_error")
+    ce.crack_spin.setValue(ce.length_spin.value() - 15.0)
+    assert mp.save_package(), mp.pkg_message.text()
+    snap("48g_short_bond_saved")
+    ce.crack_spin.setValue(50.0)
+    assert mp.save_package(), mp.pkg_message.text()
+    mt.extra_check.setChecked(True)
+    _scroll_top(qapp, mt.propose_btn, 64)
+    mt.table.horizontalScrollBar().setValue(mt.table.horizontalScrollBar().maximum())
+    snap("48j_material_columns")
+    top()
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    mp.bend.show_tab("applies")
+    snap("48k_bend_target_pkg")
+    win.close()
+
+
+def tape_fit_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """50 테이프 단계(단계 27 T2-2, 1280×720): 템플릿 `tape_static`의 예시 값과 합성 데이터, 솔버는 Mock이다."""
+    from ap_pkg_matfit.application import project_templates as pt
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+    from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from ap_pkg_matfit.ui.pages.stage_page import C_KEYS
+    from tests.fixtures.make_project import FakeClock, Sleeper, submit_and_run
+
+    size = (1280, 720)
+    recipe = "recipes/tape_static.yaml"
+
+    def open_demo(name: str):  # noqa: ANN202
+        root = WORK / name
+        root.mkdir(parents=True)
+        app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
+        pt.create_project(app.project_service, "tape_static", "demo", "Demo", "mock_test", links=app.recipe_links)
+        return app
+
+    def window(app):  # noqa: ANN001, ANN202
+        win = MainWindow(app, poll_interval_ms=50)
+        win.resize(*size)
+        win.show()
+        _example_header(win, r"D:\projects\demo")
+        return win
+
+    def snap(win, name: str, dlg=None) -> None:  # noqa: ANN001
+        settle(qapp, 0.8)
+        assert win.minimumSizeHint().width() <= size[0] and win.minimumSizeHint().height() <= size[1]
+        _no_hscroll(win, name, ("재료 이름", "계수"))                  # 재료 표 안쪽은 열이 많아 봐준다
+        pic = win.grab()
+        if dlg is not None:
+            _no_hscroll(dlg, name)
+            assert dlg.width() <= size[0] and dlg.height() + 30 <= size[1], (name, dlg.size())
+            pic = _overlay(pic, dlg.grab(), dlg.windowTitle())
+        pic.save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    # 연한 점착제 수준의 예시 값: ENF 곡선은 테이프의 강도와 파괴 에너지에 거의 영향을 받지 않는다
+    soft = open_demo("tape_soft")
+    soft.project_service.update_baseline({"tape.static_e": 1.0, "tape.coh_e": 1.0, "tape.coh_g": 0.35, "tape.coh_t0": 0.5,
+                                          "tape.coh_s0": 0.4, "tape.coh_g1c": 0.5, "tape.coh_g2c": 0.8})
+    win = window(soft)
+    page = win.pages["stage"]
+    win.tabs.setCurrentWidget(page)
+    page.picker.choose(recipe)
+    page.table.item(0, C_KEYS).setText("")                          # 저장된 변수가 없는 새 단계처럼
+    dlg = page.picker_dialog(0)
+    dlg.show()
+    assert pump(qapp, lambda: not dlg._judging)                     # noqa: SLF001 - 캡처 보조
+    snap(win, "50a_pick_hard_to_fit", dlg)
+    dlg.close()
+    win.close()
+
+    app = open_demo("tape_fit")
+    win = window(app)
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
+    mp.show_side("tape")
+    mp.coupon_editor.select_kind("dcb")
+    mt = mp.material_table
+
+    def estimate(name: str, apply: bool) -> None:
+        def show(d) -> None:  # noqa: ANN001
+            d.show()
+            assert pump(qapp, lambda: not d.busy.isVisibleTo(d))
+            snap(win, name, d)
+            if apply:
+                d.apply_btn.click()
+            d.close()
+        mt._estimator.run_dialog = show                             # noqa: SLF001 - 캡처 보조
+        _scroll_top(qapp, mt.propose_btn, 64)
+        assert mt.estimate_btn.isEnabled(), mt.estimate_btn.toolTip()
+        mt.estimate_btn.click()
+
+    estimate("50b_estimate", apply=True)
+    snap(win, "50c_applied")
+    assert mp.save_package(), mp.pkg_message.text()
+    ps = app.project_service
+    first = ps.load().case("dcb_1")
+    ps.add_case(replace(first, case_id="dcb_2", dataset_id=None), join_stages=False)
+    c = ps.dataset_curves("dcb_1")[0]
+    half = CurveSeries(c.x, c.y / 2.0, AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N", source_sha256=None, synthetic=True,
+                       label="r01")
+    ps._register_dataset("dcb_2", [half], BandSpec())               # noqa: SLF001 - 캡처 보조
+    mt.refresh_estimate()
+    estimate("50b2_estimate_two_cases", apply=False)
+
+    data = win.pages["data"]
+    win.tabs.setCurrentWidget(data)
+    data.select_case("dcb_1")
+    snap(win, "50d_data_note")
+    win.close()
+
+    done = open_demo("tape_done")
+    rid = submit_and_run(done, recipe)
+    win = window(done)
+    report = win.pages["report"]
+    win.tabs.setCurrentWidget(report)
+    report.set_run(rid)
+    example = rf"D:\projects\demo\runs\{rid}\publish\report.html"        # 공개 캡처: 작업 경로 대신 예시 경로
+    report.path_label.setText(example)
+    snap(win, "50e_results")
+    # 운동 에너지 경고 줄: Mock 결과에는 에너지 기록이 없어 최적 후보에 표시를 넣어 찍는다
+    evs = done.project_root / "runs" / rid / "results" / "stage1" / "evaluations.json"
+    rows = json.loads(evs.read_text(encoding="utf-8"))
+    for ev in (e for c in rows for e in c["evaluations"] if e["case_id"] == "dcb_1"):
+        ev["notes"] = ["kinetic_energy_high"]
+    evs.write_text(json.dumps(rows), encoding="utf-8")
+    report.refresh()
+    report.path_label.setText(example)
+    snap(win, "50e2_results_warning")
+    win.close()
+
+
+def tape_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """49 테이프 정적 탭(단계 27 T2-2, 1280×720): 템플릿 tape_static의 예시 값. 마지막 세 장은 시편이 없는 PKG 프로젝트,
+    시편을 고친 뒤, 판의 재료 값이 빈 때다."""
+    from ap_pkg_matfit.application import project_templates as pt
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+    from ap_pkg_matfit.ui.main_window import MainWindow
+
+    size = (1280, 720)
+    _korean_matplotlib()
+    root = WORK / "tape"
+    if root.exists():
+        shutil.rmtree(root)
+    app = build_app(root, "mock_test", AppOverrides(launch_worker=False))
+    pt.create_project(app.project_service, "tape_static", "demo", "Demo", "mock_test", links=app.recipe_links)
+
+    def opened(a) -> tuple:  # noqa: ANN001 - (창, 모델 페이지, 테이프 패널)
+        win = MainWindow(a, poll_interval_ms=50)
+        win.resize(*size)
+        win.show()
+        _example_header(win, r"D:\projects\demo")
+        mp = win.pages["model"]
+        win.tabs.setCurrentWidget(mp)
+        mp.sub_tabs.setTabVisible(mp.tab_index["tape"], True)
+        mp.sub_tabs.setCurrentIndex(mp.tab_index["tape"])
+        return win, mp, mp.test_panels["tape"]
+
+    def snap(win, name: str) -> None:  # noqa: ANN001
+        settle(qapp, 0.8)
+        assert win.minimumSizeHint().width() <= size[0] and win.minimumSizeHint().height() <= size[1]
+        _no_hscroll(win, name, ("재료 이름", "계수"))
+        win.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    def preview(tp) -> None:  # noqa: ANN001
+        assert tp.apply_and_generate(), tp.message.text()
+        assert pump(qapp, lambda: not tp.task_busy(), 60), tp.message.text()
+
+    win, mp, tp = opened(app)
+    ed = tp.method_editor
+    snap(win, "49a_jig")
+    win.activateWindow()
+    ed.focus_key("enf.span_mm")
+    _scroll_top(qapp, tp.tabs)                                         # 폼과 변수 도식이 함께 보이게
+    snap(win, "49b_span_focus")
+    ed.fields["dcb.load_mode"].setCurrentIndex(1)
+    ed.focus_key("dcb.pin_height_mm")
+    snap(win, "49c_hinge")
+    ed.load(tp.method())                                               # 저장하지 않고 되돌린다
+    tp.refresh_steps()
+    preview(tp)
+    tp.show_tab("loads")
+    snap(win, "49d_loads")
+    tp.show_tab("applies")
+    _scroll_top(qapp, tp, 400)                                         # 오른쪽 보기가 다 보이게 맨 위로
+    snap(win, "49e_target_dcb_3d")
+    tp.show_tab("matrix")
+    snap(win, "49f_matrix")
+    tp.show_tab("applies")
+    tp.view_tabs.setCurrentIndex(1)
+    snap(win, "49g_dcb_side")
+    tp.applies.select_package("enf_demo")
+    tp.show_package("enf_demo")
+    snap(win, "49i_enf_side")
+    tp.view_tabs.setCurrentIndex(0)
+    snap(win, "49h_enf_3d")
+    tp.show_tab("jig")
+    ed.fields["enf.span_mm"].setValue(200.0)                           # 시편보다 긴 스팬
+    preview(tp)
+    tp.goto_issue_field()
+    _scroll_top(qapp, tp.tabs)
+    snap(win, "49j_bad_span")
+    ed.fields["enf.span_mm"].setValue(100.0)
+    preview(tp)
+    win.close()
+
+    win, mp, tp = opened(make_project(WORK / "tape_empty", budgets=(6, 4)).app())
+    assert tp.new_method(), tp.message.text()
+    tp.show_tab("applies")
+    snap(win, "49k_no_coupon")
+    win.close()
+
+    win, mp, tp = opened(app)
+    mp._open_design("tape", tp)
+    ce = mp.coupon_editor
+    ce.length_spin.setValue(ce.length_spin.value() + 10.0)
+    assert mp.save_package(), mp.pkg_message.text()
+    settle(qapp, 0.4)
+    _scroll_top(qapp, mp.pkg_save_btn, 400)
+    snap(win, "49l_coupon_changed")
+    win.close()
+
+    app.project_service.update_baseline({}, clear=("arm.nu",))         # 판의 재료 값이 비면 하중을 맞추지 못한다
+    win, mp, tp = opened(app)
+    tp.show_tab("loads")
+    _scroll_top(qapp, tp.tabs)
+    snap(win, "49m_loads_waiting")
     win.close()
 
 

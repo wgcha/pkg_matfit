@@ -4,9 +4,12 @@
 """
 from __future__ import annotations
 
+import numpy as np
+import pytest
 from PySide6.QtCore import Qt
 
 from ap_pkg_matfit.application.recipe_links import ASSIGN_LINKED, ASSIGN_REDO, ASSIGN_TODO
+from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.tests import DT2MS_KEY
 from ap_pkg_matfit.ui.pages.case_loads import COL as PLAIN_COL
 from ap_pkg_matfit.ui.pages.case_loads import COLUMNS as PLAIN_COLUMNS
@@ -242,3 +245,117 @@ def test_mass_column_is_grams_and_saves_tons(qapp):  # noqa: ANN001
     t.set_cell("c1", "mass", "abc")
     (bad,) = t.changed_cases()
     assert dict(bad.load)["mass"] != dict(bad.load)["mass"]          # 숫자가 아니면 NaN → [하중 저장]이 거절
+
+
+@pytest.mark.parametrize("kind", ["bend", "rig"])
+def test_recomputed_end_time_replaces_untouched_cell(make_window, tmp_path, pump, kind):
+    """확정 뒤 다시 계산된 종료 시간이 표에 보이고, 이어 [하중 저장]해도 옛 값이 직접 정한 값으로 굳지 않는다."""
+    from tests.fixtures.combo_project import CHIT_METHOD_ID, make_combo_project
+
+    app = make_combo_project(tmp_path, chit=kind == "rig", rig=False).app()
+    ps, links = app.project_service, app.recipe_links
+    cid = "bend_a_front" if kind == "bend" else "rear_a"
+    if kind == "bend":
+        curve = CurveSeries(np.linspace(0.0, 0.6, 30), np.linspace(0.0, 9.0, 30), AxisKind.DISPLACEMENT, AxisKind.FORCE,
+                            "mm", "N", None, synthetic=True)
+    else:
+        ps.add_case(links.case_for_condition("rig", CHIT_METHOD_ID, cid, ps.specimen_for("pkg_a")), join_stages=False)
+        curve = CurveSeries(np.linspace(0.0, 3e-4, 30), np.linspace(0.0, 9.0, 30), AxisKind.TIME, AxisKind.FORCE,
+                            "s", "N", None, synthetic=True)
+    win = make_window(app)
+    page = win.pages["model"]
+    panel = page.bend if kind == "bend" else page.chit
+    loads = panel.loads
+    r = _ids(loads).index(cid)
+    old = loads.table.item(r, COL["end_time"]).text()
+    ps.register_curves(cid, [curve])                                # 3. 시험 케이스·데이터에서 데이터를 붙임
+    if kind == "bend":
+        ps.apply_auto_end_time(cid)                                 # 소형충격은 확정할 때 다시 계산한다(팁 초기 간격)
+    assert panel.confirm_cells([(CHIT_METHOD_ID if kind == "rig" else "bend_std", "pkg_a")])
+    assert pump(lambda: not (panel.busy if kind == "rig" else panel.task_busy()), 120), panel.message.text()
+    pump(lambda: False, 0.05)
+    case = ps.load().case(cid)
+    want = f"{dict(case.load)['end_time']:.4g}"
+    assert want != old and not case.end_time_manual
+    r = _ids(loads).index(cid)
+    assert loads.table.item(r, COL["end_time"]).text() == want and loads.changed_cases() == []
+    loads.set_cell(cid, DT2MS_KEY, "-1e-7")                         # 다른 칸을 고쳐 저장한다
+    assert panel.save_loads()
+    saved = ps.load().case(cid)
+    assert dict(saved.load)["end_time"] == dict(case.load)["end_time"] and not saved.end_time_manual
+    assert dict(saved.load)[DT2MS_KEY] == -1e-7
+
+
+def test_sync_keeps_only_typed_cells(qapp):  # noqa: ANN001
+    """`sync_cases`: 고친 칸의 글자만 남고, 안 고친 속도·질량·종료 시간·Time step은 새 저장값으로 바뀐다."""
+    from dataclasses import replace
+
+    from ap_pkg_matfit.domain.specimens import CaseSpec
+    from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable
+
+    case = CaseSpec(case_id="c1", specimen_id="s", test_id="impact.chit@1", jig_profile_id="j", orientation="rear",
+                    dataset_id=None, role="fit",
+                    load=(("end_time", 2.6e-4), ("mass", 5e-6), ("velocity", 1234.5678)))
+    t = CaseLoadTable(lambda c: True)
+    t.load([case])
+    assert t.changed_cases() == []                                    # 표시 자릿수로 줄어든 속도는 고친 값이 아니다
+    t.set_cell("c1", "velocity", "3000")
+    after = replace(case, load=(("dt2ms", -1e-8), ("end_time", 5e-4), ("mass", 7e-6), ("velocity", 2500.0)))
+    t.sync_cases([after])
+    assert [t.table.item(0, PLAIN_COL[k]).text() for k in ("velocity", "mass", "end_time", "dt2ms")] == [
+        "3000", "7", "0.0005", "-1e-08"]
+    (new,) = t.changed_cases()
+    assert dict(new.load) == {**dict(after.load), "velocity": 3000.0} and not new.end_time_manual
+
+
+def _bend_loads(make_window, tmp_path):  # noqa: ANN001, ANN202
+    """(이 창의 App, 같은 프로젝트를 연 다른 프로그램, 3점굽힘 패널). 케이스 bend_a_front·bend_a_rear."""
+    from tests.fixtures.combo_project import make_combo_project
+
+    fx = make_combo_project(tmp_path, rig=False)
+    app = fx.app()
+    win = make_window(app)
+    win._external_timer.stop()
+    return win, fx.app(), win.pages["model"].bend
+
+
+@pytest.mark.parametrize("way", ["save", "reload"])
+def test_saving_one_load_cell_keeps_loads_changed_elsewhere(make_window, tmp_path, way):
+    """종료 시간만 고쳐 [하중 저장]·[다시 읽기]해도, 그사이 도구나 다른 창이 바꾼 속도·Time step이 표의 옛 값으로 돌아가지 않는다."""
+    win, other, panel = _bend_loads(make_window, tmp_path)
+    ps, cid = other.project_service, "bend_a_rear"
+    ps.set_case_loads([cid], velocity=250.0, dt2ms=-1e-6)
+    panel.loads.set_cell(cid, "end_time", "0.02")
+    if way == "save":
+        assert panel.save_loads()
+    else:
+        win.reload_external()
+    case = ps.load().case(cid)
+    assert dict(case.load) == {"dt2ms": -1e-6, "end_time": 0.02, "velocity": 250.0} and case.end_time_manual
+    row = _ids(panel.loads).index(cid)
+    assert [panel.loads.table.item(row, COL[k]).text() for k in ("velocity", "end_time", "dt2ms")] == [
+        "250", "0.02", "-1e-06"]
+
+
+def test_same_load_cell_changed_on_both_sides_is_told(make_window, tmp_path):
+    _win, other, panel = _bend_loads(make_window, tmp_path)
+    ps, cid = other.project_service, "bend_a_rear"
+    ps.set_case_loads([cid], velocity=250.0, dt2ms=-1e-6)
+    panel.loads.set_cell(cid, "velocity", "300")
+    assert panel.save_loads()
+    assert dict(ps.load().case(cid).load) == {**dict(ps.load().case(cid).load), "velocity": 300.0, "dt2ms": -1e-6}
+    text = panel.load_message.text()
+    assert "다른 곳에서도 바꾼" in text and "속도" in text and "Time step" not in text
+
+
+@pytest.mark.parametrize("key", ["velocity", "end_time", "dt2ms"])
+@pytest.mark.parametrize("text", ["inf", "-inf", "1e999", "nan"])
+def test_loads_refuse_infinite_values(make_window, tmp_path, key, text):
+    """무한대·숫자 아님은 저장하지 않는다(파일에 NaN이 남지 않는다). 일괄 편집도 같다."""
+    _win, other, panel = _bend_loads(make_window, tmp_path)
+    before = other.project_service.manifest_hash()
+    panel.loads.set_cell("bend_a_front", key, text)
+    assert not panel.save_loads() and "숫자여야 합니다" in panel.load_message.text()
+    assert other.project_service.manifest_hash() == before
+    _select(panel.loads, "bend_a_rear")
+    assert panel.loads.bulk_apply(key, text) == 0

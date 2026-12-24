@@ -7,7 +7,7 @@
 | 파일 | 내용 |
 | --- | --- |
 | `features.yaml` | 탭(`key` = `MainWindow.pages` 키, `common`, `dialog`) → 묶음 → 항목. **말풍선과 '기능 설명'이 같은 항목을 쓴다** |
-| `guide.yaml` | 6단계(`tab`·`do`·`done`)와 막혔을 때(`faq`) |
+| `guide.yaml` | 6단계(`tab`·`do`·`done`), 시험 종류별로 다른 점(`more`: `text`·`do`·`notes`, 지금은 테이프 시험)과 막혔을 때(`faq`) |
 | `changelog.yaml` | 업데이트 날짜(`YYYY.MM.DD`, 최신이 위) → `추가`·`개선`·`수정`. 도움말의 '지금 버전'은 창 제목과 같은 패키지 버전(`__version__`)이고, 옆에 맨 위 항목의 날짜를 '마지막 업데이트'로 보인다 |
 
 항목 필드: `id`(자리 이름 하나 또는 목록), `title`, `text`(무엇을 하는지·주의), `ex`(예시), `cols`(표 머리글 → `{text, ex}`), `tabs`(하위 탭 글자 → `{text, ex}`), `hide_own`(위젯의 원래 툴팁이 설명과 같은 내용이면 `true`).

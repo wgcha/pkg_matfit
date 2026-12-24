@@ -264,6 +264,7 @@ def with_elements(mesh, change):
 def test_check_names(kind):
     names = ["jacobian_positive", "aspect_ratio", "shared_interface_nodes", "crack_faces_separate", "tape_one_element"]
     assert [c.name for c in MESH[kind].checks] == names + (["roller_gap"] if kind == "enf" else [])
+    assert not [c.detail for c in MESH[kind].checks if "bad_elements" in c.detail]          # 화면의 '자세히' 칸은 쉬운 말
 
 
 def test_reversed_element_fails():

@@ -19,11 +19,14 @@ from ap_pkg_matfit.application.recipe_library_kinds import (
 )
 from ap_pkg_matfit.application.recipe_library_store import safe_error_text
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
+from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
+from ap_pkg_matfit.domain.geometry import Layer, PackageSpec, tape_package
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.recipe_library import ValueChange, format_ref
+from ap_pkg_matfit.domain.tape_coupon import default_coupon
+from ap_pkg_matfit.domain.tape_static import TapeStaticJig
 from tests.fixtures.combo_project import PKG_A, PKG_B
 from tests.fixtures.make_project import FakeClock, Sleeper
 
@@ -154,7 +157,9 @@ def test_builtin_rows_and_loaded_methods(pc):
     lib.set_hidden("comp_front", True)
     assert "comp_front" not in [r.entry.recipe_id for r in lib.recipes("rig")]
     assert "comp_front" in [r.entry.recipe_id for r in lib.recipes("rig", include_hidden=True)]
-    _raises(ErrorCode.NOT_FOUND, lambda: lib.recipes("tape"))
+    [t] = lib.recipes("tape")
+    assert (t.entry.recipe_id, t.test, t.side, t.rig_id, t.loaded, t.error) == ("tape_static_std", "테이프 정적", "", "", (), "")
+    _raises(ErrorCode.NOT_FOUND, lambda: lib.recipes("tensile"))
 
 
 def test_damaged_version_marks_only_its_row(pc):
@@ -1086,3 +1091,55 @@ def test_kind_registry_rules():
     _raises(ErrorCode.INVALID_INPUT, lambda: rig.template_summary({"load_type": "pull", "side": "rear"}))
     reg.unregister("bend")
     _raises(ErrorCode.NOT_FOUND, lambda: reg.require("bend"))
+
+
+# ---------------------------------------------------------------- 테이프 정적(단계 27 T2-2): 대상이 시편이다
+
+COUPONS = ("dcb", "enf")
+
+
+def _tape_project(pc: Pc, name: str) -> App:
+    app = pc.project(name)
+    for c in COUPONS:
+        app.project_service.update_package(tape_package(c, default_coupon(c)))
+    return app
+
+
+def _set_span(app: App, span: float) -> None:
+    m = app.recipe_links.service("tape").method("tape_static_std")
+    app.recipe_links.save_method("tape", replace(m, jig=replace(m.jig, enf=replace(m.jig.enf, span_mm=span))))
+
+
+def test_tape_recipe_goes_through_the_library(pc):
+    """불러오기 → 확정 → 값 고쳐 새 버전으로 등록 → 다른 프로젝트에서 새 버전으로 바꾸기. 시편 치수·이름은 실리지 않는다."""
+    rid = "tape_static_std"
+    app, user = _tape_project(pc, "p1"), _tape_project(pc, "p2")
+    lib, svc = app.recipe_library, app.recipe_links.service("tape")
+    assert lib.packages("tape") == COUPONS and lib.packages("bend") == (A, B) and not lib.uses_rigs("tape")
+    for a in (app, user):
+        _load(a, "tape", rid, pkgs=COUPONS)
+        _confirm(a, "tape", rid, *COUPONS)
+    m = svc.method(rid)
+    assert m == TapeMethod(rid, TapeStaticJig(), COUPONS, "", m.library_ref) and lib.status("tape", rid).state == "same"
+    [plan] = lib.plan_load("tape", [LoadPick(rid)], [A, "enf"])                                # PKG는 대상에서 빠진다
+    assert ([c.package_id for c in plan.checks], plan.error) == (["enf"], "") and any(A in w for w in plan.warnings), plan
+
+    _set_span(app, 90.0)
+    st = lib.status("tape", rid)
+    assert (st.state, st.can_register, {c.path for c in st.changes}) == ("changed", False, {"jig.enf.span_mm"})
+    # ENF 값만 바꾸면 DCB 확정은 그대로 맞는다. 그 확정은 새 ENF 값을 보지 않았으므로 등록할 수 없다
+    assert (_state(app, "tape", rid, "dcb"), _state(app, "tape", rid, "enf")) == ("확정", "재확정 필요")
+    assert "확정하지 않은 시편이 있습니다: enf" in lib.plan_register("tape", rid, rid, False).error and "enf" in st.why
+    _confirm(app, "tape", rid, *COUPONS)
+    assert _register(app, "tape", rid, note="스팬").rev == 2 and lib.status("tape", rid).state == "same"
+    body = json.loads((pc.lib / "test_recipes" / rid / "v0002.json").read_bytes())["body"]
+    assert set(body) == {"jig"} and body["jig"]["enf"]["span_mm"] == 90.0
+
+    ulib = user.recipe_library
+    assert ulib.status("tape", rid).newer
+    plan = ulib.plan_update("tape", rid)
+    assert (plan.rev, [c.path for c in plan.changes], plan.affected, plan.error) == (2, ["jig.enf.span_mm"], (f"{rid}--enf",), "")
+    assert ulib.update("tape", rid).error == "" and ulib.status("tape", rid).state == "same"
+    assert (_state(user, "tape", rid, "dcb"), _state(user, "tape", rid, "enf")) == ("확정", "재확정 필요")   # ENF 값만 바뀌었다
+    assert _confirm(user, "tape", rid, "enf") == [app.recipe_links.combo_status("tape", rid, "enf").recipe_hash]
+    assert user.recipe_links.service("tape").method(rid).applies_to == COUPONS

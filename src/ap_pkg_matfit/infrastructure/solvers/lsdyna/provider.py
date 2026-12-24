@@ -43,8 +43,9 @@ class LsDynaProvider:  # SolverProvider
         if profile.executor == "remote_gateway" and profile.solver_mode == "gpu":
             raise MatfitError(ErrorCode.INVALID_INPUT, "원격 HPC 게이트웨이는 LS-DYNA(SMP·MPP)만 실행한다(GPU 불가)")
         enc = Mat024ErosionEncoder()
-        # GPU Dyna(이슈 #34): 같은 키파일을 풀고 결과만 CSV로 낸다 → 판독기만 바꾼다
-        reader = GpuResultReader(self._files) if profile.solver_mode == "gpu" else LsDynaResultReader(self._files)
+        # GPU Dyna(이슈 #34): 같은 키파일을 풀고 결과만 CSV로 낸다 → 판독기만 바꾼다(테이프 요소는 없어 덱 작성기가 거절한다)
+        gpu = profile.solver_mode == "gpu"
+        reader = GpuResultReader(self._files) if gpu else LsDynaResultReader(self._files)
         executor = (GatewayExecutor(self._files, profile, self._clock) if profile.executor == "remote_gateway"
                     else LocalProcessExecutor(self._files, profile, self._clock))
-        return SolverComponents(LsDynaDeckBuilder(self._files, enc), executor, reader, ((MODEL_REF, enc),))
+        return SolverComponents(LsDynaDeckBuilder(self._files, enc, gpu), executor, reader, ((MODEL_REF, enc),))

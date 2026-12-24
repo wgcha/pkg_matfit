@@ -97,10 +97,12 @@ def test_releases_newest_first_and_html():
 
 def test_guide_links_use_page_keys():
     keys = {t.key for t in hc.feature_tabs()}
-    steps = hc._read("guide.yaml")["steps"]
+    guide = hc._read("guide.yaml")
+    steps = guide["steps"] + guide["more"]
     assert {s["tab"] for s in steps} <= keys
     html = hc.guide_html()
-    assert all(f'href="tab:{s["tab"]}"' in html for s in steps)
+    assert all(f'href="tab:{s["tab"]}"' in html and s["title"] in html for s in steps)
+    assert all(hc._p(q) in html and hc._p(a) in html for s in guide["more"] for row in s["notes"] for q, a in row.items())
 
 
 def test_bubble_escapes_and_marks_example():
