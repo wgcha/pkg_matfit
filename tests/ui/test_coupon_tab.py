@@ -176,7 +176,8 @@ def test_new_copy_delete_ids(tape):
     assert ce.new_coupon() is None and "이미 PKG가 쓰는 ID" in ce.note.text() and ce.crack_spin.value() == 1.0
     ce.new_id_edit.clear()
     ce.confirm_delete = lambda _t: True
-    ce.crack_spin.setValue(1.0)                                                 # 지우면 그 편집도 함께 버린다
+    mp.confirm_switch = lambda _t: "discard"                                    # 저장 안 한 편집은 먼저 묻는다
+    ce.crack_spin.setValue(1.0)
     assert ce.delete_coupon() and ce.coupon_id == "dcb" and not mp.unsaved_package()
     assert set(_coupons(app)) == {"dcb", "dcb_2"} and "삭제했습니다" in ce.note.text()
 

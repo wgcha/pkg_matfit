@@ -455,7 +455,7 @@ tabs:
     - id: CouponEditor.delete_btn
       title: 시편 삭제
       hide_own: true
-      text: 지금 시편을 지웁니다. 재료 값은 남습니다. 케이스가 쓰는 시편은 지울 수 없습니다.
+      text: 지금 시편을 지웁니다. 재료 값은 남습니다. 저장하지 않은 편집이 있으면 먼저 저장할지 묻습니다. 케이스가 쓰는 시편은 지울 수 없습니다.
       ex: 잘못 만든 시편을 정리할 때
     - id: CouponEditor.length_spin
       title: 시편 길이

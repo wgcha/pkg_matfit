@@ -88,3 +88,17 @@ def test_frame_panel_is_not_the_coupon_arm(make_window, project):
     assert not ce.shared_labels["panel_material"].isVisibleTo(ce)
     ce.panel_material_edit.setText("arm")
     assert ce.check_now() and ce.shared_labels["panel_material"].text() == "시편 dcb_demo, enf_demo도 이 재료를 씁니다."
+
+
+def test_delete_asks_about_unsaved_material_values_first(make_window, project):
+    app = project.app()
+    mp, ce = _tape_side(make_window, app, "dcb")
+    mt, asked = mp.material_table, []
+    mt.set_value("tape", "coh_t0", "0.77")
+    ce.confirm_delete = lambda _text: asked.append("확인창") or True
+    mp.confirm_switch = lambda to: asked.append(to) or "cancel"
+    ce.delete_btn.click()
+    assert asked == ["삭제"] and ce.coupon_id == "dcb_demo" and mt.cell_text("tape", "coh_t0") == "0.77"
+    mp.confirm_switch = lambda _to: "save"
+    ce.delete_btn.click()
+    assert ce.coupon_id == "" and app.project_service.load().baseline.as_dict()["tape.coh_t0"] == 0.77

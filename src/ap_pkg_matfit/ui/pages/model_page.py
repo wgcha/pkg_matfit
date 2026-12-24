@@ -33,7 +33,7 @@ from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
-from ap_pkg_matfit.ui.pages.coupon_editor import FRAME, CouponEditor, CouponPreview
+from ap_pkg_matfit.ui.pages.coupon_editor import DELETE, FRAME, CouponEditor, CouponPreview
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, CardPickDialog, card_fail_text
 from ap_pkg_matfit.ui.pages.material_table import CARD_MODE_TIP, MaterialTable
 from ap_pkg_matfit.ui.pages.method_panel import jig_test_panel
@@ -286,7 +286,7 @@ class ModelPage(QWidget):
         self.package_editor.block_selected.connect(lambda _k: self._update_preview())
         self.pkg_preview.block_clicked.connect(self.package_editor.select_block)
         ce = self.coupon_editor
-        ce.leave, ce.unsaved, ce.discard = self._leave, self.unsaved_package, self._discard
+        ce.leave, ce.unsaved = self._leave, self.unsaved_package
         ce.edited.connect(lambda: self._pkg_edited())
         ce.checked.connect(lambda: self._pkg_issues_changed() if self._tape_side() else None)
         ce.materials_changed.connect(self._coupon_materials_changed)
@@ -788,11 +788,11 @@ class ModelPage(QWidget):
         cb.blockSignals(False)
 
     def _ask_switch(self, target: str) -> str:
-        """미저장 편집을 어떻게 할지 묻는다. target = 바꿔 열 것(PKG ID, 시편, 다른 쪽)."""
+        """미저장 편집을 어떻게 할지 묻는다. target = 바꿔 열 것(PKG ID, 시편, 다른 쪽), 지금 시편을 지우면 `DELETE`."""
         what, now = ("시편", self._open_id) if self._tape_side() else ("PKG", self.package_editor.package_id or "")
-        box = QMessageBox(QMessageBox.Question, f"{what} 전환",
-                          f"{what} {now} 편집이 저장되지 않았습니다. 저장하고 {target}(으)로 "
-                          "바꿀까요?", QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, self)
+        title, then = (f"{what} 삭제", "삭제할까요?") if target == DELETE else (f"{what} 전환", f"{target}(으)로 바꿀까요?")
+        box = QMessageBox(QMessageBox.Question, title, f"{what} {now} 편집이 저장되지 않았습니다. 저장하고 {then}",
+                          QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, self)
         box.setDefaultButton(QMessageBox.Cancel)
         ans = box.exec()
         return {QMessageBox.Save: "save", QMessageBox.Discard: "discard"}.get(ans, "cancel")
