@@ -33,7 +33,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.application.recipe_links import assign_needs_confirm, link_for
+from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS, assign_needs_confirm, link_for
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -849,9 +849,8 @@ class CaseLoadTable(QWidget):
 
     def _add_combo_case(self) -> str | None:
         """방법 화면 [하중 추가]: 고른 행이 있으면 그 하중을 복사(데이터·연결 비움)한 뒤 조건·PKG를 적용(`assign_case`).
-        테이프에서 고른 조건·시편이 그 행과 다르면 ID는 행이 아니라 고른 조건·시편에서 짓는다. 고른 행이 없으면 조건의 새 케이스(`case_for_condition`, 시편 = `specimen_for(PKG)`) → 추가 → 자동 연결(`autolink_new_case`):
+        테이프·압축(연결의 `new_case_id`)에서 고른 조건·시편이 그 행과 다르면 ID는 행이 아니라 고른 조건·시편에서 짓는다. 고른 행이 없으면 조건의 새 케이스(`case_for_condition`, 시편 = `specimen_for(PKG)`) → 추가 → 자동 연결(`autolink_new_case`):
         확정된 조합이면 바로 연결, 아니면 "조합 m--p 미확정 — [시험 레시피 확정]" 안내."""
-        from ap_pkg_matfit.application.recipe_links import link_for
         from ap_pkg_matfit.ui.view_models import describe_error
         cond = self.new_cond.currentData()
         p = self.new_pkg.currentData()
@@ -865,6 +864,8 @@ class CaseLoadTable(QWidget):
         rows = self.selected_rows()
         src = self.cases[rows[0]] if rows else None
         key = cond.partition(":")[2] or cond
+        tab_link = RECIPE_LINKS.get(self._kind)
+        naming = tab_link.new_case_id if tab_link is not None else ""   # 새 케이스 ID 짓는 법(`RecipeLink.new_case_id`)
         added = ""                                       # 추가한 뒤 실패해도 남는 케이스(조건 새 케이스: 연결만 못 함)
         copied = ""                                      # 조건·PKG를 아직 못 쓴 복사본(실패하면 지운다)
         specs: set[str] | None = None                    # 추가 전 시편(되돌릴 때 새로 생긴 빈 시편을 지운다)
@@ -873,8 +874,8 @@ class CaseLoadTable(QWidget):
             taken = {c.case_id for c in m0.cases}
             specs = {sp.specimen_id for sp in m0.specimens}
             if src is not None and self._linkable(src):
-                other = self._kind in ("tape", "tape_impact", "compression") and (src.condition_id != cond or self._case_package(src) != p)
-                cid = self.new_id.text().strip() or (self._combo_case_id(self._kind, key, p, taken) if other
+                other = bool(naming) and (src.condition_id != cond or self._case_package(src) != p)
+                cid = self.new_id.text().strip() or (self._combo_case_id(naming, key, p, taken) if other
                                                      else next_case_id(src.case_id, taken))
                 link = link_for(src)
                 case = replace(src, case_id=cid, dataset_id=None)
@@ -887,7 +888,7 @@ class CaseLoadTable(QWidget):
                 copied = ""
                 note = self._join_stages(svc, cid, note)
             else:
-                cid = self.new_id.text().strip() or self._combo_case_id(self._kind, key, p, taken)
+                cid = self.new_id.text().strip() or self._combo_case_id(naming, key, p, taken)
                 case = self._as_new_mode(links.case_for_condition(self._kind, cond, cid, svc.specimen_for(p)))
                 svc.add_case(case, join_stages=True)
                 added = cid
@@ -914,10 +915,10 @@ class CaseLoadTable(QWidget):
         return link.retarget(case, str(test)) if test and link is not None and test != case.test_id else case
 
     @staticmethod
-    def _combo_case_id(kind: str | None, key: str, package_id: str, taken: set[str]) -> str:
-        """조건·대상에서 지은 새 케이스 ID(`tape_std_enf`, 있으면 뒤에 번호). 조건 이름이 긴 테이프 고속 시험은 시편 이름만 쓴다
-        (`dupont`, `dupont_l2`: 표의 좁은 칸에서도 끝의 번호가 보이게. 조건은 옆 칸에 있다)."""
-        stem = package_id[:56] if kind == "tape_impact" else f"{key}_{package_id}"[:56]
+    def _combo_case_id(naming: str, key: str, package_id: str, taken: set[str]) -> str:
+        """조건·대상에서 지은 새 케이스 ID(`tape_std_enf`, 있으면 뒤에 번호). 연결이 `new_case_id == "target"`이면(테이프 고속:
+        조건 이름이 길다) 시편 이름만 쓴다(`dupont`, `dupont_l2`: 표의 좁은 칸에서도 끝의 번호가 보이게. 조건은 옆 칸에 있다)."""
+        stem = package_id[:56] if naming == "target" else f"{key}_{package_id}"[:56]
         return stem if stem not in taken else next_case_id(stem, taken)
 
     @staticmethod

@@ -88,6 +88,7 @@
 | `initial_gap`, `for_package` | 종료 시간 공식의 초기 간극(None = 지그 표준), S9 설계안별 패키지 스냅샷 파생 |
 | `auto_load(files, project, case, end_mm)` | 데이터 끝 값까지 가는 하중 칸(None = 종료 시간 공식). 테이프: 시편·지그의 진동 주기로 `end_time`·`velocity` |
 | `by_materials`, `rank_group(snapshot)` | 재료 이름이 같은 대상 여럿을 한 계획에 쓰는가(False), 검증 순위를 나누는 묶음 이름("") |
+| `new_case_id` | 방법 화면 [하중 추가]의 새 케이스 ID 짓는 법("" = 고른 행 ID에 번호·행이 없으면 `조건키_대상`(굽힘), `"condition_target"` = 고른 행과 조건·대상이 다르면 `조건키_대상`(테이프 정적·압축), `"target"` = 그때 대상 이름만(테이프 고속)) |
 | `package_of(snapshot)` | 스냅샷이 쓴 패키지 ID(기본 `snapshot.package_id`, 시험기 `snapshot.package.package_id`) — 4번 계획 PKG 맞춤 |
 
 확정은 조합 단위다(단계 18 D·E, `RecipeLinkService.confirm_combos(kind, method_id, package_ids)`): 방법 × PKG

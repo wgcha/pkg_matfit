@@ -69,6 +69,12 @@ def test_the_new_hooks_change_nothing_for_the_other_links():
     assert {k.data_note for k in OTHERS} == {""}
 
 
+def test_links_say_how_a_new_case_is_named():
+    """방법 화면 [하중 추가]의 새 케이스 ID 짓는 법은 연결 속성(`new_case_id`)이 정한다(화면은 연결 종류 이름을 나열하지 않는다)."""
+    assert {k: RECIPE_LINKS.require(k).new_case_id for k in RECIPE_LINKS.kinds()} == {
+        "bend": "", "rig": "", "tape": "condition_target", "tape_impact": "target", "compression": "condition_target"}
+
+
 def test_the_kind_describes_a_static_displacement_test():
     k = TAPE_STATIC
     assert (k.family, k.x_axis, k.rate, k.model_tab, k.input_panel, k.recipe_link) == (

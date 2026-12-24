@@ -160,6 +160,7 @@ class TapeImpactRecipeLink(RecipeLink):
     plan_field = "tape_impact_recipes"
     recompute_end_time = True           # 팁의 처음 틈이 시험 레시피마다 다르다
     by_materials = True
+    new_case_id = "target"              # [하중 추가]: 조건 이름이 길어 ID는 시편 이름만(조건은 옆 칸에 있다)
 
     def latest_hash(self, files: ProjectFiles, recipe_id: str) -> str | None:
         return TAPE_IMPACT_FOLDER.latest_hash(files, recipe_id)
