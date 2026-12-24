@@ -96,7 +96,7 @@ def test_mismatches_say_what_is_wrong_and_how_to_fix_it(proj):
     def text(mutate, code=ErrorCode.INVALID_INPUT) -> str:  # noqa: ANN001
         return " / ".join(i.message for i in _fails(proj, mutate, code).issues)
     case = text(lambda d: d["stages"][0]["cases"].append("impact_a_30"))
-    assert "케이스 impact_a_30는 소형 충격 시험인데 이 단계는 3점 굽힘 시험입니다" in case and "빼거나" in case
+    assert "케이스 impact_a_30: 소형 충격 시험인데 이 단계는 3점 굽힘 시험입니다" in case and "빼거나" in case
     fast = text(lambda d: d["stages"][0]["material_keys"].append("emc.dynamic_e"))
     assert "emc.dynamic_e: 빠른 시험으로 정하는 값" in fast and "확정값을 받게 하세요" in fast
     static = text(lambda d: d["stages"][1]["material_keys"].append("emc.sigma_y"))

@@ -25,9 +25,11 @@ from .tape_fit import LABELS, StartValue, TapeEstimate, TapeFit, fit_case, is_fi
 FILE = "estimate_check.json"
 FAR = 1.25                         # 찾은 값과 어림값이 이 비를 넘게 다르면 알린다
 _RESTART = "시편 설계 탭의 [초기값 추정] 값에서 다시 시작하거나 이 단계의 시도 횟수를 늘리세요"
+# 떨어지지 않는 조건(예: 50 g·1 m/s)에서는 강도가 1.4배 틀려도 하중이 거의 같아 확인이 되지 않는다
+_SLOW_CASE = (". 느린 속도의 테이프 고속 케이스를 검증 역할로 넣으면 수직 강도를 따로 확인할 수 있습니다(테이프가 떨어질 만큼 질량을 "
+              "올려야 차이가 보입니다)")
 _ADVICE = {
-    "static": f"곡선이 맞아도 값은 틀릴 수 있습니다. {_RESTART}. 느린 속도의 테이프 고속 케이스를 검증 역할로 넣으면 강도를 따로 "
-              "확인할 수 있습니다",
+    "static": f"곡선이 맞아도 값은 틀릴 수 있습니다. {_RESTART}",
     "rated": f"곡선이 맞아도 값은 틀릴 수 있습니다. 앞 단계에서 받은 정적 값이 맞는지 먼저 보고, {_RESTART}"}
 
 
@@ -73,8 +75,8 @@ def check_stage(st: StagePlan, geometries: Mapping[str, Geometry], observations:
     seen = [v for v in _estimate(st, geometries, observations, final, rated, stopped).values
             if v.key in st.search.keys and is_fit_param(v.key) and v.can_fit]
     far = [v for v in seen if _ratio(final[v.key], v.value) > FAR]
-    note = _note(st.stage_id, [(v, final[v.key]) for v in far], units, "확정값" if locked else "찾은 값",
-                 _ADVICE["rated" if rated else "static"])
+    advice = _ADVICE["rated" if rated else "static"] + (_SLOW_CASE if any(v.key.endswith(".coh_t0") for v in far) else "")
+    note = _note(st.stage_id, [(v, final[v.key]) for v in far], units, "확정값" if locked else "찾은 값", advice)
     return {"stage_id": st.stage_id, "notes": [note] if far else [], "differs": [v.key for v in far],
             "values": [{"key": v.key, "found": final[v.key], "estimate": v.value, "caution": v.caution} for v in seen]}
 

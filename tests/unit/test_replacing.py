@@ -7,7 +7,6 @@ import pytest
 
 from ap_pkg_matfit.infrastructure.files import replacing
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
-from ap_pkg_matfit.infrastructure.files.user_settings import JsonUserSettings
 
 
 @pytest.fixture
@@ -30,13 +29,10 @@ def world(monkeypatch):  # noqa: ANN001, ANN201
 @pytest.mark.parametrize("winerror", [5, 32])
 def test_a_file_held_for_a_moment_is_saved(tmp_path, world, winerror):
     block, waits = world
-    files, settings = LocalProjectFiles(tmp_path), JsonUserSettings(tmp_path / "settings.json")
+    files = LocalProjectFiles(tmp_path)
     block(2, winerror)
     files.write_bytes_atomic("a.json", b"new", "t")
-    block(2, winerror)
-    settings.add_recent_project("/p")
-    assert files.read_bytes("a.json") == b"new" and settings.recent_projects() == ("/p",)
-    assert waits == [0.1, 0.2] * 2
+    assert files.read_bytes("a.json") == b"new" and waits == [0.1, 0.2]
 
 
 def test_the_original_error_comes_up_when_it_never_lets_go(tmp_path, world):

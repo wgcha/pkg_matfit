@@ -19,7 +19,6 @@ from ap_pkg_matfit.domain.mesh import MeshSpec
 from ap_pkg_matfit.domain.objectives import GatePolicy, MetricSpec, ObjectiveSpec
 
 from ..execution import remote_gateway
-from .replacing import attempts
 
 BUILTIN_PROFILES = Path(__file__).resolve().parents[2] / "resources" / "profiles"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.@-]{0,63}$")
@@ -300,9 +299,7 @@ class FileProfileCatalog:  # ProfileCatalog, ExecutionProfileStore
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        for attempt in attempts():
-            with attempt:
-                os.replace(tmp, p)
+        os.replace(tmp, p)
 
     def save_machine_execution(self, profile_id: str, fields: Mapping[str, object]) -> None:
         if not isinstance(profile_id, str) or not _ID_RE.fullmatch(profile_id):

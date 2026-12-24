@@ -412,7 +412,7 @@ class RecipeCompiler:
         def check_case(c: CaseSpec, path: str, test_ref: str | None, rate: str | None = None) -> None:
             if test_ref is not None and c.test_id != test_ref:
                 is_, want = (k.label if (k := TEST_KINDS.get(t)) is not None else t for t in (c.test_id, test_ref))
-                bad(path, f"케이스 {c.case_id}는 {is_} 시험인데 이 단계는 {want} 시험입니다 — 이 케이스를 단계에서 빼거나 단계의 "
+                bad(path, f"케이스 {c.case_id}: {is_} 시험인데 이 단계는 {want} 시험입니다 — 이 케이스를 단계에서 빼거나 단계의 "
                           "시험을 바꾸세요")
             if c.test_id not in reg.refs("test"):
                 bad(path, f"등록되지 않은 시험: {c.test_id}", ErrorCode.NOT_FOUND)
