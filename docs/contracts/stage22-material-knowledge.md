@@ -246,7 +246,7 @@ overrides:                     # 아래 층의 family 값 바꾸기
 - **속도 항은 제안의 값으로 채우지 않는다**(`proposal._plan_params`): 재료에 `cs_c`·`cs_p` 가운데 하나라도 값이 있거나 에이전트가 그 값을 줄 때만 값·범위를 낸다. 그 밖의 탄소성 층에는 메모 한 줄 "속도 항 참고값(cs_c …, cs_p …)은 넣지 않았습니다 — …"만 단다. 값이 있으면 카드에 바로 들어가는 키라(단계 29 17b), 채우면 기본(속도 항 없는 한 속도 카드, 사용자 결정 12-24)이 깨진다.
 - **추정 항복·경화 값은 탄소성 + 파단(`plastic_erosion`) 층에서 그 값을 이미 쓰는 재료에만 채운다**: EMC의 탄성 + 파단 카드가 추천을 적용한 것만으로 탄소성 카드로 바뀌지 않게 한다. 탄소성(`plastic`) 층(압축 시편)에는 채운다.
 - 두지 않은 것: 구리의 `cs_*`(상세 크기 7300 B 제한에 자리가 없다. 환산값은 참고 문서), EMC `etan`(근거 없음), 언더필·다이 접착의 압축 항복(근거 없음), 연강(PKG에 쓰지 않음, 참고 문서에만).
-- `models[].tests`·`identifiable_by`에 `compression.static@1`·`compression.impact@1`은 아직 적지 않는다 — 시험이 등록되는 C3 마지막 커밋에서 더한다(등록 안 된 시험 ID는 `_parse_family`가 거절).
+- `models[].tests`·`identifiable_by`에 `compression.static@1`·`compression.impact@1`은 아직 적지 않는다 — 시험이 등록되는 C3에서 더한다(등록 안 된 시험 ID는 `_parse_family`가 거절). C3b에서 더한 것은 EMC·솔더·알루미늄·스테인리스의 `identifiable_by` `cs_c`·`cs_p`: [compression.impact@1]뿐이다. `sigma_y`·`etan`은 굽힘 등 다른 시험도 정할 수 있어 그 시험 목록을 정확히 만들기 전에는 넣지 않는다(압축 둘만 적으면 다른 시험의 [변수 추천]이 고정을 권함, 단계 29 §17.13).
 - 도구 모양은 그대로다(toolset 버전 안 올림). 시험: `tests/unit/test_compression_knowledge.py`, `tests/unit/test_knowledge_estimates.py`.
 
 ## 4. 재료 분류 manifest (K1)
