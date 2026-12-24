@@ -25,6 +25,8 @@
 - 테이프 시편(단계 27 T2-1, `set_view("tape")`): 판(탄성)·테이프(점착 요소) 두 줄에 필요한 열만 보이고 저장 단추 이름은
   [시편 저장]이다. 기본값은 이름이 아니라 `set_rows(defaults=…)`로 받는다. 테이프 줄에는 재료카드를 쓸 수 없다. 좁은 화면에서
   값이 먼저 보이게 재료 종류·재료카드를 값 열 뒤에 두고, 줄마다 정해진 모델 열은 숨긴다(재료 이름의 말풍선에 보인다).
+- 체크 칸으로 여닫는 열은 보기마다, 테이프 보기에서는 DCB·ENF와 듀폰 프레임마다 따로 기억한다. 프레임은 속도 값을 넣어야 하므로
+  처음부터 열려 있다(단계 28 §10). 연 시편의 종류는 같은 창의 시편 편집기를 찾아 읽는다.
 - [초기값 추정](단계 27c §6.3): 테이프 보기에서만 [재료 추천] 옆에 보인다. 처음 테이프 보기로 바꿀 때 같은 창의 시편 편집기를 찾아
   스스로 잇는다(`tape_estimate.TapeEstimator`). 추정할 수 없으면 꺼 두고 이유를 말풍선에 보인다.
 """
@@ -50,6 +52,7 @@ from ap_pkg_matfit.domain.search_bounds import (SOURCE_KO, KeyBounds, Limit, aut
                                                 key_bounds, model_lower)
 from ap_pkg_matfit.application.material_card_library import values_match
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.pages.coupon_editor import CouponEditor
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, set_chip, short_keyword
 
 RHO_SCALE = 1.0e9          # t/mm³ ↔ g/cm³(표시)
@@ -72,6 +75,8 @@ COLUMNS: tuple[tuple[str, str, float], ...] = (
     ("coh_g1c", "파괴에너지 I [N/mm]", 1.0), ("coh_g2c", "파괴에너지 II [N/mm]", 1.0),
     ("coh_e", "수직 강성 [MPa]", 1.0), ("coh_g", "전단 강성 [MPa]", 1.0),
     ("coh_fg1", "평탄 비율 I", 1.0), ("coh_fg2", "평탄 비율 II", 1.0),
+    ("coh_t1", "고속 강도 기울기 [MPa]", 1.0), ("coh_edot_t", "강도 기준 속도 [1/s]", 1.0),
+    ("coh_g1c_inf", "고속 파괴에너지 I [N/mm]", 1.0), ("coh_edot_g1", "파괴에너지 기준 속도 [1/s]", 1.0),
 )
 PARAMS = tuple(p for p, _h, _s in COLUMNS)
 EROSION = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
@@ -104,7 +109,7 @@ VIEWS: Mapping[str, _View] = {
         False, 320),
     "tape": _View(
         frozenset({"rho", "nu", "static_e", *COH_REQUIRED}), frozenset(COHESIVE_COLUMNS) - set(COH_REQUIRED), False,
-        "강성·평탄 비율 열 보기", "시편 저장",
+        "강성·평탄 비율·속도 열 보기", "시편 저장",
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 기울임 흐린 값은 기본값, 회색 칸은 그 재료가 "
         "쓰지 않는 값입니다. 강성은 비우면 E와 ν로 정하고, 평탄 비율은 비우면 0입니다.",
         "시편 재료가 없습니다.", (Qt.Vertical, (150, 250)),          # 늘 두 줄이라 위아래로 놓아 값 열을 넓게 보인다
@@ -270,7 +275,8 @@ class MaterialTable(QWidget):
                                    | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
         self.note = QLabel()
         self.view = "pkg"
-        self._extra_on = {v: spec.extra_on for v, spec in VIEWS.items()}      # 보기마다 체크 칸을 따로 기억한다
+        self._extra_on = {**{v: spec.extra_on for v, spec in VIEWS.items()}, "frame": True}      # `_extra_slot` → 켜짐
+        self._editor: CouponEditor | None = None           # 시편 편집기: 처음 테이프 보기로 바꿀 때 찾는다
         self.extra_check = QCheckBox()
         self.extra_check.toggled.connect(self._show_extra)
         # [재료 추천](단계 22 K2): 카탈로그(set_knowledge)가 있을 때만 보인다
@@ -388,6 +394,8 @@ class MaterialTable(QWidget):
     def set_view(self, view: str) -> None:
         """"pkg" | "tape": 보이는 열, 체크 칸, 안내 글의 저장 단추 이름을 바꾼다. 행은 `set_rows`가 채운다."""
         self.view = view
+        if view == "tape" and self._editor is None:
+            self._find_editor()
         v, save = VIEWS[view], VIEWS[view].save
         self.split.setOrientation(v.layout[0])
         self.split.setSizes(list(v.layout[1]))
@@ -404,11 +412,8 @@ class MaterialTable(QWidget):
         for k, (p, head, _s) in enumerate(COLUMNS):
             self.table.setColumnHidden(2 + k, p not in v.shown and p not in v.extra)
             self.table.horizontalHeaderItem(2 + k).setText(_two_lines(head) if v.values_first else head)
-        self.extra_check.blockSignals(True)
         self.extra_check.setText(v.extra_text)
-        self.extra_check.setChecked(self._extra_on[view])
-        self.extra_check.blockSignals(False)
-        self._show_extra(self._extra_on[view])
+        self._sync_extra()
         self.note.setText(v.note)
         self.table.horizontalHeaderItem(C_FAM).setToolTip(
             "재료 종류(참고값표). 칸을 두 번 눌러 고릅니다. 종류를 지정하면 기준값·피팅 결과의 물리 타당성을 검사하고 참고값표 "
@@ -448,8 +453,28 @@ class MaterialTable(QWidget):
         self.estimate_btn.setToolTip(why or "등록한 하중–변위 데이터로 테이프 재료의 시작값을 추정합니다. 고른 값은 표에만 들어가고 "
                                             f"[{self.save_name}] 때 저장됩니다.")
 
+    def _find_editor(self) -> None:
+        """같은 창의 시편 편집기를 찾아, 다른 종류의 시편을 열 때 체크 칸이 따라가게 잇는다."""
+        at = self.parentWidget()
+        while self._editor is None and at is not None:
+            self._editor, at = at.findChild(CouponEditor), at.parentWidget()
+        if self._editor is not None:
+            self._editor.checked.connect(self._sync_extra)
+
+    def _extra_slot(self) -> str:
+        """체크 칸을 따로 기억하는 이름: "pkg" | "tape" | "frame"(테이프 보기에서 듀폰 프레임을 열었을 때)."""
+        return "frame" if self.view == "tape" and self._editor is not None and self._editor.is_frame else self.view
+
+    def _sync_extra(self) -> None:
+        """체크 칸과 열을 기억한 상태로 맞춘다."""
+        on = self._extra_on[self._extra_slot()]
+        self.extra_check.blockSignals(True)
+        self.extra_check.setChecked(on)
+        self.extra_check.blockSignals(False)
+        self._show_extra(on)
+
     def _show_extra(self, on: bool) -> None:
-        self._extra_on[self.view] = bool(on)
+        self._extra_on[self._extra_slot()] = bool(on)
         for p in VIEWS[self.view].extra:
             self.table.setColumnHidden(2 + PARAMS.index(p), not on)
 
