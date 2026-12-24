@@ -114,6 +114,23 @@ def test_package_patch_refuses_wrong_values_and_writes_nothing(world, args, path
     assert _state(root) == before
 
 
+def test_package_patch_refuses_renaming_a_classified_specimen_material(world):
+    """종류가 지정된 압축 시편 재료 이름 바꾸기는 POLICY_DENIED `MATERIAL_CLASSIFIED`(층 번호 없음)이고 파일은 한 바이트도 바뀌지
+    않는다. 바꾸면 그 시편이 재료 종류(물리 타당성 검사·참고값표의 물리 한계)를 잃는다 — 이름 바꾸기는 사람이 GUI에서 한다."""
+    ctx, app, root = world
+    app.project_service.set_material_families({"al": "metal.aluminum"})
+    before = _state(root)
+    err = _err(ctx, "package_patch", {"package_id": CYL, "expected_manifest_hash": _hash(app),
+                                      "compression": {"material": "al_new", "height_mm": 12.0}})
+    assert err["code"] == "POLICY_DENIED" and err["hint"] == ["request_human_action"]
+    assert err["detail"] == {"reason": "MATERIAL_CLASSIFIED", "material": "al", "family_id": "metal.aluminum",
+                             "new_material": "al_new"}
+    assert [i["path"] for i in err["issues"]] == ["compression.material"]
+    assert _state(root) == before
+    m = app.project_service.load()
+    assert m.package(CYL).compression.material == "al" and m.family_of("al") == "metal.aluminum"
+
+
 # ---------------------------------------------------------------- method_get · method_patch
 
 def test_method_get_and_patch_friction_and_element_size(world):
