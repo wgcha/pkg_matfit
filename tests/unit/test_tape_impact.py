@@ -39,11 +39,14 @@ def test_the_kind_is_registered_after_the_tape_static_test():
 
 
 def test_only_the_tape_impact_turns_the_rate_off_without_a_lock():
+    """테이프 고속과 충격 압축(단계 29 C3b, 같은 속도 고르기)만 확정값 없는 단계에서 속도 항을 끈다."""
     with tape_impact_registered():
         assert [stage_rate(TAPE_IMPACT.test_id, lock) for lock in (None, "low.low")] == ["static", "dynamic"]
         assert material_rate(TAPE_IMPACT.test_id) == "dynamic"                  # 검증·발행은 단계가 없다
+    assert [k.family for k in OTHERS if k.rate_by_stage] == ["compression"]
     for k in OTHERS:
-        assert {stage_rate(k.test_id, lock) for lock in (None, "low.low")} == {material_rate(k.test_id)}
+        if not k.rate_by_stage:
+            assert {stage_rate(k.test_id, lock) for lock in (None, "low.low")} == {material_rate(k.test_id)}
     assert stage_rate(TAPE_STATIC.test_id, "low.low") == "static"
 
 

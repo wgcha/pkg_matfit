@@ -5,7 +5,7 @@ import dataclasses
 from collections import deque
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
+from typing import Any, Callable, Iterable, Literal, Mapping, Protocol, Sequence
 
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import detect_failure
@@ -159,11 +159,14 @@ def material_rate(test_id: str) -> str:
     return k.rate if k is not None else "static"
 
 
-def stage_rate(test_id: str, lock_source: object | None) -> str:
+def stage_rate(test_id: str, lock_source: object | None, keys: Iterable[str] = ()) -> str:
     """피팅 단계의 재료 속도 구분. `TestKind.rate_by_stage`인 시험은 앞 단계 확정값(`lock_source`)이 없는 단계에서 속도 항을 끄고
-    ("static") 정적 값을 찾는다. 다른 시험과 확정값이 있는 단계는 `material_rate`다."""
+    ("static") 정적 값을 찾는다. 다만 그 단계가 속도 값(`rate_params`)을 함께 찾으면(`keys` = 찾는 키, 속도 항까지의 함께 맞춤) 속도
+    항이 실려야 하므로 끄지 않는다. 다른 시험과 확정값이 있는 단계는 `material_rate`다."""
     k = TEST_KINDS.match(test_id)
-    return "static" if k is not None and k.rate_by_stage and lock_source is None else material_rate(test_id)
+    if k is not None and k.rate_by_stage and lock_source is None and not k.finds_rates(keys):
+        return "static"
+    return material_rate(test_id)
 
 
 def _mid_card_context(solver_ref: str, package: PackageSpec) -> CardContext:

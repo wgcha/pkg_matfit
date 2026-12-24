@@ -1283,12 +1283,14 @@ class ProjectService:
             links.append(lk)
         return replace(m, material_cards=tuple(links))
 
-    def fit_key_options(self, role: str, package_id: str | None = None) -> tuple["FitKeyOption", ...]:
+    def fit_key_options(self, role: str, package_id: str | None = None, test: str | None = None) -> tuple["FitKeyOption", ...]:
         """4번 피팅 키 목록: 시험 조합과 무관하게 항상 PKG 재료(적층 층·가져온 모델 연결) × 재료 모델의 모든 파라미터.
-        재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic)에서 탐색할 수 없는 키는 빼지 않고
+        재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic|joint)에서 탐색할 수 없는 키는 빼지 않고
         `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 점착 요소 `coh_*`는
-        cohesive 재료에만, 속도 항 `cs_c`·`cs_p`는 기준값에 그 재료의 값이 있을 때만 낸다. 범위 = 탐색 범위 또는
-        모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의 재료만 후보로 낸다(다른 PKG 재료는 숨김). 주지 않으면 테이프 시편은 뺀다 — 같은 재료 이름을 쓰는 PKG의 모델이
+        cohesive 재료에만, 속도 항 `cs_c`·`cs_p`는 기준값에 그 재료의 값이 있거나 단계의 시험(`test`)이 그 키를 속도 값
+        (`TestKind.rate_params`)으로 쓸 때만 낸다. joint = 함께 맞춤 단계(확정값 없이 정적 값과 그 시험의 속도 값을 함께 찾음,
+        `speed_plan.stage_role`): static 키와 그 시험의 속도 값을 찾을 수 있다. 범위 = 탐색 범위 또는 모델 한계. `package_id`를
+        주면 그 패키지(레시피 패키지)의 재료만 후보로 낸다(다른 PKG 재료는 숨김). 주지 않으면 테이프 시편은 뺀다 — 같은 재료 이름을 쓰는 PKG의 모델이
         점착 요소로 덮이지 않게."""
         m = self.load()
         specs = self.material_specs()
@@ -1310,14 +1312,17 @@ class ProjectService:
         dflt = self.default_limits(m)
         out = []
         stage_ko = {"static": "정적(1단계)", "dynamic": "정적 결과 확정 뒤 동적 단계"}
+        kind = TEST_KINDS.get(test) if test else None
+        rates = set(kind.rate_params) if kind is not None else set()
+        joint = rates if role == "joint" and kind is not None and kind.rate_base == "joint" else set()
         raw_names = {lk.material: self._card_name(lk) for lk in m.material_cards if lk.kind == "raw"}
         for mat in sorted(mats):
             for name, spec in specs.items():
                 if not uses_param(modes.get(mat, "auto"), name):
                     continue            # 이 재료 모드에 없는 파라미터(점착 요소 `coh_*` 등)는 행으로도 내지 않는다
                 k = f"{mat}.{name}"
-                if name in RATE_KEYS and k not in base:
-                    continue            # 속도 항(계약 stage29 §17)은 재료 값이 있을 때만 낸다: 지금 화면·도구 목록 그대로
+                if name in RATE_KEYS and k not in base and name not in rates:
+                    continue            # 속도 항(계약 stage29 §17)은 재료 값이 있거나 그 시험의 속도 값일 때만 낸다: 다른 목록은 그대로
                 sr = spec.role  # type: ignore[attr-defined]
                 if mat in raw_names:
                     why = f"원본 카드 고정({raw_names[mat]})"
@@ -1326,7 +1331,7 @@ class ProjectService:
                            "탄성 모드 재료는 탐색 불가(PKG에서 재료 모델을 탄소성으로)")
                 elif sr == "fixed":
                     why = "고정 물성(기준값으로만 씀)"
-                elif sr != role:
+                elif sr != role and not (role == "joint" and (sr == "static" or name in joint)):
                     why = f"{stage_ko.get(sr, sr)}에서 탐색"
                 else:
                     why = ""
