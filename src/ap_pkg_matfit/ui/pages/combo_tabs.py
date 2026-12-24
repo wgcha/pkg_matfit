@@ -39,11 +39,11 @@ NOT_APPLIED = "—"
 
 
 def package_makeup(pkg: Any) -> str:
-    """구성 칸: '적층 n층' / '블록 n' / '가져온 모델' / 테이프 시편 종류('DCB'·'ENF')."""
+    """구성 칸: '적층 n층' / '블록 n' / '가져온 모델' / 테이프 시편 종류('DCB'·'ENF'·'듀폰 프레임')."""
     if is_imported(pkg):
         return "가져온 모델"
     if is_tape(pkg):
-        return pkg.tape.kind.upper() if pkg.tape is not None else ""
+        return pkg.tape.kind.upper() if pkg.tape is not None else "듀폰 프레임" if pkg.frame is not None else ""
     blocks = getattr(pkg, "blocks", ()) or ()
     if len(blocks) >= 2:
         return f"블록 {len(blocks)}"
